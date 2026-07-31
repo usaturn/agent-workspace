@@ -10,7 +10,7 @@ from sphinx.config import Config
 import maatlog
 from maatlog.config import CONFIG_VALUES, validate_config
 from maatlog.extension import initialize_build_time
-from maatlog.metadata import collect_post
+from maatlog.metadata import capture_source, cleanup_sources, collect_post
 
 
 def test_setup_registers_domain_and_myst(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -35,7 +35,9 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
     assert app.connect.call_args_list == [
         (("config-inited", validate_config), {}),
         (("config-inited", initialize_build_time), {}),
+        (("source-read", capture_source), {"priority": 999}),
         (("doctree-read", collect_post), {"priority": 100}),
+        (("build-finished", cleanup_sources), {}),
     ]
 
 

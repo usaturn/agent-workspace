@@ -8,16 +8,18 @@ from pydantic import ValidationError
 
 from maatlog.config import MaatlogConfig
 from maatlog.errors import MaatlogBuildError
-from maatlog.metadata import CollectionContext, RawMetadataValue, extract_post
+from maatlog.metadata import CollectionContext, MetadataAdapter, RawMetadataValue, extract_post
 
 
 def test_internal_adapter_values_are_frozen_pydantic_models() -> None:
-    raw = RawMetadataValue(value=True, source="post.md", line=2)
+    raw = RawMetadataValue(value=True, source="post.md", line=2, adapter=MetadataAdapter.MYST)
 
     with pytest.raises(ValidationError, match="Instance is frozen"):
         raw.line = 3
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        RawMetadataValue.model_validate({"value": True, "source": "post.md", "line": 2, "extra": True})
+        RawMetadataValue.model_validate(
+            {"value": True, "source": "post.md", "line": 2, "adapter": "myst", "extra": True}
+        )
 
 
 def test_extract_post_normalizes_and_stably_deduplicates_rst_lists(tmp_path: Path) -> None:
@@ -69,6 +71,8 @@ def _context(source: Path, *, config: MaatlogConfig | None = None) -> Collection
     return CollectionContext(
         docname="post",
         source_path=str(source),
+        source_root=source.parent,
+        source_text=None,
         config=config or MaatlogConfig.from_values({}),
         build_time=datetime(2026, 8, 1, tzinfo=UTC),
         note_dependency=lambda _: None,

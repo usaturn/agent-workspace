@@ -1,16 +1,16 @@
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
-from re import compile as re_compile
 from typing import TypeGuard, cast
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from docutils import nodes
-from myst_parser.config.main import TopmatterReadError, read_topmatter
 from pydantic import BaseModel, ConfigDict
 from sphinx.application import Sphinx
 from sphinx.util import logging
 
+from ._myst_compat import read_typed_frontmatter
 from .config import TAXONOMY_KEY_PATTERN, MaatlogConfig
 from .errors import Diagnostic, MaatlogBuildError, format_diagnostic
 from .model import Post, parse_optional_datetime, publication_status
@@ -33,7 +33,11 @@ KNOWN_KEYS = frozenset(
     }
 )
 POST_ONLY_KEYS = KNOWN_KEYS - {"maatlog-post"}
-FRONTMATTER_KEY = re_compile(r"^([A-Za-z0-9][A-Za-z0-9_-]*)\s*:")
+
+
+class MetadataAdapter(StrEnum):
+    RST = "rst"
+    MYST = "myst"
 
 
 class RawMetadataValue(BaseModel):
@@ -42,6 +46,7 @@ class RawMetadataValue(BaseModel):
     value: object
     source: str
     line: int
+    adapter: MetadataAdapter
 
 
 class CollectionContext(BaseModel):
@@ -49,13 +54,15 @@ class CollectionContext(BaseModel):
 
     docname: str
     source_path: str
+    source_root: Path
+    source_text: str | None
     config: MaatlogConfig
     build_time: datetime
     note_dependency: Callable[[Path], None]
 
 
 def extract_post(document: nodes.document, context: CollectionContext) -> Post | None:
-    fields = extract_leading_metadata(document, context.source_path)
+    fields = extract_leading_metadata(document, context.source_path, context.source_text)
     diagnostics = _unknown_key_diagnostics(fields)
     marker_diagnostic_count = len(diagnostics)
     marker = _normalize_post_marker(fields.get("maatlog-post"), diagnostics)
@@ -85,7 +92,7 @@ def extract_post(document: nodes.document, context: CollectionContext) -> Post |
     categories = _normalize_collection("maatlog-categories", fields, context.config.categories, diagnostics)
     authors = _normalize_collection("maatlog-authors", fields, context.config.authors, diagnostics)
     excerpt = _normalize_optional_text("maatlog-excerpt", fields, diagnostics)
-    image_uri = _normalize_optional_text("maatlog-image", fields, diagnostics)
+    image_uri = _normalize_image(fields, context, diagnostics)
     canonical_url = _normalize_url("maatlog-canonical-url", fields, diagnostics)
     external_url = _normalize_url("maatlog-external-url", fields, diagnostics)
 
@@ -142,21 +149,29 @@ def extract_post(document: nodes.document, context: CollectionContext) -> Post |
     )
 
 
-def extract_leading_metadata(document: nodes.document, source_path: str) -> dict[str, RawMetadataValue]:
+def extract_leading_metadata(
+    document: nodes.document,
+    source_path: str,
+    source_text: str | None = None,
+) -> dict[str, RawMetadataValue]:
     path = Path(source_path)
-    if path.suffix.casefold() == ".md":
-        typed_fields = _read_myst_frontmatter(path)
+    adapter = MetadataAdapter.MYST if path.suffix.casefold() == ".md" else MetadataAdapter.RST
+    if adapter is MetadataAdapter.MYST and source_text is not None:
+        typed_fields = _read_myst_frontmatter(source_text, source_path)
         if typed_fields is not None:
             return typed_fields
-    return _read_docinfo(document, source_path)
+    return _read_docinfo(document, source_path, adapter)
 
 
 def collect_post(app: Sphinx, doctree: nodes.document) -> None:
     docname = app.env.current_document.docname
     source_path = str(app.env.doc2path(docname, base=True))
+    source_text = _take_source(app, docname)
     context = CollectionContext(
         docname=docname,
         source_path=source_path,
+        source_root=Path(app.srcdir),
+        source_text=source_text,
         config=MaatlogConfig.from_sphinx(app.config),
         build_time=cast(datetime, app.__dict__["_maatlog_build_time"]),
         note_dependency=lambda path: app.env.note_dependency(path),
@@ -178,39 +193,41 @@ def collect_post(app: Sphinx, doctree: nodes.document) -> None:
         posts[docname] = post
 
 
-def _read_myst_frontmatter(path: Path) -> dict[str, RawMetadataValue] | None:
-    text = path.read_text(encoding="utf-8")
-    try:
-        topmatter = read_topmatter(text)
-    except TopmatterReadError:
-        return None
+def capture_source(app: Sphinx, docname: str, source: list[str]) -> None:
+    sources = cast(dict[str, str], app.__dict__.setdefault("_maatlog_sources_by_docname", {}))
+    sources[docname] = source[0]
+
+
+def cleanup_sources(app: Sphinx, exception: Exception | None) -> None:
+    del exception
+    app.__dict__.pop("_maatlog_sources_by_docname", None)
+
+
+def _take_source(app: Sphinx, docname: str) -> str | None:
+    sources = cast(dict[str, str], app.__dict__.setdefault("_maatlog_sources_by_docname", {}))
+    return sources.pop(docname, None)
+
+
+def _read_myst_frontmatter(source_text: str, source_path: str) -> dict[str, RawMetadataValue] | None:
+    topmatter = read_typed_frontmatter(source_text)
     if topmatter is None:
         return None
-    lines = _frontmatter_lines(text)
     return {
-        key: RawMetadataValue(value=value, source=str(path), line=lines.get(key, 1))
-        for key, value in topmatter.items()
-        if key.startswith("maatlog-")
+        key: RawMetadataValue(
+            value=value,
+            source=source_path,
+            line=line,
+            adapter=MetadataAdapter.MYST,
+        )
+        for key, (value, line) in topmatter.items()
     }
 
 
-def _frontmatter_lines(text: str) -> dict[str, int]:
-    lines: dict[str, int] = {}
-    source_lines = text.splitlines()
-    if not source_lines or source_lines[0].lstrip("\ufeff").strip() != "---":
-        return lines
-    for line_number, source_line in enumerate(source_lines[1:], start=2):
-        if source_line.strip() in {"---", "..."}:
-            break
-        if source_line[:1].isspace():
-            continue
-        match = FRONTMATTER_KEY.match(source_line)
-        if match is not None:
-            lines.setdefault(match.group(1), line_number)
-    return lines
-
-
-def _read_docinfo(document: nodes.document, source_path: str) -> dict[str, RawMetadataValue]:
+def _read_docinfo(
+    document: nodes.document,
+    source_path: str,
+    adapter: MetadataAdapter,
+) -> dict[str, RawMetadataValue]:
     metadata_node: nodes.Element | None = next(
         (child for child in document.children if isinstance(child, nodes.docinfo)), None
     )
@@ -233,6 +250,7 @@ def _read_docinfo(document: nodes.document, source_path: str) -> dict[str, RawMe
             value=child[1].astext(),
             source=child.source if child.source and Path(child.source).exists() else source_path,
             line=child.line if child.line is not None and child.line > 0 else 1,
+            adapter=adapter,
         )
     return fields
 
@@ -270,7 +288,11 @@ def _normalize_post_marker(raw: RawMetadataValue | None, diagnostics: list[Diagn
         return False
     if isinstance(raw.value, bool):
         return raw.value
-    if isinstance(raw.value, str) and raw.value.strip().casefold() in {"true", "false"}:
+    if (
+        raw.adapter is MetadataAdapter.RST
+        and isinstance(raw.value, str)
+        and raw.value.strip().casefold() in {"true", "false"}
+    ):
         return raw.value.strip().casefold() == "true"
     diagnostics.append(
         _field_diagnostic(
@@ -422,6 +444,80 @@ def _normalize_optional_text(
     return value
 
 
+def _normalize_image(
+    fields: Mapping[str, RawMetadataValue],
+    context: CollectionContext,
+    diagnostics: list[Diagnostic],
+) -> str | None:
+    name = "maatlog-image"
+    raw = fields.get(name)
+    if raw is None:
+        return None
+    if not isinstance(raw.value, str):
+        diagnostics.append(_type_diagnostic(raw, name, "a source-relative local URI"))
+        return None
+    uri = raw.value.strip()
+    try:
+        parsed = urlsplit(uri)
+    except ValueError:
+        diagnostics.append(
+            _field_diagnostic(
+                raw,
+                code="maatlog.image.invalid",
+                message="Invalid representative image URI",
+                field=name,
+                expected="a source-relative local URI without query or fragment",
+            )
+        )
+        return None
+    path = Path(unquote(parsed.path))
+    if (
+        not uri
+        or parsed.scheme
+        or parsed.netloc
+        or parsed.query
+        or parsed.fragment
+        or path.is_absolute()
+    ):
+        diagnostics.append(
+            _field_diagnostic(
+                raw,
+                code="maatlog.image.invalid",
+                message="Invalid representative image URI",
+                field=name,
+                expected="a source-relative local URI without query or fragment",
+            )
+        )
+        return None
+
+    source_root = context.source_root.resolve()
+    candidate = (Path(context.source_path).parent / path).resolve()
+    if not candidate.is_relative_to(source_root):
+        diagnostics.append(
+            _field_diagnostic(
+                raw,
+                code="maatlog.image.invalid",
+                message="Representative image escapes the source directory",
+                field=name,
+                expected="a file within the Sphinx source directory",
+            )
+        )
+        return None
+    if not candidate.is_file():
+        diagnostics.append(
+            _field_diagnostic(
+                raw,
+                code="maatlog.image.missing",
+                message="Representative image does not exist",
+                field=name,
+                expected="an existing regular file",
+            )
+        )
+        return None
+    context.note_dependency(candidate)
+    return uri
+
+
 def _is_metadata_sequence(value: object) -> TypeGuard[list[object] | tuple[object, ...]]:
     return isinstance(value, (list, tuple))
 
@@ -467,7 +563,14 @@ def _normalize_url(
 
 
 def _document_title(document: nodes.document) -> str | None:
-    title = next(document.findall(nodes.title), None)
+    title: nodes.title | None = None
+    for child in document.children:
+        if isinstance(child, nodes.title):
+            title = child
+            break
+        if isinstance(child, nodes.section) and child.children and isinstance(child.children[0], nodes.title):
+            title = child.children[0]
+            break
     if title is None:
         return None
     value = title.astext().strip()

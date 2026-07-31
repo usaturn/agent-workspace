@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 from conftest import SphinxFactory
+from sphinx.application import Sphinx
 
 from maatlog.errors import MaatlogBuildError
 from maatlog.model import PublicationStatus
@@ -40,7 +41,7 @@ maatlog-external-url: https://publisher.example/articles/42
 
 
 def test_rst_and_myst_produce_equal_posts(make_sphinx: SphinxFactory) -> None:
-    app = make_sphinx(files={"rst-post.rst": RST_POST, "md-post.md": MYST_POST})
+    app = make_sphinx(files={"rst-post.rst": RST_POST, "md-post.md": MYST_POST, "images/cover.png": b"png"})
 
     app.build()
 
@@ -136,6 +137,205 @@ maatlog-tags: [python, 42]
     assert diagnostic.code == "maatlog.metadata.type"
     assert diagnostic.field == "maatlog-tags"
     assert diagnostic.line == 4
+
+
+def test_myst_rejects_a_quoted_text_post_marker(make_sphinx: SphinxFactory) -> None:
+    app = make_sphinx(
+        files={
+            "post.md": """---
+maatlog-post: "true"
+maatlog-slug: valid
+---
+# Title
+"""
+        }
+    )
+
+    with pytest.raises(MaatlogBuildError) as error:
+        app.build()
+
+    diagnostic = error.value.diagnostics[0]
+    assert diagnostic.code == "maatlog.metadata.type"
+    assert diagnostic.field == "maatlog-post"
+    assert diagnostic.line == 2
+    assert "_maatlog_sources_by_docname" not in app.__dict__
+
+
+def test_myst_uses_transformed_source_instead_of_rereading_disk(make_sphinx: SphinxFactory) -> None:
+    app = make_sphinx(
+        files={
+            "post.md": """---
+maatlog-post: "true"
+maatlog-slug: disk-version
+---
+# Disk title
+"""
+        }
+    )
+
+    def transform_source(app: Sphinx, docname: str, source: list[str]) -> None:
+        del app, docname
+        source[0] = """---
+maatlog-post: true
+maatlog-slug: transformed-version
+---
+# Transformed title
+"""
+
+    app.connect("source-read", transform_source, priority=500)
+    app.build()
+
+    post = app.env.get_domain("maatlog").data["posts_by_docname"]["post"]
+    assert post.slug == "transformed-version"
+    assert post.title == "Transformed title"
+    assert "_maatlog_sources_by_docname" not in app.__dict__
+
+
+def test_myst_quoted_key_diagnostic_uses_parser_key_line(make_sphinx: SphinxFactory) -> None:
+    app = make_sphinx(
+        files={
+            "post.md": """---
+"maatlog-post": true
+"maatlog-slug": valid
+"maatlog-typo": value
+---
+# Title
+"""
+        }
+    )
+
+    with pytest.raises(MaatlogBuildError) as error:
+        app.build()
+
+    diagnostic = error.value.diagnostics[0]
+    assert diagnostic.code == "maatlog.metadata.unknown"
+    assert diagnostic.field == "maatlog-typo"
+    assert diagnostic.line == 4
+
+
+def test_myst_duplicate_key_diagnostic_uses_effective_value_line(make_sphinx: SphinxFactory) -> None:
+    app = make_sphinx(
+        files={
+            "post.md": """---
+maatlog-post: true
+maatlog-slug: valid
+maatlog-slug: INVALID
+---
+# Title
+"""
+        }
+    )
+
+    with pytest.raises(MaatlogBuildError) as error:
+        app.build()
+
+    diagnostic = error.value.diagnostics[0]
+    assert diagnostic.code == "maatlog.slug.invalid"
+    assert diagnostic.field == "maatlog-slug"
+    assert diagnostic.value == "'INVALID'"
+    assert diagnostic.line == 4
+
+
+def test_descendant_title_does_not_replace_missing_document_title(make_sphinx: SphinxFactory) -> None:
+    app = make_sphinx(
+        files={
+            "post.rst": """:maatlog-post: true
+:maatlog-slug: valid
+
+.. admonition:: Not the document title
+
+   Body.
+"""
+        }
+    )
+
+    with pytest.raises(MaatlogBuildError) as error:
+        app.build()
+
+    assert [(item.code, item.field) for item in error.value.diagnostics] == [
+        ("maatlog.metadata.required", "title")
+    ]
+
+
+def test_valid_image_is_resolved_and_registered_as_dependency(make_sphinx: SphinxFactory) -> None:
+    app = make_sphinx(
+        files={
+            "post.rst": """:maatlog-post: true
+:maatlog-slug: valid
+:maatlog-image: images/cover.png
+
+Title
+=====
+""",
+            "images/cover.png": b"png",
+        }
+    )
+
+    app.build()
+
+    post = app.env.get_domain("maatlog").data["posts_by_docname"]["post"]
+    assert post.image_uri == "images/cover.png"
+    assert app.env.dependencies["post"] == {Path(app.srcdir) / "images" / "cover.png"}
+
+
+@pytest.mark.parametrize(
+    ("uri", "code"),
+    [
+        ("missing.png", "maatlog.image.missing"),
+        ("https://example.com/cover.png", "maatlog.image.invalid"),
+        ("https://[", "maatlog.image.invalid"),
+        ("images/cover.png?size=large", "maatlog.image.invalid"),
+        ("images/cover.png#hero", "maatlog.image.invalid"),
+        ("/absolute.png", "maatlog.image.invalid"),
+        ("../../outside.png", "maatlog.image.invalid"),
+        ("images", "maatlog.image.missing"),
+    ],
+)
+def test_invalid_image_reports_field_location(make_sphinx: SphinxFactory, uri: str, code: str) -> None:
+    app = make_sphinx(
+        files={
+            "post.rst": f""":maatlog-post: true
+:maatlog-slug: valid
+:maatlog-image: {uri}
+
+Title
+=====
+""",
+            "images/placeholder.txt": "placeholder",
+        }
+    )
+
+    with pytest.raises(MaatlogBuildError) as error:
+        app.build()
+
+    diagnostic = error.value.diagnostics[0]
+    assert diagnostic.code == code
+    assert diagnostic.field == "maatlog-image"
+    assert diagnostic.line == 3
+    assert app.env.dependencies["post"] == set()
+
+
+def test_image_symlink_cannot_escape_source_root(make_sphinx: SphinxFactory) -> None:
+    app = make_sphinx(
+        files={
+            "post.rst": """:maatlog-post: true
+:maatlog-slug: valid
+:maatlog-image: cover.png
+
+Title
+=====
+"""
+        }
+    )
+    outside = Path(app.srcdir).parent / "outside.png"
+    outside.write_bytes(b"png")
+    (Path(app.srcdir) / "cover.png").symlink_to(outside)
+
+    with pytest.raises(MaatlogBuildError) as error:
+        app.build()
+
+    assert error.value.diagnostics[0].code == "maatlog.image.invalid"
+    assert app.env.dependencies["post"] == set()
 
 
 @pytest.mark.parametrize(
