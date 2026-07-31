@@ -14,6 +14,7 @@ from sphinx.util.osutil import relative_uri
 
 from .archives import ArchivePage
 from .model import Post
+from .urls import post_urls
 
 PageKind = Literal["normal", "post", "archive"]
 
@@ -157,16 +158,21 @@ def post_view(
 
     External posts never expose ``body_html``; callers may still pass a body
     fragment, but it is discarded when ``post.external_url`` is set.
+
+    *page_url* should be the absolute page URL when ``html_baseurl`` is known
+    (Builder URI joined with the base). ``canonical_url`` falls back to that
+    page URL when metadata does not set an explicit canonical.
     """
     resolved_body = None if post.external_url is not None else body_html
-    canonical = post.canonical_url if post.canonical_url is not None else page_url or None
+    urls = post_urls(page_url=page_url, canonical=post.canonical_url, external=post.external_url)
+    canonical = urls.canonical_url if (page_url or post.canonical_url) else None
     return PostView(
         title=post.title,
         slug=post.slug,
         docname=post.docname,
-        page_url=page_url,
+        page_url=urls.page_url,
         canonical_url=canonical,
-        external_url=post.external_url,
+        external_url=urls.external_url,
         published_at=post.published_at,
         expires_at=post.expires_at,
         excerpt=post.excerpt,

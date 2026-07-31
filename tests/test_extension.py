@@ -47,21 +47,36 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
     maatlog.setup(app)
 
     assert app.add_config_value.call_count == len(CONFIG_VALUES)
-    assert app.connect.call_args_list == [
-        (("config-inited", validate_config), {}),
-        (("config-inited", initialize_build_time), {}),
-        (("builder-inited", validate_selected_theme), {}),
-        (("source-read", capture_source), {"priority": 999}),
-        (("doctree-read", collect_post), {"priority": 100}),
-        (("env-purge-doc", purge_doc), {}),
-        (("env-merge-info", merge_info), {}),
-        (("env-updated", finalize_domain), {}),
-        (("doctree-resolved", process_post_list_nodes), {}),
-        (("html-collect-pages", collect_archive_pages), {}),
-        (("html-page-context", inject_maatlog_page_context), {}),
-        (("build-finished", commit_page_outputs), {}),
-        (("build-finished", cleanup_sources), {}),
+    connect_events = [call.args[0] for call in app.connect.call_args_list]
+    assert connect_events == [
+        "config-inited",  # validate_config
+        "config-inited",  # initialize_build_time
+        "builder-inited",  # validate_selected_theme
+        "builder-inited",  # html metadata / baseurl
+        "source-read",
+        "doctree-read",
+        "env-purge-doc",
+        "env-merge-info",
+        "env-updated",
+        "doctree-resolved",
+        "html-collect-pages",
+        "html-page-context",
+        "build-finished",
+        "build-finished",
     ]
+    assert app.connect.call_args_list[0] == (("config-inited", validate_config), {})
+    assert app.connect.call_args_list[1] == (("config-inited", initialize_build_time), {})
+    assert app.connect.call_args_list[2] == (("builder-inited", validate_selected_theme), {})
+    assert app.connect.call_args_list[4] == (("source-read", capture_source), {"priority": 999})
+    assert app.connect.call_args_list[5] == (("doctree-read", collect_post), {"priority": 100})
+    assert app.connect.call_args_list[6] == (("env-purge-doc", purge_doc), {})
+    assert app.connect.call_args_list[7] == (("env-merge-info", merge_info), {})
+    assert app.connect.call_args_list[8] == (("env-updated", finalize_domain), {})
+    assert app.connect.call_args_list[9] == (("doctree-resolved", process_post_list_nodes), {})
+    assert app.connect.call_args_list[10] == (("html-collect-pages", collect_archive_pages), {})
+    assert app.connect.call_args_list[11] == (("html-page-context", inject_maatlog_page_context), {})
+    assert app.connect.call_args_list[12] == (("build-finished", commit_page_outputs), {})
+    assert app.connect.call_args_list[13] == (("build-finished", cleanup_sources), {})
 
 
 def test_initialize_build_time_keeps_one_build_local_value(monkeypatch: pytest.MonkeyPatch) -> None:

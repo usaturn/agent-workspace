@@ -12,7 +12,7 @@ from sphinx.util.typing import ExtensionMetadata
 
 from .archives import project_archives
 from .clock import resolve_build_time
-from .config import MaatlogConfig, register_config
+from .config import MaatlogConfig, TaxonomyAxis, register_config
 from .directives import (
     html_depart_post_list,
     html_visit_post_list,
@@ -22,6 +22,16 @@ from .directives import (
     text_visit_post_list,
 )
 from .domain import MaatlogDomain
+from .html_metadata import (
+    absolute_doc_url,
+    archive_feed_links,
+    body_fragment_cache,
+    capture_internal_body,
+    discovery_feeds_enabled,
+    ensure_feed_baseurl,
+    post_feed_links,
+    resolved_baseurl,
+)
 from .metadata import capture_source, cleanup_sources, collect_post
 from .model import Post
 from .navigation import neighbors, taxonomy_navigation
@@ -29,6 +39,7 @@ from .outputs import commit_page_outputs
 from .taxonomy import DomainIndex
 from .theme_api import validate_selected_theme
 from .views import (
+    FeedLinkView,
     NavigationView,
     PostCardView,
     archive_context,
@@ -36,7 +47,6 @@ from .views import (
     build_post_context,
     empty_context,
     image_url_for,
-    page_url_for,
     post_card_view,
     relative_page_url_for,
     theme_can_resolve_template,
@@ -93,7 +103,9 @@ def inject_maatlog_page_context(
 
     Non-post pages get :func:`empty_context` only when ``context["maatlog"]`` is
     not already set (so Plan 04 archive collectors can pre-seed archive context).
-    Post pages always get :func:`build_post_context` with neighbors and taxonomies.
+    Post pages always get :func:`build_post_context` with neighbors, taxonomies,
+    absolute page／canonical URLs, and feed discovery links. Internal post body
+    fragments are stored on the build-local :class:`BodyFragmentCache`.
     Template override to ``maatlog/post.html`` only happens when the selected theme
     can resolve that template.
     """
@@ -106,8 +118,7 @@ def inject_maatlog_page_context(
         context.setdefault("maatlog", as_template_mapping(empty_context()))
         return None
 
-    body = context.get("body")
-    body_html = body if isinstance(body, str) else None
+    body_html = capture_internal_body(app, pagename, post, context)
     config = MaatlogConfig.from_sphinx(app.config)
     index = cast(DomainIndex | None, domain.data.get("index"))
     published = index.published if index is not None else ()
@@ -126,15 +137,21 @@ def inject_maatlog_page_context(
         if index is not None
         else None
     )
-    context["maatlog"] = as_template_mapping(
-        build_post_context(
-            post,
-            body_html=body_html,
-            page_url=page_url_for(app.builder, pagename),
-            navigation=navigation,
-            taxonomies=taxonomies,
-        )
+    feeds = _post_discovery_feeds(app, post, config=config, index=index)
+    page_url = absolute_doc_url(app, pagename)
+    maatlog_context = build_post_context(
+        post,
+        body_html=body_html,
+        page_url=page_url,
+        image_url=image_url_for(app.builder, pagename, post.image_uri),
+        navigation=navigation,
+        feeds=feeds,
+        taxonomies=taxonomies,
     )
+    context["maatlog"] = as_template_mapping(maatlog_context)
+    # Suppress Sphinx basic-theme ``pageurl`` canonical; ``maatlog_head`` owns it
+    # so explicit ``maatlog-canonical-url`` is not overridden by html_baseurl.
+    context["pageurl"] = None
     if theme_can_resolve_template(app, POST_TEMPLATE):
         return POST_TEMPLATE
     return None
@@ -165,7 +182,18 @@ def collect_archive_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], st
             from_docname=page.docname,
             root=config.archive_docname,
         )
-        maatlog = as_template_mapping(archive_context(page, app.builder, all_pages=pages, taxonomies=taxonomies))
+        feeds = _archive_discovery_feeds(
+            app, page_axis=page.key.axis, taxonomy_id=page.key.value, label=page.key.label
+        )
+        maatlog = as_template_mapping(
+            archive_context(
+                page,
+                app.builder,
+                all_pages=pages,
+                taxonomies=taxonomies,
+                feeds=feeds,
+            )
+        )
         yield (
             page.docname,
             {
@@ -174,6 +202,55 @@ def collect_archive_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], st
             },
             ARCHIVE_TEMPLATE,
         )
+
+
+def _post_discovery_feeds(
+    app: Sphinx,
+    post: Post,
+    *,
+    config: MaatlogConfig,
+    index: DomainIndex | None,
+) -> tuple[FeedLinkView, ...]:
+    if not discovery_feeds_enabled(app):
+        return ()
+    base = resolved_baseurl(app)
+    if base is None:
+        return ()
+    project_title = str(getattr(app.config, "project", "") or "Project")
+    return post_feed_links(
+        post,
+        baseurl=base,
+        archive_root=config.archive_docname,
+        project_title=project_title,
+        feed_taxonomies=config.feed_taxonomies,
+        index=index,
+        timezone=config.timezone,
+    )
+
+
+def _archive_discovery_feeds(
+    app: Sphinx,
+    *,
+    page_axis: TaxonomyAxis | None,
+    taxonomy_id: str | None,
+    label: str,
+) -> tuple[FeedLinkView, ...]:
+    if not discovery_feeds_enabled(app):
+        return ()
+    base = resolved_baseurl(app)
+    if base is None:
+        return ()
+    config = MaatlogConfig.from_sphinx(app.config)
+    project_title = str(getattr(app.config, "project", "") or "Project")
+    return archive_feed_links(
+        baseurl=base,
+        archive_root=config.archive_docname,
+        project_title=project_title,
+        feed_taxonomies=config.feed_taxonomies,
+        axis=page_axis,
+        taxonomy_id=taxonomy_id,
+        label=label,
+    )
 
 
 def _neighbor_card(app: Sphinx, from_docname: str, post: Post | None) -> PostCardView | None:
@@ -202,6 +279,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     _register_bundled_themes(app)
     app.connect("config-inited", initialize_build_time)
     app.connect("builder-inited", validate_selected_theme)
+    app.connect("builder-inited", _initialize_html_metadata)
     app.connect("source-read", capture_source, priority=999)
     app.connect("doctree-read", collect_post, priority=100)
     app.connect("env-purge-doc", purge_doc)
@@ -218,3 +296,9 @@ def setup(app: Sphinx) -> ExtensionMetadata:
         "parallel_read_safe": True,
         "parallel_write_safe": False,
     }
+
+
+def _initialize_html_metadata(app: Sphinx) -> None:
+    """Reset body cache and validate／cache html_baseurl for the current builder."""
+    body_fragment_cache(app).by_docname.clear()
+    ensure_feed_baseurl(app)

@@ -81,7 +81,7 @@ class DomainSnapshot:
 class _MatchCollector(HTMLParser):
     """Collect start tags that match a simple CSS-like selector chain."""
 
-    def __init__(self, steps: Sequence[tuple[frozenset[str], Mapping[str, str]]]) -> None:
+    def __init__(self, steps: Sequence[tuple[str | None, frozenset[str], Mapping[str, str]]]) -> None:
         super().__init__()
         self._steps = list(steps)
         self._open: list[tuple[str, frozenset[str], dict[str, str]]] = []
@@ -97,32 +97,46 @@ class _MatchCollector(HTMLParser):
             if self.match is None:
                 self.match = attr_map
 
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # Void / self-closing tags (e.g. ``<link ... />``) never get an end tag.
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
+
     def handle_endtag(self, tag: str) -> None:
         for index in range(len(self._open) - 1, -1, -1):
             if self._open[index][0] == tag:
                 del self._open[index:]
                 break
 
+    def _matches_step(
+        self,
+        step: tuple[str | None, frozenset[str], Mapping[str, str]],
+        tag: str,
+        class_tokens: frozenset[str],
+        attr_map: Mapping[str, str],
+    ) -> bool:
+        expected_tag, classes, attrs = step
+        if expected_tag is not None and tag != expected_tag:
+            return False
+        if not classes.issubset(class_tokens):
+            return False
+        return all(attr_map.get(key) == expected for key, expected in attrs.items())
+
     def _matches_chain(self) -> bool:
         """True when the current start tag is the final selector step under ancestors."""
         if not self._steps or not self._open:
             return False
         # The last step must match the element that just opened.
-        last_classes, last_attrs = self._steps[-1]
-        _tag, class_tokens, attr_map = self._open[-1]
-        if not last_classes.issubset(class_tokens):
-            return False
-        if any(attr_map.get(key) != expected for key, expected in last_attrs.items()):
+        last = self._steps[-1]
+        tag, class_tokens, attr_map = self._open[-1]
+        if not self._matches_step(last, tag, class_tokens, attr_map):
             return False
         if len(self._steps) == 1:
             return True
         # Prior steps must appear in order among strict ancestors.
         step_index = 0
-        for _tag, class_tokens, attr_map in self._open[:-1]:
-            classes, attrs = self._steps[step_index]
-            if not classes.issubset(class_tokens):
-                continue
-            if any(attr_map.get(key) != expected for key, expected in attrs.items()):
+        for ancestor_tag, class_tokens, attr_map in self._open[:-1]:
+            if not self._matches_step(self._steps[step_index], ancestor_tag, class_tokens, attr_map):
                 continue
             step_index += 1
             if step_index == len(self._steps) - 1:
@@ -130,13 +144,22 @@ class _MatchCollector(HTMLParser):
         return False
 
 
-def _parse_selector(selector: str) -> list[tuple[frozenset[str], dict[str, str]]]:
-    """Parse ``.a.b[attr='v'] .c`` into ancestor → target match steps."""
-    steps: list[tuple[frozenset[str], dict[str, str]]] = []
+def _parse_selector(selector: str) -> list[tuple[str | None, frozenset[str], dict[str, str]]]:
+    """Parse ``link[rel='canonical']``, ``.a.b[attr='v'] .c`` into match steps.
+
+    Each step is ``(tag_or_None, classes, exact_attrs)``. Tag names are optional;
+    attribute selectors support exact ``[attr='v']`` only.
+    """
+    steps: list[tuple[str | None, frozenset[str], dict[str, str]]] = []
     for fragment in selector.strip().split():
         classes: set[str] = set()
         attrs: dict[str, str] = {}
         remainder = fragment
+        tag: str | None = None
+        tag_match = re.match(r"^([A-Za-z][A-Za-z0-9_-]*)", remainder)
+        if tag_match and not remainder.startswith("."):
+            tag = tag_match.group(1).lower()
+            remainder = remainder[tag_match.end() :]
         while remainder:
             if remainder.startswith("."):
                 match = re.match(r"\.([A-Za-z0-9_-]+)", remainder)
@@ -159,7 +182,7 @@ def _parse_selector(selector: str) -> list[tuple[frozenset[str], dict[str, str]]
                 continue
             msg = f"unsupported selector: {selector!r}"
             raise ValueError(msg)
-        steps.append((frozenset(classes), attrs))
+        steps.append((tag, frozenset(classes), attrs))
     if not steps:
         msg = f"unsupported selector: {selector!r}"
         raise ValueError(msg)
@@ -242,6 +265,8 @@ class SphinxProject:
         # Official MaatLog HTML default so Theme API validation hard-fails cleanly
         # for third-party themes without a final-theme manifest (no alabaster soft-skip).
         self.config.setdefault("html_theme", theme if theme is not None else "maatlog-default")
+        # Feeds default on; provide a valid base so builder-inited validation passes.
+        self.config.setdefault("html_baseurl", "https://example.test/")
         self.extensions = ["maatlog", *(extensions or ())]
         self.conf_py_prefix = conf_py_prefix
         self._monkeypatch = monkeypatch
@@ -345,6 +370,8 @@ def _merge_config(
 ) -> dict[str, object]:
     merged = dict(config or {})
     merged.setdefault("html_theme", theme if theme is not None else "maatlog-default")
+    # Feeds default on; provide a valid base so builder-inited validation passes.
+    merged.setdefault("html_baseurl", "https://example.test/")
     return merged
 
 
