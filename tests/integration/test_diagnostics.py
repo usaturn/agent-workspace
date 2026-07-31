@@ -2,22 +2,48 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from io import StringIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from conftest import SphinxFactory
 from sphinx.application import Sphinx
 
+import maatlog.feeds as feeds_mod
+import maatlog.theme_api as theme_api_mod
+from maatlog.domain import MaatlogDomain
 from maatlog.errors import Diagnostic, MaatlogBuildError, format_diagnostic, safe_value
+from maatlog.feeds import write_feeds_after_success
+from maatlog.model import Post, PublicationStatus
+from maatlog.outputs import safe_owned_path
+from maatlog.theme_api import CORE_THEME_API, ThemeApiVersion, parse_and_validate_manifest
+
+# Unit raisers call the same private raise helpers production uses (not re-implemented).
+_stage_all_xml = feeds_mod._stage_all_xml  # pyright: ignore[reportPrivateUsage]
+_StagedFeed = feeds_mod._StagedFeed  # pyright: ignore[reportPrivateUsage]
+_validate_all_xml = feeds_mod._validate_all_xml  # pyright: ignore[reportPrivateUsage]
+_validate_stylesheet = theme_api_mod._validate_stylesheet  # pyright: ignore[reportPrivateUsage]
 
 _THEME_FIXTURE_EXTENSIONS = ("fixtures.maatlog_theme_fixtures",)
 _THEME_FIXTURE_PREFIX = "import fixtures.maatlog_theme_fixtures  # noqa: F401\n"
 
-# Major fatal codes that must remain actionable in integration builds.
-# Keep in sync with production raise sites; inventory test enforces coverage.
+# Quoted ``maatlog.<area>.<name>`` strings in production sources (diagnostic codes).
+_PRODUCTION_CODE_RE = re.compile(r"""['"](maatlog\.[a-z0-9-]+\.[a-z0-9._-]+)['"]""")
+
+# Warnings / non-fatal codes that appear as string literals but are not MaatlogBuildError fatals.
+NON_FATAL_CODE_INVENTORY: frozenset[str] = frozenset(
+    {
+        "maatlog.builder.partial-support",
+    }
+)
+
+# Fatal codes that must remain actionable. Covered by Sphinx fixtures and/or unit raise paths.
+# Keep in sync with production raise sites; inventory + production-scan tests enforce coverage.
 FATAL_CODE_INVENTORY: frozenset[str] = frozenset(
     {
         "maatlog.metadata.unknown",
@@ -37,13 +63,20 @@ FATAL_CODE_INVENTORY: frozenset[str] = frozenset(
         "maatlog.datetime.order",
         "maatlog.config.invalid",
         "maatlog.feed.baseurl-required",
+        "maatlog.feed.output-unsafe",
+        "maatlog.feed.render-failed",
+        "maatlog.feed.xml-invalid",
         "maatlog.theme.api-incompatible",
         "maatlog.theme.manifest-missing",
+        "maatlog.theme.manifest-invalid",
         "maatlog.theme.block-missing",
         "maatlog.theme.template-missing",
+        "maatlog.theme.stylesheet-missing",
         "maatlog.theme.base-not-inherited",
         "maatlog.archive.option-invalid",
         "maatlog.archive.filter-undefined",
+        "maatlog.archive.output-unsafe",
+        "maatlog.domain.merge-conflict",
         "maatlog.source-date-epoch.invalid",
     }
 )
@@ -298,7 +331,9 @@ def test_fatal_diagnostic_has_location_field_and_expected(
     primary = matching[0]
     assert primary.field == field
     assert primary.expected is not None
-    # Prefer a source path or a theme/config source name when available.
+    # Document diagnostics require a source path. Multi-location messages may
+    # embed paths in the summary (e.g. slug.duplicate "found in …"). Config /
+    # env diagnostics may omit source when the field names the setting.
     assert (
         primary.source is not None
         or "found in" in primary.message
@@ -307,17 +342,216 @@ def test_fatal_diagnostic_has_location_field_and_expected(
             "html_baseurl",
             "maatlog_page_size",
             "SOURCE_DATE_EPOCH",
-            "maatlog-slug",
         }
     )
 
 
+def _assert_format_diagnostic_contract(error: MaatlogBuildError, *, code: str, field: str) -> Diagnostic:
+    """Shared assertions for ERROR / field / expected on a raised fatal code."""
+    text = str(error)
+    assert f"[{code}]" in text
+    assert f"field={field}" in text
+    assert "expected=" in text
+    assert "ERROR:" in text
+    matching = [item for item in error.diagnostics if item.code == code]
+    assert matching, f"no diagnostic with code {code}"
+    primary = matching[0]
+    assert primary.field == field
+    assert primary.expected is not None
+    rendered = format_diagnostic(primary)
+    assert "ERROR:" in rendered
+    assert f"[{code}]" in rendered
+    assert f"field={field}" in rendered
+    assert "expected=" in rendered
+    return primary
+
+
+class _FakeEnv:
+    def __init__(self) -> None:
+        self.domaindata: dict[str, dict[str, Any]] = {}
+
+
+def _unit_post(*, slug: str, docname: str = "post") -> Post:
+    return Post(
+        docname=docname,
+        source_path=f"{docname}.rst",
+        title=slug,
+        slug=slug,
+        published_at=datetime(2026, 7, 1, tzinfo=UTC),
+        expires_at=None,
+        tags=(),
+        categories=(),
+        authors=(),
+        excerpt=None,
+        image_uri=None,
+        canonical_url=None,
+        external_url=None,
+        status=PublicationStatus.PUBLISHED,
+    )
+
+
+def _raise_domain_merge_conflict() -> MaatlogBuildError:
+    domain = MaatlogDomain(_FakeEnv())  # type: ignore[arg-type]
+    worker = MaatlogDomain(_FakeEnv())  # type: ignore[arg-type]
+    domain.note_post(_unit_post(slug="one"))
+    worker.note_post(_unit_post(slug="two"))
+    with pytest.raises(MaatlogBuildError) as caught:
+        domain.merge(worker.data, {"post"})
+    return caught.value
+
+
+def _raise_theme_manifest_invalid() -> MaatlogBuildError:
+    with pytest.raises(MaatlogBuildError) as caught:
+        parse_and_validate_manifest(
+            {},
+            core_api=ThemeApiVersion(major=1, minor=0),
+            theme_name="demo-theme",
+        )
+    return caught.value
+
+
+def _raise_theme_stylesheet_missing() -> MaatlogBuildError:
+    with pytest.raises(MaatlogBuildError) as caught:
+        _validate_stylesheet(
+            [],
+            theme_name="no-css-theme",
+            inheritance_chain=("no-css-theme",),
+            theme_api=CORE_THEME_API,
+        )
+    return caught.value
+
+
+def _raise_archive_output_unsafe(tmp_path: Path) -> MaatlogBuildError:
+    with pytest.raises(MaatlogBuildError) as caught:
+        safe_owned_path(tmp_path, PurePosixPath("../escape.html"))
+    return caught.value
+
+
+def _raise_feed_output_unsafe(tmp_path: Path) -> MaatlogBuildError:
+    with pytest.raises(MaatlogBuildError) as caught:
+        _stage_all_xml(tmp_path, [("../escape.xml", b"<feed xmlns='http://www.w3.org/2005/Atom'/>")])
+    return caught.value
+
+
+def _raise_feed_xml_invalid(tmp_path: Path) -> MaatlogBuildError:
+    temp = tmp_path / "bad-feed.tmp"
+    temp.write_bytes(b"<<<not-xml")
+    staged = _StagedFeed(relative_path="atom.xml", target=tmp_path / "atom.xml", temp=temp)
+    with pytest.raises(MaatlogBuildError) as caught:
+        _validate_all_xml([staged])
+    return caught.value
+
+
+def _raise_feed_render_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MaatlogBuildError:
+    import maatlog.feeds as feeds_mod
+    import maatlog.html_metadata as html_metadata_mod
+
+    outdir = tmp_path / "out"
+    doctreedir = tmp_path / "doctrees"
+    outdir.mkdir()
+    doctreedir.mkdir()
+    domain = SimpleNamespace(data={"generated_outputs": {"pages": set(), "feeds": set()}})
+
+    def get_domain(_name: str) -> SimpleNamespace:
+        return domain
+
+    def always_true(_value: object) -> bool:
+        return True
+
+    def fail_project_feeds(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("forced render failure")
+
+    app = SimpleNamespace(
+        builder=SimpleNamespace(name="html"),
+        env=SimpleNamespace(get_domain=get_domain),
+        outdir=str(outdir),
+        doctreedir=str(doctreedir),
+    )
+    monkeypatch.setattr(feeds_mod, "is_html_archive_builder", always_true)
+    monkeypatch.setattr(html_metadata_mod, "discovery_feeds_enabled", always_true)
+    monkeypatch.setattr(feeds_mod, "project_feeds", fail_project_feeds)
+    with pytest.raises(MaatlogBuildError) as caught:
+        write_feeds_after_success(app, None)  # type: ignore[arg-type]
+    return caught.value
+
+
+# Production raise paths exercised at unit level (Sphinx fixtures are hard / redundant).
+# Each entry: (code, field, kind) where kind selects the raiser implementation.
+UNIT_FATAL_CASES: tuple[tuple[str, str, str], ...] = (
+    ("maatlog.domain.merge-conflict", "docname", "merge"),
+    ("maatlog.theme.manifest-invalid", "api", "manifest"),
+    ("maatlog.theme.stylesheet-missing", "stylesheet", "stylesheet"),
+    ("maatlog.archive.output-unsafe", "path", "archive-unsafe"),
+    ("maatlog.feed.output-unsafe", "path", "feed-unsafe"),
+    ("maatlog.feed.xml-invalid", "path", "feed-xml"),
+    ("maatlog.feed.render-failed", "feeds", "feed-render"),
+)
+
+
+def _raise_unit_fatal(
+    kind: str,
+    *,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> MaatlogBuildError:
+    if kind == "merge":
+        return _raise_domain_merge_conflict()
+    if kind == "manifest":
+        return _raise_theme_manifest_invalid()
+    if kind == "stylesheet":
+        return _raise_theme_stylesheet_missing()
+    if kind == "archive-unsafe":
+        return _raise_archive_output_unsafe(tmp_path)
+    if kind == "feed-unsafe":
+        return _raise_feed_output_unsafe(tmp_path)
+    if kind == "feed-xml":
+        return _raise_feed_xml_invalid(tmp_path)
+    if kind == "feed-render":
+        return _raise_feed_render_failed(tmp_path, monkeypatch)
+    msg = f"unknown unit fatal kind: {kind}"
+    raise AssertionError(msg)
+
+
+@pytest.mark.parametrize(("code", "field", "kind"), UNIT_FATAL_CASES)
+def test_unit_fatal_raise_satisfies_format_diagnostic_contract(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    code: str,
+    field: str,
+    kind: str,
+) -> None:
+    error = _raise_unit_fatal(kind, tmp_path=tmp_path, monkeypatch=monkeypatch)
+    primary = _assert_format_diagnostic_contract(error, code=code, field=field)
+    # merge-conflict is a document diagnostic and must carry source.
+    if code == "maatlog.domain.merge-conflict":
+        assert primary.source is not None
+
+
 def test_fatal_code_inventory_is_covered() -> None:
-    covered = {case["code"] for case in DIAGNOSTIC_CASES.values()}
+    covered = {case["code"] for case in DIAGNOSTIC_CASES.values()} | {code for code, _field, _kind in UNIT_FATAL_CASES}
     missing = sorted(FATAL_CODE_INVENTORY - covered)
-    assert missing == [], f"inventory codes without fixtures: {missing}"
+    assert missing == [], f"inventory codes without fixtures/unit raisers: {missing}"
     extra = sorted(covered - FATAL_CODE_INVENTORY)
-    assert extra == [], f"fixture codes missing from inventory: {extra}"
+    assert extra == [], f"fixture/unit codes missing from inventory: {extra}"
+
+
+def _discover_production_codes() -> set[str]:
+    """Collect quoted ``maatlog.<area>.<name>`` codes under ``src/maatlog``."""
+    root = Path(__file__).resolve().parents[2] / "src" / "maatlog"
+    codes: set[str] = set()
+    for path in root.rglob("*.py"):
+        codes.update(_PRODUCTION_CODE_RE.findall(path.read_text(encoding="utf-8")))
+    return codes
+
+
+def test_fatal_inventory_covers_production_codes() -> None:
+    """Inventory must include every production fatal code discovered via source scan."""
+    production_fatal = _discover_production_codes() - NON_FATAL_CODE_INVENTORY
+    missing = sorted(production_fatal - FATAL_CODE_INVENTORY)
+    assert missing == [], f"production fatal codes missing from inventory: {missing}"
+    # Inventory may only list real production codes (or known non-fatals excluded above).
+    extra = sorted(FATAL_CODE_INVENTORY - production_fatal)
+    assert extra == [], f"inventory codes not found in production sources: {extra}"
 
 
 def test_multi_error_order_is_deterministic(make_sphinx: SphinxFactory) -> None:
