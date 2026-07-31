@@ -1,6 +1,5 @@
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
-from types import MappingProxyType
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
@@ -16,7 +15,9 @@ _AXIS_METADATA_FIELD = {
 
 
 class DomainIndex(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
+    """Pickle-friendly domain index (plain dicts; model itself is frozen)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     docname_by_slug: Mapping[str, str]
     members: Mapping[TaxonomyAxis, Mapping[str, tuple[str, ...]]]
@@ -25,27 +26,25 @@ class DomainIndex(BaseModel):
 
     @field_validator("docname_by_slug")
     @classmethod
-    def _freeze_docname_by_slug(cls, value: Mapping[str, str]) -> Mapping[str, str]:
-        return MappingProxyType(dict(value))
+    def _copy_docname_by_slug(cls, value: Mapping[str, str]) -> dict[str, str]:
+        # Plain dict so Sphinx can pickle domaindata; frozen model blocks field reassignment.
+        return dict(value)
 
     @field_validator("members")
     @classmethod
-    def _freeze_members(
+    def _copy_members(
         cls, value: Mapping[TaxonomyAxis, Mapping[str, tuple[str, ...]]]
-    ) -> Mapping[TaxonomyAxis, Mapping[str, tuple[str, ...]]]:
-        return MappingProxyType(
-            {
-                axis: MappingProxyType({key: tuple(slugs) for key, slugs in mapping.items()})
-                for axis, mapping in value.items()
-            }
-        )
+    ) -> dict[TaxonomyAxis, dict[str, tuple[str, ...]]]:
+        return {
+            axis: {key: tuple(slugs) for key, slugs in mapping.items()} for axis, mapping in value.items()
+        }
 
     @field_validator("labels")
     @classmethod
-    def _freeze_labels(
+    def _copy_labels(
         cls, value: Mapping[TaxonomyAxis, Mapping[str, str]]
-    ) -> Mapping[TaxonomyAxis, Mapping[str, str]]:
-        return MappingProxyType({axis: MappingProxyType(dict(mapping)) for axis, mapping in value.items()})
+    ) -> dict[TaxonomyAxis, dict[str, str]]:
+        return {axis: dict(mapping) for axis, mapping in value.items()}
 
 
 def published_sort_key(post: Post) -> tuple[float, str, str]:

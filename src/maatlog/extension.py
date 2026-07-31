@@ -1,12 +1,15 @@
 import os
+from collections.abc import Collection
 from datetime import UTC, datetime
+from typing import cast
 
 from sphinx.application import Sphinx
 from sphinx.config import Config
+from sphinx.environment import BuildEnvironment
 from sphinx.util.typing import ExtensionMetadata
 
 from .clock import resolve_build_time
-from .config import register_config
+from .config import MaatlogConfig, register_config
 from .domain import MaatlogDomain
 from .metadata import capture_source, cleanup_sources, collect_post
 
@@ -17,6 +20,27 @@ def initialize_build_time(app: Sphinx, config: Config) -> None:
         app.__dict__["_maatlog_build_time"] = resolve_build_time(os.environ, lambda: datetime.now(UTC))
 
 
+def purge_doc(app: Sphinx, env: BuildEnvironment, docname: str) -> None:
+    del app
+    cast(MaatlogDomain, env.get_domain("maatlog")).clear_doc(docname)
+
+
+def merge_info(
+    app: Sphinx,
+    env: BuildEnvironment,
+    docnames: Collection[str],
+    other: BuildEnvironment,
+) -> None:
+    del app
+    domain = cast(MaatlogDomain, env.get_domain("maatlog"))
+    other_domain = cast(MaatlogDomain, other.get_domain("maatlog"))
+    domain.merge(other_domain.data, docnames)
+
+
+def finalize_domain(app: Sphinx, env: BuildEnvironment) -> None:
+    cast(MaatlogDomain, env.get_domain("maatlog")).finalize(MaatlogConfig.from_sphinx(app.config))
+
+
 def setup(app: Sphinx) -> ExtensionMetadata:
     app.require_sphinx("9.1")
     app.setup_extension("myst_parser")
@@ -25,6 +49,9 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("config-inited", initialize_build_time)
     app.connect("source-read", capture_source, priority=999)
     app.connect("doctree-read", collect_post, priority=100)
+    app.connect("env-purge-doc", purge_doc)
+    app.connect("env-merge-info", merge_info)
+    app.connect("env-updated", finalize_domain)
     app.connect("build-finished", cleanup_sources)
     return {
         "version": "0.1.0",

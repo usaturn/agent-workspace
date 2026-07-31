@@ -10,7 +10,7 @@ from maatlog.model import PublicationStatus
 RST_POST = """:maatlog-post: true
 :maatlog-published-at: 2026-07-31T09:00:00Z
 :maatlog-expires-at: 2026-08-02T09:00:00Z
-:maatlog-slug: sphinx-extension
+:maatlog-slug: sphinx-extension-rst
 :maatlog-tags: sphinx, python
 :maatlog-categories: engineering
 :maatlog-authors: alice
@@ -27,7 +27,7 @@ MYST_POST = """---
 maatlog-post: true
 maatlog-published-at: 2026-07-31T09:00:00Z
 maatlog-expires-at: 2026-08-02T09:00:00Z
-maatlog-slug: sphinx-extension
+maatlog-slug: sphinx-extension-md
 maatlog-tags: [sphinx, python]
 maatlog-categories: [engineering]
 maatlog-authors: [alice]
@@ -48,9 +48,10 @@ def test_rst_and_myst_produce_equal_posts(make_sphinx: SphinxFactory) -> None:
     posts = app.env.get_domain("maatlog").data["posts_by_docname"]
     rst_post = posts["rst-post"]
     md_post = posts["md-post"]
-    assert rst_post.model_copy(update={"docname": "same", "source_path": "same"}) == md_post.model_copy(
-        update={"docname": "same", "source_path": "same"}
-    )
+    # Slugs differ so finalize can index both posts; other fields must match.
+    assert rst_post.model_copy(
+        update={"docname": "same", "source_path": "same", "slug": "same"}
+    ) == md_post.model_copy(update={"docname": "same", "source_path": "same", "slug": "same"})
     assert rst_post.status is PublicationStatus.PUBLISHED
 
 

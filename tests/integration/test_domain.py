@@ -1,7 +1,13 @@
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
 from conftest import SphinxFactory
 
 from maatlog.config import MaatlogConfig, TaxonomyAxis
 from maatlog.domain import MaatlogDomain
+from maatlog.errors import MaatlogBuildError
+from maatlog.model import Post, PublicationStatus
 from maatlog.taxonomy import build_domain_index
 
 
@@ -20,10 +26,10 @@ def test_domain_published_posts_returns_rebuilt_snapshot(make_sphinx: SphinxFact
     assert isinstance(domain, MaatlogDomain)
     config = MaatlogConfig.from_sphinx(app.config)
 
-    assert domain.published_posts() == ()
+    # env-updated finalizes the index during build
+    assert [post.slug for post in domain.published_posts()] == ["new", "old"]
     index = domain.rebuild_index(config)
 
-    assert [post.slug for post in domain.published_posts()] == ["new", "old"]
     assert domain.published_posts() == index.published
     assert domain.data["index"] is index
     assert index.members[TaxonomyAxis.MONTH] == {"2026-07": ("new", "old")}
@@ -100,6 +106,172 @@ def test_clear_doc_removes_post_before_reindex(make_sphinx: SphinxFactory) -> No
     assert "drop" not in domain.data["posts_by_docname"]
     assert [post.slug for post in domain.published_posts()] == ["keep"]
     assert "drop" not in index.docname_by_slug
+
+
+def test_purge_removes_post_before_reindex() -> None:
+    domain = _empty_domain()
+    config = MaatlogConfig.from_values({"maatlog_timezone": "UTC"})
+    post = _post(docname="drop", slug="drop", published_at=datetime(2026, 7, 2, tzinfo=UTC))
+
+    domain.note_post(post)
+    domain.clear_doc(post.docname)
+    domain.finalize(config)
+
+    assert post.docname not in domain.data["posts_by_docname"]
+    assert domain.published_posts() == ()
+    assert domain.data["index"] is not None
+    assert domain.data["index"].docname_by_slug == {}
+
+
+def test_merge_rejects_different_values_for_same_docname() -> None:
+    domain = _empty_domain()
+    worker = _empty_domain()
+    domain.note_post(_post(docname="post", slug="one", published_at=datetime(2026, 7, 1, tzinfo=UTC)))
+    worker.note_post(_post(docname="post", slug="two", published_at=datetime(2026, 7, 1, tzinfo=UTC)))
+
+    with pytest.raises(MaatlogBuildError, match="maatlog.domain.merge-conflict") as error:
+        domain.merge(worker.data, {"post"})
+
+    assert error.value.diagnostics[0].code == "maatlog.domain.merge-conflict"
+    assert error.value.diagnostics[0].value == repr("post")
+
+
+def test_merge_identical_values_is_idempotent() -> None:
+    domain = _empty_domain()
+    worker = _empty_domain()
+    post = _post(docname="post", slug="shared", published_at=datetime(2026, 7, 1, tzinfo=UTC))
+    domain.note_post(post)
+    worker.note_post(post)
+
+    domain.merge(worker.data, {"post"})
+    domain.merge(worker.data, {"post"})
+
+    assert domain.data["posts_by_docname"]["post"] == post
+    assert domain.data["index"] is None
+
+
+def test_merge_imports_worker_only_docnames() -> None:
+    domain = _empty_domain()
+    worker = _empty_domain()
+    keep = _post(docname="keep", slug="keep", published_at=datetime(2026, 7, 1, tzinfo=UTC))
+    imported = _post(docname="imported", slug="imported", published_at=datetime(2026, 7, 2, tzinfo=UTC))
+    ignored = _post(docname="ignored", slug="ignored", published_at=datetime(2026, 7, 3, tzinfo=UTC))
+    domain.note_post(keep)
+    worker.note_post(imported)
+    worker.note_post(ignored)
+
+    domain.merge(worker.data, {"imported"})
+
+    assert set(domain.data["posts_by_docname"]) == {"keep", "imported"}
+    assert domain.data["posts_by_docname"]["imported"] == imported
+
+
+def test_finalize_builds_published_snapshot() -> None:
+    domain = _empty_domain()
+    config = MaatlogConfig.from_values({"maatlog_timezone": "UTC"})
+    domain.note_post(
+        _post(
+            docname="old",
+            slug="old",
+            published_at=datetime(2026, 7, 1, tzinfo=UTC),
+            status=PublicationStatus.PUBLISHED,
+        )
+    )
+    domain.note_post(
+        _post(
+            docname="new",
+            slug="new",
+            published_at=datetime(2026, 7, 20, tzinfo=UTC),
+            status=PublicationStatus.PUBLISHED,
+        )
+    )
+    domain.note_post(
+        _post(
+            docname="draft",
+            slug="draft",
+            published_at=None,
+            status=PublicationStatus.DRAFT,
+        )
+    )
+
+    index = domain.finalize(config)
+
+    assert [post.slug for post in domain.published_posts()] == ["new", "old"]
+    assert domain.published_posts() == index.published
+    assert domain.data["index"] is index
+    assert index.docname_by_slug == {"draft": "draft", "new": "new", "old": "old"}
+
+
+def test_note_post_and_clear_doc_invalidate_stored_index() -> None:
+    domain = _empty_domain()
+    config = MaatlogConfig.from_values({"maatlog_timezone": "UTC"})
+    first = _post(docname="a", slug="a", published_at=datetime(2026, 7, 1, tzinfo=UTC))
+    second = _post(docname="b", slug="b", published_at=datetime(2026, 7, 2, tzinfo=UTC))
+
+    domain.note_post(first)
+    domain.finalize(config)
+    assert domain.data["index"] is not None
+
+    domain.note_post(second)
+    assert domain.data["index"] is None
+
+    domain.finalize(config)
+    assert domain.data["index"] is not None
+
+    domain.clear_doc("a")
+    assert domain.data["index"] is None
+
+
+def test_finalize_runs_during_sphinx_build(make_sphinx: SphinxFactory) -> None:
+    app = make_sphinx(
+        files={
+            "live.rst": _rst_post(slug="live", published_at="2026-07-01T00:00:00Z"),
+            "draft.rst": _rst_post(slug="draft", published_at=None),
+        },
+        config={"maatlog_timezone": "UTC"},
+    )
+    app.build()
+
+    domain = app.env.get_domain("maatlog")
+    assert isinstance(domain, MaatlogDomain)
+    assert domain.data["index"] is not None
+    assert [post.slug for post in domain.published_posts()] == ["live"]
+
+
+class _FakeEnv:
+    def __init__(self) -> None:
+        self.domaindata: dict[str, dict[str, Any]] = {}
+
+
+def _empty_domain() -> MaatlogDomain:
+    return MaatlogDomain(_FakeEnv())  # type: ignore[arg-type]
+
+
+def _post(
+    *,
+    docname: str,
+    slug: str,
+    published_at: datetime | None,
+    status: PublicationStatus | None = None,
+) -> Post:
+    if status is None:
+        status = PublicationStatus.DRAFT if published_at is None else PublicationStatus.PUBLISHED
+    return Post(
+        docname=docname,
+        source_path=f"{docname}.rst",
+        title=slug,
+        slug=slug,
+        published_at=published_at,
+        expires_at=None,
+        tags=(),
+        categories=(),
+        authors=(),
+        excerpt=None,
+        image_uri=None,
+        canonical_url=None,
+        external_url=None,
+        status=status,
+    )
 
 
 def _rst_post(

@@ -12,6 +12,7 @@ from sphinx.util import logging
 
 from ._myst_compat import read_typed_frontmatter
 from .config import TAXONOMY_KEY_PATTERN, MaatlogConfig
+from .domain import MaatlogDomain
 from .errors import Diagnostic, MaatlogBuildError, format_diagnostic
 from .images import (
     IMAGE_INVALID_EXPECTED,
@@ -193,11 +194,11 @@ def collect_post(app: Sphinx, doctree: nodes.document) -> None:
             LOGGER.error(format_diagnostic(diagnostic), location=location)
         raise
 
-    posts = cast(dict[str, Post], app.env.get_domain("maatlog").data["posts_by_docname"])
+    domain = cast(MaatlogDomain, app.env.get_domain("maatlog"))
     if post is None:
-        posts.pop(docname, None)
+        domain.clear_doc(docname)
     else:
-        posts[docname] = post
+        domain.note_post(post)
 
 
 def capture_source(app: Sphinx, docname: str, source: list[str]) -> None:
