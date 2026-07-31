@@ -9,9 +9,10 @@ from typing import Any, cast
 
 from docutils import nodes
 from docutils.parsers.rst import directives
-from sphinx import addnodes
 from sphinx.application import Sphinx
+from sphinx.builders import Builder
 from sphinx.util.docutils import SphinxDirective
+from sphinx.util.nodes import make_refnode
 from sphinx.writers.html5 import HTML5Translator
 from sphinx.writers.latex import LaTeXTranslator
 from sphinx.writers.text import TextTranslator
@@ -24,6 +25,12 @@ from .views import image_url_for, post_card_view, relative_page_url_for
 
 _MONTH_PATTERN = re.compile(r"\d{4}-(0[1-9]|1[0-2])\Z")
 _POST_CARD_TEMPLATE = "maatlog/components/post-card.html"
+# Plural option / field names → singular axis label for diagnostics.
+_AXIS_SINGULAR: Mapping[str, str] = {
+    "tags": "tag",
+    "categories": "category",
+    "authors": "author",
+}
 
 
 class post_list(nodes.General, nodes.Element):
@@ -168,6 +175,10 @@ def process_post_list_nodes(app: Sphinx, doctree: nodes.document, docname: str) 
 
     HTML builders keep the node for the HTML visitor (post-card render). Other
     builders replace it with a standard bullet list of titles and references.
+
+    Runs on ``doctree-resolved`` (after Sphinx xref resolution), so internal
+    posts must become concrete ``nodes.reference`` via ``make_refnode`` rather
+    than late ``pending_xref`` nodes that would never resolve.
     """
     domain = app.env.get_domain("maatlog")
     published = cast(tuple[Post, ...], domain.published_posts())  # type: ignore[attr-defined]
@@ -183,7 +194,7 @@ def process_post_list_nodes(app: Sphinx, doctree: nodes.document, docname: str) 
         if is_html:
             node["maatlog_posts"] = matched
             continue
-        node.replace_self(_bullet_list_for_posts(matched, from_docname=docname))
+        node.replace_self(_bullet_list_for_posts(matched, builder=app.builder, from_docname=docname))
 
 
 def html_visit_post_list(self: HTML5Translator, node: post_list) -> None:
@@ -252,7 +263,12 @@ def _escape_html(value: str) -> str:
     return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
-def _bullet_list_for_posts(posts: Sequence[Post], *, from_docname: str) -> nodes.Node:
+def _bullet_list_for_posts(
+    posts: Sequence[Post],
+    *,
+    builder: Builder,
+    from_docname: str,
+) -> nodes.Node:
     if not posts:
         return nodes.bullet_list()
 
@@ -264,16 +280,17 @@ def _bullet_list_for_posts(posts: Sequence[Post], *, from_docname: str) -> nodes
             ref = nodes.reference("", post.title, refuri=post.external_url)
             para += ref
         else:
-            xref = addnodes.pending_xref(
-                "",
-                refdomain="maatlog",
-                reftype="post",
-                reftarget=post.slug,
-                refdoc=from_docname,
-                refexplicit=True,
+            # Concrete internal link — pending_xref is already past resolution.
+            contnode = nodes.inline("", post.title)
+            ref = make_refnode(
+                builder,
+                from_docname,
+                post.docname,
+                None,
+                contnode,
+                post.title,
             )
-            xref += nodes.inline("", post.title)
-            para += xref
+            para += ref
         if post.published_at is not None:
             para += nodes.Text(f" ({post.published_at.isoformat()})")
         item += para
@@ -375,12 +392,13 @@ def _validate_allowlists(
     for field, values, allowlist in checks:
         if not values or allowlist is None:
             continue
+        axis_name = _AXIS_SINGULAR[field]
         for taxonomy_id in values:
             if taxonomy_id not in allowlist:
                 diagnostics.append(
                     Diagnostic(
                         code="maatlog.archive.filter-undefined",
-                        message=f"Undefined {field.rstrip('s')} ID in post-list",
+                        message=f"Undefined {axis_name} ID in post-list",
                         source=source,
                         line=line,
                         field=field,

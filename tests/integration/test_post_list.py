@@ -105,6 +105,7 @@ Root
    :hidden:
 
    only
+   draft
 """,
         "only.md": """---
 maatlog-post: true
@@ -114,12 +115,23 @@ maatlog-tags: [present]
 ---
 # Only
 """,
+        "draft.md": """---
+maatlog-post: true
+maatlog-slug: draft-secret
+maatlog-tags: [missing]
+---
+# Draft Secret Title
+""",
     }
     result = make_project(files=files, builder="html").build()
     page = result.html("index.html")
     assert page.select_one(".maatlog-post-list") is not None
     assert page.select(".maatlog-post-list .maatlog-post-card") == []
-    assert "draft" not in page.text.lower() or "unpublished" not in page.text.lower()
+    # Empty list must not disclose unpublished posts (draft matches the filter tag).
+    lower = page.text.lower()
+    assert "draft secret" not in lower
+    assert "draft-secret" not in lower
+    assert "unpublished" not in lower
 
 
 def test_post_list_non_html_bullet_list(make_project: ProjectFactory) -> None:
@@ -134,6 +146,28 @@ def test_post_list_non_html_bullet_list(make_project: ProjectFactory) -> None:
     assert re.search(r"^\*\s+Second", text, re.MULTILINE)
     assert not re.search(r"^\*\s+Third", text, re.MULTILINE)
     assert not re.search(r"^\*\s+Draft", text, re.MULTILINE)
+
+
+def test_post_list_non_html_internal_titles_are_references(make_sphinx: SphinxFactory) -> None:
+    """Non-HTML post-list items must be concrete references (not late pending_xref)."""
+    from docutils import nodes
+    from sphinx import addnodes
+
+    app = make_sphinx(files=POST_LIST_PROJECT, builder="text")
+    app.build()
+    doctree = app.env.get_and_resolve_doctree("index", app.builder, tags=app.builder.tags)
+
+    for title in ("First", "Second"):
+        refs = [n for n in doctree.findall(nodes.reference) if n.astext() == title]
+        assert refs, f"{title!r} must appear as nodes.reference after non-HTML projection"
+        assert all(ref.get("internal") or ref.get("refuri") for ref in refs)
+
+    pending_post = [
+        n
+        for n in doctree.findall(addnodes.pending_xref)
+        if n.get("refdomain") == "maatlog" and n.get("reftarget") in {"first", "second"}
+    ]
+    assert not pending_post, "post-list must not leave unresolved pending_xref for listed posts"
 
 
 def test_post_list_unknown_option_fails(make_sphinx: SphinxFactory) -> None:
@@ -205,7 +239,29 @@ Root
     diagnostic = error.value.diagnostics[0]
     assert diagnostic.code == "maatlog.archive.filter-undefined"
     assert diagnostic.field == "tags"
+    assert diagnostic.message == "Undefined tag ID in post-list"
     assert diagnostic.line is not None
+
+
+def test_post_list_undefined_category_message_uses_singular(make_sphinx: SphinxFactory) -> None:
+    body = """\
+Root
+====
+
+.. maatlog:post-list::
+   :categories: missing
+"""
+    app = make_sphinx(
+        files={"index.rst": body},
+        config={"maatlog_categories": {"engineering": "Engineering"}},
+    )
+    with pytest.raises(MaatlogBuildError) as error:
+        app.build()
+    diagnostic = error.value.diagnostics[0]
+    assert diagnostic.code == "maatlog.archive.filter-undefined"
+    assert diagnostic.field == "categories"
+    assert diagnostic.message == "Undefined category ID in post-list"
+    assert "categorie" not in diagnostic.message
 
 
 def test_post_page_has_neighbors_and_sidebar(make_project: ProjectFactory) -> None:
