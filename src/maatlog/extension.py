@@ -8,6 +8,7 @@ from sphinx.util.typing import ExtensionMetadata
 from .clock import resolve_build_time
 from .config import register_config
 from .domain import MaatlogDomain
+from .metadata import collect_post
 
 
 def initialize_build_time(app: Sphinx, config: Config) -> None:
@@ -22,6 +23,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.add_domain(MaatlogDomain)
     register_config(app)
     app.connect("config-inited", initialize_build_time)
+    app.connect("doctree-read", collect_post, priority=100)
     return {
         "version": "0.1.0",
         "env_version": 1,

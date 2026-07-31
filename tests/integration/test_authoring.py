@@ -1,0 +1,186 @@
+from pathlib import Path
+
+import pytest
+from conftest import SphinxFactory
+
+from maatlog.errors import MaatlogBuildError
+from maatlog.model import PublicationStatus
+
+RST_POST = """:maatlog-post: true
+:maatlog-published-at: 2026-07-31T09:00:00Z
+:maatlog-expires-at: 2026-08-02T09:00:00Z
+:maatlog-slug: sphinx-extension
+:maatlog-tags: sphinx, python
+:maatlog-categories: engineering
+:maatlog-authors: alice
+:maatlog-excerpt: Sphinx extension design.
+:maatlog-image: images/cover.png
+:maatlog-canonical-url: https://example.com/blog/sphinx-extension/?ref=maatlog
+:maatlog-external-url: https://publisher.example/articles/42
+
+Same title
+==========
+"""
+
+MYST_POST = """---
+maatlog-post: true
+maatlog-published-at: 2026-07-31T09:00:00Z
+maatlog-expires-at: 2026-08-02T09:00:00Z
+maatlog-slug: sphinx-extension
+maatlog-tags: [sphinx, python]
+maatlog-categories: [engineering]
+maatlog-authors: [alice]
+maatlog-excerpt: Sphinx extension design.
+maatlog-image: images/cover.png
+maatlog-canonical-url: https://example.com/blog/sphinx-extension/?ref=maatlog
+maatlog-external-url: https://publisher.example/articles/42
+---
+# Same title
+"""
+
+
+def test_rst_and_myst_produce_equal_posts(make_sphinx: SphinxFactory) -> None:
+    app = make_sphinx(files={"rst-post.rst": RST_POST, "md-post.md": MYST_POST})
+
+    app.build()
+
+    posts = app.env.get_domain("maatlog").data["posts_by_docname"]
+    rst_post = posts["rst-post"]
+    md_post = posts["md-post"]
+    assert rst_post.model_copy(update={"docname": "same", "source_path": "same"}) == md_post.model_copy(
+        update={"docname": "same", "source_path": "same"}
+    )
+    assert rst_post.status is PublicationStatus.PUBLISHED
+
+
+def test_normal_documents_coexist_without_becoming_posts(make_sphinx: SphinxFactory) -> None:
+    app = make_sphinx(
+        files={
+            "plain.rst": "Plain\n=====\n",
+            "explicit-false.md": "---\nmaatlog-post: false\n---\n# Plain too\n",
+        }
+    )
+
+    app.build()
+
+    assert app.env.get_domain("maatlog").data["posts_by_docname"] == {}
+
+
+def test_rst_accepts_docinfo_immediately_after_document_title(make_sphinx: SphinxFactory) -> None:
+    app = make_sphinx(
+        files={
+            "post.rst": "Title first\n===========\n\n:maatlog-post: true\n:maatlog-slug: title-first\n",
+        }
+    )
+
+    app.build()
+
+    post = app.env.get_domain("maatlog").data["posts_by_docname"]["post"]
+    assert post.title == "Title first"
+    assert post.slug == "title-first"
+
+
+@pytest.mark.parametrize(
+    ("body", "codes", "lines"),
+    [
+        (
+            ":maatlog-post: true\n:maatlog-slug: valid\n:maatlog-typo: value\n\nTitle\n=====\n",
+            ["maatlog.metadata.unknown"],
+            [3],
+        ),
+        (
+            ":maatlog-slug: orphan\n\nTitle\n=====\n",
+            ["maatlog.metadata.without-post"],
+            [1],
+        ),
+        (
+            ":maatlog-post: true\n\nBody without title.\n",
+            ["maatlog.metadata.required", "maatlog.metadata.required"],
+            [1, 1],
+        ),
+    ],
+)
+def test_rst_schema_diagnostics_keep_source_and_line(
+    make_sphinx: SphinxFactory,
+    body: str,
+    codes: list[str],
+    lines: list[int],
+) -> None:
+    app = make_sphinx(files={"post.rst": body})
+
+    with pytest.raises(MaatlogBuildError) as error:
+        app.build()
+
+    assert [item.code for item in error.value.diagnostics] == codes
+    assert [item.line for item in error.value.diagnostics] == lines
+    assert all(item.source is not None and item.source.endswith("post.rst") for item in error.value.diagnostics)
+
+
+def test_myst_sequences_reject_numbers_instead_of_stringifying_them(make_sphinx: SphinxFactory) -> None:
+    app = make_sphinx(
+        files={
+            "post.md": """---
+maatlog-post: true
+maatlog-slug: valid
+maatlog-tags: [python, 42]
+---
+# Title
+"""
+        }
+    )
+
+    with pytest.raises(MaatlogBuildError) as error:
+        app.build()
+
+    diagnostic = error.value.diagnostics[0]
+    assert diagnostic.code == "maatlog.metadata.type"
+    assert diagnostic.field == "maatlog-tags"
+    assert diagnostic.line == 4
+
+
+@pytest.mark.parametrize(
+    ("metadata", "expected_codes"),
+    [
+        ("maatlog-canonical-url: /relative", ["maatlog.url.invalid"]),
+        ("maatlog-external-url: https://example.com/article", ["maatlog.metadata.combination"]),
+        ("maatlog-excerpt: '   '", ["maatlog.metadata.value"]),
+    ],
+)
+def test_url_excerpt_and_external_rules(
+    make_sphinx: SphinxFactory,
+    metadata: str,
+    expected_codes: list[str],
+) -> None:
+    app = make_sphinx(
+        files={
+            "post.md": f"""---
+maatlog-post: true
+maatlog-slug: valid
+{metadata}
+---
+# Title
+"""
+        }
+    )
+
+    with pytest.raises(MaatlogBuildError) as error:
+        app.build()
+
+    assert [item.code for item in error.value.diagnostics] == expected_codes
+
+
+def test_build_replaces_existing_domain_entry_by_docname(make_sphinx: SphinxFactory) -> None:
+    app = make_sphinx(
+        files={
+            "post.rst": ":maatlog-post: true\n:maatlog-slug: first\n\nTitle\n=====\n",
+        }
+    )
+    app.build()
+    source = Path(app.srcdir) / "post.rst"
+    source.write_text(":maatlog-post: true\n:maatlog-slug: second\n\nTitle\n=====\n", encoding="utf-8")
+
+    app.builder.build_all()
+
+    posts = app.env.get_domain("maatlog").data["posts_by_docname"]
+    assert list(posts) == ["post"]
+    assert posts["post"].slug == "second"
