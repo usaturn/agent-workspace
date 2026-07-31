@@ -190,8 +190,9 @@ class SphinxProject:
         self.builder = builder
         self.source_date_epoch = source_date_epoch
         self.config = dict(config or {})
-        if theme is not None:
-            self.config.setdefault("html_theme", theme)
+        # Official MaatLog HTML default so Theme API validation hard-fails cleanly
+        # for third-party themes without a final-theme manifest (no alabaster soft-skip).
+        self.config.setdefault("html_theme", theme if theme is not None else "maatlog-default")
         self.extensions = ["maatlog", *(extensions or ())]
         self.conf_py_prefix = conf_py_prefix
         self._monkeypatch = monkeypatch
@@ -294,8 +295,7 @@ def _merge_config(
     theme: str | None,
 ) -> dict[str, object]:
     merged = dict(config or {})
-    if theme is not None:
-        merged.setdefault("html_theme", theme)
+    merged.setdefault("html_theme", theme if theme is not None else "maatlog-default")
     return merged
 
 

@@ -30,9 +30,10 @@ _THEMES_DIR = Path(__file__).resolve().parent / "themes"
 
 def _register_bundled_themes(app: Sphinx) -> None:
     """Register official MaatLog HTML themes shipped as package data."""
-    base = _THEMES_DIR / "maatlog-base"
-    if base.is_dir():
-        app.add_html_theme("maatlog-base", str(base))
+    for name in ("maatlog-base", "maatlog-default"):
+        path = _THEMES_DIR / name
+        if path.is_dir():
+            app.add_html_theme(name, str(path))
 
 
 def initialize_build_time(app: Sphinx, config: Config) -> None:

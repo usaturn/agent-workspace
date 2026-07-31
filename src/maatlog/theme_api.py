@@ -305,12 +305,9 @@ def validate_selected_theme(app: Sphinx) -> None:
 
     Non-HTML builders are skipped.
 
-    Soft-skip (intentional for this phase): when the *final* selected theme
-    root has no ``maatlog-theme.toml``, return without error so Plan 01/02 HTML
-    integration tests against stock themes (e.g. alabaster) stay green.
-    Spec hard-fail with ``maatlog.theme.manifest-missing`` is **Task 4**
-    (and/or when official themes land in Tasks 3–4). Do not raise missing here
-    yet — that would break alabaster-based HTML tests.
+    The *final* selected theme root must ship ``maatlog-theme.toml``; missing
+    manifests raise ``maatlog.theme.manifest-missing``. Parent-only manifests
+    are insufficient.
 
     When a manifest is present, it is always parsed and version-checked.
     For ``standalone`` and ``inherits-base`` themes, required templates, Jinja
@@ -333,11 +330,24 @@ def validate_selected_theme(app: Sphinx) -> None:
     theme_name = theme.name
     manifest_path = Path(theme_dirs[0]) / MANIFEST_FILENAME
     if not manifest_path.is_file():
-        # Soft-skip intentionally for stock themes (e.g. alabaster) that ship
-        # without maatlog-theme.toml. Plan 03 Task 4 will raise
-        # ``maatlog.theme.manifest-missing`` once official themes land and HTML
-        # fixtures no longer depend on bare alabaster. Do not hard-fail here.
-        return
+        raise MaatlogBuildError(
+            [
+                Diagnostic(
+                    code="maatlog.theme.manifest-missing",
+                    message=(
+                        f"Selected theme is missing {MANIFEST_FILENAME!r}"
+                        + _theme_context_suffix(
+                            inheritance_chain=inheritance_chain,
+                            core_api=CORE_THEME_API,
+                        )
+                    ),
+                    source=theme_name,
+                    field="manifest",
+                    value=None,
+                    expected=MANIFEST_FILENAME,
+                )
+            ]
+        )
 
     section = load_maatlog_section(
         manifest_path.read_text(encoding="utf-8"),

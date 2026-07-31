@@ -122,12 +122,8 @@ def test_load_maatlog_section_requires_table() -> None:
         load_maatlog_section('api = "1.0"\n')
 
 
-def test_validate_selected_theme_soft_skips_missing_manifest(tmp_path: Path) -> None:
-    """Missing maatlog-theme.toml soft-skips until Task 4 hard-fail.
-
-    Stock themes like alabaster have no MaatLog manifest; raising
-    ``maatlog.theme.manifest-missing`` here would break Plan 01/02 HTML tests.
-    """
+def test_validate_selected_theme_hard_fails_missing_manifest(tmp_path: Path) -> None:
+    """Final theme without maatlog-theme.toml raises manifest-missing."""
     theme_root = tmp_path / "alabaster"
     theme_root.mkdir()
     assert not (theme_root / "maatlog-theme.toml").exists()
@@ -136,7 +132,8 @@ def test_validate_selected_theme_soft_skips_missing_manifest(tmp_path: Path) -> 
     builder = SimpleNamespace(name="html", theme=theme)
     app = SimpleNamespace(builder=builder)
 
-    validate_selected_theme(cast(Sphinx, app))  # must not raise
+    with pytest.raises(MaatlogBuildError, match="maatlog.theme.manifest-missing"):
+        validate_selected_theme(cast(Sphinx, app))
 
 
 def test_theme_models_are_frozen_pydantic() -> None:
