@@ -1,0 +1,37 @@
+[project]
+name = "maatlog"
+version = "0.0.0"
+description = ""
+readme = "README.rst"
+requires-python = ">=3.14"
+dependencies = []
+
+[dependency-groups]
+dev = []
+
+
+[tool.ruff]
+target-version = "py314"
+exclude = [
+    ".venv",
+    ".ruff_cache"
+]
+line-length = 119
+
+[tool.ruff.lint]
+select = [
+    "F", # Flake8
+    "B", # Black
+    "I", # isort
+    "E", # error
+    "W"  # warning
+]
+ignore = []
+fixable = ["ALL"]
+
+# 自動フォーマット設定
+[tool.ruff.format]
+#quote-style = "double"
+#indent-style = "space"
+#skip-magic-trailing-comma = false
+line-ending = "auto"
