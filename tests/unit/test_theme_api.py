@@ -148,3 +148,13 @@ def test_theme_models_are_frozen_pydantic() -> None:
     with pytest.raises(ValidationError, match="Instance is frozen"):
         field_name = "major"
         setattr(version, field_name, 2)
+
+
+def test_required_contract_constants() -> None:
+    from maatlog.theme_api import REQUIRED_BLOCKS, REQUIRED_TEMPLATES
+
+    assert "maatlog/post.html" in REQUIRED_TEMPLATES
+    assert "maatlog/archive.html" in REQUIRED_TEMPLATES
+    assert len(REQUIRED_BLOCKS) == 9
+    assert "maatlog_post_body" in REQUIRED_BLOCKS
+    assert "maatlog_sidebar" in REQUIRED_BLOCKS

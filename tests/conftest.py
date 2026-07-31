@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from io import StringIO
 from pathlib import Path
 from typing import Protocol
@@ -22,6 +24,7 @@ class SphinxFactory(Protocol):
         source_date_epoch: str = "1785542400",
         config: Mapping[str, object] | None = None,
         builder: str = "html",
+        theme: str | None = None,
         extensions: Sequence[str] | None = None,
         conf_py_prefix: str = "",
         parallel: int = 0,
@@ -37,6 +40,7 @@ class ProjectFactory(Protocol):
         source_date_epoch: str = "1785542400",
         config: Mapping[str, object] | None = None,
         builder: str = "html",
+        theme: str | None = None,
         extensions: Sequence[str] | None = None,
         conf_py_prefix: str = "",
     ) -> SphinxProject: ...
@@ -74,6 +78,74 @@ class DomainSnapshot:
         )
 
 
+class _MatchCollector(HTMLParser):
+    """Collect start tags that match a simple CSS-like selector."""
+
+    def __init__(self, classes: frozenset[str], attrs: Mapping[str, str]) -> None:
+        super().__init__()
+        self._classes = classes
+        self._attrs = attrs
+        self.match: dict[str, str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        del tag
+        if self.match is not None:
+            return
+        attr_map = {name: (value or "") for name, value in attrs}
+        class_tokens = frozenset(attr_map.get("class", "").split())
+        if not self._classes.issubset(class_tokens):
+            return
+        for key, expected in self._attrs.items():
+            if attr_map.get(key) != expected:
+                return
+        self.match = attr_map
+
+
+@dataclass(frozen=True)
+class HtmlPage:
+    """Minimal HTML helper for theme contract assertions (stdlib only)."""
+
+    text: str
+
+    def select_one(self, selector: str) -> dict[str, str] | None:
+        """Return the first start-tag attributes matching a simple selector.
+
+        Supports ``.class``, ``[attr='value']`` / ``[attr="value"]``, and
+        combinations such as ``.maatlog-post[data-maatlog-component='post']``.
+        """
+        classes: set[str] = set()
+        attrs: dict[str, str] = {}
+        remainder = selector.strip()
+        while remainder:
+            if remainder.startswith("."):
+                match = re.match(r"\.([A-Za-z0-9_-]+)", remainder)
+                if not match:
+                    msg = f"unsupported selector fragment: {remainder!r}"
+                    raise ValueError(msg)
+                classes.add(match.group(1))
+                remainder = remainder[match.end() :]
+                continue
+            if remainder.startswith("["):
+                match = re.match(
+                    r"\[([A-Za-z0-9_-]+)=(['\"])(.*?)\2\]",
+                    remainder,
+                )
+                if not match:
+                    msg = f"unsupported attribute selector: {remainder!r}"
+                    raise ValueError(msg)
+                attrs[match.group(1)] = match.group(3)
+                remainder = remainder[match.end() :]
+                continue
+            msg = f"unsupported selector: {selector!r}"
+            raise ValueError(msg)
+        collector = _MatchCollector(frozenset(classes), attrs)
+        collector.feed(self.text)
+        return collector.match
+
+    def __contains__(self, item: object) -> bool:
+        return isinstance(item, str) and item in self.text
+
+
 @dataclass
 class BuildResult:
     app: Sphinx
@@ -87,6 +159,13 @@ class BuildResult:
         """Alias matching plan sketches; comparable domain projection."""
         return self.domain_snapshot(name)
 
+    def html(self, relative: str) -> HtmlPage:
+        path = Path(self.app.outdir) / relative
+        return HtmlPage(path.read_text(encoding="utf-8"))
+
+    def asset(self, relative: str) -> Path:
+        return Path(self.app.outdir) / relative
+
 
 class SphinxProject:
     """Mutable Sphinx project that supports incremental and parallel rebuilds."""
@@ -99,6 +178,7 @@ class SphinxProject:
         source_date_epoch: str = "1785542400",
         config: Mapping[str, object] | None = None,
         builder: str = "html",
+        theme: str | None = None,
         extensions: Sequence[str] | None = None,
         conf_py_prefix: str = "",
         monkeypatch: pytest.MonkeyPatch,
@@ -110,6 +190,8 @@ class SphinxProject:
         self.builder = builder
         self.source_date_epoch = source_date_epoch
         self.config = dict(config or {})
+        if theme is not None:
+            self.config.setdefault("html_theme", theme)
         self.extensions = ["maatlog", *(extensions or ())]
         self.conf_py_prefix = conf_py_prefix
         self._monkeypatch = monkeypatch
@@ -206,6 +288,17 @@ class SphinxProject:
         self._write_file("index.rst", body)
 
 
+def _merge_config(
+    config: Mapping[str, object] | None,
+    *,
+    theme: str | None,
+) -> dict[str, object]:
+    merged = dict(config or {})
+    if theme is not None:
+        merged.setdefault("html_theme", theme)
+    return merged
+
+
 def _create_sphinx_app(
     *,
     root: Path,
@@ -213,6 +306,7 @@ def _create_sphinx_app(
     source_date_epoch: str,
     config: Mapping[str, object] | None,
     builder: str,
+    theme: str | None,
     extensions: Sequence[str] | None,
     conf_py_prefix: str,
     parallel: int,
@@ -233,6 +327,7 @@ def _create_sphinx_app(
         supplied_files["index.rst"] = f"Root\n====\n\n.. toctree::\n\n{entries}\n"
 
     extension_list = ["maatlog", *(extensions or ())]
+    merged_config = _merge_config(config, theme=theme)
     config_lines = [
         conf_py_prefix.rstrip(),
         f"extensions = {list(extension_list)!r}",
@@ -240,7 +335,7 @@ def _create_sphinx_app(
         "root_doc = 'index'",
     ]
     config_lines = [line for line in config_lines if line]
-    for name, value in (config or {}).items():
+    for name, value in merged_config.items():
         config_lines.append(f"{name} = {value!r}")
     (srcdir / "conf.py").write_text("\n".join(config_lines) + "\n", encoding="utf-8")
     for name, content in supplied_files.items():
@@ -276,6 +371,7 @@ def make_sphinx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SphinxFactor
         source_date_epoch: str = "1785542400",
         config: Mapping[str, object] | None = None,
         builder: str = "html",
+        theme: str | None = None,
         extensions: Sequence[str] | None = None,
         conf_py_prefix: str = "",
         parallel: int = 0,
@@ -289,6 +385,7 @@ def make_sphinx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SphinxFactor
             source_date_epoch=source_date_epoch,
             config=config,
             builder=builder,
+            theme=theme,
             extensions=extensions,
             conf_py_prefix=conf_py_prefix,
             parallel=parallel,
@@ -309,6 +406,7 @@ def make_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ProjectFact
         source_date_epoch: str = "1785542400",
         config: Mapping[str, object] | None = None,
         builder: str = "html",
+        theme: str | None = None,
         extensions: Sequence[str] | None = None,
         conf_py_prefix: str = "",
     ) -> SphinxProject:
@@ -320,6 +418,7 @@ def make_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ProjectFact
             source_date_epoch=source_date_epoch,
             config=config,
             builder=builder,
+            theme=theme,
             extensions=extensions,
             conf_py_prefix=conf_py_prefix,
             monkeypatch=monkeypatch,

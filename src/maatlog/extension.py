@@ -1,6 +1,7 @@
 import os
 from collections.abc import Collection
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, cast
 
 from docutils import nodes
@@ -24,6 +25,14 @@ from .views import (
 )
 
 POST_TEMPLATE = "maatlog/post.html"
+_THEMES_DIR = Path(__file__).resolve().parent / "themes"
+
+
+def _register_bundled_themes(app: Sphinx) -> None:
+    """Register official MaatLog HTML themes shipped as package data."""
+    base = _THEMES_DIR / "maatlog-base"
+    if base.is_dir():
+        app.add_html_theme("maatlog-base", str(base))
 
 
 def initialize_build_time(app: Sphinx, config: Config) -> None:
@@ -97,6 +106,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.setup_extension("myst_parser")
     app.add_domain(MaatlogDomain)
     register_config(app)
+    _register_bundled_themes(app)
     app.connect("config-inited", initialize_build_time)
     app.connect("builder-inited", validate_selected_theme)
     app.connect("source-read", capture_source, priority=999)

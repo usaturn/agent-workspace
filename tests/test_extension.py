@@ -30,6 +30,9 @@ def test_setup_registers_domain_and_myst(monkeypatch: pytest.MonkeyPatch) -> Non
 
     app.add_domain.assert_called_once()
     assert calls == ["myst_parser"]
+    app.add_html_theme.assert_called()
+    theme_names = [call.args[0] for call in app.add_html_theme.call_args_list]
+    assert "maatlog-base" in theme_names
     assert metadata.get("parallel_read_safe") is True
     assert metadata.get("parallel_write_safe") is False
 

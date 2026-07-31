@@ -8,12 +8,43 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final, Never, cast
 
+from jinja2 import Environment, TemplateNotFound
+from jinja2 import nodes as jinja_nodes
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from sphinx.application import Sphinx
 
 from .errors import Diagnostic, MaatlogBuildError
 
 MANIFEST_FILENAME: Final = "maatlog-theme.toml"
+MAATLOG_BASE_THEME: Final = "maatlog-base"
+STYLESHEET_RELATIVE: Final = "static/maatlog.css"
+
+REQUIRED_TEMPLATES: Final[tuple[str, ...]] = (
+    "maatlog/post.html",
+    "maatlog/archive.html",
+    "maatlog/components/post-card.html",
+    "maatlog/components/pagination.html",
+    "maatlog/components/sidebar.html",
+    "maatlog/components/feed-links.html",
+)
+
+REQUIRED_BLOCKS: Final[tuple[str, ...]] = (
+    "maatlog_head",
+    "maatlog_post_header",
+    "maatlog_post_meta",
+    "maatlog_post_body",
+    "maatlog_post_navigation",
+    "maatlog_archive_header",
+    "maatlog_archive_items",
+    "maatlog_pagination",
+    "maatlog_sidebar",
+)
+
+# Page templates that must define (or inherit) all required blocks.
+BLOCK_PAGE_TEMPLATES: Final[tuple[str, ...]] = (
+    "maatlog/post.html",
+    "maatlog/archive.html",
+)
 
 
 class ThemeImplementation(StrEnum):
@@ -245,6 +276,30 @@ def load_maatlog_section(
     return cast(dict[str, Any], section)
 
 
+def collect_template_block_names(environment: Environment, template_name: str) -> set[str]:
+    """Collect Jinja block names from *template_name* and its extends parents."""
+    seen: set[str] = set()
+    blocks: set[str] = set()
+    pending = [template_name]
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        try:
+            source, filename, _uptodate = environment.loader.get_source(environment, name)  # type: ignore[union-attr]
+        except TemplateNotFound:
+            continue
+        ast = environment.parse(source, name, filename)
+        for node in ast.find_all(jinja_nodes.Block):
+            blocks.add(node.name)
+        for node in ast.find_all(jinja_nodes.Extends):
+            parent = node.template
+            if isinstance(parent, jinja_nodes.Const) and isinstance(parent.value, str):
+                pending.append(parent.value)
+    return blocks
+
+
 def validate_selected_theme(app: Sphinx) -> None:
     """Validate the selected HTML theme's MaatLog Theme API manifest.
 
@@ -258,6 +313,8 @@ def validate_selected_theme(app: Sphinx) -> None:
     yet — that would break alabaster-based HTML tests.
 
     When a manifest is present, it is always parsed and version-checked.
+    For ``standalone`` and ``inherits-base`` themes, required templates, Jinja
+    blocks on post/archive pages, and ``static/maatlog.css`` are also checked.
     Diagnostics include selected theme, inheritance chain, and core/theme API.
     """
     builder = app.builder
@@ -273,6 +330,7 @@ def validate_selected_theme(app: Sphinx) -> None:
         return
 
     inheritance_chain = tuple(Path(path).name for path in theme_dirs)
+    theme_name = theme.name
     manifest_path = Path(theme_dirs[0]) / MANIFEST_FILENAME
     if not manifest_path.is_file():
         # Soft-skip intentionally for stock themes (e.g. alabaster) that ship
@@ -283,15 +341,175 @@ def validate_selected_theme(app: Sphinx) -> None:
 
     section = load_maatlog_section(
         manifest_path.read_text(encoding="utf-8"),
-        theme_name=theme.name,
+        theme_name=theme_name,
         inheritance_chain=inheritance_chain,
         core_api=CORE_THEME_API,
     )
-    parse_and_validate_manifest(
+    manifest = parse_and_validate_manifest(
         section,
         core_api=CORE_THEME_API,
-        theme_name=theme.name,
+        theme_name=theme_name,
         inheritance_chain=inheritance_chain,
+    )
+
+    if manifest.implementation is ThemeImplementation.INHERITS_BASE:
+        if MAATLOG_BASE_THEME not in inheritance_chain:
+            raise MaatlogBuildError(
+                [
+                    Diagnostic(
+                        code="maatlog.theme.base-not-inherited",
+                        message=(
+                            f"Theme declares inherits-base but {MAATLOG_BASE_THEME!r} "
+                            "is not in the inheritance chain"
+                            + _theme_context_suffix(
+                                inheritance_chain=inheritance_chain,
+                                core_api=CORE_THEME_API,
+                                theme_api=manifest.api,
+                            )
+                        ),
+                        source=theme_name,
+                        field="implementation",
+                        value=manifest.implementation.value,
+                        expected=f"inheritance chain containing {MAATLOG_BASE_THEME!r}",
+                    )
+                ]
+            )
+
+    _validate_required_templates(
+        app,
+        theme_name=theme_name,
+        inheritance_chain=inheritance_chain,
+        theme_api=manifest.api,
+    )
+    _validate_required_blocks(
+        app,
+        theme_name=theme_name,
+        inheritance_chain=inheritance_chain,
+        theme_api=manifest.api,
+    )
+    _validate_stylesheet(
+        theme_dirs,
+        theme_name=theme_name,
+        inheritance_chain=inheritance_chain,
+        theme_api=manifest.api,
+    )
+
+
+def _jinja_environment(app: Sphinx) -> Environment | None:
+    templates = getattr(app.builder, "templates", None)
+    if templates is None:
+        return None
+    environment = getattr(templates, "environment", None)
+    if not isinstance(environment, Environment):
+        return None
+    return environment
+
+
+def _validate_required_templates(
+    app: Sphinx,
+    *,
+    theme_name: str,
+    inheritance_chain: Sequence[str],
+    theme_api: ThemeApiVersion,
+) -> None:
+    environment = _jinja_environment(app)
+    if environment is None:
+        return
+    for template_name in REQUIRED_TEMPLATES:
+        try:
+            environment.get_template(template_name)
+        except TemplateNotFound:
+            raise MaatlogBuildError(
+                [
+                    Diagnostic(
+                        code="maatlog.theme.template-missing",
+                        message=(
+                            f"Required theme template {template_name!r} is missing"
+                            + _theme_context_suffix(
+                                inheritance_chain=inheritance_chain,
+                                core_api=CORE_THEME_API,
+                                theme_api=theme_api,
+                            )
+                        ),
+                        source=theme_name,
+                        field="template",
+                        value=template_name,
+                        expected="resolvable via Sphinx theme loader",
+                    )
+                ]
+            ) from None
+
+
+def _validate_required_blocks(
+    app: Sphinx,
+    *,
+    theme_name: str,
+    inheritance_chain: Sequence[str],
+    theme_api: ThemeApiVersion,
+) -> None:
+    environment = _jinja_environment(app)
+    if environment is None:
+        return
+    required = set(REQUIRED_BLOCKS)
+    for template_name in BLOCK_PAGE_TEMPLATES:
+        try:
+            blocks = collect_template_block_names(environment, template_name)
+        except TemplateNotFound:
+            # template-missing already reported (or will be); skip block check.
+            continue
+        missing = sorted(required - blocks)
+        if missing:
+            raise MaatlogBuildError(
+                [
+                    Diagnostic(
+                        code="maatlog.theme.block-missing",
+                        message=(
+                            f"Required Jinja blocks missing from {template_name!r}: "
+                            f"{', '.join(missing)}"
+                            + _theme_context_suffix(
+                                inheritance_chain=inheritance_chain,
+                                core_api=CORE_THEME_API,
+                                theme_api=theme_api,
+                            )
+                        ),
+                        source=theme_name,
+                        field="block",
+                        value=",".join(missing),
+                        expected=",".join(REQUIRED_BLOCKS),
+                    )
+                ]
+            )
+
+
+def _validate_stylesheet(
+    theme_dirs: Sequence[str | Path],
+    *,
+    theme_name: str,
+    inheritance_chain: Sequence[str],
+    theme_api: ThemeApiVersion,
+) -> None:
+    for directory in theme_dirs:
+        candidate = Path(directory) / STYLESHEET_RELATIVE
+        if candidate.is_file():
+            return
+    raise MaatlogBuildError(
+        [
+            Diagnostic(
+                code="maatlog.theme.stylesheet-missing",
+                message=(
+                    f"Required stylesheet {STYLESHEET_RELATIVE!r} not found in inheritance chain"
+                    + _theme_context_suffix(
+                        inheritance_chain=inheritance_chain,
+                        core_api=CORE_THEME_API,
+                        theme_api=theme_api,
+                    )
+                ),
+                source=theme_name,
+                field="stylesheet",
+                value=STYLESHEET_RELATIVE,
+                expected="static/maatlog.css on the theme inheritance chain",
+            )
+        ]
     )
 
 
