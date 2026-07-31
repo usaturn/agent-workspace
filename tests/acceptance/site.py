@@ -499,6 +499,15 @@ class AcceptanceSite:
                 )
             return caught.value
 
+        if scenario == "missing-templates":
+            with pytest.raises((MaatlogBuildError, SphinxError)) as caught:
+                self.build(
+                    builder,
+                    theme="missing_templates",
+                    source_date_epoch=source_date_epoch,
+                )
+            return caught.value
+
         msg = f"unknown invalid scenario: {scenario}"
         raise ValueError(msg)
 

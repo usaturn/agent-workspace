@@ -317,21 +317,49 @@ def test_a10_third_party_theme(site: AcceptanceSite) -> None:
 
 
 def test_a11_theme_contract_errors(site: AcceptanceSite) -> None:
-    """A11: Theme API contract failures report version / missing contract context."""
+    """A11: Theme API failures report theme source, contract field, and core/theme API."""
+    # Theme name is the diagnostic source (``theme: ERROR: [code]``), not a
+    # substring of the code string alone (e.g. ``manifest`` in ``manifest-missing``).
     error = site.build_invalid("incompatible-theme")
     text = str(error)
-    assert "[maatlog.theme.api-incompatible]" in text
-    assert "1.0" in text
+    assert re.search(
+        r"incompatible_theme: ERROR: \[maatlog\.theme\.api-incompatible\]",
+        text,
+    )
+    assert "field=api" in text
+    assert "core_api=1.0" in text
+    assert "theme_api=2.0" in text
+    assert "value=2.0" in text
 
     missing_manifest = site.build_invalid("missing-manifest")
     manifest_text = str(missing_manifest)
-    assert "[maatlog.theme.manifest-missing]" in manifest_text
-    assert "missing_manifest" in manifest_text or "manifest" in manifest_text.lower()
+    assert re.search(
+        r"missing_manifest: ERROR: \[maatlog\.theme\.manifest-missing\]",
+        manifest_text,
+    )
+    assert "field=manifest" in manifest_text
+    assert "core_api=1.0" in manifest_text
+    assert "expected=maatlog-theme.toml" in manifest_text
 
     missing_block = site.build_invalid("missing-block")
     block_text = str(missing_block)
-    assert "[maatlog.theme.block-missing]" in block_text
-    assert "missing_block" in block_text or "block" in block_text.lower()
+    assert re.search(
+        r"missing_block: ERROR: \[maatlog\.theme\.block-missing\]",
+        block_text,
+    )
+    assert "field=block" in block_text
+    assert "core_api=1.0" in block_text
+    assert "theme_api=1.0" in block_text
+
+    missing_templates = site.build_invalid("missing-templates")
+    templates_text = str(missing_templates)
+    assert re.search(
+        r"missing_templates: ERROR: \[maatlog\.theme\.template-missing\]",
+        templates_text,
+    )
+    assert "field=template" in templates_text
+    assert "core_api=1.0" in templates_text
+    assert "theme_api=1.0" in templates_text
 
 
 @pytest.mark.parametrize("builder", ["text", "latex"])
