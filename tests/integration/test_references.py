@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 from conftest import SphinxFactory
+from docutils import nodes
 from sphinx.application import Sphinx
 
 from maatlog.config import TaxonomyAxis
@@ -15,7 +16,7 @@ def _rst_post(
     *,
     slug: str,
     title: str,
-    published_at: str = "2026-07-15T12:00:00Z",
+    published_at: str | None = "2026-07-15T12:00:00Z",
     tags: str = "sphinx",
     categories: str = "engineering",
     authors: str = "alice",
@@ -24,15 +25,16 @@ def _rst_post(
     lines = [
         ":maatlog-post: true",
         f":maatlog-slug: {slug}",
-        f":maatlog-published-at: {published_at}",
-        f":maatlog-tags: {tags}",
-        f":maatlog-categories: {categories}",
-        f":maatlog-authors: {authors}",
-        "",
-        title,
-        "=" * len(title),
-        "",
     ]
+    if published_at is not None:
+        lines.append(f":maatlog-published-at: {published_at}")
+    if tags:
+        lines.append(f":maatlog-tags: {tags}")
+    if categories:
+        lines.append(f":maatlog-categories: {categories}")
+    if authors:
+        lines.append(f":maatlog-authors: {authors}")
+    lines.extend(["", title, "=" * len(title), ""])
     if body:
         lines.append(body)
         lines.append("")
@@ -148,6 +150,110 @@ def test_non_html_taxonomy_role_becomes_label(make_sphinx: SphinxFactory) -> Non
     assert "blog/category" not in text
     assert "blog/author" not in text
     assert "blog/month" not in text
+
+    # Text output can omit URIs even for reference nodes; assert node kinds in the
+    # resolved doctree so taxonomy roles are proven to be inline labels, not links.
+    doctree = app.env.get_and_resolve_doctree(
+        "index", app.builder, tags=app.builder.tags
+    )
+    expected_labels = {
+        "Sphinx": "tag",
+        "Engineering": "category",
+        "Alice": "author",
+        "2026-07": "month",
+    }
+    taxonomy_nodes = {
+        node.astext(): node
+        for node in doctree.findall(nodes.TextElement)
+        if node.astext() in expected_labels
+    }
+    assert set(taxonomy_nodes) == set(expected_labels)
+    for label, node in taxonomy_nodes.items():
+        assert isinstance(node, nodes.inline), f"{label!r} should be inline, got {type(node)}"
+        assert not isinstance(node, nodes.reference), f"{label!r} must not be a reference"
+
+    post_nodes = [
+        node
+        for node in doctree.findall(nodes.reference)
+        if node.astext() == "Post Article"
+    ]
+    assert post_nodes, "post role should remain a reference on non-HTML builders"
+
+
+def test_unpublished_post_resolves_but_stays_out_of_inventory(
+    make_sphinx: SphinxFactory,
+) -> None:
+    """Draft posts resolve via :maatlog:post: but are excluded from inventory.
+
+    Taxonomy keys used only by drafts must neither resolve nor appear in
+    ``get_objects()``.
+    """
+    files = {
+        "index.rst": """\
+Root
+====
+
+* live: :maatlog:post:`Live Post <live-post>`
+* draft: :maatlog:post:`Draft Post <draft-post>`
+
+.. toctree::
+   :hidden:
+
+   live
+   draft
+   blog/tag/sphinx
+""",
+        "live.rst": _rst_post(
+            slug="live-post",
+            title="Live Post",
+            tags="sphinx",
+            categories="",
+            authors="",
+        ),
+        "draft.rst": _rst_post(
+            slug="draft-post",
+            title="Draft Post",
+            published_at=None,
+            tags="hidden-draft-tag",
+            categories="",
+            authors="",
+        ),
+        "blog/tag/sphinx.rst": _archive_stub("Tag sphinx"),
+    }
+    config = {
+        "maatlog_timezone": "UTC",
+        "maatlog_tags": {"sphinx": "Sphinx", "hidden-draft-tag": "Hidden Draft Tag"},
+        "maatlog_archive_docname": "blog",
+    }
+    app = make_sphinx(files=files, config=config, builder="html")
+    app.build()
+
+    domain = app.env.get_domain("maatlog")
+    assert isinstance(domain, MaatlogDomain)
+
+    draft_ref = domain.lookup("post", "draft-post")
+    assert draft_ref is not None
+    assert draft_ref.docname == "draft"
+    assert draft_ref.label == "Draft Post"
+
+    live_ref = domain.lookup("post", "live-post")
+    assert live_ref is not None
+    assert live_ref.docname == "live"
+
+    assert domain.lookup("tag", "hidden-draft-tag") is None
+    assert domain.lookup("tag", "sphinx") is not None
+
+    objects = list(domain.get_objects())
+    post_slugs = {name for name, _disp, typ, *_rest in objects if typ == "post"}
+    tag_keys = {name for name, _disp, typ, *_rest in objects if typ == "tag"}
+    assert post_slugs == {"live-post"}
+    assert "draft-post" not in post_slugs
+    assert tag_keys == {"sphinx"}
+    assert "hidden-draft-tag" not in tag_keys
+
+    html = _output_text(app, "index.html")
+    assert _href_for_text(html, "Draft Post").endswith("draft.html")
+    assert _href_for_text(html, "Live Post").endswith("live.html")
 
 
 def test_python_domain_interop(make_sphinx: SphinxFactory) -> None:
