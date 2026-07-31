@@ -2,14 +2,44 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
 import pytest
+
+from maatlog.feeds import ATOM
 
 if TYPE_CHECKING:
     from acceptance.site import AcceptanceSite
 
 UNPUBLISHED = ("draft", "scheduled", "expired")
+
+# Published-only taxonomy labels/counts on the sidebar (draft/scheduled/expired excluded).
+SIDEBAR_COUNTS = (
+    ("Sphinx", 2),
+    ("Python", 2),
+    ("Engineering", 2),
+    ("Alice", 2),
+    ("2026-08", 2),
+)
+
+# Docname stem matches maatlog-slug so Atom path-based slug inference stays stable.
+_EXTERNAL_POST = (
+    ":orphan:\n"
+    "\n"
+    ":maatlog-post: true\n"
+    ":maatlog-slug: external-post\n"
+    ":maatlog-published-at: 2026-07-15T12:00:00Z\n"
+    ":maatlog-excerpt: External acceptance summary only.\n"
+    ":maatlog-external-url: https://publisher.example/articles/acceptance\n"
+    "\n"
+    "External acceptance post\n"
+    "========================\n"
+    "\n"
+    "Hidden external body must not appear in Atom content.\n"
+)
+_EXTERNAL_POST_PATH = "posts/external-post.rst"
 
 
 def test_a01_parser_parity(site: AcceptanceSite) -> None:
@@ -74,6 +104,17 @@ def test_a03_unpublished_posts_are_excluded(site: AcceptanceSite) -> None:
             assert f"/{slug}" not in nav_text
             assert f"{slug}.html" not in nav_text
 
+    # Sidebar taxonomy counts are published-only (unpublished share the same IDs).
+    sidebar_html = result.text("posts/rst-post.html")
+    assert 'class="maatlog-sidebar"' in sidebar_html or "maatlog-sidebar" in sidebar_html
+    for label, count in SIDEBAR_COUNTS:
+        assert re.search(rf">{re.escape(label)}</a>\s*\({count}\)", sidebar_html), (
+            f"expected sidebar count {label} ({count}) excluding unpublished"
+        )
+    # Counts must not inflate to include draft/scheduled/expired (would be 3+).
+    for label, _count in SIDEBAR_COUNTS:
+        assert not re.search(rf">{re.escape(label)}</a>\s*\([3-9]|\d{{2,}}\)", sidebar_html)
+
     for atom_path in (
         "blog/atom.xml",
         "blog/tag/sphinx/atom.xml",
@@ -88,7 +129,7 @@ def test_a03_unpublished_posts_are_excluded(site: AcceptanceSite) -> None:
 
 
 def test_a04_invalid_metadata_is_actionable(site: AcceptanceSite) -> None:
-    """A4: duplicate slug fails with stable code and source location."""
+    """A4: duplicate slug and schema violations fail with location, field, expected."""
     error = site.build_invalid("duplicate-slug")
     text = str(error)
     assert "[maatlog.slug.duplicate]" in text
@@ -96,6 +137,27 @@ def test_a04_invalid_metadata_is_actionable(site: AcceptanceSite) -> None:
     assert "rst-post.rst" in text
     assert "field=maatlog-slug" in text
     assert "expected=" in text
+    assert "ERROR:" in text
+
+    # Schema violations use the stable ``source:line: ERROR: [code]`` form.
+    slug_error = site.build_invalid("invalid-slug")
+    slug_text = str(slug_error)
+    assert re.search(
+        r"posts/bad-slug\.rst:\d+: ERROR: \[maatlog\.slug\.invalid\]",
+        slug_text,
+    )
+    assert "field=maatlog-slug" in slug_text
+    assert "expected=" in slug_text
+    assert "NOT_VALID" in slug_text
+
+    combo_error = site.build_invalid("external-without-excerpt")
+    combo_text = str(combo_error)
+    assert re.search(
+        r"posts/external-bare\.rst:\d+: ERROR: \[maatlog\.metadata\.combination\]",
+        combo_text,
+    )
+    assert "field=maatlog-external-url" in combo_text
+    assert "expected=" in combo_text
 
 
 def test_a05_four_taxonomies_are_navigable(site: AcceptanceSite) -> None:
@@ -122,15 +184,24 @@ def test_a05_four_taxonomies_are_navigable(site: AcceptanceSite) -> None:
 
 def test_a06_global_and_taxonomy_atom(site: AcceptanceSite) -> None:
     """A6: global and taxonomy Atom feeds list only published posts with absolute URLs."""
-    result = site.build("html")
+    result = site.build(
+        "html",
+        extra_files={_EXTERNAL_POST_PATH: _EXTERNAL_POST},
+    )
     global_feed = site.atom(result, "blog/atom.xml")
-    # Equal published_at → secondary sort by slug: md-post, rst-post.
-    assert global_feed.slugs == ("md-post", "rst-post")
+    # Equal published_at → secondary sort by slug: md-post, rst-post; then older external.
+    assert global_feed.slugs == ("md-post", "rst-post", "external-post")
     assert global_feed.all_urls_absolute
+    assert global_feed.all_ids_absolute
+    for atom_id in global_feed.ids:
+        parsed = urlparse(atom_id)
+        assert parsed.scheme in {"http", "https"}
+        assert parsed.netloc
 
     tag_feed = site.atom(result, "blog/tag/sphinx/atom.xml")
     assert set(tag_feed.slugs) == {"md-post", "rst-post"}
     assert tag_feed.all_urls_absolute
+    assert tag_feed.all_ids_absolute
 
     for relative in (
         "blog/category/engineering/atom.xml",
@@ -140,6 +211,27 @@ def test_a06_global_and_taxonomy_atom(site: AcceptanceSite) -> None:
         feed = site.atom(result, relative)
         assert set(feed.slugs) == {"md-post", "rst-post"}
         assert feed.all_urls_absolute
+        assert feed.all_ids_absolute
+
+    # External post: excerpt content, related local page, absolute primary alternate.
+    external = global_feed.entry_by_slug("external-post")
+    assert external is not None
+    content = external.find(f"{{{ATOM}}}content")
+    assert content is not None
+    assert content.get("type") == "html"
+    assert content.text is not None
+    assert "External acceptance summary only" in content.text
+    assert "Hidden external body" not in content.text
+    related = [link for link in external.findall(f"{{{ATOM}}}link") if link.get("rel") == "related"]
+    assert len(related) == 1
+    assert related[0].get("href", "").startswith("https://example.test/docs/")
+    alternate = next(
+        link for link in external.findall(f"{{{ATOM}}}link") if (link.get("rel") or "alternate") == "alternate"
+    )
+    assert alternate.get("href") == "https://publisher.example/articles/acceptance"
+    entry_id = external.findtext(f"{{{ATOM}}}id")
+    assert entry_id is not None
+    assert entry_id.startswith("https://")
 
 
 def test_a07_cross_reference_integration(site: AcceptanceSite) -> None:
@@ -156,16 +248,48 @@ def test_a07_cross_reference_integration(site: AcceptanceSite) -> None:
 
 @pytest.mark.parametrize("builder", ["html", "dirhtml"])
 def test_a08_html_and_dirhtml(site: AcceptanceSite, builder: str) -> None:
-    """A8: html and dirhtml emit builder-correct posts, archives, and feeds."""
-    result = site.build(builder)
-    expected = site.expected_blog_outputs(builder)
+    """A8: html and dirhtml emit builder-correct posts, archives, feeds, and pagination."""
+    result = site.build(builder, config_overrides={"maatlog_page_size": 1})
+    expected = site.expected_blog_outputs(builder, page_size=1)
     assert expected <= result.relative_files
+
     if builder == "html":
         assert result.links_are_resolvable("blog/tag/sphinx.html")
         assert result.links_are_resolvable("posts/rst-post.html")
+        assert result.links_are_resolvable("blog/page/2.html")
+        assert result.links_are_resolvable("blog/tag/sphinx/page/2.html")
+        # Pagination chrome present on multi-page archives.
+        archive = result.html("blog.html")
+        assert archive.select_one(".maatlog-pagination")
+        assert archive.select_one(".maatlog-pagination-next")
+        page2 = result.html("blog/page/2.html")
+        assert page2.select_one(".maatlog-pagination-prev")
     else:
         assert result.links_are_resolvable("blog/tag/sphinx/index.html")
         assert result.links_are_resolvable("posts/rst-post/index.html")
+        assert result.links_are_resolvable("blog/page/2/index.html")
+        assert result.links_are_resolvable("blog/tag/sphinx/page/2/index.html")
+        archive = result.html("blog/index.html")
+        assert archive.select_one(".maatlog-pagination")
+        assert archive.select_one(".maatlog-pagination-next")
+        page2 = result.html("blog/page/2/index.html")
+        assert page2.select_one(".maatlog-pagination-prev")
+
+    # Atom entry alternate hrefs follow builder URI rules (not only inventory paths).
+    feed = site.atom(result, "blog/atom.xml")
+    assert feed.all_ids_absolute
+    assert feed.alternate_hrefs
+    for href in feed.alternate_hrefs:
+        parsed = urlparse(href)
+        assert parsed.scheme in {"http", "https"}
+        assert parsed.netloc == "example.test"
+        path = parsed.path
+        if builder == "html":
+            assert path.endswith(".html"), href
+            assert not path.endswith("/"), href
+        else:
+            assert path.endswith("/"), href
+            assert not path.endswith(".html"), href
 
 
 def test_a09_default_theme(site: AcceptanceSite) -> None:
@@ -186,14 +310,28 @@ def test_a10_third_party_theme(site: AcceptanceSite) -> None:
     page = result.html("posts/rst-post.html")
     assert page.select_one(".contract-theme-marker")
     assert result.exists("_static/maatlog.css")
+    # Registration is via add_html_theme (extension), not conf html_theme_path alone.
+    conf = (site.srcdir / "conf.py").read_text(encoding="utf-8")
+    assert "maatlog_acceptance_themes" in conf
+    assert "html_theme_path" not in conf or "html_theme_path" not in conf.split("acceptance overrides")[0]
 
 
 def test_a11_theme_contract_errors(site: AcceptanceSite) -> None:
-    """A11: incompatible Theme API major fails with version context."""
+    """A11: Theme API contract failures report version / missing contract context."""
     error = site.build_invalid("incompatible-theme")
     text = str(error)
     assert "[maatlog.theme.api-incompatible]" in text
     assert "1.0" in text
+
+    missing_manifest = site.build_invalid("missing-manifest")
+    manifest_text = str(missing_manifest)
+    assert "[maatlog.theme.manifest-missing]" in manifest_text
+    assert "missing_manifest" in manifest_text or "manifest" in manifest_text.lower()
+
+    missing_block = site.build_invalid("missing-block")
+    block_text = str(missing_block)
+    assert "[maatlog.theme.block-missing]" in block_text
+    assert "missing_block" in block_text or "block" in block_text.lower()
 
 
 @pytest.mark.parametrize("builder", ["text", "latex"])
@@ -209,6 +347,9 @@ def test_a12_non_html_builders(site: AcceptanceSite, builder: str) -> None:
         index_text = result.text("index.txt")
         assert "rst-post" in index_text or "reStructuredText" in index_text
     else:
-        # LaTeX source exists; no Atom artifacts.
+        # LaTeX source exists; no Atom artifacts; body text is present in .tex.
         tex_files = [name for name in result.relative_files if name.endswith(".tex")]
         assert tex_files
+        tex_blob = "\n".join(result.text(name) for name in tex_files)
+        assert "Body shared with the MyST twin" in tex_blob
+        assert "reStructuredText post" in tex_blob or "rst-post" in tex_blob

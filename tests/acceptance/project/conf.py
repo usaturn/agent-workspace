@@ -12,6 +12,8 @@ extensions = [
     "maatlog",
     "myst_parser",
     "sphinx.ext.autodoc",
+    # Registers contract_theme / incompatible_theme / missing_* via add_html_theme.
+    "maatlog_acceptance_themes",
 ]
 
 source_suffix = {
@@ -26,7 +28,6 @@ author = "MaatLog"
 html_theme = "maatlog-default"
 html_baseurl = "https://example.test/docs/"
 html_search_language = "ja"
-html_theme_path = ["_themes"]
 
 # Build-time clock for publication boundaries (2026-08-15T00:00:00Z).
 # Tests also set SOURCE_DATE_EPOCH; keep conf free of side effects.

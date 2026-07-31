@@ -60,6 +60,21 @@ class _HrefCollector(HTMLParser):
         self.handle_starttag(tag, attrs)
 
 
+def _is_absolute_http_url(value: str) -> bool:
+    parsed = urlparse(value)
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def _slug_from_url(href: str) -> str | None:
+    path = urlparse(href).path.rstrip("/")
+    if not path:
+        return None
+    stem = Path(path).stem
+    if stem == "index":
+        stem = Path(path).parent.name
+    return stem or None
+
+
 @dataclass(frozen=True)
 class AtomFeedView:
     """Namespace-aware projection of an Atom feed."""
@@ -76,24 +91,65 @@ class AtomFeedView:
         )
 
     @property
-    def slugs(self) -> tuple[str, ...]:
-        """Infer entry slugs from alternate HTML link path stems or entry id."""
-        result: list[str] = []
+    def ids(self) -> tuple[str, ...]:
+        """Feed-level and entry-level Atom ``id`` values (document order)."""
+        values: list[str] = []
+        feed_id = self.root.findtext(f"{{{ATOM}}}id")
+        if feed_id is not None:
+            values.append(feed_id)
         for entry in self.root.findall(f"{{{ATOM}}}entry"):
-            href = ""
+            entry_id = entry.findtext(f"{{{ATOM}}}id")
+            if entry_id is not None:
+                values.append(entry_id)
+        return tuple(values)
+
+    @property
+    def alternate_hrefs(self) -> tuple[str, ...]:
+        """Entry alternate link hrefs in document order."""
+        hrefs: list[str] = []
+        for entry in self.root.findall(f"{{{ATOM}}}entry"):
             for link in entry.findall(f"{{{ATOM}}}link"):
                 rel = link.get("rel") or "alternate"
                 if rel == "alternate":
-                    href = link.get("href") or ""
+                    href = link.get("href")
+                    if href:
+                        hrefs.append(href)
                     break
-            if not href:
-                href = entry.findtext(f"{{{ATOM}}}id") or ""
-            path = urlparse(href).path.rstrip("/")
-            stem = Path(path).stem
-            if stem == "index":
-                stem = Path(path).parent.name
-            if stem:
-                result.append(stem)
+        return tuple(hrefs)
+
+    @property
+    def slugs(self) -> tuple[str, ...]:
+        """Infer entry slugs from site path URLs (id, related, then alternate)."""
+        result: list[str] = []
+        for entry in self.root.findall(f"{{{ATOM}}}entry"):
+            candidates: list[str] = []
+            entry_id = entry.findtext(f"{{{ATOM}}}id")
+            if entry_id:
+                candidates.append(entry_id)
+            for link in entry.findall(f"{{{ATOM}}}link"):
+                rel = link.get("rel") or "alternate"
+                href = link.get("href") or ""
+                if not href:
+                    continue
+                if rel == "related":
+                    candidates.insert(0, href)
+                elif rel == "alternate":
+                    candidates.append(href)
+            slug: str | None = None
+            for href in candidates:
+                # Prefer host paths under this site (…/posts/<slug>…), not publisher URLs.
+                path = urlparse(href).path
+                if "/posts/" in path or path.rstrip("/").endswith(".html"):
+                    slug = _slug_from_url(href)
+                    if slug:
+                        break
+            if slug is None:
+                for href in candidates:
+                    slug = _slug_from_url(href)
+                    if slug:
+                        break
+            if slug:
+                result.append(slug)
         return tuple(result)
 
     @property
@@ -102,20 +158,38 @@ class AtomFeedView:
             href = element.get("href")
             if href is None:
                 continue
-            parsed = urlparse(href)
-            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            if not _is_absolute_http_url(href):
                 return False
-        # Also require absolute alternate URLs on entries.
         for entry in self.root.findall(f"{{{ATOM}}}entry"):
             for link in entry.findall(f"{{{ATOM}}}link"):
                 href = link.get("href") or ""
-                parsed = urlparse(href)
-                if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                if not _is_absolute_http_url(href):
                     return False
         return True
 
+    @property
+    def all_ids_absolute(self) -> bool:
+        """True when every feed/entry Atom ``id`` is an absolute http(s) URL."""
+        ids = self.ids
+        if not ids:
+            return False
+        return all(_is_absolute_http_url(value) for value in ids)
+
     def contains_slug(self, slug: str) -> bool:
         return slug in self.slugs or any(slug in title for title in self.titles)
+
+    def entry_by_slug(self, slug: str) -> ET.Element | None:
+        """Return the first entry whose inferred slug matches *slug*."""
+        for entry, entry_slug in zip(self.root.findall(f"{{{ATOM}}}entry"), self.slugs, strict=False):
+            if entry_slug == slug:
+                return entry
+        # Fallback: match id / link paths when slug inference order diverges.
+        for entry in self.root.findall(f"{{{ATOM}}}entry"):
+            blob_parts = [entry.findtext(f"{{{ATOM}}}id") or ""]
+            blob_parts.extend(link.get("href") or "" for link in entry.findall(f"{{{ATOM}}}link"))
+            if any(f"/{slug}" in part or part.rstrip("/").endswith(slug) for part in blob_parts):
+                return entry
+        return None
 
 
 @dataclass
@@ -312,6 +386,16 @@ class AcceptanceSite:
             exception=exception,
         )
 
+    def _reset_source(self) -> None:
+        """Restore the acceptance project sources (clears prior extra_files)."""
+        if self.srcdir.exists():
+            shutil.rmtree(self.srcdir)
+        shutil.copytree(
+            PROJECT_ROOT,
+            self.srcdir,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+
     def build_invalid(
         self,
         scenario: str,
@@ -320,6 +404,8 @@ class AcceptanceSite:
         source_date_epoch: str = DEFAULT_SOURCE_DATE_EPOCH,
     ) -> BaseException:
         """Build a known-invalid overlay and return the raised exception."""
+        # Each scenario starts from a pristine tree so prior overlays cannot leak.
+        self._reset_source()
         if scenario == "duplicate-slug":
             extra = {
                 "posts/duplicate.rst": (
@@ -336,13 +422,48 @@ class AcceptanceSite:
                     "Conflicts with rst-post.\n"
                 )
             }
-            # Ensure the new page is discoverable via toctree (orphan posts still read if linked).
-            index = (self.srcdir / "index.rst").read_text(encoding="utf-8")
-            if "posts/duplicate" not in index:
-                (self.srcdir / "index.rst").write_text(
-                    index.replace("   posts/expired\n", "   posts/expired\n   posts/duplicate\n"),
-                    encoding="utf-8",
+            with pytest.raises((MaatlogBuildError, SphinxError)) as caught:
+                self.build(
+                    builder,
+                    source_date_epoch=source_date_epoch,
+                    extra_files=extra,
                 )
+            return caught.value
+
+        if scenario == "invalid-slug":
+            extra = {
+                "posts/bad-slug.rst": (
+                    ":maatlog-post: true\n"
+                    ":maatlog-slug: NOT_VALID\n"
+                    "\n"
+                    "Bad slug post\n"
+                    "=============\n"
+                    "\n"
+                    "Schema violation for A4.\n"
+                )
+            }
+            with pytest.raises((MaatlogBuildError, SphinxError)) as caught:
+                self.build(
+                    builder,
+                    source_date_epoch=source_date_epoch,
+                    extra_files=extra,
+                )
+            return caught.value
+
+        if scenario == "external-without-excerpt":
+            extra = {
+                "posts/external-bare.rst": (
+                    ":maatlog-post: true\n"
+                    ":maatlog-slug: external-bare\n"
+                    ":maatlog-published-at: 2026-08-01T12:00:00Z\n"
+                    ":maatlog-external-url: https://publisher.example/no-excerpt\n"
+                    "\n"
+                    "External without excerpt\n"
+                    "========================\n"
+                    "\n"
+                    "Combination violation for A4.\n"
+                )
+            }
             with pytest.raises((MaatlogBuildError, SphinxError)) as caught:
                 self.build(
                     builder,
@@ -356,6 +477,24 @@ class AcceptanceSite:
                 self.build(
                     builder,
                     theme="incompatible_theme",
+                    source_date_epoch=source_date_epoch,
+                )
+            return caught.value
+
+        if scenario == "missing-manifest":
+            with pytest.raises((MaatlogBuildError, SphinxError)) as caught:
+                self.build(
+                    builder,
+                    theme="missing_manifest",
+                    source_date_epoch=source_date_epoch,
+                )
+            return caught.value
+
+        if scenario == "missing-block":
+            with pytest.raises((MaatlogBuildError, SphinxError)) as caught:
+                self.build(
+                    builder,
+                    theme="missing_block",
                     source_date_epoch=source_date_epoch,
                 )
             return caught.value
@@ -401,42 +540,64 @@ class AcceptanceSite:
         root = ET.fromstring(path.read_bytes())
         return AtomFeedView(path=path, root=root)
 
-    def expected_blog_outputs(self, builder: str) -> frozenset[str]:
-        """Minimum owned blog outputs that must exist for full HTML builders."""
+    def expected_blog_outputs(self, builder: str, *, page_size: int | None = None) -> frozenset[str]:
+        """Minimum owned blog outputs that must exist for full HTML builders.
+
+        When *page_size* is 1 (two published posts), page-2 archive paths are
+        included so pagination URI rules are exercised.
+        """
         if builder == "html":
-            return frozenset(
-                {
-                    "blog.html",
-                    "blog/atom.xml",
-                    "blog/tag/sphinx.html",
-                    "blog/tag/sphinx/atom.xml",
-                    "blog/category/engineering.html",
-                    "blog/category/engineering/atom.xml",
-                    "blog/author/alice.html",
-                    "blog/author/alice/atom.xml",
-                    "blog/month/2026-08.html",
-                    "blog/month/2026-08/atom.xml",
-                    "posts/rst-post.html",
-                    "posts/md-post.html",
-                }
-            )
+            paths = {
+                "blog.html",
+                "blog/atom.xml",
+                "blog/tag/sphinx.html",
+                "blog/tag/sphinx/atom.xml",
+                "blog/category/engineering.html",
+                "blog/category/engineering/atom.xml",
+                "blog/author/alice.html",
+                "blog/author/alice/atom.xml",
+                "blog/month/2026-08.html",
+                "blog/month/2026-08/atom.xml",
+                "posts/rst-post.html",
+                "posts/md-post.html",
+            }
+            if page_size == 1:
+                paths.update(
+                    {
+                        "blog/page/2.html",
+                        "blog/tag/sphinx/page/2.html",
+                        "blog/category/engineering/page/2.html",
+                        "blog/author/alice/page/2.html",
+                        "blog/month/2026-08/page/2.html",
+                    }
+                )
+            return frozenset(paths)
         if builder == "dirhtml":
-            return frozenset(
-                {
-                    "blog/index.html",
-                    "blog/atom.xml",
-                    "blog/tag/sphinx/index.html",
-                    "blog/tag/sphinx/atom.xml",
-                    "blog/category/engineering/index.html",
-                    "blog/category/engineering/atom.xml",
-                    "blog/author/alice/index.html",
-                    "blog/author/alice/atom.xml",
-                    "blog/month/2026-08/index.html",
-                    "blog/month/2026-08/atom.xml",
-                    "posts/rst-post/index.html",
-                    "posts/md-post/index.html",
-                }
-            )
+            paths = {
+                "blog/index.html",
+                "blog/atom.xml",
+                "blog/tag/sphinx/index.html",
+                "blog/tag/sphinx/atom.xml",
+                "blog/category/engineering/index.html",
+                "blog/category/engineering/atom.xml",
+                "blog/author/alice/index.html",
+                "blog/author/alice/atom.xml",
+                "blog/month/2026-08/index.html",
+                "blog/month/2026-08/atom.xml",
+                "posts/rst-post/index.html",
+                "posts/md-post/index.html",
+            }
+            if page_size == 1:
+                paths.update(
+                    {
+                        "blog/page/2/index.html",
+                        "blog/tag/sphinx/page/2/index.html",
+                        "blog/category/engineering/page/2/index.html",
+                        "blog/author/alice/page/2/index.html",
+                        "blog/month/2026-08/page/2/index.html",
+                    }
+                )
+            return frozenset(paths)
         msg = f"no expected blog outputs for builder {builder!r}"
         raise ValueError(msg)
 
