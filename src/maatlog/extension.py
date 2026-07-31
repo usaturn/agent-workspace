@@ -11,6 +11,12 @@ from sphinx.environment import BuildEnvironment
 from sphinx.util.typing import ExtensionMetadata
 
 from .archives import project_archives
+from .builders import (
+    BuilderCapability,
+    builder_capability,
+    is_full_html_builder,
+    warn_partial_support_once,
+)
 from .clock import resolve_build_time
 from .config import MaatlogConfig, TaxonomyAxis, register_config
 from .directives import (
@@ -112,6 +118,11 @@ def inject_maatlog_page_context(
     can resolve that template.
     """
     del templatename, doctree
+    # Full HTML only: archives / theme post template / body cache / feed discovery.
+    if builder_capability(app.builder) is not BuilderCapability.FULL_HTML:
+        context.setdefault("maatlog", as_template_mapping(empty_context()))
+        return None
+
     domain = cast(MaatlogDomain, app.env.get_domain("maatlog"))
     posts = cast(dict[str, Post], domain.data["posts_by_docname"])
     post = posts.get(pagename)
@@ -164,7 +175,12 @@ def collect_archive_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], st
 
     Builds context via :func:`archive_context` without mutating domain data.
     Always includes the all-posts archive (even when empty).
+
+    Only full HTML builders (``html`` / ``dirhtml``) collect archive pages.
     """
+    if not is_full_html_builder(app.builder):
+        return
+
     domain = cast(MaatlogDomain, app.env.get_domain("maatlog"))
     index = cast(DomainIndex | None, domain.data.get("index"))
     if index is None:
@@ -280,6 +296,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     register_config(app)
     _register_bundled_themes(app)
     app.connect("config-inited", initialize_build_time)
+    app.connect("builder-inited", warn_partial_support_once)
     app.connect("builder-inited", validate_selected_theme)
     app.connect("builder-inited", _initialize_html_metadata)
     app.connect("source-read", capture_source, priority=999)
@@ -304,6 +321,12 @@ def setup(app: Sphinx) -> ExtensionMetadata:
 
 
 def _initialize_html_metadata(app: Sphinx) -> None:
-    """Reset body cache and validate／cache html_baseurl for the current builder."""
+    """Reset body cache and validate／cache html_baseurl for the current builder.
+
+    Full HTML only; document-only and partial builders leave the cache empty
+    and never require ``html_baseurl``.
+    """
+    if not is_full_html_builder(app.builder):
+        return
     body_fragment_cache(app).by_docname.clear()
     ensure_feed_baseurl(app)

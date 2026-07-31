@@ -8,9 +8,9 @@ from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from sphinx.application import Sphinx
-from sphinx.builders import Builder
 from sphinx.environment import BuildEnvironment
 
+from .builders import is_full_html_builder
 from .config import MaatlogConfig, TaxonomyAxis
 from .errors import MaatlogBuildError
 from .feeds import feed_title
@@ -44,17 +44,20 @@ def body_fragment_cache(app: Sphinx) -> BodyFragmentCache:
 
 
 def ensure_feed_baseurl(app: Sphinx) -> str | None:
-    """Validate ``html_baseurl`` when feeds are enabled on an HTML builder.
+    """Validate ``html_baseurl`` when feeds are enabled on a full HTML builder.
 
     Stores the normalized base URL on the application for later absolute URL
     resolution. When feeds are disabled, returns a validated base URL only if
     ``html_baseurl`` is present and valid; otherwise ``None`` (relative URIs).
+
+    Document-only and partial HTML builders never require baseurl and clear any
+    cached value (feeds and HTML metadata injection are disabled for them).
     """
     config = MaatlogConfig.from_sphinx(app.config)
     raw = getattr(app.config, "html_baseurl", None)
     raw_str = raw if isinstance(raw, str) else None
 
-    if not _is_html_builder(app.builder):
+    if not is_full_html_builder(app.builder):
         app.__dict__[_BASEURL_ATTR] = None
         return None
 
@@ -86,11 +89,16 @@ def capture_internal_body(app: Sphinx, pagename: str, post: Post, context: dict[
 
     External posts never store source body fragments for feeds or the template
     view. Returns the fragment string for internal posts, else ``None``.
+
+    Body caching is a full-HTML concern (feeds / Theme API); other builders
+    skip the cache and return any available body without storing it.
     """
     body = context.get("body")
     body_html = body if isinstance(body, str) else None
     if post.external_url is not None:
         return None
+    if not is_full_html_builder(app.builder):
+        return body_html
     if body_html is not None:
         body_fragment_cache(app).by_docname[pagename] = body_html
     return body_html
@@ -213,14 +221,10 @@ def archive_feed_links(
 
 
 def discovery_feeds_enabled(app: Sphinx) -> bool:
-    """True when feed auto-discovery should be emitted (HTML + generate_feeds)."""
-    if not _is_html_builder(app.builder):
+    """True when feed auto-discovery should be emitted (full HTML + generate_feeds)."""
+    if not is_full_html_builder(app.builder):
         return False
     return MaatlogConfig.from_sphinx(app.config).generate_feeds
-
-
-def _is_html_builder(builder: Builder) -> bool:
-    return getattr(builder, "format", None) == "html"
 
 
 def _post_taxonomy_entries(

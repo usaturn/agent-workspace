@@ -127,6 +127,11 @@ def iter_inventory_objects(
 
 
 def is_html_archive_builder(builder: Any) -> bool:
-    """Return True when taxonomy roles should link to archive docnames."""
-    name = getattr(builder, "name", None)
-    return name in {"html", "dirhtml"}
+    """Return True when taxonomy roles should link to archive docnames.
+
+    Full HTML builders (``html`` / ``dirhtml``) only. Partial HTML and
+    document-only builders resolve taxonomy roles as inline labels instead.
+    """
+    from .builders import is_full_html_builder
+
+    return is_full_html_builder(builder)

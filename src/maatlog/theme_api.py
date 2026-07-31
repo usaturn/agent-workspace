@@ -94,8 +94,10 @@ def is_compatible(core: ThemeApiVersion, theme: ThemeApiVersion) -> bool:
 
 
 def is_html_theme_builder(builder: object) -> bool:
-    """Return True for builders that select an HTML theme."""
-    return getattr(builder, "name", None) in {"html", "dirhtml"}
+    """Return True when Theme API validation applies (full HTML only)."""
+    from .builders import is_full_html_builder
+
+    return is_full_html_builder(builder)
 
 
 def parse_api_version(

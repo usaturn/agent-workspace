@@ -8,6 +8,7 @@ from sphinx.application import Sphinx
 from sphinx.config import Config
 
 import maatlog
+from maatlog.builders import warn_partial_support_once
 from maatlog.config import CONFIG_VALUES, validate_config
 from maatlog.directives import process_post_list_nodes
 from maatlog.extension import (
@@ -53,6 +54,7 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
     assert connect_events == [
         "config-inited",  # validate_config
         "config-inited",  # initialize_build_time
+        "builder-inited",  # warn_partial_support_once
         "builder-inited",  # validate_selected_theme
         "builder-inited",  # html metadata / baseurl
         "source-read",
@@ -70,19 +72,20 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
     ]
     assert app.connect.call_args_list[0] == (("config-inited", validate_config), {})
     assert app.connect.call_args_list[1] == (("config-inited", initialize_build_time), {})
-    assert app.connect.call_args_list[2] == (("builder-inited", validate_selected_theme), {})
-    assert app.connect.call_args_list[4] == (("source-read", capture_source), {"priority": 999})
-    assert app.connect.call_args_list[5] == (("doctree-read", collect_post), {"priority": 100})
-    assert app.connect.call_args_list[6] == (("env-get-outdated", force_post_docs_outdated_for_feeds), {})
-    assert app.connect.call_args_list[7] == (("env-purge-doc", purge_doc), {})
-    assert app.connect.call_args_list[8] == (("env-merge-info", merge_info), {})
-    assert app.connect.call_args_list[9] == (("env-updated", finalize_domain), {})
-    assert app.connect.call_args_list[10] == (("doctree-resolved", process_post_list_nodes), {})
-    assert app.connect.call_args_list[11] == (("html-collect-pages", collect_archive_pages), {})
-    assert app.connect.call_args_list[12] == (("html-page-context", inject_maatlog_page_context), {})
-    assert app.connect.call_args_list[13] == (("build-finished", commit_page_outputs), {})
-    assert app.connect.call_args_list[14] == (("build-finished", write_feeds_after_success), {})
-    assert app.connect.call_args_list[15] == (("build-finished", cleanup_sources), {})
+    assert app.connect.call_args_list[2] == (("builder-inited", warn_partial_support_once), {})
+    assert app.connect.call_args_list[3] == (("builder-inited", validate_selected_theme), {})
+    assert app.connect.call_args_list[5] == (("source-read", capture_source), {"priority": 999})
+    assert app.connect.call_args_list[6] == (("doctree-read", collect_post), {"priority": 100})
+    assert app.connect.call_args_list[7] == (("env-get-outdated", force_post_docs_outdated_for_feeds), {})
+    assert app.connect.call_args_list[8] == (("env-purge-doc", purge_doc), {})
+    assert app.connect.call_args_list[9] == (("env-merge-info", merge_info), {})
+    assert app.connect.call_args_list[10] == (("env-updated", finalize_domain), {})
+    assert app.connect.call_args_list[11] == (("doctree-resolved", process_post_list_nodes), {})
+    assert app.connect.call_args_list[12] == (("html-collect-pages", collect_archive_pages), {})
+    assert app.connect.call_args_list[13] == (("html-page-context", inject_maatlog_page_context), {})
+    assert app.connect.call_args_list[14] == (("build-finished", commit_page_outputs), {})
+    assert app.connect.call_args_list[15] == (("build-finished", write_feeds_after_success), {})
+    assert app.connect.call_args_list[16] == (("build-finished", cleanup_sources), {})
 
 
 def test_initialize_build_time_keeps_one_build_local_value(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -106,7 +109,8 @@ def _app_with_empty_posts() -> Sphinx:
         return domain
 
     env = SimpleNamespace(get_domain=get_domain)
-    return cast(Sphinx, SimpleNamespace(env=env))
+    builder = SimpleNamespace(name="html", format="html")
+    return cast(Sphinx, SimpleNamespace(env=env, builder=builder))
 
 
 def test_inject_sets_empty_maatlog_when_missing_for_non_post() -> None:
