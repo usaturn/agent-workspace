@@ -138,7 +138,6 @@ uv.lock
 .secrets/
 
 # Development
-docs/superpowers/
 docs/reviews/
 docs_draft/
 .agents/
