@@ -75,7 +75,7 @@ def test_stale_owned_page_is_removed_after_success(make_project: ProjectFactory)
     assert page_two.exists()
 
     project.config["maatlog_page_size"] = 10
-    project._write_conf()
+    project.rewrite_conf()
     project.build(reuse_environment=True)
 
     assert not stale.exists()
@@ -91,7 +91,7 @@ def test_unowned_file_is_never_removed(make_project: ProjectFactory) -> None:
     keep.write_text("user", encoding="utf-8")
 
     project.config["maatlog_page_size"] = 10
-    project._write_conf()
+    project.rewrite_conf()
     project.build(reuse_environment=True)
 
     assert keep.read_text(encoding="utf-8") == "user"
@@ -178,7 +178,7 @@ def test_disabling_feeds_removes_previous_owned_feeds(make_project: ProjectFacto
     assert keep_page.is_file()
 
     project.config["maatlog_generate_feeds"] = False
-    project._write_conf()
+    project.rewrite_conf()
     project.build(reuse_environment=True)
 
     assert list(project.outdir.rglob("atom.xml")) == []
@@ -197,7 +197,7 @@ def test_feed_cleanup_never_removes_page_outputs(make_project: ProjectFactory) -
     assert tag_page.is_file()
 
     project.config["maatlog_generate_feeds"] = False
-    project._write_conf()
+    project.rewrite_conf()
     project.build(reuse_environment=True)
 
     assert archive.is_file()

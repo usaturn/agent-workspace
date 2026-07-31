@@ -70,10 +70,6 @@ def _entry_titles(root: ET.Element) -> list[str | None]:
     return [entry.findtext(f"{{{ATOM}}}title") for entry in root.findall(f"{{{ATOM}}}entry")]
 
 
-def _entry_ids(root: ET.Element) -> list[str | None]:
-    return [entry.findtext(f"{{{ATOM}}}id") for entry in root.findall(f"{{{ATOM}}}entry")]
-
-
 @pytest.mark.parametrize(
     ("builder", "hello_page_url"),
     [

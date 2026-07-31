@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master, "feature/**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: test (${{ matrix.dependencies }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dependencies: [minimum, latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+
+      - name: Sync dependencies
+        run: uv sync --all-groups
+
+      - name: Pin minimum Sphinx / myst-parser
+        if: matrix.dependencies == 'minimum'
+        run: uv pip install 'Sphinx==9.1.0' 'myst-parser==5.1.0'
+
+      - name: Upgrade Sphinx / myst-parser to latest
+        if: matrix.dependencies == 'latest'
+        run: uv pip install --upgrade Sphinx myst-parser
+
+      - name: Pytest
+        run: uv run --no-sync pytest -v
+
+      - name: Ruff format
+        run: uv run --no-sync ruff format --check src tests
+
+      - name: Ruff lint
+        run: uv run --no-sync ruff check src tests
+
+      - name: Pyright
+        run: uv run --no-sync pyright
+
+      - name: Build package
+        run: uv build
+
+      - name: Distribution gate
+        run: uv run --no-sync pytest tests/acceptance/test_distribution.py -v

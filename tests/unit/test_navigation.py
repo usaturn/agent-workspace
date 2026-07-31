@@ -126,7 +126,11 @@ def test_taxonomy_navigation_sorts_labels_and_months_desc(make_post: PostFactory
     assert "hidden" not in index.members[TaxonomyAxis.TAG]
 
     builder = MagicMock()
-    builder.get_relative_uri.side_effect = lambda _from, to: f"uri:{to}"
+
+    def _relative_uri(_from: str, to: str) -> str:
+        return f"uri:{to}"
+
+    builder.get_relative_uri.side_effect = _relative_uri
 
     nav = taxonomy_navigation(index, builder=builder, from_docname="blog", root="blog")
 

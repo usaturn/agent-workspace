@@ -79,3 +79,21 @@ def test_parallel_duplicate_slug_fails(make_project: ProjectFactory) -> None:
 
     text = str(error.value)
     assert "maatlog.slug.duplicate" in text or "shared" in text
+
+
+def test_parallel_archive_cards_match_serial(make_project: ProjectFactory) -> None:
+    """Archive DOM card order/slugs match between serial and parallel builds."""
+    project = make_project(
+        files=PARALLEL_FILES,
+        config={**PARALLEL_CONFIG, "html_baseurl": "https://example.com/docs/"},
+    )
+    serial = project.build(parallel=1, reuse_environment=False)
+    parallel = project.build(parallel=4, reuse_environment=False)
+
+    for relative in ("blog.html", "blog/tag/sphinx.html", "blog/author/alice.html"):
+        serial_page = serial.html(relative)
+        parallel_page = parallel.html(relative)
+        serial_slugs = [attrs.get("data-slug") for attrs in serial_page.select(".maatlog-post-card")]
+        parallel_slugs = [attrs.get("data-slug") for attrs in parallel_page.select(".maatlog-post-card")]
+        assert parallel_slugs == serial_slugs
+        assert serial_slugs  # published posts must appear

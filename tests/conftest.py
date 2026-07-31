@@ -328,6 +328,10 @@ class SphinxProject:
             self._write_file(name, content)
         self._refresh_index()
 
+    def rewrite_conf(self) -> None:
+        """Rewrite ``conf.py`` from the current ``config`` mapping (for rebuild tests)."""
+        self._write_conf()
+
     def _write_conf(self) -> None:
         config_lines = [
             self.conf_py_prefix.rstrip(),

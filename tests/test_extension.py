@@ -41,7 +41,7 @@ def test_setup_registers_domain_and_myst(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "maatlog-base" in theme_names
     assert "maatlog-default" in theme_names
     assert metadata.get("parallel_read_safe") is True
-    assert metadata.get("parallel_write_safe") is False
+    assert metadata.get("parallel_write_safe") is True
 
 
 def test_setup_registers_config_values_and_validation_handler() -> None:
