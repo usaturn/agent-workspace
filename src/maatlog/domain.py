@@ -41,6 +41,8 @@ class MaatlogDomain(Domain):
     initial_data = {
         "posts_by_docname": {},
         "index": None,
+        # Independent ownership manifests; page cleanup must never touch feeds.
+        "generated_outputs": {"pages": set(), "feeds": set()},
     }
 
     def note_post(self, post: Post) -> None:

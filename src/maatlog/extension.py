@@ -25,6 +25,7 @@ from .domain import MaatlogDomain
 from .metadata import capture_source, cleanup_sources, collect_post
 from .model import Post
 from .navigation import neighbors, taxonomy_navigation
+from .outputs import commit_page_outputs
 from .taxonomy import DomainIndex
 from .theme_api import validate_selected_theme
 from .views import (
@@ -209,6 +210,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("doctree-resolved", process_post_list_nodes)
     app.connect("html-collect-pages", collect_archive_pages)
     app.connect("html-page-context", inject_maatlog_page_context)
+    app.connect("build-finished", commit_page_outputs)
     app.connect("build-finished", cleanup_sources)
     return {
         "version": "0.1.0",

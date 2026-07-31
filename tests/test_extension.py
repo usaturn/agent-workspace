@@ -19,6 +19,7 @@ from maatlog.extension import (
     purge_doc,
 )
 from maatlog.metadata import capture_source, cleanup_sources, collect_post
+from maatlog.outputs import commit_page_outputs
 from maatlog.theme_api import validate_selected_theme
 from maatlog.views import as_template_mapping, empty_context
 
@@ -58,6 +59,7 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
         (("doctree-resolved", process_post_list_nodes), {}),
         (("html-collect-pages", collect_archive_pages), {}),
         (("html-page-context", inject_maatlog_page_context), {}),
+        (("build-finished", commit_page_outputs), {}),
         (("build-finished", cleanup_sources), {}),
     ]
 
