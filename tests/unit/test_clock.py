@@ -28,8 +28,8 @@ def test_system_clock_is_read_once_when_source_date_epoch_is_absent() -> None:
     assert calls == 1
 
 
-def test_invalid_source_date_epoch_is_a_datetime_diagnostic() -> None:
+def test_invalid_source_date_epoch_uses_dedicated_diagnostic_code() -> None:
     with pytest.raises(MaatlogBuildError) as error:
         resolve_build_time({"SOURCE_DATE_EPOCH": "not-an-epoch"}, lambda: datetime(2026, 8, 1, tzinfo=UTC))
 
-    assert error.value.diagnostics[0].code == "maatlog.datetime.invalid"
+    assert error.value.diagnostics[0].code == "maatlog.source-date-epoch.invalid"

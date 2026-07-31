@@ -15,7 +15,7 @@ def resolve_build_time(environ: Mapping[str, str], clock: Callable[[], datetime]
         raise MaatlogBuildError(
             [
                 Diagnostic(
-                    code="maatlog.datetime.invalid",
+                    code="maatlog.source-date-epoch.invalid",
                     message="Invalid SOURCE_DATE_EPOCH",
                     field="SOURCE_DATE_EPOCH",
                     value=repr(source_date_epoch),
