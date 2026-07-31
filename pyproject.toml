@@ -1,13 +1,24 @@
 [project]
 name = "maatlog"
-version = "0.0.0"
-description = ""
+version = "0.1.0"
 readme = "README.rst"
 requires-python = ">=3.14"
-dependencies = []
+dependencies = ["Sphinx>=9.1", "myst-parser>=5.1"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
 
 [dependency-groups]
-dev = []
+dev = ["mypy", "pytest", "ruff"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+packages = ["maatlog"]
 
 
 [tool.ruff]

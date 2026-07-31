@@ -1,0 +1,18 @@
+from unittest.mock import create_autospec
+
+from sphinx.application import Sphinx
+
+import maatlog
+
+
+def test_setup_registers_domain_and_myst(monkeypatch):
+    calls: list[str] = []
+    app = create_autospec(Sphinx, instance=True)
+    app.setup_extension.side_effect = calls.append
+
+    metadata = maatlog.setup(app)
+
+    app.add_domain.assert_called_once()
+    assert calls == ["myst_parser"]
+    assert metadata["parallel_read_safe"] is False
+    assert metadata["parallel_write_safe"] is False
