@@ -62,7 +62,9 @@ def inject_maatlog_page_context(
 ) -> str | None:
     """Always inject the stable ``maatlog`` namespace; override post template when available.
 
-    Normal pages get :func:`empty_context`. Post pages get :func:`build_post_context`.
+    Non-post pages get :func:`empty_context` only when ``context["maatlog"]`` is
+    not already set (so Plan 04 archive collectors can pre-seed archive context).
+    Post pages always get :func:`build_post_context`.
     Template override to ``maatlog/post.html`` only happens when the selected theme
     can resolve that template (Task 3+). Until then, context is still injected and
     the theme default template is kept so alabaster-based HTML tests stay green.
@@ -73,7 +75,7 @@ def inject_maatlog_page_context(
     post = posts.get(pagename)
 
     if post is None:
-        context["maatlog"] = as_template_mapping(empty_context())
+        context.setdefault("maatlog", as_template_mapping(empty_context()))
         return None
 
     body = context.get("body")

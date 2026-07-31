@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import create_autospec
 
 import pytest
@@ -18,6 +18,7 @@ from maatlog.extension import (
 )
 from maatlog.metadata import capture_source, cleanup_sources, collect_post
 from maatlog.theme_api import validate_selected_theme
+from maatlog.views import as_template_mapping, empty_context
 
 
 def test_setup_registers_domain_and_myst(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -65,3 +66,68 @@ def test_initialize_build_time_keeps_one_build_local_value(monkeypatch: pytest.M
 
     assert first_build_time == datetime(2026, 8, 1, tzinfo=UTC)
     assert cast(datetime, app.__dict__["_maatlog_build_time"]) is first_build_time
+
+
+def _app_with_empty_posts() -> Sphinx:
+    domain = SimpleNamespace(data={"posts_by_docname": {}})
+
+    def get_domain(_name: str) -> Any:
+        return domain
+
+    env = SimpleNamespace(get_domain=get_domain)
+    return cast(Sphinx, SimpleNamespace(env=env))
+
+
+def test_inject_sets_empty_maatlog_when_missing_for_non_post() -> None:
+    context: dict[str, Any] = {}
+    result = inject_maatlog_page_context(
+        _app_with_empty_posts(),
+        "index",
+        "page.html",
+        context,
+        None,
+    )
+    assert result is None
+    assert context["maatlog"] == as_template_mapping(empty_context())
+    assert context["maatlog"]["page_kind"] == "normal"
+
+
+def test_inject_preserves_preseeded_maatlog_archive_context_for_non_post() -> None:
+    """Plan 04 archive collectors may pre-seed context before html-page-context."""
+    preseeded: dict[str, Any] = {
+        "api_version": "1.0",
+        "page_kind": "archive",
+        "post": None,
+        "posts": (),
+        "archive": {
+            "kind": "recent",
+            "id": None,
+            "label": "Recent",
+            "docname": "archives/recent",
+            "page_number": 1,
+            "total_posts": 0,
+        },
+        "pagination": None,
+        "navigation": {"newer_post": None, "older_post": None},
+        "feeds": (),
+        "taxonomies": {
+            "tags": (),
+            "categories": (),
+            "authors": (),
+            "months": (),
+        },
+    }
+    context: dict[str, Any] = {"maatlog": preseeded}
+
+    result = inject_maatlog_page_context(
+        _app_with_empty_posts(),
+        "archives/recent",
+        "page.html",
+        context,
+        None,
+    )
+
+    assert result is None
+    assert context["maatlog"] is preseeded
+    assert context["maatlog"]["page_kind"] == "archive"
+    assert context["maatlog"]["archive"]["kind"] == "recent"
