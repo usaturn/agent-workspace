@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from typing import Any, Literal, Self
+from typing import Any, Literal, Self, cast
 
 from jinja2 import TemplateNotFound
 from sphinx.application import Sphinx
 from sphinx.builders import Builder
+from sphinx.util.osutil import relative_uri
 
+from .archives import ArchivePage
 from .model import Post
 
 PageKind = Literal["normal", "post", "archive"]
@@ -197,6 +200,84 @@ def build_post_context(
     )
 
 
+def archive_view(page: ArchivePage) -> ArchiveView:
+    """Project an :class:`ArchivePage` into an :class:`ArchiveView`."""
+    kind = "all" if page.key.axis is None else page.key.axis.value
+    return ArchiveView(
+        kind=kind,
+        id=page.key.value,
+        label=page.key.label,
+        docname=page.docname,
+        page_number=page.number,
+        total_posts=page.total_posts,
+    )
+
+
+def pagination_view(
+    page: ArchivePage,
+    builder: Builder,
+    *,
+    all_pages: Sequence[ArchivePage],
+) -> PaginationView:
+    """Build pagination URLs relative to *page* via the Builder URI helpers."""
+    siblings = {sibling.number: sibling.docname for sibling in all_pages if sibling.key == page.key}
+    pages: list[tuple[int, str]] = []
+    for number in range(1, page.total_pages + 1):
+        target = siblings.get(number)
+        if target is None:
+            target = _sibling_docname(page, number)
+        pages.append((number, relative_page_url_for(builder, page.docname, target)))
+
+    previous_url: str | None = None
+    next_url: str | None = None
+    if page.number > 1:
+        prev_doc = siblings.get(page.number - 1) or _sibling_docname(page, page.number - 1)
+        previous_url = relative_page_url_for(builder, page.docname, prev_doc)
+    if page.number < page.total_pages:
+        next_doc = siblings.get(page.number + 1) or _sibling_docname(page, page.number + 1)
+        next_url = relative_page_url_for(builder, page.docname, next_doc)
+
+    return PaginationView(
+        current=page.number,
+        total_pages=page.total_pages,
+        previous_url=previous_url,
+        next_url=next_url,
+        pages=tuple(pages),
+    )
+
+
+def archive_context(
+    page: ArchivePage,
+    builder: Builder,
+    *,
+    all_pages: Sequence[ArchivePage] | None = None,
+    taxonomies: TaxonomyNavigationView | None = None,
+    feeds: tuple[FeedLinkView, ...] = (),
+) -> MaatlogTemplateContext:
+    """Build a ``page_kind="archive"`` template context for *page*.
+
+    Card and pagination URLs are relative to *page.docname* via
+    :meth:`Builder.get_relative_uri`. Domain data is not modified.
+    """
+    pages = all_pages if all_pages is not None else (page,)
+    cards = tuple(
+        post_card_view(
+            post,
+            page_url=relative_page_url_for(builder, page.docname, post.docname),
+            image_url=image_url_for(builder, page.docname, post.image_uri),
+        )
+        for post in page.posts
+    )
+    return MaatlogTemplateContext(
+        page_kind="archive",
+        posts=cards,
+        archive=archive_view(page),
+        pagination=pagination_view(page, builder, all_pages=pages),
+        feeds=feeds,
+        taxonomies=taxonomies if taxonomies is not None else TaxonomyNavigationView.empty(),
+    )
+
+
 def theme_can_resolve_template(app: Sphinx, name: str) -> bool:
     """Return True when the active HTML theme loader can load *name*."""
     templates = getattr(app.builder, "templates", None)
@@ -218,6 +299,54 @@ def page_url_for(builder: Builder, docname: str) -> str:
         return builder.get_target_uri(docname)
     except Exception:  # noqa: BLE001 — builders may raise for unknown docs
         return ""
+
+
+def relative_page_url_for(builder: Builder, from_docname: str, to_docname: str) -> str:
+    """Return a relative URI from *from_docname* to *to_docname*, or empty string."""
+    try:
+        return builder.get_relative_uri(from_docname, to_docname)
+    except Exception:  # noqa: BLE001 — builders may raise NoUri / unknown docs
+        return ""
+
+
+def image_url_for(builder: Builder, from_docname: str, image_uri: str | None) -> str | None:
+    """Resolve a representative image URI via the builder image map when possible.
+
+    Falls back to the raw source-relative *image_uri* when the image is not in
+    the builder map (representative images may not appear in a doctree).
+    Uses Sphinx's ``relative_uri`` against ``_images`` (not docname target URI).
+    """
+    if image_uri is None:
+        return None
+    images_raw = getattr(builder, "images", None)
+    if isinstance(images_raw, Mapping):
+        images = cast(Mapping[str, str], images_raw)
+        if image_uri in images:
+            dest_name = images[image_uri]
+            imagedir = str(getattr(builder, "imagedir", "_images"))
+            try:
+                base = builder.get_target_uri(from_docname)
+                img_root = relative_uri(base, imagedir)
+            except Exception:  # noqa: BLE001
+                img_root = ""
+            if img_root and not img_root.endswith("/"):
+                return f"{img_root}/{dest_name}"
+            return f"{img_root}{dest_name}" if img_root else dest_name
+    return image_uri
+
+
+def _sibling_docname(page: ArchivePage, number: int) -> str:
+    """Derive the docname for page *number* of the same archive as *page*."""
+    if number == page.number:
+        return page.docname
+    base = page.docname
+    if page.number > 1:
+        suffix = f"/page/{page.number}"
+        if base.endswith(suffix):
+            base = base[: -len(suffix)]
+    if number == 1:
+        return base
+    return f"{base}/page/{number}"
 
 
 def _resolve_image_url(post: Post, image_url: str | None) -> str | None:

@@ -10,6 +10,7 @@ from sphinx.config import Config
 import maatlog
 from maatlog.config import CONFIG_VALUES, validate_config
 from maatlog.extension import (
+    collect_archive_pages,
     finalize_domain,
     initialize_build_time,
     inject_maatlog_page_context,
@@ -53,6 +54,7 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
         (("env-purge-doc", purge_doc), {}),
         (("env-merge-info", merge_info), {}),
         (("env-updated", finalize_domain), {}),
+        (("html-collect-pages", collect_archive_pages), {}),
         (("html-page-context", inject_maatlog_page_context), {}),
         (("build-finished", cleanup_sources), {}),
     ]

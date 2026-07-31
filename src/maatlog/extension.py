@@ -1,5 +1,5 @@
 import os
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -10,13 +10,16 @@ from sphinx.config import Config
 from sphinx.environment import BuildEnvironment
 from sphinx.util.typing import ExtensionMetadata
 
+from .archives import project_archives
 from .clock import resolve_build_time
 from .config import MaatlogConfig, register_config
 from .domain import MaatlogDomain
 from .metadata import capture_source, cleanup_sources, collect_post
 from .model import Post
+from .taxonomy import DomainIndex
 from .theme_api import validate_selected_theme
 from .views import (
+    archive_context,
     as_template_mapping,
     build_post_context,
     empty_context,
@@ -25,6 +28,7 @@ from .views import (
 )
 
 POST_TEMPLATE = "maatlog/post.html"
+ARCHIVE_TEMPLATE = "maatlog/archive.html"
 _THEMES_DIR = Path(__file__).resolve().parent / "themes"
 
 
@@ -102,6 +106,36 @@ def inject_maatlog_page_context(
     return None
 
 
+def collect_archive_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], str]]:
+    """Yield ``(pagename, context, template)`` for each projected archive page.
+
+    Builds context via :func:`archive_context` without mutating domain data.
+    Always includes the all-posts archive (even when empty).
+    """
+    domain = cast(MaatlogDomain, app.env.get_domain("maatlog"))
+    index = cast(DomainIndex | None, domain.data.get("index"))
+    if index is None:
+        return
+
+    config = MaatlogConfig.from_sphinx(app.config)
+    pages = project_archives(
+        index,
+        root=config.archive_docname,
+        page_size=config.page_size,
+        timezone=config.timezone,
+    )
+    for page in pages:
+        maatlog = as_template_mapping(archive_context(page, app.builder, all_pages=pages))
+        yield (
+            page.docname,
+            {
+                "maatlog": maatlog,
+                "title": page.key.label,
+            },
+            ARCHIVE_TEMPLATE,
+        )
+
+
 def setup(app: Sphinx) -> ExtensionMetadata:
     app.require_sphinx("9.1")
     app.setup_extension("myst_parser")
@@ -115,6 +149,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("env-purge-doc", purge_doc)
     app.connect("env-merge-info", merge_info)
     app.connect("env-updated", finalize_domain)
+    app.connect("html-collect-pages", collect_archive_pages)
     app.connect("html-page-context", inject_maatlog_page_context)
     app.connect("build-finished", cleanup_sources)
     return {

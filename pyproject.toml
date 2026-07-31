@@ -14,6 +14,8 @@ dev = ["pytest", "ruff", "pyright"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
+addopts = ["--import-mode=importlib"]
 
 [tool.pyright]
 pythonVersion = "3.14"

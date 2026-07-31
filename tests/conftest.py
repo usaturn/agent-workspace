@@ -159,12 +159,14 @@ class BuildResult:
         """Alias matching plan sketches; comparable domain projection."""
         return self.domain_snapshot(name)
 
+    def path(self, relative: str) -> Path:
+        return Path(self.app.outdir) / relative
+
     def html(self, relative: str) -> HtmlPage:
-        path = Path(self.app.outdir) / relative
-        return HtmlPage(path.read_text(encoding="utf-8"))
+        return HtmlPage(self.path(relative).read_text(encoding="utf-8"))
 
     def asset(self, relative: str) -> Path:
-        return Path(self.app.outdir) / relative
+        return self.path(relative)
 
 
 class SphinxProject:
