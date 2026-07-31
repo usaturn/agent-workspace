@@ -150,10 +150,48 @@ Examples::
 
     See :maatlog:post:`sphinx-extension` and :maatlog:tag:`Sphinx <sphinx>`.
 
-Embedded list directive::
+Embedded list directive
+~~~~~~~~~~~~~~~~~~~~~~~
+
+``.. maatlog:post-list::`` embeds a filtered list of **published** posts.
+It does not paginate; filters apply against the site-wide publication order
+and ``limit`` keeps the first *N* matches.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 28 54
+
+   * - Option
+     - Type
+     - Rules
+   * - ``tags``
+     - comma-separated IDs
+     - Same-axis OR: a post matches if it has any listed tag.
+   * - ``categories``
+     - comma-separated IDs
+     - Same-axis OR for categories.
+   * - ``authors``
+     - comma-separated IDs
+     - Same-axis OR for authors.
+   * - ``month``
+     - single ``YYYY-MM``
+     - Posts whose published local month equals this value.
+   * - ``limit``
+     - positive integer
+     - Cap after filtering; omit for all matches.
+
+IDs must appear on the corresponding conf.py allowlist. Unknown options, empty
+lists, invalid IDs, undefined allowlist IDs, bad months, and non-positive
+limits are build errors at the directive location. Axes combine as AND across
+axes (tags **and** categories **and** authors **and** month when set).
+
+Example::
 
     .. maatlog:post-list::
        :tags: sphinx, python
+       :categories: engineering
+       :authors: alice
+       :month: 2026-08
        :limit: 5
 
 MyST can use the standard fenced directive form for ``maatlog:post-list``.

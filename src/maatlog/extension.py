@@ -316,8 +316,10 @@ def setup(app: Sphinx) -> ExtensionMetadata:
         "version": "0.1.0",
         "env_version": 1,
         "parallel_read_safe": True,
-        # Archives and Atom feeds are written only from build-finished handlers
-        # in the main process (single-writer ownership manifests for pages/feeds).
+        # parallel_write_safe: archive HTML is produced only via main-process
+        # html-collect-pages (Sphinx write/finish), not worker writers.
+        # Page/feed ownership manifests and Atom files are written only from
+        # build-finished handlers (commit_page_outputs, write_feeds_after_success).
         "parallel_write_safe": True,
     }
 

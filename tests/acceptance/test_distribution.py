@@ -1,4 +1,4 @@
-"""Distribution gates: public API documentation coverage and isolated wheel install."""
+"""Distribution gates: public API documentation coverage and isolated wheel/sdist install."""
 
 from __future__ import annotations
 
@@ -189,9 +189,10 @@ def test_sdist_exists_alongside_wheel(built_wheel: Path) -> None:
     assert sdist.stat().st_size > 0
 
 
-def test_wheel_builds_acceptance_site(tmp_path: Path, built_wheel: Path) -> None:
+def _isolated_install_builds_acceptance_site(tmp_path: Path, package: Path) -> None:
+    """Install *package* (wheel or sdist) into a fresh venv and build the acceptance site."""
     env = create_isolated_venv(tmp_path)
-    env.pip_install(built_wheel)
+    env.pip_install(package)
 
     outdir = tmp_path / "html"
     doctreedir = tmp_path / "doctrees"
@@ -225,8 +226,18 @@ def test_wheel_builds_acceptance_site(tmp_path: Path, built_wheel: Path) -> None
     assert (outdir / "blog" / "atom.xml").is_file()
 
 
+def test_wheel_builds_acceptance_site(tmp_path: Path, built_wheel: Path) -> None:
+    _isolated_install_builds_acceptance_site(tmp_path, built_wheel)
+
+
+def test_sdist_builds_acceptance_site(tmp_path: Path, built_wheel: Path) -> None:
+    """Spec §7: isolated install from sdist must build the same acceptance project."""
+    del built_wheel  # ensures uv build ran; install from sdist, not the wheel
+    _isolated_install_builds_acceptance_site(tmp_path, _latest_sdist())
+
+
 def test_setup_metadata_declares_parallel_write_safe() -> None:
-    """Release gate: archives + feeds use single-writer build-finished handlers."""
+    """Release gate: archives via main-process html-collect-pages; feeds/manifests via build-finished."""
     app = create_autospec(Sphinx, instance=True)
     metadata = maatlog.setup(app)
     assert metadata.get("parallel_read_safe") is True
