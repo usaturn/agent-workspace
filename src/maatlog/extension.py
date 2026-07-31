@@ -1,8 +1,9 @@
 import os
 from collections.abc import Collection
 from datetime import UTC, datetime
-from typing import cast
+from typing import Any, cast
 
+from docutils import nodes
 from sphinx.application import Sphinx
 from sphinx.config import Config
 from sphinx.environment import BuildEnvironment
@@ -12,7 +13,17 @@ from .clock import resolve_build_time
 from .config import MaatlogConfig, register_config
 from .domain import MaatlogDomain
 from .metadata import capture_source, cleanup_sources, collect_post
+from .model import Post
 from .theme_api import validate_selected_theme
+from .views import (
+    as_template_mapping,
+    build_post_context,
+    empty_context,
+    page_url_for,
+    theme_can_resolve_template,
+)
+
+POST_TEMPLATE = "maatlog/post.html"
 
 
 def initialize_build_time(app: Sphinx, config: Config) -> None:
@@ -42,6 +53,43 @@ def finalize_domain(app: Sphinx, env: BuildEnvironment) -> None:
     cast(MaatlogDomain, env.get_domain("maatlog")).finalize(MaatlogConfig.from_sphinx(app.config))
 
 
+def inject_maatlog_page_context(
+    app: Sphinx,
+    pagename: str,
+    templatename: str,
+    context: dict[str, Any],
+    doctree: nodes.document | None,
+) -> str | None:
+    """Always inject the stable ``maatlog`` namespace; override post template when available.
+
+    Normal pages get :func:`empty_context`. Post pages get :func:`build_post_context`.
+    Template override to ``maatlog/post.html`` only happens when the selected theme
+    can resolve that template (Task 3+). Until then, context is still injected and
+    the theme default template is kept so alabaster-based HTML tests stay green.
+    """
+    del templatename, doctree
+    domain = cast(MaatlogDomain, app.env.get_domain("maatlog"))
+    posts = cast(dict[str, Post], domain.data["posts_by_docname"])
+    post = posts.get(pagename)
+
+    if post is None:
+        context["maatlog"] = as_template_mapping(empty_context())
+        return None
+
+    body = context.get("body")
+    body_html = body if isinstance(body, str) else None
+    context["maatlog"] = as_template_mapping(
+        build_post_context(
+            post,
+            body_html=body_html,
+            page_url=page_url_for(app.builder, pagename),
+        )
+    )
+    if theme_can_resolve_template(app, POST_TEMPLATE):
+        return POST_TEMPLATE
+    return None
+
+
 def setup(app: Sphinx) -> ExtensionMetadata:
     app.require_sphinx("9.1")
     app.setup_extension("myst_parser")
@@ -54,6 +102,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("env-purge-doc", purge_doc)
     app.connect("env-merge-info", merge_info)
     app.connect("env-updated", finalize_domain)
+    app.connect("html-page-context", inject_maatlog_page_context)
     app.connect("build-finished", cleanup_sources)
     return {
         "version": "0.1.0",
