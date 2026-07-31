@@ -1,7 +1,8 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import PurePosixPath
+from re import compile as re_compile
+from types import MappingProxyType
 from typing import Any, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -28,6 +29,8 @@ CONFIG_VALUES = {
     "maatlog_feed_taxonomies": (("tag", "category", "author", "month"), "html"),
     "maatlog_feed_limit": (20, "html"),
 }
+
+TAXONOMY_KEY_PATTERN = re_compile(r"[a-z0-9][a-z0-9._-]*\Z")
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,21 +114,28 @@ def _validate_taxonomy_mapping(
 ) -> Mapping[str, str] | None:
     if value is None:
         return None
-    is_string_mapping = isinstance(value, Mapping) and all(
-        isinstance(key, str) and isinstance(item, str) for key, item in value.items()
-    )
-    if not is_string_mapping:
+    if not isinstance(value, Mapping):
         _invalid(diagnostics, field, value, "a mapping of strings to strings")
         return None
-    return cast(Mapping[str, str], value)
+    is_valid = True
+    for key, item in value.items():
+        if not isinstance(key, str) or TAXONOMY_KEY_PATTERN.fullmatch(key) is None:
+            _invalid(diagnostics, field, key, "a lowercase taxonomy key")
+            is_valid = False
+        if not isinstance(item, str) or not item.strip():
+            _invalid(diagnostics, field, item, "a non-empty display name")
+            is_valid = False
+    if not is_valid:
+        return None
+    return cast(Mapping[str, str], MappingProxyType(dict(value)))
 
 
 def _validate_docname(value: Any, diagnostics: list[Diagnostic]) -> str | None:
-    if not isinstance(value, str) or not value or value.endswith("/"):
+    if not isinstance(value, str) or not value:
         _invalid(diagnostics, "maatlog_archive_docname", value, "a relative Sphinx document name")
         return None
-    path = PurePosixPath(value)
-    if path.is_absolute() or any(part in {".", ".."} for part in path.parts):
+    segments = value.split("/")
+    if value.startswith("/") or value.endswith("/") or any(segment in {"", ".", ".."} for segment in segments):
         _invalid(diagnostics, "maatlog_archive_docname", value, "a relative Sphinx document name")
         return None
     return value
@@ -154,10 +164,7 @@ def _validate_feed_taxonomies(value: Any, diagnostics: list[Diagnostic]) -> tupl
     except (TypeError, ValueError):
         _invalid(diagnostics, "maatlog_feed_taxonomies", value, "tag, category, author, or month")
         return None
-    if len(set(axes)) != len(axes):
-        _invalid(diagnostics, "maatlog_feed_taxonomies", value, "unique taxonomy axes")
-        return None
-    return axes
+    return tuple(dict.fromkeys(axes))
 
 
 def validate_config(app: Any, config: Config) -> None:

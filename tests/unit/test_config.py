@@ -28,3 +28,43 @@ def test_invalid_values_are_aggregated():
         "maatlog.config.invalid",
         "maatlog.config.invalid",
     ]
+
+
+def test_feed_taxonomies_are_stably_deduplicated():
+    config = MaatlogConfig.from_values(
+        {"maatlog_feed_taxonomies": ("tag", "tag", "month", "tag", "author")}
+    )
+
+    assert config.feed_taxonomies == ("tag", "month", "author")
+
+
+def test_taxonomy_mapping_invalid_keys_and_labels_are_aggregated():
+    with pytest.raises(MaatlogBuildError) as error:
+        MaatlogConfig.from_values(
+            {"maatlog_tags": {"Invalid Key": "", "UPPER": "Label"}}
+        )
+
+    assert [item.field for item in error.value.diagnostics] == [
+        "maatlog_tags",
+        "maatlog_tags",
+        "maatlog_tags",
+    ]
+
+
+def test_archive_docname_rejects_empty_path_segments():
+    with pytest.raises(MaatlogBuildError) as error:
+        MaatlogConfig.from_values({"maatlog_archive_docname": "blog//tag"})
+
+    assert error.value.diagnostics[0].field == "maatlog_archive_docname"
+
+
+def test_config_copies_taxonomy_mappings_to_immutable_mappings():
+    tags = {"tag": "Tag"}
+
+    config = MaatlogConfig.from_values({"maatlog_tags": tags})
+    tags["new-tag"] = "New tag"
+
+    assert dict(config.tags or {}) == {"tag": "Tag"}
+    with pytest.raises(TypeError):
+        assert config.tags is not None
+        config.tags["new-tag"] = "New tag"  # type: ignore[index]
