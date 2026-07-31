@@ -1,9 +1,12 @@
 from __future__ import annotations
 
-from typing import Any
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from pydantic import BaseModel, ValidationError
+from sphinx.application import Sphinx
 
 from maatlog.errors import MaatlogBuildError
 from maatlog.theme_api import (
@@ -14,6 +17,7 @@ from maatlog.theme_api import (
     is_compatible,
     load_maatlog_section,
     parse_and_validate_manifest,
+    validate_selected_theme,
 )
 
 
@@ -29,6 +33,41 @@ from maatlog.theme_api import (
 def test_invalid_manifest(manifest: dict[str, Any], code: str) -> None:
     with pytest.raises(MaatlogBuildError, match=code):
         parse_and_validate_manifest(manifest, core_api=ThemeApiVersion(major=1, minor=0))
+
+
+def test_manifest_invalid_diagnostic_includes_theme_chain_and_core() -> None:
+    with pytest.raises(MaatlogBuildError) as error:
+        parse_and_validate_manifest(
+            {},
+            core_api=ThemeApiVersion(major=1, minor=0),
+            theme_name="demo-theme",
+            inheritance_chain=("demo-theme", "basic"),
+        )
+
+    diagnostic = error.value.diagnostics[0]
+    assert diagnostic.code == "maatlog.theme.manifest-invalid"
+    assert diagnostic.source == "demo-theme"
+    assert "chain=demo-theme,basic" in diagnostic.message
+    assert "core_api=1.0" in diagnostic.message
+
+
+def test_api_incompatible_diagnostic_includes_theme_chain_core_and_theme_api() -> None:
+    with pytest.raises(MaatlogBuildError) as error:
+        parse_and_validate_manifest(
+            {"api": "2.0", "implementation": "standalone"},
+            core_api=ThemeApiVersion(major=1, minor=0),
+            theme_name="demo-theme",
+            inheritance_chain=("demo-theme", "basic"),
+        )
+
+    diagnostic = error.value.diagnostics[0]
+    assert diagnostic.code == "maatlog.theme.api-incompatible"
+    assert diagnostic.source == "demo-theme"
+    assert diagnostic.value == "2.0"
+    assert diagnostic.expected == "major=1 and minor<=0"
+    assert "chain=demo-theme,basic" in diagnostic.message
+    assert "core_api=1.0" in diagnostic.message
+    assert "theme_api=2.0" in diagnostic.message
 
 
 def test_valid_manifest_inherits_base() -> None:
@@ -81,6 +120,23 @@ def test_load_maatlog_section_reads_toml() -> None:
 def test_load_maatlog_section_requires_table() -> None:
     with pytest.raises(MaatlogBuildError, match="maatlog.theme.manifest-invalid"):
         load_maatlog_section('api = "1.0"\n')
+
+
+def test_validate_selected_theme_soft_skips_missing_manifest(tmp_path: Path) -> None:
+    """Missing maatlog-theme.toml soft-skips until Task 4 hard-fail.
+
+    Stock themes like alabaster have no MaatLog manifest; raising
+    ``maatlog.theme.manifest-missing`` here would break Plan 01/02 HTML tests.
+    """
+    theme_root = tmp_path / "alabaster"
+    theme_root.mkdir()
+    assert not (theme_root / "maatlog-theme.toml").exists()
+
+    theme = SimpleNamespace(name="alabaster", get_theme_dirs=lambda: [str(theme_root)])
+    builder = SimpleNamespace(name="html", theme=theme)
+    app = SimpleNamespace(builder=builder)
+
+    validate_selected_theme(cast(Sphinx, app))  # must not raise
 
 
 def test_theme_models_are_frozen_pydantic() -> None:
