@@ -153,24 +153,21 @@ def test_non_html_taxonomy_role_becomes_label(make_sphinx: SphinxFactory) -> Non
 
     # Text output can omit URIs even for reference nodes; assert node kinds in the
     # resolved doctree so taxonomy roles are proven to be inline labels, not links.
+    # Do not key TextElement by astext: make_refnode yields reference > inline with
+    # the same text, and the inner inline would mask a wrong reference parent.
     doctree = app.env.get_and_resolve_doctree(
         "index", app.builder, tags=app.builder.tags
     )
-    expected_labels = {
-        "Sphinx": "tag",
-        "Engineering": "category",
-        "Alice": "author",
-        "2026-07": "month",
-    }
-    taxonomy_nodes = {
-        node.astext(): node
-        for node in doctree.findall(nodes.TextElement)
-        if node.astext() in expected_labels
-    }
-    assert set(taxonomy_nodes) == set(expected_labels)
-    for label, node in taxonomy_nodes.items():
-        assert isinstance(node, nodes.inline), f"{label!r} should be inline, got {type(node)}"
-        assert not isinstance(node, nodes.reference), f"{label!r} must not be a reference"
+    expected_labels = ("Sphinx", "Engineering", "Alice", "2026-07")
+    for label in expected_labels:
+        refs = [n for n in doctree.findall(nodes.reference) if n.astext() == label]
+        assert not refs, f"{label!r} must not appear as nodes.reference"
+        inlines = [
+            n
+            for n in doctree.findall(nodes.inline)
+            if n.astext() == label and not isinstance(n, nodes.reference)
+        ]
+        assert inlines, f"{label!r} should resolve to nodes.inline"
 
     post_nodes = [
         node
