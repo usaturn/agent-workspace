@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from io import StringIO
 from pathlib import Path
 from typing import Protocol
@@ -14,6 +14,9 @@ class SphinxFactory(Protocol):
         files: Mapping[str, str | bytes],
         source_date_epoch: str = "1785542400",
         config: Mapping[str, object] | None = None,
+        builder: str = "html",
+        extensions: Sequence[str] | None = None,
+        conf_py_prefix: str = "",
     ) -> Sphinx: ...
 
 
@@ -26,6 +29,9 @@ def make_sphinx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SphinxFactor
         files: Mapping[str, str | bytes],
         source_date_epoch: str = "1785542400",
         config: Mapping[str, object] | None = None,
+        builder: str = "html",
+        extensions: Sequence[str] | None = None,
+        conf_py_prefix: str = "",
     ) -> Sphinx:
         nonlocal project_number
         project_number += 1
@@ -42,11 +48,14 @@ def make_sphinx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SphinxFactor
             entries = "\n".join(f"   {docname}" for docname in docnames)
             supplied_files["index.rst"] = f"Root\n====\n\n.. toctree::\n\n{entries}\n"
 
+        extension_list = ["maatlog", *(extensions or ())]
         config_lines = [
-            "extensions = ['maatlog']",
+            conf_py_prefix.rstrip(),
+            f"extensions = {list(extension_list)!r}",
             "source_suffix = {'.rst': 'restructuredtext', '.md': 'markdown'}",
             "root_doc = 'index'",
         ]
+        config_lines = [line for line in config_lines if line]
         for name, value in (config or {}).items():
             config_lines.append(f"{name} = {value!r}")
         (srcdir / "conf.py").write_text("\n".join(config_lines) + "\n", encoding="utf-8")
@@ -64,7 +73,7 @@ def make_sphinx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SphinxFactor
             str(srcdir),
             str(root / "output"),
             str(root / "doctrees"),
-            "html",
+            builder,
             status=StringIO(),
             warning=StringIO(),
             warningiserror=True,
