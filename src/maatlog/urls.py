@@ -121,19 +121,21 @@ def absolutize_fragment_urls(html: str, page_url: str) -> str:
 
 
 def redact_url(url: str) -> str:
-    """Return *url* with userinfo redacted for diagnostic output."""
+    """Return *url* with userinfo redacted for diagnostic output.
+
+    Strips credentials from ``netloc`` without reading ``.port`` (or other
+    properties that validate the port), so invalid ports still redact safely.
+    """
     try:
         parsed = urlsplit(url)
     except ValueError:
         return url
-    if parsed.username is None and parsed.password is None:
+    netloc = parsed.netloc
+    if "@" not in netloc:
         return url
-    hostname = parsed.hostname or ""
-    if ":" in hostname and not hostname.startswith("["):
-        # IPv6 literals need brackets when a port is present.
-        hostname = f"[{hostname}]"
-    port = parsed.port
-    netloc = f"{hostname}:{port}" if port is not None else hostname
+    # Keep host:port (or host only); drop userinfo. Avoid .port/.hostname —
+    # urlsplit raises ValueError for out-of-range ports when those are read.
+    netloc = netloc.rsplit("@", 1)[-1]
     return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
 
 

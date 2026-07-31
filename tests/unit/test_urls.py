@@ -47,6 +47,20 @@ def test_invalid_baseurl_redacts_userinfo_in_diagnostic() -> None:
     assert "example.com" in diagnostic.value
 
 
+def test_invalid_baseurl_redacts_userinfo_with_invalid_port() -> None:
+    """Userinfo + out-of-range port must still yield MaatlogBuildError, not ValueError."""
+    with pytest.raises(MaatlogBuildError) as error:
+        validate_baseurl("https://secret:token@example.com:99999/")
+
+    diagnostic = error.value.diagnostics[0]
+    assert diagnostic.code == "maatlog.feed.baseurl-required"
+    assert diagnostic.value is not None
+    assert "secret" not in diagnostic.value
+    assert "token" not in diagnostic.value
+    assert "example.com" in diagnostic.value
+    assert "99999" in diagnostic.value
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
@@ -169,3 +183,4 @@ def test_absolutize_fragment_urls_preserves_text_and_comments() -> None:
 def test_redact_url_strips_userinfo() -> None:
     assert redact_url("https://user:pass@example.com/path") == "https://example.com/path"
     assert redact_url("https://example.com/path") == "https://example.com/path"
+    assert redact_url("https://secret:token@example.com:99999/") == "https://example.com:99999/"
