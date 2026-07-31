@@ -29,6 +29,7 @@ from .html_metadata import (
     capture_internal_body,
     discovery_feeds_enabled,
     ensure_feed_baseurl,
+    force_post_docs_outdated_for_feeds,
     post_feed_links,
     resolved_baseurl,
 )
@@ -282,6 +283,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("builder-inited", _initialize_html_metadata)
     app.connect("source-read", capture_source, priority=999)
     app.connect("doctree-read", collect_post, priority=100)
+    app.connect("env-get-outdated", force_post_docs_outdated_for_feeds)
     app.connect("env-purge-doc", purge_doc)
     app.connect("env-merge-info", merge_info)
     app.connect("env-updated", finalize_domain)

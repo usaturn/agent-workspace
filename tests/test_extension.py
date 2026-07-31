@@ -18,6 +18,7 @@ from maatlog.extension import (
     merge_info,
     purge_doc,
 )
+from maatlog.html_metadata import force_post_docs_outdated_for_feeds
 from maatlog.metadata import capture_source, cleanup_sources, collect_post
 from maatlog.outputs import commit_page_outputs
 from maatlog.theme_api import validate_selected_theme
@@ -55,6 +56,7 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
         "builder-inited",  # html metadata / baseurl
         "source-read",
         "doctree-read",
+        "env-get-outdated",  # force post rewrite for body cache when feeds on
         "env-purge-doc",
         "env-merge-info",
         "env-updated",
@@ -69,14 +71,15 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
     assert app.connect.call_args_list[2] == (("builder-inited", validate_selected_theme), {})
     assert app.connect.call_args_list[4] == (("source-read", capture_source), {"priority": 999})
     assert app.connect.call_args_list[5] == (("doctree-read", collect_post), {"priority": 100})
-    assert app.connect.call_args_list[6] == (("env-purge-doc", purge_doc), {})
-    assert app.connect.call_args_list[7] == (("env-merge-info", merge_info), {})
-    assert app.connect.call_args_list[8] == (("env-updated", finalize_domain), {})
-    assert app.connect.call_args_list[9] == (("doctree-resolved", process_post_list_nodes), {})
-    assert app.connect.call_args_list[10] == (("html-collect-pages", collect_archive_pages), {})
-    assert app.connect.call_args_list[11] == (("html-page-context", inject_maatlog_page_context), {})
-    assert app.connect.call_args_list[12] == (("build-finished", commit_page_outputs), {})
-    assert app.connect.call_args_list[13] == (("build-finished", cleanup_sources), {})
+    assert app.connect.call_args_list[6] == (("env-get-outdated", force_post_docs_outdated_for_feeds), {})
+    assert app.connect.call_args_list[7] == (("env-purge-doc", purge_doc), {})
+    assert app.connect.call_args_list[8] == (("env-merge-info", merge_info), {})
+    assert app.connect.call_args_list[9] == (("env-updated", finalize_domain), {})
+    assert app.connect.call_args_list[10] == (("doctree-resolved", process_post_list_nodes), {})
+    assert app.connect.call_args_list[11] == (("html-collect-pages", collect_archive_pages), {})
+    assert app.connect.call_args_list[12] == (("html-page-context", inject_maatlog_page_context), {})
+    assert app.connect.call_args_list[13] == (("build-finished", commit_page_outputs), {})
+    assert app.connect.call_args_list[14] == (("build-finished", cleanup_sources), {})
 
 
 def test_initialize_build_time_keeps_one_build_local_value(monkeypatch: pytest.MonkeyPatch) -> None:

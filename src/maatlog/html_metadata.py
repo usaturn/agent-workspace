@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from sphinx.application import Sphinx
 from sphinx.builders import Builder
+from sphinx.environment import BuildEnvironment
 
 from .config import MaatlogConfig, TaxonomyAxis
 from .errors import MaatlogBuildError
@@ -93,6 +94,31 @@ def capture_internal_body(app: Sphinx, pagename: str, post: Post, context: dict[
     if body_html is not None:
         body_fragment_cache(app).by_docname[pagename] = body_html
     return body_html
+
+
+def force_post_docs_outdated_for_feeds(
+    app: Sphinx,
+    env: BuildEnvironment,
+    added: Set[str],
+    changed: Set[str],
+    removed: Set[str],
+) -> list[str]:
+    """Mark all MaatLog post sources outdated when Atom feeds need body fragments.
+
+    Body fragments are filled only in ``html-page-context`` for pages written
+    this build. On incremental builds, unchanged posts would otherwise skip
+    rewrite and leave the build-local :class:`BodyFragmentCache` incomplete.
+    Forcing post docnames through ``env-get-outdated`` re-reads and rewrites
+    them so feed generation always sees every internal body.
+
+    No-op when feeds are disabled or the builder is not HTML.
+    """
+    del added, changed, removed
+    if not discovery_feeds_enabled(app):
+        return []
+    domain = env.get_domain("maatlog")
+    posts = cast(dict[str, Post], domain.data.get("posts_by_docname", {}))
+    return sorted(posts)
 
 
 def absolute_doc_url(app: Sphinx, docname: str) -> str:

@@ -147,3 +147,57 @@ def test_archive_head_includes_site_feed(make_project: ProjectFactory) -> None:
     atom = page.select_one('link[type="application/atom+xml"]')
     assert atom is not None
     assert atom["href"] == "https://example.com/blog/atom.xml"
+
+
+TWO_INTERNAL_POSTS = {
+    "alpha.md": """---
+maatlog-post: true
+maatlog-slug: alpha
+maatlog-published-at: 2026-08-01T09:00:00Z
+---
+# Alpha
+
+Alpha body fragment for feeds.
+""",
+    "beta.md": """---
+maatlog-post: true
+maatlog-slug: beta
+maatlog-published-at: 2026-08-02T09:00:00Z
+---
+# Beta
+
+Beta body fragment for feeds.
+""",
+}
+
+
+def test_body_cache_filled_for_unchanged_posts_on_incremental_rebuild(
+    make_project: ProjectFactory,
+) -> None:
+    """Feeds require body fragments for all published posts each build.
+
+    BodyFragmentCache is cleared at builder-inited and only filled in
+    html-page-context for pages written this run. With feeds enabled, MaatLog
+    marks post sources outdated so incremental rebuilds still rewrite them.
+    """
+    project = make_project(
+        files=TWO_INTERNAL_POSTS,
+        config={
+            "html_baseurl": "https://example.com/",
+            "maatlog_generate_feeds": True,
+        },
+    )
+    first = project.build(reuse_environment=False)
+    first_cache = body_fragment_cache(first.app)
+    assert "alpha" in first_cache.by_docname
+    assert "beta" in first_cache.by_docname
+    assert "Alpha body fragment for feeds." in first_cache.by_docname["alpha"]
+    assert "Beta body fragment for feeds." in first_cache.by_docname["beta"]
+
+    # Touch nothing: posts are unchanged but must still rewrite for the cache.
+    second = project.build(reuse_environment=True)
+    second_cache = body_fragment_cache(second.app)
+    assert "alpha" in second_cache.by_docname
+    assert "beta" in second_cache.by_docname
+    assert "Alpha body fragment for feeds." in second_cache.by_docname["alpha"]
+    assert "Beta body fragment for feeds." in second_cache.by_docname["beta"]
