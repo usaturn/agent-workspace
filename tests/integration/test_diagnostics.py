@@ -77,6 +77,7 @@ FATAL_CODE_INVENTORY: frozenset[str] = frozenset(
         "maatlog.archive.filter-undefined",
         "maatlog.archive.output-unsafe",
         "maatlog.domain.merge-conflict",
+        "maatlog.generated-docname.conflict",
         "maatlog.source-date-epoch.invalid",
     }
 )
@@ -303,6 +304,17 @@ DIAGNOSTIC_CASES: dict[str, dict[str, Any]] = {
         "code": "maatlog.source-date-epoch.invalid",
         "field": "SOURCE_DATE_EPOCH",
     },
+    "generated-docname-conflict": {
+        "files": {
+            "blog.rst": "Blog\n====\n\nUser page.\n",
+            "post.rst": _post_rst(
+                slug="one",
+                extra_fields=":maatlog-published-at: 2026-07-01T00:00:00Z",
+            ),
+        },
+        "code": "maatlog.generated-docname.conflict",
+        "field": "docname",
+    },
 }
 
 
@@ -342,6 +354,7 @@ def test_fatal_diagnostic_has_location_field_and_expected(
             "html_baseurl",
             "maatlog_page_size",
             "SOURCE_DATE_EPOCH",
+            "docname",
         }
     )
 

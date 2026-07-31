@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 from conftest import ProjectFactory
 
+from maatlog.errors import MaatlogBuildError
+
 # SOURCE_DATE_EPOCH default in fixtures is 2026-08-01T00:00:00Z — publish before that.
 MULTIPAGE_PROJECT = {
     "one.md": """---
@@ -199,3 +201,62 @@ def test_empty_all_posts_archive_is_generated(make_project: ProjectFactory) -> N
     assert page.select_one(".maatlog-archive")
     assert "No posts." in page.text
     assert page.select_one(".maatlog-pagination")
+
+
+def test_archive_root_collision_with_source_doc_fails(make_project: ProjectFactory) -> None:
+    """Projected archive root ``blog`` must not collide with source ``blog.rst``."""
+    project = make_project(
+        files={
+            "blog.rst": "Blog\n====\n\nUser-owned blog page.\n",
+            "post.md": """---
+maatlog-post: true
+maatlog-slug: one
+maatlog-published-at: 2026-07-31T09:00:00Z
+---
+# One
+
+Body.
+""",
+        },
+    )
+
+    with pytest.raises(MaatlogBuildError) as error:
+        project.build()
+
+    diagnostic = error.value.diagnostics[0]
+    assert diagnostic.code == "maatlog.generated-docname.conflict"
+    assert diagnostic.field == "docname"
+    assert diagnostic.value == "blog"
+    assert diagnostic.expected == "unused relative docname"
+
+
+def test_source_page_survives_generated_docname_conflict(make_project: ProjectFactory) -> None:
+    """Conflict must fail before archive write/cleanup overwrites user HTML."""
+    project = make_project(
+        files={
+            "blog.rst": "Blog\n====\n\nUser-owned blog page.\n",
+            "post.md": """---
+maatlog-post: true
+maatlog-slug: one
+maatlog-published-at: 2026-07-31T09:00:00Z
+---
+# One
+
+Body.
+""",
+        },
+        config={"maatlog_archive_docname": "archives"},
+    )
+    project.build()
+    blog_html = project.outdir / "blog.html"
+    assert blog_html.is_file()
+    assert "User-owned blog page" in blog_html.read_text(encoding="utf-8")
+
+    project.config["maatlog_archive_docname"] = "blog"
+    project.rewrite_conf()
+    with pytest.raises(MaatlogBuildError) as error:
+        project.build(reuse_environment=True)
+
+    assert error.value.diagnostics[0].code == "maatlog.generated-docname.conflict"
+    assert blog_html.is_file()
+    assert "User-owned blog page" in blog_html.read_text(encoding="utf-8")

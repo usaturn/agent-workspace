@@ -112,10 +112,11 @@ def test_purge_removes_post_before_reindex() -> None:
     domain = _empty_domain()
     config = MaatlogConfig.from_values({"maatlog_timezone": "UTC"})
     post = _post(docname="drop", slug="drop", published_at=datetime(2026, 7, 2, tzinfo=UTC))
+    build_time = datetime(2026, 8, 1, tzinfo=UTC)
 
     domain.note_post(post)
     domain.clear_doc(post.docname)
-    domain.finalize(config)
+    domain.finalize(config, build_time=build_time, known_docnames=set())
 
     assert post.docname not in domain.data["posts_by_docname"]
     assert domain.published_posts() == ()
@@ -169,6 +170,7 @@ def test_merge_imports_worker_only_docnames() -> None:
 def test_finalize_builds_published_snapshot() -> None:
     domain = _empty_domain()
     config = MaatlogConfig.from_values({"maatlog_timezone": "UTC"})
+    build_time = datetime(2026, 8, 1, tzinfo=UTC)
     domain.note_post(
         _post(
             docname="old",
@@ -194,32 +196,85 @@ def test_finalize_builds_published_snapshot() -> None:
         )
     )
 
-    index = domain.finalize(config)
+    index = domain.finalize(config, build_time=build_time, known_docnames={"old", "new", "draft"})
 
     assert [post.slug for post in domain.published_posts()] == ["new", "old"]
     assert domain.published_posts() == index.published
     assert domain.data["index"] is index
     assert index.docname_by_slug == {"draft": "draft", "new": "new", "old": "old"}
+    assert "blog" in domain.data["generated_docnames"]
 
 
 def test_note_post_and_clear_doc_invalidate_stored_index() -> None:
     domain = _empty_domain()
     config = MaatlogConfig.from_values({"maatlog_timezone": "UTC"})
+    build_time = datetime(2026, 8, 1, tzinfo=UTC)
     first = _post(docname="a", slug="a", published_at=datetime(2026, 7, 1, tzinfo=UTC))
     second = _post(docname="b", slug="b", published_at=datetime(2026, 7, 2, tzinfo=UTC))
 
     domain.note_post(first)
-    domain.finalize(config)
+    domain.finalize(config, build_time=build_time, known_docnames={"a"})
     assert domain.data["index"] is not None
 
     domain.note_post(second)
     assert domain.data["index"] is None
 
-    domain.finalize(config)
+    domain.finalize(config, build_time=build_time, known_docnames={"a", "b"})
     assert domain.data["index"] is not None
 
     domain.clear_doc("a")
     assert domain.data["index"] is None
+
+
+def test_finalize_recomputes_publication_status_with_build_time() -> None:
+    domain = _empty_domain()
+    config = MaatlogConfig.from_values({"maatlog_timezone": "UTC"})
+    domain.note_post(
+        _post(
+            docname="scheduled",
+            slug="future",
+            published_at=datetime(2026, 8, 10, tzinfo=UTC),
+            status=PublicationStatus.SCHEDULED,
+        )
+    )
+
+    domain.finalize(
+        config,
+        build_time=datetime(2026, 8, 1, tzinfo=UTC),
+        known_docnames={"scheduled"},
+    )
+    assert domain.data["posts_by_docname"]["scheduled"].status is PublicationStatus.SCHEDULED
+    assert domain.published_posts() == ()
+
+    domain.finalize(
+        config,
+        build_time=datetime(2026, 8, 15, tzinfo=UTC),
+        known_docnames={"scheduled"},
+    )
+    assert domain.data["posts_by_docname"]["scheduled"].status is PublicationStatus.PUBLISHED
+    assert [post.slug for post in domain.published_posts()] == ["future"]
+
+
+def test_finalize_rejects_generated_docname_conflict() -> None:
+    domain = _empty_domain()
+    config = MaatlogConfig.from_values({"maatlog_timezone": "UTC", "maatlog_archive_docname": "blog"})
+    domain.note_post(
+        _post(
+            docname="post",
+            slug="one",
+            published_at=datetime(2026, 7, 1, tzinfo=UTC),
+            status=PublicationStatus.PUBLISHED,
+        )
+    )
+
+    with pytest.raises(MaatlogBuildError, match="maatlog.generated-docname.conflict") as error:
+        domain.finalize(
+            config,
+            build_time=datetime(2026, 8, 1, tzinfo=UTC),
+            known_docnames={"blog", "post"},
+        )
+
+    assert error.value.diagnostics[0].value == "blog"
 
 
 def test_finalize_runs_during_sphinx_build(make_sphinx: SphinxFactory) -> None:

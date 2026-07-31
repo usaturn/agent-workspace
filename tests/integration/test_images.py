@@ -3,9 +3,10 @@
 from pathlib import Path
 
 import pytest
-from conftest import SphinxFactory
+from conftest import ProjectFactory, SphinxFactory
 
 from maatlog.errors import MaatlogBuildError
+from maatlog.views import image_url_for
 
 
 def test_image_is_validated_and_registered(make_sphinx: SphinxFactory) -> None:
@@ -27,6 +28,43 @@ Title
     post = app.env.get_domain("maatlog").data["posts_by_docname"]["post"]
     assert post.image_uri == "images/cover.png"
     assert app.env.dependencies["post"] == {Path(app.srcdir) / "images" / "cover.png"}
+    assert "images/cover.png" in app.env.images
+    assert "images/cover.png" in app.builder.images
+    dest = app.builder.images["images/cover.png"]
+    assert (Path(app.outdir) / "_images" / dest).is_file()
+
+
+def test_representative_image_enters_sphinx_pipeline(make_project: ProjectFactory) -> None:
+    """Validated maatlog-image is copied via builder.images and yields a real URL."""
+    result = make_project(
+        files={
+            "post.rst": """:maatlog-post: true
+:maatlog-slug: with-image
+:maatlog-published-at: 2026-07-01T00:00:00Z
+:maatlog-image: images/cover.png
+
+Title
+=====
+
+Body.
+""",
+            "images/cover.png": b"png-bytes",
+        }
+    ).build()
+
+    post = result.app.env.get_domain("maatlog").data["posts_by_docname"]["post"]
+    assert post.image_uri == "images/cover.png"
+    assert "images/cover.png" in result.app.builder.images
+    dest = result.app.builder.images["images/cover.png"]
+    assert result.path(f"_images/{dest}").is_file()
+    assert result.path(f"_images/{dest}").read_bytes() == b"png-bytes"
+
+    url = image_url_for(result.app.builder, "post", post.image_uri)
+    assert url is not None
+    assert dest in url
+    assert "_images" in url or url == dest
+    # Must not fall back to the raw source-relative path alone.
+    assert url != "images/cover.png"
 
 
 @pytest.mark.parametrize(

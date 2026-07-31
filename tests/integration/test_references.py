@@ -41,10 +41,6 @@ def _rst_post(
     return "\n".join(lines)
 
 
-def _archive_stub(title: str) -> str:
-    return f":orphan:\n\n{title}\n{'=' * len(title)}\n"
-
-
 REFERENCE_PROJECT: dict[str, str] = {
     "index.rst": """\
 Root
@@ -63,10 +59,6 @@ Links:
 
    post
    api
-   blog/tag/sphinx
-   blog/category/engineering
-   blog/author/alice
-   blog/month/2026-07
 """,
     "post.rst": _rst_post(
         slug="demo-post",
@@ -83,10 +75,6 @@ API
 
 See :maatlog:post:`demo-post`.
 """,
-    "blog/tag/sphinx.rst": _archive_stub("Tag sphinx"),
-    "blog/category/engineering.rst": _archive_stub("Category engineering"),
-    "blog/author/alice.rst": _archive_stub("Author alice"),
-    "blog/month/2026-07.rst": _archive_stub("Month 2026-07"),
 }
 
 REFERENCE_CONFIG = {
@@ -190,7 +178,6 @@ Root
 
    live
    draft
-   blog/tag/sphinx
 """,
         "live.rst": _rst_post(
             slug="live-post",
@@ -207,7 +194,6 @@ Root
             categories="",
             authors="",
         ),
-        "blog/tag/sphinx.rst": _archive_stub("Tag sphinx"),
     }
     config = {
         "maatlog_timezone": "UTC",

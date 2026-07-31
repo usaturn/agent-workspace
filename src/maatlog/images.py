@@ -29,7 +29,8 @@ def validate_image_uri(uri: str, *, source: Path, srcdir: Path) -> Path:
     or fragment. The resolved target must be an existing regular file under
     *srcdir* with no symbolic-link components on the path under the source root.
 
-    Only call ``env.note_dependency`` after this function succeeds.
+    Only call ``env.note_dependency`` and ``env.images.add_file`` after this
+    function succeeds so invalid URIs never enter the Sphinx image pipeline.
     """
     try:
         parsed = urlsplit(uri)

@@ -1,4 +1,5 @@
 from collections.abc import Collection, Iterable, Mapping, Set
+from datetime import datetime
 from typing import Any, cast
 
 from docutils import nodes
@@ -9,10 +10,11 @@ from sphinx.domains import Domain, ObjType
 from sphinx.environment import BuildEnvironment
 from sphinx.util.nodes import make_refnode
 
+from .archives import check_generated_docnames, project_archives
 from .config import MaatlogConfig
 from .directives import PostListDirective
 from .errors import Diagnostic, MaatlogBuildError
-from .model import Post
+from .model import Post, publication_status
 from .references import (
     ROLE_TYPES,
     MaatlogXRefRole,
@@ -41,6 +43,7 @@ class MaatlogDomain(Domain):
     initial_data = {
         "posts_by_docname": {},
         "index": None,
+        "generated_docnames": set(),
         # Independent ownership manifests; page cleanup must never touch feeds.
         "generated_outputs": {"pages": set(), "feeds": set()},
     }
@@ -86,14 +89,46 @@ class MaatlogDomain(Domain):
     def merge_domaindata(self, docnames: Set[str], otherdata: dict[str, Any]) -> None:
         self.merge(otherdata, docnames)
 
-    def rebuild_index(self, config: MaatlogConfig) -> DomainIndex:
+    def rebuild_index(
+        self,
+        config: MaatlogConfig,
+        *,
+        build_time: datetime | None = None,
+    ) -> DomainIndex:
         posts = cast(dict[str, Post], self.data["posts_by_docname"])
+        if build_time is not None:
+            refreshed: dict[str, Post] = {}
+            for docname, post in posts.items():
+                status = publication_status(post.published_at, post.expires_at, build_time)
+                if status is post.status:
+                    refreshed[docname] = post
+                else:
+                    refreshed[docname] = post.model_copy(update={"status": status})
+            self.data["posts_by_docname"] = refreshed
+            posts = refreshed
         index = build_domain_index(posts, config)
         self.data["index"] = index
         return index
 
-    def finalize(self, config: MaatlogConfig) -> DomainIndex:
-        return self.rebuild_index(config)
+    def finalize(
+        self,
+        config: MaatlogConfig,
+        *,
+        build_time: datetime,
+        known_docnames: Collection[str],
+    ) -> DomainIndex:
+        """Recompute publication status, rebuild the index, and lock archive docnames."""
+        index = self.rebuild_index(config, build_time=build_time)
+        pages = project_archives(
+            index,
+            root=config.archive_docname,
+            page_size=config.page_size,
+            timezone=config.timezone,
+        )
+        generated = tuple(page.docname for page in pages)
+        check_generated_docnames(generated, known_docnames=known_docnames)
+        self.data["generated_docnames"] = set(generated)
+        return index
 
     def published_posts(self) -> tuple[Post, ...]:
         index = cast(DomainIndex | None, self.data.get("index"))

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from conftest import ProjectFactory
 
+from maatlog.model import PublicationStatus
+
 
 def _rst_post(
     *,
@@ -120,3 +122,45 @@ def test_incremental_add_matches_clean_build(make_project: ProjectFactory) -> No
     assert "new-post" in snap.posts_by_docname
     assert snap.posts_by_docname["new-post"].slug == "brand-new"
     assert "brand-new" in snap.published_slugs
+
+
+def test_publication_status_recomputed_at_finalize_without_source_change(
+    make_project: ProjectFactory,
+) -> None:
+    """With feeds disabled, a later SOURCE_DATE_EPOCH publishes a scheduled post.
+
+    Status refresh must happen in finalize/rebuild_index, not via feed-driven
+    force-outdated re-reads of unchanged sources.
+    """
+    # 2026-07-01T00:00:00Z — before the scheduled publication.
+    before_epoch = "1782864000"
+    # 2026-08-15T00:00:00Z — after the scheduled publication.
+    after_epoch = "1786752000"
+    files = {
+        "scheduled.md": """---
+maatlog-post: true
+maatlog-slug: future-post
+maatlog-published-at: 2026-08-01T12:00:00Z
+---
+# Future Post
+
+Scheduled body.
+""",
+    }
+    project = make_project(
+        files=files,
+        source_date_epoch=before_epoch,
+        config={"maatlog_generate_feeds": False, "maatlog_timezone": "UTC"},
+    )
+    first = project.build(reuse_environment=False)
+    first_post = first.domain_data("maatlog").posts_by_docname["scheduled"]
+    assert first_post.status is PublicationStatus.SCHEDULED
+    assert "future-post" not in first.domain_data("maatlog").published_slugs
+    assert "Future Post" not in (project.outdir / "blog.html").read_text(encoding="utf-8")
+
+    project.source_date_epoch = after_epoch
+    second = project.build(reuse_environment=True)
+    second_snap = second.domain_data("maatlog")
+    assert second_snap.posts_by_docname["scheduled"].status is PublicationStatus.PUBLISHED
+    assert "future-post" in second_snap.published_slugs
+    assert "Future Post" in (project.outdir / "blog.html").read_text(encoding="utf-8")

@@ -67,6 +67,8 @@ class CollectionContext(BaseModel):
     config: MaatlogConfig
     build_time: datetime
     note_dependency: Callable[[Path], None]
+    # Register srcdir-relative path with Sphinx ``env.images`` after validation.
+    register_image: Callable[[str], None] = lambda _path: None
 
 
 def extract_post(document: nodes.document, context: CollectionContext) -> Post | None:
@@ -183,6 +185,7 @@ def collect_post(app: Sphinx, doctree: nodes.document) -> None:
         config=MaatlogConfig.from_sphinx(app.config),
         build_time=cast(datetime, app.__dict__["_maatlog_build_time"]),
         note_dependency=lambda path: app.env.note_dependency(path),
+        register_image=lambda path: _register_env_image(app, docname, path),
     )
     try:
         post = extract_post(doctree, context)
@@ -199,6 +202,11 @@ def collect_post(app: Sphinx, doctree: nodes.document) -> None:
         domain.clear_doc(docname)
     else:
         domain.note_post(post)
+
+
+def _register_env_image(app: Sphinx, docname: str, relative_path: str) -> None:
+    """Register a validated representative image with Sphinx's image pipeline."""
+    app.env.images.add_file(docname, relative_path)
 
 
 def capture_source(app: Sphinx, docname: str, source: list[str]) -> None:
@@ -480,8 +488,11 @@ def _normalize_image(
             )
         )
         return None
+    # Sphinx image maps use paths relative to srcdir (same keys as ImageCollector).
+    relative = candidate.relative_to(context.source_root.resolve()).as_posix()
     context.note_dependency(candidate)
-    return uri
+    context.register_image(relative)
+    return relative
 
 
 def _is_metadata_sequence(value: object) -> TypeGuard[list[object] | tuple[object, ...]]:

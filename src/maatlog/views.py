@@ -321,27 +321,47 @@ def relative_page_url_for(builder: Builder, from_docname: str, to_docname: str) 
 def image_url_for(builder: Builder, from_docname: str, image_uri: str | None) -> str | None:
     """Resolve a representative image URI via the builder image map when possible.
 
-    Falls back to the raw source-relative *image_uri* when the image is not in
-    the builder map (representative images may not appear in a doctree).
-    Uses Sphinx's ``relative_uri`` against ``_images`` (not docname target URI).
+    Representative images are registered on ``env.images`` during post collect
+    even when they do not appear in the doctree. This helper promotes them into
+    ``builder.images`` so Sphinx copies them to ``_images`` and returns a real
+    builder-relative URI. Falls back to the raw *image_uri* only when the image
+    is not registered with Sphinx at all.
     """
     if image_uri is None:
         return None
+    dest_name = _ensure_builder_image(builder, image_uri)
+    if dest_name is not None:
+        imagedir = str(getattr(builder, "imagedir", "_images"))
+        try:
+            base = builder.get_target_uri(from_docname)
+            img_root = relative_uri(base, imagedir)
+        except Exception:  # noqa: BLE001 — builders may raise NoUri / unknown docs
+            img_root = ""
+        if img_root and not img_root.endswith("/"):
+            return f"{img_root}/{dest_name}"
+        return f"{img_root}{dest_name}" if img_root else dest_name
+    return image_uri
+
+
+def _ensure_builder_image(builder: Builder, image_uri: str) -> str | None:
+    """Return the unique dest name for *image_uri*, registering on the builder if needed."""
     images_raw = getattr(builder, "images", None)
+    if isinstance(images_raw, dict):
+        images = cast(dict[str, str], images_raw)
+        if image_uri in images:
+            return images[image_uri]
+        env = getattr(builder, "env", None)
+        env_images = getattr(env, "images", None) if env is not None else None
+        if env_images is not None and image_uri in env_images:
+            dest_name = cast(str, env_images[image_uri][1])
+            images[image_uri] = dest_name
+            return dest_name
+        return None
     if isinstance(images_raw, Mapping):
         images = cast(Mapping[str, str], images_raw)
         if image_uri in images:
-            dest_name = images[image_uri]
-            imagedir = str(getattr(builder, "imagedir", "_images"))
-            try:
-                base = builder.get_target_uri(from_docname)
-                img_root = relative_uri(base, imagedir)
-            except Exception:  # noqa: BLE001
-                img_root = ""
-            if img_root and not img_root.endswith("/"):
-                return f"{img_root}/{dest_name}"
-            return f"{img_root}{dest_name}" if img_root else dest_name
-    return image_uri
+            return images[image_uri]
+    return None
 
 
 def _sibling_docname(page: ArchivePage, number: int) -> str:

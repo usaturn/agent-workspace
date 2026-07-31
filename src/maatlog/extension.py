@@ -10,7 +10,7 @@ from sphinx.config import Config
 from sphinx.environment import BuildEnvironment
 from sphinx.util.typing import ExtensionMetadata
 
-from .archives import project_archives
+from .archives import check_generated_docnames, project_archives
 from .builders import (
     BuilderCapability,
     builder_capability,
@@ -97,7 +97,13 @@ def merge_info(
 
 
 def finalize_domain(app: Sphinx, env: BuildEnvironment) -> None:
-    cast(MaatlogDomain, env.get_domain("maatlog")).finalize(MaatlogConfig.from_sphinx(app.config))
+    domain = cast(MaatlogDomain, env.get_domain("maatlog"))
+    build_time = cast(datetime, app.__dict__["_maatlog_build_time"])
+    domain.finalize(
+        MaatlogConfig.from_sphinx(app.config),
+        build_time=build_time,
+        known_docnames=set(env.found_docs),
+    )
 
 
 def inject_maatlog_page_context(
@@ -192,6 +198,11 @@ def collect_archive_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], st
         root=config.archive_docname,
         page_size=config.page_size,
         timezone=config.timezone,
+    )
+    # Fail before yielding so Sphinx never writes colliding archive HTML.
+    check_generated_docnames(
+        tuple(page.docname for page in pages),
+        known_docnames=set(app.env.found_docs),
     )
     for page in pages:
         taxonomies = taxonomy_navigation(

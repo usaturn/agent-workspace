@@ -13,11 +13,13 @@ from maatlog.archives import (
     ArchivePage,
     PageSlice,
     PostFilter,
+    check_generated_docnames,
     filter_posts,
     paginate,
     project_archives,
 )
 from maatlog.config import MaatlogConfig, TaxonomyAxis
+from maatlog.errors import MaatlogBuildError
 from maatlog.model import Post, PublicationStatus
 from maatlog.references import archive_docname
 from maatlog.taxonomy import build_domain_index
@@ -258,6 +260,30 @@ def paginated_posts() -> tuple[Post, ...]:
         )
         for i in range(1, 6)
     )
+
+
+def test_check_generated_docnames_rejects_source_collision() -> None:
+    with pytest.raises(MaatlogBuildError) as error:
+        check_generated_docnames(("blog", "blog/tag/x"), known_docnames={"blog", "index"})
+
+    diagnostic = error.value.diagnostics[0]
+    assert diagnostic.code == "maatlog.generated-docname.conflict"
+    assert diagnostic.field == "docname"
+    assert diagnostic.value == "blog"
+    assert diagnostic.expected == "unused relative docname"
+
+
+def test_check_generated_docnames_rejects_internal_duplicates() -> None:
+    with pytest.raises(MaatlogBuildError) as error:
+        check_generated_docnames(("blog", "blog/tag/x", "blog"), known_docnames=set())
+
+    diagnostic = error.value.diagnostics[0]
+    assert diagnostic.code == "maatlog.generated-docname.conflict"
+    assert diagnostic.value == "blog"
+
+
+def test_check_generated_docnames_accepts_unused_names() -> None:
+    check_generated_docnames(("blog", "blog/tag/x"), known_docnames={"index", "posts/hello"})
 
 
 def _post(

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from math import ceil
 from zoneinfo import ZoneInfo
 
 from .config import TaxonomyAxis
+from .errors import Diagnostic, MaatlogBuildError
 from .model import Post
 from .references import archive_docname
 from .taxonomy import DomainIndex
@@ -168,6 +169,37 @@ def _pages_for_key(
         )
         for slice_ in slices
     ]
+
+
+def check_generated_docnames(
+    generated: Sequence[str],
+    *,
+    known_docnames: Collection[str],
+) -> None:
+    """Raise when projected archive docnames collide with sources or each other.
+
+    Collisions with Sphinx source / known docnames, or internal duplicates among
+    MaatLog pages, raise :class:`MaatlogBuildError` with
+    ``maatlog.generated-docname.conflict`` before any archive page is yielded or
+    owned outputs are committed.
+    """
+    diagnostics: list[Diagnostic] = []
+    seen: set[str] = set()
+    known = set(known_docnames)
+    for docname in generated:
+        if docname in seen or docname in known:
+            diagnostics.append(
+                Diagnostic(
+                    code="maatlog.generated-docname.conflict",
+                    message=f"Generated archive docname conflicts with an existing document: {docname}",
+                    field="docname",
+                    value=docname,
+                    expected="unused relative docname",
+                )
+            )
+        seen.add(docname)
+    if diagnostics:
+        raise MaatlogBuildError(diagnostics)
 
 
 def _matches(post: Post, post_filter: PostFilter, *, timezone: ZoneInfo) -> bool:
