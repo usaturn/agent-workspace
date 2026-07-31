@@ -41,6 +41,29 @@ Third.
 """,
 }
 
+FEED_STALE_POSTS = {
+    "keep.md": """---
+maatlog-post: true
+maatlog-slug: keep
+maatlog-published-at: 2026-07-20T09:00:00Z
+maatlog-tags: [keep]
+---
+# Keep
+
+Stays.
+""",
+    "gone.md": """---
+maatlog-post: true
+maatlog-slug: gone
+maatlog-published-at: 2026-07-19T09:00:00Z
+maatlog-tags: [stale-tag]
+---
+# Gone
+
+Removed on rebuild.
+""",
+}
+
 
 def test_stale_owned_page_is_removed_after_success(make_project: ProjectFactory) -> None:
     """Shrinking page_size removes previously owned pagination HTML only."""
@@ -118,3 +141,65 @@ def test_commit_does_not_remove_unowned_or_outside(tmp_path: Path) -> None:
     assert not owned.exists()
     assert keep.read_text(encoding="utf-8") == "user"
     assert outside.read_text(encoding="utf-8") == "outside"
+
+
+def test_stale_owned_feed_is_removed_after_success(make_project: ProjectFactory) -> None:
+    """Removing the only post for a tag drops that taxonomy feed, not pages."""
+    project = make_project(
+        files=FEED_STALE_POSTS,
+        config={"html_baseurl": "https://example.com/"},
+    )
+    project.build()
+    stale_feed = project.outdir / "blog/tag/stale-tag/atom.xml"
+    keep_feed = project.outdir / "blog/tag/keep/atom.xml"
+    global_feed = project.outdir / "blog/atom.xml"
+    assert stale_feed.is_file()
+    assert keep_feed.is_file()
+    assert global_feed.is_file()
+
+    project.remove("gone.md")
+    project.build(reuse_environment=True)
+
+    assert not stale_feed.exists()
+    assert keep_feed.is_file()
+    assert global_feed.is_file()
+    # Archive HTML for the stale tag should also go via page cleanup.
+    assert not (project.outdir / "blog/tag/stale-tag.html").exists()
+
+
+def test_disabling_feeds_removes_previous_owned_feeds(make_project: ProjectFactory) -> None:
+    project = make_project(
+        files=FEED_STALE_POSTS,
+        config={"html_baseurl": "https://example.com/"},
+    )
+    project.build()
+    assert (project.outdir / "blog/atom.xml").is_file()
+    keep_page = project.outdir / "blog.html"
+    assert keep_page.is_file()
+
+    project.config["maatlog_generate_feeds"] = False
+    project._write_conf()
+    project.build(reuse_environment=True)
+
+    assert list(project.outdir.rglob("atom.xml")) == []
+    assert keep_page.is_file()
+
+
+def test_feed_cleanup_never_removes_page_outputs(make_project: ProjectFactory) -> None:
+    project = make_project(
+        files=FEED_STALE_POSTS,
+        config={"html_baseurl": "https://example.com/"},
+    )
+    project.build()
+    archive = project.outdir / "blog.html"
+    tag_page = project.outdir / "blog/tag/keep.html"
+    assert archive.is_file()
+    assert tag_page.is_file()
+
+    project.config["maatlog_generate_feeds"] = False
+    project._write_conf()
+    project.build(reuse_environment=True)
+
+    assert archive.is_file()
+    assert tag_page.is_file()
+    assert list(project.outdir.rglob("atom.xml")) == []

@@ -18,6 +18,7 @@ from maatlog.extension import (
     merge_info,
     purge_doc,
 )
+from maatlog.feeds import write_feeds_after_success
 from maatlog.html_metadata import force_post_docs_outdated_for_feeds
 from maatlog.metadata import capture_source, cleanup_sources, collect_post
 from maatlog.outputs import commit_page_outputs
@@ -65,6 +66,7 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
         "html-page-context",
         "build-finished",
         "build-finished",
+        "build-finished",
     ]
     assert app.connect.call_args_list[0] == (("config-inited", validate_config), {})
     assert app.connect.call_args_list[1] == (("config-inited", initialize_build_time), {})
@@ -79,7 +81,8 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
     assert app.connect.call_args_list[11] == (("html-collect-pages", collect_archive_pages), {})
     assert app.connect.call_args_list[12] == (("html-page-context", inject_maatlog_page_context), {})
     assert app.connect.call_args_list[13] == (("build-finished", commit_page_outputs), {})
-    assert app.connect.call_args_list[14] == (("build-finished", cleanup_sources), {})
+    assert app.connect.call_args_list[14] == (("build-finished", write_feeds_after_success), {})
+    assert app.connect.call_args_list[15] == (("build-finished", cleanup_sources), {})
 
 
 def test_initialize_build_time_keeps_one_build_local_value(monkeypatch: pytest.MonkeyPatch) -> None:

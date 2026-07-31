@@ -22,6 +22,7 @@ from .directives import (
     text_visit_post_list,
 )
 from .domain import MaatlogDomain
+from .feeds import write_feeds_after_success
 from .html_metadata import (
     absolute_doc_url,
     archive_feed_links,
@@ -291,6 +292,8 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("html-collect-pages", collect_archive_pages)
     app.connect("html-page-context", inject_maatlog_page_context)
     app.connect("build-finished", commit_page_outputs)
+    # Feeds after pages so the sidecar pages set is current when feeds persist.
+    app.connect("build-finished", write_feeds_after_success)
     app.connect("build-finished", cleanup_sources)
     return {
         "version": "0.1.0",

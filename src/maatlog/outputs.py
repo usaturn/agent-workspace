@@ -225,10 +225,7 @@ def commit_page_outputs(app: Sphinx, exception: Exception | None) -> None:
     )
 
     store_owned_paths(domain, "pages", current)
-    # Preserve feeds from sidecar; this task does not own feed cleanup.
+    # Preserve feeds from the sidecar. Feed ownership is updated only by
+    # ``write_feeds_after_success`` (runs after this handler on build-finished).
     feeds = set(persisted["feeds"])
-    domain_feeds = get_owned_paths(domain, "feeds")
-    if domain_feeds:
-        feeds = domain_feeds
-    store_owned_paths(domain, "feeds", feeds)
     persist_outputs(doctreedir, {"pages": current, "feeds": feeds})
