@@ -1,11 +1,11 @@
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from re import compile as re_compile
 from types import MappingProxyType
 from typing import Any, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from pydantic import BaseModel, ConfigDict, field_validator
 from sphinx.config import Config
 
 from .errors import Diagnostic, MaatlogBuildError
@@ -33,8 +33,13 @@ CONFIG_VALUES = {
 TAXONOMY_KEY_PATTERN = re_compile(r"[a-z0-9][a-z0-9._-]*\Z")
 
 
-@dataclass(frozen=True, slots=True)
-class MaatlogConfig:
+class MaatlogConfig(BaseModel):
+    model_config = ConfigDict(
+        frozen=True,
+        extra="forbid",
+        arbitrary_types_allowed=True,
+    )
+
     timezone: ZoneInfo
     tags: Mapping[str, str] | None
     categories: Mapping[str, str] | None
@@ -44,6 +49,15 @@ class MaatlogConfig:
     generate_feeds: bool
     feed_taxonomies: tuple[TaxonomyAxis, ...]
     feed_limit: int
+
+    @field_validator("tags", "categories", "authors")
+    @classmethod
+    def _freeze_taxonomy_mapping(
+        cls, value: Mapping[str, str] | None
+    ) -> Mapping[str, str] | None:
+        if value is None:
+            return None
+        return MappingProxyType(dict(value))
 
     @classmethod
     def from_sphinx(cls, config: Config) -> "MaatlogConfig":
@@ -74,15 +88,15 @@ class MaatlogConfig:
         assert feed_taxonomies is not None
         assert feed_limit is not None
         return cls(
-            timezone,
-            tags,
-            categories,
-            authors,
-            archive_docname,
-            page_size,
-            generate_feeds,
-            feed_taxonomies,
-            feed_limit,
+            timezone=timezone,
+            tags=tags,
+            categories=categories,
+            authors=authors,
+            archive_docname=archive_docname,
+            page_size=page_size,
+            generate_feeds=generate_feeds,
+            feed_taxonomies=feed_taxonomies,
+            feed_limit=feed_limit,
         )
 
 
@@ -118,16 +132,22 @@ def _validate_taxonomy_mapping(
         _invalid(diagnostics, field, value, "a mapping of strings to strings")
         return None
     is_valid = True
-    for key, item in value.items():
-        if not isinstance(key, str) or TAXONOMY_KEY_PATTERN.fullmatch(key) is None:
+    validated: dict[str, str] = {}
+    mapping = cast(Mapping[object, object], value)
+    for key, item in mapping.items():
+        key_is_valid = isinstance(key, str) and TAXONOMY_KEY_PATTERN.fullmatch(key) is not None
+        item_is_valid = isinstance(item, str) and bool(item.strip())
+        if not key_is_valid:
             _invalid(diagnostics, field, key, "a lowercase taxonomy key")
             is_valid = False
-        if not isinstance(item, str) or not item.strip():
+        if not item_is_valid:
             _invalid(diagnostics, field, item, "a non-empty display name")
             is_valid = False
+        if key_is_valid and item_is_valid:
+            validated[cast(str, key)] = cast(str, item)
     if not is_valid:
         return None
-    return cast(Mapping[str, str], MappingProxyType(dict(value)))
+    return MappingProxyType(validated)
 
 
 def _validate_docname(value: Any, diagnostics: list[Diagnostic]) -> str | None:
@@ -159,11 +179,16 @@ def _validate_feed_taxonomies(value: Any, diagnostics: list[Diagnostic]) -> tupl
     if not isinstance(value, (list, tuple)):
         _invalid(diagnostics, "maatlog_feed_taxonomies", value, "a sequence of taxonomy axes")
         return None
-    try:
-        axes = tuple(TaxonomyAxis(axis) for axis in value)
-    except (TypeError, ValueError):
-        _invalid(diagnostics, "maatlog_feed_taxonomies", value, "tag, category, author, or month")
-        return None
+    axes: list[TaxonomyAxis] = []
+    for axis in cast(Sequence[object], value):
+        if not isinstance(axis, str):
+            _invalid(diagnostics, "maatlog_feed_taxonomies", value, "tag, category, author, or month")
+            return None
+        try:
+            axes.append(TaxonomyAxis(axis))
+        except ValueError:
+            _invalid(diagnostics, "maatlog_feed_taxonomies", value, "tag, category, author, or month")
+            return None
     return tuple(dict.fromkeys(axes))
 
 

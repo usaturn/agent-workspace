@@ -1,4 +1,8 @@
+from collections.abc import MutableMapping
+from typing import cast
+
 import pytest
+from pydantic import BaseModel, ValidationError
 
 from maatlog.config import MaatlogConfig
 from maatlog.errors import MaatlogBuildError
@@ -67,4 +71,22 @@ def test_config_copies_taxonomy_mappings_to_immutable_mappings():
     assert dict(config.tags or {}) == {"tag": "Tag"}
     with pytest.raises(TypeError):
         assert config.tags is not None
-        config.tags["new-tag"] = "New tag"  # type: ignore[index]
+        cast(MutableMapping[str, str], config.tags)["new-tag"] = "New tag"
+
+
+def test_config_is_a_frozen_pydantic_model():
+    config = MaatlogConfig.from_values({})
+
+    assert isinstance(config, BaseModel)
+    with pytest.raises(ValidationError, match="Instance is frozen"):
+        field_name = "page_size"
+        setattr(config, field_name, 20)
+
+
+def test_config_forbids_extra_fields():
+    config = MaatlogConfig.from_values({})
+    values = config.model_dump()
+    values["unexpected"] = True
+
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        MaatlogConfig.model_validate(values)

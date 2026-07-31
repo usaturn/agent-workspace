@@ -1,11 +1,12 @@
 from collections.abc import Sequence
-from dataclasses import dataclass
 
+from pydantic import BaseModel, ConfigDict
 from sphinx.errors import SphinxError
 
 
-@dataclass(frozen=True, slots=True)
-class Diagnostic:
+class Diagnostic(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
     code: str
     message: str
     source: str | None = None
@@ -27,7 +28,7 @@ def format_diagnostic(diagnostic: Diagnostic) -> str:
             location = f"{location}:{diagnostic.line}"
         location = f"{location}: "
 
-    details = []
+    details: list[str] = []
     if diagnostic.field is not None:
         details.append(f"field={diagnostic.field}")
     if diagnostic.value is not None:
