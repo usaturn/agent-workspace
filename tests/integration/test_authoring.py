@@ -161,11 +161,11 @@ maatlog-slug: valid
     assert "_maatlog_sources_by_docname" not in app.__dict__
 
 
-def test_myst_uses_transformed_source_instead_of_rereading_disk(make_sphinx: SphinxFactory) -> None:
+def test_myst_uses_final_source_after_later_source_read_listener(make_sphinx: SphinxFactory) -> None:
     app = make_sphinx(
         files={
             "post.md": """---
-maatlog-post: "true"
+maatlog-post: "false"
 maatlog-slug: disk-version
 ---
 # Disk title
@@ -182,7 +182,7 @@ maatlog-slug: transformed-version
 # Transformed title
 """
 
-    app.connect("source-read", transform_source, priority=500)
+    app.connect("source-read", transform_source, priority=1000)
     app.build()
 
     post = app.env.get_domain("maatlog").data["posts_by_docname"]["post"]
@@ -284,6 +284,7 @@ Title
         ("missing.png", "maatlog.image.missing"),
         ("https://example.com/cover.png", "maatlog.image.invalid"),
         ("https://[", "maatlog.image.invalid"),
+        ("bad%00.png", "maatlog.image.invalid"),
         ("images/cover.png?size=large", "maatlog.image.invalid"),
         ("images/cover.png#hero", "maatlog.image.invalid"),
         ("/absolute.png", "maatlog.image.invalid"),
@@ -330,6 +331,41 @@ Title
     outside = Path(app.srcdir).parent / "outside.png"
     outside.write_bytes(b"png")
     (Path(app.srcdir) / "cover.png").symlink_to(outside)
+
+    with pytest.raises(MaatlogBuildError) as error:
+        app.build()
+
+    assert error.value.diagnostics[0].code == "maatlog.image.invalid"
+    assert app.env.dependencies["post"] == set()
+
+
+@pytest.mark.parametrize("symlink_component", ["file", "directory"])
+def test_internal_image_symlink_is_rejected(make_sphinx: SphinxFactory, symlink_component: str) -> None:
+    app = make_sphinx(
+        files={
+            "post.rst": """:maatlog-post: true
+:maatlog-slug: valid
+:maatlog-image: IMAGE_URI
+
+Title
+=====
+""",
+        }
+    )
+    source_root = Path(app.srcdir)
+    if symlink_component == "file":
+        target = source_root / "actual.png"
+        target.write_bytes(b"png")
+        (source_root / "cover.png").symlink_to(target)
+        image_uri = "cover.png"
+    else:
+        target = source_root / "actual-images"
+        target.mkdir()
+        (target / "cover.png").write_bytes(b"png")
+        (source_root / "images").symlink_to(target, target_is_directory=True)
+        image_uri = "images/cover.png"
+    post_source = source_root / "post.rst"
+    post_source.write_text(post_source.read_text(encoding="utf-8").replace("IMAGE_URI", image_uri), encoding="utf-8")
 
     with pytest.raises(MaatlogBuildError) as error:
         app.build()

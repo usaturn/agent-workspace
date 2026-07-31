@@ -1,3 +1,4 @@
+import os
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from enum import StrEnum
@@ -194,8 +195,8 @@ def collect_post(app: Sphinx, doctree: nodes.document) -> None:
 
 
 def capture_source(app: Sphinx, docname: str, source: list[str]) -> None:
-    sources = cast(dict[str, str], app.__dict__.setdefault("_maatlog_sources_by_docname", {}))
-    sources[docname] = source[0]
+    sources = cast(dict[str, list[str]], app.__dict__.setdefault("_maatlog_sources_by_docname", {}))
+    sources[docname] = source
 
 
 def cleanup_sources(app: Sphinx, exception: Exception | None) -> None:
@@ -204,8 +205,9 @@ def cleanup_sources(app: Sphinx, exception: Exception | None) -> None:
 
 
 def _take_source(app: Sphinx, docname: str) -> str | None:
-    sources = cast(dict[str, str], app.__dict__.setdefault("_maatlog_sources_by_docname", {}))
-    return sources.pop(docname, None)
+    sources = cast(dict[str, list[str]], app.__dict__.setdefault("_maatlog_sources_by_docname", {}))
+    source = sources.pop(docname, None)
+    return source[0] if source is not None else None
 
 
 def _read_myst_frontmatter(source_text: str, source_path: str) -> dict[str, RawMetadataValue] | None:
@@ -460,50 +462,36 @@ def _normalize_image(
     try:
         parsed = urlsplit(uri)
     except ValueError:
-        diagnostics.append(
-            _field_diagnostic(
-                raw,
-                code="maatlog.image.invalid",
-                message="Invalid representative image URI",
-                field=name,
-                expected="a source-relative local URI without query or fragment",
-            )
-        )
+        _append_invalid_image(raw, diagnostics, "Invalid representative image URI")
         return None
-    path = Path(unquote(parsed.path))
-    if (
-        not uri
-        or parsed.scheme
-        or parsed.netloc
-        or parsed.query
-        or parsed.fragment
-        or path.is_absolute()
-    ):
-        diagnostics.append(
-            _field_diagnostic(
-                raw,
-                code="maatlog.image.invalid",
-                message="Invalid representative image URI",
-                field=name,
-                expected="a source-relative local URI without query or fragment",
-            )
-        )
+    try:
+        path = Path(unquote(parsed.path))
+    except OSError, ValueError:
+        _append_invalid_image(raw, diagnostics, "Invalid representative image URI")
+        return None
+    if not uri or parsed.scheme or parsed.netloc or parsed.query or parsed.fragment or path.is_absolute():
+        _append_invalid_image(raw, diagnostics, "Invalid representative image URI")
         return None
 
-    source_root = context.source_root.resolve()
-    candidate = (Path(context.source_path).parent / path).resolve()
-    if not candidate.is_relative_to(source_root):
-        diagnostics.append(
-            _field_diagnostic(
-                raw,
-                code="maatlog.image.invalid",
-                message="Representative image escapes the source directory",
-                field=name,
-                expected="a file within the Sphinx source directory",
-            )
-        )
+    try:
+        source_root = context.source_root.resolve()
+        source_parent = Path(context.source_path).parent.resolve()
+        lexical_candidate = Path(os.path.abspath(source_parent / path))
+        if not lexical_candidate.is_relative_to(source_root):
+            _append_invalid_image(raw, diagnostics, "Representative image escapes the source directory")
+            return None
+        if _has_symlink_component(source_root, lexical_candidate):
+            _append_invalid_image(raw, diagnostics, "Representative image path contains a symbolic link")
+            return None
+        candidate = lexical_candidate.resolve()
+        if not candidate.is_relative_to(source_root):
+            _append_invalid_image(raw, diagnostics, "Representative image escapes the source directory")
+            return None
+        is_regular_file = candidate.is_file()
+    except OSError, RuntimeError, ValueError:
+        _append_invalid_image(raw, diagnostics, "Invalid representative image path")
         return None
-    if not candidate.is_file():
+    if not is_regular_file:
         diagnostics.append(
             _field_diagnostic(
                 raw,
@@ -516,6 +504,27 @@ def _normalize_image(
         return None
     context.note_dependency(candidate)
     return uri
+
+
+def _has_symlink_component(source_root: Path, candidate: Path) -> bool:
+    current = source_root
+    for component in candidate.relative_to(source_root).parts:
+        current /= component
+        if current.is_symlink():
+            return True
+    return False
+
+
+def _append_invalid_image(raw: RawMetadataValue, diagnostics: list[Diagnostic], message: str) -> None:
+    diagnostics.append(
+        _field_diagnostic(
+            raw,
+            code="maatlog.image.invalid",
+            message=message,
+            field="maatlog-image",
+            expected="a regular source-relative file without query, fragment, or symbolic links",
+        )
+    )
 
 
 def _is_metadata_sequence(value: object) -> TypeGuard[list[object] | tuple[object, ...]]:
