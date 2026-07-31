@@ -22,7 +22,7 @@ def test_setup_registers_domain_and_myst(monkeypatch: pytest.MonkeyPatch) -> Non
 
     app.add_domain.assert_called_once()
     assert calls == ["myst_parser"]
-    assert metadata.get("parallel_read_safe") is False
+    assert metadata.get("parallel_read_safe") is True
     assert metadata.get("parallel_write_safe") is False
 
 

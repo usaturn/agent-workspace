@@ -32,9 +32,9 @@ def merge_info(
     other: BuildEnvironment,
 ) -> None:
     del app
+    # Worker envs arrive pickled with domains=None; use domaindata, not get_domain().
     domain = cast(MaatlogDomain, env.get_domain("maatlog"))
-    other_domain = cast(MaatlogDomain, other.get_domain("maatlog"))
-    domain.merge(other_domain.data, docnames)
+    domain.merge(other.domaindata["maatlog"], docnames)
 
 
 def finalize_domain(app: Sphinx, env: BuildEnvironment) -> None:
@@ -56,6 +56,6 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     return {
         "version": "0.1.0",
         "env_version": 1,
-        "parallel_read_safe": False,
+        "parallel_read_safe": True,
         "parallel_write_safe": False,
     }

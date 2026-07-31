@@ -100,7 +100,7 @@ REFERENCE_CONFIG = {
 
 def _href_for_text(html: str, link_text: str) -> str:
     """Find href of an anchor whose visible text matches *link_text* (ignoring nested tags)."""
-    for match in re.finditer(r'<a\b([^>]*)>(.*?)</a>', html, flags=re.IGNORECASE | re.DOTALL):
+    for match in re.finditer(r"<a\b([^>]*)>(.*?)</a>", html, flags=re.IGNORECASE | re.DOTALL):
         attrs, inner = match.group(1), match.group(2)
         visible = re.sub(r"<[^>]+>", "", inner)
         visible = re.sub(r"\s+", " ", visible).strip()
@@ -155,25 +155,17 @@ def test_non_html_taxonomy_role_becomes_label(make_sphinx: SphinxFactory) -> Non
     # resolved doctree so taxonomy roles are proven to be inline labels, not links.
     # Do not key TextElement by astext: make_refnode yields reference > inline with
     # the same text, and the inner inline would mask a wrong reference parent.
-    doctree = app.env.get_and_resolve_doctree(
-        "index", app.builder, tags=app.builder.tags
-    )
+    doctree = app.env.get_and_resolve_doctree("index", app.builder, tags=app.builder.tags)
     expected_labels = ("Sphinx", "Engineering", "Alice", "2026-07")
     for label in expected_labels:
         refs = [n for n in doctree.findall(nodes.reference) if n.astext() == label]
         assert not refs, f"{label!r} must not appear as nodes.reference"
         inlines = [
-            n
-            for n in doctree.findall(nodes.inline)
-            if n.astext() == label and not isinstance(n, nodes.reference)
+            n for n in doctree.findall(nodes.inline) if n.astext() == label and not isinstance(n, nodes.reference)
         ]
         assert inlines, f"{label!r} should resolve to nodes.inline"
 
-    post_nodes = [
-        node
-        for node in doctree.findall(nodes.reference)
-        if node.astext() == "Post Article"
-    ]
+    post_nodes = [node for node in doctree.findall(nodes.reference) if node.astext() == "Post Article"]
     assert post_nodes, "post role should remain a reference on non-HTML builders"
 
 
@@ -278,9 +270,7 @@ def test_get_objects_covers_five_types(make_sphinx: SphinxFactory) -> None:
     assert set(by_type) == {"post", "tag", "category", "author", "month"}
     assert by_type["post"] == [("demo-post", "Demo Post", "post", "post", "", 1)]
     assert by_type["tag"] == [("sphinx", "Sphinx", "tag", "blog/tag/sphinx", "", 1)]
-    assert by_type["category"] == [
-        ("engineering", "Engineering", "category", "blog/category/engineering", "", 1)
-    ]
+    assert by_type["category"] == [("engineering", "Engineering", "category", "blog/category/engineering", "", 1)]
     assert by_type["author"] == [("alice", "Alice", "author", "blog/author/alice", "", 1)]
     assert by_type["month"] == [("2026-07", "2026-07", "month", "blog/month/2026-07", "", 1)]
 

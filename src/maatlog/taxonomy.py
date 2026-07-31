@@ -35,15 +35,11 @@ class DomainIndex(BaseModel):
     def _copy_members(
         cls, value: Mapping[TaxonomyAxis, Mapping[str, tuple[str, ...]]]
     ) -> dict[TaxonomyAxis, dict[str, tuple[str, ...]]]:
-        return {
-            axis: {key: tuple(slugs) for key, slugs in mapping.items()} for axis, mapping in value.items()
-        }
+        return {axis: {key: tuple(slugs) for key, slugs in mapping.items()} for axis, mapping in value.items()}
 
     @field_validator("labels")
     @classmethod
-    def _copy_labels(
-        cls, value: Mapping[TaxonomyAxis, Mapping[str, str]]
-    ) -> dict[TaxonomyAxis, dict[str, str]]:
+    def _copy_labels(cls, value: Mapping[TaxonomyAxis, Mapping[str, str]]) -> dict[TaxonomyAxis, dict[str, str]]:
         return {axis: dict(mapping) for axis, mapping in value.items()}
 
 
