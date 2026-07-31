@@ -13,7 +13,7 @@ from sphinx.util import logging
 from ._myst_compat import read_typed_frontmatter
 from .config import TAXONOMY_KEY_PATTERN, MaatlogConfig
 from .domain import MaatlogDomain
-from .errors import Diagnostic, MaatlogBuildError, format_diagnostic
+from .errors import Diagnostic, MaatlogBuildError, format_diagnostic, redact_userinfo_in_text
 from .images import (
     IMAGE_INVALID_EXPECTED,
     IMAGE_MISSING,
@@ -522,6 +522,7 @@ def _normalize_url(
                 message="Invalid absolute URL",
                 field=name,
                 expected="an absolute HTTP or HTTPS URL without userinfo or a fragment",
+                value=repr(redact_userinfo_in_text(value)),
             )
         )
         return None
