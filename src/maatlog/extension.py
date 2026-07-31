@@ -12,6 +12,7 @@ from .clock import resolve_build_time
 from .config import MaatlogConfig, register_config
 from .domain import MaatlogDomain
 from .metadata import capture_source, cleanup_sources, collect_post
+from .theme_api import validate_selected_theme
 
 
 def initialize_build_time(app: Sphinx, config: Config) -> None:
@@ -47,6 +48,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.add_domain(MaatlogDomain)
     register_config(app)
     app.connect("config-inited", initialize_build_time)
+    app.connect("builder-inited", validate_selected_theme)
     app.connect("source-read", capture_source, priority=999)
     app.connect("doctree-read", collect_post, priority=100)
     app.connect("env-purge-doc", purge_doc)
