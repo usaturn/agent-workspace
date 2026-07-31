@@ -326,6 +326,45 @@ def test_internal_entry_uses_body_and_absolutizes_urls(
     assert b'rel="related"' not in ET.tostring(entry_el)
 
 
+def test_entry_authors_use_display_names(
+    post: PostFactory,
+    internal_urls: PostUrls,
+) -> None:
+    entry = atom_entry(
+        post(authors=("maat", "alice"), tags=(), categories=()),
+        urls=internal_urls,
+        body_html="<p>x</p>",
+        author_labels={"maat": "Maat Team", "alice": "Alice"},
+    )
+    assert entry.authors == ("Maat Team", "Alice")
+
+    # Missing labels fall back to the taxonomy ID.
+    partial = atom_entry(
+        post(authors=("maat", "unknown"), tags=(), categories=()),
+        urls=internal_urls,
+        body_html="<p>x</p>",
+        author_labels={"maat": "Maat Team"},
+    )
+    assert partial.authors == ("Maat Team", "unknown")
+
+    root = _parse(
+        serialize_atom(
+            atom_feed(
+                identifier="https://example.com/atom.xml",
+                title="T",
+                self_url="https://example.com/atom.xml",
+                alternate_url="https://example.com/",
+                author="A",
+                entries=(entry,),
+                build_time=datetime(2026, 1, 1, tzinfo=UTC),
+            )
+        )
+    )
+    entry_el = _children(root, "entry")[0]
+    names = [_child(a, "name").text for a in _children(entry_el, "author")]
+    assert names == ["Maat Team", "Alice"]
+
+
 def test_entry_without_authors_omits_author_elements(
     post: PostFactory,
     internal_urls: PostUrls,

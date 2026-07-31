@@ -108,6 +108,7 @@ def atom_entry(
     body_html: str | None = None,
     tag_labels: Mapping[str, str] | None = None,
     category_labels: Mapping[str, str] | None = None,
+    author_labels: Mapping[str, str] | None = None,
 ) -> AtomEntry:
     """Project a published post into an :class:`AtomEntry`.
 
@@ -115,6 +116,10 @@ def atom_entry(
     MaatLog page URL; source ``body_html`` is never used. Internal posts use the
     provided body fragment with relative ``href``／``src`` absolutized against
     ``urls.page_url``.
+
+    Taxonomy IDs in *post.authors* are mapped to display names via
+    *author_labels* (defaulting to the ID when missing), matching tag／category
+    label handling.
     """
     if post.published_at is None:
         msg = "atom entries require a published_at datetime"
@@ -129,13 +134,16 @@ def atom_entry(
         content_html = absolutize_fragment_urls(raw, urls.page_url) if raw else ""
         related_url = None
 
+    author_map = author_labels or {}
+    authors = tuple(author_map.get(author_id, author_id) for author_id in post.authors)
+
     return AtomEntry(
         identifier=urls.canonical_url,
         title=post.title,
         published=post.published_at,
         alternate_url=urls.primary_url,
         related_url=related_url,
-        authors=tuple(post.authors),
+        authors=authors,
         categories=atom_categories(
             post.tags,
             post.categories,
