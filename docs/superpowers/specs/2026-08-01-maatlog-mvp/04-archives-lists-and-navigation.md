@@ -125,13 +125,13 @@ HTML Builder では `.maatlog-post-list` と `post-card` components を描画す
 
 ## 10. stale output
 
-MaatLog が生成した page の相対出力 path を environment に記録する。次回成功ビルドで不要になった MaatLog 所有 page は、以前の manifest と現在の manifest の差分だけを対象に削除する。
+MaatLog が生成した page の相対出力 path を environment の `generated_outputs["pages"]` に記録する。次回成功ビルドで不要になった MaatLog 所有 page は、以前の page manifest と現在の page manifest の差分だけを対象に削除する。feed manifest は参照・変更しない。
 
 - source document の出力は削除しない。
 - output directory 外を対象にしない。
 - symlink を辿って削除しない。
 - manifest にない file を削除しない。
-- ビルド失敗時は旧 manifest と旧出力を変更しない。
+- ビルド失敗時は旧 manifest を更新せず、stale cleanup を行わない。Sphinx が失敗前に書き込んだ partial output の rollback は保証しない。
 
 差分削除と manifest 更新は `build-finished` で exception がない場合だけ行う。Builder の出力 path は Builder API から解決し、`html`／`dirhtml` の拡張子を独自推測しない。
 

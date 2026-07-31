@@ -16,8 +16,10 @@ docname_by_slug: dict[slug, docname]
 taxonomy_members: dict[axis, dict[id, set[docname]]]
 source_locations: dict[(object_type, object_id), SourceLocation]
 generated_docnames: set[docname]
-generated_outputs: set[relative_output_path]
+generated_outputs: dict["pages" | "feeds", set[relative_output_path]]
 ```
+
+`pages` と `feeds` の所有 manifest は独立して更新し、一方の stale cleanup が他方の成果物を削除してはならない。
 
 Builder、application、environment、doctree node、logger、open file handle を Domain data に保存しない。
 

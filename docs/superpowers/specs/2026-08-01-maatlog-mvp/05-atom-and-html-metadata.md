@@ -107,7 +107,7 @@ description、公開日時、画像、external URL は `maatlog.post` に渡す�
 - feed XML は memory 上または一時 file で完全生成・検証後、出力先へ atomic replace する。
 - 出力先 parent は output directory 内に限定する。
 - 分類 ID を path として再検証し、traversal を許さない。
-- 前回 manifest にあり今回不要になった MaatLog 所有 feed だけを成功ビルド後に削除する。
+- 前回の `generated_outputs["feeds"]` にあり今回不要になった MaatLog 所有 feed だけを成功ビルド後に削除する。page manifest は参照・変更しない。
 - source document、theme asset、manifest 外 file を削除しない。
 - 同じ入力、設定、`SOURCE_DATE_EPOCH` から byte-identical XML を生成する。
 
