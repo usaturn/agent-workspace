@@ -79,43 +79,64 @@ class DomainSnapshot:
 
 
 class _MatchCollector(HTMLParser):
-    """Collect start tags that match a simple CSS-like selector."""
+    """Collect start tags that match a simple CSS-like selector chain."""
 
-    def __init__(self, classes: frozenset[str], attrs: Mapping[str, str]) -> None:
+    def __init__(self, steps: Sequence[tuple[frozenset[str], Mapping[str, str]]]) -> None:
         super().__init__()
-        self._classes = classes
-        self._attrs = attrs
+        self._steps = list(steps)
+        self._open: list[tuple[str, frozenset[str], dict[str, str]]] = []
+        self.matches: list[dict[str, str]] = []
         self.match: dict[str, str] | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        del tag
-        if self.match is not None:
-            return
         attr_map = {name: (value or "") for name, value in attrs}
-        class_tokens = frozenset(attr_map.get("class", "").split())
-        if not self._classes.issubset(class_tokens):
-            return
-        for key, expected in self._attrs.items():
-            if attr_map.get(key) != expected:
-                return
-        self.match = attr_map
+        class_tokens = frozenset(token for token in attr_map.get("class", "").split() if token)
+        self._open.append((tag, class_tokens, attr_map))
+        if self._matches_chain():
+            self.matches.append(attr_map)
+            if self.match is None:
+                self.match = attr_map
+
+    def handle_endtag(self, tag: str) -> None:
+        for index in range(len(self._open) - 1, -1, -1):
+            if self._open[index][0] == tag:
+                del self._open[index:]
+                break
+
+    def _matches_chain(self) -> bool:
+        """True when the current start tag is the final selector step under ancestors."""
+        if not self._steps or not self._open:
+            return False
+        # The last step must match the element that just opened.
+        last_classes, last_attrs = self._steps[-1]
+        _tag, class_tokens, attr_map = self._open[-1]
+        if not last_classes.issubset(class_tokens):
+            return False
+        if any(attr_map.get(key) != expected for key, expected in last_attrs.items()):
+            return False
+        if len(self._steps) == 1:
+            return True
+        # Prior steps must appear in order among strict ancestors.
+        step_index = 0
+        for _tag, class_tokens, attr_map in self._open[:-1]:
+            classes, attrs = self._steps[step_index]
+            if not classes.issubset(class_tokens):
+                continue
+            if any(attr_map.get(key) != expected for key, expected in attrs.items()):
+                continue
+            step_index += 1
+            if step_index == len(self._steps) - 1:
+                return True
+        return False
 
 
-@dataclass(frozen=True)
-class HtmlPage:
-    """Minimal HTML helper for theme contract assertions (stdlib only)."""
-
-    text: str
-
-    def select_one(self, selector: str) -> dict[str, str] | None:
-        """Return the first start-tag attributes matching a simple selector.
-
-        Supports ``.class``, ``[attr='value']`` / ``[attr="value"]``, and
-        combinations such as ``.maatlog-post[data-maatlog-component='post']``.
-        """
+def _parse_selector(selector: str) -> list[tuple[frozenset[str], dict[str, str]]]:
+    """Parse ``.a.b[attr='v'] .c`` into ancestor → target match steps."""
+    steps: list[tuple[frozenset[str], dict[str, str]]] = []
+    for fragment in selector.strip().split():
         classes: set[str] = set()
         attrs: dict[str, str] = {}
-        remainder = selector.strip()
+        remainder = fragment
         while remainder:
             if remainder.startswith("."):
                 match = re.match(r"\.([A-Za-z0-9_-]+)", remainder)
@@ -138,9 +159,35 @@ class HtmlPage:
                 continue
             msg = f"unsupported selector: {selector!r}"
             raise ValueError(msg)
-        collector = _MatchCollector(frozenset(classes), attrs)
+        steps.append((frozenset(classes), attrs))
+    if not steps:
+        msg = f"unsupported selector: {selector!r}"
+        raise ValueError(msg)
+    return steps
+
+
+@dataclass(frozen=True)
+class HtmlPage:
+    """Minimal HTML helper for theme contract assertions (stdlib only)."""
+
+    text: str
+
+    def select_one(self, selector: str) -> dict[str, str] | None:
+        """Return the first start-tag attributes matching a simple selector.
+
+        Supports ``.class``, ``[attr='value']`` / ``[attr="value"]``, descendant
+        combinators (``A B``), and combinations such as
+        ``.maatlog-post[data-maatlog-component='post']``.
+        """
+        collector = _MatchCollector(_parse_selector(selector))
         collector.feed(self.text)
         return collector.match
+
+    def select(self, selector: str) -> list[dict[str, str]]:
+        """Return all start-tag attributes matching a simple selector."""
+        collector = _MatchCollector(_parse_selector(selector))
+        collector.feed(self.text)
+        return collector.matches
 
     def __contains__(self, item: object) -> bool:
         return isinstance(item, str) and item in self.text

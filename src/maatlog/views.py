@@ -55,6 +55,7 @@ class PostCardView:
     categories: tuple[str, ...]
     authors: tuple[str, ...]
     external_url: str | None
+    slug: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +129,7 @@ def post_card_view(
     *,
     page_url: str = "",
     image_url: str | None = None,
+    slug: str | None = None,
 ) -> PostCardView:
     """Project a domain :class:`Post` into a list/card view."""
     return PostCardView(
@@ -140,6 +142,7 @@ def post_card_view(
         categories=post.categories,
         authors=post.authors,
         external_url=post.external_url,
+        slug=post.slug if slug is None else slug,
     )
 
 

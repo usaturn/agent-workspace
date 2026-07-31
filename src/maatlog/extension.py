@@ -13,17 +13,31 @@ from sphinx.util.typing import ExtensionMetadata
 from .archives import project_archives
 from .clock import resolve_build_time
 from .config import MaatlogConfig, register_config
+from .directives import (
+    html_depart_post_list,
+    html_visit_post_list,
+    latex_visit_post_list,
+    post_list,
+    process_post_list_nodes,
+    text_visit_post_list,
+)
 from .domain import MaatlogDomain
 from .metadata import capture_source, cleanup_sources, collect_post
 from .model import Post
+from .navigation import neighbors, taxonomy_navigation
 from .taxonomy import DomainIndex
 from .theme_api import validate_selected_theme
 from .views import (
+    NavigationView,
+    PostCardView,
     archive_context,
     as_template_mapping,
     build_post_context,
     empty_context,
+    image_url_for,
     page_url_for,
+    post_card_view,
+    relative_page_url_for,
     theme_can_resolve_template,
 )
 
@@ -78,10 +92,9 @@ def inject_maatlog_page_context(
 
     Non-post pages get :func:`empty_context` only when ``context["maatlog"]`` is
     not already set (so Plan 04 archive collectors can pre-seed archive context).
-    Post pages always get :func:`build_post_context`.
+    Post pages always get :func:`build_post_context` with neighbors and taxonomies.
     Template override to ``maatlog/post.html`` only happens when the selected theme
-    can resolve that template (Task 3+). Until then, context is still injected and
-    the theme default template is kept so alabaster-based HTML tests stay green.
+    can resolve that template.
     """
     del templatename, doctree
     domain = cast(MaatlogDomain, app.env.get_domain("maatlog"))
@@ -94,11 +107,31 @@ def inject_maatlog_page_context(
 
     body = context.get("body")
     body_html = body if isinstance(body, str) else None
+    config = MaatlogConfig.from_sphinx(app.config)
+    index = cast(DomainIndex | None, domain.data.get("index"))
+    published = index.published if index is not None else ()
+    newer, older = neighbors(published, post.slug)
+    navigation = NavigationView(
+        newer_post=_neighbor_card(app, pagename, newer),
+        older_post=_neighbor_card(app, pagename, older),
+    )
+    taxonomies = (
+        taxonomy_navigation(
+            index,
+            builder=app.builder,
+            from_docname=pagename,
+            root=config.archive_docname,
+        )
+        if index is not None
+        else None
+    )
     context["maatlog"] = as_template_mapping(
         build_post_context(
             post,
             body_html=body_html,
             page_url=page_url_for(app.builder, pagename),
+            navigation=navigation,
+            taxonomies=taxonomies,
         )
     )
     if theme_can_resolve_template(app, POST_TEMPLATE):
@@ -125,7 +158,13 @@ def collect_archive_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], st
         timezone=config.timezone,
     )
     for page in pages:
-        maatlog = as_template_mapping(archive_context(page, app.builder, all_pages=pages))
+        taxonomies = taxonomy_navigation(
+            index,
+            builder=app.builder,
+            from_docname=page.docname,
+            root=config.archive_docname,
+        )
+        maatlog = as_template_mapping(archive_context(page, app.builder, all_pages=pages, taxonomies=taxonomies))
         yield (
             page.docname,
             {
@@ -136,10 +175,28 @@ def collect_archive_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], st
         )
 
 
+def _neighbor_card(app: Sphinx, from_docname: str, post: Post | None) -> PostCardView | None:
+    if post is None:
+        return None
+    return post_card_view(
+        post,
+        page_url=relative_page_url_for(app.builder, from_docname, post.docname),
+        image_url=image_url_for(app.builder, from_docname, post.image_uri),
+    )
+
+
 def setup(app: Sphinx) -> ExtensionMetadata:
     app.require_sphinx("9.1")
     app.setup_extension("myst_parser")
     app.add_domain(MaatlogDomain)
+    app.add_node(
+        post_list,
+        html=(html_visit_post_list, html_depart_post_list),
+        latex=(latex_visit_post_list, None),
+        text=(text_visit_post_list, None),
+        man=(text_visit_post_list, None),
+        texinfo=(text_visit_post_list, None),
+    )
     register_config(app)
     _register_bundled_themes(app)
     app.connect("config-inited", initialize_build_time)
@@ -149,6 +206,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("env-purge-doc", purge_doc)
     app.connect("env-merge-info", merge_info)
     app.connect("env-updated", finalize_domain)
+    app.connect("doctree-resolved", process_post_list_nodes)
     app.connect("html-collect-pages", collect_archive_pages)
     app.connect("html-page-context", inject_maatlog_page_context)
     app.connect("build-finished", cleanup_sources)

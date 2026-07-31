@@ -1,5 +1,5 @@
 {# Post card component. Expects ``card`` (PostCardView mapping) in context. #}
-<article class="maatlog-post-card" data-maatlog-component="post-card">
+<article class="maatlog-post-card" data-maatlog-component="post-card"{% if card.slug %} data-slug="{{ card.slug|e }}"{% endif %}>
   <h2 class="maatlog-post-card-title">
     {%- if card.external_url -%}
     <a class="maatlog-external-link" href="{{ card.external_url|e }}" rel="noopener noreferrer">{{ card.title|e }}</a>

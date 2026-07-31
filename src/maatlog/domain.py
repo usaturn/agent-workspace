@@ -10,6 +10,7 @@ from sphinx.environment import BuildEnvironment
 from sphinx.util.nodes import make_refnode
 
 from .config import MaatlogConfig
+from .directives import PostListDirective
 from .errors import Diagnostic, MaatlogBuildError
 from .model import Post
 from .references import (
@@ -34,6 +35,9 @@ class MaatlogDomain(Domain):
         "month": ObjType("month", "month"),
     }
     roles = {name: MaatlogXRefRole() for name in ROLE_TYPES}
+    directives = {
+        "post-list": PostListDirective,
+    }
     initial_data = {
         "posts_by_docname": {},
         "index": None,

@@ -9,6 +9,7 @@ from sphinx.config import Config
 
 import maatlog
 from maatlog.config import CONFIG_VALUES, validate_config
+from maatlog.directives import process_post_list_nodes
 from maatlog.extension import (
     collect_archive_pages,
     finalize_domain,
@@ -54,6 +55,7 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
         (("env-purge-doc", purge_doc), {}),
         (("env-merge-info", merge_info), {}),
         (("env-updated", finalize_domain), {}),
+        (("doctree-resolved", process_post_list_nodes), {}),
         (("html-collect-pages", collect_archive_pages), {}),
         (("html-page-context", inject_maatlog_page_context), {}),
         (("build-finished", cleanup_sources), {}),
