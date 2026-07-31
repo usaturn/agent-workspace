@@ -35,18 +35,14 @@ def test_invalid_values_are_aggregated():
 
 
 def test_feed_taxonomies_are_stably_deduplicated():
-    config = MaatlogConfig.from_values(
-        {"maatlog_feed_taxonomies": ("tag", "tag", "month", "tag", "author")}
-    )
+    config = MaatlogConfig.from_values({"maatlog_feed_taxonomies": ("tag", "tag", "month", "tag", "author")})
 
     assert config.feed_taxonomies == ("tag", "month", "author")
 
 
 def test_taxonomy_mapping_invalid_keys_and_labels_are_aggregated():
     with pytest.raises(MaatlogBuildError) as error:
-        MaatlogConfig.from_values(
-            {"maatlog_tags": {"Invalid Key": "", "UPPER": "Label"}}
-        )
+        MaatlogConfig.from_values({"maatlog_tags": {"Invalid Key": "", "UPPER": "Label"}})
 
     assert [item.field for item in error.value.diagnostics] == [
         "maatlog_tags",

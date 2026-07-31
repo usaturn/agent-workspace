@@ -52,9 +52,7 @@ class MaatlogConfig(BaseModel):
 
     @field_validator("tags", "categories", "authors")
     @classmethod
-    def _freeze_taxonomy_mapping(
-        cls, value: Mapping[str, str] | None
-    ) -> Mapping[str, str] | None:
+    def _freeze_taxonomy_mapping(cls, value: Mapping[str, str] | None) -> Mapping[str, str] | None:
         if value is None:
             return None
         return MappingProxyType(dict(value))
@@ -123,9 +121,7 @@ def _validate_timezone(value: Any, diagnostics: list[Diagnostic]) -> ZoneInfo | 
         return None
 
 
-def _validate_taxonomy_mapping(
-    field: str, value: Any, diagnostics: list[Diagnostic]
-) -> Mapping[str, str] | None:
+def _validate_taxonomy_mapping(field: str, value: Any, diagnostics: list[Diagnostic]) -> Mapping[str, str] | None:
     if value is None:
         return None
     if not isinstance(value, Mapping):

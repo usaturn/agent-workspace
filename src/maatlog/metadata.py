@@ -1,10 +1,9 @@
-import os
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import TypeGuard, cast
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
 from docutils import nodes
 from pydantic import BaseModel, ConfigDict
@@ -14,6 +13,13 @@ from sphinx.util import logging
 from ._myst_compat import read_typed_frontmatter
 from .config import TAXONOMY_KEY_PATTERN, MaatlogConfig
 from .errors import Diagnostic, MaatlogBuildError, format_diagnostic
+from .images import (
+    IMAGE_INVALID_EXPECTED,
+    IMAGE_MISSING,
+    IMAGE_MISSING_EXPECTED,
+    ImageValidationError,
+    validate_image_uri,
+)
 from .model import Post, parse_optional_datetime, publication_status
 
 LOGGER = logging.getLogger(__name__)
@@ -460,71 +466,21 @@ def _normalize_image(
         return None
     uri = raw.value.strip()
     try:
-        parsed = urlsplit(uri)
-    except ValueError:
-        _append_invalid_image(raw, diagnostics, "Invalid representative image URI")
-        return None
-    try:
-        path = Path(unquote(parsed.path))
-    except OSError, ValueError:
-        _append_invalid_image(raw, diagnostics, "Invalid representative image URI")
-        return None
-    if not uri or parsed.scheme or parsed.netloc or parsed.query or parsed.fragment or path.is_absolute():
-        _append_invalid_image(raw, diagnostics, "Invalid representative image URI")
-        return None
-
-    try:
-        source_root = context.source_root.resolve()
-        source_parent = Path(context.source_path).parent.resolve()
-        lexical_candidate = Path(os.path.abspath(source_parent / path))
-        if not lexical_candidate.is_relative_to(source_root):
-            _append_invalid_image(raw, diagnostics, "Representative image escapes the source directory")
-            return None
-        if _has_symlink_component(source_root, lexical_candidate):
-            _append_invalid_image(raw, diagnostics, "Representative image path contains a symbolic link")
-            return None
-        candidate = lexical_candidate.resolve()
-        if not candidate.is_relative_to(source_root):
-            _append_invalid_image(raw, diagnostics, "Representative image escapes the source directory")
-            return None
-        is_regular_file = candidate.is_file()
-    except OSError, RuntimeError, ValueError:
-        _append_invalid_image(raw, diagnostics, "Invalid representative image path")
-        return None
-    if not is_regular_file:
+        candidate = validate_image_uri(uri, source=Path(context.source_path), srcdir=context.source_root)
+    except ImageValidationError as error:
+        expected = IMAGE_MISSING_EXPECTED if error.code == IMAGE_MISSING else IMAGE_INVALID_EXPECTED
         diagnostics.append(
             _field_diagnostic(
                 raw,
-                code="maatlog.image.missing",
-                message="Representative image does not exist",
+                code=error.code,
+                message=error.message,
                 field=name,
-                expected="an existing regular file",
+                expected=expected,
             )
         )
         return None
     context.note_dependency(candidate)
     return uri
-
-
-def _has_symlink_component(source_root: Path, candidate: Path) -> bool:
-    current = source_root
-    for component in candidate.relative_to(source_root).parts:
-        current /= component
-        if current.is_symlink():
-            return True
-    return False
-
-
-def _append_invalid_image(raw: RawMetadataValue, diagnostics: list[Diagnostic], message: str) -> None:
-    diagnostics.append(
-        _field_diagnostic(
-            raw,
-            code="maatlog.image.invalid",
-            message=message,
-            field="maatlog-image",
-            expected="a regular source-relative file without query, fragment, or symbolic links",
-        )
-    )
 
 
 def _is_metadata_sequence(value: object) -> TypeGuard[list[object] | tuple[object, ...]]:

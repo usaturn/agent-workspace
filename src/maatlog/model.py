@@ -43,7 +43,7 @@ def parse_optional_datetime(value: str | None, timezone: ZoneInfo) -> datetime |
 def parse_datetime(value: str, timezone: ZoneInfo) -> datetime:
     try:
         parsed = datetime.fromisoformat(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         _invalid_datetime("datetime", value, "an ISO 8601 datetime")
 
     if parsed.tzinfo is not None:

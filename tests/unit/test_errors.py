@@ -27,6 +27,4 @@ def test_diagnostic_is_a_frozen_pydantic_model():
 
 def test_diagnostic_forbids_extra_fields():
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        Diagnostic.model_validate(
-            {"code": "code", "message": "message", "unexpected": True}
-        )
+        Diagnostic.model_validate({"code": "code", "message": "message", "unexpected": True})

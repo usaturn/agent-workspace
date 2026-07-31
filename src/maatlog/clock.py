@@ -11,7 +11,7 @@ def resolve_build_time(environ: Mapping[str, str], clock: Callable[[], datetime]
 
     try:
         return datetime.fromtimestamp(int(source_date_epoch), UTC)
-    except (OverflowError, OSError, ValueError):
+    except OverflowError, OSError, ValueError:
         raise MaatlogBuildError(
             [
                 Diagnostic(
