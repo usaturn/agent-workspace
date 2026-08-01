@@ -385,11 +385,10 @@ def project_feeds(domain: MaatlogDomain, app: Sphinx) -> tuple[FeedProjection, .
         for taxonomy_id, slugs in members.items():
             if not slugs:
                 continue
+            # DomainIndex.members preserves the order established by index.published.
             ordered = tuple(posts_by_slug[slug] for slug in slugs if slug in posts_by_slug)
             if not ordered:
                 continue
-            # Members store published order as encountered; re-sort to published sequence.
-            ordered = tuple(sorted(ordered, key=lambda post: index.published.index(post)))
             label = labels.get(taxonomy_id, taxonomy_id)
             rel = feed_relative_path(config.archive_docname, axis, taxonomy_id)
             self_url = feed_absolute_url(baseurl, config.archive_docname, axis, taxonomy_id)

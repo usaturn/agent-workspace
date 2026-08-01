@@ -143,6 +143,16 @@ def test_feed_limit_truncates_entries(make_project: ProjectFactory) -> None:
     assert len(tag_root.findall(f"{{{ATOM}}}entry")) == 2
 
 
+def test_taxonomy_feed_preserves_global_published_order(make_project: ProjectFactory) -> None:
+    result = make_project(
+        files=MANY_POSTS,
+        config={"html_baseurl": "https://example.com/", "maatlog_feed_limit": 20},
+    ).build()
+    global_titles = _entry_titles(_parse_atom(result.path("blog/atom.xml")))
+    taxonomy_titles = _entry_titles(_parse_atom(result.path("blog/tag/bulk/atom.xml")))
+    assert taxonomy_titles == global_titles
+
+
 def test_disabled_feeds_write_nothing(make_project: ProjectFactory) -> None:
     result = make_project(
         files=FEED_PROJECT,
