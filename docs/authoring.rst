@@ -58,6 +58,15 @@ for multi-value fields; comma-separated scalars are also accepted::
 
     Body…
 
+MyST front matter follows implicit YAML typing. MaatLog does not coerce YAML
+booleans, numbers, or date objects back into strings. Quote ambiguous taxonomy
+IDs and use a timestamp containing both a time and an offset, for example::
+
+    maatlog-tags: ["on", "1.2"]
+    maatlog-published-at: "2026-07-01T00:00:00Z"
+
+A date-only value such as ``2026-07-01`` is not a MaatLog datetime string.
+
 Metadata schema
 ---------------
 
