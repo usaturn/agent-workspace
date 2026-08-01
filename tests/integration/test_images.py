@@ -161,3 +161,33 @@ Title
 
     assert error.value.diagnostics[0].code == "maatlog.image.invalid"
     assert app.env.dependencies["post"] == set()
+
+
+@pytest.mark.parametrize("parallel", [1, 4])
+def test_unpublished_representative_image_is_copied_in_parallel(
+    make_project: ProjectFactory,
+    parallel: int,
+) -> None:
+    files: dict[str, str | bytes] = {
+        f"post-{i:02d}.rst": f""":maatlog-post: true
+:maatlog-slug: post-{i:02d}
+:maatlog-published-at: 2026-07-{i + 1:02d}T00:00:00Z
+
+Post {i}
+========
+"""
+        for i in range(8)
+    }
+    files["zz-draft.rst"] = """:maatlog-post: true
+:maatlog-slug: image-draft
+:maatlog-image: images/cover.png
+
+Image Draft
+===========
+"""
+    files["images/cover.png"] = b"parallel-image"
+
+    result = make_project(files=files).build(parallel=parallel)
+    post = result.app.env.get_domain("maatlog").data["posts_by_docname"]["zz-draft"]
+    destination = result.app.env.images[post.image_uri][1]
+    assert result.path(f"_images/{destination}").read_bytes() == b"parallel-image"

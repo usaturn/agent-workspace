@@ -59,6 +59,7 @@ from .views import (
     empty_context,
     image_url_for,
     post_card_view,
+    register_representative_images,
     relative_page_url_for,
     theme_can_resolve_template,
 )
@@ -344,6 +345,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("html-collect-pages", collect_archive_pages)
     app.connect("html-page-context", inject_maatlog_page_context)
     app.connect("write-started", prepare_body_fragment_store)
+    app.connect("write-started", register_representative_images)
     # Pages then feeds, then fragment-store cleanup (always).
     app.connect("build-finished", finalize_generated_outputs)
     app.connect("build-finished", cleanup_sources)

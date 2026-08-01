@@ -23,7 +23,7 @@ from maatlog.extension import (
 from maatlog.html_metadata import force_post_docs_outdated_for_feeds, prepare_body_fragment_store
 from maatlog.metadata import capture_source, cleanup_sources, collect_post
 from maatlog.theme_api import validate_selected_theme
-from maatlog.views import as_template_mapping, empty_context
+from maatlog.views import as_template_mapping, empty_context, register_representative_images
 
 
 def test_setup_registers_domain_and_myst(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -66,6 +66,7 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
         "html-collect-pages",
         "html-page-context",
         "write-started",
+        "write-started",
         "build-finished",
         "build-finished",
     ]
@@ -83,8 +84,9 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
     assert app.connect.call_args_list[12] == (("html-collect-pages", collect_archive_pages), {})
     assert app.connect.call_args_list[13] == (("html-page-context", inject_maatlog_page_context), {})
     assert app.connect.call_args_list[14] == (("write-started", prepare_body_fragment_store), {})
-    assert app.connect.call_args_list[15] == (("build-finished", finalize_generated_outputs), {})
-    assert app.connect.call_args_list[16] == (("build-finished", cleanup_sources), {})
+    assert app.connect.call_args_list[15] == (("write-started", register_representative_images), {})
+    assert app.connect.call_args_list[16] == (("build-finished", finalize_generated_outputs), {})
+    assert app.connect.call_args_list[17] == (("build-finished", cleanup_sources), {})
 
 
 def test_initialize_build_time_keeps_one_build_local_value(monkeypatch: pytest.MonkeyPatch) -> None:
