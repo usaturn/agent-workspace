@@ -8,6 +8,7 @@ from docutils import nodes
 from sphinx.application import Sphinx
 from sphinx.config import Config
 from sphinx.environment import BuildEnvironment
+from sphinx.util import logging
 from sphinx.util.typing import ExtensionMetadata
 
 from .archives import check_generated_docnames, project_archives
@@ -28,16 +29,18 @@ from .directives import (
     text_visit_post_list,
 )
 from .domain import MaatlogDomain
+from .errors import MaatlogBuildError
 from .feeds import write_feeds_after_success
 from .html_metadata import (
     absolute_doc_url,
     archive_feed_links,
-    body_fragment_cache,
     capture_internal_body,
+    cleanup_body_fragment_store,
     discovery_feeds_enabled,
     ensure_feed_baseurl,
     force_post_docs_outdated_for_feeds,
     post_feed_links,
+    prepare_body_fragment_store,
     resolved_baseurl,
 )
 from .metadata import capture_source, cleanup_sources, collect_post
@@ -59,6 +62,8 @@ from .views import (
     relative_page_url_for,
     theme_can_resolve_template,
 )
+
+logger = logging.getLogger(__name__)
 
 POST_TEMPLATE = "maatlog/post.html"
 ARCHIVE_TEMPLATE = "maatlog/archive.html"
@@ -119,12 +124,12 @@ def inject_maatlog_page_context(
     not already set (so Plan 04 archive collectors can pre-seed archive context).
     Post pages always get :func:`build_post_context` with neighbors, taxonomies,
     absolute page／canonical URLs, and feed discovery links. Internal post body
-    fragments are stored on the build-local :class:`BodyFragmentCache`.
+    fragments are persisted to the build-local fragment store when feeds are on.
     Template override to ``maatlog/post.html`` only happens when the selected theme
     can resolve that template.
     """
     del templatename, doctree
-    # Full HTML only: archives / theme post template / body cache / feed discovery.
+    # Full HTML only: archives / theme post template / body store / feed discovery.
     if builder_capability(app.builder) is not BuilderCapability.FULL_HTML:
         context.setdefault("maatlog", as_template_mapping(empty_context()))
         return None
@@ -292,6 +297,25 @@ def _neighbor_card(app: Sphinx, from_docname: str, post: Post | None) -> PostCar
     )
 
 
+def finalize_generated_outputs(app: Sphinx, exception: Exception | None) -> None:
+    """Commit page ownership, write feeds, then always remove the body fragment store."""
+    output_failed = False
+    try:
+        commit_page_outputs(app, exception)
+        write_feeds_after_success(app, exception)
+    except BaseException:
+        output_failed = True
+        raise
+    finally:
+        try:
+            cleanup_body_fragment_store(app)
+        except MaatlogBuildError as cleanup_error:
+            if exception is not None or output_failed:
+                logger.warning("%s", cleanup_error, type="maatlog", subtype="feed.cleanup-failed")
+            else:
+                raise
+
+
 def setup(app: Sphinx) -> ExtensionMetadata:
     app.require_sphinx("9.1")
     app.setup_extension("myst_parser")
@@ -319,9 +343,9 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("doctree-resolved", process_post_list_nodes)
     app.connect("html-collect-pages", collect_archive_pages)
     app.connect("html-page-context", inject_maatlog_page_context)
-    app.connect("build-finished", commit_page_outputs)
-    # Feeds after pages so the sidecar pages set is current when feeds persist.
-    app.connect("build-finished", write_feeds_after_success)
+    app.connect("write-started", prepare_body_fragment_store)
+    # Pages then feeds, then fragment-store cleanup (always).
+    app.connect("build-finished", finalize_generated_outputs)
     app.connect("build-finished", cleanup_sources)
     return {
         "version": "0.1.0",
@@ -330,18 +354,18 @@ def setup(app: Sphinx) -> ExtensionMetadata:
         # parallel_write_safe: archive HTML is produced only via main-process
         # html-collect-pages (Sphinx write/finish), not worker writers.
         # Page/feed ownership manifests and Atom files are written only from
-        # build-finished handlers (commit_page_outputs, write_feeds_after_success).
+        # build-finished (finalize_generated_outputs). Body fragments use a
+        # doctreedir-backed store shared across parallel writers.
         "parallel_write_safe": True,
     }
 
 
 def _initialize_html_metadata(app: Sphinx) -> None:
-    """Reset body cache and validate／cache html_baseurl for the current builder.
+    """Validate／cache html_baseurl for the current builder.
 
-    Full HTML only; document-only and partial builders leave the cache empty
-    and never require ``html_baseurl``.
+    Full HTML only; document-only and partial builders never require
+    ``html_baseurl``. Body fragments are prepared later on ``write-started``.
     """
     if not is_full_html_builder(app.builder):
         return
-    body_fragment_cache(app).by_docname.clear()
     ensure_feed_baseurl(app)

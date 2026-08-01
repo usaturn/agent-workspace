@@ -14,15 +14,14 @@ from maatlog.directives import process_post_list_nodes
 from maatlog.extension import (
     collect_archive_pages,
     finalize_domain,
+    finalize_generated_outputs,
     initialize_build_time,
     inject_maatlog_page_context,
     merge_info,
     purge_doc,
 )
-from maatlog.feeds import write_feeds_after_success
-from maatlog.html_metadata import force_post_docs_outdated_for_feeds
+from maatlog.html_metadata import force_post_docs_outdated_for_feeds, prepare_body_fragment_store
 from maatlog.metadata import capture_source, cleanup_sources, collect_post
-from maatlog.outputs import commit_page_outputs
 from maatlog.theme_api import validate_selected_theme
 from maatlog.views import as_template_mapping, empty_context
 
@@ -66,7 +65,7 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
         "doctree-resolved",
         "html-collect-pages",
         "html-page-context",
-        "build-finished",
+        "write-started",
         "build-finished",
         "build-finished",
     ]
@@ -83,8 +82,8 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
     assert app.connect.call_args_list[11] == (("doctree-resolved", process_post_list_nodes), {})
     assert app.connect.call_args_list[12] == (("html-collect-pages", collect_archive_pages), {})
     assert app.connect.call_args_list[13] == (("html-page-context", inject_maatlog_page_context), {})
-    assert app.connect.call_args_list[14] == (("build-finished", commit_page_outputs), {})
-    assert app.connect.call_args_list[15] == (("build-finished", write_feeds_after_success), {})
+    assert app.connect.call_args_list[14] == (("write-started", prepare_body_fragment_store), {})
+    assert app.connect.call_args_list[15] == (("build-finished", finalize_generated_outputs), {})
     assert app.connect.call_args_list[16] == (("build-finished", cleanup_sources), {})
 
 

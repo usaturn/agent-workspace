@@ -310,9 +310,9 @@ def project_feeds(domain: MaatlogDomain, app: Sphinx) -> tuple[FeedProjection, .
     # Local imports avoid a cycle with html_metadata (which imports feed_title).
     from .html_metadata import (
         absolute_doc_url,
-        body_fragment_cache,
         feed_absolute_url,
         feed_relative_path,
+        read_body_fragment,
         resolved_baseurl,
     )
 
@@ -339,7 +339,6 @@ def project_feeds(domain: MaatlogDomain, app: Sphinx) -> tuple[FeedProjection, .
     project_author = getattr(app.config, "author", None)
     author = feed_author(project_author if isinstance(project_author, str) else None, project_title)
     build_time = cast(datetime, app.__dict__["_maatlog_build_time"])
-    cache = body_fragment_cache(app)
     tag_labels = index.labels.get(TaxonomyAxis.TAG, {})
     category_labels = index.labels.get(TaxonomyAxis.CATEGORY, {})
     author_labels = index.labels.get(TaxonomyAxis.AUTHOR, {})
@@ -352,7 +351,7 @@ def project_feeds(domain: MaatlogDomain, app: Sphinx) -> tuple[FeedProjection, .
                 tag_labels=tag_labels,
                 category_labels=category_labels,
                 author_labels=author_labels,
-                body_html=cache.by_docname.get(post.docname),
+                body_html=None if post.external_url is not None else read_body_fragment(app, post.docname),
             )
             for post in posts
         )

@@ -176,17 +176,43 @@ Not published.
     assert not result.path("blog/tag").exists() or not list(result.path("blog/tag").rglob("atom.xml"))
 
 
-def test_parallel_atom_bytes_match_serial(make_project: ProjectFactory) -> None:
-    project = make_project(
-        files=FEED_PROJECT,
-        config={"html_baseurl": "https://example.com/docs/"},
-    )
-    serial = project.build(parallel=1, reuse_environment=False)
-    parallel = project.build(parallel=4, reuse_environment=False)
+PARALLEL_FEED_PROJECT = {
+    f"post-{i:02d}.rst": f""":maatlog-post: true
+:maatlog-slug: parallel-{i:02d}
+:maatlog-published-at: 2026-07-{i + 1:02d}T00:00:00Z
+:maatlog-tags: shared
+:maatlog-categories: engineering
+:maatlog-authors: alice
 
-    for relative in (
+Parallel {i}
+==========
+
+Parallel body marker {i}.
+"""
+    for i in range(8)
+}
+
+
+def test_parallel_atom_bytes_match_serial(make_project: ProjectFactory) -> None:
+    from maatlog.html_metadata import BODY_FRAGMENT_DIRNAME
+
+    config = {"html_baseurl": "https://example.com/docs/"}
+    serial = make_project(files=PARALLEL_FEED_PROJECT, config=config).build(parallel=1)
+    parallel = make_project(files=PARALLEL_FEED_PROJECT, config=config).build(parallel=4)
+
+    relatives = (
         "blog/atom.xml",
-        "blog/tag/sphinx/atom.xml",
+        "blog/tag/shared/atom.xml",
+        "blog/category/engineering/atom.xml",
+        "blog/author/alice/atom.xml",
         "blog/month/2026-07/atom.xml",
-    ):
+    )
+    for relative in relatives:
         assert serial.path(relative).read_bytes() == parallel.path(relative).read_bytes()
+
+    parallel_xml = parallel.path("blog/atom.xml").read_text(encoding="utf-8")
+    for i in range(8):
+        assert f"Parallel body marker {i}." in parallel_xml
+
+    assert not (Path(serial.app.doctreedir) / BODY_FRAGMENT_DIRNAME).exists()
+    assert not (Path(parallel.app.doctreedir) / BODY_FRAGMENT_DIRNAME).exists()
