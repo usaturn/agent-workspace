@@ -140,9 +140,11 @@ uv.lock
 # Development
 docs/reviews/
 docs_draft/
-.agents/
-.claude/
-.devcontainer/
+# devenv names — no trailing slash (symlinks; C4). Do not ignore devenv itself (C5).
+.agents
+.claude
+.codex
+.devcontainer
 .superpowers/
 .mcp.json
 CLAUDE.md

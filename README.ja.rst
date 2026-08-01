@@ -110,6 +110,15 @@ MaatLog HTML メタデータ）が保証されるのは ``html`` および ``dir
 * `docs/theme-api.rst` — Theme API 1.0 契約と公式テーマ
 * `docs/builders.rst` — ビルダー行列と静的サイト制約
 
+開発環境（メンテナ向け）
+------------------------
+
+メンテナ用ツール（Dev Container、エージェント skills、MCP 設定）は
+**私有** Git サブモジュール ``devenv``（`maatlog-devenv`）で管理する。
+``--recurse-submodules`` で clone し私有リポジトリへ認証したうえで、
+ホストで ``./devenv/setup.sh`` を実行してから Dev Container を開く。
+詳細はサブモジュール取得後の ``devenv/.devcontainer/README.md`` を参照する。
+
 ライセンスとステータス
 ----------------------
 
