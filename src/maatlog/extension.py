@@ -49,6 +49,7 @@ from .navigation import neighbors, taxonomy_navigation
 from .outputs import commit_page_outputs
 from .taxonomy import DomainIndex
 from .theme_api import validate_selected_theme
+from .version import PACKAGE_VERSION
 from .views import (
     FeedLinkView,
     NavigationView,
@@ -350,7 +351,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("build-finished", finalize_generated_outputs)
     app.connect("build-finished", cleanup_sources)
     return {
-        "version": "0.1.0",
+        "version": PACKAGE_VERSION,
         "env_version": 1,
         "parallel_read_safe": True,
         # parallel_write_safe: archive HTML is produced only via main-process

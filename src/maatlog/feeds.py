@@ -8,7 +8,6 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from importlib.metadata import version as package_version
 from pathlib import Path, PurePosixPath
 from typing import cast
 from xml.etree.ElementTree import Element, SubElement, fromstring, register_namespace, tostring
@@ -22,10 +21,10 @@ from .model import Post
 from .references import archive_docname, is_html_archive_builder
 from .taxonomy import DomainIndex
 from .urls import PostUrls, absolutize_fragment_urls, post_urls
+from .version import PACKAGE_VERSION
 
 ATOM = "http://www.w3.org/2005/Atom"
-_PACKAGE_VERSION = package_version("maatlog")
-DEFAULT_GENERATOR = f"MaatLog {_PACKAGE_VERSION}"
+DEFAULT_GENERATOR = f"MaatLog {PACKAGE_VERSION}"
 
 _LINK_SELF = ("self", "application/atom+xml")
 _LINK_ALTERNATE_HTML = ("alternate", "text/html")
