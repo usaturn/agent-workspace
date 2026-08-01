@@ -191,3 +191,33 @@ Image Draft
     post = result.app.env.get_domain("maatlog").data["posts_by_docname"]["zz-draft"]
     destination = result.app.env.images[post.image_uri][1]
     assert result.path(f"_images/{destination}").read_bytes() == b"parallel-image"
+
+
+def test_official_post_cards_render_decorative_image(make_project: ProjectFactory) -> None:
+    files: dict[str, str | bytes] = {
+        "index.rst": """Root
+====
+
+.. maatlog:post-list::
+
+.. toctree::
+   :hidden:
+
+   post
+""",
+        "post.rst": """:maatlog-post: true
+:maatlog-slug: pictured
+:maatlog-published-at: 2026-07-01T00:00:00Z
+:maatlog-image: images/cover.png
+
+Pictured
+========
+""",
+        "images/cover.png": b"card-image",
+    }
+    result = make_project(files=files).build()
+    for relative in ("index.html", "blog.html"):
+        image = result.html(relative).select_one("img.maatlog-post-card-image")
+        assert image is not None
+        assert image["alt"] == ""
+        assert "_images/" in image["src"]

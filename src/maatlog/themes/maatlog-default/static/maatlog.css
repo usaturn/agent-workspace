@@ -94,6 +94,12 @@
   overflow-wrap: anywhere;
 }
 
+.maatlog-post-card-image {
+  width: 100%;
+  height: auto;
+  object-fit: contain;
+}
+
 .maatlog-post-body a,
 .maatlog-external-link,
 .maatlog-feed-link,
