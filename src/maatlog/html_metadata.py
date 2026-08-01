@@ -1,46 +1,118 @@
-"""Build-local HTML body cache, absolute post URLs, and feed discovery links."""
+"""Build-local HTML body fragment store, absolute post URLs, and feed discovery links."""
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+import shutil
+import tempfile
 from collections.abc import Mapping, Sequence, Set
-from dataclasses import dataclass, field
-from typing import Any, cast
+from pathlib import Path
+from typing import Any, Final, cast
 from zoneinfo import ZoneInfo
 
 from sphinx.application import Sphinx
+from sphinx.builders import Builder
 from sphinx.environment import BuildEnvironment
 
 from .builders import is_full_html_builder
 from .config import MaatlogConfig, TaxonomyAxis
-from .errors import MaatlogBuildError
+from .errors import Diagnostic, MaatlogBuildError
 from .feeds import feed_title
 from .model import Post
 from .taxonomy import DomainIndex
 from .urls import absolute_page_url, validate_baseurl
 from .views import FeedLinkView, page_url_for
 
-_BODY_CACHE_ATTR = "_maatlog_body_cache"
 _BASEURL_ATTR = "_maatlog_baseurl"
 
-
-@dataclass(slots=True)
-class BodyFragmentCache:
-    """Master-process, build-local map of docname → rendered HTML body fragment.
-
-    Not stored on the environment and must not be pickled.
-    """
-
-    by_docname: dict[str, str] = field(default_factory=dict[str, str])
+BODY_FRAGMENT_DIRNAME: Final[str] = "maatlog_body_fragments"
 
 
-def body_fragment_cache(app: Sphinx) -> BodyFragmentCache:
-    """Return the build-local body cache, creating it if needed."""
-    cache = app.__dict__.get(_BODY_CACHE_ATTR)
-    if isinstance(cache, BodyFragmentCache):
-        return cache
-    created = BodyFragmentCache()
-    app.__dict__[_BODY_CACHE_ATTR] = created
-    return created
+def _body_fragment_dir(app: Sphinx) -> Path:
+    return Path(app.doctreedir) / BODY_FRAGMENT_DIRNAME
+
+
+def _body_fragment_digest(docname: str) -> str:
+    return hashlib.sha256(docname.encode("utf-8")).hexdigest()
+
+
+def _body_fragment_path(app: Sphinx, docname: str) -> Path:
+    return _body_fragment_dir(app) / f"{_body_fragment_digest(docname)}.json"
+
+
+def _body_fragment_error(message: str, docname: str, value: str) -> MaatlogBuildError:
+    return MaatlogBuildError(
+        [
+            Diagnostic(
+                code="maatlog.feed.render-failed",
+                message=message,
+                field="body_html",
+                value=value,
+                expected=f"one valid rendered body record for internal post {docname!r}",
+            )
+        ]
+    )
+
+
+def prepare_body_fragment_store(app: Sphinx, builder: Builder) -> None:
+    del builder
+    if not discovery_feeds_enabled(app):
+        return
+    root = _body_fragment_dir(app)
+    try:
+        shutil.rmtree(root)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise _body_fragment_error("Failed to reset rendered body store", "*", type(exc).__name__) from exc
+    try:
+        root.mkdir(parents=True, exist_ok=False)
+    except OSError as exc:
+        raise _body_fragment_error("Failed to create rendered body store", "*", type(exc).__name__) from exc
+
+
+def write_body_fragment(app: Sphinx, docname: str, body_html: str) -> None:
+    root = _body_fragment_dir(app)
+    target = _body_fragment_path(app, docname)
+    try:
+        fd, temp_name = tempfile.mkstemp(dir=root, prefix=f".{target.stem}-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump({"docname": docname, "body_html": body_html}, stream, ensure_ascii=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp_name, target)
+        except BaseException:
+            Path(temp_name).unlink(missing_ok=True)
+            raise
+    except (OSError, TypeError, ValueError) as exc:
+        raise _body_fragment_error("Failed to store rendered post body", docname, type(exc).__name__) from exc
+
+
+def read_body_fragment(app: Sphinx, docname: str) -> str:
+    target = _body_fragment_path(app, docname)
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise _body_fragment_error("Rendered post body is missing or unreadable", docname, type(exc).__name__) from exc
+    if not isinstance(raw, dict):
+        raise _body_fragment_error("Rendered post body record is invalid", docname, repr(raw))
+    record = cast(dict[str, object], raw)
+    body_html = record.get("body_html")
+    if record.get("docname") != docname or not isinstance(body_html, str):
+        raise _body_fragment_error("Rendered post body record is invalid", docname, repr(record))
+    return body_html
+
+
+def cleanup_body_fragment_store(app: Sphinx) -> None:
+    try:
+        shutil.rmtree(_body_fragment_dir(app))
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise _body_fragment_error("Failed to remove rendered body store", "*", type(exc).__name__) from exc
 
 
 def ensure_feed_baseurl(app: Sphinx) -> str | None:
@@ -90,8 +162,8 @@ def capture_internal_body(app: Sphinx, pagename: str, post: Post, context: dict[
     External posts never store source body fragments for feeds or the template
     view. Returns the fragment string for internal posts, else ``None``.
 
-    Body caching is a full-HTML concern (feeds / Theme API); other builders
-    skip the cache and return any available body without storing it.
+    Body capture is a full-HTML concern (feeds / Theme API); other builders
+    skip the store and return any available body without persisting it.
     """
     body = context.get("body")
     body_html = body if isinstance(body, str) else None
@@ -99,8 +171,8 @@ def capture_internal_body(app: Sphinx, pagename: str, post: Post, context: dict[
         return None
     if not is_full_html_builder(app.builder):
         return body_html
-    if body_html is not None:
-        body_fragment_cache(app).by_docname[pagename] = body_html
+    if body_html is not None and discovery_feeds_enabled(app):
+        write_body_fragment(app, pagename, body_html)
     return body_html
 
 
@@ -115,7 +187,7 @@ def force_post_docs_outdated_for_feeds(
 
     Body fragments are filled only in ``html-page-context`` for pages written
     this build. On incremental builds, unchanged posts would otherwise skip
-    rewrite and leave the build-local :class:`BodyFragmentCache` incomplete.
+    rewrite and leave the build-local fragment store incomplete.
     Forcing post docnames through ``env-get-outdated`` re-reads and rewrites
     them so feed generation always sees every internal body.
 

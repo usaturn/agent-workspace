@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import pytest
-from conftest import ProjectFactory
+from conftest import ProjectFactory, SphinxFactory
 
 from maatlog.errors import MaatlogBuildError
-from maatlog.html_metadata import body_fragment_cache
+from maatlog.html_metadata import (
+    cleanup_body_fragment_store,
+    prepare_body_fragment_store,
+    read_body_fragment,
+)
 
 INTERNAL_POST = {
     "post.md": """---
@@ -80,9 +84,6 @@ def test_internal_post_head(make_project: ProjectFactory) -> None:
     assert 'name="twitter:' not in page.text
 
     assert "Body visible on the MaatLog page." in page.text
-    cache = body_fragment_cache(result.app)
-    assert "post" in cache.by_docname
-    assert "Body visible on the MaatLog page." in cache.by_docname["post"]
 
 
 def test_external_post_only_renders_summary(make_project: ProjectFactory) -> None:
@@ -96,9 +97,6 @@ def test_external_post_only_renders_summary(make_project: ProjectFactory) -> Non
     assert "Hidden local body" not in page.text
     assert page.select_one(".maatlog-external-link") is not None
     assert "https://publisher.example/articles/42" in page.text
-
-    cache = body_fragment_cache(result.app)
-    assert "post" not in cache.by_docname
 
 
 def test_explicit_canonical_url(make_project: ProjectFactory) -> None:
@@ -171,33 +169,30 @@ Beta body fragment for feeds.
 }
 
 
-def test_body_cache_filled_for_unchanged_posts_on_incremental_rebuild(
+def test_feed_bodies_are_complete_on_unchanged_incremental_rebuild(
     make_project: ProjectFactory,
 ) -> None:
-    """Feeds require body fragments for all published posts each build.
-
-    BodyFragmentCache is cleared at builder-inited and only filled in
-    html-page-context for pages written this run. With feeds enabled, MaatLog
-    marks post sources outdated so incremental rebuilds still rewrite them.
-    """
     project = make_project(
         files=TWO_INTERNAL_POSTS,
-        config={
-            "html_baseurl": "https://example.com/",
-            "maatlog_generate_feeds": True,
-        },
+        source_date_epoch="1788307200",
+        config={"html_baseurl": "https://example.com/", "maatlog_generate_feeds": True},
     )
-    first = project.build(reuse_environment=False)
-    first_cache = body_fragment_cache(first.app)
-    assert "alpha" in first_cache.by_docname
-    assert "beta" in first_cache.by_docname
-    assert "Alpha body fragment for feeds." in first_cache.by_docname["alpha"]
-    assert "Beta body fragment for feeds." in first_cache.by_docname["beta"]
-
-    # Touch nothing: posts are unchanged but must still rewrite for the cache.
+    project.build(reuse_environment=False)
     second = project.build(reuse_environment=True)
-    second_cache = body_fragment_cache(second.app)
-    assert "alpha" in second_cache.by_docname
-    assert "beta" in second_cache.by_docname
-    assert "Alpha body fragment for feeds." in second_cache.by_docname["alpha"]
-    assert "Beta body fragment for feeds." in second_cache.by_docname["beta"]
+    atom = second.path("blog/atom.xml").read_text(encoding="utf-8")
+    assert "Alpha body fragment for feeds." in atom
+    assert "Beta body fragment for feeds." in atom
+
+
+def test_missing_internal_body_record_is_fatal(make_sphinx: SphinxFactory) -> None:
+    app = make_sphinx(
+        files=INTERNAL_POST,
+        config={"html_baseurl": "https://example.com/"},
+    )
+    prepare_body_fragment_store(app, app.builder)
+    try:
+        with pytest.raises(MaatlogBuildError) as error:
+            read_body_fragment(app, "post")
+        assert error.value.diagnostics[0].code == "maatlog.feed.render-failed"
+    finally:
+        cleanup_body_fragment_store(app)

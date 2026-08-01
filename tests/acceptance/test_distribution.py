@@ -7,6 +7,7 @@ import subprocess
 import sys
 import zipfile
 from dataclasses import dataclass
+from importlib.metadata import version as distribution_version
 from pathlib import Path
 from unittest.mock import create_autospec
 
@@ -14,6 +15,8 @@ import pytest
 from sphinx.application import Sphinx
 
 import maatlog
+from maatlog.feeds import default_generator
+from maatlog.version import PACKAGE_VERSION
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ACCEPTANCE_SOURCE = REPO_ROOT / "tests" / "acceptance" / "project"
@@ -160,6 +163,13 @@ def test_public_interfaces_are_documented(repo_root: Path) -> None:
     assert not missing, f"public names missing from docs/*.rst: {missing}"
 
 
+def test_authoring_documents_myst_yaml_string_quoting(repo_root: Path) -> None:
+    authoring = (repo_root / "docs" / "authoring.rst").read_text(encoding="utf-8")
+    assert 'maatlog-tags: ["on", "1.2"]' in authoring
+    assert 'maatlog-published-at: "2026-07-01T00:00:00Z"' in authoring
+    assert "implicit YAML typing" in authoring
+
+
 def test_readme_covers_install_and_quickstart(repo_root: Path) -> None:
     readme = (repo_root / "README.rst").read_text(encoding="utf-8")
     for needle in (
@@ -242,3 +252,12 @@ def test_setup_metadata_declares_parallel_write_safe() -> None:
     metadata = maatlog.setup(app)
     assert metadata.get("parallel_read_safe") is True
     assert metadata.get("parallel_write_safe") is True
+
+
+def test_extension_and_atom_share_distribution_version() -> None:
+    app = create_autospec(Sphinx, instance=True)
+    metadata = maatlog.setup(app)
+    expected = distribution_version("maatlog")
+    assert PACKAGE_VERSION == expected
+    assert metadata.get("version") == expected
+    assert default_generator() == f"MaatLog {expected}"

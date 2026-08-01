@@ -8,7 +8,6 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from importlib.metadata import version as package_version
 from pathlib import Path, PurePosixPath
 from typing import cast
 from xml.etree.ElementTree import Element, SubElement, fromstring, register_namespace, tostring
@@ -22,10 +21,10 @@ from .model import Post
 from .references import archive_docname, is_html_archive_builder
 from .taxonomy import DomainIndex
 from .urls import PostUrls, absolutize_fragment_urls, post_urls
+from .version import PACKAGE_VERSION
 
 ATOM = "http://www.w3.org/2005/Atom"
-_PACKAGE_VERSION = package_version("maatlog")
-DEFAULT_GENERATOR = f"MaatLog {_PACKAGE_VERSION}"
+DEFAULT_GENERATOR = f"MaatLog {PACKAGE_VERSION}"
 
 _LINK_SELF = ("self", "application/atom+xml")
 _LINK_ALTERNATE_HTML = ("alternate", "text/html")
@@ -310,9 +309,9 @@ def project_feeds(domain: MaatlogDomain, app: Sphinx) -> tuple[FeedProjection, .
     # Local imports avoid a cycle with html_metadata (which imports feed_title).
     from .html_metadata import (
         absolute_doc_url,
-        body_fragment_cache,
         feed_absolute_url,
         feed_relative_path,
+        read_body_fragment,
         resolved_baseurl,
     )
 
@@ -339,7 +338,6 @@ def project_feeds(domain: MaatlogDomain, app: Sphinx) -> tuple[FeedProjection, .
     project_author = getattr(app.config, "author", None)
     author = feed_author(project_author if isinstance(project_author, str) else None, project_title)
     build_time = cast(datetime, app.__dict__["_maatlog_build_time"])
-    cache = body_fragment_cache(app)
     tag_labels = index.labels.get(TaxonomyAxis.TAG, {})
     category_labels = index.labels.get(TaxonomyAxis.CATEGORY, {})
     author_labels = index.labels.get(TaxonomyAxis.AUTHOR, {})
@@ -352,7 +350,7 @@ def project_feeds(domain: MaatlogDomain, app: Sphinx) -> tuple[FeedProjection, .
                 tag_labels=tag_labels,
                 category_labels=category_labels,
                 author_labels=author_labels,
-                body_html=cache.by_docname.get(post.docname),
+                body_html=None if post.external_url is not None else read_body_fragment(app, post.docname),
             )
             for post in posts
         )
@@ -386,11 +384,10 @@ def project_feeds(domain: MaatlogDomain, app: Sphinx) -> tuple[FeedProjection, .
         for taxonomy_id, slugs in members.items():
             if not slugs:
                 continue
+            # DomainIndex.members preserves the order established by index.published.
             ordered = tuple(posts_by_slug[slug] for slug in slugs if slug in posts_by_slug)
             if not ordered:
                 continue
-            # Members store published order as encountered; re-sort to published sequence.
-            ordered = tuple(sorted(ordered, key=lambda post: index.published.index(post)))
             label = labels.get(taxonomy_id, taxonomy_id)
             rel = feed_relative_path(config.archive_docname, axis, taxonomy_id)
             self_url = feed_absolute_url(baseurl, config.archive_docname, axis, taxonomy_id)

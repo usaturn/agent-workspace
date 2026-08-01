@@ -57,6 +57,12 @@
   margin-bottom: var(--maatlog-space-md, 1rem);
 }
 
+.maatlog-post-card-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
 .maatlog-post-navigation {
   display: flex;
   justify-content: space-between;

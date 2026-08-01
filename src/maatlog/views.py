@@ -343,6 +343,19 @@ def image_url_for(builder: Builder, from_docname: str, image_uri: str | None) ->
     return image_uri
 
 
+def register_representative_images(app: Sphinx, builder: Builder) -> None:
+    """Promote every MaatLog representative image on the master writer."""
+    from .builders import is_full_html_builder
+
+    if not is_full_html_builder(builder):
+        return
+    domain = app.env.get_domain("maatlog")
+    posts = cast(dict[str, Post], domain.data.get("posts_by_docname", {}))
+    for post in posts.values():
+        if post.image_uri is not None:
+            _ensure_builder_image(builder, post.image_uri)
+
+
 def _ensure_builder_image(builder: Builder, image_uri: str) -> str | None:
     """Return the unique dest name for *image_uri*, registering on the builder if needed."""
     images_raw = getattr(builder, "images", None)

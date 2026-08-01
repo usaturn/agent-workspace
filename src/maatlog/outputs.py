@@ -69,8 +69,14 @@ def safe_owned_path(outdir: Path, relative: PurePosixPath | str) -> Path:
         raise output_unsafe(rel)
 
     candidate = outdir.joinpath(*rel.parts)
-    if candidate.is_symlink():
-        raise output_unsafe(rel)
+    component = outdir
+    for part in rel.parts:
+        component = component / part
+        try:
+            if component.is_symlink():
+                raise output_unsafe(rel)
+        except OSError as exc:
+            raise output_unsafe(rel) from exc
 
     outdir_resolved = outdir.resolve()
     try:
