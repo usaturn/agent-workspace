@@ -123,6 +123,26 @@ def test_safe_owned_path_rejects_symlink(tmp_path: Path) -> None:
     assert exc.value.diagnostics[0].code == "maatlog.archive.output-unsafe"
 
 
+@pytest.mark.parametrize("points_outside", [False, True])
+def test_commit_rejects_intermediate_directory_symlink(
+    tmp_path: Path,
+    points_outside: bool,
+) -> None:
+    outdir = tmp_path / "out"
+    outdir.mkdir()
+    target_dir = tmp_path / "outside" if points_outside else outdir / "real"
+    target_dir.mkdir()
+    victim = target_dir / "stale.html"
+    victim.write_text("user-owned", encoding="utf-8")
+    (outdir / "blog").symlink_to(target_dir, target_is_directory=True)
+
+    with pytest.raises(MaatlogBuildError) as error:
+        commit_generated_outputs(outdir, {"blog/stale.html"}, set())
+
+    assert error.value.diagnostics[0].code == "maatlog.archive.output-unsafe"
+    assert victim.read_text(encoding="utf-8") == "user-owned"
+
+
 def test_commit_does_not_remove_unowned_or_outside(tmp_path: Path) -> None:
     owned = tmp_path / "blog" / "page" / "3.html"
     owned.parent.mkdir(parents=True)
