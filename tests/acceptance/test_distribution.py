@@ -167,7 +167,7 @@ def test_authoring_documents_myst_yaml_string_quoting(repo_root: Path) -> None:
     authoring = (repo_root / "docs" / "authoring.rst").read_text(encoding="utf-8")
     assert 'maatlog-tags: ["on", "1.2"]' in authoring
     assert 'maatlog-published-at: "2026-07-01T00:00:00Z"' in authoring
-    assert "implicit YAML typing" in authoring
+    assert "YAML の暗黙の型付け" in authoring
 
 
 def test_readme_covers_install_and_quickstart(repo_root: Path) -> None:
