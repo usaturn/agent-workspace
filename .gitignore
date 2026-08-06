@@ -155,3 +155,9 @@ CLAUDE.md
 #  親ディレクトリではなくリポジトリ直下にこのディレクトリを作成する）
 /.worktrees/
 
+
+# ローカル成果物・ツールキャッシュ（本体には含めない）
+/reviews/
+.venv/
+.pytest_cache/
+.ruff_cache/
