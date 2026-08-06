@@ -1,21 +1,22 @@
-Authoring posts
-===============
+投稿の執筆
+==========
 
-A document becomes a MaatLog post only when ``maatlog-post`` is boolean ``true``.
-Other documents remain ordinary Sphinx pages. Each source file is at most one
-post; there is no in-body directive that declares additional posts.
+ドキュメントが MaatLog の投稿になるのは、``maatlog-post`` が真偽値の ``true`` の
+ときだけです。それ以外のドキュメントは通常の Sphinx ページのままです。1 つのソース
+ファイルにつき投稿は最大 1 つで、本文中で追加の投稿を宣言するディレクティブは
+ありません。
 
-Title
------
+タイトル
+--------
 
-The Sphinx/Docutils document title is the only title source. MaatLog does not
-provide a title-override metadata key.
+タイトルの唯一の情報源は Sphinx/Docutils のドキュメントタイトルです。MaatLog は
+タイトルを上書きするメタデータキーを提供しません。
 
 reStructuredText
 ----------------
 
-Put a Docutils field list before (or immediately after) the title so docinfo
-collects the fields::
+docinfo がフィールドを収集できるよう、Docutils のフィールドリストをタイトルの前
+（または直後）に置きます::
 
     :maatlog-post: true
     :maatlog-published-at: 2026-08-01T09:00:00+09:00
@@ -34,14 +35,13 @@ collects the fields::
 
     Body…
 
-Comma-separated multi-value fields trim surrounding whitespace and reject empty
-items.
+カンマ区切りの複数値フィールドは前後の空白を除去し、空の要素を拒否します。
 
 MyST Markdown
 -------------
 
-Use top-level YAML front matter keys with the same names. Prefer YAML sequences
-for multi-value fields; comma-separated scalars are also accepted::
+同じ名前のキーをトップレベルの YAML front matter に記述します。複数値フィールドには
+YAML のシーケンスが推奨されますが、カンマ区切りのスカラーも受け付けます::
 
     ---
     maatlog-post: true
@@ -58,143 +58,143 @@ for multi-value fields; comma-separated scalars are also accepted::
 
     Body…
 
-MyST front matter follows implicit YAML typing. MaatLog does not coerce YAML
-booleans, numbers, or date objects back into strings. Quote ambiguous taxonomy
-IDs and use a timestamp containing both a time and an offset, for example::
+MyST の front matter は YAML の暗黙の型付けに従います。MaatLog は YAML の真偽値・
+数値・日付オブジェクトを文字列へ戻す変換を行いません。曖昧なタクソノミー ID は
+クォートし、日時には時刻とオフセットの両方を含めてください。例::
 
     maatlog-tags: ["on", "1.2"]
     maatlog-published-at: "2026-07-01T00:00:00Z"
 
-A date-only value such as ``2026-07-01`` is not a MaatLog datetime string.
+``2026-07-01`` のような日付のみの値は、MaatLog の日時文字列ではありません。
 
-Metadata schema
----------------
+メタデータスキーマ
+------------------
 
 .. list-table::
    :header-rows: 1
    :widths: 22 18 12 48
 
-   * - Key
-     - Normalized type
-     - Required
-     - Rules
+   * - キー
+     - 正規化後の型
+     - 必須
+     - ルール
    * - ``maatlog-post``
      - ``bool``
-     - Marker
-     - Only ``true`` creates a post. ``false`` or absent means a normal page.
+     - マーカー
+     - ``true`` のときだけ投稿になります。``false`` または未指定なら通常のページです。
    * - ``maatlog-published-at``
-     - aware ``datetime`` or ``None``
-     - Optional
-     - Absent → draft. Offset-less values use ``maatlog_timezone``.
+     - aware な ``datetime`` または ``None``
+     - 任意
+     - 未指定 → ドラフト。オフセットのない値は ``maatlog_timezone`` を使います。
    * - ``maatlog-expires-at``
-     - aware ``datetime`` or ``None``
-     - Optional
-     - Requires ``maatlog-published-at``; must be strictly later.
+     - aware な ``datetime`` または ``None``
+     - 任意
+     - ``maatlog-published-at`` が必要で、それより厳密に後でなければなりません。
    * - ``maatlog-slug``
      - ``str``
-     - Required on posts
-     - Pattern ``[a-z0-9][a-z0-9._-]*`` (no uppercase). Unique across all posts.
+     - 投稿では必須
+     - パターンは ``[a-z0-9][a-z0-9._-]*`` で大文字は不可。全投稿で一意。
    * - ``maatlog-tags``
      - ``tuple[str, ...]``
-     - Optional
-     - Taxonomy IDs; de-duplicated, first-seen order.
+     - 任意
+     - タクソノミー ID。重複を除去し、初出順を保ちます。
    * - ``maatlog-categories``
      - ``tuple[str, ...]``
-     - Optional
-     - Same ID rules as tags.
+     - 任意
+     - ID のルールはタグと同じです。
    * - ``maatlog-authors``
      - ``tuple[str, ...]``
-     - Optional
-     - Same ID rules as tags.
+     - 任意
+     - ID のルールはタグと同じです。
    * - ``maatlog-excerpt``
-     - ``str`` or ``None``
-     - Optional*
-     - Plain text, stripped; empty string forbidden. *Required when
-       ``maatlog-external-url`` is set.
+     - ``str`` または ``None``
+     - 任意\*
+     - プレーンテキスト。前後の空白は除去され、空文字列は禁止です。
+       \*``maatlog-external-url`` を設定した場合は必須です。
    * - ``maatlog-image``
-     - source-relative URI or ``None``
-     - Optional
-     - Local file only; no fragment, query, or absolute URL.
+     - ソース相対の URI または ``None``
+     - 任意
+     - ローカルファイルのみ。フラグメント・クエリ・絶対 URL は不可。
    * - ``maatlog-canonical-url``
-     - absolute URL or ``None``
-     - Optional
-     - ``http``/``https`` only; no userinfo or fragment.
+     - 絶対 URL または ``None``
+     - 任意
+     - ``http`` / ``https`` のみ。userinfo とフラグメントは不可。
    * - ``maatlog-external-url``
-     - absolute URL or ``None``
-     - Optional
-     - Same URL rules as canonical; requires non-empty ``maatlog-excerpt``.
+     - 絶対 URL または ``None``
+     - 任意
+     - URL のルールは canonical と同じ。空でない ``maatlog-excerpt`` が必要です。
 
-Taxonomy IDs and slugs share the character pattern
-``[a-z0-9][a-z0-9._-]*``. Unknown ``maatlog-*`` keys are errors
-(``maatlog.metadata.unknown``). Non-post documents must not carry other
-``maatlog-*`` post fields (``maatlog.metadata.without-post``).
+タクソノミー ID とスラッグは ``[a-z0-9][a-z0-9._-]*`` という同じ文字パターンを
+共有します。未知の ``maatlog-*`` キーはエラー（``maatlog.metadata.unknown``）です。
+投稿でないドキュメントは、他の ``maatlog-*`` 投稿フィールドを持ってはいけません
+（``maatlog.metadata.without-post``）。
 
-Publication status
-------------------
+公開ステータス
+--------------
 
-Build time is fixed once per build (``SOURCE_DATE_EPOCH`` if set, otherwise the
-system clock in UTC):
+ビルド時刻はビルドごとに 1 度だけ固定されます（``SOURCE_DATE_EPOCH`` が設定されて
+いればその値、なければ UTC のシステムクロック）:
 
-* no ``maatlog-published-at`` → **draft**
-* ``published_at`` after build time → **scheduled**
-* ``expires_at`` present and build time ≥ expiry → **expired**
-* otherwise → **published**
+* ``maatlog-published-at`` がない → **draft**
+* ``published_at`` がビルド時刻より後 → **scheduled**
+* ``expires_at`` があり、ビルド時刻 ≥ 失効時刻 → **expired**
+* それ以外 → **published**
 
-Only **published** posts appear in archives, ``maatlog:post-list``, sidebar
-counts, newer/older navigation, and Atom feeds. Drafts, scheduled, and expired
-posts still resolve ``:maatlog:post:`` links to their source pages.
+アーカイブ、``maatlog:post-list``、サイドバーの件数、新しい／古い投稿へのナビゲー
+ション、Atom フィードに現れるのは **published** の投稿だけです。draft・scheduled・
+expired の投稿でも、``:maatlog:post:`` のリンクはそのソースページへ解決されます。
 
-Roles and embedded lists
-------------------------
+ロールと埋め込みリスト
+----------------------
 
-Cross-reference roles (domain ``maatlog``):
+相互参照ロール（ドメイン ``maatlog``）:
 
-* ``:maatlog:post:`` — post by slug
-* ``:maatlog:tag:`` — tag archive by ID
-* ``:maatlog:category:`` — category archive by ID
-* ``:maatlog:author:`` — author archive by ID
-* ``:maatlog:month:`` — month archive by ``YYYY-MM``
+* ``:maatlog:post:`` — スラッグで指定した投稿
+* ``:maatlog:tag:`` — ID で指定したタグアーカイブ
+* ``:maatlog:category:`` — ID で指定したカテゴリアーカイブ
+* ``:maatlog:author:`` — ID で指定した著者アーカイブ
+* ``:maatlog:month:`` — ``YYYY-MM`` で指定した月アーカイブ
 
-Examples::
+例::
 
     See :maatlog:post:`sphinx-extension` and :maatlog:tag:`Sphinx <sphinx>`.
 
-Embedded list directive
-~~~~~~~~~~~~~~~~~~~~~~~
+埋め込みリストディレクティブ
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``.. maatlog:post-list::`` embeds a filtered list of **published** posts.
-It does not paginate; filters apply against the site-wide publication order
-and ``limit`` keeps the first *N* matches.
+``.. maatlog:post-list::`` は、**published** な投稿を絞り込んだリストを埋め込みます。
+ページネーションは行いません。フィルタはサイト全体の公開順に対して適用され、
+``limit`` は先頭 *N* 件を保持します。
 
 .. list-table::
    :header-rows: 1
    :widths: 18 28 54
 
-   * - Option
-     - Type
-     - Rules
+   * - オプション
+     - 型
+     - ルール
    * - ``tags``
-     - comma-separated IDs
-     - Same-axis OR: a post matches if it has any listed tag.
+     - カンマ区切りの ID
+     - 同一軸内は OR。列挙したいずれかのタグを持つ投稿が一致します。
    * - ``categories``
-     - comma-separated IDs
-     - Same-axis OR for categories.
+     - カンマ区切りの ID
+     - カテゴリについて同一軸内は OR。
    * - ``authors``
-     - comma-separated IDs
-     - Same-axis OR for authors.
+     - カンマ区切りの ID
+     - 著者について同一軸内は OR。
    * - ``month``
-     - single ``YYYY-MM``
-     - Posts whose published local month equals this value.
+     - 単一の ``YYYY-MM``
+     - 公開日のローカル月がこの値と一致する投稿。
    * - ``limit``
-     - positive integer
-     - Cap after filtering; omit for all matches.
+     - 正の整数
+     - 絞り込み後の上限。すべて対象にする場合は省略します。
 
-IDs must appear on the corresponding conf.py allowlist. Unknown options, empty
-lists, invalid IDs, undefined allowlist IDs, bad months, and non-positive
-limits are build errors at the directive location. Axes combine as AND across
-axes (tags **and** categories **and** authors **and** month when set).
+ID は対応する conf.py の許可リストに存在しなければなりません。未知のオプション、
+空のリスト、不正な ID、許可リストに未定義の ID、不正な月、0 以下の limit は、
+ディレクティブの位置でビルドエラーになります。軸どうしは AND で結合されます
+（設定されている場合、タグ **かつ** カテゴリ **かつ** 著者 **かつ** 月）。
 
-Example::
+例::
 
     .. maatlog:post-list::
        :tags: sphinx, python
@@ -203,4 +203,4 @@ Example::
        :month: 2026-08
        :limit: 5
 
-MyST can use the standard fenced directive form for ``maatlog:post-list``.
+MyST では ``maatlog:post-list`` に標準のフェンス付きディレクティブ形式を使えます。

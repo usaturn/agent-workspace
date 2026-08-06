@@ -1,102 +1,103 @@
-Builders and static-site constraints
-====================================
+ビルダーと静的サイトの制約
+==========================
 
-MaatLog support depends on the Sphinx builder. Full blog surfaces (archives,
-Theme API validation, Atom feeds, MaatLog HTML metadata injection) are limited
-to static multi-page HTML builders.
+MaatLog のサポート範囲は Sphinx のビルダーに依存します。ブログ機能一式（アーカイブ、
+Theme API の検証、Atom フィード、MaatLog の HTML メタデータ注入）は、静的なマルチ
+ページ HTML ビルダーに限定されます。
 
-Support matrix
---------------
+サポート状況の一覧
+------------------
 
 .. list-table::
    :header-rows: 1
    :widths: 22 14 16 22 26
 
-   * - Builder class
-     - Post body
-     - MaatLog roles
-     - Archive / list / theme
-     - Atom and HTML metadata
+   * - ビルダークラス
+     - 投稿本文
+     - MaatLog ロール
+     - アーカイブ／リスト／テーマ
+     - Atom と HTML メタデータ
    * - ``html``
-     - Guaranteed
-     - Guaranteed
-     - Guaranteed
-     - Guaranteed
+     - 保証
+     - 保証
+     - 保証
+     - 保証
    * - ``dirhtml``
-     - Guaranteed
-     - Guaranteed
-     - Guaranteed
-     - Guaranteed
-   * - Non-HTML builders
-     - Guaranteed
-     - ``:maatlog:post:`` links; taxonomy roles as inline labels
-     - Not guaranteed
-     - Disabled
-   * - Other HTML builders
-     - Guaranteed
-     - Post links; taxonomy as labels
-     - Disabled
-     - Disabled
+     - 保証
+     - 保証
+     - 保証
+     - 保証
+   * - HTML 以外のビルダー
+     - 保証
+     - ``:maatlog:post:`` はリンク、タクソノミーロールはインラインのラベル
+     - 保証しない
+     - 無効
+   * - その他の HTML ビルダー
+     - 保証
+     - 投稿はリンク、タクソノミーはラベル
+     - 無効
+     - 無効
 
-Non-HTML representatives tested by the suite include ``text`` and LaTeX source
-generation. A TeX toolchain is not a MaatLog dependency; LaTeX builds are
-validated through source generation, not PDF production.
+テストスイートが検証している HTML 以外の代表例には、``text`` と LaTeX ソースの生成が
+あります。TeX ツールチェーンは MaatLog の依存関係ではありません。LaTeX ビルドは
+PDF の生成ではなくソース生成を通じて検証しています。
 
-Partial HTML support
---------------------
+部分的な HTML サポート
+----------------------
 
-If another HTML-format builder is detected (for example ``singlehtml``), MaatLog
-emits a single warning ``maatlog.builder.partial-support`` and **disables**
-archives, Theme API validation, feeds, and MaatLog HTML metadata injection.
-Partial archive or feed output is never written for those builders.
+別の HTML 形式のビルダー（例えば ``singlehtml``）が検出された場合、MaatLog は
+``maatlog.builder.partial-support`` という警告を 1 度だけ出し、アーカイブ、
+Theme API の検証、フィード、MaatLog の HTML メタデータ注入を **無効化** します。
+それらのビルダーに対して、中途半端なアーカイブやフィードの出力が書き出されることは
+ありません。
 
-URIs and outputs
-----------------
+URI と出力
+----------
 
-* Internal page URIs come from the active builder (``get_target_uri`` and
-  Sphinx relative-URI helpers). MaatLog does not hard-code ``.html`` vs
-  trailing-slash rules.
-* Generated archive pages are produced via ``html-collect-pages``.
-* Atom feeds and owned archive HTML paths are committed on successful
-  ``build-finished`` with separate ownership manifests for **pages** and
-  **feeds** so cleanup of one never deletes the other.
-* Writers for archives and feeds run as single-writer main-process handlers
-  after parallel document reading merges, so serial and parallel builds must
-  produce equivalent archive card order and identical Atom bytes.
+* ページ内部の URI はアクティブなビルダーから取得します（``get_target_uri`` と
+  Sphinx の相対 URI ヘルパー）。MaatLog は ``.html`` か末尾スラッシュかという規則を
+  ハードコードしません。
+* 生成されるアーカイブページは ``html-collect-pages`` を通じて出力されます。
+* Atom フィードと MaatLog が所有するアーカイブ HTML のパスは、``build-finished`` の
+  成功時にコミットされます。所有権のマニフェストは **ページ** 用と **フィード** 用に
+  分かれており、一方のクリーンアップが他方を削除することはありません。
+* アーカイブとフィードのライターは、並列のドキュメント読み込みがマージされた後、
+  メインプロセスの単一ライターとして実行されます。したがって直列ビルドと並列ビルドは、
+  同等のアーカイブカード順序と同一の Atom バイト列を生成しなければなりません。
 
-Coexistence with Sphinx features
---------------------------------
+Sphinx の機能との共存
+---------------------
 
-The same project may mix:
+同一プロジェクト内で次のものを混在させられます:
 
-* Ordinary ``.rst`` / ``.md`` documentation
-* reST and MyST posts
-* ``autodoc`` / Python domain pages
-* ``:doc:``, ``:ref:``, ``:py:obj:``, and MaatLog roles
-* toctree and orphan pages
+* 通常の ``.rst`` / ``.md`` ドキュメント
+* reST と MyST の投稿
+* ``autodoc`` / Python ドメインのページ
+* ``:doc:``、``:ref:``、``:py:obj:``、および MaatLog のロール
+* toctree と orphan ページ
 
-MaatLog does not replace document titles, search indexing, toctree, Pygments,
-image nodes, autodoc, or intersphinx. Sphinx HTML search remains the standard
-static search; MaatLog does not add a custom index or tokenizer.
+MaatLog はドキュメントタイトル、検索インデックス、toctree、Pygments、画像ノード、
+autodoc、intersphinx を置き換えません。標準の静的検索は Sphinx の HTML 検索のままで、
+MaatLog は独自のインデックスやトークナイザを追加しません。
 
-Static hosting expectations
----------------------------
+静的ホスティングの前提
+----------------------
 
-* Deploy the HTML builder output directory as a static site.
-* Set ``html_baseurl`` to the public origin (and path prefix) so feed and
-  canonical absolute URLs are correct.
-* Prefer ``SOURCE_DATE_EPOCH`` in CI for reproducible publication boundaries.
-* Changing ``maatlog_*`` env-scoped settings requires an environment rebuild;
-  feed-only settings rebuild HTML.
+* HTML ビルダーの出力ディレクトリを静的サイトとしてデプロイします。
+* フィードと canonical の絶対 URL が正しくなるよう、``html_baseurl`` に公開時の
+  オリジン（およびパスのプレフィックス）を設定します。
+* 公開境界を再現可能にするため、CI では ``SOURCE_DATE_EPOCH`` の利用を推奨します。
+* env スコープの ``maatlog_*`` 設定を変更した場合は environment の再ビルドが必要です。
+  フィード専用の設定は HTML を再ビルドします。
 
-Diagnostics
------------
+診断
+----
 
-Contract violations that make public output ambiguous (metadata schema, slug
-duplicates, taxonomy, images, theme API, feed prerequisites, unsafe output
-paths) fail the build with structured diagnostics of the form::
+公開される出力を曖昧にする契約違反（メタデータスキーマ、スラッグの重複、タクソノミー、
+画像、Theme API、フィードの前提条件、安全でない出力パス）は、次の形式の構造化された
+診断とともにビルドを失敗させます::
 
     <source>:<line>: ERROR: [maatlog.<code>] <summary>; field=<name>; value=<repr>; expected=<condition>
 
-Missing cross-references and partial-builder notices are ordinary Sphinx
-warnings and follow ``-W`` policy.
+未解決の相互参照と、部分サポートのビルダーに関する通知は、通常の Sphinx の警告であり、
+``-W`` のポリシーに従います。
