@@ -1,22 +1,22 @@
-Configuration
-=============
+設定
+====
 
-All settings are Sphinx ``conf.py`` values registered by MaatLog. Invalid values
-fail the build at ``config-inited`` with ``maatlog.config.invalid``.
+すべての設定は MaatLog が登録する Sphinx ``conf.py`` の値です。不正な値は
+``config-inited`` の時点で ``maatlog.config.invalid`` としてビルドを失敗させます。
 
-Settings
---------
+設定値
+------
 
 .. list-table::
    :header-rows: 1
    :widths: 28 22 28 12
 
-   * - Name
-     - Type
-     - Default
-     - Rebuild
+   * - 名前
+     - 型
+     - デフォルト
+     - 再ビルド
    * - ``maatlog_timezone``
-     - IANA timezone ``str``
+     - IANA タイムゾーンの ``str``
      - ``"UTC"``
      - ``env``
    * - ``maatlog_tags``
@@ -32,11 +32,11 @@ Settings
      - ``None``
      - ``env``
    * - ``maatlog_archive_docname``
-     - relative docname ``str``
+     - 相対 docname の ``str``
      - ``"blog"``
      - ``env``
    * - ``maatlog_page_size``
-     - positive ``int``
+     - 正の ``int``
      - ``10``
      - ``env``
    * - ``maatlog_generate_feeds``
@@ -44,79 +44,79 @@ Settings
      - ``True``
      - ``html``
    * - ``maatlog_feed_taxonomies``
-     - sequence of axis names
+     - 軸名のシーケンス
      - ``("tag", "category", "author", "month")``
      - ``html``
    * - ``maatlog_feed_limit``
-     - positive ``int``
+     - 正の ``int``
      - ``20``
      - ``html``
 
-Related Sphinx settings
------------------------
+関連する Sphinx の設定
+----------------------
 
-* ``html_baseurl`` — absolute site base URL. **Required** when feeds are enabled
-  on full HTML builders (``html`` / ``dirhtml``). Used for Atom ``link`` /
-  ``id`` values and HTML feed discovery.
-* ``html_theme`` — set to ``"maatlog-default"`` for the bundled theme, or to a
-  Theme API–compatible third-party theme.
-* ``html_search_language`` and other Sphinx search options are left alone;
-  MaatLog does not install a custom search index.
+* ``html_baseurl`` — サイトの絶対ベース URL。完全な HTML ビルダー（``html`` /
+  ``dirhtml``）でフィードを有効にする場合は **必須** です。Atom の ``link`` /
+  ``id`` の値と、HTML のフィードディスカバリに使われます。
+* ``html_theme`` — 同梱テーマを使う場合は ``"maatlog-default"`` を、あるいは
+  Theme API 互換のサードパーティテーマを指定します。
+* ``html_search_language`` をはじめとする Sphinx の検索関連設定には手を加えません。
+  MaatLog は独自の検索インデックスをインストールしません。
 
-Taxonomy dictionaries
----------------------
+タクソノミー辞書
+----------------
 
-When ``maatlog_tags``, ``maatlog_categories``, or ``maatlog_authors`` is
-``None``, IDs used in posts are auto-registered and the display name equals the
-ID. When a mapping is provided, only those keys are allowed; undefined IDs
-raise ``maatlog.taxonomy.undefined``.
+``maatlog_tags``、``maatlog_categories``、``maatlog_authors`` が ``None`` の場合、
+投稿で使われた ID は自動登録され、表示名は ID と同じになります。マッピングを指定した
+場合は、そのキーのみが許可され、未定義の ID は ``maatlog.taxonomy.undefined`` を
+発生させます。
 
-Keys must match ``[a-z0-9][a-z0-9._-]*``. Values must be non-empty display
-names. Configured IDs that no published post uses do not create archive pages
-or inventory objects.
+キーは ``[a-z0-9][a-z0-9._-]*`` に一致する必要があります。値は空でない表示名で
+なければなりません。設定済みでも公開済み投稿に使われていない ID は、アーカイブページも
+インベントリオブジェクトも生成しません。
 
-Archive root
-------------
+アーカイブのルート
+------------------
 
-``maatlog_archive_docname`` is the root docname for generated pages (default
-``blog``). It must be a relative Sphinx document name without leading/trailing
-slashes, empty segments, ``.``, or ``..``.
+``maatlog_archive_docname`` は生成ページのルート docname です（デフォルトは
+``blog``）。先頭・末尾のスラッシュ、空のセグメント、``.``、``..`` を含まない相対的な
+Sphinx ドキュメント名でなければなりません。
 
-Generated paths (with root ``blog``):
+生成されるパス（ルートが ``blog`` の場合）:
 
-* All posts: ``blog``, ``blog/page/<n>``
-* Tag: ``blog/tag/<id>``, ``blog/tag/<id>/page/<n>``
-* Category: ``blog/category/<id>``, …
-* Author: ``blog/author/<id>``, …
-* Month: ``blog/month/YYYY-MM``, …
-* Site Atom feed: ``blog/atom.xml``
-* Taxonomy feeds: ``blog/<axis>/<id>/atom.xml``
+* 全投稿: ``blog``、``blog/page/<n>``
+* タグ: ``blog/tag/<id>``、``blog/tag/<id>/page/<n>``
+* カテゴリ: ``blog/category/<id>``、…
+* 著者: ``blog/author/<id>``、…
+* 月: ``blog/month/YYYY-MM``、…
+* サイト Atom フィード: ``blog/atom.xml``
+* タクソノミーフィード: ``blog/<axis>/<id>/atom.xml``
 
-Feeds
------
+フィード
+--------
 
-When ``maatlog_generate_feeds`` is ``True`` and the builder is full HTML:
+``maatlog_generate_feeds`` が ``True`` で、かつビルダーが完全な HTML の場合:
 
-* ``html_baseurl`` must be set
-* site and taxonomy feeds are written after a successful build
-* ``maatlog_feed_taxonomies`` selects which axes get feeds (``tag``,
-  ``category``, ``author``, ``month``)
-* ``maatlog_feed_limit`` caps entries per feed
+* ``html_baseurl`` の設定が必須です
+* ビルド成功後にサイトフィードとタクソノミーフィードが書き出されます
+* ``maatlog_feed_taxonomies`` でフィードを生成する軸を選択します（``tag``、
+  ``category``、``author``、``month``）
+* ``maatlog_feed_limit`` はフィードあたりのエントリ数の上限です
 
-Set ``maatlog_generate_feeds = False`` to skip feed generation and discovery
-links.
+``maatlog_generate_feeds = False`` を設定すると、フィード生成とディスカバリリンクを
+スキップします。
 
-Timezone and build clock
+タイムゾーンとビルド時刻
 ------------------------
 
-* Offset-less post datetimes are interpreted in ``maatlog_timezone``.
-* Publication month archives use the configured timezone calendar month
-  (``YYYY-MM``), not the UTC date alone.
-* ``SOURCE_DATE_EPOCH`` freezes build time for reproducible public/private
-  boundaries across CI hosts.
+* オフセットのない投稿日時は ``maatlog_timezone`` で解釈されます。
+* 公開月アーカイブは、UTC の日付ではなく、設定されたタイムゾーンの暦月（``YYYY-MM``）
+  を使います。
+* ``SOURCE_DATE_EPOCH`` はビルド時刻を固定し、CI ホスト間で公開・非公開の境界を
+  再現可能にします。
 
-Example
--------
+例
+--
 
 ::
 
