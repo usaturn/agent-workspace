@@ -147,6 +147,7 @@ docs_draft/
 .superpowers/
 .mcp.json
 CLAUDE.md
+opencode.json
 
 
 # superpowers 等のスキルが git worktree を配置する作業用ディレクトリ
