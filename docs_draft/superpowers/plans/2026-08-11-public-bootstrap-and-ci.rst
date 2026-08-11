@@ -335,7 +335,7 @@ Task 2: Bootstrap export contract for an empty public clone
          assert PurePosixPath("README.rst") in prepared.staged_paths
 
      def test_bootstrap_cli_prints_contract(
-         repo_pair, manifest, unborn_public: Path, capsys
+         repo_pair, manifest, unborn_public: Path, fake_scanner, capsys
      ) -> None:
          before_refs = repo_pair.remote_refs()
          parent_head = repo_pair.parent_head()
@@ -368,6 +368,7 @@ Task 2: Bootstrap export contract for an empty public clone
          assert report["target_oid"] == parent_head
          assert exit_code is ExitCode.OK
          assert repo_pair.remote_refs() == before_refs
+         assert fake_scanner.paths == [unborn_public.resolve()]
 
   The CLI test must not read a ``report["destination"]`` key; it verifies the CLI boundary's
   ``worktree`` field instead of treating the preparation function as a printer.
