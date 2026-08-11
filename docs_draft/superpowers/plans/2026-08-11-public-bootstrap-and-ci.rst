@@ -317,7 +317,7 @@ Task 2: Bootstrap export contract for an empty public clone
   .. code-block:: python
 
      def test_bootstrap_stages_shared_files_without_committing(
-         repo_pair, manifest, unborn_public: Path, fake_scanner, capsys
+         repo_pair, manifest, unborn_public: Path, fake_scanner
      ) -> None:
          before_refs = repo_pair.remote_refs()
          (unborn_public / ".github").mkdir()
@@ -334,6 +334,16 @@ Task 2: Bootstrap export contract for an empty public clone
          assert fake_scanner.paths == [unborn_public.resolve()]
          assert PurePosixPath("README.rst") in prepared.staged_paths
 
+     def test_bootstrap_cli_prints_contract(
+         repo_pair, manifest, unborn_public: Path, capsys
+     ) -> None:
+         before_refs = repo_pair.remote_refs()
+         parent_head = repo_pair.parent_head()
+         exit_code = run_cli(
+             ["export", "--bootstrap-to", str(unborn_public.resolve())],
+             parent=repo_pair.parent,
+             manifest=manifest,
+         )
          captured = capsys.readouterr()
          stdout = captured.out
          assert stdout.endswith("\n")
@@ -351,14 +361,16 @@ Task 2: Bootstrap export contract for an empty public clone
              "target_oid",
              "next_action",
          }
+         assert report["command"] == "export"
+         assert report["worktree"] == str(unborn_public.resolve())
+         assert report["branch"] == "main"
+         assert report["base_oid"] is None
+         assert report["target_oid"] == parent_head
+         assert exit_code is ExitCode.OK
+         assert repo_pair.remote_refs() == before_refs
 
-  Add a CLI assertion to this bootstrap test module using the same mutating-operation schema as Phase 2:
-  parse stdout with ``json.loads`` and require the exact key set
-  ``{"command", "worktree", "branch", "staged_paths", "base_oid", "target_oid", "next_action"}``.
-  Assert ``report["command"] == "export"``, ``report["worktree"] == str(unborn_public.resolve())``,
-  ``report["branch"] == "main"``, ``report["base_oid"] is None``, and
-  ``report["target_oid"]`` equals the parent HEAD. The bootstrap test must not read a
-  ``report["destination"]`` key.
+  The CLI test must not read a ``report["destination"]`` key; it verifies the CLI boundary's
+  ``worktree`` field instead of treating the preparation function as a printer.
 
 - [ ] **Step 2: Implement bootstrap as an export option, not a fifth command**
 
@@ -374,8 +386,9 @@ Task 2: Bootstrap export contract for an empty public clone
   Implement ``prepare_bootstrap_export(parent, destination, manifest)``. Verify
   ``git rev-parse --verify HEAD`` fails, porcelain is empty, exact remote matches, and destination is outside
   parent. Materialize the parent shared snapshot, stage shared roots, scan the whole destination with
-  Gitleaks, and print exactly one JSON object plus its trailing newline to stdout. Use the same seven keys
-  as ``import``/``export``/``ack``: ``command="export"``, ``worktree`` equal to the absolute destination,
+  Gitleaks, and return ``BootstrapResult`` without printing. The ``export --bootstrap-to`` CLI handler
+  serializes exactly one JSON object plus its trailing newline to stdout. Use the same seven keys as
+  ``import``/``export``/``ack``: ``command="export"``, ``worktree`` equal to the absolute destination,
   ``branch="main"``, ``staged_paths``, ``base_oid=null``, ``target_oid`` equal to parent HEAD, and
   ``next_action``. Human-readable details belong on stderr. Do not commit or push, and never add a
   bootstrap-specific ``destination`` key.
