@@ -22,7 +22,7 @@ Gitleaks 8.30.1。
 グローバル制約
 ==============
 
-* Phase 1 の承認済み HEAD から新しい隔離 worktree/branch を作る
+* Phase 1 が merge 済みの ``origin/main`` から新しい隔離 worktree/branch を作る
 * branch は ``feat/public-sync-engine``
 * public remote は ``https://github.com/usaturn/maatlog.git`` 以外を拒否する
 * ``public/`` は通常時 detached。ローカル ``main`` を作らない

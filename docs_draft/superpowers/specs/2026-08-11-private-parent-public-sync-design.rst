@@ -256,6 +256,14 @@ push は行わない。
 公開専有変更だけが進んだ場合、または export PR が merge 済みの場合に、検証後の
 ``origin/main`` へサブモジュールを detached で進め、親の gitlink 更新を準備する。
 共有変更が未 import の場合は拒否する。
+成功後の gitlink は親 topic branch で commit するまで staged のままである。この間は
+dirty preflight により ``status`` と ``export`` が停止するため、先に gitlink を commit
+してから再実行する。
+
+``import`` と ``export`` の operation は隔離 worktree を生成し、生成結果を Gitleaks で
+検査するだけである。``prepare_import`` と ``prepare_export`` は
+``./scripts/ci/verify.sh full`` を実行しない。CLI の ``next_action`` が人に完全 verifier の
+実行を指示し、人または Phase 3 の parent CI が生成 worktree でその品質 gate を実行する。
 
 公開側からの import
 ====================
@@ -267,10 +275,11 @@ push は行わない。
 5. 親だけの変更は維持し、公開だけの変更は import する
 6. 双方の非競合テキスト変更は三方向マージする
 7. 結果を親の隔離 worktree・topic branch に出力する
-8. 親 CI 相当の検査を実行する
-9. 人が差分を確認し、親への PR として取り込む
-10. import 結果に ``P1`` への gitlink 更新を含める
-11. merge 結果が ``P1`` と異なる場合は ``export required`` として公開側へ戻す
+8. 生成した共有結果を Gitleaks で検査する
+9. 人または CI が生成 worktree で ``./scripts/ci/verify.sh full`` を実行する
+10. 人が差分を確認し、親への PR として取り込む
+11. import 結果に ``P1`` への gitlink 更新を含める
+12. merge 結果が ``P1`` と異なる場合は ``export required`` として公開側へ戻す
 
 競合規則は次のとおりである。
 
@@ -313,10 +322,11 @@ push は行わない。
 5. ``P0`` から公開用の隔離 worktree・topic branch を作る
 6. allowlist 内を親から複製し、allowlist 内の削除も反映する
 7. 公開専有ファイルを変更していないことを確認する
-8. 安全性検査と公開 CI 相当の検査を実行する
-9. commit-ready な差分を人へ提示する
-10. 人が commit、push、公開側 PR、merge を行う
-11. merge 後に ``ack`` で親の gitlink 更新を準備する
+8. 生成した公開 worktree を Gitleaks で検査する
+9. 人または CI が生成 worktree で ``./scripts/ci/verify.sh full`` を実行する
+10. commit-ready な差分を人へ提示する
+11. 人が commit、push、公開側 PR、merge を行う
+12. merge 後に ``ack`` で親の gitlink 更新を準備する
 
 公開側が未 import の状態では export できないため、公開変更を親から上書きすることは
 ない。
@@ -335,8 +345,13 @@ push は行わない。
 * 三方向マージで曖昧な競合が生じた
 * 秘密情報検査または品質検査が失敗した
 
-allowlist を第一防衛線とし、生成した公開 worktree を Gitleaks でも検査する。Gitleaks
-は Dev Container の lock 情報でバージョンを固定し、upgrade は明示的に行う。
+allowlist を第一防衛線とし、生成した公開 worktree と import 用の shared-only 一時ツリーを
+Gitleaks でも検査する。Gitleaks は ``.devcontainer/install_beforehand.bash`` で version
+``8.30.1`` と archive SHA-256
+``551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb`` を固定する。
+installer と parent CI は同じ version/checksum を contract test で比較する。
+``devcontainer-lock.json`` に Gitleaks feature があるとは扱わない。upgrade では version、
+checksum、両方の contract test を同じ change で明示更新する。
 
 失敗時はユーザーの既存 worktree を reset・削除しない。競合を含む隔離 worktree は
 調査用に残し、そのパスと復旧方法を表示する。同期ツールは commit、push、PR 作成、
@@ -347,6 +362,8 @@ CI 設計
 
 親と公開側の ``.github/`` は別管理する。共通する品質検査は共有ファイル
 ``scripts/ci/verify.sh`` に集約し、両側の独立した workflow から呼び出す。
+同期 operation はこの full verifier を呼ばない。成功 response の ``next_action`` は人へ
+生成 worktree での実行を求め、Phase 3 の parent CI ``public-candidate`` job が同じ責務を持つ。
 
 親 CI
 -----
