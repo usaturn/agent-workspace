@@ -35,10 +35,16 @@ class Snapshot:
 
     def digest(self) -> str:
         value = hashlib.sha256()
-        for path, blob in sorted(self.entries.items()):
-            value.update(path.as_posix().encode() + b"\0")
-            value.update(f"{blob.mode:o}".encode() + b"\0")
-            value.update(blob.data + b"\0")
+        ordered = sorted(self.entries.items())
+        value.update(b"maatlog-snapshot-v1\0")
+        value.update(len(ordered).to_bytes(8, "big"))
+        for path, blob in ordered:
+            path_bytes = path.as_posix().encode("utf-8")
+            value.update(len(path_bytes).to_bytes(8, "big"))
+            value.update(path_bytes)
+            value.update(blob.mode.to_bytes(4, "big"))
+            value.update(len(blob.data).to_bytes(8, "big"))
+            value.update(blob.data)
         return value.hexdigest()
 
 

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import os
 from pathlib import Path, PurePosixPath
 
@@ -140,19 +139,41 @@ def test_snapshot_commit_reads_blob_from_object_store(repo_pair: RepoPair) -> No
     assert snapshot.entries[PurePosixPath("src/app.py")] == Blob(0o100644, b"from commit\n")
 
 
+def test_snapshot_digest_distinguishes_entry_boundaries() -> None:
+    split_entries = Snapshot(
+        {
+            PurePosixPath("a"): Blob(0o100644, b"x"),
+            PurePosixPath("b"): Blob(0o100644, b"y"),
+        }
+    )
+    embedded_entry = Snapshot(
+        {
+            PurePosixPath("a"): Blob(
+                0o100644,
+                b"x" + b"\0" + b"b" + b"\0" + b"100644" + b"\0" + b"y",
+            )
+        }
+    )
+
+    assert split_entries.entries != embedded_entry.entries
+    assert split_entries.digest() != embedded_entry.digest()
+
+
 def test_snapshot_digest_is_stable_for_same_content() -> None:
-    snapshot = Snapshot(
+    first = Snapshot(
         {
             PurePosixPath("b.txt"): Blob(0o100644, b"b\n"),
             PurePosixPath("a.txt"): Blob(0o100755, b"a\n"),
         }
     )
-    expected = hashlib.sha256()
-    for path, blob in sorted(snapshot.entries.items()):
-        expected.update(path.as_posix().encode() + b"\0")
-        expected.update(f"{blob.mode:o}".encode() + b"\0")
-        expected.update(blob.data + b"\0")
-    assert snapshot.digest() == expected.hexdigest()
+    second = Snapshot(
+        {
+            PurePosixPath("a.txt"): Blob(0o100755, b"a\n"),
+            PurePosixPath("b.txt"): Blob(0o100644, b"b\n"),
+        }
+    )
+
+    assert first.digest() == second.digest()
 
 
 def test_materialize_rejects_unsafe_blob_mode(tmp_path: Path) -> None:
