@@ -9,6 +9,7 @@ from tools.public_sync.model import Manifest
 from tools.public_sync.operations import (
     AckRequired,
     MergeConflictError,
+    UnsafeSyncError,
     prepare_import,
 )
 from tools.public_sync.tests.conftest import RepoPair
@@ -132,3 +133,48 @@ def test_import_rejects_dirty_public_checkout(
 
     with pytest.raises(RepositoryError, match="dirty"):
         prepare_import(repo_pair.parent, manifest)
+
+
+def test_import_rejects_unclassified_parent_paths_before_remote(
+    repo_pair: RepoPair, manifest: Manifest
+) -> None:
+    """Ownership gate matches classify_state: no worktree when parent has unknown paths."""
+    _sync_parent_shared_to_origin(repo_pair)
+    repo_pair.commit_parent("scripts/release-private.sh", "private\n")
+    repo_pair.git(repo_pair.parent, "push", "origin", "HEAD:main")
+    public_oid = repo_pair.commit_public("README.rst", "from public\n")
+
+    branches_before = repo_pair.git(repo_pair.parent, "branch", "--list")
+    worktrees_before = repo_pair.git(repo_pair.parent, "worktree", "list")
+    before_parent = repo_pair.parent_head()
+    before_remote = repo_pair.remote_refs()
+
+    with pytest.raises(UnsafeSyncError, match="unclassified parent paths") as exc_info:
+        prepare_import(repo_pair.parent, manifest)
+
+    assert "scripts/release-private.sh" in str(exc_info.value)
+    assert not _worktree_path(repo_pair.parent, public_oid).exists()
+    assert repo_pair.git(repo_pair.parent, "branch", "--list") == branches_before
+    assert repo_pair.git(repo_pair.parent, "worktree", "list") == worktrees_before
+    assert repo_pair.parent_head() == before_parent
+    assert repo_pair.remote_refs() == before_remote
+
+
+def test_import_rejects_non_fast_forward_as_unsafe(
+    repo_pair: RepoPair, manifest: Manifest
+) -> None:
+    _sync_parent_shared_to_origin(repo_pair)
+    # Rewrite public main so origin/main is not a descendant of the gitlink.
+    repo_pair.git(repo_pair.public_author, "checkout", "--orphan", "rewrite")
+    (repo_pair.public_author / "README.rst").write_text("rewritten history\n")
+    repo_pair.git(repo_pair.public_author, "add", "README.rst")
+    repo_pair.git(repo_pair.public_author, "commit", "-m", "public: rewrite")
+    public_oid = repo_pair.git(repo_pair.public_author, "rev-parse", "HEAD")
+    repo_pair.git(
+        repo_pair.public_author, "push", "--force", "origin", "HEAD:main"
+    )
+
+    with pytest.raises(UnsafeSyncError, match="fast-forward|diverged"):
+        prepare_import(repo_pair.parent, manifest)
+
+    assert not _worktree_path(repo_pair.parent, public_oid).exists()

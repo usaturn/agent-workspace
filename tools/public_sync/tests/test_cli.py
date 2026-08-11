@@ -158,6 +158,78 @@ def test_status_environment_error_exits_four_without_traceback(
     assert captured.err.strip() != ""
 
 
+def test_import_unsafe_sync_error_exits_three(
+    cli_repo: RepoPair,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tools.public_sync.cli as cli_mod
+    from tools.public_sync.operations import UnsafeSyncError
+
+    def prepare_import(_parent: Path, _manifest: Manifest) -> PreparedWorktree:
+        raise UnsafeSyncError("unclassified parent paths: scripts/release-private.sh")
+
+    monkeypatch.setattr(cli_mod, "prepare_import", prepare_import)
+    _install_manifest(cli_repo, cli_repo.public_remote.as_uri())
+
+    exit_code = run_cli(["import"], parent=cli_repo.parent)
+    captured = capsys.readouterr()
+
+    assert exit_code is ExitCode.UNSAFE
+    assert captured.out == ""
+    assert "Traceback" not in captured.err
+    assert "unclassified parent paths" in captured.err
+
+
+def test_import_ack_required_exits_two(
+    cli_repo: RepoPair,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tools.public_sync.cli as cli_mod
+    from tools.public_sync.operations import AckRequired
+
+    def prepare_import(_parent: Path, _manifest: Manifest) -> PreparedWorktree:
+        raise AckRequired("use ack instead of import")
+
+    monkeypatch.setattr(cli_mod, "prepare_import", prepare_import)
+    _install_manifest(cli_repo, cli_repo.public_remote.as_uri())
+
+    exit_code = run_cli(["import"], parent=cli_repo.parent)
+    captured = capsys.readouterr()
+
+    assert exit_code is ExitCode.ACTION_REQUIRED
+    assert captured.out == ""
+    assert "Traceback" not in captured.err
+    assert "ack" in captured.err.lower()
+
+
+def test_import_merge_conflict_exits_three(
+    cli_repo: RepoPair,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tools.public_sync.cli as cli_mod
+    from tools.public_sync.merge import MergeConflict
+    from tools.public_sync.operations import MergeConflictError
+
+    def prepare_import(_parent: Path, _manifest: Manifest) -> PreparedWorktree:
+        raise MergeConflictError(
+            (MergeConflict(PurePosixPath("README.rst"), "content"),)
+        )
+
+    monkeypatch.setattr(cli_mod, "prepare_import", prepare_import)
+    _install_manifest(cli_repo, cli_repo.public_remote.as_uri())
+
+    exit_code = run_cli(["import"], parent=cli_repo.parent)
+    captured = capsys.readouterr()
+
+    assert exit_code is ExitCode.UNSAFE
+    assert captured.out == ""
+    assert "Traceback" not in captured.err
+    assert "README.rst" in captured.err
+
+
 @pytest.mark.parametrize("command", ["import", "export", "ack"])
 def test_successful_operation_prints_one_json_object(
     command: str,

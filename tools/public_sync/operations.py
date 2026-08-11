@@ -22,6 +22,7 @@ from tools.public_sync.model import (
     RepositorySide,
 )
 from tools.public_sync.snapshot import materialize, snapshot_commit, snapshot_worktree
+from tools.public_sync.state import unclassified_parent_paths
 
 _OID_RE = re.compile(r"^[0-9a-f]{40}$")
 
@@ -34,6 +35,10 @@ class MergeConflictError(RuntimeError):
 
 class AckRequired(RuntimeError):
     """The public advance changes only public-owned paths."""
+
+
+class UnsafeSyncError(RuntimeError):
+    """Semantic sync safety violation (ownership / non-fast-forward / unsafe paths)."""
 
 
 def _format_path_list(paths: tuple[PurePosixPath, ...]) -> str:
@@ -90,6 +95,13 @@ def prepare_import(parent: Path, manifest: Manifest) -> PreparedWorktree:
     Calculates snapshots and merge results before any worktree mutation.
     Does not create a commit or touch remotes.
     """
+    # Ownership gate before any remote-state decisions (matches classify_state).
+    bad = unclassified_parent_paths(parent, manifest)
+    if bad:
+        raise UnsafeSyncError(
+            f"unclassified parent paths: {_format_path_list(bad)}"
+        )
+
     ensure_clean(parent)
     public_rel = Path(*manifest.public_path.parts)
     public_checkout = _public_checkout(parent, manifest)
@@ -109,9 +121,9 @@ def prepare_import(parent: Path, manifest: Manifest) -> PreparedWorktree:
         )
 
     if not is_ancestor(public_checkout, p0, p1):
-        raise RepositoryError(
+        raise UnsafeSyncError(
             "public origin/main is not a fast-forward of gitlink "
-            f"({p0[:12]}..{p1[:12]})"
+            f"({p0[:12]}..{p1[:12]} diverged)"
         )
 
     changed = _diff_paths(public_checkout, p0, p1)
@@ -128,7 +140,7 @@ def prepare_import(parent: Path, manifest: Manifest) -> PreparedWorktree:
 
     if unsafe_paths:
         ordered = tuple(sorted(unsafe_paths))
-        raise RepositoryError(
+        raise UnsafeSyncError(
             "public advance includes unclassified or parent-owned paths: "
             f"{_format_path_list(ordered)}"
         )

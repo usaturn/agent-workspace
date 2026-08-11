@@ -18,6 +18,11 @@ from tools.public_sync.model import (
     StateReport,
     SyncState,
 )
+from tools.public_sync.operations import (
+    AckRequired,
+    MergeConflictError,
+    UnsafeSyncError,
+)
 from tools.public_sync.snapshot import UnsafeEntryError
 from tools.public_sync.state import classify_state
 
@@ -206,18 +211,15 @@ def run_cli(argv: list[str] | None = None, *, parent: Path | None = None) -> Exi
         if args.command == "ack":
             return _cmd_ack(root)
         parser.error(f"unknown command: {args.command}")
+    except AckRequired as error:
+        print(f"error: {error}", file=sys.stderr)
+        return ExitCode.ACTION_REQUIRED
+    except (MergeConflictError, UnsafeSyncError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return ExitCode.UNSAFE
     except (ManifestError, RepositoryError, UnsafeEntryError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return ExitCode.ENVIRONMENT
-    except Exception as error:  # pragma: no cover - unexpected failures stay visible
-        # Still avoid dumping a full traceback for fail-closed operation errors
-        # that subclasses RuntimeError in later tasks.
-        if error.__class__.__name__ in {"MergeConflictError", "AckRequired"}:
-            print(f"error: {error}", file=sys.stderr)
-            if error.__class__.__name__ == "AckRequired":
-                return ExitCode.ACTION_REQUIRED
-            return ExitCode.UNSAFE
-        raise
 
     return ExitCode.ENVIRONMENT  # pragma: no cover
 
