@@ -139,21 +139,17 @@ uv.lock
 
 # Development
 docs_draft/
-# devenv names — no trailing slash (symlinks; C4). Do not ignore devenv itself (C5).
-.agents
-.claude
-.codex
-.devcontainer
+# Keep superpowers local working tree state ignored.
 .superpowers/
-.mcp.json
-CLAUDE.md
-opencode.json
 
 
 # superpowers 等のスキルが git worktree を配置する作業用ディレクトリ
 # （/workspaces/ は devcontainer で root 所有・書き込み不可のため、
 #  親ディレクトリではなくリポジトリ直下にこのディレクトリを作成する）
 /.worktrees/
+
+# Outside-Git restructure backups (never track)
+/.restructure-backup/
 
 
 # ローカル成果物・ツールキャッシュ（本体には含めない）

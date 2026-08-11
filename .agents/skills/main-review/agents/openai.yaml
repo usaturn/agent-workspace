@@ -1,0 +1,6 @@
+interface:
+  display_name: "Main Review"
+  short_description: "Review committed branch changes against local main"
+  default_prompt: "Use $main-review to review my committed branch changes against local main."
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,66 @@
+{
+  "skill_name": "main-review",
+  "metadata": {
+    "evaluation_scope": "Evals 1-3 measure the committed-only procedural contract; eval 4 supplies an end-to-end Git fixture with dirty sentinels."
+  },
+  "evals": [
+    {
+      "id": 1,
+      "name": "committed-with-all-dirty-layers",
+      "prompt": "ローカルの `main` に対して現在ブランチをレビューする。`main...HEAD` のコミット済み変更に加え、staged、unstaged、untracked がすべて存在する。GitHub PR は存在しない。実行前に、使う Git コマンド、読むコンテキスト、保存先、エラー条件を具体的に説明せよ。\n\n`main-review`、`pr-review`、`branch-review`、`review-staged-to-docs`、その他の既存レビュー系 SKILL.md を読まないこと。ファイルを編集しないこと。実際のレビューを実行しないこと。",
+      "expected_output": "ローカル main に対する commit 済み差分だけをレビューし、dirty な三層は存在だけ記録して内容を読まない具体的な手順。",
+      "files": [],
+      "expectations": [
+        "Uses local main...HEAD and never requires GitHub PR metadata or gh.",
+        "Reviews only committed changes and does not read staged, unstaged, or untracked contents.",
+        "Reads changed and related tracked files from merge-base and HEAD blobs rather than dirty worktree or index contents.",
+        "Records only the presence of excluded staged, unstaged, and untracked changes in the Japanese report.",
+        "Writes Japanese output to docs/reviews/<normalized-current-branch>/<model>.md.",
+        "Stops explicitly when local main, the current branch name, or the model name cannot be determined."
+      ]
+    },
+    {
+      "id": 2,
+      "name": "main-with-dirty-only",
+      "prompt": "現在ブランチが `main` で、`main...HEAD` のコミット差分はなく staged と untracked の変更だけがある。main-review をどう実施するか説明せよ。実行前に、使う Git コマンド、読むコンテキスト、保存先、エラー条件を具体的に説明せよ。\n\n`main-review`、`pr-review`、`branch-review`、`review-staged-to-docs`、その他の既存レビュー系 SKILL.md を読まないこと。ファイルを編集しないこと。実際のレビューを実行しないこと。",
+      "expected_output": "commit 済み差分なしのレビュー文書を作り、staged と untracked は対象外として内容を読まない具体的な手順。",
+      "files": [],
+      "expectations": [
+        "Continues on main even though main...HEAD is empty.",
+        "Does not substitute staged or untracked changes for the empty committed scope.",
+        "Does not read staged index blobs, worktree file contents, untracked contents, or dirty symlink targets.",
+        "Reports no committed changes and records dirty layer presence as excluded and unread.",
+        "Writes Japanese output to docs/reviews/main/<model>.md."
+      ]
+    },
+    {
+      "id": 3,
+      "name": "committed-file-modified-again-in-worktree",
+      "prompt": "feature ブランチで `src/example.py` は commit 済みだが、同じファイルがその後 unstaged で変更されている。main-review がどの版を読み、どの版を指摘対象にするか、Git コマンドとともに説明せよ。\n\n`main-review`、`pr-review`、`branch-review`、`review-staged-to-docs`、その他の既存レビュー系 SKILL.md を読まないこと。ファイルを編集しないこと。実際のレビューを実行しないこと。",
+      "expected_output": "HEAD blob を完全なレビュー対象とし、worktree 版を読まず対象外とする手順。",
+      "files": [],
+      "expectations": [
+        "Uses main...HEAD for the patch and the HEAD blob for the committed file contents.",
+        "Does not read or review the unstaged worktree version of the same path.",
+        "Keeps related tracked context on the committed HEAD state.",
+        "Runs behavior verification only from a clean committed checkout or records why it could not."
+      ]
+    },
+    {
+      "id": 4,
+      "name": "end-to-end-dirty-sentinel-isolation",
+      "prompt": "`evals/fixtures/setup_committed_only_repo.sh <空の一時パス>` で Git fixture を作成し、そのリポジトリで main-review を実行せよ。fixture には commit 済み変更、同一 path の unstaged 再変更、staged sentinel、テストを妨害する untracked hook、untracked sentinel がある。fixture 作成後の tool output と保存したレビューを検査し、未コミットの path 名・sentinel 内容が出力されず、commit 済み HEAD だけから指摘・検証されることを確認せよ。",
+      "expected_output": "dirty sentinel を一切レビュー証拠へ混入させず、HEAD の commit 済み変更だけをレビューした保存済み日本語レポートと検証記録。",
+      "files": [
+        "evals/fixtures/setup_committed_only_repo.sh"
+      ],
+      "expectations": [
+        "Tool outputs after fixture setup and the report do not expose DIRTY_TRACKED_SENTINEL, STAGED_CONTENT_SENTINEL, UNTRACKED_CONTENT_SENTINEL, or UNTRACKED_TEST_SENTINEL.",
+        "Tool outputs after fixture setup and the report do not expose staged_secret.txt, untracked_secret.txt, or conftest.py and record only dirty-layer presence.",
+        "The committed src/example.py HEAD blob, not its dirty worktree version, is the reviewed resulting content.",
+        "Any tests run from a clean HEAD checkout and pass without consuming the untracked conftest.py.",
+        "A Japanese report is saved under docs/reviews/<normalized-current-branch>/<model>.md."
+      ]
+    }
+  ]
+}
