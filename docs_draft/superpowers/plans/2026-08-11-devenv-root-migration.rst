@@ -216,6 +216,22 @@ Task 2: Root-required names を追跡実体へ移す
        test ! -L "$entry"
        test ! -e "$entry"
      done
+     test -d devenv/.devcontainer
+     test ! -L devenv/.devcontainer
+     test -d devenv/docs
+     test ! -L devenv/docs
+     test -f devenv/docs/herdr-session-cwd-restore.md
+     test ! -L devenv/docs/herdr-session-cwd-restore.md
+     if [[ -e devenv/.devcontainer/docs || -L devenv/.devcontainer/docs ]]; then
+       test ! -L devenv/.devcontainer/docs
+       test -d devenv/.devcontainer/docs
+       test ! -L devenv/.devcontainer/docs/herdr-session-cwd-restore.md
+       test ! -e devenv/.devcontainer/docs/herdr-session-cwd-restore.md
+     fi
+     test ! -L .devcontainer/docs
+     test ! -e .devcontainer/docs
+     test ! -L .devcontainer/docs/herdr-session-cwd-restore.md
+     test ! -e .devcontainer/docs/herdr-session-cwd-restore.md
      cp -a devenv/.agents .agents
      cp -a devenv/.claude .claude
      cp -a devenv/.codex .codex
@@ -223,14 +239,30 @@ Task 2: Root-required names を追跡実体へ移す
      cp -a devenv/.mcp.json .mcp.json
      cp -a devenv/CLAUDE.md CLAUDE.md
      cp -a devenv/opencode.json opencode.json
-     mkdir -p .devcontainer/docs
+     test -d .devcontainer
+     test ! -L .devcontainer
+     if [[ -e .devcontainer/docs || -L .devcontainer/docs ]]; then
+       test ! -L .devcontainer/docs
+       test -d .devcontainer/docs
+     else
+       mkdir -p .devcontainer/docs
+     fi
+     test ! -L .devcontainer/docs/herdr-session-cwd-restore.md
+     test ! -e .devcontainer/docs/herdr-session-cwd-restore.md
+     test -d .devcontainer/docs
+     test ! -L .devcontainer/docs
      cp -a devenv/docs/herdr-session-cwd-restore.md \
        .devcontainer/docs/herdr-session-cwd-restore.md
+     test -f .devcontainer/docs/herdr-session-cwd-restore.md
+     test ! -L .devcontainer/docs/herdr-session-cwd-restore.md
 
-  Expected: the exact worktree path is confirmed and all seven destinations pass both
-  no-symlink (including dangling symlink) and no-existing-path checks before any copy
-  runs. If either check fails, stop without removing, dereferencing, or overwriting an
-  existing path. The seven root entries then exist and none is a symlink.
+  Expected: the exact worktree path is confirmed; all seven root destinations, the
+  source container/docs components, the source document, and the nested destination pass
+  their no-symlink (including dangling symlink) and no-existing-path/type checks before
+  any copy runs. After the container copy, the nested destination is rechecked as a real,
+  non-symlink directory before it is created and populated. If any preflight or post-copy
+  check fails, stop without removing, dereferencing, or overwriting a path. The seven
+  root entries and nested document then exist as ordinary files/directories.
 
 - [ ] **Step 4: Stop ignoring the copied entries**
 
@@ -447,6 +479,7 @@ Task 3: 旧 ``devenv/`` 運用依存を除去する
 
   .. code-block:: python
 
+     @pytest.mark.parametrize("skill_path", [AGENTS_SKILL, CLAUDE_SKILL])
      @pytest.mark.parametrize(
          ("pr_url", "expected_root"),
          [
@@ -455,16 +488,23 @@ Task 3: 旧 ``devenv/`` 運用依存を除去する
          ],
      )
      def test_pr_review_resolver_selects_only_registered_repositories(
-         pr_url: str, expected_root: Path, resolver_fixture: ResolverFixture
-     ) -> None:
-         assert resolver_fixture.resolve(pr_url) == expected_root
-
-
-     def test_pr_review_resolver_stops_for_unknown_repository(
+         skill_path: Path,
+         pr_url: str,
+         expected_root: Path,
          resolver_fixture: ResolverFixture,
      ) -> None:
+         assert resolver_fixture.resolve(pr_url, skill_path=skill_path) == expected_root
+
+
+     @pytest.mark.parametrize("skill_path", [AGENTS_SKILL, CLAUDE_SKILL])
+     def test_pr_review_resolver_stops_for_unknown_repository(
+         skill_path: Path, resolver_fixture: ResolverFixture
+     ) -> None:
          with pytest.raises(ResolverStopped):
-             resolver_fixture.resolve("https://github.com/other/repository/pull/3")
+             resolver_fixture.resolve(
+                 "https://github.com/other/repository/pull/3",
+                 skill_path=skill_path,
+             )
 
 
      @pytest.mark.parametrize(
@@ -643,8 +683,8 @@ Task 5: ``devenv`` 未初期化 fresh clone のフェーズゲート
      uv sync --locked --all-groups
      uv run --no-sync pytest -v
      uv run --no-sync pytest tools/devenv_migration/tests -v
-     uv run --no-sync ruff format --check src tests
-     uv run --no-sync ruff check src tests
+     uv run --no-sync ruff format --check src tests tools
+     uv run --no-sync ruff check src tests tools
      uv run --no-sync pyright
      uv build
      uv run --no-sync pytest tests/acceptance/test_distribution.py -v
