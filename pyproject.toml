@@ -15,14 +15,14 @@ build-backend = "uv_build"
 dev = ["pytest", "ruff", "pyright"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "tools/public_sync/tests"]
 pythonpath = ["tests"]
 addopts = ["--import-mode=importlib"]
 
 [tool.pyright]
 pythonVersion = "3.14"
 typeCheckingMode = "strict"
-include = ["src", "tests"]
+include = ["src", "tests", "tools/public_sync"]
 
 
 [tool.ruff]

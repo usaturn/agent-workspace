@@ -1,0 +1,43 @@
+version = 1
+public_remote = "https://github.com/usaturn/maatlog.git"
+public_path = "public"
+
+[paths]
+shared = [
+  "src",
+  "tests",
+  "docs",
+  "README.rst",
+  "README.ja.rst",
+  "pyproject.toml",
+  "uv.lock",
+  "LICENSE",
+  "scripts/ci/verify.sh",
+]
+parent = [
+  ".agents",
+  ".claude",
+  ".codex",
+  ".devcontainer",
+  ".github",
+  ".gitignore",
+  ".gitmodules",
+  ".mcp.json",
+  ".superpowers",
+  "CLAUDE.md",
+  "opencode.json",
+  "devenv",
+  "public",
+  "docs_draft",
+  "reviews",
+  "sync",
+  "tools",
+]
+public = [
+  ".github",
+  ".gitignore",
+  ".gitattributes",
+  "CODE_OF_CONDUCT.md",
+  "CONTRIBUTING.md",
+  "SECURITY.md",
+]

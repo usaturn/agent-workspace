@@ -1,0 +1,17 @@
+# Parent-owned Gitleaks configuration for the public sync engine.
+#
+# This file exists so the scanned tree cannot supply its own scanner config.
+# Gitleaks resolves configuration as --config -> $GITLEAKS_CONFIG ->
+# .gitleaks.toml at the root of the scanned path -> embedded default. Export
+# scans a worktree based on a commit the *public* repository controls, so a
+# permissive .gitleaks.toml committed there would silently disable the only
+# automated gate protecting private content. `scan_generated_tree` therefore
+# always passes this file via --config and removes GITLEAKS_CONFIG from the
+# child environment.
+#
+# Keep this minimal: extend the built-in ruleset and add no allowlists.
+
+title = "maatlog public sync"
+
+[extend]
+useDefault = true
