@@ -98,6 +98,35 @@ def test_status_export_required_exits_two(
     assert payload["next_action"] == "export"
 
 
+def test_status_ci_export_required_exits_zero(
+    cli_repo: RepoPair, manifest: Manifest, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _install_manifest(cli_repo, manifest.public_remote)
+    cli_repo.commit_parent("README.rst", "parent-only edit\n")
+
+    exit_code = run_cli(["status", "--ci"], parent=cli_repo.parent)
+    payload = json.loads(capsys.readouterr().out)
+
+    assert exit_code is ExitCode.OK
+    assert payload["state"] == SyncState.EXPORT_REQUIRED.value
+    assert payload["next_action"] == "export"
+
+
+def test_status_ci_import_required_exits_two(
+    cli_repo: RepoPair, manifest: Manifest, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _install_manifest(cli_repo, manifest.public_remote)
+    advanced = cli_repo.commit_public("README.rst", "public advanced\n")
+
+    exit_code = run_cli(["status", "--ci"], parent=cli_repo.parent)
+    payload = json.loads(capsys.readouterr().out)
+
+    assert exit_code is ExitCode.ACTION_REQUIRED
+    assert payload["state"] == SyncState.IMPORT_REQUIRED.value
+    assert payload["public_head"] == advanced
+    assert payload["next_action"] == "import"
+
+
 def test_status_import_required_exits_two(
     cli_repo: RepoPair, manifest: Manifest, capsys: pytest.CaptureFixture[str]
 ) -> None:
