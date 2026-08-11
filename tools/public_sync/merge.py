@@ -13,7 +13,8 @@ MergeFileRunner = Callable[
     [Path, Path, Path], subprocess.CompletedProcess[bytes]
 ]
 
-_CONFLICT_MARKER_PREFIXES = (b"<<<<<<<", b"|||||||", b"=======", b">>>>>>>")
+# Only git conflict openers — bare "=======" must not match RST section underlines.
+_CONFLICT_MARKER_PREFIXES = (b"<<<<<<<", b"|||||||")
 
 
 @dataclass(frozen=True)

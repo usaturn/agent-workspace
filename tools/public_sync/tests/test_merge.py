@@ -65,6 +65,22 @@ def test_disjoint_utf8_text_edits_merge_cleanly() -> None:
     assert merged.mode == 0o100644
 
 
+def test_clean_merge_keeps_rst_section_underlines() -> None:
+    """RST underlines use '======='; must not be treated as conflict markers."""
+    base = B("Title\n=======\n\nline one\nmiddle\nline two\n")
+    ours = B("Title\n=======\n\nLINE ONE\nmiddle\nline two\n")
+    theirs = B("Title\n=======\n\nline one\nmiddle\nLINE TWO\n")
+
+    result = merge_snapshots(
+        snapshot_for(base), snapshot_for(ours), snapshot_for(theirs)
+    )
+
+    assert result.conflicts == ()
+    merged = result.snapshot.entries[PurePosixPath("README.rst")]
+    assert merged.data == b"Title\n=======\n\nLINE ONE\nmiddle\nLINE TWO\n"
+    assert b"<<<<<<<" not in merged.data
+
+
 def test_same_line_edit_is_content_conflict() -> None:
     base = B("same line\n")
     ours = B("ours line\n")
