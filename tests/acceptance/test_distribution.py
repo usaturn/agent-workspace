@@ -188,8 +188,12 @@ def test_readme_covers_install_and_quickstart(repo_root: Path) -> None:
 def test_wheel_contains_themes_and_package_data(built_wheel: Path) -> None:
     with zipfile.ZipFile(built_wheel) as archive:
         names = set(archive.namelist())
+        metadata_name = next(n for n in names if n.endswith(".dist-info/METADATA"))
+        metadata = archive.read(metadata_name).decode("utf-8")
     missing = [marker for marker in _THEME_MARKERS if marker not in names]
     assert not missing, f"wheel missing package data: {missing}"
+    assert "License-Expression: MIT\n" in metadata
+    assert "License-File: LICENSE\n" in metadata
 
 
 def test_sdist_exists_alongside_wheel(built_wheel: Path) -> None:

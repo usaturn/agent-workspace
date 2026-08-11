@@ -131,8 +131,6 @@ Output/
 trpg_data/
 trpg_rule/
 
-uv.lock
-
 *.pdf
 
 .secrets/

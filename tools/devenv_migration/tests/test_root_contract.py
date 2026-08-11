@@ -83,3 +83,15 @@ def test_operational_config_has_no_legacy_devenv_path() -> None:
                 if needle in text:
                     findings.append(f"{candidate.relative_to(ROOT)}: {needle}")
     assert findings == []
+
+
+def test_lock_and_license_are_tracked() -> None:
+    for relative in ("uv.lock", "LICENSE"):
+        assert (ROOT / relative).is_file()
+        git("ls-files", "--error-unmatch", relative)
+
+
+def test_license_is_approved_mit_text() -> None:
+    text = (ROOT / "LICENSE").read_text()
+    assert text.startswith("MIT License\n\nCopyright (c) 2026 usaturn\n")
+    assert 'THE SOFTWARE IS PROVIDED "AS IS"' in text
