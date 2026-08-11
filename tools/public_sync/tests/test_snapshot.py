@@ -184,6 +184,58 @@ def test_materialize_rejects_unsafe_blob_mode(tmp_path: Path) -> None:
         materialize(snapshot, destination, (PurePosixPath("src"),))
 
 
+def test_materialize_refuses_to_write_through_a_symlinked_ancestor(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "ci").mkdir()
+    victim = outside / "ci" / "verify.sh"
+    victim.write_text("private\n")
+
+    destination = tmp_path / "public"
+    destination.mkdir()
+    (destination / "scripts").symlink_to(outside, target_is_directory=True)
+
+    snapshot = Snapshot({PurePosixPath("scripts/ci/verify.sh"): Blob(0o100755, b"exported\n")})
+
+    with pytest.raises(UnsafeEntryError, match="symlinked ancestor"):
+        materialize(snapshot, destination, (PurePosixPath("scripts/ci/verify.sh"),))
+
+    assert victim.read_text() == "private\n"
+
+
+def test_materialize_refuses_to_remove_through_a_symlinked_ancestor(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "ci").mkdir()
+    victim = outside / "ci" / "verify.sh"
+    victim.write_text("private\n")
+
+    destination = tmp_path / "public"
+    destination.mkdir()
+    (destination / "scripts").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(UnsafeEntryError, match="symlinked ancestor"):
+        materialize(Snapshot({}), destination, (PurePosixPath("scripts/ci/verify.sh"),))
+
+    assert victim.is_file()
+    assert victim.read_text() == "private\n"
+
+
+def test_materialize_still_removes_a_symlinked_root_itself(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.py").write_text("private\n")
+
+    destination = tmp_path / "public"
+    destination.mkdir()
+    (destination / "src").symlink_to(outside, target_is_directory=True)
+
+    materialize(Snapshot({}), destination, (PurePosixPath("src"),))
+
+    assert not (destination / "src").is_symlink()
+    assert (outside / "keep.py").read_text() == "private\n"
+
+
 def test_snapshot_entries_are_immutable() -> None:
     snapshot = Snapshot({PurePosixPath("a"): Blob(0o100644, b"x")})
     with pytest.raises(TypeError):

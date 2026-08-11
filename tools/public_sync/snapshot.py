@@ -159,6 +159,20 @@ def snapshot_commit(
     return Snapshot(entries)
 
 
+def _reject_symlinked_ancestors(dest: Path, relative: PurePosixPath) -> None:
+    """Reject a target whose ancestor directories inside *dest* are symlinks.
+
+    The lexical containment check cannot see a symlinked ancestor, so writing or
+    removing through one would follow the link out of the destination. Fail
+    closed instead of resolving and allowing it.
+    """
+    current = dest
+    for part in relative.parts[:-1]:
+        current = current / part
+        if current.is_symlink():
+            raise UnsafeEntryError(f"symlinked ancestor {current} for destination path: {relative.as_posix()}")
+
+
 def _bounded_path(destination: Path, relative: PurePosixPath) -> Path:
     if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
         raise UnsafeEntryError(f"unsafe path: {relative.as_posix()!r}")
@@ -168,6 +182,7 @@ def _bounded_path(destination: Path, relative: PurePosixPath) -> Path:
         target.relative_to(dest)
     except ValueError as error:
         raise UnsafeEntryError(f"path escapes destination: {relative.as_posix()}") from error
+    _reject_symlinked_ancestors(dest, relative)
     return target
 
 
