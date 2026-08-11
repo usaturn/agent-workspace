@@ -164,7 +164,7 @@ allowlist 内は追加、更新、削除を正確に同期する。新しい共�
 * 個人開発環境とエージェント設定
 * 親の ``.github/`` と ``.gitignore``
 * ``.gitmodules``、``sync/``、``tools/public_sync/``
-* ``docs_draft/``、``reviews/``、キャッシュ、build 成果物
+* ``.superpowers/``、``docs_draft/``、``reviews/``、キャッシュ、build 成果物
 * ``devenv/`` と ``public/`` の gitlink
 
 公開専有
@@ -177,6 +177,8 @@ allowlist 内は追加、更新、削除を正確に同期する。新しい共�
 ----------
 
 共有・親専有・公開専有のいずれにも分類されない変更は自動処理しない。同期ツールは
+remote 状態を判定する前に、親 Git index の全追跡 path と ``P0..P1`` の public 差分 path の
+両方をマニフェストで検査する。いずれかに未分類 path があれば、exact path list を理由にして
 停止し、人が所有区分を決めてマニフェストを更新するまで先へ進まない。
 
 同期状態モデル
@@ -187,6 +189,11 @@ allowlist 内は追加、更新、削除を正確に同期する。新しい共�
 * ``P0``: 親の ``public`` gitlink が示す、最後に確認済みの公開コミット
 * ``P1``: fetch 後の公開 ``origin/main``
 * ``D``: 現在の親にある共有ファイル
+
+``D`` の snapshot は共有 root の filesystem 全走査で作らない。親 Git index の
+``git ls-files -s -z --cached --`` で列挙された追跡済み regular file だけを対象にし、各 path の
+worktree 内容（bytes と executable mode）を読む。ignored/untracked path は含めず、symlink、gitlink、
+欠落 file、その他の special file は unsafe とする。
 
 gitlink は「完全一致する公開ツリー」を常に意味するのではなく、「ここまでの公開履歴を
 親が確認した」という基点である。共有内容の一致は別途比較する。
