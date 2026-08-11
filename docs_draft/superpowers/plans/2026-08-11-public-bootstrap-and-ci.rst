@@ -1,0 +1,853 @@
+================================================
+Public Bootstrap and CI Implementation Plan
+================================================
+
+.. note::
+
+   **For agentic workers:** REQUIRED SUB-SKILL: use
+   ``superpowers:subagent-driven-development`` (recommended) or
+   ``superpowers:executing-plans`` to implement this plan task-by-task. Steps
+   use checkbox (``- [ ]``) syntax for tracking.
+
+**Goal:** ``usaturn/maatlog`` を秘密情報のない新規 MIT 履歴として初期化し、親の
+``public/`` submodule、共有品質入口、親上位互換 CI、public 単体 CI を運用可能にする。
+
+**Architecture:** public-safe な共有ツリーを先に親で検証し、同期 engine の bootstrap
+export で空 public clone へ生成する。初回 commit/push は人間ゲートとし、push 成功後だけ
+親に gitlink を追加する。親 CI は public 候補を生成して public CI 相当以上を実行する。
+
+**Tech Stack:** Git submodule/worktree、GitHub Actions、Python 3.14、uv 0.12.2、pytest、
+Ruff、Pyright、uv_build、Gitleaks 8.30.1、Bash。
+
+グローバル制約
+==============
+
+* Phase 2 の承認済み HEAD から ``feat/public-bootstrap-and-ci`` を作る
+* ``usaturn/maatlog`` は空 remote であり、既存親履歴を移植しない
+* public 初回 push 前に full CI、distribution、Gitleaks をローカルで通す
+* 初回 commit、push、public ``main`` 作成はユーザー確認後に人が行う
+* public 側 ``.github/`` と ``.gitignore`` は親側同名ファイルからコピーしない
+* public に ``devenv``、private agent 設定、親同期 tool を含めない
+* 親には旧 ``devenv`` gitlink を残し、新しい ``public`` gitlinkを追加する
+* ``public`` submodule に ``ignore = all`` を設定しない
+* public checkout は detached ``origin/main``、ローカル ``main`` なしを到達状態とする
+* push、PR 作成、merge は明示されたユーザーゲート以外で行わない
+
+ファイル構成
+============
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - パス
+     - 責務
+   * - ``scripts/ci/verify.sh``
+     - 親/public 共通の lock、test、lint、type、build、distribution entrypoint
+   * - ``tests/acceptance/test_distribution.py``
+     - wheel/sdist の license と private 漏えい gate
+   * - ``README.rst``、``README.ja.rst``
+     - public-safe な利用・開発案内
+   * - 親 ``.github/workflows/ci.yml``
+     - 通常品質、sync engine、public 候補、秘密検査を行う上位互換 CI
+   * - public ``.github/workflows/ci.yml``
+     - public 単独 clone の品質 CI
+   * - public ``.gitignore``
+     - product build/cache のみを除外し ``uv.lock`` を追跡
+   * - 親 ``.gitmodules`` と ``public`` gitlink
+     - ``usaturn/maatlog`` の確認済み commit を記録
+
+Task 0: Phase 2 merge確認と隔離worktree
+============================================================
+
+**Files:** none
+
+**Interfaces:**
+
+* Consumes: Phase 2 がmerge済みの ``origin/main``
+* Produces: ``/workspaces/maatlog/.worktrees/public-bootstrap-and-ci`` on
+  ``feat/public-bootstrap-and-ci``
+
+- [ ] **Step 1: Verify Phase 2 is present on origin/main**
+
+  Run:
+
+  .. code-block:: bash
+
+     cd /workspaces/maatlog
+     git fetch origin
+     test -z "$(git status --porcelain)"
+     git show origin/main:tools/public_sync/__main__.py >/dev/null
+     git show origin/main:sync/public-files.toml >/dev/null
+     test "$(gitleaks version | tr -cd '0-9.\n' | head -1)" = 8.30.1
+
+  Expected: both files exist and Gitleaks reports 8.30.1. Otherwise stop until Phase 2 is merged and the
+  Dev Container has been rebuilt from its pinned installation script.
+
+- [ ] **Step 2: Create the Phase 3 worktree**
+
+  Run:
+
+  .. code-block:: bash
+
+     git worktree add .worktrees/public-bootstrap-and-ci \
+       -b feat/public-bootstrap-and-ci origin/main
+     git -C .worktrees/public-bootstrap-and-ci status --short --branch
+
+  Expected: clean branch ``feat/public-bootstrap-and-ci``.
+
+Task 1: Public-safe README と共通品質入口
+=========================================
+
+**Files:**
+
+* Create: ``scripts/ci/verify.sh``
+* Modify: ``README.rst``
+* Modify: ``README.ja.rst``
+* Modify: ``tests/acceptance/test_distribution.py``
+* Test: ``tools/public_sync/tests/test_shared_quality_entrypoint.py``
+
+**Interfaces:**
+
+* Produces: ``scripts/ci/verify.sh full|minimum|latest`` consumed by both workflow files
+
+- [ ] **Step 1: Write failing shared-entrypoint tests**
+
+  Add tests that assert the executable script exists, is in the manifest shared set, contains
+  ``uv lock --check`` and ``uv sync --locked --all-groups``, and that shared README files contain none of
+  ``maatlog-devenv``、``./devenv/setup.sh``、``private Git submodule``、``私有 Git サブモジュール``.
+
+  .. code-block:: python
+
+     from pathlib import Path, PurePosixPath
+
+     from tools.public_sync.manifest import load_manifest
+     from tools.public_sync.model import Ownership, RepositorySide
+
+     ROOT = Path(__file__).resolve().parents[3]
+
+
+     def test_shared_quality_entrypoint_is_public_safe() -> None:
+         script = ROOT / "scripts/ci/verify.sh"
+         assert script.is_file()
+         assert script.stat().st_mode & 0o111
+         text = script.read_text()
+         assert "uv lock --check" in text
+         assert "uv sync --locked --all-groups" in text
+         manifest = load_manifest(ROOT / "sync/public-files.toml")
+         assert manifest.classify(
+             PurePosixPath("scripts/ci/verify.sh"), RepositorySide.PUBLIC
+         ) is Ownership.SHARED
+
+
+     def test_shared_readmes_do_not_disclose_private_environment() -> None:
+         text = (ROOT / "README.rst").read_text() + (ROOT / "README.ja.rst").read_text()
+         for forbidden in (
+             "maatlog-devenv",
+             "./devenv/setup.sh",
+             "private Git submodule",
+             "私有 Git サブモジュール",
+         ):
+             assert forbidden not in text
+
+- [ ] **Step 2: Verify tests fail**
+
+  Run:
+
+  .. code-block:: bash
+
+     uv run pytest tools/public_sync/tests/test_shared_quality_entrypoint.py -v
+
+  Expected: FAIL because the script is absent and README files disclose the old private layout.
+
+- [ ] **Step 3: Create the exact common quality dispatcher**
+
+  ``scripts/ci/verify.sh`` must use ``set -euo pipefail`` and this case contract:
+
+  .. code-block:: bash
+
+     #!/usr/bin/env bash
+     set -euo pipefail
+
+     profile="${1:-full}"
+     quality_targets=(src tests)
+     if [[ -d tools/public_sync ]]; then
+       quality_targets+=(tools)
+     fi
+     uv lock --check
+     uv sync --locked --all-groups
+
+     case "$profile" in
+       full)
+         uv run --no-sync pytest -v
+         uv run --no-sync ruff format --check "${quality_targets[@]}"
+         uv run --no-sync ruff check "${quality_targets[@]}"
+         uv run --no-sync pyright "${quality_targets[@]}"
+         uv build
+         uv run --no-sync pytest tests/acceptance/test_distribution.py -v
+         ;;
+       minimum)
+         uv pip install 'Sphinx==9.1.0' 'myst-parser==5.1.0'
+         uv run --no-sync pytest -v
+         ;;
+       latest)
+         uv pip install --upgrade Sphinx myst-parser
+         uv run --no-sync pytest -v
+         ;;
+       *)
+         printf 'unknown verification profile: %s\n' "$profile" >&2
+         exit 64
+         ;;
+     esac
+
+  Mark it executable. The Bash array keeps public targets at ``src tests`` and includes parent-only
+  ``tools`` only when the directory exists.
+
+- [ ] **Step 4: Replace private maintainer sections with public contribution guidance**
+
+  English replacement:
+
+  .. code-block:: rst
+
+     Development
+     -----------
+
+     Clone the repository, install the locked development environment, and run the
+     shared verification entrypoint::
+
+         uv sync --locked --all-groups
+         ./scripts/ci/verify.sh full
+
+  Japanese replacement:
+
+  .. code-block:: rst
+
+     開発
+     ----
+
+     リポジトリを clone し、lock 済みの開発環境を構築して共通検証を実行します::
+
+         uv sync --locked --all-groups
+         ./scripts/ci/verify.sh full
+
+- [ ] **Step 5: Add distribution leak and license tests before changing build configuration**
+
+  Extend ``test_distribution.py`` to inspect wheel and sdist members. Reject any member containing one of
+  ``.agents/``、``.claude/``、``.codex/``、``.devcontainer/``、``devenv/``、``tools/public_sync/``、
+  ``docs_draft/``、``reviews/``. Assert a ``LICENSE`` or ``licenses/LICENSE`` member exists in both
+  artifacts. ``uv_build`` includes project license files by default; do not add include globs unless this
+  test proves the documented default is insufficient.
+
+  Add ``import tarfile`` and these helpers/tests to the existing module:
+
+  .. code-block:: python
+
+     _PRIVATE_DISTRIBUTION_PARTS = {
+         ".agents",
+         ".claude",
+         ".codex",
+         ".devcontainer",
+         "devenv",
+         "docs_draft",
+         "reviews",
+     }
+
+
+     def _assert_public_distribution_members(names: set[str]) -> None:
+         parts = {part for name in names for part in Path(name).parts}
+         assert not parts.intersection(_PRIVATE_DISTRIBUTION_PARTS)
+         assert not any("tools/public_sync" in name for name in names)
+         assert any(name.endswith(("/LICENSE", "/licenses/LICENSE")) for name in names)
+
+
+     def test_wheel_has_license_and_no_private_paths(built_wheel: Path) -> None:
+         with zipfile.ZipFile(built_wheel) as archive:
+             _assert_public_distribution_members(set(archive.namelist()))
+
+
+     def test_sdist_has_license_and_no_private_paths(built_wheel: Path) -> None:
+         del built_wheel
+         with tarfile.open(_latest_sdist(), "r:gz") as archive:
+             _assert_public_distribution_members(set(archive.getnames()))
+
+- [ ] **Step 6: Run red/green verification and commit**
+
+  Run:
+
+  .. code-block:: bash
+
+     uv run pytest tools/public_sync/tests/test_shared_quality_entrypoint.py -v
+     ./scripts/ci/verify.sh full
+     ./scripts/ci/verify.sh minimum
+     uv sync --locked --all-groups
+     ./scripts/ci/verify.sh latest
+     uv sync --locked --all-groups
+     git add scripts/ci/verify.sh README.rst README.ja.rst \
+       tests/acceptance/test_distribution.py tools/public_sync/tests
+     git commit -m "test: add shared public release quality gate"
+
+  Expected: all three profiles pass; final ``uv sync`` restores the locked environment.
+
+Task 2: Bootstrap export contract for an empty public clone
+===========================================================
+
+**Files:**
+
+* Modify: ``tools/public_sync/model.py``
+* Modify: ``tools/public_sync/operations.py``
+* Modify: ``tools/public_sync/cli.py``
+* Test: ``tools/public_sync/tests/test_bootstrap_export.py``
+
+**Interfaces:**
+
+* Produces: ``BootstrapResult`` and
+  ``prepare_bootstrap_export(parent: Path, destination: Path, manifest: Manifest) -> BootstrapResult``;
+  exposed as ``export --bootstrap-to ABSOLUTE_PATH``; destination must be a clean unborn Git repository
+
+- [ ] **Step 1: Write failing bootstrap tests**
+
+  The success fixture is ``git init -b main`` with no commits and remote origin set to the exact public URL.
+  Assert shared materialization, public-only path preservation, Gitleaks invocation, zero commits, zero remote
+  refs, and JSON output. Reject destination with a commit, dirty file, wrong remote, non-absolute path, or a
+  path inside the parent repository.
+
+  Use a local bare remote in tests and replace ``manifest.public_remote`` with its ``as_uri()`` value.
+  The primary success assertion is:
+
+  .. code-block:: python
+
+     def test_bootstrap_stages_shared_files_without_committing(
+         repo_pair, manifest, unborn_public: Path, fake_scanner
+     ) -> None:
+         before_refs = repo_pair.remote_refs()
+         (unborn_public / ".github").mkdir()
+         (unborn_public / ".github/workflows.yml").write_text("public-only")
+
+         prepared = prepare_bootstrap_export(
+             repo_pair.parent, unborn_public.resolve(), manifest
+         )
+
+         assert (unborn_public / "README.rst").is_file()
+         assert (unborn_public / ".github/workflows.yml").read_text() == "public-only"
+         assert repo_pair.git(unborn_public, "rev-list", "--all") == ""
+         assert repo_pair.remote_refs() == before_refs
+         assert fake_scanner.paths == [unborn_public.resolve()]
+         assert PurePosixPath("README.rst") in prepared.staged_paths
+
+  Add a CLI assertion to this bootstrap test module using the same mutating-operation schema as Phase 2:
+  parse stdout with ``json.loads`` and require the exact key set
+  ``{"command", "worktree", "branch", "staged_paths", "base_oid", "target_oid", "next_action"}``.
+  Assert ``report["command"] == "export"``, ``report["worktree"] == str(unborn_public.resolve())``,
+  ``report["branch"] == "main"``, ``report["base_oid"] is None``, and
+  ``report["target_oid"]`` equals the parent HEAD. The bootstrap test must not read a
+  ``report["destination"]`` key.
+
+- [ ] **Step 2: Implement bootstrap as an export option, not a fifth command**
+
+  Add this immutable result to ``model.py``:
+
+  .. code-block:: python
+
+     @dataclass(frozen=True)
+     class BootstrapResult:
+         destination: Path
+         staged_paths: tuple[PurePosixPath, ...]
+
+  Implement ``prepare_bootstrap_export(parent, destination, manifest)``. Verify
+  ``git rev-parse --verify HEAD`` fails, porcelain is empty, exact remote matches, and destination is outside
+  parent. Materialize the parent shared snapshot, stage shared roots, scan the whole destination with
+  Gitleaks, and print exactly one JSON object plus its trailing newline to stdout. Use the same seven keys
+  as ``import``/``export``/``ack``: ``command="export"``, ``worktree`` equal to the absolute destination,
+  ``branch="main"``, ``staged_paths``, ``base_oid=null``, ``target_oid`` equal to parent HEAD, and
+  ``next_action``. Human-readable details belong on stderr. Do not commit or push, and never add a
+  bootstrap-specific ``destination`` key.
+
+- [ ] **Step 3: Run tests and commit**
+
+  Run:
+
+  .. code-block:: bash
+
+     uv run pytest tools/public_sync/tests/test_bootstrap_export.py -v
+     uv run pytest tools/public_sync/tests -v
+     git add tools/public_sync
+     git commit -m "feat: prepare an empty public repository for initial release"
+
+Task 3: Generate and validate the public initial tree
+================================================================================
+
+**Files in temporary public clone:**
+
+* Create: ``.github/workflows/ci.yml``
+* Create: ``.gitignore``
+* Generated from shared manifest: product source, tests, docs, README, pyproject, lock, license, CI script
+
+**Interfaces:**
+
+* Consumes: ``export --bootstrap-to``
+* Produces: reviewed commit-ready public tree; no remote mutation until Step 6
+
+- [ ] **Step 1: Clone the verified empty remote outside the parent**
+
+  Run:
+
+  .. code-block:: bash
+
+     seed="$(mktemp -d /tmp/maatlog-public-seed.XXXXXX)"
+     git clone https://github.com/usaturn/maatlog.git "$seed/repo"
+     git -C "$seed/repo" symbolic-ref HEAD refs/heads/main
+     git -C "$seed/repo" remote get-url origin
+     test -z "$(git -C "$seed/repo" status --porcelain)"
+     test -z "$(git -C "$seed/repo" rev-list --all)"
+
+  Expected: clone warns that the repository is empty; no refs or files exist.
+
+- [ ] **Step 2: Generate only shared files**
+
+  Run:
+
+  .. code-block:: bash
+
+     cd /workspaces/maatlog/.worktrees/public-bootstrap-and-ci
+     uv run python -m tools.public_sync export --bootstrap-to "$seed/repo"
+     git -C "$seed/repo" diff --cached --name-status
+
+  Expected: staged paths equal the manifest shared tree; no private path is listed.
+
+- [ ] **Step 3: Add a public-owned product ``.gitignore``**
+
+  Create this exact file; it does not ignore ``uv.lock``、``LICENSE``、``scripts``、``src``、``tests``、
+  or source ``docs``:
+
+  .. code-block:: text
+
+     __pycache__/
+     *.py[cod]
+     .venv/
+     .pytest_cache/
+     .ruff_cache/
+     .coverage
+     .coverage.*
+     htmlcov/
+     coverage.xml
+     dist/
+     build/
+     *.egg-info/
+     docs/_build/
+     .DS_Store
+     .idea/
+     .vscode/
+
+- [ ] **Step 4: Add the independent public CI workflow**
+
+  Create ``.github/workflows/ci.yml`` exactly as this independent wrapper; checkout does not request
+  submodules:
+
+  .. code-block:: yaml
+
+     name: CI
+
+     on:
+       push:
+         branches: [main]
+       pull_request:
+       workflow_dispatch:
+
+     jobs:
+       verify:
+         name: verify (${{ matrix.profile }})
+         runs-on: ubuntu-latest
+         strategy:
+           fail-fast: false
+           matrix:
+             profile: [full, minimum, latest]
+         steps:
+           - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+           - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+             with:
+               python-version: "3.14"
+           - run: ./scripts/ci/verify.sh "${{ matrix.profile }}"
+
+- [ ] **Step 5: Run public standalone verification and inspect staged content**
+
+  Run:
+
+  .. code-block:: bash
+
+     git -C "$seed/repo" add .gitignore .github
+     (cd "$seed/repo" && ./scripts/ci/verify.sh full)
+     (cd "$seed/repo" && gitleaks dir --redact .)
+     git -C "$seed/repo" diff --cached --check
+     git -C "$seed/repo" diff --cached --name-only | \
+       rg '(^|/)(devenv|\.agents|\.claude|\.codex|\.devcontainer|docs_draft|reviews)(/|$)' \
+       && exit 1 || true
+
+  Expected: verification and Gitleaks exit 0; forbidden-path search finds nothing.
+
+- [ ] **Step 6: USER GATE — review, commit, and push the first public commit**
+
+  Stop automation and show ``git status``、``git diff --cached --stat``、the complete staged path list, and
+  Gitleaks output. After the user explicitly approves this external change, a human runs:
+
+  .. code-block:: bash
+
+     git -C "$seed/repo" commit -m "feat: publish initial MaatLog source"
+     git -C "$seed/repo" push -u origin main
+     git -C "$seed/repo" rev-parse HEAD
+     git ls-remote https://github.com/usaturn/maatlog.git refs/heads/main
+
+  Expected: local HEAD equals remote ``refs/heads/main``. Record the 40-character OID for Task 4.
+
+Task 4: Add the public submodule without removing ``devenv``
+============================================================
+
+**Files:**
+
+* Modify: ``.gitmodules``
+* Create gitlink: ``public``
+* Test: ``tools/public_sync/tests/test_repository_contract.py``
+
+**Interfaces:**
+
+* Consumes: public ``origin/main`` created in Task 3
+* Produces: detached ``public`` submodule and synchronized ``status``
+
+- [ ] **Step 1: Write the failing repository contract**
+
+  Assert ``.gitmodules`` retains ``devenv`` unchanged and adds ``public`` with path ``public``, exact URL,
+  branch ``main``, and no ``ignore`` value. Assert both paths are mode 160000, public HEAD equals
+  ``origin/main``, public has no local branch, and sync ``status`` is synchronized.
+
+  Implement the persistent metadata checks without depending on an initialized ``devenv`` checkout:
+
+  .. code-block:: python
+
+     import subprocess
+     from pathlib import Path
+
+     ROOT = Path(__file__).resolve().parents[3]
+
+
+     def git(repo: Path, *args: str) -> str:
+         return subprocess.run(
+             ["git", *args], cwd=repo, check=True, capture_output=True, text=True
+         ).stdout.strip()
+
+
+     def test_both_submodule_contracts_are_recorded() -> None:
+         assert git(ROOT, "config", "-f", ".gitmodules", "--get", "submodule.devenv.path") \
+             == "devenv"
+         assert git(ROOT, "config", "-f", ".gitmodules", "--get", "submodule.public.path") \
+             == "public"
+         assert git(ROOT, "config", "-f", ".gitmodules", "--get", "submodule.public.url") \
+             == "https://github.com/usaturn/maatlog.git"
+         assert git(ROOT, "config", "-f", ".gitmodules", "--get", "submodule.public.branch") \
+             == "main"
+         ignored = subprocess.run(
+             ["git", "config", "-f", ".gitmodules", "--get", "submodule.public.ignore"],
+             cwd=ROOT,
+             check=False,
+             capture_output=True,
+             text=True,
+         )
+         assert ignored.returncode == 1
+         assert git(ROOT, "ls-tree", "HEAD", "devenv").startswith("160000 commit ")
+         assert git(ROOT, "ls-tree", "HEAD", "public").startswith("160000 commit ")
+
+
+     def test_public_checkout_is_detached_at_remote_main() -> None:
+         assert git(ROOT / "public", "rev-parse", "HEAD") \
+             == git(ROOT / "public", "rev-parse", "origin/main")
+         assert git(ROOT / "public", "branch", "--show-current") == ""
+
+- [ ] **Step 2: Run the test and verify failure**
+
+  Run:
+
+  .. code-block:: bash
+
+     uv run pytest tools/public_sync/tests/test_repository_contract.py -v
+
+  Expected: FAIL because ``public`` is not a submodule.
+
+- [ ] **Step 3: Add, detach, and debranch the public submodule**
+
+  Run:
+
+  .. code-block:: bash
+
+     git submodule add -b main https://github.com/usaturn/maatlog.git public
+     git config -f .gitmodules submodule.public.branch main
+     git config -f .gitmodules --unset-all submodule.public.ignore || true
+     git -C public fetch origin main
+     git -C public checkout --detach origin/main
+     if git -C public show-ref --verify --quiet refs/heads/main; then
+       git -C public branch -D main
+     fi
+     git add .gitmodules public
+
+  Expected: existing ``devenv`` entry remains byte-for-byte except for the appended public entry.
+
+- [ ] **Step 4: Run contract and sync status**
+
+  Run:
+
+  .. code-block:: bash
+
+     uv run pytest tools/public_sync/tests/test_repository_contract.py -v
+     uv run python -m tools.public_sync status
+     git submodule status
+
+  Expected: tests pass; status JSON says ``synchronized``; both submodules are listed.
+
+- [ ] **Step 5: Commit**
+
+  Run:
+
+  .. code-block:: bash
+
+     git add .gitmodules public tools/public_sync/tests/test_repository_contract.py
+     git commit -m "feat: mount public MaatLog repository as synchronization target"
+
+Task 5: Parent upper-superset CI
+================================
+
+**Files:**
+
+* Modify: ``.github/workflows/ci.yml``
+* Test: ``tools/public_sync/tests/test_parent_workflow_contract.py``
+
+**Interfaces:**
+
+* Consumes: shared verify script and initialized public submodule
+* Produces: parent workflow that allows export-required but rejects import-required/unsafe
+
+- [ ] **Step 1: Add failing workflow contract tests**
+
+  Assert parent workflow does not initialize ``devenv``; initializes only ``public``; runs all shared
+  profiles; runs root and sync-engine tests; invokes ``status --ci``; prepares a public candidate; runs the
+  shared full profile inside that candidate; and installs Gitleaks 8.30.1 with the approved checksum.
+
+  Parse the workflow as text so PyYAML does not reinterpret the YAML ``on`` key:
+
+  .. code-block:: python
+
+     from pathlib import Path
+
+     import pytest
+
+     from tools.public_sync.cli import status_exit_code
+     from tools.public_sync.model import ExitCode, SyncState
+
+     ROOT = Path(__file__).resolve().parents[3]
+
+
+     def test_parent_workflow_is_a_private_superset() -> None:
+         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+         for profile in ("full", "minimum", "latest"):
+             assert profile in workflow
+         assert "git submodule update --init public" in workflow
+         assert "git submodule update --init devenv" not in workflow
+         assert "tools/devenv_migration/tests tools/public_sync/tests" in workflow
+         assert "python -m tools.public_sync status --ci" in workflow
+         assert "python -m tools.public_sync export" in workflow
+         assert "./scripts/ci/verify.sh full" in workflow
+         assert "gitleaks_8.30.1_linux_x64.tar.gz" in workflow
+         assert "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb" \
+             in workflow
+
+
+     @pytest.mark.parametrize(
+         ("state", "expected"),
+         [
+             (SyncState.SYNCHRONIZED, ExitCode.OK),
+             (SyncState.EXPORT_REQUIRED, ExitCode.OK),
+             (SyncState.IMPORT_REQUIRED, ExitCode.ACTION_REQUIRED),
+             (SyncState.UNSAFE, ExitCode.UNSAFE),
+         ],
+     )
+     def test_ci_status_exit_mapping(state: SyncState, expected: ExitCode) -> None:
+         assert status_exit_code(state, ci=True) is expected
+
+- [ ] **Step 2: Add ``status --ci`` behavior before editing workflow**
+
+  Extend CLI tests and implementation so ``status --ci`` exits 0 for synchronized and export-required,
+  exits 2 for import-required, and exits 3/4 for unsafe/environment errors. JSON state remains unchanged.
+  Define ``status_exit_code(state: SyncState, *, ci: bool) -> ExitCode`` in ``cli.py`` and call it from the
+  status handler; this is the function exercised by Step 1's parameterized contract.
+
+- [ ] **Step 3: Replace parent CI with explicit jobs**
+
+  Use pinned checkout/setup-uv SHAs from the public workflow. Checkout normally, then run only
+  ``git submodule update --init public``. Jobs:
+
+  * ``quality`` matrix: ``full/minimum/latest`` through the shared script
+  * ``private-contract``: root migration tests plus all ``tools/public_sync/tests``
+  * ``public-candidate``: install pinned Gitleaks, run ``status --ci``, run export, parse its JSON worktree
+    path, then run ``./scripts/ci/verify.sh full`` in that generated worktree
+
+  Implement the wrapper with this structure; do not push, create PRs, initialize, or fetch ``devenv``:
+
+  .. code-block:: yaml
+
+     name: CI
+
+     on:
+       push:
+         branches: [main]
+       pull_request:
+       workflow_dispatch:
+
+     permissions:
+       contents: read
+
+     jobs:
+       quality:
+         name: quality (${{ matrix.profile }})
+         runs-on: ubuntu-latest
+         strategy:
+           fail-fast: false
+           matrix:
+             profile: [full, minimum, latest]
+         steps:
+           - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+           - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+             with:
+               python-version: "3.14"
+           - run: ./scripts/ci/verify.sh "${{ matrix.profile }}"
+
+       private-contract:
+         runs-on: ubuntu-latest
+         steps:
+           - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+             with:
+               fetch-depth: 0
+           - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+             with:
+               python-version: "3.14"
+           - run: git submodule update --init public
+           - run: uv sync --locked --all-groups
+           - run: uv run --no-sync pytest tools/devenv_migration/tests tools/public_sync/tests -v
+
+       public-candidate:
+         runs-on: ubuntu-latest
+         steps:
+           - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+             with:
+               fetch-depth: 0
+           - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+             with:
+               python-version: "3.14"
+           - run: git submodule update --init public
+           - name: Install Gitleaks 8.30.1
+             run: |
+               tmp="$(mktemp -d)"
+               trap 'rm -rf "$tmp"' EXIT
+               archive="$tmp/gitleaks.tar.gz"
+               curl -fL -o "$archive" \
+                 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+               printf '%s  %s\n' \
+                 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb \
+                 "$archive" | sha256sum -c -
+               tar -xzf "$archive" -C "$tmp" gitleaks
+               sudo install -m 0755 "$tmp/gitleaks" /usr/local/bin/gitleaks
+           - run: uv sync --locked --all-groups
+           - run: uv run python -m tools.public_sync status --ci
+           - id: export
+             run: |
+               result="$(uv run python -m tools.public_sync export)"
+               path="$(printf '%s' "$result" | uv run python -c \
+                 'import json,sys; print(json.load(sys.stdin)["worktree"])')"
+               printf 'path=%s\n' "$path" >> "$GITHUB_OUTPUT"
+           - run: ./scripts/ci/verify.sh full
+             working-directory: ${{ steps.export.outputs.path }}
+
+- [ ] **Step 4: Run local workflow contracts and candidate simulation**
+
+  Run:
+
+  .. code-block:: bash
+
+     uv run pytest tools/public_sync/tests/test_parent_workflow_contract.py -v
+     uv run pytest tools/public_sync/tests -v
+     uv run python -m tools.public_sync status --ci
+     export_json="$(uv run python -m tools.public_sync export)"
+     candidate="$(printf '%s' "$export_json" | uv run python -c \
+       'import json,sys; print(json.load(sys.stdin)["worktree"])')"
+     (cd "$candidate" && ./scripts/ci/verify.sh full)
+
+  Expected: all commands exit 0. Candidate may have an empty staged diff when synchronized.
+
+- [ ] **Step 5: Commit**
+
+  Run:
+
+  .. code-block:: bash
+
+     git add .github/workflows/ci.yml tools/public_sync
+     git commit -m "ci: validate private source and generated public candidate"
+
+Task 6: End-to-end phase verification and handoff
+=================================================
+
+**Files:** none
+
+**Interfaces:**
+
+* Produces: evidence that the public remote and parent gitlink are synchronized and independently healthy
+
+- [ ] **Step 1: Run parent and public full gates**
+
+  Run:
+
+  .. code-block:: bash
+
+     ./scripts/ci/verify.sh full
+     uv run pytest tools/devenv_migration/tests tools/public_sync/tests -v
+     uv run python -m tools.public_sync status
+     (cd public && ./scripts/ci/verify.sh full)
+     (cd public && gitleaks dir --redact .)
+
+  Expected: all commands exit 0 and status is synchronized.
+
+- [ ] **Step 2: Verify exact shared parity and repository independence**
+
+  Run:
+
+  .. code-block:: bash
+
+     uv run python -m tools.public_sync status
+     test "$(git -C public rev-parse HEAD)" = "$(git -C public rev-parse origin/main)"
+     test -z "$(git -C public branch --format='%(refname:short)')"
+     test "$(git config -f .gitmodules --get submodule.public.url)" = \
+       "https://github.com/usaturn/maatlog.git"
+     if git config -f .gitmodules --get submodule.public.ignore; then exit 1; fi
+     git ls-tree HEAD devenv public
+
+  Expected: public is detached and branchless; both gitlinks exist; public has no ignore setting.
+
+- [ ] **Step 3: Perform a clean standalone clone of the public remote**
+
+  Run:
+
+  .. code-block:: bash
+
+     probe="$(mktemp -d /tmp/maatlog-public-clone-probe.XXXXXX)"
+     git clone https://github.com/usaturn/maatlog.git "$probe/repo"
+     (cd "$probe/repo" && ./scripts/ci/verify.sh full)
+     ! find "$probe/repo" -maxdepth 2 \
+       \( -name devenv -o -name .agents -o -name .claude -o -name .devcontainer \) -print -quit | grep .
+
+  Expected: full gate passes and no private environment path exists.
+
+- [ ] **Step 4: Show handoff state without pushing the parent branch**
+
+  Run:
+
+  .. code-block:: bash
+
+     git status --short --branch
+     git log --oneline origin/main..HEAD
+     git diff --stat origin/main...HEAD
+
+  Expected: worktree is clean and only reviewed Phase 3 commits are ahead. Parent push/PR remains a human action.

@@ -825,8 +825,18 @@ Task 4: Three-way merge engine
 - [ ] **Step 3: Implement text merge through ``git merge-file``**
 
   Write base/ours/theirs bytes to a ``TemporaryDirectory`` and run
-  ``git merge-file -p --diff3 ours base theirs``. Exit 0 yields merged UTF-8 bytes; exit 1 records a
-  ``content`` conflict; any other exit raises ``RepositoryError``. Do not return conflict-marker content.
+  ``git merge-file -p --diff3 ours base theirs``. Apply this exact return-code contract:
+
+  * returncode ``0``: adopt the merged bytes, after asserting that they contain no conflict markers;
+  * returncode ``1`` through ``127``: treat the value as the conflict count, discard stdout (including
+    any marker-bearing output), and record ``MergeConflict(path, "content")``;
+  * returncode ``128`` through ``255``: raise ``RepositoryError``;
+  * a negative returncode (the process was terminated by a signal): raise ``RepositoryError``.
+
+  Add a fake-runner test to ``tools/public_sync/tests/test_merge.py`` that returns ``returncode == 2``
+  for ``README.rst`` and assert the exact result
+  ``MergeConflict(PurePosixPath("README.rst"), "content")``. The test must also assert that the
+  runner's marker-bearing output is not returned as a merged blob.
 
 - [ ] **Step 4: Run tests and commit**
 
@@ -932,6 +942,36 @@ Task 5: State classifier と ``status`` CLI
   are JSON ``null`` because no remote data was read. Map synchronized to 0, safe import/export requirement
   to 2, unsafe to 3, and caught manifest/repository/environment errors to 4. Do not print a Python
   traceback for expected errors.
+
+  Before the Phase 3 parser is added, extend ``tools/public_sync/tests/test_cli.py`` with the mutating
+  operation contract test. It parses stdout with ``json.loads`` and compares the exact seven-key set;
+  stdout must contain no human-readable prefix or suffix:
+
+  .. code-block:: python
+
+     EXPECTED_OPERATION_KEYS = {
+         "command",
+         "worktree",
+         "branch",
+         "staged_paths",
+         "base_oid",
+         "target_oid",
+         "next_action",
+     }
+
+
+     @pytest.mark.parametrize("command", ["import", "export", "ack"])
+     def test_successful_operation_prints_one_json_object(command, cli_repo, capsys) -> None:
+         exit_code = run_cli([command], parent=cli_repo.parent)
+         captured = capsys.readouterr()
+         report = json.loads(captured.out)
+         assert set(report) == EXPECTED_OPERATION_KEYS
+         assert report["command"] == command
+         assert exit_code is ExitCode.OK
+
+  Add equivalent bootstrap assertions in the Phase 3 bootstrap tests: parse its stdout as JSON and assert
+  the same key set, using ``report["worktree"]`` for the destination. Do not introduce a
+  ``report["destination"]`` parser branch.
 
 - [ ] **Step 4: Run tests and commit**
 
@@ -1104,8 +1144,56 @@ Task 7: ``export`` and ``ack`` operations
 
 - [ ] **Step 4: Wire CLI commands and run the no-remote-mutation contract**
 
-  Each mutating command prints prepared worktree/branch/staged paths and a human next step. Integration
-  tests record remote refs before and after every command and assert equality.
+  Fix the mutating-command CLI contract to one JSON object. The four operation responses (``import``,
+  ``export``, ``ack``, and bootstrap through ``export --bootstrap-to``) use this contract. ``import``,
+  ``export``, and ``ack`` stdout must contain exactly this object followed by one newline; human-readable
+  detail belongs on stderr:
+
+  .. code-block:: json
+
+     {
+       "command": "export",
+       "worktree": "/absolute/path/to/prepared-worktree",
+       "branch": "sync/export-parent-0123456789ab",
+       "staged_paths": ["README.rst", "src"],
+       "base_oid": "0123456789abcdef0123456789abcdef01234567",
+       "target_oid": "89abcdef0123456789abcdef0123456789abcdef",
+       "next_action": "Run ./scripts/ci/verify.sh full in the prepared worktree, review, commit, and push manually."
+     }
+
+  This is the stable seven-key schema: ``command``, ``worktree``, ``branch``, ``staged_paths``,
+  ``base_oid``, ``target_oid``, and ``next_action``. Successful ``import`` and ``export`` responses
+  populate all seven keys with non-null values. ``ack`` uses the parent repository path in ``worktree``,
+  the current branch (or JSON ``null`` when detached) in ``branch``, ``base_oid=P0``, and
+  ``target_oid=P1``; it creates no new worktree. ``export --bootstrap-to`` is still the bootstrap
+  handling path rather than a fifth command: its response uses ``command="export"``, the destination in
+  ``worktree``, ``branch="main"``, ``base_oid=null``, and the parent HEAD in ``target_oid``. Its
+  ``staged_paths`` and ``next_action`` remain part of the same seven-key object. Never create a
+  bootstrap-specific ``destination`` key.
+
+  Preparation success always exits ``0``. A safe alternative operation request exits ``2``; merge,
+  secret-scan, or other unsafe failures exit ``3``; manifest, Git, scanner, or other environment
+  precondition failures exit ``4``. In particular, ``AckRequired`` exits ``2`` and sets ``next_action``
+  to ``ack``. Successful ``ack`` sets ``next_action`` to ``gitlink を commit してから status/export を再実行``
+  (commit the gitlink, then rerun ``status``/``export``). These mutating-command rules do not change the
+  separate ``status`` state/exit mapping in Task 5.
+
+  Worktrees are never removed automatically, on either success or failure. The JSON ``next_action`` or
+  expected-error stderr must include an absolute-path cleanup command after review, commit, push, or
+  investigation is complete:
+
+  .. code-block:: text
+
+     import: git worktree remove /absolute/path/to/public-import-worktree
+     export: git -C public worktree remove /absolute/path/to/public-export-worktree
+
+  The import command is run from the parent owner repository; the export command addresses the nested
+  ``public`` owner repository. Bootstrap's destination is an independent clone and is not a sync CLI
+  cleanup target; ``ack`` creates no worktree. If a deterministic path already exists, do not reuse or
+  delete it: stop with ``RepositoryError`` that names the owner repository and includes the corresponding
+  absolute cleanup command. Add integration tests that assert a failure after worktree creation leaves the
+  already-created worktree in place and that stderr names the correct owner repository and cleanup command.
+  Record remote refs before and after every command and assert equality.
 
   Run:
 
