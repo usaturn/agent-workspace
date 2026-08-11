@@ -259,24 +259,30 @@ def prepare_export(parent: Path, manifest: Manifest) -> PreparedWorktree:
         start_point=p0,
     )
 
-    materialize(parent_snapshot, worktree_path, manifest.shared)
-    _stage_shared_roots(worktree_path, manifest.shared)
+    # Worktree exists: never auto-remove. Annotate later failures with cleanup.
+    try:
+        materialize(parent_snapshot, worktree_path, manifest.shared)
+        _stage_shared_roots(worktree_path, manifest.shared)
 
-    exported_snapshot = snapshot_worktree(worktree_path, manifest.shared)
-    if exported_snapshot.digest() != parent_snapshot.digest():
+        exported_snapshot = snapshot_worktree(worktree_path, manifest.shared)
+        if exported_snapshot.digest() != parent_snapshot.digest():
+            raise RepositoryError(
+                "export snapshot parity failed after materialize/stage"
+            )
+
+        staged_names = [
+            line
+            for line in run_git(
+                worktree_path, "diff", "--cached", "--name-only"
+            ).splitlines()
+            if line
+        ]
+        staged_paths = tuple(PurePosixPath(name) for name in staged_names)
+    except Exception as error:
         raise RepositoryError(
-            "export snapshot parity failed after materialize/stage; "
-            f"investigate then: {cleanup}"
-        )
-
-    staged_names = [
-        line
-        for line in run_git(
-            worktree_path, "diff", "--cached", "--name-only"
-        ).splitlines()
-        if line
-    ]
-    staged_paths = tuple(PurePosixPath(name) for name in staged_names)
+            f"{error}; export worktree left at {worktree_abs}; "
+            f"owner repository: {public_abs}; remove it with: {cleanup}"
+        ) from error
 
     return PreparedWorktree(
         path=worktree_path,

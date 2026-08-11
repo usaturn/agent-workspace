@@ -200,15 +200,25 @@ def test_export_leaves_worktree_when_post_create_step_fails(
     parent_head = repo_pair.commit_parent("README.rst", "from parent\n")
     worktree = _export_worktree_path(repo_pair.parent, parent_head)
     before_remote = repo_pair.remote_refs()
+    public_abs = str(repo_pair.public_checkout.resolve())
+    worktree_abs = str(worktree.resolve())
 
     def boom(*_args: object, **_kwargs: object) -> None:
         raise RepositoryError("simulated materialize failure")
 
     monkeypatch.setattr(ops, "materialize", boom)
 
-    with pytest.raises(RepositoryError, match="simulated materialize failure"):
+    with pytest.raises(RepositoryError) as exc_info:
         prepare_export(repo_pair.parent, manifest)
 
+    message = str(exc_info.value)
+    assert "simulated materialize failure" in message
+    assert public_abs in message
+    assert "owner repository:" in message
+    assert "worktree remove" in message
+    assert worktree_abs in message
+    assert "git -C" in message
+    assert f"git -C {public_abs} worktree remove {worktree_abs}" in message
     assert worktree.is_dir()
     assert repo_pair.remote_refs() == before_remote
     # Branch was created in the public repository owner.

@@ -355,3 +355,39 @@ def test_export_existing_worktree_cli_stderr_names_owner(
     assert "worktree remove" in captured.err
     assert str(worktree.resolve()) in captured.err
     assert cli_repo.remote_refs() == before_remote
+
+
+def test_export_cli_post_create_failure_leaves_worktree_and_cleanup_on_stderr(
+    cli_repo: RepoPair,
+    manifest: Manifest,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tools.public_sync.operations as ops
+    from tools.public_sync.git import RepositoryError
+
+    _install_manifest(cli_repo, manifest.public_remote)
+    parent_head = cli_repo.commit_parent("README.rst", "export me\n")
+    worktree = (
+        cli_repo.parent / ".worktrees" / f"public-export-{parent_head[:12]}"
+    )
+    public_abs = str(cli_repo.public_checkout.resolve())
+    worktree_abs = str(worktree.resolve())
+    before_remote = cli_repo.remote_refs()
+
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise RepositoryError("simulated materialize failure")
+
+    monkeypatch.setattr(ops, "materialize", boom)
+
+    exit_code = run_cli(["export"], parent=cli_repo.parent)
+    captured = capsys.readouterr()
+
+    assert exit_code is ExitCode.ENVIRONMENT
+    assert captured.out == ""
+    assert "simulated materialize failure" in captured.err
+    assert public_abs in captured.err
+    assert "owner repository:" in captured.err
+    assert f"git -C {public_abs} worktree remove {worktree_abs}" in captured.err
+    assert worktree.is_dir()
+    assert cli_repo.remote_refs() == before_remote
