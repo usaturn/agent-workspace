@@ -54,6 +54,19 @@ def test_gitlink_oid_parses_submodule_entry(repo_pair: RepoPair) -> None:
     assert gitlink_oid(repo_pair.parent, PurePosixPath("public")) == repo_pair.public_oid
 
 
+def test_gitlink_oid_parses_a_path_containing_a_space(repo_pair: RepoPair) -> None:
+    repo_pair.git(
+        repo_pair.parent,
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        f"160000,{repo_pair.public_oid},public repo",
+    )
+    repo_pair.git(repo_pair.parent, "commit", "-m", "parent: add spaced gitlink")
+
+    assert gitlink_oid(repo_pair.parent, PurePosixPath("public repo")) == repo_pair.public_oid
+
+
 def test_gitlink_oid_rejects_regular_tree_entry(repo_pair: RepoPair) -> None:
     repo_pair.commit_parent("src/app.py", "print('x')\n")
     with pytest.raises(RepositoryError, match="not a gitlink"):

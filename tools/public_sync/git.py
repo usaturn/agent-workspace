@@ -51,10 +51,18 @@ def ensure_clean(repo: Path) -> None:
 
 
 def gitlink_oid(parent: Path, relative: PurePosixPath) -> str:
-    output = run_git(parent, "ls-tree", "HEAD", "--", relative.as_posix())
-    if not output:
+    # -z keeps the record unquoted and separates <mode> SP <type> SP <oid> from
+    # the path with a TAB, so paths containing spaces parse correctly.
+    raw = run_git_bytes(parent, "ls-tree", "-z", "HEAD", "--", relative.as_posix())
+    records = [record for record in raw.split(b"\0") if record]
+    if len(records) != 1:
         raise RepositoryError(f"not a gitlink: {relative}")
-    mode, kind, oid, name = output.split()
+    meta, separator, path_bytes = records[0].partition(b"\t")
+    fields = meta.decode("utf-8", errors="replace").split(" ")
+    if not separator or len(fields) != 3:
+        raise RepositoryError(f"malformed ls-tree record for {relative}")
+    mode, kind, oid = fields
+    name = path_bytes.decode("utf-8", errors="replace")
     if (mode, kind, name) != ("160000", "commit", relative.as_posix()):
         raise RepositoryError(f"not a gitlink: {relative}")
     return oid
