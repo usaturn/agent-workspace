@@ -119,7 +119,11 @@ Task 1: Public-safe README と共通品質入口
 
   .. code-block:: python
 
+     import os
+     import subprocess
      from pathlib import Path, PurePosixPath
+
+     import pytest
 
      from tools.public_sync.manifest import load_manifest
      from tools.public_sync.model import Ownership, RepositorySide
@@ -150,6 +154,28 @@ Task 1: Public-safe README と共通品質入口
          ):
              assert forbidden not in text
 
+
+     def test_shared_quality_entrypoint_is_cwd_independent(
+         tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+     ) -> None:
+         script = ROOT / "scripts/ci/verify.sh"
+         fake_uv = tmp_path / "uv"
+         calls = tmp_path / "uv.calls"
+         fake_uv.write_text(
+             "#!/usr/bin/env bash\n"
+             "printf '%s\\n' \"$*\" >> \"$UV_CALLS\"\n"
+         )
+         fake_uv.chmod(0o755)
+         monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+         monkeypatch.setenv("UV_CALLS", str(calls))
+
+         subprocess.run([str(script), "full"], cwd=tmp_path, check=True)
+
+         recorded = calls.read_text()
+         assert "run --no-sync ruff format --check src tests tools" in recorded
+         assert "run --no-sync ruff check src tests tools" in recorded
+         assert "run --no-sync pyright src tests tools" in recorded
+
 - [ ] **Step 2: Verify tests fail**
 
   Run:
@@ -168,6 +194,9 @@ Task 1: Public-safe README と共通品質入口
 
      #!/usr/bin/env bash
      set -euo pipefail
+
+     repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+     cd "$repo_root"
 
      profile="${1:-full}"
      quality_targets=(src tests)
@@ -200,8 +229,11 @@ Task 1: Public-safe README と共通品質入口
          ;;
      esac
 
-  Mark it executable. The Bash array keeps public targets at ``src tests`` and includes parent-only
-  ``tools`` only when the directory exists.
+  Mark it executable. The verifier resolves and enters its repository root before evaluating any paths, so
+  callers may invoke an absolute script path from an arbitrary working directory. The Bash array keeps
+  public targets at ``src tests`` and includes parent-only ``tools`` only when the directory exists. The
+  fake-``uv`` runner in the shared-entrypoint test must assert that all three quality commands receive the
+  parent ``tools`` target.
 
 - [ ] **Step 4: Replace private maintainer sections with public contribution guidance**
 
@@ -363,6 +395,60 @@ Task 2: Bootstrap export contract for an empty public clone
   path inside the parent repository.
 
   Use a local bare remote in tests and replace ``manifest.public_remote`` with its ``as_uri()`` value.
+  Define the concrete empty-repository and scanner fixtures used by every bootstrap test:
+
+  .. code-block:: python
+
+     import subprocess
+     from dataclasses import dataclass, field
+     from pathlib import Path
+
+     import pytest
+
+     import tools.public_sync.operations as operations
+
+
+     @pytest.fixture
+     def unborn_public(tmp_path: Path, repo_pair) -> Path:
+         destination = tmp_path / "unborn-public"
+         subprocess.run(
+             ["git", "init", "--initial-branch=main", str(destination)],
+             check=True,
+         )
+         repo_pair.git(
+             destination,
+             "remote",
+             "add",
+             "origin",
+             repo_pair.public_remote.as_uri(),
+         )
+         return destination
+
+
+     @dataclass
+     class FakeScanner:
+         paths: list[Path] = field(default_factory=list)
+
+         def __call__(self, path: Path) -> None:
+             self.paths.append(path.resolve())
+
+
+     @pytest.fixture
+     def fake_scanner(monkeypatch: pytest.MonkeyPatch) -> FakeScanner:
+         scanner = FakeScanner()
+         monkeypatch.setattr(operations, "scan_generated_tree", scanner)
+         return scanner
+
+  The ``manifest`` fixture must set ``public_remote`` to the same local bare remote URI as
+  ``repo_pair.public_remote.as_uri()``. Add an invariant test that proves ``unborn_public`` creates no
+  commit, keeps ``HEAD`` symbolic at ``refs/heads/main``, and has an empty ``git rev-list --all``:
+
+  .. code-block:: python
+
+     def test_unborn_public_fixture_is_unborn(repo_pair, unborn_public: Path) -> None:
+         assert repo_pair.git(unborn_public, "symbolic-ref", "HEAD") == "refs/heads/main"
+         assert repo_pair.git(unborn_public, "rev-list", "--all") == ""
+
   The primary success assertion is:
 
   .. code-block:: python
@@ -497,6 +583,24 @@ Task 3: Generate and validate the public initial tree
 
   Expected: staged paths equal the manifest shared tree; no private path is listed.
 
+  The first public commit deliberately creates only the public-owned
+  ``.github/workflows/ci.yml`` and ``.gitignore`` files. Community files are intentionally absent; they may
+  be added later in the public repository when needed, but bootstrap must not invent empty placeholders:
+
+  .. code-block:: python
+
+     OPTIONAL_PUBLIC_FILES = (
+         ".gitattributes",
+         "CODE_OF_CONDUCT.md",
+         "CONTRIBUTING.md",
+         "SECURITY.md",
+     )
+
+
+     def test_bootstrap_does_not_invent_optional_public_files(unborn_public: Path) -> None:
+         for relative in OPTIONAL_PUBLIC_FILES:
+             assert not (unborn_public / relative).exists()
+
 - [ ] **Step 3: Add a public-owned product ``.gitignore``**
 
   Create this exact file; it does not ignore ``uv.lock``、``LICENSE``、``scripts``、``src``、``tests``、
@@ -536,6 +640,9 @@ Task 3: Generate and validate the public initial tree
        pull_request:
        workflow_dispatch:
 
+     permissions:
+       contents: read
+
      jobs:
        verify:
          name: verify (${{ matrix.profile }})
@@ -550,6 +657,10 @@ Task 3: Generate and validate the public initial tree
              with:
                python-version: "3.14"
            - run: ./scripts/ci/verify.sh "${{ matrix.profile }}"
+
+  The public workflow contract test must parse this file as text and assert the exact block
+  ``permissions:\n  contents: read\n`` between ``on`` and ``jobs``; no broader or job-specific write permission is
+  permitted.
 
 - [ ] **Step 5: Run public standalone verification and inspect staged content**
 
@@ -598,8 +709,8 @@ Task 4: Add the public submodule without removing ``devenv``
 - [ ] **Step 1: Write the failing repository contract**
 
   Assert ``.gitmodules`` retains ``devenv`` unchanged and adds ``public`` with path ``public``, exact URL,
-  branch ``main``, and no ``ignore`` value. Assert both paths are mode 160000, public HEAD equals
-  ``origin/main``, public has no local branch, and sync ``status`` is synchronized.
+  branch ``main``, and no ``ignore`` value. Assert both paths are mode 160000, public HEAD equals the
+  parent repository's recorded gitlink, public has no local branch, and sync ``status`` is synchronized.
 
   Implement the persistent metadata checks without depending on an initialized ``devenv`` checkout:
 
@@ -638,10 +749,14 @@ Task 4: Add the public submodule without removing ``devenv``
          assert git(ROOT, "ls-tree", "HEAD", "public").startswith("160000 commit ")
 
 
-     def test_public_checkout_is_detached_at_remote_main() -> None:
-         assert git(ROOT / "public", "rev-parse", "HEAD") \
-             == git(ROOT / "public", "rev-parse", "origin/main")
+     def test_public_checkout_is_detached_at_parent_gitlink() -> None:
+         fields = git(ROOT, "ls-tree", "HEAD", "public").split()
+         assert fields[:2] == ["160000", "commit"]
+         assert git(ROOT / "public", "rev-parse", "HEAD") == fields[2]
          assert git(ROOT / "public", "branch", "--show-current") == ""
+
+  The ``origin/main`` comparison is intentionally limited to synchronization ``status`` tests; the
+  repository contract above proves that the parent records and checks out the exact gitlink OID.
 
 - [ ] **Step 2: Run the test and verify failure**
 
