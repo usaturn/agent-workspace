@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import subprocess
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
+
+from tools.public_sync.model import Manifest
 
 
 @dataclass
@@ -169,3 +171,51 @@ def repo_pair(tmp_path: Path) -> RepoPair:
         parent, "rev-parse", "origin/main"
     )
     return pair
+
+
+@pytest.fixture
+def manifest(repo_pair: RepoPair) -> Manifest:
+    """Manifest matching the repository contract with the fixture public remote."""
+    return Manifest(
+        version=1,
+        public_remote=repo_pair.public_remote.as_uri(),
+        public_path=PurePosixPath("public"),
+        shared=(
+            PurePosixPath("src"),
+            PurePosixPath("tests"),
+            PurePosixPath("docs"),
+            PurePosixPath("README.rst"),
+            PurePosixPath("README.ja.rst"),
+            PurePosixPath("pyproject.toml"),
+            PurePosixPath("uv.lock"),
+            PurePosixPath("LICENSE"),
+            PurePosixPath("scripts/ci/verify.sh"),
+        ),
+        parent=(
+            PurePosixPath(".agents"),
+            PurePosixPath(".claude"),
+            PurePosixPath(".codex"),
+            PurePosixPath(".devcontainer"),
+            PurePosixPath(".github"),
+            PurePosixPath(".gitignore"),
+            PurePosixPath(".gitmodules"),
+            PurePosixPath(".mcp.json"),
+            PurePosixPath(".superpowers"),
+            PurePosixPath("CLAUDE.md"),
+            PurePosixPath("opencode.json"),
+            PurePosixPath("devenv"),
+            PurePosixPath("public"),
+            PurePosixPath("docs_draft"),
+            PurePosixPath("reviews"),
+            PurePosixPath("sync"),
+            PurePosixPath("tools"),
+        ),
+        public=(
+            PurePosixPath(".github"),
+            PurePosixPath(".gitignore"),
+            PurePosixPath(".gitattributes"),
+            PurePosixPath("CODE_OF_CONDUCT.md"),
+            PurePosixPath("CONTRIBUTING.md"),
+            PurePosixPath("SECURITY.md"),
+        ),
+    )
