@@ -1277,12 +1277,20 @@ Task 8: Pinned Gitleaks safety gate and phase verification
 
 - [ ] **Step 2: Pin Gitleaks 8.30.1 in Dev Container installation**
 
+  Define the approved pin once at the top of ``.devcontainer/install_beforehand.bash`` using these exact
+  assignments so Phase 3's parent-only cross-file contract can extract it without executing the installer:
+
+  .. code-block:: bash
+
+     readonly GITLEAKS_VERSION="8.30.1"
+     readonly GITLEAKS_ARCHIVE_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+
   Add a function that downloads
-  ``gitleaks_8.30.1_linux_x64.tar.gz`` to a ``mktemp -d`` directory, verifies SHA-256
-  ``551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb``, extracts only the
-  ``gitleaks`` binary, and installs it to ``${HOME}/.local/bin/gitleaks``. It must use
-  ``trap 'rm -rf "$gitleaks_tmp"' EXIT`` with the validated ``mktemp`` path and finish with
-  ``gitleaks version``.
+  ``gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz`` to a ``mktemp -d`` directory, verifies
+  ``$GITLEAKS_ARCHIVE_SHA256``, extracts only the ``gitleaks`` binary, and installs it to
+  ``${HOME}/.local/bin/gitleaks``. It must use ``trap 'rm -rf "$gitleaks_tmp"' EXIT`` with the validated
+  ``mktemp`` path and finish with ``gitleaks version``. Do not duplicate a literal version or checksum inside
+  the installer function; the Phase 3 workflow contract compares these assignments with its install step.
 
 - [ ] **Step 3: Call the scanner after materialization and before success output**
 

@@ -45,7 +45,9 @@ Ruff、Pyright、uv_build、Gitleaks 8.30.1、Bash。
    * - ``scripts/ci/verify.sh``
      - 親/public 共通の lock、test、lint、type、build、distribution entrypoint
    * - ``tests/acceptance/test_distribution.py``
-     - wheel/sdist の license と private 漏えい gate
+     - public 単独 checkout でも動く wheel/sdist の license と private path gate
+   * - ``tools/public_sync/tests/test_shared_quality_entrypoint.py``
+     - 親専有 manifest を使う共有 root の本文漏えい gate と共通品質入口 contract
    * - ``README.rst``、``README.ja.rst``
      - public-safe な利用・開発案内
    * - 親 ``.github/workflows/ci.yml``
@@ -312,17 +314,14 @@ Task 1: Public-safe README と共通品質入口
          with tarfile.open(_latest_sdist(), "r:gz") as archive:
              _assert_public_distribution_members(set(archive.getnames()))
 
-  Add the tracked shared-root content gate to the same acceptance module. It must pass
-  only manifest shared roots to ``git ls-files -z --``; it must never enumerate parent-only
-  roots. Inspect only tracked regular files whose bytes decode as UTF-8 and leave binary
-  assets to the existing allowlist and Gitleaks gates:
+  Keep ``tests/acceptance/test_distribution.py`` independent of ``sync/`` and ``tools/public_sync/`` so it
+  remains runnable in a standalone public checkout. Add the tracked shared-root content gate instead to the
+  parent-only ``tools/public_sync/tests/test_shared_quality_entrypoint.py`` module, which already imports
+  ``load_manifest``. It must pass only manifest shared roots to ``git ls-files -z --``; it must never
+  enumerate parent-only roots. Inspect only tracked regular files whose bytes decode as UTF-8 and leave
+  binary assets to the existing allowlist and Gitleaks gates:
 
   .. code-block:: python
-
-     import subprocess
-
-     from tools.public_sync.manifest import load_manifest
-
 
      FORBIDDEN_SHARED_TEXT = (
          "maatlog-devenv",
@@ -362,7 +361,9 @@ Task 1: Public-safe README と共通品質入口
 
   .. code-block:: bash
 
-     uv run pytest tools/public_sync/tests/test_shared_quality_entrypoint.py -v
+     uv run pytest \
+       tools/public_sync/tests/test_shared_quality_entrypoint.py \
+       tests/acceptance/test_distribution.py -v
      ./scripts/ci/verify.sh full
      ./scripts/ci/verify.sh minimum
      uv sync --locked --all-groups
@@ -393,9 +394,11 @@ Task 2: Bootstrap export contract for an empty public clone
 - [ ] **Step 1: Write failing bootstrap tests**
 
   The success fixture is ``git init -b main`` with no commits and remote origin set to the exact public URL.
-  Assert shared materialization, public-only path preservation, Gitleaks invocation, zero commits, zero remote
-  refs, and JSON output. Reject destination with a commit, dirty file, wrong remote, non-absolute path, or a
-  path inside the parent repository.
+  Assert shared materialization, Gitleaks invocation, zero commits, zero remote refs, and JSON output. Reject
+  destination with a commit, any dirty tracked or untracked path, wrong remote, non-absolute path, or a path
+  inside the parent repository. Keep every success destination clean until ``prepare_bootstrap_export`` runs;
+  public-owned preservation is tested below the bootstrap preflight by P2's
+  ``test_materialize_replaces_only_shared_roots`` and must not weaken the clean-destination contract.
 
   Use a local bare remote in tests and replace ``manifest.public_remote`` with its ``as_uri()`` value.
   Define the concrete empty-repository and scanner fixtures used by every bootstrap test:
@@ -460,15 +463,13 @@ Task 2: Bootstrap export contract for an empty public clone
          repo_pair, manifest, unborn_public: Path, fake_scanner
      ) -> None:
          before_refs = repo_pair.remote_refs()
-         (unborn_public / ".github").mkdir()
-         (unborn_public / ".github/workflows.yml").write_text("public-only")
+         assert repo_pair.git(unborn_public, "status", "--porcelain") == ""
 
          prepared = prepare_bootstrap_export(
              repo_pair.parent, unborn_public.resolve(), manifest
          )
 
          assert (unborn_public / "README.rst").is_file()
-         assert (unborn_public / ".github/workflows.yml").read_text() == "public-only"
          assert repo_pair.git(unborn_public, "rev-list", "--all") == ""
          assert repo_pair.remote_refs() == before_refs
          assert fake_scanner.paths == [unborn_public.resolve()]
@@ -825,22 +826,31 @@ Task 5: Parent upper-superset CI
 
 * Modify: ``.github/workflows/ci.yml``
 * Test: ``tools/public_sync/tests/test_parent_workflow_contract.py``
+* Contract source: ``.devcontainer/install_beforehand.bash``
 
 **Interfaces:**
 
 * Consumes: shared verify script and initialized public submodule
 * Produces: parent workflow that allows export-required but rejects import-required/unsafe
 
-- [ ] **Step 1: Add failing workflow contract tests**
+- [ ] **Step 1: Add failing job-aware workflow and Gitleaks pin contract tests**
 
-  Assert parent workflow does not initialize ``devenv``; initializes only ``public``; runs all shared
-  profiles; runs root and sync-engine tests; invokes ``status --ci``; prepares a public candidate; runs the
-  shared full profile inside that candidate; and installs Gitleaks 8.30.1 with the approved checksum.
+  Assert parent workflow does not initialize ``devenv``; the ``quality`` matrix job initializes ``public``
+  after checkout and before its verifier step for every matrix expansion; the other repository-aware jobs
+  initialize only ``public``; all shared profiles run; root and sync-engine tests run; ``status --ci`` is
+  invoked; a public candidate is prepared; and the shared full profile runs inside that candidate.
+
+  The same parent-only test module must extract the Gitleaks version and archive SHA-256 from the exact
+  installer assignments and from the ``public-candidate`` job's named install step. Compare the two pairs to
+  each other and to the single approved pair ``8.30.1`` /
+  ``551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb``. This test reads parent files only;
+  no public checkout imports parent-only tooling.
 
   Parse the workflow as text so PyYAML does not reinterpret the YAML ``on`` key:
 
   .. code-block:: python
 
+     import re
      from pathlib import Path
 
      import pytest
@@ -849,21 +859,69 @@ Task 5: Parent upper-superset CI
      from tools.public_sync.model import ExitCode, SyncState
 
      ROOT = Path(__file__).resolve().parents[3]
+     APPROVED_GITLEAKS_PIN = (
+         "8.30.1",
+         "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb",
+     )
+
+
+     def _job_body(workflow: str, name: str) -> str:
+         match = re.search(
+             rf"(?ms)^  {re.escape(name)}:\n(?P<body>.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)",
+             workflow,
+         )
+         assert match is not None, name
+         return match.group("body")
+
+
+     def _named_step(job: str, name: str) -> str:
+         match = re.search(
+             rf"(?ms)^      - name: {re.escape(name)}\n(?P<body>.*?)(?=^      - |\Z)",
+             job,
+         )
+         assert match is not None, name
+         return match.group("body")
+
+
+     def _one(pattern: str, text: str) -> str:
+         matches = re.findall(pattern, text, flags=re.MULTILINE)
+         assert len(matches) == 1, pattern
+         return matches[0]
 
 
      def test_parent_workflow_is_a_private_superset() -> None:
          workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+         quality = _job_body(workflow, "quality")
+         assert "profile: [full, minimum, latest]" in quality
          for profile in ("full", "minimum", "latest"):
-             assert profile in workflow
-         assert "git submodule update --init public" in workflow
+             assert profile in quality
+         assert quality.count("git submodule update --init public") == 1
+         assert quality.index("actions/checkout@") < quality.index(
+             "git submodule update --init public"
+         ) < quality.index('./scripts/ci/verify.sh "${{ matrix.profile }}"')
          assert "git submodule update --init devenv" not in workflow
          assert "tools/devenv_migration/tests tools/public_sync/tests" in workflow
          assert "python -m tools.public_sync status --ci" in workflow
          assert "python -m tools.public_sync export" in workflow
          assert "./scripts/ci/verify.sh full" in workflow
-         assert "gitleaks_8.30.1_linux_x64.tar.gz" in workflow
-         assert "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb" \
-             in workflow
+
+
+     def test_gitleaks_installer_and_parent_ci_share_approved_pin() -> None:
+         installer = (ROOT / ".devcontainer/install_beforehand.bash").read_text()
+         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+         install_step = _named_step(_job_body(workflow, "public-candidate"), "Install Gitleaks")
+         installer_pin = (
+             _one(r'^readonly GITLEAKS_VERSION="([^"]+)"$', installer),
+             _one(r'^readonly GITLEAKS_ARCHIVE_SHA256="([0-9a-f]{64})"$', installer),
+         )
+         ci_pin = (
+             _one(r'^\s+GITLEAKS_VERSION: "([^"]+)"$', install_step),
+             _one(r'^\s+GITLEAKS_ARCHIVE_SHA256: "([0-9a-f]{64})"$', install_step),
+         )
+         assert installer_pin == ci_pin == APPROVED_GITLEAKS_PIN
+         assert "v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+             in install_step
+         assert '"$GITLEAKS_ARCHIVE_SHA256"' in install_step
 
 
      @pytest.mark.parametrize(
@@ -920,6 +978,7 @@ Task 5: Parent upper-superset CI
              profile: [full, minimum, latest]
          steps:
            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+           - run: git submodule update --init public
            - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
              with:
                python-version: "3.14"
@@ -948,16 +1007,17 @@ Task 5: Parent upper-superset CI
              with:
                python-version: "3.14"
            - run: git submodule update --init public
-           - name: Install Gitleaks 8.30.1
+           - name: Install Gitleaks
+             env:
+               GITLEAKS_VERSION: "8.30.1"
+               GITLEAKS_ARCHIVE_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
              run: |
                tmp="$(mktemp -d)"
                trap 'rm -rf "$tmp"' EXIT
                archive="$tmp/gitleaks.tar.gz"
                curl -fL -o "$archive" \
-                 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
-               printf '%s  %s\n' \
-                 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb \
-                 "$archive" | sha256sum -c -
+                 "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+               printf '%s  %s\n' "$GITLEAKS_ARCHIVE_SHA256" "$archive" | sha256sum -c -
                tar -xzf "$archive" -C "$tmp" gitleaks
                sudo install -m 0755 "$tmp/gitleaks" /usr/local/bin/gitleaks
            - run: uv sync --locked --all-groups

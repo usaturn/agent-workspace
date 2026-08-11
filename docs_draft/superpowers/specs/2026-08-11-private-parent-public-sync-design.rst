@@ -349,9 +349,12 @@ allowlist を第一防衛線とし、生成した公開 worktree と import 用�
 Gitleaks でも検査する。Gitleaks は ``.devcontainer/install_beforehand.bash`` で version
 ``8.30.1`` と archive SHA-256
 ``551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb`` を固定する。
-installer と parent CI は同じ version/checksum を contract test で比較する。
+installer は ``GITLEAKS_VERSION`` と ``GITLEAKS_ARCHIVE_SHA256`` の exact assignment を1つずつ持ち、
+parent CI の named install step も同名の値を1つずつ持つ。親専有 cross-file contract test は両 file
+から値を抽出し、相互一致と上記 approved pair への一致を検証する。public 単独 checkout はこの
+親専有 test/tool を import しない。
 ``devcontainer-lock.json`` に Gitleaks feature があるとは扱わない。upgrade では version、
-checksum、両方の contract test を同じ change で明示更新する。
+checksum、cross-file contract test を同じ change で明示更新する。
 
 失敗時はユーザーの既存 worktree を reset・削除しない。競合を含む隔離 worktree は
 調査用に残し、そのパスと復旧方法を表示する。同期ツールは commit、push、PR 作成、
@@ -369,6 +372,10 @@ CI 設計
 -----
 
 親 CI は公開 CI の上位互換として次を実行する。
+
+``quality`` matrix の各 run は checkout 後、共有 verifier 前に ``public`` submodule だけを初期化する。
+full profile の repository contract が親 gitlink と checkout を比較できる状態にし、旧 ``devenv`` は
+どの job でも初期化しない。
 
 * ``uv.lock`` の整合性と lock 済み依存環境の再現
 * unit、integration、acceptance test
@@ -505,6 +512,8 @@ end-to-end test
 ---------------
 
 * 生成した公開ツリーを単独リポジトリとして検査する
+* shared acceptance suite は ``sync`` や ``tools.public_sync`` を import せず public 単独で実行する
+* manifest shared root の index/UTF-8 本文漏えい検査は親専有 ``tools/public_sync/tests`` で実行する
 * ``uv.lock`` と共有ファイルが byte-for-byte で一致する
 * ``uv`` による環境再現、全 test、Ruff、Pyright、build、distribution test を実行する
 * wheel と sdist に親専有ファイルが入らないことを確認する

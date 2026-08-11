@@ -16,9 +16,11 @@ Legacy Devenv Retirement Implementation Plan
 ``devenv`` submodule, so remove only the parent gitlink/``.gitmodules`` entry while retaining the private
 remote and verified bundles for rollback.
 
-**Architecture:** evidence collection is separated from deletion. A failing post-retirement contract is
-written only after the evidence gate passes; the deletion commit removes one gitlink and one config section,
-then clean-clone and revert probes prove both forward operation and recovery.
+**Architecture:** evidence collection and approval are separated from deletion by a two-commit handshake.
+The first commit freezes measured evidence, a human approves that exact immutable OID, and a follow-up commit
+records the approval without self-reference. A failing post-retirement contract is written only after both
+commits pass the handshake gate; the deletion commit removes one gitlink and one config section, then
+clean-clone and revert probes prove both forward operation and recovery.
 
 **Tech Stack:** Git submodule/worktree/bundle/revert、Python 3.14、uv、pytest、Dev Containers、
 public sync CLI。
@@ -41,11 +43,13 @@ Task 1: 削除可能性の証拠ゲート
 
 * Create only after successful observations:
   ``tools/devenv_migration/evidence/devenv-retirement.rst``
+* Create only after approval of the evidence commit:
+  ``tools/devenv_migration/evidence/devenv-retirement-approval.rst``
 
 **Interfaces:**
 
 * Consumes: merged Phase 3 ``origin/main``、two Git bundles、three normal sessions
-* Produces: reviewer-readable evidence; otherwise no Git change
+* Produces: immutable measured-evidence commit and a separate approval-record commit; otherwise no deletion
 
 - [ ] **Step 1: Verify Phase 3 is merged and the source worktree is clean**
 
@@ -133,7 +137,7 @@ Task 1: 削除可能性の証拠ゲート
   not permitted. Retain the disposable path through review. Do not add offline-restore logic or rewrite any
   bundle URL in ``.gitmodules``.
 
-- [ ] **Step 5: Write and commit the evidence record**
+- [ ] **Step 5: Write and commit the measured evidence record**
 
   Before creating the evidence worktree, run the exact legacy operational-reference gates below. If any gate
   finds a match, stop and resolve it before creating the worktree. The explanatory text in
@@ -150,7 +154,7 @@ Task 1: 削除可能性の証拠ゲート
        .mcp.json CLAUDE.md opencode.json
 
   Only after all three gates exit 0, create the retirement worktree from ``origin/main``. Then create its
-  evidence directory, write the measurements from Steps 2--4 to the evidence RST, validate it, and commit it
+  evidence directory, write the measurements from Steps 1--4 to the evidence RST, validate it, and commit it
   in this order:
 
   Run:
@@ -168,6 +172,9 @@ Task 1: 削除可能性の証拠ゲート
      git -C .worktrees/retire-legacy-devenv diff --cached --check
      git -C .worktrees/retire-legacy-devenv commit \
        -m "docs: record legacy devenv retirement evidence"
+     evidence_oid="$(git -C .worktrees/retire-legacy-devenv rev-parse HEAD)"
+     test "${#evidence_oid}" -eq 40
+     printf 'Evidence commit awaiting review: %s\n' "$evidence_oid"
 
   The evidence file must contain exactly these top-level headings and, in every section, actual (not
   placeholder) UTC timestamp, 40-digit commit OID, complete command, numeric exit code, and unabridged output:
@@ -190,18 +197,83 @@ Task 1: 削除可能性の証拠ゲート
      Disposable Restore
      ==================
 
-     Review Approval
-     ===============
-
   Include the three normal-session records, two rebuild records, bundle verification records, the
-  disposable-restore record (including the credential-safe private-remote ls-remote result), and reviewer
-  identity/date. ``Review Approval`` must identify the approving reviewer and evidence commit. Do not use
-  prose-only assertions. The evidence directory is created only after the worktree exists, and the evidence
-  file is written only after Steps 2--4 are measured. The evidence commit is a hard gate: a reviewer must
-  approve it before Task 2; missing, incomplete, or invalid evidence means stop.
+  disposable-restore record (including the credential-safe private-remote ls-remote result). Do not include
+  a reviewer decision or claim the evidence file's own commit OID; that OID does not exist until after this
+  commit. Do not use prose-only assertions. The evidence directory is created only after the worktree exists,
+  and the evidence file is written only after Steps 1--4 are measured. This first commit freezes the review
+  subject but does not by itself authorize Task 2.
 
   The worktree-before-evidence ordering is mandatory: create worktree, create directory, write evidence,
   run ``test -s`` and ``uv run python -m docutils --halt=2``, then add, cached diff-check, and commit.
+
+- [ ] **Step 6: USER GATE — approve the immutable evidence commit and record that decision**
+
+  Stop automation after Step 5. Present the exact 40-character ``evidence_oid``, the complete commit, and the
+  parsed evidence file to a human reviewer. Obtain an explicit decision about that OID. If the decision is not
+  ``APPROVED``, or reviewer identity, UTC decision timestamp, or a durable approval artifact reference is
+  missing, do not create an approval record and do not begin Task 2.
+
+  After approval, create ``tools/devenv_migration/evidence/devenv-retirement-approval.rst`` in the retirement
+  worktree with actual values and this exact field contract:
+
+  .. code-block:: rst
+
+     ====================================
+     Devenv Retirement Evidence Approval
+     ====================================
+
+     :Evidence commit: <approved 40-character evidence OID>
+     :Reviewer: <reviewer identity>
+     :Decision: APPROVED
+     :Decision timestamp: <UTC timestamp>
+     :Approval artifact: <durable URL, path, or review identifier>
+
+  The committed record must contain no angle-bracket placeholders. It targets the already immutable evidence
+  commit and need not name its own future commit OID. Validate and commit only the approval record:
+
+  .. code-block:: bash
+
+     cd /workspaces/maatlog/.worktrees/retire-legacy-devenv
+     evidence_oid="$(git rev-parse HEAD)"
+     approval=tools/devenv_migration/evidence/devenv-retirement-approval.rst
+     evidence=tools/devenv_migration/evidence/devenv-retirement.rst
+     git diff --quiet "$evidence_oid" HEAD -- "$evidence"
+     git diff --quiet -- "$evidence"
+     test -s "$approval"
+     ! rg -n '<[^>]+>' "$approval"
+     uv run python -m docutils --halt=2 "$approval"
+     git add "$approval"
+     test "$(git diff --cached --name-only)" = "$approval"
+     git diff --cached --check
+     git commit -m "docs: record approval of devenv retirement evidence"
+
+- [ ] **Step 7: Verify the two-commit handshake before any deletion change**
+
+  Run this gate immediately before Task 2. It proves the approval commit directly follows the evidence
+  commit, cites that exact OID, and leaves the measured evidence blob unchanged:
+
+  .. code-block:: bash
+
+     cd /workspaces/maatlog/.worktrees/retire-legacy-devenv
+     approval_oid="$(git rev-parse HEAD)"
+     approval=tools/devenv_migration/evidence/devenv-retirement-approval.rst
+     evidence=tools/devenv_migration/evidence/devenv-retirement.rst
+     evidence_oid="$(sed -n 's/^:Evidence commit: \([0-9a-f]\{40\}\)$/\1/p' "$approval")"
+     test "${#evidence_oid}" -eq 40
+     test "$(git rev-parse "$approval_oid^")" = "$evidence_oid"
+     git merge-base --is-ancestor "$evidence_oid" "$approval_oid"
+     git diff --quiet "$evidence_oid" "$approval_oid" -- "$evidence"
+     test "$(sed -n 's/^:Decision: //p' "$approval")" = APPROVED
+     rg -n '^:Reviewer: [^[:space:]].*$' "$approval"
+     rg -n '^:Decision timestamp: [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' "$approval"
+     rg -n '^:Approval artifact: [^[:space:]].*$' "$approval"
+     ! rg -n '<[^>]+>' "$approval"
+     test -z "$(git status --porcelain)"
+
+  Every command must exit 0. A rewritten/non-ancestor evidence commit, modified evidence blob, approval record
+  that targets another OID, missing metadata, or dirty worktree blocks deletion. The approval-record commit
+  is not self-referential and does not record ``approval_oid``.
 
 Task 2: Remove only the legacy gitlink and module entry
 =======================================================
@@ -214,7 +286,7 @@ Task 2: Remove only the legacy gitlink and module entry
 
 **Interfaces:**
 
-* Consumes: approved Task 1 evidence
+* Consumes: Task 1's verified measured-evidence and approval-record commits
 * Produces: parent with only the ``public`` submodule and a post-retirement contract
 
 - [ ] **Step 1: Replace the pinned-submodule test with a failing absence contract**
@@ -262,11 +334,12 @@ Task 2: Remove only the legacy gitlink and module entry
 
      git submodule deinit -- devenv
      git rm devenv
-     git config -f .gitmodules --remove-section submodule.devenv
-     git add .gitmodules tools/devenv_migration/tests/test_root_contract.py
+     if git config -f .gitmodules --get-regexp '^submodule\.devenv\.'; then exit 1; fi
+     git add tools/devenv_migration/tests/test_root_contract.py
 
   Do not remove ``.git/modules/devenv`` manually; local metadata is recoverable and irrelevant to fresh clones.
-  Do not alter the ``public`` section.
+  ``git rm`` stages the gitlink deletion and edits/stages ``.gitmodules``; do not run a second
+  ``git config --remove-section`` afterward. Do not alter the ``public`` section.
 
 - [ ] **Step 4: Run focused contracts and inspect deletion scope**
 
@@ -333,7 +406,7 @@ Task 3: Forward and rollback proof after deletion
 - [ ] **Step 3: Prove one-commit rollback in a second disposable worktree**
 
   Create a new worktree from retirement HEAD, revert only the retirement commit without pushing, initialize
-  ``devenv``, and verify the gitlink returns. Do not revert the evidence commit.
+  ``devenv``, and verify the gitlink returns. Do not revert the evidence or approval-record commit.
 
   .. code-block:: bash
 
@@ -357,5 +430,5 @@ Task 3: Forward and rollback proof after deletion
      git log --oneline origin/main..HEAD
      git diff --stat origin/main...HEAD
 
-  Expected: clean branch with evidence and retirement commits only. Push/PR/merge remains a human action;
-  ``usaturn/maatlog-devenv`` remains untouched.
+  Expected: clean branch with the measured-evidence, approval-record, and retirement commits only.
+  Push/PR/merge remains a human action; ``usaturn/maatlog-devenv`` remains untouched.
