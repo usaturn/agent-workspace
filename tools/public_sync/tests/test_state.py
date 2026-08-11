@@ -68,6 +68,18 @@ def test_public_shared_fast_forward_requires_import(repo_pair: RepoPair, manifes
     assert _exit_for(report.state) is ExitCode.ACTION_REQUIRED
 
 
+def test_public_shared_to_public_owned_rename_requires_import(repo_pair: RepoPair, manifest: Manifest) -> None:
+    _sync_parent_shared(repo_pair)
+    repo_pair.git(repo_pair.public_author, "mv", "README.rst", "CONTRIBUTING.md")
+    repo_pair.git(repo_pair.public_author, "commit", "-m", "public: move shared file")
+    repo_pair.git(repo_pair.public_author, "push", "origin", "HEAD:main")
+
+    report = classify_state(repo_pair.parent, manifest)
+
+    assert report.state is SyncState.IMPORT_REQUIRED
+    assert "ack allowed" not in report.reason
+
+
 def test_public_only_fast_forward_requires_ack(repo_pair: RepoPair, manifest: Manifest) -> None:
     _sync_parent_shared(repo_pair)
     repo_pair.commit_public(".github/workflows/ci.yml", "name: public\n")

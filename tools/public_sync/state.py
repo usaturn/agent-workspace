@@ -30,7 +30,7 @@ def unclassified_parent_paths(parent: Path, manifest: Manifest) -> tuple[PurePos
 
 
 def _diff_paths(repo: Path, old_oid: str, new_oid: str) -> tuple[PurePosixPath, ...]:
-    raw = run_git_bytes(repo, "diff", "--name-only", "-z", old_oid, new_oid)
+    raw = run_git_bytes(repo, "diff", "--no-renames", "--name-only", "-z", old_oid, new_oid)
     try:
         return tuple(PurePosixPath(item.decode("utf-8")) for item in raw.split(b"\0") if item)
     except UnicodeDecodeError as error:

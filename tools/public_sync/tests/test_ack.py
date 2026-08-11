@@ -67,6 +67,20 @@ def test_ack_rejects_unimported_shared_differences(repo_pair: RepoPair, manifest
     assert public_oid != before_public
 
 
+def test_ack_rejects_shared_to_public_owned_rename(repo_pair: RepoPair, manifest: Manifest) -> None:
+    _sync_parent_shared_to_public(repo_pair)
+    repo_pair.git(repo_pair.public_author, "mv", "README.rst", "CONTRIBUTING.md")
+    repo_pair.git(repo_pair.public_author, "commit", "-m", "public: move shared file")
+    public_oid = repo_pair.git(repo_pair.public_author, "rev-parse", "HEAD")
+    repo_pair.git(repo_pair.public_author, "push", "origin", "HEAD:main")
+
+    with pytest.raises(UnsafeSyncError, match="unimported shared"):
+        prepare_ack(repo_pair.parent, manifest)
+
+    assert repo_pair.git(repo_pair.public_checkout, "rev-parse", "HEAD") != public_oid
+    assert repo_pair.git(repo_pair.parent, "diff", "--cached", "--name-only") == ""
+
+
 def test_ack_rejects_dirty_parent(repo_pair: RepoPair, manifest: Manifest) -> None:
     _sync_parent_shared_to_public(repo_pair)
     repo_pair.commit_public(".github/workflows/ci.yml", "name: changed\n")
