@@ -25,9 +25,7 @@ def _worktree_path(parent: Path, public_oid: str) -> Path:
     return parent / ".worktrees" / f"public-import-{public_oid[:12]}"
 
 
-def test_import_prepares_only_a_local_parent_worktree(
-    repo_pair: RepoPair, manifest: Manifest
-) -> None:
+def test_import_prepares_only_a_local_parent_worktree(repo_pair: RepoPair, manifest: Manifest) -> None:
     _sync_parent_shared_to_origin(repo_pair)
     repo_pair.commit_parent("docs_draft/private-note.txt", "parent only\n")
     repo_pair.git(repo_pair.parent, "push", "origin", "HEAD:main")
@@ -47,31 +45,20 @@ def test_import_prepares_only_a_local_parent_worktree(
     assert prepared.target_oid == public_oid
     assert PurePosixPath("README.rst") in prepared.staged_paths
     assert PurePosixPath("public") in prepared.staged_paths
-    assert repo_pair.git(
-        prepared.path, "diff", "--cached", "--name-only"
-    ).splitlines() == ["README.rst", "public"]
+    assert repo_pair.git(prepared.path, "diff", "--cached", "--name-only").splitlines() == ["README.rst", "public"]
     assert (prepared.path / "README.rst").read_text() == "from public\n"
-    assert (prepared.path / "docs_draft" / "private-note.txt").read_text() == (
-        "parent only\n"
-    )
-    assert "docs_draft/private-note.txt" not in repo_pair.git(
-        prepared.path, "diff", "--cached", "--name-only"
-    )
+    assert (prepared.path / "docs_draft" / "private-note.txt").read_text() == ("parent only\n")
+    assert "docs_draft/private-note.txt" not in repo_pair.git(prepared.path, "diff", "--cached", "--name-only")
     # No commit created on the import branch or parent.
     assert repo_pair.git(prepared.path, "rev-parse", "HEAD") == before_parent
     assert repo_pair.parent_head() == before_parent
     assert repo_pair.remote_refs() == before_remote
-    assert (
-        repo_pair.git(repo_pair.public_checkout, "rev-parse", "HEAD")
-        == before_public_head
-    )
+    assert repo_pair.git(repo_pair.public_checkout, "rev-parse", "HEAD") == before_public_head
     # Existing checkouts unchanged (parent still on original shared content).
     assert (repo_pair.parent / "README.rst").read_text() == "public initial\n"
 
 
-def test_import_conflict_creates_no_branch_or_worktree(
-    repo_pair: RepoPair, manifest: Manifest
-) -> None:
+def test_import_conflict_creates_no_branch_or_worktree(repo_pair: RepoPair, manifest: Manifest) -> None:
     _sync_parent_shared_to_origin(repo_pair)
     repo_pair.commit_parent("README.rst", "parent side\n")
     repo_pair.git(repo_pair.parent, "push", "origin", "HEAD:main")
@@ -94,9 +81,7 @@ def test_import_conflict_creates_no_branch_or_worktree(
     assert repo_pair.remote_refs() == before_remote
 
 
-def test_import_public_only_changes_require_ack(
-    repo_pair: RepoPair, manifest: Manifest
-) -> None:
+def test_import_public_only_changes_require_ack(repo_pair: RepoPair, manifest: Manifest) -> None:
     _sync_parent_shared_to_origin(repo_pair)
     public_oid = repo_pair.commit_public("CONTRIBUTING.md", "please contribute\n")
 
@@ -113,9 +98,7 @@ def test_import_public_only_changes_require_ack(
     assert repo_pair.remote_refs() == before_remote
 
 
-def test_import_rejects_dirty_parent(
-    repo_pair: RepoPair, manifest: Manifest
-) -> None:
+def test_import_rejects_dirty_parent(repo_pair: RepoPair, manifest: Manifest) -> None:
     _sync_parent_shared_to_origin(repo_pair)
     repo_pair.commit_public("README.rst", "from public\n")
     (repo_pair.parent / "README.rst").write_text("dirty parent\n")
@@ -124,9 +107,7 @@ def test_import_rejects_dirty_parent(
         prepare_import(repo_pair.parent, manifest)
 
 
-def test_import_rejects_dirty_public_checkout(
-    repo_pair: RepoPair, manifest: Manifest
-) -> None:
+def test_import_rejects_dirty_public_checkout(repo_pair: RepoPair, manifest: Manifest) -> None:
     _sync_parent_shared_to_origin(repo_pair)
     repo_pair.commit_public("README.rst", "from public\n")
     (repo_pair.public_checkout / "README.rst").write_text("dirty public\n")
@@ -135,9 +116,7 @@ def test_import_rejects_dirty_public_checkout(
         prepare_import(repo_pair.parent, manifest)
 
 
-def test_import_rejects_unclassified_parent_paths_before_remote(
-    repo_pair: RepoPair, manifest: Manifest
-) -> None:
+def test_import_rejects_unclassified_parent_paths_before_remote(repo_pair: RepoPair, manifest: Manifest) -> None:
     """Ownership gate matches classify_state: no worktree when parent has unknown paths."""
     _sync_parent_shared_to_origin(repo_pair)
     repo_pair.commit_parent("scripts/release-private.sh", "private\n")
@@ -160,9 +139,7 @@ def test_import_rejects_unclassified_parent_paths_before_remote(
     assert repo_pair.remote_refs() == before_remote
 
 
-def test_import_rejects_non_fast_forward_as_unsafe(
-    repo_pair: RepoPair, manifest: Manifest
-) -> None:
+def test_import_rejects_non_fast_forward_as_unsafe(repo_pair: RepoPair, manifest: Manifest) -> None:
     _sync_parent_shared_to_origin(repo_pair)
     # Rewrite public main so origin/main is not a descendant of the gitlink.
     repo_pair.git(repo_pair.public_author, "checkout", "--orphan", "rewrite")
@@ -170,9 +147,7 @@ def test_import_rejects_non_fast_forward_as_unsafe(
     repo_pair.git(repo_pair.public_author, "add", "README.rst")
     repo_pair.git(repo_pair.public_author, "commit", "-m", "public: rewrite")
     public_oid = repo_pair.git(repo_pair.public_author, "rev-parse", "HEAD")
-    repo_pair.git(
-        repo_pair.public_author, "push", "--force", "origin", "HEAD:main"
-    )
+    repo_pair.git(repo_pair.public_author, "push", "--force", "origin", "HEAD:main")
 
     with pytest.raises(UnsafeSyncError, match="fast-forward|diverged"):
         prepare_import(repo_pair.parent, manifest)

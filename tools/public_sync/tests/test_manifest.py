@@ -10,18 +10,10 @@ def test_repository_manifest_classifies_exact_paths() -> None:
     manifest = load_manifest(Path("sync/public-files.toml"))
     assert manifest.public_remote == "https://github.com/usaturn/maatlog.git"
     assert manifest.public_path == PurePosixPath("public")
-    assert manifest.classify(
-        PurePosixPath("src/maatlog/config.py"), RepositorySide.PUBLIC
-    ) is Ownership.SHARED
-    assert manifest.classify(
-        PurePosixPath(".github/workflows/ci.yml"), RepositorySide.PUBLIC
-    ) is Ownership.PUBLIC
-    assert manifest.classify(
-        PurePosixPath(".github/workflows/ci.yml"), RepositorySide.PARENT
-    ) is Ownership.PARENT
-    assert manifest.classify(
-        PurePosixPath(".agents/skills/x/SKILL.md"), RepositorySide.PARENT
-    ) is Ownership.PARENT
+    assert manifest.classify(PurePosixPath("src/maatlog/config.py"), RepositorySide.PUBLIC) is Ownership.SHARED
+    assert manifest.classify(PurePosixPath(".github/workflows/ci.yml"), RepositorySide.PUBLIC) is Ownership.PUBLIC
+    assert manifest.classify(PurePosixPath(".github/workflows/ci.yml"), RepositorySide.PARENT) is Ownership.PARENT
+    assert manifest.classify(PurePosixPath(".agents/skills/x/SKILL.md"), RepositorySide.PARENT) is Ownership.PARENT
     assert manifest.classify(PurePosixPath("unknown.txt"), RepositorySide.PUBLIC) is None
 
 

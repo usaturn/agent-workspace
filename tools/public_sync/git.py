@@ -27,10 +27,7 @@ def run_git(repo: Path, *args: str) -> str:
     result = run_git_result(repo, *args)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()
-        raise RepositoryError(
-            f"git {' '.join(args)} failed in {repo} "
-            f"(exit {result.returncode}): {detail}"
-        )
+        raise RepositoryError(f"git {' '.join(args)} failed in {repo} (exit {result.returncode}): {detail}")
     return result.stdout.rstrip("\n")
 
 
@@ -42,13 +39,8 @@ def run_git_bytes(repo: Path, *args: str) -> bytes:
         capture_output=True,
     )
     if result.returncode != 0:
-        detail = (result.stderr or result.stdout or b"").decode(
-            "utf-8", errors="replace"
-        ).strip()
-        raise RepositoryError(
-            f"git {' '.join(args)} failed in {repo} "
-            f"(exit {result.returncode}): {detail}"
-        )
+        detail = (result.stderr or result.stdout or b"").decode("utf-8", errors="replace").strip()
+        raise RepositoryError(f"git {' '.join(args)} failed in {repo} (exit {result.returncode}): {detail}")
     return result.stdout
 
 
@@ -69,18 +61,13 @@ def gitlink_oid(parent: Path, relative: PurePosixPath) -> str:
 
 
 def is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
-    result = run_git_result(
-        repo, "merge-base", "--is-ancestor", ancestor, descendant
-    )
+    result = run_git_result(repo, "merge-base", "--is-ancestor", ancestor, descendant)
     if result.returncode == 0:
         return True
     if result.returncode == 1:
         return False
     detail = (result.stderr or result.stdout or "").strip()
-    raise RepositoryError(
-        f"git merge-base --is-ancestor failed in {repo} "
-        f"(exit {result.returncode}): {detail}"
-    )
+    raise RepositoryError(f"git merge-base --is-ancestor failed in {repo} (exit {result.returncode}): {detail}")
 
 
 def add_worktree(
@@ -116,21 +103,14 @@ def read_public_refs(
 
     remote_url = run_git(checkout, "remote", "get-url", "origin")
     if remote_url != expected_remote:
-        raise RepositoryError(
-            f"remote URL mismatch: got {remote_url!r}, expected {expected_remote!r}"
-        )
+        raise RepositoryError(f"remote URL mismatch: got {remote_url!r}, expected {expected_remote!r}")
 
     symbolic = run_git_result(checkout, "symbolic-ref", "-q", "HEAD")
     if symbolic.returncode == 0:
-        raise RepositoryError(
-            f"public checkout must be detached HEAD, got {symbolic.stdout.strip()!r}"
-        )
+        raise RepositoryError(f"public checkout must be detached HEAD, got {symbolic.stdout.strip()!r}")
     if symbolic.returncode != 1:
         detail = (symbolic.stderr or symbolic.stdout or "").strip()
-        raise RepositoryError(
-            f"git symbolic-ref -q HEAD failed in {checkout} "
-            f"(exit {symbolic.returncode}): {detail}"
-        )
+        raise RepositoryError(f"git symbolic-ref -q HEAD failed in {checkout} (exit {symbolic.returncode}): {detail}")
 
     ensure_clean(checkout)
 

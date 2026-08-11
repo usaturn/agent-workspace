@@ -39,13 +39,9 @@ def test_single_path_merge_matrix(
     expected: Blob | None,
     reason: str | None,
 ) -> None:
-    result = merge_snapshots(
-        snapshot_for(base), snapshot_for(ours), snapshot_for(theirs)
-    )
+    result = merge_snapshots(snapshot_for(base), snapshot_for(ours), snapshot_for(theirs))
     assert result.snapshot.entries.get(PurePosixPath("README.rst")) == expected
-    assert tuple(conflict.reason for conflict in result.conflicts) == (
-        () if reason is None else (reason,)
-    )
+    assert tuple(conflict.reason for conflict in result.conflicts) == (() if reason is None else (reason,))
 
 
 def test_disjoint_utf8_text_edits_merge_cleanly() -> None:
@@ -55,9 +51,7 @@ def test_disjoint_utf8_text_edits_merge_cleanly() -> None:
     ours = B("ONE\nmiddle\ntwo\n")
     theirs = B("one\nmiddle\nTWO\n")
 
-    result = merge_snapshots(
-        snapshot_for(base), snapshot_for(ours), snapshot_for(theirs)
-    )
+    result = merge_snapshots(snapshot_for(base), snapshot_for(ours), snapshot_for(theirs))
 
     assert result.conflicts == ()
     merged = result.snapshot.entries[PurePosixPath("README.rst")]
@@ -71,9 +65,7 @@ def test_clean_merge_keeps_rst_section_underlines() -> None:
     ours = B("Title\n=======\n\nLINE ONE\nmiddle\nline two\n")
     theirs = B("Title\n=======\n\nline one\nmiddle\nLINE TWO\n")
 
-    result = merge_snapshots(
-        snapshot_for(base), snapshot_for(ours), snapshot_for(theirs)
-    )
+    result = merge_snapshots(snapshot_for(base), snapshot_for(ours), snapshot_for(theirs))
 
     assert result.conflicts == ()
     merged = result.snapshot.entries[PurePosixPath("README.rst")]
@@ -86,14 +78,10 @@ def test_same_line_edit_is_content_conflict() -> None:
     ours = B("ours line\n")
     theirs = B("theirs line\n")
 
-    result = merge_snapshots(
-        snapshot_for(base), snapshot_for(ours), snapshot_for(theirs)
-    )
+    result = merge_snapshots(snapshot_for(base), snapshot_for(ours), snapshot_for(theirs))
 
     assert PurePosixPath("README.rst") not in result.snapshot.entries
-    assert result.conflicts == (
-        MergeConflict(PurePosixPath("README.rst"), "content"),
-    )
+    assert result.conflicts == (MergeConflict(PurePosixPath("README.rst"), "content"),)
 
 
 def test_fake_merge_file_returncode_2_is_content_conflict_without_markers() -> None:
@@ -102,9 +90,7 @@ def test_fake_merge_file_returncode_2_is_content_conflict_without_markers() -> N
     theirs = B("theirs\n")
     marker_output = b"<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n"
 
-    def fake_runner(
-        ours_path: Path, base_path: Path, theirs_path: Path
-    ) -> subprocess.CompletedProcess[bytes]:
+    def fake_runner(ours_path: Path, base_path: Path, theirs_path: Path) -> subprocess.CompletedProcess[bytes]:
         assert ours_path.read_bytes() == b"ours\n"
         assert base_path.read_bytes() == b"base\n"
         assert theirs_path.read_bytes() == b"theirs\n"
@@ -122,9 +108,7 @@ def test_fake_merge_file_returncode_2_is_content_conflict_without_markers() -> N
         run_merge_file=fake_runner,
     )
 
-    assert result.conflicts == (
-        MergeConflict(PurePosixPath("README.rst"), "content"),
-    )
+    assert result.conflicts == (MergeConflict(PurePosixPath("README.rst"), "content"),)
     assert PurePosixPath("README.rst") not in result.snapshot.entries
     for blob in result.snapshot.entries.values():
         assert b"<<<<<<<" not in blob.data

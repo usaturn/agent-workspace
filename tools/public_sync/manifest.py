@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import tomllib
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, cast
 
 from tools.public_sync.model import Manifest
 
@@ -16,28 +16,23 @@ class ManifestError(ValueError):
 
 def _normalize(raw: str) -> PurePosixPath:
     path = PurePosixPath(raw)
-    if (
-        not raw
-        or not path.parts
-        or path.is_absolute()
-        or any(part in {"", ".", ".."} for part in path.parts)
-    ):
+    if not raw or not path.parts or path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
         raise ManifestError(f"unsafe path: {raw!r}")
     return path
 
 
-def _require_str(value: Any, key: str) -> str:
+def _require_str(value: object, key: str) -> str:
     if not isinstance(value, str):
         raise ManifestError(f"{key} must be a string")
     return value
 
 
-def _parse_path_list(raw: Any, key: str) -> tuple[PurePosixPath, ...]:
+def _parse_path_list(raw: object, key: str) -> tuple[PurePosixPath, ...]:
     if not isinstance(raw, list):
         raise ManifestError(f"paths.{key} must be an array of strings")
     paths: list[PurePosixPath] = []
     seen: set[PurePosixPath] = set()
-    for item in raw:
+    for item in cast(list[object], raw):
         if not isinstance(item, str):
             raise ManifestError(f"paths.{key} must be an array of strings")
         path = _normalize(item)
@@ -60,9 +55,7 @@ def _reject_cross_ownership_overlap(
 ) -> None:
     for left_path in left:
         for right_path in right:
-            if _is_ancestor_or_equal(left_path, right_path) or _is_ancestor_or_equal(
-                right_path, left_path
-            ):
+            if _is_ancestor_or_equal(left_path, right_path) or _is_ancestor_or_equal(right_path, left_path):
                 raise ManifestError(
                     f"ownership overlap between {left_name} and {right_name}: "
                     f"{left_path.as_posix()!r} vs {right_path.as_posix()!r}"
@@ -80,9 +73,7 @@ def load_manifest(path: Path) -> Manifest:
     except tomllib.TOMLDecodeError as exc:
         raise ManifestError(f"invalid TOML: {exc}") from exc
 
-    if not isinstance(data, dict):
-        raise ManifestError("manifest root must be a table")
-
+    # tomllib root values are always tables (dict[str, Any] in typeshed).
     unknown = set(data) - _TOP_LEVEL_KEYS
     if unknown:
         raise ManifestError(f"unknown top-level keys: {sorted(unknown)}")
@@ -99,9 +90,10 @@ def load_manifest(path: Path) -> Manifest:
     public_remote = _require_str(data["public_remote"], "public_remote")
     public_path = _normalize(_require_str(data["public_path"], "public_path"))
 
-    paths = data["paths"]
-    if not isinstance(paths, dict):
+    paths_raw: object = data["paths"]
+    if not isinstance(paths_raw, dict):
         raise ManifestError("paths must be a table")
+    paths = cast(dict[str, Any], paths_raw)
     unknown_paths = set(paths) - _PATH_SECTION_KEYS
     if unknown_paths:
         raise ManifestError(f"unknown paths keys: {sorted(unknown_paths)}")

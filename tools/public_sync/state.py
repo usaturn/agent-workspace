@@ -20,42 +20,24 @@ from tools.public_sync.model import (
 from tools.public_sync.snapshot import snapshot_commit, snapshot_worktree
 
 
-def unclassified_parent_paths(
-    parent: Path, manifest: Manifest
-) -> tuple[PurePosixPath, ...]:
+def unclassified_parent_paths(parent: Path, manifest: Manifest) -> tuple[PurePosixPath, ...]:
     raw = run_git_bytes(parent, "ls-files", "-z", "--cached")
     try:
-        paths = tuple(
-            PurePosixPath(item.decode("utf-8"))
-            for item in raw.split(b"\0")
-            if item
-        )
+        paths = tuple(PurePosixPath(item.decode("utf-8")) for item in raw.split(b"\0") if item)
     except UnicodeDecodeError as error:
         raise RepositoryError("tracked path is not UTF-8") from error
-    return tuple(
-        sorted(
-            path
-            for path in paths
-            if manifest.classify(path, RepositorySide.PARENT) is None
-        )
-    )
+    return tuple(sorted(path for path in paths if manifest.classify(path, RepositorySide.PARENT) is None))
 
 
 def _diff_paths(repo: Path, old_oid: str, new_oid: str) -> tuple[PurePosixPath, ...]:
     raw = run_git_bytes(repo, "diff", "--name-only", "-z", old_oid, new_oid)
     try:
-        return tuple(
-            PurePosixPath(item.decode("utf-8"))
-            for item in raw.split(b"\0")
-            if item
-        )
+        return tuple(PurePosixPath(item.decode("utf-8")) for item in raw.split(b"\0") if item)
     except UnicodeDecodeError as error:
         raise RepositoryError("diff path is not UTF-8") from error
 
 
-def _classify_public_change(
-    path: PurePosixPath, manifest: Manifest
-) -> Ownership | None:
+def _classify_public_change(path: PurePosixPath, manifest: Manifest) -> Ownership | None:
     """Return ownership of a path that appears in the public history delta.
 
     Shared and public-owned paths are allowed. Parent-owned or unclassified
@@ -121,10 +103,7 @@ def classify_state(parent: Path, manifest: Manifest) -> StateReport:
             refs=refs,
             parent_digest=parent_digest,
             public_digest=public_digest,
-            reason=(
-                f"public origin/main is not a fast-forward of gitlink "
-                f"({p0[:12]}..{p1[:12]} diverged)"
-            ),
+            reason=(f"public origin/main is not a fast-forward of gitlink ({p0[:12]}..{p1[:12]} diverged)"),
         )
 
     changed = _diff_paths(public_checkout, p0, p1)
@@ -147,10 +126,7 @@ def classify_state(parent: Path, manifest: Manifest) -> StateReport:
             refs=refs,
             parent_digest=parent_digest,
             public_digest=public_digest,
-            reason=(
-                "public advance includes unclassified or parent-owned paths: "
-                f"{_format_path_list(ordered)}"
-            ),
+            reason=(f"public advance includes unclassified or parent-owned paths: {_format_path_list(ordered)}"),
         )
 
     if has_shared:
@@ -159,10 +135,7 @@ def classify_state(parent: Path, manifest: Manifest) -> StateReport:
             refs=refs,
             parent_digest=parent_digest,
             public_digest=public_digest,
-            reason=(
-                f"public origin/main is a fast-forward of gitlink "
-                f"with shared changes ({p0[:12]}..{p1[:12]})"
-            ),
+            reason=(f"public origin/main is a fast-forward of gitlink with shared changes ({p0[:12]}..{p1[:12]})"),
         )
 
     # Public-owned changes only (or empty path list after rename edge cases).
@@ -171,10 +144,7 @@ def classify_state(parent: Path, manifest: Manifest) -> StateReport:
         f"with public-owned changes only ({p0[:12]}..{p1[:12]}); ack allowed"
     )
     if not has_public_only:
-        reason = (
-            f"public origin/main is a fast-forward of gitlink "
-            f"({p0[:12]}..{p1[:12]}); ack allowed"
-        )
+        reason = f"public origin/main is a fast-forward of gitlink ({p0[:12]}..{p1[:12]}); ack allowed"
     return StateReport(
         state=SyncState.IMPORT_REQUIRED,
         refs=refs,

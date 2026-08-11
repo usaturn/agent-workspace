@@ -9,9 +9,7 @@ from tempfile import TemporaryDirectory
 from tools.public_sync.git import RepositoryError
 from tools.public_sync.snapshot import Blob, Snapshot
 
-MergeFileRunner = Callable[
-    [Path, Path, Path], subprocess.CompletedProcess[bytes]
-]
+MergeFileRunner = Callable[[Path, Path, Path], subprocess.CompletedProcess[bytes]]
 
 # Only git conflict openers — bare "=======" must not match RST section underlines.
 _CONFLICT_MARKER_PREFIXES = (b"<<<<<<<", b"|||||||")
@@ -46,9 +44,7 @@ def _contains_conflict_markers(data: bytes) -> bool:
     return False
 
 
-def _default_run_merge_file(
-    ours_path: Path, base_path: Path, theirs_path: Path
-) -> subprocess.CompletedProcess[bytes]:
+def _default_run_merge_file(ours_path: Path, base_path: Path, theirs_path: Path) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
         [
             "git",
@@ -83,21 +79,13 @@ def _merge_text_with_git(
         result = run_merge_file(ours_path, base_path, theirs_path)
 
     if result.returncode < 0 or result.returncode >= 128:
-        detail = (result.stderr or result.stdout or b"").decode(
-            "utf-8", errors="replace"
-        ).strip()
-        raise RepositoryError(
-            f"git merge-file failed for {path.as_posix()} "
-            f"(exit {result.returncode}): {detail}"
-        )
+        detail = (result.stderr or result.stdout or b"").decode("utf-8", errors="replace").strip()
+        raise RepositoryError(f"git merge-file failed for {path.as_posix()} (exit {result.returncode}): {detail}")
 
     if result.returncode == 0:
         merged = result.stdout
         if _contains_conflict_markers(merged):
-            raise RepositoryError(
-                f"git merge-file returned 0 with conflict markers for "
-                f"{path.as_posix()}"
-            )
+            raise RepositoryError(f"git merge-file returned 0 with conflict markers for {path.as_posix()}")
         return Blob(mode=ours.mode, data=merged)
 
     # 1..127: conflict count — discard marker-bearing stdout (fail-closed)
@@ -116,9 +104,7 @@ def _merge_changed_on_both_sides(
         if ours is not None and theirs is not None:
             return MergeConflict(path=path, reason="add-add")
         # One side added, the other absent is a fast-path elsewhere.
-        raise RepositoryError(
-            f"unexpected add/absent pair for {path.as_posix()}"
-        )
+        raise RepositoryError(f"unexpected add/absent pair for {path.as_posix()}")
 
     if ours is None or theirs is None:
         return MergeConflict(path=path, reason="delete-modify")
@@ -145,9 +131,7 @@ def merge_snapshots(
     the result snapshot (fail-closed).
     """
     runner = run_merge_file or _default_run_merge_file
-    paths = sorted(
-        set(base.entries) | set(ours.entries) | set(theirs.entries)
-    )
+    paths = sorted(set(base.entries) | set(ours.entries) | set(theirs.entries))
     merged_entries: dict[PurePosixPath, Blob] = {}
     conflicts: list[MergeConflict] = []
 
@@ -163,9 +147,7 @@ def merge_snapshots(
         elif theirs_blob == base_blob:
             merged = ours_blob
         else:
-            merged = _merge_changed_on_both_sides(
-                path, base_blob, ours_blob, theirs_blob, runner
-            )
+            merged = _merge_changed_on_both_sides(path, base_blob, ours_blob, theirs_blob, runner)
 
         if isinstance(merged, MergeConflict):
             conflicts.append(merged)

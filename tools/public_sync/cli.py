@@ -23,6 +23,7 @@ from tools.public_sync.operations import (
     MergeConflictError,
     UnsafeSyncError,
 )
+from tools.public_sync.safety import ScannerUnavailableError, SecretLeakError
 from tools.public_sync.snapshot import UnsafeEntryError
 from tools.public_sync.state import classify_state
 
@@ -52,10 +53,7 @@ else:
     prepare_ack = _ops.prepare_ack
 
 _DEFAULT_MANIFEST = Path("sync/public-files.toml")
-_VERIFY_NEXT = (
-    "Run ./scripts/ci/verify.sh full in the prepared worktree, "
-    "review, commit, and push manually."
-)
+_VERIFY_NEXT = "Run ./scripts/ci/verify.sh full in the prepared worktree, review, commit, and push manually."
 _ACK_NEXT = "gitlink を commit してから status/export を再実行"
 
 
@@ -103,9 +101,7 @@ def _status_payload(report: StateReport) -> dict[str, Any]:
     return {
         "state": report.state.value,
         "gitlink": report.refs.gitlink_oid if report.refs is not None else None,
-        "public_head": (
-            report.refs.remote_main_oid if report.refs is not None else None
-        ),
+        "public_head": (report.refs.remote_main_oid if report.refs is not None else None),
         "reason": report.reason,
         "next_action": _next_action_for(report),
     }
@@ -143,9 +139,7 @@ def _operation_payload_from_prepared(
     }
 
 
-def _operation_payload_from_ack(
-    parent: Path, result: AckResult, *, base_oid: str | None
-) -> dict[str, Any]:
+def _operation_payload_from_ack(parent: Path, result: AckResult, *, base_oid: str | None) -> dict[str, Any]:
     branch_result = subprocess.run(
         ["git", "branch", "--show-current"],
         cwd=parent,
@@ -169,9 +163,7 @@ def _cmd_import(parent: Path) -> ExitCode:
     manifest = load_manifest(_manifest_path(parent))
     prepared = prepare_import(parent, manifest)
     cleanup = _import_cleanup(prepared.path)
-    _print_json(
-        _operation_payload_from_prepared("import", prepared, cleanup=cleanup)
-    )
+    _print_json(_operation_payload_from_prepared("import", prepared, cleanup=cleanup))
     return ExitCode.OK
 
 
@@ -179,9 +171,7 @@ def _cmd_export(parent: Path) -> ExitCode:
     manifest = load_manifest(_manifest_path(parent))
     prepared = prepare_export(parent, manifest)
     cleanup = _export_cleanup(parent, manifest.public_path, prepared.path)
-    _print_json(
-        _operation_payload_from_prepared("export", prepared, cleanup=cleanup)
-    )
+    _print_json(_operation_payload_from_prepared("export", prepared, cleanup=cleanup))
     return ExitCode.OK
 
 
@@ -232,9 +222,12 @@ def run_cli(argv: list[str] | None = None, *, parent: Path | None = None) -> Exi
     except AckRequired as error:
         print(f"error: {error}", file=sys.stderr)
         return ExitCode.ACTION_REQUIRED
-    except (MergeConflictError, UnsafeSyncError) as error:
+    except (MergeConflictError, UnsafeSyncError, SecretLeakError) as error:
         print(f"error: {error}", file=sys.stderr)
         return ExitCode.UNSAFE
+    except ScannerUnavailableError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return ExitCode.ENVIRONMENT
     except (ManifestError, RepositoryError, UnsafeEntryError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return ExitCode.ENVIRONMENT

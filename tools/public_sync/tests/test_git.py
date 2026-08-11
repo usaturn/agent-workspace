@@ -19,9 +19,7 @@ from tools.public_sync.tests.conftest import RepoPair
 
 
 def test_reads_matching_gitlink_checkout_and_remote(repo_pair: RepoPair) -> None:
-    refs = read_public_refs(
-        repo_pair.parent, Path("public"), repo_pair.public_remote.as_uri()
-    )
+    refs = read_public_refs(repo_pair.parent, Path("public"), repo_pair.public_remote.as_uri())
     assert refs.gitlink_oid == repo_pair.public_oid
     assert refs.checkout_oid == repo_pair.public_oid
     assert refs.remote_main_oid == repo_pair.public_oid
@@ -37,31 +35,23 @@ def test_rejects_wrong_remote(repo_pair: RepoPair) -> None:
         "https://example.invalid/x.git",
     )
     with pytest.raises(RepositoryError, match="remote URL"):
-        read_public_refs(
-            repo_pair.parent, Path("public"), repo_pair.public_remote.as_uri()
-        )
+        read_public_refs(repo_pair.parent, Path("public"), repo_pair.public_remote.as_uri())
 
 
 def test_rejects_dirty_public_checkout(repo_pair: RepoPair) -> None:
     (repo_pair.public_checkout / "README.rst").write_text("dirty")
     with pytest.raises(RepositoryError, match="dirty"):
-        read_public_refs(
-            repo_pair.parent, Path("public"), repo_pair.public_remote.as_uri()
-        )
+        read_public_refs(repo_pair.parent, Path("public"), repo_pair.public_remote.as_uri())
 
 
 def test_rejects_attached_public_head(repo_pair: RepoPair) -> None:
     repo_pair.git(repo_pair.public_checkout, "checkout", "main")
     with pytest.raises(RepositoryError, match="detached"):
-        read_public_refs(
-            repo_pair.parent, Path("public"), repo_pair.public_remote.as_uri()
-        )
+        read_public_refs(repo_pair.parent, Path("public"), repo_pair.public_remote.as_uri())
 
 
 def test_gitlink_oid_parses_submodule_entry(repo_pair: RepoPair) -> None:
-    assert (
-        gitlink_oid(repo_pair.parent, PurePosixPath("public")) == repo_pair.public_oid
-    )
+    assert gitlink_oid(repo_pair.parent, PurePosixPath("public")) == repo_pair.public_oid
 
 
 def test_gitlink_oid_rejects_regular_tree_entry(repo_pair: RepoPair) -> None:
@@ -72,9 +62,7 @@ def test_gitlink_oid_rejects_regular_tree_entry(repo_pair: RepoPair) -> None:
 
 def test_read_public_refs_fetches_advanced_main(repo_pair: RepoPair) -> None:
     advanced = repo_pair.commit_public("README.rst", "advanced\n")
-    refs = read_public_refs(
-        repo_pair.parent, Path("public"), repo_pair.public_remote.as_uri()
-    )
+    refs = read_public_refs(repo_pair.parent, Path("public"), repo_pair.public_remote.as_uri())
     assert refs.gitlink_oid == repo_pair.public_oid
     assert refs.checkout_oid == repo_pair.public_oid
     assert refs.remote_main_oid == advanced

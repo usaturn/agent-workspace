@@ -52,11 +52,7 @@ def _parse_path(raw: bytes, context: str) -> PurePosixPath:
     except UnicodeDecodeError as error:
         raise UnsafeEntryError(f"{context} is not UTF-8") from error
     path = PurePosixPath(text)
-    if (
-        not text
-        or path.is_absolute()
-        or any(part in {"", ".", ".."} for part in path.parts)
-    ):
+    if not text or path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
         raise UnsafeEntryError(f"unsafe path: {text!r}")
     return path
 
@@ -86,9 +82,7 @@ def _read_regular_file(repo: Path, relative: PurePosixPath) -> bytes:
     return path.read_bytes()
 
 
-def snapshot_worktree(
-    repo: Path, shared_roots: tuple[PurePosixPath, ...]
-) -> Snapshot:
+def snapshot_worktree(repo: Path, shared_roots: tuple[PurePosixPath, ...]) -> Snapshot:
     if not shared_roots:
         return Snapshot({})
 
@@ -152,9 +146,7 @@ def snapshot_commit(
         mode_text, kind, blob_oid = parts
         path = _parse_path(path_bytes, "tree path")
         if kind != "blob":
-            raise UnsafeEntryError(
-                f"unsupported tree entry {kind} at {path.as_posix()}"
-            )
+            raise UnsafeEntryError(f"unsupported tree entry {kind} at {path.as_posix()}")
         mode = _mode_from_git(mode_text, path)
         data = run_git_bytes(repo, "cat-file", "blob", blob_oid)
         entries[path] = Blob(mode=mode, data=data)
@@ -169,9 +161,7 @@ def _bounded_path(destination: Path, relative: PurePosixPath) -> Path:
     try:
         target.relative_to(dest)
     except ValueError as error:
-        raise UnsafeEntryError(
-            f"path escapes destination: {relative.as_posix()}"
-        ) from error
+        raise UnsafeEntryError(f"path escapes destination: {relative.as_posix()}") from error
     return target
 
 
@@ -188,9 +178,7 @@ def _remove_root(destination: Path, root: PurePosixPath) -> None:
     raise UnsafeEntryError(f"cannot remove special path: {root.as_posix()}")
 
 
-def _entry_belongs_to_roots(
-    path: PurePosixPath, shared_roots: tuple[PurePosixPath, ...]
-) -> bool:
+def _entry_belongs_to_roots(path: PurePosixPath, shared_roots: tuple[PurePosixPath, ...]) -> bool:
     return any(path == root or root in path.parents for root in shared_roots)
 
 
@@ -201,13 +189,9 @@ def materialize(
 ) -> None:
     for path, blob in snapshot.entries.items():
         if blob.mode not in _ALLOWED_BLOB_MODES:
-            raise UnsafeEntryError(
-                f"unsafe mode for {path.as_posix()}: {blob.mode:o}"
-            )
+            raise UnsafeEntryError(f"unsafe mode for {path.as_posix()}: {blob.mode:o}")
         if not _entry_belongs_to_roots(path, shared_roots):
-            raise UnsafeEntryError(
-                f"snapshot path outside shared roots: {path.as_posix()}"
-            )
+            raise UnsafeEntryError(f"snapshot path outside shared roots: {path.as_posix()}")
 
     for root in shared_roots:
         _remove_root(destination, root)

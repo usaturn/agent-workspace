@@ -19,9 +19,7 @@ class RepoPair:
     public_oid: str
 
     def git(self, repo: Path, *args: str) -> str:
-        return subprocess.run(
-            ["git", *args], cwd=repo, check=True, text=True, capture_output=True
-        ).stdout.strip()
+        return subprocess.run(["git", *args], cwd=repo, check=True, text=True, capture_output=True).stdout.strip()
 
     def parent_head(self) -> str:
         return self.git(self.parent, "rev-parse", "HEAD")
@@ -167,9 +165,7 @@ def repo_pair(tmp_path: Path) -> RepoPair:
     )
     pair.git(parent, "remote", "add", "origin", parent_remote.as_uri())
     pair.git(parent, "push", "-u", "origin", "HEAD:main")
-    assert pair.git(parent, "rev-parse", "HEAD") == pair.git(
-        parent, "rev-parse", "origin/main"
-    )
+    assert pair.git(parent, "rev-parse", "HEAD") == pair.git(parent, "rev-parse", "origin/main")
     return pair
 
 

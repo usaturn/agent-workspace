@@ -214,9 +214,7 @@ def test_import_merge_conflict_exits_three(
     from tools.public_sync.operations import MergeConflictError
 
     def prepare_import(_parent: Path, _manifest: Manifest) -> PreparedWorktree:
-        raise MergeConflictError(
-            (MergeConflict(PurePosixPath("README.rst"), "content"),)
-        )
+        raise MergeConflictError((MergeConflict(PurePosixPath("README.rst"), "content"),))
 
     monkeypatch.setattr(cli_mod, "prepare_import", prepare_import)
     _install_manifest(cli_repo, cli_repo.public_remote.as_uri())
@@ -339,9 +337,7 @@ def test_export_existing_worktree_cli_stderr_names_owner(
 ) -> None:
     _install_manifest(cli_repo, manifest.public_remote)
     parent_head = cli_repo.commit_parent("README.rst", "export me\n")
-    worktree = (
-        cli_repo.parent / ".worktrees" / f"public-export-{parent_head[:12]}"
-    )
+    worktree = cli_repo.parent / ".worktrees" / f"public-export-{parent_head[:12]}"
     worktree.parent.mkdir(parents=True, exist_ok=True)
     worktree.mkdir()
     before_remote = cli_repo.remote_refs()
@@ -368,9 +364,7 @@ def test_export_cli_post_create_failure_leaves_worktree_and_cleanup_on_stderr(
 
     _install_manifest(cli_repo, manifest.public_remote)
     parent_head = cli_repo.commit_parent("README.rst", "export me\n")
-    worktree = (
-        cli_repo.parent / ".worktrees" / f"public-export-{parent_head[:12]}"
-    )
+    worktree = cli_repo.parent / ".worktrees" / f"public-export-{parent_head[:12]}"
     public_abs = str(cli_repo.public_checkout.resolve())
     worktree_abs = str(worktree.resolve())
     before_remote = cli_repo.remote_refs()

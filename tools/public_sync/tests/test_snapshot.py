@@ -23,9 +23,7 @@ def test_materialize_replaces_only_shared_roots(tmp_path: Path) -> None:
     (destination / "src/stale.py").write_text("stale")
     (destination / ".github").mkdir()
     (destination / ".github/workflows.yml").write_text("public-only")
-    snapshot = Snapshot(
-        {PurePosixPath("src/new.py"): Blob(0o100755, b"print('ok')\n")}
-    )
+    snapshot = Snapshot({PurePosixPath("src/new.py"): Blob(0o100755, b"print('ok')\n")})
 
     materialize(snapshot, destination, (PurePosixPath("src"),))
 
@@ -56,9 +54,7 @@ def test_snapshot_uses_only_tracked_files(repo_pair: RepoPair) -> None:
     assert tuple(snapshot.entries) == (PurePosixPath("src/app.py"),)
 
 
-def test_file_root_round_trip_preserves_executable_mode(
-    repo_pair: RepoPair, tmp_path: Path
-) -> None:
+def test_file_root_round_trip_preserves_executable_mode(repo_pair: RepoPair, tmp_path: Path) -> None:
     repo = repo_pair.parent
     script = repo / "scripts/ci/verify.sh"
     script.parent.mkdir(parents=True)
@@ -67,9 +63,7 @@ def test_file_root_round_trip_preserves_executable_mode(
     repo_pair.git(repo, "add", "scripts/ci/verify.sh")
     repo_pair.git(repo, "commit", "-m", "add verifier")
 
-    snapshot = snapshot_worktree(
-        repo, (PurePosixPath("scripts/ci/verify.sh"),)
-    )
+    snapshot = snapshot_worktree(repo, (PurePosixPath("scripts/ci/verify.sh"),))
     materialize(
         snapshot,
         tmp_path,
@@ -96,16 +90,12 @@ def test_materialize_deletes_missing_file_root_only(tmp_path: Path) -> None:
     assert (destination / "scripts/ci/other.sh").read_text() == "keep\n"
 
 
-def test_regular_file_round_trip_preserves_bytes(
-    repo_pair: RepoPair, tmp_path: Path
-) -> None:
+def test_regular_file_round_trip_preserves_bytes(repo_pair: RepoPair, tmp_path: Path) -> None:
     repo = repo_pair.parent
     repo_pair.commit_parent("src/hello.py", "print('hello')\n")
 
     snapshot = snapshot_worktree(repo, (PurePosixPath("src"),))
-    assert snapshot.entries[PurePosixPath("src/hello.py")] == Blob(
-        0o100644, b"print('hello')\n"
-    )
+    assert snapshot.entries[PurePosixPath("src/hello.py")] == Blob(0o100644, b"print('hello')\n")
 
     materialize(snapshot, tmp_path, (PurePosixPath("src"),))
     out = tmp_path / "src/hello.py"
@@ -147,9 +137,7 @@ def test_snapshot_commit_reads_blob_from_object_store(repo_pair: RepoPair) -> No
 
     snapshot = snapshot_commit(repo, oid, (PurePosixPath("src"),))
 
-    assert snapshot.entries[PurePosixPath("src/app.py")] == Blob(
-        0o100644, b"from commit\n"
-    )
+    assert snapshot.entries[PurePosixPath("src/app.py")] == Blob(0o100644, b"from commit\n")
 
 
 def test_snapshot_digest_is_stable_for_same_content() -> None:
@@ -170,9 +158,7 @@ def test_snapshot_digest_is_stable_for_same_content() -> None:
 def test_materialize_rejects_unsafe_blob_mode(tmp_path: Path) -> None:
     destination = tmp_path / "public"
     destination.mkdir()
-    snapshot = Snapshot(
-        {PurePosixPath("src/x.py"): Blob(0o120000, b"link-target")}
-    )
+    snapshot = Snapshot({PurePosixPath("src/x.py"): Blob(0o120000, b"link-target")})
     with pytest.raises(UnsafeEntryError, match="src/x.py"):
         materialize(snapshot, destination, (PurePosixPath("src"),))
 

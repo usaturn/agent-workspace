@@ -17,9 +17,7 @@ def _sync_parent_shared_to_public(repo_pair: RepoPair) -> None:
 
 def _seed_public_owned_ci(repo_pair: RepoPair) -> str:
     """Advance public with a public-owned CI file and align gitlink + checkout."""
-    public_oid = repo_pair.commit_public(
-        ".github/workflows/ci.yml", "name: public-ci\n"
-    )
+    public_oid = repo_pair.commit_public(".github/workflows/ci.yml", "name: public-ci\n")
     repo_pair.git(repo_pair.public_checkout, "fetch", "origin")
     repo_pair.git(repo_pair.public_checkout, "checkout", "--detach", public_oid)
     repo_pair.git(
@@ -37,9 +35,7 @@ def _export_worktree_path(parent: Path, parent_head: str) -> Path:
     return parent / ".worktrees" / f"public-export-{parent_head[:12]}"
 
 
-def test_export_preserves_public_owned_files_and_remote(
-    repo_pair: RepoPair, manifest: Manifest
-) -> None:
+def test_export_preserves_public_owned_files_and_remote(repo_pair: RepoPair, manifest: Manifest) -> None:
     _sync_parent_shared_to_public(repo_pair)
     _seed_public_owned_ci(repo_pair)
     before_remote = repo_pair.remote_refs()
@@ -60,17 +56,12 @@ def test_export_preserves_public_owned_files_and_remote(
     assert PurePosixPath("README.rst") in prepared.staged_paths
     assert repo_pair.git(prepared.path, "rev-parse", "HEAD") == before_public_head
     assert repo_pair.parent_head() == before_parent
-    assert (
-        repo_pair.git(repo_pair.public_checkout, "rev-parse", "HEAD")
-        == before_public_head
-    )
+    assert repo_pair.git(repo_pair.public_checkout, "rev-parse", "HEAD") == before_public_head
     assert (repo_pair.public_checkout / "README.rst").read_text() == "public initial\n"
     assert repo_pair.remote_refs() == before_remote
 
 
-def test_export_stages_shared_file_deletion(
-    repo_pair: RepoPair, manifest: Manifest
-) -> None:
+def test_export_stages_shared_file_deletion(repo_pair: RepoPair, manifest: Manifest) -> None:
     _sync_parent_shared_to_public(repo_pair)
     _seed_public_owned_ci(repo_pair)
     repo_pair.commit_parent("src/app.py", "print('shared')\n")
@@ -95,9 +86,7 @@ def test_export_stages_shared_file_deletion(
 
     prepared = prepare_export(repo_pair.parent, manifest)
 
-    assert PurePosixPath("src/app.py") in prepared.staged_paths or PurePosixPath(
-        "src"
-    ) in prepared.staged_paths
+    assert PurePosixPath("src/app.py") in prepared.staged_paths or PurePosixPath("src") in prepared.staged_paths
     staged = repo_pair.git(prepared.path, "diff", "--cached", "--name-only")
     assert "src/app.py" in staged
     assert not (prepared.path / "src" / "app.py").exists()
@@ -105,9 +94,7 @@ def test_export_stages_shared_file_deletion(
     assert prepared.target_oid == parent_head
 
 
-def test_export_refuses_when_public_advanced(
-    repo_pair: RepoPair, manifest: Manifest
-) -> None:
+def test_export_refuses_when_public_advanced(repo_pair: RepoPair, manifest: Manifest) -> None:
     _sync_parent_shared_to_public(repo_pair)
     _seed_public_owned_ci(repo_pair)
     repo_pair.commit_parent("README.rst", "from parent\n")
@@ -126,9 +113,7 @@ def test_export_refuses_when_public_advanced(
     assert not _export_worktree_path(repo_pair.parent, public_oid).exists()
 
 
-def test_export_rejects_dirty_parent(
-    repo_pair: RepoPair, manifest: Manifest
-) -> None:
+def test_export_rejects_dirty_parent(repo_pair: RepoPair, manifest: Manifest) -> None:
     _sync_parent_shared_to_public(repo_pair)
     _seed_public_owned_ci(repo_pair)
     (repo_pair.parent / "README.rst").write_text("dirty\n")
@@ -137,9 +122,7 @@ def test_export_rejects_dirty_parent(
         prepare_export(repo_pair.parent, manifest)
 
 
-def test_export_rejects_dirty_public_checkout(
-    repo_pair: RepoPair, manifest: Manifest
-) -> None:
+def test_export_rejects_dirty_public_checkout(repo_pair: RepoPair, manifest: Manifest) -> None:
     _sync_parent_shared_to_public(repo_pair)
     _seed_public_owned_ci(repo_pair)
     (repo_pair.public_checkout / "README.rst").write_text("dirty public\n")
@@ -148,9 +131,7 @@ def test_export_rejects_dirty_public_checkout(
         prepare_export(repo_pair.parent, manifest)
 
 
-def test_export_rejects_unclassified_parent_paths(
-    repo_pair: RepoPair, manifest: Manifest
-) -> None:
+def test_export_rejects_unclassified_parent_paths(repo_pair: RepoPair, manifest: Manifest) -> None:
     _sync_parent_shared_to_public(repo_pair)
     _seed_public_owned_ci(repo_pair)
     repo_pair.commit_parent("scripts/release-private.sh", "private\n")
@@ -164,9 +145,7 @@ def test_export_rejects_unclassified_parent_paths(
     assert repo_pair.remote_refs() == before_remote
 
 
-def test_export_existing_worktree_path_names_public_owner(
-    repo_pair: RepoPair, manifest: Manifest
-) -> None:
+def test_export_existing_worktree_path_names_public_owner(repo_pair: RepoPair, manifest: Manifest) -> None:
     _sync_parent_shared_to_public(repo_pair)
     _seed_public_owned_ci(repo_pair)
     parent_head = repo_pair.commit_parent("README.rst", "from parent\n")
@@ -222,6 +201,4 @@ def test_export_leaves_worktree_when_post_create_step_fails(
     assert worktree.is_dir()
     assert repo_pair.remote_refs() == before_remote
     # Branch was created in the public repository owner.
-    assert f"sync/export-parent-{parent_head[:12]}" in repo_pair.git(
-        repo_pair.public_checkout, "branch", "--list"
-    )
+    assert f"sync/export-parent-{parent_head[:12]}" in repo_pair.git(repo_pair.public_checkout, "branch", "--list")

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 
 from tools.public_sync.git import (
     RepositoryError,
@@ -20,6 +21,11 @@ from tools.public_sync.model import (
     Ownership,
     PreparedWorktree,
     RepositorySide,
+)
+from tools.public_sync.safety import (
+    ScannerUnavailableError,
+    SecretLeakError,
+    scan_generated_tree,
 )
 from tools.public_sync.snapshot import materialize, snapshot_commit, snapshot_worktree
 from tools.public_sync.state import unclassified_parent_paths
@@ -48,18 +54,12 @@ def _format_path_list(paths: tuple[PurePosixPath, ...]) -> str:
 def _diff_paths(repo: Path, old_oid: str, new_oid: str) -> tuple[PurePosixPath, ...]:
     raw = run_git_bytes(repo, "diff", "--name-only", "-z", old_oid, new_oid)
     try:
-        return tuple(
-            PurePosixPath(item.decode("utf-8"))
-            for item in raw.split(b"\0")
-            if item
-        )
+        return tuple(PurePosixPath(item.decode("utf-8")) for item in raw.split(b"\0") if item)
     except UnicodeDecodeError as error:
         raise RepositoryError("diff path is not UTF-8") from error
 
 
-def _classify_public_change(
-    path: PurePosixPath, manifest: Manifest
-) -> Ownership | None:
+def _classify_public_change(path: PurePosixPath, manifest: Manifest) -> Ownership | None:
     public_side = manifest.classify(path, RepositorySide.PUBLIC)
     if public_side is Ownership.SHARED or public_side is Ownership.PUBLIC:
         return public_side
@@ -70,9 +70,7 @@ def _public_checkout(parent: Path, manifest: Manifest) -> Path:
     return parent / Path(*manifest.public_path.parts)
 
 
-def _stage_shared_roots(
-    worktree: Path, shared_roots: tuple[PurePosixPath, ...]
-) -> None:
+def _stage_shared_roots(worktree: Path, shared_roots: tuple[PurePosixPath, ...]) -> None:
     """Stage shared roots that exist on disk or are already tracked.
 
     Empty pathspecs (roots never present in this tree) are skipped so ``git add``
@@ -98,9 +96,7 @@ def prepare_import(parent: Path, manifest: Manifest) -> PreparedWorktree:
     # Ownership gate before any remote-state decisions (matches classify_state).
     bad = unclassified_parent_paths(parent, manifest)
     if bad:
-        raise UnsafeSyncError(
-            f"unclassified parent paths: {_format_path_list(bad)}"
-        )
+        raise UnsafeSyncError(f"unclassified parent paths: {_format_path_list(bad)}")
 
     ensure_clean(parent)
     public_rel = Path(*manifest.public_path.parts)
@@ -115,16 +111,10 @@ def prepare_import(parent: Path, manifest: Manifest) -> PreparedWorktree:
         raise RepositoryError(f"invalid remote main oid: {p1!r}")
 
     if p0 == p1:
-        raise RepositoryError(
-            "public origin/main matches gitlink; nothing to import "
-            f"({p1[:12]})"
-        )
+        raise RepositoryError(f"public origin/main matches gitlink; nothing to import ({p1[:12]})")
 
     if not is_ancestor(public_checkout, p0, p1):
-        raise UnsafeSyncError(
-            "public origin/main is not a fast-forward of gitlink "
-            f"({p0[:12]}..{p1[:12]} diverged)"
-        )
+        raise UnsafeSyncError(f"public origin/main is not a fast-forward of gitlink ({p0[:12]}..{p1[:12]} diverged)")
 
     changed = _diff_paths(public_checkout, p0, p1)
     unsafe_paths: list[PurePosixPath] = []
@@ -141,8 +131,7 @@ def prepare_import(parent: Path, manifest: Manifest) -> PreparedWorktree:
     if unsafe_paths:
         ordered = tuple(sorted(unsafe_paths))
         raise UnsafeSyncError(
-            "public advance includes unclassified or parent-owned paths: "
-            f"{_format_path_list(ordered)}"
+            f"public advance includes unclassified or parent-owned paths: {_format_path_list(ordered)}"
         )
 
     if not has_shared:
@@ -179,19 +168,29 @@ def prepare_import(parent: Path, manifest: Manifest) -> PreparedWorktree:
         branch=branch,
         start_point="origin/main",
     )
+    worktree_abs = worktree_path.resolve()
+    cleanup = f"git worktree remove {worktree_abs}"
 
-    materialize(merged.snapshot, worktree_path, manifest.shared)
-    _stage_shared_roots(worktree_path, manifest.shared)
-    stage_gitlink(worktree_path, manifest.public_path, p1)
+    # Worktree exists: never auto-remove. Annotate later failures with cleanup.
+    try:
+        materialize(merged.snapshot, worktree_path, manifest.shared)
+        _stage_shared_roots(worktree_path, manifest.shared)
+        stage_gitlink(worktree_path, manifest.public_path, p1)
 
-    staged_names = [
-        line
-        for line in run_git(
-            worktree_path, "diff", "--cached", "--name-only"
-        ).splitlines()
-        if line
-    ]
-    staged_paths = tuple(PurePosixPath(name) for name in staged_names)
+        # Shared-only temp tree: never scan parent-only configuration.
+        with TemporaryDirectory(prefix="public-sync-import-scan-") as tmp:
+            scan_root = Path(tmp)
+            materialize(merged.snapshot, scan_root, manifest.shared)
+            scan_generated_tree(scan_root)
+
+        staged_names = [
+            line for line in run_git(worktree_path, "diff", "--cached", "--name-only").splitlines() if line
+        ]
+        staged_paths = tuple(PurePosixPath(name) for name in staged_names)
+    except (SecretLeakError, ScannerUnavailableError) as error:
+        raise type(error)(f"{error}; import worktree left at {worktree_abs}; remove it with: {cleanup}") from error
+    except Exception as error:
+        raise RepositoryError(f"{error}; import worktree left at {worktree_abs}; remove it with: {cleanup}") from error
 
     return PreparedWorktree(
         path=worktree_path,
@@ -210,9 +209,7 @@ def prepare_export(parent: Path, manifest: Manifest) -> PreparedWorktree:
     """
     bad = unclassified_parent_paths(parent, manifest)
     if bad:
-        raise UnsafeSyncError(
-            f"unclassified parent paths: {_format_path_list(bad)}"
-        )
+        raise UnsafeSyncError(f"unclassified parent paths: {_format_path_list(bad)}")
 
     ensure_clean(parent)
     public_checkout = _public_checkout(parent, manifest)
@@ -228,8 +225,7 @@ def prepare_export(parent: Path, manifest: Manifest) -> PreparedWorktree:
 
     if p0 != p1:
         raise RepositoryError(
-            "public origin/main is ahead of gitlink "
-            f"({p0[:12]}..{p1[:12]}); import or ack before export"
+            f"public origin/main is ahead of gitlink ({p0[:12]}..{p1[:12]}); import or ack before export"
         )
 
     parent_head = run_git(parent, "rev-parse", "HEAD")
@@ -266,18 +262,19 @@ def prepare_export(parent: Path, manifest: Manifest) -> PreparedWorktree:
 
         exported_snapshot = snapshot_worktree(worktree_path, manifest.shared)
         if exported_snapshot.digest() != parent_snapshot.digest():
-            raise RepositoryError(
-                "export snapshot parity failed after materialize/stage"
-            )
+            raise RepositoryError("export snapshot parity failed after materialize/stage")
+
+        scan_generated_tree(worktree_path)
 
         staged_names = [
-            line
-            for line in run_git(
-                worktree_path, "diff", "--cached", "--name-only"
-            ).splitlines()
-            if line
+            line for line in run_git(worktree_path, "diff", "--cached", "--name-only").splitlines() if line
         ]
         staged_paths = tuple(PurePosixPath(name) for name in staged_names)
+    except (SecretLeakError, ScannerUnavailableError) as error:
+        raise type(error)(
+            f"{error}; export worktree left at {worktree_abs}; "
+            f"owner repository: {public_abs}; remove it with: {cleanup}"
+        ) from error
     except Exception as error:
         raise RepositoryError(
             f"{error}; export worktree left at {worktree_abs}; "
@@ -301,9 +298,7 @@ def prepare_ack(parent: Path, manifest: Manifest) -> AckResult:
     """
     bad = unclassified_parent_paths(parent, manifest)
     if bad:
-        raise UnsafeSyncError(
-            f"unclassified parent paths: {_format_path_list(bad)}"
-        )
+        raise UnsafeSyncError(f"unclassified parent paths: {_format_path_list(bad)}")
 
     ensure_clean(parent)
     public_checkout = _public_checkout(parent, manifest)
@@ -316,15 +311,10 @@ def prepare_ack(parent: Path, manifest: Manifest) -> AckResult:
         raise RepositoryError(f"invalid remote main oid: {p1!r}")
 
     if p0 == p1:
-        raise RepositoryError(
-            f"nothing to ack; gitlink already matches origin/main ({p1[:12]})"
-        )
+        raise RepositoryError(f"nothing to ack; gitlink already matches origin/main ({p1[:12]})")
 
     if not is_ancestor(public_checkout, p0, p1):
-        raise UnsafeSyncError(
-            "public origin/main is not a fast-forward of gitlink "
-            f"({p0[:12]}..{p1[:12]} diverged)"
-        )
+        raise UnsafeSyncError(f"public origin/main is not a fast-forward of gitlink ({p0[:12]}..{p1[:12]} diverged)")
 
     changed = _diff_paths(public_checkout, p0, p1)
     unsafe_paths: list[PurePosixPath] = []
@@ -341,8 +331,7 @@ def prepare_ack(parent: Path, manifest: Manifest) -> AckResult:
     if unsafe_paths:
         ordered = tuple(sorted(unsafe_paths))
         raise UnsafeSyncError(
-            "public advance includes unclassified or parent-owned paths: "
-            f"{_format_path_list(ordered)}"
+            f"public advance includes unclassified or parent-owned paths: {_format_path_list(ordered)}"
         )
 
     parent_snapshot = snapshot_worktree(parent, manifest.shared)
@@ -351,8 +340,7 @@ def prepare_ack(parent: Path, manifest: Manifest) -> AckResult:
 
     if has_shared and not digests_match:
         raise UnsafeSyncError(
-            "unimported shared differences between parent and public "
-            f"({p0[:12]}..{p1[:12]}); import before ack"
+            f"unimported shared differences between parent and public ({p0[:12]}..{p1[:12]}); import before ack"
         )
 
     # Mutation: move public checkout to detached P1, stage parent gitlink only.
