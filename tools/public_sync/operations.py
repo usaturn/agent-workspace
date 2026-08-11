@@ -203,10 +203,154 @@ def prepare_import(parent: Path, manifest: Manifest) -> PreparedWorktree:
 
 
 def prepare_export(parent: Path, manifest: Manifest) -> PreparedWorktree:
-    """Placeholder until Task 7 implements export preparation."""
-    raise RepositoryError("operation 'export' is not available")
+    """Prepare an isolated public worktree with parent shared changes staged.
+
+    Requires ``P0 == P1``. Creates a worktree owned by the nested public
+    repository. Does not create a commit or touch remotes.
+    """
+    bad = unclassified_parent_paths(parent, manifest)
+    if bad:
+        raise UnsafeSyncError(
+            f"unclassified parent paths: {_format_path_list(bad)}"
+        )
+
+    ensure_clean(parent)
+    public_checkout = _public_checkout(parent, manifest)
+    ensure_clean(public_checkout)
+
+    public_rel = Path(*manifest.public_path.parts)
+    refs = read_public_refs(parent, public_rel, manifest.public_remote)
+    p0 = refs.gitlink_oid
+    p1 = refs.remote_main_oid
+
+    if not _OID_RE.fullmatch(p1):
+        raise RepositoryError(f"invalid remote main oid: {p1!r}")
+
+    if p0 != p1:
+        raise RepositoryError(
+            "public origin/main is ahead of gitlink "
+            f"({p0[:12]}..{p1[:12]}); import or ack before export"
+        )
+
+    parent_head = run_git(parent, "rev-parse", "HEAD")
+    if not _OID_RE.fullmatch(parent_head):
+        raise RepositoryError(f"invalid parent HEAD oid: {parent_head!r}")
+
+    parent_snapshot = snapshot_worktree(parent, manifest.shared)
+
+    short = parent_head[:12]
+    branch = f"sync/export-parent-{short}"
+    worktree_path = parent / ".worktrees" / f"public-export-{short}"
+    worktree_abs = worktree_path.resolve()
+    public_abs = public_checkout.resolve()
+    cleanup = f"git -C {public_abs} worktree remove {worktree_abs}"
+
+    if worktree_path.exists():
+        raise RepositoryError(
+            f"export worktree already exists at {worktree_abs}; "
+            f"owner repository: {public_abs}; remove it with: {cleanup}"
+        )
+
+    (parent / ".worktrees").mkdir(parents=True, exist_ok=True)
+    add_worktree(
+        public_checkout,
+        worktree_path,
+        branch=branch,
+        start_point=p0,
+    )
+
+    materialize(parent_snapshot, worktree_path, manifest.shared)
+    _stage_shared_roots(worktree_path, manifest.shared)
+
+    exported_snapshot = snapshot_worktree(worktree_path, manifest.shared)
+    if exported_snapshot.digest() != parent_snapshot.digest():
+        raise RepositoryError(
+            "export snapshot parity failed after materialize/stage; "
+            f"investigate then: {cleanup}"
+        )
+
+    staged_names = [
+        line
+        for line in run_git(
+            worktree_path, "diff", "--cached", "--name-only"
+        ).splitlines()
+        if line
+    ]
+    staged_paths = tuple(PurePosixPath(name) for name in staged_names)
+
+    return PreparedWorktree(
+        path=worktree_path,
+        branch=branch,
+        staged_paths=staged_paths,
+        base_oid=p0,
+        target_oid=parent_head,
+    )
 
 
 def prepare_ack(parent: Path, manifest: Manifest) -> AckResult:
-    """Placeholder until Task 7 implements ack preparation."""
-    raise RepositoryError("operation 'ack' is not available")
+    """Advance the nested public checkout to P1 and stage the parent gitlink.
+
+    Accepts (a) public-owned-only advances or (b) parent shared digest equal to
+    public P1. Does not create a commit.
+    """
+    bad = unclassified_parent_paths(parent, manifest)
+    if bad:
+        raise UnsafeSyncError(
+            f"unclassified parent paths: {_format_path_list(bad)}"
+        )
+
+    ensure_clean(parent)
+    public_checkout = _public_checkout(parent, manifest)
+    public_rel = Path(*manifest.public_path.parts)
+    refs = read_public_refs(parent, public_rel, manifest.public_remote)
+    p0 = refs.gitlink_oid
+    p1 = refs.remote_main_oid
+
+    if not _OID_RE.fullmatch(p1):
+        raise RepositoryError(f"invalid remote main oid: {p1!r}")
+
+    if p0 == p1:
+        raise RepositoryError(
+            f"nothing to ack; gitlink already matches origin/main ({p1[:12]})"
+        )
+
+    if not is_ancestor(public_checkout, p0, p1):
+        raise UnsafeSyncError(
+            "public origin/main is not a fast-forward of gitlink "
+            f"({p0[:12]}..{p1[:12]} diverged)"
+        )
+
+    changed = _diff_paths(public_checkout, p0, p1)
+    unsafe_paths: list[PurePosixPath] = []
+    has_shared = False
+    for path in changed:
+        ownership = _classify_public_change(path, manifest)
+        if ownership is Ownership.SHARED:
+            has_shared = True
+        elif ownership is Ownership.PUBLIC:
+            continue
+        else:
+            unsafe_paths.append(path)
+
+    if unsafe_paths:
+        ordered = tuple(sorted(unsafe_paths))
+        raise UnsafeSyncError(
+            "public advance includes unclassified or parent-owned paths: "
+            f"{_format_path_list(ordered)}"
+        )
+
+    parent_snapshot = snapshot_worktree(parent, manifest.shared)
+    public_snapshot = snapshot_commit(public_checkout, p1, manifest.shared)
+    digests_match = parent_snapshot.digest() == public_snapshot.digest()
+
+    if has_shared and not digests_match:
+        raise UnsafeSyncError(
+            "unimported shared differences between parent and public "
+            f"({p0[:12]}..{p1[:12]}); import before ack"
+        )
+
+    # Mutation: move public checkout to detached P1, stage parent gitlink only.
+    run_git(public_checkout, "checkout", "--detach", p1)
+    stage_gitlink(parent, manifest.public_path, p1)
+
+    return AckResult(public_oid=p1, staged_path=manifest.public_path)

@@ -5,7 +5,7 @@ import json
 import subprocess
 import sys
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from tools.public_sync.git import RepositoryError, gitlink_oid
@@ -57,6 +57,15 @@ _VERIFY_NEXT = (
     "review, commit, and push manually."
 )
 _ACK_NEXT = "gitlink を commit してから status/export を再実行"
+
+
+def _import_cleanup(worktree: Path) -> str:
+    return f"git worktree remove {worktree.resolve()}"
+
+
+def _export_cleanup(parent: Path, public_rel: PurePosixPath, worktree: Path) -> str:
+    public = (parent / Path(*public_rel.parts)).resolve()
+    return f"git -C {public} worktree remove {worktree.resolve()}"
 
 
 def status_exit_code(state: SyncState, *, ci: bool = False) -> ExitCode:
@@ -118,16 +127,19 @@ def _cmd_status(parent: Path, *, ci: bool = False) -> ExitCode:
 
 
 def _operation_payload_from_prepared(
-    command: str, prepared: PreparedWorktree
+    command: str,
+    prepared: PreparedWorktree,
+    *,
+    cleanup: str,
 ) -> dict[str, Any]:
     return {
         "command": command,
-        "worktree": str(prepared.path),
+        "worktree": str(prepared.path.resolve()),
         "branch": prepared.branch,
         "staged_paths": [path.as_posix() for path in prepared.staged_paths],
         "base_oid": prepared.base_oid,
         "target_oid": prepared.target_oid,
-        "next_action": _VERIFY_NEXT,
+        "next_action": f"{_VERIFY_NEXT} Cleanup when finished: {cleanup}",
     }
 
 
@@ -156,14 +168,20 @@ def _operation_payload_from_ack(
 def _cmd_import(parent: Path) -> ExitCode:
     manifest = load_manifest(_manifest_path(parent))
     prepared = prepare_import(parent, manifest)
-    _print_json(_operation_payload_from_prepared("import", prepared))
+    cleanup = _import_cleanup(prepared.path)
+    _print_json(
+        _operation_payload_from_prepared("import", prepared, cleanup=cleanup)
+    )
     return ExitCode.OK
 
 
 def _cmd_export(parent: Path) -> ExitCode:
     manifest = load_manifest(_manifest_path(parent))
     prepared = prepare_export(parent, manifest)
-    _print_json(_operation_payload_from_prepared("export", prepared))
+    cleanup = _export_cleanup(parent, manifest.public_path, prepared.path)
+    _print_json(
+        _operation_payload_from_prepared("export", prepared, cleanup=cleanup)
+    )
     return ExitCode.OK
 
 

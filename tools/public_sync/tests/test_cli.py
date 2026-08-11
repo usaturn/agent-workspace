@@ -288,3 +288,70 @@ def test_successful_operation_prints_one_json_object(
     assert set(report) == EXPECTED_OPERATION_KEYS
     assert report["command"] == command
     assert exit_code is ExitCode.OK
+
+
+def test_export_cli_no_remote_mutation_and_cleanup_hint(
+    cli_repo: RepoPair, manifest: Manifest, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _install_manifest(cli_repo, manifest.public_remote)
+    cli_repo.commit_parent("README.rst", "export me\n")
+    before_remote = cli_repo.remote_refs()
+
+    exit_code = run_cli(["export"], parent=cli_repo.parent)
+    captured = capsys.readouterr()
+    report: dict[str, Any] = json.loads(captured.out)
+
+    assert exit_code is ExitCode.OK
+    assert set(report) == EXPECTED_OPERATION_KEYS
+    assert report["command"] == "export"
+    assert report["base_oid"] is not None
+    assert report["target_oid"] is not None
+    assert "worktree remove" in report["next_action"]
+    assert str(cli_repo.public_checkout.resolve()) in report["next_action"]
+    assert "git -C" in report["next_action"]
+    assert Path(report["worktree"]).is_dir()
+    assert cli_repo.remote_refs() == before_remote
+
+
+def test_ack_cli_no_remote_mutation(
+    cli_repo: RepoPair, manifest: Manifest, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _install_manifest(cli_repo, manifest.public_remote)
+    public_oid = cli_repo.commit_public(".github/workflows/ci.yml", "name: ack-me\n")
+    before_remote = cli_repo.remote_refs()
+
+    exit_code = run_cli(["ack"], parent=cli_repo.parent)
+    captured = capsys.readouterr()
+    report: dict[str, Any] = json.loads(captured.out)
+
+    assert exit_code is ExitCode.OK
+    assert set(report) == EXPECTED_OPERATION_KEYS
+    assert report["command"] == "ack"
+    assert report["target_oid"] == public_oid
+    assert report["base_oid"] == cli_repo.public_oid or report["base_oid"] is not None
+    assert report["staged_paths"] == ["public"]
+    assert report["next_action"] == "gitlink を commit してから status/export を再実行"
+    assert cli_repo.remote_refs() == before_remote
+
+
+def test_export_existing_worktree_cli_stderr_names_owner(
+    cli_repo: RepoPair, manifest: Manifest, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _install_manifest(cli_repo, manifest.public_remote)
+    parent_head = cli_repo.commit_parent("README.rst", "export me\n")
+    worktree = (
+        cli_repo.parent / ".worktrees" / f"public-export-{parent_head[:12]}"
+    )
+    worktree.parent.mkdir(parents=True, exist_ok=True)
+    worktree.mkdir()
+    before_remote = cli_repo.remote_refs()
+
+    exit_code = run_cli(["export"], parent=cli_repo.parent)
+    captured = capsys.readouterr()
+
+    assert exit_code is ExitCode.ENVIRONMENT
+    assert captured.out == ""
+    assert str(cli_repo.public_checkout.resolve()) in captured.err
+    assert "worktree remove" in captured.err
+    assert str(worktree.resolve()) in captured.err
+    assert cli_repo.remote_refs() == before_remote
