@@ -260,11 +260,10 @@ Task 1: Manifest と domain model
      @dataclass(frozen=True)
      class StateReport:
          state: SyncState
-         refs: PublicRefs
-         parent_digest: str
-         public_digest: str
+         refs: PublicRefs | None
+         parent_digest: str | None
+         public_digest: str | None
          reason: str
-
 
      @dataclass(frozen=True)
      class PreparedWorktree:
@@ -279,6 +278,11 @@ Task 1: Manifest と domain model
      class AckResult:
          public_oid: str
          staged_path: PurePosixPath
+
+  ``classify_state`` must construct an unsafe report with ``refs=None``, ``parent_digest=None``, and
+  ``public_digest=None`` when the parent-index ownership gate fails before remote preflight. These fields
+  are unavailable rather than fabricated; the CLI serializes the corresponding ``gitlink`` and
+  ``public_head`` values as JSON ``null``.
 
 - [ ] **Step 4: Add the exact repository manifest**
 
@@ -603,11 +607,13 @@ Task 3: Shared snapshot と危険ファイル拒否
          assert (destination / ".github/workflows.yml").read_text() == "public-only"
 
 
-     def test_snapshot_rejects_a_symlink(tmp_path: Path) -> None:
-         (tmp_path / "src").mkdir()
-         (tmp_path / "src/link").symlink_to("outside")
+     def test_snapshot_rejects_a_tracked_symlink(repo_pair) -> None:
+         repo = repo_pair.parent
+         (repo / "src").mkdir()
+         (repo / "src/link").symlink_to("outside")
+         repo_pair.git(repo, "add", "src/link")
          with pytest.raises(UnsafeEntryError, match="src/link"):
-             snapshot_worktree(tmp_path, (PurePosixPath("src"),))
+             snapshot_worktree(repo, (PurePosixPath("src"),))
 
 
      def test_snapshot_uses_only_tracked_files(repo_pair) -> None:
@@ -879,6 +885,9 @@ Task 5: State classifier と ``status`` CLI
          report = classify_state(repo_pair.parent, manifest)
 
          assert report.state is SyncState.UNSAFE
+         assert report.refs is None
+         assert report.parent_digest is None
+         assert report.public_digest is None
          assert "scripts/release-private.sh" in report.reason
 
   ``.superpowers/config`` is parent-owned, ``scripts/ci/verify.sh`` is shared, and
@@ -919,8 +928,10 @@ Task 5: State classifier と ``status`` CLI
 - [ ] **Step 3: Implement CLI output and exit mapping**
 
   ``status`` prints one JSON object with keys ``state``, ``gitlink``, ``public_head``, ``reason``, and
-  ``next_action``. Map synchronized to 0, safe import/export requirement to 2, unsafe to 3, and caught
-  manifest/repository/environment errors to 4. Do not print a Python traceback for expected errors.
+  ``next_action``. For an unsafe result returned before remote preflight, ``gitlink`` and ``public_head``
+  are JSON ``null`` because no remote data was read. Map synchronized to 0, safe import/export requirement
+  to 2, unsafe to 3, and caught manifest/repository/environment errors to 4. Do not print a Python
+  traceback for expected errors.
 
 - [ ] **Step 4: Run tests and commit**
 
