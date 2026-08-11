@@ -49,3 +49,37 @@ def test_restructure_backup_is_ignored_by_tracked_rules() -> None:
     )
     assert completed.returncode == 0
     assert "/.restructure-backup/" in (ROOT / ".gitignore").read_text()
+
+
+OPERATIONAL_ROOTS = (
+    ".agents",
+    ".claude",
+    ".codex",
+    ".devcontainer",
+    ".mcp.json",
+    "CLAUDE.md",
+    "opencode.json",
+)
+
+
+def test_operational_config_has_no_legacy_devenv_path() -> None:
+    forbidden = (
+        "./devenv/",
+        "/workspaces/maatlog/devenv/",
+        "devenv/scripts/check-gitlink-drift.sh",
+    )
+    findings: list[str] = []
+    for relative in OPERATIONAL_ROOTS:
+        path = ROOT / relative
+        candidates = [path] if path.is_file() else path.rglob("*")
+        for candidate in candidates:
+            if not candidate.is_file():
+                continue
+            try:
+                text = candidate.read_text()
+            except UnicodeDecodeError:
+                continue
+            for needle in forbidden:
+                if needle in text:
+                    findings.append(f"{candidate.relative_to(ROOT)}: {needle}")
+    assert findings == []

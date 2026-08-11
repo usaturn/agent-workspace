@@ -1,6 +1,6 @@
 {
   "skill_name": "main-review",
-  "skill_dir": "/workspaces/maatlog/devenv/.agents/skills/main-review",
+  "skill_dir": "/workspaces/maatlog/.agents/skills/main-review",
   "description": "Use when the user explicitly requests main-review, or requests a persistent Japanese review document under docs/reviews for committed local branch changes only, compared with local main",
   "summary": {
     "query_count": 6,
