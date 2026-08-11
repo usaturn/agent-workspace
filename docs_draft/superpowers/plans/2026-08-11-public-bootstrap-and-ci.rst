@@ -163,7 +163,7 @@ Task 1: Public-safe README と共通品質入口
          calls = tmp_path / "uv.calls"
          fake_uv.write_text(
              "#!/usr/bin/env bash\n"
-             "printf '%s\\n' \"$*\" >> \"$UV_CALLS\"\n"
+             "printf '%s\\t%s\\n' \"$PWD\" \"$*\" >> \"$UV_CALLS\"\n"
          )
          fake_uv.chmod(0o755)
          monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
@@ -171,10 +171,13 @@ Task 1: Public-safe README と共通品質入口
 
          subprocess.run([str(script), "full"], cwd=tmp_path, check=True)
 
-         recorded = calls.read_text()
-         assert "run --no-sync ruff format --check src tests tools" in recorded
-         assert "run --no-sync ruff check src tests tools" in recorded
-         assert "run --no-sync pyright src tests tools" in recorded
+         entries = [line.split("\t", 1) for line in calls.read_text().splitlines()]
+         assert entries
+         assert all(cwd == str(ROOT) for cwd, _argv in entries)
+         argv = "\n".join(command for _cwd, command in entries)
+         assert "run --no-sync ruff format --check src tests tools" in argv
+         assert "run --no-sync ruff check src tests tools" in argv
+         assert "run --no-sync pyright src tests tools" in argv
 
 - [ ] **Step 2: Verify tests fail**
 
@@ -597,7 +600,15 @@ Task 3: Generate and validate the public initial tree
      )
 
 
-     def test_bootstrap_does_not_invent_optional_public_files(unborn_public: Path) -> None:
+     def test_bootstrap_does_not_invent_optional_public_files(
+         repo_pair, manifest, unborn_public: Path, fake_scanner
+     ) -> None:
+         prepared = prepare_bootstrap_export(
+             repo_pair.parent, unborn_public.resolve(), manifest
+         )
+         assert (unborn_public / "README.rst").is_file()
+         assert PurePosixPath("README.rst") in prepared.staged_paths
+         assert fake_scanner.paths == [unborn_public.resolve()]
          for relative in OPTIONAL_PUBLIC_FILES:
              assert not (unborn_public / relative).exists()
 
