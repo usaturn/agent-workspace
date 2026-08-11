@@ -94,6 +94,46 @@ def test_export_stages_shared_file_deletion(repo_pair: RepoPair, manifest: Manif
     assert prepared.target_oid == parent_head
 
 
+def test_export_reports_non_ascii_staged_paths(repo_pair: RepoPair, manifest: Manifest) -> None:
+    _sync_parent_shared_to_public(repo_pair)
+    _seed_public_owned_ci(repo_pair)
+    repo_pair.commit_parent("docs/日本語ガイド.rst", "親側の変更\n")
+
+    prepared = prepare_export(repo_pair.parent, manifest)
+
+    assert PurePosixPath("docs/日本語ガイド.rst") in prepared.staged_paths
+    assert all('"' not in path.as_posix() for path in prepared.staged_paths)
+
+
+def test_export_parity_failure_names_the_dropped_path(repo_pair: RepoPair, manifest: Manifest) -> None:
+    _sync_parent_shared_to_public(repo_pair)
+    # A public-owned .gitignore makes `git add -A` skip a shared file; the design
+    # forbids `git add -f`, so parity is the only guard against silent drops.
+    public_oid = repo_pair.commit_public(".gitignore", "images/\n")
+    repo_pair.git(repo_pair.public_checkout, "fetch", "origin")
+    repo_pair.git(repo_pair.public_checkout, "checkout", "--detach", public_oid)
+    repo_pair.git(
+        repo_pair.parent,
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        f"160000,{public_oid},public",
+    )
+    repo_pair.git(repo_pair.parent, "commit", "-m", "parent: ack public gitignore")
+    parent_head = repo_pair.commit_parent("docs/images/diagram.svg", "<svg/>\n")
+    worktree = _export_worktree_path(repo_pair.parent, parent_head)
+    before_remote = repo_pair.remote_refs()
+
+    with pytest.raises(RepositoryError, match="export snapshot parity failed") as exc_info:
+        prepare_export(repo_pair.parent, manifest)
+
+    message = str(exc_info.value)
+    assert "missing: docs/images/diagram.svg" in message
+    assert "worktree remove" in message
+    assert worktree.is_dir()
+    assert repo_pair.remote_refs() == before_remote
+
+
 def test_export_refuses_when_public_advanced(repo_pair: RepoPair, manifest: Manifest) -> None:
     _sync_parent_shared_to_public(repo_pair)
     _seed_public_owned_ci(repo_pair)

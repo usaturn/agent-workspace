@@ -187,4 +187,17 @@ def test_import_rejects_shared_file_ignored_by_parent(repo_pair: RepoPair, manif
     assert (worktree / "docs/images/diagram.svg").is_file()
     assert repo_pair.git(worktree, "ls-files", "--", "docs/images/diagram.svg") == ""
     assert repo_pair.git(worktree, "diff", "--cached", "--name-only") == ""
-    assert "worktree remove" in str(exc_info.value)
+    message = str(exc_info.value)
+    assert "worktree remove" in message
+    # The parity failure must name the dropped path, not just report a digest mismatch.
+    assert "missing: docs/images/diagram.svg" in message
+
+
+def test_import_reports_non_ascii_staged_paths(repo_pair: RepoPair, manifest: Manifest) -> None:
+    _sync_parent_shared_to_origin(repo_pair)
+    repo_pair.commit_public("docs/日本語ガイド.rst", "公開側の変更\n")
+
+    prepared = prepare_import(repo_pair.parent, manifest)
+
+    assert PurePosixPath("docs/日本語ガイド.rst") in prepared.staged_paths
+    assert all('"' not in path.as_posix() for path in prepared.staged_paths)

@@ -28,7 +28,7 @@ from tools.public_sync.safety import (
     config_path,
     scan_generated_tree,
 )
-from tools.public_sync.snapshot import materialize, snapshot_commit, snapshot_worktree
+from tools.public_sync.snapshot import Snapshot, materialize, snapshot_commit, snapshot_worktree
 from tools.public_sync.state import unclassified_parent_paths
 
 _OID_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -58,6 +58,36 @@ def _diff_paths(repo: Path, old_oid: str, new_oid: str) -> tuple[PurePosixPath, 
         return tuple(PurePosixPath(item.decode("utf-8")) for item in raw.split(b"\0") if item)
     except UnicodeDecodeError as error:
         raise RepositoryError("diff path is not UTF-8") from error
+
+
+def _staged_paths(repo: Path) -> tuple[PurePosixPath, ...]:
+    """Return staged paths, NUL-separated so quoting and newlines cannot corrupt them."""
+    raw = run_git_bytes(repo, "diff", "--cached", "--name-only", "-z")
+    try:
+        return tuple(PurePosixPath(item.decode("utf-8")) for item in raw.split(b"\0") if item)
+    except UnicodeDecodeError as error:
+        raise RepositoryError("staged path is not UTF-8") from error
+
+
+def _describe_parity_failure(expected: Snapshot, actual: Snapshot) -> str:
+    """Name the paths that make *actual* diverge from *expected*."""
+    missing = tuple(sorted(path for path in expected.entries if path not in actual.entries))
+    unexpected = tuple(sorted(path for path in actual.entries if path not in expected.entries))
+    differing = tuple(
+        sorted(
+            path for path, blob in expected.entries.items() if path in actual.entries and actual.entries[path] != blob
+        )
+    )
+    details: list[str] = []
+    if missing:
+        details.append(f"missing: {_format_path_list(missing)}")
+    if unexpected:
+        details.append(f"unexpected: {_format_path_list(unexpected)}")
+    if differing:
+        details.append(f"differing content or mode: {_format_path_list(differing)}")
+    if not details:
+        return "digest differs without a path-level difference"
+    return "; ".join(details)
 
 
 def _classify_public_change(path: PurePosixPath, manifest: Manifest) -> Ownership | None:
@@ -179,7 +209,8 @@ def prepare_import(parent: Path, manifest: Manifest) -> PreparedWorktree:
 
         imported_snapshot = snapshot_worktree(worktree_path, manifest.shared)
         if imported_snapshot.digest() != merged.snapshot.digest():
-            raise RepositoryError("import snapshot parity failed after materialize/stage")
+            detail = _describe_parity_failure(merged.snapshot, imported_snapshot)
+            raise RepositoryError(f"import snapshot parity failed after materialize/stage ({detail})")
 
         stage_gitlink(worktree_path, manifest.public_path, p1)
 
@@ -189,10 +220,7 @@ def prepare_import(parent: Path, manifest: Manifest) -> PreparedWorktree:
             materialize(merged.snapshot, scan_root, manifest.shared)
             scan_generated_tree(scan_root, config_path(parent))
 
-        staged_names = [
-            line for line in run_git(worktree_path, "diff", "--cached", "--name-only").splitlines() if line
-        ]
-        staged_paths = tuple(PurePosixPath(name) for name in staged_names)
+        staged_paths = _staged_paths(worktree_path)
     except (SecretLeakError, ScannerUnavailableError) as error:
         raise type(error)(f"{error}; import worktree left at {worktree_abs}; remove it with: {cleanup}") from error
     except Exception as error:
@@ -268,14 +296,12 @@ def prepare_export(parent: Path, manifest: Manifest) -> PreparedWorktree:
 
         exported_snapshot = snapshot_worktree(worktree_path, manifest.shared)
         if exported_snapshot.digest() != parent_snapshot.digest():
-            raise RepositoryError("export snapshot parity failed after materialize/stage")
+            detail = _describe_parity_failure(parent_snapshot, exported_snapshot)
+            raise RepositoryError(f"export snapshot parity failed after materialize/stage ({detail})")
 
         scan_generated_tree(worktree_path, config_path(parent))
 
-        staged_names = [
-            line for line in run_git(worktree_path, "diff", "--cached", "--name-only").splitlines() if line
-        ]
-        staged_paths = tuple(PurePosixPath(name) for name in staged_names)
+        staged_paths = _staged_paths(worktree_path)
     except (SecretLeakError, ScannerUnavailableError) as error:
         raise type(error)(
             f"{error}; export worktree left at {worktree_abs}; "
