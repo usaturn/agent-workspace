@@ -263,12 +263,63 @@ Task 1: Public-safe README と共通品質入口
      def test_wheel_has_license_and_no_private_paths(built_wheel: Path) -> None:
          with zipfile.ZipFile(built_wheel) as archive:
              _assert_public_distribution_members(set(archive.namelist()))
+             metadata_name = next(
+                 name for name in archive.namelist()
+                 if name.endswith(".dist-info/METADATA")
+             )
+             metadata = archive.read(metadata_name).decode("utf-8")
+             assert "License-Expression: MIT\n" in metadata
+             assert "License-File: LICENSE\n" in metadata
 
 
      def test_sdist_has_license_and_no_private_paths(built_wheel: Path) -> None:
          del built_wheel
          with tarfile.open(_latest_sdist(), "r:gz") as archive:
              _assert_public_distribution_members(set(archive.getnames()))
+
+  Add the tracked shared-root content gate to the same acceptance module. It must pass
+  only manifest shared roots to ``git ls-files -z --``; it must never enumerate parent-only
+  roots. Inspect only tracked regular files whose bytes decode as UTF-8 and leave binary
+  assets to the existing allowlist and Gitleaks gates:
+
+  .. code-block:: python
+
+     import subprocess
+
+     from tools.public_sync.manifest import load_manifest
+
+
+     FORBIDDEN_SHARED_TEXT = (
+         "maatlog-devenv",
+         "./devenv/",
+         "/workspaces/maatlog/devenv/",
+         "private Git submodule",
+         "私有 Git サブモジュール",
+         '"devenv",  # private サブモジュール',
+     )
+
+
+     def test_tracked_shared_text_is_public_safe() -> None:
+         manifest = load_manifest(ROOT / "sync/public-files.toml")
+         roots = tuple(root.as_posix() for root in manifest.shared)
+         completed = subprocess.run(
+             ["git", "ls-files", "-z", "--", *roots],
+             cwd=ROOT,
+             check=True,
+             capture_output=True,
+         )
+         for encoded in completed.stdout.split(b"\0"):
+             if not encoded:
+                 continue
+             path = ROOT / encoded.decode("utf-8")
+             if not path.is_file() or path.is_symlink():
+                 continue
+             try:
+                 text = path.read_bytes().decode("utf-8")
+             except UnicodeDecodeError:
+                 continue
+             for forbidden in FORBIDDEN_SHARED_TEXT:
+                 assert forbidden not in text, path
 
 - [ ] **Step 6: Run red/green verification and commit**
 
