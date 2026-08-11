@@ -171,3 +171,20 @@ def test_import_rejects_non_fast_forward_as_unsafe(repo_pair: RepoPair, manifest
         prepare_import(repo_pair.parent, manifest)
 
     assert not _worktree_path(repo_pair.parent, public_oid).exists()
+
+
+def test_import_rejects_shared_file_ignored_by_parent(repo_pair: RepoPair, manifest: Manifest) -> None:
+    _sync_parent_shared_to_origin(repo_pair)
+    repo_pair.commit_parent(".gitignore", "images/\n")
+    repo_pair.git(repo_pair.parent, "push", "origin", "HEAD:main")
+    public_oid = repo_pair.commit_public("docs/images/diagram.svg", "<svg/>\n")
+    worktree = _worktree_path(repo_pair.parent, public_oid)
+
+    with pytest.raises(RepositoryError, match="import snapshot parity failed") as exc_info:
+        prepare_import(repo_pair.parent, manifest)
+
+    assert worktree.is_dir()
+    assert (worktree / "docs/images/diagram.svg").is_file()
+    assert repo_pair.git(worktree, "ls-files", "--", "docs/images/diagram.svg") == ""
+    assert repo_pair.git(worktree, "diff", "--cached", "--name-only") == ""
+    assert "worktree remove" in str(exc_info.value)

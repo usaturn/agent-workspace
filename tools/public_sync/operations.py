@@ -175,6 +175,11 @@ def prepare_import(parent: Path, manifest: Manifest) -> PreparedWorktree:
     try:
         materialize(merged.snapshot, worktree_path, manifest.shared)
         _stage_shared_roots(worktree_path, manifest.shared)
+
+        imported_snapshot = snapshot_worktree(worktree_path, manifest.shared)
+        if imported_snapshot.digest() != merged.snapshot.digest():
+            raise RepositoryError("import snapshot parity failed after materialize/stage")
+
         stage_gitlink(worktree_path, manifest.public_path, p1)
 
         # Shared-only temp tree: never scan parent-only configuration.
