@@ -12,11 +12,13 @@ from tools.public_sync.git import (
     read_public_refs,
     run_git,
     run_git_bytes,
+    run_git_result,
     stage_gitlink,
 )
 from tools.public_sync.merge import MergeConflict, merge_snapshots
 from tools.public_sync.model import (
     AckResult,
+    BootstrapResult,
     Manifest,
     Ownership,
     PreparedWorktree,
@@ -233,6 +235,71 @@ def prepare_import(parent: Path, manifest: Manifest) -> PreparedWorktree:
         base_oid=base_oid,
         target_oid=p1,
     )
+
+
+def _destination_is_inside_parent(destination: Path, parent: Path) -> bool:
+    """Return True when *destination* is the parent root or a path beneath it."""
+    parent_abs = parent.resolve()
+    dest_abs = destination.resolve()
+    if dest_abs == parent_abs:
+        return True
+    try:
+        dest_abs.relative_to(parent_abs)
+    except ValueError:
+        return False
+    return True
+
+
+def prepare_bootstrap_export(parent: Path, destination: Path, manifest: Manifest) -> BootstrapResult:
+    """Materialize shared files into a clean unborn public clone for the first release.
+
+    Destination must be an absolute path to a Git repository with no commits, an empty
+    porcelain status, and ``origin`` set to ``manifest.public_remote``. Does not commit
+    or push. Scans the whole destination after staging.
+    """
+    if not destination.is_absolute():
+        raise RepositoryError(f"bootstrap destination must be an absolute path: {destination}")
+
+    dest_abs = destination.resolve()
+    if not dest_abs.is_dir():
+        raise RepositoryError(f"bootstrap destination is not a directory: {dest_abs}")
+
+    if _destination_is_inside_parent(dest_abs, parent):
+        raise RepositoryError(f"bootstrap destination is inside the parent repository: {dest_abs}")
+
+    bad = unclassified_parent_paths(parent, manifest)
+    if bad:
+        raise UnsafeSyncError(f"unclassified parent paths: {_format_path_list(bad)}")
+
+    ensure_clean(parent)
+
+    head = run_git_result(dest_abs, "rev-parse", "--verify", "HEAD")
+    if head.returncode == 0:
+        raise RepositoryError(
+            f"bootstrap destination already has a commit (not unborn): {dest_abs} HEAD={head.stdout.strip()}"
+        )
+    if head.returncode not in {1, 128}:
+        detail = (head.stderr or head.stdout or "").strip()
+        raise RepositoryError(f"git rev-parse --verify HEAD failed in {dest_abs} (exit {head.returncode}): {detail}")
+
+    ensure_clean(dest_abs)
+
+    remote_url = run_git(dest_abs, "remote", "get-url", "origin")
+    if remote_url != manifest.public_remote:
+        raise RepositoryError(f"remote URL mismatch: got {remote_url!r}, expected {manifest.public_remote!r}")
+
+    parent_snapshot = snapshot_worktree(parent, manifest.shared)
+    materialize(parent_snapshot, dest_abs, manifest.shared)
+    _stage_shared_roots(dest_abs, manifest.shared)
+
+    exported_snapshot = snapshot_worktree(dest_abs, manifest.shared)
+    if exported_snapshot.digest() != parent_snapshot.digest():
+        detail = _describe_parity_failure(parent_snapshot, exported_snapshot)
+        raise RepositoryError(f"bootstrap snapshot parity failed after materialize/stage ({detail})")
+
+    scan_generated_tree(dest_abs, config_path(parent))
+    staged_paths = _staged_paths(dest_abs)
+    return BootstrapResult(destination=dest_abs, staged_paths=staged_paths)
 
 
 def prepare_export(parent: Path, manifest: Manifest) -> PreparedWorktree:

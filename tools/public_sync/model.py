@@ -77,3 +77,9 @@ class PreparedWorktree:
 class AckResult:
     public_oid: str
     staged_path: PurePosixPath
+
+
+@dataclass(frozen=True)
+class BootstrapResult:
+    destination: Path
+    staged_paths: tuple[PurePosixPath, ...]
