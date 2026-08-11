@@ -76,6 +76,29 @@ def test_bootstrap_stages_shared_files_without_committing(
     assert PurePosixPath("README.rst") in prepared.staged_paths
 
 
+OPTIONAL_PUBLIC_FILES = (
+    ".gitattributes",
+    "CODE_OF_CONDUCT.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+)
+
+
+def test_bootstrap_does_not_invent_optional_public_files(
+    repo_pair: RepoPair,
+    manifest: Manifest,
+    unborn_public: Path,
+    fake_scanner: FakeScanner,
+) -> None:
+    _seed_parent_shared(repo_pair)
+    prepared = prepare_bootstrap_export(repo_pair.parent, unborn_public.resolve(), manifest)
+    assert (unborn_public / "README.rst").is_file()
+    assert PurePosixPath("README.rst") in prepared.staged_paths
+    assert fake_scanner.paths == [unborn_public.resolve()]
+    for relative in OPTIONAL_PUBLIC_FILES:
+        assert not (unborn_public / relative).exists()
+
+
 def test_bootstrap_cli_prints_contract(
     repo_pair: RepoPair,
     manifest: Manifest,
