@@ -53,7 +53,10 @@ else:
     prepare_ack = _ops.prepare_ack
 
 _DEFAULT_MANIFEST = Path("sync/public-files.toml")
-_VERIFY_NEXT = "Run ./scripts/ci/verify.sh full in the prepared worktree, review, commit, and push manually."
+_VERIFY_NEXT = (
+    "Run the applicable test/lint/type-check/build checks in the prepared worktree, "
+    "review staged changes, then commit and push manually."
+)
 _ACK_NEXT = "gitlink を commit してから status/export を再実行"
 
 

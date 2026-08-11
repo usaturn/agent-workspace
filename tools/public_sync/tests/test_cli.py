@@ -286,6 +286,9 @@ def test_successful_operation_prints_one_json_object(
     assert set(report) == EXPECTED_OPERATION_KEYS
     assert report["command"] == command
     assert exit_code is ExitCode.OK
+    if command in {"import", "export"}:
+        assert "scripts/ci/verify.sh" not in report["next_action"]
+        assert "test/lint/type-check/build checks" in report["next_action"]
 
 
 def test_export_cli_no_remote_mutation_and_cleanup_hint(
