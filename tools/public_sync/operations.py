@@ -141,8 +141,9 @@ def prepare_import(parent: Path, manifest: Manifest) -> PreparedWorktree:
             "use ack instead of import"
         )
 
+    base_oid = run_git(parent, "rev-parse", "origin/main")
     base = snapshot_commit(public_checkout, p0, manifest.shared)
-    ours = snapshot_worktree(parent, manifest.shared)
+    ours = snapshot_commit(parent, base_oid, manifest.shared)
     theirs = snapshot_commit(public_checkout, p1, manifest.shared)
     merged = merge_snapshots(base, ours, theirs)
 
@@ -161,12 +162,11 @@ def prepare_import(parent: Path, manifest: Manifest) -> PreparedWorktree:
         )
 
     (parent / ".worktrees").mkdir(parents=True, exist_ok=True)
-    base_oid = run_git(parent, "rev-parse", "origin/main")
     add_worktree(
         parent,
         worktree_path,
         branch=branch,
-        start_point="origin/main",
+        start_point=base_oid,
     )
     worktree_abs = worktree_path.resolve()
     cleanup = f"git worktree remove {worktree_abs}"

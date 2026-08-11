@@ -139,6 +139,24 @@ def test_import_rejects_unclassified_parent_paths_before_remote(repo_pair: RepoP
     assert repo_pair.remote_refs() == before_remote
 
 
+def test_import_uses_origin_main_for_parent_snapshot_and_worktree(repo_pair: RepoPair, manifest: Manifest) -> None:
+    _sync_parent_shared_to_origin(repo_pair)
+    repo_pair.commit_parent("docs/guide.rst", "origin main content\n")
+    repo_pair.git(repo_pair.parent, "push", "origin", "HEAD:main")
+    origin_main = repo_pair.parent_head()
+    repo_pair.git(repo_pair.parent, "reset", "--hard", "HEAD~1")
+    public_oid = repo_pair.commit_public("README.rst", "from public\n")
+
+    prepared = prepare_import(repo_pair.parent, manifest)
+
+    assert prepared.base_oid == origin_main
+    assert repo_pair.git(prepared.path, "rev-parse", "HEAD") == origin_main
+    assert (prepared.path / "docs/guide.rst").read_text() == "origin main content\n"
+    staged = repo_pair.git(prepared.path, "diff", "--cached", "--name-status")
+    assert "docs/guide.rst" not in staged
+    assert prepared.target_oid == public_oid
+
+
 def test_import_rejects_non_fast_forward_as_unsafe(repo_pair: RepoPair, manifest: Manifest) -> None:
     _sync_parent_shared_to_origin(repo_pair)
     # Rewrite public main so origin/main is not a descendant of the gitlink.
