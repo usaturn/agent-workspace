@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tarfile
 import zipfile
 from dataclasses import dataclass
 from importlib.metadata import version as distribution_version
@@ -201,6 +202,39 @@ def test_sdist_exists_alongside_wheel(built_wheel: Path) -> None:
     sdist = _latest_sdist()
     assert sdist.is_file()
     assert sdist.stat().st_size > 0
+
+
+_PRIVATE_DISTRIBUTION_PARTS = {
+    ".agents",
+    ".claude",
+    ".codex",
+    ".devcontainer",
+    "devenv",
+    "docs_draft",
+    "reviews",
+}
+
+
+def _assert_public_distribution_members(names: set[str]) -> None:
+    parts = {part for name in names for part in Path(name).parts}
+    assert not parts.intersection(_PRIVATE_DISTRIBUTION_PARTS)
+    assert not any("tools/public_sync" in name for name in names)
+    assert any(name.endswith(("/LICENSE", "/licenses/LICENSE")) for name in names)
+
+
+def test_wheel_has_license_and_no_private_paths(built_wheel: Path) -> None:
+    with zipfile.ZipFile(built_wheel) as archive:
+        _assert_public_distribution_members(set(archive.namelist()))
+        metadata_name = next(name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
+        metadata = archive.read(metadata_name).decode("utf-8")
+        assert "License-Expression: MIT\n" in metadata
+        assert "License-File: LICENSE\n" in metadata
+
+
+def test_sdist_has_license_and_no_private_paths(built_wheel: Path) -> None:
+    del built_wheel
+    with tarfile.open(_latest_sdist(), "r:gz") as archive:
+        _assert_public_distribution_members(set(archive.getnames()))
 
 
 def _isolated_install_builds_acceptance_site(tmp_path: Path, package: Path) -> None:

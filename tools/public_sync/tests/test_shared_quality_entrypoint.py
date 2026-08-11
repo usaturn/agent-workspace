@@ -1,0 +1,84 @@
+import os
+import subprocess
+from pathlib import Path, PurePosixPath
+
+import pytest
+
+from tools.public_sync.manifest import load_manifest
+from tools.public_sync.model import Ownership, RepositorySide
+
+ROOT = Path(__file__).resolve().parents[3]
+
+FORBIDDEN_SHARED_TEXT = (
+    "maatlog-devenv",
+    "./devenv/",
+    "/workspaces/maatlog/devenv/",
+    "private Git submodule",
+    "私有 Git サブモジュール",
+    '"devenv",  # private サブモジュール',
+)
+
+
+def test_shared_quality_entrypoint_is_public_safe() -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    assert script.is_file()
+    assert script.stat().st_mode & 0o111
+    text = script.read_text()
+    assert "uv lock --check" in text
+    assert "uv sync --locked --all-groups" in text
+    manifest = load_manifest(ROOT / "sync/public-files.toml")
+    assert manifest.classify(PurePosixPath("scripts/ci/verify.sh"), RepositorySide.PUBLIC) is Ownership.SHARED
+
+
+def test_shared_readmes_do_not_disclose_private_environment() -> None:
+    text = (ROOT / "README.rst").read_text() + (ROOT / "README.ja.rst").read_text()
+    for forbidden in (
+        "maatlog-devenv",
+        "./devenv/setup.sh",
+        "private Git submodule",
+        "私有 Git サブモジュール",
+    ):
+        assert forbidden not in text
+
+
+def test_shared_quality_entrypoint_is_cwd_independent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    fake_uv = tmp_path / "uv"
+    calls = tmp_path / "uv.calls"
+    fake_uv.write_text('#!/usr/bin/env bash\nprintf \'%s\\t%s\\n\' "$PWD" "$*" >> "$UV_CALLS"\n')
+    fake_uv.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setenv("UV_CALLS", str(calls))
+
+    subprocess.run([str(script), "full"], cwd=tmp_path, check=True)
+
+    entries = [line.split("\t", 1) for line in calls.read_text().splitlines()]
+    assert entries
+    assert all(cwd == str(ROOT) for cwd, _argv in entries)
+    argv = "\n".join(command for _cwd, command in entries)
+    assert "run --no-sync ruff format --check src tests tools" in argv
+    assert "run --no-sync ruff check src tests tools" in argv
+    assert "run --no-sync pyright src tests tools" in argv
+
+
+def test_tracked_shared_text_is_public_safe() -> None:
+    manifest = load_manifest(ROOT / "sync/public-files.toml")
+    roots = tuple(root.as_posix() for root in manifest.shared)
+    completed = subprocess.run(
+        ["git", "ls-files", "-z", "--", *roots],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+    )
+    for encoded in completed.stdout.split(b"\0"):
+        if not encoded:
+            continue
+        path = ROOT / encoded.decode("utf-8")
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            text = path.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        for forbidden in FORBIDDEN_SHARED_TEXT:
+            assert forbidden not in text, path
