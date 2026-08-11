@@ -317,7 +317,7 @@ Task 2: Bootstrap export contract for an empty public clone
   .. code-block:: python
 
      def test_bootstrap_stages_shared_files_without_committing(
-         repo_pair, manifest, unborn_public: Path, fake_scanner
+         repo_pair, manifest, unborn_public: Path, fake_scanner, capsys
      ) -> None:
          before_refs = repo_pair.remote_refs()
          (unborn_public / ".github").mkdir()
@@ -333,6 +333,24 @@ Task 2: Bootstrap export contract for an empty public clone
          assert repo_pair.remote_refs() == before_refs
          assert fake_scanner.paths == [unborn_public.resolve()]
          assert PurePosixPath("README.rst") in prepared.staged_paths
+
+         captured = capsys.readouterr()
+         stdout = captured.out
+         assert stdout.endswith("\n")
+         payload = stdout[:-1]
+         assert payload.startswith("{")
+         assert payload.endswith("}")
+         assert payload == payload.strip()
+         report = json.loads(stdout)
+         assert set(report) == {
+             "command",
+             "worktree",
+             "branch",
+             "staged_paths",
+             "base_oid",
+             "target_oid",
+             "next_action",
+         }
 
   Add a CLI assertion to this bootstrap test module using the same mutating-operation schema as Phase 2:
   parse stdout with ``json.loads`` and require the exact key set

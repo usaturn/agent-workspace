@@ -964,7 +964,13 @@ Task 5: State classifier と ``status`` CLI
      def test_successful_operation_prints_one_json_object(command, cli_repo, capsys) -> None:
          exit_code = run_cli([command], parent=cli_repo.parent)
          captured = capsys.readouterr()
-         report = json.loads(captured.out)
+         stdout = captured.out
+         assert stdout.endswith("\n")
+         payload = stdout[:-1]
+         assert payload.startswith("{")
+         assert payload.endswith("}")
+         assert payload == payload.strip()
+         report = json.loads(stdout)
          assert set(report) == EXPECTED_OPERATION_KEYS
          assert report["command"] == command
          assert exit_code is ExitCode.OK
