@@ -1,0 +1,134 @@
+from __future__ import annotations
+
+from pathlib import Path, PurePosixPath
+
+import pytest
+
+from tools.public_sync.git import RepositoryError
+from tools.public_sync.model import Manifest
+from tools.public_sync.operations import (
+    AckRequired,
+    MergeConflictError,
+    prepare_import,
+)
+from tools.public_sync.tests.conftest import RepoPair
+
+
+def _sync_parent_shared_to_origin(repo_pair: RepoPair) -> None:
+    """Align parent shared content with public P0 and keep origin/main current."""
+    repo_pair.commit_parent("README.rst", "public initial\n")
+    repo_pair.git(repo_pair.parent, "push", "origin", "HEAD:main")
+
+
+def _worktree_path(parent: Path, public_oid: str) -> Path:
+    return parent / ".worktrees" / f"public-import-{public_oid[:12]}"
+
+
+def test_import_prepares_only_a_local_parent_worktree(
+    repo_pair: RepoPair, manifest: Manifest
+) -> None:
+    _sync_parent_shared_to_origin(repo_pair)
+    repo_pair.commit_parent("docs_draft/private-note.txt", "parent only\n")
+    repo_pair.git(repo_pair.parent, "push", "origin", "HEAD:main")
+
+    before_parent = repo_pair.parent_head()
+    before_public_head = repo_pair.git(repo_pair.public_checkout, "rev-parse", "HEAD")
+    public_oid = repo_pair.commit_public("README.rst", "from public\n")
+    # Capture remote refs after the intentional public advance so the assertion
+    # proves prepare_import itself does not mutate remotes.
+    before_remote = repo_pair.remote_refs()
+
+    prepared = prepare_import(repo_pair.parent, manifest)
+
+    assert prepared.branch == f"sync/import-public-{public_oid[:12]}"
+    assert prepared.path == _worktree_path(repo_pair.parent, public_oid)
+    assert prepared.base_oid == before_parent
+    assert prepared.target_oid == public_oid
+    assert PurePosixPath("README.rst") in prepared.staged_paths
+    assert PurePosixPath("public") in prepared.staged_paths
+    assert repo_pair.git(
+        prepared.path, "diff", "--cached", "--name-only"
+    ).splitlines() == ["README.rst", "public"]
+    assert (prepared.path / "README.rst").read_text() == "from public\n"
+    assert (prepared.path / "docs_draft" / "private-note.txt").read_text() == (
+        "parent only\n"
+    )
+    assert "docs_draft/private-note.txt" not in repo_pair.git(
+        prepared.path, "diff", "--cached", "--name-only"
+    )
+    # No commit created on the import branch or parent.
+    assert repo_pair.git(prepared.path, "rev-parse", "HEAD") == before_parent
+    assert repo_pair.parent_head() == before_parent
+    assert repo_pair.remote_refs() == before_remote
+    assert (
+        repo_pair.git(repo_pair.public_checkout, "rev-parse", "HEAD")
+        == before_public_head
+    )
+    # Existing checkouts unchanged (parent still on original shared content).
+    assert (repo_pair.parent / "README.rst").read_text() == "public initial\n"
+
+
+def test_import_conflict_creates_no_branch_or_worktree(
+    repo_pair: RepoPair, manifest: Manifest
+) -> None:
+    _sync_parent_shared_to_origin(repo_pair)
+    repo_pair.commit_parent("README.rst", "parent side\n")
+    repo_pair.git(repo_pair.parent, "push", "origin", "HEAD:main")
+    public_oid = repo_pair.commit_public("README.rst", "public side\n")
+
+    branches_before = repo_pair.git(repo_pair.parent, "branch", "--list")
+    worktrees_before = repo_pair.git(repo_pair.parent, "worktree", "list")
+    before_parent = repo_pair.parent_head()
+    before_remote = repo_pair.remote_refs()
+
+    with pytest.raises(MergeConflictError) as exc_info:
+        prepare_import(repo_pair.parent, manifest)
+
+    assert exc_info.value.conflicts
+    assert any(c.path == PurePosixPath("README.rst") for c in exc_info.value.conflicts)
+    assert not _worktree_path(repo_pair.parent, public_oid).exists()
+    assert repo_pair.git(repo_pair.parent, "branch", "--list") == branches_before
+    assert repo_pair.git(repo_pair.parent, "worktree", "list") == worktrees_before
+    assert repo_pair.parent_head() == before_parent
+    assert repo_pair.remote_refs() == before_remote
+
+
+def test_import_public_only_changes_require_ack(
+    repo_pair: RepoPair, manifest: Manifest
+) -> None:
+    _sync_parent_shared_to_origin(repo_pair)
+    public_oid = repo_pair.commit_public("CONTRIBUTING.md", "please contribute\n")
+
+    branches_before = repo_pair.git(repo_pair.parent, "branch", "--list")
+    before_parent = repo_pair.parent_head()
+    before_remote = repo_pair.remote_refs()
+
+    with pytest.raises(AckRequired):
+        prepare_import(repo_pair.parent, manifest)
+
+    assert not _worktree_path(repo_pair.parent, public_oid).exists()
+    assert repo_pair.git(repo_pair.parent, "branch", "--list") == branches_before
+    assert repo_pair.parent_head() == before_parent
+    assert repo_pair.remote_refs() == before_remote
+
+
+def test_import_rejects_dirty_parent(
+    repo_pair: RepoPair, manifest: Manifest
+) -> None:
+    _sync_parent_shared_to_origin(repo_pair)
+    repo_pair.commit_public("README.rst", "from public\n")
+    (repo_pair.parent / "README.rst").write_text("dirty parent\n")
+
+    with pytest.raises(RepositoryError, match="dirty"):
+        prepare_import(repo_pair.parent, manifest)
+
+
+def test_import_rejects_dirty_public_checkout(
+    repo_pair: RepoPair, manifest: Manifest
+) -> None:
+    _sync_parent_shared_to_origin(repo_pair)
+    repo_pair.commit_public("README.rst", "from public\n")
+    (repo_pair.public_checkout / "README.rst").write_text("dirty public\n")
+
+    with pytest.raises(RepositoryError, match="dirty"):
+        prepare_import(repo_pair.parent, manifest)
