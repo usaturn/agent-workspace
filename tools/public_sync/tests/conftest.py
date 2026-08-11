@@ -117,6 +117,18 @@ def repo_pair(tmp_path: Path) -> RepoPair:
     )
     _configure_identity(parent)
 
+    # Parent-owned scanner config: prepare_import / prepare_export fail closed
+    # without it, mirroring the real repository layout.
+    gitleaks_config = parent / "sync" / "gitleaks.toml"
+    gitleaks_config.parent.mkdir(parents=True)
+    gitleaks_config.write_text('title = "maatlog public sync"\n\n[extend]\nuseDefault = true\n')
+    subprocess.run(
+        ["git", "add", "sync/gitleaks.toml"],
+        cwd=parent,
+        check=True,
+        capture_output=True,
+    )
+
     public_checkout = parent / "public"
     subprocess.run(
         ["git", "clone", public_remote.as_uri(), str(public_checkout)],

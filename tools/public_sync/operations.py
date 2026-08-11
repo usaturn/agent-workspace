@@ -25,6 +25,7 @@ from tools.public_sync.model import (
 from tools.public_sync.safety import (
     ScannerUnavailableError,
     SecretLeakError,
+    config_path,
     scan_generated_tree,
 )
 from tools.public_sync.snapshot import materialize, snapshot_commit, snapshot_worktree
@@ -186,7 +187,7 @@ def prepare_import(parent: Path, manifest: Manifest) -> PreparedWorktree:
         with TemporaryDirectory(prefix="public-sync-import-scan-") as tmp:
             scan_root = Path(tmp)
             materialize(merged.snapshot, scan_root, manifest.shared)
-            scan_generated_tree(scan_root)
+            scan_generated_tree(scan_root, config_path(parent))
 
         staged_names = [
             line for line in run_git(worktree_path, "diff", "--cached", "--name-only").splitlines() if line
@@ -269,7 +270,7 @@ def prepare_export(parent: Path, manifest: Manifest) -> PreparedWorktree:
         if exported_snapshot.digest() != parent_snapshot.digest():
             raise RepositoryError("export snapshot parity failed after materialize/stage")
 
-        scan_generated_tree(worktree_path)
+        scan_generated_tree(worktree_path, config_path(parent))
 
         staged_names = [
             line for line in run_git(worktree_path, "diff", "--cached", "--name-only").splitlines() if line
