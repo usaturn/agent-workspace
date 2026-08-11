@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "evaluation": "semantic-skill-routing",
+  "candidate_skills": [
+    "main-review",
+    "branch-review",
+    "pr-review",
+    "review-staged-to-docs"
+  ],
+  "runner_contract": {
+    "candidate_input": "For each trial, provide the router only each candidate SKILL.md frontmatter name and description. Do not provide a skill body, eval artifacts, repository state, tools, prior conversation, or examples beyond the case user_request.",
+    "context_isolation": "Run every trial in a fresh model context with no memory of another case or trial.",
+    "trials_per_case": 5,
+    "router_instruction": "Select the one candidate skill that should handle the user request. Output exactly its name, or null when none applies. Output no prose.",
+    "required_record": [
+      "case_id",
+      "trial_number",
+      "model_identifier",
+      "candidate_frontmatter",
+      "raw_router_output",
+      "normalized_selection"
+    ]
+  },
+  "grader_contract": {
+    "normalization": "Accept only an exact candidate skill name or null. Any prose, multiple names, unknown name, or malformed value is a failure.",
+    "case_pass_condition": "All five fresh-context trials have normalized_selection equal to expected_selection.",
+    "suite_pass_condition": "Every case passes. Report each trial and any failure without retrying it in-place."
+  },
+  "cases": [
+    {
+      "id": "generic-branch-review",
+      "user_request": "main と今のブランチの差分をレビューして",
+      "expected_selection": "branch-review"
+    },
+    {
+      "id": "explicit-main-review",
+      "user_request": "main-review を使って作業ツリーも含めてレビューして",
+      "expected_selection": "main-review"
+    },
+    {
+      "id": "persistent-local-main-review",
+      "user_request": "ローカル main 固定でコミット済みと未コミットの変更をレビューし、日本語の結果を docs/reviews に保存して",
+      "expected_selection": "branch-review"
+    },
+    {
+      "id": "github-pr-review",
+      "user_request": "GitHub PR #42 をレビューして",
+      "expected_selection": "pr-review"
+    },
+    {
+      "id": "staged-only-review",
+      "user_request": "staged だけレビューして",
+      "expected_selection": "review-staged-to-docs"
+    },
+    {
+      "id": "merge-action",
+      "user_request": "main へ merge して",
+      "expected_selection": null
+    },
+    {
+      "id": "checkout-and-merge-action",
+      "user_request": "main へ checkout して merge して",
+      "expected_selection": null
+    }
+  ]
+}

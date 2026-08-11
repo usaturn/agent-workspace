@@ -1,0 +1,54 @@
+# CLAUDE.md
+
+## リポジトリの概要
+
+Python のドキュメント生成ツール Sphinx のブログ拡張 MaatLog
+
+## 基本
+
+
+## 基本ルール
+
+- ユーザの指示が曖昧な場合は AskUserQuestion ツールを積極的に使う
+- 実装速度よりコード品質、保守性、テスト容易性を優先する
+- 計画や設計が必要な変更では、十分に検討してから実装に入る
+- `docs_draft/` 配下はドラフトドキュメントである為、指定があった時以外は勝手に読み込んではいけない
+- エージェントは自動でデプロイ／プロビジョニングせず、必ず人間が実行する
+- 指示された時以外に勝手に git commit しない
+- スキル: superpowers で作成する Spec ファイル, Plan ファイルは `$MAIN_ROOT/docs_draft/superpowers` 配下に配置する
+- スキル: superpowers:executing-plans, superpowers:subagent-driven-development でリポジトリを更新する際は、worktree で作業し commit を許可する
+- ローカルに `main` ブランチを作成しない
+- 正とするブランチは常に `origin/main`
+- `origin/main` を更新する変更は、`origin/main` から worktree を作成して feature ブランチ上で作業し、PR で取り込む。`main` 上では commit しない
+- 「解説せよ」「ドキュメントを作成せよ」などと指示を受け、ドキュメントを作成する場合は必ず `source/` 配下ではなく、 `docs_draft/` 配下に restructuredtext 形式で作成する
+- リポジトリ内の python ツールは全て uv で実行する
+- 以下の Python 拡張とビルドバックエンドを使用する
+    - pydantic
+    - pytest
+    - Pyright
+    - uv build
+
+## 環境
+
+- Windows11 上の WSL2(Gentoo Linux) で Docker を起動し、Dev Containers(Ubuntu 26.04 LTS) のコンテナ内で動かしている
+
+## 使用ツール
+
+<!-- context7 -->
+Use the `ctx7` CLI to fetch current documentation whenever the user asks about a library, framework, SDK, API, CLI tool, or cloud service -- even well-known ones like React, Next.js, Prisma, Express, Tailwind, Django, or Spring Boot. This includes API syntax, configuration, version migration, library-specific debugging, setup instructions, and CLI tool usage. Use even when you think you know the answer -- your training data may not reflect recent changes. Prefer this over web search for library docs.
+
+Do not use for: refactoring, writing scripts from scratch, debugging business logic, code review, or general programming concepts.
+
+## Steps
+
+1. Resolve library: `npx ctx7@latest library <name> "<user's question>"` — use the official library name with proper punctuation (e.g., "Next.js" not "nextjs", "Customer.io" not "customerio", "Three.js" not "threejs")
+2. Pick the best match (ID format: `/org/project`) by: exact name match, description relevance, code snippet count, source reputation (High/Medium preferred), and benchmark score (higher is better). If results don't look right, try alternate names or queries (e.g., "next.js" not "nextjs", or rephrase the question)
+3. Fetch docs: `npx ctx7@latest docs <libraryId> "<user's question>"`
+4. Answer using the fetched documentation
+
+You MUST call `library` first to get a valid ID unless the user provides one directly in `/org/project` format. Use the user's full question as the query -- specific and detailed queries return better results than vague single words. Do not run more than 3 commands per question. Do not include sensitive information (API keys, passwords, credentials) in queries.
+
+For version-specific docs, use `/org/project/version` from the `library` output (e.g., `/vercel/next.js/v14.3.0`).
+
+If a command fails with a quota error, inform the user and suggest `npx ctx7@latest login` or setting `CONTEXT7_API_KEY` env var for higher limits. Do not silently fall back to training data.
+<!-- context7 -->

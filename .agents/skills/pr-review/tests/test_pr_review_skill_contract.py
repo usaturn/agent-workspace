@@ -1,0 +1,271 @@
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+AGENTS_SKILL = REPO_ROOT / ".agents/skills/pr-review/SKILL.md"
+CLAUDE_SKILL = REPO_ROOT / ".claude/skills/pr-review/SKILL.md"
+AGENTS_HELPER = REPO_ROOT / ".agents/skills/pr-review/scripts/pr_review_workspace.py"
+CLAUDE_HELPER = REPO_ROOT / ".claude/skills/pr-review/scripts/pr_review_workspace.py"
+
+
+class ResolverStopped(Exception):
+    """Raised when the skill resolver exits non-zero (fail-closed)."""
+
+    def __init__(self, returncode: int, stderr: str) -> None:
+        super().__init__(returncode, stderr)
+        self.returncode = returncode
+        self.stderr = stderr
+
+
+class _RootPath:
+    """Path-like root updated by the fixture; supports / and equality at runtime."""
+
+    __slots__ = ("_parts",)
+
+    def __init__(self, *parts: str) -> None:
+        self._parts = parts
+
+    def __truediv__(self, other: str | Path) -> _RootPath:
+        return _RootPath(*self._parts, str(other))
+
+    def _absolute(self) -> Path:
+        base = _FixtureState.toplevel
+        assert base is not None, "resolver_fixture must bind TOPLEVEL before resolve"
+        return base.joinpath(*self._parts)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, (Path, _RootPath)):
+            return NotImplemented
+        left = self._absolute()
+        right = other._absolute() if isinstance(other, _RootPath) else other
+        return left == right
+
+    def __hash__(self) -> int:
+        return hash(self._parts)
+
+    def __repr__(self) -> str:
+        return f"TOPLEVEL.joinpath{self._parts!r}"
+
+
+class _FixtureState:
+    toplevel: Path | None = None
+
+
+TOPLEVEL = _RootPath()
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def extract_resolver_script(skill_text: str) -> str:
+    """Extract the MAIN_ROOT resolver bash block from a skill document."""
+    pattern = re.compile(
+        r"```bash\n("
+        r"[ \t]*PR_URL=\$\(printf '%s' \"\$PR_JSON\" \| jq -r \.url\)\n"
+        r"[ \t]*TOPLEVEL=\$\(git rev-parse --show-toplevel\)\n"
+        r"[ \t]*github_repository\(\) \{.*?"
+        r"[ \t]*fi\n"
+        r")[ \t]*```",
+        re.DOTALL,
+    )
+    match = pattern.search(skill_text)
+    assert match is not None, "resolver bash block not found in skill"
+    block = match.group(1)
+    # Nested list markdown indents the fence body; strip a common indent.
+    lines = block.splitlines()
+    indents = [len(line) - len(line.lstrip(" ")) for line in lines if line.strip()]
+    common = min(indents) if indents else 0
+    return "\n".join(line[common:] if len(line) >= common else line for line in lines) + "\n"
+
+
+def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-c", "user.email=test@example.com", "-c", "user.name=test", *args],
+        cwd=cwd,
+        check=check,
+        text=True,
+        capture_output=True,
+    )
+
+
+def build_parent_with_public(tmp_path: Path) -> Path:
+    """Create an isolated parent repo with a registered public submodule."""
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    _git(parent, "init")
+    _git(parent, "commit", "--allow-empty", "-m", "init parent")
+    _git(parent, "remote", "add", "origin", "https://github.com/owner/repository.git")
+
+    public_src = tmp_path / "public_src"
+    public_src.mkdir()
+    _git(public_src, "init")
+    (public_src / "README.md").write_text("public\n", encoding="utf-8")
+    _git(public_src, "add", "README.md")
+    _git(public_src, "commit", "-m", "init public")
+    _git(public_src, "remote", "add", "origin", "https://github.com/usaturn/maatlog.git")
+
+    # Local path submodule clones require protocol.file.allow on modern Git.
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "user.name=test",
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            str(public_src.resolve()),
+            "public",
+        ],
+        cwd=parent,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+    _git(
+        parent,
+        "config",
+        "-f",
+        ".gitmodules",
+        "submodule.public.url",
+        "https://github.com/usaturn/maatlog.git",
+    )
+    _git(
+        parent / "public",
+        "remote",
+        "set-url",
+        "origin",
+        "https://github.com/usaturn/maatlog.git",
+    )
+    _git(parent, "add", ".gitmodules", "public")
+    _git(parent, "commit", "-m", "register public submodule")
+    return parent.resolve()
+
+
+@dataclass
+class ResolverFixture:
+    toplevel: Path
+
+    def resolve(self, pr_url: str, *, skill_path: Path) -> Path:
+        script = extract_resolver_script(read(skill_path))
+        pr_json = json.dumps({"url": pr_url})
+        # Emit MAIN_ROOT after the skill block for the test harness.
+        harness = f"""set -euo pipefail
+PR_JSON={json.dumps(pr_json)}
+{script}
+printf '%s\\n' "$MAIN_ROOT"
+"""
+        completed = subprocess.run(
+            ["bash", "-c", harness],
+            cwd=self.toplevel,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if completed.returncode != 0:
+            raise ResolverStopped(completed.returncode, completed.stderr)
+        main_root = completed.stdout.strip().splitlines()[-1]
+        return Path(main_root).resolve()
+
+
+@pytest.fixture
+def resolver_fixture(tmp_path: Path) -> ResolverFixture:
+    toplevel = build_parent_with_public(tmp_path)
+    _FixtureState.toplevel = toplevel
+    return ResolverFixture(toplevel=toplevel)
+
+
+def assert_review_contract(content: str) -> None:
+    assert 'gh pr diff "$PR_NUMBER"' in content
+    assert 'git rev-parse --short=12 "$PR_HEAD"' in content
+    assert 'date -u +"%Y-%m-%dT%H:%M:%SZ"' in content
+    assert "previous_review" in content
+    assert "Review history" in content
+    assert "Reviewed at (UTC)" in content
+    assert "Initial" in content
+    assert "Update" in content
+    assert "検出時 HEAD" in content
+    assert "Resolved findings" in content
+    assert "解消確認時 HEAD" in content
+    assert "不明（旧形式）" in content
+    assert content.count("headRefOid") >= 3
+    assert "他モデルのレビュー本文" in content
+    assert 'PR_URL=$(printf \'%s\' "$PR_JSON" | jq -r .url)' in content
+    assert "github_repository()" in content
+    assert 'MAIN_ROOT="$TOPLEVEL"' in content
+    assert 'MAIN_ROOT="$TOPLEVEL/public"' in content
+    assert "usaturn/maatlog" in content
+    assert "submodule.public.url" in content
+    assert "submodule status -- public" in content
+    assert 'git -C "$TOPLEVEL" remote get-url origin' in content
+    assert 'git -C "$TOPLEVEL/public" remote get-url origin' in content
+    assert "unsupported PR repository" in content
+    assert "追跡パス" not in content
+    assert 'if printf \'%s\' "$PR_URL" | grep -q devenv; then' not in content
+    assert 'MAIN_ROOT="$TOPLEVEL/devenv"' not in content
+    assert 'MAIN_ROOT="$(pwd)"' not in content
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL])
+def test_pr_review_skills_define_review_update_contract(skill: Path) -> None:
+    assert_review_contract(read(skill))
+
+
+def test_pr_review_helpers_are_identical() -> None:
+    assert CLAUDE_HELPER.read_bytes() == AGENTS_HELPER.read_bytes()
+
+
+def test_claude_skill_allows_required_commands() -> None:
+    content = read(CLAUDE_SKILL)
+    assert "Bash(date *)" in content
+    assert '--model-name "$MODEL_NAME"' in content
+    assert ".claude/skills/pr-review/scripts/pr_review_workspace.py" in content
+    # Claude allowed-tools only permit Edit/Write under /tmp/pr-review-*/...
+    assert "--temp-root /tmp" in content
+
+
+@pytest.mark.parametrize("skill_path", [AGENTS_SKILL, CLAUDE_SKILL])
+@pytest.mark.parametrize(
+    ("pr_url", "expected_root"),
+    [
+        ("https://github.com/owner/repository/pull/1", TOPLEVEL),
+        ("https://github.com/usaturn/maatlog/pull/2", TOPLEVEL / "public"),
+    ],
+)
+def test_pr_review_resolver_selects_only_registered_repositories(
+    skill_path: Path,
+    pr_url: str,
+    expected_root: Path,
+    resolver_fixture: ResolverFixture,
+) -> None:
+    assert resolver_fixture.resolve(pr_url, skill_path=skill_path) == expected_root
+
+
+@pytest.mark.parametrize("skill_path", [AGENTS_SKILL, CLAUDE_SKILL])
+def test_pr_review_resolver_stops_for_unknown_repository(
+    skill_path: Path, resolver_fixture: ResolverFixture
+) -> None:
+    with pytest.raises(ResolverStopped):
+        resolver_fixture.resolve(
+            "https://github.com/other/repository/pull/3",
+            skill_path=skill_path,
+        )
+
+
+@pytest.mark.parametrize(
+    "forbidden", ["$TOPLEVEL/devenv", "submodule status -- devenv"]
+)
+def test_pr_review_skills_have_no_legacy_path_selection(forbidden: str) -> None:
+    for skill in (AGENTS_SKILL, CLAUDE_SKILL):
+        assert forbidden not in skill.read_text(encoding="utf-8")

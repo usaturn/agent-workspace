@@ -3,6 +3,8 @@ name = "maatlog"
 version = "0.1.0"
 readme = "README.rst"
 requires-python = ">=3.14"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = ["Sphinx>=9.1", "myst-parser>=5.1", "pydantic>=2"]
 
 [build-system]
@@ -28,7 +30,6 @@ target-version = "py314"
 # ruff 既定の除外リストを保ちつつ追加する（公式は exclude ではなく extend-exclude を推奨）
 # .venv と .ruff_cache は既定に含まれるため個別指定は不要
 extend-exclude = [
-    "devenv",  # private サブモジュール。lint/format は devenv 側リポジトリの責務
     "*.md",    # ruff 0.16+ は Markdown 内コードブロックを整形するため除外
 ]
 line-length = 119
