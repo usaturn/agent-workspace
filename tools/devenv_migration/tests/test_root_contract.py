@@ -17,9 +17,7 @@ ROOT_ENTRIES = (
 
 
 def git(*args: str) -> str:
-    return subprocess.run(
-        ["git", *args], cwd=ROOT, check=True, text=True, capture_output=True
-    ).stdout.strip()
+    return subprocess.run(["git", *args], cwd=ROOT, check=True, text=True, capture_output=True).stdout.strip()
 
 
 def test_root_entries_are_tracked_real_files() -> None:
