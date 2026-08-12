@@ -29,7 +29,12 @@ def test_both_submodule_contracts_are_recorded() -> None:
 
 
 def test_public_checkout_is_detached_at_parent_gitlink() -> None:
+    checkout = ROOT / "public"
+    assert (checkout / ".git").exists(), (
+        "public submodule is not initialized; run: "
+        "git submodule update --init public"
+    )
     fields = git(ROOT, "ls-tree", "HEAD", "public").split()
     assert fields[:2] == ["160000", "commit"]
-    assert git(ROOT / "public", "rev-parse", "HEAD") == fields[2]
-    assert git(ROOT / "public", "branch", "--show-current") == ""
+    assert git(checkout, "rev-parse", "HEAD") == fields[2]
+    assert git(checkout, "branch", "--show-current") == ""
