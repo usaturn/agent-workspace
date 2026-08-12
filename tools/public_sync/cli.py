@@ -8,10 +8,11 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from tools.public_sync.git import RepositoryError, gitlink_oid
+from tools.public_sync.git import RepositoryError, gitlink_oid, run_git
 from tools.public_sync.manifest import ManifestError, load_manifest
 from tools.public_sync.model import (
     AckResult,
+    BootstrapResult,
     ExitCode,
     Manifest,
     PreparedWorktree,
@@ -32,6 +33,7 @@ from tools.public_sync.state import classify_state
 prepare_import: Callable[[Path, Manifest], PreparedWorktree]
 prepare_export: Callable[[Path, Manifest], PreparedWorktree]
 prepare_ack: Callable[[Path, Manifest], AckResult]
+prepare_bootstrap_export: Callable[[Path, Path, Manifest], BootstrapResult]
 
 
 def _missing_operation(name: str) -> Callable[..., Any]:
@@ -47,10 +49,12 @@ except ImportError:  # pragma: no cover - operations land in Task 6+
     prepare_import = _missing_operation("import")
     prepare_export = _missing_operation("export")
     prepare_ack = _missing_operation("ack")
+    prepare_bootstrap_export = _missing_operation("bootstrap_export")
 else:
     prepare_import = _ops.prepare_import
     prepare_export = _ops.prepare_export
     prepare_ack = _ops.prepare_ack
+    prepare_bootstrap_export = _ops.prepare_bootstrap_export
 
 _DEFAULT_MANIFEST = Path("sync/public-files.toml")
 _VERIFY_NEXT = (
@@ -170,22 +174,55 @@ def _cmd_import(parent: Path) -> ExitCode:
     return ExitCode.OK
 
 
-def _cmd_export(parent: Path) -> ExitCode:
-    manifest = load_manifest(_manifest_path(parent))
-    prepared = prepare_export(parent, manifest)
-    cleanup = _export_cleanup(parent, manifest.public_path, prepared.path)
+def _operation_payload_from_bootstrap(
+    prepared: BootstrapResult,
+    *,
+    target_oid: str,
+) -> dict[str, Any]:
+    return {
+        "command": "export",
+        "worktree": str(prepared.destination.resolve()),
+        "branch": "main",
+        "staged_paths": [path.as_posix() for path in prepared.staged_paths],
+        "base_oid": None,
+        "target_oid": target_oid,
+        "next_action": _VERIFY_NEXT,
+    }
+
+
+def _resolve_manifest(parent: Path, manifest: Manifest | None) -> Manifest:
+    if manifest is not None:
+        return manifest
+    return load_manifest(_manifest_path(parent))
+
+
+def _cmd_export(
+    parent: Path,
+    *,
+    bootstrap_to: Path | None = None,
+    manifest: Manifest | None = None,
+) -> ExitCode:
+    loaded = _resolve_manifest(parent, manifest)
+    if bootstrap_to is not None:
+        prepared = prepare_bootstrap_export(parent, bootstrap_to, loaded)
+        target_oid = run_git(parent, "rev-parse", "HEAD")
+        _print_json(_operation_payload_from_bootstrap(prepared, target_oid=target_oid))
+        return ExitCode.OK
+
+    prepared = prepare_export(parent, loaded)
+    cleanup = _export_cleanup(parent, loaded.public_path, prepared.path)
     _print_json(_operation_payload_from_prepared("export", prepared, cleanup=cleanup))
     return ExitCode.OK
 
 
-def _cmd_ack(parent: Path) -> ExitCode:
-    manifest = load_manifest(_manifest_path(parent))
+def _cmd_ack(parent: Path, *, manifest: Manifest | None = None) -> ExitCode:
+    loaded = _resolve_manifest(parent, manifest)
     # Capture gitlink before ack stages a new one, when available.
     try:
-        base_oid: str | None = gitlink_oid(parent, manifest.public_path)
+        base_oid: str | None = gitlink_oid(parent, loaded.public_path)
     except RepositoryError:
         base_oid = None
-    result = prepare_ack(parent, manifest)
+    result = prepare_ack(parent, loaded)
     _print_json(_operation_payload_from_ack(parent, result, base_oid=base_oid))
     return ExitCode.OK
 
@@ -202,12 +239,24 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     sub.add_parser("import", help="Prepare public shared changes for parent import")
-    sub.add_parser("export", help="Prepare parent shared changes for public export")
+    export_parser = sub.add_parser("export", help="Prepare parent shared changes for public export")
+    export_parser.add_argument(
+        "--bootstrap-to",
+        type=Path,
+        default=None,
+        metavar="ABSOLUTE_PATH",
+        help="Materialize shared files into a clean unborn public clone (no commit/push)",
+    )
     sub.add_parser("ack", help="Advance the public gitlink after validation")
     return parser
 
 
-def run_cli(argv: list[str] | None = None, *, parent: Path | None = None) -> ExitCode:
+def run_cli(
+    argv: list[str] | None = None,
+    *,
+    parent: Path | None = None,
+    manifest: Manifest | None = None,
+) -> ExitCode:
     parser = _build_parser()
     args = parser.parse_args(argv)
     root = parent if parent is not None else Path.cwd()
@@ -218,9 +267,9 @@ def run_cli(argv: list[str] | None = None, *, parent: Path | None = None) -> Exi
         if args.command == "import":
             return _cmd_import(root)
         if args.command == "export":
-            return _cmd_export(root)
+            return _cmd_export(root, bootstrap_to=args.bootstrap_to, manifest=manifest)
         if args.command == "ack":
-            return _cmd_ack(root)
+            return _cmd_ack(root, manifest=manifest)
         parser.error(f"unknown command: {args.command}")
     except AckRequired as error:
         print(f"error: {error}", file=sys.stderr)

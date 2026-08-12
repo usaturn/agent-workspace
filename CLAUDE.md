@@ -22,6 +22,9 @@ Python のドキュメント生成ツール Sphinx のブログ拡張 MaatLog
 - `origin/main` を更新する変更は、`origin/main` から worktree を作成して feature ブランチ上で作業し、PR で取り込む。`main` 上では commit しない
 - 「解説せよ」「ドキュメントを作成せよ」などと指示を受け、ドキュメントを作成する場合は必ず `source/` 配下ではなく、 `docs_draft/` 配下に restructuredtext 形式で作成する
 - リポジトリ内の python ツールは全て uv で実行する
+- 親リポジトリで full verification を実行する前に `git submodule update --init public` を実行する
+- Gitleaks は `.devcontainer/install_beforehand.bash` と同じ approved pin を使う。Dev Container では事前導入済み
+- 検証入口は `./scripts/ci/verify.sh full` とする
 - 以下の Python 拡張とビルドバックエンドを使用する
     - pydantic
     - pytest

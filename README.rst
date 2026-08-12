@@ -111,14 +111,14 @@ Documentation
 * `docs/theme-api.rst` — Theme API 1.0 contract and official themes
 * `docs/builders.rst` — builder matrix and static-site constraints
 
-Development environment (maintainers)
--------------------------------------
+Development
+-----------
 
-Maintainer tooling (Dev Container, agent skills, MCP config) lives in a
-**private** Git submodule ``devenv`` (`maatlog-devenv`). After cloning with
-``--recurse-submodules`` and authenticating to the private repo, run
-``./devenv/setup.sh`` on the host before opening the Dev Container. Details
-are in ``devenv/.devcontainer/README.md`` (available after submodule checkout).
+Clone the repository, install the locked development environment, and run the
+shared verification entrypoint::
+
+    uv sync --locked --all-groups
+    ./scripts/ci/verify.sh full
 
 License and status
 ------------------
