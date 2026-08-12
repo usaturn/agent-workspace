@@ -28,10 +28,18 @@ def test_root_entries_are_tracked_real_files() -> None:
         git("ls-files", "--error-unmatch", relative)
 
 
-def test_devenv_submodule_remains_pinned() -> None:
-    mode, kind, oid, name = git("ls-tree", "HEAD", "devenv").split()
-    assert (mode, kind, name) == ("160000", "commit", "devenv")
-    assert len(oid) == 40
+def test_legacy_devenv_gitlink_is_absent() -> None:
+    completed = subprocess.run(
+        ["git", "ls-files", "--error-unmatch", "devenv"],
+        cwd=ROOT,
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert completed.returncode != 0
+    modules = (ROOT / ".gitmodules").read_text()
+    assert 'submodule "devenv"' not in modules
+    assert 'submodule "public"' in modules
 
 
 def test_old_devenv_drift_hook_is_absent() -> None:

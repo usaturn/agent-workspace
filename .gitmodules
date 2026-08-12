@@ -1,8 +1,3 @@
-[submodule "devenv"]
-	path = devenv
-	url = https://github.com/usaturn/maatlog-devenv.git
-	branch = main
-	ignore = all
 [submodule "public"]
 	path = public
 	url = https://github.com/usaturn/maatlog.git
