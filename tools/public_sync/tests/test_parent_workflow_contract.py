@@ -59,18 +59,21 @@ def test_parent_workflow_is_a_private_superset() -> None:
 def test_gitleaks_installer_and_parent_ci_share_approved_pin() -> None:
     installer = (ROOT / ".devcontainer/install_beforehand.bash").read_text()
     workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-    install_step = _named_step(_job_body(workflow, "public-candidate"), "Install Gitleaks")
     installer_pin = (
         _one(r'^readonly GITLEAKS_VERSION="([^"]+)"$', installer),
         _one(r'^readonly GITLEAKS_ARCHIVE_SHA256="([0-9a-f]{64})"$', installer),
     )
-    ci_pin = (
-        _one(r'^\s+GITLEAKS_VERSION: "([^"]+)"$', install_step),
-        _one(r'^\s+GITLEAKS_ARCHIVE_SHA256: "([0-9a-f]{64})"$', install_step),
-    )
-    assert installer_pin == ci_pin == APPROVED_GITLEAKS_PIN
-    assert "v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" in install_step
-    assert '"$GITLEAKS_ARCHIVE_SHA256"' in install_step
+    assert installer_pin == APPROVED_GITLEAKS_PIN
+
+    for job_name in ("quality", "private-contract", "public-candidate"):
+        install_step = _named_step(_job_body(workflow, job_name), "Install Gitleaks")
+        ci_pin = (
+            _one(r'^\s+GITLEAKS_VERSION: "([^"]+)"$', install_step),
+            _one(r'^\s+GITLEAKS_ARCHIVE_SHA256: "([0-9a-f]{64})"$', install_step),
+        )
+        assert ci_pin == APPROVED_GITLEAKS_PIN
+        assert "v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" in install_step
+        assert '"$GITLEAKS_ARCHIVE_SHA256"' in install_step
 
 
 @pytest.mark.parametrize(
