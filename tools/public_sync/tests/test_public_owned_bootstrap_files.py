@@ -15,10 +15,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 def _public_file(relative: str) -> str:
     checkout = ROOT / "public"
-    assert (checkout / ".git").exists(), (
-        "public submodule is not initialized; run: "
-        "git submodule update --init public"
-    )
+    assert (checkout / ".git").exists(), "public submodule is not initialized; run: git submodule update --init public"
     path = checkout / Path(*PurePosixPath(relative).parts)
     return path.read_text(encoding="utf-8")
 
