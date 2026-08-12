@@ -273,6 +273,10 @@ def prepare_bootstrap_export(parent: Path, destination: Path, manifest: Manifest
 
     ensure_clean(parent)
 
+    git_dir = run_git_result(dest_abs, "rev-parse", "--git-dir")
+    if git_dir.returncode != 0:
+        raise RepositoryError(f"bootstrap destination is not a Git repository: {dest_abs}")
+
     head = run_git_result(dest_abs, "rev-parse", "--verify", "HEAD")
     if head.returncode == 0:
         raise RepositoryError(
@@ -289,16 +293,28 @@ def prepare_bootstrap_export(parent: Path, destination: Path, manifest: Manifest
         raise RepositoryError(f"remote URL mismatch: got {remote_url!r}, expected {manifest.public_remote!r}")
 
     parent_snapshot = snapshot_worktree(parent, manifest.shared)
-    materialize(parent_snapshot, dest_abs, manifest.shared)
-    _stage_shared_roots(dest_abs, manifest.shared)
 
-    exported_snapshot = snapshot_worktree(dest_abs, manifest.shared)
-    if exported_snapshot.digest() != parent_snapshot.digest():
-        detail = _describe_parity_failure(parent_snapshot, exported_snapshot)
-        raise RepositoryError(f"bootstrap snapshot parity failed after materialize/stage ({detail})")
+    failure_suffix = (
+        f"bootstrap destination left modified at {dest_abs}; "
+        "inspect `git status --short` and restore it to a clean unborn state before retrying"
+    )
 
-    scan_generated_tree(dest_abs, config_path(parent))
-    staged_paths = _staged_paths(dest_abs)
+    try:
+        materialize(parent_snapshot, dest_abs, manifest.shared)
+        _stage_shared_roots(dest_abs, manifest.shared)
+
+        exported_snapshot = snapshot_worktree(dest_abs, manifest.shared)
+        if exported_snapshot.digest() != parent_snapshot.digest():
+            detail = _describe_parity_failure(parent_snapshot, exported_snapshot)
+            raise RepositoryError(f"bootstrap snapshot parity failed after materialize/stage ({detail})")
+
+        scan_generated_tree(dest_abs, config_path(parent))
+        staged_paths = _staged_paths(dest_abs)
+    except (SecretLeakError, ScannerUnavailableError) as error:
+        raise type(error)(f"{error}; {failure_suffix}") from error
+    except RepositoryError as error:
+        raise RepositoryError(f"{error}; {failure_suffix}") from error
+
     return BootstrapResult(destination=dest_abs, staged_paths=staged_paths)
 
 

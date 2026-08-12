@@ -8,7 +8,7 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from tools.public_sync.git import RepositoryError, gitlink_oid
+from tools.public_sync.git import RepositoryError, gitlink_oid, run_git
 from tools.public_sync.manifest import ManifestError, load_manifest
 from tools.public_sync.model import (
     AckResult,
@@ -205,13 +205,7 @@ def _cmd_export(
     loaded = _resolve_manifest(parent, manifest)
     if bootstrap_to is not None:
         prepared = prepare_bootstrap_export(parent, bootstrap_to, loaded)
-        target_oid = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=parent,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
+        target_oid = run_git(parent, "rev-parse", "HEAD")
         _print_json(_operation_payload_from_bootstrap(prepared, target_oid=target_oid))
         return ExitCode.OK
 

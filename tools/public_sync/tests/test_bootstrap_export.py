@@ -11,6 +11,7 @@ import tools.public_sync.operations as operations
 from tools.public_sync.git import RepositoryError
 from tools.public_sync.model import ExitCode, Manifest
 from tools.public_sync.operations import prepare_bootstrap_export
+from tools.public_sync.safety import ScannerUnavailableError
 from tools.public_sync.tests.conftest import RepoPair
 
 
@@ -253,3 +254,71 @@ def test_bootstrap_rejects_destination_inside_parent(
 
     assert repo_pair.remote_refs() == before_refs
     assert fake_scanner.paths == []
+
+
+def test_bootstrap_rejects_non_git_directory(
+    repo_pair: RepoPair,
+    manifest: Manifest,
+    tmp_path: Path,
+    fake_scanner: FakeScanner,
+) -> None:
+    _seed_parent_shared(repo_pair)
+    destination = tmp_path / "plain"
+    destination.mkdir()
+
+    with pytest.raises(RepositoryError, match="not a Git repository"):
+        prepare_bootstrap_export(repo_pair.parent, destination.resolve(), manifest)
+
+    assert fake_scanner.paths == []
+
+
+def test_bootstrap_reports_modified_destination_after_scanner_failure(
+    repo_pair: RepoPair,
+    manifest: Manifest,
+    unborn_public: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_parent_shared(repo_pair)
+
+    def unavailable(*_args: object, **_kwargs: object) -> None:
+        raise ScannerUnavailableError("gitleaks unavailable")
+
+    monkeypatch.setattr(operations, "scan_generated_tree", unavailable)
+
+    with pytest.raises(ScannerUnavailableError, match="destination left modified.*clean unborn"):
+        prepare_bootstrap_export(repo_pair.parent, unborn_public.resolve(), manifest)
+
+    assert repo_pair.git(unborn_public, "status", "--porcelain")
+    assert repo_pair.git(unborn_public, "rev-list", "--all") == ""
+
+
+def test_bootstrap_cli_maps_parent_head_failure_to_environment(
+    repo_pair: RepoPair,
+    manifest: Manifest,
+    unborn_public: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import tools.public_sync.cli as cli
+    from tools.public_sync.model import BootstrapResult
+
+    def fake_bootstrap(*_args: object) -> BootstrapResult:
+        return BootstrapResult(destination=unborn_public, staged_paths=())
+
+    monkeypatch.setattr(cli, "prepare_bootstrap_export", fake_bootstrap)
+
+    def fail_head(*_args: object) -> str:
+        raise RepositoryError("git rev-parse HEAD failed")
+
+    monkeypatch.setattr(cli, "run_git", fail_head)
+
+    exit_code = cli.run_cli(
+        ["export", "--bootstrap-to", str(unborn_public.resolve())],
+        parent=repo_pair.parent,
+        manifest=manifest,
+    )
+
+    captured = capsys.readouterr()
+    assert exit_code is ExitCode.ENVIRONMENT
+    assert captured.out == ""
+    assert "git rev-parse HEAD failed" in captured.err
