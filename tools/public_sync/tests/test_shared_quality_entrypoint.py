@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 from pathlib import Path, PurePosixPath
 
@@ -26,6 +27,9 @@ def test_shared_quality_entrypoint_is_public_safe() -> None:
     text = script.read_text()
     assert "uv lock --check" in text
     assert "uv sync --locked --all-groups" in text
+    assert "uv build --out-dir dist --clear" in text
+    assert "uvx twine check --strict dist/*" in text
+    assert re.search(r"(?m)^    uv build$", text) is None
     manifest = load_manifest(ROOT / "sync/public-files.toml")
     assert manifest.classify(PurePosixPath("scripts/ci/verify.sh"), RepositorySide.PUBLIC) is Ownership.SHARED
 
@@ -43,10 +47,12 @@ def test_shared_readmes_do_not_disclose_private_environment() -> None:
 
 def test_shared_quality_entrypoint_is_cwd_independent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     script = ROOT / "scripts/ci/verify.sh"
-    fake_uv = tmp_path / "uv"
     calls = tmp_path / "uv.calls"
-    fake_uv.write_text('#!/usr/bin/env bash\nprintf \'%s\\t%s\\n\' "$PWD" "$*" >> "$UV_CALLS"\n')
-    fake_uv.chmod(0o755)
+    stub = '#!/usr/bin/env bash\nprintf \'%s\\t%s\\n\' "$PWD" "$*" >> "$UV_CALLS"\n'
+    for name in ("uv", "uvx"):
+        fake = tmp_path / name
+        fake.write_text(stub)
+        fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     monkeypatch.setenv("UV_CALLS", str(calls))
 
@@ -59,6 +65,8 @@ def test_shared_quality_entrypoint_is_cwd_independent(tmp_path: Path, monkeypatc
     assert "run --no-sync ruff format --check src tests tools" in argv
     assert "run --no-sync ruff check src tests tools" in argv
     assert "run --no-sync pyright src tests tools" in argv
+    assert "build --out-dir dist --clear" in argv
+    assert "twine check --strict" in argv
 
 
 def test_tracked_shared_text_is_public_safe() -> None:
