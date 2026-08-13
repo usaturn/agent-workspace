@@ -25,9 +25,7 @@ ACCEPTANCE_SOURCE = REPO_ROOT / "tests" / "acceptance" / "project"
 DIST_DIR = REPO_ROOT / "dist"
 WHEEL_NAME = "maatlog-0.0.0-py3-none-any.whl"
 SDIST_NAME = "maatlog-0.0.0.tar.gz"
-EXPECTED_DESCRIPTION = (
-    "A Sphinx extension that turns documentation projects into static blogs."
-)
+EXPECTED_DESCRIPTION = "A Sphinx extension that turns documentation projects into static blogs."
 EXPECTED_CLASSIFIERS = (
     "Development Status :: 3 - Alpha",
     "Programming Language :: Python :: 3",
@@ -234,6 +232,16 @@ def test_clean_dist_contains_exactly_one_wheel_and_sdist(built_wheel: Path) -> N
     sdists = sorted(path.name for path in DIST_DIR.glob("*.tar.gz"))
     assert wheels == [WHEEL_NAME]
     assert sdists == [SDIST_NAME]
+
+
+def test_twine_check_strict_passes(built_wheel: Path) -> None:
+    completed = subprocess.run(
+        ["uvx", "twine", "check", "--strict", str(built_wheel), str(_sdist())],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, f"{completed.stdout}\n{completed.stderr}"
 
 
 def test_wheel_core_metadata_is_0_0_0(built_wheel: Path) -> None:

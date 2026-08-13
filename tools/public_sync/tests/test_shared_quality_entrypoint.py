@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 from pathlib import Path, PurePosixPath
 
@@ -26,6 +27,9 @@ def test_shared_quality_entrypoint_is_public_safe() -> None:
     text = script.read_text()
     assert "uv lock --check" in text
     assert "uv sync --locked --all-groups" in text
+    assert "uv build --out-dir dist --clear" in text
+    assert "uvx twine check --strict dist/*" in text
+    assert re.search(r"(?m)^    uv build$", text) is None
     manifest = load_manifest(ROOT / "sync/public-files.toml")
     assert manifest.classify(PurePosixPath("scripts/ci/verify.sh"), RepositorySide.PUBLIC) is Ownership.SHARED
 
