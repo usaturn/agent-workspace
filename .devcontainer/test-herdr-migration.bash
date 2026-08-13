@@ -11,6 +11,9 @@ fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 assert_contains() {
     rg -q -- "$2" "$1" || fail "$1 does not contain $2"
 }
+assert_absent() {
+    ! rg -q -i -- "$2" "$1" || fail "$1 must not contain $2"
+}
 assert_before() {
     local file="$1"
     local earlier_pattern="$2"
@@ -464,9 +467,9 @@ test_installer_wiring() {
     assert_before "$installer" 'https://astral\.sh/uv/install\.sh' 'https://herdr\.dev/install\.sh'
     assert_before "$installer" 'https://bun\.com/install' 'https://herdr\.dev/install\.sh'
     assert_before "$installer" 'Installing Starship' 'https://herdr\.dev/install\.sh'
-    assert_before "$installer" 'Headroom setup complete' 'https://herdr\.dev/install\.sh'
-    assert_before "$installer" 'Headroom setup complete' \
+    assert_before "$installer" 'if ! install_pinned_gitleaks; then' \
         'cat \.devcontainer/zshrc\.txt >> \$\{HOME\}/\.zshrc'
+    assert_absent "$installer" 'headroom'
     assert_before "$installer" 'cat \.devcontainer/zshrc\.txt >> \$\{HOME\}/\.zshrc' \
         'Installing Herdr'
 
