@@ -48,7 +48,7 @@ def test_shared_readmes_do_not_disclose_private_environment() -> None:
 def test_shared_quality_entrypoint_is_cwd_independent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     script = ROOT / "scripts/ci/verify.sh"
     calls = tmp_path / "uv.calls"
-    stub = "#!/usr/bin/env bash\nprintf '%s\\t%s\\n' \"$PWD\" \"$*\" >> \"$UV_CALLS\"\n"
+    stub = '#!/usr/bin/env bash\nprintf \'%s\\t%s\\n\' "$PWD" "$*" >> "$UV_CALLS"\n'
     for name in ("uv", "uvx"):
         fake = tmp_path / name
         fake.write_text(stub)
