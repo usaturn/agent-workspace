@@ -41,8 +41,6 @@ npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 pi install --approve npm:pi-subagents
 pi install --approve git:github.com/obra/superpowers
 pi install --approve npm:pi-mcp-adapter
-pi update
-uv run python scripts/add_pi_skills_setting.py
 
 YARN_GLOBAL_BIN="$(yarn global bin 2>/dev/null || true)"
 if [ -n "$YARN_GLOBAL_BIN" ] && [ -d "$YARN_GLOBAL_BIN" ]; then
