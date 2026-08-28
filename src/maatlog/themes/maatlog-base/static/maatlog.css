@@ -118,6 +118,10 @@
   margin: var(--maatlog-space-md, 1rem) 0;
 }
 
+.maatlog-pagination-more {
+  margin-left: auto;
+}
+
 .maatlog-sidebar {
   margin-top: var(--maatlog-space-lg, 2rem);
   padding-top: var(--maatlog-space-md, 1rem);

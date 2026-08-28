@@ -330,6 +330,22 @@ def test_home_page_two_has_no_featured_grid(make_project: ProjectFactory) -> Non
     assert page.select_one(".maatlog-post-card") is not None
 
 
+def test_pagination_offers_an_older_posts_link(make_project: ProjectFactory) -> None:
+    """Numbered pagination is joined by an explicit 'keep reading' affordance."""
+    result = make_project(files=FOUR_POST_PROJECT, config={"maatlog_page_size": 2}).build()
+    page1 = result.html("blog.html")
+
+    more = page1.select_one("a.maatlog-pagination-more")
+    next_link = page1.select_one(".maatlog-pagination-next")
+    assert more is not None
+    assert next_link is not None
+    assert more["href"] == next_link["href"]
+    assert "Older posts" in page1
+
+    last = result.html("blog/page/2.html")
+    assert last.select_one("a.maatlog-pagination-more") is None
+
+
 def test_home_renders_hero(make_project: ProjectFactory) -> None:
     """The archive root page 1 leads with site identity, scale and feed links."""
     result = make_project(
