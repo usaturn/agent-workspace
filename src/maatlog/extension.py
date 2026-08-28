@@ -379,13 +379,26 @@ def resolved_home_docname(app: Sphinx, config: MaatlogConfig) -> str | None:
 
 
 def force_home_doc_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
-    """Rewrite the configured blog home with the finalized post index."""
-    del env
+    """Rewrite pages whose HTML depends on the finalized published index.
+
+    The home lists published posts. Post pages emit taxonomy archive links
+    only for published membership, so they must be rewritten when the index
+    changes even if the source did not. ``env-get-updated`` rewrites without
+    re-reading sources. Feed-enabled builds already re-read posts via
+    ``force_post_docs_outdated_for_feeds``; Sphinx deduplicates the overlap.
+    """
     if not is_full_html_builder(app.builder):
         return []
     config = MaatlogConfig.from_sphinx(app.config)
+    docnames: dict[str, None] = {}
     home_docname = resolved_home_docname(app, config)
-    return [home_docname] if home_docname is not None else []
+    if home_docname is not None:
+        docnames[home_docname] = None
+    domain = env.get_domain("maatlog")
+    posts = cast(dict[str, Post], domain.data.get("posts_by_docname", {}))
+    for docname in posts:
+        docnames[docname] = None
+    return list(docnames)
 
 
 def _neighbor_card(

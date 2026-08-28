@@ -6,6 +6,7 @@ from unittest.mock import create_autospec
 import pytest
 from sphinx.application import Sphinx
 from sphinx.config import Config
+from sphinx.environment import BuildEnvironment
 
 import maatlog
 from maatlog.builders import warn_partial_support_once
@@ -25,6 +26,12 @@ from maatlog.html_metadata import force_post_docs_outdated_for_feeds, prepare_bo
 from maatlog.metadata import capture_source, cleanup_sources, collect_post
 from maatlog.theme_api import validate_selected_theme
 from maatlog.views import SiteView, as_template_mapping, empty_context, register_representative_images
+
+
+def _extension_config(**overrides: object) -> SimpleNamespace:
+    values = {name: default for name, (default, _) in CONFIG_VALUES.items()}
+    values.update(overrides)
+    return SimpleNamespace(**values)
 
 
 def test_setup_registers_domain_and_myst(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -183,3 +190,38 @@ def test_inject_preserves_preseeded_maatlog_archive_context_for_non_post() -> No
     assert context["maatlog"] is preseeded
     assert context["maatlog"]["page_kind"] == "archive"
     assert context["maatlog"]["archive"]["kind"] == "recent"
+
+
+def test_force_home_doc_updated_rewrites_posts_and_home() -> None:
+    env = SimpleNamespace(
+        found_docs={"index", "scheduled"},
+        get_domain=lambda _name: SimpleNamespace(
+            data={"posts_by_docname": {"scheduled": object(), "index": object()}}
+        ),
+    )
+    app = SimpleNamespace(
+        builder=SimpleNamespace(name="html"),
+        config=_extension_config(maatlog_home_docname="index"),
+        env=env,
+    )
+
+    assert force_home_doc_updated(
+        cast(Sphinx, app),
+        cast(BuildEnvironment, env),
+    ) == ["index", "scheduled"]
+
+
+def test_force_home_doc_updated_skips_non_html_builders() -> None:
+    env = SimpleNamespace(
+        found_docs={"post"},
+        get_domain=lambda _name: SimpleNamespace(
+            data={"posts_by_docname": {"post": object()}}
+        ),
+    )
+    app = SimpleNamespace(
+        builder=SimpleNamespace(name="text", format="text"),
+        config=_extension_config(),
+        env=env,
+    )
+
+    assert force_home_doc_updated(cast(Sphinx, app), cast(BuildEnvironment, env)) == []

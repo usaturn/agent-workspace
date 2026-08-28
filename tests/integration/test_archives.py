@@ -513,3 +513,36 @@ maatlog-tags: [shared, secret]
     assert page.select_one(".maatlog-post-tags [href='blog/tag/secret.html']") is None
     assert page.select_one(".maatlog-post-tags span.maatlog-taxonomy-link") is not None
     assert not result.path("blog/tag/secret.html").exists()
+
+
+def test_scheduled_post_gains_taxonomy_link_after_publish_without_feeds(
+    make_project: ProjectFactory,
+) -> None:
+    files = {
+        "scheduled.md": """---
+maatlog-post: true
+maatlog-slug: future-post
+maatlog-published-at: 2026-08-01T12:00:00Z
+maatlog-tags: [secret]
+---
+# Future Post
+
+Scheduled body.
+""",
+    }
+    project = make_project(
+        files=files,
+        source_date_epoch="1782864000",
+        config={"maatlog_generate_feeds": False, "maatlog_timezone": "UTC"},
+    )
+    first = project.build(reuse_environment=False)
+    first_page = first.html("scheduled.html")
+    assert first_page.select_one(".maatlog-post-tags [href='blog/tag/secret.html']") is None
+    assert first_page.select_one(".maatlog-post-tags span.maatlog-taxonomy-link") is not None
+    assert not first.path("blog/tag/secret.html").exists()
+
+    project.source_date_epoch = "1786752000"
+    second = project.build(reuse_environment=True)
+    second_page = second.html("scheduled.html")
+    assert second_page.select_one(".maatlog-post-tags [href='blog/tag/secret.html']") is not None
+    assert second.path("blog/tag/secret.html").exists()
