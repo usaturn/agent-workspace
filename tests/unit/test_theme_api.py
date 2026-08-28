@@ -101,6 +101,16 @@ def test_core_is_compatible_with_equal_or_lower_minor() -> None:
     assert not is_compatible(core, ThemeApiVersion(major=2, minor=0))
 
 
+def test_core_theme_api_is_1_1() -> None:
+    assert CORE_THEME_API == ThemeApiVersion(major=1, minor=1)
+
+
+def test_theme_api_1_0_stays_compatible_with_core_1_1() -> None:
+    assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=0)) is True
+    assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=1)) is True
+    assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=2)) is False
+
+
 def test_load_maatlog_section_reads_toml() -> None:
     section = load_maatlog_section(
         """
@@ -145,6 +155,17 @@ def test_theme_models_are_frozen_pydantic() -> None:
     with pytest.raises(ValidationError, match="Instance is frozen"):
         field_name = "major"
         setattr(version, field_name, 2)
+
+
+@pytest.mark.parametrize("theme_name", ["maatlog-base", "maatlog-default"])
+def test_bundled_theme_manifest_requires_api_1_1(theme_name: str) -> None:
+    manifest_path = (
+        Path(__file__).resolve().parents[2] / "src" / "maatlog" / "themes" / theme_name / "maatlog-theme.toml"
+    )
+    section = load_maatlog_section(manifest_path.read_text(encoding="utf-8"))
+    manifest = parse_and_validate_manifest(section, core_api=CORE_THEME_API)
+
+    assert manifest.api == ThemeApiVersion(major=1, minor=1)
 
 
 def test_required_contract_constants() -> None:

@@ -347,13 +347,36 @@ def test_pagination_offers_an_older_posts_link(make_project: ProjectFactory) -> 
     assert last.select_one("a.maatlog-pagination-more") is None
 
 
+def test_archive_root_first_page_is_home_and_has_site(make_project: ProjectFactory) -> None:
+    """Without maatlog_home_docname, the archive root page 1 is the blog home."""
+    result = make_project(
+        files=MULTIPAGE_PROJECT,
+        config={"maatlog_page_size": 2, "project": "Example Blog", "maatlog_tagline": "Notes"},
+    ).build()
+
+    page = result.html("blog.html")
+    assert page.select_one(".maatlog-hero") is not None
+    assert "Example Blog" in page
+    assert "Notes" in page
+    page2 = result.html("blog/page/2.html")
+    assert page2.select_one(".maatlog-hero") is None
+
+
+def test_archive_cards_expose_taxonomy_links(make_project: ProjectFactory) -> None:
+    result = make_project(files=MULTIPAGE_PROJECT, config={"maatlog_page_size": 10}).build()
+    page = result.html("blog.html")
+    assert page.select_one(".maatlog-post-card [href='blog/tag/sphinx.html']") is not None
+    assert page.select_one(".maatlog-post-card [href='blog/category/engineering.html']") is not None
+    assert page.select_one(".maatlog-post-card [href='blog/author/alice.html']") is not None
+
+
 def test_home_renders_hero(make_project: ProjectFactory) -> None:
     """The archive root page 1 leads with site identity, scale and feed links."""
     result = make_project(
         files=FOUR_POST_PROJECT,
         config={
             "project": "Example Blog",
-            "html_theme_options": {"tagline": "Notes on Sphinx"},
+            "maatlog_tagline": "Notes on Sphinx",
         },
     ).build()
     page = result.html("blog.html")
@@ -453,3 +476,73 @@ def test_sidebar_groups_months_by_year(make_project: ProjectFactory) -> None:
     assert len(years) == 2
     assert "2026" in page
     assert "2025" in page
+
+
+def test_taxonomy_links_keep_text_separators(make_project: ProjectFactory) -> None:
+    result = make_project(files=MANY_TAXONOMY_PROJECT).build()
+
+    assert ">t1</a>, <a" in result.html("blog.html").text
+    assert ">t1</a>, <a" in result.html("a.html").text
+
+
+def test_scheduled_post_does_not_link_to_missing_taxonomy_archive(
+    make_project: ProjectFactory,
+) -> None:
+    files = {
+        "published.md": """---
+maatlog-post: true
+maatlog-slug: published
+maatlog-published-at: 2026-07-31T09:00:00Z
+maatlog-tags: [shared]
+---
+# Published
+""",
+        "scheduled.md": """---
+maatlog-post: true
+maatlog-slug: scheduled
+maatlog-published-at: 2027-07-31T09:00:00Z
+maatlog-tags: [shared, secret]
+---
+# Scheduled
+""",
+    }
+    result = make_project(files=files).build()
+    page = result.html("scheduled.html")
+
+    assert page.select_one(".maatlog-post-tags [href='blog/tag/shared.html']") is not None
+    assert page.select_one(".maatlog-post-tags [href='blog/tag/secret.html']") is None
+    assert page.select_one(".maatlog-post-tags span.maatlog-taxonomy-link") is not None
+    assert not result.path("blog/tag/secret.html").exists()
+
+
+def test_scheduled_post_gains_taxonomy_link_after_publish_without_feeds(
+    make_project: ProjectFactory,
+) -> None:
+    files = {
+        "scheduled.md": """---
+maatlog-post: true
+maatlog-slug: future-post
+maatlog-published-at: 2026-08-01T12:00:00Z
+maatlog-tags: [secret]
+---
+# Future Post
+
+Scheduled body.
+""",
+    }
+    project = make_project(
+        files=files,
+        source_date_epoch="1782864000",
+        config={"maatlog_generate_feeds": False, "maatlog_timezone": "UTC"},
+    )
+    first = project.build(reuse_environment=False)
+    first_page = first.html("scheduled.html")
+    assert first_page.select_one(".maatlog-post-tags [href='blog/tag/secret.html']") is None
+    assert first_page.select_one(".maatlog-post-tags span.maatlog-taxonomy-link") is not None
+    assert not first.path("blog/tag/secret.html").exists()
+
+    project.source_date_epoch = "1786752000"
+    second = project.build(reuse_environment=True)
+    second_page = second.html("scheduled.html")
+    assert second_page.select_one(".maatlog-post-tags [href='blog/tag/secret.html']") is not None
+    assert second.path("blog/tag/secret.html").exists()

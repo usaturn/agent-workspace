@@ -6,6 +6,7 @@ from unittest.mock import create_autospec
 import pytest
 from sphinx.application import Sphinx
 from sphinx.config import Config
+from sphinx.environment import BuildEnvironment
 
 import maatlog
 from maatlog.builders import warn_partial_support_once
@@ -15,6 +16,7 @@ from maatlog.extension import (
     collect_archive_pages,
     finalize_domain,
     finalize_generated_outputs,
+    force_home_doc_updated,
     initialize_build_time,
     inject_maatlog_page_context,
     merge_info,
@@ -23,7 +25,13 @@ from maatlog.extension import (
 from maatlog.html_metadata import force_post_docs_outdated_for_feeds, prepare_body_fragment_store
 from maatlog.metadata import capture_source, cleanup_sources, collect_post
 from maatlog.theme_api import validate_selected_theme
-from maatlog.views import as_template_mapping, empty_context, register_representative_images
+from maatlog.views import SiteView, as_template_mapping, empty_context, register_representative_images
+
+
+def _extension_config(**overrides: object) -> SimpleNamespace:
+    values: dict[str, object] = {name: default for name, (default, _) in CONFIG_VALUES.items()}
+    values.update(overrides)
+    return SimpleNamespace(**values)
 
 
 def test_setup_registers_domain_and_myst(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -62,6 +70,7 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
         "env-purge-doc",
         "env-merge-info",
         "env-updated",
+        "env-get-updated",
         "doctree-resolved",
         "html-collect-pages",
         "html-page-context",
@@ -80,13 +89,14 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
     assert app.connect.call_args_list[8] == (("env-purge-doc", purge_doc), {})
     assert app.connect.call_args_list[9] == (("env-merge-info", merge_info), {})
     assert app.connect.call_args_list[10] == (("env-updated", finalize_domain), {})
-    assert app.connect.call_args_list[11] == (("doctree-resolved", process_post_list_nodes), {})
-    assert app.connect.call_args_list[12] == (("html-collect-pages", collect_archive_pages), {})
-    assert app.connect.call_args_list[13] == (("html-page-context", inject_maatlog_page_context), {})
-    assert app.connect.call_args_list[14] == (("write-started", prepare_body_fragment_store), {})
-    assert app.connect.call_args_list[15] == (("write-started", register_representative_images), {})
-    assert app.connect.call_args_list[16] == (("build-finished", finalize_generated_outputs), {})
-    assert app.connect.call_args_list[17] == (("build-finished", cleanup_sources), {})
+    assert app.connect.call_args_list[11] == (("env-get-updated", force_home_doc_updated), {})
+    assert app.connect.call_args_list[12] == (("doctree-resolved", process_post_list_nodes), {})
+    assert app.connect.call_args_list[13] == (("html-collect-pages", collect_archive_pages), {})
+    assert app.connect.call_args_list[14] == (("html-page-context", inject_maatlog_page_context), {})
+    assert app.connect.call_args_list[15] == (("write-started", prepare_body_fragment_store), {})
+    assert app.connect.call_args_list[16] == (("write-started", register_representative_images), {})
+    assert app.connect.call_args_list[17] == (("build-finished", finalize_generated_outputs), {})
+    assert app.connect.call_args_list[18] == (("build-finished", cleanup_sources), {})
 
 
 def test_initialize_build_time_keeps_one_build_local_value(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -109,9 +119,20 @@ def _app_with_empty_posts() -> Sphinx:
     def get_domain(_name: str) -> Any:
         return domain
 
+    def get_relative_uri(_from: str, to: str) -> str:
+        return f"{to}.html"
+
     env = SimpleNamespace(get_domain=get_domain)
-    builder = SimpleNamespace(name="html", format="html")
-    return cast(Sphinx, SimpleNamespace(env=env, builder=builder))
+    config = SimpleNamespace(
+        project="Test",
+        **{name: default for name, (default, _) in CONFIG_VALUES.items()},
+    )
+    builder = SimpleNamespace(
+        name="html",
+        format="html",
+        get_relative_uri=get_relative_uri,
+    )
+    return cast(Sphinx, SimpleNamespace(env=env, builder=builder, config=config))
 
 
 def test_inject_sets_empty_maatlog_when_missing_for_non_post() -> None:
@@ -124,7 +145,9 @@ def test_inject_sets_empty_maatlog_when_missing_for_non_post() -> None:
         None,
     )
     assert result is None
-    assert context["maatlog"] == as_template_mapping(empty_context())
+    assert context["maatlog"] == as_template_mapping(
+        empty_context(site=SiteView(title="Test", tagline=None, archive_url="blog.html"))
+    )
     assert context["maatlog"]["page_kind"] == "normal"
 
 
@@ -167,3 +190,40 @@ def test_inject_preserves_preseeded_maatlog_archive_context_for_non_post() -> No
     assert context["maatlog"] is preseeded
     assert context["maatlog"]["page_kind"] == "archive"
     assert context["maatlog"]["archive"]["kind"] == "recent"
+
+
+def test_force_home_doc_updated_rewrites_posts_and_home() -> None:
+    def get_domain(_name: str) -> SimpleNamespace:
+        return SimpleNamespace(data={"posts_by_docname": {"scheduled": object(), "index": object()}})
+
+    env = SimpleNamespace(
+        found_docs={"index", "scheduled"},
+        get_domain=get_domain,
+    )
+    app = SimpleNamespace(
+        builder=SimpleNamespace(name="html"),
+        config=_extension_config(maatlog_home_docname="index"),
+        env=env,
+    )
+
+    assert force_home_doc_updated(
+        cast(Sphinx, app),
+        cast(BuildEnvironment, env),
+    ) == ["index", "scheduled"]
+
+
+def test_force_home_doc_updated_skips_non_html_builders() -> None:
+    def get_domain(_name: str) -> SimpleNamespace:
+        return SimpleNamespace(data={"posts_by_docname": {"post": object()}})
+
+    env = SimpleNamespace(
+        found_docs={"post"},
+        get_domain=get_domain,
+    )
+    app = SimpleNamespace(
+        builder=SimpleNamespace(name="text", format="text"),
+        config=_extension_config(),
+        env=env,
+    )
+
+    assert force_home_doc_updated(cast(Sphinx, app), cast(BuildEnvironment, env)) == []

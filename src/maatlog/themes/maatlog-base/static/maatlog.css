@@ -155,3 +155,16 @@
   padding: 0;
   margin: 0;
 }
+
+.maatlog-taxonomy-link + .maatlog-taxonomy-link {
+  margin-left: var(--maatlog-space-xs, 0.25rem);
+}
+
+.maatlog-home-intro {
+  margin-bottom: var(--maatlog-space-md, 1rem);
+}
+
+.maatlog-home-archive-link {
+  display: inline-block;
+  margin-top: var(--maatlog-space-md, 1rem);
+}

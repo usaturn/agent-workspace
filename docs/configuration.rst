@@ -39,6 +39,14 @@
      - 正の ``int``
      - ``10``
      - ``env``
+   * - ``maatlog_tagline``
+     - ``str | None``
+     - ``None``
+     - ``html``
+   * - ``maatlog_home_docname``
+     - 相対 docname の ``str | None``
+     - ``None``
+     - ``html``
    * - ``maatlog_generate_feeds``
      - ``bool``
      - ``True``
@@ -60,8 +68,6 @@
   ``id`` の値と、HTML のフィードディスカバリに使われます。
 * ``html_theme`` — 同梱テーマを使う場合は ``"maatlog-default"`` を、あるいは
   Theme API 互換のサードパーティテーマを指定します。
-* ``html_theme_options`` — 同梱テーマでは ``tagline`` キーを受け付けます。アーカイブ
-  ルートの 1 ページ目でサイト名の下に表示されます。
 * ``html_search_language`` をはじめとする Sphinx の検索関連設定には手を加えません。
   MaatLog は独自の検索インデックスをインストールしません。
 
@@ -93,6 +99,21 @@ Sphinx ドキュメント名でなければなりません。
 * 月: ``blog/month/YYYY-MM``、…
 * サイト Atom フィード: ``blog/atom.xml``
 * タクソノミーフィード: ``blog/<axis>/<id>/atom.xml``
+
+ブログのホーム
+--------------
+
+``maatlog_home_docname`` に既存の docname（例: ``"index"``）を指定すると、そのページが
+ブログのホームになります。ユーザは導入文をそのドキュメントに書き、その下にテーマが
+投稿一覧を描画します。
+
+* ホームに並ぶ件数は ``maatlog_page_size`` と同じです。
+* ホームはページ送りを持たず、末尾の「All posts」からアーカイブルートへ送ります。
+* ホームが有効なとき、アーカイブルート 1 ページ目の hero は出ません。
+* 指定した docname が存在しないときは ``maatlog.home.docname-unknown`` を警告して
+  ホーム化を無効にします。
+* テーマが ``maatlog/home.html`` を持たないときは
+  ``maatlog.theme.home-template-missing`` を警告し、通常のページとして描画します。
 
 フィード
 --------
