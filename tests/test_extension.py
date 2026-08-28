@@ -29,7 +29,7 @@ from maatlog.views import SiteView, as_template_mapping, empty_context, register
 
 
 def _extension_config(**overrides: object) -> SimpleNamespace:
-    values = {name: default for name, (default, _) in CONFIG_VALUES.items()}
+    values: dict[str, object] = {name: default for name, (default, _) in CONFIG_VALUES.items()}
     values.update(overrides)
     return SimpleNamespace(**values)
 
@@ -193,11 +193,12 @@ def test_inject_preserves_preseeded_maatlog_archive_context_for_non_post() -> No
 
 
 def test_force_home_doc_updated_rewrites_posts_and_home() -> None:
+    def get_domain(_name: str) -> SimpleNamespace:
+        return SimpleNamespace(data={"posts_by_docname": {"scheduled": object(), "index": object()}})
+
     env = SimpleNamespace(
         found_docs={"index", "scheduled"},
-        get_domain=lambda _name: SimpleNamespace(
-            data={"posts_by_docname": {"scheduled": object(), "index": object()}}
-        ),
+        get_domain=get_domain,
     )
     app = SimpleNamespace(
         builder=SimpleNamespace(name="html"),
@@ -212,9 +213,12 @@ def test_force_home_doc_updated_rewrites_posts_and_home() -> None:
 
 
 def test_force_home_doc_updated_skips_non_html_builders() -> None:
+    def get_domain(_name: str) -> SimpleNamespace:
+        return SimpleNamespace(data={"posts_by_docname": {"post": object()}})
+
     env = SimpleNamespace(
         found_docs={"post"},
-        get_domain=lambda _name: SimpleNamespace(data={"posts_by_docname": {"post": object()}}),
+        get_domain=get_domain,
     )
     app = SimpleNamespace(
         builder=SimpleNamespace(name="text", format="text"),
