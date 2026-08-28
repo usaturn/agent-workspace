@@ -60,6 +60,8 @@
   ``id`` の値と、HTML のフィードディスカバリに使われます。
 * ``html_theme`` — 同梱テーマを使う場合は ``"maatlog-default"`` を、あるいは
   Theme API 互換のサードパーティテーマを指定します。
+* ``html_theme_options`` — 同梱テーマでは ``tagline`` キーを受け付けます。アーカイブ
+  ルートの 1 ページ目でサイト名の下に表示されます。
 * ``html_search_language`` をはじめとする Sphinx の検索関連設定には手を加えません。
   MaatLog は独自の検索インデックスをインストールしません。
 

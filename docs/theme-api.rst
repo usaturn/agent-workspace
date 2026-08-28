@@ -46,6 +46,18 @@ Theme API の初期バージョンは **1.0** です。
 
     html_theme = "maatlog-default"
 
+テーマオプション
+~~~~~~~~~~~~~~~~
+
+``maatlog-base``（および継承する ``maatlog-default``）は Sphinx のテーマオプション
+``tagline`` を定義します。これは Sphinx 標準の機構であり、Theme API のバージョンとは
+独立しています::
+
+    html_theme_options = {"tagline": "Notes on Sphinx"}
+
+アーカイブルートの 1 ページ目で、サイト名の下に表示されます。未設定の場合、要素は
+出力されません。
+
 必須テンプレート
 ----------------
 
@@ -87,6 +99,12 @@ Theme API の初期バージョンは **1.0** です。
      - ページリンク
    * - ``maatlog_sidebar``
      - タクソノミーナビゲーションとフィード
+
+``maatlog_archive_header`` と ``maatlog_archive_items`` は、アーカイブルートの
+1 ページ目（``maatlog.archive.kind == "all"`` かつ ``maatlog.archive.page_number == 1``）
+をブログのトップページとして扱い、他のアーカイブとは異なる描画をしても構いません。
+公式テーマはこの条件で hero と featured 3 件を出します。テーマがこの分岐を実装せず、
+すべてのアーカイブを同じ体裁で描画しても検証は通ります。
 
 ブロックの契約では ``maatlog`` コンテキスト名前空間のみを使います（場当たり的な
 トップレベルのグローバル変数は使いません）。
@@ -141,6 +159,19 @@ MaatLog のすべてのテンプレートは、トップレベルの ``maatlog``
 ``data-maatlog-component="post|post-card|archive|pagination|sidebar|feed-links"``
 を公開します。MaatLog のコアは必須の JavaScript を同梱しません。データ属性は
 プログレッシブエンハンスメントのための安定したフックです。
+
+公式テーマは、必須クラスに加えて次の任意クラスを使います。テーマがこれらを実装
+しなくても検証は通ります。
+
+* ``.maatlog-hero`` — アーカイブルート 1 ページ目の導入領域。``.maatlog-archive-header``
+  と併記され、``data-maatlog-component="hero"`` を持ちます
+* ``.maatlog-hero-title``、``.maatlog-hero-tagline``、``.maatlog-hero-meta``、
+  ``.maatlog-hero-updated``
+* ``.maatlog-post-featured`` — トップで先頭 3 件を並べるグリッド
+* ``.maatlog-post-card-featured`` — featured として描画された投稿カード
+* ``.maatlog-post-list-heading`` — featured の下に続く一覧の見出し
+* ``.maatlog-pagination-more`` — 次ページへの文章による導線
+* ``.maatlog-taxonomy-more``、``.maatlog-taxonomy-year`` — サイドバーの折り畳み
 
 CSS カスタムプロパティ
 ----------------------
