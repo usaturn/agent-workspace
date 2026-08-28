@@ -199,7 +199,7 @@ def test_empty_all_posts_archive_is_generated(make_project: ProjectFactory) -> N
     assert result.path("blog.html").exists()
     page = result.html("blog.html")
     assert page.select_one(".maatlog-archive")
-    assert "No posts." in page.text
+    assert "No posts yet." in page.text
     assert page.select_one(".maatlog-pagination")
 
 
@@ -372,3 +372,18 @@ def test_taxonomy_archive_keeps_plain_header(make_project: ProjectFactory) -> No
     assert page.select_one(".maatlog-hero") is None
     assert page.select_one(".maatlog-archive-header") is not None
     assert page.select_one(".maatlog-archive-count") is not None
+
+
+def test_empty_home_keeps_hero_and_explains(make_project: ProjectFactory) -> None:
+    """A blog with no posts still renders as a site, and says what to do next."""
+    files = {"about.md": "# About\n\nNo posts here yet.\n"}
+    result = make_project(files=files).build()
+    page = result.html("blog.html")
+
+    assert page.select_one(".maatlog-hero") is not None
+    assert "0 posts" in page
+    assert page.select_one(".maatlog-archive-empty") is not None
+    assert "No posts yet." in page
+    assert "maatlog metadata" in page
+    assert page.select_one(".maatlog-post-featured") is None
+    assert "Older posts" not in page
