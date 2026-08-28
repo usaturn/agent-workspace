@@ -145,6 +145,25 @@ def test_home_that_is_also_a_post_still_captures_feed_body(make_project: Project
     assert "First post." in atom
 
 
+def test_home_that_is_also_a_post_omits_its_own_card(
+    make_project: ProjectFactory,
+) -> None:
+    result = make_project(
+        files=HOME_PROJECT,
+        config={
+            "maatlog_home_docname": "one",
+            "maatlog_page_size": 1,
+            "project": "Example Blog",
+        },
+    ).build()
+
+    home = result.html("one.html")
+    cards = home.select(".maatlog-post-card")
+    assert home.select_one(".maatlog-post-card[data-slug='one']") is None
+    assert home.select_one(".maatlog-post-card[data-slug='two']") is not None
+    assert len(cards) == 1
+
+
 def test_unknown_home_docname_warns_and_keeps_archive_hero(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

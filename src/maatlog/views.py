@@ -352,6 +352,7 @@ def home_context(
     hands the reader on to the archive root via ``site.archive_url``. Archive
     projection (:func:`project_archives`) is deliberately not used.
     """
+    visible_posts = tuple(post for post in published if post.docname != docname)
     cards = tuple(
         post_card_view(
             post,
@@ -359,7 +360,7 @@ def home_context(
             image_url=image_url_for(builder, docname, post.image_uri),
             taxonomies=linker(post) if linker is not None else None,
         )
-        for post in published[:page_size]
+        for post in visible_posts[:page_size]
     )
     return MaatlogTemplateContext(
         page_kind="home",
