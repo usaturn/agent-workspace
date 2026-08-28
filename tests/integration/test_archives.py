@@ -327,6 +327,7 @@ def test_home_page_two_has_no_featured_grid(make_project: ProjectFactory) -> Non
     page = result.html("blog/page/2.html")
 
     assert page.select_one(".maatlog-post-featured") is None
+    assert page.select_one(".maatlog-hero") is None
     assert page.select_one(".maatlog-post-card") is not None
 
 
