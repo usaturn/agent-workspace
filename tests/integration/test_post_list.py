@@ -369,17 +369,7 @@ def test_post_list_cards_are_not_fallback_markup(make_project: ProjectFactory) -
     """
     files = dict(MULTIPAGE_PROJECT)
     files["index.rst"] = (
-        "Home\n"
-        "====\n"
-        "\n"
-        ".. maatlog:post-list::\n"
-        "\n"
-        ".. toctree::\n"
-        "   :hidden:\n"
-        "\n"
-        "   one\n"
-        "   two\n"
-        "   three\n"
+        "Home\n====\n\n.. maatlog:post-list::\n\n.. toctree::\n   :hidden:\n\n   one\n   two\n   three\n"
     )
     result = make_project(files=files).build()
     page = result.html("index.html")

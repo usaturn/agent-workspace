@@ -452,4 +452,3 @@ def test_sidebar_groups_months_by_year(make_project: ProjectFactory) -> None:
     assert len(years) == 2
     assert "2026" in page
     assert "2025" in page
-
