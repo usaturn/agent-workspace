@@ -131,6 +131,20 @@ def test_home_respects_page_size(make_project: ProjectFactory) -> None:
     assert len(home.select(".maatlog-post-card")) == 1
 
 
+def test_home_that_is_also_a_post_still_captures_feed_body(make_project: ProjectFactory) -> None:
+    """Home wins over post.html, but the post body must still be stored for Atom feeds."""
+    result = make_project(
+        files=HOME_PROJECT,
+        config={"maatlog_home_docname": "one", "project": "Example Blog"},
+    ).build()
+
+    home = result.html("one.html")
+    assert home.select_one(".maatlog-hero[data-maatlog-component='hero']") is not None
+    assert home.select_one(".maatlog-post[data-maatlog-component='post']") is None
+    atom = result.path("blog/atom.xml").read_text(encoding="utf-8")
+    assert "First post." in atom
+
+
 def test_unknown_home_docname_warns_and_keeps_archive_hero(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

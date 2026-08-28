@@ -138,9 +138,11 @@ def inject_maatlog_page_context(
     not already set (so Plan 04 archive collectors can pre-seed archive context).
     The configured home docname (when it exists) gets :func:`home_context` before
     the post branch, so a document that is both home and a post renders as home.
-    Post pages always get :func:`build_post_context` with neighbors, taxonomies,
-    absolute page／canonical URLs, and feed discovery links. Internal post body
-    fragments are persisted to the build-local fragment store when feeds are on.
+    If that document is also a post, :func:`capture_internal_body` still runs so
+    Atom feeds can read the fragment. Post pages always get :func:`build_post_context`
+    with neighbors, taxonomies, absolute page／canonical URLs, and feed discovery
+    links. Internal post body fragments are persisted to the build-local fragment
+    store when feeds are on.
     Template override to ``maatlog/home.html`` or ``maatlog/post.html`` only happens
     when the selected theme can resolve that template.
     """
@@ -153,8 +155,12 @@ def inject_maatlog_page_context(
         return None
 
     domain = cast(MaatlogDomain, app.env.get_domain("maatlog"))
+    posts = cast(dict[str, Post], domain.data["posts_by_docname"])
     home_docname = resolved_home_docname(app, config)
     if home_docname is not None and pagename == home_docname:
+        post = posts.get(pagename)
+        if post is not None:
+            capture_internal_body(app, pagename, post, context)
         index = cast(DomainIndex | None, domain.data.get("index"))
         published = index.published if index is not None else ()
         linker = post_taxonomy_linker(index, builder=app.builder, from_docname=pagename, root=config.archive_docname)
@@ -191,7 +197,6 @@ def inject_maatlog_page_context(
         )
         return None
 
-    posts = cast(dict[str, Post], domain.data["posts_by_docname"])
     post = posts.get(pagename)
 
     if post is None:
