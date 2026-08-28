@@ -1,4 +1,4 @@
-"""Stable, template-facing view models for the MaatLog Theme API 1.0 context."""
+"""Stable, template-facing view models for the MaatLog Theme API 1.1 context."""
 
 from __future__ import annotations
 
@@ -16,13 +16,40 @@ from .archives import ArchivePage
 from .model import Post
 from .urls import post_urls
 
-PageKind = Literal["normal", "post", "archive"]
+PageKind = Literal["normal", "post", "archive", "home"]
 
 
 @dataclass(frozen=True, slots=True)
 class FeedLinkView:
     title: str
     url: str
+
+
+@dataclass(frozen=True, slots=True)
+class SiteView:
+    title: str
+    tagline: str | None
+    archive_url: str
+
+
+@dataclass(frozen=True, slots=True)
+class TaxonomyLinkView:
+    """One taxonomy value on a post or card. ``url`` is empty when unresolvable."""
+
+    id: str
+    label: str
+    url: str
+
+
+@dataclass(frozen=True, slots=True)
+class PostTaxonomiesView:
+    tags: tuple[TaxonomyLinkView, ...]
+    categories: tuple[TaxonomyLinkView, ...]
+    authors: tuple[TaxonomyLinkView, ...]
+
+    @classmethod
+    def empty(cls) -> Self:
+        return cls((), (), ())
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +84,7 @@ class PostCardView:
     authors: tuple[str, ...]
     external_url: str | None
     slug: str | None = None
+    taxonomies: PostTaxonomiesView = PostTaxonomiesView.empty()
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +103,7 @@ class PostView:
     categories: tuple[str, ...]
     authors: tuple[str, ...]
     body_html: str | None
+    taxonomies: PostTaxonomiesView = PostTaxonomiesView.empty()
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +114,7 @@ class ArchiveView:
     docname: str
     page_number: int
     total_posts: int
+    is_home: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,7 +134,7 @@ class NavigationView:
 
 @dataclass(frozen=True, slots=True)
 class MaatlogTemplateContext:
-    api_version: str = "1.0"
+    api_version: str = "1.1"
     page_kind: PageKind = "normal"
     post: PostView | None = None
     posts: tuple[PostCardView, ...] = ()
@@ -113,11 +143,14 @@ class MaatlogTemplateContext:
     navigation: NavigationView = NavigationView(None, None)
     feeds: tuple[FeedLinkView, ...] = ()
     taxonomies: TaxonomyNavigationView = TaxonomyNavigationView.empty()
+    site: SiteView = SiteView("", None, "")
 
 
-def empty_context() -> MaatlogTemplateContext:
+def empty_context(site: SiteView | None = None) -> MaatlogTemplateContext:
     """Return a fully-keyed normal-page context with empty / None values."""
-    return MaatlogTemplateContext()
+    if site is None:
+        return MaatlogTemplateContext()
+    return MaatlogTemplateContext(site=site)
 
 
 def as_template_mapping(context: MaatlogTemplateContext) -> dict[str, Any]:
