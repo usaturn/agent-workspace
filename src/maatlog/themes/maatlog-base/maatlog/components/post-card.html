@@ -11,7 +11,7 @@
     {%- endif -%}
   </h2>
   {%- if card.published_at -%}
-  <p class="maatlog-post-card-date">{{ card.published_at }}</p>
+  <time class="maatlog-post-card-date" datetime="{{ card.published_at.isoformat() }}">{{ card.published_at.strftime('%Y-%m-%d') }}</time>
   {%- endif -%}
   {%- if card.excerpt -%}
   <p class="maatlog-post-card-excerpt">{{ card.excerpt|e }}</p>

@@ -260,3 +260,14 @@ Body.
     assert error.value.diagnostics[0].code == "maatlog.generated-docname.conflict"
     assert blog_html.is_file()
     assert "User-owned blog page" in blog_html.read_text(encoding="utf-8")
+
+
+def test_post_card_date_is_time_element(make_project: ProjectFactory) -> None:
+    """Card dates expose machine-readable ISO 8601 and a locale-free display form."""
+    result = make_project(files=MULTIPAGE_PROJECT).build()
+    page = result.html("blog.html")
+
+    date = page.select_one("time.maatlog-post-card-date")
+    assert date is not None
+    assert date["datetime"].startswith("2026-07-31T09:00:00")
+    assert "2026-07-31" in page
