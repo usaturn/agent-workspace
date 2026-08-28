@@ -403,3 +403,53 @@ def test_empty_home_keeps_hero_and_explains(make_project: ProjectFactory) -> Non
     assert "maatlog metadata" in page
     assert page.select_one(".maatlog-post-featured") is None
     assert "Older posts" not in page
+
+
+# 7 tags across 2 calendar years: exercises top-5 truncation and year grouping.
+MANY_TAXONOMY_PROJECT = {
+    "a.md": """---
+maatlog-post: true
+maatlog-slug: a
+maatlog-published-at: 2026-07-31T09:00:00Z
+maatlog-tags: [t1, t2, t3, t4, t5, t6, t7]
+---
+# A
+
+Post A.
+""",
+    "b.md": """---
+maatlog-post: true
+maatlog-slug: b
+maatlog-published-at: 2025-12-31T09:00:00Z
+maatlog-tags: [t1]
+---
+# B
+
+Post B.
+""",
+}
+
+
+def test_sidebar_truncates_tags_to_top_five(make_project: ProjectFactory) -> None:
+    """Long tag lists stay a fixed height; the rest goes behind a disclosure."""
+    result = make_project(files=MANY_TAXONOMY_PROJECT).build()
+    page = result.html("blog.html")
+
+    # The helper's selector parser supports descendant combinators only, so count
+    # all tag links and the disclosed subset separately (7 total, 5 shown, 2 hidden).
+    assert len(page.select(".maatlog-taxonomy-tags a")) == 7
+    assert len(page.select("details.maatlog-taxonomy-more a")) == 2
+    assert page.select_one("details.maatlog-taxonomy-more") is not None
+    assert "All tags (7)" in page
+
+
+def test_sidebar_groups_months_by_year(make_project: ProjectFactory) -> None:
+    """Month archives nest under their calendar year."""
+    result = make_project(files=MANY_TAXONOMY_PROJECT).build()
+    page = result.html("blog.html")
+
+    years = page.select("details.maatlog-taxonomy-year")
+    assert len(years) == 2
+    assert "2026" in page
+    assert "2025" in page
+
