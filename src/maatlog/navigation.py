@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 
 from sphinx.builders import Builder
 
@@ -10,7 +11,13 @@ from .config import TaxonomyAxis
 from .model import Post
 from .references import archive_docname
 from .taxonomy import DomainIndex
-from .views import TaxonomyItemView, TaxonomyNavigationView, relative_page_url_for
+from .views import (
+    PostTaxonomiesView,
+    TaxonomyItemView,
+    TaxonomyLinkView,
+    TaxonomyNavigationView,
+    relative_page_url_for,
+)
 
 
 def neighbors(published: Sequence[Post], slug: str) -> tuple[Post | None, Post | None]:
@@ -117,4 +124,64 @@ def _axis_items(
             ),
         )
         for taxonomy_id, label, count in rows
+    )
+
+
+@dataclass(slots=True)
+class PostTaxonomyLinker:
+    """Resolve a post's taxonomy IDs into labelled archive links.
+
+    Not frozen: a per-page URL cache lives here. One instance is built per
+    rendered page, so the cache lifetime is the page.
+    """
+
+    builder: Builder
+    from_docname: str
+    root: str
+    labels: Mapping[TaxonomyAxis, Mapping[str, str]]
+    _cache: dict[tuple[TaxonomyAxis, str], TaxonomyLinkView] = field(
+        default_factory=dict[tuple[TaxonomyAxis, str], TaxonomyLinkView]
+    )
+
+    def for_post(self, post: Post) -> PostTaxonomiesView:
+        return PostTaxonomiesView(
+            tags=self._links(TaxonomyAxis.TAG, post.tags),
+            categories=self._links(TaxonomyAxis.CATEGORY, post.categories),
+            authors=self._links(TaxonomyAxis.AUTHOR, post.authors),
+        )
+
+    def _links(self, axis: TaxonomyAxis, ids: tuple[str, ...]) -> tuple[TaxonomyLinkView, ...]:
+        return tuple(self._link(axis, taxonomy_id) for taxonomy_id in ids)
+
+    def _link(self, axis: TaxonomyAxis, taxonomy_id: str) -> TaxonomyLinkView:
+        cached = self._cache.get((axis, taxonomy_id))
+        if cached is not None:
+            return cached
+        labels = self.labels.get(axis, {})
+        link = TaxonomyLinkView(
+            id=taxonomy_id,
+            label=labels.get(taxonomy_id, taxonomy_id),
+            url=relative_page_url_for(
+                self.builder,
+                self.from_docname,
+                archive_docname(self.root, axis, taxonomy_id, page=1),
+            ),
+        )
+        self._cache[(axis, taxonomy_id)] = link
+        return link
+
+
+def post_taxonomy_linker(
+    index: DomainIndex | None,
+    *,
+    builder: Builder,
+    from_docname: str,
+    root: str,
+) -> PostTaxonomyLinker:
+    """Build a :class:`PostTaxonomyLinker` for one rendered page."""
+    return PostTaxonomyLinker(
+        builder=builder,
+        from_docname=from_docname,
+        root=root,
+        labels=index.labels if index is not None else {},
     )
