@@ -42,6 +42,36 @@
   margin-bottom: 0;
 }
 
+.maatlog-hero {
+  padding-bottom: var(--maatlog-space-md, 1rem);
+  border-bottom: 1px solid var(--maatlog-color-border, #d0d0d0);
+}
+
+.maatlog-hero-title {
+  margin: 0;
+}
+
+.maatlog-hero-tagline {
+  color: var(--maatlog-color-muted, #5c5c5c);
+  margin: var(--maatlog-space-xs, 0.25rem) 0 0;
+}
+
+.maatlog-hero-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--maatlog-space-sm, 0.5rem);
+  color: var(--maatlog-color-muted, #5c5c5c);
+  font-size: 0.9rem;
+  margin: var(--maatlog-space-sm, 0.5rem) 0 0;
+}
+
+.maatlog-hero .maatlog-feed-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--maatlog-space-sm, 0.5rem);
+  margin-top: var(--maatlog-space-sm, 0.5rem);
+}
+
 .maatlog-post-meta {
   grid-area: meta;
   color: var(--maatlog-color-muted, #5c5c5c);

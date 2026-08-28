@@ -328,3 +328,47 @@ def test_home_page_two_has_no_featured_grid(make_project: ProjectFactory) -> Non
 
     assert page.select_one(".maatlog-post-featured") is None
     assert page.select_one(".maatlog-post-card") is not None
+
+
+def test_home_renders_hero(make_project: ProjectFactory) -> None:
+    """The archive root page 1 leads with site identity, scale and feed links."""
+    result = make_project(
+        files=FOUR_POST_PROJECT,
+        config={
+            "project": "Example Blog",
+            "html_theme_options": {"tagline": "Notes on Sphinx"},
+        },
+    ).build()
+    page = result.html("blog.html")
+
+    hero = page.select_one(".maatlog-hero[data-maatlog-component='hero']")
+    assert hero is not None
+    # The hero replaces the plain archive header; the required class stays.
+    assert "maatlog-archive-header" in hero["class"]
+    assert "Example Blog" in page
+    assert "Notes on Sphinx" in page
+    assert "4 posts" in page
+
+    updated = page.select_one("time.maatlog-hero-updated")
+    assert updated is not None
+    assert updated["datetime"].startswith("2026-07-24T09:00:00")
+    assert page.select_one(".maatlog-hero .maatlog-feed-link") is not None
+
+
+def test_hero_omits_tagline_when_unset(make_project: ProjectFactory) -> None:
+    """No tagline configured means no empty paragraph in the markup."""
+    result = make_project(files=FOUR_POST_PROJECT).build()
+    page = result.html("blog.html")
+
+    assert page.select_one(".maatlog-hero") is not None
+    assert page.select_one(".maatlog-hero-tagline") is None
+
+
+def test_taxonomy_archive_keeps_plain_header(make_project: ProjectFactory) -> None:
+    """Only the home page gets the hero; other archives keep label + count."""
+    result = make_project(files=FOUR_POST_PROJECT).build()
+    page = result.html("blog/tag/sphinx.html")
+
+    assert page.select_one(".maatlog-hero") is None
+    assert page.select_one(".maatlog-archive-header") is not None
+    assert page.select_one(".maatlog-archive-count") is not None
