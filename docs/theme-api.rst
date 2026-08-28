@@ -8,7 +8,8 @@ MaatLog のテーマは Sphinx の HTML テーマに小さな契約を加えた�
 API バージョン
 --------------
 
-Theme API の初期バージョンは **1.0** です。
+Theme API の現在のバージョンは **1.1** です。``api = "1.0"`` を宣言するテーマは
+引き続き受理されます。
 
 * **メジャー** — 必須テンプレート、コンテキストキー、セマンティクス、必須クラスに
   対する非互換な変更
@@ -16,6 +17,17 @@ Theme API の初期バージョンは **1.0** です。
 
 コアはメジャー ``1`` を実装するテーマを受け入れます。テーマがコアの提供するマイナー
 より高いバージョンを要求する場合、検証は失敗します。
+
+1.0 から 1.1 で追加された任意の契約:
+
+* **任意キー** — ``maatlog.site``（``SiteView``）、``maatlog.page_kind`` の
+  ``"home"``、``PostView.taxonomies`` / ``PostCardView.taxonomies``
+  （``PostTaxonomiesView``）、``ArchiveView.is_home``
+* **任意テンプレート** — ``maatlog/home.html``、
+  ``maatlog/components/post-grid.html``
+* **任意ブロック** — ``maatlog_home_intro``
+* **任意クラス** — ``.maatlog-taxonomy-link``、``.maatlog-home-intro``、
+  ``.maatlog-home-archive-link``
 
 マニフェスト
 ------------
@@ -46,17 +58,16 @@ Theme API の初期バージョンは **1.0** です。
 
     html_theme = "maatlog-default"
 
-テーマオプション
-~~~~~~~~~~~~~~~~
+サイトのタグライン
+~~~~~~~~~~~~~~~~~~
 
-``maatlog-base``（および継承する ``maatlog-default``）は Sphinx のテーマオプション
-``tagline`` を定義します。これは Sphinx 標準の機構であり、Theme API のバージョンとは
-独立しています::
+サイトのタグラインは ``conf.py`` の ``maatlog_tagline`` で設定します。Theme API
+の ``maatlog.site.tagline`` に渡されます::
 
-    html_theme_options = {"tagline": "Notes on Sphinx"}
+    maatlog_tagline = "Notes on Sphinx"
 
-アーカイブルートの 1 ページ目で、サイト名の下に表示されます。未設定の場合、要素は
-出力されません。
+``maatlog.archive.is_home`` が真のページで、サイト名の下に表示されます。未設定の
+場合、要素は出力されません。
 
 必須テンプレート
 ----------------
@@ -71,6 +82,17 @@ Theme API の初期バージョンは **1.0** です。
 ``post.html`` と ``archive.html`` は完全なページテンプレートです（``layout.html``
 を継承しても構いません）。コンポーネントは include / import 専用で、暗黙のグローバル
 変更に依存してはいけません。
+
+任意テンプレート
+----------------
+
+次のテンプレートは任意です。テーマが同梱しなくても検証は通ります。
+
+* ``maatlog/home.html`` — ``maatlog_home_docname`` で指定されたページ。テーマが
+  これを解決できないとき、MaatLog は ``maatlog.theme.home-template-missing`` を
+  警告し、そのページを通常のページとして描画します
+* ``maatlog/components/post-grid.html`` — featured グリッドと通常カード一覧。
+  ``cards`` と任意の ``featured_count`` を受け取り、``maatlog`` 名前空間は読みません
 
 必須の Jinja ブロック
 ---------------------
@@ -100,14 +122,21 @@ Theme API の初期バージョンは **1.0** です。
    * - ``maatlog_sidebar``
      - タクソノミーナビゲーションとフィード
 
-``maatlog_archive_header`` と ``maatlog_archive_items`` は、アーカイブルートの
-1 ページ目（``maatlog.archive.kind == "all"`` かつ ``maatlog.archive.page_number == 1``）
-をブログのトップページとして扱い、他のアーカイブとは異なる描画をしても構いません。
-公式テーマはこの条件で hero と featured 3 件を出します。テーマがこの分岐を実装せず、
-すべてのアーカイブを同じ体裁で描画しても検証は通ります。
+``maatlog_archive_header`` と ``maatlog_archive_items`` は、
+``maatlog.archive.is_home`` が真のページをブログのトップとして扱い、他のアーカイブ
+とは異なる描画をしても構いません。公式テーマはこの条件で hero と featured 3 件を
+出します。テーマがこの分岐を実装せず、すべてのアーカイブを同じ体裁で描画しても
+検証は通ります。
 
 ブロックの契約では ``maatlog`` コンテキスト名前空間のみを使います（場当たり的な
 トップレベルのグローバル変数は使いません）。
+
+任意の Jinja ブロック
+---------------------
+
+次のブロックは任意です。テーマが実装しなくても検証は通ります。
+
+* ``maatlog_home_intro`` — ホームでユーザ本文 ``{{ body }}`` を出します
 
 コンテキスト名前空間
 --------------------
@@ -117,8 +146,8 @@ MaatLog のすべてのテンプレートは、トップレベルの ``maatlog``
 
 ::
 
-    maatlog.api_version   # "1.0"
-    maatlog.page_kind     # "post" | "archive" | "normal"
+    maatlog.api_version   # "1.1"
+    maatlog.page_kind     # "post" | "archive" | "home" | "normal"
     maatlog.post          # PostView | None
     maatlog.posts         # tuple[PostCardView, ...]
     maatlog.archive       # ArchiveView | None
@@ -126,19 +155,28 @@ MaatLog のすべてのテンプレートは、トップレベルの ``maatlog``
     maatlog.navigation    # NavigationView
     maatlog.feeds         # tuple[FeedLinkView, ...]
     maatlog.taxonomies    # TaxonomyNavigationView
+    maatlog.site          # SiteView
+
+**SiteView** のフィールド: ``title``、``tagline``、``archive_url``。
+``archive_url`` はそのページからアーカイブルート 1 ページ目への相対 URL です。
 
 **PostView** のフィールド: ``title``、``slug``、``docname``、``page_url``、
 ``canonical_url``、``external_url``、``published_at``、``expires_at``、
 ``excerpt``、``image_url``、``tags``、``categories``、``authors``、
-``body_html``。
+``body_html``、``taxonomies``（``PostTaxonomiesView``）。
 
 **PostCardView** のフィールド: ``title``、``page_url``、``published_at``、
 ``excerpt``、``image_url``、``tags``、``categories``、``authors``、
-``external_url``。
+``external_url``、``taxonomies``（``PostTaxonomiesView``）。
+
+**PostTaxonomiesView** のフィールドは ``tags``、``categories``、``authors``
+で、各要素は **TaxonomyLinkView** （``id``、``label``、``url``）です。``url`` は
+解決できないとき空文字になるので、テーマは ``{% if link.url %}`` で出し分けます。
 
 **ArchiveView** のフィールド: ``kind``、``id``、``label``、``docname``、
-``page_number``、``total_posts``。サイト全体のリストでは ``kind`` が ``all``、
-``id`` が ``None`` になります。
+``page_number``、``total_posts``、``is_home``。サイト全体のリストでは ``kind`` が
+``all``、``id`` が ``None`` になります。``is_home`` はこのページをブログのトップ
+として描画すべきかを示します。サイト内で真になるページはちょうど 1 つです。
 
 **PaginationView** のフィールド: ``current``、``total_pages``、``previous_url``、
 ``next_url``、``pages``。``pages`` はページ番号と URL の組を順に並べたものです。
@@ -163,8 +201,9 @@ MaatLog のすべてのテンプレートは、トップレベルの ``maatlog``
 公式テーマは、必須クラスに加えて次の任意クラスを使います。テーマがこれらを実装
 しなくても検証は通ります。
 
-* ``.maatlog-hero`` — アーカイブルート 1 ページ目の導入領域。``.maatlog-archive-header``
-  と併記され、``data-maatlog-component="hero"`` を持ちます
+* ``.maatlog-hero`` — ブログのトップ（``maatlog.archive.is_home``）の導入領域。
+  ``.maatlog-archive-header`` と併記され、``data-maatlog-component="hero"`` を
+  持ちます
 * ``.maatlog-hero-title``、``.maatlog-hero-tagline``、``.maatlog-hero-meta``、
   ``.maatlog-hero-updated``
 * ``.maatlog-post-featured`` — トップで先頭 3 件を並べるグリッド
@@ -172,6 +211,10 @@ MaatLog のすべてのテンプレートは、トップレベルの ``maatlog``
 * ``.maatlog-post-list-heading`` — featured の下に続く一覧の見出し
 * ``.maatlog-pagination-more`` — 次ページへの文章による導線
 * ``.maatlog-taxonomy-more``、``.maatlog-taxonomy-year`` — サイドバーの折り畳み
+* ``.maatlog-taxonomy-link`` — 投稿・カードのタクソノミーリンク（または URL が
+  空のときの ``span``）
+* ``.maatlog-home-intro`` — ホームのユーザ本文
+* ``.maatlog-home-archive-link`` — ホーム末尾からアーカイブルートへの導線
 
 CSS カスタムプロパティ
 ----------------------
