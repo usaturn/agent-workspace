@@ -214,9 +214,7 @@ def test_force_home_doc_updated_rewrites_posts_and_home() -> None:
 def test_force_home_doc_updated_skips_non_html_builders() -> None:
     env = SimpleNamespace(
         found_docs={"post"},
-        get_domain=lambda _name: SimpleNamespace(
-            data={"posts_by_docname": {"post": object()}}
-        ),
+        get_domain=lambda _name: SimpleNamespace(data={"posts_by_docname": {"post": object()}}),
     )
     app = SimpleNamespace(
         builder=SimpleNamespace(name="text", format="text"),
