@@ -164,6 +164,31 @@ def test_home_that_is_also_a_post_omits_its_own_card(
     assert len(cards) == 1
 
 
+def test_home_that_is_the_only_post_does_not_claim_there_are_no_posts(
+    make_project: ProjectFactory,
+) -> None:
+    files = {
+        "only.md": """---
+maatlog-post: true
+maatlog-slug: only
+maatlog-published-at: 2026-07-31T09:00:00Z
+---
+# Only
+
+Only post body.
+""",
+    }
+    result = make_project(
+        files=files,
+        config={"maatlog_home_docname": "only", "project": "Example Blog"},
+    ).build()
+    home = result.html("only.html")
+
+    assert "1 posts" in home
+    assert home.select_one(".maatlog-post-card") is None
+    assert home.select_one(".maatlog-archive-empty") is None
+
+
 def test_unknown_home_docname_warns_and_keeps_archive_hero(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
