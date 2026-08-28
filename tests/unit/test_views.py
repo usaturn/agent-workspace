@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -13,10 +14,12 @@ from maatlog.views import (
     MaatlogTemplateContext,
     PostTaxonomiesView,
     SiteView,
+    TaxonomyLinkView,
     archive_view,
     as_template_mapping,
     build_post_context,
     empty_context,
+    home_context,
     post_card_view,
     post_view,
 )
@@ -152,3 +155,92 @@ def test_archive_view_is_home_defaults_to_false() -> None:
         total_posts=0,
     )
     assert archive_view(page).is_home is False
+
+
+def test_post_card_view_uses_supplied_taxonomies(post: PostFactory) -> None:
+    links = PostTaxonomiesView(
+        tags=(TaxonomyLinkView(id="release", label="Release", url="blog/tag/release.html"),),
+        categories=(),
+        authors=(),
+    )
+    card = post_card_view(post(), taxonomies=links)
+    assert card.taxonomies == links
+
+
+def test_home_context_shape(post: PostFactory) -> None:
+    published = tuple(
+        post(docname=f"p{n}", slug=f"p{n}", title=f"P{n}", published_at=datetime(2026, 8, n + 1, tzinfo=UTC))
+        for n in range(5)
+    )
+    builder = MagicMock()
+
+    def _relative_uri(_from: str, to: str) -> str:
+        return f"{to}.html"
+
+    builder.get_relative_uri.side_effect = _relative_uri
+    site = SiteView(title="Blog", tagline="Notes", archive_url="blog.html")
+
+    context = home_context(published, builder, docname="index", page_size=3, site=site)
+
+    assert context.page_kind == "home"
+    assert context.pagination is None
+    assert context.site == site
+    assert len(context.posts) == 3
+    assert context.posts[0].page_url == "p0.html"
+    assert context.archive is not None
+    assert context.archive.is_home is True
+    assert context.archive.kind == "all"
+    assert context.archive.id is None
+    assert context.archive.label == "Posts"
+    assert context.archive.docname == "index"
+    assert context.archive.page_number == 1
+    assert context.archive.total_posts == 5
+
+
+def test_home_context_with_no_posts(post: PostFactory) -> None:
+    builder = MagicMock()
+
+    def _relative_uri(_from: str, to: str) -> str:
+        return f"{to}.html"
+
+    builder.get_relative_uri.side_effect = _relative_uri
+    context = home_context((), builder, docname="index", page_size=3, site=SiteView("Blog", None, "blog.html"))
+    assert context.posts == ()
+    assert context.archive is not None
+    assert context.archive.total_posts == 0
+    assert context.archive.is_home is True
+
+
+def test_home_context_applies_linker(post: PostFactory) -> None:
+    links = PostTaxonomiesView(
+        tags=(TaxonomyLinkView(id="release", label="Release", url="blog/tag/release.html"),),
+        categories=(),
+        authors=(),
+    )
+    builder = MagicMock()
+
+    def _relative_uri(_from: str, to: str) -> str:
+        return f"{to}.html"
+
+    builder.get_relative_uri.side_effect = _relative_uri
+    context = home_context(
+        (post(),),
+        builder,
+        docname="index",
+        page_size=3,
+        site=SiteView("Blog", None, "blog.html"),
+        linker=lambda _post: links,
+    )
+    assert context.posts[0].taxonomies == links
+
+
+def test_archive_view_is_home_can_be_set() -> None:
+    page = ArchivePage(
+        key=ArchiveKey(axis=None, value=None, label="Posts"),
+        docname="blog",
+        number=1,
+        total_pages=1,
+        posts=(),
+        total_posts=0,
+    )
+    assert archive_view(page, is_home=True).is_home is True
