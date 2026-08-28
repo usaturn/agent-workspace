@@ -214,3 +214,25 @@ img {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.maatlog-taxonomy-link {
+  color: var(--maatlog-color-link);
+  text-decoration: none;
+}
+
+.maatlog-taxonomy-link:hover {
+  text-decoration: underline;
+}
+
+.maatlog-home-intro {
+  color: var(--maatlog-color-text);
+  margin-bottom: var(--maatlog-space-lg);
+}
+
+.maatlog-home-archive-link {
+  border-top: 1px solid var(--maatlog-color-border);
+  color: var(--maatlog-color-link);
+  display: block;
+  margin-top: var(--maatlog-space-lg);
+  padding-top: var(--maatlog-space-md);
+}

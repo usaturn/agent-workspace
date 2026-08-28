@@ -362,7 +362,6 @@ def test_archive_root_first_page_is_home_and_has_site(make_project: ProjectFacto
     assert page2.select_one(".maatlog-hero") is None
 
 
-@pytest.mark.xfail(reason="Task 7 でテンプレートを更新する", strict=True)
 def test_archive_cards_expose_taxonomy_links(make_project: ProjectFactory) -> None:
     result = make_project(files=MULTIPAGE_PROJECT, config={"maatlog_page_size": 10}).build()
     page = result.html("blog.html")

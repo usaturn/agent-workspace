@@ -399,7 +399,6 @@ First post.
 }
 
 
-@pytest.mark.xfail(reason="Task 7 でテンプレートを更新する", strict=True)
 def test_post_list_cards_expose_taxonomy_links(make_project: ProjectFactory) -> None:
     """Cards rendered through the directive must not fall back to minimal markup."""
     result = make_project(files=TAXONOMY_POST_LIST_PROJECT).build()
