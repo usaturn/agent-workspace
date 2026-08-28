@@ -161,6 +161,8 @@ def inject_maatlog_page_context(
         post = posts.get(pagename)
         if post is not None:
             capture_internal_body(app, pagename, post, context)
+            if post.canonical_url is not None:
+                context["pageurl"] = post.canonical_url
         index = cast(DomainIndex | None, domain.data.get("index"))
         published = index.published if index is not None else ()
         linker = post_taxonomy_linker(index, builder=app.builder, from_docname=pagename, root=config.archive_docname)

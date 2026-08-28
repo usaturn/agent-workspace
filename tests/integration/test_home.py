@@ -164,6 +164,43 @@ def test_home_that_is_also_a_post_omits_its_own_card(
     assert len(cards) == 1
 
 
+def test_home_that_is_also_a_post_keeps_explicit_canonical(
+    make_project: ProjectFactory,
+) -> None:
+    files = {
+        "one.md": """---
+maatlog-post: true
+maatlog-slug: one
+maatlog-published-at: 2026-07-31T09:00:00Z
+maatlog-canonical-url: https://elsewhere.example/one/
+---
+# One
+
+First post.
+""",
+        "two.md": """---
+maatlog-post: true
+maatlog-slug: two
+maatlog-published-at: 2026-07-30T09:00:00Z
+---
+# Two
+
+Second post.
+""",
+    }
+    result = make_project(
+        files=files,
+        config={"maatlog_home_docname": "one", "project": "Example Blog"},
+    ).build()
+    home = result.html("one.html")
+    canonical = home.select_one('link[rel="canonical"]')
+
+    assert home.select_one(".maatlog-hero[data-maatlog-component='hero']") is not None
+    assert canonical is not None
+    assert canonical["href"] == "https://elsewhere.example/one/"
+    assert canonical["href"] != "https://example.test/one.html"
+
+
 def test_home_that_is_the_only_post_does_not_claim_there_are_no_posts(
     make_project: ProjectFactory,
 ) -> None:
