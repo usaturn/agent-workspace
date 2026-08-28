@@ -245,7 +245,11 @@ def test_post_taxonomy_linker_links_only_published_membership(make_post: PostFac
         MaatlogConfig.from_values({}),
     )
     builder = MagicMock()
-    builder.get_relative_uri.side_effect = lambda _from, to: f"{to}.html"
+
+    def _relative_uri(_from: str, to: str) -> str:
+        return f"{to}.html"
+
+    builder.get_relative_uri.side_effect = _relative_uri
 
     taxonomies = post_taxonomy_linker(
         index,
