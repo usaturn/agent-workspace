@@ -1,0 +1,168 @@
+"""Integration tests for the MaatLog blog home page (maatlog_home_docname)."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from io import StringIO
+from pathlib import Path
+
+import pytest
+from conftest import ProjectFactory
+from sphinx.application import Sphinx
+
+_FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures"
+
+HOME_PROJECT: Mapping[str, str] = {
+    "index.rst": "Example Blog\n============\n\nWelcome to the blog.\n",
+    "one.md": """---
+maatlog-post: true
+maatlog-slug: one
+maatlog-published-at: 2026-07-31T09:00:00Z
+maatlog-tags: [sphinx]
+---
+# One
+
+First post.
+""",
+    "two.md": """---
+maatlog-post: true
+maatlog-slug: two
+maatlog-published-at: 2026-07-30T09:00:00Z
+maatlog-tags: [sphinx]
+---
+# Two
+
+Second post.
+""",
+}
+
+
+def _make_app(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    config: Mapping[str, object],
+    theme: str = "maatlog-default",
+    extensions: tuple[str, ...] = ("maatlog",),
+    files: Mapping[str, str] = HOME_PROJECT,
+    label: str = "home",
+) -> Sphinx:
+    """Build a Sphinx app with an inspectable warning stream (no -W)."""
+    root = tmp_path / label
+    srcdir = root / "source"
+    srcdir.mkdir(parents=True)
+    for name, content in files.items():
+        target = srcdir / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    lines = [
+        # Fixture themes live under tests/fixtures; mirror test_themes.py's prefix.
+        f"import sys\nsys.path.insert(0, {str(_FIXTURES_DIR)!r})",
+        f"extensions = {list(extensions)!r}",
+        "source_suffix = {'.rst': 'restructuredtext', '.md': 'markdown'}",
+        "root_doc = 'index'",
+        "html_baseurl = 'https://example.test/'",
+        f"html_theme = {theme!r}",
+    ]
+    lines.extend(f"{name} = {value!r}" for name, value in config.items())
+    (srcdir / "conf.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1785542400")
+    warning_stream = StringIO()
+    app = Sphinx(
+        str(srcdir),
+        str(srcdir),
+        str(root / "output"),
+        str(root / "doctrees"),
+        "html",
+        status=StringIO(),
+        warning=warning_stream,
+        warningiserror=False,
+        freshenv=True,
+    )
+    app.__dict__["_maatlog_test_warning_stream"] = warning_stream
+    return app
+
+
+def test_home_page_renders_hero_intro_cards_and_archive_link(make_project: ProjectFactory) -> None:
+    result = make_project(
+        files=HOME_PROJECT,
+        config={"maatlog_home_docname": "index", "project": "Example Blog", "maatlog_tagline": "Notes"},
+    ).build()
+
+    home = result.html("index.html")
+    assert home.select_one(".maatlog-hero[data-maatlog-component='hero']") is not None
+    assert "Example Blog" in home
+    assert "Notes" in home
+    assert home.select_one(".maatlog-home-intro") is not None
+    assert "Welcome to the blog." in home
+    assert home.select_one(".maatlog-post-card") is not None
+    archive_link = home.select_one(".maatlog-home-archive-link")
+    assert archive_link is not None
+    assert archive_link["href"] == "blog.html"
+    # The home page has no pagination.
+    assert home.select_one(".maatlog-pagination") is None
+
+
+def test_archive_root_loses_hero_when_home_is_active(make_project: ProjectFactory) -> None:
+    result = make_project(
+        files=HOME_PROJECT,
+        config={"maatlog_home_docname": "index", "project": "Example Blog"},
+    ).build()
+    blog = result.html("blog.html")
+    assert blog.select_one(".maatlog-hero") is None
+    assert blog.select_one(".maatlog-archive-header") is not None
+
+
+def test_archive_root_keeps_hero_when_home_is_not_configured(make_project: ProjectFactory) -> None:
+    result = make_project(files=HOME_PROJECT, config={"project": "Example Blog"}).build()
+    blog = result.html("blog.html")
+    assert blog.select_one(".maatlog-hero") is not None
+    home = result.html("index.html")
+    assert home.select_one(".maatlog-hero") is None
+
+
+def test_home_respects_page_size(make_project: ProjectFactory) -> None:
+    result = make_project(
+        files=HOME_PROJECT,
+        config={"maatlog_home_docname": "index", "maatlog_page_size": 1},
+    ).build()
+    home = result.html("index.html")
+    assert len(home.select(".maatlog-post-card")) == 1
+
+
+def test_unknown_home_docname_warns_and_keeps_archive_hero(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _make_app(
+        tmp_path,
+        monkeypatch,
+        config={"maatlog_home_docname": "not-there"},
+        label="unknown-docname",
+    )
+    app.build()
+    warnings: StringIO = app.__dict__["_maatlog_test_warning_stream"]
+    text = warnings.getvalue()
+    assert "maatlog.home.docname-unknown" in text
+    blog = (Path(app.outdir) / "blog.html").read_text(encoding="utf-8")
+    assert "maatlog-hero" in blog
+
+
+def test_theme_without_home_template_warns_and_renders_normal_page(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _make_app(
+        tmp_path,
+        monkeypatch,
+        config={"maatlog_home_docname": "index"},
+        theme="standalone",
+        extensions=("maatlog", "maatlog_theme_fixtures"),
+        label="no-home-template",
+    )
+    app.build()
+    warnings: StringIO = app.__dict__["_maatlog_test_warning_stream"]
+    assert "maatlog.theme.home-template-missing" in warnings.getvalue()
+    home = (Path(app.outdir) / "index.html").read_text(encoding="utf-8")
+    assert "Welcome to the blog." in home
