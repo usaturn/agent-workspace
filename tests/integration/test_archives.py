@@ -347,13 +347,37 @@ def test_pagination_offers_an_older_posts_link(make_project: ProjectFactory) -> 
     assert last.select_one("a.maatlog-pagination-more") is None
 
 
+def test_archive_root_first_page_is_home_and_has_site(make_project: ProjectFactory) -> None:
+    """Without maatlog_home_docname, the archive root page 1 is the blog home."""
+    result = make_project(
+        files=MULTIPAGE_PROJECT,
+        config={"maatlog_page_size": 2, "project": "Example Blog", "maatlog_tagline": "Notes"},
+    ).build()
+
+    page = result.html("blog.html")
+    assert page.select_one(".maatlog-hero") is not None
+    assert "Example Blog" in page
+    assert "Notes" in page
+    page2 = result.html("blog/page/2.html")
+    assert page2.select_one(".maatlog-hero") is None
+
+
+@pytest.mark.xfail(reason="Task 7 でテンプレートを更新する", strict=True)
+def test_archive_cards_expose_taxonomy_links(make_project: ProjectFactory) -> None:
+    result = make_project(files=MULTIPAGE_PROJECT, config={"maatlog_page_size": 10}).build()
+    page = result.html("blog.html")
+    assert page.select_one(".maatlog-post-card [href='blog/tag/sphinx.html']") is not None
+    assert page.select_one(".maatlog-post-card [href='blog/category/engineering.html']") is not None
+    assert page.select_one(".maatlog-post-card [href='blog/author/alice.html']") is not None
+
+
 def test_home_renders_hero(make_project: ProjectFactory) -> None:
     """The archive root page 1 leads with site identity, scale and feed links."""
     result = make_project(
         files=FOUR_POST_PROJECT,
         config={
             "project": "Example Blog",
-            "html_theme_options": {"tagline": "Notes on Sphinx"},
+            "maatlog_tagline": "Notes on Sphinx",
         },
     ).build()
     page = result.html("blog.html")

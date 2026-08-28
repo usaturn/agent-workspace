@@ -23,7 +23,7 @@ from maatlog.extension import (
 from maatlog.html_metadata import force_post_docs_outdated_for_feeds, prepare_body_fragment_store
 from maatlog.metadata import capture_source, cleanup_sources, collect_post
 from maatlog.theme_api import validate_selected_theme
-from maatlog.views import as_template_mapping, empty_context, register_representative_images
+from maatlog.views import SiteView, as_template_mapping, empty_context, register_representative_images
 
 
 def test_setup_registers_domain_and_myst(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -109,9 +109,20 @@ def _app_with_empty_posts() -> Sphinx:
     def get_domain(_name: str) -> Any:
         return domain
 
+    def get_relative_uri(_from: str, to: str) -> str:
+        return f"{to}.html"
+
     env = SimpleNamespace(get_domain=get_domain)
-    builder = SimpleNamespace(name="html", format="html")
-    return cast(Sphinx, SimpleNamespace(env=env, builder=builder))
+    config = SimpleNamespace(
+        project="Test",
+        **{name: default for name, (default, _) in CONFIG_VALUES.items()},
+    )
+    builder = SimpleNamespace(
+        name="html",
+        format="html",
+        get_relative_uri=get_relative_uri,
+    )
+    return cast(Sphinx, SimpleNamespace(env=env, builder=builder, config=config))
 
 
 def test_inject_sets_empty_maatlog_when_missing_for_non_post() -> None:
@@ -124,7 +135,9 @@ def test_inject_sets_empty_maatlog_when_missing_for_non_post() -> None:
         None,
     )
     assert result is None
-    assert context["maatlog"] == as_template_mapping(empty_context())
+    assert context["maatlog"] == as_template_mapping(
+        empty_context(site=SiteView(title="Test", tagline=None, archive_url="blog.html"))
+    )
     assert context["maatlog"]["page_kind"] == "normal"
 
 

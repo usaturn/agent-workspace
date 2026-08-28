@@ -45,7 +45,7 @@ from .html_metadata import (
 )
 from .metadata import capture_source, cleanup_sources, collect_post
 from .model import Post
-from .navigation import neighbors, taxonomy_navigation
+from .navigation import PostTaxonomyLinker, neighbors, post_taxonomy_linker, taxonomy_navigation
 from .outputs import commit_page_outputs
 from .taxonomy import DomainIndex
 from .theme_api import validate_selected_theme
@@ -54,6 +54,7 @@ from .views import (
     FeedLinkView,
     NavigationView,
     PostCardView,
+    SiteView,
     archive_context,
     as_template_mapping,
     build_post_context,
@@ -131,9 +132,11 @@ def inject_maatlog_page_context(
     can resolve that template.
     """
     del templatename, doctree
+    config = MaatlogConfig.from_sphinx(app.config)
+    site = _site_view(app, pagename, config)
     # Full HTML only: archives / theme post template / body store / feed discovery.
     if builder_capability(app.builder) is not BuilderCapability.FULL_HTML:
-        context.setdefault("maatlog", as_template_mapping(empty_context()))
+        context.setdefault("maatlog", as_template_mapping(empty_context(site=site)))
         return None
 
     domain = cast(MaatlogDomain, app.env.get_domain("maatlog"))
@@ -141,17 +144,17 @@ def inject_maatlog_page_context(
     post = posts.get(pagename)
 
     if post is None:
-        context.setdefault("maatlog", as_template_mapping(empty_context()))
+        context.setdefault("maatlog", as_template_mapping(empty_context(site=site)))
         return None
 
     body_html = capture_internal_body(app, pagename, post, context)
-    config = MaatlogConfig.from_sphinx(app.config)
     index = cast(DomainIndex | None, domain.data.get("index"))
     published = index.published if index is not None else ()
     newer, older = neighbors(published, post.slug)
+    linker = post_taxonomy_linker(index, builder=app.builder, from_docname=pagename, root=config.archive_docname)
     navigation = NavigationView(
-        newer_post=_neighbor_card(app, pagename, newer),
-        older_post=_neighbor_card(app, pagename, older),
+        newer_post=_neighbor_card(app, pagename, newer, linker),
+        older_post=_neighbor_card(app, pagename, older, linker),
     )
     taxonomies = (
         taxonomy_navigation(
@@ -173,6 +176,8 @@ def inject_maatlog_page_context(
         navigation=navigation,
         feeds=feeds,
         taxonomies=taxonomies,
+        site=site,
+        post_taxonomies=linker.for_post(post),
     )
     context["maatlog"] = as_template_mapping(maatlog_context)
     # Suppress Sphinx basic-theme ``pageurl`` canonical; ``maatlog_head`` owns it
@@ -211,6 +216,7 @@ def collect_archive_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], st
         tuple(page.docname for page in pages),
         known_docnames=set(app.env.found_docs),
     )
+    home_docname = resolved_home_docname(app, config)
     for page in pages:
         taxonomies = taxonomy_navigation(
             index,
@@ -221,6 +227,10 @@ def collect_archive_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], st
         feeds = _archive_discovery_feeds(
             app, page_axis=page.key.axis, taxonomy_id=page.key.value, label=page.key.label
         )
+        linker = post_taxonomy_linker(
+            index, builder=app.builder, from_docname=page.docname, root=config.archive_docname
+        )
+        is_home = home_docname is None and page.key.axis is None and page.number == 1
         maatlog = as_template_mapping(
             archive_context(
                 page,
@@ -228,6 +238,9 @@ def collect_archive_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], st
                 all_pages=pages,
                 taxonomies=taxonomies,
                 feeds=feeds,
+                site=_site_view(app, page.docname, config),
+                linker=linker.for_post,
+                is_home=is_home,
             )
         )
         yield (
@@ -289,13 +302,37 @@ def _archive_discovery_feeds(
     )
 
 
-def _neighbor_card(app: Sphinx, from_docname: str, post: Post | None) -> PostCardView | None:
+def _site_view(app: Sphinx, pagename: str, config: MaatlogConfig) -> SiteView:
+    """Build the per-page ``maatlog.site`` view (archive URL is page-relative)."""
+    return SiteView(
+        title=str(getattr(app.config, "project", "") or ""),
+        tagline=config.tagline,
+        archive_url=relative_page_url_for(app.builder, pagename, config.archive_docname),
+    )
+
+
+def resolved_home_docname(app: Sphinx, config: MaatlogConfig) -> str | None:
+    """Return the configured home docname when it exists in the project."""
+    if config.home_docname is None:
+        return None
+    if config.home_docname not in app.env.found_docs:
+        return None
+    return config.home_docname
+
+
+def _neighbor_card(
+    app: Sphinx,
+    from_docname: str,
+    post: Post | None,
+    linker: PostTaxonomyLinker | None = None,
+) -> PostCardView | None:
     if post is None:
         return None
     return post_card_view(
         post,
         page_url=relative_page_url_for(app.builder, from_docname, post.docname),
         image_url=image_url_for(app.builder, from_docname, post.image_uri),
+        taxonomies=linker.for_post(post) if linker is not None else None,
     )
 
 
