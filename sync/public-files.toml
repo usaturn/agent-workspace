@@ -30,6 +30,11 @@ parent = [
   "public",
   "docs_draft",
   "reviews",
+  "scripts/add_pi_skills_setting.py",
+  "scripts/poke_claude_onboarding.py",
+  "scripts/setup_pi.zsh",
+  "scripts/setup_pi_opencode_go.zsh",
+  "scripts/unpoke_claude_onboarding.py",
   "sync",
   "tools",
 ]
