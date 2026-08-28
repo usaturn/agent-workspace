@@ -271,3 +271,60 @@ def test_post_card_date_is_time_element(make_project: ProjectFactory) -> None:
     assert date is not None
     assert date["datetime"].startswith("2026-07-31T09:00:00")
     assert "2026-07-31" in page
+
+
+# 4 posts so the home page has 3 featured + 1 older. Publish before SOURCE_DATE_EPOCH.
+FOUR_POST_PROJECT = {
+    f"post{n}.md": f"""---
+maatlog-post: true
+maatlog-slug: post{n}
+maatlog-published-at: 2026-07-2{n}T09:00:00Z
+maatlog-tags: [sphinx]
+---
+# Post {n}
+
+Body of post {n}.
+"""
+    for n in (1, 2, 3, 4)
+}
+
+
+def test_home_features_three_posts(make_project: ProjectFactory) -> None:
+    """The archive root page 1 promotes the newest three posts."""
+    result = make_project(files=FOUR_POST_PROJECT).build()
+    page = result.html("blog.html")
+
+    featured = page.select(".maatlog-post-featured .maatlog-post-card")
+    assert len(featured) == 3
+    assert all("maatlog-post-card-featured" in card["class"] for card in featured)
+    assert "Older posts" in page
+    # The 4th post is outside the featured grid.
+    assert len(page.select(".maatlog-post-list .maatlog-post-card")) == 4
+
+
+def test_home_with_three_posts_has_no_older_heading(make_project: ProjectFactory) -> None:
+    """With three or fewer posts there is nothing left to put under 'Older posts'."""
+    files = {name: body for name, body in FOUR_POST_PROJECT.items() if name != "post1.md"}
+    result = make_project(files=files).build()
+    page = result.html("blog.html")
+
+    assert len(page.select(".maatlog-post-featured .maatlog-post-card")) == 3
+    assert "Older posts" not in page
+
+
+def test_taxonomy_archive_has_no_featured_grid(make_project: ProjectFactory) -> None:
+    """Featured promotion belongs to the home page only."""
+    result = make_project(files=FOUR_POST_PROJECT).build()
+    page = result.html("blog/tag/sphinx.html")
+
+    assert page.select_one(".maatlog-post-featured") is None
+    assert page.select_one(".maatlog-post-card") is not None
+
+
+def test_home_page_two_has_no_featured_grid(make_project: ProjectFactory) -> None:
+    """Only page 1 of the archive root is the home page."""
+    result = make_project(files=FOUR_POST_PROJECT, config={"maatlog_page_size": 2}).build()
+    page = result.html("blog/page/2.html")
+
+    assert page.select_one(".maatlog-post-featured") is None
+    assert page.select_one(".maatlog-post-card") is not None

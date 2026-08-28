@@ -57,6 +57,19 @@
   margin-bottom: var(--maatlog-space-md, 1rem);
 }
 
+.maatlog-post-featured {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: var(--maatlog-space-md, 1rem);
+  margin-bottom: var(--maatlog-space-lg, 2rem);
+}
+
+.maatlog-post-list-heading {
+  margin: var(--maatlog-space-lg, 2rem) 0 var(--maatlog-space-md, 1rem);
+  font-size: 1rem;
+  color: var(--maatlog-color-muted, #5c5c5c);
+}
+
 .maatlog-post-card-image {
   display: block;
   max-width: 100%;

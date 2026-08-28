@@ -27,7 +27,25 @@
   {%- endblock maatlog_archive_header -%}
 
   {%- block maatlog_archive_items -%}
+  {%- set is_home = maatlog.archive and maatlog.archive.kind == "all" and maatlog.archive.page_number == 1 -%}
   <div class="maatlog-post-list">
+    {%- if is_home and maatlog.posts -%}
+    <div class="maatlog-post-featured">
+      {%- for card in maatlog.posts[:3] -%}
+      {%- with card=card, card_variant="featured" -%}
+      {%- include "maatlog/components/post-card.html" -%}
+      {%- endwith -%}
+      {%- endfor -%}
+    </div>
+    {%- if maatlog.posts|length > 3 -%}
+    <h2 class="maatlog-post-list-heading">Older posts</h2>
+    {%- endif -%}
+    {%- for card in maatlog.posts[3:] -%}
+    {%- with card=card -%}
+    {%- include "maatlog/components/post-card.html" -%}
+    {%- endwith -%}
+    {%- endfor -%}
+    {%- else -%}
     {%- for card in maatlog.posts -%}
     {%- with card=card -%}
     {%- include "maatlog/components/post-card.html" -%}
@@ -35,6 +53,7 @@
     {%- else -%}
     <p class="maatlog-archive-empty">No posts.</p>
     {%- endfor -%}
+    {%- endif -%}
   </div>
   {%- endblock maatlog_archive_items -%}
 

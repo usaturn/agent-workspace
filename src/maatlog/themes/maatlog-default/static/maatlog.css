@@ -94,6 +94,28 @@
   overflow-wrap: anywhere;
 }
 
+.maatlog-post-featured {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: var(--maatlog-space-md, 1rem);
+  margin-bottom: var(--maatlog-space-lg, 2rem);
+}
+
+.maatlog-post-featured .maatlog-post-card {
+  margin-bottom: 0;
+}
+
+.maatlog-post-card-featured .maatlog-post-card-title {
+  font-size: 1.35rem;
+}
+
+.maatlog-post-list-heading {
+  grid-area: auto;
+  margin: var(--maatlog-space-lg, 2rem) 0 var(--maatlog-space-md, 1rem);
+  font-size: 1rem;
+  color: var(--maatlog-color-muted, #5c5c5c);
+}
+
 .maatlog-post-card-image {
   width: 100%;
   height: auto;
@@ -141,5 +163,9 @@ img {
     padding-left: 0;
     padding-top: var(--maatlog-space-md, 1rem);
     margin-top: var(--maatlog-space-md, 1rem);
+  }
+
+  .maatlog-post-featured {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
