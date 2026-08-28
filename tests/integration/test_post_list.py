@@ -9,7 +9,45 @@ from conftest import ProjectFactory, SphinxFactory
 
 from maatlog.errors import MaatlogBuildError
 
-# SOURCE_DATE_EPOCH default is 2026-08-01T00:00:00Z
+# SOURCE_DATE_EPOCH default is 2026-08-01T00:00:00Z — publish before that.
+MULTIPAGE_PROJECT = {
+    "one.md": """---
+maatlog-post: true
+maatlog-slug: one
+maatlog-published-at: 2026-07-31T09:00:00Z
+maatlog-tags: [sphinx]
+maatlog-categories: [engineering]
+maatlog-authors: [alice]
+---
+# One
+
+First sphinx post.
+""",
+    "two.md": """---
+maatlog-post: true
+maatlog-slug: two
+maatlog-published-at: 2026-07-30T09:00:00Z
+maatlog-tags: [sphinx]
+maatlog-categories: [engineering]
+maatlog-authors: [alice]
+---
+# Two
+
+Second sphinx post.
+""",
+    "three.md": """---
+maatlog-post: true
+maatlog-slug: three
+maatlog-published-at: 2026-07-29T09:00:00Z
+maatlog-tags: [python]
+maatlog-authors: [bob]
+---
+# Three
+
+Non-sphinx post for pagination contrast.
+""",
+}
+
 POST_LIST_PROJECT = {
     "index.rst": """\
 Root
@@ -321,3 +359,20 @@ maatlog-authors: [alice]
     assert archive.select_one(".maatlog-taxonomy-tags") is not None
     assert archive.select_one(".maatlog-taxonomy-authors") is not None
     assert archive.select_one(".maatlog-taxonomy-months") is not None
+
+
+def test_post_list_cards_are_not_fallback_markup(make_project: ProjectFactory) -> None:
+    """post-list renders the theme card, not the minimal fallback markup.
+
+    ``_render_post_card`` swallows template errors and degrades to a
+    title-only card. Asserting on the date proves the real template ran.
+    """
+    files = dict(MULTIPAGE_PROJECT)
+    files["index.rst"] = (
+        "Home\n====\n\n.. maatlog:post-list::\n\n.. toctree::\n   :hidden:\n\n   one\n   two\n   three\n"
+    )
+    result = make_project(files=files).build()
+    page = result.html("index.html")
+
+    assert page.select_one(".maatlog-post-list .maatlog-post-card") is not None
+    assert page.select_one("time.maatlog-post-card-date") is not None
