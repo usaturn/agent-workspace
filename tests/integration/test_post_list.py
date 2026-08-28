@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import re
+from io import StringIO
+from pathlib import Path
 
 import pytest
 from conftest import ProjectFactory, SphinxFactory
+from sphinx.application import Sphinx
 
 from maatlog.errors import MaatlogBuildError
 
@@ -376,3 +379,100 @@ def test_post_list_cards_are_not_fallback_markup(make_project: ProjectFactory) -
 
     assert page.select_one(".maatlog-post-list .maatlog-post-card") is not None
     assert page.select_one("time.maatlog-post-card-date") is not None
+
+
+TAXONOMY_POST_LIST_PROJECT = {
+    "index.rst": "Home\n====\n\n.. maatlog:post-list::\n",
+    "one.md": """---
+maatlog-post: true
+maatlog-slug: one
+maatlog-published-at: 2026-07-31T09:00:00Z
+maatlog-tags: [sphinx]
+maatlog-categories: [engineering]
+maatlog-authors: [alice]
+maatlog-excerpt: An excerpt.
+---
+# One
+
+First post.
+""",
+}
+
+
+@pytest.mark.xfail(reason="Task 7 でテンプレートを更新する", strict=True)
+def test_post_list_cards_expose_taxonomy_links(make_project: ProjectFactory) -> None:
+    """Cards rendered through the directive must not fall back to minimal markup."""
+    result = make_project(files=TAXONOMY_POST_LIST_PROJECT).build()
+    page = result.html("index.html")
+    # Fallback markup has no date and no excerpt — assert the full card is rendered.
+    assert page.select_one(".maatlog-post-card-date") is not None
+    assert page.select_one(".maatlog-post-card-excerpt") is not None
+    assert page.select_one(".maatlog-post-card [href='blog/tag/sphinx.html']") is not None
+    assert page.select_one(".maatlog-post-card [href='blog/category/engineering.html']") is not None
+    assert page.select_one(".maatlog-post-card [href='blog/author/alice.html']") is not None
+
+
+def test_post_card_render_failure_warns_and_falls_back(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A broken post-card template warns instead of degrading silently."""
+    srcdir = tmp_path / "source"
+    theme_dir = srcdir / "_themes" / "broken"
+    (theme_dir / "maatlog" / "components").mkdir(parents=True)
+    (theme_dir / "maatlog-theme.toml").write_text(
+        '[maatlog]\napi = "1.0"\nimplementation = "inherits-base"\n', encoding="utf-8"
+    )
+    (theme_dir / "theme.conf").write_text(
+        "[theme]\ninherit = maatlog-base\nstylesheet = maatlog.css\n", encoding="utf-8"
+    )
+    # Raises inside Jinja at render time; ``card`` has no ``does_not_exist``.
+    (theme_dir / "maatlog" / "components" / "post-card.html").write_text(
+        "{{ card.does_not_exist.boom }}", encoding="utf-8"
+    )
+    for name, content in TAXONOMY_POST_LIST_PROJECT.items():
+        (srcdir / name).write_text(content, encoding="utf-8")
+    (srcdir / "conf.py").write_text(
+        "\n".join(
+            [
+                "extensions = ['maatlog']",
+                "source_suffix = {'.rst': 'restructuredtext', '.md': 'markdown'}",
+                "root_doc = 'index'",
+                "html_baseurl = 'https://example.test/'",
+                "html_theme_path = ['_themes']",
+                "html_theme = 'broken'",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1785542400")
+
+    # Archive pages {% include %} the same post-card template; skip them so this
+    # test only exercises ``_render_post_card`` (the visitor catch path).
+    def skip_archive_pages(_app: Sphinx) -> list[tuple[str, dict[str, object], str]]:
+        return []
+
+    monkeypatch.setattr("maatlog.extension.collect_archive_pages", skip_archive_pages)
+    warning_stream = StringIO()
+    app = Sphinx(
+        str(srcdir),
+        str(srcdir),
+        str(tmp_path / "output"),
+        str(tmp_path / "doctrees"),
+        "html",
+        status=StringIO(),
+        warning=warning_stream,
+        warningiserror=False,
+        freshenv=True,
+    )
+    app.__dict__["_maatlog_test_warning_stream"] = warning_stream
+    app.build()
+
+    warnings = warning_stream.getvalue()
+    assert "theme.post-card-render-failed" in warnings
+    # Warned once, not once per card.
+    assert warnings.count("theme.post-card-render-failed") == 1
+    html = (Path(app.outdir) / "index.html").read_text(encoding="utf-8")
+    assert 'class="maatlog-post-card"' in html
