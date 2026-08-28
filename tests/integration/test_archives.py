@@ -476,3 +476,33 @@ def test_sidebar_groups_months_by_year(make_project: ProjectFactory) -> None:
     assert len(years) == 2
     assert "2026" in page
     assert "2025" in page
+
+
+def test_scheduled_post_does_not_link_to_missing_taxonomy_archive(
+    make_project: ProjectFactory,
+) -> None:
+    files = {
+        "published.md": """---
+maatlog-post: true
+maatlog-slug: published
+maatlog-published-at: 2026-07-31T09:00:00Z
+maatlog-tags: [shared]
+---
+# Published
+""",
+        "scheduled.md": """---
+maatlog-post: true
+maatlog-slug: scheduled
+maatlog-published-at: 2027-07-31T09:00:00Z
+maatlog-tags: [shared, secret]
+---
+# Scheduled
+""",
+    }
+    result = make_project(files=files).build()
+    page = result.html("scheduled.html")
+
+    assert page.select_one(".maatlog-post-tags [href='blog/tag/shared.html']") is not None
+    assert page.select_one(".maatlog-post-tags [href='blog/tag/secret.html']") is None
+    assert page.select_one(".maatlog-post-tags span.maatlog-taxonomy-link") is not None
+    assert not result.path("blog/tag/secret.html").exists()

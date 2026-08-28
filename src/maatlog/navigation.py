@@ -133,12 +133,15 @@ class PostTaxonomyLinker:
 
     Not frozen: a per-page URL cache lives here. One instance is built per
     rendered page, so the cache lifetime is the page.
+    Only taxonomy IDs present in *members* (published membership) get URLs;
+    others render as plain spans with ``url=""``.
     """
 
     builder: Builder
     from_docname: str
     root: str
     labels: Mapping[TaxonomyAxis, Mapping[str, str]]
+    members: Mapping[TaxonomyAxis, Mapping[str, tuple[str, ...]]]
     _cache: dict[tuple[TaxonomyAxis, str], TaxonomyLinkView] = field(
         default_factory=dict[tuple[TaxonomyAxis, str], TaxonomyLinkView]
     )
@@ -158,14 +161,18 @@ class PostTaxonomyLinker:
         if cached is not None:
             return cached
         labels = self.labels.get(axis, {})
-        link = TaxonomyLinkView(
-            id=taxonomy_id,
-            label=labels.get(taxonomy_id, taxonomy_id),
-            url=relative_page_url_for(
+        members = self.members.get(axis, {})
+        url = ""
+        if taxonomy_id in members:
+            url = relative_page_url_for(
                 self.builder,
                 self.from_docname,
                 archive_docname(self.root, axis, taxonomy_id, page=1),
-            ),
+            )
+        link = TaxonomyLinkView(
+            id=taxonomy_id,
+            label=labels.get(taxonomy_id, taxonomy_id),
+            url=url,
         )
         self._cache[(axis, taxonomy_id)] = link
         return link
@@ -184,4 +191,5 @@ def post_taxonomy_linker(
         from_docname=from_docname,
         root=root,
         labels=index.labels if index is not None else {},
+        members=index.members if index is not None else {},
     )

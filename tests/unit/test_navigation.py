@@ -189,23 +189,23 @@ def test_post_taxonomy_linker_falls_back_to_id_when_label_missing(make_post: Pos
     post = make_post(tags=("unknown",))
     builder = MagicMock()
 
-    def _relative_uri(_from: str, to: str) -> str:
-        return f"{to}.html"
-
-    builder.get_relative_uri.side_effect = _relative_uri
-
     linker = post_taxonomy_linker(None, builder=builder, from_docname="post", root="blog")
     taxonomies = linker.for_post(post)
 
-    assert taxonomies.tags == (TaxonomyLinkView(id="unknown", label="unknown", url="blog/tag/unknown.html"),)
+    assert taxonomies.tags == (TaxonomyLinkView(id="unknown", label="unknown", url=""),)
+    builder.get_relative_uri.assert_not_called()
 
 
 def test_post_taxonomy_linker_uses_empty_url_when_uri_fails(make_post: PostFactory) -> None:
-    post = make_post(tags=("sphinx",))
+    post = make_post(docname="post", slug="post", tags=("sphinx",))
+    index = build_domain_index(
+        {"post": post},
+        MaatlogConfig.from_values({}),
+    )
     builder = MagicMock()
     builder.get_relative_uri.side_effect = RuntimeError("no uri")
 
-    linker = post_taxonomy_linker(None, builder=builder, from_docname="post", root="blog")
+    linker = post_taxonomy_linker(index, builder=builder, from_docname="post", root="blog")
     taxonomies = linker.for_post(post)
 
     assert taxonomies.tags == (TaxonomyLinkView(id="sphinx", label="sphinx", url=""),)
@@ -214,6 +214,10 @@ def test_post_taxonomy_linker_uses_empty_url_when_uri_fails(make_post: PostFacto
 def test_post_taxonomy_linker_memoizes_resolved_urls(make_post: PostFactory) -> None:
     first = make_post(docname="a", slug="a", tags=("sphinx",))
     second = make_post(docname="b", slug="b", tags=("sphinx",))
+    index = build_domain_index(
+        {"a": first, "b": second},
+        MaatlogConfig.from_values({}),
+    )
     builder = MagicMock()
 
     def _relative_uri(_from: str, to: str) -> str:
@@ -221,8 +225,37 @@ def test_post_taxonomy_linker_memoizes_resolved_urls(make_post: PostFactory) -> 
 
     builder.get_relative_uri.side_effect = _relative_uri
 
-    linker = post_taxonomy_linker(None, builder=builder, from_docname="post", root="blog")
+    linker = post_taxonomy_linker(index, builder=builder, from_docname="post", root="blog")
     linker.for_post(first)
     linker.for_post(second)
 
+    assert builder.get_relative_uri.call_count == 1
+
+
+def test_post_taxonomy_linker_links_only_published_membership(make_post: PostFactory) -> None:
+    published = make_post(docname="published", slug="published", tags=("shared",))
+    scheduled = make_post(
+        docname="scheduled",
+        slug="scheduled",
+        tags=("shared", "secret"),
+        status=PublicationStatus.SCHEDULED,
+    )
+    index = build_domain_index(
+        {"published": published, "scheduled": scheduled},
+        MaatlogConfig.from_values({}),
+    )
+    builder = MagicMock()
+    builder.get_relative_uri.side_effect = lambda _from, to: f"{to}.html"
+
+    taxonomies = post_taxonomy_linker(
+        index,
+        builder=builder,
+        from_docname="scheduled",
+        root="blog",
+    ).for_post(scheduled)
+
+    assert taxonomies.tags == (
+        TaxonomyLinkView(id="shared", label="shared", url="blog/tag/shared.html"),
+        TaxonomyLinkView(id="secret", label="secret", url=""),
+    )
     assert builder.get_relative_uri.call_count == 1
