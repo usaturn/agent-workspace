@@ -376,6 +376,16 @@ def resolved_home_docname(app: Sphinx, config: MaatlogConfig) -> str | None:
     return config.home_docname
 
 
+def force_home_doc_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
+    """Rewrite the configured blog home with the finalized post index."""
+    del env
+    if not is_full_html_builder(app.builder):
+        return []
+    config = MaatlogConfig.from_sphinx(app.config)
+    home_docname = resolved_home_docname(app, config)
+    return [home_docname] if home_docname is not None else []
+
+
 def _neighbor_card(
     app: Sphinx,
     from_docname: str,
@@ -435,6 +445,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("env-purge-doc", purge_doc)
     app.connect("env-merge-info", merge_info)
     app.connect("env-updated", finalize_domain)
+    app.connect("env-get-updated", force_home_doc_updated)
     app.connect("doctree-resolved", process_post_list_nodes)
     app.connect("html-collect-pages", collect_archive_pages)
     app.connect("html-page-context", inject_maatlog_page_context)

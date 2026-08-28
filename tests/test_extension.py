@@ -15,6 +15,7 @@ from maatlog.extension import (
     collect_archive_pages,
     finalize_domain,
     finalize_generated_outputs,
+    force_home_doc_updated,
     initialize_build_time,
     inject_maatlog_page_context,
     merge_info,
@@ -62,6 +63,7 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
         "env-purge-doc",
         "env-merge-info",
         "env-updated",
+        "env-get-updated",
         "doctree-resolved",
         "html-collect-pages",
         "html-page-context",
@@ -80,13 +82,14 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
     assert app.connect.call_args_list[8] == (("env-purge-doc", purge_doc), {})
     assert app.connect.call_args_list[9] == (("env-merge-info", merge_info), {})
     assert app.connect.call_args_list[10] == (("env-updated", finalize_domain), {})
-    assert app.connect.call_args_list[11] == (("doctree-resolved", process_post_list_nodes), {})
-    assert app.connect.call_args_list[12] == (("html-collect-pages", collect_archive_pages), {})
-    assert app.connect.call_args_list[13] == (("html-page-context", inject_maatlog_page_context), {})
-    assert app.connect.call_args_list[14] == (("write-started", prepare_body_fragment_store), {})
-    assert app.connect.call_args_list[15] == (("write-started", register_representative_images), {})
-    assert app.connect.call_args_list[16] == (("build-finished", finalize_generated_outputs), {})
-    assert app.connect.call_args_list[17] == (("build-finished", cleanup_sources), {})
+    assert app.connect.call_args_list[11] == (("env-get-updated", force_home_doc_updated), {})
+    assert app.connect.call_args_list[12] == (("doctree-resolved", process_post_list_nodes), {})
+    assert app.connect.call_args_list[13] == (("html-collect-pages", collect_archive_pages), {})
+    assert app.connect.call_args_list[14] == (("html-page-context", inject_maatlog_page_context), {})
+    assert app.connect.call_args_list[15] == (("write-started", prepare_body_fragment_store), {})
+    assert app.connect.call_args_list[16] == (("write-started", register_representative_images), {})
+    assert app.connect.call_args_list[17] == (("build-finished", finalize_generated_outputs), {})
+    assert app.connect.call_args_list[18] == (("build-finished", cleanup_sources), {})
 
 
 def test_initialize_build_time_keeps_one_build_local_value(monkeypatch: pytest.MonkeyPatch) -> None:

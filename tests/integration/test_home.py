@@ -180,3 +180,56 @@ def test_theme_without_home_template_warns_and_renders_normal_page(
     assert "maatlog.theme.home-template-missing" in warnings.getvalue()
     home = (Path(app.outdir) / "index.html").read_text(encoding="utf-8")
     assert "Welcome to the blog." in home
+
+
+def test_home_updates_after_post_title_changes_incrementally(
+    make_project: ProjectFactory,
+) -> None:
+    project = make_project(
+        files=HOME_PROJECT,
+        config={"maatlog_home_docname": "index", "project": "Example Blog"},
+    )
+    project.build(reuse_environment=False)
+
+    (project.srcdir / "one.md").write_text(
+        HOME_PROJECT["one.md"].replace("# One", "# One Renamed"),
+        encoding="utf-8",
+    )
+    second = project.build(reuse_environment=True)
+
+    assert "One Renamed" in second.html("blog.html")
+    assert "One Renamed" in second.html("index.html")
+
+
+def test_home_updates_when_scheduled_post_becomes_published(
+    make_project: ProjectFactory,
+) -> None:
+    files = {
+        "index.rst": "Example Blog\n============\n\nWelcome to the blog.\n",
+        "scheduled.md": """---
+maatlog-post: true
+maatlog-slug: future-post
+maatlog-published-at: 2026-08-01T12:00:00Z
+---
+# Future Post
+
+Scheduled body.
+""",
+    }
+    project = make_project(
+        files=files,
+        source_date_epoch="1782864000",
+        config={
+            "maatlog_generate_feeds": False,
+            "maatlog_home_docname": "index",
+            "maatlog_timezone": "UTC",
+        },
+    )
+    first = project.build(reuse_environment=False)
+    assert "Future Post" not in first.html("index.html")
+
+    project.source_date_epoch = "1786752000"
+    second = project.build(reuse_environment=True)
+
+    assert "Future Post" in second.html("blog.html")
+    assert "Future Post" in second.html("index.html")
