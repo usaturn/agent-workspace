@@ -40,3 +40,39 @@ def test_base_styles_the_skip_link(make_project: ProjectFactory) -> None:
     css = _stylesheet(make_project, "maatlog-base")
 
     assert ".maatlog-skip-link" in css
+
+
+def test_default_lays_out_three_columns(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert ".maatlog-layout" in css
+    assert "var(--maatlog-nav-width" in css
+    assert "var(--maatlog-toc-width" in css
+    assert "grid-template-columns" in css
+
+
+def test_default_makes_the_sidebars_sticky(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "position: sticky" in css
+
+
+def test_default_has_both_breakpoints(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "@media (max-width: 64rem)" in css
+    assert "@media (max-width: 48rem)" in css
+
+
+def test_default_no_longer_reserves_a_body_sidebar_column(make_project: ProjectFactory) -> None:
+    # サイドバーはレイアウト左カラムへ出たので、本文内グリッドから sidebar 領域を落とす。
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "body sidebar" not in css
+    assert "grid-area: sidebar" not in css
+
+
+def test_default_ships_no_javascript(make_project: ProjectFactory) -> None:
+    result = make_project(files=LAYOUT_PROJECT, theme="maatlog-default").build()
+
+    assert not result.asset("_static/maatlog.js").exists()
