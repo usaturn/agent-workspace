@@ -22,6 +22,21 @@ def _stylesheet(make_project: ProjectFactory, theme: str) -> str:
     return result.asset("_static/maatlog.css").read_text(encoding="utf-8")
 
 
+def _css_rule(css: str, selector: str) -> str:
+    start = css.index(f"{selector} {{")
+    return css[start : css.index("}", start) + 1]
+
+
+def test_default_keeps_required_shell_component_styles(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "left: -9999px" in _css_rule(css, ".maatlog-skip-link")
+    assert "z-index: 1" in _css_rule(css, ".maatlog-skip-link:focus")
+    assert "margin: 0" in _css_rule(css, ".maatlog-banner-title")
+    assert "color: var(--maatlog-color-muted" in _css_rule(css, ".maatlog-banner-tagline")
+    assert "list-style: none" in _css_rule(css, ".maatlog-toc-posts")
+
+
 @pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
 @pytest.mark.parametrize("prop", NEW_CUSTOM_PROPERTIES)
 def test_new_custom_properties_are_declared(make_project: ProjectFactory, theme: str, prop: str) -> None:

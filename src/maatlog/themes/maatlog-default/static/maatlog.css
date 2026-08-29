@@ -227,6 +227,36 @@ img {
   padding-top: var(--maatlog-space-md);
 }
 
+/* Shell: skip link, banner title/tagline, post TOC list — retained from base contract. */
+.maatlog-skip-link {
+  position: absolute;
+  left: -9999px;
+}
+
+.maatlog-skip-link:focus {
+  left: var(--maatlog-space-md, 1rem);
+  top: var(--maatlog-space-md, 1rem);
+  z-index: 1;
+  background: var(--maatlog-banner-background, #ffffff);
+  padding: var(--maatlog-space-sm, 0.5rem);
+}
+
+.maatlog-banner-title {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.maatlog-banner-tagline {
+  margin: var(--maatlog-space-xs, 0.25rem) 0 0;
+  color: var(--maatlog-color-muted, #5c5c5c);
+}
+
+.maatlog-toc-posts {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
 /* Header banner */
 .maatlog-banner {
   display: flex;
