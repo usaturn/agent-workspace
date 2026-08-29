@@ -2,9 +2,31 @@
 
 from __future__ import annotations
 
-from conftest import ProjectFactory
+import re
+
+from conftest import HtmlPage, ProjectFactory
 
 from maatlog.model import PublicationStatus
+
+_NAV_TAXONOMY_SECTIONS = re.compile(
+    r'<section class="maatlog-taxonomy\b[^"]*">.*?</section>',
+    re.DOTALL,
+)
+
+
+def _nav_taxonomy_html(page: HtmlPage) -> tuple[str, ...]:
+    """Return ``.maatlog-nav .maatlog-taxonomy`` sections in document order."""
+    marker = 'data-maatlog-component="nav"'
+    start = page.text.find(marker)
+    assert start != -1
+    inner = page.text.find("<aside", start)
+    end = page.text.find("</aside>", inner if inner != -1 else start)
+    assert end != -1
+    return tuple(_NAV_TAXONOMY_SECTIONS.findall(page.text[start:end]))
+
+
+def _nav_taxonomy_hrefs(page: HtmlPage) -> list[str]:
+    return [item.get("href", "") for item in page.select(".maatlog-nav .maatlog-taxonomy a")]
 
 
 def _rst_post(
@@ -122,6 +144,42 @@ def test_incremental_add_matches_clean_build(make_project: ProjectFactory) -> No
     assert "new-post" in snap.posts_by_docname
     assert snap.posts_by_docname["new-post"].slug == "brand-new"
     assert "brand-new" in snap.published_slugs
+
+
+def test_incremental_add_refreshes_plain_page_taxonomy_nav(make_project: ProjectFactory) -> None:
+    """A new published tag must update left-nav taxonomies on untouched pages."""
+    files = {
+        "keep.rst": _rst_post(
+            slug="keep",
+            published_at="2026-07-01T00:00:00Z",
+            tags="stable",
+        ),
+        "about.rst": "About\n=====\n\nA plain page that is not a post.\n",
+    }
+    project = make_project(files=files, config=BASE_CONFIG)
+    first = project.build(reuse_environment=False)
+    first_hrefs = _nav_taxonomy_hrefs(first.html("about.html"))
+    assert any(href.endswith("blog/tag/stable.html") for href in first_hrefs)
+    assert not any(href.endswith("blog/tag/fresh.html") for href in first_hrefs)
+
+    project.write(
+        "new-post.rst",
+        _rst_post(
+            slug="brand-new",
+            published_at="2026-07-25T00:00:00Z",
+            tags="fresh",
+        ),
+    )
+    incremental = project.build(reuse_environment=True)
+    incremental_about = incremental.html("about.html")
+    incremental_taxonomy = _nav_taxonomy_html(incremental_about)
+    incremental_hrefs = _nav_taxonomy_hrefs(incremental_about)
+
+    clean = project.build(reuse_environment=False)
+    clean_about = clean.html("about.html")
+
+    assert incremental_taxonomy == _nav_taxonomy_html(clean_about)
+    assert any(href.endswith("blog/tag/fresh.html") for href in incremental_hrefs)
 
 
 def test_publication_status_recomputed_at_finalize_without_source_change(

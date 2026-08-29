@@ -10,7 +10,7 @@ from sphinx.environment import BuildEnvironment
 
 import maatlog
 from maatlog.builders import warn_partial_support_once
-from maatlog.config import CONFIG_VALUES, validate_config
+from maatlog.config import CONFIG_VALUES, TaxonomyAxis, validate_config
 from maatlog.directives import process_post_list_nodes
 from maatlog.extension import (
     collect_archive_pages,
@@ -210,6 +210,41 @@ def test_force_home_doc_updated_rewrites_posts_and_home() -> None:
         cast(Sphinx, app),
         cast(BuildEnvironment, env),
     ) == ["index", "scheduled"]
+
+
+def test_force_home_doc_updated_rewrites_plain_pages_when_published_index_changes() -> None:
+    index = SimpleNamespace(published=(SimpleNamespace(slug="keep"),), members={})
+    data: dict[str, object] = {
+        "posts_by_docname": {"keep": object()},
+        "index": index,
+    }
+
+    def get_domain(_name: str) -> SimpleNamespace:
+        return SimpleNamespace(data=data)
+
+    env = SimpleNamespace(
+        found_docs={"about", "index", "keep"},
+        get_domain=get_domain,
+    )
+    app = SimpleNamespace(
+        builder=SimpleNamespace(name="html"),
+        config=_extension_config(maatlog_home_docname="index"),
+        env=env,
+    )
+
+    first = force_home_doc_updated(cast(Sphinx, app), cast(BuildEnvironment, env))
+    second = force_home_doc_updated(cast(Sphinx, app), cast(BuildEnvironment, env))
+    index.published = (SimpleNamespace(slug="keep"), SimpleNamespace(slug="fresh"))
+    third = force_home_doc_updated(cast(Sphinx, app), cast(BuildEnvironment, env))
+    index.members = {TaxonomyAxis.TAG: {"fresh": ("keep", "fresh")}}
+    fourth = force_home_doc_updated(cast(Sphinx, app), cast(BuildEnvironment, env))
+    fifth = force_home_doc_updated(cast(Sphinx, app), cast(BuildEnvironment, env))
+
+    assert first == ["index", "keep", "about"]
+    assert second == ["index", "keep"]
+    assert third == ["index", "keep", "about"]
+    assert fourth == ["index", "keep", "about"]
+    assert fifth == ["index", "keep"]
 
 
 def test_force_home_doc_updated_skips_non_html_builders() -> None:

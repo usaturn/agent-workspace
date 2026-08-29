@@ -398,14 +398,28 @@ def resolved_home_docname(app: Sphinx, config: MaatlogConfig) -> str | None:
     return config.home_docname
 
 
-def force_home_doc_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
-    """Rewrite pages whose HTML depends on the finalized published index.
+def _published_html_fingerprint(
+    index: DomainIndex | None,
+) -> tuple[tuple[str, ...], tuple[tuple[str, tuple[tuple[str, tuple[str, ...]], ...]], ...]]:
+    """Published slugs and taxonomy membership used to decide extra HTML rewrites."""
+    if index is None:
+        return ((), ())
+    slugs = tuple(post.slug for post in index.published)
+    members = tuple(
+        (
+            axis.value,
+            tuple(sorted((key, tuple(values)) for key, values in mapping.items())),
+        )
+        for axis, mapping in sorted(index.members.items(), key=lambda item: item[0].value)
+    )
+    return (slugs, members)
 
-    The home lists published posts. Post pages emit taxonomy archive links
-    only for published membership, so they must be rewritten when the index
-    changes even if the source did not. ``env-get-updated`` rewrites without
-    re-reading sources. Feed-enabled builds already re-read posts via
-    ``force_post_docs_outdated_for_feeds``; Sphinx deduplicates the overlap.
+
+def force_home_doc_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
+    """Rewrite HTML that embeds the published index, without re-reading sources.
+
+    Home and post pages always rewrite. Other found docs rewrite only when
+    published slugs or taxonomy membership change.
     """
     if not is_full_html_builder(app.builder):
         return []
@@ -418,6 +432,11 @@ def force_home_doc_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
     posts = cast(dict[str, Post], domain.data.get("posts_by_docname", {}))
     for docname in posts:
         docnames[docname] = None
+    current = _published_html_fingerprint(cast(DomainIndex | None, domain.data.get("index")))
+    if current != domain.data.get("published_html_fingerprint"):
+        for docname in sorted(env.found_docs):
+            docnames[docname] = None
+        domain.data["published_html_fingerprint"] = current
     return list(docnames)
 
 
