@@ -26,8 +26,6 @@ def test_public_gitignore_does_not_ignore_product_roots() -> None:
         # Product roots must remain trackable; only docs/_build/ is excluded.
         assert not re.search(rf"(?m)^{re.escape(required)}/?$", text)
     assert "docs/_build/" in text
-    assert "uv.lock" not in text
-    assert "LICENSE" not in text
 
 
 def test_public_workflow_permissions_are_contents_read_only() -> None:

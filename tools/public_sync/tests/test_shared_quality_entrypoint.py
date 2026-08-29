@@ -1,6 +1,7 @@
 import os
 import re
 import subprocess
+import tomllib
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -62,11 +63,23 @@ def test_shared_quality_entrypoint_is_cwd_independent(tmp_path: Path, monkeypatc
     assert entries
     assert all(cwd == str(ROOT) for cwd, _argv in entries)
     argv = "\n".join(command for _cwd, command in entries)
+    assert "run --no-sync pytest -v tests tools/public_sync/tests" in argv
     assert "run --no-sync ruff format --check src tests tools" in argv
     assert "run --no-sync ruff check src tests tools" in argv
     assert "run --no-sync pyright src tests tools" in argv
     assert "build --out-dir dist --clear" in argv
     assert "twine check --strict" in argv
+
+
+def test_shared_pyproject_references_only_public_present_paths() -> None:
+    checkout = ROOT / "public"
+    assert (checkout / ".git").exists(), "public submodule is not initialized; run: git submodule update --init public"
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    pytest_options = data.get("tool", {}).get("pytest", {}).get("ini_options", {})
+    referenced = [*pytest_options.get("testpaths", []), *pytest_options.get("pythonpath", [])]
+    referenced.extend(data.get("tool", {}).get("pyright", {}).get("include", []))
+    for relative in referenced:
+        assert (checkout / relative).is_dir(), f"shared pyproject.toml references a parent-only path: {relative}"
 
 
 def test_tracked_shared_text_is_public_safe() -> None:
