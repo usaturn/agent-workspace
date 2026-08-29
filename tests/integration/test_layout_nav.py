@@ -123,10 +123,7 @@ def test_left_nav_excludes_hidden_toctrees(make_project: ProjectFactory) -> None
     page = make_project(files=files, theme="maatlog-default").build().html("index.html")
 
     assert page.select_one(".maatlog-nav-toctree")
-    assert any(
-        item.get("href", "").endswith("about.html")
-        for item in page.select(".maatlog-nav-toctree a")
-    )
+    assert any(item.get("href", "").endswith("about.html") for item in page.select(".maatlog-nav-toctree a"))
     assert "Hidden Post" not in page.text
     assert "Draft Secret" not in page.text
 

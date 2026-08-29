@@ -87,11 +87,15 @@ def test_home_post_list_does_not_duplicate_card_anchor(make_project: ProjectFact
 """,
         "post.md": LAYOUT_PROJECT["post.md"],
     }
-    page = make_project(
-        files=files,
-        theme="maatlog-default",
-        config={"maatlog_home_docname": "index"},
-    ).build().html("index.html")
+    page = (
+        make_project(
+            files=files,
+            theme="maatlog-default",
+            config={"maatlog_home_docname": "index"},
+        )
+        .build()
+        .html("index.html")
+    )
 
     cards = page.select('.maatlog-post-card[data-slug="hello"]')
     assert len(cards) == 2

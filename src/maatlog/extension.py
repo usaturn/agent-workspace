@@ -427,8 +427,7 @@ def _html_shell_fingerprint(index: DomainIndex | None, env: BuildEnvironment) ->
     """Snapshot of what every plain page embeds: posts, taxonomies, and titles."""
     slugs, members = _published_index_fingerprint(index)
     titles = tuple(
-        (docname, env.titles[docname].astext() if docname in env.titles else "")
-        for docname in sorted(env.found_docs)
+        (docname, env.titles[docname].astext() if docname in env.titles else "") for docname in sorted(env.found_docs)
     )
     return (slugs, members, titles)
 
@@ -449,7 +448,7 @@ def _load_html_shell_fingerprints(app: Sphinx) -> dict[tuple[str, str], HtmlShel
     try:
         with path.open("rb") as handle:
             value = pickle.load(handle)
-    except (OSError, pickle.PickleError, AttributeError, EOFError, TypeError, ValueError):
+    except OSError, pickle.PickleError, AttributeError, EOFError, TypeError, ValueError:
         return {}
     return cast(dict[tuple[str, str], HtmlShellFingerprint], value) if isinstance(value, dict) else {}
 

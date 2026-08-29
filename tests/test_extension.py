@@ -203,10 +203,7 @@ def test_force_home_doc_updated_rewrites_posts_and_home(tmp_path: Path) -> None:
     env = SimpleNamespace(
         found_docs={"index", "scheduled"},
         get_domain=get_domain,
-        titles={
-            docname: SimpleNamespace(astext=lambda name=docname: name)
-            for docname in ("index", "scheduled")
-        },
+        titles={docname: SimpleNamespace(astext=lambda name=docname: name) for docname in ("index", "scheduled")},
     )
     app = SimpleNamespace(
         builder=SimpleNamespace(name="html", format="html"),
@@ -237,10 +234,7 @@ def test_force_home_doc_updated_rewrites_plain_pages_when_published_index_change
     env = SimpleNamespace(
         found_docs={"about", "index", "keep"},
         get_domain=get_domain,
-        titles={
-            docname: SimpleNamespace(astext=lambda name=docname: name)
-            for docname in ("about", "index", "keep")
-        },
+        titles={docname: SimpleNamespace(astext=lambda name=docname: name) for docname in ("about", "index", "keep")},
     )
     app = SimpleNamespace(
         builder=SimpleNamespace(name="html", format="html"),
