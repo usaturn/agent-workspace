@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from typing import Any
 
 from conftest import ProjectFactory
@@ -61,11 +62,17 @@ def test_normal_page_gets_site_and_feeds(make_project: ProjectFactory) -> None:
     assert maatlog["feeds"]
 
 
-def test_preseeded_context_is_not_overwritten(make_project: ProjectFactory) -> None:
-    # collect_archive_pages が先に積んだアーカイブ用コンテキストを壊さない。
+def test_preseeded_context_is_not_recomputed(
+    make_project: ProjectFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     result = make_project(files=LAYOUT_PROJECT, theme="maatlog-default").build()
     context: dict[str, Any] = {"maatlog": {"page_kind": "archive"}}
 
+    def fail_if_called(**_kwargs: object) -> object:
+        raise AssertionError("normal_page_context must stay lazy for preseeded pages")
+
+    monkeypatch.setattr("maatlog.extension.normal_page_context", fail_if_called)
     inject_maatlog_page_context(result.app, "blog", "maatlog/archive.html", context, None)
 
     assert context["maatlog"] == {"page_kind": "archive"}

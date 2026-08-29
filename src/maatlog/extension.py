@@ -205,9 +205,8 @@ def inject_maatlog_page_context(
 
     if post is None:
         index = cast(DomainIndex | None, domain.data.get("index"))
-        context.setdefault(
-            "maatlog",
-            as_template_mapping(
+        if "maatlog" not in context:
+            context["maatlog"] = as_template_mapping(
                 normal_page_context(
                     site=site,
                     taxonomies=(
@@ -222,8 +221,7 @@ def inject_maatlog_page_context(
                     ),
                     feeds=_archive_discovery_feeds(app, page_axis=None, taxonomy_id=None, label="Posts"),
                 )
-            ),
-        )
+            )
         return None
 
     body_html = capture_internal_body(app, pagename, post, context)
