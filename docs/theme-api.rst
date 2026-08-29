@@ -8,7 +8,7 @@ MaatLog のテーマは Sphinx の HTML テーマに小さな契約を加えた�
 API バージョン
 --------------
 
-Theme API の現在のバージョンは **1.1** です。``api = "1.0"`` を宣言するテーマは
+Theme API の現在のバージョンは **1.2** です。``api = "1.0"`` を宣言するテーマは
 引き続き受理されます。
 
 * **メジャー** — 必須テンプレート、コンテキストキー、セマンティクス、必須クラスに
@@ -28,6 +28,28 @@ Theme API の現在のバージョンは **1.1** です。``api = "1.0"`` を宣
 * **任意ブロック** — ``maatlog_home_intro``
 * **任意クラス** — ``.maatlog-taxonomy-link``、``.maatlog-home-intro``、
   ``.maatlog-home-archive-link``
+
+1.1 から 1.2 で追加された任意の契約:
+
+* **任意テンプレート** — ``maatlog/components/banner.html``、
+  ``maatlog/components/nav-sidebar.html``、
+  ``maatlog/components/toc-sidebar.html``
+* **任意ブロック** — ``maatlog_banner``、``maatlog_nav``、``maatlog_toc``
+* **任意クラス** — ``.maatlog-skip-link``、``.maatlog-banner``、
+  ``.maatlog-banner-brand``、``.maatlog-banner-logo``、``.maatlog-banner-title``、
+  ``.maatlog-banner-tagline``、``.maatlog-banner-search``、``.maatlog-layout``、
+  ``.maatlog-layout-main``、``.maatlog-nav``、``.maatlog-nav-toctree``、
+  ``.maatlog-toc``、``.maatlog-toc-headings``、``.maatlog-toc-posts``
+* **任意 CSS カスタムプロパティ** — ``--maatlog-nav-width``、
+  ``--maatlog-toc-width``、``--maatlog-banner-background``、
+  ``--maatlog-banner-height``
+* **保証の格上げ** — ``maatlog.taxonomies`` と ``maatlog.feeds`` は、投稿・
+  アーカイブ・ホームだけでなく **すべての HTML ページ** で populated になります
+* **投稿カードのアンカー** — ``post-card.html`` の ``<article>`` は、``slug`` が
+  あるとき ``id="maatlog-post-<slug>"`` を持ちます
+
+必須テンプレートと必須ブロックは 1.0 から変わっていません。``api = "1.0"`` や
+``api = "1.1"`` を宣言するテーマはそのまま動きます。
 
 マニフェスト
 ------------
@@ -68,6 +90,53 @@ Theme API の現在のバージョンは **1.1** です。``api = "1.0"`` を宣
 
 ``maatlog.archive.is_home`` が真のページで、サイト名の下に表示されます。未設定の
 場合、要素は出力されません。
+
+ページ外枠
+----------
+
+``maatlog-base`` は ``layout.html`` を同梱し、Sphinx ``basic`` テーマの
+``header``、``content``、``relbar2`` を上書きします。出力は次の順序です。
+
+#. ヘッダーバナー (``maatlog_banner`` ブロック)
+#. Sphinx の関連リンク帯 (``relbar1``。上書きしていません)
+#. 3 カラムのレイアウト — 左ナビ (``maatlog_nav``)、本文 (``body``)、
+   右目次 (``maatlog_toc``)
+
+``relbar2`` は空にしてあるので、関連リンク帯はページに 1 本だけです。
+
+``div.document > div.documentwrapper > div.bodywrapper > div.body`` の入れ子は
+そのまま残しています。``basic.css`` や sphinx-copybutton、利用者の追加 CSS が
+この構造に依存している為です。
+
+``maatlog_sidebar`` ブロックの位置
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Theme API 1.2 から、``maatlog/components/sidebar.html`` の出力はレイアウトの左
+カラムに移りました。``maatlog/post.html`` と ``maatlog/archive.html`` の
+``maatlog_sidebar`` ブロックは必須ブロックとして残っていますが、中身は空です。
+``implementation = "standalone"`` のテーマは自前の ``layout.html`` を持つので、
+この変更の影響を受けません。
+
+``html_sidebars`` は使いません
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+左ナビは ``html_sidebars`` の設定を読みません。既定の ``localtoc.html`` が右
+サイドバーと目次を二重に表示してしまう為です。左ナビを拡張するときは
+``maatlog_nav`` ブロックを上書きしてください::
+
+    {%- extends "maatlog-base/layout.html" -%}
+
+    {%- block maatlog_nav -%}
+    {{ super() }}
+    <section class="my-extra-nav">...</section>
+    {%- endblock maatlog_nav -%}
+
+JavaScript は同梱しません
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+公式テーマは JavaScript を同梱しません。サイドバーの追従は CSS の
+``position: sticky``、狭い画面での並べ替えは ``grid-template-areas`` だけで
+行っています。
 
 必須テンプレート
 ----------------
@@ -146,7 +215,7 @@ MaatLog のすべてのテンプレートは、トップレベルの ``maatlog``
 
 ::
 
-    maatlog.api_version   # "1.1"
+    maatlog.api_version   # "1.2"
     maatlog.page_kind     # "post" | "archive" | "home" | "normal"
     maatlog.post          # PostView | None
     maatlog.posts         # tuple[PostCardView, ...]
