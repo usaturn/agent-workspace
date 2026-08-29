@@ -1,1 +1,15 @@
-{# MaatLog left navigation sidebar — filled in by the nav stream. #}
+{# MaatLog left navigation sidebar: the site toctree plus taxonomy navigation.
+   ``basic/globaltoc.html`` is deliberately NOT included: it reads
+   ``theme_globaltoc_*`` options that the basic theme does not declare.
+   ``components/sidebar.html`` emits its own ``<aside class="maatlog-sidebar">``;
+   the nesting is intentional and the inner element carries no landmark role so
+   this ``<aside>`` stays the single navigation landmark. #}
+<aside class="maatlog-nav" data-maatlog-component="nav" role="navigation"
+       aria-label="{{ _('Site navigation') }}">
+  {%- if toctree -%}
+  <div class="maatlog-nav-toctree">
+    {{ toctree(collapse=False, includehidden=True, maxdepth=2, titles_only=True) }}
+  </div>
+  {%- endif -%}
+  {%- include "maatlog/components/sidebar.html" -%}
+</aside>
