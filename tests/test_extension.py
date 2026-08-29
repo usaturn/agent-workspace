@@ -199,7 +199,7 @@ def test_force_home_doc_updated_rewrites_posts_and_home() -> None:
     def get_domain(_name: str) -> SimpleNamespace:
         return SimpleNamespace(
             data={"posts_by_docname": {"scheduled": object(), "index": object()}},
-            post_list_docnames=lambda: set(),
+            post_list_docnames=lambda: set[str](),
         )
 
     env = SimpleNamespace(
