@@ -478,9 +478,7 @@ def test_post_card_render_failure_warns_and_falls_back(
 
 
 @pytest.mark.parametrize("feeds", [False, True], ids=["feeds-off", "feeds-on"])
-def test_post_list_page_rewritten_when_scheduled_post_publishes(
-    make_project: ProjectFactory, feeds: bool
-) -> None:
+def test_post_list_page_rewritten_when_scheduled_post_publishes(make_project: ProjectFactory, feeds: bool) -> None:
     """Issue #32: post-list pages must follow publication changes incrementally.
 
     The listing page must not be the scheduled post's direct toctree parent
