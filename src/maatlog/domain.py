@@ -101,7 +101,7 @@ class MaatlogDomain(Domain):
             raise MaatlogBuildError(diagnostics)
 
         post_lists = cast(set[str], self.data.setdefault("post_list_docnames", set()))
-        other_post_lists = set(other_data.get("post_list_docnames", ()))
+        other_post_lists = set(cast(Collection[str], other_data.get("post_list_docnames", ())))
         for docname in docnames:
             # Worker state is authoritative for the docnames it re-read: a
             # missing entry means the directive was removed from the source.
