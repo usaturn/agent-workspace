@@ -378,13 +378,30 @@ def resolved_home_docname(app: Sphinx, config: MaatlogConfig) -> str | None:
     return config.home_docname
 
 
+def collect_post_lists(app: Sphinx, doctree: nodes.document) -> None:
+    """Record docnames embedding ``post_list`` nodes for incremental rewrites.
+
+    Runs on ``doctree-read``: unchanged documents are not re-read on
+    incremental builds, so the domain keeps this set across builds until the
+    document is purged (``clear_doc``) before its next read or replaced by a
+    parallel worker merge.
+    """
+    if next(doctree.findall(post_list), None) is None:
+        return
+    docname = app.env.current_document.docname
+    domain = cast(MaatlogDomain, app.env.get_domain("maatlog"))
+    domain.note_post_list(docname)
+
+
 def force_home_doc_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
     """Rewrite pages whose HTML depends on the finalized published index.
 
     The home lists published posts. Post pages emit taxonomy archive links
-    only for published membership, so they must be rewritten when the index
-    changes even if the source did not. ``env-get-updated`` rewrites without
-    re-reading sources. Feed-enabled builds already re-read posts via
+    only for published membership, and normal pages embedding
+    ``maatlog:post-list`` render cards from the same finalized index, so all
+    three must be rewritten when the index changes even if the source did
+    not. ``env-get-updated`` rewrites without re-reading sources.
+    Feed-enabled builds already re-read posts via
     ``force_post_docs_outdated_for_feeds``; Sphinx deduplicates the overlap.
     """
     if not is_full_html_builder(app.builder):
@@ -394,9 +411,11 @@ def force_home_doc_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
     home_docname = resolved_home_docname(app, config)
     if home_docname is not None:
         docnames[home_docname] = None
-    domain = env.get_domain("maatlog")
+    domain = cast(MaatlogDomain, env.get_domain("maatlog"))
     posts = cast(dict[str, Post], domain.data.get("posts_by_docname", {}))
     for docname in posts:
+        docnames[docname] = None
+    for docname in domain.post_list_docnames():
         docnames[docname] = None
     return list(docnames)
 
@@ -456,6 +475,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("builder-inited", _initialize_html_metadata)
     app.connect("source-read", capture_source, priority=999)
     app.connect("doctree-read", collect_post, priority=100)
+    app.connect("doctree-read", collect_post_lists, priority=101)
     app.connect("env-get-outdated", force_post_docs_outdated_for_feeds)
     app.connect("env-purge-doc", purge_doc)
     app.connect("env-merge-info", merge_info)
@@ -471,7 +491,10 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("build-finished", cleanup_sources)
     return {
         "version": PACKAGE_VERSION,
-        "env_version": 1,
+        # 2: the domain now tracks ``post_list_docnames``. Environments
+        # pickled before the key existed would leave post-list pages stale,
+        # so force one full rebuild to repopulate the tracking set.
+        "env_version": 2,
         "parallel_read_safe": True,
         # parallel_write_safe: archive HTML is produced only via main-process
         # html-collect-pages (Sphinx write/finish), not worker writers.
