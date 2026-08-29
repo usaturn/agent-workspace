@@ -25,6 +25,7 @@ Python のドキュメント生成ツール Sphinx のブログ拡張 MaatLog
 - 親リポジトリで full verification を実行する前に `git submodule update --init public` を実行する
 - Gitleaks は `.devcontainer/install_beforehand.bash` と同じ approved pin を使う。Dev Container では事前導入済み
 - 検証入口は `./scripts/ci/verify.sh full` とする
+- MaatLog の開発が安定するまで、Theme API の更新は下位互換しない破壊的変更とする。パッケージは公開済みだが既知の利用者がいないため、Theme API を破壊しても困る利用者はいない前提で進める
 - 以下の Python 拡張とビルドバックエンドを使用する
     - pydantic
     - pytest
