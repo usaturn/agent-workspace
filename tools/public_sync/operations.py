@@ -250,6 +250,14 @@ def _destination_is_inside_parent(destination: Path, parent: Path) -> bool:
     return True
 
 
+def bootstrap_failure_suffix(destination: Path) -> str:
+    """Recovery guidance appended to failures that fire after bootstrap mutates *destination*."""
+    return (
+        f"bootstrap destination left modified at {destination}; "
+        "inspect `git status --short` and restore it to a clean unborn state before retrying"
+    )
+
+
 def prepare_bootstrap_export(parent: Path, destination: Path, manifest: Manifest) -> BootstrapResult:
     """Materialize shared files into a clean unborn public clone for the first release.
 
@@ -306,10 +314,7 @@ def prepare_bootstrap_export(parent: Path, destination: Path, manifest: Manifest
 
     parent_snapshot = snapshot_worktree(parent, manifest.shared)
 
-    failure_suffix = (
-        f"bootstrap destination left modified at {dest_abs}; "
-        "inspect `git status --short` and restore it to a clean unborn state before retrying"
-    )
+    failure_suffix = bootstrap_failure_suffix(dest_abs)
 
     try:
         materialize(parent_snapshot, dest_abs, manifest.shared)

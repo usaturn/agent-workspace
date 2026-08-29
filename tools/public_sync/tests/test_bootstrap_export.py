@@ -325,6 +325,7 @@ def test_bootstrap_cli_maps_parent_head_failure_to_environment(
     assert exit_code is ExitCode.ENVIRONMENT
     assert captured.out == ""
     assert "git rev-parse HEAD failed" in captured.err
+    assert "bootstrap destination left modified" in captured.err
 
 
 def test_bootstrap_reports_modified_destination_on_parity_failure(
