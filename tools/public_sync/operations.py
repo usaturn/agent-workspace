@@ -253,9 +253,10 @@ def _destination_is_inside_parent(destination: Path, parent: Path) -> bool:
 def prepare_bootstrap_export(parent: Path, destination: Path, manifest: Manifest) -> BootstrapResult:
     """Materialize shared files into a clean unborn public clone for the first release.
 
-    Destination must be an absolute path to a Git repository with no commits, an empty
-    porcelain status, and ``origin`` set to ``manifest.public_remote``. Does not commit
-    or push. Scans the whole destination after staging.
+    Destination must be an absolute path to the root of a Git repository with no
+    commits, an empty porcelain status, and ``origin`` set to
+    ``manifest.public_remote``. Does not commit or push. Scans the whole
+    destination after staging.
     """
     if not destination.is_absolute():
         raise RepositoryError(f"bootstrap destination must be an absolute path: {destination}")
@@ -275,7 +276,18 @@ def prepare_bootstrap_export(parent: Path, destination: Path, manifest: Manifest
 
     git_dir = run_git_result(dest_abs, "rev-parse", "--git-dir")
     if git_dir.returncode != 0:
-        raise RepositoryError(f"bootstrap destination is not a Git repository: {dest_abs}")
+        detail = (git_dir.stderr or git_dir.stdout or "").strip()
+        raise RepositoryError(f"bootstrap destination is not a Git repository: {dest_abs} ({detail})")
+
+    toplevel = run_git_result(dest_abs, "rev-parse", "--show-toplevel")
+    if toplevel.returncode != 0:
+        detail = (toplevel.stderr or toplevel.stdout or "").strip()
+        raise RepositoryError(f"bootstrap destination is not a Git work tree: {dest_abs} ({detail})")
+    if Path(toplevel.stdout.strip()).resolve() != dest_abs:
+        raise RepositoryError(
+            f"bootstrap destination is not the repository root: {dest_abs} "
+            f"(repository root: {toplevel.stdout.strip()})"
+        )
 
     head = run_git_result(dest_abs, "rev-parse", "--verify", "HEAD")
     if head.returncode == 0:

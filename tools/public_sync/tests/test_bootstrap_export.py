@@ -267,7 +267,7 @@ def test_bootstrap_rejects_non_git_directory(
     destination = tmp_path / "plain"
     destination.mkdir()
 
-    with pytest.raises(RepositoryError, match="not a Git repository"):
+    with pytest.raises(RepositoryError, match=r"not a Git repository: .* \(fatal: not a git repository"):
         prepare_bootstrap_export(repo_pair.parent, destination.resolve(), manifest)
 
     assert fake_scanner.paths == []
@@ -369,5 +369,47 @@ def test_bootstrap_reports_modified_destination_after_materialize_failure(
 
     with pytest.raises(error_type, match="destination left modified.*clean unborn"):
         prepare_bootstrap_export(repo_pair.parent, unborn_public.resolve(), manifest)
+
+    assert fake_scanner.paths == []
+
+
+def test_bootstrap_rejects_subdirectory_of_repository(
+    repo_pair: RepoPair,
+    manifest: Manifest,
+    tmp_path: Path,
+    fake_scanner: FakeScanner,
+) -> None:
+    _seed_parent_shared(repo_pair)
+    outer = tmp_path / "outer"
+    subprocess.run(
+        ["git", "init", "--initial-branch=main", str(outer)],
+        check=True,
+        capture_output=True,
+    )
+    destination = outer / "subdir"
+    destination.mkdir()
+
+    with pytest.raises(RepositoryError, match="not the repository root"):
+        prepare_bootstrap_export(repo_pair.parent, destination.resolve(), manifest)
+
+    assert fake_scanner.paths == []
+
+
+def test_bootstrap_rejects_bare_repository(
+    repo_pair: RepoPair,
+    manifest: Manifest,
+    tmp_path: Path,
+    fake_scanner: FakeScanner,
+) -> None:
+    _seed_parent_shared(repo_pair)
+    destination = tmp_path / "bare.git"
+    subprocess.run(
+        ["git", "init", "--bare", "--initial-branch=main", str(destination)],
+        check=True,
+        capture_output=True,
+    )
+
+    with pytest.raises(RepositoryError, match="not a Git work tree"):
+        prepare_bootstrap_export(repo_pair.parent, destination.resolve(), manifest)
 
     assert fake_scanner.paths == []
