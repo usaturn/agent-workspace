@@ -14,6 +14,7 @@ from maatlog.config import CONFIG_VALUES, validate_config
 from maatlog.directives import process_post_list_nodes
 from maatlog.extension import (
     collect_archive_pages,
+    collect_post_lists,
     finalize_domain,
     finalize_generated_outputs,
     force_home_doc_updated,
@@ -66,6 +67,7 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
         "builder-inited",  # html metadata / baseurl
         "source-read",
         "doctree-read",
+        "doctree-read",
         "env-get-outdated",  # force post rewrite for body cache when feeds on
         "env-purge-doc",
         "env-merge-info",
@@ -85,18 +87,19 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
     assert app.connect.call_args_list[3] == (("builder-inited", validate_selected_theme), {})
     assert app.connect.call_args_list[5] == (("source-read", capture_source), {"priority": 999})
     assert app.connect.call_args_list[6] == (("doctree-read", collect_post), {"priority": 100})
-    assert app.connect.call_args_list[7] == (("env-get-outdated", force_post_docs_outdated_for_feeds), {})
-    assert app.connect.call_args_list[8] == (("env-purge-doc", purge_doc), {})
-    assert app.connect.call_args_list[9] == (("env-merge-info", merge_info), {})
-    assert app.connect.call_args_list[10] == (("env-updated", finalize_domain), {})
-    assert app.connect.call_args_list[11] == (("env-get-updated", force_home_doc_updated), {})
-    assert app.connect.call_args_list[12] == (("doctree-resolved", process_post_list_nodes), {})
-    assert app.connect.call_args_list[13] == (("html-collect-pages", collect_archive_pages), {})
-    assert app.connect.call_args_list[14] == (("html-page-context", inject_maatlog_page_context), {})
-    assert app.connect.call_args_list[15] == (("write-started", prepare_body_fragment_store), {})
-    assert app.connect.call_args_list[16] == (("write-started", register_representative_images), {})
-    assert app.connect.call_args_list[17] == (("build-finished", finalize_generated_outputs), {})
-    assert app.connect.call_args_list[18] == (("build-finished", cleanup_sources), {})
+    assert app.connect.call_args_list[7] == (("doctree-read", collect_post_lists), {"priority": 101})
+    assert app.connect.call_args_list[8] == (("env-get-outdated", force_post_docs_outdated_for_feeds), {})
+    assert app.connect.call_args_list[9] == (("env-purge-doc", purge_doc), {})
+    assert app.connect.call_args_list[10] == (("env-merge-info", merge_info), {})
+    assert app.connect.call_args_list[11] == (("env-updated", finalize_domain), {})
+    assert app.connect.call_args_list[12] == (("env-get-updated", force_home_doc_updated), {})
+    assert app.connect.call_args_list[13] == (("doctree-resolved", process_post_list_nodes), {})
+    assert app.connect.call_args_list[14] == (("html-collect-pages", collect_archive_pages), {})
+    assert app.connect.call_args_list[15] == (("html-page-context", inject_maatlog_page_context), {})
+    assert app.connect.call_args_list[16] == (("write-started", prepare_body_fragment_store), {})
+    assert app.connect.call_args_list[17] == (("write-started", register_representative_images), {})
+    assert app.connect.call_args_list[18] == (("build-finished", finalize_generated_outputs), {})
+    assert app.connect.call_args_list[19] == (("build-finished", cleanup_sources), {})
 
 
 def test_initialize_build_time_keeps_one_build_local_value(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -194,7 +197,10 @@ def test_inject_preserves_preseeded_maatlog_archive_context_for_non_post() -> No
 
 def test_force_home_doc_updated_rewrites_posts_and_home() -> None:
     def get_domain(_name: str) -> SimpleNamespace:
-        return SimpleNamespace(data={"posts_by_docname": {"scheduled": object(), "index": object()}})
+        return SimpleNamespace(
+            data={"posts_by_docname": {"scheduled": object(), "index": object()}},
+            post_list_docnames=lambda: set(),
+        )
 
     env = SimpleNamespace(
         found_docs={"index", "scheduled"},
@@ -210,6 +216,29 @@ def test_force_home_doc_updated_rewrites_posts_and_home() -> None:
         cast(Sphinx, app),
         cast(BuildEnvironment, env),
     ) == ["index", "scheduled"]
+
+
+def test_force_home_doc_updated_includes_post_list_pages() -> None:
+    def get_domain(_name: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            data={"posts_by_docname": {"scheduled": object()}},
+            post_list_docnames=lambda: {"listing"},
+        )
+
+    env = SimpleNamespace(
+        found_docs={"listing", "scheduled"},
+        get_domain=get_domain,
+    )
+    app = SimpleNamespace(
+        builder=SimpleNamespace(name="html"),
+        config=_extension_config(),
+        env=env,
+    )
+
+    assert force_home_doc_updated(
+        cast(Sphinx, app),
+        cast(BuildEnvironment, env),
+    ) == ["scheduled", "listing"]
 
 
 def test_force_home_doc_updated_skips_non_html_builders() -> None:
