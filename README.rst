@@ -123,6 +123,8 @@ shared verification entrypoint::
 License and status
 ------------------
 
-MaatLog MVP targets Sphinx-based static blogs. Public metadata keys, config
-names, roles, the Theme API major version, generated docname rules, and
-diagnostic codes are compatibility-managed surfaces.
+MaatLog MVP targets Sphinx-based static blogs. Development is still active
+and the published package has no known users. Until the project stabilizes,
+Theme API updates are breaking and do not keep older Theme API versions
+working. Public metadata keys, config names, roles, generated docname
+rules, and diagnostic codes remain compatibility-managed surfaces.
