@@ -19,8 +19,8 @@ def _nav_taxonomy_html(page: HtmlPage) -> tuple[str, ...]:
     marker = 'data-maatlog-component="nav"'
     start = page.text.find(marker)
     assert start != -1
-    inner = page.text.find("<aside", start)
-    end = page.text.find("</aside>", inner if inner != -1 else start)
+    inner = page.text.find("<nav", start)
+    end = page.text.find("</nav>", inner if inner != -1 else start)
     assert end != -1
     return tuple(_NAV_TAXONOMY_SECTIONS.findall(page.text[start:end]))
 
