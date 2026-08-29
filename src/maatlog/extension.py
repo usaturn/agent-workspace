@@ -61,6 +61,7 @@ from .views import (
     empty_context,
     home_context,
     image_url_for,
+    normal_page_context,
     post_card_view,
     register_representative_images,
     relative_page_url_for,
@@ -134,7 +135,7 @@ def inject_maatlog_page_context(
 ) -> str | None:
     """Always inject the stable ``maatlog`` namespace; override post/home templates when available.
 
-    Non-post pages get :func:`empty_context` only when ``context["maatlog"]`` is
+    Non-post pages get :func:`normal_page_context` only when ``context["maatlog"]`` is
     not already set (so Plan 04 archive collectors can pre-seed archive context).
     The configured home docname (when it exists) gets :func:`home_context` before
     the post branch, so a document that is both home and a post renders as home.
@@ -202,7 +203,26 @@ def inject_maatlog_page_context(
     post = posts.get(pagename)
 
     if post is None:
-        context.setdefault("maatlog", as_template_mapping(empty_context(site=site)))
+        index = cast(DomainIndex | None, domain.data.get("index"))
+        context.setdefault(
+            "maatlog",
+            as_template_mapping(
+                normal_page_context(
+                    site=site,
+                    taxonomies=(
+                        taxonomy_navigation(
+                            index,
+                            builder=app.builder,
+                            from_docname=pagename,
+                            root=config.archive_docname,
+                        )
+                        if index is not None
+                        else None
+                    ),
+                    feeds=_archive_discovery_feeds(app, page_axis=None, taxonomy_id=None, label="Posts"),
+                )
+            ),
+        )
         return None
 
     body_html = capture_internal_body(app, pagename, post, context)
