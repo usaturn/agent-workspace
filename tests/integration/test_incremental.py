@@ -53,6 +53,7 @@ BASE_FILES = {
         authors="alice",
     ),
     "draft.rst": _rst_post(slug="draft-only", published_at=None, tags="hidden"),
+    "listing.rst": "Listing\n=======\n\n.. maatlog:post-list::\n",
 }
 
 BASE_CONFIG = {"maatlog_timezone": "UTC"}
@@ -164,3 +165,18 @@ Scheduled body.
     assert second_snap.posts_by_docname["scheduled"].status is PublicationStatus.PUBLISHED
     assert "future-post" in second_snap.published_slugs
     assert "Future Post" in (project.outdir / "blog.html").read_text(encoding="utf-8")
+
+
+def test_post_list_docname_dropped_when_directive_removed(make_project: ProjectFactory) -> None:
+    """Removing the directive from a source must drop the rewrite tracking."""
+    files = {
+        "listing.rst": "Listing\n=======\n\n.. maatlog:post-list::\n",
+        "keep.rst": _rst_post(slug="keep", published_at="2026-07-01T00:00:00Z"),
+    }
+    project = make_project(files=files, config=BASE_CONFIG)
+    first = project.build(reuse_environment=False)
+    assert "listing" in first.domain_data("maatlog").post_list_docnames
+
+    project.write("listing.rst", "Listing\n=======\n\nPlain page now.\n")
+    second = project.build(reuse_environment=True)
+    assert "listing" not in second.domain_data("maatlog").post_list_docnames
