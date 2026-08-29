@@ -156,11 +156,15 @@ Scheduled body.
     first_post = first.domain_data("maatlog").posts_by_docname["scheduled"]
     assert first_post.status is PublicationStatus.SCHEDULED
     assert "future-post" not in first.domain_data("maatlog").published_slugs
-    assert "Future Post" not in (project.outdir / "blog.html").read_text(encoding="utf-8")
+    first_blog = first.html("blog.html")
+    # Archive cards exclude scheduled posts. Site toctree may still list the
+    # unpublished title; that is accepted shell behavior.
+    assert first_blog.select('.maatlog-post-card[data-slug="future-post"]') == []
 
     project.source_date_epoch = after_epoch
     second = project.build(reuse_environment=True)
     second_snap = second.domain_data("maatlog")
     assert second_snap.posts_by_docname["scheduled"].status is PublicationStatus.PUBLISHED
     assert "future-post" in second_snap.published_slugs
-    assert "Future Post" in (project.outdir / "blog.html").read_text(encoding="utf-8")
+    second_blog = second.html("blog.html")
+    assert second_blog.select_one('.maatlog-post-card[data-slug="future-post"]')

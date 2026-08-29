@@ -166,7 +166,7 @@ def normal_page_context(
     stays ``"normal"``; 1.0 and 1.1 themes simply ignore the extra data.
     """
     return MaatlogTemplateContext(
-        site=site,
+        site=site if site is not None else SiteView("", None, ""),
         taxonomies=taxonomies if taxonomies is not None else TaxonomyNavigationView.empty(),
         feeds=feeds,
     )
