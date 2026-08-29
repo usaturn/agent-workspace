@@ -45,8 +45,8 @@ Theme API の現在のバージョンは **1.2** です。``api = "1.0"`` を宣
   ``--maatlog-banner-height``
 * **保証の格上げ** — ``maatlog.taxonomies`` と ``maatlog.feeds`` は、投稿・
   アーカイブ・ホームだけでなく **すべての HTML ページ** で populated になります
-* **投稿カードのアンカー** — ``post-card.html`` の ``<article>`` は、``slug`` が
-  あるとき ``id="maatlog-post-<slug>"`` を持ちます
+* **投稿カードのアンカー** — 公式 ``post-grid.html`` が ``card_anchor`` を渡した
+  カードは ``id="maatlog-post-<slug>"`` を持ちます
 
 必須テンプレートと必須ブロックは 1.0 から変わっていません。``api = "1.0"`` や
 ``api = "1.1"`` を宣言するテーマはそのまま動きます。
@@ -104,7 +104,7 @@ Theme API の現在のバージョンは **1.2** です。``api = "1.0"`` を宣
 
 ``relbar2`` は空にしてあるので、関連リンク帯はページに 1 本だけです。
 
-``div.document > div.documentwrapper > div.bodywrapper > div.body`` の入れ子は
+``main.document > div.documentwrapper > div.bodywrapper > div.body`` の入れ子は
 そのまま残しています。``basic.css`` や sphinx-copybutton、利用者の追加 CSS が
 この構造に依存している為です。
 
@@ -116,6 +116,11 @@ Theme API 1.2 から、``maatlog/components/sidebar.html`` の出力はレイア
 ``maatlog_sidebar`` ブロックは必須ブロックとして残っていますが、中身は空です。
 ``implementation = "standalone"`` のテーマは自前の ``layout.html`` を持つので、
 この変更の影響を受けません。
+
+``implementation = "inherits-base"`` のテーマは、宣言する API が 1.0 / 1.1
+でも継承先の新しいページ外枠を受け取ります。旧テーマが ``maatlog_sidebar``
+ブロック内で ``maatlog/components/sidebar.html`` を描画している場合は、左カラムと
+本文内で二重表示になるため、その include を削除してください。
 
 ``html_sidebars`` は使いません
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -130,6 +135,10 @@ Theme API 1.2 から、``maatlog/components/sidebar.html`` の出力はレイア
     {{ super() }}
     <section class="my-extra-nav">...</section>
     {%- endblock maatlog_nav -%}
+
+左ナビの文書一覧は Sphinx の可視 toctree に従い、``:hidden:`` の toctree は
+表示しません。可視 toctree に明示した文書は MaatLog の公開状態では再フィルター
+しないため、draft / scheduled 投稿を可視 toctree に入れるとタイトルも表示されます。
 
 JavaScript は同梱しません
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -236,7 +245,7 @@ MaatLog のすべてのテンプレートは、トップレベルの ``maatlog``
 
 **PostCardView** のフィールド: ``title``、``page_url``、``published_at``、
 ``excerpt``、``image_url``、``tags``、``categories``、``authors``、
-``external_url``、``taxonomies``（``PostTaxonomiesView``）。
+``external_url``、``slug``、``taxonomies``（``PostTaxonomiesView``）。
 
 **PostTaxonomiesView** のフィールドは ``tags``、``categories``、``authors``
 で、各要素は **TaxonomyLinkView** （``id``、``label``、``url``）です。``url`` は

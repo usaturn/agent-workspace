@@ -1,4 +1,4 @@
-"""Stable, template-facing view models for the MaatLog Theme API 1.1 context."""
+"""Stable, template-facing view models for the MaatLog Theme API 1.2 context."""
 
 from __future__ import annotations
 

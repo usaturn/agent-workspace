@@ -78,7 +78,7 @@
 設定はありません。
 
 * ``html_logo`` — バナー左端のロゴ。未設定ならロゴは出力されません
-* ``project`` / ``html_title`` — サイト名 (``maatlog.site.title``)
+* ``project`` — サイト名 (``maatlog.site.title``)
 * ``maatlog_tagline`` — サイト名の下のタグライン。未設定なら出力されません
 
 検索フォームは Sphinx の ``searchbox.html`` をそのまま使います。
