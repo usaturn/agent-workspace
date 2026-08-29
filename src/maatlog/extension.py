@@ -1,4 +1,5 @@
 import os
+import pickle
 from collections.abc import Collection, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -398,10 +399,19 @@ def resolved_home_docname(app: Sphinx, config: MaatlogConfig) -> str | None:
     return config.home_docname
 
 
-def _published_html_fingerprint(
+type HtmlShellFingerprint = tuple[
+    tuple[str, ...],
+    tuple[tuple[str, tuple[tuple[str, tuple[str, ...]], ...]], ...],
+    tuple[tuple[str, str], ...],
+]
+
+_HTML_SHELL_STATE_FILENAME = "maatlog_html_shell_fingerprints.pickle"
+
+
+def _published_index_fingerprint(
     index: DomainIndex | None,
 ) -> tuple[tuple[str, ...], tuple[tuple[str, tuple[tuple[str, tuple[str, ...]], ...]], ...]]:
-    """Published slugs and taxonomy membership used to decide extra HTML rewrites."""
+    """Published slugs and taxonomy membership of a domain index (no titles)."""
     if index is None:
         return ((), ())
     slugs = tuple(post.slug for post in index.published)
@@ -415,11 +425,58 @@ def _published_html_fingerprint(
     return (slugs, members)
 
 
+def _html_shell_fingerprint(index: DomainIndex | None, env: BuildEnvironment) -> HtmlShellFingerprint:
+    """Snapshot of what every plain page embeds: posts, taxonomies, and titles."""
+    slugs, members = _published_index_fingerprint(index)
+    titles = tuple(
+        (docname, env.titles[docname].astext() if docname in env.titles else "")
+        for docname in sorted(env.found_docs)
+    )
+    return (slugs, members, titles)
+
+
+def _html_shell_state_key(app: Sphinx) -> tuple[str, str]:
+    return (app.builder.name, str(Path(app.outdir).resolve()))
+
+
+def _html_shell_state_path(app: Sphinx) -> Path:
+    return Path(app.doctreedir) / _HTML_SHELL_STATE_FILENAME
+
+
+def _load_html_shell_fingerprints(app: Sphinx) -> dict[tuple[str, str], HtmlShellFingerprint]:
+    """Load the sidecar state; a corrupt or unreadable file means "no state"."""
+    path = _html_shell_state_path(app)
+    if not path.is_file():
+        return {}
+    try:
+        with path.open("rb") as handle:
+            value = pickle.load(handle)
+    except (OSError, pickle.PickleError, AttributeError, EOFError, TypeError, ValueError):
+        return {}
+    return cast(dict[tuple[str, str], HtmlShellFingerprint], value) if isinstance(value, dict) else {}
+
+
+def commit_html_shell_fingerprint(app: Sphinx, exception: Exception | None) -> None:
+    """Persist the pending shell fingerprint only after a successful full HTML build."""
+    if exception is not None or not is_full_html_builder(app.builder):
+        return
+    pending = cast(HtmlShellFingerprint | None, getattr(app, "_maatlog_pending_html_shell_fingerprint", None))
+    if pending is None:
+        return
+    fingerprints = _load_html_shell_fingerprints(app)
+    fingerprints[_html_shell_state_key(app)] = pending
+    path = _html_shell_state_path(app)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as handle:
+        pickle.dump(fingerprints, handle, pickle.HIGHEST_PROTOCOL)
+
+
 def force_home_doc_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
     """Rewrite HTML that embeds the published index, without re-reading sources.
 
     Home and post pages always rewrite. Other found docs rewrite only when
-    published slugs or taxonomy membership change.
+    the HTML shell fingerprint changed since the last successful full HTML
+    build (compared per builder name and resolved output directory).
     """
     if not is_full_html_builder(app.builder):
         return []
@@ -432,11 +489,12 @@ def force_home_doc_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
     posts = cast(dict[str, Post], domain.data.get("posts_by_docname", {}))
     for docname in posts:
         docnames[docname] = None
-    current = _published_html_fingerprint(cast(DomainIndex | None, domain.data.get("index")))
-    if current != domain.data.get("published_html_fingerprint"):
+    current = _html_shell_fingerprint(cast(DomainIndex | None, domain.data.get("index")), env)
+    setattr(app, "_maatlog_pending_html_shell_fingerprint", current)
+    previous = _load_html_shell_fingerprints(app).get(_html_shell_state_key(app))
+    if current != previous:
         for docname in sorted(env.found_docs):
             docnames[docname] = None
-        domain.data["published_html_fingerprint"] = current
     return list(docnames)
 
 
@@ -508,6 +566,8 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     # Pages then feeds, then fragment-store cleanup (always).
     app.connect("build-finished", finalize_generated_outputs)
     app.connect("build-finished", cleanup_sources)
+    # Shell refresh state commits last; never on a failed build.
+    app.connect("build-finished", commit_html_shell_fingerprint)
     return {
         "version": PACKAGE_VERSION,
         "env_version": 1,

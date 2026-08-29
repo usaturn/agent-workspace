@@ -182,6 +182,69 @@ def test_incremental_add_refreshes_plain_page_taxonomy_nav(make_project: Project
     assert any(href.endswith("blog/tag/fresh.html") for href in incremental_hrefs)
 
 
+def test_incremental_title_change_refreshes_plain_page_toctree(make_project: ProjectFactory) -> None:
+    files = {
+        "post.rst": _rst_post(
+            slug="post",
+            published_at="2026-07-01T00:00:00Z",
+            title="Old Post Title",
+        ),
+        "about.rst": "About\n=====\n\nPlain page.\n",
+    }
+    project = make_project(files=files, config=BASE_CONFIG)
+    first = project.build(reuse_environment=False)
+    assert "Old Post Title" in first.html("about.html")
+
+    project.write(
+        "post.rst",
+        _rst_post(
+            slug="post",
+            published_at="2026-07-01T00:00:00Z",
+            title="New Post Title",
+        ),
+    )
+    incremental = project.build(reuse_environment=True)
+
+    assert "New Post Title" in incremental.html("about.html")
+    assert "Old Post Title" not in incremental.html("about.html")
+
+
+def test_incremental_fingerprint_is_scoped_to_builder_and_outdir(make_project: ProjectFactory) -> None:
+    files = {
+        "keep.rst": _rst_post(
+            slug="keep",
+            published_at="2026-07-01T00:00:00Z",
+            tags="stable",
+        ),
+        "about.rst": "About\n=====\n\nPlain page.\n",
+    }
+    project = make_project(files=files, config=BASE_CONFIG)
+    project.builder = "html"
+    project.outdir = project.root / "output-html"
+    project.build(reuse_environment=False)
+    project.builder = "dirhtml"
+    project.outdir = project.root / "output-dirhtml"
+    project.build(reuse_environment=True)
+
+    project.write(
+        "fresh.rst",
+        _rst_post(
+            slug="fresh",
+            published_at="2026-07-02T00:00:00Z",
+            tags="fresh",
+        ),
+    )
+    project.builder = "html"
+    project.outdir = project.root / "output-html"
+    project.build(reuse_environment=True)
+    project.builder = "dirhtml"
+    project.outdir = project.root / "output-dirhtml"
+    result = project.build(reuse_environment=True)
+
+    hrefs = _nav_taxonomy_hrefs(result.html("about/index.html"))
+    assert any(href.endswith("blog/tag/fresh/") for href in hrefs)
+
+
 def test_publication_status_recomputed_at_finalize_without_source_change(
     make_project: ProjectFactory,
 ) -> None:

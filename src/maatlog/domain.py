@@ -46,8 +46,6 @@ class MaatlogDomain(Domain):
         "generated_docnames": set(),
         # Independent ownership manifests; page cleanup must never touch feeds.
         "generated_outputs": {"pages": set(), "feeds": set()},
-        # Last full-HTML published slug/membership fingerprint (see env-get-updated).
-        "published_html_fingerprint": None,
     }
 
     def note_post(self, post: Post) -> None:
