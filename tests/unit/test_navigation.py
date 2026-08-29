@@ -9,10 +9,16 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from maatlog import navigation as navigation_module
 from maatlog.config import MaatlogConfig, TaxonomyAxis
 from maatlog.model import Post, PublicationStatus
-from maatlog.navigation import neighbors, post_taxonomy_linker, taxonomy_navigation
-from maatlog.taxonomy import build_domain_index
+from maatlog.navigation import (
+    _axis_rows,  # pyright: ignore[reportPrivateUsage]
+    neighbors,
+    post_taxonomy_linker,
+    taxonomy_navigation,
+)
+from maatlog.taxonomy import DomainIndex, build_domain_index
 from maatlog.views import TaxonomyLinkView
 
 PostFactory = Callable[..., Post]
@@ -263,3 +269,91 @@ def test_post_taxonomy_linker_links_only_published_membership(make_post: PostFac
         TaxonomyLinkView(id="secret", label="secret", url=""),
     )
     assert builder.get_relative_uri.call_count == 1
+
+
+def _source_to_target(source: str, target: str) -> str:
+    return f"{source}->{target}"
+
+
+def _index_with_two_tags(make_post: PostFactory) -> DomainIndex:
+    config = MaatlogConfig.from_values(
+        {
+            "maatlog_timezone": "UTC",
+            "maatlog_tags": {"zebra": "Zebra", "alpha": "Alpha"},
+        }
+    )
+    posts = {
+        "p1": make_post(
+            docname="p1", slug="p1", published_at=datetime(2026, 8, 2, tzinfo=UTC), tags=("zebra", "alpha")
+        ),
+        "p2": make_post(docname="p2", slug="p2", published_at=datetime(2026, 7, 15, tzinfo=UTC), tags=("alpha",)),
+    }
+    return build_domain_index(posts, config)
+
+
+def test_axis_rows_are_page_independent(make_post: PostFactory) -> None:
+    index = _index_with_two_tags(make_post)
+
+    rows = _axis_rows(index, axis=TaxonomyAxis.TAG, root="blog", reverse=False, sort_by_label=True)
+
+    assert [row.id for row in rows] == ["alpha", "zebra"]
+    assert [row.label for row in rows] == ["Alpha", "Zebra"]
+    assert [row.count for row in rows] == [2, 1]
+    assert [row.target_docname for row in rows] == ["blog/tag/alpha", "blog/tag/zebra"]
+
+
+def test_taxonomy_navigation_produces_same_links_from_two_pages(make_post: PostFactory) -> None:
+    index = _index_with_two_tags(make_post)
+    builder = MagicMock()
+    builder.get_relative_uri.side_effect = _source_to_target
+
+    from_root = taxonomy_navigation(index, builder=builder, from_docname="index", root="blog")
+    from_deep = taxonomy_navigation(index, builder=builder, from_docname="contents/post", root="blog")
+
+    assert [item.id for item in from_root.tags] == [item.id for item in from_deep.tags]
+    assert from_root.tags[0].url == "index->blog/tag/alpha"
+    assert from_deep.tags[0].url == "contents/post->blog/tag/alpha"
+
+
+def test_taxonomy_navigation_computes_rows_once_per_builder(
+    make_post: PostFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = _index_with_two_tags(make_post)
+    builder = MagicMock()
+    builder.get_relative_uri.side_effect = _source_to_target
+
+    calls: list[TaxonomyAxis] = []
+    original = navigation_module._axis_rows  # pyright: ignore[reportPrivateUsage]
+
+    def counting(index_arg: DomainIndex, **kwargs: Any) -> tuple[Any, ...]:
+        calls.append(kwargs["axis"])
+        return original(index_arg, **kwargs)
+
+    monkeypatch.setattr(navigation_module, "_axis_rows", counting)
+
+    first = taxonomy_navigation(index, builder=builder, from_docname="index", root="blog")
+    computed_after_first = len(calls)
+    second = taxonomy_navigation(index, builder=builder, from_docname="about", root="blog")
+
+    # 4 軸 (tag / category / author / month) を 1 度だけ集計し、2 度目はキャッシュを使う。
+    assert computed_after_first == 4
+    assert len(calls) == 4
+    assert [item.id for item in first.tags] == [item.id for item in second.tags]
+
+
+def test_taxonomy_navigation_recomputes_when_index_changes(make_post: PostFactory) -> None:
+    builder = MagicMock()
+    builder.get_relative_uri.side_effect = _source_to_target
+
+    first_index = _index_with_two_tags(make_post)
+    first = taxonomy_navigation(first_index, builder=builder, from_docname="index", root="blog")
+    assert [item.id for item in first.tags] == ["alpha", "zebra"]
+
+    config = MaatlogConfig.from_values({"maatlog_timezone": "UTC", "maatlog_tags": {"gamma": "Gamma"}})
+    second_index = build_domain_index(
+        {"p3": make_post(docname="p3", slug="p3", published_at=datetime(2026, 9, 1, tzinfo=UTC), tags=("gamma",))},
+        config,
+    )
+    second = taxonomy_navigation(second_index, builder=builder, from_docname="index", root="blog")
+
+    assert [item.id for item in second.tags] == ["gamma"]
