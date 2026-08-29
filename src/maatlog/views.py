@@ -134,7 +134,7 @@ class NavigationView:
 
 @dataclass(frozen=True, slots=True)
 class MaatlogTemplateContext:
-    api_version: str = "1.1"
+    api_version: str = "1.2"
     page_kind: PageKind = "normal"
     post: PostView | None = None
     posts: tuple[PostCardView, ...] = ()

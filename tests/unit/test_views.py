@@ -66,13 +66,13 @@ def test_empty_context_has_all_public_keys() -> None:
         "taxonomies",
         "site",
     )
-    assert context.api_version == "1.1"
+    assert context.api_version == "1.2"
     assert context.site == SiteView(title="", tagline=None, archive_url="")
 
 
 def test_empty_context_defaults() -> None:
     context = empty_context()
-    assert context.api_version == "1.1"
+    assert context.api_version == "1.2"
     assert context.page_kind == "normal"
     assert context.post is None
     assert context.posts == ()
@@ -110,7 +110,7 @@ def test_build_post_context_sets_page_kind(post: PostFactory) -> None:
     assert context.post.page_url == "hello.html"
     assert context.post.body_html == "<p>x</p>"
     mapping = as_template_mapping(context)
-    assert mapping["api_version"] == "1.1"
+    assert mapping["api_version"] == "1.2"
     assert mapping["page_kind"] == "post"
     assert mapping["post"]["body_html"] == "<p>x</p>"
 
