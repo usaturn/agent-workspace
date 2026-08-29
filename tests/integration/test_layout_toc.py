@@ -73,6 +73,32 @@ def test_home_page_links_to_the_cards_on_that_page(make_project: ProjectFactory)
     assert hrefs == ["#maatlog-post-hello"]
 
 
+def test_home_post_list_does_not_duplicate_card_anchor(make_project: ProjectFactory) -> None:
+    files = {
+        "index.rst": """Home
+====
+
+.. maatlog:post-list::
+
+.. toctree::
+   :hidden:
+
+   post
+""",
+        "post.md": LAYOUT_PROJECT["post.md"],
+    }
+    page = make_project(
+        files=files,
+        theme="maatlog-default",
+        config={"maatlog_home_docname": "index"},
+    ).build().html("index.html")
+
+    cards = page.select('.maatlog-post-card[data-slug="hello"]')
+    assert len(cards) == 2
+    assert [card.get("id") for card in cards].count("maatlog-post-hello") == 1
+    assert [item.get("href") for item in page.select(".maatlog-toc-posts a")] == ["#maatlog-post-hello"]
+
+
 def test_toc_sidebar_is_absent_without_posts_or_headings(make_project: ProjectFactory) -> None:
     result = make_project(
         files={"about.rst": "About\n=====\n\nNo posts, one heading.\n"}, theme="maatlog-default"
