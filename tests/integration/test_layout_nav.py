@@ -101,6 +101,44 @@ def test_left_nav_carries_taxonomies_on_a_plain_page(make_project: ProjectFactor
     assert any(href.endswith("blog/tag/sphinx.html") for href in hrefs)
 
 
+def test_left_nav_excludes_hidden_toctrees(make_project: ProjectFactory) -> None:
+    files = {
+        "index.rst": """Root
+====
+
+.. toctree::
+
+   about
+
+.. toctree::
+   :hidden:
+
+   hidden-post
+   draft
+""",
+        "about.rst": "About\n=====\n",
+        "hidden-post.rst": ":maatlog-post: true\n:maatlog-slug: hidden\n:maatlog-published-at: 2026-07-01T00:00:00Z\n\nHidden Post\n===========\n",
+        "draft.rst": ":maatlog-post: true\n:maatlog-slug: draft\n\nDraft Secret\n============\n",
+    }
+    page = make_project(files=files, theme="maatlog-default").build().html("index.html")
+
+    assert page.select_one(".maatlog-nav-toctree")
+    assert any(
+        item.get("href", "").endswith("about.html")
+        for item in page.select(".maatlog-nav-toctree a")
+    )
+    assert "Hidden Post" not in page.text
+    assert "Draft Secret" not in page.text
+
+
+def test_left_nav_uses_one_navigation_landmark(make_project: ProjectFactory) -> None:
+    page = make_project(files=LAYOUT_PROJECT, theme="maatlog-default").build().html("about.html")
+
+    assert len(page.select("nav.maatlog-nav")) == 1
+    assert page.select_one("nav.maatlog-nav div.maatlog-sidebar")
+    assert page.select_one("nav.maatlog-nav aside.maatlog-sidebar") is None
+
+
 @pytest.mark.parametrize("page_name", NAV_PAGES)
 def test_sidebar_is_never_rendered_inside_the_body(make_project: ProjectFactory, page_name: str) -> None:
     result = make_project(files=LAYOUT_PROJECT, theme="maatlog-default").build()

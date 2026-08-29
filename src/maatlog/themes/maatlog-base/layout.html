@@ -4,13 +4,13 @@
 {%- extends "basic/layout.html" -%}
 
 {%- block header -%}
+<a class="maatlog-skip-link" href="#maatlog-main">{{ _('Skip to content') }}</a>
 {%- block maatlog_banner -%}
 {%- include "maatlog/components/banner.html" -%}
 {%- endblock maatlog_banner -%}
 {%- endblock header -%}
 
 {%- block content -%}
-<a class="maatlog-skip-link" href="#maatlog-main">{{ _('Skip to content') }}</a>
 <div class="maatlog-layout" data-maatlog-component="layout">
   {%- block maatlog_nav -%}
   {%- include "maatlog/components/nav-sidebar.html" -%}

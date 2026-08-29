@@ -66,6 +66,7 @@ def test_skip_link_targets_the_main_element(make_project: ProjectFactory) -> Non
     assert skip is not None and main is not None
     assert skip["href"] == "#maatlog-main"
     assert main["id"] == "maatlog-main"
+    assert page.text.index('class="maatlog-skip-link"') < page.text.index('class="maatlog-banner"')
 
 
 def test_base_theme_gets_the_same_shell(make_project: ProjectFactory) -> None:
