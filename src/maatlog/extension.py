@@ -487,7 +487,7 @@ def force_home_doc_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
     for docname in posts:
         docnames[docname] = None
     current = _html_shell_fingerprint(cast(DomainIndex | None, domain.data.get("index")), env)
-    setattr(app, "_maatlog_pending_html_shell_fingerprint", current)
+    setattr(app, "_maatlog_pending_html_shell_fingerprint", current)  # noqa: B010 — dynamic attr on Sphinx, unknown to pyright
     previous = _load_html_shell_fingerprints(app).get(_html_shell_state_key(app))
     if current != previous:
         for docname in sorted(env.found_docs):

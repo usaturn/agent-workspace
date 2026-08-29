@@ -117,7 +117,10 @@ def test_left_nav_excludes_hidden_toctrees(make_project: ProjectFactory) -> None
    draft
 """,
         "about.rst": "About\n=====\n",
-        "hidden-post.rst": ":maatlog-post: true\n:maatlog-slug: hidden\n:maatlog-published-at: 2026-07-01T00:00:00Z\n\nHidden Post\n===========\n",
+        "hidden-post.rst": (
+            ":maatlog-post: true\n:maatlog-slug: hidden\n:maatlog-published-at: 2026-07-01T00:00:00Z\n"
+            "\nHidden Post\n===========\n"
+        ),
         "draft.rst": ":maatlog-post: true\n:maatlog-slug: draft\n\nDraft Secret\n============\n",
     }
     page = make_project(files=files, theme="maatlog-default").build().html("index.html")
