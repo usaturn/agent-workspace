@@ -11,15 +11,19 @@ import pytest
 from maatlog.archives import ArchiveKey, ArchivePage
 from maatlog.model import Post, PublicationStatus
 from maatlog.views import (
+    FeedLinkView,
     MaatlogTemplateContext,
     PostTaxonomiesView,
     SiteView,
+    TaxonomyItemView,
     TaxonomyLinkView,
+    TaxonomyNavigationView,
     archive_view,
     as_template_mapping,
     build_post_context,
     empty_context,
     home_context,
+    normal_page_context,
     post_card_view,
     post_view,
 )
@@ -244,3 +248,43 @@ def test_archive_view_is_home_can_be_set() -> None:
         total_posts=0,
     )
     assert archive_view(page, is_home=True).is_home is True
+
+
+def test_normal_page_context_keeps_page_kind_normal() -> None:
+    site = SiteView(title="Blog", tagline="Notes", archive_url="blog.html")
+    taxonomies = TaxonomyNavigationView(
+        tags=(TaxonomyItemView(id="sphinx", label="Sphinx", count=2, url="blog/tag/sphinx.html"),),
+        categories=(),
+        authors=(),
+        months=(),
+    )
+    feeds = (FeedLinkView(title="Posts", url="https://example.test/atom.xml"),)
+
+    context = normal_page_context(site=site, taxonomies=taxonomies, feeds=feeds)
+
+    assert context.page_kind == "normal"
+    assert context.api_version == "1.2"
+    assert context.post is None
+    assert context.posts == ()
+    assert context.archive is None
+    assert context.pagination is None
+    assert context.site == site
+    assert context.taxonomies.tags[0].label == "Sphinx"
+    assert context.feeds == feeds
+
+
+def test_normal_page_context_defaults_to_empty_navigation() -> None:
+    site = SiteView(title="Blog", tagline=None, archive_url="blog.html")
+
+    context = normal_page_context(site=site)
+
+    assert context.taxonomies == TaxonomyNavigationView.empty()
+    assert context.feeds == ()
+
+
+def test_empty_context_stays_empty() -> None:
+    # 非 HTML ビルダー向けの経路は据え置き。
+    context = empty_context(site=SiteView(title="Blog", tagline=None, archive_url="blog.html"))
+
+    assert context.taxonomies == TaxonomyNavigationView.empty()
+    assert context.feeds == ()

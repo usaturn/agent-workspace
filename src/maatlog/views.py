@@ -153,6 +153,25 @@ def empty_context(site: SiteView | None = None) -> MaatlogTemplateContext:
     return MaatlogTemplateContext(site=site)
 
 
+def normal_page_context(
+    *,
+    site: SiteView | None = None,
+    taxonomies: TaxonomyNavigationView | None = None,
+    feeds: tuple[FeedLinkView, ...] = (),
+) -> MaatlogTemplateContext:
+    """Return the context for a page that is neither a post, archive, nor home.
+
+    Theme API 1.2 guarantees ``taxonomies`` and ``feeds`` on every full-HTML
+    page so themes can render one site-wide navigation sidebar. ``page_kind``
+    stays ``"normal"``; 1.0 and 1.1 themes simply ignore the extra data.
+    """
+    return MaatlogTemplateContext(
+        site=site,
+        taxonomies=taxonomies if taxonomies is not None else TaxonomyNavigationView.empty(),
+        feeds=feeds,
+    )
+
+
 def as_template_mapping(context: MaatlogTemplateContext) -> dict[str, Any]:
     """Convert *context* to a plain mapping for Jinja (stable public keys)."""
     return asdict(context)
