@@ -12,6 +12,7 @@ from tools.public_sync.git import RepositoryError
 from tools.public_sync.model import ExitCode, Manifest
 from tools.public_sync.operations import prepare_bootstrap_export
 from tools.public_sync.safety import ScannerUnavailableError, SecretLeakError
+from tools.public_sync.snapshot import UnsafeEntryError
 from tools.public_sync.tests.conftest import RepoPair
 
 
@@ -345,6 +346,28 @@ def test_bootstrap_reports_modified_destination_on_parity_failure(
     monkeypatch.setattr(operations, "_stage_shared_roots", corrupt_after_stage)
 
     with pytest.raises(RepositoryError, match="parity failed.*destination left modified.*clean unborn"):
+        prepare_bootstrap_export(repo_pair.parent, unborn_public.resolve(), manifest)
+
+    assert fake_scanner.paths == []
+
+
+@pytest.mark.parametrize("error_type", [UnsafeEntryError, OSError])
+def test_bootstrap_reports_modified_destination_after_materialize_failure(
+    repo_pair: RepoPair,
+    manifest: Manifest,
+    unborn_public: Path,
+    fake_scanner: FakeScanner,
+    monkeypatch: pytest.MonkeyPatch,
+    error_type: type[Exception],
+) -> None:
+    _seed_parent_shared(repo_pair)
+
+    def failing_materialize(*_args: object, **_kwargs: object) -> None:
+        raise error_type("materialize failed mid-write")
+
+    monkeypatch.setattr(operations, "materialize", failing_materialize)
+
+    with pytest.raises(error_type, match="destination left modified.*clean unborn"):
         prepare_bootstrap_export(repo_pair.parent, unborn_public.resolve(), manifest)
 
     assert fake_scanner.paths == []

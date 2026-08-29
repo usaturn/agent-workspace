@@ -30,7 +30,7 @@ from tools.public_sync.safety import (
     config_path,
     scan_generated_tree,
 )
-from tools.public_sync.snapshot import Snapshot, materialize, snapshot_commit, snapshot_worktree
+from tools.public_sync.snapshot import Snapshot, UnsafeEntryError, materialize, snapshot_commit, snapshot_worktree
 from tools.public_sync.state import unclassified_parent_paths
 
 _OID_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -314,6 +314,8 @@ def prepare_bootstrap_export(parent: Path, destination: Path, manifest: Manifest
         raise type(error)(f"{error}; {failure_suffix}") from error
     except RepositoryError as error:
         raise RepositoryError(f"{error}; {failure_suffix}") from error
+    except (UnsafeEntryError, OSError) as error:
+        raise type(error)(f"{error}; {failure_suffix}") from error
 
     return BootstrapResult(destination=dest_abs, staged_paths=staged_paths)
 
