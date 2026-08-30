@@ -30,7 +30,7 @@ from tools.public_sync.safety import (
     config_path,
     scan_generated_tree,
 )
-from tools.public_sync.snapshot import Snapshot, materialize, snapshot_commit, snapshot_worktree
+from tools.public_sync.snapshot import Snapshot, UnsafeEntryError, materialize, snapshot_commit, snapshot_worktree
 from tools.public_sync.state import unclassified_parent_paths
 
 _OID_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -250,12 +250,21 @@ def _destination_is_inside_parent(destination: Path, parent: Path) -> bool:
     return True
 
 
+def bootstrap_failure_suffix(destination: Path) -> str:
+    """Recovery guidance appended to failures that fire after bootstrap mutates *destination*."""
+    return (
+        f"bootstrap destination left modified at {destination}; "
+        "inspect `git status --short` and restore it to a clean unborn state before retrying"
+    )
+
+
 def prepare_bootstrap_export(parent: Path, destination: Path, manifest: Manifest) -> BootstrapResult:
     """Materialize shared files into a clean unborn public clone for the first release.
 
-    Destination must be an absolute path to a Git repository with no commits, an empty
-    porcelain status, and ``origin`` set to ``manifest.public_remote``. Does not commit
-    or push. Scans the whole destination after staging.
+    Destination must be an absolute path to the root of a Git repository with no
+    commits, an empty porcelain status, and ``origin`` set to
+    ``manifest.public_remote``. Does not commit or push. Scans the whole
+    destination after staging.
     """
     if not destination.is_absolute():
         raise RepositoryError(f"bootstrap destination must be an absolute path: {destination}")
@@ -275,7 +284,18 @@ def prepare_bootstrap_export(parent: Path, destination: Path, manifest: Manifest
 
     git_dir = run_git_result(dest_abs, "rev-parse", "--git-dir")
     if git_dir.returncode != 0:
-        raise RepositoryError(f"bootstrap destination is not a Git repository: {dest_abs}")
+        detail = (git_dir.stderr or git_dir.stdout or "").strip()
+        raise RepositoryError(f"bootstrap destination is not a Git repository: {dest_abs} ({detail})")
+
+    toplevel = run_git_result(dest_abs, "rev-parse", "--show-toplevel")
+    if toplevel.returncode != 0:
+        detail = (toplevel.stderr or toplevel.stdout or "").strip()
+        raise RepositoryError(f"bootstrap destination is not a Git work tree: {dest_abs} ({detail})")
+    if Path(toplevel.stdout.strip()).resolve() != dest_abs:
+        raise RepositoryError(
+            f"bootstrap destination is not the repository root: {dest_abs} "
+            f"(repository root: {toplevel.stdout.strip()})"
+        )
 
     head = run_git_result(dest_abs, "rev-parse", "--verify", "HEAD")
     if head.returncode == 0:
@@ -294,10 +314,7 @@ def prepare_bootstrap_export(parent: Path, destination: Path, manifest: Manifest
 
     parent_snapshot = snapshot_worktree(parent, manifest.shared)
 
-    failure_suffix = (
-        f"bootstrap destination left modified at {dest_abs}; "
-        "inspect `git status --short` and restore it to a clean unborn state before retrying"
-    )
+    failure_suffix = bootstrap_failure_suffix(dest_abs)
 
     try:
         materialize(parent_snapshot, dest_abs, manifest.shared)
@@ -314,6 +331,8 @@ def prepare_bootstrap_export(parent: Path, destination: Path, manifest: Manifest
         raise type(error)(f"{error}; {failure_suffix}") from error
     except RepositoryError as error:
         raise RepositoryError(f"{error}; {failure_suffix}") from error
+    except (UnsafeEntryError, OSError) as error:
+        raise type(error)(f"{error}; {failure_suffix}") from error
 
     return BootstrapResult(destination=dest_abs, staged_paths=staged_paths)
 
