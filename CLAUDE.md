@@ -41,7 +41,14 @@ Python のドキュメント生成ツール Sphinx のブログ拡張 MaatLog
 - 品質監査: `web-quality-skills` プラグイン — Lighthouse / Core Web Vitals / WCAG / SEO を監査する
 
 環境整備 (dev 依存に `playwright` 導入済み、プラグインは `.claude/settings.json` で有効化済み):
-- Playwright ブラウザが未導入なら `uv run playwright install chromium` を先に実行する
+
+- Playwright ブラウザ／OS 依存は各マシンローカルのため、新しい環境では以下を順に実行する。
+  `install-deps` は sudo を使うため、エージェントではなく人間が実行する
+
+  1. `uv run playwright install chromium`
+  2. `uv run playwright install-deps chromium`
+
+  `install-deps` を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
 - ローカルで生成サイトを配信して検証する際は、dev 依存の `sphinx-autobuild` を使って確認する
 - プラグイン設定の反映には Claude Code の再起動が必要
 
