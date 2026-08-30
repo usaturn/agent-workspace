@@ -33,6 +33,17 @@ def _nav_toctree_hrefs(page: HtmlPage) -> list[str]:
     return [item.get("href", "") for item in page.select(".maatlog-nav-toctree a")]
 
 
+def _nav_toctree_html(page: HtmlPage) -> str:
+    """Return the inner HTML of ``.maatlog-nav-toctree``."""
+    marker = 'class="maatlog-nav-toctree"'
+    start = page.text.find(marker)
+    assert start != -1
+    open_end = page.text.find(">", start)
+    close = page.text.find("</div>", open_end)
+    assert open_end != -1 and close != -1
+    return page.text[open_end + 1 : close]
+
+
 def _rst_post(
     *,
     slug: str,
@@ -253,6 +264,51 @@ def test_incremental_hidden_toctree_refreshes_plain_page_nav(make_project: Proje
 
     assert incremental_hrefs == _nav_toctree_hrefs(clean.html("about.html"))
     assert not any(href.endswith("extra.html") for href in incremental_hrefs)
+
+
+def test_incremental_explicit_toctree_title_refreshes_plain_page_nav(
+    make_project: ProjectFactory,
+) -> None:
+    """Changing only an explicit toctree label must update untouched pages."""
+    files = {
+        "index.rst": """Root
+====
+
+.. toctree::
+
+   About page <about>
+   Extra page <extra>
+""",
+        "about.rst": "About\n=====\n\nPlain page.\n",
+        "extra.rst": "Extra\n=====\n\nAnother plain page.\n",
+    }
+    project = make_project(files=files, config=BASE_CONFIG)
+    first = project.build(reuse_environment=False)
+    first_nav = _nav_toctree_html(first.html("about.html"))
+    assert "About page" in first_nav
+    assert "Extra page" in first_nav
+
+    project.write(
+        "index.rst",
+        """Root
+====
+
+.. toctree::
+
+   Renamed about <about>
+   Extra page <extra>
+""",
+    )
+    incremental = project.build(reuse_environment=True)
+    incremental_nav = _nav_toctree_html(incremental.html("about.html"))
+
+    clean = project.build(reuse_environment=False)
+    clean_nav = _nav_toctree_html(clean.html("about.html"))
+
+    assert "Renamed about" in incremental_nav
+    assert "About page" not in incremental_nav
+    assert "Extra page" in incremental_nav
+    assert incremental_nav == clean_nav
 
 
 def test_incremental_fingerprint_is_scoped_to_builder_and_outdir(make_project: ProjectFactory) -> None:
