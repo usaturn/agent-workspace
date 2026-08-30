@@ -254,8 +254,7 @@ def test_force_home_doc_updated_includes_post_list_pages(tmp_path: Path) -> None
         found_docs={"about", "listing", "scheduled"},
         get_domain=get_domain,
         titles={
-            docname: SimpleNamespace(astext=lambda name=docname: name)
-            for docname in ("about", "listing", "scheduled")
+            docname: SimpleNamespace(astext=lambda name=docname: name) for docname in ("about", "listing", "scheduled")
         },
         tocs={"about": _fake_toc("listing")},
     )
