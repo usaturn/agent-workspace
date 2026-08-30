@@ -108,14 +108,16 @@ Theme API の現在のバージョンは **1.2** です。``api = "1.0"`` を宣
 ----------
 
 ``maatlog-base`` は ``layout.html`` を同梱し、Sphinx ``basic`` テーマの
-``header``、``content``、``relbar2`` を上書きします。出力は次の順序です。
+``header``、``content``、``relbar1``、``relbar2`` を上書きします。可視出力は
+次の順序です。
 
 #. ヘッダーバナー (``maatlog_banner`` ブロック)
-#. Sphinx の関連リンク帯 (``relbar1``。上書きしていません)
 #. 3 カラムのレイアウト — 左ナビ (``maatlog_nav``)、本文 (``body``)、
    右目次 (``maatlog_toc``)
 
-``relbar2`` は空にしてあるので、関連リンク帯はページに 1 本だけです。
+``relbar1`` と ``relbar2`` はどちらも空にしてあり、Sphinx の関連リンク帯は
+出力しません。可視ナビゲーションは MaatLog のバナー、サイドバー、投稿前後ナビ、
+アーカイブページャが提供します。
 
 ``main.document > div.documentwrapper > div.bodywrapper > div.body`` の入れ子は
 そのまま残しています。``basic.css`` や sphinx-copybutton、利用者の追加 CSS が

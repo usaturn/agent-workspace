@@ -29,6 +29,19 @@ Second section body.
 
 SHELL_PAGES = ("index.html", "about.html", "post.html", "blog.html")
 
+RELATED_BAR_PAGES = (
+    "index.html",
+    "about.html",
+    "post.html",
+    "blog.html",
+    "blog/tag/sphinx.html",
+    "blog/category/engineering.html",
+    "blog/author/alice.html",
+    "blog/month/2026-07.html",
+    "search.html",
+    "genindex.html",
+)
+
 
 @pytest.mark.parametrize("page_name", SHELL_PAGES)
 def test_shell_is_present_on_every_page(make_project: ProjectFactory, page_name: str) -> None:
@@ -40,12 +53,12 @@ def test_shell_is_present_on_every_page(make_project: ProjectFactory, page_name:
     assert page.select_one(".maatlog-skip-link")
 
 
-@pytest.mark.parametrize("page_name", SHELL_PAGES)
-def test_only_one_related_bar_remains(make_project: ProjectFactory, page_name: str) -> None:
+def test_no_sphinx_related_bar_remains(make_project: ProjectFactory) -> None:
     result = make_project(files=LAYOUT_PROJECT, theme="maatlog-default").build()
-    page = result.html(page_name)
 
-    assert len(page.select("div.related")) == 1
+    for page_name in RELATED_BAR_PAGES:
+        related_count = len(result.html(page_name).select("div.related"))
+        assert related_count == 0, f"{page_name} still contains {related_count} Sphinx related bar(s)"
 
 
 def test_basic_body_wrappers_are_preserved(make_project: ProjectFactory) -> None:
@@ -74,4 +87,4 @@ def test_base_theme_gets_the_same_shell(make_project: ProjectFactory) -> None:
     page = result.html("post.html")
 
     assert page.select_one(".maatlog-layout[data-maatlog-component='layout']")
-    assert len(page.select("div.related")) == 1
+    assert len(page.select("div.related")) == 0
