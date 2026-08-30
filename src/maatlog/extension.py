@@ -398,7 +398,7 @@ def resolved_home_docname(app: Sphinx, config: MaatlogConfig) -> str | None:
     return config.home_docname
 
 
-type ToctreeShape = tuple[tuple[tuple[str, str], ...], bool, int | None, str]
+type ToctreeShape = tuple[tuple[tuple[str, str], ...], bool, int | None, str, bool]
 type HtmlShellFingerprint = tuple[
     tuple[str, ...],
     tuple[tuple[str, tuple[tuple[str, tuple[str, ...]], ...]], ...],
@@ -431,7 +431,8 @@ def _document_toctree_shapes(env: BuildEnvironment, docname: str) -> tuple[Toctr
 
     Captures what ``nav-sidebar.html`` renders: each entry's explicit title
     (empty when the title is implicit) plus the referenced docname, whether
-    the toctree is hidden, and the depth and caption that shape the list.
+    the toctree is hidden, the depth and caption that shape the list, and
+    whether ``includehidden`` on the node overrides the helper argument.
     Implicit titles stay empty so heading edits remain the job of ``env.titles``.
     """
     toc = env.tocs.get(docname)
@@ -443,6 +444,7 @@ def _document_toctree_shapes(env: BuildEnvironment, docname: str) -> tuple[Toctr
             bool(node.get("hidden", False)),
             node.get("maxdepth"),
             node.get("caption") or "",
+            bool(node.get("includehidden", False)),
         )
         for node in toc.findall(addnodes.toctree)
     )

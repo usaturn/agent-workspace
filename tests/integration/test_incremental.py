@@ -311,6 +311,57 @@ def test_incremental_explicit_toctree_title_refreshes_plain_page_nav(
     assert incremental_nav == clean_nav
 
 
+def test_incremental_includehidden_toctree_refreshes_plain_page_nav(
+    make_project: ProjectFactory,
+) -> None:
+    """Adding ``:includehidden:`` to the master toctree must update untouched pages."""
+    files = {
+        "index.rst": """Root
+====
+
+.. toctree::
+
+   about
+   extra
+""",
+        "about.rst": "About\n=====\n\nPlain page.\n",
+        "extra.rst": """Extra
+=====
+
+.. toctree::
+   :hidden:
+
+   secret
+""",
+        "secret.rst": "Secret\n======\n\nHidden child page.\n",
+    }
+    project = make_project(files=files, config=BASE_CONFIG)
+    first = project.build(reuse_environment=False)
+    first_hrefs = _nav_toctree_hrefs(first.html("about.html"))
+    assert any(href.endswith("extra.html") for href in first_hrefs)
+    assert not any(href.endswith("secret.html") for href in first_hrefs)
+
+    project.write(
+        "index.rst",
+        """Root
+====
+
+.. toctree::
+   :includehidden:
+
+   about
+   extra
+""",
+    )
+    incremental = project.build(reuse_environment=True)
+    incremental_hrefs = _nav_toctree_hrefs(incremental.html("about.html"))
+
+    clean = project.build(reuse_environment=False)
+
+    assert any(href.endswith("secret.html") for href in incremental_hrefs)
+    assert incremental_hrefs == _nav_toctree_hrefs(clean.html("about.html"))
+
+
 def test_incremental_fingerprint_is_scoped_to_builder_and_outdir(make_project: ProjectFactory) -> None:
     files = {
         "keep.rst": _rst_post(
