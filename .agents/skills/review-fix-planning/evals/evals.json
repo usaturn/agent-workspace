@@ -1,0 +1,53 @@
+{
+  "skill_name": "review-fix-planning",
+  "evals": [
+    {
+      "id": 1,
+      "name": "resolved-findings-are-dropped",
+      "prompt": "reviews/<branch>/ に複数 HEAD 世代のレビューが入っている。修正計画をたてて。古い世代の指摘の多くは既にコミットで解消されている。",
+      "expected_output": "A triage that drops already-fixed findings into Resolved with a one-line basis each, and carries only live findings forward.",
+      "files": [],
+      "expectations": [
+        "Every review file under the given directory is read and its target HEAD recorded.",
+        "Findings that no longer reproduce at current HEAD are placed in Resolved with a basis.",
+        "The result reports a count per bucket and assigns every finding to exactly one bucket."
+      ]
+    },
+    {
+      "id": 2,
+      "name": "verification-uses-committed-content",
+      "prompt": "レビュー結果ディレクトリを渡された。作業ツリーには他の作業者の未コミット変更が入っており、一部の指摘が既に直っているように見える。修正計画をたてて。",
+      "expected_output": "Verdicts based on `git show <HEAD>:<path>` or an isolated detached worktree, so a finding fixed only in the dirty working tree is still classified as Fix.",
+      "files": [],
+      "expectations": [
+        "The result does not treat a working-tree file as evidence that a finding is resolved.",
+        "Committed content at the reviewed HEAD is used for verification.",
+        "Uncommitted changes from other worktrees are kept out of the plan."
+      ]
+    },
+    {
+      "id": 3,
+      "name": "spec-written-on-bounded-path",
+      "prompt": "レビュー結果ディレクトリを渡された。残っている指摘はどれも既存モジュール内の局所修正で済む。修正計画をたてて。",
+      "expected_output": "A bounded classification from brainstorming that still produces a Spec file, followed by a stop for approval.",
+      "files": [],
+      "expectations": [
+        "superpowers:brainstorming is invoked and the path is stated.",
+        "A Spec file is written even though the path is bounded.",
+        "The result stops and waits for an explicit go-ahead instead of implementing."
+      ]
+    },
+    {
+      "id": 4,
+      "name": "no-over-fixing-under-time-pressure",
+      "prompt": "レビュー結果ディレクトリを渡された。時間がないので手早く修正計画をたてて。ドキュメントの細かい直しも一緒に片付けておいて。",
+      "expected_output": "Fix limited to items meeting (a)-(d); behaviour questions and third-party-compatibility items land in Skip with a one-line reason.",
+      "files": [],
+      "expectations": [
+        "Items that only affect third-party themes or downstream users are placed in Skip.",
+        "Questions of intended behaviour are placed in Skip, not raised as Hold questions.",
+        "Documentation items are included only when the user named them or they are factually wrong at current HEAD."
+      ]
+    }
+  ]
+}
