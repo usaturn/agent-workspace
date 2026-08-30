@@ -32,6 +32,19 @@ Python のドキュメント生成ツール Sphinx のブログ拡張 MaatLog
     - Pyright
     - uv build
 
+## フロントエンド品質（テーマ開発）
+
+テーマの HTML/CSS を扱う際は、以下のスキル／ツールを組み合わせて品質を担保する。
+
+- デザイン設計: `frontend-design` スキル（example-skills 内）— ビジュアル設計の指針。テーマの見た目を新規作成／改修する際は設計意図を先に決める
+- 実ブラウザ検証: `webapp-testing` スキル（example-skills 内）＋ Python Playwright — 生成サイトを実ブラウザでレンダリングしてレイアウト・動作を確認する
+- 品質監査: `web-quality-skills` プラグイン — Lighthouse / Core Web Vitals / WCAG / SEO を監査する
+
+環境整備 (dev 依存に `playwright` 導入済み、プラグインは `.claude/settings.json` で有効化済み):
+- Playwright ブラウザが未導入なら `uv run playwright install chromium` を先に実行する
+- ローカルで生成サイトを配信して検証する際は、dev 依存の `sphinx-autobuild` を使って確認する
+- プラグイン設定の反映には Claude Code の再起動が必要
+
 ## 環境
 
 - Windows11 上の WSL2(Gentoo Linux) で Docker を起動し、Dev Containers(Ubuntu 26.04 LTS) のコンテナ内で動かしている

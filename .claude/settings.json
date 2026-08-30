@@ -7,7 +7,16 @@
   },
   "enabledPlugins": {
     "example-skills@anthropic-agent-skills": true,
-    "superpowers@claude-plugins-official": true
+    "superpowers@claude-plugins-official": true,
+    "web-quality-skills@addy-web-quality-skills": true
+  },
+  "extraKnownMarketplaces": {
+    "addy-web-quality-skills": {
+      "source": {
+        "source": "github",
+        "repo": "addyosmani/web-quality-skills"
+      }
+    }
   },
   "feedbackSurveyRate": 0
 }
