@@ -316,6 +316,12 @@ img {
   min-width: 0;
 }
 
+.maatlog-layout-main pre {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
 .maatlog-toc {
   grid-area: toc;
 }

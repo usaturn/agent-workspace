@@ -215,6 +215,12 @@
   margin: 0;
 }
 
+.maatlog-layout-main pre {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
 .maatlog-nav,
 .maatlog-toc {
   padding: var(--maatlog-space-md, 1rem);
