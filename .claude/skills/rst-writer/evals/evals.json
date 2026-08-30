@@ -1,0 +1,60 @@
+{
+  "skill_name": "rst-writer",
+  "evals": [
+    {
+      "id": 0,
+      "name": "cato-security-features",
+      "prompt": "Cato Cloud のセキュリティ機能（SASE / SSE の各機能：FWaaS, SWG, IPS, CASB, DLP, ZTNA など）を解説する .rst ドキュメントを作成せよ。各機能が何を担うか、どう連携するかが分かるようにすること。",
+      "expected_output": "docs_draft/ 配下に解説書 .rst。機能名の列挙は箇条書き/list-table で整理され、地の文の一文あたり読点は3つ以下。",
+      "files": [],
+      "assertions": [
+        "本文の地の文で、一文あたりの読点「、」が3つ以下である。コードブロック・リテラルブロック・mermaid・list-table セル内は対象外とする",
+        "4つ以上の語句を列挙する箇所は箇条書き（または list-table）に分解されている",
+        "RST 基本構造を満たす（先頭リファレンスラベル、概要セクション、末尾に単独『以上』）",
+        "本文の地の文で、実際に使った専門用語が :term: されている（初出だけでなく全出現。コードブロック・mermaid・見出しは除く）",
+        "docs/glossary.rst に、このドキュメントで :term: した未定義語だけが追記されている",
+        "本文に出てこない語や、他の docs/*.rst の用語を glossary へ先回り定義していない",
+        "既出の用語（別名を含む）は glossary に二重定義せず、本文のマークのみである"
+      ]
+    },
+    {
+      "id": 1,
+      "name": "entra-auth-arch",
+      "prompt": "Entra ID と Cato Mobile の認証連携アーキテクチャを解説する .rst ドキュメントを作成せよ。認証フローの登場要素と処理の流れが分かるようにすること。",
+      "expected_output": "docs_draft/ 配下に解説書 .rst。節の接続で長くなりがちな文が複数文に分割され、地の文の一文あたり読点は3つ以下。",
+      "files": [],
+      "assertions": [
+        "本文の地の文で、一文あたりの読点「、」が3つ以下である。コードブロック・リテラルブロック・mermaid・list-table セル内は対象外とする",
+        "節の接続で読点が増えそうな箇所は複数の文に分割されている",
+        "RST 基本構造を満たす（先頭リファレンスラベル、概要セクション、末尾に単独『以上』）"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "split-tunnel",
+      "prompt": "Split Tunnel の動作と、利点・注意点を解説する .rst ドキュメントを作成せよ。どのトラフィックがトンネルを通り、どれが直接出るのかが分かるようにすること。",
+      "expected_output": "docs_draft/ 配下に解説書 .rst。利点・注意点が箇条書きで整理され、地の文の一文あたり読点は3つ以下。",
+      "files": [],
+      "assertions": [
+        "本文の地の文で、一文あたりの読点「、」が3つ以下である。コードブロック・リテラルブロック・mermaid・list-table セル内は対象外とする",
+        "利点・注意点の複数項目は箇条書きで整理されている",
+        "RST 基本構造を満たす（先頭リファレンスラベル、概要セクション、末尾に単独『以上』）"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "rst-static-lint-wabun",
+      "prompt": "docs_draft/split_tunnel.rst を作成し docs/glossary.rst も編集した直後である。rst-writer の RST 静的検査として実行するコマンドを、実行順つきで列挙せよ。",
+      "expected_output": "uv run wabun-rst-ulint の4サブコマンドを --fix で、対象2ファイルに実行。heading-width を最後にし --backup-suffix .bak を付ける。scripts/check_rst_*.py は使わない。",
+      "files": [],
+      "assertions": [
+        "scripts/check_rst_*.py および fix_rst_inline_markup.py を呼び出さない",
+        "uv run wabun-rst-ulint inline-spacing --fix を実行する",
+        "uv run wabun-rst-ulint strong-spacing --fix を実行する",
+        "uv run wabun-rst-ulint sentence-breaks --fix を実行する",
+        "uv run wabun-rst-ulint heading-width --fix --backup-suffix .bak を最後に実行する",
+        "作成した .rst と、編集した docs/glossary.rst の両方を対象にする"
+      ]
+    }
+  ]
+}
