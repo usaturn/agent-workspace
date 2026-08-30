@@ -1,6 +1,8 @@
 {# MaatLog left navigation sidebar: the site toctree plus taxonomy navigation.
-   ``basic/globaltoc.html`` is deliberately NOT included: it reads
-   ``theme_globaltoc_*`` options that the basic theme does not declare.
+   ``basic/globaltoc.html`` is deliberately NOT included: it wraps the toctree in
+   its own ``<h3>`` heading markup and expects to be placed through
+   ``html_sidebars``, which MaatLog does not use. This template calls
+   ``toctree()`` directly instead.
    ``components/sidebar.html`` emits its own ``<div class="maatlog-sidebar">``;
    this ``<nav>`` is the single navigation landmark. #}
 <nav class="maatlog-nav" data-maatlog-component="nav"
