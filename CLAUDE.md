@@ -40,16 +40,20 @@ Python のドキュメント生成ツール Sphinx のブログ拡張 MaatLog
 - 実ブラウザ検証: `webapp-testing` スキル（example-skills 内）＋ Python Playwright — 生成サイトを実ブラウザでレンダリングしてレイアウト・動作を確認する
 - 品質監査: `web-quality-skills` プラグイン — Lighthouse / Core Web Vitals / WCAG / SEO を監査する
 
-環境整備 (dev 依存に `playwright` 導入済み、プラグインは `.claude/settings.json` で有効化済み):
+環境整備 (dev 依存に `playwright` 導入済み。プラグインは `.claude/settings.json` で marketplace 登録（`extraKnownMarketplaces`）と `enabledPlugins` への列挙済み。外部ソースのプラグインは自動インストールされないため、新しい環境では下記 1.〜4. の実行が必要):
 
-- Playwright ブラウザ／OS 依存は各マシンローカルのため、新しい環境では以下を順に実行する。
+- ブラウザ／OS 依存・プラグインは各マシンローカルのため、新しい環境では以下を順に実行する。
   `install-deps` は sudo を使うため、エージェントではなく人間が実行する
 
-  1. `uv run playwright install chromium`
-  2. `uv run playwright install-deps chromium`
+  1. `claude plugin install example-skills@anthropic-agent-skills`
+  2. `claude plugin install web-quality-skills@addy-web-quality-skills`
+  3. `uv run playwright install chromium`
+  4. `uv run playwright install-deps chromium`
 
   `install-deps` を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
-- ローカルで生成サイトを配信して検証する際は、dev 依存の `sphinx-autobuild` を使って確認する
+- ローカルで生成サイトを配信して検証する際は、dev 依存の `sphinx-autobuild` を使って確認する。
+  テーマ検証の配信対象は `tests/acceptance/project`（`html_theme = "maatlog-default"` 有効）であり、例えば `uv run sphinx-autobuild tests/acceptance/project tests/acceptance/project/_build/html` で配信する。
+  `docs/Makefile` の `serve` はリファレンスドキュメント（`html_theme = "alabaster"`）用であり、MaatLog テーマの検証には使わない
 - プラグイン設定の反映には Claude Code の再起動が必要
 
 ## 環境
