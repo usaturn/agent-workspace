@@ -1,0 +1,34 @@
+{# MaatLog page shell — banner, one related bar, and a three-column layout.
+   Overrides only ``header``, ``content`` and ``relbar2`` of Sphinx' basic theme.
+   ``relbar1`` is left untouched so the breadcrumb stays under the banner. #}
+{%- extends "basic/layout.html" -%}
+
+{%- block header -%}
+<a class="maatlog-skip-link" href="#maatlog-main">{{ _('Skip to content') }}</a>
+{%- block maatlog_banner -%}
+{%- include "maatlog/components/banner.html" -%}
+{%- endblock maatlog_banner -%}
+{%- endblock header -%}
+
+{%- block content -%}
+<div class="maatlog-layout" data-maatlog-component="layout">
+  {%- block maatlog_nav -%}
+  {%- include "maatlog/components/nav-sidebar.html" -%}
+  {%- endblock maatlog_nav -%}
+  <main id="maatlog-main" class="document maatlog-layout-main">
+    <div class="documentwrapper">
+      <div class="bodywrapper">
+        <div class="body">
+          {% block body %}{% endblock %}
+          <div class="clearer"></div>
+        </div>
+      </div>
+    </div>
+  </main>
+  {%- block maatlog_toc -%}
+  {%- include "maatlog/components/toc-sidebar.html" -%}
+  {%- endblock maatlog_toc -%}
+</div>
+{%- endblock content -%}
+
+{%- block relbar2 -%}{%- endblock relbar2 -%}

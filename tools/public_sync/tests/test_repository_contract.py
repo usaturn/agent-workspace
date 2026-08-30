@@ -30,6 +30,21 @@ def test_public_submodule_contract_is_recorded() -> None:
     assert git(ROOT, "ls-tree", "HEAD", "public").startswith("160000 commit ")
 
 
+def test_skill_and_agent_worktree_roots_are_ignored() -> None:
+    # Worktree directories that skills and agents create under the repository
+    # must not dirty `git status`: tools.public_sync.git.ensure_clean gates
+    # every import/export/ack on a clean parent tree.
+    for relative in (".worktrees/any", ".claude/worktrees/any"):
+        result = subprocess.run(
+            ["git", "check-ignore", "-q", relative],
+            cwd=ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, f"{relative} is not covered by .gitignore"
+
+
 def gitlink_oid_from_index(parent: Path, public_rel: str) -> str:
     """Gitlink recorded in the parent index.
 

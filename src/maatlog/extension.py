@@ -1,10 +1,12 @@
 import os
+import pickle
 from collections.abc import Collection, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
 from docutils import nodes
+from sphinx import addnodes
 from sphinx.application import Sphinx
 from sphinx.config import Config
 from sphinx.environment import BuildEnvironment
@@ -61,6 +63,7 @@ from .views import (
     empty_context,
     home_context,
     image_url_for,
+    normal_page_context,
     post_card_view,
     register_representative_images,
     relative_page_url_for,
@@ -134,7 +137,7 @@ def inject_maatlog_page_context(
 ) -> str | None:
     """Always inject the stable ``maatlog`` namespace; override post/home templates when available.
 
-    Non-post pages get :func:`empty_context` only when ``context["maatlog"]`` is
+    Non-post pages get :func:`normal_page_context` only when ``context["maatlog"]`` is
     not already set (so Plan 04 archive collectors can pre-seed archive context).
     The configured home docname (when it exists) gets :func:`home_context` before
     the post branch, so a document that is both home and a post renders as home.
@@ -202,7 +205,24 @@ def inject_maatlog_page_context(
     post = posts.get(pagename)
 
     if post is None:
-        context.setdefault("maatlog", as_template_mapping(empty_context(site=site)))
+        index = cast(DomainIndex | None, domain.data.get("index"))
+        if "maatlog" not in context:
+            context["maatlog"] = as_template_mapping(
+                normal_page_context(
+                    site=site,
+                    taxonomies=(
+                        taxonomy_navigation(
+                            index,
+                            builder=app.builder,
+                            from_docname=pagename,
+                            root=config.archive_docname,
+                        )
+                        if index is not None
+                        else None
+                    ),
+                    feeds=_archive_discovery_feeds(app, page_axis=None, taxonomy_id=None, label="Posts"),
+                )
+            )
         return None
 
     body_html = capture_internal_body(app, pagename, post, context)
@@ -378,14 +398,115 @@ def resolved_home_docname(app: Sphinx, config: MaatlogConfig) -> str | None:
     return config.home_docname
 
 
-def force_home_doc_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
-    """Rewrite pages whose HTML depends on the finalized published index.
+type ToctreeShape = tuple[tuple[tuple[str, str], ...], bool, int | None, str, bool]
+type HtmlShellFingerprint = tuple[
+    tuple[str, ...],
+    tuple[tuple[str, tuple[tuple[str, tuple[str, ...]], ...]], ...],
+    tuple[tuple[str, str], ...],
+    tuple[tuple[str, tuple[ToctreeShape, ...]], ...],
+]
 
-    The home lists published posts. Post pages emit taxonomy archive links
-    only for published membership, so they must be rewritten when the index
-    changes even if the source did not. ``env-get-updated`` rewrites without
-    re-reading sources. Feed-enabled builds already re-read posts via
-    ``force_post_docs_outdated_for_feeds``; Sphinx deduplicates the overlap.
+_HTML_SHELL_STATE_FILENAME = "maatlog_html_shell_fingerprints.pickle"
+
+
+def _published_index_fingerprint(
+    index: DomainIndex | None,
+) -> tuple[tuple[str, ...], tuple[tuple[str, tuple[tuple[str, tuple[str, ...]], ...]], ...]]:
+    """Published slugs and taxonomy membership of a domain index (no titles)."""
+    if index is None:
+        return ((), ())
+    slugs = tuple(post.slug for post in index.published)
+    members = tuple(
+        (
+            axis.value,
+            tuple(sorted((key, tuple(values)) for key, values in mapping.items())),
+        )
+        for axis, mapping in sorted(index.members.items(), key=lambda item: item[0].value)
+    )
+    return (slugs, members)
+
+
+def _document_toctree_shapes(env: BuildEnvironment, docname: str) -> tuple[ToctreeShape, ...]:
+    """Shape of every toctree in one document, in document order.
+
+    Captures what ``nav-sidebar.html`` renders: each entry's explicit title
+    (empty when the title is implicit) plus the referenced docname, whether
+    the toctree is hidden, the depth and caption that shape the list, and
+    whether ``includehidden`` on the node overrides the helper argument.
+    Implicit titles stay empty so heading edits remain the job of ``env.titles``.
+    """
+    toc = env.tocs.get(docname)
+    if toc is None:
+        return ()
+    return tuple(
+        (
+            tuple((title or "", reference) for title, reference in node["entries"]),
+            bool(node.get("hidden", False)),
+            node.get("maxdepth"),
+            node.get("caption") or "",
+            bool(node.get("includehidden", False)),
+        )
+        for node in toc.findall(addnodes.toctree)
+    )
+
+
+def _toctree_fingerprint(env: BuildEnvironment) -> tuple[tuple[str, tuple[ToctreeShape, ...]], ...]:
+    """Site-wide toctree structure, so nav-only edits invalidate plain pages."""
+    return tuple((docname, _document_toctree_shapes(env, docname)) for docname in sorted(env.found_docs))
+
+
+def _html_shell_fingerprint(index: DomainIndex | None, env: BuildEnvironment) -> HtmlShellFingerprint:
+    """Snapshot of what every plain page embeds: posts, taxonomies, titles, toctrees."""
+    slugs, members = _published_index_fingerprint(index)
+    titles = tuple(
+        (docname, env.titles[docname].astext() if docname in env.titles else "") for docname in sorted(env.found_docs)
+    )
+    return (slugs, members, titles, _toctree_fingerprint(env))
+
+
+def _html_shell_state_key(app: Sphinx) -> tuple[str, str]:
+    return (app.builder.name, str(Path(app.outdir).resolve()))
+
+
+def _html_shell_state_path(app: Sphinx) -> Path:
+    return Path(app.doctreedir) / _HTML_SHELL_STATE_FILENAME
+
+
+def _load_html_shell_fingerprints(app: Sphinx) -> dict[tuple[str, str], HtmlShellFingerprint]:
+    """Load the sidecar state; a corrupt or unreadable file means "no state"."""
+    path = _html_shell_state_path(app)
+    if not path.is_file():
+        return {}
+    try:
+        with path.open("rb") as handle:
+            value = pickle.load(handle)
+    except OSError, pickle.PickleError, AttributeError, EOFError, TypeError, ValueError:
+        return {}
+    return cast(dict[tuple[str, str], HtmlShellFingerprint], value) if isinstance(value, dict) else {}
+
+
+def commit_html_shell_fingerprint(app: Sphinx, exception: Exception | None) -> None:
+    """Persist the pending shell fingerprint only after a successful full HTML build."""
+    if exception is not None or not is_full_html_builder(app.builder):
+        return
+    pending = cast(HtmlShellFingerprint | None, getattr(app, "_maatlog_pending_html_shell_fingerprint", None))
+    if pending is None:
+        return
+    fingerprints = _load_html_shell_fingerprints(app)
+    fingerprints[_html_shell_state_key(app)] = pending
+    path = _html_shell_state_path(app)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as handle:
+        pickle.dump(fingerprints, handle, pickle.HIGHEST_PROTOCOL)
+
+
+def force_home_doc_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
+    """Rewrite HTML that embeds the published index, without re-reading sources.
+
+    Home and post pages always rewrite. Other found docs rewrite only when
+    the HTML shell fingerprint — published slugs, taxonomy membership, document
+    titles, and site-wide toctree structure — changed since the last successful
+    full HTML build (compared per builder name and resolved output directory).
     """
     if not is_full_html_builder(app.builder):
         return []
@@ -398,6 +519,12 @@ def force_home_doc_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
     posts = cast(dict[str, Post], domain.data.get("posts_by_docname", {}))
     for docname in posts:
         docnames[docname] = None
+    current = _html_shell_fingerprint(cast(DomainIndex | None, domain.data.get("index")), env)
+    setattr(app, "_maatlog_pending_html_shell_fingerprint", current)  # noqa: B010 — dynamic attr on Sphinx, unknown to pyright
+    previous = _load_html_shell_fingerprints(app).get(_html_shell_state_key(app))
+    if current != previous:
+        for docname in sorted(env.found_docs):
+            docnames[docname] = None
     return list(docnames)
 
 
@@ -469,6 +596,8 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     # Pages then feeds, then fragment-store cleanup (always).
     app.connect("build-finished", finalize_generated_outputs)
     app.connect("build-finished", cleanup_sources)
+    # Shell refresh state commits last; never on a failed build.
+    app.connect("build-finished", commit_html_shell_fingerprint)
     return {
         "version": PACKAGE_VERSION,
         "env_version": 1,

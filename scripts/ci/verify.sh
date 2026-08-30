@@ -27,6 +27,9 @@ case "$profile" in
     uv build --out-dir dist --clear
     uvx twine check --strict dist/*
     uv run --no-sync pytest tests/acceptance/test_distribution.py -v
+    if [[ -d tools/public_sync ]]; then
+      uv run --no-sync pytest tools/public_sync/tests/test_distribution_gate.py -v
+    fi
     ;;
   minimum)
     uv pip install 'Sphinx==9.1.0' 'myst-parser==5.1.0'

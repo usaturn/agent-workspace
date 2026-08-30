@@ -23,6 +23,7 @@ from tools.public_sync.operations import (
     AckRequired,
     MergeConflictError,
     UnsafeSyncError,
+    bootstrap_failure_suffix,
 )
 from tools.public_sync.safety import ScannerUnavailableError, SecretLeakError
 from tools.public_sync.snapshot import UnsafeEntryError
@@ -205,7 +206,10 @@ def _cmd_export(
     loaded = _resolve_manifest(parent, manifest)
     if bootstrap_to is not None:
         prepared = prepare_bootstrap_export(parent, bootstrap_to, loaded)
-        target_oid = run_git(parent, "rev-parse", "HEAD")
+        try:
+            target_oid = run_git(parent, "rev-parse", "HEAD")
+        except RepositoryError as error:
+            raise RepositoryError(f"{error}; {bootstrap_failure_suffix(prepared.destination)}") from error
         _print_json(_operation_payload_from_bootstrap(prepared, target_oid=target_oid))
         return ExitCode.OK
 
