@@ -14,6 +14,7 @@ from maatlog.config import MaatlogConfig, TaxonomyAxis
 from maatlog.model import Post, PublicationStatus
 from maatlog.navigation import (
     _axis_rows,  # pyright: ignore[reportPrivateUsage]
+    _cached_axis_rows,  # pyright: ignore[reportPrivateUsage]
     neighbors,
     post_taxonomy_linker,
     taxonomy_navigation,
@@ -313,6 +314,22 @@ def test_taxonomy_navigation_produces_same_links_from_two_pages(make_post: PostF
     assert [item.id for item in from_root.tags] == [item.id for item in from_deep.tags]
     assert from_root.tags[0].url == "index->blog/tag/alpha"
     assert from_deep.tags[0].url == "contents/post->blog/tag/alpha"
+
+
+def test_cached_axis_rows_key_covers_the_ordering_parameters(make_post: PostFactory) -> None:
+    """Memoisation must not latch the ordering of whichever call came first."""
+    index = _index_with_two_tags(make_post)
+    builder = MagicMock()
+
+    ascending = _cached_axis_rows(
+        index, builder=builder, axis=TaxonomyAxis.TAG, root="blog", reverse=False, sort_by_label=True
+    )
+    descending = _cached_axis_rows(
+        index, builder=builder, axis=TaxonomyAxis.TAG, root="blog", reverse=True, sort_by_label=True
+    )
+
+    assert [row.id for row in ascending] == ["alpha", "zebra"]
+    assert [row.id for row in descending] == ["zebra", "alpha"]
 
 
 def test_taxonomy_navigation_computes_rows_once_per_builder(

@@ -53,7 +53,8 @@ class TaxonomyRow:
 # The entry is discarded when the index or archive root changes, and the weak
 # key lets it go when the builder does. Parallel builds fork, so each worker
 # process keeps its own cache.
-_ROW_CACHE: WeakKeyDictionary[Builder, tuple[DomainIndex, str, dict[TaxonomyAxis, tuple[TaxonomyRow, ...]]]] = (
+type _AxisCacheKey = tuple[TaxonomyAxis, bool, bool]
+_ROW_CACHE: WeakKeyDictionary[Builder, tuple[DomainIndex, str, dict[_AxisCacheKey, tuple[TaxonomyRow, ...]]]] = (
     WeakKeyDictionary()
 )
 
@@ -69,13 +70,16 @@ def _cached_axis_rows(
 ) -> tuple[TaxonomyRow, ...]:
     entry = _ROW_CACHE.get(builder)
     if entry is None or entry[0] is not index or entry[1] != root:
-        cached_by_axis: dict[TaxonomyAxis, tuple[TaxonomyRow, ...]] = {}
+        cached_by_axis: dict[_AxisCacheKey, tuple[TaxonomyRow, ...]] = {}
         entry = (index, root, cached_by_axis)
         _ROW_CACHE[builder] = entry
-    cached = entry[2].get(axis)
+    # The ordering parameters belong in the key: the same axis may be asked for
+    # in a different order, and a key without them would latch the first order.
+    key: _AxisCacheKey = (axis, reverse, sort_by_label)
+    cached = entry[2].get(key)
     if cached is None:
         cached = _axis_rows(index, axis=axis, root=root, reverse=reverse, sort_by_label=sort_by_label)
-        entry[2][axis] = cached
+        entry[2][key] = cached
     return cached
 
 
