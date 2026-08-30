@@ -67,6 +67,14 @@ def test_literal_blocks_scroll_within_main_content(make_project: ProjectFactory,
     assert "overflow-y: hidden" in rule
 
 
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_highlight_blocks_scroll_within_main_content(make_project: ProjectFactory, theme: str) -> None:
+    css = _stylesheet(make_project, theme)
+
+    rule = _css_rule(css, ".maatlog-layout-main .highlight")
+    assert "overflow-x: auto" in rule
+
+
 def test_default_lays_out_three_columns(make_project: ProjectFactory) -> None:
     css = _stylesheet(make_project, "maatlog-default")
 

@@ -221,6 +221,10 @@
   overflow-y: hidden;
 }
 
+.maatlog-layout-main .highlight {
+  overflow-x: auto;
+}
+
 .maatlog-nav,
 .maatlog-toc {
   padding: var(--maatlog-space-md, 1rem);

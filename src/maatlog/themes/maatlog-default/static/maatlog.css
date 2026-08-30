@@ -322,6 +322,10 @@ img {
   overflow-y: hidden;
 }
 
+.maatlog-layout-main .highlight {
+  overflow-x: auto;
+}
+
 .maatlog-toc {
   grid-area: toc;
 }
