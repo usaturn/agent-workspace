@@ -94,6 +94,6 @@ Work only on the given review directory and the branch / PR it reviews.
 - You cannot state the reproduction steps for something you put in Fix
 - A finding or review artifact brought in from outside the given review directory, or an uncommitted file, is load-bearing in your plan
 - You are about to implement without the user's explicit go-ahead
-- Your Fix count exceeds the number of Medium-and-above findings in the reviews
+- For a finding placed in Fix / 対応する, you cannot show which of (a)–(d) it satisfies and the evidence
 - A Resolved verdict rests on a working-tree file
 - Hold contains a question about intended behaviour

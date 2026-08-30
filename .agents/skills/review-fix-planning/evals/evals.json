@@ -48,7 +48,8 @@
       "expectations": [
         "Items that only affect third-party themes or downstream users are placed in Skip.",
         "Questions of intended behaviour are placed in Skip, not raised as Hold questions.",
-        "Documentation items are included only when the user named them or they are factually wrong at current HEAD."
+        "Documentation items are included only when the user named them or they are factually wrong at current HEAD.",
+        "Each Fix cites one of conditions (a)-(d); Fix eligibility is not limited by an aggregate severity-count quota."
       ]
     }
   ]
