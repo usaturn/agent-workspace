@@ -398,6 +398,21 @@ def resolved_home_docname(app: Sphinx, config: MaatlogConfig) -> str | None:
     return config.home_docname
 
 
+def collect_post_lists(app: Sphinx, doctree: nodes.document) -> None:
+    """Record docnames embedding ``post_list`` nodes for incremental rewrites.
+
+    Runs on ``doctree-read``: unchanged documents are not re-read on
+    incremental builds, so the domain keeps this set across builds until the
+    document is purged (``clear_doc``) before its next read or replaced by a
+    parallel worker merge.
+    """
+    if next(doctree.findall(post_list), None) is None:
+        return
+    docname = app.env.current_document.docname
+    domain = cast(MaatlogDomain, app.env.get_domain("maatlog"))
+    domain.note_post_list(docname)
+
+
 type ToctreeShape = tuple[tuple[tuple[str, str], ...], bool, int | None, str, bool]
 type HtmlShellFingerprint = tuple[
     tuple[str, ...],
@@ -503,10 +518,13 @@ def commit_html_shell_fingerprint(app: Sphinx, exception: Exception | None) -> N
 def force_home_doc_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
     """Rewrite HTML that embeds the published index, without re-reading sources.
 
-    Home and post pages always rewrite. Other found docs rewrite only when
-    the HTML shell fingerprint — published slugs, taxonomy membership, document
-    titles, and site-wide toctree structure — changed since the last successful
-    full HTML build (compared per builder name and resolved output directory).
+    Home and post pages always rewrite. Pages embedding ``maatlog:post-list``
+    always rewrite too, because cards can change when excerpt or body changes
+    without shifting slugs, membership, titles, or toctrees. Other found docs
+    rewrite only when the HTML shell fingerprint — published slugs, taxonomy
+    membership, document titles, and site-wide toctree structure — changed
+    since the last successful full HTML build (compared per builder name and
+    resolved output directory).
     """
     if not is_full_html_builder(app.builder):
         return []
@@ -515,9 +533,11 @@ def force_home_doc_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
     home_docname = resolved_home_docname(app, config)
     if home_docname is not None:
         docnames[home_docname] = None
-    domain = env.get_domain("maatlog")
+    domain = cast(MaatlogDomain, env.get_domain("maatlog"))
     posts = cast(dict[str, Post], domain.data.get("posts_by_docname", {}))
     for docname in posts:
+        docnames[docname] = None
+    for docname in domain.post_list_docnames():
         docnames[docname] = None
     current = _html_shell_fingerprint(cast(DomainIndex | None, domain.data.get("index")), env)
     setattr(app, "_maatlog_pending_html_shell_fingerprint", current)  # noqa: B010 — dynamic attr on Sphinx, unknown to pyright
@@ -583,6 +603,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("builder-inited", _initialize_html_metadata)
     app.connect("source-read", capture_source, priority=999)
     app.connect("doctree-read", collect_post, priority=100)
+    app.connect("doctree-read", collect_post_lists, priority=101)
     app.connect("env-get-outdated", force_post_docs_outdated_for_feeds)
     app.connect("env-purge-doc", purge_doc)
     app.connect("env-merge-info", merge_info)
@@ -600,7 +621,10 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("build-finished", commit_html_shell_fingerprint)
     return {
         "version": PACKAGE_VERSION,
-        "env_version": 1,
+        # 2: the domain now tracks ``post_list_docnames``. Environments
+        # pickled before the key existed would leave post-list pages stale,
+        # so force one full rebuild to repopulate the tracking set.
+        "env_version": 2,
         "parallel_read_safe": True,
         # parallel_write_safe: archive HTML is produced only via main-process
         # html-collect-pages (Sphinx write/finish), not worker writers.
