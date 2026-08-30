@@ -1,6 +1,6 @@
 ---
 name: review-fix-planning
-description: Use when handed a directory of review results (e.g. `reviews/<branch>/`, `docs/reviews/main/`) and asked for a fix plan, a disposition for the findings, or which findings to act on — including requests like "read the reviews and plan the fixes", "only pick up the valid findings", or "consolidate these multi-model reviews"
+description: Use when handed a directory of review results (e.g. `reviews/BRANCH/`, `docs/reviews/main/`) and asked for a fix plan, a disposition for the findings, or which findings to act on — including requests like "read the reviews and plan the fixes", "only pick up the valid findings", or "consolidate these multi-model reviews"
 ---
 
 # Review Fix Planning
@@ -11,7 +11,7 @@ Select only the findings that are still alive at the current HEAD, then reach a 
 
 ## Procedure
 
-Create a TodoWrite task per item before starting.
+Create one task per procedure item using the runtime's plan/todo facility (for Codex, use `update_plan`) before starting.
 
 1. **Fix the scope** — read every file under the given review directory. Record the target HEAD stated at the top of each. Multiple generations of HEAD are the norm.
 2. **Identify the current HEAD** — confirm the tip of the reviewed branch / PR with `git` / `gh`.
