@@ -17,6 +17,12 @@
         "repo": "anthropics/skills"
       }
     },
+    "claude-plugins-official": {
+      "source": {
+        "source": "github",
+        "repo": "anthropics/claude-plugins-official"
+      }
+    },
     "addy-web-quality-skills": {
       "source": {
         "source": "github",
