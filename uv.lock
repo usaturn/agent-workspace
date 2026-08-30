@@ -176,6 +176,7 @@ dev = [
     { name = "pytest" },
     { name = "ruff" },
     { name = "sphinx-autobuild" },
+    { name = "wabun-rst-ulint" },
 ]
 
 [package.metadata]
@@ -191,6 +192,7 @@ dev = [
     { name = "pytest" },
     { name = "ruff" },
     { name = "sphinx-autobuild" },
+    { name = "wabun-rst-ulint" },
 ]
 
 [[package]]
@@ -630,6 +632,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/f2/0f/3f86e61397dd33bf2ccf28188c40db6a740658aeebbbf6e7dbc101a1f487/uvicorn-0.52.4.tar.gz", hash = "sha256:73acfee47a0b133c5de13d219492d62d8a31e935f4fe6e41a232451a15379f86", size = 100627, upload-time = "2026-08-19T06:27:41.821Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f1/79/4a20b54ab0491485ccd8c077db2d39187c7f12b3e15485d38a7be37c81b4/uvicorn-0.52.4-py3-none-any.whl", hash = "sha256:f86e41a149d7d05a9969337e3946a9c171c06a5d42680896daaba624aeac8da1", size = 79871, upload-time = "2026-08-19T06:27:40.36Z" },
+]
+
+[[package]]
+name = "wabun-rst-ulint"
+version = "0.0.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "docutils" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/45/e6/103f3aaded6ccac9e7e91ea04fafe9f620a92f52bccd9162b6fc8ab65faa/wabun_rst_ulint-0.0.1.tar.gz", hash = "sha256:c4df9fe3679288993f040a5558b99d9bd59a0b1754096293145e2e15ffc74b6d", size = 46868, upload-time = "2026-08-30T07:15:31.409Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/08/4e/529e2236a7780204feafe6f33ccec3bc219914ee9ffc6bcc204d27c492fb/wabun_rst_ulint-0.0.1-py3-none-any.whl", hash = "sha256:5a0b45b8ca24d6ac8391fbd18fe6b21dcab7f97d2d0f910c597f4de65d7a9d20", size = 55948, upload-time = "2026-08-30T07:15:30.254Z" },
 ]
 
 [[package]]

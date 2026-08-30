@@ -145,6 +145,8 @@ docs_draft/
 # （/workspaces/ は devcontainer で root 所有・書き込み不可のため、
 #  親ディレクトリではなくリポジトリ直下にこのディレクトリを作成する）
 /.worktrees/
+# Claude Code のネイティブ worktree ツール（EnterWorktree）の配置先
+/.claude/worktrees/
 
 # Outside-Git restructure backups (never track)
 /.restructure-backup/

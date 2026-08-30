@@ -92,8 +92,8 @@
   {%- include "maatlog/components/pagination.html" -%}
   {%- endblock maatlog_pagination -%}
 
-  {%- block maatlog_sidebar -%}
-  {%- include "maatlog/components/sidebar.html" -%}
-  {%- endblock maatlog_sidebar -%}
+  {#- The sidebar now lives in the layout's left column (Theme API 1.2).
+      The block stays because it is a required block of the contract. -#}
+  {%- block maatlog_sidebar -%}{%- endblock maatlog_sidebar -%}
 </article>
 {%- endblock body -%}

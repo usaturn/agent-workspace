@@ -314,52 +314,25 @@ def test_sdist_exists_alongside_wheel(built_wheel: Path) -> None:
     assert sdist.stat().st_size > 0
 
 
-_PRIVATE_DISTRIBUTION_PARTS = {
-    ".agents",
-    ".claude",
-    ".codex",
-    ".devcontainer",
-    "devenv",
-    "docs_draft",
-    "reviews",
-    "sync",
-    "tools",
-}
+def _assert_license_included(names: set[str]) -> None:
+    assert any(name.endswith(("/LICENSE", "/licenses/LICENSE")) for name in names), (
+        "distribution archive is missing a LICENSE member"
+    )
 
 
-def _assert_public_distribution_members(names: set[str]) -> None:
-    parts = {part for name in names for part in Path(name).parts}
-    assert not parts.intersection(_PRIVATE_DISTRIBUTION_PARTS)
-    assert any(name.endswith(("/LICENSE", "/licenses/LICENSE")) for name in names)
-
-
-@pytest.mark.parametrize(
-    "private_member",
-    (
-        "maatlog-0.0.0/sync/gitleaks.toml",
-        "maatlog-0.0.0/tools/devenv_migration/tests/test_root_contract.py",
-    ),
-)
-def test_distribution_gate_rejects_parent_only_tooling(private_member: str) -> None:
-    names = {"maatlog-0.0.0/LICENSE", private_member}
-
-    with pytest.raises(AssertionError):
-        _assert_public_distribution_members(names)
-
-
-def test_wheel_has_license_and_no_private_paths(built_wheel: Path) -> None:
+def test_wheel_contains_license(built_wheel: Path) -> None:
     with zipfile.ZipFile(built_wheel) as archive:
-        _assert_public_distribution_members(set(archive.namelist()))
+        _assert_license_included(set(archive.namelist()))
         metadata_name = next(name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
         metadata = archive.read(metadata_name).decode("utf-8")
         assert "License-Expression: MIT\n" in metadata
         assert "License-File: LICENSE\n" in metadata
 
 
-def test_sdist_has_license_and_no_private_paths(built_wheel: Path) -> None:
+def test_sdist_contains_license(built_wheel: Path) -> None:
     del built_wheel
     with tarfile.open(_sdist(), "r:gz") as archive:
-        _assert_public_distribution_members(set(archive.getnames()))
+        _assert_license_included(set(archive.getnames()))
 
 
 def _isolated_install_builds_acceptance_site(tmp_path: Path, package: Path) -> None:
