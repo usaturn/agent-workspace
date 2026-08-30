@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 SETTINGS_PATH = REPOSITORY_ROOT / ".claude" / "settings.json"
 
 # Claude Code に組み込みで、登録を要しないマーケットプレイス。
