@@ -35,7 +35,7 @@ description: ".rst ファイルを作成する際に必須のスキル。「ド�
    - ``sentence-breaks``: 句点直後の改行と、テキストブロック末尾の句点省略
    - ``heading-width``: セクションタイトルの下線・上下線の表示幅。先行修正で幅が変わりうるため **必ず最後**。
      ``--backup-suffix .bak`` で書き換え前を ``<対象ファイル>.bak`` に残す
-     （ ``docs_draft/`` と ``*.bak*`` は ``.gitignore`` 済）
+     （ ``docs_draft/`` と ``*.bak`` は ``.gitignore`` 済）
 
 ## ドキュメントの種類と選択基準
 
