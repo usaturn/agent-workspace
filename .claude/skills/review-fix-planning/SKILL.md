@@ -1,7 +1,7 @@
 ---
 name: review-fix-planning
-description: レビュー結果が格納されたディレクトリ（例 `reviews/<ブランチ名>/`、`docs/reviews/main/`）を渡されて、修正計画・対応方針・指摘の取捨選択を求められたときに使う。「レビュー結果を確認して修正計画をたてて」「妥当な指摘だけ拾って直したい」「指摘のどれに対応するか決めたい」「複数モデルのレビューをまとめて」などの依頼が該当する
-allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(uv run *), Bash(./scripts/ci/*), Write(docs_draft/superpowers/**), Edit(docs_draft/superpowers/**)
+description: レビュー結果が格納されたディレクトリ（例 `reviews/ブランチ名/`、`docs/reviews/main/`）を渡されて、修正計画・対応方針・指摘の取捨選択を求められたときに使う。「レビュー結果を確認して修正計画をたてて」「妥当な指摘だけ拾って直したい」「指摘のどれに対応するか決めたい」「複数モデルのレビューをまとめて」などの依頼が該当する
+allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(test *), Bash(uv run *), Bash(./scripts/ci/*), Write(docs_draft/superpowers/**), Edit(docs_draft/superpowers/**)
 ---
 
 # レビュー指摘の選別と修正計画
@@ -14,11 +14,20 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(uv run *),
 
 各項目を TodoWrite のタスクにしてから開始する。
 
-1. **範囲を固定する** — 指定されたレビューディレクトリ配下の全ファイルを読む。各ファイル冒頭の「対象 HEAD」を記録する。複数世代が混在するのが普通である。
+1. **範囲を固定する** — 指定されたレビューディレクトリ配下の全ファイルを読む。各ファイル冒頭の「対象 HEAD」を記録する。複数世代が混在するのが普通である。レビュー成果物は gitignore 対象で未コミットのことがある（本リポジトリの `reviews/` がそうである）が、指定ディレクトリ内であれば Git の追跡状態にかかわらず正規の入力である。
 2. **現行 HEAD を特定する** — レビュー対象のブランチ／PR の現在の先端を `git` / `gh` で確認する。
-3. **各指摘を現行 HEAD の「コミット済み」内容で検証する** — `git show <HEAD>:<path>` で読む。挙動の指摘は `git worktree add --detach <HEAD>` で隔離した作業場所を作って再現を試みる。再現しないものは「解消済み」に落とす。
+3. **各指摘を現行 HEAD の「コミット済み」内容で検証する** — `git show <HEAD>:<path>` で読む。指摘された path の `REVIEWED_HEAD` にある committed source/test blob は検証根拠として許可する。挙動の指摘は、path と reviewed HEAD を別引数にした隔離 worktree で再現する:
 
-   **working tree のファイルを検証の根拠にしない。** 手元の作業ツリーには誰かの未コミット変更が入っていることがあり、「もう直っている」という誤判定を生む。実際にこの誤判定は起きている。
+   ```bash
+   REPRO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-fix-planning.XXXXXX")"
+   WT="$REPRO_ROOT/worktree"
+   git -C "$MAIN_ROOT" worktree add --detach "$WT" "$REVIEWED_HEAD"
+   test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$MAIN_ROOT" rev-parse "$REVIEWED_HEAD^{commit}")"
+   ```
+
+   `WT` はメイン checkout 外の一意な一時 path とする。SHA が一致しなければその worktree を根拠に使わず停止する。再現しないものは「解消済み」に落とす。
+
+   **検証対象の source/test を working tree のファイルから読まない。** 手元の作業ツリーには誰かの未コミット変更が入っていることがあり、「もう直っている」という誤判定を生む。実際にこの誤判定は起きている。これは検証根拠の制約であり、入力であるレビュー成果物の読み取りには適用しない。
 4. **下記「分類の契約」に従って全指摘を 4 区分に振り分ける。**
 5. **`superpowers:brainstorming` を呼ぶ** — 選別結果を持って経路（spike / bounded / architectural）を判定させ、その経路の作法で設計を詰める。
 6. **Spec を書く** — 経路に関わらず必ず書く（下記「Spec は経路に関わらず必須」）。
@@ -71,7 +80,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(uv run *),
 |---|---|
 | 「bounded だから Spec は要らない」 | ユーザ指示がスキルに優先する。3 経路すべてで書く |
 | 「計画を全文提示したので承認は不要」 | 提示は承認ではない。明示的な「進めて」を待つ |
-| 「ドキュメント 1 行なら過剰対応ではない」 | ドキュメントも対応。(a)〜(c) を満たさなければ「対応しない」 |
+| 「ドキュメント 1 行なら過剰対応ではない」 | ドキュメントも対応。(a)〜(d) を満たさなければ「対応しない」 |
 | 「要設計判断だがテストを 1 本足すだけなら」 | テスト追加も対応。判断が要るなら判断を仰ぐ |
 | 「別 worktree に既に差分があったので活かす」 | 誰の何か分からない差分は範囲外。指定された範囲だけを見る |
 | 「4 モデルが指摘しているので当然対応する」 | 票数ではなく現行 HEAD での再現が根拠 |
@@ -84,8 +93,8 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(uv run *),
 
 - Spec ファイルのパスを言えない
 - 「対応する」に入れた項目の再現手順を言えない
-- レビューディレクトリ外のファイルを計画の根拠にしている
+- 指定 review directory 外から持ち込んだ finding / review artifact、または未コミットの source/test ファイルが検証根拠になっている（指定 review directory 内のレビュー成果物は追跡状態にかかわらず正規の入力である）
 - ユーザの「進めて」を受け取らないまま実装を始めようとしている
-- 「対応する」件数がレビューの Medium 以上の件数を超えている
+- Fix / 対応する に置いた finding ごとに、(a)〜(d) のどれを満たすかと根拠を示せない
 - 「解消済み」の根拠が working tree のファイルである
 - 判断保留に仕様・設計の質問が入っている

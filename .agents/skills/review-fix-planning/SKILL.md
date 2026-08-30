@@ -1,6 +1,6 @@
 ---
 name: review-fix-planning
-description: Use when handed a directory of review results (e.g. `reviews/<branch>/`, `docs/reviews/main/`) and asked for a fix plan, a disposition for the findings, or which findings to act on — including requests like "read the reviews and plan the fixes", "only pick up the valid findings", or "consolidate these multi-model reviews"
+description: Use when handed a directory of review results (e.g. `reviews/BRANCH/`, `docs/reviews/main/`) and asked for a fix plan, a disposition for the findings, or which findings to act on — including requests like "read the reviews and plan the fixes", "only pick up the valid findings", or "consolidate these multi-model reviews"
 ---
 
 # Review Fix Planning
@@ -11,13 +11,22 @@ Select only the findings that are still alive at the current HEAD, then reach a 
 
 ## Procedure
 
-Create a TodoWrite task per item before starting.
+Create one task per procedure item using the runtime's plan/todo facility (for Codex, use `update_plan`) before starting.
 
-1. **Fix the scope** — read every file under the given review directory. Record the target HEAD stated at the top of each. Multiple generations of HEAD are the norm.
+1. **Fix the scope** — read every file under the given review directory. Record the target HEAD stated at the top of each. Multiple generations of HEAD are the norm. Review artifacts are often gitignored and uncommitted (this repository's `reviews/` is), but anything inside the given directory is valid input regardless of its Git tracking state.
 2. **Identify the current HEAD** — confirm the tip of the reviewed branch / PR with `git` / `gh`.
-3. **Verify each finding against COMMITTED content at the current HEAD** — read with `git show <HEAD>:<path>`. For behavioural findings, reproduce inside an isolated `git worktree add --detach <HEAD>`. Anything that does not reproduce drops to "resolved".
+3. **Verify each finding against COMMITTED content at the current HEAD** — read with `git show <HEAD>:<path>`. A committed source or test blob at `REVIEWED_HEAD` for a cited path is valid verification evidence. For behavioural findings, reproduce in an isolated worktree whose path and reviewed HEAD are separate arguments:
 
-   **Never base verification on working-tree files.** A working tree may carry someone's uncommitted changes and will produce false "already fixed" verdicts. This misjudgement has actually occurred.
+   ```bash
+   REPRO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-fix-planning.XXXXXX")"
+   WT="$REPRO_ROOT/worktree"
+   git -C "$MAIN_ROOT" worktree add --detach "$WT" "$REVIEWED_HEAD"
+   test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$MAIN_ROOT" rev-parse "$REVIEWED_HEAD^{commit}")"
+   ```
+
+   `WT` is a unique temporary path outside the main checkout. If the SHA does not match, stop and do not use that worktree as evidence. Anything that does not reproduce drops to "resolved".
+
+   **Never read the source/test under verification from working-tree files.** A working tree may carry someone's uncommitted changes and will produce false "already fixed" verdicts. This misjudgement has actually occurred. This constrains verification evidence only; it does not apply to reading the review artifacts that are the input.
 4. **Sort every finding into the four buckets below.**
 5. **Invoke `superpowers:brainstorming`** — bring the triage to it, let it classify the path (spike / bounded / architectural), and work the design in that path's style.
 6. **Write the Spec** — always, whatever the path (see below).
@@ -83,8 +92,8 @@ Work only on the given review directory and the branch / PR it reviews.
 
 - You cannot state the Spec's path
 - You cannot state the reproduction steps for something you put in Fix
-- A file outside the review directory is load-bearing in your plan
+- A finding or review artifact brought in from outside the given review directory, or an uncommitted source/test file, is load-bearing as verification evidence (review artifacts inside the given directory are valid input whatever their tracking state)
 - You are about to implement without the user's explicit go-ahead
-- Your Fix count exceeds the number of Medium-and-above findings in the reviews
+- For a finding placed in Fix / 対応する, you cannot show which of (a)–(d) it satisfies and the evidence
 - A Resolved verdict rests on a working-tree file
 - Hold contains a question about intended behaviour
