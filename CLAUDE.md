@@ -15,7 +15,7 @@ Python のドキュメント生成ツール Sphinx のブログ拡張 MaatLog
 - `docs_draft/` 配下はドラフトドキュメントである為、指定があった時以外は勝手に読み込んではいけない
 - エージェントは自動でデプロイ／プロビジョニングせず、必ず人間が実行する
 - 指示された時以外に勝手に git commit しない
-- スキル: superpowers で作成する Spec ファイル, Plan ファイルは `$MAIN_ROOT/docs_draft/superpowers` 配下に配置する
+- スキル: superpowers で作成する Spec ファイル, Plan ファイルは `$MAIN_ROOT/docs_draft/superpowers` 配下に配置する。`docs_draft/` は `.gitignore` 対象のため、これらは履歴に残らない(= **コミットしない**)。superpowers 標準の保存先 `docs/superpowers/` は使用しない。形式は Markdown (`.md`) とする
 - スキル: superpowers:executing-plans, superpowers:subagent-driven-development でリポジトリを更新する際は、worktree で作業し commit を許可する
 - ローカルに `main` ブランチを作成しない
 - 正とするブランチは常に `origin/main`
