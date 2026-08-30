@@ -1,0 +1,41 @@
+{
+  "skill_name": "documentation-writer",
+  "evals": [
+    {
+      "id": 0,
+      "name": "cato-security-features",
+      "prompt": "Cato Cloud のセキュリティ機能（SASE / SSE の各機能：FWaaS, SWG, IPS, CASB, DLP, ZTNA など）を解説する .rst ドキュメントを作成せよ。各機能が何を担うか、どう連携するかが分かるようにすること。",
+      "expected_output": "docs_draft/ 配下に解説書 .rst。機能名の列挙は箇条書き/list-table で整理され、地の文の一文あたり読点は3つ以下。",
+      "files": [],
+      "assertions": [
+        "本文の地の文で、一文あたりの読点「、」が3つ以下である（count_commas.py で違反0件）",
+        "4つ以上の語句を列挙する箇所は箇条書き（または list-table）に分解されている",
+        "RST 基本構造を満たす（先頭リファレンスラベル、概要セクション、末尾に単独『以上』）"
+      ]
+    },
+    {
+      "id": 1,
+      "name": "entra-auth-arch",
+      "prompt": "Entra ID と Cato Mobile の認証連携アーキテクチャを解説する .rst ドキュメントを作成せよ。認証フローの登場要素と処理の流れが分かるようにすること。",
+      "expected_output": "docs_draft/ 配下に解説書 .rst。節の接続で長くなりがちな文が複数文に分割され、地の文の一文あたり読点は3つ以下。",
+      "files": [],
+      "assertions": [
+        "本文の地の文で、一文あたりの読点「、」が3つ以下である（count_commas.py で違反0件）",
+        "節の接続で読点が増えそうな箇所は複数の文に分割されている",
+        "RST 基本構造を満たす（先頭リファレンスラベル、概要セクション、末尾に単独『以上』）"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "split-tunnel",
+      "prompt": "Split Tunnel の動作と、利点・注意点を解説する .rst ドキュメントを作成せよ。どのトラフィックがトンネルを通り、どれが直接出るのかが分かるようにすること。",
+      "expected_output": "docs_draft/ 配下に解説書 .rst。利点・注意点が箇条書きで整理され、地の文の一文あたり読点は3つ以下。",
+      "files": [],
+      "assertions": [
+        "本文の地の文で、一文あたりの読点「、」が3つ以下である（count_commas.py で違反0件）",
+        "利点・注意点の複数項目は箇条書きで整理されている",
+        "RST 基本構造を満たす（先頭リファレンスラベル、概要セクション、末尾に単独『以上』）"
+      ]
+    }
+  ]
+}
