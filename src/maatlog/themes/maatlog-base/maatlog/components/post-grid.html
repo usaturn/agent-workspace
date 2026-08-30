@@ -6,7 +6,7 @@
 {%- if featured -%}
 <div class="maatlog-post-featured">
   {%- for card in cards[:featured] -%}
-  {%- with card=card, card_variant="featured" -%}
+  {%- with card=card, card_variant="featured", card_anchor=card.slug -%}
   {%- include "maatlog/components/post-card.html" -%}
   {%- endwith -%}
   {%- endfor -%}
@@ -16,7 +16,7 @@
 {%- endif -%}
 {%- endif -%}
 {%- for card in cards[featured:] -%}
-{%- with card=card -%}
+{%- with card=card, card_anchor=card.slug -%}
 {%- include "maatlog/components/post-card.html" -%}
 {%- endwith -%}
 {%- endfor -%}

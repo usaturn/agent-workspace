@@ -168,10 +168,12 @@ maatlog-tags: [missing]
     page = result.html("index.html")
     assert page.select_one(".maatlog-post-list") is not None
     assert page.select(".maatlog-post-list .maatlog-post-card") == []
-    # Empty list must not disclose unpublished posts (draft matches the filter tag).
+    # Empty list must not disclose unpublished posts, neither as listing cards
+    # nor as a title anywhere on the page (draft matches the filter tag).
+    assert page.select('.maatlog-post-card[data-slug="draft-secret"]') == []
     lower = page.text.lower()
-    assert "draft secret" not in lower
     assert "draft-secret" not in lower
+    assert "draft secret" not in lower
     assert "unpublished" not in lower
 
 
@@ -475,3 +477,44 @@ def test_post_card_render_failure_warns_and_falls_back(
     assert warnings.count("theme.post-card-render-failed") == 1
     html = (Path(app.outdir) / "index.html").read_text(encoding="utf-8")
     assert 'class="maatlog-post-card"' in html
+
+
+@pytest.mark.parametrize("feeds", [False, True], ids=["feeds-off", "feeds-on"])
+def test_post_list_page_rewritten_when_scheduled_post_publishes(make_project: ProjectFactory, feeds: bool) -> None:
+    """Issue #32: post-list pages must follow publication changes incrementally.
+
+    The listing page must not be the scheduled post's direct toctree parent
+    (``nav.rst`` is): Sphinx rewrites direct toctree parents of changed docs
+    via ``files_to_rebuild``, which would mask a missing ``env-get-updated``
+    entry for the listing page itself.
+    """
+    files = {
+        "listing.rst": "Posts\n=====\n\n.. maatlog:post-list::\n",
+        "nav.rst": "Nav\n===\n\n.. toctree::\n\n   scheduled\n",
+        "scheduled.md": """---
+maatlog-post: true
+maatlog-slug: future-post
+maatlog-published-at: 2026-08-01T12:00:00Z
+maatlog-tags: [secret]
+---
+# Future Post
+
+Scheduled body.
+""",
+    }
+    project = make_project(
+        files=files,
+        source_date_epoch="1782864000",  # 2026-07-01 — before publication
+        config={"maatlog_generate_feeds": feeds, "maatlog_timezone": "UTC"},
+    )
+    first = project.build(reuse_environment=False)
+    first_page = first.html("listing.html")
+    assert first_page.select(".maatlog-post-list .maatlog-post-card") == []
+    assert not first.path("blog/tag/secret.html").exists()
+
+    project.source_date_epoch = "1786752000"  # 2026-08-15 — after publication
+    second = project.build(reuse_environment=True)
+    second_page = second.html("listing.html")
+    assert second_page.select(".maatlog-post-list .maatlog-post-card") != []
+    assert second_page.select_one(".maatlog-post-card [href='blog/tag/secret.html']") is not None
+    assert second.path("blog/tag/secret.html").exists()

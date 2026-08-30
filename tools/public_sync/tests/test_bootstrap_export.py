@@ -11,7 +11,8 @@ import tools.public_sync.operations as operations
 from tools.public_sync.git import RepositoryError
 from tools.public_sync.model import ExitCode, Manifest
 from tools.public_sync.operations import prepare_bootstrap_export
-from tools.public_sync.safety import ScannerUnavailableError
+from tools.public_sync.safety import ScannerUnavailableError, SecretLeakError
+from tools.public_sync.snapshot import UnsafeEntryError
 from tools.public_sync.tests.conftest import RepoPair
 
 
@@ -266,26 +267,28 @@ def test_bootstrap_rejects_non_git_directory(
     destination = tmp_path / "plain"
     destination.mkdir()
 
-    with pytest.raises(RepositoryError, match="not a Git repository"):
+    with pytest.raises(RepositoryError, match=r"not a Git repository: .* \(fatal: not a git repository"):
         prepare_bootstrap_export(repo_pair.parent, destination.resolve(), manifest)
 
     assert fake_scanner.paths == []
 
 
+@pytest.mark.parametrize("error_type", [ScannerUnavailableError, SecretLeakError])
 def test_bootstrap_reports_modified_destination_after_scanner_failure(
     repo_pair: RepoPair,
     manifest: Manifest,
     unborn_public: Path,
     monkeypatch: pytest.MonkeyPatch,
+    error_type: type[RuntimeError],
 ) -> None:
     _seed_parent_shared(repo_pair)
 
-    def unavailable(*_args: object, **_kwargs: object) -> None:
-        raise ScannerUnavailableError("gitleaks unavailable")
+    def failing_scan(*_args: object, **_kwargs: object) -> None:
+        raise error_type("gitleaks reported a problem")
 
-    monkeypatch.setattr(operations, "scan_generated_tree", unavailable)
+    monkeypatch.setattr(operations, "scan_generated_tree", failing_scan)
 
-    with pytest.raises(ScannerUnavailableError, match="destination left modified.*clean unborn"):
+    with pytest.raises(error_type, match="destination left modified.*clean unborn"):
         prepare_bootstrap_export(repo_pair.parent, unborn_public.resolve(), manifest)
 
     assert repo_pair.git(unborn_public, "status", "--porcelain")
@@ -322,3 +325,92 @@ def test_bootstrap_cli_maps_parent_head_failure_to_environment(
     assert exit_code is ExitCode.ENVIRONMENT
     assert captured.out == ""
     assert "git rev-parse HEAD failed" in captured.err
+    assert "bootstrap destination left modified" in captured.err
+
+
+def test_bootstrap_reports_modified_destination_on_parity_failure(
+    repo_pair: RepoPair,
+    manifest: Manifest,
+    unborn_public: Path,
+    fake_scanner: FakeScanner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_parent_shared(repo_pair)
+
+    # pyright: ignore[reportPrivateUsage] -- accessing private _stage_shared_roots for parity test
+    stage_shared_roots = operations._stage_shared_roots  # pyright: ignore[reportPrivateUsage]
+
+    def corrupt_after_stage(worktree: Path, shared_roots: tuple[PurePosixPath, ...]) -> None:
+        stage_shared_roots(worktree, shared_roots)
+        (worktree / "README.rst").write_text("corrupted after staging\n")
+
+    monkeypatch.setattr(operations, "_stage_shared_roots", corrupt_after_stage)
+
+    with pytest.raises(RepositoryError, match="parity failed.*destination left modified.*clean unborn"):
+        prepare_bootstrap_export(repo_pair.parent, unborn_public.resolve(), manifest)
+
+    assert fake_scanner.paths == []
+
+
+@pytest.mark.parametrize("error_type", [UnsafeEntryError, OSError])
+def test_bootstrap_reports_modified_destination_after_materialize_failure(
+    repo_pair: RepoPair,
+    manifest: Manifest,
+    unborn_public: Path,
+    fake_scanner: FakeScanner,
+    monkeypatch: pytest.MonkeyPatch,
+    error_type: type[Exception],
+) -> None:
+    _seed_parent_shared(repo_pair)
+
+    def failing_materialize(*_args: object, **_kwargs: object) -> None:
+        raise error_type("materialize failed mid-write")
+
+    monkeypatch.setattr(operations, "materialize", failing_materialize)
+
+    with pytest.raises(error_type, match="destination left modified.*clean unborn"):
+        prepare_bootstrap_export(repo_pair.parent, unborn_public.resolve(), manifest)
+
+    assert fake_scanner.paths == []
+
+
+def test_bootstrap_rejects_subdirectory_of_repository(
+    repo_pair: RepoPair,
+    manifest: Manifest,
+    tmp_path: Path,
+    fake_scanner: FakeScanner,
+) -> None:
+    _seed_parent_shared(repo_pair)
+    outer = tmp_path / "outer"
+    subprocess.run(
+        ["git", "init", "--initial-branch=main", str(outer)],
+        check=True,
+        capture_output=True,
+    )
+    destination = outer / "subdir"
+    destination.mkdir()
+
+    with pytest.raises(RepositoryError, match="not the repository root"):
+        prepare_bootstrap_export(repo_pair.parent, destination.resolve(), manifest)
+
+    assert fake_scanner.paths == []
+
+
+def test_bootstrap_rejects_bare_repository(
+    repo_pair: RepoPair,
+    manifest: Manifest,
+    tmp_path: Path,
+    fake_scanner: FakeScanner,
+) -> None:
+    _seed_parent_shared(repo_pair)
+    destination = tmp_path / "bare.git"
+    subprocess.run(
+        ["git", "init", "--bare", "--initial-branch=main", str(destination)],
+        check=True,
+        capture_output=True,
+    )
+
+    with pytest.raises(RepositoryError, match="not a Git work tree"):
+        prepare_bootstrap_export(repo_pair.parent, destination.resolve(), manifest)
+
+    assert fake_scanner.paths == []
