@@ -147,7 +147,10 @@ def inject_maatlog_page_context(
     links. Internal post body fragments are persisted to the build-local fragment
     store when feeds are on.
     Template override to ``maatlog/home.html`` or ``maatlog/post.html`` only happens
-    when the selected theme can resolve that template.
+    when the selected theme can resolve that template. When the theme cannot resolve
+    ``maatlog/home.html``, the configured home page renders as a normal page (with
+    the ``maatlog.theme.home-template-missing`` warning) and the archive root's
+    first page carries ``is_home`` instead.
     """
     del templatename, doctree
     config = MaatlogConfig.from_sphinx(app.config)
@@ -190,8 +193,14 @@ def inject_maatlog_page_context(
                 feeds=_archive_discovery_feeds(app, page_axis=None, taxonomy_id=None, label="Posts"),
             )
         )
-        if theme_can_resolve_template(app, HOME_TEMPLATE):
-            return HOME_TEMPLATE
+        return HOME_TEMPLATE
+
+    if (
+        config.home_docname is not None
+        and pagename == config.home_docname
+        and config.home_docname in app.env.found_docs
+        and not theme_can_resolve_template(app, HOME_TEMPLATE)
+    ):
         logger.warning(
             "Theme cannot resolve %r; %r is rendered as a normal page without the post list",
             HOME_TEMPLATE,
@@ -200,7 +209,6 @@ def inject_maatlog_page_context(
             subtype="theme.home-template-missing",
             once=True,
         )
-        return None
 
     post = posts.get(pagename)
 
@@ -390,10 +398,20 @@ def _site_view(app: Sphinx, pagename: str, config: MaatlogConfig) -> SiteView:
 
 
 def resolved_home_docname(app: Sphinx, config: MaatlogConfig) -> str | None:
-    """Return the configured home docname when it exists in the project."""
+    """Return the configured home docname when the site renders it as the blog top.
+
+    ``None`` when home is not configured, the docname does not exist, or the
+    selected theme cannot resolve ``maatlog/home.html``. In the last case the
+    configured page falls back to a normal page (with the
+    ``maatlog.theme.home-template-missing`` warning) and the archive root's
+    first page carries ``is_home`` instead, so exactly one page in the site
+    stays the blog top.
+    """
     if config.home_docname is None:
         return None
     if config.home_docname not in app.env.found_docs:
+        return None
+    if not theme_can_resolve_template(app, HOME_TEMPLATE):
         return None
     return config.home_docname
 

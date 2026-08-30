@@ -263,6 +263,34 @@ def test_theme_without_home_template_warns_and_renders_normal_page(
     assert "Welcome to the blog." in home
 
 
+def test_api11_theme_without_home_template_makes_archive_root_home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Theme API 1.1 without ``home.html``: the archive root takes over as the blog top."""
+    app = _make_app(
+        tmp_path,
+        monkeypatch,
+        config={"maatlog_home_docname": "index"},
+        theme="standalone_11",
+        extensions=("maatlog", "maatlog_theme_fixtures"),
+        label="api11-no-home-template",
+    )
+    app.build()
+    warnings: StringIO = app.__dict__["_maatlog_test_warning_stream"]
+    assert "maatlog.theme.home-template-missing" in warnings.getvalue()
+
+    blog = (Path(app.outdir) / "blog.html").read_text(encoding="utf-8")
+    assert "maatlog-hero" in blog
+
+    home = (Path(app.outdir) / "index.html").read_text(encoding="utf-8")
+    assert "Welcome to the blog." in home
+    assert "maatlog-hero" not in home
+
+    tag = (Path(app.outdir) / "blog" / "tag" / "sphinx.html").read_text(encoding="utf-8")
+    assert "maatlog-hero" not in tag
+
+
 def test_home_updates_after_post_title_changes_incrementally(
     make_project: ProjectFactory,
 ) -> None:

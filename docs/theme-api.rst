@@ -181,7 +181,8 @@ JavaScript は同梱しません
 
 * ``maatlog/home.html`` — ``maatlog_home_docname`` で指定されたページ。テーマが
   これを解決できないとき、MaatLog は ``maatlog.theme.home-template-missing`` を
-  警告し、そのページを通常のページとして描画します
+  警告し、そのページを通常のページとして描画します。このときブログのトップは
+  アーカイブルートの 1 ページ目が引き受け、その ``is_home`` が真になります
 * ``maatlog/components/post-grid.html`` — featured グリッドと通常カード一覧。
   ``cards`` と任意の ``featured_count`` を受け取り、``maatlog`` 名前空間は読みません
 

@@ -5,13 +5,14 @@ from typing import Any, cast
 from unittest.mock import create_autospec
 
 import pytest
+from jinja2 import TemplateNotFound
 from sphinx.application import Sphinx
 from sphinx.config import Config
 from sphinx.environment import BuildEnvironment
 
 import maatlog
 from maatlog.builders import warn_partial_support_once
-from maatlog.config import CONFIG_VALUES, TaxonomyAxis, validate_config
+from maatlog.config import CONFIG_VALUES, MaatlogConfig, TaxonomyAxis, validate_config
 from maatlog.directives import process_post_list_nodes
 from maatlog.extension import (
     collect_archive_pages,
@@ -24,6 +25,7 @@ from maatlog.extension import (
     inject_maatlog_page_context,
     merge_info,
     purge_doc,
+    resolved_home_docname,
 )
 from maatlog.html_metadata import force_post_docs_outdated_for_feeds, prepare_body_fragment_store
 from maatlog.metadata import capture_source, cleanup_sources, collect_post
@@ -221,6 +223,9 @@ def test_force_home_doc_updated_rewrites_posts_and_home(tmp_path: Path) -> None:
             post_list_docnames=lambda: set[str](),
         )
 
+    def get_template(_name: str) -> object:
+        return object()
+
     env = SimpleNamespace(
         found_docs={"index", "scheduled"},
         get_domain=get_domain,
@@ -228,7 +233,11 @@ def test_force_home_doc_updated_rewrites_posts_and_home(tmp_path: Path) -> None:
         tocs={"index": _fake_toc("scheduled")},
     )
     app = SimpleNamespace(
-        builder=SimpleNamespace(name="html", format="html"),
+        builder=SimpleNamespace(
+            name="html",
+            format="html",
+            templates=SimpleNamespace(environment=SimpleNamespace(get_template=get_template)),
+        ),
         config=_extension_config(maatlog_home_docname="index"),
         env=env,
         outdir=tmp_path / "out",
@@ -299,8 +308,16 @@ def test_force_home_doc_updated_rewrites_plain_pages_when_published_index_change
         titles={docname: SimpleNamespace(astext=lambda name=docname: name) for docname in ("about", "index", "keep")},
         tocs=tocs,
     )
+
+    def get_template(_name: str) -> object:
+        return object()
+
     app = SimpleNamespace(
-        builder=SimpleNamespace(name="html", format="html"),
+        builder=SimpleNamespace(
+            name="html",
+            format="html",
+            templates=SimpleNamespace(environment=SimpleNamespace(get_template=get_template)),
+        ),
         config=_extension_config(maatlog_home_docname="index"),
         env=env,
         outdir=tmp_path / "out",
@@ -346,6 +363,35 @@ def test_force_home_doc_updated_skips_non_html_builders() -> None:
     )
 
     assert force_home_doc_updated(cast(Sphinx, app), cast(BuildEnvironment, env)) == []
+
+
+def _app_with_home_template(can_resolve: bool) -> SimpleNamespace:
+    """Build a minimal app for ``resolved_home_docname`` with a stubbed theme loader."""
+
+    def get_template(name: str) -> object:
+        if not can_resolve:
+            raise TemplateNotFound(name)
+        return object()
+
+    return SimpleNamespace(
+        builder=SimpleNamespace(templates=SimpleNamespace(environment=SimpleNamespace(get_template=get_template))),
+        config=_extension_config(maatlog_home_docname="index"),
+        env=SimpleNamespace(found_docs={"index"}),
+    )
+
+
+def test_resolved_home_docname_returns_docname_when_theme_resolves_home_template() -> None:
+    app = _app_with_home_template(can_resolve=True)
+    config = MaatlogConfig.from_sphinx(cast(Config, app.config))
+
+    assert resolved_home_docname(cast(Sphinx, app), config) == "index"
+
+
+def test_resolved_home_docname_is_none_when_theme_lacks_home_template() -> None:
+    app = _app_with_home_template(can_resolve=False)
+    config = MaatlogConfig.from_sphinx(cast(Config, app.config))
+
+    assert resolved_home_docname(cast(Sphinx, app), config) is None
 
 
 def test_commit_html_shell_fingerprint_only_persists_success(tmp_path: Path) -> None:
