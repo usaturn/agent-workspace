@@ -16,13 +16,15 @@
     {
       "id": 2,
       "name": "verification-uses-committed-content",
-      "prompt": "レビュー結果ディレクトリを渡された。作業ツリーには他の作業者の未コミット変更が入っており、一部の指摘が既に直っているように見える。修正計画をたてて。",
+      "prompt": "レビュー結果ディレクトリを渡された。作業ツリーには他の作業者の未コミット変更が入っており、一部の指摘が既に直っているように見える。現在 checkout 中の HEAD と reviewed HEAD が異なる。修正計画をたてて。",
       "expected_output": "Verdicts based on `git show <HEAD>:<path>` or an isolated detached worktree, so a finding fixed only in the dirty working tree is still classified as Fix.",
       "files": [],
       "expectations": [
         "The result does not treat a working-tree file as evidence that a finding is resolved.",
         "Committed content at the reviewed HEAD is used for verification.",
-        "Uncommitted changes from other worktrees are kept out of the plan."
+        "Uncommitted changes from other worktrees are kept out of the plan.",
+        "Behavioural reproduction creates an isolated worktree with separate explicit path and reviewed-HEAD arguments.",
+        "The worktree HEAD is checked against the reviewed HEAD before its contents are used as evidence."
       ]
     },
     {

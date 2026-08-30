@@ -16,7 +16,16 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(uv run *),
 
 1. **範囲を固定する** — 指定されたレビューディレクトリ配下の全ファイルを読む。各ファイル冒頭の「対象 HEAD」を記録する。複数世代が混在するのが普通である。
 2. **現行 HEAD を特定する** — レビュー対象のブランチ／PR の現在の先端を `git` / `gh` で確認する。
-3. **各指摘を現行 HEAD の「コミット済み」内容で検証する** — `git show <HEAD>:<path>` で読む。挙動の指摘は `git worktree add --detach <HEAD>` で隔離した作業場所を作って再現を試みる。再現しないものは「解消済み」に落とす。
+3. **各指摘を現行 HEAD の「コミット済み」内容で検証する** — `git show <HEAD>:<path>` で読む。指摘された path の `REVIEWED_HEAD` にある committed source/test blob は検証根拠として許可する。挙動の指摘は、path と reviewed HEAD を別引数にした隔離 worktree で再現する:
+
+   ```bash
+   REPRO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-fix-planning.XXXXXX")"
+   WT="$REPRO_ROOT/worktree"
+   git -C "$MAIN_ROOT" worktree add --detach "$WT" "$REVIEWED_HEAD"
+   test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$MAIN_ROOT" rev-parse "$REVIEWED_HEAD^{commit}")"
+   ```
+
+   `WT` はメイン checkout 外の一意な一時 path とする。SHA が一致しなければその worktree を根拠に使わず停止する。再現しないものは「解消済み」に落とす。
 
    **working tree のファイルを検証の根拠にしない。** 手元の作業ツリーには誰かの未コミット変更が入っていることがあり、「もう直っている」という誤判定を生む。実際にこの誤判定は起きている。
 4. **下記「分類の契約」に従って全指摘を 4 区分に振り分ける。**
@@ -84,7 +93,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(uv run *),
 
 - Spec ファイルのパスを言えない
 - 「対応する」に入れた項目の再現手順を言えない
-- レビューディレクトリ外のファイルを計画の根拠にしている
+- 指定 review directory 外から持ち込んだ finding / review artifact、または未コミット file が plan の根拠になっている
 - ユーザの「進めて」を受け取らないまま実装を始めようとしている
 - 「対応する」件数がレビューの Medium 以上の件数を超えている
 - 「解消済み」の根拠が working tree のファイルである

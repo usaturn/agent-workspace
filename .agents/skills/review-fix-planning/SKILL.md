@@ -15,7 +15,16 @@ Create a TodoWrite task per item before starting.
 
 1. **Fix the scope** — read every file under the given review directory. Record the target HEAD stated at the top of each. Multiple generations of HEAD are the norm.
 2. **Identify the current HEAD** — confirm the tip of the reviewed branch / PR with `git` / `gh`.
-3. **Verify each finding against COMMITTED content at the current HEAD** — read with `git show <HEAD>:<path>`. For behavioural findings, reproduce inside an isolated `git worktree add --detach <HEAD>`. Anything that does not reproduce drops to "resolved".
+3. **Verify each finding against COMMITTED content at the current HEAD** — read with `git show <HEAD>:<path>`. A committed source or test blob at `REVIEWED_HEAD` for a cited path is valid verification evidence. For behavioural findings, reproduce in an isolated worktree whose path and reviewed HEAD are separate arguments:
+
+   ```bash
+   REPRO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-fix-planning.XXXXXX")"
+   WT="$REPRO_ROOT/worktree"
+   git -C "$MAIN_ROOT" worktree add --detach "$WT" "$REVIEWED_HEAD"
+   test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$MAIN_ROOT" rev-parse "$REVIEWED_HEAD^{commit}")"
+   ```
+
+   `WT` is a unique temporary path outside the main checkout. If the SHA does not match, stop and do not use that worktree as evidence. Anything that does not reproduce drops to "resolved".
 
    **Never base verification on working-tree files.** A working tree may carry someone's uncommitted changes and will produce false "already fixed" verdicts. This misjudgement has actually occurred.
 4. **Sort every finding into the four buckets below.**
@@ -83,7 +92,7 @@ Work only on the given review directory and the branch / PR it reviews.
 
 - You cannot state the Spec's path
 - You cannot state the reproduction steps for something you put in Fix
-- A file outside the review directory is load-bearing in your plan
+- A finding or review artifact brought in from outside the given review directory, or an uncommitted file, is load-bearing in your plan
 - You are about to implement without the user's explicit go-ahead
 - Your Fix count exceeds the number of Medium-and-above findings in the reviews
 - A Resolved verdict rests on a working-tree file
