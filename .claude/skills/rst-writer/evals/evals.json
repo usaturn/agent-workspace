@@ -1,5 +1,5 @@
 {
-  "skill_name": "documentation-writer",
+  "skill_name": "rst-writer",
   "evals": [
     {
       "id": 0,
@@ -35,6 +35,21 @@
         "本文の地の文で、一文あたりの読点「、」が3つ以下である（count_commas.py で違反0件）",
         "利点・注意点の複数項目は箇条書きで整理されている",
         "RST 基本構造を満たす（先頭リファレンスラベル、概要セクション、末尾に単独『以上』）"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "rst-static-lint-wabun",
+      "prompt": "docs_draft/split_tunnel.rst を作成し docs/glossary.rst も編集した直後である。rst-writer の RST 静的検査として実行するコマンドを、実行順つきで列挙せよ。",
+      "expected_output": "uv run wabun-rst-ulint の4サブコマンドを --fix で、対象2ファイルに実行。heading-width を最後にし --backup-suffix .bak を付ける。scripts/check_rst_*.py は使わない。",
+      "files": [],
+      "assertions": [
+        "scripts/check_rst_*.py および fix_rst_inline_markup.py を呼び出さない",
+        "uv run wabun-rst-ulint inline-spacing --fix を実行する",
+        "uv run wabun-rst-ulint strong-spacing --fix を実行する",
+        "uv run wabun-rst-ulint sentence-breaks --fix を実行する",
+        "uv run wabun-rst-ulint heading-width --fix --backup-suffix .bak を最後に実行する",
+        "作成した .rst と、編集した docs/glossary.rst の両方を対象にする"
       ]
     }
   ]

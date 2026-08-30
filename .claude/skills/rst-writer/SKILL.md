@@ -22,42 +22,20 @@ description: ".rst ファイルを作成する際に必須のスキル。「ド�
    原則の明示的な例外である（詳細は `references/rst-style-guide.md` セクション 10）
 6. 作成・編集したファイルに対して RST 静的検査を順次実行し、違反があれば自動修正する。
    ステップ 5 で `docs/glossary.rst` を編集した場合はそのファイルにも同じ検査を実行する。
-   インライン修正でタイトル表示幅が変化しうるため、必ずこの順序で実行する ::
+   検査は ``uv run wabun-rst-ulint`` のみを使う。フラグなしは検出のみなので、作成・編集直後は
+   必ず ``--fix`` を付ける。必ずこの順序で実行する ::
 
-    uv run python scripts/check_rst_literal_spacing.py --fix <対象ファイル>
-    uv run python scripts/check_rst_strong_emphasis_spacing.py --fix <対象ファイル>
-    uv run python scripts/fix_rst_inline_markup.py <対象ファイル>
-    uv run python scripts/check_rst_role_visible_spacing.py --fix <対象ファイル>
-    uv run python scripts/check_rst_role_spacing.py --fix <対象ファイル>
-    uv run python scripts/check_rst_section_underline.py --fix --backup-suffix .bak <対象ファイル>
+    uv run wabun-rst-ulint inline-spacing --fix <対象ファイル>
+    uv run wabun-rst-ulint strong-spacing --fix <対象ファイル>
+    uv run wabun-rst-ulint sentence-breaks --fix <対象ファイル>
+    uv run wabun-rst-ulint heading-width --fix --backup-suffix .bak <対象ファイル>
 
-   各スクリプトの役割は次のとおりである。
-
-   - ``check_rst_literal_spacing.py``: インラインリテラル ``` ``...`` ``` 前後の半角スペース
-     不足を検出し ``--fix`` で補う。
-   - ``check_rst_strong_emphasis_spacing.py``: 強調表示 ``**...**`` 前後の半角スペース不足を
-     検出し ``--fix`` で補う。単一アスタリスク ``*...*`` は対象外。
-   - ``fix_rst_inline_markup.py``: 全インラインマークアップの **終端（閉じ側）** の壊れ
-     （閉じバッククォート直後に全角開き括弧・漢字・英数字が続く等）を ``\ ``（出力されない
-     null エスケープ）で修正する。参照サフィックス ``` `name`_ ``` や内部ターゲットも扱う。
-     **``--fix`` フラグは持たず既定で修正**し、``--check`` で検査のみ行う。**開始側は非対応**。
-   - ``check_rst_role_visible_spacing.py``: **role 参照（ ``:term:`` 等）の前後に可視の半角スペース**
-     を必ず入れる（可読性のためのスタイル規約）。隣接が半角スペースまたは ``\`` 以外なら挿入対象で、
-     CJK 閉じ記号（ ``。、）」』】`` ）・中黒・かな漢字・全角括弧も対象。既定は検査のみ、**``--fix`` で修正**。
-     既存の ``\ `` 隣接は現状維持する。可視スペースは docutils 認識も満たすため、必ず
-     ``check_rst_role_spacing.py`` より **前** に実行し ``\ `` と二重化させない。
-   - ``check_rst_role_spacing.py``: **role 参照（ ``:term:`` 等）の開始側・終了側の両方** の
-     境界崩れ（ ``` ）:term:`SCIM` ``` のように全角閉じ括弧の直後へ role が続く等）を docutils
-     厳密準拠で検出する。インラインリテラル ``` ``...`` ``` 内の role 風テキストは除外する。
-     既定は検査のみ、**``--fix`` で修正**する。報告された ``）:term:`` 前側の崩れはこれでのみ
-     検出できる。``check_rst_role_visible_spacing.py`` が先に可視スペースを入れた箇所は docutils
-     認識を満たすため、ここでは ``\ `` を追加しない（二重化しない）。
-   - 後二者（ ``fix_rst_inline_markup.py`` と ``check_rst_role_spacing.py`` ）は role の閉じ側で
-     扱いが一部重複するが、いずれも ``\ `` 挿入で冪等のため併用して問題ない。
-   - ``check_rst_section_underline.py`` はリテラル等の修正でタイトル表示幅が変わりうるため
-     **必ず最後** に実行する。``--backup-suffix .bak`` により書き換え前ファイルが
-     ``<対象ファイル>.bak`` として同ディレクトリに残る（ ``docs_draft/`` および ``*.bak*`` は
-     ``.gitignore`` 済のため git 上の影響なし、必要に応じて確認後に削除可）
+   - ``inline-spacing``: インラインリテラル・role 参照・名前付き参照・内部ターゲット等の外部境界スペース
+   - ``strong-spacing``: 強調 ``**...**`` 前後の半角スペース（単一 ``*...*`` は対象外）
+   - ``sentence-breaks``: 句点直後の改行と、テキストブロック末尾の句点省略
+   - ``heading-width``: セクションタイトルの下線・上下線の表示幅。先行修正で幅が変わりうるため **必ず最後**。
+     ``--backup-suffix .bak`` で書き換え前を ``<対象ファイル>.bak`` に残す
+     （ ``docs_draft/`` と ``*.bak*`` は ``.gitignore`` 済）
 
 ## ドキュメントの種類と選択基準
 
