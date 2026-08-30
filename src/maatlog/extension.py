@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from docutils import nodes
+from sphinx import addnodes
 from sphinx.application import Sphinx
 from sphinx.config import Config
 from sphinx.environment import BuildEnvironment
@@ -397,10 +398,12 @@ def resolved_home_docname(app: Sphinx, config: MaatlogConfig) -> str | None:
     return config.home_docname
 
 
+type ToctreeShape = tuple[tuple[str, ...], bool, int | None, str]
 type HtmlShellFingerprint = tuple[
     tuple[str, ...],
     tuple[tuple[str, tuple[tuple[str, tuple[str, ...]], ...]], ...],
     tuple[tuple[str, str], ...],
+    tuple[tuple[str, tuple[ToctreeShape, ...]], ...],
 ]
 
 _HTML_SHELL_STATE_FILENAME = "maatlog_html_shell_fingerprints.pickle"
@@ -423,13 +426,39 @@ def _published_index_fingerprint(
     return (slugs, members)
 
 
+def _document_toctree_shapes(env: BuildEnvironment, docname: str) -> tuple[ToctreeShape, ...]:
+    """Shape of every toctree in one document, in document order.
+
+    Captures what ``nav-sidebar.html`` renders: the referenced docnames, whether
+    the toctree is hidden (the left nav passes ``includehidden=False``), and the
+    depth and caption that shape the rendered list.
+    """
+    toc = env.tocs.get(docname)
+    if toc is None:
+        return ()
+    return tuple(
+        (
+            tuple(reference for _, reference in node["entries"]),
+            bool(node.get("hidden", False)),
+            node.get("maxdepth"),
+            node.get("caption") or "",
+        )
+        for node in toc.findall(addnodes.toctree)
+    )
+
+
+def _toctree_fingerprint(env: BuildEnvironment) -> tuple[tuple[str, tuple[ToctreeShape, ...]], ...]:
+    """Site-wide toctree structure, so nav-only edits invalidate plain pages."""
+    return tuple((docname, _document_toctree_shapes(env, docname)) for docname in sorted(env.found_docs))
+
+
 def _html_shell_fingerprint(index: DomainIndex | None, env: BuildEnvironment) -> HtmlShellFingerprint:
-    """Snapshot of what every plain page embeds: posts, taxonomies, and titles."""
+    """Snapshot of what every plain page embeds: posts, taxonomies, titles, toctrees."""
     slugs, members = _published_index_fingerprint(index)
     titles = tuple(
         (docname, env.titles[docname].astext() if docname in env.titles else "") for docname in sorted(env.found_docs)
     )
-    return (slugs, members, titles)
+    return (slugs, members, titles, _toctree_fingerprint(env))
 
 
 def _html_shell_state_key(app: Sphinx) -> tuple[str, str]:
@@ -472,8 +501,9 @@ def force_home_doc_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
     """Rewrite HTML that embeds the published index, without re-reading sources.
 
     Home and post pages always rewrite. Other found docs rewrite only when
-    the HTML shell fingerprint changed since the last successful full HTML
-    build (compared per builder name and resolved output directory).
+    the HTML shell fingerprint — published slugs, taxonomy membership, document
+    titles, and site-wide toctree structure — changed since the last successful
+    full HTML build (compared per builder name and resolved output directory).
     """
     if not is_full_html_builder(app.builder):
         return []

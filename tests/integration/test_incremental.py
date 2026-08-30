@@ -29,6 +29,10 @@ def _nav_taxonomy_hrefs(page: HtmlPage) -> list[str]:
     return [item.get("href", "") for item in page.select(".maatlog-nav .maatlog-taxonomy a")]
 
 
+def _nav_toctree_hrefs(page: HtmlPage) -> list[str]:
+    return [item.get("href", "") for item in page.select(".maatlog-nav-toctree a")]
+
+
 def _rst_post(
     *,
     slug: str,
@@ -207,6 +211,48 @@ def test_incremental_title_change_refreshes_plain_page_toctree(make_project: Pro
 
     assert "New Post Title" in incremental.html("about.html")
     assert "Old Post Title" not in incremental.html("about.html")
+
+
+_TOCTREE_FILES = {
+    "index.rst": "Root\n====\n\n.. toctree::\n\n   about\n   extra\n",
+    "about.rst": "About\n=====\n\nPlain page.\n",
+    "extra.rst": "Extra\n=====\n\nAnother plain page.\n",
+}
+
+
+def test_incremental_toctree_removal_refreshes_plain_page_nav(make_project: ProjectFactory) -> None:
+    """Dropping a document from the master toctree must update untouched pages."""
+    project = make_project(files=_TOCTREE_FILES, config=BASE_CONFIG)
+    first = project.build(reuse_environment=False)
+    assert any(href.endswith("extra.html") for href in _nav_toctree_hrefs(first.html("about.html")))
+
+    project.write("index.rst", "Root\n====\n\n.. toctree::\n\n   about\n")
+    incremental = project.build(reuse_environment=True)
+    incremental_hrefs = _nav_toctree_hrefs(incremental.html("about.html"))
+
+    clean = project.build(reuse_environment=False)
+
+    assert incremental_hrefs == _nav_toctree_hrefs(clean.html("about.html"))
+    assert not any(href.endswith("extra.html") for href in incremental_hrefs)
+
+
+def test_incremental_hidden_toctree_refreshes_plain_page_nav(make_project: ProjectFactory) -> None:
+    """Moving a document into a ``:hidden:`` toctree must update untouched pages."""
+    project = make_project(files=_TOCTREE_FILES, config=BASE_CONFIG)
+    first = project.build(reuse_environment=False)
+    assert any(href.endswith("extra.html") for href in _nav_toctree_hrefs(first.html("about.html")))
+
+    project.write(
+        "index.rst",
+        "Root\n====\n\n.. toctree::\n\n   about\n\n.. toctree::\n   :hidden:\n\n   extra\n",
+    )
+    incremental = project.build(reuse_environment=True)
+    incremental_hrefs = _nav_toctree_hrefs(incremental.html("about.html"))
+
+    clean = project.build(reuse_environment=False)
+
+    assert incremental_hrefs == _nav_toctree_hrefs(clean.html("about.html"))
+    assert not any(href.endswith("extra.html") for href in incremental_hrefs)
 
 
 def test_incremental_fingerprint_is_scoped_to_builder_and_outdir(make_project: ProjectFactory) -> None:

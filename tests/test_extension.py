@@ -196,6 +196,21 @@ def test_inject_preserves_preseeded_maatlog_archive_context_for_non_post() -> No
     assert context["maatlog"]["archive"]["kind"] == "recent"
 
 
+def _fake_toc(*docnames: str, hidden: bool = False) -> SimpleNamespace:
+    """Stand in for ``env.tocs[docname]`` with a single toctree node."""
+    node: dict[str, object] = {
+        "entries": [(None, docname) for docname in docnames],
+        "hidden": hidden,
+        "maxdepth": -1,
+        "caption": None,
+    }
+
+    def findall(_node_type: object) -> list[dict[str, object]]:
+        return [node]
+
+    return SimpleNamespace(findall=findall)
+
+
 def test_force_home_doc_updated_rewrites_posts_and_home(tmp_path: Path) -> None:
     def get_domain(_name: str) -> SimpleNamespace:
         return SimpleNamespace(data={"posts_by_docname": {"scheduled": object(), "index": object()}})
@@ -204,6 +219,7 @@ def test_force_home_doc_updated_rewrites_posts_and_home(tmp_path: Path) -> None:
         found_docs={"index", "scheduled"},
         get_domain=get_domain,
         titles={docname: SimpleNamespace(astext=lambda name=docname: name) for docname in ("index", "scheduled")},
+        tocs={"index": _fake_toc("scheduled")},
     )
     app = SimpleNamespace(
         builder=SimpleNamespace(name="html", format="html"),
@@ -231,10 +247,12 @@ def test_force_home_doc_updated_rewrites_plain_pages_when_published_index_change
     def get_domain(_name: str) -> SimpleNamespace:
         return SimpleNamespace(data=data)
 
+    tocs = {"index": _fake_toc("about", "keep")}
     env = SimpleNamespace(
         found_docs={"about", "index", "keep"},
         get_domain=get_domain,
         titles={docname: SimpleNamespace(astext=lambda name=docname: name) for docname in ("about", "index", "keep")},
+        tocs=tocs,
     )
     app = SimpleNamespace(
         builder=SimpleNamespace(name="html", format="html"),
@@ -256,12 +274,16 @@ def test_force_home_doc_updated_rewrites_plain_pages_when_published_index_change
     fourth = force_home_doc_updated(app, env)
     commit_html_shell_fingerprint(app, None)
     fifth = force_home_doc_updated(app, env)
+    tocs["index"] = _fake_toc("about", "keep", hidden=True)
+    sixth = force_home_doc_updated(app, env)
 
     assert first == ["index", "keep", "about"]
     assert second == ["index", "keep"]
     assert third == ["index", "keep", "about"]
     assert fourth == ["index", "keep", "about"]
     assert fifth == ["index", "keep"]
+    # A toctree-only edit changes the shell as much as a published-index change.
+    assert sixth == ["index", "keep", "about"]
 
 
 def test_force_home_doc_updated_skips_non_html_builders() -> None:
