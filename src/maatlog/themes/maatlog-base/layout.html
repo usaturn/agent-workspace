@@ -1,6 +1,7 @@
-{# MaatLog page shell — banner, one related bar, and a three-column layout.
-   Overrides only ``header``, ``content`` and ``relbar2`` of Sphinx' basic theme.
-   ``relbar1`` is left untouched so the breadcrumb stays under the banner. #}
+{# MaatLog page shell — banner and a three-column layout.
+   Overrides ``header``, ``content``, ``relbar1`` and ``relbar2`` of Sphinx'
+   basic theme. Both Sphinx related bars are blanked; visible navigation is
+   provided by the MaatLog banner, sidebars, post neighbors and pagination. #}
 {%- extends "basic/layout.html" -%}
 
 {%- block header -%}
@@ -31,4 +32,5 @@
 </div>
 {%- endblock content -%}
 
+{%- block relbar1 -%}{%- endblock relbar1 -%}
 {%- block relbar2 -%}{%- endblock relbar2 -%}
