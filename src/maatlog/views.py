@@ -1,4 +1,4 @@
-"""Stable, template-facing view models for the MaatLog Theme API 1.1 context."""
+"""Stable, template-facing view models for the MaatLog Theme API 1.2 context."""
 
 from __future__ import annotations
 
@@ -134,7 +134,7 @@ class NavigationView:
 
 @dataclass(frozen=True, slots=True)
 class MaatlogTemplateContext:
-    api_version: str = "1.1"
+    api_version: str = "1.2"
     page_kind: PageKind = "normal"
     post: PostView | None = None
     posts: tuple[PostCardView, ...] = ()
@@ -151,6 +151,25 @@ def empty_context(site: SiteView | None = None) -> MaatlogTemplateContext:
     if site is None:
         return MaatlogTemplateContext()
     return MaatlogTemplateContext(site=site)
+
+
+def normal_page_context(
+    *,
+    site: SiteView | None = None,
+    taxonomies: TaxonomyNavigationView | None = None,
+    feeds: tuple[FeedLinkView, ...] = (),
+) -> MaatlogTemplateContext:
+    """Return the context for a page that is neither a post, archive, nor home.
+
+    Theme API 1.2 guarantees ``taxonomies`` and ``feeds`` on every full-HTML
+    page so themes can render one site-wide navigation sidebar. ``page_kind``
+    stays ``"normal"``; 1.0 and 1.1 themes simply ignore the extra data.
+    """
+    return MaatlogTemplateContext(
+        site=site if site is not None else SiteView("", None, ""),
+        taxonomies=taxonomies if taxonomies is not None else TaxonomyNavigationView.empty(),
+        feeds=feeds,
+    )
 
 
 def as_template_mapping(context: MaatlogTemplateContext) -> dict[str, Any]:

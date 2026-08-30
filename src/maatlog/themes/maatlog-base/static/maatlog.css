@@ -3,6 +3,10 @@
 :root {
   --maatlog-content-width: 42rem;
   --maatlog-sidebar-width: 16rem;
+  --maatlog-nav-width: 15rem;
+  --maatlog-toc-width: 14rem;
+  --maatlog-banner-background: #ffffff;
+  --maatlog-banner-height: auto;
   --maatlog-space-xs: 0.25rem;
   --maatlog-space-sm: 0.5rem;
   --maatlog-space-md: 1rem;
@@ -167,4 +171,65 @@
 .maatlog-home-archive-link {
   display: inline-block;
   margin-top: var(--maatlog-space-md, 1rem);
+}
+
+/* Page shell. The base theme stacks the regions; maatlog-default lays them out. */
+
+.maatlog-skip-link {
+  position: absolute;
+  left: -9999px;
+}
+
+.maatlog-skip-link:focus {
+  left: var(--maatlog-space-md, 1rem);
+  top: var(--maatlog-space-md, 1rem);
+  z-index: 1;
+  background: var(--maatlog-banner-background, #ffffff);
+  padding: var(--maatlog-space-sm, 0.5rem);
+}
+
+.maatlog-banner {
+  background: var(--maatlog-banner-background, #ffffff);
+  min-height: var(--maatlog-banner-height, auto);
+  padding: var(--maatlog-space-md, 1rem);
+  border-bottom: 1px solid var(--maatlog-color-border, #d0d0d0);
+}
+
+.maatlog-banner-title {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.maatlog-banner-tagline {
+  margin: var(--maatlog-space-xs, 0.25rem) 0 0;
+  color: var(--maatlog-color-muted, #5c5c5c);
+}
+
+/* basic.css floats the document wrapper; the shell owns the layout instead. */
+.maatlog-layout-main .documentwrapper {
+  float: none;
+  width: auto;
+}
+
+.maatlog-layout-main .bodywrapper {
+  margin: 0;
+}
+
+.maatlog-nav,
+.maatlog-toc {
+  padding: var(--maatlog-space-md, 1rem);
+}
+
+.maatlog-nav {
+  max-width: var(--maatlog-nav-width, 15rem);
+}
+
+.maatlog-toc {
+  max-width: var(--maatlog-toc-width, 14rem);
+}
+
+.maatlog-toc-posts {
+  list-style: none;
+  padding: 0;
+  margin: 0;
 }
