@@ -168,12 +168,12 @@ maatlog-tags: [missing]
     page = result.html("index.html")
     assert page.select_one(".maatlog-post-list") is not None
     assert page.select(".maatlog-post-list .maatlog-post-card") == []
-    # Empty list must not disclose unpublished posts as listing cards
-    # (draft matches the filter tag). Site toctree may still show the
-    # unpublished title; that is accepted shell behavior.
+    # Empty list must not disclose unpublished posts, neither as listing cards
+    # nor as a title anywhere on the page (draft matches the filter tag).
     assert page.select('.maatlog-post-card[data-slug="draft-secret"]') == []
     lower = page.text.lower()
     assert "draft-secret" not in lower
+    assert "draft secret" not in lower
     assert "unpublished" not in lower
 
 
