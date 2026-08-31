@@ -39,6 +39,9 @@ dev = [
 testpaths = ["tests"]
 pythonpath = ["tests"]
 addopts = ["--import-mode=importlib"]
+markers = [
+    "browser: requires npm ci and an installed Playwright Chromium browser",
+]
 
 [tool.pyright]
 pythonVersion = "3.14"

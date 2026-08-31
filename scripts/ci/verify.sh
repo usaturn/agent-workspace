@@ -20,10 +20,12 @@ uv sync --locked --all-groups
 
 case "$profile" in
   full)
+    npm ci
     uv run --no-sync pytest -v "${pytest_targets[@]}"
     uv run --no-sync ruff format --check "${quality_targets[@]}"
     uv run --no-sync ruff check "${quality_targets[@]}"
     uv run --no-sync pyright "${quality_targets[@]}"
+    npm run check
     uv build --out-dir dist --clear
     uvx twine check --strict dist/*
     uv run --no-sync pytest tests/acceptance/test_distribution.py -v
@@ -33,11 +35,11 @@ case "$profile" in
     ;;
   minimum)
     uv pip install 'Sphinx==9.1.0' 'myst-parser==5.1.0'
-    uv run --no-sync pytest -v "${pytest_targets[@]}"
+    uv run --no-sync pytest -m "not browser" -v "${pytest_targets[@]}"
     ;;
   latest)
     uv pip install --upgrade Sphinx myst-parser
-    uv run --no-sync pytest -v "${pytest_targets[@]}"
+    uv run --no-sync pytest -m "not browser" -v "${pytest_targets[@]}"
     ;;
   *)
     printf 'unknown verification profile: %s\n' "$profile" >&2

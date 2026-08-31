@@ -5,7 +5,7 @@
   --maatlog-sidebar-width: 16rem;
   --maatlog-nav-width: 15rem;
   --maatlog-toc-width: 14rem;
-  --maatlog-banner-background: #ffffff;
+  --maatlog-banner-background: #fff;
   --maatlog-banner-height: auto;
   --maatlog-space-xs: 0.25rem;
   --maatlog-space-sm: 0.5rem;
@@ -35,7 +35,6 @@
   padding: var(--maatlog-space-md, 1rem);
   color: var(--maatlog-color-text, #1a1a1a);
   overflow-wrap: anywhere;
-  word-break: break-word;
 }
 
 .maatlog-post-header,
@@ -187,7 +186,7 @@ img {
 }
 
 /* Narrow viewport: keep the body as a single column (no horizontal scroll). */
-@media (max-width: 48rem) {
+@media (width <= 48rem) {
   .maatlog-post,
   .maatlog-archive {
     grid-template-columns: minmax(0, 1fr);
@@ -237,7 +236,7 @@ img {
   left: var(--maatlog-space-md, 1rem);
   top: var(--maatlog-space-md, 1rem);
   z-index: 1;
-  background: var(--maatlog-banner-background, #ffffff);
+  background: var(--maatlog-banner-background, #fff);
   padding: var(--maatlog-space-sm, 0.5rem);
 }
 
@@ -264,7 +263,7 @@ img {
   align-items: center;
   justify-content: space-between;
   gap: var(--maatlog-space-md, 1rem);
-  background: var(--maatlog-banner-background, #ffffff);
+  background: var(--maatlog-banner-background, #fff);
   min-height: var(--maatlog-banner-height, auto);
   padding: var(--maatlog-space-md, 1rem) var(--maatlog-space-lg, 2rem);
   border-bottom: 1px solid var(--maatlog-color-border, #d0d0d0);
@@ -283,6 +282,7 @@ img {
   width: auto;
 }
 
+/* stylelint-disable-next-line no-descending-specificity -- focus and banner-link rules have separate duties. */
 .maatlog-banner-title a {
   color: var(--maatlog-color-text, #1a1a1a);
   text-decoration: none;
@@ -300,8 +300,8 @@ img {
   gap: var(--maatlog-space-lg, 2rem);
   align-items: start;
   max-width: calc(
-    var(--maatlog-nav-width, 15rem) + var(--maatlog-content-width, 42rem) +
-      var(--maatlog-toc-width, 14rem) + 4 * var(--maatlog-space-lg, 2rem)
+    var(--maatlog-nav-width, 15rem) + var(--maatlog-content-width, 42rem) + var(--maatlog-toc-width, 14rem) + 4 *
+      var(--maatlog-space-lg, 2rem)
   );
   margin: 0 auto;
   padding: var(--maatlog-space-md, 1rem);
@@ -318,8 +318,7 @@ img {
 
 .maatlog-layout-main pre {
   max-width: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: auto hidden;
 }
 
 .maatlog-layout-main .highlight {
@@ -344,7 +343,7 @@ img {
 }
 
 /* Medium: drop the third column; the page TOC moves above the content. */
-@media (max-width: 64rem) {
+@media (width <= 64rem) {
   .maatlog-layout {
     grid-template-columns: var(--maatlog-nav-width, 15rem) minmax(0, 1fr);
     grid-template-areas:
@@ -360,7 +359,7 @@ img {
 }
 
 /* Narrow: one column. The page TOC comes first, site navigation last. */
-@media (max-width: 48rem) {
+@media (width <= 48rem) {
   .maatlog-layout {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas:

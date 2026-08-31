@@ -63,8 +63,7 @@ def test_literal_blocks_scroll_within_main_content(make_project: ProjectFactory,
 
     rule = _css_rule(css, ".maatlog-layout-main pre")
     assert "max-width: 100%" in rule
-    assert "overflow-x: auto" in rule
-    assert "overflow-y: hidden" in rule
+    assert "overflow: auto hidden" in rule
 
 
 @pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
@@ -93,8 +92,15 @@ def test_default_makes_the_sidebars_sticky(make_project: ProjectFactory) -> None
 def test_default_has_both_breakpoints(make_project: ProjectFactory) -> None:
     css = _stylesheet(make_project, "maatlog-default")
 
-    assert "@media (max-width: 64rem)" in css
-    assert "@media (max-width: 48rem)" in css
+    assert "@media (width <= 64rem)" in css
+    assert "@media (width <= 48rem)" in css
+
+
+def test_default_uses_overflow_wrap_without_deprecated_word_break(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "overflow-wrap: anywhere" in css
+    assert "word-break: break-word" not in css
 
 
 def test_default_no_longer_reserves_a_body_sidebar_column(make_project: ProjectFactory) -> None:

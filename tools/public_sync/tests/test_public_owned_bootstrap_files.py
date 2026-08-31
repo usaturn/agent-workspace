@@ -26,6 +26,9 @@ def test_public_gitignore_does_not_ignore_product_roots() -> None:
         # Product roots must remain trackable; only docs/_build/ is excluded.
         assert not re.search(rf"(?m)^{re.escape(required)}/?$", text)
     assert "docs/_build/" in text
+    for generated in ("node_modules/", ".eslintcache", ".stylelintcache"):
+        assert generated in text
+    assert "package-lock.json" not in text
 
 
 def test_public_workflow_permissions_are_contents_read_only() -> None:
@@ -45,3 +48,14 @@ def test_public_workflow_permissions_are_contents_read_only() -> None:
     assert "id-token: write" not in text
     assert "packages: write" not in text
     assert "submodules:" not in text
+
+
+def test_public_full_ci_pins_node_and_prepares_chromium() -> None:
+    text = _public_file(".github/workflows/ci.yml")
+    assert "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020" in text
+    assert 'node-version-file: ".nvmrc"' in text
+    assert 'cache-dependency-path: "package-lock.json"' in text
+    assert text.count("if: matrix.profile == 'full'") >= 2
+    assert "uv sync --locked --all-groups" in text
+    assert "uv run playwright install --with-deps chromium" in text
+    assert text.index("Set up Node.js") < text.index("Install Chromium") < text.index("verify.sh")

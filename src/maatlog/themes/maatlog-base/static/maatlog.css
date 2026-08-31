@@ -5,7 +5,7 @@
   --maatlog-sidebar-width: 16rem;
   --maatlog-nav-width: 15rem;
   --maatlog-toc-width: 14rem;
-  --maatlog-banner-background: #ffffff;
+  --maatlog-banner-background: #fff;
   --maatlog-banner-height: auto;
   --maatlog-space-xs: 0.25rem;
   --maatlog-space-sm: 0.5rem;
@@ -15,7 +15,7 @@
   --maatlog-color-muted: #5c5c5c;
   --maatlog-color-link: #004b6b;
   --maatlog-color-border: #d0d0d0;
-  --maatlog-card-background: #ffffff;
+  --maatlog-card-background: #fff;
 }
 
 .maatlog-post,
@@ -50,6 +50,12 @@
   margin: var(--maatlog-space-sm, 0.5rem) 0 0;
 }
 
+.maatlog-feed-links {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
 .maatlog-hero .maatlog-feed-links {
   display: flex;
   flex-wrap: wrap;
@@ -81,7 +87,7 @@
 }
 
 .maatlog-post-card {
-  background: var(--maatlog-card-background, #ffffff);
+  background: var(--maatlog-card-background, #fff);
   border: 1px solid var(--maatlog-color-border, #d0d0d0);
   padding: var(--maatlog-space-md, 1rem);
   margin-bottom: var(--maatlog-space-md, 1rem);
@@ -154,12 +160,6 @@
   color: var(--maatlog-color-muted, #5c5c5c);
 }
 
-.maatlog-feed-links {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-
 .maatlog-taxonomy-link + .maatlog-taxonomy-link {
   margin-left: var(--maatlog-space-xs, 0.25rem);
 }
@@ -184,12 +184,12 @@
   left: var(--maatlog-space-md, 1rem);
   top: var(--maatlog-space-md, 1rem);
   z-index: 1;
-  background: var(--maatlog-banner-background, #ffffff);
+  background: var(--maatlog-banner-background, #fff);
   padding: var(--maatlog-space-sm, 0.5rem);
 }
 
 .maatlog-banner {
-  background: var(--maatlog-banner-background, #ffffff);
+  background: var(--maatlog-banner-background, #fff);
   min-height: var(--maatlog-banner-height, auto);
   padding: var(--maatlog-space-md, 1rem);
   border-bottom: 1px solid var(--maatlog-color-border, #d0d0d0);
@@ -217,8 +217,7 @@
 
 .maatlog-layout-main pre {
   max-width: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: auto hidden;
 }
 
 .maatlog-layout-main .highlight {

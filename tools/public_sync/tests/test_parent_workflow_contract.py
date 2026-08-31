@@ -11,6 +11,7 @@ APPROVED_GITLEAKS_PIN = (
     "8.30.1",
     "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb",
 )
+SETUP_NODE_ACTION = "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020"
 
 
 def _job_body(workflow: str, name: str) -> str:
@@ -74,6 +75,32 @@ def test_gitleaks_installer_and_parent_ci_share_approved_pin() -> None:
         assert ci_pin == APPROVED_GITLEAKS_PIN
         assert "v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" in install_step
         assert '"$GITLEAKS_ARCHIVE_SHA256"' in install_step
+
+
+def test_parent_full_jobs_pin_node_and_prepare_chromium() -> None:
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+
+    quality = _job_body(workflow, "quality")
+    node = _named_step(quality, "Set up Node.js")
+    chromium = _named_step(quality, "Install Chromium")
+    assert "if: matrix.profile == 'full'" in node
+    assert f"uses: {SETUP_NODE_ACTION}" in node
+    assert 'node-version-file: ".nvmrc"' in node
+    assert 'cache-dependency-path: "package-lock.json"' in node
+    assert "if: matrix.profile == 'full'" in chromium
+    assert "uv sync --locked --all-groups" in chromium
+    assert "uv run playwright install --with-deps chromium" in chromium
+    assert quality.index("Set up Node.js") < quality.index("Install Chromium") < quality.index("verify.sh")
+
+    candidate = _job_body(workflow, "public-candidate")
+    candidate_node = _named_step(candidate, "Set up Node.js")
+    candidate_chromium = _named_step(candidate, "Install Chromium")
+    assert f"uses: {SETUP_NODE_ACTION}" in candidate_node
+    assert 'node-version-file: ".nvmrc"' in candidate_node
+    assert "uv run playwright install --with-deps chromium" in candidate_chromium
+    assert (
+        candidate.index("Set up Node.js") < candidate.index("Install Chromium") < candidate.index("public_sync export")
+    )
 
 
 @pytest.mark.parametrize(
