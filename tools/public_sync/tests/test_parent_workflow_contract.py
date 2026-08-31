@@ -98,7 +98,9 @@ def test_parent_full_jobs_pin_node_and_prepare_chromium() -> None:
     assert f"uses: {SETUP_NODE_ACTION}" in candidate_node
     assert 'node-version-file: ".nvmrc"' in candidate_node
     assert "uv run playwright install --with-deps chromium" in candidate_chromium
-    assert candidate.index("Set up Node.js") < candidate.index("Install Chromium") < candidate.index("public_sync export")
+    assert (
+        candidate.index("Set up Node.js") < candidate.index("Install Chromium") < candidate.index("public_sync export")
+    )
 
 
 @pytest.mark.parametrize(

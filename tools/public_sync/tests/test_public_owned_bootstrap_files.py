@@ -59,4 +59,3 @@ def test_public_full_ci_pins_node_and_prepares_chromium() -> None:
     assert "uv sync --locked --all-groups" in text
     assert "uv run playwright install --with-deps chromium" in text
     assert text.index("Set up Node.js") < text.index("Install Chromium") < text.index("verify.sh")
-

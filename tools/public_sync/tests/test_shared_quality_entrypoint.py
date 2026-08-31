@@ -77,10 +77,7 @@ def _run_quality_profile(
 ) -> list[tuple[str, str, str]]:
     script = ROOT / "scripts/ci/verify.sh"
     calls = tmp_path / f"{profile}.calls"
-    stub = (
-        '#!/usr/bin/env bash\n'
-        'printf \'%s\\t%s\\t%s\\n\' "$(basename "$0")" "$PWD" "$*" >> "$QUALITY_CALLS"\n'
-    )
+    stub = '#!/usr/bin/env bash\nprintf \'%s\\t%s\\t%s\\n\' "$(basename "$0")" "$PWD" "$*" >> "$QUALITY_CALLS"\n'
     for name in ("npm", "uv", "uvx"):
         fake = tmp_path / name
         fake.write_text(stub)
