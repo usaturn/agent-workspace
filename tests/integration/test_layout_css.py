@@ -130,33 +130,37 @@ def test_highlight_blocks_scroll_within_main_content(make_project: ProjectFactor
     assert "overflow-x: auto" in rule
 
 
-def test_default_wide_layout_uses_symmetric_rails_around_main(
+def test_default_wide_layout_gives_spare_width_to_main(
     make_project: ProjectFactory,
 ) -> None:
     css = _stylesheet(make_project, "maatlog-default")
     rule = _css_rule(css, ".maatlog-layout")
-    columns = "grid-template-columns:minmax(0,1fr)minmax(0,var(--maatlog-main-width,50rem))minmax(0,1fr);"
+    columns = "grid-template-columns:minmax(0,var(--maatlog-nav-width,15rem))minmax(0,1fr);"
 
     assert columns in _compact(rule)
-    assert 'grid-template-areas: "nav main .";' in _normalise(rule)
+    assert 'grid-template-areas: "nav main";' in _normalise(rule)
     assert "max-width: none;" in rule
 
 
-def test_default_toc_state_reuses_the_same_center_track(
+def test_default_toc_state_adds_a_right_track_without_capping_main(
     make_project: ProjectFactory,
 ) -> None:
     css = _stylesheet(make_project, "maatlog-default")
     base = _css_rule(css, ".maatlog-layout")
     with_toc = _css_rule(css, ".maatlog-layout-has-toc")
-    columns = "grid-template-columns:minmax(0,1fr)minmax(0,var(--maatlog-main-width,50rem))minmax(0,1fr);"
+    base_columns = "grid-template-columns:minmax(0,var(--maatlog-nav-width,15rem))minmax(0,1fr);"
+    toc_columns = (
+        "grid-template-columns:minmax(0,var(--maatlog-nav-width,15rem))"
+        "minmax(0,1fr)minmax(0,var(--maatlog-toc-width,14rem));"
+    )
 
-    assert columns in _compact(base)
-    assert columns in _compact(with_toc)
+    assert base_columns in _compact(base)
+    assert toc_columns in _compact(with_toc)
     assert 'grid-template-areas: "nav main toc";' in _normalise(with_toc)
     assert css.index(".maatlog-layout-has-toc {") > css.index(".maatlog-layout {")
 
 
-def test_default_aligns_sidebars_toward_the_center_track(
+def test_default_sizes_sidebars_to_their_tracks(
     make_project: ProjectFactory,
 ) -> None:
     css = _stylesheet(make_project, "maatlog-default")
@@ -166,11 +170,9 @@ def test_default_aligns_sidebars_toward_the_center_track(
     assert "box-sizing: border-box;" in nav
     assert "width: 100%;" in nav
     assert "max-width: var(--maatlog-nav-width, 15rem);" in nav
-    assert "justify-self: end;" in nav
     assert "box-sizing: border-box;" in toc
     assert "width: 100%;" in toc
     assert "max-width: var(--maatlog-toc-width, 14rem);" in toc
-    assert "justify-self: start;" in toc
 
 
 def test_default_makes_the_sidebars_sticky(make_project: ProjectFactory) -> None:
@@ -248,8 +250,9 @@ def test_default_separates_main_container_width_from_prose_width(
 ) -> None:
     css = _stylesheet(make_project, "maatlog-default")
     compact = _compact(css)
+    post_archive = _css_rule(css, ".maatlog-post,\n.maatlog-archive")
 
-    assert "max-width:var(--maatlog-main-width,50rem)" in compact
+    assert "max-width: none;" in post_archive
     assert "max-width:var(--maatlog-content-width,42rem)" in compact
     assert "box-sizing:border-box" in compact
     assert ".maatlog-layout-page-normal.body" in compact
@@ -257,7 +260,7 @@ def test_default_separates_main_container_width_from_prose_width(
     assert ".maatlog-layout-page-post.body" in compact
 
 
-def test_normal_page_post_list_breaks_out_only_to_the_main_width(
+def test_normal_page_post_list_fills_the_main_column(
     make_project: ProjectFactory,
 ) -> None:
     css = _stylesheet(make_project, "maatlog-default")
@@ -266,10 +269,8 @@ def test_normal_page_post_list_breaks_out_only_to_the_main_width(
         ".maatlog-layout-page-normal .body > section > .maatlog-post-list",
     )
 
-    assert "width: var(--maatlog-main-width, 50rem);" in rule
+    assert "width: 100%;" in rule
     assert "max-width: none;" in rule
-    assert "left: 50%;" in rule
-    assert "transform: translateX(-50%);" in rule
 
 
 def test_medium_breakpoint_resets_normal_post_list_breakout(
@@ -281,11 +282,8 @@ def test_medium_breakpoint_resets_normal_post_list_breakout(
         ".maatlog-layout-page-normal .body > section > .maatlog-post-list",
     )
 
-    assert "position: static;" in rule
-    assert "left: auto;" in rule
     assert "width: 100%;" in rule
-    assert "max-width: var(--maatlog-content-width, 42rem);" in rule
-    assert "transform: none;" in rule
+    assert "max-width: none;" in rule
 
 
 def test_narrow_breakpoint_keeps_post_containers_inside_main(
