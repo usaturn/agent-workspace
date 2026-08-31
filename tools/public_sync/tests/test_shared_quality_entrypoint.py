@@ -110,6 +110,11 @@ def test_full_profile_installs_node_before_tests_and_runs_frontend_gate(
     build = next(index for index, call in enumerate(calls) if call == ("uv", "build --out-dir dist --clear"))
     assert npm_ci < pytest_call < frontend < build
     assert all("not browser" not in argv for tool, argv in calls if tool == "uv" and "pytest" in argv)
+    # full プロファイルが Python 側の静的検査を実行することを固定する（呼び出し順は問わない）。
+    uv_argv = "\n".join(argv for tool, argv in calls if tool == "uv")
+    assert "run --no-sync ruff format --check src tests tools" in uv_argv
+    assert "run --no-sync ruff check src tests tools" in uv_argv
+    assert "run --no-sync pyright src tests tools" in uv_argv
 
 
 @pytest.mark.parametrize("profile", ["minimum", "latest"])
