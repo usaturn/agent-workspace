@@ -30,15 +30,32 @@ sudo locale-gen
 echo "Locale setup completed."
 
 echo "Installing Claude Code..."
-curl -fsSL https://claude.ai/install.sh | bash
+if ! (set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash); then
+    echo "Claude Code installation failed." >&2
+    exit 1
+fi
 # 各 CLI インストーラは rc ファイルへ PATH を追記するだけで、実行中のシェルへは export しない。
 # postCreateCommand の /bin/bash は非対話・非ログインで rc を読まないため、
 # 以降の claude / uv 呼び出しのためにここで一度だけ PATH を通す。
 export PATH="${HOME}/.local/bin:${PATH}"
-claude plugin install example-skills@anthropic-agent-skills
-claude plugin install web-quality-skills@addy-web-quality-skills
-claude plugin marketplace add dashed/claude-marketplace
-claude plugin install ripgrep@alberto-marketplace
+if ! command -v claude >/dev/null 2>&1; then
+    echo "Claude Code installation completed without placing claude on PATH." >&2
+    exit 1
+fi
+
+if ! claude plugin marketplace add dashed/claude-marketplace; then
+    echo "Adding alberto-marketplace failed." >&2
+    exit 1
+fi
+for plugin in \
+    example-skills@anthropic-agent-skills \
+    web-quality-skills@addy-web-quality-skills \
+    ripgrep@alberto-marketplace; do
+    if ! claude plugin install "$plugin"; then
+        echo "Installing plugin ${plugin} failed." >&2
+        exit 1
+    fi
+done
 
 echo "Installing Codex CLI..."
 yarn global add @openai/codex@latest
@@ -67,7 +84,6 @@ if ! (set -o pipefail; curl -LsSf https://astral.sh/uv/install.sh | sh); then
     echo "uv installation failed." >&2
     exit 1
 fi
-# curl -fsSL https://bun.com/install | bash
 
 YARN_GLOBAL_BIN="$(yarn global bin 2>/dev/null || true)"
 if [ -n "$YARN_GLOBAL_BIN" ] && [ -d "$YARN_GLOBAL_BIN" ]; then

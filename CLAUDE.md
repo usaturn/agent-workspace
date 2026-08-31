@@ -46,7 +46,8 @@ Python のドキュメント生成ツール Sphinx のブログ拡張 MaatLog
 
   1. `claude plugin install example-skills@anthropic-agent-skills`
   2. `claude plugin install web-quality-skills@addy-web-quality-skills`
-  3. `uv run playwright install --with-deps chromium`
+  3. `claude plugin marketplace add dashed/claude-marketplace` + `claude plugin install ripgrep@alberto-marketplace`
+  4. `uv run playwright install --with-deps chromium`
 
 - Dev Container を使わないローカル環境のみ、上記を手動で順に実行する。
   `--with-deps` は sudo を使うため、エージェントではなく人間が実行する。
