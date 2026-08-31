@@ -85,6 +85,21 @@ _THEME_MARKERS: tuple[str, ...] = (
     "maatlog/py.typed",
 )
 
+FRONTEND_TOOLING_BASENAMES = frozenset(
+    {
+        ".nvmrc",
+        ".prettierignore",
+        ".eslintcache",
+        ".stylelintcache",
+        "eslint.config.mjs",
+        "package-lock.json",
+        "package.json",
+        "prettier.config.mjs",
+        "stylelint.config.mjs",
+        "tsconfig.json",
+    }
+)
+
 # Invoke sphinx.cmd.build.main with argv-style arguments.
 _SPHINX_BUILD_SNIPPET = "import sys\nfrom sphinx.cmd.build import main\nsys.exit(main(sys.argv[1:]))\n"
 
@@ -197,6 +212,23 @@ def test_readme_covers_install_and_quickstart(repo_root: Path) -> None:
         assert needle in readme, f"README.rst missing quickstart content: {needle!r}"
 
 
+def test_readmes_document_frontend_quality_without_runtime_node_requirement() -> None:
+    for name in ("README.rst", "README.ja.rst"):
+        text = (REPO_ROOT / name).read_text(encoding="utf-8")
+        for command in (
+            "npm ci",
+            "npm run check",
+            "npm run lint:js",
+            "npm run format:check",
+            "npm run typecheck:js",
+            "npm run lint:css",
+            "npm run format",
+            "./scripts/ci/verify.sh full",
+        ):
+            assert command in text, f"{name} missing {command!r}"
+        assert "Node.js 24" in text
+
+
 def test_pyproject_declares_pypi_release_metadata() -> None:
     data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     project = data["project"]
@@ -305,6 +337,26 @@ def test_wheel_contains_themes_and_package_data(built_wheel: Path) -> None:
     assert not missing, f"wheel missing package data: {missing}"
     assert "License-Expression: MIT\n" in metadata
     assert "License-File: LICENSE\n" in metadata
+
+
+def _assert_no_frontend_dev_tooling(names: set[str]) -> None:
+    leaked = sorted(
+        name
+        for name in names
+        if "node_modules" in Path(name).parts or Path(name).name in FRONTEND_TOOLING_BASENAMES
+    )
+    assert not leaked, f"frontend developer tooling leaked into distribution: {leaked}"
+
+
+def test_wheel_excludes_frontend_dev_tooling(built_wheel: Path) -> None:
+    with zipfile.ZipFile(built_wheel) as archive:
+        _assert_no_frontend_dev_tooling(set(archive.namelist()))
+
+
+def test_sdist_excludes_frontend_dev_tooling(built_wheel: Path) -> None:
+    del built_wheel
+    with tarfile.open(_sdist(), "r:gz") as archive:
+        _assert_no_frontend_dev_tooling(set(archive.getnames()))
 
 
 def test_sdist_exists_alongside_wheel(built_wheel: Path) -> None:

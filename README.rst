@@ -114,10 +114,26 @@ Documentation
 Development
 -----------
 
-Clone the repository, install the locked development environment, and run the
-shared verification entrypoint::
+Node.js 24 is required only for contributor-side JavaScript and CSS quality
+tooling. Installing and using the MaatLog Python package does not require
+Node.js.
+
+Install both locked development environments and run the frontend checks::
 
     uv sync --locked --all-groups
+    npm ci
+    npm run check
+
+The individual frontend commands are::
+
+    npm run lint:js
+    npm run format:check
+    npm run typecheck:js
+    npm run lint:css
+    npm run format
+
+The authoritative full repository verification remains::
+
     ./scripts/ci/verify.sh full
 
 License and status
