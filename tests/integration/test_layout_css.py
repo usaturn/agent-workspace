@@ -227,3 +227,17 @@ def test_default_ships_no_javascript(make_project: ProjectFactory) -> None:
     result = make_project(files=LAYOUT_PROJECT, theme="maatlog-default").build()
 
     assert not result.asset("_static/maatlog.js").exists()
+
+
+def test_post_list_is_limited_to_the_content_width(make_project: ProjectFactory) -> None:
+    # maatlog:post-list は通常ページでは .body 直下に出るため、テーマ側で行長を揃える。
+    css = _stylesheet(make_project, "maatlog-default")
+    rules = [_normalise(rule) for rule in _css_rules(css, ".maatlog-post-list")]
+
+    assert rules, ".maatlog-post-list のルールが見つからない"
+    assert any("width: 100%;" in rule for rule in rules)
+    assert any("max-width: var(--maatlog-content-width, 42rem);" in rule for rule in rules)
+    assert any("margin-inline: auto;" in rule for rule in rules)
+    # 既存のアーカイブ内グリッド配置と下マージン契約は維持する。
+    assert any("grid-area: body;" in rule for rule in rules)
+    assert any("margin-bottom: 0;" in rule for rule in rules)

@@ -87,6 +87,14 @@
   margin-bottom: 0;
 }
 
+/* ``maatlog:post-list`` also renders directly under Sphinx' ``.body`` on normal
+   pages, outside the 42rem wrapper. Keep the cards on the body's line length. */
+.maatlog-post-list {
+  width: 100%;
+  max-width: var(--maatlog-content-width, 42rem);
+  margin-inline: auto;
+}
+
 .maatlog-post-navigation {
   grid-area: nav;
   display: flex;
