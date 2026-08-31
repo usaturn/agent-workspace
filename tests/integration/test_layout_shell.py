@@ -1,4 +1,4 @@
-"""Integration tests for the MaatLog page shell (banner / 3-column layout)."""
+"""Integration tests for the MaatLog page shell (banner / responsive layout)."""
 
 from __future__ import annotations
 
