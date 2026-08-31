@@ -11,6 +11,17 @@ from tools.public_sync.model import Ownership, RepositorySide
 
 ROOT = Path(__file__).resolve().parents[3]
 
+FRONTEND_SHARED_PATHS = (
+    ".nvmrc",
+    ".prettierignore",
+    "eslint.config.mjs",
+    "package-lock.json",
+    "package.json",
+    "prettier.config.mjs",
+    "stylelint.config.mjs",
+    "tsconfig.json",
+)
+
 FORBIDDEN_SHARED_TEXT = (
     "maatlog-devenv",
     "./devenv/",
@@ -117,3 +128,9 @@ def test_tracked_shared_text_is_public_safe() -> None:
             continue
         for forbidden in FORBIDDEN_SHARED_TEXT:
             assert forbidden not in text, path
+
+
+def test_frontend_quality_root_files_are_public_shared() -> None:
+    manifest = load_manifest(ROOT / "sync/public-files.toml")
+    for relative in FRONTEND_SHARED_PATHS:
+        assert manifest.classify(PurePosixPath(relative), RepositorySide.PUBLIC) is Ownership.SHARED

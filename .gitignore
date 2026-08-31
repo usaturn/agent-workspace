@@ -1,6 +1,5 @@
 .markdownlintrc
 .textlintcache
-package-lock.json
 yarn.lock
 Pipfile*
 .vault_pass
@@ -46,6 +45,8 @@ build/Release
 # Dependency directories
 node_modules
 jspm_packages
+.eslintcache
+.stylelintcache
 
 # Optional npm cache directory
 .npm

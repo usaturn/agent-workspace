@@ -13,6 +13,14 @@ shared = [
   "uv.lock",
   "LICENSE",
   "scripts/ci/verify.sh",
+  ".nvmrc",
+  ".prettierignore",
+  "eslint.config.mjs",
+  "package-lock.json",
+  "package.json",
+  "prettier.config.mjs",
+  "stylelint.config.mjs",
+  "tsconfig.json",
 ]
 parent = [
   ".agents",
