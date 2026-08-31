@@ -38,9 +38,19 @@ curl -fsSL https://x.ai/cli/install.sh | bash
 echo "Installing pi..."
 npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 # --approve は project trust の確認を自動承認する（.agents/skills があると対話プロンプトで止まる）
+npm install-scripts approve tree-sitter-bash --prefix ~/.pi/agent/npm
+pi install --approve npm:@gotgenes/pi-permission-system
+pi install --approve npm:pi-distill
+pi install --approve npm:@jc4649/notify
+pi install --approve npm:@upstash/context7-pi
+pi install --approve npm:pi-safe-search
+pi install --approve npm:pi-diet-ripgrep
 pi install --approve npm:pi-subagents
 pi install --approve git:github.com/obra/superpowers
 pi install --approve npm:pi-mcp-adapter
+
+npx -y skills add herdrdev/herdr --skill herdr -g -y -a claude-code -a pi -a grok
+npx -y skills add vercel-labs/skills@find-skills -g -y -a claude-code -a pi -a grok
 
 YARN_GLOBAL_BIN="$(yarn global bin 2>/dev/null || true)"
 if [ -n "$YARN_GLOBAL_BIN" ] && [ -d "$YARN_GLOBAL_BIN" ]; then
