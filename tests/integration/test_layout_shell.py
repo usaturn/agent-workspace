@@ -141,3 +141,34 @@ def test_child_layout_can_opt_in_to_toc_state(make_project: ProjectFactory) -> N
 
     assert page.select_one(".maatlog-toc") is not None
     assert page.select_one(".maatlog-layout.maatlog-layout-has-toc") is not None
+
+
+@pytest.mark.parametrize(
+    ("page_name", "page_kind"),
+    [
+        ("index.html", "normal"),
+        ("about.html", "normal"),
+        ("post.html", "post"),
+        ("blog.html", "archive"),
+    ],
+)
+def test_layout_exposes_the_page_kind_as_a_state_class(
+    make_project: ProjectFactory, page_name: str, page_kind: str
+) -> None:
+    page = make_project(files=LAYOUT_PROJECT, theme="maatlog-default").build().html(page_name)
+
+    assert page.select_one(f".maatlog-layout.maatlog-layout-page-{page_kind}") is not None
+
+
+def test_home_layout_exposes_the_home_page_kind(make_project: ProjectFactory) -> None:
+    page = (
+        make_project(
+            files=LAYOUT_PROJECT,
+            theme="maatlog-default",
+            config={"maatlog_home_docname": "index"},
+        )
+        .build()
+        .html("index.html")
+    )
+
+    assert page.select_one(".maatlog-layout.maatlog-layout-page-home") is not None

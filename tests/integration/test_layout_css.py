@@ -10,6 +10,7 @@ LAYOUT_PROJECT = {
 }
 
 NEW_CUSTOM_PROPERTIES = (
+    "--maatlog-main-width",
     "--maatlog-nav-width",
     "--maatlog-toc-width",
     "--maatlog-banner-background",

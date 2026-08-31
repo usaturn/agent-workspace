@@ -24,7 +24,7 @@
 {%- endblock header -%}
 
 {%- block content -%}
-<div class="maatlog-layout{% if maatlog_has_toc %} maatlog-layout-has-toc{% endif %}" data-maatlog-component="layout">
+<div class="maatlog-layout maatlog-layout-page-{{ maatlog.page_kind }}{% if maatlog_has_toc %} maatlog-layout-has-toc{% endif %}" data-maatlog-component="layout">
   {%- block maatlog_nav -%}
   {%- include "maatlog/components/nav-sidebar.html" -%}
   {%- endblock maatlog_nav -%}
