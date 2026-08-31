@@ -341,9 +341,7 @@ def test_wheel_contains_themes_and_package_data(built_wheel: Path) -> None:
 
 def _assert_no_frontend_dev_tooling(names: set[str]) -> None:
     leaked = sorted(
-        name
-        for name in names
-        if "node_modules" in Path(name).parts or Path(name).name in FRONTEND_TOOLING_BASENAMES
+        name for name in names if "node_modules" in Path(name).parts or Path(name).name in FRONTEND_TOOLING_BASENAMES
     )
     assert not leaked, f"frontend developer tooling leaked into distribution: {leaked}"
 

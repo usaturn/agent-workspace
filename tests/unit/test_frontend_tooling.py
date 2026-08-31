@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -24,7 +24,7 @@ EXPECTED_DEV_DEPENDENCIES = {
 def _json(relative: str) -> dict[str, Any]:
     value = json.loads((ROOT / relative).read_text(encoding="utf-8"))
     assert isinstance(value, dict)
-    return value
+    return cast(dict[str, Any], value)
 
 
 def _is_ignored(relative: str) -> bool:
