@@ -46,9 +46,7 @@ def _layout_metrics(page: Page) -> LayoutMetrics:
 def _element_width(page: Page, selector: str) -> int:
     return cast(
         int,
-        page.locator(selector).evaluate(
-            "element => Math.round(element.getBoundingClientRect().width)"
-        ),
+        page.locator(selector).evaluate("element => Math.round(element.getBoundingClientRect().width)"),
     )
 
 
@@ -108,9 +106,7 @@ def test_wide_content_uses_distinct_container_and_prose_widths(site: AcceptanceS
 
 @pytest.mark.browser
 @pytest.mark.parametrize(("width", "height"), [(1024, 768), (768, 1024)])
-def test_responsive_pages_have_no_horizontal_overflow(
-    site: AcceptanceSite, width: int, height: int
-) -> None:
+def test_responsive_pages_have_no_horizontal_overflow(site: AcceptanceSite, width: int, height: int) -> None:
     result = site.build("html", theme="maatlog-default")
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()

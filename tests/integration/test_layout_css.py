@@ -135,10 +135,7 @@ def test_default_wide_layout_uses_symmetric_rails_around_main(
 ) -> None:
     css = _stylesheet(make_project, "maatlog-default")
     rule = _css_rule(css, ".maatlog-layout")
-    columns = (
-        "grid-template-columns:minmax(0,1fr)"
-        "minmax(0,var(--maatlog-main-width,50rem))minmax(0,1fr);"
-    )
+    columns = "grid-template-columns:minmax(0,1fr)minmax(0,var(--maatlog-main-width,50rem))minmax(0,1fr);"
 
     assert columns in _compact(rule)
     assert 'grid-template-areas: "nav main .";' in _normalise(rule)
@@ -151,10 +148,7 @@ def test_default_toc_state_reuses_the_same_center_track(
     css = _stylesheet(make_project, "maatlog-default")
     base = _css_rule(css, ".maatlog-layout")
     with_toc = _css_rule(css, ".maatlog-layout-has-toc")
-    columns = (
-        "grid-template-columns:minmax(0,1fr)"
-        "minmax(0,var(--maatlog-main-width,50rem))minmax(0,1fr);"
-    )
+    columns = "grid-template-columns:minmax(0,1fr)minmax(0,var(--maatlog-main-width,50rem))minmax(0,1fr);"
 
     assert columns in _compact(base)
     assert columns in _compact(with_toc)
