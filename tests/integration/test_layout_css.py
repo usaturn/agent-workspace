@@ -27,6 +27,56 @@ def _css_rule(css: str, selector: str) -> str:
     return css[start : css.index("}", start) + 1]
 
 
+def _css_rules(css: str, selector: str) -> list[str]:
+    """``selector`` を含むすべてのルール本体（グループセレクタも含む）。"""
+    rules: list[str] = []
+    needle = f"{selector} {{"
+    position = 0
+    while True:
+        start = css.find(needle, position)
+        if start == -1:
+            return rules
+        end = css.index("}", start)
+        rules.append(css[start : end + 1])
+        position = end
+
+
+def _media_block(css: str, query: str) -> str:
+    """``.maatlog-layout`` を含む ``@media (<query>) { ... }`` ブロックを返す。"""
+    needle = f"@media ({query}) {{"
+    position = 0
+    while True:
+        start = css.find(needle, position)
+        if start == -1:
+            msg = f"no @media ({query}) block contains .maatlog-layout"
+            raise AssertionError(msg)
+        depth = 0
+        for end in range(css.index("{", start), len(css)):
+            if css[end] == "{":
+                depth += 1
+            elif css[end] == "}":
+                depth -= 1
+                if depth == 0:
+                    block = css[start : end + 1]
+                    if ".maatlog-layout" in block:
+                        return block
+                    position = end + 1
+                    break
+        else:
+            msg = f"unbalanced @media block: {query}"
+            raise AssertionError(msg)
+
+
+def _normalise(text: str) -> str:
+    """連続する空白を1つに潰す（改行位置に依存しない比較用）。"""
+    return " ".join(text.split())
+
+
+def _compact(text: str) -> str:
+    """空白をすべて除去する（``calc()`` の改行に依存しない比較用）。"""
+    return "".join(text.split())
+
+
 def test_default_keeps_required_shell_component_styles(make_project: ProjectFactory) -> None:
     css = _stylesheet(make_project, "maatlog-default")
 
@@ -74,13 +124,53 @@ def test_highlight_blocks_scroll_within_main_content(make_project: ProjectFactor
     assert "overflow-x: auto" in rule
 
 
-def test_default_lays_out_three_columns(make_project: ProjectFactory) -> None:
+def test_default_lays_out_two_columns_without_a_toc(make_project: ProjectFactory) -> None:
+    # TOC がないページに空の第3トラックを確保しない。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-layout")
+
+    assert 'grid-template-areas: "nav main";' in _normalise(rule)
+    assert "var(--maatlog-toc-width" not in rule
+
+
+def test_default_adds_the_third_column_only_with_a_toc(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-layout-has-toc")
+
+    assert 'grid-template-areas: "nav main toc";' in _normalise(rule)
+    assert "var(--maatlog-toc-width, 14rem)" in rule
+    # 状態クラスは同じ要素・同じ詳細度なので、基本形より後ろに置く必要がある。
+    assert css.index(".maatlog-layout-has-toc {") > css.index(".maatlog-layout {")
+
+
+def test_default_caps_the_main_column_at_the_content_width_plus_padding(
+    make_project: ProjectFactory,
+) -> None:
+    # 42rem の行長 + .maatlog-post / .maatlog-archive の左右 padding 各 1rem = 44rem。
+    css = _stylesheet(make_project, "maatlog-default")
+    main_track = "minmax(0,calc(var(--maatlog-content-width,42rem)+2*var(--maatlog-space-md,1rem)))"
+
+    assert main_track in _compact(_css_rule(css, ".maatlog-layout"))
+    assert main_track in _compact(_css_rule(css, ".maatlog-layout-has-toc"))
+
+
+def test_default_max_width_is_the_sum_of_the_declared_tracks_and_gaps(
+    make_project: ProjectFactory,
+) -> None:
+    # 旧実装は gap を 4 つ分足しており、main 列に用途のない 2rem が配られていた。
     css = _stylesheet(make_project, "maatlog-default")
 
-    assert ".maatlog-layout" in css
-    assert "var(--maatlog-nav-width" in css
-    assert "var(--maatlog-toc-width" in css
-    assert "grid-template-columns" in css
+    assert (
+        "max-width:calc(var(--maatlog-nav-width,15rem)"
+        "+var(--maatlog-content-width,42rem)+2*var(--maatlog-space-md,1rem)"
+        "+var(--maatlog-space-lg,2rem))"
+    ) in _compact(_css_rule(css, ".maatlog-layout"))
+    assert (
+        "max-width:calc(var(--maatlog-nav-width,15rem)"
+        "+var(--maatlog-content-width,42rem)+2*var(--maatlog-space-md,1rem)"
+        "+var(--maatlog-toc-width,14rem)+2*var(--maatlog-space-lg,2rem))"
+    ) in _compact(_css_rule(css, ".maatlog-layout-has-toc"))
+    assert "4 * var(--maatlog-space-lg" not in css
 
 
 def test_default_makes_the_sidebars_sticky(make_project: ProjectFactory) -> None:
@@ -101,6 +191,28 @@ def test_default_uses_overflow_wrap_without_deprecated_word_break(make_project: 
 
     assert "overflow-wrap: anywhere" in css
     assert "word-break: break-word" not in css
+
+
+def test_medium_breakpoint_places_the_toc_only_when_there_is_one(
+    make_project: ProjectFactory,
+) -> None:
+    block = _media_block(_stylesheet(make_project, "maatlog-default"), "width <= 64rem")
+
+    assert 'grid-template-areas: "nav main";' in _normalise(_css_rule(block, ".maatlog-layout"))
+    assert 'grid-template-areas: "nav toc" "nav main";' in _normalise(_css_rule(block, ".maatlog-layout-has-toc"))
+    assert block.index(".maatlog-layout-has-toc {") > block.index(".maatlog-layout {")
+    assert "position: static" in _css_rule(block, ".maatlog-toc")
+
+
+def test_narrow_breakpoint_stacks_both_toc_states(make_project: ProjectFactory) -> None:
+    block = _media_block(_stylesheet(make_project, "maatlog-default"), "width <= 48rem")
+
+    assert 'grid-template-areas: "main" "nav";' in _normalise(_css_rule(block, ".maatlog-layout"))
+    assert 'grid-template-areas: "toc" "main" "nav";' in _normalise(_css_rule(block, ".maatlog-layout-has-toc"))
+    assert block.index(".maatlog-layout-has-toc {") > block.index(".maatlog-layout {")
+    assert "position: static" in _css_rule(block, ".maatlog-nav")
+    assert "border-top: 1px solid" in _css_rule(block, ".maatlog-nav")
+    assert "padding: var(--maatlog-space-md" in _css_rule(block, ".maatlog-banner")
 
 
 def test_default_no_longer_reserves_a_body_sidebar_column(make_project: ProjectFactory) -> None:
