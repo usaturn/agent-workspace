@@ -88,7 +88,8 @@
 }
 
 /* ``maatlog:post-list`` also renders directly under Sphinx' ``.body`` on normal
-   pages, outside the 42rem wrapper. Keep the cards on the body's line length. */
+   pages, outside the content-width wrapper. Apply the same
+   ``--maatlog-content-width`` cap and center the cards within ``.body``. */
 .maatlog-post-list {
   width: 100%;
   max-width: var(--maatlog-content-width, 42rem);
