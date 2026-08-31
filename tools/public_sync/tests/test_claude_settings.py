@@ -1,7 +1,8 @@
-"""`.claude/settings.json` のプラグイン／マーケットプレイス整合ガード.
+""".claude/ project settings のプラグイン／マーケットプレイス整合ガード.
 
+追跡対象の ``.claude/settings.json`` と ``.claude/settings.local.json`` の両方を読む。
 ``enabledPlugins`` は ``<plugin>@<marketplace>`` 形式でプラグインを参照する。
-参照するマーケットプレイスが ``extraKnownMarketplaces`` に登録されていない
+参照するマーケットプレイスが両ファイルの ``extraKnownMarketplaces`` 合算集合に登録されていない
 プラグインは、新規環境では黙ってロードされない（Claude Code v2.1.195 以降の仕様）。
 自動登録は対話的な初回起動時にしか行われず、非対話環境やポリシーで
 ブロックされたことのある環境では登録が欠けたままになるため、
@@ -14,15 +15,22 @@ import json
 from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
-SETTINGS_PATH = REPOSITORY_ROOT / ".claude" / "settings.json"
+SETTINGS_PATHS = (
+    REPOSITORY_ROOT / ".claude" / "settings.json",
+    REPOSITORY_ROOT / ".claude" / "settings.local.json",
+)
 
 
 def test_every_enabled_plugin_marketplace_is_registered() -> None:
-    settings = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+    referenced: set[str] = set()
+    registered: set[str] = set()
 
-    enabled_plugins = settings.get("enabledPlugins", {})
-    registered = set(settings.get("extraKnownMarketplaces", {}))
-    missing = sorted({key.rsplit("@", 1)[1] for key in enabled_plugins if "@" in key} - registered)
+    for path in SETTINGS_PATHS:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        referenced.update(key.rsplit("@", 1)[1] for key in settings.get("enabledPlugins", {}) if "@" in key)
+        registered.update(settings.get("extraKnownMarketplaces", {}))
+
+    missing = sorted(referenced - registered)
 
     assert not missing, (
         f"enabledPlugins references unregistered marketplaces: {missing}. "
