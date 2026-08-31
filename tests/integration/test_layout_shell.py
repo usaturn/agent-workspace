@@ -87,4 +87,26 @@ def test_base_theme_gets_the_same_shell(make_project: ProjectFactory) -> None:
     page = result.html("post.html")
 
     assert page.select_one(".maatlog-layout[data-maatlog-component='layout']")
+    assert page.select_one(".maatlog-layout.maatlog-layout-has-toc")
     assert len(page.select("div.related")) == 0
+
+
+@pytest.mark.parametrize(
+    ("page_name", "expected"),
+    [
+        # 見出しが2つある投稿ページ / 投稿カードを持つアーカイブ → TOC あり
+        ("post.html", True),
+        ("blog.html", True),
+        # 見出し1つだけの通常ページ → TOC なし
+        ("about.html", False),
+    ],
+)
+def test_layout_marks_only_pages_that_render_a_toc(
+    make_project: ProjectFactory, page_name: str, expected: bool
+) -> None:
+    # 空の TOC トラックを作らないため、レイアウトは TOC の有無を状態クラスで公開する。
+    result = make_project(files=LAYOUT_PROJECT, theme="maatlog-default").build()
+    page = result.html(page_name)
+
+    assert (page.select_one(".maatlog-layout.maatlog-layout-has-toc") is not None) is expected
+    assert (page.select_one(".maatlog-toc") is not None) is expected

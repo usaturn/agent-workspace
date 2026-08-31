@@ -4,6 +4,13 @@
    provided by the MaatLog banner, sidebars, post neighbors and pagination. #}
 {%- extends "basic/layout.html" -%}
 
+{#- TOC の有無はレイアウトの状態。``toc-sidebar.html`` と同じ条件をここで一度だけ
+    評価し、列グリッドと実際の <aside> がずれないようにする。 -#}
+{%- set maatlog_has_toc =
+  (display_toc and toc)
+  or (maatlog.posts and maatlog.page_kind in ("home", "archive"))
+-%}
+
 {%- block header -%}
 <a class="maatlog-skip-link" href="#maatlog-main">{{ _('Skip to content') }}</a>
 {%- block maatlog_banner -%}
@@ -12,7 +19,7 @@
 {%- endblock header -%}
 
 {%- block content -%}
-<div class="maatlog-layout" data-maatlog-component="layout">
+<div class="maatlog-layout{% if maatlog_has_toc %} maatlog-layout-has-toc{% endif %}" data-maatlog-component="layout">
   {%- block maatlog_nav -%}
   {%- include "maatlog/components/nav-sidebar.html" -%}
   {%- endblock maatlog_nav -%}

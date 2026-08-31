@@ -44,8 +44,9 @@ Theme API の現在のバージョンは **1.2** です。``api = "1.0"`` を宣
 * **任意クラス** — ``.maatlog-skip-link``、``.maatlog-banner``、
   ``.maatlog-banner-brand``、``.maatlog-banner-logo``、``.maatlog-banner-title``、
   ``.maatlog-banner-tagline``、``.maatlog-banner-search``、``.maatlog-layout``、
-  ``.maatlog-layout-main``、``.maatlog-nav``、``.maatlog-nav-toctree``、
-  ``.maatlog-toc``、``.maatlog-toc-headings``、``.maatlog-toc-posts``
+  ``.maatlog-layout-has-toc``、``.maatlog-layout-main``、``.maatlog-nav``、
+  ``.maatlog-nav-toctree``、``.maatlog-toc``、``.maatlog-toc-headings``、
+  ``.maatlog-toc-posts``
 * **任意 CSS カスタムプロパティ** — ``--maatlog-nav-width``、
   ``--maatlog-toc-width``、``--maatlog-banner-background``、
   ``--maatlog-banner-height``
@@ -57,6 +58,11 @@ Theme API の現在のバージョンは **1.2** です。``api = "1.0"`` を宣
   ``<div>`` に変わりました。ナビゲーションのランドマークは外側の
   ``<nav class="maatlog-nav">`` が担います。クラス名による契約は変わりませんが、
   ``aside.maatlog-sidebar`` を選択している CSS は当たらなくなります
+* **レイアウト状態クラス** — ``.maatlog-layout`` は、そのページが実際に
+  ``<aside class="maatlog-toc">`` を出力するときだけ ``maatlog-layout-has-toc`` を
+  併せ持ちます。判定は ``layout.html`` の ``maatlog_has_toc`` が一度だけ行います。
+  ``maatlog_toc`` ブロックを上書きして標準と異なる条件で TOC を出力するテーマは、
+  ``maatlog_has_toc`` と整合するようテンプレートを更新してください。
 
 必須テンプレートと必須ブロックは 1.0 から変わっていません。``api = "1.0"`` や
 ``api = "1.1"`` を宣言するテーマは引き続き検証を通ります。ただし
