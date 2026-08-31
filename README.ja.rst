@@ -116,6 +116,9 @@ MaatLog HTML メタデータ）が保証されるのは ``html`` および ``dir
 Node.js 24 は、開発者向けの JavaScript / CSS 品質ツールにだけ必要です。
 MaatLog の Python パッケージをインストールして利用する環境には Node.js を要求しません。
 
+公式の HTML / CSS 対応範囲は ``package.json`` の ``browserslist`` です。
+``defaults`` に残る長尾ブラウザ（Opera Mini、KaiOS 2.x、UC Browser、QQ Browser）は対象外です。
+
 Python と frontend の lock 済み開発環境を構築し、frontend 検査を実行します::
 
     uv sync --locked --all-groups

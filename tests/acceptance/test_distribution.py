@@ -230,6 +230,9 @@ def test_readmes_document_frontend_quality_without_runtime_node_requirement() ->
         ):
             assert command in text, f"{name} missing {command!r}"
         assert "Node.js 24" in text
+        assert "browserslist" in text
+    assert "Long-tail browsers" in (REPO_ROOT / "README.rst").read_text(encoding="utf-8")
+    assert "長尾ブラウザ" in (REPO_ROOT / "README.ja.rst").read_text(encoding="utf-8")
 
 
 def test_pyproject_declares_pypi_release_metadata() -> None:
