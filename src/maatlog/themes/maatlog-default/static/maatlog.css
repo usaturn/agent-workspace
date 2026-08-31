@@ -31,7 +31,9 @@
     "nav"
     "pagination";
   gap: var(--maatlog-space-md, 1rem);
-  max-width: var(--maatlog-content-width, 42rem);
+  box-sizing: border-box;
+  width: 100%;
+  max-width: var(--maatlog-main-width, 50rem);
   margin: 0 auto;
   padding: var(--maatlog-space-md, 1rem);
   color: var(--maatlog-color-text, #1a1a1a);
@@ -88,6 +90,12 @@
   margin-bottom: 0;
 }
 
+.maatlog-post-body {
+  width: 100%;
+  max-width: var(--maatlog-content-width, 42rem);
+  margin-inline: auto;
+}
+
 /* ``maatlog:post-list`` also renders directly under Sphinx' ``.body`` on normal
    pages, outside the content-width wrapper. Apply the same
    ``--maatlog-content-width`` cap and center the cards within ``.body``. */
@@ -95,6 +103,34 @@
   width: 100%;
   max-width: var(--maatlog-content-width, 42rem);
   margin-inline: auto;
+}
+
+.maatlog-layout-page-normal .body {
+  width: 100%;
+  max-width: var(--maatlog-content-width, 42rem);
+  margin-inline: auto;
+}
+
+.maatlog-layout-page-home .body,
+.maatlog-layout-page-archive .body,
+.maatlog-layout-page-post .body {
+  width: 100%;
+  max-width: var(--maatlog-main-width, 50rem);
+  margin-inline: auto;
+}
+
+.maatlog-layout-page-home .maatlog-post-list,
+.maatlog-layout-page-archive .maatlog-post-list {
+  max-width: none;
+}
+
+/* A normal Sphinx page may render ``maatlog:post-list`` inside its root section. */
+.maatlog-layout-page-normal .body > section > .maatlog-post-list {
+  position: relative;
+  left: 50%;
+  width: var(--maatlog-main-width, 50rem);
+  max-width: none;
+  transform: translateX(-50%);
 }
 
 .maatlog-post-navigation {

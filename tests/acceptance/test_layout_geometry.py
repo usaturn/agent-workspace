@@ -43,6 +43,15 @@ def _layout_metrics(page: Page) -> LayoutMetrics:
     )
 
 
+def _element_width(page: Page, selector: str) -> int:
+    return cast(
+        int,
+        page.locator(selector).evaluate(
+            "element => Math.round(element.getBoundingClientRect().width)"
+        ),
+    )
+
+
 @pytest.mark.browser
 def test_wide_main_geometry_is_independent_of_toc_state(site: AcceptanceSite) -> None:
     result = site.build("html", theme="maatlog-default")
@@ -69,4 +78,29 @@ def test_wide_main_geometry_is_independent_of_toc_state(site: AcceptanceSite) ->
                 finally:
                     page.close()
         finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_wide_content_uses_distinct_container_and_prose_widths(site: AcceptanceSite) -> None:
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1920, "height": 1080})
+        try:
+            page.goto(result.path("index.html").resolve().as_uri(), wait_until="load")
+            assert abs(_element_width(page, ".maatlog-post-list") - 800) <= 1
+
+            page.goto(result.path("guide.html").resolve().as_uri(), wait_until="load")
+            assert _element_width(page, ".body") <= 672
+
+            page.goto(result.path("blog.html").resolve().as_uri(), wait_until="load")
+            assert abs(_element_width(page, ".maatlog-archive") - 800) <= 1
+            assert abs(_element_width(page, ".maatlog-archive .maatlog-post-list") - 768) <= 1
+
+            page.goto(result.path("posts/rst-post.html").resolve().as_uri(), wait_until="load")
+            assert abs(_element_width(page, ".maatlog-post") - 800) <= 1
+            assert _element_width(page, ".maatlog-post-body") <= 672
+        finally:
+            page.close()
             browser.close()

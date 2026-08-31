@@ -242,3 +242,32 @@ def test_post_list_is_limited_to_the_content_width(make_project: ProjectFactory)
     # 既存のアーカイブ内グリッド配置と下マージン契約は維持する。
     assert any("grid-area: body;" in rule for rule in rules)
     assert any("margin-bottom: 0;" in rule for rule in rules)
+
+
+def test_default_separates_main_container_width_from_prose_width(
+    make_project: ProjectFactory,
+) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    compact = _compact(css)
+
+    assert "max-width:var(--maatlog-main-width,50rem)" in compact
+    assert "max-width:var(--maatlog-content-width,42rem)" in compact
+    assert "box-sizing:border-box" in compact
+    assert ".maatlog-layout-page-normal.body" in compact
+    assert ".maatlog-layout-page-archive.maatlog-post-list" in compact
+    assert ".maatlog-layout-page-post.body" in compact
+
+
+def test_normal_page_post_list_breaks_out_only_to_the_main_width(
+    make_project: ProjectFactory,
+) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(
+        css,
+        ".maatlog-layout-page-normal .body > section > .maatlog-post-list",
+    )
+
+    assert "width: var(--maatlog-main-width, 50rem);" in rule
+    assert "max-width: none;" in rule
+    assert "left: 50%;" in rule
+    assert "transform: translateX(-50%);" in rule

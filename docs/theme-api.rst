@@ -140,6 +140,12 @@ Theme API の現在のバージョンは **1.2** です。``api = "1.0"`` を宣
 そのまま残しています。``basic.css`` や sphinx-copybutton、利用者の追加 CSS が
 この構造に依存している為です。
 
+``--maatlog-content-width`` は prose の読みやすい最大行長、
+``--maatlog-main-width`` は中央 main/container の最大外寸です。公式 default theme
+ではそれぞれ ``42rem`` と ``50rem`` です。投稿本文は前者、投稿・アーカイブ外枠と
+カード一覧は後者を使います。左右 nav/TOC の最大幅は従来どおり
+``--maatlog-nav-width`` / ``--maatlog-toc-width`` が担います。
+
 ``maatlog_sidebar`` ブロックの位置
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
