@@ -125,53 +125,53 @@ def test_highlight_blocks_scroll_within_main_content(make_project: ProjectFactor
     assert "overflow-x: auto" in rule
 
 
-def test_default_lays_out_two_columns_without_a_toc(make_project: ProjectFactory) -> None:
-    # TOC がないページに空の第3トラックを確保しない。
+def test_default_wide_layout_uses_symmetric_rails_around_main(
+    make_project: ProjectFactory,
+) -> None:
     css = _stylesheet(make_project, "maatlog-default")
     rule = _css_rule(css, ".maatlog-layout")
+    columns = (
+        "grid-template-columns:minmax(0,1fr)"
+        "minmax(0,var(--maatlog-main-width,50rem))minmax(0,1fr);"
+    )
 
-    assert 'grid-template-areas: "nav main";' in _normalise(rule)
-    assert "var(--maatlog-toc-width" not in rule
+    assert columns in _compact(rule)
+    assert 'grid-template-areas: "nav main .";' in _normalise(rule)
+    assert "max-width: none;" in rule
 
 
-def test_default_adds_the_third_column_only_with_a_toc(make_project: ProjectFactory) -> None:
+def test_default_toc_state_reuses_the_same_center_track(
+    make_project: ProjectFactory,
+) -> None:
     css = _stylesheet(make_project, "maatlog-default")
-    rule = _css_rule(css, ".maatlog-layout-has-toc")
+    base = _css_rule(css, ".maatlog-layout")
+    with_toc = _css_rule(css, ".maatlog-layout-has-toc")
+    columns = (
+        "grid-template-columns:minmax(0,1fr)"
+        "minmax(0,var(--maatlog-main-width,50rem))minmax(0,1fr);"
+    )
 
-    assert 'grid-template-areas: "nav main toc";' in _normalise(rule)
-    assert "var(--maatlog-toc-width, 14rem)" in rule
-    # 状態クラスは同じ要素・同じ詳細度なので、基本形より後ろに置く必要がある。
+    assert columns in _compact(base)
+    assert columns in _compact(with_toc)
+    assert 'grid-template-areas: "nav main toc";' in _normalise(with_toc)
     assert css.index(".maatlog-layout-has-toc {") > css.index(".maatlog-layout {")
 
 
-def test_default_caps_the_main_column_at_the_content_width_plus_padding(
+def test_default_aligns_sidebars_toward_the_center_track(
     make_project: ProjectFactory,
 ) -> None:
-    # 42rem の行長 + .maatlog-post / .maatlog-archive の左右 padding 各 1rem = 44rem。
     css = _stylesheet(make_project, "maatlog-default")
-    main_track = "minmax(0,calc(var(--maatlog-content-width,42rem)+2*var(--maatlog-space-md,1rem)))"
+    nav = _css_rule(css, ".maatlog-nav")
+    toc = _css_rule(css, ".maatlog-toc")
 
-    assert main_track in _compact(_css_rule(css, ".maatlog-layout"))
-    assert main_track in _compact(_css_rule(css, ".maatlog-layout-has-toc"))
-
-
-def test_default_max_width_is_the_sum_of_the_declared_tracks_and_gaps(
-    make_project: ProjectFactory,
-) -> None:
-    # 旧実装は gap を 4 つ分足しており、main 列に用途のない 2rem が配られていた。
-    css = _stylesheet(make_project, "maatlog-default")
-
-    assert (
-        "max-width:calc(var(--maatlog-nav-width,15rem)"
-        "+var(--maatlog-content-width,42rem)+2*var(--maatlog-space-md,1rem)"
-        "+var(--maatlog-space-lg,2rem))"
-    ) in _compact(_css_rule(css, ".maatlog-layout"))
-    assert (
-        "max-width:calc(var(--maatlog-nav-width,15rem)"
-        "+var(--maatlog-content-width,42rem)+2*var(--maatlog-space-md,1rem)"
-        "+var(--maatlog-toc-width,14rem)+2*var(--maatlog-space-lg,2rem))"
-    ) in _compact(_css_rule(css, ".maatlog-layout-has-toc"))
-    assert "4 * var(--maatlog-space-lg" not in css
+    assert "box-sizing: border-box;" in nav
+    assert "width: 100%;" in nav
+    assert "max-width: var(--maatlog-nav-width, 15rem);" in nav
+    assert "justify-self: end;" in nav
+    assert "box-sizing: border-box;" in toc
+    assert "width: 100%;" in toc
+    assert "max-width: var(--maatlog-toc-width, 14rem);" in toc
+    assert "justify-self: start;" in toc
 
 
 def test_default_makes_the_sidebars_sticky(make_project: ProjectFactory) -> None:
