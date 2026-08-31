@@ -61,8 +61,11 @@ Theme API の現在のバージョンは **1.2** です。``api = "1.0"`` を宣
 * **レイアウト状態クラス** — ``.maatlog-layout`` は、そのページが実際に
   ``<aside class="maatlog-toc">`` を出力するときだけ ``maatlog-layout-has-toc`` を
   併せ持ちます。判定は ``layout.html`` の ``maatlog_has_toc`` が一度だけ行います。
-  ``maatlog_toc`` ブロックを上書きして標準と異なる条件で TOC を出力するテーマは、
-  ``maatlog_has_toc`` と整合するようテンプレートを更新してください。
+  派生テンプレートが root-level で ``maatlog_has_toc`` を定義していれば、親レイアウト
+  はその値を尊重します。未定義のときだけ標準条件を計算します。
+  ``maatlog_toc`` ブロックを上書きして標準と異なる条件で TOC を出力するときは、
+  同じテンプレートの root-level で ``maatlog_has_toc`` を明示してください。
+  手順は下記「``maatlog_toc`` を上書きする」を参照してください。
 
 必須テンプレートと必須ブロックは 1.0 から変わっていません。``api = "1.0"`` や
 ``api = "1.1"`` を宣言するテーマは引き続き検証を通ります。ただし
@@ -161,6 +164,24 @@ Theme API 1.2 から、``maatlog/components/sidebar.html`` の出力はレイア
 左ナビの文書一覧は Sphinx の可視 toctree に従い、``:hidden:`` の toctree は
 表示しません。可視 toctree に明示した文書は MaatLog の公開状態では再フィルター
 しないため、draft / scheduled 投稿を可視 toctree に入れるとタイトルも表示されます。
+
+``maatlog_toc`` を上書きする
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+右目次を標準と異なる条件で出すときは、同じ ``layout.html`` の root-level で
+``maatlog_has_toc`` を明示します。親レイアウトは定義済みの値を尊重します。
+未定義のときだけ標準条件を計算します::
+
+    {%- extends "maatlog-base/layout.html" -%}
+    {%- set maatlog_has_toc = True -%}
+
+    {%- block maatlog_toc -%}
+    <aside class="maatlog-toc" data-maatlog-component="toc">
+      <p>On this page</p>
+    </aside>
+    {%- endblock maatlog_toc -%}
+
+``maatlog_has_toc`` を ``False`` にした場合も、親はその値を上書きしません。
 
 JavaScript は同梱しません
 ~~~~~~~~~~~~~~~~~~~~~~~~~

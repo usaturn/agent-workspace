@@ -42,6 +42,16 @@ RELATED_BAR_PAGES = (
     "genindex.html",
 )
 
+CHILD_LAYOUT_OPT_IN = """\
+{%- extends "!layout.html" -%}
+{%- set maatlog_has_toc = True -%}
+{%- block maatlog_toc -%}
+<aside class="maatlog-toc" data-maatlog-component="toc">
+<p>Custom TOC</p>
+</aside>
+{%- endblock maatlog_toc -%}
+"""
+
 
 @pytest.mark.parametrize("page_name", SHELL_PAGES)
 def test_shell_is_present_on_every_page(make_project: ProjectFactory, page_name: str) -> None:
@@ -110,3 +120,24 @@ def test_layout_marks_only_pages_that_render_a_toc(
 
     assert (page.select_one(".maatlog-layout.maatlog-layout-has-toc") is not None) is expected
     assert (page.select_one(".maatlog-toc") is not None) is expected
+
+
+def test_child_layout_can_opt_in_to_toc_state(make_project: ProjectFactory) -> None:
+    # 派生テンプレートが root-level で maatlog_has_toc を明示し、標準より広い
+    # 条件で maatlog_toc を出せば、状態クラスと aside は両方存在する。
+    files = {
+        **LAYOUT_PROJECT,
+        "_templates/layout.html": CHILD_LAYOUT_OPT_IN,
+    }
+    page = (
+        make_project(
+            files=files,
+            theme="maatlog-default",
+            config={"templates_path": ["_templates"]},
+        )
+        .build()
+        .html("about.html")
+    )
+
+    assert page.select_one(".maatlog-toc") is not None
+    assert page.select_one(".maatlog-layout.maatlog-layout-has-toc") is not None

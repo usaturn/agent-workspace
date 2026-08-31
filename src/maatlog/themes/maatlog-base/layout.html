@@ -5,11 +5,15 @@
    provided by the MaatLog banner, sidebars, post neighbors and pagination. #}
 {%- extends "basic/layout.html" -%}
 
-{#- TOC の有無はレイアウトの状態。``toc-sidebar.html`` と同じ条件をここで一度だけ
-    評価し、列グリッドと実際の <aside> がずれないようにする。 -#}
+{#- TOC の有無はレイアウトの状態。派生テンプレートが root-level で
+    ``maatlog_has_toc`` を定義していればその値を使い、未定義なら
+    ``toc-sidebar.html`` と同じ条件をここで一度だけ評価する。
+    列グリッドと実際の <aside> がずれないようにする。 -#}
 {%- set maatlog_has_toc =
-  (display_toc and toc)
-  or (maatlog.posts and maatlog.page_kind in ("home", "archive"))
+  maatlog_has_toc if maatlog_has_toc is defined else (
+    (display_toc and toc)
+    or (maatlog.posts and maatlog.page_kind in ("home", "archive"))
+  )
 -%}
 
 {%- block header -%}
