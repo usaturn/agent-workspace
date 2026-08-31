@@ -23,7 +23,7 @@ install_pinned_gitleaks() {
 
 cp .devcontainer/tmux.conf ${HOME}/.tmux.conf
 sudo perl -pi -e 's@http://archive\.ubuntu\.com@https://archive.ubuntu.com@g; s@http://security\.ubuntu\.com@https://security.ubuntu.com@g' /etc/apt/sources.list.d/ubuntu.sources && sudo apt update
-sudo apt update && sudo apt install -y tmux vim tig ripgrep fzf bubblewrap
+sudo apt update && sudo apt install -y tmux vim tig ripgrep fzf bubblewrap libglib2.0-0t64
 echo "Setting up Japanese locale..."
 sudo perl -pi -e 's/# ja_JP\.UTF-8/ja_JP.UTF-8/' /etc/locale.gen
 sudo locale-gen
@@ -31,10 +31,21 @@ echo "Locale setup completed."
 
 echo "Installing Claude Code..."
 curl -fsSL https://claude.ai/install.sh | bash
+# 各 CLI インストーラは rc ファイルへ PATH を追記するだけで、実行中のシェルへは export しない。
+# postCreateCommand の /bin/bash は非対話・非ログインで rc を読まないため、
+# 以降の claude / uv 呼び出しのためにここで一度だけ PATH を通す。
+export PATH="${HOME}/.local/bin:${PATH}"
+claude plugin install example-skills@anthropic-agent-skills
+claude plugin install web-quality-skills@addy-web-quality-skills
+claude plugin marketplace add dashed/claude-marketplace
+claude plugin install ripgrep@alberto-marketplace
+
 echo "Installing Codex CLI..."
 yarn global add @openai/codex@latest
+
 echo "Installing Grok Build..."
 curl -fsSL https://x.ai/cli/install.sh | bash
+
 echo "Installing pi..."
 npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 # --approve は project trust の確認を自動承認する（.agents/skills があると対話プロンプトで止まる）
@@ -52,6 +63,12 @@ pi install --approve npm:pi-mcp-adapter
 npx -y skills add herdrdev/herdr --skill herdr -g -y -a claude-code -a pi -a grok
 npx -y skills add vercel-labs/skills@find-skills -g -y -a claude-code -a pi -a grok
 
+if ! (set -o pipefail; curl -LsSf https://astral.sh/uv/install.sh | sh); then
+    echo "uv installation failed." >&2
+    exit 1
+fi
+# curl -fsSL https://bun.com/install | bash
+
 YARN_GLOBAL_BIN="$(yarn global bin 2>/dev/null || true)"
 if [ -n "$YARN_GLOBAL_BIN" ] && [ -d "$YARN_GLOBAL_BIN" ]; then
     export PATH="$YARN_GLOBAL_BIN:$PATH"
@@ -60,9 +77,6 @@ export PATH="$HOME/.local/bin:$PATH"
 
 YARN_GLOBAL_BIN="$(yarn global bin)"
 export PATH="$YARN_GLOBAL_BIN:$HOME/.local/bin:$PATH"
-
-curl -LsSf https://astral.sh/uv/install.sh | sh
-curl -fsSL https://bun.com/install | bash
 
 echo "Installing Starship..."
 curl -sS https://starship.rs/install.sh | sh -s -- -y
@@ -119,3 +133,10 @@ if ! herdr --version; then
     exit 1
 fi
 
+# Playwright のブラウザ／OS 依存は取得サイズが大きくネットワーク失敗しやすい。
+# 失敗しても gitleaks 等の必須処理が飛ばないよう、スクリプト末尾で fail-loud にする。
+echo "Installing Playwright browsers..."
+if ! uv run playwright install --with-deps chromium; then
+    echo "Playwright chromium install failed." >&2
+    exit 1
+fi
