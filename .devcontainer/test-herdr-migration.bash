@@ -465,8 +465,8 @@ test_installer_wiring() {
     bash -n "$installer"
 
     assert_before "$installer" 'https://astral\.sh/uv/install\.sh' 'https://herdr\.dev/install\.sh'
-    assert_before "$installer" 'https://bun\.com/install' 'https://herdr\.dev/install\.sh'
     assert_before "$installer" 'Installing Starship' 'https://herdr\.dev/install\.sh'
+    assert_absent "$installer" 'bun\.com'
     assert_before "$installer" 'if ! install_pinned_gitleaks; then' \
         'cat \.devcontainer/zshrc\.txt >> \$\{HOME\}/\.zshrc'
     assert_absent "$installer" 'headroom'
@@ -478,6 +478,13 @@ test_installer_wiring() {
     assert_contains "$installer" 'if ! cp \.devcontainer/herdr\.toml "\$\{HOME\}/\.config/herdr/config\.toml"; then'
     assert_contains "$installer" 'command -v herdr'
     assert_contains "$installer" 'herdr --version'
+
+    assert_contains "$installer" 'if ! \(set -o pipefail; curl -fsSL https://claude\.ai/install\.sh \| bash\); then'
+    assert_contains "$installer" 'command -v claude'
+    assert_contains "$installer" 'if ! claude plugin marketplace add dashed/claude-marketplace; then'
+    assert_contains "$installer" 'if ! claude plugin install "\$plugin"; then'
+    assert_before "$installer" 'if ! \(set -o pipefail; curl -fsSL https://claude\.ai/install\.sh \| bash\); then' \
+        'if ! claude plugin marketplace add dashed/claude-marketplace; then'
 
     apt_install="$(rg -m1 -- 'apt install -y' "$installer")" \
         || fail "$installer does not contain an apt install command"

@@ -8,7 +8,8 @@
   "enabledPlugins": {
     "example-skills@anthropic-agent-skills": true,
     "superpowers@claude-plugins-official": true,
-    "web-quality-skills@addy-web-quality-skills": true
+    "web-quality-skills@addy-web-quality-skills": true,
+    "ripgrep@alberto-marketplace": true
   },
   "extraKnownMarketplaces": {
     "anthropic-agent-skills": {
@@ -27,6 +28,12 @@
       "source": {
         "source": "github",
         "repo": "addyosmani/web-quality-skills"
+      }
+    },
+    "alberto-marketplace": {
+      "source": {
+        "source": "github",
+        "repo": "dashed/claude-marketplace"
       }
     }
   },
