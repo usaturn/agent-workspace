@@ -56,3 +56,46 @@ def test_frontend_generated_files_are_ignored_but_lock_is_tracked() -> None:
     assert _is_ignored(".eslintcache")
     assert _is_ignored(".stylelintcache")
     assert not _is_ignored("package-lock.json")
+
+
+EXPECTED_SCRIPTS = {
+    "lint:js": (
+        "eslint eslint.config.mjs prettier.config.mjs stylelint.config.mjs "
+        '"src/maatlog/themes/**/*.js" --no-error-on-unmatched-pattern'
+    ),
+    "format:check": (
+        "prettier --check package.json package-lock.json eslint.config.mjs "
+        "prettier.config.mjs stylelint.config.mjs tsconfig.json "
+        '"src/maatlog/themes/**/*.{js,css}"'
+    ),
+    "format": (
+        "prettier --write package.json package-lock.json eslint.config.mjs "
+        "prettier.config.mjs stylelint.config.mjs tsconfig.json "
+        '"src/maatlog/themes/**/*.{js,css}"'
+    ),
+    "typecheck:js": "tsc --noEmit",
+    "lint:css": 'stylelint "src/maatlog/themes/**/static/**/*.css"',
+    "check": "npm run lint:js && npm run format:check && npm run typecheck:js && npm run lint:css",
+}
+
+
+def test_frontend_scripts_and_browser_policy_are_explicit() -> None:
+    package = _json("package.json")
+    assert package["scripts"] == EXPECTED_SCRIPTS
+    assert package["browserslist"] == ["defaults", "not IE 11"]
+
+
+def test_typescript_checks_configs_and_future_product_javascript() -> None:
+    config = _json("tsconfig.json")
+    options = config["compilerOptions"]
+    assert options["allowJs"] is True
+    assert options["checkJs"] is True
+    assert options["noEmit"] is True
+    assert options["strict"] is True
+    assert options["lib"] == ["ES2022", "DOM", "DOM.Iterable"]
+    assert config["include"] == [
+        "src/maatlog/themes/**/*.js",
+        "eslint.config.mjs",
+        "prettier.config.mjs",
+        "stylelint.config.mjs",
+    ]
