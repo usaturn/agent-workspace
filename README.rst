@@ -132,6 +132,13 @@ The individual frontend commands are::
     npm run lint:css
     npm run format
 
+The full verification profile runs browser-based accessibility tests, so
+install the Playwright browser once before running it. On a system that also
+needs the browser's OS packages, run the same command with ``--with-deps``
+(it uses ``sudo``)::
+
+    uv run playwright install chromium
+
 The authoritative full repository verification remains::
 
     ./scripts/ci/verify.sh full

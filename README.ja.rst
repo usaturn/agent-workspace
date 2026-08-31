@@ -130,6 +130,12 @@ frontend 検査の個別コマンドは次のとおりです::
     npm run lint:css
     npm run format
 
+full プロファイルはブラウザを使うアクセシビリティテストを実行するため、
+実行前に一度 Playwright のブラウザを導入します。ブラウザの OS 依存パッケージも
+必要な環境では、同じコマンドに ``--with-deps`` を付けます（``sudo`` を使います）::
+
+    uv run playwright install chromium
+
 リポジトリ全体の authoritative な検証入口は引き続き次です::
 
     ./scripts/ci/verify.sh full

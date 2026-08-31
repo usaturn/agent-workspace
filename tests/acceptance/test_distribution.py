@@ -223,6 +223,9 @@ def test_readmes_document_frontend_quality_without_runtime_node_requirement() ->
             "npm run typecheck:js",
             "npm run lint:css",
             "npm run format",
+            # verify.sh full は @pytest.mark.browser のテストを実行するため、
+            # Chromium の導入手順が README から消えると手順どおりに検証できない。
+            "uv run playwright install chromium",
             "./scripts/ci/verify.sh full",
         ):
             assert command in text, f"{name} missing {command!r}"
