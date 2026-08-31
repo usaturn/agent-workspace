@@ -44,12 +44,17 @@ def _css_rules(css: str, selector: str) -> list[str]:
 
 def _media_block(css: str, query: str) -> str:
     """``.maatlog-layout`` を含む ``@media (<query>) { ... }`` ブロックを返す。"""
+    return _media_block_containing(css, query, ".maatlog-layout")
+
+
+def _media_block_containing(css: str, query: str, marker: str) -> str:
+    """``marker`` を含む ``@media (<query>) { ... }`` ブロックを返す。"""
     needle = f"@media ({query}) {{"
     position = 0
     while True:
         start = css.find(needle, position)
         if start == -1:
-            msg = f"no @media ({query}) block contains .maatlog-layout"
+            msg = f"no @media ({query}) block contains {marker}"
             raise AssertionError(msg)
         depth = 0
         for end in range(css.index("{", start), len(css)):
@@ -59,7 +64,7 @@ def _media_block(css: str, query: str) -> str:
                 depth -= 1
                 if depth == 0:
                     block = css[start : end + 1]
-                    if ".maatlog-layout" in block:
+                    if marker in block:
                         return block
                     position = end + 1
                     break
@@ -271,3 +276,32 @@ def test_normal_page_post_list_breaks_out_only_to_the_main_width(
     assert "max-width: none;" in rule
     assert "left: 50%;" in rule
     assert "transform: translateX(-50%);" in rule
+
+
+def test_medium_breakpoint_resets_normal_post_list_breakout(
+    make_project: ProjectFactory,
+) -> None:
+    block = _media_block(_stylesheet(make_project, "maatlog-default"), "width <= 64rem")
+    rule = _css_rule(
+        block,
+        ".maatlog-layout-page-normal .body > section > .maatlog-post-list",
+    )
+
+    assert "position: static;" in rule
+    assert "left: auto;" in rule
+    assert "width: 100%;" in rule
+    assert "max-width: var(--maatlog-content-width, 42rem);" in rule
+    assert "transform: none;" in rule
+
+
+def test_narrow_breakpoint_keeps_post_containers_inside_main(
+    make_project: ProjectFactory,
+) -> None:
+    block = _media_block_containing(
+        _stylesheet(make_project, "maatlog-default"),
+        "width <= 48rem",
+        ".maatlog-archive",
+    )
+    rule = _css_rule(block, ".maatlog-archive")
+
+    assert "max-width: 100%;" in rule

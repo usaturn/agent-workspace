@@ -104,3 +104,26 @@ def test_wide_content_uses_distinct_container_and_prose_widths(site: AcceptanceS
         finally:
             page.close()
             browser.close()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(("width", "height"), [(1024, 768), (768, 1024)])
+def test_responsive_pages_have_no_horizontal_overflow(
+    site: AcceptanceSite, width: int, height: int
+) -> None:
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": height})
+        try:
+            for relative in REPRESENTATIVE_PAGES:
+                page.goto(result.path(relative).resolve().as_uri(), wait_until="load")
+                metrics = _layout_metrics(page)
+                assert metrics["overflow"] == 0, relative
+                assert metrics["main_width"] <= width, relative
+
+            page.goto(result.path("index.html").resolve().as_uri(), wait_until="load")
+            assert _element_width(page, ".maatlog-post-list") <= _element_width(page, ".body")
+        finally:
+            page.close()
+            browser.close()

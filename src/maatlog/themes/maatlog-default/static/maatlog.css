@@ -242,7 +242,7 @@ img {
       "body"
       "nav"
       "pagination";
-    max-width: var(--maatlog-content-width, 42rem);
+    max-width: 100%;
   }
 
   .maatlog-post-featured {
@@ -423,6 +423,14 @@ img {
     position: static;
     max-height: none;
     max-width: none;
+  }
+
+  .maatlog-layout-page-normal .body > section > .maatlog-post-list {
+    position: static;
+    left: auto;
+    width: 100%;
+    max-width: var(--maatlog-content-width, 42rem);
+    transform: none;
   }
 }
 
