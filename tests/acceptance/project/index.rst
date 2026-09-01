@@ -3,6 +3,9 @@ MaatLog Acceptance Site
 
 Welcome to the MaatLog MVP acceptance project.
 
+Published posts
+---------------
+
 .. maatlog:post-list::
    :limit: 10
 
