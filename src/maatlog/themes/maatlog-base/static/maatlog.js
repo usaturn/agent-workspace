@@ -31,7 +31,6 @@
    * @param {MaatlogTheme} theme
    * @returns {void}
    */
-  // eslint-disable-next-line no-unused-vars -- reserved for the banner toggle
   function storeTheme(theme) {
     try {
       window.localStorage.setItem(STORAGE_KEY, theme);
@@ -76,12 +75,45 @@
   /**
    * @returns {MaatlogTheme} the theme the reader currently sees.
    */
-  // eslint-disable-next-line no-unused-vars -- reserved for the banner toggle
   function effectiveTheme() {
     const attribute = document.documentElement.dataset.theme;
     return attribute === "light" || attribute === "dark" ? attribute : systemTheme();
   }
 
+  /**
+   * @param {HTMLButtonElement} button
+   * @returns {void}
+   */
+  function syncToggle(button) {
+    button.setAttribute("aria-pressed", String(effectiveTheme() === "dark"));
+  }
+
   document.documentElement.classList.add("maatlog-js");
   applyTheme(readStoredTheme());
+
+  document.addEventListener("DOMContentLoaded", () => {
+    const button = document.querySelector(".maatlog-theme-toggle");
+    if (!(button instanceof HTMLButtonElement)) {
+      // A theme may ship its own banner without the toggle; everything else still works.
+      return;
+    }
+
+    syncToggle(button);
+
+    button.addEventListener("click", () => {
+      const next = effectiveTheme() === "dark" ? "light" : "dark";
+      applyTheme(next);
+      storeTheme(next);
+      syncToggle(button);
+    });
+
+    if (window.matchMedia) {
+      // Only the reported state needs updating; the palette follows the media query.
+      window.matchMedia(DARK_QUERY).addEventListener("change", () => {
+        if (readStoredTheme() === null) {
+          syncToggle(button);
+        }
+      });
+    }
+  });
 })();

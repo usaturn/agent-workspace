@@ -236,6 +236,9 @@ Theme API 1.2 から、``maatlog/components/sidebar.html`` の出力はレイア
   アーカイブルートの 1 ページ目が引き受け、その ``is_home`` が真になります
 * ``maatlog/components/post-grid.html`` — featured グリッドと通常カード一覧。
   ``cards`` と任意の ``featured_count`` を受け取り、``maatlog`` 名前空間は読みません
+* ``maatlog/components/theme-toggle.html`` — バナーのテーマ切替ボタン。
+  ``banner.html`` から ``include`` されます。差し替えるテーマは、自身の
+  テンプレートディレクトリに同名ファイルを置いてください。
 
 必須の Jinja ブロック
 ---------------------
@@ -359,6 +362,12 @@ MaatLog のすべてのテンプレートは、トップレベルの ``maatlog``
   空のときの ``span``）
 * ``.maatlog-home-intro`` — ホームのユーザ本文
 * ``.maatlog-home-archive-link`` — ホーム末尾からアーカイブルートへの導線
+* ``.maatlog-banner-actions`` — バナー右側の操作領域（検索欄とテーマ切替）
+* ``.maatlog-theme-toggle`` — テーマ切替ボタン。``data-maatlog-component="theme-toggle"``、
+  ``type="button"``、状態は ``aria-pressed`` で表します
+* ``.maatlog-theme-toggle-icon-light`` / ``.maatlog-theme-toggle-icon-dark`` —
+  現在のテーマを示す装飾アイコン（``aria-hidden="true"``）
+* ``.maatlog-theme-toggle-label`` — 支援技術向けの可視テキスト（視覚的には隠されます）
 
 テーマ JavaScript
 ~~~~~~~~~~~~~~~~~
