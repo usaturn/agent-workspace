@@ -1,4 +1,4 @@
-"""Stable, template-facing view models for the MaatLog Theme API 1.2 context."""
+"""Stable, template-facing view models for the MaatLog Theme API 1.3 context."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from sphinx.util.osutil import relative_uri
 from .archives import ArchivePage
 from .model import Post
 from .urls import post_urls
+from .version import PACKAGE_VERSION
 
 PageKind = Literal["normal", "post", "archive", "home"]
 
@@ -134,7 +135,8 @@ class NavigationView:
 
 @dataclass(frozen=True, slots=True)
 class MaatlogTemplateContext:
-    api_version: str = "1.2"
+    api_version: str = "1.3"
+    version: str = PACKAGE_VERSION
     page_kind: PageKind = "normal"
     post: PostView | None = None
     posts: tuple[PostCardView, ...] = ()

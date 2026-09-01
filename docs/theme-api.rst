@@ -8,7 +8,7 @@ MaatLog のテーマは Sphinx の HTML テーマに小さな契約を加えた�
 API バージョン
 --------------
 
-Theme API の現在のバージョンは **1.2** です。``api = "1.0"`` を宣言するテーマは
+Theme API の現在のバージョンは **1.3** です。``api = "1.0"`` を宣言するテーマは
 引き続き受理されます。
 
 開発が安定するまでの間、Theme API の更新は下位互換しない破壊的変更です。
@@ -73,6 +73,13 @@ Theme API の現在のバージョンは **1.2** です。``api = "1.0"`` を宣
   ``maatlog-layout-page-home``、``maatlog-layout-page-archive``、
   ``maatlog-layout-page-post`` のいずれかとして出力されます。ページ種別クラスと
   ``maatlog-layout-has-toc`` は独立した状態であり、同時に付く場合があります。
+
+1.2 から 1.3 で追加された任意の契約:
+
+* ライト／ダークの配色トークンと ``<html data-theme="light|dark">`` （後述）
+* テーマ JavaScript の目印 ``<html class="maatlog-js">`` （後述）
+* 任意コンポーネント ``maatlog/components/theme-toggle.html`` （後述）
+* テンプレートコンテキスト ``maatlog.version``
 
 必須テンプレートと必須ブロックは 1.0 から変わっていません。``api = "1.0"`` や
 ``api = "1.1"`` を宣言するテーマは引き続き検証を通ります。ただし
@@ -281,7 +288,8 @@ MaatLog のすべてのテンプレートは、トップレベルの ``maatlog``
 
 ::
 
-    maatlog.api_version   # "1.2"
+    maatlog.api_version   # "1.3"
+    maatlog.version       # MaatLog ディストリビューションのバージョン（例 "0.1.0"）
     maatlog.page_kind     # "post" | "archive" | "home" | "normal"
     maatlog.post          # PostView | None
     maatlog.posts         # tuple[PostCardView, ...]
