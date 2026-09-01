@@ -670,10 +670,13 @@ def _register_template_filters(app: Sphinx) -> None:
     templates = getattr(app.builder, "templates", None)
     if templates is None:
         return
+    environment = getattr(templates, "environment", None)
+    if environment is None:
+        return
     config = MaatlogConfig.from_sphinx(app.config)
     timezone = config.timezone
 
     def maatlog_post_date(value: datetime) -> str:
         return format_post_date(value, timezone)
 
-    templates.environment.filters["maatlog_post_date"] = maatlog_post_date
+    environment.filters["maatlog_post_date"] = maatlog_post_date
