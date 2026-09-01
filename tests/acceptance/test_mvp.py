@@ -324,6 +324,17 @@ def test_default_post_taxonomy_styles_apply_in_browser(site: AcceptanceSite) -> 
             assert background not in {"", "rgba(0, 0, 0, 0)", "transparent"}
             assert display in {"flex", "inline-flex"}
             assert gap not in {"", "normal", "0px"}
+            tag_links = page.locator(".maatlog-post-tags .maatlog-tag-link")
+            assert tag_links.count() >= 2
+            spacing = tag_links.evaluate_all(
+                """(elements) => {
+                  const gap = parseFloat(getComputedStyle(elements[0].parentElement).gap) || 0;
+                  const distance = elements[1].getBoundingClientRect().left
+                    - elements[0].getBoundingClientRect().right;
+                  return { gap, distance };
+                }"""
+            )
+            assert abs(spacing["distance"] - spacing["gap"]) <= 2, spacing
         finally:
             browser.close()
 

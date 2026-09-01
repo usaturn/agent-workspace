@@ -142,6 +142,15 @@ def test_post_taxonomy_containers_use_flex_gap(make_project: ProjectFactory, the
 
 
 @pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_visually_hidden_is_out_of_flow(make_project: ProjectFactory, theme: str) -> None:
+    css = _stylesheet(make_project, theme)
+    rule = _css_rule(css, ".maatlog-visually-hidden")
+
+    assert "position: absolute" in rule
+    assert "clip-path: inset(50%)" in rule
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
 def test_literal_blocks_scroll_within_main_content(make_project: ProjectFactory, theme: str) -> None:
     css = _stylesheet(make_project, theme)
 
