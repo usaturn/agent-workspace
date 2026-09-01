@@ -129,3 +129,26 @@ def test_pygments_actually_colours_tokens(make_project: ProjectFactory, theme: s
     pygments = result.asset("_static/pygments.css").read_text(encoding="utf-8")
 
     assert ".highlight .k" in pygments
+
+
+def _colour_literals_outside_tokens(css: str) -> list[str]:
+    """トークン宣言と ``var()`` のフォールバック以外に残る色リテラル。"""
+    without_fallbacks = re.sub(r"var\(\s*--[\w-]+\s*,[^)]*\)", "var()", css)
+    without_tokens = re.sub(r"--[\w-]+\s*:[^;]*;", "", without_fallbacks)
+    return re.findall(r"#[0-9a-fA-F]{3,8}\b", without_tokens)
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_components_never_hard_code_a_colour(make_project: ProjectFactory, theme: str) -> None:
+    # Issue #58 の実装方針: 各コンポーネントに直接色を書かず、必ずトークンを参照する。
+    assert _colour_literals_outside_tokens(_stylesheet(make_project, theme)) == []
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_theme_switching_declares_no_transition(make_project: ProjectFactory, theme: str) -> None:
+    # トランジションを足すと prefers-reduced-motion への分岐が必要になる。
+    # 切替は一瞬で終わらせ、モーション設定に一切干渉しない。
+    css = _stylesheet(make_project, theme)
+
+    assert "transition" not in css
+    assert "animation" not in css
