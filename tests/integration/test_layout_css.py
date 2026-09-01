@@ -225,12 +225,6 @@ def test_default_no_longer_reserves_a_body_sidebar_column(make_project: ProjectF
     assert "grid-area: sidebar" not in css
 
 
-def test_default_ships_no_javascript(make_project: ProjectFactory) -> None:
-    result = make_project(files=LAYOUT_PROJECT, theme="maatlog-default").build()
-
-    assert not result.asset("_static/maatlog.js").exists()
-
-
 def test_post_list_is_limited_to_the_content_width(make_project: ProjectFactory) -> None:
     # maatlog:post-list は通常ページでは .body 直下に出るため、テーマ側で行長を揃える。
     css = _stylesheet(make_project, "maatlog-default")

@@ -525,3 +525,10 @@ img {
     padding: var(--maatlog-space-md, 1rem);
   }
 }
+
+/* The banner toggle only exists when the theme runtime ran. Hiding it by
+   default keeps readers without JavaScript from seeing a dead control, and
+   flipping it on from a class set in <head> avoids a layout shift. */
+.maatlog-theme-toggle {
+  display: none;
+}

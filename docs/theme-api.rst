@@ -203,12 +203,13 @@ Theme API 1.2 から、``maatlog/components/sidebar.html`` の出力はレイア
 
 ``maatlog_has_toc`` を ``False`` にした場合も、親はその値を上書きしません。
 
-JavaScript は同梱しません
-~~~~~~~~~~~~~~~~~~~~~~~~~
+ページ外枠は JavaScript に依存しません
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-公式テーマは JavaScript を同梱しません。サイドバーの追従は CSS の
-``position: sticky``、狭い画面での並べ替えは ``grid-template-areas`` だけで
-行っています。
+公式テーマのページ外枠（サイドバーの追従、狭い画面での並べ替え）は JavaScript を
+使いません。サイドバーの追従は CSS の ``position: sticky``、狭い画面での並べ替えは
+``grid-template-areas`` だけで行っています。ライト／ダークの初期適用は、後述の
+テーマ JavaScript が担当します。
 
 必須テンプレート
 ----------------
@@ -358,6 +359,24 @@ MaatLog のすべてのテンプレートは、トップレベルの ``maatlog``
   空のときの ``span``）
 * ``.maatlog-home-intro`` — ホームのユーザ本文
 * ``.maatlog-home-archive-link`` — ホーム末尾からアーカイブルートへの導線
+
+テーマ JavaScript
+~~~~~~~~~~~~~~~~~
+
+Theme API 1.3 から、``maatlog-base`` は ``static/maatlog.js`` を同梱し、
+``layout.html`` の ``scripts`` ブロックから **head 内で同期読み込み**します
+（``defer`` や ``type="module"`` を付けると初期描画前に間に合いません）。
+
+このスクリプトは次を行います。
+
+* ``<html>`` に ``class="maatlog-js"`` を付ける（JavaScript が動いている目印）
+* ``localStorage`` の ``maatlog-theme``（``"light"`` / ``"dark"``）を読み、
+  値があれば ``<html data-theme=...>`` を設定する
+* Sphinx が出力する ``<link id="pygments_dark_css">`` の ``media`` を、
+  明示選択に合わせて ``"all"`` / ``"not all"`` に書き換える
+
+``localStorage`` が利用できない環境（プライベートウィンドウ等）では未設定として扱い、
+``prefers-color-scheme`` による表示にフォールバックします。
 
 CSS カスタムプロパティ
 ----------------------
