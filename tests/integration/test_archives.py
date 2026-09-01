@@ -482,7 +482,9 @@ def test_taxonomy_links_keep_text_separators(make_project: ProjectFactory) -> No
     result = make_project(files=MANY_TAXONOMY_PROJECT).build()
 
     assert ">t1</a>, <a" in result.html("blog.html").text
-    assert ">t1</a>, <a" in result.html("a.html").text
+    page = result.html("a.html")
+    assert page.select_one(".maatlog-post-tags .maatlog-tag-link[href='blog/tag/t1.html']")
+    assert page.select_one(".maatlog-post-tags .maatlog-tag-link[href='blog/tag/t2.html']")
 
 
 def test_scheduled_post_does_not_link_to_missing_taxonomy_archive(

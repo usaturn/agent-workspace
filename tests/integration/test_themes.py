@@ -153,6 +153,42 @@ def test_default_theme_package_data_on_disk() -> None:
     assert 'implementation = "inherits-base"' in manifest
 
 
+POST_HEADER_PROJECT = {
+    "post.md": """---
+maatlog-post: true
+maatlog-slug: claude-code-memo
+maatlog-published-at: 2025-06-28T00:00:00+09:00
+maatlog-tags: [ai, claude-code]
+maatlog-categories: [it-technology]
+maatlog-authors: [usaturn]
+---
+# 初心者が Claude Code を使い始めたメモ
+
+Body text here.
+""",
+}
+
+
+def test_post_page_renders_single_title_and_structured_meta(make_project: ProjectFactory) -> None:
+    result = make_project(
+        files=POST_HEADER_PROJECT,
+        config={"maatlog_timezone": "Asia/Tokyo"},
+    ).build()
+    page = result.html("post.html")
+
+    assert "初心者が Claude Code を使い始めたメモ" in page.text
+    assert page.select_one(".maatlog-post-info time[datetime='2025-06-28T00:00:00+09:00']")
+    assert "2025年6月28日" in page.text
+    assert ">2025年6月28日<" in page.text
+    assert page.select_one(".maatlog-post-meta-separator")
+    assert page.select_one(".maatlog-post-authors .maatlog-taxonomy-link[href='blog/author/usaturn.html']")
+    assert page.select_one(".maatlog-post-categories .maatlog-category-badge[href='blog/category/it-technology.html']")
+    assert page.select_one(".maatlog-post-tags .maatlog-tag-link[href='blog/tag/ai.html']")
+    assert "#ai" in page.text
+    assert "Body text here." in page.text
+    assert len(page.select("h1")) == 1
+
+
 def test_inherits_base_third_party_theme_is_accepted(make_project: ProjectFactory) -> None:
     result = make_project(
         files=POST_PROJECT,
