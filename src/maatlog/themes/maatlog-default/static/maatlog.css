@@ -96,7 +96,7 @@
   margin-inline: 0;
 }
 
-/* Generic list cap; page-kind rules below lift it for home/archive/normal root lists. */
+/* Generic list cap; page-kind rules below lift it for home/archive/normal/post. */
 .maatlog-post-list {
   width: 100%;
   max-width: var(--maatlog-content-width, 42rem);
@@ -122,8 +122,9 @@
   max-width: none;
 }
 
-/* A normal Sphinx page may render ``maatlog:post-list`` inside its root section. */
-.maatlog-layout-page-normal .body > section > .maatlog-post-list {
+/* Normal and post pages: any-depth ``maatlog:post-list`` fills main. */
+.maatlog-layout-page-post .maatlog-post-list,
+.maatlog-layout-page-normal .maatlog-post-list {
   width: 100%;
   max-width: none;
 }

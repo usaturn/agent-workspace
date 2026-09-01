@@ -256,15 +256,15 @@ def test_default_lets_post_body_fill_the_main_column(
     assert ".maatlog-layout-page-normal .body > section > :not(.maatlog-post-list)" not in css
 
 
-def test_normal_page_post_list_fills_the_main_column(
+def test_normal_and_post_page_post_lists_fill_the_main_column(
     make_project: ProjectFactory,
 ) -> None:
     css = _stylesheet(make_project, "maatlog-default")
-    rule = _css_rule(
-        css,
-        ".maatlog-layout-page-normal .body > section > .maatlog-post-list",
-    )
+    desktop = css.split("@media", 1)[0]
+    rule = _css_rule(desktop, ".maatlog-layout-page-normal .maatlog-post-list")
 
+    assert ".maatlog-layout-page-post .maatlog-post-list" in desktop
+    assert ".maatlog-layout-page-normal .body > section > .maatlog-post-list" not in desktop
     assert "width: 100%;" in rule
     assert "max-width: none;" in rule
 
