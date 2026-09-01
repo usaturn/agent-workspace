@@ -29,14 +29,24 @@ git submodule update --init public          # 必須
 
 `git worktree add` は submodule を展開しないため、初期化しないと `public/` が空になり `status` / `export` / `ack` が `public checkout missing` で失敗し、`verify.sh full` も `test_publish_workflow_contract` で落ちる。
 
-`.worktrees/` は `public_sync` が export 用に予約しているディレクトリなので、リリース worktree はそこに作らない。
+`.worktrees/` は `public_sync` が import / export の作業 worktree（`public-import-<short>` / `public-export-<short>`）を作るために使うディレクトリなので、リリース worktree はそこに作らない。
 
 ## フェーズ 1: バージョン bump（親リポジトリ）
 
 ### 1-1. 現行バージョン文字列を全網羅する
 
+版番号の残存確認は**版固有の表現に限定して検索する**。裸の `<現行版>` で grep すると無関係な値（`docs/Makefile` の bind address `0.0.0.0`、依存パッケージの版 `40.0.0` など）まで拾い、残存在確認が成立しなくなる。
+
 ```bash
-grep -rn "<現行版>" pyproject.toml docs/conf.py uv.lock tests tools --include='*.py' --include='*.toml' --include='*.lock'
+# 管理箇所はキーを直接見る（正規の箇所に旧版が見えることを確認してから更新する）
+grep '^version' pyproject.toml
+grep '^release' docs/conf.py
+grep -A1 '^name = "maatlog"' uv.lock
+
+# テスト群は版固有の表現だけで検索する
+grep -rnF 'maatlog-<現行版>' tests tools --include='*.py'
+grep -rnF 'Version: <現行版>' tests tools --include='*.py'
+grep -rn "def test_.*<現行版をアンダースコア区切りにした形>" tests tools --include='*.py'
 ```
 
 更新対象は以下。**1 箇所でも漏れると `verify.sh full` が必ず失敗する。**
@@ -192,7 +202,7 @@ gh release create v<version> --repo usaturn/maatlog --verify-tag \
   --title "v<version>" --notes-file <ノートファイル>
 ```
 
-タグ push で PyPI 公開ワークフローが走る。`--verify-tag` は先に push したタグに Release を紐付けるための指定で、これによりタグ push と Release 作成の二重発火を避ける。
+タグ push で PyPI 公開ワークフローが走る。`--verify-tag` は、先に push したタグが存在することを検証してから Release を作成するための指定。Release 作成はこのワークフローを再発火させない（トリガーは `workflow_dispatch` とタグ push のみ）。
 
 ### 4-3. 確認
 
@@ -219,7 +229,7 @@ gh release create v<version> --repo usaturn/maatlog --verify-tag \
 
 ## 完了チェックリスト
 
-- [ ] バージョン文字列の残存が無い（`grep -rn "<旧版>" pyproject.toml docs uv.lock tests tools` が空）
+- [ ] バージョン文字列の残存が無い（フェーズ 1-1 の版固有検索 — `maatlog-<旧版>` / `Version: <旧版>` / 版番号入りテスト関数名 — がすべて空。`pyproject.toml` / `docs/conf.py` / `uv.lock` の管理箇所には新版が入っている。`docs/Makefile` の `0.0.0.0` 等の無関係な一致は対象外）
 - [ ] 親側 `verify.sh full` が通り、bump PR が `origin/main` にマージ済み
 - [ ] export worktree で `verify.sh full` が通り、公開側 PR がマージ済み
 - [ ] export worktree を cleanup 済み
