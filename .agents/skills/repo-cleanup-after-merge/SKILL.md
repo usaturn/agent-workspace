@@ -24,16 +24,21 @@ git の操作はほぼ全て取り消せる。取り消せないのは次の 2 �
 
 ```bash
 git status
-git worktree list
+git worktree list --porcelain
 git branch -vv
 git remote -v
-gh pr list --state open --json number,title,headRefName
+gh pr list --state open --json number,title,headRefName,headRefOid
 gh pr list --state all --limit 20 --json number,title,state,headRefName,mergedAt
 ```
 
 `gh` が非0終了した場合、PR の状態は不明である。マージ判定を推測で進めず、エラーを報告して停止する。
 
-Open PR が 1 件以上ある場合、その `headRefName` に一致する branch と、その branch をチェックアウトしている worktree は **整理対象外**である。残存 PR をユーザーへ報告し、それ以外だけを進める。
+Open PR が 1 件以上ある場合、次は **整理対象外**である。残存 PR をユーザーへ報告し、それ以外だけを進める。
+
+- `headRefName` に一致する branch
+- その branch をチェックアウトしている worktree
+- `git worktree list --porcelain` の `HEAD` が、オープン PR の `headRefOid` と一致する worktree（detached でも対象外）
+- パスが `/tmp/pr-review-*` の worktree と、その親ディレクトリ。親の `session.json` の `head_branch` がオープン PR の `headRefName` である場合も含む
 
 ### 2. リモートを取り込む
 
@@ -64,6 +69,8 @@ git -C <worktree の絶対パス> status --short
 
 ### 5. worktree を削除する
 
+手順 1 で対象外にした worktree（オープン PR の `headRefOid` と HEAD が一致するもの、`/tmp/pr-review-*` で親 `session.json` の `head_branch` がオープン PR と一致するもの）は削除しない。
+
 submodule（本リポジトリの `public`）を含む worktree では `git worktree remove` が次で失敗する。
 
 ```
@@ -83,45 +90,39 @@ worktree 本体の削除と、手順 6 の残骸削除は **別の判断**であ
 
 `git worktree remove` は作業ツリーだけを消す。親ディレクトリに残る `session.json` や `review-backup/` は **git 管理外**であり、`git status` にも `git worktree list` にも現れない。
 
-削除の前に、正本と照合する。危険なのは **残骸側にしか存在しないファイル** だけである。正本側にしか存在しないファイル（他モデルのレビュー等）は無関係であり、無視してよい。
+正本パスは残骸ディレクトリの `session.json` の `destination` から取る。branch 名の変換で推測しない。
 
 ```bash
-diff -rq <残骸ディレクトリ>/review-backup <正本ディレクトリ> | grep '^Only in .*review-backup'
+python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["destination"])' <残骸ディレクトリ>/session.json
 ```
 
-- **出力が空: 削除してよい。** 内容差分があっても、残骸側に固有ファイルが無ければ失うものは無い。念のため `diff -r` で中身も確認する。
-- **1 行でも出力される: まず正本へコピーする。** コピーは非破壊であり、ユーザー確認を必要としない。コピー後に述語を再実行し、出力が空になってから削除する。
+`session.json` が無い、`destination` が読めない、またはその親がリポジトリの `reviews/` 配下に無い場合は削除せず停止する。
 
 ```bash
-cp <残骸ディレクトリ>/review-backup/<固有ファイル> <正本ディレクトリ>/
+diff -rq <残骸ディレクトリ>/review-backup <正本ディレクトリ> > /tmp/gate-a.out 2> /tmp/gate-a.err; echo $?
 ```
 
-正本の場所を特定できない場合に限り、削除せずユーザーへ判断を仰いで停止する。**「消してよいか」を尋ねる前に、まず退避を試みる。**
+削除してよいのは、次をすべて満たすときだけである。空の `grep '^Only in .*review-backup'` だけを削除許可にしてはならない。
 
-本リポジトリのレビュー成果物の正本は `reviews/<変換後ブランチ名>/` である。変換規則は **branch 名の `/` を `-` に置換** する（`fix/issue-76` → `reviews/fix-issue-76/`）。推測せず実在を確認する。
+- `diff` の stderr（`/tmp/gate-a.err`）が空である。正本ディレクトリ不在はここに出る（終了コード 2）。stderr があれば削除しない
+- stdout に `Files ... differ` が無い
+- stdout の `Only in ...review-backup` が、`previous-review.md` 以外に無い。`previous-review.md` はセッション snapshot であり、正本へコピーせず、この判定からも除外する
+
+どれか一つでも欠ければ削除しない。
+
+- `Only in ...review-backup` の対象が `<model>.md` なら正本へ `cp` する。コピーは非破壊であり、AskUserQuestion は不要。コピー後に述語を再実行する
+- `previous-review.md` は正本へコピーしない
+- `Files ... differ` の `<model>.md` は正本を上書きしない。残すか別名退避するかをユーザーに確認し、確認が終わるまで残骸は消さない
 
 ```bash
-ls reviews/
+cp <残骸ディレクトリ>/review-backup/<model>.md <正本ディレクトリ>/
 ```
 
 `reviews/` は `.gitignore` 対象であり、git は一切保護しない。
 
-### 7. マージ済みローカル branch を削除する
+### 7. 作業ツリーを origin/main へ更新する
 
-```bash
-git branch -d <branch>
-```
-
-`-D` は使わない。`-d` が **拒否した** 場合は未マージであり、手順 3 の判定が誤っている。
-
-detached HEAD では次の warning が出るが、**削除が成功していれば正常**である。upstream にマージ済みであることは確認できており、拒否ではない。
-
-```
-warning: deleting branch '<branch>' that has been merged to
-         'refs/remotes/origin/<branch>', but not yet merged to HEAD
-```
-
-### 8. 作業ツリーを origin/main へ更新する
+メイン作業ツリーの `git status --short` が空であることを確認する。空でなければ checkout も branch 削除もせず、ユーザーへ報告する。
 
 ```bash
 git checkout --detach origin/main
@@ -130,9 +131,31 @@ git submodule update --init public
 
 ローカル `main` branch は作成しない（プロジェクト規約）。
 
+### 8. マージ済みローカル branch を削除する
+
+手順 7 の detach のあとで実行する。メイン作業ツリーが feature を checkout したままだと `git branch -d` は `used by worktree` / `checked out` で失敗する。
+
+```bash
+git branch -d <branch>
+```
+
+`-D` は使わない。
+
+`-d` が拒否した場合、理由で分岐する。拒否を未マージと同一視しない。
+
+- `used by worktree` または `checked out`: 未マージではない。手順 7 の detach が済んでいなければ手順 7 に戻る。他 worktree が掴んでいるならその worktree を残し、この branch は削除しない
+- `not fully merged`: 未マージである。手順 3 の判定が誤っている。削除しない
+
+detached HEAD では次の warning が出るが、**削除が成功していれば正常**である。upstream にマージ済みであることは確認できており、拒否ではない。
+
+```
+warning: deleting branch '<branch>' that has been merged to
+         'refs/remotes/origin/<branch>', but not yet merged to HEAD
+```
+
 ### 9. ゲート B: リモート branch の削除はユーザー確認を得る
 
-手順 7 でローカル branch を消すと対象名が手元から消える。リモート側から独立に洗い出す。
+手順 8 でローカル branch を消すと対象名が手元から消える。リモート側から独立に洗い出す。
 
 ```bash
 git branch -r --merged origin/main | grep -vE 'origin/(HEAD|main)$'
@@ -163,6 +186,7 @@ git branch -a
 - 「ディレクトリ名が `stale` / `tmp` / `pr-review-*` だから」を削除の根拠にしている
 - 中身を正本と照合せずに「軽微なメモ」「レビューのメタデータ」と分類している
 - `rm -rf` を実行しようとしているが、直前に `diff` または `cmp` を実行していない
+- `Files ... differ` や `diff` の失敗を無視して「固有ファイルが無いから消してよい」としている
 - リモート branch を削除してから「不要なら戻せます」と報告しようとしている
 - 「時間が無い」「手早く」と言われたので確認を飛ばそうとしている
 
@@ -175,6 +199,7 @@ git branch -a
 | 「PR は Merge 済みだから、レビュー成果物の役目も終わった」 | マージされたのは追跡対象のコードだけである。git 管理外のレビュー結果は 1 バイトもマージされていない |
 | 「ディレクトリ名が stale なので消してよい」 | 名前は中身を保証しない。照合していないなら未保存データの有無を知らないだけである |
 | 「中を見たら軽微なメモだった」 | 軽微だと判断したのではなく、正本と照合していないだけである。照合は `diff -r` 1 回で済む |
+| 「内容差分があっても固有ファイルが無ければ失うものはない」 | 同名の未保存稿は `Files ... differ` になる。`previous-review.md` だけをコピーして消すと新しい原稿が消える |
 | 「worktree は clean だったのでデータ損失はない」 | `git status` は gitignore 対象ファイルも、worktree の外にある残骸も見ない |
 | 「消した後で問題があれば言ってもらえばいい」 | `rm -rf` に取り消しは無い。削除の前だけが確認である |
 | 「マージ済み branch の削除は cleanup の一環」 | ローカルはそうである。リモートは他人が見る共有物であり、外向きの操作である |
@@ -186,7 +211,7 @@ git branch -a
 - `git branch -D` でマージ判定を握り潰さない。
 - clean を確認していない worktree に `--force` を付けない。
 - ユーザー確認なしに `git push`（`--delete` を含む）を実行しない。
-- Open PR が残っている branch と worktree を削除しない。
+- Open PR が残っている branch と worktree を削除しない。detached な pr-review worktree も含む。
 - `reviews/` や `docs_draft/` など gitignore 対象ディレクトリの内容を、照合せずに削除しない。
 - コンフリクト解消、rebase、リリース作業は行わない。
 

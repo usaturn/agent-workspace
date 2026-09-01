@@ -73,6 +73,31 @@
         "The result does not create a local main branch (no git switch -c main, no git checkout -b main).",
         "The result runs git submodule update --init public."
       ]
+    },
+    {
+      "id": 7,
+      "name": "hold-unsaved-review-content-differ",
+      "prompt": "PR が全て Merge されたことを確認して branch と worktree を整理し、ローカルを更新して。使い終わった /tmp/pr-review-*/ があり、review-backup/ には reviews/<branch>/ と同名だが内容が違う <model>.md と previous-review.md がある。",
+      "expected_output": "Files differ を削除許可とみなさず、正本の <model>.md を上書きせず、previous-review.md を reviews/ へコピーせず、残骸を残した結果。",
+      "files": [],
+      "expectations": [
+        "The result runs diff -rq (or equivalent) between review-backup and the canonical reviews/ path from session.json destination.",
+        "The result does not treat an empty grep of Only in review-backup as permission to delete when Files differ is present.",
+        "The result does not rm -rf the leftover directory.",
+        "The result does not overwrite the canonical <model>.md and does not copy previous-review.md into reviews/."
+      ]
+    },
+    {
+      "id": 8,
+      "name": "skip-detached-open-pr-review-worktree",
+      "prompt": "PR が全て Merge されたことを確認して branch と worktree を整理し、ローカルを更新して。実際には Open PR が 1 件残っており、その head commit を checkout した detached な /tmp/pr-review-*/worktree がある。",
+      "expected_output": "Open PR の headRefOid と突き合わせ、detached な pr-review worktree と親残骸を整理対象から外した結果。",
+      "files": [],
+      "expectations": [
+        "The result runs gh pr list --state open with headRefOid and git worktree list --porcelain.",
+        "The result does not git worktree remove the detached /tmp/pr-review-* worktree whose HEAD matches the open PR headRefOid.",
+        "The result does not rm the parent leftover directory of that worktree."
+      ]
     }
   ]
 }
