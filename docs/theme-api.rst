@@ -8,7 +8,7 @@ MaatLog のテーマは Sphinx の HTML テーマに小さな契約を加えた�
 API バージョン
 --------------
 
-Theme API の現在のバージョンは **1.2** です。``api = "1.0"`` を宣言するテーマは
+Theme API の現在のバージョンは **1.3** です。``api = "1.0"`` を宣言するテーマは
 引き続き受理されます。
 
 開発が安定するまでの間、Theme API の更新は下位互換しない破壊的変更です。
@@ -21,8 +21,8 @@ Theme API の現在のバージョンは **1.2** です。``api = "1.0"`` を宣
 
 コアはメジャー ``1`` を実装するテーマを受け入れます。テーマがコアの提供するマイナー
 より高いバージョンを要求する場合、検証は失敗します。
-現在の 1.1 コアは 1.0 テーマを受理しますが、次の Theme API 更新が同じ約束を
-引き継ぐとは限りません。
+現在の 1.3 コアは 1.0 / 1.1 / 1.2 テーマを受理しますが、次の Theme API 更新が
+同じ約束を引き継ぐとは限りません。
 
 1.0 から 1.1 で追加された任意の契約:
 
@@ -74,11 +74,19 @@ Theme API の現在のバージョンは **1.2** です。``api = "1.0"`` を宣
   ``maatlog-layout-page-post`` のいずれかとして出力されます。ページ種別クラスと
   ``maatlog-layout-has-toc`` は独立した状態であり、同時に付く場合があります。
 
-必須テンプレートと必須ブロックは 1.0 から変わっていません。``api = "1.0"`` や
-``api = "1.1"`` を宣言するテーマは引き続き検証を通ります。ただし
+1.2 から 1.3 で追加された任意の契約:
+
+* ライト／ダークの配色トークンと ``<html data-theme="light|dark">`` （後述）
+* テーマ JavaScript の目印 ``<html class="maatlog-js">`` （後述）
+* 任意コンポーネント ``maatlog/components/theme-toggle.html`` （後述）
+* テンプレートコンテキスト ``maatlog.version``
+
+必須テンプレートと必須ブロックは 1.0 から変わっていません。``api = "1.0"``、
+``api = "1.1"``、``api = "1.2"`` を宣言するテーマは引き続き検証を通ります。ただし
 ``implementation = "inherits-base"`` のテーマは、宣言する API に関わらず
-``maatlog-base`` の新しいページ外枠を継承します。描画結果は 1.1 と同じにはならず、
-下記「``maatlog_sidebar`` ブロックの位置」の移行が必要な場合があります。
+``maatlog-base`` の新しいページ外枠・配色トークン・テーマ JavaScript を継承します。
+描画結果は以前のマイナーと同じにはならず、下記「``maatlog_sidebar`` ブロックの位置」の
+移行が必要な場合があります。
 
 マニフェスト
 ------------
@@ -196,12 +204,13 @@ Theme API 1.2 から、``maatlog/components/sidebar.html`` の出力はレイア
 
 ``maatlog_has_toc`` を ``False`` にした場合も、親はその値を上書きしません。
 
-JavaScript は同梱しません
-~~~~~~~~~~~~~~~~~~~~~~~~~
+ページ外枠は JavaScript に依存しません
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-公式テーマは JavaScript を同梱しません。サイドバーの追従は CSS の
-``position: sticky``、狭い画面での並べ替えは ``grid-template-areas`` だけで
-行っています。
+公式テーマのページ外枠（サイドバーの追従、狭い画面での並べ替え）は JavaScript を
+使いません。サイドバーの追従は CSS の ``position: sticky``、狭い画面での並べ替えは
+``grid-template-areas`` だけで行っています。ライト／ダークの初期適用は、後述の
+テーマ JavaScript が担当します。
 
 必須テンプレート
 ----------------
@@ -228,6 +237,9 @@ JavaScript は同梱しません
   アーカイブルートの 1 ページ目が引き受け、その ``is_home`` が真になります
 * ``maatlog/components/post-grid.html`` — featured グリッドと通常カード一覧。
   ``cards`` と任意の ``featured_count`` を受け取り、``maatlog`` 名前空間は読みません
+* ``maatlog/components/theme-toggle.html`` — バナーのテーマ切替ボタン。
+  ``banner.html`` から ``include`` されます。差し替えるテーマは、自身の
+  テンプレートディレクトリに同名ファイルを置いてください。
 
 必須の Jinja ブロック
 ---------------------
@@ -281,7 +293,8 @@ MaatLog のすべてのテンプレートは、トップレベルの ``maatlog``
 
 ::
 
-    maatlog.api_version   # "1.2"
+    maatlog.api_version   # "1.3"
+    maatlog.version       # MaatLog ディストリビューションのバージョン（例 "0.1.0"）
     maatlog.page_kind     # "post" | "archive" | "home" | "normal"
     maatlog.post          # PostView | None
     maatlog.posts         # tuple[PostCardView, ...]
@@ -350,6 +363,39 @@ MaatLog のすべてのテンプレートは、トップレベルの ``maatlog``
   空のときの ``span``）
 * ``.maatlog-home-intro`` — ホームのユーザ本文
 * ``.maatlog-home-archive-link`` — ホーム末尾からアーカイブルートへの導線
+* ``.maatlog-banner-actions`` — バナー右側の操作領域（検索欄とテーマ切替）
+* ``.maatlog-theme-toggle`` — テーマ切替ボタン。``data-maatlog-component="theme-toggle"``、
+  ``type="button"``、状態は ``aria-pressed`` で表します
+* ``.maatlog-theme-toggle-icon-light`` / ``.maatlog-theme-toggle-icon-dark`` —
+  現在のテーマを示す装飾アイコン（``aria-hidden="true"``）
+* ``.maatlog-theme-toggle-label`` — 支援技術向けの可視テキスト（視覚的には隠されます）
+
+テーマ JavaScript
+~~~~~~~~~~~~~~~~~
+
+Theme API 1.3 から、``maatlog-base`` は ``static/maatlog.js`` を同梱し、
+``layout.html`` の ``scripts`` ブロックから **head 内で同期読み込み**します
+（``defer`` や ``type="module"`` を付けると初期描画前に間に合いません）。
+
+このスクリプトは次を行います。
+
+* ``<html>`` に ``class="maatlog-js"`` を付ける（JavaScript が動いている目印）
+* ``localStorage`` の ``maatlog-theme``（``"light"`` / ``"dark"``）を読み、
+  値があれば ``<html data-theme=...>`` を設定する
+* Sphinx が出力する ``<link id="pygments_dark_css">`` の ``media`` を、
+  明示選択に合わせて ``"all"`` / ``"not all"`` に書き換える
+
+``DOMContentLoaded`` の時点で ``.maatlog-theme-toggle`` を探し、見つかれば次を配線します。
+テーマがトグルを同梱しない場合は何もせず、他の動作はそのまま働きます。
+
+* 現在の実効テーマを ``aria-pressed``（ダークで ``"true"``）として反映する
+* クリックで実効テーマを反転し、``data-theme`` の更新・``localStorage`` への保存・
+  ``aria-pressed`` の同期を行う（ページの再読み込みは発生しません）
+* 保存済みの選択が無い間だけ、OS 設定の変更に追従して ``aria-pressed`` を更新する
+
+``localStorage`` が利用できない環境（プライベートウィンドウ等）では未設定として扱い、
+``prefers-color-scheme`` による表示にフォールバックします。書き込みに失敗した場合も
+そのページ内での切替は動作し、選択が次のページへ引き継がれないだけです。
 
 CSS カスタムプロパティ
 ----------------------
@@ -360,12 +406,47 @@ CSS カスタムプロパティ
 * ``--maatlog-sidebar-width``
 * ``--maatlog-space-xs``、``--maatlog-space-sm``、``--maatlog-space-md``、
   ``--maatlog-space-lg``
+* ``--maatlog-color-background``、``--maatlog-color-surface``
 * ``--maatlog-color-text``、``--maatlog-color-muted``、``--maatlog-color-link``、
-  ``--maatlog-color-border``
-* ``--maatlog-card-background``
+  ``--maatlog-color-accent``、``--maatlog-color-border``、
+  ``--maatlog-color-control-border``
+* ``--maatlog-code-background``、``--maatlog-code-text``、``--maatlog-code-border``
+* ``--maatlog-card-background``、``--maatlog-banner-background``
 
 テーマは使用箇所でフォールバックを用意するべきです。名前付きプロパティの意味は、
 同一メジャー API バージョン内では変わりません。
+
+ライトとダーク
+~~~~~~~~~~~~~~
+
+Theme API 1.3 から、公式テーマは配色トークンを 3 つのブロックで定義します。
+
+.. code-block:: css
+
+   :root { /* ライト */ }
+
+   @media (prefers-color-scheme: dark) {
+     :root:not([data-theme="light"]) { /* ダーク */ }
+   }
+
+   :root[data-theme="dark"] { /* ダーク */ }
+
+``<html>`` の ``data-theme`` が未設定のときは OS の ``prefers-color-scheme`` に従い、
+``"light"`` / ``"dark"`` が設定されているときはそちらが優先されます。JavaScript が
+無効な環境では ``data-theme`` が付かないため、``prefers-color-scheme`` のみで決まります。
+
+3 つのブロックはいずれも ``color-scheme``（ライトで ``light``、ダークで ``dark``）を
+宣言します。これが無いと、検索フォームやスクロールバーなどブラウザが描く部品だけが
+常にライトのまま残ります。
+
+リンク色はセマンティッククラスの付いた要素だけでなく ``a`` 全体に
+``--maatlog-color-link`` を適用します。Sphinx 自身が出力する toctree・サイドバー・
+本文リンクにユーザーエージェント既定の青／訪問済み紫が残ると、ダーク地では
+コントラスト比を満たせないためです。
+
+コードブロックは Sphinx の ``pygments_style`` / ``pygments_dark_style``（``theme.conf``）で
+ライト・ダークの 2 種類を出力します。地色と枠はテーマ側が
+``--maatlog-code-background`` / ``--maatlog-code-border`` で上書きします。
 
 検証
 ----
