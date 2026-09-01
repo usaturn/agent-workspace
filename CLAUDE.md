@@ -14,7 +14,7 @@ Python のドキュメント生成ツール Sphinx のブログ拡張 MaatLog
 - 計画や設計が必要な変更では、十分に検討してから実装に入る
 - `docs_draft/` 配下はドラフトドキュメントである為、指定があった時以外は勝手に読み込んではいけない
 - エージェントは自動でデプロイ／プロビジョニングせず、必ず人間が実行する。ただし **MaatLog 自身のリリースは例外**とし、スキル: version-export の手順に限り、PR マージ・公開リポジトリへの push・`v*` タグ push（= PyPI 公開ワークフローの発火）・GitHub Release 作成までをエージェントが実行する。この例外は `usaturn/maatlog-poc` と `usaturn/maatlog` のリリース経路にのみ適用し、他のデプロイ／プロビジョニングには波及させない
-- 指示された時以外に勝手に git commit しない
+- 指示された時以外に勝手に git commit しない。例外として @.claude/worktrees/ 配下の Worktree 内の branch であれば自由に commit, PR して良い
 - スキル: superpowers で作成する Spec ファイル, Plan ファイルは `$MAIN_ROOT/docs_draft/superpowers` 配下に配置する。`docs_draft/` は `.gitignore` 対象のため、これらは履歴に残らない(= **コミットしない**)。superpowers 標準の保存先 `docs/superpowers/` は使用しない。形式は Markdown (`.md`) とする
 - スキル: superpowers:executing-plans, superpowers:subagent-driven-development でリポジトリを更新する際は、worktree で作業し commit を許可する
 - ローカルに `main` ブランチを作成しない

@@ -63,6 +63,9 @@ yarn global add @openai/codex@latest
 echo "Installing Grok Build..."
 curl -fsSL https://x.ai/cli/install.sh | bash
 
+echo "Installing Cursor CLI..."
+curl https://cursor.com/install -fsS | bash
+
 echo "Installing pi..."
 npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 # --approve は project trust の確認を自動承認する（.agents/skills があると対話プロンプトで止まる）
