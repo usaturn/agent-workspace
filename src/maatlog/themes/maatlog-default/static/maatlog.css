@@ -1,22 +1,74 @@
 /* MaatLog default theme — light layout on top of maatlog-base contract CSS. */
 
+/* Design tokens.
+
+   Light is the base palette. Dark is applied either by the operating system
+   (when the reader has expressed no preference) or by ``data-theme`` (when
+   they have pressed the toggle in the banner).
+
+   A custom property cannot alias another block's value, so the dark palette
+   is written twice on purpose. Keep the two dark blocks identical — the
+   contract test in tests/integration/test_theme_tokens.py enforces it. */
+
 :root {
   --maatlog-content-width: 42rem;
   --maatlog-main-width: 50rem;
   --maatlog-sidebar-width: 16rem;
   --maatlog-nav-width: 15rem;
   --maatlog-toc-width: 14rem;
-  --maatlog-banner-background: #fff;
   --maatlog-banner-height: auto;
   --maatlog-space-xs: 0.25rem;
   --maatlog-space-sm: 0.5rem;
   --maatlog-space-md: 1rem;
   --maatlog-space-lg: 2rem;
-  --maatlog-color-text: #1a1a1a;
-  --maatlog-color-muted: #5c5c5c;
+  --maatlog-color-background: #fff;
+  --maatlog-color-surface: #f6f7f9;
+  --maatlog-color-text: #1a1d23;
+  --maatlog-color-muted: #586070;
   --maatlog-color-link: #0b5cab;
-  --maatlog-color-border: #d0d0d0;
-  --maatlog-card-background: #fafafa;
+  --maatlog-color-accent: #9a4d05;
+  --maatlog-color-border: #d5d9e0;
+  --maatlog-color-control-border: #767e8c;
+  --maatlog-code-background: #f2f4f7;
+  --maatlog-code-text: #1a1d23;
+  --maatlog-code-border: #d5d9e0;
+  --maatlog-card-background: var(--maatlog-color-surface);
+  --maatlog-banner-background: var(--maatlog-color-surface);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --maatlog-color-background: #0f1115;
+    --maatlog-color-surface: #171a21;
+    --maatlog-color-text: #e6e8ec;
+    --maatlog-color-muted: #a3abb8;
+    --maatlog-color-link: #7cc4ff;
+    --maatlog-color-accent: #ffb454;
+    --maatlog-color-border: #2c3240;
+    --maatlog-color-control-border: #6b7385;
+    --maatlog-code-background: #0b0d11;
+    --maatlog-code-text: #e6e8ec;
+    --maatlog-code-border: #2c3240;
+  }
+}
+
+:root[data-theme="dark"] {
+  --maatlog-color-background: #0f1115;
+  --maatlog-color-surface: #171a21;
+  --maatlog-color-text: #e6e8ec;
+  --maatlog-color-muted: #a3abb8;
+  --maatlog-color-link: #7cc4ff;
+  --maatlog-color-accent: #ffb454;
+  --maatlog-color-border: #2c3240;
+  --maatlog-color-control-border: #6b7385;
+  --maatlog-code-background: #0b0d11;
+  --maatlog-code-text: #e6e8ec;
+  --maatlog-code-border: #2c3240;
+}
+
+body {
+  background: var(--maatlog-color-background, #fff);
+  color: var(--maatlog-color-text, #1a1d23);
 }
 
 /* The sidebar now lives in the layout's left column, so the body is one column. */
@@ -36,7 +88,7 @@
   max-width: none;
   margin: 0 auto;
   padding: var(--maatlog-space-md, 1rem);
-  color: var(--maatlog-color-text, #1a1a1a);
+  color: var(--maatlog-color-text, #1a1d23);
   overflow-wrap: anywhere;
 }
 
@@ -48,7 +100,7 @@
 
 .maatlog-hero {
   padding-bottom: var(--maatlog-space-md, 1rem);
-  border-bottom: 1px solid var(--maatlog-color-border, #d0d0d0);
+  border-bottom: 1px solid var(--maatlog-color-border, #d5d9e0);
 }
 
 .maatlog-hero-title {
@@ -56,7 +108,7 @@
 }
 
 .maatlog-hero-tagline {
-  color: var(--maatlog-color-muted, #5c5c5c);
+  color: var(--maatlog-color-muted, #586070);
   margin: var(--maatlog-space-xs, 0.25rem) 0 0;
 }
 
@@ -64,7 +116,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--maatlog-space-sm, 0.5rem);
-  color: var(--maatlog-color-muted, #5c5c5c);
+  color: var(--maatlog-color-muted, #586070);
   font-size: 0.9rem;
   margin: var(--maatlog-space-sm, 0.5rem) 0 0;
 }
@@ -78,7 +130,7 @@
 
 .maatlog-post-meta {
   grid-area: meta;
-  color: var(--maatlog-color-muted, #5c5c5c);
+  color: var(--maatlog-color-muted, #586070);
   font-size: 0.9rem;
   margin-bottom: 0;
 }
@@ -135,7 +187,7 @@
   flex-wrap: wrap;
   justify-content: space-between;
   gap: var(--maatlog-space-md, 1rem);
-  border-top: 1px solid var(--maatlog-color-border, #d0d0d0);
+  border-top: 1px solid var(--maatlog-color-border, #d5d9e0);
   padding-top: var(--maatlog-space-md, 1rem);
   margin: 0;
 }
@@ -168,12 +220,12 @@
 .maatlog-taxonomy-more summary,
 .maatlog-taxonomy-year summary {
   cursor: pointer;
-  color: var(--maatlog-color-muted, #5c5c5c);
+  color: var(--maatlog-color-muted, #586070);
 }
 
 .maatlog-post-card {
-  background: var(--maatlog-card-background, #fafafa);
-  border: 1px solid var(--maatlog-color-border, #d0d0d0);
+  background: var(--maatlog-card-background, #f6f7f9);
+  border: 1px solid var(--maatlog-color-border, #d5d9e0);
   padding: var(--maatlog-space-md, 1rem);
   margin-bottom: var(--maatlog-space-md, 1rem);
   overflow-wrap: anywhere;
@@ -198,7 +250,7 @@
   grid-area: auto;
   margin: var(--maatlog-space-lg, 2rem) 0 var(--maatlog-space-md, 1rem);
   font-size: 1rem;
-  color: var(--maatlog-color-muted, #5c5c5c);
+  color: var(--maatlog-color-muted, #586070);
 }
 
 .maatlog-post-card-image {
@@ -278,7 +330,7 @@ img {
   left: var(--maatlog-space-md, 1rem);
   top: var(--maatlog-space-md, 1rem);
   z-index: 1;
-  background: var(--maatlog-banner-background, #fff);
+  background: var(--maatlog-banner-background, #f6f7f9);
   padding: var(--maatlog-space-sm, 0.5rem);
 }
 
@@ -289,7 +341,7 @@ img {
 
 .maatlog-banner-tagline {
   margin: var(--maatlog-space-xs, 0.25rem) 0 0;
-  color: var(--maatlog-color-muted, #5c5c5c);
+  color: var(--maatlog-color-muted, #586070);
 }
 
 .maatlog-toc-posts {
@@ -305,10 +357,10 @@ img {
   align-items: center;
   justify-content: space-between;
   gap: var(--maatlog-space-md, 1rem);
-  background: var(--maatlog-banner-background, #fff);
+  background: var(--maatlog-banner-background, #f6f7f9);
   min-height: var(--maatlog-banner-height, auto);
   padding: var(--maatlog-space-md, 1rem) var(--maatlog-space-lg, 2rem);
-  border-bottom: 1px solid var(--maatlog-color-border, #d0d0d0);
+  border-bottom: 1px solid var(--maatlog-color-border, #d5d9e0);
 }
 
 .maatlog-banner-brand {
@@ -326,7 +378,7 @@ img {
 
 /* stylelint-disable-next-line no-descending-specificity -- focus and banner-link rules have separate duties. */
 .maatlog-banner-title a {
-  color: var(--maatlog-color-text, #1a1a1a);
+  color: var(--maatlog-color-text, #1a1d23);
   text-decoration: none;
 }
 
@@ -372,10 +424,31 @@ img {
 .maatlog-layout-main pre {
   max-width: 100%;
   overflow: auto hidden;
+  background: var(--maatlog-code-background, #f2f4f7);
+  color: var(--maatlog-code-text, #1a1d23);
+  border: 1px solid var(--maatlog-code-border, #d5d9e0);
+  padding: var(--maatlog-space-sm, 0.5rem) var(--maatlog-space-md, 1rem);
 }
 
 .maatlog-layout-main .highlight {
   overflow-x: auto;
+  background: var(--maatlog-code-background, #f2f4f7);
+}
+
+/* Pygments ships its own ``.highlight`` ground; the theme owns the surface. */
+.maatlog-layout-main .highlight pre {
+  border: 0;
+  padding: var(--maatlog-space-sm, 0.5rem) var(--maatlog-space-md, 1rem);
+}
+
+.maatlog-layout-main code {
+  background: var(--maatlog-code-background, #f2f4f7);
+  color: var(--maatlog-code-text, #1a1d23);
+}
+
+.maatlog-layout-main .highlight code {
+  background: none;
+  color: inherit;
 }
 
 .maatlog-toc {
@@ -445,7 +518,7 @@ img {
     position: static;
     max-height: none;
     max-width: none;
-    border-top: 1px solid var(--maatlog-color-border, #d0d0d0);
+    border-top: 1px solid var(--maatlog-color-border, #d5d9e0);
   }
 
   .maatlog-banner {

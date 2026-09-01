@@ -260,7 +260,8 @@ def test_normal_and_post_page_post_lists_fill_the_main_column(
     make_project: ProjectFactory,
 ) -> None:
     css = _stylesheet(make_project, "maatlog-default")
-    desktop = css.split("@media", 1)[0]
+    # Palette media queries sit at the top; desktop layout rules follow until a width breakpoint.
+    desktop = css.split("@media (width", 1)[0]
     rule = _css_rule(desktop, ".maatlog-layout-page-normal .maatlog-post-list")
 
     assert ".maatlog-layout-page-post .maatlog-post-list" in desktop

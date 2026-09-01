@@ -368,12 +368,38 @@ CSS カスタムプロパティ
 * ``--maatlog-sidebar-width``
 * ``--maatlog-space-xs``、``--maatlog-space-sm``、``--maatlog-space-md``、
   ``--maatlog-space-lg``
+* ``--maatlog-color-background``、``--maatlog-color-surface``
 * ``--maatlog-color-text``、``--maatlog-color-muted``、``--maatlog-color-link``、
-  ``--maatlog-color-border``
-* ``--maatlog-card-background``
+  ``--maatlog-color-accent``、``--maatlog-color-border``、
+  ``--maatlog-color-control-border``
+* ``--maatlog-code-background``、``--maatlog-code-text``、``--maatlog-code-border``
+* ``--maatlog-card-background``、``--maatlog-banner-background``
 
 テーマは使用箇所でフォールバックを用意するべきです。名前付きプロパティの意味は、
 同一メジャー API バージョン内では変わりません。
+
+ライトとダーク
+~~~~~~~~~~~~~~
+
+Theme API 1.3 から、公式テーマは配色トークンを 3 つのブロックで定義します。
+
+.. code-block:: css
+
+   :root { /* ライト */ }
+
+   @media (prefers-color-scheme: dark) {
+     :root:not([data-theme="light"]) { /* ダーク */ }
+   }
+
+   :root[data-theme="dark"] { /* ダーク */ }
+
+``<html>`` の ``data-theme`` が未設定のときは OS の ``prefers-color-scheme`` に従い、
+``"light"`` / ``"dark"`` が設定されているときはそちらが優先されます。JavaScript が
+無効な環境では ``data-theme`` が付かないため、``prefers-color-scheme`` のみで決まります。
+
+コードブロックは Sphinx の ``pygments_style`` / ``pygments_dark_style``（``theme.conf``）で
+ライト・ダークの 2 種類を出力します。地色と枠はテーマ側が
+``--maatlog-code-background`` / ``--maatlog-code-border`` で上書きします。
 
 検証
 ----
