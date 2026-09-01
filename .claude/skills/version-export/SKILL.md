@@ -59,7 +59,7 @@ git submodule update --init public          # 必須
 
 **リリース worktree の中に、追跡されない生成物を作らない。** リリースノート本文のような使い捨てファイルは、セッションの scratchpad ディレクトリ（システムプロンプトが指定する `/tmp/claude-*/<project>/<session>/scratchpad`。指定が無い環境では `mktemp -d` の出力）に置く。
 
-**原則: 生成物は「worktree の外に出す」か「正本を定めて照合可能にする」かのどちらかを必ず満たす。** どちらも満たさないファイルを worktree 内に作らない。
+**原則: 生成物は worktree の外に出す。** 追跡もされず gitignore もされないファイルを worktree 内に作らない。
 
 worktree 直下の untracked ファイルは、`repo-cleanup-after-merge` から見るとユーザの未保存データと区別が付かない。正本と照合する述語が無いため、片付けのたびにゲート A（git 管理外ファイルの削除確認）で停止し、毎回ユーザの判断を要求することになる。
 
