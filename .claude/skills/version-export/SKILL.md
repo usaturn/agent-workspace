@@ -29,7 +29,7 @@ MaatLog を指定バージョンで公開リポジトリ (`usaturn/maatlog`) へ
 - `gh release create`
 - フェーズ 5 の後片付け
 
-例外はこの 3 つのリポジトリのリリース経路に限る。他のデプロイ／プロビジョニングには波及しない。
+例外はこの 2 つのリポジトリのリリース経路に限る。他のデプロイ／プロビジョニングには波及しない。
 
 **エージェントが実行しないもの:** リモートブランチの削除。マージ後のブランチ／worktree 整理は `repo-cleanup-after-merge` スキルに渡す（ユーザ確認ゲートがそちらにある）。`gh pr merge` に `--delete-branch` を付けない。
 
@@ -221,10 +221,19 @@ git -C public log --oneline v<前版>..origin/main
 
 ### 4-2. タグを push して Release を作る
 
-既存の `v0.0.0` / `v0.0.1` は注釈タグなので、注釈タグで揃える。
+**タグ push はやり直しが効かない。** 次の事前確認を先に通す。ここを飛ばして下のブロックへ進まない。
 
 ```bash
 git -C public fetch origin main
+git -C public log --oneline -1 origin/main          # フェーズ 2 でマージした公開側リリースコミットであること
+git -C public ls-remote --tags origin 'v<version>'  # 出力が空（タグ未使用）であること
+```
+
+`origin/main` が想定と違う、またはタグが既にある場合は、tag / push に進まず原因を報告する。
+
+事前確認が通ってからタグを打つ。既存の `v0.0.0` / `v0.0.1` は注釈タグなので、注釈タグで揃える。
+
+```bash
 git -C public tag -a v<version> -m "maatlog <version>" origin/main
 git -C public push origin v<version>
 gh release create v<version> --repo usaturn/maatlog --verify-tag \
@@ -232,8 +241,6 @@ gh release create v<version> --repo usaturn/maatlog --verify-tag \
 ```
 
 タグ push で PyPI 公開ワークフローが走る。`--verify-tag` は、先に push したタグが存在することを検証してから Release を作成するための指定。Release 作成はこのワークフローを再発火させない（トリガーは `workflow_dispatch` とタグ push のみ）。
-
-**タグ push はやり直しが効かない。** push する前に `git -C public log --oneline -1 origin/main` が gitlink 済みのリリースコミットであること、`v<version>` が未使用であること (`git -C public ls-remote --tags origin 'v<version>'` が空) を確認する。
 
 ### 4-3. 公開を確認する
 
