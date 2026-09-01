@@ -11,6 +11,9 @@
    contract test in tests/integration/test_theme_tokens.py enforces it. */
 
 :root {
+  /* Native widgets — search field, buttons, scrollbars — follow the palette. */
+  color-scheme: light;
+
   --maatlog-content-width: 42rem;
   --maatlog-main-width: 50rem;
   --maatlog-sidebar-width: 16rem;
@@ -38,6 +41,8 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
     --maatlog-color-background: #0f1115;
     --maatlog-color-surface: #171a21;
     --maatlog-color-text: #e6e8ec;
@@ -53,6 +58,8 @@
 }
 
 :root[data-theme="dark"] {
+  color-scheme: dark;
+
   --maatlog-color-background: #0f1115;
   --maatlog-color-surface: #171a21;
   --maatlog-color-text: #e6e8ec;
@@ -324,6 +331,8 @@ a {
 }
 
 .maatlog-js .maatlog-theme-toggle {
+  /* Containing block for the visually hidden label. */
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: var(--maatlog-space-xs, 0.25rem);

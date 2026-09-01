@@ -72,3 +72,35 @@ def test_palette_meets_wcag_contrast(
     ratio = contrast_ratio(tokens[foreground], tokens[background])
 
     assert ratio >= minimum, f"{theme} {selector}: {foreground} on {background} = {ratio:.2f}"
+
+
+# Plan の Global Constraints が算出した比。WCAG 下限だけでは
+# パレットの静かな劣化（例 link をわずかに暗くする）を止められない。
+EXPECTED_RATIOS = {
+    LIGHT_SELECTOR: {
+        ("--maatlog-color-text", "--maatlog-color-background"): 16.88,
+        ("--maatlog-color-muted", "--maatlog-color-background"): 6.32,
+        ("--maatlog-color-link", "--maatlog-color-background"): 6.70,
+        ("--maatlog-color-accent", "--maatlog-color-background"): 6.11,
+        ("--maatlog-code-text", "--maatlog-code-background"): 15.32,
+        ("--maatlog-color-control-border", "--maatlog-color-background"): 4.09,
+    },
+    DARK_SELECTOR: {
+        ("--maatlog-color-text", "--maatlog-color-background"): 15.40,
+        ("--maatlog-color-muted", "--maatlog-color-background"): 8.17,
+        ("--maatlog-color-link", "--maatlog-color-background"): 10.08,
+        ("--maatlog-color-accent", "--maatlog-color-background"): 10.72,
+        ("--maatlog-code-text", "--maatlog-code-background"): 15.85,
+        ("--maatlog-color-control-border", "--maatlog-color-background"): 3.97,
+    },
+}
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+@pytest.mark.parametrize("selector", [LIGHT_SELECTOR, DARK_SELECTOR])
+def test_palette_keeps_the_designed_contrast_ratios(theme: str, selector: str) -> None:
+    tokens = _tokens(theme, selector)
+
+    for (foreground, background), expected in EXPECTED_RATIOS[selector].items():
+        ratio = contrast_ratio(tokens[foreground], tokens[background])
+        assert ratio == pytest.approx(expected, abs=0.01), f"{theme} {selector}: {foreground} on {background}"

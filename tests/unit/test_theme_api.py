@@ -98,6 +98,8 @@ def test_core_is_compatible_with_equal_or_lower_minor() -> None:
     core = ThemeApiVersion(major=1, minor=3)
 
     assert is_compatible(core, ThemeApiVersion(major=1, minor=0))
+    assert is_compatible(core, ThemeApiVersion(major=1, minor=1))
+    assert is_compatible(core, ThemeApiVersion(major=1, minor=2))
     assert is_compatible(core, ThemeApiVersion(major=1, minor=3))
     assert not is_compatible(core, ThemeApiVersion(major=1, minor=4))
     assert not is_compatible(core, ThemeApiVersion(major=2, minor=0))

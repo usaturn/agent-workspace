@@ -13,7 +13,8 @@ if TYPE_CHECKING:
 
 ROOT = Path(__file__).resolve().parents[2]
 AXE_PATH = ROOT / "node_modules" / "axe-core" / "axe.min.js"
-CORE_PAGES = ("index.html", "blog.html", "posts/rst-post.html")
+# guide.html carries the only highlighted code block, so Pygments is audited too.
+CORE_PAGES = ("index.html", "blog.html", "posts/rst-post.html", "guide.html")
 
 ColorScheme = Literal["light", "dark"]
 

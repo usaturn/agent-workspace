@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from conftest import ProjectFactory
 
@@ -44,6 +46,18 @@ def block_tokens(css: str, selector: str) -> dict[str, str]:
     return tokens
 
 
+def block_declaration(css: str, selector: str, prop: str) -> str | None:
+    """``selector`` のブロックが宣言する通常プロパティの値を返す。"""
+    start = css.index(f"{selector} {{")
+    body = css[css.index("{", start) + 1 : css.index("}", start)]
+    body = re.sub(r"/\*.*?\*/", "", body, flags=re.DOTALL)
+    for declaration in body.split(";"):
+        name, separator, value = declaration.partition(":")
+        if separator and name.strip() == prop:
+            return value.strip()
+    return None
+
+
 @pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
 @pytest.mark.parametrize("token", COLOR_TOKENS)
 def test_light_palette_declares_every_color_token(make_project: ProjectFactory, theme: str, token: str) -> None:
@@ -75,6 +89,16 @@ def test_base_and_default_agree_on_every_color_token(make_project: ProjectFactor
         base_colors = {k: v for k, v in block_tokens(base, selector).items() if k in COLOR_TOKENS}
         default_colors = {k: v for k, v in block_tokens(default, selector).items() if k in COLOR_TOKENS}
         assert base_colors == default_colors, selector
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_every_palette_block_declares_a_color_scheme(make_project: ProjectFactory, theme: str) -> None:
+    # color-scheme を書かないと検索フォームやスクロールバーが常にライトで描かれる。
+    css = _stylesheet(make_project, theme)
+
+    assert block_declaration(css, ":root", "color-scheme") == "light"
+    assert block_declaration(css, DARK_MEDIA_SELECTOR, "color-scheme") == "dark"
+    assert block_declaration(css, DARK_ATTRIBUTE_SELECTOR, "color-scheme") == "dark"
 
 
 @pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])

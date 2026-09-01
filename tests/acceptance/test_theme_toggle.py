@@ -14,6 +14,8 @@ ColorScheme = Literal["light", "dark"]
 
 FIRST_PAGE = "index.html"
 SECOND_PAGE = "posts/rst-post.html"
+# The only acceptance page carrying a highlighted block.
+CODE_PAGE = "guide.html"
 
 
 def _effective_theme(page: Page) -> str:
@@ -155,6 +157,24 @@ def test_without_javascript_the_os_setting_still_governs(site: AcceptanceSite) -
             browser.close()
 
 
+def _code_colours(page: Page) -> dict[str, str]:
+    """Computed colours of the highlighted block, straight from Pygments."""
+    return page.evaluate(
+        """
+        () => {
+          const pre = document.querySelector(".highlight pre");
+          const keyword = document.querySelector(".highlight .k");
+          const style = getComputedStyle(pre);
+          return {
+            background: style.backgroundColor,
+            text: style.color,
+            keyword: getComputedStyle(keyword).color,
+          };
+        }
+        """
+    )
+
+
 @pytest.mark.browser
 def test_code_blocks_follow_the_explicit_choice(site: AcceptanceSite) -> None:
     result = site.build("html", theme="maatlog-default")
@@ -163,14 +183,37 @@ def test_code_blocks_follow_the_explicit_choice(site: AcceptanceSite) -> None:
         try:
             context = browser.new_context(color_scheme="light")
             page = context.new_page()
-            page.goto(result.path(SECOND_PAGE).resolve().as_uri(), wait_until="load")
+            page.goto(result.path(CODE_PAGE).resolve().as_uri(), wait_until="load")
             light_media = page.get_attribute("#pygments_dark_css", "media")
+            light_colours = _code_colours(page)
 
             page.click(".maatlog-theme-toggle")
 
             assert light_media == "(prefers-color-scheme: dark)"
             assert page.get_attribute("#pygments_dark_css", "media") == "all"
+            # The dark sheet must actually repaint the block, not just be enabled.
+            assert _code_colours(page) != light_colours
 
             context.close()
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_code_blocks_follow_the_operating_system_setting(site: AcceptanceSite) -> None:
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            colours: dict[str, dict[str, str]] = {}
+            schemes: tuple[ColorScheme, ...] = ("light", "dark")
+            for scheme in schemes:
+                context = browser.new_context(color_scheme=scheme)
+                page = context.new_page()
+                page.goto(result.path(CODE_PAGE).resolve().as_uri(), wait_until="load")
+                colours[scheme] = _code_colours(page)
+                context.close()
+
+            assert colours["light"] != colours["dark"]
         finally:
             browser.close()
