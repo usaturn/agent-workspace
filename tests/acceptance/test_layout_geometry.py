@@ -98,7 +98,7 @@ def test_wide_shell_fills_the_viewport_instead_of_growing_side_rails(
 
 
 @pytest.mark.browser
-def test_wide_content_uses_distinct_container_and_prose_widths(site: AcceptanceSite) -> None:
+def test_wide_content_fills_the_main_column(site: AcceptanceSite) -> None:
     result = site.build("html", theme="maatlog-default")
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -110,8 +110,9 @@ def test_wide_content_uses_distinct_container_and_prose_widths(site: AcceptanceS
             assert abs(list_width - main_width) <= 2
 
             page.goto(result.path("guide.html").resolve().as_uri(), wait_until="load")
-            assert _element_width(page, ".body") > 672
-            assert _element_width(page, ".body > section > h1") <= 672
+            guide_body = _element_width(page, ".body")
+            assert abs(guide_body - _element_width(page, ".maatlog-layout-main")) <= 2
+            assert abs(_element_width(page, ".body > section > h1") - guide_body) <= 2
 
             page.goto(result.path("blog.html").resolve().as_uri(), wait_until="load")
             archive_width = _element_width(page, ".maatlog-archive")
@@ -119,8 +120,9 @@ def test_wide_content_uses_distinct_container_and_prose_widths(site: AcceptanceS
             assert abs(_element_width(page, ".maatlog-archive .maatlog-post-list") - (archive_width - 32)) <= 2
 
             page.goto(result.path("posts/rst-post.html").resolve().as_uri(), wait_until="load")
-            assert abs(_element_width(page, ".maatlog-post") - _element_width(page, ".maatlog-layout-main")) <= 2
-            assert _element_width(page, ".maatlog-post-body") <= 672
+            post_width = _element_width(page, ".maatlog-post")
+            assert abs(post_width - _element_width(page, ".maatlog-layout-main")) <= 2
+            assert abs(_element_width(page, ".maatlog-post-body") - (post_width - 32)) <= 2
         finally:
             page.close()
             browser.close()

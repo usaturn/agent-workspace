@@ -245,19 +245,15 @@ def test_post_list_is_limited_to_the_content_width(make_project: ProjectFactory)
     assert any("margin-bottom: 0;" in rule for rule in rules)
 
 
-def test_default_separates_main_container_width_from_prose_width(
+def test_default_lets_post_body_fill_the_main_column(
     make_project: ProjectFactory,
 ) -> None:
     css = _stylesheet(make_project, "maatlog-default")
-    compact = _compact(css)
-    post_archive = _css_rule(css, ".maatlog-post,\n.maatlog-archive")
+    rule = _css_rule(css, ".maatlog-post-body")
 
-    assert "max-width: none;" in post_archive
-    assert "max-width:var(--maatlog-content-width,42rem)" in compact
-    assert "box-sizing:border-box" in compact
-    assert ".maatlog-layout-page-normal.body" in compact
-    assert ".maatlog-layout-page-archive.maatlog-post-list" in compact
-    assert ".maatlog-layout-page-post.body" in compact
+    assert "width: 100%;" in rule
+    assert "max-width: none;" in rule
+    assert ".maatlog-layout-page-normal .body > section > :not(.maatlog-post-list)" not in css
 
 
 def test_normal_page_post_list_fills_the_main_column(

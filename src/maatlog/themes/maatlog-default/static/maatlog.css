@@ -92,8 +92,8 @@
 
 .maatlog-post-body {
   width: 100%;
-  max-width: var(--maatlog-content-width, 42rem);
-  margin-inline: auto;
+  max-width: none;
+  margin-inline: 0;
 }
 
 /* Generic list cap; page-kind rules below lift it for home/archive/normal root lists. */
@@ -107,10 +107,6 @@
   width: 100%;
   max-width: none;
   margin-inline: 0;
-}
-
-.maatlog-layout-page-normal .body > section > :not(.maatlog-post-list) {
-  max-width: var(--maatlog-content-width, 42rem);
 }
 
 .maatlog-layout-page-home .body,
