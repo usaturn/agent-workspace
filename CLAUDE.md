@@ -40,22 +40,12 @@ Python のドキュメント生成ツール Sphinx のブログ拡張 MaatLog
 - 実ブラウザ検証: `webapp-testing` スキル（example-skills 内）＋ Python Playwright — 生成サイトを実ブラウザでレンダリングしてレイアウト・動作を確認する
 - 品質監査: `web-quality-skills` プラグイン — Lighthouse / Core Web Vitals / WCAG / SEO を監査する
 
-環境整備 (dev 依存に `playwright` 導入済み。プラグインは `.claude/settings.json` で marketplace 登録（`extraKnownMarketplaces`）と `enabledPlugins` への列挙済み):
+環境整備:
 
-- Dev Container (`postCreateCommand: .devcontainer/install_beforehand.bash`) が以下を自動実行する。リビルド時に手動実行は不要
-
-  1. `claude plugin install example-skills@anthropic-agent-skills`
-  2. `claude plugin install web-quality-skills@addy-web-quality-skills`
-  3. `claude plugin marketplace add dashed/claude-marketplace` + `claude plugin install ripgrep@alberto-marketplace`
-  4. `uv run playwright install --with-deps chromium`
-
-- Dev Container を使わないローカル環境のみ、上記を手動で順に実行する。
-  `--with-deps` は sudo を使うため、エージェントではなく人間が実行する。
-  OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する（Dev Container では `libglib2.0-0t64` を apt で導入済み）
+- テーマ検証に必要なプラグイン（`example-skills` / `web-quality-skills` / `ripgrep`）と Playwright chromium は Dev Container で導入済み。エージェントは再インストールしない。手順の実体は `.devcontainer/install_beforehand.bash`、Dev Container を使わない場合の手動手順は `.devcontainer/README.md` を参照する
 - ローカルで生成サイトを配信して検証する際は、dev 依存の `sphinx-autobuild` を使って確認する。
   テーマ検証の配信対象は `tests/acceptance/project`（`html_theme = "maatlog-default"` 有効）であり、例えば `uv run sphinx-autobuild tests/acceptance/project tests/acceptance/project/_build/html` で配信する。
   `docs/Makefile` の `serve` はリファレンスドキュメント（`html_theme = "alabaster"`）用であり、MaatLog テーマの検証には使わない
-- プラグイン設定の反映には Claude Code の再起動が必要
 
 ## 環境
 
