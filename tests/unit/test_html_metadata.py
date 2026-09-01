@@ -43,6 +43,14 @@ def test_strip_leading_document_title_preserves_injected_h1_before_title() -> No
     )
 
 
+def test_strip_leading_document_title_matches_html_entities_in_h1() -> None:
+    body_html = "<section><h1>Tips &amp; Tricks</h1><p>Body</p></section>"
+    assert (
+        strip_leading_document_title(body_html, document_title="Tips & Tricks")
+        == "<section><p>Body</p></section>"
+    )
+
+
 def test_format_post_date_uses_site_timezone() -> None:
     published_at = datetime(2025, 6, 28, 0, 0, tzinfo=ZoneInfo("Asia/Tokyo"))
     assert format_post_date(published_at, ZoneInfo("Asia/Tokyo")) == "2025年6月28日"

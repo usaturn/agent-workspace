@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import os
 import re
@@ -43,7 +44,8 @@ _HTML_TAG_PATTERN: Final[re.Pattern[str]] = re.compile(r"<[^>]+>")
 
 def _h1_visible_text(inner_html: str) -> str:
     without_headerlinks = _HEADERLINK_PATTERN.sub("", inner_html)
-    return _HTML_TAG_PATTERN.sub("", without_headerlinks).strip()
+    visible = _HTML_TAG_PATTERN.sub("", without_headerlinks).strip()
+    return html.unescape(visible)
 
 
 def strip_leading_document_title(body_html: str, *, document_title: str) -> str:
