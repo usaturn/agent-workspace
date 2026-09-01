@@ -2,6 +2,7 @@
 
 :root {
   --maatlog-content-width: 42rem;
+  --maatlog-main-width: 50rem;
   --maatlog-sidebar-width: 16rem;
   --maatlog-nav-width: 15rem;
   --maatlog-toc-width: 14rem;
@@ -30,7 +31,9 @@
     "nav"
     "pagination";
   gap: var(--maatlog-space-md, 1rem);
-  max-width: var(--maatlog-content-width, 42rem);
+  box-sizing: border-box;
+  width: 100%;
+  max-width: none;
   margin: 0 auto;
   padding: var(--maatlog-space-md, 1rem);
   color: var(--maatlog-color-text, #1a1a1a);
@@ -87,13 +90,42 @@
   margin-bottom: 0;
 }
 
-/* ``maatlog:post-list`` also renders directly under Sphinx' ``.body`` on normal
-   pages, outside the content-width wrapper. Apply the same
-   ``--maatlog-content-width`` cap and center the cards within ``.body``. */
+.maatlog-post-body {
+  width: 100%;
+  max-width: none;
+  margin-inline: 0;
+}
+
+/* Generic list cap; page-kind rules below lift it for home/archive/normal root lists. */
 .maatlog-post-list {
   width: 100%;
   max-width: var(--maatlog-content-width, 42rem);
   margin-inline: auto;
+}
+
+.maatlog-layout-page-normal .body {
+  width: 100%;
+  max-width: none;
+  margin-inline: 0;
+}
+
+.maatlog-layout-page-home .body,
+.maatlog-layout-page-archive .body,
+.maatlog-layout-page-post .body {
+  width: 100%;
+  max-width: none;
+  margin-inline: 0;
+}
+
+.maatlog-layout-page-home .maatlog-post-list,
+.maatlog-layout-page-archive .maatlog-post-list {
+  max-width: none;
+}
+
+/* A normal Sphinx page may render ``maatlog:post-list`` inside its root section. */
+.maatlog-layout-page-normal .body > section > .maatlog-post-list {
+  width: 100%;
+  max-width: none;
 }
 
 .maatlog-post-navigation {
@@ -205,7 +237,7 @@ img {
       "body"
       "nav"
       "pagination";
-    max-width: var(--maatlog-content-width, 42rem);
+    max-width: 100%;
   }
 
   .maatlog-post-featured {
@@ -301,38 +333,34 @@ img {
   margin: 0;
 }
 
-/* Page shell: two columns by default, three only when the page has a TOC. */
+/* Wide shell: nav/TOC keep their max width; spare viewport width goes to main. */
 .maatlog-layout {
   display: grid;
   grid-template-columns:
-    var(--maatlog-nav-width, 15rem)
-    minmax(0, calc(var(--maatlog-content-width, 42rem) + 2 * var(--maatlog-space-md, 1rem)));
+    minmax(0, var(--maatlog-nav-width, 15rem))
+    minmax(0, 1fr);
   grid-template-areas: "nav main";
   gap: var(--maatlog-space-lg, 2rem);
   align-items: start;
-  max-width: calc(
-    var(--maatlog-nav-width, 15rem) + var(--maatlog-content-width, 42rem) + 2 * var(--maatlog-space-md, 1rem) +
-      var(--maatlog-space-lg, 2rem)
-  );
-  margin: 0 auto;
+  max-width: none;
+  margin: 0;
   padding: var(--maatlog-space-md, 1rem);
 }
 
 /* Same element, same specificity — this rule must stay after ``.maatlog-layout``. */
 .maatlog-layout-has-toc {
   grid-template-columns:
-    var(--maatlog-nav-width, 15rem)
-    minmax(0, calc(var(--maatlog-content-width, 42rem) + 2 * var(--maatlog-space-md, 1rem)))
-    var(--maatlog-toc-width, 14rem);
+    minmax(0, var(--maatlog-nav-width, 15rem))
+    minmax(0, 1fr)
+    minmax(0, var(--maatlog-toc-width, 14rem));
   grid-template-areas: "nav main toc";
-  max-width: calc(
-    var(--maatlog-nav-width, 15rem) + var(--maatlog-content-width, 42rem) + 2 * var(--maatlog-space-md, 1rem) +
-      var(--maatlog-toc-width, 14rem) + 2 * var(--maatlog-space-lg, 2rem)
-  );
 }
 
 .maatlog-nav {
   grid-area: nav;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: var(--maatlog-nav-width, 15rem);
 }
 
 .maatlog-layout-main {
@@ -351,6 +379,9 @@ img {
 
 .maatlog-toc {
   grid-area: toc;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: var(--maatlog-toc-width, 14rem);
 }
 
 .maatlog-nav,
@@ -383,6 +414,11 @@ img {
   .maatlog-toc {
     position: static;
     max-height: none;
+    max-width: none;
+  }
+
+  .maatlog-layout-page-normal .body > section > .maatlog-post-list {
+    width: 100%;
     max-width: none;
   }
 }

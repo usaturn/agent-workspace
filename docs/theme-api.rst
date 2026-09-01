@@ -44,10 +44,13 @@ Theme API の現在のバージョンは **1.2** です。``api = "1.0"`` を宣
 * **任意クラス** — ``.maatlog-skip-link``、``.maatlog-banner``、
   ``.maatlog-banner-brand``、``.maatlog-banner-logo``、``.maatlog-banner-title``、
   ``.maatlog-banner-tagline``、``.maatlog-banner-search``、``.maatlog-layout``、
-  ``.maatlog-layout-has-toc``、``.maatlog-layout-main``、``.maatlog-nav``、
+  ``.maatlog-layout-has-toc``、``.maatlog-layout-page-normal``、``.maatlog-layout-page-home``、
+  ``.maatlog-layout-page-archive``、``.maatlog-layout-page-post``、
+  ``.maatlog-layout-main``、``.maatlog-nav``、
   ``.maatlog-nav-toctree``、``.maatlog-toc``、``.maatlog-toc-headings``、
   ``.maatlog-toc-posts``
-* **任意 CSS カスタムプロパティ** — ``--maatlog-nav-width``、
+* **任意 CSS カスタムプロパティ** — ``--maatlog-main-width``、
+  ``--maatlog-nav-width``、
   ``--maatlog-toc-width``、``--maatlog-banner-background``、
   ``--maatlog-banner-height``
 * **保証の格上げ** — ``maatlog.taxonomies`` と ``maatlog.feeds`` は、投稿・
@@ -66,6 +69,10 @@ Theme API の現在のバージョンは **1.2** です。``api = "1.0"`` を宣
   ``maatlog_toc`` ブロックを上書きして標準と異なる条件で TOC を出力するときは、
   同じテンプレートの root-level で ``maatlog_has_toc`` を明示してください。
   手順は下記「``maatlog_toc`` を上書きする」を参照してください。
+  ``maatlog.page_kind`` は、同じ要素に ``maatlog-layout-page-normal``、
+  ``maatlog-layout-page-home``、``maatlog-layout-page-archive``、
+  ``maatlog-layout-page-post`` のいずれかとして出力されます。ページ種別クラスと
+  ``maatlog-layout-has-toc`` は独立した状態であり、同時に付く場合があります。
 
 必須テンプレートと必須ブロックは 1.0 から変わっていません。``api = "1.0"`` や
 ``api = "1.1"`` を宣言するテーマは引き続き検証を通ります。ただし
@@ -132,6 +139,12 @@ Theme API の現在のバージョンは **1.2** です。``api = "1.0"`` を宣
 ``main.document > div.documentwrapper > div.bodywrapper > div.body`` の入れ子は
 そのまま残しています。``basic.css`` や sphinx-copybutton、利用者の追加 CSS が
 この構造に依存している為です。
+
+``--maatlog-content-width`` と ``--maatlog-main-width`` は派生テーマが行長や中央列の
+上限を置くための任意プロパティです。公式 default の wide layout は中央列を ``1fr``
+にし、余剰の viewport 幅を main へ渡します。投稿・アーカイブ外枠、カード一覧、
+通常ページ本文、投稿本文はいずれも main 幅を使います。左右 nav/TOC の最大幅は
+従来どおり ``--maatlog-nav-width`` / ``--maatlog-toc-width`` が担います。
 
 ``maatlog_sidebar`` ブロックの位置
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

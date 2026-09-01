@@ -10,6 +10,7 @@ LAYOUT_PROJECT = {
 }
 
 NEW_CUSTOM_PROPERTIES = (
+    "--maatlog-main-width",
     "--maatlog-nav-width",
     "--maatlog-toc-width",
     "--maatlog-banner-background",
@@ -43,12 +44,17 @@ def _css_rules(css: str, selector: str) -> list[str]:
 
 def _media_block(css: str, query: str) -> str:
     """``.maatlog-layout`` を含む ``@media (<query>) { ... }`` ブロックを返す。"""
+    return _media_block_containing(css, query, ".maatlog-layout")
+
+
+def _media_block_containing(css: str, query: str, marker: str) -> str:
+    """``marker`` を含む ``@media (<query>) { ... }`` ブロックを返す。"""
     needle = f"@media ({query}) {{"
     position = 0
     while True:
         start = css.find(needle, position)
         if start == -1:
-            msg = f"no @media ({query}) block contains .maatlog-layout"
+            msg = f"no @media ({query}) block contains {marker}"
             raise AssertionError(msg)
         depth = 0
         for end in range(css.index("{", start), len(css)):
@@ -58,7 +64,7 @@ def _media_block(css: str, query: str) -> str:
                 depth -= 1
                 if depth == 0:
                     block = css[start : end + 1]
-                    if ".maatlog-layout" in block:
+                    if marker in block:
                         return block
                     position = end + 1
                     break
@@ -124,53 +130,49 @@ def test_highlight_blocks_scroll_within_main_content(make_project: ProjectFactor
     assert "overflow-x: auto" in rule
 
 
-def test_default_lays_out_two_columns_without_a_toc(make_project: ProjectFactory) -> None:
-    # TOC がないページに空の第3トラックを確保しない。
+def test_default_wide_layout_gives_spare_width_to_main(
+    make_project: ProjectFactory,
+) -> None:
     css = _stylesheet(make_project, "maatlog-default")
     rule = _css_rule(css, ".maatlog-layout")
+    columns = "grid-template-columns:minmax(0,var(--maatlog-nav-width,15rem))minmax(0,1fr);"
 
+    assert columns in _compact(rule)
     assert 'grid-template-areas: "nav main";' in _normalise(rule)
-    assert "var(--maatlog-toc-width" not in rule
+    assert "max-width: none;" in rule
 
 
-def test_default_adds_the_third_column_only_with_a_toc(make_project: ProjectFactory) -> None:
+def test_default_toc_state_adds_a_right_track_without_capping_main(
+    make_project: ProjectFactory,
+) -> None:
     css = _stylesheet(make_project, "maatlog-default")
-    rule = _css_rule(css, ".maatlog-layout-has-toc")
+    base = _css_rule(css, ".maatlog-layout")
+    with_toc = _css_rule(css, ".maatlog-layout-has-toc")
+    base_columns = "grid-template-columns:minmax(0,var(--maatlog-nav-width,15rem))minmax(0,1fr);"
+    toc_columns = (
+        "grid-template-columns:minmax(0,var(--maatlog-nav-width,15rem))"
+        "minmax(0,1fr)minmax(0,var(--maatlog-toc-width,14rem));"
+    )
 
-    assert 'grid-template-areas: "nav main toc";' in _normalise(rule)
-    assert "var(--maatlog-toc-width, 14rem)" in rule
-    # 状態クラスは同じ要素・同じ詳細度なので、基本形より後ろに置く必要がある。
+    assert base_columns in _compact(base)
+    assert toc_columns in _compact(with_toc)
+    assert 'grid-template-areas: "nav main toc";' in _normalise(with_toc)
     assert css.index(".maatlog-layout-has-toc {") > css.index(".maatlog-layout {")
 
 
-def test_default_caps_the_main_column_at_the_content_width_plus_padding(
+def test_default_sizes_sidebars_to_their_tracks(
     make_project: ProjectFactory,
 ) -> None:
-    # 42rem の行長 + .maatlog-post / .maatlog-archive の左右 padding 各 1rem = 44rem。
     css = _stylesheet(make_project, "maatlog-default")
-    main_track = "minmax(0,calc(var(--maatlog-content-width,42rem)+2*var(--maatlog-space-md,1rem)))"
+    nav = _css_rule(css, ".maatlog-nav")
+    toc = _css_rule(css, ".maatlog-toc")
 
-    assert main_track in _compact(_css_rule(css, ".maatlog-layout"))
-    assert main_track in _compact(_css_rule(css, ".maatlog-layout-has-toc"))
-
-
-def test_default_max_width_is_the_sum_of_the_declared_tracks_and_gaps(
-    make_project: ProjectFactory,
-) -> None:
-    # 旧実装は gap を 4 つ分足しており、main 列に用途のない 2rem が配られていた。
-    css = _stylesheet(make_project, "maatlog-default")
-
-    assert (
-        "max-width:calc(var(--maatlog-nav-width,15rem)"
-        "+var(--maatlog-content-width,42rem)+2*var(--maatlog-space-md,1rem)"
-        "+var(--maatlog-space-lg,2rem))"
-    ) in _compact(_css_rule(css, ".maatlog-layout"))
-    assert (
-        "max-width:calc(var(--maatlog-nav-width,15rem)"
-        "+var(--maatlog-content-width,42rem)+2*var(--maatlog-space-md,1rem)"
-        "+var(--maatlog-toc-width,14rem)+2*var(--maatlog-space-lg,2rem))"
-    ) in _compact(_css_rule(css, ".maatlog-layout-has-toc"))
-    assert "4 * var(--maatlog-space-lg" not in css
+    assert "box-sizing: border-box;" in nav
+    assert "width: 100%;" in nav
+    assert "max-width: var(--maatlog-nav-width, 15rem);" in nav
+    assert "box-sizing: border-box;" in toc
+    assert "width: 100%;" in toc
+    assert "max-width: var(--maatlog-toc-width, 14rem);" in toc
 
 
 def test_default_makes_the_sidebars_sticky(make_project: ProjectFactory) -> None:
@@ -241,3 +243,53 @@ def test_post_list_is_limited_to_the_content_width(make_project: ProjectFactory)
     # 既存のアーカイブ内グリッド配置と下マージン契約は維持する。
     assert any("grid-area: body;" in rule for rule in rules)
     assert any("margin-bottom: 0;" in rule for rule in rules)
+
+
+def test_default_lets_post_body_fill_the_main_column(
+    make_project: ProjectFactory,
+) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-post-body")
+
+    assert "width: 100%;" in rule
+    assert "max-width: none;" in rule
+    assert ".maatlog-layout-page-normal .body > section > :not(.maatlog-post-list)" not in css
+
+
+def test_normal_page_post_list_fills_the_main_column(
+    make_project: ProjectFactory,
+) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(
+        css,
+        ".maatlog-layout-page-normal .body > section > .maatlog-post-list",
+    )
+
+    assert "width: 100%;" in rule
+    assert "max-width: none;" in rule
+
+
+def test_medium_breakpoint_resets_normal_post_list_breakout(
+    make_project: ProjectFactory,
+) -> None:
+    block = _media_block(_stylesheet(make_project, "maatlog-default"), "width <= 64rem")
+    rule = _css_rule(
+        block,
+        ".maatlog-layout-page-normal .body > section > .maatlog-post-list",
+    )
+
+    assert "width: 100%;" in rule
+    assert "max-width: none;" in rule
+
+
+def test_narrow_breakpoint_keeps_post_containers_inside_main(
+    make_project: ProjectFactory,
+) -> None:
+    block = _media_block_containing(
+        _stylesheet(make_project, "maatlog-default"),
+        "width <= 48rem",
+        ".maatlog-archive",
+    )
+    rule = _css_rule(block, ".maatlog-archive")
+
+    assert "max-width: 100%;" in rule
