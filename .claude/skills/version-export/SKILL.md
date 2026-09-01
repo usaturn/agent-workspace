@@ -55,6 +55,16 @@ git submodule update --init public          # 必須
 
 `.worktrees/` は `public_sync` が import / export の作業 worktree（`public-import-<short>` / `public-export-<short>`）を作るために使うディレクトリなので、リリース worktree はそこに作らない。
 
+### 一時生成物の置き場所
+
+**リリース worktree の中に、追跡されない生成物を作らない。** リリースノート本文のような使い捨てファイルは、セッションの scratchpad ディレクトリ（システムプロンプトが指定する `/tmp/claude-*/<project>/<session>/scratchpad`。指定が無い環境では `mktemp -d` の出力）に置く。
+
+**原則: 生成物は worktree の外に出す。** 追跡もされず gitignore もされないファイルを worktree 内に作らない。
+
+worktree 直下の untracked ファイルは、`repo-cleanup-after-merge` から見るとユーザの未保存データと区別が付かない。正本と照合する述語が無いため、片付けのたびにゲート A（git 管理外ファイルの削除確認）で停止し、毎回ユーザの判断を要求することになる。
+
+`.gitignore` への追加は解にならない。gitignore 対象は `repo-cleanup-after-merge` の「やらないこと」で削除禁止であり、訊かれなくなる代わりに判定不能なまま残り続ける。
+
 ## フェーズ 1: バージョン bump（親リポジトリ）
 
 ### 1-1. 現行バージョン文字列を全網羅する
@@ -197,6 +207,8 @@ git -C public log --oneline v<前版>..origin/main
 
 `--generate-notes` は使わない（英日併記にならない）。以下の形で本文ファイルを作る。ユーザ承認は不要。
 
+**本文ファイルはリリース worktree の中に作らない。** scratchpad に `release-notes-<version>.md` として作り、以降これを `<ノートファイル>` と表記する（「作業場所 — 一時生成物の置き場所」を参照）。本文の正本は作成後の GitHub Release（`gh release view v<version> --json body`）であり、ローカルのファイルはタグ push 後に不要になる。
+
 ```markdown
 ## Overview
 
@@ -311,6 +323,7 @@ git submodule status                        # 先頭に + / - が付かないこ
 | リンク worktree でそのまま `status` を叩く | `git submodule update --init public` が先 |
 | 親リポジトリにタグを打つ | PyPI トリガーは公開リポジトリのタグ |
 | `gh release create --generate-notes` で済ませる | 英日併記の本文を自分で書く |
+| リリースノート本文をリリース worktree 直下に作る | 片付け時に判定不能な untracked として残り、ゲート A で毎回ユーザ確認を要求する。scratchpad に作る |
 | Release を作った時点で完了と報告する | ワークフロー成功と PyPI 反映を実出力で確認するまで未完了 |
 | フェーズ 4 で終わってメイン作業ツリーを放置する | ユーザ側に `modified: public` が残る。フェーズ 5 まで実行する |
 | `modified: public` を `git add public` で解消する | リリースを巻き戻す。`git submodule update --init public` が正解 |
@@ -322,10 +335,11 @@ git submodule status                        # 先頭に + / - が付かないこ
 - [ ] export worktree で `verify.sh full` が通り、公開側 PR を CI green 確認後に `--squash` でマージ済み
 - [ ] export worktree を cleanup 済み
 - [ ] `ack` 後に `status` が `synchronized`、gitlink 更新 PR をマージ済み
-- [ ] 英日併記のリリースノートを作成済み
+- [ ] 英日併記のリリースノートを scratchpad に作成済み（リリース worktree 直下に置いていない）
 - [ ] `v<version>` タグ push と `gh release create` を実行済み
 - [ ] "Publish Python distribution" の成功、PyPI 上の新バージョン、`gh release list` を実出力で確認済み
 - [ ] メイン作業ツリーが `origin/main` に detach 済みで、`git status` が空（`modified: public` が無い）
+- [ ] リリース worktree に untracked の生成物が残っていない（`git -C <リリース worktree> status --short` が空）
 - [ ] 残ったブランチ／worktree を `repo-cleanup-after-merge` に引き継ぎ済み
 
 ## 関連スキル
