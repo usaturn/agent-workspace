@@ -259,10 +259,9 @@ body {
   object-fit: contain;
 }
 
-.maatlog-post-body a,
-.maatlog-external-link,
-.maatlog-feed-link,
-.maatlog-post-card a {
+/* Every link takes the token, Sphinx' own chrome included: the user-agent
+   blue and visited purple are unreadable on the dark background. */
+a {
   color: var(--maatlog-color-link, #0b5cab);
 }
 
