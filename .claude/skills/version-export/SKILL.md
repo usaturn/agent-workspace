@@ -1,23 +1,47 @@
 ---
 name: version-export
-description: MaatLog を指定したバージョンでリリースするときに使う。「0.1.0 にして export して」「バージョンを上げて公開リポジトリに反映して」「新しいバージョンを PyPI に出して」「リリースを作って」「リリースノートを書いて」といった依頼、および version bump 後に public 同期・タグ・GitHub Release のいずれかが必要になった場面でトリガーする。バージョン番号が未指定の依頼も対象。
+description: MaatLog を指定したバージョンでリリースするときに使う。「0.1.0 にして export して」「バージョンを上げて公開リポジトリに反映して」「新しいバージョンを PyPI に出して」「リリースを作って」「リリースノートを書いて」といった依頼、および version bump 後に public 同期・タグ・GitHub Release のいずれかが必要になった場面、リリース後に親リポジトリで `modified: public` が消えない場面でトリガーする。バージョン番号が未指定の依頼も対象。
 ---
 
 # バージョン指定リリース export
 
-MaatLog を指定バージョンで公開リポジトリ (`usaturn/maatlog`) へ export し、PyPI 公開と GitHub Release までを完了させる手順。
+MaatLog を指定バージョンで公開リポジトリ (`usaturn/maatlog`) へ export し、PyPI 公開と GitHub Release、そして親リポジトリの後片付けまでを **エージェントが最後まで実行する**手順。
 
 **中核原則: バージョンは親リポジトリで確定させる。export はそれを公開リポジトリへ運ぶだけ。**
 `public/` 側でバージョン文字列を書き換えてはならない。`classify_state` は親 worktree の shared スナップショットと public のコミットを digest 比較するため、公開側だけを編集すると差分が「未 import」として検出され、次の export で巻き戻る。
 
+## リポジトリの対応
+
+| 呼び方 | 実体 | `gh` での指定 |
+|---|---|---|
+| 親リポジトリ | `usaturn/maatlog-poc` | `--repo` を付けない |
+| 公開リポジトリ | `usaturn/maatlog` | `--repo usaturn/maatlog` を必ず付ける |
+
+マージ方式も揃えないと履歴が乱れる。**親は merge commit (`--merge`)、公開は squash (`--squash`)** である（既存履歴がそうなっている）。
+
+## エージェントが実行する範囲
+
+プロジェクト CLAUDE.md の「エージェントは自動でデプロイ／プロビジョニングせず、必ず人間が実行する」に対し、**本スキルの手順は明示的な例外**である。次をすべてエージェントが実行する。
+
+- 3 つの PR (bump / export / gitlink) の作成と `gh pr merge`
+- 公開リポジトリへの `git push`
+- `v<version>` タグの push（= PyPI 公開ワークフローの発火）
+- `gh release create`
+- フェーズ 5 の後片付け
+
+例外はこの 2 つのリポジトリのリリース経路に限る。他のデプロイ／プロビジョニングには波及しない。
+
+**エージェントが実行しないもの:** リモートブランチの削除。マージ後のブランチ／worktree 整理は `repo-cleanup-after-merge` スキルに渡す（ユーザ確認ゲートがそちらにある）。`gh pr merge` に `--delete-branch` を付けない。
+
 ## 開始前に確定させること
 
-1. **バージョン番号**。依頼に含まれていなければ `AskUserQuestion` で確認する。現行版は `grep '^version' pyproject.toml` で確認する。
-2. **リリースノートの内容**。フェーズ 4 のテンプレートに沿って草案を作り、GitHub Release を作成する前にユーザへ提示して合意を得る。
+**バージョン番号。** 依頼に含まれていなければ `AskUserQuestion` で確認する。現行版は `grep '^version' pyproject.toml` で確認する。
+
+これ以外にユーザの承認待ちは無い。リリースノートも含め、エージェントが作って進める。
 
 ## 作業場所
 
-**全フェーズを 1 つのリリース worktree で行う。** 途中で作業ツリーを変えない。
+**フェーズ 1〜4 を 1 つのリリース worktree で行う。** 途中で作業ツリーを変えない。フェーズ 5 だけがメイン作業ツリー (`/workspaces/maatlog`) に戻る。
 
 ```bash
 cd /workspaces/maatlog
@@ -35,7 +59,7 @@ git submodule update --init public          # 必須
 
 ### 1-1. 現行バージョン文字列を全網羅する
 
-版番号の残存確認は**版固有の表現に限定して検索する**。裸の `<現行版>` で grep すると無関係な値（`docs/Makefile` の bind address `0.0.0.0`、依存パッケージの版 `40.0.0` など）まで拾い、残存在確認が成立しなくなる。
+版番号の残存確認は**版固有の表現に限定して検索する**。裸の `<現行版>` で grep すると無関係な値（`docs/Makefile` の bind address `0.0.0.0`、依存パッケージの版 `40.0.0` など）まで拾い、残存確認が成立しなくなる。
 
 ```bash
 # 管理箇所はキーを直接見る（正規の箇所に旧版が見えることを確認してから更新する）
@@ -84,16 +108,18 @@ uv lock                       # uv.lock の maatlog エントリを更新（veri
 ./scripts/ci/verify.sh full   # 唯一の検証入口
 ```
 
-### 1-4. PR
+### 1-4. PR を作ってマージする
 
 ```bash
 git add -A
 git commit -m "chore: release <version>"
 git push -u origin release/<version>
 gh pr create --base main --title "chore: release <version>" --body ...
+gh pr checks --watch                          # CI green を待つ
+gh pr merge --merge                           # 親は merge commit
 ```
 
-この PR は **親リポジトリ**側に立てる（`--repo` を付けない）。**マージは人間が実行する。**
+`--repo` は付けない（親リポジトリ）。**CI が green になってからマージする。** `gh pr checks --watch` が非ゼロで終了したら、マージせず原因を調べる。
 
 ## フェーズ 2: export（公開リポジトリへ）
 
@@ -124,17 +150,19 @@ uv run python -m tools.public_sync export
 ./scripts/ci/verify.sh full
 git diff --cached --stat        # バージョン関連以外の差分が意図通りか確認
 git commit -m "chore: release <version>"
-git push origin HEAD
+git push origin HEAD            # ブランチ名は export が付けた sync/export-parent-<short>
 gh pr create --repo usaturn/maatlog --base main --title "chore: release <version>" --body ...
+gh pr checks --repo usaturn/maatlog --watch
+gh pr merge --repo usaturn/maatlog --squash    # 公開は squash
 ```
 
-この PR は **公開リポジトリ** (`usaturn/maatlog`) 側に立てる。`--repo` を必ず付ける。
+`--repo usaturn/maatlog` を必ず付ける。
 
-**マージは人間が実行する。** 失敗しても export worktree は自動削除されない。エラーメッセージ末尾の cleanup コマンド（`git -C <public> worktree remove <path>`）で必ず片付ける。残っていると次回 export が `worktree already exists` で失敗する。
+マージ後、export worktree は自動削除されない。エラー時も含め、エラーメッセージ末尾の cleanup コマンド（`git -C <public> worktree remove <path>`）で必ず片付ける。残っていると次回 export が `worktree already exists` で失敗する。
 
 ## フェーズ 3: gitlink を ack（親リポジトリ）
 
-公開側 PR がマージされたら、**リリース worktree に戻って** 実行する。
+公開側 PR をマージしたら、**リリース worktree に戻って** 実行する。
 
 ```bash
 cd /workspaces/maatlog/.claude/worktrees/release-<version>
@@ -143,18 +171,18 @@ uv run python -m tools.public_sync ack
 git commit -m "chore: advance public gitlink to <version>"
 git push -u origin release/<version>-gitlink
 gh pr create --base main --title "chore: advance public gitlink to <version>" --body ...
+gh pr checks --watch
+gh pr merge --merge
 ```
 
 - **この PR は親リポジトリ側に立てる。`--repo usaturn/maatlog` を付けてはならない。** 公開リポジトリに gitlink は存在しない。フェーズ 2 のコマンドから `--repo` をそのまま引き写す事故が起きやすい。
 - フェーズ 1 のブランチ `release/<version>` はフェーズ 2 の `git reset --hard origin/main` で push 済みの内容から離れている。使い回すと push が非 fast-forward で弾かれるので、上記のとおり別ブランチを切る。
-
 - **ここで使うのは `ack` であって `import` ではない。** `prepare_ack` は shared 変更を含む advance でも、親 worktree と公開側 P1 の digest が一致すれば通す。export 由来のマージは定義上一致するので `ack` が正解。`import` を回すと不要な worktree を作るだけになる。
 - **`ack` は「実行したリポジトリの index」に gitlink を stage する。** 別のツリーで実行してから feature ブランチで commit しようとしても、stage は移らない。必ずフェーズ 1〜2 と同じリリース worktree で実行し、その場で commit する。
+- `ack` は `public/` の中で `git fetch origin main` を自分で実行する。手動 fetch は不要。ただし `public/` が detached HEAD かつ clean でないと弾かれる。
 - ack が `import before ack` で拒否された場合は、公開側 PR が未マージか、マージ後に公開側だけが進んでいる。`status` を取り直して判断する。
 
-commit を push して PR を作成し、**マージは人間が実行する。**
-
-## フェーズ 4: タグと GitHub Release（人間が実行）
+## フェーズ 4: タグと GitHub Release
 
 PyPI 公開は **公開リポジトリの `v*` タグ push** が唯一のトリガー（`public/.github/workflows/publish-to-pypi.yml`）。親リポジトリのタグでは発火しない。
 
@@ -167,7 +195,7 @@ git -C public fetch origin main
 git -C public log --oneline v<前版>..origin/main
 ```
 
-`--generate-notes` は使わない（英日併記にならない）。以下の形で本文ファイルを作り、**ユーザに提示して合意を得てから**次へ進む。
+`--generate-notes` は使わない（英日併記にならない）。以下の形で本文ファイルを作る。ユーザ承認は不要。
 
 ```markdown
 ## Overview
@@ -191,9 +219,19 @@ git -C public log --oneline v<前版>..origin/main
 - ...
 ```
 
-### 4-2. タグと Release（人間が実行するコマンドとして提示する）
+### 4-2. タグを push して Release を作る
 
-既存の `v0.0.0` は注釈タグなので、注釈タグで揃える。
+**タグ push はやり直しが効かない。** 次の事前確認を先に通す。ここを飛ばして下のブロックへ進まない。
+
+```bash
+git -C public fetch origin main
+git -C public log --oneline -1 origin/main          # フェーズ 2 でマージした公開側リリースコミットであること
+git -C public ls-remote --tags origin 'v<version>'  # 出力が空（タグ未使用）であること
+```
+
+`origin/main` が想定と違う、またはタグが既にある場合は、tag / push に進まず原因を報告する。
+
+事前確認が通ってからタグを打つ。既存の `v0.0.0` / `v0.0.1` は注釈タグなので、注釈タグで揃える。
 
 ```bash
 git -C public tag -a v<version> -m "maatlog <version>" origin/main
@@ -204,11 +242,56 @@ gh release create v<version> --repo usaturn/maatlog --verify-tag \
 
 タグ push で PyPI 公開ワークフローが走る。`--verify-tag` は、先に push したタグが存在することを検証してから Release を作成するための指定。Release 作成はこのワークフローを再発火させない（トリガーは `workflow_dispatch` とタグ push のみ）。
 
-### 4-3. 確認
+### 4-3. 公開を確認する
 
-- Actions の "Publish Python distribution" が成功している
-- PyPI に新バージョンが出ている
-- `gh release list --repo usaturn/maatlog` に Release が並んでいる
+推測で「成功したはず」と報告しない。次の 3 つを実際の出力で確かめる。
+
+```bash
+gh run list --repo usaturn/maatlog --workflow "Publish Python distribution" --limit 3
+gh run watch <run-id> --repo usaturn/maatlog        # completed / success を確認
+curl -fsS "https://pypi.org/pypi/maatlog/<version>/json" > /dev/null && echo "PyPI OK"
+gh release list --repo usaturn/maatlog
+```
+
+ワークフローが失敗していたら、Release は作成済みでもリリースは未完了である。ログを読んで報告する。
+
+## フェーズ 5: 後片付け（メイン作業ツリー）
+
+**ここまでで終わりにしない。** フェーズ 1〜4 はすべてリリース worktree で行っており、メイン作業ツリー `/workspaces/maatlog` は取り残されている。この状態でユーザが `git fetch && git checkout origin/main && git status` を叩くと、必ずこう出る。
+
+```
+Changes not staged for commit:
+	modified:   public (new commits)
+```
+
+**これは「未コミットの変更」ではない。** `git checkout` は submodule の作業ツリーを動かさないため、`public/` の checkout が旧コミットのまま取り残され、新しい gitlink との差として見えているだけである。
+
+```bash
+cd /workspaces/maatlog
+git fetch origin --prune
+git status --short -- . ':!public'          # public 以外が空であることを確認
+git checkout --detach origin/main           # ローカル main ブランチは作らない（プロジェクト規約）
+git submodule update --init public          # ← modified: public はこれで消える
+git status                                  # 空になったことを確認
+git submodule status                        # 先頭に + / - が付かないことを確認
+```
+
+`git submodule update` は不足コミットを自分で fetch するので、`public/` 側で先に fetch する必要は無い。
+
+`git status --short -- . ':!public'` が空でなければ、ユーザの作業途中である。**checkout せずに報告して止まる。**
+
+### `modified: public` にやってはいけないこと
+
+| やりがちな操作 | 何が起きるか |
+|---|---|
+| `git add public && git commit` | **リリースを巻き戻す。** stage されるのは「作業ツリーの現在の submodule コミット」= 旧版であり、advance したばかりの gitlink を旧コミットへ戻す commit ができる |
+| `git restore public` / `git checkout -- public` | 何も直らない。gitlink の復元であって submodule の作業ツリーは動かない |
+| `git submodule update` を `--init` 無しで叩いて「効かなかった」と報告する | 未初期化なら無言の no-op になる。`--init` を付ける |
+| 「gitignore すればよい」「無視してよい差分」と説明して放置する | 次に誰かが `git add -A` した瞬間に gitlink が巻き戻る |
+
+### ブランチと worktree
+
+リリース worktree (`.claude/worktrees/release-<version>`) と 2 本のローカルブランチ、公開側のリモートブランチが残る。これらの整理は `repo-cleanup-after-merge` スキルに渡す（リモートブランチ削除のユーザ確認ゲートがそちらにある）。本スキルではリモートブランチを消さない。
 
 ## 誤りやすい点
 
@@ -218,6 +301,9 @@ gh release create v<version> --repo usaturn/maatlog --verify-tag \
 | `pyproject.toml` と `docs/conf.py` だけ直す | テスト 3 ファイルに版番号が直書きされており必ず落ちる |
 | 版番号を一括置換して終わり | テスト関数名と否定アサート (`not in`) は置換では直らない |
 | `uv.lock` を手編集する | `uv lock` で再生成する |
+| CI を待たずに `gh pr merge` する | `gh pr checks --watch` で green を確認してからマージする |
+| 親も公開も同じマージ方式で通す | 親は `--merge`、公開は `--squash` |
+| `gh pr merge --delete-branch` を付ける | リモートブランチ削除は `repo-cleanup-after-merge` のユーザ確認ゲートの管轄 |
 | 公開側マージ後に `import` を回す | 正解は `ack` |
 | `ack` を別ツリーで実行して feature ブランチで commit する | stage は移らない。同じ worktree で実行して commit する |
 | gitlink の PR を `--repo usaturn/maatlog` で立てる | gitlink は親リポジトリのもの。`--repo` なしで立てる |
@@ -225,15 +311,23 @@ gh release create v<version> --repo usaturn/maatlog --verify-tag \
 | リンク worktree でそのまま `status` を叩く | `git submodule update --init public` が先 |
 | 親リポジトリにタグを打つ | PyPI トリガーは公開リポジトリのタグ |
 | `gh release create --generate-notes` で済ませる | 英日併記の本文を自分で書く |
-| PR マージ・タグ push・Release 作成をエージェントが実行する | いずれも人間が実行する |
+| Release を作った時点で完了と報告する | ワークフロー成功と PyPI 反映を実出力で確認するまで未完了 |
+| フェーズ 4 で終わってメイン作業ツリーを放置する | ユーザ側に `modified: public` が残る。フェーズ 5 まで実行する |
+| `modified: public` を `git add public` で解消する | リリースを巻き戻す。`git submodule update --init public` が正解 |
 
 ## 完了チェックリスト
 
 - [ ] バージョン文字列の残存が無い（フェーズ 1-1 の版固有検索 — `maatlog-<旧版>` / `Version: <旧版>` / 版番号入りテスト関数名 — がすべて空。`pyproject.toml` / `docs/conf.py` / `uv.lock` の管理箇所には新版が入っている。`docs/Makefile` の `0.0.0.0` 等の無関係な一致は対象外）
-- [ ] 親側 `verify.sh full` が通り、bump PR が `origin/main` にマージ済み
-- [ ] export worktree で `verify.sh full` が通り、公開側 PR がマージ済み
+- [ ] 親側 `verify.sh full` が通り、bump PR を CI green 確認後に `--merge` でマージ済み
+- [ ] export worktree で `verify.sh full` が通り、公開側 PR を CI green 確認後に `--squash` でマージ済み
 - [ ] export worktree を cleanup 済み
-- [ ] `ack` 後に `status` が `synchronized`、gitlink 更新 PR がマージ済み
-- [ ] 英日併記のリリースノートをユーザが承認済み
-- [ ] タグ push と `gh release create` は人間が実行した
-- [ ] PyPI と GitHub Release の双方に新バージョンが出ている
+- [ ] `ack` 後に `status` が `synchronized`、gitlink 更新 PR をマージ済み
+- [ ] 英日併記のリリースノートを作成済み
+- [ ] `v<version>` タグ push と `gh release create` を実行済み
+- [ ] "Publish Python distribution" の成功、PyPI 上の新バージョン、`gh release list` を実出力で確認済み
+- [ ] メイン作業ツリーが `origin/main` に detach 済みで、`git status` が空（`modified: public` が無い）
+- [ ] 残ったブランチ／worktree を `repo-cleanup-after-merge` に引き継ぎ済み
+
+## 関連スキル
+
+- `repo-cleanup-after-merge` — フェーズ 5 で残るブランチ・worktree・リモートブランチの整理
