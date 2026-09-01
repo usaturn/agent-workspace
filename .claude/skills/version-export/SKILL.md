@@ -1,0 +1,229 @@
+---
+name: version-export
+description: MaatLog を指定したバージョンでリリースするときに使う。「0.1.0 にして export して」「バージョンを上げて公開リポジトリに反映して」「新しいバージョンを PyPI に出して」「リリースを作って」「リリースノートを書いて」といった依頼、および version bump 後に public 同期・タグ・GitHub Release のいずれかが必要になった場面でトリガーする。バージョン番号が未指定の依頼も対象。
+---
+
+# バージョン指定リリース export
+
+MaatLog を指定バージョンで公開リポジトリ (`usaturn/maatlog`) へ export し、PyPI 公開と GitHub Release までを完了させる手順。
+
+**中核原則: バージョンは親リポジトリで確定させる。export はそれを公開リポジトリへ運ぶだけ。**
+`public/` 側でバージョン文字列を書き換えてはならない。`classify_state` は親 worktree の shared スナップショットと public のコミットを digest 比較するため、公開側だけを編集すると差分が「未 import」として検出され、次の export で巻き戻る。
+
+## 開始前に確定させること
+
+1. **バージョン番号**。依頼に含まれていなければ `AskUserQuestion` で確認する。現行版は `grep '^version' pyproject.toml` で確認する。
+2. **リリースノートの内容**。フェーズ 4 のテンプレートに沿って草案を作り、GitHub Release を作成する前にユーザへ提示して合意を得る。
+
+## 作業場所
+
+**全フェーズを 1 つのリリース worktree で行う。** 途中で作業ツリーを変えない。
+
+```bash
+cd /workspaces/maatlog
+git fetch origin
+git worktree add -b release/<version> .claude/worktrees/release-<version> origin/main
+cd .claude/worktrees/release-<version>
+git submodule update --init public          # 必須
+```
+
+`git worktree add` は submodule を展開しないため、初期化しないと `public/` が空になり `status` / `export` / `ack` が `public checkout missing` で失敗し、`verify.sh full` も `test_publish_workflow_contract` で落ちる。
+
+`.worktrees/` は `public_sync` が export 用に予約しているディレクトリなので、リリース worktree はそこに作らない。
+
+## フェーズ 1: バージョン bump（親リポジトリ）
+
+### 1-1. 現行バージョン文字列を全網羅する
+
+```bash
+grep -rn "<現行版>" pyproject.toml docs/conf.py uv.lock tests tools --include='*.py' --include='*.toml' --include='*.lock'
+```
+
+更新対象は以下。**1 箇所でも漏れると `verify.sh full` が必ず失敗する。**
+
+| ファイル | 内容 |
+|---|---|
+| `pyproject.toml` | `[project] version` — PyPI に出る唯一の正 |
+| `docs/conf.py` | `release = "..."` |
+| `uv.lock` | `name = "maatlog"` エントリの `version`（手で編集せず `uv lock` で再生成） |
+| `tests/acceptance/test_distribution.py` | `WHEEL_NAME` / `SDIST_NAME`、`project["version"]`、`package["version"]`、`'release = "..."'`、`Version: ...` メタデータ、`maatlog-<版>/PKG-INFO`、`_isolated_version` の比較 |
+| `tools/public_sync/tests/test_distribution_gate.py` | `WHEEL_NAME` / `SDIST_NAME`、`maatlog-<版>/...` のアーカイブメンバ名 |
+| `tools/public_sync/tests/test_shared_quality_entrypoint.py` | `FORBIDDEN_SHARED_TEXT` の `maatlog-<版>/sync/`、`maatlog-<版>/tools/` |
+
+`WHEEL_NAME` / `SDIST_NAME` は `dist/` の実ファイルを固定パスで参照する（glob 検出ではない）ため、更新漏れは `FileNotFoundError` になる。
+
+### 1-2. 版番号を含む識別子とアサートも直す
+
+置換だけでは落ちる箇所がある。以下を必ず個別に確認する。
+
+- **テスト関数名**に版番号が入っている。数を決め打ちせず、必ず次で洗い出してから全部リネームする。
+
+  ```bash
+  grep -rn "def test_.*<現行版をアンダースコア区切りにした形>" tests tools --include='*.py'
+  # 例: 0.0.0 なら  grep -rn "def test_.*0_0_0" tests tools --include='*.py'
+  ```
+- **否定アサート**が存在する: `tests/acceptance/test_distribution.py` の `test_docs_release_matches_distribution_version` は
+  `assert 'release = "0.0.0"' in text` と `assert 'release = "0.1.0"' not in text` の対になっている。
+  この否定側は「次に上げようとしている版」を弾く番人なので、**新バージョンがちょうど否定側の値だと必ず失敗する。**
+  肯定側を新バージョンに、否定側をさらに次の版（例: 0.1.0 へ上げるなら 0.2.0）に書き換える。
+
+### 1-3. lock 再生成と検証
+
+```bash
+uv lock                       # uv.lock の maatlog エントリを更新（verify.sh 冒頭の uv lock --check 対策）
+./scripts/ci/verify.sh full   # 唯一の検証入口
+```
+
+### 1-4. PR
+
+```bash
+git add -A
+git commit -m "chore: release <version>"
+git push -u origin release/<version>
+gh pr create --base main --title "chore: release <version>" --body ...
+```
+
+この PR は **親リポジトリ**側に立てる（`--repo` を付けない）。**マージは人間が実行する。**
+
+## フェーズ 2: export（公開リポジトリへ）
+
+bump が `origin/main` にマージされてから実行する。マージ前に export すると公開側が親の `origin/main` より先行し、以後の同期が壊れる。
+
+```bash
+git fetch origin && git reset --hard origin/main   # リリース worktree を更新
+git submodule update --init public
+uv run python -m tools.public_sync status
+```
+
+`state` の扱い:
+
+| state | 対応 |
+|---|---|
+| `export-required` | そのまま次へ |
+| `synchronized` | bump が origin/main に入っていない。フェーズ 1 に戻る |
+| `import-required` | 公開側が先行している。`next_action` に従い `import` または `ack` で解消してから再開 |
+| `unsafe` | 手順を進めず原因を報告する |
+
+```bash
+uv run python -m tools.public_sync export
+```
+
+出力 JSON の `worktree`（`.worktrees/public-export-<short>`）へ移動し、そこで:
+
+```bash
+./scripts/ci/verify.sh full
+git diff --cached --stat        # バージョン関連以外の差分が意図通りか確認
+git commit -m "chore: release <version>"
+git push origin HEAD
+gh pr create --repo usaturn/maatlog --base main --title "chore: release <version>" --body ...
+```
+
+この PR は **公開リポジトリ** (`usaturn/maatlog`) 側に立てる。`--repo` を必ず付ける。
+
+**マージは人間が実行する。** 失敗しても export worktree は自動削除されない。エラーメッセージ末尾の cleanup コマンド（`git -C <public> worktree remove <path>`）で必ず片付ける。残っていると次回 export が `worktree already exists` で失敗する。
+
+## フェーズ 3: gitlink を ack（親リポジトリ）
+
+公開側 PR がマージされたら、**リリース worktree に戻って** 実行する。
+
+```bash
+cd /workspaces/maatlog/.claude/worktrees/release-<version>
+git switch -c release/<version>-gitlink      # フェーズ 2 で origin/main に reset 済みのため新しいブランチを切る
+uv run python -m tools.public_sync ack
+git commit -m "chore: advance public gitlink to <version>"
+git push -u origin release/<version>-gitlink
+gh pr create --base main --title "chore: advance public gitlink to <version>" --body ...
+```
+
+- **この PR は親リポジトリ側に立てる。`--repo usaturn/maatlog` を付けてはならない。** 公開リポジトリに gitlink は存在しない。フェーズ 2 のコマンドから `--repo` をそのまま引き写す事故が起きやすい。
+- フェーズ 1 のブランチ `release/<version>` はフェーズ 2 の `git reset --hard origin/main` で push 済みの内容から離れている。使い回すと push が非 fast-forward で弾かれるので、上記のとおり別ブランチを切る。
+
+- **ここで使うのは `ack` であって `import` ではない。** `prepare_ack` は shared 変更を含む advance でも、親 worktree と公開側 P1 の digest が一致すれば通す。export 由来のマージは定義上一致するので `ack` が正解。`import` を回すと不要な worktree を作るだけになる。
+- **`ack` は「実行したリポジトリの index」に gitlink を stage する。** 別のツリーで実行してから feature ブランチで commit しようとしても、stage は移らない。必ずフェーズ 1〜2 と同じリリース worktree で実行し、その場で commit する。
+- ack が `import before ack` で拒否された場合は、公開側 PR が未マージか、マージ後に公開側だけが進んでいる。`status` を取り直して判断する。
+
+commit を push して PR を作成し、**マージは人間が実行する。**
+
+## フェーズ 4: タグと GitHub Release（人間が実行）
+
+PyPI 公開は **公開リポジトリの `v*` タグ push** が唯一のトリガー（`public/.github/workflows/publish-to-pypi.yml`）。親リポジトリのタグでは発火しない。
+
+### 4-1. リリースノートを作る
+
+差分の材料:
+
+```bash
+git -C public fetch origin main
+git -C public log --oneline v<前版>..origin/main
+```
+
+`--generate-notes` は使わない（英日併記にならない）。以下の形で本文ファイルを作り、**ユーザに提示して合意を得てから**次へ進む。
+
+```markdown
+## Overview
+
+<このリリースが何を変えたかを英語で 1〜3 文>
+
+## Changes
+
+- <英語の箇条書き。利用者から見た変化を書く>
+- ...
+
+---
+
+## 概要
+
+<同じ内容を日本語で 1〜3 文>
+
+## 変更点
+
+- <日本語の箇条書き。英語側と 1 対 1 で対応させる>
+- ...
+```
+
+### 4-2. タグと Release（人間が実行するコマンドとして提示する）
+
+既存の `v0.0.0` は注釈タグなので、注釈タグで揃える。
+
+```bash
+git -C public tag -a v<version> -m "maatlog <version>" origin/main
+git -C public push origin v<version>
+gh release create v<version> --repo usaturn/maatlog --verify-tag \
+  --title "v<version>" --notes-file <ノートファイル>
+```
+
+タグ push で PyPI 公開ワークフローが走る。`--verify-tag` は先に push したタグに Release を紐付けるための指定で、これによりタグ push と Release 作成の二重発火を避ける。
+
+### 4-3. 確認
+
+- Actions の "Publish Python distribution" が成功している
+- PyPI に新バージョンが出ている
+- `gh release list --repo usaturn/maatlog` に Release が並んでいる
+
+## 誤りやすい点
+
+| やりがちな判断 | 実際 |
+|---|---|
+| `public/` 側で version を書き換えて export する | 親で確定させる。公開側編集は次の同期で巻き戻る |
+| `pyproject.toml` と `docs/conf.py` だけ直す | テスト 3 ファイルに版番号が直書きされており必ず落ちる |
+| 版番号を一括置換して終わり | テスト関数名と否定アサート (`not in`) は置換では直らない |
+| `uv.lock` を手編集する | `uv lock` で再生成する |
+| 公開側マージ後に `import` を回す | 正解は `ack` |
+| `ack` を別ツリーで実行して feature ブランチで commit する | stage は移らない。同じ worktree で実行して commit する |
+| gitlink の PR を `--repo usaturn/maatlog` で立てる | gitlink は親リポジトリのもの。`--repo` なしで立てる |
+| フェーズ 1 のブランチを gitlink commit に使い回す | reset 済みで非 fast-forward になる。新しいブランチを切る |
+| リンク worktree でそのまま `status` を叩く | `git submodule update --init public` が先 |
+| 親リポジトリにタグを打つ | PyPI トリガーは公開リポジトリのタグ |
+| `gh release create --generate-notes` で済ませる | 英日併記の本文を自分で書く |
+| PR マージ・タグ push・Release 作成をエージェントが実行する | いずれも人間が実行する |
+
+## 完了チェックリスト
+
+- [ ] バージョン文字列の残存が無い（`grep -rn "<旧版>" pyproject.toml docs uv.lock tests tools` が空）
+- [ ] 親側 `verify.sh full` が通り、bump PR が `origin/main` にマージ済み
+- [ ] export worktree で `verify.sh full` が通り、公開側 PR がマージ済み
+- [ ] export worktree を cleanup 済み
+- [ ] `ack` 後に `status` が `synchronized`、gitlink 更新 PR がマージ済み
+- [ ] 英日併記のリリースノートをユーザが承認済み
+- [ ] タグ push と `gh release create` は人間が実行した
+- [ ] PyPI と GitHub Release の双方に新バージョンが出ている
