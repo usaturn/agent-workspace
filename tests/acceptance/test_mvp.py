@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 import pytest
+from playwright.sync_api import sync_playwright
 
 from maatlog.feeds import ATOM
 
@@ -302,6 +303,29 @@ def test_a09_default_theme(site: AcceptanceSite) -> None:
     archive = site.build("html", theme="maatlog-default").html("blog.html")
     assert archive.select_one(".maatlog-sidebar")
     assert archive.select(".maatlog-post-card")
+
+
+@pytest.mark.browser
+def test_default_post_taxonomy_styles_apply_in_browser(site: AcceptanceSite) -> None:
+    """M-1: maatlog-default serves taxonomy layout rules from its own stylesheet."""
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_page()
+            page.goto(result.path("posts/md-post.html").resolve().as_uri(), wait_until="load")
+            badge = page.locator(".maatlog-category-badge").first
+            tags = page.locator(".maatlog-post-tags").first
+            border_width = badge.evaluate("el => getComputedStyle(el).borderTopWidth")
+            background = badge.evaluate("el => getComputedStyle(el).backgroundColor")
+            display = tags.evaluate("el => getComputedStyle(el).display")
+            gap = tags.evaluate("el => getComputedStyle(el).gap")
+            assert border_width != "0px"
+            assert background not in {"", "rgba(0, 0, 0, 0)", "transparent"}
+            assert display in {"flex", "inline-flex"}
+            assert gap not in {"", "normal", "0px"}
+        finally:
+            browser.close()
 
 
 def test_a10_third_party_theme(site: AcceptanceSite) -> None:

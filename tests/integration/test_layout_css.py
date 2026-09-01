@@ -113,6 +113,34 @@ def test_base_styles_the_skip_link(make_project: ProjectFactory) -> None:
     assert ".maatlog-skip-link" in css
 
 
+POST_TAXONOMY_SELECTORS = (
+    ".maatlog-post-taxonomies",
+    ".maatlog-post-categories",
+    ".maatlog-post-tags",
+    ".maatlog-category-badge",
+)
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+@pytest.mark.parametrize("selector", POST_TAXONOMY_SELECTORS)
+def test_post_taxonomy_styles_are_declared(make_project: ProjectFactory, theme: str, selector: str) -> None:
+    css = _stylesheet(make_project, theme)
+    assert selector in css
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_post_taxonomy_containers_use_flex_gap(make_project: ProjectFactory, theme: str) -> None:
+    css = _stylesheet(make_project, theme)
+
+    taxonomies_rule = _css_rule(css, ".maatlog-post-taxonomies")
+    assert "display: flex" in taxonomies_rule
+    assert "gap:" in taxonomies_rule
+
+    grouped_rules = _css_rules(css, ".maatlog-post-tags")
+    assert grouped_rules
+    assert any("inline-flex" in rule and "gap:" in rule for rule in grouped_rules)
+
+
 @pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
 def test_literal_blocks_scroll_within_main_content(make_project: ProjectFactory, theme: str) -> None:
     css = _stylesheet(make_project, theme)

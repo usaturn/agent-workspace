@@ -1,8 +1,13 @@
 {# MaatLog post page — implements Theme API 1.0 blocks and semantic classes. #}
 {%- extends "layout.html" -%}
 
+{%- macro taxonomy_separator() -%}
+<span class="maatlog-visually-hidden">, </span>
+{%- endmacro -%}
+
 {%- macro author_links(links) -%}
 {%- for link in links -%}
+{%- if not loop.first -%}{{ taxonomy_separator() }}{%- endif -%}
 {%- if link.url -%}<a class="maatlog-taxonomy-link maatlog-post-author-link" href="{{ link.url|e }}">{{ link.label|e }}</a>
 {%- else -%}<span class="maatlog-taxonomy-link maatlog-post-author-link">{{ link.label|e }}</span>{%- endif -%}
 {%- endfor -%}
@@ -10,6 +15,7 @@
 
 {%- macro category_badges(links) -%}
 {%- for link in links -%}
+{%- if not loop.first -%}{{ taxonomy_separator() }}{%- endif -%}
 {%- if link.url -%}<a class="maatlog-taxonomy-link maatlog-category-badge" href="{{ link.url|e }}">{{ link.label|e }}</a>
 {%- else -%}<span class="maatlog-taxonomy-link maatlog-category-badge">{{ link.label|e }}</span>{%- endif -%}
 {%- endfor -%}
@@ -17,6 +23,7 @@
 
 {%- macro tag_links(links) -%}
 {%- for link in links -%}
+{%- if not loop.first -%}{{ taxonomy_separator() }}{%- endif -%}
 {%- if link.url -%}<a class="maatlog-taxonomy-link maatlog-tag-link" href="{{ link.url|e }}">#{{ link.label|e }}</a>
 {%- else -%}<span class="maatlog-taxonomy-link maatlog-tag-link">#{{ link.label|e }}</span>{%- endif -%}
 {%- endfor -%}

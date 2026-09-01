@@ -448,3 +448,12 @@ a {
   inline-size: 1px;
   white-space: nowrap;
 }
+
+/* Screen-reader-only punctuation between taxonomy links; visual spacing uses gap. */
+.maatlog-visually-hidden {
+  clip-path: inset(50%);
+  overflow: hidden;
+  block-size: 1px;
+  inline-size: 1px;
+  white-space: nowrap;
+}
