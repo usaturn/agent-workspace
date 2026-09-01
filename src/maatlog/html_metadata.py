@@ -30,20 +30,33 @@ from .views import FeedLinkView, page_url_for
 _BASEURL_ATTR = "_maatlog_baseurl"
 
 BODY_FRAGMENT_DIRNAME: Final[str] = "maatlog_body_fragments"
-_LEADING_H1_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"<h1\b[^>]*>.*?</h1>\s*",
+_H1_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"<h1\b[^>]*>(.*?)</h1>\s*",
     re.IGNORECASE | re.DOTALL,
 )
+_HEADERLINK_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r'<a\b[^>]*\bclass="[^"]*\bheaderlink\b[^"]*"[^>]*>.*?</a>',
+    re.IGNORECASE | re.DOTALL,
+)
+_HTML_TAG_PATTERN: Final[re.Pattern[str]] = re.compile(r"<[^>]+>")
 
 
-def strip_leading_document_title(body_html: str) -> str:
-    """Remove the first document ``<h1>`` from rendered post body HTML.
+def _h1_visible_text(inner_html: str) -> str:
+    without_headerlinks = _HEADERLINK_PATTERN.sub("", inner_html)
+    return _HTML_TAG_PATTERN.sub("", without_headerlinks).strip()
+
+
+def strip_leading_document_title(body_html: str, *, document_title: str) -> str:
+    """Remove the first ``<h1>`` whose visible text matches *document_title*.
 
     Post pages render the title in ``.maatlog-post-header``; Sphinx also emits
-    the document title as the first ``<h1>`` in the body fragment.
+    the document title as an ``<h1>`` in the body fragment. Only that matching
+    heading is removed so earlier unrelated ``<h1>`` elements are preserved.
     """
-    stripped, count = _LEADING_H1_PATTERN.subn("", body_html, count=1)
-    return stripped if count else body_html
+    for match in _H1_PATTERN.finditer(body_html):
+        if _h1_visible_text(match.group(1)) == document_title:
+            return body_html[: match.start()] + body_html[match.end() :]
+    return body_html
 
 
 def format_post_date(value: datetime, timezone: ZoneInfo) -> str:
@@ -192,7 +205,7 @@ def capture_internal_body(app: Sphinx, pagename: str, post: Post, context: dict[
     if post.external_url is not None:
         return None
     if body_html is not None:
-        body_html = strip_leading_document_title(body_html)
+        body_html = strip_leading_document_title(body_html, document_title=post.title)
     if not is_full_html_builder(app.builder):
         return body_html
     if body_html is not None and discovery_feeds_enabled(app):
