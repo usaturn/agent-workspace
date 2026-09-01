@@ -168,6 +168,18 @@ Body text here.
 """,
 }
 
+NUMBERED_POST_HEADER_PROJECT = {
+    **POST_HEADER_PROJECT,
+    "index.rst": """Root
+====
+
+.. toctree::
+   :numbered:
+
+   post
+""",
+}
+
 
 def test_post_page_renders_single_title_and_structured_meta(make_project: ProjectFactory) -> None:
     result = make_project(
@@ -185,6 +197,18 @@ def test_post_page_renders_single_title_and_structured_meta(make_project: Projec
     assert page.select_one(".maatlog-post-categories .maatlog-category-badge[href='blog/category/it-technology.html']")
     assert page.select_one(".maatlog-post-tags .maatlog-tag-link[href='blog/tag/ai.html']")
     assert "#ai" in page.text
+    assert "Body text here." in page.text
+    assert len(page.select("h1")) == 1
+
+
+def test_post_page_in_numbered_toctree_renders_single_title(make_project: ProjectFactory) -> None:
+    result = make_project(
+        files=NUMBERED_POST_HEADER_PROJECT,
+        config={"maatlog_timezone": "Asia/Tokyo"},
+    ).build()
+    page = result.html("post.html")
+
+    assert page.select_one(".maatlog-post-header h1") is not None
     assert "Body text here." in page.text
     assert len(page.select("h1")) == 1
 

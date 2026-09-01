@@ -39,12 +39,17 @@ _HEADERLINK_PATTERN: Final[re.Pattern[str]] = re.compile(
     r'<a\b[^>]*\bclass="[^"]*\bheaderlink\b[^"]*"[^>]*>.*?</a>',
     re.IGNORECASE | re.DOTALL,
 )
+_SECTION_NUMBER_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r'<span\b[^>]*\bclass="[^"]*\bsection-number\b[^"]*"[^>]*>.*?</span>',
+    re.IGNORECASE | re.DOTALL,
+)
 _HTML_TAG_PATTERN: Final[re.Pattern[str]] = re.compile(r"<[^>]+>")
 
 
 def _h1_visible_text(inner_html: str) -> str:
     without_headerlinks = _HEADERLINK_PATTERN.sub("", inner_html)
-    visible = _HTML_TAG_PATTERN.sub("", without_headerlinks).strip()
+    without_section_numbers = _SECTION_NUMBER_PATTERN.sub("", without_headerlinks)
+    visible = _HTML_TAG_PATTERN.sub("", without_section_numbers).strip()
     return html.unescape(visible)
 
 

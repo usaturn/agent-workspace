@@ -18,6 +18,17 @@ from maatlog.html_metadata import format_post_date, strip_leading_document_title
             "Title",
             '<section id="hello"><p>Body</p></section>',
         ),
+        (
+            '<section id="numbered"><h1><span class="toc section-number">1. </span>Title'
+            '<a class="headerlink" href="#numbered">¶</a></h1><p>Body</p></section>',
+            "Title",
+            '<section id="numbered"><p>Body</p></section>',
+        ),
+        (
+            '<section><h1><span class="eyebrow">Draft </span>Title</h1><p>Body</p></section>',
+            "Title",
+            '<section><h1><span class="eyebrow">Draft </span>Title</h1><p>Body</p></section>',
+        ),
         ("<p>No heading here.</p>", "Title", "<p>No heading here.</p>"),
     ],
 )
