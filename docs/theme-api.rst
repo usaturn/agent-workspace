@@ -102,6 +102,30 @@ Theme API の現在のバージョンは **1.4** です。``api = "1.0"`` を宣
 * **テーマ JavaScript** — ``.maatlog-toc-headings`` 内のページ内リンクのうち、
   読者が見ている見出しに対応するものへ ``aria-current="true"`` を付け替えます。
   ``IntersectionObserver`` が無い環境では何もしません
+* **任意ブロック** — ``maatlog_post_eyebrow``、``maatlog_post_tagline``、
+  ``maatlog_post_hero``。いずれも ``maatlog/post.html`` の
+  ``maatlog_post_header`` の内側にあり、上書きすれば差し替えられます
+* **任意クラス** — ``.maatlog-post-eyebrow``、``.maatlog-post-tagline``、
+  ``.maatlog-post-hero-image``、``.maatlog-post-grid``
+* **挙動の変更** — ``maatlog_post_header`` が
+  ``<header class="maatlog-post-header">`` の内側に、eyebrow（カテゴリ）、
+  ``<h1>``、tagline（抜粋）、``maatlog_post_meta``、hero image をこの順で
+  出力します。``maatlog_post_meta`` は必須ブロックのままであり、ブロック名も
+  ``.maatlog-post-meta`` 以下の入れ子も変わりません
+* **挙動の変更** — カテゴリは ``maatlog_post_meta`` から
+  ``maatlog_post_eyebrow`` へ移りました。日時・著者・タグ・外部投稿バッジは
+  ``maatlog_post_meta`` に残ります
+* **挙動の変更** — 外部投稿の本文から ``<p class="maatlog-post-excerpt">`` が
+  無くなりました。抜粋は tagline が出します
+* **挙動の変更** — ``maatlog/components/post-grid.html`` は、featured 以外の
+  カードを ``<div class="maatlog-post-grid">`` で包みます
+
+.. warning::
+
+   ``maatlog_post_meta`` が ``<header class="maatlog-post-header">`` の
+   **内側** に移りました。ブロック名・クラス名・その下の入れ子は変わりませんが、
+   ``.maatlog-post-header + .maatlog-post-meta`` のような兄弟セレクタを書いて
+   いる CSS は当たらなくなります。
 
 必須テンプレートと必須ブロックは 1.0 から変わっていません。``api = "1.0"``、
 ``api = "1.1"``、``api = "1.2"``、``api = "1.3"`` を宣言するテーマは引き続き検証を通ります。ただし
@@ -277,9 +301,9 @@ Theme API 1.2 から、``maatlog/components/sidebar.html`` の出力はレイア
    * - ``maatlog_head``
      - canonical URL、フィードディスカバリ、テーマ固有の head 追加要素
    * - ``maatlog_post_header``
-     - タイトルと公開まわりの装飾
+     - カテゴリ、タイトル、タグライン、``maatlog_post_meta``、hero image
    * - ``maatlog_post_meta``
-     - 日時、タクソノミー、著者、外部投稿バッジ
+     - 日時、著者、タグ、外部投稿バッジ
    * - ``maatlog_post_body``
      - Sphinx が描画した本文（または外部投稿の抜粋 + リンク）
    * - ``maatlog_post_navigation``
@@ -387,6 +411,10 @@ MaatLog のすべてのテンプレートは、トップレベルの ``maatlog``
 * ``.maatlog-post-featured`` — トップで先頭 3 件を並べるグリッド
 * ``.maatlog-post-card-featured`` — featured として描画された投稿カード
 * ``.maatlog-post-list-heading`` — featured の下に続く一覧の見出し
+* ``.maatlog-post-grid`` — featured 以外のカードを並べるグリッド
+* ``.maatlog-post-eyebrow`` — タイトルの上に出るカテゴリ
+* ``.maatlog-post-tagline`` — タイトルの下に出る抜粋
+* ``.maatlog-post-hero-image`` — 記事ヘッダ末尾の装飾画像（``alt=""``）
 * ``.maatlog-pagination-more`` — 次ページへの文章による導線
 * ``.maatlog-taxonomy-more``、``.maatlog-taxonomy-year`` — サイドバーの折り畳み
 * ``.maatlog-taxonomy-list``、``.maatlog-taxonomy-item``、``.maatlog-taxonomy-label``、
