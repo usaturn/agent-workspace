@@ -61,3 +61,24 @@ def test_theme_javascript_marks_the_document_and_resolves_the_theme(make_project
     assert 'classList.add("maatlog-js")' in script
     assert "maatlog-theme" in script
     assert "pygments_dark_css" in script
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_theme_javascript_marks_the_toc_heading_in_view(make_project: ProjectFactory, theme: str) -> None:
+    # TOC の現在位置は aria-current="true" で表す（Sidebar の "page" とは別の意味）。
+    result = make_project(files=RUNTIME_PROJECT, theme=theme).build()
+    script = result.asset("_static/maatlog.js").read_text(encoding="utf-8")
+
+    assert ".maatlog-toc-headings" in script
+    assert "aria-current" in script
+    assert "IntersectionObserver" in script
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_toc_scrollspy_is_progressive_enhancement(make_project: ProjectFactory, theme: str) -> None:
+    # IntersectionObserver が無い環境では何もせずに戻る。
+    result = make_project(files=RUNTIME_PROJECT, theme=theme).build()
+    script = result.asset("_static/maatlog.js").read_text(encoding="utf-8")
+
+    assert 'typeof IntersectionObserver !== "function"' in script
+
