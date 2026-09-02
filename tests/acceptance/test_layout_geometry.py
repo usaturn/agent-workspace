@@ -6,8 +6,7 @@ import pytest
 from playwright.sync_api import Page, sync_playwright
 
 if TYPE_CHECKING:
-    from acceptance.site import AcceptanceSite
-    from conftest import ProjectFactory
+    from acceptance.conftest import AcceptanceSite, ProjectFactory
 
 WIDE_VIEWPORTS = ((1280, 720), (1920, 1080), (2560, 1440))
 REPRESENTATIVE_PAGES = (
