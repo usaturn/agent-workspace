@@ -37,23 +37,23 @@
   --maatlog-motion-fast: 160ms;
   --maatlog-font-sans: Inter, "Noto Sans JP", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --maatlog-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  --maatlog-color-background: #f8fafc;
+  --maatlog-color-background: #f7f9fc;
   --maatlog-color-surface: #fff;
-  --maatlog-color-text: #172033;
-  --maatlog-color-muted: #475569;
-  --maatlog-color-link: #4f46e5;
-  --maatlog-color-accent: #0e7490;
-  --maatlog-color-border: #e2e8f0;
-  --maatlog-color-control-border: #767e8c;
+  --maatlog-color-text: #131a2a;
+  --maatlog-color-muted: #4a5568;
+  --maatlog-color-link: #4338ca;
+  --maatlog-color-accent: #0c6b7d;
+  --maatlog-color-border: #cbd5e1;
+  --maatlog-color-control-border: #64748b;
   --maatlog-code-background: #0f172a;
   --maatlog-code-text: #e2e8f0;
-  --maatlog-code-border: #1e293b;
-  --maatlog-color-surface-hover: #f1f5f9;
-  --maatlog-inline-code-background: #eef2ff;
-  --maatlog-inline-code-text: #3730a3;
-  --maatlog-badge-background: #eef2ff;
-  --maatlog-badge-text: #3730a3;
-  --maatlog-shadow-color: 15 23 42 / 6%;
+  --maatlog-code-border: #334155;
+  --maatlog-color-surface-hover: #eef2f8;
+  --maatlog-inline-code-background: #e0e7ff;
+  --maatlog-inline-code-text: #312e81;
+  --maatlog-badge-background: #e0e7ff;
+  --maatlog-badge-text: #312e81;
+  --maatlog-shadow-color: 15 23 42 / 8%;
   --maatlog-color-primary: var(--maatlog-color-link);
   --maatlog-shadow-sm: 0 1px 2px rgb(var(--maatlog-shadow-color));
   --maatlog-shadow-md: 0 8px 24px rgb(var(--maatlog-shadow-color));
@@ -66,46 +66,46 @@
   :root:not([data-theme="light"]) {
     color-scheme: dark;
 
-    --maatlog-color-background: #0b1120;
-    --maatlog-color-surface: #111827;
-    --maatlog-color-text: #e5e7eb;
-    --maatlog-color-muted: #a2b0c4;
-    --maatlog-color-link: #a5b4fc;
-    --maatlog-color-accent: #22d3ee;
-    --maatlog-color-border: #273449;
-    --maatlog-color-control-border: #7b86a0;
-    --maatlog-code-background: #020617;
-    --maatlog-code-text: #e2e8f0;
-    --maatlog-code-border: #1e293b;
-    --maatlog-color-surface-hover: #1a2334;
-    --maatlog-inline-code-background: #1e1b4b;
-    --maatlog-inline-code-text: #c7d2fe;
-    --maatlog-badge-background: #1e1b4b;
-    --maatlog-badge-text: #c7d2fe;
-    --maatlog-shadow-color: 0 0 0 / 40%;
+    --maatlog-color-background: #070b14;
+    --maatlog-color-surface: #131b2b;
+    --maatlog-color-text: #e8ecf3;
+    --maatlog-color-muted: #a9b6c9;
+    --maatlog-color-link: #b0bdfd;
+    --maatlog-color-accent: #4dd8ee;
+    --maatlog-color-border: #2f3d55;
+    --maatlog-color-control-border: #8894ad;
+    --maatlog-code-background: #010409;
+    --maatlog-code-text: #e6edf3;
+    --maatlog-code-border: #30363d;
+    --maatlog-color-surface-hover: #1d2739;
+    --maatlog-inline-code-background: #241f52;
+    --maatlog-inline-code-text: #cdd6fe;
+    --maatlog-badge-background: #241f52;
+    --maatlog-badge-text: #cdd6fe;
+    --maatlog-shadow-color: 0 0 0 / 45%;
   }
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --maatlog-color-background: #0b1120;
-  --maatlog-color-surface: #111827;
-  --maatlog-color-text: #e5e7eb;
-  --maatlog-color-muted: #a2b0c4;
-  --maatlog-color-link: #a5b4fc;
-  --maatlog-color-accent: #22d3ee;
-  --maatlog-color-border: #273449;
-  --maatlog-color-control-border: #7b86a0;
-  --maatlog-code-background: #020617;
-  --maatlog-code-text: #e2e8f0;
-  --maatlog-code-border: #1e293b;
-  --maatlog-color-surface-hover: #1a2334;
-  --maatlog-inline-code-background: #1e1b4b;
-  --maatlog-inline-code-text: #c7d2fe;
-  --maatlog-badge-background: #1e1b4b;
-  --maatlog-badge-text: #c7d2fe;
-  --maatlog-shadow-color: 0 0 0 / 40%;
+  --maatlog-color-background: #070b14;
+  --maatlog-color-surface: #131b2b;
+  --maatlog-color-text: #e8ecf3;
+  --maatlog-color-muted: #a9b6c9;
+  --maatlog-color-link: #b0bdfd;
+  --maatlog-color-accent: #4dd8ee;
+  --maatlog-color-border: #2f3d55;
+  --maatlog-color-control-border: #8894ad;
+  --maatlog-code-background: #010409;
+  --maatlog-code-text: #e6edf3;
+  --maatlog-code-border: #30363d;
+  --maatlog-color-surface-hover: #1d2739;
+  --maatlog-inline-code-background: #241f52;
+  --maatlog-inline-code-text: #cdd6fe;
+  --maatlog-badge-background: #241f52;
+  --maatlog-badge-text: #cdd6fe;
+  --maatlog-shadow-color: 0 0 0 / 45%;
 }
 
 body {
