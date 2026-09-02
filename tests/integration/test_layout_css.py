@@ -906,6 +906,7 @@ def test_default_headerlink_returns_on_hover_and_focus(make_project: ProjectFact
 
     assert "opacity: 1" in rule
     assert ":hover > a.headerlink" in css
+    assert ":is(h1, h2, h3, h4, h5, h6, dt, caption, figcaption):hover > a.headerlink" in css
 
 
 def test_default_nav_links_are_as_quiet_as_the_toc(make_project: ProjectFactory) -> None:
@@ -956,9 +957,3 @@ def test_default_normal_page_headings_stay_full_width(make_project: ProjectFacto
 
     assert "h1" not in rule
     assert "h2" not in rule
-
-
-
-
-
-

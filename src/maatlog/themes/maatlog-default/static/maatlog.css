@@ -1058,7 +1058,7 @@ img {
   transition: opacity var(--maatlog-motion-fast) ease;
 }
 
-.maatlog-layout-main :is(h1, h2, h3, h4, h5, h6):hover > a.headerlink,
+.maatlog-layout-main :is(h1, h2, h3, h4, h5, h6, dt, caption, figcaption):hover > a.headerlink,
 /* stylelint-disable-next-line no-descending-specificity -- hover and focus-visible share the same reveal rule. */
 .maatlog-layout-main a.headerlink:focus-visible {
   opacity: 1;
