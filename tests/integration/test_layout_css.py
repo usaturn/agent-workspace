@@ -685,3 +685,73 @@ def test_default_focus_outline_reaches_pill_badges(make_project: ProjectFactory)
     assert ".maatlog-taxonomy-link:focus-visible," in normalised
     assert "outline: 2px solid var(--maatlog-color-link" in normalised
     assert "outline-offset: 2px" in normalised
+
+
+def test_default_featured_block_is_a_bento(make_project: ProjectFactory) -> None:
+    # 大 1 + 小 2 の非対称レイアウト。3 枚ちょうどのときだけ大カードを 2 行ぶちぬく。
+    css = _stylesheet(make_project, "maatlog-default")
+    container = _css_rule(css, ".maatlog-post-featured")
+    lead = _css_rule(css, ".maatlog-post-featured .maatlog-post-card:first-child:nth-last-child(3)")
+    solo = _css_rule(css, ".maatlog-post-featured .maatlog-post-card:only-child")
+
+    assert "display: grid" in container
+    assert "grid-template-columns:minmax(0,1.6fr)minmax(0,1fr);" in _compact(container)
+    assert "grid-row: span 2" in lead
+    assert "grid-column: 1 / -1" in solo
+
+
+def test_default_latest_cards_use_an_auto_fill_grid(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-post-grid")
+
+    assert "display: grid" in rule
+    assert "repeat(auto-fill,minmax(17rem,1fr))" in _compact(rule)
+
+
+def test_default_grid_cards_drop_their_stacking_margin(make_project: ProjectFactory) -> None:
+    # グリッドの gap とカードの margin-bottom が二重にかかると行間が広がる。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-post-grid .maatlog-post-card")
+
+    assert ".maatlog-post-featured .maatlog-post-card," in _normalise(css)
+    assert "margin-bottom: 0;" in rule
+
+
+def test_default_post_list_heading_is_a_quiet_label(make_project: ProjectFactory) -> None:
+    # featured と Latest の境目。本文の h2 と同じ強さで出すとカードより目立つ。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-post-list-heading")
+
+    assert "text-transform: uppercase" in rule
+    assert "letter-spacing:" in rule
+    assert "color: var(--maatlog-color-muted" in rule
+    assert "grid-area: auto" not in rule
+
+
+def test_medium_breakpoint_collapses_the_bento(make_project: ProjectFactory) -> None:
+    block = _media_block_containing(
+        _stylesheet(make_project, "maatlog-default"),
+        "width <= 64rem",
+        ".maatlog-post-featured",
+    )
+
+    assert "grid-template-columns: minmax(0, 1fr);" in _normalise(
+        _css_rule(block, ".maatlog-post-featured")
+    )
+    assert "grid-row: auto" in _css_rule(
+        block, ".maatlog-post-featured .maatlog-post-card:first-child:nth-last-child(3)"
+    )
+    assert "repeat(auto-fill,minmax(15rem,1fr))" in _compact(_css_rule(block, ".maatlog-post-grid"))
+
+
+def test_narrow_breakpoint_collapses_featured_and_grid(make_project: ProjectFactory) -> None:
+    block = _media_block_containing(
+        _stylesheet(make_project, "maatlog-default"),
+        "width <= 48rem",
+        ".maatlog-post-grid",
+    )
+    # グループの末尾セレクタで引く（_css_rule は "<selector> {" の完全一致）。
+    rule = _normalise(_css_rule(block, ".maatlog-post-grid"))
+
+    assert ".maatlog-post-featured," in _normalise(block)
+    assert "grid-template-columns: minmax(0, 1fr);" in rule

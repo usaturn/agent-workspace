@@ -458,25 +458,53 @@ body {
   gap: var(--maatlog-space-xs, 0.25rem);
 }
 
+/* Featured: one lead card beside a stack of two. Falls back to a plain
+   asymmetric row whenever the count is not exactly three. */
 .maatlog-post-featured {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: var(--maatlog-space-md, 1rem);
+  margin-bottom: var(--maatlog-space-xl, 3rem);
+}
+
+/* Latest: a plain responsive card grid. */
+.maatlog-post-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
   gap: var(--maatlog-space-md, 1rem);
   margin-bottom: var(--maatlog-space-lg, 2rem);
 }
 
-.maatlog-post-featured .maatlog-post-card {
+.maatlog-post-featured .maatlog-post-card,
+.maatlog-post-grid .maatlog-post-card {
   margin-bottom: 0;
+}
+
+/* One featured post must not leave the right column empty. */
+.maatlog-post-featured .maatlog-post-card:only-child {
+  grid-column: 1 / -1;
+}
+
+/* Exactly three: the first card owns the left column across both rows. */
+.maatlog-post-featured .maatlog-post-card:first-child:nth-last-child(3) {
+  grid-row: span 2;
 }
 
 .maatlog-post-card-featured .maatlog-post-card-title {
   font-size: 1.35rem;
 }
 
+.maatlog-post-featured .maatlog-post-card:first-child:nth-last-child(3) .maatlog-post-card-title {
+  font-size: 1.75rem;
+  letter-spacing: -0.025em;
+}
+
 .maatlog-post-list-heading {
-  grid-area: auto;
-  margin: var(--maatlog-space-lg, 2rem) 0 var(--maatlog-space-md, 1rem);
-  font-size: 1rem;
+  margin: var(--maatlog-space-xl, 3rem) 0 var(--maatlog-space-md, 1rem);
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   color: var(--maatlog-color-muted, #586070);
 }
 
@@ -535,7 +563,8 @@ img {
     max-width: 100%;
   }
 
-  .maatlog-post-featured {
+  .maatlog-post-featured,
+  .maatlog-post-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -927,6 +956,18 @@ img {
   .maatlog-layout-page-normal .body > section > .maatlog-post-list {
     width: 100%;
     max-width: none;
+  }
+
+  .maatlog-post-featured {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .maatlog-post-grid {
+    grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  }
+
+  .maatlog-post-featured .maatlog-post-card:first-child:nth-last-child(3) {
+    grid-row: auto;
   }
 }
 
