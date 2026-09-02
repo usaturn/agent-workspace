@@ -1020,6 +1020,23 @@ img {
   border-left-color: var(--maatlog-color-accent, #0e7490);
 }
 
+/* The paragraph anchor is a tool, not content. Keep it in the accessibility
+   tree — ``display: none`` would take it off the keyboard path — and let it
+   surface on hover or when it takes focus. */
+.maatlog-layout-main a.headerlink {
+  padding-left: 0.3em;
+  color: var(--maatlog-color-muted, #475569);
+  text-decoration: none;
+  opacity: 0;
+  transition: opacity var(--maatlog-motion-fast) ease;
+}
+
+.maatlog-layout-main :is(h1, h2, h3, h4, h5, h6):hover > a.headerlink,
+/* stylelint-disable-next-line no-descending-specificity -- hover and focus-visible share the same reveal rule. */
+.maatlog-layout-main a.headerlink:focus-visible {
+  opacity: 1;
+}
+
 .maatlog-toc {
   grid-area: toc;
   box-sizing: border-box;

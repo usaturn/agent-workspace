@@ -889,4 +889,24 @@ def test_default_admonition_title_reads_as_a_label(make_project: ProjectFactory)
     assert "font-weight: 700" in rule
 
 
+def test_default_headerlink_is_hidden_until_wanted(make_project: ProjectFactory) -> None:
+    # ¶ を常時出すとドキュメントテーマの顔になる。display: none にはしない
+    # ——キーボードから到達できなくなるため、opacity で退かせる。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-layout-main a.headerlink")
+
+    assert "opacity: 0" in rule
+    assert "display: none" not in rule
+
+
+def test_default_headerlink_returns_on_hover_and_focus(make_project: ProjectFactory) -> None:
+    # hover だけにするとキーボード利用者に見えない。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-layout-main a.headerlink:focus-visible")
+
+    assert "opacity: 1" in rule
+    assert ":hover > a.headerlink" in css
+
+
+
 
