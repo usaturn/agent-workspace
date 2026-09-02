@@ -369,6 +369,13 @@ section.maatlog-archive {
   min-width: 0;
 }
 
+/* Sidebar の feed 一覧も Navigation UI の一部。素の黒丸を出さない。 */
+.maatlog-sidebar .maatlog-feed-links {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
 /* Sidebar の分類ナビゲーション。Documentation theme 的な箇条書きにしない。 */
 .maatlog-taxonomy {
   margin-bottom: var(--maatlog-space-lg);
@@ -396,16 +403,19 @@ section.maatlog-archive {
   gap: var(--maatlog-space-sm);
   padding: 0.25rem var(--maatlog-space-sm);
   border-radius: var(--maatlog-radius-sm);
-  color: var(--maatlog-color-text);
+  color: var(--maatlog-color-muted);
   font-size: 0.875rem;
   text-decoration: none;
-  transition: background-color var(--maatlog-motion-fast) ease;
+  transition:
+    background-color var(--maatlog-motion-fast) ease,
+    color var(--maatlog-motion-fast) ease;
 }
 
 /* hover だけで状態を示さない。キーボード操作でも同じサーフェスを出す。 */
 .maatlog-taxonomy-item:hover,
 .maatlog-taxonomy-item:focus-visible {
   background: var(--maatlog-color-surface-hover);
+  color: var(--maatlog-color-text);
 }
 
 .maatlog-taxonomy-item[aria-current="page"] {
@@ -868,15 +878,19 @@ img {
   display: block;
   padding: 0.25rem var(--maatlog-space-sm);
   border-radius: var(--maatlog-radius-sm);
-  color: var(--maatlog-color-text);
+  color: var(--maatlog-color-muted);
   font-size: 0.875rem;
   text-decoration: none;
-  transition: background-color var(--maatlog-motion-fast) ease;
+  transition:
+    background-color var(--maatlog-motion-fast) ease,
+    color var(--maatlog-motion-fast) ease;
 }
 
+/* 平常時を muted に落としたぶん、触れたときは本文色まで戻す。 */
 .maatlog-nav-toctree a:hover,
 .maatlog-nav-toctree a:focus-visible {
   background: var(--maatlog-color-surface-hover);
+  color: var(--maatlog-color-text);
 }
 
 /* Sphinx が現在ページの <li> に付けるクラス。 */
@@ -1052,6 +1066,7 @@ img {
   max-height: calc(100vh - var(--maatlog-sticky-top) - var(--maatlog-space-md));
   overflow-y: auto;
   min-width: 0;
+  scrollbar-width: thin;
 }
 
 .maatlog-toc-posts li {

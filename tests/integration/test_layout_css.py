@@ -484,7 +484,7 @@ def test_default_taxonomy_hover_and_focus_share_one_surface(make_project: Projec
 
     assert (
         ".maatlog-taxonomy-item:hover, .maatlog-taxonomy-item:focus-visible "
-        "{ background: var(--maatlog-color-surface-hover); }"
+        "{ background: var(--maatlog-color-surface-hover); color: var(--maatlog-color-text); }"
     ) in css
 
 
@@ -906,6 +906,39 @@ def test_default_headerlink_returns_on_hover_and_focus(make_project: ProjectFact
 
     assert "opacity: 1" in rule
     assert ":hover > a.headerlink" in css
+
+
+def test_default_nav_links_are_as_quiet_as_the_toc(make_project: ProjectFactory) -> None:
+    # 左 nav だけ本文と同色だと、両サイドバーの強さが揃わない。
+    css = _stylesheet(make_project, "maatlog-default")
+    toctree = _css_rule(css, ".maatlog-nav-toctree a")
+    taxonomy = _css_rule(css, ".maatlog-taxonomy-item")
+
+    assert "color: var(--maatlog-color-muted)" in toctree
+    assert "color: var(--maatlog-color-muted)" in taxonomy
+
+
+def test_default_nav_links_recover_on_hover(make_project: ProjectFactory) -> None:
+    # 平常時を muted に落としたぶん、hover / focus では本文色まで戻す。
+    css = _stylesheet(make_project, "maatlog-default")
+    toctree = _css_rule(css, ".maatlog-nav-toctree a:focus-visible")
+    taxonomy = _css_rule(css, ".maatlog-taxonomy-item:focus-visible")
+
+    assert "color: var(--maatlog-color-text)" in toctree
+    assert "color: var(--maatlog-color-text)" in taxonomy
+
+
+def test_default_sidebars_use_a_thin_scrollbar(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "scrollbar-width: thin" in _css_rule(css, ".maatlog-nav,\n.maatlog-toc")
+
+
+def test_default_sidebar_feed_links_have_no_bullets(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "list-style: none" in _css_rule(css, ".maatlog-sidebar .maatlog-feed-links")
+
 
 
 
