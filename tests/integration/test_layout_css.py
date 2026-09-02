@@ -382,3 +382,21 @@ def test_highlight_code_does_not_inherit_inline_code_spacing(
     assert "padding: 0;" in rule
     assert "border-radius: 0;" in rule
     assert "font-size: 1em;" in rule
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_sticky_offset_is_derived_from_the_banner_height(make_project: ProjectFactory, theme: str) -> None:
+    # sticky ヘッダの下に nav / TOC を置くための唯一の値。2 箇所に書くと必ずずれる。
+    css = _stylesheet(make_project, theme)
+    root = _css_rule(css, ":root")
+
+    assert "--maatlog-sticky-top:" in root
+    assert _compact("calc(var(--maatlog-banner-height) + var(--maatlog-space-md))") in _compact(root)
+
+
+def test_default_sidebars_declare_no_background(make_project: ProjectFactory) -> None:
+    # Issue #95: Sidebar / TOC は Main content より目立たせない。巨大な Card にしない。
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "background: none" in _css_rule(css, ".maatlog-nav")
+    assert "background: none" in _css_rule(css, ".maatlog-toc")

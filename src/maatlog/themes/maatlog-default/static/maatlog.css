@@ -22,6 +22,9 @@
   --maatlog-nav-width: 13rem;
   --maatlog-toc-width: 13.5rem;
   --maatlog-banner-height: 4rem;
+
+  /* sticky ヘッダの下端。nav / TOC の top と max-height はここから計算する。 */
+  --maatlog-sticky-top: calc(var(--maatlog-banner-height) + var(--maatlog-space-md));
   --maatlog-space-xs: 0.25rem;
   --maatlog-space-sm: 0.5rem;
   --maatlog-space-md: 1rem;
@@ -534,6 +537,9 @@ img {
   box-sizing: border-box;
   width: 100%;
   max-width: var(--maatlog-nav-width, 15rem);
+
+  /* Sidebar は Main content より目立たせない。ページ背景を透かす。 */
+  background: none;
 }
 
 .maatlog-layout-main {
@@ -588,6 +594,7 @@ img {
   box-sizing: border-box;
   width: 100%;
   max-width: var(--maatlog-toc-width, 14rem);
+  background: none;
 }
 
 .maatlog-nav,
