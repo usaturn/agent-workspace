@@ -117,9 +117,10 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* The sidebar now lives in the layout's left column, so the body is one column. */
-.maatlog-post,
-.maatlog-archive {
+/* The sidebar now lives in the layout's left column, so the body is one column.
+   要素型で絞る理由は maatlog-base 側のコメントと同じ。 */
+article.maatlog-post,
+section.maatlog-archive {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas:
@@ -621,8 +622,8 @@ img {
 
 /* Narrow viewport: keep the body as a single column (no horizontal scroll). */
 @media (width <= 48rem) {
-  .maatlog-post,
-  .maatlog-archive {
+  article.maatlog-post,
+  section.maatlog-archive {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
       "header"

@@ -234,3 +234,37 @@ def test_home_cards_collapse_to_one_column_on_mobile(make_project: ProjectFactor
         finally:
             page.close()
             browser.close()
+
+
+@pytest.mark.browser
+def test_inline_post_reference_stays_inline(site: AcceptanceSite) -> None:
+    # ``{maatlog:post}`` の出す <code class="maatlog-post"> が記事コンテナの
+    # grid ルールを拾うと、インライン参照が全幅の空箱になる。
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        try:
+            page.goto(result.path("guide.html").resolve().as_uri(), wait_until="load")
+            metrics = page.evaluate(
+                """() => {
+                  const ref = document.querySelector('code.maatlog-post');
+                  if (!ref) return null;
+                  const box = ref.getBoundingClientRect();
+                  const main = document.querySelector('.maatlog-layout-main').getBoundingClientRect();
+                  return {
+                    height: Math.round(box.height),
+                    width: Math.round(box.width),
+                    main_width: Math.round(main.width),
+                    display: getComputedStyle(ref).display,
+                  };
+                }"""
+            )
+            assert metrics is not None, "guide.html renders no {maatlog:post} reference"
+            assert metrics["display"] != "grid", metrics
+            assert metrics["height"] <= 40, metrics
+            assert metrics["width"] < metrics["main_width"] / 2, metrics
+        finally:
+            page.close()
+            browser.close()
+

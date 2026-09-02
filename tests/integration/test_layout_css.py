@@ -824,3 +824,14 @@ def test_editorial_header_classes_exist_in_both_themes(make_project: ProjectFact
 
     for selector in (".maatlog-post-eyebrow", ".maatlog-post-tagline", ".maatlog-post-hero-image"):
         assert f"{selector} {{" in css, selector
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_article_container_rules_are_scoped_by_element(make_project: ProjectFactory, theme: str) -> None:
+    # ``{maatlog:post}`` ロールは <code class="xref maatlog maatlog-post"> を出す。
+    # 記事コンテナのルールを裸のクラスで書くと、インライン参照が grid の箱になる。
+    css = _stylesheet(make_project, theme)
+
+    assert "article.maatlog-post,\nsection.maatlog-archive {" in css
+    assert "\n.maatlog-post,\n.maatlog-archive {" not in css
+
