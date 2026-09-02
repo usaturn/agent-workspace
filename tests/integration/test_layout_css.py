@@ -97,6 +97,22 @@ def _compact(text: str) -> str:
     return "".join(text.split())
 
 
+def _supports_block(css: str, condition_head: str) -> str:
+    """``@supports (<condition_head>...`` で始まるブロック全体を返す。"""
+    needle = f"@supports ({condition_head}"
+    start = css.index(needle)
+    depth = 0
+    for end in range(css.index("{", start), len(css)):
+        if css[end] == "{":
+            depth += 1
+        elif css[end] == "}":
+            depth -= 1
+            if depth == 0:
+                return css[start : end + 1]
+    msg = f"unbalanced @supports block: {condition_head}"
+    raise AssertionError(msg)
+
+
 def test_default_keeps_required_shell_component_styles(make_project: ProjectFactory) -> None:
     css = _stylesheet(make_project, "maatlog-default")
 
@@ -533,3 +549,22 @@ def test_default_toc_active_heading_is_marked_with_a_rule(make_project: ProjectF
     assert "color: var(--maatlog-color-primary)" in rule
     assert "border-left-color: var(--maatlog-color-primary)" in rule
     assert "font-weight: 600" in rule
+
+
+def test_default_banner_ground_is_translucent_where_blur_works(make_project: ProjectFactory) -> None:
+    # 地を透かすのは blur が効くときだけ。片方だけでは背後の文字が透けて読めなくなる。
+    css = _stylesheet(make_project, "maatlog-default")
+    block = _supports_block(css, "backdrop-filter")
+
+    assert "backdrop-filter: blur(" in block
+    assert "color-mix(" in block
+    assert "var(--maatlog-banner-background)" in block
+
+
+def test_default_banner_keeps_an_opaque_fallback_ground(make_project: ProjectFactory) -> None:
+    # @supports が通らない環境では今日と同じ不透明バナーへ落ちる。
+    # スキップリンクも同じトークンを地に使うので、トークン自体は透かさない。
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "background: var(--maatlog-banner-background)" in _css_rule(css, ".maatlog-banner")
+    assert "background: var(--maatlog-banner-background" in _css_rule(css, ".maatlog-skip-link:focus")
