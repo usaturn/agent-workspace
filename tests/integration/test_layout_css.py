@@ -755,3 +755,74 @@ def test_narrow_breakpoint_collapses_featured_and_grid(make_project: ProjectFact
 
     assert ".maatlog-post-featured," in _normalise(block)
     assert "grid-template-columns: minmax(0, 1fr);" in rule
+
+
+def test_default_post_header_is_a_stacked_editorial_block(make_project: ProjectFactory) -> None:
+    # meta が header の中に入ったので、header 自身が縦フローの組版単位になる。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-post-header")
+
+    assert "display: flex" in rule
+    assert "flex-direction: column" in rule
+    assert "gap:" in rule
+
+
+def test_default_drops_the_meta_grid_area(make_project: ProjectFactory) -> None:
+    # meta は header の子になった。named area が残ると誰も使わない行が空く。
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert '"meta"' not in css
+    assert "grid-area: meta" not in css
+
+
+def test_default_post_meta_is_a_single_wrapping_row(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-post-meta")
+
+    assert "flex-wrap: wrap" in rule
+    assert "flex-direction: column" not in rule
+
+
+def test_default_post_title_dominates_the_body(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _normalise(_css_rule(css, ".maatlog-post-header h1"))
+
+    assert "clamp(2.2rem, 5vw, 4rem)" in rule
+    assert "line-height: 1.08" in rule
+    assert "letter-spacing: -0.035em" in rule
+
+
+def test_default_styles_the_editorial_header_parts(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "text-transform: uppercase" in _css_rule(css, ".maatlog-post-eyebrow")
+    assert "color: var(--maatlog-color-muted" in _css_rule(css, ".maatlog-post-tagline")
+
+    hero = _css_rule(css, ".maatlog-post-hero-image")
+    assert "aspect-ratio: 21 / 9" in hero
+    assert "object-fit: cover" in hero
+    assert "border-radius: var(--maatlog-radius-lg" in hero
+
+
+def test_default_declares_an_explicit_heading_scale(make_project: ProjectFactory) -> None:
+    # basic.css 由来の見出しサイズだと h2 と h3 の差がほとんど無い。
+    css = _stylesheet(make_project, "maatlog-default")
+
+    for selector, size in (
+        (".maatlog-post-body h2", "1.75rem"),
+        (".maatlog-post-body h3", "1.35rem"),
+        (".maatlog-post-body h4", "1.1rem"),
+    ):
+        rule = _normalise(_css_rule(css, selector))
+        assert f"font-size: {size}" in rule, selector
+        assert "margin:" in rule, selector
+        assert "letter-spacing:" in rule, selector
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_editorial_header_classes_exist_in_both_themes(make_project: ProjectFactory, theme: str) -> None:
+    # base は見た目を作らないが、新しいセマンティッククラスの最小スタイルは持つ。
+    css = _stylesheet(make_project, theme)
+
+    for selector in (".maatlog-post-eyebrow", ".maatlog-post-tagline", ".maatlog-post-hero-image"):
+        assert f"{selector} {{" in css, selector
