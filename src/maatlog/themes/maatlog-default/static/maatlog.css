@@ -24,17 +24,17 @@
   --maatlog-space-sm: 0.5rem;
   --maatlog-space-md: 1rem;
   --maatlog-space-lg: 2rem;
-  --maatlog-color-background: #fff;
-  --maatlog-color-surface: #f6f7f9;
-  --maatlog-color-text: #1a1d23;
-  --maatlog-color-muted: #586070;
-  --maatlog-color-link: #0b5cab;
-  --maatlog-color-accent: #9a4d05;
-  --maatlog-color-border: #d5d9e0;
+  --maatlog-color-background: #f8fafc;
+  --maatlog-color-surface: #fff;
+  --maatlog-color-text: #172033;
+  --maatlog-color-muted: #475569;
+  --maatlog-color-link: #4f46e5;
+  --maatlog-color-accent: #0e7490;
+  --maatlog-color-border: #e2e8f0;
   --maatlog-color-control-border: #767e8c;
-  --maatlog-code-background: #f2f4f7;
-  --maatlog-code-text: #1a1d23;
-  --maatlog-code-border: #d5d9e0;
+  --maatlog-code-background: #0f172a;
+  --maatlog-code-text: #e2e8f0;
+  --maatlog-code-border: #1e293b;
   --maatlog-card-background: var(--maatlog-color-surface);
   --maatlog-banner-background: var(--maatlog-color-surface);
 }
@@ -43,34 +43,34 @@
   :root:not([data-theme="light"]) {
     color-scheme: dark;
 
-    --maatlog-color-background: #0f1115;
-    --maatlog-color-surface: #171a21;
-    --maatlog-color-text: #e6e8ec;
-    --maatlog-color-muted: #a3abb8;
-    --maatlog-color-link: #7cc4ff;
-    --maatlog-color-accent: #ffb454;
-    --maatlog-color-border: #2c3240;
-    --maatlog-color-control-border: #6b7385;
-    --maatlog-code-background: #0b0d11;
-    --maatlog-code-text: #e6e8ec;
-    --maatlog-code-border: #2c3240;
+    --maatlog-color-background: #0b1120;
+    --maatlog-color-surface: #111827;
+    --maatlog-color-text: #e5e7eb;
+    --maatlog-color-muted: #a2b0c4;
+    --maatlog-color-link: #a5b4fc;
+    --maatlog-color-accent: #22d3ee;
+    --maatlog-color-border: #273449;
+    --maatlog-color-control-border: #7b86a0;
+    --maatlog-code-background: #020617;
+    --maatlog-code-text: #e2e8f0;
+    --maatlog-code-border: #1e293b;
   }
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --maatlog-color-background: #0f1115;
-  --maatlog-color-surface: #171a21;
-  --maatlog-color-text: #e6e8ec;
-  --maatlog-color-muted: #a3abb8;
-  --maatlog-color-link: #7cc4ff;
-  --maatlog-color-accent: #ffb454;
-  --maatlog-color-border: #2c3240;
-  --maatlog-color-control-border: #6b7385;
-  --maatlog-code-background: #0b0d11;
-  --maatlog-code-text: #e6e8ec;
-  --maatlog-code-border: #2c3240;
+  --maatlog-color-background: #0b1120;
+  --maatlog-color-surface: #111827;
+  --maatlog-color-text: #e5e7eb;
+  --maatlog-color-muted: #a2b0c4;
+  --maatlog-color-link: #a5b4fc;
+  --maatlog-color-accent: #22d3ee;
+  --maatlog-color-border: #273449;
+  --maatlog-color-control-border: #7b86a0;
+  --maatlog-code-background: #020617;
+  --maatlog-code-text: #e2e8f0;
+  --maatlog-code-border: #1e293b;
 }
 
 body {
