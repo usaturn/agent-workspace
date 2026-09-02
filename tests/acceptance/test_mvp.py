@@ -323,10 +323,12 @@ def test_default_post_taxonomy_styles_apply_in_browser(site: AcceptanceSite) -> 
             badge = page.locator(".maatlog-category-badge").first
             tags = page.locator(".maatlog-post-tags").first
             border_width = badge.evaluate("el => getComputedStyle(el).borderTopWidth")
+            border_radius = badge.evaluate("el => getComputedStyle(el).borderTopLeftRadius")
             background = badge.evaluate("el => getComputedStyle(el).backgroundColor")
             display = tags.evaluate("el => getComputedStyle(el).display")
             gap = tags.evaluate("el => getComputedStyle(el).gap")
-            assert border_width != "0px"
+            assert border_width == "0px"
+            assert float(border_radius.replace("px", "")) >= 9999
             assert background not in {"", "rgba(0, 0, 0, 0)", "transparent"}
             assert display in {"flex", "inline-flex"}
             assert gap not in {"", "normal", "0px"}
