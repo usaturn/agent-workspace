@@ -656,3 +656,18 @@ def test_category_badge_drops_the_bracket_decoration(make_project: ProjectFactor
     assert ".maatlog-category-badge::after" not in css
     # セレクタ自体は POST_TAXONOMY_SELECTORS の契約なので残す。
     assert ".maatlog-category-badge {" in css
+
+
+def test_default_author_links_are_not_badges(make_project: ProjectFactory) -> None:
+    # 著者は人であって分類の入れ物ではない。category / tag と区別が付かなくなる。
+    css = _stylesheet(make_project, "maatlog-default")
+
+    post_rule = _css_rule(css, ".maatlog-post-info .maatlog-post-author-link")
+    assert "background: none" in post_rule
+    assert "padding: 0" in post_rule
+    assert "text-decoration: underline" in post_rule
+
+    card_rule = _css_rule(css, ".maatlog-post-card-authors .maatlog-taxonomy-link")
+    assert "background: none" in card_rule
+    assert "padding: 0" in card_rule
+    assert "text-decoration: underline" in card_rule

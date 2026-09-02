@@ -556,11 +556,28 @@ img {
   text-decoration: none;
 }
 
+/* Authors are people, not buckets: keep them as text links. */
 .maatlog-post-info .maatlog-post-author-link {
+  padding: 0;
+  background: none;
+  color: var(--maatlog-color-link);
+  font-size: inherit;
+  font-weight: 600;
   text-decoration: underline;
   text-decoration-thickness: 0.1em;
   text-underline-offset: 0.15em;
+}
+
+/* カードの著者リンクにはクラスが付かないので、ラッパ側から打ち消す。 */
+.maatlog-post-card-authors .maatlog-taxonomy-link {
+  padding: 0;
+  background: none;
+  color: var(--maatlog-color-link);
+  font-size: inherit;
   font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 0.1em;
+  text-underline-offset: 0.15em;
 }
 
 .maatlog-home-intro {
