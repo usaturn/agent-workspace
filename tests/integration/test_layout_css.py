@@ -9,6 +9,20 @@ LAYOUT_PROJECT = {
     "about.rst": "About\n=====\n\nA plain page.\n",
 }
 
+POST_LINE_LENGTH_PROJECT = {
+    "post.rst": """:maatlog-post: true
+:maatlog-slug: line-length
+:maatlog-published-at: 2026-07-31T09:00:00Z
+
+Title
+=====
+
+Paragraph one.
+
+- list item
+""",
+}
+
 NEW_CUSTOM_PROPERTIES = (
     "--maatlog-main-width",
     "--maatlog-nav-width",
@@ -338,15 +352,33 @@ def test_default_sets_the_blog_font_stack_on_the_body(make_project: ProjectFacto
 def test_default_post_body_fills_main_but_caps_prose_line_length(
     make_project: ProjectFactory,
 ) -> None:
-    # コンテナは main いっぱい（既存の幅契約）。行長は子要素側で抑える。
-    css = _stylesheet(make_project, "maatlog-default")
+    # コンテナは main いっぱい（既存の幅契約）。行長は子孫の prose 要素側で抑える。
+    result = make_project(files=POST_LINE_LENGTH_PROJECT, theme="maatlog-default").build()
+    page = result.html("post.html")
+    css = result.asset("_static/maatlog.css").read_text(encoding="utf-8")
     container = _css_rule(css, ".maatlog-post-body")
 
     assert "width: 100%;" in container
     assert "max-width: none;" in container
     assert "line-height: 1.8" in container
 
+    # Sphinx は本文を <section> で包む。直下子セレクタでは <p> に届かない。
+    assert page.select_one(".maatlog-post-body section p") is not None
+
     # prettier が :is() の中を折り返しても壊れないよう、開き括弧までで探す。
-    start = css.index(".maatlog-post-body > :is(")
+    start = css.index(".maatlog-post-body :is(")
     prose = css[start : css.index("}", start)]
     assert "max-width: var(--maatlog-content-width" in prose
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_highlight_code_does_not_inherit_inline_code_spacing(
+    make_project: ProjectFactory,
+    theme: str,
+) -> None:
+    css = _stylesheet(make_project, theme)
+    rule = _css_rule(css, ".maatlog-layout-main .highlight code")
+
+    assert "padding: 0;" in rule
+    assert "border-radius: 0;" in rule
+    assert "font-size: 1em;" in rule

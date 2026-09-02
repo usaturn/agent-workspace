@@ -262,7 +262,7 @@ def test_primary_is_an_alias_of_the_link_token(make_project: ProjectFactory, the
 
 @pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
 def test_banner_height_is_a_concrete_length(make_project: ProjectFactory, theme: str) -> None:
-    # スティッキーヘッダの高さは、サイドバーの sticky offset 計算に使う。
+    # banner の支柱の最小高さを固定する（sticky offset は --maatlog-space-md を使用）。
     tokens = block_tokens(_stylesheet(make_project, theme), ":root")
 
     assert tokens["--maatlog-banner-height"] == "4rem"

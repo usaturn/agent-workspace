@@ -410,6 +410,9 @@ a {
 .maatlog-layout-main .highlight code {
   background: none;
   color: inherit;
+  padding: 0;
+  border-radius: 0;
+  font-size: 1em;
 }
 
 .maatlog-nav,
