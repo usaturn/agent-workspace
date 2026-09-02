@@ -382,3 +382,154 @@ def test_highlight_code_does_not_inherit_inline_code_spacing(
     assert "padding: 0;" in rule
     assert "border-radius: 0;" in rule
     assert "font-size: 1em;" in rule
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_sticky_offset_is_derived_from_the_banner_height(make_project: ProjectFactory, theme: str) -> None:
+    # sticky ヘッダの下に nav / TOC を置くための唯一の値。2 箇所に書くと必ずずれる。
+    css = _stylesheet(make_project, theme)
+    root = _css_rule(css, ":root")
+
+    assert "--maatlog-sticky-top:" in root
+    assert _compact("calc(var(--maatlog-banner-height) + var(--maatlog-space-md))") in _compact(root)
+
+
+def test_default_sidebars_declare_no_background(make_project: ProjectFactory) -> None:
+    # Issue #95: Sidebar / TOC は Main content より目立たせない。巨大な Card にしない。
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "background: none" in _css_rule(css, ".maatlog-nav")
+    assert "background: none" in _css_rule(css, ".maatlog-toc")
+
+
+def test_default_banner_is_a_sticky_bar_of_a_fixed_height(make_project: ProjectFactory) -> None:
+    # Issue #95: 高さ 64px 前後、上下余白なし、垂直中央揃え、Main より前面。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-banner")
+
+    assert "position: sticky" in rule
+    assert "top: 0" in rule
+    assert "z-index: 10" in rule
+    assert "align-items: center" in rule
+    assert "min-height: var(--maatlog-banner-height)" in rule
+    assert "padding: 0 var(--maatlog-space-lg)" in rule
+    assert "background: var(--maatlog-banner-background)" in rule
+
+
+def test_default_search_input_uses_at_least_16px_font_to_avoid_ios_zoom(make_project: ProjectFactory) -> None:
+    # iOS Safari zooms the viewport when a focused input is below 16px.
+    rule = _css_rule(_stylesheet(make_project, "maatlog-default"), ".maatlog-search-input")
+
+    assert "font-size: 1rem" in rule
+
+
+def test_default_sticky_sidebars_clear_the_banner(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rules(css, ".maatlog-toc")[1]
+
+    assert "top: var(--maatlog-sticky-top)" in rule
+    assert _compact("calc(100vh - var(--maatlog-sticky-top) - var(--maatlog-space-md))") in _compact(rule)
+
+
+def test_default_skip_link_stays_above_the_sticky_banner(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "z-index: 11" in _css_rule(css, ".maatlog-skip-link:focus")
+
+
+def test_narrow_banner_wraps_and_restores_vertical_padding(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    block = _media_block_containing(css, "width <= 48rem", ".maatlog-banner")
+
+    assert "flex-wrap: wrap" in block
+    assert "padding: var(--maatlog-space-md)" in block
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_taxonomy_lists_have_no_bullets(make_project: ProjectFactory, theme: str) -> None:
+    assert "list-style: none" in _css_rule(_stylesheet(make_project, theme), ".maatlog-taxonomy-list")
+
+
+def test_default_taxonomy_items_are_navigation_rows(make_project: ProjectFactory) -> None:
+    # Issue #95: bullet と下線をやめ、ラベル左・カウント右の 1 行にする。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-taxonomy-item")
+
+    assert "display: flex" in rule
+    assert "justify-content: space-between" in rule
+    assert "text-decoration: none" in rule
+    assert "border-radius: var(--maatlog-radius-sm)" in rule
+
+
+def test_default_taxonomy_hover_and_focus_share_one_surface(make_project: ProjectFactory) -> None:
+    # hover だけで状態を示さない。focus-visible でも同じ手掛かりを出す。
+    # グループセレクタなので _css_rule では引けない。整形後の 1 行として突き合わせる。
+    css = _normalise(_stylesheet(make_project, "maatlog-default"))
+
+    assert (
+        ".maatlog-taxonomy-item:hover, .maatlog-taxonomy-item:focus-visible "
+        "{ background: var(--maatlog-color-surface-hover); }"
+    ) in css
+
+
+def test_default_taxonomy_active_item_uses_the_primary_colour(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, '.maatlog-taxonomy-item[aria-current="page"]')
+
+    assert "color: var(--maatlog-color-primary)" in rule
+    assert "background: var(--maatlog-color-surface-hover)" in rule
+    assert "font-weight: 600" in rule
+
+
+def test_default_taxonomy_count_is_muted(make_project: ProjectFactory) -> None:
+    assert "color: var(--maatlog-color-muted)" in _css_rule(
+        _stylesheet(make_project, "maatlog-default"), ".maatlog-taxonomy-count"
+    )
+
+
+def test_default_taxonomy_heading_is_weaker_than_body_headings(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-taxonomy h2")
+
+    assert "font-size: 0.75rem" in rule
+    assert "text-transform: uppercase" in rule
+    assert "color: var(--maatlog-color-muted)" in rule
+
+
+def test_default_nav_toctree_has_no_bullets(make_project: ProjectFactory) -> None:
+    # 左 nav の site toctree も Sphinx 素の箇条書きにしない。
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "list-style: none" in _css_rule(css, ".maatlog-nav-toctree ul")
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_toc_headings_have_no_bullets(make_project: ProjectFactory, theme: str) -> None:
+    assert "list-style: none" in _css_rule(_stylesheet(make_project, theme), ".maatlog-toc-headings ul")
+
+
+def test_default_toc_links_are_quiet_and_undecorated(make_project: ProjectFactory) -> None:
+    # Issue #95: 本文より小さく、既定は muted、下線は出さない。
+    # ``.maatlog-toc-headings a`` とのグループなので、後ろ側のセレクタで引く。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-toc-posts a")
+
+    assert "text-decoration: none" in rule
+    assert "color: var(--maatlog-color-muted)" in rule
+    assert "font-size: 0.8125rem" in rule
+    assert "border-left: 2px solid transparent" in rule
+
+
+def test_default_toc_depth_is_one_indent_step(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "padding-inline-start: var(--maatlog-space-md)" in _css_rule(css, ".maatlog-toc-headings ul ul")
+
+
+def test_default_toc_active_heading_is_marked_with_a_rule(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, '.maatlog-toc-headings a[aria-current="true"]')
+
+    assert "color: var(--maatlog-color-primary)" in rule
+    assert "border-left-color: var(--maatlog-color-primary)" in rule
+    assert "font-weight: 600" in rule

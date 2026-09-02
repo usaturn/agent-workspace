@@ -106,7 +106,7 @@ def test_core_is_compatible_with_equal_or_lower_minor() -> None:
 
 
 def test_core_theme_api_is_the_current_contract_version() -> None:
-    assert CORE_THEME_API == ThemeApiVersion(major=1, minor=3)
+    assert CORE_THEME_API == ThemeApiVersion(major=1, minor=4)
 
 
 def test_load_maatlog_section_reads_toml() -> None:
@@ -156,14 +156,14 @@ def test_theme_models_are_frozen_pydantic() -> None:
 
 
 @pytest.mark.parametrize("theme_name", ["maatlog-base", "maatlog-default"])
-def test_bundled_theme_manifest_requires_api_1_3(theme_name: str) -> None:
+def test_bundled_theme_manifest_requires_api_1_4(theme_name: str) -> None:
     manifest_path = (
         Path(__file__).resolve().parents[2] / "src" / "maatlog" / "themes" / theme_name / "maatlog-theme.toml"
     )
     section = load_maatlog_section(manifest_path.read_text(encoding="utf-8"))
     manifest = parse_and_validate_manifest(section, core_api=CORE_THEME_API)
 
-    assert manifest.api == ThemeApiVersion(major=1, minor=3)
+    assert manifest.api == ThemeApiVersion(major=1, minor=4)
 
 
 def test_required_contract_constants() -> None:
@@ -175,7 +175,7 @@ def test_required_contract_constants() -> None:
 
 
 def test_core_theme_api_renders_as_a_dotted_string() -> None:
-    assert str(CORE_THEME_API) == "1.3"
+    assert str(CORE_THEME_API) == "1.4"
 
 
 def test_older_theme_api_versions_stay_compatible() -> None:
@@ -183,12 +183,13 @@ def test_older_theme_api_versions_stay_compatible() -> None:
     assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=1))
     assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=2))
     assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=3))
-    assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=4)) is False
+    assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=4))
+    assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=5)) is False
     assert not is_compatible(CORE_THEME_API, ThemeApiVersion(major=2, minor=0))
 
 
-def test_required_contract_is_unchanged_by_one_three() -> None:
-    # 1.3 は任意契約だけを足す。必須テンプレートとブロックは 1.0 のまま。
+def test_required_contract_is_unchanged_by_one_four() -> None:
+    # 1.4 も任意契約だけを足す。必須テンプレートとブロックは 1.0 のまま。
     assert REQUIRED_TEMPLATES == (
         "maatlog/post.html",
         "maatlog/archive.html",
