@@ -217,14 +217,6 @@ body {
   text-decoration: none;
 }
 
-.maatlog-category-badge::before {
-  content: "[ ";
-}
-
-.maatlog-category-badge::after {
-  content: " ]";
-}
-
 .maatlog-tag-link {
   color: var(--maatlog-color-link, #0b5cab);
   text-decoration: none;

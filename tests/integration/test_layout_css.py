@@ -624,3 +624,35 @@ def test_card_taxonomy_groups_use_flex_gap(make_project: ProjectFactory, theme: 
 
     assert rules
     assert any("inline-flex" in rule and "gap:" in rule for rule in rules)
+
+
+def test_default_taxonomy_links_are_pills(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-taxonomy-link")
+
+    assert "display: inline-flex" in rule
+    assert "border-radius: var(--maatlog-radius-pill)" in rule
+    assert "background: var(--maatlog-badge-background)" in rule
+    assert "color: var(--maatlog-badge-text)" in rule
+    assert "var(--maatlog-motion-fast" in rule
+
+
+def test_default_category_badge_shares_the_pill_surface(make_project: ProjectFactory) -> None:
+    # category と tag は同じ地を共有する。区別は tag の "#" 接頭辞が担う。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-category-badge")
+
+    assert "border-radius: var(--maatlog-radius-pill)" in rule
+    assert "background: var(--maatlog-badge-background)" in rule
+    assert "border: 0" in rule
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_category_badge_drops_the_bracket_decoration(make_project: ProjectFactory, theme: str) -> None:
+    # pill になった以上、生成内容の [ ] は二重の装飾になる。
+    css = _stylesheet(make_project, theme)
+
+    assert ".maatlog-category-badge::before" not in css
+    assert ".maatlog-category-badge::after" not in css
+    # セレクタ自体は POST_TAXONOMY_SELECTORS の契約なので残す。
+    assert ".maatlog-category-badge {" in css

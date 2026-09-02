@@ -205,32 +205,20 @@ body {
   gap: var(--maatlog-space-sm, 0.5rem);
 }
 
+/* pill 本体は .maatlog-taxonomy-link が持つ。ここでは矩形の枠と半径を打ち消す。 */
 .maatlog-category-badge {
-  display: inline-block;
-  padding: var(--maatlog-space-xs, 0.25rem) var(--maatlog-space-sm, 0.5rem);
-  background: var(--maatlog-color-surface, #f6f7f9);
-  border: 1px solid var(--maatlog-color-border, #d5d9e0);
-  border-radius: 0.25rem;
-  color: var(--maatlog-color-muted, #586070);
-  font-size: 0.85em;
+  padding: 0.25rem 0.65rem;
+  background: var(--maatlog-badge-background);
+  border: 0;
+  border-radius: var(--maatlog-radius-pill);
+  color: var(--maatlog-badge-text);
+  font-size: 0.78rem;
   text-decoration: none;
-}
-
-.maatlog-category-badge::before {
-  content: "[ ";
-}
-
-.maatlog-category-badge::after {
-  content: " ]";
 }
 
 .maatlog-tag-link {
-  color: var(--maatlog-color-link, #0b5cab);
+  color: var(--maatlog-badge-text);
   text-decoration: none;
-}
-
-.maatlog-tag-link:hover {
-  text-decoration: underline;
 }
 
 .maatlog-post-body,
@@ -545,13 +533,27 @@ img {
   }
 }
 
+/* Category と tag は同じ surface を共有する。区別は tag の "#" 接頭辞が担う。 */
 .maatlog-taxonomy-link {
-  color: var(--maatlog-color-link);
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.65rem;
+  border-radius: var(--maatlog-radius-pill);
+  background: var(--maatlog-badge-background);
+  color: var(--maatlog-badge-text);
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.4;
   text-decoration: none;
+  transition:
+    background var(--maatlog-motion-fast) ease,
+    color var(--maatlog-motion-fast) ease;
 }
 
 .maatlog-taxonomy-link:hover {
-  text-decoration: underline;
+  background: var(--maatlog-color-surface-hover);
+  color: var(--maatlog-color-link);
+  text-decoration: none;
 }
 
 .maatlog-post-info .maatlog-post-author-link {
