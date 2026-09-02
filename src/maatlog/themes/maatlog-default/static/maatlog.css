@@ -499,6 +499,7 @@ a:focus-visible,
 button:focus-visible,
 .maatlog-search-input:focus-visible,
 .maatlog-taxonomy-item:focus-visible,
+.maatlog-taxonomy-link:focus-visible,
 .maatlog-toc-headings a:focus-visible,
 .maatlog-pagination a:focus-visible,
 .maatlog-sidebar a:focus-visible,
@@ -507,6 +508,12 @@ button:focus-visible,
 .maatlog-post-meta .maatlog-tag-link:focus-visible {
   outline: 2px solid var(--maatlog-color-link, #0b5cab);
   outline-offset: 2px;
+}
+
+/* pill の角に沿ってアウトラインを回す。 */
+/* stylelint-disable-next-line no-descending-specificity -- focus ring follows the shared group block. */
+.maatlog-taxonomy-link:focus-visible {
+  border-radius: var(--maatlog-radius-pill);
 }
 
 img {
@@ -534,6 +541,7 @@ img {
 }
 
 /* Category と tag は同じ surface を共有する。区別は tag の "#" 接頭辞が担う。 */
+/* stylelint-disable-next-line no-descending-specificity -- pill base styles follow the shared focus ring block. */
 .maatlog-taxonomy-link {
   display: inline-flex;
   align-items: center;

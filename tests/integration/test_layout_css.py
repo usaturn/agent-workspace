@@ -671,3 +671,17 @@ def test_default_author_links_are_not_badges(make_project: ProjectFactory) -> No
     assert "background: none" in card_rule
     assert "padding: 0" in card_rule
     assert "text-decoration: underline" in card_rule
+
+
+def test_default_focus_outline_reaches_pill_badges(make_project: ProjectFactory) -> None:
+    # pill は角丸なので、outline も同じ半径で回らないと角が欠けて見える。
+    css = _stylesheet(make_project, "maatlog-default")
+    rules = _css_rules(css, ".maatlog-taxonomy-link:focus-visible")
+
+    assert len(rules) == 1
+    assert any("border-radius: var(--maatlog-radius-pill)" in rule for rule in rules)
+
+    normalised = _normalise(css)
+    assert ".maatlog-taxonomy-link:focus-visible," in normalised
+    assert "outline: 2px solid var(--maatlog-color-link" in normalised
+    assert "outline-offset: 2px" in normalised
