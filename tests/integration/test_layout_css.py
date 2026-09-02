@@ -436,4 +436,3 @@ def test_narrow_banner_wraps_and_restores_vertical_padding(make_project: Project
 
     assert "flex-wrap: wrap" in block
     assert "padding: var(--maatlog-space-md)" in block
-

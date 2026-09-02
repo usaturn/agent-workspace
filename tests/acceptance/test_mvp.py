@@ -109,12 +109,18 @@ def test_a03_unpublished_posts_are_excluded(site: AcceptanceSite) -> None:
     sidebar_html = result.text("posts/rst-post.html")
     assert 'class="maatlog-sidebar"' in sidebar_html or "maatlog-sidebar" in sidebar_html
     for label, count in SIDEBAR_COUNTS:
-        assert re.search(rf">{re.escape(label)}</a>\s*\({count}\)", sidebar_html), (
-            f"expected sidebar count {label} ({count}) excluding unpublished"
-        )
+        assert re.search(
+            rf'maatlog-taxonomy-label">{re.escape(label)}</span>'
+            rf'<span class="maatlog-taxonomy-count">{count}</span>',
+            sidebar_html,
+        ), f"expected sidebar count {label} ({count}) excluding unpublished"
     # Counts must not inflate to include draft/scheduled/expired (would be 3+).
     for label, _count in SIDEBAR_COUNTS:
-        assert not re.search(rf">{re.escape(label)}</a>\s*\([3-9]|\d{{2,}}\)", sidebar_html)
+        assert not re.search(
+            rf'maatlog-taxonomy-label">{re.escape(label)}</span>'
+            rf'<span class="maatlog-taxonomy-count">([3-9]|\d{{2,}})</span>',
+            sidebar_html,
+        )
 
     for atom_path in (
         "blog/atom.xml",
