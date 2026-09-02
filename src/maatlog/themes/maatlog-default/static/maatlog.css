@@ -397,12 +397,77 @@ body {
 }
 
 .maatlog-post-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--maatlog-space-sm, 0.5rem);
   background: var(--maatlog-card-background, #f6f7f9);
   border: 1px solid var(--maatlog-color-border, #d5d9e0);
+  border-radius: var(--maatlog-radius-lg);
+  box-shadow: var(--maatlog-shadow-sm);
   padding: var(--maatlog-space-md, 1rem);
   margin-bottom: var(--maatlog-space-md, 1rem);
+  overflow: hidden;
   overflow-wrap: anywhere;
-  transition: border-color var(--maatlog-motion-fast) ease;
+  transition:
+    transform var(--maatlog-motion-fast) ease,
+    box-shadow var(--maatlog-motion-fast) ease,
+    border-color var(--maatlog-motion-fast) ease;
+}
+
+.maatlog-post-card:hover,
+.maatlog-post-card:focus-within {
+  transform: translateY(-3px);
+  box-shadow: var(--maatlog-shadow-md);
+  border-color: var(--maatlog-color-link);
+}
+
+.maatlog-post-card-title {
+  margin: 0;
+  font-size: 1.15rem;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+}
+
+/* stylelint-disable-next-line no-descending-specificity -- card links opt out of the global link colour. */
+.maatlog-post-card-title a {
+  color: var(--maatlog-color-text, #1a1d23);
+  text-decoration: none;
+}
+
+/* stylelint-disable-next-line no-descending-specificity -- card links opt out of the global link colour. */
+.maatlog-post-card-title a:hover {
+  color: var(--maatlog-color-link, #0b5cab);
+}
+
+.maatlog-post-card-date {
+  color: var(--maatlog-color-muted, #586070);
+  font-size: 0.8rem;
+}
+
+.maatlog-post-card-excerpt {
+  margin: 0;
+  color: var(--maatlog-color-muted, #586070);
+  font-size: 0.92rem;
+  line-height: 1.65;
+}
+
+/* Meta sinks to the bottom so cards of different text lengths line up. */
+.maatlog-post-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--maatlog-space-sm, 0.5rem);
+  margin: auto 0 0;
+}
+
+/* 区切りは読み上げ専用の span が担うので、視覚的な間隔は gap で作る。 */
+.maatlog-post-card-categories,
+.maatlog-post-card-tags,
+.maatlog-post-card-authors {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--maatlog-space-xs, 0.25rem);
 }
 
 .maatlog-post-featured {
@@ -429,16 +494,19 @@ body {
 
 .maatlog-post-card-image {
   width: 100%;
-  height: auto;
-  object-fit: contain;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: var(--maatlog-radius-md);
 }
 
 /* Every link takes the token, Sphinx' own chrome included: the user-agent
    blue and visited purple are unreadable on the dark background. */
+/* stylelint-disable-next-line no-descending-specificity -- card title links opt out above. */
 a {
   color: var(--maatlog-color-link, #0b5cab);
 }
 
+/* stylelint-disable-next-line no-descending-specificity -- card title hover comes before this focus ring block. */
 a:focus-visible,
 button:focus-visible,
 .maatlog-search-input:focus-visible,

@@ -568,3 +568,49 @@ def test_default_banner_keeps_an_opaque_fallback_ground(make_project: ProjectFac
 
     assert "background: var(--maatlog-banner-background)" in _css_rule(css, ".maatlog-banner")
     assert "background: var(--maatlog-banner-background" in _css_rule(css, ".maatlog-skip-link:focus")
+
+
+def test_default_post_card_is_a_surface_card(make_project: ProjectFactory) -> None:
+    # Sphinx 素の枠付きブロックではなく、浮いた surface として見せる。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-post-card")
+
+    assert "background: var(--maatlog-card-background" in rule
+    assert "border-radius: var(--maatlog-radius-lg" in rule
+    assert "box-shadow: var(--maatlog-shadow-sm" in rule
+    assert "var(--maatlog-motion-fast" in rule
+
+
+def test_default_post_card_lifts_on_hover_and_focus(make_project: ProjectFactory) -> None:
+    # キーボード操作でも同じ状態が見えるよう hover と focus-within を揃える。
+    # グループセレクタなので _css_rule では引けない。整形後の 1 行として突き合わせる。
+    css = _normalise(_stylesheet(make_project, "maatlog-default"))
+
+    assert ".maatlog-post-card:hover, .maatlog-post-card:focus-within {" in css
+    start = css.index(".maatlog-post-card:hover, .maatlog-post-card:focus-within {")
+    rule = css[start : css.index("}", start)]
+
+    assert "transform: translateY(-3px)" in rule
+    assert "box-shadow: var(--maatlog-shadow-md)" in rule
+    assert "border-color: var(--maatlog-color-link)" in rule
+
+
+def test_default_post_card_meta_sinks_to_the_bottom(make_project: ProjectFactory) -> None:
+    # 本文の長さが違うカード同士でも meta 行が下端で揃うようにする。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-post-card-meta")
+
+    assert "display: flex" in rule
+    assert "flex-wrap: wrap" in rule
+    assert "gap:" in rule
+    assert "margin: auto 0 0" in rule
+
+
+def test_default_post_card_image_has_a_fixed_aspect_ratio(make_project: ProjectFactory) -> None:
+    # contain だとカードごとに画像の高さが変わり、グリッドの行が揃わない。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-post-card-image")
+
+    assert "aspect-ratio: 16 / 9" in rule
+    assert "object-fit: cover" in rule
+    assert "object-fit: contain" not in rule
