@@ -478,11 +478,16 @@ def test_sidebar_groups_months_by_year(make_project: ProjectFactory) -> None:
     assert "2025" in page
 
 
-def test_taxonomy_links_keep_text_separators(make_project: ProjectFactory) -> None:
+def test_post_taxonomy_links_include_screen_reader_separators(make_project: ProjectFactory) -> None:
     result = make_project(files=MANY_TAXONOMY_PROJECT).build()
 
     assert ">t1</a>, <a" in result.html("blog.html").text
-    assert ">t1</a>, <a" in result.html("a.html").text
+    page = result.html("a.html")
+    assert page.select_one(".maatlog-post-tags .maatlog-tag-link[href='blog/tag/t1.html']")
+    assert page.select_one(".maatlog-post-tags .maatlog-tag-link[href='blog/tag/t2.html']")
+    separators = page.select(".maatlog-post-tags .maatlog-visually-hidden")
+    assert len(separators) == 6
+    assert page.text.count('<span class="maatlog-visually-hidden">, </span>') == 6
 
 
 def test_scheduled_post_does_not_link_to_missing_taxonomy_archive(

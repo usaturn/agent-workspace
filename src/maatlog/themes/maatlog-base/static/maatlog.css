@@ -124,9 +124,69 @@ body {
 }
 
 .maatlog-post-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--maatlog-space-sm, 0.5rem);
   color: var(--maatlog-color-muted, #586070);
   font-size: 0.9rem;
   margin-bottom: var(--maatlog-space-md, 1rem);
+}
+
+.maatlog-post-info,
+.maatlog-post-taxonomies {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--maatlog-space-sm, 0.5rem);
+}
+
+.maatlog-post-meta-separator {
+  color: var(--maatlog-color-muted, #586070);
+}
+
+.maatlog-post-info .maatlog-post-author-link {
+  color: var(--maatlog-color-link, #0b5cab);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 0.1em;
+  text-underline-offset: 0.15em;
+}
+
+.maatlog-post-authors,
+.maatlog-post-categories,
+.maatlog-post-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--maatlog-space-sm, 0.5rem);
+}
+
+.maatlog-category-badge {
+  display: inline-block;
+  padding: var(--maatlog-space-xs, 0.25rem) var(--maatlog-space-sm, 0.5rem);
+  background: var(--maatlog-color-surface, #f6f7f9);
+  border: 1px solid var(--maatlog-color-border, #d5d9e0);
+  border-radius: 0.25rem;
+  color: var(--maatlog-color-muted, #586070);
+  font-size: 0.85em;
+  text-decoration: none;
+}
+
+.maatlog-category-badge::before {
+  content: "[ ";
+}
+
+.maatlog-category-badge::after {
+  content: " ]";
+}
+
+.maatlog-tag-link {
+  color: var(--maatlog-color-link, #0b5cab);
+  text-decoration: none;
+}
+
+.maatlog-tag-link:hover {
+  text-decoration: underline;
 }
 
 .maatlog-post-body {
@@ -137,6 +197,13 @@ body {
    blue and visited purple are unreadable on the dark background. */
 a {
   color: var(--maatlog-color-link, #0b5cab);
+}
+
+.maatlog-post-meta a:focus-visible,
+.maatlog-post-meta .maatlog-category-badge:focus-visible,
+.maatlog-post-meta .maatlog-tag-link:focus-visible {
+  outline: 2px solid var(--maatlog-color-link, #0b5cab);
+  outline-offset: 2px;
 }
 
 .maatlog-post-list {
@@ -374,6 +441,16 @@ a {
 
 /* Visible text kept out of sight: the button still has a real accessible name. */
 .maatlog-theme-toggle-label {
+  position: absolute;
+  clip-path: inset(50%);
+  overflow: hidden;
+  block-size: 1px;
+  inline-size: 1px;
+  white-space: nowrap;
+}
+
+/* Screen-reader-only punctuation between taxonomy links; visual spacing uses gap. */
+.maatlog-visually-hidden {
   position: absolute;
   clip-path: inset(50%);
   overflow: hidden;

@@ -41,6 +41,7 @@ from .html_metadata import (
     discovery_feeds_enabled,
     ensure_feed_baseurl,
     force_post_docs_outdated_for_feeds,
+    format_post_date,
     post_feed_links,
     prepare_body_fragment_store,
     resolved_baseurl,
@@ -662,3 +663,20 @@ def _initialize_html_metadata(app: Sphinx) -> None:
     if not is_full_html_builder(app.builder):
         return
     ensure_feed_baseurl(app)
+    _register_template_filters(app)
+
+
+def _register_template_filters(app: Sphinx) -> None:
+    templates = getattr(app.builder, "templates", None)
+    if templates is None:
+        return
+    environment = getattr(templates, "environment", None)
+    if environment is None:
+        return
+    config = MaatlogConfig.from_sphinx(app.config)
+    timezone = config.timezone
+
+    def maatlog_post_date(value: datetime) -> str:
+        return format_post_date(value, timezone)
+
+    environment.filters["maatlog_post_date"] = maatlog_post_date
