@@ -304,10 +304,20 @@ a {
   margin-bottom: var(--maatlog-space-md, 1rem);
 }
 
-.maatlog-taxonomy ul {
+.maatlog-taxonomy-list {
   list-style: none;
   padding: 0;
   margin: var(--maatlog-space-xs, 0.25rem) 0 0;
+}
+
+.maatlog-taxonomy-item {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--maatlog-space-sm, 0.5rem);
+}
+
+.maatlog-taxonomy-count {
+  color: var(--maatlog-color-muted, #586070);
 }
 
 .maatlog-taxonomy-more,

@@ -318,6 +318,63 @@ body {
   min-width: 0;
 }
 
+/* Sidebar の分類ナビゲーション。Documentation theme 的な箇条書きにしない。 */
+.maatlog-taxonomy {
+  margin-bottom: var(--maatlog-space-lg);
+}
+
+.maatlog-taxonomy h2 {
+  margin: 0 0 var(--maatlog-space-xs);
+  color: var(--maatlog-color-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.maatlog-taxonomy-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.maatlog-taxonomy-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--maatlog-space-sm);
+  padding: 0.25rem var(--maatlog-space-sm);
+  border-radius: var(--maatlog-radius-sm);
+  color: var(--maatlog-color-text);
+  font-size: 0.875rem;
+  text-decoration: none;
+  transition: background-color var(--maatlog-motion-fast) ease;
+}
+
+/* hover だけで状態を示さない。キーボード操作でも同じサーフェスを出す。 */
+.maatlog-taxonomy-item:hover,
+.maatlog-taxonomy-item:focus-visible {
+  background: var(--maatlog-color-surface-hover);
+}
+
+.maatlog-taxonomy-item[aria-current="page"] {
+  background: var(--maatlog-color-surface-hover);
+  color: var(--maatlog-color-primary);
+  font-weight: 600;
+}
+
+.maatlog-taxonomy-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.maatlog-taxonomy-count {
+  flex: none;
+  color: var(--maatlog-color-muted);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .maatlog-taxonomy-more,
 .maatlog-taxonomy-year {
   margin-top: var(--maatlog-space-xs, 0.25rem);
@@ -326,7 +383,17 @@ body {
 .maatlog-taxonomy-more summary,
 .maatlog-taxonomy-year summary {
   cursor: pointer;
-  color: var(--maatlog-color-muted, #586070);
+  padding: 0.25rem var(--maatlog-space-sm);
+  border-radius: var(--maatlog-radius-sm);
+  color: var(--maatlog-color-muted);
+  font-size: 0.8125rem;
+}
+
+.maatlog-taxonomy-more summary:hover,
+.maatlog-taxonomy-more summary:focus-visible,
+.maatlog-taxonomy-year summary:hover,
+.maatlog-taxonomy-year summary:focus-visible {
+  background: var(--maatlog-color-surface-hover);
 }
 
 .maatlog-post-card {
@@ -374,6 +441,8 @@ a {
 
 a:focus-visible,
 button:focus-visible,
+.maatlog-search-input:focus-visible,
+.maatlog-taxonomy-item:focus-visible,
 .maatlog-pagination a:focus-visible,
 .maatlog-sidebar a:focus-visible,
 .maatlog-post-meta a:focus-visible,
@@ -521,6 +590,7 @@ img {
   margin: 0;
 }
 
+/* stylelint-disable-next-line no-descending-specificity -- focus-visible and input styling have separate duties. */
 .maatlog-search-input {
   box-sizing: border-box;
   width: 14rem;
@@ -571,6 +641,43 @@ img {
 
   /* Sidebar は Main content より目立たせない。ページ背景を透かす。 */
   background: none;
+}
+
+/* Sphinx の toctree も同じ Navigation 行として描く。 */
+.maatlog-nav-toctree {
+  margin-bottom: var(--maatlog-space-lg);
+}
+
+.maatlog-nav-toctree ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.maatlog-nav-toctree ul ul {
+  padding-inline-start: var(--maatlog-space-md);
+}
+
+/* stylelint-disable-next-line no-descending-specificity -- focus-visible and nav link rules have separate duties. */
+.maatlog-nav-toctree a {
+  display: block;
+  padding: 0.25rem var(--maatlog-space-sm);
+  border-radius: var(--maatlog-radius-sm);
+  color: var(--maatlog-color-text);
+  font-size: 0.875rem;
+  text-decoration: none;
+  transition: background-color var(--maatlog-motion-fast) ease;
+}
+
+.maatlog-nav-toctree a:hover,
+.maatlog-nav-toctree a:focus-visible {
+  background: var(--maatlog-color-surface-hover);
+}
+
+/* Sphinx が現在ページの <li> に付けるクラス。 */
+.maatlog-nav-toctree li.current > a {
+  color: var(--maatlog-color-primary);
+  font-weight: 600;
 }
 
 .maatlog-layout-main {

@@ -436,3 +436,61 @@ def test_narrow_banner_wraps_and_restores_vertical_padding(make_project: Project
 
     assert "flex-wrap: wrap" in block
     assert "padding: var(--maatlog-space-md)" in block
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_taxonomy_lists_have_no_bullets(make_project: ProjectFactory, theme: str) -> None:
+    assert "list-style: none" in _css_rule(_stylesheet(make_project, theme), ".maatlog-taxonomy-list")
+
+
+def test_default_taxonomy_items_are_navigation_rows(make_project: ProjectFactory) -> None:
+    # Issue #95: bullet と下線をやめ、ラベル左・カウント右の 1 行にする。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-taxonomy-item")
+
+    assert "display: flex" in rule
+    assert "justify-content: space-between" in rule
+    assert "text-decoration: none" in rule
+    assert "border-radius: var(--maatlog-radius-sm)" in rule
+
+
+def test_default_taxonomy_hover_and_focus_share_one_surface(make_project: ProjectFactory) -> None:
+    # hover だけで状態を示さない。focus-visible でも同じ手掛かりを出す。
+    # グループセレクタなので _css_rule では引けない。整形後の 1 行として突き合わせる。
+    css = _normalise(_stylesheet(make_project, "maatlog-default"))
+
+    assert (
+        ".maatlog-taxonomy-item:hover, .maatlog-taxonomy-item:focus-visible "
+        "{ background: var(--maatlog-color-surface-hover); }"
+    ) in css
+
+
+def test_default_taxonomy_active_item_uses_the_primary_colour(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, '.maatlog-taxonomy-item[aria-current="page"]')
+
+    assert "color: var(--maatlog-color-primary)" in rule
+    assert "background: var(--maatlog-color-surface-hover)" in rule
+    assert "font-weight: 600" in rule
+
+
+def test_default_taxonomy_count_is_muted(make_project: ProjectFactory) -> None:
+    assert "color: var(--maatlog-color-muted)" in _css_rule(
+        _stylesheet(make_project, "maatlog-default"), ".maatlog-taxonomy-count"
+    )
+
+
+def test_default_taxonomy_heading_is_weaker_than_body_headings(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-taxonomy h2")
+
+    assert "font-size: 0.75rem" in rule
+    assert "text-transform: uppercase" in rule
+    assert "color: var(--maatlog-color-muted)" in rule
+
+
+def test_default_nav_toctree_has_no_bullets(make_project: ProjectFactory) -> None:
+    # 左 nav の site toctree も Sphinx 素の箇条書きにしない。
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "list-style: none" in _css_rule(css, ".maatlog-nav-toctree ul")
