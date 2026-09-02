@@ -90,7 +90,7 @@ Theme API の現在のバージョンは **1.4** です。``api = "1.0"`` を宣
   ``.maatlog-taxonomy-list``、``.maatlog-taxonomy-item``、
   ``.maatlog-taxonomy-label``、``.maatlog-taxonomy-count``
 * **任意 CSS カスタムプロパティ** — ``--maatlog-sticky-top``
-  （``calc(--maatlog-banner-height + --maatlog-space-md)``。sticky なヘッダの
+  （``calc(var(--maatlog-banner-height) + var(--maatlog-space-md))``。sticky なヘッダの
   下端であり、``.maatlog-nav`` と ``.maatlog-toc`` の ``top`` と ``max-height``
   はこの値から計算します）
 * **挙動の変更** — ``maatlog/components/banner.html`` は Sphinx の

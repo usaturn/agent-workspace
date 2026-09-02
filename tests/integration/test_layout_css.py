@@ -416,6 +416,13 @@ def test_default_banner_is_a_sticky_bar_of_a_fixed_height(make_project: ProjectF
     assert "background: var(--maatlog-banner-background)" in rule
 
 
+def test_default_search_input_uses_at_least_16px_font_to_avoid_ios_zoom(make_project: ProjectFactory) -> None:
+    # iOS Safari zooms the viewport when a focused input is below 16px.
+    rule = _css_rule(_stylesheet(make_project, "maatlog-default"), ".maatlog-search-input")
+
+    assert "font-size: 1rem" in rule
+
+
 def test_default_sticky_sidebars_clear_the_banner(make_project: ProjectFactory) -> None:
     css = _stylesheet(make_project, "maatlog-default")
     rule = _css_rules(css, ".maatlog-toc")[1]

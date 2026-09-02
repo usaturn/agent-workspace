@@ -602,7 +602,7 @@ img {
   background: var(--maatlog-color-background);
   color: var(--maatlog-color-text);
   font-family: inherit;
-  font-size: 0.875rem;
+  font-size: 1rem;
   transition: border-color var(--maatlog-motion-fast) ease;
 }
 
