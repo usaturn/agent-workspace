@@ -400,3 +400,40 @@ def test_default_sidebars_declare_no_background(make_project: ProjectFactory) ->
 
     assert "background: none" in _css_rule(css, ".maatlog-nav")
     assert "background: none" in _css_rule(css, ".maatlog-toc")
+
+
+def test_default_banner_is_a_sticky_bar_of_a_fixed_height(make_project: ProjectFactory) -> None:
+    # Issue #95: 高さ 64px 前後、上下余白なし、垂直中央揃え、Main より前面。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-banner")
+
+    assert "position: sticky" in rule
+    assert "top: 0" in rule
+    assert "z-index: 10" in rule
+    assert "align-items: center" in rule
+    assert "min-height: var(--maatlog-banner-height)" in rule
+    assert "padding: 0 var(--maatlog-space-lg)" in rule
+    assert "background: var(--maatlog-banner-background)" in rule
+
+
+def test_default_sticky_sidebars_clear_the_banner(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rules(css, ".maatlog-toc")[1]
+
+    assert "top: var(--maatlog-sticky-top)" in rule
+    assert _compact("calc(100vh - var(--maatlog-sticky-top) - var(--maatlog-space-md))") in _compact(rule)
+
+
+def test_default_skip_link_stays_above_the_sticky_banner(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "z-index: 11" in _css_rule(css, ".maatlog-skip-link:focus")
+
+
+def test_narrow_banner_wraps_and_restores_vertical_padding(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    block = _media_block_containing(css, "width <= 48rem", ".maatlog-banner")
+
+    assert "flex-wrap: wrap" in block
+    assert "padding: var(--maatlog-space-md)" in block
+
