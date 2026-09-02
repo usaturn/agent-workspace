@@ -35,6 +35,12 @@
   --maatlog-code-background: #0f172a;
   --maatlog-code-text: #e2e8f0;
   --maatlog-code-border: #1e293b;
+  --maatlog-color-surface-hover: #f1f5f9;
+  --maatlog-inline-code-background: #eef2ff;
+  --maatlog-inline-code-text: #3730a3;
+  --maatlog-badge-background: #eef2ff;
+  --maatlog-badge-text: #3730a3;
+  --maatlog-shadow-color: 15 23 42 / 6%;
   --maatlog-card-background: var(--maatlog-color-surface);
   --maatlog-banner-background: var(--maatlog-color-surface);
 }
@@ -54,6 +60,12 @@
     --maatlog-code-background: #020617;
     --maatlog-code-text: #e2e8f0;
     --maatlog-code-border: #1e293b;
+    --maatlog-color-surface-hover: #1a2334;
+    --maatlog-inline-code-background: #1e1b4b;
+    --maatlog-inline-code-text: #c7d2fe;
+    --maatlog-badge-background: #1e1b4b;
+    --maatlog-badge-text: #c7d2fe;
+    --maatlog-shadow-color: 0 0 0 / 40%;
   }
 }
 
@@ -71,6 +83,12 @@
   --maatlog-code-background: #020617;
   --maatlog-code-text: #e2e8f0;
   --maatlog-code-border: #1e293b;
+  --maatlog-color-surface-hover: #1a2334;
+  --maatlog-inline-code-background: #1e1b4b;
+  --maatlog-inline-code-text: #c7d2fe;
+  --maatlog-badge-background: #1e1b4b;
+  --maatlog-badge-text: #c7d2fe;
+  --maatlog-shadow-color: 0 0 0 / 40%;
 }
 
 body {

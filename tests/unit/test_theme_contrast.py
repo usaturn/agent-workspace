@@ -23,7 +23,11 @@ TEXT_PAIRS = (
     ("--maatlog-color-text", "--maatlog-color-surface", 4.5),
     ("--maatlog-color-muted", "--maatlog-color-surface", 4.5),
     ("--maatlog-color-link", "--maatlog-color-surface", 4.5),
+    ("--maatlog-color-text", "--maatlog-color-surface-hover", 4.5),
+    ("--maatlog-color-muted", "--maatlog-color-surface-hover", 4.5),
     ("--maatlog-code-text", "--maatlog-code-background", 4.5),
+    ("--maatlog-inline-code-text", "--maatlog-inline-code-background", 4.5),
+    ("--maatlog-badge-text", "--maatlog-badge-background", 4.5),
     # 非テキスト UI（トグルボタンの枠）は 3:1。
     ("--maatlog-color-control-border", "--maatlog-color-background", 3.0),
 )
@@ -83,6 +87,10 @@ EXPECTED_RATIOS = {
         ("--maatlog-color-link", "--maatlog-color-background"): 6.01,
         ("--maatlog-color-accent", "--maatlog-color-background"): 5.12,
         ("--maatlog-code-text", "--maatlog-code-background"): 14.48,
+        ("--maatlog-inline-code-text", "--maatlog-inline-code-background"): 8.88,
+        ("--maatlog-badge-text", "--maatlog-badge-background"): 8.88,
+        ("--maatlog-color-text", "--maatlog-color-surface-hover"): 14.85,
+        ("--maatlog-color-muted", "--maatlog-color-surface-hover"): 6.92,
         ("--maatlog-color-control-border", "--maatlog-color-background"): 3.91,
     },
     DARK_SELECTOR: {
@@ -91,6 +99,10 @@ EXPECTED_RATIOS = {
         ("--maatlog-color-link", "--maatlog-color-background"): 9.45,
         ("--maatlog-color-accent", "--maatlog-color-background"): 10.42,
         ("--maatlog-code-text", "--maatlog-code-background"): 16.36,
+        ("--maatlog-inline-code-text", "--maatlog-inline-code-background"): 10.72,
+        ("--maatlog-badge-text", "--maatlog-badge-background"): 10.72,
+        ("--maatlog-color-text", "--maatlog-color-surface-hover"): 12.72,
+        ("--maatlog-color-muted", "--maatlog-color-surface-hover"): 7.15,
         ("--maatlog-color-control-border", "--maatlog-color-background"): 5.16,
     },
 }

@@ -14,6 +14,7 @@ TOKEN_PROJECT = {
 COLOR_TOKENS = (
     "--maatlog-color-background",
     "--maatlog-color-surface",
+    "--maatlog-color-surface-hover",
     "--maatlog-color-text",
     "--maatlog-color-muted",
     "--maatlog-color-link",
@@ -23,6 +24,11 @@ COLOR_TOKENS = (
     "--maatlog-code-background",
     "--maatlog-code-text",
     "--maatlog-code-border",
+    "--maatlog-inline-code-background",
+    "--maatlog-inline-code-text",
+    "--maatlog-badge-background",
+    "--maatlog-badge-text",
+    "--maatlog-shadow-color",
 )
 
 DARK_MEDIA_SELECTOR = ':root:not([data-theme="light"])'
