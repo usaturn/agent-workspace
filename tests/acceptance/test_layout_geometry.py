@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import Page, sync_playwright
 
 if TYPE_CHECKING:
-    from acceptance.site import AcceptanceSite
+    from acceptance.conftest import AcceptanceSite, ProjectFactory
 
 WIDE_VIEWPORTS = ((1280, 720), (1920, 1080), (2560, 1440))
 REPRESENTATIVE_PAGES = (
@@ -144,6 +144,93 @@ def test_responsive_pages_have_no_horizontal_overflow(site: AcceptanceSite, widt
 
             page.goto(result.path("index.html").resolve().as_uri(), wait_until="load")
             assert _element_width(page, ".maatlog-post-list") <= _element_width(page, ".body")
+        finally:
+            page.close()
+            browser.close()
+
+
+# 5 記事 = featured 3 枚 + グリッド 2 枚。受け入れプロジェクトは公開記事が 2 本しか
+# 無く、3 枚 Bento も .maatlog-post-grid も出ないので、ここだけ使い捨ての
+# プロジェクトを組む。固定コーパスを増やすと test_mvp の期待値が連鎖的に壊れる。
+BENTO_PROJECT = {
+    f"post{n}.md": f"""---
+maatlog-post: true
+maatlog-slug: post{n}
+maatlog-published-at: 2026-07-2{n}T09:00:00Z
+maatlog-tags: [sphinx]
+---
+# Post {n}
+
+Body of post {n}.
+"""
+    for n in (1, 2, 3, 4, 5)
+}
+
+
+@pytest.mark.browser
+def test_home_featured_lead_card_is_wider_than_its_neighbours(
+    make_project: ProjectFactory,
+) -> None:
+    # Bento の狙いは「先頭記事が視覚的に強い」こと。幅で固定する。
+    result = make_project(files=BENTO_PROJECT).build()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        try:
+            page.goto(result.path("blog.html").resolve().as_uri(), wait_until="load")
+            widths = page.evaluate(
+                """() => Array.from(
+                     document.querySelectorAll('.maatlog-post-featured .maatlog-post-card')
+                   ).map((card) => Math.round(card.getBoundingClientRect().width))"""
+            )
+
+            assert len(widths) == 3, widths
+            assert widths[0] > widths[1], widths
+            assert widths[1] == widths[2], widths
+        finally:
+            page.close()
+            browser.close()
+
+
+@pytest.mark.browser
+def test_home_latest_cards_form_a_multi_column_grid(make_project: ProjectFactory) -> None:
+    result = make_project(files=BENTO_PROJECT).build()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        try:
+            page.goto(result.path("blog.html").resolve().as_uri(), wait_until="load")
+            lefts = page.evaluate(
+                """() => Array.from(
+                     document.querySelectorAll('.maatlog-post-grid .maatlog-post-card')
+                   ).map((card) => Math.round(card.getBoundingClientRect().left))"""
+            )
+
+            assert len(lefts) == 2, lefts
+            assert len(set(lefts)) == 2, lefts
+        finally:
+            page.close()
+            browser.close()
+
+
+@pytest.mark.browser
+def test_home_cards_collapse_to_one_column_on_mobile(make_project: ProjectFactory) -> None:
+    result = make_project(files=BENTO_PROJECT).build()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        try:
+            page.goto(result.path("blog.html").resolve().as_uri(), wait_until="load")
+            lefts = page.evaluate(
+                """() => Array.from(
+                     document.querySelectorAll('.maatlog-post-card')
+                   ).map((card) => Math.round(card.getBoundingClientRect().left))"""
+            )
+            overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+
+            assert len(lefts) == 5, lefts
+            assert len(set(lefts)) == 1, lefts
+            assert overflow == 0
         finally:
             page.close()
             browser.close()

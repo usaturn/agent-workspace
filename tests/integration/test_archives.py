@@ -555,3 +555,25 @@ Scheduled body.
     second_page = second.html("scheduled.html")
     assert second_page.select_one(".maatlog-post-tags [href='blog/tag/secret.html']") is not None
     assert second.path("blog/tag/secret.html").exists()
+
+
+def test_non_featured_cards_are_wrapped_in_a_grid(make_project: ProjectFactory) -> None:
+    # featured の下に並ぶカードだけをグリッドに載せるため、専用のラッパが要る。
+    # .maatlog-post-list 直下のままだと hero / featured / 見出しまでグリッドの子になる。
+    result = make_project(files=FOUR_POST_PROJECT).build()
+    page = result.html("blog.html")
+
+    grid = page.select_one(".maatlog-post-list .maatlog-post-grid")
+    assert grid is not None
+    assert page.select_one(".maatlog-post-grid .maatlog-post-card") is not None
+    assert page.select_one(".maatlog-post-grid .maatlog-post-card-featured") is None
+    assert page.select_one(".maatlog-post-grid .maatlog-post-list-heading") is None
+
+
+def test_taxonomy_archive_cards_also_ride_the_grid(make_project: ProjectFactory) -> None:
+    # featured を出さない一覧でも、カードは同じグリッドで並ぶ。
+    result = make_project(files=FOUR_POST_PROJECT).build()
+    page = result.html("blog/tag/sphinx.html")
+
+    assert page.select_one(".maatlog-post-featured") is None
+    assert page.select_one(".maatlog-post-grid .maatlog-post-card") is not None

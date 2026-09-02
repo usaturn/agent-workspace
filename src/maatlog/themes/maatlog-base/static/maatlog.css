@@ -126,6 +126,22 @@ body {
   margin-bottom: var(--maatlog-space-md, 1rem);
 }
 
+.maatlog-post-eyebrow {
+  margin: 0 0 var(--maatlog-space-xs, 0.25rem);
+}
+
+.maatlog-post-tagline {
+  margin: var(--maatlog-space-xs, 0.25rem) 0 0;
+  color: var(--maatlog-color-muted, #586070);
+}
+
+.maatlog-post-hero-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-top: var(--maatlog-space-md, 1rem);
+}
+
 .maatlog-hero {
   padding-bottom: var(--maatlog-space-md, 1rem);
   border-bottom: 1px solid var(--maatlog-color-border, #d5d9e0);
