@@ -158,3 +158,56 @@ def test_theme_switching_declares_no_transition(make_project: ProjectFactory, th
 
     assert "transition" not in css
     assert "animation" not in css
+
+
+STRUCTURE_TOKENS = (
+    "--maatlog-radius-sm",
+    "--maatlog-radius-md",
+    "--maatlog-radius-lg",
+    "--maatlog-radius-pill",
+    "--maatlog-shadow-sm",
+    "--maatlog-shadow-md",
+    "--maatlog-space-xl",
+    "--maatlog-font-sans",
+    "--maatlog-font-mono",
+    "--maatlog-motion-fast",
+    "--maatlog-color-primary",
+)
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+@pytest.mark.parametrize("token", STRUCTURE_TOKENS)
+def test_light_palette_declares_every_structure_token(
+    make_project: ProjectFactory, theme: str, token: str
+) -> None:
+    # 半径・影・タイポグラフィはライトの :root で一度だけ定義する。
+    # ダーク側で変わるのは影の色（--maatlog-shadow-color）だけ。
+    assert token in block_tokens(_stylesheet(make_project, theme), ":root")
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_primary_is_an_alias_of_the_link_token(make_project: ProjectFactory, theme: str) -> None:
+    # link がリテラルの持ち主。逆向きにすると輝度計算がトークン値を読めなくなる。
+    tokens = block_tokens(_stylesheet(make_project, theme), ":root")
+
+    assert tokens["--maatlog-color-primary"] == "var(--maatlog-color-link)"
+    assert tokens["--maatlog-color-link"].startswith("#")
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_banner_height_is_a_concrete_length(make_project: ProjectFactory, theme: str) -> None:
+    # スティッキーヘッダの高さは、サイドバーの sticky offset 計算に使う。
+    tokens = block_tokens(_stylesheet(make_project, theme), ":root")
+
+    assert tokens["--maatlog-banner-height"] == "4rem"
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_shadows_are_built_from_the_shadow_colour_token(
+    make_project: ProjectFactory, theme: str
+) -> None:
+    # ダークでは影を濃くする。色は 1 トークンに集約しておく。
+    tokens = block_tokens(_stylesheet(make_project, theme), ":root")
+
+    assert "var(--maatlog-shadow-color)" in tokens["--maatlog-shadow-sm"]
+    assert "var(--maatlog-shadow-color)" in tokens["--maatlog-shadow-md"]

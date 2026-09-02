@@ -10,6 +10,8 @@
    is written twice on purpose. Keep the two dark blocks identical — the
    contract test in tests/integration/test_theme_tokens.py enforces it. */
 
+/* Font family names are case-sensitive identifiers, not CSS keywords. */
+/* stylelint-disable value-keyword-case */
 :root {
   /* Native widgets — search field, buttons, scrollbars — follow the palette. */
   color-scheme: light;
@@ -17,13 +19,21 @@
   --maatlog-content-width: 42rem;
   --maatlog-main-width: 50rem;
   --maatlog-sidebar-width: 16rem;
-  --maatlog-nav-width: 15rem;
-  --maatlog-toc-width: 14rem;
-  --maatlog-banner-height: auto;
+  --maatlog-nav-width: 13rem;
+  --maatlog-toc-width: 13.5rem;
+  --maatlog-banner-height: 4rem;
   --maatlog-space-xs: 0.25rem;
   --maatlog-space-sm: 0.5rem;
   --maatlog-space-md: 1rem;
   --maatlog-space-lg: 2rem;
+  --maatlog-space-xl: 3rem;
+  --maatlog-radius-sm: 0.5rem;
+  --maatlog-radius-md: 0.75rem;
+  --maatlog-radius-lg: 1rem;
+  --maatlog-radius-pill: 9999px;
+  --maatlog-motion-fast: 160ms;
+  --maatlog-font-sans: Inter, "Noto Sans JP", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --maatlog-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   --maatlog-color-background: #f8fafc;
   --maatlog-color-surface: #fff;
   --maatlog-color-text: #172033;
@@ -41,9 +51,13 @@
   --maatlog-badge-background: #eef2ff;
   --maatlog-badge-text: #3730a3;
   --maatlog-shadow-color: 15 23 42 / 6%;
+  --maatlog-color-primary: var(--maatlog-color-link);
+  --maatlog-shadow-sm: 0 1px 2px rgb(var(--maatlog-shadow-color));
+  --maatlog-shadow-md: 0 8px 24px rgb(var(--maatlog-shadow-color));
   --maatlog-card-background: var(--maatlog-color-surface);
   --maatlog-banner-background: var(--maatlog-color-surface);
 }
+/* stylelint-enable value-keyword-case */
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
