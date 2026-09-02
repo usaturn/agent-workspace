@@ -59,6 +59,8 @@ class TaxonomyItemView:
     label: str
     count: int
     url: str
+    #: このページがこの分類のアーカイブ（ページ送りを含む）かどうか。
+    is_current: bool = False
 
 
 @dataclass(frozen=True, slots=True)
