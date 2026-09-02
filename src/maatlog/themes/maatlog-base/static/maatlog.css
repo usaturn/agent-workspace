@@ -196,6 +196,16 @@ body {
   gap: var(--maatlog-space-sm, 0.5rem);
 }
 
+/* カード側も同じ扱い。区切りは読み上げ専用の span なので、間隔は gap が担う。 */
+.maatlog-post-card-categories,
+.maatlog-post-card-tags,
+.maatlog-post-card-authors {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--maatlog-space-xs, 0.25rem);
+}
+
 .maatlog-category-badge {
   display: inline-block;
   padding: var(--maatlog-space-xs, 0.25rem) var(--maatlog-space-sm, 0.5rem);

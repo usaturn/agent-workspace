@@ -614,3 +614,13 @@ def test_default_post_card_image_has_a_fixed_aspect_ratio(make_project: ProjectF
     assert "aspect-ratio: 16 / 9" in rule
     assert "object-fit: cover" in rule
     assert "object-fit: contain" not in rule
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_card_taxonomy_groups_use_flex_gap(make_project: ProjectFactory, theme: str) -> None:
+    # 区切りが読み上げ専用になった分、視覚的な間隔は gap が担う。
+    css = _stylesheet(make_project, theme)
+    rules = _css_rules(css, ".maatlog-post-card-authors")
+
+    assert rules
+    assert any("inline-flex" in rule and "gap:" in rule for rule in rules)
