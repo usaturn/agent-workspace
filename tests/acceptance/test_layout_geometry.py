@@ -268,3 +268,34 @@ def test_inline_post_reference_stays_inline(site: AcceptanceSite) -> None:
             page.close()
             browser.close()
 
+
+@pytest.mark.browser
+def test_wide_tables_scroll_without_widening_the_page(site: AcceptanceSite) -> None:
+    # 表は内側でスクロールしてよいが、ページ本体を広げてはいけない。
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        try:
+            page.goto(result.path("guide.html").resolve().as_uri(), wait_until="load")
+            metrics = page.evaluate(
+                """() => {
+                  const table = document.querySelector('.maatlog-layout-main table.docutils');
+                  return {
+                    page_overflow: document.documentElement.scrollWidth
+                      - document.documentElement.clientWidth,
+                    table_width: table ? Math.round(table.getBoundingClientRect().width) : null,
+                    table_scrolls: table ? table.scrollWidth > table.clientWidth : null,
+                    viewport: document.documentElement.clientWidth,
+                  };
+                }"""
+            )
+            assert metrics["table_width"] is not None, "guide.html renders no table"
+            assert metrics["page_overflow"] == 0, metrics
+            assert metrics["table_width"] <= metrics["viewport"], metrics
+            assert metrics["table_scrolls"] is True, metrics
+        finally:
+            page.close()
+            browser.close()
+
+

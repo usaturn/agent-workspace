@@ -835,3 +835,22 @@ def test_article_container_rules_are_scoped_by_element(make_project: ProjectFact
     assert "article.maatlog-post,\nsection.maatlog-archive {" in css
     assert "\n.maatlog-post,\n.maatlog-archive {" not in css
 
+
+def test_default_tables_scroll_inside_themselves(make_project: ProjectFactory) -> None:
+    # Sphinx は table にラッパを出さない。table 自身をスクロールコンテナにする。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-layout-main table.docutils")
+
+    assert "display: block" in rule
+    assert "overflow-x: auto" in rule
+    assert "max-width: 100%" in rule
+
+
+def test_default_table_header_sits_on_a_quiet_surface(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-layout-main table.docutils th")
+
+    assert "background: var(--maatlog-color-surface-hover" in rule
+    assert "text-align: left" in rule
+
+
