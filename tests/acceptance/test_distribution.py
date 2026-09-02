@@ -75,6 +75,8 @@ _THEME_MARKERS: tuple[str, ...] = (
     "maatlog/themes/maatlog-base/maatlog-theme.toml",
     "maatlog/themes/maatlog-base/theme.conf",
     "maatlog/themes/maatlog-base/static/maatlog.css",
+    "maatlog/themes/maatlog-base/static/palettes/neon.css",
+    "maatlog/themes/maatlog-base/static/palettes/nord.css",
     "maatlog/themes/maatlog-base/maatlog/post.html",
     "maatlog/themes/maatlog-base/maatlog/archive.html",
     "maatlog/themes/maatlog-base/maatlog/home.html",
