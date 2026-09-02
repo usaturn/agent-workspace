@@ -227,9 +227,7 @@ def test_home_cards_collapse_to_one_column_on_mobile(make_project: ProjectFactor
                      document.querySelectorAll('.maatlog-post-card')
                    ).map((card) => Math.round(card.getBoundingClientRect().left))"""
             )
-            overflow = page.evaluate(
-                "document.documentElement.scrollWidth - document.documentElement.clientWidth"
-            )
+            overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
 
             assert len(lefts) == 5, lefts
             assert len(set(lefts)) == 1, lefts

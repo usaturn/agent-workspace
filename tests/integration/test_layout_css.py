@@ -735,9 +735,7 @@ def test_medium_breakpoint_collapses_the_bento(make_project: ProjectFactory) -> 
         ".maatlog-post-featured",
     )
 
-    assert "grid-template-columns: minmax(0, 1fr);" in _normalise(
-        _css_rule(block, ".maatlog-post-featured")
-    )
+    assert "grid-template-columns: minmax(0, 1fr);" in _normalise(_css_rule(block, ".maatlog-post-featured"))
     assert "grid-row: auto" in _css_rule(
         block, ".maatlog-post-featured .maatlog-post-card:first-child:nth-last-child(3)"
     )
