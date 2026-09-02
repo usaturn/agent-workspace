@@ -63,6 +63,51 @@ def test_banner_omits_the_logo_when_html_logo_is_unset(make_project: ProjectFact
     assert page.select_one(".maatlog-banner-title")
 
 
+def test_banner_search_is_a_single_input_without_a_submit_button(make_project: ProjectFactory) -> None:
+    # Issue #95: Sphinx の「クイック検索」UI（見出し + 入力 + 検索ボタン）をやめる。
+    result = make_project(files=LAYOUT_PROJECT, theme="maatlog-default").build()
+    page = result.html("about.html")
+
+    form = page.select_one(".maatlog-banner-search form.maatlog-search")
+    assert form is not None
+    assert form["action"].endswith("search.html")
+    assert form["method"] == "get"
+
+    inputs = page.select(".maatlog-banner-search input")
+    assert len(inputs) == 1
+    assert inputs[0]["type"] == "search"
+    assert inputs[0]["name"] == "q"
+    assert inputs[0]["id"] == "maatlog-search-input"
+
+
+def test_banner_search_drops_the_sphinx_quick_search_chrome(make_project: ProjectFactory) -> None:
+    result = make_project(files=LAYOUT_PROJECT, theme="maatlog-default").build()
+    text = result.html("about.html").text
+
+    assert 'id="searchlabel"' not in text
+    assert 'id="searchbox"' not in text
+    assert 'document.getElementById(\'searchbox\')' not in text
+
+
+def test_banner_search_input_keeps_an_accessible_name(make_project: ProjectFactory) -> None:
+    # placeholder だけに頼らない。ラベルは視覚的に隠すが DOM には残す。
+    result = make_project(files=LAYOUT_PROJECT, theme="maatlog-default").build()
+    page = result.html("about.html")
+
+    label = page.select_one('.maatlog-banner-search label[for="maatlog-search-input"]')
+    assert label is not None
+    assert "maatlog-visually-hidden" in label["class"]
+
+
+def test_search_page_itself_has_no_banner_search_form(make_project: ProjectFactory) -> None:
+    # Sphinx の searchbox と同じガード。検索ページ上で二重のフォームを出さない。
+    result = make_project(files=LAYOUT_PROJECT, theme="maatlog-default").build()
+    page = result.html("search.html")
+
+    assert page.select_one(".maatlog-banner-search") is not None
+    assert page.select_one(".maatlog-banner-search form") is None
+
+
 def test_banner_title_links_to_the_root_document(make_project: ProjectFactory) -> None:
     result = make_project(files=LAYOUT_PROJECT, theme="maatlog-default").build()
     page = result.html("about.html")
