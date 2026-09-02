@@ -70,7 +70,6 @@ echo "Installing pi..."
 npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 # --approve は project trust の確認を自動承認する（.agents/skills があると対話プロンプトで止まる）
 npm install-scripts approve tree-sitter-bash --prefix ~/.pi/agent/npm
-pi install --approve npm:@gotgenes/pi-permission-system
 pi install --approve npm:pi-distill
 pi install --approve npm:@jc4649/notify
 pi install --approve npm:@upstash/context7-pi
