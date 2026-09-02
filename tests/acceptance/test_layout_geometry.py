@@ -324,4 +324,31 @@ def test_normal_page_prose_is_narrower_than_its_container(site: AcceptanceSite) 
             browser.close()
 
 
+# ページ種別を 1 つずつ。home = bento、archive = カードグリッド、
+# post = editorial header、normal = 表とコードブロック。
+MODERNIZED_PAGES = (
+    "home.html",
+    "blog.html",
+    "posts/rst-post.html",
+    "guide.html",
+    "api.html",
+)
 
+
+@pytest.mark.browser
+@pytest.mark.parametrize(("width", "height"), [(1920, 1080), (1024, 768), (390, 844)])
+def test_every_page_kind_stays_within_the_viewport(site: AcceptanceSite, width: int, height: int) -> None:
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": height})
+        try:
+            for relative in MODERNIZED_PAGES:
+                target = result.path(relative)
+                assert target.exists(), f"{relative} was not built"
+                page.goto(target.resolve().as_uri(), wait_until="load")
+                overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+                assert overflow == 0, f"{relative}@{width}: overflow {overflow}px"
+        finally:
+            page.close()
+            browser.close()
