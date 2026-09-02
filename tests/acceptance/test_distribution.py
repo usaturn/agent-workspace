@@ -59,6 +59,7 @@ PUBLIC_CONFIG_NAMES: tuple[str, ...] = (
     "maatlog_generate_feeds",
     "maatlog_feed_taxonomies",
     "maatlog_feed_limit",
+    "maatlog_palette",
 )
 
 # Documented Sphinx role syntax (Spec 02).
@@ -75,6 +76,10 @@ _THEME_MARKERS: tuple[str, ...] = (
     "maatlog/themes/maatlog-base/maatlog-theme.toml",
     "maatlog/themes/maatlog-base/theme.conf",
     "maatlog/themes/maatlog-base/static/maatlog.css",
+    "maatlog/themes/maatlog-base/static/palettes/github.css",
+    "maatlog/themes/maatlog-base/static/palettes/neon.css",
+    "maatlog/themes/maatlog-base/static/palettes/nord.css",
+    "maatlog/themes/maatlog-base/static/palettes/solarized.css",
     "maatlog/themes/maatlog-base/maatlog/post.html",
     "maatlog/themes/maatlog-base/maatlog/archive.html",
     "maatlog/themes/maatlog-base/maatlog/home.html",

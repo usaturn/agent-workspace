@@ -78,32 +78,32 @@ def test_palette_meets_wcag_contrast(
     assert ratio >= minimum, f"{theme} {selector}: {foreground} on {background} = {ratio:.2f}"
 
 
-# Plan の Global Constraints が算出した比。WCAG 下限だけでは
+# 既定パレット indigo の設計時の比。WCAG 下限だけでは
 # パレットの静かな劣化（例 link をわずかに暗くする）を止められない。
 EXPECTED_RATIOS = {
     LIGHT_SELECTOR: {
-        ("--maatlog-color-text", "--maatlog-color-background"): 15.55,
-        ("--maatlog-color-muted", "--maatlog-color-background"): 7.24,
-        ("--maatlog-color-link", "--maatlog-color-background"): 6.01,
-        ("--maatlog-color-accent", "--maatlog-color-background"): 5.12,
+        ("--maatlog-color-text", "--maatlog-color-background"): 16.47,
+        ("--maatlog-color-muted", "--maatlog-color-background"): 7.14,
+        ("--maatlog-color-link", "--maatlog-color-background"): 7.49,
+        ("--maatlog-color-accent", "--maatlog-color-background"): 5.83,
         ("--maatlog-code-text", "--maatlog-code-background"): 14.48,
-        ("--maatlog-inline-code-text", "--maatlog-inline-code-background"): 8.88,
-        ("--maatlog-badge-text", "--maatlog-badge-background"): 8.88,
-        ("--maatlog-color-text", "--maatlog-color-surface-hover"): 14.85,
-        ("--maatlog-color-muted", "--maatlog-color-surface-hover"): 6.92,
-        ("--maatlog-color-control-border", "--maatlog-color-background"): 3.91,
+        ("--maatlog-inline-code-text", "--maatlog-inline-code-background"): 9.27,
+        ("--maatlog-badge-text", "--maatlog-badge-background"): 9.27,
+        ("--maatlog-color-text", "--maatlog-color-surface-hover"): 15.46,
+        ("--maatlog-color-muted", "--maatlog-color-surface-hover"): 6.70,
+        ("--maatlog-color-control-border", "--maatlog-color-background"): 4.51,
     },
     DARK_SELECTOR: {
-        ("--maatlog-color-text", "--maatlog-color-background"): 15.21,
-        ("--maatlog-color-muted", "--maatlog-color-background"): 8.56,
-        ("--maatlog-color-link", "--maatlog-color-background"): 9.45,
-        ("--maatlog-color-accent", "--maatlog-color-background"): 10.42,
-        ("--maatlog-code-text", "--maatlog-code-background"): 16.36,
-        ("--maatlog-inline-code-text", "--maatlog-inline-code-background"): 10.72,
-        ("--maatlog-badge-text", "--maatlog-badge-background"): 10.72,
-        ("--maatlog-color-text", "--maatlog-color-surface-hover"): 12.72,
-        ("--maatlog-color-muted", "--maatlog-color-surface-hover"): 7.15,
-        ("--maatlog-color-control-border", "--maatlog-color-background"): 5.16,
+        ("--maatlog-color-text", "--maatlog-color-background"): 16.61,
+        ("--maatlog-color-muted", "--maatlog-color-background"): 9.58,
+        ("--maatlog-color-link", "--maatlog-color-background"): 10.82,
+        ("--maatlog-color-accent", "--maatlog-color-background"): 11.60,
+        ("--maatlog-code-text", "--maatlog-code-background"): 17.38,
+        ("--maatlog-inline-code-text", "--maatlog-inline-code-background"): 10.51,
+        ("--maatlog-badge-text", "--maatlog-badge-background"): 10.51,
+        ("--maatlog-color-text", "--maatlog-color-surface-hover"): 12.65,
+        ("--maatlog-color-muted", "--maatlog-color-surface-hover"): 7.29,
+        ("--maatlog-color-control-border", "--maatlog-color-background"): 6.45,
     },
 }
 

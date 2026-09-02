@@ -245,6 +245,7 @@ def test_standalone_third_party_theme_is_accepted(make_project: ProjectFactory) 
         ("missing-block", "maatlog.theme.block-missing"),
         ("base-not-inherited", "maatlog.theme.base-not-inherited"),
         ("missing-templates", "maatlog.theme.template-missing"),
+        ("missing-palette-css", "maatlog.theme.palette-stylesheet-missing"),
     ],
 )
 def test_invalid_third_party_theme_fails(
