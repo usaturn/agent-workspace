@@ -484,7 +484,7 @@ def test_post_taxonomy_links_include_screen_reader_separators(make_project: Proj
     # カードも記事ページと同じく、区切りは読み上げ専用にする。pill の外へ
     # カンマが落ちると二重の区切りになる。
     card_page = result.html("blog.html").text
-    assert ">t1</a><span class=\"maatlog-visually-hidden\">, </span>" in card_page
+    assert '>t1</a><span class="maatlog-visually-hidden">, </span>' in card_page
     assert ">t1</a>, <a" not in card_page
     page = result.html("a.html")
     assert page.select_one(".maatlog-post-tags .maatlog-tag-link[href='blog/tag/t1.html']")
