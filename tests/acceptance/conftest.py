@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     _spec.loader.exec_module(_module)
     ProjectFactory = _module.ProjectFactory
 
-__all__ = ["AcceptanceSite", "ProjectFactory", "site"]
+__all__ = ["AcceptanceSite", "site"]
 
 
 @pytest.fixture
