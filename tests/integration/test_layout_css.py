@@ -940,6 +940,25 @@ def test_default_sidebar_feed_links_have_no_bullets(make_project: ProjectFactory
     assert "list-style: none" in _css_rule(css, ".maatlog-sidebar .maatlog-feed-links")
 
 
+def test_default_normal_page_prose_is_capped(make_project: ProjectFactory) -> None:
+    # コンテナは main いっぱい（既存契約）。行長はテキスト要素側で抑える。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-layout-page-normal .body :is(p, ul, ol, dl, blockquote)")
+
+    assert "max-width: var(--maatlog-content-width" in rule
+
+
+def test_default_normal_page_headings_stay_full_width(make_project: ProjectFactory) -> None:
+    # 通常ページの見出しは目次的な役割が強い。幅を切ると表や図とくい違う。
+    # test_wide_content_fills_the_main_column が h1 の全幅を実ブラウザで固定している。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-layout-page-normal .body :is(p, ul, ol, dl, blockquote)")
+
+    assert "h1" not in rule
+    assert "h2" not in rule
+
+
+
 
 
 

@@ -299,3 +299,29 @@ def test_wide_tables_scroll_without_widening_the_page(site: AcceptanceSite) -> N
             browser.close()
 
 
+@pytest.mark.browser
+def test_normal_page_prose_is_narrower_than_its_container(site: AcceptanceSite) -> None:
+    # 通常ページのコンテナは main いっぱいのまま、段落だけが行長で止まる。
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1920, "height": 1080})
+        try:
+            page.goto(result.path("guide.html").resolve().as_uri(), wait_until="load")
+            body_width = _element_width(page, ".body")
+            paragraph_width = page.evaluate(
+                """() => {
+                  const p = document.querySelector('.body > section > p');
+                  return p ? Math.round(p.getBoundingClientRect().width) : null;
+                }"""
+            )
+            assert paragraph_width is not None, "guide.html renders no top-level paragraph"
+            # 42rem = 672px。コンテナは main いっぱいなので明確に広い。
+            assert paragraph_width <= 680, paragraph_width
+            assert body_width > paragraph_width, (body_width, paragraph_width)
+        finally:
+            page.close()
+            browser.close()
+
+
+
