@@ -205,32 +205,20 @@ body {
   gap: var(--maatlog-space-sm, 0.5rem);
 }
 
+/* pill 本体は .maatlog-taxonomy-link が持つ。ここでは矩形の枠と半径を打ち消す。 */
 .maatlog-category-badge {
-  display: inline-block;
-  padding: var(--maatlog-space-xs, 0.25rem) var(--maatlog-space-sm, 0.5rem);
-  background: var(--maatlog-color-surface, #f6f7f9);
-  border: 1px solid var(--maatlog-color-border, #d5d9e0);
-  border-radius: 0.25rem;
-  color: var(--maatlog-color-muted, #586070);
-  font-size: 0.85em;
+  padding: 0.25rem 0.65rem;
+  background: var(--maatlog-badge-background);
+  border: 0;
+  border-radius: var(--maatlog-radius-pill);
+  color: var(--maatlog-badge-text);
+  font-size: 0.78rem;
   text-decoration: none;
-}
-
-.maatlog-category-badge::before {
-  content: "[ ";
-}
-
-.maatlog-category-badge::after {
-  content: " ]";
 }
 
 .maatlog-tag-link {
-  color: var(--maatlog-color-link, #0b5cab);
+  color: var(--maatlog-badge-text);
   text-decoration: none;
-}
-
-.maatlog-tag-link:hover {
-  text-decoration: underline;
 }
 
 .maatlog-post-body,
@@ -397,12 +385,77 @@ body {
 }
 
 .maatlog-post-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--maatlog-space-sm, 0.5rem);
   background: var(--maatlog-card-background, #f6f7f9);
   border: 1px solid var(--maatlog-color-border, #d5d9e0);
+  border-radius: var(--maatlog-radius-lg);
+  box-shadow: var(--maatlog-shadow-sm);
   padding: var(--maatlog-space-md, 1rem);
   margin-bottom: var(--maatlog-space-md, 1rem);
+  overflow: hidden;
   overflow-wrap: anywhere;
-  transition: border-color var(--maatlog-motion-fast) ease;
+  transition:
+    transform var(--maatlog-motion-fast) ease,
+    box-shadow var(--maatlog-motion-fast) ease,
+    border-color var(--maatlog-motion-fast) ease;
+}
+
+.maatlog-post-card:hover,
+.maatlog-post-card:focus-within {
+  transform: translateY(-3px);
+  box-shadow: var(--maatlog-shadow-md);
+  border-color: var(--maatlog-color-link);
+}
+
+.maatlog-post-card-title {
+  margin: 0;
+  font-size: 1.15rem;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+}
+
+/* stylelint-disable-next-line no-descending-specificity -- card links opt out of the global link colour. */
+.maatlog-post-card-title a {
+  color: var(--maatlog-color-text, #1a1d23);
+  text-decoration: none;
+}
+
+/* stylelint-disable-next-line no-descending-specificity -- card links opt out of the global link colour. */
+.maatlog-post-card-title a:hover {
+  color: var(--maatlog-color-link, #0b5cab);
+}
+
+.maatlog-post-card-date {
+  color: var(--maatlog-color-muted, #586070);
+  font-size: 0.8rem;
+}
+
+.maatlog-post-card-excerpt {
+  margin: 0;
+  color: var(--maatlog-color-muted, #586070);
+  font-size: 0.92rem;
+  line-height: 1.65;
+}
+
+/* Meta sinks to the bottom so cards of different text lengths line up. */
+.maatlog-post-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--maatlog-space-sm, 0.5rem);
+  margin: auto 0 0;
+}
+
+/* 区切りは読み上げ専用の span が担うので、視覚的な間隔は gap で作る。 */
+.maatlog-post-card-categories,
+.maatlog-post-card-tags,
+.maatlog-post-card-authors {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--maatlog-space-xs, 0.25rem);
 }
 
 .maatlog-post-featured {
@@ -429,20 +482,24 @@ body {
 
 .maatlog-post-card-image {
   width: 100%;
-  height: auto;
-  object-fit: contain;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: var(--maatlog-radius-md);
 }
 
 /* Every link takes the token, Sphinx' own chrome included: the user-agent
    blue and visited purple are unreadable on the dark background. */
+/* stylelint-disable-next-line no-descending-specificity -- card title links opt out above. */
 a {
   color: var(--maatlog-color-link, #0b5cab);
 }
 
+/* stylelint-disable-next-line no-descending-specificity -- card title hover comes before this focus ring block. */
 a:focus-visible,
 button:focus-visible,
 .maatlog-search-input:focus-visible,
 .maatlog-taxonomy-item:focus-visible,
+.maatlog-taxonomy-link:focus-visible,
 .maatlog-toc-headings a:focus-visible,
 .maatlog-pagination a:focus-visible,
 .maatlog-sidebar a:focus-visible,
@@ -451,6 +508,12 @@ button:focus-visible,
 .maatlog-post-meta .maatlog-tag-link:focus-visible {
   outline: 2px solid var(--maatlog-color-link, #0b5cab);
   outline-offset: 2px;
+}
+
+/* pill の角に沿ってアウトラインを回す。 */
+/* stylelint-disable-next-line no-descending-specificity -- focus ring follows the shared group block. */
+.maatlog-taxonomy-link:focus-visible {
+  border-radius: var(--maatlog-radius-pill);
 }
 
 img {
@@ -477,20 +540,52 @@ img {
   }
 }
 
+/* Category と tag は同じ surface を共有する。区別は tag の "#" 接頭辞が担う。 */
+/* stylelint-disable-next-line no-descending-specificity -- pill base styles follow the shared focus ring block. */
 .maatlog-taxonomy-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.65rem;
+  border-radius: var(--maatlog-radius-pill);
+  background: var(--maatlog-badge-background);
+  color: var(--maatlog-badge-text);
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.4;
+  text-decoration: none;
+  transition:
+    background var(--maatlog-motion-fast) ease,
+    color var(--maatlog-motion-fast) ease;
+}
+
+.maatlog-taxonomy-link:hover {
+  background: var(--maatlog-color-surface-hover);
   color: var(--maatlog-color-link);
   text-decoration: none;
 }
 
-.maatlog-taxonomy-link:hover {
-  text-decoration: underline;
-}
-
+/* Authors are people, not buckets: keep them as text links. */
 .maatlog-post-info .maatlog-post-author-link {
+  padding: 0;
+  background: none;
+  color: var(--maatlog-color-link);
+  font-size: inherit;
+  font-weight: 600;
   text-decoration: underline;
   text-decoration-thickness: 0.1em;
   text-underline-offset: 0.15em;
+}
+
+/* カードの著者リンクにはクラスが付かないので、ラッパ側から打ち消す。 */
+.maatlog-post-card-authors .maatlog-taxonomy-link {
+  padding: 0;
+  background: none;
+  color: var(--maatlog-color-link);
+  font-size: inherit;
   font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 0.1em;
+  text-underline-offset: 0.15em;
 }
 
 .maatlog-home-intro {
@@ -554,6 +649,16 @@ img {
   padding: 0 var(--maatlog-space-lg);
   background: var(--maatlog-banner-background);
   border-bottom: 1px solid var(--maatlog-color-border);
+}
+
+/* 地を透かすのは blur が効くときだけ。透過だけが効くと背後の本文が
+   バナーの文字に重なって読めなくなる。非対応環境は不透明のまま。
+   currentcolor は色リテラルではないので、色トークン契約に抵触しない。 */
+@supports (backdrop-filter: blur(8px)) and (background: color-mix(in srgb, currentcolor 82%, transparent)) {
+  .maatlog-banner {
+    background: color-mix(in srgb, var(--maatlog-banner-background) 82%, transparent);
+    backdrop-filter: blur(8px);
+  }
 }
 
 .maatlog-banner-brand {

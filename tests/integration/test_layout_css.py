@@ -97,6 +97,22 @@ def _compact(text: str) -> str:
     return "".join(text.split())
 
 
+def _supports_block(css: str, condition_head: str) -> str:
+    """``@supports (<condition_head>...`` で始まるブロック全体を返す。"""
+    needle = f"@supports ({condition_head}"
+    start = css.index(needle)
+    depth = 0
+    for end in range(css.index("{", start), len(css)):
+        if css[end] == "{":
+            depth += 1
+        elif css[end] == "}":
+            depth -= 1
+            if depth == 0:
+                return css[start : end + 1]
+    msg = f"unbalanced @supports block: {condition_head}"
+    raise AssertionError(msg)
+
+
 def test_default_keeps_required_shell_component_styles(make_project: ProjectFactory) -> None:
     css = _stylesheet(make_project, "maatlog-default")
 
@@ -533,3 +549,139 @@ def test_default_toc_active_heading_is_marked_with_a_rule(make_project: ProjectF
     assert "color: var(--maatlog-color-primary)" in rule
     assert "border-left-color: var(--maatlog-color-primary)" in rule
     assert "font-weight: 600" in rule
+
+
+def test_default_banner_ground_is_translucent_where_blur_works(make_project: ProjectFactory) -> None:
+    # 地を透かすのは blur が効くときだけ。片方だけでは背後の文字が透けて読めなくなる。
+    css = _stylesheet(make_project, "maatlog-default")
+    block = _supports_block(css, "backdrop-filter")
+
+    assert "backdrop-filter: blur(" in block
+    assert "color-mix(" in block
+    assert "var(--maatlog-banner-background)" in block
+
+
+def test_default_banner_keeps_an_opaque_fallback_ground(make_project: ProjectFactory) -> None:
+    # @supports が通らない環境では今日と同じ不透明バナーへ落ちる。
+    # スキップリンクも同じトークンを地に使うので、トークン自体は透かさない。
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "background: var(--maatlog-banner-background)" in _css_rule(css, ".maatlog-banner")
+    assert "background: var(--maatlog-banner-background" in _css_rule(css, ".maatlog-skip-link:focus")
+
+
+def test_default_post_card_is_a_surface_card(make_project: ProjectFactory) -> None:
+    # Sphinx 素の枠付きブロックではなく、浮いた surface として見せる。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-post-card")
+
+    assert "background: var(--maatlog-card-background" in rule
+    assert "border-radius: var(--maatlog-radius-lg" in rule
+    assert "box-shadow: var(--maatlog-shadow-sm" in rule
+    assert "var(--maatlog-motion-fast" in rule
+
+
+def test_default_post_card_lifts_on_hover_and_focus(make_project: ProjectFactory) -> None:
+    # キーボード操作でも同じ状態が見えるよう hover と focus-within を揃える。
+    # グループセレクタなので _css_rule では引けない。整形後の 1 行として突き合わせる。
+    css = _normalise(_stylesheet(make_project, "maatlog-default"))
+
+    assert ".maatlog-post-card:hover, .maatlog-post-card:focus-within {" in css
+    start = css.index(".maatlog-post-card:hover, .maatlog-post-card:focus-within {")
+    rule = css[start : css.index("}", start)]
+
+    assert "transform: translateY(-3px)" in rule
+    assert "box-shadow: var(--maatlog-shadow-md)" in rule
+    assert "border-color: var(--maatlog-color-link)" in rule
+
+
+def test_default_post_card_meta_sinks_to_the_bottom(make_project: ProjectFactory) -> None:
+    # 本文の長さが違うカード同士でも meta 行が下端で揃うようにする。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-post-card-meta")
+
+    assert "display: flex" in rule
+    assert "flex-wrap: wrap" in rule
+    assert "gap:" in rule
+    assert "margin: auto 0 0" in rule
+
+
+def test_default_post_card_image_has_a_fixed_aspect_ratio(make_project: ProjectFactory) -> None:
+    # contain だとカードごとに画像の高さが変わり、グリッドの行が揃わない。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-post-card-image")
+
+    assert "aspect-ratio: 16 / 9" in rule
+    assert "object-fit: cover" in rule
+    assert "object-fit: contain" not in rule
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_card_taxonomy_groups_use_flex_gap(make_project: ProjectFactory, theme: str) -> None:
+    # 区切りが読み上げ専用になった分、視覚的な間隔は gap が担う。
+    css = _stylesheet(make_project, theme)
+    rules = _css_rules(css, ".maatlog-post-card-authors")
+
+    assert rules
+    assert any("inline-flex" in rule and "gap:" in rule for rule in rules)
+
+
+def test_default_taxonomy_links_are_pills(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-taxonomy-link")
+
+    assert "display: inline-flex" in rule
+    assert "border-radius: var(--maatlog-radius-pill)" in rule
+    assert "background: var(--maatlog-badge-background)" in rule
+    assert "color: var(--maatlog-badge-text)" in rule
+    assert "var(--maatlog-motion-fast" in rule
+
+
+def test_default_category_badge_shares_the_pill_surface(make_project: ProjectFactory) -> None:
+    # category と tag は同じ地を共有する。区別は tag の "#" 接頭辞が担う。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-category-badge")
+
+    assert "border-radius: var(--maatlog-radius-pill)" in rule
+    assert "background: var(--maatlog-badge-background)" in rule
+    assert "border: 0" in rule
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_category_badge_drops_the_bracket_decoration(make_project: ProjectFactory, theme: str) -> None:
+    # pill になった以上、生成内容の [ ] は二重の装飾になる。
+    css = _stylesheet(make_project, theme)
+
+    assert ".maatlog-category-badge::before" not in css
+    assert ".maatlog-category-badge::after" not in css
+    # セレクタ自体は POST_TAXONOMY_SELECTORS の契約なので残す。
+    assert ".maatlog-category-badge {" in css
+
+
+def test_default_author_links_are_not_badges(make_project: ProjectFactory) -> None:
+    # 著者は人であって分類の入れ物ではない。category / tag と区別が付かなくなる。
+    css = _stylesheet(make_project, "maatlog-default")
+
+    post_rule = _css_rule(css, ".maatlog-post-info .maatlog-post-author-link")
+    assert "background: none" in post_rule
+    assert "padding: 0" in post_rule
+    assert "text-decoration: underline" in post_rule
+
+    card_rule = _css_rule(css, ".maatlog-post-card-authors .maatlog-taxonomy-link")
+    assert "background: none" in card_rule
+    assert "padding: 0" in card_rule
+    assert "text-decoration: underline" in card_rule
+
+
+def test_default_focus_outline_reaches_pill_badges(make_project: ProjectFactory) -> None:
+    # pill は角丸なので、outline も同じ半径で回らないと角が欠けて見える。
+    css = _stylesheet(make_project, "maatlog-default")
+    rules = _css_rules(css, ".maatlog-taxonomy-link:focus-visible")
+
+    assert len(rules) == 1
+    assert any("border-radius: var(--maatlog-radius-pill)" in rule for rule in rules)
+
+    normalised = _normalise(css)
+    assert ".maatlog-taxonomy-link:focus-visible," in normalised
+    assert "outline: 2px solid var(--maatlog-color-link" in normalised
+    assert "outline-offset: 2px" in normalised
