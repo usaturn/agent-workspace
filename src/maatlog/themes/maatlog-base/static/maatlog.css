@@ -10,6 +10,8 @@
    is written twice on purpose. Keep the two dark blocks identical — the
    contract test in tests/integration/test_theme_tokens.py enforces it. */
 
+/* Font family names are case-sensitive identifiers, not CSS keywords. */
+/* stylelint-disable value-keyword-case */
 :root {
   /* Native widgets — search field, buttons, scrollbars — follow the palette. */
   color-scheme: light;
@@ -17,60 +19,90 @@
   --maatlog-content-width: 42rem;
   --maatlog-main-width: 50rem;
   --maatlog-sidebar-width: 16rem;
-  --maatlog-nav-width: 15rem;
-  --maatlog-toc-width: 14rem;
-  --maatlog-banner-height: auto;
+  --maatlog-nav-width: 13rem;
+  --maatlog-toc-width: 13.5rem;
+  --maatlog-banner-height: 4rem;
   --maatlog-space-xs: 0.25rem;
   --maatlog-space-sm: 0.5rem;
   --maatlog-space-md: 1rem;
   --maatlog-space-lg: 2rem;
-  --maatlog-color-background: #fff;
-  --maatlog-color-surface: #f6f7f9;
-  --maatlog-color-text: #1a1d23;
-  --maatlog-color-muted: #586070;
-  --maatlog-color-link: #0b5cab;
-  --maatlog-color-accent: #9a4d05;
-  --maatlog-color-border: #d5d9e0;
+  --maatlog-space-xl: 3rem;
+  --maatlog-radius-sm: 0.5rem;
+  --maatlog-radius-md: 0.75rem;
+  --maatlog-radius-lg: 1rem;
+  --maatlog-radius-pill: 9999px;
+  --maatlog-motion-fast: 160ms;
+  --maatlog-font-sans: Inter, "Noto Sans JP", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --maatlog-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --maatlog-color-background: #f8fafc;
+  --maatlog-color-surface: #fff;
+  --maatlog-color-text: #172033;
+  --maatlog-color-muted: #475569;
+  --maatlog-color-link: #4f46e5;
+  --maatlog-color-accent: #0e7490;
+  --maatlog-color-border: #e2e8f0;
   --maatlog-color-control-border: #767e8c;
-  --maatlog-code-background: #f2f4f7;
-  --maatlog-code-text: #1a1d23;
-  --maatlog-code-border: #d5d9e0;
+  --maatlog-code-background: #0f172a;
+  --maatlog-code-text: #e2e8f0;
+  --maatlog-code-border: #1e293b;
+  --maatlog-color-surface-hover: #f1f5f9;
+  --maatlog-inline-code-background: #eef2ff;
+  --maatlog-inline-code-text: #3730a3;
+  --maatlog-badge-background: #eef2ff;
+  --maatlog-badge-text: #3730a3;
+  --maatlog-shadow-color: 15 23 42 / 6%;
+  --maatlog-color-primary: var(--maatlog-color-link);
+  --maatlog-shadow-sm: 0 1px 2px rgb(var(--maatlog-shadow-color));
+  --maatlog-shadow-md: 0 8px 24px rgb(var(--maatlog-shadow-color));
   --maatlog-card-background: var(--maatlog-color-surface);
   --maatlog-banner-background: var(--maatlog-color-surface);
 }
+/* stylelint-enable value-keyword-case */
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
 
-    --maatlog-color-background: #0f1115;
-    --maatlog-color-surface: #171a21;
-    --maatlog-color-text: #e6e8ec;
-    --maatlog-color-muted: #a3abb8;
-    --maatlog-color-link: #7cc4ff;
-    --maatlog-color-accent: #ffb454;
-    --maatlog-color-border: #2c3240;
-    --maatlog-color-control-border: #6b7385;
-    --maatlog-code-background: #0b0d11;
-    --maatlog-code-text: #e6e8ec;
-    --maatlog-code-border: #2c3240;
+    --maatlog-color-background: #0b1120;
+    --maatlog-color-surface: #111827;
+    --maatlog-color-text: #e5e7eb;
+    --maatlog-color-muted: #a2b0c4;
+    --maatlog-color-link: #a5b4fc;
+    --maatlog-color-accent: #22d3ee;
+    --maatlog-color-border: #273449;
+    --maatlog-color-control-border: #7b86a0;
+    --maatlog-code-background: #020617;
+    --maatlog-code-text: #e2e8f0;
+    --maatlog-code-border: #1e293b;
+    --maatlog-color-surface-hover: #1a2334;
+    --maatlog-inline-code-background: #1e1b4b;
+    --maatlog-inline-code-text: #c7d2fe;
+    --maatlog-badge-background: #1e1b4b;
+    --maatlog-badge-text: #c7d2fe;
+    --maatlog-shadow-color: 0 0 0 / 40%;
   }
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --maatlog-color-background: #0f1115;
-  --maatlog-color-surface: #171a21;
-  --maatlog-color-text: #e6e8ec;
-  --maatlog-color-muted: #a3abb8;
-  --maatlog-color-link: #7cc4ff;
-  --maatlog-color-accent: #ffb454;
-  --maatlog-color-border: #2c3240;
-  --maatlog-color-control-border: #6b7385;
-  --maatlog-code-background: #0b0d11;
-  --maatlog-code-text: #e6e8ec;
-  --maatlog-code-border: #2c3240;
+  --maatlog-color-background: #0b1120;
+  --maatlog-color-surface: #111827;
+  --maatlog-color-text: #e5e7eb;
+  --maatlog-color-muted: #a2b0c4;
+  --maatlog-color-link: #a5b4fc;
+  --maatlog-color-accent: #22d3ee;
+  --maatlog-color-border: #273449;
+  --maatlog-color-control-border: #7b86a0;
+  --maatlog-code-background: #020617;
+  --maatlog-code-text: #e2e8f0;
+  --maatlog-code-border: #1e293b;
+  --maatlog-color-surface-hover: #1a2334;
+  --maatlog-inline-code-background: #1e1b4b;
+  --maatlog-inline-code-text: #c7d2fe;
+  --maatlog-badge-background: #1e1b4b;
+  --maatlog-badge-text: #c7d2fe;
+  --maatlog-shadow-color: 0 0 0 / 40%;
 }
 
 body {
@@ -344,15 +376,20 @@ a {
 .maatlog-layout-main pre {
   max-width: 100%;
   overflow: auto hidden;
-  background: var(--maatlog-code-background, #f2f4f7);
-  color: var(--maatlog-code-text, #1a1d23);
-  border: 1px solid var(--maatlog-code-border, #d5d9e0);
-  padding: var(--maatlog-space-sm, 0.5rem) var(--maatlog-space-md, 1rem);
+  background: var(--maatlog-code-background, #0f172a);
+  color: var(--maatlog-code-text, #e2e8f0);
+  border: 1px solid var(--maatlog-code-border, #1e293b);
+  border-radius: var(--maatlog-radius-md, 0.75rem);
+  padding: var(--maatlog-space-md, 1rem);
+  font-family: var(--maatlog-font-mono, monospace);
+  line-height: 1.6;
 }
 
 .maatlog-layout-main .highlight {
+  position: relative;
   overflow-x: auto;
-  background: var(--maatlog-code-background, #f2f4f7);
+  border-radius: var(--maatlog-radius-md, 0.75rem);
+  background: var(--maatlog-code-background, #0f172a);
 }
 
 /* Pygments ships its own ``.highlight`` ground; the theme owns the surface. */
@@ -362,13 +399,20 @@ a {
 }
 
 .maatlog-layout-main code {
-  background: var(--maatlog-code-background, #f2f4f7);
-  color: var(--maatlog-code-text, #1a1d23);
+  background: var(--maatlog-inline-code-background, #eef2ff);
+  color: var(--maatlog-inline-code-text, #3730a3);
+  padding: 0.1em 0.35em;
+  border-radius: var(--maatlog-radius-sm, 0.5rem);
+  font-family: var(--maatlog-font-mono, monospace);
+  font-size: 0.9em;
 }
 
 .maatlog-layout-main .highlight code {
   background: none;
   color: inherit;
+  padding: 0;
+  border-radius: 0;
+  font-size: 1em;
 }
 
 .maatlog-nav,

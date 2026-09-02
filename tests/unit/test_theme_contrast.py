@@ -23,7 +23,11 @@ TEXT_PAIRS = (
     ("--maatlog-color-text", "--maatlog-color-surface", 4.5),
     ("--maatlog-color-muted", "--maatlog-color-surface", 4.5),
     ("--maatlog-color-link", "--maatlog-color-surface", 4.5),
+    ("--maatlog-color-text", "--maatlog-color-surface-hover", 4.5),
+    ("--maatlog-color-muted", "--maatlog-color-surface-hover", 4.5),
     ("--maatlog-code-text", "--maatlog-code-background", 4.5),
+    ("--maatlog-inline-code-text", "--maatlog-inline-code-background", 4.5),
+    ("--maatlog-badge-text", "--maatlog-badge-background", 4.5),
     # 非テキスト UI（トグルボタンの枠）は 3:1。
     ("--maatlog-color-control-border", "--maatlog-color-background", 3.0),
 )
@@ -78,20 +82,28 @@ def test_palette_meets_wcag_contrast(
 # パレットの静かな劣化（例 link をわずかに暗くする）を止められない。
 EXPECTED_RATIOS = {
     LIGHT_SELECTOR: {
-        ("--maatlog-color-text", "--maatlog-color-background"): 16.88,
-        ("--maatlog-color-muted", "--maatlog-color-background"): 6.32,
-        ("--maatlog-color-link", "--maatlog-color-background"): 6.70,
-        ("--maatlog-color-accent", "--maatlog-color-background"): 6.11,
-        ("--maatlog-code-text", "--maatlog-code-background"): 15.32,
-        ("--maatlog-color-control-border", "--maatlog-color-background"): 4.09,
+        ("--maatlog-color-text", "--maatlog-color-background"): 15.55,
+        ("--maatlog-color-muted", "--maatlog-color-background"): 7.24,
+        ("--maatlog-color-link", "--maatlog-color-background"): 6.01,
+        ("--maatlog-color-accent", "--maatlog-color-background"): 5.12,
+        ("--maatlog-code-text", "--maatlog-code-background"): 14.48,
+        ("--maatlog-inline-code-text", "--maatlog-inline-code-background"): 8.88,
+        ("--maatlog-badge-text", "--maatlog-badge-background"): 8.88,
+        ("--maatlog-color-text", "--maatlog-color-surface-hover"): 14.85,
+        ("--maatlog-color-muted", "--maatlog-color-surface-hover"): 6.92,
+        ("--maatlog-color-control-border", "--maatlog-color-background"): 3.91,
     },
     DARK_SELECTOR: {
-        ("--maatlog-color-text", "--maatlog-color-background"): 15.40,
-        ("--maatlog-color-muted", "--maatlog-color-background"): 8.17,
-        ("--maatlog-color-link", "--maatlog-color-background"): 10.08,
-        ("--maatlog-color-accent", "--maatlog-color-background"): 10.72,
-        ("--maatlog-code-text", "--maatlog-code-background"): 15.85,
-        ("--maatlog-color-control-border", "--maatlog-color-background"): 3.97,
+        ("--maatlog-color-text", "--maatlog-color-background"): 15.21,
+        ("--maatlog-color-muted", "--maatlog-color-background"): 8.56,
+        ("--maatlog-color-link", "--maatlog-color-background"): 9.45,
+        ("--maatlog-color-accent", "--maatlog-color-background"): 10.42,
+        ("--maatlog-code-text", "--maatlog-code-background"): 16.36,
+        ("--maatlog-inline-code-text", "--maatlog-inline-code-background"): 10.72,
+        ("--maatlog-badge-text", "--maatlog-badge-background"): 10.72,
+        ("--maatlog-color-text", "--maatlog-color-surface-hover"): 12.72,
+        ("--maatlog-color-muted", "--maatlog-color-surface-hover"): 7.15,
+        ("--maatlog-color-control-border", "--maatlog-color-background"): 5.16,
     },
 }
 
