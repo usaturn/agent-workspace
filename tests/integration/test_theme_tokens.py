@@ -137,9 +137,7 @@ def test_page_and_code_surfaces_use_tokens(make_project: ProjectFactory, theme: 
 
 
 @pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
-def test_inline_code_does_not_reuse_the_block_surface(
-    make_project: ProjectFactory, theme: str
-) -> None:
+def test_inline_code_does_not_reuse_the_block_surface(make_project: ProjectFactory, theme: str) -> None:
     # コードブロックはライトでもダーク地にする。同じトークンを inline code に
     # 使うと本文の途中が黒く抜ける。
     css = _stylesheet(make_project, theme)
@@ -247,9 +245,7 @@ STRUCTURE_TOKENS = (
 
 @pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
 @pytest.mark.parametrize("token", STRUCTURE_TOKENS)
-def test_light_palette_declares_every_structure_token(
-    make_project: ProjectFactory, theme: str, token: str
-) -> None:
+def test_light_palette_declares_every_structure_token(make_project: ProjectFactory, theme: str, token: str) -> None:
     # 半径・影・タイポグラフィはライトの :root で一度だけ定義する。
     # ダーク側で変わるのは影の色（--maatlog-shadow-color）だけ。
     assert token in block_tokens(_stylesheet(make_project, theme), ":root")
@@ -273,9 +269,7 @@ def test_banner_height_is_a_concrete_length(make_project: ProjectFactory, theme:
 
 
 @pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
-def test_shadows_are_built_from_the_shadow_colour_token(
-    make_project: ProjectFactory, theme: str
-) -> None:
+def test_shadows_are_built_from_the_shadow_colour_token(make_project: ProjectFactory, theme: str) -> None:
     # ダークでは影を濃くする。色は 1 トークンに集約しておく。
     tokens = block_tokens(_stylesheet(make_project, theme), ":root")
 
