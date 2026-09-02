@@ -14,6 +14,9 @@ import re
 from pathlib import Path
 
 import pytest
+from conftest import BuildResult, ProjectFactory
+
+from maatlog.errors import MaatlogBuildError
 
 THEMES_ROOT = Path(__file__).resolve().parents[2] / "src" / "maatlog" / "themes"
 BASE_STATIC = THEMES_ROOT / "maatlog-base" / "static"
@@ -156,9 +159,7 @@ def test_both_dark_blocks_declare_the_same_values(palette: str) -> None:
 @pytest.mark.parametrize("palette", PALETTES)
 @pytest.mark.parametrize("selector", [LIGHT_SELECTOR, DARK_ATTRIBUTE_SELECTOR])
 @pytest.mark.parametrize(("foreground", "background", "minimum"), CONTRAST_PAIRS)
-def test_palette_meets_wcag_aa(
-    palette: str, selector: str, foreground: str, background: str, minimum: float
-) -> None:
+def test_palette_meets_wcag_aa(palette: str, selector: str, foreground: str, background: str, minimum: float) -> None:
     tokens = block_tokens(palette_css(palette), selector)
     ratio = contrast_ratio(tokens[foreground], tokens[background])
 
@@ -182,3 +183,75 @@ def test_every_additional_palette_ships_a_stylesheet() -> None:
 def test_the_default_palette_ships_no_stylesheet_of_its_own() -> None:
     # 既定の値をパレットファイルにも書くと二重管理になる。
     assert not (PALETTES_DIR / f"{DEFAULT_PALETTE}.css").exists()
+
+
+_FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures"
+_THEME_FIXTURE_PREFIX = f"import sys\nsys.path.insert(0, {str(_FIXTURES_DIR)!r})\n"
+_THEME_FIXTURE_EXTENSIONS = ("maatlog_theme_fixtures",)
+
+WIRING_PROJECT = {
+    "about.rst": "About\n=====\n\nBody text.\n",
+}
+
+
+def _stylesheet_hrefs(result: BuildResult) -> list[str]:
+    """リンクされたスタイルシートのパス（Sphinx の ``?v=`` は落とす）。"""
+    page = result.html("about.html")
+    return [link["href"].partition("?")[0] for link in page.select("link[rel='stylesheet']") if "href" in link]
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_selected_palette_is_linked_after_the_theme_stylesheet(make_project: ProjectFactory, theme: str) -> None:
+    result = make_project(files=WIRING_PROJECT, theme=theme, config={"maatlog_palette": "neon"}).build()
+    hrefs = _stylesheet_hrefs(result)
+
+    assert result.asset("_static/palettes/neon.css").is_file()
+    assert "_static/palettes/neon.css" in hrefs
+    # 後勝ちでトークンを上書きするため、順序が契約。
+    assert hrefs.index("_static/palettes/neon.css") > hrefs.index("_static/maatlog.css")
+
+
+@pytest.mark.parametrize("palette", [None, "indigo"])
+def test_the_default_palette_links_no_additional_stylesheet(make_project: ProjectFactory, palette: str | None) -> None:
+    # 既定のままのサイトでは、リンクされるスタイルシートが 1 枚増えない。
+    # （Sphinx はテーマの static/ を丸ごとコピーするので、ファイル自体は出る。）
+    config = {} if palette is None else {"maatlog_palette": palette}
+    result = make_project(files=WIRING_PROJECT, config=config).build()
+
+    assert [href for href in _stylesheet_hrefs(result) if "palettes/" in href] == []
+
+
+def test_unknown_palette_fails_the_build(make_project: ProjectFactory) -> None:
+    with pytest.raises(MaatlogBuildError, match="maatlog.theme.palette-unknown") as error:
+        make_project(files=WIRING_PROJECT, config={"maatlog_palette": "sunset"}).build()
+
+    # 利用できる名前を列挙して示す。
+    assert "neon" in (error.value.diagnostics[0].expected or "")
+
+
+def test_palette_unaware_theme_rejects_a_non_default_palette(make_project: ProjectFactory) -> None:
+    with pytest.raises(MaatlogBuildError, match="maatlog.theme.palette-unsupported"):
+        make_project(
+            files=WIRING_PROJECT,
+            theme="standalone",
+            config={"maatlog_palette": "neon"},
+            extensions=_THEME_FIXTURE_EXTENSIONS,
+            conf_py_prefix=_THEME_FIXTURE_PREFIX,
+        ).build()
+
+
+def test_palette_unaware_theme_still_builds_without_a_palette(make_project: ProjectFactory) -> None:
+    # api 1.0 のテーマは何もしなければ従来どおり通る。
+    result = make_project(
+        files=WIRING_PROJECT,
+        theme="standalone",
+        extensions=_THEME_FIXTURE_EXTENSIONS,
+        conf_py_prefix=_THEME_FIXTURE_PREFIX,
+    ).build()
+
+    assert [href for href in _stylesheet_hrefs(result) if "palettes/" in href] == []
+
+
+def test_an_empty_palette_name_fails_the_build(make_project: ProjectFactory) -> None:
+    with pytest.raises(MaatlogBuildError, match="maatlog.config.invalid"):
+        make_project(files=WIRING_PROJECT, config={"maatlog_palette": ""}).build()

@@ -13,7 +13,7 @@ from jinja2 import nodes as jinja_nodes
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from sphinx.application import Sphinx
 
-from .config import PALETTE_NAME_PATTERN
+from .config import PALETTE_NAME_PATTERN, MaatlogConfig
 from .errors import Diagnostic, MaatlogBuildError
 
 MANIFEST_FILENAME: Final = "maatlog-theme.toml"
@@ -521,6 +521,83 @@ def validate_selected_theme(app: Sphinx) -> None:
             inheritance_chain=inheritance_chain,
             theme_api=manifest.api,
         )
+
+
+def resolve_palette(app: Sphinx) -> str | None:
+    """Return the ``_static``-relative palette stylesheet to link, or ``None``.
+
+    ``None`` when the builder is not full HTML, when the selected palette is
+    the theme's default (its values already live in ``static/maatlog.css``),
+    or when neither a palette nor a declaration is present.
+
+    Raises:
+        MaatlogBuildError: with ``maatlog.theme.palette-unsupported`` when a
+            non-default palette is requested from a theme that declares none,
+            or ``maatlog.theme.palette-unknown`` when the name is not offered
+            by the selected theme.
+    """
+    if not is_html_theme_builder(app.builder):
+        return None
+    theme = getattr(app.builder, "theme", None)
+    if theme is None:
+        return None
+    theme_dirs = theme.get_theme_dirs()
+    if not theme_dirs:
+        return None
+
+    requested = MaatlogConfig.from_sphinx(app.config).palette
+    inheritance_chain = tuple(Path(path).name for path in theme_dirs)
+    theme_name = theme.name
+    declaration = resolve_palette_declaration(
+        theme_dirs,
+        theme_name=theme_name,
+        inheritance_chain=inheritance_chain,
+    )
+
+    if declaration is None:
+        if requested is None:
+            return None
+        raise MaatlogBuildError(
+            [
+                Diagnostic(
+                    code="maatlog.theme.palette-unsupported",
+                    message=(
+                        "Selected theme offers no palettes"
+                        + _theme_context_suffix(
+                            inheritance_chain=inheritance_chain,
+                            core_api=CORE_THEME_API,
+                        )
+                    ),
+                    source=theme_name,
+                    field="maatlog_palette",
+                    value=requested,
+                    expected="no maatlog_palette, or a theme declaring palettes",
+                )
+            ]
+        )
+
+    if requested is None or requested == declaration.default_palette:
+        return None
+    if requested not in declaration.palettes:
+        raise MaatlogBuildError(
+            [
+                Diagnostic(
+                    code="maatlog.theme.palette-unknown",
+                    message=(
+                        f"Selected theme does not offer the palette {requested!r}"
+                        + _theme_context_suffix(
+                            inheritance_chain=inheritance_chain,
+                            core_api=CORE_THEME_API,
+                        )
+                    ),
+                    source=theme_name,
+                    field="maatlog_palette",
+                    value=requested,
+                    expected=", ".join(declaration.palettes),
+                )
+            ]
+        )
+    return f"palettes/{requested}.css"
 
 
 def _jinja_environment(app: Sphinx) -> Environment | None:
