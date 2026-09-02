@@ -81,4 +81,3 @@ def test_toc_scrollspy_is_progressive_enhancement(make_project: ProjectFactory, 
     script = result.asset("_static/maatlog.js").read_text(encoding="utf-8")
 
     assert 'typeof IntersectionObserver !== "function"' in script
-

@@ -8,7 +8,7 @@ MaatLog のテーマは Sphinx の HTML テーマに小さな契約を加えた�
 API バージョン
 --------------
 
-Theme API の現在のバージョンは **1.3** です。``api = "1.0"`` を宣言するテーマは
+Theme API の現在のバージョンは **1.4** です。``api = "1.0"`` を宣言するテーマは
 引き続き受理されます。
 
 開発が安定するまでの間、Theme API の更新は下位互換しない破壊的変更です。
@@ -21,7 +21,7 @@ Theme API の現在のバージョンは **1.3** です。``api = "1.0"`` を宣
 
 コアはメジャー ``1`` を実装するテーマを受け入れます。テーマがコアの提供するマイナー
 より高いバージョンを要求する場合、検証は失敗します。
-現在の 1.3 コアは 1.0 / 1.1 / 1.2 テーマを受理しますが、次の Theme API 更新が
+現在の 1.4 コアは 1.0 / 1.1 / 1.2 / 1.3 テーマを受理しますが、次の Theme API 更新が
 同じ約束を引き継ぐとは限りません。
 
 1.0 から 1.1 で追加された任意の契約:
@@ -81,8 +81,30 @@ Theme API の現在のバージョンは **1.3** です。``api = "1.0"`` を宣
 * 任意コンポーネント ``maatlog/components/theme-toggle.html`` （後述）
 * テンプレートコンテキスト ``maatlog.version``
 
+1.3 から 1.4 で追加された任意の契約:
+
+* **任意キー** — ``TaxonomyItemView.is_current``。そのページが当該分類の
+  アーカイブ（ページ送りを含む）のとき ``True`` になります
+* **任意テンプレート** — ``maatlog/components/search.html``
+* **任意クラス** — ``.maatlog-search``、``.maatlog-search-input``、
+  ``.maatlog-taxonomy-list``、``.maatlog-taxonomy-item``、
+  ``.maatlog-taxonomy-label``、``.maatlog-taxonomy-count``
+* **任意 CSS カスタムプロパティ** — ``--maatlog-sticky-top``
+  （``calc(--maatlog-banner-height + --maatlog-space-md)``。sticky なヘッダの
+  下端であり、``.maatlog-nav`` と ``.maatlog-toc`` の ``top`` と ``max-height``
+  はこの値から計算します）
+* **挙動の変更** — ``maatlog/components/banner.html`` は Sphinx の
+  ``searchbox.html`` を include しなくなり、``maatlog/components/search.html``
+  を include します。``.maatlog-banner-search`` ラッパは残るため、クラス名に
+  よる契約は変わりません。``<h3 id="searchlabel">`` と送信ボタンと
+  ``#searchbox`` のインライン script は出力されなくなります
+* **挙動の変更** — ``.maatlog-banner`` は ``position: sticky`` になります
+* **テーマ JavaScript** — ``.maatlog-toc-headings`` 内のページ内リンクのうち、
+  読者が見ている見出しに対応するものへ ``aria-current="true"`` を付け替えます。
+  ``IntersectionObserver`` が無い環境では何もしません
+
 必須テンプレートと必須ブロックは 1.0 から変わっていません。``api = "1.0"``、
-``api = "1.1"``、``api = "1.2"`` を宣言するテーマは引き続き検証を通ります。ただし
+``api = "1.1"``、``api = "1.2"``、``api = "1.3"`` を宣言するテーマは引き続き検証を通ります。ただし
 ``implementation = "inherits-base"`` のテーマは、宣言する API に関わらず
 ``maatlog-base`` の新しいページ外枠・配色トークン・テーマ JavaScript を継承します。
 描画結果は以前のマイナーと同じにはならず、下記「``maatlog_sidebar`` ブロックの位置」の
@@ -237,6 +259,8 @@ Theme API 1.2 から、``maatlog/components/sidebar.html`` の出力はレイア
   アーカイブルートの 1 ページ目が引き受け、その ``is_home`` が真になります
 * ``maatlog/components/post-grid.html`` — featured グリッドと通常カード一覧。
   ``cards`` と任意の ``featured_count`` を受け取り、``maatlog`` 名前空間は読みません
+* ``maatlog/components/search.html`` — 検索フォーム。``banner.html`` から
+  ``include`` されます
 * ``maatlog/components/theme-toggle.html`` — バナーのテーマ切替ボタン。
   ``banner.html`` から ``include`` されます。差し替えるテーマは、自身の
   テンプレートディレクトリに同名ファイルを置いてください。
@@ -293,7 +317,7 @@ MaatLog のすべてのテンプレートは、トップレベルの ``maatlog``
 
 ::
 
-    maatlog.api_version   # "1.3"
+    maatlog.api_version   # "1.4"
     maatlog.version       # MaatLog ディストリビューションのバージョン（例 "0.1.0"）
     maatlog.page_kind     # "post" | "archive" | "home" | "normal"
     maatlog.post          # PostView | None
@@ -320,6 +344,12 @@ MaatLog のすべてのテンプレートは、トップレベルの ``maatlog``
 **PostTaxonomiesView** のフィールドは ``tags``、``categories``、``authors``
 で、各要素は **TaxonomyLinkView** （``id``、``label``、``url``）です。``url`` は
 解決できないとき空文字になるので、テーマは ``{% if link.url %}`` で出し分けます。
+
+**TaxonomyNavigationView** のフィールドは ``tags``、``categories``、``authors``
+で、各要素は **TaxonomyView** （``id``、``label``、``items``）です。``items`` の
+各要素は **TaxonomyItemView** （``id``、``label``、``url``、``count``、``is_current``）
+です。``is_current`` はそのページが当該分類のアーカイブ（ページ送りを含む）のとき
+``True`` になります。
 
 **ArchiveView** のフィールド: ``kind``、``id``、``label``、``docname``、
 ``page_number``、``total_posts``、``is_home``。サイト全体のリストでは ``kind`` が
@@ -359,8 +389,11 @@ MaatLog のすべてのテンプレートは、トップレベルの ``maatlog``
 * ``.maatlog-post-list-heading`` — featured の下に続く一覧の見出し
 * ``.maatlog-pagination-more`` — 次ページへの文章による導線
 * ``.maatlog-taxonomy-more``、``.maatlog-taxonomy-year`` — サイドバーの折り畳み
+* ``.maatlog-taxonomy-list``、``.maatlog-taxonomy-item``、``.maatlog-taxonomy-label``、
+  ``.maatlog-taxonomy-count`` — サイドバーのタクソノミー一覧と項目
 * ``.maatlog-taxonomy-link`` — 投稿・カードのタクソノミーリンク（または URL が
   空のときの ``span``）
+* ``.maatlog-search``、``.maatlog-search-input`` — 検索フォームと検索入力欄
 * ``.maatlog-home-intro`` — ホームのユーザ本文
 * ``.maatlog-home-archive-link`` — ホーム末尾からアーカイブルートへの導線
 * ``.maatlog-banner-actions`` — バナー右側の操作領域（検索欄とテーマ切替）
@@ -374,7 +407,7 @@ MaatLog のすべてのテンプレートは、トップレベルの ``maatlog``
 ~~~~~~~~~~~~~~~~~
 
 Theme API 1.3 から、``maatlog-base`` は ``static/maatlog.js`` を同梱し、
-``layout.html`` の ``scripts`` ブロックから **head 内で同期読み込み**します
+``layout.html`` の ``scripts`` ブロックから **head 内で同期読み込み** します
 （``defer`` や ``type="module"`` を付けると初期描画前に間に合いません）。
 
 このスクリプトは次を行います。
@@ -412,6 +445,7 @@ CSS カスタムプロパティ
   ``--maatlog-color-control-border``
 * ``--maatlog-code-background``、``--maatlog-code-text``、``--maatlog-code-border``
 * ``--maatlog-card-background``、``--maatlog-banner-background``
+* ``--maatlog-sticky-top``
 
 テーマは使用箇所でフォールバックを用意するべきです。名前付きプロパティの意味は、
 同一メジャー API バージョン内では変わりません。

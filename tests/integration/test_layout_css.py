@@ -526,4 +526,3 @@ def test_default_toc_active_heading_is_marked_with_a_rule(make_project: ProjectF
     assert "color: var(--maatlog-color-primary)" in rule
     assert "border-left-color: var(--maatlog-color-primary)" in rule
     assert "font-weight: 600" in rule
-
