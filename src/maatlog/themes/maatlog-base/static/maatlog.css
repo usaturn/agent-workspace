@@ -447,6 +447,12 @@ a {
   margin: 0;
 }
 
+.maatlog-toc-headings ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
 /* The banner toggle only exists when the theme runtime ran. Hiding it by
    default keeps readers without JavaScript from seeing a dead control, and
    flipping it on from a class set in <head> avoids a layout shift. */

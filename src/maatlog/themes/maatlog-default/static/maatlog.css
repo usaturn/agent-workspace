@@ -443,6 +443,7 @@ a:focus-visible,
 button:focus-visible,
 .maatlog-search-input:focus-visible,
 .maatlog-taxonomy-item:focus-visible,
+.maatlog-toc-headings a:focus-visible,
 .maatlog-pagination a:focus-visible,
 .maatlog-sidebar a:focus-visible,
 .maatlog-post-meta a:focus-visible,
@@ -747,6 +748,56 @@ img {
 .maatlog-toc-posts li {
   margin-bottom: var(--maatlog-space-xs, 0.25rem);
 }
+
+/* 右 TOC。Main content より小さく静かに。Card にも Border 囲みにもしない。 */
+.maatlog-toc h2 {
+  margin: 0 0 var(--maatlog-space-xs);
+  color: var(--maatlog-color-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* stylelint-disable no-descending-specificity -- TOC selectors have different specificity from earlier shell and nav rules. */
+.maatlog-toc-headings ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+/* 階層は 1 段だけ字下げする。深くすると幅 13.5rem に収まらない。 */
+.maatlog-toc-headings ul ul {
+  padding-inline-start: var(--maatlog-space-md);
+}
+
+/* border-left は常に 2px 確保しておく。active 時に横へずれない。 */
+.maatlog-toc-headings a,
+.maatlog-toc-posts a {
+  display: block;
+  padding: 0.1875rem 0 0.1875rem var(--maatlog-space-sm);
+  border-left: 2px solid transparent;
+  color: var(--maatlog-color-muted);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  transition: color var(--maatlog-motion-fast) ease;
+}
+
+.maatlog-toc-headings a:hover,
+.maatlog-toc-headings a:focus-visible,
+.maatlog-toc-posts a:hover,
+.maatlog-toc-posts a:focus-visible {
+  color: var(--maatlog-color-primary);
+}
+
+.maatlog-toc-headings a[aria-current="true"] {
+  border-left-color: var(--maatlog-color-primary);
+  color: var(--maatlog-color-primary);
+  font-weight: 600;
+}
+/* stylelint-enable no-descending-specificity */
 
 /* Medium: the page TOC moves above the content; without one, nothing changes. */
 @media (width <= 64rem) {

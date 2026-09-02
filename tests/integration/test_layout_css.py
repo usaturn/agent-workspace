@@ -494,3 +494,36 @@ def test_default_nav_toctree_has_no_bullets(make_project: ProjectFactory) -> Non
     css = _stylesheet(make_project, "maatlog-default")
 
     assert "list-style: none" in _css_rule(css, ".maatlog-nav-toctree ul")
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_toc_headings_have_no_bullets(make_project: ProjectFactory, theme: str) -> None:
+    assert "list-style: none" in _css_rule(_stylesheet(make_project, theme), ".maatlog-toc-headings ul")
+
+
+def test_default_toc_links_are_quiet_and_undecorated(make_project: ProjectFactory) -> None:
+    # Issue #95: 本文より小さく、既定は muted、下線は出さない。
+    # ``.maatlog-toc-headings a`` とのグループなので、後ろ側のセレクタで引く。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-toc-posts a")
+
+    assert "text-decoration: none" in rule
+    assert "color: var(--maatlog-color-muted)" in rule
+    assert "font-size: 0.8125rem" in rule
+    assert "border-left: 2px solid transparent" in rule
+
+
+def test_default_toc_depth_is_one_indent_step(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "padding-inline-start: var(--maatlog-space-md)" in _css_rule(css, ".maatlog-toc-headings ul ul")
+
+
+def test_default_toc_active_heading_is_marked_with_a_rule(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, '.maatlog-toc-headings a[aria-current="true"]')
+
+    assert "color: var(--maatlog-color-primary)" in rule
+    assert "border-left-color: var(--maatlog-color-primary)" in rule
+    assert "font-weight: 600" in rule
+
