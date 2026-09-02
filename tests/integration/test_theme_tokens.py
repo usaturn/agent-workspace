@@ -64,6 +64,26 @@ def block_declaration(css: str, selector: str, prop: str) -> str | None:
     return None
 
 
+def _css_rule_body(css: str, selector: str) -> str:
+    """``selector`` の宣言ブロック本体を返す。"""
+    start = css.index(f"{selector} {{")
+    return css[css.index("{", start) + 1 : css.index("}", start)]
+
+
+def _balanced_block(css: str, start: int) -> str:
+    """``start`` から始まる、波括弧の対応が取れたブロック全体を返す。"""
+    depth = 0
+    for index in range(css.index("{", start), len(css)):
+        if css[index] == "{":
+            depth += 1
+        elif css[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return css[start : index + 1]
+    msg = "unbalanced block"
+    raise AssertionError(msg)
+
+
 @pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
 @pytest.mark.parametrize("token", COLOR_TOKENS)
 def test_light_palette_declares_every_color_token(make_project: ProjectFactory, theme: str, token: str) -> None:
@@ -150,14 +170,50 @@ def test_components_never_hard_code_a_colour(make_project: ProjectFactory, theme
     assert _colour_literals_outside_tokens(_stylesheet(make_project, theme)) == []
 
 
+PALETTE_SELECTORS = (":root", DARK_MEDIA_SELECTOR, DARK_ATTRIBUTE_SELECTOR)
+
+
 @pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
-def test_theme_switching_declares_no_transition(make_project: ProjectFactory, theme: str) -> None:
-    # トランジションを足すと prefers-reduced-motion への分岐が必要になる。
-    # 切替は一瞬で終わらせ、モーション設定に一切干渉しない。
+def test_palette_blocks_declare_no_motion(make_project: ProjectFactory, theme: str) -> None:
+    # 配色の切替は一瞬で終わらせる。パレットブロックにトランジションを足すと
+    # ライト／ダークの切替がにじみ、モーション設定への分岐も必要になる。
     css = _stylesheet(make_project, theme)
 
-    assert "transition" not in css
-    assert "animation" not in css
+    for selector in PALETTE_SELECTORS:
+        start = css.index(f"{selector} {{")
+        body = css[css.index("{", start) + 1 : css.index("}", start)]
+        assert "transition" not in body, selector
+        assert "animation" not in body, selector
+
+    body_rule = _css_rule_body(css, "body")
+    assert "transition" not in body_rule
+    assert "animation" not in body_rule
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_motion_is_cancelled_for_reduced_motion(make_project: ProjectFactory, theme: str) -> None:
+    # モーションを 1 つでも宣言するなら、必ず打ち消しを併せて出荷する。
+    css = _stylesheet(make_project, theme)
+    if "transition" not in css:
+        pytest.skip("this theme declares no motion")
+
+    marker = "@media (prefers-reduced-motion: reduce) {"
+    assert marker in css
+    block = _balanced_block(css, css.index(marker))
+    assert "transition: none" in block
+    assert "transform: none" in block
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_motion_uses_only_the_duration_token(make_project: ProjectFactory, theme: str) -> None:
+    # 継続時間を各所に直書きすると、あとから一括で調整できなくなる。
+    css = re.sub(r"/\*.*?\*/", "", _stylesheet(make_project, theme), flags=re.DOTALL)
+
+    for declaration in re.findall(r"transition:[^;}]*", css):
+        if "none" in declaration:
+            continue
+        assert "var(--maatlog-motion-fast)" in declaration, declaration
+        assert not re.search(r"\d+m?s\b", declaration), declaration
 
 
 STRUCTURE_TOKENS = (

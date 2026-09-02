@@ -320,6 +320,7 @@ body {
   padding: var(--maatlog-space-md, 1rem);
   margin-bottom: var(--maatlog-space-md, 1rem);
   overflow-wrap: anywhere;
+  transition: border-color var(--maatlog-motion-fast) ease;
 }
 
 .maatlog-post-featured {
@@ -700,4 +701,16 @@ img {
   block-size: 1px;
   inline-size: 1px;
   white-space: nowrap;
+}
+
+/* Motion is decoration here: every transition is a hover affordance, so the
+   reduced-motion reader loses nothing by having them all switched off. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    transform: none !important;
+    animation: none !important;
+  }
 }
