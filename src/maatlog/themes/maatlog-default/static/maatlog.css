@@ -972,6 +972,54 @@ img {
   line-height: 1.5;
 }
 
+.maatlog-layout-main blockquote {
+  margin: var(--maatlog-space-lg, 2rem) 0;
+  padding: var(--maatlog-space-md, 1rem) var(--maatlog-space-lg, 2rem);
+  border-left: 3px solid var(--maatlog-color-accent, #0e7490);
+  border-radius: 0 var(--maatlog-radius-md, 0.75rem) var(--maatlog-radius-md, 0.75rem) 0;
+  background: var(--maatlog-color-surface, #fff);
+  color: var(--maatlog-color-text, #172033);
+  font-style: normal;
+}
+
+/* docutils wraps blockquote content in a <div>; the last block is two levels down. */
+.maatlog-layout-main blockquote > :last-child,
+.maatlog-layout-main blockquote > div > :last-child {
+  margin-bottom: 0;
+}
+
+/* Two accents, not eight: informational uses the link colour, cautionary uses
+   the accent colour. Sphinx' own admonition classes map onto those two. */
+.maatlog-layout-main .admonition {
+  margin: var(--maatlog-space-lg, 2rem) 0;
+  padding: var(--maatlog-space-md, 1rem);
+  border: 1px solid var(--maatlog-color-border, #e2e8f0);
+  border-left: 3px solid var(--maatlog-color-link, #4f46e5);
+  border-radius: var(--maatlog-radius-md, 0.75rem);
+  background: var(--maatlog-color-surface, #fff);
+}
+
+/* Sphinx emits the title as a <p>, so it needs to be told to read as a label. */
+.maatlog-layout-main .admonition > .admonition-title {
+  margin: 0 0 var(--maatlog-space-sm, 0.5rem);
+  color: var(--maatlog-color-muted, #475569);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.maatlog-layout-main .admonition > :last-child {
+  margin-bottom: 0;
+}
+
+.maatlog-layout-main .admonition.warning,
+.maatlog-layout-main .admonition.caution,
+.maatlog-layout-main .admonition.danger,
+.maatlog-layout-main .admonition.attention {
+  border-left-color: var(--maatlog-color-accent, #0e7490);
+}
+
 .maatlog-toc {
   grid-area: toc;
   box-sizing: border-box;

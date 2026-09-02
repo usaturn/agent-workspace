@@ -854,3 +854,39 @@ def test_default_table_header_sits_on_a_quiet_surface(make_project: ProjectFacto
     assert "text-align: left" in rule
 
 
+def test_default_blockquote_uses_an_accent_rule(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-layout-main blockquote")
+
+    assert "border-left: 3px solid var(--maatlog-color-accent" in rule
+    assert "background: var(--maatlog-color-surface" in rule
+
+
+def test_default_blockquote_reaches_through_the_docutils_div(make_project: ProjectFactory) -> None:
+    # docutils は blockquote の中に <div> を挟む。最終要素は 2 段下にいる。
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert ".maatlog-layout-main blockquote > div > :last-child" in css
+
+
+def test_default_admonitions_use_two_accents_only(make_project: ProjectFactory) -> None:
+    # 種別ごとに色を増やすと、技術記事の中で admonition だけが騒がしくなる。
+    css = _stylesheet(make_project, "maatlog-default")
+    base = _css_rule(css, ".maatlog-layout-main .admonition")
+    caution = _css_rule(css, ".maatlog-layout-main .admonition.attention")
+
+    assert "border-left: 3px solid var(--maatlog-color-link" in base
+    assert "border-radius: var(--maatlog-radius-md" in base
+    assert "border-left-color: var(--maatlog-color-accent" in caution
+
+
+def test_default_admonition_title_reads_as_a_label(make_project: ProjectFactory) -> None:
+    # Sphinx の admonition-title は <p> なので、見出しに見える指定を自前で当てる。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-layout-main .admonition > .admonition-title")
+
+    assert "text-transform: uppercase" in rule
+    assert "font-weight: 700" in rule
+
+
+
