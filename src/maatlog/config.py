@@ -34,6 +34,9 @@ CONFIG_VALUES = {
 
 TAXONOMY_KEY_PATTERN = re_compile(r"[a-z0-9][a-z0-9._-]*\Z")
 
+# パレット名はテーマの static/palettes/<name>.css というパス片になる。
+PALETTE_NAME_PATTERN = re_compile(r"[a-z0-9][a-z0-9-]*\Z")
+
 
 class MaatlogConfig(BaseModel):
     model_config = ConfigDict(
