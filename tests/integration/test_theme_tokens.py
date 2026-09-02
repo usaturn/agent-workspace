@@ -137,6 +137,20 @@ def test_page_and_code_surfaces_use_tokens(make_project: ProjectFactory, theme: 
 
 
 @pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_inline_code_does_not_reuse_the_block_surface(
+    make_project: ProjectFactory, theme: str
+) -> None:
+    # コードブロックはライトでもダーク地にする。同じトークンを inline code に
+    # 使うと本文の途中が黒く抜ける。
+    css = _stylesheet(make_project, theme)
+    rule = _css_rule_body(css, ".maatlog-layout-main code")
+
+    assert "var(--maatlog-inline-code-background" in rule
+    assert "var(--maatlog-inline-code-text" in rule
+    assert "var(--maatlog-code-background" not in rule
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
 def test_pygments_ships_a_light_and_a_dark_stylesheet(make_project: ProjectFactory, theme: str) -> None:
     result = make_project(files=TOKEN_PROJECT, theme=theme).build()
 

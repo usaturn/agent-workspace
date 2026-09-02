@@ -376,15 +376,20 @@ a {
 .maatlog-layout-main pre {
   max-width: 100%;
   overflow: auto hidden;
-  background: var(--maatlog-code-background, #f2f4f7);
-  color: var(--maatlog-code-text, #1a1d23);
-  border: 1px solid var(--maatlog-code-border, #d5d9e0);
-  padding: var(--maatlog-space-sm, 0.5rem) var(--maatlog-space-md, 1rem);
+  background: var(--maatlog-code-background, #0f172a);
+  color: var(--maatlog-code-text, #e2e8f0);
+  border: 1px solid var(--maatlog-code-border, #1e293b);
+  border-radius: var(--maatlog-radius-md, 0.75rem);
+  padding: var(--maatlog-space-md, 1rem);
+  font-family: var(--maatlog-font-mono, monospace);
+  line-height: 1.6;
 }
 
 .maatlog-layout-main .highlight {
+  position: relative;
   overflow-x: auto;
-  background: var(--maatlog-code-background, #f2f4f7);
+  border-radius: var(--maatlog-radius-md, 0.75rem);
+  background: var(--maatlog-code-background, #0f172a);
 }
 
 /* Pygments ships its own ``.highlight`` ground; the theme owns the surface. */
@@ -394,8 +399,12 @@ a {
 }
 
 .maatlog-layout-main code {
-  background: var(--maatlog-code-background, #f2f4f7);
-  color: var(--maatlog-code-text, #1a1d23);
+  background: var(--maatlog-inline-code-background, #eef2ff);
+  color: var(--maatlog-inline-code-text, #3730a3);
+  padding: 0.1em 0.35em;
+  border-radius: var(--maatlog-radius-sm, 0.5rem);
+  font-family: var(--maatlog-font-mono, monospace);
+  font-size: 0.9em;
 }
 
 .maatlog-layout-main .highlight code {
