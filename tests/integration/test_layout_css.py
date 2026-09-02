@@ -325,3 +325,28 @@ def test_narrow_breakpoint_keeps_post_containers_inside_main(
     rule = _css_rule(block, ".maatlog-archive")
 
     assert "max-width: 100%;" in rule
+
+
+def test_default_sets_the_blog_font_stack_on_the_body(make_project: ProjectFactory) -> None:
+    # basic テーマ由来のブラウザ既定フォントを、ブログ向けのスタックで置き換える。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, "body")
+
+    assert "font-family: var(--maatlog-font-sans" in rule
+
+
+def test_default_post_body_fills_main_but_caps_prose_line_length(
+    make_project: ProjectFactory,
+) -> None:
+    # コンテナは main いっぱい（既存の幅契約）。行長は子要素側で抑える。
+    css = _stylesheet(make_project, "maatlog-default")
+    container = _css_rule(css, ".maatlog-post-body")
+
+    assert "width: 100%;" in container
+    assert "max-width: none;" in container
+    assert "line-height: 1.8" in container
+
+    # prettier が :is() の中を折り返しても壊れないよう、開き括弧までで探す。
+    start = css.index(".maatlog-post-body > :is(")
+    prose = css[start : css.index("}", start)]
+    assert "max-width: var(--maatlog-content-width" in prose
