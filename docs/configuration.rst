@@ -24,11 +24,11 @@
      - ``dict[str, str] | None``
      - ``None``
      - ``env``
-   * - ``maatlog_categories``
+   * -  ``maatlog_categories``
      - ``dict[str, str] | None``
      - ``None``
      - ``env``
-   * - ``maatlog_authors``
+   * -  ``maatlog_authors``
      - ``dict[str, str] | None``
      - ``None``
      - ``env``
@@ -104,7 +104,7 @@
 ``"indigo"`` のような
 リテラルを既定にしないのは、既定名の異なる第三者テーマと食い違うためです
 
-公式テーマ（``maatlog-base`` / ``maatlog-default``）が提供するのは ``indigo`` （既定）、
+公式テーマ（ ``maatlog-base`` / ``maatlog-default``）が提供するのは ``indigo`` （既定）、
 ``github``、 ``solarized``、 ``nord``、 ``neon`` の 5 種です。
 読者に見えるのは従来どおり
 ライト／ダークのトグルだけで、パレットはビルド時に固定されます
