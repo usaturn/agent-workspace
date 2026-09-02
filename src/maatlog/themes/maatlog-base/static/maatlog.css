@@ -113,8 +113,10 @@ body {
   color: var(--maatlog-color-text, #1a1d23);
 }
 
-.maatlog-post,
-.maatlog-archive {
+/* 要素型で絞る。``{maatlog:post}`` などのロールが出すインライン
+   <code class="xref maatlog maatlog-post"> がこのルールを拾わないようにする。 */
+article.maatlog-post,
+section.maatlog-archive {
   max-width: var(--maatlog-content-width, 42rem);
   margin: 0 auto;
   color: var(--maatlog-color-text, #1a1d23);

@@ -26,3 +26,25 @@ than the theme tokens, so the acceptance site needs a block to render.
 def greet(name: str) -> str:
     return f"Hello, {name}"
 ```
+
+## Reference table
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `maatlog_timezone` | `str` | `"UTC"` | Build-time timezone for publication boundaries. |
+| `maatlog_tags` | `dict[str, str]` | `{}` | Tag identifier to display label. |
+| `maatlog_categories` | `dict[str, str]` | `{}` | Category identifier to display label. |
+| `maatlog_authors` | `dict[str, str]` | `{}` | Author identifier to display label. |
+
+## Quoted guidance
+
+> A theme that renders documentation well does not automatically render a blog
+> well. The reading posture is different.
+
+```{note}
+Design tokens are the contract. Components read them; they never hard-code a colour.
+```
+
+```{warning}
+Changing a token name is a breaking change for every theme that inherits the base.
+```

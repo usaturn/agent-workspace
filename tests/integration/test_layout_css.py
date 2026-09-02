@@ -484,7 +484,7 @@ def test_default_taxonomy_hover_and_focus_share_one_surface(make_project: Projec
 
     assert (
         ".maatlog-taxonomy-item:hover, .maatlog-taxonomy-item:focus-visible "
-        "{ background: var(--maatlog-color-surface-hover); }"
+        "{ background: var(--maatlog-color-surface-hover); color: var(--maatlog-color-text); }"
     ) in css
 
 
@@ -824,3 +824,136 @@ def test_editorial_header_classes_exist_in_both_themes(make_project: ProjectFact
 
     for selector in (".maatlog-post-eyebrow", ".maatlog-post-tagline", ".maatlog-post-hero-image"):
         assert f"{selector} {{" in css, selector
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_article_container_rules_are_scoped_by_element(make_project: ProjectFactory, theme: str) -> None:
+    # ``{maatlog:post}`` ロールは <code class="xref maatlog maatlog-post"> を出す。
+    # 記事コンテナのルールを裸のクラスで書くと、インライン参照が grid の箱になる。
+    css = _stylesheet(make_project, theme)
+
+    assert "article.maatlog-post,\nsection.maatlog-archive {" in css
+    assert "\n.maatlog-post,\n.maatlog-archive {" not in css
+
+
+def test_default_tables_scroll_inside_themselves(make_project: ProjectFactory) -> None:
+    # Sphinx は table にラッパを出さない。table 自身をスクロールコンテナにする。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-layout-main table.docutils")
+
+    assert "display: block" in rule
+    assert "overflow-x: auto" in rule
+    assert "max-width: 100%" in rule
+
+
+def test_default_table_header_sits_on_a_quiet_surface(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-layout-main table.docutils th")
+
+    assert "background: var(--maatlog-color-surface-hover" in rule
+    assert "text-align: left" in rule
+
+
+def test_default_blockquote_uses_an_accent_rule(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-layout-main blockquote")
+
+    assert "border-left: 3px solid var(--maatlog-color-accent" in rule
+    assert "background: var(--maatlog-color-surface" in rule
+
+
+def test_default_blockquote_reaches_through_the_docutils_div(make_project: ProjectFactory) -> None:
+    # docutils は blockquote の中に <div> を挟む。最終要素は 2 段下にいる。
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert ".maatlog-layout-main blockquote > div > :last-child" in css
+
+
+def test_default_admonitions_use_two_accents_only(make_project: ProjectFactory) -> None:
+    # 種別ごとに色を増やすと、技術記事の中で admonition だけが騒がしくなる。
+    css = _stylesheet(make_project, "maatlog-default")
+    base = _css_rule(css, ".maatlog-layout-main .admonition")
+    caution = _css_rule(css, ".maatlog-layout-main .admonition.attention")
+
+    assert "border-left: 3px solid var(--maatlog-color-link" in base
+    assert "border-radius: var(--maatlog-radius-md" in base
+    assert "border-left-color: var(--maatlog-color-accent" in caution
+
+
+def test_default_admonition_title_reads_as_a_label(make_project: ProjectFactory) -> None:
+    # Sphinx の admonition-title は <p> なので、見出しに見える指定を自前で当てる。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-layout-main .admonition > .admonition-title")
+
+    assert "text-transform: uppercase" in rule
+    assert "font-weight: 700" in rule
+
+
+def test_default_headerlink_is_hidden_until_wanted(make_project: ProjectFactory) -> None:
+    # ¶ を常時出すとドキュメントテーマの顔になる。display: none にはしない
+    # ——キーボードから到達できなくなるため、opacity で退かせる。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-layout-main a.headerlink")
+
+    assert "opacity: 0" in rule
+    assert "display: none" not in rule
+
+
+def test_default_headerlink_returns_on_hover_and_focus(make_project: ProjectFactory) -> None:
+    # hover だけにするとキーボード利用者に見えない。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-layout-main a.headerlink:focus-visible")
+
+    assert "opacity: 1" in rule
+    assert ":hover > a.headerlink" in css
+    assert ":is(h1, h2, h3, h4, h5, h6, dt, caption, figcaption):hover > a.headerlink" in css
+
+
+def test_default_nav_links_are_as_quiet_as_the_toc(make_project: ProjectFactory) -> None:
+    # 左 nav だけ本文と同色だと、両サイドバーの強さが揃わない。
+    css = _stylesheet(make_project, "maatlog-default")
+    toctree = _css_rule(css, ".maatlog-nav-toctree a")
+    taxonomy = _css_rule(css, ".maatlog-taxonomy-item")
+
+    assert "color: var(--maatlog-color-muted)" in toctree
+    assert "color: var(--maatlog-color-muted)" in taxonomy
+
+
+def test_default_nav_links_recover_on_hover(make_project: ProjectFactory) -> None:
+    # 平常時を muted に落としたぶん、hover / focus では本文色まで戻す。
+    css = _stylesheet(make_project, "maatlog-default")
+    toctree = _css_rule(css, ".maatlog-nav-toctree a:focus-visible")
+    taxonomy = _css_rule(css, ".maatlog-taxonomy-item:focus-visible")
+
+    assert "color: var(--maatlog-color-text)" in toctree
+    assert "color: var(--maatlog-color-text)" in taxonomy
+
+
+def test_default_sidebars_use_a_thin_scrollbar(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "scrollbar-width: thin" in _css_rule(css, ".maatlog-nav,\n.maatlog-toc")
+
+
+def test_default_sidebar_feed_links_have_no_bullets(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert "list-style: none" in _css_rule(css, ".maatlog-sidebar .maatlog-feed-links")
+
+
+def test_default_normal_page_prose_is_capped(make_project: ProjectFactory) -> None:
+    # コンテナは main いっぱい（既存契約）。行長はテキスト要素側で抑える。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-layout-page-normal .body :is(p, ul, ol, dl, blockquote)")
+
+    assert "max-width: var(--maatlog-content-width" in rule
+
+
+def test_default_normal_page_headings_stay_full_width(make_project: ProjectFactory) -> None:
+    # 通常ページの見出しは目次的な役割が強い。幅を切ると表や図とくい違う。
+    # test_wide_content_fills_the_main_column が h1 の全幅を実ブラウザで固定している。
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-layout-page-normal .body :is(p, ul, ol, dl, blockquote)")
+
+    assert "h1" not in rule
+    assert "h2" not in rule

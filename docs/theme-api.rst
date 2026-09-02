@@ -395,6 +395,12 @@ MaatLog のすべてのテンプレートは、トップレベルの ``maatlog``
 ``.maatlog-archive``、``.maatlog-pagination``、``.maatlog-sidebar``、
 ``.maatlog-external-link``、``.maatlog-feed-link`` が含まれます。
 
+記事コンテナは ``<article class="maatlog-post">``、アーカイブコンテナは
+``<section class="maatlog-archive">`` として出力します。公式テーマの CSS は
+要素型を含めてセレクタを書いており、これは ``maatlog`` ドメインのロールが出す
+インライン ``<code class="xref maatlog maatlog-post">`` と区別するためです。
+カスタムテーマが別の要素で出した場合、公式テーマのレイアウト規則は適用されません。
+
 コンポーネントのルート要素は
 ``data-maatlog-component="post|post-card|archive|pagination|sidebar|feed-links"``
 を公開します。MaatLog のコアは必須の JavaScript を同梱しません。データ属性は

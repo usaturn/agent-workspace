@@ -117,9 +117,10 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* The sidebar now lives in the layout's left column, so the body is one column. */
-.maatlog-post,
-.maatlog-archive {
+/* The sidebar now lives in the layout's left column, so the body is one column.
+   要素型で絞る理由は maatlog-base 側のコメントと同じ。 */
+article.maatlog-post,
+section.maatlog-archive {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas:
@@ -317,6 +318,19 @@ body {
   margin-inline: 0;
 }
 
+/* 記事本文と同じ方針を通常ページにも当てる。コンテナの max-width: none は
+   既存契約なので触らず、テキスト要素側で行長を抑える。table / .highlight /
+   img / figure は対象外なので main 幅いっぱいを使える。見出しも対象外
+   ——通常ページの見出しは目次的な役割が強く、幅を切ると図とくい違う。 */
+.maatlog-layout-page-normal .body :is(p, ul, ol, dl, blockquote) {
+  max-width: var(--maatlog-content-width, 42rem);
+}
+
+/* maatlog:post-list の中のカードは自分の幅を持つ。行長キャップを持ち込まない。 */
+.maatlog-layout-page-normal .body .maatlog-post-list :is(p, ul, ol, dl) {
+  max-width: none;
+}
+
 .maatlog-layout-page-home .body,
 .maatlog-layout-page-archive .body,
 .maatlog-layout-page-post .body {
@@ -368,6 +382,13 @@ body {
   min-width: 0;
 }
 
+/* Sidebar の feed 一覧も Navigation UI の一部。素の黒丸を出さない。 */
+.maatlog-sidebar .maatlog-feed-links {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
 /* Sidebar の分類ナビゲーション。Documentation theme 的な箇条書きにしない。 */
 .maatlog-taxonomy {
   margin-bottom: var(--maatlog-space-lg);
@@ -395,16 +416,19 @@ body {
   gap: var(--maatlog-space-sm);
   padding: 0.25rem var(--maatlog-space-sm);
   border-radius: var(--maatlog-radius-sm);
-  color: var(--maatlog-color-text);
+  color: var(--maatlog-color-muted);
   font-size: 0.875rem;
   text-decoration: none;
-  transition: background-color var(--maatlog-motion-fast) ease;
+  transition:
+    background-color var(--maatlog-motion-fast) ease,
+    color var(--maatlog-motion-fast) ease;
 }
 
 /* hover だけで状態を示さない。キーボード操作でも同じサーフェスを出す。 */
 .maatlog-taxonomy-item:hover,
 .maatlog-taxonomy-item:focus-visible {
   background: var(--maatlog-color-surface-hover);
+  color: var(--maatlog-color-text);
 }
 
 .maatlog-taxonomy-item[aria-current="page"] {
@@ -621,8 +645,8 @@ img {
 
 /* Narrow viewport: keep the body as a single column (no horizontal scroll). */
 @media (width <= 48rem) {
-  .maatlog-post,
-  .maatlog-archive {
+  article.maatlog-post,
+  section.maatlog-archive {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
       "header"
@@ -867,15 +891,19 @@ img {
   display: block;
   padding: 0.25rem var(--maatlog-space-sm);
   border-radius: var(--maatlog-radius-sm);
-  color: var(--maatlog-color-text);
+  color: var(--maatlog-color-muted);
   font-size: 0.875rem;
   text-decoration: none;
-  transition: background-color var(--maatlog-motion-fast) ease;
+  transition:
+    background-color var(--maatlog-motion-fast) ease,
+    color var(--maatlog-motion-fast) ease;
 }
 
+/* 平常時を muted に落としたぶん、触れたときは本文色まで戻す。 */
 .maatlog-nav-toctree a:hover,
 .maatlog-nav-toctree a:focus-visible {
   background: var(--maatlog-color-surface-hover);
+  color: var(--maatlog-color-text);
 }
 
 /* Sphinx が現在ページの <li> に付けるクラス。 */
@@ -931,6 +959,111 @@ img {
   font-size: 1em;
 }
 
+/* Sphinx emits no wrapper around ``table.docutils``, so the table itself has to
+   be the scroll container. ``display: block`` is what makes overflow work here;
+   the cost is that columns no longer size themselves against each other. Not
+   breaking the mobile layout is worth that. */
+.maatlog-layout-main table.docutils {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  border: 1px solid var(--maatlog-color-border, #e2e8f0);
+  border-radius: var(--maatlog-radius-md, 0.75rem);
+  font-size: 0.92rem;
+}
+
+.maatlog-layout-main table.docutils th,
+.maatlog-layout-main table.docutils td {
+  padding: var(--maatlog-space-sm, 0.5rem) var(--maatlog-space-md, 1rem);
+  border: 0;
+  border-bottom: 1px solid var(--maatlog-color-border, #e2e8f0);
+  vertical-align: top;
+}
+
+.maatlog-layout-main table.docutils th {
+  background: var(--maatlog-color-surface-hover, #f1f5f9);
+  color: var(--maatlog-color-text, #172033);
+  font-weight: 650;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.maatlog-layout-main table.docutils tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+/* セル内の段落は行間を詰める。本文の 1.8 を持ち込むと表が間延びする。 */
+.maatlog-layout-main table.docutils :is(th, td) > p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.maatlog-layout-main blockquote {
+  margin: var(--maatlog-space-lg, 2rem) 0;
+  padding: var(--maatlog-space-md, 1rem) var(--maatlog-space-lg, 2rem);
+  border-left: 3px solid var(--maatlog-color-accent, #0e7490);
+  border-radius: 0 var(--maatlog-radius-md, 0.75rem) var(--maatlog-radius-md, 0.75rem) 0;
+  background: var(--maatlog-color-surface, #fff);
+  color: var(--maatlog-color-text, #172033);
+  font-style: normal;
+}
+
+/* docutils wraps blockquote content in a <div>; the last block is two levels down. */
+.maatlog-layout-main blockquote > :last-child,
+.maatlog-layout-main blockquote > div > :last-child {
+  margin-bottom: 0;
+}
+
+/* Two accents, not eight: informational uses the link colour, cautionary uses
+   the accent colour. Sphinx' own admonition classes map onto those two. */
+.maatlog-layout-main .admonition {
+  margin: var(--maatlog-space-lg, 2rem) 0;
+  padding: var(--maatlog-space-md, 1rem);
+  border: 1px solid var(--maatlog-color-border, #e2e8f0);
+  border-left: 3px solid var(--maatlog-color-link, #4f46e5);
+  border-radius: var(--maatlog-radius-md, 0.75rem);
+  background: var(--maatlog-color-surface, #fff);
+}
+
+/* Sphinx emits the title as a <p>, so it needs to be told to read as a label. */
+.maatlog-layout-main .admonition > .admonition-title {
+  margin: 0 0 var(--maatlog-space-sm, 0.5rem);
+  color: var(--maatlog-color-muted, #475569);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.maatlog-layout-main .admonition > :last-child {
+  margin-bottom: 0;
+}
+
+.maatlog-layout-main .admonition.warning,
+.maatlog-layout-main .admonition.caution,
+.maatlog-layout-main .admonition.danger,
+.maatlog-layout-main .admonition.attention {
+  border-left-color: var(--maatlog-color-accent, #0e7490);
+}
+
+/* The paragraph anchor is a tool, not content. Keep it in the accessibility
+   tree — ``display: none`` would take it off the keyboard path — and let it
+   surface on hover or when it takes focus. */
+.maatlog-layout-main a.headerlink {
+  padding-left: 0.3em;
+  color: var(--maatlog-color-muted, #475569);
+  text-decoration: none;
+  opacity: 0;
+  transition: opacity var(--maatlog-motion-fast) ease;
+}
+
+.maatlog-layout-main :is(h1, h2, h3, h4, h5, h6, dt, caption, figcaption):hover > a.headerlink,
+/* stylelint-disable-next-line no-descending-specificity -- hover and focus-visible share the same reveal rule. */
+.maatlog-layout-main a.headerlink:focus-visible {
+  opacity: 1;
+}
+
 .maatlog-toc {
   grid-area: toc;
   box-sizing: border-box;
@@ -946,6 +1079,7 @@ img {
   max-height: calc(100vh - var(--maatlog-sticky-top) - var(--maatlog-space-md));
   overflow-y: auto;
   min-width: 0;
+  scrollbar-width: thin;
 }
 
 .maatlog-toc-posts li {
