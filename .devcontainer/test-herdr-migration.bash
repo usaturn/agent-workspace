@@ -493,6 +493,8 @@ test_installer_wiring() {
     assert_contains "$installer" 'cp \.devcontainer/tmux\.conf'
     assert_contains "$installer" 'herdr-git-status\.bash'
     assert_contains "$installer" 'herdr-status-updater\.bash'
+    assert_contains "$installer" 'herdr-agent-task\.bash'
+    assert_contains "$installer" 'cp \.devcontainer/herdr-agent-task\.bash "\$\{HOME\}/bin/herdr-agent-task"'
     assert_contains "$installer" 'tmux-git-status\.bash'
     assert_contains "$installer" 'tmux-url-copy\.zsh'
 }
