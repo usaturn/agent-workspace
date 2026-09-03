@@ -109,6 +109,11 @@ chmod +x "${HOME}/bin/herdr-status-updater.bash"
 # herdrstart は PATH 上の herdr-status-updater（拡張子なし）を呼ぶ
 cp .devcontainer/herdr-status-updater.bash "${HOME}/bin/herdr-status-updater"
 chmod +x "${HOME}/bin/herdr-status-updater"
+cp .devcontainer/herdr-agent-task.bash "${HOME}/bin/herdr-agent-task.bash"
+chmod +x "${HOME}/bin/herdr-agent-task.bash"
+# Agents サイドバー用。拡張子なしでも PATH から呼べるようにする
+cp .devcontainer/herdr-agent-task.bash "${HOME}/bin/herdr-agent-task"
+chmod +x "${HOME}/bin/herdr-agent-task"
 cp .devcontainer/tmux-git-status.bash "${HOME}/bin/tmux-git-status.bash"
 chmod +x "${HOME}/bin/tmux-git-status.bash"
 cp .devcontainer/tmux-url-copy.zsh "${HOME}/bin/tmux-url-copy.zsh"

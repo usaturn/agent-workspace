@@ -12,6 +12,29 @@
 `.devcontainer/` を変更した場合は Dev Containers: Rebuild Container を実行する。
 Herdr の復元手順は `.devcontainer/docs/herdr-session-cwd-restore.md` を参照する。
 
+## Herdr Agents サイドバー（Issue #114）
+
+同梱の `.devcontainer/herdr.toml` は Agents を 2 行表示し、`herdr-agent-task` が投稿する
+`$task` トークンと `state_text` 用 state-label を描画する。
+
+```bash
+herdr-agent-task set "Implement page transition" --state working
+herdr-agent-task set "Review Issue #67" --state reviewing
+herdr-agent-task clear
+```
+
+`install_beforehand.bash` は `~/bin/herdr-agent-task` を配置する。
+既に `~/.config/herdr/config.toml` がある環境では初回コピーは走らないため、次を手動でマージする。
+
+1. リポジトリの `.devcontainer/herdr.toml` から `[ui] status_indicators` と
+   `[ui.sidebar.agents]`（および `[ui.sidebar.spaces] row_gap`）を既存 config へコピーする
+2. `herdr config check` で `config: ok` を確認する
+3. `herdr server reload-config` で反映する
+4. 必要なら `cp .devcontainer/herdr-agent-task.bash ~/bin/herdr-agent-task && chmod +x ~/bin/herdr-agent-task`
+
+Spaces / Agents パネルの縦方向フレックス配分そのものは Herdr 本体の責務であり、
+本リポジトリの設定では制御できない。
+
 ## エージェント向けツールの導入
 
 `install_beforehand.bash` は Claude Code のプラグインと Playwright chromium を
