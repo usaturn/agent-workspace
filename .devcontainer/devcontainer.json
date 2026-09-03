@@ -20,6 +20,7 @@
     "containerEnv": {
         "SHELL": "/usr/bin/zsh"
     },
+	"initializeCommand": "/bin/bash .devcontainer/initialize.bash",
 	// Or use a Dockerfile or Docker Compose file. More info: https://containers.dev/guide/dockerfile
 	"image": "mcr.microsoft.com/devcontainers/base:ubuntu26.04",
 	"runArgs": [
