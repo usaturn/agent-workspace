@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from acceptance.server import serve_directory
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Page, Request, Route, sync_playwright
 
 if TYPE_CHECKING:
     from acceptance.site import AcceptanceBuildResult, AcceptanceSite
@@ -272,9 +272,9 @@ def test_a_failed_fetch_leaves_the_ordinary_pagination_usable(site: AcceptanceSi
             with serve_directory(result.outdir) as base_url:
                 attempts: list[str] = []
 
-                def fail_next_page(route: object, request: object) -> None:
-                    attempts.append(getattr(request, "url"))
-                    getattr(route, "abort")()
+                def fail_next_page(route: Route, request: Request) -> None:
+                    attempts.append(request.url)
+                    route.abort()
 
                 page.route(f"{base_url}{SECOND_PAGE}", fail_next_page)
                 open_archive(page, base_url)
@@ -307,11 +307,11 @@ def test_the_same_page_is_never_fetched_twice(site: AcceptanceSite) -> None:
             with serve_directory(result.outdir) as base_url:
                 fetched: list[str] = []
 
-                def record(route: object, request: object) -> None:
-                    url = getattr(request, "url")
+                def record(route: Route, request: Request) -> None:
+                    url = request.url
                     if url.endswith(".html"):
                         fetched.append(url)
-                    getattr(route, "continue_")()
+                    route.continue_()
 
                 page.route(f"{base_url}blog/page/*", record)
                 open_archive(page, base_url)
