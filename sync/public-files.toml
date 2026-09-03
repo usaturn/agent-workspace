@@ -12,6 +12,7 @@ shared = [
   "pyproject.toml",
   "uv.lock",
   "LICENSE",
+  "NOTICE",
   "scripts/ci/verify.sh",
   ".nvmrc",
   ".prettierignore",

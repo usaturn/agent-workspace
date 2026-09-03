@@ -54,6 +54,7 @@ PUBLIC_CONFIG_NAMES: tuple[str, ...] = (
     "maatlog_tags",
     "maatlog_categories",
     "maatlog_authors",
+    "maatlog_author_profiles",
     "maatlog_archive_docname",
     "maatlog_page_size",
     "maatlog_generate_feeds",
@@ -196,6 +197,19 @@ def test_public_interfaces_are_documented(repo_root: Path) -> None:
     assert not missing, f"public names missing from docs/*.rst: {missing}"
 
 
+def test_notice_records_bundled_icon_attribution(repo_root: Path) -> None:
+    """同梱するブランドアイコンの出所・ライセンス・商標の扱いを NOTICE に残す。"""
+    notice = (repo_root / "NOTICE").read_text(encoding="utf-8")
+
+    assert "Simple Icons" in notice
+    assert "CC0 1.0" in notice
+    assert "https://github.com/logos" in notice
+    assert "https://about.x.com/en/who-we-are/brand-toolkit" in notice
+    assert "https://bsky.social/about/blog/press-faq" in notice
+    # LinkedIn のロゴは同梱しない。理由を残しておかないと再導入されうる。
+    assert "LinkedIn" in notice
+
+
 def test_authoring_documents_myst_yaml_string_quoting(repo_root: Path) -> None:
     authoring = (repo_root / "docs" / "authoring.rst").read_text(encoding="utf-8")
     assert 'maatlog-tags: ["on", "1.2"]' in authoring
@@ -253,7 +267,7 @@ def test_pyproject_declares_pypi_release_metadata() -> None:
     assert project["readme"] == "README.rst"
     assert project["requires-python"] == ">=3.14"
     assert project["license"] == "MIT"
-    assert project["license-files"] == ["LICENSE"]
+    assert project["license-files"] == ["LICENSE", "NOTICE"]
     assert project["dependencies"] == ["Sphinx>=9.1", "myst-parser>=5.1", "pydantic>=2"]
     assert data["build-system"]["build-backend"] == "uv_build"
     assert data["build-system"]["requires"] == ["uv_build>=0.12.0,<0.13.0"]
