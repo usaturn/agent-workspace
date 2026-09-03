@@ -16,7 +16,7 @@
   /* Native widgets — search field, buttons, scrollbars — follow the palette. */
   color-scheme: light;
 
-  /* Fluid width policy (#110): floor matches the previous fixed rem values,
+  /* Fluid width policy (Issue 110): floor matches the previous fixed rem values,
      preferred term grows with viewport, ceiling keeps 4K readable. */
   --maatlog-content-width: clamp(42rem, 24rem + 16vw, 60rem);
   --maatlog-main-width: clamp(50rem, 30rem + 18vw, 72rem);
