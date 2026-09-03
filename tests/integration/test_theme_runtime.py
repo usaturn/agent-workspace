@@ -196,7 +196,7 @@ def test_theme_javascript_marks_new_posts(make_project: ProjectFactory, theme: s
     assert "maatlog-published-at" in script
     # localStorage に前回訪問を保存する
     assert "maatlog:last-visit" in script
-    # localStorage が使えなくても壊れない
-    assert "sessionStorage" in script or "try" in script
+    # localStorage が使えなくても壊れない（session baseline のキャッシュキーで containment を確認）
+    assert "maatlog:session-baseline" in script
     # NEW バッジのクラス
     assert "maatlog-new-badge" in script

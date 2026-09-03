@@ -110,7 +110,14 @@ def test_new_badge_persists_across_navigation_in_same_session(site: AcceptanceSi
         browser = playwright.chromium.launch()
         try:
             context = browser.new_context()
-            context.add_init_script(f"window.localStorage.setItem('maatlog:last-visit', {previous_visit!r});")
+            # add_init_script はコンテキスト内の全ナビゲーションで再実行されるため、
+            # 無条件の書き込みだと本番コードが更新した last-visit を毎回リセットしてしまう。
+            # 初回ロードのみ種を与え、以降は本番コードが書いた実際の値を残す。
+            context.add_init_script(
+                "if (window.localStorage.getItem('maatlog:last-visit') === null) {"
+                f"  window.localStorage.setItem('maatlog:last-visit', {previous_visit!r});"
+                "}"
+            )
             page = context.new_page()
             with serve_directory(result.outdir) as base_url:
                 page.goto(f"{base_url}{ARCHIVE_PAGE}", wait_until="load")
@@ -120,6 +127,7 @@ def test_new_badge_persists_across_navigation_in_same_session(site: AcceptanceSi
                 assert _has_new_badge(page, "new-post")
 
                 # 別ページ（posts/ 配下のページ）に遷移してアーカイブに戻る
+                page.goto(f"{base_url}posts/new-post.html", wait_until="load")
                 page.goto(f"{base_url}{ARCHIVE_PAGE}", wait_until="load")
                 page.wait_for_timeout(300)
 
