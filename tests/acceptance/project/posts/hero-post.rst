@@ -1,3 +1,5 @@
+:orphan:
+
 :maatlog-post: true
 :maatlog-published-at: 2026-09-04T09:00:00Z
 :maatlog-slug: hero-post
