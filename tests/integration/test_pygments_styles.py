@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from conftest import ProjectFactory
+from conftest import BuildResult, ProjectFactory
 
 from maatlog.theme_api import resolve_pygments_style
 
@@ -58,4 +58,82 @@ def test_a_palette_unaware_theme_resolves_no_style(make_project: ProjectFactory)
         conf_py_prefix=_THEME_FIXTURE_PREFIX,
     ).build()
 
+    assert resolve_pygments_style(result.app) is None
+
+
+# 各スタイルの Keyword 色。互いに重複しないので取り違えを検出できる。
+KEYWORD_COLOURS = {
+    "github-dark": "#ff7b72",
+    "solarized-dark": "#859900",
+    "nord-darker": "#81a1c1",
+    "dracula": "#ff79c6",
+    "monokai": "#66d9ef",
+}
+
+
+def _pygments_css(result: BuildResult, relative: str) -> str:
+    return result.asset(f"_static/{relative}").read_text(encoding="utf-8").lower()
+
+
+@pytest.mark.parametrize(
+    ("palette", "style"),
+    [("solarized", "solarized-dark"), ("nord", "nord-darker"), ("neon", "dracula")],
+)
+def test_selected_palette_rewrites_both_pygments_stylesheets(
+    make_project: ProjectFactory, palette: str, style: str
+) -> None:
+    result = make_project(files=PROJECT, config={"maatlog_palette": palette}).build()
+
+    for relative in ("pygments.css", "pygments_dark.css"):
+        css = _pygments_css(result, relative)
+        assert KEYWORD_COLOURS[style] in css, relative
+        assert KEYWORD_COLOURS["github-dark"] not in css, relative
+
+
+def test_the_default_palette_keeps_the_current_output(make_project: ProjectFactory) -> None:
+    # 既定サイトの pygments.css は現状（github-dark）と一致する。
+    result = make_project(files=PROJECT).build()
+
+    assert KEYWORD_COLOURS["github-dark"] in _pygments_css(result, "pygments.css")
+
+
+def test_the_dark_stylesheet_link_survives_the_swap(make_project: ProjectFactory) -> None:
+    # maatlog.js の media 書き換えはこの <link> の id に依存する。
+    result = make_project(files=PROJECT, config={"maatlog_palette": "neon"}).build()
+    page = result.html("about.html")
+    # conftest の HtmlPage は #id セレクタを持たない。属性セレクタで書く。
+    link = page.select_one("link[id='pygments_dark_css']")
+
+    assert link is not None
+    assert link["media"] == "(prefers-color-scheme: dark)"
+    assert "pygments_dark.css" in link["href"]
+
+
+def test_an_explicit_conf_py_style_wins_and_dark_stays_on_theme_conf(make_project: ProjectFactory) -> None:
+    result = make_project(
+        files=PROJECT,
+        config={"maatlog_palette": "solarized", "pygments_style": "monokai"},
+    ).build()
+
+    assert KEYWORD_COLOURS["monokai"] in _pygments_css(result, "pygments.css")
+    # ダークはテーマ属性由来のまま。MaatLog は触らない。
+    assert KEYWORD_COLOURS["github-dark"] in _pygments_css(result, "pygments_dark.css")
+
+
+def test_a_palette_unaware_theme_keeps_its_theme_conf_style(make_project: ProjectFactory) -> None:
+    result = make_project(
+        files=PROJECT,
+        theme="standalone",
+        extensions=_THEME_FIXTURE_EXTENSIONS,
+        conf_py_prefix=_THEME_FIXTURE_PREFIX,
+    ).build()
+
+    assert result.asset("_static/pygments.css").is_file()
+
+
+def test_a_document_only_builder_does_not_fail(make_project: ProjectFactory) -> None:
+    # 完全な HTML ビルダー以外では何もしない（既存テストと同じ text を使う）。
+    result = make_project(files=PROJECT, builder="text", config={"maatlog_palette": "neon"}).build()
+
+    assert result.app.builder.name == "text"
     assert resolve_pygments_style(result.app) is None
