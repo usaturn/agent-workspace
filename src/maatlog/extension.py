@@ -1,6 +1,7 @@
+import json
 import os
 import pickle
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -657,10 +658,11 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     _register_bundled_themes(app)
     app.connect("config-inited", initialize_build_time)
     app.connect("builder-inited", warn_partial_support_once)
+    # Filters must exist before theme template compilation in validate_selected_theme.
+    app.connect("builder-inited", _initialize_html_metadata)
     app.connect("builder-inited", validate_selected_theme)
     app.connect("builder-inited", link_palette_stylesheet)
     app.connect("builder-inited", apply_pygments_style)
-    app.connect("builder-inited", _initialize_html_metadata)
     app.connect("source-read", capture_source, priority=999)
     app.connect("doctree-read", collect_post, priority=100)
     app.connect("doctree-read", collect_post_lists, priority=101)
@@ -707,6 +709,11 @@ def _initialize_html_metadata(app: Sphinx) -> None:
     _register_template_filters(app)
 
 
+def maatlog_json(values: Iterable[object]) -> str:
+    """Return a compact JSON array for HTML data attributes (ASCII-safe)."""
+    return json.dumps(list(values), ensure_ascii=True, separators=(",", ":"))
+
+
 def _register_template_filters(app: Sphinx) -> None:
     templates = getattr(app.builder, "templates", None)
     if templates is None:
@@ -721,3 +728,4 @@ def _register_template_filters(app: Sphinx) -> None:
         return format_post_date(value, timezone)
 
     environment.filters["maatlog_post_date"] = maatlog_post_date
+    environment.filters["maatlog_json"] = maatlog_json

@@ -43,6 +43,36 @@
   {%- endif -%}
   {%- endblock maatlog_archive_header -%}
 
+  {%- block maatlog_archive_filter -%}
+  {%- if maatlog.taxonomies.tags or maatlog.taxonomies.categories or maatlog.taxonomies.authors -%}
+  <section class="maatlog-archive-filter" data-maatlog-component="archive-filter" aria-label="Filter posts">
+    <div class="maatlog-filter-groups">
+      {%- set filter_axes = [
+        ("Tag", maatlog.taxonomies.tags, "tag"),
+        ("Category", maatlog.taxonomies.categories, "category"),
+        ("Author", maatlog.taxonomies.authors, "author"),
+      ] -%}
+      {%- for label, items, axis in filter_axes -%}
+      {%- if items -%}
+      <div class="maatlog-filter-group" data-maatlog-filter-axis="{{ axis }}">
+        <span class="maatlog-filter-label" id="maatlog-filter-{{ axis }}-label">{{ label }}</span>
+        <div class="maatlog-filter-options" role="group" aria-labelledby="maatlog-filter-{{ axis }}-label">
+          {%- for item in items -%}
+          <button type="button" class="maatlog-filter-chip" data-maatlog-filter-value="{{ item.id|e }}" aria-pressed="false">{{ item.label|e }}</button>
+          {%- endfor -%}
+        </div>
+      </div>
+      {%- endif -%}
+      {%- endfor -%}
+    </div>
+    <div class="maatlog-filter-actions">
+      <button type="button" class="maatlog-filter-reset" data-maatlog-filter-reset>Clear all</button>
+    </div>
+    <p class="maatlog-archive-empty-filtered" hidden>No matching posts.</p>
+  </section>
+  {%- endif -%}
+  {%- endblock maatlog_archive_filter -%}
+
   {%- block maatlog_archive_items -%}
   <div class="maatlog-post-list">
     {%- with cards=maatlog.posts, featured_count=(3 if maatlog.archive and maatlog.archive.is_home else 0) -%}

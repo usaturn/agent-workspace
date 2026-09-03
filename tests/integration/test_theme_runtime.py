@@ -200,3 +200,15 @@ def test_theme_javascript_marks_new_posts(make_project: ProjectFactory, theme: s
     assert "maatlog:session-baseline" in script
     # NEW バッジのクラス
     assert "maatlog-new-badge" in script
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_theme_javascript_filters_archive_cards(make_project: ProjectFactory, theme: str) -> None:
+    # Issue #60: アーカイブ絞り込みは単一 runtime の enhancer。機能別 script は増やさない。
+    result = make_project(files=RUNTIME_PROJECT, theme=theme).build()
+    script = result.asset("_static/maatlog.js").read_text(encoding="utf-8")
+
+    assert 'registerEnhancer("archive-filter"' in script
+    assert "data-maatlog-tags" in script
+    assert "maatlog:content-added" in script
+    assert "maatlog-archive-empty-filtered" in script

@@ -1,0 +1,82 @@
+"""Issue #60: archive filter DOM contract and runtime registration."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from conftest import ProjectFactory
+
+FILTER_PROJECT = {
+    "post.md": """---
+maatlog-post: true
+maatlog-slug: filter-hello
+maatlog-published-at: 2026-07-31T09:00:00Z
+maatlog-tags: [sphinx, data-analysis]
+maatlog-categories: [engineering]
+maatlog-authors: [alice]
+maatlog-excerpt: Filter fixture.
+---
+# Filter Hello
+
+Body for archive filter contract.
+""",
+}
+
+# Labels may contain Japanese and spaces; ids stay lowercase taxonomy keys.
+FILTER_CONFIG = {
+    "maatlog_tags": {"sphinx": "Sphinx", "data-analysis": "データ 分析"},
+    "maatlog_categories": {"engineering": "Engineering"},
+    "maatlog_authors": {"alice": "Alice"},
+}
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_post_card_exposes_machine_readable_taxonomy_ids(make_project: ProjectFactory, theme: str) -> None:
+    result = make_project(files=FILTER_PROJECT, theme=theme, config=FILTER_CONFIG).build()
+    archive = result.html("blog.html")
+    card = archive.select_one(".maatlog-post-card")
+    assert card is not None
+
+    tags = json.loads(card["data-maatlog-tags"])
+    categories = json.loads(card["data-maatlog-categories"])
+    authors = json.loads(card["data-maatlog-authors"])
+
+    assert tags == ["sphinx", "data-analysis"]
+    assert categories == ["engineering"]
+    assert authors == ["alice"]
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_archive_filter_toolbar_separates_id_and_label(make_project: ProjectFactory, theme: str) -> None:
+    result = make_project(files=FILTER_PROJECT, theme=theme, config=FILTER_CONFIG).build()
+    archive = result.html("blog.html")
+
+    assert 'data-maatlog-component="archive-filter"' in archive
+    toolbar = archive.select_one('[data-maatlog-component="archive-filter"]')
+    assert toolbar is not None
+
+    assert archive.select_one('[data-maatlog-filter-axis="tag"] [data-maatlog-filter-value="sphinx"]') is not None
+    assert (
+        archive.select_one('[data-maatlog-filter-axis="tag"] [data-maatlog-filter-value="data-analysis"]') is not None
+    )
+    assert (
+        archive.select_one('[data-maatlog-filter-axis="category"] [data-maatlog-filter-value="engineering"]')
+        is not None
+    )
+    assert archive.select_one('[data-maatlog-filter-axis="author"] [data-maatlog-filter-value="alice"]') is not None
+    assert archive.select_one(".maatlog-filter-reset") is not None
+    assert "No matching posts." in archive.text
+    # Display label (not id) may include Japanese and spaces
+    assert "データ 分析" in archive.text
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_archive_filter_is_registered_in_theme_runtime(make_project: ProjectFactory, theme: str) -> None:
+    result = make_project(files=FILTER_PROJECT, theme=theme, config=FILTER_CONFIG).build()
+    script = result.asset("_static/maatlog.js").read_text(encoding="utf-8")
+
+    assert 'registerEnhancer("archive-filter"' in script
+    assert "data-maatlog-tags" in script
+    assert "maatlog:content-added" in script
+    assert "No matching posts." in script or "maatlog-archive-empty-filtered" in script
