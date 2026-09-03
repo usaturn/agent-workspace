@@ -160,14 +160,14 @@ def test_theme_models_are_frozen_pydantic() -> None:
 
 
 @pytest.mark.parametrize("theme_name", ["maatlog-base", "maatlog-default"])
-def test_bundled_theme_manifest_requires_api_1_5(theme_name: str) -> None:
+def test_bundled_theme_manifest_requires_api_1_6(theme_name: str) -> None:
     manifest_path = (
         Path(__file__).resolve().parents[2] / "src" / "maatlog" / "themes" / theme_name / "maatlog-theme.toml"
     )
     section = load_maatlog_section(manifest_path.read_text(encoding="utf-8"))
     manifest = parse_and_validate_manifest(section, core_api=CORE_THEME_API)
 
-    assert manifest.api == ThemeApiVersion(major=1, minor=5)
+    assert manifest.api == ThemeApiVersion(major=1, minor=6)
 
 
 def test_required_contract_constants() -> None:

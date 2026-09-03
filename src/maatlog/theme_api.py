@@ -682,6 +682,40 @@ def resolve_palette(app: Sphinx) -> str | None:
     return f"palettes/{requested}.css"
 
 
+def resolve_pygments_style(app: Sphinx) -> str | None:
+    """Return the Pygments style the selected palette declares, or ``None``.
+
+    ``None`` means MaatLog leaves both highlighters alone: the builder is not
+    full HTML, the site author set ``pygments_style`` in ``conf.py``, the theme
+    declares no palettes, or the selected palette has no ``[maatlog.pygments]``
+    entry. Palette-name validity is not re-checked here; ``resolve_palette``
+    runs first on the same event and reports it.
+    """
+    if not is_html_theme_builder(app.builder):
+        return None
+    # An explicit conf.py choice wins whole: overriding only the light side
+    # would emit a light/dark pair that does not belong together.
+    if app.config.pygments_style is not None:
+        return None
+    theme = getattr(app.builder, "theme", None)
+    if theme is None:
+        return None
+    theme_dirs = theme.get_theme_dirs()
+    if not theme_dirs:
+        return None
+
+    inheritance_chain = tuple(Path(path).name for path in theme_dirs)
+    declaration = resolve_palette_declaration(
+        theme_dirs,
+        theme_name=theme.name,
+        inheritance_chain=inheritance_chain,
+    )
+    if declaration is None:
+        return None
+    requested = MaatlogConfig.from_sphinx(app.config).palette or declaration.default_palette
+    return declaration.pygments_style_for(requested)
+
+
 def _jinja_environment(app: Sphinx) -> Environment | None:
     templates = getattr(app.builder, "templates", None)
     if templates is None:
