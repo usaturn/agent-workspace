@@ -495,6 +495,15 @@ def collect_maattop(app: Sphinx, doctree: nodes.document) -> None:
     domain = cast(MaatlogDomain, app.env.get_domain("maatlog"))
 
     first, *rest = maattop_nodes
+    existing = domain.maattop_for(docname)
+    if existing is not None:
+        logger.warning(
+            "Both maattop directive and maatlog-top-image front matter found in %r; "
+            "the directive takes precedence.",
+            docname,
+            type="maatlog",
+            subtype="maattop.duplicate",
+        )
     domain.note_maattop(docname, uri=str(first["uri"]), alt=str(first.get("alt", "")))
 
     for duplicate in rest:
@@ -713,10 +722,10 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("builder-inited", apply_pygments_style)
     app.connect("builder-inited", _initialize_html_metadata)
     app.connect("source-read", capture_source, priority=999)
+    app.connect("doctree-read", collect_maattop_from_myst, priority=99)
     app.connect("doctree-read", collect_post, priority=100)
     app.connect("doctree-read", collect_post_lists, priority=101)
     app.connect("doctree-read", collect_maattop, priority=102)
-    app.connect("doctree-read", collect_maattop_from_myst, priority=103)
     app.connect("env-get-outdated", force_post_docs_outdated_for_feeds)
     app.connect("env-purge-doc", purge_doc)
     app.connect("env-merge-info", merge_info)

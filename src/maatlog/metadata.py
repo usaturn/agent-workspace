@@ -229,6 +229,13 @@ def _take_source(app: Sphinx, docname: str) -> str | None:
     return source[0] if source is not None else None
 
 
+def _peek_source(app: Sphinx, docname: str) -> str | None:
+    """Return captured source without consuming it (``collect_post`` still owns the pop)."""
+    sources = cast(dict[str, list[str]], app.__dict__.get("_maatlog_sources_by_docname", {}))
+    source = sources.get(docname)
+    return source[0] if source is not None else None
+
+
 def _read_myst_frontmatter(source_text: str, source_path: str) -> dict[str, RawMetadataValue] | None:
     topmatter = read_typed_frontmatter(source_text)
     if topmatter is None:
@@ -615,16 +622,19 @@ def _raise_diagnostics(diagnostics: Sequence[Diagnostic]) -> None:
 def collect_maattop_from_myst(app: Sphinx, doctree: nodes.document) -> None:
     """Record hero image from MyST front matter ``maatlog-top-image``.
 
-    Runs at priority 103 (after collect_maattop at 102 which processes RST
-    ``maattop_node``). If an RST directive already stored data for this docname,
-    MyST front matter is ignored with a warning.
+    Runs at priority 99 (before ``collect_post`` at 100, which pops the
+    captured source). Later ``collect_maattop`` (priority 102) overwrites
+    this entry when an RST ``maattop`` directive is present.
     """
+    del doctree
     docname = app.env.current_document.docname
     source_path = str(app.env.doc2path(docname, base=True))
     if not source_path.endswith(".md"):
         return
 
-    source_text = Path(source_path).read_text(encoding="utf-8")
+    source_text = _peek_source(app, docname)
+    if source_text is None:
+        return
 
     topmatter = read_typed_frontmatter(source_text)
     if topmatter is None:
@@ -640,17 +650,6 @@ def collect_maattop_from_myst(app: Sphinx, doctree: nodes.document) -> None:
         return
 
     domain = cast(MaatlogDomain, app.env.get_domain("maatlog"))
-
-    # RST maattop_node wins over MyST front matter
-    if domain.maattop_for(docname) is not None:
-        LOGGER.warning(
-            "Both maattop directive and maatlog-top-image front matter found in %r; "
-            "the directive takes precedence.",
-            docname,
-            type="maatlog",
-            subtype="maattop.duplicate",
-        )
-        return
 
     alt_entry = topmatter.get("maatlog-top-image-alt")
     alt = str(alt_entry[0]).strip() if alt_entry and alt_entry[0] is not None else ""

@@ -101,10 +101,13 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
     assert app.connect.call_args_list[4] == (("builder-inited", link_palette_stylesheet), {})
     assert app.connect.call_args_list[5] == (("builder-inited", apply_pygments_style), {})
     assert app.connect.call_args_list[7] == (("source-read", capture_source), {"priority": 999})
-    assert app.connect.call_args_list[8] == (("doctree-read", collect_post), {"priority": 100})
-    assert app.connect.call_args_list[9] == (("doctree-read", collect_post_lists), {"priority": 101})
-    assert app.connect.call_args_list[10] == (("doctree-read", collect_maattop), {"priority": 102})
-    assert app.connect.call_args_list[11] == (("doctree-read", collect_maattop_from_myst), {"priority": 103})
+    assert app.connect.call_args_list[8] == (
+        ("doctree-read", collect_maattop_from_myst),
+        {"priority": 99},
+    )
+    assert app.connect.call_args_list[9] == (("doctree-read", collect_post), {"priority": 100})
+    assert app.connect.call_args_list[10] == (("doctree-read", collect_post_lists), {"priority": 101})
+    assert app.connect.call_args_list[11] == (("doctree-read", collect_maattop), {"priority": 102})
     assert app.connect.call_args_list[12] == (("env-get-outdated", force_post_docs_outdated_for_feeds), {})
     assert app.connect.call_args_list[13] == (("env-purge-doc", purge_doc), {})
     assert app.connect.call_args_list[14] == (("env-merge-info", merge_info), {})
