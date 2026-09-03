@@ -471,6 +471,7 @@ section.maatlog-archive {
 }
 
 .maatlog-post-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--maatlog-space-sm, 0.5rem);
@@ -513,6 +514,14 @@ section.maatlog-archive {
   color: var(--maatlog-color-link, #0b5cab);
 }
 
+/* カード全体をタイトルリンクのクリック領域にする（stretched link）。
+   基準はカードなので、タイトルの <a> 自身は配置しない。 */
+.maatlog-post-card-title a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
 .maatlog-post-card-date {
   color: var(--maatlog-color-muted, #586070);
   font-size: 0.8rem;
@@ -532,6 +541,13 @@ section.maatlog-archive {
   align-items: center;
   gap: var(--maatlog-space-sm, 0.5rem);
   margin: auto 0 0;
+}
+
+/* taxonomy リンクは overlay より前面に置き、本来のリンク先を保つ。 */
+/* stylelint-disable-next-line no-descending-specificity -- meta links must sit above the title stretched-link overlay. */
+.maatlog-post-card-meta a {
+  position: relative;
+  z-index: 1;
 }
 
 /* 区切りは読み上げ専用の span が担うので、視覚的な間隔は gap で作る。 */

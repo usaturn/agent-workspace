@@ -58,6 +58,26 @@ def _css_rules(css: str, selector: str) -> list[str]:
         position = end
 
 
+def _css_rules_by_selector_prefix(css: str, prefix: str) -> list[str]:
+    """selector が ``prefix`` から始まるすべてのルール本体。
+
+    ``::after`` / ``::before`` などの pseudo-element は生成コンテンツの契約が
+    別にあるため対象外とし、``:hover`` 等の pseudo-class は対象に含める。
+    """
+    rules: list[str] = []
+    position = 0
+    while True:
+        start = css.find(prefix, position)
+        if start == -1:
+            return rules
+        open_brace = css.index("{", start)
+        selector = css[start:open_brace].strip()
+        if not selector[len(prefix) :].startswith("::"):
+            end = css.index("}", open_brace)
+            rules.append(css[start : end + 1])
+        position = open_brace
+
+
 def _media_block(css: str, query: str) -> str:
     """``.maatlog-layout`` を含む ``@media (<query>) { ... }`` ブロックを返す。"""
     return _media_block_containing(css, query, ".maatlog-layout")
@@ -626,6 +646,48 @@ def test_card_taxonomy_groups_use_flex_gap(make_project: ProjectFactory, theme: 
 
     assert rules
     assert any("inline-flex" in rule and "gap:" in rule for rule in rules)
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_post_card_is_the_positioning_context(make_project: ProjectFactory, theme: str) -> None:
+    # overlay の inset: 0 はカードを基準に解決させる。
+    css = _stylesheet(make_project, theme)
+    rule = _css_rule(css, ".maatlog-post-card")
+
+    assert "position: relative" in rule
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_post_card_title_link_stretches_across_the_card(make_project: ProjectFactory, theme: str) -> None:
+    # 記事リンクを増やさずにクリック領域だけを広げる（stretched link）。
+    css = _stylesheet(make_project, theme)
+    rule = _css_rule(css, ".maatlog-post-card-title a::after")
+
+    assert 'content: ""' in rule
+    assert "position: absolute" in rule
+    assert "inset: 0" in rule
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_post_card_meta_links_stay_above_the_stretched_link(make_project: ProjectFactory, theme: str) -> None:
+    # taxonomy リンクが overlay に飲まれると記事ページへ吸い込まれる。
+    css = _stylesheet(make_project, theme)
+    rule = _css_rule(css, ".maatlog-post-card-meta a")
+
+    assert "position: relative" in rule
+    assert "z-index: 1" in rule
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_post_card_title_link_itself_stays_unpositioned(make_project: ProjectFactory, theme: str) -> None:
+    # アンカー自身（:hover 等の pseudo-class を含む）を配置すると overlay の基準が
+    # タイトル文字幅に縮む。overlay 本体の ::after は別契約なので対象外とする。
+    # maatlog-base は現時点でこのセレクタ配下に pseudo-class ルールを持たないため、
+    # 空リストも許容する。
+    css = _stylesheet(make_project, theme)
+    rules = _css_rules_by_selector_prefix(css, ".maatlog-post-card-title a")
+
+    assert all("position:" not in rule for rule in rules)
 
 
 def test_default_taxonomy_links_are_pills(make_project: ProjectFactory) -> None:
