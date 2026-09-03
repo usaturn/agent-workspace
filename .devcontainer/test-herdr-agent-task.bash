@@ -5,6 +5,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CLI="${REPO_ROOT}/.devcontainer/herdr-agent-task.bash"
 HERDR_CONFIG="${REPO_ROOT}/.devcontainer/herdr.toml"
 TEST_ROOT="$(mktemp -d)"
+PI_APPEND="${REPO_ROOT}/.pi/APPEND_SYSTEM.md"
+DEVCONTAINER_README="${REPO_ROOT}/.devcontainer/README.md"
 trap 'rm -rf "${TEST_ROOT}"' EXIT
 
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
@@ -36,6 +38,19 @@ test_skill_documents_contract() {
     assert_contains "$AGENTS_SKILL" '--state completed'
     assert_contains "$AGENTS_SKILL" 'attention'
     assert_contains "$AGENTS_SKILL" 'HERDR_ENV'
+}
+
+test_pi_append_system_wires_task_reporting() {
+    assert_contains() { rg -q -- "$2" "$1" || fail "$1 missing $2"; }
+    assert_contains "$PI_APPEND" 'herdr-agent-task set'
+    assert_contains "$PI_APPEND" 'HERDR_ENV'
+}
+
+test_readme_documents_migration() {
+    assert_contains() { rg -q -- "$2" "$1" || fail "$1 missing $2"; }
+    assert_contains "$DEVCONTAINER_README" 'herdr-agent-task'
+    assert_contains "$DEVCONTAINER_README" 'herdr config check'
+    assert_contains "$DEVCONTAINER_README" 'herdr server reload-config'
 }
 
 test_cli_is_executable() {
@@ -216,4 +231,6 @@ test_herdr_toml_agents
 test_herdr_toml_passes_config_check
 test_skill_files_exist_and_match
 test_skill_documents_contract
+test_pi_append_system_wires_task_reporting
+test_readme_documents_migration
 printf 'OK test-herdr-agent-task (task2)\n'

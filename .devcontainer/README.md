@@ -12,6 +12,28 @@
 `.devcontainer/` を変更した場合は Dev Containers: Rebuild Container を実行する。
 Herdr の復元手順は `.devcontainer/docs/herdr-session-cwd-restore.md` を参照する。
 
+## Herdr サイドバーの設定移行
+
+`install_beforehand.bash` は `~/.config/herdr/config.toml` が存在しないときだけ
+`.devcontainer/herdr.toml` をコピーする。既に config を持っている環境では、
+Agents 表示の変更（`status_indicators` と `[ui.sidebar.agents]`）が自動では反映されない。
+
+反映するには次を実行する。
+
+```bash
+cp ~/.config/herdr/config.toml ~/.config/herdr/config.toml.bak
+cp .devcontainer/herdr.toml ~/.config/herdr/config.toml
+herdr config check
+herdr server reload-config
+```
+
+`herdr config check` が `config: ok` を返さない場合は適用せず、バックアップへ戻す。
+個別に手を入れた設定がある場合は、`herdr.toml` の `[ui] status_indicators` と
+`[ui.sidebar.agents]` の 2 箇所だけを既存 config へ移す。
+
+各エージェントは PATH 上の `herdr-agent-task` でタスク名を投稿する。
+使い方は `.agents/skills/herdr-agent-task/SKILL.md` を参照する。
+
 ## エージェント向けツールの導入
 
 `install_beforehand.bash` は Claude Code のプラグインと Playwright chromium を
