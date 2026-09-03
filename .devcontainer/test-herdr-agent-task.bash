@@ -78,7 +78,8 @@ test_state_mapping() {
     printf '%s\n' "$out" | rg -q $'w1:pA\tstate_label\tworking=Reviewing' || fail "reviewing: $out"
 
     out="$(run_dry set "t" --state completed)"
-    printf '%s\n' "$out" | rg -q $'w1:pA\tstate_label\tidle=Completed' || fail "completed: $out"
+    printf '%s\n' "$out" | rg -q $'w1:pA\tstate_label\tdone=Completed' || fail "completed: missing done label: $out"
+    printf '%s\n' "$out" | rg -q $'w1:pA\tstate_label\tidle=Completed' || fail "completed: missing idle label: $out"
 
     out="$(run_dry set "t" --state idle)"
     printf '%s\n' "$out" | rg -q $'w1:pA\tclear_state_labels' || fail "idle: $out"

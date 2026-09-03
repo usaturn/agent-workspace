@@ -98,7 +98,7 @@ build_state_label_args() {
         working)   STATE_LABEL_ARGS=(--state-label "working=Working") ;;
         waiting)   STATE_LABEL_ARGS=(--state-label "working=Waiting") ;;
         reviewing) STATE_LABEL_ARGS=(--state-label "working=Reviewing") ;;
-        completed) STATE_LABEL_ARGS=(--state-label "idle=Completed") ;;
+        completed) STATE_LABEL_ARGS=(--state-label "done=Completed" --state-label "idle=Completed") ;;
         idle)      STATE_LABEL_ARGS=(--clear-state-labels) ;;
     esac
 }
@@ -170,7 +170,11 @@ cmd_set() {
         if [ "${STATE_LABEL_ARGS[0]}" = "--clear-state-labels" ]; then
             printf '%s\tclear_state_labels\n' "$PANE_ID"
         else
-            printf '%s\tstate_label\t%s\n' "$PANE_ID" "${STATE_LABEL_ARGS[1]}"
+            local i value
+            for ((i = 1; i < ${#STATE_LABEL_ARGS[@]}; i += 2)); do
+                value="${STATE_LABEL_ARGS[i]}"
+                printf '%s\tstate_label\t%s\n' "$PANE_ID" "$value"
+            done
         fi
         return 0
     fi
