@@ -137,3 +137,28 @@ def test_a_document_only_builder_does_not_fail(make_project: ProjectFactory) -> 
 
     assert result.app.builder.name == "text"
     assert resolve_pygments_style(result.app) is None
+
+
+def _fixture_project(make_project: ProjectFactory, **config: object) -> BuildResult:
+    return make_project(
+        files=PROJECT,
+        theme="partial-pygments",
+        config=config,
+        extensions=_THEME_FIXTURE_EXTENSIONS,
+        conf_py_prefix=_THEME_FIXTURE_PREFIX,
+    ).build()
+
+
+def test_a_declared_palette_overrides_theme_conf(make_project: ProjectFactory) -> None:
+    result = _fixture_project(make_project, maatlog_palette="fancy")
+
+    assert resolve_pygments_style(result.app) == "dracula"
+    assert KEYWORD_COLOURS["dracula"] in _pygments_css(result, "pygments.css")
+
+
+def test_an_undeclared_palette_falls_back_to_theme_conf(make_project: ProjectFactory) -> None:
+    # plain は [maatlog.pygments] に無い。theme.conf の monokai のまま。
+    result = _fixture_project(make_project, maatlog_palette="plain")
+
+    assert resolve_pygments_style(result.app) is None
+    assert KEYWORD_COLOURS["monokai"] in _pygments_css(result, "pygments.css")
