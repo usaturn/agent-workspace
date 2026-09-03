@@ -14,12 +14,32 @@ if TYPE_CHECKING:
 ARCHIVE_PAGE = "blog.html"
 SECOND_PAGE = "blog/page/2.html"
 
+
+def _tall_excerpt(repeat: int = 16) -> str:
+    """A long single-line excerpt so a lone archive card clears the sentinel's rootMargin.
+
+    The archive card only renders ``card.excerpt`` (see ``post-card.html``), never the
+    full post body, so padding the body would not change ``blog.html``'s height at all.
+    Each page of this fixture (``maatlog_page_size=1``) must independently push the
+    infinite-scroll sentinel below ``innerHeight (720) + rootMargin (400) = 1120px`` so
+    the sentinel does not already intersect on open — otherwise ``IntersectionObserver``
+    fires before the assertions below ever run.
+    """
+    sentence = "Filler copy that pads this card past the fold so the sentinel starts out of view. "
+    return (sentence * repeat).strip()
+
+
+TALL_EXCERPT = _tall_excerpt()
+
 # 4 本足して公開記事を 6 本にする。page_size=1 なので blog.html + page/2..6 の 6 ページ。
+# 既存の 2 記事 (rst-post / md-post) もこのアーカイブの 1, 2 ページ目に乗るため、
+# 同じパスへの上書きでタテに長くする（本文ではなく excerpt を伸ばす。上記docstring参照）。
 EXTRA_POSTS: dict[str, str] = {
     f"posts/scroll-{number}.rst": (
         ":maatlog-post: true\n"
         f":maatlog-slug: scroll-{number}\n"
         f":maatlog-published-at: 2026-08-0{number}T12:00:00Z\n"
+        f":maatlog-excerpt: {TALL_EXCERPT}\n"
         "\n"
         f"Scroll post {number}\n"
         "===================\n"
@@ -28,6 +48,40 @@ EXTRA_POSTS: dict[str, str] = {
     )
     for number in (1, 2, 3, 4)
 }
+EXTRA_POSTS["posts/rst-post.rst"] = (
+    ":maatlog-post: true\n"
+    ":maatlog-slug: rst-post\n"
+    ":maatlog-published-at: 2026-08-10T12:00:00Z\n"
+    ":maatlog-tags: sphinx, python\n"
+    ":maatlog-categories: engineering\n"
+    ":maatlog-authors: alice\n"
+    f":maatlog-excerpt: {TALL_EXCERPT}\n"
+    ":maatlog-image: cover.png\n"
+    "\n"
+    "reStructuredText post\n"
+    "=====================\n"
+    "\n"
+    "Body shared with the MyST twin for parser parity.\n"
+    "\n"
+    "See the :doc:`/guide` and :py:func:`api.greet`.\n"
+)
+EXTRA_POSTS["posts/md-post.md"] = (
+    "---\n"
+    "maatlog-post: true\n"
+    "maatlog-slug: md-post\n"
+    "maatlog-published-at: 2026-08-10T12:00:00Z\n"
+    "maatlog-tags: [sphinx, python]\n"
+    "maatlog-categories: [engineering]\n"
+    "maatlog-authors: [alice]\n"
+    f"maatlog-excerpt: {TALL_EXCERPT}\n"
+    "maatlog-image: cover.png\n"
+    "---\n"
+    "# reStructuredText post\n"
+    "\n"
+    "Body shared with the MyST twin for parser parity.\n"
+    "\n"
+    "See the {doc}`/guide` and {py:func}`api.greet`.\n"
+)
 
 # 追加記事は toctree に載らない。ページ生成には影響しないので警告だけ黙らせる。
 ARCHIVE_CONFIG: dict[str, object] = {

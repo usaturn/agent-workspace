@@ -270,17 +270,26 @@
    * ``rel="next"`` also sits on ``.maatlog-pagination-more``; the class is the
    * key, not the relation.
    *
+   * Resolves the raw ``href`` attribute against *baseUrl* rather than reading
+   * the anchor's resolved ``.href`` property. Once pagination markup fetched
+   * from a nested archive page (e.g. ``blog/page/2.html``) is imported into
+   * *this* document (see ``adoptPagination``), ``document.importNode`` gives
+   * the anchor a new owner document, so ``.href`` would silently resolve a
+   * relative link like ``3.html`` against the wrong page and 404.
+   *
    * @param {Element} nav
+   * @param {string} [baseUrl] The page *nav* itself was rendered on.
    * @returns {string | null}
    */
-  function paginationNextUrl(nav) {
+  function paginationNextUrl(nav, baseUrl = window.location.href) {
     const link = nav.querySelector(".maatlog-pagination-next");
-    if (!(link instanceof HTMLAnchorElement) || link.getAttribute("href") === null) {
+    const href = link instanceof HTMLAnchorElement ? link.getAttribute("href") : null;
+    if (href === null) {
       return null;
     }
     let url;
     try {
-      url = new URL(link.href, window.location.href);
+      url = new URL(href, baseUrl);
     } catch {
       return null;
     }
@@ -325,6 +334,21 @@
 
     let loading = false;
 
+    // Keep this in sync with the observer's rootMargin below: it is also used
+    // to re-check the sentinel after a load completes (see loadNextPage).
+    const ROOT_MARGIN_PX = 400;
+
+    /**
+     * Whether the sentinel still sits inside the rootMargin-expanded viewport.
+     *
+     * @returns {boolean}
+     */
+    const sentinelWithinRootMargin = () => {
+      const rect = sentinel.getBoundingClientRect();
+      const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
+      return rect.top < viewportHeight + ROOT_MARGIN_PX && rect.bottom > -ROOT_MARGIN_PX;
+    };
+
     const observer = new IntersectionObserver(
       (entries) => {
         if (loading || !entries.some((entry) => entry.isIntersecting)) {
@@ -332,7 +356,7 @@
         }
         void loadNextPage();
       },
-      { rootMargin: "400px 0px" },
+      { rootMargin: `${ROOT_MARGIN_PX}px 0px` },
     );
     observer.observe(sentinel);
 
@@ -428,11 +452,26 @@
       const noun = appended.length === 1 ? "post" : "posts";
       status.textContent = `${appended.length} ${noun} loaded`;
       adoptPagination(doc);
-      nextUrl = paginationNextUrl(nav);
+      // *url* (not window.location.href): the adopted nav's anchors are relative
+      // to the page we just fetched, not to this document.
+      nextUrl = paginationNextUrl(nav, url);
       if (nextUrl === null) {
         stop();
+        loading = false;
+        return;
       }
       loading = false;
+
+      // Short pages (or a generous rootMargin) can leave the sentinel
+      // continuously intersecting after this append: IntersectionObserver only
+      // fires on a change of intersection state, so nothing would otherwise
+      // trigger the next load. One rAF later — after layout has settled — check
+      // manually and keep going while the sentinel is still within rootMargin.
+      requestAnimationFrame(() => {
+        if (!loading && nextUrl !== null && sentinel.isConnected && sentinelWithinRootMargin()) {
+          void loadNextPage();
+        }
+      });
     };
   }
 
