@@ -14,7 +14,7 @@ from sphinx.util.nodes import make_refnode
 
 from .archives import check_generated_docnames, project_archives
 from .config import MaatlogConfig
-from .directives import PostListDirective
+from .directives import MaattopDirective, PostListDirective
 from .errors import Diagnostic, MaatlogBuildError
 from .model import Post, publication_status
 from .references import (
@@ -41,6 +41,7 @@ class MaatlogDomain(Domain):
     roles = {name: MaatlogXRefRole() for name in ROLE_TYPES}
     directives = {
         "post-list": PostListDirective,
+        "maattop": MaattopDirective,
     }
     initial_data = {
         "posts_by_docname": {},
