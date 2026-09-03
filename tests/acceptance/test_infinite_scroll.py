@@ -108,9 +108,7 @@ def open_archive(page: Page, base_url: str) -> None:
 
 def slugs(page: Page) -> list[str]:
     """一覧に並んでいるカードの data-slug を文書順で返す。"""
-    return page.evaluate(
-        "() => [...document.querySelectorAll('.maatlog-post-card')].map((card) => card.dataset.slug)"
-    )
+    return page.evaluate("() => [...document.querySelectorAll('.maatlog-post-card')].map((card) => card.dataset.slug)")
 
 
 def scroll_to_bottom(page: Page) -> None:
@@ -190,9 +188,7 @@ def test_appended_card_title_link_resolves_against_the_current_location(site: Ac
                 assert link_info["href"]
                 assert link_info["resolved"].endswith(f"posts/{link_info['slug']}.html")
 
-                page.click(
-                    f'.maatlog-post-card[data-slug="{link_info["slug"]}"] .maatlog-post-card-title a'
-                )
+                page.click(f'.maatlog-post-card[data-slug="{link_info["slug"]}"] .maatlog-post-card-title a')
                 page.wait_for_load_state("load")
 
             assert page.url.endswith(f"posts/{link_info['slug']}.html")
