@@ -163,9 +163,25 @@ Theme API の現在のバージョンは **1.9** です。
 
 * ページ Prefetch（ ``<link rel="prefetch">`` ）
 
+1.8 から 1.9 で追加された任意の契約:
+
+* **任意ブロック** — ``maatlog_post_top_image`` （ ``maatlog/post.html`` 、記事の
+  ヒーロー画像）
+* **任意キー** — ``PostView.top_image_url`` / ``PostView.top_image_alt``、
+  ``SiteView.top_image_title_font``
+* **任意クラス** — ``maatlog-post-top-image`` とその子
+  ``maatlog-post-top-image-img`` / ``-overlay`` / ``-title``
+* **任意 CSS カスタムプロパティ** — ``--maatlog-top-image-title-color``、
+  ``--maatlog-top-image-title-font``
+
+``maatlog_post_top_image`` を上書きするテーマは、``maatlog_post_header`` の
+``<h1>`` の可視性も併せて調整してください。標準実装は
+``maatlog.post.top_image_url`` があるとき ``<h1>`` に
+``maatlog-visually-hidden`` を付け、タイトルをオーバーレイ側で描画します
+
 必須テンプレートと必須ブロックは 1.0 から変わっていません。
 ``api = "1.0"``、
-``api = "1.1"``、 ``api = "1.2"``、 ``api = "1.3"``、 ``api = "1.4"``、 ``api = "1.5"``、 ``api = "1.6"``、 ``api = "1.7"``、 ``api = "1.8"`` を宣言するテーマは引き続き検証を通ります。
+``api = "1.1"``、 ``api = "1.2"``、 ``api = "1.3"``、 ``api = "1.4"``、 ``api = "1.5"``、 ``api = "1.6"``、 ``api = "1.7"``、 ``api = "1.8"``、 ``api = "1.9"`` を宣言するテーマは引き続き検証を通ります。
 ただし
 ``implementation = "inherits-base"`` のテーマは、宣言する API に関わらず
 ``maatlog-base`` の新しいページ外枠・配色トークン・テーマ JavaScript を継承します。
@@ -426,13 +442,18 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
     maatlog.taxonomies    # TaxonomyNavigationView
     maatlog.site          # SiteView
 
-**SiteView** のフィールド: ``title``、 ``tagline``、 ``archive_url``。
-``archive_url`` はそのページからアーカイブルート 1 ページ目への相対 URL です
+**SiteView** のフィールド: ``title``、 ``tagline``、 ``archive_url``、
+``top_image_title_font``。
+``archive_url`` はそのページからアーカイブルート 1 ページ目への相対 URL です。
+``top_image_title_font`` は ``maatlog_top_image_title_font`` の値で、未設定なら
+``None`` です
 
 **PostView** のフィールド: ``title``、 ``slug``、 ``docname``、 ``page_url``、
 ``canonical_url``、 ``external_url``、 ``published_at``、 ``expires_at``、
 ``excerpt``、 ``image_url``、 ``tags``、 ``categories``、 ``authors``、
-``body_html``、 ``taxonomies`` （``PostTaxonomiesView``）
+``body_html``、 ``taxonomies`` （``PostTaxonomiesView``）、 ``top_image_url``、
+``top_image_alt``。
+``top_image_url`` はヒーロー画像への相対 URL で、指定がなければ ``None`` です
 
 **PostCardView** のフィールド: ``title``、 ``page_url``、 ``published_at``、
 ``excerpt``、 ``image_url``、 ``tags``、 ``categories``、 ``authors``、
