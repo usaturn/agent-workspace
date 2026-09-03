@@ -45,6 +45,16 @@ KNOWN_KEYS = frozenset(
     }
 )
 POST_ONLY_KEYS = KNOWN_KEYS - {"maatlog-post"}
+# Hero image keys are consumed by ``collect_maattop_from_myst``, which only reads
+# ``.md`` front matter. reStructuredText spells the same feature as the
+# ``maatlog:maattop`` directive, so these keys are unknown to the RST adapter.
+MYST_ONLY_KEYS = frozenset(
+    {
+        "maatlog-top-image",
+        "maatlog-top-image-alt",
+    }
+)
+MYST_ONLY_EXPECTED = "the maatlog:maattop directive (.. maatlog:maattop:: <uri>)"
 
 
 class MetadataAdapter(StrEnum):
@@ -284,17 +294,29 @@ def _read_docinfo(
 
 
 def _unknown_key_diagnostics(fields: Mapping[str, RawMetadataValue]) -> list[Diagnostic]:
-    return [
-        _field_diagnostic(
-            raw,
-            code="maatlog.metadata.unknown",
-            message="Unknown MaatLog metadata key",
-            field=name,
-            expected="a documented MaatLog metadata key",
-        )
-        for name, raw in fields.items()
-        if name not in KNOWN_KEYS
-    ]
+    diagnostics: list[Diagnostic] = []
+    for name, raw in fields.items():
+        if name not in KNOWN_KEYS:
+            diagnostics.append(
+                _field_diagnostic(
+                    raw,
+                    code="maatlog.metadata.unknown",
+                    message="Unknown MaatLog metadata key",
+                    field=name,
+                    expected="a documented MaatLog metadata key",
+                )
+            )
+        elif raw.adapter is MetadataAdapter.RST and name in MYST_ONLY_KEYS:
+            diagnostics.append(
+                _field_diagnostic(
+                    raw,
+                    code="maatlog.metadata.myst-only",
+                    message="This MaatLog metadata key is MyST front matter only",
+                    field=name,
+                    expected=MYST_ONLY_EXPECTED,
+                )
+            )
+    return diagnostics
 
 
 def _without_post_diagnostics(fields: Mapping[str, RawMetadataValue]) -> list[Diagnostic]:
