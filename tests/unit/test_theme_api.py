@@ -321,7 +321,7 @@ def test_bundled_default_theme_inherits_the_base_palette_declaration() -> None:
 
 def test_palette_declaration_reads_the_pygments_table() -> None:
     section = load_maatlog_section(
-        '[maatlog]\n'
+        "[maatlog]\n"
         'api = "1.6"\n'
         'implementation = "standalone"\n'
         'default_palette = "indigo"\n'
@@ -343,7 +343,7 @@ def test_palette_declaration_reads_the_pygments_table() -> None:
 def test_palette_declaration_allows_a_partial_pygments_table() -> None:
     # 宣言のないパレットは theme.conf にフォールバックする。
     section = load_maatlog_section(
-        '[maatlog]\n'
+        "[maatlog]\n"
         'api = "1.6"\n'
         'implementation = "standalone"\n'
         'default_palette = "indigo"\n'
@@ -362,11 +362,7 @@ def test_palette_declaration_allows_a_partial_pygments_table() -> None:
 
 def test_palette_declaration_without_a_pygments_table_holds_none() -> None:
     section = load_maatlog_section(
-        '[maatlog]\n'
-        'api = "1.5"\n'
-        'implementation = "standalone"\n'
-        'default_palette = "indigo"\n'
-        'palettes = ["indigo"]\n'
+        '[maatlog]\napi = "1.5"\nimplementation = "standalone"\ndefault_palette = "indigo"\npalettes = ["indigo"]\n'
     )
 
     declaration = parse_palette_declaration(section)
@@ -391,7 +387,7 @@ def test_palette_declaration_without_a_pygments_table_holds_none() -> None:
 )
 def test_invalid_pygments_table_fails_the_manifest(table: str) -> None:
     section = load_maatlog_section(
-        '[maatlog]\n'
+        "[maatlog]\n"
         'api = "1.6"\n'
         'implementation = "standalone"\n'
         'default_palette = "indigo"\n'
