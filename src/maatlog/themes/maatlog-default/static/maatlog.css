@@ -1282,9 +1282,26 @@ img {
   white-space: nowrap;
 }
 
+/* Cross-document View Transition: same-origin navigations only.
+   Unsupported browsers ignore the at-rule and navigate normally. */
+@view-transition {
+  navigation: auto;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: var(--maatlog-motion-fast);
+  animation-timing-function: ease-out;
+  animation-fill-mode: both;
+}
+
 /* Motion is decoration here: every transition is a hover affordance, so the
    reduced-motion reader loses nothing by having them all switched off. */
 @media (prefers-reduced-motion: reduce) {
+  @view-transition {
+    navigation: none;
+  }
+
   *,
   *::before,
   *::after {
