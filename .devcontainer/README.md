@@ -24,6 +24,8 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 3. `claude plugin install web-quality-skills@addy-web-quality-skills`
 4. `claude plugin install ripgrep@alberto-marketplace`
 5. `uv run playwright install --with-deps chromium`
+6. `mkdir -p ~/.pi/agent && cp .devcontainer/pi-models.json ~/.pi/agent/models.json`
+7. `mkdir -p ~/.local/bin && install -m 0755 .devcontainer/pigo ~/.local/bin/pigo`
 
 `--with-deps` は sudo を使うため、エージェントではなく人間が実行する。
 OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
@@ -31,3 +33,63 @@ OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
 
 プラグインの有効化は `.claude/settings.json` の `extraKnownMarketplaces` と
 `enabledPlugins` で行う。設定の反映には Claude Code の再起動が必要である。
+
+## pi のモデル定義と pigo
+
+`~/.pi` は `devcontainer.json` で bind mount している。認証情報
+（`~/.pi/agent/auth.json`）とモデル定義（`~/.pi/agent/models.json`）が
+ホスト側に残るため、リビルド後に `scripts/setup_pi.zsh` と
+`scripts/setup_pi_opencode_go.zsh` を実行し直す必要はない。
+
+`install_beforehand.bash` は次の 2 つを配置する。挙動が異なるのは、片方が
+bind mount の内側で、もう片方が外側にあるためである。
+
+- `.devcontainer/pi-models.json` → `~/.pi/agent/models.json`。
+  bind mount 側を正とし、ファイルが**無い場合のみ**配置する。毎回上書きすると、
+  ホスト側で加えたモデル定義の変更がリビルドで失われる
+- `.devcontainer/pigo` → `~/.local/bin/pigo`。`~/.local/bin` は bind mount の
+  対象外でリビルドのたびに失われるため、毎回上書きで配置する
+
+`~/.local/bin` への PATH は `zshrc.txt` が通すため、別途の設定は不要である。
+
+### モデル定義の正
+
+`.devcontainer/pi-models.json` を単一の情報源とする。`install_beforehand.bash`
+も 2 つの setup スクリプトも、定義を埋め込まずこのファイルから読む。定義を
+変更するときはこのファイルを編集してコミットする。
+
+`pigo` は pi を `opencode-go` プロバイダの `muse-spark-1.3-contributor` で
+起動するラッパーである。このモデルは pi の組み込みカタログ
+（`~/.pi/agent/models-store.json`）に無いため `pi-models.json` で定義する。
+定義には `baseUrl`（`https://opencode.ai/zen/go/v1`）が必須で、省略すると
+リクエストが opencode-go のエンドポイントに解決されず 404 になる。
+また `reasoning.effort` に `max` は指定できない（`none` / `minimal` / `low` /
+`medium` / `high` / `xhigh` のみ）ため、`thinkingLevelMap` で `max` を `xhigh` に
+対応付けている。
+
+### setup スクリプトを使う場面
+
+`scripts/setup_pi.zsh`（deepinfra）と `scripts/setup_pi_opencode_go.zsh`
+（opencode-go）は、リビルドのたびに実行するものではない。次の場面で使う。
+
+- API キーをローテーションしたとき（`setup_pi_opencode_go.zsh` が
+  `auth.json` を書き換える）
+- ホスト側の `~/.pi` を作り直したとき
+- `pi-models.json` を編集し、既存の `~/.pi/agent/models.json` へ反映したいとき
+  （`install_beforehand.bash` は既存ファイルを上書きしないため）
+
+いずれも冪等で、`providers` のうち対象プロバイダのエントリだけを置き換える。
+`setup_pi_opencode_go.zsh` は `.devcontainer/pigo` をそのまま配置するため、
+実行しても `pigo` の内容は `install_beforehand.bash` の配置結果と一致する。
+
+### API トークン
+
+`OPENCODE_API_KEY` と `DEEPINFRA_TOKEN` は永続化せず、必要なときに手動で
+export する。
+
+- `OPENCODE_API_KEY` は `pigo` の実行には不要である。bind mount した
+  `auth.json` に資格情報が残るため、pi はそこから読む
+  （`pi auth check --provider opencode-go` が `ready` を返す）。
+  `setup_pi_opencode_go.zsh` でキーを更新するときだけ必要になる
+- `DEEPINFRA_TOKEN` は `models.json` の `apiKey` が `$DEEPINFRA_TOKEN` を
+  参照するため、deepinfra を使うシェルで export しておく必要がある
