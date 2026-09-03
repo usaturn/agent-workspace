@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from collections.abc import MutableMapping
 from typing import cast
 
@@ -207,3 +209,18 @@ def test_unknown_author_profile_key_is_rejected() -> None:
         MaatlogConfig.from_values({"maatlog_author_profiles": {"alice": {"bio": "Alice"}}})
 
     assert error.value.diagnostics[0].field == "maatlog_author_profiles.alice"
+
+
+def test_top_image_title_font_defaults_to_none() -> None:
+    config = MaatlogConfig.from_values({})
+    assert config.top_image_title_font is None
+
+
+def test_top_image_title_font_accepts_font_family_string() -> None:
+    config = MaatlogConfig.from_values({"maatlog_top_image_title_font": "Georgia, serif"})
+    assert config.top_image_title_font == "Georgia, serif"
+
+
+def test_top_image_title_font_accepts_none_explicitly() -> None:
+    config = MaatlogConfig.from_values({"maatlog_top_image_title_font": None})
+    assert config.top_image_title_font is None

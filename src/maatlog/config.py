@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from re import compile as re_compile
@@ -33,6 +35,7 @@ CONFIG_VALUES = {
     "maatlog_feed_taxonomies": (("tag", "category", "author", "month"), "html"),
     "maatlog_feed_limit": (20, "html"),
     "maatlog_palette": (None, "html"),
+    "maatlog_top_image_title_font": (None, "html"),
 }
 
 TAXONOMY_KEY_PATTERN = re_compile(r"[a-z0-9][a-z0-9._-]*\Z")
@@ -61,6 +64,7 @@ class MaatlogConfig(BaseModel):
     feed_taxonomies: tuple[TaxonomyAxis, ...]
     feed_limit: int
     palette: str | None
+    top_image_title_font: str | None
 
     @field_validator("tags", "categories", "authors")
     @classmethod
@@ -102,6 +106,9 @@ class MaatlogConfig(BaseModel):
         feed_taxonomies = _validate_feed_taxonomies(resolved["maatlog_feed_taxonomies"], diagnostics)
         feed_limit = _validate_positive_int("maatlog_feed_limit", resolved["maatlog_feed_limit"], diagnostics)
         palette = _validate_palette(resolved["maatlog_palette"], diagnostics)
+        top_image_title_font = _validate_optional_text(
+            "maatlog_top_image_title_font", resolved["maatlog_top_image_title_font"], diagnostics
+        )
 
         if diagnostics:
             raise MaatlogBuildError(diagnostics)
@@ -126,6 +133,7 @@ class MaatlogConfig(BaseModel):
             feed_taxonomies=feed_taxonomies,
             feed_limit=feed_limit,
             palette=palette,
+            top_image_title_font=top_image_title_font,
         )
 
 
