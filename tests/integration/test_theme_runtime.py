@@ -131,3 +131,28 @@ def test_theme_conf_does_not_add_script_files() -> None:
     theme_root = Path(maatlog.__file__).resolve().parent / "themes" / "maatlog-base"
 
     assert "script_files" not in (theme_root / "theme.conf").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_theme_javascript_loads_the_next_archive_page(make_project: ProjectFactory, theme: str) -> None:
+    result = make_project(files=RUNTIME_PROJECT, theme=theme).build()
+    script = result.asset("_static/maatlog.js").read_text(encoding="utf-8")
+
+    assert 'registerEnhancer("infinite-scroll"' in script
+    assert '[data-maatlog-component="archive"]' in script
+    # rel="next" は .maatlog-pagination-more にも付く。クラスで引く。
+    assert ".maatlog-pagination-next" in script
+    assert "DOMParser" in script
+    assert "maatlog-infinite-sentinel" in script
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_loaded_posts_are_announced_politely(make_project: ProjectFactory, theme: str) -> None:
+    # 自動追加はフォーカスを動かさない。読み上げは aria-live に任せる。
+    result = make_project(files=RUNTIME_PROJECT, theme=theme).build()
+    script = result.asset("_static/maatlog.js").read_text(encoding="utf-8")
+
+    assert "maatlog-infinite-status" in script
+    assert '"aria-live", "polite"' in script
+    assert '"role", "status"' in script
+    assert ".focus()" not in script

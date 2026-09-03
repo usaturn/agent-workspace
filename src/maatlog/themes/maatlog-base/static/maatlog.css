@@ -329,6 +329,11 @@ a {
   margin-left: auto;
 }
 
+.maatlog-infinite-sentinel {
+  block-size: 1px;
+  margin: 0;
+}
+
 .maatlog-sidebar {
   margin-top: var(--maatlog-space-lg, 2rem);
   padding-top: var(--maatlog-space-md, 1rem);

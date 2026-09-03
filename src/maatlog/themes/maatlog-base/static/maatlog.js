@@ -264,6 +264,178 @@
     }
   }
 
+  /**
+   * Absolute, same-origin URL of the next archive page, or null.
+   *
+   * ``rel="next"`` also sits on ``.maatlog-pagination-more``; the class is the
+   * key, not the relation.
+   *
+   * @param {Element} nav
+   * @returns {string | null}
+   */
+  function paginationNextUrl(nav) {
+    const link = nav.querySelector(".maatlog-pagination-next");
+    if (!(link instanceof HTMLAnchorElement) || link.getAttribute("href") === null) {
+      return null;
+    }
+    let url;
+    try {
+      url = new URL(link.href, window.location.href);
+    } catch {
+      return null;
+    }
+    return url.origin === window.location.origin ? url.href : null;
+  }
+
+  /**
+   * Append the next archive page as the reader approaches the end of the list.
+   *
+   * Progressive enhancement: the static pagination is never removed. Without
+   * IntersectionObserver, without fetch, or without a next link, the archive
+   * stays exactly the page Sphinx generated.
+   *
+   * @param {Element} archive
+   * @returns {void}
+   */
+  function enhanceInfiniteScroll(archive) {
+    if (typeof IntersectionObserver !== "function" || typeof window.fetch !== "function") {
+      return;
+    }
+    const postList = archive.querySelector(".maatlog-post-list");
+    const nav = archive.querySelector('[data-maatlog-component="pagination"]');
+    if (!(postList instanceof HTMLElement) || !(nav instanceof HTMLElement)) {
+      return;
+    }
+    let nextUrl = paginationNextUrl(nav);
+    if (nextUrl === null) {
+      return;
+    }
+
+    // JS が作るので、JavaScript 無効時には痕跡が残らない。
+    const status = document.createElement("p");
+    status.className = "maatlog-infinite-status maatlog-visually-hidden";
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    postList.after(status);
+
+    const sentinel = document.createElement("div");
+    sentinel.className = "maatlog-infinite-sentinel";
+    sentinel.setAttribute("aria-hidden", "true");
+    status.after(sentinel);
+
+    let loading = false;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (loading || !entries.some((entry) => entry.isIntersecting)) {
+          return;
+        }
+        void loadNextPage();
+      },
+      { rootMargin: "400px 0px" },
+    );
+    observer.observe(sentinel);
+
+    /**
+     * Stop auto-loading. The pagination is deliberately left untouched so the
+     * reader can always keep going by hand.
+     *
+     * @returns {void}
+     */
+    const stop = () => {
+      observer.disconnect();
+      sentinel.remove();
+    };
+
+    /**
+     * The single grid every page's cards share, created when page one had none.
+     *
+     * @returns {Element}
+     */
+    const postGrid = () => {
+      const existing = postList.querySelector(".maatlog-post-grid");
+      if (existing !== null) {
+        return existing;
+      }
+      const created = document.createElement("div");
+      created.className = "maatlog-post-grid";
+      postList.append(created);
+      return created;
+    };
+
+    /**
+     * Move the cards of *doc* into the current grid, skipping duplicates.
+     *
+     * @param {Document} doc
+     * @returns {Element[]} the nodes now living in this document.
+     */
+    const appendCards = (doc) => {
+      /** @type {Element[]} */
+      const appended = [];
+      for (const card of doc.querySelectorAll(".maatlog-post-list .maatlog-post-card")) {
+        // featured は archive root の 1 ページ目にしか出ないが、混ざれば列が乱れる。
+        if (card.closest(".maatlog-post-featured") !== null) {
+          continue;
+        }
+        // 同じ id が二つあると HTML として壊れ、アンカーも曖昧になる。
+        if (card.id !== "" && document.getElementById(card.id) !== null) {
+          continue;
+        }
+        appended.push(postGrid().appendChild(document.importNode(card, true)));
+      }
+      return appended;
+    };
+
+    /**
+     * Adopt the fetched page's pagination so current/prev/next stay coherent.
+     *
+     * The markup is this theme's own nav (anchors and spans); DOMParser does
+     * not run scripts and none appear in that component.
+     *
+     * @param {Document} doc
+     * @returns {void}
+     */
+    const adoptPagination = (doc) => {
+      const source = doc.querySelector('[data-maatlog-component="pagination"]');
+      if (source === null) {
+        for (const link of nav.querySelectorAll(".maatlog-pagination-next, .maatlog-pagination-more")) {
+          link.remove();
+        }
+        return;
+      }
+      nav.textContent = "";
+      for (const child of Array.from(source.childNodes)) {
+        nav.append(document.importNode(child, true));
+      }
+    };
+
+    /** @returns {Promise<void>} */
+    const loadNextPage = async () => {
+      const url = nextUrl;
+      if (url === null) {
+        stop();
+        return;
+      }
+      loading = true;
+      const response = await fetch(url, { credentials: "same-origin" });
+      const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+      const appended = appendCards(doc);
+      if (appended.length === 0) {
+        stop();
+        loading = false;
+        return;
+      }
+      const noun = appended.length === 1 ? "post" : "posts";
+      status.textContent = `${appended.length} ${noun} loaded`;
+      adoptPagination(doc);
+      nextUrl = paginationNextUrl(nav);
+      if (nextUrl === null) {
+        stop();
+      }
+      loading = false;
+    };
+  }
+
   registerEnhancer("toc-scrollspy", {
     selector: ".maatlog-toc-headings",
     apply: enhanceTocScrollspy,
@@ -271,6 +443,10 @@
   registerEnhancer("theme-toggle", {
     selector: ".maatlog-theme-toggle",
     apply: enhanceThemeToggle,
+  });
+  registerEnhancer("infinite-scroll", {
+    selector: '[data-maatlog-component="archive"]',
+    apply: enhanceInfiniteScroll,
   });
 
   document.documentElement.classList.add("maatlog-js");
