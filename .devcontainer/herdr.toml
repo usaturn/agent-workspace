@@ -6,8 +6,12 @@ prefix = "ctrl+k"
 sidebar_width = 40
 sidebar_min_width = 28
 sidebar_max_width = 56
+# 状態を色だけに依存させず、記号でも判別できるようにする
+status_indicators = "symbols"
 
 [ui.sidebar.spaces]
+# Space 間に空行を作らない（既定値だが意図として固定する）
+row_gap = 0
 rows = [
   ["state_icon", "workspace"],
   [
@@ -17,4 +21,13 @@ rows = [
   ],
   [{ token = "$git_name" }],
   [{ token = "$clock", fg = "#8BE9FD" }],
+]
+
+# 1 行目: 状態記号 + エージェント + 状態語
+# 2 行目: herdr-agent-task が投稿するタスク名
+[ui.sidebar.agents]
+row_gap = 0
+rows = [
+  ["state_icon", "agent", { token = "state_text", dim = true }],
+  [{ token = "$task" }],
 ]

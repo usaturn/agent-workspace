@@ -34,6 +34,7 @@ FORBIDDEN_SHARED_TEXT = (
     '".claude"',
     '".codex"',
     '".devcontainer"',
+    '".pi"',
     '"devenv",',
     '"docs_draft"',
     '"reviews"',
