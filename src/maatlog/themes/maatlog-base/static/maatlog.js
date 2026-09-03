@@ -265,6 +265,75 @@
   }
 
   /**
+   * Absolutize a single ``href``／``src`` value against *pageUrl*.
+   *
+   * Mirrors Python ``absolutize_url``: ``mailto``／``tel``／``data`` and existing
+   * absolute ``http``／``https`` URLs are left unchanged; fragment-only hashes
+   * stay as-is; everything else is resolved with ``new URL``.
+   *
+   * @param {string} url
+   * @param {string} pageUrl
+   * @returns {string}
+   */
+  function absolutizeUrl(url, pageUrl) {
+    if (url === "") {
+      return url;
+    }
+    if (url.startsWith("#")) {
+      return url;
+    }
+    const colon = url.indexOf(":");
+    if (colon !== -1) {
+      const scheme = url.slice(0, colon).toLowerCase();
+      if (scheme === "mailto" || scheme === "tel" || scheme === "data") {
+        return url;
+      }
+      if (scheme === "http" || scheme === "https") {
+        return url;
+      }
+      // Unknown schemes (javascript:, etc.): leave unchanged.
+      return url;
+    }
+    try {
+      return new URL(url, pageUrl).href;
+    } catch {
+      return url;
+    }
+  }
+
+  /**
+   * Rewrite relative ``href``／``src`` on *root* and its descendants.
+   *
+   * After ``document.importNode``, attribute values still resolve against the
+   * *current* document when clicked; *pageUrl* is the fetched archive page.
+   *
+   * @param {Node} root
+   * @param {string} pageUrl
+   * @returns {void}
+   */
+  function rewriteImportedUrls(root, pageUrl) {
+    if (!(root instanceof Element)) {
+      return;
+    }
+    /** @type {Element[]} */
+    const elements = [];
+    if (root.hasAttribute("href") || root.hasAttribute("src")) {
+      elements.push(root);
+    }
+    elements.push(...root.querySelectorAll("[href], [src]"));
+    for (const element of elements) {
+      const href = element.getAttribute("href");
+      if (href !== null) {
+        element.setAttribute("href", absolutizeUrl(href, pageUrl));
+      }
+      const src = element.getAttribute("src");
+      if (src !== null) {
+        element.setAttribute("src", absolutizeUrl(src, pageUrl));
+      }
+    }
+  }
+
+  /**
    * Absolute, same-origin URL of the next archive page, or null.
    *
    * ``rel="next"`` also sits on ``.maatlog-pagination-more``; the class is the
@@ -393,9 +462,10 @@
      * Move the cards of *doc* into the current grid, skipping duplicates.
      *
      * @param {Document} doc
+     * @param {string} pageUrl The fetched archive page URL.
      * @returns {Element[]} the nodes now living in this document.
      */
-    const appendCards = (doc) => {
+    const appendCards = (doc, pageUrl) => {
       /** @type {Element[]} */
       const appended = [];
       for (const card of doc.querySelectorAll(".maatlog-post-list .maatlog-post-card")) {
@@ -407,7 +477,9 @@
         if (card.id !== "" && document.getElementById(card.id) !== null) {
           continue;
         }
-        appended.push(postGrid().appendChild(document.importNode(card, true)));
+        const node = document.importNode(card, true);
+        rewriteImportedUrls(node, pageUrl);
+        appended.push(postGrid().appendChild(node));
       }
       return appended;
     };
@@ -419,9 +491,10 @@
      * not run scripts and none appear in that component.
      *
      * @param {Document} doc
+     * @param {string} pageUrl The fetched archive page URL.
      * @returns {void}
      */
-    const adoptPagination = (doc) => {
+    const adoptPagination = (doc, pageUrl) => {
       const source = doc.querySelector('[data-maatlog-component="pagination"]');
       if (source === null) {
         for (const link of nav.querySelectorAll(".maatlog-pagination-next, .maatlog-pagination-more")) {
@@ -431,7 +504,9 @@
       }
       nav.textContent = "";
       for (const child of Array.from(source.childNodes)) {
-        nav.append(document.importNode(child, true));
+        const node = document.importNode(child, true);
+        rewriteImportedUrls(node, pageUrl);
+        nav.append(node);
       }
     };
 
@@ -450,7 +525,7 @@
           throw new Error(`unexpected status ${response.status}`);
         }
         const doc = new DOMParser().parseFromString(await response.text(), "text/html");
-        const appended = appendCards(doc);
+        const appended = appendCards(doc, url);
         if (appended.length === 0) {
           stop();
           return;
@@ -466,7 +541,7 @@
         );
         const noun = appended.length === 1 ? "post" : "posts";
         status.textContent = `${appended.length} ${noun} loaded`;
-        adoptPagination(doc);
+        adoptPagination(doc, url);
         // *url* (not window.location.href): the adopted nav's anchors are relative
         // to the page we just fetched, not to this document.
         nextUrl = paginationNextUrl(nav, url);

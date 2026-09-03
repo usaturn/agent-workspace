@@ -117,6 +117,89 @@ def scroll_to_bottom(page: Page) -> None:
     page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
 
 
+THIRD_PAGE = "blog/page/3.html"
+
+
+def _wait_for_second_page(page: Page) -> None:
+    scroll_to_bottom(page)
+    page.wait_for_function(
+        """() => {
+          const count = document.querySelectorAll('.maatlog-post-card').length;
+          if (count >= 2) {
+            window.scrollTo(0, 0);
+            return true;
+          }
+          return false;
+        }"""
+    )
+    page.wait_for_function("() => document.querySelectorAll('.maatlog-post-card').length === 2")
+
+
+@pytest.mark.browser
+def test_appended_pagination_next_link_navigates_to_the_correct_page(site: AcceptanceSite) -> None:
+    """After page 2 is appended, pagination Next must target blog/page/3.html."""
+    result = build_paginated_site(site)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            with serve_directory(result.outdir) as base_url:
+                open_archive(page, base_url)
+                _wait_for_second_page(page)
+
+                next_href = page.locator(".maatlog-pagination-next").get_attribute("href")
+                assert next_href is not None
+                resolved = page.evaluate(
+                    "(href) => new URL(href, window.location.href).pathname",
+                    next_href,
+                )
+                assert resolved.endswith(THIRD_PAGE)
+
+                page.click(".maatlog-pagination-next")
+                page.wait_for_load_state("load")
+
+            assert page.url.endswith(THIRD_PAGE)
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_appended_card_title_link_resolves_against_the_current_location(site: AcceptanceSite) -> None:
+    """An appended card's post link must resolve and navigate to the post URL."""
+    result = build_paginated_site(site)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            with serve_directory(result.outdir) as base_url:
+                open_archive(page, base_url)
+                _wait_for_second_page(page)
+
+                link_info = page.evaluate(
+                    """() => {
+                      const cards = document.querySelectorAll('.maatlog-post-card');
+                      const card = cards[cards.length - 1];
+                      const link = card.querySelector('.maatlog-post-card-title a');
+                      const slug = card.dataset.slug;
+                      const href = link.getAttribute('href');
+                      const resolved = new URL(href, window.location.href).pathname;
+                      return { slug, href, resolved };
+                    }"""
+                )
+                assert link_info["slug"]
+                assert link_info["href"]
+                assert link_info["resolved"].endswith(f"posts/{link_info['slug']}.html")
+
+                page.click(
+                    f'.maatlog-post-card[data-slug="{link_info["slug"]}"] .maatlog-post-card-title a'
+                )
+                page.wait_for_load_state("load")
+
+            assert page.url.endswith(f"posts/{link_info['slug']}.html")
+        finally:
+            browser.close()
+
+
 @pytest.mark.browser
 def test_the_next_page_is_appended_near_the_end_of_the_list(site: AcceptanceSite) -> None:
     result = build_paginated_site(site)
