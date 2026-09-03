@@ -75,6 +75,7 @@ FATAL_CODE_INVENTORY: frozenset[str] = frozenset(
         "maatlog.theme.palette-stylesheet-missing",
         "maatlog.theme.palette-unknown",
         "maatlog.theme.palette-unsupported",
+        "maatlog.theme.pygments-style-unknown",
         "maatlog.theme.base-not-inherited",
         "maatlog.archive.option-invalid",
         "maatlog.archive.filter-undefined",
@@ -285,6 +286,14 @@ DIAGNOSTIC_CASES: dict[str, dict[str, Any]] = {
         "conf_py_prefix": _THEME_FIXTURE_PREFIX,
         "code": "maatlog.theme.palette-stylesheet-missing",
         "field": "palettes",
+    },
+    "theme-pygments-style-unknown": {
+        "files": {"post.rst": _post_rst()},
+        "theme": "unknown-pygments-style",
+        "extensions": _THEME_FIXTURE_EXTENSIONS,
+        "conf_py_prefix": _THEME_FIXTURE_PREFIX,
+        "code": "maatlog.theme.pygments-style-unknown",
+        "field": "pygments",
     },
     "theme-palette-unknown": {
         "files": {"post.rst": _post_rst()},

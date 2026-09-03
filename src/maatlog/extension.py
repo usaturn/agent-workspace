@@ -10,6 +10,7 @@ from sphinx import addnodes
 from sphinx.application import Sphinx
 from sphinx.config import Config
 from sphinx.environment import BuildEnvironment
+from sphinx.highlighting import PygmentsBridge
 from sphinx.util import logging
 from sphinx.util.typing import ExtensionMetadata
 
@@ -51,7 +52,7 @@ from .model import Post
 from .navigation import PostTaxonomyLinker, neighbors, post_taxonomy_linker, taxonomy_navigation
 from .outputs import commit_page_outputs
 from .taxonomy import DomainIndex
-from .theme_api import resolve_palette, validate_selected_theme
+from .theme_api import resolve_palette, resolve_pygments_style, validate_selected_theme
 from .version import PACKAGE_VERSION
 from .views import (
     FeedLinkView,
@@ -99,6 +100,30 @@ def link_palette_stylesheet(app: Sphinx) -> None:
     if stylesheet is None:
         return
     app.add_css_file(stylesheet, priority=500)
+
+
+def apply_pygments_style(app: Sphinx) -> None:
+    """Swap the builder's highlighters for the palette's Pygments style.
+
+    ``StandaloneHTMLBuilder.init_highlighter`` runs inside ``builder.init()``,
+    before ``builder-inited``, and takes the dark style from the theme only.
+    Replacing the bridges here still lands: ``create_pygments_style_file`` reads
+    them in the finish phase.
+
+    ``dark_highlighter`` is swapped only when the builder already has one.
+    ``init_css_files`` registers the ``pygments_dark.css`` link during
+    ``init()``; creating a dark highlighter now would write a stylesheet that
+    no page links, and clearing one would leave a link with nothing behind it.
+    """
+    style = resolve_pygments_style(app)
+    if style is None:
+        return
+    builder: Any = app.builder
+    if getattr(builder, "highlighter", None) is None:
+        return
+    builder.highlighter = PygmentsBridge("html", style)
+    if getattr(builder, "dark_highlighter", None) is not None:
+        builder.dark_highlighter = PygmentsBridge("html", style)
 
 
 def initialize_build_time(app: Sphinx, config: Config) -> None:
@@ -634,6 +659,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("builder-inited", warn_partial_support_once)
     app.connect("builder-inited", validate_selected_theme)
     app.connect("builder-inited", link_palette_stylesheet)
+    app.connect("builder-inited", apply_pygments_style)
     app.connect("builder-inited", _initialize_html_metadata)
     app.connect("source-read", capture_source, priority=999)
     app.connect("doctree-read", collect_post, priority=100)
