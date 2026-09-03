@@ -581,9 +581,11 @@
    */
   function shouldSuppressPrefetch() {
     try {
-      const connection = /** @type {Navigator & { connection?: { saveData?: boolean, effectiveType?: string } }} */ (
-        navigator
-      ).connection;
+      // Network Information API is Chromium-only. Read via Reflect so Safari
+      // browserslist checks do not treat ``navigator.connection`` as required.
+      const connection = /** @type {{ saveData?: boolean, effectiveType?: string } | undefined} */ (
+        Reflect.get(navigator, "connection")
+      );
       if (connection === undefined) {
         return false;
       }
@@ -710,11 +712,11 @@
    * Progressive enhancement: Save-Data / missing APIs / failed inserts leave
    * ordinary ``<a href>`` navigation untouched.
    *
-   * @param {Element} _root
+   * @param {Element} root
    * @returns {void}
    */
-  function enhancePrefetch(_root) {
-    prefetchAutomaticTargets(document);
+  function enhancePrefetch(root) {
+    prefetchAutomaticTargets(root);
 
     document.addEventListener("mouseenter", onPrefetchIntent, true);
     document.addEventListener("focusin", onPrefetchIntent);
