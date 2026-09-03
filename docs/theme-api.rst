@@ -9,7 +9,7 @@ MaatLog のテーマは Sphinx の HTML テーマに小さな契約を加えた�
 API バージョン
 --------------
 
-Theme API の現在のバージョンは **1.7** です。
+Theme API の現在のバージョンは **1.8** です。
 ``api = "1.0"`` を宣言するテーマは
 引き続き受理されます
 
@@ -24,7 +24,7 @@ Theme API の現在のバージョンは **1.7** です。
 コアはメジャー ``1`` を実装するテーマを受け入れます。
 テーマがコアの提供するマイナー
 より高いバージョンを要求する場合、検証は失敗します。
-現在の 1.7 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 テーマを受理しますが、次の Theme API 更新が
+現在の 1.8 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 テーマを受理しますが、次の Theme API 更新が
 同じ約束を引き継ぐとは限りません
 
 1.0 から 1.1 で追加された任意の契約:
@@ -159,9 +159,13 @@ Theme API の現在のバージョンは **1.7** です。
 * テーマ JavaScript の共有 enhancer レジストリ（ ``window.maatlog`` ）
 * アーカイブの Infinite Scroll と ``maatlog:content-added`` イベント
 
+1.7 から 1.8 で追加された任意の契約:
+
+* ページ Prefetch（ ``<link rel="prefetch">`` ）
+
 必須テンプレートと必須ブロックは 1.0 から変わっていません。
 ``api = "1.0"``、
-``api = "1.1"``、 ``api = "1.2"``、 ``api = "1.3"``、 ``api = "1.4"``、 ``api = "1.5"``、 ``api = "1.6"`` を宣言するテーマは引き続き検証を通ります。
+``api = "1.1"``、 ``api = "1.2"``、 ``api = "1.3"``、 ``api = "1.4"``、 ``api = "1.5"``、 ``api = "1.6"``、 ``api = "1.7"`` を宣言するテーマは引き続き検証を通ります。
 ただし
 ``implementation = "inherits-base"`` のテーマは、宣言する API に関わらず
 ``maatlog-base`` の新しいページ外枠・配色トークン・テーマ JavaScript を継承します。
@@ -404,7 +408,7 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
 
 ::
 
-    maatlog.api_version   # "1.7"
+    maatlog.api_version   # "1.8"
     maatlog.version       # MaatLog ディストリビューションのバージョン（例 "0.1.0"）
     maatlog.page_kind     # "post" | "archive" | "home" | "normal"
     maatlog.post          # PostView | None
@@ -628,7 +632,7 @@ Theme API 1.7 から、 ``maatlog-base`` はアーカイブ系ページで次ペ
 * sentinel が近づくと次ページを取得し、投稿カードを既存の
   ``.maatlog-post-grid`` へ追加して、 ``.maatlog-pagination`` の中身を
   取得先のものへ差し替える
-* 追加したカードごとに ``enhance()`` を呼び、
+* 追加したカードごとに ``enhance()`` を呼び、pagination を差し替えたあと
   ``maatlog:content-added`` （ ``detail`` は ``{ cards, url }`` 、bubbles）を発火する
 * 取得に失敗した場合と最終ページに達した場合は監視を終了する。
   ``.maatlog-pagination`` は削除も改変もされないため、
@@ -636,6 +640,24 @@ Theme API 1.7 から、 ``maatlog-base`` はアーカイブ系ページで次ペ
 
 JavaScript を無効にした場合、sentinel も通知領域も生成されず、
 Sphinx が出力した通常の pagination がそのまま機能します
+
+ページ Prefetch
+^^^^^^^^^^^^^^^
+
+Theme API 1.8 から、 ``maatlog-base`` は次に開きそうな同一 origin のページを
+``<link rel="prefetch">`` で事前取得します。 URL の決定（Planner）と
+取得（Fetcher）は分離しており、取得方式は将来 Speculation Rules へ差し替えられます
+
+* 自動対象: 記事の ``.maatlog-nav-newer`` / ``.maatlog-nav-older``、
+  アーカイブの ``.maatlog-pagination-next``
+* 意図ベース: 同一 origin の内部リンクへの ``mouseenter`` / ``focusin``
+* 除外: 外部 origin、 ``mailto:`` / ``tel:`` / ``javascript:``、
+  ``download`` 付き、現在ページ自身、 hash だけが異なる同一ページ
+* ``navigator.connection.saveData`` または ``effectiveType`` が
+  ``slow-2g`` / ``2g`` のときは抑制する（ API 非対応環境では抑制しない）
+* 同じ URL は一度だけ Prefetch する。失敗しても通常の ``<a href>`` 遷移は維持する
+* Infinite Scroll が ``maatlog:content-added`` を発火したあとは、
+  更新後の ``.maatlog-pagination-next`` を改めて Prefetch 対象にする
 
 CSS カスタムプロパティ
 ----------------------

@@ -533,6 +533,10 @@
         for (const card of appended) {
           enhance(card);
         }
+        adoptPagination(doc, url);
+        // *url* (not window.location.href): the adopted nav's anchors are relative
+        // to the page we just fetched, not to this document.
+        nextUrl = paginationNextUrl(nav, url);
         archive.dispatchEvent(
           new CustomEvent("maatlog:content-added", {
             bubbles: true,
@@ -541,10 +545,6 @@
         );
         const noun = appended.length === 1 ? "post" : "posts";
         status.textContent = `${appended.length} ${noun} loaded`;
-        adoptPagination(doc, url);
-        // *url* (not window.location.href): the adopted nav's anchors are relative
-        // to the page we just fetched, not to this document.
-        nextUrl = paginationNextUrl(nav, url);
         if (nextUrl === null) {
           stop();
         }
@@ -568,6 +568,165 @@
     };
   }
 
+  /** Absolute URLs already handed to ``<link rel="prefetch">``. */
+  const prefetchedUrls = new Set();
+
+  /**
+   * Whether the reader asked us not to spend bandwidth on speculation.
+   *
+   * Network Information API is Chromium-only; missing ``connection`` must not
+   * throw — Prefetch simply stays enabled.
+   *
+   * @returns {boolean}
+   */
+  function shouldSuppressPrefetch() {
+    try {
+      // Network Information API is Chromium-only. Read via Reflect so Safari
+      // browserslist checks do not treat ``navigator.connection`` as required.
+      const connection = /** @type {{ saveData?: boolean, effectiveType?: string } | undefined} */ (
+        Reflect.get(navigator, "connection")
+      );
+      if (connection === undefined) {
+        return false;
+      }
+      if (connection.saveData === true) {
+        return true;
+      }
+      const type = connection.effectiveType;
+      return type === "slow-2g" || type === "2g";
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Decide whether *href* is a same-origin document worth prefetching.
+   *
+   * Planner only: keeps URL policy separate from how we actually fetch so a
+   * future Speculation Rules backend can reuse the same decisions.
+   *
+   * @param {string} href
+   * @param {string} [baseUrl]
+   * @returns {string | null} absolute URL, or null when excluded
+   */
+  function planPrefetchUrl(href, baseUrl = window.location.href) {
+    if (typeof href !== "string") {
+      return null;
+    }
+    const trimmed = href.trim();
+    if (trimmed === "") {
+      return null;
+    }
+    const lower = trimmed.toLowerCase();
+    if (
+      lower.startsWith("mailto:") ||
+      lower.startsWith("tel:") ||
+      lower.startsWith("javascript:") ||
+      lower.startsWith("data:")
+    ) {
+      return null;
+    }
+    /** @type {URL} */
+    let url;
+    try {
+      url = new URL(trimmed, baseUrl);
+    } catch {
+      return null;
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return null;
+    }
+    if (url.origin !== window.location.origin) {
+      return null;
+    }
+    // Current document and hash-only in-page links stay out.
+    const current = new URL(window.location.href);
+    if (url.pathname === current.pathname && url.search === current.search) {
+      return null;
+    }
+    return url.href;
+  }
+
+  /**
+   * Inject one ``<link rel="prefetch">`` for *url* when allowed.
+   *
+   * Fetcher only: never throws into the page. Duplicate URLs are ignored.
+   *
+   * @param {string | null} url
+   * @returns {void}
+   */
+  function fetchPrefetch(url) {
+    if (url === null || shouldSuppressPrefetch() || prefetchedUrls.has(url)) {
+      return;
+    }
+    prefetchedUrls.add(url);
+    try {
+      const link = document.createElement("link");
+      link.rel = "prefetch";
+      link.as = "document";
+      link.href = url;
+      document.head.append(link);
+    } catch {
+      // Prefetch must never take ordinary navigation down.
+    }
+  }
+
+  /**
+   * Prefetch high-confidence targets that already appear in the markup.
+   *
+   * @param {ParentNode} root
+   * @returns {void}
+   */
+  function prefetchAutomaticTargets(root) {
+    for (const selector of [".maatlog-nav-newer", ".maatlog-nav-older", ".maatlog-pagination-next"]) {
+      for (const node of root.querySelectorAll(selector)) {
+        if (!(node instanceof HTMLAnchorElement) || node.hasAttribute("download")) {
+          continue;
+        }
+        fetchPrefetch(planPrefetchUrl(node.href));
+      }
+    }
+  }
+
+  /**
+   * Intent-based Prefetch: the reader hovered or focused an internal link.
+   *
+   * @param {Event} event
+   * @returns {void}
+   */
+  function onPrefetchIntent(event) {
+    const target = event.target;
+    if (!(target instanceof Element)) {
+      return;
+    }
+    const anchor = target.closest("a[href]");
+    if (!(anchor instanceof HTMLAnchorElement) || anchor.hasAttribute("download")) {
+      return;
+    }
+    fetchPrefetch(planPrefetchUrl(anchor.href));
+  }
+
+  /**
+   * Conservative page Prefetch for the document.
+   *
+   * Progressive enhancement: Save-Data / missing APIs / failed inserts leave
+   * ordinary ``<a href>`` navigation untouched.
+   *
+   * @param {Element} root
+   * @returns {void}
+   */
+  function enhancePrefetch(root) {
+    prefetchAutomaticTargets(root);
+
+    document.addEventListener("mouseenter", onPrefetchIntent, true);
+    document.addEventListener("focusin", onPrefetchIntent);
+
+    // Infinite Scroll replaces ``.maatlog-pagination-next``; pick up the new URL.
+    document.addEventListener("maatlog:content-added", () => {
+      prefetchAutomaticTargets(document);
+    });
+  }
+
   registerEnhancer("toc-scrollspy", {
     selector: ".maatlog-toc-headings",
     apply: enhanceTocScrollspy,
@@ -579,6 +738,10 @@
   registerEnhancer("infinite-scroll", {
     selector: '[data-maatlog-component="archive"]',
     apply: enhanceInfiniteScroll,
+  });
+  registerEnhancer("prefetch", {
+    selector: "html",
+    apply: enhancePrefetch,
   });
 
   document.documentElement.classList.add("maatlog-js");

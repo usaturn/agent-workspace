@@ -288,6 +288,9 @@ def test_a_failed_fetch_leaves_the_ordinary_pagination_usable(site: AcceptanceSi
                 attempts: list[str] = []
 
                 def fail_next_page(route: Route, request: Request) -> None:
+                    if request.resource_type not in {"fetch", "xhr"}:
+                        route.continue_()
+                        return
                     attempts.append(request.url)
                     route.abort()
 
@@ -324,7 +327,8 @@ def test_the_same_page_is_never_fetched_twice(site: AcceptanceSite) -> None:
 
                 def record(route: Route, request: Request) -> None:
                     url = request.url
-                    if url.endswith(".html"):
+                    # Prefetch (``<link rel="prefetch">``) は別経路。ここでは Infinite Scroll の fetch だけを数える。
+                    if url.endswith(".html") and request.resource_type in {"fetch", "xhr"}:
                         fetched.append(url)
                     route.continue_()
 
