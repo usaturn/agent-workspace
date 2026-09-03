@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 from conftest import ProjectFactory, SphinxFactory
+
+from maatlog.domain import MaatlogDomain
 
 RST_WITH_MAATTOP = """\
 :maatlog-post: true
@@ -41,7 +45,7 @@ def test_maattop_rst_stores_in_domain(make_sphinx: SphinxFactory) -> None:
     )
     app.build()
 
-    domain = app.env.get_domain("maatlog")
+    domain = cast(MaatlogDomain, app.env.get_domain("maatlog"))
     data = domain.maattop_for("post")
     assert data is not None
     assert data["alt"] == "A beautiful landscape"
@@ -104,7 +108,7 @@ def test_maattop_myst_frontmatter_stores_in_domain(make_sphinx: SphinxFactory) -
     )
     app.build()
 
-    domain = app.env.get_domain("maatlog")
+    domain = cast(MaatlogDomain, app.env.get_domain("maatlog"))
     data = domain.maattop_for("post")
     assert data is not None
     assert data["alt"] == "A beautiful landscape"
