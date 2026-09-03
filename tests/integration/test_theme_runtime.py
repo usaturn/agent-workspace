@@ -81,3 +81,53 @@ def test_toc_scrollspy_is_progressive_enhancement(make_project: ProjectFactory, 
     script = result.asset("_static/maatlog.js").read_text(encoding="utf-8")
 
     assert 'typeof IntersectionObserver !== "function"' in script
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_theme_javascript_exposes_one_enhancer_registry(make_project: ProjectFactory, theme: str) -> None:
+    # 機能ごとに独自の初期化機構を作らせないための共有 registry（tmp/FRONTEND.md）。
+    result = make_project(files=RUNTIME_PROJECT, theme=theme).build()
+    script = result.asset("_static/maatlog.js").read_text(encoding="utf-8")
+
+    assert "function registerEnhancer(" in script
+    assert "function enhance(" in script
+    assert "window.maatlog" in script
+    assert 'registerEnhancer("toc-scrollspy"' in script
+    assert 'registerEnhancer("theme-toggle"' in script
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_enhancers_are_applied_at_most_once_per_element(make_project: ProjectFactory, theme: str) -> None:
+    # WeakSet で適用済みを覚える。data-* マーカーは取得 HTML に残留しうるので使わない。
+    result = make_project(files=RUNTIME_PROJECT, theme=theme).build()
+    script = result.asset("_static/maatlog.js").read_text(encoding="utf-8")
+
+    assert "new WeakSet()" in script
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_the_theme_ships_exactly_one_runtime_script(make_project: ProjectFactory, theme: str) -> None:
+    # tmp/FRONTEND.md: 機能別 script を独立ロードしない。runtime は maatlog.js 一本。
+    result = make_project(files=RUNTIME_PROJECT, theme=theme).build()
+    text = result.html("about.html").text
+
+    assert len(re.findall(r"<script[^>]*maatlog[^>]*\.js", text)) == 1
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_the_theme_ships_no_other_javascript(make_project: ProjectFactory, theme: str) -> None:
+    result = make_project(files=RUNTIME_PROJECT, theme=theme).build()
+    static = result.asset("_static")
+
+    assert sorted(path.name for path in static.glob("maatlog*.js")) == ["maatlog.js"]
+
+
+def test_theme_conf_does_not_add_script_files() -> None:
+    # theme.conf の script_files で追加ロードすると同じ runtime が二重に走る。
+    from pathlib import Path
+
+    import maatlog
+
+    theme_root = Path(maatlog.__file__).resolve().parent / "themes" / "maatlog-base"
+
+    assert "script_files" not in (theme_root / "theme.conf").read_text(encoding="utf-8")

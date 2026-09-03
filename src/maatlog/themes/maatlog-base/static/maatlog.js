@@ -89,16 +89,82 @@
   }
 
   /**
+   * @typedef {object} MaatlogEnhancer
+   * @property {string} selector CSS selector of the elements this feature owns.
+   * @property {(element: Element) => void} apply Upgrade one matching element.
+   */
+
+  /** @type {Map<string, MaatlogEnhancer>} */
+  const enhancers = new Map();
+  /** Elements already upgraded, per enhancer. @type {Map<string, WeakSet<Element>>} */
+  const enhancedElements = new Map();
+
+  /**
+   * Register one feature of the theme runtime.
+   *
+   * Every feature goes through this single mechanism so that content appended
+   * later (infinite scroll) can be upgraded by exactly the same code path.
+   *
+   * @param {string} name
+   * @param {MaatlogEnhancer} enhancer
+   * @returns {void}
+   */
+  function registerEnhancer(name, enhancer) {
+    enhancers.set(name, enhancer);
+    if (!enhancedElements.has(name)) {
+      enhancedElements.set(name, new WeakSet());
+    }
+  }
+
+  /**
+   * Apply every registered enhancer to *root* and its descendants.
+   *
+   * Idempotent: an element already upgraded by an enhancer is skipped, so the
+   * same subtree may be enhanced again without duplicating listeners or UI.
+   * A throwing enhancer is contained: the page and the other features survive.
+   *
+   * @param {Document | Element} [root]
+   * @returns {void}
+   */
+  function enhance(root = document) {
+    for (const [name, enhancer] of enhancers) {
+      const seen = enhancedElements.get(name);
+      if (seen === undefined) {
+        continue;
+      }
+      /** @type {Element[]} */
+      const targets = [];
+      if (root instanceof Element && root.matches(enhancer.selector)) {
+        targets.push(root);
+      }
+      for (const element of root.querySelectorAll(enhancer.selector)) {
+        targets.push(element);
+      }
+      for (const element of targets) {
+        if (seen.has(element)) {
+          continue;
+        }
+        seen.add(element);
+        try {
+          enhancer.apply(element);
+        } catch {
+          // One broken feature must not take the page or the other features down.
+        }
+      }
+    }
+  }
+
+  /**
    * Mark the heading the reader is looking at in the page TOC.
    *
    * Progressive enhancement: without IntersectionObserver, or without a TOC,
    * the sidebar stays a plain list of links, which is the whole contract.
    *
+   * @param {Element} toc
    * @returns {void}
    */
-  function wireTocScrollspy() {
-    const toc = document.querySelector(".maatlog-toc-headings");
-    if (!(toc instanceof HTMLElement) || typeof IntersectionObserver !== "function") {
+  function enhanceTocScrollspy(toc) {
+    if (typeof IntersectionObserver !== "function") {
       return;
     }
 
@@ -165,34 +231,58 @@
     }
   }
 
-  document.documentElement.classList.add("maatlog-js");
-  applyTheme(readStoredTheme());
-
-  document.addEventListener("DOMContentLoaded", () => {
-    wireTocScrollspy();
-
-    const button = document.querySelector(".maatlog-theme-toggle");
-    if (!(button instanceof HTMLButtonElement)) {
-      // A theme may ship its own banner without the toggle; everything else still works.
+  /**
+   * Wire the banner light/dark button.
+   *
+   * A theme may ship its own banner without the toggle; everything else still
+   * works, so a non-button element is simply ignored.
+   *
+   * @param {Element} element
+   * @returns {void}
+   */
+  function enhanceThemeToggle(element) {
+    if (!(element instanceof HTMLButtonElement)) {
       return;
     }
 
-    syncToggle(button);
+    syncToggle(element);
 
-    button.addEventListener("click", () => {
+    element.addEventListener("click", () => {
       const next = effectiveTheme() === "dark" ? "light" : "dark";
       applyTheme(next);
       storeTheme(next);
-      syncToggle(button);
+      syncToggle(element);
     });
 
     if (window.matchMedia) {
       // Only the reported state needs updating; the palette follows the media query.
       window.matchMedia(DARK_QUERY).addEventListener("change", () => {
         if (readStoredTheme() === null) {
-          syncToggle(button);
+          syncToggle(element);
         }
       });
     }
+  }
+
+  registerEnhancer("toc-scrollspy", {
+    selector: ".maatlog-toc-headings",
+    apply: enhanceTocScrollspy,
+  });
+  registerEnhancer("theme-toggle", {
+    selector: ".maatlog-theme-toggle",
+    apply: enhanceThemeToggle,
+  });
+
+  document.documentElement.classList.add("maatlog-js");
+  applyTheme(readStoredTheme());
+
+  // Features registered by other scripts would go through the same registry;
+  // the theme itself ships exactly one runtime file (see tmp/FRONTEND.md).
+  // Public API: window.maatlog.registerEnhancer, window.maatlog.enhance.
+  const globalScope = /** @type {typeof window & { maatlog?: Record<string, unknown> }} */ (window);
+  globalScope.maatlog = Object.assign(globalScope.maatlog ?? {}, { registerEnhancer, enhance });
+
+  document.addEventListener("DOMContentLoaded", () => {
+    enhance(document);
   });
 })();
