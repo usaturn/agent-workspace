@@ -739,6 +739,13 @@ Theme API 1.5 から、テーマは複数の配色を提供できます。
 文字とその背景の組み合わせには WCAG 2.2 の AA（4.5:1）を、操作できる部品の境界である
 ``--maatlog-color-control-border`` には 3:1 を課します
 
+リテラルブロックの地色 ``--maatlog-code-background`` はモードごとに向きが違います。
+ライトではページ地色より暗い「沈んだ面」を保ち、ダークでは
+``--maatlog-color-surface`` と同じ値にしてカードと同じ「浮いた面」にします。
+ダークでページ地色へ沈めると面として判別できないためです。
+第三者テーマがパレットを追加するときも、ダーク 2 ブロックでは
+``--maatlog-code-background`` を ``--maatlog-color-surface`` に揃えてください
+
 装飾トークンには最低コントラスト比を課しません。
 対象は ``--maatlog-color-border``、
 ``--maatlog-code-border``、および面としての ``--maatlog-inline-code-background`` です。
