@@ -1090,3 +1090,11 @@ def test_default_view_transition_does_not_require_extra_scripts(
     assert "maatlog.js" in maatlog_scripts[0]
     assert "startViewTransition" not in html
     assert "maatlog-view" not in html.lower()
+
+
+def test_base_gives_the_infinite_scroll_sentinel_a_measurable_box(make_project: ProjectFactory) -> None:
+    # 高さ 0 の要素は IntersectionObserver から見えないことがある。
+    css = _stylesheet(make_project, "maatlog-base")
+    rule = _css_rule(css, ".maatlog-infinite-sentinel")
+
+    assert "block-size: 1px" in rule

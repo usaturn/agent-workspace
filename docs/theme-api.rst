@@ -9,7 +9,7 @@ MaatLog のテーマは Sphinx の HTML テーマに小さな契約を加えた�
 API バージョン
 --------------
 
-Theme API の現在のバージョンは **1.6** です。
+Theme API の現在のバージョンは **1.7** です。
 ``api = "1.0"`` を宣言するテーマは
 引き続き受理されます
 
@@ -24,7 +24,7 @@ Theme API の現在のバージョンは **1.6** です。
 コアはメジャー ``1`` を実装するテーマを受け入れます。
 テーマがコアの提供するマイナー
 より高いバージョンを要求する場合、検証は失敗します。
-現在の 1.6 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 テーマを受理しますが、次の Theme API 更新が
+現在の 1.7 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 テーマを受理しますが、次の Theme API 更新が
 同じ約束を引き継ぐとは限りません
 
 1.0 から 1.1 で追加された任意の契約:
@@ -154,9 +154,14 @@ Theme API の現在のバージョンは **1.6** です。
 
 * **任意マニフェストキー** — ``[maatlog.pygments]`` （後述「シンタックスハイライト」）
 
+1.6 から 1.7 で追加された任意の契約:
+
+* テーマ JavaScript の共有 enhancer レジストリ（ ``window.maatlog`` ）
+* アーカイブの Infinite Scroll と ``maatlog:content-added`` イベント
+
 必須テンプレートと必須ブロックは 1.0 から変わっていません。
 ``api = "1.0"``、
-``api = "1.1"``、 ``api = "1.2"``、 ``api = "1.3"``、 ``api = "1.4"``、 ``api = "1.5"`` を宣言するテーマは引き続き検証を通ります。
+``api = "1.1"``、 ``api = "1.2"``、 ``api = "1.3"``、 ``api = "1.4"``、 ``api = "1.5"``、 ``api = "1.6"`` を宣言するテーマは引き続き検証を通ります。
 ただし
 ``implementation = "inherits-base"`` のテーマは、宣言する API に関わらず
 ``maatlog-base`` の新しいページ外枠・配色トークン・テーマ JavaScript を継承します。
@@ -399,7 +404,7 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
 
 ::
 
-    maatlog.api_version   # "1.6"
+    maatlog.api_version   # "1.7"
     maatlog.version       # MaatLog ディストリビューションのバージョン（例 "0.1.0"）
     maatlog.page_kind     # "post" | "archive" | "home" | "normal"
     maatlog.post          # PostView | None
@@ -569,6 +574,42 @@ Theme API 1.3 から、 ``maatlog-base`` は ``static/maatlog.js`` を同梱し�
 ``prefers-color-scheme`` による表示にフォールバックします。
 書き込みに失敗した場合も
 そのページ内での切替は動作し、選択が次のページへ引き継がれないだけです
+
+共有 enhancer レジストリ
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+Theme API 1.7 から、 ``maatlog.js`` は機能を 1 つの仕組みに登録します。
+``window.maatlog`` に次の 2 つを公開します
+
+* ``registerEnhancer(name, { selector, apply })`` —
+  ``selector`` に一致する要素へ ``apply(element)`` を適用する機能を登録する
+* ``enhance(root)`` — ``root`` （既定は ``document`` ）とその子孫のうち、
+  まだ適用されていない要素へ登録済みの機能をすべて適用する
+
+``enhance`` は冪等です。同じ要素へ二度適用されることはないため、
+Infinite Scroll が追加した DOM に対して繰り返し呼べます。
+機能が例外を投げても、その機能だけが止まり、ページと他の機能は動き続けます
+
+アーカイブの Infinite Scroll
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Theme API 1.7 から、 ``maatlog-base`` はアーカイブ系ページで次ページを
+自動的に読み込みます。 ``[data-maatlog-component="archive"]`` の中に
+``.maatlog-post-list`` と ``.maatlog-pagination-next`` の両方がある場合だけ働きます
+
+* JavaScript が ``.maatlog-infinite-sentinel`` （ ``aria-hidden="true"`` ）と
+  ``.maatlog-infinite-status`` （ ``role="status"`` ・ ``aria-live="polite"`` ）を生成する
+* sentinel が近づくと次ページを取得し、投稿カードを既存の
+  ``.maatlog-post-grid`` へ追加して、 ``.maatlog-pagination`` の中身を
+  取得先のものへ差し替える
+* 追加したカードごとに ``enhance()`` を呼び、
+  ``maatlog:content-added`` （ ``detail`` は ``{ cards, url }`` 、bubbles）を発火する
+* 取得に失敗した場合と最終ページに達した場合は監視を終了する。
+  ``.maatlog-pagination`` は削除も改変もされないため、
+  読者はいつでも通常のページ送りで進めます
+
+JavaScript を無効にした場合、sentinel も通知領域も生成されず、
+Sphinx が出力した通常の pagination がそのまま機能します
 
 CSS カスタムプロパティ
 ----------------------

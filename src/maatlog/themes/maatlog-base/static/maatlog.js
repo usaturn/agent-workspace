@@ -89,16 +89,82 @@
   }
 
   /**
+   * @typedef {object} MaatlogEnhancer
+   * @property {string} selector CSS selector of the elements this feature owns.
+   * @property {(element: Element) => void} apply Upgrade one matching element.
+   */
+
+  /** @type {Map<string, MaatlogEnhancer>} */
+  const enhancers = new Map();
+  /** Elements already upgraded, per enhancer. @type {Map<string, WeakSet<Element>>} */
+  const enhancedElements = new Map();
+
+  /**
+   * Register one feature of the theme runtime.
+   *
+   * Every feature goes through this single mechanism so that content appended
+   * later (infinite scroll) can be upgraded by exactly the same code path.
+   *
+   * @param {string} name
+   * @param {MaatlogEnhancer} enhancer
+   * @returns {void}
+   */
+  function registerEnhancer(name, enhancer) {
+    enhancers.set(name, enhancer);
+    if (!enhancedElements.has(name)) {
+      enhancedElements.set(name, new WeakSet());
+    }
+  }
+
+  /**
+   * Apply every registered enhancer to *root* and its descendants.
+   *
+   * Idempotent: an element already upgraded by an enhancer is skipped, so the
+   * same subtree may be enhanced again without duplicating listeners or UI.
+   * A throwing enhancer is contained: the page and the other features survive.
+   *
+   * @param {Document | Element} [root]
+   * @returns {void}
+   */
+  function enhance(root = document) {
+    for (const [name, enhancer] of enhancers) {
+      const seen = enhancedElements.get(name);
+      if (seen === undefined) {
+        continue;
+      }
+      /** @type {Element[]} */
+      const targets = [];
+      if (root instanceof Element && root.matches(enhancer.selector)) {
+        targets.push(root);
+      }
+      for (const element of root.querySelectorAll(enhancer.selector)) {
+        targets.push(element);
+      }
+      for (const element of targets) {
+        if (seen.has(element)) {
+          continue;
+        }
+        seen.add(element);
+        try {
+          enhancer.apply(element);
+        } catch {
+          // One broken feature must not take the page or the other features down.
+        }
+      }
+    }
+  }
+
+  /**
    * Mark the heading the reader is looking at in the page TOC.
    *
    * Progressive enhancement: without IntersectionObserver, or without a TOC,
    * the sidebar stays a plain list of links, which is the whole contract.
    *
+   * @param {Element} toc
    * @returns {void}
    */
-  function wireTocScrollspy() {
-    const toc = document.querySelector(".maatlog-toc-headings");
-    if (!(toc instanceof HTMLElement) || typeof IntersectionObserver !== "function") {
+  function enhanceTocScrollspy(toc) {
+    if (typeof IntersectionObserver !== "function") {
       return;
     }
 
@@ -165,34 +231,366 @@
     }
   }
 
-  document.documentElement.classList.add("maatlog-js");
-  applyTheme(readStoredTheme());
-
-  document.addEventListener("DOMContentLoaded", () => {
-    wireTocScrollspy();
-
-    const button = document.querySelector(".maatlog-theme-toggle");
-    if (!(button instanceof HTMLButtonElement)) {
-      // A theme may ship its own banner without the toggle; everything else still works.
+  /**
+   * Wire the banner light/dark button.
+   *
+   * A theme may ship its own banner without the toggle; everything else still
+   * works, so a non-button element is simply ignored.
+   *
+   * @param {Element} element
+   * @returns {void}
+   */
+  function enhanceThemeToggle(element) {
+    if (!(element instanceof HTMLButtonElement)) {
       return;
     }
 
-    syncToggle(button);
+    syncToggle(element);
 
-    button.addEventListener("click", () => {
+    element.addEventListener("click", () => {
       const next = effectiveTheme() === "dark" ? "light" : "dark";
       applyTheme(next);
       storeTheme(next);
-      syncToggle(button);
+      syncToggle(element);
     });
 
     if (window.matchMedia) {
       // Only the reported state needs updating; the palette follows the media query.
       window.matchMedia(DARK_QUERY).addEventListener("change", () => {
         if (readStoredTheme() === null) {
-          syncToggle(button);
+          syncToggle(element);
         }
       });
     }
+  }
+
+  /**
+   * Absolutize a single ``href``／``src`` value against *pageUrl*.
+   *
+   * Mirrors Python ``absolutize_url``: ``mailto``／``tel``／``data`` and existing
+   * absolute ``http``／``https`` URLs are left unchanged; fragment-only hashes
+   * stay as-is; everything else is resolved with ``new URL``.
+   *
+   * @param {string} url
+   * @param {string} pageUrl
+   * @returns {string}
+   */
+  function absolutizeUrl(url, pageUrl) {
+    if (url === "") {
+      return url;
+    }
+    if (url.startsWith("#")) {
+      return url;
+    }
+    const colon = url.indexOf(":");
+    if (colon !== -1) {
+      const scheme = url.slice(0, colon).toLowerCase();
+      if (scheme === "mailto" || scheme === "tel" || scheme === "data") {
+        return url;
+      }
+      if (scheme === "http" || scheme === "https") {
+        return url;
+      }
+      // Unknown schemes (javascript:, etc.): leave unchanged.
+      return url;
+    }
+    try {
+      return new URL(url, pageUrl).href;
+    } catch {
+      return url;
+    }
+  }
+
+  /**
+   * Rewrite relative ``href``／``src`` on *root* and its descendants.
+   *
+   * After ``document.importNode``, attribute values still resolve against the
+   * *current* document when clicked; *pageUrl* is the fetched archive page.
+   *
+   * @param {Node} root
+   * @param {string} pageUrl
+   * @returns {void}
+   */
+  function rewriteImportedUrls(root, pageUrl) {
+    if (!(root instanceof Element)) {
+      return;
+    }
+    /** @type {Element[]} */
+    const elements = [];
+    if (root.hasAttribute("href") || root.hasAttribute("src")) {
+      elements.push(root);
+    }
+    elements.push(...root.querySelectorAll("[href], [src]"));
+    for (const element of elements) {
+      const href = element.getAttribute("href");
+      if (href !== null) {
+        element.setAttribute("href", absolutizeUrl(href, pageUrl));
+      }
+      const src = element.getAttribute("src");
+      if (src !== null) {
+        element.setAttribute("src", absolutizeUrl(src, pageUrl));
+      }
+    }
+  }
+
+  /**
+   * Absolute, same-origin URL of the next archive page, or null.
+   *
+   * ``rel="next"`` also sits on ``.maatlog-pagination-more``; the class is the
+   * key, not the relation.
+   *
+   * Resolves the raw ``href`` attribute against *baseUrl* rather than reading
+   * the anchor's resolved ``.href`` property. Once pagination markup fetched
+   * from a nested archive page (e.g. ``blog/page/2.html``) is imported into
+   * *this* document (see ``adoptPagination``), ``document.importNode`` gives
+   * the anchor a new owner document, so ``.href`` would silently resolve a
+   * relative link like ``3.html`` against the wrong page and 404.
+   *
+   * @param {Element} nav
+   * @param {string} [baseUrl] The page *nav* itself was rendered on.
+   * @returns {string | null}
+   */
+  function paginationNextUrl(nav, baseUrl = window.location.href) {
+    const link = nav.querySelector(".maatlog-pagination-next");
+    const href = link instanceof HTMLAnchorElement ? link.getAttribute("href") : null;
+    if (href === null) {
+      return null;
+    }
+    let url;
+    try {
+      url = new URL(href, baseUrl);
+    } catch {
+      return null;
+    }
+    return url.origin === window.location.origin ? url.href : null;
+  }
+
+  /**
+   * Append the next archive page as the reader approaches the end of the list.
+   *
+   * Progressive enhancement: the static pagination is never removed. Without
+   * IntersectionObserver, without fetch, or without a next link, the archive
+   * stays exactly the page Sphinx generated.
+   *
+   * @param {Element} archive
+   * @returns {void}
+   */
+  function enhanceInfiniteScroll(archive) {
+    if (typeof IntersectionObserver !== "function" || typeof window.fetch !== "function") {
+      return;
+    }
+    const postList = archive.querySelector(".maatlog-post-list");
+    const nav = archive.querySelector('[data-maatlog-component="pagination"]');
+    if (!(postList instanceof HTMLElement) || !(nav instanceof HTMLElement)) {
+      return;
+    }
+    let nextUrl = paginationNextUrl(nav);
+    if (nextUrl === null) {
+      return;
+    }
+
+    // JS が作るので、JavaScript 無効時には痕跡が残らない。
+    const status = document.createElement("p");
+    status.className = "maatlog-infinite-status maatlog-visually-hidden";
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    postList.after(status);
+
+    const sentinel = document.createElement("div");
+    sentinel.className = "maatlog-infinite-sentinel";
+    sentinel.setAttribute("aria-hidden", "true");
+    status.after(sentinel);
+
+    /** Absolute URLs already requested; the same page is never fetched twice. */
+    const loadedUrls = new Set();
+    let loading = false;
+
+    // Keep this in sync with the observer's rootMargin below: it is also used
+    // to re-check the sentinel after a load completes (see loadNextPage).
+    const ROOT_MARGIN_PX = 400;
+
+    /**
+     * Whether the sentinel still sits inside the rootMargin-expanded viewport.
+     *
+     * @returns {boolean}
+     */
+    const sentinelWithinRootMargin = () => {
+      const rect = sentinel.getBoundingClientRect();
+      const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
+      return rect.top < viewportHeight + ROOT_MARGIN_PX && rect.bottom > -ROOT_MARGIN_PX;
+    };
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (loading || !entries.some((entry) => entry.isIntersecting)) {
+          return;
+        }
+        void loadNextPage();
+      },
+      { rootMargin: `${ROOT_MARGIN_PX}px 0px` },
+    );
+    observer.observe(sentinel);
+
+    /**
+     * Stop auto-loading. The pagination is deliberately left untouched so the
+     * reader can always keep going by hand.
+     *
+     * @returns {void}
+     */
+    const stop = () => {
+      observer.disconnect();
+      sentinel.remove();
+    };
+
+    /**
+     * The single grid every page's cards share, created when page one had none.
+     *
+     * @returns {Element}
+     */
+    const postGrid = () => {
+      const existing = postList.querySelector(".maatlog-post-grid");
+      if (existing !== null) {
+        return existing;
+      }
+      const created = document.createElement("div");
+      created.className = "maatlog-post-grid";
+      postList.append(created);
+      return created;
+    };
+
+    /**
+     * Move the cards of *doc* into the current grid, skipping duplicates.
+     *
+     * @param {Document} doc
+     * @param {string} pageUrl The fetched archive page URL.
+     * @returns {Element[]} the nodes now living in this document.
+     */
+    const appendCards = (doc, pageUrl) => {
+      /** @type {Element[]} */
+      const appended = [];
+      for (const card of doc.querySelectorAll(".maatlog-post-list .maatlog-post-card")) {
+        // featured は archive root の 1 ページ目にしか出ないが、混ざれば列が乱れる。
+        if (card.closest(".maatlog-post-featured") !== null) {
+          continue;
+        }
+        // 同じ id が二つあると HTML として壊れ、アンカーも曖昧になる。
+        if (card.id !== "" && document.getElementById(card.id) !== null) {
+          continue;
+        }
+        const node = document.importNode(card, true);
+        rewriteImportedUrls(node, pageUrl);
+        appended.push(postGrid().appendChild(node));
+      }
+      return appended;
+    };
+
+    /**
+     * Adopt the fetched page's pagination so current/prev/next stay coherent.
+     *
+     * The markup is this theme's own nav (anchors and spans); DOMParser does
+     * not run scripts and none appear in that component.
+     *
+     * @param {Document} doc
+     * @param {string} pageUrl The fetched archive page URL.
+     * @returns {void}
+     */
+    const adoptPagination = (doc, pageUrl) => {
+      const source = doc.querySelector('[data-maatlog-component="pagination"]');
+      if (source === null) {
+        for (const link of nav.querySelectorAll(".maatlog-pagination-next, .maatlog-pagination-more")) {
+          link.remove();
+        }
+        return;
+      }
+      nav.textContent = "";
+      for (const child of Array.from(source.childNodes)) {
+        const node = document.importNode(child, true);
+        rewriteImportedUrls(node, pageUrl);
+        nav.append(node);
+      }
+    };
+
+    /** @returns {Promise<void>} */
+    const loadNextPage = async () => {
+      const url = nextUrl;
+      if (url === null || loadedUrls.has(url)) {
+        stop();
+        return;
+      }
+      loading = true;
+      loadedUrls.add(url);
+      try {
+        const response = await fetch(url, { credentials: "same-origin" });
+        if (!response.ok) {
+          throw new Error(`unexpected status ${response.status}`);
+        }
+        const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+        const appended = appendCards(doc, url);
+        if (appended.length === 0) {
+          stop();
+          return;
+        }
+        for (const card of appended) {
+          enhance(card);
+        }
+        archive.dispatchEvent(
+          new CustomEvent("maatlog:content-added", {
+            bubbles: true,
+            detail: { cards: appended, url },
+          }),
+        );
+        const noun = appended.length === 1 ? "post" : "posts";
+        status.textContent = `${appended.length} ${noun} loaded`;
+        adoptPagination(doc, url);
+        // *url* (not window.location.href): the adopted nav's anchors are relative
+        // to the page we just fetched, not to this document.
+        nextUrl = paginationNextUrl(nav, url);
+        if (nextUrl === null) {
+          stop();
+        }
+      } catch {
+        // 自動読み込みだけを諦める。pagination は無傷なので読者は Next で進める。
+        stop();
+      } finally {
+        loading = false;
+      }
+
+      // Short pages (or a generous rootMargin) can leave the sentinel
+      // continuously intersecting after this append: IntersectionObserver only
+      // fires on a change of intersection state, so nothing would otherwise
+      // trigger the next load. One rAF later — after layout has settled — check
+      // manually and keep going while the sentinel is still within rootMargin.
+      requestAnimationFrame(() => {
+        if (!loading && nextUrl !== null && sentinel.isConnected && sentinelWithinRootMargin()) {
+          void loadNextPage();
+        }
+      });
+    };
+  }
+
+  registerEnhancer("toc-scrollspy", {
+    selector: ".maatlog-toc-headings",
+    apply: enhanceTocScrollspy,
+  });
+  registerEnhancer("theme-toggle", {
+    selector: ".maatlog-theme-toggle",
+    apply: enhanceThemeToggle,
+  });
+  registerEnhancer("infinite-scroll", {
+    selector: '[data-maatlog-component="archive"]',
+    apply: enhanceInfiniteScroll,
+  });
+
+  document.documentElement.classList.add("maatlog-js");
+  applyTheme(readStoredTheme());
+
+  // Features registered by other scripts would go through the same registry;
+  // the theme itself ships exactly one runtime file (see tmp/FRONTEND.md).
+  // Public API: window.maatlog.registerEnhancer, window.maatlog.enhance.
+  const globalScope = /** @type {typeof window & { maatlog?: Record<string, unknown> }} */ (window);
+  globalScope.maatlog = Object.assign(globalScope.maatlog ?? {}, { registerEnhancer, enhance });
+
+  document.addEventListener("DOMContentLoaded", () => {
+    enhance(document);
   });
 })();
