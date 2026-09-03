@@ -181,3 +181,66 @@ def test_loading_stops_on_the_last_page(site: AcceptanceSite) -> None:
                 assert page.query_selector(".maatlog-pagination") is not None
         finally:
             browser.close()
+
+
+@pytest.mark.browser
+def test_a_failed_fetch_leaves_the_ordinary_pagination_usable(site: AcceptanceSite) -> None:
+    result = build_paginated_site(site)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            with serve_directory(result.outdir) as base_url:
+                attempts: list[str] = []
+
+                def fail_next_page(route: object, request: object) -> None:
+                    attempts.append(getattr(request, "url"))
+                    getattr(route, "abort")()
+
+                page.route(f"{base_url}{SECOND_PAGE}", fail_next_page)
+                open_archive(page, base_url)
+                for _ in range(6):
+                    scroll_to_bottom(page)
+                    page.wait_for_timeout(150)
+
+                # 自動読み込みは諦めるが、Next リンクは残っていて実際に遷移できる。
+                assert len(slugs(page)) == 1
+                assert len(attempts) == 1
+                page.wait_for_selector(".maatlog-infinite-sentinel", state="detached")
+
+                page.unroute(f"{base_url}{SECOND_PAGE}")
+                page.click(".maatlog-pagination-next")
+                page.wait_for_load_state("load")
+
+                assert page.url.endswith(SECOND_PAGE)
+                assert len(slugs(page)) >= 1
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_the_same_page_is_never_fetched_twice(site: AcceptanceSite) -> None:
+    result = build_paginated_site(site)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            with serve_directory(result.outdir) as base_url:
+                fetched: list[str] = []
+
+                def record(route: object, request: object) -> None:
+                    url = getattr(request, "url")
+                    if url.endswith(".html"):
+                        fetched.append(url)
+                    getattr(route, "continue_")()
+
+                page.route(f"{base_url}blog/page/*", record)
+                open_archive(page, base_url)
+                for _ in range(10):
+                    scroll_to_bottom(page)
+                    page.wait_for_timeout(150)
+
+            assert len(fetched) == len(set(fetched))
+            assert len(fetched) == 5
+        finally:
+            browser.close()

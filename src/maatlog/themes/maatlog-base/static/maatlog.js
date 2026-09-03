@@ -332,6 +332,8 @@
     sentinel.setAttribute("aria-hidden", "true");
     status.after(sentinel);
 
+    /** Absolute URLs already requested; the same page is never fetched twice. */
+    const loadedUrls = new Set();
     let loading = false;
 
     // Keep this in sync with the observer's rootMargin below: it is also used
@@ -436,31 +438,38 @@
     /** @returns {Promise<void>} */
     const loadNextPage = async () => {
       const url = nextUrl;
-      if (url === null) {
+      if (url === null || loadedUrls.has(url)) {
         stop();
         return;
       }
       loading = true;
-      const response = await fetch(url, { credentials: "same-origin" });
-      const doc = new DOMParser().parseFromString(await response.text(), "text/html");
-      const appended = appendCards(doc);
-      if (appended.length === 0) {
+      loadedUrls.add(url);
+      try {
+        const response = await fetch(url, { credentials: "same-origin" });
+        if (!response.ok) {
+          throw new Error(`unexpected status ${response.status}`);
+        }
+        const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+        const appended = appendCards(doc);
+        if (appended.length === 0) {
+          stop();
+          return;
+        }
+        const noun = appended.length === 1 ? "post" : "posts";
+        status.textContent = `${appended.length} ${noun} loaded`;
+        adoptPagination(doc);
+        // *url* (not window.location.href): the adopted nav's anchors are relative
+        // to the page we just fetched, not to this document.
+        nextUrl = paginationNextUrl(nav, url);
+        if (nextUrl === null) {
+          stop();
+        }
+      } catch {
+        // 自動読み込みだけを諦める。pagination は無傷なので読者は Next で進める。
         stop();
+      } finally {
         loading = false;
-        return;
       }
-      const noun = appended.length === 1 ? "post" : "posts";
-      status.textContent = `${appended.length} ${noun} loaded`;
-      adoptPagination(doc);
-      // *url* (not window.location.href): the adopted nav's anchors are relative
-      // to the page we just fetched, not to this document.
-      nextUrl = paginationNextUrl(nav, url);
-      if (nextUrl === null) {
-        stop();
-        loading = false;
-        return;
-      }
-      loading = false;
 
       // Short pages (or a generous rootMargin) can leave the sentinel
       // continuously intersecting after this append: IntersectionObserver only
