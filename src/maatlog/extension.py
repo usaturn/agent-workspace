@@ -118,12 +118,12 @@ def apply_pygments_style(app: Sphinx) -> None:
     style = resolve_pygments_style(app)
     if style is None:
         return
-    builder = app.builder
+    builder: Any = app.builder
     if getattr(builder, "highlighter", None) is None:
         return
-    setattr(builder, "highlighter", PygmentsBridge("html", style))
+    builder.highlighter = PygmentsBridge("html", style)
     if getattr(builder, "dark_highlighter", None) is not None:
-        setattr(builder, "dark_highlighter", PygmentsBridge("html", style))
+        builder.dark_highlighter = PygmentsBridge("html", style)
 
 
 def initialize_build_time(app: Sphinx, config: Config) -> None:
