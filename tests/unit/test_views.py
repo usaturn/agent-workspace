@@ -9,8 +9,10 @@ from unittest.mock import MagicMock
 import pytest
 
 from maatlog.archives import ArchiveKey, ArchivePage
+from maatlog.authors import AuthorLink, AuthorProfile
 from maatlog.model import Post, PublicationStatus
 from maatlog.views import (
+    AuthorLinkView,
     FeedLinkView,
     MaatlogTemplateContext,
     PostTaxonomiesView,
@@ -20,6 +22,7 @@ from maatlog.views import (
     TaxonomyNavigationView,
     archive_view,
     as_template_mapping,
+    author_link_views,
     build_post_context,
     empty_context,
     home_context,
@@ -299,3 +302,22 @@ def test_empty_context_stays_empty() -> None:
 
     assert context.taxonomies == TaxonomyNavigationView.empty()
     assert context.feeds == ()
+
+
+def test_author_link_views_maps_profile_links() -> None:
+    profile = AuthorProfile(
+        links=(
+            AuthorLink(type="github", url="https://github.com/alice", label="GitHub", icon="github"),
+            AuthorLink(type="mastodon", url="https://example.social/@alice", label="mastodon", icon="link"),
+        )
+    )
+
+    assert author_link_views(profile) == (
+        AuthorLinkView(type="github", url="https://github.com/alice", label="GitHub", icon="github"),
+        AuthorLinkView(type="mastodon", url="https://example.social/@alice", label="mastodon", icon="link"),
+    )
+
+
+def test_author_link_views_returns_empty_without_a_profile() -> None:
+    assert author_link_views(None) == ()
+    assert author_link_views(AuthorProfile(links=())) == ()

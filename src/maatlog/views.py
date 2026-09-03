@@ -13,6 +13,7 @@ from sphinx.builders import Builder
 from sphinx.util.osutil import relative_uri
 
 from .archives import ArchivePage
+from .authors import AuthorProfile
 from .model import Post
 from .theme_api import CORE_THEME_API
 from .urls import post_urls
@@ -25,6 +26,16 @@ PageKind = Literal["normal", "post", "archive", "home"]
 class FeedLinkView:
     title: str
     url: str
+
+
+@dataclass(frozen=True, slots=True)
+class AuthorLinkView:
+    """One external author link. ``icon`` names a built-in MaatLog SVG icon."""
+
+    type: str
+    url: str
+    label: str
+    icon: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,6 +160,15 @@ class MaatlogTemplateContext:
     feeds: tuple[FeedLinkView, ...] = ()
     taxonomies: TaxonomyNavigationView = TaxonomyNavigationView.empty()
     site: SiteView = SiteView("", None, "")
+
+
+def author_link_views(profile: AuthorProfile | None) -> tuple[AuthorLinkView, ...]:
+    """Return the template-facing links of *profile* in configuration order."""
+    if profile is None:
+        return ()
+    return tuple(
+        AuthorLinkView(type=link.type, url=link.url, label=link.label, icon=link.icon) for link in profile.links
+    )
 
 
 def empty_context(site: SiteView | None = None) -> MaatlogTemplateContext:
