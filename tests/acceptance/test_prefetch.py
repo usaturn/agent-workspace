@@ -89,9 +89,7 @@ def build_paginated_site(site: AcceptanceSite) -> AcceptanceBuildResult:
 
 
 def prefetch_hrefs(page: Page) -> list[str]:
-    return page.evaluate(
-        "() => [...document.querySelectorAll('link[rel=\"prefetch\"]')].map((link) => link.href)"
-    )
+    return page.evaluate("() => [...document.querySelectorAll('link[rel=\"prefetch\"]')].map((link) => link.href)")
 
 
 def absolute_href(page: Page, selector: str) -> str | None:

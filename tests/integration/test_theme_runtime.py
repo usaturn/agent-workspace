@@ -178,7 +178,7 @@ def test_theme_javascript_prefetches_likely_next_pages(make_project: ProjectFact
     assert ".maatlog-nav-newer" in script
     assert ".maatlog-nav-older" in script
     assert ".maatlog-pagination-next" in script
-    assert 'rel", "prefetch"' in script or "rel = \"prefetch\"" in script or 'rel="prefetch"' in script
+    assert 'rel", "prefetch"' in script or 'rel = "prefetch"' in script or 'rel="prefetch"' in script
     assert "saveData" in script
     assert "mouseenter" in script
     assert "focusin" in script
