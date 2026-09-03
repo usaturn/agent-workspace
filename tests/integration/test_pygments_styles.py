@@ -109,6 +109,22 @@ def test_the_dark_stylesheet_link_survives_the_swap(make_project: ProjectFactory
     assert "pygments_dark.css" in link["href"]
 
 
+def test_a_declared_palette_does_not_create_a_missing_dark_highlighter(make_project: ProjectFactory) -> None:
+    result = make_project(
+        files=PROJECT,
+        theme="no-dark-pygments",
+        config={"maatlog_palette": "fancy"},
+        extensions=_THEME_FIXTURE_EXTENSIONS,
+        conf_py_prefix=_THEME_FIXTURE_PREFIX,
+    ).build()
+
+    assert resolve_pygments_style(result.app) == "dracula"
+    assert KEYWORD_COLOURS["dracula"] in _pygments_css(result, "pygments.css")
+    assert getattr(result.app.builder, "dark_highlighter", None) is None
+    assert result.html("about.html").select_one("link[id='pygments_dark_css']") is None
+    assert not result.asset("_static/pygments_dark.css").exists()
+
+
 def test_an_explicit_conf_py_style_wins_and_dark_stays_on_theme_conf(make_project: ProjectFactory) -> None:
     result = make_project(
         files=PROJECT,

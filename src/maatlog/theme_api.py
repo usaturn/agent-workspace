@@ -11,7 +11,7 @@ from typing import Any, Final, Never, cast
 from jinja2 import Environment, TemplateNotFound
 from jinja2 import nodes as jinja_nodes
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
-from pygments.styles import get_style_by_name  # type: ignore[reportUnknownVariableType]
+from pygments.styles import get_style_by_name  # pyright: ignore[reportUnknownVariableType]
 from pygments.util import ClassNotFound
 from sphinx.application import Sphinx
 

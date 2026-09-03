@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from pygments.styles import get_style_by_name  # type: ignore[reportUnknownVariableType]
+from pygments.styles import get_style_by_name  # pyright: ignore[reportUnknownVariableType]
 
 THEMES_ROOT = Path(__file__).resolve().parents[2] / "src" / "maatlog" / "themes"
 BASE_STATIC = THEMES_ROOT / "maatlog-base" / "static"
