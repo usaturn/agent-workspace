@@ -16,8 +16,10 @@
   /* Native widgets — search field, buttons, scrollbars — follow the palette. */
   color-scheme: light;
 
-  --maatlog-content-width: 42rem;
-  --maatlog-main-width: 50rem;
+  /* Fluid width policy (Issue 110): floor matches the previous fixed rem values,
+     preferred term grows with viewport, ceiling keeps 4K readable. */
+  --maatlog-content-width: clamp(42rem, 24rem + 16vw, 60rem);
+  --maatlog-main-width: clamp(50rem, 30rem + 18vw, 72rem);
   --maatlog-sidebar-width: 16rem;
   --maatlog-nav-width: 13rem;
   --maatlog-toc-width: 13.5rem;

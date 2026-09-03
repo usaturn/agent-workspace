@@ -151,6 +151,18 @@ def test_new_custom_properties_are_declared(make_project: ProjectFactory, theme:
     assert prop in _stylesheet(make_project, theme)
 
 
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_width_tokens_use_fluid_clamp(make_project: ProjectFactory, theme: str) -> None:
+    # Issue #110: 固定 rem ではなく clamp(floor, preferred, ceiling) で wide viewport に追従する。
+    css = _stylesheet(make_project, theme)
+    root = _css_rule(css, ":root")
+
+    assert re.search(r"--maatlog-content-width:\s*clamp\(", root)
+    assert re.search(r"--maatlog-main-width:\s*clamp\(", root)
+    assert "42rem" in root and "60rem" in root
+    assert "50rem" in root and "72rem" in root
+
+
 def test_base_neutralises_the_basic_theme_float(make_project: ProjectFactory) -> None:
     css = _stylesheet(make_project, "maatlog-base")
 
