@@ -39,7 +39,9 @@
   <link rel="alternate" type="application/atom+xml" title="{{ feed.title|e }}" href="{{ feed.url|e }}" />
   {%- endfor -%}
   {%- if maatlog.site and maatlog.site.top_image_title_font -%}
-  <style>:root { --maatlog-top-image-title-font: {{ maatlog.site.top_image_title_font|e }}; }</style>
+  {#- <style> is a raw text element: HTML escaping here would corrupt valid CSS.
+      maatlog_top_image_title_font is validated in config.py instead. -#}
+  <style>:root { --maatlog-top-image-title-font: {{ maatlog.site.top_image_title_font }}; }</style>
   {%- endif -%}
   {%- endblock maatlog_head -%}
 {%- endblock extrahead -%}

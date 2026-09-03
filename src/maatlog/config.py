@@ -43,6 +43,11 @@ TAXONOMY_KEY_PATTERN = re_compile(r"[a-z0-9][a-z0-9._-]*\Z")
 # パレット名はテーマの static/palettes/<name>.css というパス片になる。
 PALETTE_NAME_PATTERN = re_compile(r"[a-z0-9][a-z0-9-]*\Z")
 
+# ``<style>`` に素通しする宣言値から、宣言・ルール・要素の外へ出られる字を禁じる。
+# ``/*`` はコメントで、``\`` は CSS エスケープシーケンスの開始になる。
+CSS_VALUE_FORBIDDEN_PATTERN = re_compile(r"[<>{};\\]|/\*")
+CSS_VALUE_EXPECTED = "a CSS declaration value without <, >, {, }, ;, \\, or /*"
+
 
 class MaatlogConfig(BaseModel):
     model_config = ConfigDict(
@@ -106,7 +111,7 @@ class MaatlogConfig(BaseModel):
         feed_taxonomies = _validate_feed_taxonomies(resolved["maatlog_feed_taxonomies"], diagnostics)
         feed_limit = _validate_positive_int("maatlog_feed_limit", resolved["maatlog_feed_limit"], diagnostics)
         palette = _validate_palette(resolved["maatlog_palette"], diagnostics)
-        top_image_title_font = _validate_optional_text(
+        top_image_title_font = _validate_optional_css_value(
             "maatlog_top_image_title_font", resolved["maatlog_top_image_title_font"], diagnostics
         )
 
@@ -239,6 +244,26 @@ def _validate_optional_text(field: str, value: Any, diagnostics: list[Diagnostic
         return None
     if not isinstance(value, str) or not value.strip():
         _invalid(diagnostics, field, value, "a non-empty string")
+        return None
+    return value
+
+
+def _validate_optional_css_value(field: str, value: Any, diagnostics: list[Diagnostic]) -> str | None:
+    """A declaration value that a theme template inlines into ``<style>`` unescaped.
+
+    ``<style>`` is a raw text element, so HTML escaping would corrupt legitimate
+    CSS (``"Noto Sans JP", serif`` becomes ``&#34;Noto Sans JP&#34;, serif``, whose
+    ``;`` truncates the declaration). The value is therefore emitted verbatim and
+    validated here instead: anything that could end the declaration, open a new
+    rule, escape the element, or start a CSS escape sequence is rejected.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        _invalid(diagnostics, field, value, CSS_VALUE_EXPECTED)
+        return None
+    if CSS_VALUE_FORBIDDEN_PATTERN.search(value):
+        _invalid(diagnostics, field, value, CSS_VALUE_EXPECTED)
         return None
     return value
 

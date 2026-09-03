@@ -126,3 +126,18 @@ def test_maatlog_top_image_title_font_injected(make_project: ProjectFactory) -> 
     html = result.path("post.html").read_text(encoding="utf-8")
     assert "--maatlog-top-image-title-font" in html
     assert "Georgia, serif" in html
+
+
+def test_maatlog_top_image_title_font_keeps_quotes_unescaped(make_project: ProjectFactory) -> None:
+    """``<style>`` は raw text なので、HTML エスケープするとフォント指定が壊れる。"""
+    result = make_project(
+        config={"maatlog_top_image_title_font": '"Noto Sans JP", serif'},
+        files={
+            "post.rst": RST_WITH_MAATTOP,
+            "images/hero.png": b"png",
+        },
+    ).build()
+
+    html = result.path("post.html").read_text(encoding="utf-8")
+    assert "&#34;" not in html
+    assert '--maatlog-top-image-title-font: "Noto Sans JP", serif;' in html

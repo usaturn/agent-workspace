@@ -224,3 +224,27 @@ def test_top_image_title_font_accepts_font_family_string() -> None:
 def test_top_image_title_font_accepts_none_explicitly() -> None:
     config = MaatlogConfig.from_values({"maatlog_top_image_title_font": None})
     assert config.top_image_title_font is None
+
+
+def test_top_image_title_font_accepts_quoted_font_family() -> None:
+    """引用符付きのフォントスタックは CSS として正当なので受理する。"""
+    config = MaatlogConfig.from_values({"maatlog_top_image_title_font": '"Noto Sans JP", serif'})
+    assert config.top_image_title_font == '"Noto Sans JP", serif'
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        'X; } body { display: none; } .y { font-family: "z"',
+        "Georgia</style><script>alert(1)</script>",
+        "Georgia; --injected: 1",
+        "Georgia /* comment */, serif",
+        "Georgia\\26 , serif",
+    ],
+)
+def test_top_image_title_font_rejects_css_control_characters(value: str) -> None:
+    """``<style>`` へ素通しするため、宣言や要素から抜け出せる値は拒否する。"""
+    with pytest.raises(MaatlogBuildError) as error:
+        MaatlogConfig.from_values({"maatlog_top_image_title_font": value})
+
+    assert error.value.diagnostics[0].field == "maatlog_top_image_title_font"
