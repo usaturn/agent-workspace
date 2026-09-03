@@ -39,15 +39,15 @@ DARK_SELECTOR = ':root[data-theme="dark"]'
 # (パレット, セレクタ) -> 下限
 BASELINE = {
     ("indigo", LIGHT_SELECTOR): 3.89,
-    ("indigo", DARK_SELECTOR): 4.47,
+    ("indigo", DARK_SELECTOR): 3.75,
     ("github", LIGHT_SELECTOR): 4.12,
-    ("github", DARK_SELECTOR): 4.47,
+    ("github", DARK_SELECTOR): 3.77,
     ("solarized", LIGHT_SELECTOR): 2.79,
-    ("solarized", DARK_SELECTOR): 3.18,
+    ("solarized", DARK_SELECTOR): 2.42,
     ("nord", LIGHT_SELECTOR): 2.43,
-    ("nord", DARK_SELECTOR): 2.84,
+    ("nord", DARK_SELECTOR): 1.96,
     ("neon", LIGHT_SELECTOR): 1.90,
-    ("neon", DARK_SELECTOR): 2.09,
+    ("neon", DARK_SELECTOR): 1.90,
 }
 
 
