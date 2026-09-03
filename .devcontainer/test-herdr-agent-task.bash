@@ -150,6 +150,31 @@ test_ttl_override() {
     printf '%s\n' "$out" | rg -q $'w1:pA\tttl_ms\t600000' || fail "ttl override ignored: $out"
 }
 
+test_herdr_toml_agents() {
+    assert_contains() { rg -q -- "$2" "$1" || fail "$1 missing $2"; }
+    assert_contains "$HERDR_CONFIG" 'status_indicators = "symbols"'
+    assert_contains "$HERDR_CONFIG" '\[ui\.sidebar\.agents\]'
+    assert_contains "$HERDR_CONFIG" 'row_gap = 0'
+    assert_contains "$HERDR_CONFIG" '\$task'
+    assert_contains "$HERDR_CONFIG" '"state_icon"'
+    assert_contains "$HERDR_CONFIG" '"agent"'
+    # Agents 行に存在しないビルトインを載せない
+    ! rg -q '"title"' "$HERDR_CONFIG" || fail "title is not a sidebar token"
+    # 既存 Spaces 定義を壊していない
+    assert_contains "$HERDR_CONFIG" '\[ui\.sidebar\.spaces\]'
+    assert_contains "$HERDR_CONFIG" '\$git_name'
+    assert_contains "$HERDR_CONFIG" '\$clock'
+}
+
+test_herdr_toml_passes_config_check() {
+    command -v herdr >/dev/null 2>&1 || return 0
+    local probe="${TEST_ROOT}/xdg"
+    mkdir -p "${probe}/herdr"
+    cp "$HERDR_CONFIG" "${probe}/herdr/config.toml"
+    out="$(XDG_CONFIG_HOME="$probe" herdr config check 2>&1)"
+    assert_eq "$out" "config: ok" "herdr.toml must pass config check"
+}
+
 test_cli_is_executable
 test_set_emits_token_and_ttl
 test_state_mapping
@@ -167,4 +192,6 @@ test_missing_title_is_error
 test_unknown_subcommand_is_error
 test_missing_herdr_binary_is_noop
 test_ttl_override
+test_herdr_toml_agents
+test_herdr_toml_passes_config_check
 printf 'OK test-herdr-agent-task (task2)\n'
