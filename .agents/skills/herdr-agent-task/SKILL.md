@@ -72,6 +72,9 @@ herdr-agent-task show
 - 英語または日本語の短い名詞句にする。36 文字を超えると末尾が `…` に truncate される
 - 「何をしているか」を書く。`Implement page transition` `Review Issue #67` `Investigate browser behavior`
 - 製品名や自分の名前は書かない。エージェント名は Herdr が別に表示する
+- サイドバーの 1 行に載るため、**改行・タブは空白へ潰される**。連続した空白は 1 つに詰められ、
+  前後の空白は落とされる
+- **空のタスク名は指定できない**。`set ""` や空白だけのタスク名は exit 64 で失敗する
 
 ## 呼ぶタイミング
 

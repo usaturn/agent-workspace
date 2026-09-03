@@ -57,8 +57,39 @@ die_usage() {
     exit "$EXIT_USAGE"
 }
 
+# TTL と truncate 上限は環境変数で上書きできる。不正値を素通しすると
+# TITLE_MAX_LEN は truncate を無言で無効化し、TTL_MS は herdr 側で拒否されて
+# report() の握り潰しにより無投稿のまま exit 0 になる。どちらも前段で弾く。
+validate_ttl_ms() {
+    if ! [[ "$TTL_MS" =~ ^[0-9]+$ ]] || [ "$TTL_MS" -le 0 ]; then
+        die_usage "HERDR_AGENT_TASK_TTL_MS は正の整数である: $TTL_MS"
+    fi
+}
+
+validate_title_max_len() {
+    if ! [[ "$TITLE_MAX_LEN" =~ ^[0-9]+$ ]] || [ "$TITLE_MAX_LEN" -lt 2 ]; then
+        die_usage "HERDR_AGENT_TASK_TITLE_MAX_LEN は 2 以上の整数である: $TITLE_MAX_LEN"
+    fi
+}
+
+# タスク名はサイドバーの 1 行に載る。改行・タブは DRY_RUN が出す TSV の
+# 「1 レコード 1 行」形式とサイドバー行の両方を割るため、空白へ潰す。
+# 連続した空白を 1 つに詰め、前後の空白を落とす。
+# サブシェルで実行されるため、この関数の中では die_usage を呼ばない。
+sanitize_title() {
+    local title="$1"
+    title="${title//[$'\n\r\t\v\f']/ }"
+    while [ "$title" != "${title//  / }" ]; do
+        title="${title//  / }"
+    done
+    title="${title# }"
+    printf '%s' "${title% }"
+}
+
 # 文字数単位の truncate。上限超過時は末尾を … に置き換える。
 # サブシェルで実行されるため、この関数の中では die_usage を呼ばない。
+# max の妥当性は validate_title_max_len が前段で弾く。ここの分岐は、
+# die_usage を呼べないこの文脈で不正値を受けても壊れないための安全網である。
 truncate_title() {
     local title="$1" max="$2"
     if ! [[ "$max" =~ ^[0-9]+$ ]] || [ "$max" -lt 2 ]; then
@@ -88,19 +119,33 @@ validate_state() {
     esac
 }
 
+# Herdr の state_labels は agent_status をキーとするマップで、state_text は
+# 現在の agent_status に対応する label だけを引く（herdr 0.8.2 の API schema:
+# AgentStatus = idle | working | blocked | done | unknown）。
+# エージェントが申告する状態語は Herdr の自動判定と独立に出したいので、
+# 全キーへ同じ語を載せる。記号（state_icon）は Herdr の自動判定のまま残るため、
+# 「記号は Herdr の観測、語はエージェントの申告」と役割が分かれる。
+HERDR_AGENT_STATUSES=(idle working blocked done unknown)
+
 # 状態名から report-metadata の引数配列を組む。結果は STATE_LABEL_ARGS に入る。
 # 戻り値を配列で返す手段が bash に無いため、グローバルを使う。
 # コマンド置換やプロセス置換で受けるとサブシェルになり、
 # validate_state の exit が親へ伝わらなくなる。
 STATE_LABEL_ARGS=()
 build_state_label_args() {
+    local label=""
     case "$1" in
-        working)   STATE_LABEL_ARGS=(--state-label "working=Working") ;;
-        waiting)   STATE_LABEL_ARGS=(--state-label "working=Waiting") ;;
-        reviewing) STATE_LABEL_ARGS=(--state-label "working=Reviewing") ;;
-        completed) STATE_LABEL_ARGS=(--state-label "done=Completed" --state-label "idle=Completed") ;;
-        idle)      STATE_LABEL_ARGS=(--clear-state-labels) ;;
+        working)   label="Working" ;;
+        waiting)   label="Waiting" ;;
+        reviewing) label="Reviewing" ;;
+        completed) label="Completed" ;;
+        idle)      STATE_LABEL_ARGS=(--clear-state-labels); return 0 ;;
     esac
+    STATE_LABEL_ARGS=()
+    local status
+    for status in "${HERDR_AGENT_STATUSES[@]}"; do
+        STATE_LABEL_ARGS+=(--state-label "${status}=${label}")
+    done
 }
 
 # pane id を解決する。結果は PANE_ID に入る。理由は build_state_label_args と同じ。
@@ -156,9 +201,15 @@ cmd_set() {
         esac
     done
 
+    validate_ttl_ms
+    validate_title_max_len
     validate_state "$state"
     resolve_pane_id "$pane_explicit"
     build_state_label_args "$state"
+
+    # 正規化はサブシェルで行い、空判定は親で行う。die_usage の exit を親へ伝える。
+    title="$(sanitize_title "$title")"
+    [ -n "$title" ] || die_usage "タスク名が空である"
 
     local short_title
     short_title="$(truncate_title "$title" "$TITLE_MAX_LEN")"
@@ -197,6 +248,7 @@ cmd_clear() {
         esac
     done
 
+    validate_ttl_ms
     resolve_pane_id "$pane_explicit"
 
     if [ "${HERDR_AGENT_TASK_DRY_RUN:-}" = "1" ]; then

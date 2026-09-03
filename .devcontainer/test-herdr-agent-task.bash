@@ -38,6 +38,9 @@ test_skill_documents_contract() {
     assert_contains "$AGENTS_SKILL" '--state completed'
     assert_contains "$AGENTS_SKILL" 'attention'
     assert_contains "$AGENTS_SKILL" 'HERDR_ENV'
+    # 正規化と空タイトル禁止は CLI の契約なのでスキルにも書く
+    assert_contains "$AGENTS_SKILL" '改行・タブは空白へ潰される'
+    assert_contains "$AGENTS_SKILL" '空のタスク名は指定できない'
 }
 
 test_pi_append_system_wires_task_reporting() {
@@ -67,22 +70,30 @@ test_set_emits_token_and_ttl() {
         || fail "set missing default ttl: $out"
 }
 
+# Herdr の state_labels は agent_status をキーとするマップで、state_text は
+# 現在の agent_status に対応する label しか引かない。working キーだけに載せると
+# CI 待ちで idle に落ちた pane から状態語が消えるため、全キーへ載せる。
+HERDR_AGENT_STATUSES=(idle working blocked done unknown)
+
+assert_label_on_every_status() {
+    local out="$1" label="$2" status
+    for status in "${HERDR_AGENT_STATUSES[@]}"; do
+        printf '%s\n' "$out" | rg -q $'w1:pA\tstate_label\t'"${status}=${label}"'$' \
+            || fail "${label}: missing ${status} key: $out"
+    done
+}
+
 test_state_mapping() {
-    out="$(run_dry set "t" --state working)"
-    printf '%s\n' "$out" | rg -q $'w1:pA\tstate_label\tworking=Working' || fail "working: $out"
-
-    out="$(run_dry set "t" --state waiting)"
-    printf '%s\n' "$out" | rg -q $'w1:pA\tstate_label\tworking=Waiting' || fail "waiting: $out"
-
-    out="$(run_dry set "t" --state reviewing)"
-    printf '%s\n' "$out" | rg -q $'w1:pA\tstate_label\tworking=Reviewing' || fail "reviewing: $out"
-
-    out="$(run_dry set "t" --state completed)"
-    printf '%s\n' "$out" | rg -q $'w1:pA\tstate_label\tdone=Completed' || fail "completed: missing done label: $out"
-    printf '%s\n' "$out" | rg -q $'w1:pA\tstate_label\tidle=Completed' || fail "completed: missing idle label: $out"
+    assert_label_on_every_status "$(run_dry set "t" --state working)" "Working"
+    assert_label_on_every_status "$(run_dry set "t" --state waiting)" "Waiting"
+    assert_label_on_every_status "$(run_dry set "t" --state reviewing)" "Reviewing"
+    assert_label_on_every_status "$(run_dry set "t" --state completed)" "Completed"
 
     out="$(run_dry set "t" --state idle)"
     printf '%s\n' "$out" | rg -q $'w1:pA\tclear_state_labels' || fail "idle: $out"
+    if printf '%s\n' "$out" | rg -q $'\tstate_label\t'; then
+        fail "idle must clear labels instead of setting them: $out"
+    fi
 }
 
 test_state_default_is_working() {
@@ -142,6 +153,66 @@ test_title_truncation_under_c_locale() {
 test_short_title_is_not_truncated() {
     out="$(run_dry set "short")"
     printf '%s\n' "$out" | rg -q $'\ttoken\ttask\tshort$' || fail "short title altered: $out"
+}
+
+test_newline_title_is_flattened() {
+    out="$(run_dry set "$(printf 'line1\nline2')")"
+    assert_eq "$(printf '%s\n' "$out" | wc -l)" "8" \
+        "newline title must not split the TSV record: $out"
+    printf '%s\n' "$out" | rg -q $'w1:pA\ttoken\ttask\tline1 line2$' \
+        || fail "newline must be flattened to a space: $out"
+}
+
+test_tab_title_is_flattened() {
+    out="$(run_dry set "$(printf 'colA\tcolB')")"
+    printf '%s\n' "$out" | rg -q $'w1:pA\ttoken\ttask\tcolA colB$' \
+        || fail "tab must be flattened to a space: $out"
+}
+
+test_title_whitespace_is_squeezed_and_trimmed() {
+    out="$(run_dry set "  spaced   out  ")"
+    printf '%s\n' "$out" | rg -q $'w1:pA\ttoken\ttask\tspaced out$' \
+        || fail "surrounding and repeated whitespace must be squeezed: $out"
+}
+
+test_empty_title_is_error() {
+    status=0
+    run_dry set "" >/dev/null 2>&1 || status=$?
+    assert_eq "$status" "64" "empty title must exit 64"
+}
+
+test_whitespace_only_title_is_error() {
+    local candidate
+    for candidate in "   " "$(printf ' \t ')" "$(printf ' \n ')"; do
+        status=0
+        run_dry set "$candidate" >/dev/null 2>&1 || status=$?
+        assert_eq "$status" "64" "whitespace-only title must exit 64"
+    done
+}
+
+test_invalid_title_max_len_is_error() {
+    local candidate
+    for candidate in abc 1 0 -1 3.5; do
+        status=0
+        HERDR_AGENT_TASK_DRY_RUN=1 HERDR_PANE_ID="w1:pA" \
+            HERDR_AGENT_TASK_TITLE_MAX_LEN="$candidate" "$CLI" set "t" >/dev/null 2>&1 || status=$?
+        assert_eq "$status" "64" "TITLE_MAX_LEN='$candidate' must exit 64"
+    done
+}
+
+test_invalid_ttl_ms_is_error() {
+    local candidate
+    for candidate in abc 0 -1 1.5; do
+        status=0
+        HERDR_AGENT_TASK_DRY_RUN=1 HERDR_PANE_ID="w1:pA" \
+            HERDR_AGENT_TASK_TTL_MS="$candidate" "$CLI" set "t" >/dev/null 2>&1 || status=$?
+        assert_eq "$status" "64" "TTL_MS='$candidate' must exit 64 on set"
+
+        status=0
+        HERDR_AGENT_TASK_DRY_RUN=1 HERDR_PANE_ID="w1:pA" \
+            HERDR_AGENT_TASK_TTL_MS="$candidate" "$CLI" clear >/dev/null 2>&1 || status=$?
+        assert_eq "$status" "64" "TTL_MS='$candidate' must exit 64 on clear"
+    done
 }
 
 test_clear_emits_clears() {
@@ -221,6 +292,13 @@ test_title_truncation_ascii
 test_title_truncation_japanese
 test_title_truncation_under_c_locale
 test_short_title_is_not_truncated
+test_newline_title_is_flattened
+test_tab_title_is_flattened
+test_title_whitespace_is_squeezed_and_trimmed
+test_empty_title_is_error
+test_whitespace_only_title_is_error
+test_invalid_title_max_len_is_error
+test_invalid_ttl_ms_is_error
 test_clear_emits_clears
 test_explicit_pane_wins
 test_missing_pane_id_is_error
