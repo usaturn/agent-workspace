@@ -744,6 +744,119 @@
     apply: enhancePrefetch,
   });
 
+  // ---------------------------------------------------------------------------
+  // NEW badge — Issue #62
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Determine the session's "previous visit" baseline once, then persist the
+   * current visit so the *next* session can use it.
+   *
+   * The baseline is fixed for the whole session so navigating between pages
+   * does not cause NEW badges to disappear mid-session.
+   *
+   * Storage layout:
+   *   localStorage["maatlog:last-visit"]  — ISO 8601 timestamp of last visit
+   *   sessionStorage["maatlog:session-baseline"] — ISO 8601 of this session's start
+   *
+   * Either storage may be unavailable (private windows, browser settings).
+   * All access is wrapped in try/catch; failures silently skip NEW display.
+   *
+   * @returns {Date | null} baseline date for NEW comparison, or null when not applicable
+   */
+  function resolveNewBadgeBaseline() {
+    const LAST_VISIT_KEY = "maatlog:last-visit";
+    const SESSION_KEY = "maatlog:session-baseline";
+
+    try {
+      // Already resolved in this session?
+      const cached = sessionStorage.getItem(SESSION_KEY);
+      if (cached !== null) {
+        const d = new Date(cached);
+        return isNaN(d.getTime()) ? null : d;
+      }
+    } catch {
+      // sessionStorage unavailable; fall through to in-memory path below.
+    }
+
+    /** @type {Date | null} */
+    let baseline = null;
+
+    try {
+      const stored = localStorage.getItem(LAST_VISIT_KEY);
+      if (stored !== null) {
+        const d = new Date(stored);
+        if (!isNaN(d.getTime())) {
+          baseline = d;
+        }
+      }
+      // Update last-visit to now for the *next* session.
+      localStorage.setItem(LAST_VISIT_KEY, new Date().toISOString());
+    } catch {
+      // localStorage unavailable — no baseline, no NEW display.
+      return null;
+    }
+
+    // Cache in sessionStorage so page navigations reuse the same baseline.
+    try {
+      if (baseline !== null) {
+        sessionStorage.setItem(SESSION_KEY, baseline.toISOString());
+      }
+    } catch {
+      // sessionStorage unavailable; still use the in-memory baseline for this enhancer call.
+    }
+
+    return baseline;
+  }
+
+  // Resolve once at runtime-load time so Infinite Scroll appends share the same baseline.
+  const _newBadgeBaseline = resolveNewBadgeBaseline();
+
+  /**
+   * Stamp a ``NEW`` badge on a post card when its published_at is after the
+   * session's previous-visit baseline.
+   *
+   * Idempotent: a card that already has a badge is left unchanged.
+   *
+   * @param {Element} card
+   * @returns {void}
+   */
+  function enhanceNewBadge(card) {
+    if (_newBadgeBaseline === null) {
+      return;
+    }
+    const raw = card.getAttribute("data-maatlog-published-at");
+    if (raw === null) {
+      return;
+    }
+    const publishedAt = new Date(raw);
+    if (isNaN(publishedAt.getTime())) {
+      return;
+    }
+    if (publishedAt > _newBadgeBaseline) {
+      // Guard: skip if badge was already inserted (idempotency).
+      if (card.querySelector(".maatlog-new-badge") !== null) {
+        return;
+      }
+      const badge = document.createElement("span");
+      badge.className = "maatlog-new-badge";
+      badge.setAttribute("aria-label", "New post");
+      badge.textContent = "NEW";
+      // Insert before the title so it's announced first by screen readers.
+      const title = card.querySelector(".maatlog-post-card-title");
+      if (title !== null) {
+        card.insertBefore(badge, title);
+      } else {
+        card.prepend(badge);
+      }
+    }
+  }
+
+  registerEnhancer("new-posts", {
+    selector: ".maatlog-post-card[data-maatlog-published-at]",
+    apply: enhanceNewBadge,
+  });
+
   document.documentElement.classList.add("maatlog-js");
   applyTheme(readStoredTheme());
 
