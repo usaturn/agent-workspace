@@ -636,9 +636,7 @@ def test_post_card_is_the_positioning_context(make_project: ProjectFactory, them
 
 
 @pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
-def test_post_card_title_link_stretches_across_the_card(
-    make_project: ProjectFactory, theme: str
-) -> None:
+def test_post_card_title_link_stretches_across_the_card(make_project: ProjectFactory, theme: str) -> None:
     # 記事リンクを増やさずにクリック領域だけを広げる（stretched link）。
     css = _stylesheet(make_project, theme)
     rule = _css_rule(css, ".maatlog-post-card-title a::after")
@@ -649,9 +647,7 @@ def test_post_card_title_link_stretches_across_the_card(
 
 
 @pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
-def test_post_card_meta_links_stay_above_the_stretched_link(
-    make_project: ProjectFactory, theme: str
-) -> None:
+def test_post_card_meta_links_stay_above_the_stretched_link(make_project: ProjectFactory, theme: str) -> None:
     # taxonomy リンクが overlay に飲まれると記事ページへ吸い込まれる。
     css = _stylesheet(make_project, theme)
     rule = _css_rule(css, ".maatlog-post-card-meta a")
