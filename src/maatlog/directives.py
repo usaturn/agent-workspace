@@ -485,8 +485,8 @@ class MaattopDirective(SphinxDirective):
                 ]
             ) from error
 
-        # Register image with Sphinx pipeline (same pattern as metadata.py)
-        relative = str(Path(candidate).relative_to(Path(self.env.srcdir)))
+        # Sphinx image maps use paths relative to srcdir (same keys as ImageCollector).
+        relative = candidate.relative_to(Path(self.env.srcdir).resolve()).as_posix()
         self.env.note_dependency(relative)
         self.env.images.add_file(self.env.docname, relative)
 

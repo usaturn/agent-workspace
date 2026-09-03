@@ -82,3 +82,36 @@ def test_maattop_directive_rejects_missing_file(tmp_path: Path) -> None:
     directive = _make_directive("missing.png", srcdir=tmp_path, source=source)
     with pytest.raises(MaatlogBuildError):
         directive.run()
+
+
+def test_maattop_directive_registers_srcdir_relative_key_when_srcdir_is_unresolved(tmp_path: Path) -> None:
+    """The registered image key stays srcdir-relative even when ``env.srcdir`` is not resolved.
+
+    ``validate_image_uri`` returns a resolved path, so relativising against a raw
+    ``env.srcdir`` (a symlink here) breaks unless the caller resolves it too.
+    The posix separator half of the same expression cannot be asserted on POSIX,
+    where ``str(Path)`` and ``Path.as_posix()`` are identical.
+    """
+    real_srcdir = tmp_path / "real"
+    source = real_srcdir / "posts" / "test-post.rst"
+    source.parent.mkdir(parents=True)
+    source.write_text("placeholder", encoding="utf-8")
+    img = source.parent / "images" / "hero.png"
+    img.parent.mkdir()
+    img.write_bytes(b"png")
+
+    linked_srcdir = tmp_path / "link"
+    linked_srcdir.symlink_to(real_srcdir)
+
+    directive = _make_directive(
+        "images/hero.png",
+        srcdir=linked_srcdir,
+        source=linked_srcdir / "posts" / "test-post.rst",
+    )
+    result = directive.run()
+
+    assert isinstance(result[0], maattop_node)
+    node = result[0]
+    assert node["uri"] == "posts/images/hero.png"
+    env = directive.state.document.settings.env
+    env.images.add_file.assert_called_once_with("posts/test-post", "posts/images/hero.png")

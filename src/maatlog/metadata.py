@@ -671,7 +671,8 @@ def collect_maattop_from_myst(app: Sphinx, doctree: nodes.document) -> None:
         )
         return
 
-    relative = str(Path(candidate).relative_to(Path(app.srcdir)))
+    # Sphinx image maps use paths relative to srcdir (same keys as ImageCollector).
+    relative = candidate.relative_to(Path(app.srcdir).resolve()).as_posix()
     app.env.note_dependency(relative)
     app.env.images.add_file(docname, relative)
     domain.note_maattop(docname, uri=relative, alt=alt)
