@@ -160,7 +160,7 @@ def test_theme_models_are_frozen_pydantic() -> None:
 
 
 @pytest.mark.parametrize("theme_name", ["maatlog-base", "maatlog-default"])
-def test_bundled_theme_manifest_requires_api_1_6(theme_name: str) -> None:
+def test_bundled_theme_manifest_requires_api_1_7(theme_name: str) -> None:
     manifest_path = (
         Path(__file__).resolve().parents[2] / "src" / "maatlog" / "themes" / theme_name / "maatlog-theme.toml"
     )
