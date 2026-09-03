@@ -24,6 +24,8 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 3. `claude plugin install web-quality-skills@addy-web-quality-skills`
 4. `claude plugin install ripgrep@alberto-marketplace`
 5. `uv run playwright install --with-deps chromium`
+6. `mkdir -p ~/.pi/agent && cp .devcontainer/pi-models.json ~/.pi/agent/models.json`
+7. `mkdir -p ~/.local/bin && install -m 0755 .devcontainer/pigo ~/.local/bin/pigo`
 
 `--with-deps` は sudo を使うため、エージェントではなく人間が実行する。
 OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
@@ -31,3 +33,29 @@ OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
 
 プラグインの有効化は `.claude/settings.json` の `extraKnownMarketplaces` と
 `enabledPlugins` で行う。設定の反映には Claude Code の再起動が必要である。
+
+## pi のモデル定義と pigo
+
+`~/.pi` は `devcontainer.json` で bind mount している。認証情報
+（`~/.pi/agent/auth.json`）と拡張の状態がホスト側に残るため、リビルドしても
+pi の再認証は不要である。
+
+`install_beforehand.bash` は次の 2 つを配置する。挙動が異なるのは、片方が
+bind mount の内側で、もう片方が外側にあるためである。
+
+- `.devcontainer/pi-models.json` → `~/.pi/agent/models.json`。
+  bind mount 側を正とし、ファイルが**無い場合のみ**配置する。毎回上書きすると、
+  ホスト側で加えたモデル定義の変更がリビルドで失われる。逆に、定義を恒久化する
+  ときは `~/.pi/agent/models.json` の内容を `.devcontainer/pi-models.json` へ
+  反映してコミットする
+- `.devcontainer/pigo` → `~/.local/bin/pigo`。`~/.local/bin` は bind mount の
+  対象外でリビルドのたびに失われるため、毎回上書きで配置する
+
+`pigo` は pi を `opencode-go` プロバイダの `muse-spark-1.3-contributor` で
+起動するラッパーである。このモデルは pi の組み込みカタログ
+（`~/.pi/agent/models-store.json`）に無いため `pi-models.json` で定義する。
+定義には `baseUrl`（`https://opencode.ai/zen/go/v1`）が必須で、省略すると
+リクエストが opencode-go のエンドポイントに解決されず 404 になる。
+また `reasoning.effort` に `max` は指定できない（`none` / `minimal` / `low` /
+`medium` / `high` / `xhigh` のみ）ため、`thinkingLevelMap` で `max` を `xhigh` に
+対応付けている。

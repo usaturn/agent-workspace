@@ -67,6 +67,12 @@ echo "Installing Cursor CLI..."
 curl https://cursor.com/install -fsS | bash
 
 echo "Installing pi..."
+# ~/.pi は devcontainer.json で bind mount している。ホスト側に存在しない場合は
+# Docker が root 所有で作成するため、以降の pi install が書き込めるよう所有権を直す。
+mkdir -p "${HOME}/.pi" 2>/dev/null || sudo mkdir -p "${HOME}/.pi"
+if [ ! -w "${HOME}/.pi" ]; then
+    sudo chown "$(id -u):$(id -g)" "${HOME}/.pi"
+fi
 npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 # --approve は project trust の確認を自動承認する（.agents/skills があると対話プロンプトで止まる）
 npm install-scripts approve tree-sitter-bash --prefix ~/.pi/agent/npm
@@ -78,6 +84,24 @@ pi install --approve npm:pi-diet-ripgrep
 pi install --approve npm:pi-subagents
 pi install --approve git:github.com/obra/superpowers
 pi install --approve npm:pi-mcp-adapter
+
+# models.json は bind mount した ~/.pi 側を正とし、無い場合のみ雛形を配置する。
+# 毎回上書きすると、ホスト側で加えたモデル定義の変更がリビルドで失われる。
+mkdir -p "${HOME}/.pi/agent"
+if [ ! -f "${HOME}/.pi/agent/models.json" ]; then
+    if ! cp .devcontainer/pi-models.json "${HOME}/.pi/agent/models.json"; then
+        echo "Failed to place pi models.json." >&2
+        exit 1
+    fi
+fi
+
+# pigo は ~/.local/bin に置く。ここは bind mount の対象外でリビルドのたびに
+# 失われるため、models.json と違い毎回上書きで配置する。
+mkdir -p "${HOME}/.local/bin"
+if ! install -m 0755 .devcontainer/pigo "${HOME}/.local/bin/pigo"; then
+    echo "Failed to place pigo." >&2
+    exit 1
+fi
 
 npx -y skills add herdrdev/herdr --skill herdr -g -y -a claude-code -a pi -a grok
 npx -y skills add vercel-labs/skills@find-skills -g -y -a claude-code -a pi -a grok

@@ -1,0 +1,16 @@
+#!/usr/bin/env zsh
+
+set -euo pipefail
+
+#
+# Compatibility with the environment variable used by an older setup.
+#
+if [[ -z "${OPENCODE_API_KEY:-}" && -n "${OPENCODE_GO_API_KEY:-}" ]]; then
+    export OPENCODE_API_KEY="${OPENCODE_GO_API_KEY}"
+fi
+
+exec pi \
+    --provider opencode-go \
+    --model muse-spark-1.3-contributor \
+    --thinking max \
+    "$@"
