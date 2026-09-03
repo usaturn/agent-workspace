@@ -55,6 +55,7 @@
   --maatlog-inline-code-text: #312e81;
   --maatlog-badge-background: #e0e7ff;
   --maatlog-badge-text: #312e81;
+  --maatlog-top-image-title-color: #fff;
   --maatlog-shadow-color: 15 23 42 / 8%;
   --maatlog-color-primary: var(--maatlog-color-link);
   --maatlog-shadow-sm: 0 1px 2px rgb(var(--maatlog-shadow-color));
@@ -84,6 +85,7 @@
     --maatlog-inline-code-text: #cdd6fe;
     --maatlog-badge-background: #241f52;
     --maatlog-badge-text: #cdd6fe;
+    --maatlog-top-image-title-color: #fff;
     --maatlog-shadow-color: 0 0 0 / 45%;
   }
 }
@@ -107,6 +109,7 @@
   --maatlog-inline-code-text: #cdd6fe;
   --maatlog-badge-background: #241f52;
   --maatlog-badge-text: #cdd6fe;
+  --maatlog-top-image-title-color: #fff;
   --maatlog-shadow-color: 0 0 0 / 45%;
 }
 
@@ -579,4 +582,51 @@ a {
   block-size: 1px;
   inline-size: 1px;
   white-space: nowrap;
+}
+
+/* ---- maattop hero image (Theme API 1.9) ---- */
+.maatlog-post-top-image {
+  position: relative;
+  width: 100%;
+  max-width: var(--maatlog-main-width, 100%);
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+}
+
+.maatlog-post-top-image-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.maatlog-post-top-image-overlay {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to bottom, transparent 40%, rgb(0 0 0 / 60%));
+}
+
+.maatlog-post-top-image-title {
+  position: absolute;
+  bottom: 1.5rem;
+  left: 1.5rem;
+  right: 1.5rem;
+  color: var(--maatlog-top-image-title-color);
+  font-size: clamp(1.5rem, 4vw, 3rem);
+  font-family: var(--maatlog-top-image-title-font, inherit);
+  line-height: 1.2;
+  text-shadow: 0 1px 4px rgb(0 0 0 / 60%);
+}
+
+@media (width <= 640px) {
+  .maatlog-post-top-image {
+    aspect-ratio: 4 / 3;
+  }
+
+  .maatlog-post-top-image-title {
+    bottom: 1rem;
+    left: 1rem;
+    right: 1rem;
+    font-size: clamp(1.2rem, 5vw, 2rem);
+  }
 }
