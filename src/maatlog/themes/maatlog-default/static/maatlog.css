@@ -518,6 +518,22 @@ section.maatlog-archive {
     border-color var(--maatlog-motion-fast) ease;
 }
 
+/* NEW バッジ — Issue #62 「新着」表示 */
+.maatlog-new-badge {
+  display: inline-block;
+  padding: 0.15em 0.55em;
+  border-radius: var(--maatlog-radius-pill, 9999px);
+  background: var(--maatlog-badge-background);
+  color: var(--maatlog-badge-text);
+  font-size: 0.7em;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  line-height: 1.4;
+  text-transform: uppercase;
+  vertical-align: middle;
+  margin-bottom: var(--maatlog-space-xs, 0.25rem);
+}
+
 .maatlog-post-card:hover,
 .maatlog-post-card:focus-within {
   transform: translateY(-3px);

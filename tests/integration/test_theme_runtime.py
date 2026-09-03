@@ -183,3 +183,20 @@ def test_theme_javascript_prefetches_likely_next_pages(make_project: ProjectFact
     assert "mouseenter" in script
     assert "focusin" in script
     assert "maatlog:content-added" in script
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_theme_javascript_marks_new_posts(make_project: ProjectFactory, theme: str) -> None:
+    # Issue #62: NEW 表示は単一 runtime の enhancer。機能別 script は増やさない。
+    result = make_project(files=RUNTIME_PROJECT, theme=theme).build()
+    script = result.asset("_static/maatlog.js").read_text(encoding="utf-8")
+
+    assert 'registerEnhancer("new-posts"' in script
+    # 機械可読属性から公開日時を読む
+    assert "maatlog-published-at" in script
+    # localStorage に前回訪問を保存する
+    assert "maatlog:last-visit" in script
+    # localStorage が使えなくても壊れない（session baseline のキャッシュキーで containment を確認）
+    assert "maatlog:session-baseline" in script
+    # NEW バッジのクラス
+    assert "maatlog-new-badge" in script
