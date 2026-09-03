@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from acceptance.server import serve_directory
 from playwright.sync_api import Page, sync_playwright
 
 if TYPE_CHECKING:
@@ -77,5 +78,23 @@ def test_a_throwing_enhancer_does_not_break_the_page(site: AcceptanceSite) -> No
             # 例外を投げた enhancer の隣で、既存機能がそのまま動く。
             page.click(".maatlog-theme-toggle")
             assert page.get_attribute("html", "data-theme") == "light"
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_the_built_site_can_be_served_over_http(site: AcceptanceSite) -> None:
+    # fetch() は file:// では必ず失敗する。Infinite Scroll の検証には HTTP が要る。
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            with serve_directory(result.outdir) as base_url:
+                page.goto(f"{base_url}blog.html", wait_until="load")
+                status = page.evaluate("async () => (await fetch('blog.html', { credentials: 'same-origin' })).status")
+
+            assert status == 200
+            assert page.query_selector(".maatlog-pagination") is not None
         finally:
             browser.close()
