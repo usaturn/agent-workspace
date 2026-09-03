@@ -29,8 +29,14 @@ def _open(page: Page, result: AcceptanceBuildResult, name: str) -> None:
     page.goto(result.path(name).resolve().as_uri(), wait_until="load")
 
 
+def _ensure_card_in_view(page: Page) -> None:
+    # maatlog-base の index.html では先頭カードが fold 下にあり得る。
+    page.locator(CARD).first.scroll_into_view_if_needed()
+
+
 def _click_centre(page: Page, selector: str) -> None:
     """Overlay に覆われた要素は locator.click では押せないので座標で押す。"""
+    _ensure_card_in_view(page)
     box = page.locator(selector).first.bounding_box()
     assert box is not None, f"not rendered: {selector}"
     page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
@@ -71,6 +77,7 @@ def test_card_padding_navigates_to_the_post(site: AcceptanceSite, theme: str) ->
         try:
             page = browser.new_page(viewport={"width": 1280, "height": 900})
             _open(page, result, LIST_PAGE)
+            _ensure_card_in_view(page)
             box = page.locator(CARD).first.bounding_box()
             assert box is not None
 
@@ -108,6 +115,7 @@ def test_card_surface_reads_as_the_post_link(site: AcceptanceSite, theme: str) -
         try:
             page = browser.new_page(viewport={"width": 1280, "height": 900})
             _open(page, result, LIST_PAGE)
+            _ensure_card_in_view(page)
 
             hit = cast(
                 Hit,
