@@ -43,6 +43,7 @@ class SiteView:
     title: str
     tagline: str | None
     archive_url: str
+    top_image_title_font: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +119,8 @@ class PostView:
     categories: tuple[str, ...]
     authors: tuple[str, ...]
     body_html: str | None
+    top_image_url: str | None = None
+    top_image_alt: str = ""
     taxonomies: PostTaxonomiesView = PostTaxonomiesView.empty()
 
 
@@ -232,6 +235,8 @@ def post_view(
     body_html: str | None = None,
     page_url: str = "",
     image_url: str | None = None,
+    top_image_url: str | None = None,
+    top_image_alt: str = "",
     taxonomies: PostTaxonomiesView | None = None,
 ) -> PostView:
     """Project a domain :class:`Post` into a full post page view.
@@ -261,6 +266,8 @@ def post_view(
         categories=post.categories,
         authors=post.authors,
         body_html=resolved_body,
+        top_image_url=top_image_url,
+        top_image_alt=top_image_alt,
         taxonomies=taxonomies if taxonomies is not None else PostTaxonomiesView.empty(),
     )
 
@@ -271,6 +278,8 @@ def build_post_context(
     body_html: str | None = None,
     page_url: str = "",
     image_url: str | None = None,
+    top_image_url: str | None = None,
+    top_image_alt: str = "",
     navigation: NavigationView | None = None,
     feeds: tuple[FeedLinkView, ...] = (),
     taxonomies: TaxonomyNavigationView | None = None,
@@ -285,6 +294,8 @@ def build_post_context(
             body_html=body_html,
             page_url=page_url,
             image_url=image_url,
+            top_image_url=top_image_url,
+            top_image_alt=top_image_alt,
             taxonomies=post_taxonomies,
         ),
         navigation=navigation if navigation is not None else NavigationView(None, None),

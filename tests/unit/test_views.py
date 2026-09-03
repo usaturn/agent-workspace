@@ -321,3 +321,25 @@ def test_author_link_views_maps_profile_links() -> None:
 def test_author_link_views_returns_empty_without_a_profile() -> None:
     assert author_link_views(None) == ()
     assert author_link_views(AuthorProfile(links=())) == ()
+
+
+def test_post_view_has_top_image_fields(post: PostFactory) -> None:
+    """PostView must carry top_image_url and top_image_alt."""
+    view = post_view(
+        post(),
+        top_image_url="/_images/hero.png",
+        top_image_alt="Hero",
+    )
+    assert view.top_image_url == "/_images/hero.png"
+    assert view.top_image_alt == "Hero"
+
+
+def test_post_view_top_image_defaults(post: PostFactory) -> None:
+    view = post_view(post())
+    assert view.top_image_url is None
+    assert view.top_image_alt == ""
+
+
+def test_site_view_top_image_title_font_default() -> None:
+    site = SiteView(title="Blog", tagline=None, archive_url="/blog/")
+    assert site.top_image_title_font is None
