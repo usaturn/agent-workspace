@@ -22,7 +22,13 @@ from sphinx.writers.text import TextTranslator
 from .archives import PostFilter, filter_posts
 from .config import TAXONOMY_KEY_PATTERN, MaatlogConfig
 from .errors import Diagnostic, MaatlogBuildError
-from .images import IMAGE_INVALID, IMAGE_INVALID_EXPECTED, IMAGE_MISSING_EXPECTED, ImageValidationError, validate_image_uri
+from .images import (
+    IMAGE_INVALID,
+    IMAGE_INVALID_EXPECTED,
+    IMAGE_MISSING_EXPECTED,
+    ImageValidationError,
+    validate_image_uri,
+)
 from .model import Post
 from .navigation import post_taxonomy_linker
 from .taxonomy import DomainIndex

@@ -1,4 +1,5 @@
 """Integration tests for the maattop directive."""
+
 from __future__ import annotations
 
 from conftest import ProjectFactory, SphinxFactory

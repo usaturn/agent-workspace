@@ -498,8 +498,7 @@ def collect_maattop(app: Sphinx, doctree: nodes.document) -> None:
     existing = domain.maattop_for(docname)
     if existing is not None:
         logger.warning(
-            "Both maattop directive and maatlog-top-image front matter found in %r; "
-            "the directive takes precedence.",
+            "Both maattop directive and maatlog-top-image front matter found in %r; the directive takes precedence.",
             docname,
             type="maatlog",
             subtype="maattop.duplicate",
