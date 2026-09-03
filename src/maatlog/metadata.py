@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from enum import StrEnum
@@ -606,3 +608,71 @@ def _document_diagnostic(
 def _raise_diagnostics(diagnostics: Sequence[Diagnostic]) -> None:
     if diagnostics:
         raise MaatlogBuildError(diagnostics)
+
+
+def collect_maattop_from_myst(app: Sphinx, doctree: nodes.document) -> None:
+    """Record hero image from MyST front matter ``maatlog-top-image``.
+
+    Runs at priority 103 (after collect_maattop at 102 which processes RST
+    ``maattop_node``). If an RST directive already stored data for this docname,
+    MyST front matter is ignored with a warning.
+    """
+    docname = app.env.current_document.docname
+    source_path = str(app.env.doc2path(docname, base=True))
+    if not source_path.endswith(".md"):
+        return
+
+    source_text = _take_source(app, docname)
+    if source_text is None:
+        return
+
+    topmatter = read_typed_frontmatter(source_text)
+    if topmatter is None:
+        return
+
+    uri_entry = topmatter.get("maatlog-top-image")
+    if uri_entry is None:
+        return
+
+    uri_value, uri_line = uri_entry
+    uri = str(uri_value).strip() if uri_value is not None else ""
+    if not uri:
+        return
+
+    domain = cast(MaatlogDomain, app.env.get_domain("maatlog"))
+
+    # RST maattop_node wins over MyST front matter
+    if domain.maattop_for(docname) is not None:
+        LOGGER.warning(
+            "Both maattop directive and maatlog-top-image front matter found in %r; "
+            "the directive takes precedence.",
+            docname,
+            type="maatlog",
+            subtype="maattop.duplicate",
+        )
+        return
+
+    alt_entry = topmatter.get("maatlog-top-image-alt")
+    alt = str(alt_entry[0]).strip() if alt_entry and alt_entry[0] is not None else ""
+
+    try:
+        candidate = validate_image_uri(
+            uri,
+            source=Path(source_path),
+            srcdir=Path(app.srcdir),
+        )
+    except ImageValidationError as error:
+        LOGGER.error(
+            "maatlog-top-image: %s (%r)",
+            error.message,
+            uri,
+            location=(source_path, uri_line),
+            type="maatlog",
+            subtype="maattop.invalid-uri",
+        )
+        return
+
+    relative = str(Path(candidate).relative_to(Path(app.srcdir)))
+    app.env.note_dependency(relative)
+    app.env.images.add_file(docname, relative)
+    domain.note_maattop(docname, uri=uri, alt=alt)

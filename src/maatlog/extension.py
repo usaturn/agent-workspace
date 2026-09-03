@@ -50,7 +50,7 @@ from .html_metadata import (
     prepare_body_fragment_store,
     resolved_baseurl,
 )
-from .metadata import capture_source, cleanup_sources, collect_post
+from .metadata import capture_source, cleanup_sources, collect_maattop_from_myst, collect_post
 from .model import Post
 from .navigation import PostTaxonomyLinker, neighbors, post_taxonomy_linker, taxonomy_navigation
 from .outputs import commit_page_outputs
@@ -297,6 +297,9 @@ def inject_maatlog_page_context(
     )
     feeds = _post_discovery_feeds(app, post, config=config, index=index)
     page_url = absolute_doc_url(app, pagename)
+    maattop_data = domain.maattop_for(pagename)
+    top_image_url = image_url_for(app.builder, pagename, maattop_data["uri"]) if maattop_data else None
+    top_image_alt = maattop_data["alt"] if maattop_data else ""
     maatlog_context = build_post_context(
         post,
         body_html=body_html,
@@ -307,6 +310,8 @@ def inject_maatlog_page_context(
         taxonomies=taxonomies,
         site=site,
         post_taxonomies=linker.for_post(post),
+        top_image_url=top_image_url,
+        top_image_alt=top_image_alt,
     )
     context["maatlog"] = as_template_mapping(maatlog_context)
     # Suppress Sphinx basic-theme ``pageurl`` canonical; ``maatlog_head`` owns it
@@ -437,6 +442,7 @@ def _site_view(app: Sphinx, pagename: str, config: MaatlogConfig) -> SiteView:
         title=str(getattr(app.config, "project", "") or ""),
         tagline=config.tagline,
         archive_url=relative_page_url_for(app.builder, pagename, config.archive_docname),
+        top_image_title_font=config.top_image_title_font,
     )
 
 
@@ -710,6 +716,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("doctree-read", collect_post, priority=100)
     app.connect("doctree-read", collect_post_lists, priority=101)
     app.connect("doctree-read", collect_maattop, priority=102)
+    app.connect("doctree-read", collect_maattop_from_myst, priority=103)
     app.connect("env-get-outdated", force_post_docs_outdated_for_feeds)
     app.connect("env-purge-doc", purge_doc)
     app.connect("env-merge-info", merge_info)

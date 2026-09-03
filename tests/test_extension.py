@@ -18,6 +18,7 @@ from maatlog.extension import (
     apply_pygments_style,
     collect_archive_pages,
     collect_maattop,
+    collect_maattop_from_myst,
     collect_post_lists,
     commit_html_shell_fingerprint,
     finalize_domain,
@@ -78,6 +79,7 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
         "doctree-read",
         "doctree-read",
         "doctree-read",
+        "doctree-read",
         "env-get-outdated",  # force post rewrite for body cache when feeds on
         "env-purge-doc",
         "env-merge-info",
@@ -102,19 +104,20 @@ def test_setup_registers_config_values_and_validation_handler() -> None:
     assert app.connect.call_args_list[8] == (("doctree-read", collect_post), {"priority": 100})
     assert app.connect.call_args_list[9] == (("doctree-read", collect_post_lists), {"priority": 101})
     assert app.connect.call_args_list[10] == (("doctree-read", collect_maattop), {"priority": 102})
-    assert app.connect.call_args_list[11] == (("env-get-outdated", force_post_docs_outdated_for_feeds), {})
-    assert app.connect.call_args_list[12] == (("env-purge-doc", purge_doc), {})
-    assert app.connect.call_args_list[13] == (("env-merge-info", merge_info), {})
-    assert app.connect.call_args_list[14] == (("env-updated", finalize_domain), {})
-    assert app.connect.call_args_list[15] == (("env-get-updated", force_home_doc_updated), {})
-    assert app.connect.call_args_list[16] == (("doctree-resolved", process_post_list_nodes), {})
-    assert app.connect.call_args_list[17] == (("html-collect-pages", collect_archive_pages), {})
-    assert app.connect.call_args_list[18] == (("html-page-context", inject_maatlog_page_context), {})
-    assert app.connect.call_args_list[19] == (("write-started", prepare_body_fragment_store), {})
-    assert app.connect.call_args_list[20] == (("write-started", register_representative_images), {})
-    assert app.connect.call_args_list[21] == (("build-finished", finalize_generated_outputs), {})
-    assert app.connect.call_args_list[22] == (("build-finished", cleanup_sources), {})
-    assert app.connect.call_args_list[23] == (("build-finished", commit_html_shell_fingerprint), {})
+    assert app.connect.call_args_list[11] == (("doctree-read", collect_maattop_from_myst), {"priority": 103})
+    assert app.connect.call_args_list[12] == (("env-get-outdated", force_post_docs_outdated_for_feeds), {})
+    assert app.connect.call_args_list[13] == (("env-purge-doc", purge_doc), {})
+    assert app.connect.call_args_list[14] == (("env-merge-info", merge_info), {})
+    assert app.connect.call_args_list[15] == (("env-updated", finalize_domain), {})
+    assert app.connect.call_args_list[16] == (("env-get-updated", force_home_doc_updated), {})
+    assert app.connect.call_args_list[17] == (("doctree-resolved", process_post_list_nodes), {})
+    assert app.connect.call_args_list[18] == (("html-collect-pages", collect_archive_pages), {})
+    assert app.connect.call_args_list[19] == (("html-page-context", inject_maatlog_page_context), {})
+    assert app.connect.call_args_list[20] == (("write-started", prepare_body_fragment_store), {})
+    assert app.connect.call_args_list[21] == (("write-started", register_representative_images), {})
+    assert app.connect.call_args_list[22] == (("build-finished", finalize_generated_outputs), {})
+    assert app.connect.call_args_list[23] == (("build-finished", cleanup_sources), {})
+    assert app.connect.call_args_list[24] == (("build-finished", commit_html_shell_fingerprint), {})
 
 
 def test_initialize_build_time_keeps_one_build_local_value(monkeypatch: pytest.MonkeyPatch) -> None:
