@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, field_validator
 from sphinx.config import Config
 
+from .authors import AuthorProfile, validate_author_profile
 from .errors import Diagnostic, MaatlogBuildError
 
 
@@ -23,6 +24,7 @@ CONFIG_VALUES = {
     "maatlog_tags": (None, "env"),
     "maatlog_categories": (None, "env"),
     "maatlog_authors": (None, "env"),
+    "maatlog_author_profiles": (None, "env"),
     "maatlog_archive_docname": ("blog", "env"),
     "maatlog_page_size": (10, "env"),
     "maatlog_tagline": (None, "html"),
@@ -50,6 +52,7 @@ class MaatlogConfig(BaseModel):
     tags: Mapping[str, str] | None
     categories: Mapping[str, str] | None
     authors: Mapping[str, str] | None
+    author_profiles: Mapping[str, AuthorProfile] | None
     archive_docname: str
     page_size: int
     tagline: str | None
@@ -62,6 +65,13 @@ class MaatlogConfig(BaseModel):
     @field_validator("tags", "categories", "authors")
     @classmethod
     def _freeze_taxonomy_mapping(cls, value: Mapping[str, str] | None) -> Mapping[str, str] | None:
+        if value is None:
+            return None
+        return MappingProxyType(dict(value))
+
+    @field_validator("author_profiles")
+    @classmethod
+    def _freeze_author_profiles(cls, value: Mapping[str, AuthorProfile] | None) -> Mapping[str, AuthorProfile] | None:
         if value is None:
             return None
         return MappingProxyType(dict(value))
@@ -79,6 +89,7 @@ class MaatlogConfig(BaseModel):
         tags = _validate_taxonomy_mapping("maatlog_tags", resolved["maatlog_tags"], diagnostics)
         categories = _validate_taxonomy_mapping("maatlog_categories", resolved["maatlog_categories"], diagnostics)
         authors = _validate_taxonomy_mapping("maatlog_authors", resolved["maatlog_authors"], diagnostics)
+        author_profiles = _validate_author_profiles(resolved["maatlog_author_profiles"], diagnostics)
         archive_docname = _validate_docname(
             "maatlog_archive_docname", resolved["maatlog_archive_docname"], diagnostics
         )
@@ -106,6 +117,7 @@ class MaatlogConfig(BaseModel):
             tags=tags,
             categories=categories,
             authors=authors,
+            author_profiles=author_profiles,
             archive_docname=archive_docname,
             page_size=page_size,
             tagline=tagline,
@@ -160,6 +172,38 @@ def _validate_taxonomy_mapping(field: str, value: Any, diagnostics: list[Diagnos
             is_valid = False
         if key_is_valid and item_is_valid:
             validated[cast(str, key)] = cast(str, item)
+    if not is_valid:
+        return None
+    return MappingProxyType(validated)
+
+
+def _validate_author_profiles(value: Any, diagnostics: list[Diagnostic]) -> Mapping[str, AuthorProfile] | None:
+    """Validate ``maatlog_author_profiles``.
+
+    著者 slug の形式はここで検査し、プロフィールの中身は ``authors`` へ委譲する。
+    ``maatlog_authors`` との相互参照は検証しない。``maatlog_authors`` が ``None``
+    のとき slug は投稿から自動登録されるため、対応する表示名が無くても不正ではない。
+    """
+    field = "maatlog_author_profiles"
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        _invalid(diagnostics, field, value, "a mapping of author ids to profiles")
+        return None
+
+    is_valid = True
+    validated: dict[str, AuthorProfile] = {}
+    mapping = cast(Mapping[object, object], value)
+    for key, item in mapping.items():
+        if not isinstance(key, str) or TAXONOMY_KEY_PATTERN.fullmatch(key) is None:
+            _invalid(diagnostics, field, key, "a lowercase author id")
+            is_valid = False
+            continue
+        profile = validate_author_profile(f"{field}.{key}", item, diagnostics)
+        if profile is None:
+            is_valid = False
+            continue
+        validated[key] = profile
     if not is_valid:
         return None
     return MappingProxyType(validated)
