@@ -35,9 +35,14 @@ def _ensure_card_in_view(page: Page) -> None:
 
 
 def _click_centre(page: Page, selector: str) -> None:
-    """Overlay に覆われた要素は locator.click では押せないので座標で押す。"""
-    _ensure_card_in_view(page)
-    box = page.locator(selector).first.bounding_box()
+    """Overlay に覆われた要素は locator.click では押せないので座標で押す。
+
+    カードが fold 下にあっても対象自身が fold 下にあるとは限らないため、
+    スクロールはカードでなく対象の locator に対して行う。
+    """
+    target = page.locator(selector).first
+    target.scroll_into_view_if_needed()
+    box = target.bounding_box()
     assert box is not None, f"not rendered: {selector}"
     page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
 

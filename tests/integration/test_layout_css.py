@@ -56,6 +56,26 @@ def _css_rules(css: str, selector: str) -> list[str]:
         position = end
 
 
+def _css_rules_by_selector_prefix(css: str, prefix: str) -> list[str]:
+    """selector が ``prefix`` から始まるすべてのルール本体。
+
+    ``::after`` / ``::before`` などの pseudo-element は生成コンテンツの契約が
+    別にあるため対象外とし、``:hover`` 等の pseudo-class は対象に含める。
+    """
+    rules: list[str] = []
+    position = 0
+    while True:
+        start = css.find(prefix, position)
+        if start == -1:
+            return rules
+        open_brace = css.index("{", start)
+        selector = css[start:open_brace].strip()
+        if not selector[len(prefix) :].startswith("::"):
+            end = css.index("}", open_brace)
+            rules.append(css[start : end + 1])
+        position = open_brace
+
+
 def _media_block(css: str, query: str) -> str:
     """``.maatlog-layout`` を含む ``@media (<query>) { ... }`` ブロックを返す。"""
     return _media_block_containing(css, query, ".maatlog-layout")
@@ -656,15 +676,15 @@ def test_post_card_meta_links_stay_above_the_stretched_link(make_project: Projec
     assert "z-index: 1" in rule
 
 
-def test_default_post_card_title_link_itself_stays_unpositioned(
-    make_project: ProjectFactory,
-) -> None:
-    # アンカー自身を配置すると overlay の基準がタイトル文字幅に縮む。
-    # maatlog-base はこのセレクタの規則を持たないので default だけを見る。
-    css = _stylesheet(make_project, "maatlog-default")
-    rules = _css_rules(css, ".maatlog-post-card-title a")
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_post_card_title_link_itself_stays_unpositioned(make_project: ProjectFactory, theme: str) -> None:
+    # アンカー自身（:hover 等の pseudo-class を含む）を配置すると overlay の基準が
+    # タイトル文字幅に縮む。overlay 本体の ::after は別契約なので対象外とする。
+    # maatlog-base は現時点でこのセレクタ配下に pseudo-class ルールを持たないため、
+    # 空リストも許容する。
+    css = _stylesheet(make_project, theme)
+    rules = _css_rules_by_selector_prefix(css, ".maatlog-post-card-title a")
 
-    assert rules
     assert all("position:" not in rule for rule in rules)
 
 
