@@ -10,7 +10,7 @@ from playwright.sync_api import Page, sync_playwright
 if TYPE_CHECKING:
     from acceptance.site import AcceptanceBuildResult, AcceptanceSite
 
-THEMES = ("maatlog-default",)
+THEMES = ("maatlog-base", "maatlog-default")
 
 LIST_PAGE = "index.html"
 CARD = ".maatlog-post-card"

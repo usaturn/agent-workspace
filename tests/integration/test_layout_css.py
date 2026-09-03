@@ -626,6 +626,52 @@ def test_card_taxonomy_groups_use_flex_gap(make_project: ProjectFactory, theme: 
     assert any("inline-flex" in rule and "gap:" in rule for rule in rules)
 
 
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_post_card_is_the_positioning_context(make_project: ProjectFactory, theme: str) -> None:
+    # overlay の inset: 0 はカードを基準に解決させる。
+    css = _stylesheet(make_project, theme)
+    rule = _css_rule(css, ".maatlog-post-card")
+
+    assert "position: relative" in rule
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_post_card_title_link_stretches_across_the_card(
+    make_project: ProjectFactory, theme: str
+) -> None:
+    # 記事リンクを増やさずにクリック領域だけを広げる（stretched link）。
+    css = _stylesheet(make_project, theme)
+    rule = _css_rule(css, ".maatlog-post-card-title a::after")
+
+    assert 'content: ""' in rule
+    assert "position: absolute" in rule
+    assert "inset: 0" in rule
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_post_card_meta_links_stay_above_the_stretched_link(
+    make_project: ProjectFactory, theme: str
+) -> None:
+    # taxonomy リンクが overlay に飲まれると記事ページへ吸い込まれる。
+    css = _stylesheet(make_project, theme)
+    rule = _css_rule(css, ".maatlog-post-card-meta a")
+
+    assert "position: relative" in rule
+    assert "z-index: 1" in rule
+
+
+def test_default_post_card_title_link_itself_stays_unpositioned(
+    make_project: ProjectFactory,
+) -> None:
+    # アンカー自身を配置すると overlay の基準がタイトル文字幅に縮む。
+    # maatlog-base はこのセレクタの規則を持たないので default だけを見る。
+    css = _stylesheet(make_project, "maatlog-default")
+    rules = _css_rules(css, ".maatlog-post-card-title a")
+
+    assert rules
+    assert all("position:" not in rule for rule in rules)
+
+
 def test_default_taxonomy_links_are_pills(make_project: ProjectFactory) -> None:
     css = _stylesheet(make_project, "maatlog-default")
     rule = _css_rule(css, ".maatlog-taxonomy-link")
