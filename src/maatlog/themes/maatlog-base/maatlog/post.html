@@ -50,11 +50,11 @@
   {%- block maatlog_post_top_image -%}
   {%- if maatlog.post and maatlog.post.top_image_url -%}
   <div class="maatlog-post-top-image" data-maatlog-component="post-top-image">
-    <img class="maatlog-post-top-image__img"
+    <img class="maatlog-post-top-image-img"
          src="{{ maatlog.post.top_image_url|e }}"
          alt="{{ maatlog.post.top_image_alt|e }}" />
-    <div class="maatlog-post-top-image__overlay" aria-hidden="true"></div>
-    <div class="maatlog-post-top-image__title">
+    <div class="maatlog-post-top-image-overlay" aria-hidden="true"></div>
+    <div class="maatlog-post-top-image-title">
       <span aria-hidden="true">{{ maatlog.post.title|e }}</span>
     </div>
   </div>
@@ -71,7 +71,7 @@
     {%- endif -%}
     {%- endblock maatlog_post_eyebrow -%}
 
-    <h1>{{ maatlog.post.title|e if maatlog.post else title|e }}</h1>
+    <h1{% if maatlog.post and maatlog.post.top_image_url %} class="maatlog-visually-hidden"{% endif %}>{{ maatlog.post.title|e if maatlog.post else title|e }}</h1>
 
     {#- The excerpt doubles as the tagline. Theme API 1.4, optional. -#}
     {%- block maatlog_post_tagline -%}
