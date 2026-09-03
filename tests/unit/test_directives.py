@@ -5,7 +5,6 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from docutils import nodes
 
 from maatlog.directives import MaattopDirective, maattop_node
 from maatlog.errors import MaatlogBuildError
@@ -16,7 +15,7 @@ def _make_directive(uri: str, alt: str = "", *, srcdir: Path, source: Path) -> M
     directive = MaattopDirective.__new__(MaattopDirective)
     directive.arguments = [uri]
     directive.options = {"alt": alt} if alt else {}
-    directive.content = []
+    directive.content = MagicMock()
     directive.lineno = 1
     directive.content_offset = 0
     directive.block_text = ""
@@ -47,8 +46,9 @@ def test_maattop_directive_produces_node(tmp_path: Path) -> None:
 
     assert len(result) == 1
     assert isinstance(result[0], maattop_node)
-    assert result[0]["uri"] == "images/hero.png"
-    assert result[0]["alt"] == "Hero image"
+    node = result[0]
+    assert node["uri"] == "images/hero.png"
+    assert node["alt"] == "Hero image"
 
 
 def test_maattop_directive_alt_defaults_to_empty(tmp_path: Path) -> None:
@@ -60,7 +60,9 @@ def test_maattop_directive_alt_defaults_to_empty(tmp_path: Path) -> None:
     directive = _make_directive("hero.png", srcdir=tmp_path, source=source)
     result = directive.run()
 
-    assert result[0]["alt"] == ""
+    assert isinstance(result[0], maattop_node)
+    node = result[0]
+    assert node["alt"] == ""
 
 
 def test_maattop_directive_rejects_invalid_uri(tmp_path: Path) -> None:
