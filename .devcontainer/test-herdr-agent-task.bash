@@ -18,6 +18,26 @@ run_dry() {
     HERDR_AGENT_TASK_DRY_RUN=1 HERDR_PANE_ID="w1:pA" "$CLI" "$@"
 }
 
+AGENTS_SKILL="${REPO_ROOT}/.agents/skills/herdr-agent-task/SKILL.md"
+CLAUDE_SKILL="${REPO_ROOT}/.claude/skills/herdr-agent-task/SKILL.md"
+
+test_skill_files_exist_and_match() {
+    [ -f "$AGENTS_SKILL" ] || fail ".agents/skills/herdr-agent-task/SKILL.md missing"
+    [ -f "$CLAUDE_SKILL" ] || fail ".claude/skills/herdr-agent-task/SKILL.md missing"
+    diff -q "$AGENTS_SKILL" "$CLAUDE_SKILL" >/dev/null \
+        || fail "SKILL.md must be identical in .agents and .claude"
+}
+
+test_skill_documents_contract() {
+    assert_contains() { rg -q -- "$2" "$1" || fail "$1 missing $2"; }
+    assert_contains "$AGENTS_SKILL" '^name: herdr-agent-task$'
+    assert_contains "$AGENTS_SKILL" 'herdr-agent-task set'
+    assert_contains "$AGENTS_SKILL" 'herdr-agent-task clear'
+    assert_contains "$AGENTS_SKILL" '--state completed'
+    assert_contains "$AGENTS_SKILL" 'attention'
+    assert_contains "$AGENTS_SKILL" 'HERDR_ENV'
+}
+
 test_cli_is_executable() {
     [ -x "$CLI" ] || fail "herdr-agent-task.bash missing or not executable"
 }
@@ -194,4 +214,6 @@ test_missing_herdr_binary_is_noop
 test_ttl_override
 test_herdr_toml_agents
 test_herdr_toml_passes_config_check
+test_skill_files_exist_and_match
+test_skill_documents_contract
 printf 'OK test-herdr-agent-task (task2)\n'
