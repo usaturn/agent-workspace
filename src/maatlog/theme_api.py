@@ -95,6 +95,17 @@ class PaletteDeclaration(BaseModel):
 
     palettes: tuple[str, ...]
     default_palette: str
+    # Palette name to Pygments style name (Theme API 1.6, optional). Held as
+    # pairs rather than a mapping so the frozen model stays hashable. Palettes
+    # absent here fall back to ``theme.conf``.
+    pygments: tuple[tuple[str, str], ...] = ()
+
+    def pygments_style_for(self, palette: str) -> str | None:
+        """Return the declared Pygments style for *palette*, if any."""
+        for name, style in self.pygments:
+            if name == palette:
+                return style
+        return None
 
 
 CORE_THEME_API: Final = ThemeApiVersion(major=1, minor=5)
@@ -283,6 +294,14 @@ def parse_palette_declaration(
                 theme_name=theme_name,
                 inheritance_chain=inheritance_chain,
             )
+        if "pygments" in section:
+            _invalid_manifest(
+                field="pygments",
+                value=section["pygments"],
+                expected="a list of palette names alongside the pygments table",
+                theme_name=theme_name,
+                inheritance_chain=inheritance_chain,
+            )
         return None
 
     raw_palettes: object = section["palettes"]
@@ -315,7 +334,62 @@ def parse_palette_declaration(
             theme_name=theme_name,
             inheritance_chain=inheritance_chain,
         )
-    return PaletteDeclaration(palettes=tuple(names), default_palette=default)
+    pygments = _parse_pygments_table(
+        section,
+        names,
+        theme_name=theme_name,
+        inheritance_chain=inheritance_chain,
+    )
+    return PaletteDeclaration(
+        palettes=tuple(names),
+        default_palette=default,
+        pygments=pygments,
+    )
+
+
+def _parse_pygments_table(
+    section: Mapping[str, Any],
+    names: Sequence[str],
+    *,
+    theme_name: str | None = None,
+    inheritance_chain: Sequence[str] | None = None,
+) -> tuple[tuple[str, str], ...]:
+    """Parse the optional ``[maatlog.pygments]`` table (Theme API 1.6).
+
+    Keys must name declared palettes; values are Pygments style names. The
+    table may cover only some palettes: the rest fall back to ``theme.conf``.
+    """
+    if "pygments" not in section:
+        return ()
+    raw: object = section["pygments"]
+    if not isinstance(raw, Mapping):
+        _invalid_manifest(
+            field="pygments",
+            value=raw,
+            expected="a table of palette name to Pygments style name",
+            theme_name=theme_name,
+            inheritance_chain=inheritance_chain,
+        )
+    pairs: list[tuple[str, str]] = []
+    for palette, style in cast(Mapping[str, Any], raw).items():
+        if palette not in names:
+            _invalid_manifest(
+                field="pygments",
+                value=palette,
+                expected=f"one of {', '.join(names)}",
+                theme_name=theme_name,
+                inheritance_chain=inheritance_chain,
+            )
+        if not isinstance(style, str) or not style:
+            _invalid_manifest(
+                field="pygments",
+                value=style,
+                expected="a non-empty Pygments style name",
+                theme_name=theme_name,
+                inheritance_chain=inheritance_chain,
+            )
+        pairs.append((palette, style))
+    return tuple(pairs)
 
 
 def resolve_palette_declaration(

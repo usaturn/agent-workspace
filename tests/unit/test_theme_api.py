@@ -316,3 +316,103 @@ def test_bundled_default_theme_inherits_the_base_palette_declaration() -> None:
 
     assert declaration is not None
     assert declaration.default_palette == "indigo"
+
+
+def test_palette_declaration_reads_the_pygments_table() -> None:
+    section = load_maatlog_section(
+        '[maatlog]\n'
+        'api = "1.6"\n'
+        'implementation = "standalone"\n'
+        'default_palette = "indigo"\n'
+        'palettes = ["indigo", "solarized"]\n'
+        "\n"
+        "[maatlog.pygments]\n"
+        'indigo = "github-dark"\n'
+        'solarized = "solarized-dark"\n'
+    )
+
+    declaration = parse_palette_declaration(section)
+
+    assert declaration is not None
+    assert declaration.pygments == (("indigo", "github-dark"), ("solarized", "solarized-dark"))
+    assert declaration.pygments_style_for("solarized") == "solarized-dark"
+    assert declaration.pygments_style_for("indigo") == "github-dark"
+
+
+def test_palette_declaration_allows_a_partial_pygments_table() -> None:
+    # 宣言のないパレットは theme.conf にフォールバックする。
+    section = load_maatlog_section(
+        '[maatlog]\n'
+        'api = "1.6"\n'
+        'implementation = "standalone"\n'
+        'default_palette = "indigo"\n'
+        'palettes = ["indigo", "solarized"]\n'
+        "\n"
+        "[maatlog.pygments]\n"
+        'solarized = "solarized-dark"\n'
+    )
+
+    declaration = parse_palette_declaration(section)
+
+    assert declaration is not None
+    assert declaration.pygments_style_for("indigo") is None
+    assert declaration.pygments_style_for("solarized") == "solarized-dark"
+
+
+def test_palette_declaration_without_a_pygments_table_holds_none() -> None:
+    section = load_maatlog_section(
+        '[maatlog]\n'
+        'api = "1.5"\n'
+        'implementation = "standalone"\n'
+        'default_palette = "indigo"\n'
+        'palettes = ["indigo"]\n'
+    )
+
+    declaration = parse_palette_declaration(section)
+
+    assert declaration is not None
+    assert declaration.pygments == ()
+    assert declaration.pygments_style_for("indigo") is None
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        # palettes に無い名前をキーにしている。
+        '[maatlog.pygments]\nsunset = "github-dark"\n',
+        # 値が文字列でない。
+        "[maatlog.pygments]\nindigo = 1\n",
+        # 値が空文字列。
+        '[maatlog.pygments]\nindigo = ""\n',
+        # テーブルではなく文字列。
+        'pygments = "github-dark"\n',
+    ],
+)
+def test_invalid_pygments_table_fails_the_manifest(table: str) -> None:
+    section = load_maatlog_section(
+        '[maatlog]\n'
+        'api = "1.6"\n'
+        'implementation = "standalone"\n'
+        'default_palette = "indigo"\n'
+        'palettes = ["indigo"]\n'
+        "\n" + table
+    )
+
+    with pytest.raises(MaatlogBuildError) as error:
+        parse_palette_declaration(section)
+
+    assert error.value.diagnostics[0].code == "maatlog.theme.manifest-invalid"
+    assert error.value.diagnostics[0].field == "pygments"
+
+
+def test_a_pygments_table_without_palettes_fails_the_manifest() -> None:
+    # palettes 無しの単独宣言は default_palette 単独と同じく不正。
+    section = load_maatlog_section(
+        '[maatlog]\napi = "1.6"\nimplementation = "standalone"\n\n[maatlog.pygments]\nindigo = "github-dark"\n'
+    )
+
+    with pytest.raises(MaatlogBuildError) as error:
+        parse_palette_declaration(section)
+
+    assert error.value.diagnostics[0].code == "maatlog.theme.manifest-invalid"
+    assert error.value.diagnostics[0].field == "pygments"
