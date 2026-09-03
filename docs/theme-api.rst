@@ -238,8 +238,14 @@ Theme API
 
 ``--maatlog-content-width`` と ``--maatlog-main-width`` は派生テーマが行長や中央列の
 上限を置くための任意プロパティです。
+公式テーマは両方を ``clamp()`` で定義し、viewport が広がるにつれて
+下限（従来の固定値）から上限まで fluid に伸ばします。
+``content-width`` は prose（段落・見出し・リスト等）の最大行長、
+``main-width`` は派生テーマが中央列の望ましい幅を示すためのトークンです。
 公式 default の wide layout は中央列を ``1fr``
 にし、余剰の viewport 幅を main へ渡します。
+常に ``main-width`` の計算値は ``content-width`` より大きく、
+コード・表・図は prose より広い main を使えます。
 投稿・アーカイブ外枠、カード一覧、
 通常ページ本文、投稿本文はいずれも main 幅を使います。
 左右 nav/TOC の最大幅は
