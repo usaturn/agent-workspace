@@ -21,6 +21,7 @@ _PRIVATE_DISTRIBUTION_PARTS = frozenset(
         ".claude",
         ".codex",
         ".devcontainer",
+        ".pi",
         "devenv",
         "docs_draft",
         "reviews",
