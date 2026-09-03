@@ -118,19 +118,31 @@ def scroll_to_bottom(page: Page) -> None:
 THIRD_PAGE = "blog/page/3.html"
 
 
+def _allow_only_second_page_fetch(page: Page, base_url: str) -> None:
+    """Let Infinite Scroll fetch page 2 once, then abort later pages.
+
+    Scrolling to the bottom with ``rootMargin`` still intersecting would otherwise
+    autofill through every remaining page before assertions run. Aborting page 3+
+    stops the loader after one append so pagination/card href checks stay on the
+    post-page-2 DOM (Next → page 3, one appended card).
+    """
+
+    def gate(route: Route, request: Request) -> None:
+        if request.url.rstrip("/").endswith(f"/{SECOND_PAGE}") or request.url.endswith(SECOND_PAGE):
+            route.continue_()
+        else:
+            route.abort()
+
+    page.route(f"{base_url}blog/page/*", gate)
+
+
 def _wait_for_second_page(page: Page) -> None:
     scroll_to_bottom(page)
-    page.wait_for_function(
-        """() => {
-          const count = document.querySelectorAll('.maatlog-post-card').length;
-          if (count >= 2) {
-            window.scrollTo(0, 0);
-            return true;
-          }
-          return false;
-        }"""
-    )
-    page.wait_for_function("() => document.querySelectorAll('.maatlog-post-card').length === 2")
+    page.wait_for_function("() => document.querySelectorAll('.maatlog-post-card').length >= 2")
+    page.evaluate("() => window.scrollTo(0, 0)")
+    # Abort of page 3+ ends the loader; wait until that settles so Next stays page 2's.
+    page.wait_for_selector(".maatlog-infinite-sentinel", state="detached")
+    assert page.evaluate("() => document.querySelectorAll('.maatlog-post-card').length") == 2
 
 
 @pytest.mark.browser
@@ -142,6 +154,7 @@ def test_appended_pagination_next_link_navigates_to_the_correct_page(site: Accep
         try:
             page = browser.new_context().new_page()
             with serve_directory(result.outdir) as base_url:
+                _allow_only_second_page_fetch(page, base_url)
                 open_archive(page, base_url)
                 _wait_for_second_page(page)
 
@@ -153,6 +166,7 @@ def test_appended_pagination_next_link_navigates_to_the_correct_page(site: Accep
                 )
                 assert resolved.endswith(THIRD_PAGE)
 
+                page.unroute(f"{base_url}blog/page/*")
                 page.click(".maatlog-pagination-next")
                 page.wait_for_load_state("load")
 
@@ -170,6 +184,7 @@ def test_appended_card_title_link_resolves_against_the_current_location(site: Ac
         try:
             page = browser.new_context().new_page()
             with serve_directory(result.outdir) as base_url:
+                _allow_only_second_page_fetch(page, base_url)
                 open_archive(page, base_url)
                 _wait_for_second_page(page)
 
