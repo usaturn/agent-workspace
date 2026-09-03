@@ -55,6 +55,7 @@
   --maatlog-inline-code-text: #312e81;
   --maatlog-badge-background: #e0e7ff;
   --maatlog-badge-text: #312e81;
+  --maatlog-top-image-title-color: #fff;
   --maatlog-shadow-color: 15 23 42 / 8%;
   --maatlog-color-primary: var(--maatlog-color-link);
   --maatlog-shadow-sm: 0 1px 2px rgb(var(--maatlog-shadow-color));
@@ -84,6 +85,7 @@
     --maatlog-inline-code-text: #cdd6fe;
     --maatlog-badge-background: #241f52;
     --maatlog-badge-text: #cdd6fe;
+    --maatlog-top-image-title-color: #fff;
     --maatlog-shadow-color: 0 0 0 / 45%;
   }
 }
@@ -107,6 +109,7 @@
   --maatlog-inline-code-text: #cdd6fe;
   --maatlog-badge-background: #241f52;
   --maatlog-badge-text: #cdd6fe;
+  --maatlog-top-image-title-color: #fff;
   --maatlog-shadow-color: 0 0 0 / 45%;
 }
 
@@ -592,7 +595,7 @@ a {
   bottom: 1.5rem;
   left: 1.5rem;
   right: 1.5rem;
-  color: #fff;
+  color: var(--maatlog-top-image-title-color);
   font-size: clamp(1.5rem, 4vw, 3rem);
   font-family: var(--maatlog-top-image-title-font, inherit);
   line-height: 1.2;

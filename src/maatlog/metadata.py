@@ -38,6 +38,8 @@ KNOWN_KEYS = frozenset(
         "maatlog-authors",
         "maatlog-excerpt",
         "maatlog-image",
+        "maatlog-top-image",
+        "maatlog-top-image-alt",
         "maatlog-canonical-url",
         "maatlog-external-url",
     }
@@ -622,9 +624,7 @@ def collect_maattop_from_myst(app: Sphinx, doctree: nodes.document) -> None:
     if not source_path.endswith(".md"):
         return
 
-    source_text = _take_source(app, docname)
-    if source_text is None:
-        return
+    source_text = Path(source_path).read_text(encoding="utf-8")
 
     topmatter = read_typed_frontmatter(source_text)
     if topmatter is None:
