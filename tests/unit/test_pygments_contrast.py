@@ -20,9 +20,10 @@ from __future__ import annotations
 
 import tomllib
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
-from pygments.styles import get_style_by_name
+from pygments.styles import get_style_by_name  # type: ignore[reportUnknownVariableType]
 
 THEMES_ROOT = Path(__file__).resolve().parents[2] / "src" / "maatlog" / "themes"
 BASE_STATIC = THEMES_ROOT / "maatlog-base" / "static"
@@ -90,7 +91,13 @@ def code_background(palette: str, selector: str) -> str:
 
 
 def token_colours(style: str) -> list[str]:
-    return sorted({"#" + item["color"] for _token, item in get_style_by_name(style) if item.get("color")})
+    colours: set[str] = set()
+    style_cls = cast(Any, get_style_by_name)(style)
+    for _token, item in style_cls:
+        colour = item.get("color")
+        if isinstance(colour, str) and colour:
+            colours.add("#" + colour)
+    return sorted(colours)
 
 
 def test_every_palette_declares_a_pygments_style() -> None:

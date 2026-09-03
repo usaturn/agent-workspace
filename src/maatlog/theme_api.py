@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final, Never, cast
@@ -11,12 +11,14 @@ from typing import Any, Final, Never, cast
 from jinja2 import Environment, TemplateNotFound
 from jinja2 import nodes as jinja_nodes
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
-from pygments.styles import get_style_by_name
+from pygments.styles import get_style_by_name  # type: ignore[reportUnknownVariableType]
 from pygments.util import ClassNotFound
 from sphinx.application import Sphinx
 
 from .config import PALETTE_NAME_PATTERN, MaatlogConfig
 from .errors import Diagnostic, MaatlogBuildError
+
+_get_style_by_name = cast(Callable[[str], object], get_style_by_name)
 
 MANIFEST_FILENAME: Final = "maatlog-theme.toml"
 MAATLOG_BASE_THEME: Final = "maatlog-base"
@@ -888,7 +890,7 @@ def _validate_pygments_styles(
     """
     for palette, style in declaration.pygments:
         try:
-            get_style_by_name(style)
+            _get_style_by_name(style)
         except ClassNotFound:
             raise MaatlogBuildError(
                 [
