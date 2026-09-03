@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from conftest import ProjectFactory
 
@@ -957,3 +959,72 @@ def test_default_normal_page_headings_stay_full_width(make_project: ProjectFacto
 
     assert "h1" not in rule
     assert "h2" not in rule
+
+
+def _top_level_css_before_reduced_motion(css: str) -> str:
+    """Return stylesheet text before the reduced-motion media query."""
+    marker = "@media (prefers-reduced-motion: reduce)"
+    assert marker in css, "maatlog-default must keep a single reduced-motion block"
+    return css.split(marker, 1)[0]
+
+
+def test_default_enables_cross_document_view_transition(
+    make_project: ProjectFactory,
+) -> None:
+    # Issue #67: same-origin MPA navigations get a short root transition.
+    css = _stylesheet(make_project, "maatlog-default")
+    head = _top_level_css_before_reduced_motion(css)
+
+    assert "@view-transition" in head
+    assert "navigation: auto" in head
+    assert "::view-transition-old(root)" in head
+    assert "::view-transition-new(root)" in head
+    assert "animation-duration: var(--maatlog-motion-fast)" in head
+    assert "animation-timing-function: ease-out" in head
+
+
+def test_default_disables_view_transition_under_reduced_motion(
+    make_project: ProjectFactory,
+) -> None:
+    # Prefer turning navigation off over relying only on animation: none.
+    css = _stylesheet(make_project, "maatlog-default")
+    block = _media_block_containing(
+        css,
+        "prefers-reduced-motion: reduce",
+        "animation: none",
+    )
+
+    assert "@view-transition" in block
+    assert "navigation: none" in block
+    # Keep the existing hover-motion kill switch.
+    assert "transition: none" in block
+    assert "transform: none" in block
+
+
+def test_base_does_not_declare_view_transition(
+    make_project: ProjectFactory,
+) -> None:
+    # Page transition is visual chrome, not Theme API contract CSS.
+    css = _stylesheet(make_project, "maatlog-base")
+
+    assert "@view-transition" not in css
+    assert "::view-transition-old" not in css
+    assert "::view-transition-new" not in css
+
+
+def test_default_view_transition_does_not_require_extra_scripts(
+    make_project: ProjectFactory,
+) -> None:
+    # Spec: CSS only — keep the single theme runtime; add no VT/SPA script.
+    result = make_project(files=LAYOUT_PROJECT, theme="maatlog-default").build()
+    html = result.html("about.html").text
+    maatlog_scripts = re.findall(
+        r"<script\b[^>]*maatlog[^>]*>",
+        html,
+        flags=re.IGNORECASE,
+    )
+
+    assert len(maatlog_scripts) == 1
+    assert "maatlog.js" in maatlog_scripts[0]
+    assert "startViewTransition" not in html
+    assert "maatlog-view" not in html.lower()
