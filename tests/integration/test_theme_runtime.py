@@ -166,3 +166,20 @@ def test_appended_cards_go_through_the_same_registry(make_project: ProjectFactor
 
     assert "enhance(card)" in script
     assert "maatlog:content-added" in script
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_theme_javascript_prefetches_likely_next_pages(make_project: ProjectFactory, theme: str) -> None:
+    # Issue #66: Prefetch は単一 runtime 内の enhancer。機能別 script は増やさない。
+    result = make_project(files=RUNTIME_PROJECT, theme=theme).build()
+    script = result.asset("_static/maatlog.js").read_text(encoding="utf-8")
+
+    assert 'registerEnhancer("prefetch"' in script
+    assert ".maatlog-nav-newer" in script
+    assert ".maatlog-nav-older" in script
+    assert ".maatlog-pagination-next" in script
+    assert 'rel", "prefetch"' in script or "rel = \"prefetch\"" in script or 'rel="prefetch"' in script
+    assert "saveData" in script
+    assert "mouseenter" in script
+    assert "focusin" in script
+    assert "maatlog:content-added" in script
