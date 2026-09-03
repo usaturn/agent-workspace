@@ -389,6 +389,33 @@ section.maatlog-archive {
   margin: 0;
 }
 
+/* 著者の外部リンク。アイコンは currentColor 追従なので色は周囲から受け継ぐ。 */
+.maatlog-author-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--maatlog-space-sm);
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.maatlog-author-link {
+  display: inline-flex;
+  align-items: center;
+  color: var(--maatlog-color-muted);
+}
+
+.maatlog-author-link:hover {
+  color: var(--maatlog-color-link);
+}
+
+.maatlog-author-link-icon {
+  display: block;
+  width: 1.25em;
+  height: 1.25em;
+}
+
 /* Sidebar の分類ナビゲーション。Documentation theme 的な箇条書きにしない。 */
 .maatlog-taxonomy {
   margin-bottom: var(--maatlog-space-lg);

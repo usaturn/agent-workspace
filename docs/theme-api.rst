@@ -512,6 +512,30 @@ MaatLog のコアは必須の JavaScript を同梱しません。
 * ``.maatlog-theme-toggle-icon-light`` / ``.maatlog-theme-toggle-icon-dark`` —
   現在のテーマを示す装飾アイコン（``aria-hidden="true"``）
 * ``.maatlog-theme-toggle-label`` — 支援技術向けの可視テキスト（視覚的には隠されます）
+* ``.maatlog-author-links``、 ``.maatlog-author-link-item``、 ``.maatlog-author-link``、
+  ``.maatlog-author-link-icon`` — 著者の外部リンクとその内蔵アイコン
+
+著者リンク
+~~~~~~~~~~
+
+``maatlog-base`` は著者の外部リンクを描画する ``maatlog/components/author-links.html`` を提供します。
+これは必須テンプレートではありません。
+``REQUIRED_TEMPLATES`` には含まれず、Theme API のバージョンも変わりません
+
+コンポーネントは変数 ``maatlog_author_links`` を受け取ります。
+各要素は **AuthorLinkView** （ ``type``、 ``url``、 ``label``、 ``icon``）です。
+``maatlog_author_links`` が空または未定義のときは何も出力しません
+
+出力の契約は次のとおりです
+
+* ルート要素は ``<ul class="maatlog-author-links" data-maatlog-component="author-links">`` です
+* 各リンクは ``rel="noopener"`` と ``data-maatlog-link-type`` を持ちます
+* アイコンはインライン ``<svg>`` で出力し、 ``aria-hidden="true"`` と ``focusable="false"`` を持ちます
+* アクセシブルな名前は ``.maatlog-visually-hidden`` のテキストで与えます
+* 色は ``currentColor`` に追従するため、ライトとダークの双方で成立します
+
+``icon`` は ``github``、 ``x``、 ``bluesky``、 ``rss``、 ``website``、 ``link`` のいずれかです。
+``link`` は既知でない種別と ``linkedin`` の双方が使う汎用アイコンです
 
 投稿カードのクリック領域
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -586,7 +610,8 @@ Theme API 1.7 から、 ``maatlog.js`` は機能を 1 つの仕組みに登録�
 * ``enhance(root)`` — ``root`` （既定は ``document`` ）とその子孫のうち、
   まだ適用されていない要素へ登録済みの機能をすべて適用する
 
-``enhance`` は冪等です。同じ要素へ二度適用されることはないため、
+``enhance`` は冪等です。
+同じ要素へ二度適用されることはないため、
 Infinite Scroll が追加した DOM に対して繰り返し呼べます。
 機能が例外を投げても、その機能だけが止まり、ページと他の機能は動き続けます
 
@@ -594,7 +619,8 @@ Infinite Scroll が追加した DOM に対して繰り返し呼べます。
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Theme API 1.7 から、 ``maatlog-base`` はアーカイブ系ページで次ページを
-自動的に読み込みます。 ``[data-maatlog-component="archive"]`` の中に
+自動的に読み込みます。
+``[data-maatlog-component="archive"]`` の中に
 ``.maatlog-post-list`` と ``.maatlog-pagination-next`` の両方がある場合だけ働きます
 
 * JavaScript が ``.maatlog-infinite-sentinel`` （ ``aria-hidden="true"`` ）と

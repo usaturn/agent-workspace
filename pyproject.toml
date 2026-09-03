@@ -5,7 +5,7 @@ description = "A Sphinx extension that turns documentation projects into static 
 readme = "README.rst"
 requires-python = ">=3.14"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "usaturn" }]
 classifiers = [
     "Development Status :: 3 - Alpha",
