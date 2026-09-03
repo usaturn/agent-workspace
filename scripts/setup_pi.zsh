@@ -7,6 +7,10 @@ BASE_URL="https://api.deepinfra.com/v1/openai"
 PI_DIR="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
 MODELS_JSON="${PI_DIR}/models.json"
 
+# モデル定義の正は .devcontainer/pi-models.json とする。
+# ここに定義を埋め込むと install_beforehand.bash が配置する内容とずれる。
+MODELS_SOURCE="${0:A:h}/../.devcontainer/pi-models.json"
+
 echo "=== Pi + DeepInfra setup ==="
 
 #
@@ -21,6 +25,13 @@ if [[ -z "${DEEPINFRA_TOKEN:-}" ]]; then
 fi
 
 echo "DEEPINFRA_TOKEN: SET"
+
+if [[ ! -f "${MODELS_SOURCE}" ]]; then
+  echo "ERROR: Model definition source not found: ${MODELS_SOURCE}"
+  exit 1
+fi
+
+echo "Model source: ${MODELS_SOURCE}"
 
 #
 # 2. Pi config directory
@@ -41,12 +52,30 @@ fi
 #
 # 4. Add/update DeepInfra provider
 #
-python3 - "${MODELS_JSON}" <<'PY'
+# 定義は .devcontainer/pi-models.json から読み取る。
+# deepinfra 以外のプロバイダはそのまま保持する。
+#
+python3 - "${MODELS_JSON}" "${MODELS_SOURCE}" "${PROVIDER}" <<'PY'
 import json
 import sys
 from pathlib import Path
 
 path = Path(sys.argv[1])
+source = Path(sys.argv[2])
+provider = sys.argv[3]
+
+try:
+    definition = json.loads(source.read_text()).get("providers", {}).get(provider)
+except json.JSONDecodeError as e:
+    print(f"ERROR: Invalid JSON in {source}: {e}", file=sys.stderr)
+    sys.exit(1)
+
+if definition is None:
+    print(
+        f"ERROR: Provider {provider!r} is not defined in {source}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
 
 if path.exists():
     try:
@@ -59,33 +88,7 @@ else:
 
 providers = data.setdefault("providers", {})
 
-providers["deepinfra"] = {
-    "name": "DeepInfra",
-    "baseUrl": "https://api.deepinfra.com/v1/openai",
-    "apiKey": "$DEEPINFRA_TOKEN",
-    "api": "openai-completions",
-    "authHeader": True,
-    "models": [
-        {
-            "id": "deepseek-ai/DeepSeek-V4-Flash-0731",
-            "name": "DeepSeek V4 Flash 0731",
-            "reasoning": True,
-            "input": ["text"],
-            "cost": {
-                "input": 0.09,
-                "output": 0.18,
-                "cacheRead": 0.018,
-                "cacheWrite": 0
-            },
-            "compat": {
-                "supportsDeveloperRole": False,
-                "thinkingFormat": "deepseek"
-            },
-            "contextWindow": 1048576,
-            "maxTokens": 65536
-        }
-    ]
-}
+providers[provider] = definition
 
 path.write_text(
     json.dumps(data, ensure_ascii=False, indent=2) + "\n"
