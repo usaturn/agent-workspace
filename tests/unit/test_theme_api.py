@@ -110,7 +110,7 @@ def test_core_is_compatible_with_equal_or_lower_minor() -> None:
 
 
 def test_core_theme_api_is_the_current_contract_version() -> None:
-    assert CORE_THEME_API == ThemeApiVersion(major=1, minor=5)
+    assert CORE_THEME_API == ThemeApiVersion(major=1, minor=6)
 
 
 def test_load_maatlog_section_reads_toml() -> None:
@@ -179,7 +179,7 @@ def test_required_contract_constants() -> None:
 
 
 def test_core_theme_api_renders_as_a_dotted_string() -> None:
-    assert str(CORE_THEME_API) == "1.5"
+    assert str(CORE_THEME_API) == "1.6"
 
 
 def test_older_theme_api_versions_stay_compatible() -> None:
@@ -189,7 +189,8 @@ def test_older_theme_api_versions_stay_compatible() -> None:
     assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=3))
     assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=4))
     assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=5))
-    assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=6)) is False
+    assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=6))
+    assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=7)) is False
     assert not is_compatible(CORE_THEME_API, ThemeApiVersion(major=2, minor=0))
 
 

@@ -11,6 +11,8 @@ from typing import Any, Final, Never, cast
 from jinja2 import Environment, TemplateNotFound
 from jinja2 import nodes as jinja_nodes
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
+from pygments.styles import get_style_by_name
+from pygments.util import ClassNotFound
 from sphinx.application import Sphinx
 
 from .config import PALETTE_NAME_PATTERN, MaatlogConfig
@@ -108,7 +110,7 @@ class PaletteDeclaration(BaseModel):
         return None
 
 
-CORE_THEME_API: Final = ThemeApiVersion(major=1, minor=5)
+CORE_THEME_API: Final = ThemeApiVersion(major=1, minor=6)
 
 
 def is_compatible(core: ThemeApiVersion, theme: ThemeApiVersion) -> bool:
@@ -595,6 +597,12 @@ def validate_selected_theme(app: Sphinx) -> None:
             inheritance_chain=inheritance_chain,
             theme_api=manifest.api,
         )
+        _validate_pygments_styles(
+            declaration,
+            theme_name=theme_name,
+            inheritance_chain=inheritance_chain,
+            theme_api=manifest.api,
+        )
 
 
 def resolve_palette(app: Sphinx) -> str | None:
@@ -830,6 +838,43 @@ def _validate_palette_stylesheets(
                 )
             ]
         )
+
+
+def _validate_pygments_styles(
+    declaration: PaletteDeclaration,
+    *,
+    theme_name: str,
+    inheritance_chain: Sequence[str],
+    theme_api: ThemeApiVersion,
+) -> None:
+    """Every declared Pygments style must resolve (Theme API 1.6).
+
+    All declared palettes are checked, not just the selected one: a theme
+    author's typo should surface on their own build, not on a reader's.
+    """
+    for palette, style in declaration.pygments:
+        try:
+            get_style_by_name(style)
+        except ClassNotFound:
+            raise MaatlogBuildError(
+                [
+                    Diagnostic(
+                        code="maatlog.theme.pygments-style-unknown",
+                        message=(
+                            f"Palette {palette!r} declares an unknown Pygments style"
+                            + _theme_context_suffix(
+                                inheritance_chain=inheritance_chain,
+                                core_api=CORE_THEME_API,
+                                theme_api=theme_api,
+                            )
+                        ),
+                        source=theme_name,
+                        field="pygments",
+                        value=style,
+                        expected="a name resolvable by pygments.styles.get_style_by_name",
+                    )
+                ]
+            ) from None
 
 
 def _theme_context_suffix(
