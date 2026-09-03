@@ -244,3 +244,72 @@ def test_the_same_page_is_never_fetched_twice(site: AcceptanceSite) -> None:
             assert len(fetched) == 5
         finally:
             browser.close()
+
+
+# 追加カードへ再適用されることを確かめる probe。#60/#62/#66 はこの機構に載る。
+_PROBE_ENHANCER = """
+() => {
+  window.__events = [];
+  document.addEventListener("maatlog:content-added", (event) => {
+    window.__events.push(event.detail.cards.length);
+  });
+  window.maatlog.registerEnhancer("probe", {
+    selector: ".maatlog-post-card",
+    apply: (card) => {
+      card.dataset.probe = "on";
+    },
+  });
+  window.maatlog.enhance(document);
+}
+"""
+
+
+@pytest.mark.browser
+def test_appended_cards_receive_registered_enhancements(site: AcceptanceSite) -> None:
+    result = build_paginated_site(site)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            with serve_directory(result.outdir) as base_url:
+                open_archive(page, base_url)
+                page.evaluate(_PROBE_ENHANCER)
+
+                scroll_to_bottom(page)
+                page.wait_for_function("() => document.querySelectorAll('.maatlog-post-card').length > 1")
+                page.wait_for_timeout(150)
+
+                marked = page.evaluate(
+                    "() => [...document.querySelectorAll('.maatlog-post-card')]"
+                    ".every((card) => card.dataset.probe === 'on')"
+                )
+                events = page.evaluate("() => window.__events")
+
+            assert marked is True
+            assert events and all(count > 0 for count in events)
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_without_javascript_the_static_pagination_is_the_whole_feature(site: AcceptanceSite) -> None:
+    result = build_paginated_site(site)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            context = browser.new_context(java_script_enabled=False)
+            page = context.new_page()
+            with serve_directory(result.outdir) as base_url:
+                page.goto(f"{base_url}{ARCHIVE_PAGE}", wait_until="load")
+
+                # JS が作る痕跡はどこにも無い。
+                assert page.query_selector(".maatlog-infinite-sentinel") is None
+                assert page.query_selector(".maatlog-infinite-status") is None
+
+                page.click(".maatlog-pagination-next")
+                page.wait_for_load_state("load")
+
+                assert page.url.endswith(SECOND_PAGE)
+                assert page.query_selector(".maatlog-post-card") is not None
+        finally:
+            browser.close()

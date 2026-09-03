@@ -156,3 +156,13 @@ def test_loaded_posts_are_announced_politely(make_project: ProjectFactory, theme
     assert '"aria-live", "polite"' in script
     assert '"role", "status"' in script
     assert ".focus()" not in script
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_appended_cards_go_through_the_same_registry(make_project: ProjectFactory, theme: str) -> None:
+    # 追加カードにも登録済み enhancer が当たり、他機能が購読できるイベントが出る。
+    result = make_project(files=RUNTIME_PROJECT, theme=theme).build()
+    script = result.asset("_static/maatlog.js").read_text(encoding="utf-8")
+
+    assert "enhance(card)" in script
+    assert "maatlog:content-added" in script

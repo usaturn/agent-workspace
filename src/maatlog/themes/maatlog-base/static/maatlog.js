@@ -455,6 +455,15 @@
           stop();
           return;
         }
+        for (const card of appended) {
+          enhance(card);
+        }
+        archive.dispatchEvent(
+          new CustomEvent("maatlog:content-added", {
+            bubbles: true,
+            detail: { cards: appended, url },
+          }),
+        );
         const noun = appended.length === 1 ? "post" : "posts";
         status.textContent = `${appended.length} ${noun} loaded`;
         adoptPagination(doc);
