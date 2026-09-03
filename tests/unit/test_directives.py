@@ -47,7 +47,7 @@ def test_maattop_directive_produces_node(tmp_path: Path) -> None:
     assert len(result) == 1
     assert isinstance(result[0], maattop_node)
     node = result[0]
-    assert node["uri"] == "images/hero.png"
+    assert node["uri"] == "posts/images/hero.png"
     assert node["alt"] == "Hero image"
 
 

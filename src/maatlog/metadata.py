@@ -675,4 +675,4 @@ def collect_maattop_from_myst(app: Sphinx, doctree: nodes.document) -> None:
     relative = str(Path(candidate).relative_to(Path(app.srcdir)))
     app.env.note_dependency(relative)
     app.env.images.add_file(docname, relative)
-    domain.note_maattop(docname, uri=uri, alt=alt)
+    domain.note_maattop(docname, uri=relative, alt=alt)

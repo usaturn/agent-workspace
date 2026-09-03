@@ -484,6 +484,6 @@ class MaattopDirective(SphinxDirective):
         self.env.note_dependency(relative)
         self.env.images.add_file(self.env.docname, relative)
 
-        node = maattop_node("", uri=uri, alt=alt)
+        node = maattop_node("", uri=relative, alt=alt)
         self.set_source_info(node)
         return [node]
