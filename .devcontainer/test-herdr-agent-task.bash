@@ -1,0 +1,193 @@
+#!/bin/bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CLI="${REPO_ROOT}/.devcontainer/herdr-agent-task.bash"
+HERDR_CONFIG="${REPO_ROOT}/.devcontainer/herdr.toml"
+TEST_ROOT="$(mktemp -d)"
+trap 'rm -rf "${TEST_ROOT}"' EXIT
+
+fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
+
+assert_eq() {
+    local actual="$1" expected="$2" msg="$3"
+    [ "$actual" = "$expected" ] || fail "$msg: expected='$expected' actual='$actual'"
+}
+
+run_dry() {
+    HERDR_AGENT_TASK_DRY_RUN=1 HERDR_PANE_ID="w1:pA" "$CLI" "$@"
+}
+
+test_cli_is_executable() {
+    [ -x "$CLI" ] || fail "herdr-agent-task.bash missing or not executable"
+}
+
+test_set_emits_token_and_ttl() {
+    local out
+    out="$(run_dry set "Implement page transition")"
+    printf '%s\n' "$out" | rg -q $'w1:pA\ttoken\ttask\tImplement page transition' \
+        || fail "set missing task token: $out"
+    printf '%s\n' "$out" | rg -q $'w1:pA\tsource\tmaatlog-agent-task' \
+        || fail "set missing source: $out"
+    printf '%s\n' "$out" | rg -q $'w1:pA\tttl_ms\t86400000' \
+        || fail "set missing default ttl: $out"
+}
+
+test_state_mapping() {
+    local out
+    out="$(run_dry set "t" --state working)"
+    printf '%s\n' "$out" | rg -q $'w1:pA\tstate_label\tworking=Working' || fail "working: $out"
+
+    out="$(run_dry set "t" --state waiting)"
+    printf '%s\n' "$out" | rg -q $'w1:pA\tstate_label\tworking=Waiting' || fail "waiting: $out"
+
+    out="$(run_dry set "t" --state reviewing)"
+    printf '%s\n' "$out" | rg -q $'w1:pA\tstate_label\tworking=Reviewing' || fail "reviewing: $out"
+
+    out="$(run_dry set "t" --state completed)"
+    printf '%s\n' "$out" | rg -q $'w1:pA\tstate_label\tidle=Completed' || fail "completed: $out"
+
+    out="$(run_dry set "t" --state idle)"
+    printf '%s\n' "$out" | rg -q $'w1:pA\tclear_state_labels' || fail "idle: $out"
+}
+
+test_state_default_is_working() {
+    local out
+    out="$(run_dry set "t")"
+    printf '%s\n' "$out" | rg -q $'w1:pA\tstate_label\tworking=Working' \
+        || fail "default state must be working: $out"
+}
+
+test_attention_is_rejected() {
+    local status=0
+    run_dry set "t" --state attention >/dev/null 2>&1 || status=$?
+    assert_eq "$status" "64" "attention must be rejected with exit 64"
+}
+
+test_unknown_state_is_rejected() {
+    local status=0
+    run_dry set "t" --state bogus >/dev/null 2>&1 || status=$?
+    assert_eq "$status" "64" "unknown state must be rejected with exit 64"
+}
+
+test_title_truncation_ascii() {
+    local long="0123456789012345678901234567890123456789"   # 40 文字
+    local out line value
+    out="$(run_dry set "$long")"
+    line="$(printf '%s\n' "$out" | rg -m1 $'\ttoken\ttask\t')"
+    value="${line##*$'\t'}"
+    assert_eq "${#value}" "36" "ascii title must be 36 chars"
+    case "$value" in
+        *…) : ;;
+        *) fail "truncated ascii title must end with …: $value" ;;
+    esac
+}
+
+test_title_truncation_japanese() {
+    local long="あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやらりるれ"
+    local out line value
+    out="$(run_dry set "$long")"
+    line="$(printf '%s\n' "$out" | rg -m1 $'\ttoken\ttask\t')"
+    value="${line##*$'\t'}"
+    LC_ALL=C.UTF-8 bash -c '[ "${#1}" = "36" ]' _ "$value" \
+        || fail "japanese title must be truncated to 36 chars: $value"
+}
+
+test_title_truncation_under_c_locale() {
+    local long="あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやらりるれ"
+    local line value
+    line="$(LC_ALL=C HERDR_AGENT_TASK_DRY_RUN=1 HERDR_PANE_ID="w1:pA" \
+        "$CLI" set "$long" | rg -m1 $'\ttoken\ttask\t')"
+    value="${line##*$'\t'}"
+    LC_ALL=C.UTF-8 bash -c '[ "${#1}" = "36" ]' _ "$value" \
+        || fail "C locale でも 36 文字で truncate する必要がある: $value"
+}
+
+test_short_title_is_not_truncated() {
+    local out
+    out="$(run_dry set "short")"
+    printf '%s\n' "$out" | rg -q $'\ttoken\ttask\tshort$' || fail "short title altered: $out"
+}
+
+test_clear_emits_clears() {
+    local out
+    out="$(run_dry clear)"
+    printf '%s\n' "$out" | rg -q $'w1:pA\tclear_token\ttask' || fail "clear missing token clear: $out"
+    printf '%s\n' "$out" | rg -q $'w1:pA\tclear_state_labels' || fail "clear missing state clear: $out"
+}
+
+test_explicit_pane_wins() {
+    local out
+    out="$(run_dry set "t" --pane "w9:pZ")"
+    printf '%s\n' "$out" | rg -q $'w9:pZ\ttoken\ttask\tt' || fail "--pane ignored: $out"
+}
+
+test_missing_pane_id_is_error() {
+    local status=0
+    HERDR_AGENT_TASK_DRY_RUN=1 HERDR_PANE_ID="" "$CLI" set "t" >/dev/null 2>&1 || status=$?
+    assert_eq "$status" "64" "missing pane id must exit 64"
+}
+
+test_missing_title_is_error() {
+    local status=0
+    run_dry set >/dev/null 2>&1 || status=$?
+    assert_eq "$status" "64" "missing title must exit 64"
+}
+
+test_unknown_subcommand_is_error() {
+    local status=0
+    run_dry bogus >/dev/null 2>&1 || status=$?
+    assert_eq "$status" "64" "unknown subcommand must exit 64"
+}
+
+test_missing_herdr_binary_is_noop() {
+    local status=0
+    HERDR_PANE_ID="w1:pA" HERDR_BIN="herdr-does-not-exist-$$" \
+        "$CLI" set "t" >/dev/null 2>&1 || status=$?
+    assert_eq "$status" "0" "missing herdr must exit 0"
+}
+
+test_ttl_override() {
+    local out
+    out="$(HERDR_AGENT_TASK_DRY_RUN=1 HERDR_PANE_ID="w1:pA" \
+        HERDR_AGENT_TASK_TTL_MS=600000 "$CLI" set "t")"
+    printf '%s\n' "$out" | rg -q $'w1:pA\tttl_ms\t600000' || fail "ttl override ignored: $out"
+}
+
+test_herdr_toml_config_check() {
+    command -v herdr >/dev/null 2>&1 || return 0
+    local probe="${TEST_ROOT}/xdg"
+    mkdir -p "$probe/herdr"
+    cp "$HERDR_CONFIG" "$probe/herdr/config.toml"
+    local out
+    out="$(XDG_CONFIG_HOME="$probe" herdr config check 2>&1)" || true
+    printf '%s\n' "$out" | rg -q 'config: ok' || fail "herdr.toml invalid: $out"
+    printf '%s\n' "$(cat "$HERDR_CONFIG")" | rg -q 'status_indicators = "symbols"' \
+        || fail "herdr.toml missing status_indicators=symbols"
+    printf '%s\n' "$(cat "$HERDR_CONFIG")" | rg -q '\[ui\.sidebar\.agents\]' \
+        || fail "herdr.toml missing [ui.sidebar.agents]"
+    printf '%s\n' "$(cat "$HERDR_CONFIG")" | rg -q '\$task' \
+        || fail "herdr.toml missing \$task token"
+}
+
+chmod +x "$CLI"
+
+test_cli_is_executable
+test_set_emits_token_and_ttl
+test_state_mapping
+test_state_default_is_working
+test_attention_is_rejected
+test_unknown_state_is_rejected
+test_title_truncation_ascii
+test_title_truncation_japanese
+test_title_truncation_under_c_locale
+test_short_title_is_not_truncated
+test_clear_emits_clears
+test_explicit_pane_wins
+test_missing_pane_id_is_error
+test_missing_title_is_error
+test_unknown_subcommand_is_error
+test_missing_herdr_binary_is_noop
+test_ttl_override
+test_herdr_toml_config_check
+printf 'OK test-herdr-agent-task\n'
