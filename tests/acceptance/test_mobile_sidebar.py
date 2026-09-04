@@ -16,9 +16,7 @@ IS_VISIBLE = re.compile(r"\bis-visible\b")
 
 @pytest.mark.browser
 @pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
-def test_mobile_sidebar_open_close_escape_backdrop_focus(
-    site: AcceptanceSite, theme: str
-) -> None:
+def test_mobile_sidebar_open_close_escape_backdrop_focus(site: AcceptanceSite, theme: str) -> None:
     result = site.build("html", theme=theme)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -50,9 +48,7 @@ def test_mobile_sidebar_open_close_escape_backdrop_focus(
                 expect(backdrop).to_be_visible()
                 box = backdrop.bounding_box()
                 assert box is not None
-                page.mouse.click(
-                    box["x"] + box["width"] - 1, box["y"] + box["height"] / 2
-                )
+                page.mouse.click(box["x"] + box["width"] - 1, box["y"] + box["height"] / 2)
                 expect(toggle).to_have_attribute("aria-expanded", "false")
                 expect(sidebar).not_to_have_class(IS_OPEN)
                 expect(toggle).to_be_focused()
