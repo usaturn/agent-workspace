@@ -148,3 +148,12 @@ def test_empty_message_is_a_live_region(make_project: ProjectFactory, theme: str
     empty = archive.select_one(".maatlog-archive-empty-filtered")
     assert empty is not None
     assert empty["role"] == "status"
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_toolbar_is_gated_on_the_theme_runtime(make_project: ProjectFactory, theme: str) -> None:
+    """The toolbar follows the ``.maatlog-js`` pattern of the theme toggle."""
+    result = make_project(files=FILTER_PROJECT, theme=theme, config=FILTER_CONFIG).build()
+    css = result.asset("_static/maatlog.css").read_text(encoding="utf-8")
+
+    assert ".maatlog-js .maatlog-archive-filter {" in css

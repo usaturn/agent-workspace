@@ -546,6 +546,11 @@ section.maatlog-archive {
 
 /* Archive filter — Issue #60 */
 .maatlog-archive-filter {
+  display: none;
+}
+
+.maatlog-js .maatlog-archive-filter {
+  display: block;
   margin: 0 0 var(--maatlog-space-lg, 1.25rem);
 }
 

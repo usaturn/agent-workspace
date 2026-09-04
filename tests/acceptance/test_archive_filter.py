@@ -392,3 +392,39 @@ def test_chips_are_limited_to_the_population_of_this_page(site: AcceptanceSite, 
                     page.wait_for_timeout(100)
         finally:
             browser.close()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_toolbar_is_absent_without_javascript(site: AcceptanceSite, theme: str) -> None:
+    """A chip that cannot do anything must not be offered.
+
+    The chips are wired by the theme runtime. Without JavaScript they stay
+    inert, so they follow the ``.maatlog-js`` gate the theme toggle uses.
+    """
+    result = site.build(
+        "html",
+        theme=theme,
+        extra_files=FIXTURE_POSTS,
+        config_overrides=EXTRA_CONFIG,
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            with serve_directory(result.outdir) as base_url:
+                no_js = browser.new_context(java_script_enabled=False)
+                page = no_js.new_page()
+                page.goto(f"{base_url}{ARCHIVE_PAGE}", wait_until="load")
+                assert page.locator('[data-maatlog-component="archive-filter"]').is_visible() is False
+                # The archive itself still works without JavaScript.
+                assert page.locator(".maatlog-post-card").count() > 0
+                no_js.close()
+
+                with_js = browser.new_context()
+                page = with_js.new_page()
+                page.goto(f"{base_url}{ARCHIVE_PAGE}", wait_until="load")
+                page.wait_for_timeout(200)
+                assert page.locator('[data-maatlog-component="archive-filter"]').is_visible() is True
+                with_js.close()
+        finally:
+            browser.close()

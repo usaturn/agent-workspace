@@ -304,7 +304,14 @@ a {
 }
 
 /* Archive filter — Issue #60 */
+/* チップは JavaScript でしか動かない。runtime が走らなかった読者に死んだ
+   コントロールを見せないよう、既定で隠して .maatlog-js で開く。 */
 .maatlog-archive-filter {
+  display: none;
+}
+
+.maatlog-js .maatlog-archive-filter {
+  display: block;
   margin: 0 0 var(--maatlog-space-lg, 1.25rem);
 }
 
