@@ -58,6 +58,45 @@ def test_normal_page_summarises_the_default_author(make_project: ProjectFactory)
     assert summaries[0]["profile_url"].endswith("blog/author/alice.html")
 
 
+UNPUBLISHED_DEFAULT_AUTHOR_PROJECT = {
+    "about.rst": "About\n=====\n\nA plain page that is not a post.\n",
+}
+
+UNPUBLISHED_DEFAULT_AUTHOR_CONFIG: dict[str, object] = {
+    "maatlog_authors": {"alice": "Alice Anderson"},
+    "maatlog_author_profiles": {"alice": {"bio_short": "Python developer."}},
+    "maatlog_default_author": "alice",
+    "maatlog_archive_docname": "blog",
+}
+
+
+def test_unpublished_default_author_display_name(make_project: ProjectFactory) -> None:
+    from conftest import HtmlPage
+
+    config = UNPUBLISHED_DEFAULT_AUTHOR_CONFIG
+    result = make_project(
+        files=UNPUBLISHED_DEFAULT_AUTHOR_PROJECT,
+        theme="maatlog-default",
+        config=config,
+    ).build()
+    context: dict[str, Any] = {}
+    inject_maatlog_page_context(result.app, "about", "page.html", context, None)
+    summaries = context["maatlog"]["author_summaries"]
+
+    assert [item["slug"] for item in summaries] == ["alice"]
+    assert summaries[0]["display_name"] == "Alice Anderson"
+    assert summaries[0]["initials"] == "AA"
+    assert summaries[0]["bio_short"] == "Python developer."
+    assert summaries[0]["profile_url"] == ""
+
+    page = HtmlPage(result.html("about.html").text)
+    assert page.select_one(".maatlog-author-summary-name") is not None
+    assert 'class="maatlog-author-summary-name">Alice Anderson</p>' in page
+    assert '<span class="maatlog-author-summary-avatar-initials" aria-hidden="true">AA</span>' in page
+    assert "Python developer." in page
+    assert page.select_one(".maatlog-author-summary-profile-link") is None
+
+
 def test_no_summary_without_a_default_author(make_project: ProjectFactory) -> None:
     summaries = _context_for(make_project, "about", maatlog_default_author=None)["maatlog"]["author_summaries"]
 

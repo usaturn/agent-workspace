@@ -70,6 +70,7 @@ from .version import PACKAGE_VERSION
 from .views import (
     AuthorProfileView,
     AuthorSummaryView,
+    TaxonomyLinkView,
     FeedLinkView,
     NavigationView,
     PostCardView,
@@ -486,9 +487,19 @@ def _author_summaries(
         ids = () if config.default_author is None else (config.default_author,)
     if not ids:
         return ()
+    authors = linker.for_authors(ids)
+    if config.authors is not None:
+        authors = tuple(
+            TaxonomyLinkView(
+                id=author.id,
+                label=config.authors.get(author.id, author.label),
+                url=author.url,
+            )
+            for author in authors
+        )
     return author_summary_views(
         app.builder,
-        authors=linker.for_authors(ids),
+        authors=authors,
         profiles=config.author_profiles or {},
         avatars=resolved_profiles(app).avatars,
         from_docname=from_docname,
