@@ -312,7 +312,6 @@ containing block がそこへ移るためです
 ``implementation = "standalone"`` のテーマは ``api = "1.14"`` を宣言し、1.12 追加分の
 必須テンプレートと必須ブロックを自前で持つ必要があります
 （``"1.11"`` 以下のままでは ``template-missing`` / ``block-missing`` で落ちます）。
- 5d2ff3d (feat(theme-api): maatlog_config_style に合わせて Theme API を 1.12 にする)
 ただし
 ``implementation = "inherits-base"`` のテーマは、宣言する API に関わらず
 ``maatlog-base`` の新しいページ外枠・配色トークン・テーマ JavaScript を継承します。
