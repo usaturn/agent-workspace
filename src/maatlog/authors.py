@@ -186,10 +186,13 @@ def _optional_docname(
     raw = mapping.get(key)
     if raw is None:
         return None
-    if not is_relative_docname(raw):
+    # Untrimmed values otherwise pass is_relative_docname() and only surface
+    # later as a confusing ``maatlog.author.about-unknown`` build error.
+    value = raw.strip() if isinstance(raw, str) else raw
+    if not is_relative_docname(value):
         _config_invalid(diagnostics, f"{field}.{key}", raw, "a relative Sphinx document name")
         return _INVALID
-    return cast(str, raw)
+    return value
 
 
 def _validate_link(field: str, value: object, diagnostics: list[Diagnostic]) -> AuthorLink | None:

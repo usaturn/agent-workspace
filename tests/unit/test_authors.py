@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from maatlog.authors import AuthorLink, AuthorProfile, validate_author_profile
+from maatlog.authors import (
+    CONFIG_INVALID_CODE,
+    AuthorLink,
+    AuthorProfile,
+    validate_author_profile,
+)
 from maatlog.errors import Diagnostic
 
 FIELD = "maatlog_author_profiles.alice"
@@ -263,3 +268,34 @@ def test_validate_author_profile_still_rejects_unknown_keys() -> None:
 
     assert profile is None
     assert [item.code for item in diagnostics] == ["maatlog.config.invalid"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (" authors/alice ", "authors/alice"),
+        ("\nabout\n", "about"),
+    ],
+)
+def test_validate_author_profile_trims_whitespace_about_docname(raw: str, expected: str) -> None:
+    """前後空白は正規化して受け付け、about-unknown に落ちる前の紛らわしさを消す。"""
+    diagnostics: list[Diagnostic] = []
+
+    result = validate_author_profile(FIELD, {"about_docname": raw}, diagnostics)
+
+    assert result is not None
+    assert result.about_docname == expected
+    assert diagnostics == []
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [" ", "   ", "\t"],
+)
+def test_validate_author_profile_rejects_blank_about_docname(raw: str) -> None:
+    diagnostics: list[Diagnostic] = []
+
+    result = validate_author_profile(FIELD, {"about_docname": raw}, diagnostics)
+
+    assert result is None
+    assert [item.code for item in diagnostics] == [CONFIG_INVALID_CODE]
