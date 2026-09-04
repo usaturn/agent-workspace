@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from pathlib import Path
+
 import pytest
 from conftest import ProjectFactory
+from jinja2 import FileSystemLoader
+from jinja2.sandbox import SandboxedEnvironment
 
+import maatlog
 from maatlog.errors import MaatlogBuildError
+from maatlog.views import AuthorLinkView, AuthorProfileView, AuthorStatsView
 
 POST_ONE = """---
 maatlog-post: true
@@ -173,3 +180,79 @@ def test_render_about_body_restores_the_builder_state(make_project: ProjectFacto
     render_about_body(builder, about_docname="authors/alice", from_docname="blog/author/alice")
 
     assert (builder.current_docname, builder.imgpath, builder.dlpath) == before
+
+
+BASE_THEME = Path(maatlog.__file__).parent / "themes" / "maatlog-base"
+
+PROFILE_VIEW = AuthorProfileView(
+    slug="alice",
+    display_name="Alice Anderson",
+    role="Editor & Developer",
+    avatar_url="../../_images/alice.png",
+    initials="AA",
+    bio_short="Python developer.",
+    interests=("Python", "Sphinx"),
+    links=(AuthorLinkView(type="github", url="https://github.com/alice", label="GitHub", icon="github"),),
+    about_html="<p>About body.</p>",
+    featured=(),
+    stats=AuthorStatsView(post_count=2, writing_since=2024, latest_post=None),
+)
+
+
+def render_component(name: str, **context: object) -> str:
+    environment = SandboxedEnvironment(loader=FileSystemLoader(str(BASE_THEME)))
+    environment.add_extension("jinja2.ext.i18n")
+    environment.install_null_translations()
+    return environment.get_template(f"maatlog/components/{name}").render(**context)
+
+
+def test_profile_header_renders_name_role_and_avatar() -> None:
+    html = render_component("profile-header.html", maatlog={"profile": PROFILE_VIEW, "feeds": ()})
+
+    assert 'data-maatlog-component="profile-header"' in html
+    assert "Alice Anderson" in html
+    assert "Editor &amp; Developer" in html
+    assert "../../_images/alice.png" in html
+    assert 'data-maatlog-component="author-links"' in html
+
+
+def test_profile_header_falls_back_to_initials_without_an_avatar() -> None:
+    view = replace(PROFILE_VIEW, avatar_url=None)
+
+    html = render_component("profile-header.html", maatlog={"profile": view, "feeds": ()})
+
+    assert "maatlog-profile-avatar-initials" in html
+    assert ">AA<" in html
+
+
+def test_profile_about_is_emitted_unescaped() -> None:
+    html = render_component("profile-about.html", maatlog={"profile": PROFILE_VIEW})
+
+    assert "<p>About body.</p>" in html
+
+
+def test_profile_about_is_omitted_without_a_body() -> None:
+    html = render_component("profile-about.html", maatlog={"profile": replace(PROFILE_VIEW, about_html=None)})
+
+    assert html.strip() == ""
+
+
+def test_profile_interests_renders_one_item_per_value() -> None:
+    html = render_component("profile-interests.html", maatlog={"profile": PROFILE_VIEW})
+
+    assert html.count("<li") == 2
+
+
+def test_profile_stats_renders_every_known_metric() -> None:
+    html = render_component("profile-stats.html", maatlog={"profile": PROFILE_VIEW})
+
+    assert ">2<" in html
+    assert ">2024<" in html
+    # latest_post が None のとき、その項目は出さない。
+    assert "<time" not in html
+
+
+def test_profile_featured_is_omitted_when_unset() -> None:
+    html = render_component("profile-featured.html", maatlog={"profile": PROFILE_VIEW})
+
+    assert html.strip() == ""
