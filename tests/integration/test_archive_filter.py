@@ -90,3 +90,50 @@ def test_theme_css_defeats_author_display_for_hidden(make_project: ProjectFactor
 
     assert "[hidden] {" in css
     assert "display: none !important;" in css
+
+
+# ``data-analysis`` rides the newest post only, so page 2 must never advertise it.
+PAGINATED_PROJECT = {
+    "rare.md": """---
+maatlog-post: true
+maatlog-slug: rare-newest
+maatlog-published-at: 2026-07-31T12:00:00Z
+maatlog-tags: [data-analysis]
+maatlog-categories: [engineering]
+maatlog-authors: [alice]
+maatlog-excerpt: Newest.
+---
+# Rare Newest
+
+Only post carrying data-analysis.
+""",
+    "common.md": """---
+maatlog-post: true
+maatlog-slug: common-older
+maatlog-published-at: 2026-07-30T12:00:00Z
+maatlog-tags: [sphinx]
+maatlog-categories: [engineering]
+maatlog-authors: [alice]
+maatlog-excerpt: Older.
+---
+# Common Older
+
+Older post.
+""",
+}
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_toolbar_chips_come_from_this_pages_population(make_project: ProjectFactory, theme: str) -> None:
+    """Page 2 must not advertise a taxonomy that only page 1 carries."""
+    config = {**FILTER_CONFIG, "maatlog_page_size": 1}
+    result = make_project(files=PAGINATED_PROJECT, theme=theme, config=config).build()
+
+    page_one = result.html("blog.html")
+    page_two = result.html("blog/page/2.html")
+
+    assert page_one.select_one('[data-maatlog-filter-value="data-analysis"]') is not None
+    assert page_one.select_one('[data-maatlog-filter-value="sphinx"]') is None
+
+    assert page_two.select_one('[data-maatlog-filter-value="sphinx"]') is not None
+    assert page_two.select_one('[data-maatlog-filter-value="data-analysis"]') is None

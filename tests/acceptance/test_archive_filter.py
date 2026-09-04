@@ -297,3 +297,98 @@ def test_curated_post_list_survives_archive_filter(site: AcceptanceSite, theme: 
                 assert _curated_card_display(page) != "none"
         finally:
             browser.close()
+
+
+# ``rare`` rides the newest post, so with page_size 2 it exists on page 1 only.
+PAGINATION_POSTS: dict[str, str] = {
+    "posts/rare-new.rst": (
+        ":maatlog-post: true\n"
+        ":maatlog-slug: rare-new\n"
+        ":maatlog-published-at: 2026-08-14T00:00:00Z\n"
+        ":maatlog-tags: rare\n"
+        ":maatlog-categories: engineering\n"
+        ":maatlog-authors: alice\n"
+        "\n"
+        "Rare New\n"
+        "========\n"
+        "\n"
+        "Body.\n"
+    ),
+    "posts/common-a.rst": (
+        ":maatlog-post: true\n"
+        ":maatlog-slug: common-a\n"
+        ":maatlog-published-at: 2026-08-02T00:00:00Z\n"
+        ":maatlog-tags: sphinx\n"
+        ":maatlog-categories: engineering\n"
+        ":maatlog-authors: alice\n"
+        "\n"
+        "Common A\n"
+        "========\n"
+        "\n"
+        "Body.\n"
+    ),
+    "posts/common-b.rst": (
+        ":maatlog-post: true\n"
+        ":maatlog-slug: common-b\n"
+        ":maatlog-published-at: 2026-08-01T00:00:00Z\n"
+        ":maatlog-tags: sphinx\n"
+        ":maatlog-categories: engineering\n"
+        ":maatlog-authors: alice\n"
+        "\n"
+        "Common B\n"
+        "========\n"
+        "\n"
+        "Body.\n"
+    ),
+}
+
+PAGINATION_CONFIG: dict[str, object] = {
+    "maatlog_page_size": 2,
+    "maatlog_tags": {"sphinx": "Sphinx", "python": "Python", "rare": "Rare"},
+}
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_chips_are_limited_to_the_population_of_this_page(site: AcceptanceSite, theme: str) -> None:
+    """Every rendered chip must have a matching card on this page.
+
+    Chips used to come from the whole site while filtering only ever saw the
+    cards of the current page, so a chip whose posts live on page 1 produced a
+    permanent "No matching posts." on page 2.
+    """
+    result = site.build(
+        "html",
+        theme=theme,
+        extra_files=PAGINATION_POSTS,
+        config_overrides=PAGINATION_CONFIG,
+    )
+    assert (result.outdir / "blog/page/2.html").is_file()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_page()
+            with serve_directory(result.outdir) as base_url:
+                page.goto(f"{base_url}blog/page/2.html", wait_until="load")
+                page.wait_for_timeout(200)
+
+                chips = page.evaluate(
+                    """() => [...document.querySelectorAll('[data-maatlog-filter-value]')]
+                        .map((c) => c.getAttribute('data-maatlog-filter-value'))"""
+                )
+                assert chips, "page 2 rendered no chips at all"
+                assert "rare" not in chips
+
+                for chip in chips:
+                    page.click(f'[data-maatlog-filter-value="{chip}"]')
+                    page.wait_for_timeout(100)
+                    visible = page.evaluate(
+                        """() => [...document.querySelectorAll('.maatlog-post-card')]
+                            .filter((c) => getComputedStyle(c).display !== 'none').length"""
+                    )
+                    assert visible > 0, f"chip {chip} matched nothing on this page"
+                    assert page.locator(".maatlog-archive-empty-filtered[hidden]").count() == 1
+                    page.click("[data-maatlog-filter-reset]")
+                    page.wait_for_timeout(100)
+        finally:
+            browser.close()

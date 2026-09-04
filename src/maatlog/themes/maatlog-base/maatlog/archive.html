@@ -44,13 +44,22 @@
   {%- endblock maatlog_archive_header -%}
 
   {%- block maatlog_archive_filter -%}
-  {%- if maatlog.taxonomies.tags or maatlog.taxonomies.categories or maatlog.taxonomies.authors -%}
+  {#- チップはこのページのカードにある分類だけを出す。サイト全体の分類を出すと、
+      ページ送りの 2 ページ目以降で「実在するのに該当なし」と誤って表示される。
+      表示順とラベルの源は maatlog.taxonomies のまま、ID で交差させる。 -#}
+  {%- set page_tag_ids = maatlog.posts | map(attribute="tags") | sum(start=()) -%}
+  {%- set page_category_ids = maatlog.posts | map(attribute="categories") | sum(start=()) -%}
+  {%- set page_author_ids = maatlog.posts | map(attribute="authors") | sum(start=()) -%}
+  {%- set filter_tags = maatlog.taxonomies.tags | selectattr("id", "in", page_tag_ids) | list -%}
+  {%- set filter_categories = maatlog.taxonomies.categories | selectattr("id", "in", page_category_ids) | list -%}
+  {%- set filter_authors = maatlog.taxonomies.authors | selectattr("id", "in", page_author_ids) | list -%}
+  {%- if filter_tags or filter_categories or filter_authors -%}
   <section class="maatlog-archive-filter" data-maatlog-component="archive-filter" aria-label="Filter posts">
     <div class="maatlog-filter-groups">
       {%- set filter_axes = [
-        ("Tag", maatlog.taxonomies.tags, "tag"),
-        ("Category", maatlog.taxonomies.categories, "category"),
-        ("Author", maatlog.taxonomies.authors, "author"),
+        ("Tag", filter_tags, "tag"),
+        ("Category", filter_categories, "category"),
+        ("Author", filter_authors, "author"),
       ] -%}
       {%- for label, items, axis in filter_axes -%}
       {%- if items -%}
