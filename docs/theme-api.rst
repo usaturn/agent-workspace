@@ -290,8 +290,9 @@ containing block がそこへ移るためです
   タプル（下記「コンテキスト名前空間」）
 * **レイアウト状態クラスの変更** — 3 カラムの成立条件が TOC だけから
   ``maatlog_has_rail`` （TOC と Author Summary の論理和）基準に変わりました。
-  レイアウト要素には ``maatlog-layout-has-rail`` が付き、
-  ``maatlog-layout-has-toc`` はクラスとしては外れました
+  3 列グリッドの起動条件は ``maatlog-layout-has-rail`` に移りました。
+  ``maatlog-layout-has-toc`` と ``maatlog-layout-has-author-summary`` は
+  独立した状態クラスとして残ります
 * **``maatlog_toc`` ブロック** — ``maatlog_right_rail`` に改名しました。
   右目次は右列コンポーネント（``maatlog/components/right-rail.html``）の内側に移り、
   要素種別も ``<aside>`` から ``<nav>`` に変わりました
@@ -309,11 +310,14 @@ containing block がそこへ移るためです
   ``maatlog_right_rail`` へ名前を変えてください
 - ``.maatlog-toc`` は ``<aside>`` から ``<nav>`` に変わりました
 
-``"1.14"`` のどれでも引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
-1.14 追加分の必須テンプレート／ブロックを取得するため）。
+``api = "1.0"`` から ``"1.14"`` までを宣言する ``inherits-base`` のテーマは
+引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
+1.14 追加分の必須テンプレートを取得するため）。
+1.14 で追加される必須ブロックはありません。
 ``implementation = "standalone"`` のテーマは ``api = "1.14"`` を宣言し、1.14 追加分の
-必須テンプレートと必須ブロックを自前で持つ必要があります
-（``"1.13"`` 以下のままでは ``template-missing`` / ``block-missing`` で落ちます）。
+必須テンプレート（``right-rail.html`` と ``author-summary.html``）を
+自前で同梱する必要があります
+（``"1.13"`` 以下のままでは ``template-missing`` で落ちます）。
 ただし
 ``implementation = "inherits-base"`` のテーマは、宣言する API に関わらず
 ``maatlog-base`` の新しいページ外枠・配色トークン・テーマ JavaScript を継承します。
@@ -470,8 +474,9 @@ Theme API 1.2 から、 ``maatlog/components/sidebar.html`` の出力はレイ�
 
 公式テーマのページ外枠（サイドバーの追従、狭い画面での並べ替え）は JavaScript を
 使いません。
-サイドバーの追従は CSS の ``position: sticky``、狭い画面での並べ替えは
-``grid-template-areas`` だけで行っています。
+サイドバーの追従は CSS の ``position: sticky``、狭い画面（``width <= 48rem``）での
+並べ替えは flex の ``order`` と、右列コンテナ（``.maatlog-right-rail``）の
+``display: contents`` で行っています。
 ライト／ダークの初期適用は、後述の
 テーマ JavaScript が担当します
 
