@@ -55,6 +55,7 @@ from .metadata import capture_source, cleanup_sources, collect_maattop_from_myst
 from .model import Post
 from .navigation import PostTaxonomyLinker, neighbors, post_taxonomy_linker, taxonomy_navigation
 from .outputs import commit_page_outputs
+from .profiles import ResolvedProfiles, resolve_profiles
 from .taxonomy import DomainIndex
 from .theme_api import resolve_palette, resolve_pygments_style, validate_selected_theme
 from .version import PACKAGE_VERSION
@@ -157,11 +158,23 @@ def finalize_domain(app: Sphinx, env: BuildEnvironment) -> None:
     domain = cast(MaatlogDomain, env.get_domain("maatlog"))
     build_time = cast(datetime, app.__dict__["_maatlog_build_time"])
     config = MaatlogConfig.from_sphinx(app.config)
-    domain.finalize(
+    index = domain.finalize(
         config,
         build_time=build_time,
         known_docnames=set(env.found_docs),
     )
+    # env.found_docs, the published index, and srcdir are all available only here,
+    # so author profile cross-references are resolved once, at this point.
+    resolved = ResolvedProfiles(avatars={})
+    if config.author_profiles:
+        resolved = resolve_profiles(
+            config.author_profiles,
+            authors=config.authors,
+            index=index,
+            known_docnames=set(env.found_docs),
+            srcdir=Path(app.srcdir),
+        )
+    app.__dict__["_maatlog_resolved_profiles"] = resolved
     if config.home_docname is not None and config.home_docname not in env.found_docs:
         logger.warning(
             "maatlog_home_docname %r does not match any document; the blog home is disabled",
@@ -445,6 +458,16 @@ def _site_view(app: Sphinx, pagename: str, config: MaatlogConfig) -> SiteView:
         archive_url=relative_page_url_for(app.builder, pagename, config.archive_docname),
         top_image_title_font=config.top_image_title_font,
     )
+
+
+def resolved_profiles(app: Sphinx) -> ResolvedProfiles:
+    """Return the profile data resolved during ``env-updated``.
+
+    Empty when no profile is configured or the build has not reached
+    :func:`finalize_domain` yet (document-only builders never do).
+    """
+    value = app.__dict__.get("_maatlog_resolved_profiles")
+    return value if isinstance(value, ResolvedProfiles) else ResolvedProfiles(avatars={})
 
 
 def resolved_home_docname(app: Sphinx, config: MaatlogConfig) -> str | None:
