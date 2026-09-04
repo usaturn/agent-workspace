@@ -39,6 +39,15 @@ class AuthorLinkView:
 
 
 @dataclass(frozen=True, slots=True)
+class AuthorStatsView:
+    """Build-time statistics of one author. Published posts only."""
+
+    post_count: int
+    writing_since: int | None
+    latest_post: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
 class SiteView:
     title: str
     tagline: str | None
