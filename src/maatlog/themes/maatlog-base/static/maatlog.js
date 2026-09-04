@@ -1100,6 +1100,14 @@
     }
 
     /**
+     * @returns {void}
+     */
+    function focusSidebar() {
+      const focusables = focusableWithin(sidebar);
+      (focusables[0] ?? sidebar).focus();
+    }
+
+    /**
      * @param {boolean} open
      * @returns {void}
      */
@@ -1120,8 +1128,19 @@
         }
       }
       if (open) {
-        const focusables = focusableWithin(sidebar);
-        (focusables[0] ?? sidebar).focus();
+        if (getComputedStyle(sidebar).visibility === "visible") {
+          focusSidebar();
+        } else {
+          sidebar.addEventListener("transitionend", function focusAfterTransition(event) {
+            if (event.target !== sidebar) {
+              return;
+            }
+            sidebar.removeEventListener("transitionend", focusAfterTransition);
+            if (isOpen()) {
+              focusSidebar();
+            }
+          });
+        }
       } else if (document.activeElement instanceof Node && sidebar.contains(document.activeElement)) {
         toggle.focus();
       }

@@ -38,9 +38,7 @@ def test_mobile_sidebar_open_close_escape_backdrop_focus(
                 expect(sidebar).to_have_class(IS_OPEN)
                 expect(page.locator("html")).to_have_class(SIDEBAR_OPEN)
                 expect(page.locator(".maatlog-sidebar-backdrop")).to_have_class(IS_VISIBLE)
-                assert page.evaluate(
-                    "() => document.querySelector('#maatlog-sidebar').contains(document.activeElement)"
-                )
+                expect(page.locator("#maatlog-sidebar :focus")).to_be_visible()
 
                 page.keyboard.press("Escape")
                 expect(toggle).to_have_attribute("aria-expanded", "false")

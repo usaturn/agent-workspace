@@ -1559,13 +1559,12 @@ img {
     visibility: hidden;
     transition:
       inset-inline-start var(--maatlog-motion-fast) ease,
-      visibility 0s linear var(--maatlog-motion-fast);
+      visibility var(--maatlog-motion-fast) ease;
   }
 
   .maatlog-js .maatlog-sidebar.is-open {
     inset-inline-start: 0;
     visibility: visible;
-    transition-delay: 0s, 0s;
   }
 
   .maatlog-js .maatlog-sidebar-backdrop {
