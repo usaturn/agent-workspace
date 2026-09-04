@@ -1030,14 +1030,19 @@
     const nodes = root.querySelectorAll(
       'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
     );
-    return Array.from(nodes).filter((el) => {
+    /** @type {HTMLElement[]} */
+    const focusable = [];
+    for (const el of nodes) {
       if (!(el instanceof HTMLElement)) {
-        return false;
+        continue;
       }
       // offsetParent is null for fixed elements in some engines; use visibility check.
       const style = window.getComputedStyle(el);
-      return style.visibility !== "hidden" && style.display !== "none";
-    });
+      if (style.visibility !== "hidden" && style.display !== "none") {
+        focusable.push(el);
+      }
+    }
+    return focusable;
   }
 
   /**
@@ -1052,10 +1057,11 @@
     if (!(sidebar instanceof HTMLElement)) {
       return;
     }
-    const toggle = document.querySelector('[data-maatlog-toggle="sidebar"]');
-    if (!(toggle instanceof HTMLButtonElement)) {
+    const toggleCandidate = document.querySelector('[data-maatlog-toggle="sidebar"]');
+    if (!(toggleCandidate instanceof HTMLButtonElement)) {
       return;
     }
+    const toggle = toggleCandidate;
 
     if (sidebar.tabIndex < 0) {
       sidebar.tabIndex = -1;

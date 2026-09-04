@@ -1551,10 +1551,8 @@ img {
     max-height: none;
     margin: 0;
     padding-block: var(--maatlog-space-md, 1rem);
-    padding-inline: max(var(--maatlog-space-md, 1rem), env(safe-area-inset-left, 0px))
-      var(--maatlog-space-md, 1rem);
-    overflow-x: hidden;
-    overflow-y: auto;
+    padding-inline: max(var(--maatlog-space-md, 1rem), env(safe-area-inset-left, 0px)) var(--maatlog-space-md, 1rem);
+    overflow: hidden auto;
     background: var(--maatlog-color-surface, #fff);
     border-inline-end: 1px solid var(--maatlog-color-border, #d5d9e0);
     box-shadow: 0 0 1.5rem rgb(0 0 0 / 18%);
