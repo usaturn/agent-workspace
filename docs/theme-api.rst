@@ -9,11 +9,11 @@ MaatLog のテーマは Sphinx の HTML テーマに小さな契約を加えた�
 API バージョン
 --------------
 
-Theme API の現在のバージョンは **1.13** です。
+Theme API の現在のバージョンは **1.14** です。
 ``api = "1.0"`` を宣言する ``inherits-base`` のテーマは
-引き続き受理されます。``standalone`` のテーマは ``api = "1.13"`` を宣言し、
-1.13 追加分の必須テンプレートを自前で同梱する必要があります
-（詳細は下記「1.12 から 1.13 で追加された契約」を参照してください）
+引き続き受理されます。``standalone`` のテーマは ``api = "1.14"`` を宣言し、
+1.14 追加分の必須テンプレートを自前で同梱する必要があります
+（詳細は下記「1.13 から 1.14 で追加された契約」を参照してください）
 
 開発が安定するまでの間、Theme API の更新は下位互換しない破壊的変更です。
 新しいコアは、以前の ``api`` を宣言するテーマを受理し続けることを約束しません。
@@ -26,7 +26,7 @@ Theme API の現在のバージョンは **1.13** です。
 コアはメジャー ``1`` を実装するテーマを受け入れます。
 テーマがコアの提供するマイナー
 より高いバージョンを要求する場合、検証は失敗します。
-現在の 1.13 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 / 1.11 / 1.12 テーマを受理しますが、次の Theme API 更新が
+現在の 1.14 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 / 1.11 / 1.12 / 1.13 テーマを受理しますが、次の Theme API 更新が
 同じ約束を引き継ぐとは限りません
 
 1.0 から 1.1 で追加された任意の契約:
@@ -255,7 +255,32 @@ Theme API の現在のバージョンは **1.13** です。
 * **任意クラス** — ``.maatlog-profile`` およびその子（ヘッダ、アバター、About、
   featured、stats、interests など）
 
-1.12 から 1.13 で追加された契約:
+1.12 から 1.13 で追加された任意の契約:
+
+* **任意テンプレート** — ``maatlog/components/back-to-top.html``
+* **任意ブロック** — ``layout.html`` の ``maatlog_back_to_top``
+* **任意属性** — ``data-maatlog-component="back-to-top"``
+* **任意クラス** — ``.maatlog-back-to-top``、 ``.maatlog-back-to-top-icon``
+* **任意 CSS カスタムプロパティ** — ``--maatlog-z-back-to-top`` （既定 30）、
+  ``--maatlog-back-to-top-size`` （既定 ``2.75rem``）
+
+ボタンは ``hidden`` 付きで出力され、テーマ runtime の ``back-to-top`` enhancer が
+ページ上端から 600px を超えたときだけ ``hidden`` を外します。
+JavaScript の無い環境では現れず、本文のスクロールにも影響しません。
+押下時は ``prefers-reduced-motion: reduce`` を尊重してアニメーションの有無を切り替え、
+スクロール後はページ先頭のバナーへフォーカスを移します
+
+固定 UI のレイヤ帯は 2 段です。
+下段 ``--maatlog-z-back-to-top`` （30）が本文補助の浮遊 UI、
+上段 ``--maatlog-z-sidebar-*`` （40–42）が Sidebar のドロワー系です。
+後続の固定 UI は下段を共有し、右下から積み上げます。
+モバイルドロワー展開中（``<html>`` の ``maatlog-sidebar-open``）は
+Back to Top を ``display: none`` にします。
+ボタンは ``.maatlog-layout`` の外側に出力します。
+祖先が ``transform`` / ``filter`` / ``contain`` を持つと ``position: fixed`` の
+containing block がそこへ移るためです
+
+1.13 から 1.14 で追加された契約:
 
 * **必須テンプレートの追加** — ``maatlog/components/right-rail.html``、
   ``maatlog/components/author-summary.html``
@@ -271,9 +296,9 @@ Theme API の現在のバージョンは **1.13** です。
   右目次は右列コンポーネント（``maatlog/components/right-rail.html``）の内側に移り、
   要素種別も ``<aside>`` から ``<nav>`` に変わりました
 * この更新は **破壊的変更** です。
-  1.12 のテーマを 1.13 コアで使うには下記の移行が必要です
+  1.13 のテーマを 1.14 コアで使うには下記の移行が必要です
 
-1.12 から 1.13 への移行
+1.13 から 1.14 への移行
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 - ``maatlog-layout-has-toc`` に 3 列グリッドを定義していたテーマは、
@@ -284,13 +309,11 @@ Theme API の現在のバージョンは **1.13** です。
   ``maatlog_right_rail`` へ名前を変えてください
 - ``.maatlog-toc`` は ``<aside>`` から ``<nav>`` に変わりました
 
-1.0 から 1.11 までの必須テンプレートと必須ブロックは変わっていませんでした。
-``implementation = "inherits-base"`` のテーマは、宣言する API が ``"1.0"`` から
-``"1.13"`` のどれでも引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
-1.13 追加分の必須テンプレート／ブロックを取得するため）。
-``implementation = "standalone"`` のテーマは ``api = "1.13"`` を宣言し、1.13 追加分の
+``"1.14"`` のどれでも引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
+1.14 追加分の必須テンプレート／ブロックを取得するため）。
+``implementation = "standalone"`` のテーマは ``api = "1.14"`` を宣言し、1.14 追加分の
 必須テンプレートと必須ブロックを自前で持つ必要があります
-（``"1.12"`` 以下のままでは ``template-missing`` / ``block-missing`` で落ちます）。
+（``"1.13"`` 以下のままでは ``template-missing`` / ``block-missing`` で落ちます）。
 ただし
 ``implementation = "inherits-base"`` のテーマは、宣言する API に関わらず
 ``maatlog-base`` の新しいページ外枠・配色トークン・テーマ JavaScript を継承します。
@@ -463,8 +486,8 @@ Theme API 1.2 から、 ``maatlog/components/sidebar.html`` の出力はレイ�
 * ``maatlog/components/sidebar.html``
 * ``maatlog/components/feed-links.html``
 * ``maatlog/components/author-links.html``
-* ``maatlog/components/right-rail.html`` — 右列のコンテナ。Author Summary と TOC を包みます（1.13 以降）
-* ``maatlog/components/author-summary.html`` — 著者の簡易プロフィール（1.13 以降）
+* ``maatlog/components/right-rail.html`` — 右列のコンテナ。Author Summary と TOC を包みます（1.14 以降）
+* ``maatlog/components/author-summary.html`` — 著者の簡易プロフィール（1.14 以降）
 
 ``post.html`` と ``archive.html`` と ``profile.html`` は完全なページテンプレートです（``layout.html``
 を継承しても構いません）。
@@ -554,7 +577,7 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
 
 ::
 
-    maatlog.api_version   # "1.13"
+    maatlog.api_version   # "1.14"
     maatlog.version       # MaatLog ディストリビューションのバージョン（例 "0.1.0"）
     maatlog.page_kind     # "post" | "archive" | "home" | "normal" | "profile"
     maatlog.post          # PostView | None
@@ -849,6 +872,10 @@ CSS カスタムプロパティ
 * ``--maatlog-code-background``、 ``--maatlog-code-text``、 ``--maatlog-code-border``
 * ``--maatlog-card-background``、 ``--maatlog-banner-background``
 * ``--maatlog-sticky-top``
+* ``--maatlog-z-back-to-top`` — 固定 UI 下段のレイヤ番号（既定 30）。
+  Sidebar のドロワー帯（40–42）より必ず小さい値にします
+* ``--maatlog-back-to-top-size`` — Back to Top ボタンの一辺（既定 ``2.75rem``）。
+  タップターゲットの下限 44px を満たす値にします
 * ``--maatlog-profile-main-width`` — テーマ作者向けのトークン。
   プロフィールページの中央列の望ましい幅を示します。
   公式 ``maatlog-base`` / ``maatlog-default`` は値を定義しますが、
