@@ -163,11 +163,18 @@ def _render_summary(result: Any, summaries: list[dict[str, Any]], page_kind: str
     """author-summary.html を単体でレンダリングする。"""
     templates = result.app.builder.templates
     template = templates.environment.get_template("maatlog/components/author-summary.html")
-    return template.render(maatlog={"author_summaries": summaries, "page_kind": page_kind}, _=lambda text: text)
+    return template.render(
+        maatlog={"author_summaries": summaries, "page_kind": page_kind},
+        _=_passthrough_text,
+    )
+
+
+def _passthrough_text(text: str) -> str:
+    return text
 
 
 def _summary_dict(slug: str, **overrides: Any) -> dict[str, Any]:
-    base = {
+    base: dict[str, Any] = {
         "slug": slug,
         "display_name": slug.title(),
         "avatar_url": None,
