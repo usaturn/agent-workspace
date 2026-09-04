@@ -9,12 +9,12 @@ MaatLog のテーマは Sphinx の HTML テーマに小さな契約を加えた�
 API バージョン
 --------------
 
-Theme API の現在のバージョンは **1.13** です。
+Theme API の現在のバージョンは **1.14** です。
 ``api = "1.0"`` を宣言する ``inherits-base`` のテーマは
-引き続き受理されます。``standalone`` のテーマは ``api = "1.13"`` を宣言し、
+引き続き受理されます。``standalone`` のテーマは ``api = "1.14"`` を宣言し、
 1.12 追加分の必須テンプレートを自前で同梱する必要があります
 （詳細は下記「1.11 から 1.12 で追加された契約」を参照してください）。
-1.13 は任意契約だけを足すため、必須テンプレートと必須ブロックは 1.12 のままです
+1.14 は任意契約だけを足すため、必須テンプレートと必須ブロックは 1.12 のままです
 
 開発が安定するまでの間、Theme API の更新は下位互換しない破壊的変更です。
 新しいコアは、以前の ``api`` を宣言するテーマを受理し続けることを約束しません。
@@ -27,7 +27,7 @@ Theme API の現在のバージョンは **1.13** です。
 コアはメジャー ``1`` を実装するテーマを受け入れます。
 テーマがコアの提供するマイナー
 より高いバージョンを要求する場合、検証は失敗します。
-現在の 1.13 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 / 1.11 / 1.12 テーマを受理しますが、次の Theme API 更新が
+現在の 1.14 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 / 1.11 / 1.12 / 1.13 テーマを受理しますが、次の Theme API 更新が
 同じ約束を引き継ぐとは限りません
 
 1.0 から 1.1 で追加された任意の契約:
@@ -281,11 +281,24 @@ Back to Top を ``display: none`` にします。
 祖先が ``transform`` / ``filter`` / ``contain`` を持つと ``position: fixed`` の
 containing block がそこへ移るためです
 
+1.13 から 1.14 で追加された任意の契約:
+
+* **任意ブロック** — ``maatlog/post.html`` の ``maatlog_post_share``
+* **任意属性** — ``data-maatlog-component="share"``、 ``data-maatlog-share``
+* **任意クラス** — ``.maatlog-share``、 ``.maatlog-share-button``、 ``.maatlog-share-status``
+
+Share ボタンは記事ページのメタ情報直後に出力され、単一 runtime の ``share`` enhancer が
+Web Share API 対応環境では ``navigator.share()``、非対応環境では URL の Clipboard コピーを
+行います。共有 URL は ``link[rel="canonical"]`` を優先し、無ければ ``location.href`` です。
+``navigator.share`` をユーザーがキャンセルした場合（``AbortError``）は Clipboard へフォールバック
+しません。Clipboard が使えない場合は例外を出さず、URL を選択可能な状態で表示します。
+``.maatlog-share`` は既定で非表示で、JavaScript 有効時（``.maatlog-js``）にのみ表示されます
+
 1.0 から 1.11 までの必須テンプレートと必須ブロックは変わっていませんでした。
 ``implementation = "inherits-base"`` のテーマは、宣言する API が ``"1.0"`` から
-``"1.13"`` のどれでも引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
+``"1.14"`` のどれでも引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
 1.12 追加分の必須テンプレート／ブロックを取得するため）。
-``implementation = "standalone"`` のテーマは ``api = "1.13"`` を宣言し、1.12 追加分の
+``implementation = "standalone"`` のテーマは ``api = "1.14"`` を宣言し、1.12 追加分の
 必須テンプレートと必須ブロックを自前で持つ必要があります
 （``"1.11"`` 以下のままでは ``template-missing`` / ``block-missing`` で落ちます）。
 ただし
@@ -543,7 +556,7 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
 
 ::
 
-    maatlog.api_version   # "1.13"
+    maatlog.api_version   # "1.14"
     maatlog.version       # MaatLog ディストリビューションのバージョン（例 "0.1.0"）
     maatlog.page_kind     # "post" | "archive" | "home" | "normal" | "profile"
     maatlog.post          # PostView | None
