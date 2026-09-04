@@ -427,7 +427,7 @@ def test_a_pygments_table_without_palettes_fails_the_manifest() -> None:
 
 
 def test_core_theme_api_is_bumped_for_the_profile_contract() -> None:
-    assert (CORE_THEME_API.major, CORE_THEME_API.minor) == (1, 11)
+    assert (CORE_THEME_API.major, CORE_THEME_API.minor) == (1, 12)
 
 
 def test_profile_templates_are_required() -> None:
