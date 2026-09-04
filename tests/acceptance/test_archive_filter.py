@@ -240,16 +240,7 @@ CURATED_POST: dict[str, str] = {
     ),
 }
 
-CURATED_HOME = (
-    "# MaatLog Acceptance Blog\n"
-    "\n"
-    "Intro.\n"
-    "\n"
-    "```{maatlog:post-list}\n"
-    ":tags: curated\n"
-    ":limit: 1\n"
-    "```\n"
-)
+CURATED_HOME = "# MaatLog Acceptance Blog\n\nIntro.\n\n```{maatlog:post-list}\n:tags: curated\n:limit: 1\n```\n"
 
 
 def _curated_card_display(page: Page) -> str:
