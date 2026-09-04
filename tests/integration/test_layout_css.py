@@ -1160,3 +1160,25 @@ def test_hero_title_overlaps_the_image(make_project: ProjectFactory, theme: str)
     title = _css_rule(css, ".maatlog-post-top-image-title")
     assert "position: absolute" in title
     assert "--maatlog-top-image-title-color" in css
+
+
+def test_base_theme_defines_profile_width_tokens(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-base")
+
+    assert "--maatlog-profile-main-width:" in css
+    assert "--maatlog-profile-content-width:" in css
+
+
+def test_base_theme_widens_main_on_profile_pages(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-base")
+
+    rule = _css_rule(css, ".maatlog-layout-page-profile .maatlog-layout-main")
+
+    assert "--maatlog-profile-main-width" in rule
+
+
+def test_base_theme_does_not_touch_the_shared_content_width(make_project: ProjectFactory) -> None:
+    """通常ページの行長ポリシー（Issue #71 / #110）を退行させない。"""
+    css = _stylesheet(make_project, "maatlog-base")
+
+    assert "--maatlog-content-width: clamp(42rem, 24rem + 16vw, 60rem);" in css
