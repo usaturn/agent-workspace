@@ -1298,6 +1298,8 @@ img {
   top: var(--maatlog-sticky-top);
   max-height: calc(100vh - var(--maatlog-sticky-top) - var(--maatlog-space-md));
   min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
 
   /* rail は縦 2 段。要約は固定、TOC だけが内部スクロールする。 */
   display: flex;
@@ -1310,6 +1312,7 @@ img {
   top: var(--maatlog-sticky-top);
   max-height: calc(100vh - var(--maatlog-sticky-top) - var(--maatlog-space-md));
   min-width: 0;
+  min-height: 0;
 }
 
 .maatlog-author-summary {
@@ -1317,7 +1320,7 @@ img {
 }
 
 .maatlog-toc {
-  flex: 1 1 auto;
+  flex: 1 0 auto;
 
   /* flex アイテムの既定 min-height: auto は overflow を無効化する。 */
   min-height: 0;

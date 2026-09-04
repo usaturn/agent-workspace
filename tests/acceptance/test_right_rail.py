@@ -8,6 +8,22 @@ from acceptance.site import AcceptanceSite
 from playwright.sync_api import Page, sync_playwright
 
 POST_PAGE = "posts/three-authors.html"
+TALL_POST_PAGE = "posts/md-post.html"
+TALL_BIO_MARKER = "TALL-BIO-END"
+TALL_BIO_SHORT = "Word. " * 80 + TALL_BIO_MARKER
+TALL_AUTHOR_PROFILES = {
+    "alice": {
+        "role": "Editor & Developer",
+        "avatar": "authors/alice.png",
+        "bio_short": TALL_BIO_SHORT,
+        "interests": ["Python", "Cloud", "Sphinx"],
+        "links": [
+            {"type": "github", "url": "https://github.com/example"},
+            {"type": "website", "url": "https://example.com/"},
+        ],
+        "about_docname": "authors/alice",
+    },
+}
 
 
 def _box(page: Page, selector: str) -> dict[str, float] | None:
@@ -37,6 +53,65 @@ def test_desktop_puts_the_rail_beside_the_content(site: AcceptanceSite) -> None:
 
                 assert main is not None and summary is not None
                 assert summary["left"] >= main["right"] - 2
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_desktop_tall_author_summary_keeps_toc_visible_and_scrolls_the_rail(
+    site: AcceptanceSite,
+) -> None:
+    result = site.build(
+        "html",
+        theme="maatlog-default",
+        config_overrides={"maatlog_author_profiles": TALL_AUTHOR_PROFILES},
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            page.set_viewport_size({"width": 1440, "height": 600})
+            with serve_directory(result.outdir) as base_url:
+                page.goto(f"{base_url}{TALL_POST_PAGE}", wait_until="load")
+                metrics = page.evaluate(
+                    """(marker) => {
+                         const rail = document.querySelector('.maatlog-right-rail');
+                         const toc = document.querySelector('.maatlog-toc');
+                         const bio = [...document.querySelectorAll('.maatlog-author-summary-bio')]
+                           .find((element) => element.textContent.includes(marker));
+                         if (!rail || !toc || !bio) {
+                           return { ok: false, reason: 'missing-elements' };
+                         }
+                         const tocHeight = toc.getBoundingClientRect().height;
+                         const scrollable = rail.scrollHeight > rail.clientHeight + 1;
+                         rail.scrollTop = rail.scrollHeight;
+                         const railBox = rail.getBoundingClientRect();
+                         const bioBox = bio.getBoundingClientRect();
+                         const markerReachable = bioBox.bottom <= railBox.bottom + 1;
+                         const tocLink = toc.querySelector('a');
+                         const tocLinkBox = tocLink?.getBoundingClientRect();
+                         const tocLinkReachable = !!(
+                           tocLinkBox
+                           && tocLinkBox.height > 0
+                           && tocLinkBox.top >= railBox.top - 1
+                           && tocLinkBox.bottom <= railBox.bottom + 1
+                         );
+                         return {
+                           ok: true,
+                           tocHeight,
+                           scrollable,
+                           markerReachable,
+                           tocLinkReachable,
+                         };
+                       }""",
+                    TALL_BIO_MARKER,
+                )
+
+                assert metrics["ok"] is True
+                assert metrics["tocHeight"] > 0
+                assert metrics["scrollable"] is True
+                assert metrics["markerReachable"] is True
+                assert metrics["tocLinkReachable"] is True
         finally:
             browser.close()
 
