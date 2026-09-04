@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from maatlog.authors import AuthorProfile
+from maatlog.config import TaxonomyAxis
+from maatlog.errors import MaatlogBuildError
 from maatlog.model import Post, PublicationStatus
-from maatlog.profiles import author_initials, author_stats
+from maatlog.profiles import author_initials, author_stats, resolve_profiles
+from maatlog.taxonomy import DomainIndex
 
 TOKYO = ZoneInfo("Asia/Tokyo")
 
@@ -76,3 +82,151 @@ def test_author_stats_is_empty_for_an_author_without_published_posts() -> None:
     assert stats.post_count == 0
     assert stats.writing_since is None
     assert stats.latest_post is None
+
+
+INDEX = DomainIndex(
+    docname_by_slug={post.slug: post.docname for post in PUBLISHED},
+    members={
+        TaxonomyAxis.AUTHOR: {"alice": ("newest", "middle"), "bob": ("middle", "oldest")},
+        TaxonomyAxis.TAG: {},
+        TaxonomyAxis.CATEGORY: {},
+        TaxonomyAxis.MONTH: {},
+    },
+    labels={
+        TaxonomyAxis.AUTHOR: {"alice": "Alice", "bob": "Bob"},
+        TaxonomyAxis.TAG: {},
+        TaxonomyAxis.CATEGORY: {},
+        TaxonomyAxis.MONTH: {},
+    },
+    published=PUBLISHED,
+)
+AUTHORS: Mapping[str, str] = {"alice": "Alice Anderson", "bob": "Bob"}
+
+
+def codes_of(error: MaatlogBuildError) -> list[str]:
+    return [item.code for item in error.diagnostics]
+
+
+def test_resolve_profiles_accepts_a_consistent_profile(tmp_path: Path) -> None:
+    (tmp_path / "authors").mkdir()
+    (tmp_path / "authors" / "alice.png").write_bytes(b"png")
+
+    resolved = resolve_profiles(
+        {
+            "alice": AuthorProfile(
+                avatar="authors/alice.png", featured_posts=("newest",), about_docname="authors/alice"
+            )
+        },
+        authors=AUTHORS,
+        index=INDEX,
+        known_docnames={"index", "authors/alice"},
+        srcdir=tmp_path,
+    )
+
+    assert resolved.avatars == {"alice": "authors/alice.png"}
+
+
+def test_resolve_profiles_rejects_an_author_absent_from_maatlog_authors(tmp_path: Path) -> None:
+    with pytest.raises(MaatlogBuildError) as excinfo:
+        resolve_profiles(
+            {"carol": AuthorProfile()},
+            authors=AUTHORS,
+            index=INDEX,
+            known_docnames={"index"},
+            srcdir=tmp_path,
+        )
+
+    assert codes_of(excinfo.value) == ["maatlog.author.profile-unknown"]
+
+
+def test_resolve_profiles_skips_the_author_check_when_authors_is_unset(tmp_path: Path) -> None:
+    resolved = resolve_profiles(
+        {"carol": AuthorProfile()},
+        authors=None,
+        index=INDEX,
+        known_docnames={"index"},
+        srcdir=tmp_path,
+    )
+
+    assert resolved.avatars == {}
+
+
+def test_resolve_profiles_rejects_an_unknown_featured_slug(tmp_path: Path) -> None:
+    with pytest.raises(MaatlogBuildError) as excinfo:
+        resolve_profiles(
+            {"alice": AuthorProfile(featured_posts=("nope",))},
+            authors=AUTHORS,
+            index=INDEX,
+            known_docnames={"index"},
+            srcdir=tmp_path,
+        )
+
+    assert codes_of(excinfo.value) == ["maatlog.author.featured-unknown"]
+
+
+def test_resolve_profiles_rejects_a_featured_post_of_another_author(tmp_path: Path) -> None:
+    with pytest.raises(MaatlogBuildError) as excinfo:
+        resolve_profiles(
+            {"alice": AuthorProfile(featured_posts=("oldest",))},
+            authors=AUTHORS,
+            index=INDEX,
+            known_docnames={"index"},
+            srcdir=tmp_path,
+        )
+
+    assert codes_of(excinfo.value) == ["maatlog.author.featured-foreign"]
+
+
+def test_resolve_profiles_rejects_an_unknown_about_docname(tmp_path: Path) -> None:
+    with pytest.raises(MaatlogBuildError) as excinfo:
+        resolve_profiles(
+            {"alice": AuthorProfile(about_docname="authors/missing")},
+            authors=AUTHORS,
+            index=INDEX,
+            known_docnames={"index"},
+            srcdir=tmp_path,
+        )
+
+    assert codes_of(excinfo.value) == ["maatlog.author.about-unknown"]
+
+
+def test_resolve_profiles_rejects_a_missing_avatar(tmp_path: Path) -> None:
+    with pytest.raises(MaatlogBuildError) as excinfo:
+        resolve_profiles(
+            {"alice": AuthorProfile(avatar="authors/absent.png")},
+            authors=AUTHORS,
+            index=INDEX,
+            known_docnames={"index"},
+            srcdir=tmp_path,
+        )
+
+    assert codes_of(excinfo.value) == ["maatlog.image.missing"]
+
+
+def test_resolve_profiles_rejects_an_avatar_escaping_the_source_directory(tmp_path: Path) -> None:
+    with pytest.raises(MaatlogBuildError) as excinfo:
+        resolve_profiles(
+            {"alice": AuthorProfile(avatar="../outside.png")},
+            authors=AUTHORS,
+            index=INDEX,
+            known_docnames={"index"},
+            srcdir=tmp_path,
+        )
+
+    assert codes_of(excinfo.value) == ["maatlog.image.invalid"]
+
+
+def test_resolve_profiles_reports_every_problem_at_once(tmp_path: Path) -> None:
+    with pytest.raises(MaatlogBuildError) as excinfo:
+        resolve_profiles(
+            {"alice": AuthorProfile(featured_posts=("nope",), about_docname="authors/missing")},
+            authors=AUTHORS,
+            index=INDEX,
+            known_docnames={"index"},
+            srcdir=tmp_path,
+        )
+
+    assert sorted(codes_of(excinfo.value)) == [
+        "maatlog.author.about-unknown",
+        "maatlog.author.featured-unknown",
+    ]

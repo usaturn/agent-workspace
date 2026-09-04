@@ -8,14 +8,44 @@ free of profile state.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .authors import AuthorProfile
+from .config import TaxonomyAxis
+from .errors import Diagnostic, MaatlogBuildError
+from .images import (
+    IMAGE_INVALID_EXPECTED,
+    IMAGE_MISSING,
+    IMAGE_MISSING_EXPECTED,
+    ImageValidationError,
+    validate_image_uri,
+)
 from .model import Post
+from .taxonomy import DomainIndex
 from .views import AuthorStatsView
+
+PROFILE_UNKNOWN_CODE = "maatlog.author.profile-unknown"
+FEATURED_UNKNOWN_CODE = "maatlog.author.featured-unknown"
+FEATURED_FOREIGN_CODE = "maatlog.author.featured-foreign"
+ABOUT_UNKNOWN_CODE = "maatlog.author.about-unknown"
 
 #: Initials never exceed two characters ("Alice Anderson" -> "AA").
 _MAX_INITIALS = 2
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedProfiles:
+    """Profile data that needed the build environment to resolve.
+
+    ``avatars`` maps an author id to the srcdir-relative image path Sphinx image
+    maps use (the same key shape as ``ImageCollector``). Authors that configure
+    no avatar are absent.
+    """
+
+    avatars: Mapping[str, str]
 
 
 def author_initials(display_name: str) -> str:
@@ -45,3 +75,113 @@ def author_stats(published: Sequence[Post], author_id: str, *, timezone: ZoneInf
         writing_since=min(dates).astimezone(timezone).year,
         latest_post=max(dates),
     )
+
+
+def resolve_profiles(
+    profiles: Mapping[str, AuthorProfile],
+    *,
+    authors: Mapping[str, str] | None,
+    index: DomainIndex,
+    known_docnames: Collection[str],
+    srcdir: Path,
+) -> ResolvedProfiles:
+    """Validate profile cross-references and resolve avatar paths.
+
+    Every problem is collected before raising, so one build reports all of them.
+
+    The ``maatlog_authors`` membership check runs only when ``maatlog_authors``
+    is configured. When it is ``None`` author ids are registered dynamically from
+    posts, so there is no static set to check against and an author whose posts
+    are all drafts would be reported wrongly.
+
+    Raises:
+        MaatlogBuildError: with every profile diagnostic found.
+    """
+    diagnostics: list[Diagnostic] = []
+    avatars: dict[str, str] = {}
+    author_members = index.members.get(TaxonomyAxis.AUTHOR, {})
+    published_slugs = {post.slug for post in index.published}
+
+    for author_id in sorted(profiles):
+        profile = profiles[author_id]
+        field = f"maatlog_author_profiles.{author_id}"
+
+        if authors is not None and author_id not in authors:
+            diagnostics.append(
+                Diagnostic(
+                    code=PROFILE_UNKNOWN_CODE,
+                    message=f"Author profile {author_id!r} has no entry in maatlog_authors",
+                    field=field,
+                    value=repr(author_id),
+                    expected="an author id present in maatlog_authors",
+                )
+            )
+
+        owned = set(author_members.get(author_id, ()))
+        for slug in profile.featured_posts:
+            if slug not in published_slugs:
+                diagnostics.append(
+                    Diagnostic(
+                        code=FEATURED_UNKNOWN_CODE,
+                        message=f"Featured post {slug!r} is not a published post",
+                        field=f"{field}.featured_posts",
+                        value=repr(slug),
+                        expected="the slug of a published post",
+                    )
+                )
+                continue
+            if slug not in owned:
+                diagnostics.append(
+                    Diagnostic(
+                        code=FEATURED_FOREIGN_CODE,
+                        message=f"Featured post {slug!r} does not belong to author {author_id!r}",
+                        field=f"{field}.featured_posts",
+                        value=repr(slug),
+                        expected=f"a published post authored by {author_id!r}",
+                    )
+                )
+
+        if profile.about_docname is not None and profile.about_docname not in known_docnames:
+            diagnostics.append(
+                Diagnostic(
+                    code=ABOUT_UNKNOWN_CODE,
+                    message=f"About document {profile.about_docname!r} does not exist",
+                    field=f"{field}.about_docname",
+                    value=repr(profile.about_docname),
+                    expected="an existing Sphinx document name",
+                )
+            )
+
+        if profile.avatar is not None:
+            relative = _resolve_avatar(profile.avatar, field=field, srcdir=srcdir, diagnostics=diagnostics)
+            if relative is not None:
+                avatars[author_id] = relative
+
+    if diagnostics:
+        raise MaatlogBuildError(diagnostics)
+    return ResolvedProfiles(avatars=avatars)
+
+
+def _resolve_avatar(uri: str, *, field: str, srcdir: Path, diagnostics: list[Diagnostic]) -> str | None:
+    """Validate an avatar URI against the same rules as representative images.
+
+    ``validate_image_uri`` resolves relative to ``source.parent``; passing
+    ``srcdir / "conf.py"`` therefore makes the URI source-root relative, which is
+    the right shape for a configuration value with no owning document.
+    """
+    try:
+        candidate = validate_image_uri(uri, source=srcdir / "conf.py", srcdir=srcdir)
+    except ImageValidationError as error:
+        expected = IMAGE_MISSING_EXPECTED if error.code == IMAGE_MISSING else IMAGE_INVALID_EXPECTED
+        diagnostics.append(
+            Diagnostic(
+                code=error.code,
+                message=error.message,
+                field=f"{field}.avatar",
+                value=repr(uri),
+                expected=expected,
+            )
+        )
+        return None
+    # Sphinx image maps use paths relative to srcdir (same keys as ImageCollector).
+    return candidate.relative_to(srcdir.resolve()).as_posix()
