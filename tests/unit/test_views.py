@@ -349,6 +349,16 @@ def test_site_view_top_image_title_font_default() -> None:
     assert site.top_image_title_font is None
 
 
+def test_site_view_content_width_default() -> None:
+    site = SiteView(title="Blog", tagline=None, archive_url="/blog/")
+    assert site.content_width is None
+
+
+def test_site_view_content_width_is_carried_verbatim() -> None:
+    site = SiteView(title="Blog", tagline=None, archive_url="/blog/", content_width="100%")
+    assert site.content_width == "100%"
+
+
 EMPTY_STATS = AuthorStatsView(post_count=0, writing_since=None, latest_post=None)
 
 
