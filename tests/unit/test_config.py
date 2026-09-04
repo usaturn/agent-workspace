@@ -248,3 +248,28 @@ def test_top_image_title_font_rejects_css_control_characters(value: str) -> None
         MaatlogConfig.from_values({"maatlog_top_image_title_font": value})
 
     assert error.value.diagnostics[0].field == "maatlog_top_image_title_font"
+
+
+def test_config_accepts_full_author_profile() -> None:
+    config = MaatlogConfig.from_values(
+        {
+            "maatlog_authors": {"alice": "Alice Anderson"},
+            "maatlog_author_profiles": {
+                "alice": {
+                    "role": "Editor",
+                    "avatar": "authors/alice.png",
+                    "bio_short": "Hello.",
+                    "interests": ["Python"],
+                    "links": [{"type": "github", "url": "https://github.com/alice"}],
+                    "featured_posts": ["one"],
+                    "about_docname": "authors/alice",
+                }
+            },
+        }
+    )
+
+    assert config.author_profiles is not None
+    profile = config.author_profiles["alice"]
+    assert profile.interests == ("Python",)
+    assert profile.featured_posts == ("one",)
+    assert profile.about_docname == "authors/alice"

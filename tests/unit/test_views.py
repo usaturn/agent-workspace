@@ -13,6 +13,8 @@ from maatlog.authors import AuthorLink, AuthorProfile
 from maatlog.model import Post, PublicationStatus
 from maatlog.views import (
     AuthorLinkView,
+    AuthorProfileView,
+    AuthorStatsView,
     FeedLinkView,
     MaatlogTemplateContext,
     PostTaxonomiesView,
@@ -73,8 +75,9 @@ def test_empty_context_has_all_public_keys() -> None:
         "feeds",
         "taxonomies",
         "site",
+        "profile",
     )
-    assert context.api_version == "1.11"
+    assert context.api_version == "1.12"
     assert context.site == SiteView(title="", tagline=None, archive_url="")
 
 
@@ -89,7 +92,7 @@ def test_context_exposes_the_maatlog_distribution_version() -> None:
 
 def test_empty_context_defaults() -> None:
     context = empty_context()
-    assert context.api_version == "1.11"
+    assert context.api_version == "1.12"
     assert context.page_kind == "normal"
     assert context.post is None
     assert context.posts == ()
@@ -127,7 +130,7 @@ def test_build_post_context_sets_page_kind(post: PostFactory) -> None:
     assert context.post.page_url == "hello.html"
     assert context.post.body_html == "<p>x</p>"
     mapping = as_template_mapping(context)
-    assert mapping["api_version"] == "1.11"
+    assert mapping["api_version"] == "1.12"
     assert mapping["page_kind"] == "post"
     assert mapping["post"]["body_html"] == "<p>x</p>"
 
@@ -146,6 +149,7 @@ def test_as_template_mapping_preserves_public_key_order() -> None:
         "feeds",
         "taxonomies",
         "site",
+        "profile",
     )
 
 
@@ -277,7 +281,7 @@ def test_normal_page_context_keeps_page_kind_normal() -> None:
     context = normal_page_context(site=site, taxonomies=taxonomies, feeds=feeds)
 
     assert context.page_kind == "normal"
-    assert context.api_version == "1.11"
+    assert context.api_version == "1.12"
     assert context.post is None
     assert context.posts == ()
     assert context.archive is None
@@ -343,3 +347,35 @@ def test_post_view_top_image_defaults(post: PostFactory) -> None:
 def test_site_view_top_image_title_font_default() -> None:
     site = SiteView(title="Blog", tagline=None, archive_url="/blog/")
     assert site.top_image_title_font is None
+
+
+EMPTY_STATS = AuthorStatsView(post_count=0, writing_since=None, latest_post=None)
+
+
+def test_empty_context_exposes_a_profile_key() -> None:
+    mapping = as_template_mapping(empty_context())
+
+    assert mapping["profile"] is None
+    assert mapping["page_kind"] == "normal"
+
+
+def test_profile_view_survives_the_template_mapping() -> None:
+    profile = AuthorProfileView(
+        slug="alice",
+        display_name="Alice Anderson",
+        role="Editor",
+        avatar_url="_images/alice.png",
+        initials="AA",
+        bio_short="Hello.",
+        interests=("Python",),
+        links=(),
+        about_html="<p>About</p>",
+        featured=(),
+        stats=EMPTY_STATS,
+    )
+
+    mapping = as_template_mapping(MaatlogTemplateContext(page_kind="profile", profile=profile))
+
+    assert mapping["page_kind"] == "profile"
+    assert mapping["profile"]["display_name"] == "Alice Anderson"
+    assert mapping["profile"]["stats"]["post_count"] == 0

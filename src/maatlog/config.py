@@ -12,6 +12,7 @@ from sphinx.config import Config
 
 from .authors import AuthorProfile, validate_author_profile
 from .errors import Diagnostic, MaatlogBuildError
+from .urls import is_relative_docname
 
 
 class TaxonomyAxis(StrEnum):
@@ -223,14 +224,10 @@ def _validate_author_profiles(value: Any, diagnostics: list[Diagnostic]) -> Mapp
 
 
 def _validate_docname(field: str, value: Any, diagnostics: list[Diagnostic]) -> str | None:
-    if not isinstance(value, str) or not value:
+    if not is_relative_docname(value):
         _invalid(diagnostics, field, value, "a relative Sphinx document name")
         return None
-    segments = value.split("/")
-    if value.startswith("/") or value.endswith("/") or any(segment in {"", ".", ".."} for segment in segments):
-        _invalid(diagnostics, field, value, "a relative Sphinx document name")
-        return None
-    return value
+    return cast(str, value)
 
 
 def _validate_optional_docname(field: str, value: Any, diagnostics: list[Diagnostic]) -> str | None:

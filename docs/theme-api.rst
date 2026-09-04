@@ -9,9 +9,11 @@ MaatLog のテーマは Sphinx の HTML テーマに小さな契約を加えた�
 API バージョン
 --------------
 
-Theme API の現在のバージョンは **1.11** です。
-``api = "1.0"`` を宣言するテーマは
-引き続き受理されます
+Theme API の現在のバージョンは **1.12** です。
+``api = "1.0"`` を宣言する ``inherits-base`` のテーマは
+引き続き受理されます。``standalone`` のテーマは ``api = "1.12"`` を宣言し、
+1.12 追加分の必須テンプレートを自前で同梱する必要があります
+（詳細は下記「1.11 から 1.12 で追加された契約」を参照してください）
 
 開発が安定するまでの間、Theme API の更新は下位互換しない破壊的変更です。
 新しいコアは、以前の ``api`` を宣言するテーマを受理し続けることを約束しません。
@@ -24,7 +26,7 @@ Theme API の現在のバージョンは **1.11** です。
 コアはメジャー ``1`` を実装するテーマを受け入れます。
 テーマがコアの提供するマイナー
 より高いバージョンを要求する場合、検証は失敗します。
-現在の 1.11 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 テーマを受理しますが、次の Theme API 更新が
+現在の 1.12 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 / 1.11 テーマを受理しますが、次の Theme API 更新が
 同じ約束を引き継ぐとは限りません
 
 1.0 から 1.1 で追加された任意の契約:
@@ -233,9 +235,33 @@ Theme API の現在のバージョンは **1.11** です。
 ``data-maatlog-label-open`` / ``data-maatlog-label-close`` から読みます。
 両属性を省いたテーマでは初期 ``aria-label`` と英語のフォールバックを使います
 
-必須テンプレートと必須ブロックは 1.0 から変わっていません。
-``api = "1.0"``、
-``api = "1.1"``、 ``api = "1.2"``、 ``api = "1.3"``、 ``api = "1.4"``、 ``api = "1.5"``、 ``api = "1.6"``、 ``api = "1.7"``、 ``api = "1.8"``、 ``api = "1.9"``、 ``api = "1.10"``、 ``api = "1.11"`` を宣言するテーマは引き続き検証を通ります。
+1.11 から 1.12 で追加された契約:
+
+* **必須テンプレートの追加** — ``maatlog/profile.html``、
+  ``maatlog/components/author-links.html``
+* **必須ブロックの追加** — ``maatlog_profile_header``、 ``maatlog_profile_body``
+* **非互換になるのは standalone テーマのみ**。
+  ``implementation = "inherits-base"`` のテーマは継承チェーン経由で自動追随します
+* **``page_kind``** — ``"profile"`` が加わりました。
+  プロフィールページでは TOC 列を出さないため ``maatlog-layout-has-toc`` は付きません
+  （投稿ページの 3 カラムに対し 2 カラム）。
+  レイアウト要素には ``maatlog-layout-page-profile`` が付きます
+* **``maatlog.profile``** — 著者プロフィールページでのみ populated になる
+  **AuthorProfileView** （下記）
+* **プロフィールページの位置** — 著者アーカイブの 1 ページ目です。
+  2 ページ目以降は ``maatlog/archive.html`` のままです
+* **任意 CSS カスタムプロパティ** — ``--maatlog-profile-main-width``、
+  ``--maatlog-profile-content-width`` （後述「CSS カスタムプロパティ」）
+* **任意クラス** — ``.maatlog-profile`` およびその子（ヘッダ、アバター、About、
+  featured、stats、interests など）
+
+1.0 から 1.11 までの必須テンプレートと必須ブロックは変わっていませんでした。
+``implementation = "inherits-base"`` のテーマは、宣言する API が ``"1.0"`` から
+``"1.12"`` のどれでも引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
+1.12 追加分の必須テンプレート／ブロックを取得するため）。
+``implementation = "standalone"`` のテーマは ``api = "1.12"`` を宣言し、1.12 追加分の
+必須テンプレートと必須ブロックを自前で持つ必要があります
+（``"1.11"`` 以下のままでは ``template-missing`` / ``block-missing`` で落ちます）。
 ただし
 ``implementation = "inherits-base"`` のテーマは、宣言する API に関わらず
 ``maatlog-base`` の新しいページ外枠・配色トークン・テーマ JavaScript を継承します。
@@ -396,12 +422,14 @@ Theme API 1.2 から、 ``maatlog/components/sidebar.html`` の出力はレイ�
 
 * ``maatlog/post.html``
 * ``maatlog/archive.html``
+* ``maatlog/profile.html``
 * ``maatlog/components/post-card.html``
 * ``maatlog/components/pagination.html``
 * ``maatlog/components/sidebar.html``
 * ``maatlog/components/feed-links.html``
+* ``maatlog/components/author-links.html``
 
-``post.html`` と ``archive.html`` は完全なページテンプレートです（``layout.html``
+``post.html`` と ``archive.html`` と ``profile.html`` は完全なページテンプレートです（``layout.html``
 を継承しても構いません）。
 コンポーネントは include / import 専用で、暗黙のグローバル
 変更に依存してはいけません
@@ -451,6 +479,10 @@ Theme API 1.2 から、 ``maatlog/components/sidebar.html`` の出力はレイ�
      - アーカイブの種別、ラベル、件数
    * - ``maatlog_archive_items``
      - 投稿カードの並び
+   * - ``maatlog_profile_header``
+     - プロフィールのヘッダ（アバター、表示名、役割、短い bio、外部リンク）
+   * - ``maatlog_profile_body``
+     - About 本文、featured 投稿、統計、興味、著者の全投稿一覧
    * - ``maatlog_pagination``
      - ページリンク
    * - ``maatlog_sidebar``
@@ -485,12 +517,13 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
 
 ::
 
-    maatlog.api_version   # "1.11"
+    maatlog.api_version   # "1.12"
     maatlog.version       # MaatLog ディストリビューションのバージョン（例 "0.1.0"）
-    maatlog.page_kind     # "post" | "archive" | "home" | "normal"
+    maatlog.page_kind     # "post" | "archive" | "home" | "normal" | "profile"
     maatlog.post          # PostView | None
     maatlog.posts         # tuple[PostCardView, ...]
     maatlog.archive       # ArchiveView | None
+    maatlog.profile       # AuthorProfileView | None
     maatlog.pagination    # PaginationView | None
     maatlog.navigation    # NavigationView
     maatlog.feeds         # tuple[FeedLinkView, ...]
@@ -542,6 +575,17 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
 **NavigationView** のフィールド: ``newer_post``、 ``older_post``。
 いずれも
 ``PostCardView | None`` です
+
+**AuthorProfileView** のフィールド: ``slug``、 ``display_name``、 ``role``、
+``avatar_url``、 ``initials``、 ``bio_short``、 ``interests``、 ``links``、
+``about_html``、 ``featured``、 ``stats``。
+``display_name`` は ``maatlog_authors`` 由来です。
+``about_html`` はプロフィールページ上で再描画された About 文書の HTML で、
+相対 URI はすでに正しい状態です。
+``avatar_url`` があっても ``initials`` は常に埋まるため、テーマはどちらかを選べます。
+``featured`` は **PostCardView** のタプルです。
+``stats`` は **AuthorStatsView** （ ``post_count``、 ``writing_since``、
+``latest_post``）で、published 投稿だけを数えます
 
 セマンティッククラスとデータ属性
 --------------------------------
@@ -604,9 +648,8 @@ MaatLog のコアは必須の JavaScript を同梱しません。
 著者リンク
 ~~~~~~~~~~
 
-``maatlog-base`` は著者の外部リンクを描画する ``maatlog/components/author-links.html`` を提供します。
-これは必須テンプレートではありません。
-``REQUIRED_TEMPLATES`` には含まれず、Theme API のバージョンも変わりません
+Theme API 1.12 から ``maatlog/components/author-links.html`` は必須テンプレートです。
+``maatlog-base`` は著者の外部リンクを描画する実装を同梱します
 
 コンポーネントは変数 ``maatlog_author_links`` を受け取ります。
 各要素は **AuthorLinkView** （ ``type``、 ``url``、 ``label``、 ``icon``）です。
@@ -757,6 +800,15 @@ CSS カスタムプロパティ
 * ``--maatlog-code-background``、 ``--maatlog-code-text``、 ``--maatlog-code-border``
 * ``--maatlog-card-background``、 ``--maatlog-banner-background``
 * ``--maatlog-sticky-top``
+* ``--maatlog-profile-main-width`` — テーマ作者向けのトークン。
+  プロフィールページの中央列の望ましい幅を示します。
+  公式 ``maatlog-base`` / ``maatlog-default`` は値を定義しますが、
+  wide-shell レイアウトがすでに grid の ``1fr`` トラックで main を広げるため、
+  ``.maatlog-layout-main`` への ``max-width`` 適用は行いません
+* ``--maatlog-profile-content-width`` — ``section.maatlog-profile`` の行長上限。
+  公式テーマはこのプロパティを ``max-width`` に使います。
+  プロフィールページは ``page_kind="profile"`` のため TOC 列を出さず 2 カラムになり、
+  TOC 付き投稿ページ（3 カラム）より本文領域が広くなります
 
 テーマは使用箇所でフォールバックを用意するべきです。
 名前付きプロパティの意味は、

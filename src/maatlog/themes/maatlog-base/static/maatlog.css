@@ -27,6 +27,10 @@
      preferred term grows with viewport, ceiling keeps 4K readable. */
   --maatlog-content-width: clamp(42rem, 24rem + 16vw, 60rem);
   --maatlog-main-width: clamp(50rem, 30rem + 18vw, 72rem);
+
+  /* プロフィールページ専用。共有の content/main 幅は上書きしない。 */
+  --maatlog-profile-main-width: clamp(56rem, 34rem + 20vw, 80rem);
+  --maatlog-profile-content-width: clamp(48rem, 28rem + 18vw, 68rem);
   --maatlog-sidebar-width: 16rem;
   --maatlog-nav-width: 13rem;
   --maatlog-toc-width: 13.5rem;
@@ -137,6 +141,61 @@ section.maatlog-archive {
   margin: 0 auto;
   color: var(--maatlog-color-text, #1a1d23);
   padding: var(--maatlog-space-md, 1rem);
+}
+
+section.maatlog-profile {
+  max-width: var(--maatlog-profile-content-width, 48rem);
+  margin: 0 auto;
+  color: var(--maatlog-color-text, #1a1d23);
+  padding: var(--maatlog-space-md, 1rem);
+}
+
+.maatlog-profile-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--maatlog-space-sm, 0.5rem);
+  text-align: center;
+  margin-bottom: var(--maatlog-space-lg, 2rem);
+}
+
+.maatlog-profile-name {
+  margin: 0;
+}
+
+.maatlog-profile-role,
+.maatlog-profile-bio {
+  margin: 0;
+  color: var(--maatlog-color-muted, #4a5568);
+}
+
+.maatlog-profile-section-heading {
+  margin-top: var(--maatlog-space-lg, 2rem);
+  margin-bottom: var(--maatlog-space-sm, 0.5rem);
+}
+
+.maatlog-profile-interest-list,
+.maatlog-profile-stat-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--maatlog-space-sm, 0.5rem);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.maatlog-profile-stat {
+  display: flex;
+  flex-direction: column;
+}
+
+.maatlog-profile-stat-label,
+.maatlog-profile-stat-value {
+  margin: 0;
+}
+
+.maatlog-profile-about-body > :first-child {
+  margin-top: 0;
 }
 
 .maatlog-post-header,

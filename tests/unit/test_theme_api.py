@@ -10,6 +10,7 @@ from sphinx.application import Sphinx
 
 from maatlog.errors import MaatlogBuildError
 from maatlog.theme_api import (
+    BLOCK_PAGE_TEMPLATES,
     CORE_THEME_API,
     PALETTES_RELATIVE,
     REQUIRED_BLOCKS,
@@ -110,7 +111,7 @@ def test_core_is_compatible_with_equal_or_lower_minor() -> None:
 
 
 def test_core_theme_api_is_the_current_contract_version() -> None:
-    assert CORE_THEME_API == ThemeApiVersion(major=1, minor=11)
+    assert CORE_THEME_API == ThemeApiVersion(major=1, minor=12)
 
 
 def test_load_maatlog_section_reads_toml() -> None:
@@ -173,13 +174,13 @@ def test_bundled_theme_manifest_requires_api_1_8(theme_name: str) -> None:
 def test_required_contract_constants() -> None:
     assert "maatlog/post.html" in REQUIRED_TEMPLATES
     assert "maatlog/archive.html" in REQUIRED_TEMPLATES
-    assert len(REQUIRED_BLOCKS) == 9
+    assert len(REQUIRED_BLOCKS) == 11
     assert "maatlog_post_body" in REQUIRED_BLOCKS
     assert "maatlog_sidebar" in REQUIRED_BLOCKS
 
 
 def test_core_theme_api_renders_as_a_dotted_string() -> None:
-    assert str(CORE_THEME_API) == "1.11"
+    assert str(CORE_THEME_API) == "1.12"
 
 
 def test_older_theme_api_versions_stay_compatible() -> None:
@@ -195,18 +196,22 @@ def test_older_theme_api_versions_stay_compatible() -> None:
     assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=9))
     assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=10))
     assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=11))
+    assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=12))
     assert not is_compatible(CORE_THEME_API, ThemeApiVersion(major=2, minor=0))
 
 
 def test_required_contract_is_unchanged_by_one_five() -> None:
     # 1.5 も任意契約だけを足す。必須テンプレートとブロックは 1.0 のまま。
+    # 1.12 でプロフィール契約が加わる。
     assert REQUIRED_TEMPLATES == (
         "maatlog/post.html",
         "maatlog/archive.html",
+        "maatlog/profile.html",
         "maatlog/components/post-card.html",
         "maatlog/components/pagination.html",
         "maatlog/components/sidebar.html",
         "maatlog/components/feed-links.html",
+        "maatlog/components/author-links.html",
     )
     assert REQUIRED_BLOCKS == (
         "maatlog_head",
@@ -216,6 +221,8 @@ def test_required_contract_is_unchanged_by_one_five() -> None:
         "maatlog_post_navigation",
         "maatlog_archive_header",
         "maatlog_archive_items",
+        "maatlog_profile_header",
+        "maatlog_profile_body",
         "maatlog_pagination",
         "maatlog_sidebar",
     )
@@ -417,3 +424,18 @@ def test_a_pygments_table_without_palettes_fails_the_manifest() -> None:
 
     assert error.value.diagnostics[0].code == "maatlog.theme.manifest-invalid"
     assert error.value.diagnostics[0].field == "pygments"
+
+
+def test_core_theme_api_is_bumped_for_the_profile_contract() -> None:
+    assert (CORE_THEME_API.major, CORE_THEME_API.minor) == (1, 12)
+
+
+def test_profile_templates_are_required() -> None:
+    assert "maatlog/profile.html" in REQUIRED_TEMPLATES
+    assert "maatlog/components/author-links.html" in REQUIRED_TEMPLATES
+
+
+def test_profile_blocks_are_required_on_every_page_template() -> None:
+    assert "maatlog_profile_header" in REQUIRED_BLOCKS
+    assert "maatlog_profile_body" in REQUIRED_BLOCKS
+    assert "maatlog/profile.html" in BLOCK_PAGE_TEMPLATES

@@ -47,6 +47,20 @@ def is_external_link_url(value: str) -> bool:
     return parts.scheme in {"http", "https"} and bool(parts.netloc)
 
 
+def is_relative_docname(value: object) -> bool:
+    """Return True when *value* is a relative Sphinx document name.
+
+    Rejects absolute paths, trailing slashes, and empty / ``.`` / ``..``
+    segments. Shared by ``maatlog_archive_docname`` validation and author
+    profile ``about_docname`` validation so both use one rule.
+    """
+    if not isinstance(value, str) or not value:
+        return False
+    if value.startswith("/") or value.endswith("/"):
+        return False
+    return all(segment not in {"", ".", ".."} for segment in value.split("/"))
+
+
 def validate_baseurl(url: str | None) -> str:
     """Validate and normalize Sphinx ``html_baseurl`` for feed generation.
 
