@@ -18,6 +18,9 @@ from .urls import is_external_link_url, is_relative_docname
 LINK_INVALID_CODE: Final = "maatlog.author.link-invalid"
 CONFIG_INVALID_CODE: Final = "maatlog.config.invalid"
 
+#: Expected value reported when ``featured_posts`` repeats the same slug.
+_EXPECTED_NO_DUPLICATES: Final = "a sequence without duplicate slugs"
+
 #: Icon used for every link type MaatLog ships no brand icon for.
 GENERIC_LINK_ICON: Final = "link"
 
@@ -112,6 +115,9 @@ def validate_author_profile(field: str, value: Any, diagnostics: list[Diagnostic
     if any(item is _INVALID for item in (role, avatar, bio_short, about_docname)):
         return None
     if interests is None or featured_posts is None or links is None:
+        return None
+    if len(set(featured_posts)) != len(featured_posts):
+        _config_invalid(diagnostics, f"{field}.featured_posts", featured_posts, _EXPECTED_NO_DUPLICATES)
         return None
 
     return AuthorProfile(

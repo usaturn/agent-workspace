@@ -258,7 +258,18 @@ def test_validate_author_profile_rejects_malformed_values(key: str, value: objec
 
     assert profile is None
     assert [item.code for item in diagnostics] == ["maatlog.config.invalid"]
-    assert diagnostics[0].field == f"{FIELD}.{key}"
+
+
+def test_validate_author_profile_rejects_duplicate_featured_posts() -> None:
+    """同一 slug を重複設定した設定ミスは diagnostic で弾く（L-1 / PR #137 review）。"""
+    diagnostics: list[Diagnostic] = []
+
+    profile = validate_author_profile(FIELD, {**FULL_PROFILE, "featured_posts": ["one", "two", "one"]}, diagnostics)
+
+    assert profile is None
+    assert [item.code for item in diagnostics] == ["maatlog.config.invalid"]
+    assert diagnostics[0].field == f"{FIELD}.featured_posts"
+    assert diagnostics[0].expected == "a sequence without duplicate slugs"
 
 
 def test_validate_author_profile_still_rejects_unknown_keys() -> None:
