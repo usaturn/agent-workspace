@@ -240,6 +240,7 @@ def normal_page_context(
     site: SiteView | None = None,
     taxonomies: TaxonomyNavigationView | None = None,
     feeds: tuple[FeedLinkView, ...] = (),
+    author_summaries: tuple[AuthorSummaryView, ...] = (),
 ) -> MaatlogTemplateContext:
     """Return the context for a page that is neither a post, archive, nor home.
 
@@ -251,6 +252,7 @@ def normal_page_context(
         site=site if site is not None else SiteView("", None, ""),
         taxonomies=taxonomies if taxonomies is not None else TaxonomyNavigationView.empty(),
         feeds=feeds,
+        author_summaries=author_summaries,
     )
 
 
@@ -339,6 +341,7 @@ def build_post_context(
     taxonomies: TaxonomyNavigationView | None = None,
     site: SiteView | None = None,
     post_taxonomies: PostTaxonomiesView | None = None,
+    author_summaries: tuple[AuthorSummaryView, ...] = (),
 ) -> MaatlogTemplateContext:
     """Build a ``page_kind="post"`` template context for *post*."""
     return MaatlogTemplateContext(
@@ -356,6 +359,7 @@ def build_post_context(
         feeds=feeds,
         taxonomies=taxonomies if taxonomies is not None else TaxonomyNavigationView.empty(),
         site=site if site is not None else SiteView("", None, ""),
+        author_summaries=author_summaries,
     )
 
 
@@ -417,6 +421,7 @@ def archive_context(
     linker: Callable[[Post], PostTaxonomiesView] | None = None,
     is_home: bool = False,
     profile: AuthorProfileView | None = None,
+    author_summaries: tuple[AuthorSummaryView, ...] = (),
 ) -> MaatlogTemplateContext:
     """Build a ``page_kind="archive"`` template context for *page*.
 
@@ -426,6 +431,10 @@ def archive_context(
     Passing *profile* turns the page into ``page_kind="profile"``. Everything
     else (cards, pagination, feeds, taxonomies) stays identical, so a profile
     page is an author archive with a profile header on top.
+
+    ``author_summaries`` は呼び出し側が決める。``profile`` が渡ったページ
+    （``page_kind="profile"``）では空タプルを渡すこと。プロフィールページは
+    右ペインを出さない。
     """
     pages = all_pages if all_pages is not None else (page,)
     cards = tuple(
@@ -446,6 +455,7 @@ def archive_context(
         taxonomies=taxonomies if taxonomies is not None else TaxonomyNavigationView.empty(),
         site=site if site is not None else SiteView("", None, ""),
         profile=profile,
+        author_summaries=author_summaries,
     )
 
 
@@ -460,6 +470,7 @@ def home_context(
     linker: Callable[[Post], PostTaxonomiesView] | None = None,
     taxonomies: TaxonomyNavigationView | None = None,
     feeds: tuple[FeedLinkView, ...] = (),
+    author_summaries: tuple[AuthorSummaryView, ...] = (),
 ) -> MaatlogTemplateContext:
     """Build a ``page_kind="home"`` context for the blog home page.
 
@@ -493,6 +504,7 @@ def home_context(
         feeds=feeds,
         taxonomies=taxonomies if taxonomies is not None else TaxonomyNavigationView.empty(),
         site=site,
+        author_summaries=author_summaries,
     )
 
 
