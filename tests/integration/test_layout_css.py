@@ -328,6 +328,9 @@ def test_narrow_breakpoint_stacks_the_summary_after_the_content(
 
     assert "display: flex" in layout
     assert "flex-direction: column" in layout
+    # 横は引き伸ばし、本文は縮小可能にしないと幅広テーブルでページが広がる。
+    assert "align-items: stretch" in layout
+    assert "min-width: 0" in _css_rule(block, ".maatlog-layout-main")
     # rail のボックスを外し、TOC は本文の上、要約は本文の下へ分ける。
     assert "display: contents" in _css_rule(block, ".maatlog-right-rail")
     assert "order: 1" in _css_rule(block, ".maatlog-toc")

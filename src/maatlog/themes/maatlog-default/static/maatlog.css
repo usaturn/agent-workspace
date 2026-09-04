@@ -1480,6 +1480,7 @@ img {
   .maatlog-layout {
     display: flex;
     flex-direction: column;
+    align-items: stretch;
     gap: var(--maatlog-space-lg, 2rem);
   }
 
@@ -1493,6 +1494,8 @@ img {
 
   .maatlog-layout-main {
     order: 2;
+    /* flex アイテムの既定 min-width: auto は幅広テーブルでページを広げる。 */
+    min-width: 0;
   }
 
   .maatlog-author-summary {

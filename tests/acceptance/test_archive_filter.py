@@ -102,22 +102,26 @@ def test_filter_by_tag_category_author_and_clear(site: AcceptanceSite, theme: st
                 assert not _card_invisible(page, "sphinx-only")
                 assert not _card_invisible(page, "python-ops")
                 assert not _card_invisible(page, "both-tags")
+                assert not _card_invisible(page, "three-authors")
 
-                page.click('[data-maatlog-filter-axis="tag"] [data-maatlog-filter-value="sphinx"]')
-                assert not _card_invisible(page, "sphinx-only")
+                page.click('[data-maatlog-filter-axis="tag"] [data-maatlog-filter-value="python"]')
                 assert not _card_invisible(page, "both-tags")
-                assert _card_invisible(page, "python-ops")
+                assert not _card_invisible(page, "python-ops")
+                assert _card_invisible(page, "sphinx-only")
+                assert _card_invisible(page, "three-authors")
 
                 page.click('[data-maatlog-filter-axis="category"] [data-maatlog-filter-value="engineering"]')
-                assert not _card_invisible(page, "sphinx-only")
                 assert not _card_invisible(page, "both-tags")
                 assert _card_invisible(page, "python-ops")
+                assert _card_invisible(page, "sphinx-only")
+                assert _card_invisible(page, "three-authors")
 
                 page.click('[data-maatlog-filter-axis="author"] [data-maatlog-filter-value="bob"]')
-                # Tag=sphinx AND Category=engineering AND Author=bob → fixture cards all hidden
+                # Tag=python AND Category=engineering AND Author=bob → all cards hidden
                 assert _card_invisible(page, "sphinx-only")
                 assert _card_invisible(page, "both-tags")
                 assert _card_invisible(page, "python-ops")
+                assert _card_invisible(page, "three-authors")
                 assert page.locator(".maatlog-archive-empty-filtered:not([hidden])").count() == 1
                 assert "No matching posts." in page.locator(".maatlog-archive-empty-filtered").inner_text()
 
@@ -125,6 +129,7 @@ def test_filter_by_tag_category_author_and_clear(site: AcceptanceSite, theme: st
                 assert not _card_invisible(page, "sphinx-only")
                 assert not _card_invisible(page, "python-ops")
                 assert not _card_invisible(page, "both-tags")
+                assert not _card_invisible(page, "three-authors")
                 assert page.locator(".maatlog-archive-empty-filtered[hidden]").count() == 1
         finally:
             browser.close()

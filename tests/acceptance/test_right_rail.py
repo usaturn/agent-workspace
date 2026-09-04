@@ -1,0 +1,175 @@
+"""Real-browser behaviour of the right rail across the three breakpoints."""
+
+from __future__ import annotations
+
+import pytest
+from acceptance.server import serve_directory
+from acceptance.site import AcceptanceSite
+from playwright.sync_api import Page, sync_playwright
+
+POST_PAGE = "posts/three-authors.html"
+
+
+def _box(page: Page, selector: str) -> dict[str, float] | None:
+    return page.evaluate(
+        """(selector) => {
+             const element = document.querySelector(selector);
+             if (!element) return null;
+             const box = element.getBoundingClientRect();
+             return {top: box.top, bottom: box.bottom, left: box.left, right: box.right};
+           }""",
+        selector,
+    )
+
+
+@pytest.mark.browser
+def test_desktop_puts_the_rail_beside_the_content(site: AcceptanceSite) -> None:
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            page.set_viewport_size({"width": 1440, "height": 900})
+            with serve_directory(result.outdir) as base_url:
+                page.goto(f"{base_url}{POST_PAGE}", wait_until="load")
+                main = _box(page, ".maatlog-layout-main")
+                summary = _box(page, ".maatlog-author-summary")
+
+                assert main is not None and summary is not None
+                assert summary["left"] >= main["right"] - 2
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_desktop_scrolls_the_toc_without_moving_the_summary(site: AcceptanceSite) -> None:
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            page.set_viewport_size({"width": 1440, "height": 600})
+            with serve_directory(result.outdir) as base_url:
+                page.goto(f"{base_url}{POST_PAGE}", wait_until="load")
+                before = _box(page, ".maatlog-author-summary")
+                page.evaluate("document.querySelector('.maatlog-toc').scrollTop = 200")
+                after = _box(page, ".maatlog-author-summary")
+
+                assert before == after
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_tablet_moves_the_rail_above_the_content(site: AcceptanceSite) -> None:
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            page.set_viewport_size({"width": 1024, "height": 768})
+            with serve_directory(result.outdir) as base_url:
+                page.goto(f"{base_url}{POST_PAGE}", wait_until="load")
+                main = _box(page, ".maatlog-layout-main")
+                summary = _box(page, ".maatlog-author-summary")
+
+                assert main is not None and summary is not None
+                assert summary["bottom"] <= main["top"] + 2
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_mobile_puts_the_summary_after_the_article_and_the_toc_before_it(
+    site: AcceptanceSite,
+) -> None:
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            page.set_viewport_size({"width": 390, "height": 844})
+            with serve_directory(result.outdir) as base_url:
+                page.goto(f"{base_url}{POST_PAGE}", wait_until="load")
+                main = _box(page, ".maatlog-layout-main")
+                summary = _box(page, ".maatlog-author-summary")
+                toc = _box(page, ".maatlog-toc")
+
+                assert main is not None and summary is not None and toc is not None
+                assert toc["bottom"] <= main["top"] + 2
+                assert summary["top"] >= main["bottom"] - 2
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_the_summary_exists_exactly_once_in_the_dom(site: AcceptanceSite) -> None:
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            page.set_viewport_size({"width": 390, "height": 844})
+            with serve_directory(result.outdir) as base_url:
+                page.goto(f"{base_url}{POST_PAGE}", wait_until="load")
+                count = page.evaluate("document.querySelectorAll('.maatlog-author-summary').length")
+
+                assert count == 1
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_the_disclosure_opens_from_the_keyboard(site: AcceptanceSite) -> None:
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            page.set_viewport_size({"width": 1440, "height": 900})
+            with serve_directory(result.outdir) as base_url:
+                page.goto(f"{base_url}{POST_PAGE}", wait_until="load")
+                summary = page.locator(".maatlog-author-summary-more > summary")
+                summary.focus()
+                page.keyboard.press("Enter")
+
+                assert page.locator(".maatlog-author-summary-more").get_attribute("open") is not None
+                hidden_link = page.locator(".maatlog-author-summary-more .maatlog-author-summary-profile-link").first
+                assert hidden_link.is_visible()
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_the_profile_page_has_no_right_rail_summary(site: AcceptanceSite) -> None:
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            page.set_viewport_size({"width": 1440, "height": 900})
+            with serve_directory(result.outdir) as base_url:
+                page.goto(f"{base_url}blog/author/alice.html", wait_until="load")
+                count = page.evaluate("document.querySelectorAll('.maatlog-author-summary').length")
+
+                assert count == 0
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(("width", "height"), [(1440, 900), (1024, 768), (390, 844)])
+def test_the_rail_never_overflows_horizontally(site: AcceptanceSite, width: int, height: int) -> None:
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            page.set_viewport_size({"width": width, "height": height})
+            with serve_directory(result.outdir) as base_url:
+                page.goto(f"{base_url}{POST_PAGE}", wait_until="load")
+                overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+
+                assert overflow <= 1
+        finally:
+            browser.close()
