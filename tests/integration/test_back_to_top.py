@@ -113,7 +113,7 @@ def test_runtime_registers_the_back_to_top_enhancer(make_project: ProjectFactory
     script = _runtime(make_project)
 
     assert 'registerEnhancer("back-to-top"' in script
-    assert 'selector: \'[data-maatlog-component="back-to-top"]\'' in script
+    assert "selector: '[data-maatlog-component=\"back-to-top\"]'" in script
 
 
 def test_runtime_uses_the_600px_threshold(make_project: ProjectFactory) -> None:
