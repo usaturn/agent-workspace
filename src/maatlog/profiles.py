@@ -77,8 +77,9 @@ def author_stats(published: Sequence[Post], author_id: str, *, timezone: ZoneInf
     """Compute post count, first writing year, and latest publication for *author_id*.
 
     *published* must be the domain index's published posts, which are guaranteed
-    to carry ``published_at``. Years are resolved in ``maatlog_timezone`` so the
-    value agrees with the month archives (:func:`maatlog.taxonomy._project_months`).
+    to carry ``published_at``. Years are resolved in ``maatlog_timezone`` and the
+    latest post is reported in ``maatlog_timezone`` as well, so both agree with
+    the month archives (:func:`maatlog.taxonomy._project_months`).
     """
     dates = [post.published_at for post in published if author_id in post.authors and post.published_at is not None]
     if not dates:
@@ -86,7 +87,7 @@ def author_stats(published: Sequence[Post], author_id: str, *, timezone: ZoneInf
     return AuthorStatsView(
         post_count=len(dates),
         writing_since=min(dates).astimezone(timezone).year,
-        latest_post=max(dates),
+        latest_post=max(dates).astimezone(timezone),
     )
 
 

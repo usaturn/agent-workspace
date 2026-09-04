@@ -77,6 +77,14 @@ def test_author_stats_uses_configured_timezone_for_writing_since() -> None:
     assert author_stats(posts, "alice", timezone=UTC_ZONE).writing_since == 2024
 
 
+def test_author_stats_uses_configured_timezone_for_latest_post() -> None:
+    """2024-12-31T20:00Z は Asia/Tokyo では 2025-01-01。月アーカイブの所属月と一致させる。"""
+    posts = (make_post("edge", authors=("alice",), published_at=datetime(2024, 12, 31, 20, 0, tzinfo=UTC)),)
+
+    assert author_stats(posts, "alice", timezone=TOKYO).latest_post.strftime("%Y-%m-%d") == "2025-01-01"
+    assert author_stats(posts, "alice", timezone=UTC_ZONE).latest_post.strftime("%Y-%m-%d") == "2024-12-31"
+
+
 def test_author_stats_is_empty_for_an_author_without_published_posts() -> None:
     stats = author_stats(PUBLISHED, "carol", timezone=UTC_ZONE)
 
