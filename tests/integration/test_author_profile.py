@@ -137,3 +137,39 @@ def test_a_document_outside_the_toctree_still_warns_without_a_profile(
     ).build()
 
     assert "toc.not_included" in result.warnings
+
+
+def test_render_about_body_resolves_uris_for_the_profile_page(make_project: ProjectFactory) -> None:
+    """深さの違う 2 つの docname 間で、画像 URI が埋め込み先ページ基準になる。"""
+    from maatlog.profiles import render_about_body
+
+    result = make_project(
+        files={
+            **BASE_FILES,
+            "index.rst": INDEX_WITHOUT_ABOUT,
+            "authors/alice.md": "# About Alice\n\n![avatar](alice.png)\n",
+            "authors/alice.png": PNG_1X1,
+        },
+        config=ABOUT_PROFILE_CONFIG,
+    ).build()
+
+    body = render_about_body(
+        result.app.builder, about_docname="authors/alice", from_docname="blog/author/alice"
+    )
+
+    # blog/author/alice.html から見た _images は ../../_images。
+    assert "../../_images/alice.png" in body
+    # 文書タイトルの h1 は取り除かれている。
+    assert "About Alice</h1>" not in body
+
+
+def test_render_about_body_restores_the_builder_state(make_project: ProjectFactory) -> None:
+    from maatlog.profiles import render_about_body
+
+    result = make_project(files=ABOUT_FILES, config=ABOUT_PROFILE_CONFIG).build()
+    builder = result.app.builder
+    before = (builder.current_docname, builder.imgpath, builder.dlpath)
+
+    render_about_body(builder, about_docname="authors/alice", from_docname="blog/author/alice")
+
+    assert (builder.current_docname, builder.imgpath, builder.dlpath) == before

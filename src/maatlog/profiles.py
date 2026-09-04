@@ -11,11 +11,16 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, cast
 from zoneinfo import ZoneInfo
+
+from sphinx.builders import Builder
+from sphinx.util.osutil import relative_uri
 
 from .authors import AuthorProfile
 from .config import TaxonomyAxis
 from .errors import Diagnostic, MaatlogBuildError
+from .html_metadata import strip_leading_document_title
 from .images import (
     IMAGE_INVALID_EXPECTED,
     IMAGE_MISSING,
@@ -226,3 +231,56 @@ def mark_about_documents_orphan(env: object, profiles: Mapping[str, AuthorProfil
         if profile.about_docname is None:
             continue
         metadata.setdefault(profile.about_docname, {})["orphan"] = True
+
+
+def render_about_body(builder: Builder, *, about_docname: str, from_docname: str) -> str:
+    """Render the About document's body as it should appear on *from_docname*.
+
+    The document is re-resolved with the embedding page as the reference origin,
+    so every relative URI (cross-references, images, downloads) is correct for the
+    page the body lands on. Rendering the About page's own body and reusing it
+    would emit URIs relative to the About document instead, which breaks links and
+    images whenever the two documents sit at different depths.
+
+    ``env.get_doctree`` returns a freshly unpickled tree, so nothing shared is
+    mutated. ``apply_post_transforms`` re-emits ``doctree-resolved`` for this
+    document; MaatLog's own handler is idempotent.
+    """
+    env = builder.env
+    html = cast(Any, builder)
+    doctree = env.get_doctree(about_docname)
+    env.apply_post_transforms(doctree, from_docname)
+    html.post_process_images(doctree)
+
+    target = builder.get_target_uri(from_docname)
+    previous = (
+        html.current_docname,
+        html.imgpath,
+        html.dlpath,
+        html.secnumbers,
+        html.fignumbers,
+    )
+    try:
+        doctree.settings = html.docsettings
+        html.current_docname = from_docname
+        html.imgpath = relative_uri(target, html.imagedir)
+        html.dlpath = relative_uri(target, "_downloads")
+        # Numbering belongs to the About document even though URIs do not.
+        html.secnumbers = env.toc_secnumbers.get(about_docname, {})
+        html.fignumbers = env.toc_fignumbers.get(about_docname, {})
+        visitor = html.create_translator(doctree, builder)
+        doctree.walkabout(visitor)
+        body = "".join(cast(list[str], visitor.fragment))
+    finally:
+        (
+            html.current_docname,
+            html.imgpath,
+            html.dlpath,
+            html.secnumbers,
+            html.fignumbers,
+        ) = previous
+
+    title_node = env.titles.get(about_docname)
+    if title_node is None:
+        return body
+    return strip_leading_document_title(body, document_title=title_node.astext())
