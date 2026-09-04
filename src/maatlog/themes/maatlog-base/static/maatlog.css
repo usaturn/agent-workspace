@@ -453,6 +453,40 @@ a {
   font-style: italic;
 }
 
+/* 記事ページの Share コントロール — Issue #64.
+   Web Share / Clipboard API に依存するため、runtime が走らなかった読者に死んだ
+   コントロールを見せないよう、既定で隠して .maatlog-js で開く。 */
+.maatlog-share {
+  display: none;
+  margin: var(--maatlog-space-md, 1rem) 0 0;
+}
+
+.maatlog-js .maatlog-share {
+  display: flex;
+  align-items: center;
+  gap: var(--maatlog-space-sm, 0.5rem);
+}
+
+.maatlog-share-button {
+  font: inherit;
+  color: var(--maatlog-color-link, #004b6b);
+  background: none;
+  border: 1px solid var(--maatlog-color-border, #d0d0d0);
+  border-radius: 0.25rem;
+  padding: 0.4rem 0.8rem;
+  cursor: pointer;
+}
+
+.maatlog-share-button:focus-visible {
+  outline: 2px solid var(--maatlog-color-link, #004b6b);
+  outline-offset: 2px;
+}
+
+.maatlog-share-status {
+  font-size: 0.9rem;
+  color: var(--maatlog-color-muted, #5c5c5c);
+}
+
 /* カード全体をタイトルリンクのクリック領域にする（stretched link）。
    基準はカードなので、タイトルの <a> 自身は配置しない。 */
 .maatlog-post-card-title a::after {
