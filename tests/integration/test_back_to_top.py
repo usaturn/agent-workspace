@@ -98,3 +98,47 @@ def test_back_to_top_layer_stays_below_the_sidebar_band(make_project: ProjectFac
     assert back_to_top is not None
     assert backdrop is not None
     assert int(back_to_top.group(1)) < int(backdrop.group(1))
+
+
+def _runtime(make_project: ProjectFactory) -> str:
+    return (
+        make_project(files=BACK_TO_TOP_PROJECT, theme="maatlog-default")
+        .build()
+        .asset("_static/maatlog.js")
+        .read_text(encoding="utf-8")
+    )
+
+
+def test_runtime_registers_the_back_to_top_enhancer(make_project: ProjectFactory) -> None:
+    script = _runtime(make_project)
+
+    assert 'registerEnhancer("back-to-top"' in script
+    assert 'selector: \'[data-maatlog-component="back-to-top"]\'' in script
+
+
+def test_runtime_uses_the_600px_threshold(make_project: ProjectFactory) -> None:
+    script = _runtime(make_project)
+
+    assert "BACK_TO_TOP_THRESHOLD = 600" in script
+
+
+def test_runtime_listens_to_scroll_passively_and_throttles_with_raf(make_project: ProjectFactory) -> None:
+    # 性能要件: passive listener + rAF、DOM 更新は状態変化時のみ。
+    script = _runtime(make_project)
+
+    assert '"scroll", schedule, { passive: true }' in script
+    assert "requestAnimationFrame(update)" in script
+
+
+def test_runtime_respects_reduced_motion_on_click(make_project: ProjectFactory) -> None:
+    script = _runtime(make_project)
+
+    assert "(prefers-reduced-motion: reduce)" in script
+    assert 'behavior: reduced ? "auto" : "smooth"' in script
+
+
+def test_theme_ships_a_single_runtime_file(make_project: ProjectFactory) -> None:
+    # 機能別 script を増やさない契約。
+    static_dir = make_project(files=BACK_TO_TOP_PROJECT, theme="maatlog-default").build().asset("_static")
+
+    assert sorted(path.name for path in static_dir.glob("maatlog*.js")) == ["maatlog.js"]
