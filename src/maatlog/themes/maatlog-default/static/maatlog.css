@@ -27,6 +27,9 @@
      preferred term grows with viewport, ceiling keeps 4K readable. */
   --maatlog-content-width: clamp(42rem, 24rem + 16vw, 60rem);
   --maatlog-main-width: clamp(50rem, 30rem + 18vw, 72rem);
+  /* プロフィールページ専用。共有の content/main 幅は上書きしない。 */
+  --maatlog-profile-main-width: clamp(56rem, 34rem + 20vw, 80rem);
+  --maatlog-profile-content-width: clamp(48rem, 28rem + 18vw, 68rem);
   --maatlog-sidebar-width: 16rem;
   --maatlog-nav-width: 13rem;
   --maatlog-toc-width: 13.5rem;
@@ -148,6 +151,65 @@ section.maatlog-archive {
   padding: var(--maatlog-space-md, 1rem);
   color: var(--maatlog-color-text, #1a1d23);
   overflow-wrap: anywhere;
+}
+
+section.maatlog-profile {
+  max-width: var(--maatlog-profile-content-width, 48rem);
+  margin: 0 auto;
+  color: var(--maatlog-color-text, #1a1d23);
+  padding: var(--maatlog-space-md, 1rem);
+}
+
+.maatlog-layout-page-profile .maatlog-layout-main {
+  max-width: var(--maatlog-profile-main-width, 100%);
+}
+
+.maatlog-profile-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--maatlog-space-sm, 0.5rem);
+  text-align: center;
+  margin-bottom: var(--maatlog-space-lg, 2rem);
+}
+
+.maatlog-profile-name {
+  margin: 0;
+}
+
+.maatlog-profile-role,
+.maatlog-profile-bio {
+  margin: 0;
+  color: var(--maatlog-color-muted, #4a5568);
+}
+
+.maatlog-profile-section-heading {
+  margin-top: var(--maatlog-space-lg, 2rem);
+  margin-bottom: var(--maatlog-space-sm, 0.5rem);
+}
+
+.maatlog-profile-interest-list,
+.maatlog-profile-stat-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--maatlog-space-sm, 0.5rem);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.maatlog-profile-stat {
+  display: flex;
+  flex-direction: column;
+}
+
+.maatlog-profile-stat-label,
+.maatlog-profile-stat-value {
+  margin: 0;
+}
+
+.maatlog-profile-about-body > :first-child {
+  margin-top: 0;
 }
 
 .maatlog-post-header,
@@ -1506,5 +1568,84 @@ img {
     left: 1rem;
     right: 1rem;
     font-size: clamp(1.2rem, 5vw, 2rem);
+  }
+}
+
+/* ---- Author profile ---- */
+
+.maatlog-profile-avatar {
+  display: grid;
+  place-items: center;
+  inline-size: 8rem;
+  block-size: 8rem;
+  border-radius: var(--maatlog-radius-pill, 9999px);
+  overflow: hidden;
+  background: var(--maatlog-color-surface-hover, #eef2f8);
+  border: 1px solid var(--maatlog-color-border, #cbd5e1);
+}
+
+.maatlog-profile-avatar-image {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+.maatlog-profile-avatar-initials {
+  font-size: 2.5rem;
+  font-weight: 700;
+  color: var(--maatlog-color-muted, #4a5568);
+  letter-spacing: 0.05em;
+}
+
+.maatlog-profile-name {
+  font-size: 2rem;
+  line-height: 1.2;
+}
+
+.maatlog-profile-role {
+  font-size: 1rem;
+  letter-spacing: 0.02em;
+}
+
+.maatlog-profile-interest {
+  padding: var(--maatlog-space-xs, 0.25rem) var(--maatlog-space-sm, 0.5rem);
+  border-radius: var(--maatlog-radius-pill, 9999px);
+  background: var(--maatlog-badge-background, #e0e7ff);
+  color: var(--maatlog-badge-text, #312e81);
+  font-size: 0.875rem;
+}
+
+.maatlog-profile-stat-list {
+  gap: var(--maatlog-space-lg, 2rem);
+}
+
+.maatlog-profile-stat-label {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--maatlog-color-muted, #4a5568);
+}
+
+.maatlog-profile-stat-value {
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+@media (max-width: 48rem) {
+  .maatlog-profile-avatar {
+    inline-size: 6rem;
+    block-size: 6rem;
+  }
+
+  .maatlog-profile-avatar-initials {
+    font-size: 1.75rem;
+  }
+
+  .maatlog-profile-name {
+    font-size: 1.5rem;
+  }
+
+  .maatlog-profile-stat-list {
+    gap: var(--maatlog-space-md, 1rem);
   }
 }
