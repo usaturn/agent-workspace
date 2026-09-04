@@ -233,3 +233,25 @@ def test_right_rail_wraps_the_summary_and_the_toc(make_project: ProjectFactory) 
     toc_pos = page.text.find('<nav class="maatlog-toc"')
     assert rail_pos != -1 and summary_pos != -1 and toc_pos != -1
     assert rail_pos < summary_pos < toc_pos
+
+
+def test_rail_stands_up_on_a_page_without_a_toc(make_project: ProjectFactory) -> None:
+    result = make_project(files=RAIL_PROJECT, theme="maatlog-default", config=RAIL_CONFIG).build()
+    page = result.html("about.html")
+
+    # about.rst は見出しが 1 つだけなので TOC は立たない。
+    assert page.select_one(".maatlog-toc") is None
+    assert page.select_one(".maatlog-author-summary") is not None
+    assert page.select_one(".maatlog-layout-has-rail") is not None
+    assert page.select_one(".maatlog-layout-has-toc") is None
+    assert page.select_one(".maatlog-layout-has-author-summary") is not None
+
+
+def test_no_rail_without_a_toc_and_without_a_summary(make_project: ProjectFactory) -> None:
+    result = make_project(
+        files=RAIL_PROJECT, theme="maatlog-default", config={**RAIL_CONFIG, "maatlog_default_author": None}
+    ).build()
+    page = result.html("about.html")
+
+    assert page.select_one(".maatlog-right-rail") is None
+    assert page.select_one(".maatlog-layout-has-rail") is None
