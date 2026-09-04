@@ -49,7 +49,12 @@
   {%- include "maatlog/components/toc-sidebar.html" -%}
   {%- endblock maatlog_toc -%}
 </div>
-{%- endblock content -%}
 
+{#- 固定 UI はレイアウト要素の外側に置く。祖先が transform / filter / contain を
+    持つと position: fixed の containing block がそこへ移るため。 -#}
+{%- block maatlog_back_to_top -%}
+{%- include "maatlog/components/back-to-top.html" -%}
+{%- endblock maatlog_back_to_top -%}
+{%- endblock content -%}
 {%- block relbar1 -%}{%- endblock relbar1 -%}
 {%- block relbar2 -%}{%- endblock relbar2 -%}
