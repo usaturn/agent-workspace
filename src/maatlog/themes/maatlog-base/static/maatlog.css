@@ -10,6 +10,13 @@
    is written twice on purpose. Keep the two dark blocks identical — the
    contract test in tests/integration/test_theme_tokens.py enforces it. */
 
+/* UA スタイルシートの [hidden] は UA オリジンなので、display を宣言する author
+   ルール（例 .maatlog-post-card { display: flex }）に必ず負ける。hidden 属性を
+   使うコンポーネントが増えても効き続けるよう、土台をここで一度だけ置く。 */
+[hidden] {
+  display: none !important;
+}
+
 /* Font family names are case-sensitive identifiers, not CSS keywords. */
 /* stylelint-disable value-keyword-case */
 :root {

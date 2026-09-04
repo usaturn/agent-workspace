@@ -80,3 +80,13 @@ def test_archive_filter_is_registered_in_theme_runtime(make_project: ProjectFact
     assert "data-maatlog-tags" in script
     assert "maatlog:content-added" in script
     assert "No matching posts." in script or "maatlog-archive-empty-filtered" in script
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_theme_css_defeats_author_display_for_hidden(make_project: ProjectFactory, theme: str) -> None:
+    """``hidden`` must win over any author ``display`` rule (Issue #60 H-1)."""
+    result = make_project(files=FILTER_PROJECT, theme=theme, config=FILTER_CONFIG).build()
+    css = result.asset("_static/maatlog.css").read_text(encoding="utf-8")
+
+    assert "[hidden] {" in css
+    assert "display: none !important;" in css

@@ -61,21 +61,32 @@ EXTRA_CONFIG = {
 }
 
 
-def _card_hidden(page: Page, slug: str) -> bool:
+def _card_invisible(page: Page, slug: str) -> bool:
+    """Return True when the card is not rendered.
+
+    ``card.hidden`` only reports the IDL property. A theme rule such as
+    ``.maatlog-post-card { display: flex }`` outranks the UA ``[hidden]``
+    rule, so the property can be true while the card still occupies its full
+    height. Assert on the rendered box instead.
+    """
     return page.evaluate(
         """(slug) => {
             const card = document.querySelector(`.maatlog-post-card[data-slug="${slug}"]`);
-            return card === null ? true : card.hidden;
+            if (card === null) {
+              return true;
+            }
+            return getComputedStyle(card).display === "none" || card.getBoundingClientRect().height === 0;
         }""",
         slug,
     )
 
 
 @pytest.mark.browser
-def test_filter_by_tag_category_author_and_clear(site: AcceptanceSite) -> None:
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_filter_by_tag_category_author_and_clear(site: AcceptanceSite, theme: str) -> None:
     result = site.build(
         "html",
-        theme="maatlog-default",
+        theme=theme,
         extra_files=FIXTURE_POSTS,
         config_overrides=EXTRA_CONFIG,
     )
@@ -88,39 +99,40 @@ def test_filter_by_tag_category_author_and_clear(site: AcceptanceSite) -> None:
                 page.wait_for_timeout(200)
 
                 assert page.locator('[data-maatlog-component="archive-filter"]').count() == 1
-                assert not _card_hidden(page, "sphinx-only")
-                assert not _card_hidden(page, "python-ops")
-                assert not _card_hidden(page, "both-tags")
+                assert not _card_invisible(page, "sphinx-only")
+                assert not _card_invisible(page, "python-ops")
+                assert not _card_invisible(page, "both-tags")
 
                 page.click('[data-maatlog-filter-axis="tag"] [data-maatlog-filter-value="sphinx"]')
-                assert not _card_hidden(page, "sphinx-only")
-                assert not _card_hidden(page, "both-tags")
-                assert _card_hidden(page, "python-ops")
+                assert not _card_invisible(page, "sphinx-only")
+                assert not _card_invisible(page, "both-tags")
+                assert _card_invisible(page, "python-ops")
 
                 page.click('[data-maatlog-filter-axis="category"] [data-maatlog-filter-value="engineering"]')
-                assert not _card_hidden(page, "sphinx-only")
-                assert not _card_hidden(page, "both-tags")
-                assert _card_hidden(page, "python-ops")
+                assert not _card_invisible(page, "sphinx-only")
+                assert not _card_invisible(page, "both-tags")
+                assert _card_invisible(page, "python-ops")
 
                 page.click('[data-maatlog-filter-axis="author"] [data-maatlog-filter-value="bob"]')
                 # Tag=sphinx AND Category=engineering AND Author=bob → fixture cards all hidden
-                assert _card_hidden(page, "sphinx-only")
-                assert _card_hidden(page, "both-tags")
-                assert _card_hidden(page, "python-ops")
+                assert _card_invisible(page, "sphinx-only")
+                assert _card_invisible(page, "both-tags")
+                assert _card_invisible(page, "python-ops")
                 assert page.locator(".maatlog-archive-empty-filtered:not([hidden])").count() == 1
                 assert "No matching posts." in page.locator(".maatlog-archive-empty-filtered").inner_text()
 
                 page.click("[data-maatlog-filter-reset]")
-                assert not _card_hidden(page, "sphinx-only")
-                assert not _card_hidden(page, "python-ops")
-                assert not _card_hidden(page, "both-tags")
+                assert not _card_invisible(page, "sphinx-only")
+                assert not _card_invisible(page, "python-ops")
+                assert not _card_invisible(page, "both-tags")
                 assert page.locator(".maatlog-archive-empty-filtered[hidden]").count() == 1
         finally:
             browser.close()
 
 
 @pytest.mark.browser
-def test_same_axis_or_and_japanese_label(site: AcceptanceSite) -> None:
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_same_axis_or_and_japanese_label(site: AcceptanceSite, theme: str) -> None:
     japanese_post = {
         "posts/data-post.rst": (
             ":maatlog-post: true\n"
@@ -138,7 +150,7 @@ def test_same_axis_or_and_japanese_label(site: AcceptanceSite) -> None:
     }
     result = site.build(
         "html",
-        theme="maatlog-default",
+        theme=theme,
         extra_files={**FIXTURE_POSTS, **japanese_post},
         config_overrides=EXTRA_CONFIG,
     )
@@ -153,26 +165,27 @@ def test_same_axis_or_and_japanese_label(site: AcceptanceSite) -> None:
                 chip = page.locator('[data-maatlog-filter-value="data-analysis"]')
                 assert chip.inner_text() == "データ 分析"
                 chip.click()
-                assert not _card_hidden(page, "data-post")
-                assert _card_hidden(page, "sphinx-only")
-                assert _card_hidden(page, "python-ops")
-                assert _card_hidden(page, "both-tags")
+                assert not _card_invisible(page, "data-post")
+                assert _card_invisible(page, "sphinx-only")
+                assert _card_invisible(page, "python-ops")
+                assert _card_invisible(page, "both-tags")
 
                 # Same-axis OR: add sphinx → data-post + sphinx-tagged fixture cards
                 page.click('[data-maatlog-filter-axis="tag"] [data-maatlog-filter-value="sphinx"]')
-                assert not _card_hidden(page, "data-post")
-                assert not _card_hidden(page, "sphinx-only")
-                assert not _card_hidden(page, "both-tags")
-                assert _card_hidden(page, "python-ops")
+                assert not _card_invisible(page, "data-post")
+                assert not _card_invisible(page, "sphinx-only")
+                assert not _card_invisible(page, "both-tags")
+                assert _card_invisible(page, "python-ops")
         finally:
             browser.close()
 
 
 @pytest.mark.browser
-def test_content_added_reapplies_active_filter(site: AcceptanceSite) -> None:
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_content_added_reapplies_active_filter(site: AcceptanceSite, theme: str) -> None:
     result = site.build(
         "html",
-        theme="maatlog-default",
+        theme=theme,
         extra_files=FIXTURE_POSTS,
         config_overrides=EXTRA_CONFIG,
     )
@@ -204,7 +217,7 @@ def test_content_added_reapplies_active_filter(site: AcceptanceSite) -> None:
                       }));
                     }"""
                 )
-                assert _card_hidden(page, "appended-other")
-                assert not _card_hidden(page, "sphinx-only")
+                assert _card_invisible(page, "appended-other")
+                assert not _card_invisible(page, "sphinx-only")
         finally:
             browser.close()
