@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any, cast
 from pathlib import Path
 
 import pytest
@@ -172,7 +173,7 @@ def test_render_about_body_restores_the_builder_state(make_project: ProjectFacto
     from maatlog.profiles import render_about_body
 
     result = make_project(files=ABOUT_FILES, config=ABOUT_PROFILE_CONFIG).build()
-    builder = result.app.builder
+    builder = cast(Any, result.app.builder)
     before = (builder.current_docname, builder.imgpath, builder.dlpath)
 
     render_about_body(builder, about_docname="authors/alice", from_docname="blog/author/alice")
@@ -200,7 +201,7 @@ PROFILE_VIEW = AuthorProfileView(
 def render_component(name: str, **context: object) -> str:
     environment = SandboxedEnvironment(loader=FileSystemLoader(str(BASE_THEME)))
     environment.add_extension("jinja2.ext.i18n")
-    environment.install_null_translations()
+    cast(Any, environment).install_null_translations()
     return environment.get_template(f"maatlog/components/{name}").render(**context)
 
 

@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 import pytest
 from playwright.sync_api import Page, sync_playwright
 
 if TYPE_CHECKING:
     from acceptance.conftest import AcceptanceSite
+
+ColorScheme = Literal["light", "dark"]
 
 PROFILE_PATH = "blog/author/alice.html"
 POST_PATH = "posts/rst-post.html"
@@ -85,7 +87,7 @@ def test_profile_page_never_overflows_horizontally(site: AcceptanceSite) -> None
 
 @pytest.mark.browser
 @pytest.mark.parametrize("scheme", ["light", "dark"])
-def test_profile_page_renders_in_both_color_schemes(site: AcceptanceSite, scheme: str) -> None:
+def test_profile_page_renders_in_both_color_schemes(site: AcceptanceSite, scheme: ColorScheme) -> None:
     result = site.build("html", theme="maatlog-default")
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()

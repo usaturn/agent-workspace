@@ -17,6 +17,7 @@ from maatlog.profiles import author_initials, author_stats, resolve_profiles
 from maatlog.taxonomy import DomainIndex
 
 TOKYO = ZoneInfo("Asia/Tokyo")
+UTC_ZONE = ZoneInfo("UTC")
 
 
 def make_post(slug: str, *, authors: tuple[str, ...], published_at: datetime) -> Post:
@@ -61,7 +62,7 @@ def test_author_initials(display_name: str, expected: str) -> None:
 
 
 def test_author_stats_counts_only_that_author() -> None:
-    stats = author_stats(PUBLISHED, "alice", timezone=UTC)
+    stats = author_stats(PUBLISHED, "alice", timezone=UTC_ZONE)
 
     assert stats.post_count == 2
     assert stats.writing_since == 2025
@@ -73,11 +74,11 @@ def test_author_stats_uses_configured_timezone_for_writing_since() -> None:
     posts = (make_post("edge", authors=("alice",), published_at=datetime(2024, 12, 31, 20, 0, tzinfo=UTC)),)
 
     assert author_stats(posts, "alice", timezone=TOKYO).writing_since == 2025
-    assert author_stats(posts, "alice", timezone=UTC).writing_since == 2024
+    assert author_stats(posts, "alice", timezone=UTC_ZONE).writing_since == 2024
 
 
 def test_author_stats_is_empty_for_an_author_without_published_posts() -> None:
-    stats = author_stats(PUBLISHED, "carol", timezone=UTC)
+    stats = author_stats(PUBLISHED, "carol", timezone=UTC_ZONE)
 
     assert stats.post_count == 0
     assert stats.writing_since is None
