@@ -153,9 +153,7 @@ def test_profile_pages_are_stable_under_parallel_builds(make_project: ProjectFac
     }
     config = {
         "maatlog_authors": {"alice": "Alice Anderson"},
-        "maatlog_author_profiles": {
-            "alice": {"about_docname": "authors/alice", "avatar": "authors/alice.png"}
-        },
+        "maatlog_author_profiles": {"alice": {"about_docname": "authors/alice", "avatar": "authors/alice.png"}},
     }
 
     serial = make_project(files=files, config=config).build().html("blog/author/alice.html").text

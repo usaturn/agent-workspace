@@ -326,9 +326,7 @@ def build_profile_view(
     )
     about_html: str | None = None
     if profile.about_docname is not None:
-        about_html = render_about_body(
-            builder, about_docname=profile.about_docname, from_docname=from_docname
-        )
+        about_html = render_about_body(builder, about_docname=profile.about_docname, from_docname=from_docname)
     return AuthorProfileView(
         slug=author_id,
         display_name=display_name,

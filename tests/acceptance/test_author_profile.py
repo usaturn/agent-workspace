@@ -36,9 +36,7 @@ VIEWPORTS = ((1440, 900), (834, 1112), (390, 844))
 def _overflow(page: Page) -> int:
     return cast(
         int,
-        page.evaluate(
-            "() => document.documentElement.scrollWidth - document.documentElement.clientWidth"
-        ),
+        page.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth"),
     )
 
 

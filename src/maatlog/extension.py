@@ -497,9 +497,7 @@ def _archive_discovery_feeds(
     )
 
 
-def _apply_about_canonical(
-    app: Sphinx, pagename: str, config: MaatlogConfig, context: dict[str, Any]
-) -> None:
+def _apply_about_canonical(app: Sphinx, pagename: str, config: MaatlogConfig, context: dict[str, Any]) -> None:
     """Point an About document's canonical URL at the profile page that embeds it.
 
     The same text is reachable from the About document's own URL and from the

@@ -160,9 +160,7 @@ def test_render_about_body_resolves_uris_for_the_profile_page(make_project: Proj
         config=ABOUT_PROFILE_CONFIG,
     ).build()
 
-    body = render_about_body(
-        result.app.builder, about_docname="authors/alice", from_docname="blog/author/alice"
-    )
+    body = render_about_body(result.app.builder, about_docname="authors/alice", from_docname="blog/author/alice")
 
     # blog/author/alice.html から見た _images は ../../_images。
     assert "../../_images/alice.png" in body
