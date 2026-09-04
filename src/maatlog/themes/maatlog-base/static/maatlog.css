@@ -27,6 +27,7 @@
      preferred term grows with viewport, ceiling keeps 4K readable. */
   --maatlog-content-width: clamp(42rem, 24rem + 16vw, 60rem);
   --maatlog-main-width: clamp(50rem, 30rem + 18vw, 72rem);
+
   /* プロフィールページ専用。共有の content/main 幅は上書きしない。 */
   --maatlog-profile-main-width: clamp(56rem, 34rem + 20vw, 80rem);
   --maatlog-profile-content-width: clamp(48rem, 28rem + 18vw, 68rem);
