@@ -17,7 +17,7 @@ from sphinx.highlighting import PygmentsBridge
 from sphinx.util import logging
 from sphinx.util.typing import ExtensionMetadata
 
-from .archives import check_generated_docnames, project_archives
+from .archives import ArchivePage, check_generated_docnames, project_archives
 from .builders import (
     BuilderCapability,
     builder_capability,
@@ -57,6 +57,7 @@ from .navigation import PostTaxonomyLinker, neighbors, post_taxonomy_linker, tax
 from .outputs import commit_page_outputs
 from .profiles import (
     ResolvedProfiles,
+    build_profile_view,
     mark_about_documents_orphan,
     register_avatars,
     resolve_profiles,
@@ -65,6 +66,7 @@ from .taxonomy import DomainIndex
 from .theme_api import resolve_palette, resolve_pygments_style, validate_selected_theme
 from .version import PACKAGE_VERSION
 from .views import (
+    AuthorProfileView,
     FeedLinkView,
     NavigationView,
     PostCardView,
@@ -87,6 +89,7 @@ logger = logging.getLogger(__name__)
 POST_TEMPLATE = "maatlog/post.html"
 ARCHIVE_TEMPLATE = "maatlog/archive.html"
 HOME_TEMPLATE = "maatlog/home.html"
+PROFILE_TEMPLATE = "maatlog/profile.html"
 _THEMES_DIR = Path(__file__).resolve().parent / "themes"
 
 
@@ -386,6 +389,7 @@ def collect_archive_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], st
             index, builder=app.builder, from_docname=page.docname, root=config.archive_docname
         )
         is_home = home_docname is None and page.key.axis is None and page.number == 1
+        profile_view = _profile_view_for(app, page, index=index, config=config, linker=linker)
         maatlog = as_template_mapping(
             archive_context(
                 page,
@@ -396,6 +400,7 @@ def collect_archive_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], st
                 site=_site_view(app, page.docname, config),
                 linker=linker.for_post,
                 is_home=is_home,
+                profile=profile_view,
             )
         )
         yield (
@@ -404,7 +409,7 @@ def collect_archive_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], st
                 "maatlog": maatlog,
                 "title": page.key.label,
             },
-            ARCHIVE_TEMPLATE,
+            PROFILE_TEMPLATE if profile_view is not None else ARCHIVE_TEMPLATE,
         )
 
 
@@ -429,6 +434,38 @@ def _post_discovery_feeds(
         feed_taxonomies=config.feed_taxonomies,
         index=index,
         timezone=config.timezone,
+    )
+
+
+def _profile_view_for(
+    app: Sphinx,
+    page: ArchivePage,
+    *,
+    index: DomainIndex,
+    config: MaatlogConfig,
+    linker: PostTaxonomyLinker,
+) -> AuthorProfileView | None:
+    """Return the profile view for page 1 of a configured author, else ``None``.
+
+    Page 2 and beyond stay plain author archives, so the profile header, About,
+    Interests, Stats and Featured sections appear exactly once per author.
+    """
+    if page.key.axis is not TaxonomyAxis.AUTHOR or page.number != 1 or page.key.value is None:
+        return None
+    profiles = config.author_profiles or {}
+    profile = profiles.get(page.key.value)
+    if profile is None:
+        return None
+    return build_profile_view(
+        app.builder,
+        author_id=page.key.value,
+        display_name=page.key.label,
+        profile=profile,
+        index=index,
+        avatar_uri=resolved_profiles(app).avatars.get(page.key.value),
+        from_docname=page.docname,
+        timezone=config.timezone,
+        linker=linker.for_post,
     )
 
 

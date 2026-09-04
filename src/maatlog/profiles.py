@@ -8,7 +8,7 @@ free of profile state.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -31,7 +31,15 @@ from .images import (
 from .model import Post
 from .references import archive_docname
 from .taxonomy import DomainIndex
-from .views import AuthorStatsView
+from .views import (
+    AuthorProfileView,
+    AuthorStatsView,
+    PostTaxonomiesView,
+    author_link_views,
+    image_url_for,
+    post_card_view,
+    relative_page_url_for,
+)
 
 PROFILE_UNKNOWN_CODE = "maatlog.author.profile-unknown"
 FEATURED_UNKNOWN_CODE = "maatlog.author.featured-unknown"
@@ -284,3 +292,53 @@ def render_about_body(builder: Builder, *, about_docname: str, from_docname: str
     if title_node is None:
         return body
     return strip_leading_document_title(body, document_title=title_node.astext())
+
+
+def build_profile_view(
+    builder: Builder,
+    *,
+    author_id: str,
+    display_name: str,
+    profile: AuthorProfile,
+    index: DomainIndex,
+    avatar_uri: str | None,
+    from_docname: str,
+    timezone: ZoneInfo,
+    linker: Callable[[Post], PostTaxonomiesView] | None = None,
+) -> AuthorProfileView:
+    """Assemble the template-facing profile view for one author.
+
+    Featured cards resolve their URLs relative to *from_docname*, exactly like the
+    archive cards on the same page. ``resolve_profiles`` has already rejected any
+    featured slug that is not a published post of this author, so the lookup here
+    cannot silently drop an entry the author asked for.
+    """
+    by_slug = {post.slug: post for post in index.published}
+    featured = tuple(
+        post_card_view(
+            by_slug[slug],
+            page_url=relative_page_url_for(builder, from_docname, by_slug[slug].docname),
+            image_url=image_url_for(builder, from_docname, by_slug[slug].image_uri),
+            taxonomies=linker(by_slug[slug]) if linker is not None else None,
+        )
+        for slug in profile.featured_posts
+        if slug in by_slug
+    )
+    about_html: str | None = None
+    if profile.about_docname is not None:
+        about_html = render_about_body(
+            builder, about_docname=profile.about_docname, from_docname=from_docname
+        )
+    return AuthorProfileView(
+        slug=author_id,
+        display_name=display_name,
+        role=profile.role,
+        avatar_url=image_url_for(builder, from_docname, avatar_uri),
+        initials=author_initials(display_name),
+        bio_short=profile.bio_short,
+        interests=profile.interests,
+        links=author_link_views(profile),
+        about_html=about_html,
+        featured=featured,
+        stats=author_stats(index.published, author_id, timezone=timezone),
+    )

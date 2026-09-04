@@ -256,3 +256,78 @@ def test_profile_featured_is_omitted_when_unset() -> None:
     html = render_component("profile-featured.html", maatlog={"profile": PROFILE_VIEW})
 
     assert html.strip() == ""
+
+
+FULL_CONFIG = {
+    "maatlog_authors": AUTHORS,
+    "maatlog_author_profiles": {
+        "alice": {
+            "role": "Editor",
+            "bio_short": "Python developer.",
+            "interests": ["Python"],
+            "links": [{"type": "github", "url": "https://github.com/alice"}],
+            "featured_posts": ["one"],
+            "about_docname": "authors/alice",
+        }
+    },
+}
+
+FULL_FILES = {**BASE_FILES, "index.rst": INDEX_WITHOUT_ABOUT, "authors/alice.md": ABOUT_ALICE}
+
+
+def test_author_with_a_profile_renders_the_profile_page(make_project: ProjectFactory) -> None:
+    result = make_project(files=FULL_FILES, config=FULL_CONFIG).build()
+
+    page = result.html("blog/author/alice.html")
+
+    assert page.select_one(".maatlog-profile[data-maatlog-component='profile']") is not None
+    assert page.select_one(".maatlog-profile-header") is not None
+    assert "Alice Anderson" in page
+    assert "Alice writes about Python." in page
+    assert page.select_one(".maatlog-profile-interests") is not None
+    assert page.select_one(".maatlog-profile-featured") is not None
+    assert page.select_one(".maatlog-profile-stats") is not None
+    assert page.select_one(".maatlog-profile-posts") is not None
+
+
+def test_author_without_a_profile_keeps_the_archive_page(make_project: ProjectFactory) -> None:
+    result = make_project(files=FULL_FILES, config=FULL_CONFIG).build()
+
+    page = result.html("blog/author/bob.html")
+
+    assert page.select_one(".maatlog-archive[data-maatlog-component='archive']") is not None
+    assert page.select_one(".maatlog-profile") is None
+
+
+def test_profile_url_follows_the_archive_docname(make_project: ProjectFactory) -> None:
+    result = make_project(files=FULL_FILES, config={**FULL_CONFIG, "maatlog_archive_docname": "journal"}).build()
+
+    assert result.path("journal/author/alice.html").is_file()
+    assert not result.path("blog/author/alice.html").exists()
+
+
+def test_profile_sections_are_absent_from_page_two(make_project: ProjectFactory) -> None:
+    posts = {
+        f"p{index}.md": (
+            "---\n"
+            "maatlog-post: true\n"
+            f"maatlog-slug: p{index}\n"
+            f"maatlog-published-at: 2026-07-{index:02d}T09:00:00Z\n"
+            "maatlog-authors: [alice]\n"
+            "---\n"
+            f"# P{index}\n\nBody.\n"
+        )
+        for index in range(1, 13)
+    }
+    index_rst = "Root\n====\n\n.. toctree::\n\n" + "\n".join(f"   p{i}" for i in range(1, 13)) + "\n"
+    result = make_project(
+        files={**posts, "index.rst": index_rst},
+        config={"maatlog_authors": AUTHORS, "maatlog_author_profiles": {"alice": {"role": "Editor"}}},
+    ).build()
+
+    page_one = result.html("blog/author/alice.html")
+    page_two = result.html("blog/author/alice/page/2.html")
+
+    assert page_one.select_one(".maatlog-profile-header") is not None
+    assert page_two.select_one(".maatlog-profile-header") is None
+    assert page_two.select_one(".maatlog-archive") is not None
