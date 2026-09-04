@@ -19,7 +19,7 @@ from .theme_api import CORE_THEME_API
 from .urls import post_urls
 from .version import PACKAGE_VERSION
 
-PageKind = Literal["normal", "post", "archive", "home"]
+PageKind = Literal["normal", "post", "archive", "home", "profile"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +113,28 @@ class PostCardView:
 
 
 @dataclass(frozen=True, slots=True)
+class AuthorProfileView:
+    """Everything a profile page renders for one author.
+
+    ``about_html`` is the About document rendered for the profile page's own
+    location, so its relative URIs are already correct. ``initials`` is filled
+    even when ``avatar_url`` is set, so a theme can choose either.
+    """
+
+    slug: str
+    display_name: str
+    role: str | None
+    avatar_url: str | None
+    initials: str
+    bio_short: str | None
+    interests: tuple[str, ...]
+    links: tuple[AuthorLinkView, ...]
+    about_html: str | None
+    featured: tuple[PostCardView, ...]
+    stats: AuthorStatsView
+
+
+@dataclass(frozen=True, slots=True)
 class PostView:
     title: str
     slug: str
@@ -172,6 +194,7 @@ class MaatlogTemplateContext:
     feeds: tuple[FeedLinkView, ...] = ()
     taxonomies: TaxonomyNavigationView = TaxonomyNavigationView.empty()
     site: SiteView = SiteView("", None, "")
+    profile: AuthorProfileView | None = None
 
 
 def author_link_views(profile: AuthorProfile | None) -> tuple[AuthorLinkView, ...]:
@@ -371,11 +394,16 @@ def archive_context(
     site: SiteView | None = None,
     linker: Callable[[Post], PostTaxonomiesView] | None = None,
     is_home: bool = False,
+    profile: AuthorProfileView | None = None,
 ) -> MaatlogTemplateContext:
     """Build a ``page_kind="archive"`` template context for *page*.
 
     Card and pagination URLs are relative to *page.docname* via
     :meth:`Builder.get_relative_uri`. Domain data is not modified.
+
+    Passing *profile* turns the page into ``page_kind="profile"``. Everything
+    else (cards, pagination, feeds, taxonomies) stays identical, so a profile
+    page is an author archive with a profile header on top.
     """
     pages = all_pages if all_pages is not None else (page,)
     cards = tuple(
@@ -388,13 +416,14 @@ def archive_context(
         for post in page.posts
     )
     return MaatlogTemplateContext(
-        page_kind="archive",
+        page_kind="profile" if profile is not None else "archive",
         posts=cards,
         archive=archive_view(page, is_home=is_home),
         pagination=pagination_view(page, builder, all_pages=pages),
         feeds=feeds,
         taxonomies=taxonomies if taxonomies is not None else TaxonomyNavigationView.empty(),
         site=site if site is not None else SiteView("", None, ""),
+        profile=profile,
     )
 
 
