@@ -14,6 +14,22 @@ PROFILE_PATH = "blog/author/alice.html"
 POST_PATH = "posts/rst-post.html"
 FALLBACK_PATH = "blog/author/bob.html"
 
+BOB_ARCHIVE_POST = {
+    "posts/bob-note.rst": (
+        ":maatlog-post: true\n"
+        ":maatlog-slug: bob-note\n"
+        ":maatlog-published-at: 2026-08-05T00:00:00Z\n"
+        ":maatlog-tags: python\n"
+        ":maatlog-categories: ops\n"
+        ":maatlog-authors: bob\n"
+        "\n"
+        "Bob Note\n"
+        "========\n"
+        "\n"
+        "Fixture post for authors without a profile.\n"
+    ),
+}
+
 VIEWPORTS = ((1440, 900), (834, 1112), (390, 844))
 
 
@@ -44,7 +60,7 @@ def test_profile_page_embeds_the_about_document(site: AcceptanceSite) -> None:
 
 
 def test_author_without_a_profile_keeps_the_archive(site: AcceptanceSite) -> None:
-    result = site.build("html", theme="maatlog-default")
+    result = site.build("html", theme="maatlog-default", extra_files=BOB_ARCHIVE_POST)
 
     page = result.html(FALLBACK_PATH)
 
