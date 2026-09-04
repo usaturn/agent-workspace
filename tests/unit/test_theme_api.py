@@ -111,7 +111,7 @@ def test_core_is_compatible_with_equal_or_lower_minor() -> None:
 
 
 def test_core_theme_api_is_the_current_contract_version() -> None:
-    assert CORE_THEME_API == ThemeApiVersion(major=1, minor=12)
+    assert CORE_THEME_API == ThemeApiVersion(major=1, minor=13)
 
 
 def test_load_maatlog_section_reads_toml() -> None:
@@ -180,7 +180,7 @@ def test_required_contract_constants() -> None:
 
 
 def test_core_theme_api_renders_as_a_dotted_string() -> None:
-    assert str(CORE_THEME_API) == "1.12"
+    assert str(CORE_THEME_API) == "1.13"
 
 
 def test_older_theme_api_versions_stay_compatible() -> None:
@@ -212,6 +212,8 @@ def test_required_contract_is_unchanged_by_one_five() -> None:
         "maatlog/components/sidebar.html",
         "maatlog/components/feed-links.html",
         "maatlog/components/author-links.html",
+        "maatlog/components/right-rail.html",
+        "maatlog/components/author-summary.html",
     )
     assert REQUIRED_BLOCKS == (
         "maatlog_head",
@@ -426,8 +428,8 @@ def test_a_pygments_table_without_palettes_fails_the_manifest() -> None:
     assert error.value.diagnostics[0].field == "pygments"
 
 
-def test_core_theme_api_is_bumped_for_the_profile_contract() -> None:
-    assert (CORE_THEME_API.major, CORE_THEME_API.minor) == (1, 12)
+def test_core_theme_api_is_bumped_for_the_right_rail_contract() -> None:
+    assert (CORE_THEME_API.major, CORE_THEME_API.minor) == (1, 13)
 
 
 def test_profile_templates_are_required() -> None:
@@ -439,3 +441,16 @@ def test_profile_blocks_are_required_on_every_page_template() -> None:
     assert "maatlog_profile_header" in REQUIRED_BLOCKS
     assert "maatlog_profile_body" in REQUIRED_BLOCKS
     assert "maatlog/profile.html" in BLOCK_PAGE_TEMPLATES
+
+
+def test_right_rail_components_are_required_templates() -> None:
+    from maatlog.theme_api import REQUIRED_TEMPLATES
+
+    assert "maatlog/components/right-rail.html" in REQUIRED_TEMPLATES
+    assert "maatlog/components/author-summary.html" in REQUIRED_TEMPLATES
+
+
+def test_core_api_is_one_thirteen() -> None:
+    from maatlog.theme_api import CORE_THEME_API
+
+    assert str(CORE_THEME_API) == "1.13"
