@@ -24,6 +24,7 @@ from .images import (
     validate_image_uri,
 )
 from .model import Post
+from .references import archive_docname
 from .taxonomy import DomainIndex
 from .views import AuthorStatsView
 
@@ -183,3 +184,25 @@ def _resolve_avatar(uri: str, *, field: str, srcdir: Path, diagnostics: list[Dia
         return None
     # Sphinx image maps use paths relative to srcdir (same keys as ImageCollector).
     return candidate.relative_to(srcdir.resolve()).as_posix()
+
+
+def profile_docname(root: str, author_id: str) -> str:
+    """Docname of an author's profile page (page 1 of that author's archive)."""
+    return archive_docname(root, TaxonomyAxis.AUTHOR, author_id, page=1)
+
+
+def register_avatars(env: object, avatars: Mapping[str, str], *, root: str) -> None:
+    """Register avatar files on ``env.images`` so Sphinx copies them to ``_images``.
+
+    An avatar has no owning document, so the profile page's docname stands in as
+    a synthetic owner. ``env.images`` is pickled with the environment, so the
+    previous association is purged first and a configuration change never leaves
+    a stale entry behind.
+    """
+    images = getattr(env, "images", None)
+    if images is None:
+        return
+    for author_id, relative in avatars.items():
+        owner = profile_docname(root, author_id)
+        images.purge_doc(owner)
+        images.add_file(owner, relative)

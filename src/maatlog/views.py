@@ -539,6 +539,10 @@ def register_representative_images(app: Sphinx, builder: Builder) -> None:
     promote them, but it runs on ``html-page-context`` — a worker process under
     ``-j`` — so its ``builder.images`` writes never reach the master that copies
     files. Promoting here keeps ``_images`` complete for parallel writes.
+
+    Author avatars are promoted for a stronger reason: they are configured, never
+    appear in any doctree, and are drawn only by generated profile pages, so no
+    ``post_process_images`` pass would ever register them on the builder.
     """
     from .builders import is_full_html_builder
 
@@ -552,6 +556,21 @@ def register_representative_images(app: Sphinx, builder: Builder) -> None:
     maattop = cast(dict[str, dict[str, str]], domain.data.get("maattop_by_docname", {}))
     for entry in maattop.values():
         _ensure_builder_image(builder, entry["uri"])
+    for relative in _resolved_avatar_paths(app):
+        _ensure_builder_image(builder, relative)
+
+
+def _resolved_avatar_paths(app: Sphinx) -> tuple[str, ...]:
+    """Srcdir-relative avatar paths resolved during ``env-updated``.
+
+    Read through ``getattr`` because :mod:`maatlog.extension` imports this module;
+    importing it back would be circular.
+    """
+    profiles = getattr(app, "_maatlog_resolved_profiles", None)
+    avatars = getattr(profiles, "avatars", None)
+    if not isinstance(avatars, Mapping):
+        return ()
+    return tuple(cast(Mapping[str, str], avatars).values())
 
 
 def _ensure_builder_image(builder: Builder, image_uri: str) -> str | None:

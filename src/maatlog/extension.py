@@ -55,7 +55,7 @@ from .metadata import capture_source, cleanup_sources, collect_maattop_from_myst
 from .model import Post
 from .navigation import PostTaxonomyLinker, neighbors, post_taxonomy_linker, taxonomy_navigation
 from .outputs import commit_page_outputs
-from .profiles import ResolvedProfiles, resolve_profiles
+from .profiles import ResolvedProfiles, register_avatars, resolve_profiles
 from .taxonomy import DomainIndex
 from .theme_api import resolve_palette, resolve_pygments_style, validate_selected_theme
 from .version import PACKAGE_VERSION
@@ -174,6 +174,7 @@ def finalize_domain(app: Sphinx, env: BuildEnvironment) -> None:
             known_docnames=set(env.found_docs),
             srcdir=Path(app.srcdir),
         )
+        register_avatars(env, resolved.avatars, root=config.archive_docname)
     app.__dict__["_maatlog_resolved_profiles"] = resolved
     if config.home_docname is not None and config.home_docname not in env.found_docs:
         logger.warning(

@@ -75,3 +75,24 @@ def test_profile_for_an_author_absent_from_maatlog_authors_fails(make_project: P
         site.build()
 
     assert codes_of(excinfo.value) == ["maatlog.author.profile-unknown"]
+
+
+PNG_1X1 = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4"
+    "890000000a49444154789c6360000002000100fdff03fa0000000049454e44ae426082"
+)
+
+
+def test_avatar_is_copied_into_the_image_directory(make_project: ProjectFactory) -> None:
+    site = make_project(
+        files={**BASE_FILES, "authors/alice.png": PNG_1X1},
+        config={
+            "maatlog_authors": AUTHORS,
+            "maatlog_author_profiles": {"alice": {"avatar": "authors/alice.png"}},
+        },
+    )
+
+    result = site.build()
+
+    copied = sorted(path.name for path in result.path("_images").iterdir())
+    assert "alice.png" in copied
