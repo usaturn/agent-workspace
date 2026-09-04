@@ -155,15 +155,7 @@ def test_profile_main_is_wider_than_a_post_main(site: AcceptanceSite) -> None:
 
 def test_post_list_inside_about_document_links_from_the_profile_page(site: AcceptanceSite) -> None:
     """H-1 回帰: About 文書内 post-list のカード URI は埋め込み先（プロフィールページ）基点。"""
-    about_rst = (
-        "Author About\n"
-        "============\n"
-        "\n"
-        "Alice writes about Python\n"
-        "\n"
-        ".. maatlog:post-list::\n"
-        "   :limit: 1\n"
-    )
+    about_rst = "Author About\n============\n\nAlice writes about Python\n\n.. maatlog:post-list::\n   :limit: 1\n"
     result = site.build(
         "html",
         config_overrides={
