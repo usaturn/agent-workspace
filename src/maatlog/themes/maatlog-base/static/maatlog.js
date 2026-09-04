@@ -1132,6 +1132,7 @@
     });
     backdrop.addEventListener("click", () => {
       setOpen(false);
+      toggle.focus();
     });
     document.addEventListener("keydown", (event) => {
       if (!isOpen()) {

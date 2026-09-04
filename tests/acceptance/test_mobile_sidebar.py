@@ -48,9 +48,16 @@ def test_mobile_sidebar_open_close_escape_backdrop_focus(
                 expect(toggle).to_be_focused()
 
                 toggle.click()
-                page.locator(".maatlog-sidebar-backdrop").evaluate("el => el.click()")
+                backdrop = page.locator(".maatlog-sidebar-backdrop")
+                expect(backdrop).to_be_visible()
+                box = backdrop.bounding_box()
+                assert box is not None
+                page.mouse.click(
+                    box["x"] + box["width"] - 1, box["y"] + box["height"] / 2
+                )
                 expect(toggle).to_have_attribute("aria-expanded", "false")
                 expect(sidebar).not_to_have_class(IS_OPEN)
+                expect(toggle).to_be_focused()
         finally:
             browser.close()
 
