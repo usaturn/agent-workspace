@@ -261,9 +261,7 @@ def inject_maatlog_page_context(
                     else None
                 ),
                 feeds=_archive_discovery_feeds(app, page_axis=None, taxonomy_id=None, label="Posts"),
-                author_summaries=_author_summaries(
-                    app, from_docname=pagename, config=config, linker=linker
-                ),
+                author_summaries=_author_summaries(app, from_docname=pagename, config=config, linker=linker),
             )
         )
         return HOME_TEMPLATE
@@ -305,9 +303,7 @@ def inject_maatlog_page_context(
                         else None
                     ),
                     feeds=_archive_discovery_feeds(app, page_axis=None, taxonomy_id=None, label="Posts"),
-                    author_summaries=_author_summaries(
-                        app, from_docname=pagename, config=config, linker=linker
-                    ),
+                    author_summaries=_author_summaries(app, from_docname=pagename, config=config, linker=linker),
                 )
             )
         return None

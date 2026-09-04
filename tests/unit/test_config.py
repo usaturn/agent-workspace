@@ -276,9 +276,7 @@ def test_config_accepts_full_author_profile() -> None:
 
 
 def test_default_author_accepts_a_lowercase_author_id() -> None:
-    config = MaatlogConfig.from_values(
-        {"maatlog_authors": {"alice": "Alice"}, "maatlog_default_author": "alice"}
-    )
+    config = MaatlogConfig.from_values({"maatlog_authors": {"alice": "Alice"}, "maatlog_default_author": "alice"})
 
     assert config.default_author == "alice"
 
@@ -298,9 +296,7 @@ def test_default_author_rejects_a_malformed_value(value: object) -> None:
 
 def test_default_author_must_exist_in_maatlog_authors() -> None:
     with pytest.raises(MaatlogBuildError) as excinfo:
-        MaatlogConfig.from_values(
-            {"maatlog_authors": {"alice": "Alice"}, "maatlog_default_author": "carol"}
-        )
+        MaatlogConfig.from_values({"maatlog_authors": {"alice": "Alice"}, "maatlog_default_author": "carol"})
 
     diagnostic = excinfo.value.diagnostics[0]
     assert diagnostic.code == "maatlog.config.invalid"
