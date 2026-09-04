@@ -96,3 +96,44 @@ def test_avatar_is_copied_into_the_image_directory(make_project: ProjectFactory)
 
     copied = sorted(path.name for path in result.path("_images").iterdir())
     assert "alice.png" in copied
+
+
+INDEX_WITHOUT_ABOUT = """Root
+====
+
+.. toctree::
+
+   one
+   two
+"""
+
+ABOUT_ALICE = """# About Alice
+
+Alice writes about Python.
+"""
+
+
+ABOUT_PROFILE_CONFIG = {
+    "maatlog_authors": AUTHORS,
+    "maatlog_author_profiles": {"alice": {"about_docname": "authors/alice"}},
+}
+ABOUT_FILES = {**BASE_FILES, "index.rst": INDEX_WITHOUT_ABOUT, "authors/alice.md": ABOUT_ALICE}
+
+
+def test_about_document_outside_the_toctree_does_not_warn(make_project: ProjectFactory) -> None:
+    result = make_project(files=ABOUT_FILES, config=ABOUT_PROFILE_CONFIG).build()
+
+    assert "toc.not_included" not in result.warnings
+    assert result.app.env.metadata["authors/alice"].get("orphan") is True
+
+
+def test_a_document_outside_the_toctree_still_warns_without_a_profile(
+    make_project: ProjectFactory,
+) -> None:
+    """orphan 抑止は About 文書だけに効く。無関係な文書の警告は消さない。"""
+    result = make_project(
+        files=ABOUT_FILES,
+        config={"maatlog_authors": AUTHORS},
+    ).build()
+
+    assert "toc.not_included" in result.warnings

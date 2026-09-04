@@ -206,3 +206,23 @@ def register_avatars(env: object, avatars: Mapping[str, str], *, root: str) -> N
         owner = profile_docname(root, author_id)
         images.purge_doc(owner)
         images.add_file(owner, relative)
+
+
+def mark_about_documents_orphan(env: object, profiles: Mapping[str, AuthorProfile]) -> None:
+    """Flag every configured About document as an orphan.
+
+    About documents are referenced from generated profile pages, not from a
+    toctree, so ``env.check_consistency()`` would report them as not included
+    anywhere. Setting the same metadata key ``:orphan:`` sets keeps the contract
+    in the extension instead of asking every author to remember a directive.
+
+    ``check_consistency()`` runs after ``Builder.read()`` returns while
+    ``env-updated`` fires inside it, so this always lands in time.
+    """
+    metadata = getattr(env, "metadata", None)
+    if metadata is None:
+        return
+    for profile in profiles.values():
+        if profile.about_docname is None:
+            continue
+        metadata.setdefault(profile.about_docname, {})["orphan"] = True
