@@ -9,7 +9,7 @@ MaatLog のテーマは Sphinx の HTML テーマに小さな契約を加えた�
 API バージョン
 --------------
 
-Theme API の現在のバージョンは **1.10** です。
+Theme API の現在のバージョンは **1.11** です。
 ``api = "1.0"`` を宣言するテーマは
 引き続き受理されます
 
@@ -24,7 +24,7 @@ Theme API の現在のバージョンは **1.10** です。
 コアはメジャー ``1`` を実装するテーマを受け入れます。
 テーマがコアの提供するマイナー
 より高いバージョンを要求する場合、検証は失敗します。
-現在の 1.10 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 テーマを受理しますが、次の Theme API 更新が
+現在の 1.11 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 テーマを受理しますが、次の Theme API 更新が
 同じ約束を引き継ぐとは限りません
 
 1.0 から 1.1 で追加された任意の契約:
@@ -206,9 +206,27 @@ Theme API の現在のバージョンは **1.10** です。
 0 件メッセージ ``.maatlog-archive-empty-filtered`` は ``role="status"`` を
 持ちます。チップ操作は URL 遷移もフォーカス移動も伴わないためです
 
+1.10 から 1.11 で追加された任意の契約:
+
+* **任意属性** — Sidebar の ``id="maatlog-sidebar"`` （
+  ``data-maatlog-component="sidebar"`` と同一要素）、バナーの
+  ``data-maatlog-toggle="sidebar"``
+* **任意クラス** — ``maatlog-sidebar-toggle``、 ``maatlog-sidebar-backdrop``、
+  状態 ``is-open`` / ``is-visible``、 ``<html>`` の ``maatlog-sidebar-open``
+* **任意 CSS カスタムプロパティ** — ``--maatlog-z-sidebar-backdrop`` （既定 40）、
+  ``--maatlog-z-sidebar-drawer`` （既定 41）、
+  ``--maatlog-sidebar-drawer-width`` （既定 ``min(20rem, 85vw)``）
+
+狭い viewport（``width <= 48rem``）かつ ``.maatlog-js`` のときだけ、
+テーマ runtime の ``mobile-sidebar`` enhancer が Sidebar を off-canvas
+ドロワーとして開閉します。JavaScript が無いときは従来どおり本文下部の
+縦積みレイアウトで Sidebar 情報へ到達できます。
+``--maatlog-z-sidebar-*`` と safe-area padding は後続の固定 UI
+（Back to Top など）が衝突しないためのレイヤー契約です
+
 必須テンプレートと必須ブロックは 1.0 から変わっていません。
 ``api = "1.0"``、
-``api = "1.1"``、 ``api = "1.2"``、 ``api = "1.3"``、 ``api = "1.4"``、 ``api = "1.5"``、 ``api = "1.6"``、 ``api = "1.7"``、 ``api = "1.8"``、 ``api = "1.9"``、 ``api = "1.10"`` を宣言するテーマは引き続き検証を通ります。
+``api = "1.1"``、 ``api = "1.2"``、 ``api = "1.3"``、 ``api = "1.4"``、 ``api = "1.5"``、 ``api = "1.6"``、 ``api = "1.7"``、 ``api = "1.8"``、 ``api = "1.9"``、 ``api = "1.10"``、 ``api = "1.11"`` を宣言するテーマは引き続き検証を通ります。
 ただし
 ``implementation = "inherits-base"`` のテーマは、宣言する API に関わらず
 ``maatlog-base`` の新しいページ外枠・配色トークン・テーマ JavaScript を継承します。
@@ -458,7 +476,7 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
 
 ::
 
-    maatlog.api_version   # "1.10"
+    maatlog.api_version   # "1.11"
     maatlog.version       # MaatLog ディストリビューションのバージョン（例 "0.1.0"）
     maatlog.page_kind     # "post" | "archive" | "home" | "normal"
     maatlog.post          # PostView | None

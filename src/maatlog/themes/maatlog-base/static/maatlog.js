@@ -1016,6 +1016,169 @@
     apply: enhanceArchiveFilter,
   });
 
+  // ---------------------------------------------------------------------------
+  // Mobile sidebar drawer — Issue #65
+  // ---------------------------------------------------------------------------
+
+  const MOBILE_SIDEBAR_QUERY = "(max-width: 48rem)";
+
+  /**
+   * @param {Element} root
+   * @returns {HTMLElement[]}
+   */
+  function focusableWithin(root) {
+    const nodes = root.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    );
+    return Array.from(nodes).filter((el) => {
+      if (!(el instanceof HTMLElement)) {
+        return false;
+      }
+      // offsetParent is null for fixed elements in some engines; use visibility check.
+      const style = window.getComputedStyle(el);
+      return style.visibility !== "hidden" && style.display !== "none";
+    });
+  }
+
+  /**
+   * Progressive enhancement: off-canvas drawer for the taxonomy sidebar on
+   * narrow viewports. Without JS (or outside the mobile query) the sidebar
+   * stays in normal document flow at the bottom of the page.
+   *
+   * @param {Element} sidebar
+   * @returns {void}
+   */
+  function enhanceMobileSidebar(sidebar) {
+    if (!(sidebar instanceof HTMLElement)) {
+      return;
+    }
+    const toggle = document.querySelector('[data-maatlog-toggle="sidebar"]');
+    if (!(toggle instanceof HTMLButtonElement)) {
+      return;
+    }
+
+    if (sidebar.tabIndex < 0) {
+      sidebar.tabIndex = -1;
+    }
+
+    const backdrop = document.createElement("button");
+    backdrop.type = "button";
+    backdrop.className = "maatlog-sidebar-backdrop";
+    backdrop.setAttribute("aria-label", "Close site menu");
+    backdrop.tabIndex = -1;
+    document.body.append(backdrop);
+
+    /** @type {Element[]} */
+    const inertTargets = [];
+    for (const sel of ["#maatlog-main", '[data-maatlog-component="toc"]']) {
+      const el = document.querySelector(sel);
+      if (el !== null) {
+        inertTargets.push(el);
+      }
+    }
+
+    const media = typeof window.matchMedia === "function" ? window.matchMedia(MOBILE_SIDEBAR_QUERY) : null;
+
+    /**
+     * @returns {boolean}
+     */
+    function isMobile() {
+      return media !== null ? media.matches : false;
+    }
+
+    /**
+     * @returns {boolean}
+     */
+    function isOpen() {
+      return sidebar.classList.contains("is-open");
+    }
+
+    /**
+     * @param {boolean} open
+     * @returns {void}
+     */
+    function setOpen(open) {
+      if (!isMobile()) {
+        open = false;
+      }
+      sidebar.classList.toggle("is-open", open);
+      document.documentElement.classList.toggle("maatlog-sidebar-open", open);
+      backdrop.classList.toggle("is-visible", open);
+      toggle.setAttribute("aria-expanded", String(open));
+      toggle.setAttribute("aria-label", open ? "Close site menu" : "Open site menu");
+      for (const el of inertTargets) {
+        if (open) {
+          el.setAttribute("inert", "");
+        } else {
+          el.removeAttribute("inert");
+        }
+      }
+      if (open) {
+        const focusables = focusableWithin(sidebar);
+        (focusables[0] ?? sidebar).focus();
+      } else if (document.activeElement instanceof Node && sidebar.contains(document.activeElement)) {
+        toggle.focus();
+      }
+    }
+
+    toggle.addEventListener("click", () => {
+      setOpen(!isOpen());
+    });
+    backdrop.addEventListener("click", () => {
+      setOpen(false);
+    });
+    document.addEventListener("keydown", (event) => {
+      if (!isOpen()) {
+        return;
+      }
+      if (event.key === "Escape") {
+        setOpen(false);
+        toggle.focus();
+        return;
+      }
+      if (event.key !== "Tab") {
+        return;
+      }
+      const focusables = focusableWithin(sidebar);
+      if (focusables.length === 0) {
+        event.preventDefault();
+        sidebar.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
+
+    if (media !== null) {
+      const onChange = () => {
+        if (!media.matches) {
+          setOpen(false);
+        }
+      };
+      if (typeof media.addEventListener === "function") {
+        media.addEventListener("change", onChange);
+      } else {
+        // Safari < 14
+        media.addListener(onChange);
+      }
+    }
+
+    setOpen(false);
+  }
+
+  registerEnhancer("mobile-sidebar", {
+    selector: '[data-maatlog-component="sidebar"]',
+    apply: enhanceMobileSidebar,
+  });
+
   document.documentElement.classList.add("maatlog-js");
   applyTheme(readStoredTheme());
 
