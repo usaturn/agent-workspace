@@ -1228,6 +1228,109 @@
     apply: enhanceMobileSidebar,
   });
 
+  // ---------------------------------------------------------------------------
+  // Back to top — Issue #61
+  // ---------------------------------------------------------------------------
+
+  const BACK_TO_TOP_THRESHOLD = 600;
+
+  /**
+   * Scroll the window to the top, honouring the reader's motion preference.
+   *
+   * The preference is read per click rather than through a listener so that a
+   * change made while the page is open takes effect on the next press.
+   *
+   * @returns {void}
+   */
+  function scrollWindowToTop() {
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    try {
+      window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
+    } catch {
+      // Browsers without ScrollToOptions take the two-argument form.
+      window.scrollTo(0, 0);
+    }
+  }
+
+  /**
+   * Move keyboard focus to the top of the page after scrolling there.
+   *
+   * Scrolling alone leaves focus on a button that is about to hide itself, so a
+   * keyboard reader would lose their place at the bottom of the document. The
+   * banner is the first landmark of every MaatLog page; the temporary tabindex
+   * is dropped again on blur so the tab order stays as the document declares it.
+   *
+   * @returns {void}
+   */
+  function focusPageTop() {
+    const banner = document.querySelector(".maatlog-banner");
+    if (!(banner instanceof HTMLElement)) {
+      return;
+    }
+    banner.setAttribute("tabindex", "-1");
+    banner.addEventListener(
+      "blur",
+      () => {
+        banner.removeAttribute("tabindex");
+      },
+      { once: true },
+    );
+    banner.focus({ preventScroll: true });
+  }
+
+  /**
+   * Reveal the floating "back to top" button once the reader has scrolled.
+   *
+   * Progressive enhancement: the button ships with ``hidden``, so a document
+   * without JavaScript never shows it and scrolls exactly as before.
+   *
+   * @param {Element} button
+   * @returns {void}
+   */
+  function enhanceBackToTop(button) {
+    if (!(button instanceof HTMLElement)) {
+      return;
+    }
+    // A narrowed const so the nested callbacks below keep the element type.
+    const element = button;
+    let visible = false;
+    let frame = 0;
+
+    function update() {
+      frame = 0;
+      const next = window.scrollY >= BACK_TO_TOP_THRESHOLD;
+      if (next === visible) {
+        // The performance contract: touch the DOM only on a state change.
+        return;
+      }
+      visible = next;
+      element.hidden = !next;
+    }
+
+    function schedule() {
+      if (frame !== 0) {
+        return;
+      }
+      frame = window.requestAnimationFrame(update);
+    }
+
+    window.addEventListener("scroll", schedule, { passive: true });
+    // A restored scroll position (reload, bfcache) arrives without a scroll event.
+    window.addEventListener("pageshow", update);
+
+    element.addEventListener("click", () => {
+      scrollWindowToTop();
+      focusPageTop();
+    });
+
+    update();
+  }
+
+  registerEnhancer("back-to-top", {
+    selector: '[data-maatlog-component="back-to-top"]',
+    apply: enhanceBackToTop,
+  });
+
   document.documentElement.classList.add("maatlog-js");
   applyTheme(readStoredTheme());
 

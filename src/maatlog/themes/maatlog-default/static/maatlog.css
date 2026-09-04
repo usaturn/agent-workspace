@@ -35,6 +35,11 @@
   --maatlog-nav-width: 13rem;
   --maatlog-toc-width: 13.5rem;
   --maatlog-banner-height: 4rem;
+
+  /* 固定 UI のレイヤ帯。下段 30 は Back to Top など本文補助の浮遊 UI、
+     40-42 は Sidebar のドロワー系（Issue #65）。下段は常にドロワーの背面。 */
+  --maatlog-z-back-to-top: 30;
+  --maatlog-back-to-top-size: 2.75rem;
   --maatlog-z-sidebar-backdrop: 40;
   --maatlog-z-sidebar-drawer: 41;
   --maatlog-z-sidebar-toggle: 42;
@@ -1755,4 +1760,45 @@ img {
   .maatlog-profile-stat-list {
     gap: var(--maatlog-space-md, 1rem);
   }
+}
+
+/* Back to top — Issue #61.
+   ボタンは hidden 付きで出荷され、テーマ runtime がページ上端から 600px を
+   超えたときだけ外す。JavaScript の無い環境では現れない。 */
+.maatlog-back-to-top {
+  position: fixed;
+  inset-block-end: max(var(--maatlog-space-lg, 2rem), env(safe-area-inset-bottom, 0px));
+  inset-inline-end: max(var(--maatlog-space-md, 1rem), env(safe-area-inset-right, 0px));
+  z-index: var(--maatlog-z-back-to-top, 30);
+  display: inline-flex;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: center;
+  inline-size: var(--maatlog-back-to-top-size, 2.75rem);
+  block-size: var(--maatlog-back-to-top-size, 2.75rem);
+  padding: 0;
+  color: var(--maatlog-color-text, #131a2a);
+  background: var(--maatlog-color-surface, #fff);
+  border: 1px solid var(--maatlog-color-control-border, #64748b);
+  border-radius: var(--maatlog-radius-pill, 9999px);
+  cursor: pointer;
+}
+
+.maatlog-back-to-top:hover {
+  background: var(--maatlog-color-surface-hover, #eef2f8);
+}
+
+.maatlog-back-to-top:focus-visible {
+  outline: 2px solid var(--maatlog-color-accent, #0c6b7d);
+  outline-offset: 2px;
+}
+
+.maatlog-back-to-top-icon {
+  block-size: 1.25rem;
+  inline-size: 1.25rem;
+}
+
+/* ドロワー展開中はページをスクロールできず、backdrop とも重なるため出さない。 */
+html.maatlog-sidebar-open .maatlog-back-to-top {
+  display: none;
 }
