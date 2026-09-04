@@ -16,12 +16,12 @@ from sphinx.application import Sphinx
 
 import maatlog.feeds as feeds_mod
 import maatlog.theme_api as theme_api_mod
+from maatlog.authors import AuthorProfile
+from maatlog.config import TaxonomyAxis
 from maatlog.domain import MaatlogDomain
 from maatlog.errors import Diagnostic, MaatlogBuildError, format_diagnostic, safe_value
 from maatlog.feeds import write_feeds_after_success
 from maatlog.model import Post, PublicationStatus
-from maatlog.authors import AuthorProfile
-from maatlog.config import TaxonomyAxis
 from maatlog.outputs import safe_owned_path
 from maatlog.profiles import resolve_profiles
 from maatlog.taxonomy import DomainIndex
@@ -594,9 +594,7 @@ def _profile_index() -> DomainIndex:
     )
 
 
-def _raise_profile_diagnostic(
-    profiles: Mapping[str, AuthorProfile], *, tmp_path: Path
-) -> MaatlogBuildError:
+def _raise_profile_diagnostic(profiles: Mapping[str, AuthorProfile], *, tmp_path: Path) -> MaatlogBuildError:
     with pytest.raises(MaatlogBuildError) as caught:
         resolve_profiles(
             profiles,
@@ -631,17 +629,11 @@ def _raise_unit_fatal(
     if kind == "profile-unknown":
         return _raise_profile_diagnostic({"ghost": AuthorProfile()}, tmp_path=tmp_path)
     if kind == "featured-unknown":
-        return _raise_profile_diagnostic(
-            {"alice": AuthorProfile(featured_posts=("absent",))}, tmp_path=tmp_path
-        )
+        return _raise_profile_diagnostic({"alice": AuthorProfile(featured_posts=("absent",))}, tmp_path=tmp_path)
     if kind == "featured-foreign":
-        return _raise_profile_diagnostic(
-            {"bob": AuthorProfile(featured_posts=("only",))}, tmp_path=tmp_path
-        )
+        return _raise_profile_diagnostic({"bob": AuthorProfile(featured_posts=("only",))}, tmp_path=tmp_path)
     if kind == "about-unknown":
-        return _raise_profile_diagnostic(
-            {"alice": AuthorProfile(about_docname="authors/absent")}, tmp_path=tmp_path
-        )
+        return _raise_profile_diagnostic({"alice": AuthorProfile(about_docname="authors/absent")}, tmp_path=tmp_path)
     msg = f"unknown unit fatal kind: {kind}"
     raise AssertionError(msg)
 

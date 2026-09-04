@@ -65,9 +65,7 @@ def author_stats(published: Sequence[Post], author_id: str, *, timezone: ZoneInf
     to carry ``published_at``. Years are resolved in ``maatlog_timezone`` so the
     value agrees with the month archives (:func:`maatlog.taxonomy._project_months`).
     """
-    dates = [
-        post.published_at for post in published if author_id in post.authors and post.published_at is not None
-    ]
+    dates = [post.published_at for post in published if author_id in post.authors and post.published_at is not None]
     if not dates:
         return AuthorStatsView(post_count=0, writing_since=None, latest_post=None)
     return AuthorStatsView(
