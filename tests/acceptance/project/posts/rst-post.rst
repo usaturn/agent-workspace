@@ -3,7 +3,7 @@
 :maatlog-published-at: 2026-08-10T12:00:00Z
 :maatlog-tags: sphinx, python
 :maatlog-categories: engineering
-:maatlog-authors: alice, bob
+:maatlog-authors: alice
 :maatlog-excerpt: Equivalent reStructuredText acceptance post.
 :maatlog-image: cover.png
 
