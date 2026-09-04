@@ -28,7 +28,8 @@ Paragraph one.
 NEW_CUSTOM_PROPERTIES = (
     "--maatlog-main-width",
     "--maatlog-nav-width",
-    "--maatlog-toc-width",
+    "--maatlog-rail-width",
+    "--maatlog-author-avatar-size",
     "--maatlog-banner-background",
     "--maatlog-banner-height",
 )
@@ -1182,3 +1183,18 @@ def test_base_theme_does_not_touch_the_shared_content_width(make_project: Projec
     css = _stylesheet(make_project, "maatlog-base")
 
     assert "--maatlog-content-width: clamp(42rem, 24rem + 16vw, 60rem);" in css
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_author_summary_card_is_styled(make_project: ProjectFactory, theme: str) -> None:
+    css = _stylesheet(make_project, theme)
+
+    assert ".maatlog-author-summary-card {" in css
+
+
+def test_base_sizes_the_author_avatar(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-base")
+    avatar = _css_rule(css, ".maatlog-author-summary-avatar")
+
+    assert "width: var(--maatlog-author-avatar-size, 3.5rem);" in avatar
+    assert "height: var(--maatlog-author-avatar-size, 3.5rem);" in avatar
