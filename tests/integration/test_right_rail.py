@@ -212,3 +212,24 @@ def test_author_summary_omits_the_profile_link_without_a_url(make_project: Proje
     html = _render_summary(result, [_summary_dict("alice", profile_url="")])
 
     assert "maatlog-author-summary-profile-link" not in html
+
+
+def test_toc_is_a_nav_landmark(make_project: ProjectFactory) -> None:
+    result = make_project(files=RAIL_PROJECT, theme="maatlog-default", config=RAIL_CONFIG).build()
+    page = result.html("post.html")
+
+    assert '<nav class="maatlog-toc"' in page.text
+    assert '<aside class="maatlog-toc"' not in page.text
+
+
+def test_right_rail_wraps_the_summary_and_the_toc(make_project: ProjectFactory) -> None:
+    result = make_project(files=RAIL_PROJECT, theme="maatlog-default", config=RAIL_CONFIG).build()
+    page = result.html("post.html")
+
+    rail = page.select_one(".maatlog-right-rail[data-maatlog-component='right-rail']")
+    assert rail is not None
+    rail_pos = page.text.find('<div class="maatlog-right-rail"')
+    summary_pos = page.text.find('<section class="maatlog-author-summary"')
+    toc_pos = page.text.find('<nav class="maatlog-toc"')
+    assert rail_pos != -1 and summary_pos != -1 and toc_pos != -1
+    assert rail_pos < summary_pos < toc_pos
