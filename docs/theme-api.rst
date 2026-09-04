@@ -9,11 +9,11 @@ MaatLog のテーマは Sphinx の HTML テーマに小さな契約を加えた�
 API バージョン
 --------------
 
-Theme API の現在のバージョンは **1.11** です。
+Theme API の現在のバージョンは **1.12** です。
 ``api = "1.0"`` を宣言する ``inherits-base`` のテーマは
-引き続き受理されます。``standalone`` のテーマは ``api = "1.11"`` を宣言し、
-1.11 追加分の必須テンプレートを自前で同梱する必要があります
-（詳細は下記「1.10 から 1.11 で追加された契約」を参照してください）
+引き続き受理されます。``standalone`` のテーマは ``api = "1.12"`` を宣言し、
+1.12 追加分の必須テンプレートを自前で同梱する必要があります
+（詳細は下記「1.11 から 1.12 で追加された契約」を参照してください）
 
 開発が安定するまでの間、Theme API の更新は下位互換しない破壊的変更です。
 新しいコアは、以前の ``api`` を宣言するテーマを受理し続けることを約束しません。
@@ -26,7 +26,7 @@ Theme API の現在のバージョンは **1.11** です。
 コアはメジャー ``1`` を実装するテーマを受け入れます。
 テーマがコアの提供するマイナー
 より高いバージョンを要求する場合、検証は失敗します。
-現在の 1.11 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 テーマを受理しますが、次の Theme API 更新が
+現在の 1.12 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 / 1.11 テーマを受理しますが、次の Theme API 更新が
 同じ約束を引き継ぐとは限りません
 
 1.0 から 1.1 で追加された任意の契約:
@@ -208,7 +208,34 @@ Theme API の現在のバージョンは **1.11** です。
 0 件メッセージ ``.maatlog-archive-empty-filtered`` は ``role="status"`` を
 持ちます。チップ操作は URL 遷移もフォーカス移動も伴わないためです
 
-1.10 から 1.11 で追加された契約:
+1.10 から 1.11 で追加された任意の契約:
+
+* **任意属性** — Sidebar の ``id="maatlog-sidebar"`` （
+  ``data-maatlog-component="sidebar"`` と同一要素）、バナーの
+  ``data-maatlog-toggle="sidebar"``、トグルの
+  ``data-maatlog-label-open`` / ``data-maatlog-label-close``
+* **任意クラス** — ``maatlog-sidebar-toggle``、 ``maatlog-sidebar-backdrop``、
+  状態 ``is-open`` / ``is-visible``、 ``<html>`` の ``maatlog-sidebar-open``
+* **任意 CSS カスタムプロパティ** — ``--maatlog-z-sidebar-backdrop`` （既定 40）、
+  ``--maatlog-z-sidebar-drawer`` （既定 41）、
+  ``--maatlog-z-sidebar-toggle`` （既定 42）、
+  ``--maatlog-sidebar-drawer-width`` （既定 ``min(20rem, 85vw)``）
+
+狭い viewport（``width <= 48rem``）かつ ``.maatlog-js`` のときだけ、
+テーマ runtime の ``mobile-sidebar`` enhancer が Sidebar を off-canvas
+ドロワーとして開閉します。JavaScript が無いときは従来どおり本文下部の
+縦積みレイアウトで Sidebar 情報へ到達できます。
+``--maatlog-z-sidebar-*`` と safe-area padding は後続の固定 UI
+（Back to Top など）が衝突しないためのレイヤー契約です
+
+ドロワーを開いている間、トグルは ``--maatlog-z-sidebar-toggle`` の層へ固定配置され、
+ドロワーの Close コントロールとして機能します。バナーの残りは
+``visibility: hidden`` で描画・hit test・アクセシビリティツリーから外れます。
+トグルの ``aria-label`` はテーマ runtime が開閉のたびに書き換えますが、文言は
+``data-maatlog-label-open`` / ``data-maatlog-label-close`` から読みます。
+両属性を省いたテーマでは初期 ``aria-label`` と英語のフォールバックを使います
+
+1.11 から 1.12 で追加された契約:
 
 * **必須テンプレートの追加** — ``maatlog/profile.html``、
   ``maatlog/components/author-links.html``
@@ -228,14 +255,13 @@ Theme API の現在のバージョンは **1.11** です。
 * **任意クラス** — ``.maatlog-profile`` およびその子（ヘッダ、アバター、About、
   featured、stats、interests など）
 
-1.0 から 1.9 までの必須テンプレートと必須ブロックは 1.10 でも変わりませんでした。
+1.0 から 1.11 までの必須テンプレートと必須ブロックは変わっていませんでした。
 ``implementation = "inherits-base"`` のテーマは、宣言する API が ``"1.0"`` から
-``"1.10"`` のどれでも引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
-1.11 追加分の必須テンプレート／ブロックを取得するため）。
-``implementation = "standalone"`` のテーマは ``api = "1.11"`` を宣言し、1.11 追加分の
+``"1.12"`` のどれでも引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
+1.12 追加分の必須テンプレート／ブロックを取得するため）。
+``implementation = "standalone"`` のテーマは ``api = "1.12"`` を宣言し、1.12 追加分の
 必須テンプレートと必須ブロックを自前で持つ必要があります
-（``"1.10"`` 以下のままでは ``template-missing`` / ``block-missing`` で落ちます）。
-``api = "1.11"`` を宣言するテーマも通ります。
+（``"1.11"`` 以下のままでは ``template-missing`` / ``block-missing`` で落ちます）。
 ただし
 ``implementation = "inherits-base"`` のテーマは、宣言する API に関わらず
 ``maatlog-base`` の新しいページ外枠・配色トークン・テーマ JavaScript を継承します。
@@ -491,7 +517,7 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
 
 ::
 
-    maatlog.api_version   # "1.11"
+    maatlog.api_version   # "1.12"
     maatlog.version       # MaatLog ディストリビューションのバージョン（例 "0.1.0"）
     maatlog.page_kind     # "post" | "archive" | "home" | "normal" | "profile"
     maatlog.post          # PostView | None
@@ -622,7 +648,7 @@ MaatLog のコアは必須の JavaScript を同梱しません。
 著者リンク
 ~~~~~~~~~~
 
-Theme API 1.11 から ``maatlog/components/author-links.html`` は必須テンプレートです。
+Theme API 1.12 から ``maatlog/components/author-links.html`` は必須テンプレートです。
 ``maatlog-base`` は著者の外部リンクを描画する実装を同梱します
 
 コンポーネントは変数 ``maatlog_author_links`` を受け取ります。
