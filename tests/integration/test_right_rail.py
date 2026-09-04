@@ -94,3 +94,66 @@ def test_an_unknown_default_author_fails_the_build(make_project: ProjectFactory)
         site.build()
 
     assert [item.code for item in excinfo.value.diagnostics] == ["maatlog.config.invalid"]
+
+
+PAGED_PROJECT = {
+    "one.md": """---
+maatlog-post: true
+maatlog-slug: one
+maatlog-published-at: 2026-07-31T09:00:00Z
+maatlog-authors: [bob]
+---
+# One
+
+Body.
+""",
+    "two.md": """---
+maatlog-post: true
+maatlog-slug: two
+maatlog-published-at: 2026-07-30T09:00:00Z
+maatlog-authors: [bob]
+---
+# Two
+
+Body.
+""",
+}
+
+
+def test_author_archive_page_two_summarises_that_author_not_the_default(
+    make_project: ProjectFactory,
+) -> None:
+    from maatlog.extension import collect_archive_pages
+
+    result = make_project(
+        files=PAGED_PROJECT,
+        theme="maatlog-default",
+        config={**RAIL_CONFIG, "maatlog_page_size": 1},
+    ).build()
+    contexts = {name: context for name, context, _ in collect_archive_pages(result.app)}
+
+    summaries = contexts["blog/author/bob/page/2"]["maatlog"]["author_summaries"]
+    assert [item["slug"] for item in summaries] == ["bob"]
+
+
+def test_profile_page_has_no_author_summary(make_project: ProjectFactory) -> None:
+    from maatlog.extension import collect_archive_pages
+
+    result = make_project(
+        files=PAGED_PROJECT,
+        theme="maatlog-default",
+        config={**RAIL_CONFIG, "maatlog_author_profiles": {"bob": {"bio_short": "Writer."}}},
+    ).build()
+    contexts = {name: context for name, context, _ in collect_archive_pages(result.app)}
+
+    assert contexts["blog/author/bob"]["maatlog"]["page_kind"] == "profile"
+    assert contexts["blog/author/bob"]["maatlog"]["author_summaries"] == ()
+
+
+def test_tag_archive_summarises_the_default_author(make_project: ProjectFactory) -> None:
+    from maatlog.extension import collect_archive_pages
+
+    result = make_project(files=RAIL_PROJECT, theme="maatlog-default", config=RAIL_CONFIG).build()
+    contexts = {name: context for name, context, _ in collect_archive_pages(result.app)}
+
+    assert [item["slug"] for item in contexts["blog"]["maatlog"]["author_summaries"]] == ["alice"]

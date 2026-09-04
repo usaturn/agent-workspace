@@ -405,10 +405,22 @@ def collect_archive_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], st
         )
         is_home = home_docname is None and page.key.axis is None and page.number == 1
         profile_view = _profile_view_for(app, page, index=index, config=config, linker=linker)
+        # 著者アーカイブでは既定著者ではなくそのアーカイブの著者を出す。ページの主題と
+        # 右ペインの内容が食い違うのを避ける。1 ページ目は page_kind="profile" なので
+        # 右ペイン自体を出さず、ここに来るのは 2 ページ目以降だけである。
+        archive_authors: tuple[str, ...] = ()
+        if page.key.axis is TaxonomyAxis.AUTHOR and page.key.value is not None:
+            archive_authors = (page.key.value,)
         summaries = (
             ()
             if profile_view is not None
-            else _author_summaries(app, from_docname=page.docname, config=config, linker=linker)
+            else _author_summaries(
+                app,
+                from_docname=page.docname,
+                config=config,
+                linker=linker,
+                author_ids=archive_authors,
+            )
         )
         maatlog = as_template_mapping(
             archive_context(
