@@ -33,7 +33,8 @@
   --maatlog-profile-content-width: clamp(48rem, 28rem + 18vw, 68rem);
   --maatlog-sidebar-width: 16rem;
   --maatlog-nav-width: 13rem;
-  --maatlog-toc-width: 13.5rem;
+  --maatlog-rail-width: 13.5rem;
+  --maatlog-author-avatar-size: 3.5rem;
   --maatlog-banner-height: 4rem;
   --maatlog-z-sidebar-backdrop: 40;
   --maatlog-z-sidebar-drawer: 41;
@@ -1069,12 +1070,12 @@ img {
 }
 
 /* Same element, same specificity — this rule must stay after ``.maatlog-layout``. */
-.maatlog-layout-has-toc {
+.maatlog-layout-has-rail {
   grid-template-columns:
     minmax(0, var(--maatlog-nav-width, 15rem))
     minmax(0, 1fr)
-    minmax(0, var(--maatlog-toc-width, 14rem));
-  grid-template-areas: "nav main toc";
+    minmax(0, var(--maatlog-rail-width, 14rem));
+  grid-template-areas: "nav main rail";
 }
 
 .maatlog-nav {
@@ -1085,6 +1086,8 @@ img {
 
   /* Sidebar は Main content より目立たせない。ページ背景を透かす。 */
   background: none;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 /* Sphinx の toctree も同じ Navigation 行として描く。 */
@@ -1280,22 +1283,92 @@ img {
   opacity: 1;
 }
 
-.maatlog-toc {
-  grid-area: toc;
+.maatlog-right-rail {
+  grid-area: rail;
   box-sizing: border-box;
   width: 100%;
-  max-width: var(--maatlog-toc-width, 14rem);
+  max-width: var(--maatlog-rail-width, 14rem);
   background: none;
-}
-
-.maatlog-nav,
-.maatlog-toc {
   position: sticky;
   top: var(--maatlog-sticky-top);
   max-height: calc(100vh - var(--maatlog-sticky-top) - var(--maatlog-space-md));
-  overflow-y: auto;
   min-width: 0;
+  /* rail は縦 2 段。要約は固定、TOC だけが内部スクロールする。 */
+  display: flex;
+  flex-direction: column;
+}
+
+.maatlog-nav,
+.maatlog-right-rail {
+  position: sticky;
+  top: var(--maatlog-sticky-top);
+  max-height: calc(100vh - var(--maatlog-sticky-top) - var(--maatlog-space-md));
+  min-width: 0;
+}
+
+.maatlog-author-summary {
+  flex: 0 0 auto;
+}
+
+.maatlog-toc {
+  flex: 1 1 auto;
+  /* flex アイテムの既定 min-height: auto は overflow を無効化する。 */
+  min-height: 0;
+  overflow-y: auto;
   scrollbar-width: thin;
+  background: none;
+}
+
+.maatlog-author-summary-title {
+  margin: 0 0 var(--maatlog-space-sm, 0.5rem);
+  font-size: 0.875rem;
+  color: var(--maatlog-color-muted, #4a5568);
+}
+
+.maatlog-author-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--maatlog-space-xs, 0.25rem);
+}
+
+.maatlog-author-summary-card + .maatlog-author-summary-card {
+  margin-top: var(--maatlog-space-md, 1rem);
+}
+
+.maatlog-author-summary-name,
+.maatlog-author-summary-bio {
+  margin: 0;
+}
+
+.maatlog-author-summary-name {
+  font-weight: 600;
+}
+
+.maatlog-author-summary-bio {
+  font-size: 0.875rem;
+  color: var(--maatlog-color-muted, #4a5568);
+}
+
+.maatlog-author-summary-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--maatlog-author-avatar-size, 3.5rem);
+  height: var(--maatlog-author-avatar-size, 3.5rem);
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--maatlog-color-surface, #fff);
+}
+
+.maatlog-author-summary-avatar-image {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.maatlog-author-summary-avatar-initials {
+  font-weight: 600;
+  color: var(--maatlog-color-muted, #4a5568);
 }
 
 .maatlog-toc-posts li {

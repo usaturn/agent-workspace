@@ -244,22 +244,22 @@ def test_default_wide_layout_gives_spare_width_to_main(
     assert "max-width: none;" in rule
 
 
-def test_default_toc_state_adds_a_right_track_without_capping_main(
+def test_default_rail_state_adds_a_right_track_without_capping_main(
     make_project: ProjectFactory,
 ) -> None:
     css = _stylesheet(make_project, "maatlog-default")
     base = _css_rule(css, ".maatlog-layout")
-    with_toc = _css_rule(css, ".maatlog-layout-has-toc")
+    with_rail = _css_rule(css, ".maatlog-layout-has-rail")
     base_columns = "grid-template-columns:minmax(0,var(--maatlog-nav-width,15rem))minmax(0,1fr);"
-    toc_columns = (
+    rail_columns = (
         "grid-template-columns:minmax(0,var(--maatlog-nav-width,15rem))"
-        "minmax(0,1fr)minmax(0,var(--maatlog-toc-width,14rem));"
+        "minmax(0,1fr)minmax(0,var(--maatlog-rail-width,14rem));"
     )
 
     assert base_columns in _compact(base)
-    assert toc_columns in _compact(with_toc)
-    assert 'grid-template-areas: "nav main toc";' in _normalise(with_toc)
-    assert css.index(".maatlog-layout-has-toc {") > css.index(".maatlog-layout {")
+    assert rail_columns in _compact(with_rail)
+    assert 'grid-template-areas: "nav main rail";' in _normalise(with_rail)
+    assert css.index(".maatlog-layout-has-rail {") > css.index(".maatlog-layout {")
 
 
 def test_default_sizes_sidebars_to_their_tracks(
@@ -267,14 +267,26 @@ def test_default_sizes_sidebars_to_their_tracks(
 ) -> None:
     css = _stylesheet(make_project, "maatlog-default")
     nav = _css_rule(css, ".maatlog-nav")
-    toc = _css_rule(css, ".maatlog-toc")
+    rail = _css_rule(css, ".maatlog-right-rail")
 
     assert "box-sizing: border-box;" in nav
     assert "width: 100%;" in nav
     assert "max-width: var(--maatlog-nav-width, 15rem);" in nav
-    assert "box-sizing: border-box;" in toc
-    assert "width: 100%;" in toc
-    assert "max-width: var(--maatlog-toc-width, 14rem);" in toc
+    assert "box-sizing: border-box;" in rail
+    assert "width: 100%;" in rail
+    assert "max-width: var(--maatlog-rail-width, 14rem);" in rail
+
+
+def test_default_scrolls_the_toc_inside_a_sticky_rail(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rail = _css_rule(css, ".maatlog-right-rail")
+    toc = _css_rule(css, ".maatlog-toc")
+
+    assert "position: sticky" in rail
+    assert "flex-direction: column" in rail
+    assert "overflow-y: auto" in toc
+    # flex アイテムの既定 min-height: auto は内部スクロールを殺す。
+    assert "min-height: 0" in toc
 
 
 def test_default_makes_the_sidebars_sticky(make_project: ProjectFactory) -> None:
@@ -476,7 +488,7 @@ def test_default_search_input_uses_at_least_16px_font_to_avoid_ios_zoom(make_pro
 
 def test_default_sticky_sidebars_clear_the_banner(make_project: ProjectFactory) -> None:
     css = _stylesheet(make_project, "maatlog-default")
-    rule = _css_rules(css, ".maatlog-toc")[1]
+    rule = _css_rule(css, ".maatlog-right-rail")
 
     assert "top: var(--maatlog-sticky-top)" in rule
     assert _compact("calc(100vh - var(--maatlog-sticky-top) - var(--maatlog-space-md))") in _compact(rule)
@@ -1009,7 +1021,8 @@ def test_default_nav_links_recover_on_hover(make_project: ProjectFactory) -> Non
 def test_default_sidebars_use_a_thin_scrollbar(make_project: ProjectFactory) -> None:
     css = _stylesheet(make_project, "maatlog-default")
 
-    assert "scrollbar-width: thin" in _css_rule(css, ".maatlog-nav,\n.maatlog-toc")
+    assert "scrollbar-width: thin" in _css_rule(css, ".maatlog-nav")
+    assert "scrollbar-width: thin" in _css_rule(css, ".maatlog-toc")
 
 
 def test_default_sidebar_feed_links_have_no_bullets(make_project: ProjectFactory) -> None:
