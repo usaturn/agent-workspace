@@ -273,6 +273,12 @@ DIAGNOSTIC_CASES: dict[str, dict[str, Any]] = {
         "code": "maatlog.config.invalid",
         "field": "maatlog_page_size",
     },
+    "content-width-invalid": {
+        "files": {"index.rst": "Root\n====\n"},
+        "config": {"maatlog_content_width": "60rem; color: red"},
+        "code": "maatlog.config.invalid",
+        "field": "maatlog_content_width",
+    },
     "author-link-invalid": {
         "files": {"index.rst": "Root\n====\n"},
         "config": {"maatlog_author_profiles": {"alice": {"links": [{"type": "github", "url": "/alice"}]}}},
@@ -412,6 +418,7 @@ def test_fatal_diagnostic_has_location_field_and_expected(
         in {
             "html_baseurl",
             "maatlog_page_size",
+            "maatlog_content_width",
             "maatlog_author_profiles.alice.links[0].url",
             "SOURCE_DATE_EPOCH",
             "docname",

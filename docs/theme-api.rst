@@ -9,12 +9,12 @@ MaatLog のテーマは Sphinx の HTML テーマに小さな契約を加えた�
 API バージョン
 --------------
 
-Theme API の現在のバージョンは **1.14** です。
+Theme API の現在のバージョンは **1.15** です。
 ``api = "1.0"`` を宣言する ``inherits-base`` のテーマは
-引き続き受理されます。``standalone`` のテーマは ``api = "1.14"`` を宣言し、
+引き続き受理されます。``standalone`` のテーマは ``api = "1.15"`` を宣言し、
 1.12 追加分の必須テンプレートを自前で同梱する必要があります
 （詳細は下記「1.11 から 1.12 で追加された契約」を参照してください）。
-1.14 は任意契約だけを足すため、必須テンプレートと必須ブロックは 1.12 のままです
+1.13 から 1.15 は任意契約だけを足すため、必須テンプレートと必須ブロックは 1.12 のままです
 
 開発が安定するまでの間、Theme API の更新は下位互換しない破壊的変更です。
 新しいコアは、以前の ``api`` を宣言するテーマを受理し続けることを約束しません。
@@ -27,7 +27,7 @@ Theme API の現在のバージョンは **1.14** です。
 コアはメジャー ``1`` を実装するテーマを受け入れます。
 テーマがコアの提供するマイナー
 より高いバージョンを要求する場合、検証は失敗します。
-現在の 1.14 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 / 1.11 / 1.12 / 1.13 テーマを受理しますが、次の Theme API 更新が
+現在の 1.15 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 / 1.11 / 1.12 / 1.13 / 1.14 テーマを受理しますが、次の Theme API 更新が
 同じ約束を引き継ぐとは限りません
 
 1.0 から 1.1 で追加された任意の契約:
@@ -283,6 +283,30 @@ containing block がそこへ移るためです
 
 1.13 から 1.14 で追加された任意の契約:
 
+* **任意ブロック** — ``maatlog_config_style`` （ ``layout.html`` 、
+  ``extrahead`` の末尾。 ``conf.py`` 由来の ``:root`` カスタムプロパティを
+  1 つの ``<style>`` にまとめて出力します）
+* **任意キー** — ``maatlog.site.content_width``
+  （ ``maatlog_content_width`` の値。未設定のときは ``None`` です）
+
+``maatlog_config_style`` は ``<head>`` の中で ``css()`` より後に出ます。
+同一詳細度の ``:root`` 宣言はソース順で決まる為、
+テーマの ``static/maatlog.css`` とパレット CSS の両方を上書きできます。
+``maatlog-base`` を継承しないテーマは、このブロックを実装しない限り
+``maatlog_content_width`` と ``maatlog_top_image_title_font`` に対応しません。
+検証は落ちません
+
+``--maatlog-top-image-title-font`` の出力元は
+``maatlog/post.html`` の ``maatlog_head`` から
+``layout.html`` の ``maatlog_config_style`` へ移りました。
+``:root`` のトークンである為、記事ページだけでなく全ページ種別で出ます
+
+``--maatlog-content-width`` は ``conf.py`` の ``maatlog_content_width`` で
+上書きできます。テーマ側の既定値
+``clamp(42rem, 24rem + 16vw, 60rem)`` は変わっていません
+
+1.14 から 1.15 で追加された任意の契約:
+
 * **任意ブロック** — ``maatlog/post.html`` の ``maatlog_post_share``
 * **任意属性** — ``data-maatlog-component="share"``
 * **任意クラス** — ``.maatlog-share``
@@ -302,9 +326,9 @@ enhancer はこの 2 つをクラスで取得し、どちらかが欠けると�
 
 1.0 から 1.11 までの必須テンプレートと必須ブロックは変わっていませんでした。
 ``implementation = "inherits-base"`` のテーマは、宣言する API が ``"1.0"`` から
-``"1.14"`` のどれでも引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
+``"1.15"`` のどれでも引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
 1.12 追加分の必須テンプレート／ブロックを取得するため）。
-``implementation = "standalone"`` のテーマは ``api = "1.14"`` を宣言し、1.12 追加分の
+``implementation = "standalone"`` のテーマは ``api = "1.15"`` を宣言し、1.12 追加分の
 必須テンプレートと必須ブロックを自前で持つ必要があります
 （``"1.11"`` 以下のままでは ``template-missing`` / ``block-missing`` で落ちます）。
 ただし
@@ -562,7 +586,7 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
 
 ::
 
-    maatlog.api_version   # "1.14"
+    maatlog.api_version   # "1.15"
     maatlog.version       # MaatLog ディストリビューションのバージョン（例 "0.1.0"）
     maatlog.page_kind     # "post" | "archive" | "home" | "normal" | "profile"
     maatlog.post          # PostView | None
@@ -576,10 +600,11 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
     maatlog.site          # SiteView
 
 **SiteView** のフィールド: ``title``、 ``tagline``、 ``archive_url``、
-``top_image_title_font``。
+``top_image_title_font``、 ``content_width``。
 ``archive_url`` はそのページからアーカイブルート 1 ページ目への相対 URL です。
 ``top_image_title_font`` は ``maatlog_top_image_title_font`` の値で、未設定なら
-``None`` です
+``None`` です。
+``content_width`` は ``maatlog_content_width`` の値で、未設定なら ``None`` です
 
 **PostView** のフィールド: ``title``、 ``slug``、 ``docname``、 ``page_url``、
 ``canonical_url``、 ``external_url``、 ``published_at``、 ``expires_at``、
@@ -858,6 +883,9 @@ CSS カスタムプロパティ
   公式テーマはこのプロパティを ``max-width`` に使います。
   プロフィールページは ``page_kind="profile"`` のため TOC 列を出さず 2 カラムになり、
   TOC 付き投稿ページ（3 カラム）より本文領域が広くなります
+
+``--maatlog-content-width`` は ``conf.py`` の ``maatlog_content_width`` で
+サイト単位に上書きできます。 :doc:`configuration` を参照してください
 
 テーマは使用箇所でフォールバックを用意するべきです。
 名前付きプロパティの意味は、

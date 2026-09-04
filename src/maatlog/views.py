@@ -53,6 +53,7 @@ class SiteView:
     tagline: str | None
     archive_url: str
     top_image_title_font: str | None = None
+    content_width: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
