@@ -111,7 +111,7 @@ def test_core_is_compatible_with_equal_or_lower_minor() -> None:
 
 
 def test_core_theme_api_is_the_current_contract_version() -> None:
-    assert CORE_THEME_API == ThemeApiVersion(major=1, minor=13)
+    assert CORE_THEME_API == ThemeApiVersion(major=1, minor=14)
 
 
 def test_load_maatlog_section_reads_toml() -> None:
@@ -180,7 +180,7 @@ def test_required_contract_constants() -> None:
 
 
 def test_core_theme_api_renders_as_a_dotted_string() -> None:
-    assert str(CORE_THEME_API) == "1.13"
+    assert str(CORE_THEME_API) == "1.14"
 
 
 def test_older_theme_api_versions_stay_compatible() -> None:
@@ -227,6 +227,12 @@ def test_required_contract_is_unchanged_by_one_five() -> None:
         "maatlog_pagination",
         "maatlog_sidebar",
     )
+
+
+def test_config_style_block_is_optional() -> None:
+    """maatlog_config_style は任意契約。standalone テーマの検証を落とさない。"""
+    assert "maatlog_config_style" not in REQUIRED_BLOCKS
+    assert len(REQUIRED_BLOCKS) == 9
 
 
 def test_manifest_without_palettes_is_palette_unaware() -> None:
