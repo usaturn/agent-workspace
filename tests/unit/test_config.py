@@ -273,3 +273,44 @@ def test_config_accepts_full_author_profile() -> None:
     assert profile.interests == ("Python",)
     assert profile.featured_posts == ("one",)
     assert profile.about_docname == "authors/alice"
+
+
+def test_default_author_accepts_a_lowercase_author_id() -> None:
+    config = MaatlogConfig.from_values(
+        {"maatlog_authors": {"alice": "Alice"}, "maatlog_default_author": "alice"}
+    )
+
+    assert config.default_author == "alice"
+
+
+def test_default_author_defaults_to_none() -> None:
+    assert MaatlogConfig.from_values({}).default_author is None
+
+
+@pytest.mark.parametrize("value", ["Alice", "", " ", 1, ["alice"]])
+def test_default_author_rejects_a_malformed_value(value: object) -> None:
+    with pytest.raises(MaatlogBuildError) as excinfo:
+        MaatlogConfig.from_values({"maatlog_default_author": value})
+
+    assert [item.code for item in excinfo.value.diagnostics] == ["maatlog.config.invalid"]
+    assert excinfo.value.diagnostics[0].field == "maatlog_default_author"
+
+
+def test_default_author_must_exist_in_maatlog_authors() -> None:
+    with pytest.raises(MaatlogBuildError) as excinfo:
+        MaatlogConfig.from_values(
+            {"maatlog_authors": {"alice": "Alice"}, "maatlog_default_author": "carol"}
+        )
+
+    diagnostic = excinfo.value.diagnostics[0]
+    assert diagnostic.code == "maatlog.config.invalid"
+    assert diagnostic.field == "maatlog_default_author"
+    assert diagnostic.expected == "an author id present in maatlog_authors"
+
+
+def test_default_author_is_not_checked_when_authors_are_dynamic() -> None:
+    # maatlog_authors が None のとき author id は投稿から登録されるため、
+    # 静的な集合が無く、存在検査はできない。
+    config = MaatlogConfig.from_values({"maatlog_default_author": "carol"})
+
+    assert config.default_author == "carol"

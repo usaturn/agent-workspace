@@ -28,6 +28,7 @@ CONFIG_VALUES = {
     "maatlog_categories": (None, "env"),
     "maatlog_authors": (None, "env"),
     "maatlog_author_profiles": (None, "env"),
+    "maatlog_default_author": (None, "env"),
     "maatlog_archive_docname": ("blog", "env"),
     "maatlog_page_size": (10, "env"),
     "maatlog_tagline": (None, "html"),
@@ -62,6 +63,7 @@ class MaatlogConfig(BaseModel):
     categories: Mapping[str, str] | None
     authors: Mapping[str, str] | None
     author_profiles: Mapping[str, AuthorProfile] | None
+    default_author: str | None
     archive_docname: str
     page_size: int
     tagline: str | None
@@ -100,6 +102,9 @@ class MaatlogConfig(BaseModel):
         categories = _validate_taxonomy_mapping("maatlog_categories", resolved["maatlog_categories"], diagnostics)
         authors = _validate_taxonomy_mapping("maatlog_authors", resolved["maatlog_authors"], diagnostics)
         author_profiles = _validate_author_profiles(resolved["maatlog_author_profiles"], diagnostics)
+        default_author = _validate_default_author(
+            resolved["maatlog_default_author"], authors=resolved["maatlog_authors"], diagnostics=diagnostics
+        )
         archive_docname = _validate_docname(
             "maatlog_archive_docname", resolved["maatlog_archive_docname"], diagnostics
         )
@@ -131,6 +136,7 @@ class MaatlogConfig(BaseModel):
             categories=categories,
             authors=authors,
             author_profiles=author_profiles,
+            default_author=default_author,
             archive_docname=archive_docname,
             page_size=page_size,
             tagline=tagline,
@@ -221,6 +227,26 @@ def _validate_author_profiles(value: Any, diagnostics: list[Diagnostic]) -> Mapp
     if not is_valid:
         return None
     return MappingProxyType(validated)
+
+
+def _validate_default_author(value: Any, *, authors: Any, diagnostics: list[Diagnostic]) -> str | None:
+    """Validate ``maatlog_default_author``.
+
+    ``maatlog_authors`` との突き合わせは両方が設定値なので、domain も env も要らず
+    ``config-inited`` の時点で判定できる。ただし ``maatlog_authors`` が ``None`` の
+    ときは author id が投稿から動的に登録されるため、照合できる静的な集合が無い。
+    ``resolve_profiles()`` の ``profile-unknown`` 判定と同じ理由で検査を省く。
+    """
+    field = "maatlog_default_author"
+    if value is None:
+        return None
+    if not isinstance(value, str) or TAXONOMY_KEY_PATTERN.fullmatch(value) is None:
+        _invalid(diagnostics, field, value, "a lowercase author id")
+        return None
+    if isinstance(authors, Mapping) and value not in authors:
+        _invalid(diagnostics, field, value, "an author id present in maatlog_authors")
+        return None
+    return value
 
 
 def _validate_docname(field: str, value: Any, diagnostics: list[Diagnostic]) -> str | None:
