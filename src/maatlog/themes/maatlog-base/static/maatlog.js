@@ -938,6 +938,12 @@
 
     let visible = 0;
     for (const card of list.querySelectorAll(".maatlog-post-card")) {
+      // ホーム本文の maatlog:post-list はキュレーションであってアーカイブの
+      // 母集団ではない。home.html はユーザ本文を .maatlog-post-list の内側に
+      // 置くため、印を見て明示的に外す。
+      if (card.closest('[data-maatlog-component="post-list"]') !== null) {
+        continue;
+      }
       const ok =
         matchesFilterAxis(selected.tag, card.getAttribute("data-maatlog-tags")) &&
         matchesFilterAxis(selected.category, card.getAttribute("data-maatlog-categories")) &&

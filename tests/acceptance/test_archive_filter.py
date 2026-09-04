@@ -221,3 +221,79 @@ def test_content_added_reapplies_active_filter(site: AcceptanceSite, theme: str)
                 assert not _card_invisible(page, "sphinx-only")
         finally:
             browser.close()
+
+
+# Carries a tag no other fixture post has, so a filter on ``sphinx`` never matches it.
+CURATED_POST: dict[str, str] = {
+    "posts/curated-pick.rst": (
+        ":maatlog-post: true\n"
+        ":maatlog-slug: curated-pick\n"
+        ":maatlog-published-at: 2026-08-05T00:00:00Z\n"
+        ":maatlog-tags: curated\n"
+        ":maatlog-categories: ops\n"
+        ":maatlog-authors: bob\n"
+        "\n"
+        "Curated Pick\n"
+        "============\n"
+        "\n"
+        "Body.\n"
+    ),
+}
+
+CURATED_HOME = (
+    "# MaatLog Acceptance Blog\n"
+    "\n"
+    "Intro.\n"
+    "\n"
+    "```{maatlog:post-list}\n"
+    ":tags: curated\n"
+    ":limit: 1\n"
+    "```\n"
+)
+
+
+def _curated_card_display(page: Page) -> str:
+    return page.evaluate(
+        """() => {
+            const card = document.querySelector('[data-maatlog-component="post-list"] .maatlog-post-card');
+            return card === null ? "missing" : getComputedStyle(card).display;
+        }"""
+    )
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_curated_post_list_survives_archive_filter(site: AcceptanceSite, theme: str) -> None:
+    """A ``maatlog:post-list`` in the home body is not archive population.
+
+    ``home.html`` renders the user body inside ``.maatlog-post-list``, so a
+    curated list nests under the archive's own list. Curated cards are placed
+    with a different intent and must not answer to the archive chips.
+    """
+    result = site.build(
+        "html",
+        theme=theme,
+        extra_files={**FIXTURE_POSTS, **CURATED_POST, "home.md": CURATED_HOME},
+        config_overrides={
+            **EXTRA_CONFIG,
+            "maatlog_tags": {**EXTRA_CONFIG["maatlog_tags"], "curated": "Curated"},
+        },
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_page()
+            with serve_directory(result.outdir) as base_url:
+                page.goto(f"{base_url}home.html", wait_until="load")
+                page.wait_for_timeout(200)
+
+                assert _curated_card_display(page) != "missing"
+                assert _curated_card_display(page) != "none"
+
+                # ``curated-pick`` carries no ``sphinx`` tag, so the archive copy hides.
+                page.click('[data-maatlog-filter-axis="tag"] [data-maatlog-filter-value="sphinx"]')
+                page.wait_for_timeout(200)
+
+                assert _curated_card_display(page) != "none"
+        finally:
+            browser.close()
