@@ -9,7 +9,7 @@ MaatLog のテーマは Sphinx の HTML テーマに小さな契約を加えた�
 API バージョン
 --------------
 
-Theme API の現在のバージョンは **1.9** です。
+Theme API の現在のバージョンは **1.10** です。
 ``api = "1.0"`` を宣言するテーマは
 引き続き受理されます
 
@@ -24,7 +24,7 @@ Theme API の現在のバージョンは **1.9** です。
 コアはメジャー ``1`` を実装するテーマを受け入れます。
 テーマがコアの提供するマイナー
 より高いバージョンを要求する場合、検証は失敗します。
-現在の 1.9 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 テーマを受理しますが、次の Theme API 更新が
+現在の 1.10 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 テーマを受理しますが、次の Theme API 更新が
 同じ約束を引き継ぐとは限りません
 
 1.0 から 1.1 で追加された任意の契約:
@@ -179,9 +179,36 @@ Theme API の現在のバージョンは **1.9** です。
 ``maatlog.post.top_image_url`` があるとき ``<h1>`` に
 ``maatlog-visually-hidden`` を付け、タイトルをオーバーレイ側で描画します
 
+1.9 から 1.10 で追加された任意の契約:
+
+* **任意ブロック** — ``maatlog_archive_filter`` （ ``maatlog/archive.html`` 、
+  アーカイブの絞り込みツールバー）
+* **任意 Jinja フィルタ** — ``maatlog_json`` （値を HTML 属性へ埋められる
+  ``ensure_ascii=True`` の JSON にします）
+* **任意キー** — post-card の ``data-maatlog-tags`` /
+  ``data-maatlog-categories`` / ``data-maatlog-authors``
+  （分類 ID の JSON 配列です。表示ラベルではありません）
+* **任意クラス** — ``maatlog-archive-filter``、 ``maatlog-filter-groups``、
+  ``maatlog-filter-group``、 ``maatlog-filter-label``、
+  ``maatlog-filter-options``、 ``maatlog-filter-chip``、
+  ``maatlog-filter-actions``、 ``maatlog-filter-reset``、
+  ``maatlog-archive-empty-filtered``
+
+``maatlog_archive_filter`` の母集団は **そのページのカード** です。
+チップは ``maatlog.posts`` に実在する分類 ID だけを描画します。
+サイト全体の分類を出すと、ページ送りの 2 ページ目以降で
+「投稿は実在するのに該当なし」と誤って表示されるためです。
+サイト全体の分類ブラウズはタクソノミサイドバーと分類アーカイブが担います
+
+絞り込みは JavaScript でのみ動きます。
+``maatlog-base`` は ``.maatlog-archive-filter`` を既定で ``display: none`` にし、
+テーマ runtime が付ける ``.maatlog-js`` で開きます。
+0 件メッセージ ``.maatlog-archive-empty-filtered`` は ``role="status"`` を
+持ちます。チップ操作は URL 遷移もフォーカス移動も伴わないためです
+
 必須テンプレートと必須ブロックは 1.0 から変わっていません。
 ``api = "1.0"``、
-``api = "1.1"``、 ``api = "1.2"``、 ``api = "1.3"``、 ``api = "1.4"``、 ``api = "1.5"``、 ``api = "1.6"``、 ``api = "1.7"``、 ``api = "1.8"``、 ``api = "1.9"`` を宣言するテーマは引き続き検証を通ります。
+``api = "1.1"``、 ``api = "1.2"``、 ``api = "1.3"``、 ``api = "1.4"``、 ``api = "1.5"``、 ``api = "1.6"``、 ``api = "1.7"``、 ``api = "1.8"``、 ``api = "1.9"``、 ``api = "1.10"`` を宣言するテーマは引き続き検証を通ります。
 ただし
 ``implementation = "inherits-base"`` のテーマは、宣言する API に関わらず
 ``maatlog-base`` の新しいページ外枠・配色トークン・テーマ JavaScript を継承します。
@@ -420,6 +447,7 @@ Theme API 1.2 から、 ``maatlog/components/sidebar.html`` の出力はレイ�
 テーマが実装しなくても検証は通ります
 
 * ``maatlog_home_intro`` — ホームでユーザ本文 ``{{ body }}`` を出します
+* ``maatlog_archive_filter`` — アーカイブの絞り込みツールバーを出します
 
 コンテキスト名前空間
 --------------------
@@ -430,7 +458,7 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
 
 ::
 
-    maatlog.api_version   # "1.9"
+    maatlog.api_version   # "1.10"
     maatlog.version       # MaatLog ディストリビューションのバージョン（例 "0.1.0"）
     maatlog.page_kind     # "post" | "archive" | "home" | "normal"
     maatlog.post          # PostView | None

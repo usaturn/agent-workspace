@@ -859,6 +859,163 @@
     apply: enhanceNewBadge,
   });
 
+  // ---------------------------------------------------------------------------
+  // Archive filter — Issue #60
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Parse a JSON id array from a data attribute.
+   *
+   * @param {string | null} raw
+   * @returns {string[]}
+   */
+  function parseTaxonomyIds(raw) {
+    if (raw === null || raw === "") {
+      return [];
+    }
+    try {
+      const value = JSON.parse(raw);
+      if (!Array.isArray(value)) {
+        return [];
+      }
+      return value.filter((item) => typeof item === "string");
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Same-axis OR: any selected id matching the card passes. Empty selection passes.
+   *
+   * @param {string[]} selected
+   * @param {string | null} raw
+   * @returns {boolean}
+   */
+  function matchesFilterAxis(selected, raw) {
+    if (selected.length === 0) {
+      return true;
+    }
+    const cardIds = parseTaxonomyIds(raw);
+    return selected.some((id) => cardIds.includes(id));
+  }
+
+  /**
+   * @param {Element} group
+   * @returns {string[]}
+   */
+  function activeFilterIds(group) {
+    /** @type {string[]} */
+    const ids = [];
+    for (const chip of group.querySelectorAll("[data-maatlog-filter-value].is-active")) {
+      const value = chip.getAttribute("data-maatlog-filter-value");
+      if (value !== null) {
+        ids.push(value);
+      }
+    }
+    return ids;
+  }
+
+  /**
+   * Apply the current chip state to every post card under *archive*.
+   *
+   * @param {Element} archive
+   * @returns {void}
+   */
+  function applyArchiveFilter(archive) {
+    const toolbar = archive.querySelector('[data-maatlog-component="archive-filter"]');
+    const list = archive.querySelector(".maatlog-post-list");
+    if (toolbar === null || list === null) {
+      return;
+    }
+    const empty = toolbar.querySelector(".maatlog-archive-empty-filtered");
+
+    /** @type {{ tag: string[], category: string[], author: string[] }} */
+    const selected = { tag: [], category: [], author: [] };
+    for (const group of toolbar.querySelectorAll("[data-maatlog-filter-axis]")) {
+      const axis = group.getAttribute("data-maatlog-filter-axis");
+      if (axis === "tag" || axis === "category" || axis === "author") {
+        selected[axis] = activeFilterIds(group);
+      }
+    }
+
+    let visible = 0;
+    for (const card of list.querySelectorAll(".maatlog-post-card")) {
+      // ホーム本文の maatlog:post-list はキュレーションであってアーカイブの
+      // 母集団ではない。home.html はユーザ本文を .maatlog-post-list の内側に
+      // 置くため、印を見て明示的に外す。
+      if (card.closest('[data-maatlog-component="post-list"]') !== null) {
+        if (card instanceof HTMLElement && !card.hidden) {
+          visible += 1;
+        }
+        continue;
+      }
+      const ok =
+        matchesFilterAxis(selected.tag, card.getAttribute("data-maatlog-tags")) &&
+        matchesFilterAxis(selected.category, card.getAttribute("data-maatlog-categories")) &&
+        matchesFilterAxis(selected.author, card.getAttribute("data-maatlog-authors"));
+      if (card instanceof HTMLElement) {
+        card.hidden = !ok;
+      }
+      if (ok) {
+        visible += 1;
+      }
+    }
+
+    const active = selected.tag.length > 0 || selected.category.length > 0 || selected.author.length > 0;
+    if (empty instanceof HTMLElement) {
+      empty.hidden = !(active && visible === 0);
+    }
+  }
+
+  /**
+   * Progressive enhancement: wire filter chips on an archive root.
+   *
+   * Re-applies when Infinite Scroll fires ``maatlog:content-added``.
+   *
+   * @param {Element} archive
+   * @returns {void}
+   */
+  function enhanceArchiveFilter(archive) {
+    const toolbar = archive.querySelector('[data-maatlog-component="archive-filter"]');
+    if (toolbar === null) {
+      return;
+    }
+
+    for (const chip of toolbar.querySelectorAll("[data-maatlog-filter-value]")) {
+      if (!(chip instanceof HTMLButtonElement)) {
+        continue;
+      }
+      chip.addEventListener("click", () => {
+        const next = !chip.classList.contains("is-active");
+        chip.classList.toggle("is-active", next);
+        chip.setAttribute("aria-pressed", String(next));
+        applyArchiveFilter(archive);
+      });
+    }
+
+    const reset = toolbar.querySelector("[data-maatlog-filter-reset]");
+    if (reset instanceof HTMLButtonElement) {
+      reset.addEventListener("click", () => {
+        for (const chip of toolbar.querySelectorAll("[data-maatlog-filter-value].is-active")) {
+          chip.classList.remove("is-active");
+          chip.setAttribute("aria-pressed", "false");
+        }
+        applyArchiveFilter(archive);
+      });
+    }
+
+    archive.addEventListener("maatlog:content-added", () => {
+      applyArchiveFilter(archive);
+    });
+
+    applyArchiveFilter(archive);
+  }
+
+  registerEnhancer("archive-filter", {
+    selector: '[data-maatlog-component="archive"]',
+    apply: enhanceArchiveFilter,
+  });
+
   document.documentElement.classList.add("maatlog-js");
   applyTheme(readStoredTheme());
 

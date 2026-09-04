@@ -10,6 +10,13 @@
    is written twice on purpose. Keep the two dark blocks identical — the
    contract test in tests/integration/test_theme_tokens.py enforces it. */
 
+/* UA スタイルシートの [hidden] は UA オリジンなので、display を宣言する author
+   ルール（カードの display: flex など）に必ず負ける。hidden 属性を使う
+   コンポーネントが増えても効き続けるよう、土台をここで一度だけ置く。 */
+[hidden] {
+  display: none !important;
+}
+
 /* Font family names are case-sensitive identifiers, not CSS keywords. */
 /* stylelint-disable value-keyword-case */
 :root {
@@ -535,6 +542,86 @@ section.maatlog-archive {
   text-transform: uppercase;
   vertical-align: middle;
   margin-bottom: var(--maatlog-space-xs, 0.25rem);
+}
+
+/* Archive filter — Issue #60 */
+.maatlog-archive-filter {
+  display: none;
+}
+
+.maatlog-js .maatlog-archive-filter {
+  display: block;
+  margin: 0 0 var(--maatlog-space-lg, 1.25rem);
+}
+
+.maatlog-filter-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--maatlog-space-md, 1rem);
+}
+
+.maatlog-filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--maatlog-space-sm, 0.5rem);
+}
+
+.maatlog-filter-label {
+  font-weight: 600;
+}
+
+.maatlog-filter-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.maatlog-filter-chip {
+  border: 1px solid var(--maatlog-color-border, #d5d9e0);
+  background: transparent;
+  border-radius: var(--maatlog-radius-pill, 9999px);
+  padding: 0.2rem 0.7rem;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+
+.maatlog-filter-chip.is-active,
+.maatlog-filter-chip[aria-pressed="true"] {
+  background: var(--maatlog-badge-background);
+  color: var(--maatlog-badge-text);
+  border-color: transparent;
+}
+
+.maatlog-filter-chip:focus-visible {
+  outline: 2px solid var(--maatlog-color-accent, #4f46e5);
+  outline-offset: 2px;
+}
+
+.maatlog-filter-actions {
+  margin-top: var(--maatlog-space-sm, 0.5rem);
+}
+
+.maatlog-filter-reset {
+  border: 0;
+  background: none;
+  cursor: pointer;
+  text-decoration: underline;
+  font: inherit;
+  color: inherit;
+  padding: 0;
+}
+
+.maatlog-filter-reset:focus-visible {
+  outline: 2px solid var(--maatlog-color-accent, #4f46e5);
+  outline-offset: 2px;
+}
+
+.maatlog-archive-empty-filtered {
+  margin: var(--maatlog-space-md, 1rem) 0 0;
+  color: var(--maatlog-color-muted, #6b7280);
+  font-style: italic;
 }
 
 .maatlog-post-card:hover,
