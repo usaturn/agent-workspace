@@ -581,10 +581,11 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
     maatlog.site          # SiteView
 
 **SiteView** のフィールド: ``title``、 ``tagline``、 ``archive_url``、
-``top_image_title_font``。
+``top_image_title_font``、 ``content_width``。
 ``archive_url`` はそのページからアーカイブルート 1 ページ目への相対 URL です。
 ``top_image_title_font`` は ``maatlog_top_image_title_font`` の値で、未設定なら
-``None`` です
+``None`` です。
+``content_width`` は ``maatlog_content_width`` の値で、未設定なら ``None`` です
 
 **PostView** のフィールド: ``title``、 ``slug``、 ``docname``、 ``page_url``、
 ``canonical_url``、 ``external_url``、 ``published_at``、 ``expires_at``、
