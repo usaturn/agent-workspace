@@ -77,7 +77,9 @@
     <div class="maatlog-filter-actions">
       <button type="button" class="maatlog-filter-reset" data-maatlog-filter-reset>Clear all</button>
     </div>
-    <p class="maatlog-archive-empty-filtered" hidden>No matching posts.</p>
+    {#- チップ操作は URL 遷移もフォーカス移動も伴わないので、0 件になったことは
+        ライブリージョンでしか伝わらない。 -#}
+    <p class="maatlog-archive-empty-filtered" role="status" hidden>No matching posts.</p>
   </section>
   {%- endif -%}
   {%- endblock maatlog_archive_filter -%}

@@ -137,3 +137,14 @@ def test_toolbar_chips_come_from_this_pages_population(make_project: ProjectFact
 
     assert page_two.select_one('[data-maatlog-filter-value="sphinx"]') is not None
     assert page_two.select_one('[data-maatlog-filter-value="data-analysis"]') is None
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_empty_message_is_a_live_region(make_project: ProjectFactory, theme: str) -> None:
+    """Filtering to zero results has no URL change and no focus move (WCAG 4.1.3)."""
+    result = make_project(files=FILTER_PROJECT, theme=theme, config=FILTER_CONFIG).build()
+    archive = result.html("blog.html")
+
+    empty = archive.select_one(".maatlog-archive-empty-filtered")
+    assert empty is not None
+    assert empty["role"] == "status"
