@@ -76,6 +76,7 @@ def test_empty_context_has_all_public_keys() -> None:
         "taxonomies",
         "site",
         "profile",
+        "author_summaries",
     )
     assert context.api_version == "1.12"
     assert context.site == SiteView(title="", tagline=None, archive_url="")
@@ -150,6 +151,7 @@ def test_as_template_mapping_preserves_public_key_order() -> None:
         "taxonomies",
         "site",
         "profile",
+        "author_summaries",
     )
 
 
@@ -379,3 +381,31 @@ def test_profile_view_survives_the_template_mapping() -> None:
     assert mapping["page_kind"] == "profile"
     assert mapping["profile"]["display_name"] == "Alice Anderson"
     assert mapping["profile"]["stats"]["post_count"] == 0
+
+
+def test_author_summary_view_exposes_its_public_fields() -> None:
+    from maatlog.views import AuthorSummaryView
+
+    view = AuthorSummaryView(
+        slug="alice",
+        display_name="Alice Anderson",
+        avatar_url=None,
+        initials="AA",
+        bio_short="Python developer.",
+        links=(),
+        profile_url="blog/author/alice.html",
+    )
+
+    assert tuple(asdict(view)) == (
+        "slug",
+        "display_name",
+        "avatar_url",
+        "initials",
+        "bio_short",
+        "links",
+        "profile_url",
+    )
+
+
+def test_empty_context_has_no_author_summaries() -> None:
+    assert empty_context().author_summaries == ()
