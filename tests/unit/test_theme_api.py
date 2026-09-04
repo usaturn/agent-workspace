@@ -232,7 +232,7 @@ def test_required_contract_is_unchanged_by_one_five() -> None:
 def test_config_style_block_is_optional() -> None:
     """maatlog_config_style は任意契約。standalone テーマの検証を落とさない。"""
     assert "maatlog_config_style" not in REQUIRED_BLOCKS
-    assert len(REQUIRED_BLOCKS) == 9
+    assert len(REQUIRED_BLOCKS) == 11
 
 
 def test_manifest_without_palettes_is_palette_unaware() -> None:
@@ -439,8 +439,8 @@ def test_core_theme_api_is_bumped_for_the_profile_contract() -> None:
 
 
 def test_core_theme_api_is_bumped_for_the_back_to_top_contract() -> None:
-    # Issue #61 の Back to Top は 1.13 の任意契約。
-    assert (CORE_THEME_API.major, CORE_THEME_API.minor) == (1, 13)
+    # Issue #61 の Back to Top は 1.13 の任意契約。本機能（1.14）がそれを包含する。
+    assert (CORE_THEME_API.major, CORE_THEME_API.minor) >= (1, 13)
 
 
 def test_profile_templates_are_required() -> None:
