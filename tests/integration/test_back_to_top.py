@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from conftest import HtmlPage, ProjectFactory
 
@@ -50,3 +52,49 @@ def test_button_sits_outside_the_layout_element(make_project: ProjectFactory, th
     page = _html(make_project, theme)
 
     assert page.select_one('[data-maatlog-component="layout"] .maatlog-back-to-top') is None
+
+
+def _css(make_project: ProjectFactory, theme: str) -> str:
+    return (
+        make_project(files=BACK_TO_TOP_PROJECT, theme=theme)
+        .build()
+        .asset("_static/maatlog.css")
+        .read_text(encoding="utf-8")
+    )
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_css_pins_the_button_to_the_lower_fixed_ui_band(make_project: ProjectFactory, theme: str) -> None:
+    css = _css(make_project, theme)
+
+    assert "--maatlog-z-back-to-top: 30;" in css
+    assert "--maatlog-back-to-top-size:" in css
+    assert ".maatlog-back-to-top {" in css
+    assert "z-index: var(--maatlog-z-back-to-top, 30);" in css
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_css_keeps_the_button_clear_of_device_safe_areas(make_project: ProjectFactory, theme: str) -> None:
+    css = _css(make_project, theme)
+
+    assert "env(safe-area-inset-bottom, 0px)" in css
+    assert "env(safe-area-inset-right, 0px)" in css
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_css_hides_the_button_while_the_mobile_drawer_is_open(make_project: ProjectFactory, theme: str) -> None:
+    # ドロワー展開中はページがスクロールできないうえ、backdrop と重なる。
+    css = _css(make_project, theme)
+
+    assert "html.maatlog-sidebar-open .maatlog-back-to-top" in css
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_back_to_top_layer_stays_below_the_sidebar_band(make_project: ProjectFactory, theme: str) -> None:
+    css = _css(make_project, theme)
+    back_to_top = re.search(r"--maatlog-z-back-to-top:\s*(\d+);", css)
+    backdrop = re.search(r"--maatlog-z-sidebar-backdrop:\s*(\d+);", css)
+
+    assert back_to_top is not None
+    assert backdrop is not None
+    assert int(back_to_top.group(1)) < int(backdrop.group(1))
