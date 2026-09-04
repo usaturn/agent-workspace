@@ -157,3 +157,58 @@ def test_tag_archive_summarises_the_default_author(make_project: ProjectFactory)
     contexts = {name: context for name, context, _ in collect_archive_pages(result.app)}
 
     assert [item["slug"] for item in contexts["blog"]["maatlog"]["author_summaries"]] == ["alice"]
+
+
+def _render_summary(result: Any, summaries: list[dict[str, Any]], page_kind: str = "post") -> str:
+    """author-summary.html を単体でレンダリングする。"""
+    templates = result.app.builder.templates
+    template = templates.environment.get_template("maatlog/components/author-summary.html")
+    return template.render(maatlog={"author_summaries": summaries, "page_kind": page_kind}, _=lambda text: text)
+
+
+def _summary_dict(slug: str, **overrides: Any) -> dict[str, Any]:
+    base = {
+        "slug": slug,
+        "display_name": slug.title(),
+        "avatar_url": None,
+        "initials": slug[0].upper(),
+        "bio_short": None,
+        "links": [],
+        "profile_url": f"blog/author/{slug}.html",
+    }
+    base.update(overrides)
+    return base
+
+
+def test_author_summary_renders_nothing_without_summaries(make_project: ProjectFactory) -> None:
+    result = make_project(files=RAIL_PROJECT, theme="maatlog-default", config=RAIL_CONFIG).build()
+
+    assert _render_summary(result, []).strip() == ""
+
+
+def test_author_summary_shows_at_most_two_authors_inline(make_project: ProjectFactory) -> None:
+    from conftest import HtmlPage
+
+    result = make_project(files=RAIL_PROJECT, theme="maatlog-default", config=RAIL_CONFIG).build()
+    html = _render_summary(result, [_summary_dict(name) for name in ("a", "b", "c", "d")])
+    page = HtmlPage(html)
+    inline_html, _, _ = html.partition("<details")
+
+    assert inline_html.count('class="maatlog-author-summary-card"') == 2
+    assert len(page.select(".maatlog-author-summary-more .maatlog-author-summary-card")) == 2
+    assert "+2 authors" in html
+
+
+def test_author_summary_uses_initials_without_an_avatar(make_project: ProjectFactory) -> None:
+    result = make_project(files=RAIL_PROJECT, theme="maatlog-default", config=RAIL_CONFIG).build()
+    html = _render_summary(result, [_summary_dict("alice")])
+
+    assert '<span class="maatlog-author-summary-avatar-initials" aria-hidden="true">A</span>' in html
+    assert "maatlog-author-summary-avatar-image" not in html
+
+
+def test_author_summary_omits_the_profile_link_without_a_url(make_project: ProjectFactory) -> None:
+    result = make_project(files=RAIL_PROJECT, theme="maatlog-default", config=RAIL_CONFIG).build()
+    html = _render_summary(result, [_summary_dict("alice", profile_url="")])
+
+    assert "maatlog-author-summary-profile-link" not in html
