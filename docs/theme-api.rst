@@ -458,9 +458,9 @@ Theme API 1.2 から、 ``maatlog/components/sidebar.html`` の出力はレイ�
     {%- set maatlog_has_toc = True -%}
 
     {%- block maatlog_right_rail -%}
-    <aside class="maatlog-right-rail" data-maatlog-component="right-rail">
+    <div class="maatlog-right-rail" data-maatlog-component="right-rail">
       <p>On this page</p>
-    </aside>
+    </div>
     {%- endblock maatlog_right_rail -%}
 
 ``maatlog_has_toc`` を ``False`` にした場合も、親はその値を上書きしません
