@@ -331,3 +331,22 @@ def test_profile_sections_are_absent_from_page_two(make_project: ProjectFactory)
     assert page_one.select_one(".maatlog-profile-header") is not None
     assert page_two.select_one(".maatlog-profile-header") is None
     assert page_two.select_one(".maatlog-archive") is not None
+
+
+def test_about_document_canonical_points_at_the_profile_page(make_project: ProjectFactory) -> None:
+    result = make_project(files=FULL_FILES, config=FULL_CONFIG).build()
+
+    canonical = result.html("authors/alice.html").select_one("link[rel='canonical']")
+
+    assert canonical is not None
+    assert canonical["href"] == "https://example.test/blog/author/alice.html"
+
+
+def test_about_document_without_a_baseurl_has_no_canonical(make_project: ProjectFactory) -> None:
+    """feeds を切らないと html_baseurl 必須の検証で先に落ちるため、併せて無効化する。"""
+    result = make_project(
+        files=FULL_FILES,
+        config={**FULL_CONFIG, "html_baseurl": "", "maatlog_generate_feeds": False},
+    ).build()
+
+    assert result.html("authors/alice.html").select_one("link[rel='canonical']") is None

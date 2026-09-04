@@ -59,6 +59,7 @@ from .profiles import (
     ResolvedProfiles,
     build_profile_view,
     mark_about_documents_orphan,
+    profile_docname,
     register_avatars,
     resolve_profiles,
 )
@@ -277,6 +278,8 @@ def inject_maatlog_page_context(
             once=True,
         )
 
+    _apply_about_canonical(app, pagename, config, context)
+
     post = posts.get(pagename)
 
     if post is None:
@@ -492,6 +495,27 @@ def _archive_discovery_feeds(
         taxonomy_id=taxonomy_id,
         label=label,
     )
+
+
+def _apply_about_canonical(
+    app: Sphinx, pagename: str, config: MaatlogConfig, context: dict[str, Any]
+) -> None:
+    """Point an About document's canonical URL at the profile page that embeds it.
+
+    The same text is reachable from the About document's own URL and from the
+    profile page. Consolidating on the profile page keeps the canonical honest
+    without excluding the source document from the build.
+
+    No-op without a resolved ``html_baseurl``: a relative canonical is invalid,
+    and Sphinx itself emits none in that case.
+    """
+    profiles = config.author_profiles
+    if not profiles or resolved_baseurl(app) is None:
+        return
+    for author_id, profile in profiles.items():
+        if profile.about_docname == pagename:
+            context["pageurl"] = absolute_doc_url(app, profile_docname(config.archive_docname, author_id))
+            return
 
 
 def _site_view(app: Sphinx, pagename: str, config: MaatlogConfig) -> SiteView:
