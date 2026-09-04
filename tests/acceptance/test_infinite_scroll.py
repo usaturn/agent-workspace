@@ -31,7 +31,7 @@ def _tall_excerpt(repeat: int = 16) -> str:
 
 TALL_EXCERPT = _tall_excerpt()
 
-# 4 本足して公開記事を 6 本にする。page_size=1 なので blog.html + page/2..6 の 6 ページ。
+# 4 本足して公開記事を 7 本にする。page_size=1 なので blog.html + page/2..7 の 7 ページ。
 # 既存の 2 記事 (rst-post / md-post) もこのアーカイブの 1, 2 ページ目に乗るため、
 # 同じパスへの上書きでタテに長くする（本文ではなく excerpt を伸ばす。上記docstring参照）。
 EXTRA_POSTS: dict[str, str] = {

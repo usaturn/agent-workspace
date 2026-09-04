@@ -30,3 +30,4 @@ Cross-references
    api
    posts/rst-post
    posts/md-post
+   posts/three-authors
