@@ -10,6 +10,7 @@ from maatlog.urls import (
     absolutize_fragment_urls,
     absolutize_url,
     is_external_link_url,
+    is_relative_docname,
     post_urls,
     redact_url,
     validate_baseurl,
@@ -219,3 +220,19 @@ def test_is_external_link_url_accepts_absolute_http_urls(url: str) -> None:
 )
 def test_is_external_link_url_rejects_non_http_urls(url: str) -> None:
     assert is_external_link_url(url) is False
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["blog", "authors/alice", "a/b/c", "alice.profile"],
+)
+def test_is_relative_docname_accepts_relative_document_names(value: str) -> None:
+    assert is_relative_docname(value) is True
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "/blog", "blog/", "blog//alice", "./alice", "../alice", "blog/../alice", 123, None],
+)
+def test_is_relative_docname_rejects_everything_else(value: object) -> None:
+    assert is_relative_docname(value) is False
