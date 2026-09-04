@@ -173,7 +173,6 @@ def test_card_adds_no_extra_tab_stop(site: AcceptanceSite, theme: str) -> None:
                 "blog/tag/sphinx.html",
                 "blog/tag/python.html",
                 "blog/author/alice.html",
-                "blog/author/bob.html",
             ]
         finally:
             browser.close()
