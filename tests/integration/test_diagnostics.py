@@ -52,6 +52,7 @@ FATAL_CODE_INVENTORY: frozenset[str] = frozenset(
         "maatlog.metadata.value",
         "maatlog.metadata.without-post",
         "maatlog.metadata.combination",
+        "maatlog.metadata.myst-only",
         "maatlog.slug.invalid",
         "maatlog.slug.duplicate",
         "maatlog.taxonomy.undefined",
@@ -209,6 +210,14 @@ DIAGNOSTIC_CASES: dict[str, dict[str, Any]] = {
         },
         "code": "maatlog.metadata.without-post",
         "field": "maatlog-slug",
+    },
+    "myst-only-key-in-rst": {
+        "files": {
+            "post.rst": _post_rst(extra_fields=":maatlog-top-image: hero.png"),
+            "hero.png": b"png",
+        },
+        "code": "maatlog.metadata.myst-only",
+        "field": "maatlog-top-image",
     },
     "external-without-excerpt": {
         "files": {

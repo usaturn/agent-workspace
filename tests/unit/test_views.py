@@ -74,7 +74,7 @@ def test_empty_context_has_all_public_keys() -> None:
         "taxonomies",
         "site",
     )
-    assert context.api_version == "1.8"
+    assert context.api_version == "1.9"
     assert context.site == SiteView(title="", tagline=None, archive_url="")
 
 
@@ -89,7 +89,7 @@ def test_context_exposes_the_maatlog_distribution_version() -> None:
 
 def test_empty_context_defaults() -> None:
     context = empty_context()
-    assert context.api_version == "1.8"
+    assert context.api_version == "1.9"
     assert context.page_kind == "normal"
     assert context.post is None
     assert context.posts == ()
@@ -127,7 +127,7 @@ def test_build_post_context_sets_page_kind(post: PostFactory) -> None:
     assert context.post.page_url == "hello.html"
     assert context.post.body_html == "<p>x</p>"
     mapping = as_template_mapping(context)
-    assert mapping["api_version"] == "1.8"
+    assert mapping["api_version"] == "1.9"
     assert mapping["page_kind"] == "post"
     assert mapping["post"]["body_html"] == "<p>x</p>"
 
@@ -277,7 +277,7 @@ def test_normal_page_context_keeps_page_kind_normal() -> None:
     context = normal_page_context(site=site, taxonomies=taxonomies, feeds=feeds)
 
     assert context.page_kind == "normal"
-    assert context.api_version == "1.8"
+    assert context.api_version == "1.9"
     assert context.post is None
     assert context.posts == ()
     assert context.archive is None
@@ -321,3 +321,25 @@ def test_author_link_views_maps_profile_links() -> None:
 def test_author_link_views_returns_empty_without_a_profile() -> None:
     assert author_link_views(None) == ()
     assert author_link_views(AuthorProfile(links=())) == ()
+
+
+def test_post_view_has_top_image_fields(post: PostFactory) -> None:
+    """PostView must carry top_image_url and top_image_alt."""
+    view = post_view(
+        post(),
+        top_image_url="/_images/hero.png",
+        top_image_alt="Hero",
+    )
+    assert view.top_image_url == "/_images/hero.png"
+    assert view.top_image_alt == "Hero"
+
+
+def test_post_view_top_image_defaults(post: PostFactory) -> None:
+    view = post_view(post())
+    assert view.top_image_url is None
+    assert view.top_image_alt == ""
+
+
+def test_site_view_top_image_title_font_default() -> None:
+    site = SiteView(title="Blog", tagline=None, archive_url="/blog/")
+    assert site.top_image_title_font is None

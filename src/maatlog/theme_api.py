@@ -112,7 +112,7 @@ class PaletteDeclaration(BaseModel):
         return None
 
 
-CORE_THEME_API: Final = ThemeApiVersion(major=1, minor=8)
+CORE_THEME_API: Final = ThemeApiVersion(major=1, minor=9)
 
 
 def is_compatible(core: ThemeApiVersion, theme: ThemeApiVersion) -> bool:

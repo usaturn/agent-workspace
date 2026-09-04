@@ -1110,3 +1110,53 @@ def test_base_gives_the_infinite_scroll_sentinel_a_measurable_box(make_project: 
     rule = _css_rule(css, ".maatlog-infinite-sentinel")
 
     assert "block-size: 1px" in rule
+
+
+# ``maatlog-default`` ships its own ``static/maatlog.css`` under the same name as
+# ``maatlog-base``, so Sphinx's theme static copy makes the child file replace the
+# parent's entirely. Every visual class base defines must therefore be mirrored.
+BASE_ONLY_CLASSES = frozenset(
+    {
+        # A 1px IntersectionObserver sentinel with no visual presentation; the
+        # default theme needs no rule of its own for it.
+        "maatlog-infinite-sentinel",
+    }
+)
+
+HERO_CLASSES = (
+    "maatlog-post-top-image",
+    "maatlog-post-top-image-img",
+    "maatlog-post-top-image-overlay",
+    "maatlog-post-top-image-title",
+)
+
+
+def _class_selectors(css: str) -> set[str]:
+    without_comments = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+    return set(re.findall(r"\.(maatlog[A-Za-z0-9_-]*)", without_comments))
+
+
+def test_default_stylesheet_mirrors_every_base_class(make_project: ProjectFactory) -> None:
+    """The default theme replaces base's stylesheet, so it must cover its classes."""
+    base = _class_selectors(_stylesheet(make_project, "maatlog-base"))
+    default = _class_selectors(_stylesheet(make_project, "maatlog-default"))
+
+    assert sorted(base - BASE_ONLY_CLASSES - default) == []
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+@pytest.mark.parametrize("selector", HERO_CLASSES)
+def test_hero_styles_are_declared(make_project: ProjectFactory, theme: str, selector: str) -> None:
+    assert f".{selector} {{" in _stylesheet(make_project, theme)
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_hero_title_overlaps_the_image(make_project: ProjectFactory, theme: str) -> None:
+    """The acceptance criterion is an overlay, which needs a positioned ancestor."""
+    css = _stylesheet(make_project, theme)
+
+    container = _css_rule(css, ".maatlog-post-top-image")
+    assert "position: relative" in container
+    title = _css_rule(css, ".maatlog-post-top-image-title")
+    assert "position: absolute" in title
+    assert "--maatlog-top-image-title-color" in css
