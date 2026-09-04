@@ -942,6 +942,9 @@
       // 母集団ではない。home.html はユーザ本文を .maatlog-post-list の内側に
       // 置くため、印を見て明示的に外す。
       if (card.closest('[data-maatlog-component="post-list"]') !== null) {
+        if (card instanceof HTMLElement && !card.hidden) {
+          visible += 1;
+        }
         continue;
       }
       const ok =

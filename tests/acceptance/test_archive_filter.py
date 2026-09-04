@@ -290,6 +290,43 @@ def test_curated_post_list_survives_archive_filter(site: AcceptanceSite, theme: 
             browser.close()
 
 
+@pytest.mark.browser
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_visible_curated_post_list_suppresses_empty_message(site: AcceptanceSite, theme: str) -> None:
+    """A visible curated card means the page must not announce no matching posts.
+
+    The selected combination hides every archive card, while the nested curated
+    list remains outside the archive filter population. The empty state must
+    account for that still-visible content.
+    """
+    result = site.build(
+        "html",
+        theme=theme,
+        extra_files={**FIXTURE_POSTS, **CURATED_POST, "home.md": CURATED_HOME},
+        config_overrides={
+            **EXTRA_CONFIG,
+            "maatlog_tags": {**EXTRA_CONFIG["maatlog_tags"], "curated": "Curated"},
+        },
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_page()
+            with serve_directory(result.outdir) as base_url:
+                page.goto(f"{base_url}home.html", wait_until="load")
+                page.wait_for_timeout(200)
+
+                # No archive card has both values, but the curated card does not
+                # belong to that archive population and stays visible.
+                page.click('[data-maatlog-filter-axis="tag"] [data-maatlog-filter-value="sphinx"]')
+                page.click('[data-maatlog-filter-axis="author"] [data-maatlog-filter-value="bob"]')
+
+                assert _curated_card_display(page) != "none"
+                assert page.locator(".maatlog-archive-empty-filtered[hidden]").count() == 1
+        finally:
+            browser.close()
+
+
 # ``rare`` rides the newest post, so with page_size 2 it exists on page 1 only.
 PAGINATION_POSTS: dict[str, str] = {
     "posts/rare-new.rst": (
