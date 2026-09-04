@@ -23,11 +23,11 @@ rows = [
   [{ token = "$clock", fg = "#8BE9FD" }],
 ]
 
-# 1 行目: 状態記号 + エージェント + 状態語
+# 1 行目: 状態記号 + エージェント + 状態語 + タブ名
 # 2 行目: herdr-agent-task が投稿するタスク名
 [ui.sidebar.agents]
 row_gap = 0
 rows = [
-  ["state_icon", "agent", { token = "state_text", dim = true }],
+  ["state_icon", "agent", { token = "state_text", dim = true }, "tab"],
   [{ token = "$task" }],
 ]
