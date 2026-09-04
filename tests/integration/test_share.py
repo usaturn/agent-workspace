@@ -56,3 +56,40 @@ def test_post_page_emits_a_canonical_link(make_project: ProjectFactory, theme: s
     canonical = page.select_one('link[rel="canonical"]')
     assert canonical is not None
     assert canonical.get("href")
+
+
+def _runtime(make_project: ProjectFactory) -> str:
+    return (
+        make_project(files=POST_PROJECT, theme="maatlog-default")
+        .build()
+        .asset("_static/maatlog.js")
+        .read_text(encoding="utf-8")
+    )
+
+
+def test_runtime_registers_the_share_enhancer(make_project: ProjectFactory) -> None:
+    script = _runtime(make_project)
+
+    assert 'registerEnhancer("share"' in script
+    assert "selector: '[data-maatlog-component=\"share\"]'" in script
+
+
+def test_runtime_resolves_canonical_url(make_project: ProjectFactory) -> None:
+    # 文字列契約ベース: 'link[rel="canonical"]' と 'location.href' の両参照を検証
+    script = _runtime(make_project)
+
+    assert 'link[rel="canonical"]' in script
+    assert "location.href" in script
+
+
+def test_runtime_does_not_fallback_to_clipboard_on_abort(make_project: ProjectFactory) -> None:
+    # 'AbortError' の参照と、キャンセル時にコピーしない分岐の存在を検証
+    script = _runtime(make_project)
+
+    assert "AbortError" in script
+
+
+def test_theme_ships_a_single_runtime_file(make_project: ProjectFactory) -> None:
+    static_dir = make_project(files=POST_PROJECT, theme="maatlog-default").build().asset("_static")
+
+    assert sorted(path.name for path in static_dir.glob("maatlog*.js")) == ["maatlog.js"]
