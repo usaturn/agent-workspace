@@ -273,3 +273,60 @@ def test_config_accepts_full_author_profile() -> None:
     assert profile.interests == ("Python",)
     assert profile.featured_posts == ("one",)
     assert profile.about_docname == "authors/alice"
+
+
+def test_content_width_defaults_to_none() -> None:
+    config = MaatlogConfig.from_values({})
+    assert config.content_width is None
+
+
+def test_content_width_accepts_none_explicitly() -> None:
+    config = MaatlogConfig.from_values({"maatlog_content_width": None})
+    assert config.content_width is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "100%",
+        "72rem",
+        "80rem",
+        "clamp(42rem, 70vw, 90rem)",
+        "min(90vw, 100rem)",
+        "calc(100% - 2rem)",
+        "var(--custom-width)",
+        "none",
+    ],
+)
+def test_content_width_accepts_css_width_values(value: str) -> None:
+    """CSS の max-width として妥当な書き方は素通しする。"""
+    config = MaatlogConfig.from_values({"maatlog_content_width": value})
+    assert config.content_width == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "60rem; color: red",
+        "60rem} body { display: none",
+        "60rem</style><script>alert(1)</script>",
+        "60rem /* comment */",
+        "60rem\\26 ",
+        "",
+        "   ",
+    ],
+)
+def test_content_width_rejects_values_that_escape_the_declaration(value: str) -> None:
+    """``<style>`` へ素通しするため、宣言や要素から抜け出せる値は拒否する。"""
+    with pytest.raises(MaatlogBuildError) as error:
+        MaatlogConfig.from_values({"maatlog_content_width": value})
+
+    assert error.value.diagnostics[0].field == "maatlog_content_width"
+
+
+@pytest.mark.parametrize("value", [72, 72.0, True, [], {}])
+def test_content_width_rejects_non_strings(value: object) -> None:
+    with pytest.raises(MaatlogBuildError) as error:
+        MaatlogConfig.from_values({"maatlog_content_width": value})
+
+    assert error.value.diagnostics[0].field == "maatlog_content_width"
