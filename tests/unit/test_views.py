@@ -118,6 +118,30 @@ def test_external_post_does_not_expose_body_html(post: PostFactory) -> None:
     assert view.external_url == "https://outside.example/x"
 
 
+def test_canonical_url_is_dropped_when_it_is_not_absolute(post: PostFactory) -> None:
+    """相対 canonical は不正。ブラウザは文書からの相対として解決するため URL がずれる。
+
+    ``html_baseurl`` が無いと ``absolute_doc_url()`` は builder の target URI をそのまま
+    返すので、この保護が無いと記事ページが到達不能な canonical を出す。
+    """
+    view = post_view(post(), page_url="posts/deep.html")
+
+    assert view.page_url == "posts/deep.html"
+    assert view.canonical_url is None
+
+
+def test_canonical_url_is_kept_when_absolute(post: PostFactory) -> None:
+    view = post_view(post(), page_url="https://example.test/posts/deep.html")
+
+    assert view.canonical_url == "https://example.test/posts/deep.html"
+
+
+def test_explicit_canonical_metadata_survives_a_relative_page_url(post: PostFactory) -> None:
+    view = post_view(post(canonical_url="https://example.test/elsewhere.html"), page_url="posts/deep.html")
+
+    assert view.canonical_url == "https://example.test/elsewhere.html"
+
+
 def test_internal_post_keeps_body_html(post: PostFactory) -> None:
     view = post_view(post(), body_html="<p>Body</p>")
     assert view.body_html == "<p>Body</p>"

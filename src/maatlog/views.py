@@ -16,7 +16,7 @@ from .archives import ArchivePage
 from .authors import AuthorProfile
 from .model import Post
 from .theme_api import CORE_THEME_API
-from .urls import post_urls
+from .urls import is_absolute_http_url, post_urls
 from .version import PACKAGE_VERSION
 
 PageKind = Literal["normal", "post", "archive", "home", "profile"]
@@ -279,10 +279,15 @@ def post_view(
     *page_url* should be the absolute page URL when ``html_baseurl`` is known
     (Builder URI joined with the base). ``canonical_url`` falls back to that
     page URL when metadata does not set an explicit canonical.
+
+    ``canonical_url`` stays ``None`` unless the resolved value is an absolute
+    URL. Without ``html_baseurl`` the fallback is the builder target URI, and a
+    relative canonical is invalid: browsers resolve it against the document, so
+    a post below the root would advertise — and share — an unreachable URL.
     """
     resolved_body = None if post.external_url is not None else body_html
     urls = post_urls(page_url=page_url, canonical=post.canonical_url, external=post.external_url)
-    canonical = urls.canonical_url if (page_url or post.canonical_url) else None
+    canonical = urls.canonical_url if is_absolute_http_url(urls.canonical_url) else None
     return PostView(
         title=post.title,
         slug=post.slug,

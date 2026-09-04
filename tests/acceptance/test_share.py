@@ -75,6 +75,28 @@ def _status_text(page: Page) -> str:
 
 
 @pytest.mark.browser
+def test_share_button_is_reachable_by_its_visible_name(site: AcceptanceSite) -> None:
+    """WCAG 2.5.3: アクセシブル名が可視ラベルと一致し、可視の名前で起動できる。"""
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            page.add_init_script(SHARE_STUB)
+            with serve_directory(result.outdir) as base_url:
+                _open_post(page, base_url)
+
+                share = page.get_by_role("button", name="Share", exact=True)
+                assert share.count() == 1
+
+                # 可視の名前で引いたロケータからそのまま起動できる。
+                share.click()
+                page.wait_for_function("() => window.__shareCalls.length > 0")
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
 def test_native_share_receives_title_and_canonical_url(site: AcceptanceSite) -> None:
     """受け入れ条件 1: navigator.share が { title, url } で呼ばれ、url は canonical。"""
     result = site.build("html", theme="maatlog-default")
@@ -159,6 +181,41 @@ def test_canonical_is_preferred_and_location_is_the_fallback(site: AcceptanceSit
 
 
 @pytest.mark.browser
+def test_relative_canonical_falls_back_to_the_address_bar_url(site: AcceptanceSite) -> None:
+    """相対 canonical は共有 URL に使わない。
+
+    ブラウザは相対 ``href`` を文書からの相対として解決するので、``canonical.href`` を
+    そのまま信じるとルート直下に無い記事で 1 階層ずれた到達不能な URL を配布する。
+    """
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            page.add_init_script(SHARE_STUB)
+            with serve_directory(result.outdir) as base_url:
+                _open_post(page, base_url)
+                page.evaluate("() => { window.__shareMode = 'undefined'; }")
+
+                # canonical を相対 href に差し替える。解決結果は 1 階層ずれた URL になる。
+                misresolved = page.evaluate(
+                    "() => {"
+                    "  const l = document.querySelector('link[rel=canonical]');"
+                    "  l.setAttribute('href', 'posts/rst-post.html');"
+                    "  return l.href;"
+                    "}"
+                )
+                assert misresolved != page.url
+
+                page.locator(".maatlog-share-button").click()
+                page.wait_for_function("() => window.__clipboardCalls.length > 0")
+
+                assert page.evaluate("() => window.__clipboardCalls[0]") == page.url
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
 def test_cancelled_share_does_not_copy(site: AcceptanceSite) -> None:
     """受け入れ条件 4: navigator.share が AbortError で reject されたら clipboard を呼ばない。"""
     result = site.build("html", theme="maatlog-default")
@@ -199,6 +256,32 @@ def test_clipboard_success_notifies_copied(site: AcceptanceSite) -> None:
                 expect(page.locator(".maatlog-share-status")).to_have_text("Copied!", timeout=5000)
 
                 assert page.evaluate("() => window.__clipboardCalls.length") == 1
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_status_reports_the_current_press_not_the_previous_one(site: AcceptanceSite) -> None:
+    """status は直前の操作の結果だけを示す（前回の「Copied!」が残らない）。"""
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            page.add_init_script(SHARE_STUB)
+            with serve_directory(result.outdir) as base_url:
+                _open_post(page, base_url)
+
+                # 1 回目: clipboard フォールバックで「Copied!」が出る。
+                page.evaluate("() => { window.__shareMode = 'undefined'; }")
+                page.locator(".maatlog-share-button").click()
+                expect(page.locator(".maatlog-share-status")).to_have_text("Copied!", timeout=5000)
+
+                # 2 回目: navigator.share が成功する経路。status は何も主張しない。
+                page.evaluate("() => { window.__shareMode = 'resolve'; }")
+                page.locator(".maatlog-share-button").click()
+                page.wait_for_function("() => window.__shareCalls.length > 0")
+                expect(page.locator(".maatlog-share-status")).to_have_text("", timeout=5000)
         finally:
             browser.close()
 

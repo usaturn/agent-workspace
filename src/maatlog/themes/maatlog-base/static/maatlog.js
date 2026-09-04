@@ -1338,14 +1338,21 @@
   /**
    * The URL a "share this" press should distribute.
    *
-   * Prefer the page's canonical link when present (absolute, and stable across
-   * query strings); otherwise fall back to the address-bar location.
+   * Prefer the page's canonical link when it is absolute (stable across query
+   * strings); otherwise fall back to the address-bar location.
+   *
+   * Only an absolute ``href`` counts. A relative one is resolved by the browser
+   * against the current document, so ``canonical.href`` would hand the reader a
+   * URL shifted by one directory — unreachable for any post below the root.
    *
    * @returns {string}
    */
   function resolveShareUrl() {
     const canonical = document.querySelector('link[rel="canonical"]');
-    return canonical instanceof HTMLLinkElement && canonical.href ? canonical.href : window.location.href;
+    if (canonical instanceof HTMLLinkElement && /^https?:\/\//i.test(canonical.getAttribute("href") ?? "")) {
+      return canonical.href;
+    }
+    return window.location.href;
   }
 
   /**
@@ -1409,6 +1416,10 @@
 
     button.addEventListener("click", () => {
       void (async () => {
+        // 直前の押下の結果を先に捨てる。status は「今押した結果」だけを述べる live region
+        // なので、残したままだと共有成功時に古い「Copied!」を読ませてしまい、同じ文字列の
+        // 再代入では aria-live の再読み上げも起きない。
+        status.textContent = "";
         const url = resolveShareUrl();
         // Navigator を構造的に読むのは Safari の browserslist チェックで
         // navigator.share を必須扱いにしないため（shouldSuppressPrefetch と同じ流儀）。

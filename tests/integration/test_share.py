@@ -21,6 +21,19 @@ OTHER_PROJECT = {
     "about.rst": "About\n=====\n\nA plain page.\n",
 }
 
+# ルート直下に無い記事。相対 canonical だとブラウザが 1 階層ずらして解決してしまう。
+NESTED_POST_PROJECT = {
+    "posts/deep.md": """---
+maatlog-post: true
+maatlog-slug: deep
+maatlog-published-at: 2026-08-01T09:00:00Z
+---
+# Deep
+
+A post below the root.
+""",
+}
+
 
 def _post_html(make_project: ProjectFactory, theme: str) -> HtmlPage:
     return make_project(files=POST_PROJECT, theme=theme).build().html("post.html")
@@ -35,7 +48,12 @@ def test_post_page_renders_exactly_one_share_control(make_project: ProjectFactor
     button = page.select_one(".maatlog-share-button")
     assert button is not None
     assert button.get("type") == "button"
-    assert button.get("aria-label")
+    # WCAG 2.5.3 (Label in Name): 可視ラベルをそのままアクセシブル名にするため上書きしない。
+    assert button.get("aria-label") is None
+    # runtime が読まないフックは契約に載せない（結合点はクラスである）。
+    assert button.get("data-maatlog-share") is None
+    # 可視ラベルがそのままアクセシブル名になる（HtmlPage は属性しか返さないので生 HTML で見る）。
+    assert ">Share</button>" in page
 
     status = page.select_one(".maatlog-share-status")
     assert status is not None
@@ -56,6 +74,28 @@ def test_post_page_emits_a_canonical_link(make_project: ProjectFactory, theme: s
     canonical = page.select_one('link[rel="canonical"]')
     assert canonical is not None
     assert canonical.get("href")
+
+
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_no_canonical_link_without_a_resolvable_baseurl(make_project: ProjectFactory, theme: str) -> None:
+    """canonical を出せるのは絶対 URL のときだけ。
+
+    ``html_baseurl`` が無いと canonical のフォールバックは builder の target URI
+    （先頭 ``/`` の無いルート相対パス）になる。それを ``href`` に出すとブラウザは文書からの
+    相対として解決し、Share が配布する URL ごとずれる。feeds を無効にするとこの構成は
+    ``validate_baseurl()`` を通らずに成立する。
+    """
+    page = (
+        make_project(
+            files=NESTED_POST_PROJECT,
+            theme=theme,
+            config={"html_baseurl": "", "maatlog_generate_feeds": False},
+        )
+        .build()
+        .html("posts/deep.html")
+    )
+
+    assert page.select_one('link[rel="canonical"]') is None
 
 
 def _runtime(make_project: ProjectFactory) -> str:

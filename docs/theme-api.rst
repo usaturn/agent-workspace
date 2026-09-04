@@ -284,15 +284,21 @@ containing block がそこへ移るためです
 1.13 から 1.14 で追加された任意の契約:
 
 * **任意ブロック** — ``maatlog/post.html`` の ``maatlog_post_share``
-* **任意属性** — ``data-maatlog-component="share"``、 ``data-maatlog-share``
-* **任意クラス** — ``.maatlog-share``、 ``.maatlog-share-button``、 ``.maatlog-share-status``
+* **任意属性** — ``data-maatlog-component="share"``
+* **任意クラス** — ``.maatlog-share``
 
 Share ボタンは記事ページのメタ情報直後に出力され、単一 runtime の ``share`` enhancer が
 Web Share API 対応環境では ``navigator.share()``、非対応環境では URL の Clipboard コピーを
 行います。共有 URL は ``link[rel="canonical"]`` を優先し、無ければ ``location.href`` です。
+canonical が絶対 URL でない場合は ``location.href`` を使います。
 ``navigator.share`` をユーザーがキャンセルした場合（``AbortError``）は Clipboard へフォールバック
 しません。Clipboard が使えない場合は例外を出さず、URL を選択可能な状態で表示します。
 ``.maatlog-share`` は既定で非表示で、JavaScript 有効時（``.maatlog-js``）にのみ表示されます
+
+Share を出すテーマは ``data-maatlog-component="share"`` を付けた要素の内側に
+``.maatlog-share-button`` と ``.maatlog-share-status`` を置いてください。
+enhancer はこの 2 つをクラスで取得し、どちらかが欠けると無言で何もしません。
+``.maatlog-share`` は表示制御だけに使うクラスなので任意です
 
 1.0 から 1.11 までの必須テンプレートと必須ブロックは変わっていませんでした。
 ``implementation = "inherits-base"`` のテーマは、宣言する API が ``"1.0"`` から
