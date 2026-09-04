@@ -160,10 +160,6 @@ section.maatlog-profile {
   padding: var(--maatlog-space-md, 1rem);
 }
 
-.maatlog-layout-page-profile .maatlog-layout-main {
-  max-width: var(--maatlog-profile-main-width, 100%);
-}
-
 .maatlog-profile-header {
   display: flex;
   flex-direction: column;

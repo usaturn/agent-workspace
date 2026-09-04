@@ -1169,12 +1169,12 @@ def test_base_theme_defines_profile_width_tokens(make_project: ProjectFactory) -
     assert "--maatlog-profile-content-width:" in css
 
 
-def test_base_theme_widens_main_on_profile_pages(make_project: ProjectFactory) -> None:
+def test_base_theme_lets_profile_main_use_the_full_grid_track(make_project: ProjectFactory) -> None:
+    """Profile pages skip the page TOC column, so main should not be capped below the grid track."""
     css = _stylesheet(make_project, "maatlog-base")
 
-    rule = _css_rule(css, ".maatlog-layout-page-profile .maatlog-layout-main")
-
-    assert "--maatlog-profile-main-width" in rule
+    assert "--maatlog-profile-main-width:" in css
+    assert ".maatlog-layout-page-profile .maatlog-layout-main" not in css
 
 
 def test_base_theme_does_not_touch_the_shared_content_width(make_project: ProjectFactory) -> None:

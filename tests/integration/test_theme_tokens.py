@@ -300,7 +300,7 @@ def test_default_theme_mirrors_the_profile_width_tokens(make_project: ProjectFac
 
     assert "--maatlog-profile-main-width:" in css
     assert "--maatlog-profile-content-width:" in css
-    assert ".maatlog-layout-page-profile .maatlog-layout-main" in css
+    assert ".maatlog-layout-page-profile .maatlog-layout-main" not in css
 
 
 def test_profile_styles_hard_code_no_colour(make_project: ProjectFactory) -> None:
