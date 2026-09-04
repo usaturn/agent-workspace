@@ -644,6 +644,8 @@
     if (url.pathname === current.pathname && url.search === current.search) {
       return null;
     }
+    // Fragments never reach the server, so use the document URL as the dedupe key.
+    url.hash = "";
     return url.href;
   }
 
