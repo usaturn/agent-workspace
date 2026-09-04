@@ -38,6 +38,10 @@ def test_banner_has_sidebar_toggle(make_project: ProjectFactory, theme: str) -> 
     assert toggle.get("aria-controls") == "maatlog-sidebar"
     assert toggle.get("aria-expanded") == "false"
     assert toggle.get("aria-label")
+    # The runtime swaps the label on open/close; it must reuse the translated
+    # strings from the template instead of hardcoding English.
+    assert toggle.get("data-maatlog-label-open") == toggle.get("aria-label")
+    assert toggle.get("data-maatlog-label-close")
 
 
 @pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
@@ -58,9 +62,11 @@ def test_built_css_gates_drawer_on_maatlog_js(make_project: ProjectFactory, them
 
     assert "--maatlog-z-sidebar-backdrop" in css
     assert "--maatlog-z-sidebar-drawer" in css
+    assert "--maatlog-z-sidebar-toggle" in css
     assert "--maatlog-sidebar-drawer-width" in css
     assert ".maatlog-sidebar-toggle" in css
     assert ".maatlog-js .maatlog-sidebar-toggle" in css
+    assert "html.maatlog-sidebar-open .maatlog-sidebar-toggle" in css
     assert "maatlog-sidebar-backdrop" in css
     assert "html.maatlog-sidebar-open" in css
 
@@ -73,7 +79,9 @@ def test_base_and_default_css_sources_define_drawer_contract() -> None:
         text = (ROOT / rel).read_text(encoding="utf-8")
         assert "--maatlog-z-sidebar-backdrop" in text
         assert "--maatlog-z-sidebar-drawer" in text
+        assert "--maatlog-z-sidebar-toggle" in text
         assert ".maatlog-js .maatlog-sidebar-toggle" in text
+        assert "html.maatlog-sidebar-open .maatlog-sidebar-toggle" in text
         assert "maatlog-sidebar-backdrop" in text
         assert "html.maatlog-sidebar-open" in text
 

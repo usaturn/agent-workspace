@@ -210,11 +210,13 @@ Theme API の現在のバージョンは **1.11** です。
 
 * **任意属性** — Sidebar の ``id="maatlog-sidebar"`` （
   ``data-maatlog-component="sidebar"`` と同一要素）、バナーの
-  ``data-maatlog-toggle="sidebar"``
+  ``data-maatlog-toggle="sidebar"``、トグルの
+  ``data-maatlog-label-open`` / ``data-maatlog-label-close``
 * **任意クラス** — ``maatlog-sidebar-toggle``、 ``maatlog-sidebar-backdrop``、
   状態 ``is-open`` / ``is-visible``、 ``<html>`` の ``maatlog-sidebar-open``
 * **任意 CSS カスタムプロパティ** — ``--maatlog-z-sidebar-backdrop`` （既定 40）、
   ``--maatlog-z-sidebar-drawer`` （既定 41）、
+  ``--maatlog-z-sidebar-toggle`` （既定 42）、
   ``--maatlog-sidebar-drawer-width`` （既定 ``min(20rem, 85vw)``）
 
 狭い viewport（``width <= 48rem``）かつ ``.maatlog-js`` のときだけ、
@@ -223,6 +225,13 @@ Theme API の現在のバージョンは **1.11** です。
 縦積みレイアウトで Sidebar 情報へ到達できます。
 ``--maatlog-z-sidebar-*`` と safe-area padding は後続の固定 UI
 （Back to Top など）が衝突しないためのレイヤー契約です
+
+ドロワーを開いている間、トグルは ``--maatlog-z-sidebar-toggle`` の層へ固定配置され、
+ドロワーの Close コントロールとして機能します。バナーの残りは
+``visibility: hidden`` で描画・hit test・アクセシビリティツリーから外れます。
+トグルの ``aria-label`` はテーマ runtime が開閉のたびに書き換えますが、文言は
+``data-maatlog-label-open`` / ``data-maatlog-label-close`` から読みます。
+両属性を省いたテーマでは初期 ``aria-label`` と英語のフォールバックを使います
 
 必須テンプレートと必須ブロックは 1.0 から変わっていません。
 ``api = "1.0"``、

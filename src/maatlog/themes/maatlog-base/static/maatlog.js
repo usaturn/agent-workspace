@@ -1023,17 +1023,36 @@
   const MOBILE_SIDEBAR_QUERY = "(max-width: 48rem)";
 
   /**
+   * A closed ``<details>`` keeps rendering its own ``<summary>`` and drops the
+   * rest of its subtree from the sequential focus order, but computed
+   * ``display`` / ``visibility`` still report the subtree as shown.
+   *
+   * @param {HTMLElement} el
+   * @returns {boolean}
+   */
+  function isCollapsedDetailsContent(el) {
+    const details = el.closest("details:not([open])");
+    if (details === null) {
+      return false;
+    }
+    return !(el.tagName === "SUMMARY" && el.parentElement === details);
+  }
+
+  /**
    * @param {Element} root
    * @returns {HTMLElement[]}
    */
   function focusableWithin(root) {
     const nodes = root.querySelectorAll(
-      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
     );
     /** @type {HTMLElement[]} */
     const focusable = [];
     for (const el of nodes) {
       if (!(el instanceof HTMLElement)) {
+        continue;
+      }
+      if (isCollapsedDetailsContent(el)) {
         continue;
       }
       // offsetParent is null for fixed elements in some engines; use visibility check.
@@ -1062,6 +1081,10 @@
       return;
     }
     const toggle = toggleCandidate;
+    // The template owns the wording so gettext keeps working; the literals are
+    // only a fallback for themes that ship neither data attribute.
+    const labelOpen = toggle.dataset.maatlogLabelOpen ?? toggle.getAttribute("aria-label") ?? "Open site menu";
+    const labelClose = toggle.dataset.maatlogLabelClose ?? "Close site menu";
 
     if (sidebar.tabIndex < 0) {
       sidebar.tabIndex = -1;
@@ -1070,7 +1093,7 @@
     const backdrop = document.createElement("button");
     backdrop.type = "button";
     backdrop.className = "maatlog-sidebar-backdrop";
-    backdrop.setAttribute("aria-label", "Close site menu");
+    backdrop.setAttribute("aria-label", labelClose);
     backdrop.tabIndex = -1;
     document.body.append(backdrop);
 
@@ -1119,7 +1142,7 @@
       document.documentElement.classList.toggle("maatlog-sidebar-open", open);
       backdrop.classList.toggle("is-visible", open);
       toggle.setAttribute("aria-expanded", String(open));
-      toggle.setAttribute("aria-label", open ? "Close site menu" : "Open site menu");
+      toggle.setAttribute("aria-label", open ? labelClose : labelOpen);
       for (const el of inertTargets) {
         if (open) {
           el.setAttribute("inert", "");

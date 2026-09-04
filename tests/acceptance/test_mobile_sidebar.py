@@ -93,3 +93,72 @@ def test_mobile_sidebar_toggle_hidden_without_maatlog_js(site: AcceptanceSite) -
                 expect(page.locator("#maatlog-sidebar")).to_be_attached()
         finally:
             browser.close()
+
+
+@pytest.mark.browser
+def test_mobile_sidebar_focus_trap_holds_at_collapsed_details(site: AcceptanceSite) -> None:
+    """A collapsed ``<details>`` at the end of the drawer must not leak focus.
+
+    Without feeds the drawer ends with the archive section, so once its
+    ``<details>`` is collapsed the last element in the browser's tab order is
+    the ``<summary>`` itself. The trap has to know that.
+    """
+    result = site.build("html", theme="maatlog-default", config_overrides={"maatlog_generate_feeds": False})
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            page.set_viewport_size({"width": 375, "height": 812})
+            with serve_directory(result.outdir) as base_url:
+                page.goto(f"{base_url}index.html", wait_until="load")
+
+                page.locator(".maatlog-sidebar-toggle").click()
+                expect(page.locator("#maatlog-sidebar")).to_have_class(IS_OPEN)
+
+                summary = page.locator("#maatlog-sidebar .maatlog-taxonomy-year > summary").last
+                summary.click()
+                expect(page.locator("#maatlog-sidebar details[open]")).to_have_count(0)
+                summary.focus()
+
+                for _ in range(3):
+                    page.keyboard.press("Tab")
+                    assert page.evaluate(
+                        "() => document.querySelector('#maatlog-sidebar').contains(document.activeElement)"
+                    ), "focus escaped the drawer"
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_mobile_sidebar_toggle_closes_the_open_drawer(site: AcceptanceSite, theme: str) -> None:
+    """Issue #65: pressing the toggle again closes the drawer.
+
+    ``toggle.click()`` drives the element directly, so it cannot see the drawer
+    covering the button. Clicking the toggle's coordinates does.
+    """
+    result = site.build("html", theme=theme)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            page.set_viewport_size({"width": 375, "height": 812})
+            with serve_directory(result.outdir) as base_url:
+                page.goto(f"{base_url}index.html", wait_until="load")
+                url_before = page.url
+
+                toggle = page.locator(".maatlog-sidebar-toggle")
+                toggle.click()
+                expect(page.locator("#maatlog-sidebar")).to_have_class(IS_OPEN)
+                page.wait_for_timeout(300)
+
+                box = toggle.bounding_box()
+                assert box is not None
+                page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+
+                expect(toggle).to_have_attribute("aria-expanded", "false")
+                expect(page.locator("#maatlog-sidebar")).not_to_have_class(IS_OPEN)
+                expect(toggle).to_be_focused()
+                assert page.url == url_before
+        finally:
+            browser.close()

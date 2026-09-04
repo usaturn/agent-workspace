@@ -33,6 +33,7 @@
   --maatlog-banner-height: 4rem;
   --maatlog-z-sidebar-backdrop: 40;
   --maatlog-z-sidebar-drawer: 41;
+  --maatlog-z-sidebar-toggle: 42;
   --maatlog-sidebar-drawer-width: min(20rem, 85vw);
 
   /* sticky ヘッダの下端。nav / TOC の top と max-height はここから計算する。 */
@@ -1592,5 +1593,31 @@ img {
 
   html.maatlog-sidebar-open {
     overflow: hidden;
+  }
+
+  /* Issue #65: the open drawer covers the banner, so the toggle is pinned above
+     the drawer as its close control while the rest of the banner drops out of
+     painting, hit testing and the accessibility tree. ``position`` and
+     ``backdrop-filter`` are pinned here so the banner cannot capture the fixed
+     toggle in its own stacking or containing block. */
+  html.maatlog-sidebar-open .maatlog-banner {
+    position: relative;
+    z-index: var(--maatlog-z-sidebar-toggle, 42);
+    visibility: hidden;
+    backdrop-filter: none;
+  }
+
+  html.maatlog-sidebar-open .maatlog-sidebar-toggle {
+    position: fixed;
+    inset-block-start: var(--maatlog-space-md, 1rem);
+    inset-inline-start: var(--maatlog-space-md, 1rem);
+    z-index: var(--maatlog-z-sidebar-toggle, 42);
+    visibility: visible;
+    background: var(--maatlog-color-surface, #fff);
+  }
+
+  /* Room for the pinned toggle above the drawer's own content. */
+  html.maatlog-sidebar-open .maatlog-sidebar {
+    padding-block-start: calc(var(--maatlog-space-md, 1rem) * 2 + 2rem);
   }
 }
