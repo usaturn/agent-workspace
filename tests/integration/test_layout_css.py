@@ -309,23 +309,31 @@ def test_default_uses_overflow_wrap_without_deprecated_word_break(make_project: 
     assert "word-break: break-word" not in css
 
 
-def test_medium_breakpoint_places_the_toc_only_when_there_is_one(
+def test_medium_breakpoint_places_the_rail_above_the_content(
     make_project: ProjectFactory,
 ) -> None:
     block = _media_block(_stylesheet(make_project, "maatlog-default"), "width <= 64rem")
 
     assert 'grid-template-areas: "nav main";' in _normalise(_css_rule(block, ".maatlog-layout"))
-    assert 'grid-template-areas: "nav toc" "nav main";' in _normalise(_css_rule(block, ".maatlog-layout-has-toc"))
-    assert block.index(".maatlog-layout-has-toc {") > block.index(".maatlog-layout {")
-    assert "position: static" in _css_rule(block, ".maatlog-toc")
+    assert 'grid-template-areas: "nav rail" "nav main";' in _normalise(_css_rule(block, ".maatlog-layout-has-rail"))
+    assert block.index(".maatlog-layout-has-rail {") > block.index(".maatlog-layout {")
+    assert "position: static" in _css_rule(block, ".maatlog-right-rail")
 
 
-def test_narrow_breakpoint_stacks_both_toc_states(make_project: ProjectFactory) -> None:
+def test_narrow_breakpoint_stacks_the_summary_after_the_content(
+    make_project: ProjectFactory,
+) -> None:
     block = _media_block(_stylesheet(make_project, "maatlog-default"), "width <= 48rem")
+    layout = _css_rule(block, ".maatlog-layout")
 
-    assert 'grid-template-areas: "main" "nav";' in _normalise(_css_rule(block, ".maatlog-layout"))
-    assert 'grid-template-areas: "toc" "main" "nav";' in _normalise(_css_rule(block, ".maatlog-layout-has-toc"))
-    assert block.index(".maatlog-layout-has-toc {") > block.index(".maatlog-layout {")
+    assert "display: flex" in layout
+    assert "flex-direction: column" in layout
+    # rail のボックスを外し、TOC は本文の上、要約は本文の下へ分ける。
+    assert "display: contents" in _css_rule(block, ".maatlog-right-rail")
+    assert "order: 1" in _css_rule(block, ".maatlog-toc")
+    assert "order: 2" in _css_rule(block, ".maatlog-layout-main")
+    assert "order: 3" in _css_rule(block, ".maatlog-author-summary")
+    assert "order: 4" in _css_rule(block, ".maatlog-nav")
     assert "position: static" in _css_rule(block, ".maatlog-nav")
     assert "border-top: 1px solid" in _css_rule(block, ".maatlog-nav")
     assert "padding: var(--maatlog-space-md" in _css_rule(block, ".maatlog-banner")

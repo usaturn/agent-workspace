@@ -1425,24 +1425,30 @@ img {
 }
 /* stylelint-enable no-descending-specificity */
 
-/* Medium: the page TOC moves above the content; without one, nothing changes. */
+/* Medium: the right rail moves above the content; without one, nothing changes. */
 @media (width <= 64rem) {
   .maatlog-layout {
     grid-template-columns: var(--maatlog-nav-width, 15rem) minmax(0, 1fr);
     grid-template-areas: "nav main";
   }
 
-  .maatlog-layout-has-toc {
+  .maatlog-layout-has-rail {
     grid-template-columns: var(--maatlog-nav-width, 15rem) minmax(0, 1fr);
     grid-template-areas:
-      "nav toc"
+      "nav rail"
       "nav main";
   }
 
-  .maatlog-toc {
+  .maatlog-right-rail {
     position: static;
+    display: block;
     max-height: none;
     max-width: none;
+  }
+
+  .maatlog-toc {
+    max-height: none;
+    overflow-y: visible;
   }
 
   .maatlog-layout-page-normal .body > section > .maatlog-post-list {
@@ -1463,24 +1469,38 @@ img {
   }
 }
 
-/* Narrow: one column. The page TOC comes first, site navigation last. */
+/* Narrow: one column. The TOC comes first, the author summary closes the
+   article, and site navigation is last.
+
+   flex を使うのは、grid の named area だと TOC も要約も無いページで空行と
+   ``gap`` が残るためである。flex は実在するアイテムだけを並べる。
+   rail のボックスは ``display: contents`` で外す。<div> なので失われる
+   セマンティクスは無く、DOM は 1 つのままで二重読み上げも起きない。 */
 @media (width <= 48rem) {
   .maatlog-layout {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-      "main"
-      "nav";
+    display: flex;
+    flex-direction: column;
+    gap: var(--maatlog-space-lg, 2rem);
   }
 
-  .maatlog-layout-has-toc {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-      "toc"
-      "main"
-      "nav";
+  .maatlog-right-rail {
+    display: contents;
+  }
+
+  .maatlog-toc {
+    order: 1;
+  }
+
+  .maatlog-layout-main {
+    order: 2;
+  }
+
+  .maatlog-author-summary {
+    order: 3;
   }
 
   .maatlog-nav {
+    order: 4;
     position: static;
     max-height: none;
     max-width: none;
