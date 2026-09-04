@@ -151,3 +151,32 @@ def test_profile_main_is_wider_than_a_post_main(site: AcceptanceSite) -> None:
         finally:
             page.close()
             browser.close()
+
+
+def test_post_list_inside_about_document_links_from_the_profile_page(site: AcceptanceSite) -> None:
+    """H-1 回帰: About 文書内 post-list のカード URI は埋め込み先（プロフィールページ）基点。"""
+    about_rst = (
+        "Author About\n"
+        "============\n"
+        "\n"
+        "Alice writes about Python\n"
+        "\n"
+        ".. maatlog:post-list::\n"
+        "   :limit: 1\n"
+    )
+    result = site.build(
+        "html",
+        config_overrides={
+            "maatlog_author_profiles": {
+                "alice": {
+                    "avatar": "authors/alice.png",
+                    "about_docname": "about",
+                },
+            },
+        },
+        extra_files={"about.rst": about_rst},
+    )
+
+    # About 文書（about）とプロフィールページ（blog/author/alice）は深さが異なる。
+    # H-1 ではカード URI が about.html 基点になり、実在しない blog/author/posts/… を指す。
+    assert result.links_are_resolvable(PROFILE_PATH)

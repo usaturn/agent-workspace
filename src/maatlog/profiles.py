@@ -19,6 +19,7 @@ from sphinx.util.osutil import relative_uri
 
 from .authors import AuthorProfile
 from .config import TaxonomyAxis
+from .directives import post_list
 from .errors import Diagnostic, MaatlogBuildError
 from .html_metadata import strip_leading_document_title
 from .images import (
@@ -248,7 +249,9 @@ def render_about_body(builder: Builder, *, about_docname: str, from_docname: str
     so every relative URI (cross-references, images, downloads) is correct for the
     page the body lands on. Rendering the About page's own body and reusing it
     would emit URIs relative to the About document instead, which breaks links and
-    images whenever the two documents sit at different depths.
+    images whenever the two documents sit at different depths. Post-list cards
+    inside the body keep this guarantee too: their stored source docname is
+    temporarily cleared so their URIs also come from the embedding page.
 
     ``env.get_doctree`` returns a freshly unpickled tree, so nothing shared is
     mutated. ``apply_post_transforms`` re-emits ``doctree-resolved`` for this
@@ -268,6 +271,15 @@ def render_about_body(builder: Builder, *, about_docname: str, from_docname: str
         html.secnumbers,
         html.fignumbers,
     )
+    # post_list nodes keep the source document's docname as a fixed attribute
+    # and the HTML visitor always prefers it. Strip it here so card URIs fall
+    # back to ``builder.current_docname``, which the try block sets to the
+    # embedding page.
+    post_lists = list(doctree.findall(post_list))
+    previous_docnames = [node.get("docname") for node in post_lists]
+    for node in post_lists:
+        if "docname" in node:
+            del node["docname"]
     try:
         doctree.settings = html.docsettings
         html.current_docname = from_docname
@@ -280,6 +292,9 @@ def render_about_body(builder: Builder, *, about_docname: str, from_docname: str
         doctree.walkabout(visitor)
         body = "".join(cast(list[str], visitor.fragment))
     finally:
+        for node, original in zip(post_lists, previous_docnames, strict=True):
+            if original is not None:
+                node["docname"] = original
         (
             html.current_docname,
             html.imgpath,
