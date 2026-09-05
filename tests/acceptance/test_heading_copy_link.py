@@ -171,3 +171,145 @@ def test_without_javascript_the_permalink_still_links(site: AcceptanceSite) -> N
                 expect(page.locator(".maatlog-post-body")).to_contain_text("Body with nested headings.")
         finally:
             browser.close()
+
+
+def _wait_for_copy(page: Page) -> str:
+    page.wait_for_function("() => window.__clipboardCalls.length > 0")
+    value = page.evaluate("() => window.__clipboardCalls[0]")
+    assert isinstance(value, str)
+    return value
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_click_copies_the_canonical_url_with_the_section_anchor(site: AcceptanceSite, theme: str) -> None:
+    """受け入れ条件 3: canonical URL + セクションアンカーをコピーする。"""
+    result = site.build("html", theme=theme, extra_files=EXTRA_POSTS)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = _new_page(browser)
+            with serve_directory(result.outdir) as base_url:
+                _open_post(page, base_url)
+                canonical = page.evaluate("() => document.querySelector('link[rel=canonical]').href")
+
+                page.locator(".maatlog-post-body h3 > a.headerlink").click()
+
+                assert _wait_for_copy(page) == f"{canonical}#level-three"
+                # 既定動作は妨げない。アンカージャンプは従来どおり起きる。
+                assert page.url.endswith("#level-three")
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_without_canonical_the_address_bar_url_is_used(site: AcceptanceSite) -> None:
+    """受け入れ条件 3 の裏: canonical が無ければ location.href をベースにする。"""
+    result = site.build("html", theme="maatlog-default", extra_files=EXTRA_POSTS)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = _new_page(browser)
+            with serve_directory(result.outdir) as base_url:
+                _open_post(page, base_url)
+                page_url = page.url
+                page.evaluate(
+                    "() => { const l = document.querySelector('link[rel=canonical]'); if (l) { l.remove(); } }"
+                )
+
+                page.locator(".maatlog-post-body h2 > a.headerlink").click()
+
+                assert _wait_for_copy(page) == f"{page_url}#level-two"
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_copied_url_never_carries_two_fragments(site: AcceptanceSite) -> None:
+    """アンカー付き URL で開いた後でも、コピー URL の "#" は 1 個だけ。"""
+    result = site.build("html", theme="maatlog-default", extra_files=EXTRA_POSTS)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = _new_page(browser)
+            with serve_directory(result.outdir) as base_url:
+                # 別のアンカー付きで開く。location.href には既に "#" が入っている。
+                page.goto(f"{base_url}{POST_PAGE}#level-four", wait_until="load")
+                expect(page.locator(f'a.headerlink[aria-label="{LABEL}"]').first).to_have_count(1)
+                page.evaluate(
+                    "() => { const l = document.querySelector('link[rel=canonical]'); if (l) { l.remove(); } }"
+                )
+
+                page.locator(".maatlog-post-body h2 > a.headerlink").click()
+
+                copied = _wait_for_copy(page)
+                assert copied.count("#") == 1, copied
+                assert copied.endswith("#level-two"), copied
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_copied_url_lands_on_the_section(site: AcceptanceSite) -> None:
+    """受け入れ条件 2: コピーした URL のフラグメントで対象セクションへ移動する。"""
+    result = site.build("html", theme="maatlog-default", extra_files=EXTRA_POSTS)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = _new_page(browser)
+            with serve_directory(result.outdir) as base_url:
+                _open_post(page, base_url)
+                page.locator(".maatlog-post-body h4 > a.headerlink").click()
+                fragment = _wait_for_copy(page).split("#")[1]
+
+                # canonical は配信していないホストを指すので、同じ fragment を
+                # ローカル配信 URL に付けて到達性を確かめる。
+                page.goto(f"{base_url}{POST_PAGE}#{fragment}", wait_until="load")
+
+                assert page.evaluate(
+                    "() => { const t = document.getElementById(location.hash.slice(1));"
+                    "  return t !== null && t.getBoundingClientRect().top < window.innerHeight; }"
+                ) is True
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_modified_clicks_are_left_to_the_browser(site: AcceptanceSite) -> None:
+    """修飾キー付きクリック（新規タブ等）はクリップボードを奪わない。"""
+    result = site.build("html", theme="maatlog-default", extra_files=EXTRA_POSTS)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = _new_page(browser)
+            with serve_directory(result.outdir) as base_url:
+                _open_post(page, base_url)
+
+                page.locator(".maatlog-post-body h2 > a.headerlink").click(modifiers=["ControlOrMeta"])
+
+                page.wait_for_timeout(200)
+                assert page.evaluate("() => window.__clipboardCalls.length") == 0
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_enhancing_twice_does_not_copy_twice(site: AcceptanceSite) -> None:
+    """冪等性: enhance を呼び直してもリスナは 1 つのまま。"""
+    result = site.build("html", theme="maatlog-default", extra_files=EXTRA_POSTS)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = _new_page(browser)
+            with serve_directory(result.outdir) as base_url:
+                _open_post(page, base_url)
+                page.evaluate("() => window.maatlog.enhance(document)")
+                page.evaluate("() => window.maatlog.enhance(document)")
+
+                page.locator(".maatlog-post-body h2 > a.headerlink").click()
+
+                page.wait_for_function("() => window.__clipboardCalls.length > 0")
+                page.wait_for_timeout(200)
+                assert page.evaluate("() => window.__clipboardCalls.length") == 1
+        finally:
+            browser.close()

@@ -1484,6 +1484,22 @@
   }
 
   /**
+   * The absolute URL a heading press should put on the clipboard.
+   *
+   * Base comes from the same place the share button uses: the canonical link
+   * when it is absolute, the address bar otherwise. Dropping the base's own
+   * fragment is not optional — the press itself moves ``location.href`` to the
+   * heading, and a reader may have opened the page on another anchor, so
+   * without the cut the result would carry two fragments.
+   *
+   * @param {string} fragment A same-document fragment, "#" included.
+   * @returns {string}
+   */
+  function headingCopyUrl(fragment) {
+    return resolveShareUrl().split("#")[0] + fragment;
+  }
+
+  /**
    * Upgrade one heading permalink into a "jump and copy" control.
    *
    * Progressive enhancement: without JavaScript the element stays the plain
@@ -1494,11 +1510,33 @@
    * @returns {void}
    */
   function enhanceHeadingCopyLink(anchor) {
-    if (!(anchor instanceof HTMLAnchorElement) || headingCopyFragment(anchor) === null) {
+    if (!(anchor instanceof HTMLAnchorElement)) {
+      return;
+    }
+    const fragment = headingCopyFragment(anchor);
+    if (fragment === null) {
       return;
     }
     anchor.title = HEADING_COPY_LABEL;
     anchor.setAttribute("aria-label", HEADING_COPY_LABEL);
+
+    anchor.addEventListener("click", (event) => {
+      // 修飾キーや副ボタンの押下は「新しいタブで開く」等のブラウザ本来の操作。
+      // クリップボードを書き換えて奪わない。
+      if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
+        return;
+      }
+      // preventDefault は呼ばない。ジャンプはブラウザに任せ、コピーだけを足す。
+      const url = headingCopyUrl(fragment);
+      void (async () => {
+        try {
+          await copyToClipboard(url);
+        } catch {
+          // 非 https や権限なしでも例外を出さない。ジャンプは済んでおり、
+          // アドレスバーに同じ URL が入っているので読者には手段が残る。
+        }
+      })();
+    });
   }
 
   registerEnhancer("heading-copy-link", {
