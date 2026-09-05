@@ -266,10 +266,13 @@ def test_copied_url_lands_on_the_section(site: AcceptanceSite) -> None:
                 # ローカル配信 URL に付けて到達性を確かめる。
                 page.goto(f"{base_url}{POST_PAGE}#{fragment}", wait_until="load")
 
-                assert page.evaluate(
-                    "() => { const t = document.getElementById(location.hash.slice(1));"
-                    "  return t !== null && t.getBoundingClientRect().top < window.innerHeight; }"
-                ) is True
+                assert (
+                    page.evaluate(
+                        "() => { const t = document.getElementById(location.hash.slice(1));"
+                        "  return t !== null && t.getBoundingClientRect().top < window.innerHeight; }"
+                    )
+                    is True
+                )
         finally:
             browser.close()
 
@@ -420,12 +423,11 @@ def test_keyboard_only_operation_copies(site: AcceptanceSite) -> None:
             page = _new_page(browser)
             with serve_directory(result.outdir) as base_url:
                 _open_post(page, base_url)
-                page.evaluate(
-                    "() => document.querySelector('.maatlog-post-body h2 > a.headerlink').focus()"
+                page.evaluate("() => document.querySelector('.maatlog-post-body h2 > a.headerlink').focus()")
+                assert (
+                    page.evaluate("() => document.activeElement.matches('.maatlog-post-body h2 > a.headerlink')")
+                    is True
                 )
-                assert page.evaluate(
-                    "() => document.activeElement.matches('.maatlog-post-body h2 > a.headerlink')"
-                ) is True
 
                 page.keyboard.press("Enter")
 
@@ -480,8 +482,9 @@ def test_heading_text_stays_selectable(site: AcceptanceSite) -> None:
             with serve_directory(result.outdir) as base_url:
                 _open_post(page, base_url)
 
-                assert page.evaluate(
-                    "() => getComputedStyle(document.querySelector('.maatlog-post-body h2')).userSelect"
-                ) != "none"
+                assert (
+                    page.evaluate("() => getComputedStyle(document.querySelector('.maatlog-post-body h2')).userSelect")
+                    != "none"
+                )
         finally:
             browser.close()
