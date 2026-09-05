@@ -35,7 +35,9 @@
 		"ghcr.io/devcontainers/features/github-cli:1": {},
 		"ghcr.io/devcontainers/features/node:2": {
 		"nodeGypDependencies": true,
-		"installYarnUsingApt": true,
+		// #147: リポジトリのタスク・CLI 導入は npm に一本化した。yarn を apt 経由で
+		// 常駐インストールする必要はなく、既定 (false) の corepack 経由に戻す。
+		"installYarnUsingApt": false,
 		"version": "24",
 		"pnpmVersion": "none",
 		"nvmVersion": "latest"
