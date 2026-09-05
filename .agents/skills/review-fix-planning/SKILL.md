@@ -35,8 +35,7 @@ Otherwise, create one task per procedure item using the runtime's plan/todo faci
    **Teardown (end of step 3):** After every finding that needed `$WT` has been verified, remove this session's worktree and then the parent directory. Do not wait until spec writing or approval. If you need to re-verify later, create a new `mktemp` directory; do not reuse a removed one.
 
    ```bash
-   git -C "$MAIN_ROOT" worktree remove --force "$WT"
-   rm -rf -- "$REPRO_ROOT"
+   git -C "$MAIN_ROOT" worktree remove --force "$WT" && rm -rf -- "$REPRO_ROOT"
    ```
 
    If `worktree remove` fails, do not `rm -rf` the parent (that would leave git's worktree registration pointing at a missing path). Stop, report the full paths of `$WT` and `$REPRO_ROOT`, and leave the directory for `.devcontainer/cleanup-workspace.bash`. Do not hand-assemble `rm -rf` without `worktree remove`.

@@ -41,7 +41,7 @@
 # verify.sh のログ rotation はこのスクリプトの対象外（#150 の責務）。
 #
 # 環境変数（既定値はコンテナの実運用、テストでは差し替える）:
-#   MAATLOG_CLEANUP_TMP_ROOT       pr-review-* を探すルート（既定 /tmp）
+#   MAATLOG_CLEANUP_TMP_ROOT       pr-review-* / review-fix-planning.* を探すルート（既定 /tmp）
 #   MAATLOG_CLEANUP_MIN_AGE_DAYS   最終更新からの最小経過日数。0 以下で無効化（既定 1）
 #   MAATLOG_CLEANUP_YARN_CACHE_DIR yarn キャッシュのパス（既定 $HOME/.cache/yarn）
 #   MAATLOG_CLEANUP_DRY_RUN        1 で実際には削除・git worktree remove をせず
