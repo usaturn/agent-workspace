@@ -749,6 +749,7 @@ def test_cleanup_is_idempotent(isolated_root: Path, tmp_path: Path) -> None:
     # 両方の行を個別に固定する。
     assert "pr-review cleanup: removed=0" in second.stdout
     assert "orphaned session file cleanup: removed=0" in second.stdout
+    assert "review-fix-planning cleanup: removed=0" in second.stdout
 
 
 def test_removes_yarn_cache_when_present(isolated_root: Path, tmp_path: Path) -> None:
@@ -788,3 +789,113 @@ def test_yarn_cache_absent_is_a_no_op(isolated_root: Path, tmp_path: Path) -> No
 
     assert result.returncode == 0, result.stderr
     assert not yarn_cache.exists()
+
+
+def test_removes_old_review_fix_planning_directory(isolated_root: Path, tmp_path: Path) -> None:
+    debris = isolated_root / "review-fix-planning.AbCdEf"
+    (debris / "scratch").mkdir(parents=True)
+    (debris / "scratch" / "note.txt").write_text("tmp\n")
+    _make_old(debris)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert not debris.exists()
+    assert "removed review-fix-planning debris" in result.stdout
+    assert str(debris) in result.stdout
+    assert "review-fix-planning cleanup: removed=1" in result.stdout
+
+
+def test_keeps_fresh_review_fix_planning_directory(isolated_root: Path, tmp_path: Path) -> None:
+    fresh = isolated_root / "review-fix-planning.Fresh0"
+    fresh.mkdir()
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert fresh.exists()
+    assert "review-fix-planning cleanup: removed=0" in result.stdout
+
+
+def test_releases_registered_review_fix_planning_worktree(isolated_root: Path, tmp_path: Path) -> None:
+    main_repo = tmp_path / "main-repo-rfp"
+    _init_repo(main_repo)
+
+    review_dir = isolated_root / "review-fix-planning.Wt0001"
+    review_dir.mkdir()
+    worktree = review_dir / "worktree"
+    _add_worktree(main_repo, worktree)
+    _make_old(review_dir)
+    _make_old(worktree)
+
+    assert str(worktree) in _registered_worktrees(main_repo)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert "released registered worktree via git worktree remove" in result.stdout
+    assert not review_dir.exists()
+    assert not worktree.exists()
+    assert str(worktree) not in _registered_worktrees(main_repo)
+    assert _registered_worktrees(main_repo) == [str(main_repo)]
+
+
+def test_dry_run_does_not_remove_review_fix_planning_directory(isolated_root: Path, tmp_path: Path) -> None:
+    debris = isolated_root / "review-fix-planning.DryRun"
+    debris.mkdir()
+    _make_old(debris)
+
+    env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
+    env["MAATLOG_CLEANUP_DRY_RUN"] = "1"
+    result = _run_cleanup(env)
+
+    assert result.returncode == 0, result.stderr
+    assert debris.exists()
+    assert "dry-run: would remove review-fix-planning debris" in result.stdout
+    assert "review-fix-planning cleanup: removed=1" in result.stdout
+
+
+def test_ignores_hyphenated_review_fix_planning_names(isolated_root: Path, tmp_path: Path) -> None:
+    hyphen_dir = isolated_root / "review-fix-planning-wt"
+    hyphen_dir.mkdir()
+    head_txt = isolated_root / "review-fix-planning-head.txt"
+    head_txt.write_text("/tmp/review-fix-planning-wt\n")
+    _make_old(hyphen_dir)
+    _make_old(head_txt)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert hyphen_dir.exists()
+    assert head_txt.exists()
+
+
+def test_ignores_review_fix_planning_regular_file(isolated_root: Path, tmp_path: Path) -> None:
+    loose = isolated_root / "review-fix-planning.abcdef"
+    loose.write_text("not a directory\n")
+    _make_old(loose)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert loose.exists()
+    assert "removed review-fix-planning debris" not in result.stdout
+
+
+def test_review_fix_planning_removal_does_not_break_pr_review_survivor(isolated_root: Path, tmp_path: Path) -> None:
+    rfp = isolated_root / "review-fix-planning.Surviv"
+    rfp.mkdir()
+    _make_old(rfp)
+    still_active = isolated_root / "pr-review-801-bbbbbbbb"
+    still_active.mkdir()
+    patch_file = isolated_root / "pr-review-801-diff.patch"
+    patch_file.write_text("diff\n")
+    _make_old(patch_file)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert not rfp.exists()
+    assert still_active.exists()
+    assert patch_file.exists()
+    assert "removed orphaned session file" not in result.stdout
