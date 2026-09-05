@@ -10,6 +10,11 @@
 #     worktree 登録と不整合を起こすため使えない。なお loose なセッション状態
 #     ファイルは pr-review 側の削除対象に含まれないため、ディレクトリの有無と
 #     独立に片付ける）
+#   - /tmp/review-fix-planning.XXXXXX の残骸（review-fix-planning スキルが mktemp で
+#     作る隔離 worktree。スキルは手順 3 の検証直後に自分で worktree remove と親削除を
+#     行うが、異常終了時には残るため本スクリプトが安全網として pr-review と同じ
+#     安全条件で掃除する。公式 mktemp のドット区切り（review-fix-planning.*）のみ対象。
+#     ハイフン区切りの歴史的残骸（-wt / -head.txt 等）は対象外で手動対応）
 #   - yarn キャッシュ（#147 で npm に一本化したため不要）
 #
 # 安全条件（Issue #152 共有仕様 §4。すべて AND で判断する）:
@@ -36,7 +41,7 @@
 # verify.sh のログ rotation はこのスクリプトの対象外（#150 の責務）。
 #
 # 環境変数（既定値はコンテナの実運用、テストでは差し替える）:
-#   MAATLOG_CLEANUP_TMP_ROOT       pr-review-* を探すルート（既定 /tmp）
+#   MAATLOG_CLEANUP_TMP_ROOT       pr-review-* / review-fix-planning.* を探すルート（既定 /tmp）
 #   MAATLOG_CLEANUP_MIN_AGE_DAYS   最終更新からの最小経過日数。0 以下で無効化（既定 1）
 #   MAATLOG_CLEANUP_YARN_CACHE_DIR yarn キャッシュのパス（既定 $HOME/.cache/yarn）
 #   MAATLOG_CLEANUP_DRY_RUN        1 で実際には削除・git worktree remove をせず
@@ -251,10 +256,18 @@ cleanup_orphaned_pr_session_files() {
     echo "orphaned session file cleanup: removed=${removed}"
 }
 
-cleanup_pr_review_dirs() {
+# $1: ログ用 kind（pr-review / review-fix-planning）
+# $2: 削除したディレクトリを追記する配列名。空なら記録しない
+# $3...: 呼び出し側が未クォート glob を展開して渡したパス
+cleanup_tmp_dirs() {
+    local kind="$1"
+    local acc_name="$2"
+    shift 2
     local removed=0 skipped=0 dir
+    local -a _cleanup_tmp_dirs_unused=()
+    local -n _removed_acc="${acc_name:-_cleanup_tmp_dirs_unused}"
 
-    for dir in "${TMP_ROOT}"/pr-review-*; do
+    for dir in "$@"; do
         [ -d "$dir" ] || continue
 
         if path_is_in_use "$dir"; then
@@ -275,27 +288,32 @@ cleanup_pr_review_dirs() {
             continue
         fi
 
-        # 上のステップで登録済み worktree はすべて git worktree remove 済み
-        # （dry-run なら未実施）。残りは非 git な debris のみのはずなので、
-        # 親ディレクトリごとまとめて削除する。
         if [ "$DRY_RUN" = "1" ]; then
-            echo "dry-run: would remove pr-review debris: ${dir}"
+            echo "dry-run: would remove ${kind} debris: ${dir}"
             removed=$((removed + 1))
-            REMOVED_PR_DIRS+=("$dir")
+            _removed_acc+=("$dir")
             continue
         fi
 
         if rm -rf -- "$dir"; then
-            echo "removed pr-review debris: ${dir}"
+            echo "removed ${kind} debris: ${dir}"
             removed=$((removed + 1))
-            REMOVED_PR_DIRS+=("$dir")
+            _removed_acc+=("$dir")
         else
             echo "failed to remove: ${dir}" >&2
             skipped=$((skipped + 1))
         fi
     done
 
-    echo "pr-review cleanup: removed=${removed} skipped=${skipped}"
+    echo "${kind} cleanup: removed=${removed} skipped=${skipped}"
+}
+
+cleanup_pr_review_dirs() {
+    cleanup_tmp_dirs "pr-review" REMOVED_PR_DIRS "${TMP_ROOT}"/pr-review-*
+}
+
+cleanup_review_fix_planning_dirs() {
+    cleanup_tmp_dirs "review-fix-planning" "" "${TMP_ROOT}"/review-fix-planning.*
 }
 
 cleanup_yarn_cache() {
@@ -320,6 +338,7 @@ main() {
     echo "=== workspace cleanup: $(date -u +%Y-%m-%dT%H:%M:%SZ) (root=${TMP_ROOT}) ==="
     cleanup_pr_review_dirs
     cleanup_orphaned_pr_session_files
+    cleanup_review_fix_planning_dirs
     cleanup_yarn_cache
 }
 
