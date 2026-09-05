@@ -284,9 +284,12 @@ def test_default_scrolls_the_toc_inside_a_sticky_rail(make_project: ProjectFacto
 
     assert "position: sticky" in rail
     assert "flex-direction: column" in rail
+    assert "flex: 1 1 auto" in toc
     assert "overflow-y: auto" in toc
     # flex アイテムの既定 min-height: auto は内部スクロールを殺す。
-    assert "min-height: 0" in toc
+    # 下限 8rem は Summary が rail 高を超えた時に TOC が 0px へ潰れるのを防ぐ。
+    assert "min-height: 8rem" in toc
+    assert "min-height: 0" not in toc
 
 
 def test_default_makes_the_sidebars_sticky(make_project: ProjectFactory) -> None:

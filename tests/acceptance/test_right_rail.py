@@ -9,6 +9,7 @@ from playwright.sync_api import Page, sync_playwright
 
 POST_PAGE = "posts/three-authors.html"
 TALL_POST_PAGE = "posts/md-post.html"
+LONG_TOC_PAGE = "long-toc.html"
 TALL_BIO_MARKER = "TALL-BIO-END"
 TALL_BIO_SHORT = "Word. " * 80 + TALL_BIO_MARKER
 TALL_AUTHOR_PROFILES = {
@@ -125,11 +126,22 @@ def test_desktop_scrolls_the_toc_without_moving_the_summary(site: AcceptanceSite
             page = browser.new_context().new_page()
             page.set_viewport_size({"width": 1440, "height": 600})
             with serve_directory(result.outdir) as base_url:
-                page.goto(f"{base_url}{POST_PAGE}", wait_until="load")
+                page.goto(f"{base_url}{LONG_TOC_PAGE}", wait_until="load")
                 before = _box(page, ".maatlog-author-summary")
-                page.evaluate("document.querySelector('.maatlog-toc').scrollTop = 200")
+                metrics = page.evaluate(
+                    """() => {
+                         const toc = document.querySelector('.maatlog-toc');
+                         if (!toc) return { tocScrollable: false, tocScrollTop: 0 };
+                         const tocScrollable = toc.scrollHeight > toc.clientHeight + 1;
+                         toc.scrollTop = 200;
+                         return { tocScrollable, tocScrollTop: toc.scrollTop };
+                       }"""
+                )
                 after = _box(page, ".maatlog-author-summary")
 
+                assert before is not None and after is not None
+                assert metrics["tocScrollable"] is True
+                assert metrics["tocScrollTop"] > 0
                 assert before == after
         finally:
             browser.close()
