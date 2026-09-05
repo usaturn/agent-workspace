@@ -38,7 +38,8 @@
   {#- ``<details>`` keeps the disclosure working without JavaScript, the same
       way ``maatlog-taxonomy-more`` does in the navigation sidebar. -#}
   <details class="maatlog-author-summary-more">
-    <summary>+{{ maatlog_summaries|length - 2 }} {{ _('authors') }}</summary>
+    {%- set remaining = maatlog_summaries|length - 2 -%}
+    <summary>+{{ remaining }} {{ _('author') if remaining == 1 else _('authors') }}</summary>
     {%- for author in maatlog_summaries[2:] -%}
     {{ maatlog_author_summary_card(author) }}
     {%- endfor -%}

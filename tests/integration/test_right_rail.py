@@ -245,6 +245,14 @@ def test_author_summary_shows_at_most_two_authors_inline(make_project: ProjectFa
     assert "+2 authors" in html
 
 
+def test_author_summary_uses_singular_for_one_hidden_author(make_project: ProjectFactory) -> None:
+    result = make_project(files=RAIL_PROJECT, theme="maatlog-default", config=RAIL_CONFIG).build()
+    html = _render_summary(result, [_summary_dict(name) for name in ("a", "b", "c")])
+
+    assert "<summary>+1 author</summary>" in html
+    assert "<summary>+1 authors</summary>" not in html
+
+
 def test_author_summary_uses_initials_without_an_avatar(make_project: ProjectFactory) -> None:
     result = make_project(files=RAIL_PROJECT, theme="maatlog-default", config=RAIL_CONFIG).build()
     html = _render_summary(result, [_summary_dict("alice")])
