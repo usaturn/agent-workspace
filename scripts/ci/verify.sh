@@ -6,6 +6,68 @@ cd "$repo_root"
 
 profile="${1:-full}"
 
+# ---- disk-space gate (issue #145) ------------------------------------------
+# Runs before log setup: writing the log itself needs free space too, so a
+# gate failure here is reported on stderr only and never reaches a log file.
+_verify_existing_ancestor() {
+  local path="$1"
+  while [[ ! -d "$path" && "$path" != "/" ]]; do
+    path="$(dirname "$path")"
+  done
+  printf '%s' "$path"
+}
+
+verify_min_free_mb="${VERIFY_MIN_FREE_MB:-}"
+if [[ -z "$verify_min_free_mb" ]]; then
+  case "$profile" in
+    full) verify_min_free_mb=5120 ;;
+    *) verify_min_free_mb=2048 ;;
+  esac
+fi
+if [[ ! "$verify_min_free_mb" =~ ^[0-9]+$ ]]; then
+  printf 'ERROR: VERIFY_MIN_FREE_MB must be a non-negative integer (MiB), got: %s\n' "$verify_min_free_mb" >&2
+  exit 65
+fi
+verify_min_free_mb=$((10#$verify_min_free_mb))
+
+if [[ "$verify_min_free_mb" != "0" ]]; then
+  # The repo checkout and the log destination (issue #150) can live on
+  # different filesystems; check both, but only once each even if they
+  # resolve to the same underlying device.
+  verify_log_area="$(_verify_existing_ancestor "${VERIFY_LOG_DIR:-${TMPDIR:-/tmp}}")"
+
+  declare -A verify_seen_devices=()
+  verify_gate_paths=()
+  for verify_candidate_path in "$repo_root" "$verify_log_area"; do
+    verify_device="$(stat -c %d "$verify_candidate_path" 2>/dev/null)" || true
+    if [[ -n "$verify_device" && -n "${verify_seen_devices[$verify_device]:-}" ]]; then
+      continue
+    fi
+    if [[ -n "$verify_device" ]]; then
+      verify_seen_devices[$verify_device]=1
+    fi
+    verify_gate_paths+=("$verify_candidate_path")
+  done
+
+  for verify_candidate_path in "${verify_gate_paths[@]}"; do
+    verify_avail_kb="$(df --output=avail -k "$verify_candidate_path" 2>/dev/null | tail -n1 | tr -d ' ')" || true
+    if [[ -z "$verify_avail_kb" ]]; then
+      continue # df failed for this path; do not let that block the run
+    fi
+    verify_avail_mb=$((verify_avail_kb / 1024))
+    if ((verify_avail_mb < verify_min_free_mb)); then
+      {
+        printf 'ERROR: not enough free disk space to run verify.sh (%s profile)\n' "$profile"
+        printf '  required : %d MiB\n' "$verify_min_free_mb"
+        printf '  available: %d MiB on %s\n' "$verify_avail_mb" "$verify_candidate_path"
+        printf '  hint: clean /tmp/pr-review-*, stale verify.sh logs, or unused git worktrees\n'
+        printf '  hint: override with VERIFY_MIN_FREE_MB=<mb>; VERIFY_MIN_FREE_MB=0 disables this gate\n'
+      } >&2
+      exit 65
+    fi
+  done
+fi
+
 # ---- automatic logging (issue #150) ----------------------------------------
 # Every invocation (success or failure) must leave exactly one timestamped log
 # file behind, without ever swallowing the wrapped commands' exit code.
