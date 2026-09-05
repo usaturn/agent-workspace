@@ -171,12 +171,17 @@ uv sync --locked --all-groups
 
 case "$profile" in
   full)
-    npm ci
-    uv run --no-sync pytest -v "${pytest_targets[@]}"
-    uv run --no-sync ruff format --check "${quality_targets[@]}"
+    # Fail-fast (issue #148): cheap static checks (seconds) run before the
+    # ~7-minute pytest suite and the distribution build, so a lint/type error
+    # is caught immediately instead of after the whole suite has run.
+    # `npm ci` must still precede pytest: tests/acceptance/test_accessibility.py
+    # requires the installed node_modules/axe-core/axe.min.js fixture.
     uv run --no-sync ruff check "${quality_targets[@]}"
+    uv run --no-sync ruff format --check "${quality_targets[@]}"
     uv run --no-sync pyright "${quality_targets[@]}"
+    npm ci
     npm run check
+    uv run --no-sync pytest -v "${pytest_targets[@]}"
     uv build --out-dir dist --clear
     uvx twine check --strict dist/*
     uv run --no-sync pytest tests/acceptance/test_distribution.py -v

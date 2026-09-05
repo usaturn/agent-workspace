@@ -360,25 +360,61 @@ def test_verify_log_dir_write_failure_exits_66_with_diagnostics(
     assert "VERIFY_LOG_DIR" in result.stderr
 
 
-def test_full_profile_installs_node_before_tests_and_runs_frontend_gate(
+def test_full_profile_runs_fail_fast_order_before_pytest_and_build(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Issue #148: cheap static checks must run (and fail) before the ~7-minute
+    pytest suite and the distribution build, so a lint/type error is caught in
+    seconds instead of after paying for the whole test suite. `npm ci` must
+    still precede pytest (tests/acceptance/test_accessibility.py needs the
+    installed axe-core browser fixture)."""
     entries = _run_quality_profile(tmp_path, monkeypatch, "full")
     calls = [(tool, argv) for tool, _cwd, argv in entries]
     assert ("npm", "ci") in calls
     assert ("npm", "run check") in calls
+
+    ruff_check = calls.index(("uv", "run --no-sync ruff check src tests tools"))
+    ruff_format = calls.index(("uv", "run --no-sync ruff format --check src tests tools"))
+    pyright = calls.index(("uv", "run --no-sync pyright src tests tools"))
     npm_ci = calls.index(("npm", "ci"))
-    pytest_call = next(index for index, call in enumerate(calls) if call[0] == "uv" and "pytest -v" in call[1])
     frontend = calls.index(("npm", "run check"))
+    pytest_call = next(index for index, call in enumerate(calls) if call[0] == "uv" and "pytest -v" in call[1])
     build = next(index for index, call in enumerate(calls) if call == ("uv", "build --out-dir dist --clear"))
-    assert npm_ci < pytest_call < frontend < build
+
+    assert ruff_check < ruff_format < pyright < npm_ci < frontend < pytest_call < build
     assert all("not browser" not in argv for tool, argv in calls if tool == "uv" and "pytest" in argv)
-    # full プロファイルが Python 側の静的検査を実行することを固定する（呼び出し順は問わない）。
-    uv_argv = "\n".join(argv for tool, argv in calls if tool == "uv")
-    assert "run --no-sync ruff format --check src tests tools" in uv_argv
-    assert "run --no-sync ruff check src tests tools" in uv_argv
-    assert "run --no-sync pyright src tests tools" in uv_argv
+
+
+def test_full_profile_fail_fast_stops_before_pytest_on_static_lint_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #148 acceptance: a broken static lint must abort before pytest
+    (and before npm ci) ever runs, and the failure must still be captured in
+    the verify.sh log (issue #150) with the real exit code preserved."""
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    calls_path = tmp_path / "full.calls"
+    log_call = f'printf \'%s\\t%s\\n\' "$(basename "$0")" "$*" >> "{calls_path}"\n'
+    uv_body = log_call + 'if [[ "$*" == *"ruff check"* ]]; then\n  exit 1\nfi\nexit 0\n'
+    _fake_bin(tmp_path, "uv", uv_body)
+    _fake_bin(tmp_path, "npm", log_call + "exit 0\n")
+    _fake_bin(tmp_path, "uvx", log_call + "exit 0\n")
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert result.returncode == 1
+    calls = [tuple(line.split("\t", 1)) for line in calls_path.read_text().splitlines()]
+    assert ("uv", "run --no-sync ruff check src tests tools") in calls
+    assert not any(tool == "uv" and "pytest" in argv for tool, argv in calls)
+    assert not any(tool == "npm" for tool, _argv in calls), "npm ci must not run once the lint step has failed"
+
+    logs = list(log_dir.glob("verify-full-*.log"))
+    assert len(logs) == 1
+    assert logs[0].read_text().rstrip("\n").splitlines()[-1] == "EXIT=1"
 
 
 @pytest.mark.parametrize("profile", ["minimum", "latest"])
