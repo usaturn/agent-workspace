@@ -321,6 +321,9 @@ def test_medium_breakpoint_places_the_rail_above_the_content(
     assert 'grid-template-areas: "nav rail" "nav main";' in _normalise(_css_rule(block, ".maatlog-layout-has-rail"))
     assert block.index(".maatlog-layout-has-rail {") > block.index(".maatlog-layout {")
     assert "position: static" in _css_rule(block, ".maatlog-right-rail")
+    # rail が flex コンテナでなくなる幅では、base の下限 8rem は潰れ防止ではなく
+    # 内容の下に残る下駄になる。max-height / overflow-y と同じ場所で解除する。
+    assert "min-height: 0" in _css_rule(block, ".maatlog-toc")
 
 
 def test_narrow_breakpoint_stacks_the_summary_after_the_content(

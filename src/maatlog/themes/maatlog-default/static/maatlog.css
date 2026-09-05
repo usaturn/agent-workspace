@@ -1458,6 +1458,9 @@ img {
   }
 
   .maatlog-toc {
+    /* base の下限 8rem は sticky rail の flex 列でのみ意味を持つ。ここは
+       静的レイアウトなので、内容より高いボックスを強制しないよう解除する。 */
+    min-height: 0;
     max-height: none;
     overflow-y: visible;
   }
