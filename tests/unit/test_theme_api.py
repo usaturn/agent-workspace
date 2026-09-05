@@ -461,7 +461,7 @@ def test_right_rail_components_are_required_templates() -> None:
     assert "maatlog/components/author-summary.html" in REQUIRED_TEMPLATES
 
 
-def test_core_api_is_one_thirteen() -> None:
+def test_core_api_is_one_fourteen() -> None:
     from maatlog.theme_api import CORE_THEME_API
 
     assert str(CORE_THEME_API) == "1.14"
