@@ -445,8 +445,8 @@ def test_core_theme_api_is_bumped_for_the_back_to_top_contract() -> None:
 
 
 def test_core_theme_api_is_bumped_for_the_share_contract() -> None:
-    # Issue #64 の Share 契約は 1.15 の任意契約。1.14 は content_width が使っている。
-    assert (CORE_THEME_API.major, CORE_THEME_API.minor) == (1, 15)
+    # Issue #64 の Share 契約は 1.15 の任意契約。以降のマイナーがそれを包含する。
+    assert (CORE_THEME_API.major, CORE_THEME_API.minor) >= (1, 15)
 
 
 def test_profile_templates_are_required() -> None:
