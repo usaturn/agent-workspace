@@ -47,15 +47,33 @@ Python のドキュメント生成ツール Sphinx のブログ拡張 MaatLog
   どちらか早い方で待機を終える。「レポート無しで消えた」は正常終了ではなく **異常終了**として扱い、即座に検知・報告する（レポートを待ち続けない）
 - 実装手段はこの環境のツールに合わせる。foreground の `sleep` ループは使えないため:
   - 長時間コマンドを Bash の `run_in_background: true` で直接起動した場合、その完了通知（終了コード込み）自体が生存確認を兼ねる。無進捗の中間確認は `BashOutput` で出力を覗く
-  - `Agent` ツールでサブエージェントに委譲した場合、完了通知に加えて対象プロセスの存在（例: `pgrep -f "scripts/ci/verify.sh"`）や verify ログ（後述）の更新有無を代替の生存シグナルにする
+  - `Agent` ツールでサブエージェントに委譲した場合、完了通知に加えて対象プロセスの生存（後述の生存判定）や verify ログ（後述）の更新有無を代替の生存シグナルにする
   - 上記のポーリングは `Monitor` ツール（`command` が exit するまでイベントを流す）で組み、レポート出現・対象消滅のどちらかで exit するスクリプトを渡す
-- 参考実装（Monitor / バックグラウンド監視スクリプトに渡す想定）:
+- 生存判定は次の優先順で選ぶ。**`pgrep -f` のパターンを監視コマンドにインラインで書くと、その文字列が監視プロセス自身の cmdline に載って自己マッチし、対象が死んでいても生存と誤判定する**（Issue #164）:
+  1. **PID を `kill -0` で見る（第一選択）。** `scripts/ci/verify.sh` のログファイル名は末尾が verify.sh 自身の PID（`verify-<profile>-<UTC>-<pid>.log`）なので、印字されたログパスから取り出せる。`run_in_background: true` 直起動は前項の完了通知に委ねる
+  2. PID がどうしても取れない場合に限り `pgrep -f` を使う。その場合は自己マッチ回避を必ず講じる（後述）
+- 参考実装（第一選択。Monitor / バックグラウンド監視スクリプトに渡す想定）:
   ```bash
+  # $LOG は verify.sh が印字したログパス。ファイル名末尾が verify.sh 自身の PID。
+  pid="${LOG##*-}"; pid="${pid%.log}"
+  [[ "$pid" =~ ^[0-9]+$ ]] || { echo "cannot derive verify.sh pid from LOG=$LOG" >&2; exit 1; }
+  until [ -f "$REPORT" ] || ! kill -0 "$pid" 2>/dev/null; do
+    sleep 30
+  done
+  ```
+  PID 判定は cmdline に依存しないため自己マッチしない。ただし PID 再利用の可能性はあるので、待機終了後は必ずログ末尾の `EXIT=<code>` で終了状態を確かめる
+- 参考実装（代替。PID が取れない場合に限る）:
+  ```bash
+  # 自己マッチ回避のため、この本文はスクリプトファイルとして渡す。
+  # インライン（bash -c 等）で渡すなら TASK_MARKER をブラケットパターンにする。
   until [ -f "$REPORT" ] || ! pgrep -f "$TASK_MARKER" >/dev/null 2>&1; do
     sleep 30
   done
   ```
-  `$TASK_MARKER` は verify.sh のプロファイル名や後述のログパスなど、対象タスクを一意に特定できる文字列にする
+  `$TASK_MARKER` は次の条件をすべて満たす文字列にする:
+  - **対象プロセスの cmdline に実際に現れる文字列に限る。** verify.sh 本体の cmdline は `bash ./scripts/ci/verify.sh <profile>` であり、**ログパスは含まれない**（ログパスが現れるのは verify.sh が内部で起動する `tee` の cmdline だけ）。よって **ログパスを `$TASK_MARKER` に使ってはならない**。使うと判定対象が verify.sh 本体ではなく tee の寿命という実装詳細にすり替わる
+  - `full` のようなプロファイル名単体は `pgrep -f` の部分一致で無関係プロセスに当たるため、単体では使わない。`scripts/ci/verify.sh` のようなパス形と組み合わせて一意にする
+  - 監視コマンドをインラインで渡す場合は `"[s]cripts/ci/verify\.sh"` のようなブラケットパターンにする。それでも監視コマンドの本文や外側のラッパの cmdline に素の `scripts/ci/verify.sh` が別途現れると自己マッチするため、**確実さを求めるなら 1.（PID 判定）を使う**
 - verify.sh 系タスクの dispatch では、**手動での log redirect（固定名 `/tmp/verify-full.log` 等）を要求しない**。`scripts/ci/verify.sh` は実行のたびにタイムスタンプ付きログを自動生成し、そのパスをログ先頭と標準出力に印字する（保存先は `${VERIFY_LOG_DIR:-${TMPDIR:-/tmp}/maatlog-verify-logs}/verify-<profile>-<UTC>-<pid>.log`）。dispatch 文面では「印字されたログパスを報告に含めること」とだけ指示すればよい
 
 ### 無進捗（stall）検知
