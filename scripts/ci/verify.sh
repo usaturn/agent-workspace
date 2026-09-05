@@ -40,7 +40,8 @@ if [[ -z "$verify_log_dir" ]]; then
 fi
 
 verify_log_timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
-verify_log_file="$verify_log_dir/verify-${profile}-${verify_log_timestamp}-$$.log"
+safe_profile="${profile//\//-}"
+verify_log_file="$verify_log_dir/verify-${safe_profile}-${verify_log_timestamp}-$$.log"
 
 # Use process substitution (not a pipe) so `$?` after the script's own commands
 # still reflects the real command, not tee. Capture tee's pid so the EXIT trap

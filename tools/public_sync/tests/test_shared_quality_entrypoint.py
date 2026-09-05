@@ -192,6 +192,34 @@ def test_unknown_profile_exit_code_is_preserved_and_logged(
     assert logs[0].read_text().rstrip("\n").splitlines()[-1] == "EXIT=64"
 
 
+def test_unknown_profile_with_slash_still_leaves_one_log(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+
+    result = subprocess.run(
+        [str(script), "a/b"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 64
+    logs = list(log_dir.glob("verify-*.log"))
+    assert len(logs) == 1
+    assert "/" not in logs[0].name
+    match = VERIFY_LOG_NAME_RE.match(logs[0].name)
+    assert match is not None
+    assert match.group("profile") == "a-b"
+    content = logs[0].read_text()
+    assert "profile: a/b" in content
+    assert content.rstrip("\n").splitlines()[-1] == "EXIT=64"
+
+
 def test_concurrent_runs_do_not_collide_on_log_filenames(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
