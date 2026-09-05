@@ -323,7 +323,12 @@ function maatlog_periodic_cleanup(){
         (( now - epoch >= 86400 )) || return 0
     fi
     # 複数シェルの同時起動でも二重実行しないよう、mkdir をロックに使う。
-    mkdir "${stamp}.lock" 2>/dev/null || return 0
+    # 24h ゲートを通ったあとに lock が残っているのは、前回のバックグラウンド
+    # 掃除が kill された stale。空ディレクトリなら回収してやり直す。
+    mkdir "${stamp}.lock" 2>/dev/null || {
+        rmdir "${stamp}.lock" 2>/dev/null || return 0
+        mkdir "${stamp}.lock" 2>/dev/null || return 0
+    }
     touch "$stamp"
     ( cleanup-workspace.bash >"${state_dir}/cleanup-workspace.log" 2>&1
       rmdir "${stamp}.lock" 2>/dev/null ) &!

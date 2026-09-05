@@ -15,14 +15,17 @@
 #   - 経過日数のみを削除条件にしない
 #   - 冪等に何度でも実行できる。削除した対象と件数を必ず出力する
 #   - git worktree として登録済みのものは、上記の安全条件を満たす場合に限り
-#     `git worktree remove`（--force は使わない）で git 管理と整合させて撤去する。
-#     未コミット変更があれば git 自身が拒否するため、事前の status チェックと
-#     合わせて二重の安全弁になる。撤去後に残った親ディレクトリ（session.json 等）
-#     を削除する
+#     `git worktree remove --force`（1 回。locked worktree は外さない）で
+#     git 管理と整合させて撤去する。submodule を update --init した worktree は
+#     --force 無しでは `working trees containing submodules cannot be moved or
+#     removed` で失敗するため。--force は dirty も消すので、status --porcelain が
+#     取得できて空のときにだけ呼ぶ。status 失敗は判定不能として残す。
+#     撤去後に残った親ディレクトリ（session.json 等）を削除する
 #   - 同じ PR 番号の pr-review-<PR>-* ディレクトリが他に 1 つも残っていない
 #     場合に限り、対になる loose なセッション状態（pr-review-<PR>-*.patch /
-#     *session.env 等、/tmp 直下に置かれるもの）も削除する。1 つでも残って
-#     いれば、他インスタンスがまだ参照し得るため一切触らない
+#     *session.env 等、/tmp 直下に置かれるもの）も、ディレクトリと同じ
+#     MIN_AGE_DAYS を満たすものだけ削除する。1 つでも残っていれば、
+#     他インスタンスがまだ参照し得るため一切触らない
 #
 # verify.sh のログ rotation はこのスクリプトの対象外（#150 の責務）。
 #
@@ -83,15 +86,15 @@ worktree_is_registered() {
     return 1
 }
 
-# 登録済み worktree $1（絶対パス）を `git worktree remove` で撤去する。
-# --force は使わない（未コミット変更があれば git 自身が拒否する二重の安全弁）。
+# 登録済み worktree $1（絶対パス）を `git worktree remove --force` で撤去する。
+# --force は 1 回だけ（locked は残す）。呼び出し元が porcelain 成功かつ空を保証する。
 release_registered_worktree() {
     local wt="$1" err
     if [ "$DRY_RUN" = "1" ]; then
-        echo "dry-run: would run: git worktree remove ${wt}"
+        echo "dry-run: would run: git worktree remove --force ${wt}"
         return 0
     fi
-    if err="$(git -C "$wt" worktree remove "$wt" 2>&1)"; then
+    if err="$(git -C "$wt" worktree remove --force "$wt" 2>&1)"; then
         echo "released registered worktree via git worktree remove: ${wt}"
         return 0
     fi
@@ -106,7 +109,7 @@ release_registered_worktree() {
 #   - 未登録でクリーン（既に手動 remove 済みの抜け殻）-> 何もしない
 # すべて安全に処理できたら 0 を返す（この後ディレクトリ全体を rm -rf してよい）。
 resolve_git_worktrees_inside() {
-    local dir="$1" git_entry gitdir real_gitdir
+    local dir="$1" git_entry gitdir real_gitdir status_out
     local -a git_entries=()
 
     # 削除・remove で配下を変更しながら同時に find で辿ると事故りやすいため、
@@ -116,6 +119,8 @@ resolve_git_worktrees_inside() {
     done < <(find "$dir" -mindepth 1 -maxdepth 3 -name .git -print0 2>/dev/null)
 
     for git_entry in "${git_entries[@]}"; do
+        # 先に親 worktree を remove すると配下の submodule .git が消える。
+        [ -e "$git_entry" ] || continue
         gitdir="$(dirname "$git_entry")"
 
         if ! git -C "$gitdir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -125,7 +130,11 @@ resolve_git_worktrees_inside() {
 
         real_gitdir="$(cd "$gitdir" && pwd -P)"
 
-        if [ -n "$(git -C "$real_gitdir" status --porcelain 2>/dev/null)" ]; then
+        status_out="$(git -C "$real_gitdir" status --porcelain 2>/dev/null)" || {
+            echo "block (unverifiable git state): ${real_gitdir}" >&2
+            return 1
+        }
+        if [ -n "$status_out" ]; then
             echo "block (uncommitted changes): ${real_gitdir}" >&2
             return 1
         fi
@@ -142,8 +151,8 @@ resolve_git_worktrees_inside() {
 # $1 = 削除した（または dry-run で削除対象とした）pr-review-<PR>-<rand> ディレクトリ。
 # 同じ PR 番号のディレクトリが他に 1 つも残っていなければ、対になる可能性のある
 # loose なセッション状態ファイル（例: pr-review-<PR>-diff.patch,
-# pr-review-<PR>-session.env）も安全に削除する。1 つでも残っていれば、
-# その残存インスタンスがまだ参照しているかもしれないため一切触らない。
+# pr-review-<PR>-session.env）のうち MIN_AGE_DAYS を満たすものも削除する。
+# 1 つでも残っていれば、その残存インスタンスがまだ参照しているかもしれないため一切触らない。
 cleanup_orphaned_pr_session_files() {
     local removed_dir="$1" base pr_number remaining loose
 
@@ -166,6 +175,7 @@ cleanup_orphaned_pr_session_files() {
 
     for loose in "${TMP_ROOT}/pr-review-${pr_number}-"*; do
         [ -f "$loose" ] || continue
+        dir_is_old_enough "$loose" || continue
         if [ "$DRY_RUN" = "1" ]; then
             echo "dry-run: would remove orphaned session file: ${loose}"
             continue

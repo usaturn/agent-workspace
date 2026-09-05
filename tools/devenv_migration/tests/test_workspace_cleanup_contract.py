@@ -7,14 +7,16 @@
 - 経過日数のみを削除条件にしない（安全条件との AND）
 - 冪等に何度でも実行できる。削除した対象と件数を出力する
 - 実行契機を「手動で持ち越さない」（install_beforehand.bash と zshrc.txt から呼ばれる）
-- git worktree として登録済みでも、上記の安全条件を満たせば `git worktree remove`
-  （--force は使わない）で git 管理と整合させて撤去する。pr-review スキルは
-  worktree を自動削除しないため、これをしないと debris の大半が永久に残り続ける
+- git worktree として登録済みでも、上記の安全条件を満たせば `git worktree remove
+  --force`（1 回。status が取得できて空のときに限る）で git 管理と整合させて
+  撤去する。pr-review スキルは worktree を自動削除しないため、これをしないと
+  debris の大半が永久に残り続ける。submodule 初期化済み worktree も対象。
 """
 
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -74,6 +76,55 @@ def test_zshrc_invokes_cleanup_periodically_without_manual_action() -> None:
     assert "86400" in text
 
 
+def _periodic_cleanup_function() -> str:
+    lines = ZSHRC.read_text().splitlines(keepends=True)
+    captured: list[str] = []
+    depth = 0
+    for line in lines:
+        if not captured and not line.startswith("function maatlog_periodic_cleanup"):
+            continue
+        captured.append(line)
+        depth += line.count("{") - line.count("}")
+        if captured and depth == 0:
+            break
+    assert captured, "maatlog_periodic_cleanup not found in zshrc.txt"
+    return "".join(captured)
+
+
+def _run_periodic_cleanup(state_dir: Path, bin_dir: Path) -> subprocess.CompletedProcess[str]:
+    script = "\n".join(
+        [
+            f"export PATH={shlex.quote(str(bin_dir))}:$PATH",
+            f"export MAATLOG_CLEANUP_STATE_DIR={shlex.quote(str(state_dir))}",
+            _periodic_cleanup_function(),
+            "maatlog_periodic_cleanup",
+            "sleep 0.3",
+        ]
+    )
+    return subprocess.run(["zsh", "-c", script], check=False, text=True, capture_output=True)
+
+
+def test_periodic_cleanup_recovers_stale_lock_and_runs(tmp_path: Path) -> None:
+    """stamp が 24h 以上前なのに lock だけ残っているときは回収して掃除を再開する。"""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    stamp = state_dir / "cleanup-workspace.stamp"
+    stamp.write_text("")
+    _make_old(stamp)
+    (state_dir / "cleanup-workspace.stamp.lock").mkdir()
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    dummy = bin_dir / "cleanup-workspace.bash"
+    dummy.write_text('#!/bin/bash\necho invoked > "${MAATLOG_CLEANUP_STATE_DIR}/invoked"\n')
+    dummy.chmod(0o755)
+
+    result = _run_periodic_cleanup(state_dir, bin_dir)
+
+    assert result.returncode == 0, result.stderr
+    assert (state_dir / "invoked").is_file()
+
+
 @pytest.fixture
 def isolated_root(tmp_path: Path) -> Path:
     root = tmp_path / "tmp-root"
@@ -118,6 +169,38 @@ def _registered_worktrees(main_repo: Path) -> list[str]:
     return [line.removeprefix("worktree ") for line in completed.stdout.splitlines() if line.startswith("worktree ")]
 
 
+def _init_repo_with_submodule(main_repo: Path, sub_src: Path) -> None:
+    _init_repo(sub_src)
+    _init_repo(main_repo)
+    subprocess.run(
+        ["git", "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", str(sub_src), "public"],
+        cwd=main_repo,
+        check=True,
+    )
+    subprocess.run(["git", "commit", "-q", "-m", "add public submodule"], cwd=main_repo, check=True)
+
+
+def _init_submodule_in_worktree(worktree: Path) -> None:
+    subprocess.run(
+        ["git", "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--quiet"],
+        cwd=worktree,
+        check=True,
+    )
+
+
+def _old_registered_submodule_worktree(isolated_root: Path, tmp_path: Path, name: str) -> tuple[Path, Path, Path]:
+    main_repo = tmp_path / f"main-repo-{name}"
+    _init_repo_with_submodule(main_repo, tmp_path / f"sub-src-{name}")
+    review_dir = isolated_root / f"pr-review-999-{name}"
+    review_dir.mkdir()
+    worktree = review_dir / "worktree"
+    _add_worktree(main_repo, worktree)
+    _init_submodule_in_worktree(worktree)
+    _make_old(review_dir)
+    _make_old(worktree)
+    return main_repo, review_dir, worktree
+
+
 def test_removes_old_pure_debris_directory(isolated_root: Path, tmp_path: Path) -> None:
     debris = isolated_root / "pr-review-999-aaaaaaaa"
     (debris / "review-backup").mkdir(parents=True)
@@ -155,6 +238,8 @@ def test_removes_orphaned_loose_session_files_when_no_sibling_directory_remains(
     patch_file.write_text("diff\n")
     env_file = isolated_root / "pr-review-999-session.env"
     env_file.write_text("PR_NUMBER=999\n")
+    _make_old(patch_file)
+    _make_old(env_file)
 
     result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
 
@@ -163,6 +248,22 @@ def test_removes_orphaned_loose_session_files_when_no_sibling_directory_remains(
     assert not patch_file.exists()
     assert not env_file.exists()
     assert "removed orphaned session file" in result.stdout
+
+
+def test_keeps_fresh_orphaned_loose_session_files(isolated_root: Path, tmp_path: Path) -> None:
+    """sibling ディレクトリが消えても、作りたての loose ファイルは age ゲートで残す。"""
+    debris = isolated_root / "pr-review-999-looseaaa"
+    debris.mkdir()
+    _make_old(debris)
+    patch_file = isolated_root / "pr-review-999-diff.patch"
+    patch_file.write_text("fresh patch\n")
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert not debris.exists()
+    assert patch_file.exists()
+    assert "removed orphaned session file" not in result.stdout
 
 
 def test_keeps_loose_session_files_while_a_sibling_directory_remains(isolated_root: Path, tmp_path: Path) -> None:
@@ -235,6 +336,91 @@ def test_dry_run_does_not_release_registered_worktree(isolated_root: Path, tmp_p
     assert str(worktree) in _registered_worktrees(main_repo)
 
 
+def test_releases_registered_clean_old_worktree_with_initialized_submodule(
+    isolated_root: Path, tmp_path: Path
+) -> None:
+    """submodule を update --init した登録済み・クリーン・古い worktree も撤去する（#146 の典型残骸）。"""
+    main_repo, review_dir, worktree = _old_registered_submodule_worktree(isolated_root, tmp_path, "submodaa")
+    assert (worktree / "public" / ".git").exists()
+    assert str(worktree) in _registered_worktrees(main_repo)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert "released registered worktree via git worktree remove" in result.stdout
+    assert not review_dir.exists()
+    assert str(worktree) not in _registered_worktrees(main_repo)
+    assert _registered_worktrees(main_repo) == [str(main_repo)]
+    assert main_repo.exists()
+
+
+def test_dry_run_and_live_agree_on_initialized_submodule_worktree(isolated_root: Path, tmp_path: Path) -> None:
+    """submodule 初期化済み worktree でも dry-run と本番の removed/skipped が一致する。"""
+    main_repo, review_dir, worktree = _old_registered_submodule_worktree(isolated_root, tmp_path, "subdry01")
+    env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
+    dry_env = dict(env)
+    dry_env["MAATLOG_CLEANUP_DRY_RUN"] = "1"
+
+    dry = _run_cleanup(dry_env)
+    assert dry.returncode == 0, dry.stderr
+    assert review_dir.exists()
+    assert str(worktree) in _registered_worktrees(main_repo)
+    assert "pr-review cleanup: removed=1 skipped=0" in dry.stdout
+
+    live = _run_cleanup(env)
+    assert live.returncode == 0, live.stderr
+    assert not review_dir.exists()
+    assert "pr-review cleanup: removed=1 skipped=0" in live.stdout
+
+
+def test_keeps_directory_when_git_status_is_unverifiable(isolated_root: Path, tmp_path: Path) -> None:
+    """status --porcelain が失敗する worktree は判定不能として残す（--force の前提）。"""
+    main_repo = tmp_path / "main-repo-unreadable-index"
+    _init_repo(main_repo)
+    review_dir = isolated_root / "pr-review-999-statuscc"
+    review_dir.mkdir()
+    worktree = review_dir / "worktree"
+    _add_worktree(main_repo, worktree)
+    (worktree / "secret.txt").write_text("uncommitted-secret\n")
+    _make_old(review_dir)
+    _make_old(worktree)
+
+    git_dir = subprocess.run(
+        ["git", "rev-parse", "--absolute-git-dir"],
+        cwd=worktree,
+        check=True,
+        text=True,
+        capture_output=True,
+    ).stdout.strip()
+    index = Path(git_dir) / "index"
+    index.chmod(0o000)
+
+    try:
+        result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+    finally:
+        index.chmod(0o644)
+
+    assert result.returncode == 0, result.stderr
+    assert review_dir.exists()
+    assert (worktree / "secret.txt").exists()
+    assert "block (unverifiable git state)" in result.stderr
+    assert str(worktree) in _registered_worktrees(main_repo)
+
+
+def test_keeps_directory_with_uncommitted_changes_inside_submodule(isolated_root: Path, tmp_path: Path) -> None:
+    """submodule 内の未追跡ファイルは親の porcelain で見え、親ディレクトリは残す。"""
+    main_repo, review_dir, worktree = _old_registered_submodule_worktree(isolated_root, tmp_path, "subdirty")
+    (worktree / "public" / "secret.txt").write_text("dirty-in-submodule\n")
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert review_dir.exists()
+    assert (worktree / "public" / "secret.txt").exists()
+    assert "block (uncommitted changes)" in result.stderr
+    assert str(worktree) in _registered_worktrees(main_repo)
+
+
 def test_keeps_directory_with_uncommitted_changes_in_worktree(isolated_root: Path, tmp_path: Path) -> None:
     main_repo = tmp_path / "main-repo-dirty"
     _init_repo(main_repo)
@@ -252,7 +438,6 @@ def test_keeps_directory_with_uncommitted_changes_in_worktree(isolated_root: Pat
     assert result.returncode == 0, result.stderr
     assert review_dir.exists()
     assert worktree.exists()
-    # git 自身も未コミット変更のある worktree の remove を拒否する（二重の安全弁）。
     assert str(worktree) in _registered_worktrees(main_repo)
 
 
