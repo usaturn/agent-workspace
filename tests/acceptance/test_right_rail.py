@@ -39,6 +39,21 @@ def _box(page: Page, selector: str) -> dict[str, float] | None:
     )
 
 
+def _toc_slack(page: Page) -> float:
+    """``.maatlog-toc`` の下端と、その最後の子要素の下端の差（px）。
+
+    正の値は内容の下に残った空白を意味する。desktop の下限 ``min-height: 8rem``
+    が narrow 幅へ漏れると、ここが 0 より大きくなる。
+    """
+    return page.evaluate(
+        """() => {
+             const toc = document.querySelector('.maatlog-toc');
+             const last = toc.lastElementChild;
+             return toc.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom;
+           }"""
+    )
+
+
 @pytest.mark.browser
 def test_desktop_puts_the_rail_beside_the_content(site: AcceptanceSite) -> None:
     result = site.build("html", theme="maatlog-default")
@@ -185,6 +200,24 @@ def test_mobile_puts_the_summary_after_the_article_and_the_toc_before_it(
                 assert main is not None and summary is not None and toc is not None
                 assert toc["bottom"] <= main["top"] + 2
                 assert summary["top"] >= main["bottom"] - 2
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_mobile_does_not_pad_a_short_toc(site: AcceptanceSite) -> None:
+    result = site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_context().new_page()
+            page.set_viewport_size({"width": 390, "height": 844})
+            with serve_directory(result.outdir) as base_url:
+                page.goto(f"{base_url}{POST_PAGE}", wait_until="load")
+
+                # rail が flex コンテナでない幅では、TOC の高さは内容が決める。
+                # desktop の下限が漏れると本文の直前に意図の読めない空白が出る。
+                assert _toc_slack(page) <= 1
         finally:
             browser.close()
 
