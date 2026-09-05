@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -241,3 +242,93 @@ def test_resolve_profiles_reports_every_problem_at_once(tmp_path: Path) -> None:
         "maatlog.author.about-unknown",
         "maatlog.author.featured-unknown",
     ]
+
+
+class _StubBuilder:
+    """image_url_for が builder.images を見つけられない最小のスタブ。"""
+
+    images = None
+    imagedir = "_images"
+
+    def get_target_uri(self, docname: str) -> str:
+        return f"{docname}.html"
+
+
+def _stub_builder() -> Any:
+    return _StubBuilder()
+
+
+def test_author_summary_views_keep_the_given_order() -> None:
+    from maatlog.profiles import author_summary_views
+    from maatlog.views import TaxonomyLinkView
+
+    summaries = author_summary_views(
+        _stub_builder(),
+        authors=(
+            TaxonomyLinkView(id="bob", label="Bob Brown", url="blog/author/bob.html"),
+            TaxonomyLinkView(id="alice", label="Alice Anderson", url="blog/author/alice.html"),
+        ),
+        profiles={},
+        avatars={},
+        from_docname="post",
+    )
+
+    assert [summary.slug for summary in summaries] == ["bob", "alice"]
+    assert [summary.display_name for summary in summaries] == ["Bob Brown", "Alice Anderson"]
+
+
+def test_author_summary_view_falls_back_to_initials_without_an_avatar() -> None:
+    from maatlog.profiles import author_summary_views
+    from maatlog.views import TaxonomyLinkView
+
+    (summary,) = author_summary_views(
+        _stub_builder(),
+        authors=(TaxonomyLinkView(id="alice", label="Alice Anderson", url="a.html"),),
+        profiles={},
+        avatars={},
+        from_docname="post",
+    )
+
+    assert summary.avatar_url is None
+    assert summary.initials == "AA"
+    assert summary.bio_short is None
+    assert summary.links == ()
+    assert summary.profile_url == "a.html"
+
+
+def test_author_summary_view_carries_the_configured_profile_fields() -> None:
+    from maatlog.authors import AuthorLink, AuthorProfile
+    from maatlog.profiles import author_summary_views
+    from maatlog.views import TaxonomyLinkView
+
+    profile = AuthorProfile(
+        bio_short="Python developer.",
+        links=(AuthorLink(type="github", url="https://github.com/x", label="GitHub", icon="github"),),
+    )
+
+    (summary,) = author_summary_views(
+        _stub_builder(),
+        authors=(TaxonomyLinkView(id="alice", label="Alice Anderson", url="a.html"),),
+        profiles={"alice": profile},
+        avatars={"alice": "authors/alice.png"},
+        from_docname="post",
+    )
+
+    assert summary.bio_short == "Python developer."
+    assert [link.icon for link in summary.links] == ["github"]
+    assert summary.avatar_url is not None
+
+
+def test_author_summary_view_keeps_an_empty_profile_url_for_an_author_without_posts() -> None:
+    from maatlog.profiles import author_summary_views
+    from maatlog.views import TaxonomyLinkView
+
+    (summary,) = author_summary_views(
+        _stub_builder(),
+        authors=(TaxonomyLinkView(id="carol", label="Carol", url=""),),
+        profiles={},
+        avatars={},
+        from_docname="post",
+    )
+
+    assert summary.profile_url == ""

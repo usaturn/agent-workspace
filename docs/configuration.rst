@@ -257,6 +257,26 @@
         },
     }
 
+既定著者
+--------
+
+``maatlog_default_author``
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+著者を特定できないページ（トップページ、タグ・カテゴリ・アーカイブ・検索結果など）で
+右ペインに表示する著者の ID です。既定値は ``None`` で、未設定のときはそれらのページに
+Author Summary を表示しません。
+
+.. code-block:: python
+
+   maatlog_default_author = "alice"
+
+``maatlog_authors`` を設定している場合、そこに無い ID を指定するとビルドが
+``maatlog.config.invalid`` で失敗します。``maatlog_authors`` を設定していない場合、
+著者 ID は記事から動的に登録されるため、この照合は行いません。
+
+``maatlog_authors`` の先頭要素が暗黙に選ばれることはありません。
+
 アーカイブのルート
 ------------------
 

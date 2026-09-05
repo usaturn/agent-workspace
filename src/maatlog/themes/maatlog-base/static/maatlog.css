@@ -33,7 +33,8 @@
   --maatlog-profile-content-width: clamp(48rem, 28rem + 18vw, 68rem);
   --maatlog-sidebar-width: 16rem;
   --maatlog-nav-width: 13rem;
-  --maatlog-toc-width: 13.5rem;
+  --maatlog-rail-width: 13.5rem;
+  --maatlog-author-avatar-size: 3.5rem;
   --maatlog-banner-height: 4rem;
 
   /* 固定 UI のレイヤ帯。下段 30 は Back to Top など本文補助の浮遊 UI、
@@ -682,7 +683,8 @@ a {
 }
 
 .maatlog-nav,
-.maatlog-toc {
+.maatlog-toc,
+.maatlog-author-summary {
   padding: var(--maatlog-space-md, 1rem);
 }
 
@@ -691,7 +693,52 @@ a {
 }
 
 .maatlog-toc {
-  max-width: var(--maatlog-toc-width, 14rem);
+  max-width: var(--maatlog-rail-width, 14rem);
+}
+
+/* 右列コンテナ。幅は列トラックが決めるので、ここでは箱の性質だけを持つ。 */
+.maatlog-right-rail {
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.maatlog-author-summary {
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.maatlog-author-summary-title {
+  margin: 0 0 var(--maatlog-space-sm, 0.5rem);
+}
+
+.maatlog-author-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--maatlog-space-xs, 0.25rem);
+}
+
+.maatlog-author-summary-card + .maatlog-author-summary-card {
+  margin-top: var(--maatlog-space-md, 1rem);
+}
+
+.maatlog-author-summary-name,
+.maatlog-author-summary-bio {
+  margin: 0;
+}
+
+.maatlog-author-summary-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--maatlog-author-avatar-size, 3.5rem);
+  height: var(--maatlog-author-avatar-size, 3.5rem);
+  overflow: hidden;
+}
+
+.maatlog-author-summary-avatar-image {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .maatlog-toc-posts {

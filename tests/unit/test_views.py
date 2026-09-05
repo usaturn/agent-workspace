@@ -15,6 +15,7 @@ from maatlog.views import (
     AuthorLinkView,
     AuthorProfileView,
     AuthorStatsView,
+    AuthorSummaryView,
     FeedLinkView,
     MaatlogTemplateContext,
     PostTaxonomiesView,
@@ -22,6 +23,7 @@ from maatlog.views import (
     TaxonomyItemView,
     TaxonomyLinkView,
     TaxonomyNavigationView,
+    archive_context,
     archive_view,
     as_template_mapping,
     author_link_views,
@@ -76,8 +78,9 @@ def test_empty_context_has_all_public_keys() -> None:
         "taxonomies",
         "site",
         "profile",
+        "author_summaries",
     )
-    assert context.api_version == "1.15"
+    assert context.api_version == "1.16"
     assert context.site == SiteView(title="", tagline=None, archive_url="")
 
 
@@ -92,7 +95,7 @@ def test_context_exposes_the_maatlog_distribution_version() -> None:
 
 def test_empty_context_defaults() -> None:
     context = empty_context()
-    assert context.api_version == "1.15"
+    assert context.api_version == "1.16"
     assert context.page_kind == "normal"
     assert context.post is None
     assert context.posts == ()
@@ -154,7 +157,7 @@ def test_build_post_context_sets_page_kind(post: PostFactory) -> None:
     assert context.post.page_url == "hello.html"
     assert context.post.body_html == "<p>x</p>"
     mapping = as_template_mapping(context)
-    assert mapping["api_version"] == "1.15"
+    assert mapping["api_version"] == "1.16"
     assert mapping["page_kind"] == "post"
     assert mapping["post"]["body_html"] == "<p>x</p>"
 
@@ -174,6 +177,7 @@ def test_as_template_mapping_preserves_public_key_order() -> None:
         "taxonomies",
         "site",
         "profile",
+        "author_summaries",
     )
 
 
@@ -305,7 +309,7 @@ def test_normal_page_context_keeps_page_kind_normal() -> None:
     context = normal_page_context(site=site, taxonomies=taxonomies, feeds=feeds)
 
     assert context.page_kind == "normal"
-    assert context.api_version == "1.15"
+    assert context.api_version == "1.16"
     assert context.post is None
     assert context.posts == ()
     assert context.archive is None
@@ -413,3 +417,93 @@ def test_profile_view_survives_the_template_mapping() -> None:
     assert mapping["page_kind"] == "profile"
     assert mapping["profile"]["display_name"] == "Alice Anderson"
     assert mapping["profile"]["stats"]["post_count"] == 0
+
+
+def test_author_summary_view_exposes_its_public_fields() -> None:
+    from maatlog.views import AuthorSummaryView
+
+    view = AuthorSummaryView(
+        slug="alice",
+        display_name="Alice Anderson",
+        avatar_url=None,
+        initials="AA",
+        bio_short="Python developer.",
+        links=(),
+        profile_url="blog/author/alice.html",
+    )
+
+    assert tuple(asdict(view)) == (
+        "slug",
+        "display_name",
+        "avatar_url",
+        "initials",
+        "bio_short",
+        "links",
+        "profile_url",
+    )
+
+
+def test_empty_context_has_no_author_summaries() -> None:
+    assert empty_context().author_summaries == ()
+
+
+def _summary(slug: str) -> AuthorSummaryView:
+    return AuthorSummaryView(
+        slug=slug,
+        display_name=slug.title(),
+        avatar_url=None,
+        initials=slug[0].upper(),
+        bio_short=None,
+        links=(),
+        profile_url=f"blog/author/{slug}.html",
+    )
+
+
+def _mock_builder() -> MagicMock:
+    builder = MagicMock()
+
+    def _relative_uri(_from: str, to: str) -> str:
+        return f"{to}.html"
+
+    builder.get_relative_uri.side_effect = _relative_uri
+    return builder
+
+
+def test_normal_page_context_carries_author_summaries() -> None:
+    context = normal_page_context(author_summaries=(_summary("alice"),))
+
+    assert [item.slug for item in context.author_summaries] == ["alice"]
+
+
+def test_build_post_context_carries_author_summaries(post: PostFactory) -> None:
+    context = build_post_context(post(), author_summaries=(_summary("bob"), _summary("alice")))
+
+    assert [item.slug for item in context.author_summaries] == ["bob", "alice"]
+
+
+def test_archive_context_carries_author_summaries() -> None:
+    page = ArchivePage(
+        key=ArchiveKey(axis=None, value=None, label="Posts"),
+        docname="blog",
+        number=1,
+        total_pages=1,
+        posts=(),
+        total_posts=0,
+    )
+
+    context = archive_context(page, _mock_builder(), author_summaries=(_summary("alice"),))
+
+    assert [item.slug for item in context.author_summaries] == ["alice"]
+
+
+def test_home_context_carries_author_summaries(post: PostFactory) -> None:
+    context = home_context(
+        (),
+        _mock_builder(),
+        docname="index",
+        page_size=10,
+        site=SiteView("Site", None, "blog.html"),
+        author_summaries=(_summary("alice"),),
+    )
+
+    assert [item.slug for item in context.author_summaries] == ["alice"]

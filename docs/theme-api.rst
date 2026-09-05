@@ -9,12 +9,15 @@ MaatLog のテーマは Sphinx の HTML テーマに小さな契約を加えた�
 API バージョン
 --------------
 
-Theme API の現在のバージョンは **1.15** です。
+Theme API の現在のバージョンは **1.16** です。
 ``api = "1.0"`` を宣言する ``inherits-base`` のテーマは
-引き続き受理されます。``standalone`` のテーマは ``api = "1.15"`` を宣言し、
-1.12 追加分の必須テンプレートを自前で同梱する必要があります
-（詳細は下記「1.11 から 1.12 で追加された契約」を参照してください）。
-1.13 から 1.15 は任意契約だけを足すため、必須テンプレートと必須ブロックは 1.12 のままです
+引き続き受理されます。
+``standalone`` のテーマは ``api = "1.16"`` を宣言し、
+1.12 追加分と 1.16 追加分の必須テンプレートを自前で同梱する必要があります
+（詳細は下記「1.11 から 1.12 で追加された契約」と
+「1.15 から 1.16 で追加された契約」を参照してください）。
+1.13 から 1.15 は任意契約だけを足すため、必須テンプレートと必須ブロックは 1.12 のままでした。
+1.16 は必須テンプレートを 2 件足します
 
 開発が安定するまでの間、Theme API の更新は下位互換しない破壊的変更です。
 新しいコアは、以前の ``api`` を宣言するテーマを受理し続けることを約束しません。
@@ -27,7 +30,7 @@ Theme API の現在のバージョンは **1.15** です。
 コアはメジャー ``1`` を実装するテーマを受け入れます。
 テーマがコアの提供するマイナー
 より高いバージョンを要求する場合、検証は失敗します。
-現在の 1.15 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 / 1.11 / 1.12 / 1.13 / 1.14 テーマを受理しますが、次の Theme API 更新が
+現在の 1.16 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 / 1.11 / 1.12 / 1.13 / 1.14 / 1.15 テーマを受理しますが、次の Theme API 更新が
 同じ約束を引き継ぐとは限りません
 
 1.0 から 1.1 で追加された任意の契約:
@@ -324,13 +327,46 @@ Share を出すテーマは ``data-maatlog-component="share"`` を付けた要�
 enhancer はこの 2 つをクラスで取得し、どちらかが欠けると無言で何もしません。
 ``.maatlog-share`` は表示制御だけに使うクラスなので任意です
 
+1.15 から 1.16 で追加された契約:
+
+* **必須テンプレートの追加** — ``maatlog/components/right-rail.html``、
+  ``maatlog/components/author-summary.html``
+* **非互換になるのは standalone テーマのみ**。
+  ``implementation = "inherits-base"`` のテーマは継承チェーン経由で自動追随します
+* **``maatlog.author_summaries``** — 右ペインが描く著者の **AuthorSummaryView**
+  タプル（下記「コンテキスト名前空間」）
+* **レイアウト状態クラスの変更** — 3 カラムの成立条件が TOC だけから
+  ``maatlog_has_rail`` （TOC と Author Summary の論理和）基準に変わりました。
+  3 列グリッドの起動条件は ``maatlog-layout-has-rail`` に移りました。
+  ``maatlog-layout-has-toc`` と ``maatlog-layout-has-author-summary`` は
+  独立した状態クラスとして残ります
+* **``maatlog_toc`` ブロック** — ``maatlog_right_rail`` に改名しました。
+  右目次は右列コンポーネント（``maatlog/components/right-rail.html``）の内側に移り、
+  要素種別も ``<aside>`` から ``<nav>`` に変わりました
+* この更新は **破壊的変更** です。
+  1.15 のテーマを 1.16 コアで使うには下記の移行が必要です
+
+1.15 から 1.16 への移行
+~~~~~~~~~~~~~~~~~~~~~~~
+
+- ``maatlog-layout-has-toc`` に 3 列グリッドを定義していたテーマは、
+  同じ定義を ``maatlog-layout-has-rail`` へ移してください
+- ``grid-area: toc`` は ``grid-area: rail`` へ移してください
+- ``--maatlog-toc-width`` は ``--maatlog-rail-width`` に変わりました
+- ``maatlog_toc`` ブロックを上書きしていたテーマは
+  ``maatlog_right_rail`` へ名前を変えてください
+- ``.maatlog-toc`` は ``<aside>`` から ``<nav>`` に変わりました
+
 1.0 から 1.11 までの必須テンプレートと必須ブロックは変わっていませんでした。
 ``implementation = "inherits-base"`` のテーマは、宣言する API が ``"1.0"`` から
-``"1.15"`` のどれでも引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
-1.12 追加分の必須テンプレート／ブロックを取得するため）。
-``implementation = "standalone"`` のテーマは ``api = "1.15"`` を宣言し、1.12 追加分の
-必須テンプレートと必須ブロックを自前で持つ必要があります
-（``"1.11"`` 以下のままでは ``template-missing`` / ``block-missing`` で落ちます）。
+``"1.16"`` のどれでも引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
+1.12 追加分と 1.16 追加分の必須テンプレート／ブロックを取得するため）。
+1.16 で追加される必須ブロックはありません。
+``implementation = "standalone"`` のテーマは ``api = "1.16"`` を宣言し、
+1.12 追加分の必須テンプレートと必須ブロック、および 1.16 追加分の必須テンプレートを
+自前で持つ必要があります。
+``"1.11"`` 以下のままでは ``template-missing`` / ``block-missing`` で、
+``"1.15"`` 以下のままでは ``template-missing`` で落ちます。
 ただし
 ``implementation = "inherits-base"`` のテーマは、宣言する API に関わらず
 ``maatlog-base`` の新しいページ外枠・配色トークン・テーマ JavaScript を継承します。
@@ -392,8 +428,12 @@ Theme API
 #. ヘッダーバナー (``maatlog_banner`` ブロック)
 #. ページレイアウト — 基本は左ナビ ( ``maatlog_nav``) と本文 (``body``) の
    2 カラム。
-   右目次 ( ``maatlog_toc``) を出力するページだけ、右目次を加えた
-   3 カラム
+   右列 ( ``maatlog_right_rail``) を出力するページだけ、右列を加えた
+   3 カラム。
+   右列を立てるかどうかは ``layout.html`` の ``maatlog_has_rail`` が決めます。
+   ``maatlog_has_rail`` は ``maatlog_has_toc`` と ``maatlog_has_author_summary`` の
+   論理和です。
+   TOC が無くても Author Summary があれば右列が立ちます
 
 ``relbar1`` と  ``relbar2`` はどちらも空にしてあり、Sphinx の関連リンク帯は
 出力しません。
@@ -418,7 +458,7 @@ Theme API
 投稿・アーカイブ外枠、カード一覧、
 通常ページ本文、投稿本文はいずれも main 幅を使います。
 左右 nav/TOC の最大幅は
-従来どおり ``--maatlog-nav-width`` / ``--maatlog-toc-width`` が担います
+従来どおり ``--maatlog-nav-width`` が担い、右列の最大幅は ``--maatlog-rail-width`` が担います
 
 ``maatlog_sidebar`` ブロックの位置
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -457,22 +497,24 @@ Theme API 1.2 から、 ``maatlog/components/sidebar.html`` の出力はレイ�
 可視 toctree に明示した文書は MaatLog の公開状態では再フィルター
 しないため、draft / scheduled 投稿を可視 toctree に入れるとタイトルも表示されます
 
-``maatlog_toc`` を上書きする
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+``maatlog_right_rail`` を上書きする
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 右目次を標準と異なる条件で出すときは、同じ ``layout.html`` の root-level で
 ``maatlog_has_toc`` を明示します。
+``maatlog_has_toc`` は rail の判定（``maatlog_has_rail``）に含まれるため、
+引き続き有効です。
 親レイアウトは定義済みの値を尊重します。
 未定義のときだけ標準条件を計算します::
 
     {%- extends "maatlog-base/layout.html" -%}
     {%- set maatlog_has_toc = True -%}
 
-    {%- block maatlog_toc -%}
-    <aside class="maatlog-toc" data-maatlog-component="toc">
+    {%- block maatlog_right_rail -%}
+    <div class="maatlog-right-rail" data-maatlog-component="right-rail">
       <p>On this page</p>
-    </aside>
-    {%- endblock maatlog_toc -%}
+    </div>
+    {%- endblock maatlog_right_rail -%}
 
 ``maatlog_has_toc`` を ``False`` にした場合も、親はその値を上書きしません
 
@@ -481,8 +523,9 @@ Theme API 1.2 から、 ``maatlog/components/sidebar.html`` の出力はレイ�
 
 公式テーマのページ外枠（サイドバーの追従、狭い画面での並べ替え）は JavaScript を
 使いません。
-サイドバーの追従は CSS の ``position: sticky``、狭い画面での並べ替えは
-``grid-template-areas`` だけで行っています。
+サイドバーの追従は CSS の ``position: sticky``、狭い画面（``width <= 48rem``）での
+並べ替えは flex の ``order`` と、右列コンテナ（``.maatlog-right-rail``）の
+``display: contents`` で行っています。
 ライト／ダークの初期適用は、後述の
 テーマ JavaScript が担当します
 
@@ -497,6 +540,9 @@ Theme API 1.2 から、 ``maatlog/components/sidebar.html`` の出力はレイ�
 * ``maatlog/components/sidebar.html``
 * ``maatlog/components/feed-links.html``
 * ``maatlog/components/author-links.html``
+* ``maatlog/components/right-rail.html`` — 右列のコンテナ。
+  Author Summary と TOC を包みます（1.16 以降）
+* ``maatlog/components/author-summary.html`` — 著者の簡易プロフィール（1.16 以降）
 
 ``post.html`` と ``archive.html`` と ``profile.html`` は完全なページテンプレートです（``layout.html``
 を継承しても構いません）。
@@ -586,13 +632,14 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
 
 ::
 
-    maatlog.api_version   # "1.15"
+    maatlog.api_version   # "1.16"
     maatlog.version       # MaatLog ディストリビューションのバージョン（例 "0.1.0"）
     maatlog.page_kind     # "post" | "archive" | "home" | "normal" | "profile"
     maatlog.post          # PostView | None
     maatlog.posts         # tuple[PostCardView, ...]
     maatlog.archive       # ArchiveView | None
     maatlog.profile       # AuthorProfileView | None
+    maatlog.author_summaries  # tuple[AuthorSummaryView, ...]
     maatlog.pagination    # PaginationView | None
     maatlog.navigation    # NavigationView
     maatlog.feeds         # tuple[FeedLinkView, ...]
@@ -657,6 +704,13 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
 ``stats`` は **AuthorStatsView** （ ``post_count``、 ``writing_since``、
 ``latest_post``）で、published 投稿だけを数えます
 
+**AuthorSummaryView** のフィールド: ``slug``、 ``display_name``、 ``avatar_url``、
+``initials``、 ``bio_short``、 ``links``、 ``profile_url``。
+右ペインが描く著者です。
+記事ページでは ``:maatlog-authors:`` の記述順、
+それ以外のページでは ``maatlog_default_author`` の 1 件、
+プロフィールページでは空です
+
 セマンティッククラスとデータ属性
 --------------------------------
 
@@ -674,7 +728,7 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
 カスタムテーマが別の要素で出した場合、公式テーマのレイアウト規則は適用されません
 
 コンポーネントのルート要素は
-``data-maatlog-component="post|post-card|archive|pagination|sidebar|feed-links"``
+``data-maatlog-component="post|post-card|archive|pagination|sidebar|feed-links|right-rail|author-summary"``
 を公開します。
 MaatLog のコアは必須の JavaScript を同梱しません。
 データ属性は
@@ -714,6 +768,10 @@ MaatLog のコアは必須の JavaScript を同梱しません。
 * ``.maatlog-theme-toggle-label`` — 支援技術向けの可視テキスト（視覚的には隠されます）
 * ``.maatlog-author-links``、 ``.maatlog-author-link-item``、 ``.maatlog-author-link``、
   ``.maatlog-author-link-icon`` — 著者の外部リンクとその内蔵アイコン
+* ``.maatlog-right-rail`` — 右列のコンテナ（``data-maatlog-component="right-rail"``）
+* ``.maatlog-author-summary`` — 著者の簡易プロフィール（``data-maatlog-component="author-summary"``）
+* ``.maatlog-author-summary-card`` — 著者 1 名ぶんの要約
+* ``.maatlog-author-summary-more`` — 3 名以上のときの ``<details>``
 
 著者リンク
 ~~~~~~~~~~
@@ -840,7 +898,8 @@ Sphinx が出力した通常の pagination がそのまま機能します
 ^^^^^^^^^^^^^^^
 
 Theme API 1.8 から、 ``maatlog-base`` は次に開きそうな同一 origin のページを
-``<link rel="prefetch">`` で事前取得します。 URL の決定（Planner）と
+``<link rel="prefetch">`` で事前取得します。
+URL の決定（Planner）と
 取得（Fetcher）は分離しており、取得方式は将来 Speculation Rules へ差し替えられます
 
 * 自動対象: 記事の ``.maatlog-nav-newer`` / ``.maatlog-nav-older``、
@@ -850,7 +909,8 @@ Theme API 1.8 から、 ``maatlog-base`` は次に開きそうな同一 origin �
   ``download`` 付き、現在ページ自身、 hash だけが異なる同一ページ
 * ``navigator.connection.saveData`` または ``effectiveType`` が
   ``slow-2g`` / ``2g`` のときは抑制する（ API 非対応環境では抑制しない）
-* 同じ URL は一度だけ Prefetch する。失敗しても通常の ``<a href>`` 遷移は維持する
+* 同じ URL は一度だけ Prefetch する。
+  失敗しても通常の ``<a href>`` 遷移は維持する
 * Infinite Scroll が ``maatlog:content-added`` を発火したあとは、
   更新後の ``.maatlog-pagination-next`` を改めて Prefetch 対象にする
 
@@ -885,7 +945,8 @@ CSS カスタムプロパティ
   TOC 付き投稿ページ（3 カラム）より本文領域が広くなります
 
 ``--maatlog-content-width`` は ``conf.py`` の ``maatlog_content_width`` で
-サイト単位に上書きできます。 :doc:`configuration` を参照してください
+サイト単位に上書きできます。
+:doc:`configuration` を参照してください
 
 テーマは使用箇所でフォールバックを用意するべきです。
 名前付きプロパティの意味は、

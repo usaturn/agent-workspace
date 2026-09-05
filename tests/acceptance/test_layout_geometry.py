@@ -53,8 +53,8 @@ def _layout_metrics(page: Page) -> LayoutMetrics:
               };
               const nav = box('.maatlog-nav');
               const main = box('.maatlog-layout-main');
-              const toc = box('.maatlog-toc');
-              const rightEdge = toc ? toc.right : main.right;
+              const rail = box('.maatlog-right-rail');
+              const rightEdge = rail ? rail.right : main.right;
               return {
                 overflow: document.documentElement.scrollWidth
                   - document.documentElement.clientWidth,

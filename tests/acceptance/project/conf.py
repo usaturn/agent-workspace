@@ -44,6 +44,8 @@ maatlog_categories = {
 maatlog_authors = {
     "alice": "Alice",
     "bob": "Bob",
+    "carol": "Carol",
+    "dave": "Dave",
 }
 maatlog_author_profiles = {
     "alice": {
@@ -58,6 +60,7 @@ maatlog_author_profiles = {
         "about_docname": "authors/alice",
     },
 }
+maatlog_default_author = "alice"
 maatlog_archive_docname = "blog"
 maatlog_home_docname = "home"
 maatlog_page_size = 10

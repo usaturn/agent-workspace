@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 import pickle
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -57,6 +57,7 @@ from .navigation import PostTaxonomyLinker, neighbors, post_taxonomy_linker, tax
 from .outputs import commit_page_outputs
 from .profiles import (
     ResolvedProfiles,
+    author_summary_views,
     build_profile_view,
     mark_about_documents_orphan,
     profile_docname,
@@ -68,10 +69,12 @@ from .theme_api import resolve_palette, resolve_pygments_style, validate_selecte
 from .version import PACKAGE_VERSION
 from .views import (
     AuthorProfileView,
+    AuthorSummaryView,
     FeedLinkView,
     NavigationView,
     PostCardView,
     SiteView,
+    TaxonomyLinkView,
     archive_context,
     as_template_mapping,
     build_post_context,
@@ -259,6 +262,7 @@ def inject_maatlog_page_context(
                     else None
                 ),
                 feeds=_archive_discovery_feeds(app, page_axis=None, taxonomy_id=None, label="Posts"),
+                author_summaries=_author_summaries(app, from_docname=pagename, config=config, linker=linker),
             )
         )
         return HOME_TEMPLATE
@@ -284,6 +288,7 @@ def inject_maatlog_page_context(
 
     if post is None:
         index = cast(DomainIndex | None, domain.data.get("index"))
+        linker = post_taxonomy_linker(index, builder=app.builder, from_docname=pagename, root=config.archive_docname)
         if "maatlog" not in context:
             context["maatlog"] = as_template_mapping(
                 normal_page_context(
@@ -299,6 +304,7 @@ def inject_maatlog_page_context(
                         else None
                     ),
                     feeds=_archive_discovery_feeds(app, page_axis=None, taxonomy_id=None, label="Posts"),
+                    author_summaries=_author_summaries(app, from_docname=pagename, config=config, linker=linker),
                 )
             )
         return None
@@ -339,6 +345,9 @@ def inject_maatlog_page_context(
         post_taxonomies=linker.for_post(post),
         top_image_url=top_image_url,
         top_image_alt=top_image_alt,
+        author_summaries=_author_summaries(
+            app, from_docname=pagename, config=config, linker=linker, author_ids=post.authors
+        ),
     )
     context["maatlog"] = as_template_mapping(maatlog_context)
     # Suppress Sphinx basic-theme ``pageurl`` canonical; ``maatlog_head`` owns it
@@ -393,6 +402,23 @@ def collect_archive_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], st
         )
         is_home = home_docname is None and page.key.axis is None and page.number == 1
         profile_view = _profile_view_for(app, page, index=index, config=config, linker=linker)
+        # 著者アーカイブでは既定著者ではなくそのアーカイブの著者を出す。ページの主題と
+        # 右ペインの内容が食い違うのを避ける。1 ページ目は page_kind="profile" なので
+        # 右ペイン自体を出さず、ここに来るのは 2 ページ目以降だけである。
+        archive_authors: tuple[str, ...] = ()
+        if page.key.axis is TaxonomyAxis.AUTHOR and page.key.value is not None:
+            archive_authors = (page.key.value,)
+        summaries = (
+            ()
+            if profile_view is not None
+            else _author_summaries(
+                app,
+                from_docname=page.docname,
+                config=config,
+                linker=linker,
+                author_ids=archive_authors,
+            )
+        )
         maatlog = as_template_mapping(
             archive_context(
                 page,
@@ -404,6 +430,7 @@ def collect_archive_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], st
                 linker=linker.for_post,
                 is_home=is_home,
                 profile=profile_view,
+                author_summaries=summaries,
             )
         )
         yield (
@@ -437,6 +464,45 @@ def _post_discovery_feeds(
         feed_taxonomies=config.feed_taxonomies,
         index=index,
         timezone=config.timezone,
+    )
+
+
+def _author_summaries(
+    app: Sphinx,
+    *,
+    from_docname: str,
+    config: MaatlogConfig,
+    linker: PostTaxonomyLinker,
+    author_ids: Sequence[str] = (),
+) -> tuple[AuthorSummaryView, ...]:
+    """Summaries for the right rail of one page.
+
+    *author_ids* is what the page itself knows about its authors: a post's
+    ``:maatlog-authors:``, or the author an author archive belongs to. When it
+    is empty the page cannot name an author, so the explicitly configured
+    ``maatlog_default_author`` stands in. Nothing is chosen implicitly.
+    """
+    ids = tuple(author_ids)
+    if not ids:
+        ids = () if config.default_author is None else (config.default_author,)
+    if not ids:
+        return ()
+    authors = linker.for_authors(ids)
+    if config.authors is not None:
+        authors = tuple(
+            TaxonomyLinkView(
+                id=author.id,
+                label=config.authors.get(author.id, author.label),
+                url=author.url,
+            )
+            for author in authors
+        )
+    return author_summary_views(
+        app.builder,
+        authors=authors,
+        profiles=config.author_profiles or {},
+        avatars=resolved_profiles(app).avatars,
+        from_docname=from_docname,
     )
 
 

@@ -35,7 +35,9 @@ from .taxonomy import DomainIndex
 from .views import (
     AuthorProfileView,
     AuthorStatsView,
+    AuthorSummaryView,
     PostTaxonomiesView,
+    TaxonomyLinkView,
     author_link_views,
     image_url_for,
     post_card_view,
@@ -355,4 +357,37 @@ def build_profile_view(
         about_html=about_html,
         featured=featured,
         stats=author_stats(index.published, author_id, timezone=timezone),
+    )
+
+
+def author_summary_views(
+    builder: Builder,
+    *,
+    authors: Sequence[TaxonomyLinkView],
+    profiles: Mapping[str, AuthorProfile],
+    avatars: Mapping[str, str],
+    from_docname: str,
+) -> tuple[AuthorSummaryView, ...]:
+    """Project resolved author links into the right rail's summaries.
+
+    *authors* carries the id, the display name and the profile URL already
+    resolved for the page being rendered (``PostTaxonomyLinker.for_authors``),
+    so this never re-implements label lookup or archive URL construction, and
+    the order it is given in is the order the rail draws.
+
+    An author with no configured profile still gets a summary: the display name
+    alone is more useful to a reader than an empty rail, and it keeps
+    ``maatlog_author_profiles`` optional.
+    """
+    return tuple(
+        AuthorSummaryView(
+            slug=author.id,
+            display_name=author.label,
+            avatar_url=image_url_for(builder, from_docname, avatars.get(author.id)),
+            initials=author_initials(author.label),
+            bio_short=profile.bio_short if profile is not None else None,
+            links=author_link_views(profile),
+            profile_url=author.url,
+        )
+        for author, profile in ((author, profiles.get(author.id)) for author in authors)
     )

@@ -34,6 +34,8 @@ REQUIRED_TEMPLATES: Final[tuple[str, ...]] = (
     "maatlog/components/sidebar.html",
     "maatlog/components/feed-links.html",
     "maatlog/components/author-links.html",
+    "maatlog/components/right-rail.html",
+    "maatlog/components/author-summary.html",
 )
 
 REQUIRED_BLOCKS: Final[tuple[str, ...]] = (
@@ -117,7 +119,7 @@ class PaletteDeclaration(BaseModel):
         return None
 
 
-CORE_THEME_API: Final = ThemeApiVersion(major=1, minor=15)
+CORE_THEME_API: Final = ThemeApiVersion(major=1, minor=16)
 
 
 def is_compatible(core: ThemeApiVersion, theme: ThemeApiVersion) -> bool:

@@ -503,3 +503,15 @@ def test_editing_only_the_about_document_refreshes_the_profile_page(make_project
     page = second.html("blog/author/alice.html")
     assert "Second revision." in page
     assert "First revision." not in page
+
+
+def test_author_summary_survives_an_incremental_rebuild(make_project: ProjectFactory) -> None:
+    site = make_project(
+        files={"about.rst": "About\n=====\n\nBody.\n"},
+        theme="maatlog-default",
+        config={"maatlog_authors": {"alice": "Alice"}, "maatlog_default_author": "alice"},
+    )
+    site.build()
+    result = site.build(reuse_environment=True)
+
+    assert result.html("about.html").select_one(".maatlog-author-summary") is not None
