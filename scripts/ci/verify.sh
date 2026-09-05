@@ -28,6 +28,7 @@ if [[ ! "$verify_min_free_mb" =~ ^[0-9]+$ ]]; then
   printf 'ERROR: VERIFY_MIN_FREE_MB must be a non-negative integer (MiB), got: %s\n' "$verify_min_free_mb" >&2
   exit 65
 fi
+verify_min_free_mb=$((10#$verify_min_free_mb))
 
 if [[ "$verify_min_free_mb" != "0" ]]; then
   # The repo checkout and the log destination (issue #150) can live on
@@ -38,7 +39,7 @@ if [[ "$verify_min_free_mb" != "0" ]]; then
   declare -A verify_seen_devices=()
   verify_gate_paths=()
   for verify_candidate_path in "$repo_root" "$verify_log_area"; do
-    verify_device="$(df --output=source "$verify_candidate_path" 2>/dev/null | tail -n1 | tr -d ' ')"
+    verify_device="$(df --output=source "$verify_candidate_path" 2>/dev/null | tail -n1 | tr -d ' ')" || true
     if [[ -n "$verify_device" && -n "${verify_seen_devices[$verify_device]:-}" ]]; then
       continue
     fi
@@ -49,7 +50,7 @@ if [[ "$verify_min_free_mb" != "0" ]]; then
   done
 
   for verify_candidate_path in "${verify_gate_paths[@]}"; do
-    verify_avail_kb="$(df --output=avail -k "$verify_candidate_path" 2>/dev/null | tail -n1 | tr -d ' ')"
+    verify_avail_kb="$(df --output=avail -k "$verify_candidate_path" 2>/dev/null | tail -n1 | tr -d ' ')" || true
     if [[ -z "$verify_avail_kb" ]]; then
       continue # df failed for this path; do not let that block the run
     fi

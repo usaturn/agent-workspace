@@ -542,3 +542,52 @@ def test_disk_gate_checks_each_distinct_filesystem_once(
     # The repo checkout and the (stubbed) log filesystem resolve to the same
     # device here, so the gate must not query --output=avail for it twice.
     assert len(avail_queries) == 1
+
+
+def test_disk_gate_skips_candidate_when_df_exits_nonzero(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    # Gate must run (not VERIFY_MIN_FREE_MB=0) so the df calls are reached.
+    monkeypatch.setenv("VERIFY_MIN_FREE_MB", "100")
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+    _fake_bin(tmp_path, "df", "exit 1")
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    # pipefail must not abort the script; skip the candidate and continue.
+    assert result.returncode == 0
+    assert "not enough free disk space" not in result.stderr
+    assert len(list(log_dir.glob("verify-full-*.log"))) == 1
+
+
+@pytest.mark.parametrize(
+    ("env_value", "required_mib"),
+    [
+        ("010", "10"),
+        ("08", "8"),
+    ],
+)
+def test_disk_gate_treats_leading_zeros_as_decimal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    env_value: str,
+    required_mib: str,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    monkeypatch.setenv("VERIFY_MIN_FREE_MB", env_value)
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+    # 5 MiB free: below decimal 10 and decimal 8.
+    _install_df_stub(tmp_path, avail_kb=5 * 1024)
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert result.returncode == 65
+    assert f"required : {required_mib} MiB" in result.stderr
+    assert "value too great for base" not in result.stderr
+    assert list(log_dir.glob("verify-*.log")) == []
