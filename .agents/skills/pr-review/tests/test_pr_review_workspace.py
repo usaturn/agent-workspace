@@ -897,3 +897,183 @@ def test_save_waits_for_repository_review_lock(
     assert process.returncode == 0, stderr
     assert json.loads(stdout)["destination"] == str(destination)
     assert destination.read_text(encoding="utf-8") == "review\n"
+
+
+def saved_session(session: dict[str, Any], body: str = "review\n") -> dict[str, str]:
+    result = session["result"]
+    Path(result["draft"]).write_text(body, encoding="utf-8")
+    return workspace.save(argparse.Namespace(state=result["state_file"]))
+
+
+def test_cleanup_removes_session_after_successful_save(
+    created_session: dict[str, Any],
+) -> None:
+    result = created_session["result"]
+    repo = created_session["repo"]
+    session_dir = Path(result["state_file"]).parent
+    saved = saved_session(created_session)
+
+    removed = workspace.cleanup(argparse.Namespace(state=result["state_file"]))
+
+    assert removed["session_dir"] == str(session_dir)
+    assert removed["destination"] == saved["destination"]
+    assert not session_dir.exists()
+    assert result["worktree"] not in git(repo, "worktree", "list")
+    assert Path(saved["destination"]).read_text(encoding="utf-8") == "review\n"
+
+
+def test_cleanup_removes_worktree_holding_verification_artifacts(
+    created_session: dict[str, Any],
+) -> None:
+    result = created_session["result"]
+    repo = created_session["repo"]
+    worktree = Path(result["worktree"])
+    build = worktree / "_build"
+    build.mkdir()
+    (build / "pytest.log").write_text("verification output\n", encoding="utf-8")
+    (worktree / "README.md").write_text("edited during review\n", encoding="utf-8")
+    saved_session(created_session)
+
+    workspace.cleanup(argparse.Namespace(state=result["state_file"]))
+
+    assert not worktree.exists()
+    assert result["worktree"] not in git(repo, "worktree", "list")
+
+
+def test_cleanup_refuses_before_save(created_session: dict[str, Any]) -> None:
+    result = created_session["result"]
+    repo = created_session["repo"]
+    session_dir = Path(result["state_file"]).parent
+    Path(result["draft"]).write_text("review\n", encoding="utf-8")
+
+    with pytest.raises(workspace.WorkspaceError, match="not saved"):
+        workspace.cleanup(argparse.Namespace(state=result["state_file"]))
+
+    assert session_dir.is_dir()
+    assert Path(result["worktree"]).is_dir()
+    assert result["worktree"] in git(repo, "worktree", "list")
+    assert not (repo / result["destination"]).exists()
+
+
+def test_cleanup_refuses_when_destination_diverges_from_draft(
+    created_session: dict[str, Any],
+) -> None:
+    result = created_session["result"]
+    repo = created_session["repo"]
+    session_dir = Path(result["state_file"]).parent
+    saved = saved_session(created_session)
+    Path(saved["destination"]).write_text("hand edited\n", encoding="utf-8")
+
+    with pytest.raises(workspace.WorkspaceError, match="not saved"):
+        workspace.cleanup(argparse.Namespace(state=result["state_file"]))
+
+    assert session_dir.is_dir()
+    assert result["worktree"] in git(repo, "worktree", "list")
+    assert Path(saved["destination"]).read_text(encoding="utf-8") == "hand edited\n"
+
+
+def test_cleanup_keeps_other_worktrees_and_main_checkout(
+    tmp_path: Path, created_session: dict[str, Any]
+) -> None:
+    result = created_session["result"]
+    repo = created_session["repo"]
+    other = tmp_path / "unrelated-worktree"
+    git(repo, "worktree", "add", "--detach", str(other), "HEAD")
+    other_review = repo / "reviews/fix-herdr-session-cwd/gemini-3.6-flash.md"
+    other_review.parent.mkdir(parents=True, exist_ok=True)
+    other_review.write_text("gemini review\n", encoding="utf-8")
+    saved_session(created_session)
+
+    workspace.cleanup(argparse.Namespace(state=result["state_file"]))
+
+    assert other.is_dir()
+    assert str(other) in git(repo, "worktree", "list")
+    assert (repo / "README.md").read_text(encoding="utf-8") == "fixture\n"
+    assert other_review.read_text(encoding="utf-8") == "gemini review\n"
+
+
+def test_cleanup_refuses_when_session_path_is_not_its_worktree(
+    created_session: dict[str, Any],
+) -> None:
+    result = created_session["result"]
+    repo = created_session["repo"]
+    worktree = Path(result["worktree"])
+    saved_session(created_session)
+    git(repo, "worktree", "remove", "--force", str(worktree))
+    worktree.mkdir()
+    (worktree / "precious.txt").write_text("not a worktree\n", encoding="utf-8")
+
+    with pytest.raises(workspace.WorkspaceError, match="linked worktree"):
+        workspace.cleanup(argparse.Namespace(state=result["state_file"]))
+
+    assert (worktree / "precious.txt").is_file()
+    assert Path(result["state_file"]).is_file()
+
+
+def test_cleanup_refuses_worktree_of_another_repository(
+    tmp_path: Path, created_session: dict[str, Any]
+) -> None:
+    result = created_session["result"]
+    repo = created_session["repo"]
+    worktree = Path(result["worktree"])
+    saved_session(created_session)
+    git(repo, "worktree", "remove", "--force", str(worktree))
+    stranger = tmp_path / "stranger"
+    stranger_commit = make_repo(stranger, tracked_reviews=False)
+    git(stranger, "worktree", "add", "--detach", str(worktree), stranger_commit)
+
+    with pytest.raises(workspace.WorkspaceError, match="linked worktree"):
+        workspace.cleanup(argparse.Namespace(state=result["state_file"]))
+
+    assert worktree.is_dir()
+    assert str(worktree) in git(stranger, "worktree", "list")
+
+
+def test_cleanup_fails_closed_when_rerun(created_session: dict[str, Any]) -> None:
+    result = created_session["result"]
+    saved = saved_session(created_session)
+    workspace.cleanup(argparse.Namespace(state=result["state_file"]))
+
+    with pytest.raises((workspace.WorkspaceError, OSError)):
+        workspace.cleanup(argparse.Namespace(state=result["state_file"]))
+
+    assert Path(saved["destination"]).read_text(encoding="utf-8") == "review\n"
+
+
+def test_cleanup_parser_rejects_caller_selected_paths() -> None:
+    with pytest.raises(SystemExit):
+        workspace.parser().parse_args(
+            [
+                "cleanup",
+                "--state",
+                "/tmp/session.json",
+                "--worktree",
+                "/tmp/pr-review-4-abcd/worktree",
+            ]
+        )
+
+
+def test_cleanup_waits_for_repository_review_lock(
+    created_session: dict[str, Any],
+) -> None:
+    result = created_session["result"]
+    repo = created_session["repo"]
+    session_dir = Path(result["state_file"]).parent
+    saved_session(created_session)
+
+    with workspace.review_save_lock(repo):
+        process = subprocess.Popen(
+            [sys.executable, str(SCRIPT), "cleanup", "--state", result["state_file"]],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=os.environ.copy(),
+        )
+        with pytest.raises(subprocess.TimeoutExpired):
+            process.wait(timeout=1)
+        assert session_dir.is_dir()
+
+    stdout, stderr = process.communicate(timeout=10)
+    assert process.returncode == 0, stderr
+    assert json.loads(stdout)["session_dir"] == str(session_dir)
+    assert not session_dir.exists()

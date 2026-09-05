@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create and verify disposable PR-review worktrees without destructive cleanup."""
+"""Create, verify, save and retire disposable PR-review worktrees."""
 
 from __future__ import annotations
 
@@ -172,6 +172,14 @@ def snapshot(repo: Path) -> dict[str, Any]:
     }
 
 
+def file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def destination_fingerprint(path: Path) -> dict[str, str]:
     fingerprint = {"path": str(path)}
     try:
@@ -186,11 +194,7 @@ def destination_fingerprint(path: Path) -> dict[str, str]:
             "sha256": hashlib.sha256(target).hexdigest(),
         }
     if stat.S_ISREG(metadata.st_mode):
-        digest = hashlib.sha256()
-        with path.open("rb") as stream:
-            for block in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(block)
-        return {**fingerprint, "kind": "file", "sha256": digest.hexdigest()}
+        return {**fingerprint, "kind": "file", "sha256": file_digest(path)}
     if stat.S_ISDIR(metadata.st_mode):
         return {**fingerprint, "kind": "directory"}
     return {**fingerprint, "kind": "other"}
@@ -500,6 +504,59 @@ def save(args: argparse.Namespace) -> dict[str, str]:
     return {"backup": str(draft), "destination": str(destination)}
 
 
+def require_session_worktree(worktree: Path, repo: Path) -> None:
+    """Refuse to delete anything but this session's linked worktree of repo."""
+    try:
+        top_level = Path(
+            str(git(worktree, "rev-parse", "--show-toplevel"))
+        ).resolve(strict=True)
+    except (WorkspaceError, OSError) as error:
+        raise WorkspaceError(
+            f"session path is not a linked worktree: {worktree}"
+        ) from error
+    if top_level != worktree:
+        raise WorkspaceError(f"session path is not a linked worktree: {worktree}")
+    if git_path(worktree, "--git-dir") == git_path(worktree, "--git-common-dir"):
+        raise WorkspaceError(f"session path is not a linked worktree: {worktree}")
+    if git_path(worktree, "--git-common-dir") != git_path(repo, "--git-common-dir"):
+        raise WorkspaceError(
+            f"session path is not a linked worktree of the pinned repository: {worktree}"
+        )
+
+
+def require_saved_review(draft: Path, destination: Path) -> None:
+    """Keep the session when the destination does not hold the finished draft."""
+    if not draft.is_file():
+        raise WorkspaceError("review draft is missing; the review is not saved")
+    fingerprint = destination_fingerprint(destination)
+    if fingerprint["kind"] != "file" or fingerprint.get("sha256") != file_digest(draft):
+        raise WorkspaceError(
+            "review destination does not hold the pinned draft; "
+            "the review is not saved, so the session is kept"
+        )
+
+
+def cleanup(args: argparse.Namespace) -> dict[str, str]:
+    repo, state = load_state(args.state)
+    session_dir = Path(args.state).resolve(strict=True).parent
+    worktree = Path(state["worktree"]).resolve(strict=True)
+    draft = Path(state["draft"]).resolve(strict=False)
+    destination = safe_destination(repo, state["destination"])
+
+    with review_save_lock(repo):
+        require_saved_review(draft, destination)
+        require_session_worktree(worktree, repo)
+        git(repo, "worktree", "remove", "--force", str(worktree))
+        if worktree.exists():
+            raise WorkspaceError(f"git did not remove the review worktree: {worktree}")
+        shutil.rmtree(session_dir)
+    return {
+        "destination": str(destination),
+        "session_dir": str(session_dir),
+        "worktree": str(worktree),
+    }
+
+
 def positive_integer(value: str) -> int:
     number = int(value)
     if number < 1:
@@ -527,6 +584,12 @@ def parser() -> argparse.ArgumentParser:
     save_parser = commands.add_parser("save", help="atomically save the pinned review draft")
     save_parser.add_argument("--state", required=True)
     save_parser.set_defaults(handler=save)
+
+    cleanup_parser = commands.add_parser(
+        "cleanup", help="remove the session worktree once the review is saved"
+    )
+    cleanup_parser.add_argument("--state", required=True)
+    cleanup_parser.set_defaults(handler=cleanup)
     return root
 
 
