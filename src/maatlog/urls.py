@@ -34,11 +34,12 @@ def post_urls(page_url: str, canonical: str | None, external: str | None) -> Pos
     )
 
 
-def is_external_link_url(value: str) -> bool:
-    """Return True when *value* is an absolute ``http``/``https`` URL usable as a profile link.
+def is_absolute_http_url(value: str) -> bool:
+    """Return True when *value* is an absolute ``http``/``https`` URL.
 
     ``validate_baseurl()`` は ``html_baseurl`` 専用の厳格な検証なので流用しない。
-    プロフィールリンクは query と fragment を持ちうるため、scheme と host だけを要求する。
+    プロフィールリンクや canonical は query と fragment を持ちうるため、
+    scheme と host だけを要求する。
     """
     try:
         parts = urlsplit(value.strip())

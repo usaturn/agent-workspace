@@ -1331,6 +1331,127 @@
     apply: enhanceBackToTop,
   });
 
+  // ---------------------------------------------------------------------------
+  // Share / copy URL — Issue #64
+  // ---------------------------------------------------------------------------
+
+  /**
+   * The URL a "share this" press should distribute.
+   *
+   * Prefer the page's canonical link when it is absolute (stable across query
+   * strings); otherwise fall back to the address-bar location.
+   *
+   * Only an absolute ``href`` counts. A relative one is resolved by the browser
+   * against the current document, so ``canonical.href`` would hand the reader a
+   * URL shifted by one directory — unreachable for any post below the root.
+   *
+   * @returns {string}
+   */
+  function resolveShareUrl() {
+    const canonical = document.querySelector('link[rel="canonical"]');
+    if (canonical instanceof HTMLLinkElement && /^https?:\/\//i.test(canonical.getAttribute("href") ?? "")) {
+      return canonical.href;
+    }
+    return window.location.href;
+  }
+
+  /**
+   * Copy *url* to the system clipboard.
+   *
+   * Rejects (rather than resolving) when the Clipboard API is missing, so the
+   * caller can distinguish "copied" from "show the URL instead". Missing
+   * access is not an error a caller must handle specially.
+   *
+   * @param {string} url
+   * @returns {Promise<void>}
+   */
+  async function copyToClipboard(url) {
+    const clipboard = /** @type {{ clipboard?: { writeText(text: string): Promise<void> } }} */ (navigator).clipboard;
+    if (clipboard === undefined || typeof clipboard.writeText !== "function") {
+      throw new Error("Clipboard API unavailable");
+    }
+    await clipboard.writeText(url);
+  }
+
+  /**
+   * Update the share status element without dropping its live-region contract.
+   *
+   * The ``role="status"`` / ``aria-live="polite"`` attributes belong to the
+   * template; only ``textContent`` is rewritten so screen readers keep
+   * announcing updates.
+   *
+   * @param {Element} status
+   * @param {"copied" | "fallback"} kind
+   * @param {string} url
+   * @returns {void}
+   */
+  function showShareStatus(status, kind, url) {
+    if (kind === "copied") {
+      status.textContent = "Copied!";
+      return;
+    }
+    // Clipboard が使えない環境向けの安全な fallback: 選択できるテキストで URL を提示。
+    status.textContent = url;
+  }
+
+  /**
+   * Wire the share button: Web Share when available, otherwise copy the URL.
+   *
+   * Progressive enhancement: no JavaScript at all leaves the button inert, and
+   * any failure is contained in this handler so the other features and the
+   * page survive.
+   *
+   * @param {Element} root
+   * @returns {void}
+   */
+  function enhanceShare(root) {
+    if (!(root instanceof Element)) {
+      return;
+    }
+    const button = root.querySelector(".maatlog-share-button");
+    const status = root.querySelector(".maatlog-share-status");
+    if (!(button instanceof HTMLButtonElement) || !(status instanceof HTMLElement)) {
+      return;
+    }
+
+    button.addEventListener("click", () => {
+      void (async () => {
+        // 直前の押下の結果を先に捨てる。status は「今押した結果」だけを述べる live region
+        // なので、残したままだと共有成功時に古い「Copied!」を読ませてしまい、同じ文字列の
+        // 再代入では aria-live の再読み上げも起きない。
+        status.textContent = "";
+        const url = resolveShareUrl();
+        // Navigator を構造的に読むのは Safari の browserslist チェックで
+        // navigator.share を必須扱いにしないため（shouldSuppressPrefetch と同じ流儀）。
+        const webShare = /** @type {{ share?: (data: { title: string; url: string }) => Promise<void> }} */ (navigator)
+          .share;
+        if (typeof webShare === "function") {
+          try {
+            await webShare.call(navigator, { title: document.title, url });
+            return; // 共有成功 → 何もしない。
+          } catch (error) {
+            if (error instanceof DOMException && error.name === "AbortError") {
+              return; // 読者がキャンセル → Clipboard へフォールバックしない。
+            }
+            // その他の共有失敗 → 下の clipboard へフォールバックする。
+          }
+        }
+        try {
+          await copyToClipboard(url);
+          showShareStatus(status, "copied", url);
+        } catch {
+          // 非可用（非 https、権限なし）でも例外を出さず、URL 自体を表示する。
+          showShareStatus(status, "fallback", url);
+        }
+      })();
+    });
+  }
+
+  registerEnhancer("share", {
+    selector: '[data-maatlog-component="share"]',
+    apply: enhanceShare,
+  });
+
   document.documentElement.classList.add("maatlog-js");
   applyTheme(readStoredTheme());
 

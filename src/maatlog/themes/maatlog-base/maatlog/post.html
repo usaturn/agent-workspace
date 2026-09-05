@@ -107,6 +107,17 @@
     </div>
     {%- endblock maatlog_post_meta -%}
 
+    {%- block maatlog_post_share -%}
+    {%- if maatlog.post -%}
+    <div class="maatlog-share" data-maatlog-component="share">
+      <button type="button" class="maatlog-share-button">{{ _('Share') }}</button>
+      <span class="maatlog-share-status" role="status" aria-live="polite"></span>
+    </div>
+    {%- endif -%}
+    {%- endblock maatlog_post_share -%}
+    {#- Share は Web Share / Clipboard API に依存するため、単一 runtime の enhancer が
+        .maatlog-js ゲートで表示する。JS 無効時は出さない。-#}
+
     {#- Decorative: it repeats the title. Theme API 1.4, optional. -#}
     {%- block maatlog_post_hero -%}
     {%- if maatlog.post and maatlog.post.image_url -%}
