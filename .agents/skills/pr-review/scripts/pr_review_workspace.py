@@ -27,6 +27,8 @@ class WorkspaceError(RuntimeError):
 
 
 MODEL_FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# Path separators, Windows-illegal name chars, and C0 controls.
+UNSAFE_DIRECTORY_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 MODEL_SOURCE_CODEX = "codex-rollout"
 MODEL_SOURCE_EXPLICIT = "explicit"
@@ -104,20 +106,30 @@ def resolve_runtime_model_name(
 def normalize_head_branch(value: str) -> str:
     if not value or value.startswith("/") or value.endswith("/") or value in {".", ".."}:
         raise WorkspaceError("head branch cannot produce a safe review directory")
-    normalized = value.replace("/", "-")
+    normalized = UNSAFE_DIRECTORY_CHARS.sub("-", value).rstrip(" .")
+    if not normalized or normalized in {".", ".."}:
+        raise WorkspaceError("head branch cannot produce a safe review directory")
     return normalized
+
+
+def review_directory_name(pr_number: int, head_branch: str) -> str:
+    if type(pr_number) is not int or pr_number < 1:
+        raise WorkspaceError("PR number cannot produce a safe review directory")
+    return f"#{pr_number}-{normalize_head_branch(head_branch)}"
 
 
 def review_artifact_paths(
     backup_dir: Path,
     head_branch: str,
     model_name: str,
+    *,
+    pr_number: int,
 ) -> tuple[Path, str]:
     if MODEL_FILENAME.fullmatch(model_name) is None:
         raise WorkspaceError("Codex model identifier is not a safe filename")
-    branch_dir = normalize_head_branch(head_branch)
+    directory = review_directory_name(pr_number, head_branch)
     filename = f"{model_name}.md"
-    return backup_dir / filename, f"reviews/{branch_dir}/{filename}"
+    return backup_dir / filename, f"reviews/{directory}/{filename}"
 
 
 def git(repo: Path, *args: str, binary: bool = False) -> str | bytes:
@@ -303,7 +315,7 @@ def write_json(path: Path, value: dict[str, Any]) -> None:
 
 def create(args: argparse.Namespace) -> dict[str, str | None]:
     model_name, model_source = resolve_runtime_model_name(args.model_name)
-    normalize_head_branch(args.head_branch)
+    review_directory_name(args.pr_number, args.head_branch)
     repo = require_main_checkout(args.repo)
     commit = str(git(repo, "rev-parse", "--verify", f"{args.commit}^{{commit}}"))
     temp_root = Path(args.temp_root).resolve() if args.temp_root else Path(tempfile.gettempdir()).resolve()
@@ -312,7 +324,12 @@ def create(args: argparse.Namespace) -> dict[str, str | None]:
     worktree = session_dir / "worktree"
     backup_dir = session_dir / "review-backup"
     backup_dir.mkdir()
-    draft, destination = review_artifact_paths(backup_dir, args.head_branch, model_name)
+    draft, destination = review_artifact_paths(
+        backup_dir,
+        args.head_branch,
+        model_name,
+        pr_number=args.pr_number,
+    )
     destination_path = safe_destination(repo, destination)
     require_destination_parent(destination_path)
 
@@ -343,6 +360,7 @@ def create(args: argparse.Namespace) -> dict[str, str | None]:
             "backup_dir": str(backup_dir.resolve(strict=True)),
             "commit": commit,
             "head_branch": args.head_branch,
+            "pr_number": args.pr_number,
             "model_name": model_name,
             "model_source": model_source,
             "draft": str(draft.resolve(strict=False)),
@@ -378,6 +396,7 @@ def load_state(state_value: str) -> tuple[Path, dict[str, Any]]:
         "destination_fingerprint",
         "draft",
         "head_branch",
+        "pr_number",
         "main_root",
         "model_name",
         "model_source",
@@ -438,7 +457,7 @@ def is_within(path: Path, directory: Path) -> bool:
 def safe_destination(repo: Path, destination_value: str) -> Path:
     relative = PurePosixPath(destination_value)
     if relative.is_absolute() or len(relative.parts) < 3:
-        raise WorkspaceError("destination must be below reviews/<branch>/")
+        raise WorkspaceError("destination must be below reviews/<directory>/")
     if relative.parts[0] != "reviews" or any(part in {"", ".", ".."} for part in relative.parts):
         raise WorkspaceError("destination must be a normalized path below reviews/")
     if relative.suffix != ".md":
@@ -489,6 +508,7 @@ def save(args: argparse.Namespace) -> dict[str, str]:
             backup_dir,
             state["head_branch"],
             runtime_model,
+            pr_number=state["pr_number"],
         )
         if str(expected_draft) != state["draft"]:
             raise WorkspaceError("draft does not match the pinned review path")

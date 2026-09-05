@@ -243,10 +243,11 @@ def test_review_artifact_paths_preserve_exact_model_name(tmp_path: Path) -> None
         tmp_path / "review-backup",
         "fix/herdr-session-cwd",
         "gpt-5.6-sol",
+        pr_number=4,
     )
 
     assert draft == tmp_path / "review-backup" / "gpt-5.6-sol.md"
-    assert destination == "reviews/fix-herdr-session-cwd/gpt-5.6-sol.md"
+    assert destination == "reviews/#4-fix-herdr-session-cwd/gpt-5.6-sol.md"
 
 
 def test_review_artifact_paths_use_slash_sanitized_model_name(tmp_path: Path) -> None:
@@ -254,6 +255,7 @@ def test_review_artifact_paths_use_slash_sanitized_model_name(tmp_path: Path) ->
         tmp_path / "review-backup",
         "fix/herdr-session-cwd",
         "opencode-deepseek-v4-flash-free",
+        pr_number=4,
     )
 
     assert draft == (
@@ -261,7 +263,7 @@ def test_review_artifact_paths_use_slash_sanitized_model_name(tmp_path: Path) ->
     )
     assert (
         destination
-        == "reviews/fix-herdr-session-cwd/opencode-deepseek-v4-flash-free.md"
+        == "reviews/#4-fix-herdr-session-cwd/opencode-deepseek-v4-flash-free.md"
     )
 
 
@@ -418,10 +420,10 @@ def make_repo(path: Path, *, tracked_reviews: bool = True) -> str:
     (path / "README.md").write_text("fixture\n", encoding="utf-8")
     git(path, "add", "README.md")
     if tracked_reviews:
-        old_review = path / "reviews" / "fix-herdr-session-cwd" / "gpt-5.md"
+        old_review = path / "reviews" / "#4-fix-herdr-session-cwd" / "gpt-5.md"
         old_review.parent.mkdir(parents=True)
         old_review.write_text("existing alias\n", encoding="utf-8")
-        git(path, "add", "reviews/fix-herdr-session-cwd/gpt-5.md")
+        git(path, "add", "reviews/#4-fix-herdr-session-cwd/gpt-5.md")
     git(path, "commit", "-m", "fixture")
     return git(path, "rev-parse", "HEAD")
 
@@ -470,9 +472,71 @@ def test_create_pins_slash_model_name_as_hyphenated_filename(
     assert result["model_name"] == "opencode-deepseek-v4-flash-free"
     assert (
         result["destination"]
-        == "reviews/fix-model-name/opencode-deepseek-v4-flash-free.md"
+        == "reviews/#42-fix-model-name/opencode-deepseek-v4-flash-free.md"
     )
     assert result["draft"].endswith("/opencode-deepseek-v4-flash-free.md")
+
+
+def test_create_destination_uses_hash_pr_number_and_sanitized_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    repo = tmp_path / "repo"
+    commit = make_repo(repo, tracked_reviews=False)
+
+    result = workspace.create(
+        argparse.Namespace(
+            repo=str(repo),
+            pr_number=160,
+            commit=commit,
+            head_branch="feature/issue-148-fail-fast",
+            model_name="grok-4.6",
+            temp_root=str(tmp_path / "sessions"),
+        )
+    )
+
+    assert (
+        result["destination"]
+        == "reviews/#160-feature-issue-148-fail-fast/grok-4.6.md"
+    )
+
+
+@pytest.mark.parametrize(
+    ("head_branch", "directory"),
+    [
+        ("feature/foo:bar", "#7-feature-foo-bar"),
+        (r"win\path", "#7-win-path"),
+        ('a<>:"|?*b', "#7-a-------b"),
+        ("ends-with-dot.", "#7-ends-with-dot"),
+        ("trailing-space ", "#7-trailing-space"),
+        ("has space", "#7-has space"),
+        ("foo\nbar", "#7-foo-bar"),
+    ],
+)
+def test_create_destination_replaces_unsafe_directory_characters(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    head_branch: str,
+    directory: str,
+) -> None:
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    repo = tmp_path / "repo"
+    commit = make_repo(repo, tracked_reviews=False)
+
+    result = workspace.create(
+        argparse.Namespace(
+            repo=str(repo),
+            pr_number=7,
+            commit=commit,
+            head_branch=head_branch,
+            model_name="grok-4.6",
+            temp_root=str(tmp_path / "sessions"),
+        )
+    )
+
+    assert result["destination"] == f"reviews/{directory}/grok-4.6.md"
 
 
 def test_create_pins_explicit_model_outside_codex(
@@ -497,7 +561,7 @@ def test_create_pins_explicit_model_outside_codex(
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert result["model_name"] == "opus-5"
     assert result["model_source"] == "explicit"
-    assert result["destination"] == "reviews/fix-model-name/opus-5.md"
+    assert result["destination"] == "reviews/#5-fix-model-name/opus-5.md"
     assert state["version"] == 6
     assert state["model_source"] == "explicit"
 
@@ -523,7 +587,7 @@ def test_save_uses_pinned_explicit_model_without_codex_metadata(
 
     saved = workspace.save(argparse.Namespace(state=result["state_file"]))
 
-    assert saved["destination"].endswith("/reviews/fix-model-name/opus-5.md")
+    assert saved["destination"].endswith("/reviews/#5-fix-model-name/opus-5.md")
     assert Path(saved["destination"]).read_text(encoding="utf-8") == "review\n"
 
 
@@ -560,9 +624,9 @@ def test_create_pins_model_and_artifact_paths(
     )
 
     assert result["model_name"] == "gpt-5.6-sol"
-    assert result["destination"] == "reviews/fix-herdr-session-cwd/gpt-5.6-sol.md"
+    assert result["destination"] == "reviews/#4-fix-herdr-session-cwd/gpt-5.6-sol.md"
     assert Path(result["draft"]).name == "gpt-5.6-sol.md"
-    assert (repo / "reviews/fix-herdr-session-cwd/gpt-5.md").read_text(
+    assert (repo / "reviews/#4-fix-herdr-session-cwd/gpt-5.md").read_text(
         encoding="utf-8"
     ) == "existing alias\n"
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
@@ -586,7 +650,7 @@ def test_create_pins_existing_review_snapshot(
     monkeypatch.setenv("CODEX_THREAD_ID", THREAD_ID)
     repo = tmp_path / "repo"
     commit = make_repo(repo)
-    own_review = repo / "reviews/fix-herdr-session-cwd/gpt-5.6-sol.md"
+    own_review = repo / "reviews/#4-fix-herdr-session-cwd/gpt-5.6-sol.md"
     own_review.write_text("own existing review\n", encoding="utf-8")
 
     result = workspace.create(
@@ -628,12 +692,27 @@ def test_load_state_rejects_tampered_previous_review(
         workspace.load_state(str(state_file))
 
 
-@pytest.mark.parametrize("head_branch", ["", "/", ".", ".."])
+@pytest.mark.parametrize("head_branch", ["", "/", ".", "..", "..."])
 def test_review_artifact_paths_reject_invalid_branch(
     tmp_path: Path, head_branch: str
 ) -> None:
     with pytest.raises(workspace.WorkspaceError, match="head branch"):
-        workspace.review_artifact_paths(tmp_path, head_branch, "gpt-5.6-sol")
+        workspace.review_artifact_paths(
+            tmp_path, head_branch, "gpt-5.6-sol", pr_number=1
+        )
+
+
+@pytest.mark.parametrize("pr_number", [0, -1, True, "160"])
+def test_review_artifact_paths_reject_invalid_pr_number(
+    tmp_path: Path, pr_number: object
+) -> None:
+    with pytest.raises(workspace.WorkspaceError, match="PR number"):
+        workspace.review_artifact_paths(
+            tmp_path,
+            "feature/ok",
+            "gpt-5.6-sol",
+            pr_number=pr_number,  # type: ignore[arg-type]
+        )
 
 
 def test_save_parser_rejects_caller_selected_paths() -> None:
@@ -711,7 +790,7 @@ def test_save_uses_only_pinned_paths(created_session: dict[str, Any]) -> None:
     saved = workspace.save(argparse.Namespace(state=result["state_file"]))
 
     assert saved["destination"].endswith(
-        "/reviews/fix-herdr-session-cwd/gpt-5.6-sol.md"
+        "/reviews/#4-fix-herdr-session-cwd/gpt-5.6-sol.md"
     )
     assert Path(saved["destination"]).read_text(encoding="utf-8") == "review\n"
 
@@ -722,7 +801,7 @@ def test_save_allows_another_review_destination_to_change(
     result = created_session["result"]
     repo = created_session["repo"]
     Path(result["draft"]).write_text("codex review\n", encoding="utf-8")
-    other = repo / "reviews/fix-herdr-session-cwd/gemini-3.6-flash.md"
+    other = repo / "reviews/#4-fix-herdr-session-cwd/gemini-3.6-flash.md"
     other.write_text("gemini review\n", encoding="utf-8")
 
     saved = workspace.save(argparse.Namespace(state=result["state_file"]))
@@ -738,7 +817,7 @@ def test_save_allows_untracked_reviews_directory_to_appear(
     result = session["result"]
     repo = session["repo"]
     Path(result["draft"]).write_text("codex review\n", encoding="utf-8")
-    other = repo / "reviews" / "fix-herdr-session-cwd" / "gemini.md"
+    other = repo / "reviews" / "#4-fix-herdr-session-cwd" / "gemini.md"
     other.parent.mkdir(parents=True)
     other.write_text("gemini review\n", encoding="utf-8")
     assert git(repo, "status", "--porcelain") == "?? reviews/"
@@ -764,7 +843,7 @@ def test_save_rejects_non_directory_destination_parent(
     else:
         reviews = repo / "reviews"
         reviews.mkdir()
-        (reviews / "fix-herdr-session-cwd").write_text(
+        (reviews / "#4-fix-herdr-session-cwd").write_text(
             "collision\n", encoding="utf-8"
         )
 
@@ -866,7 +945,7 @@ def test_save_rejects_tampered_destination(created_session: dict[str, Any]) -> N
     result = created_session["result"]
     state_file = Path(result["state_file"])
     state = json.loads(state_file.read_text(encoding="utf-8"))
-    state["destination"] = "reviews/fix-herdr-session-cwd/gpt-5.md"
+    state["destination"] = "reviews/#4-fix-herdr-session-cwd/gpt-5.md"
     state_file.write_text(json.dumps(state) + "\n", encoding="utf-8")
 
     with pytest.raises(workspace.WorkspaceError, match="destination does not match"):
@@ -979,7 +1058,7 @@ def test_cleanup_keeps_other_worktrees_and_main_checkout(
     repo = created_session["repo"]
     other = tmp_path / "unrelated-worktree"
     git(repo, "worktree", "add", "--detach", str(other), "HEAD")
-    other_review = repo / "reviews/fix-herdr-session-cwd/gemini-3.6-flash.md"
+    other_review = repo / "reviews/#4-fix-herdr-session-cwd/gemini-3.6-flash.md"
     other_review.parent.mkdir(parents=True, exist_ok=True)
     other_review.write_text("gemini review\n", encoding="utf-8")
     saved_session(created_session)

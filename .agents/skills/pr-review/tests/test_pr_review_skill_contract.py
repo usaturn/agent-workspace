@@ -211,6 +211,8 @@ def assert_review_contract(content: str) -> None:
     assert 'git -C "$TOPLEVEL" remote get-url origin' in content
     assert 'git -C "$TOPLEVEL/public" remote get-url origin' in content
     assert "unsupported PR repository" in content
+    assert "#160-feature-issue-148-fail-fast" in content
+    assert "reviews/#" in content
     assert "追跡パス" not in content
     assert 'if printf \'%s\' "$PR_URL" | grep -q devenv; then' not in content
     assert 'MAIN_ROOT="$TOPLEVEL/devenv"' not in content
