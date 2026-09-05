@@ -39,7 +39,7 @@ if [[ "$verify_min_free_mb" != "0" ]]; then
   declare -A verify_seen_devices=()
   verify_gate_paths=()
   for verify_candidate_path in "$repo_root" "$verify_log_area"; do
-    verify_device="$(df --output=source "$verify_candidate_path" 2>/dev/null | tail -n1 | tr -d ' ')" || true
+    verify_device="$(stat -c %d "$verify_candidate_path" 2>/dev/null)" || true
     if [[ -n "$verify_device" && -n "${verify_seen_devices[$verify_device]:-}" ]]; then
       continue
     fi

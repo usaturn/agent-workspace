@@ -414,18 +414,33 @@ def _install_df_stub(
     avail_kb: int,
     source: str = "/dev/fake0",
     calls_path: Path | None = None,
+    *,
+    avail_kb_for_prefix: tuple[str, int] | None = None,
 ) -> None:
     """Stub `df` so gate tests do not depend on the host's real free space.
 
     Understands the two invocation shapes verify.sh uses: `--output=avail ...`
     and `--output=source ...`. When calls_path is given, every invocation's
     arguments are appended to it (one per line) so tests can assert call counts.
+    Paths whose last argument starts with `avail_kb_for_prefix[0]` report that
+    prefix's KiB instead of `avail_kb`.
     """
     log_line = f'printf \'%s\\n\' "$*" >> "{calls_path}"\n' if calls_path is not None else ""
+    prefix_branch = ""
+    if avail_kb_for_prefix is not None:
+        prefix, prefix_kb = avail_kb_for_prefix
+        prefix_branch = (
+            '  path="${@: -1}"\n'
+            f'  if [[ "$path" == "{prefix}"* ]]; then\n'
+            f"    printf '{prefix_kb}\\n'\n"
+            "    exit 0\n"
+            "  fi\n"
+        )
     body = (
         f"{log_line}"
         'if [[ "$*" == *avail* ]]; then\n'
         "  printf 'Avail\\n'\n"
+        f"{prefix_branch}"
         f"  printf '{avail_kb}\\n'\n"
         "else\n"
         "  printf 'Filesystem\\n'\n"
@@ -433,6 +448,32 @@ def _install_df_stub(
         "fi\n"
     )
     _fake_bin(tmp_path, "df", body)
+
+
+def _install_stat_stub(
+    tmp_path: Path,
+    *,
+    default_dev: str,
+    prefix: str | None = None,
+    prefix_dev: str | None = None,
+) -> None:
+    """Stub GNU `stat -c %d` so uniqueness tests do not depend on the host.
+
+    Paths whose last argument starts with `prefix` report `prefix_dev`;
+    every other path reports `default_dev`.
+    """
+    if prefix is None:
+        body = f"printf '%s\\n' '{default_dev}'\n"
+    else:
+        body = (
+            'path="${@: -1}"\n'
+            f'if [[ "$path" == "{prefix}"* ]]; then\n'
+            f"  printf '%s\\n' '{prefix_dev}'\n"
+            "else\n"
+            f"  printf '%s\\n' '{default_dev}'\n"
+            "fi\n"
+        )
+    _fake_bin(tmp_path, "stat", body)
 
 
 def test_disk_gate_blocks_full_profile_when_free_space_is_below_default_threshold(
@@ -534,6 +575,9 @@ def test_disk_gate_checks_each_distinct_filesystem_once(
     _install_noop_quality_stubs(tmp_path, monkeypatch)
     df_calls = tmp_path / "df.calls"
     _install_df_stub(tmp_path, avail_kb=999_999_999, calls_path=df_calls)
+    # Host repo and /tmp are often different devices; pin both candidates
+    # to one id so this test stays about "once per device", not the host layout.
+    _install_stat_stub(tmp_path, default_dev="10")
 
     result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
 
@@ -542,6 +586,47 @@ def test_disk_gate_checks_each_distinct_filesystem_once(
     # The repo checkout and the (stubbed) log filesystem resolve to the same
     # device here, so the gate must not query --output=avail for it twice.
     assert len(avail_queries) == 1
+
+
+def test_disk_gate_blocks_when_log_filesystem_is_short_even_if_source_name_matches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Same df source string is not the same device.
+
+    Production change that fails this test: unique-key the two candidates by
+    `df --output=source` instead of `stat -c %d`. Two tmpfs mounts then
+    collapse to one check and a starving log filesystem is missed.
+    """
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    log_dir.mkdir()
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    monkeypatch.setenv("VERIFY_MIN_FREE_MB", "100")
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+    df_calls = tmp_path / "df.calls"
+    _install_df_stub(
+        tmp_path,
+        avail_kb=999_999_999,
+        source="tmpfs",
+        calls_path=df_calls,
+        avail_kb_for_prefix=(str(tmp_path), 1024),
+    )
+    _install_stat_stub(
+        tmp_path,
+        default_dev="10",
+        prefix=str(tmp_path),
+        prefix_dev="20",
+    )
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert result.returncode == 65
+    assert "not enough free disk space" in result.stderr
+    assert "required : 100 MiB" in result.stderr
+    avail_queries = [line for line in df_calls.read_text().splitlines() if "avail" in line]
+    assert len(avail_queries) == 2
+    assert list(log_dir.glob("verify-*.log")) == []
 
 
 def test_disk_gate_skips_candidate_when_df_exits_nonzero(
