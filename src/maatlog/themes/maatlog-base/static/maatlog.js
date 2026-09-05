@@ -1452,6 +1452,62 @@
     apply: enhanceShare,
   });
 
+  // ---------------------------------------------------------------------------
+  // Heading copy link — Issue #59
+  // ---------------------------------------------------------------------------
+
+  /**
+   * ``title`` と ``aria-label`` に置く操作名。
+   *
+   * Sphinx 既定の "Link to this heading" はジャンプしか説明しない。昇格後の
+   * permalink は「コピーもする」ので、その主目的を名前にする。``title`` は
+   * hover 時のツールチップとして機能の発見手段も兼ねる。
+   */
+  const HEADING_COPY_LABEL = "Copy link to this heading";
+
+  /**
+   * The same-document fragment *anchor* points at, or null.
+   *
+   * Sphinx' permalink always carries the section's own anchor, so the fragment
+   * is read straight off the element: the runtime never invents a slug of its
+   * own and can never disagree with the anchors already in the page.
+   *
+   * @param {Element} anchor
+   * @returns {string | null}
+   */
+  function headingCopyFragment(anchor) {
+    const href = anchor.getAttribute("href") ?? "";
+    if (!href.startsWith("#") || href.length < 2) {
+      return null;
+    }
+    return href;
+  }
+
+  /**
+   * Upgrade one heading permalink into a "jump and copy" control.
+   *
+   * Progressive enhancement: without JavaScript the element stays the plain
+   * permalink Sphinx emitted, which is the whole contract. No new control is
+   * added, so a heading can never end up with two permalink affordances.
+   *
+   * @param {Element} anchor
+   * @returns {void}
+   */
+  function enhanceHeadingCopyLink(anchor) {
+    if (!(anchor instanceof HTMLAnchorElement) || headingCopyFragment(anchor) === null) {
+      return;
+    }
+    anchor.title = HEADING_COPY_LABEL;
+    anchor.setAttribute("aria-label", HEADING_COPY_LABEL);
+  }
+
+  registerEnhancer("heading-copy-link", {
+    // 記事本文の見出しだけ。h1 は記事タイトルなので除く。子結合子により
+    // dt / caption / figcaption の permalink も自然に外れる。
+    selector: ".maatlog-post-body :is(h2, h3, h4) > a.headerlink",
+    apply: enhanceHeadingCopyLink,
+  });
+
   document.documentElement.classList.add("maatlog-js");
   applyTheme(readStoredTheme());
 
