@@ -63,6 +63,13 @@
       "should_trigger": true,
       "expected_terms": ["review", "findings"],
       "notes": "Triggers even when the user asks to implement everything; the skill supplies the triage and approval gate"
+    },
+    {
+      "id": "q10",
+      "query": "承認した review-fix Spec の実装が終わった。関連テストは通ったので既存 PR に載せて。",
+      "should_trigger": true,
+      "expected_terms": ["review", "pr", "tests"],
+      "notes": "Post-implementation landing onto the reviewed PR"
     }
   ]
 }
