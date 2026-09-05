@@ -92,6 +92,25 @@ function claude-deepinfra ccdd () {
     claude --model sonnet "${opts[@]}" "$@"
 }
 
+function claude-deepinfra-glm ccddg () {
+  local flash=deepseek-ai/DeepSeek-V4-Flash-0731
+  local -a opts
+  [[ $funcstack[1] == ccdd ]] && opts=(--dangerously-skip-permissions)
+
+  env \
+    ANTHROPIC_BASE_URL="https://api.deepinfra.com/anthropic" \
+    ANTHROPIC_AUTH_TOKEN="${DEEPINFRA_TOKEN:?DEEPINFRA_TOKEN is not set}" \
+    ANTHROPIC_DEFAULT_OPUS_MODEL=deepseek-ai/DeepSeek-V4-Pro-0813 \
+    ANTHROPIC_DEFAULT_FABLE_MODEL=zai-org/GLM-5.3 \
+    ANTHROPIC_DEFAULT_SONNET_MODEL=${flash} \
+    ANTHROPIC_DEFAULT_HAIKU_MODEL=zai-org/GLM-5.3-Flash \
+    ENABLE_CLAUDEAI_MCP_SERVERS=false \
+    CLAUDE_CODE_SUBAGENT_MODEL=${flash} \
+    CLAUDE_CODE_EFFORT_LEVEL=max \
+    CLAUDE_CODE_MAX_OUTPUT_TOKENS=65536 \
+    claude --model haiku "${opts[@]}" "$@"
+}
+
 function cod(){
     if [[ -z "$CONTEXT7_API_KEY" ]]; then
         read -rs "CONTEXT7_API_KEY?Context7 API key: "
