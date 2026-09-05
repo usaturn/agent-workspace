@@ -50,12 +50,13 @@ Python のドキュメント生成ツール Sphinx のブログ拡張 MaatLog
   - `Agent` ツールでサブエージェントに委譲した場合、完了通知に加えて対象プロセスの生存（後述の生存判定）や verify ログ（後述）の更新有無を代替の生存シグナルにする
   - 上記のポーリングは `Monitor` ツール（`command` が exit するまでイベントを流す）で組み、レポート出現・対象消滅のどちらかで exit するスクリプトを渡す
 - 生存判定は次の優先順で選ぶ。**`pgrep -f` のパターンを監視コマンドにインラインで書くと、その文字列が監視プロセス自身の cmdline に載って自己マッチし、対象が死んでいても生存と誤判定する**（Issue #164）:
-  1. **PID を `kill -0` で見る（第一選択）。** `scripts/ci/verify.sh` のログファイル名は末尾が verify.sh 自身の PID（`verify-<profile>-<UTC>-<pid>.log`）なので、印字されたログパスから取り出せる。Bash の `run_in_background: true` で直接起動した場合は `$!` でもよい
+  1. **PID を `kill -0` で見る（第一選択）。** `scripts/ci/verify.sh` のログファイル名は末尾が verify.sh 自身の PID（`verify-<profile>-<UTC>-<pid>.log`）なので、印字されたログパスから取り出せる。`run_in_background: true` 直起動は前項の完了通知に委ねる
   2. PID がどうしても取れない場合に限り `pgrep -f` を使う。その場合は自己マッチ回避を必ず講じる（後述）
 - 参考実装（第一選択。Monitor / バックグラウンド監視スクリプトに渡す想定）:
   ```bash
   # $LOG は verify.sh が印字したログパス。ファイル名末尾が verify.sh 自身の PID。
   pid="${LOG##*-}"; pid="${pid%.log}"
+  [[ "$pid" =~ ^[0-9]+$ ]] || { echo "cannot derive verify.sh pid from LOG=$LOG" >&2; exit 1; }
   until [ -f "$REPORT" ] || ! kill -0 "$pid" 2>/dev/null; do
     sleep 30
   done
