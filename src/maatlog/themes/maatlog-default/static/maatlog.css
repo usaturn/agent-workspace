@@ -1940,3 +1940,27 @@ html.maatlog-sidebar-open .maatlog-back-to-top {
   font-size: 0.9rem;
   color: var(--maatlog-color-muted, #5f6b7a);
 }
+
+/* 見出しリンクのコピー — Issue #59。構造は maatlog-base 側にあり、
+   ここは配色と浮き方だけを与える。 */
+.maatlog-post-body :is(h2, h3, h4) > a.headerlink[data-maatlog-copy-state]::after {
+  border-color: var(--maatlog-color-border, #d0d0d0);
+  background: var(--maatlog-color-surface, #f8fafc);
+  color: var(--maatlog-color-muted, #475569);
+  box-shadow: 0 1px 3px rgb(15 23 42 / 12%);
+  font-weight: 400;
+}
+
+.maatlog-post-body :is(h2, h3, h4) > a.headerlink[data-maatlog-copy-state="failed"]::after {
+  color: var(--maatlog-color-text, #0f172a);
+}
+
+/* hover を持たない環境では permalink を常時可視にする。テーマごとに
+   maatlog.css は 1 枚だけ出力される（default は base の CSS を読まない）ため、
+   base と同じ規則をここにも置く。`.maatlog-share` と同じ二重持ちである。 */
+@media (hover: none) {
+  .maatlog-post-body :is(h2, h3, h4) > a.headerlink {
+    visibility: visible;
+    opacity: 1;
+  }
+}

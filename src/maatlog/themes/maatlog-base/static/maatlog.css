@@ -1054,3 +1054,12 @@ html.maatlog-sidebar-open .maatlog-back-to-top {
   /* 通常フローの外に置き、隣の文字のクリックも奪わない。 */
   pointer-events: none;
 }
+
+/* hover を持たない環境では basic.css の visibility も default の opacity も
+   permalink を隠したままにする。タッチだけの読者に操作手段を残す。 */
+@media (hover: none) {
+  .maatlog-post-body :is(h2, h3, h4) > a.headerlink {
+    visibility: visible;
+    opacity: 1;
+  }
+}

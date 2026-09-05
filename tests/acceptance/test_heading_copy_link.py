@@ -433,3 +433,55 @@ def test_keyboard_only_operation_copies(site: AcceptanceSite) -> None:
                 expect(page.locator(".maatlog-copy-link-status")).to_have_text("Copied")
         finally:
             browser.close()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_touch_only_readers_can_see_the_control(site: AcceptanceSite, theme: str) -> None:
+    """受け入れ条件: hover を持たない環境でもコピー UI が使える。"""
+    result = site.build("html", theme=theme, extra_files=EXTRA_POSTS)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            # has_touch=True だけでは media query は動かない。Chromium に
+            # (hover: none) / (pointer: coarse) を報告させる。
+            context = browser.new_context(has_touch=True, is_mobile=True, viewport={"width": 390, "height": 844})
+            page = context.new_page()
+            page.add_init_script(CLIPBOARD_STUB)
+            with serve_directory(result.outdir) as base_url:
+                _open_post(page, base_url)
+
+                assert page.evaluate("() => window.matchMedia('(hover: none)').matches") is True
+                anchor = page.locator(".maatlog-post-body h2 > a.headerlink")
+                expect(anchor).to_be_visible()
+                assert page.evaluate(
+                    "() => {"
+                    "  const s = getComputedStyle(document.querySelector("
+                    "    '.maatlog-post-body h2 > a.headerlink'));"
+                    "  return [s.visibility, s.opacity];"
+                    "}"
+                ) == ["visible", "1"]
+
+                anchor.tap()
+
+                assert _wait_for_copy(page).endswith("#level-two")
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_heading_text_stays_selectable(site: AcceptanceSite) -> None:
+    """アクセシビリティ要件: 見出しテキスト自体の選択を妨げない。"""
+    result = site.build("html", theme="maatlog-default", extra_files=EXTRA_POSTS)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = _new_page(browser)
+            with serve_directory(result.outdir) as base_url:
+                _open_post(page, base_url)
+
+                assert page.evaluate(
+                    "() => getComputedStyle(document.querySelector('.maatlog-post-body h2')).userSelect"
+                ) != "none"
+        finally:
+            browser.close()
