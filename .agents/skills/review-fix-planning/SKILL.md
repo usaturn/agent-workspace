@@ -1,6 +1,6 @@
 ---
 name: review-fix-planning
-description: Use when handed a directory of review results (e.g. `reviews/BRANCH/`, `docs/reviews/main/`) and asked for a fix plan, a disposition for the findings, or which findings to act on — including requests like "read the reviews and plan the fixes", "only pick up the valid findings", or "consolidate these multi-model reviews"
+description: Use when handed a directory of review results (e.g. `reviews/BRANCH/`, `docs/reviews/main/`) and asked for a fix plan, a disposition for the findings, or which findings to act on — including requests like "read the reviews and plan the fixes", "only pick up the valid findings", or "consolidate these multi-model reviews" — or when implementing or landing already-approved review-fix work for a reviewed branch or PR
 ---
 
 # Review Fix Planning
@@ -30,7 +30,26 @@ Create one task per procedure item using the runtime's plan/todo facility (for C
 4. **Sort every finding into the four buckets below.**
 5. **Invoke `superpowers:brainstorming`** — bring the triage to it, let it classify the path (spike / bounded / architectural), and work the design in that path's style.
 6. **Write the Spec** — always, whatever the path (see below).
-7. **Stop for approval** — present the Spec and do not start implementing until the user explicitly says to proceed.
+7. **Stop for approval** — present the Spec and do not start implementing until the user explicitly says to proceed. After that implementation is done, follow **After implementation**.
+
+## After implementation
+
+This section runs only after the user has explicitly approved the Spec and the Fix items are implemented. Planning still stops at step 7. When implementing, create one task per recipe step.
+
+**Landing recipe — do this, in this order:**
+
+1. Run **only the tests related to the implementation**: the verification method recorded per Fix item in the Spec, tests that cover the files you changed, and tests added as part of the Fix.
+2. If they fail: fix them. Do not commit.
+3. If they pass: commit on the reviewed branch (the existing PR's head). Not `main`. Not a new `*-review-fixes` branch.
+4. `git push` that branch to the **existing PR**. Do not open a new PR. Do not present the `finishing-a-development-branch` menu.
+
+If there is no open PR for the reviewed branch, stop and report. Do not create one unless the user asks.
+
+**This section is the standing commit/push instruction.** Do not wait for a second "commit" or "push". 「進めて」 approved implementation; this recipe lands it.
+
+**Not a landing gate:** `./scripts/ci/verify.sh full` (CI still runs it on the existing PR), the whole suite, `superpowers:verification-before-completion`'s full-suite rule, `superpowers:finishing-a-development-branch`.
+
+Example: Spec verification named `uv run pytest tests/theme/test_rail.py`. That file plus tests covering the CSS you changed pass. Commit on `feature/issue-102-author-right-rail` and `git push origin HEAD` to PR #142. Do not run `./scripts/ci/verify.sh full` first. Do not open `feature/issue-102-review-fixes`.
 
 ## The classification contract
 
@@ -72,6 +91,7 @@ Work only on the given review directory and the branch / PR it reviews.
 - **Do not go read uncommitted changes in other worktrees or branches.** If you find them, keep them out of the plan
 - Do not go hunting for problems the reviews did not raise
 - Implementation comes after approval. Do not edit product code during planning
+- After implementation, land on the reviewed PR. Do not open a second PR
 
 ## Rationalizations and what is actually true
 
@@ -87,6 +107,12 @@ Work only on the given review directory and the branch / PR it reviews.
 | "The working tree shows it fixed, so it is resolved" | That may be someone's uncommitted diff. Confirm with `git show <HEAD>:<path>` |
 | "Fixing the required-template contract solves it at the root" | Third-party compatibility work. If policy settled it, skip it |
 | "It is a question of intended behaviour, so let me ask" | Hold is for few-line latent-bug fixes. Behaviour questions go to Skip plus one Spec line |
+| "進めて is implementation only, not commit/push" | This section is the commit/push instruction. After related tests pass, land |
+| "Related tests are not enough; CLAUDE.md wants verify.sh full" | Local landing gate is related tests. Full verify is CI on the existing PR |
+| "Don't commit unless the user types commit" | This section is that instruction for this workflow |
+| "Present the finishing-a-development-branch menu" | Do not. Push to the existing PR |
+| "Review fixes get their own PR / that's how #144 did it" | Push to the existing reviewed PR. Extra `*-review-fixes` PRs are out |
+| "The extra review-fixes branch already exists, throwing it away is waste" | Sunk cost. Land on the reviewed PR's head branch |
 
 ## Red flags — stop and return to the procedure
 
@@ -97,3 +123,8 @@ Work only on the given review directory and the branch / PR it reviews.
 - For a finding placed in Fix / 対応する, you cannot show which of (a)–(d) it satisfies and the evidence
 - A Resolved verdict rests on a working-tree file
 - Hold contains a question about intended behaviour
+- You are about to run `./scripts/ci/verify.sh full` as a condition of commit/push
+- You are about to open a new PR for the review fixes, or push a `*-review-fixes` branch
+- You are about to present the `finishing-a-development-branch` menu
+- You are waiting for a second "commit" / "push" after related tests passed
+- You are about to commit with failing related tests

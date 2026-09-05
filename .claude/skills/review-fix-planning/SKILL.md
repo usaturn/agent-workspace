@@ -1,6 +1,6 @@
 ---
 name: review-fix-planning
-description: レビュー結果が格納されたディレクトリ（例 `reviews/ブランチ名/`、`docs/reviews/main/`）を渡されて、修正計画・対応方針・指摘の取捨選択を求められたときに使う。「レビュー結果を確認して修正計画をたてて」「妥当な指摘だけ拾って直したい」「指摘のどれに対応するか決めたい」「複数モデルのレビューをまとめて」などの依頼が該当する
+description: レビュー結果が格納されたディレクトリ（例 `reviews/ブランチ名/`、`docs/reviews/main/`）を渡されて、修正計画・対応方針・指摘の取捨選択を求められたときに使う。「レビュー結果を確認して修正計画をたてて」「妥当な指摘だけ拾って直したい」「指摘のどれに対応するか決めたい」「複数モデルのレビューをまとめて」などの依頼が該当する。承認済みの review-fix 作業を実装する／対象ブランチへ着地させる依頼も該当する
 allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(test *), Bash(uv run *), Bash(./scripts/ci/*), Write(docs_draft/superpowers/**), Edit(docs_draft/superpowers/**)
 ---
 
@@ -31,7 +31,26 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 4. **下記「分類の契約」に従って全指摘を 4 区分に振り分ける。**
 5. **`superpowers:brainstorming` を呼ぶ** — 選別結果を持って経路（spike / bounded / architectural）を判定させ、その経路の作法で設計を詰める。
 6. **Spec を書く** — 経路に関わらず必ず書く（下記「Spec は経路に関わらず必須」）。
-7. **承認を得て停止する** — Spec を提示し、ユーザが明示的に「進めて」と言うまで実装に入らない。
+7. **承認を得て停止する** — Spec を提示し、ユーザが明示的に「進めて」と言うまで実装に入らない。実装が終わったら **実装後** に従う。
+
+## 実装後
+
+この節は、ユーザが Spec を明示承認し、対応する項目を実装し終えたあとだけ実行する。計画は手順 7 で止まる。実装に入ったら、下記レシピの各段をタスクにする。
+
+**着地レシピ — この順で行う:**
+
+1. **実装に関連したテスト** だけを走らせる。Spec の各「対応する」項目に書いた検証方法、変更ファイルをカバーするテスト、今回の Fix で追加したテスト。
+2. 失敗したら直す。commit しない。
+3. 通ったら、レビュー対象ブランチ（既存 PR の head）へ commit する。`main` ではない。新しい `*-review-fixes` ブランチでもない。
+4. そのブランチを **既存 PR** へ `git push` する。新しい PR を開かない。`finishing-a-development-branch` のメニューを出さない。
+
+レビュー対象ブランチに open な PR が無いなら、作らず停止して報告する。ユーザが作れと言うまで作らない。
+
+**この節が commit / push の常設指示である。** 二度目の「commit」「push」を待たない。「進めて」は実装の承認であり、このレシピが着地である。
+
+**着地ゲートにしないもの:** `./scripts/ci/verify.sh full`（既存 PR の CI がまだ走る）、スイート全体、`superpowers:verification-before-completion` のフルスイート、`superpowers:finishing-a-development-branch`。
+
+例: Spec の検証が `uv run pytest tests/theme/test_rail.py`。そのファイルと、変更した CSS をカバーするテストが通る。`feature/issue-102-author-right-rail` に commit し、PR #142 へ `git push origin HEAD`。先に `./scripts/ci/verify.sh full` は走らせない。`feature/issue-102-review-fixes` は開かない。
 
 ## 分類の契約
 
@@ -73,6 +92,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 - **他の worktree やブランチの未コミット差分を読みに行かない。** 見つけても計画に取り込まない
 - レビューに挙がっていない問題を新たに探しに行かない
 - 実装は承認後。計画フェーズでプロダクトコードを編集しない
+- 実装後はレビュー対象の既存 PR に載せる。第二の PR を開かない
 
 ## 合理化とその実態
 
@@ -88,6 +108,12 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 | 「working tree を見たら直っていたので解消済み」 | それは誰かの未コミット差分かもしれない。`git show <HEAD>:<path>` で確かめる |
 | 「必須テンプレートの契約を直せば根本解決する」 | 第三者互換の作り込み。方針ファイルが決着させているなら対応しない |
 | 「仕様の是非なのでユーザに聞こう」 | 判断保留は潜在バグの数行修正だけ。仕様論点は「対応しない」＋ Spec に 1 行 |
+| 「進めては実装許可であり commit/push の許可ではない」 | この節が commit/push の指示である。関連テストが通ったら着地する |
+| 「関連テストでは足りない。CLAUDE.md は verify.sh full が入口」 | ローカルの着地ゲートは実装に関連したテスト。full verify は既存 PR の CI |
+| 「ユーザが commit と打つまで commit しない」 | このワークフローではこの節がその指示である |
+| 「finishing-a-development-branch のメニューを出す」 | 出さない。既存 PR に push する |
+| 「レビュー修正は別 PR。#144 がそうだった」 | レビュー対象の既存 PR に push する。`*-review-fixes` の追加 PR はしない |
+| 「すでに review-fixes ブランチがある。捨てるのは無駄」 | サンクコスト。レビュー対象 PR の head ブランチに載せる |
 
 ## Red flags — 止まって手順に戻る
 
@@ -98,3 +124,8 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 - Fix / 対応する に置いた finding ごとに、(a)〜(d) のどれを満たすかと根拠を示せない
 - 「解消済み」の根拠が working tree のファイルである
 - 判断保留に仕様・設計の質問が入っている
+- commit/push の条件として `./scripts/ci/verify.sh full` を走らせようとしている
+- レビュー修正のために新しい PR を開こうとしている、または `*-review-fixes` ブランチへ push しようとしている
+- `finishing-a-development-branch` のメニューを出そうとしている
+- 実装に関連したテストが通ったあと、二度目の「commit」「push」を待っている
+- 実装に関連したテストが失敗したまま commit しようとしている
