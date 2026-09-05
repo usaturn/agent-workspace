@@ -29,6 +29,17 @@ Otherwise, create one task per procedure item using the runtime's plan/todo faci
    `WT` is a unique temporary path outside the main checkout. If the SHA does not match, stop and do not use that worktree as evidence. Anything that does not reproduce drops to "resolved".
 
    **Never read the source/test under verification from working-tree files.** A working tree may carry someone's uncommitted changes and will produce false "already fixed" verdicts. This misjudgement has actually occurred. This constrains verification evidence only; it does not apply to reading the review artifacts that are the input.
+
+   **Containment:** Put every temporary file this session creates for verification (HEAD notes, logs, pytest output, scratch) under `$REPRO_ROOT`. Do not create `review-fix-planning-*`, `review-fix-planning-*.txt`, or hyphenated names such as `review-fix-planning-wt` / `review-fix-planning-head` / `review-fix-planning-repro-root` directly in `${TMPDIR:-/tmp}`. The only path at that root is the directory `mktemp` returned.
+
+   **Teardown (end of step 3):** After every finding that needed `$WT` has been verified, remove this session's worktree and then the parent directory. Do not wait until spec writing or approval. If you need to re-verify later, create a new `mktemp` directory; do not reuse a removed one.
+
+   ```bash
+   git -C "$MAIN_ROOT" worktree remove --force "$WT"
+   rm -rf -- "$REPRO_ROOT"
+   ```
+
+   If `worktree remove` fails, do not `rm -rf` the parent (that would leave git's worktree registration pointing at a missing path). Stop, report the full paths of `$WT` and `$REPRO_ROOT`, and leave the directory for `.devcontainer/cleanup-workspace.bash`. Do not hand-assemble `rm -rf` without `worktree remove`.
 4. **Sort every finding into the four buckets below.**
 5. **Invoke `superpowers:brainstorming`** — bring the triage to it, let it classify the path (spike / bounded / architectural), and work the design in that path's style.
 6. **Write the Spec** — always, whatever the path (see below).
@@ -130,3 +141,7 @@ Work only on the given review directory and the branch / PR it reviews.
 - You are about to present the `finishing-a-development-branch` menu
 - You are waiting for a second "commit" / "push" after related tests passed
 - You are about to commit with failing related tests
+- You are about to write `review-fix-planning-*` directly under `${TMPDIR:-/tmp}`
+- You are about to skip `worktree remove` and only `rm -rf` (breaks git registration)
+- You are about to leave `$REPRO_ROOT` in place after step 3
+- You are about to use a hyphenated name (`review-fix-planning-wt`, `-head`, `-repro-root`) instead of `mktemp`
