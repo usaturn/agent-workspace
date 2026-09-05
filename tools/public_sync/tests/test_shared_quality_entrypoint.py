@@ -115,6 +115,18 @@ def _install_noop_quality_stubs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
 
 
+def _install_call_logging_quality_stubs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    calls_path: Path,
+) -> None:
+    """Stub npm/uv/uvx to record every invocation, so tests can assert none ran."""
+    body = f'printf \'%s\\t%s\\n\' "$(basename "$0")" "$*" >> "{calls_path}"\n'
+    for name in ("npm", "uv", "uvx"):
+        _fake_bin(tmp_path, name, body)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+
+
 def test_verify_log_is_created_with_header_and_exit_code_on_success(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -392,3 +404,141 @@ def test_frontend_quality_root_files_are_public_shared() -> None:
     manifest = load_manifest(ROOT / "sync/public-files.toml")
     for relative in FRONTEND_SHARED_PATHS:
         assert manifest.classify(PurePosixPath(relative), RepositorySide.PUBLIC) is Ownership.SHARED
+
+
+# ---- issue #145: disk-space gate -------------------------------------------
+
+
+def _install_df_stub(
+    tmp_path: Path,
+    avail_kb: int,
+    source: str = "/dev/fake0",
+    calls_path: Path | None = None,
+) -> None:
+    """Stub `df` so gate tests do not depend on the host's real free space.
+
+    Understands the two invocation shapes verify.sh uses: `--output=avail ...`
+    and `--output=source ...`. When calls_path is given, every invocation's
+    arguments are appended to it (one per line) so tests can assert call counts.
+    """
+    log_line = f'printf \'%s\\n\' "$*" >> "{calls_path}"\n' if calls_path is not None else ""
+    body = (
+        f"{log_line}"
+        'if [[ "$*" == *avail* ]]; then\n'
+        "  printf 'Avail\\n'\n"
+        f"  printf '{avail_kb}\\n'\n"
+        "else\n"
+        "  printf 'Filesystem\\n'\n"
+        f"  printf '{source}\\n'\n"
+        "fi\n"
+    )
+    _fake_bin(tmp_path, "df", body)
+
+
+def test_disk_gate_blocks_full_profile_when_free_space_is_below_default_threshold(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    calls_path = tmp_path / "quality.calls"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    _install_call_logging_quality_stubs(tmp_path, monkeypatch, calls_path)
+    # full profile requires 5120 MiB by default; report far less.
+    _install_df_stub(tmp_path, avail_kb=100 * 1024)
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert result.returncode == 65
+    assert "not enough free disk space" in result.stderr
+    assert "5120" in result.stderr
+    # The gate must run before uv lock/sync, npm ci, and pytest.
+    assert not calls_path.exists()
+    # The gate runs before log setup (issue #152 shared spec), so a gate
+    # failure leaves no verify.sh log file behind.
+    assert list(log_dir.glob("verify-*.log")) == []
+
+
+def test_disk_gate_min_free_env_override_can_force_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    monkeypatch.setenv("VERIFY_MIN_FREE_MB", "999999999")
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+
+    # No df stub: this must fail against the host's real free space too,
+    # since no real machine has ~954 TiB free.
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert result.returncode == 65
+    assert "999999999" in result.stderr
+    assert list(log_dir.glob("verify-*.log")) == []
+
+
+def test_disk_gate_disabled_with_zero_env_override(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    monkeypatch.setenv("VERIFY_MIN_FREE_MB", "0")
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+    _install_df_stub(tmp_path, avail_kb=1)  # essentially no free space
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert result.returncode == 0
+    assert len(list(log_dir.glob("verify-full-*.log"))) == 1
+
+
+@pytest.mark.parametrize(
+    ("profile", "avail_mb", "expect_pass"),
+    [
+        ("full", 3000, False),  # below the full-profile default (5120 MiB)
+        ("minimum", 3000, True),  # above the minimum/latest default (2048 MiB)
+        ("latest", 3000, True),
+    ],
+)
+def test_disk_gate_uses_profile_specific_default_threshold(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    profile: str,
+    avail_mb: int,
+    expect_pass: bool,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+    _install_df_stub(tmp_path, avail_kb=avail_mb * 1024)
+
+    result = subprocess.run([str(script), profile], cwd=tmp_path, capture_output=True, text=True)
+
+    if expect_pass:
+        assert result.returncode == 0
+    else:
+        assert result.returncode == 65
+
+
+def test_disk_gate_checks_each_distinct_filesystem_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+    df_calls = tmp_path / "df.calls"
+    _install_df_stub(tmp_path, avail_kb=999_999_999, calls_path=df_calls)
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert result.returncode == 0
+    avail_queries = [line for line in df_calls.read_text().splitlines() if "avail" in line]
+    # The repo checkout and the (stubbed) log filesystem resolve to the same
+    # device here, so the gate must not query --output=avail for it twice.
+    assert len(avail_queries) == 1
