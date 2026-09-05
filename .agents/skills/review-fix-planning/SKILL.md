@@ -11,7 +11,9 @@ Select only the findings that are still alive at the current HEAD, then reach a 
 
 ## Procedure
 
-Create one task per procedure item using the runtime's plan/todo facility (for Codex, use `update_plan`) before starting.
+If the request is only to land already-approved, already-implemented review-fix work (no new triage), skip steps 1–7. Confirm the reviewed branch / PR with `git` / `gh`, then run **After implementation**.
+
+Otherwise, create one task per procedure item using the runtime's plan/todo facility (for Codex, use `update_plan`) before starting.
 
 1. **Fix the scope** — read every file under the given review directory. Record the target HEAD stated at the top of each. Multiple generations of HEAD are the norm. Review artifacts are often gitignored and uncommitted (this repository's `reviews/` is), but anything inside the given directory is valid input regardless of its Git tracking state.
 2. **Identify the current HEAD** — confirm the tip of the reviewed branch / PR with `git` / `gh`.
@@ -34,14 +36,14 @@ Create one task per procedure item using the runtime's plan/todo facility (for C
 
 ## After implementation
 
-This section runs only after the user has explicitly approved the Spec and the Fix items are implemented. Planning still stops at step 7. When implementing, create one task per recipe step.
+This section runs only after the user has explicitly approved the Spec and the Fix items are implemented. Planning still stops at step 7. It also runs when a later request is only to land that already-approved, already-implemented work. When implementing, create one task per recipe step.
 
 **Landing recipe — do this, in this order:**
 
 1. Run **only the tests related to the implementation**: the verification method recorded per Fix item in the Spec, tests that cover the files you changed, and tests added as part of the Fix.
 2. If they fail: fix them. Do not commit.
-3. If they pass: commit on the reviewed branch (the existing PR's head). Not `main`. Not a new `*-review-fixes` branch.
-4. `git push` that branch to the **existing PR**. Do not open a new PR. Do not present the `finishing-a-development-branch` menu.
+3. `git fetch origin` and confirm the reviewed branch tip. If the related tests pass: commit on the reviewed branch (the existing PR's head). Not `main`. Not a new `*-review-fixes` branch.
+4. `git push` that branch to the **existing PR**. Confirm the push succeeded. If it is rejected, rebase or merge, re-run the related tests, and push again. Do not open a new PR. Do not present the `finishing-a-development-branch` menu.
 
 If there is no open PR for the reviewed branch, stop and report. Do not create one unless the user asks.
 
