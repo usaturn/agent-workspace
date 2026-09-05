@@ -199,6 +199,16 @@ _contains() {
 #   - 同じ PR 番号のディレクトリが 1 つでも残っていれば触れない
 #     （そのインスタンスがまだ参照しているかもしれないため）
 #   - MIN_AGE_DAYS を満たすものだけ削除する
+#
+# dry-run と live の乖離について: REMOVED_PR_DIRS は「削除した（dry-run では
+# 削除するとみなした）」ディレクトリを記録するが、dry-run は
+# `git worktree remove --force` / `rm -rf` を実際には実行しないため、それらが
+# 実運用で失敗し得るケース（ロック・権限・レース等）を検知できない。
+# そのため乖離が起きるとすれば常に dry-run が過剰報告する方向にのみ起きる:
+# live で実削除が失敗すればディレクトリは物理的に残り、このディレクトリは
+# REMOVED_PR_DIRS に入らないため surviving 判定で「まだ残っている」と扱われ、
+# 同じ PR の loose ファイルは保護される。dry-run が「消せる」と報告した loose
+# ファイルを live が誤って消してしまう方向には乖離しない。
 cleanup_orphaned_pr_session_files() {
     local entry base pr removed=0
     local -a surviving=()

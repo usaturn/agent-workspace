@@ -398,6 +398,33 @@ def test_keeps_loose_session_files_while_a_directory_remains_without_removal(
     assert patch_file.exists()
 
 
+def test_survivor_check_is_scoped_per_pr_number(isolated_root: Path, tmp_path: Path) -> None:
+    """生存ディレクトリの有無は PR 番号ごとに判定される（他 PR の loose を巻き込まない）。
+
+    survivor 判定を「1 つでも生存ディレクトリがあれば全 PR の loose 掃除を止める」
+    に劣化させると、791 の loose が保護されてしまいこのテストは FAIL する
+    （劣化の実測は Task 3 の修正レポートを参照）。
+    """
+    still_active = isolated_root / "pr-review-790-bbbbbbbb"
+    still_active.mkdir()
+    # mtime is "now": too young to remove, so 790 survives regardless of PR 791.
+    patch_790 = isolated_root / "pr-review-790-diff.patch"
+    patch_790.write_text("diff\n")
+    _make_old(patch_790)
+
+    # 791 にはディレクトリが一切無い（#159 以降の典型パターン）。
+    patch_791 = isolated_root / "pr-review-791-diff.patch"
+    patch_791.write_text("diff\n")
+    _make_old(patch_791)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert still_active.exists()
+    assert patch_790.exists()
+    assert not patch_791.exists()
+
+
 def test_keeps_fresh_loose_session_files_without_any_directory(isolated_root: Path, tmp_path: Path) -> None:
     """ディレクトリが無くても、MIN_AGE_DAYS 未満の loose ファイルは残す。"""
     patch_file = isolated_root / "pr-review-781-diff.patch"
@@ -426,10 +453,18 @@ def test_dry_run_reports_orphaned_loose_files_without_deleting(isolated_root: Pa
 
 
 def test_dry_run_and_live_agree_on_orphaned_loose_files(isolated_root: Path, tmp_path: Path) -> None:
-    """dry-run の報告対象と実行の削除対象が一致する。
+    """ディレクトリ削除が実際に成功する経路では、dry-run の報告対象と実行の
+    削除対象が一致する。
 
     dry-run ではディレクトリが実際には消えないため、「同じ PR のディレクトリが
     残っているか」の判定が実行時とずれ得る。ずれないことを固定する。
+
+    ただし dry-run は `git worktree remove --force` / `rm -rf` を一切実行せず
+    成功したものとみなすため、実際にそれらが失敗する経路では一致しない。
+    その場合の乖離は常に dry-run が過剰報告する方向にのみ起きる（live は
+    ディレクトリが物理的に残るため loose ファイルを保護する側に倒れ、
+    データを失う方向には乖離しない）。この安全な乖離は
+    `test_dry_run_over_reports_when_directory_removal_actually_fails` で固定する。
     """
     debris = isolated_root / "pr-review-783-aaaaaaaa"
     debris.mkdir()
@@ -453,6 +488,49 @@ def test_dry_run_and_live_agree_on_orphaned_loose_files(isolated_root: Path, tmp
     assert live.returncode == 0, live.stderr
     assert not debris.exists()
     assert not patch_file.exists()
+
+
+def test_dry_run_over_reports_when_directory_removal_actually_fails(isolated_root: Path, tmp_path: Path) -> None:
+    """`rm -rf` が実際には失敗する経路で、dry-run と live の乖離が
+    安全な方向（過剰報告）にのみ起きることを固定する。
+
+    isolated_root 自体を書き込み不可にし、配下のエントリを一切 unlink
+    できない状態を作る。dry-run は実削除を試みないため常に「削除できる」
+    前提で loose ファイルを過剰報告する。live は実際に `rm -rf` が失敗し、
+    ディレクトリが物理的に残るため、同じ PR の loose ファイルは
+    生存ディレクトリありとして保護される（= 誤って消えることは無い）。
+    """
+    debris = isolated_root / "pr-review-784-aaaaaaaa"
+    debris.mkdir()
+    _make_old(debris)
+    patch_file = isolated_root / "pr-review-784-diff.patch"
+    patch_file.write_text("diff\n")
+    _make_old(patch_file)
+
+    original_mode = isolated_root.stat().st_mode
+    isolated_root.chmod(0o555)  # 親ディレクトリから書き込み権限を外し、unlink を禁止する。
+    try:
+        env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
+        env["MAATLOG_CLEANUP_DRY_RUN"] = "1"
+        dry = _run_cleanup(env)
+
+        assert dry.returncode == 0, dry.stderr
+        assert "dry-run: would remove pr-review debris" in dry.stdout
+        assert "dry-run: would remove orphaned session file" in dry.stdout
+        assert str(patch_file) in dry.stdout
+        assert debris.exists()
+        assert patch_file.exists()
+
+        live = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+        assert live.returncode == 0, live.stderr
+        assert "failed to remove" in live.stderr
+        # live は実際には消せなかった -> ディレクトリも loose ファイルも残る
+        # （dry-run は両方消せると報告していたため、ここが乖離点）。
+        assert debris.exists()
+        assert patch_file.exists()
+    finally:
+        isolated_root.chmod(original_mode)
 
 
 def test_releases_registered_clean_old_worktree_via_git_worktree_remove(isolated_root: Path, tmp_path: Path) -> None:
