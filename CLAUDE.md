@@ -71,7 +71,7 @@ Python のドキュメント生成ツール Sphinx のブログ拡張 MaatLog
   done
   ```
   `$TASK_MARKER` は次の条件をすべて満たす文字列にする:
-  - **対象プロセスの cmdline に実際に現れる文字列に限る。** verify.sh 本体の cmdline は `bash ./scripts/ci/verify.sh <profile>` であり、**ログパスは含まれない**（ログパスが現れるのは verify.sh が内部で起動する `tee` の cmdline だけ）。よって **ログパスを `$TASK_MARKER` に使ってはならない**。使うと判定対象が verify.sh 本体ではなく tee の寿命という実装詳細にすり替わり、tee 起動前（ディスクゲート〜ログ生成まで）は不一致となって、対象が生存中でも「レポート無しで消えた＝異常終了」と誤検知して待機を打ち切る
+  - **対象プロセスの cmdline に実際に現れる文字列に限る。** verify.sh 本体の cmdline は `bash ./scripts/ci/verify.sh <profile>` であり、**ログパスは含まれない**（ログパスが現れるのは verify.sh が内部で起動する `tee` の cmdline だけ）。よって **ログパスを `$TASK_MARKER` に使ってはならない**。使うと判定対象が verify.sh 本体ではなく tee の寿命という実装詳細にすり替わる
   - `full` のようなプロファイル名単体は `pgrep -f` の部分一致で無関係プロセスに当たるため、単体では使わない。`scripts/ci/verify.sh` のようなパス形と組み合わせて一意にする
   - 監視コマンドをインラインで渡す場合は `"[s]cripts/ci/verify\.sh"` のようなブラケットパターンにする。それでも監視コマンドの本文や外側のラッパの cmdline に素の `scripts/ci/verify.sh` が別途現れると自己マッチするため、**確実さを求めるなら 1.（PID 判定）を使う**
 - verify.sh 系タスクの dispatch では、**手動での log redirect（固定名 `/tmp/verify-full.log` 等）を要求しない**。`scripts/ci/verify.sh` は実行のたびにタイムスタンプ付きログを自動生成し、そのパスをログ先頭と標準出力に印字する（保存先は `${VERIFY_LOG_DIR:-${TMPDIR:-/tmp}/maatlog-verify-logs}/verify-<profile>-<UTC>-<pid>.log`）。dispatch 文面では「印字されたログパスを報告に含めること」とだけ指示すればよい
