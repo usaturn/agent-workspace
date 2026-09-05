@@ -85,6 +85,8 @@ def _run_quality_profile(
         fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     monkeypatch.setenv("QUALITY_CALLS", str(calls))
+    # Keep verify.sh's own log output out of the real /tmp during tests (issue #150).
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(tmp_path / "verify-logs"))
 
     subprocess.run([str(script), profile], cwd=tmp_path, check=True)
 
@@ -97,25 +99,322 @@ def _run_quality_profile(
     return entries
 
 
-def test_full_profile_installs_node_before_tests_and_runs_frontend_gate(
+VERIFY_LOG_NAME_RE = re.compile(r"^verify-(?P<profile>[a-z0-9_-]+)-(?P<timestamp>\d{8}T\d{6}Z)-(?P<pid>\d+)\.log$")
+
+
+def _fake_bin(tmp_path: Path, name: str, body: str) -> None:
+    fake = tmp_path / name
+    fake.write_text(f"#!/usr/bin/env bash\n{body}\n")
+    fake.chmod(0o755)
+
+
+def _install_noop_quality_stubs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stub npm/uv/uvx as no-ops so a full profile run completes quickly."""
+    for name in ("npm", "uv", "uvx"):
+        _fake_bin(tmp_path, name, "exit 0")
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+
+
+def _install_call_logging_quality_stubs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    calls_path: Path,
+) -> None:
+    """Stub npm/uv/uvx to record every invocation, so tests can assert none ran."""
+    body = f'printf \'%s\\t%s\\n\' "$(basename "$0")" "$*" >> "{calls_path}"\n'
+    for name in ("npm", "uv", "uvx"):
+        _fake_bin(tmp_path, name, body)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+
+
+def test_verify_log_is_created_with_header_and_exit_code_on_success(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+
+    result = subprocess.run(
+        [str(script), "full"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0
+
+    logs = sorted(log_dir.glob("verify-*.log"))
+    assert len(logs) == 1
+    match = VERIFY_LOG_NAME_RE.match(logs[0].name)
+    assert match is not None
+    assert match.group("profile") == "full"
+
+    content = logs[0].read_text()
+    assert f"verify.sh log: {logs[0]}" in content
+    assert "profile: full" in content
+    assert re.search(r"(?m)^start \(UTC\): \d{8}T\d{6}Z$", content)
+    assert re.search(r"(?m)^HEAD: [0-9a-f]{40}$|^HEAD: unknown$", content)
+    assert f"workdir: {ROOT}" in content
+    assert content.rstrip("\n").splitlines()[-1] == "EXIT=0"
+
+
+def test_verify_log_records_failure_exit_code_without_swallowing_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    _fake_bin(tmp_path, "npm", "exit 3")
+    _fake_bin(tmp_path, "uv", "exit 0")
+    _fake_bin(tmp_path, "uvx", "exit 0")
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    # The real command's exit code (npm ci failing) must reach the caller unchanged;
+    # tee/process-substitution must not turn this into 0 or an unrelated code.
+    assert result.returncode == 3
+
+    logs = list(log_dir.glob("verify-*.log"))
+    assert len(logs) == 1
+    assert logs[0].read_text().rstrip("\n").splitlines()[-1] == "EXIT=3"
+
+
+def test_unknown_profile_exit_code_is_preserved_and_logged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+
+    result = subprocess.run(
+        [str(script), "bogus-profile"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 64
+    logs = list(log_dir.glob("verify-bogus-profile-*.log"))
+    assert len(logs) == 1
+    assert logs[0].read_text().rstrip("\n").splitlines()[-1] == "EXIT=64"
+
+
+def test_unknown_profile_with_slash_still_leaves_one_log(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+
+    result = subprocess.run(
+        [str(script), "a/b"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 64
+    logs = list(log_dir.glob("verify-*.log"))
+    assert len(logs) == 1
+    assert "/" not in logs[0].name
+    match = VERIFY_LOG_NAME_RE.match(logs[0].name)
+    assert match is not None
+    assert match.group("profile") == "a-b"
+    content = logs[0].read_text()
+    assert "profile: a/b" in content
+    assert content.rstrip("\n").splitlines()[-1] == "EXIT=64"
+
+
+def test_concurrent_runs_do_not_collide_on_log_filenames(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+
+    procs = [
+        subprocess.Popen(
+            [str(script), "full"],
+            cwd=tmp_path,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        for _ in range(2)
+    ]
+    codes = [proc.wait(timeout=30) for proc in procs]
+    assert codes == [0, 0]
+
+    logs = sorted(log_dir.glob("verify-full-*.log"))
+    assert len(logs) == 2
+    assert logs[0].name != logs[1].name
+
+
+def test_verify_log_default_dir_uses_tmpdir_maatlog_subdir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    fake_tmpdir = tmp_path / "fake-tmp"
+    fake_tmpdir.mkdir()
+    monkeypatch.delenv("VERIFY_LOG_DIR", raising=False)
+    monkeypatch.setenv("TMPDIR", str(fake_tmpdir))
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0
+
+    expected_dir = fake_tmpdir / "maatlog-verify-logs"
+    logs = list(expected_dir.glob("verify-full-*.log"))
+    assert len(logs) == 1
+
+
+def test_verify_log_dir_falls_back_when_unwritable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    blocked_parent = tmp_path / "blocked"
+    blocked_parent.mkdir(mode=0o500)
+    bad_log_dir = blocked_parent / "verify-logs"
+    fallback_tmpdir = tmp_path / "fallback-tmp"
+    fallback_tmpdir.mkdir()
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(bad_log_dir))
+    monkeypatch.setenv("TMPDIR", str(fallback_tmpdir))
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+
+    try:
+        result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+        assert result.returncode == 0
+        assert not bad_log_dir.exists()
+        logs = list(fallback_tmpdir.glob("verify-full-*.log"))
+        assert len(logs) == 1
+    finally:
+        blocked_parent.chmod(0o700)
+
+
+def test_log_rotation_keeps_recent_generations_and_skips_alive_pid(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    log_dir.mkdir()
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+
+    # 12 pre-existing dead-pid logs (oldest first); rotation keeps at most 10.
+    dead_pid = 999_999_999
+    old_logs: list[Path] = []
+    for index in range(12):
+        name = f"verify-full-2020010{1 if index < 10 else 2}T00{index:02d}00Z-{dead_pid}.log"
+        path = log_dir / name
+        path.write_text("stale\n")
+        old_logs.append(path)
+        mtime = 1_577_836_800 + index  # deterministic, strictly increasing
+        os.utime(path, (mtime, mtime))
+
+    # One old-looking log whose pid is still alive (this test process itself);
+    # rotation must never delete it even though it is otherwise old enough to prune.
+    alive_pid = os.getpid()
+    alive_log = log_dir / f"verify-full-20200101T000000Z-{alive_pid}.log"
+    alive_log.write_text("still running\n")
+    os.utime(alive_log, (1_577_836_700, 1_577_836_700))
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0
+
+    remaining = {path.name for path in log_dir.glob("verify-*.log")}
+    assert alive_log.name in remaining, "a log whose pid is still alive must never be rotated away"
+    new_logs = remaining - {path.name for path in old_logs} - {alive_log.name}
+    assert len(new_logs) == 1, "verify.sh must not delete its own just-created log"
+    # At most 10 generations besides the newly created one should remain from the dead-pid set.
+    surviving_old = remaining & {path.name for path in old_logs}
+    assert len(surviving_old) <= 10
+
+
+def test_verify_log_dir_write_failure_exits_66_with_diagnostics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+    # Force every candidate log directory (VERIFY_LOG_DIR, TMPDIR, /tmp) to be
+    # unwritable by making mkdir always fail, regardless of the host's real /tmp
+    # permissions.
+    _fake_bin(tmp_path, "mkdir", "exit 1")
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(tmp_path / "unwritable-logs"))
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert result.returncode == 66
+    assert "VERIFY_LOG_DIR" in result.stderr
+
+
+def test_full_profile_runs_fail_fast_order_before_pytest_and_build(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #148: cheap static checks must run (and fail) before the ~7-minute
+    pytest suite and the distribution build, so a lint/type error is caught in
+    seconds instead of after paying for the whole test suite. `npm ci` must
+    still precede pytest (tests/acceptance/test_accessibility.py needs the
+    installed axe-core browser fixture)."""
     entries = _run_quality_profile(tmp_path, monkeypatch, "full")
     calls = [(tool, argv) for tool, _cwd, argv in entries]
     assert ("npm", "ci") in calls
     assert ("npm", "run check") in calls
+
+    ruff_check = calls.index(("uv", "run --no-sync ruff check src tests tools"))
+    ruff_format = calls.index(("uv", "run --no-sync ruff format --check src tests tools"))
+    pyright = calls.index(("uv", "run --no-sync pyright src tests tools"))
     npm_ci = calls.index(("npm", "ci"))
-    pytest_call = next(index for index, call in enumerate(calls) if call[0] == "uv" and "pytest -v" in call[1])
     frontend = calls.index(("npm", "run check"))
+    pytest_call = next(index for index, call in enumerate(calls) if call[0] == "uv" and "pytest -v" in call[1])
     build = next(index for index, call in enumerate(calls) if call == ("uv", "build --out-dir dist --clear"))
-    assert npm_ci < pytest_call < frontend < build
+
+    assert ruff_check < ruff_format < pyright < npm_ci < frontend < pytest_call < build
     assert all("not browser" not in argv for tool, argv in calls if tool == "uv" and "pytest" in argv)
-    # full プロファイルが Python 側の静的検査を実行することを固定する（呼び出し順は問わない）。
-    uv_argv = "\n".join(argv for tool, argv in calls if tool == "uv")
-    assert "run --no-sync ruff format --check src tests tools" in uv_argv
-    assert "run --no-sync ruff check src tests tools" in uv_argv
-    assert "run --no-sync pyright src tests tools" in uv_argv
+
+
+def test_full_profile_fail_fast_stops_before_pytest_on_static_lint_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #148 acceptance: a broken static lint must abort before pytest
+    (and before npm ci) ever runs, and the failure must still be captured in
+    the verify.sh log (issue #150) with the real exit code preserved."""
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    calls_path = tmp_path / "full.calls"
+    log_call = f'printf \'%s\\t%s\\n\' "$(basename "$0")" "$*" >> "{calls_path}"\n'
+    uv_body = log_call + 'if [[ "$*" == *"ruff check"* ]]; then\n  exit 1\nfi\nexit 0\n'
+    _fake_bin(tmp_path, "uv", uv_body)
+    _fake_bin(tmp_path, "npm", log_call + "exit 0\n")
+    _fake_bin(tmp_path, "uvx", log_call + "exit 0\n")
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert result.returncode == 1
+    calls = [tuple(line.split("\t", 1)) for line in calls_path.read_text().splitlines()]
+    assert ("uv", "run --no-sync ruff check src tests tools") in calls
+    assert not any(tool == "uv" and "pytest" in argv for tool, argv in calls)
+    assert not any(tool == "npm" for tool, _argv in calls), "npm ci must not run once the lint step has failed"
+
+    logs = list(log_dir.glob("verify-full-*.log"))
+    assert len(logs) == 1
+    assert logs[0].read_text().rstrip("\n").splitlines()[-1] == "EXIT=1"
 
 
 @pytest.mark.parametrize("profile", ["minimum", "latest"])
@@ -169,3 +468,275 @@ def test_frontend_quality_root_files_are_public_shared() -> None:
     manifest = load_manifest(ROOT / "sync/public-files.toml")
     for relative in FRONTEND_SHARED_PATHS:
         assert manifest.classify(PurePosixPath(relative), RepositorySide.PUBLIC) is Ownership.SHARED
+
+
+# ---- issue #145: disk-space gate -------------------------------------------
+
+
+def _install_df_stub(
+    tmp_path: Path,
+    avail_kb: int,
+    source: str = "/dev/fake0",
+    calls_path: Path | None = None,
+    *,
+    avail_kb_for_prefix: tuple[str, int] | None = None,
+) -> None:
+    """Stub `df` so gate tests do not depend on the host's real free space.
+
+    Understands the two invocation shapes verify.sh uses: `--output=avail ...`
+    and `--output=source ...`. When calls_path is given, every invocation's
+    arguments are appended to it (one per line) so tests can assert call counts.
+    Paths whose last argument starts with `avail_kb_for_prefix[0]` report that
+    prefix's KiB instead of `avail_kb`.
+    """
+    log_line = f'printf \'%s\\n\' "$*" >> "{calls_path}"\n' if calls_path is not None else ""
+    prefix_branch = ""
+    if avail_kb_for_prefix is not None:
+        prefix, prefix_kb = avail_kb_for_prefix
+        prefix_branch = (
+            '  path="${@: -1}"\n'
+            f'  if [[ "$path" == "{prefix}"* ]]; then\n'
+            f"    printf '{prefix_kb}\\n'\n"
+            "    exit 0\n"
+            "  fi\n"
+        )
+    body = (
+        f"{log_line}"
+        'if [[ "$*" == *avail* ]]; then\n'
+        "  printf 'Avail\\n'\n"
+        f"{prefix_branch}"
+        f"  printf '{avail_kb}\\n'\n"
+        "else\n"
+        "  printf 'Filesystem\\n'\n"
+        f"  printf '{source}\\n'\n"
+        "fi\n"
+    )
+    _fake_bin(tmp_path, "df", body)
+
+
+def _install_stat_stub(
+    tmp_path: Path,
+    *,
+    default_dev: str,
+    prefix: str | None = None,
+    prefix_dev: str | None = None,
+) -> None:
+    """Stub GNU `stat -c %d` so uniqueness tests do not depend on the host.
+
+    Paths whose last argument starts with `prefix` report `prefix_dev`;
+    every other path reports `default_dev`.
+    """
+    if prefix is None:
+        body = f"printf '%s\\n' '{default_dev}'\n"
+    else:
+        body = (
+            'path="${@: -1}"\n'
+            f'if [[ "$path" == "{prefix}"* ]]; then\n'
+            f"  printf '%s\\n' '{prefix_dev}'\n"
+            "else\n"
+            f"  printf '%s\\n' '{default_dev}'\n"
+            "fi\n"
+        )
+    _fake_bin(tmp_path, "stat", body)
+
+
+def test_disk_gate_blocks_full_profile_when_free_space_is_below_default_threshold(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    calls_path = tmp_path / "quality.calls"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    _install_call_logging_quality_stubs(tmp_path, monkeypatch, calls_path)
+    # full profile requires 5120 MiB by default; report far less.
+    _install_df_stub(tmp_path, avail_kb=100 * 1024)
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert result.returncode == 65
+    assert "not enough free disk space" in result.stderr
+    assert "5120" in result.stderr
+    # The gate must run before uv lock/sync, npm ci, and pytest.
+    assert not calls_path.exists()
+    # The gate runs before log setup (issue #152 shared spec), so a gate
+    # failure leaves no verify.sh log file behind.
+    assert list(log_dir.glob("verify-*.log")) == []
+
+
+def test_disk_gate_min_free_env_override_can_force_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    monkeypatch.setenv("VERIFY_MIN_FREE_MB", "999999999")
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+
+    # No df stub: this must fail against the host's real free space too,
+    # since no real machine has ~954 TiB free.
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert result.returncode == 65
+    assert "999999999" in result.stderr
+    assert list(log_dir.glob("verify-*.log")) == []
+
+
+def test_disk_gate_disabled_with_zero_env_override(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    monkeypatch.setenv("VERIFY_MIN_FREE_MB", "0")
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+    _install_df_stub(tmp_path, avail_kb=1)  # essentially no free space
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert result.returncode == 0
+    assert len(list(log_dir.glob("verify-full-*.log"))) == 1
+
+
+@pytest.mark.parametrize(
+    ("profile", "avail_mb", "expect_pass"),
+    [
+        ("full", 3000, False),  # below the full-profile default (5120 MiB)
+        ("minimum", 3000, True),  # above the minimum/latest default (2048 MiB)
+        ("latest", 3000, True),
+    ],
+)
+def test_disk_gate_uses_profile_specific_default_threshold(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    profile: str,
+    avail_mb: int,
+    expect_pass: bool,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+    _install_df_stub(tmp_path, avail_kb=avail_mb * 1024)
+
+    result = subprocess.run([str(script), profile], cwd=tmp_path, capture_output=True, text=True)
+
+    if expect_pass:
+        assert result.returncode == 0
+    else:
+        assert result.returncode == 65
+
+
+def test_disk_gate_checks_each_distinct_filesystem_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+    df_calls = tmp_path / "df.calls"
+    _install_df_stub(tmp_path, avail_kb=999_999_999, calls_path=df_calls)
+    # Host repo and /tmp are often different devices; pin both candidates
+    # to one id so this test stays about "once per device", not the host layout.
+    _install_stat_stub(tmp_path, default_dev="10")
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert result.returncode == 0
+    avail_queries = [line for line in df_calls.read_text().splitlines() if "avail" in line]
+    # The repo checkout and the (stubbed) log filesystem resolve to the same
+    # device here, so the gate must not query --output=avail for it twice.
+    assert len(avail_queries) == 1
+
+
+def test_disk_gate_blocks_when_log_filesystem_is_short_even_if_source_name_matches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Same df source string is not the same device.
+
+    Production change that fails this test: unique-key the two candidates by
+    `df --output=source` instead of `stat -c %d`. Two tmpfs mounts then
+    collapse to one check and a starving log filesystem is missed.
+    """
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    log_dir.mkdir()
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    monkeypatch.setenv("VERIFY_MIN_FREE_MB", "100")
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+    df_calls = tmp_path / "df.calls"
+    _install_df_stub(
+        tmp_path,
+        avail_kb=999_999_999,
+        source="tmpfs",
+        calls_path=df_calls,
+        avail_kb_for_prefix=(str(tmp_path), 1024),
+    )
+    _install_stat_stub(
+        tmp_path,
+        default_dev="10",
+        prefix=str(tmp_path),
+        prefix_dev="20",
+    )
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert result.returncode == 65
+    assert "not enough free disk space" in result.stderr
+    assert "required : 100 MiB" in result.stderr
+    avail_queries = [line for line in df_calls.read_text().splitlines() if "avail" in line]
+    assert len(avail_queries) == 2
+    assert list(log_dir.glob("verify-*.log")) == []
+
+
+def test_disk_gate_skips_candidate_when_df_exits_nonzero(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    # Gate must run (not VERIFY_MIN_FREE_MB=0) so the df calls are reached.
+    monkeypatch.setenv("VERIFY_MIN_FREE_MB", "100")
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+    _fake_bin(tmp_path, "df", "exit 1")
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    # pipefail must not abort the script; skip the candidate and continue.
+    assert result.returncode == 0
+    assert "not enough free disk space" not in result.stderr
+    assert len(list(log_dir.glob("verify-full-*.log"))) == 1
+
+
+@pytest.mark.parametrize(
+    ("env_value", "required_mib"),
+    [
+        ("010", "10"),
+        ("08", "8"),
+    ],
+)
+def test_disk_gate_treats_leading_zeros_as_decimal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    env_value: str,
+    required_mib: str,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    monkeypatch.setenv("VERIFY_MIN_FREE_MB", env_value)
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+    # 5 MiB free: below decimal 10 and decimal 8.
+    _install_df_stub(tmp_path, avail_kb=5 * 1024)
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert result.returncode == 65
+    assert f"required : {required_mib} MiB" in result.stderr
+    assert "value too great for base" not in result.stderr
+    assert list(log_dir.glob("verify-*.log")) == []

@@ -589,6 +589,7 @@ def _site_view(app: Sphinx, pagename: str, config: MaatlogConfig) -> SiteView:
         tagline=config.tagline,
         archive_url=relative_page_url_for(app.builder, pagename, config.archive_docname),
         top_image_title_font=config.top_image_title_font,
+        content_width=config.content_width,
     )
 
 

@@ -1228,3 +1228,93 @@ def test_base_sizes_the_author_avatar(make_project: ProjectFactory) -> None:
 
     assert "width: var(--maatlog-author-avatar-size, 3.5rem);" in avatar
     assert "height: var(--maatlog-author-avatar-size, 3.5rem);" in avatar
+
+
+CONFIG_STYLE_PROJECT = {
+    "about.rst": "About\n=====\n\nA plain page paragraph.\n",
+    "post.rst": """:maatlog-post: true
+:maatlog-slug: width-post
+:maatlog-published-at: 2026-07-31T09:00:00Z
+
+Width Post
+==========
+
+Paragraph one.
+""",
+}
+
+
+def test_no_config_style_is_emitted_when_nothing_is_configured(
+    make_project: ProjectFactory,
+) -> None:
+    """未設定時の <head> は現状のまま。<style> を増やさない。"""
+    result = make_project(files=CONFIG_STYLE_PROJECT).build()
+
+    for page in ("index.html", "about.html", "post.html", "blog.html"):
+        html = result.path(page).read_text(encoding="utf-8")
+        assert "--maatlog-content-width:" not in html
+        assert "--maatlog-top-image-title-font:" not in html
+
+
+@pytest.mark.parametrize("page", ["index.html", "about.html", "post.html", "blog.html"])
+def test_content_width_reaches_every_page_kind(make_project: ProjectFactory, page: str) -> None:
+    """normal（index / about）・post・archive のいずれにも :root トークンが出る。"""
+    result = make_project(
+        files=CONFIG_STYLE_PROJECT,
+        config={"maatlog_content_width": "100%"},
+    ).build()
+
+    html = result.path(page).read_text(encoding="utf-8")
+    assert "<style>:root { --maatlog-content-width: 100%; }</style>" in html
+
+
+def test_content_width_reaches_the_blog_home(make_project: ProjectFactory) -> None:
+    """page_kind == "home" も layout.html を通る。"""
+    result = make_project(
+        files=CONFIG_STYLE_PROJECT,
+        config={"maatlog_content_width": "100%", "maatlog_home_docname": "index"},
+    ).build()
+
+    html = result.path("index.html").read_text(encoding="utf-8")
+    assert "<style>:root { --maatlog-content-width: 100%; }</style>" in html
+
+
+def test_content_width_style_wins_over_the_theme_stylesheet(
+    make_project: ProjectFactory,
+) -> None:
+    """同一詳細度の :root はソース順で後勝ち。<style> は <link> より後に出す。"""
+    result = make_project(
+        files=CONFIG_STYLE_PROJECT,
+        config={"maatlog_content_width": "100%"},
+    ).build()
+
+    html = result.path("post.html").read_text(encoding="utf-8")
+    link_at = html.index("_static/maatlog.css")
+    style_at = html.index("--maatlog-content-width: 100%")
+    assert link_at < style_at
+
+
+def test_content_width_keeps_css_functions_unescaped(make_project: ProjectFactory) -> None:
+    """<style> は raw text。エスケープすると clamp() の引数が壊れる。"""
+    result = make_project(
+        files=CONFIG_STYLE_PROJECT,
+        config={"maatlog_content_width": "clamp(42rem, 70vw, 90rem)"},
+    ).build()
+
+    html = result.path("post.html").read_text(encoding="utf-8")
+    assert "--maatlog-content-width: clamp(42rem, 70vw, 90rem);" in html
+
+
+def test_config_style_emits_both_tokens_in_one_rule(make_project: ProjectFactory) -> None:
+    result = make_project(
+        files=CONFIG_STYLE_PROJECT,
+        config={
+            "maatlog_content_width": "100%",
+            "maatlog_top_image_title_font": "Georgia, serif",
+        },
+    ).build()
+
+    html = result.path("post.html").read_text(encoding="utf-8")
+    assert (
+        "<style>:root { --maatlog-content-width: 100%; --maatlog-top-image-title-font: Georgia, serif; }</style>"
+    ) in html

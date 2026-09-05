@@ -9,11 +9,15 @@ MaatLog のテーマは Sphinx の HTML テーマに小さな契約を加えた�
 API バージョン
 --------------
 
-Theme API の現在のバージョンは **1.14** です。
+Theme API の現在のバージョンは **1.16** です。
 ``api = "1.0"`` を宣言する ``inherits-base`` のテーマは
-引き続き受理されます。``standalone`` のテーマは ``api = "1.14"`` を宣言し、
-1.14 追加分の必須テンプレートを自前で同梱する必要があります
-（詳細は下記「1.13 から 1.14 で追加された契約」を参照してください）
+引き続き受理されます。
+``standalone`` のテーマは ``api = "1.16"`` を宣言し、
+1.12 追加分と 1.16 追加分の必須テンプレートを自前で同梱する必要があります
+（詳細は下記「1.11 から 1.12 で追加された契約」と
+「1.15 から 1.16 で追加された契約」を参照してください）。
+1.13 から 1.15 は任意契約だけを足すため、必須テンプレートと必須ブロックは 1.12 のままでした。
+1.16 は必須テンプレートを 2 件足します
 
 開発が安定するまでの間、Theme API の更新は下位互換しない破壊的変更です。
 新しいコアは、以前の ``api`` を宣言するテーマを受理し続けることを約束しません。
@@ -26,7 +30,7 @@ Theme API の現在のバージョンは **1.14** です。
 コアはメジャー ``1`` を実装するテーマを受け入れます。
 テーマがコアの提供するマイナー
 より高いバージョンを要求する場合、検証は失敗します。
-現在の 1.14 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 / 1.11 / 1.12 / 1.13 テーマを受理しますが、次の Theme API 更新が
+現在の 1.16 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 / 1.11 / 1.12 / 1.13 / 1.14 / 1.15 テーマを受理しますが、次の Theme API 更新が
 同じ約束を引き継ぐとは限りません
 
 1.0 から 1.1 で追加された任意の契約:
@@ -280,7 +284,50 @@ Back to Top を ``display: none`` にします。
 祖先が ``transform`` / ``filter`` / ``contain`` を持つと ``position: fixed`` の
 containing block がそこへ移るためです
 
-1.13 から 1.14 で追加された契約:
+1.13 から 1.14 で追加された任意の契約:
+
+* **任意ブロック** — ``maatlog_config_style`` （ ``layout.html`` 、
+  ``extrahead`` の末尾。 ``conf.py`` 由来の ``:root`` カスタムプロパティを
+  1 つの ``<style>`` にまとめて出力します）
+* **任意キー** — ``maatlog.site.content_width``
+  （ ``maatlog_content_width`` の値。未設定のときは ``None`` です）
+
+``maatlog_config_style`` は ``<head>`` の中で ``css()`` より後に出ます。
+同一詳細度の ``:root`` 宣言はソース順で決まる為、
+テーマの ``static/maatlog.css`` とパレット CSS の両方を上書きできます。
+``maatlog-base`` を継承しないテーマは、このブロックを実装しない限り
+``maatlog_content_width`` と ``maatlog_top_image_title_font`` に対応しません。
+検証は落ちません
+
+``--maatlog-top-image-title-font`` の出力元は
+``maatlog/post.html`` の ``maatlog_head`` から
+``layout.html`` の ``maatlog_config_style`` へ移りました。
+``:root`` のトークンである為、記事ページだけでなく全ページ種別で出ます
+
+``--maatlog-content-width`` は ``conf.py`` の ``maatlog_content_width`` で
+上書きできます。テーマ側の既定値
+``clamp(42rem, 24rem + 16vw, 60rem)`` は変わっていません
+
+1.14 から 1.15 で追加された任意の契約:
+
+* **任意ブロック** — ``maatlog/post.html`` の ``maatlog_post_share``
+* **任意属性** — ``data-maatlog-component="share"``
+* **任意クラス** — ``.maatlog-share``
+
+Share ボタンは記事ページのメタ情報直後に出力され、単一 runtime の ``share`` enhancer が
+Web Share API 対応環境では ``navigator.share()``、非対応環境では URL の Clipboard コピーを
+行います。共有 URL は ``link[rel="canonical"]`` を優先し、無ければ ``location.href`` です。
+canonical が絶対 URL でない場合は ``location.href`` を使います。
+``navigator.share`` をユーザーがキャンセルした場合（``AbortError``）は Clipboard へフォールバック
+しません。Clipboard が使えない場合は例外を出さず、URL を選択可能な状態で表示します。
+``.maatlog-share`` は既定で非表示で、JavaScript 有効時（``.maatlog-js``）にのみ表示されます
+
+Share を出すテーマは ``data-maatlog-component="share"`` を付けた要素の内側に
+``.maatlog-share-button`` と ``.maatlog-share-status`` を置いてください。
+enhancer はこの 2 つをクラスで取得し、どちらかが欠けると無言で何もしません。
+``.maatlog-share`` は表示制御だけに使うクラスなので任意です
+
+1.15 から 1.16 で追加された契約:
 
 * **必須テンプレートの追加** — ``maatlog/components/right-rail.html``、
   ``maatlog/components/author-summary.html``
@@ -297,10 +344,10 @@ containing block がそこへ移るためです
   右目次は右列コンポーネント（``maatlog/components/right-rail.html``）の内側に移り、
   要素種別も ``<aside>`` から ``<nav>`` に変わりました
 * この更新は **破壊的変更** です。
-  1.13 のテーマを 1.14 コアで使うには下記の移行が必要です
+  1.15 のテーマを 1.16 コアで使うには下記の移行が必要です
 
-1.13 から 1.14 への移行
-~~~~~~~~~~~~~~~~~~~~~~~~
+1.15 から 1.16 への移行
+~~~~~~~~~~~~~~~~~~~~~~~
 
 - ``maatlog-layout-has-toc`` に 3 列グリッドを定義していたテーマは、
   同じ定義を ``maatlog-layout-has-rail`` へ移してください
@@ -310,14 +357,16 @@ containing block がそこへ移るためです
   ``maatlog_right_rail`` へ名前を変えてください
 - ``.maatlog-toc`` は ``<aside>`` から ``<nav>`` に変わりました
 
-``api = "1.0"`` から ``"1.14"`` までを宣言する ``inherits-base`` のテーマは
-引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
-1.14 追加分の必須テンプレートを取得するため）。
-1.14 で追加される必須ブロックはありません。
-``implementation = "standalone"`` のテーマは ``api = "1.14"`` を宣言し、1.14 追加分の
-必須テンプレート（``right-rail.html`` と ``author-summary.html``）を
-自前で同梱する必要があります
-（``"1.13"`` 以下のままでは ``template-missing`` で落ちます）。
+1.0 から 1.11 までの必須テンプレートと必須ブロックは変わっていませんでした。
+``implementation = "inherits-base"`` のテーマは、宣言する API が ``"1.0"`` から
+``"1.16"`` のどれでも引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
+1.12 追加分と 1.16 追加分の必須テンプレート／ブロックを取得するため）。
+1.16 で追加される必須ブロックはありません。
+``implementation = "standalone"`` のテーマは ``api = "1.16"`` を宣言し、
+1.12 追加分の必須テンプレートと必須ブロック、および 1.16 追加分の必須テンプレートを
+自前で持つ必要があります。
+``"1.11"`` 以下のままでは ``template-missing`` / ``block-missing`` で、
+``"1.15"`` 以下のままでは ``template-missing`` で落ちます。
 ただし
 ``implementation = "inherits-base"`` のテーマは、宣言する API に関わらず
 ``maatlog-base`` の新しいページ外枠・配色トークン・テーマ JavaScript を継承します。
@@ -491,8 +540,9 @@ Theme API 1.2 から、 ``maatlog/components/sidebar.html`` の出力はレイ�
 * ``maatlog/components/sidebar.html``
 * ``maatlog/components/feed-links.html``
 * ``maatlog/components/author-links.html``
-* ``maatlog/components/right-rail.html`` — 右列のコンテナ。Author Summary と TOC を包みます（1.14 以降）
-* ``maatlog/components/author-summary.html`` — 著者の簡易プロフィール（1.14 以降）
+* ``maatlog/components/right-rail.html`` — 右列のコンテナ。
+  Author Summary と TOC を包みます（1.16 以降）
+* ``maatlog/components/author-summary.html`` — 著者の簡易プロフィール（1.16 以降）
 
 ``post.html`` と ``archive.html`` と ``profile.html`` は完全なページテンプレートです（``layout.html``
 を継承しても構いません）。
@@ -582,7 +632,7 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
 
 ::
 
-    maatlog.api_version   # "1.14"
+    maatlog.api_version   # "1.16"
     maatlog.version       # MaatLog ディストリビューションのバージョン（例 "0.1.0"）
     maatlog.page_kind     # "post" | "archive" | "home" | "normal" | "profile"
     maatlog.post          # PostView | None
@@ -597,10 +647,11 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
     maatlog.site          # SiteView
 
 **SiteView** のフィールド: ``title``、 ``tagline``、 ``archive_url``、
-``top_image_title_font``。
+``top_image_title_font``、 ``content_width``。
 ``archive_url`` はそのページからアーカイブルート 1 ページ目への相対 URL です。
 ``top_image_title_font`` は ``maatlog_top_image_title_font`` の値で、未設定なら
-``None`` です
+``None`` です。
+``content_width`` は ``maatlog_content_width`` の値で、未設定なら ``None`` です
 
 **PostView** のフィールド: ``title``、 ``slug``、 ``docname``、 ``page_url``、
 ``canonical_url``、 ``external_url``、 ``published_at``、 ``expires_at``、
@@ -847,7 +898,8 @@ Sphinx が出力した通常の pagination がそのまま機能します
 ^^^^^^^^^^^^^^^
 
 Theme API 1.8 から、 ``maatlog-base`` は次に開きそうな同一 origin のページを
-``<link rel="prefetch">`` で事前取得します。 URL の決定（Planner）と
+``<link rel="prefetch">`` で事前取得します。
+URL の決定（Planner）と
 取得（Fetcher）は分離しており、取得方式は将来 Speculation Rules へ差し替えられます
 
 * 自動対象: 記事の ``.maatlog-nav-newer`` / ``.maatlog-nav-older``、
@@ -857,7 +909,8 @@ Theme API 1.8 から、 ``maatlog-base`` は次に開きそうな同一 origin �
   ``download`` 付き、現在ページ自身、 hash だけが異なる同一ページ
 * ``navigator.connection.saveData`` または ``effectiveType`` が
   ``slow-2g`` / ``2g`` のときは抑制する（ API 非対応環境では抑制しない）
-* 同じ URL は一度だけ Prefetch する。失敗しても通常の ``<a href>`` 遷移は維持する
+* 同じ URL は一度だけ Prefetch する。
+  失敗しても通常の ``<a href>`` 遷移は維持する
 * Infinite Scroll が ``maatlog:content-added`` を発火したあとは、
   更新後の ``.maatlog-pagination-next`` を改めて Prefetch 対象にする
 
@@ -890,6 +943,10 @@ CSS カスタムプロパティ
   公式テーマはこのプロパティを ``max-width`` に使います。
   プロフィールページは ``page_kind="profile"`` のため TOC 列を出さず 2 カラムになり、
   TOC 付き投稿ページ（3 カラム）より本文領域が広くなります
+
+``--maatlog-content-width`` は ``conf.py`` の ``maatlog_content_width`` で
+サイト単位に上書きできます。
+:doc:`configuration` を参照してください
 
 テーマは使用箇所でフォールバックを用意するべきです。
 名前付きプロパティの意味は、

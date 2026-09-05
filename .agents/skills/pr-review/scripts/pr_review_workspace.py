@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create and verify disposable PR-review worktrees without destructive cleanup."""
+"""Create, verify, save and retire disposable PR-review worktrees."""
 
 from __future__ import annotations
 
@@ -27,6 +27,8 @@ class WorkspaceError(RuntimeError):
 
 
 MODEL_FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# Path separators, Windows-illegal name chars, and C0 controls.
+UNSAFE_DIRECTORY_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 MODEL_SOURCE_CODEX = "codex-rollout"
 MODEL_SOURCE_EXPLICIT = "explicit"
@@ -104,20 +106,30 @@ def resolve_runtime_model_name(
 def normalize_head_branch(value: str) -> str:
     if not value or value.startswith("/") or value.endswith("/") or value in {".", ".."}:
         raise WorkspaceError("head branch cannot produce a safe review directory")
-    normalized = value.replace("/", "-")
+    normalized = UNSAFE_DIRECTORY_CHARS.sub("-", value).rstrip(" .")
+    if not normalized or normalized in {".", ".."}:
+        raise WorkspaceError("head branch cannot produce a safe review directory")
     return normalized
+
+
+def review_directory_name(pr_number: int, head_branch: str) -> str:
+    if type(pr_number) is not int or pr_number < 1:
+        raise WorkspaceError("PR number cannot produce a safe review directory")
+    return f"#{pr_number}-{normalize_head_branch(head_branch)}"
 
 
 def review_artifact_paths(
     backup_dir: Path,
     head_branch: str,
     model_name: str,
+    *,
+    pr_number: int,
 ) -> tuple[Path, str]:
     if MODEL_FILENAME.fullmatch(model_name) is None:
         raise WorkspaceError("Codex model identifier is not a safe filename")
-    branch_dir = normalize_head_branch(head_branch)
+    directory = review_directory_name(pr_number, head_branch)
     filename = f"{model_name}.md"
-    return backup_dir / filename, f"reviews/{branch_dir}/{filename}"
+    return backup_dir / filename, f"reviews/{directory}/{filename}"
 
 
 def git(repo: Path, *args: str, binary: bool = False) -> str | bytes:
@@ -172,6 +184,14 @@ def snapshot(repo: Path) -> dict[str, Any]:
     }
 
 
+def file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def destination_fingerprint(path: Path) -> dict[str, str]:
     fingerprint = {"path": str(path)}
     try:
@@ -186,11 +206,7 @@ def destination_fingerprint(path: Path) -> dict[str, str]:
             "sha256": hashlib.sha256(target).hexdigest(),
         }
     if stat.S_ISREG(metadata.st_mode):
-        digest = hashlib.sha256()
-        with path.open("rb") as stream:
-            for block in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(block)
-        return {**fingerprint, "kind": "file", "sha256": digest.hexdigest()}
+        return {**fingerprint, "kind": "file", "sha256": file_digest(path)}
     if stat.S_ISDIR(metadata.st_mode):
         return {**fingerprint, "kind": "directory"}
     return {**fingerprint, "kind": "other"}
@@ -299,7 +315,7 @@ def write_json(path: Path, value: dict[str, Any]) -> None:
 
 def create(args: argparse.Namespace) -> dict[str, str | None]:
     model_name, model_source = resolve_runtime_model_name(args.model_name)
-    normalize_head_branch(args.head_branch)
+    review_directory_name(args.pr_number, args.head_branch)
     repo = require_main_checkout(args.repo)
     commit = str(git(repo, "rev-parse", "--verify", f"{args.commit}^{{commit}}"))
     temp_root = Path(args.temp_root).resolve() if args.temp_root else Path(tempfile.gettempdir()).resolve()
@@ -308,7 +324,12 @@ def create(args: argparse.Namespace) -> dict[str, str | None]:
     worktree = session_dir / "worktree"
     backup_dir = session_dir / "review-backup"
     backup_dir.mkdir()
-    draft, destination = review_artifact_paths(backup_dir, args.head_branch, model_name)
+    draft, destination = review_artifact_paths(
+        backup_dir,
+        args.head_branch,
+        model_name,
+        pr_number=args.pr_number,
+    )
     destination_path = safe_destination(repo, destination)
     require_destination_parent(destination_path)
 
@@ -339,6 +360,7 @@ def create(args: argparse.Namespace) -> dict[str, str | None]:
             "backup_dir": str(backup_dir.resolve(strict=True)),
             "commit": commit,
             "head_branch": args.head_branch,
+            "pr_number": args.pr_number,
             "model_name": model_name,
             "model_source": model_source,
             "draft": str(draft.resolve(strict=False)),
@@ -374,6 +396,7 @@ def load_state(state_value: str) -> tuple[Path, dict[str, Any]]:
         "destination_fingerprint",
         "draft",
         "head_branch",
+        "pr_number",
         "main_root",
         "model_name",
         "model_source",
@@ -434,7 +457,7 @@ def is_within(path: Path, directory: Path) -> bool:
 def safe_destination(repo: Path, destination_value: str) -> Path:
     relative = PurePosixPath(destination_value)
     if relative.is_absolute() or len(relative.parts) < 3:
-        raise WorkspaceError("destination must be below reviews/<branch>/")
+        raise WorkspaceError("destination must be below reviews/<directory>/")
     if relative.parts[0] != "reviews" or any(part in {"", ".", ".."} for part in relative.parts):
         raise WorkspaceError("destination must be a normalized path below reviews/")
     if relative.suffix != ".md":
@@ -485,6 +508,7 @@ def save(args: argparse.Namespace) -> dict[str, str]:
             backup_dir,
             state["head_branch"],
             runtime_model,
+            pr_number=state["pr_number"],
         )
         if str(expected_draft) != state["draft"]:
             raise WorkspaceError("draft does not match the pinned review path")
@@ -498,6 +522,59 @@ def save(args: argparse.Namespace) -> dict[str, str]:
         verify_state(state, destination)
         atomic_copy(draft, destination)
     return {"backup": str(draft), "destination": str(destination)}
+
+
+def require_session_worktree(worktree: Path, repo: Path) -> None:
+    """Refuse to delete anything but this session's linked worktree of repo."""
+    try:
+        top_level = Path(
+            str(git(worktree, "rev-parse", "--show-toplevel"))
+        ).resolve(strict=True)
+    except (WorkspaceError, OSError) as error:
+        raise WorkspaceError(
+            f"session path is not a linked worktree: {worktree}"
+        ) from error
+    if top_level != worktree:
+        raise WorkspaceError(f"session path is not a linked worktree: {worktree}")
+    if git_path(worktree, "--git-dir") == git_path(worktree, "--git-common-dir"):
+        raise WorkspaceError(f"session path is not a linked worktree: {worktree}")
+    if git_path(worktree, "--git-common-dir") != git_path(repo, "--git-common-dir"):
+        raise WorkspaceError(
+            f"session path is not a linked worktree of the pinned repository: {worktree}"
+        )
+
+
+def require_saved_review(draft: Path, destination: Path) -> None:
+    """Keep the session when the destination does not hold the finished draft."""
+    if not draft.is_file():
+        raise WorkspaceError("review draft is missing; the review is not saved")
+    fingerprint = destination_fingerprint(destination)
+    if fingerprint["kind"] != "file" or fingerprint.get("sha256") != file_digest(draft):
+        raise WorkspaceError(
+            "review destination does not hold the pinned draft; "
+            "the review is not saved, so the session is kept"
+        )
+
+
+def cleanup(args: argparse.Namespace) -> dict[str, str]:
+    repo, state = load_state(args.state)
+    session_dir = Path(args.state).resolve(strict=True).parent
+    worktree = Path(state["worktree"]).resolve(strict=True)
+    draft = Path(state["draft"]).resolve(strict=False)
+    destination = safe_destination(repo, state["destination"])
+
+    with review_save_lock(repo):
+        require_saved_review(draft, destination)
+        require_session_worktree(worktree, repo)
+        git(repo, "worktree", "remove", "--force", str(worktree))
+        if worktree.exists():
+            raise WorkspaceError(f"git did not remove the review worktree: {worktree}")
+        shutil.rmtree(session_dir)
+    return {
+        "destination": str(destination),
+        "session_dir": str(session_dir),
+        "worktree": str(worktree),
+    }
 
 
 def positive_integer(value: str) -> int:
@@ -527,6 +604,12 @@ def parser() -> argparse.ArgumentParser:
     save_parser = commands.add_parser("save", help="atomically save the pinned review draft")
     save_parser.add_argument("--state", required=True)
     save_parser.set_defaults(handler=save)
+
+    cleanup_parser = commands.add_parser(
+        "cleanup", help="remove the session worktree once the review is saved"
+    )
+    cleanup_parser.add_argument("--state", required=True)
+    cleanup_parser.set_defaults(handler=cleanup)
     return root
 
 

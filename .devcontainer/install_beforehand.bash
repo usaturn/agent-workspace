@@ -58,7 +58,7 @@ for plugin in \
 done
 
 echo "Installing Codex CLI..."
-yarn global add @openai/codex@latest
+npm install -g @openai/codex@latest
 
 echo "Installing Grok Build..."
 curl -fsSL https://x.ai/cli/install.sh | bash
@@ -111,15 +111,6 @@ if ! (set -o pipefail; curl -LsSf https://astral.sh/uv/install.sh | sh); then
     exit 1
 fi
 
-YARN_GLOBAL_BIN="$(yarn global bin 2>/dev/null || true)"
-if [ -n "$YARN_GLOBAL_BIN" ] && [ -d "$YARN_GLOBAL_BIN" ]; then
-    export PATH="$YARN_GLOBAL_BIN:$PATH"
-fi
-export PATH="$HOME/.local/bin:$PATH"
-
-YARN_GLOBAL_BIN="$(yarn global bin)"
-export PATH="$YARN_GLOBAL_BIN:$HOME/.local/bin:$PATH"
-
 echo "Installing Starship..."
 curl -sS https://starship.rs/install.sh | sh -s -- -y
 mkdir -p "${HOME}/.config"
@@ -142,7 +133,18 @@ cp .devcontainer/tmux-git-status.bash "${HOME}/bin/tmux-git-status.bash"
 chmod +x "${HOME}/bin/tmux-git-status.bash"
 cp .devcontainer/tmux-url-copy.zsh "${HOME}/bin/tmux-url-copy.zsh"
 chmod +x "${HOME}/bin/tmux-url-copy.zsh"
+# zshrc.txt がシェル起動のたびに間引いて呼ぶための実体を ~/bin に置く（#146）。
+cp .devcontainer/cleanup-workspace.bash "${HOME}/bin/cleanup-workspace.bash"
+chmod +x "${HOME}/bin/cleanup-workspace.bash"
 mkdir -p "${HOME}/.local/bin" && [ -d "${HOME}/.local/bin" ] && export PATH="${HOME}/.local/bin:${PATH}"
+
+# コンテナ作成時点のディスクを圧迫する使い捨て debris を掃除する
+# （#146。詳細は cleanup-workspace.bash を参照）。
+# 定期的な再発防止は zshrc.txt 側の間引き実行が担う。失敗しても以降の必須処理は続ける。
+echo "Cleaning up stale workspace debris..."
+if ! bash .devcontainer/cleanup-workspace.bash; then
+    echo "Workspace cleanup reported a problem; continuing." >&2
+fi
 
 if ! install_pinned_gitleaks; then
     echo "Gitleaks installation failed." >&2

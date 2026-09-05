@@ -39,12 +39,6 @@ if [ -d "$HOME/.local/bin" ] ; then
     PATH="$HOME/.local/bin:$PATH"
 fi
 
-if command -v yarn >/dev/null 2>&1; then
-    yarn_global_bin="$(yarn global bin 2>/dev/null)"
-    if [ -n "$yarn_global_bin" ] && [ -d "$yarn_global_bin" ]; then
-        PATH="$yarn_global_bin:$PATH"
-    fi
-fi
 export PATH
 
 alias gitm="git fetch -p && git checkout origin/main"
@@ -90,6 +84,25 @@ function claude-deepinfra ccdd () {
     CLAUDE_CODE_EFFORT_LEVEL=max \
     CLAUDE_CODE_MAX_OUTPUT_TOKENS=65536 \
     claude --model sonnet "${opts[@]}" "$@"
+}
+
+function claude-deepinfra-glm ccddg () {
+  local flash=deepseek-ai/DeepSeek-V4-Flash-0731
+  local -a opts
+  [[ $funcstack[1] == ccdd ]] && opts=(--dangerously-skip-permissions)
+
+  env \
+    ANTHROPIC_BASE_URL="https://api.deepinfra.com/anthropic" \
+    ANTHROPIC_AUTH_TOKEN="${DEEPINFRA_TOKEN:?DEEPINFRA_TOKEN is not set}" \
+    ANTHROPIC_DEFAULT_OPUS_MODEL=deepseek-ai/DeepSeek-V4-Pro-0813 \
+    ANTHROPIC_DEFAULT_FABLE_MODEL=zai-org/GLM-5.3 \
+    ANTHROPIC_DEFAULT_SONNET_MODEL=${flash} \
+    ANTHROPIC_DEFAULT_HAIKU_MODEL=zai-org/GLM-5.3-Flash \
+    ENABLE_CLAUDEAI_MCP_SERVERS=false \
+    CLAUDE_CODE_SUBAGENT_MODEL=${flash} \
+    CLAUDE_CODE_EFFORT_LEVEL=max \
+    CLAUDE_CODE_MAX_OUTPUT_TOKENS=65536 \
+    claude --model haiku "${opts[@]}" "$@"
 }
 
 function cod(){
@@ -305,13 +318,44 @@ precmd_functions+=(precmd_tmux_refresh)
 
 function update(){
     claude update
-    yarn global add @openai/codex@latest
+    npm install -g @openai/codex@latest
     grok update
     pi update
     pi update --extensions
     agent update
 }
 
+
+# ディスクを圧迫する使い捨て debris を間引いて掃除する（#146。詳細は
+# cleanup-workspace.bash を参照）。
+# 新しいシェルを開くたびに毎回実行すると重複起動になるため、
+# 24 時間 (86400 秒) に 1 回へ間引く。手動での定期実行を要求しない。
+function maatlog_periodic_cleanup(){
+    command -v cleanup-workspace.bash >/dev/null 2>&1 || return 0
+    local state_dir="${MAATLOG_CLEANUP_STATE_DIR:-$HOME/.cache/maatlog}"
+    local stamp="${state_dir}/cleanup-workspace.stamp"
+    mkdir -p "$state_dir" 2>/dev/null || return 0
+    if [ -f "$stamp" ]; then
+        local now epoch
+        now=$(date +%s)
+        epoch=$(date -r "$stamp" +%s 2>/dev/null) || return 0
+        (( now - epoch >= 86400 )) || return 0
+    fi
+    # 複数シェルの同時起動でも二重実行しないよう、flock を使う。
+    # mkdir ロックは overlayfs 上で排他にならず、空ディレクトリの rmdir 回収は
+    # 実行中ロックも奪う。ロックはバックグラウンド子が保持し、親シェルは持たない。
+    command -v flock >/dev/null 2>&1 || return 0
+    # 旧 mkdir ロックが残した空ディレクトリがあると 9> が失敗する。
+    if [ -d "${stamp}.lock" ]; then
+        rmdir "${stamp}.lock" 2>/dev/null || return 0
+    fi
+    (
+        flock -n 9 || exit 0
+        touch "$stamp"
+        cleanup-workspace.bash >"${state_dir}/cleanup-workspace.log" 2>&1
+    ) 9>"${stamp}.lock" &!
+}
+maatlog_periodic_cleanup
 
 # Starship プロンプト
 eval "$(starship init zsh)"

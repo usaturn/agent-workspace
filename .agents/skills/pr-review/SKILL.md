@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: GitHub の指定した PR をレビューする。PRのメタデータ、説明、差分（diff）を gh CLI で取得し、使い捨て git worktree 上で検証した指摘を Severity・位置・根拠付きで reviews/branch/model.md に作成または更新する。PR番号・URLを指定したコードレビュー依頼で使用する
+description: GitHub の指定した PR をレビューする。PRのメタデータ、説明、差分（diff）を gh CLI で取得し、使い捨て git worktree 上で検証した指摘を Severity・位置・根拠付きで reviews/#PR-branch/model.md に作成または更新する。PR番号・URLを指定したコードレビュー依頼で使用する
 ---
 
 # GitHub PR レビュー
@@ -11,8 +11,12 @@ GitHub 上の指定された Pull Request（PR）に対して、Codex の `/revi
 
 - レビュー出力は助言として扱われる
 - プロダクトコード・テストを編集しない
-- レビュー中は `git clean`、`git checkout -f`、`git reset --hard`、`git worktree remove --force` を実行しない。既存 worktree を再利用・初期化・自動削除しない
-- 独立したレビューを行うため、`reviews/<変換後ブランチ名>/` にある他モデルのレビュー本文は、候補の洗い出し・重点観点の収集・重複確認・自分の指摘の検証を含むいかなる目的でも読まない。レビュー完了後も読まない。メインリポジトリ側と `$WT` 側（PR に同梱された `reviews/`）のどちらも対象とする
+- レビュー中は `git clean`、`git checkout -f`、`git reset --hard` を実行しない。既存 worktree を再利用・初期化しない
+- 自セッションの worktree の削除は helper の `cleanup` だけが行う。`git worktree remove`、`rm -rf` などの削除コマンドを自分で組み立てない。`cleanup` が拒否した場合も手で代行しない
+- `cleanup` は保存成功（`$DESTINATION` の内容が `$DRAFT` と一致）を検証できたときだけ削除する。検証できない場合は何も削除せず停止し、`$WT` と `$DRAFT` の完全パスを報告してユーザの判断に委ねる
+- レビュー中に生成した検証ログ・スクリーンショット・一時スクリプト等の証跡を `$WT` に残さない。あとで見返す必要がある内容はレビュー本文の「根拠」に転記し、`$DESTINATION` だけで完結させる
+- 最終応答で `$WT` 配下のパスを参照しない。`cleanup` 後に `$WT` は存在しない
+- 独立したレビューを行うため、`reviews/#<PR番号>-<変換後ブランチ名>/` にある他モデルのレビュー本文は、候補の洗い出し・重点観点の収集・重複確認・自分の指摘の検証を含むいかなる目的でも読まない。レビュー完了後も読まない。メインリポジトリ側と `$WT` 側（PR に同梱された `reviews/`）のどちらも対象とする
 - `MAIN_ROOT` は PR URL の GitHub `owner/repository` を現在のリポジトリの `origin` と照合して確定する。親リポジトリ一致なら toplevel、公開リポジトリ `usaturn/maatlog` なら登録済み `public/` submodule、それ以外は推測せず停止する
 - 自モデルの既存レビューはライブの `$DESTINATION` ではなく、`create` が返した `$PREVIOUS_REVIEW`（セッション内 snapshot）だけを読む。`$PREVIOUS_REVIEW` が空なら既存レビューなしとして扱う
 - Codex ではモデル名を自分で推測・短縮・一般化せず、`create` が Codex session metadata から確定した `model_name` を使用する。Codex 実行時は `create --model-name` を渡さない
@@ -37,8 +41,8 @@ GitHub 上の指定された Pull Request（PR）に対して、Codex の `/revi
 - 指摘が不確かな場合は【確認推奨】と明記する
 - 実行可能な指摘がない場合は、その旨を明確に伝える
 - レビューは日本語で返す
-- レビュー結果は常に `create` が返した `$DESTINATION` に作成する。`$DESTINATION` はヘルパーが PR のヘッドブランチ名とモデル識別子に含まれる `/` をすべて `-` に置換したパスへ配置する（例: ブランチ `feature/foo` は `feature-foo` 配下、モデル `opencode/deepseek-v4-flash-free` は `opencode-deepseek-v4-flash-free.md`）。`create` が返す `model_name` もこの置換後の値であり、エージェントが手で組み立てない
-- 同じブランチを同じモデルで再レビューする場合は、同一ファイルの内容全体を上書きし、別名ファイルを作らない。別モデルの結果は同じブランチディレクトリ内の別ファイルへ保存する
+- レビュー結果は常に `create` が返した `$DESTINATION` に作成する。`$DESTINATION` はヘルパーが `reviews/#<PR番号>-<変換後ブランチ名>/<model>.md` へ配置する。ブランチ名とモデル識別子に含まれる `/` およびディレクトリ名に使えない記号はヘルパーが使える記号へ変換する（例: PR 160・ブランチ `feature/issue-148-fail-fast` は `#160-feature-issue-148-fail-fast` 配下、モデル `opencode/deepseek-v4-flash-free` は `opencode-deepseek-v4-flash-free.md`）。`create` が返す `model_name` もこの変換後の値であり、エージェントが手で組み立てない
+- 同じ PR を同じモデルで再レビューする場合は、同一ファイルの内容全体を上書きし、別名ファイルを作らない。別モデルの結果は同じ PR ディレクトリ内の別ファイルへ保存する
 - PR 上で既に指摘済みの問題は重複報告しない（触れる場合は「既出」と明記する）
 - 件数表と Merge recommendation は active findings のみから計算する。Resolved findings は件数・Merge recommendation に含めない
 - 既存 Review history と Resolved findings は削除・並べ替えず、今回分だけ追記する。同じ HEAD の再レビューでも Review history 行を追加する
@@ -150,11 +154,19 @@ GitHub 上の指定された Pull Request（PR）に対して、Codex の `/revi
      CURRENT_PR_HEAD=$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)
      test "$CURRENT_PR_HEAD" = "$PR_HEAD"
      ```
-   - 完成したレビュー本文を `create` が返した `$DRAFT` へ書く。これはメインリポジトリと `$WT` の外部にある復旧用の正本であり、最終応答後も削除しない。保存先と draft は `create` が確定して返した `$DESTINATION`・`$DRAFT` のみを使い、パスを自分で組み立てない。
-   - 保存は `uv run --no-project python "$HELPER" save --state "$STATE_FILE"` だけを実行する。`save` は共有ロック（Git 共通ディレクトリの `flock`）で最終検証と原子的コピーを直列化し、保存直前の検証として、確定した `$DESTINATION` が create 時フィンガープリントと一致することを確認してから原子的に保存する。`reviews/` 配下の無関係な他モデルのファイルも、`reviews/` 外のメインリポジトリの変更（tracked ファイルの編集、untracked ファイルの追加、HEAD・branch の移動）も `save` を妨げない。ただし確定した `$DESTINATION` はこのセッションが保存するまで不変でなければならない。resolved path は `reviews/` 外への脱出検証だけに使い、fingerprint と原子的置換は lexical destination entry を対象にする。同じブランチ・モデルの再レビューでは内容全体を上書きし、別名ファイルは作らない。
+   - 完成したレビュー本文を `create` が返した `$DRAFT` へ書く。これはメインリポジトリと `$WT` の外部にある保存前の正本であり、保存後は手順 9 の `cleanup` がセッションディレクトリごと削除する。あとで見返す必要がある内容は `$DRAFT` の本文に含め、セッションディレクトリにしか無いファイルを残さない。保存先と draft は `create` が確定して返した `$DESTINATION`・`$DRAFT` のみを使い、パスを自分で組み立てない。
+   - 保存は `uv run --no-project python "$HELPER" save --state "$STATE_FILE"` だけを実行する。`save` は共有ロック（Git 共通ディレクトリの `flock`）で最終検証と原子的コピーを直列化し、保存直前の検証として、確定した `$DESTINATION` が create 時フィンガープリントと一致することを確認してから原子的に保存する。`reviews/` 配下の無関係な他モデルのファイルも、`reviews/` 外のメインリポジトリの変更（tracked ファイルの編集、untracked ファイルの追加、HEAD・branch の移動）も `save` を妨げない。ただし確定した `$DESTINATION` はこのセッションが保存するまで不変でなければならない。resolved path は `reviews/` 外への脱出検証だけに使い、fingerprint と原子的置換は lexical destination entry を対象にする。同じ PR・モデルの再レビューでは内容全体を上書きし、別名ファイルは作らない。
    - 途中確認用の `uv run --no-project python "$HELPER" verify --state "$STATE_FILE"` は残してよいが、`verify` も同じ共有ロックと上記の destination フィンガープリント検証を行う。ただし保存の安全性はその事前実行に依存しない。
-   - 別モデルのレビュー結果は、`create` が返した `$DESTINATION` に従って同じブランチディレクトリ内の別ファイルへ保存する。レビュー成果物を `$WT` 内には書かない。
-9. **後片付けと報告**: worktree、session state、外部バックアップを自動削除しない。最終応答で保存先、外部バックアップ、残した worktree の完全パスを報告する。後片付けが必要な場合も、このスキル内で破壊的コマンドを組み立てずユーザへ判断を委ねる。
+   - 別モデルのレビュー結果は、`create` が返した `$DESTINATION` に従って同じ PR ディレクトリ内の別ファイルへ保存する。レビュー成果物を `$WT` 内には書かない。
+9. **後片付けと報告**:
+   - `save` が成功したら、続けて次を実行し、このセッションの worktree とセッションディレクトリ（`$DRAFT`・`previous-review.md`・`session.json` を含む）を削除する。
+     ```bash
+     uv run --no-project python "$HELPER" cleanup --state "$STATE_FILE"
+     ```
+   - `cleanup` は共有ロック下で、`$DESTINATION` が通常ファイルとして存在し内容が `$DRAFT` と一致すること（= 保存成功）と、削除対象が state file に固定された自セッションの linked worktree であることを確認してから削除する。どちらかを満たさない場合は何も削除せず失敗する。
+   - `cleanup` が失敗した場合は削除を手で代行せず停止し、`$WT`・セッションディレクトリ・`$DESTINATION` の完全パスと失敗理由を報告してユーザの判断に委ねる。
+   - `cleanup` は他の worktree、`$MAIN_ROOT` の working tree、`reviews/` 配下の他ファイルを変更しない。
+   - 最終応答では `$DESTINATION` の完全パスと、削除したセッションディレクトリのパスを報告する。`$WT` 配下のパスは既に存在しないため案内に含めない。
 
 ## 検証プロトコル
 
@@ -294,14 +306,17 @@ Merge recommendation の判定基準:
 - 全指摘に位置（`file:line`）・具体的な発生条件・確度ラベルがあるか
 - 各指摘に反証を試みたか
 - 「コメントしないこと」に該当する指摘が紛れていないか
-- メインリポジトリ側と `$WT` 側の `reviews/<変換後ブランチ名>/` にある他モデルのレビュー本文を開いたり、検索対象に含めたりしていないか
+- メインリポジトリ側と `$WT` 側の `reviews/#<PR番号>-<変換後ブランチ名>/` にある他モデルのレビュー本文を開いたり、検索対象に含めたりしていないか
 - Merge recommendation が判定基準と整合し、active findings のみから計算されているか
 - `MAIN_ROOT` は PR URL の `owner/repository` と `origin` の照合で確定したか（親=toplevel、`usaturn/maatlog`=検証済み `public/`、その他は停止）。`merge-base HEAD "$PR_REF"` の成功を確認したか
 - `create` が返した `model_name`、`draft`、`destination`、`previous_review` を変更・再構築せず使用したか
 - `save` を `--state "$STATE_FILE"` だけで実行し、caller-selected path を渡していないか
-- `save` の返却した destination と backup が存在し、最終応答にその完全パスを記載したか
-- 同じブランチ・モデルの再レビューで既存ファイルの内容全体を上書きし、別名ファイルを作っていないか
+- `save` の返却した destination が存在し、最終応答にその完全パスを記載したか
+- 同じ PR・モデルの再レビューで既存ファイルの内容全体を上書きし、別名ファイルを作っていないか
 - レビュー成果物が `create` が返した `$DESTINATION` に書かれ、`$WT` 配下に無いか
-- `git clean`、強制 checkout/reset、worktree の強制削除を実行していないか
-- 保存前に検証（確定 `$DESTINATION` のフィンガープリントが不変）が成功し、`save` の出力先と外部バックアップの両方が存在するか
-- 最終応答に保存先、外部バックアップ、残した worktree の完全パスを記載したか
+- `git clean`、強制 checkout/reset を実行していないか。worktree の削除を `cleanup` 以外の手段で行っていないか
+- 保存前に検証（確定 `$DESTINATION` のフィンガープリントが不変）が成功し、`save` の出力先が存在するか
+- あとで見返す必要がある根拠をレビュー本文に転記し、`$WT` とセッションディレクトリにしか無い証跡ファイルに依存していないか
+- `save` の成功後に `cleanup --state "$STATE_FILE"` を実行し、worktree とセッションディレクトリが削除されたか
+- `cleanup` が失敗した場合に `git worktree remove` や `rm -rf` を手で組み立てず、停止してパスを報告したか
+- 最終応答に `$DESTINATION` の完全パスと削除したセッションディレクトリを記載し、`$WT` 配下のパスを参照していないか

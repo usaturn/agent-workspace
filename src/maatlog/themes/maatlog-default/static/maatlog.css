@@ -1908,3 +1908,35 @@ img {
 html.maatlog-sidebar-open .maatlog-back-to-top {
   display: none;
 }
+
+/* 記事ページの Share コントロール — Issue #64 */
+.maatlog-share {
+  display: none;
+  margin: var(--maatlog-space-md, 1rem) 0 0;
+}
+
+.maatlog-js .maatlog-share {
+  display: flex;
+  align-items: center;
+  gap: var(--maatlog-space-sm, 0.5rem);
+}
+
+.maatlog-share-button {
+  font: inherit;
+  color: var(--maatlog-color-accent, #0c6b7d);
+  background: none;
+  border: 1px solid var(--maatlog-color-control-border, #64748b);
+  border-radius: 0.25rem;
+  padding: 0.4rem 0.8rem;
+  cursor: pointer;
+}
+
+.maatlog-share-button:focus-visible {
+  outline: 2px solid var(--maatlog-color-accent, #0c6b7d);
+  outline-offset: 2px;
+}
+
+.maatlog-share-status {
+  font-size: 0.9rem;
+  color: var(--maatlog-color-muted, #5f6b7a);
+}

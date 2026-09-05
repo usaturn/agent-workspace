@@ -12,6 +12,33 @@
 `.devcontainer/` を変更した場合は Dev Containers: Rebuild Container を実行する。
 Herdr の復元手順は `.devcontainer/docs/herdr-session-cwd-restore.md` を参照する。
 
+## npm への一本化（#147）と既存環境の移行
+
+リポジトリのタスクおよび Codex CLI の導入・更新は npm に一本化した
+（`npm install -g @openai/codex@latest`）。yarn は使わない。`devcontainer.json`
+の Node feature も `installYarnUsingApt` を既定の `false`（corepack 経由）に戻し、
+apt 経由での yarn 常駐インストールをやめた。`npm prefix -g` の `bin`（nvm feature が
+入れる Node の `bin`）は既定で PATH 上にあるため、Codex CLI 用に PATH を追加設定
+する必要はない。
+
+この変更は `$HOME` を再作成する Rebuild Container で完全に反映される
+(`$HOME` は `devcontainer.json` の `mounts` で明示している一部のディレクトリのみ
+ホスト側と共有し、それ以外は再作成のたびに作り直される)。**Rebuild していない
+既存のコンテナ**では、旧 `install_beforehand.bash` / `zshrc.txt` の内容が
+`~/.zshrc` に焼き込まれたままのため、以下のいずれかで手動移行する。
+
+1. 推奨: Dev Containers: Rebuild Container を実行する。
+2. リビルドしない場合は、次を手動で実行する。
+
+   ```bash
+   npm install -g @openai/codex@latest
+   rm -f ~/.yarn/bin/codex   # yarn 経由の古い codex シンボリックリンクを削除する
+   ```
+
+   合わせて `~/.zshrc` 内の yarn 関連 PATH 設定と `update()` 内の
+   `yarn global add @openai/codex@latest` を、最新の `.devcontainer/zshrc.txt`
+   の内容に置き換える（またはシェルを再作成する）。
+
 ## Herdr サイドバーの設定移行
 
 `install_beforehand.bash` は `~/.config/herdr/config.toml` が存在しないときだけ

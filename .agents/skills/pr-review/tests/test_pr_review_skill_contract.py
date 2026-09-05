@@ -211,6 +211,8 @@ def assert_review_contract(content: str) -> None:
     assert 'git -C "$TOPLEVEL" remote get-url origin' in content
     assert 'git -C "$TOPLEVEL/public" remote get-url origin' in content
     assert "unsupported PR repository" in content
+    assert "#160-feature-issue-148-fail-fast" in content
+    assert "reviews/#" in content
     assert "追跡パス" not in content
     assert 'if printf \'%s\' "$PR_URL" | grep -q devenv; then' not in content
     assert 'MAIN_ROOT="$TOPLEVEL/devenv"' not in content
@@ -220,6 +222,22 @@ def assert_review_contract(content: str) -> None:
 @pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL])
 def test_pr_review_skills_define_review_update_contract(skill: Path) -> None:
     assert_review_contract(read(skill))
+
+
+def assert_cleanup_contract(content: str) -> None:
+    assert 'cleanup --state "$STATE_FILE"' in content
+    assert "セッションディレクトリ" in content
+    assert "レビュー本文の「根拠」に転記" in content
+    assert "削除は helper の `cleanup` だけが行う" in content
+    # Cleanup must stay gated on a verified save and must never be hand-rolled.
+    assert "worktree、session state、外部バックアップを自動削除しない" not in content
+    assert "残した worktree の完全パス" not in content
+    assert "最終応答後も削除しない" not in content
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL])
+def test_pr_review_skills_require_session_cleanup(skill: Path) -> None:
+    assert_cleanup_contract(read(skill))
 
 
 def test_pr_review_helpers_are_identical() -> None:

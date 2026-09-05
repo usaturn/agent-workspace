@@ -13,7 +13,7 @@ from typing import Any, Final, cast
 from pydantic import BaseModel, ConfigDict
 
 from .errors import Diagnostic
-from .urls import is_external_link_url, is_relative_docname
+from .urls import is_absolute_http_url, is_relative_docname
 
 LINK_INVALID_CODE: Final = "maatlog.author.link-invalid"
 CONFIG_INVALID_CODE: Final = "maatlog.config.invalid"
@@ -222,7 +222,7 @@ def _validate_link(field: str, value: object, diagnostics: list[Diagnostic]) -> 
 
     raw_url = mapping.get("url")
     url = raw_url.strip() if isinstance(raw_url, str) else ""
-    if not url or not is_external_link_url(url):
+    if not url or not is_absolute_http_url(url):
         _link_invalid(diagnostics, f"{field}.url", raw_url, "an absolute http or https URL")
         is_valid = False
 

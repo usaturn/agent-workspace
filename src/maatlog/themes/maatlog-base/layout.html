@@ -21,6 +21,23 @@
 -%}
 {%- set maatlog_has_rail = maatlog_has_toc or maatlog_has_author_summary -%}
 
+{#- 設定由来の :root トークンはここで一度だけ出す。Sphinx の basic/layout.html は
+    css() より後に extrahead を置くので、同一詳細度の :root 宣言はソース順で
+    テーマ CSS とパレット CSS に勝つ。
+    <style> is a raw text element: HTML escaping here would corrupt valid CSS
+    (``"Noto Sans JP", serif`` becomes ``&#34;…&#34;``, whose ``;`` truncates the
+    declaration). Both values are validated in config.py instead. -#}
+{%- block extrahead -%}
+{{ super() }}
+{%- block maatlog_config_style -%}
+{%- if maatlog.site and (maatlog.site.content_width or maatlog.site.top_image_title_font) -%}
+<style>:root {
+{%- if maatlog.site.content_width %} --maatlog-content-width: {{ maatlog.site.content_width }};{% endif %}
+{%- if maatlog.site.top_image_title_font %} --maatlog-top-image-title-font: {{ maatlog.site.top_image_title_font }};{% endif %} }</style>
+{%- endif -%}
+{%- endblock maatlog_config_style -%}
+{%- endblock extrahead -%}
+
 {#- テーマ JS は head 内で同期読み込みする。保存済みのライト/ダーク設定を
     <body> の描画前に <html> へ反映するため、defer も type="module" も付けない。 -#}
 {%- block scripts -%}

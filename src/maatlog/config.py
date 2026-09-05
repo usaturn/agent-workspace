@@ -38,6 +38,7 @@ CONFIG_VALUES = {
     "maatlog_feed_limit": (20, "html"),
     "maatlog_palette": (None, "html"),
     "maatlog_top_image_title_font": (None, "html"),
+    "maatlog_content_width": (None, "html"),
 }
 
 TAXONOMY_KEY_PATTERN = re_compile(r"[a-z0-9][a-z0-9._-]*\Z")
@@ -73,6 +74,7 @@ class MaatlogConfig(BaseModel):
     feed_limit: int
     palette: str | None
     top_image_title_font: str | None
+    content_width: str | None
 
     @field_validator("tags", "categories", "authors")
     @classmethod
@@ -120,6 +122,9 @@ class MaatlogConfig(BaseModel):
         top_image_title_font = _validate_optional_css_value(
             "maatlog_top_image_title_font", resolved["maatlog_top_image_title_font"], diagnostics
         )
+        content_width = _validate_optional_css_value(
+            "maatlog_content_width", resolved["maatlog_content_width"], diagnostics
+        )
 
         if diagnostics:
             raise MaatlogBuildError(diagnostics)
@@ -146,6 +151,7 @@ class MaatlogConfig(BaseModel):
             feed_limit=feed_limit,
             palette=palette,
             top_image_title_font=top_image_title_font,
+            content_width=content_width,
         )
 
 

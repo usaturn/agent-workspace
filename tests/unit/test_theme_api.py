@@ -111,7 +111,7 @@ def test_core_is_compatible_with_equal_or_lower_minor() -> None:
 
 
 def test_core_theme_api_is_the_current_contract_version() -> None:
-    assert CORE_THEME_API == ThemeApiVersion(major=1, minor=14)
+    assert CORE_THEME_API == ThemeApiVersion(major=1, minor=16)
 
 
 def test_load_maatlog_section_reads_toml() -> None:
@@ -180,7 +180,7 @@ def test_required_contract_constants() -> None:
 
 
 def test_core_theme_api_renders_as_a_dotted_string() -> None:
-    assert str(CORE_THEME_API) == "1.14"
+    assert str(CORE_THEME_API) == "1.16"
 
 
 def test_older_theme_api_versions_stay_compatible() -> None:
@@ -197,7 +197,9 @@ def test_older_theme_api_versions_stay_compatible() -> None:
     assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=10))
     assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=11))
     assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=12))
+    assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=13))
     assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=14))
+    assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=15))
     assert not is_compatible(CORE_THEME_API, ThemeApiVersion(major=2, minor=0))
 
 
@@ -229,6 +231,12 @@ def test_required_contract_is_unchanged_by_one_five() -> None:
         "maatlog_pagination",
         "maatlog_sidebar",
     )
+
+
+def test_config_style_block_is_optional() -> None:
+    """maatlog_config_style は任意契約。standalone テーマの検証を落とさない。"""
+    assert "maatlog_config_style" not in REQUIRED_BLOCKS
+    assert len(REQUIRED_BLOCKS) == 11
 
 
 def test_manifest_without_palettes_is_palette_unaware() -> None:
@@ -435,12 +443,18 @@ def test_core_theme_api_is_bumped_for_the_profile_contract() -> None:
 
 
 def test_core_theme_api_is_bumped_for_the_back_to_top_contract() -> None:
-    # Issue #61 の Back to Top は 1.13 の任意契約。以降のマイナーでも維持される。
+    # Issue #61 の Back to Top は 1.13 の任意契約。以降のマイナーがそれを包含する。
     assert (CORE_THEME_API.major, CORE_THEME_API.minor) >= (1, 13)
 
 
+def test_core_theme_api_is_bumped_for_the_share_contract() -> None:
+    # Issue #64 の Share 契約は 1.15 の任意契約。以降のマイナーがそれを包含する。
+    assert (CORE_THEME_API.major, CORE_THEME_API.minor) >= (1, 15)
+
+
 def test_core_theme_api_is_bumped_for_the_right_rail_contract() -> None:
-    assert (CORE_THEME_API.major, CORE_THEME_API.minor) == (1, 14)
+    # Issue #102 の right rail は 1.16 の必須契約。
+    assert (CORE_THEME_API.major, CORE_THEME_API.minor) == (1, 16)
 
 
 def test_profile_templates_are_required() -> None:
@@ -461,7 +475,7 @@ def test_right_rail_components_are_required_templates() -> None:
     assert "maatlog/components/author-summary.html" in REQUIRED_TEMPLATES
 
 
-def test_core_api_is_one_fourteen() -> None:
+def test_core_api_is_one_sixteen() -> None:
     from maatlog.theme_api import CORE_THEME_API
 
-    assert str(CORE_THEME_API) == "1.14"
+    assert str(CORE_THEME_API) == "1.16"
