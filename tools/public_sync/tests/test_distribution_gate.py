@@ -11,8 +11,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 DIST_DIR = ROOT / "dist"
-WHEEL_NAME = "maatlog-0.2.0-py3-none-any.whl"
-SDIST_NAME = "maatlog-0.2.0.tar.gz"
+WHEEL_NAME = "maatlog-0.3.0-py3-none-any.whl"
+SDIST_NAME = "maatlog-0.3.0.tar.gz"
 
 # Parent-only directory names that must never ship in public distribution archives.
 _PRIVATE_DISTRIBUTION_PARTS = frozenset(
@@ -58,12 +58,12 @@ def _sdist() -> Path:
 @pytest.mark.parametrize(
     "private_member",
     (
-        "maatlog-0.2.0/sync/gitleaks.toml",
-        "maatlog-0.2.0/tools/devenv_migration/tests/test_root_contract.py",
+        "maatlog-0.3.0/sync/gitleaks.toml",
+        "maatlog-0.3.0/tools/devenv_migration/tests/test_root_contract.py",
     ),
 )
 def test_distribution_gate_rejects_parent_only_tooling(private_member: str) -> None:
-    names = {"maatlog-0.2.0/LICENSE", private_member}
+    names = {"maatlog-0.3.0/LICENSE", private_member}
 
     with pytest.raises(AssertionError):
         _assert_no_parent_only_members(names)
