@@ -453,8 +453,8 @@ def test_core_theme_api_is_bumped_for_the_share_contract() -> None:
 
 
 def test_core_theme_api_is_bumped_for_the_right_rail_contract() -> None:
-    # Issue #102 の right rail は 1.16 の必須契約。
-    assert (CORE_THEME_API.major, CORE_THEME_API.minor) == (1, 17)
+    # Issue #102 の right rail は 1.16 の必須契約。以降のマイナーがそれを包含する。
+    assert (CORE_THEME_API.major, CORE_THEME_API.minor) >= (1, 16)
 
 
 def test_core_theme_api_is_bumped_for_the_heading_copy_contract() -> None:

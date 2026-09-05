@@ -342,6 +342,13 @@ def test_copy_success_is_announced_and_shown(site: AcceptanceSite, theme: str) -
                 # 視覚: バブルは data 属性で駆動され、文言は JS 側が持つ。
                 expect(anchor).to_have_attribute("data-maatlog-copy-state", "copied")
                 expect(anchor).to_have_attribute("data-maatlog-copy-label", "Copied")
+                # 視覚の実描画: 疑似要素は content が none だとボックスを生成
+                # しない。テーマごとに maatlog.css は 1 枚だけ配布される二重持ち
+                # 構成なので、構造規則の複製漏れを computed style で直接固定する。
+                bubble_content = anchor.evaluate("el => getComputedStyle(el, '::after').content")
+                assert bubble_content == '"Copied"'
+                anchor_position = anchor.evaluate("el => getComputedStyle(el).position")
+                assert anchor_position == "relative"
         finally:
             browser.close()
 

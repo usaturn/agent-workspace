@@ -1941,14 +1941,37 @@ html.maatlog-sidebar-open .maatlog-back-to-top {
   color: var(--maatlog-color-muted, #5f6b7a);
 }
 
-/* 見出しリンクのコピー — Issue #59。構造は maatlog-base 側にあり、
-   ここは配色と浮き方だけを与える。 */
+/* 見出しリンクのコピー — Issue #59。テーマごとに maatlog.css は 1 枚だけ
+   出力される（default は base の CSS を読まない）ため、base と同じ構造規則を
+   ここにも置く。`.maatlog-share` と同じ二重持ちで、配色と浮き方は default
+   固有の値を与える。 */
+/* stylelint-disable-next-line no-descending-specificity -- 上の hover 露出規則は opacity だけを変え、こことプロパティ集合が交わらない。 */
+.maatlog-post-body :is(h2, h3, h4) > a.headerlink {
+  position: relative;
+
+  /* ¶ 自体は選択させない。見出しテキストの選択は妨げない。 */
+  user-select: none;
+}
+
+/* 結果バブル。文言は data 属性で JS から渡し、CSS には埋め込まない。 */
 .maatlog-post-body :is(h2, h3, h4) > a.headerlink[data-maatlog-copy-state]::after {
-  border-color: var(--maatlog-color-border, #d0d0d0);
+  content: attr(data-maatlog-copy-label);
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 100%;
+  margin-inline-start: 0.4em;
+  padding: 0.1em 0.5em;
+  border: 1px solid var(--maatlog-color-border, #d0d0d0);
+  border-radius: 0.25rem;
   background: var(--maatlog-color-surface, #f8fafc);
-  color: var(--maatlog-color-muted, #475569);
   box-shadow: 0 1px 3px rgb(15 23 42 / 12%);
+  color: var(--maatlog-color-muted, #475569);
+  font-size: 0.75rem;
   font-weight: 400;
+  white-space: nowrap;
+
+  /* 通常フローの外に置き、隣の文字のクリックも奪わない。 */
+  pointer-events: none;
 }
 
 .maatlog-post-body :is(h2, h3, h4) > a.headerlink[data-maatlog-copy-state="failed"]::after {
