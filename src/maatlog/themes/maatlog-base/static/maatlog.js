@@ -1427,7 +1427,7 @@
           .share;
         if (typeof webShare === "function") {
           try {
-            await webShare({ title: document.title, url });
+            await webShare.call(navigator, { title: document.title, url });
             return; // 共有成功 → 何もしない。
           } catch (error) {
             if (error instanceof DOMException && error.name === "AbortError") {

@@ -24,7 +24,10 @@ SHARE_STUB = """
   window.__shareMode = "resolve";
   window.__clipboardMode = "resolve";
 
-  const shareFn = (data) => {
+  const shareFn = function(data) {
+    if (this !== navigator) {
+      return Promise.reject(new TypeError("Illegal invocation"));
+    }
     window.__shareCalls.push(data);
     if (window.__shareMode === "abort") {
       return Promise.reject(new DOMException("The user aborted a request.", "AbortError"));
@@ -113,12 +116,13 @@ def test_native_share_receives_title_and_canonical_url(site: AcceptanceSite) -> 
                 assert canonical != page.url
 
                 page.locator(".maatlog-share-button").click()
-                page.wait_for_function("() => window.__shareCalls.length > 0")
+                page.wait_for_function("() => window.__shareCalls.length > 0", timeout=5_000)
 
                 shared = page.evaluate("() => window.__shareCalls[0]")
                 assert isinstance(shared, dict)
                 assert shared["url"] == canonical
                 assert shared["title"] == title
+                assert page.evaluate("() => window.__clipboardCalls.length") == 0
         finally:
             browser.close()
 
