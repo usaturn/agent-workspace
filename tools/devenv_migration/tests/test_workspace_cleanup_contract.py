@@ -2,12 +2,14 @@
 
 安全条件（Issue #152 共有仕様 §4）を固定する:
 
-- git worktree として登録済みの作業ツリーは削除しない
 - 未コミット変更のある git 作業ツリーは削除しない
 - 使用中（プロセスの cwd）と判定できるものは削除しない
 - 経過日数のみを削除条件にしない（安全条件との AND）
 - 冪等に何度でも実行できる。削除した対象と件数を出力する
 - 実行契機を「手動で持ち越さない」（install_beforehand.bash と zshrc.txt から呼ばれる）
+- git worktree として登録済みでも、上記の安全条件を満たせば `git worktree remove`
+  （--force は使わない）で git 管理と整合させて撤去する。pr-review スキルは
+  worktree を自動削除しないため、これをしないと debris の大半が永久に残り続ける
 """
 
 from __future__ import annotations
@@ -87,6 +89,35 @@ def _env_for(root: Path, yarn_cache: Path, min_age_days: int = 1) -> dict[str, s
     }
 
 
+def _init_repo(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q"], cwd=path, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=path, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=path, check=True)
+    (path / "README.md").write_text("hello\n")
+    subprocess.run(["git", "add", "README.md"], cwd=path, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=path, check=True)
+
+
+def _add_worktree(main_repo: Path, worktree: Path) -> None:
+    subprocess.run(
+        ["git", "worktree", "add", "--detach", str(worktree)],
+        cwd=main_repo,
+        check=True,
+    )
+
+
+def _registered_worktrees(main_repo: Path) -> list[str]:
+    completed = subprocess.run(
+        ["git", "worktree", "list", "--porcelain"],
+        cwd=main_repo,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+    return [line.removeprefix("worktree ") for line in completed.stdout.splitlines() if line.startswith("worktree ")]
+
+
 def test_removes_old_pure_debris_directory(isolated_root: Path, tmp_path: Path) -> None:
     debris = isolated_root / "pr-review-999-aaaaaaaa"
     (debris / "review-backup").mkdir(parents=True)
@@ -112,24 +143,107 @@ def test_keeps_fresh_debris_directory_younger_than_min_age(isolated_root: Path, 
     assert fresh.exists()
 
 
-def test_keeps_directory_with_registered_git_worktree(isolated_root: Path, tmp_path: Path) -> None:
+def test_removes_orphaned_loose_session_files_when_no_sibling_directory_remains(
+    isolated_root: Path, tmp_path: Path
+) -> None:
+    """PR 番号を共有する pr-review-<PR>-* ディレクトリが他に残っていなければ、
+    /tmp 直下の対になる loose なセッション状態ファイルも一緒に片付く。"""
+    debris = isolated_root / "pr-review-999-aaaaaaaa"
+    debris.mkdir()
+    _make_old(debris)
+    patch_file = isolated_root / "pr-review-999-diff.patch"
+    patch_file.write_text("diff\n")
+    env_file = isolated_root / "pr-review-999-session.env"
+    env_file.write_text("PR_NUMBER=999\n")
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert not debris.exists()
+    assert not patch_file.exists()
+    assert not env_file.exists()
+    assert "removed orphaned session file" in result.stdout
+
+
+def test_keeps_loose_session_files_while_a_sibling_directory_remains(isolated_root: Path, tmp_path: Path) -> None:
+    """同じ PR 番号の別インスタンスがまだ残っていれば、loose ファイルには触れない
+    （他インスタンスがまだ参照しているかもしれないため）。"""
+    removable = isolated_root / "pr-review-999-aaaaaaaa"
+    removable.mkdir()
+    _make_old(removable)
+    still_active = isolated_root / "pr-review-999-bbbbbbbb"
+    still_active.mkdir()
+    # mtime is "now": too young to remove, so this sibling survives the run.
+    patch_file = isolated_root / "pr-review-999-diff.patch"
+    patch_file.write_text("diff\n")
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert not removable.exists()
+    assert still_active.exists()
+    assert patch_file.exists()
+
+
+def test_releases_registered_clean_old_worktree_via_git_worktree_remove(isolated_root: Path, tmp_path: Path) -> None:
+    """登録済み・クリーン・古い worktree は git worktree remove で撤去され、
+    親ディレクトリごと削除される（#146 フォローアップ: 根本原因への対応）。"""
     main_repo = tmp_path / "main-repo"
-    main_repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=main_repo, check=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=main_repo, check=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=main_repo, check=True)
-    (main_repo / "README.md").write_text("hello\n")
-    subprocess.run(["git", "add", "README.md"], cwd=main_repo, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=main_repo, check=True)
+    _init_repo(main_repo)
 
     review_dir = isolated_root / "pr-review-999-cccccccc"
     review_dir.mkdir()
     worktree = review_dir / "worktree"
-    subprocess.run(
-        ["git", "worktree", "add", "--detach", str(worktree)],
-        cwd=main_repo,
-        check=True,
-    )
+    _add_worktree(main_repo, worktree)
+    _make_old(review_dir)
+    _make_old(worktree)
+
+    assert str(worktree) in _registered_worktrees(main_repo)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert "released registered worktree via git worktree remove" in result.stdout
+    assert not review_dir.exists()
+    assert not worktree.exists()
+    # 元のリポジトリ自体は無傷で、worktree の登録だけが正しく外れている。
+    assert main_repo.exists()
+    assert str(worktree) not in _registered_worktrees(main_repo)
+    assert _registered_worktrees(main_repo) == [str(main_repo)]
+
+
+def test_dry_run_does_not_release_registered_worktree(isolated_root: Path, tmp_path: Path) -> None:
+    """dry-run では git worktree remove を実行しない（稼働中の他レビューを壊さないための確認手段）。"""
+    main_repo = tmp_path / "main-repo-dry"
+    _init_repo(main_repo)
+
+    review_dir = isolated_root / "pr-review-999-dryrun0"
+    review_dir.mkdir()
+    worktree = review_dir / "worktree"
+    _add_worktree(main_repo, worktree)
+    _make_old(review_dir)
+    _make_old(worktree)
+
+    env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
+    env["MAATLOG_CLEANUP_DRY_RUN"] = "1"
+    result = _run_cleanup(env)
+
+    assert result.returncode == 0, result.stderr
+    assert "would run: git worktree remove" in result.stdout
+    assert review_dir.exists()
+    assert worktree.exists()
+    assert str(worktree) in _registered_worktrees(main_repo)
+
+
+def test_keeps_directory_with_uncommitted_changes_in_worktree(isolated_root: Path, tmp_path: Path) -> None:
+    main_repo = tmp_path / "main-repo-dirty"
+    _init_repo(main_repo)
+
+    review_dir = isolated_root / "pr-review-999-dddddddd"
+    review_dir.mkdir()
+    worktree = review_dir / "worktree"
+    _add_worktree(main_repo, worktree)
+    (worktree / "untracked.txt").write_text("dirty\n")
     _make_old(review_dir)
     _make_old(worktree)
 
@@ -138,33 +252,8 @@ def test_keeps_directory_with_registered_git_worktree(isolated_root: Path, tmp_p
     assert result.returncode == 0, result.stderr
     assert review_dir.exists()
     assert worktree.exists()
-
-
-def test_keeps_directory_with_uncommitted_changes_in_worktree(isolated_root: Path, tmp_path: Path) -> None:
-    main_repo = tmp_path / "main-repo-dirty"
-    main_repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=main_repo, check=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=main_repo, check=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=main_repo, check=True)
-    (main_repo / "README.md").write_text("hello\n")
-    subprocess.run(["git", "add", "README.md"], cwd=main_repo, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=main_repo, check=True)
-
-    review_dir = isolated_root / "pr-review-999-dddddddd"
-    review_dir.mkdir()
-    worktree = review_dir / "worktree"
-    subprocess.run(
-        ["git", "worktree", "add", "--detach", str(worktree)],
-        cwd=main_repo,
-        check=True,
-    )
-    (worktree / "untracked.txt").write_text("dirty\n")
-    _make_old(review_dir)
-
-    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
-
-    assert result.returncode == 0, result.stderr
-    assert review_dir.exists()
+    # git 自身も未コミット変更のある worktree の remove を拒否する（二重の安全弁）。
+    assert str(worktree) in _registered_worktrees(main_repo)
 
 
 def test_skips_directory_currently_in_use_by_a_process(isolated_root: Path, tmp_path: Path) -> None:
