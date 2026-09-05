@@ -70,11 +70,11 @@ from .version import PACKAGE_VERSION
 from .views import (
     AuthorProfileView,
     AuthorSummaryView,
-    TaxonomyLinkView,
     FeedLinkView,
     NavigationView,
     PostCardView,
     SiteView,
+    TaxonomyLinkView,
     archive_context,
     as_template_mapping,
     build_post_context,

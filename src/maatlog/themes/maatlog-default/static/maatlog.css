@@ -1320,10 +1320,11 @@ img {
 }
 
 .maatlog-toc {
-  flex: 1 0 auto;
+  flex: 1 1 auto;
 
-  /* flex アイテムの既定 min-height: auto は overflow を無効化する。 */
-  min-height: 0;
+  /* flex アイテムの既定 min-height: auto は overflow を無効化する。
+     下方は Summary が rail 高を超えた場合に TOC が潰れない下限。 */
+  min-height: 8rem;
   overflow-y: auto;
   scrollbar-width: thin;
   background: none;
@@ -1457,6 +1458,9 @@ img {
   }
 
   .maatlog-toc {
+    /* base の下限 8rem は sticky rail の flex 列でのみ意味を持つ。ここは
+       静的レイアウトなので、内容より高いボックスを強制しないよう解除する。 */
+    min-height: 0;
     max-height: none;
     overflow-y: visible;
   }

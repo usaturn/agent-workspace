@@ -284,9 +284,12 @@ def test_default_scrolls_the_toc_inside_a_sticky_rail(make_project: ProjectFacto
 
     assert "position: sticky" in rail
     assert "flex-direction: column" in rail
+    assert "flex: 1 1 auto" in toc
     assert "overflow-y: auto" in toc
     # flex アイテムの既定 min-height: auto は内部スクロールを殺す。
-    assert "min-height: 0" in toc
+    # 下限 8rem は Summary が rail 高を超えた時に TOC が 0px へ潰れるのを防ぐ。
+    assert "min-height: 8rem" in toc
+    assert "min-height: 0" not in toc
 
 
 def test_default_makes_the_sidebars_sticky(make_project: ProjectFactory) -> None:
@@ -318,6 +321,9 @@ def test_medium_breakpoint_places_the_rail_above_the_content(
     assert 'grid-template-areas: "nav rail" "nav main";' in _normalise(_css_rule(block, ".maatlog-layout-has-rail"))
     assert block.index(".maatlog-layout-has-rail {") > block.index(".maatlog-layout {")
     assert "position: static" in _css_rule(block, ".maatlog-right-rail")
+    # rail が flex コンテナでなくなる幅では、base の下限 8rem は潰れ防止ではなく
+    # 内容の下に残る下駄になる。max-height / overflow-y と同じ場所で解除する。
+    assert "min-height: 0" in _css_rule(block, ".maatlog-toc")
 
 
 def test_narrow_breakpoint_stacks_the_summary_after_the_content(
