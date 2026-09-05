@@ -58,7 +58,7 @@ for plugin in \
 done
 
 echo "Installing Codex CLI..."
-yarn global add @openai/codex@latest
+npm install -g @openai/codex@latest
 
 echo "Installing Grok Build..."
 curl -fsSL https://x.ai/cli/install.sh | bash
@@ -110,15 +110,6 @@ if ! (set -o pipefail; curl -LsSf https://astral.sh/uv/install.sh | sh); then
     echo "uv installation failed." >&2
     exit 1
 fi
-
-YARN_GLOBAL_BIN="$(yarn global bin 2>/dev/null || true)"
-if [ -n "$YARN_GLOBAL_BIN" ] && [ -d "$YARN_GLOBAL_BIN" ]; then
-    export PATH="$YARN_GLOBAL_BIN:$PATH"
-fi
-export PATH="$HOME/.local/bin:$PATH"
-
-YARN_GLOBAL_BIN="$(yarn global bin)"
-export PATH="$YARN_GLOBAL_BIN:$HOME/.local/bin:$PATH"
 
 echo "Installing Starship..."
 curl -sS https://starship.rs/install.sh | sh -s -- -y

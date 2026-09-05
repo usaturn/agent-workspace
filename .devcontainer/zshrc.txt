@@ -39,12 +39,6 @@ if [ -d "$HOME/.local/bin" ] ; then
     PATH="$HOME/.local/bin:$PATH"
 fi
 
-if command -v yarn >/dev/null 2>&1; then
-    yarn_global_bin="$(yarn global bin 2>/dev/null)"
-    if [ -n "$yarn_global_bin" ] && [ -d "$yarn_global_bin" ]; then
-        PATH="$yarn_global_bin:$PATH"
-    fi
-fi
 export PATH
 
 alias gitm="git fetch -p && git checkout origin/main"
@@ -305,7 +299,7 @@ precmd_functions+=(precmd_tmux_refresh)
 
 function update(){
     claude update
-    yarn global add @openai/codex@latest
+    npm install -g @openai/codex@latest
     grok update
     pi update
     pi update --extensions
