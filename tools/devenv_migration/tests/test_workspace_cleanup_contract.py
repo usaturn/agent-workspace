@@ -9,8 +9,12 @@
 - 実行契機を「手動で持ち越さない」（install_beforehand.bash と zshrc.txt から呼ばれる）
 - git worktree として登録済みでも、上記の安全条件を満たせば `git worktree remove
   --force`（1 回。status が取得できて空のときに限る）で git 管理と整合させて
-  撤去する。pr-review スキルは worktree を自動削除しないため、これをしないと
-  debris の大半が永久に残り続ける。submodule 初期化済み worktree も対象。
+  撤去する。PR #159 以降 pr-review スキルは save 成功時に worktree を自動削除
+  するが、異常終了や cleanup 失敗時には残るため、これをしないと debris が
+  溜まり続ける。submodule 初期化済み worktree も対象。
+- loose なセッション状態ファイルの掃除は、ディレクトリ削除を契機にせず独立に
+  走らせる。#159 以降 pr-review が自分でディレクトリを消すため、契機にすると
+  loose ファイルには二度と掃除が来ない。
 """
 
 from __future__ import annotations
@@ -333,6 +337,122 @@ def test_keeps_loose_session_files_while_a_sibling_directory_remains(isolated_ro
     assert not removable.exists()
     assert still_active.exists()
     assert patch_file.exists()
+
+
+def test_removes_orphaned_loose_session_files_when_no_directory_ever_existed(
+    isolated_root: Path, tmp_path: Path
+) -> None:
+    """ディレクトリが 1 つも無い PR の loose ファイルも掃除される。
+
+    PR #159 で pr-review スキルが自身の worktree・セッションディレクトリを
+    削除するようになったため、loose ファイルは「ディレクトリ削除」という
+    トリガを失う。ディレクトリの有無と独立に掃除できなければならない。
+    """
+    patch_file = isolated_root / "pr-review-777-diff.patch"
+    patch_file.write_text("diff\n")
+    env_file = isolated_root / "pr-review-777-session.env"
+    env_file.write_text("PR_NUMBER=777\n")
+    _make_old(patch_file)
+    _make_old(env_file)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert not patch_file.exists()
+    assert not env_file.exists()
+    assert "removed orphaned session file" in result.stdout
+
+
+def test_removes_orphaned_loose_session_files_with_dot_suffix(isolated_root: Path, tmp_path: Path) -> None:
+    """`pr-review-<PR>.diff` のようなドット区切りも PR 番号を取り出して掃除する。"""
+    dotted = isolated_root / "pr-review-778.diff"
+    dotted.write_text("diff\n")
+    bare = isolated_root / "pr-review-779"
+    bare.write_text("shorthead\n")
+    _make_old(dotted)
+    _make_old(bare)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert not dotted.exists()
+    assert not bare.exists()
+
+
+def test_keeps_loose_session_files_while_a_directory_remains_without_removal(
+    isolated_root: Path, tmp_path: Path
+) -> None:
+    """ディレクトリ削除が一切起きなくても、生存ディレクトリのある PR の
+    loose ファイルには触れない（既存の安全条件の維持）。"""
+    still_active = isolated_root / "pr-review-780-bbbbbbbb"
+    still_active.mkdir()
+    # mtime is "now": too young to remove, so nothing is deleted this run.
+    patch_file = isolated_root / "pr-review-780-diff.patch"
+    patch_file.write_text("diff\n")
+    _make_old(patch_file)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert still_active.exists()
+    assert patch_file.exists()
+
+
+def test_keeps_fresh_loose_session_files_without_any_directory(isolated_root: Path, tmp_path: Path) -> None:
+    """ディレクトリが無くても、MIN_AGE_DAYS 未満の loose ファイルは残す。"""
+    patch_file = isolated_root / "pr-review-781-diff.patch"
+    patch_file.write_text("fresh\n")
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert patch_file.exists()
+
+
+def test_dry_run_reports_orphaned_loose_files_without_deleting(isolated_root: Path, tmp_path: Path) -> None:
+    """dry-run はディレクトリ無しの loose ファイルを報告するが削除しない。"""
+    patch_file = isolated_root / "pr-review-782-diff.patch"
+    patch_file.write_text("diff\n")
+    _make_old(patch_file)
+
+    env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
+    env["MAATLOG_CLEANUP_DRY_RUN"] = "1"
+    result = _run_cleanup(env)
+
+    assert result.returncode == 0, result.stderr
+    assert patch_file.exists()
+    assert "dry-run: would remove orphaned session file" in result.stdout
+    assert str(patch_file) in result.stdout
+
+
+def test_dry_run_and_live_agree_on_orphaned_loose_files(isolated_root: Path, tmp_path: Path) -> None:
+    """dry-run の報告対象と実行の削除対象が一致する。
+
+    dry-run ではディレクトリが実際には消えないため、「同じ PR のディレクトリが
+    残っているか」の判定が実行時とずれ得る。ずれないことを固定する。
+    """
+    debris = isolated_root / "pr-review-783-aaaaaaaa"
+    debris.mkdir()
+    _make_old(debris)
+    patch_file = isolated_root / "pr-review-783-diff.patch"
+    patch_file.write_text("diff\n")
+    _make_old(patch_file)
+
+    env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
+    env["MAATLOG_CLEANUP_DRY_RUN"] = "1"
+    dry = _run_cleanup(env)
+
+    assert dry.returncode == 0, dry.stderr
+    assert "dry-run: would remove orphaned session file" in dry.stdout
+    assert str(patch_file) in dry.stdout
+    assert debris.exists()
+    assert patch_file.exists()
+
+    live = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert live.returncode == 0, live.stderr
+    assert not debris.exists()
+    assert not patch_file.exists()
 
 
 def test_releases_registered_clean_old_worktree_via_git_worktree_remove(isolated_root: Path, tmp_path: Path) -> None:

@@ -4,9 +4,12 @@
 #
 # ディスクを圧迫する使い捨て debris を安全に掃除する（Issue #146）。
 #   - /tmp/pr-review-* の残骸（pr-review スキルが `worktree` サブディレクトリに
-#     git worktree を作り、レビュー終了後も worktree・session state を自動削除
-#     しないために溜まる。したがって残骸の大半は「登録されたままの worktree」で、
-#     単純な rm -rf は git 側の worktree 登録と不整合を起こすため使えない）
+#     git worktree を作る。PR #159 以降は save 成功時に worktree・session state を
+#     自動削除するが、異常終了や cleanup 失敗時には残るため掃除は引き続き必要。
+#     残骸の大半は「登録されたままの worktree」で、単純な rm -rf は git 側の
+#     worktree 登録と不整合を起こすため使えない。なお loose なセッション状態
+#     ファイルは pr-review 側の削除対象に含まれないため、ディレクトリの有無と
+#     独立に片付ける）
 #   - yarn キャッシュ（#147 で npm に一本化したため不要）
 #
 # 安全条件（Issue #152 共有仕様 §4。すべて AND で判断する）:
@@ -43,6 +46,11 @@ readonly MIN_AGE_DAYS="${MAATLOG_CLEANUP_MIN_AGE_DAYS:-1}"
 readonly YARN_CACHE_DIR="${MAATLOG_CLEANUP_YARN_CACHE_DIR:-${HOME:-/root}/.cache/yarn}"
 readonly DRY_RUN="${MAATLOG_CLEANUP_DRY_RUN:-0}"
 
+# cleanup_pr_review_dirs が削除した（dry-run では削除するとみなした）ディレクトリ。
+# loose ファイルの掃除は「同じ PR 番号のディレクトリがもう残っていないか」で
+# 判断するため、dry-run でも実行と同じ結論になるようここに記録する。
+REMOVED_PR_DIRS=()
+
 # $1 配下に実行中プロセスの cwd があれば真を返す（現在使用中の判定）。
 path_is_in_use() {
     local dir="$1" target proc_cwd link
@@ -66,6 +74,18 @@ dir_is_old_enough() {
     fi
     local threshold=$((MIN_AGE_DAYS - 1))
     [ -n "$(find "$dir" -maxdepth 0 -mtime "+${threshold}" 2>/dev/null)" ]
+}
+
+# $1（basename）から PR 番号を取り出して stdout に出す。
+# `pr-review-<数字>` の直後が 行末・`-`・`.` のいずれかであるものだけを受け付ける。
+# 取り出せなければ 1 を返す（安全側: 対象外にする）。
+pr_number_of() {
+    local base="$1"
+    if [[ "$base" =~ ^pr-review-([0-9]+)([-.].*)?$ ]]; then
+        printf '%s' "${BASH_REMATCH[1]}"
+        return 0
+    fi
+    return 1
 }
 
 # $1（絶対パス、実パス化済み）が自分自身のリポジトリの
@@ -148,44 +168,74 @@ resolve_git_worktrees_inside() {
     return 0
 }
 
-# $1 = 削除した（または dry-run で削除対象とした）pr-review-<PR>-<rand> ディレクトリ。
-# 同じ PR 番号のディレクトリが他に 1 つも残っていなければ、対になる可能性のある
-# loose なセッション状態ファイル（例: pr-review-<PR>-diff.patch,
-# pr-review-<PR>-session.env）のうち MIN_AGE_DAYS を満たすものも削除する。
-# 1 つでも残っていれば、その残存インスタンスがまだ参照しているかもしれないため一切触らない。
+# $1 が REMOVED_PR_DIRS に含まれていれば真を返す。
+_is_removed_pr_dir() {
+    local needle="$1" item
+    for item in ${REMOVED_PR_DIRS[@]+"${REMOVED_PR_DIRS[@]}"}; do
+        [ "$item" = "$needle" ] && return 0
+    done
+    return 1
+}
+
+# $1 が残りの引数のいずれかと一致すれば真を返す。
+_contains() {
+    local needle="$1" item
+    shift
+    for item in "$@"; do
+        [ "$item" = "$needle" ] && return 0
+    done
+    return 1
+}
+
+# ディレクトリ削除とは独立に、TMP_ROOT 直下の loose なセッション状態ファイル
+# （pr-review-<PR>-diff.patch、pr-review-<PR>-session.env、pr-review-<PR>.diff 等）
+# を片付ける。
+#
+# PR #159 以降、pr-review スキルは save 成功時に自身の worktree・セッション
+# ディレクトリを削除する。そのため「ディレクトリを削除したとき」を契機にすると
+# loose ファイルには二度と掃除が来ない。ディレクトリの有無と独立に走らせる。
+#
+# 安全条件は従来どおり:
+#   - 同じ PR 番号のディレクトリが 1 つでも残っていれば触れない
+#     （そのインスタンスがまだ参照しているかもしれないため）
+#   - MIN_AGE_DAYS を満たすものだけ削除する
 cleanup_orphaned_pr_session_files() {
-    local removed_dir="$1" base pr_number remaining loose
+    local entry base pr removed=0
+    local -a surviving=()
 
-    base="$(basename "$removed_dir")"
-    case "$base" in
-        pr-review-*-*) : ;;
-        *) return 0 ;;
-    esac
-    pr_number="${base#pr-review-}"
-    pr_number="${pr_number%%-*}"
-    case "$pr_number" in
-        '' | *[!0-9]*) return 0 ;; # PR 番号が数字だけと確認できない場合は対象外
-    esac
-
-    for remaining in "${TMP_ROOT}/pr-review-${pr_number}-"*; do
-        [ -d "$remaining" ] || continue
-        [ "$remaining" = "$removed_dir" ] && continue
-        return 0 # 他のインスタンスが残っている -> loose ファイルには触れない
+    # まだ生き残っている PR 番号を集める。cleanup_pr_review_dirs が削除した
+    # （dry-run では削除するとみなした）ディレクトリは生存扱いにしない。
+    for entry in "${TMP_ROOT}"/pr-review-*; do
+        [ -d "$entry" ] || continue
+        _is_removed_pr_dir "$entry" && continue
+        base="$(basename "$entry")"
+        pr="$(pr_number_of "$base")" || continue
+        surviving+=("$pr")
     done
 
-    for loose in "${TMP_ROOT}/pr-review-${pr_number}-"*; do
-        [ -f "$loose" ] || continue
-        dir_is_old_enough "$loose" || continue
-        if [ "$DRY_RUN" = "1" ]; then
-            echo "dry-run: would remove orphaned session file: ${loose}"
+    for entry in "${TMP_ROOT}"/pr-review-*; do
+        [ -f "$entry" ] || continue
+        base="$(basename "$entry")"
+        pr="$(pr_number_of "$base")" || continue
+        if _contains "$pr" ${surviving[@]+"${surviving[@]}"}; then
             continue
         fi
-        if rm -f -- "$loose"; then
-            echo "removed orphaned session file: ${loose}"
+        dir_is_old_enough "$entry" || continue
+
+        if [ "$DRY_RUN" = "1" ]; then
+            echo "dry-run: would remove orphaned session file: ${entry}"
+            removed=$((removed + 1))
+            continue
+        fi
+        if rm -f -- "$entry"; then
+            echo "removed orphaned session file: ${entry}"
+            removed=$((removed + 1))
         else
-            echo "failed to remove orphaned session file: ${loose}" >&2
+            echo "failed to remove orphaned session file: ${entry}" >&2
         fi
     done
+
+    echo "orphaned session file cleanup: removed=${removed}"
 }
 
 cleanup_pr_review_dirs() {
@@ -218,14 +268,14 @@ cleanup_pr_review_dirs() {
         if [ "$DRY_RUN" = "1" ]; then
             echo "dry-run: would remove pr-review debris: ${dir}"
             removed=$((removed + 1))
-            cleanup_orphaned_pr_session_files "$dir"
+            REMOVED_PR_DIRS+=("$dir")
             continue
         fi
 
         if rm -rf -- "$dir"; then
             echo "removed pr-review debris: ${dir}"
             removed=$((removed + 1))
-            cleanup_orphaned_pr_session_files "$dir"
+            REMOVED_PR_DIRS+=("$dir")
         else
             echo "failed to remove: ${dir}" >&2
             skipped=$((skipped + 1))
@@ -256,6 +306,7 @@ cleanup_yarn_cache() {
 main() {
     echo "=== workspace cleanup: $(date -u +%Y-%m-%dT%H:%M:%SZ) (root=${TMP_ROOT}) ==="
     cleanup_pr_review_dirs
+    cleanup_orphaned_pr_session_files
     cleanup_yarn_cache
 }
 
