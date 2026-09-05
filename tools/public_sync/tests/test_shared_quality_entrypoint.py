@@ -85,6 +85,8 @@ def _run_quality_profile(
         fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     monkeypatch.setenv("QUALITY_CALLS", str(calls))
+    # Keep verify.sh's own log output out of the real /tmp during tests (issue #150).
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(tmp_path / "verify-logs"))
 
     subprocess.run([str(script), profile], cwd=tmp_path, check=True)
 
@@ -95,6 +97,227 @@ def _run_quality_profile(
     assert entries
     assert all(cwd == str(ROOT) for _tool, cwd, _argv in entries)
     return entries
+
+
+VERIFY_LOG_NAME_RE = re.compile(r"^verify-(?P<profile>[a-z0-9_-]+)-(?P<timestamp>\d{8}T\d{6}Z)-(?P<pid>\d+)\.log$")
+
+
+def _fake_bin(tmp_path: Path, name: str, body: str) -> None:
+    fake = tmp_path / name
+    fake.write_text(f"#!/usr/bin/env bash\n{body}\n")
+    fake.chmod(0o755)
+
+
+def _install_noop_quality_stubs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stub npm/uv/uvx as no-ops so a full profile run completes quickly."""
+    for name in ("npm", "uv", "uvx"):
+        _fake_bin(tmp_path, name, "exit 0")
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+
+
+def test_verify_log_is_created_with_header_and_exit_code_on_success(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+
+    result = subprocess.run(
+        [str(script), "full"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0
+
+    logs = sorted(log_dir.glob("verify-*.log"))
+    assert len(logs) == 1
+    match = VERIFY_LOG_NAME_RE.match(logs[0].name)
+    assert match is not None
+    assert match.group("profile") == "full"
+
+    content = logs[0].read_text()
+    assert f"verify.sh log: {logs[0]}" in content
+    assert "profile: full" in content
+    assert re.search(r"(?m)^start \(UTC\): \d{8}T\d{6}Z$", content)
+    assert re.search(r"(?m)^HEAD: [0-9a-f]{40}$|^HEAD: unknown$", content)
+    assert f"workdir: {ROOT}" in content
+    assert content.rstrip("\n").splitlines()[-1] == "EXIT=0"
+
+
+def test_verify_log_records_failure_exit_code_without_swallowing_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    _fake_bin(tmp_path, "npm", "exit 3")
+    _fake_bin(tmp_path, "uv", "exit 0")
+    _fake_bin(tmp_path, "uvx", "exit 0")
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    # The real command's exit code (npm ci failing) must reach the caller unchanged;
+    # tee/process-substitution must not turn this into 0 or an unrelated code.
+    assert result.returncode == 3
+
+    logs = list(log_dir.glob("verify-*.log"))
+    assert len(logs) == 1
+    assert logs[0].read_text().rstrip("\n").splitlines()[-1] == "EXIT=3"
+
+
+def test_unknown_profile_exit_code_is_preserved_and_logged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+
+    result = subprocess.run(
+        [str(script), "bogus-profile"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 64
+    logs = list(log_dir.glob("verify-bogus-profile-*.log"))
+    assert len(logs) == 1
+    assert logs[0].read_text().rstrip("\n").splitlines()[-1] == "EXIT=64"
+
+
+def test_concurrent_runs_do_not_collide_on_log_filenames(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+
+    procs = [
+        subprocess.Popen(
+            [str(script), "full"],
+            cwd=tmp_path,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        for _ in range(2)
+    ]
+    codes = [proc.wait(timeout=30) for proc in procs]
+    assert codes == [0, 0]
+
+    logs = sorted(log_dir.glob("verify-full-*.log"))
+    assert len(logs) == 2
+    assert logs[0].name != logs[1].name
+
+
+def test_verify_log_default_dir_uses_tmpdir_maatlog_subdir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    fake_tmpdir = tmp_path / "fake-tmp"
+    fake_tmpdir.mkdir()
+    monkeypatch.delenv("VERIFY_LOG_DIR", raising=False)
+    monkeypatch.setenv("TMPDIR", str(fake_tmpdir))
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0
+
+    expected_dir = fake_tmpdir / "maatlog-verify-logs"
+    logs = list(expected_dir.glob("verify-full-*.log"))
+    assert len(logs) == 1
+
+
+def test_verify_log_dir_falls_back_when_unwritable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    blocked_parent = tmp_path / "blocked"
+    blocked_parent.mkdir(mode=0o500)
+    bad_log_dir = blocked_parent / "verify-logs"
+    fallback_tmpdir = tmp_path / "fallback-tmp"
+    fallback_tmpdir.mkdir()
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(bad_log_dir))
+    monkeypatch.setenv("TMPDIR", str(fallback_tmpdir))
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+
+    try:
+        result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+        assert result.returncode == 0
+        assert not bad_log_dir.exists()
+        logs = list(fallback_tmpdir.glob("verify-full-*.log"))
+        assert len(logs) == 1
+    finally:
+        blocked_parent.chmod(0o700)
+
+
+def test_log_rotation_keeps_recent_generations_and_skips_alive_pid(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    log_dir.mkdir()
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+
+    # 12 pre-existing dead-pid logs (oldest first); rotation keeps at most 10.
+    dead_pid = 999_999_999
+    old_logs: list[Path] = []
+    for index in range(12):
+        name = f"verify-full-2020010{1 if index < 10 else 2}T00{index:02d}00Z-{dead_pid}.log"
+        path = log_dir / name
+        path.write_text("stale\n")
+        old_logs.append(path)
+        mtime = 1_577_836_800 + index  # deterministic, strictly increasing
+        os.utime(path, (mtime, mtime))
+
+    # One old-looking log whose pid is still alive (this test process itself);
+    # rotation must never delete it even though it is otherwise old enough to prune.
+    alive_pid = os.getpid()
+    alive_log = log_dir / f"verify-full-20200101T000000Z-{alive_pid}.log"
+    alive_log.write_text("still running\n")
+    os.utime(alive_log, (1_577_836_700, 1_577_836_700))
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0
+
+    remaining = {path.name for path in log_dir.glob("verify-*.log")}
+    assert alive_log.name in remaining, "a log whose pid is still alive must never be rotated away"
+    new_logs = remaining - {path.name for path in old_logs} - {alive_log.name}
+    assert len(new_logs) == 1, "verify.sh must not delete its own just-created log"
+    # At most 10 generations besides the newly created one should remain from the dead-pid set.
+    surviving_old = remaining & {path.name for path in old_logs}
+    assert len(surviving_old) <= 10
+
+
+def test_verify_log_dir_write_failure_exits_66_with_diagnostics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+    # Force every candidate log directory (VERIFY_LOG_DIR, TMPDIR, /tmp) to be
+    # unwritable by making mkdir always fail, regardless of the host's real /tmp
+    # permissions.
+    _fake_bin(tmp_path, "mkdir", "exit 1")
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(tmp_path / "unwritable-logs"))
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert result.returncode == 66
+    assert "VERIFY_LOG_DIR" in result.stderr
 
 
 def test_full_profile_installs_node_before_tests_and_runs_frontend_gate(
