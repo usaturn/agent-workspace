@@ -379,6 +379,34 @@ def test_removes_orphaned_loose_session_files_with_dot_suffix(isolated_root: Pat
     assert not bare.exists()
 
 
+def test_ignores_loose_files_that_do_not_match_the_pr_number_pattern(isolated_root: Path, tmp_path: Path) -> None:
+    """`pr_number_of` の対象外パターンは PR 番号を取り出さず、削除されない。
+
+    `pr_number_of` は「何を rm するかを決める唯一のゲート」であるため、
+    正規表現を `^pr-review-([0-9]+)(.*)?$` のように緩めて
+    `pr-review-777x` や `pr-review-777_a` まで PR 番号を取り出せるように
+    しても検出できないと困る。緩和の実測は Task 3 の修正レポートを参照。
+    """
+    not_digit_boundary = isolated_root / "pr-review-777x"
+    not_digit_boundary.write_text("x\n")
+    underscore_suffix = isolated_root / "pr-review-777_a"
+    underscore_suffix.write_text("x\n")
+    non_numeric = isolated_root / "pr-review-abc"
+    non_numeric.write_text("x\n")
+    save_lock = isolated_root / "pr-review-save.lock"
+    save_lock.write_text("x\n")
+    for path in (not_digit_boundary, underscore_suffix, non_numeric, save_lock):
+        _make_old(path)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert not_digit_boundary.exists()
+    assert underscore_suffix.exists()
+    assert non_numeric.exists()
+    assert save_lock.exists()
+
+
 def test_keeps_loose_session_files_while_a_directory_remains_without_removal(
     isolated_root: Path, tmp_path: Path
 ) -> None:
@@ -716,7 +744,11 @@ def test_cleanup_is_idempotent(isolated_root: Path, tmp_path: Path) -> None:
 
     second = _run_cleanup(env)
     assert second.returncode == 0
-    assert "removed=0" in second.stdout
+    # "removed=0" 部分一致だけだと、pr-review cleanup 側が removed=1 のまま
+    # orphaned session file cleanup 側だけ removed=0 でも通ってしまう。
+    # 両方の行を個別に固定する。
+    assert "pr-review cleanup: removed=0" in second.stdout
+    assert "orphaned session file cleanup: removed=0" in second.stdout
 
 
 def test_removes_yarn_cache_when_present(isolated_root: Path, tmp_path: Path) -> None:
