@@ -313,3 +313,123 @@ def test_enhancing_twice_does_not_copy_twice(site: AcceptanceSite) -> None:
                 assert page.evaluate("() => window.__clipboardCalls.length") == 1
         finally:
             browser.close()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_copy_success_is_announced_and_shown(site: AcceptanceSite, theme: str) -> None:
+    """受け入れ条件 5: コピー成功が視覚と非視覚の両方で通知される。"""
+    result = site.build("html", theme=theme, extra_files=EXTRA_POSTS)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = _new_page(browser)
+            with serve_directory(result.outdir) as base_url:
+                _open_post(page, base_url)
+                anchor = page.locator(".maatlog-post-body h2 > a.headerlink")
+
+                anchor.click()
+
+                # 非視覚: live region はページに 1 つだけで、そこに結果が入る。
+                status = page.locator(".maatlog-copy-link-status")
+                expect(status).to_have_count(1)
+                expect(status).to_have_attribute("role", "status")
+                expect(status).to_have_attribute("aria-live", "polite")
+                expect(status).to_have_text("Copied")
+                # 視覚: バブルは data 属性で駆動され、文言は JS 側が持つ。
+                expect(anchor).to_have_attribute("data-maatlog-copy-state", "copied")
+                expect(anchor).to_have_attribute("data-maatlog-copy-label", "Copied")
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_copy_feedback_clears_itself(site: AcceptanceSite) -> None:
+    """バブルは出しっぱなしにしない。"""
+    result = site.build("html", theme="maatlog-default", extra_files=EXTRA_POSTS)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = _new_page(browser)
+            with serve_directory(result.outdir) as base_url:
+                _open_post(page, base_url)
+                anchor = page.locator(".maatlog-post-body h2 > a.headerlink")
+
+                anchor.click()
+                expect(anchor).to_have_attribute("data-maatlog-copy-state", "copied")
+
+                expect(anchor).not_to_have_attribute("data-maatlog-copy-state", "copied", timeout=5000)
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_clipboard_failure_is_reported_without_breaking_the_page(site: AcceptanceSite) -> None:
+    """受け入れ条件 5 の裏: 失敗も通知し、例外はページへ漏らさない。"""
+    result = site.build("html", theme="maatlog-default", extra_files=EXTRA_POSTS)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = _new_page(browser)
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            with serve_directory(result.outdir) as base_url:
+                _open_post(page, base_url)
+                page.evaluate("() => { window.__clipboardMode = 'reject'; }")
+                anchor = page.locator(".maatlog-post-body h2 > a.headerlink")
+
+                anchor.click()
+
+                expect(page.locator(".maatlog-copy-link-status")).to_have_text("Copy failed")
+                expect(anchor).to_have_attribute("data-maatlog-copy-state", "failed")
+                # ジャンプは成功しており、アドレスバーに同じ URL が残る。
+                assert page.url.endswith("#level-two")
+                assert errors == [], errors
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_status_reports_the_current_press_not_the_previous_one(site: AcceptanceSite) -> None:
+    """live region は「今押した結果」だけを述べる。"""
+    result = site.build("html", theme="maatlog-default", extra_files=EXTRA_POSTS)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = _new_page(browser)
+            with serve_directory(result.outdir) as base_url:
+                _open_post(page, base_url)
+                page.locator(".maatlog-post-body h2 > a.headerlink").click()
+                expect(page.locator(".maatlog-copy-link-status")).to_have_text("Copied")
+
+                page.evaluate("() => { window.__clipboardMode = 'reject'; }")
+                page.locator(".maatlog-post-body h3 > a.headerlink").click()
+
+                expect(page.locator(".maatlog-copy-link-status")).to_have_text("Copy failed")
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+def test_keyboard_only_operation_copies(site: AcceptanceSite) -> None:
+    """受け入れ条件 6: キーボードだけで操作できる。"""
+    result = site.build("html", theme="maatlog-default", extra_files=EXTRA_POSTS)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = _new_page(browser)
+            with serve_directory(result.outdir) as base_url:
+                _open_post(page, base_url)
+                page.evaluate(
+                    "() => document.querySelector('.maatlog-post-body h2 > a.headerlink').focus()"
+                )
+                assert page.evaluate(
+                    "() => document.activeElement.matches('.maatlog-post-body h2 > a.headerlink')"
+                ) is True
+
+                page.keyboard.press("Enter")
+
+                assert _wait_for_copy(page).endswith("#level-two")
+                expect(page.locator(".maatlog-copy-link-status")).to_have_text("Copied")
+        finally:
+            browser.close()

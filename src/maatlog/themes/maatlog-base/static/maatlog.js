@@ -1465,6 +1465,15 @@
    */
   const HEADING_COPY_LABEL = "Copy link to this heading";
 
+  /** How long the "Copied" bubble stays on the heading, in milliseconds. */
+  const HEADING_COPY_FEEDBACK_MS = 1600;
+
+  /** The single live region heading copy results are announced through. */
+  let headingCopyStatusElement = /** @type {HTMLElement | null} */ (null);
+
+  /** Pending bubble timers, one per heading anchor. @type {WeakMap<Element, number>} */
+  const headingCopyTimers = new WeakMap();
+
   /**
    * The same-document fragment *anchor* points at, or null.
    *
@@ -1500,6 +1509,61 @@
   }
 
   /**
+   * The one live region this feature announces through.
+   *
+   * A page has many headings but must have exactly one live region: several
+   * regions updating at once make screen readers talk over themselves. The
+   * element is created on the first press, so JavaScript-less readers get no
+   * stray markup at all.
+   *
+   * @returns {HTMLElement}
+   */
+  function headingCopyStatus() {
+    if (headingCopyStatusElement !== null && headingCopyStatusElement.isConnected) {
+      return headingCopyStatusElement;
+    }
+    const status = document.createElement("span");
+    status.className = "maatlog-copy-link-status maatlog-visually-hidden";
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    document.body.append(status);
+    headingCopyStatusElement = status;
+    return status;
+  }
+
+  /**
+   * Report one copy attempt through both channels.
+   *
+   * Visually the anchor grows a bubble driven by ``data-maatlog-copy-label``;
+   * non-visually the live region says the same thing. Neither channel is the
+   * only one, so the result never depends on seeing the page.
+   *
+   * @param {HTMLAnchorElement} anchor
+   * @param {"copied" | "failed"} state
+   * @returns {void}
+   */
+  function showHeadingCopyResult(anchor, state) {
+    const label = state === "copied" ? "Copied" : "Copy failed";
+    headingCopyStatus().textContent = label;
+    anchor.dataset.maatlogCopyState = state;
+    anchor.dataset.maatlogCopyLabel = label;
+
+    const pending = headingCopyTimers.get(anchor);
+    if (pending !== undefined) {
+      // 連打しても最後の押下から所定時間だけ出す。
+      window.clearTimeout(pending);
+    }
+    headingCopyTimers.set(
+      anchor,
+      window.setTimeout(() => {
+        headingCopyTimers.delete(anchor);
+        delete anchor.dataset.maatlogCopyState;
+        delete anchor.dataset.maatlogCopyLabel;
+      }, HEADING_COPY_FEEDBACK_MS),
+    );
+  }
+
+  /**
    * Upgrade one heading permalink into a "jump and copy" control.
    *
    * Progressive enhancement: without JavaScript the element stays the plain
@@ -1528,12 +1592,17 @@
       }
       // preventDefault は呼ばない。ジャンプはブラウザに任せ、コピーだけを足す。
       const url = headingCopyUrl(fragment);
+      // 直前の押下の結果を先に捨てる。live region は「今押した結果」だけを述べるので、
+      // 残したままだと同じ文字列の再代入になり aria-live が読み直さない。
+      headingCopyStatus().textContent = "";
       void (async () => {
         try {
           await copyToClipboard(url);
+          showHeadingCopyResult(anchor, "copied");
         } catch {
           // 非 https や権限なしでも例外を出さない。ジャンプは済んでおり、
           // アドレスバーに同じ URL が入っているので読者には手段が残る。
+          showHeadingCopyResult(anchor, "failed");
         }
       })();
     });
