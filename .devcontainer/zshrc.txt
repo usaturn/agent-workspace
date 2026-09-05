@@ -322,16 +322,19 @@ function maatlog_periodic_cleanup(){
         epoch=$(date -r "$stamp" +%s 2>/dev/null) || return 0
         (( now - epoch >= 86400 )) || return 0
     fi
-    # 複数シェルの同時起動でも二重実行しないよう、mkdir をロックに使う。
-    # 24h ゲートを通ったあとに lock が残っているのは、前回のバックグラウンド
-    # 掃除が kill された stale。空ディレクトリなら回収してやり直す。
-    mkdir "${stamp}.lock" 2>/dev/null || {
+    # 複数シェルの同時起動でも二重実行しないよう、flock を使う。
+    # mkdir ロックは overlayfs 上で排他にならず、空ディレクトリの rmdir 回収は
+    # 実行中ロックも奪う。ロックはバックグラウンド子が保持し、親シェルは持たない。
+    command -v flock >/dev/null 2>&1 || return 0
+    # 旧 mkdir ロックが残した空ディレクトリがあると 9> が失敗する。
+    if [ -d "${stamp}.lock" ]; then
         rmdir "${stamp}.lock" 2>/dev/null || return 0
-        mkdir "${stamp}.lock" 2>/dev/null || return 0
-    }
-    touch "$stamp"
-    ( cleanup-workspace.bash >"${state_dir}/cleanup-workspace.log" 2>&1
-      rmdir "${stamp}.lock" 2>/dev/null ) &!
+    fi
+    (
+        flock -n 9 || exit 0
+        touch "$stamp"
+        cleanup-workspace.bash >"${state_dir}/cleanup-workspace.log" 2>&1
+    ) 9>"${stamp}.lock" &!
 }
 maatlog_periodic_cleanup
 

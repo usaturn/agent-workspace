@@ -125,6 +125,55 @@ def test_periodic_cleanup_recovers_stale_lock_and_runs(tmp_path: Path) -> None:
     assert (state_dir / "invoked").is_file()
 
 
+def test_periodic_cleanup_runs_once_when_two_shells_pass_the_age_gate(tmp_path: Path) -> None:
+    """aged stamp で 2 シェルが同時にゲートを通っても掃除実体は 1 回だけ起動する。"""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    stamp = state_dir / "cleanup-workspace.stamp"
+    stamp.write_text("")
+    _make_old(stamp)
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    dummy = bin_dir / "cleanup-workspace.bash"
+    dummy.write_text(
+        "#!/bin/bash\n"
+        'echo START >> "${MAATLOG_CLEANUP_STATE_DIR}/invocations"\n'
+        "sleep 1.5\n"
+        'echo END >> "${MAATLOG_CLEANUP_STATE_DIR}/invocations"\n'
+    )
+    dummy.chmod(0o755)
+
+    script = "\n".join(
+        [
+            f"export PATH={shlex.quote(str(bin_dir))}:$PATH",
+            f"export MAATLOG_CLEANUP_STATE_DIR={shlex.quote(str(state_dir))}",
+            _periodic_cleanup_function(),
+            "maatlog_periodic_cleanup",
+            "sleep 2.2",
+        ]
+    )
+
+    def _launch() -> subprocess.Popen[str]:
+        return subprocess.Popen(
+            ["zsh", "-c", script],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+    first = _launch()
+    second = _launch()
+    rc_first = first.wait(timeout=15)
+    rc_second = second.wait(timeout=15)
+    assert rc_first == 0, first.stderr.read() if first.stderr else ""
+    assert rc_second == 0, second.stderr.read() if second.stderr else ""
+
+    invocations = (state_dir / "invocations").read_text().splitlines()
+    starts = [line for line in invocations if line.startswith("START")]
+    assert len(starts) == 1, invocations
+
+
 @pytest.fixture
 def isolated_root(tmp_path: Path) -> Path:
     root = tmp_path / "tmp-root"
