@@ -210,6 +210,8 @@ class MaatlogTemplateContext:
     page_kind: PageKind = "normal"
     post: PostView | None = None
     posts: tuple[PostCardView, ...] = ()
+    featured: tuple[PostCardView, ...] = ()
+    latest: tuple[PostCardView, ...] = ()
     archive: ArchiveView | None = None
     pagination: PaginationView | None = None
     navigation: NavigationView = NavigationView(None, None)

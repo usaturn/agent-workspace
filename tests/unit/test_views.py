@@ -71,6 +71,8 @@ def test_empty_context_has_all_public_keys() -> None:
         "page_kind",
         "post",
         "posts",
+        "featured",
+        "latest",
         "archive",
         "pagination",
         "navigation",
@@ -80,7 +82,7 @@ def test_empty_context_has_all_public_keys() -> None:
         "profile",
         "author_summaries",
     )
-    assert context.api_version == "1.17"
+    assert context.api_version == "1.18"
     assert context.site == SiteView(title="", tagline=None, archive_url="")
 
 
@@ -95,10 +97,12 @@ def test_context_exposes_the_maatlog_distribution_version() -> None:
 
 def test_empty_context_defaults() -> None:
     context = empty_context()
-    assert context.api_version == "1.17"
+    assert context.api_version == "1.18"
     assert context.page_kind == "normal"
     assert context.post is None
     assert context.posts == ()
+    assert context.featured == ()
+    assert context.latest == ()
     assert context.archive is None
     assert context.pagination is None
     assert context.navigation.newer_post is None
@@ -157,7 +161,7 @@ def test_build_post_context_sets_page_kind(post: PostFactory) -> None:
     assert context.post.page_url == "hello.html"
     assert context.post.body_html == "<p>x</p>"
     mapping = as_template_mapping(context)
-    assert mapping["api_version"] == "1.17"
+    assert mapping["api_version"] == "1.18"
     assert mapping["page_kind"] == "post"
     assert mapping["post"]["body_html"] == "<p>x</p>"
 
@@ -170,6 +174,8 @@ def test_as_template_mapping_preserves_public_key_order() -> None:
         "page_kind",
         "post",
         "posts",
+        "featured",
+        "latest",
         "archive",
         "pagination",
         "navigation",
@@ -309,7 +315,7 @@ def test_normal_page_context_keeps_page_kind_normal() -> None:
     context = normal_page_context(site=site, taxonomies=taxonomies, feeds=feeds)
 
     assert context.page_kind == "normal"
-    assert context.api_version == "1.17"
+    assert context.api_version == "1.18"
     assert context.post is None
     assert context.posts == ()
     assert context.archive is None
