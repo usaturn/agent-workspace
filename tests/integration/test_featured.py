@@ -11,22 +11,15 @@ from conftest import BuildResult, HtmlPage, ProjectFactory
 from maatlog.errors import MaatlogBuildError
 from maatlog.extension import collect_archive_pages
 from maatlog.feeds import ATOM
-from maatlog.views import FEATURED_LIMIT
+from maatlog.views import FEATURED_LIMIT, relative_page_url_for
 
 _FIVE = ("oldest", "mid", "newer", "new", "newest")
 
 
-def _published_markdown(slug: str, *, day: int, extra: str = "") -> str:
+def _published_markdown(slug: str, *, day: int, extra: str = "", published_at: str | None = None) -> str:
     extra_line = f"{extra}\n" if extra else ""
-    return (
-        "---\n"
-        "maatlog-post: true\n"
-        f"maatlog-slug: {slug}\n"
-        f"maatlog-published-at: 2026-07-{day:02d}T09:00:00Z\n"
-        f"{extra_line}"
-        "---\n"
-        f"# {slug}\n"
-    )
+    when = published_at if published_at is not None else f"2026-07-{day:02d}T09:00:00Z"
+    return f"---\nmaatlog-post: true\nmaatlog-slug: {slug}\nmaatlog-published-at: {when}\n{extra_line}---\n# {slug}\n"
 
 
 def _posts(*slugs: str, extra: str = "") -> dict[str, str]:
@@ -49,6 +42,23 @@ def _featured_slugs(page: HtmlPage) -> list[str | None]:
 
 def _latest_slugs(page: HtmlPage) -> list[str | None]:
     return _card_slugs(page, ".maatlog-post-grid .maatlog-post-card")
+
+
+def _draft_markdown(slug: str) -> str:
+    return f"---\nmaatlog-post: true\nmaatlog-slug: {slug}\n---\n# {slug}\n"
+
+
+def _featured_title_href(page: HtmlPage, slug: str) -> str:
+    link = page.select_one(f".maatlog-post-featured .maatlog-post-card[data-slug='{slug}'] .maatlog-post-card-title a")
+    assert link is not None
+    return link["href"]
+
+
+def _assert_unpublished(error: MaatlogBuildError, slug: str) -> None:
+    matching = [item for item in error.diagnostics if item.code == "maatlog.featured.unpublished"]
+    assert matching
+    assert matching[0].field == "maatlog_featured_posts"
+    assert matching[0].value == repr(slug)
 
 
 def _atom_entries(result: BuildResult) -> dict[str, tuple[str | None, ...]]:
@@ -198,3 +208,72 @@ def test_feed_entries_do_not_change_when_featured_is_configured(make_project: Pr
         config={"maatlog_home_docname": "index", "maatlog_featured_posts": ["oldest"]},
     ).build()
     assert _atom_entries(pinned) == _atom_entries(without)
+
+
+def test_incremental_config_change_pins_oldest(make_project: ProjectFactory) -> None:
+    project = make_project(files=_dedicated_home(*_FIVE), config={"maatlog_home_docname": "index"})
+    first = project.build(reuse_environment=False)
+    assert _featured_slugs(first.html("index.html")) == ["newest", "new", "newer"]
+
+    project.config["maatlog_featured_posts"] = ["oldest"]
+    project.rewrite_conf()
+    second = project.build(reuse_environment=True)
+    assert _featured_slugs(second.html("index.html"))[0] == "oldest"
+
+
+def test_incremental_featured_draft_is_unpublished(make_project: ProjectFactory) -> None:
+    project = make_project(
+        files=_dedicated_home(*_FIVE),
+        config={"maatlog_home_docname": "index", "maatlog_featured_posts": ["oldest"]},
+    )
+    first = project.build(reuse_environment=False)
+    assert _featured_slugs(first.html("index.html"))[0] == "oldest"
+
+    project.write("oldest.md", _draft_markdown("oldest"))
+    with pytest.raises(MaatlogBuildError) as caught:
+        project.build(reuse_environment=True)
+    _assert_unpublished(caught.value, "oldest")
+
+
+def test_incremental_scheduled_featured_becomes_published(make_project: ProjectFactory) -> None:
+    files = _dedicated_home(*_FIVE)
+    files["oldest.md"] = _published_markdown("oldest", day=1, published_at="2026-08-15T09:00:00Z")
+    project = make_project(
+        files=files,
+        config={"maatlog_home_docname": "index", "maatlog_featured_posts": ["oldest"]},
+    )
+    with pytest.raises(MaatlogBuildError) as caught:
+        project.build(reuse_environment=False)
+    _assert_unpublished(caught.value, "oldest")
+
+    project.write("oldest.md", _published_markdown("oldest", day=1))
+    result = project.build(reuse_environment=True)
+    assert _featured_slugs(result.html("index.html"))[0] == "oldest"
+
+
+@pytest.mark.parametrize("builder", ["html", "dirhtml"])
+def test_pinned_card_href_follows_html_and_dirhtml(make_project: ProjectFactory, builder: str) -> None:
+    result = make_project(
+        files=_dedicated_home(*_FIVE),
+        config={"maatlog_home_docname": "index", "maatlog_featured_posts": ["oldest"]},
+        builder=builder,
+    ).build()
+    home = result.html("index.html")
+    href = _featured_title_href(home, "oldest")
+    expected = relative_page_url_for(result.app.builder, "index", "oldest")
+    assert href == expected
+    if builder == "html":
+        assert href == "oldest.html"
+    else:
+        assert href == "oldest/"
+
+
+def test_expired_explicit_featured_is_unpublished(make_project: ProjectFactory) -> None:
+    files = _dedicated_home(*_FIVE)
+    files["oldest.md"] = _published_markdown("oldest", day=1, extra="maatlog-expires-at: 2026-07-31T09:00:00Z")
+    with pytest.raises(MaatlogBuildError) as caught:
+        make_project(
+            files=files,
+            config={"maatlog_home_docname": "index", "maatlog_featured_posts": ["oldest"]},
+        ).build()
+    _assert_unpublished(caught.value, "oldest")
