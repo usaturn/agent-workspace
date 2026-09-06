@@ -839,6 +839,47 @@ def test_home_card_tags_are_quieter_than_categories(
     assert "color: var(--maatlog-color-muted" in author
 
 
+def test_medium_breakpoint_collapses_featured_data_component(
+    make_project: ProjectFactory,
+) -> None:
+    block = _media_block_containing(
+        _stylesheet(make_project, "maatlog-default"),
+        "width <= 64rem",
+        '[data-maatlog-component="featured"]',
+    )
+    rule = _css_rule(block, '[data-maatlog-component="featured"]')
+    assert "grid-template-columns: minmax(0, 1fr);" in _normalise(rule)
+
+
+def test_narrow_breakpoint_collapses_featured_data_component(
+    make_project: ProjectFactory,
+) -> None:
+    block = _media_block_containing(
+        _stylesheet(make_project, "maatlog-default"),
+        "width <= 48rem",
+        '[data-maatlog-component="featured"]',
+    )
+    rule = _css_rule(block, '[data-maatlog-component="featured"]')
+    assert "grid-template-columns: minmax(0, 1fr);" in _normalise(rule)
+
+
+def test_home_card_eyebrow_is_a_quiet_kicker(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-post-card-eyebrow")
+    assert "text-transform: uppercase" in rule
+    assert "font-size: 0.78rem" in rule
+    assert "color: var(--maatlog-color-muted" in rule
+
+
+def test_home_card_author_links_are_muted(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(
+        css,
+        ".maatlog-post-featured .maatlog-post-card-authors .maatlog-taxonomy-link",
+    )
+    assert "color: var(--maatlog-color-muted" in rule
+
+
 def test_archive_taxonomy_pills_keep_badge_fill(
     make_project: ProjectFactory,
 ) -> None:
