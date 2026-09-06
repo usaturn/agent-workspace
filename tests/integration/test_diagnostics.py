@@ -385,6 +385,42 @@ DIAGNOSTIC_CASES: dict[str, dict[str, Any]] = {
         "code": "maatlog.generated-docname.conflict",
         "field": "docname",
     },
+    "featured-unknown": {
+        "files": {
+            "post.rst": _post_rst(extra_fields=":maatlog-published-at: 2026-07-01T00:00:00Z"),
+        },
+        "config": {"maatlog_featured_posts": ["ghost"]},
+        "code": "maatlog.featured.unknown",
+        "field": "maatlog_featured_posts",
+    },
+    "featured-unpublished": {
+        "files": {"post.rst": _post_rst()},
+        "config": {"maatlog_featured_posts": ["valid"]},
+        "code": "maatlog.featured.unpublished",
+        "field": "maatlog_featured_posts",
+    },
+    "featured-duplicate": {
+        "files": {
+            "post.rst": _post_rst(
+                slug="lead",
+                extra_fields=":maatlog-published-at: 2026-07-01T00:00:00Z",
+            ),
+        },
+        "config": {"maatlog_featured_posts": ["lead", "lead"]},
+        "code": "maatlog.featured.duplicate",
+        "field": "maatlog_featured_posts",
+    },
+    "featured-self": {
+        "files": {
+            "post.rst": _post_rst(
+                slug="welcome",
+                extra_fields=":maatlog-published-at: 2026-07-01T00:00:00Z",
+            ),
+        },
+        "config": {"maatlog_home_docname": "post", "maatlog_featured_posts": ["welcome"]},
+        "code": "maatlog.featured.self",
+        "field": "maatlog_featured_posts",
+    },
 }
 
 
@@ -427,6 +463,7 @@ def test_fatal_diagnostic_has_location_field_and_expected(
             "maatlog_author_profiles.alice.links[0].url",
             "SOURCE_DATE_EPOCH",
             "docname",
+            "maatlog_featured_posts",
         }
     )
 
