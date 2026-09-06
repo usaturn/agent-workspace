@@ -280,7 +280,7 @@ def _css_rule(css: str, selector: str) -> str:
 def test_home_taxonomy_links_stay_above_the_stretched_link() -> None:
     css = _base_css()
     for selector in (
-        ".maatlog-post-card-eyebrow a",
+        ".maatlog-post-card-categories a",
         ".maatlog-post-card-authors a",
         ".maatlog-post-card-meta a",
     ):
