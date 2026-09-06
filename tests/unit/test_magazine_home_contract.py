@@ -7,8 +7,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from maatlog.model import Post, PublicationStatus
 from maatlog.archives import ArchiveKey, ArchivePage
+from maatlog.model import Post, PublicationStatus
 from maatlog.views import (
     FEATURED_LIMIT,
     PostCardView,
