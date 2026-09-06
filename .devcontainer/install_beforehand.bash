@@ -84,6 +84,8 @@ pi install --approve npm:pi-diet-ripgrep
 pi install --approve npm:pi-subagents
 pi install --approve git:github.com/obra/superpowers
 pi install --approve npm:pi-mcp-adapter
+pi install --approve npm:pi-lens
+pi install --approve npm:pi-simplify
 
 # models.json は bind mount した ~/.pi 側を正とし、無い場合のみ雛形を配置する。
 # 毎回上書きすると、ホスト側で加えたモデル定義の変更がリビルドで失われる。
