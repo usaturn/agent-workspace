@@ -708,9 +708,7 @@ def test_default_latest_excerpt_clamps_to_three_lines(
     make_project: ProjectFactory,
 ) -> None:
     css = _stylesheet(make_project, "maatlog-default")
-    excerpt = _css_rule(
-        css, '[data-maatlog-card-variant="latest"] .maatlog-post-card-excerpt'
-    )
+    excerpt = _css_rule(css, '[data-maatlog-card-variant="latest"] .maatlog-post-card-excerpt')
     lead_excerpt = _css_rule(css, ".maatlog-post-card-lead .maatlog-post-card-excerpt")
 
     assert "-webkit-line-clamp: 3" in excerpt
@@ -886,9 +884,7 @@ def test_default_featured_accepts_theme_api_lead_selectors(
     assert '[data-maatlog-component="featured"]' in css
     assert ".maatlog-post-card-lead:only-child" in css
     assert ".maatlog-post-card-lead:nth-last-child(3)" in css
-    lead_span = _css_rule(
-        css, ".maatlog-post-featured .maatlog-post-card-lead:nth-last-child(3)"
-    )
+    lead_span = _css_rule(css, ".maatlog-post-featured .maatlog-post-card-lead:nth-last-child(3)")
     assert "grid-row: span 2" in lead_span
     solo = _css_rule(css, ".maatlog-post-featured .maatlog-post-card-lead:only-child")
     assert "grid-column: 1 / -1" in solo

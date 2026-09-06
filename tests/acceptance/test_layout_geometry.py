@@ -230,11 +230,7 @@ def test_home_latest_is_three_columns_on_wide_desktop(
             assert metrics["overflow"] == 0, metrics
             tops = cast("list[int]", metrics["tops"])
             lefts = cast("list[int]", metrics["lefts"])
-            first_row = [
-                left
-                for left, top in zip(lefts, tops, strict=True)
-                if top == min(tops)
-            ]
+            first_row = [left for left, top in zip(lefts, tops, strict=True) if top == min(tops)]
             assert len(set(first_row)) == 3, metrics
         finally:
             page.close()
@@ -256,11 +252,7 @@ def test_home_latest_is_two_columns_at_1280(
             assert metrics["overflow"] == 0, metrics
             tops = cast("list[int]", metrics["tops"])
             lefts = cast("list[int]", metrics["lefts"])
-            first_row = [
-                left
-                for left, top in zip(lefts, tops, strict=True)
-                if top == min(tops)
-            ]
+            first_row = [left for left, top in zip(lefts, tops, strict=True) if top == min(tops)]
             assert len(set(first_row)) == 2, metrics
         finally:
             page.close()
