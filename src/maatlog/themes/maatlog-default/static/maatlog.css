@@ -243,6 +243,15 @@ section.maatlog-profile {
   text-transform: uppercase;
 }
 
+.maatlog-post-card-eyebrow {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--maatlog-color-muted);
+}
+
 .maatlog-post-header h1 {
   margin: 0;
   max-width: var(--maatlog-content-width, 42rem);
@@ -795,7 +804,10 @@ section.maatlog-profile {
 .maatlog-layout-page-home .maatlog-post-grid,
 .maatlog-post-featured ~ .maatlog-post-grid,
 [data-maatlog-component="latest"] {
-  grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(max(20rem, calc((100% - 2 * var(--maatlog-space-md, 1rem)) / 3)), 1fr)
+  );
 }
 
 .maatlog-post-featured .maatlog-post-card,
@@ -955,6 +967,10 @@ img {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  [data-maatlog-component="featured"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   /* Home の 1 列上書きはここに置かない。width <= 48rem では 64rem ブロックも
      一致し、同 specificity では後の宣言が勝つため、64rem より前の 1 列は
      Home 2 列に負ける。Home 用は 64rem より後ろの narrow ブロックに置く。
@@ -1032,6 +1048,15 @@ img {
   text-decoration: underline;
   text-decoration-thickness: 0.1em;
   text-underline-offset: 0.15em;
+}
+
+/* Home では著者も tag と同じく quiet にする。Archive の著者リンク色は変えない。 */
+/* stylelint-disable-next-line no-descending-specificity -- Home author override follows the generic card author rule. */
+.maatlog-layout-page-home .maatlog-post-card-authors .maatlog-taxonomy-link,
+[data-maatlog-component="featured"] .maatlog-post-card-authors .maatlog-taxonomy-link,
+[data-maatlog-component="latest"] .maatlog-post-card-authors .maatlog-taxonomy-link,
+.maatlog-post-featured .maatlog-post-card-authors .maatlog-taxonomy-link {
+  color: var(--maatlog-color-muted);
 }
 
 .maatlog-home-intro {
@@ -1573,6 +1598,10 @@ img {
   }
 
   .maatlog-post-featured {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  [data-maatlog-component="featured"] {
     grid-template-columns: minmax(0, 1fr);
   }
 
