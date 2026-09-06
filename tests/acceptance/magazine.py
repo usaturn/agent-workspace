@@ -78,7 +78,7 @@ def card_boxes(page: Page, selector: str = ".maatlog-post-card") -> list[CardBox
               const title = element.querySelector('.maatlog-post-card-title');
               return {
                 slug: element.dataset.slug ?? '',
-                variant: element.dataset.maatlogCardVariant ?? '',
+                variant: element.classList.contains('maatlog-post-card-featured') ? 'featured' : '',
                 top: Math.round(rect.top + window.scrollY),
                 left: Math.round(rect.left + window.scrollX),
                 width: Math.round(rect.width),
