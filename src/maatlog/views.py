@@ -496,6 +496,7 @@ def home_context(
     taxonomies: TaxonomyNavigationView | None = None,
     feeds: tuple[FeedLinkView, ...] = (),
     author_summaries: tuple[AuthorSummaryView, ...] = (),
+    featured_posts: Sequence[Post] | None = None,
 ) -> MaatlogTemplateContext:
     """Build a ``page_kind="home"`` context for the blog home page.
 
@@ -503,19 +504,30 @@ def home_context(
     hands the reader on to the archive root via ``site.archive_url``. Archive
     projection (:func:`project_archives`) is deliberately not used.
     """
-    visible_posts = tuple(post for post in published if post.docname != docname)
-    cards = tuple(
-        post_card_view(
-            post,
-            page_url=relative_page_url_for(builder, docname, post.docname),
-            image_url=image_url_for(builder, docname, post.image_uri),
-            taxonomies=linker(post) if linker is not None else None,
+    def _to_card(item: Post) -> PostCardView:
+        return post_card_view(
+            item,
+            page_url=relative_page_url_for(builder, docname, item.docname),
+            image_url=image_url_for(builder, docname, item.image_uri),
+            taxonomies=linker(item) if linker is not None else None,
         )
-        for post in visible_posts[:page_size]
+
+    visible_posts = tuple(item for item in published if item.docname != docname)
+    eligible_cards = tuple(_to_card(item) for item in visible_posts)
+    featured_cards = None
+    if featured_posts is not None:
+        featured_cards = tuple(_to_card(item) for item in featured_posts if item.docname != docname)
+    featured, latest = project_featured_latest(
+        eligible_cards,
+        featured=featured_cards,
+        latest_limit=page_size,
     )
+    cards = featured + latest
     return MaatlogTemplateContext(
         page_kind="home",
         posts=cards,
+        featured=featured,
+        latest=latest,
         archive=ArchiveView(
             kind="all",
             id=None,

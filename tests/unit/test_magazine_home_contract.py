@@ -1,10 +1,47 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
+from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
-from maatlog.views import FEATURED_LIMIT, PostCardView, project_featured_latest
+from maatlog.model import Post, PublicationStatus
+from maatlog.views import (
+    FEATURED_LIMIT,
+    PostCardView,
+    SiteView,
+    home_context,
+    project_featured_latest,
+)
+
+PostFactory = Callable[..., Post]
+
+
+@pytest.fixture
+def post() -> PostFactory:
+    def factory(**overrides: Any) -> Post:
+        values: dict[str, Any] = {
+            "docname": "blog/hello",
+            "source_path": "blog/hello.md",
+            "title": "Hello",
+            "slug": "hello",
+            "published_at": datetime(2026, 8, 1, tzinfo=UTC),
+            "expires_at": None,
+            "tags": ("release",),
+            "categories": ("news",),
+            "authors": ("maat",),
+            "excerpt": None,
+            "image_uri": None,
+            "canonical_url": None,
+            "external_url": None,
+            "status": PublicationStatus.PUBLISHED,
+        }
+        values.update(overrides)
+        return Post(**values)
+
+    return factory
 
 
 def _card(slug: str) -> PostCardView:
@@ -86,3 +123,88 @@ def test_project_does_not_drop_fourth_specified_from_latest() -> None:
     )
     assert _slugs(featured) == ("d", "a", "b")
     assert "c" in _slugs(latest)
+
+
+def _mock_builder() -> MagicMock:
+    builder = MagicMock()
+
+    def _relative_uri(_from: str, to: str) -> str:
+        return f"{to}.html"
+
+    builder.get_relative_uri.side_effect = _relative_uri
+    builder.env = MagicMock()
+    builder.env.images = {}
+    builder.imagedir = "_images"
+    return builder
+
+
+def _newest_first(post: PostFactory, count: int) -> tuple[Post, ...]:
+    items = tuple(
+        post(
+            docname=f"p{i}",
+            slug=f"p{i}",
+            title=f"P{i}",
+            published_at=datetime(2026, 8, i + 1, tzinfo=UTC),
+        )
+        for i in range(count)
+    )
+    return tuple(reversed(items))
+
+
+def test_home_context_uses_page_size_as_latest_cap(post: PostFactory) -> None:
+    published = _newest_first(post, 5)
+    context = home_context(
+        published,
+        _mock_builder(),
+        docname="index",
+        page_size=1,
+        site=SiteView("Blog", None, "blog.html"),
+    )
+    assert _slugs(context.featured) == ("p4", "p3", "p2")
+    assert _slugs(context.latest) == ("p1",)
+    assert _slugs(context.posts) == ("p4", "p3", "p2", "p1")
+    assert context.posts == context.featured + context.latest
+    assert context.pagination is None
+
+
+def test_home_context_excludes_the_home_document_from_both_columns(post: PostFactory) -> None:
+    published = _newest_first(post, 3)
+    context = home_context(
+        published,
+        _mock_builder(),
+        docname="p2",
+        page_size=10,
+        site=SiteView("Blog", None, "blog.html"),
+    )
+    assert "p2" not in _slugs(context.featured)
+    assert "p2" not in _slugs(context.latest)
+    assert "p2" not in _slugs(context.posts)
+
+
+def test_home_context_accepts_explicit_featured_posts(post: PostFactory) -> None:
+    published = _newest_first(post, 5)
+    pinned = next(item for item in published if item.slug == "p0")
+    context = home_context(
+        published,
+        _mock_builder(),
+        docname="index",
+        page_size=2,
+        site=SiteView("Blog", None, "blog.html"),
+        featured_posts=(pinned,),
+    )
+    assert _slugs(context.featured) == ("p0",)
+    assert _slugs(context.latest) == ("p4", "p3")
+    assert "p0" not in _slugs(context.latest)
+
+
+def test_home_context_with_no_posts_has_empty_columns(post: PostFactory) -> None:
+    context = home_context(
+        (),
+        _mock_builder(),
+        docname="index",
+        page_size=3,
+        site=SiteView("Blog", None, "blog.html"),
+    )
+    assert context.featured == ()
+    assert context.latest == ()
+    assert context.posts == ()

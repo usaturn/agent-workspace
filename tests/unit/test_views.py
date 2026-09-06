@@ -225,9 +225,15 @@ def test_post_card_view_uses_supplied_taxonomies(post: PostFactory) -> None:
 
 def test_home_context_shape(post: PostFactory) -> None:
     published = tuple(
-        post(docname=f"p{n}", slug=f"p{n}", title=f"P{n}", published_at=datetime(2026, 8, n + 1, tzinfo=UTC))
+        post(
+            docname=f"p{n}",
+            slug=f"p{n}",
+            title=f"P{n}",
+            published_at=datetime(2026, 8, 5 - n, tzinfo=UTC),
+        )
         for n in range(5)
     )
+    # p0 が 8/5 で最新 → 列は p0, p1, p2, p3, p4
     builder = MagicMock()
 
     def _relative_uri(_from: str, to: str) -> str:
@@ -241,8 +247,11 @@ def test_home_context_shape(post: PostFactory) -> None:
     assert context.page_kind == "home"
     assert context.pagination is None
     assert context.site == site
-    assert len(context.posts) == 3
+    assert [card.slug for card in context.featured] == ["p0", "p1", "p2"]
+    assert [card.slug for card in context.latest] == ["p3", "p4"]
+    assert [card.slug for card in context.posts] == ["p0", "p1", "p2", "p3", "p4"]
     assert context.posts[0].page_url == "p0.html"
+    assert len(context.posts) == 5
     assert context.archive is not None
     assert context.archive.is_home is True
     assert context.archive.kind == "all"
