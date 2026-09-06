@@ -30,6 +30,7 @@ dev = [
     "sphinx-autobuild",
     "wabun-rst-ulint",
     "playwright>=1.62.0",
+    "beautifulsoup4>=4.15.0",
 ]
 
 # Keep every path in this file present in both layouts: this file is shared with the
