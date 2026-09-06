@@ -825,6 +825,32 @@ def test_default_author_links_are_not_badges(make_project: ProjectFactory) -> No
     assert "text-decoration: underline" in card_rule
 
 
+def test_home_card_tags_are_quieter_than_categories(
+    make_project: ProjectFactory,
+) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    tag = _css_rule(
+        css,
+        ".maatlog-post-featured .maatlog-post-card-tags .maatlog-taxonomy-link",
+    )
+    author = _css_rule(css, ".maatlog-post-featured .maatlog-post-card-authors")
+
+    assert "background: transparent" in tag
+    assert "color: var(--maatlog-color-muted" in tag
+    assert "border: 1px solid var(--maatlog-color-border" in tag
+    assert "color: var(--maatlog-color-muted" in author
+
+
+def test_archive_taxonomy_pills_keep_badge_fill(
+    make_project: ProjectFactory,
+) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-taxonomy-link")
+
+    assert "background: var(--maatlog-badge-background)" in rule
+    assert "color: var(--maatlog-badge-text)" in rule
+
+
 def test_default_focus_outline_reaches_pill_badges(make_project: ProjectFactory) -> None:
     # pill は角丸なので、outline も同じ半径で回らないと角が欠けて見える。
     css = _stylesheet(make_project, "maatlog-default")

@@ -973,6 +973,29 @@ img {
     color var(--maatlog-motion-fast) ease;
 }
 
+/* Home の tag は category の塗り pill より一段 quiet にする。Archive の
+   pill 自体は変えない。テストが引く featured セレクタをグループ末尾に置く。 */
+.maatlog-layout-page-home .maatlog-post-card-tags .maatlog-taxonomy-link,
+[data-maatlog-component="featured"] .maatlog-post-card-tags .maatlog-taxonomy-link,
+[data-maatlog-component="latest"] .maatlog-post-card-tags .maatlog-taxonomy-link,
+.maatlog-post-featured .maatlog-post-card-tags .maatlog-taxonomy-link {
+  background: transparent;
+  color: var(--maatlog-color-muted);
+  border: 1px solid var(--maatlog-color-border);
+}
+
+.maatlog-layout-page-home .maatlog-post-card-authors,
+[data-maatlog-component="featured"] .maatlog-post-card-authors,
+[data-maatlog-component="latest"] .maatlog-post-card-authors,
+.maatlog-post-featured .maatlog-post-card-authors {
+  color: var(--maatlog-color-muted);
+}
+
+.maatlog-post-card-lead .maatlog-post-card-categories .maatlog-taxonomy-link,
+[data-maatlog-card-variant="lead"] .maatlog-post-card-categories .maatlog-taxonomy-link {
+  font-size: 0.85rem;
+}
+
 .maatlog-taxonomy-link:hover {
   background: var(--maatlog-color-surface-hover);
   color: var(--maatlog-color-link);
