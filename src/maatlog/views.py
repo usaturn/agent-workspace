@@ -432,6 +432,7 @@ def archive_context(
     is_home: bool = False,
     profile: AuthorProfileView | None = None,
     author_summaries: tuple[AuthorSummaryView, ...] = (),
+    featured_posts: Sequence[Post] | None = None,
 ) -> MaatlogTemplateContext:
     """Build a ``page_kind="archive"`` template context for *page*.
 
@@ -456,9 +457,26 @@ def archive_context(
         )
         for post in page.posts
     )
+    featured: tuple[PostCardView, ...] = ()
+    latest: tuple[PostCardView, ...] = ()
+    if is_home:
+        featured_cards = None
+        if featured_posts is not None:
+            featured_cards = tuple(
+                post_card_view(
+                    item,
+                    page_url=relative_page_url_for(builder, page.docname, item.docname),
+                    image_url=image_url_for(builder, page.docname, item.image_uri),
+                    taxonomies=linker(item) if linker is not None else None,
+                )
+                for item in featured_posts
+            )
+        featured, latest = project_featured_latest(cards, featured=featured_cards)
     return MaatlogTemplateContext(
         page_kind="profile" if profile is not None else "archive",
         posts=cards,
+        featured=featured,
+        latest=latest,
         archive=archive_view(page, is_home=is_home),
         pagination=pagination_view(page, builder, all_pages=pages),
         feeds=feeds,

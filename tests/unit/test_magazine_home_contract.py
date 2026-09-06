@@ -8,10 +8,12 @@ from unittest.mock import MagicMock
 import pytest
 
 from maatlog.model import Post, PublicationStatus
+from maatlog.archives import ArchiveKey, ArchivePage
 from maatlog.views import (
     FEATURED_LIMIT,
     PostCardView,
     SiteView,
+    archive_context,
     home_context,
     project_featured_latest,
 )
@@ -208,3 +210,52 @@ def test_home_context_with_no_posts_has_empty_columns(post: PostFactory) -> None
     assert context.featured == ()
     assert context.latest == ()
     assert context.posts == ()
+
+
+def _archive_page(posts: tuple[Post, ...], *, number: int = 1) -> ArchivePage:
+    return ArchivePage(
+        key=ArchiveKey(axis=None, value=None, label="Posts"),
+        docname="blog" if number == 1 else f"blog/page/{number}",
+        number=number,
+        total_pages=2,
+        posts=posts,
+        total_posts=4,
+    )
+
+
+def test_archive_home_splits_the_page_window(post: PostFactory) -> None:
+    window = _newest_first(post, 4)[:2]  # p3, p2
+    context = archive_context(_archive_page(window), _mock_builder(), is_home=True)
+    assert _slugs(context.posts) == ("p3", "p2")
+    assert _slugs(context.featured) == ("p3", "p2")
+    assert context.latest == ()
+
+
+def test_archive_home_keeps_window_posts_when_featured_is_pinned_outside(
+    post: PostFactory,
+) -> None:
+    published = _newest_first(post, 4)
+    window = published[:2]  # p3, p2
+    pinned = next(item for item in published if item.slug == "p0")
+    context = archive_context(
+        _archive_page(window),
+        _mock_builder(),
+        is_home=True,
+        featured_posts=(pinned,),
+    )
+    assert _slugs(context.featured) == ("p0",)
+    assert _slugs(context.latest) == ("p3", "p2")
+    assert _slugs(context.posts) == ("p3", "p2")
+
+
+def test_non_home_archive_ignores_featured_posts(post: PostFactory) -> None:
+    window = _newest_first(post, 2)
+    context = archive_context(
+        _archive_page(window, number=2),
+        _mock_builder(),
+        is_home=False,
+        featured_posts=window,
+    )
+    assert context.featured == ()
+    assert context.latest == ()
+    assert _slugs(context.posts) == tuple(item.slug for item in window)
