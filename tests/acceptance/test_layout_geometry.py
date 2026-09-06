@@ -194,6 +194,107 @@ Body of post {n}.
 }
 
 
+NINE_POST_PROJECT = {
+    f"post{n}.md": f"""---
+maatlog-post: true
+maatlog-slug: post{n}
+maatlog-published-at: 2026-07-{n:02d}T09:00:00Z
+maatlog-tags: [sphinx]
+maatlog-categories: [docs]
+maatlog-authors: [alice]
+---
+# Post {n}
+
+Body of post {n}.
+"""
+    for n in range(1, 10)
+}
+
+
+def _first_row_column_count(metrics: dict[str, object]) -> int:
+    tops = cast("list[int]", metrics["tops"])
+    lefts = cast("list[int]", metrics["lefts"])
+    first_row = [left for left, top in zip(lefts, tops, strict=True) if top == min(tops)]
+    return len(set(first_row))
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(("width", "height"), [(1920, 1080), (2560, 1440), (3840, 2160)])
+def test_home_latest_stays_three_columns_on_wide_viewports(
+    make_project: ProjectFactory,
+    width: int,
+    height: int,
+) -> None:
+    result = make_project(files=NINE_POST_PROJECT).build()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": height})
+        try:
+            page.goto(result.path("blog.html").resolve().as_uri(), wait_until="load")
+            latest = _card_row_metrics(page, '[data-maatlog-component="latest"]')
+            featured = _card_row_metrics(page, '[data-maatlog-component="featured"]')
+            assert latest["count"] == 6, latest
+            assert featured["count"] == 3, featured
+            assert latest["overflow"] == 0, latest
+            assert _first_row_column_count(latest) == 3, latest
+            widths = page.evaluate(
+                """() => Array.from(
+                     document.querySelectorAll(
+                       '[data-maatlog-component="featured"] .maatlog-post-card'
+                     )
+                   ).map((card) => Math.round(card.getBoundingClientRect().width))"""
+            )
+            assert widths[0] > widths[1] == widths[2], widths
+        finally:
+            page.close()
+            browser.close()
+
+
+@pytest.mark.browser
+def test_home_latest_is_two_columns_at_1280_with_six_cards(
+    make_project: ProjectFactory,
+) -> None:
+    result = make_project(files=NINE_POST_PROJECT).build()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        try:
+            page.goto(result.path("blog.html").resolve().as_uri(), wait_until="load")
+            latest = _card_row_metrics(page, '[data-maatlog-component="latest"]')
+            assert latest["count"] == 6, latest
+            assert latest["overflow"] == 0, latest
+            assert _first_row_column_count(latest) == 2, latest
+        finally:
+            page.close()
+            browser.close()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(("width", "height"), [(768, 1024), (390, 844)])
+def test_home_magazine_is_one_column_on_narrow_viewports(
+    make_project: ProjectFactory,
+    width: int,
+    height: int,
+) -> None:
+    result = make_project(files=NINE_POST_PROJECT).build()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": height})
+        try:
+            page.goto(result.path("blog.html").resolve().as_uri(), wait_until="load")
+            featured = _card_row_metrics(page, '[data-maatlog-component="featured"]')
+            latest = _card_row_metrics(page, '[data-maatlog-component="latest"]')
+            assert featured["count"] == 3, featured
+            assert latest["count"] == 6, latest
+            assert _first_row_column_count(featured) == 1, featured
+            assert _first_row_column_count(latest) == 1, latest
+            assert featured["overflow"] == 0, featured
+            assert latest["overflow"] == 0, latest
+        finally:
+            page.close()
+            browser.close()
+
+
 def _home_files(posts: dict[str, str]) -> dict[str, str]:
     return {
         **posts,
