@@ -20,7 +20,7 @@ Python のドキュメント生成ツール Sphinx のブログ拡張 MaatLog
 - ローカルに `main` ブランチを作成しない
 - 正とするブランチは常に `origin/main`
 - `origin/main` を更新する変更は、`origin/main` から worktree を作成して feature ブランチ上で作業し、PR で取り込む。`main` 上では commit しない
-- PR をした場合は、必ず CI が通ったことと、コンフリクトしていないことを確認し、NG である場合は修正すること
+- PR をした場合は、 CI を確認しなくて良い。プライベートリポジトリの maatlog-poc は課金の問題で CI が失敗する
 - 「ドキュメントを作成せよ」などと指示を受け、ドキュメントを作成する場合は必ず `source/` 配下ではなく、 `docs_draft/` 配下に restructuredtext 形式で作成する
 - リポジトリ内の python ツールは全て uv で実行する
 - 親リポジトリで full verification を実行する前に `git submodule update --init public` を実行する
