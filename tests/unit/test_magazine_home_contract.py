@@ -199,6 +199,25 @@ def test_home_context_accepts_explicit_featured_posts(post: PostFactory) -> None
     assert "p0" not in _slugs(context.latest)
 
 
+def test_home_context_cards_only_the_featureable_window(post: PostFactory) -> None:
+    # Card conversion is bounded by the window the projection can consume:
+    # featured (max FEATURED_LIMIT) plus up to page_size latest cards.
+    published = _newest_first(post, 20)
+    builder = _mock_builder()
+    context = home_context(
+        published,
+        builder,
+        docname="index",
+        page_size=2,
+        site=SiteView("Blog", None, "blog.html"),
+    )
+    max_calls = FEATURED_LIMIT + 2
+    assert builder.get_relative_uri.call_count <= max_calls
+    assert _slugs(context.featured) == ("p19", "p18", "p17")
+    assert _slugs(context.latest) == ("p16", "p15")
+    assert context.posts == context.featured + context.latest
+
+
 def test_home_context_with_no_posts_has_empty_columns(post: PostFactory) -> None:
     context = home_context(
         (),
