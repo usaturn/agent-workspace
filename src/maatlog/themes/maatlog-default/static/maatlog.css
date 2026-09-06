@@ -775,6 +775,13 @@ section.maatlog-profile {
   margin-bottom: var(--maatlog-space-xl, 3rem);
 }
 
+[data-maatlog-component="featured"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: var(--maatlog-space-md, 1rem);
+  margin-bottom: var(--maatlog-space-xl, 3rem);
+}
+
 /* Latest: a plain responsive card grid. */
 .maatlog-post-grid {
   display: grid;
@@ -793,8 +800,16 @@ section.maatlog-profile {
   grid-column: 1 / -1;
 }
 
+.maatlog-post-featured .maatlog-post-card-lead:only-child {
+  grid-column: 1 / -1;
+}
+
 /* Exactly three: the first card owns the left column across both rows. */
 .maatlog-post-featured .maatlog-post-card:first-child:nth-last-child(3) {
+  grid-row: span 2;
+}
+
+.maatlog-post-featured .maatlog-post-card-lead:nth-last-child(3) {
   grid-row: span 2;
 }
 
@@ -1479,6 +1494,10 @@ img {
   }
 
   .maatlog-post-featured .maatlog-post-card:first-child:nth-last-child(3) {
+    grid-row: auto;
+  }
+
+  .maatlog-post-featured .maatlog-post-card-lead:nth-last-child(3) {
     grid-row: auto;
   }
 }

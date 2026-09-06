@@ -806,6 +806,24 @@ def test_default_featured_block_is_a_bento(make_project: ProjectFactory) -> None
     assert "grid-column: 1 / -1" in solo
 
 
+def test_default_featured_accepts_theme_api_lead_selectors(
+    make_project: ProjectFactory,
+) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+
+    assert '[data-maatlog-component="featured"]' in css
+    assert ".maatlog-post-card-lead:only-child" in css
+    assert ".maatlog-post-card-lead:nth-last-child(3)" in css
+    lead_span = _css_rule(
+        css, ".maatlog-post-featured .maatlog-post-card-lead:nth-last-child(3)"
+    )
+    assert "grid-row: span 2" in lead_span
+    solo = _css_rule(css, ".maatlog-post-featured .maatlog-post-card-lead:only-child")
+    assert "grid-column: 1 / -1" in solo
+    with pytest.raises(ValueError):
+        _css_rule(css, ".maatlog-post-card-lead")
+
+
 def test_default_latest_cards_use_an_auto_fill_grid(make_project: ProjectFactory) -> None:
     css = _stylesheet(make_project, "maatlog-default")
     rule = _css_rule(css, ".maatlog-post-grid")
