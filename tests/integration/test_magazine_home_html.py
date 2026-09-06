@@ -266,3 +266,24 @@ def test_archive_home_uses_latest_articles_heading(make_project: ProjectFactory)
     assert tag_page.select_one(".maatlog-post-featured") is None
     assert tag_page.select_one("h2.maatlog-post-list-heading") is None
     assert tag_page.select_one("[data-maatlog-card-variant]") is None
+
+
+def _base_css() -> str:
+    return (BASE_THEME / "static" / "maatlog.css").read_text(encoding="utf-8")
+
+
+def _css_rule(css: str, selector: str) -> str:
+    start = css.index(f"{selector} {{")
+    return css[start : css.index("}", start) + 1]
+
+
+def test_home_taxonomy_links_stay_above_the_stretched_link() -> None:
+    css = _base_css()
+    for selector in (
+        ".maatlog-post-card-eyebrow a",
+        ".maatlog-post-card-authors a",
+        ".maatlog-post-card-meta a",
+    ):
+        rule = _css_rule(css, selector)
+        assert "position: relative" in rule
+        assert "z-index: 1" in rule
