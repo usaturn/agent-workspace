@@ -825,6 +825,7 @@ section.maatlog-profile {
   font-size: 1.35rem;
 }
 
+/* stylelint-disable no-descending-specificity -- lead title overrides follow the shared card title rules. */
 .maatlog-post-featured .maatlog-post-card:first-child:nth-last-child(3) .maatlog-post-card-title,
 [data-maatlog-card-variant="lead"] .maatlog-post-card-title,
 .maatlog-post-card-lead .maatlog-post-card-title {
@@ -832,17 +833,22 @@ section.maatlog-profile {
   line-height: 1.25;
   letter-spacing: -0.03em;
 }
+/* stylelint-enable no-descending-specificity */
 
+/* stylelint-disable no-descending-specificity -- lead box must follow the featured placement rules. */
 [data-maatlog-card-variant="lead"],
 .maatlog-post-card-lead {
   padding: var(--maatlog-space-lg, 2rem);
   min-height: 16rem;
 }
+/* stylelint-enable no-descending-specificity */
 
+/* stylelint-disable no-descending-specificity -- secondary title overrides follow the shared card title rules. */
 [data-maatlog-card-variant="secondary"] .maatlog-post-card-title,
 .maatlog-post-card-secondary .maatlog-post-card-title {
   font-size: 1.2rem;
 }
+/* stylelint-enable no-descending-specificity */
 
 [data-maatlog-card-variant="lead"] .maatlog-post-card-excerpt,
 .maatlog-post-card-lead .maatlog-post-card-excerpt {
@@ -996,6 +1002,7 @@ img {
   font-size: 0.85rem;
 }
 
+/* stylelint-disable-next-line no-descending-specificity -- generic hover follows the Home quiet tag overrides. */
 .maatlog-taxonomy-link:hover {
   background: var(--maatlog-color-surface-hover);
   color: var(--maatlog-color-link);
@@ -1015,6 +1022,7 @@ img {
 }
 
 /* カードの著者リンクにはクラスが付かないので、ラッパ側から打ち消す。 */
+/* stylelint-disable-next-line no-descending-specificity -- card author links opt out after the Home tag overrides. */
 .maatlog-post-card-authors .maatlog-taxonomy-link {
   padding: 0;
   background: none;
