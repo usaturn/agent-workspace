@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from typing import Any, Literal, Self, cast
+from typing import Any, Final, Literal, Self, cast
 
 from jinja2 import TemplateNotFound
 from sphinx.application import Sphinx
@@ -20,6 +20,8 @@ from .urls import is_absolute_http_url, post_urls
 from .version import PACKAGE_VERSION
 
 PageKind = Literal["normal", "post", "archive", "home", "profile"]
+
+FEATURED_LIMIT: Final = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -465,6 +467,21 @@ def archive_context(
         profile=profile,
         author_summaries=author_summaries,
     )
+
+
+def project_featured_latest(
+    eligible: Sequence[PostCardView],
+    *,
+    featured: Sequence[PostCardView] | None = None,
+    latest_limit: int | None = None,
+) -> tuple[tuple[PostCardView, ...], tuple[PostCardView, ...]]:
+    """Split *eligible* into displayed featured cards and the leftover latest column."""
+    chosen = tuple(eligible[:FEATURED_LIMIT] if featured is None else featured[:FEATURED_LIMIT])
+    chosen_slugs = {card.slug for card in chosen if card.slug is not None}
+    rest = tuple(card for card in eligible if card.slug not in chosen_slugs)
+    if latest_limit is not None:
+        rest = rest[:latest_limit]
+    return chosen, rest
 
 
 def home_context(
