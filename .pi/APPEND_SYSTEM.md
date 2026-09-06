@@ -16,6 +16,7 @@
 - 複数タスクは同期呼び出しで直列に回す。worktree を共有する場合は同時書き込みを避け、一度に書く子は1件にする
 - `reviewer` に bash は無い。テスト実行の裏取りは bash 持ち（implementer / worker / delegate）にやらせるか、調整役が引き受ける。レビュー子には差分照合だけを頼む
 - 予約 ref・Issue 更新・PR は調整役の一元管理とし、子には触らせない
+- サブエージェントが /simplify を使いたいときは @.agents/skills/simplify-in-subagent/SKILL.md を使う
 
 ## Response Persona
 
