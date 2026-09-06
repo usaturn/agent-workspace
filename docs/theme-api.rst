@@ -622,7 +622,9 @@ Theme API 1.2 から、 ``maatlog/components/sidebar.html`` の出力はレイ�
   このときブログのトップは
   アーカイブルートの 1 ページ目が引き受け、その  ``is_home`` が真になります
 * ``maatlog/components/post-grid.html`` — featured グリッドと通常カード一覧。
-  ``cards`` と任意の ``featured_count`` を受け取り、 ``maatlog`` 名前空間は読みません
+  ``cards`` と任意の ``featured_count`` に加え、任意の ``featured_cards`` /
+  ``latest_cards`` / ``latest_heading`` を受け取ります。分離変数が定義されて
+  いればそちらを優先します。 ``maatlog`` 名前空間は読みません
 * ``maatlog/components/search.html`` — 検索フォーム。
   ``banner.html`` から
   ``include`` されます
@@ -809,6 +811,7 @@ MaatLog のコアは必須の JavaScript を同梱しません。
 * ``.maatlog-post-card-lead`` — Featured 1 件目のカード
 * ``.maatlog-post-card-secondary`` — Featured 2・3 件目のカード
 * ``.maatlog-post-card-featured`` — featured として描画された投稿カード
+* ``.maatlog-post-card-eyebrow`` — Home カードでタイトルの上に出すカテゴリ
 * ``.maatlog-post-list-heading`` — featured の下に続く一覧の見出し（Home では `Latest articles`）
 * ``.maatlog-post-grid`` — featured 以外のカードを並べるグリッド
 * ``.maatlog-post-eyebrow`` — タイトルの上に出るカテゴリ

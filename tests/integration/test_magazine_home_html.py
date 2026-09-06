@@ -287,3 +287,33 @@ def test_home_taxonomy_links_stay_above_the_stretched_link() -> None:
         rule = _css_rule(css, selector)
         assert "position: relative" in rule
         assert "z-index: 1" in rule
+
+
+def test_home_that_is_the_only_post_still_has_no_empty_copy(make_project: ProjectFactory) -> None:
+    files = {
+        "only.md": """---
+maatlog-post: true
+maatlog-slug: only
+maatlog-published-at: 2026-07-31T09:00:00Z
+---
+# Only
+
+Only post body.
+""",
+    }
+    home = BeautifulSoup(make_project(files=files, config={"maatlog_home_docname": "only", "project": "Example Blog"}).build().html("only.html").text, "html.parser")
+    assert home.select_one(".maatlog-post-card") is None
+    assert home.select_one(".maatlog-archive-empty") is None
+
+
+def test_archive_pagination_keeps_older_posts_link(make_project: ProjectFactory) -> None:
+    files = {name: body for name, body in HOME_FILES.items() if name != "index.rst"}
+    result = make_project(files=files, config={"maatlog_page_size": 2}).build()
+    page1 = BeautifulSoup(result.html("blog.html").text, "html.parser")
+    more = page1.select_one("a.maatlog-pagination-more")
+    assert more is not None
+    assert more.text.strip() == "Older posts"
+    assert page1.select_one(".maatlog-post-featured") is not None
+    page2 = BeautifulSoup(result.html("blog/page/2.html").text, "html.parser")
+    assert page2.select_one(".maatlog-post-featured") is None
+    assert page2.select_one("[data-maatlog-card-variant]") is None
