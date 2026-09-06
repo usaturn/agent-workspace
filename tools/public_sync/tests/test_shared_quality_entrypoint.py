@@ -38,8 +38,8 @@ FORBIDDEN_SHARED_TEXT = (
     '"devenv",',
     '"docs_draft"',
     '"reviews"',
-    "maatlog-0.3.0/sync/",
-    "maatlog-0.3.0/tools/",
+    "maatlog-0.4.0/sync/",
+    "maatlog-0.4.0/tools/",
 )
 
 
