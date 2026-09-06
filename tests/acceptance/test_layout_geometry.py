@@ -179,6 +179,115 @@ Body of post {n}.
     for n in (1, 2, 3, 4, 5)
 }
 
+MAGAZINE_COLUMN_PROJECT = {
+    f"post{n}.md": f"""---
+maatlog-post: true
+maatlog-slug: post{n}
+maatlog-published-at: 2026-07-2{n}T09:00:00Z
+maatlog-tags: [sphinx]
+---
+# Post {n}
+
+Body of post {n}.
+"""
+    for n in (1, 2, 3, 4, 5, 6)
+}
+
+
+def _card_row_metrics(page: Page, container: str) -> dict[str, object]:
+    return cast(
+        "dict[str, object]",
+        page.evaluate(
+            """(container) => {
+              const cards = Array.from(
+                document.querySelectorAll(container + ' .maatlog-post-card')
+              );
+              return {
+                count: cards.length,
+                lefts: cards.map((card) => Math.round(card.getBoundingClientRect().left)),
+                tops: cards.map((card) => Math.round(card.getBoundingClientRect().top)),
+                overflow: document.documentElement.scrollWidth
+                  - document.documentElement.clientWidth,
+              };
+            }""",
+            container,
+        ),
+    )
+
+
+@pytest.mark.browser
+def test_home_latest_is_three_columns_on_wide_desktop(
+    make_project: ProjectFactory,
+) -> None:
+    result = make_project(files=MAGAZINE_COLUMN_PROJECT).build()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1920, "height": 1080})
+        try:
+            page.goto(result.path("blog.html").resolve().as_uri(), wait_until="load")
+            metrics = _card_row_metrics(page, ".maatlog-post-grid")
+            assert metrics["count"] == 3, metrics
+            assert metrics["overflow"] == 0, metrics
+            tops = cast("list[int]", metrics["tops"])
+            lefts = cast("list[int]", metrics["lefts"])
+            first_row = [
+                left
+                for left, top in zip(lefts, tops, strict=True)
+                if top == min(tops)
+            ]
+            assert len(set(first_row)) == 3, metrics
+        finally:
+            page.close()
+            browser.close()
+
+
+@pytest.mark.browser
+def test_home_latest_is_two_columns_at_1280(
+    make_project: ProjectFactory,
+) -> None:
+    result = make_project(files=MAGAZINE_COLUMN_PROJECT).build()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        try:
+            page.goto(result.path("blog.html").resolve().as_uri(), wait_until="load")
+            metrics = _card_row_metrics(page, ".maatlog-post-grid")
+            assert metrics["count"] == 3, metrics
+            assert metrics["overflow"] == 0, metrics
+            tops = cast("list[int]", metrics["tops"])
+            lefts = cast("list[int]", metrics["lefts"])
+            first_row = [
+                left
+                for left, top in zip(lefts, tops, strict=True)
+                if top == min(tops)
+            ]
+            assert len(set(first_row)) == 2, metrics
+        finally:
+            page.close()
+            browser.close()
+
+
+@pytest.mark.browser
+def test_home_magazine_is_one_column_at_768(
+    make_project: ProjectFactory,
+) -> None:
+    result = make_project(files=MAGAZINE_COLUMN_PROJECT).build()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 768, "height": 1024})
+        try:
+            page.goto(result.path("blog.html").resolve().as_uri(), wait_until="load")
+            featured = _card_row_metrics(page, ".maatlog-post-featured")
+            latest = _card_row_metrics(page, ".maatlog-post-grid")
+            assert featured["count"] == 3, featured
+            assert latest["count"] == 3, latest
+            assert len(set(cast("list[int]", featured["lefts"]))) == 1, featured
+            assert len(set(cast("list[int]", latest["lefts"]))) == 1, latest
+            assert featured["overflow"] == 0
+        finally:
+            page.close()
+            browser.close()
+
 
 @pytest.mark.browser
 def test_home_featured_lead_card_is_wider_than_its_neighbours(
