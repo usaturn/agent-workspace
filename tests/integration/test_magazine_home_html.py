@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 
 from bs4 import BeautifulSoup, Tag
+from conftest import ProjectFactory
 from jinja2 import FileSystemLoader
 from jinja2.sandbox import SandboxedEnvironment
 
 import maatlog
-from conftest import ProjectFactory
 from maatlog.extension import maatlog_json
 from maatlog.views import PostCardView, PostTaxonomiesView, TaxonomyLinkView
 
@@ -155,7 +155,7 @@ def test_home_card_omits_image_and_excerpt_instead_of_placeholders() -> None:
 
 
 def test_home_card_escapes_untrusted_title_and_slug() -> None:
-    card = make_card('"><script>x</script>', title='Title<script>x</script>')
+    card = make_card('"><script>x</script>', title="Title<script>x</script>")
     html = str(render_card(card=card, card_variant="latest", card_anchor=card.slug))
     assert "<script>" not in html
     assert "Title&lt;script&gt;x&lt;/script&gt;" in html
@@ -301,7 +301,11 @@ maatlog-published-at: 2026-07-31T09:00:00Z
 Only post body.
 """,
     }
-    home = BeautifulSoup(make_project(files=files, config={"maatlog_home_docname": "only", "project": "Example Blog"}).build().html("only.html").text, "html.parser")
+    built = make_project(
+        files=files,
+        config={"maatlog_home_docname": "only", "project": "Example Blog"},
+    ).build()
+    home = BeautifulSoup(built.html("only.html").text, "html.parser")
     assert home.select_one(".maatlog-post-card") is None
     assert home.select_one(".maatlog-archive-empty") is None
 
