@@ -412,10 +412,10 @@ hover でしか permalink を開きません。
 理由に Latest から除外しない。
 公式テーマのマークアップ更新は任意であり、旧テーマは ``posts`` と
 ``featured_count`` スライスを使い続けてよい。
-``featured`` が最大 3 件に満たされるのは、上位の選択処理
-（設定 ``maatlog_featured_posts`` が不足分を最新公開記事で補完する）
-が ``featured_posts`` 接続口へ補完済みの列を渡すためである。
-選択層の補完なしで 3 件未満を直接渡した場合の下位互換は約束しない
+``featured`` は最大 3 件である。
+上位の選択処理は不足分を最新公開記事で補完した列を
+``featured_posts`` 接続口へ渡す（設定 ``maatlog_featured_posts``）。
+選択処理の補完なしで 3 件未満を接続口へ直接渡した場合の旧テーマ互換は約束しない。
 
 1.0 から 1.11 までの必須テンプレートと必須ブロックは変わっていませんでした。
 ``implementation = "inherits-base"`` のテーマは、宣言する API が ``"1.0"`` から
@@ -622,7 +622,9 @@ Theme API 1.2 から、 ``maatlog/components/sidebar.html`` の出力はレイ�
   このときブログのトップは
   アーカイブルートの 1 ページ目が引き受け、その  ``is_home`` が真になります
 * ``maatlog/components/post-grid.html`` — featured グリッドと通常カード一覧。
-  ``cards`` と任意の ``featured_count`` を受け取り、 ``maatlog`` 名前空間は読みません
+  ``cards`` と任意の ``featured_count`` に加え、任意の ``featured_cards`` /
+  ``latest_cards`` / ``latest_heading`` を受け取ります。分離変数が定義されて
+  いればそちらを優先します。 ``maatlog`` 名前空間は読みません
 * ``maatlog/components/search.html`` — 検索フォーム。
   ``banner.html`` から
   ``include`` されます
@@ -809,6 +811,7 @@ MaatLog のコアは必須の JavaScript を同梱しません。
 * ``.maatlog-post-card-lead`` — Featured 1 件目のカード
 * ``.maatlog-post-card-secondary`` — Featured 2・3 件目のカード
 * ``.maatlog-post-card-featured`` — featured として描画された投稿カード
+* ``.maatlog-post-card-eyebrow`` — Home カードでタイトルの上に出すカテゴリ
 * ``.maatlog-post-list-heading`` — featured の下に続く一覧の見出し（Home では `Latest articles`）
 * ``.maatlog-post-grid`` — featured 以外のカードを並べるグリッド
 * ``.maatlog-post-eyebrow`` — タイトルの上に出るカテゴリ

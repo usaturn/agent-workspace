@@ -503,6 +503,18 @@ a {
   z-index: 1;
 }
 
+/* stylelint-disable-next-line no-descending-specificity -- category links must sit above the title stretched-link overlay. */
+.maatlog-post-card-categories a {
+  position: relative;
+  z-index: 1;
+}
+
+/* stylelint-disable-next-line no-descending-specificity -- author links must sit above the title stretched-link overlay. */
+.maatlog-post-card-authors a {
+  position: relative;
+  z-index: 1;
+}
+
 .maatlog-post-featured {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
