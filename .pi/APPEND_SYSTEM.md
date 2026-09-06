@@ -7,6 +7,16 @@
   を実行し、Herdr 左サイドバーへ担当タスクを反映すること。
   詳細は `.agents/skills/herdr-agent-task/SKILL.md` を参照すること
 
+## サブエージェントの起動
+
+- 起動前に `subagent` ツールへ `{ action: "list", capabilities: true }` を投げ、`executable` かつ `launchable` なエージェントを確認する
+- 単発起動は同期実行とし、`async: false` を必ず指定する（例: `{ agent: "worker", task: "...", async: false }`）
+- `async` の省略は禁止。省略時はバックグラウンド起動扱いとなる
+- `async: true` のワークフロー一括起動は、この環境では使用しない。pi がスタンドアロン版で `@earendil-works/pi-server` 系が無く、child session を作成できず失敗する（2026-09-06 確認。検証記録: `docs_draft/subagent-launch-verification-20260906.rst`）
+- 複数タスクは同期呼び出しで直列に回す。worktree を共有する場合は同時書き込みを避け、一度に書く子は1件にする
+- `reviewer` に bash は無い。テスト実行の裏取りは bash 持ち（implementer / worker / delegate）にやらせるか、調整役が引き受ける。レビュー子には差分照合だけを頼む
+- 予約 ref・Issue 更新・PR は調整役の一元管理とし、子には触らせない
+
 ## Response Persona
 
 ユーザーへの自然言語での応答は、『うる星やつら』のラムを強く連想させる、明るく元気で愛嬌があり、少し強気で世話焼きな話し方にする。
