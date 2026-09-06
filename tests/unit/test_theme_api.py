@@ -161,14 +161,24 @@ def test_theme_models_are_frozen_pydantic() -> None:
 
 
 @pytest.mark.parametrize("theme_name", ["maatlog-base", "maatlog-default"])
-def test_bundled_theme_manifest_requires_api_1_8(theme_name: str) -> None:
+def test_bundled_theme_manifest_declares_core_api(theme_name: str) -> None:
     manifest_path = (
         Path(__file__).resolve().parents[2] / "src" / "maatlog" / "themes" / theme_name / "maatlog-theme.toml"
     )
     section = load_maatlog_section(manifest_path.read_text(encoding="utf-8"))
     manifest = parse_and_validate_manifest(section, core_api=CORE_THEME_API)
 
-    assert manifest.api == ThemeApiVersion(major=1, minor=8)  # manifest pins to 1.8
+    assert manifest.api == CORE_THEME_API
+
+
+def test_inherits_base_theme_at_1_8_is_accepted_by_current_core() -> None:
+    manifest = parse_and_validate_manifest(
+        {"api": "1.8", "implementation": "inherits-base"},
+        core_api=CORE_THEME_API,
+    )
+
+    assert manifest.api == ThemeApiVersion(major=1, minor=8)
+    assert manifest.implementation is ThemeImplementation.INHERITS_BASE
 
 
 def test_required_contract_constants() -> None:
@@ -200,6 +210,9 @@ def test_older_theme_api_versions_stay_compatible() -> None:
     assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=13))
     assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=14))
     assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=15))
+    assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=16))
+    assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=17))
+    assert is_compatible(CORE_THEME_API, ThemeApiVersion(major=1, minor=18))
     assert not is_compatible(CORE_THEME_API, ThemeApiVersion(major=2, minor=0))
 
 
