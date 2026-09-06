@@ -953,10 +953,7 @@ def test_home_latest_grid_uses_wider_tracks_than_archive(
     css = _stylesheet(make_project, "maatlog-default")
     home = _css_rule(css, '[data-maatlog-component="latest"]')
 
-    assert (
-        "repeat(auto-fill,minmax(max(20rem,calc((100%-2*var(--maatlog-space-md,1rem))/3)),1fr))"
-        in _compact(home)
-    )
+    assert "repeat(auto-fill,minmax(max(20rem,calc((100%-2*var(--maatlog-space-md,1rem))/3)),1fr))" in _compact(home)
     archive = _css_rule(css, ".maatlog-post-grid")
     assert "repeat(auto-fill,minmax(17rem,1fr))" in _compact(archive)
 
