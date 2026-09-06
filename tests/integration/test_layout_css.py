@@ -680,6 +680,52 @@ def test_default_post_card_image_has_a_fixed_aspect_ratio(make_project: ProjectF
     assert "object-fit: contain" not in rule
 
 
+def test_default_lead_card_uses_magazine_type_and_image_ratio(
+    make_project: ProjectFactory,
+) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    title = _css_rule(css, ".maatlog-post-card-lead .maatlog-post-card-title")
+    image = _css_rule(css, ".maatlog-post-card-lead .maatlog-post-card-image")
+    lead = _css_rule(css, ".maatlog-post-card-lead")
+
+    assert "font-size: 2rem" in title
+    assert "aspect-ratio: 4 / 3" in image
+    assert "object-fit: cover" in image
+    assert "padding: var(--maatlog-space-lg" in lead
+    assert "min-height: 16rem" in lead
+
+
+def test_default_secondary_card_stays_compact(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    title = _css_rule(css, ".maatlog-post-card-secondary .maatlog-post-card-title")
+    excerpt = _css_rule(css, ".maatlog-post-card-secondary .maatlog-post-card-excerpt")
+
+    assert "font-size: 1.2rem" in title
+    assert "-webkit-line-clamp: 2" in excerpt
+
+
+def test_default_latest_excerpt_clamps_to_three_lines(
+    make_project: ProjectFactory,
+) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    excerpt = _css_rule(
+        css, '[data-maatlog-card-variant="latest"] .maatlog-post-card-excerpt'
+    )
+    lead_excerpt = _css_rule(css, ".maatlog-post-card-lead .maatlog-post-card-excerpt")
+
+    assert "-webkit-line-clamp: 3" in excerpt
+    assert "-webkit-line-clamp: 4" in lead_excerpt
+
+
+def test_default_generic_card_image_stays_sixteen_by_nine(
+    make_project: ProjectFactory,
+) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    rule = _css_rule(css, ".maatlog-post-card-image")
+
+    assert "aspect-ratio: 16 / 9" in rule
+
+
 @pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
 def test_card_taxonomy_groups_use_flex_gap(make_project: ProjectFactory, theme: str) -> None:
     # 区切りが読み上げ専用になった分、視覚的な間隔は gap が担う。
@@ -820,8 +866,14 @@ def test_default_featured_accepts_theme_api_lead_selectors(
     assert "grid-row: span 2" in lead_span
     solo = _css_rule(css, ".maatlog-post-featured .maatlog-post-card-lead:only-child")
     assert "grid-column: 1 / -1" in solo
-    with pytest.raises(ValueError):
-        _css_rule(css, ".maatlog-post-card-lead")
+    # Task 2 adds a bare-lead box rule (padding/min-height only). It must
+    # never carry grid placement, or 2-item featured rows would break.
+    try:
+        bare_lead = _css_rule(css, ".maatlog-post-card-lead")
+    except ValueError:
+        bare_lead = ""
+    assert "grid-row" not in bare_lead
+    assert "grid-column" not in bare_lead
 
 
 def test_default_latest_cards_use_an_auto_fill_grid(make_project: ProjectFactory) -> None:

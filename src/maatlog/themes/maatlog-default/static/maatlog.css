@@ -817,9 +817,46 @@ section.maatlog-profile {
   font-size: 1.35rem;
 }
 
-.maatlog-post-featured .maatlog-post-card:first-child:nth-last-child(3) .maatlog-post-card-title {
-  font-size: 1.75rem;
-  letter-spacing: -0.025em;
+.maatlog-post-featured .maatlog-post-card:first-child:nth-last-child(3) .maatlog-post-card-title,
+[data-maatlog-card-variant="lead"] .maatlog-post-card-title,
+.maatlog-post-card-lead .maatlog-post-card-title {
+  font-size: 2rem;
+  line-height: 1.25;
+  letter-spacing: -0.03em;
+}
+
+[data-maatlog-card-variant="lead"],
+.maatlog-post-card-lead {
+  padding: var(--maatlog-space-lg, 2rem);
+  min-height: 16rem;
+}
+
+[data-maatlog-card-variant="secondary"] .maatlog-post-card-title,
+.maatlog-post-card-secondary .maatlog-post-card-title {
+  font-size: 1.2rem;
+}
+
+[data-maatlog-card-variant="lead"] .maatlog-post-card-excerpt,
+.maatlog-post-card-lead .maatlog-post-card-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+}
+
+[data-maatlog-card-variant="secondary"] .maatlog-post-card-excerpt,
+.maatlog-post-card-secondary .maatlog-post-card-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+[data-maatlog-card-variant="latest"] .maatlog-post-card-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
 }
 
 .maatlog-post-list-heading {
@@ -836,6 +873,12 @@ section.maatlog-profile {
   aspect-ratio: 16 / 9;
   object-fit: cover;
   border-radius: var(--maatlog-radius-md);
+}
+
+[data-maatlog-card-variant="lead"] .maatlog-post-card-image,
+.maatlog-post-card-lead .maatlog-post-card-image {
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
 }
 
 .maatlog-post-hero-image {
