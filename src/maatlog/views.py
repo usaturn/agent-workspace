@@ -518,8 +518,9 @@ def home_context(
 ) -> MaatlogTemplateContext:
     """Build a ``page_kind="home"`` context for the blog home page.
 
-    The home page has no pagination: it lists the newest *page_size* posts and
-    hands the reader on to the archive root via ``site.archive_url``. Archive
+    The home page has no pagination: it shows up to ``FEATURED_LIMIT`` featured
+    cards plus up to ``page_size`` latest cards (``posts == featured + latest``)
+    and hands the reader on to the archive root via ``site.archive_url``. Archive
     projection (:func:`project_archives`) is deliberately not used.
     """
 
@@ -532,7 +533,9 @@ def home_context(
         )
 
     visible_posts = tuple(item for item in published if item.docname != docname)
-    eligible_cards = tuple(_to_card(item) for item in visible_posts)
+    # Card only the window the projection can consume: featured (max
+    # ``FEATURED_LIMIT``) plus up to ``page_size`` latest cards.
+    eligible_cards = tuple(_to_card(item) for item in visible_posts[: FEATURED_LIMIT + page_size])
     featured_cards = None
     if featured_posts is not None:
         featured_cards = tuple(_to_card(item) for item in featured_posts if item.docname != docname)
