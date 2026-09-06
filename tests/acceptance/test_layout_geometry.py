@@ -194,6 +194,90 @@ Body of post {n}.
 }
 
 
+def _home_files(posts: dict[str, str]) -> dict[str, str]:
+    return {
+        **posts,
+        "home.md": "# Home\n\nWelcome.\n",
+    }
+
+
+def test_archive_home_emits_theme_api_lead_markup(
+    make_project: ProjectFactory,
+) -> None:
+    result = make_project(files=MAGAZINE_COLUMN_PROJECT).build()
+    html = result.path("blog.html").read_text(encoding="utf-8")
+    assert 'data-maatlog-component="featured"' in html
+    assert 'data-maatlog-component="latest"' in html
+    assert "maatlog-post-card-lead" in html
+    assert "maatlog-post-card-secondary" in html
+    assert 'data-maatlog-card-variant="latest"' in html
+
+
+@pytest.mark.browser
+def test_home_type_scale_is_lead_then_secondary_then_latest(
+    make_project: ProjectFactory,
+) -> None:
+    result = make_project(files=MAGAZINE_COLUMN_PROJECT).build()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        try:
+            page.goto(result.path("blog.html").resolve().as_uri(), wait_until="load")
+            sizes = page.evaluate(
+                """() => {
+                  const px = (selector) => {
+                    const el = document.querySelector(selector);
+                    return el ? parseFloat(getComputedStyle(el).fontSize) : null;
+                  };
+                  return {
+                    lead: px('.maatlog-post-card-lead .maatlog-post-card-title'),
+                    secondary: px('.maatlog-post-card-secondary .maatlog-post-card-title'),
+                    latest: px('[data-maatlog-card-variant="latest"] .maatlog-post-card-title'),
+                  };
+                }"""
+            )
+            assert sizes["lead"] is not None, sizes
+            assert sizes["secondary"] is not None, sizes
+            assert sizes["latest"] is not None, sizes
+            assert sizes["lead"] > sizes["secondary"] > sizes["latest"], sizes
+        finally:
+            page.close()
+            browser.close()
+
+
+@pytest.mark.browser
+def test_dedicated_home_keeps_magazine_layout(make_project: ProjectFactory) -> None:
+    result = make_project(
+        files=_home_files(MAGAZINE_COLUMN_PROJECT),
+        config={"maatlog_home_docname": "home"},
+    ).build()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        try:
+            page.goto(result.path("home.html").resolve().as_uri(), wait_until="load")
+            featured = _card_row_metrics(page, '[data-maatlog-component="featured"]')
+            latest = _card_row_metrics(page, '[data-maatlog-component="latest"]')
+            assert featured["count"] == 3, featured
+            assert latest["count"] == 3, latest
+            widths = page.evaluate(
+                """() => Array.from(
+                     document.querySelectorAll(
+                       '[data-maatlog-component="featured"] .maatlog-post-card'
+                     )
+                   ).map((card) => Math.round(card.getBoundingClientRect().width))"""
+            )
+            assert widths[0] > widths[1], widths
+            assert widths[1] == widths[2], widths
+            tops = cast("list[int]", latest["tops"])
+            lefts = cast("list[int]", latest["lefts"])
+            first_row = [left for left, top in zip(lefts, tops, strict=True) if top == min(tops)]
+            assert len(set(first_row)) >= 2, latest
+        finally:
+            page.close()
+            browser.close()
+
+
 def _card_row_metrics(page: Page, container: str) -> dict[str, object]:
     return cast(
         "dict[str, object]",
