@@ -411,7 +411,11 @@ hover でしか permalink を開きません。
 ``FEATURED_LIMIT`` は 3。4 件目以降の指定記事は表示 Featured に出ないことだけを
 理由に Latest から除外しない。
 公式テーマのマークアップ更新は任意であり、旧テーマは ``posts`` と
-``featured_count`` スライスを使い続けてよい
+``featured_count`` スライスを使い続けてよい。
+``featured`` が最大 3 件に満たされるのは、上位の選択処理
+（設定 ``maatlog_featured_posts`` が不足分を最新公開記事で補完する）
+が ``featured_posts`` 接続口へ補完済みの列を渡すためである。
+選択層の補完なしで 3 件未満を直接渡した場合の下位互換は約束しない
 
 1.0 から 1.11 までの必須テンプレートと必須ブロックは変わっていませんでした。
 ``implementation = "inherits-base"`` のテーマは、宣言する API が ``"1.0"`` から
