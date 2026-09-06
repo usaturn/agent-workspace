@@ -804,7 +804,7 @@ section.maatlog-profile {
 .maatlog-layout-page-home .maatlog-post-grid,
 .maatlog-post-featured ~ .maatlog-post-grid,
 [data-maatlog-component="latest"] {
-  grid-template-columns: repeat(auto-fill, minmax(max(20rem, calc(100% / 3)), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(max(20rem, calc((100% - 2 * var(--maatlog-space-md, 1rem)) / 3)), 1fr));
 }
 
 .maatlog-post-featured .maatlog-post-card,
