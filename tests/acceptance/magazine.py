@@ -6,7 +6,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
+from typing import TypedDict, cast
+
+from playwright.sync_api import Page
 
 MAGAZINE_PROJECT_ROOT = Path(__file__).resolve().parent / "magazine_project"
 
@@ -49,3 +53,59 @@ PUBLISHED_SLUGS: tuple[str, ...] = (
 
 #: 公開面に出てはならない slug。
 UNPUBLISHED_SLUGS: tuple[str, ...] = ("mag-draft", "mag-scheduled", "mag-expired")
+
+
+class CardBox(TypedDict):
+    """1 枚のカードの位置・大きさ・variant。"""
+
+    slug: str
+    variant: str
+    top: int
+    left: int
+    width: int
+    height: int
+    font_size: float
+
+
+def card_boxes(page: Page, selector: str = ".maatlog-post-card") -> list[CardBox]:
+    """*selector* に一致するカードを DOM 順で返す。"""
+    return cast(
+        list[CardBox],
+        page.evaluate(
+            """
+            (selector) => Array.from(document.querySelectorAll(selector)).map((element) => {
+              const rect = element.getBoundingClientRect();
+              const title = element.querySelector('.maatlog-post-card-title');
+              return {
+                slug: element.dataset.slug ?? '',
+                variant: element.dataset.maatlogCardVariant ?? '',
+                top: Math.round(rect.top + window.scrollY),
+                left: Math.round(rect.left + window.scrollX),
+                width: Math.round(rect.width),
+                height: Math.round(rect.height),
+                font_size: title ? parseFloat(getComputedStyle(title).fontSize) : 0,
+              };
+            })
+            """,
+            selector,
+        ),
+    )
+
+
+def horizontal_overflow(page: Page) -> int:
+    """``documentElement`` の横はみ出し px。0 なら横スクロールなし。"""
+    return cast(
+        int,
+        page.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth"),
+    )
+
+
+def row_widths(boxes: Sequence[CardBox], tolerance: int = 4) -> list[int]:
+    """``top`` が *tolerance* px 以内で揃うカードを 1 行とみなし、行ごとの枚数を返す。"""
+    rows: list[list[CardBox]] = []
+    for box in sorted(boxes, key=lambda item: (item["top"], item["left"])):
+        if rows and abs(rows[-1][0]["top"] - box["top"]) <= tolerance:
+            rows[-1].append(box)
+            continue
+        rows.append([box])
+    return [len(row) for row in rows]
