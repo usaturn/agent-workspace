@@ -460,6 +460,13 @@ hover でしか permalink を開きません。
 * ``maatlog-base`` — 契約の実装（Sphinx の ``basic`` を継承）
 * ``maatlog-default`` — すぐに使えるテーマ（ ``maatlog-base`` を継承）
 
+公式テーマは ``api = "1.18"`` を宣言します。
+``maatlog-base`` は ``standalone``、 ``maatlog-default`` は ``inherits-base`` です。
+第三者の ``inherits-base`` テーマは ``"1.0"`` から ``"1.18"`` のどれでも検証を通ります。
+旧テーマは ``maatlog.posts`` と ``featured_count`` スライスを使い続けてよい。
+``maatlog/home.html`` が無いときは ``maatlog.theme.home-template-missing`` を警告し、
+アーカイブルート 1 ページ目がトップを兼ねます。
+
 デフォルトテーマは次のように有効化します::
 
     html_theme = "maatlog-default"
@@ -792,8 +799,9 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
 カスタムテーマが別の要素で出した場合、公式テーマのレイアウト規則は適用されません
 
 コンポーネントのルート要素は
-``data-maatlog-component="post|post-card|archive|pagination|sidebar|feed-links|right-rail|author-summary"``
+``data-maatlog-component="post|post-card|archive|pagination|sidebar|feed-links|right-rail|author-summary|featured|latest"``
 を公開します。
+``featured`` と ``latest`` は Theme API 1.18 の任意属性です。
 MaatLog のコアは必須の JavaScript を同梱しません。
 データ属性は
 プログレッシブエンハンスメントのための安定したフックです
