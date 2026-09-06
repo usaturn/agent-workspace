@@ -207,3 +207,62 @@ def test_legacy_featured_count_path_still_slices_cards() -> None:
     assert len(soup.select(".maatlog-post-featured .maatlog-post-card")) == 3
     assert soup.select_one("h2.maatlog-post-list-heading").text.strip() == "Older posts"
     assert soup.select(".maatlog-post-featured .maatlog-post-card")[0]["data-maatlog-card-variant"] == "featured"
+
+
+HOME_FILES: Mapping[str, str] = {
+    "index.rst": "Example Blog\n============\n\nWelcome to the blog.\n",
+    **{
+        f"post{n}.md": f"""---
+maatlog-post: true
+maatlog-slug: post{n}
+maatlog-published-at: 2026-07-2{n}T09:00:00Z
+maatlog-tags: [sphinx]
+---
+# Post {n}
+
+Body {n}.
+"""
+        for n in (1, 2, 3, 4, 5)
+    },
+}
+
+
+def test_dedicated_home_reads_featured_and_latest_keys(make_project: ProjectFactory) -> None:
+    result = make_project(
+        files=HOME_FILES,
+        config={
+            "maatlog_home_docname": "index",
+            "project": "Example Blog",
+            "maatlog_tagline": "Notes",
+            "maatlog_page_size": 1,
+        },
+    ).build()
+    home = BeautifulSoup(result.html("index.html").text, "html.parser")
+    featured = home.select(".maatlog-post-featured .maatlog-post-card")
+    latest = home.select(".maatlog-post-grid .maatlog-post-card")
+    assert [tag["data-slug"] for tag in featured] == ["post5", "post4", "post3"]
+    assert [tag["data-slug"] for tag in latest] == ["post2"]
+    assert "maatlog-post-card-lead" in featured[0]["class"]
+    assert "maatlog-post-card-secondary" in featured[1]["class"]
+    assert featured[0]["data-maatlog-card-variant"] == "lead"
+    assert latest[0]["data-maatlog-card-variant"] == "latest"
+    assert home.select_one("h2.maatlog-post-list-heading").text.strip() == "Latest articles"
+    html = str(home)
+    assert html.index("Example Blog") < html.index("maatlog-post-featured")
+    assert html.index("Welcome to the blog.") < html.index("maatlog-post-featured")
+    assert html.index("maatlog-home-intro") < html.index("maatlog-post-featured")
+    assert home.select_one("h1.maatlog-hero-title") is not None
+    assert home.select_one(".maatlog-post-featured h1") is None
+    assert home.select_one(".maatlog-home-archive-link")["href"] == "blog.html"
+
+
+def test_archive_home_uses_latest_articles_heading(make_project: ProjectFactory) -> None:
+    files = {name: body for name, body in HOME_FILES.items() if name != "index.rst"}
+    result = make_project(files=files, config={"project": "Example Blog"}).build()
+    page = BeautifulSoup(result.html("blog.html").text, "html.parser")
+    assert page.select_one("h2.maatlog-post-list-heading").text.strip() == "Latest articles"
+    assert "maatlog-post-card-lead" in page.select(".maatlog-post-featured .maatlog-post-card")[0]["class"]
+    tag_page = BeautifulSoup(result.html("blog/tag/sphinx.html").text, "html.parser")
+    assert tag_page.select_one(".maatlog-post-featured") is None
+    assert tag_page.select_one("h2.maatlog-post-list-heading") is None
+    assert tag_page.select_one("[data-maatlog-card-variant]") is None
