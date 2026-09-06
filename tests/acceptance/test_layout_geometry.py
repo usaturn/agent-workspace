@@ -295,6 +295,192 @@ def test_home_magazine_is_one_column_on_narrow_viewports(
             browser.close()
 
 
+PNG_1X1 = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+    "0000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082"
+)
+
+
+def _n_posts(count: int, *, extra: dict[str, str] | None = None) -> dict[str, str | bytes]:
+    files: dict[str, str | bytes] = {
+        f"post{n}.md": f"""---
+maatlog-post: true
+maatlog-slug: post{n}
+maatlog-published-at: 2026-07-{n:02d}T09:00:00Z
+maatlog-tags: [sphinx]
+---
+# Post {n}
+
+Body of post {n}.
+"""
+        for n in range(1, count + 1)
+    }
+    if extra:
+        files.update(extra)
+    return files
+
+
+@pytest.mark.browser
+def test_single_featured_card_spans_the_container(make_project: ProjectFactory) -> None:
+    result = make_project(files=_n_posts(1)).build()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        try:
+            page.goto(result.path("blog.html").resolve().as_uri(), wait_until="load")
+            metrics = page.evaluate(
+                """() => {
+                  const box = (selector) => {
+                    const el = document.querySelector(selector);
+                    return el ? Math.round(el.getBoundingClientRect().width) : null;
+                  };
+                  return {
+                    featured: box('[data-maatlog-component="featured"]'),
+                    card: box('.maatlog-post-card-lead'),
+                    latest: document.querySelector('[data-maatlog-component="latest"]'),
+                  };
+                }"""
+            )
+            assert metrics["featured"] is not None, metrics
+            assert metrics["card"] is not None, metrics
+            assert abs(metrics["card"] - metrics["featured"]) <= 2, metrics
+            assert metrics["latest"] is None
+        finally:
+            page.close()
+            browser.close()
+
+
+@pytest.mark.browser
+def test_two_featured_cards_share_one_row(make_project: ProjectFactory) -> None:
+    result = make_project(files=_n_posts(2)).build()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        try:
+            page.goto(result.path("blog.html").resolve().as_uri(), wait_until="load")
+            featured = _card_row_metrics(page, '[data-maatlog-component="featured"]')
+            assert featured["count"] == 2, featured
+            assert len(set(cast("list[int]", featured["tops"]))) == 1, featured
+            assert _first_row_column_count(featured) == 2, featured
+        finally:
+            page.close()
+            browser.close()
+
+
+@pytest.mark.browser
+def test_lead_image_uses_four_by_three_cover(make_project: ProjectFactory) -> None:
+    files = _n_posts(3)
+    files["post3.md"] = """---
+maatlog-post: true
+maatlog-slug: post3
+maatlog-published-at: 2026-07-03T09:00:00Z
+maatlog-image: images/cover.png
+---
+# Post 3
+
+Lead with image.
+"""
+    files["images/cover.png"] = PNG_1X1
+    result = make_project(files=files).build()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        try:
+            page.goto(result.path("blog.html").resolve().as_uri(), wait_until="load")
+            image = page.evaluate(
+                """() => {
+                  const el = document.querySelector(
+                    '.maatlog-post-card-lead .maatlog-post-card-image'
+                  );
+                  if (!el) return null;
+                  const style = getComputedStyle(el);
+                  return {
+                    ratio: style.aspectRatio,
+                    fit: style.objectFit,
+                  };
+                }"""
+            )
+            assert image is not None
+            assert image["ratio"] in {"4 / 3", "1.33333"}, image
+            assert image["fit"] == "cover", image
+        finally:
+            page.close()
+            browser.close()
+
+
+@pytest.mark.browser
+def test_long_titles_do_not_overflow_on_mobile(make_project: ProjectFactory) -> None:
+    files = _n_posts(
+        3,
+        extra={
+            "post3.md": """---
+maatlog-post: true
+maatlog-slug: post3
+maatlog-published-at: 2026-07-03T09:00:00Z
+---
+# 日本語のとても長い見出しでカードから本文がはみ出さないことを確認するためのタイトル
+
+Body.
+""",
+            "post2.md": """---
+maatlog-post: true
+maatlog-slug: post2
+maatlog-published-at: 2026-07-02T09:00:00Z
+---
+# SupercalifragilisticexpialidociousUnusuallyLongEnglishTitleWithoutSpaces
+
+Body.
+""",
+        },
+    )
+    result = make_project(files=files).build()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        try:
+            page.goto(result.path("blog.html").resolve().as_uri(), wait_until="load")
+            metrics = page.evaluate(
+                """() => {
+                  const titles = Array.from(
+                    document.querySelectorAll('.maatlog-post-card-title')
+                  );
+                  return {
+                    overflow: document.documentElement.scrollWidth
+                      - document.documentElement.clientWidth,
+                    nowrap: titles.map((el) => getComputedStyle(el).whiteSpace),
+                  };
+                }"""
+            )
+            assert metrics["overflow"] == 0, metrics
+            assert all(value != "nowrap" for value in metrics["nowrap"]), metrics
+        finally:
+            page.close()
+            browser.close()
+
+
+@pytest.mark.browser
+def test_non_home_archive_is_not_capped_at_three_columns(
+    make_project: ProjectFactory,
+) -> None:
+    result = make_project(
+        files=_home_files(NINE_POST_PROJECT),
+        config={"maatlog_home_docname": "home"},
+    ).build()
+    html = result.path("blog.html").read_text(encoding="utf-8")
+    assert 'data-maatlog-component="latest"' not in html
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1920, "height": 1080})
+        try:
+            page.goto(result.path("blog.html").resolve().as_uri(), wait_until="load")
+            grid = _card_row_metrics(page, ".maatlog-post-grid")
+            assert grid["count"] == 9, grid
+            assert _first_row_column_count(grid) != 3, grid
+        finally:
+            page.close()
+            browser.close()
+
+
 def _home_files(posts: dict[str, str]) -> dict[str, str]:
     return {
         **posts,
