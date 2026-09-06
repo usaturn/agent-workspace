@@ -106,7 +106,9 @@ def test_lead_card_exposes_variant_classes_and_home_order() -> None:
         "maatlog-post-card-authors",
     ]
     assert article.select_one(".maatlog-post-card-eyebrow .maatlog-post-card-categories") is not None
-    assert article.select_one("img.maatlog-post-card-image")["alt"] == ""
+    image = article.select_one("img.maatlog-post-card-image")
+    assert image is not None
+    assert image["alt"] == ""
     assert article.select_one("h1") is None
     title_links = article.select("h2.maatlog-post-card-title a")
     assert len(title_links) == 1
@@ -175,7 +177,9 @@ def test_split_vars_render_featured_then_latest_without_reading_cards() -> None:
     assert latest_slugs == ["p2"]
     assert soup.select_one('.maatlog-post-featured[data-maatlog-component="featured"]') is not None
     assert soup.select_one('.maatlog-post-grid[data-maatlog-component="latest"]') is not None
-    assert soup.select_one("h2.maatlog-post-list-heading").text.strip() == "Latest articles"
+    heading = soup.select_one("h2.maatlog-post-list-heading")
+    assert heading is not None
+    assert heading.text.strip() == "Latest articles"
     variants = [tag["data-maatlog-card-variant"] for tag in soup.select(".maatlog-post-card")]
     assert variants == ["lead", "secondary", "secondary", "latest"]
 
@@ -205,7 +209,9 @@ def test_legacy_featured_count_path_still_slices_cards() -> None:
     cards = tuple(make_card(f"p{i}") for i in range(4))
     soup = render_grid(cards=cards, featured_count=3)
     assert len(soup.select(".maatlog-post-featured .maatlog-post-card")) == 3
-    assert soup.select_one("h2.maatlog-post-list-heading").text.strip() == "Older posts"
+    older_heading = soup.select_one("h2.maatlog-post-list-heading")
+    assert older_heading is not None
+    assert older_heading.text.strip() == "Older posts"
     assert soup.select(".maatlog-post-featured .maatlog-post-card")[0]["data-maatlog-card-variant"] == "featured"
 
 
@@ -246,21 +252,27 @@ def test_dedicated_home_reads_featured_and_latest_keys(make_project: ProjectFact
     assert "maatlog-post-card-secondary" in featured[1]["class"]
     assert featured[0]["data-maatlog-card-variant"] == "lead"
     assert latest[0]["data-maatlog-card-variant"] == "latest"
-    assert home.select_one("h2.maatlog-post-list-heading").text.strip() == "Latest articles"
+    latest_heading = home.select_one("h2.maatlog-post-list-heading")
+    assert latest_heading is not None
+    assert latest_heading.text.strip() == "Latest articles"
     html = str(home)
     assert html.index("Example Blog") < html.index("maatlog-post-featured")
     assert html.index("Welcome to the blog.") < html.index("maatlog-post-featured")
     assert html.index("maatlog-home-intro") < html.index("maatlog-post-featured")
     assert home.select_one("h1.maatlog-hero-title") is not None
     assert home.select_one(".maatlog-post-featured h1") is None
-    assert home.select_one(".maatlog-home-archive-link")["href"] == "blog.html"
+    archive_link = home.select_one(".maatlog-home-archive-link")
+    assert archive_link is not None
+    assert archive_link["href"] == "blog.html"
 
 
 def test_archive_home_uses_latest_articles_heading(make_project: ProjectFactory) -> None:
     files = {name: body for name, body in HOME_FILES.items() if name != "index.rst"}
     result = make_project(files=files, config={"project": "Example Blog"}).build()
     page = BeautifulSoup(result.html("blog.html").text, "html.parser")
-    assert page.select_one("h2.maatlog-post-list-heading").text.strip() == "Latest articles"
+    archive_heading = page.select_one("h2.maatlog-post-list-heading")
+    assert archive_heading is not None
+    assert archive_heading.text.strip() == "Latest articles"
     assert "maatlog-post-card-lead" in page.select(".maatlog-post-featured .maatlog-post-card")[0]["class"]
     tag_page = BeautifulSoup(result.html("blog/tag/sphinx.html").text, "html.parser")
     assert tag_page.select_one(".maatlog-post-featured") is None
