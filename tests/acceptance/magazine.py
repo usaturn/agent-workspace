@@ -78,7 +78,7 @@ def card_boxes(page: Page, selector: str = ".maatlog-post-card") -> list[CardBox
               const title = element.querySelector('.maatlog-post-card-title');
               return {
                 slug: element.dataset.slug ?? '',
-                variant: element.classList.contains('maatlog-post-card-featured') ? 'featured' : '',
+                variant: element.dataset.maatlogCardVariant ?? '',
                 top: Math.round(rect.top + window.scrollY),
                 left: Math.round(rect.left + window.scrollX),
                 width: Math.round(rect.width),
@@ -109,3 +109,47 @@ def row_widths(boxes: Sequence[CardBox], tolerance: int = 4) -> list[int]:
             continue
         rows.append([box])
     return [len(row) for row in rows]
+
+
+FEATURED_VARIANTS: tuple[str, str, str] = ("lead", "secondary", "secondary")
+LATEST_VARIANT = "latest"
+PALETTES: tuple[str | None, ...] = (None, "github", "neon", "nord", "solarized")
+LATEST_COLUMNS_EXACT: dict[int, int] = {1280: 2, 768: 1, 390: 1}
+LATEST_COLUMNS_MIN: dict[int, int] = {3840: 3, 2560: 3, 1920: 3}
+
+
+def featured_boxes(boxes: Sequence[CardBox]) -> list[CardBox]:
+    """Featured（lead / secondary）のカードを DOM 順で返す。"""
+    return [box for box in boxes if box["variant"] in {"lead", "secondary"}]
+
+
+def latest_boxes(boxes: Sequence[CardBox]) -> list[CardBox]:
+    """Latest のカードを DOM 順で返す。"""
+    return [box for box in boxes if box["variant"] == LATEST_VARIANT]
+
+
+def featured_is_one_plus_two(boxes: Sequence[CardBox], *, tolerance: int = 8) -> bool:
+    """Wide の 1+2 bento（lead が左 2 行、secondary が右に 2 段）。"""
+    if len(boxes) != 3:
+        return False
+    lead, first, second = boxes
+    if lead["left"] + lead["width"] > first["left"] + tolerance:
+        return False
+    if abs(first["left"] - second["left"]) > tolerance:
+        return False
+    if abs(lead["top"] - first["top"]) > tolerance:
+        return False
+    if second["top"] <= first["top"]:
+        return False
+    return lead["height"] > first["height"]
+
+
+def featured_is_stacked(boxes: Sequence[CardBox], *, tolerance: int = 8) -> bool:
+    """Narrow の 1 列スタック。"""
+    if len(boxes) != 3:
+        return False
+    lefts = [box["left"] for box in boxes]
+    if max(lefts) - min(lefts) > tolerance:
+        return False
+    tops = [box["top"] for box in boxes]
+    return tops == sorted(tops)
