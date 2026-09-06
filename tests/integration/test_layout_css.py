@@ -884,6 +884,17 @@ def test_default_latest_cards_use_an_auto_fill_grid(make_project: ProjectFactory
     assert "repeat(auto-fill,minmax(17rem,1fr))" in _compact(rule)
 
 
+def test_home_latest_grid_uses_wider_tracks_than_archive(
+    make_project: ProjectFactory,
+) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    home = _css_rule(css, '[data-maatlog-component="latest"]')
+
+    assert "repeat(auto-fill,minmax(20rem,1fr))" in _compact(home)
+    archive = _css_rule(css, ".maatlog-post-grid")
+    assert "repeat(auto-fill,minmax(17rem,1fr))" in _compact(archive)
+
+
 def test_default_grid_cards_drop_their_stacking_margin(make_project: ProjectFactory) -> None:
     # グリッドの gap とカードの margin-bottom が二重にかかると行間が広がる。
     css = _stylesheet(make_project, "maatlog-default")
@@ -916,6 +927,32 @@ def test_medium_breakpoint_collapses_the_bento(make_project: ProjectFactory) -> 
         block, ".maatlog-post-featured .maatlog-post-card:first-child:nth-last-child(3)"
     )
     assert "repeat(auto-fill,minmax(15rem,1fr))" in _compact(_css_rule(block, ".maatlog-post-grid"))
+
+
+def test_medium_breakpoint_puts_home_latest_on_two_columns(
+    make_project: ProjectFactory,
+) -> None:
+    block = _media_block_containing(
+        _stylesheet(make_project, "maatlog-default"),
+        "width <= 64rem",
+        '[data-maatlog-component="latest"]',
+    )
+    home = _css_rule(block, '[data-maatlog-component="latest"]')
+    archive = _css_rule(block, ".maatlog-post-grid")
+
+    assert "repeat(2,minmax(0,1fr))" in _compact(home)
+    assert "repeat(auto-fill,minmax(15rem,1fr))" in _compact(archive)
+
+
+def test_narrow_breakpoint_collapses_home_latest_to_one_column(
+    make_project: ProjectFactory,
+) -> None:
+    block = _media_block_containing(
+        _stylesheet(make_project, "maatlog-default"),
+        "width <= 48rem",
+        ".maatlog-post-grid",
+    )
+    assert "grid-template-columns: minmax(0, 1fr);" in _normalise(block)
 
 
 def test_narrow_breakpoint_collapses_featured_and_grid(make_project: ProjectFactory) -> None:

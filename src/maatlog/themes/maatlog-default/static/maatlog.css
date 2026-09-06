@@ -790,6 +790,14 @@ section.maatlog-profile {
   margin-bottom: var(--maatlog-space-lg, 2rem);
 }
 
+/* Home Latest uses wider tracks so 1920px lands on three columns and
+   1280px on two. The archive grid above keeps its 17rem tracks. */
+.maatlog-layout-page-home .maatlog-post-grid,
+.maatlog-post-featured ~ .maatlog-post-grid,
+[data-maatlog-component="latest"] {
+  grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
+}
+
 .maatlog-post-featured .maatlog-post-card,
 .maatlog-post-grid .maatlog-post-card {
   margin-bottom: 0;
@@ -938,6 +946,13 @@ img {
 
   .maatlog-post-featured,
   .maatlog-post-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Home 接頭辞は付けない。 narrow ブロック判定ヘルパーが layout 文字列を
+     含む最初のブロックを返すため、無関係な語をここに置かない。 */
+  .maatlog-post-featured ~ .maatlog-post-grid,
+  [data-maatlog-component="latest"] {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -1534,6 +1549,12 @@ img {
 
   .maatlog-post-grid {
     grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  }
+
+  .maatlog-layout-page-home .maatlog-post-grid,
+  .maatlog-post-featured ~ .maatlog-post-grid,
+  [data-maatlog-component="latest"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .maatlog-post-featured .maatlog-post-card:first-child:nth-last-child(3) {
