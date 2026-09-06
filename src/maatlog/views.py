@@ -522,6 +522,7 @@ def home_context(
     hands the reader on to the archive root via ``site.archive_url``. Archive
     projection (:func:`project_archives`) is deliberately not used.
     """
+
     def _to_card(item: Post) -> PostCardView:
         return post_card_view(
             item,
