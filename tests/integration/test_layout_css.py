@@ -947,12 +947,19 @@ def test_medium_breakpoint_puts_home_latest_on_two_columns(
 def test_narrow_breakpoint_collapses_home_latest_to_one_column(
     make_project: ProjectFactory,
 ) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
     block = _media_block_containing(
-        _stylesheet(make_project, "maatlog-default"),
+        css,
         "width <= 48rem",
-        ".maatlog-post-grid",
+        '[data-maatlog-component="latest"]',
     )
-    assert "grid-template-columns: minmax(0, 1fr);" in _normalise(block)
+    rule = _css_rule(block, '[data-maatlog-component="latest"]')
+    assert "grid-template-columns: minmax(0, 1fr);" in _normalise(rule)
+    # 64rem の Home 2 列より後ろに narrow 1 列が来ること。
+    # 同 specificity では後の宣言が勝つため、順序が逆だと 48rem 幅で 2 列になる。
+    home_rules = _css_rules(css, '[data-maatlog-component="latest"]')
+    assert "minmax(0,1fr)" in _compact(home_rules[-1])
+    assert "repeat(2,minmax(0,1fr))" in _compact(home_rules[-2])
 
 
 def test_narrow_breakpoint_collapses_featured_and_grid(make_project: ProjectFactory) -> None:
