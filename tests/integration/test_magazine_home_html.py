@@ -159,3 +159,51 @@ def test_home_card_escapes_untrusted_title_and_slug() -> None:
     html = str(render_card(card=card, card_variant="latest", card_anchor=card.slug))
     assert "<script>" not in html
     assert "Title&lt;script&gt;x&lt;/script&gt;" in html
+
+
+def test_split_vars_render_featured_then_latest_without_reading_cards() -> None:
+    featured = (make_card("old"), make_card("p0"), make_card("p1"))
+    latest = (make_card("p2"),)
+    soup = render_grid(
+        featured_cards=featured,
+        latest_cards=latest,
+        latest_heading="Latest articles",
+    )
+    featured_slugs = [tag["data-slug"] for tag in soup.select(".maatlog-post-featured .maatlog-post-card")]
+    latest_slugs = [tag["data-slug"] for tag in soup.select(".maatlog-post-grid .maatlog-post-card")]
+    assert featured_slugs == ["old", "p0", "p1"]
+    assert latest_slugs == ["p2"]
+    assert soup.select_one('.maatlog-post-featured[data-maatlog-component="featured"]') is not None
+    assert soup.select_one('.maatlog-post-grid[data-maatlog-component="latest"]') is not None
+    assert soup.select_one("h2.maatlog-post-list-heading").text.strip() == "Latest articles"
+    variants = [tag["data-maatlog-card-variant"] for tag in soup.select(".maatlog-post-card")]
+    assert variants == ["lead", "secondary", "secondary", "latest"]
+
+
+def test_split_vars_omit_featured_or_heading_when_empty() -> None:
+    only_latest = render_grid(featured_cards=(), latest_cards=(make_card("p0"),), latest_heading="Latest articles")
+    assert only_latest.select_one(".maatlog-post-featured") is None
+    assert only_latest.select_one("h2.maatlog-post-list-heading") is not None
+    only_featured = render_grid(featured_cards=(make_card("p0"),), latest_cards=(), latest_heading="Latest articles")
+    assert only_featured.select_one(".maatlog-post-featured") is not None
+    assert only_featured.select_one("h2.maatlog-post-list-heading") is None
+    assert only_featured.select_one(".maatlog-post-grid") is None
+    empty = render_grid(featured_cards=(), latest_cards=())
+    assert empty.select_one(".maatlog-archive-empty") is not None
+
+
+def test_cards_only_path_does_not_look_like_home_latest() -> None:
+    soup = render_grid(cards=(make_card("a"), make_card("b")))
+    assert soup.select_one(".maatlog-post-featured") is None
+    assert soup.select_one("h2.maatlog-post-list-heading") is None
+    assert soup.select_one('.maatlog-post-grid[data-maatlog-component="latest"]') is None
+    assert soup.select_one("[data-maatlog-card-variant]") is None
+    assert len(soup.select(".maatlog-post-grid .maatlog-post-card")) == 2
+
+
+def test_legacy_featured_count_path_still_slices_cards() -> None:
+    cards = tuple(make_card(f"p{i}") for i in range(4))
+    soup = render_grid(cards=cards, featured_count=3)
+    assert len(soup.select(".maatlog-post-featured .maatlog-post-card")) == 3
+    assert soup.select_one("h2.maatlog-post-list-heading").text.strip() == "Older posts"
+    assert soup.select(".maatlog-post-featured .maatlog-post-card")[0]["data-maatlog-card-variant"] == "featured"
