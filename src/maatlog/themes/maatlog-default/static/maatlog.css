@@ -398,6 +398,9 @@ section.maatlog-profile {
     div[class*="highlight-"]
   ) {
   max-width: min(100%, var(--maatlog-content-width, 42rem));
+
+  /* 外形比較のため border-box。list/quote の padding を含めて本文幅に揃える。 */
+  box-sizing: border-box;
 }
 
 /* An explicit scale: basic.css leaves h2 and h3 nearly the same size. */
