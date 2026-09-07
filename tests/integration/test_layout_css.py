@@ -484,7 +484,10 @@ def test_default_post_body_fills_main_but_caps_prose_line_length(
     assert "width: 100%;" in container
     assert "max-width: none;" in container
     assert page.select_one(".maatlog-post-body section p") is not None
-    assert ".maatlog-post-body :is(" not in css
+    # Old width-capping descendant selectors are gone. Headerlink
+    # `.maatlog-post-body :is(h2, h3, h4)` rules set no width, and the
+    # post-list `:is(p, ul, ol, dl)` exception keeps `max-width: none`.
+    assert ":is(p, ul, ol, dl, blockquote)" not in css
 
     block = _reading_width_block(css)
     assert ".maatlog-post-body" in block
