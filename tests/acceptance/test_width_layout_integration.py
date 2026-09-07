@@ -18,6 +18,7 @@ from acceptance.width_contract import (
     REFERENCE_BOX_NORMAL,
     REFERENCE_BOX_POST,
     WRAPPER_SELECTOR,
+    document_overflow,
     measure_edges,
     measure_reference_box,
 )
@@ -277,6 +278,143 @@ def test_nested_percent_survives_main_cap(width_contract_site: AcceptanceSite) -
             assert widths["outer"] is not None and widths["inner"] is not None
             assert widths["inner"] > round(widths["outer"] * 0.9) + EDGE_TOLERANCE_PX, widths
             assert metrics["overflow"] <= OVERFLOW_TOLERANCE_PX, metrics
+        finally:
+            page.close()
+            browser.close()
+
+
+@pytest.mark.browser
+def test_wide_components_keep_main_width_under_narrow_content_setting(
+    site: AcceptanceSite, magazine_site: AcceptanceSite
+) -> None:
+    """T4（C3×C5、AC5）: 狭い content width 設定下でも hero / card grid /
+    magazine は main 幅を使い続ける（content width に一律縮小しない）。
+    """
+    result = site.build(
+        "html",
+        theme="maatlog-default",
+        config_overrides={"maatlog_content_width": "90%"},
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1920, "height": 1080})
+        try:
+            # hero（maattop）: 本文より広く、main 内
+            page.goto(result.path("posts/hero-post.html").resolve().as_uri(), wait_until="load")
+            hero = measure_edges(page, ".maatlog-post-top-image")
+            prose = measure_edges(page, f"{REFERENCE_BOX_POST} section > p")
+            main = measure_edges(page, ".maatlog-layout-main")
+            assert hero and prose and main, "hero-post の構造確認（Spec R3 contingency 対象）"
+            assert hero["width"] > prose["width"] + EDGE_TOLERANCE_PX, (hero, prose)
+            # content width（90%）に縮められていない判別: hero > main 幅の 90%
+            assert hero["width"] > round(main["width"] * 0.9) + EDGE_TOLERANCE_PX, (hero, main)
+            _inside(hero, main)
+            assert document_overflow(page) <= OVERFLOW_TOLERANCE_PX
+
+            # home の card grid: 縮小されず main 内
+            page.goto(result.path("index.html").resolve().as_uri(), wait_until="load")
+            grid = measure_edges(page, ".maatlog-post-grid, .maatlog-post-list")
+            main = measure_edges(page, ".maatlog-layout-main")
+            assert grid and main
+            assert grid["width"] > round(main["width"] * 0.9) + EDGE_TOLERANCE_PX, (grid, main)
+            assert grid["width"] <= main["width"] + EDGE_TOLERANCE_PX, (grid, main)
+            assert document_overflow(page) <= OVERFLOW_TOLERANCE_PX
+
+            # archive: main 内・overflow なし（回帰）
+            page.goto(result.path("blog.html").resolve().as_uri(), wait_until="load")
+            archive = measure_edges(page, ".maatlog-archive")
+            main = measure_edges(page, ".maatlog-layout-main")
+            assert archive and main
+            assert archive["width"] <= main["width"] + EDGE_TOLERANCE_PX, (archive, main)
+            assert document_overflow(page) <= OVERFLOW_TOLERANCE_PX
+
+            # magazine home × 90% 設定: 内部列構成を縮めない・overflow なし
+            mresult = magazine_site.build(
+                "html",
+                theme="maatlog-default",
+                config_overrides={"maatlog_content_width": "90%"},
+            )
+            page.goto(mresult.path("index.html").resolve().as_uri(), wait_until="load")
+            metrics = _shell_metrics(page)
+            assert metrics["mainWidth"] <= metrics["mainCap"] + EDGE_TOLERANCE_PX, metrics
+            assert metrics["overflow"] <= OVERFLOW_TOLERANCE_PX, metrics
+        finally:
+            page.close()
+            browser.close()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(("width", "height"), [(1920, 1080), (3840, 2160)])
+def test_table_rule_continuity_inside_centered_capped_shell(
+    width_contract_site: AcceptanceSite, width: int, height: int
+) -> None:
+    """T6（AC1/AC6）: 中央寄せ capped shell の中でも罫線が表の右端まで連続し、
+    幅広表は wrapper 内スクロールの右端まで罫線が連続する。実画面の
+    スクリーンショットは補助証拠（合否は数値 assertion が正本）。
+    """
+    result = width_contract_site.build("html", theme="maatlog-default")
+    EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": height})
+        try:
+            page.goto(result.path(TABLES_PAGE).resolve().as_uri(), wait_until="load")
+            page.screenshot(path=str(EVIDENCE_DIR / f"tables-{width}-top.png"))
+
+            # 短い表（最初の wrapper の表）: 最終列セル右端 == 表右端、表幅 == wrapper 幅
+            short = page.evaluate(
+                """() => {
+                  const table = document.querySelector(
+                    '.maatlog-layout-page-normal .body section > .maatlog-table-wrapper table.docutils'
+                  );
+                  if (!table) return null;
+                  const last = table.querySelector('thead th:last-child, tbody tr td:last-child');
+                  const tableBox = table.getBoundingClientRect();
+                  const cellBox = last.getBoundingClientRect();
+                  return {
+                    tableRight: Math.round(tableBox.right),
+                    cellRight: Math.round(cellBox.right),
+                    tableWidth: Math.round(tableBox.width),
+                    wrapperWidth: Math.round(table.parentElement.getBoundingClientRect().width),
+                  };
+                }"""
+            )
+            assert short is not None
+            assert abs(short["cellRight"] - short["tableRight"]) <= EDGE_TOLERANCE_PX, short
+            assert abs(short["tableWidth"] - short["wrapperWidth"]) <= EDGE_TOLERANCE_PX, short
+
+            # 幅広表（16 列・nowrap。fixture 設計上全 CONTRACT_VIEWPORTS でスクロール発生）:
+            # 右端までスクロールした後も最終列セル右端 == 表右端 == wrapper 右端付近
+            wide = page.evaluate(
+                """() => {
+                  const wrappers = [...document.querySelectorAll('.maatlog-table-wrapper')];
+                  const target = wrappers.find((w) => w.scrollWidth > w.clientWidth + 1);
+                  if (!target) return null;
+                  target.scrollLeft = target.scrollWidth;
+                  const table = target.querySelector('table.docutils');
+                  const last = table.querySelector('thead th:last-child, tbody tr td:last-child');
+                  const tableBox = table.getBoundingClientRect();
+                  const wrapperBox = target.getBoundingClientRect();
+                  return {
+                    scrolled: target.scrollLeft > 0,
+                    tableRight: Math.round(tableBox.right),
+                    cellRight: Math.round(last.getBoundingClientRect().right),
+                    wrapperRight: Math.round(wrapperBox.right),
+                  };
+                }"""
+            )
+            assert wide is not None, "16 列の幅広表は全 viewport でスクロールする fixture 設計"
+            assert wide["scrolled"] is True, wide
+            assert abs(wide["cellRight"] - wide["tableRight"]) <= EDGE_TOLERANCE_PX, wide
+            assert abs(wide["tableRight"] - wide["wrapperRight"]) <= EDGE_TOLERANCE_PX, wide
+            page.screenshot(path=str(EVIDENCE_DIR / f"tables-{width}-wide-scrolled.png"))
+
+            # 表 wrapper は capped main の内側
+            main = measure_edges(page, ".maatlog-layout-main")
+            wrapper = measure_edges(page, WRAPPER_SELECTOR)
+            assert main and wrapper
+            _inside(wrapper, main)
+            assert document_overflow(page) <= OVERFLOW_TOLERANCE_PX
         finally:
             page.close()
             browser.close()
