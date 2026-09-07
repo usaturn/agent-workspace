@@ -25,10 +25,6 @@ from acceptance.width_contract import (
 )
 from playwright.sync_api import sync_playwright
 
-# 注: import は各 Task が実際に使う名前だけを段階的に追加する（ruff F401 対策）。
-# Task 2 で REFERENCE_BOX_NORMAL / measure_reference_box / ProjectFactory、
-# Task 4 で CONTRACT_VIEWPORTS を追加する。
-
 if TYPE_CHECKING:
     from acceptance.conftest import AcceptanceSite, ProjectFactory
     from acceptance.width_contract import ElementEdges
