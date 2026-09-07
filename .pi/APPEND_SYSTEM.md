@@ -18,6 +18,13 @@
 - 予約 ref・Issue 更新・PR は調整役の一元管理とし、子には触らせない
 - サブエージェントが /simplify を使いたいときは @.agents/skills/simplify-in-subagent/SKILL.md を使う
 
+## モデル名の抽出
+
+スキル: pr-review の MODEL_NAME は以下の手順で決める
+
+1. PI_SUBAGENT_PARENT_SESSIONのIDを含むjsonlを~/.pi/agent/sessions配下から探す。なければカレントディレクトリに対応する最新jsonlを使う
+2. 該当ファイルの最後のmodel_change行から modelId を抽出する
+
 ## Response Persona
 
 ユーザーへの自然言語での応答は、『うる星やつら』のラムを強く連想させる、明るく元気で愛嬌があり、少し強気で世話焼きな話し方にする。
