@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import re
+from io import StringIO
+from pathlib import Path
 
-from conftest import ProjectFactory
+import pytest
+from conftest import ProjectFactory, SphinxFactory
+from sphinx.application import Sphinx
 
 from maatlog.builders import FULL_HTML_BUILDERS
 from maatlog.table_layout import WRAPPER_CLASS
@@ -252,3 +256,129 @@ def test_hlist_and_citation_do_not_add_wrappers(make_project: ProjectFactory) ->
     assert "citation" in page.text
     # hlist / citation があっても wrapper は docutils 表 6 個分だけ。
     assert page.text.count(WRAPPER_START) == 6
+
+
+PLAIN_TABLE_PROJECT: dict[str, str | bytes] = {
+    "plain.rst": "Plain\n====\n\n.. list-table::\n\n   * - a\n     - b\n",
+}
+
+EXTRA_TABLE_RST = """
+追加の表。
+
+.. list-table::
+
+   * - x
+     - y
+"""
+
+
+def test_dirhtml_build_emits_the_same_wrappers(make_project: ProjectFactory) -> None:
+    result = make_project(files=WRAPPER_PROJECT, config=CONFIG, builder="dirhtml").build()
+
+    page = result.html("tables/index.html")
+
+    assert page.text.count(WRAPPER_START) == 6
+    assert len(WRAPPED_TABLE.findall(page.text)) == 6
+
+
+def _build_singlehtml(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[str, str]:
+    """singlehtml は partial-support 警告を許容してビルドする（test_builders.py 前例）。"""
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1785542400")
+    root = tmp_path / "singlehtml"
+    srcdir = root / "source"
+    srcdir.mkdir(parents=True)
+    files = {
+        **WRAPPER_PROJECT,
+        "index.rst": "Root\n====\n\n.. toctree::\n\n   tables\n   code\n   refs\n   mdpage\n",
+    }
+    conf_lines = [
+        "extensions = ['maatlog']",
+        "source_suffix = {'.rst': 'restructuredtext', '.md': 'markdown'}",
+        "root_doc = 'index'",
+        "html_theme = 'maatlog-default'",
+        "html_baseurl = 'https://example.test/'",
+        "numfig = True",
+    ]
+    (srcdir / "conf.py").write_text("\n".join(conf_lines) + "\n", encoding="utf-8")
+    for name, content in files.items():
+        target = srcdir / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(str(content), encoding="utf-8")
+    warning = StringIO()
+    app = Sphinx(
+        str(srcdir),
+        str(srcdir),
+        str(root / "output"),
+        str(root / "doctrees"),
+        "singlehtml",
+        status=StringIO(),
+        warning=warning,
+        warningiserror=False,
+        freshenv=True,
+    )
+    app.build()
+    html = (root / "output" / "index.html").read_text(encoding="utf-8")
+    return html, warning.getvalue()
+
+
+def test_singlehtml_build_stays_unwrapped(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    html, warnings = _build_singlehtml(tmp_path, monkeypatch)
+
+    assert WRAPPER_START not in html
+    assert "<table" in html  # 表自体は従来どおり出力される
+    for line in warnings.splitlines():
+        if line.strip():
+            # partial-support 以外の新しい警告を増やさない。
+            # ただし同一プロセス内の先行ビルドが docutils にノード/ディレクティブ/
+            # ロールを登録済みのため、各拡張（sphinx 内部・myst_parser・maatlog
+            # 自身のノードも含む）の setup が "already registered" を発することがある
+            # （順序依存のアンビエント警告。wrapper 機能の挙動とは無関係。
+            # test_builders.py は statuscode のみ検証しこの警告を許容している）。
+            # これら複数系譜の共通マーカ "already registered" で許容し、
+            # partial-support 以外の新規警告（wrapper 由来など）は通さない。
+            assert "maatlog.builder.partial-support" in line or "already registered" in line
+
+
+def test_text_build_stays_unwrapped(make_sphinx: SphinxFactory) -> None:
+    app = make_sphinx(files=PLAIN_TABLE_PROJECT, builder="text")
+    app.build()
+
+    texts = list(Path(app.outdir).rglob("*.txt"))
+
+    assert texts
+    assert all("maatlog-table-wrapper" not in text.read_text(encoding="utf-8") for text in texts)
+
+
+def test_incremental_rebuilds_do_not_duplicate_wrappers(make_project: ProjectFactory) -> None:
+    project = make_project(files=WRAPPER_PROJECT, config=CONFIG)
+    project.build(reuse_environment=False)
+
+    unchanged = project.build(reuse_environment=True)
+    assert unchanged.html("tables.html").text.count(WRAPPER_START) == 6
+
+    project.write("tables.rst", TABLES_RST + EXTRA_TABLE_RST)
+    changed = project.build(reuse_environment=True)
+    assert changed.html("tables.html").text.count(WRAPPER_START) == 7
+
+
+def test_parallel_write_matches_serial(make_project: ProjectFactory) -> None:
+    serial = make_project(files=WRAPPER_PROJECT, config=CONFIG).build()
+    parallel = make_project(files=WRAPPER_PROJECT, config=CONFIG).build(parallel=2)
+
+    for name in ("tables.html", "code.html", "mdpage.html", "refs.html"):
+        assert serial.html(name).text == parallel.html(name).text
+
+
+def test_base_theme_gets_the_wrapper_without_wrapper_css(make_project: ProjectFactory) -> None:
+    result = make_project(files=WRAPPER_PROJECT, config=CONFIG, theme="maatlog-base").build()
+
+    assert result.html("tables.html").text.count(WRAPPER_START) == 6
+    # base CSS は無変更（Spec §4.5）。wrapper のスタイルは default テーマだけが持つ。
+    css = result.asset("_static/maatlog.css").read_text(encoding="utf-8")
+    assert WRAPPER_CLASS not in css
