@@ -42,8 +42,6 @@ def _overflow(page: Page) -> int:
     )
 
 
-
-
 def test_profile_page_embeds_the_about_document(site: AcceptanceSite) -> None:
     result = site.build("html", theme="maatlog-default")
 
