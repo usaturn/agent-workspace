@@ -1353,7 +1353,8 @@ img {
 }
 
 /* 表の横スクロールは wrapper が担う（Theme API 1.21、Issue 203）。
-   reading-width セレクタが content-width を上書きする。スクロールは wrapper。 */
+   reading-width セレクタが content-width を上書きする。スクロールは wrapper。
+   包まれない表（singlehtml 等の部分対応 builder）は 1.19 相当の自己スクロール。 */
 .maatlog-layout-main .maatlog-table-wrapper {
   max-width: 100%;
   overflow-x: auto;
@@ -1365,16 +1366,27 @@ img {
   border-radius: var(--maatlog-radius-sm);
 }
 
-/* 通常表は table 本来のレイアウトを保ち、横スクロールは .maatlog-table-wrapper
-   が担う。短表は min-width: 100% で wrapper を満たし、幅広表は max-content
-   の実幅で wrapper 内だけスクロールする。 */
+/* 包まれない table.docutils は自身がスクロール容器になる。display: block が
+   overflow を有効にする。完全 HTML では直後の子セレクタがこれを上書きする。 */
 .maatlog-layout-main table.docutils {
-  width: max-content;
-  min-width: 100%;
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
   border: 1px solid var(--maatlog-color-border, #e2e8f0);
   border-radius: var(--maatlog-radius-md, 0.75rem);
   font-size: 0.92rem;
+}
+
+/* 通常表は table 本来のレイアウトを保ち、横スクロールは .maatlog-table-wrapper
+   が担う。短表は min-width: 100% で wrapper を満たし、幅広表は max-content
+   の実幅で wrapper 内だけスクロールする。 */
+.maatlog-layout-main .maatlog-table-wrapper > table.docutils {
+  display: table;
+  width: max-content;
+  min-width: 100%;
+  max-width: none;
+  overflow-x: visible;
 }
 
 .maatlog-layout-main table.docutils th,

@@ -1169,13 +1169,20 @@ def test_article_container_rules_are_scoped_by_element(make_project: ProjectFact
 
 def test_default_tables_scroll_inside_the_wrapper(make_project: ProjectFactory) -> None:
     css = _stylesheet(make_project, "maatlog-default")
+    wrapped_selector = ".maatlog-layout-main .maatlog-table-wrapper > table.docutils {"
+    assert wrapped_selector in css
     table = _css_rule(css, ".maatlog-layout-main table.docutils")
+    wrapped = _css_rule(css, ".maatlog-layout-main .maatlog-table-wrapper > table.docutils")
     wrapper = _css_rule(css, ".maatlog-layout-main .maatlog-table-wrapper")
 
-    assert "display: block" not in table
-    assert "overflow-x: auto" not in table
-    assert "min-width: 100%" in table
-    assert "width: max-content" in table
+    assert "display: block" in table
+    assert "max-width: 100%" in table
+    assert "overflow-x: auto" in table
+    assert "width: max-content" not in table
+    assert "min-width: 100%" not in table
+    assert "display: table" in wrapped
+    assert "width: max-content" in wrapped
+    assert "min-width: 100%" in wrapped
     assert "overflow-x: auto" in wrapper
 
 

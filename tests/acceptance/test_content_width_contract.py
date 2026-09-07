@@ -268,6 +268,48 @@ def test_wide_table_scrolls_inside_the_wrapper(
 
 
 @pytest.mark.browser
+def test_singlehtml_wide_table_scrolls_without_widening_the_page(
+    width_contract_site: AcceptanceSite,
+) -> None:
+    # singlehtml は wrapper を出さない（Theme API 1.19）。裸の table.docutils が
+    # 自己スクロールし、document を横に広げないこと。
+    result = width_contract_site.build(
+        "singlehtml",
+        theme="maatlog-default",
+        warningiserror=False,
+    )
+    playwright = sync_playwright().start()
+    browser = playwright.chromium.launch()
+    context = browser.new_context(
+        viewport={"width": 390, "height": 844},
+        java_script_enabled=False,
+    )
+    page = context.new_page()
+    try:
+        page.goto(result.path("index.html").resolve().as_uri(), wait_until="load")
+        metrics = page.evaluate(
+            """() => {
+              const wrappers = [...document.querySelectorAll('.maatlog-table-wrapper')];
+              const tables = [...document.querySelectorAll('table.docutils')];
+              const wide = tables.find((node) => node.scrollWidth > node.clientWidth + 1);
+              return {
+                overflow: document.documentElement.scrollWidth
+                  - document.documentElement.clientWidth,
+                wrapperCount: wrappers.length,
+                tableCount: tables.length,
+                tableScrolls: wide != null,
+              };
+            }"""
+        )
+        assert metrics["tableCount"] > 0, metrics
+        assert metrics["wrapperCount"] == 0, metrics
+        assert metrics["tableScrolls"] is True, metrics
+        assert metrics["overflow"] <= OVERFLOW_TOLERANCE_PX, metrics
+    finally:
+        _close(playwright, browser, context, page)
+
+
+@pytest.mark.browser
 def test_long_code_scrolls_inside_the_outer_box(
     width_contract_site: AcceptanceSite,
 ) -> None:
