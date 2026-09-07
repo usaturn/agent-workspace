@@ -1310,6 +1310,20 @@ img {
   font-size: 1em;
 }
 
+/* 表の横スクロールは wrapper が担う（Theme API 1.19、Issue 202）。直下の
+   table.docutils の display:block 自己スクロールは Issue 203 が解除するまで残る
+   ため、この段階では wrapper が実際に溢れることはない（無害な二重コンテナ）。 */
+.maatlog-layout-main .maatlog-table-wrapper {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.maatlog-layout-main .maatlog-table-wrapper:focus-visible {
+  outline: 2px solid var(--maatlog-color-link);
+  outline-offset: 2px;
+  border-radius: var(--maatlog-radius-sm);
+}
+
 /* Sphinx emits no wrapper around ``table.docutils``, so the table itself has to
    be the scroll container. ``display: block`` is what makes overflow work here;
    the cost is that columns no longer size themselves against each other. Not

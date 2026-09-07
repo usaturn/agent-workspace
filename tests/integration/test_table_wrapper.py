@@ -382,3 +382,24 @@ def test_base_theme_gets_the_wrapper_without_wrapper_css(make_project: ProjectFa
     # base CSS は無変更（Spec §4.5）。wrapper のスタイルは default テーマだけが持つ。
     css = result.asset("_static/maatlog.css").read_text(encoding="utf-8")
     assert WRAPPER_CLASS not in css
+
+
+def _css_rule(css: str, selector: str) -> str:
+    start = css.index(f"{selector} {{")
+    return css[start : css.index("}", start) + 1]
+
+
+def test_default_stylesheet_carries_the_wrapper_baseline(make_project: ProjectFactory) -> None:
+    css = (
+        make_project(files=PLAIN_TABLE_PROJECT, theme="maatlog-default")
+        .build()
+        .asset("_static/maatlog.css")
+        .read_text(encoding="utf-8")
+    )
+
+    rule = _css_rule(css, ".maatlog-layout-main .maatlog-table-wrapper")
+    assert "max-width: 100%" in rule
+    assert "overflow-x: auto" in rule
+
+    focus = _css_rule(css, ".maatlog-layout-main .maatlog-table-wrapper:focus-visible")
+    assert "outline" in focus
