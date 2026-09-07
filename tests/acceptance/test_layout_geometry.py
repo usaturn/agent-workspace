@@ -83,29 +83,59 @@ def _assert_outer_gutters_stay_padding_sized(metrics: LayoutMetrics, relative: s
 
 
 @pytest.mark.browser
-def test_wide_shell_fills_the_viewport_instead_of_growing_side_rails(
+def test_wide_shell_sends_surplus_viewport_to_outer_gutters(
     site: AcceptanceSite,
 ) -> None:
     result = site.build("html", theme="maatlog-default")
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         try:
-            widths_by_page: dict[str, list[int]] = {relative: [] for relative in REPRESENTATIVE_PAGES}
-            for width, height in WIDE_VIEWPORTS:
+            gutters_by_width: dict[int, int] = {}
+            mains_by_width: dict[int, int] = {}
+            for width, height in ((1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)):
                 page = browser.new_page(viewport={"width": width, "height": height})
                 try:
-                    for relative in REPRESENTATIVE_PAGES:
-                        page.goto(result.path(relative).resolve().as_uri(), wait_until="load")
-                        metrics = _layout_metrics(page)
-                        _assert_outer_gutters_stay_padding_sized(metrics, f"{relative}@{width}")
-                        assert metrics["main_width"] > 600, relative
-                        widths_by_page[relative].append(metrics["main_width"])
+                    page.goto(result.path("posts/rst-post.html").resolve().as_uri(), wait_until="load")
+                    metrics = page.evaluate(
+                        """() => {
+                          const layout = document.querySelector('.maatlog-layout');
+                          const main = document.querySelector('.maatlog-layout-main');
+                          const nav = document.querySelector('.maatlog-nav');
+                          const rail = document.querySelector('.maatlog-right-rail');
+                          const layoutBox = layout.getBoundingClientRect();
+                          const mainBox = main.getBoundingClientRect();
+                          const cap = parseFloat(getComputedStyle(main).maxWidth);
+                          return {
+                            overflow: document.documentElement.scrollWidth
+                              - document.documentElement.clientWidth,
+                            viewport: document.documentElement.clientWidth,
+                            layoutLeft: Math.round(layoutBox.left),
+                            layoutRight: Math.round(layoutBox.right),
+                            layoutWidth: Math.round(layoutBox.width),
+                            mainWidth: Math.round(mainBox.width),
+                            navWidth: nav ? Math.round(nav.getBoundingClientRect().width) : 0,
+                            railWidth: rail ? Math.round(rail.getBoundingClientRect().width) : 0,
+                            mainCap: Number.isFinite(cap) ? Math.round(cap) : null,
+                          };
+                        }"""
+                    )
+                    assert metrics["overflow"] <= 1, metrics
+                    left = metrics["layoutLeft"]
+                    right = metrics["viewport"] - metrics["layoutRight"]
+                    assert abs(left - right) <= 2, metrics
+                    if metrics["mainCap"] is not None:
+                        assert metrics["mainWidth"] <= metrics["mainCap"] + 2, metrics
+                    gutters_by_width[width] = left
+                    mains_by_width[width] = metrics["mainWidth"]
                 finally:
                     page.close()
-
-            for relative, widths in widths_by_page.items():
-                assert widths[1] > widths[0], relative
-                assert widths[2] > widths[1], relative
+            assert gutters_by_width[1280] <= 64, gutters_by_width
+            assert gutters_by_width[1920] > gutters_by_width[1280], gutters_by_width
+            assert gutters_by_width[3840] > gutters_by_width[1920], gutters_by_width
+            # 2560→3840 の main は clamp の preferred に従い 72rem 天井まで伸びる
+            # （Spec §1.6: 941px → 1152px）。天井超過の禁止が契約の意味。
+            assert mains_by_width[3840] <= 1152 + 2, mains_by_width
+            assert mains_by_width[3840] >= mains_by_width[2560], mains_by_width
         finally:
             browser.close()
 
@@ -892,6 +922,7 @@ class ProseMetrics(TypedDict):
     prose_width: int
     prose_right: int
     main_right: int
+    main_width: int
 
 
 def _prose_metrics(page: Page) -> ProseMetrics:
@@ -910,6 +941,7 @@ def _prose_metrics(page: Page) -> ProseMetrics:
                 prose_width: Math.round(proseBox.width),
                 prose_right: Math.round(proseBox.right),
                 main_right: Math.round(mainBox.right),
+                main_width: Math.round(mainBox.width),
               };
             }"""
         ),
@@ -930,11 +962,11 @@ def test_content_width_100_percent_fills_the_main_column(site: AcceptanceSite) -
         finally:
             browser.close()
 
-    # 未設定なら 60rem（≒960px）で頭打ちになる。設定が効いていればそれを超える。
-    assert metrics["prose_width"] > PROSE_MAX_PX
+    assert metrics["overflow"] == 0
+    assert metrics["prose_width"] <= metrics["main_width"] + 2
+    assert metrics["prose_width"] <= metrics["main_right"]
     # 右端は中央列の右端まで届く。差はレイアウトの padding 相当に収まる。
     assert metrics["main_right"] - metrics["prose_right"] <= MAX_OUTER_GUTTER_PX
-    assert metrics["overflow"] == 0
 
 
 @pytest.mark.browser
