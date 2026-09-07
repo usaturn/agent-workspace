@@ -1187,17 +1187,23 @@ img {
   border-color: var(--maatlog-color-primary);
 }
 
-/* Wide shell: nav/TOC keep their max width; spare viewport width goes to main. */
+/* Wide shell: nav and rail keep token max width. Main is capped by
+   --maatlog-main-width; leftover viewport becomes outer gutters. */
 .maatlog-layout {
   display: grid;
+  box-sizing: border-box;
   grid-template-columns:
     minmax(0, var(--maatlog-nav-width, 15rem))
     minmax(0, 1fr);
   grid-template-areas: "nav main";
   gap: var(--maatlog-space-lg, 2rem);
   align-items: start;
-  max-width: none;
-  margin: 0;
+  width: 100%;
+  max-width: calc(
+    var(--maatlog-nav-width, 15rem) + var(--maatlog-space-lg, 2rem) + var(--maatlog-main-width) + 2 *
+      var(--maatlog-space-md, 1rem)
+  );
+  margin: 0 auto;
   padding: var(--maatlog-space-md, 1rem);
 }
 
@@ -1208,6 +1214,10 @@ img {
     minmax(0, 1fr)
     minmax(0, var(--maatlog-rail-width, 14rem));
   grid-template-areas: "nav main rail";
+  max-width: calc(
+    var(--maatlog-nav-width, 15rem) + var(--maatlog-space-lg, 2rem) + var(--maatlog-main-width) +
+      var(--maatlog-space-lg, 2rem) + var(--maatlog-rail-width, 14rem) + 2 * var(--maatlog-space-md, 1rem)
+  );
 }
 
 .maatlog-nav {
@@ -1265,6 +1275,9 @@ img {
 
 .maatlog-layout-main {
   grid-area: main;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: var(--maatlog-main-width);
   min-width: 0;
 }
 
@@ -1589,6 +1602,10 @@ img {
     grid-template-areas:
       "nav rail"
       "nav main";
+    max-width: calc(
+      var(--maatlog-nav-width, 15rem) + var(--maatlog-space-lg, 2rem) + var(--maatlog-main-width) + 2 *
+        var(--maatlog-space-md, 1rem)
+    );
   }
 
   .maatlog-right-rail {

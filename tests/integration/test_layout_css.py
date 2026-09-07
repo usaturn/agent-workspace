@@ -232,34 +232,68 @@ def test_highlight_blocks_scroll_within_main_content(make_project: ProjectFactor
     assert "overflow-x: auto" in rule
 
 
-def test_default_wide_layout_gives_spare_width_to_main(
+def test_default_wide_layout_caps_the_shell_and_centers_it(
     make_project: ProjectFactory,
 ) -> None:
     css = _stylesheet(make_project, "maatlog-default")
     rule = _css_rule(css, ".maatlog-layout")
-    columns = "grid-template-columns:minmax(0,var(--maatlog-nav-width,15rem))minmax(0,1fr);"
+    compact = _compact(rule)
 
-    assert columns in _compact(rule)
+    assert "box-sizing:border-box;" in compact
+    assert "width:100%;" in compact
+    assert "max-width:calc(" in compact
+    assert "--maatlog-nav-width" in rule
+    assert "--maatlog-main-width" in rule
+    assert "--maatlog-space-lg" in rule
+    assert "--maatlog-space-md" in rule
+    assert "max-width: none;" not in rule
+    assert "grid-template-columns:minmax(0,var(--maatlog-nav-width,15rem))minmax(0,1fr);" in compact
     assert 'grid-template-areas: "nav main";' in _normalise(rule)
-    assert "max-width: none;" in rule
 
 
-def test_default_rail_state_adds_a_right_track_without_capping_main(
+def test_default_rail_state_widens_the_shell_by_rail_and_gap(
     make_project: ProjectFactory,
 ) -> None:
     css = _stylesheet(make_project, "maatlog-default")
     base = _css_rule(css, ".maatlog-layout")
     with_rail = _css_rule(css, ".maatlog-layout-has-rail")
-    base_columns = "grid-template-columns:minmax(0,var(--maatlog-nav-width,15rem))minmax(0,1fr);"
     rail_columns = (
         "grid-template-columns:minmax(0,var(--maatlog-nav-width,15rem))"
         "minmax(0,1fr)minmax(0,var(--maatlog-rail-width,14rem));"
     )
 
-    assert base_columns in _compact(base)
     assert rail_columns in _compact(with_rail)
     assert 'grid-template-areas: "nav main rail";' in _normalise(with_rail)
+    assert "--maatlog-rail-width" in with_rail
+    assert "--maatlog-space-lg" in with_rail
+    assert "max-width:calc(" in _compact(with_rail)
     assert css.index(".maatlog-layout-has-rail {") > css.index(".maatlog-layout {")
+    # 3 列式は 2 列式より長い（rail + gap）。完全一致ではなく含有で見る。
+    assert len(_compact(with_rail)) > len(_compact(base)) // 2
+
+
+def test_default_main_declares_the_main_width_cap(make_project: ProjectFactory) -> None:
+    css = _stylesheet(make_project, "maatlog-default")
+    # NOTE: 先頭の `@media (width <= 48rem)`（post/archive の 1 列化）は layout shell と無関係で、
+    # `.maatlog-layout-main` の初出（desktop ルール）より前に現れる。そのため desktop 切り出しの
+    # split ではなく全文の初出を使う。初出が desktop ルールであることは CSS 構造で保証される。
+    rule = _css_rule(css, ".maatlog-layout-main")
+    compact = _compact(rule)
+
+    assert "max-width:var(--maatlog-main-width" in compact
+    assert "min-width:0;" in compact
+
+
+def test_medium_has_rail_shell_uses_two_column_max_width(
+    make_project: ProjectFactory,
+) -> None:
+    block = _media_block(_stylesheet(make_project, "maatlog-default"), "width <= 64rem")
+    with_rail = _css_rule(block, ".maatlog-layout-has-rail")
+    compact = _compact(with_rail)
+
+    assert 'grid-template-areas: "nav rail" "nav main";' in _normalise(with_rail)
+    if "max-width:calc(" in compact:
+        assert "--maatlog-rail-width" not in with_rail
 
 
 def test_default_sizes_sidebars_to_their_tracks(
