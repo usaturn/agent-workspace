@@ -363,7 +363,7 @@ section.maatlog-profile {
 
 /* 行長は参照ボックス直下と section 直下だけに付ける。子孫へ % を再適用しない。
    表は wrapper 外形、コードは caption 付き literal-block-wrapper /
-   caption なし highlight-* が外形（Issue 203 / Theme API 1.20）。 */
+   caption なし highlight-* が外形（Issue 203 / Theme API 1.21）。 */
 :is(.maatlog-post-body, .maatlog-layout-page-normal .body)
   > :is(
     p,
@@ -1352,7 +1352,7 @@ img {
   font-size: 1em;
 }
 
-/* 表の横スクロールは wrapper が担う（Theme API 1.20、Issue 203）。
+/* 表の横スクロールは wrapper が担う（Theme API 1.21、Issue 203）。
    reading-width セレクタが content-width を上書きする。スクロールは wrapper。 */
 .maatlog-layout-main .maatlog-table-wrapper {
   max-width: 100%;
