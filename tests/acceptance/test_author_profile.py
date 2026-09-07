@@ -42,11 +42,6 @@ def _overflow(page: Page) -> int:
     )
 
 
-def _element_width(page: Page, selector: str) -> int:
-    return cast(
-        int,
-        page.locator(selector).evaluate("element => Math.round(element.getBoundingClientRect().width)"),
-    )
 
 
 def test_profile_page_embeds_the_about_document(site: AcceptanceSite) -> None:

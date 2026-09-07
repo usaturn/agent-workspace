@@ -75,13 +75,6 @@ def _element_width(page: Page, selector: str) -> int:
     )
 
 
-def _assert_outer_gutters_stay_padding_sized(metrics: LayoutMetrics, relative: str) -> None:
-    right_gutter = metrics["viewport_width"] - metrics["content_right"]
-    assert metrics["overflow"] == 0, relative
-    assert metrics["nav_left"] <= MAX_OUTER_GUTTER_PX, f"{relative}: left gutter {metrics['nav_left']}px"
-    assert right_gutter <= MAX_OUTER_GUTTER_PX, f"{relative}: right gutter {right_gutter}px"
-
-
 @pytest.mark.browser
 def test_wide_shell_sends_surplus_viewport_to_outer_gutters(
     site: AcceptanceSite,
