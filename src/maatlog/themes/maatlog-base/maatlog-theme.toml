@@ -1,5 +1,5 @@
 [maatlog]
-api = "1.18"
+api = "1.19"
 implementation = "standalone"
 default_palette = "indigo"
 palettes = ["indigo", "github", "solarized", "nord", "neon"]
