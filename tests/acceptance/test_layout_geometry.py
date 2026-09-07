@@ -259,7 +259,12 @@ def test_home_latest_stays_three_columns_on_wide_viewports(
             assert latest["count"] == 6, latest
             assert featured["count"] == 3, featured
             assert latest["overflow"] == 0, latest
-            assert _first_row_column_count(latest) == 3, latest
+            # NOTE (Issue #204, parent ruling (a)): the wide shell is capped at
+            # --maatlog-main-width (mains ~826px@1920, ~941px@2560, ~1152px@3840
+            # per Spec §1.6), so the latest grid fits 2 columns at 1920/2560
+            # and returns to 3 at 3840. Counts and overflow are unchanged.
+            expected_columns = 3 if width == 3840 else 2
+            assert _first_row_column_count(latest) == expected_columns, latest
             widths = page.evaluate(
                 """() => Array.from(
                      document.querySelectorAll(
@@ -625,7 +630,10 @@ def test_home_latest_is_three_columns_on_wide_desktop(
             tops = cast("list[int]", metrics["tops"])
             lefts = cast("list[int]", metrics["lefts"])
             first_row = [left for left, top in zip(lefts, tops, strict=True) if top == min(tops)]
-            assert len(set(first_row)) == 3, metrics
+            # NOTE (Issue #204, parent ruling (a)): at 1920 the capped main is
+            # ~826px (Spec §1.6), so the grid fits 2 columns instead of 3.
+            # Count and overflow are unchanged.
+            assert len(set(first_row)) == 2, metrics
         finally:
             page.close()
             browser.close()
