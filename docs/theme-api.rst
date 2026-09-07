@@ -9,10 +9,10 @@ MaatLog のテーマは Sphinx の HTML テーマに小さな契約を加えた�
 API バージョン
 --------------
 
-Theme API の現在のバージョンは **1.20** です。
+Theme API の現在のバージョンは **1.21** です。
 ``api = "1.0"`` を宣言する ``inherits-base`` のテーマは
 引き続き受理されます。
-``standalone`` のテーマは ``api = "1.20"`` を宣言し、
+``standalone`` のテーマは ``api = "1.21"`` を宣言し、
 1.12 追加分と 1.16 追加分の必須テンプレートを自前で同梱する必要があります
 （詳細は下記「1.11 から 1.12 で追加された契約」と
 「1.15 から 1.16 で追加された契約」を参照してください）。
@@ -22,6 +22,7 @@ Theme API の現在のバージョンは **1.20** です。
 1.18 も任意契約だけを足すため、必須セットは 1.16 のままです
 1.19 も任意契約だけを足すため、必須セットは 1.16 のままです
 1.20 も任意契約だけを足すため、必須セットは 1.16 のままです
+1.21 も任意契約だけを足すため、必須セットは 1.16 のままです
 
 開発が安定するまでの間、Theme API の更新は下位互換しない破壊的変更です。
 新しいコアは、以前の ``api`` を宣言するテーマを受理し続けることを約束しません。
@@ -34,7 +35,7 @@ Theme API の現在のバージョンは **1.20** です。
 コアはメジャー ``1`` を実装するテーマを受け入れます。
 テーマがコアの提供するマイナー
 より高いバージョンを要求する場合、検証は失敗します。
-現在の 1.20 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 / 1.11 / 1.12 / 1.13 / 1.14 / 1.15 / 1.16 / 1.17 / 1.18 / 1.19 テーマを受理しますが、次の Theme API 更新が
+現在の 1.21 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 / 1.11 / 1.12 / 1.13 / 1.14 / 1.15 / 1.16 / 1.17 / 1.18 / 1.19 / 1.20 テーマを受理しますが、次の Theme API 更新が
 同じ約束を引き継ぐとは限りません
 
 1.0 から 1.1 で追加された任意の契約:
@@ -431,7 +432,7 @@ hover でしか permalink を開きません。
   行番号用の ``table.highlighttable``、 ``hlist``、citation は包まれません。
   セル内の入れ子表はそれぞれ独立に包まれ、同じ表が二重に包まれることはありません
 * ``tabindex="0"`` はビルド時構造であり、JavaScript 無効でも wrapper をキーボードフォーカスできます
-* 公式 ``maatlog-default`` で wrapper が横スクロールの実体になるのは、Issue 203 が ``table.docutils`` の ``display: block`` 自己スクロールを解除した後です
+* 1.21 の ``maatlog-default`` では ``.maatlog-table-wrapper`` が横スクロールの実体です（``table.docutils`` の ``display: block`` 自己スクロールは 1.21 で解除されました）
 * スタイルは任意です。未定義のテーマでは素の block div として描画に影響しません。
   公式 ``maatlog-default`` は ``overflow-x: auto`` と ``:focus-visible`` アウトライン
   を付け、 ``maatlog-base`` はスタイルを付けません
@@ -449,12 +450,21 @@ hover でしか permalink を開きません。
 * DOM と必須テンプレートは 1.19 のままです。``maatlog-base`` の CSS は
   この上限を適用しません
 
+1.20 から 1.21 で変わった契約:
+
+* ``default`` の ``--maatlog-content-width`` の対象が、本文見出し（通常ページの
+  ``h2``–``h6`` を含む）・表の wrapper 外形・コード外形に広がりました
+* ``%`` は本文の参照ボックスで一度だけ解決します。
+  入れ子や表セル内で重ねて適用しません
+* ``table.docutils`` の ``display: block`` による自己スクロールをやめ、
+  横スクロールは ``.maatlog-table-wrapper`` が担います
+
 1.0 から 1.11 までの必須テンプレートと必須ブロックは変わっていませんでした。
 ``implementation = "inherits-base"`` のテーマは、宣言する API が ``"1.0"`` から
-``"1.20"`` のどれでも引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
+``"1.21"`` のどれでも引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
 1.12 追加分と 1.16 追加分の必須テンプレート／ブロックを取得するため）。
 1.16 で追加される必須ブロックはありません。
-``implementation = "standalone"`` のテーマは ``api = "1.20"`` を宣言し、
+``implementation = "standalone"`` のテーマは ``api = "1.21"`` を宣言し、
 1.12 追加分の必須テンプレートと必須ブロック、および 1.16 追加分の必須テンプレートを
 自前で持つ必要があります。
 ``"1.11"`` 以下のままでは ``template-missing`` / ``block-missing`` で、
@@ -492,9 +502,9 @@ hover でしか permalink を開きません。
 * ``maatlog-base`` — 契約の実装（Sphinx の ``basic`` を継承）
 * ``maatlog-default`` — すぐに使えるテーマ（ ``maatlog-base`` を継承）
 
-公式テーマは ``api = "1.20"`` を宣言します。
+公式テーマは ``api = "1.21"`` を宣言します。
 ``maatlog-base`` は ``standalone``、 ``maatlog-default`` は ``inherits-base`` です。
-第三者の ``inherits-base`` テーマは ``"1.0"`` から ``"1.20"`` のどれでも検証を通ります。
+第三者の ``inherits-base`` テーマは ``"1.0"`` から ``"1.21"`` のどれでも検証を通ります。
 旧テーマは ``maatlog.posts`` と ``featured_count`` スライスを使い続けてよい。
 ``maatlog/home.html`` が無いときは ``maatlog.theme.home-template-missing`` を警告し、
 アーカイブルート 1 ページ目がトップを兼ねます。
@@ -548,13 +558,14 @@ Theme API
 上限を置くための任意プロパティです。
 公式テーマは両方を ``clamp()`` で定義し、viewport が広がるにつれて
 下限（従来の固定値）から上限まで fluid に伸ばします。
-``content-width`` は prose（段落・見出し・リスト等）の最大行長、
+``content-width`` は prose（段落・本文見出し・リスト等）と通常の表・コード外形の最大行長、
 ``main-width`` は公式 default の中央列 ``.maatlog-layout-main`` の最大幅です。
 公式 default の wide layout は nav + gap + その上限（rail があれば gap + rail）
 + 左右 padding を shell の ``max-width`` とし、余剰の viewport 幅を
 shell の外側余白へ渡します。
 常に ``main-width`` の計算値は ``content-width`` より大きく、
-コード・表・図は prose より広い main を使えます。
+表とコードの外形は content-width に収まり、
+figure・hero・カード一覧は prose より広い main を使えます。
 投稿・アーカイブ外枠、カード一覧、
 通常ページ本文、投稿本文はいずれも main 幅を使います。
 左右 nav/TOC の最大幅は
@@ -734,7 +745,7 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
 
 ::
 
-    maatlog.api_version   # "1.20"
+    maatlog.api_version   # "1.21"
     maatlog.version       # MaatLog ディストリビューションのバージョン（例 "0.1.0"）
     maatlog.page_kind     # "post" | "archive" | "home" | "normal" | "profile"
     maatlog.post          # PostView | None
