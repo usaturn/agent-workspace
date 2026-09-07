@@ -75,6 +75,7 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 5. `uv run playwright install --with-deps chromium`
 6. `mkdir -p ~/.pi/agent && cp .devcontainer/pi-models.json ~/.pi/agent/models.json`
 7. `mkdir -p ~/.local/bin && install -m 0755 .devcontainer/pigo ~/.local/bin/pigo`
+8. `install -m 0755 .devcontainer/piccg ~/.local/bin/piccg`
 
 `--with-deps` は sudo を使うため、エージェントではなく人間が実行する。
 OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
@@ -83,28 +84,30 @@ OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
 プラグインの有効化は `.claude/settings.json` の `extraKnownMarketplaces` と
 `enabledPlugins` で行う。設定の反映には Claude Code の再起動が必要である。
 
-## pi のモデル定義と pigo
+## pi のモデル定義と pigo / piccg
 
 `~/.pi` は `devcontainer.json` で bind mount している。認証情報
 （`~/.pi/agent/auth.json`）とモデル定義（`~/.pi/agent/models.json`）が
-ホスト側に残るため、リビルド後に `scripts/setup_pi.zsh` と
-`scripts/setup_pi_opencode_go.zsh` を実行し直す必要はない。
+ホスト側に残るため、リビルド後に `scripts/setup_pi.zsh`、
+`scripts/setup_pi_opencode_go.zsh`、`scripts/setup_pi_commandcode_goat.zsh`
+を実行し直す必要はない。
 
-`install_beforehand.bash` は次の 2 つを配置する。挙動が異なるのは、片方が
-bind mount の内側で、もう片方が外側にあるためである。
+`install_beforehand.bash` は次の 3 つを配置する。挙動が異なるのは、
+models.json だけが bind mount の内側で、他が外側にあるためである。
 
 - `.devcontainer/pi-models.json` → `~/.pi/agent/models.json`。
   bind mount 側を正とし、ファイルが**無い場合のみ**配置する。毎回上書きすると、
   ホスト側で加えたモデル定義の変更がリビルドで失われる
 - `.devcontainer/pigo` → `~/.local/bin/pigo`。`~/.local/bin` は bind mount の
   対象外でリビルドのたびに失われるため、毎回上書きで配置する
+- `.devcontainer/piccg` → `~/.local/bin/piccg`。pigo と同じ理由で毎回上書き
 
 `~/.local/bin` への PATH は `zshrc.txt` が通すため、別途の設定は不要である。
 
 ### モデル定義の正
 
 `.devcontainer/pi-models.json` を単一の情報源とする。`install_beforehand.bash`
-も 2 つの setup スクリプトも、定義を埋め込まずこのファイルから読む。定義を
+も 3 つの setup スクリプトも、定義を埋め込まずこのファイルから読む。定義を
 変更するときはこのファイルを編集してコミットする。
 
 `pigo` は pi を `opencode-go` プロバイダの `muse-spark-1.3-contributor` で
@@ -116,10 +119,17 @@ bind mount の内側で、もう片方が外側にあるためである。
 `medium` / `high` / `xhigh` のみ）ため、`thinkingLevelMap` で `max` を `xhigh` に
 対応付けている。
 
+`piccg` は pi を `commandcode` プロバイダの `meta/muse-spark-1.3-contributor`
+（Command Code GOAT）で起動するラッパーである。このプロバイダは pi の組み込み
+ではないため、`opencode-go` のような `auth.json` 方式ではなく `deepinfra` と
+同じ `models.json` の `apiKey`（`$COMMAND_CODE_API_KEY`）方式で認証する。
+`thinkingLevelMap` の扱いは `pigo` と同じである。
+
 ### setup スクリプトを使う場面
 
 `scripts/setup_pi.zsh`（deepinfra）と `scripts/setup_pi_opencode_go.zsh`
-（opencode-go）は、リビルドのたびに実行するものではない。次の場面で使う。
+（opencode-go）、`scripts/setup_pi_commandcode_goat.zsh`（commandcode）は、
+リビルドのたびに実行するものではない。次の場面で使う。
 
 - API キーをローテーションしたとき（`setup_pi_opencode_go.zsh` が
   `auth.json` を書き換える）
@@ -130,11 +140,12 @@ bind mount の内側で、もう片方が外側にあるためである。
 いずれも冪等で、`providers` のうち対象プロバイダのエントリだけを置き換える。
 `setup_pi_opencode_go.zsh` は `.devcontainer/pigo` をそのまま配置するため、
 実行しても `pigo` の内容は `install_beforehand.bash` の配置結果と一致する。
+`setup_pi_commandcode_goat.zsh` と `piccg` の関係も同じである。
 
 ### API トークン
 
-`OPENCODE_API_KEY` と `DEEPINFRA_TOKEN` は永続化せず、必要なときに手動で
-export する。
+`OPENCODE_API_KEY` と `DEEPINFRA_TOKEN`、`COMMAND_CODE_API_KEY` は永続化せず、
+必要なときに手動で export する。
 
 - `OPENCODE_API_KEY` は `pigo` の実行には不要である。bind mount した
   `auth.json` に資格情報が残るため、pi はそこから読む
@@ -142,3 +153,7 @@ export する。
   `setup_pi_opencode_go.zsh` でキーを更新するときだけ必要になる
 - `DEEPINFRA_TOKEN` は `models.json` の `apiKey` が `$DEEPINFRA_TOKEN` を
   参照するため、deepinfra を使うシェルで export しておく必要がある
+- `COMMAND_CODE_API_KEY` は `models.json` の `apiKey` が `$COMMAND_CODE_API_KEY`
+  を参照するため、`piccg` を使うシェルで export しておく必要がある
+  （`pigo` と違い `auth.json` には保存されない）。`setup_pi_commandcode_goat.zsh`
+  の実行自体には不要である
