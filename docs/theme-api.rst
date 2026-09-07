@@ -429,8 +429,8 @@ hover でしか permalink を開きません。
   結合セルは ``<table>`` 側にそのまま残ります。
   行番号用の ``table.highlighttable``、 ``hlist``、citation は包まれません。
   セル内の入れ子表はそれぞれ独立に包まれ、同じ表が二重に包まれることはありません
-* ``tabindex="0"`` により、キーボードフォーカスで横スクロールできます
-  （JavaScript 無効でも成立するビルド時構造です）
+* ``tabindex="0"`` はビルド時構造であり、JavaScript 無効でも wrapper をキーボードフォーカスできます
+* 公式 ``maatlog-default`` で wrapper が横スクロールの実体になるのは、Issue 203 が ``table.docutils`` の ``display: block`` 自己スクロールを解除した後です
 * スタイルは任意です。未定義のテーマでは素の block div として描画に影響しません。
   公式 ``maatlog-default`` は ``overflow-x: auto`` と ``:focus-visible`` アウトライン
   を付け、 ``maatlog-base`` はスタイルを付けません
