@@ -15,9 +15,11 @@ from acceptance.width_contract import (
     CODE_OUTER_PLAIN,
     EDGE_TOLERANCE_PX,
     OVERFLOW_TOLERANCE_PX,
+    REFERENCE_BOX_NORMAL,
     REFERENCE_BOX_POST,
     WRAPPER_SELECTOR,
     measure_edges,
+    measure_reference_box,
 )
 from playwright.sync_api import sync_playwright
 
@@ -26,7 +28,7 @@ from playwright.sync_api import sync_playwright
 # Task 4 で CONTRACT_VIEWPORTS を追加する。
 
 if TYPE_CHECKING:
-    from acceptance.conftest import AcceptanceSite
+    from acceptance.conftest import AcceptanceSite, ProjectFactory
     from acceptance.width_contract import ElementEdges
     from playwright.sync_api import Page
 
@@ -47,8 +49,7 @@ NO_RAIL_CONFIG: dict[str, object] = {
 }
 
 
-# Task 2 (T3) で使用するまでの一時抑制。Task 2 で最初の使用箇所が追加されたらこの ignore を外す。
-def _aligned(a: ElementEdges, b: ElementEdges) -> None:  # pyright: ignore[reportUnusedFunction]
+def _aligned(a: ElementEdges, b: ElementEdges) -> None:
     assert abs(a["left"] - b["left"]) <= EDGE_TOLERANCE_PX, (a, b)
     assert abs(a["right"] - b["right"]) <= EDGE_TOLERANCE_PX, (a, b)
 
@@ -172,6 +173,110 @@ def test_viewport_growth_is_absorbed_outside_the_shell(
             assert metrics["mainWidth"] <= metrics["mainCap"] + EDGE_TOLERANCE_PX, metrics
             # 本文は main より狭い（残り幅は意図した余白として区別される）
             assert metrics["proseWidth"] < metrics["mainWidth"] - EDGE_TOLERANCE_PX, metrics
+        finally:
+            page.close()
+            browser.close()
+
+
+@pytest.mark.browser
+def test_body_rail_distance_is_separate_from_main_rail_gap(
+    width_contract_site: AcceptanceSite,
+) -> None:
+    """T3 前半（C6、AC4）: 本文–rail 距離と main–rail gap は別物。
+
+    既定 content width（1920 で約 691px）は main（約 826px）より狭く、
+    残り幅は意図した余白。rail 左端から見た本文の距離は gap より大きい。
+    """
+    result = width_contract_site.build("html", theme="maatlog-default")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1920, "height": 1080})
+        try:
+            page.goto(result.path(POST_PAGE).resolve().as_uri(), wait_until="load")
+            metrics = _shell_metrics(page)
+            assert metrics["hasRail"] is True, metrics
+            assert metrics["railLeft"] is not None and metrics["mainRight"] is not None
+            assert metrics["proseRight"] is not None and metrics["gap"] is not None
+            main_rail = metrics["railLeft"] - metrics["mainRight"]
+            body_rail = metrics["railLeft"] - metrics["proseRight"]
+            assert abs(main_rail - metrics["gap"]) <= EDGE_TOLERANCE_PX, metrics
+            assert body_rail > main_rail + EDGE_TOLERANCE_PX, metrics
+            assert metrics["overflow"] <= OVERFLOW_TOLERANCE_PX, metrics
+        finally:
+            page.close()
+            browser.close()
+
+
+@pytest.mark.browser
+def test_full_content_width_fills_main_in_two_column_shell(
+    make_project: ProjectFactory,
+) -> None:
+    """T3 後半（C2×C6、AC3/AC4）: rail なし 2 列 shell でも 100% = 中央列内の
+    利用可能幅（viewport 全幅ではない）。shell は中央寄せのまま。
+    """
+    result = make_project(files=NO_RAIL_FILES, theme="maatlog-default", config=NO_RAIL_CONFIG).build()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 3840, "height": 2160})
+        try:
+            page.goto(result.path("about.html").resolve().as_uri(), wait_until="load")
+            metrics = _shell_metrics(page)
+            reference = measure_reference_box(page, REFERENCE_BOX_NORMAL)
+            prose = measure_edges(page, f"{REFERENCE_BOX_NORMAL} p")
+            rail = measure_edges(page, ".maatlog-right-rail")
+            assert rail is None, metrics
+            assert reference and prose, metrics
+            _aligned(prose, reference)  # 100%: 本文は参照ボックスを満たす
+            _inside(prose, measure_edges(page, ".maatlog-layout-main") or prose)
+            left = metrics["layoutLeft"]
+            right = metrics["viewport"] - metrics["layoutRight"]
+            assert abs(left - right) <= EDGE_TOLERANCE_PX, metrics
+            assert metrics["mainWidth"] <= metrics["mainCap"] + EDGE_TOLERANCE_PX, metrics
+            assert metrics["overflow"] <= OVERFLOW_TOLERANCE_PX, metrics
+        finally:
+            page.close()
+            browser.close()
+
+
+@pytest.mark.browser
+def test_nested_percent_survives_main_cap(width_contract_site: AcceptanceSite) -> None:
+    """T5（C1×C2×C5、AC2/AC3）: 90% は cap 到達域でも一度だけ解決され、
+    入れ子リストは再縮小しない。参照ボックスは capped main 内に収まる。
+    """
+    result = width_contract_site.build(
+        "html",
+        theme="maatlog-default",
+        config_overrides={"maatlog_content_width": "90%"},
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 3840, "height": 2160})
+        try:
+            page.goto(result.path(PROSE_PAGE).resolve().as_uri(), wait_until="load")
+            metrics = _shell_metrics(page)
+            reference = measure_reference_box(page, REFERENCE_BOX_NORMAL)
+            prose = measure_edges(page, f"{REFERENCE_BOX_NORMAL} section > p")
+            widths = page.evaluate(
+                """() => {
+                  const outer = document.querySelector(
+                    '.maatlog-layout-page-normal .body section > ul'
+                  );
+                  const inner = outer ? outer.querySelector('ul') : null;
+                  return {
+                    outer: outer ? Math.round(outer.getBoundingClientRect().width) : null,
+                    inner: inner ? Math.round(inner.getBoundingClientRect().width) : null,
+                  };
+                }"""
+            )
+            assert reference and prose
+            assert metrics["mainWidth"] <= metrics["mainCap"] + EDGE_TOLERANCE_PX, metrics
+            _inside(reference, measure_edges(page, ".maatlog-layout-main") or reference)
+            expected = round(reference["width"] * 0.9)
+            assert abs(prose["width"] - expected) <= EDGE_TOLERANCE_PX, (prose, expected)
+            # 入れ子は再縮小しない（B の 1280 単体を 4K capped main で確認）
+            assert widths["outer"] is not None and widths["inner"] is not None
+            assert widths["inner"] > round(widths["outer"] * 0.9) + EDGE_TOLERANCE_PX, widths
+            assert metrics["overflow"] <= OVERFLOW_TOLERANCE_PX, metrics
         finally:
             page.close()
             browser.close()
