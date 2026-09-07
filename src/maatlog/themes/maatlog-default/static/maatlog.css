@@ -1200,10 +1200,8 @@ img {
   align-items: start;
   width: 100%;
   max-width: calc(
-    var(--maatlog-nav-width, 15rem)
-    + var(--maatlog-space-lg, 2rem)
-    + var(--maatlog-main-width)
-    + 2 * var(--maatlog-space-md, 1rem)
+    var(--maatlog-nav-width, 15rem) + var(--maatlog-space-lg, 2rem) + var(--maatlog-main-width) + 2 *
+      var(--maatlog-space-md, 1rem)
   );
   margin: 0 auto;
   padding: var(--maatlog-space-md, 1rem);
@@ -1217,12 +1215,8 @@ img {
     minmax(0, var(--maatlog-rail-width, 14rem));
   grid-template-areas: "nav main rail";
   max-width: calc(
-    var(--maatlog-nav-width, 15rem)
-    + var(--maatlog-space-lg, 2rem)
-    + var(--maatlog-main-width)
-    + var(--maatlog-space-lg, 2rem)
-    + var(--maatlog-rail-width, 14rem)
-    + 2 * var(--maatlog-space-md, 1rem)
+    var(--maatlog-nav-width, 15rem) + var(--maatlog-space-lg, 2rem) + var(--maatlog-main-width) +
+      var(--maatlog-space-lg, 2rem) + var(--maatlog-rail-width, 14rem) + 2 * var(--maatlog-space-md, 1rem)
   );
 }
 
@@ -1609,10 +1603,8 @@ img {
       "nav rail"
       "nav main";
     max-width: calc(
-      var(--maatlog-nav-width, 15rem)
-      + var(--maatlog-space-lg, 2rem)
-      + var(--maatlog-main-width)
-      + 2 * var(--maatlog-space-md, 1rem)
+      var(--maatlog-nav-width, 15rem) + var(--maatlog-space-lg, 2rem) + var(--maatlog-main-width) + 2 *
+        var(--maatlog-space-md, 1rem)
     );
   }
 
