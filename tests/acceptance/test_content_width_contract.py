@@ -22,6 +22,7 @@ from playwright.sync_api import sync_playwright
 if TYPE_CHECKING:
     from acceptance.conftest import AcceptanceSite
     from acceptance.width_contract import ElementEdges
+    from playwright.sync_api import Browser, BrowserContext, Page, Playwright
 
 POST_PAGE = "posts/width-post.html"
 NORMAL_PAGE = "normal.html"
@@ -53,7 +54,7 @@ def _open(site: AcceptanceSite, page_name: str, *, width: int, height: int, js: 
     return result, playwright, browser, context, page
 
 
-def _close(playwright, browser, context, page) -> None:
+def _close(playwright: Playwright, browser: Browser, context: BrowserContext, page: Page) -> None:
     page.close()
     context.close()
     browser.close()
