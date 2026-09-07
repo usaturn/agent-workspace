@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 from acceptance.width_contract import (
     CODE_OUTER_PLAIN,
+    CONTRACT_VIEWPORTS,
     EDGE_TOLERANCE_PX,
     OVERFLOW_TOLERANCE_PX,
     REFERENCE_BOX_NORMAL,
@@ -418,3 +419,106 @@ def test_table_rule_continuity_inside_centered_capped_shell(
         finally:
             page.close()
             browser.close()
+
+
+#: T7 の対象ページと参照ボックス（page, reference box selector）
+T7_PAGES: tuple[tuple[str, str], ...] = (
+    (POST_PAGE, REFERENCE_BOX_POST),
+    (NORMAL_PAGE, REFERENCE_BOX_NORMAL),
+    (TABLES_PAGE, REFERENCE_BOX_NORMAL),
+    (CODE_PAGE, REFERENCE_BOX_NORMAL),
+)
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("value", ["90%", "100%"])
+@pytest.mark.parametrize(("width", "height"), CONTRACT_VIEWPORTS)
+def test_percent_settings_do_not_overflow_across_contract_viewports(
+    width_contract_site: AcceptanceSite, value: str, width: int, height: int
+) -> None:
+    """T7（AC8×AC3×AC6）: B は 90%/100% を 390/3840 のみ、C は全 viewport を
+    既定設定のみ測った。D は % 設定 × 全 CONTRACT_VIEWPORTS の交差を埋める。
+    """
+    result = width_contract_site.build(
+        "html",
+        theme="maatlog-default",
+        config_overrides={"maatlog_content_width": value},
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": height})
+        try:
+            for relative, reference_box in T7_PAGES:
+                page.goto(result.path(relative).resolve().as_uri(), wait_until="load")
+                main = measure_edges(page, ".maatlog-layout-main")
+                prose = measure_edges(page, f"{reference_box} section > p")
+                assert main and prose, (relative, width, value)
+                _inside(prose, main)
+                if relative == TABLES_PAGE:
+                    wrapper = measure_edges(page, WRAPPER_SELECTOR)
+                    assert wrapper is not None, (relative, width, value)
+                    _inside(wrapper, main)
+                assert document_overflow(page) <= OVERFLOW_TOLERANCE_PX, (
+                    relative,
+                    width,
+                    value,
+                )
+        finally:
+            page.close()
+            browser.close()
+
+
+@pytest.mark.browser
+def test_light_dark_and_js_disabled_width_regression(
+    width_contract_site: AcceptanceSite,
+) -> None:
+    """T8（AC7、C4「light/dark の回帰は D が両方で確認」）: 幅契約は
+    light/dark・JS 有無で変わらない。wrapper の tabindex（キーボード
+    スクロール可能構造）は JS 無効でも存在し、dark は実際に適用される。
+    """
+    result = width_contract_site.build("html", theme="maatlog-default")
+    combos: tuple[tuple[str, bool], ...] = (
+        ("light", True),
+        ("dark", True),
+        ("light", False),
+        ("dark", False),
+    )
+    backgrounds: dict[tuple[str, bool], str] = {}
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            for scheme, js in combos:
+                context = browser.new_context(
+                    viewport={"width": 1280, "height": 720},
+                    color_scheme=scheme,
+                    java_script_enabled=js,
+                )
+                page = context.new_page()
+                try:
+                    for relative in (POST_PAGE, TABLES_PAGE):
+                        page.goto(result.path(relative).resolve().as_uri(), wait_until="load")
+                        assert document_overflow(page) <= OVERFLOW_TOLERANCE_PX, (
+                            scheme,
+                            js,
+                            relative,
+                        )
+                        tab = page.evaluate(
+                            """() => {
+                              const wrapper = document.querySelector('.maatlog-table-wrapper');
+                              return wrapper ? wrapper.getAttribute('tabindex') : null;
+                            }"""
+                        )
+                        assert tab == "0", (scheme, js, relative)
+                        if relative == POST_PAGE:
+                            backgrounds[(scheme, js)] = cast(
+                                str,
+                                page.evaluate("() => getComputedStyle(document.body).backgroundColor"),
+                            )
+                finally:
+                    page.close()
+                    context.close()
+        finally:
+            browser.close()
+    # dark が実際に適用されている証拠（幅・構造は scheme 非依存なので背景色で確認）
+    assert backgrounds[("light", True)] != backgrounds[("dark", True)], backgrounds
+    assert backgrounds[("light", False)] == backgrounds[("light", True)], backgrounds
