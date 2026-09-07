@@ -796,20 +796,20 @@ def test_wide_tables_scroll_without_widening_the_page(site: AcceptanceSite) -> N
             page.goto(result.path("guide.html").resolve().as_uri(), wait_until="load")
             metrics = page.evaluate(
                 """() => {
-                  const table = document.querySelector('.maatlog-layout-main table.docutils');
+                  const wrapper = document.querySelector('.maatlog-layout-main .maatlog-table-wrapper');
                   return {
                     page_overflow: document.documentElement.scrollWidth
                       - document.documentElement.clientWidth,
-                    table_width: table ? Math.round(table.getBoundingClientRect().width) : null,
-                    table_scrolls: table ? table.scrollWidth > table.clientWidth : null,
+                    wrapper_width: wrapper ? Math.round(wrapper.getBoundingClientRect().width) : null,
+                    wrapper_scrolls: wrapper ? wrapper.scrollWidth > wrapper.clientWidth : null,
                     viewport: document.documentElement.clientWidth,
                   };
                 }"""
             )
-            assert metrics["table_width"] is not None, "guide.html renders no table"
+            assert metrics["wrapper_width"] is not None, "guide.html renders no table"
             assert metrics["page_overflow"] == 0, metrics
-            assert metrics["table_width"] <= metrics["viewport"], metrics
-            assert metrics["table_scrolls"] is True, metrics
+            assert metrics["wrapper_width"] <= metrics["viewport"], metrics
+            assert metrics["wrapper_scrolls"] is True, metrics
         finally:
             page.close()
             browser.close()
@@ -856,15 +856,17 @@ def test_prose_grows_with_wide_viewports_but_stays_below_main(site: AcceptanceSi
                         """() => {
                           const main = document.querySelector('.maatlog-layout-main');
                           const prose = document.querySelector('.maatlog-post-body p');
-                          const highlight = document.querySelector('.maatlog-post-body .highlight');
+                          const codeOuter = document.querySelector(
+                            ".maatlog-post-body .literal-block-wrapper, .maatlog-post-body div[class*='highlight-']"
+                          );
                           if (!main || !prose) return null;
                           return {
                             overflow: document.documentElement.scrollWidth
                               - document.documentElement.clientWidth,
                             main: Math.round(main.getBoundingClientRect().width),
                             prose: Math.round(prose.getBoundingClientRect().width),
-                            code: highlight
-                              ? Math.round(highlight.getBoundingClientRect().width)
+                            code: codeOuter
+                              ? Math.round(codeOuter.getBoundingClientRect().width)
                               : null,
                           };
                         }"""
@@ -874,7 +876,8 @@ def test_prose_grows_with_wide_viewports_but_stays_below_main(site: AcceptanceSi
                     assert PROSE_MIN_PX <= metrics["prose"] <= PROSE_MAX_PX, metrics
                     assert metrics["main"] > metrics["prose"], metrics
                     if metrics["code"] is not None:
-                        assert metrics["code"] > metrics["prose"], metrics
+                        assert abs(metrics["code"] - metrics["prose"]) <= 2, metrics
+                        assert metrics["code"] <= metrics["main"], metrics
                     prose_by_width[width] = metrics["prose"]
                 finally:
                     page.close()
