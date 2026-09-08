@@ -47,10 +47,10 @@ you should be writing loses the decisions.
    `null` (JSON) / `none` (Markdown) and state why. Do not invent a path.
 
 3. **Write both files** under `tmp/docs_draft/claude_handoffs/` as
-   `<timestamp>-<session>.handoff.md` and `.handoff.json`. Generate them if the CLI is
-   available (see below), otherwise write them by hand — both are normal paths.
+   `<timestamp>-<session>.handoff.md` and `.handoff.json` by hand against
+   `references/handoff-schema.md`.
 
-4. **Fill the fields no generator can know.** Even after a clean CLI run, you supply:
+4. **Fill the fields only you can know.** You supply:
 
    - `decisions` — every call already made, with its disposition (`fix` / `skip` /
      `deferred` / `resolved`) and a one-line reason. The receiver needs `skip` entries
@@ -68,11 +68,12 @@ you should be writing loses the decisions.
      detached or on another branch, record both; a receiver that runs your commands in
      the parent checkout edits the wrong tree.
 
-5. **Check what the generator dropped.** Automatic extraction is heuristic, and three
-   gaps are common: an agent that never used a todo facility produces no `tasks`; files
-   written through a shell heredoc rather than an editor tool leave no file-history
-   trace and never appear in `sources.plan_files`; and `git` may describe `project_dir`
-   rather than the worktree. Fill these in by hand rather than shipping the gaps.
+5. **Check what hand-writing tends to drop.** Three gaps are common: an agent that
+   never used a todo facility produces no `tasks` — say so rather than inventing them;
+   files written through a shell heredoc rather than an editor tool leave no
+   file-history trace and never appear in `sources.plan_files` — add them explicitly;
+   and `git` may describe `project_dir` rather than the worktree — record the worktree
+   by hand. Fill these in rather than shipping the gaps.
 
 6. **Self-check before handing over.** Every required field in
    `references/handoff-schema.md` present (`sources.spec` and `landing.pr` may be
@@ -88,13 +89,14 @@ you should be writing loses the decisions.
    ls -t tmp/docs_draft/claude_handoffs/*.handoff.md 2>/dev/null | head
    ```
 
-2. **If none fits, produce one** before continuing — generate it (below) or write it
-   from what you can establish, and confirm the gaps with the user rather than guessing.
+2. **If none fits, write one** before continuing — write it from what you can establish
+   against `references/handoff-schema.md`, and confirm the gaps with the user rather
+   than guessing.
 
 3. **Read the newest `.handoff.md`**, and the paired `.handoff.json` when precise fields
    matter. Check `schema_version`: a version 1 artifact has no `decisions`,
-   `out_of_scope`, `verification`, or `landing`, and those absences mean *unknown*, not
-   *empty*.
+   `out_of_scope`, `verification`, or `landing`, and those absences mean _unknown_, not
+   _empty_.
 
 4. **Report the state before acting**: session and agent, detected skills, current phase
    or gate, completed and pending tasks, decisions already made, what is out of scope,
@@ -106,33 +108,9 @@ you should be writing loses the decisions.
    wins. Run `verification.commands` with the stated isolation, and land through
    `landing` rather than through your usual habit.
 
-## Generating the artifact
+## Writing the artifact
 
-The CLI is optional and not present in every repository. Check before relying on it:
-
-```bash
-command -v nova-parser-claude-handoff
-```
-
-If that succeeds, generate with:
-
-```bash
-nova-parser-claude-handoff --latest
-```
-
-`--session-id <uuid-or-jsonl-stem>` targets a named session. If the CLI is not on PATH
-but is installed as a `[project.scripts]` entry, generate with:
-
-```bash
-uv run nova-parser-claude-handoff --latest
-```
-
-If neither resolves — no `[project.scripts]` entry, not on PATH, `Failed to spawn` —
-write the pair by hand against `references/handoff-schema.md` and set
-`session.source_type` to `"manual"`. Say which path you took; do not report a hand-written
-artifact as generated.
-
-Either way, step 4 of **Writing a handoff** still applies.
+Write the pair by hand against `references/handoff-schema.md`.
 
 ## Validation
 

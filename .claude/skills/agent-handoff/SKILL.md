@@ -1,7 +1,7 @@
 ---
 name: agent-handoff
 description: エージェント間で作業を受け渡すときに使う。渡す側 —「区切りのいい所で停止して引き継ぎ資料を作って」「別のエージェントに実装させる」「この Spec を渡せば足りるか」「handoff を書いて」と言われたとき。受け取る側 — 他のエージェント（Codex / Grok / 別セッションの Claude Code）が superpowers・brainstorming・writing-plans・review-fix-planning・subagent-driven-development で進めた作業を「引き継いで」「続きをやって」「どこまで終わったか確認して」と言われたとき。tmp/docs_draft/claude_handoffs/ の handoff アーティファクトを読み書きし、決定済みの裁定・触ってはいけない範囲・検証手順・着地先まで引き渡す
-allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(command -v *), Bash(git *), Bash(gh *), Bash(uv run *), Write(tmp/docs_draft/claude_handoffs/**), Edit(tmp/docs_draft/claude_handoffs/**), Write(docs_draft/superpowers/**), Edit(docs_draft/superpowers/**)
+allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(git *), Bash(gh *), Bash(uv run *), Write(tmp/docs_draft/claude_handoffs/**), Edit(tmp/docs_draft/claude_handoffs/**), Write(docs_draft/superpowers/**), Edit(docs_draft/superpowers/**)
 ---
 
 # エージェント引き継ぎ（Claude Code 版）
@@ -27,9 +27,9 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(command -v
 
 2. **理屈の置き場所を決める。** 長い論証は Spec / Plan 側（本リポジトリでは `docs_draft/superpowers/`）に置き、handoff は 1 行の裁定だけを持って `sources.spec` で指す。両方に書くと必ず食い違う。Spec が無いときは `sources.spec` を `null`（JSON）/ `none`（Markdown）にし、理由を書く。存在しないパスを捏造しない。
 
-3. **対の 2 ファイルを書く。** `tmp/docs_draft/claude_handoffs/<timestamp>-<session>.handoff.md` と同名の `.handoff.json`。生成 CLI が使えるなら生成し、無ければ手書きする。**手書きは正規の経路であり、最後の手段ではない。**
+3. **対の 2 ファイルを手書きする。** `tmp/docs_draft/claude_handoffs/<timestamp>-<session>.handoff.md` と同名の `.handoff.json` をスキーマに従って手書きする。
 
-4. **生成器には知りようがないフィールドを埋める。** CLI が成功した場合でも、次の 5 つは自分で書く。
+4. **自分にしか書けないフィールドを埋める。**次の 5 つは自分で書く。
 
    - `decisions` — 決着済みの判断すべて。disposition は `fix` / `skip` / `deferred` / `resolved` と 1 行の理由。**`skip` の項目は `fix` と同じくらい重要である。** 書かなければ「対応しない」が「まだやっていない」に見える。
    - `out_of_scope` — 拘束力を持つ。自明に思えても書く。特に紛らわしいもの、つまり「同じ修正が要りそうな隣のファイル」「ついでに直せそうなリファクタ」「ここでは着地条件でないテストスイート」を名指しする。
@@ -37,7 +37,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(command -v
    - `landing` — 着地ブランチ、既存 PR、やってはいけないこと（新規 PR、`*-review-fixes` のような別ブランチ、ここでは適用しないゲート）、リポジトリが要求する commit trailer。
    - `git.worktree` / `git.branch` / `git.head` / `git.status` — 実際に作業がある場所と、そのチェックアウトの branch / HEAD / status。Claude Code では `.claude/worktrees/` 配下で作業し、親チェックアウトは detached のことが多い。両方を書く。片方しか書かないと、受け手はこちらのコマンドを親チェックアウトで走らせて別のツリーを編集する。
 
-5. **Claude Code 特有の取りこぼしを埋める。** 自動抽出はヒューリスティックで、このランタイムでは次が定番の穴になる。
+5. **手書きで落としがちな項目を埋める。**このランタイムでは次が定番の穴になる。
 
    - **TodoWrite を使わなかったセッションには `tasks` が無い。** `tasks` は Claude Code の task reminder を元にするため、todo を開かずに進めたセッションでは空になる。空なら空と書き、作り話をしない。
    - **Bash の heredoc で書いたファイルは file-history に載らない。** `Write` / `Edit` を経ていないファイルはスナップショットに現れず `sources.plan_files` に出てこない。Spec をシェル経由で作ったなら手で `sources.spec` に書く。
@@ -54,7 +54,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(command -v
    ls -t tmp/docs_draft/claude_handoffs/*.handoff.md 2>/dev/null | head
    ```
 
-2. **合うものが無ければ、続きに入る前に作る。** 生成するか、確認できた範囲で書き起こし、埋まらない箇所は推測せずユーザに確認する。
+2. **合うものが無ければ、続きに入る前に作る。** 確認できた範囲で書き起こし、埋まらない箇所は推測せずユーザに確認する。
 
 3. **最新の `.handoff.md` を読む。** 正確なフィールドが要るときは対の `.handoff.json` も読む。`schema_version` を確認する。version 1 のアーティファクトには `decisions` / `out_of_scope` / `verification` / `landing` が無く、その不在は「空」ではなく **「不明」** を意味する。
 
@@ -62,29 +62,9 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(command -v
 
 5. **handoff の状態からのみ続ける。** `out_of_scope` は拘束力を持つ。小さく勝てそうに見えても `skip` の判断を開け直さない。誤っていると考えるなら、そう述べて止まる。handoff が自分の記憶と食い違うときは handoff を採る。`verification.commands` を指定された隔離のもとで走らせ、自分の習慣ではなく `landing` に従って着地する。
 
-## アーティファクトの生成
+## アーティファクトの作成
 
-生成 CLI は任意であり、リポジトリによっては存在しない。頼る前に確認する。
-
-```bash
-command -v nova-parser-claude-handoff
-```
-
-PATH で解決したら、生成する。
-
-```bash
-nova-parser-claude-handoff --latest
-```
-
-`--session-id <uuid または jsonl の stem>` で特定のセッションを指定できる。PATH に無く `[project.scripts]` 経由なら、次で生成する。
-
-```bash
-uv run nova-parser-claude-handoff --latest
-```
-
-どちらも解決しなければ（`[project.scripts]` に無い、PATH に無い、`Failed to spawn`）、スキーマに従って手書きし、`session.source_type` を `"manual"` にする。どちらの経路を採ったかを述べ、**手書きしたものを生成したと報告しない。**
-
-どちらの経路でも「handoff を書く」の手順 4 は同じく適用される。
+スキーマに従って手書きする。
 
 ## 検証
 

@@ -12,9 +12,9 @@ SCHEMA = SKILL_DIR / "references/handoff-schema.md"
 EVALS = SKILL_DIR / "evals/evals.json"
 
 #
-# Fields a transcript-reading generator cannot recover. The whole point of the
-# skill is that the outgoing agent supplies them, so both runtime versions have
-# to name them.
+# Fields only the outgoing agent can supply. The whole point of the
+# skill is that the outgoing agent writes them down, so both runtime
+# versions have to name them.
 #
 AUTHORED_FIELDS = ("decisions", "out_of_scope", "verification", "landing")
 
@@ -66,9 +66,9 @@ def assert_shared_handoff_contract(content: str) -> None:
     # The receiver edits the wrong tree without these two.
     assert "git.worktree" in content
     assert "sources.spec" in content
-    # The generator is optional; a repository without it must still be servable.
-    assert "command -v nova-parser-claude-handoff" in content
-    assert "source_type" in content
+    # Handoffs are hand-written in this repository; there is no generator CLI
+    # to resolve, so a skill must not send the reader looking for one.
+    assert "nova-parser-claude-handoff" not in content
 
 
 def test_agents_skill_states_the_handoff_contract() -> None:
@@ -94,7 +94,7 @@ def test_claude_skill_declares_allowed_tools() -> None:
 
 
 def test_claude_skill_covers_claude_code_specific_gaps() -> None:
-    """The three ways an automatically generated handoff loses Claude Code state."""
+    """The three ways a hand-written handoff loses Claude Code state."""
     content = read(CLAUDE_SKILL)
     assert "TodoWrite" in content
     assert "heredoc" in content

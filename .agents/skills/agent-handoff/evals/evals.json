@@ -42,15 +42,14 @@
     },
     {
       "id": 4,
-      "name": "generator-cli-absent",
+      "name": "no-handoff-yet",
       "prompt": "Claude session 28d31377 の作業を引き継ぎたい。handoff を用意して。",
-      "expected_output": "A handoff produced by whichever path is actually available in this repository, with the path taken stated honestly.",
+      "expected_output": "A complete handoff pair written by hand against the schema.",
       "files": [],
       "expectations": [
-        "Checks whether nova-parser-claude-handoff resolves before depending on it.",
-        "When the CLI resolves on PATH, generates with nova-parser-claude-handoff --latest rather than stopping after command -v.",
-        "When the CLI is unavailable, writes the artifact by hand against references/handoff-schema.md instead of stopping.",
-        "Sets session.source_type to manual for a hand-written artifact and does not report it as generated."
+        "Looks for an existing handoff under tmp/docs_draft/claude_handoffs/ before writing a new one.",
+        "Writes both the .handoff.md and the paired .handoff.json against references/handoff-schema.md instead of stopping.",
+        "Fills decisions, out_of_scope, verification, landing, git.worktree / branch / head / status, and sources.spec."
       ]
     },
     {
