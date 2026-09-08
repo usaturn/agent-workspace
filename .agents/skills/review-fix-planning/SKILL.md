@@ -1,6 +1,6 @@
 ---
 name: review-fix-planning
-description: Use when handed a directory of review results (e.g. `reviews/BRANCH/`, `docs/reviews/main/`) and asked for a fix plan, a disposition for the findings, or which findings to act on — including requests like "read the reviews and plan the fixes", "only pick up the valid findings", or "consolidate these multi-model reviews" — or when implementing or landing already-approved review-fix work for a reviewed branch or PR
+description: Use when handed a directory of review results (e.g. `reviews/BRANCH/`, `docs/reviews/main/`) and asked for a fix plan, a disposition for the findings, or which findings to act on — including requests like "read the reviews and plan the fixes", "only pick up the valid findings", or "consolidate these multi-model reviews" — or when implementing or landing already-approved review-fix work for a reviewed branch or PR. Before finishing, post review status, decisions, and results to the reviewed PR, updating this agent's existing comment when one exists
 ---
 
 # Review Fix Planning
@@ -42,7 +42,7 @@ Otherwise, create one task per procedure item using the runtime's plan/todo faci
 4. **Sort every finding into the four buckets below.**
 5. **Invoke `superpowers:brainstorming`** — bring the triage to it, let it classify the path (spike / bounded / architectural), and work the design in that path's style.
 6. **Write the Spec** — always, whatever the path (see below).
-7. **Stop for approval** — present the Spec and do not start implementing until the user explicitly says to proceed. After that implementation is done, follow **After implementation**.
+7. **Stop for approval** — present the Spec and do not start implementing until the user explicitly says to proceed. If this turn will not implement, run **PR status comment before finishing** immediately before stopping. After that implementation is done, follow **After implementation**.
 
 ## After implementation
 
@@ -54,14 +54,67 @@ This section runs only after the user has explicitly approved the Spec and the F
 2. If they fail: fix them. Do not commit.
 3. `git fetch origin` and confirm the reviewed branch tip. If the related tests pass: commit on the reviewed branch (the existing PR's head). Not `main`. Not a new `*-review-fixes` branch.
 4. `git push` that branch to the **existing PR**. Confirm the push succeeded. If it is rejected, rebase or merge, re-run the related tests, and push again. Do not open a new PR. Do not present the `finishing-a-development-branch` menu.
+5. Run **PR status comment before finishing** before reporting completion.
 
-If there is no open PR for the reviewed branch, stop and report. Do not create one unless the user asks.
+If there is no open PR for the reviewed branch, stop and report. Do not create one unless the user asks. Do not post a comment either.
 
 **This section is the standing commit/push instruction.** Do not wait for a second "commit" or "push". 「進めて」 approved implementation; this recipe lands it.
 
 **Not a landing gate:** `./scripts/ci/verify.sh full` (CI still runs it on the existing PR), the whole suite, `superpowers:verification-before-completion`'s full-suite rule, `superpowers:finishing-a-development-branch`.
 
-Example: Spec verification named `uv run pytest tests/theme/test_rail.py`. That file plus tests covering the CSS you changed pass. Commit on `feature/issue-102-author-right-rail` and `git push origin HEAD` to PR #142. Do not run `./scripts/ci/verify.sh full` first. Do not open `feature/issue-102-review-fixes`.
+Example: Spec verification named `uv run pytest tests/theme/test_rail.py`. That file plus tests covering the CSS you changed pass. Commit on `feature/issue-102-author-right-rail` and `git push origin HEAD` to PR #142. Do not run `./scripts/ci/verify.sh full` first. Do not open `feature/issue-102-review-fixes`. After the push, create or update the status comment on that same PR.
+
+## PR status comment before finishing
+
+If this skill was consulted, post a comment on the reviewed existing PR immediately before the final reply to the user. Leaving the status only in chat means later agents and reviewers cannot share it.
+
+**Once per turn.** If this turn implements through landing, post once after landing. If this turn stops for approval, post once immediately before stopping. Update this agent's existing comment when one exists; otherwise create a new one. Other agents' comments may be read but must not be edited.
+
+**Do not post** when the reviewed branch has no open PR. As elsewhere, do not create one; report in chat and stop.
+
+**Model identifier:** set `MODEL_NAME` to the exact identifier the runtime presents. Do not guess from filenames or family names. If it cannot be obtained, stop and ask instead of posting.
+
+**Write the comment in Japanese.** Use only these three headings, in this order. Do not paste the full Spec. On an early stop, write what is known and mark unfinished sections as `未実施`. A landing-only request still summarises the approved Spec under レビュー状況 and 作業判断; do not re-verify.
+
+```markdown
+## review-fix-planning（<MODEL_NAME>）
+
+対象 PR: #<N>（`<branch>`） / 現行 HEAD: `<sha>`
+
+### レビュー状況
+- 入力: `<review-dir>`（読んだファイルと各対象 HEAD）
+- 分類: 解消済み N / 対応する N / 判断保留 N / 対応しない N
+
+### 作業判断
+- 対応する: 各 ID と (a)–(d) と一行
+- 判断保留: あるなら一行。ユーザが選んだ結果
+- 対応しない: 件数と代表理由。全件は Spec を参照
+- 解消済み: 件数と代表根拠
+
+### 作業結果
+- このターン: 計画のみ | 着地済み | 途中停止
+- Spec: `<path>` または未作成
+- commit / push: `<sha>` またはしていない
+- 次: 承認待ち | 完了 | 停止理由
+```
+
+```bash
+HELPER="$MAIN_ROOT/.agents/skills/review-fix-planning/scripts/upsert_pr_comment.py"
+uv run --no-project python "$HELPER" --pr "$PR_NUMBER" --model-name "$MODEL_NAME" <<EOF
+## review-fix-planning（$MODEL_NAME）
+
+対象 PR: #$PR_NUMBER（\`$HEAD_BRANCH\`） / 現行 HEAD: \`$HEAD_SHA\`
+
+### レビュー状況
+...
+### 作業判断
+...
+### 作業結果
+...
+EOF
+```
+
+The helper prefixes `<!-- review-fix-planning:agent:<sanitized> -->` and updates only the comment that already carries that marker. Do not use `gh pr comment --edit-last`; that would overwrite another agent sharing the same GitHub account. If the helper fails, stop and report stderr; do not assemble a substitute `gh` call. Multiple comments with this agent's marker are also a stop.
 
 ## The classification contract
 
@@ -104,6 +157,7 @@ Work only on the given review directory and the branch / PR it reviews.
 - Do not go hunting for problems the reviews did not raise
 - Implementation comes after approval. Do not edit product code during planning
 - After implementation, land on the reviewed PR. Do not open a second PR
+- Before finishing, post review status, decisions, and results on the reviewed existing PR. Do not open a second PR
 
 ## Rationalizations and what is actually true
 
@@ -125,6 +179,10 @@ Work only on the given review directory and the branch / PR it reviews.
 | "Present the finishing-a-development-branch menu" | Do not. Push to the existing PR |
 | "Review fixes get their own PR / that's how #144 did it" | Push to the existing reviewed PR. Extra `*-review-fixes` PRs are out |
 | "The extra review-fixes branch already exists, throwing it away is waste" | Sunk cost. Land on the reviewed PR's head branch |
+| "The plan is enough in chat" | If the reviewed PR is open, post before finishing |
+| "I did not implement, so I should not post" | Planning-only sessions still post |
+| "I already pushed, so a comment is unnecessary" | Leaving results on the PR is part of landing |
+| "--edit-last is enough" | That overwrites another agent sharing the same GitHub account. Update only the comment with this agent's marker |
 
 ## Red flags — stop and return to the procedure
 
@@ -144,3 +202,7 @@ Work only on the given review directory and the branch / PR it reviews.
 - You are about to skip `worktree remove` and only `rm -rf` (breaks git registration)
 - You are about to leave `$REPRO_ROOT` in place after step 3
 - You are about to use a hyphenated name (`review-fix-planning-wt`, `-head`, `-repro-root`) instead of `mktemp`
+- You are about to treat the session as finished while the reviewed PR is open and no status comment was posted
+- You are about to use `gh pr comment --edit-last`
+- You are about to edit another agent's PR comment
+- You are about to create a new comment when this agent's marker already exists

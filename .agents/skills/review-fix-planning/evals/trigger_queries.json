@@ -70,6 +70,13 @@
       "should_trigger": true,
       "expected_terms": ["review", "pr", "tests"],
       "notes": "Post-implementation landing onto the reviewed PR"
+    },
+    {
+      "id": "q11",
+      "query": "レビュー指摘の修正計画をたてて、作業が終わったら PR にレビュー状況と判断と結果を残して。",
+      "should_trigger": true,
+      "expected_terms": ["review", "plan", "pr"],
+      "notes": "Explicit request to leave status, decisions, and results on the PR"
     }
   ]
 }
