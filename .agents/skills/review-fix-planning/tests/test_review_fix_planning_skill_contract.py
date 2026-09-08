@@ -26,6 +26,18 @@ def assert_shared_landing_contract(content: str) -> None:
     assert "### 作業判断" in content
     assert "### 作業結果" in content
     assert "--edit-last" in content
+    assert_status_comment_snippet(content)
+
+
+def assert_status_comment_snippet(content: str) -> None:
+    """The posting snippet is run verbatim, so it must survive an unquoted heredoc."""
+    # Bare backticks inside <<EOF would run the branch name as a command.
+    assert "\\`$HEAD_BRANCH\\`" in content
+    assert "\\`$HEAD_SHA\\`" in content
+    assert "（`$HEAD_BRANCH`）" not in content
+    assert ": `$HEAD_SHA`" not in content
+    # The repository is passed explicitly; a PR number alone is ambiguous.
+    assert '--repo "$PR_REPO"' in content
 
 
 def assert_english_landing_contract(content: str) -> None:

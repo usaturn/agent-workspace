@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 MARKER_TEMPLATE = "<!-- review-fix-planning:agent:{agent_id} -->"
 MARKER_RE = re.compile(r"<!-- review-fix-planning:agent:([^ ]+) -->")
 MODEL_FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 class Runner(Protocol):
@@ -99,6 +100,12 @@ def flatten_comment_pages(raw: Any) -> list[dict[str, Any]]:
     return out
 
 
+def validate_repo(repo: str) -> str:
+    if REPOSITORY.fullmatch(repo) is None:
+        raise CommentError(f"repository must be owner/name: {repo}")
+    return repo
+
+
 def repository_from_pr_url(url: str) -> tuple[str, int]:
     parsed = urlparse(url)
     parts = [part for part in parsed.path.split("/") if part]
@@ -148,9 +155,13 @@ def load_json(text: str, what: str) -> Any:
         raise CommentError(f"invalid JSON from {what}") from error
 
 
-def resolve_pr(pr: int, runner: Runner) -> tuple[str, int]:
+def resolve_pr(pr: int, repo: str, runner: Runner) -> tuple[str, int]:
+    expected = validate_repo(repo)
     raw = load_json(
-        run_gh(["pr", "view", str(pr), "--json", "url,number"], runner=runner),
+        run_gh(
+            ["pr", "view", str(pr), "--repo", expected, "--json", "url,number"],
+            runner=runner,
+        ),
         "gh pr view",
     )
     if not isinstance(raw, dict):
@@ -159,10 +170,12 @@ def resolve_pr(pr: int, runner: Runner) -> tuple[str, int]:
     number = raw.get("number")
     if not isinstance(url, str) or not isinstance(number, int):
         raise CommentError("gh pr view did not return url and number")
-    repo, parsed_number = repository_from_pr_url(url)
+    parsed_repo, parsed_number = repository_from_pr_url(url)
     if parsed_number != number or number != pr:
         raise CommentError("PR number from gh pr view does not match")
-    return repo, number
+    if parsed_repo != expected:
+        raise CommentError(f"gh pr view resolved {parsed_repo}, not the requested {expected}")
+    return parsed_repo, number
 
 
 def list_comments(repo: str, pr: int, runner: Runner) -> list[dict[str, Any]]:
@@ -178,6 +191,7 @@ def list_comments(repo: str, pr: int, runner: Runner) -> list[dict[str, Any]]:
 
 def upsert(
     pr: int,
+    repo: str,
     model_name: str,
     markdown: str,
     *,
@@ -185,7 +199,7 @@ def upsert(
 ) -> dict[str, Any]:
     active = GhRunner() if runner is None else runner
     body = compose_body(model_name, markdown)
-    repo, pr_number = resolve_pr(pr, active)
+    repo, pr_number = resolve_pr(pr, repo, active)
     existing = find_own_comment_id(list_comments(repo, pr_number, active), model_name)
     payload = json.dumps({"body": body}, ensure_ascii=False)
     if existing is None:
@@ -230,6 +244,11 @@ def upsert(
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pr", type=int, required=True)
+    parser.add_argument(
+        "--repo",
+        required=True,
+        help="owner/name of the repository holding the PR. Never inferred from cwd.",
+    )
     parser.add_argument("--model-name", required=True)
     parser.add_argument(
         "--body-file",
@@ -247,7 +266,7 @@ def read_body(path: str | None) -> str:
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        result = upsert(args.pr, args.model_name, read_body(args.body_file))
+        result = upsert(args.pr, args.repo, args.model_name, read_body(args.body_file))
     except CommentError as error:
         print(str(error), file=sys.stderr)
         return 64

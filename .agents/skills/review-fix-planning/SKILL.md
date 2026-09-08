@@ -72,6 +72,8 @@ If this skill was consulted, post a comment on the reviewed existing PR immediat
 
 **Do not post** when the reviewed branch has no open PR. As elsewhere, do not create one; report in chat and stop.
 
+**Repository:** set `PR_REPO` to the `owner/name` holding the reviewed PR. The helper never infers it from the working directory, so a PR number alone cannot reach the wrong repository.
+
 **Model identifier:** set `MODEL_NAME` to the exact identifier the runtime presents. Do not guess from filenames or family names. If it cannot be obtained, stop and ask instead of posting.
 
 **Write the comment in Japanese.** Use only these three headings, in this order. Do not paste the full Spec. On an early stop, write what is known and mark unfinished sections as `未実施`. A landing-only request still summarises the approved Spec under レビュー状況 and 作業判断; do not re-verify.
@@ -100,7 +102,7 @@ If this skill was consulted, post a comment on the reviewed existing PR immediat
 
 ```bash
 HELPER="$MAIN_ROOT/.agents/skills/review-fix-planning/scripts/upsert_pr_comment.py"
-uv run --no-project python "$HELPER" --pr "$PR_NUMBER" --model-name "$MODEL_NAME" <<EOF
+uv run --no-project python "$HELPER" --pr "$PR_NUMBER" --repo "$PR_REPO" --model-name "$MODEL_NAME" <<EOF
 ## review-fix-planning（$MODEL_NAME）
 
 対象 PR: #$PR_NUMBER（\`$HEAD_BRANCH\`） / 現行 HEAD: \`$HEAD_SHA\`
