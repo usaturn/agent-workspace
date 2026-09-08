@@ -24,7 +24,7 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 - `origin/main` 向けの変更は、最新の `origin/main` から feature branch の worktree を作り、PR で取り込む。`main` へ commit しない
 - ユーザの指示なしに commit しない。ただし `.claude/worktrees/` または `/tmp/` 配下の worktree branch では commit と PR 作成を許可する
 - `superpowers:executing-plans` または `superpowers:subagent-driven-development` で更新するときは、worktree で commit し、PR まで作成する
-- PR 作成後は CI の完了を待たなくてよい
+- `usaturn/maatlog-poc` の PR は、課金の都合で CI が失敗するため、`version-export` の親リポジトリ側 bump PR を含めて CI の完了を待たなくてよい。`usaturn/maatlog` 側の PR は `version-export` の CI green ゲートに従う
 - デプロイとプロビジョニングは人間が行う。例外として、`version-export` による MaatLog のリリースでは、`usaturn/maatlog-poc` と `usaturn/maatlog` に限り、PR マージ、公開リポジトリへの push、`v*` タグ push、GitHub Release 作成を許可する
 
 ## 開発と検証
@@ -58,7 +58,7 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 
 - HTML/CSS の設計には `frontend-design`、実ブラウザ検証には `webapp-testing` と Python Playwright、品質監査には `web-quality-skills` を使う
 - `example-skills`、`web-quality-skills`、`ripgrep`、Playwright chromium は Dev Container に導入済みのため再導入しない。詳細は `.devcontainer/install_beforehand.bash` と `.devcontainer/README.md` を参照する
-- MaatLog テーマは `tests/acceptance/project` を `uv run sphinx-autobuild tests/acceptance/project tests/acceptance/project/_build/html` で配信して検証する。Alabaster を使う `docs/Makefile` の `serve` は使わない
+- MaatLog テーマは `tests/acceptance/project` を `uv run sphinx-autobuild tests/acceptance/project tests/acceptance/project/_build/html` で配信して検証する。リファレンスドキュメント用の `docs/Makefile` の `serve` は使わない
 
 ## 環境
 
