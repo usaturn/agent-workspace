@@ -21,22 +21,12 @@ The two carry the same facts. Write both.
 
 ## How a handoff gets written
 
-Either way is valid:
+Write the pair by hand against this schema.
 
-- **Generated** — `uv run nova-parser-claude-handoff --latest` (or `--session-id <uuid-or-jsonl-stem>`)
-  parses Claude Code JSONL logs and writes the pair. The CLI is not part of every
-  repository; check that it resolves before relying on it.
-- **Hand-written** — write the pair yourself against this schema. This is a normal path,
-  not a fallback of last resort. `tmp/docs_draft/claude_handoffs/20260901T185500Z-issue-58-theme-dark-light-sdd.handoff.md`
-  is hand-written and says so in its own `Session` section.
-
-Record which one produced the artifact in `session.source_type`.
-
-**What generation cannot know.** A generator reads a transcript, so it can recover what
-happened. It cannot recover what was *decided* and what the next agent is *forbidden* to
-touch. `decisions`, `out_of_scope`, `verification`, and `landing` come from the outgoing
-agent, every time — including after a successful CLI run. A generated artifact with those
-fields empty is a draft, not a handoff.
+**Why these fields matter.** Only the outgoing agent knows what was _decided_ and what the
+next agent is _forbidden_ to touch. `decisions`, `out_of_scope`, `verification`, and
+`landing` come from the outgoing agent, every time. A draft with those fields empty is
+a draft, not a handoff.
 
 ## Required fields
 
@@ -46,7 +36,7 @@ true and stated (`"decisions": []` means "nothing was decided", not "not filled 
 | Field | Why it is required |
 |---|---|
 | `schema_version`, `generated_at`, `project_dir` | Identify the artifact |
-| `session.id`, `session.source_type`, `session.stop_reason` | Where it came from and why it stopped |
+| `session.id`, `session.stop_reason` | Where it came from and why it stopped |
 | `decisions` | Without dispositions the receiver re-litigates settled calls |
 | `out_of_scope` | Without it the receiver "helpfully" does the work you deliberately excluded |
 | `verification.commands`, `verification.isolation` | Without it the receiver invents a check, or runs a destructive one |
@@ -65,7 +55,6 @@ optional and worth including when it is true.
 - `project_dir`: repo path the handoff describes.
 - `session`:
   - `id`, `path`, `ai_title`, `agent_name`, `permission_mode`, `last_prompt`
-  - `source_type`: `"generated"` or `"manual"`.
   - `stop_reason`: the breakpoint in one line — what is finished, what is not started.
 - `skills`: skill names in play (detected `attributionSkill` values, or what you invoked).
 - `tasks`: `id`, `subject`, `status`. From the runtime's todo/plan facility when one was
@@ -87,6 +76,7 @@ optional and worth including when it is true.
 
     Questions of intended behaviour stay Skip and therefore `skip`; do not raise them
     to `deferred`.
+
   - `subject`: what it is about.
   - `rationale`: one line. Why this disposition.
   - `source`: where it came from (review file and finding id, issue number, user message).
@@ -112,8 +102,7 @@ optional and worth including when it is true.
   - `spec` (required): path to the design/spec that holds the reasoning, or `null` /
     `none` when there is no spec — then say why, the same way `landing.pr` does.
   - `plan`, `ledger`, `sdd_workspace`, `session_jsonl`, `plan_files`: when they exist.
-  - Files written through a shell heredoc rather than an editor tool leave no
-    file-history trace, so a generator will miss them. Add them by hand.
+  - Files written through a shell heredoc rather than an editor tool are easy to forget. List them explicitly.
 - `git`:
   - `worktree` (required): the checkout the work actually lives in. When the parent
     checkout differs (detached, on another branch), record it too — a receiver that
