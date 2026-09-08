@@ -22,8 +22,8 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 - 独立したレビューを行うため、`reviews/#<PR番号>-<変換後ブランチ名>/` にある他モデルのレビュー本文は、候補の洗い出し・重点観点の収集・重複確認・自分の指摘の検証を含むいかなる目的でも読まない。レビュー完了後も読まない。メインリポジトリ側と `$WT` 側（PR に同梱された `reviews/`）のどちらも対象とする
 - `MAIN_ROOT` は PR URL の GitHub `owner/repository` を現在のリポジトリの `origin` と照合して確定する。親リポジトリ一致なら toplevel、公開リポジトリ `usaturn/maatlog` なら登録済み `public/` submodule、それ以外は推測せず停止する
 - 自モデルの既存レビューはライブの `$DESTINATION` ではなく、`create` が返した `$PREVIOUS_REVIEW`（セッション内 snapshot）だけを読む。`$PREVIOUS_REVIEW` が空なら既存レビューなしとして扱う
-- Claude Code ランタイムが提示する正確なモデル識別子を `MODEL_NAME` として記録し、`create --model-name "$MODEL_NAME"` に一度だけ渡す。モデル系列の説明、設定ファイル、既存レビューのファイル名から推測・短縮・一般化しない
-- 正確なモデル識別子を取得できない場合は、代替名・ファイル名からの推測で続行せず停止してユーザに確認する
+- Claude Code ランタイムが提示する正確なモデル識別子を `MODEL_NAME` として記録し、`create --model-name "$MODEL_NAME"` に一度だけ渡す。モデル系列の説明、設定ファイル、既存レビューのファイル名から推測・短縮・一般化しない（`/`・空白を含む形式もそのまま渡してよい。ヘルパーがファイル名用に `/`・空白類を `-` へ置換する）
+- 正確なモデル識別子を取得できない場合、または置換後も安全なファイル名にならない場合は、代替名・ファイル名からの推測で続行せず停止してユーザに確認する
 - draft と destination は `create` が返した値をそのまま使用する。`save` では model、draft、destination を再指定しない
 - 初回・更新とも `gh pr diff "$PR_NUMBER"` が返す現在の PR 全体差分をレビューする
 - PR 内の各 commit と親 commit の差分、前回 HEAD と現在 HEAD のローカル diff はレビュー対象にしない
@@ -61,6 +61,7 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 2. **worktree への展開**:
    - ユーザの作業ブランチ・working tree に触れないため、`gh pr checkout` は使わない。
    - `MAIN_ROOT` は、手順 1 で取得した `$PR_JSON` の `url` から GitHub `owner/repository` を抽出し、現在の toplevel の `origin` URL が示すリポジトリと照合して確定する。親と一致すれば toplevel、公開リポジトリ `usaturn/maatlog` なら登録済み `public/` submodule（`.gitmodules` URL・submodule status・checkout の `origin` を検証）、それ以外は推測せず停止する。
+
      ```bash
      PR_URL=$(printf '%s' "$PR_JSON" | jq -r .url)
      TOPLEVEL=$(git rev-parse --show-toplevel)
@@ -90,21 +91,27 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
        exit 64
      fi
      ```
+
    - `HELPER="$MAIN_ROOT/.claude/skills/pr-review/scripts/pr_review_workspace.py"` を記録する。以降、メインリポジトリに対する Git コマンドには必ず `git -C "$MAIN_ROOT"` を使い、カレントディレクトリへ暗黙に作用させない。
-   - Claude Code ランタイムが提示する正確なモデル識別子を `MODEL_NAME` に設定する（`/` を含む provider 形式もそのまま渡してよい。ヘルパーがファイル名用に `/` を `-` へ置換する）。取得できない場合は既存 filename や系列名から推測せず停止してユーザに確認する。
+   - Claude Code ランタイムが提示する正確なモデル識別子を `MODEL_NAME` に設定する（`/`・空白を含む形式もそのまま渡してよい。ヘルパーがファイル名用に `/`・空白類を `-` へ置換する）。取得できない場合は既存 filename や系列名から推測せず停止してユーザに確認する。
    - PR head は PR 番号ごとの専用 ref `PR_REF=refs/pr-review/<PR_NUMBER>` に固定する。`git -C "$MAIN_ROOT" fetch origin "+pull/<PR_NUMBER>/head:$PR_REF"` の後、`PR_HEAD=$(git -C "$MAIN_ROOT" rev-parse "$PR_REF")` で検証対象 SHA を確定する。共有の擬似参照 `FETCH_HEAD` は使わない。
    - fetch 後に `git -C "$MAIN_ROOT" merge-base HEAD "$PR_REF"` が成功することを確認する。失敗した場合は `MAIN_ROOT` の選定が誤っている（無関係なリポジトリに PR のオブジェクトを取り込んだ状態）ため、保存を行わず停止して報告する。
    - dedicated ref fetch 後、次で GitHub の head と `PR_HEAD` の一致を確認する（HEAD consistency check 1/3）。不一致、空値、`gh` failure の場合は履歴を追記せず保存しない。
+
      ```bash
      CURRENT_PR_HEAD=$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)
      test "$CURRENT_PR_HEAD" = "$PR_HEAD"
      ```
+
    - ランタイムから取得済みの正確な `MODEL_NAME` を使って `create` を一度だけ実行する。ヘルパーは `/tmp/pr-review-<PR_NUMBER>-<ランダム値>/worktree` に新しい detached worktree を作り（`--temp-root /tmp` で固定。`allowed-tools` の Edit/Write 許可と一致させる）、保存先 `$DESTINATION` の create 時フィンガープリント（存在有無、通常ファイル・directory・symlink・その他の種別、通常ファイルの内容 SHA-256 または symlink target text の SHA-256）を `session.json` に保存する。既存パスは再利用しない。destination が通常ファイルの場合はセッション backup へ snapshot し、そのパスを `previous_review` として返す。destination が directory・symlink・特殊 entry の場合は fail-closed で停止する。
+
      ```bash
      SESSION_JSON=$(uv run --no-project python "$HELPER" create --repo "$MAIN_ROOT" --pr-number "$PR_NUMBER" --commit "$PR_HEAD" --head-branch "$HEAD_BRANCH" --model-name "$MODEL_NAME" --temp-root /tmp)
      ```
-   - `--model-name` を省略した場合、helper は worktree 作成前に停止する。モデル識別子に含まれる `/` はヘルパーが `-` に置換してファイル名に使う。空白・`..` など置換後も安全なファイル名にならない識別子は fail-closed で拒否する。
+
+   - `--model-name` を省略した場合、helper は worktree 作成前に停止する。モデル識別子に含まれる `/`・空白類はヘルパーが `-` に置換してファイル名に使う（例: `Cursor Grok 4.6` → `Cursor-Grok-4.6`）。`..` など置換後も安全なファイル名にならない識別子は fail-closed で拒否する。
    - `SESSION_JSON` の JSON から以下を一度だけ取得する。値を推測・再構築しない。ヘルパーが失敗した場合は、手動で代替 Git コマンドを実行せず停止してエラーを報告する。
+
      ```bash
      WT=$(printf '%s' "$SESSION_JSON" | jq -r .worktree)
      STATE_FILE=$(printf '%s' "$SESSION_JSON" | jq -r .state_file)
@@ -115,6 +122,7 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
      PREVIOUS_REVIEW=$(printf '%s' "$SESSION_JSON" | jq -r '.previous_review // empty')
      SHORT_HEAD=$(git rev-parse --short=12 "$PR_HEAD")
      ```
+
    - `$SHORT_HEAD` は固定した `$PR_HEAD` の 12 文字短縮 hash である。`git rev-parse` は `$WT` または `$MAIN_ROOT` など、当該 object を参照できるリポジトリ上で実行する。
    - `$PREVIOUS_REVIEW` が空なら Mode は `Initial`、helper が返した通常ファイル snapshot なら Mode は `Update` とする。ライブ `$DESTINATION` と他モデル files は読まない。
    - 以降のファイル読解・テスト実行は `$WT` を対象に行う。ただしレビュー成果物は `create` が返した `$DESTINATION`（メインリポジトリの `reviews/` 配下）に書き、`$WT` 内には書かない。
@@ -124,15 +132,19 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
    - 旧形式の active 指摘を安全に解釈できない場合は既存成果物を上書きせず停止する。
 4. **差分収集**:
    - 次で PR 全体の差分を取得する。PR 内の各 commit 差分や前回 HEAD とのローカル diff は使わない。
+
      ```bash
      PR_DIFF=$(gh pr diff "$PR_NUMBER")
      ```
+
    - `gh pr diff` 失敗時は履歴を追記せず保存しない。
    - 取得直後に HEAD consistency check 2/3 を実行する。不一致、空値、`gh` failure の場合は履歴を追記せず保存しない。
+
      ```bash
      CURRENT_PR_HEAD=$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)
      test "$CURRENT_PR_HEAD" = "$PR_HEAD"
      ```
+
 5. **コンテキスト読解（並列化）**:
    - 変更ファイル本体は、メインコンテキストで diff だけでなくファイル全体を読む。指摘の根拠となる精読をサブエージェント任せにしない。
    - 変更箇所の呼び出し元・呼び出し先の調査、依存関係ファイル（pyproject.toml / package.json / lock ファイル等）の確認、変更に対応する既存テストの探索は、Explore サブエージェントに並列で委譲してよい。委譲先の調査範囲は `$WT` 上のコードと PR 差分のみとする。`reviews/` と既存 review 本文は委譲範囲・prompt から除外する。
@@ -145,24 +157,30 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
    - 新規指摘には検出時 HEAD として今回の `$SHORT_HEAD` を設定する。
 8. **レビュー結果の保存**:
    - draft 完成時の時刻を次で取得する。
+
      ```bash
      REVIEWED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
      ```
+
    - Review history に今回分を 1 行だけ追記する（既存行は削除・並べ替えない）。列は Reviewed at (UTC)・HEAD（`$SHORT_HEAD`）・Mode（`Initial` または `Update`）。同じ HEAD でも追記する。
    - draft/save 直前に HEAD consistency check 3/3 を実行する。不一致、空値、`gh` failure の場合は履歴を追記せず保存しない。
+
      ```bash
      CURRENT_PR_HEAD=$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)
      test "$CURRENT_PR_HEAD" = "$PR_HEAD"
      ```
+
    - 完成したレビュー本文を `create` が返した `$DRAFT` へ書く。これはメインリポジトリと `$WT` の外部にある保存前の正本であり、保存後は手順 9 の `cleanup` がセッションディレクトリごと削除する。あとで見返す必要がある内容は `$DRAFT` の本文に含め、セッションディレクトリにしか無いファイルを残さない。保存先と draft は `create` が確定して返した `$DESTINATION`・`$DRAFT` のみを使い、パスを自分で組み立てない。
    - 保存は `uv run --no-project python "$HELPER" save --state "$STATE_FILE"` だけを実行する。`save` は共有ロック（Git 共通ディレクトリの `flock`）で最終検証と原子的コピーを直列化し、保存直前の検証として、確定した `$DESTINATION` が create 時フィンガープリントと一致することを確認してから原子的に保存する。`reviews/` 配下の無関係な他モデルのファイルも、`reviews/` 外のメインリポジトリの変更（tracked ファイルの編集、untracked ファイルの追加、HEAD・branch の移動）も `save` を妨げない。ただし確定した `$DESTINATION` はこのセッションが保存するまで不変でなければならない。resolved path は `reviews/` 外への脱出検証だけに使い、fingerprint と原子的置換は lexical destination entry を対象にする。同じ PR・モデルの再レビューでは内容全体を上書きし、別名ファイルは作らない。
    - 途中確認用の `uv run --no-project python "$HELPER" verify --state "$STATE_FILE"` は残してよいが、`verify` も同じ共有ロックと上記の destination フィンガープリント検証を行う。ただし保存の安全性はその事前実行に依存しない。
    - 別モデルのレビュー結果は、`create` が返した `$DESTINATION` に従って同じ PR ディレクトリ内の別ファイルへ保存する。レビュー成果物を `$WT` 内には書かない。
 9. **後片付けと報告**:
    - `save` が成功したら、続けて次を実行し、このセッションの worktree とセッションディレクトリ（`$DRAFT`・`previous-review.md`・`session.json` を含む）を削除する。
+
      ```bash
      uv run --no-project python "$HELPER" cleanup --state "$STATE_FILE"
      ```
+
    - `cleanup` は共有ロック下で、`$DESTINATION` が通常ファイルとして存在し内容が `$DRAFT` と一致すること（= 保存成功）と、削除対象が state file に固定された自セッションの linked worktree であることを確認してから削除する。どちらかを満たさない場合は何も削除せず失敗する。
    - `cleanup` が失敗した場合は削除を手で代行せず停止し、`$WT`・セッションディレクトリ・`$DESTINATION` の完全パスと失敗理由を報告してユーザの判断に委ねる。
    - `cleanup` は他の worktree、`$MAIN_ROOT` の working tree、`reviews/` 配下の他ファイルを変更しない。
@@ -186,13 +204,13 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 
 ## Severity 判定基準
 
-| Severity | 基準 |
-|---|---|
-| Critical | データ破壊・セキュリティ侵害・主要機能の停止が、通常の利用経路で発生する |
-| High | 実行時バグ・セキュリティ問題・破壊的挙動変更が、現実的な条件で発生する |
-| Medium | 特定条件下の実挙動不具合、互換性リスク、仕様未定義の挙動（設計判断が必要なものを含む） |
-| Low | 実害は限定的だが対応が望ましい欠陥（依存下限未指定、稀なエッジケース、性能の二次的コスト等） |
-| Info | 実害なし。ドキュメント追随漏れ、スタイル逸脱、将来の再検討事項 |
+| Severity | 基準                                                                                         |
+| -------- | -------------------------------------------------------------------------------------------- |
+| Critical | データ破壊・セキュリティ侵害・主要機能の停止が、通常の利用経路で発生する                     |
+| High     | 実行時バグ・セキュリティ問題・破壊的挙動変更が、現実的な条件で発生する                       |
+| Medium   | 特定条件下の実挙動不具合、互換性リスク、仕様未定義の挙動（設計判断が必要なものを含む）       |
+| Low      | 実害は限定的だが対応が望ましい欠陥（依存下限未指定、稀なエッジケース、性能の二次的コスト等） |
+| Info     | 実害なし。ドキュメント追随漏れ、スタイル逸脱、将来の再検討事項                               |
 
 重大度は「影響 × 発生しやすさ」で判定し、迷ったら低い方に倒す（Severity インフレを防ぐ）。
 
@@ -242,21 +260,21 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 
 ## Review history
 
-| Reviewed at (UTC) | HEAD | Mode |
-|---|---|---|
-| <RFC3339 UTC> | `<12文字のshort-sha>` | Initial または Update |
+| Reviewed at (UTC) | HEAD                  | Mode                  |
+| ----------------- | --------------------- | --------------------- |
+| <RFC3339 UTC>     | `<12文字のshort-sha>` | Initial または Update |
 
 ## Summary
 
 （総評 2〜4 文。何をレビューし、何を実行検証したかを含める）
 
 | Severity | 件数 |
-|---|---|
-| Critical | n |
-| High | n |
-| Medium | n |
-| Low | n |
-| Info | n |
+| -------- | ---- |
+| Critical | n    |
+| High     | n    |
+| Medium   | n    |
+| Low      | n    |
+| Info     | n    |
 
 ## Critical
 

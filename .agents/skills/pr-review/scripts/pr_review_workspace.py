@@ -38,7 +38,10 @@ MODEL_SOURCES = {MODEL_SOURCE_CODEX, MODEL_SOURCE_EXPLICIT}
 def validate_model_name(value: str) -> str:
     # Provider-style identifiers (e.g. opencode/deepseek-v4-flash-free) are
     # common; map `/` to `-` the same way head branches become review dirs.
+    # Runtime display names may contain whitespace (e.g. `Cursor Grok 4.6`);
+    # map each whitespace run to `-` so the agent proposal is deterministic.
     sanitized = value.replace("/", "-")
+    sanitized = re.sub(r"\s+", "-", sanitized)
     if MODEL_FILENAME.fullmatch(sanitized) is None:
         raise WorkspaceError("model identifier is not a safe filename")
     return sanitized
@@ -52,11 +55,7 @@ def resolve_codex_model_name(environ: Mapping[str, str] | None = None) -> str:
     except ValueError as error:
         raise WorkspaceError("CODEX_THREAD_ID is missing or invalid") from error
 
-    codex_home = (
-        Path(environment["CODEX_HOME"])
-        if "CODEX_HOME" in environment
-        else Path.home() / ".codex"
-    ).resolve()
+    codex_home = (Path(environment["CODEX_HOME"]) if "CODEX_HOME" in environment else Path.home() / ".codex").resolve()
     matches = sorted((codex_home / "sessions").rglob(f"*{thread_id}.jsonl"))
     if len(matches) != 1:
         raise WorkspaceError(f"expected exactly one Codex rollout for {thread_id}, found {len(matches)}")
@@ -69,9 +68,7 @@ def resolve_codex_model_name(environ: Mapping[str, str] | None = None) -> str:
             except json.JSONDecodeError as error:
                 if not line.endswith("\n"):
                     continue
-                raise WorkspaceError(
-                    f"invalid rollout JSON at line {line_number}"
-                ) from error
+                raise WorkspaceError(f"invalid rollout JSON at line {line_number}") from error
             if not isinstance(record, dict) or record.get("type") != "turn_context":
                 continue
             payload = record.get("payload")
@@ -93,9 +90,7 @@ def resolve_runtime_model_name(
     environment = os.environ if environ is None else environ
     if environment.get("CODEX_THREAD_ID"):
         runtime_model = resolve_codex_model_name(environment)
-        if explicit_model_name is not None and (
-            validate_model_name(explicit_model_name) != runtime_model
-        ):
+        if explicit_model_name is not None and (validate_model_name(explicit_model_name) != runtime_model):
             raise WorkspaceError("explicit model does not match Codex runtime model")
         return runtime_model, MODEL_SOURCE_CODEX
     if explicit_model_name is None:
@@ -220,31 +215,21 @@ def snapshot_existing_review(
     if before["kind"] == "missing":
         return before, None
     if before["kind"] != "file":
-        raise WorkspaceError(
-            "existing review destination must be a regular file"
-        )
+        raise WorkspaceError("existing review destination must be a regular file")
 
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
         source_fd = os.open(destination, flags)
     except OSError as error:
-        raise WorkspaceError(
-            "existing review changed while snapshotting"
-        ) from error
+        raise WorkspaceError("existing review changed while snapshotting") from error
 
     previous = backup_dir / "previous-review.md"
-    handle, temporary = tempfile.mkstemp(
-        prefix=".previous-review.md.", dir=backup_dir
-    )
+    handle, temporary = tempfile.mkstemp(prefix=".previous-review.md.", dir=backup_dir)
     digest = hashlib.sha256()
     try:
-        with os.fdopen(source_fd, "rb") as source, os.fdopen(
-            handle, "wb"
-        ) as output:
+        with os.fdopen(source_fd, "rb") as source, os.fdopen(handle, "wb") as output:
             if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-                raise WorkspaceError(
-                    "existing review destination must be a regular file"
-                )
+                raise WorkspaceError("existing review destination must be a regular file")
             for block in iter(lambda: source.read(1024 * 1024), b""):
                 digest.update(block)
                 output.write(block)
@@ -252,9 +237,7 @@ def snapshot_existing_review(
             os.fsync(output.fileno())
         after = destination_fingerprint(destination)
         if after != before or digest.hexdigest() != before.get("sha256"):
-            raise WorkspaceError(
-                "existing review changed while snapshotting"
-            )
+            raise WorkspaceError("existing review changed while snapshotting")
         os.replace(temporary, previous)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
@@ -268,23 +251,17 @@ def require_destination_parent(destination: Path) -> None:
     while True:
         if current.exists():
             if not current.is_dir():
-                raise WorkspaceError(
-                    f"review destination parent is not a directory: {current}"
-                )
+                raise WorkspaceError(f"review destination parent is not a directory: {current}")
             return
         if current.is_symlink():
-            raise WorkspaceError(
-                f"review destination parent is not a directory: {current}"
-            )
+            raise WorkspaceError(f"review destination parent is not a directory: {current}")
         current = current.parent
 
 
 def verify_state(state: dict[str, Any], destination: Path) -> None:
     require_destination_parent(destination)
     if destination_fingerprint(destination) != state["destination_fingerprint"]:
-        raise WorkspaceError(
-            "review destination changed during PR review; stop without saving or cleanup"
-        )
+        raise WorkspaceError("review destination changed during PR review; stop without saving or cleanup")
 
 
 @contextmanager
@@ -350,9 +327,7 @@ def create(args: argparse.Namespace) -> dict[str, str | None]:
 
     state_file = session_dir / "session.json"
     with review_save_lock(repo):
-        fingerprint, previous = snapshot_existing_review(
-            destination_path, backup_dir
-        )
+        fingerprint, previous = snapshot_existing_review(destination_path, backup_dir)
         state: dict[str, Any] = {
             "version": 6,
             "main_root": str(repo),
@@ -364,11 +339,7 @@ def create(args: argparse.Namespace) -> dict[str, str | None]:
             "model_name": model_name,
             "model_source": model_source,
             "draft": str(draft.resolve(strict=False)),
-            "previous_review": (
-                str(previous.resolve(strict=True))
-                if previous is not None
-                else None
-            ),
+            "previous_review": (str(previous.resolve(strict=True)) if previous is not None else None),
             "destination": destination,
             "destination_fingerprint": fingerprint,
         }
@@ -403,11 +374,7 @@ def load_state(state_value: str) -> tuple[Path, dict[str, Any]]:
         "previous_review",
         "worktree",
     }
-    if (
-        state.get("version") != 6
-        or not required.issubset(state)
-        or state.get("model_source") not in MODEL_SOURCES
-    ):
+    if state.get("version") != 6 or not required.issubset(state) or state.get("model_source") not in MODEL_SOURCES:
         raise WorkspaceError("invalid PR-review session state")
     if state_file.name != "session.json":
         raise WorkspaceError("invalid PR-review session state")
@@ -427,14 +394,10 @@ def load_state(state_value: str) -> tuple[Path, dict[str, Any]]:
         try:
             previous = Path(str(previous_value)).resolve(strict=True)
         except OSError as error:
-            raise WorkspaceError(
-                "previous review snapshot does not match its session"
-            ) from error
+            raise WorkspaceError("previous review snapshot does not match its session") from error
         expected = (backup_dir / "previous-review.md").resolve()
         if previous != expected or not previous.is_file():
-            raise WorkspaceError(
-                "previous review snapshot does not match its session"
-            )
+            raise WorkspaceError("previous review snapshot does not match its session")
     return repo, state
 
 
@@ -475,9 +438,7 @@ def atomic_copy(source: Path, destination: Path) -> None:
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
     except (FileExistsError, NotADirectoryError) as error:
-        raise WorkspaceError(
-            f"review destination parent is not a directory: {destination.parent}"
-        ) from error
+        raise WorkspaceError(f"review destination parent is not a directory: {destination.parent}") from error
     handle, temporary = tempfile.mkstemp(prefix=f".{destination.name}.", dir=destination.parent)
     try:
         with source.open("rb") as input_stream, os.fdopen(handle, "wb") as output_stream:
@@ -497,9 +458,7 @@ def save(args: argparse.Namespace) -> dict[str, str]:
         if state["model_source"] == MODEL_SOURCE_CODEX:
             runtime_model = resolve_codex_model_name()
             if runtime_model != state["model_name"]:
-                raise WorkspaceError(
-                    "runtime model changed during PR review; stop without saving"
-                )
+                raise WorkspaceError("runtime model changed during PR review; stop without saving")
         else:
             runtime_model = state["model_name"]
 
@@ -527,21 +486,15 @@ def save(args: argparse.Namespace) -> dict[str, str]:
 def require_session_worktree(worktree: Path, repo: Path) -> None:
     """Refuse to delete anything but this session's linked worktree of repo."""
     try:
-        top_level = Path(
-            str(git(worktree, "rev-parse", "--show-toplevel"))
-        ).resolve(strict=True)
+        top_level = Path(str(git(worktree, "rev-parse", "--show-toplevel"))).resolve(strict=True)
     except (WorkspaceError, OSError) as error:
-        raise WorkspaceError(
-            f"session path is not a linked worktree: {worktree}"
-        ) from error
+        raise WorkspaceError(f"session path is not a linked worktree: {worktree}") from error
     if top_level != worktree:
         raise WorkspaceError(f"session path is not a linked worktree: {worktree}")
     if git_path(worktree, "--git-dir") == git_path(worktree, "--git-common-dir"):
         raise WorkspaceError(f"session path is not a linked worktree: {worktree}")
     if git_path(worktree, "--git-common-dir") != git_path(repo, "--git-common-dir"):
-        raise WorkspaceError(
-            f"session path is not a linked worktree of the pinned repository: {worktree}"
-        )
+        raise WorkspaceError(f"session path is not a linked worktree of the pinned repository: {worktree}")
 
 
 def require_saved_review(draft: Path, destination: Path) -> None:
@@ -551,8 +504,7 @@ def require_saved_review(draft: Path, destination: Path) -> None:
     fingerprint = destination_fingerprint(destination)
     if fingerprint["kind"] != "file" or fingerprint.get("sha256") != file_digest(draft):
         raise WorkspaceError(
-            "review destination does not hold the pinned draft; "
-            "the review is not saved, so the session is kept"
+            "review destination does not hold the pinned draft; the review is not saved, so the session is kept"
         )
 
 
@@ -605,9 +557,7 @@ def parser() -> argparse.ArgumentParser:
     save_parser.add_argument("--state", required=True)
     save_parser.set_defaults(handler=save)
 
-    cleanup_parser = commands.add_parser(
-        "cleanup", help="remove the session worktree once the review is saved"
-    )
+    cleanup_parser = commands.add_parser("cleanup", help="remove the session worktree once the review is saved")
     cleanup_parser.add_argument("--state", required=True)
     cleanup_parser.set_defaults(handler=cleanup)
     return root
