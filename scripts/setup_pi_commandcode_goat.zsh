@@ -3,7 +3,7 @@
 set -euo pipefail
 
 #
-# Pi + Command Code GOAT + Muse Spark 1.3 Contributor
+# Pi + Command Code GOAT + Muse Spark 1.3
 #
 # Idempotent setup script
 #
@@ -26,7 +26,9 @@ set -euo pipefail
 #
 
 readonly PROVIDER="commandcode"
-readonly MODEL="meta/muse-spark-1.3-contributor"
+readonly DEFAULT_MODEL="meta/muse-spark-1.3"
+readonly MODELS=("meta/muse-spark-1.3" "meta/muse-spark-1.3-contributor")
+readonly MODELS_CSV="meta/muse-spark-1.3,meta/muse-spark-1.3-contributor"
 readonly THINKING="max"
 
 readonly PI_DIR="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
@@ -79,8 +81,13 @@ command -v pi >/dev/null 2>&1 ||
 # The launcher is installed verbatim from the repository, so the model
 # this script validates must be the one the launcher actually runs.
 #
-grep -Fq -- "--model ${MODEL}" "${LAUNCHER_SOURCE}" ||
-    die "${LAUNCHER_SOURCE} does not use --model ${MODEL}."
+grep -Fq -- "--model ${DEFAULT_MODEL}" "${LAUNCHER_SOURCE}" ||
+    die "${LAUNCHER_SOURCE} does not use --model ${DEFAULT_MODEL}."
+
+for _model in "${MODELS[@]}"; do
+    grep -Fq -- "${_model}" "${LAUNCHER_SOURCE}" ||
+        die "${LAUNCHER_SOURCE} does not mention ${_model}."
+done
 
 grep -Fq -- "--provider ${PROVIDER}" "${LAUNCHER_SOURCE}" ||
     die "${LAUNCHER_SOURCE} does not use --provider ${PROVIDER}."
@@ -243,47 +250,50 @@ if [[ -n "${COMMANDCODE_API_KEY:-}" ]]; then
     log "Checking Command Code model availability..."
 
     MODEL_LIST="$(
-        pi --list-models "${MODEL}" 2>&1 || true
+        pi --list-models "${PROVIDER}" 2>&1 || true
     )"
 
     #
     # 一覧は `<provider> <model> <context> ...` の行で出る。provider 名から
     # 始まる行に限定することで、上記 2. の失敗メッセージにはマッチしない。
+    # 2 モデルとも解決できることを確認する。
     #
-    if ! print -r -- "${MODEL_LIST}" |
-        grep -Eq "^[[:space:]]*${PROVIDER}[[:space:]]+${MODEL}([[:space:]]|$)"; then
-        print -ru2 -- ""
-        print -ru2 -- "Command Code model was not found."
-        print -ru2 -- ""
-        print -ru2 -- "Expected:"
-        print -ru2 -- "  ${PROVIDER}/${MODEL}"
-        print -ru2 -- ""
-        print -ru2 -- "Pi output:"
-        print -ru2 -- "${MODEL_LIST}"
-        print -ru2 -- ""
-        print -ru2 -- "provider 定義はこのスクリプトが適用済みです:"
-        print -ru2 -- "  ${MODELS_JSON}"
-        print -ru2 -- ""
-        print -ru2 -- "COMMANDCODE_API_KEY の値が有効か確認してください。"
-        print -ru2 -- "authHeader: true の provider は、キーが解決できないと"
-        print -ru2 -- "pi のモデル一覧に現れません。"
-        print -ru2 -- ""
-        exit 1
-    fi
+    for _model in "${MODELS[@]}"; do
+        if ! print -r -- "${MODEL_LIST}" |
+            grep -Eq "^[[:space:]]*${PROVIDER}[[:space:]]+${_model}([[:space:]]|$)"; then
+            print -ru2 -- ""
+            print -ru2 -- "Command Code model was not found."
+            print -ru2 -- ""
+            print -ru2 -- "Expected:"
+            print -ru2 -- "  ${PROVIDER}/${_model}"
+            print -ru2 -- ""
+            print -ru2 -- "Pi output:"
+            print -ru2 -- "${MODEL_LIST}"
+            print -ru2 -- ""
+            print -ru2 -- "provider 定義はこのスクリプトが適用済みです:"
+            print -ru2 -- "  ${MODELS_JSON}"
+            print -ru2 -- ""
+            print -ru2 -- "COMMANDCODE_API_KEY の値が有効か確認してください。"
+            print -ru2 -- "authHeader: true の provider は、キーが解決できないと"
+            print -ru2 -- "pi のモデル一覧に現れません。"
+            print -ru2 -- ""
+            exit 1
+        fi
 
-    log "Model found: ${PROVIDER}/${MODEL}"
+        log "Model found: ${PROVIDER}/${_model}"
+    done
 else
     log "No API key: skipping 'pi --list-models' validation."
     log "Verifying ${MODELS_JSON} instead..."
 
-    python3 - "${MODELS_JSON}" "${PROVIDER}" "${MODEL}" <<'PY'
+    python3 - "${MODELS_JSON}" "${PROVIDER}" "${MODELS[@]}" <<'PY'
 import json
 import sys
 from pathlib import Path
 
 path = Path(sys.argv[1])
 provider = sys.argv[2]
-model = sys.argv[3]
+models = sys.argv[3:]
 
 try:
     data = json.loads(path.read_text())
@@ -309,17 +319,18 @@ ids = [
     if isinstance(entry, dict)
 ]
 
-if model not in ids:
-    print(
-        f"ERROR: Model {model!r} is missing from providers.{provider} "
-        f"in {path}.",
-        file=sys.stderr,
-    )
-    print(f"Found: {ids}", file=sys.stderr)
-    sys.exit(1)
+for model in models:
+    if model not in ids:
+        print(
+            f"ERROR: Model {model!r} is missing from providers.{provider} "
+            f"in {path}.",
+            file=sys.stderr,
+        )
+        print(f"Found: {ids}", file=sys.stderr)
+        sys.exit(1)
 PY
 
-    log "models.json entry verified: ${PROVIDER}/${MODEL}"
+    log "models.json entries verified: ${PROVIDER}/${MODELS[*]}"
     log "Export COMMANDCODE_API_KEY and rerun to validate with 'pi --list-models'."
 fi
 
@@ -348,7 +359,8 @@ print " Pi + Command Code GOAT setup complete"
 print "========================================"
 print
 print "Provider : ${PROVIDER}"
-print "Model    : ${MODEL}"
+print "Default  : ${DEFAULT_MODEL}"
+print "Models   : ${MODELS[*]}"
 print "Thinking : ${THINKING}"
 print "Launcher : ${LAUNCHER}"
 print "Models   : ${MODELS_JSON}"
@@ -358,8 +370,11 @@ print "piccg executes:"
 print
 print "  pi \\"
 print "    --provider ${PROVIDER} \\"
-print "    --model ${MODEL} \\"
+print "    --model ${DEFAULT_MODEL} \\"
+print "    --models \"${MODELS_CSV}\" \\"
 print "    --thinking ${THINKING}"
+print
+print "/model や Ctrl+P で ${MODELS_CSV} を切り替えできます。"
 print
 print "Run:"
 print
