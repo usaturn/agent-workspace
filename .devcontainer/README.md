@@ -107,7 +107,7 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 ### モデル定義の正
 
 `.devcontainer/pi-models.json` を単一の情報源とする。`install_beforehand.bash`
-も 2 つの setup スクリプトも、定義を埋め込まずこのファイルから読む。定義を
+も 3 つの setup スクリプトも、定義を埋め込まずこのファイルから読む。定義を
 変更するときはこのファイルを編集してコミットする。
 
 `pigo` は pi を `opencode-go` プロバイダの `muse-spark-1.3-contributor` で
@@ -129,6 +129,13 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 `thinkingLevelMap` は opencode-go 版の定義を踏襲し、`pigo` と同じく
 `--thinking max` で起動する。GOAT プランはサブスクリプション制で、
 リクエスト上限は 5 時間 $14・週 $35・月 $70 の使用量までである。
+
+既存の `~/.pi/agent/models.json` がある環境では、初回だけ
+`zsh scripts/setup_pi_commandcode_goat.zsh` を実行して `commandcode`
+プロバイダを反映する必要がある。`install_beforehand.bash` は `piccg` を
+毎回配置する一方 models.json は既存ファイルを上書きしないため、この一度の
+実行を省くと `piccg` が pi の `Unknown provider "commandcode"` で落ちる
+（`piccg` 自身がこれを検出して setup スクリプトの実行を案内する）。
 
 ### setup スクリプトを使う場面
 

@@ -82,6 +82,9 @@ command -v pi >/dev/null 2>&1 ||
 grep -Fq -- "--model ${MODEL}" "${LAUNCHER_SOURCE}" ||
     die "${LAUNCHER_SOURCE} does not use --model ${MODEL}."
 
+grep -Fq -- "--provider ${PROVIDER}" "${LAUNCHER_SOURCE}" ||
+    die "${LAUNCHER_SOURCE} does not use --provider ${PROVIDER}."
+
 mkdir -p "${PI_DIR}"
 mkdir -p "${BIN_DIR}"
 
@@ -214,32 +217,101 @@ fi
 #
 # Pi の built-in catalog 更新（pi update --models）は commandcode に
 # は無関係なので実行しない。models.json の定義だけで解決できるはず。
+#
+# 検証はキーの有無で二分する。理由は次の 2 点である。
+#
+#   1. authHeader: true の provider は apiKey が解決できないと
+#      `pi --list-models` の一覧に一切現れない。キー未設定を許容する
+#      このスクリプトでは、pi による解決検証はそのままでは成立しない
+#   2. pi はマッチが無いとき `No models matching "<id>"` と出力する。
+#      この失敗メッセージ自身がモデル ID を含むため、出力に対する素の
+#      `grep -F "${MODEL}"` は provider が未定義でも必ず成立してしまう
+#      （= 検証が常に成功する偽陽性になる）
+#
+# よってキーがあるときだけ pi に解決させ、その場合も provider 名込みの
+# 行一致で判定する。キーが無いときは models.json の内容を直接検証する。
 # ----------------------------------------------------------------------
 #
 
-log "Checking Command Code model availability..."
+if [[ -n "${COMMANDCODE_API_KEY:-}" ]]; then
+    log "Checking Command Code model availability..."
 
-MODEL_LIST="$(
-    pi --list-models "${MODEL}" 2>&1 || true
-)"
+    MODEL_LIST="$(
+        pi --list-models "${MODEL}" 2>&1 || true
+    )"
 
-if ! print -r -- "${MODEL_LIST}" | grep -Fq "${MODEL}"; then
-    print -ru2 -- ""
-    print -ru2 -- "Command Code model was not found."
-    print -ru2 -- ""
-    print -ru2 -- "Expected:"
-    print -ru2 -- "  ${PROVIDER}/${MODEL}"
-    print -ru2 -- ""
-    print -ru2 -- "Pi output:"
-    print -ru2 -- "${MODEL_LIST}"
-    print -ru2 -- ""
-    print -ru2 -- "Try updating Pi:"
-    print -ru2 -- "  pi update"
-    print -ru2 -- ""
-    exit 1
+    #
+    # 一覧は `<provider> <model> <context> ...` の行で出る。provider 名から
+    # 始まる行に限定することで、上記 2. の失敗メッセージにはマッチしない。
+    #
+    if ! print -r -- "${MODEL_LIST}" |
+        grep -Eq "^[[:space:]]*${PROVIDER}[[:space:]]+${MODEL}([[:space:]]|$)"; then
+        print -ru2 -- ""
+        print -ru2 -- "Command Code model was not found."
+        print -ru2 -- ""
+        print -ru2 -- "Expected:"
+        print -ru2 -- "  ${PROVIDER}/${MODEL}"
+        print -ru2 -- ""
+        print -ru2 -- "Pi output:"
+        print -ru2 -- "${MODEL_LIST}"
+        print -ru2 -- ""
+        print -ru2 -- "Try updating Pi:"
+        print -ru2 -- "  pi update"
+        print -ru2 -- ""
+        exit 1
+    fi
+
+    log "Model found: ${PROVIDER}/${MODEL}"
+else
+    log "No API key: skipping 'pi --list-models' validation."
+    log "Verifying ${MODELS_JSON} instead..."
+
+    python3 - "${MODELS_JSON}" "${PROVIDER}" "${MODEL}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+provider = sys.argv[2]
+model = sys.argv[3]
+
+try:
+    data = json.loads(path.read_text())
+except FileNotFoundError:
+    print(f"ERROR: {path} was not created.", file=sys.stderr)
+    sys.exit(1)
+except json.JSONDecodeError as exc:
+    print(f"ERROR: Invalid JSON in {path}: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+definition = data.get("providers", {}).get(provider)
+
+if not isinstance(definition, dict):
+    print(
+        f"ERROR: Provider {provider!r} is missing from {path}.",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+ids = [
+    entry.get("id")
+    for entry in definition.get("models", [])
+    if isinstance(entry, dict)
+]
+
+if model not in ids:
+    print(
+        f"ERROR: Model {model!r} is missing from providers.{provider} "
+        f"in {path}.",
+        file=sys.stderr,
+    )
+    print(f"Found: {ids}", file=sys.stderr)
+    sys.exit(1)
+PY
+
+    log "models.json entry verified: ${PROVIDER}/${MODEL}"
+    log "Export COMMANDCODE_API_KEY and rerun to validate with 'pi --list-models'."
 fi
-
-log "Model found: ${PROVIDER}/${MODEL}"
 
 
 #
