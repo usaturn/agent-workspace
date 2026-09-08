@@ -119,9 +119,10 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 `medium` / `high` / `xhigh` のみ）ため、`thinkingLevelMap` で `max` を `xhigh` に
 対応付けている。
 
-`piccg` は同じ Muse Spark 1.3 Contributor を Command Code GOAT 経由
-（`commandcode` プロバイダ、モデル ID `meta/muse-spark-1.3-contributor`）で
-起動するラッパーである。commandcode は pi の built-in provider では
+`piccg` は Muse Spark 1.3 を Command Code GOAT 経由
+（`commandcode` プロバイダ、既定モデル `meta/muse-spark-1.3`）で
+起動するラッパーである。`meta/muse-spark-1.3-contributor` も定義済みで、
+対話中の `/model`（または Ctrl+L）や Ctrl+P で切り替えできる。commandcode は pi の built-in provider では
 ない（`opencode-go` と異なる）ため、deepinfra と同じく provider を完全定義
 する: `baseUrl`（`https://api.commandcode.ai/provider/v1`）、`apiKey`
 （`$COMMANDCODE_API_KEY` を実行時に環境変数から解決）、`api`
