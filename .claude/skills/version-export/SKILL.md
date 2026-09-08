@@ -21,7 +21,7 @@ MaatLog を指定バージョンで公開リポジトリ (`usaturn/maatlog`) へ
 
 ## エージェントが実行する範囲
 
-プロジェクト CLAUDE.md の「エージェントは自動でデプロイ／プロビジョニングせず、必ず人間が実行する」に対し、**本スキルの手順は明示的な例外**である。次をすべてエージェントが実行する。
+プロジェクト CLAUDE.md の「デプロイとプロビジョニングは人間が行う」に対し、**本スキルの手順は明示的な例外**である。次をすべてエージェントが実行する。
 
 - 3 つの PR (bump / export / gitlink) の作成と `gh pr merge`
 - 公開リポジトリへの `git push`
@@ -125,11 +125,10 @@ git add -A
 git commit -m "chore: release <version>"
 git push -u origin release/<version>
 gh pr create --base main --title "chore: release <version>" --body ...
-gh pr checks --watch                          # CI green を待つ
-gh pr merge --merge                           # 親は merge commit
+gh pr merge --merge                           # 親は merge commit。CI は待たない
 ```
 
-`--repo` は付けない（親リポジトリ）。**CI が green になってからマージする。** `gh pr checks --watch` が非ゼロで終了したら、マージせず原因を調べる。
+`--repo` は付けない（親リポジトリ）。親（`usaturn/maatlog-poc`）の PR は CLAUDE.md どおり CI の完了を待たない（課金の都合で CI が失敗するため）。直前の `verify.sh full`（1-3）が通っていれば `gh pr merge --merge` する。公開側の CI green ゲートはフェーズ 2 だけである。
 
 ## フェーズ 2: export（公開リポジトリへ）
 
@@ -181,11 +180,10 @@ uv run python -m tools.public_sync ack
 git commit -m "chore: advance public gitlink to <version>"
 git push -u origin release/<version>-gitlink
 gh pr create --base main --title "chore: advance public gitlink to <version>" --body ...
-gh pr checks --watch
-gh pr merge --merge
+gh pr merge --merge                           # 親 PR。CI は待たない
 ```
 
-- **この PR は親リポジトリ側に立てる。`--repo usaturn/maatlog` を付けてはならない。** 公開リポジトリに gitlink は存在しない。フェーズ 2 のコマンドから `--repo` をそのまま引き写す事故が起きやすい。
+- **この PR は親リポジトリ側に立てる。`--repo usaturn/maatlog` を付けてはならない。** 公開リポジトリに gitlink は存在しない。フェーズ 2 のコマンドから `--repo` をそのまま引き写す事故が起きやすい。bump と同様、親 PR なので CI の完了は待たない。
 - フェーズ 1 のブランチ `release/<version>` はフェーズ 2 の `git reset --hard origin/main` で push 済みの内容から離れている。使い回すと push が非 fast-forward で弾かれるので、上記のとおり別ブランチを切る。
 - **ここで使うのは `ack` であって `import` ではない。** `prepare_ack` は shared 変更を含む advance でも、親 worktree と公開側 P1 の digest が一致すれば通す。export 由来のマージは定義上一致するので `ack` が正解。`import` を回すと不要な worktree を作るだけになる。
 - **`ack` は「実行したリポジトリの index」に gitlink を stage する。** 別のツリーで実行してから feature ブランチで commit しようとしても、stage は移らない。必ずフェーズ 1〜2 と同じリリース worktree で実行し、その場で commit する。
@@ -335,7 +333,8 @@ git submodule status                        # 先頭に + / - が付かないこ
 | `pyproject.toml` と `docs/conf.py` だけ直す | テスト 3 ファイルに版番号が直書きされており必ず落ちる |
 | 版番号を一括置換して終わり | テスト関数名と否定アサート (`not in`) は置換では直らない |
 | `uv.lock` を手編集する | `uv lock` で再生成する |
-| CI を待たずに `gh pr merge` する | `gh pr checks --watch` で green を確認してからマージする |
+| 親（maatlog-poc）の bump / gitlink で CI green を待ってからマージする | 親 PR は CI を待たない。ローカル `verify.sh full` のあと `gh pr merge` する |
+| 公開（maatlog）PR で CI を待たずに `gh pr merge` する | `gh pr checks --repo usaturn/maatlog --watch` で green を確認してからマージする |
 | 親も公開も同じマージ方式で通す | 親は `--merge`、公開は `--squash` |
 | `gh pr merge --delete-branch` を付ける | リモートブランチ削除は `repo-cleanup-after-merge` のユーザ確認ゲートの管轄 |
 | 公開側マージ後に `import` を回す | 正解は `ack` |
@@ -353,7 +352,7 @@ git submodule status                        # 先頭に + / - が付かないこ
 ## 完了チェックリスト
 
 - [ ] バージョン文字列の残存が無い（フェーズ 1-1 の版固有検索 — `maatlog-<旧版>` / `Version: <旧版>` / 版番号入りテスト関数名 — がすべて空。`pyproject.toml` / `docs/conf.py` / `uv.lock` の管理箇所には新版が入っている。`docs/Makefile` の `0.0.0.0` 等の無関係な一致は対象外）
-- [ ] 親側 `verify.sh full` が通り、bump PR を CI green 確認後に `--merge` でマージ済み
+- [ ] 親側 `verify.sh full` が通り、bump PR を CI 待ちせず `--merge` でマージ済み
 - [ ] export worktree で `verify.sh full` が通り、公開側 PR を CI green 確認後に `--squash` でマージ済み
 - [ ] export worktree を cleanup 済み
 - [ ] `ack` 後に `status` が `synchronized`、gitlink 更新 PR をマージ済み
