@@ -166,7 +166,13 @@ if path.exists():
 else:
     data = {}
 
-providers = data.setdefault("providers", {})
+if "providers" not in data:
+    providers = data["providers"] = {}
+else:
+    providers = data["providers"]
+    if not isinstance(providers, dict):
+        print(f"ERROR: {path} 'providers' must be an object.", file=sys.stderr)
+        sys.exit(1)
 
 if providers.get(provider) == definition:
     print("already up to date")
@@ -255,8 +261,12 @@ if [[ -n "${COMMANDCODE_API_KEY:-}" ]]; then
         print -ru2 -- "Pi output:"
         print -ru2 -- "${MODEL_LIST}"
         print -ru2 -- ""
-        print -ru2 -- "Try updating Pi:"
-        print -ru2 -- "  pi update"
+        print -ru2 -- "provider 定義はこのスクリプトが適用済みです:"
+        print -ru2 -- "  ${MODELS_JSON}"
+        print -ru2 -- ""
+        print -ru2 -- "COMMANDCODE_API_KEY の値が有効か確認してください。"
+        print -ru2 -- "authHeader: true の provider は、キーが解決できないと"
+        print -ru2 -- "pi のモデル一覧に現れません。"
         print -ru2 -- ""
         exit 1
     fi
