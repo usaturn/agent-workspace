@@ -25,7 +25,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(command -v
 
 1. **区切りを決めて、それを明記する。** 編集の途中で書いた handoff は、handoff が無いより悪い。作業単位を完了させるか元に戻すかを選び、どちらにしたかを `session.stop_reason` に書く。適用途中の編集を作業ツリーに残すなら、冒頭の節で必ず宣言する。書かなければ受け手は「作業ツリー＝ `git.head`」と仮定して踏む。
 
-2. **理屈の置き場所を決める。** 長い論証は Spec / Plan 側（本リポジトリでは `docs_draft/superpowers/`）に置き、handoff は 1 行の裁定だけを持って `sources.spec` で指す。両方に書くと必ず食い違う。
+2. **理屈の置き場所を決める。** 長い論証は Spec / Plan 側（本リポジトリでは `docs_draft/superpowers/`）に置き、handoff は 1 行の裁定だけを持って `sources.spec` で指す。両方に書くと必ず食い違う。Spec が無いときは `sources.spec` を `null`（JSON）/ `none`（Markdown）にし、理由を書く。存在しないパスを捏造しない。
 
 3. **対の 2 ファイルを書く。** `tmp/docs_draft/claude_handoffs/<timestamp>-<session>.handoff.md` と同名の `.handoff.json`。生成 CLI が使えるなら生成し、無ければ手書きする。**手書きは正規の経路であり、最後の手段ではない。**
 
@@ -35,7 +35,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(command -v
    - `out_of_scope` — 拘束力を持つ。自明に思えても書く。特に紛らわしいもの、つまり「同じ修正が要りそうな隣のファイル」「ついでに直せそうなリファクタ」「ここでは着地条件でないテストスイート」を名指しする。
    - `verification` — 実行するコマンドと、それに必要な隔離。`isolation` を落とすと、設定まわりのバグを再現しようとした受け手がユーザの実環境に対して再現してしまう。
    - `landing` — 着地ブランチ、既存 PR、やってはいけないこと（新規 PR、`*-review-fixes` のような別ブランチ、ここでは適用しないゲート）、リポジトリが要求する commit trailer。
-   - `git.worktree` — 実際に作業がある場所。Claude Code では `.claude/worktrees/` 配下で作業し、親チェックアウトは detached のことが多い。両方を書く。片方しか書かないと、受け手はこちらのコマンドを親チェックアウトで走らせて別のツリーを編集する。
+   - `git.worktree` / `git.branch` / `git.head` / `git.status` — 実際に作業がある場所と、そのチェックアウトの branch / HEAD / status。Claude Code では `.claude/worktrees/` 配下で作業し、親チェックアウトは detached のことが多い。両方を書く。片方しか書かないと、受け手はこちらのコマンドを親チェックアウトで走らせて別のツリーを編集する。
 
 5. **Claude Code 特有の取りこぼしを埋める。** 自動抽出はヒューリスティックで、このランタイムでは次が定番の穴になる。
 
@@ -44,7 +44,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(command -v
    - **サブエージェント（Agent ツール）に委譲した作業の根拠は、このセッションのログにしか無い。** サブエージェントの最終レポートはユーザにも次のエージェントにも見えない。使った判断は `decisions` と `verification.evidence` に転記する。
    - **`git` は `project_dir` を見る。** 親チェックアウトが `origin/main` の detached HEAD であれば、実作業ブランチではなくそれが記録される。手で直す。
 
-6. **渡す前に自己点検する。** スキーマの必須フィールドが全部あるか。アーティファクト中のパスが全部実在するか。**このアーティファクトとリポジトリだけで受け手が着手できるか。** チャットで補足質問に答える必要が残るなら、その答えは handoff に入るべき内容である。
+6. **渡す前に自己点検する。** スキーマの必須フィールドが全部あるか（`sources.spec` と `landing.pr` は `null` でもよい）。`null` でないパスが全部実在するか。**このアーティファクトとリポジトリだけで受け手が着手できるか。** チャットで補足質問に答える必要が残るなら、その答えは handoff に入るべき内容である。
 
 ## handoff を読む
 
@@ -89,6 +89,7 @@ uv run nova-parser-claude-handoff --latest
 ## 検証
 
 - `uv run python .claude/skills/skill-creator/scripts/quick_validate.py .agents/skills/agent-handoff`
+- `uv run python .claude/skills/skill-creator/scripts/quick_validate.py .claude/skills/agent-handoff`
 - `uv run pytest .agents/skills/agent-handoff/tests -q` — 両ランタイム版が同じ引き継ぎ契約を述べていること、およびスキルが参照するパスが実在することを検査する
 
 ## 参照

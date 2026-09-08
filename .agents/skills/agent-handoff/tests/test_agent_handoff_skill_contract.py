@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -8,6 +9,7 @@ SKILL_DIR = REPO_ROOT / ".agents/skills/agent-handoff"
 AGENTS_SKILL = SKILL_DIR / "SKILL.md"
 CLAUDE_SKILL = REPO_ROOT / ".claude/skills/agent-handoff/SKILL.md"
 SCHEMA = SKILL_DIR / "references/handoff-schema.md"
+EVALS = SKILL_DIR / "evals/evals.json"
 
 #
 # Fields a transcript-reading generator cannot recover. The whole point of the
@@ -41,17 +43,8 @@ def referenced_paths(content: str) -> list[str]:
     # covered too, not just bare paths. The reference that made the previous
     # version unusable sat inside a `uv run pytest <path>` command.
     #
-    words = (
-        word
-        for chunk in re.findall(r"`([^`\n]+)`", content)
-        for word in chunk.split()
-    )
-    return [
-        word
-        for word in words
-        if word.startswith(CHECKED_PREFIXES)
-        and not any(char in word for char in "*<>$")
-    ]
+    words = (word for chunk in re.findall(r"`([^`\n]+)`", content) for word in chunk.split())
+    return [word for word in words if word.startswith(CHECKED_PREFIXES) and not any(char in word for char in "*<>$")]
 
 
 def resolve(token: str) -> list[Path]:
@@ -129,3 +122,53 @@ def test_every_referenced_path_exists() -> None:
             if not any(path.exists() for path in resolve(token)):
                 missing.append(f"{source.name}: {token}")
     assert not missing, f"referenced paths do not exist: {missing}"
+
+
+def test_schema_maps_review_fix_planning_hold_to_deferred() -> None:
+    """Hold is not a disposition name; writers must map it to deferred, not skip."""
+    content = read(SCHEMA)
+    assert "These mirror the four buckets" not in content
+    assert "| Hold | `deferred` |" in content
+    assert "| Fix | `fix` |" in content
+    assert "| Skip | `skip` |" in content
+    assert "| Resolved | `resolved` |" in content
+    assert "`skip`" in content
+    assert "deferred" in content
+    lowered = content.lower()
+    assert "intended behaviour" in lowered or "spec question" in lowered
+
+
+def test_evals_json_uses_expectations_not_assertions() -> None:
+    payload = json.loads(read(EVALS))
+    evals = payload["evals"]
+    assert evals, "evals.json has no evals"
+    for item in evals:
+        eval_id = item.get("id")
+        assert "expectations" in item, f"eval {eval_id} is missing expectations"
+        assert "assertions" not in item, f"eval {eval_id} still uses assertions"
+
+
+def test_schema_requires_git_branch_head_status_in_json_fields() -> None:
+    content = read(SCHEMA)
+    json_fields = content.split("## JSON fields", 1)[1]
+    git_section = json_fields.split("- `git`:", 1)[1]
+    assert "`branch`" in git_section
+    assert "`head`" in git_section
+    assert "`status`" in git_section
+    assert "Required fields table" in git_section
+    assert "`branch`, `head`, `status`, and `merge_base` when a branch point matters" not in git_section
+
+
+def test_schema_allows_null_sources_spec() -> None:
+    content = read(SCHEMA)
+    sources = content.split("- `sources`:", 1)[1]
+    spec_line = sources.split("\n", 2)[1]
+    assert "`spec`" in spec_line
+    assert "`null`" in spec_line or "null" in spec_line.lower()
+    assert "none" in spec_line.lower() or "`null`" in spec_line
+
+
+def test_validation_quick_validates_claude_skill() -> None:
+    needle = "quick_validate.py .claude/skills/agent-handoff"
+    assert needle in read(AGENTS_SKILL)
+    assert needle in read(CLAUDE_SKILL)

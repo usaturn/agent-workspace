@@ -43,7 +43,8 @@ you should be writing loses the decisions.
 2. **Decide where the reasoning lives.** Long-form argument belongs in the spec or plan
    (in this repository, `docs_draft/superpowers/`). The handoff carries one-line
    dispositions and points at the spec through `sources.spec`. Duplicating the argument
-   in both places guarantees they drift.
+   in both places guarantees they drift. If there is no spec, set `sources.spec` to
+   `null` (JSON) / `none` (Markdown) and state why. Do not invent a path.
 
 3. **Write both files** under `tmp/docs_draft/claude_handoffs/` as
    `<timestamp>-<session>.handoff.md` and `.handoff.json`. Generate them if the CLI is
@@ -62,9 +63,10 @@ you should be writing loses the decisions.
      real config.
    - `landing` — branch, existing PR, what must not happen (new PR, side branch, a gate
      that does not apply), and any commit trailers the repository requires.
-   - `git.worktree` — where the work actually is. When the parent checkout is detached
-     or on another branch, record both; a receiver that runs your commands in the parent
-     checkout edits the wrong tree.
+   - `git.worktree`, `git.branch`, `git.head`, `git.status` — where the work actually
+     is, and the branch / HEAD / status of that checkout. When the parent checkout is
+     detached or on another branch, record both; a receiver that runs your commands in
+     the parent checkout edits the wrong tree.
 
 5. **Check what the generator dropped.** Automatic extraction is heuristic, and three
    gaps are common: an agent that never used a todo facility produces no `tasks`; files
@@ -73,7 +75,8 @@ you should be writing loses the decisions.
    rather than the worktree. Fill these in by hand rather than shipping the gaps.
 
 6. **Self-check before handing over.** Every required field in
-   `references/handoff-schema.md` present; every path in the artifact exists; the
+   `references/handoff-schema.md` present (`sources.spec` and `landing.pr` may be
+   `null`); every non-null path in the artifact exists; the
    receiver could start with only this artifact and the repository. If you would have to
    answer a follow-up question in chat, that answer belongs in the handoff.
 
@@ -134,6 +137,7 @@ Either way, step 4 of **Writing a handoff** still applies.
 ## Validation
 
 - `uv run python .claude/skills/skill-creator/scripts/quick_validate.py .agents/skills/agent-handoff`
+- `uv run python .claude/skills/skill-creator/scripts/quick_validate.py .claude/skills/agent-handoff`
 - `uv run pytest .agents/skills/agent-handoff/tests -q` — checks that both
   runtime versions of this skill state the same handoff contract, and that every path
   the skills reference exists.

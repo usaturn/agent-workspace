@@ -52,7 +52,7 @@ true and stated (`"decisions": []` means "nothing was decided", not "not filled 
 | `verification.commands`, `verification.isolation` | Without it the receiver invents a check, or runs a destructive one |
 | `landing.branch`, `landing.pr`, `landing.prohibited` | Without it the receiver opens a second PR |
 | `git.worktree`, `git.branch`, `git.head`, `git.status` | The parent checkout is often not where the work is |
-| `sources.spec` | Long-form rationale lives in the spec; the handoff points at it |
+| `sources.spec` | Long-form rationale lives in the spec when there is one. `null` / `none` when there is not, with a reason |
 
 Everything else — `skills`, `tasks`, `reports`, `next_work`, `sources.plan`,
 `sources.ledger`, `sources.session_jsonl`, `sources.plan_files`, `git.merge_base` — is
@@ -76,7 +76,17 @@ optional and worth including when it is true.
   - `id`: stable label used in the spec (`"F-1"`, `"M-2"`).
   - `disposition`: `"fix"` (act on it) | `"skip"` (deliberately not acting) |
     `"deferred"` (waiting on a human decision) | `"resolved"` (already true at current HEAD).
-    These mirror the four buckets `review-fix-planning` sorts findings into.
+    When the call came from `review-fix-planning`, map buckets as follows:
+
+    | review-fix-planning | disposition |
+    |---|---|
+    | Fix | `fix` |
+    | Hold | `deferred` |
+    | Skip | `skip` |
+    | Resolved | `resolved` |
+
+    Questions of intended behaviour stay Skip and therefore `skip`; do not raise them
+    to `deferred`.
   - `subject`: what it is about.
   - `rationale`: one line. Why this disposition.
   - `source`: where it came from (review file and finding id, issue number, user message).
@@ -99,7 +109,8 @@ optional and worth including when it is true.
   - `commit_trailers`: trailers the repository requires on commits, verbatim.
 - `next_work`: ordered next steps, most immediate first.
 - `sources`:
-  - `spec` (required): path to the design/spec that holds the reasoning.
+  - `spec` (required): path to the design/spec that holds the reasoning, or `null` /
+    `none` when there is no spec — then say why, the same way `landing.pr` does.
   - `plan`, `ledger`, `sdd_workspace`, `session_jsonl`, `plan_files`: when they exist.
   - Files written through a shell heredoc rather than an editor tool leave no
     file-history trace, so a generator will miss them. Add them by hand.
@@ -107,7 +118,9 @@ optional and worth including when it is true.
   - `worktree` (required): the checkout the work actually lives in. When the parent
     checkout differs (detached, on another branch), record it too — a receiver that
     reads `branch` and runs it against the parent checkout edits the wrong tree.
-  - `branch`, `head`, `status`, and `merge_base` when a branch point matters.
+  - `branch`, `head`, `status` (required): record them in the same terms as the
+    Required fields table.
+  - `merge_base`: add when a branch point matters.
 
 ## Markdown sections
 
