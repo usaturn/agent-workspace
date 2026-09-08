@@ -23,6 +23,7 @@ Python のドキュメント生成ツール Sphinx のブログ拡張 MaatLog
 - PR をした場合は、 CI を確認しなくて良い。プライベートリポジトリの maatlog-poc は課金の問題で CI が失敗する
 - 「ドキュメントを作成せよ」などと指示を受け、ドキュメントを作成する場合は必ず `source/` 配下ではなく、 `docs_draft/` 配下に restructuredtext 形式で作成する
 - リポジトリ内の python ツールは全て uv で実行する
+- エージェントの永続シェルで `export HOME=...` してはならない。一時ホームが必要な検証は `env HOME="$tmpdir" ...` のワンショットに限る（`export` すると後続の `gh` / `git` が別ホームを見て未認証になる）
 - 親リポジトリで full verification を実行する前に `git submodule update --init public` を実行する
 - Gitleaks は `.devcontainer/install_beforehand.bash` と同じ approved pin を使う。Dev Container では事前導入済み
 - 検証入口は `./scripts/ci/verify.sh full` とする
