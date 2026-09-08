@@ -24,19 +24,20 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 - `origin/main` 向けの変更は、最新の `origin/main` から feature branch の worktree を作り、PR で取り込む。`main` へ commit しない
 - ユーザの指示なしに commit しない。ただし `.claude/worktrees/` または `/tmp/` 配下の worktree branch では commit と PR 作成を許可する
 - `superpowers:executing-plans` または `superpowers:subagent-driven-development` で更新するときは、worktree で commit し、PR まで作成する
-- PR 作成後は CI の完了を待たない
+- PR 作成後は CI の完了を待たなくてよい
 - デプロイとプロビジョニングは人間が行う。例外として、`version-export` による MaatLog のリリースでは、`usaturn/maatlog-poc` と `usaturn/maatlog` に限り、PR マージ、公開リポジトリへの push、`v*` タグ push、GitHub Release 作成を許可する
 
 ## 開発と検証
 
 - リポジトリ内の Python ツールは `uv` で実行する
+- 永続シェルで `export HOME=...` しない。一時ホームが必要な検証は `env HOME="$tmpdir" ...` のワンショットに限る
 - full verification は `git submodule update --init public` の後に `./scripts/ci/verify.sh full` で実行する
 - Gitleaks は `.devcontainer/install_beforehand.bash` と同じ approved pin を使う。Dev Container では再導入しない
 
 ### 静的 lint の自動修正
 
 - `verify.sh` の静的 lint が失敗し、対象が1〜2ファイルの機械的かつ挙動を変えない修正である場合だけ、その場で autofix する。適用前後の diff を確認する
-- F401 は、Sphinx の `setup()` やプラグイン登録などの副作用 import を消さないと確認できた場合だけ autofix する
+- F401 は、Sphinx の `setup()` やプラグイン登録などの副作用 import を消していないと確認できた場合だけ autofix する
 - 意味を変える修正、Pyright の型エラー、pytest の失敗は autofix せず停止して報告する
 - 再開時は、その時点の `verify.sh` full の実際のステップ順に従い、未実行のステップを省略しない
 - 合格済みステップを再利用できるのは、同一 SHA・同一入力で、autofix 対象以外に差分がないと示せる場合だけ。後段で失敗しても、この条件を満たしていれば合格済みの pytest は再実行しない
@@ -49,7 +50,7 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 
 - Plan に contingency 節を設ける。最初の RED で実環境の出力形式や API 挙動が前提と異なる場合は、契約の意味を保つ最小限の修正を ledger に記録して継続する。契約の意味を変える場合だけ Ruling を求める
 - 開発中は変更に関連するテストと静的チェック（ruff / pyright）を実行する。フル回帰は最終 Task または `./scripts/ci/verify.sh full` で1回実行する
-- 実装サブエージェントはテスト、lint、回帰を同期実行し、完了を待ってからターンを終える
+- 実装サブエージェントはテスト、lint、回帰を同期実行し、完了を待ってからターンを終える。`monitoring-long-tasks` の監視ルールは controller が長時間タスクを監視するためのものであり、実装サブエージェント内部の待ちをバックグラウンド化する根拠にしない
 - controller はサブエージェントの完了通知を待つ。`TaskOutput(block=true)` の raw dump は読まず、途中経過は出力ファイルを必要な範囲だけ読む
 - 各担当は着手から成果提出までの所要時間と主要 Task 別の内訳を作業報告に記録する
 

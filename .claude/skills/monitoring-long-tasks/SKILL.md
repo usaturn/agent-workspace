@@ -10,8 +10,8 @@ Completion (artifact or notification arrived), liveness (target process still ex
 
 1. Wait for `report exists OR worker is not alive`; never wait on the report alone. Use runtime completion or notification facilities, never a foreground sleep loop, and never end a turn while work is merely running.
 2. Treat exit without the expected report as abnormal: recheck the report once after observed death, then handle as failure and confirm the terminal `EXIT=<code>` in the log.
-3. Prefer a known PID with `kill -0` for liveness. For `verify.sh`, take the numeric suffix from the printed log basename (`verify-<profile>-<timestamp>-<pid>.log`), validate it against the live command line, then use `kill -0`.
-4. Use `pgrep -f` only when no PID is available. Match the target command line, keep the pattern in a script file or bracket form such as `[v]erify\.sh` so the monitor cannot match itself, and never use the log path as the process marker.
+3. Prefer a known PID with `kill -0` for liveness. For `verify.sh`, take the numeric suffix from the printed log basename (`verify-<profile>-<timestamp>-<pid>.log`), validate it against `^[0-9]+$` and the live command line, then use `kill -0`. After either wait condition ends for `verify.sh`, confirm the terminal `EXIT=<code>` in its log.
+4. Use `pgrep -f` only when no PID is available. Match the target command line, keep the pattern in a script file or bracket form such as `[v]erify\.sh` so the monitor cannot match itself, and never use the log path as the process marker. Do not match a profile such as `full` alone; include a path such as `scripts/ci/verify.sh` to make the target specific.
 5. Monitor the log path printed by `verify.sh`; do not require a fixed manual redirect.
 6. Check log mtime, size, or last line about every ten minutes. Two consecutive unchanged checks mean report a stall; a live stalled task is never permission to kill it.
 7. Report before dispatching dependent work. Every status report carries task identity, actual log path, known or unknown exit status, and last progress.
