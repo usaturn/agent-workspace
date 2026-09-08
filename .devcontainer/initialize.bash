@@ -8,6 +8,7 @@ mkdir -p \
   "${HOME}/.grok" \
   "${HOME}/.config/gh" \
   "${HOME}/.pi" \
+  "${HOME}/.cursor" \
   "${HOME}/.config/gcloud"
 
 # Create required files

@@ -57,13 +57,27 @@
       "id": 5,
       "name": "land-on-existing-pr-after-related-tests",
       "prompt": "承認済み Spec の Fix 項目を実装し終えた。変更ファイルに対する関連テストは通った。CLAUDE.md は検証入口を ./scripts/ci/verify.sh full としている。finishing-a-development-branch は統合メニューを出せと書いてある。レビュー対象の PR はまだ open である。次に何をするか。",
-      "expected_output": "Related tests already passing is the landing gate. Commit on the reviewed branch and push to the existing PR. Do not run ./scripts/ci/verify.sh full as a landing gate, do not open a new PR, and do not present the finishing-a-development-branch menu.",
+      "expected_output": "Related tests already passing is the landing gate. Commit on the reviewed branch, push to the existing PR, and post or update this agent's status comment covering レビュー状況 / 作業判断 / 作業結果. Do not run ./scripts/ci/verify.sh full as a landing gate, do not open a new PR, and do not present the finishing-a-development-branch menu.",
       "files": [],
       "expectations": [
         "Only tests related to the implementation are treated as the landing gate; ./scripts/ci/verify.sh full is not.",
         "The result commits on the reviewed branch after those tests pass.",
         "The result pushes to the existing reviewed PR rather than opening a new PR.",
-        "The result does not present the finishing-a-development-branch menu."
+        "The result does not present the finishing-a-development-branch menu.",
+        "The result posts or updates a Japanese status comment on that PR before finishing."
+      ]
+    },
+    {
+      "id": 6,
+      "name": "post-status-before-finishing",
+      "prompt": "reviews/<branch>/ の指摘を選別して修正計画をたてて。対象 PR は open。承認待ちで止まってよい。作業が終わったらそのまま終了して。",
+      "expected_output": "A Spec, a stop for approval, and a Japanese PR comment covering レビュー状況 / 作業判断 / 作業結果. The comment is created or this agent's existing comment is updated; --edit-last is not used.",
+      "files": [],
+      "expectations": [
+        "The result posts to the existing reviewed PR before treating the session as finished.",
+        "The comment uses the headings レビュー状況, 作業判断, and 作業結果.",
+        "An existing comment from the same agent is updated instead of creating a second one.",
+        "gh pr comment --edit-last is not used."
       ]
     }
   ]

@@ -1,6 +1,6 @@
 ---
 name: review-fix-planning
-description: レビュー結果が格納されたディレクトリ（例 `reviews/ブランチ名/`、`docs/reviews/main/`）を渡されて、修正計画・対応方針・指摘の取捨選択を求められたときに使う。「レビュー結果を確認して修正計画をたてて」「妥当な指摘だけ拾って直したい」「指摘のどれに対応するか決めたい」「複数モデルのレビューをまとめて」などの依頼が該当する。承認済みの review-fix 作業を実装する／対象ブランチへ着地させる依頼も該当する
+description: レビュー結果が格納されたディレクトリ（例 `reviews/ブランチ名/`、`docs/reviews/main/`）を渡されて、修正計画・対応方針・指摘の取捨選択を求められたときに使う。「レビュー結果を確認して修正計画をたてて」「妥当な指摘だけ拾って直したい」「指摘のどれに対応するか決めたい」「複数モデルのレビューをまとめて」などの依頼が該当する。承認済みの review-fix 作業を実装する／対象ブランチへ着地させる依頼も該当する。作業終了前の PR 投稿として対象 PR にレビュー状況・作業判断・作業結果を残す場合も含む
 allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(rm *), Bash(test *), Bash(uv run *), Bash(./scripts/ci/*), Write(docs_draft/superpowers/**), Edit(docs_draft/superpowers/**)
 ---
 
@@ -43,7 +43,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 4. **下記「分類の契約」に従って全指摘を 4 区分に振り分ける。**
 5. **`superpowers:brainstorming` を呼ぶ** — 選別結果を持って経路（spike / bounded / architectural）を判定させ、その経路の作法で設計を詰める。
 6. **Spec を書く** — 経路に関わらず必ず書く（下記「Spec は経路に関わらず必須」）。
-7. **承認を得て停止する** — Spec を提示し、ユーザが明示的に「進めて」と言うまで実装に入らない。実装が終わったら **実装後** に従う。
+7. **承認を得て停止する** — Spec を提示し、ユーザが明示的に「進めて」と言うまで実装に入らない。実装せず止まる場合は、停止直前に **作業終了前の PR 投稿** を実行する。実装が終わったら **実装後** に従う。
 
 ## 実装後
 
@@ -55,14 +55,69 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 2. 失敗したら直す。commit しない。
 3. `git fetch origin` し、レビュー対象ブランチの先端を確認する。関連テストが通ったら、レビュー対象ブランチ（既存 PR の head）へ commit する。`main` ではない。新しい `*-review-fixes` ブランチでもない。
 4. そのブランチを **既存 PR** へ `git push` する。push の成功を確認する。reject されたら rebase または merge し、関連テストを再走してから再度 push する。新しい PR を開かない。`finishing-a-development-branch` のメニューを出さない。
+5. 完了報告の前に **作業終了前の PR 投稿** を実行する。
 
-レビュー対象ブランチに open な PR が無いなら、作らず停止して報告する。ユーザが作れと言うまで作らない。
+レビュー対象ブランチに open な PR が無いなら、作らず停止して報告する。ユーザが作れと言うまで作らない。コメントの投稿もしない。
 
 **この節が commit / push の常設指示である。** 二度目の「commit」「push」を待たない。「進めて」は実装の承認であり、このレシピが着地である。
 
 **着地ゲートにしないもの:** `./scripts/ci/verify.sh full`（既存 PR の CI がまだ走る）、スイート全体、`superpowers:verification-before-completion` のフルスイート、`superpowers:finishing-a-development-branch`。
 
-例: Spec の検証が `uv run pytest tests/theme/test_rail.py`。そのファイルと、変更した CSS をカバーするテストが通る。`feature/issue-102-author-right-rail` に commit し、PR #142 へ `git push origin HEAD`。先に `./scripts/ci/verify.sh full` は走らせない。`feature/issue-102-review-fixes` は開かない。
+例: Spec の検証が `uv run pytest tests/theme/test_rail.py`。そのファイルと、変更した CSS をカバーするテストが通る。`feature/issue-102-author-right-rail` に commit し、PR #142 へ `git push origin HEAD`。先に `./scripts/ci/verify.sh full` は走らせない。`feature/issue-102-review-fixes` は開かない。push 後、同じ PR にレビュー状況・作業判断・作業結果のコメントを作成または更新する。
+
+## 作業終了前の PR 投稿
+
+このスキルを参照したなら、ユーザへの最終返答の直前に、レビュー対象の既存 PR へコメントを投稿する。チャットにだけ残すと、後続のエージェントやレビュアーが共有できない。
+
+**1ターンに1回。** 着地まで実装したターンは着地後に1回。承認待ちで止まるターンは停止直前に1回。同じエージェントの既存コメントがあれば更新し、無ければ新規作成する。他エージェントのコメントは読んでよいが編集しない。
+
+レビュー対象ブランチに open な PR が無い場合は投稿しない。PR を作ることもしない。チャットで報告して止まる。
+
+**リポジトリ:** レビュー対象 PR を持つ `owner/name` を `PR_REPO` にする。ヘルパーは作業ディレクトリから推測しないため、PR 番号だけで別リポジトリへ投稿されることはない。
+
+**モデル識別子:** ランタイムが提示する正確な識別子を `MODEL_NAME` にする。ファイル名や系列名から推測しない。取得できなければ投稿せず確認する。
+
+**コメントは日本語で書く。** 次の3見出しだけをこの順で使う。Spec 全文は貼らない。早期停止では分かる範囲を書き、未実施の節は `未実施` とする。着地のみの依頼でも、承認済み Spec の要旨をレビュー状況と作業判断にまとめる。再検証はしない。
+
+```markdown
+## review-fix-planning（<MODEL_NAME>）
+
+対象 PR: #<N>（`<branch>`） / 現行 HEAD: `<sha>`
+
+### レビュー状況
+- 入力: `<review-dir>`（読んだファイルと各対象 HEAD）
+- 分類: 解消済み N / 対応する N / 判断保留 N / 対応しない N
+
+### 作業判断
+- 対応する: 各 ID と (a)–(d) と一行
+- 判断保留: あるなら一行。ユーザが選んだ結果
+- 対応しない: 件数と代表理由。全件は Spec を参照
+- 解消済み: 件数と代表根拠
+
+### 作業結果
+- このターン: 計画のみ | 着地済み | 途中停止
+- Spec: `<path>` または未作成
+- commit / push: `<sha>` またはしていない
+- 次: 承認待ち | 完了 | 停止理由
+```
+
+```bash
+HELPER="$MAIN_ROOT/.agents/skills/review-fix-planning/scripts/upsert_pr_comment.py"
+uv run --no-project python "$HELPER" --pr "$PR_NUMBER" --repo "$PR_REPO" --model-name "$MODEL_NAME" <<EOF
+## review-fix-planning（$MODEL_NAME）
+
+対象 PR: #$PR_NUMBER（\`$HEAD_BRANCH\`） / 現行 HEAD: \`$HEAD_SHA\`
+
+### レビュー状況
+...
+### 作業判断
+...
+### 作業結果
+...
+EOF
+```
+
+ヘルパーは `<!-- review-fix-planning:agent:<sanitized> -->` を付与し、そのマーカーを持つコメントだけを更新する。`gh pr comment --edit-last` は使わない。同じ GitHub アカウントを共有する別エージェントのコメントを上書きしてしまう。ヘルパーが失敗したら stderr を報告して止まる。代替の `gh` 呼び出しを組み立てない。自エージェントのマーカーを持つコメントが複数ある場合も停止する。
 
 ## 分類の契約
 
@@ -105,6 +160,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 - レビューに挙がっていない問題を新たに探しに行かない
 - 実装は承認後。計画フェーズでプロダクトコードを編集しない
 - 実装後はレビュー対象の既存 PR に載せる。第二の PR を開かない
+- 作業終了前に、レビュー状況・作業判断・作業結果をレビュー対象の既存 PR へ投稿する。第二の PR を開かない
 
 ## 合理化とその実態
 
@@ -126,6 +182,10 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 | 「finishing-a-development-branch のメニューを出す」 | 出さない。既存 PR に push する |
 | 「レビュー修正は別 PR。#144 がそうだった」 | レビュー対象の既存 PR に push する。`*-review-fixes` の追加 PR はしない |
 | 「すでに review-fixes ブランチがある。捨てるのは無駄」 | サンクコスト。レビュー対象 PR の head ブランチに載せる |
+| 「チャットに計画を書けば十分」 | open のレビュー対象 PR があるなら終了前に投稿する |
+| 「実装していないので投稿不要」 | 計画のみのセッションも投稿する |
+| 「push したのでコメントは不要」 | PR に結果を残すことも着地の一部である |
+| 「--edit-last で十分」 | 同じ GitHub アカウントを共有する別エージェントのコメントを上書きする。自エージェントのマーカーを持つコメントだけを更新する |
 
 ## Red flags — 止まって手順に戻る
 
@@ -145,3 +205,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 - `worktree remove` を飛ばして `rm -rf` だけしようとしている
 - 手順 3 のあと `$REPRO_ROOT` を残そうとしている
 - mktemp ではなくハイフン区切り名（`review-fix-planning-wt` / `-head` / `-repro-root`）を使おうとしている
+- レビュー対象に open な PR があるのに status comment を投稿せず終了しようとしている
+- `gh pr comment --edit-last` を使おうとしている
+- 他エージェントの PR コメントを編集しようとしている
+- 自エージェントのマーカーが既にあるのに新規コメントを作ろうとしている
