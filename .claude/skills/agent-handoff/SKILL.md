@@ -67,10 +67,22 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(command -v
 生成 CLI は任意であり、リポジトリによっては存在しない。頼る前に確認する。
 
 ```bash
-command -v nova-parser-claude-handoff || uv run nova-parser-claude-handoff --latest
+command -v nova-parser-claude-handoff
 ```
 
-解決すれば `--latest` が最新セッションの対を書き、`--session-id <uuid または jsonl の stem>` で特定のセッションを指定できる。解決しなければ（`[project.scripts]` に無い、PATH に無い、`Failed to spawn`）、スキーマに従って手書きし、`session.source_type` を `"manual"` にする。どちらの経路を採ったかを述べ、**手書きしたものを生成したと報告しない。**
+PATH で解決したら、生成する。
+
+```bash
+nova-parser-claude-handoff --latest
+```
+
+`--session-id <uuid または jsonl の stem>` で特定のセッションを指定できる。PATH に無く `[project.scripts]` 経由なら、次で生成する。
+
+```bash
+uv run nova-parser-claude-handoff --latest
+```
+
+どちらも解決しなければ（`[project.scripts]` に無い、PATH に無い、`Failed to spawn`）、スキーマに従って手書きし、`session.source_type` を `"manual"` にする。どちらの経路を採ったかを述べ、**手書きしたものを生成したと報告しない。**
 
 どちらの経路でも「handoff を書く」の手順 4 は同じく適用される。
 

@@ -108,12 +108,24 @@ you should be writing loses the decisions.
 The CLI is optional and not present in every repository. Check before relying on it:
 
 ```bash
-command -v nova-parser-claude-handoff || uv run nova-parser-claude-handoff --latest
+command -v nova-parser-claude-handoff
 ```
 
-If it resolves, `--latest` writes the newest session's pair; `--session-id <uuid-or-jsonl-stem>`
-targets a named one. If it does not resolve — no `[project.scripts]` entry, not on PATH,
-`Failed to spawn` — write the pair by hand against `references/handoff-schema.md` and set
+If that succeeds, generate with:
+
+```bash
+nova-parser-claude-handoff --latest
+```
+
+`--session-id <uuid-or-jsonl-stem>` targets a named session. If the CLI is not on PATH
+but is installed as a `[project.scripts]` entry, generate with:
+
+```bash
+uv run nova-parser-claude-handoff --latest
+```
+
+If neither resolves — no `[project.scripts]` entry, not on PATH, `Failed to spawn` —
+write the pair by hand against `references/handoff-schema.md` and set
 `session.source_type` to `"manual"`. Say which path you took; do not report a hand-written
 artifact as generated.
 
