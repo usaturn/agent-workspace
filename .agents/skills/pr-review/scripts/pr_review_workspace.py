@@ -40,6 +40,10 @@ def validate_model_name(value: str) -> str:
     # common; map `/` to `-` the same way head branches become review dirs.
     # Runtime display names may contain whitespace (e.g. `Cursor Grok 4.6`);
     # map each whitespace run to `-` so the agent proposal is deterministic.
+    # Edge whitespace would survive as a leading/trailing `-` and silently
+    # move the artifact path, so reject it before the substitution runs.
+    if value != value.strip():
+        raise WorkspaceError("model identifier is not a safe filename")
     sanitized = value.replace("/", "-")
     sanitized = re.sub(r"\s+", "-", sanitized)
     if MODEL_FILENAME.fullmatch(sanitized) is None:

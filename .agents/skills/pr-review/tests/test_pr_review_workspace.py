@@ -194,6 +194,8 @@ def test_resolve_runtime_model_name_replaces_whitespace_with_hyphen() -> None:
         (None, "model name is required outside Codex"),
         ("opus:5", "safe filename"),
         ("../evil", "safe filename"),
+        (" Composer", "safe filename"),
+        ("Composer ", "safe filename"),
     ],
 )
 def test_resolve_runtime_model_name_fails_closed_outside_codex(
