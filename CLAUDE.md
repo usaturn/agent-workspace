@@ -64,7 +64,7 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 - Plan に contingency 節を設ける。最初の RED で実環境の出力形式や API 挙動が前提と異なる場合は、契約の意味を保つ最小限の修正を ledger に記録して継続する。契約の意味を変える場合だけ Ruling を求める
 - 開発中は変更に関連するテストと静的チェック（ruff / pyright）を実行する。フル回帰は最終 Task または `./scripts/ci/verify.sh full` で1回実行する
 - 実装サブエージェントはテスト、lint、回帰を同期実行し、完了を待ってからターンを終える。`monitoring-long-tasks` の監視ルールは controller が長時間タスクを監視するためのものであり、実装サブエージェント内部の待ちをバックグラウンド化する根拠にしない
-- controller はサブエージェントの完了通知を待つ。`TaskOutput(block=true)` の raw dump は読まず、途中経過は出力ファイルを必要な範囲だけ読む
+- controller は `monitoring-long-tasks` の終了条件が成立するまでターンを保持し、stall ポーリングを担当する。完了通知は harness の終了コード付きプロセス終了通知を指し、成果物やサブエージェントの結果通知とは区別する。これは対象停止の判定材料であり、対象の実行中にターンを終える根拠にしない。`TaskOutput(block=true)` の raw dump は読まず、途中経過は出力ファイルを必要な範囲だけ読む
 - 各担当は着手から成果提出までの所要時間と主要 Task 別の内訳を作業報告に記録する
 
 ## テーマ開発
