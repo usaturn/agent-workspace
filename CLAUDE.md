@@ -42,6 +42,11 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 - full verification は `git submodule update --init public` の後に `./scripts/ci/verify.sh full` で実行する
 - Gitleaks は `.devcontainer/install_beforehand.bash` と同じ approved pin を使う。Dev Container では再導入しない
 
+## 編集前の確認（必須）
+- `git status --porcelain` と `git worktree list` を確認する
+- `/workspaces/maatlog` 直下（detached HEAD の origin/main チェックアウト）では編集しない
+- 修正は必ず `origin/main` 最新から superpowers:using-git-worktrees で worktree を作り、PRまで行う(ユーザの指示なしに commit しないの **例外** である)
+
 ### 静的 lint の自動修正
 
 - `verify.sh` の静的 lint が失敗し、対象が1〜2ファイルの機械的かつ挙動を変えない修正である場合だけ、その場で autofix する。適用前後の diff を確認する
