@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-
 REPO_ROOT = Path(__file__).resolve().parents[4]
 AGENTS_SKILL = REPO_ROOT / ".agents/skills/pr-review/SKILL.md"
 CLAUDE_SKILL = REPO_ROOT / ".claude/skills/pr-review/SKILL.md"
@@ -201,7 +200,7 @@ def assert_review_contract(content: str) -> None:
     assert "不明（旧形式）" in content
     assert content.count("headRefOid") >= 3
     assert "他モデルのレビュー本文" in content
-    assert 'PR_URL=$(printf \'%s\' "$PR_JSON" | jq -r .url)' in content
+    assert "PR_URL=$(printf '%s' \"$PR_JSON\" | jq -r .url)" in content
     assert "github_repository()" in content
     assert 'MAIN_ROOT="$TOPLEVEL"' in content
     assert 'MAIN_ROOT="$TOPLEVEL/public"' in content
@@ -214,7 +213,7 @@ def assert_review_contract(content: str) -> None:
     assert "#160-feature-issue-148-fail-fast" in content
     assert "reviews/#" in content
     assert "追跡パス" not in content
-    assert 'if printf \'%s\' "$PR_URL" | grep -q devenv; then' not in content
+    assert "if printf '%s' \"$PR_URL\" | grep -q devenv; then" not in content
     assert 'MAIN_ROOT="$TOPLEVEL/devenv"' not in content
     assert 'MAIN_ROOT="$(pwd)"' not in content
 
@@ -271,9 +270,7 @@ def test_pr_review_resolver_selects_only_registered_repositories(
 
 
 @pytest.mark.parametrize("skill_path", [AGENTS_SKILL, CLAUDE_SKILL])
-def test_pr_review_resolver_stops_for_unknown_repository(
-    skill_path: Path, resolver_fixture: ResolverFixture
-) -> None:
+def test_pr_review_resolver_stops_for_unknown_repository(skill_path: Path, resolver_fixture: ResolverFixture) -> None:
     with pytest.raises(ResolverStopped):
         resolver_fixture.resolve(
             "https://github.com/other/repository/pull/3",
@@ -281,9 +278,7 @@ def test_pr_review_resolver_stops_for_unknown_repository(
         )
 
 
-@pytest.mark.parametrize(
-    "forbidden", ["$TOPLEVEL/devenv", "submodule status -- devenv"]
-)
+@pytest.mark.parametrize("forbidden", ["$TOPLEVEL/devenv", "submodule status -- devenv"])
 def test_pr_review_skills_have_no_legacy_path_selection(forbidden: str) -> None:
     for skill in (AGENTS_SKILL, CLAUDE_SKILL):
         assert forbidden not in skill.read_text(encoding="utf-8")
