@@ -48,6 +48,16 @@ markers = [
 pythonVersion = "3.14"
 typeCheckingMode = "strict"
 include = ["src", "tests"]
+# Default exclude includes **/.*, which drops every dotted path segment.
+# Keep only caches and VCS so CLI-specified dotted roots are type-checked.
+exclude = [
+    "**/node_modules",
+    "**/__pycache__",
+    "**/.venv",
+    "**/.git",
+    "**/.ruff_cache",
+    "**/.pytest_cache",
+]
 
 
 [tool.ruff]
