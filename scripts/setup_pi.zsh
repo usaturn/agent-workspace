@@ -1,6 +1,7 @@
 #!/usr/bin/env zsh
-PROVIDER="deepinfra"
-MODEL="deepseek-ai/DeepSeek-V4-Flash-0731"
+PROVIDERS=("deepinfra" "deepinfra-distill")
+MODEL="openai/gpt-oss-20b"
+DISTILL_PROVIDER="deepinfra-distill"
 BASE_URL="https://api.deepinfra.com/v1/openai"
 
 # PI_CODING_AGENT_DIR が設定されている場合も考慮
@@ -50,32 +51,36 @@ if [[ -f "${MODELS_JSON}" ]]; then
 fi
 
 #
-# 4. Add/update DeepInfra provider
+# 4. Add/update DeepInfra providers
 #
 # 定義は .devcontainer/pi-models.json から読み取る。
-# deepinfra 以外のプロバイダはそのまま保持する。
+# deepinfra と deepinfra-distill 以外のプロバイダはそのまま保持する。
 #
-python3 - "${MODELS_JSON}" "${MODELS_SOURCE}" "${PROVIDER}" <<'PY'
+python3 - "${MODELS_JSON}" "${MODELS_SOURCE}" "${PROVIDERS[@]}" <<'PY'
 import json
 import sys
 from pathlib import Path
 
 path = Path(sys.argv[1])
 source = Path(sys.argv[2])
-provider = sys.argv[3]
+requested = sys.argv[3:]
 
 try:
-    definition = json.loads(source.read_text()).get("providers", {}).get(provider)
+    source_providers = json.loads(source.read_text()).get("providers", {})
 except json.JSONDecodeError as e:
     print(f"ERROR: Invalid JSON in {source}: {e}", file=sys.stderr)
     sys.exit(1)
 
-if definition is None:
-    print(
-        f"ERROR: Provider {provider!r} is not defined in {source}",
-        file=sys.stderr,
-    )
-    sys.exit(1)
+definitions = {}
+for provider in requested:
+    definition = source_providers.get(provider)
+    if definition is None:
+        print(
+            f"ERROR: Provider {provider!r} is not defined in {source}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    definitions[provider] = definition
 
 if path.exists():
     try:
@@ -88,7 +93,8 @@ else:
 
 providers = data.setdefault("providers", {})
 
-providers[provider] = definition
+for provider, definition in definitions.items():
+    providers[provider] = definition
 
 path.write_text(
     json.dumps(data, ensure_ascii=False, indent=2) + "\n"
@@ -109,12 +115,11 @@ echo "models.json JSON validation: OK"
 #
 echo
 echo "=== Setup complete ==="
-echo "Provider : ${PROVIDER}"
-echo "Model    : ${MODEL}"
+echo "Providers: ${PROVIDERS[*]}"
+echo "Distill model: ${DISTILL_PROVIDER}/${MODEL}"
 echo "Config   : ${MODELS_JSON}"
 echo
 echo "Verify with:"
-echo "  pi --list-models deepinfra"
+echo "  pi --list-models gpt-oss-20b"
 echo
-echo "Start with:"
-echo "  pi --provider deepinfra --model ${MODEL}"
+echo "Distillation uses ${DISTILL_PROVIDER}/${MODEL}; Main model is unchanged."

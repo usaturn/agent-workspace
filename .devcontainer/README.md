@@ -138,9 +138,37 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 実行を省くと `piccg` が pi の `Unknown provider "commandcode"` で落ちる
 （`piccg` 自身がこれを検出して setup スクリプトの実行を案内する）。
 
+### pi-distill の分離（Main / Distillation）
+
+リポジトリ既定では Main は起動時に選んだモデルを使い、Distillation だけを
+`deepinfra-distill/openai/gpt-oss-20b` へ送る（#247）。`zshrc.txt` で
+`PI_DISTILL_MODEL` と `PI_DISTILL_ERROR_RETRY_COUNT=0` を設定しており、認証エラーや
+provider エラーなどの非タイムアウト失敗は再試行しない。タイムアウト再試行
+（`PI_DISTILL_TIMEOUT_RETRY_COUNT`）は変更していない。
+
+Distillation 専用の `deepinfra-distill` provider は通常利用の `deepinfra` から分離しており、
+`reasoning: false` と `reasoning_effort: "none"` で Distillation に不要な reasoning token を
+最小化する。実測上は `reasoning_content` が残るため、reasoning の完全停止は保証しない。
+
+このため `pigo`（Main は OpenCode Go）を使う場合も、Distillation を成功させる
+には `DEEPINFRA_TOKEN` が必要である。未設定でも Main は利用でき、Distillation
+の失敗は pi-distill の fail-open により元のツール出力を保持する。
+
+`~/.pi/agent/extensions/pi-distill/config.json` に `model` または
+`errorRetryCount` がある場合、その値が環境変数より優先される。`model` が空文字の
+場合は Main モデルを使い、DeepInfra へは送らない。`/config:distill` の UI は
+スラッシュを 1 つしか受け付けないため、`deepinfra-distill/openai/gpt-oss-20b`
+を UI から入力すると検証エラーになる。その値を設定するときは config.json を
+直接編集する。`/config:distill` で保存した利用者設定は意図的な上書きとして尊重し、
+セットアップから作成・上書き・削除しない。
+
+既存環境では `zsh scripts/setup_pi.zsh` を一度実行し、`deepinfra` と
+`deepinfra-distill` を `~/.pi/agent/models.json` へ同期する
+（`install_beforehand.bash` は既存ファイルを上書きしないため）。
+
 ### setup スクリプトを使う場面
 
-`scripts/setup_pi.zsh`（deepinfra）、`scripts/setup_pi_opencode_go.zsh`
+`scripts/setup_pi.zsh`（deepinfra / deepinfra-distill）、`scripts/setup_pi_opencode_go.zsh`
 （opencode-go）、`scripts/setup_pi_commandcode_goat.zsh`（commandcode）は、
 リビルドのたびに実行するものではない。次の場面で使う。
 
@@ -167,7 +195,9 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
   （`pi auth check --provider opencode-go` が `ready` を返す）。
   `setup_pi_opencode_go.zsh` でキーを更新するときだけ必要になる
 - `DEEPINFRA_TOKEN` は `models.json` の `apiKey` が `$DEEPINFRA_TOKEN` を
-  参照するため、deepinfra を使うシェルで export しておく必要がある
+  参照するため、deepinfra を使うシェルで export しておく必要がある。
+  `pigo`（Main は OpenCode Go）を使う場合も、Distillation は DeepInfra へ送る
+  ため成功には `DEEPINFRA_TOKEN` が必要である
 - `COMMANDCODE_API_KEY` は `DEEPINFRA_TOKEN` と同じ方式である。`models.json`
   の `apiKey` が `$COMMANDCODE_API_KEY` を参照するため、`piccg` を使う
   シェルで export しておく必要がある。未設定のまま `piccg` を実行すると
