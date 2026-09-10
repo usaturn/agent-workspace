@@ -16,10 +16,10 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, cast
 
 
 class WorkspaceError(RuntimeError):
@@ -33,6 +33,12 @@ UNSAFE_DIRECTORY_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 MODEL_SOURCE_CODEX = "codex-rollout"
 MODEL_SOURCE_EXPLICIT = "explicit"
 MODEL_SOURCES = {MODEL_SOURCE_CODEX, MODEL_SOURCE_EXPLICIT}
+
+
+def _json_object(value: object) -> dict[str, object] | None:
+    if not isinstance(value, dict):
+        return None
+    return cast(dict[str, object], value)
 
 
 def validate_model_name(value: str) -> str:
@@ -68,15 +74,16 @@ def resolve_codex_model_name(environ: Mapping[str, str] | None = None) -> str:
     with matches[0].open(encoding="utf-8") as stream:
         for line_number, line in enumerate(stream, start=1):
             try:
-                record = json.loads(line)
+                parsed: object = json.loads(line)
             except json.JSONDecodeError as error:
                 if not line.endswith("\n"):
                     continue
                 raise WorkspaceError(f"invalid rollout JSON at line {line_number}") from error
-            if not isinstance(record, dict) or record.get("type") != "turn_context":
+            record = _json_object(parsed)
+            if record is None or record.get("type") != "turn_context":
                 continue
-            payload = record.get("payload")
-            if not isinstance(payload, dict):
+            payload = _json_object(record.get("payload"))
+            if payload is None:
                 continue
             candidate = payload.get("model")
             if isinstance(candidate, str) and candidate:
@@ -269,7 +276,7 @@ def verify_state(state: dict[str, Any], destination: Path) -> None:
 
 
 @contextmanager
-def review_save_lock(repo: Path) -> Iterator[None]:
+def review_save_lock(repo: Path) -> Generator[None]:
     lock_path = git_path(repo, "--git-common-dir") / "pr-review-save.lock"
     with lock_path.open("a+b") as stream:
         fcntl.flock(stream.fileno(), fcntl.LOCK_EX)

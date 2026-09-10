@@ -374,9 +374,9 @@ def test_full_profile_runs_fail_fast_order_before_pytest_and_build(
     assert ("npm", "ci") in calls
     assert ("npm", "run check") in calls
 
-    ruff_check = calls.index(("uv", "run --no-sync ruff check src tests tools"))
-    ruff_format = calls.index(("uv", "run --no-sync ruff format --check src tests tools"))
-    pyright = calls.index(("uv", "run --no-sync pyright src tests tools"))
+    ruff_check = calls.index(("uv", "run --no-sync ruff check src tests tools .agents"))
+    ruff_format = calls.index(("uv", "run --no-sync ruff format --check src tests tools .agents"))
+    pyright = calls.index(("uv", "run --no-sync pyright src tests tools .agents"))
     npm_ci = calls.index(("npm", "ci"))
     frontend = calls.index(("npm", "run check"))
     pytest_call = next(index for index, call in enumerate(calls) if call[0] == "uv" and "pytest -v" in call[1])
@@ -408,7 +408,7 @@ def test_full_profile_fail_fast_stops_before_pytest_on_static_lint_failure(
 
     assert result.returncode == 1
     calls = [tuple(line.split("\t", 1)) for line in calls_path.read_text().splitlines()]
-    assert ("uv", "run --no-sync ruff check src tests tools") in calls
+    assert ("uv", "run --no-sync ruff check src tests tools .agents") in calls
     assert not any(tool == "uv" and "pytest" in argv for tool, argv in calls)
     assert not any(tool == "npm" for tool, _argv in calls), "npm ci must not run once the lint step has failed"
 
@@ -427,7 +427,7 @@ def test_compatibility_profiles_skip_browser_and_node_tools(
     calls = [(tool, argv) for tool, _cwd, argv in entries]
     assert all(tool != "npm" for tool, _argv in calls)
     pytest_calls = [argv for tool, argv in calls if tool == "uv" and "pytest" in argv]
-    assert pytest_calls == ["run --no-sync pytest -m not browser -v tests tools/public_sync/tests"]
+    assert pytest_calls == ["run --no-sync pytest -m not browser -v tests tools/public_sync/tests .agents"]
 
 
 def test_shared_pyproject_references_only_public_present_paths() -> None:

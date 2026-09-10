@@ -160,11 +160,20 @@ quality_targets=(src tests)
 if [[ -d tools/public_sync ]]; then
   quality_targets+=(tools)
 fi
+# .agents is parent-only (see sync/public-files.toml) and absent from the
+# public layout, so it is added here with the same existence guard.
+# The shared pyproject.toml must keep only paths present in both layouts.
+if [[ -d .agents ]]; then
+  quality_targets+=(.agents)
+fi
 # The shared pyproject.toml only lists test paths present in both layouts;
 # the parent-side sync tests are added here where they exist.
 pytest_targets=(tests)
 if [[ -d tools/public_sync/tests ]]; then
   pytest_targets+=(tools/public_sync/tests)
+fi
+if [[ -d .agents ]]; then
+  pytest_targets+=(.agents)
 fi
 uv lock --check
 uv sync --locked --all-groups

@@ -87,12 +87,8 @@ def test_pr_comment_lists_skipped_findings_without_spec_dependency() -> None:
     claude = read(CLAUDE_SKILL)
     assert "全件は Spec を参照" not in agents
     assert "全件は Spec を参照" not in claude
-    agents_spec_lines = [
-        line for line in agents.splitlines() if line.strip().startswith("- Spec:")
-    ]
-    claude_spec_lines = [
-        line for line in claude.splitlines() if line.strip().startswith("- Spec:")
-    ]
+    agents_spec_lines = [line for line in agents.splitlines() if line.strip().startswith("- Spec:")]
+    claude_spec_lines = [line for line in claude.splitlines() if line.strip().startswith("- Spec:")]
     assert agents_spec_lines, "agents template must keep a Spec: line"
     assert claude_spec_lines, "claude template must keep a Spec: line"
     assert any("gitignore" in line for line in agents_spec_lines)

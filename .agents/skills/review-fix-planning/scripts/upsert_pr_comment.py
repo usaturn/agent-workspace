@@ -10,7 +10,7 @@ import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 from urllib.parse import urlparse
 
 MARKER_TEMPLATE = "<!-- review-fix-planning:agent:{agent_id} -->"
@@ -82,21 +82,30 @@ def find_own_comment_id(comments: Sequence[Mapping[str, Any]], model_name: str) 
     return matches[0]
 
 
-def flatten_comment_pages(raw: Any) -> list[dict[str, Any]]:
+def _json_object(value: object) -> dict[str, object] | None:
+    if not isinstance(value, dict):
+        return None
+    return cast(dict[str, object], value)
+
+
+def flatten_comment_pages(raw: object) -> list[dict[str, Any]]:
     if not isinstance(raw, list):
         raise CommentError("unexpected comments payload")
-    if not raw:
+    pages = cast(list[object], raw)
+    if not pages:
         return []
-    if all(isinstance(item, dict) for item in raw):
-        return list(raw)
+    if all(isinstance(item, dict) for item in pages):
+        mapped = [_json_object(item) for item in pages]
+        return [item for item in mapped if item is not None]
     out: list[dict[str, Any]] = []
-    for page in raw:
+    for page in pages:
         if not isinstance(page, list):
             raise CommentError("unexpected comments payload")
-        for item in page:
-            if not isinstance(item, dict):
+        for item in cast(list[object], page):
+            mapping = _json_object(item)
+            if mapping is None:
                 raise CommentError("unexpected comments payload")
-            out.append(item)
+            out.append(mapping)
     return out
 
 
@@ -148,11 +157,12 @@ def run_gh(
     return completed.stdout
 
 
-def load_json(text: str, what: str) -> Any:
+def load_json(text: str, what: str) -> object:
     try:
-        return json.loads(text)
+        loaded: object = json.loads(text)
     except json.JSONDecodeError as error:
         raise CommentError(f"invalid JSON from {what}") from error
+    return loaded
 
 
 def resolve_pr(pr: int, repo: str, runner: Runner) -> tuple[str, int]:
@@ -164,10 +174,11 @@ def resolve_pr(pr: int, repo: str, runner: Runner) -> tuple[str, int]:
         ),
         "gh pr view",
     )
-    if not isinstance(raw, dict):
+    parsed = _json_object(raw)
+    if parsed is None:
         raise CommentError("unexpected gh pr view payload")
-    url = raw.get("url")
-    number = raw.get("number")
+    url = parsed.get("url")
+    number = parsed.get("number")
     if not isinstance(url, str) or not isinstance(number, int):
         raise CommentError("gh pr view did not return url and number")
     parsed_repo, parsed_number = repository_from_pr_url(url)
@@ -230,8 +241,8 @@ def upsert(
             input_text=payload,
         )
         action = "updated"
-    created = load_json(raw, "gh api upsert")
-    if not isinstance(created, dict) or not isinstance(created.get("id"), int):
+    created = _json_object(load_json(raw, "gh api upsert"))
+    if created is None or not isinstance(created.get("id"), int):
         raise CommentError("upsert response did not include a comment id")
     url = created.get("html_url")
     return {
