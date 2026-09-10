@@ -107,7 +107,7 @@ MaatLog HTML メタデータ）が保証されるのは ``html`` および ``dir
 
 * `docs/authoring.rst` — 投稿メタデータスキーマと例
 * `docs/configuration.rst` — conf.py の設定とデフォルト
-* `docs/theme-api.rst` — Theme API 1.0 契約と公式テーマ
+* `docs/theme-api.rst` — Theme API 1.0 仕様と公式テーマ
 * `docs/builders.rst` — ビルダー行列と静的サイト制約
 
 開発

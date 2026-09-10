@@ -1,7 +1,7 @@
 Theme API
 =========
 
-MaatLog のテーマは Sphinx の HTML テーマに小さな契約を加えたものです。
+MaatLog のテーマは Sphinx の HTML テーマに小さなインターフェース仕様を加えたものです。
 すなわち、
 マニフェスト、必須のテンプレートと Jinja ブロック、安定した  ``maatlog`` コンテキスト
 名前空間、セマンティックな CSS クラス、そして CSS カスタムプロパティです
@@ -14,15 +14,15 @@ Theme API の現在のバージョンは **1.21** です。
 引き続き受理されます。
 ``standalone`` のテーマは ``api = "1.21"`` を宣言し、
 1.12 追加分と 1.16 追加分の必須テンプレートを自前で同梱する必要があります
-（詳細は下記「1.11 から 1.12 で追加された契約」と
-「1.15 から 1.16 で追加された契約」を参照してください）。
-1.13 から 1.15 は任意契約だけを足すため、必須テンプレートと必須ブロックは 1.12 のままでした。
+（詳細は下記「1.11 から 1.12 で追加された仕様」と
+「1.15 から 1.16 で追加された仕様」を参照してください）。
+1.13 から 1.15 は任意仕様だけを足すため、必須テンプレートと必須ブロックは 1.12 のままでした。
 1.16 は必須テンプレートを 2 件足します。
-1.17 は任意契約だけを足すため、必須テンプレートと必須ブロックは 1.16 のままです
-1.18 も任意契約だけを足すため、必須セットは 1.16 のままです
-1.19 も任意契約だけを足すため、必須セットは 1.16 のままです
-1.20 も任意契約だけを足すため、必須セットは 1.16 のままです
-1.21 も任意契約だけを足すため、必須セットは 1.16 のままです
+1.17 は任意仕様だけを足すため、必須テンプレートと必須ブロックは 1.16 のままです
+1.18 も任意仕様だけを足すため、必須セットは 1.16 のままです
+1.19 も任意仕様だけを足すため、必須セットは 1.16 のままです
+1.20 も任意仕様だけを足すため、必須セットは 1.16 のままです
+1.21 も任意仕様だけを足すため、必須セットは 1.16 のままです
 
 開発が安定するまでの間、Theme API の更新は下位互換しない破壊的変更です。
 新しいコアは、以前の ``api`` を宣言するテーマを受理し続けることを約束しません。
@@ -38,7 +38,7 @@ Theme API の現在のバージョンは **1.21** です。
 現在の 1.21 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 / 1.11 / 1.12 / 1.13 / 1.14 / 1.15 / 1.16 / 1.17 / 1.18 / 1.19 / 1.20 テーマを受理しますが、次の Theme API 更新が
 同じ約束を引き継ぐとは限りません
 
-1.0 から 1.1 で追加された任意の契約:
+1.0 から 1.1 で追加された任意の仕様:
 
 * **任意キー** — ``maatlog.site`` （``SiteView``）、 ``maatlog.page_kind`` の
   ``"home"``、 ``PostView.taxonomies`` / ``PostCardView.taxonomies``
@@ -49,7 +49,7 @@ Theme API の現在のバージョンは **1.21** です。
 * **任意クラス** — ``.maatlog-taxonomy-link``、 ``.maatlog-home-intro``、
   ``.maatlog-home-archive-link``
 
-1.1 から 1.2 で追加された任意の契約:
+1.1 から 1.2 で追加された任意の仕様:
 
 * **任意テンプレート** — ``maatlog/components/banner.html``、
   ``maatlog/components/nav-sidebar.html``、
@@ -75,7 +75,7 @@ Theme API の現在のバージョンは **1.21** です。
   ``<div>`` に変わりました。
   ナビゲーションのランドマークは外側の
   ``<nav class="maatlog-nav">`` が担います。
-  クラス名による契約は変わりませんが、
+  クラス名による仕様は変わりませんが、
   ``aside.maatlog-sidebar`` を選択している CSS は当たらなくなります
 * **レイアウト状態クラス** —  ``.maatlog-layout`` は、そのページが実際に
   ``<aside class="maatlog-toc">`` を出力するときだけ ``maatlog-layout-has-toc`` を
@@ -93,14 +93,14 @@ Theme API の現在のバージョンは **1.21** です。
   ページ種別クラスと
   ``maatlog-layout-has-toc`` は独立した状態であり、同時に付く場合があります
 
-1.2 から 1.3 で追加された任意の契約:
+1.2 から 1.3 で追加された任意の仕様:
 
 * ライト／ダークの配色トークンと ``<html data-theme="light|dark">`` （後述）
 * テーマ JavaScript の目印 ``<html class="maatlog-js">`` （後述）
 * 任意コンポーネント ``maatlog/components/theme-toggle.html`` （後述）
 * テンプレートコンテキスト ``maatlog.version``
 
-1.3 から 1.4 で追加された任意の契約:
+1.3 から 1.4 で追加された任意の仕様:
 
 * **任意キー** — ``TaxonomyItemView.is_current``。
   そのページが当該分類の
@@ -117,7 +117,7 @@ Theme API の現在のバージョンは **1.21** です。
   ``searchbox.html`` を include しなくなり、 ``maatlog/components/search.html``
   を include します。
   ``.maatlog-banner-search`` ラッパは残るため、クラス名に
-  よる契約は変わりません。
+  よる仕様は変わりません。
   ``<h3 id="searchlabel">`` と送信ボタンと
   ``#searchbox`` のインライン script は出力されなくなります
 * **挙動の変更** —  ``.maatlog-banner`` は ``position: sticky`` になります
@@ -146,12 +146,12 @@ Theme API の現在のバージョンは **1.21** です。
 * **挙動の変更** — ``maatlog/components/post-grid.html`` は、featured 以外の
   カードを ``<div class="maatlog-post-grid">`` で包みます
 
-1.4 から 1.5 で追加された任意の契約:
+1.4 から 1.5 で追加された任意の仕様:
 
 * **任意マニフェストキー** — ``palettes`` （``default_palette``）（後述「パレット」）
 * **任意設定** — ``maatlog_palette`` （ :doc:`configuration` を参照）
 * **任意 CSS ファイル** — ``static/palettes/<name>.css``
-* **契約の明文化** — 装飾トークンにはコントラスト比の下限を課さない（後述
+* **仕様の明文化** — 装飾トークンにはコントラスト比の下限を課さない（後述
   「パレット」）
 
 .. warning::
@@ -161,20 +161,20 @@ Theme API の現在のバージョンは **1.21** です。
     ``.maatlog-post-header + .maatlog-post-meta`` のような兄弟セレクタを書いて
     いる CSS は当たらなくなります。
 
-1.5 から 1.6 で追加された任意の契約:
+1.5 から 1.6 で追加された任意の仕様:
 
 * **任意マニフェストキー** — ``[maatlog.pygments]`` （後述「シンタックスハイライト」）
 
-1.6 から 1.7 で追加された任意の契約:
+1.6 から 1.7 で追加された任意の仕様:
 
 * テーマ JavaScript の共有 enhancer レジストリ（ ``window.maatlog`` ）
 * アーカイブの Infinite Scroll と ``maatlog:content-added`` イベント
 
-1.7 から 1.8 で追加された任意の契約:
+1.7 から 1.8 で追加された任意の仕様:
 
 * ページ Prefetch（ ``<link rel="prefetch">`` ）
 
-1.8 から 1.9 で追加された任意の契約:
+1.8 から 1.9 で追加された任意の仕様:
 
 * **任意ブロック** — ``maatlog_post_top_image`` （ ``maatlog/post.html`` 、記事の
   ヒーロー画像）
@@ -190,7 +190,7 @@ Theme API の現在のバージョンは **1.21** です。
 ``maatlog.post.top_image_url`` があるとき ``<h1>`` に
 ``maatlog-visually-hidden`` を付け、タイトルをオーバーレイ側で描画します
 
-1.9 から 1.10 で追加された任意の契約:
+1.9 から 1.10 で追加された任意の仕様:
 
 * **任意ブロック** — ``maatlog_archive_filter`` （ ``maatlog/archive.html`` 、
   アーカイブの絞り込みツールバー）
@@ -217,7 +217,7 @@ Theme API の現在のバージョンは **1.21** です。
 0 件メッセージ ``.maatlog-archive-empty-filtered`` は ``role="status"`` を
 持ちます。チップ操作は URL 遷移もフォーカス移動も伴わないためです
 
-1.10 から 1.11 で追加された任意の契約:
+1.10 から 1.11 で追加された任意の仕様:
 
 * **任意属性** — Sidebar の ``id="maatlog-sidebar"`` （
   ``data-maatlog-component="sidebar"`` と同一要素）、バナーの
@@ -235,7 +235,7 @@ Theme API の現在のバージョンは **1.21** です。
 ドロワーとして開閉します。JavaScript が無いときは従来どおり本文下部の
 縦積みレイアウトで Sidebar 情報へ到達できます。
 ``--maatlog-z-sidebar-*`` と safe-area padding は後続の固定 UI
-（Back to Top など）が衝突しないためのレイヤー契約です
+（Back to Top など）が衝突しないためのレイヤー仕様です
 
 ドロワーを開いている間、トグルは ``--maatlog-z-sidebar-toggle`` の層へ固定配置され、
 ドロワーの Close コントロールとして機能します。バナーの残りは
@@ -244,7 +244,7 @@ Theme API の現在のバージョンは **1.21** です。
 ``data-maatlog-label-open`` / ``data-maatlog-label-close`` から読みます。
 両属性を省いたテーマでは初期 ``aria-label`` と英語のフォールバックを使います
 
-1.11 から 1.12 で追加された契約:
+1.11 から 1.12 で追加された仕様:
 
 * **必須テンプレートの追加** — ``maatlog/profile.html``、
   ``maatlog/components/author-links.html``
@@ -264,7 +264,7 @@ Theme API の現在のバージョンは **1.21** です。
 * **任意クラス** — ``.maatlog-profile`` およびその子（ヘッダ、アバター、About、
   featured、stats、interests など）
 
-1.12 から 1.13 で追加された任意の契約:
+1.12 から 1.13 で追加された任意の仕様:
 
 * **任意テンプレート** — ``maatlog/components/back-to-top.html``
 * **任意ブロック** — ``layout.html`` の ``maatlog_back_to_top``
@@ -289,7 +289,7 @@ Back to Top を ``display: none`` にします。
 祖先が ``transform`` / ``filter`` / ``contain`` を持つと ``position: fixed`` の
 containing block がそこへ移るためです
 
-1.13 から 1.14 で追加された任意の契約:
+1.13 から 1.14 で追加された任意の仕様:
 
 * **任意ブロック** — ``maatlog_config_style`` （ ``layout.html`` 、
   ``extrahead`` の末尾。 ``conf.py`` 由来の ``:root`` カスタムプロパティを
@@ -313,7 +313,7 @@ containing block がそこへ移るためです
 上書きできます。テーマ側の既定値
 ``clamp(42rem, 24rem + 16vw, 60rem)`` は変わっていません
 
-1.14 から 1.15 で追加された任意の契約:
+1.14 から 1.15 で追加された任意の仕様:
 
 * **任意ブロック** — ``maatlog/post.html`` の ``maatlog_post_share``
 * **任意属性** — ``data-maatlog-component="share"``
@@ -332,7 +332,7 @@ Share を出すテーマは ``data-maatlog-component="share"`` を付けた要�
 enhancer はこの 2 つをクラスで取得し、どちらかが欠けると無言で何もしません。
 ``.maatlog-share`` は表示制御だけに使うクラスなので任意です
 
-1.15 から 1.16 で追加された契約:
+1.15 から 1.16 で追加された仕様:
 
 * **必須テンプレートの追加** — ``maatlog/components/right-rail.html``、
   ``maatlog/components/author-summary.html``
@@ -362,7 +362,7 @@ enhancer はこの 2 つをクラスで取得し、どちらかが欠けると�
   ``maatlog_right_rail`` へ名前を変えてください
 - ``.maatlog-toc`` は ``<aside>`` から ``<nav>`` に変わりました
 
-1.16 から 1.17 で追加された任意の契約:
+1.16 から 1.17 で追加された任意の仕様:
 
 * **任意クラス** — ``.maatlog-copy-link-status``
 * **任意属性** — ``data-maatlog-copy-state``、 ``data-maatlog-copy-label``
@@ -398,7 +398,7 @@ hover でしか permalink を開きません。
 ``maatlog-base`` は ``@media (hover: none)`` で両方を上書きし、
 タッチだけの読者にもコントロールを見せます
 
-1.17 から 1.18 で追加された任意の契約:
+1.17 から 1.18 で追加された任意の仕様:
 
 * **任意キー** — ``maatlog.featured``、 ``maatlog.latest`` （いずれも
   ``tuple[PostCardView, ...]``。キーは常に存在し、非 Home では空タプル）
@@ -420,11 +420,11 @@ hover でしか permalink を開きません。
 ``featured_posts`` 接続口へ渡す（設定 ``maatlog_featured_posts``）。
 選択処理の補完なしで 3 件未満を接続口へ直接渡した場合の旧テーマ互換は約束しない。
 
-1.18 から 1.19 で追加された任意の契約:
+1.18 から 1.19 で追加された任意の仕様:
 
 * **任意クラス** — ``.maatlog-table-wrapper`` （本文の docutils 表を包む
   スクロールコンテナ）
-* **DOM 契約** — 完全 HTML ビルド（``html`` / ``dirhtml``）では、本文のすべての
+* **DOM 仕様** — 完全 HTML ビルド（``html`` / ``dirhtml``）では、本文のすべての
   docutils 表（list-table / csv-table / RST の simple・grid 表 / MyST パイプ表）が
   ``<div class="maatlog-table-wrapper" tabindex="0">`` で包まれます。
   caption、 ``:name:`` の id、 ``colgroup`` （列幅）、 ``align-*`` クラス、
@@ -438,7 +438,7 @@ hover でしか permalink を開きません。
   を付け、 ``maatlog-base`` はスタイルを付けません
 * ``singlehtml`` 等の部分対応 builder と非 HTML builder の出力は変わりません
 
-1.19 から 1.20 で追加された任意の契約:
+1.19 から 1.20 で追加された任意の仕様:
 
 * 公式 ``maatlog-default`` は ``--maatlog-main-width`` を中央列
   ``.maatlog-layout-main`` の最大幅として適用します
@@ -450,7 +450,7 @@ hover でしか permalink を開きません。
 * DOM と必須テンプレートは 1.19 のままです。``maatlog-base`` の CSS は
   この上限を適用しません
 
-1.20 から 1.21 で変わった契約:
+1.20 から 1.21 で変わった仕様:
 
 * ``default`` の ``--maatlog-content-width`` の対象が、本文見出し（通常ページの
   ``h2``–``h6`` を含む）・表の wrapper 外形・コード外形に広がりました
@@ -499,7 +499,7 @@ hover でしか permalink を開きません。
 公式テーマ
 ----------
 
-* ``maatlog-base`` — 契約の実装（Sphinx の ``basic`` を継承）
+* ``maatlog-base`` — 仕様の実装（Sphinx の ``basic`` を継承）
 * ``maatlog-default`` — すぐに使えるテーマ（ ``maatlog-base`` を継承）
 
 公式テーマは ``api = "1.21"`` を宣言します。
@@ -724,7 +724,7 @@ Theme API 1.2 から、 ``maatlog/components/sidebar.html`` の出力はレイ�
 テーマがこの分岐を実装せず、すべてのアーカイブを同じ体裁で描画しても
 検証は通ります
 
-ブロックの契約では  ``maatlog`` コンテキスト名前空間のみを使います（場当たり的な
+ブロックの仕様では  ``maatlog`` コンテキスト名前空間のみを使います（場当たり的な
 トップレベルのグローバル変数は使いません）
 
 任意の Jinja ブロック
@@ -902,7 +902,7 @@ Theme API 1.12 から ``maatlog/components/author-links.html`` は必須テン�
 各要素は **AuthorLinkView** （ ``type``、 ``url``、 ``label``、 ``icon``）です。
 ``maatlog_author_links`` が空または未定義のときは何も出力しません
 
-出力の契約は次のとおりです
+出力の仕様は次のとおりです
 
 * ルート要素は ``<ul class="maatlog-author-links" data-maatlog-component="author-links">`` です
 * 各リンクは ``rel="noopener"`` と ``data-maatlog-link-type`` を持ちます
@@ -1256,7 +1256,7 @@ Pygments のスタイルは Pygments 同梱のものを名前で参照するだ�
 Theme API 1.6 から、パレットは当てる Pygments スタイルを宣言できます。
 ``[maatlog.pygments]`` はパレット名から Pygments のスタイル名への対応表です
 
-* 任意の契約です。
+* 任意の仕様です。
   テーブルを持たないテーマは ``theme.conf`` の ``pygments_style`` /
   ``pygments_dark_style`` で従来どおり動きます
 * 部分宣言を許します。

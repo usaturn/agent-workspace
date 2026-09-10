@@ -61,7 +61,7 @@ def add_claude_skills(settings_path: Path, repo_root: Path) -> bool:
         shutil.copy2(settings_path, backup)
         print(f"バックアップ作成: {backup}")
 
-    # 原子的書き換え
+    # 一時ファイルに書き出して rename で一括置き換え
     dir_name = settings_path.parent
     dir_name.mkdir(parents=True, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(dir=dir_name, prefix="settings.json.", suffix=".tmp")
