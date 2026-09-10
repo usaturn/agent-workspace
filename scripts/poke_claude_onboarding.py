@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""~/.claude.json に hasCompletedOnboarding: true を冪等かつ原子的に追記するスクリプト。"""
+"""~/.claude.json に hasCompletedOnboarding: true を冪等かつアトミックに追記するスクリプト。"""
 
 import json
 import os
@@ -32,7 +32,7 @@ def main():
 
     data[KEY] = VALUE
 
-    # 原子的書き換え
+    # 一時ファイルに書き出して rename で一括置き換え
     dir_name = os.path.dirname(CLAUDE_JSON) or "."
     fd, tmp_path = tempfile.mkstemp(dir=dir_name, prefix=".claude.json.", suffix=".tmp")
     try:
