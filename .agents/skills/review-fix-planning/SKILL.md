@@ -1,6 +1,6 @@
 ---
 name: review-fix-planning
-description: Use when handed a directory of review results (e.g. `reviews/BRANCH/`, `docs/reviews/main/`) and asked for a fix plan, a disposition for the findings, or which findings to act on — including requests like "read the reviews and plan the fixes", "only pick up the valid findings", or "consolidate these multi-model reviews" — or when implementing or landing already-approved review-fix work for a reviewed branch or PR. Before finishing, post review status, decisions, and results to the reviewed PR, updating this agent's existing comment when one exists
+description: Use when handed a directory of review results (e.g. `reviews/BRANCH/`, `docs/reviews/main/`) and asked for a fix plan, a disposition for the findings, or which findings to act on — including requests like "read the reviews and plan the fixes", "only pick up the valid findings", or "consolidate these multi-model reviews" — or when implementing or landing already-approved review-fix work for a reviewed branch or PR
 ---
 
 # Review Fix Planning
@@ -42,7 +42,7 @@ Otherwise, create one task per procedure item using the runtime's plan/todo faci
 4. **Sort every finding into the four buckets below.**
 5. **Invoke `superpowers:brainstorming`** — bring the triage to it, let it classify the path (spike / bounded / architectural), and work the design in that path's style.
 6. **Write the Spec** — always, whatever the path (see below).
-7. **Stop for approval** — present the Spec and do not start implementing until the user explicitly says to proceed. If this turn will not implement, run **PR status comment before finishing** immediately before stopping. After that implementation is done, follow **After implementation**.
+7. **Stop for approval** — present the Spec and do not start implementing until the user explicitly says to proceed. Posting **PR status comment before finishing** without implementation is optional (任意); it is required only after landing. After that implementation is done, follow **After implementation**.
 
 ## After implementation
 
@@ -66,9 +66,11 @@ Example: Spec verification named `uv run pytest tests/theme/test_rail.py`. That 
 
 ## PR status comment before finishing
 
-If this skill was consulted, post a comment on the reviewed existing PR immediately before the final reply to the user. Leaving the status only in chat means later agents and reviewers cannot share it.
+The purpose of this comment is only a durable record for later agents and reviewers. It is not a stall remedy for waiting on completion notices; stalls are the monitor's (Monitor / PID) problem.
 
-**Once per turn.** If this turn implements through landing, post once after landing. If this turn stops for approval, post once immediately before stopping. Update this agent's existing comment when one exists; otherwise create a new one. Other agents' comments may be read but must not be edited.
+The comment must stand alone: a reader with only the PR can understand the decisions without the Spec.
+
+**Required only after landing (only after landing turns with commit / push).** If this turn implements through landing, post once after landing. If this turn stops for approval without implementation, posting is optional (任意). Update this agent's existing comment when one exists; otherwise create a new one. Other agents' comments may be read but must not be edited.
 
 **Do not post** when the reviewed branch has no open PR. As elsewhere, do not create one; report in chat and stop.
 
@@ -90,12 +92,12 @@ If this skill was consulted, post a comment on the reviewed existing PR immediat
 ### 作業判断
 - 対応する: 各 ID と (a)–(d) と一行
 - 判断保留: あるなら一行。ユーザが選んだ結果
-- 対応しない: 件数と代表理由。全件は Spec を参照
+- 対応しない: 全件を ID と一行理由で記載する（件数要約のみにしない）
 - 解消済み: 件数と代表根拠
 
 ### 作業結果
 - このターン: 計画のみ | 着地済み | 途中停止
-- Spec: `<path>` または未作成
+- Spec: `<path>`（gitignore 対象でローカルにしか無い）または未作成
 - commit / push: `<sha>` またはしていない
 - 次: 承認待ち | 完了 | 停止理由
 ```
@@ -159,7 +161,7 @@ Work only on the given review directory and the branch / PR it reviews.
 - Do not go hunting for problems the reviews did not raise
 - Implementation comes after approval. Do not edit product code during planning
 - After implementation, land on the reviewed PR. Do not open a second PR
-- Before finishing, post review status, decisions, and results on the reviewed existing PR. Do not open a second PR
+- After landing, post review status, decisions, and results on the reviewed existing PR. Posting without implementation is optional (任意). Do not open a second PR
 
 ## Rationalizations and what is actually true
 
@@ -181,8 +183,8 @@ Work only on the given review directory and the branch / PR it reviews.
 | "Present the finishing-a-development-branch menu" | Do not. Push to the existing PR |
 | "Review fixes get their own PR / that's how #144 did it" | Push to the existing reviewed PR. Extra `*-review-fixes` PRs are out |
 | "The extra review-fixes branch already exists, throwing it away is waste" | Sunk cost. Land on the reviewed PR's head branch |
-| "The plan is enough in chat" | If the reviewed PR is open, post before finishing |
-| "I did not implement, so I should not post" | Planning-only sessions still post |
+| "The plan is enough in chat" | After landing, leaving results on the PR is part of landing; planning-only turns post only optionally (任意) |
+| "I did not implement, so I should not post" | Planning-only posting is optional (任意); only landing turns must post |
 | "I already pushed, so a comment is unnecessary" | Leaving results on the PR is part of landing |
 | "--edit-last is enough" | That overwrites another agent sharing the same GitHub account. Update only the comment with this agent's marker |
 
@@ -204,7 +206,7 @@ Work only on the given review directory and the branch / PR it reviews.
 - You are about to skip `worktree remove` and only `rm -rf` (breaks git registration)
 - You are about to leave `$REPRO_ROOT` in place after step 3
 - You are about to use a hyphenated name (`review-fix-planning-wt`, `-head`, `-repro-root`) instead of `mktemp`
-- You are about to treat the session as finished while the reviewed PR is open and no status comment was posted
+- You are about to finish a landing turn (commit / push) while the reviewed PR is open and no status comment was posted
 - You are about to use `gh pr comment --edit-last`
 - You are about to edit another agent's PR comment
 - You are about to create a new comment when this agent's marker already exists

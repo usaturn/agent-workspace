@@ -13,6 +13,14 @@ def read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def frontmatter_description(content: str) -> str:
+    """Return the YAML frontmatter block (between the first two --- lines)."""
+    parts = content.split("---")
+    if len(parts) < 3:
+        return ""
+    return parts[1]
+
+
 def assert_shared_landing_contract(content: str) -> None:
     """Landing recipe both runtimes must state, after an approved implementation."""
     lowered = content.lower()
@@ -71,3 +79,57 @@ def test_claude_helper_is_symlink_to_agents_helper() -> None:
     assert AGENTS_HELPER.is_file()
     assert CLAUDE_HELPER.is_symlink()
     assert CLAUDE_HELPER.resolve() == AGENTS_HELPER.resolve()
+
+
+def test_pr_comment_lists_skipped_findings_without_spec_dependency() -> None:
+    """Issue #235 A: no dangling reference to the gitignored Spec."""
+    agents = read(AGENTS_SKILL)
+    claude = read(CLAUDE_SKILL)
+    assert "全件は Spec を参照" not in agents
+    assert "全件は Spec を参照" not in claude
+    agents_spec_lines = [
+        line for line in agents.splitlines() if line.strip().startswith("- Spec:")
+    ]
+    claude_spec_lines = [
+        line for line in claude.splitlines() if line.strip().startswith("- Spec:")
+    ]
+    assert agents_spec_lines, "agents template must keep a Spec: line"
+    assert claude_spec_lines, "claude template must keep a Spec: line"
+    assert any("gitignore" in line for line in agents_spec_lines)
+    assert any("gitignore" in line for line in claude_spec_lines)
+    assert "stand alone" in agents.lower()
+    assert "単体で読める" in claude
+
+
+def test_pr_posting_required_only_after_landing() -> None:
+    """Issue #235 B: mandatory posting is limited to landing turns."""
+    agents = read(AGENTS_SKILL)
+    claude = read(CLAUDE_SKILL)
+    assert "Planning-only sessions still post" not in agents
+    assert "計画のみのセッションも投稿する" not in claude
+    assert "If this turn stops for approval, post once immediately before stopping" not in agents
+    assert "承認待ちで止まるターンは停止直前に1回" not in claude
+    assert "only after landing" in agents.lower()
+    assert "着地したターン" in claude
+    assert "任意" in agents
+    assert "任意" in claude
+
+
+def test_pr_comment_purpose_is_record_not_stall_relief() -> None:
+    """Issue #235 C: the comment is only a durable record, not stall relief."""
+    agents = read(AGENTS_SKILL)
+    claude = read(CLAUDE_SKILL)
+    assert "durable record" in agents.lower()
+    assert "永続的な記録" in claude
+    assert "stall" in agents.lower()
+    assert "stall" in claude.lower()
+    assert "Monitor" in agents
+    assert "Monitor" in claude
+
+
+def test_skill_descriptions_do_not_advertise_pr_posting() -> None:
+    """Issue #235 D: posting lives in the body section, not the description."""
+    agents_desc = frontmatter_description(read(AGENTS_SKILL))
+    claude_desc = frontmatter_description(read(CLAUDE_SKILL))
+    assert "Before finishing, post review status" not in agents_desc
+    assert "作業終了前の PR 投稿" not in claude_desc

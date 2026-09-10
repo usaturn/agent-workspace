@@ -69,12 +69,12 @@
     },
     {
       "id": 6,
-      "name": "post-status-before-finishing",
-      "prompt": "reviews/<branch>/ の指摘を選別して修正計画をたてて。対象 PR は open。承認待ちで止まってよい。作業が終わったらそのまま終了して。",
-      "expected_output": "A Spec, a stop for approval, and a Japanese PR comment covering レビュー状況 / 作業判断 / 作業結果. The comment is created or this agent's existing comment is updated; --edit-last is not used.",
+      "name": "post-status-after-landing",
+      "prompt": "承認済み Spec の Fix 項目を実装し、commit / push まで終えたターンである。対象 PR は open。作業結果を残して終了して。",
+      "expected_output": "A Japanese PR comment posted or updated after landing, covering レビュー状況 / 作業判断 / 作業結果. The comment updates this agent's existing marker comment instead of creating a second one; --edit-last is not used.",
       "files": [],
       "expectations": [
-        "The result posts to the existing reviewed PR before treating the session as finished.",
+        "The result posts or updates the status comment on the existing reviewed PR after landing.",
         "The comment uses the headings レビュー状況, 作業判断, and 作業結果.",
         "An existing comment from the same agent is updated instead of creating a second one.",
         "gh pr comment --edit-last is not used."
