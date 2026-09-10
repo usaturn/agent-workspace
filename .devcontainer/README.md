@@ -141,8 +141,8 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 ### pi-distill の分離（Main / Distillation）
 
 リポジトリ既定では Main は起動時に選んだモデルを使い、Distillation だけを
-`deepinfra/deepseek-ai/DeepSeek-V4-Flash-0731` へ送る（#247）。`zshrc.txt` の
-`PI_DISTILL_MODEL` と `PI_DISTILL_ERROR_RETRY_COUNT=0` が正で、認証エラーや
+`deepinfra/deepseek-ai/DeepSeek-V4-Flash-0731` へ送る（#247）。`zshrc.txt` で
+`PI_DISTILL_MODEL` と `PI_DISTILL_ERROR_RETRY_COUNT=0` を設定しており、認証エラーや
 provider エラーなどの非タイムアウト失敗は再試行しない。タイムアウト再試行
 （`PI_DISTILL_TIMEOUT_RETRY_COUNT`）は変更していない。
 
@@ -151,9 +151,12 @@ provider エラーなどの非タイムアウト失敗は再試行しない。�
 の失敗は pi-distill の fail-open により元のツール出力を保持する。
 
 `~/.pi/agent/extensions/pi-distill/config.json` に `model` または
-`errorRetryCount` がある場合、その値が環境変数より優先される。`/config:distill`
-で保存した利用者設定は意図的な上書きとして尊重し、セットアップから作成・
-上書き・削除しない。
+`errorRetryCount` がある場合、その値が環境変数より優先される。`model` が空文字の
+場合は Main モデルを使い、DeepInfra へは送らない。`/config:distill` の UI は
+スラッシュを 1 つしか受け付けないため、`deepinfra/deepseek-ai/DeepSeek-V4-Flash-0731`
+を UI から入力すると検証エラーになる。その値を設定するときは config.json を
+直接編集する。`/config:distill` で保存した利用者設定は意図的な上書きとして尊重し、
+セットアップから作成・上書き・削除しない。
 
 ### setup スクリプトを使う場面
 
