@@ -123,17 +123,35 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 `medium` / `high` / `xhigh` のみ）ため、`thinkingLevelMap` で `max` を `xhigh` に
 対応付けている。
 
-`pigod` は同じ `opencode-go` プロバイダを、既定モデル `deepseek-flash` で
+`pigod` は同じ `opencode-go` プロバイダを、既定モデル `deepseek-v4.1-flash` で
 起動するラッパーである。`pigo` と違い `pi-models.json` には何も足していない。
-`deepseek-flash` は pi の組み込みカタログに `baseUrl`
-（`https://opencode.ai/zen/go/v1`）付きで存在するため、`--provider opencode-go`
-の指定だけでエンドポイントに解決される。カタログは `pi update --models` で
-更新されるので、写しを `pi-models.json` に置かずに追随できる。
+`deepseek-v4.1-flash` は pi のモデルカタログ（`~/.pi/agent/models-store.json`）
+に `baseUrl`（`https://opencode.ai/zen/go/v1`）付きで存在するため、
+`--provider opencode-go` の指定だけでエンドポイントに解決される。カタログは
+`pi update --models` で更新されるので、写しを `pi-models.json` に置かずに追随
+できる。
 
-ID と表示名が一致しないモデルなので注意する。組み込みカタログ上の表示名は
-`DeepSeek V4.1 Flash` だが ID は `deepseek-flash` である。`deepseek-v4-flash`
-（表示名 `DeepSeek V4 Flash`、テキスト入力のみ）と `deepseek-v4-pro` は別の
-モデルである。
+カタログは pi.dev 側で更新されるため、モデル ID が改名されることがある。
+ID は表示名と一致しないので、ランチャーの ID は必ず `pi --list-models` で
+確認する。2026-09-11 に `deepseek-flash` が `deepseek-v4.1-flash` へ改名され、
+旧 ID を残していた `pigod` は次の警告を出したうえで `opencode-go` の既定モデル
+（`kimi-k2.6`）の定義を複製したモデルで起動していた:
+
+```console
+Warning: Model "deepseek-flash" not found for provider "opencode-go". Using custom model id.
+```
+
+この状態でもリクエスト自体は通るため気づきにくいが、kimi-k2.6 の定義が
+使われる結果、context window は 262,144（本来は 1,000,000）、max output は
+65,536（本来は 384,000）になり、`supportsReasoningEffort` が false のため
+`--thinking max` の `reasoning_effort` も送られない。
+`scripts/setup_pi_opencode_go.zsh` の手順 6 は両ランチャーのモデル ID を
+`pi --list-models` で検証するので、この種の改名は setup の時点で失敗する。
+
+ID と表示名が一致しないモデルなので注意する。カタログ上の表示名は
+`DeepSeek V4.1 Flash` で、ID は `deepseek-v4.1-flash` である。
+`deepseek-v4-flash`（表示名 `DeepSeek V4 Flash`、テキスト入力のみ）と
+`deepseek-v4-pro` は別のモデルである。
 
 `--thinking max` はこのモデルでも有効である。pi は `thinkingLevelMap` の
 `max -> "max"` をそのまま `reasoning_effort` として送り、opencode-go はそれを
