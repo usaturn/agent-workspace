@@ -76,6 +76,7 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 6. `mkdir -p ~/.pi/agent && cp .devcontainer/pi-models.json ~/.pi/agent/models.json`
 7. `mkdir -p ~/.local/bin && install -m 0755 .devcontainer/pigo ~/.local/bin/pigo`
 8. `install -m 0755 .devcontainer/piccg ~/.local/bin/piccg`
+9. `install -m 0755 .devcontainer/piccd ~/.local/bin/piccd`
 
 `--with-deps` は sudo を使うため、エージェントではなく人間が実行する。
 OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
@@ -84,7 +85,7 @@ OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
 プラグインの有効化は `.claude/settings.json` の `extraKnownMarketplaces` と
 `enabledPlugins` で行う。設定の反映には Claude Code の再起動が必要である。
 
-## pi のモデル定義と pigo / piccg
+## pi のモデル定義と pigo / piccg / piccd
 
 `~/.pi` は `devcontainer.json` で bind mount している。認証情報
 （`~/.pi/agent/auth.json`）とモデル定義（`~/.pi/agent/models.json`）が
@@ -92,7 +93,7 @@ OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
 `scripts/setup_pi_opencode_go.zsh`、`scripts/setup_pi_commandcode_goat.zsh`
 を実行し直す必要はない。
 
-`install_beforehand.bash` は次の 3 つを配置する。挙動が異なるのは、
+`install_beforehand.bash` は次の 4 つを配置する。挙動が異なるのは、
 models.json だけが bind mount の内側で、他が外側にあるためである。
 
 - `.devcontainer/pi-models.json` → `~/.pi/agent/models.json`。
@@ -101,6 +102,7 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 - `.devcontainer/pigo` → `~/.local/bin/pigo`。`~/.local/bin` は bind mount の
   対象外でリビルドのたびに失われるため、毎回上書きで配置する
 - `.devcontainer/piccg` → `~/.local/bin/piccg`。pigo と同じ理由で毎回上書き
+- `.devcontainer/piccd` → `~/.local/bin/piccd`。pigo と同じ理由で毎回上書き
 
 `~/.local/bin` への PATH は `zshrc.txt` が通すため、別途の設定は不要である。
 
@@ -131,12 +133,27 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 `--thinking max` で起動する。GOAT プランはサブスクリプション制で、
 リクエスト上限は 5 時間 $14・週 $35・月 $70 の使用量までである。
 
+`piccd` は同じ `commandcode` プロバイダを共有し、既定モデルだけを
+`deepseek/deepseek-v4.1-flash` に替えたラッパーである。`--models` はこの
+1 件だけなので、Ctrl+P の切替候補も DeepSeek のみになる。reasoning は
+`low` / `medium` / `high` / `xhigh` / `max` を受け付ける一方 `minimal` は
+拒否するため、`thinkingLevelMap` は `minimal` を `low` に寄せ、他は恒等に
+対応付けている。`max` をそのまま送れるので、piccg のような `xhigh` への
+丸めは不要である。画像入力には対応せず `input` は `["text"]` としている
+（画像は別モデル `deepseek/deepseek-v4-flash-vision-exp` が担う）。
+
 既存の `~/.pi/agent/models.json` がある環境では、初回だけ
 `zsh scripts/setup_pi_commandcode_goat.zsh` を実行して `commandcode`
-プロバイダを反映する必要がある。`install_beforehand.bash` は `piccg` を
-毎回配置する一方 models.json は既存ファイルを上書きしないため、この一度の
-実行を省くと `piccg` が pi の `Unknown provider "commandcode"` で落ちる
-（`piccg` 自身がこれを検出して setup スクリプトの実行を案内する）。
+プロバイダを反映する必要がある。`install_beforehand.bash` は `piccg` と
+`piccd` を毎回配置する一方 models.json は既存ファイルを上書きしないため、
+この一度の実行を省くと `piccg` が pi の `Unknown provider "commandcode"` で
+落ちる（`piccg` 自身がこれを検出して setup スクリプトの実行を案内する）。
+
+`piccd` は provider の有無だけでなくモデルの有無も見る。commandcode の
+プロバイダ定義はあるが DeepSeek のモデル定義だけが無い環境（piccg を一度
+実行済みの環境がこれに当たる）では、pi が
+`No models matching "deepseek/deepseek-v4.1-flash"` で落ちるためである。
+`piccd` はこの場合も setup スクリプトの実行を案内する。
 
 ### pi-distill の分離（Main / Distillation）
 
@@ -181,9 +198,14 @@ Distillation 専用の `deepinfra-distill` provider は通常利用の `deepinfr
 
 いずれも冪等で、`providers` のうち対象プロバイダのエントリだけを置き換える。
 `setup_pi_opencode_go.zsh` は `.devcontainer/pigo` を、
-`setup_pi_commandcode_goat.zsh` は `.devcontainer/piccg` をそのまま配置する
-ため、実行してもランチャの内容は `install_beforehand.bash` の配置結果と
-一致する。
+`setup_pi_commandcode_goat.zsh` は `.devcontainer/piccg` と
+`.devcontainer/piccd` をそのまま配置するため、実行してもランチャの内容は
+`install_beforehand.bash` の配置結果と一致する。
+
+commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同居して
+受け持つのは、両者が同じ `providers.commandcode` エントリを共有するためで
+ある。スクリプトを分けると 2 本が同じエントリを全置換し合い、片方だけを
+実行した時点で他方のモデル定義が `models.json` から消える。
 
 ### API トークン
 
@@ -199,7 +221,7 @@ Distillation 専用の `deepinfra-distill` provider は通常利用の `deepinfr
   `pigo`（Main は OpenCode Go）を使う場合も、Distillation は DeepInfra へ送る
   ため成功には `DEEPINFRA_TOKEN` が必要である
 - `COMMANDCODE_API_KEY` は `DEEPINFRA_TOKEN` と同じ方式である。`models.json`
-  の `apiKey` が `$COMMANDCODE_API_KEY` を参照するため、`piccg` を使う
-  シェルで export しておく必要がある。未設定のまま `piccg` を実行すると
+  の `apiKey` が `$COMMANDCODE_API_KEY` を参照するため、`piccg` と `piccd` を
+  使うシェルで export しておく必要がある。未設定のまま実行すると
   ランチャがエラーメッセージを出して終了する。キーは
   `https://commandcode.ai/settings/keys` で作成する

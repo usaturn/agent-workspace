@@ -3,13 +3,14 @@
 set -euo pipefail
 
 #
-# Pi + Command Code GOAT + Muse Spark 1.3
+# Pi + Command Code GOAT (Muse Spark 1.3 / DeepSeek V4.1 Flash)
 #
 # Idempotent setup script
 #
 # Creates:
 #   ~/.pi/agent/models.json   Command Code provider/model definition
-#   ~/.local/bin/piccg        Pi launcher
+#   ~/.local/bin/piccg        Pi launcher (Muse Spark 1.3)
+#   ~/.local/bin/piccd        Pi launcher (DeepSeek V4.1 Flash)
 #
 # commandcode は Pi の built-in provider ではない（opencode-go と違う）
 # ため、auth.json は使わない。認証は models.json の apiKey フィールド
@@ -18,31 +19,48 @@ set -euo pipefail
 #
 # モデル定義の正本は .devcontainer/pi-models.json。
 #
+# piccg と piccd は同じ commandcode プロバイダを共有する。プロバイダ定義の
+# 書き手を 1 本に保つため、両ランチャーをこのスクリプトが受け持つ。分けると
+# 2 本が providers.commandcode を全置換し合い、片方だけ実行した時点で
+# 他方のモデルが models.json から消える。
+#
 # Running this script is NOT required after a container rebuild:
 # ~/.pi is bind mounted and .devcontainer/install_beforehand.bash
-# places piccg. Use it when the host side ~/.pi has to be rebuilt
-# from scratch, or when the model definition in the repository changed
-# and the existing models.json needs to converge on it.
+# places piccg and piccd. Use it when the host side ~/.pi has to be
+# rebuilt from scratch, or when the model definition in the repository
+# changed and the existing models.json needs to converge on it.
 #
 
 readonly PROVIDER="commandcode"
-readonly DEFAULT_MODEL="meta/muse-spark-1.3"
-readonly MODELS=("meta/muse-spark-1.3" "meta/muse-spark-1.3-contributor")
-readonly MODELS_CSV="meta/muse-spark-1.3,meta/muse-spark-1.3-contributor"
 readonly THINKING="max"
+
+#
+# models.json の providers.commandcode に載るべきモデル全部。ランチャごとの
+# 既定モデルと --models の CSV は下の *_DEFAULT_MODEL / *_MODELS_CSV が持つ。
+#
+readonly MODELS=(
+    "meta/muse-spark-1.3"
+    "meta/muse-spark-1.3-contributor"
+    "deepseek/deepseek-v4.1-flash"
+)
+
+readonly PICCG_DEFAULT_MODEL="meta/muse-spark-1.3"
+readonly PICCG_MODELS_CSV="meta/muse-spark-1.3,meta/muse-spark-1.3-contributor"
+
+readonly PICCD_DEFAULT_MODEL="deepseek/deepseek-v4.1-flash"
+readonly PICCD_MODELS_CSV="deepseek/deepseek-v4.1-flash"
 
 readonly PI_DIR="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
 readonly MODELS_JSON="${PI_DIR}/models.json"
 
 #
-# The model definition is kept in the repository so that
-# install_beforehand.bash and this script cannot drift apart.
+# The model definition and the launchers are kept in the repository so
+# that install_beforehand.bash and this script cannot drift apart.
 #
-readonly MODELS_SOURCE="${0:A:h}/../.devcontainer/pi-models.json"
-readonly LAUNCHER_SOURCE="${0:A:h}/../.devcontainer/piccg"
+readonly DEVCONTAINER_DIR="${0:A:h}/../.devcontainer"
+readonly MODELS_SOURCE="${DEVCONTAINER_DIR}/pi-models.json"
 
 readonly BIN_DIR="${HOME}/.local/bin"
-readonly LAUNCHER="${BIN_DIR}/piccg"
 
 
 log() {
@@ -74,23 +92,34 @@ command -v pi >/dev/null 2>&1 ||
 [[ -f "${MODELS_SOURCE}" ]] ||
     die "Model definition source not found: ${MODELS_SOURCE}"
 
-[[ -f "${LAUNCHER_SOURCE}" ]] ||
-    die "Launcher source not found: ${LAUNCHER_SOURCE}"
-
 #
-# The launcher is installed verbatim from the repository, so the model
-# this script validates must be the one the launcher actually runs.
+# The launchers are installed verbatim from the repository, so the models
+# this script validates must be the ones the launchers actually run.
 #
-grep -Fq -- "--model ${DEFAULT_MODEL}" "${LAUNCHER_SOURCE}" ||
-    die "${LAUNCHER_SOURCE} does not use --model ${DEFAULT_MODEL}."
+check_launcher_source() {
+    local name="$1"
+    local default_model="$2"
+    local models_csv="$3"
+    local source="${DEVCONTAINER_DIR}/${name}"
+    local model
 
-for _model in "${MODELS[@]}"; do
-    grep -Fq -- "${_model}" "${LAUNCHER_SOURCE}" ||
-        die "${LAUNCHER_SOURCE} does not mention ${_model}."
-done
+    [[ -f "${source}" ]] ||
+        die "Launcher source not found: ${source}"
 
-grep -Fq -- "--provider ${PROVIDER}" "${LAUNCHER_SOURCE}" ||
-    die "${LAUNCHER_SOURCE} does not use --provider ${PROVIDER}."
+    grep -Fq -- "--provider ${PROVIDER}" "${source}" ||
+        die "${source} does not use --provider ${PROVIDER}."
+
+    grep -Fq -- "--model ${default_model}" "${source}" ||
+        die "${source} does not use --model ${default_model}."
+
+    for model in "${(@s:,:)models_csv}"; do
+        grep -Fq -- "${model}" "${source}" ||
+            die "${source} does not mention ${model}."
+    done
+}
+
+check_launcher_source piccg "${PICCG_DEFAULT_MODEL}" "${PICCG_MODELS_CSV}"
+check_launcher_source piccd "${PICCD_DEFAULT_MODEL}" "${PICCD_MODELS_CSV}"
 
 mkdir -p "${PI_DIR}"
 mkdir -p "${BIN_DIR}"
@@ -98,14 +127,14 @@ mkdir -p "${BIN_DIR}"
 log "Pi executable : $(command -v pi)"
 log "Pi config dir : ${PI_DIR}"
 log "Model source  : ${MODELS_SOURCE}"
-log "Launcher      : ${LAUNCHER}"
+log "Launchers     : ${BIN_DIR}/{piccg,piccd}"
 
 
 #
 # ----------------------------------------------------------------------
 # 1. Check COMMANDCODE_API_KEY (informational)
 #
-# piccg の実行時には COMMANDCODE_API_KEY が必須だが、このスクリプト
+# piccg / piccd の実行時には COMMANDCODE_API_KEY が必須だが、このスクリプト
 # 自体（models.json upsert と pi --list-models 検証）はキーを必要と
 # しない。未設定でもセットアップは完了できるので、警告にとどめる。
 # ----------------------------------------------------------------------
@@ -115,7 +144,7 @@ if [[ -n "${COMMANDCODE_API_KEY:-}" ]]; then
     log "Command Code API key found in environment."
 else
     warn "COMMANDCODE_API_KEY is not set in the environment."
-    warn "piccg requires it at runtime:"
+    warn "piccg and piccd require it at runtime:"
     warn '  export COMMANDCODE_API_KEY="..."'
 fi
 
@@ -205,23 +234,32 @@ log "models.json: ${PROVIDER} definition applied."
 
 #
 # ----------------------------------------------------------------------
-# 3. Install ~/.local/bin/piccg
+# 3. Install ~/.local/bin/piccg and ~/.local/bin/piccd
 #
-# The launcher is copied verbatim from .devcontainer/piccg, which is
-# the same file .devcontainer/install_beforehand.bash places on
-# rebuild. Generating it here instead would let the two drift apart.
+# The launchers are copied verbatim from .devcontainer/, which are the
+# same files .devcontainer/install_beforehand.bash places on rebuild.
+# Generating them here instead would let the two drift apart.
 #
 # ~/.local/bin is already added to PATH by .devcontainer/zshrc.txt, so
 # this script does not touch ~/.zshrc.
 # ----------------------------------------------------------------------
 #
 
-if [[ -f "${LAUNCHER}" ]] && cmp -s "${LAUNCHER_SOURCE}" "${LAUNCHER}"; then
-    log "piccg launcher: already up to date."
-else
-    install -m 0755 "${LAUNCHER_SOURCE}" "${LAUNCHER}"
-    log "piccg launcher: installed."
-fi
+install_launcher() {
+    local name="$1"
+    local source="${DEVCONTAINER_DIR}/${name}"
+    local launcher="${BIN_DIR}/${name}"
+
+    if [[ -f "${launcher}" ]] && cmp -s "${source}" "${launcher}"; then
+        log "${name} launcher: already up to date."
+    else
+        install -m 0755 "${source}" "${launcher}"
+        log "${name} launcher: installed."
+    fi
+}
+
+install_launcher piccg
+install_launcher piccd
 
 
 #
@@ -256,7 +294,7 @@ if [[ -n "${COMMANDCODE_API_KEY:-}" ]]; then
     #
     # 一覧は `<provider> <model> <context> ...` の行で出る。provider 名から
     # 始まる行に限定することで、上記 2. の失敗メッセージにはマッチしない。
-    # 2 モデルとも解決できることを確認する。
+    # MODELS の全件が解決できることを確認する。
     #
     for _model in "${MODELS[@]}"; do
         if ! print -r -- "${MODEL_LIST}" |
@@ -337,14 +375,16 @@ fi
 
 #
 # ----------------------------------------------------------------------
-# 5. Verify launcher
+# 5. Verify launchers
 # ----------------------------------------------------------------------
 #
 
-[[ -x "${LAUNCHER}" ]] ||
-    die "${LAUNCHER} was not created correctly."
+for _name in piccg piccd; do
+    [[ -x "${BIN_DIR}/${_name}" ]] ||
+        die "${BIN_DIR}/${_name} was not created correctly."
 
-log "Launcher executable: OK"
+    log "Launcher executable: ${_name}: OK"
+done
 
 
 #
@@ -359,10 +399,8 @@ print " Pi + Command Code GOAT setup complete"
 print "========================================"
 print
 print "Provider : ${PROVIDER}"
-print "Default  : ${DEFAULT_MODEL}"
-print "Models   : ${MODELS[*]}"
 print "Thinking : ${THINKING}"
-print "Launcher : ${LAUNCHER}"
+print "Models   : ${MODELS[*]}"
 print "Models   : ${MODELS_JSON}"
 print "Auth     : COMMANDCODE_API_KEY environment variable"
 print
@@ -370,20 +408,30 @@ print "piccg executes:"
 print
 print "  pi \\"
 print "    --provider ${PROVIDER} \\"
-print "    --model ${DEFAULT_MODEL} \\"
-print "    --models \"${MODELS_CSV}\" \\"
+print "    --model ${PICCG_DEFAULT_MODEL} \\"
+print "    --models \"${PICCG_MODELS_CSV}\" \\"
 print "    --thinking ${THINKING}"
 print
-print "/model や Ctrl+P で ${MODELS_CSV} を切り替えできます。"
+print "piccd executes:"
+print
+print "  pi \\"
+print "    --provider ${PROVIDER} \\"
+print "    --model ${PICCD_DEFAULT_MODEL} \\"
+print "    --models \"${PICCD_MODELS_CSV}\" \\"
+print "    --thinking ${THINKING}"
+print
+print "/model や Ctrl+P で切り替えできます。"
 print
 print "Run:"
 print
 print '  export COMMANDCODE_API_KEY="..."'
 print "  piccg"
+print "  piccd"
 print
-print "If the current shell cannot find piccg yet:"
+print "If the current shell cannot find them yet:"
 print
 print "  source ~/.zshrc"
 print "  rehash"
 print "  piccg"
+print "  piccd"
 print
