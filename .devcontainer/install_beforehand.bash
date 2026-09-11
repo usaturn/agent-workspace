@@ -97,11 +97,15 @@ if [ ! -f "${HOME}/.pi/agent/models.json" ]; then
     fi
 fi
 
-# pigo / piccg / piccd は ~/.local/bin に置く。ここは bind mount の対象外で
-# リビルドのたびに失われるため、models.json と違い毎回上書きで配置する。
+# pigo / pigod / piccg / piccd は ~/.local/bin に置く。ここは bind mount の
+# 対象外でリビルドのたびに失われるため、models.json と違い毎回上書きで配置する。
 mkdir -p "${HOME}/.local/bin"
 if ! install -m 0755 .devcontainer/pigo "${HOME}/.local/bin/pigo"; then
     echo "Failed to place pigo." >&2
+    exit 1
+fi
+if ! install -m 0755 .devcontainer/pigod "${HOME}/.local/bin/pigod"; then
+    echo "Failed to place pigod." >&2
     exit 1
 fi
 if ! install -m 0755 .devcontainer/piccg "${HOME}/.local/bin/piccg"; then

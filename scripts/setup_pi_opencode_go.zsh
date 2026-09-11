@@ -35,10 +35,20 @@ readonly MODELS_JSON="${PI_DIR}/models.json"
 # install_beforehand.bash and this script cannot drift apart.
 #
 readonly MODELS_SOURCE="${0:A:h}/../.devcontainer/pi-models.json"
-readonly LAUNCHER_SOURCE="${0:A:h}/../.devcontainer/pigo"
+
+#
+# Launchers placed by this script, as parallel arrays: each launcher is
+# copied verbatim from .devcontainer/<name> and uses the model listed at
+# the same index as its default.
+#
+# pigod shares the opencode-go provider and auth.json with pigo and
+# differs only in its default model, so it is installed here as well.
+#
+readonly LAUNCHER_NAMES=(pigo pigod)
+readonly LAUNCHER_MODELS=("${MODEL}" "deepseek-flash")
+readonly LAUNCHER_DIR="${0:A:h}/../.devcontainer"
 
 readonly BIN_DIR="${HOME}/.local/bin"
-readonly LAUNCHER="${BIN_DIR}/pigo"
 
 
 log() {
@@ -70,15 +80,20 @@ command -v pi >/dev/null 2>&1 ||
 [[ -f "${MODELS_SOURCE}" ]] ||
     die "Model definition source not found: ${MODELS_SOURCE}"
 
-[[ -f "${LAUNCHER_SOURCE}" ]] ||
-    die "Launcher source not found: ${LAUNCHER_SOURCE}"
+#
+# Launchers are installed verbatim from the repository, so the model this
+# script validates must be the one each launcher actually runs. The
+# default model differs per launcher, so compare them pairwise.
+#
+for _i in {1..${#LAUNCHER_NAMES}}; do
+    _source="${LAUNCHER_DIR}/${LAUNCHER_NAMES[_i]}"
 
-#
-# The launcher is installed verbatim from the repository, so the model
-# this script validates must be the one the launcher actually runs.
-#
-grep -Fq -- "--model ${MODEL}" "${LAUNCHER_SOURCE}" ||
-    die "${LAUNCHER_SOURCE} does not use --model ${MODEL}."
+    [[ -f "${_source}" ]] ||
+        die "Launcher source not found: ${_source}"
+
+    grep -Fq -- "--model ${LAUNCHER_MODELS[_i]}" "${_source}" ||
+        die "${_source} does not use --model ${LAUNCHER_MODELS[_i]}."
+done
 
 mkdir -p "${PI_DIR}"
 mkdir -p "${BIN_DIR}"
@@ -86,7 +101,7 @@ mkdir -p "${BIN_DIR}"
 log "Pi executable : $(command -v pi)"
 log "Pi config dir : ${PI_DIR}"
 log "Model source  : ${MODELS_SOURCE}"
-log "Launcher      : ${LAUNCHER}"
+log "Launchers     : ${LAUNCHER_NAMES[*]}"
 
 
 #
@@ -318,23 +333,29 @@ log "models.json: ${PROVIDER} definition applied."
 
 #
 # ----------------------------------------------------------------------
-# 4. Install ~/.local/bin/pigo
+# 4. Install the launchers into ~/.local/bin
 #
-# The launcher is copied verbatim from .devcontainer/pigo, which is the
-# same file .devcontainer/install_beforehand.bash places on rebuild.
-# Generating it here instead would let the two drift apart.
+# Launchers are copied verbatim from .devcontainer/<name>, which are the
+# same files .devcontainer/install_beforehand.bash places on rebuild.
+# Generating them here instead would let the two drift apart.
 #
 # ~/.local/bin is already added to PATH by .devcontainer/zshrc.txt, so
 # this script does not touch ~/.zshrc.
 # ----------------------------------------------------------------------
 #
 
-if [[ -f "${LAUNCHER}" ]] && cmp -s "${LAUNCHER_SOURCE}" "${LAUNCHER}"; then
-    log "pigo launcher: already up to date."
-else
-    install -m 0755 "${LAUNCHER_SOURCE}" "${LAUNCHER}"
-    log "pigo launcher: installed."
-fi
+for _i in {1..${#LAUNCHER_NAMES}}; do
+    _name="${LAUNCHER_NAMES[_i]}"
+    _source="${LAUNCHER_DIR}/${_name}"
+    _launcher="${BIN_DIR}/${_name}"
+
+    if [[ -f "${_launcher}" ]] && cmp -s "${_source}" "${_launcher}"; then
+        log "${_name} launcher: already up to date."
+    else
+        install -m 0755 "${_source}" "${_launcher}"
+        log "${_name} launcher: installed."
+    fi
+done
 
 
 #
@@ -361,6 +382,11 @@ fi
 #
 # ----------------------------------------------------------------------
 # 6. Validate provider/model availability
+#
+# Only pigo's model is checked here. It is the one defined in models.json,
+# so this is the step that catches a stale definition. pigod's
+# deepseek-flash comes from Pi's built-in catalog and is covered by the
+# catalog refresh above instead.
 # ----------------------------------------------------------------------
 #
 
@@ -391,14 +417,18 @@ log "Model found: ${PROVIDER}/${MODEL}"
 
 #
 # ----------------------------------------------------------------------
-# 7. Verify launcher
+# 7. Verify launchers
 # ----------------------------------------------------------------------
 #
 
-[[ -x "${LAUNCHER}" ]] ||
-    die "${LAUNCHER} was not created correctly."
+for _i in {1..${#LAUNCHER_NAMES}}; do
+    _launcher="${BIN_DIR}/${LAUNCHER_NAMES[_i]}"
 
-log "Launcher executable: OK"
+    [[ -x "${_launcher}" ]] ||
+        die "${_launcher} was not created correctly."
+done
+
+log "Launchers executable: OK"
 
 
 #
@@ -413,26 +443,31 @@ print " Pi + OpenCode Go setup complete"
 print "========================================"
 print
 print "Provider : ${PROVIDER}"
-print "Model    : ${MODEL}"
 print "Thinking : ${THINKING}"
-print "Launcher : ${LAUNCHER}"
 print "Auth     : ${AUTH_JSON}"
 print "Models   : ${MODELS_JSON}"
 print
-print "pigo executes:"
+print "Launchers:"
+for _i in {1..${#LAUNCHER_NAMES}}; do
+    print "  ${BIN_DIR}/${LAUNCHER_NAMES[_i]}  (--model ${LAUNCHER_MODELS[_i]})"
+done
+print
+print "Each launcher executes:"
 print
 print "  pi \\"
 print "    --provider ${PROVIDER} \\"
-print "    --model ${MODEL} \\"
+print "    --model <the model shown above> \\"
 print "    --thinking ${THINKING}"
 print
 print "Run:"
 print
-print "  pigo"
+for _i in {1..${#LAUNCHER_NAMES}}; do
+    print "  ${LAUNCHER_NAMES[_i]}"
+done
 print
-print "If the current shell cannot find pigo yet:"
+print "If the current shell cannot find them yet:"
 print
 print "  source ~/.zshrc"
 print "  rehash"
-print "  pigo"
+print "  ${LAUNCHER_NAMES[1]}"
 print
