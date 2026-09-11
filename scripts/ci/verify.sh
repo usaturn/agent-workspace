@@ -203,8 +203,9 @@ case "$profile" in
     # never run `uv pip install`, so the venv stays exactly as `uv sync` left it
     # and they can be repeated freely. `full` remains the release gate.
     # Same fail-fast order as `full` (issue #148): the cheap checks (seconds)
-    # run first, and `npm ci` still precedes any test step, because
-    # tests/acceptance/test_accessibility.py needs node_modules/axe-core.
+    # run first. `npm ci` must precede `npm run check`, which needs
+    # node_modules (eslint / prettier / tsc / stylelint). `full` additionally
+    # needs axe-core for tests/acceptance/test_accessibility.py.
     uv run --no-sync ruff check "${quality_targets[@]}"
     uv run --no-sync ruff format --check "${quality_targets[@]}"
     uv run --no-sync pyright "${quality_targets[@]}"

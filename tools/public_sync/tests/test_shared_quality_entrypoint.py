@@ -433,9 +433,10 @@ def test_static_profile_runs_static_checks_in_fail_fast_order_without_venv_chang
     """Issue #260: `static` is `full`'s static checks and nothing else.
 
     Same fail-fast order as `full` (issue #148): ruff check → ruff format
-    --check → pyright → npm ci → npm run check. `npm ci` must still precede
-    any test step in the wider profiles because tests/acceptance/test_accessibility.py
-    needs the installed axe-core fixture, so `static` keeps the same placement.
+    --check → pyright → npm ci → npm run check. `npm ci` must precede
+    `npm run check`, which needs node_modules (eslint / prettier / tsc /
+    stylelint). `full` additionally needs the axe-core fixture for
+    tests/acceptance/test_accessibility.py.
     """
     entries = _run_quality_profile(tmp_path, monkeypatch, "static")
     calls = [(tool, argv) for tool, _cwd, argv in entries]
