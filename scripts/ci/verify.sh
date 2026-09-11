@@ -220,8 +220,14 @@ case "$profile" in
     # two thirds of pytest wall time, at the cost of the browser-based
     # acceptance coverage — so packaging work, theme layout changes, or anything
     # touching tests/acceptance still needs `full`.
+    # Issue #263: `-n auto` because `quick` is development-time only — CI runs
+    # full / minimum / latest, never this profile — so it executes on whatever
+    # core count the developer has, and a fixed worker count would be wrong
+    # everywhere but one machine. `--dist loadgroup` because the distribution
+    # tests share the repo-root dist/ and must stay on one worker; the guard
+    # for that lives in tools/public_sync/tests/test_xdist_distribution_group.py.
     run_static_checks
-    uv run --no-sync pytest -m "not browser" -v "${pytest_targets[@]}"
+    uv run --no-sync pytest -n auto --dist loadgroup -m "not browser" -v "${pytest_targets[@]}"
     ;;
   minimum)
     uv pip install 'Sphinx==9.1.0' 'myst-parser==5.1.0'

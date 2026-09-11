@@ -466,6 +466,15 @@ def test_quick_profile_adds_browser_less_pytest_after_static_checks(
     needs no judgement about what changed. The distribution build and the
     compatibility-matrix `uv pip install` stay out: the first rewrites dist/
     on every run, the second rewrites the venv.
+
+    Issue #263 adds `-n auto --dist loadgroup`. `auto` rather than a fixed
+    worker count because `quick` is a development-time profile: CI never runs
+    it (the matrix is full / minimum / latest), so it executes on whatever the
+    developer has — the 8-core Dev Container, another machine, or a public-repo
+    checkout — and a value tuned for one of those is wrong on the others.
+    `loadgroup` because the dist-touching tests share one repo-root dist/ and
+    must stay on a single worker; see
+    tools/public_sync/tests/test_xdist_distribution_group.py.
     """
     entries = _run_quality_profile(tmp_path, monkeypatch, "quick")
     calls = [(tool, argv) for tool, _cwd, argv in entries]
@@ -479,7 +488,10 @@ def test_quick_profile_adds_browser_less_pytest_after_static_checks(
 
     assert len(pytest_calls) == 1
     pytest_call = pytest_calls[0]
-    assert calls[pytest_call] == ("uv", "run --no-sync pytest -m not browser -v tests tools/public_sync/tests .agents")
+    assert calls[pytest_call] == (
+        "uv",
+        "run --no-sync pytest -n auto --dist loadgroup -m not browser -v tests tools/public_sync/tests .agents",
+    )
     assert ruff_check < ruff_format < pyright < npm_ci < frontend < pytest_call
     assert not [argv for tool, argv in calls if tool == "uvx"]
     assert _uv_pip_install_calls(calls) == []
@@ -888,3 +900,46 @@ def test_disk_gate_treats_leading_zeros_as_decimal(
     assert f"required : {required_mib} MiB" in result.stderr
     assert "value too great for base" not in result.stderr
     assert list(log_dir.glob("verify-*.log")) == []
+
+
+def test_quick_profile_pytest_is_parallel_with_group_aware_scheduling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #263: `quick` must carry BOTH xdist flags, checked separately.
+
+    `-n auto` alone still runs in parallel but schedules per test, which puts the
+    two module-scoped `built_wheel` fixtures on different workers and lets their
+    concurrent `uv build --out-dir dist --clear` race. Asserting the two flags
+    independently means losing `--dist loadgroup` fails here instead of turning
+    into an intermittent distribution-test failure.
+    """
+    entries = _run_quality_profile(tmp_path, monkeypatch, "quick")
+    calls = [(tool, argv) for tool, _cwd, argv in entries]
+    pytest_argv = [argv for tool, argv in calls if tool == "uv" and "pytest" in argv]
+
+    assert len(pytest_argv) == 1
+    assert "-n auto" in pytest_argv[0]
+    assert "--dist loadgroup" in pytest_argv[0]
+
+
+@pytest.mark.parametrize("profile", ["full", "minimum", "latest"])
+def test_only_quick_runs_pytest_in_parallel(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    profile: str,
+) -> None:
+    """Issue #263 scope: xdist applies to `quick` only.
+
+    `full` is the release gate and its browser-marked tests were never measured
+    under xdist; the compatibility matrix was not measured on CI runners. This
+    pins that scope so a later change cannot widen it unnoticed.
+    """
+    entries = _run_quality_profile(tmp_path, monkeypatch, profile)
+    calls = [(tool, argv) for tool, _cwd, argv in entries]
+    pytest_argv = [argv for tool, argv in calls if tool == "uv" and "pytest" in argv]
+
+    assert pytest_argv
+    for argv in pytest_argv:
+        assert "-n " not in argv
+        assert "--dist" not in argv
