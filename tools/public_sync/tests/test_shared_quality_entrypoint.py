@@ -11,6 +11,15 @@ from tools.public_sync.model import Ownership, RepositorySide
 
 ROOT = Path(__file__).resolve().parents[3]
 
+# Worker-count options pytest-xdist accepts, in every spelling: `-n 4`,
+# `-n4`, `-nauto`, `--numprocesses 4`, `--numprocesses=4`. A substring check
+# for "-n " misses the attached-value forms, which is how a later change could
+# give another profile parallel execution without this guard noticing
+# (issue #263).
+_WORKER_COUNT_RE = re.compile(r"^-n\S*$|^--numprocesses(=.*)?$")
+# `--dist loadfile`, `--dist=loadfile`, and the bare flag.
+_DIST_MODE_RE = re.compile(r"^--dist(=.*)?$")
+
 FRONTEND_SHARED_PATHS = (
     ".nvmrc",
     ".prettierignore",
@@ -941,5 +950,52 @@ def test_only_quick_runs_pytest_in_parallel(
 
     assert pytest_argv
     for argv in pytest_argv:
-        assert "-n " not in argv
-        assert "--dist" not in argv
+        leaked = [token for token in argv.split() if _WORKER_COUNT_RE.match(token) or _DIST_MODE_RE.match(token)]
+        assert not leaked, (
+            f"issue #263 scopes pytest-xdist to `quick` only; {profile} must not gain parallel execution: {leaked}"
+        )
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "-n",
+        "-n2",
+        "-n4",
+        "-nauto",
+        "--numprocesses",
+        "--numprocesses=4",
+        "--dist",
+        "--dist=loadfile",
+        "--dist=loadgroup",
+    ],
+)
+def test_parallel_flag_tokens_are_detected(token: str) -> None:
+    """Issue #263: every spelling of a worker-count or dist-mode option.
+
+    The first version of this guard checked for the substring ``"-n "`` and so
+    accepted ``-n2``/``-nauto``/``--numprocesses``; `full` is located by the
+    ``"pytest -v"`` substring, so appending ``-n2`` after ``-v`` kept every
+    other assertion in this file green while parallelising the release gate.
+    """
+    assert _WORKER_COUNT_RE.match(token) or _DIST_MODE_RE.match(token)
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "--no-sync",
+        "-v",
+        "-m",
+        "not",
+        "browser",
+        "tests",
+        "tools/public_sync/tests",
+        ".agents",
+        "--import-mode=importlib",
+    ],
+)
+def test_benign_pytest_tokens_are_not_flagged(token: str) -> None:
+    """The predicates must not fire on ordinary arguments, `--no-sync` above all."""
+    assert not _WORKER_COUNT_RE.match(token)
+    assert not _DIST_MODE_RE.match(token)
