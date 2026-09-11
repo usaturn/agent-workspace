@@ -517,6 +517,52 @@ def test_quick_profile_fail_fast_stops_before_pytest_on_static_lint_failure(
     assert logs[0].read_text().rstrip("\n").splitlines()[-1] == "EXIT=1"
 
 
+STATIC_CHECK_CALLS = (
+    ("uv", "run --no-sync ruff check src tests tools .agents"),
+    ("uv", "run --no-sync ruff format --check src tests tools .agents"),
+    ("uv", "run --no-sync pyright src tests tools .agents"),
+    ("npm", "ci"),
+    ("npm", "run check"),
+)
+
+
+def _calls_through_static_checks(entries: list[tuple[str, str, str]]) -> list[tuple[str, str]]:
+    """Return every call up to and including the last static check.
+
+    The static checks are contiguous and end with `npm run check` in every
+    profile that runs them, so this slice is what the profiles must share.
+    """
+    calls = [(tool, argv) for tool, _cwd, argv in entries]
+    return calls[: calls.index(("npm", "run check")) + 1]
+
+
+def test_static_checks_are_identical_across_full_static_and_quick(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #264: the static checks have a single definition in verify.sh, so
+    `full`, `static` and `quick` must issue the same calls in the same order.
+
+    Asserting on the recorded calls rather than on the script text keeps this
+    meaningful however the shared definition is expressed, and catches a future
+    change that re-inlines the checks into one branch only.
+    """
+    expected = [
+        ("uv", "lock --check"),
+        ("uv", "sync --locked --all-groups"),
+        *STATIC_CHECK_CALLS,
+    ]
+    observed: dict[str, list[tuple[str, str]]] = {}
+    for profile in ("full", "static", "quick"):
+        profile_dir = tmp_path / profile
+        profile_dir.mkdir()
+        observed[profile] = _calls_through_static_checks(_run_quality_profile(profile_dir, monkeypatch, profile))
+
+    assert observed["full"] == expected
+    assert observed["static"] == expected
+    assert observed["quick"] == expected
+
+
 @pytest.mark.parametrize("profile", ["minimum", "latest"])
 def test_compatibility_profiles_skip_browser_and_node_tools(
     tmp_path: Path,
