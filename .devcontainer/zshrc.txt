@@ -77,7 +77,7 @@ function claude-deepinfra ccdd () {
   env \
     ANTHROPIC_BASE_URL="https://api.deepinfra.com/anthropic" \
     ANTHROPIC_AUTH_TOKEN="${DEEPINFRA_TOKEN:?DEEPINFRA_TOKEN is not set}" \
-    ANTHROPIC_DEFAULT_FABLE_MODEL=${opus} \
+    ANTHROPIC_DEFAULT_FABLE_MODEL=${fable} \
     ANTHROPIC_DEFAULT_OPUS_MODEL=${opus} \
     ANTHROPIC_DEFAULT_SONNET_MODEL=${sonnet} \
     ANTHROPIC_DEFAULT_HAIKU_MODEL=${haiku} \
@@ -98,7 +98,7 @@ function claude-deepinfra-glm ccddg () {
   env \
     ANTHROPIC_BASE_URL="https://api.deepinfra.com/anthropic" \
     ANTHROPIC_AUTH_TOKEN="${DEEPINFRA_TOKEN:?DEEPINFRA_TOKEN is not set}" \
-    ANTHROPIC_DEFAULT_FABLE_MODEL=${opus} \
+    ANTHROPIC_DEFAULT_FABLE_MODEL=${fable} \
     ANTHROPIC_DEFAULT_OPUS_MODEL=${opus} \
     ANTHROPIC_DEFAULT_SONNET_MODEL=${sonnet} \
     ANTHROPIC_DEFAULT_HAIKU_MODEL=${haiku} \
