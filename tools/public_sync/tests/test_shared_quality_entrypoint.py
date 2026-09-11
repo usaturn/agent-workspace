@@ -417,6 +417,106 @@ def test_full_profile_fail_fast_stops_before_pytest_on_static_lint_failure(
     assert logs[0].read_text().rstrip("\n").splitlines()[-1] == "EXIT=1"
 
 
+def _uv_pip_install_calls(calls: list[tuple[str, str]]) -> list[str]:
+    """Return every `uv pip install ...` argv, so venv-mutating calls are visible.
+
+    `static` and `quick` (issue #260) must never appear here: they exist to be
+    repeatable during development, which only holds while the venv is untouched.
+    """
+    return [argv for tool, argv in calls if tool == "uv" and argv.startswith("pip install")]
+
+
+def test_static_profile_runs_static_checks_in_fail_fast_order_without_venv_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #260: `static` is `full`'s static checks and nothing else.
+
+    Same fail-fast order as `full` (issue #148): ruff check → ruff format
+    --check → pyright → npm ci → npm run check. `npm ci` must precede
+    `npm run check`, which needs node_modules (eslint / prettier / tsc /
+    stylelint). `full` additionally needs the axe-core fixture for
+    tests/acceptance/test_accessibility.py.
+    """
+    entries = _run_quality_profile(tmp_path, monkeypatch, "static")
+    calls = [(tool, argv) for tool, _cwd, argv in entries]
+
+    ruff_check = calls.index(("uv", "run --no-sync ruff check src tests tools .agents"))
+    ruff_format = calls.index(("uv", "run --no-sync ruff format --check src tests tools .agents"))
+    pyright = calls.index(("uv", "run --no-sync pyright src tests tools .agents"))
+    npm_ci = calls.index(("npm", "ci"))
+    frontend = calls.index(("npm", "run check"))
+
+    assert ruff_check < ruff_format < pyright < npm_ci < frontend
+    assert not any("pytest" in argv for _tool, argv in calls)
+    assert not [argv for tool, argv in calls if tool == "uvx"]
+    assert _uv_pip_install_calls(calls) == []
+    # The distribution build belongs to `full` only (it rewrites dist/ each run).
+    assert not any("build" in argv for _tool, argv in calls)
+
+
+def test_quick_profile_adds_browser_less_pytest_after_static_checks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #260: `quick` is `static` plus one browser-less pytest run.
+
+    The browser marker covers 268 of 2235 tests but ~62% of pytest wall time
+    (~7 of ~11.5 minutes), and `-m "not browser"` is a mechanical filter that
+    needs no judgement about what changed. The distribution build and the
+    compatibility-matrix `uv pip install` stay out: the first rewrites dist/
+    on every run, the second rewrites the venv.
+    """
+    entries = _run_quality_profile(tmp_path, monkeypatch, "quick")
+    calls = [(tool, argv) for tool, _cwd, argv in entries]
+
+    ruff_check = calls.index(("uv", "run --no-sync ruff check src tests tools .agents"))
+    ruff_format = calls.index(("uv", "run --no-sync ruff format --check src tests tools .agents"))
+    pyright = calls.index(("uv", "run --no-sync pyright src tests tools .agents"))
+    npm_ci = calls.index(("npm", "ci"))
+    frontend = calls.index(("npm", "run check"))
+    pytest_calls = [index for index, (tool, argv) in enumerate(calls) if tool == "uv" and "pytest" in argv]
+
+    assert len(pytest_calls) == 1
+    pytest_call = pytest_calls[0]
+    assert calls[pytest_call] == ("uv", "run --no-sync pytest -m not browser -v tests tools/public_sync/tests .agents")
+    assert ruff_check < ruff_format < pyright < npm_ci < frontend < pytest_call
+    assert not [argv for tool, argv in calls if tool == "uvx"]
+    assert _uv_pip_install_calls(calls) == []
+    assert not any("build" in argv for _tool, argv in calls)
+
+
+def test_quick_profile_fail_fast_stops_before_pytest_on_static_lint_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #260 acceptance: `quick` inherits `full`'s fail-fast property
+    (issue #148). A lint/type error must abort in seconds instead of after the
+    ~4-minute browser-less suite, and npm ci must not run either."""
+    script = ROOT / "scripts/ci/verify.sh"
+    log_dir = tmp_path / "verify-logs"
+    calls_path = tmp_path / "quick.calls"
+    log_call = f'printf \'%s\\t%s\\n\' "$(basename "$0")" "$*" >> "{calls_path}"\n'
+    uv_body = log_call + 'if [[ "$*" == *"ruff check"* ]]; then\n  exit 1\nfi\nexit 0\n'
+    _fake_bin(tmp_path, "uv", uv_body)
+    _fake_bin(tmp_path, "npm", log_call + "exit 0\n")
+    _fake_bin(tmp_path, "uvx", log_call + "exit 0\n")
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(log_dir))
+
+    result = subprocess.run([str(script), "quick"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert result.returncode == 1
+    calls = [tuple(line.split("\t", 1)) for line in calls_path.read_text().splitlines()]
+    assert ("uv", "run --no-sync ruff check src tests tools .agents") in calls
+    assert not any(tool == "uv" and "pytest" in argv for tool, argv in calls)
+    assert not any(tool == "npm" for tool, _argv in calls), "npm ci must not run once the lint step has failed"
+
+    logs = list(log_dir.glob("verify-quick-*.log"))
+    assert len(logs) == 1
+    assert logs[0].read_text().rstrip("\n").splitlines()[-1] == "EXIT=1"
+
+
 @pytest.mark.parametrize("profile", ["minimum", "latest"])
 def test_compatibility_profiles_skip_browser_and_node_tools(
     tmp_path: Path,

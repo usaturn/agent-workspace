@@ -198,6 +198,33 @@ case "$profile" in
       uv run --no-sync pytest tools/public_sync/tests/test_distribution_gate.py -v
     fi
     ;;
+  static)
+    # `static` and `quick` (issue #260) are the development-time profiles: they
+    # never run `uv pip install`, so the venv stays exactly as `uv sync` left it
+    # and they can be repeated freely. `full` remains the release gate.
+    # Same fail-fast order as `full` (issue #148): the cheap checks (seconds)
+    # run first. `npm ci` must precede `npm run check`, which needs
+    # node_modules (eslint / prettier / tsc / stylelint). `full` additionally
+    # needs axe-core for tests/acceptance/test_accessibility.py.
+    uv run --no-sync ruff check "${quality_targets[@]}"
+    uv run --no-sync ruff format --check "${quality_targets[@]}"
+    uv run --no-sync pyright "${quality_targets[@]}"
+    npm ci
+    npm run check
+    ;;
+  quick)
+    # Same steps as `static`, then one browser-less pytest run. Dropping the
+    # browser marker takes out 268 of 2235 tests that account for roughly two
+    # thirds of pytest wall time, at the cost of the browser-based acceptance
+    # coverage — so packaging work, theme layout changes, or anything touching
+    # tests/acceptance still needs `full`.
+    uv run --no-sync ruff check "${quality_targets[@]}"
+    uv run --no-sync ruff format --check "${quality_targets[@]}"
+    uv run --no-sync pyright "${quality_targets[@]}"
+    npm ci
+    npm run check
+    uv run --no-sync pytest -m "not browser" -v "${pytest_targets[@]}"
+    ;;
   minimum)
     uv pip install 'Sphinx==9.1.0' 'myst-parser==5.1.0'
     uv run --no-sync pytest -m "not browser" -v "${pytest_targets[@]}"
