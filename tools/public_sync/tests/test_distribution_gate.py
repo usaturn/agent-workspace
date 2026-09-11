@@ -9,6 +9,12 @@ from pathlib import Path
 
 import pytest
 
+# This module and tests/acceptance/test_distribution.py both run
+# `uv build --out-dir dist --clear` against the same repo-root dist/ from a
+# module-scoped fixture. Under `quick`'s `--dist loadgroup` (issue #263) this
+# keeps them on one worker, so the builds are serial instead of concurrent.
+pytestmark = pytest.mark.xdist_group("distribution")
+
 ROOT = Path(__file__).resolve().parents[3]
 DIST_DIR = ROOT / "dist"
 WHEEL_NAME = "maatlog-0.4.1-py3-none-any.whl"

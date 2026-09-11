@@ -20,6 +20,12 @@ import maatlog
 from maatlog.feeds import default_generator
 from maatlog.version import PACKAGE_VERSION
 
+# This module and tools/public_sync/tests/test_distribution_gate.py both run
+# `uv build --out-dir dist --clear` against the same repo-root dist/ from a
+# module-scoped fixture. Under `quick`'s `--dist loadgroup` (issue #263) this
+# keeps them on one worker, so the builds are serial instead of concurrent.
+pytestmark = pytest.mark.xdist_group("distribution")
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ACCEPTANCE_SOURCE = REPO_ROOT / "tests" / "acceptance" / "project"
 DIST_DIR = REPO_ROOT / "dist"
