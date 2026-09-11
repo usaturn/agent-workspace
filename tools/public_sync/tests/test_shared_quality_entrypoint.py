@@ -417,6 +417,43 @@ def test_full_profile_fail_fast_stops_before_pytest_on_static_lint_failure(
     assert logs[0].read_text().rstrip("\n").splitlines()[-1] == "EXIT=1"
 
 
+def _uv_pip_install_calls(calls: list[tuple[str, str]]) -> list[str]:
+    """Return every `uv pip install ...` argv, so venv-mutating calls are visible.
+
+    `static` and `quick` (issue #260) must never appear here: they exist to be
+    repeatable during development, which only holds while the venv is untouched.
+    """
+    return [argv for tool, argv in calls if tool == "uv" and argv.startswith("pip install")]
+
+
+def test_static_profile_runs_static_checks_in_fail_fast_order_without_venv_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #260: `static` is `full`'s static checks and nothing else.
+
+    Same fail-fast order as `full` (issue #148): ruff check → ruff format
+    --check → pyright → npm ci → npm run check. `npm ci` must still precede
+    any test step in the wider profiles because tests/acceptance/test_accessibility.py
+    needs the installed axe-core fixture, so `static` keeps the same placement.
+    """
+    entries = _run_quality_profile(tmp_path, monkeypatch, "static")
+    calls = [(tool, argv) for tool, _cwd, argv in entries]
+
+    ruff_check = calls.index(("uv", "run --no-sync ruff check src tests tools .agents"))
+    ruff_format = calls.index(("uv", "run --no-sync ruff format --check src tests tools .agents"))
+    pyright = calls.index(("uv", "run --no-sync pyright src tests tools .agents"))
+    npm_ci = calls.index(("npm", "ci"))
+    frontend = calls.index(("npm", "run check"))
+
+    assert ruff_check < ruff_format < pyright < npm_ci < frontend
+    assert not any("pytest" in argv for _tool, argv in calls)
+    assert not [argv for tool, argv in calls if tool == "uvx"]
+    assert _uv_pip_install_calls(calls) == []
+    # The distribution build belongs to `full` only (it rewrites dist/ each run).
+    assert not any("build" in argv for _tool, argv in calls)
+
+
 @pytest.mark.parametrize("profile", ["minimum", "latest"])
 def test_compatibility_profiles_skip_browser_and_node_tools(
     tmp_path: Path,

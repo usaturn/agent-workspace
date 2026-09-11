@@ -198,6 +198,19 @@ case "$profile" in
       uv run --no-sync pytest tools/public_sync/tests/test_distribution_gate.py -v
     fi
     ;;
+  static)
+    # `static` and `quick` (issue #260) are the development-time profiles: they
+    # never run `uv pip install`, so the venv stays exactly as `uv sync` left it
+    # and they can be repeated freely. `full` remains the release gate.
+    # Same fail-fast order as `full` (issue #148): the cheap checks (seconds)
+    # run first, and `npm ci` still precedes any test step, because
+    # tests/acceptance/test_accessibility.py needs node_modules/axe-core.
+    uv run --no-sync ruff check "${quality_targets[@]}"
+    uv run --no-sync ruff format --check "${quality_targets[@]}"
+    uv run --no-sync pyright "${quality_targets[@]}"
+    npm ci
+    npm run check
+    ;;
   minimum)
     uv pip install 'Sphinx==9.1.0' 'myst-parser==5.1.0'
     uv run --no-sync pytest -m "not browser" -v "${pytest_targets[@]}"
