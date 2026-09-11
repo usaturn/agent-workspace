@@ -10,12 +10,17 @@ if [[ -z "${OPENCODE_API_KEY:-}" && -n "${OPENCODE_GO_API_KEY:-}" ]]; then
 fi
 
 #
-# 既定モデルは opencode-go の deepseek-flash。pi の組み込みカタログ上では
-# 表示名が "DeepSeek V4.1 Flash" だが、ID に v4.1 は含まれない。
+# 既定モデルは opencode-go の deepseek-v4.1-flash（表示名 "DeepSeek V4.1 Flash"）。
 # 近縁の deepseek-v4-flash（表示名 "DeepSeek V4 Flash"、テキスト入力のみ）は
 # 別のモデルなので、取り違えないこと。
 #
-# pigo と違い、このモデルは pi の組み込みカタログに baseUrl
+# 2026-09-11 に pi.dev 側のカタログで deepseek-flash が deepseek-v4.1-flash へ
+# 改名された。カタログに無い ID を渡すと pi は警告を出したうえで opencode-go の
+# 既定モデル（kimi-k2.6）の定義を複製して使うため、contextWindow と maxTokens が
+# kimi-k2.6 の値に縮み、reasoning_effort も送られなくなる。ID はカタログ側の値に
+# 合わせること。setup スクリプトの手順 6 が両ランチャーの ID を検証する。
+#
+# pigo と違い、このモデルは pi のモデルカタログに baseUrl
 # (https://opencode.ai/zen/go/v1) 付きで存在するため、pi-models.json への
 # 定義追加は不要。--provider の指定だけで OpenCode Go のエンドポイントに解決される。
 #
@@ -24,6 +29,6 @@ fi
 #
 exec pi \
     --provider opencode-go \
-    --model deepseek-flash \
+    --model deepseek-v4.1-flash \
     --thinking max \
     "$@"

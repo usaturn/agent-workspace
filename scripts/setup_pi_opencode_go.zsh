@@ -45,7 +45,7 @@ readonly MODELS_SOURCE="${0:A:h}/../.devcontainer/pi-models.json"
 # differs only in its default model, so it is installed here as well.
 #
 readonly LAUNCHER_NAMES=(pigo pigod)
-readonly LAUNCHER_MODELS=("${MODEL}" "deepseek-flash")
+readonly LAUNCHER_MODELS=("${MODEL}" "deepseek-v4.1-flash")
 readonly LAUNCHER_DIR="${0:A:h}/../.devcontainer"
 
 readonly BIN_DIR="${HOME}/.local/bin"
@@ -383,36 +383,50 @@ fi
 # ----------------------------------------------------------------------
 # 6. Validate provider/model availability
 #
-# Only pigo's model is checked here. It is the one defined in models.json,
-# so this is the step that catches a stale definition. pigod's
-# deepseek-flash comes from Pi's built-in catalog and is covered by the
-# catalog refresh above instead.
+# Both launchers' models are checked here. pigo's comes from models.json, so
+# this is the step that catches a stale definition. pigod's comes from the
+# model catalog, which pi.dev can rename: a launcher left on a retired ID
+# still starts, but pi then substitutes another model's definition and only
+# prints a warning, so the stale ID has to fail loudly here.
+#
+# The listing is matched by column rather than by substring. `pi` prints
+# `No models matching "<id>"` on a miss, and that message contains the ID
+# itself, so a plain `grep -F` over the output succeeds even when nothing
+# matched. It also succeeds on another provider's row: commandcode carries
+# `deepseek/deepseek-v4.1-flash`, which contains the opencode-go ID as a
+# substring. Comparing the provider and model columns avoids both.
 # ----------------------------------------------------------------------
 #
 
 log "Checking OpenCode Go model availability..."
 
-MODEL_LIST="$(
-    pi --list-models "${MODEL}" 2>&1 || true
-)"
+for _i in {1..${#LAUNCHER_NAMES}}; do
+    _model="${LAUNCHER_MODELS[_i]}"
 
-if ! print -r -- "${MODEL_LIST}" | grep -Fq "${MODEL}"; then
-    print -ru2 -- ""
-    print -ru2 -- "OpenCode Go model was not found."
-    print -ru2 -- ""
-    print -ru2 -- "Expected:"
-    print -ru2 -- "  ${PROVIDER}/${MODEL}"
-    print -ru2 -- ""
-    print -ru2 -- "Pi output:"
-    print -ru2 -- "${MODEL_LIST}"
-    print -ru2 -- ""
-    print -ru2 -- "Try updating Pi:"
-    print -ru2 -- "  pi update"
-    print -ru2 -- ""
-    exit 1
-fi
+    MODEL_LIST="$(
+        pi --list-models "${_model}" 2>&1 || true
+    )"
 
-log "Model found: ${PROVIDER}/${MODEL}"
+    if ! print -r -- "${MODEL_LIST}" |
+        awk -v p="${PROVIDER}" -v m="${_model}" \
+            '$1 == p && $2 == m { found = 1 } END { exit !found }'; then
+        print -ru2 -- ""
+        print -ru2 -- "OpenCode Go model was not found."
+        print -ru2 -- ""
+        print -ru2 -- "Expected:"
+        print -ru2 -- "  ${PROVIDER}/${_model}"
+        print -ru2 -- ""
+        print -ru2 -- "Pi output:"
+        print -ru2 -- "${MODEL_LIST}"
+        print -ru2 -- ""
+        print -ru2 -- "Try updating Pi:"
+        print -ru2 -- "  pi update"
+        print -ru2 -- ""
+        exit 1
+    fi
+
+    log "Model found: ${PROVIDER}/${_model}"
+done
 
 
 #
