@@ -211,6 +211,19 @@ case "$profile" in
     npm ci
     npm run check
     ;;
+  quick)
+    # Same steps as `static`, then one browser-less pytest run. Dropping the
+    # browser marker takes out 268 of 2235 tests that account for roughly two
+    # thirds of pytest wall time, at the cost of the browser-based acceptance
+    # coverage — so packaging work, theme layout changes, or anything touching
+    # tests/acceptance still needs `full`.
+    uv run --no-sync ruff check "${quality_targets[@]}"
+    uv run --no-sync ruff format --check "${quality_targets[@]}"
+    uv run --no-sync pyright "${quality_targets[@]}"
+    npm ci
+    npm run check
+    uv run --no-sync pytest -m "not browser" -v "${pytest_targets[@]}"
+    ;;
   minimum)
     uv pip install 'Sphinx==9.1.0' 'myst-parser==5.1.0'
     uv run --no-sync pytest -m "not browser" -v "${pytest_targets[@]}"
