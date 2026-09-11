@@ -544,8 +544,10 @@ def test_static_checks_are_identical_across_full_static_and_quick(
     `full`, `static` and `quick` must issue the same calls in the same order.
 
     Asserting on the recorded calls rather than on the script text keeps this
-    meaningful however the shared definition is expressed, and catches a future
-    change that re-inlines the checks into one branch only.
+    meaningful however the shared definition is expressed. What it pins down is
+    the profiles agreeing: re-inlining the checks verbatim into one branch
+    leaves the calls identical and still passes, but this fails as soon as that
+    copy and the shared definition say different things.
     """
     expected = [
         ("uv", "lock --check"),
