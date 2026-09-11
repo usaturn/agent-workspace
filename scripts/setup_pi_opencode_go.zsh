@@ -388,6 +388,13 @@ fi
 # model catalog, which pi.dev can rename: a launcher left on a retired ID
 # still starts, but pi then substitutes another model's definition and only
 # prints a warning, so the stale ID has to fail loudly here.
+#
+# The listing is matched by column rather than by substring. `pi` prints
+# `No models matching "<id>"` on a miss, and that message contains the ID
+# itself, so a plain `grep -F` over the output succeeds even when nothing
+# matched. It also succeeds on another provider's row: commandcode carries
+# `deepseek/deepseek-v4.1-flash`, which contains the opencode-go ID as a
+# substring. Comparing the provider and model columns avoids both.
 # ----------------------------------------------------------------------
 #
 
@@ -400,7 +407,9 @@ for _i in {1..${#LAUNCHER_NAMES}}; do
         pi --list-models "${_model}" 2>&1 || true
     )"
 
-    if ! print -r -- "${MODEL_LIST}" | grep -Fq "${_model}"; then
+    if ! print -r -- "${MODEL_LIST}" |
+        awk -v p="${PROVIDER}" -v m="${_model}" \
+            '$1 == p && $2 == m { found = 1 } END { exit !found }'; then
         print -ru2 -- ""
         print -ru2 -- "OpenCode Go model was not found."
         print -ru2 -- ""
