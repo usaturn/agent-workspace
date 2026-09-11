@@ -11,6 +11,15 @@ from tools.public_sync.model import Ownership, RepositorySide
 
 ROOT = Path(__file__).resolve().parents[3]
 
+# Options that can start pytest-xdist workers, in every spelling: `-n 4`,
+# `-n4`, `-nauto`, `--numprocesses 4`, `--numprocesses=4`, `--tx 2*popen`,
+# `--tx=2*popen`. A substring check for "-n " misses the other forms, which is
+# how a later change could give another profile parallel execution without this
+# guard noticing (issue #263).
+_WORKER_COUNT_RE = re.compile(r"^-n\S*$|^--numprocesses(=.*)?$|^--tx(=.*)?$")
+# `--dist loadfile`, `--dist=loadfile`, and the bare flag.
+_DIST_MODE_RE = re.compile(r"^--dist(=.*)?$")
+
 FRONTEND_SHARED_PATHS = (
     ".nvmrc",
     ".prettierignore",
@@ -466,6 +475,15 @@ def test_quick_profile_adds_browser_less_pytest_after_static_checks(
     needs no judgement about what changed. The distribution build and the
     compatibility-matrix `uv pip install` stay out: the first rewrites dist/
     on every run, the second rewrites the venv.
+
+    Issue #263 adds `-n auto --dist loadgroup`. `auto` rather than a fixed
+    worker count because `quick` is a development-time profile: CI never runs
+    it (the matrix is full / minimum / latest), so it executes on whatever the
+    developer has — the 8-core Dev Container, another machine, or a public-repo
+    checkout — and a value tuned for one of those is wrong on the others.
+    `loadgroup` because the dist-touching tests share one repo-root dist/ and
+    must stay on a single worker; see
+    tools/public_sync/tests/test_xdist_distribution_group.py.
     """
     entries = _run_quality_profile(tmp_path, monkeypatch, "quick")
     calls = [(tool, argv) for tool, _cwd, argv in entries]
@@ -479,7 +497,10 @@ def test_quick_profile_adds_browser_less_pytest_after_static_checks(
 
     assert len(pytest_calls) == 1
     pytest_call = pytest_calls[0]
-    assert calls[pytest_call] == ("uv", "run --no-sync pytest -m not browser -v tests tools/public_sync/tests .agents")
+    assert calls[pytest_call] == (
+        "uv",
+        "run --no-sync pytest -n auto --dist loadgroup -m not browser -v tests tools/public_sync/tests .agents",
+    )
     assert ruff_check < ruff_format < pyright < npm_ci < frontend < pytest_call
     assert not [argv for tool, argv in calls if tool == "uvx"]
     assert _uv_pip_install_calls(calls) == []
@@ -888,3 +909,95 @@ def test_disk_gate_treats_leading_zeros_as_decimal(
     assert f"required : {required_mib} MiB" in result.stderr
     assert "value too great for base" not in result.stderr
     assert list(log_dir.glob("verify-*.log")) == []
+
+
+def test_quick_profile_pytest_is_parallel_with_group_aware_scheduling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #263: `quick` must carry BOTH xdist flags, checked separately.
+
+    `-n auto` alone still runs in parallel but schedules per test, which puts the
+    two module-scoped `built_wheel` fixtures on different workers and lets their
+    concurrent `uv build --out-dir dist --clear` race. Asserting the two flags
+    independently means losing `--dist loadgroup` fails here instead of turning
+    into an intermittent distribution-test failure.
+    """
+    entries = _run_quality_profile(tmp_path, monkeypatch, "quick")
+    calls = [(tool, argv) for tool, _cwd, argv in entries]
+    pytest_argv = [argv for tool, argv in calls if tool == "uv" and "pytest" in argv]
+
+    assert len(pytest_argv) == 1
+    assert "-n auto" in pytest_argv[0]
+    assert "--dist loadgroup" in pytest_argv[0]
+
+
+@pytest.mark.parametrize("profile", ["full", "minimum", "latest"])
+def test_only_quick_runs_pytest_in_parallel(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    profile: str,
+) -> None:
+    """Issue #263 scope: xdist applies to `quick` only.
+
+    `full` is the release gate and its browser-marked tests were never measured
+    under xdist; the compatibility matrix was not measured on CI runners. This
+    pins that scope so a later change cannot widen it unnoticed.
+    """
+    entries = _run_quality_profile(tmp_path, monkeypatch, profile)
+    calls = [(tool, argv) for tool, _cwd, argv in entries]
+    pytest_argv = [argv for tool, argv in calls if tool == "uv" and "pytest" in argv]
+
+    assert pytest_argv
+    for argv in pytest_argv:
+        leaked = [token for token in argv.split() if _WORKER_COUNT_RE.match(token) or _DIST_MODE_RE.match(token)]
+        assert not leaked, (
+            f"issue #263 scopes pytest-xdist to `quick` only; {profile} must not gain parallel execution: {leaked}"
+        )
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "-n",
+        "-n2",
+        "-n4",
+        "-nauto",
+        "--numprocesses",
+        "--numprocesses=4",
+        "--tx",
+        "--tx=2*popen",
+        "--dist",
+        "--dist=loadfile",
+        "--dist=loadgroup",
+    ],
+)
+def test_parallel_flag_tokens_are_detected(token: str) -> None:
+    """Issue #263: every spelling of a worker-starting or dist-mode option.
+
+    The first version of this guard checked for the substring ``"-n "`` and so
+    accepted ``-n2``/``-nauto``/``--numprocesses``; `full` is located by the
+    ``"pytest -v"`` substring, so appending ``-n2`` after ``-v`` kept every
+    other assertion in this file green while parallelising the release gate.
+    """
+    assert _WORKER_COUNT_RE.match(token) or _DIST_MODE_RE.match(token)
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "--no-sync",
+        "-v",
+        "-m",
+        "not",
+        "browser",
+        "tests",
+        "tools/public_sync/tests",
+        ".agents",
+        "--import-mode=importlib",
+    ],
+)
+def test_benign_pytest_tokens_are_not_flagged(token: str) -> None:
+    """The predicates must not fire on ordinary arguments, `--no-sync` above all."""
+    assert not _WORKER_COUNT_RE.match(token)
+    assert not _DIST_MODE_RE.match(token)

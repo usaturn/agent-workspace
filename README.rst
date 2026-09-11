@@ -177,13 +177,16 @@ suite starts. ``full`` remains the authoritative check.
 Measured on an 8-core / 31 GB Dev Container (2026-09-11), with a warm
 ``uv sync`` and ``npm ci``:
 
-===========  =============
+``quick`` runs its tests in parallel (``-n auto``), so its wall time tracks the
+number of cores available.
+
+===========  ================
 profile      wall time
-===========  =============
+===========  ================
 ``static``   ~17 seconds
-``quick``    ~6.5 minutes
+``quick``    ~1.3-1.7 minutes
 ``full``     ~12-16 minutes
-===========  =============
+===========  ================
 
 License and status
 ------------------
