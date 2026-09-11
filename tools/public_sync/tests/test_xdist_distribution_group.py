@@ -9,6 +9,7 @@ added later would silently split them again while a mere presence check passed.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -28,21 +29,22 @@ SEARCH_ROOTS = ("tests", "tools", ".agents")
 _DIST_DIR_RE = re.compile(r"(?m)^DIST_DIR\s*=")
 _BUILD_RE = re.compile(r'"--out-dir",\s*"dist"')
 
-# NOTE: this is plugin *source text* written to a file, so the escapes are
-# doubled on purpose — `\\t` here becomes `\t` in the generated plugin, which
-# Python then compiles to a tab. Do not "simplify" them.
+# Group names are opaque strings: "" and "a,b" are legal, and xdist keeps
+# them distinct from "distribution". JSON preserves them without delimiter loss.
 _DUMP_PLUGIN = """
+import json
 import os
 
 
 def pytest_collection_modifyitems(items):
+    payload = {}
+    for item in items:
+        payload[item.nodeid] = sorted(
+            str(mark.args[0] if mark.args else mark.kwargs.get("name", "default"))
+            for mark in item.iter_markers("xdist_group")
+        )
     with open(os.environ["XDIST_GROUP_DUMP"], "w", encoding="utf-8") as handle:
-        for item in items:
-            names = sorted(
-                str(mark.args[0] if mark.args else mark.kwargs.get("name", "default"))
-                for mark in item.iter_markers("xdist_group")
-            )
-            handle.write(f"{item.nodeid}\\t{','.join(names)}\\n")
+        json.dump(payload, handle, ensure_ascii=False)
 """
 
 
@@ -65,7 +67,7 @@ def _effective_groups(tmp_path: Path, modules: list[str]) -> dict[str, set[str]]
     plugin_dir = tmp_path / "plugin"
     plugin_dir.mkdir()
     (plugin_dir / "_xdist_group_dump.py").write_text(_DUMP_PLUGIN, encoding="utf-8")
-    dump = tmp_path / "groups.tsv"
+    dump = tmp_path / "groups.json"
 
     env = dict(os.environ)
     env["XDIST_GROUP_DUMP"] = str(dump)
@@ -92,11 +94,7 @@ def _effective_groups(tmp_path: Path, modules: list[str]) -> dict[str, set[str]]
     if completed.returncode != 0:
         pytest.fail(f"collection failed:\n{completed.stdout}\n{completed.stderr}")
 
-    groups: dict[str, set[str]] = {}
-    for line in dump.read_text(encoding="utf-8").splitlines():
-        nodeid, names = line.split("\t", 1)
-        groups[nodeid] = {name for name in names.split(",") if name}
-    return groups
+    return {nodeid: set(names) for nodeid, names in json.loads(dump.read_text(encoding="utf-8")).items()}
 
 
 def test_scan_finds_the_known_dist_touching_modules() -> None:
@@ -120,3 +118,32 @@ def test_dist_touching_tests_share_exactly_one_xdist_group(tmp_path: Path) -> No
         f"xdist group {{{GROUP!r}}}; xdist joins all xdist_group marks on an item, "
         f"so these would be scheduled onto other workers: {wrong}"
     )
+
+
+def test_effective_groups_preserves_empty_and_comma_names(tmp_path: Path) -> None:
+    module = tmp_path / "test_extra_groups.py"
+    module.write_text(
+        """
+import pytest
+
+pytestmark = pytest.mark.xdist_group("distribution")
+
+
+@pytest.mark.xdist_group("")
+def test_empty_group():
+    pass
+
+
+@pytest.mark.xdist_group("distribution,")
+def test_comma_group():
+    pass
+""",
+        encoding="utf-8",
+    )
+    groups = {
+        nodeid.rsplit("::", 1)[-1]: names for nodeid, names in _effective_groups(tmp_path, [str(module)]).items()
+    }
+    assert groups == {
+        "test_empty_group": {"", "distribution"},
+        "test_comma_group": {"distribution", "distribution,"},
+    }
