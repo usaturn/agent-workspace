@@ -11,12 +11,12 @@ from tools.public_sync.model import Ownership, RepositorySide
 
 ROOT = Path(__file__).resolve().parents[3]
 
-# Worker-count options pytest-xdist accepts, in every spelling: `-n 4`,
-# `-n4`, `-nauto`, `--numprocesses 4`, `--numprocesses=4`. A substring check
-# for "-n " misses the attached-value forms, which is how a later change could
-# give another profile parallel execution without this guard noticing
-# (issue #263).
-_WORKER_COUNT_RE = re.compile(r"^-n\S*$|^--numprocesses(=.*)?$")
+# Options that can start pytest-xdist workers, in every spelling: `-n 4`,
+# `-n4`, `-nauto`, `--numprocesses 4`, `--numprocesses=4`, `--tx 2*popen`,
+# `--tx=2*popen`. A substring check for "-n " misses the other forms, which is
+# how a later change could give another profile parallel execution without this
+# guard noticing (issue #263).
+_WORKER_COUNT_RE = re.compile(r"^-n\S*$|^--numprocesses(=.*)?$|^--tx(=.*)?$")
 # `--dist loadfile`, `--dist=loadfile`, and the bare flag.
 _DIST_MODE_RE = re.compile(r"^--dist(=.*)?$")
 
@@ -965,13 +965,15 @@ def test_only_quick_runs_pytest_in_parallel(
         "-nauto",
         "--numprocesses",
         "--numprocesses=4",
+        "--tx",
+        "--tx=2*popen",
         "--dist",
         "--dist=loadfile",
         "--dist=loadgroup",
     ],
 )
 def test_parallel_flag_tokens_are_detected(token: str) -> None:
-    """Issue #263: every spelling of a worker-count or dist-mode option.
+    """Issue #263: every spelling of a worker-starting or dist-mode option.
 
     The first version of this guard checked for the substring ``"-n "`` and so
     accepted ``-n2``/``-nauto``/``--numprocesses``; `full` is located by the
