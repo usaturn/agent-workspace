@@ -1,0 +1,29 @@
+#!/usr/bin/env zsh
+
+set -euo pipefail
+
+#
+# Compatibility with the environment variable used by an older setup.
+#
+if [[ -z "${OPENCODE_API_KEY:-}" && -n "${OPENCODE_GO_API_KEY:-}" ]]; then
+    export OPENCODE_API_KEY="${OPENCODE_GO_API_KEY}"
+fi
+
+#
+# 既定モデルは opencode-go の deepseek-flash。pi の組み込みカタログ上では
+# 表示名が "DeepSeek V4.1 Flash" だが、ID に v4.1 は含まれない。
+# 近縁の deepseek-v4-flash（表示名 "DeepSeek V4 Flash"、テキスト入力のみ）は
+# 別のモデルなので、取り違えないこと。
+#
+# pigo と違い、このモデルは pi の組み込みカタログに baseUrl
+# (https://opencode.ai/zen/go/v1) 付きで存在するため、pi-models.json への
+# 定義追加は不要。--provider の指定だけで OpenCode Go のエンドポイントに解決される。
+#
+# --thinking max はこのエンドポイントで受理される。pi は
+# thinkingLevelMap の max -> "max" をそのまま reasoning_effort として送る。
+#
+exec pi \
+    --provider opencode-go \
+    --model deepseek-flash \
+    --thinking max \
+    "$@"

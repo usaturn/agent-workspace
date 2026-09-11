@@ -75,7 +75,8 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 5. `uv run playwright install --with-deps chromium`
 6. `mkdir -p ~/.pi/agent && cp .devcontainer/pi-models.json ~/.pi/agent/models.json`
 7. `mkdir -p ~/.local/bin && install -m 0755 .devcontainer/pigo ~/.local/bin/pigo`
-8. `install -m 0755 .devcontainer/piccg ~/.local/bin/piccg`
+8. `install -m 0755 .devcontainer/pigod ~/.local/bin/pigod`
+9. `install -m 0755 .devcontainer/piccg ~/.local/bin/piccg`
 
 `--with-deps` は sudo を使うため、エージェントではなく人間が実行する。
 OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
@@ -84,7 +85,7 @@ OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
 プラグインの有効化は `.claude/settings.json` の `extraKnownMarketplaces` と
 `enabledPlugins` で行う。設定の反映には Claude Code の再起動が必要である。
 
-## pi のモデル定義と pigo / piccg
+## pi のモデル定義と pigo / pigod / piccg
 
 `~/.pi` は `devcontainer.json` で bind mount している。認証情報
 （`~/.pi/agent/auth.json`）とモデル定義（`~/.pi/agent/models.json`）が
@@ -92,7 +93,7 @@ OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
 `scripts/setup_pi_opencode_go.zsh`、`scripts/setup_pi_commandcode_goat.zsh`
 を実行し直す必要はない。
 
-`install_beforehand.bash` は次の 3 つを配置する。挙動が異なるのは、
+`install_beforehand.bash` は次の 4 つを配置する。挙動が異なるのは、
 models.json だけが bind mount の内側で、他が外側にあるためである。
 
 - `.devcontainer/pi-models.json` → `~/.pi/agent/models.json`。
@@ -100,6 +101,7 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
   ホスト側で加えたモデル定義の変更がリビルドで失われる
 - `.devcontainer/pigo` → `~/.local/bin/pigo`。`~/.local/bin` は bind mount の
   対象外でリビルドのたびに失われるため、毎回上書きで配置する
+- `.devcontainer/pigod` → `~/.local/bin/pigod`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piccg` → `~/.local/bin/piccg`。pigo と同じ理由で毎回上書き
 
 `~/.local/bin` への PATH は `zshrc.txt` が通すため、別途の設定は不要である。
@@ -118,6 +120,25 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 また `reasoning.effort` に `max` は指定できない（`none` / `minimal` / `low` /
 `medium` / `high` / `xhigh` のみ）ため、`thinkingLevelMap` で `max` を `xhigh` に
 対応付けている。
+
+`pigod` は同じ `opencode-go` プロバイダを、既定モデル `deepseek-flash` で
+起動するラッパーである。`pigo` と違い `pi-models.json` には何も足していない。
+`deepseek-flash` は pi の組み込みカタログに `baseUrl`
+（`https://opencode.ai/zen/go/v1`）付きで存在するため、`--provider opencode-go`
+の指定だけでエンドポイントに解決される。カタログは `pi update --models` で
+更新されるので、写しを `pi-models.json` に置かずに追随できる。
+
+ID と表示名が一致しないモデルなので注意する。組み込みカタログ上の表示名は
+`DeepSeek V4.1 Flash` だが ID は `deepseek-flash` である。`deepseek-v4-flash`
+（表示名 `DeepSeek V4 Flash`、テキスト入力のみ）と `deepseek-v4-pro` は別の
+モデルである。
+
+`--thinking max` はこのモデルでも有効である。pi は `thinkingLevelMap` の
+`max -> "max"` をそのまま `reasoning_effort` として送り、opencode-go はそれを
+受理する。このエンドポイントが受け付ける `reasoning_effort` は `none` /
+`minimal` / `low` / `medium` / `high` / `xhigh` / `max` の文字列だけで、数値は
+受け付けない（`50` や `100` を送ると 400 になる）。許容値は不正値を送ったときに
+エンドポイント自身が返す検証エラーで確認できる。
 
 `piccg` は Muse Spark 1.3 を Command Code GOAT 経由
 （`commandcode` プロバイダ、既定モデル `meta/muse-spark-1.3`）で
@@ -180,7 +201,7 @@ Distillation 専用の `deepinfra-distill` provider は通常利用の `deepinfr
   （`install_beforehand.bash` は既存ファイルを上書きしないため）
 
 いずれも冪等で、`providers` のうち対象プロバイダのエントリだけを置き換える。
-`setup_pi_opencode_go.zsh` は `.devcontainer/pigo` を、
+`setup_pi_opencode_go.zsh` は `.devcontainer/pigo` と `.devcontainer/pigod` を、
 `setup_pi_commandcode_goat.zsh` は `.devcontainer/piccg` をそのまま配置する
 ため、実行してもランチャの内容は `install_beforehand.bash` の配置結果と
 一致する。
@@ -190,14 +211,14 @@ Distillation 専用の `deepinfra-distill` provider は通常利用の `deepinfr
 `OPENCODE_API_KEY`、`DEEPINFRA_TOKEN`、`COMMANDCODE_API_KEY` は永続化せず、
 必要なときに手動で export する。
 
-- `OPENCODE_API_KEY` は `pigo` の実行には不要である。bind mount した
+- `OPENCODE_API_KEY` は `pigo` と `pigod` の実行には不要である。bind mount した
   `auth.json` に資格情報が残るため、pi はそこから読む
   （`pi auth check --provider opencode-go` が `ready` を返す）。
   `setup_pi_opencode_go.zsh` でキーを更新するときだけ必要になる
 - `DEEPINFRA_TOKEN` は `models.json` の `apiKey` が `$DEEPINFRA_TOKEN` を
   参照するため、deepinfra を使うシェルで export しておく必要がある。
-  `pigo`（Main は OpenCode Go）を使う場合も、Distillation は DeepInfra へ送る
-  ため成功には `DEEPINFRA_TOKEN` が必要である
+  `pigo` / `pigod`（Main は OpenCode Go）を使う場合も、Distillation は
+  DeepInfra へ送るため成功には `DEEPINFRA_TOKEN` が必要である
 - `COMMANDCODE_API_KEY` は `DEEPINFRA_TOKEN` と同じ方式である。`models.json`
   の `apiKey` が `$COMMANDCODE_API_KEY` を参照するため、`piccg` を使う
   シェルで export しておく必要がある。未設定のまま `piccg` を実行すると
