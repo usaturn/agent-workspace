@@ -39,8 +39,15 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 
 - リポジトリ内の Python ツールは `uv` で実行する
 - 永続シェルで `export HOME=...` しない。一時ホームが必要な検証は `env HOME="$tmpdir" ...` のワンショットに限る
-- full verification は `git submodule update --init public` の後に `./scripts/ci/verify.sh full` で実行する
 - Gitleaks は `.devcontainer/install_beforehand.bash` と同じ approved pin を使う。Dev Container では再導入しない
+
+### 検証プロファイル
+
+- 差分全体に次の基準を適用し、該当する最も重いプロファイルを `./scripts/ci/verify.sh <profile>` で実行する。優先順位は `full`、`quick`、`static` の順とする
+- `full` — `pyproject.toml`、`uv.lock`、`package.json`、`package-lock.json`、`MANIFEST*`、`scripts/ci/verify.sh`、`src/maatlog/themes/`、`tests/acceptance/` の変更、またはリリース前の `version-export`。実行前に `git submodule update --init public` を行う
+- `quick` — `full` と `static` のいずれにも該当しない変更。Python ロジック、`browser` マーカーのないテスト、`tools/` の変更を含む
+- `static` — 型注釈、docstring、コメント、フォーマット、文書だけの変更
+- `quick` は `browser` マーカー付きの268件（アクセシビリティを含むブラウザ受け入れテスト）を実行しない
 
 ## 編集前の確認（必須）
 - `git status --porcelain` と `git worktree list` を確認する
@@ -49,10 +56,10 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 
 ### 静的 lint の自動修正
 
-- `verify.sh` の静的 lint が失敗し、対象が1〜2ファイルの機械的かつ挙動を変えない修正である場合だけ、その場で autofix する。適用前後の diff を確認する
+- 選択した `verify.sh` プロファイルの静的 lint が失敗し、対象が1〜2ファイルの機械的かつ挙動を変えない修正である場合だけ、その場で autofix する。適用前後の diff を確認する
 - F401 は、Sphinx の `setup()` やプラグイン登録などの副作用 import を消していないと確認できた場合だけ autofix する
 - 意味を変える修正、Pyright の型エラー、pytest の失敗は autofix せず停止して報告する
-- 再開時は、その時点の `verify.sh` full の実際のステップ順に従い、未実行のステップを省略しない
+- 再開時は、その時点で選択した `verify.sh` プロファイルの実際のステップ順に従い、未実行のステップを省略しない
 - 合格済みステップを再利用できるのは、同一 SHA・同一入力で、autofix 対象以外に差分がないと示せる場合だけ。後段で失敗しても、この条件を満たしていれば合格済みの pytest は再実行しない
 
 ## エージェント運用
@@ -62,7 +69,7 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 ### SDD 実行運用
 
 - Plan に contingency 節を設ける。最初の RED で実環境の出力形式や API 挙動が前提と異なる場合は、仕様の意味を保つ最小限の修正を ledger に記録して継続する。仕様の意味を変える場合だけ Ruling を求める
-- 開発中は変更に関連するテストと静的チェック（ruff / pyright）を実行する。フル回帰は最終 Task または `./scripts/ci/verify.sh full` で1回実行する
+- 開発中は変更に関連するテストと静的チェック（ruff / pyright）を実行する。最終 Task では差分に応じて選択した `verify.sh` プロファイルを1回実行する
 - 実装サブエージェントはテスト、lint、回帰を同期実行し、完了を待ってからターンを終える。`monitoring-long-tasks` の監視ルールは controller が長時間タスクを監視するためのものであり、実装サブエージェント内部の待ちをバックグラウンド化する根拠にしない
 - controller は `monitoring-long-tasks` の終了条件が成立するまでターンを保持し、stall ポーリングを担当する。完了通知は harness の終了コード付きプロセス終了通知を指し、成果物やサブエージェントの結果通知とは区別する。これは対象停止の判定材料であり、対象の実行中にターンを終える根拠にしない。`TaskOutput(block=true)` の raw dump は読まず、途中経過は出力ファイルを必要な範囲だけ読む
 - 各担当は着手から成果提出までの所要時間と主要 Task 別の内訳を作業報告に記録する
