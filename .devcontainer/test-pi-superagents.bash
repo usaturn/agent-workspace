@@ -211,6 +211,92 @@ assert sorted(data["superagents"]["modelTiers"]) == ["balanced", "cheap", "max"]
     done
 }
 
+# ランチャーは install 後 ~/.local/bin に置かれるが、テストはリポジトリ内の
+# 正本を直接叩く。ヘルパの探索がリポジトリ相対で解決できることも同時に見る。
+run_launcher() {
+    local home="$1" launcher="$2"; shift 2
+    env HOME="$home" \
+        COMMANDCODE_API_KEY="dummy-for-dry-run" \
+        OPENCODE_API_KEY="dummy-for-dry-run" \
+        PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
+        zsh "${REPO_ROOT}/.devcontainer/${launcher}" "$@"
+}
+
+# dry-run 出力から pi へ渡る引数だけを取り出す（"--" の次の "pi" より後ろ）。
+pi_args_of() {
+    printf '%s\n' "$1" | awk 'seen { print } $0 == "pi" { seen = 1 }'
+}
+
+test_launchers_wrap_pi_with_their_own_config() {
+    local launcher home out
+    for launcher in pigo pigod piccg piccd; do
+        home="$(make_home "$launcher" with-config)"
+        out="$(run_launcher "$home" "$launcher")"
+        assert_eq "$(printf '%s\n' "$out" | sed -n 1p)" "bwrap" "${launcher} argv[0]"
+        assert_contains "$out" "${home}/.pi/agent/extensions/subagent.d/${launcher}" \
+            "${launcher} bind source"
+    done
+}
+
+test_launchers_preserve_parent_model_selection() {
+    local home out args
+    home="$(make_home pigo with-config)"
+    args="$(pi_args_of "$(run_launcher "$home" pigo)")"
+    assert_contains "$args" "opencode-go" "pigo provider"
+    assert_contains "$args" "muse-spark-1.3-contributor" "pigo model"
+    assert_contains "$args" "max" "pigo thinking"
+
+    home="$(make_home pigod with-config)"
+    args="$(pi_args_of "$(run_launcher "$home" pigod)")"
+    assert_contains "$args" "opencode-go" "pigod provider"
+    assert_contains "$args" "deepseek-v4.1-flash" "pigod model"
+
+    home="$(make_home piccg with-config)"
+    args="$(pi_args_of "$(run_launcher "$home" piccg)")"
+    assert_contains "$args" "commandcode" "piccg provider"
+    assert_contains "$args" "meta/muse-spark-1.3" "piccg model"
+
+    home="$(make_home piccd with-config)"
+    args="$(pi_args_of "$(run_launcher "$home" piccd)")"
+    assert_contains "$args" "commandcode" "piccd provider"
+    assert_contains "$args" "deepseek/deepseek-v4.1-flash" "piccd model"
+}
+
+test_launchers_forward_user_arguments() {
+    local home args
+    home="$(make_home pigo with-config)"
+    args="$(pi_args_of "$(run_launcher "$home" pigo --resume)")"
+    assert_contains "$args" "--resume" "user argument must reach pi"
+}
+
+test_commandcode_key_check_runs_before_launch() {
+    local home status out
+    home="$(make_home piccd with-config)"
+    set +e
+    out="$(env HOME="$home" PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
+        COMMANDCODE_API_KEY= \
+        zsh "${REPO_ROOT}/.devcontainer/piccd" 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "missing COMMANDCODE_API_KEY must exit 1"
+    assert_contains "$out" "COMMANDCODE_API_KEY" "existing key check must still fire"
+}
+
+test_launcher_missing_config_fails_closed() {
+    local home status out
+    home="$(make_home pigo without-config)"
+    # make_home は TEST_ROOT 配下を名前で再利用するため、先行する
+    # with-config テストが置いた config.json が残りうる。確実に「config 無し」を
+    # 作るため、このテストが使う launcher の config 一式を先に取り除く。
+    rm -rf "${home}/.pi/agent/extensions/subagent.d/pigo"
+    set +e
+    out="$(run_launcher "$home" pigo 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "launcher must exit 1 without its config"
+    assert_contains "$out" "setup_pi_superagents.zsh" "must point at the setup script"
+}
+
 test_helper_exists
 test_dry_run_emits_bwrap_command
 test_bind_target_ignores_pi_coding_agent_dir
@@ -221,4 +307,9 @@ test_commandcode_models_are_defined_in_pi_models
 test_opencode_go_tiers_use_opencode_go
 test_no_deepinfra_and_no_secrets
 test_configs_are_minimal_partial_configs
-printf 'OK test-pi-superagents (task2)\n'
+test_launchers_wrap_pi_with_their_own_config
+test_launchers_preserve_parent_model_selection
+test_launchers_forward_user_arguments
+test_commandcode_key_check_runs_before_launch
+test_launcher_missing_config_fails_closed
+printf 'OK test-pi-superagents (task3)\n'
