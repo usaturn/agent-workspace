@@ -142,6 +142,15 @@ def test_social_metadata_documentation_matches_completed_projectors() -> None:
         assert expected in configuration_text
 
 
+def test_authoring_canonical_url_rule_allows_query_and_fragment() -> None:
+    authoring = (Path(__file__).resolve().parents[2] / "docs" / "authoring.rst").read_text(encoding="utf-8")
+    canonical = authoring.partition("``maatlog-canonical-url``")[2].partition("``maatlog-external-url``")[0]
+
+    assert "フラグメントは不可" not in canonical
+    for expected in ("query", "fragment"):
+        assert expected in canonical
+
+
 def test_load_maatlog_section_reads_toml() -> None:
     section = load_maatlog_section(
         """
