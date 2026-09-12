@@ -52,10 +52,40 @@ def project_post_metadata(
             published=published,
             url=url,
             image=image,
+            people=_people(context, page_url=page_url),
             keywords=tags,
             sections=sections,
         ),
     )
+
+
+def _people(context: MaatlogTemplateContext, *, page_url: str | None) -> list[dict[str, object]]:
+    """One ``Person`` per author the post itself declares, in the post's own order.
+
+    Names come from the resolved ``AuthorSummaryView``: MaatLog already resolves a display
+    name from ``maatlog_authors``, then the taxonomy label, then the id, and the metadata
+    must show the same name the page shows. The id is used only when the page carries no
+    summary for that author at all.
+
+    ``context.author_summaries`` falls back to ``maatlog_default_author`` for a post that
+    names nobody, so an author is claimed only when ``post.authors`` lists it.
+    """
+    post = context.post
+    if post is None:
+        return []
+    summaries = {summary.slug: summary for summary in context.author_summaries}
+    people: list[dict[str, object]] = []
+    for author_id in post.authors:
+        found = summaries.get(author_id)
+        name = _text(author_id) if found is None else _text(found.display_name) or _text(author_id)
+        if name is None:
+            continue
+        person: dict[str, object] = {"@type": "Person", "name": name}
+        profile_url = None if found is None else resolve_crawler_url(found.profile_url, page_url=page_url)
+        if profile_url is not None:
+            person["url"] = profile_url
+        people.append(person)
+    return people
 
 
 def _blog_posting(
@@ -65,6 +95,7 @@ def _blog_posting(
     published: str | None,
     url: str | None,
     image: _SocialImage | None,
+    people: list[dict[str, object]],
     keywords: tuple[str, ...],
     sections: tuple[str, ...],
 ) -> str | None:
@@ -87,6 +118,7 @@ def _blog_posting(
         ("datePublished", published),
         ("url", url),
         ("image", [] if image is None else [image.url]),
+        ("author", people),
         ("keywords", list(keywords)),
         ("articleSection", list(sections)),
     )

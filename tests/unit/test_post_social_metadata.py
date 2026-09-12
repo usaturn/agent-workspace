@@ -7,6 +7,7 @@ from typing import Any, cast
 from maatlog.social_metadata import SocialMetadataView, project_social_metadata
 from maatlog.social_metadata.post import project_post_metadata
 from maatlog.views import (
+    AuthorSummaryView,
     MaatlogTemplateContext,
     PostTaxonomiesView,
     PostView,
@@ -251,3 +252,67 @@ def test_titleless_post_emits_no_json_ld() -> None:
     view = project_post_metadata(make_context(make_post(title="   ")), page_url=PAGE_URL)
 
     assert view.json_ld is None
+
+
+def summary(slug: str, name: str, profile_url: str) -> AuthorSummaryView:
+    return AuthorSummaryView(
+        slug=slug,
+        display_name=name,
+        avatar_url=None,
+        initials=name[:1],
+        bio_short=None,
+        links=(),
+        profile_url=profile_url,
+    )
+
+
+def test_every_author_becomes_its_own_person_in_source_order() -> None:
+    post = make_post(authors=("alice", "bob"))
+    context = make_context(
+        post,
+        author_summaries=(
+            summary("alice", "Alice Anderson", "../blog/author/alice.html"),
+            summary("bob", "Bob Brown", ""),
+        ),
+    )
+    document = json_ld(project_post_metadata(context, page_url=PAGE_URL))
+
+    assert document["author"] == [
+        {
+            "@type": "Person",
+            "name": "Alice Anderson",
+            "url": "https://example.test/docs/blog/author/alice.html",
+        },
+        {"@type": "Person", "name": "Bob Brown"},
+    ]
+
+
+def test_author_without_a_summary_falls_back_to_the_resolved_id() -> None:
+    context = make_context(make_post(authors=("carol",)), author_summaries=())
+    document = json_ld(project_post_metadata(context, page_url=PAGE_URL))
+
+    assert document["author"] == [{"@type": "Person", "name": "carol"}]
+
+
+def test_post_without_authors_has_no_author_key() -> None:
+    context = make_context(make_post(), author_summaries=(summary("dave", "Dave", "../blog/author/dave.html"),))
+    document = json_ld(project_post_metadata(context, page_url=PAGE_URL))
+
+    assert "author" not in document
+
+
+def test_author_keys_sit_after_image_and_before_keywords() -> None:
+    post = make_post(authors=("alice",), tags=("sphinx",))
+    context = make_context(post, author_summaries=(summary("alice", "Alice", "../blog/author/alice.html"),))
+    document = json_ld(project_post_metadata(context, page_url=PAGE_URL))
+
+    assert list(document) == [
+        "@context",
+        "@type",
+        "headline",
+        "description",
+        "datePublished",
+        "url",
+        "author",
+        "keywords",
+    ]
