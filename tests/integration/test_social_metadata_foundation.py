@@ -82,11 +82,10 @@ def test_rendered_head_preserves_discovery(make_project: ProjectFactory) -> None
         config=FOUNDATION_CONFIG,
         source_date_epoch="1789171200",
     ).build()
-    # index.html is the blog top and blog.html an archive: both carry site metadata from
-    # issue #211. post.html (#209) and the profile page (#210) stay empty until their lanes land.
-    for relative in ("post.html", "blog/author/alice.html"):
-        assert_no_social_metadata(result.html(relative))
+    # index.html is the blog top and blog.html an archive (issue #211), and the profile
+    # page carries its own metadata (#210); post.html stays empty until #209 lands.
     post = result.html("post.html")
+    assert_no_social_metadata(post)
     assert len(post.select('link[rel="canonical"]')) == 1
     assert len(post.select('link[type="application/atom+xml"]')) == 5
     for relative, count in (("index.html", 1), ("blog.html", 1), ("blog/author/alice.html", 2)):
@@ -172,6 +171,8 @@ def test_no_baseurl_omits_canonical_and_discovery(make_project: ProjectFactory, 
     ).build()
     for path in result.path("").rglob("*.html"):
         page = HtmlPage(path.read_text(encoding="utf-8"))
+        # Without html_baseurl no projector may advertise a crawler URL, whichever
+        # lanes have landed. Text-only properties are each lane's own tests to cover.
         assert_no_crawler_urls(page)
         assert page.select('link[rel="canonical"]') == []
         assert page.select('link[type="application/atom+xml"]') == []
