@@ -466,7 +466,15 @@ for _i in {1..${#LAUNCHER_NAMES}}; do
     print "  ${BIN_DIR}/${LAUNCHER_NAMES[_i]}  (--model ${LAUNCHER_MODELS[_i]})"
 done
 print
-print "Each launcher executes:"
+print "Each launcher starts Pi via the pi-superagents 'bwrap' wrapper,"
+print "which binds the launcher's own model tier config into Pi."
+print "The tier config for each launcher lives at:"
+print
+for _i in {1..${#LAUNCHER_NAMES}}; do
+    print "  ~/.pi/agent/extensions/subagent.d/${LAUNCHER_NAMES[_i]}/config.json"
+done
+print
+print "Each launcher passes the following arguments to Pi:"
 print
 print "  pi \\"
 print "    --provider ${PROVIDER} \\"

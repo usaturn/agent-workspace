@@ -471,6 +471,81 @@ test_setup_output_mentions_each_launcher() {
     done
 }
 
+# ------------------------------------------------------------------ 完了表示の起動経路
+# 完了表示は、ランチャーが実際に Pi を起動する経路（bwrap wrapper 経由）を正しく
+# 説明しなければならない。ランチャー自身の summary は provider/model/models/thinking
+# をランチャーから Pi へ渡す引数として示し、その経路が pi-superagents の bwrap
+# wrapper を通ることと、tier 設定が ~/.pi/agent/extensions/subagent.d/<launcher>/
+# config.json にあることを含める。
+SETUP_OPENCODE="${REPO_ROOT}/scripts/setup_pi_opencode_go.zsh"
+SETUP_COMMANDCODE="${REPO_ROOT}/scripts/setup_pi_commandcode_goat.zsh"
+
+# 両 setup スクリプトが command -v pi / pi --list-models / pi update --models を
+# 使うため、PATH 先頭に置く fake pi。実環境の pi には影響を与えない。
+make_setup_pi_fake() {
+    mkdir -p "${TEST_ROOT}/setuppi"
+    cat > "${TEST_ROOT}/setuppi/pi" <<'SETUP_PI_EOF'
+#!/bin/bash
+case "$1" in
+    update)
+        exit 0
+        ;;
+    --list-models)
+        case "$2" in
+            muse-spark-1.3-contributor)
+                printf 'opencode-go muse-spark-1.3-contributor 128k\n'
+                ;;
+            deepseek-v4.1-flash)
+                printf 'opencode-go deepseek-v4.1-flash 128k\n'
+                ;;
+            *)
+                printf 'No models matching "%s"\n' "$2"
+                exit 0
+                ;;
+        esac
+        exit 0
+        ;;
+esac
+exit 0
+SETUP_PI_EOF
+    chmod +x "${TEST_ROOT}/setuppi/pi"
+}
+
+run_opencode_setup() {
+    local home="$1"; shift
+    env HOME="$home" PATH="${TEST_ROOT}/setuppi:${PATH}" \
+        OPENCODE_API_KEY="dummy-opencode-key" zsh "$SETUP_OPENCODE" "$@"
+}
+
+run_commandcode_setup() {
+    local home="$1"; shift
+    # このテストはキー無し経路（models.json 直接検証）を意図する。外側の環境に
+    # COMMANDCODE_API_KEY が残っているとキーあり経路に入り、fake pi が
+    # --list-models commandcode に応答できず失敗するため、確実に除去する。
+    env -u COMMANDCODE_API_KEY HOME="$home" PATH="${TEST_ROOT}/setuppi:${PATH}" \
+        zsh "$SETUP_COMMANDCODE" "$@"
+}
+
+test_setup_opencode_go_completion_mentions_bwrap_and_subagent_d() {
+    local home out
+    make_setup_pi_fake
+    home="${TEST_ROOT}/setup-ocgo-report"
+    mkdir -p "$home"
+    out="$(run_opencode_setup "$home")"
+    assert_contains "$out" "bwrap" "opencode-go completion must explain the bwrap wrapper"
+    assert_contains "$out" "subagent.d" "opencode-go completion must name subagent.d"
+}
+
+test_setup_commandcode_goat_completion_mentions_bwrap_and_subagent_d() {
+    local home out
+    make_setup_pi_fake
+    home="${TEST_ROOT}/setup-ccgoat-report"
+    mkdir -p "$home"
+    out="$(run_commandcode_setup "$home")"
+    assert_contains "$out" "bwrap" "commandcode-goat completion must explain the bwrap wrapper"
+    assert_contains "$out" "subagent.d" "commandcode-goat completion must name subagent.d"
+}
+
 INSTALL_SCRIPT="${REPO_ROOT}/.devcontainer/install_beforehand.bash"
 DEVCONTAINER_README="${REPO_ROOT}/.devcontainer/README.md"
 
@@ -703,6 +778,8 @@ test_setup_preserves_prior_generation_on_name_collision
 test_setup_is_idempotent_without_changes
 test_setup_if_absent_preserves_user_edits
 test_setup_output_mentions_each_launcher
+test_setup_opencode_go_completion_mentions_bwrap_and_subagent_d
+test_setup_commandcode_goat_completion_mentions_bwrap_and_subagent_d
 test_install_script_drops_pi_subagents
 test_install_script_installs_pi_superagents
 test_install_script_seeds_launcher_configs
