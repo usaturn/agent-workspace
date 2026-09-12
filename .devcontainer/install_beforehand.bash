@@ -11,8 +11,8 @@ install_pinned_gitleaks() {
     trap 'rm -rf "$gitleaks_tmp"' EXIT
     archive="${gitleaks_tmp}/gitleaks.tar.gz"
     curl -fL -o "$archive" \
-        "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
-        || return 1
+        "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" ||
+        return 1
     printf '%s  %s\n' "$GITLEAKS_ARCHIVE_SHA256" "$archive" | sha256sum -c - || return 1
     tar -xzf "$archive" -C "$gitleaks_tmp" gitleaks || return 1
     mkdir -p "${HOME}/.local/bin" || return 1
@@ -30,7 +30,10 @@ sudo locale-gen
 echo "Locale setup completed."
 
 echo "Installing Claude Code..."
-if ! (set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash); then
+if ! (
+    set -o pipefail
+    curl -fsSL https://claude.ai/install.sh | bash
+); then
     echo "Claude Code installation failed." >&2
     exit 1
 fi
@@ -88,12 +91,12 @@ install_pi_extensions() {
     fi
     # 2) 旧 npm:pi-subagents が登録済みの場合だけ削除する。未登録なら呼ばない。
     case "$before" in
-        *"npm:pi-subagents"*)
-            if ! pi remove npm:pi-subagents 2>&1; then
-                echo "Failed to remove npm:pi-subagents." >&2
-                exit 1
-            fi
-            ;;
+    *"npm:pi-subagents"*)
+        if ! pi remove npm:pi-subagents 2>&1; then
+            echo "Failed to remove npm:pi-subagents." >&2
+            exit 1
+        fi
+        ;;
     esac
     # 3) 新拡張を導入する。導入失敗は対象を明示して打ち切る。
     if ! pi install --approve npm:@teelicht/pi-superagents 2>&1; then
@@ -106,18 +109,18 @@ install_pi_extensions() {
         exit 1
     fi
     case "$after" in
-        *"npm:pi-subagents"*)
-            echo "npm:pi-subagents is still registered after replacement." >&2
-            exit 1
-            ;;
+    *"npm:pi-subagents"*)
+        echo "npm:pi-subagents is still registered after replacement." >&2
+        exit 1
+        ;;
     esac
     case "$after" in
-        *"npm:@teelicht/pi-superagents"*)
-            ;;
-        *)
-            echo "npm:@teelicht/pi-superagents is missing after replacement." >&2
-            exit 1
-            ;;
+    *"npm:@teelicht/pi-superagents"*)
+        ;;
+    *)
+        echo "npm:@teelicht/pi-superagents is missing after replacement." >&2
+        exit 1
+        ;;
     esac
 }
 install_pi_extensions
@@ -174,7 +177,10 @@ fi
 npx -y skills add herdrdev/herdr --skill herdr -g -y -a claude-code -a pi -a grok
 npx -y skills add vercel-labs/skills@find-skills -g -y -a claude-code -a pi -a grok
 
-if ! (set -o pipefail; curl -LsSf https://astral.sh/uv/install.sh | sh); then
+if ! (
+    set -o pipefail
+    curl -LsSf https://astral.sh/uv/install.sh | sh
+); then
     echo "uv installation failed." >&2
     exit 1
 fi
@@ -222,10 +228,13 @@ fi
 # 各 CLI インストーラが ~/.zshrc へ PATH を追記した後に zshrc.txt を連結する。
 # Herdr の導入が失敗しても alias・環境変数・PATH 補助を利用できるよう、
 # 失敗時に exit する Herdr block より前で行う。
-cat .devcontainer/zshrc.txt >> ${HOME}/.zshrc
+cat .devcontainer/zshrc.txt >>${HOME}/.zshrc
 
 echo "Installing Herdr..."
-if ! (set -o pipefail; curl -fsSL https://herdr.dev/install.sh | sh); then
+if ! (
+    set -o pipefail
+    curl -fsSL https://herdr.dev/install.sh | sh
+); then
     echo "Herdr installation failed." >&2
     exit 1
 fi
