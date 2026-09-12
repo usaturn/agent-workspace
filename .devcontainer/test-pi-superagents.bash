@@ -484,6 +484,77 @@ test_setup_output_mentions_each_launcher() {
     done
 }
 
+# pi-superagents のスキル探索は git パッケージを見ないため、setup は Pi の
+# ユーザー設定 skills に Superpowers の skills を足す。
+test_setup_adds_superpowers_skills_path() {
+    local home settings
+    home="${TEST_ROOT}/setup-skills"
+    mkdir -p "$home"
+    run_setup "$home" >/dev/null
+    settings="${home}/.pi/agent/settings.json"
+    [ -f "$settings" ] || fail "setup did not create ${settings}"
+    python3 - "$settings" <<'PY' || fail "setup did not add the Superpowers skills path"
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    data = json.load(handle)
+
+assert "git/github.com/obra/superpowers/skills" in data["skills"], data
+PY
+}
+
+test_setup_keeps_existing_settings_keys() {
+    local home settings
+    home="${TEST_ROOT}/setup-skills-existing"
+    mkdir -p "${home}/.pi/agent"
+    printf '{\n  "packages": ["npm:x"],\n  "theme": "dark"\n}\n' \
+        > "${home}/.pi/agent/settings.json"
+    run_setup "$home" >/dev/null
+    settings="${home}/.pi/agent/settings.json"
+    python3 - "$settings" <<'PY' || fail "setup must preserve existing settings keys"
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    data = json.load(handle)
+
+assert data["packages"] == ["npm:x"], data
+assert data["theme"] == "dark", data
+assert "git/github.com/obra/superpowers/skills" in data["skills"], data
+PY
+    local backups
+    backups="$(find "${home}/.pi/agent" -maxdepth 1 -name 'settings.json.bak.*' | wc -l)"
+    [ "$backups" -ge 1 ] || fail "setup must back up a modified settings file"
+}
+
+test_setup_skills_entry_is_idempotent() {
+    local home settings first second
+    home="${TEST_ROOT}/setup-skills-idempotent"
+    mkdir -p "$home"
+    run_setup "$home" >/dev/null
+    settings="${home}/.pi/agent/settings.json"
+    first="$(cat "$settings")"
+    run_setup "$home" >/dev/null
+    second="$(cat "$settings")"
+    assert_eq "$second" "$first" "setup must not rewrite an unchanged settings file"
+    assert_eq "$(grep -c 'superpowers/skills' "$settings")" "1" "skills entry must not be duplicated"
+}
+
+test_setup_survives_broken_settings_json() {
+    local home out
+    home="${TEST_ROOT}/setup-skills-broken"
+    mkdir -p "${home}/.pi/agent"
+    printf '{ broken\n' > "${home}/.pi/agent/settings.json"
+    if ! out="$(run_setup "$home" 2>&1)"; then
+        fail "broken settings.json must not abort setup"
+    fi
+    assert_contains "$out" "WARNING: Superpowers スキルの探索パスを設定できませんでした" \
+        "broken settings must warn about the missing skills path"
+    assert_eq "$(cat "${home}/.pi/agent/settings.json")" "{ broken" \
+        "broken settings must be left untouched"
+}
+
 # ------------------------------------------------------------------ 完了表示の起動経路
 # 完了表示は、ランチャーが実際に Pi を起動する経路（bwrap wrapper 経由）を正しく
 # 説明しなければならない。ランチャー自身の summary は provider/model/models/thinking
@@ -799,6 +870,10 @@ test_setup_preserves_prior_generation_on_name_collision
 test_setup_is_idempotent_without_changes
 test_setup_if_absent_preserves_user_edits
 test_setup_output_mentions_each_launcher
+test_setup_adds_superpowers_skills_path
+test_setup_keeps_existing_settings_keys
+test_setup_skills_entry_is_idempotent
+test_setup_survives_broken_settings_json
 test_setup_opencode_go_completion_mentions_bwrap_and_subagent_d
 test_setup_commandcode_goat_completion_mentions_bwrap_and_subagent_d
 test_install_script_drops_pi_subagents

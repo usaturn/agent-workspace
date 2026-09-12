@@ -298,6 +298,22 @@ zsh scripts/setup_pi_superagents.zsh
 
 `bwrap` が無い、またはランチャー用の設定が無い場合、ランチャーは起動せずに案内を出す。共有設定へ暗黙にフォールバックすると tier が警告なく混線するため。
 
+#### Superpowers スキルの探索パス
+
+pi-superagents のスキル探索は、Pi の `loadSkills` に `includeDefaults: false` と独自の探索パス（`{cwd}/.pi/skills`、`{cwd}/.agents/skills`、`~/.pi/agent/skills`、`~/.agents/skills`、node_modules 配下の Pi パッケージ）だけを渡す。この探索には git パッケージが含まれないため、`git:github.com/obra/superpowers` として導入した Superpowers のスキルを解決できない。その状態では `/sp-implement` や `/sp-plan` が次のエラーで停止する。
+
+```text
+Error: Superpowers entry skill could not be resolved: using-superpowers
+```
+
+Pi のユーザー設定の `skills` エントリは同じ探索対象に含まれるので、`scripts/setup_pi_superagents.zsh` が次を `~/.pi/agent/settings.json` へ追加する（既存の項目は保持し、無いときだけ追加する）。
+
+```json
+{ "skills": ["git/github.com/obra/superpowers/skills"] }
+```
+
+upstream が git パッケージのスキルを探索するようになったら、この手順は不要になる。
+
 ヘッドレスな回帰テストは次で実行する。
 
 ```bash
