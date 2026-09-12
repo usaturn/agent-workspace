@@ -404,7 +404,14 @@ print "Models   : ${MODELS[*]}"
 print "Models   : ${MODELS_JSON}"
 print "Auth     : COMMANDCODE_API_KEY environment variable"
 print
-print "piccg executes:"
+print "Each launcher starts Pi via the pi-superagents 'bwrap' wrapper,"
+print "which binds the launcher's own model tier config into Pi."
+print "The tier config for each launcher lives at:"
+print
+print "  ~/.pi/agent/extensions/subagent.d/piccg/config.json"
+print "  ~/.pi/agent/extensions/subagent.d/piccd/config.json"
+print
+print "piccg passes the following arguments to Pi:"
 print
 print "  pi \\"
 print "    --provider ${PROVIDER} \\"
@@ -412,7 +419,7 @@ print "    --model ${PICCG_DEFAULT_MODEL} \\"
 print "    --models \"${PICCG_MODELS_CSV}\" \\"
 print "    --thinking ${THINKING}"
 print
-print "piccd executes:"
+print "piccd passes the following arguments to Pi:"
 print
 print "  pi \\"
 print "    --provider ${PROVIDER} \\"
