@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import pytest
-from conftest import ProjectFactory
+from conftest import HtmlPage, ProjectFactory
+from jinja2 import Environment
 
 import maatlog.extension as extension
 from maatlog.social_metadata import SocialMetadataView
+from maatlog.theme_api import collect_template_block_names
 from maatlog.views import MaatlogTemplateContext, PageKind
+from tests.social_metadata import json_ld_objects
 
 FOUNDATION_FILES: dict[str, str | bytes] = {
     "index.rst": "Home\n====\n",
@@ -13,6 +16,7 @@ FOUNDATION_FILES: dict[str, str | bytes] = {
         ":maatlog-post: true\n:maatlog-slug: post\n:maatlog-published-at: 2026-09-01T00:00:00Z\n"
         ":maatlog-tags: sphinx\n:maatlog-categories: engineering\n:maatlog-authors: alice\n\nPost\n====\n"
     ),
+    "normal.rst": "Normal\n======\n",
     "authors/alice.md": "# Alice\n",
 }
 
@@ -44,6 +48,14 @@ def test_full_html_projects_every_page_kind(
     assert result.path("index.html").is_file()
     assert {kind for kind, _ in calls} >= {"home", "post", "profile", "archive", "normal"}
     assert all(url is not None and url.startswith("https://example.test/docs/") for _, url in calls)
+    suffix = ".html" if builder == "html" else "/"
+    home_uri = "index.html" if builder == "html" else ""
+    assert ("home", f"https://example.test/docs/{home_uri}") in calls
+    for kind, docname in (("post", "post"), ("profile", "blog/author/alice"), ("normal", "normal")):
+        assert (kind, f"https://example.test/docs/{docname}{suffix}") in calls
+    assert ("archive", f"https://example.test/docs/blog{suffix}") in calls
+    for path in result.path("").rglob("*.html"):
+        assert_no_social_metadata(HtmlPage(path.read_text(encoding="utf-8")))
 
 
 @pytest.mark.parametrize("builder", ["text", "singlehtml"])
@@ -62,3 +74,117 @@ def test_non_full_html_skips_metadata_without_baseurl(
     ).build()
     assert result.path("index.txt" if builder == "text" else "index.html").is_file()
     assert "html_baseurl" not in result.warnings
+
+
+def assert_no_social_metadata(page: HtmlPage) -> None:
+    # Issue #208 connects the output boundary while its projector remains empty.
+    assert 'property="og:' not in page.text
+    assert 'name="twitter:' not in page.text
+    assert json_ld_objects(page) == []
+
+
+def test_rendered_head_preserves_discovery(make_project: ProjectFactory) -> None:
+    result = make_project(
+        files=FOUNDATION_FILES,
+        config=FOUNDATION_CONFIG,
+        source_date_epoch="1789171200",
+    ).build()
+    for relative in ("index.html", "post.html", "blog.html", "blog/author/alice.html"):
+        assert_no_social_metadata(result.html(relative))
+    post = result.html("post.html")
+    assert len(post.select('link[rel="canonical"]')) == 1
+    assert len(post.select('link[type="application/atom+xml"]')) == 5
+    for relative, count in (("index.html", 1), ("blog.html", 1), ("blog/author/alice.html", 2)):
+        page = result.html(relative)
+        assert len(page.select('link[type="application/atom+xml"]')) == count
+        assert len(page.select('link[rel="canonical"]')) == 1
+    normal = result.html("normal.html")
+    assert_no_social_metadata(normal)
+    # Preserve Sphinx's canonical without adding a MaatLog canonical.
+    assert normal.select('link[rel="canonical"]') == [
+        {"rel": "canonical", "href": "https://example.test/docs/normal.html"}
+    ]
+    assert normal.select('link[type="application/atom+xml"]') == []
+
+
+def test_social_metadata_block_is_inherited(make_project: ProjectFactory) -> None:
+    result = make_project(
+        files=FOUNDATION_FILES,
+        config=FOUNDATION_CONFIG,
+        source_date_epoch="1789171200",
+    ).build()
+    environment = result.app.builder.templates.environment
+    assert isinstance(environment, Environment)
+    assert "maatlog_social_metadata" in collect_template_block_names(environment, "maatlog/post.html")
+
+
+def test_social_metadata_block_override_renders_in_head(make_project: ProjectFactory) -> None:
+    result = make_project(
+        files={
+            **FOUNDATION_FILES,
+            "_templates/maatlog/post.html": (
+                '{% extends "!maatlog/post.html" %}'
+                "{% block maatlog_social_metadata %}"
+                '<meta name="task-6-override" content="connected" />'
+                "{% endblock %}"
+            ),
+        },
+        config={**FOUNDATION_CONFIG, "templates_path": ["_templates"]},
+        source_date_epoch="1789171200",
+    ).build()
+    page = result.html("post.html")
+    assert page.select('head meta[name="task-6-override"]') == [{"name": "task-6-override", "content": "connected"}]
+    assert len(page.select('link[rel="canonical"]')) == 1
+    assert len(page.select('link[type="application/atom+xml"]')) == 5
+
+
+@pytest.mark.parametrize("builder", ["html", "dirhtml"])
+def test_no_baseurl_omits_canonical_and_discovery(make_project: ProjectFactory, builder: str) -> None:
+    result = make_project(
+        files=FOUNDATION_FILES,
+        config={**FOUNDATION_CONFIG, "html_baseurl": "", "maatlog_generate_feeds": False},
+        builder=builder,
+        source_date_epoch="1789171200",
+    ).build()
+    for path in result.path("").rglob("*.html"):
+        page = HtmlPage(path.read_text(encoding="utf-8"))
+        assert_no_social_metadata(page)
+        assert page.select('link[rel="canonical"]') == []
+        assert page.select('link[type="application/atom+xml"]') == []
+
+
+def test_incremental_title_change_preserves_head(make_project: ProjectFactory) -> None:
+    project = make_project(
+        files=FOUNDATION_FILES,
+        config=FOUNDATION_CONFIG,
+        source_date_epoch="1789171200",
+    )
+    first = project.build().html("post.html")
+    source = FOUNDATION_FILES["post.rst"]
+    assert isinstance(source, str)
+    project.write("post.rst", source.replace("Post\n====", "Updated Post\n============"))
+    page = project.build(reuse_environment=True).html("post.html")
+    assert "Updated Post" in page.text
+    assert len(page.select('link[rel="canonical"]')) == 1
+    assert len(page.select('link[type="application/atom+xml"]')) == 5
+    for selector in ('link[rel="canonical"]', 'link[type="application/atom+xml"]'):
+        assert page.select(selector) == first.select(selector)
+    assert_no_social_metadata(page)
+
+
+def test_parallel_build_preserves_head(make_project: ProjectFactory) -> None:
+    result = make_project(
+        files=FOUNDATION_FILES,
+        config=FOUNDATION_CONFIG,
+        source_date_epoch="1789171200",
+    ).build(parallel=4)
+    for path in result.path("").rglob("*.html"):
+        page = HtmlPage(path.read_text(encoding="utf-8"))
+        assert_no_social_metadata(page)
+        assert len(page.select('link[rel="canonical"]')) <= 1
+        feeds = page.select('link[type="application/atom+xml"]')
+        assert len(feeds) == len({feed["href"] for feed in feeds})
+    assert len(result.html("post.html").select('link[type="application/atom+xml"]')) == 5
+    assert len(result.html("index.html").select('link[type="application/atom+xml"]')) == 1
+    assert len(result.html("blog.html").select('link[type="application/atom+xml"]')) == 1
+    assert len(result.html("blog/author/alice.html").select('link[type="application/atom+xml"]')) == 2
