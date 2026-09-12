@@ -6,10 +6,13 @@
 # 無い。そこで bwrap の mount namespace を使い、ランチャー固有のディレクトリを
 # その共有パスへプロセスツリー単位で重ねる。
 #
-#   - HOME を変えないので git / ssh / shell の挙動に影響しない
+#   - HOME を変えないので git / ssh の設定の見え方には影響しない
 #   - 共有ファイルをコピー・上書きしないので、同時起動でも競合しない
 #   - mount namespace はプロセスツリー固有なので、別ランチャーからは見えない
 #   - 子 Pi は namespace を継承するので、親子で同じ tier を見る
+#
+# ただし bwrap は no_new_privs を立てるため、このヘルパ経由で起動した Pi の
+# 配下では sudo / su などの setuid バイナリが使えない。
 #
 # bind 先は必ず HOME から組み立てる。PI_CODING_AGENT_DIR は Pi 本体の設定
 # ディレクトリを移すだけで、拡張の読み先は動かないため、ここで使うと bind 先が
