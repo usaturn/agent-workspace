@@ -555,6 +555,78 @@ test_setup_survives_broken_settings_json() {
         "broken settings must be left untouched"
 }
 
+# settings.json の退避も、launcher config と同じく同一秒の名前衝突で前世代を失って
+# はならない。固定時刻の date shim で「同一秒」を作り、内容の異なる settings.json を
+# 2 回退避させ、2 世代が別ファイル (.bak.<ts> と .bak.<ts>.1) に内容ごと残ることを
+# 検証する。エントリがある状態では退避が走らないため、世代の間で skills を外す。
+test_setup_settings_backup_preserves_prior_generation_on_name_collision() {
+    local ts home settings base dir backups
+    ts='20260913-112233'
+    make_date_shim "$ts"
+    home="${TEST_ROOT}/setup-skills-collision"
+    mkdir -p "${home}/.pi/agent"
+    dir="${home}/.pi/agent"
+    settings="${dir}/settings.json"
+    printf '{\n  "gen": "one"\n}\n' > "$settings"
+    run_setup_shim "$home" >/dev/null
+    printf '{\n  "gen": "two"\n}\n' > "$settings"
+    run_setup_shim "$home" >/dev/null
+
+    backups="$(find "$dir" -maxdepth 1 -name 'settings.json.bak.*' | sort)"
+    assert_eq "$(printf '%s\n' "$backups" | wc -l)" "2" \
+        "two settings generations must be preserved, not overwritten"
+    base="settings.json.bak.${ts}"
+    assert_contains "$backups" "${base}" "generation 1 must keep the base name"
+    assert_contains "$backups" "${base}.1" "generation 2 must be saved as .1 on collision"
+    grep -q '"gen": "one"' "${dir}/${base}" \
+        || fail "generation 1 content must be preserved in ${base}"
+    grep -q '"gen": "two"' "${dir}/${base}.1" \
+        || fail "generation 2 content must be preserved in ${base}.1"
+}
+
+# settings.json は ~/.pi 経由でホストと共有されるため、書き込みが失敗しても既存の
+# 内容を失ってはならない。json.dumps を失敗させる sitecustomize を PYTHONPATH に
+# 載せて書き込み失敗を注入し、警告を出して setup が続くこと、既存ファイルがバイト
+# 単位で無傷であること、一時ファイルが残らないことを検証する。
+test_setup_settings_write_failure_keeps_original() {
+    local home dir settings shim before after out leftovers
+    home="${TEST_ROOT}/setup-skills-write-failure"
+    dir="${home}/.pi/agent"
+    mkdir -p "$dir"
+    settings="${dir}/settings.json"
+    printf '{\n  "packages": ["npm:x"],\n  "theme": "dark"\n}\n' > "$settings"
+    before="$(cksum < "$settings")"
+
+    shim="${TEST_ROOT}/write-failure-shim"
+    mkdir -p "$shim"
+    cat > "${shim}/sitecustomize.py" <<'SHIM_EOF'
+import json
+
+_original_dumps = json.dumps
+
+
+def dumps(*args, **kwargs):
+    # setup の書き込みだけを失敗させる。読み取り側は json.loads を使う。
+    if kwargs.get("indent") == 2:
+        raise OSError(28, "No space left on device")
+    return _original_dumps(*args, **kwargs)
+
+
+json.dumps = dumps
+SHIM_EOF
+
+    if ! out="$(env HOME="$home" PYTHONPATH="$shim" zsh "$SETUP" 2>&1)"; then
+        fail "a failed settings write must not abort setup"
+    fi
+    assert_contains "$out" "WARNING: Superpowers スキルの探索パスを設定できませんでした" \
+        "a failed settings write must warn about the missing skills path"
+
+    after="$(cksum < "$settings")"
+    assert_eq "$after" "$before" "a failed settings write must leave the original untouched"
+    leftovers="$(find "$dir" -maxdepth 1 -name 'settings.json.*.tmp' | wc -l)"
+    assert_eq "$leftovers" "0" "a failed settings write must not leave a temporary file"
+}
+
 # ------------------------------------------------------------------ 完了表示の起動経路
 # 完了表示は、ランチャーが実際に Pi を起動する経路（bwrap wrapper 経由）を正しく
 # 説明しなければならない。ランチャー自身の summary は provider/model/models/thinking
@@ -874,6 +946,8 @@ test_setup_adds_superpowers_skills_path
 test_setup_keeps_existing_settings_keys
 test_setup_skills_entry_is_idempotent
 test_setup_survives_broken_settings_json
+test_setup_settings_backup_preserves_prior_generation_on_name_collision
+test_setup_settings_write_failure_keeps_original
 test_setup_opencode_go_completion_mentions_bwrap_and_subagent_d
 test_setup_commandcode_goat_completion_mentions_bwrap_and_subagent_d
 test_install_script_drops_pi_subagents

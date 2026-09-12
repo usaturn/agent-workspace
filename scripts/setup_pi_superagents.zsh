@@ -121,14 +121,16 @@ ensure_superpowers_skills_path() {
     fi
 
     typeset output
-    if ! output="$(python3 - "${SETTINGS_FILE}" "${SUPERPOWERS_SKILLS_ENTRY}" <<'PY'
+    typeset stamp
+    stamp="$(date +%Y%m%d-%H%M%S)"
+    if ! output="$(python3 - "${SETTINGS_FILE}" "${SUPERPOWERS_SKILLS_ENTRY}" "${stamp}" <<'PY'
 import json
 import os
 import shutil
 import sys
-import time
+import tempfile
 
-path, entry = sys.argv[1], sys.argv[2]
+path, entry, stamp = sys.argv[1], sys.argv[2], sys.argv[3]
 data = {}
 
 if os.path.exists(path):
@@ -156,14 +158,38 @@ if entry in skills:
 
 backup = ""
 if os.path.exists(path):
-    backup = f"{path}.bak.{time.strftime('%Y%m%d-%H%M%S')}"
+    # 退避名の基本形は <path>.bak.YYYYMMDD-HHMMSS。同一秒に再実行して基本名が既に
+    # 存在する場合は、既存世代を上書きしないよう .1, .2, … と空いている名前まで
+    # 連番を増やす（launcher config 側の退避と同じ作法）。
+    base = f"{path}.bak.{stamp}"
+    backup = base
+    generation = 0
+    while os.path.exists(backup):
+        generation += 1
+        backup = f"{base}.{generation}"
     shutil.copyfile(path, backup)
 
 # 既存の項目はそのまま残し、skills にエントリを 1 つ足すだけにする。
 data["skills"] = [*skills, entry]
-os.makedirs(os.path.dirname(path), exist_ok=True)
-with open(path, "w", encoding="utf-8") as handle:
-    handle.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+directory = os.path.dirname(path)
+os.makedirs(directory, exist_ok=True)
+
+# ~/.pi は devcontainer.json でホストの ~/.pi を bind mount しているため、書き込みが
+# 途中で失敗するとホスト側の Pi 設定を壊す。保存先を直接 truncate せず、同じ
+# ディレクトリの一時ファイルへ書いてから os.replace で置き換えて、settings.json が
+# 更新前か更新後のどちらかしか観測されないようにする（add_pi_skills_setting.py と
+# 同じ方式）。
+fd, tmp_path = tempfile.mkstemp(dir=directory, prefix="settings.json.", suffix=".tmp")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    if os.path.exists(path):
+        shutil.copymode(path, tmp_path)
+    os.replace(tmp_path, path)
+except BaseException:
+    if os.path.exists(tmp_path):
+        os.unlink(tmp_path)
+    raise
 
 suffix = f" (退避: {os.path.basename(backup)})" if backup else ""
 print(f"{entry} を追加しました: {path}{suffix}")
