@@ -208,3 +208,27 @@ def test_profile_metadata_does_not_disturb_discovery_links(make_project: Project
     page = result.html("blog/author/alice.html")
     assert len(page.select('link[rel="canonical"]')) == 1
     assert len(page.select('link[type="application/atom+xml"]')) == 2
+
+
+def test_parallel_build_publishes_one_profile_page_document(make_project: ProjectFactory) -> None:
+    result = make_project(files=PROFILE_FILES, config=PROFILE_CONFIG).build(parallel=4)
+
+    page = result.html("blog/author/alice.html")
+    assert profile_document(page)["@type"] == "ProfilePage"
+    assert open_graph_values(page, "og:type") == ["profile"]
+
+
+def test_incremental_rebuild_keeps_the_profile_metadata_stable(make_project: ProjectFactory) -> None:
+    """A profile whose About body changed must keep byte-identical metadata.
+
+    The projector reads only the template context, so a rebuild cannot pick up stale or
+    duplicated values — this pins that down rather than assuming it.
+    """
+    project = make_project(files=PROFILE_FILES, config=PROFILE_CONFIG)
+    first = profile_document(project.build().html("blog/author/alice.html"))
+
+    project.write("authors/alice.md", "# About Alice\n\nUpdated about body.\n")
+    page = project.build(reuse_environment=True).html("blog/author/alice.html")
+
+    assert "Updated about body." in page
+    assert profile_document(page) == first
