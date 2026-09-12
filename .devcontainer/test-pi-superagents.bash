@@ -102,9 +102,123 @@ test_missing_bwrap_fails_closed() {
     assert_contains "$out" "bwrap" "must name bwrap"
 }
 
+CONFIG_DIR="${REPO_ROOT}/.devcontainer/pi-superagents"
+PI_MODELS="${REPO_ROOT}/.devcontainer/pi-models.json"
+
+# <launcher> <tier> の model 文字列を取り出す。
+tier_model() {
+    python3 -c '
+import json, sys
+data = json.load(open(sys.argv[1]))
+print(data["superagents"]["modelTiers"][sys.argv[2]]["model"])
+' "${CONFIG_DIR}/$1.json" "$2"
+}
+
+tier_thinking() {
+    python3 -c '
+import json, sys
+data = json.load(open(sys.argv[1]))
+print(data["superagents"]["modelTiers"][sys.argv[2]]["thinking"])
+' "${CONFIG_DIR}/$1.json" "$2"
+}
+
+test_tier_tables() {
+    local launcher tier expected
+    # Issue #272 の表。launcher:cheap:balanced:max
+    local -a rows=(
+        "pigo:opencode-go/muse-spark-1.3-contributor:opencode-go/muse-spark-1.3-contributor:opencode-go/deepseek-v4.1-flash"
+        "pigod:opencode-go/muse-spark-1.3-contributor:opencode-go/deepseek-v4.1-flash:opencode-go/deepseek-v4.1-flash"
+        "piccg:commandcode/meta/muse-spark-1.3-contributor:commandcode/meta/muse-spark-1.3-contributor:commandcode/deepseek/deepseek-v4.1-flash"
+        "piccd:commandcode/meta/muse-spark-1.3-contributor:commandcode/deepseek/deepseek-v4.1-flash:commandcode/deepseek/deepseek-v4.1-flash"
+    )
+    local row
+    for row in "${rows[@]}"; do
+        IFS=: read -r launcher cheap balanced max <<< "$row"
+        [ -f "${CONFIG_DIR}/${launcher}.json" ] || fail "${launcher}.json missing"
+        assert_eq "$(tier_model "$launcher" cheap)" "$cheap" "${launcher} cheap"
+        assert_eq "$(tier_model "$launcher" balanced)" "$balanced" "${launcher} balanced"
+        assert_eq "$(tier_model "$launcher" max)" "$max" "${launcher} max"
+        for tier in cheap balanced max; do
+            assert_eq "$(tier_thinking "$launcher" "$tier")" "max" "${launcher} ${tier} thinking"
+        done
+    done
+}
+
+test_commandcode_models_are_defined_in_pi_models() {
+    # commandcode は Pi の built-in provider ではないので、models.json に
+    # 定義が無いモデルを tier に置くと子 Pi が起動時に解決できない。
+    python3 -c '
+import json, sys
+
+models = json.load(open(sys.argv[1]))
+defined = {
+    entry["id"]
+    for entry in models["providers"]["commandcode"]["models"]
+}
+missing = []
+for launcher in ("piccg", "piccd"):
+    cfg = json.load(open(f"{sys.argv[2]}/{launcher}.json"))
+    for tier, spec in cfg["superagents"]["modelTiers"].items():
+        model = spec["model"]
+        provider, _, model_id = model.partition("/")
+        if provider != "commandcode":
+            missing.append(f"{launcher}.{tier}: {model} is not a commandcode model")
+        elif model_id not in defined:
+            missing.append(f"{launcher}.{tier}: {model_id} not in pi-models.json")
+if missing:
+    print("\n".join(missing))
+    sys.exit(1)
+' "$PI_MODELS" "$CONFIG_DIR" || fail "commandcode tier models are not defined in pi-models.json"
+}
+
+test_opencode_go_tiers_use_opencode_go() {
+    local launcher tier model
+    for launcher in pigo pigod; do
+        for tier in cheap balanced max; do
+            model="$(tier_model "$launcher" "$tier")"
+            case "$model" in
+                opencode-go/*) ;;
+                *) fail "${launcher}.${tier} must use opencode-go: ${model}" ;;
+            esac
+        done
+    done
+}
+
+test_no_deepinfra_and_no_secrets() {
+    local f
+    for f in "${CONFIG_DIR}"/*.json; do
+        if grep -qi "deepinfra" "$f"; then
+            fail "$f must not reference DeepInfra"
+        fi
+        if grep -qiE "api[_-]?key|token|\\\$[A-Z_]*KEY" "$f"; then
+            fail "$f must not contain credentials"
+        fi
+    done
+}
+
+test_configs_are_minimal_partial_configs() {
+    # modelTiers だけを持つ部分 config にする。他のキーは bundled defaults から
+    # deep-merge されるため、書くと更新に追従できなくなる。
+    local f
+    for f in "${CONFIG_DIR}"/*.json; do
+        python3 -c '
+import json, sys
+data = json.load(open(sys.argv[1]))
+assert list(data) == ["superagents"], list(data)
+assert list(data["superagents"]) == ["modelTiers"], list(data["superagents"])
+assert sorted(data["superagents"]["modelTiers"]) == ["balanced", "cheap", "max"]
+' "$f" || fail "$f must contain only superagents.modelTiers with cheap/balanced/max"
+    done
+}
+
 test_helper_exists
 test_dry_run_emits_bwrap_command
 test_bind_target_ignores_pi_coding_agent_dir
 test_missing_config_fails_closed
 test_missing_bwrap_fails_closed
-printf 'OK test-pi-superagents (task1)\n'
+test_tier_tables
+test_commandcode_models_are_defined_in_pi_models
+test_opencode_go_tiers_use_opencode_go
+test_no_deepinfra_and_no_secrets
+test_configs_are_minimal_partial_configs
+printf 'OK test-pi-superagents (task2)\n'
