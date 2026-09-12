@@ -17,6 +17,8 @@ from maatlog.views import (
 
 PAGE_URL = "https://example.test/docs/posts/hello.html"
 
+HOSTILE = "Quote \" apostrophe ' backslash \\ <b> & </script> 日本語   \nnewline"
+
 
 def make_post(**overrides: Any) -> PostView:
     """A minimal internal post; every field a test cares about is overridable."""
@@ -264,6 +266,35 @@ def summary(slug: str, name: str, profile_url: str) -> AuthorSummaryView:
         links=(),
         profile_url=profile_url,
     )
+
+
+def test_hostile_text_survives_json_ld_round_trip() -> None:
+    post = make_post(title=HOSTILE, excerpt=HOSTILE, authors=("alice",))
+    context = make_context(post, author_summaries=(summary("alice", HOSTILE, ""),))
+    view = project_post_metadata(context, page_url=PAGE_URL)
+
+    assert view.json_ld is not None
+    for unsafe in ("<", ">", "&", "\u2028", "\u2029"):
+        assert unsafe not in view.json_ld
+    assert "</script>" not in view.json_ld
+    document = json_ld(view)
+    assert document["headline"] == HOSTILE
+    assert document["description"] == HOSTILE
+    assert document["author"] == [{"@type": "Person", "name": HOSTILE}]
+    assert ("og:title", HOSTILE) in open_graph(view)
+
+
+def test_non_http_urls_never_reach_the_output() -> None:
+    post = make_post(
+        canonical_url="javascript:alert(1)",
+        image_url="data:image/png;base64,AAAA",
+        authors=("alice",),
+    )
+    context = make_context(post, author_summaries=(summary("alice", "Alice", "mailto:alice@example.test"),))
+    view = project_post_metadata(context, page_url=None)
+
+    assert [name for name, _ in open_graph(view) if name in {"og:url", "og:image"}] == []
+    assert json_ld(view).get("author") == [{"@type": "Person", "name": "Alice"}]
 
 
 def test_every_author_becomes_its_own_person_in_source_order() -> None:
