@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import cast
 
 import pytest
@@ -32,6 +33,16 @@ POST_CONFIG = {
     "maatlog_author_profiles": {"alice": {"about_docname": "authors/alice"}},
 }
 
+#: An explicit canonical, kept fragment-free: ``maatlog-canonical-url`` validation rejects
+#: fragments (a canonical pointing into the document is meaningless), so only host+query is
+#: buildable. The controller has recorded the fragment rejection as a separate Ruling.
+CANONICAL_URL = "https://example.test/canonical.html?utm=1"
+
+#: An author display name is config-supplied (``maatlog_authors``), never RST-parsed, so a
+#: U+2028/U+2029 can reach ``author[].name`` in the JSON-LD and must be script-escaped there.
+#: The separators are embedded mid-name because :func:`~.post._text` strips edge whitespace.
+AUTHOR_SEPARATORS = "Bo\u2028b B\u2029rown"
+
 #: Image-bearing posts on top of the shared ``POST_FILES`` tree.
 IMAGE_FILES: dict[str, str | bytes] = {
     **POST_FILES,
@@ -39,7 +50,9 @@ IMAGE_FILES: dict[str, str | bytes] = {
         ":maatlog-post: true\n:maatlog-slug: with-image\n:maatlog-published-at: 2026-09-03T12:00:00Z\n"
         ":maatlog-excerpt: An image excerpt.\n"
         ":maatlog-image: images/cover.png\n\n"
-        "Image Post\n==========\n\nBody.\n"
+        "Image Post\n==========\n\n"
+        ".. maatlog:maattop:: images/hero.png\n"
+        "   :alt: A beautiful landscape\n\nBody.\n"
     ),
     "posts/maattop.rst": (
         ":maatlog-post: true\n:maatlog-slug: maattop\n:maatlog-published-at: 2026-09-04T12:00:00Z\n"
@@ -100,15 +113,17 @@ def test_explicit_canonical_drives_the_shared_url(make_project: ProjectFactory) 
     assert isinstance(source, str)
     files["posts/internal.rst"] = source.replace(
         ":maatlog-slug: internal\n",
-        ":maatlog-slug: internal\n:maatlog-canonical-url: https://example.test/canonical.html?utm=1\n",
+        f":maatlog-slug: internal\n:maatlog-canonical-url: {CANONICAL_URL}\n",
     )
     result = make_project(files=files, config=POST_CONFIG, source_date_epoch="1789171200").build()
     page = result.html("posts/internal.html")
 
-    assert open_graph_values(page, "og:url") == ["https://example.test/canonical.html?utm=1"]
-    assert page.select('link[rel="canonical"]') == [
-        {"rel": "canonical", "href": "https://example.test/canonical.html?utm=1"}
-    ]
+    assert open_graph_values(page, "og:url") == [CANONICAL_URL]
+    assert page.select('link[rel="canonical"]') == [{"rel": "canonical", "href": CANONICAL_URL}]
+    documents = json_ld_objects(page)
+    assert len(documents) == 1
+    assert isinstance(documents[0], dict)
+    assert documents[0]["url"] == CANONICAL_URL
 
 
 def test_external_post_is_not_presented_as_a_blog_posting(make_project: ProjectFactory) -> None:
@@ -121,6 +136,13 @@ def test_external_post_is_not_presented_as_a_blog_posting(make_project: ProjectF
     assert json_ld_objects(page) == []
     assert page.select('link[rel="canonical"]') == [
         {"rel": "canonical", "href": "https://example.test/docs/posts/external.html"}
+    ]
+    # Being external must not strip the local feed discovery links: the post still indexes
+    # the blog and its publication month (it has no tags/categories of its own to thread).
+    atom = [link["href"] for link in page.select('link[type="application/atom+xml"]')]
+    assert atom == [
+        "https://example.test/docs/blog/atom.xml",
+        "https://example.test/docs/blog/month/2026-09/atom.xml",
     ]
 
 
@@ -163,23 +185,25 @@ def test_incremental_and_parallel_builds_do_not_duplicate_metadata(make_project:
     assert len(json_ld_objects(parallel)) == 1
 
 
-def test_representative_image_is_absolutized_and_maattop_supplies_alt(
-    make_project: ProjectFactory,
+@pytest.mark.parametrize(("builder", "suffix"), [("html", ".html"), ("dirhtml", "/index.html")])
+def test_representative_image_wins_over_maattop_and_both_are_absolutized(
+    make_project: ProjectFactory, builder: str, suffix: str
 ) -> None:
-    result = make_project(files=IMAGE_FILES, config=POST_CONFIG, source_date_epoch="1789171200").build()
+    result = make_project(
+        files=IMAGE_FILES, config=POST_CONFIG, builder=builder, source_date_epoch="1789171200"
+    ).build()
 
-    def shared_image(page: HtmlPage, *, alt: list[str]) -> None:
+    def asserts_image(page: HtmlPage, *, basename: str, alt: list[str]) -> None:
         og_image = open_graph_values(page, "og:image")
-        assert len(og_image) == 1
-        assert og_image[0].endswith(".png")
-        assert og_image[0].startswith("https://example.test/docs/")
-        assert "_images/" in og_image[0]
+        assert og_image == [f"https://example.test/docs/_images/{basename}"]
         assert open_graph_values(page, "og:image:alt") == alt
         assert twitter_values(page, "twitter:card") == ["summary_large_image"]
 
-    # A representative image is shared absolutely, without an alt; maattop supplies its :alt:.
-    shared_image(result.html("posts/with-image.html"), alt=[])
-    shared_image(result.html("posts/maattop.html"), alt=["A beautiful landscape"])
+    # A post carrying BOTH a representative image and a maattop hero: the representative
+    # image must win, and (having no alt field) must emit no og:image:alt.
+    asserts_image(result.html(f"posts/with-image{suffix}"), basename="cover.png", alt=[])
+    # With only a maattop hero, the hero is shared absolutely and reuses its :alt:.
+    asserts_image(result.html(f"posts/maattop{suffix}"), basename="hero.png", alt=["A beautiful landscape"])
 
 
 def test_hostile_values_cannot_escape_the_json_ld_script(make_project: ProjectFactory) -> None:
@@ -199,3 +223,32 @@ def test_hostile_values_cannot_escape_the_json_ld_script(make_project: ProjectFa
     assert isinstance(documents[0], dict)
     assert documents[0]["headline"] == HOSTILE_TITLE
     assert documents[0]["description"] == HOSTILE_EXCERPT
+
+
+def test_unicode_separator_in_author_name_stays_escaped_in_json_ld(
+    make_project: ProjectFactory,
+) -> None:
+    """A config-supplied author display name reaches the JSON-LD head unmodified.
+
+    Unlike an RST title/excerpt, ``maatlog_authors`` values are never RST-parsed, so a
+    U+2028/U+2029 in a display name flows straight into ``author[].name`` and must be
+    script-escaped there. (The visible byline renders the raw name elsewhere on the page,
+    so the escape is asserted scoped to the JSON-LD script body.)
+    """
+    config = {**POST_CONFIG, "maatlog_authors": {"alice": "Alice Anderson", "bob": AUTHOR_SEPARATORS}}
+    result = make_project(files=POST_FILES, config=config, source_date_epoch="1789171200").build()
+    page = result.html("posts/internal.html")
+
+    documents = json_ld_objects(page)
+    assert len(documents) == 1
+    assert isinstance(documents[0], dict)
+    authors = cast(list[dict[str, object]], documents[0]["author"])
+    assert [person["name"] for person in authors][1] == AUTHOR_SEPARATORS
+
+    block = re.search(r'<script type="application/ld\+json">(.*?)</script>', page.text, re.DOTALL)
+    assert block is not None
+    body = block.group(1)
+    assert " " not in body
+    assert " " not in body
+    assert "\\u2028" in body
+    assert "\\u2029" in body
