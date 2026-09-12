@@ -300,19 +300,43 @@ zsh scripts/setup_pi_superagents.zsh
 
 #### Superpowers スキルの探索パス
 
-pi-superagents のスキル探索は、Pi の `loadSkills` に `includeDefaults: false` と独自の探索パス（`{cwd}/.pi/skills`、`{cwd}/.agents/skills`、`~/.pi/agent/skills`、`~/.agents/skills`、node_modules 配下の Pi パッケージ）だけを渡す。この探索には git パッケージが含まれないため、`git:github.com/obra/superpowers` として導入した Superpowers のスキルを解決できない。その状態では `/sp-implement` や `/sp-plan` が次のエラーで停止する。
+pi-superagents のスキル探索は、Pi の `loadSkills` に `includeDefaults: false` と独自の探索パス（`{cwd}/.pi/skills`、`{cwd}/.agents/skills`、`~/.pi/agent/skills`、`~/.agents/skills`、`~/.pi/agent/settings.json` の `skills`、node_modules 配下の Pi パッケージ）だけを渡す。この探索に git パッケージは含まれないため、`git:github.com/obra/superpowers` として導入した Superpowers のスキル（`~/.pi/agent/git/github.com/obra/superpowers/skills`）を解決できない。
+
+その状態では `/sp-implement` / `/sp-plan` / `/sp-brainstorm` がタスクを開始せず、次のエラーで停止する。
 
 ```text
 Error: Superpowers entry skill could not be resolved: using-superpowers
 ```
 
-Pi のユーザー設定の `skills` エントリは同じ探索対象に含まれるので、`scripts/setup_pi_superagents.zsh` が次を `~/.pi/agent/settings.json` へ追加する（既存の項目は保持し、無いときだけ追加する）。
+エラーが紛らわしいのは、コマンド自体は登録されて補完候補にも出る点と、起動時のスキル一覧には `using-superpowers` が表示される点である（前者はエントリポイントの frontmatter 由来、後者は Superpowers の拡張が読み込むため）。`/sp-settings` と `/subagents-status` はスキル解決に依存しないので正常に開き、`subagent` ツールによる role（`sp-recon` など）の直接実行も動く。
+
+##### 回避策
+
+Pi のユーザー設定の `skills` エントリは同じ探索対象に含まれるので、そこに Superpowers の skills ディレクトリを登録する。`scripts/setup_pi_superagents.zsh` が冪等に追加する（既存の項目は保持し、エントリが無いときだけ追加する。JSON が壊れているときは警告して続行する）。`install_beforehand.bash` は rebuild 時にこのスクリプトを呼ぶため、環境を作り直しても再適用される。
 
 ```json
 { "skills": ["git/github.com/obra/superpowers/skills"] }
 ```
 
-upstream が git パッケージのスキルを探索するようになったら、この手順は不要になる。
+手動で適用する場合は、リポジトリのルートで次を実行する（何度実行しても安全）。
+
+```bash
+zsh scripts/setup_pi_superagents.zsh
+```
+
+`~/.pi/agent/settings.json` を直接編集する場合は、`skills` 配列に `git/github.com/obra/superpowers/skills` を 1 つ足すだけでよい。既存の項目（`packages`、`theme` など）は消さないこと。
+
+##### 確認方法
+
+1. エントリが入っているかを確認する。
+
+   ```bash
+   zsh scripts/setup_pi_superagents.zsh   # 「skills: 変更なし: ...」と出れば適用済み
+   ```
+
+2. ランチャー（`pigo` など）を起動し、`/sp-implement <小さなタスク>` を実行してタスクが開始されることを確認する。`/sp-plan` なら `writing-plans` が解決される。
+
+upstream が git パッケージのスキルを探索するようになったら、この手順（`settings.json` のエントリと setup スクリプトの該当処理）は不要になる。
 
 ヘッドレスな回帰テストは次で実行する。
 
