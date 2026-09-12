@@ -55,6 +55,13 @@ test_dry_run_emits_bwrap_command() {
     assert_contains "$out" "--die-with-parent" "die-with-parent option"
     assert_contains "$out" "${home}/.pi/agent/extensions/subagent.d/pigo" "bind source"
     assert_contains "$out" "${home}/.pi/agent/extensions/subagent" "bind target"
+    # bind 元・重ね先を位置で固定する。これらは argv 配列の 7 番目 (src) と
+    # 8 番目 (dst) に並ぶ。部分一致だけでは重ね先が bind 元の部分文字列に
+    # なるため、SRC/DEST が逆でも通ってしまう。
+    assert_eq "$(printf '%s\n' "$out" | sed -n 7p)" \
+        "${home}/.pi/agent/extensions/subagent.d/pigo" "bind src must be argv[7]"
+    assert_eq "$(printf '%s\n' "$out" | sed -n 8p)" \
+        "${home}/.pi/agent/extensions/subagent" "bind dst must be argv[8]"
     assert_contains "$out" "pi" "pi command"
     assert_contains "$out" "--provider" "passthrough of pi args"
     assert_contains "$out" "muse-spark-1.3-contributor" "passthrough of pi args"
@@ -69,6 +76,9 @@ test_bind_target_ignores_pi_coding_agent_dir() {
         HOME="$home" PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
         "${ZSH_BIN}" -c "source '${HELPER}'; pi_superagents_exec pigo")"
     assert_contains "$out" "${home}/.pi/agent/extensions/subagent" "bind target must follow HOME"
+    # 重ね先 (argv[8]) を HOME 基準の共有ディレクトリに位置で固定する。
+    assert_eq "$(printf '%s\n' "$out" | sed -n 8p)" \
+        "${home}/.pi/agent/extensions/subagent" "bind dst must equal HOME-based shared dir"
     case "$out" in
         *"${TEST_ROOT}/elsewhere"*) fail "bind target must not follow PI_CODING_AGENT_DIR" ;;
     esac
@@ -286,6 +296,9 @@ test_launchers_wrap_pi_with_their_own_config() {
         assert_eq "$(printf '%s\n' "$out" | sed -n 1p)" "bwrap" "${launcher} argv[0]"
         assert_contains "$out" "${home}/.pi/agent/extensions/subagent.d/${launcher}" \
             "${launcher} bind source"
+        # 重ね先 (argv[8]) を固定。部分一致だと bind 元の部分文字列に化けて通るため。
+        assert_eq "$(printf '%s\n' "$out" | sed -n 8p)" \
+            "${home}/.pi/agent/extensions/subagent" "${launcher} bind dst"
     done
 }
 
@@ -533,7 +546,11 @@ test_setup_opencode_go_completion_mentions_bwrap_and_subagent_d() {
     mkdir -p "$home"
     out="$(run_opencode_setup "$home")"
     assert_contains "$out" "bwrap" "opencode-go completion must explain the bwrap wrapper"
-    assert_contains "$out" "subagent.d" "opencode-go completion must name subagent.d"
+    # 部分一致の "subagent.d" ではなく、tier config の完全パスを要求する。
+    for l in pigo pigod; do
+        assert_contains "$out" "~/.pi/agent/extensions/subagent.d/${l}/config.json" \
+            "opencode-go completion must name the exact ${l} config path"
+    done
 }
 
 test_setup_commandcode_goat_completion_mentions_bwrap_and_subagent_d() {
@@ -543,7 +560,11 @@ test_setup_commandcode_goat_completion_mentions_bwrap_and_subagent_d() {
     mkdir -p "$home"
     out="$(run_commandcode_setup "$home")"
     assert_contains "$out" "bwrap" "commandcode-goat completion must explain the bwrap wrapper"
-    assert_contains "$out" "subagent.d" "commandcode-goat completion must name subagent.d"
+    # 部分一致の "subagent.d" ではなく、tier config の完全パスを要求する。
+    for l in piccg piccd; do
+        assert_contains "$out" "~/.pi/agent/extensions/subagent.d/${l}/config.json" \
+            "commandcode-goat completion must name the exact ${l} config path"
+    done
 }
 
 INSTALL_SCRIPT="${REPO_ROOT}/.devcontainer/install_beforehand.bash"
