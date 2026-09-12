@@ -9,10 +9,10 @@ MaatLog のテーマは Sphinx の HTML テーマに小さなインターフェ�
 API バージョン
 --------------
 
-Theme API の現在のバージョンは **1.21** です。
+Theme API の現在のバージョンは **1.22** です。
 ``api = "1.0"`` を宣言する ``inherits-base`` のテーマは
 引き続き受理されます。
-``standalone`` のテーマは ``api = "1.21"`` を宣言し、
+``standalone`` のテーマは ``api = "1.22"`` を宣言し、
 1.12 追加分と 1.16 追加分の必須テンプレートを自前で同梱する必要があります
 （詳細は下記「1.11 から 1.12 で追加された仕様」と
 「1.15 から 1.16 で追加された仕様」を参照してください）。
@@ -23,6 +23,7 @@ Theme API の現在のバージョンは **1.21** です。
 1.19 も任意仕様だけを足すため、必須セットは 1.16 のままです
 1.20 も任意仕様だけを足すため、必須セットは 1.16 のままです
 1.21 も任意仕様だけを足すため、必須セットは 1.16 のままです
+1.22 も任意仕様だけを足すため、必須セットは 1.16 のままです
 
 開発が安定するまでの間、Theme API の更新は下位互換しない破壊的変更です。
 新しいコアは、以前の ``api`` を宣言するテーマを受理し続けることを約束しません。
@@ -35,7 +36,7 @@ Theme API の現在のバージョンは **1.21** です。
 コアはメジャー ``1`` を実装するテーマを受け入れます。
 テーマがコアの提供するマイナー
 より高いバージョンを要求する場合、検証は失敗します。
-現在の 1.21 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 / 1.11 / 1.12 / 1.13 / 1.14 / 1.15 / 1.16 / 1.17 / 1.18 / 1.19 / 1.20 テーマを受理しますが、次の Theme API 更新が
+現在の 1.22 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 / 1.11 / 1.12 / 1.13 / 1.14 / 1.15 / 1.16 / 1.17 / 1.18 / 1.19 / 1.20 / 1.21 テーマを受理しますが、次の Theme API 更新が
 同じ約束を引き継ぐとは限りません
 
 1.0 から 1.1 で追加された任意の仕様:
@@ -459,12 +460,40 @@ hover でしか permalink を開きません。
 * ``table.docutils`` の ``display: block`` による自己スクロールをやめ、
   横スクロールは ``.maatlog-table-wrapper`` が担います
 
+1.21 から 1.22 で追加された任意の仕様:
+
+* **任意キー** — ``maatlog.metadata`` （``SocialMetadataView``）。
+  キーはすべての HTML ページで常に存在し、projector が値を出さないときは
+  ``open_graph`` / ``twitter`` が空タプル、 ``json_ld`` が ``None`` になります
+* **表示モデル** — Open Graph の ``OpenGraphPropertyView`` は ``property`` と
+  ``content``、X（Twitter Card）の ``TwitterCardPropertyView`` は ``name`` と
+  ``content`` を持ちます。
+  ``open_graph`` / ``twitter`` は順序付きタプルで、同じプロパティの繰り返しを保持します。
+  OG は ``<meta property="...">``、X は ``<meta name="...">`` で描画します
+* **JSON-LD** — ``json_ld`` はコアが直列化した script-safe な JSON 文字列です。
+  テーマは ``<script type="application/ld+json">`` 内にそのまま出力し、
+  Jinja で JSON の意味構造を組み直したり、再直列化したりしてはいけません
+* **任意テンプレート** — ``maatlog/components/social-metadata.html``。
+  共通 partial がメタ属性をエスケープし、 ``json_ld`` を ``safe`` で出力します。
+  空の View からはメタタグも JSON-LD の script 要素も出力しません
+* **任意ブロック** — ``maatlog_social_metadata``。
+  ``maatlog-base`` の ``maatlog_head`` 内にあり、標準実装は共通 partial を include します。
+  必須ブロックと必須テンプレートは増えません
+
+``inherits-base`` テーマは base のブロックを継承して出力を自動で受け取ります。
+``maatlog_head`` を上書きする場合は ``super()`` などでこの出力を維持してください。
+``standalone`` テーマは共通 partial を描画するか、同じ View の契約に従って描画します
+
+#208 ではページ別 projector は空の View を返すままです。
+投稿は #209、プロフィールは #210、サイトは #211 が担当し、
+各ページの OG / X / JSON-LD の値を生成する責務を持ちます
+
 1.0 から 1.11 までの必須テンプレートと必須ブロックは変わっていませんでした。
 ``implementation = "inherits-base"`` のテーマは、宣言する API が ``"1.0"`` から
-``"1.21"`` のどれでも引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
+``"1.22"`` のどれでも引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
 1.12 追加分と 1.16 追加分の必須テンプレート／ブロックを取得するため）。
 1.16 で追加される必須ブロックはありません。
-``implementation = "standalone"`` のテーマは ``api = "1.21"`` を宣言し、
+``implementation = "standalone"`` のテーマは ``api = "1.22"`` を宣言し、
 1.12 追加分の必須テンプレートと必須ブロック、および 1.16 追加分の必須テンプレートを
 自前で持つ必要があります。
 ``"1.11"`` 以下のままでは ``template-missing`` / ``block-missing`` で、
@@ -502,9 +531,9 @@ hover でしか permalink を開きません。
 * ``maatlog-base`` — 仕様の実装（Sphinx の ``basic`` を継承）
 * ``maatlog-default`` — すぐに使えるテーマ（ ``maatlog-base`` を継承）
 
-公式テーマは ``api = "1.21"`` を宣言します。
+公式テーマは ``api = "1.22"`` を宣言します。
 ``maatlog-base`` は ``standalone``、 ``maatlog-default`` は ``inherits-base`` です。
-第三者の ``inherits-base`` テーマは ``"1.0"`` から ``"1.21"`` のどれでも検証を通ります。
+第三者の ``inherits-base`` テーマは ``"1.0"`` から ``"1.22"`` のどれでも検証を通ります。
 旧テーマは ``maatlog.posts`` と ``featured_count`` スライスを使い続けてよい。
 ``maatlog/home.html`` が無いときは ``maatlog.theme.home-template-missing`` を警告し、
 アーカイブルート 1 ページ目がトップを兼ねます。
@@ -684,6 +713,9 @@ Theme API 1.2 から、 ``maatlog/components/sidebar.html`` の出力はレイ�
   差し替えるテーマは、自身の
   テンプレートディレクトリに同名ファイルを置いてください
 
+* ``maatlog/components/social-metadata.html`` — ``maatlog.metadata`` の OG / X /
+  JSON-LD を head に描画する共通 partial（1.22 以降）
+
 必須の Jinja ブロック
 ---------------------
 
@@ -735,17 +767,20 @@ Theme API 1.2 から、 ``maatlog/components/sidebar.html`` の出力はレイ�
 
 * ``maatlog_home_intro`` — ホームでユーザ本文 ``{{ body }}`` を出します
 * ``maatlog_archive_filter`` — アーカイブの絞り込みツールバーを出します
+* ``maatlog_social_metadata`` — ``maatlog_head`` 内でソーシャルメタデータの
+  共通 partial を include します（1.22 以降）
 
 コンテキスト名前空間
 --------------------
 
 MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`` マッピングを受け取り
 ます。
-キーは常に存在し、使われない値は ``None`` または空のシーケンスになります
+キーは常に存在し、使われない値は ``None`` または空のシーケンスになります。
+``maatlog.metadata`` は値がなくても空の ``SocialMetadataView`` として存在します
 
 ::
 
-    maatlog.api_version   # "1.21"
+    maatlog.api_version   # "1.22"
     maatlog.version       # MaatLog ディストリビューションのバージョン（例 "0.1.0"）
     maatlog.page_kind     # "post" | "archive" | "home" | "normal" | "profile"
     maatlog.post          # PostView | None
@@ -760,6 +795,14 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
     maatlog.feeds         # tuple[FeedLinkView, ...]
     maatlog.taxonomies    # TaxonomyNavigationView
     maatlog.site          # SiteView
+    maatlog.metadata      # SocialMetadataView（常に存在）
+
+**SocialMetadataView** のフィールド: ``open_graph``
+（``tuple[OpenGraphPropertyView, ...]``）、 ``twitter``
+（``tuple[TwitterCardPropertyView, ...]``）、 ``json_ld`` （``str | None``）。
+OG / X のタプルは順序と重複を保持し、既定値は ``()`` です。
+``json_ld`` の既定値は ``None`` で、値がある場合は script-safe な JSON 文字列です。
+各 View の描画契約は上記「1.21 から 1.22 で追加された任意の仕様」を参照してください
 
 **SiteView** のフィールド: ``title``、 ``tagline``、 ``archive_url``、
 ``top_image_title_font``、 ``content_width``。

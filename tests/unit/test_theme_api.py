@@ -114,6 +114,22 @@ def test_core_theme_api_is_the_current_contract_version() -> None:
     assert CORE_THEME_API == ThemeApiVersion(major=1, minor=22)
 
 
+def test_theme_api_one_twenty_two_documents_social_metadata_contract() -> None:
+    documentation = (Path(__file__).resolve().parents[2] / "docs" / "theme-api.rst").read_text(encoding="utf-8")
+    section = documentation.partition("1.21 から 1.22 で追加された任意の仕様:")[2].partition(
+        "1.0 から 1.11 までの必須テンプレート"
+    )[0]
+    for token in (
+        "maatlog.metadata",
+        "SocialMetadataView",
+        "OpenGraphPropertyView",
+        "TwitterCardPropertyView",
+        "maatlog_social_metadata",
+        "maatlog/components/social-metadata.html",
+    ):
+        assert token in section
+
+
 def test_load_maatlog_section_reads_toml() -> None:
     section = load_maatlog_section(
         """
