@@ -48,6 +48,22 @@ def is_absolute_http_url(value: str) -> bool:
     return parts.scheme in {"http", "https"} and bool(parts.netloc)
 
 
+def resolve_crawler_url(value: str | None, *, page_url: str | None = None) -> str | None:
+    """Resolve a crawler-facing HTTP(S) URL, preserving query and fragment."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    candidate = value.strip()
+    if is_absolute_http_url(candidate):
+        return candidate
+    if page_url is None or not is_absolute_http_url(page_url):
+        return None
+    try:
+        candidate = urljoin(page_url, candidate)
+    except ValueError:
+        return None
+    return candidate if is_absolute_http_url(candidate) else None
+
+
 def is_relative_docname(value: object) -> bool:
     """Return True when *value* is a relative Sphinx document name.
 
