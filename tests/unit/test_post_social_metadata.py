@@ -10,6 +10,7 @@ from maatlog.views import (
     PostTaxonomiesView,
     PostView,
     SiteView,
+    TaxonomyLinkView,
 )
 
 PAGE_URL = "https://example.test/docs/posts/hello.html"
@@ -55,7 +56,7 @@ def open_graph(view: SocialMetadataView) -> list[tuple[str, str]]:
 
 
 def test_internal_post_emits_basic_open_graph() -> None:
-    view = project_post_metadata(make_context(make_post()), page_url=PAGE_URL)
+    view = project_post_metadata(make_context(make_post(published_at=None)), page_url=PAGE_URL)
 
     assert open_graph(view) == [
         ("og:type", "article"),
@@ -74,7 +75,7 @@ def test_explicit_canonical_wins_over_page_url() -> None:
 
 
 def test_missing_values_are_omitted_not_emptied() -> None:
-    post = make_post(canonical_url=None, excerpt="   ")
+    post = make_post(canonical_url=None, excerpt="   ", published_at=None)
     context = make_context(post, site=SiteView(title="", tagline=None, archive_url="blog.html"))
     view = project_post_metadata(context, page_url=None)
 
@@ -145,7 +146,7 @@ def test_twitter_card_mirrors_the_open_graph_text() -> None:
 
 
 def test_open_graph_image_properties_follow_the_description() -> None:
-    post = make_post(top_image_url="../_images/top.png", top_image_alt="A hero")
+    post = make_post(top_image_url="../_images/top.png", top_image_alt="A hero", published_at=None)
     view = project_post_metadata(make_context(post), page_url=PAGE_URL)
 
     assert [name for name, _ in open_graph(view)] == [
@@ -157,3 +158,39 @@ def test_open_graph_image_properties_follow_the_description() -> None:
         "og:image",
         "og:image:alt",
     ]
+
+
+def test_published_time_and_taxonomies_keep_source_order() -> None:
+    post = make_post(
+        tags=("sphinx", "python"),
+        categories=("engineering",),
+        taxonomies=PostTaxonomiesView(
+            tags=(
+                TaxonomyLinkView(id="sphinx", label="Sphinx", url="blog/tag/sphinx.html"),
+                TaxonomyLinkView(id="python", label="Python", url="blog/tag/python.html"),
+            ),
+            categories=(TaxonomyLinkView(id="engineering", label="Engineering", url="blog/category/eng.html"),),
+            authors=(),
+        ),
+    )
+    view = project_post_metadata(make_context(post), page_url=PAGE_URL)
+
+    assert [(name, content) for name, content in open_graph(view) if name.startswith("article:")] == [
+        ("article:published_time", "2026-09-01T12:00:00+00:00"),
+        ("article:tag", "Sphinx"),
+        ("article:tag", "Python"),
+        ("article:section", "Engineering"),
+    ]
+
+
+def test_taxonomy_ids_are_used_when_labels_are_unresolved() -> None:
+    post = make_post(tags=("sphinx", "python"), taxonomies=PostTaxonomiesView.empty())
+    view = project_post_metadata(make_context(post), page_url=PAGE_URL)
+
+    assert [content for name, content in open_graph(view) if name == "article:tag"] == ["sphinx", "python"]
+
+
+def test_draft_post_omits_published_time() -> None:
+    view = project_post_metadata(make_context(make_post(published_at=None)), page_url=PAGE_URL)
+
+    assert [name for name, _ in open_graph(view) if name == "article:published_time"] == []

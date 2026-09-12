@@ -9,7 +9,7 @@ from ..urls import resolve_crawler_url
 from .views import OpenGraphPropertyView, SocialMetadataView, TwitterCardPropertyView
 
 if TYPE_CHECKING:
-    from maatlog.views import MaatlogTemplateContext, PostView
+    from maatlog.views import MaatlogTemplateContext, PostView, TaxonomyLinkView
 
 
 def project_post_metadata(
@@ -23,18 +23,20 @@ def project_post_metadata(
     title = _text(post.title)
     description = _text(post.excerpt)
     image = _social_image(post, page_url=page_url)
+    candidates: tuple[tuple[str, str | None], ...] = (
+        ("og:type", "article"),
+        ("og:title", title),
+        ("og:site_name", _text(context.site.title)),
+        ("og:url", _internal_url(post, page_url)),
+        ("og:description", description),
+        ("og:image", None if image is None else image.url),
+        ("og:image:alt", None if image is None else image.alt),
+        ("article:published_time", _published(post)),
+        *(("article:tag", tag) for tag in _labels(post.taxonomies.tags, post.tags)),
+        *(("article:section", section) for section in _labels(post.taxonomies.categories, post.categories)),
+    )
     return SocialMetadataView(
-        open_graph=_open_graph(
-            (
-                ("og:type", "article"),
-                ("og:title", title),
-                ("og:site_name", _text(context.site.title)),
-                ("og:url", _internal_url(post, page_url)),
-                ("og:description", description),
-                ("og:image", None if image is None else image.url),
-                ("og:image:alt", None if image is None else image.alt),
-            )
-        ),
+        open_graph=_open_graph(candidates),
         twitter=_twitter(title=title, description=description, image=image),
     )
 
@@ -110,6 +112,22 @@ def _internal_url(post: PostView, page_url: str | None) -> str | None:
         if resolved is not None:
             return resolved
     return None
+
+
+def _published(post: PostView) -> str | None:
+    """ISO 8601 publication time. ``parse_datetime`` guarantees it is timezone-aware."""
+    return None if post.published_at is None else post.published_at.isoformat()
+
+
+def _labels(links: tuple[TaxonomyLinkView, ...], ids: tuple[str, ...]) -> tuple[str, ...]:
+    """Display labels for one taxonomy axis, falling back to the ids.
+
+    ``PostTaxonomyLinker.for_post`` yields one link per id in source order, so a length
+    mismatch only happens when the build has no taxonomy index and the view carries the
+    empty projection. The ids are what the page itself shows in that case.
+    """
+    values = ids if len(links) != len(ids) else tuple(link.label for link in links)
+    return tuple(text for text in (_text(value) for value in values) if text is not None)
 
 
 def _open_graph(items: tuple[tuple[str, str | None], ...]) -> tuple[OpenGraphPropertyView, ...]:
