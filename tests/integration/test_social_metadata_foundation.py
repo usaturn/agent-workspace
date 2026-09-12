@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from conftest import HtmlPage, ProjectFactory
 from jinja2 import Environment
-from social_metadata import assert_no_social_metadata
+from social_metadata import assert_no_crawler_urls, assert_no_duplicate_social_metadata, assert_no_social_metadata
 
 import maatlog.extension as extension
 from maatlog.social_metadata import SocialMetadataView
@@ -82,7 +82,9 @@ def test_rendered_head_preserves_discovery(make_project: ProjectFactory) -> None
         config=FOUNDATION_CONFIG,
         source_date_epoch="1789171200",
     ).build()
-    for relative in ("index.html", "post.html", "blog.html", "blog/author/alice.html"):
+    # index.html is the blog top and blog.html an archive: both carry site metadata from
+    # issue #211. post.html (#209) and the profile page (#210) stay empty until their lanes land.
+    for relative in ("post.html", "blog/author/alice.html"):
         assert_no_social_metadata(result.html(relative))
     post = result.html("post.html")
     assert len(post.select('link[rel="canonical"]')) == 1
@@ -170,7 +172,7 @@ def test_no_baseurl_omits_canonical_and_discovery(make_project: ProjectFactory, 
     ).build()
     for path in result.path("").rglob("*.html"):
         page = HtmlPage(path.read_text(encoding="utf-8"))
-        assert_no_social_metadata(page)
+        assert_no_crawler_urls(page)
         assert page.select('link[rel="canonical"]') == []
         assert page.select('link[type="application/atom+xml"]') == []
 
@@ -202,7 +204,7 @@ def test_parallel_build_preserves_head(make_project: ProjectFactory) -> None:
     ).build(parallel=4)
     for path in result.path("").rglob("*.html"):
         page = HtmlPage(path.read_text(encoding="utf-8"))
-        assert_no_social_metadata(page)
+        assert_no_duplicate_social_metadata(page)
         assert len(page.select('link[rel="canonical"]')) <= 1
         feeds = page.select('link[type="application/atom+xml"]')
         assert len(feeds) == len({feed["href"] for feed in feeds})

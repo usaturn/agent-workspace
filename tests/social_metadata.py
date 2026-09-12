@@ -2,6 +2,7 @@
 
 import json
 from html.parser import HTMLParser
+from typing import cast
 
 from conftest import HtmlPage
 
@@ -62,3 +63,77 @@ def assert_no_social_metadata(page: HtmlPage) -> None:
     assert 'property="og:' not in page.text
     assert 'name="twitter:' not in page.text
     assert json_ld_objects(page) == []
+
+
+#: Open Graph properties that legitimately repeat on one page. Every other property is
+#: single-valued, so a second occurrence means two code paths emitted the same head.
+_REPEATABLE_OPEN_GRAPH = frozenset({"article:tag", "article:section"})
+
+
+class MetaCollector(HTMLParser):
+    """Collect every Open Graph property and X Card name on a page, in document order."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.open_graph: list[str] = []
+        self.twitter: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag != "meta":
+            return
+        attributes = dict(attrs)
+        property_name = attributes.get("property")
+        if property_name is not None and property_name.startswith(("og:", "article:", "profile:")):
+            self.open_graph.append(property_name)
+        name = attributes.get("name")
+        if name is not None and name.startswith("twitter:"):
+            self.twitter.append(name)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # The shared partial writes ``<meta ... />``; HTMLParser routes those here only.
+        self.handle_starttag(tag, attrs)
+
+
+def assert_no_crawler_urls(page: HtmlPage) -> None:
+    """Fail if the page carries any crawler-facing absolute URL.
+
+    Used where the build has no ``html_baseurl``: no projector may invent an ``og:url``,
+    ``og:image`` or ``twitter:image``, and no JSON-LD object may carry a ``url`` or
+    ``image`` key at any depth. Unlike :func:`assert_no_social_metadata` this survives
+    every page lane emitting its own titles and descriptions, so it keeps stating what
+    #206 AC12 actually requires.
+    """
+    for property_name in ("og:url", "og:image"):
+        assert open_graph_values(page, property_name) == [], f"{property_name} without html_baseurl"
+    assert twitter_values(page, "twitter:image") == [], "twitter:image without html_baseurl"
+    for payload in json_ld_objects(page):
+        assert _url_or_image_keys(payload) == [], "JSON-LD carries a URL without html_baseurl"
+
+
+def _url_or_image_keys(value: object) -> list[str]:
+    found: list[str] = []
+    if isinstance(value, dict):
+        for key, item in cast("dict[str, object]", value).items():
+            if key in {"url", "image"}:
+                found.append(key)
+            found.extend(_url_or_image_keys(item))
+    elif isinstance(value, list):
+        for item in cast("list[object]", value):
+            found.extend(_url_or_image_keys(item))
+    return found
+
+
+def assert_no_duplicate_social_metadata(page: HtmlPage) -> None:
+    """Fail if one page emits the same metadata twice.
+
+    The head is assembled once by ``maatlog_head``; a duplicate means a template or an
+    incremental / parallel build path rendered it a second time. Repeatable Open Graph
+    properties are excluded, and at most one JSON-LD script may appear per page.
+    """
+    collector = MetaCollector()
+    collector.feed(page.text)
+    collector.close()
+    single_valued = [item for item in collector.open_graph if item not in _REPEATABLE_OPEN_GRAPH]
+    assert len(single_valued) == len(set(single_valued)), f"duplicate Open Graph property: {single_valued}"
+    assert len(collector.twitter) == len(set(collector.twitter)), f"duplicate X Card name: {collector.twitter}"
+    assert len(json_ld_objects(page)) <= 1, "more than one JSON-LD script"
