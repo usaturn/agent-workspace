@@ -316,3 +316,48 @@ def test_author_keys_sit_after_image_and_before_keywords() -> None:
         "author",
         "keywords",
     ]
+
+
+EXTERNAL_URL = "https://elsewhere.test/articles/hello"
+
+
+def make_external_post(**overrides: Any) -> PostView:
+    fields: dict[str, Any] = {"external_url": EXTERNAL_URL, "body_html": None}
+    fields.update(overrides)
+    return make_post(**fields)
+
+
+def test_external_post_is_a_website_summary_of_the_external_url() -> None:
+    post = make_external_post(tags=("sphinx",), categories=("engineering",))
+    view = project_post_metadata(make_context(post), page_url=PAGE_URL)
+
+    assert open_graph(view) == [
+        ("og:type", "website"),
+        ("og:title", "Hello World"),
+        ("og:site_name", "Example Blog"),
+        ("og:url", EXTERNAL_URL),
+        ("og:description", "An excerpt."),
+    ]
+    assert view.json_ld is None
+
+
+def test_external_post_keeps_the_same_card_and_image_rules() -> None:
+    post = make_external_post(top_image_url="../_images/top.png", top_image_alt="A hero")
+    view = project_post_metadata(make_context(post), page_url=PAGE_URL)
+
+    assert ("og:image", "https://example.test/docs/_images/top.png") in open_graph(view)
+    assert ("og:image:alt", "A hero") in open_graph(view)
+    assert twitter(view) == [
+        ("twitter:card", "summary_large_image"),
+        ("twitter:title", "Hello World"),
+        ("twitter:description", "An excerpt."),
+        ("twitter:image", "https://example.test/docs/_images/top.png"),
+        ("twitter:image:alt", "A hero"),
+    ]
+
+
+def test_external_post_never_falls_back_to_the_local_page_url() -> None:
+    post = make_external_post(external_url="not-a-url")
+    view = project_post_metadata(make_context(post), page_url=PAGE_URL)
+
+    assert [name for name, _ in open_graph(view) if name == "og:url"] == []

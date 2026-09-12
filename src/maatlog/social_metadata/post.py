@@ -24,9 +24,51 @@ def project_post_metadata(
     post = context.post
     if post is None:
         return SocialMetadataView()
+    image = _social_image(post, page_url=page_url)
+    if post.external_url is not None:
+        return _external_post_view(post, context, image)
+    return _internal_post_view(post, context, image, page_url=page_url)
+
+
+def _external_post_view(
+    post: PostView,
+    context: MaatlogTemplateContext,
+    image: _SocialImage | None,
+) -> SocialMetadataView:
+    """An external post is shared as a website summary, never as MaatLog's own article.
+
+    MaatLog does not host the body, so it emits no ``BlogPosting`` and no ``article:*``
+    property. The shared URL is the external one — the same role ``PostUrls.primary_url``
+    gives it — while the local canonical link keeps pointing at the local page.
+    """
     title = _text(post.title)
     description = _text(post.excerpt)
-    image = _social_image(post, page_url=page_url)
+    return SocialMetadataView(
+        open_graph=_open_graph(
+            (
+                ("og:type", "website"),
+                ("og:title", title),
+                ("og:site_name", _text(context.site.title)),
+                ("og:url", resolve_crawler_url(post.external_url)),
+                ("og:description", description),
+                ("og:image", None if image is None else image.url),
+                ("og:image:alt", None if image is None else image.alt),
+            )
+        ),
+        twitter=_twitter(title=title, description=description, image=image),
+    )
+
+
+def _internal_post_view(
+    post: PostView,
+    context: MaatlogTemplateContext,
+    image: _SocialImage | None,
+    *,
+    page_url: str | None,
+) -> SocialMetadataView:
+    """Project an internally hosted post as MaatLog's own article."""
+    title = _text(post.title)
+    description = _text(post.excerpt)
     url = _internal_url(post, page_url)
     published = _published(post)
     tags = _labels(post.taxonomies.tags, post.tags)
