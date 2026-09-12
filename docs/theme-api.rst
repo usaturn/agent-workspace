@@ -471,6 +471,8 @@ hover でしか permalink を開きません。
   ``open_graph`` / ``twitter`` は順序付きタプルで、同じプロパティの繰り返しを保持します。
   OG は ``<meta property="...">``、X は ``<meta name="...">`` で描画します
 * **JSON-LD** — ``json_ld`` はコアが直列化した script-safe な JSON 文字列です。
+  この値になれるのはコアの ``serialize_json_ld()`` が返した文字列だけです。
+  別の経路で直列化した文字列は ``SocialMetadataView`` が ``ValueError`` で拒否します。
   テーマは ``<script type="application/ld+json">`` 内にそのまま出力し、
   Jinja で JSON の意味構造を組み直したり、再直列化したりしてはいけません
 * **任意テンプレート** — ``maatlog/components/social-metadata.html``。
@@ -481,12 +483,33 @@ hover でしか permalink を開きません。
   必須ブロックと必須テンプレートは増えません
 
 ``inherits-base`` テーマは base のブロックを継承して出力を自動で受け取ります。
-``maatlog_head`` を上書きする場合は ``super()`` などでこの出力を維持してください。
-``standalone`` テーマは共通 partial を描画するか、同じ View の契約に従って描画します
+``maatlog_head`` を上書きする場合は、その中で ``{{ super() }}`` を呼んでこの出力を維持してください。
+``extrahead`` を上書きして ``maatlog_head`` をその中に入れ子にすると出力が二重になります。
+``maatlog_head`` を ``super()`` なしで置き換えると、入れ子の ``maatlog_social_metadata`` ごと消えるため、ソーシャルメタデータの出力も失われます。
+どちらも下記「1.21 から 1.22 で変わった仕様」を参照してください。
+``standalone`` テーマは共通 partial を描画するか、同じ View の仕様どおりに描画します
 
 #208 ではページ別 projector は空の View を返すままです。
 投稿は #209、プロフィールは #210、サイトは #211 が担当し、
 各ページの OG / X / JSON-LD の値を生成する責務を持ちます
+
+1.21 から 1.22 で変わった仕様:
+
+* ``maatlog_head`` は ``maatlog-base`` の ``layout.html`` が定義し、所有します。
+  1.21 まで ``maatlog/post.html`` などのページテンプレートが持っていた定義は削除されました
+* ``maatlog_head`` の責務にソーシャルメタデータの出力が加わりました。
+  必須ブロックと必須テンプレートのセットは変わりません
+* ``inherits-base`` テーマが ``extrahead`` を上書きし、その中に ``maatlog_head`` を入れ子にしている場合は、その ``extrahead`` の上書きを削除してください。
+  残したままでは ``maatlog_head`` が二重に描画され、canonical URL と Atom のフィードディスカバリリンクが重複します。
+  ``{{ super() }}`` が親の ``extrahead`` を描画するとき、その中の ``maatlog_head`` は最も派生したテーマの上書きに解決されるためです
+* 1.22 で head に要素を足すときは、 ``extrahead`` で包まずに ``maatlog_head`` を直接上書きします ::
+
+      {%- extends "maatlog-base/layout.html" -%}
+
+      {%- block maatlog_head -%}
+      {{ super() }}
+      <meta name="theme-extra" content="..." />
+      {%- endblock maatlog_head -%}
 
 1.0 から 1.11 までの必須テンプレートと必須ブロックは変わっていませんでした。
 ``implementation = "inherits-base"`` のテーマは、宣言する API が ``"1.0"`` から
@@ -726,7 +749,8 @@ Theme API 1.2 から、 ``maatlog/components/sidebar.html`` の出力はレイ�
    * - ブロック
      - 責務
    * - ``maatlog_head``
-     - canonical URL、フィードディスカバリ、テーマ固有の head 追加要素
+     - canonical URL、フィードディスカバリ、ソーシャルメタデータ（ ``maatlog_social_metadata`` ）、テーマ固有の head 追加要素。
+       ``maatlog-base`` では ``layout.html`` がこのブロックを定義します
    * - ``maatlog_post_header``
      - カテゴリ、タイトル、タグライン、 ``maatlog_post_meta``、hero image
    * -  ``maatlog_post_meta``
@@ -802,7 +826,7 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
 （``tuple[TwitterCardPropertyView, ...]``）、 ``json_ld`` （``str | None``）。
 OG / X のタプルは順序と重複を保持し、既定値は ``()`` です。
 ``json_ld`` の既定値は ``None`` で、値がある場合は script-safe な JSON 文字列です。
-各 View の描画契約は上記「1.21 から 1.22 で追加された任意の仕様」を参照してください
+各 View の描画ルールは上記「1.21 から 1.22 で追加された任意の仕様」を参照してください
 
 **SiteView** のフィールド: ``title``、 ``tagline``、 ``archive_url``、
 ``top_image_title_font``、 ``content_width``。

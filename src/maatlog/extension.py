@@ -217,6 +217,13 @@ def _as_page_template_mapping(
     pagename: str,
     context: MaatlogTemplateContext,
 ) -> dict[str, Any]:
+    """Finalize one page's ``maatlog`` mapping, projecting social metadata when it applies.
+
+    The :func:`is_full_html_builder` check is what lets every page path share this one
+    entry point: ``singlehtml``, ``text`` and the other partial or non-HTML builders have
+    no per-page crawler URL to resolve, so they get the mapping with metadata left empty
+    instead of needing a separate call site.
+    """
     if not is_full_html_builder(app.builder):
         return as_template_mapping(context)
     page_url = resolve_crawler_url(absolute_doc_url(app, pagename))

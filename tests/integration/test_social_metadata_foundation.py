@@ -3,12 +3,12 @@ from __future__ import annotations
 import pytest
 from conftest import HtmlPage, ProjectFactory
 from jinja2 import Environment
+from social_metadata import assert_no_social_metadata
 
 import maatlog.extension as extension
 from maatlog.social_metadata import SocialMetadataView
 from maatlog.theme_api import collect_template_block_names
 from maatlog.views import MaatlogTemplateContext, PageKind
-from tests.social_metadata import json_ld_objects
 
 FOUNDATION_FILES: dict[str, str | bytes] = {
     "index.rst": "Home\n====\n",
@@ -38,7 +38,7 @@ def test_full_html_projects_every_page_kind(
         calls.append((context.page_kind, page_url))
         return SocialMetadataView()
 
-    monkeypatch.setattr(extension, "project_social_metadata", projector, raising=False)
+    monkeypatch.setattr(extension, "project_social_metadata", projector)
     result = make_project(
         files=FOUNDATION_FILES,
         config=FOUNDATION_CONFIG,
@@ -65,7 +65,7 @@ def test_non_full_html_skips_metadata_without_baseurl(
     def fail(context: MaatlogTemplateContext, *, page_url: str | None) -> SocialMetadataView:
         raise AssertionError("metadata projector must not run")
 
-    monkeypatch.setattr(extension, "project_social_metadata", fail, raising=False)
+    monkeypatch.setattr(extension, "project_social_metadata", fail)
     result = make_project(
         files=FOUNDATION_FILES,
         config={**FOUNDATION_CONFIG, "html_baseurl": ""},
@@ -74,13 +74,6 @@ def test_non_full_html_skips_metadata_without_baseurl(
     ).build()
     assert result.path("index.txt" if builder == "text" else "index.html").is_file()
     assert "html_baseurl" not in result.warnings
-
-
-def assert_no_social_metadata(page: HtmlPage) -> None:
-    # Issue #208 connects the output boundary while its projector remains empty.
-    assert 'property="og:' not in page.text
-    assert 'name="twitter:' not in page.text
-    assert json_ld_objects(page) == []
 
 
 def test_rendered_head_preserves_discovery(make_project: ProjectFactory) -> None:
@@ -136,6 +129,35 @@ def test_social_metadata_block_override_renders_in_head(make_project: ProjectFac
     assert page.select('head meta[name="task-6-override"]') == [{"name": "task-6-override", "content": "connected"}]
     assert len(page.select('link[rel="canonical"]')) == 1
     assert len(page.select('link[type="application/atom+xml"]')) == 5
+
+
+def test_maatlog_head_override_with_super_renders_base_head_once(make_project: ProjectFactory) -> None:
+    """The supported 1.22 pattern: override ``maatlog_head`` itself and call ``super()``.
+
+    From 1.22 ``maatlog-base/layout.html`` owns ``maatlog_head``. Wrapping ``extrahead``
+    and nesting ``maatlog_head`` inside it renders the nested block twice (once for the
+    child's own ``extrahead``, once for the parent's via ``super()``), duplicating the
+    canonical and Atom links. Overriding ``maatlog_head`` directly must keep the base
+    head output exactly once.
+    """
+    result = make_project(
+        files={
+            **FOUNDATION_FILES,
+            "_templates/maatlog/post.html": (
+                '{% extends "!maatlog/post.html" %}'
+                "{% block maatlog_head %}{{ super() }}"
+                '<meta name="child-head" content="once" />'
+                "{% endblock %}"
+            ),
+        },
+        config={**FOUNDATION_CONFIG, "templates_path": ["_templates"]},
+        source_date_epoch="1789171200",
+    ).build()
+    page = result.html("post.html")
+    assert page.select('head meta[name="child-head"]') == [{"name": "child-head", "content": "once"}]
+    assert len(page.select('link[rel="canonical"]')) == 1
+    assert len(page.select('link[type="application/atom+xml"]')) == 5
+    assert_no_social_metadata(page)
 
 
 @pytest.mark.parametrize("builder", ["html", "dirhtml"])

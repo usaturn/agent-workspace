@@ -1,16 +1,11 @@
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from conftest import HtmlPage
 from jinja2 import Environment, FileSystemLoader, select_autoescape
-
-from maatlog.social_metadata import (
-    OpenGraphPropertyView,
-    SocialMetadataView,
-    TwitterCardPropertyView,
-    serialize_json_ld,
-)
-from tests.conftest import HtmlPage
-from tests.social_metadata import (
+from social_metadata import (
     JsonLdCollector,
     assert_no_social_metadata,
     json_ld_objects,
@@ -18,15 +13,42 @@ from tests.social_metadata import (
     twitter_values,
 )
 
+from maatlog.social_metadata import (
+    OpenGraphPropertyView,
+    SocialMetadataView,
+    TwitterCardPropertyView,
+    serialize_json_ld,
+)
+from maatlog.views import MaatlogTemplateContext, as_template_mapping
 
-def render_metadata(metadata: SocialMetadataView) -> HtmlPage:
+#: Turns one view into the ``maatlog.metadata`` value the template receives.
+MetadataShape = Callable[[SocialMetadataView], object]
+
+
+def _view_shape(metadata: SocialMetadataView) -> object:
+    """The dataclass itself, as a standalone theme or a unit test would pass it."""
+    return metadata
+
+
+def _mapping_shape(metadata: SocialMetadataView) -> object:
+    """What a real build passes: ``as_template_mapping`` output, i.e. dicts and tuples."""
+    return as_template_mapping(replace(MaatlogTemplateContext(), metadata=metadata))["metadata"]
+
+
+#: Both shapes must render identically, so the partial is never pinned to the attribute
+#: access form alone (``inject_maatlog_page_context`` only ever sends the mapping form).
+METADATA_SHAPES = pytest.mark.parametrize("shape", [_view_shape, _mapping_shape], ids=["view", "mapping"])
+
+
+def render_metadata(metadata: SocialMetadataView, shape: MetadataShape = _view_shape) -> HtmlPage:
     theme_root = Path(__file__).resolve().parents[2] / "src" / "maatlog" / "themes" / "maatlog-base"
     environment = Environment(loader=FileSystemLoader(theme_root), autoescape=select_autoescape())
     template = environment.get_template("maatlog/components/social-metadata.html")
-    return HtmlPage(template.render(maatlog={"metadata": metadata}))
+    return HtmlPage(template.render(maatlog={"metadata": shape(metadata)}))
 
 
-def test_social_metadata_partial_preserves_values_and_escapes_html() -> None:
+@METADATA_SHAPES
+def test_social_metadata_partial_preserves_values_and_escapes_html(shape: MetadataShape) -> None:
     page = render_metadata(
         SocialMetadataView(
             open_graph=(
@@ -35,7 +57,8 @@ def test_social_metadata_partial_preserves_values_and_escapes_html() -> None:
             ),
             twitter=(TwitterCardPropertyView(name="twitter:title", content='Title "<&'),),
             json_ld=serialize_json_ld({"headline": "</script> 日本語"}),
-        )
+        ),
+        shape,
     )
 
     assert open_graph_values(page, "article:tag") == ["one", "two"]
@@ -44,8 +67,9 @@ def test_social_metadata_partial_preserves_values_and_escapes_html() -> None:
     assert page.text.lower().count("</script>") == 1
 
 
-def test_empty_metadata_renders_no_social_metadata() -> None:
-    page = render_metadata(SocialMetadataView())
+@METADATA_SHAPES
+def test_empty_metadata_renders_no_social_metadata(shape: MetadataShape) -> None:
+    page = render_metadata(SocialMetadataView(), shape)
 
     assert_no_social_metadata(page)
     assert page.text == ""

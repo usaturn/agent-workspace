@@ -2,8 +2,18 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from maatlog.social_metadata import OpenGraphPropertyView, SocialMetadataView, TwitterCardPropertyView
+from maatlog.social_metadata import (
+    OpenGraphPropertyView,
+    SocialMetadataView,
+    TwitterCardPropertyView,
+    serialize_json_ld,
+)
 from maatlog.views import MaatlogTemplateContext, as_template_mapping, empty_context
+
+#: The characters that must never reach a ``<script>`` element raw. This list is the
+#: specification: ``serialize_json_ld()`` has to escape every one of them and
+#: ``SocialMetadataView`` has to reject every one of them, so the two cannot drift apart.
+SCRIPT_UNSAFE_CHARACTERS = ("<", ">", "&", "\u2028", "\u2029")
 
 
 def test_social_metadata_view_preserves_attribute_kinds_and_order() -> None:
@@ -20,6 +30,29 @@ def test_social_metadata_view_preserves_attribute_kinds_and_order() -> None:
     assert metadata.twitter[0].name == "twitter:card"
     with pytest.raises(FrozenInstanceError):
         metadata.json_ld = None  # type: ignore[misc]
+
+
+def test_json_ld_rejects_raw_script_markup() -> None:
+    # The shared partial renders json_ld with |safe, so a raw </script> would escape the
+    # script element. Only serialize_json_ld() output may reach this field.
+    with pytest.raises(ValueError, match="serialize_json_ld"):
+        SocialMetadataView(json_ld='{"headline":"</script><script>alert(1)"}')
+
+
+@pytest.mark.parametrize("character", SCRIPT_UNSAFE_CHARACTERS)
+def test_json_ld_rejects_every_script_unsafe_character(character: str) -> None:
+    with pytest.raises(ValueError, match=f"U\\+{ord(character):04X}"):
+        SocialMetadataView(json_ld=f'{{"headline":"{character}"}}')
+
+
+@pytest.mark.parametrize("character", SCRIPT_UNSAFE_CHARACTERS)
+def test_serialized_json_ld_is_accepted(character: str) -> None:
+    # Pins the serializer to the validator: every character the view rejects is a
+    # character serialize_json_ld() escapes, so correct output always passes.
+    payload = serialize_json_ld({"headline": f"{character} 日本語"})
+
+    assert character not in payload
+    assert SocialMetadataView(json_ld=payload).json_ld == payload
 
 
 def test_template_context_always_contains_empty_metadata() -> None:

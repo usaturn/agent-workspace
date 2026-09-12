@@ -3,7 +3,7 @@
 import json
 from html.parser import HTMLParser
 
-from tests.conftest import HtmlPage
+from conftest import HtmlPage
 
 
 class JsonLdCollector(HTMLParser):
@@ -50,6 +50,15 @@ def json_ld_objects(page: HtmlPage) -> list[object]:
 
 
 def assert_no_social_metadata(page: HtmlPage) -> None:
-    assert page.select('meta[property="og:type"]') == []
-    assert page.select('meta[name="twitter:card"]') == []
+    """Fail if the page carries any OG, X Card or JSON-LD output.
+
+    Issue #208 connects the output boundary while every projector still returns an empty
+    view, so no page may carry social metadata yet. The check is a prefix check, not a
+    probe of one well-known property: a projector that emitted only ``og:title`` must
+    fail too. ``HtmlPage`` matches attribute values exactly (see ``_parse_selector`` in
+    ``conftest``), so prefix selectors such as ``meta[property^="og:"]`` are unavailable
+    and the prefixes are matched against the rendered markup instead.
+    """
+    assert 'property="og:' not in page.text
+    assert 'name="twitter:' not in page.text
     assert json_ld_objects(page) == []
