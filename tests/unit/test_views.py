@@ -11,6 +11,7 @@ import pytest
 from maatlog.archives import ArchiveKey, ArchivePage
 from maatlog.authors import AuthorLink, AuthorProfile
 from maatlog.model import Post, PublicationStatus
+from maatlog.social_metadata import SocialMetadataView
 from maatlog.views import (
     AuthorLinkView,
     AuthorProfileView,
@@ -69,6 +70,7 @@ def test_empty_context_has_all_public_keys() -> None:
         "api_version",
         "version",
         "page_kind",
+        "metadata",
         "post",
         "posts",
         "featured",
@@ -84,6 +86,17 @@ def test_empty_context_has_all_public_keys() -> None:
     )
     assert context.api_version == "1.21"
     assert context.site == SiteView(title="", tagline=None, archive_url="")
+
+
+def test_template_context_always_contains_empty_metadata() -> None:
+    context = empty_context()
+    assert isinstance(context, MaatlogTemplateContext)
+    assert context.metadata == SocialMetadataView()
+    assert as_template_mapping(context)["metadata"] == {
+        "open_graph": (),
+        "twitter": (),
+        "json_ld": None,
+    }
 
 
 def test_context_exposes_the_maatlog_distribution_version() -> None:
@@ -172,6 +185,7 @@ def test_as_template_mapping_preserves_public_key_order() -> None:
         "api_version",
         "version",
         "page_kind",
+        "metadata",
         "post",
         "posts",
         "featured",
