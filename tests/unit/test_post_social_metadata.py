@@ -93,3 +93,67 @@ def test_dispatcher_reaches_the_post_projector() -> None:
     view = project_social_metadata(make_context(make_post()), page_url=PAGE_URL)
 
     assert ("og:type", "article") in open_graph(view)
+
+
+def twitter(view: SocialMetadataView) -> list[tuple[str, str]]:
+    return [(item.name, item.content) for item in view.twitter]
+
+
+def test_representative_image_wins_over_maattop_and_carries_no_alt() -> None:
+    post = make_post(image_url="../_images/hero.png", top_image_url="../_images/top.png", top_image_alt="Top")
+    view = project_post_metadata(make_context(post), page_url=PAGE_URL)
+
+    assert ("og:image", "https://example.test/docs/_images/hero.png") in open_graph(view)
+    assert [name for name, _ in open_graph(view) if name == "og:image:alt"] == []
+    assert ("twitter:card", "summary_large_image") in twitter(view)
+    assert ("twitter:image", "https://example.test/docs/_images/hero.png") in twitter(view)
+
+
+def test_maattop_is_the_second_candidate_and_carries_its_alt() -> None:
+    post = make_post(top_image_url="../_images/top.png", top_image_alt="  A hero  ")
+    view = project_post_metadata(make_context(post), page_url=PAGE_URL)
+
+    assert ("og:image", "https://example.test/docs/_images/top.png") in open_graph(view)
+    assert ("og:image:alt", "A hero") in open_graph(view)
+    assert ("twitter:image:alt", "A hero") in twitter(view)
+
+
+def test_blank_maattop_alt_is_omitted() -> None:
+    post = make_post(top_image_url="../_images/top.png", top_image_alt="   ")
+    view = project_post_metadata(make_context(post), page_url=PAGE_URL)
+
+    assert [name for name, _ in open_graph(view) if name.endswith(":alt")] == []
+
+
+def test_image_that_cannot_be_absolutized_drops_every_image_property() -> None:
+    post = make_post(image_url="../_images/hero.png")
+    view = project_post_metadata(make_context(post), page_url=None)
+
+    assert [name for name, _ in open_graph(view) if name.startswith("og:image")] == []
+    assert ("twitter:card", "summary") in twitter(view)
+    assert [name for name, _ in twitter(view) if name.startswith("twitter:image")] == []
+
+
+def test_twitter_card_mirrors_the_open_graph_text() -> None:
+    view = project_post_metadata(make_context(make_post()), page_url=PAGE_URL)
+
+    assert twitter(view) == [
+        ("twitter:card", "summary"),
+        ("twitter:title", "Hello World"),
+        ("twitter:description", "An excerpt."),
+    ]
+
+
+def test_open_graph_image_properties_follow_the_description() -> None:
+    post = make_post(top_image_url="../_images/top.png", top_image_alt="A hero")
+    view = project_post_metadata(make_context(post), page_url=PAGE_URL)
+
+    assert [name for name, _ in open_graph(view)] == [
+        "og:type",
+        "og:title",
+        "og:site_name",
+        "og:url",
+        "og:description",
+        "og:image",
+        "og:image:alt",
+    ]
