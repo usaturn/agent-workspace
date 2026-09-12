@@ -2,6 +2,7 @@
 
 import json
 from html.parser import HTMLParser
+from typing import cast
 
 from conftest import HtmlPage
 
@@ -62,3 +63,33 @@ def assert_no_social_metadata(page: HtmlPage) -> None:
     assert 'property="og:' not in page.text
     assert 'name="twitter:' not in page.text
     assert json_ld_objects(page) == []
+
+
+def assert_no_crawler_urls(page: HtmlPage) -> None:
+    """Fail if *page* advertises a crawler-facing URL.
+
+    Used where the build has no ``html_baseurl``. Whatever a projector emits there, it
+    must not publish an absolute page, image or entity URL, because none can be
+    resolved. This is the invariant every metadata lane keeps, so the assertion does not
+    have to change again as #209 / #210 / #211 land. ``HtmlPage`` matches attribute
+    values exactly, so the meta properties are matched against the rendered markup.
+    """
+    for property_name in ("og:url", "og:image"):
+        assert f'property="{property_name}"' not in page.text
+    assert 'name="twitter:image"' not in page.text
+    for document in json_ld_objects(page):
+        assert _url_keys(document) == set()
+
+
+def _url_keys(value: object) -> set[str]:
+    """Return the ``url`` / ``image`` keys found anywhere inside *value*."""
+    found: set[str] = set()
+    if isinstance(value, dict):
+        for key, item in cast("dict[str, object]", value).items():
+            if key in {"url", "image"}:
+                found.add(key)
+            found |= _url_keys(item)
+    elif isinstance(value, list):
+        for item in cast("list[object]", value):
+            found |= _url_keys(item)
+    return found
