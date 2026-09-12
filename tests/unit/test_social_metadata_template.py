@@ -7,6 +7,7 @@ from conftest import HtmlPage
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from social_metadata import (
     JsonLdCollector,
+    assert_crawler_urls_are_absolute,
     assert_no_social_metadata,
     json_ld_objects,
     open_graph_values,
@@ -108,3 +109,24 @@ def test_json_ld_collector_rejects_nested_capture() -> None:
 def test_json_ld_objects_rejects_unterminated_script() -> None:
     with pytest.raises(AssertionError, match="unterminated JSON-LD script"):
         json_ld_objects(HtmlPage('<script type="application/ld+json">{}'))
+
+
+@METADATA_SHAPES
+def test_crawler_url_check_rejects_relative_url_nested_under_image(shape: MetadataShape) -> None:
+    dict_nested = render_metadata(
+        SocialMetadataView(
+            json_ld=serialize_json_ld({"image": {"url": "relative.png"}}),
+        ),
+        shape,
+    )
+    list_nested = render_metadata(
+        SocialMetadataView(
+            json_ld=serialize_json_ld({"image": [{"url": "relative.png"}]}),
+        ),
+        shape,
+    )
+
+    with pytest.raises(AssertionError, match="relative.png"):
+        assert_crawler_urls_are_absolute(dict_nested)
+    with pytest.raises(AssertionError, match="relative.png"):
+        assert_crawler_urls_are_absolute(list_nested)

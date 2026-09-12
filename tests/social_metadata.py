@@ -3,6 +3,7 @@
 import json
 from html.parser import HTMLParser
 from typing import cast
+from urllib.parse import urlsplit
 
 from conftest import HtmlPage
 
@@ -43,11 +44,45 @@ def twitter_values(page: HtmlPage, name: str) -> list[str]:
     return [item["content"] for item in page.select(f'meta[name="{name}"]')]
 
 
-def json_ld_objects(page: HtmlPage) -> list[object]:
+def json_ld_bodies(page: HtmlPage) -> list[str]:
     parser = JsonLdCollector()
     parser.feed(page.text)
     parser.close()
-    return [json.loads(body) for body in parser.bodies]
+    return parser.bodies
+
+
+def json_ld_objects(page: HtmlPage) -> list[object]:
+    return [json.loads(body) for body in json_ld_bodies(page)]
+
+
+def assert_crawler_urls_are_absolute(page: HtmlPage) -> None:
+    candidates = [
+        *open_graph_values(page, "og:url"),
+        *open_graph_values(page, "og:image"),
+        *twitter_values(page, "twitter:image"),
+    ]
+    for payload in json_ld_objects(page):
+        candidates.extend(_crawler_url_values(payload))
+    for value in candidates:
+        parsed = urlsplit(value)
+        assert parsed.scheme in {"http", "https"} and parsed.netloc, value
+
+
+def _crawler_url_values(value: object) -> list[str]:
+    found: list[str] = []
+    if isinstance(value, dict):
+        for key, item in cast("dict[str, object]", value).items():
+            if key in {"url", "image", "sameAs"}:
+                if isinstance(item, str):
+                    found.append(item)
+                elif isinstance(item, list):
+                    found.extend(candidate for candidate in cast("list[object]", item) if isinstance(candidate, str))
+            if isinstance(item, (dict, list)):
+                found.extend(_crawler_url_values(cast("object", item)))
+    elif isinstance(value, list):
+        for item in cast("list[object]", value):
+            found.extend(_crawler_url_values(item))
+    return found
 
 
 def assert_no_social_metadata(page: HtmlPage) -> None:
@@ -65,8 +100,8 @@ def assert_no_social_metadata(page: HtmlPage) -> None:
     assert json_ld_objects(page) == []
 
 
-#: Open Graph properties that legitimately repeat on one page. Every other property is
-#: single-valued, so a second occurrence means two code paths emitted the same head.
+#: The repeatable Open Graph properties MaatLog currently emits. A second occurrence
+#: of any other emitted property means two code paths rendered the same head.
 _REPEATABLE_OPEN_GRAPH = frozenset({"article:tag", "article:section"})
 
 
@@ -77,6 +112,8 @@ class MetaCollector(HTMLParser):
         super().__init__(convert_charrefs=False)
         self.open_graph: list[str] = []
         self.twitter: list[str] = []
+        self.open_graph_items: list[tuple[str, str]] = []
+        self.twitter_items: list[tuple[str, str]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag != "meta":
@@ -85,9 +122,11 @@ class MetaCollector(HTMLParser):
         property_name = attributes.get("property")
         if property_name is not None and property_name.startswith(("og:", "article:", "profile:")):
             self.open_graph.append(property_name)
+            self.open_graph_items.append((property_name, cast("str", attributes.get("content", ""))))
         name = attributes.get("name")
         if name is not None and name.startswith("twitter:"):
             self.twitter.append(name)
+            self.twitter_items.append((name, cast("str", attributes.get("content", ""))))
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         # The shared partial writes ``<meta ... />``; HTMLParser routes those here only.
