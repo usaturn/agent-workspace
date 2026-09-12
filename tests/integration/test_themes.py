@@ -358,13 +358,15 @@ def test_hero_image_is_decorative(make_project: ProjectFactory) -> None:
 
 def test_external_post_shows_the_excerpt_once(make_project: ProjectFactory) -> None:
     # excerpt は header の tagline が出す。本文側にも出すと同じ文が 2 回出る。
+    # head は仕様として Social Metadata が同じ excerpt を出すため、数える範囲は本文（body）に絞る。
     result = make_project(files=EXTERNAL_POST_PROJECT, theme="maatlog-base").build()
     page = result.html("post.html")
 
     tagline = page.select_one(".maatlog-post-tagline")
     assert tagline is not None
     assert page.select_one(".maatlog-post-body .maatlog-post-excerpt") is None
-    assert page.text.count("External summary only.") == 1
+    body = page.text[page.text.index("<body") :]
+    assert body.count("External summary only.") == 1
     assert page.select_one(".maatlog-external-link") is not None
 
 

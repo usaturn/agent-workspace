@@ -79,9 +79,11 @@ def test_internal_post_head(make_project: ProjectFactory) -> None:
     assert "https://example.com/blog/author/alice/atom.xml" in page.text
     assert "https://example.com/blog/month/2026-08/atom.xml" in page.text
 
-    # Issue #208 connects the output boundary; its empty projector emits no social tags.
-    assert 'property="og:' not in page.text
-    assert 'name="twitter:' not in page.text
+    # Issue #209 projects the post's Open Graph; canonical and Atom stay as they were.
+    assert page.select('meta[property="og:type"]') == [{"property": "og:type", "content": "article"}]
+    assert page.select('meta[property="og:url"]') == [
+        {"property": "og:url", "content": "https://example.com/post.html"}
+    ]
 
     assert "Body visible on the MaatLog page." in page.text
 

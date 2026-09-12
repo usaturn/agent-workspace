@@ -82,12 +82,13 @@ def test_rendered_head_preserves_discovery(make_project: ProjectFactory) -> None
         config=FOUNDATION_CONFIG,
         source_date_epoch="1789171200",
     ).build()
-    # index.html is the blog top and blog.html an archive (issue #211), and the profile
-    # page carries its own metadata (#210); post.html stays empty until #209 lands.
+    # index.html is the blog top and blog.html an archive (issue #211), the profile page
+    # carries its own metadata (#210) and the post its own (#209), so no blog page here is
+    # metadata-free any more. What this test pins is the discovery markup beside it.
     post = result.html("post.html")
-    assert_no_social_metadata(post)
     assert len(post.select('link[rel="canonical"]')) == 1
     assert len(post.select('link[type="application/atom+xml"]')) == 5
+    assert len(post.select('meta[property="og:type"]')) == 1
     for relative, count in (("index.html", 1), ("blog.html", 1), ("blog/author/alice.html", 2)):
         page = result.html(relative)
         assert len(page.select('link[type="application/atom+xml"]')) == count
@@ -158,7 +159,7 @@ def test_maatlog_head_override_with_super_renders_base_head_once(make_project: P
     assert page.select('head meta[name="child-head"]') == [{"name": "child-head", "content": "once"}]
     assert len(page.select('link[rel="canonical"]')) == 1
     assert len(page.select('link[type="application/atom+xml"]')) == 5
-    assert_no_social_metadata(page)
+    assert len(page.select('meta[property="og:type"]')) == 1
 
 
 @pytest.mark.parametrize("builder", ["html", "dirhtml"])
@@ -194,7 +195,7 @@ def test_incremental_title_change_preserves_head(make_project: ProjectFactory) -
     assert len(page.select('link[type="application/atom+xml"]')) == 5
     for selector in ('link[rel="canonical"]', 'link[type="application/atom+xml"]'):
         assert page.select(selector) == first.select(selector)
-    assert_no_social_metadata(page)
+    assert page.select('meta[property="og:title"]') == [{"property": "og:title", "content": "Updated Post"}]
 
 
 def test_parallel_build_preserves_head(make_project: ProjectFactory) -> None:
