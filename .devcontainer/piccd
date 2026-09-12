@@ -2,6 +2,33 @@
 
 set -euo pipefail
 
+#
+# pi-superagents のランチャー別設定を適用する共通ヘルパ。
+# install_beforehand.bash は本体と一緒に ~/.local/bin へ配置する。
+# リポジトリから直接実行する場合は .devcontainer/ 側を使う。
+#
+typeset -a PI_SUPERAGENTS_HELPER_CANDIDATES=(
+    "${0:A:h}/pi-superagents-exec.zsh"
+    "${HOME}/.local/bin/pi-superagents-exec.zsh"
+)
+typeset PI_SUPERAGENTS_HELPER=""
+for _candidate in "${PI_SUPERAGENTS_HELPER_CANDIDATES[@]}"; do
+    if [[ -f "${_candidate}" ]]; then
+        PI_SUPERAGENTS_HELPER="${_candidate}"
+        break
+    fi
+done
+unset _candidate
+if [[ -z "${PI_SUPERAGENTS_HELPER}" ]]; then
+    print -ru2 -- "[${0:t}] ERROR: pi-superagents-exec.zsh が見つかりません。"
+    print -ru2 -- ""
+    print -ru2 -- "リポジトリのルートで setup スクリプトを一度実行してください:"
+    print -ru2 -- ""
+    print -ru2 -- "  zsh scripts/setup_pi_superagents.zsh"
+    exit 1
+fi
+source "${PI_SUPERAGENTS_HELPER}"
+
 readonly PI_DIR="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
 readonly MODELS_JSON="${PI_DIR}/models.json"
 readonly PROVIDER="commandcode"
@@ -114,9 +141,9 @@ if [[ -z "${COMMANDCODE_API_KEY:-}" ]]; then
     exit 1
 fi
 
-exec pi \
+pi_superagents_exec piccd \
     --provider commandcode \
     --model deepseek/deepseek-v4.1-flash \
     --models "deepseek/deepseek-v4.1-flash" \
     --thinking max \
-    "$@"
+    "$@" || exit 1

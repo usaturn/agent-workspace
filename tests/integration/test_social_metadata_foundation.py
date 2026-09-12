@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from conftest import HtmlPage, ProjectFactory
 from jinja2 import Environment
-from social_metadata import assert_no_social_metadata
+from social_metadata import assert_no_crawler_urls, assert_no_duplicate_social_metadata, assert_no_social_metadata
 
 import maatlog.extension as extension
 from maatlog.social_metadata import SocialMetadataView
@@ -82,8 +82,9 @@ def test_rendered_head_preserves_discovery(make_project: ProjectFactory) -> None
         config=FOUNDATION_CONFIG,
         source_date_epoch="1789171200",
     ).build()
-    for relative in ("index.html", "blog.html", "blog/author/alice.html"):
-        assert_no_social_metadata(result.html(relative))
+    # index.html is the blog top and blog.html an archive (issue #211), the profile page
+    # carries its own metadata (#210) and the post its own (#209), so no blog page here is
+    # metadata-free any more. What this test pins is the discovery markup beside it.
     post = result.html("post.html")
     assert len(post.select('link[rel="canonical"]')) == 1
     assert len(post.select('link[type="application/atom+xml"]')) == 5
@@ -171,11 +172,11 @@ def test_no_baseurl_omits_canonical_and_discovery(make_project: ProjectFactory, 
     ).build()
     for path in result.path("").rglob("*.html"):
         page = HtmlPage(path.read_text(encoding="utf-8"))
+        # Without html_baseurl no projector may advertise a crawler URL, whichever
+        # lanes have landed. Text-only properties are each lane's own tests to cover.
+        assert_no_crawler_urls(page)
         assert page.select('link[rel="canonical"]') == []
         assert page.select('link[type="application/atom+xml"]') == []
-        assert page.select('meta[property="og:url"]') == []
-        if path.name != "post.html" and path.parent.name != "post":
-            assert_no_social_metadata(page)
 
 
 def test_incremental_title_change_preserves_head(make_project: ProjectFactory) -> None:
@@ -205,8 +206,7 @@ def test_parallel_build_preserves_head(make_project: ProjectFactory) -> None:
     ).build(parallel=4)
     for path in result.path("").rglob("*.html"):
         page = HtmlPage(path.read_text(encoding="utf-8"))
-        properties = [item["property"] for item in page.select('meta[property="og:type"]')]
-        assert len(properties) <= 1
+        assert_no_duplicate_social_metadata(page)
         assert len(page.select('link[rel="canonical"]')) <= 1
         feeds = page.select('link[type="application/atom+xml"]')
         assert len(feeds) == len({feed["href"] for feed in feeds})

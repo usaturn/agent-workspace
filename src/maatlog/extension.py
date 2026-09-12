@@ -216,6 +216,8 @@ def _as_page_template_mapping(
     app: Sphinx,
     pagename: str,
     context: MaatlogTemplateContext,
+    *,
+    canonical_url: str | None = None,
 ) -> dict[str, Any]:
     """Finalize one page's ``maatlog`` mapping, projecting social metadata when it applies.
 
@@ -223,10 +225,16 @@ def _as_page_template_mapping(
     entry point: ``singlehtml``, ``text`` and the other partial or non-HTML builders have
     no per-page crawler URL to resolve, so they get the mapping with metadata left empty
     instead of needing a separate call site.
+
+    ``canonical_url`` is the explicit ``maatlog-canonical-url`` of a page that declares
+    one. Resolving the crawler URL is this function's job, not the projectors', so the
+    explicit value is applied here: ``og:url`` and ``WebSite.url`` then name the same
+    document as ``rel="canonical"`` instead of the ``html_baseurl`` URL the page happens
+    to be built at. A value that does not resolve falls back to the built URL.
     """
     if not is_full_html_builder(app.builder):
         return as_template_mapping(context)
-    page_url = resolve_crawler_url(absolute_doc_url(app, pagename))
+    page_url = resolve_crawler_url(canonical_url) or resolve_crawler_url(absolute_doc_url(app, pagename))
     metadata = project_social_metadata(context, page_url=page_url)
     return as_template_mapping(replace(context, metadata=metadata))
 
@@ -268,10 +276,12 @@ def inject_maatlog_page_context(
     home_docname = resolved_home_docname(app, config)
     if home_docname is not None and pagename == home_docname:
         post = posts.get(pagename)
+        home_canonical_url: str | None = None
         if post is not None:
             capture_internal_body(app, pagename, post, context)
             if post.canonical_url is not None:
                 context["pageurl"] = post.canonical_url
+                home_canonical_url = post.canonical_url
         index = cast(DomainIndex | None, domain.data.get("index"))
         published = index.published if index is not None else ()
         linker = post_taxonomy_linker(index, builder=app.builder, from_docname=pagename, root=config.archive_docname)
@@ -299,6 +309,7 @@ def inject_maatlog_page_context(
                 author_summaries=_author_summaries(app, from_docname=pagename, config=config, linker=linker),
                 featured_posts=resolved_featured_posts(app),
             ),
+            canonical_url=home_canonical_url,
         )
         return HOME_TEMPLATE
 
