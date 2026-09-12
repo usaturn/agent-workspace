@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from .serialization import serialize_json_ld
 from .views import OpenGraphPropertyView, SocialMetadataView, TwitterCardPropertyView
 
 if TYPE_CHECKING:
@@ -60,9 +61,30 @@ def _blog_top_view(site: SiteView, archive: ArchiveView, page_url: str | None) -
         twitter.append(TwitterCardPropertyView(name="twitter:description", content=description))
     if page_url is not None:
         open_graph.append(OpenGraphPropertyView(property="og:url", content=page_url))
-    return SocialMetadataView(open_graph=tuple(open_graph), twitter=tuple(twitter))
+    return SocialMetadataView(
+        open_graph=tuple(open_graph),
+        twitter=tuple(twitter),
+        json_ld=_website_json_ld(site_title, page_url, description),
+    )
 
 
 def _archive_view(site: SiteView, archive: ArchiveView, page_url: str | None) -> SocialMetadataView:
     del site, archive, page_url
     return SocialMetadataView()
+
+
+def _website_json_ld(name: str | None, page_url: str | None, description: str | None) -> str | None:
+    """Serialize the ``WebSite`` object, or None when the site has no name.
+
+    ``name`` is required by schema.org. It is the site title only: the archive label
+    that ``_blog_top_view`` falls back to for ``og:title`` is this page's title, not the
+    site's name, so a site without a title gets no ``WebSite`` at all.
+    """
+    if name is None:
+        return None
+    data: dict[str, object] = {"@context": "https://schema.org", "@type": "WebSite", "name": name}
+    if page_url is not None:
+        data["url"] = page_url
+    if description is not None:
+        data["description"] = description
+    return serialize_json_ld(data)

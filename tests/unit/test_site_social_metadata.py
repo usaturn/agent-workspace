@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from maatlog.social_metadata import SocialMetadataView
 from maatlog.social_metadata.site import project_site_metadata
 from maatlog.views import ArchiveView, MaatlogTemplateContext, SiteView
@@ -95,3 +97,52 @@ def test_blog_top_without_any_title_emits_nothing() -> None:
 def test_missing_archive_emits_nothing() -> None:
     context = MaatlogTemplateContext(page_kind="home", site=_site(), archive=None)
     assert project_site_metadata(context, page_url=BLOG_TOP_URL) == SocialMetadataView()
+
+
+def _json_ld(view: SocialMetadataView) -> dict[str, object]:
+    assert view.json_ld is not None
+    parsed = json.loads(view.json_ld)
+    assert isinstance(parsed, dict)
+    return parsed
+
+
+def test_blog_top_emits_website_json_ld_with_fixed_key_order() -> None:
+    view = project_site_metadata(_context(), page_url=BLOG_TOP_URL)
+    payload = _json_ld(view)
+
+    assert list(payload) == ["@context", "@type", "name", "url", "description"]
+    assert payload == {
+        "@context": "https://schema.org",
+        "@type": "WebSite",
+        "name": "Example Blog",
+        "url": BLOG_TOP_URL,
+        "description": "Notes on Sphinx",
+    }
+
+
+def test_website_json_ld_omits_absent_url_and_description() -> None:
+    view = project_site_metadata(_context(site=_site(tagline=None)), page_url=None)
+    assert _json_ld(view) == {"@context": "https://schema.org", "@type": "WebSite", "name": "Example Blog"}
+
+
+def test_website_json_ld_is_absent_without_site_title() -> None:
+    # schema.org requires WebSite.name, and the archive label is the page's title,
+    # not the site's name, so no JSON-LD is emitted at all.
+    view = project_site_metadata(_context(site=_site(title="   ")), page_url=BLOG_TOP_URL)
+    assert view.json_ld is None
+    assert ("og:title", "Posts") in _open_graph(view)
+
+
+def test_website_json_ld_escapes_script_unsafe_values() -> None:
+    hostile = 'Blog </script><script>alert("x")</script> & <b>    日本語 "quoted" \\ back'
+    view = project_site_metadata(
+        _context(site=_site(title=hostile, tagline=hostile)),
+        page_url=BLOG_TOP_URL,
+    )
+    assert view.json_ld is not None
+    assert "</script>" not in view.json_ld
+    for character in ("<", ">", "&", " ", " "):
+        assert character not in view.json_ld
+    payload = _json_ld(view)
+    assert payload["name"] == hostile
+    assert payload["description"] == hostile
