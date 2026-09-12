@@ -297,6 +297,74 @@ test_launcher_missing_config_fails_closed() {
     assert_contains "$out" "setup_pi_superagents.zsh" "must point at the setup script"
 }
 
+SETUP="${REPO_ROOT}/scripts/setup_pi_superagents.zsh"
+
+run_setup() {
+    local home="$1"; shift
+    env HOME="$home" zsh "$SETUP" "$@"
+}
+
+test_setup_places_all_four_configs() {
+    local home launcher
+    home="${TEST_ROOT}/setup-fresh"
+    mkdir -p "$home"
+    run_setup "$home" >/dev/null
+    for launcher in pigo pigod piccg piccd; do
+        [ -f "${home}/.pi/agent/extensions/subagent.d/${launcher}/config.json" ] \
+            || fail "setup did not place ${launcher} config"
+        diff -q "${CONFIG_DIR}/${launcher}.json" \
+            "${home}/.pi/agent/extensions/subagent.d/${launcher}/config.json" >/dev/null \
+            || fail "${launcher} config differs from the repository source"
+    done
+    [ -d "${home}/.pi/agent/extensions/subagent" ] || fail "setup did not create the shared dir"
+    [ -f "${home}/.local/bin/pi-superagents-exec.zsh" ] || fail "setup did not place the helper"
+}
+
+test_setup_backs_up_modified_config() {
+    local home config backups
+    home="${TEST_ROOT}/setup-backup"
+    mkdir -p "$home"
+    run_setup "$home" >/dev/null
+    config="${home}/.pi/agent/extensions/subagent.d/pigo/config.json"
+    printf '{"superagents":{"modelTiers":{}}}\n' > "$config"
+    run_setup "$home" >/dev/null
+    backups="$(find "${home}/.pi/agent/extensions/subagent.d/pigo" -name 'config.json.bak.*' | wc -l)"
+    [ "$backups" -ge 1 ] || fail "setup must back up a modified config"
+    diff -q "${CONFIG_DIR}/pigo.json" "$config" >/dev/null \
+        || fail "setup must restore the repository content"
+}
+
+test_setup_is_idempotent_without_changes() {
+    local home backups
+    home="${TEST_ROOT}/setup-idempotent"
+    mkdir -p "$home"
+    run_setup "$home" >/dev/null
+    run_setup "$home" >/dev/null
+    backups="$(find "${home}/.pi/agent/extensions/subagent.d" -name 'config.json.bak.*' | wc -l)"
+    assert_eq "$backups" "0" "unchanged configs must not accumulate backups"
+}
+
+test_setup_if_absent_preserves_user_edits() {
+    local home config
+    home="${TEST_ROOT}/setup-if-absent"
+    mkdir -p "$home"
+    run_setup "$home" >/dev/null
+    config="${home}/.pi/agent/extensions/subagent.d/piccd/config.json"
+    printf '{"superagents":{"modelTiers":{"cheap":{"model":"x/y","thinking":"max"}}}}\n' > "$config"
+    run_setup "$home" --if-absent >/dev/null
+    grep -q '"x/y"' "$config" || fail "--if-absent must not overwrite an existing config"
+}
+
+test_setup_output_mentions_each_launcher() {
+    local home out launcher
+    home="${TEST_ROOT}/setup-report"
+    mkdir -p "$home"
+    out="$(run_setup "$home")"
+    for launcher in pigo pigod piccg piccd; do
+        assert_contains "$out" "$launcher" "setup report must mention ${launcher}"
+    done
+}
+
 test_helper_exists
 test_dry_run_emits_bwrap_command
 test_bind_target_ignores_pi_coding_agent_dir
@@ -312,4 +380,9 @@ test_launchers_preserve_parent_model_selection
 test_launchers_forward_user_arguments
 test_commandcode_key_check_runs_before_launch
 test_launcher_missing_config_fails_closed
-printf 'OK test-pi-superagents (task3)\n'
+test_setup_places_all_four_configs
+test_setup_backs_up_modified_config
+test_setup_is_idempotent_without_changes
+test_setup_if_absent_preserves_user_edits
+test_setup_output_mentions_each_launcher
+printf 'OK test-pi-superagents (task4)\n'
