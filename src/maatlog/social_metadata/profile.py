@@ -11,10 +11,13 @@ from typing import TYPE_CHECKING
 
 from maatlog.urls import resolve_crawler_url
 
+from .serialization import serialize_json_ld
 from .views import OpenGraphPropertyView, SocialMetadataView, TwitterCardPropertyView
 
 if TYPE_CHECKING:
-    from maatlog.views import MaatlogTemplateContext
+    from maatlog.views import AuthorLinkView, MaatlogTemplateContext
+
+SCHEMA_CONTEXT = "https://schema.org"
 
 
 def project_profile_metadata(
@@ -35,6 +38,7 @@ def project_profile_metadata(
     description = _text(profile.bio_short)
     site_name = _text(context.site.title)
     image_url = resolve_crawler_url(profile.avatar_url, page_url=page_url)
+    same_as = _same_as(profile.links)
     return SocialMetadataView(
         open_graph=_open_graph(
             display_name=display_name,
@@ -44,6 +48,13 @@ def project_profile_metadata(
             image_url=image_url,
         ),
         twitter=_twitter(display_name=display_name, description=description, image_url=image_url),
+        json_ld=_json_ld(
+            display_name=display_name,
+            description=description,
+            image_url=image_url,
+            page_url=page_url,
+            same_as=same_as,
+        ),
     )
 
 
@@ -105,3 +116,53 @@ def _twitter(
     return tuple(
         TwitterCardPropertyView(name=name, content=content) for name, content in candidates if content is not None
     )
+
+
+def _same_as(links: tuple[AuthorLinkView, ...]) -> tuple[str, ...]:
+    """Return the external links that survive the shared crawler URL gate.
+
+    ``authors._validate_link`` already rejects a non-absolute link at configuration
+    time; running the values through :func:`resolve_crawler_url` anyway keeps every
+    crawler-facing URL in this projector on one code path. Configuration order is
+    preserved and a duplicate is kept: dropping a value the author configured twice
+    would be the projector editing the site's own data.
+    """
+    resolved = (resolve_crawler_url(link.url) for link in links)
+    return tuple(url for url in resolved if url is not None)
+
+
+def _json_ld(
+    *,
+    display_name: str | None,
+    description: str | None,
+    image_url: str | None,
+    page_url: str | None,
+    same_as: tuple[str, ...],
+) -> str | None:
+    """Serialize the ``ProfilePage`` document, or ``None`` when the person has no name.
+
+    ``Person.name`` is required, so an author whose display name carries no text gets no
+    document rather than a placeholder. A display name that equals the author slug is
+    still a public name — it is the same heading the profile page shows when
+    ``maatlog_authors`` is ``None`` — and must not drop the document.
+    ``dateCreated`` / ``dateModified`` are never produced — source mtime, Git and
+    build time all describe something other than when the profile changed — and
+    neither are schema.org properties for ``role`` and ``interests``, which are
+    free text that would change meaning once typed.
+
+    ``description`` / ``image`` / ``url`` / ``sameAs`` all describe the person, so they
+    belong on ``mainEntity``. The page's own URL is already carried by ``og:url`` and
+    the canonical link.
+    """
+    if display_name is None:
+        return None
+    person: dict[str, object] = {"@type": "Person", "name": display_name}
+    if description is not None:
+        person["description"] = description
+    if image_url is not None:
+        person["image"] = image_url
+    if page_url is not None:
+        person["url"] = page_url
+    if same_as:
+        person["sameAs"] = list(same_as)
+    return serialize_json_ld({"@context": SCHEMA_CONTEXT, "@type": "ProfilePage", "mainEntity": person})
