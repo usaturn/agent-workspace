@@ -259,3 +259,38 @@ def test_canonical_and_feed_discovery_do_not_regress(make_project: ProjectFactor
         page = result.html(relative)
         assert len(page.select('link[rel="canonical"]')) == 1, relative
         assert len(page.select('link[type="application/atom+xml"]')) >= 1, relative
+
+
+CANONICAL_HOME_FILES: dict[str, str | bytes] = {
+    **SITE_FILES,
+    "index.rst": (
+        ":maatlog-post: true\n:maatlog-slug: home\n:maatlog-published-at: 2026-08-04T00:00:00Z\n"
+        ":maatlog-canonical-url: https://canonical.example/elsewhere\n\nWelcome\n=======\n\nBlog home.\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("builder", ["html", "dirhtml"])
+def test_home_post_with_explicit_canonical_agrees_with_og_url(make_project: ProjectFactory, builder: str) -> None:
+    """An explicit ``maatlog-canonical-url`` owns the crawler URL the blog top publishes.
+
+    ``extension.py`` already routes that value into ``rel="canonical"``. ``og:url`` and
+    ``WebSite.url`` name the same document, so all three have to agree: a crawler that
+    reads two different URLs for one page cannot tell which identity is the real one.
+    """
+    result = make_project(
+        files=CANONICAL_HOME_FILES,
+        config=HOME_CONFIG,
+        builder=builder,
+        source_date_epoch="1789171200",
+    ).build()
+
+    page = result.html("index.html")
+    canonical = page.select_one('link[rel="canonical"]')
+    assert canonical is not None
+    assert canonical["href"] == "https://canonical.example/elsewhere"
+    assert open_graph_values(page, "og:url") == ["https://canonical.example/elsewhere"]
+
+    websites = _website_objects(page)
+    assert len(websites) == 1
+    assert websites[0]["url"] == "https://canonical.example/elsewhere"
