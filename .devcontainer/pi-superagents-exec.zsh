@@ -1,0 +1,73 @@
+#
+# pi-superagents のランチャー別 model tier 設定を Pi に見せるための共通ヘルパ。
+#
+# pi-superagents は設定を os.homedir()/.pi/agent/extensions/subagent/config.json
+# から読む。このパスは拡張のソースに直接書かれており、環境変数による override が
+# 無い。そこで bwrap の mount namespace を使い、ランチャー固有のディレクトリを
+# その共有パスへプロセスツリー単位で重ねる。
+#
+#   - HOME を変えないので git / ssh / shell の挙動に影響しない
+#   - 共有ファイルをコピー・上書きしないので、同時起動でも競合しない
+#   - mount namespace はプロセスツリー固有なので、別ランチャーからは見えない
+#   - 子 Pi は namespace を継承するので、親子で同じ tier を見る
+#
+# bind 先は必ず HOME から組み立てる。PI_CODING_AGENT_DIR は Pi 本体の設定
+# ディレクトリを移すだけで、拡張の読み先は動かないため、ここで使うと bind 先が
+# 実際の読み先とずれる。
+#
+# 前提が欠けたときは共有 config へ暗黙にフォールバックせず、起動を止める。
+# 黙って落ちると tier が警告なく混線するため。
+#
+# PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 のときは exec せず、実行予定の argv を
+# 1 行 1 要素で出力する。テスト用。
+#
+
+pi_superagents_exec() {
+    local launcher="$1"
+    shift
+
+    local shared_dir="${HOME}/.pi/agent/extensions/subagent"
+    local launcher_dir="${HOME}/.pi/agent/extensions/subagent.d/${launcher}"
+    local config="${launcher_dir}/config.json"
+
+    if ! command -v bwrap >/dev/null 2>&1; then
+        print -ru2 -- "[${launcher}] ERROR: bwrap (bubblewrap) が見つかりません。"
+        print -ru2 -- ""
+        print -ru2 -- "pi-superagents の model tier をランチャーごとに分離するために必要です。"
+        print -ru2 -- ""
+        print -ru2 -- "  sudo apt install -y bubblewrap"
+        return 1
+    fi
+
+    if [[ ! -f "${config}" ]]; then
+        print -ru2 -- "[${launcher}] ERROR: pi-superagents の設定が見つかりません:"
+        print -ru2 -- "  ${config}"
+        print -ru2 -- ""
+        print -ru2 -- "リポジトリのルートで setup スクリプトを一度実行してください:"
+        print -ru2 -- ""
+        print -ru2 -- "  zsh scripts/setup_pi_superagents.zsh"
+        return 1
+    fi
+
+    mkdir -p "${shared_dir}"
+
+    # 注: zsh では $@ は特殊配列 argv に他ならないため、ローカル変数を argv と
+    # 名付けると位置パラメータを影(shadow)にしてしまう。args_ などの別名で
+    # 宣言して、pi への引数引き継ぎ(下の "$@")が空にならないようにする。
+    local -a args_
+    args_=(
+        bwrap
+        --dev-bind / /
+        --die-with-parent
+        --bind "${launcher_dir}" "${shared_dir}"
+        --
+        pi "$@"
+    )
+
+    if [[ -n "${PI_SUPERAGENTS_LAUNCHER_DRY_RUN:-}" ]]; then
+        printf '%s\n' "${args_[@]}"
+        return 0
+    fi
+
+    exec "${args_[@]}"
+}
