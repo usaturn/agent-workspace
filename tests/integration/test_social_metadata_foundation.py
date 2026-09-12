@@ -82,11 +82,12 @@ def test_rendered_head_preserves_discovery(make_project: ProjectFactory) -> None
         config=FOUNDATION_CONFIG,
         source_date_epoch="1789171200",
     ).build()
-    for relative in ("index.html", "post.html", "blog.html", "blog/author/alice.html"):
+    for relative in ("index.html", "blog.html", "blog/author/alice.html"):
         assert_no_social_metadata(result.html(relative))
     post = result.html("post.html")
     assert len(post.select('link[rel="canonical"]')) == 1
     assert len(post.select('link[type="application/atom+xml"]')) == 5
+    assert len(post.select('meta[property="og:type"]')) == 1
     for relative, count in (("index.html", 1), ("blog.html", 1), ("blog/author/alice.html", 2)):
         page = result.html(relative)
         assert len(page.select('link[type="application/atom+xml"]')) == count
@@ -157,7 +158,7 @@ def test_maatlog_head_override_with_super_renders_base_head_once(make_project: P
     assert page.select('head meta[name="child-head"]') == [{"name": "child-head", "content": "once"}]
     assert len(page.select('link[rel="canonical"]')) == 1
     assert len(page.select('link[type="application/atom+xml"]')) == 5
-    assert_no_social_metadata(page)
+    assert len(page.select('meta[property="og:type"]')) == 1
 
 
 @pytest.mark.parametrize("builder", ["html", "dirhtml"])
@@ -170,9 +171,11 @@ def test_no_baseurl_omits_canonical_and_discovery(make_project: ProjectFactory, 
     ).build()
     for path in result.path("").rglob("*.html"):
         page = HtmlPage(path.read_text(encoding="utf-8"))
-        assert_no_social_metadata(page)
         assert page.select('link[rel="canonical"]') == []
         assert page.select('link[type="application/atom+xml"]') == []
+        assert page.select('meta[property="og:url"]') == []
+        if path.name != "post.html" and path.parent.name != "post":
+            assert_no_social_metadata(page)
 
 
 def test_incremental_title_change_preserves_head(make_project: ProjectFactory) -> None:
@@ -191,7 +194,7 @@ def test_incremental_title_change_preserves_head(make_project: ProjectFactory) -
     assert len(page.select('link[type="application/atom+xml"]')) == 5
     for selector in ('link[rel="canonical"]', 'link[type="application/atom+xml"]'):
         assert page.select(selector) == first.select(selector)
-    assert_no_social_metadata(page)
+    assert page.select('meta[property="og:title"]') == [{"property": "og:title", "content": "Updated Post"}]
 
 
 def test_parallel_build_preserves_head(make_project: ProjectFactory) -> None:
@@ -202,7 +205,8 @@ def test_parallel_build_preserves_head(make_project: ProjectFactory) -> None:
     ).build(parallel=4)
     for path in result.path("").rglob("*.html"):
         page = HtmlPage(path.read_text(encoding="utf-8"))
-        assert_no_social_metadata(page)
+        properties = [item["property"] for item in page.select('meta[property="og:type"]')]
+        assert len(properties) <= 1
         assert len(page.select('link[rel="canonical"]')) <= 1
         feeds = page.select('link[type="application/atom+xml"]')
         assert len(feeds) == len({feed["href"] for feed in feeds})
