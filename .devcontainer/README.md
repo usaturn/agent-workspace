@@ -94,7 +94,7 @@ OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
 `scripts/setup_pi_opencode_go.zsh`、`scripts/setup_pi_commandcode_goat.zsh`
 を実行し直す必要はない。
 
-`install_beforehand.bash` は次の 5 つを配置する。挙動が異なるのは、
+`install_beforehand.bash` は次のものを配置する。挙動が異なるのは、
 models.json だけが bind mount の内側で、他が外側にあるためである。
 
 - `.devcontainer/pi-models.json` → `~/.pi/agent/models.json`。

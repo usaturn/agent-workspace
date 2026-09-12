@@ -49,8 +49,6 @@ pi_superagents_exec() {
         return 1
     fi
 
-    mkdir -p "${shared_dir}"
-
     # 注: zsh では $@ は特殊配列 argv に他ならないため、ローカル変数を argv と
     # 名付けると位置パラメータを影(shadow)にしてしまう。args_ などの別名で
     # 宣言して、pi への引数引き継ぎ(下の "$@")が空にならないようにする。
@@ -68,6 +66,10 @@ pi_superagents_exec() {
         printf '%s\n' "${args_[@]}"
         return 0
     fi
+
+    # bwrap は bind 先が存在することを要求する。dry-run に副作用を残さないよう、
+    # 実際に起動するときだけ用意する。
+    mkdir -p "${shared_dir}"
 
     exec "${args_[@]}"
 }
