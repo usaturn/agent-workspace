@@ -56,6 +56,12 @@ def test_invalid_feed_baseurl(url: str | None) -> None:
         ("javascript:alert(1)", "https://example.test/", None),
         ("https:///missing-host", None, None),
         ("relative", "relative/base.html", None),
+        # A crawler-facing property must never carry a URL that cannot be parsed back:
+        # the port has to be a number in range and the value must hold no whitespace.
+        ("https://example.test:not-a-port/post", None, None),
+        ("https://example.test:99999/post", None, None),
+        ("https://example .test/post", None, None),
+        ("https://example.test/a b", None, None),
     ],
 )
 def test_resolve_crawler_url(value: str | None, page_url: str | None, expected: str | None) -> None:
@@ -241,6 +247,10 @@ def test_is_absolute_http_url_accepts_absolute_http_urls(url: str) -> None:
         "https://",
         "",
         "   ",
+        "https://example.com:not-a-port/alice",
+        "https://example.com:99999/alice",
+        "https://exa mple.com/alice",
+        "https://example.com/a\tb",
     ],
 )
 def test_is_absolute_http_url_rejects_non_http_urls(url: str) -> None:

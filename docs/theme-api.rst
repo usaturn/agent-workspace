@@ -472,7 +472,10 @@ hover でしか permalink を開きません。
   OG は ``<meta property="...">``、X は ``<meta name="...">`` で描画します
 * **JSON-LD** — ``json_ld`` はコアが直列化した script-safe な JSON 文字列です。
   この値になれるのはコアの ``serialize_json_ld()`` が返した文字列だけです。
-  別の経路で直列化した文字列は ``SocialMetadataView`` が ``ValueError`` で拒否します。
+  ``SocialMetadataView`` は代入された文字列を JSON object として読み直し、
+  ``serialize_json_ld()`` で直列化し直した結果と一致することを確かめます。
+  一致しない文字列 — 素の ``json.dumps()`` の出力、手書きの JSON、JSON ですらない値 —
+  はすべて ``ValueError`` で拒否します。
   テーマは ``<script type="application/ld+json">`` 内にそのまま出力し、
   Jinja で JSON の意味構造を組み直したり、再直列化したりしてはいけません
 * **任意テンプレート** — ``maatlog/components/social-metadata.html``。

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from maatlog.social_metadata import SocialMetadataView, dispatcher
+from maatlog.social_metadata import SocialMetadataView, dispatcher, serialize_json_ld
 from maatlog.views import MaatlogTemplateContext, PageKind
 
 
@@ -14,10 +14,13 @@ def test_dispatcher_routes_to_one_owned_projector(
     monkeypatch: pytest.MonkeyPatch, page_kind: PageKind, expected: str
 ) -> None:
     calls: list[tuple[str, str | None]] = []
+    # json_ld only accepts serialize_json_ld() output, so the marker that identifies the
+    # projector that ran has to be carried inside a real serialized payload.
+    marker = serialize_json_ld({"@type": expected})
 
     def projector(context: MaatlogTemplateContext, *, page_url: str | None) -> SocialMetadataView:
         calls.append((expected, page_url))
-        return SocialMetadataView(json_ld=expected)
+        return SocialMetadataView(json_ld=marker)
 
     def fail(*args: object, **kwargs: object) -> SocialMetadataView:
         raise AssertionError("unowned projector must not run")
@@ -29,7 +32,7 @@ def test_dispatcher_routes_to_one_owned_projector(
         MaatlogTemplateContext(page_kind=page_kind),
         page_url="https://example.test/page.html",
     )
-    assert result.json_ld == expected
+    assert result.json_ld == marker
     assert calls == [(expected, "https://example.test/page.html")]
 
 

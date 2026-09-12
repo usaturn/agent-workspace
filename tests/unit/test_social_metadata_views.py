@@ -1,3 +1,5 @@
+import json
+import re
 from dataclasses import FrozenInstanceError
 
 import pytest
@@ -53,6 +55,28 @@ def test_serialized_json_ld_is_accepted(character: str) -> None:
 
     assert character not in payload
     assert SocialMetadataView(json_ld=payload).json_ld == payload
+
+
+@pytest.mark.parametrize(
+    ("payload", "reason"),
+    [
+        ("not-json", "it is not valid JSON"),
+        ("post", "it is not valid JSON"),
+        ("", "it is not valid JSON"),
+        ('["@type"]', "it is not a JSON object"),
+        ('"a string"', "it is not a JSON object"),
+        # json.dumps() defaults keep a space after ":" and ",", so the value never
+        # matches what serialize_json_ld() would have produced.
+        (json.dumps({"@type": "Thing"}), "re-serializing it does not reproduce the value"),
+        # Last-wins duplicate keys cannot survive a round trip either.
+        ('{"a":1,"a":2}', "re-serializing it does not reproduce the value"),
+    ],
+)
+def test_json_ld_rejects_strings_from_other_routes(payload: str, reason: str) -> None:
+    # The field's contract is "serialize_json_ld() output only". Rejecting every other
+    # route is what keeps a projector mistake from publishing invalid structured data.
+    with pytest.raises(ValueError, match=re.escape(reason)):
+        SocialMetadataView(json_ld=payload)
 
 
 def test_template_context_always_contains_empty_metadata() -> None:
