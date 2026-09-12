@@ -365,6 +365,43 @@ test_setup_output_mentions_each_launcher() {
     done
 }
 
+INSTALL_SCRIPT="${REPO_ROOT}/.devcontainer/install_beforehand.bash"
+DEVCONTAINER_README="${REPO_ROOT}/.devcontainer/README.md"
+
+test_install_script_drops_pi_subagents() {
+    grep -q 'pi install --approve npm:pi-subagents' "$INSTALL_SCRIPT" \
+        && fail "install_beforehand.bash must not install npm:pi-subagents"
+    grep -q 'pi remove npm:pi-subagents' "$INSTALL_SCRIPT" \
+        || fail "install_beforehand.bash must remove npm:pi-subagents"
+    return 0
+}
+
+test_install_script_installs_pi_superagents() {
+    grep -q 'pi install --approve npm:@teelicht/pi-superagents' "$INSTALL_SCRIPT" \
+        || fail "install_beforehand.bash must install @teelicht/pi-superagents"
+    grep -q 'git:github.com/obra/superpowers' "$INSTALL_SCRIPT" \
+        || fail "superpowers must stay installed"
+}
+
+test_install_script_seeds_launcher_configs() {
+    grep -q 'setup_pi_superagents.zsh --if-absent' "$INSTALL_SCRIPT" \
+        || fail "install_beforehand.bash must seed launcher configs"
+}
+
+test_readme_documents_the_mechanism() {
+    local launcher
+    grep -q 'pi-superagents' "$DEVCONTAINER_README" \
+        || fail "README must document pi-superagents"
+    grep -q 'bwrap' "$DEVCONTAINER_README" \
+        || fail "README must explain the bwrap bind"
+    grep -q 'setup_pi_superagents.zsh' "$DEVCONTAINER_README" \
+        || fail "README must document how to update tiers"
+    for launcher in pigo pigod piccg piccd; do
+        grep -q "$launcher" "$DEVCONTAINER_README" \
+            || fail "README must list ${launcher}"
+    done
+}
+
 test_helper_exists
 test_dry_run_emits_bwrap_command
 test_bind_target_ignores_pi_coding_agent_dir
@@ -385,4 +422,8 @@ test_setup_backs_up_modified_config
 test_setup_is_idempotent_without_changes
 test_setup_if_absent_preserves_user_edits
 test_setup_output_mentions_each_launcher
-printf 'OK test-pi-superagents (task4)\n'
+test_install_script_drops_pi_subagents
+test_install_script_installs_pi_superagents
+test_install_script_seeds_launcher_configs
+test_readme_documents_the_mechanism
+printf 'OK test-pi-superagents (task5)\n'

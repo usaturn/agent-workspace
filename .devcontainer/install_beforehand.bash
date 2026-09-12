@@ -75,12 +75,16 @@ if [ ! -w "${HOME}/.pi" ]; then
 fi
 npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 # --approve は project trust の確認を自動承認する（.agents/skills があると対話プロンプトで止まる）
+# npm:pi-subagents は @teelicht/pi-superagents の subagent tool と競合する。
+# ~/.pi は bind mount なので、既存環境の settings.json に残った登録も消す。
+# 未インストールでも止まらないよう、失敗は無視する。
+pi remove npm:pi-subagents 2>/dev/null || true
 pi install --approve npm:pi-distill
 pi install --approve npm:@jc4649/notify
 pi install --approve npm:@upstash/context7-pi
 pi install --approve npm:pi-safe-search
 pi install --approve npm:pi-diet-ripgrep
-pi install --approve npm:pi-subagents
+pi install --approve npm:@teelicht/pi-superagents
 pi install --approve git:github.com/obra/superpowers
 pi install --approve npm:pi-mcp-adapter
 pi install --approve npm:pi-lens
@@ -114,6 +118,14 @@ if ! install -m 0755 .devcontainer/piccg "${HOME}/.local/bin/piccg"; then
 fi
 if ! install -m 0755 .devcontainer/piccd "${HOME}/.local/bin/piccd"; then
     echo "Failed to place piccd." >&2
+    exit 1
+fi
+
+# pi-superagents のランチャー別 model tier 設定を配置する。既存の config は
+# 保持する。tier 表を変更したときは、リポジトリのルートで
+# zsh scripts/setup_pi_superagents.zsh を実行して反映する。
+if ! zsh scripts/setup_pi_superagents.zsh --if-absent; then
+    echo "Failed to set up pi-superagents launcher configs." >&2
     exit 1
 fi
 
