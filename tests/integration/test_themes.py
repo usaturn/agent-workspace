@@ -7,6 +7,12 @@ from pathlib import Path
 import pytest
 from conftest import ProjectFactory
 from jinja2 import Environment
+from social_metadata import (
+    assert_no_duplicate_social_metadata,
+    assert_no_social_metadata,
+    json_ld_objects,
+    open_graph_values,
+)
 
 from maatlog.errors import MaatlogBuildError
 from maatlog.theme_api import (
@@ -244,6 +250,9 @@ def test_inherits_base_third_party_theme_is_accepted(make_project: ProjectFactor
     page = result.html("post.html")
     assert page.select_one(".maatlog-post")
     assert page.select_one(".maatlog-sidebar")
+    assert open_graph_values(page, "og:type") == ["article"]
+    assert len(json_ld_objects(page)) == 1
+    assert_no_duplicate_social_metadata(page)
 
 
 def test_standalone_third_party_theme_is_accepted(make_project: ProjectFactory) -> None:
@@ -256,6 +265,8 @@ def test_standalone_third_party_theme_is_accepted(make_project: ProjectFactory) 
     page = result.html("post.html")
     assert page.select_one(".maatlog-post")
     assert page.select_one(".maatlog-sidebar")
+    assert_no_social_metadata(page)
+    assert result.app.env.get_domain("maatlog").data["posts_by_docname"]
 
 
 @pytest.mark.parametrize(

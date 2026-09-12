@@ -71,11 +71,15 @@ def test_blog_top_carries_website_json_ld(make_project: ProjectFactory, builder:
     ).build()
 
     page = result.html(_blog_top_relative(builder, configured_home=configured_home))
+    if configured_home:
+        expected_url = "https://example.test/index.html" if builder == "html" else "https://example.test/"
+    else:
+        expected_url = "https://example.test/blog.html" if builder == "html" else "https://example.test/blog/"
     assert open_graph_values(page, "og:type") == ["website"]
     assert open_graph_values(page, "og:title") == ["Example Blog"]
     assert open_graph_values(page, "og:description") == ["Notes on Sphinx"]
     assert open_graph_values(page, "og:site_name") == []
-    assert open_graph_values(page, "og:url") != []
+    assert open_graph_values(page, "og:url") == [expected_url]
     assert twitter_values(page, "twitter:card") == ["summary"]
     assert twitter_values(page, "twitter:title") == ["Example Blog"]
 
@@ -83,14 +87,18 @@ def test_blog_top_carries_website_json_ld(make_project: ProjectFactory, builder:
     assert len(websites) == 1
     assert websites[0]["name"] == "Example Blog"
     assert websites[0]["description"] == "Notes on Sphinx"
-    assert str(websites[0]["url"]).startswith("https://example.test/")
+    assert websites[0]["url"] == expected_url
 
 
+@pytest.mark.parametrize("builder", ["html", "dirhtml"])
 @pytest.mark.parametrize("configured_home", [True, False])
-def test_exactly_one_page_in_the_site_carries_website(make_project: ProjectFactory, configured_home: bool) -> None:
+def test_exactly_one_page_in_the_site_carries_website(
+    make_project: ProjectFactory, builder: str, configured_home: bool
+) -> None:
     result = make_project(
         files=SITE_FILES,
         config=HOME_CONFIG if configured_home else SITE_CONFIG,
+        builder=builder,
         source_date_epoch="1789171200",
     ).build()
 
@@ -99,7 +107,10 @@ def test_exactly_one_page_in_the_site_carries_website(make_project: ProjectFacto
         for path in sorted(result.path("").rglob("*.html"))
         if _website_objects(HtmlPage(path.read_text(encoding="utf-8")))
     ]
-    assert carriers == ["index.html" if configured_home else "blog.html"]
+    if configured_home:
+        assert carriers == ["index.html"]
+    else:
+        assert carriers == ["blog.html" if builder == "html" else "blog/index.html"]
 
 
 def test_taxonomy_archives_carry_social_metadata_without_json_ld(make_project: ProjectFactory) -> None:
@@ -170,7 +181,9 @@ def test_empty_archive_still_carries_website(make_project: ProjectFactory) -> No
     ).build()
 
     page = result.html("blog.html")
-    assert _website_objects(page)[0]["name"] == "Example Blog"
+    websites = _website_objects(page)
+    assert len(websites) == 1
+    assert websites[0]["name"] == "Example Blog"
     assert open_graph_values(page, "og:title") == ["Example Blog"]
 
 
