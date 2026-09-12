@@ -102,6 +102,57 @@ test_missing_bwrap_fails_closed() {
     assert_contains "$out" "bwrap" "must name bwrap"
 }
 
+# ------------------------------------------------------------------ dry-run 判定
+# PI_SUPERAGENTS_LAUNCHER_DRY_RUN が文字列 "1" のときだけ argv 表示になり、
+# それ以外（未設定 / "" / "0" / "false"）は本当に bwrap を起動する。本当の
+# bwrap を起動しないよう、PATH 先頭に呼び出しを記録する fake bwrap を置く。
+BWRAP_SHIM_DIR="${TEST_ROOT}/bwrapbin"
+FAKE_BWRAP_LOG="${TEST_ROOT}/bwrap-state/log"
+
+make_bwrap_shim() {
+    mkdir -p "$BWRAP_SHIM_DIR" "${TEST_ROOT}/bwrap-state"
+    cat > "${BWRAP_SHIM_DIR}/bwrap" <<'BWRAP_SHIM_EOF'
+#!/bin/bash
+printf 'bwrap invoked with %s args\n' "$#" >> "${FAKE_BWRAP_LOG:?}"
+printf '%s\n' "$@" >> "${FAKE_BWRAP_LOG:?}"
+BWRAP_SHIM_EOF
+    chmod +x "${BWRAP_SHIM_DIR}/bwrap"
+}
+
+# ヘルパを指定の dry-run 値で呼ぶ。PATH 先頭に fake bwrap を載せ、実環境の
+# bwrap に影響を与えない。
+run_helper_dry_run() {
+    local home="$1" launcher="$2" drv="$3"; shift 3
+    env HOME="$home" PATH="${BWRAP_SHIM_DIR}:${PATH}" FAKE_BWRAP_LOG="$FAKE_BWRAP_LOG" \
+        PI_SUPERAGENTS_LAUNCHER_DRY_RUN="$drv" \
+        "${ZSH_BIN}" -c "source '${HELPER}'; pi_superagents_exec '${launcher}' \"\$@\"" _ "$@"
+}
+
+test_dry_run_one_prints_argv_without_exec() {
+    # =1 は argv を表示するだけで、fake bwrap を呼ばない。
+    local home out
+    home="$(make_home dry1 with-config)"
+    make_bwrap_shim
+    rm -f "$FAKE_BWRAP_LOG"
+    out="$(run_helper_dry_run "$home" dry1 1 --provider opencode-go)"
+    assert_eq "$(printf '%s\n' "$out" | sed -n 1p)" "bwrap" "argv[0]"
+    assert_contains "$out" "--dev-bind" "dev-bind option"
+    [ ! -e "$FAKE_BWRAP_LOG" ] || fail "dry-run (=1) must not exec bwrap"
+}
+
+test_dry_run_zero_execs_bwrap() {
+    # =0 は通常起動と同じく fake bwrap を exec する。
+    local home log
+    home="$(make_home dry0 with-config)"
+    make_bwrap_shim
+    rm -f "$FAKE_BWRAP_LOG"
+    run_helper_dry_run "$home" dry0 0 --provider opencode-go
+    log="$(cat "$FAKE_BWRAP_LOG")"
+    assert_contains "$log" "bwrap invoked with" "=0 must exec bwrap"
+    assert_contains "$log" "--dev-bind" "=0 must pass the bind args to bwrap"
+    assert_contains "$log" "--provider" "=0 must pass user args to bwrap"
+}
+
 CONFIG_DIR="${REPO_ROOT}/.devcontainer/pi-superagents"
 PI_MODELS="${REPO_ROOT}/.devcontainer/pi-models.json"
 
@@ -634,6 +685,8 @@ test_dry_run_emits_bwrap_command
 test_bind_target_ignores_pi_coding_agent_dir
 test_missing_config_fails_closed
 test_missing_bwrap_fails_closed
+test_dry_run_one_prints_argv_without_exec
+test_dry_run_zero_execs_bwrap
 test_tier_tables
 test_commandcode_models_are_defined_in_pi_models
 test_opencode_go_tiers_use_opencode_go

@@ -62,7 +62,7 @@ pi_superagents_exec() {
         pi "$@"
     )
 
-    if [[ -n "${PI_SUPERAGENTS_LAUNCHER_DRY_RUN:-}" ]]; then
+    if [[ "${PI_SUPERAGENTS_LAUNCHER_DRY_RUN:-}" == "1" ]]; then
         printf '%s\n' "${args_[@]}"
         return 0
     fi
