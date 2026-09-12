@@ -388,6 +388,178 @@ test_install_script_seeds_launcher_configs() {
         || fail "install_beforehand.bash must seed launcher configs"
 }
 
+# ---------------------------------------------------------------- pi 置換の fail-loud 化
+# install_beforehand.bash 全体は sudo apt 等を含みテストで実行できないため、
+# pi-subagents → pi-superagents の置換だけを関数 install_pi_extensions() として
+# 取り出し、fake pi を PATH に載せた独立スクリプトで実行して検証する。
+# fake pi は TEST_ROOT 配下の registry を一覧として返し、環境変数で各失敗を演出する。
+FAKE_PI="${TEST_ROOT}/bin/pi"
+FAKE_STATE="${TEST_ROOT}/pi-state/registry"
+FAKE_LOG="${TEST_ROOT}/pi-state/log"
+
+make_fake_pi() {
+    mkdir -p "${TEST_ROOT}/bin" "${TEST_ROOT}/pi-state" "${TEST_ROOT}/fake-home"
+    cat > "$FAKE_PI" <<'FAKE_PI_EOF'
+#!/bin/bash
+set -u
+state="${PI_FAKE_STATE:?}"
+log="${PI_FAKE_LOG:?}"
+cmd="${1:-}"
+shift || true
+case "$cmd" in
+    list)
+        if [ "${FAKE_PI_FAIL_LIST:-0}" = 1 ]; then
+            echo "fake pi: list failed" >&2
+            exit 1
+        fi
+        if [ "${FAKE_PI_KEEP_OLD:-0}" = 1 ]; then
+            printf 'npm:pi-subagents\nnpm:@teelicht/pi-superagents\n'
+            exit 0
+        fi
+        if [ "${FAKE_PI_MISSING_NEW:-0}" = 1 ]; then
+            [ -f "$state" ] && grep -v '^npm:@teelicht/pi-superagents$' "$state" || true
+            exit 0
+        fi
+        [ -f "$state" ] && cat "$state" || true
+        ;;
+    remove)
+        printf 'remove: %s\n' "$*" >> "$log"
+        if [ "${FAKE_PI_FAIL_REMOVE:-0}" = 1 ]; then
+            echo "fake pi: remove failed" >&2
+            exit 1
+        fi
+        if [ -f "$state" ] && [ -n "${1:-}" ]; then
+            # 全行を除去して空になるケースでも grep -v は 1 を返すため、成功として扱う。
+            grep -v "^${1}$" "$state" > "${state}.tmp" || true
+            mv "${state}.tmp" "$state"
+        fi
+        ;;
+    install)
+        printf 'install: %s\n' "$*" >> "$log"
+        if [ "${FAKE_PI_FAIL_INSTALL:-0}" = 1 ]; then
+            echo "fake pi: install failed" >&2
+            exit 1
+        fi
+        touch "$state"
+        if ! grep -qx "$2" "$state"; then
+            printf '%s\n' "$2" >> "$state"
+        fi
+        ;;
+    *)
+        echo "fake pi: unexpected subcommand: ${cmd}" >&2
+        exit 1
+        ;;
+esac
+FAKE_PI_EOF
+    chmod +x "$FAKE_PI"
+}
+
+# install_beforehand.bash の install_pi_extensions() 関数だけを取り出して実行する。
+run_install_fragment() {
+    local src="${TEST_ROOT}/fragment.bash"
+    awk '/^install_pi_extensions\(\) \{/{p=1} p{print} p && /^\}/{exit}' "$INSTALL_SCRIPT" > "$src"
+    printf 'install_pi_extensions\n' >> "$src"
+    env HOME="${TEST_ROOT}/fake-home" PATH="${TEST_ROOT}/bin:${PATH}" \
+        PI_FAKE_STATE="$FAKE_STATE" PI_FAKE_LOG="$FAKE_LOG" \
+        bash "$src"
+}
+
+test_install_removes_old_and_installs_new() {
+    # 旧拡張が登録済み → 削除 → 新拡張導入 → 事後確認まで成功し exit 0 になる。
+    rm -f "$FAKE_STATE" "$FAKE_LOG"
+    printf 'npm:pi-subagents\n' >> "$FAKE_STATE"
+    local status out
+    set +e
+    out="$(run_install_fragment 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "0" "successful replacement must exit 0"
+    grep -q '^remove: npm:pi-subagents$' "$FAKE_LOG" || fail "remove must be called"
+    grep -q '^install: --approve npm:@teelicht/pi-superagents$' "$FAKE_LOG" \
+        || fail "install of pi-superagents must be called"
+    grep -q '^npm:@teelicht/pi-superagents$' "$FAKE_STATE" \
+        || fail "pi-superagents must appear in the registry"
+}
+
+test_install_removal_failure_is_fail_loud() {
+    # 旧拡張が登録済みなのに削除に失敗したら非 0 で、対象を stderr に示す。
+    rm -f "$FAKE_STATE" "$FAKE_LOG"
+    printf 'npm:pi-subagents\n' >> "$FAKE_STATE"
+    local status out
+    set +e
+    out="$(FAKE_PI_FAIL_REMOVE=1 run_install_fragment 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "failed remove must exit 1"
+    assert_contains "$out" "npm:pi-subagents" "must name the extension whose removal failed"
+}
+
+test_install_new_failure_is_fail_loud() {
+    # 新拡張の導入に失敗したら非 0 で、対象を stderr に示す。
+    rm -f "$FAKE_STATE" "$FAKE_LOG"
+    local status out
+    set +e
+    out="$(FAKE_PI_FAIL_INSTALL=1 run_install_fragment 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "failed install must exit 1"
+    assert_contains "$out" "npm:@teelicht/pi-superagents" "must name the failing extension"
+}
+
+test_install_skips_remove_when_old_absent() {
+    # 旧拡張が未登録なら削除を呼ばず、事後確認まで成功して exit 0 になる。
+    rm -f "$FAKE_STATE" "$FAKE_LOG"
+    local status out
+    set +e
+    out="$(run_install_fragment 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "0" "old-absent replacement must succeed"
+    if grep -q '^remove: ' "$FAKE_LOG"; then
+        fail "remove must not be called when the old extension is absent"
+    fi
+    grep -q '^install: --approve npm:@teelicht/pi-superagents$' "$FAKE_LOG" \
+        || fail "install of pi-superagents must still be called"
+}
+
+test_install_fails_when_old_remains_after() {
+    # 導入後の一覧に旧拡張が残っていたら非 0 で、残っている拡張を stderr に示す。
+    rm -f "$FAKE_STATE" "$FAKE_LOG"
+    printf 'npm:pi-subagents\n' >> "$FAKE_STATE"
+    local status out
+    set +e
+    out="$(FAKE_PI_KEEP_OLD=1 run_install_fragment 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "old extension remaining after install must exit 1"
+    assert_contains "$out" "npm:pi-subagents" "must name which extension still remains"
+}
+
+test_install_fails_when_new_missing_after() {
+    # 導入後の一覧に新拡張が存在しなかったら非 0 で、不足している拡張を stderr に示す。
+    rm -f "$FAKE_STATE" "$FAKE_LOG"
+    printf 'npm:pi-subagents\n' >> "$FAKE_STATE"
+    local status out
+    set +e
+    out="$(FAKE_PI_MISSING_NEW=1 run_install_fragment 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "new extension missing after install must exit 1"
+    assert_contains "$out" "npm:@teelicht/pi-superagents" "must name the missing extension"
+}
+
+test_install_fails_when_list_fails() {
+    # 一覧取得自体に失敗したら非 0 で、理由を stderr に示す。
+    rm -f "$FAKE_STATE" "$FAKE_LOG"
+    local status out
+    set +e
+    out="$(FAKE_PI_FAIL_LIST=1 run_install_fragment 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "failed pi list must exit 1"
+    assert_contains "$out" "pi list" "must mention the failing list command"
+}
+
 test_readme_documents_the_mechanism() {
     local launcher
     grep -q 'pi-superagents' "$DEVCONTAINER_README" \
@@ -425,5 +597,13 @@ test_setup_output_mentions_each_launcher
 test_install_script_drops_pi_subagents
 test_install_script_installs_pi_superagents
 test_install_script_seeds_launcher_configs
+make_fake_pi
+test_install_removes_old_and_installs_new
+test_install_removal_failure_is_fail_loud
+test_install_new_failure_is_fail_loud
+test_install_skips_remove_when_old_absent
+test_install_fails_when_old_remains_after
+test_install_fails_when_new_missing_after
+test_install_fails_when_list_fails
 test_readme_documents_the_mechanism
 printf 'OK test-pi-superagents (task5)\n'

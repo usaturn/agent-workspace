@@ -77,14 +77,56 @@ npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 # --approve は project trust の確認を自動承認する（.agents/skills があると対話プロンプトで止まる）
 # npm:pi-subagents は @teelicht/pi-superagents の subagent tool と競合する。
 # ~/.pi は bind mount なので、既存環境の settings.json に残った登録も消す。
-# 未インストールでも止まらないよう、失敗は無視する。
-pi remove npm:pi-subagents 2>/dev/null || true
+# この置換は必須なので、失敗を成功扱いしない（fail-loud）。その他の Pi 拡張の
+# 失敗処理は指摘外のため変更しない。関数化は隔離テスト（test-pi-superagents.bash）
+# が install_pi_extensions だけを取り出して fake pi で実行できるようにするため。
+install_pi_extensions() {
+    # 1) 導入前の一覧を取得する。取得できないと置換の前提が崩れるので打ち切る。
+    if ! before="$(pi list 2>&1)"; then
+        echo "Failed to list pi extensions (pi list); aborting pi-superagents replacement." >&2
+        exit 1
+    fi
+    # 2) 旧 npm:pi-subagents が登録済みの場合だけ削除する。未登録なら呼ばない。
+    case "$before" in
+        *"npm:pi-subagents"*)
+            if ! pi remove npm:pi-subagents 2>&1; then
+                echo "Failed to remove npm:pi-subagents." >&2
+                exit 1
+            fi
+            ;;
+    esac
+    # 3) 新拡張を導入する。導入失敗は対象を明示して打ち切る。
+    if ! pi install --approve npm:@teelicht/pi-superagents 2>&1; then
+        echo "Failed to install npm:@teelicht/pi-superagents." >&2
+        exit 1
+    fi
+    # 4) 導入後に一覧を再取得し、事後条件（旧拡張が残らず新拡張が存在する）を確認する。
+    if ! after="$(pi list 2>&1)"; then
+        echo "Failed to re-list pi extensions after install." >&2
+        exit 1
+    fi
+    case "$after" in
+        *"npm:pi-subagents"*)
+            echo "npm:pi-subagents is still registered after replacement." >&2
+            exit 1
+            ;;
+    esac
+    case "$after" in
+        *"npm:@teelicht/pi-superagents"*)
+            ;;
+        *)
+            echo "npm:@teelicht/pi-superagents is missing after replacement." >&2
+            exit 1
+            ;;
+    esac
+}
+install_pi_extensions
+
 pi install --approve npm:pi-distill
 pi install --approve npm:@jc4649/notify
 pi install --approve npm:@upstash/context7-pi
 pi install --approve npm:pi-safe-search
 pi install --approve npm:pi-diet-ripgrep
-pi install --approve npm:@teelicht/pi-superagents
 pi install --approve git:github.com/obra/superpowers
 pi install --approve npm:pi-mcp-adapter
 pi install --approve npm:pi-lens
