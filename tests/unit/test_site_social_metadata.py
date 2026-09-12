@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import cast
 
 from maatlog.social_metadata import SocialMetadataView
 from maatlog.social_metadata.site import project_site_metadata
@@ -103,7 +104,7 @@ def _json_ld(view: SocialMetadataView) -> dict[str, object]:
     assert view.json_ld is not None
     parsed = json.loads(view.json_ld)
     assert isinstance(parsed, dict)
-    return parsed
+    return cast("dict[str, object]", parsed)
 
 
 def test_blog_top_emits_website_json_ld_with_fixed_key_order() -> None:
