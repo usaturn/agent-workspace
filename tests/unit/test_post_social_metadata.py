@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from maatlog.social_metadata import SocialMetadataView, project_social_metadata
 from maatlog.social_metadata.post import project_post_metadata
@@ -194,3 +195,59 @@ def test_draft_post_omits_published_time() -> None:
     view = project_post_metadata(make_context(make_post(published_at=None)), page_url=PAGE_URL)
 
     assert [name for name, _ in open_graph(view) if name == "article:published_time"] == []
+
+
+def json_ld(view: SocialMetadataView) -> dict[str, Any]:
+    assert view.json_ld is not None
+    document = json.loads(view.json_ld)
+    assert isinstance(document, dict)
+    return cast("dict[str, Any]", document)
+
+
+def test_blog_posting_projects_every_available_value() -> None:
+    post = make_post(
+        top_image_url="../_images/top.png",
+        top_image_alt="A hero",
+        tags=("sphinx",),
+        categories=("engineering",),
+        taxonomies=PostTaxonomiesView(
+            tags=(TaxonomyLinkView(id="sphinx", label="Sphinx", url="blog/tag/sphinx.html"),),
+            categories=(TaxonomyLinkView(id="engineering", label="Engineering", url="blog/category/eng.html"),),
+            authors=(),
+        ),
+    )
+    document = json_ld(project_post_metadata(make_context(post), page_url=PAGE_URL))
+
+    assert list(document) == [
+        "@context",
+        "@type",
+        "headline",
+        "description",
+        "datePublished",
+        "url",
+        "image",
+        "keywords",
+        "articleSection",
+    ]
+    assert document["@context"] == "https://schema.org"
+    assert document["@type"] == "BlogPosting"
+    assert document["headline"] == "Hello World"
+    assert document["description"] == "An excerpt."
+    assert document["datePublished"] == "2026-09-01T12:00:00+00:00"
+    assert document["url"] == PAGE_URL
+    assert document["image"] == ["https://example.test/docs/_images/top.png"]
+    assert document["keywords"] == ["Sphinx"]
+    assert document["articleSection"] == ["Engineering"]
+
+
+def test_blog_posting_keeps_only_the_values_that_exist() -> None:
+    post = make_post(canonical_url=None, excerpt=None, published_at=None)
+    document = json_ld(project_post_metadata(make_context(post), page_url=None))
+
+    assert document == {"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Hello World"}
+
+
+def test_titleless_post_emits_no_json_ld() -> None:
+    view = project_post_metadata(make_context(make_post(title="   ")), page_url=PAGE_URL)
+
+    assert view.json_ld is None

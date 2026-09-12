@@ -6,10 +6,14 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..urls import resolve_crawler_url
+from .serialization import serialize_json_ld
 from .views import OpenGraphPropertyView, SocialMetadataView, TwitterCardPropertyView
 
 if TYPE_CHECKING:
     from maatlog.views import MaatlogTemplateContext, PostView, TaxonomyLinkView
+
+#: The JSON-LD vocabulary this projector emits against.
+SCHEMA_CONTEXT = "https://schema.org"
 
 
 def project_post_metadata(
@@ -23,22 +27,73 @@ def project_post_metadata(
     title = _text(post.title)
     description = _text(post.excerpt)
     image = _social_image(post, page_url=page_url)
+    url = _internal_url(post, page_url)
+    published = _published(post)
+    tags = _labels(post.taxonomies.tags, post.tags)
+    sections = _labels(post.taxonomies.categories, post.categories)
     candidates: tuple[tuple[str, str | None], ...] = (
         ("og:type", "article"),
         ("og:title", title),
         ("og:site_name", _text(context.site.title)),
-        ("og:url", _internal_url(post, page_url)),
+        ("og:url", url),
         ("og:description", description),
         ("og:image", None if image is None else image.url),
         ("og:image:alt", None if image is None else image.alt),
-        ("article:published_time", _published(post)),
-        *(("article:tag", tag) for tag in _labels(post.taxonomies.tags, post.tags)),
-        *(("article:section", section) for section in _labels(post.taxonomies.categories, post.categories)),
+        ("article:published_time", published),
+        *(("article:tag", tag) for tag in tags),
+        *(("article:section", section) for section in sections),
     )
     return SocialMetadataView(
         open_graph=_open_graph(candidates),
         twitter=_twitter(title=title, description=description, image=image),
+        json_ld=_blog_posting(
+            title=title,
+            description=description,
+            published=published,
+            url=url,
+            image=image,
+            keywords=tags,
+            sections=sections,
+        ),
     )
+
+
+def _blog_posting(
+    *,
+    title: str | None,
+    description: str | None,
+    published: str | None,
+    url: str | None,
+    image: _SocialImage | None,
+    keywords: tuple[str, ...],
+    sections: tuple[str, ...],
+) -> str | None:
+    """Serialize the post as ``BlogPosting``; ``None`` when it has no headline.
+
+    ``headline`` is the one value schema.org cannot do without here, and MaatLog has no
+    second source for it, so a titleless post gets no JSON-LD rather than an empty one.
+    Optional keys are added only when their value exists, so no key ever carries ``null``,
+    ``""`` or ``[]``.
+    """
+    if title is None:
+        return None
+    document: dict[str, object] = {
+        "@context": SCHEMA_CONTEXT,
+        "@type": "BlogPosting",
+        "headline": title,
+    }
+    optional: tuple[tuple[str, object], ...] = (
+        ("description", description),
+        ("datePublished", published),
+        ("url", url),
+        ("image", [] if image is None else [image.url]),
+        ("keywords", list(keywords)),
+        ("articleSection", list(sections)),
+    )
+    for key, value in optional:
+        if value:
+            document[key] = value
+    return serialize_json_ld(document)
 
 
 @dataclass(frozen=True, slots=True)
