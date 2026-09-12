@@ -69,8 +69,34 @@ def _blog_top_view(site: SiteView, archive: ArchiveView, page_url: str | None) -
 
 
 def _archive_view(site: SiteView, archive: ArchiveView, page_url: str | None) -> SocialMetadataView:
-    del site, archive, page_url
-    return SocialMetadataView()
+    """Project one archive page. No JSON-LD: CollectionPage / ItemList are out of scope.
+
+    The title is the archive's own label, so ``og:site_name`` is what tells a crawler
+    which site the page belongs to. No description is emitted: an archive has no
+    explicit description field, and reusing the site tagline would make every archive
+    claim the same one. An empty label yields an empty view even when the site title
+    and page URL are present: there is no page title to hang those properties on
+    (Spec §4.4).
+    """
+    title = _text(archive.label)
+    if title is None:
+        return SocialMetadataView()
+    open_graph = [
+        OpenGraphPropertyView(property="og:type", content="website"),
+        OpenGraphPropertyView(property="og:title", content=title),
+    ]
+    site_title = _text(site.title)
+    if site_title is not None:
+        open_graph.append(OpenGraphPropertyView(property="og:site_name", content=site_title))
+    if page_url is not None:
+        open_graph.append(OpenGraphPropertyView(property="og:url", content=page_url))
+    return SocialMetadataView(
+        open_graph=tuple(open_graph),
+        twitter=(
+            TwitterCardPropertyView(name="twitter:card", content="summary"),
+            TwitterCardPropertyView(name="twitter:title", content=title),
+        ),
+    )
 
 
 def _website_json_ld(name: str | None, page_url: str | None, description: str | None) -> str | None:

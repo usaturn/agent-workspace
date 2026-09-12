@@ -146,3 +146,102 @@ def test_website_json_ld_escapes_script_unsafe_values() -> None:
     payload = _json_ld(view)
     assert payload["name"] == hostile
     assert payload["description"] == hostile
+
+
+TAG_ARCHIVE_URL = "https://example.test/blog/tag/sphinx.html"
+
+
+def _tag_archive(*, label: str = "sphinx", page_number: int = 1) -> ArchiveView:
+    return ArchiveView(
+        kind="tag",
+        id="sphinx",
+        label=label,
+        docname="blog/tag/sphinx",
+        page_number=page_number,
+        total_posts=12,
+        is_home=False,
+    )
+
+
+def _archive_context(
+    *,
+    site: SiteView | None = None,
+    archive: ArchiveView | None = None,
+) -> MaatlogTemplateContext:
+    return MaatlogTemplateContext(
+        page_kind="archive",
+        site=site if site is not None else _site(),
+        archive=archive if archive is not None else _tag_archive(),
+    )
+
+
+def test_archive_projects_label_site_name_and_url() -> None:
+    view = project_site_metadata(_archive_context(), page_url=TAG_ARCHIVE_URL)
+
+    assert _open_graph(view) == [
+        ("og:type", "website"),
+        ("og:title", "sphinx"),
+        ("og:site_name", "Example Blog"),
+        ("og:url", TAG_ARCHIVE_URL),
+    ]
+    assert _twitter(view) == [("twitter:card", "summary"), ("twitter:title", "sphinx")]
+
+
+def test_archive_never_emits_json_ld() -> None:
+    # CollectionPage / ItemList are out of scope for the first implementation (#206).
+    assert project_site_metadata(_archive_context(), page_url=TAG_ARCHIVE_URL).json_ld is None
+
+
+def test_archive_omits_description_even_with_tagline() -> None:
+    view = project_site_metadata(_archive_context(site=_site(tagline="Notes")), page_url=TAG_ARCHIVE_URL)
+    assert "og:description" not in [item.property for item in view.open_graph]
+    assert "twitter:description" not in [item.name for item in view.twitter]
+
+
+def test_archive_without_site_title_omits_site_name() -> None:
+    view = project_site_metadata(_archive_context(site=_site(title=" ")), page_url=TAG_ARCHIVE_URL)
+    assert [item.property for item in view.open_graph] == ["og:type", "og:title", "og:url"]
+
+
+def test_archive_without_page_url_omits_og_url() -> None:
+    view = project_site_metadata(_archive_context(), page_url=None)
+    assert [item.property for item in view.open_graph] == ["og:type", "og:title", "og:site_name"]
+
+
+def test_archive_without_label_emits_nothing() -> None:
+    # Spec §4.4: the archive's only title is the label. Site title and page_url
+    # are not enough to emit a partial card without og:type / og:title.
+    view = project_site_metadata(_archive_context(archive=_tag_archive(label="  ")), page_url=TAG_ARCHIVE_URL)
+    assert view == SocialMetadataView()
+    assert view.open_graph == ()
+    assert view.twitter == ()
+    assert view.json_ld is None
+
+
+def test_archive_pagination_keeps_label_and_omits_page_number() -> None:
+    view = project_site_metadata(
+        _archive_context(archive=_tag_archive(page_number=2)),
+        page_url="https://example.test/blog/tag/sphinx/page/2.html",
+    )
+    assert ("og:title", "sphinx") in _open_graph(view)
+    assert view.json_ld is None
+
+
+def test_archive_all_axis_page_two_is_not_blog_top() -> None:
+    view = project_site_metadata(
+        _archive_context(archive=_archive(is_home=False, page_number=2)),
+        page_url="https://example.test/blog/page/2.html",
+    )
+    assert ("og:title", "Posts") in _open_graph(view)
+    assert ("og:site_name", "Example Blog") in _open_graph(view)
+    assert view.json_ld is None
+
+
+def test_no_images_are_projected() -> None:
+    for view in (
+        project_site_metadata(_context(), page_url=BLOG_TOP_URL),
+        project_site_metadata(_archive_context(), page_url=TAG_ARCHIVE_URL),
+    ):
+        assert [item for item in view.open_graph if item.property.startswith("og:image")] == []
+        assert [item for item in view.twitter if item.name.startswith("twitter:image")] == []
+        assert [item.content for item in view.twitter if item.name == "twitter:card"] == ["summary"]
