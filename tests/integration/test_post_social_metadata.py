@@ -31,6 +31,8 @@ POST_CONFIG = {
     "maatlog_home_docname": "index",
     "maatlog_authors": {"alice": "Alice Anderson", "bob": "Bob Brown"},
     "maatlog_author_profiles": {"alice": {"about_docname": "authors/alice"}},
+    "maatlog_tags": {"sphinx": "Sphinx", "python": "Python"},
+    "maatlog_categories": {"engineering": "Engineering"},
 }
 
 #: An explicit canonical, kept fragment-free: ``maatlog-canonical-url`` validation rejects
@@ -85,8 +87,8 @@ def test_internal_post_head_carries_one_of_each_property(
     assert open_graph_values(page, "og:type") == ["article"]
     assert open_graph_values(page, "og:title") == ["Internal Post"]
     assert open_graph_values(page, "og:description") == ["An internal excerpt."]
-    assert open_graph_values(page, "article:tag") == ["sphinx", "python"]
-    assert open_graph_values(page, "article:section") == ["engineering"]
+    assert open_graph_values(page, "article:tag") == ["Sphinx", "Python"]
+    assert open_graph_values(page, "article:section") == ["Engineering"]
     assert open_graph_values(page, "article:published_time") == ["2026-09-01T12:00:00+00:00"]
     assert twitter_values(page, "twitter:card") == ["summary"]
     assert twitter_values(page, "twitter:title") == ["Internal Post"]
@@ -100,7 +102,7 @@ def test_internal_post_head_carries_one_of_each_property(
     assert document["@type"] == "BlogPosting"
     assert document["headline"] == "Internal Post"
     assert document["url"] == url[0]
-    assert document["keywords"] == ["sphinx", "python"]
+    assert document["keywords"] == ["Sphinx", "Python"]
     authors = cast(list[dict[str, object]], document["author"])
     assert [person["name"] for person in authors] == ["Alice Anderson", "Bob Brown"]
     alice_profile = "https://example.test/docs/blog/author/alice" + (".html" if builder == "html" else "/")
@@ -148,7 +150,7 @@ def test_external_post_is_not_presented_as_a_blog_posting(make_project: ProjectF
 
 def test_missing_baseurl_degrades_without_breaking_the_build(make_project: ProjectFactory) -> None:
     result = make_project(
-        files=POST_FILES,
+        files=IMAGE_FILES,
         config={**POST_CONFIG, "html_baseurl": "", "maatlog_generate_feeds": False},
         source_date_epoch="1789171200",
     ).build()
@@ -157,12 +159,20 @@ def test_missing_baseurl_degrades_without_breaking_the_build(make_project: Proje
     assert open_graph_values(page, "og:type") == ["article"]
     assert open_graph_values(page, "og:title") == ["Internal Post"]
     assert open_graph_values(page, "og:url") == []
-    assert open_graph_values(page, "og:image") == []
     assert "html_baseurl" not in result.warnings
     documents = json_ld_objects(page)
     assert len(documents) == 1
     assert isinstance(documents[0], dict)
     assert "url" not in documents[0]
+
+    # ``with-image`` really declares a representative image, yet ``og:image`` must still
+    # be absent: with no page URL the image URI cannot be absolutized, so every image
+    # property is dropped instead of emitting a non-crawlable form.
+    image_page = result.html("posts/with-image.html")
+    assert open_graph_values(image_page, "og:image") == []
+    assert open_graph_values(image_page, "og:image:alt") == []
+    assert twitter_values(image_page, "twitter:image") == []
+    assert twitter_values(image_page, "twitter:card") == ["summary"]
 
 
 def test_incremental_and_parallel_builds_do_not_duplicate_metadata(make_project: ProjectFactory) -> None:
@@ -181,7 +191,21 @@ def test_incremental_and_parallel_builds_do_not_duplicate_metadata(make_project:
         .build(parallel=4)
         .html("posts/internal.html")
     )
-    assert open_graph_values(parallel, "og:type") == open_graph_values(first, "og:type")
+    # §9.2 requires a -j parallel build to agree with a single build on the metadata
+    # values, not merely that the property exists. ``og:type`` is a constant literal and
+    # cannot distinguish a duplicated or stale row, so compare a real value set against
+    # the single ``first`` build (like with like — the incremental ``second`` page has
+    # been renamed, so it is not a valid baseline for a title equality check).
+    for prop in (
+        "og:title",
+        "og:url",
+        "og:description",
+        "article:tag",
+        "article:section",
+        "article:published_time",
+    ):
+        assert open_graph_values(parallel, prop) == open_graph_values(first, prop)
+    assert json_ld_objects(parallel) == json_ld_objects(first)
     assert len(json_ld_objects(parallel)) == 1
 
 

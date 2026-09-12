@@ -72,6 +72,10 @@ def test_internal_post_emits_basic_open_graph() -> None:
 
 
 def test_explicit_canonical_wins_over_page_url() -> None:
+    # A fragment-bearing canonical cannot be produced by a real build: the validator at
+    # maatlog.metadata rejects a fragment in ``maatlog-canonical-url``. This injects the
+    # state into PostView directly to keep the URL-layer coverage; do not "fix" this test
+    # to match the validator, or that coverage is quietly lost.
     post = make_post(canonical_url="https://example.test/elsewhere.html?utm=1#top")
     view = project_post_metadata(make_context(post), page_url=PAGE_URL)
 
@@ -137,6 +141,20 @@ def test_image_that_cannot_be_absolutized_drops_every_image_property() -> None:
     assert [name for name, _ in open_graph(view) if name.startswith("og:image")] == []
     assert ("twitter:card", "summary") in twitter(view)
     assert [name for name, _ in twitter(view) if name.startswith("twitter:image")] == []
+
+
+def test_no_fallthrough_to_maattop_when_the_representative_image_fails() -> None:
+    # The representative image has no page URL to absolutize against, yet the ``maattop``
+    # is an absolute URL that *could* be resolved. §5.2 forbids falling through to it: the
+    # chosen candidate is not swapped just because it failed (both candidates resolve
+    # against the same page URL), so every image property is dropped even though a
+    # candidate was resolvable. A fallthrough implementation would emit the hero here.
+    post = make_post(image_url="../_images/hero.png", top_image_url="https://cdn.example.test/hero.png")
+    view = project_post_metadata(make_context(post), page_url=None)
+
+    assert [name for name, _ in open_graph(view) if name.startswith("og:image")] == []
+    assert [name for name, _ in twitter(view) if name.startswith("twitter:image")] == []
+    assert ("twitter:card", "summary") in twitter(view)
 
 
 def test_twitter_card_mirrors_the_open_graph_text() -> None:

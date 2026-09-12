@@ -107,7 +107,8 @@ def _people(context: MaatlogTemplateContext, *, page_url: str | None) -> list[di
     Names come from the resolved ``AuthorSummaryView``: MaatLog already resolves a display
     name from ``maatlog_authors``, then the taxonomy label, then the id, and the metadata
     must show the same name the page shows. The id is used only when the page carries no
-    summary for that author at all.
+    summary for that author at all, or when that summary's display name is blank — the
+    resolved display name is preferred whenever a non-blank one exists.
 
     ``context.author_summaries`` falls back to ``maatlog_default_author`` for a post that
     names nobody, so an author is claimed only when ``post.authors`` lists it.
