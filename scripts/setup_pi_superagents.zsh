@@ -81,7 +81,16 @@ for launcher in "${LAUNCHERS[@]}"; do
             print -r -- "${launcher}: 変更なし"
             continue
         fi
-        typeset backup="${dest}.bak.$(date +%Y%m%d-%H%M%S)"
+        # 退避名の基本形は従来どおり <dest>.bak.YYYYMMDD-HHMMSS。同一秒に再実行
+        # して基本名が既に存在する場合は、既存世代を上書きしないよう .1, .2, …
+        # と空いている名前まで連番を増やす。
+        typeset base backup i=0
+        base="${dest}.bak.$(date +%Y%m%d-%H%M%S)"
+        backup="${base}"
+        while [[ -e "${backup}" ]]; do
+            i=$(( i + 1 ))
+            backup="${base}.${i}"
+        done
         cp "${dest}" "${backup}"
         print -r -- "${launcher}: 既存の設定を ${backup:t} へ退避しました"
     fi

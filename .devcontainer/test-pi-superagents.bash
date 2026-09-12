@@ -334,6 +334,61 @@ test_setup_backs_up_modified_config() {
         || fail "setup must restore the repository content"
 }
 
+# 固定時刻の date shim。PATH の先頭に載せて setup_pi_superagents.zsh から見える
+# ようにする。実時刻に依存せず、同一 "秒" での退避衝突を再現できるようにする。
+DATE_SHIM_DIR="${TEST_ROOT}/dateshim"
+
+make_date_shim() {
+    local ts="$1"
+    mkdir -p "$DATE_SHIM_DIR"
+    cat > "${DATE_SHIM_DIR}/date" <<DATE_SHIM_EOF
+#!/bin/bash
+if [ "\$1" = "+%Y%m%d-%H%M%S" ]; then
+    printf '%s\n' '$ts'
+    exit 0
+fi
+exec /usr/bin/date "\$@"
+DATE_SHIM_EOF
+    chmod +x "${DATE_SHIM_DIR}/date"
+}
+
+# date shim を PATH に載せて setup を実行する。
+run_setup_shim() {
+    local home="$1"; shift
+    env HOME="$home" PATH="${DATE_SHIM_DIR}:${PATH}" zsh "$SETUP" "$@"
+}
+
+test_setup_preserves_prior_generation_on_name_collision() {
+    # 固定時刻の date shim で「同一秒」の退避名衝突を作る。内容の異なる config を
+    # 2 回退避させ、2 世代が別ファイル (.bak.<ts> と .bak.<ts>.1) に残り、
+    # それぞれの世代の内容が上書きされず保存されることを内容まで検証する。
+    local ts home config dir gen1 gen2 backups base
+    ts='20260912-094438'
+    make_date_shim "$ts"
+    home="${TEST_ROOT}/setup-collision"
+    mkdir -p "$home"
+    run_setup_shim "$home" >/dev/null
+    dir="${home}/.pi/agent/extensions/subagent.d/pigo"
+    config="${dir}/config.json"
+    gen1='{"superagents":{"modelTiers":{"gen":"one"}}}'
+    gen2='{"superagents":{"modelTiers":{"gen":"two"}}}'
+    printf '%s\n' "$gen1" > "$config"
+    run_setup_shim "$home" >/dev/null
+    printf '%s\n' "$gen2" > "$config"
+    run_setup_shim "$home" >/dev/null
+
+    backups="$(find "$dir" -name 'config.json.bak.*' | sort)"
+    assert_eq "$(printf '%s\n' "$backups" | wc -l)" "2" \
+        "two generations must be preserved, not overwritten"
+    base="config.json.bak.${ts}"
+    assert_contains "$backups" "${base}" "generation 1 must keep the base name"
+    assert_contains "$backups" "${base}.1" "generation 2 must be saved as .1 on collision"
+    grep -q '"gen":"one"' "${dir}/${base}" \
+        || fail "generation 1 content must be preserved in ${base}"
+    grep -q '"gen":"two"' "${dir}/${base}.1" \
+        || fail "generation 2 content must be preserved in ${base}.1"
+}
+
 test_setup_is_idempotent_without_changes() {
     local home backups
     home="${TEST_ROOT}/setup-idempotent"
@@ -591,6 +646,7 @@ test_commandcode_key_check_runs_before_launch
 test_launcher_missing_config_fails_closed
 test_setup_places_all_four_configs
 test_setup_backs_up_modified_config
+test_setup_preserves_prior_generation_on_name_collision
 test_setup_is_idempotent_without_changes
 test_setup_if_absent_preserves_user_edits
 test_setup_output_mentions_each_launcher
