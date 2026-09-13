@@ -5,6 +5,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
+from maatlog.config import MaatlogConfig
 from maatlog.errors import Diagnostic, format_diagnostic
 from maatlog.image_contracts import (
     CACHE_SCHEMA_VERSION,
@@ -38,6 +39,7 @@ from maatlog.image_contracts import (
     build_source_identity,
     compute_content_hash,
     compute_variant_key,
+    responsive_images_enabled,
     scaled_height,
     select_candidate_widths,
     sniff_image_format,
@@ -496,3 +498,25 @@ def test_manifest_entries_are_picklable_and_hold_no_paths() -> None:
 def test_view_is_picklable() -> None:
     view = build_responsive_image_view(ENTRY, image_root_url="", usage=ImageUsage.POST_TOP)
     assert pickle.loads(pickle.dumps(view)) == view
+
+
+class _Builder:
+    def __init__(self, name: str, image_format: str = "html") -> None:
+        self.name = name
+        self.format = image_format
+
+
+@pytest.mark.parametrize(
+    ("enabled", "builder", "expected"),
+    [
+        (False, _Builder("html"), False),
+        (True, _Builder("html"), True),
+        (True, _Builder("dirhtml"), True),
+        (True, _Builder("singlehtml"), False),
+        (True, _Builder("text", "text"), False),
+        (False, _Builder("text", "text"), False),
+    ],
+)
+def test_responsive_images_enabled(enabled: bool, builder: object, expected: bool) -> None:
+    config = MaatlogConfig.from_values({"maatlog_responsive_images": enabled})
+    assert responsive_images_enabled(config, builder) is expected  # type: ignore[arg-type]

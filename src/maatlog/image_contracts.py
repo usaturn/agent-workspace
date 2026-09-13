@@ -13,16 +13,21 @@ never pay for a feature they do not use.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from re import compile as re_compile
 from types import MappingProxyType
-from typing import Final, Protocol, TypeAlias, runtime_checkable
+from typing import Final, Protocol, TypeAlias, cast, runtime_checkable
 from urllib.parse import quote
 
-from .errors import Diagnostic, format_diagnostic
+from sphinx.application import Sphinx
+from sphinx.builders import Builder
+
+from .builders import is_full_html_builder
+from .config import MaatlogConfig
+from .errors import Diagnostic, MaatlogBuildError, format_diagnostic
 
 __all__ = [
     "CACHE_SCHEMA_VERSION",
@@ -56,11 +61,16 @@ __all__ = [
     "ResponsiveVariant",
     "SourceImageIdentity",
     "SourceImageProbe",
+    "VariantGeneratorFactory",
     "VariantRequest",
     "build_responsive_image_view",
     "build_source_identity",
     "compute_content_hash",
     "compute_variant_key",
+    "register_responsive_images",
+    "register_variant_generator_factory",
+    "resolve_variant_generator",
+    "responsive_images_enabled",
     "scaled_height",
     "select_candidate_widths",
     "sniff_image_format",
@@ -545,3 +555,71 @@ def build_responsive_image_view(
         height=entry.natural_height,
         usage=usage,
     )
+
+
+VariantGeneratorFactory: TypeAlias = Callable[[], ImageVariantGenerator]
+
+_FACTORY_ATTR: Final = "_maatlog_variant_generator_factory"
+_GENERATOR_ATTR: Final = "_maatlog_variant_generator"
+
+
+def responsive_images_enabled(config: MaatlogConfig, builder: Builder) -> bool:
+    """Whether this build generates responsive image variants.
+
+    Full HTML only. Other builders keep today's single-source behaviour and are
+    never asked for an image backend.
+    """
+    return config.responsive_images and is_full_html_builder(builder)
+
+
+def register_variant_generator_factory(app: Sphinx, factory: VariantGeneratorFactory) -> None:
+    """Install the image backend for this application.
+
+    The factory is called at most once per build, and only when responsive
+    images are enabled, so registering one never costs a disabled build
+    anything.
+    """
+    app.__dict__[_FACTORY_ATTR] = factory
+
+
+def resolve_variant_generator(app: Sphinx) -> ImageVariantGenerator:
+    """Return this build's generator, creating it on first use.
+
+    Raises :class:`~maatlog.errors.MaatlogBuildError` when no backend is
+    installed. Failing loudly is deliberate: silently dropping back to single
+    ``src`` output would hide a broken installation behind pages that merely
+    look slightly worse.
+    """
+    generator = app.__dict__.get(_GENERATOR_ATTR)
+    if generator is not None:
+        return cast(ImageVariantGenerator, generator)
+    factory = app.__dict__.get(_FACTORY_ATTR)
+    if factory is None:
+        raise MaatlogBuildError(
+            [
+                Diagnostic(
+                    code=IMAGE_BACKEND_MISSING,
+                    message="Responsive images are enabled but no image backend is available",
+                    field="maatlog_responsive_images",
+                    value="True",
+                    expected='Pillow installed via: pip install "maatlog[images]"',
+                )
+            ]
+        )
+    created = cast(VariantGeneratorFactory, factory)()
+    app.__dict__[_GENERATOR_ATTR] = created
+    return created
+
+
+def register_responsive_images(app: Sphinx) -> None:
+    """Wire the responsive image backend gate into the Sphinx application."""
+    app.connect("env-updated", _check_responsive_image_backend)
+
+
+def _check_responsive_image_backend(app: Sphinx, env: object) -> None:
+    """Fail early, before any page is written, when the backend is missing."""
+    del env
+    config = MaatlogConfig.from_sphinx(app.config)
+    if not responsive_images_enabled(config, app.builder):
+        return
+    resolve_variant_generator(app)

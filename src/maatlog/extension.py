@@ -53,6 +53,7 @@ from .html_metadata import (
     prepare_body_fragment_store,
     resolved_baseurl,
 )
+from .image_contracts import register_responsive_images
 from .metadata import capture_source, cleanup_sources, collect_maattop_from_myst, collect_post
 from .model import Post
 from .navigation import PostTaxonomyLinker, neighbors, post_taxonomy_linker, taxonomy_navigation
@@ -929,6 +930,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     # Theme API 1.19: docutils 表のスクロール wrapper（完全 HTML ビルドのみ）。
     setup_table_layout(app)
     register_config(app)
+    register_responsive_images(app)
     _register_bundled_themes(app)
     app.connect("config-inited", initialize_build_time)
     app.connect("builder-inited", warn_partial_support_once)
