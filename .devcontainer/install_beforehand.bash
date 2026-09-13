@@ -353,26 +353,28 @@ step "Placing the Herdr helper scripts in ~/bin"
 # herdrstart は PATH 上の herdr-status-updater（拡張子なし）を呼ぶ。
 # 各エージェントは PATH 上の herdr-agent-task（拡張子なし）を呼ぶ。
 # zshrc.txt がシェル起動のたびに間引いて呼ぶための実体も ~/bin に置く（#146）。
-if ! (
-    set -e
-    mkdir -p "${HOME}/bin"
-    cp .devcontainer/herdr-git-status.bash "${HOME}/bin/herdr-git-status.bash"
-    chmod +x "${HOME}/bin/herdr-git-status.bash"
-    cp .devcontainer/herdr-status-updater.bash "${HOME}/bin/herdr-status-updater.bash"
-    chmod +x "${HOME}/bin/herdr-status-updater.bash"
-    cp .devcontainer/herdr-status-updater.bash "${HOME}/bin/herdr-status-updater"
-    chmod +x "${HOME}/bin/herdr-status-updater"
-    cp .devcontainer/herdr-agent-task.bash "${HOME}/bin/herdr-agent-task.bash"
-    chmod +x "${HOME}/bin/herdr-agent-task.bash"
-    cp .devcontainer/herdr-agent-task.bash "${HOME}/bin/herdr-agent-task"
-    chmod +x "${HOME}/bin/herdr-agent-task"
-    cp .devcontainer/tmux-git-status.bash "${HOME}/bin/tmux-git-status.bash"
-    chmod +x "${HOME}/bin/tmux-git-status.bash"
-    cp .devcontainer/tmux-url-copy.zsh "${HOME}/bin/tmux-url-copy.zsh"
-    chmod +x "${HOME}/bin/tmux-url-copy.zsh"
-    cp .devcontainer/cleanup-workspace.bash "${HOME}/bin/cleanup-workspace.bash"
-    chmod +x "${HOME}/bin/cleanup-workspace.bash"
-); then
+# if ! ( set -e; ... ) では条件式の内側で errexit が無効になるため、
+# install_pinned_gitleaks と同じく関数内の || return 1 で失敗を伝える。
+place_herdr_helpers() {
+    mkdir -p "${HOME}/bin" || return 1
+    cp .devcontainer/herdr-git-status.bash "${HOME}/bin/herdr-git-status.bash" || return 1
+    chmod +x "${HOME}/bin/herdr-git-status.bash" || return 1
+    cp .devcontainer/herdr-status-updater.bash "${HOME}/bin/herdr-status-updater.bash" || return 1
+    chmod +x "${HOME}/bin/herdr-status-updater.bash" || return 1
+    cp .devcontainer/herdr-status-updater.bash "${HOME}/bin/herdr-status-updater" || return 1
+    chmod +x "${HOME}/bin/herdr-status-updater" || return 1
+    cp .devcontainer/herdr-agent-task.bash "${HOME}/bin/herdr-agent-task.bash" || return 1
+    chmod +x "${HOME}/bin/herdr-agent-task.bash" || return 1
+    cp .devcontainer/herdr-agent-task.bash "${HOME}/bin/herdr-agent-task" || return 1
+    chmod +x "${HOME}/bin/herdr-agent-task" || return 1
+    cp .devcontainer/tmux-git-status.bash "${HOME}/bin/tmux-git-status.bash" || return 1
+    chmod +x "${HOME}/bin/tmux-git-status.bash" || return 1
+    cp .devcontainer/tmux-url-copy.zsh "${HOME}/bin/tmux-url-copy.zsh" || return 1
+    chmod +x "${HOME}/bin/tmux-url-copy.zsh" || return 1
+    cp .devcontainer/cleanup-workspace.bash "${HOME}/bin/cleanup-workspace.bash" || return 1
+    chmod +x "${HOME}/bin/cleanup-workspace.bash" || return 1
+}
+if ! place_herdr_helpers; then
     fail "Failed to place the Herdr helper scripts in ~/bin."
 fi
 if ! mkdir -p "${HOME}/.local/bin"; then

@@ -230,6 +230,21 @@ printf '#!/bin/bash\\nprintf "0.0.0\\\\n"\\n' > "${directory}/gitleaks"
 exit 0
 """
 
+# 指定したコピー先だけ失敗させ、ヘルパ配置の途中失敗が成功扱いにならないことを固定する。
+CP = """\
+#!/bin/bash
+dst="${@: -1}"
+if [ -n "${FAKE_CP_FAIL_ON:-}" ]; then
+    case "${dst}" in
+    *"${FAKE_CP_FAIL_ON}")
+        printf 'injected cp failure: %s\\n' "${dst}" >&2
+        exit 1
+        ;;
+    esac
+fi
+exec /bin/cp "$@"
+"""
+
 
 def _stub(tool: str) -> str:
     return f"""\
@@ -239,7 +254,12 @@ chmod +x "${{HOME}}/.local/bin/{tool}"
 """
 
 
-def _run_installer(tmp_path: Path, *, npm_fail_on: str | None = None) -> subprocess.CompletedProcess[str]:
+def _run_installer(
+    tmp_path: Path,
+    *,
+    npm_fail_on: str | None = None,
+    cp_fail_on: str | None = None,
+) -> subprocess.CompletedProcess[str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     stub_dir = tmp_path / "stubs"
@@ -262,6 +282,7 @@ def _run_installer(tmp_path: Path, *, npm_fail_on: str | None = None) -> subproc
         ("npm", NPM),
         ("pi", PI),
         ("dsh", DSH),
+        ("cp", CP),
     ):
         _write_executable(bin_dir / name, body)
     for name, tool in (
@@ -292,6 +313,8 @@ def _run_installer(tmp_path: Path, *, npm_fail_on: str | None = None) -> subproc
     }
     if npm_fail_on is not None:
         env["FAKE_NPM_FAIL_ON"] = npm_fail_on
+    if cp_fail_on is not None:
+        env["FAKE_CP_FAIL_ON"] = cp_fail_on
     return subprocess.run(
         ["bash", str(INSTALL_SCRIPT)],
         cwd=DEVCONTAINER_DIR.parent,
@@ -327,3 +350,16 @@ def test_run_stops_at_the_failing_step(tmp_path: Path) -> None:
     assert f"{STEP_LABELS[failing_step - 1]}" in announced[-1][2]
     assert "ERROR:" in result.stderr
     assert "pi installation failed." in result.stderr
+
+
+def test_run_stops_when_a_herdr_helper_copy_fails(tmp_path: Path) -> None:
+    # 8 ファイル中の 1 つだけ cp を失敗させる。最後の chmod が成功しても
+    # そのステップを成功扱いにせず、ERROR 行で打ち切ることを見る。
+    failing_step = STEP_LABELS.index("Placing the Herdr helper scripts in ~/bin") + 1
+    result = _run_installer(tmp_path, cp_fail_on="herdr-git-status.bash")
+    assert result.returncode != 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    announced = _announced_steps(result.stdout)
+    assert [index for index, _, _ in announced] == list(range(1, failing_step + 1))
+    assert STEP_LABELS[failing_step - 1] in announced[-1][2]
+    assert "ERROR:" in result.stderr
+    assert "Failed to place the Herdr helper scripts in ~/bin." in result.stderr
