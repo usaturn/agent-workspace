@@ -17,10 +17,13 @@ FILES: dict[str, str | bytes] = {
 
 
 def test_disabled_build_never_imports_pillow(make_sphinx: SphinxFactory) -> None:
-    sys.modules.pop("PIL", None)
     app = make_sphinx(files=FILES)
+    # Sphinx 9.1 may import PIL during app init (guarded optional import in
+    # sphinx.builders._epub_base); this test guards the build phase only.
+    for name in [m for m in list(sys.modules) if m == "PIL" or m.startswith("PIL.")]:
+        sys.modules.pop(name)
     app.build()
-    assert "PIL" not in sys.modules
+    assert not any(m == "PIL" or m.startswith("PIL.") for m in sys.modules)
 
 
 def test_disabled_build_emits_no_srcset(make_sphinx: SphinxFactory) -> None:
@@ -42,10 +45,13 @@ def test_enabled_without_a_generator_fails_with_backend_missing(make_sphinx: Sph
 
 @pytest.mark.parametrize("builder", ["text", "singlehtml"])
 def test_enabled_non_full_html_builders_stay_unaffected(make_sphinx: SphinxFactory, builder: str) -> None:
-    sys.modules.pop("PIL", None)
     app = make_sphinx(files=FILES, config={"maatlog_responsive_images": True}, builder=builder)
+    # Sphinx 9.1 may import PIL during app init (guarded optional import in
+    # sphinx.builders._epub_base); this test guards the build phase only.
+    for name in [m for m in list(sys.modules) if m == "PIL" or m.startswith("PIL.")]:
+        sys.modules.pop(name)
     app.build()
-    assert "PIL" not in sys.modules
+    assert not any(m == "PIL" or m.startswith("PIL.") for m in sys.modules)
 
 
 def test_registered_generator_satisfies_the_backend_gate(make_sphinx: SphinxFactory) -> None:
