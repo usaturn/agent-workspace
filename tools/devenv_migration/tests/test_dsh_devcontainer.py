@@ -4,6 +4,9 @@
 
 - `.devcontainer/dsh-settings.yaml` が OpenCode Go と Command Code の設定を持ち、
   API key の値ではなく環境変数名だけを参照する
+- `.devcontainer/dsh-cordis.patch.yml` が `plugin-package-inventory-deepseek` を
+  無効化する。この plugin は settings の section を登録しないため、`settings.yaml`
+  ではなく cordis の patch 層で無効化しなければ効かない
 - `devcontainer.json` が `~/.dsh` を bind mount し、Web UI の port 3080 を forward する
 - `initialize.bash` がホスト側の `~/.dsh` を作る
 - `install_beforehand.bash` が dsh と Command Code plugin を Issue 指定の版に固定し、
@@ -25,6 +28,7 @@ DEVCONTAINER_JSON = DEVCONTAINER_DIR / "devcontainer.json"
 INITIALIZE_SCRIPT = DEVCONTAINER_DIR / "initialize.bash"
 INSTALL_SCRIPT = DEVCONTAINER_DIR / "install_beforehand.bash"
 DSH_SETTINGS = DEVCONTAINER_DIR / "dsh-settings.yaml"
+DSH_CORDIS_PATCH = DEVCONTAINER_DIR / "dsh-cordis.patch.yml"
 README = DEVCONTAINER_DIR / "README.md"
 
 DSH_VERSION = "0.1.5-rc.1"
@@ -96,9 +100,11 @@ def test_settings_route_open_code_go_through_llm_deepseek() -> None:
     assert "- text" in section
 
 
-def test_settings_disable_the_deepseek_package_inventory_for_the_gateway() -> None:
-    section = _settings_section("plugin-package-inventory-deepseek")
-    assert "enabled: false" in section
+def test_settings_omit_the_package_inventory_section() -> None:
+    # plugin-package-inventory-deepseek は settings.installSection を呼ばないため、
+    # settings.yaml に書いても無視される。効かない設定を残すと「ここで無効化して
+    # いる」と誤読されるので、この雛形には置かない。
+    assert "plugin-package-inventory-deepseek" not in DSH_SETTINGS.read_text()
 
 
 def test_settings_enable_commandcode_without_web_search() -> None:
@@ -120,6 +126,27 @@ def test_settings_contain_no_credentials() -> None:
     assert "apiKey:" not in text, "settings must reference apiKeyEnv, not store apiKey"
     assert "Bearer " not in text
     assert not re.search(r"(?i)\b(sk|cc|key)-[A-Za-z0-9]{12,}", text), "literal credential found"
+
+
+# --- dsh-cordis.patch.yml ----------------------------------------------------
+
+
+def test_cordis_patch_disables_the_deepseek_package_inventory_for_the_gateway() -> None:
+    # OpenAI-compatible gateway へ送る dsh_plugin_packages を止める。id 指定の
+    # config 上書きなので、entry と config の順序まで含めて固定する。
+    text = DSH_CORDIS_PATCH.read_text()
+    match = re.search(
+        r"(?m)^- id: plugin-package-inventory-deepseek\n  config:\n    enabled: false$",
+        text,
+    )
+    assert match is not None, "cordis.patch.yml must disable plugin-package-inventory-deepseek"
+
+
+def test_cordis_patch_is_a_top_level_patch_list() -> None:
+    # cordis の patch 層は loader patch entry の配列である。map にすると読み込みが失敗する。
+    body = [line for line in DSH_CORDIS_PATCH.read_text().splitlines() if line and not line.startswith("#")]
+    assert body, "cordis.patch.yml must not be comments only"
+    assert body[0].startswith("- "), f"cordis.patch.yml must start with a list entry: {body[0]!r}"
 
 
 # --- install_beforehand.bash -------------------------------------------------
@@ -165,6 +192,24 @@ def test_install_script_places_settings_only_when_absent() -> None:
     assert guard.start() < function.index(copy)
 
 
+def test_install_script_places_the_cordis_patch_only_when_absent() -> None:
+    function = _dsh_function_text()
+    guard = re.search(r'if \[ ! -f "\$\{HOME\}/\.dsh/cordis\.patch\.yml" \]; then', function)
+    assert guard is not None, "cordis.patch.yml must be guarded by an existence check"
+    copy = 'cp .devcontainer/dsh-cordis.patch.yml "${HOME}/.dsh/cordis.patch.yml"'
+    assert copy in function
+    assert guard.start() < function.index(copy)
+
+
+def test_install_script_verifies_the_package_inventory_is_disabled() -> None:
+    # if-absent では既存の cordis.patch.yml を持つ環境に無効化が入らない。効いて
+    # いないことを silent に通さないよう、解決後の構成を見て fail-loud にする。
+    function = _dsh_function_text()
+    assert "dsh --profile web --dump-config" in function
+    assert "- id: plugin-package-inventory-deepseek" in function
+    assert "enabled: false" in function
+
+
 def test_install_script_keeps_the_existing_pi_workflow() -> None:
     text = _install_text()
     for launcher in ("pigo", "pigod", "piccg", "piccd"):
@@ -181,22 +226,57 @@ def _write_executable(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
+DISABLED_DUMP_CONFIG = """\
+- id: agent
+  name: '@deepseek-ai/dsh-agent'
+- id: plugin-package-inventory-deepseek
+  name: '@deepseek-ai/dsh-plugin-package-inventory-deepseek'
+  config:
+    enabled: false
+- id: llm-deepseek
+  name: '@deepseek-ai/dsh-llm-deepseek'
+"""
+
+# 当該 entry に config が無く、直後の別 entry が enabled: false を持つ形。
+# ブロック境界を見ずに後続行を拾う実装だと、ここで誤って合格してしまう。
+ENABLED_DUMP_CONFIG = """\
+- id: agent
+  name: '@deepseek-ai/dsh-agent'
+- id: plugin-package-inventory-deepseek
+  name: '@deepseek-ai/dsh-plugin-package-inventory-deepseek'
+- id: some-other-plugin
+  name: '@deepseek-ai/dsh-some-other-plugin'
+  config:
+    enabled: false
+- id: llm-deepseek
+  name: '@deepseek-ai/dsh-llm-deepseek'
+"""
+
+
 def _run_install_function(
     tmp_path: Path,
     *,
     reported_version: str = DSH_VERSION,
     npm_exit: int = 0,
     plugin_exit: int = 0,
+    dump_config: str = DISABLED_DUMP_CONFIG,
+    dump_config_exit: int = 0,
     existing_settings: str | None = None,
+    existing_cordis_patch: str | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     home = tmp_path / "home"
     home.mkdir()
-    if existing_settings is not None:
+    if existing_settings is not None or existing_cordis_patch is not None:
         dsh_dir = home / ".dsh"
         dsh_dir.mkdir()
-        (dsh_dir / "settings.yaml").write_text(existing_settings)
+        if existing_settings is not None:
+            (dsh_dir / "settings.yaml").write_text(existing_settings)
+        if existing_cordis_patch is not None:
+            (dsh_dir / "cordis.patch.yml").write_text(existing_cordis_patch)
+    dump_file = tmp_path / "dump-config.yml"
+    dump_file.write_text(dump_config)
     log = tmp_path / "calls.log"
     _write_executable(
         bin_dir / "npm",
@@ -213,6 +293,12 @@ if [ "${{1:-}}" = "--version" ]; then
     printf '%s\\n' '{reported_version}'
     exit 0
 fi
+for arg in "$@"; do
+    if [ "$arg" = "--dump-config" ]; then
+        cat "$FAKE_DUMP_CONFIG"
+        exit {dump_config_exit}
+    fi
+done
 exit {plugin_exit}
 """,
     )
@@ -229,6 +315,7 @@ exit {plugin_exit}
         "HOME": str(home),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_LOG": str(log),
+        "FAKE_DUMP_CONFIG": str(dump_file),
     }
     result = subprocess.run(
         ["bash", str(fragment)], cwd=DEVCONTAINER_DIR.parent, env=env, capture_output=True, text=True
@@ -242,7 +329,9 @@ def test_install_function_installs_the_pinned_versions_and_plugin(tmp_path: Path
     calls = log.read_text().splitlines()
     assert f"npm install -g @deepseek-ai/dsh@{DSH_VERSION}" in calls
     assert f"dsh plugin --profile web add @mars-sea/dsh-commandcode-provider@{COMMANDCODE_PROVIDER_VERSION}" in calls
+    assert "dsh --profile web --dump-config" in calls
     assert (home / ".dsh/settings.yaml").read_text() == DSH_SETTINGS.read_text()
+    assert (home / ".dsh/cordis.patch.yml").read_text() == DSH_CORDIS_PATCH.read_text()
 
 
 def test_install_function_keeps_an_existing_settings_file(tmp_path: Path) -> None:
@@ -250,6 +339,30 @@ def test_install_function_keeps_an_existing_settings_file(tmp_path: Path) -> Non
     result, home, _ = _run_install_function(tmp_path, existing_settings=sentinel)
     assert result.returncode == 0, result.stderr
     assert (home / ".dsh/settings.yaml").read_text() == sentinel
+
+
+def test_install_function_keeps_an_existing_cordis_patch(tmp_path: Path) -> None:
+    sentinel = "- id: llm-deepseek\n  config:\n    streamIdleTimeoutMs: 1000\n"
+    result, home, _ = _run_install_function(tmp_path, existing_cordis_patch=sentinel)
+    assert result.returncode == 0, result.stderr
+    assert (home / ".dsh/cordis.patch.yml").read_text() == sentinel
+
+
+def test_install_function_fails_loudly_when_the_package_inventory_stays_enabled(tmp_path: Path) -> None:
+    # 既存の cordis.patch.yml に無効化が入っていない環境を模す。
+    result, _, _ = _run_install_function(
+        tmp_path,
+        dump_config=ENABLED_DUMP_CONFIG,
+        existing_cordis_patch="[]\n",
+    )
+    assert result.returncode != 0
+    assert "plugin-package-inventory-deepseek" in result.stderr
+
+
+def test_install_function_fails_loudly_when_dump_config_fails(tmp_path: Path) -> None:
+    result, _, _ = _run_install_function(tmp_path, dump_config_exit=1)
+    assert result.returncode != 0
+    assert "dump-config" in result.stderr
 
 
 def test_install_function_fails_loudly_on_version_mismatch(tmp_path: Path) -> None:
@@ -285,5 +398,7 @@ def test_readme_documents_the_dsh_setup() -> None:
         "3080",
         "dsh --version",
         "Rebuild Container",
+        "~/.dsh/cordis.patch.yml",
+        "effort の設定項目が無く",
     ):
         assert needle in text, f"{needle} missing from .devcontainer/README.md"

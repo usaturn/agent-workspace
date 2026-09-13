@@ -362,13 +362,19 @@ pnpm を導入しない指定のため、Node feature で plugin 0.10.6 との�
 
 ### 初期設定
 
-`~/.dsh/settings.yaml` が存在しないときだけ `.devcontainer/dsh-settings.yaml` を
+設定ファイルは 2 つある。それぞれ存在しないときだけ `.devcontainer/` の雛形を
 コピーする。既に設定がある環境では上書きしないため、リポジトリ側の雛形を更新しても
 リビルドでは反映されない。反映する場合はバックアップしてから手動でコピーする。
+
+- `~/.dsh/settings.yaml` ← `.devcontainer/dsh-settings.yaml`。provider の設定
+- `~/.dsh/cordis.patch.yml` ← `.devcontainer/dsh-cordis.patch.yml`。plugin の
+  有効・無効。home レベルの patch 層は全 profile に効く
 
 ```bash
 cp ~/.dsh/settings.yaml ~/.dsh/settings.yaml.bak
 cp .devcontainer/dsh-settings.yaml ~/.dsh/settings.yaml
+cp ~/.dsh/cordis.patch.yml ~/.dsh/cordis.patch.yml.bak
+cp .devcontainer/dsh-cordis.patch.yml ~/.dsh/cordis.patch.yml
 ```
 
 設定は 2 つの provider を有効にする。
@@ -378,10 +384,20 @@ cp .devcontainer/dsh-settings.yaml ~/.dsh/settings.yaml
 - `commandcode/deepseek/deepseek-v4.1-flash`。Command Code plugin
   `@mars-sea/dsh-commandcode-provider@0.10.6` を web profile に導入して使う
 
-どちらも reasoning effort `max` を使う。Command Code plugin の Web Search は
-`webSearch: false` で無効化する。DeepSeek 独自の `dsh_plugin_packages` は
-OpenAI-compatible gateway では拒否されるため、
-`plugin-package-inventory-deepseek.enabled: false` としている。
+reasoning effort `max` をリポジトリ設定で固定するのは OpenCode Go 経路だけである。
+`agent-default-model` の既定の選択（`deepseek-official/deepseek-v4.1-flash`）と
+`llm-deepseek` に `reasoningEffort: max` を書いている。Command Code plugin には
+effort の設定項目が無く、リクエストに渡された値だけを使うため、Command Code の
+モデルを選んだセッションの effort は UI 側の選択で決まる。
+
+Command Code plugin の Web Search は `webSearch: false` で無効化する。
+
+DeepSeek 独自の `dsh_plugin_packages` は `plugin-package-inventory-deepseek` を
+無効化して送らないようにしている。この plugin は settings の section を登録せず、
+`settings.yaml` に書いても無視されるため、無効化は `~/.dsh/cordis.patch.yml` の
+patch 層で行う。`install_beforehand.bash` は `dsh --profile web --dump-config` で
+実際に `enabled: false` になっていることを確認し、なっていなければ postCreate を
+失敗させる。
 
 ### API トークン
 
@@ -390,12 +406,13 @@ API key はリポジトリにも `~/.dsh/settings.yaml` にも保存しない。
 `dsh web` を使うシェルで export しておく（`pigo` / `piccd` と同じ値を使う）。
 
 Dev Container を使わないローカル環境では、`pnpm` を用意したうえで次の順に
-手動で導入する。既に `~/.dsh/settings.yaml` がある場合はコピーしない。
+手動で導入する。既に `~/.dsh/` 側にファイルがある場合はコピーしない。
 
 ```bash
 npm install -g @deepseek-ai/dsh@0.1.5-rc.1
 mkdir -p ~/.dsh
 [ -f ~/.dsh/settings.yaml ] || cp .devcontainer/dsh-settings.yaml ~/.dsh/settings.yaml
+[ -f ~/.dsh/cordis.patch.yml ] || cp .devcontainer/dsh-cordis.patch.yml ~/.dsh/cordis.patch.yml
 dsh plugin --profile web add @mars-sea/dsh-commandcode-provider@0.10.6
 ```
 
@@ -406,6 +423,8 @@ Dev Containers: Rebuild Container の後に次を実行する。
 ```bash
 dsh --version                     # 0.1.5-rc.1 と表示される
 dsh --profile web --dump-config   # llm-deepseek と llm-commandcode が見える
+dsh --profile web --dump-config | grep -A4 'plugin-package-inventory-deepseek'
+                                  # config の enabled: false が見える
 dsh web --no-open                 # Web UI が port 3080 で待ち受ける
 ```
 

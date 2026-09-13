@@ -12,9 +12,6 @@ llm-deepseek:
       inputModalities:
         - text
 
-plugin-package-inventory-deepseek:
-  enabled: false
-
 llm-commandcode:
   apiKeyEnv: COMMANDCODE_API_KEY
   webSearch: false

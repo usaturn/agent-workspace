@@ -213,10 +213,37 @@ install_deepseek_harness() {
             exit 1
         fi
     fi
+    # cordis.patch.yml も settings.yaml と同じく無い場合のみ配置する。plugin の
+    # 無効化を settings.yaml に書いても効かないため、この patch 層に置く（理由は
+    # dsh-cordis.patch.yml のコメントを参照）。
+    if [ ! -f "${HOME}/.dsh/cordis.patch.yml" ]; then
+        if ! cp .devcontainer/dsh-cordis.patch.yml "${HOME}/.dsh/cordis.patch.yml"; then
+            echo "Failed to place dsh cordis.patch.yml." >&2
+            exit 1
+        fi
+    fi
     # Command Code plugin は web profile にだけ導入する。plugin add は導入済みなら
     # lockfile 一致で成功する（冪等）ため、rebuild のたびに実行して欠落を検出する。
     if ! dsh plugin --profile web add "@mars-sea/dsh-commandcode-provider@${DSH_COMMANDCODE_PROVIDER_VERSION}"; then
         echo "Failed to add the Command Code provider to the dsh web profile." >&2
+        exit 1
+    fi
+    # 既に別内容の cordis.patch.yml を持つ環境では無効化が入らない。効いていない
+    # 設定を silent に通すと「設定したつもり」を再生産するため、解決後の構成を見て
+    # fail-loud にする。
+    if ! dsh_config="$(dsh --profile web --dump-config)"; then
+        echo "dsh --profile web --dump-config failed." >&2
+        exit 1
+    fi
+    # 当該 entry のブロック内だけを見る。次の top-level entry（行頭の "- "）で
+    # 抜けるので、隣の plugin の enabled で通ってしまうことがない。
+    if ! printf '%s\n' "${dsh_config}" | awk '
+        /^- id: plugin-package-inventory-deepseek$/ { inside = 1; next }
+        inside && /^- / { inside = 0 }
+        inside && /^[[:space:]]+enabled: false$/ { found = 1 }
+        END { exit found ? 0 : 1 }
+    '; then
+        echo "dsh still enables plugin-package-inventory-deepseek; check ${HOME}/.dsh/cordis.patch.yml." >&2
         exit 1
     fi
 }
