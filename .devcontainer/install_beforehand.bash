@@ -4,6 +4,9 @@ set -u
 
 readonly GITLEAKS_VERSION="8.30.1"
 readonly GITLEAKS_ARCHIVE_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+# DeepSeek Harness は Developer Preview のため、Issue #282 指定の版に固定する。
+readonly DSH_VERSION="0.1.5-rc.1"
+readonly DSH_COMMANDCODE_PROVIDER_VERSION="0.10.6"
 
 install_pinned_gitleaks() {
     echo "Installing Gitleaks ${GITLEAKS_VERSION}..."
@@ -173,6 +176,78 @@ if ! zsh scripts/setup_pi_superagents.zsh --if-absent; then
     echo "Failed to set up pi-superagents launcher configs." >&2
     exit 1
 fi
+
+# DeepSeek Harness（dsh）は pi と並行して使う（#282）。dsh の plugin 管理は PATH 上の
+# pnpm を直接 spawn するため、devcontainer.json の Node feature で pnpm を明示導入
+# している（pnpmVersion "none" は導入省略）。
+install_deepseek_harness() {
+    echo "Installing DeepSeek Harness ${DSH_VERSION}..."
+    if ! npm install -g "@deepseek-ai/dsh@${DSH_VERSION}"; then
+        echo "DeepSeek Harness installation failed." >&2
+        exit 1
+    fi
+    if ! command -v dsh >/dev/null 2>&1; then
+        echo "DeepSeek Harness installation completed without placing dsh on PATH." >&2
+        exit 1
+    fi
+    # 想定と違う版が入ると Developer Preview の仕様差を踏むため fail-loud にする。
+    if ! dsh_version="$(dsh --version)"; then
+        echo "dsh --version failed." >&2
+        exit 1
+    fi
+    if [ "${dsh_version//[[:space:]]/}" != "${DSH_VERSION}" ]; then
+        echo "Unexpected dsh version: ${dsh_version} (expected ${DSH_VERSION})." >&2
+        exit 1
+    fi
+    # ~/.dsh は devcontainer.json で bind mount している。ホスト側に存在しない場合は
+    # Docker が root 所有で作成するため、以降の dsh が書き込めるよう所有権を直す。
+    mkdir -p "${HOME}/.dsh" 2>/dev/null || sudo mkdir -p "${HOME}/.dsh"
+    if [ ! -w "${HOME}/.dsh" ]; then
+        sudo chown "$(id -u):$(id -g)" "${HOME}/.dsh"
+    fi
+    # settings.yaml は bind mount 側を正とし、無い場合のみ雛形を配置する。
+    # 毎回上書きすると、Web UI や利用者が更新した設定がリビルドで失われる。
+    if [ ! -f "${HOME}/.dsh/settings.yaml" ]; then
+        if ! cp .devcontainer/dsh-settings.yaml "${HOME}/.dsh/settings.yaml"; then
+            echo "Failed to place dsh settings.yaml." >&2
+            exit 1
+        fi
+    fi
+    # cordis.patch.yml も settings.yaml と同じく無い場合のみ配置する。plugin の
+    # 無効化を settings.yaml に書いても効かないため、この patch 層に置く（理由は
+    # dsh-cordis.patch.yml のコメントを参照）。
+    if [ ! -f "${HOME}/.dsh/cordis.patch.yml" ]; then
+        if ! cp .devcontainer/dsh-cordis.patch.yml "${HOME}/.dsh/cordis.patch.yml"; then
+            echo "Failed to place dsh cordis.patch.yml." >&2
+            exit 1
+        fi
+    fi
+    # Command Code plugin は web profile にだけ導入する。plugin add は導入済みなら
+    # lockfile 一致で成功する（冪等）ため、rebuild のたびに実行して欠落を検出する。
+    if ! dsh plugin --profile web add "@mars-sea/dsh-commandcode-provider@${DSH_COMMANDCODE_PROVIDER_VERSION}"; then
+        echo "Failed to add the Command Code provider to the dsh web profile." >&2
+        exit 1
+    fi
+    # 既に別内容の cordis.patch.yml を持つ環境では無効化が入らない。効いていない
+    # 設定を silent に通すと「設定したつもり」を再生産するため、解決後の構成を見て
+    # fail-loud にする。
+    if ! dsh_config="$(dsh --profile web --dump-config)"; then
+        echo "dsh --profile web --dump-config failed." >&2
+        exit 1
+    fi
+    # 当該 entry のブロック内だけを見る。次の top-level entry（行頭の "- "）で
+    # 抜けるので、隣の plugin の enabled で通ってしまうことがない。
+    if ! printf '%s\n' "${dsh_config}" | awk '
+        /^- id: plugin-package-inventory-deepseek$/ { inside = 1; next }
+        inside && /^- / { inside = 0 }
+        inside && /^[[:space:]]+enabled: false$/ { found = 1 }
+        END { exit found ? 0 : 1 }
+    '; then
+        echo "dsh still enables plugin-package-inventory-deepseek; check ${HOME}/.dsh/cordis.patch.yml." >&2
+        exit 1
+    fi
+}
+install_deepseek_harness
 
 npx -y skills add herdrdev/herdr --skill herdr -g -y -a claude-code -a pi -a grok
 npx -y skills add vercel-labs/skills@find-skills -g -y -a claude-code -a pi -a grok
