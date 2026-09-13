@@ -16,6 +16,8 @@ from maatlog.image_contracts import (
     IMAGE_DECODE_FAILED,
     IMAGE_ENCODE_FAILED,
     IMAGE_TOO_LARGE,
+    RESPONSIVE_CACHE_DIRNAME,
+    RESPONSIVE_OUTPUT_SUBDIR,
     SNIFF_HEADER_BYTES,
     BackendInfo,
     EncoderProfile,
@@ -26,9 +28,13 @@ from maatlog.image_contracts import (
     ImageProcessingError,
     ImageUsage,
     ImageVariantGenerator,
+    ResponsiveImageCandidate,
+    ResponsiveImageEntry,
+    ResponsiveVariant,
     SourceImageIdentity,
     SourceImageProbe,
     VariantRequest,
+    build_responsive_image_view,
     build_source_identity,
     compute_content_hash,
     compute_variant_key,
@@ -401,3 +407,92 @@ def test_generator_protocol_is_runtime_checkable() -> None:
             raise NotImplementedError
 
     assert isinstance(Stub(), ImageVariantGenerator)
+
+
+ENTRY = ResponsiveImageEntry(
+    identity=IDENTITY,
+    natural_width=1600,
+    natural_height=900,
+    image_format=ImageFormat.JPEG,
+    variants=(
+        ResponsiveVariant(width=480, height=270, image_format=ImageFormat.JPEG, public_basename="hero-480w-aaaa.jpg"),
+        ResponsiveVariant(
+            width=1600, height=900, image_format=ImageFormat.JPEG, public_basename="hero-1600w-bbbb.jpg"
+        ),
+    ),
+)
+
+
+def test_directory_names_are_pinned() -> None:
+    assert RESPONSIVE_CACHE_DIRNAME == "maatlog_responsive_images"
+    assert RESPONSIVE_OUTPUT_SUBDIR == "maatlog"
+
+
+def test_build_view_uses_the_largest_candidate_as_src() -> None:
+    view = build_responsive_image_view(ENTRY, image_root_url="../_images/maatlog/", usage=ImageUsage.POST_TOP)
+    assert view.src == "../_images/maatlog/hero-1600w-bbbb.jpg"
+    assert view.width == 1600
+    assert view.height == 900
+    assert view.usage is ImageUsage.POST_TOP
+    assert view.candidates == (
+        ResponsiveImageCandidate(url="../_images/maatlog/hero-480w-aaaa.jpg", width=480),
+        ResponsiveImageCandidate(url="../_images/maatlog/hero-1600w-bbbb.jpg", width=1600),
+    )
+
+
+def test_build_view_adds_a_missing_trailing_slash() -> None:
+    view = build_responsive_image_view(ENTRY, image_root_url="_images/maatlog", usage=ImageUsage.ARCHIVE_CARD)
+    assert view.src == "_images/maatlog/hero-1600w-bbbb.jpg"
+
+
+def test_build_view_accepts_an_empty_root() -> None:
+    view = build_responsive_image_view(ENTRY, image_root_url="", usage=ImageUsage.HOME_LEAD)
+    assert view.src == "hero-1600w-bbbb.jpg"
+
+
+def test_build_view_percent_encodes_a_non_ascii_root() -> None:
+    view = build_responsive_image_view(ENTRY, image_root_url="../記事/_images/maatlog/", usage=ImageUsage.HOME_LATEST)
+    assert view.src == "../%E8%A8%98%E4%BA%8B/_images/maatlog/hero-1600w-bbbb.jpg"
+
+
+def test_srcset_lists_every_candidate_with_its_real_width() -> None:
+    view = build_responsive_image_view(ENTRY, image_root_url="_images/maatlog/", usage=ImageUsage.POST_REPRESENTATIVE)
+    assert view.srcset == "_images/maatlog/hero-480w-aaaa.jpg 480w, _images/maatlog/hero-1600w-bbbb.jpg 1600w"
+
+
+def test_build_view_sorts_candidates_by_width() -> None:
+    unsorted_entry = ResponsiveImageEntry(
+        identity=IDENTITY,
+        natural_width=1600,
+        natural_height=900,
+        image_format=ImageFormat.JPEG,
+        variants=(ENTRY.variants[1], ENTRY.variants[0]),
+    )
+    view = build_responsive_image_view(unsorted_entry, image_root_url="", usage=ImageUsage.POST_TOP)
+    assert [candidate.width for candidate in view.candidates] == [480, 1600]
+
+
+def test_build_view_rejects_an_entry_without_variants() -> None:
+    empty = ResponsiveImageEntry(
+        identity=IDENTITY,
+        natural_width=1600,
+        natural_height=900,
+        image_format=ImageFormat.JPEG,
+        variants=(),
+    )
+    with pytest.raises(ValueError, match="at least one variant"):
+        build_responsive_image_view(empty, image_root_url="", usage=ImageUsage.POST_TOP)
+
+
+def test_manifest_entries_are_picklable_and_hold_no_paths() -> None:
+    manifest: dict[str, ResponsiveImageEntry] = {IDENTITY.source_relpath: ENTRY}
+    restored = pickle.loads(pickle.dumps(manifest))
+    assert restored == manifest
+    for variant in ENTRY.variants:
+        assert isinstance(variant.public_basename, str)
+        assert not isinstance(variant.public_basename, Path)
+
+
+def test_view_is_picklable() -> None:
+    view = build_responsive_image_view(ENTRY, image_root_url="", usage=ImageUsage.POST_TOP)
+    assert pickle.loads(pickle.dumps(view)) == view

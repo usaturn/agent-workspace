@@ -19,7 +19,8 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from re import compile as re_compile
 from types import MappingProxyType
-from typing import Final, Protocol, runtime_checkable
+from typing import Final, Protocol, TypeAlias, runtime_checkable
+from urllib.parse import quote
 
 from .errors import Diagnostic, format_diagnostic
 
@@ -36,6 +37,8 @@ __all__ = [
     "IMAGE_TOO_LARGE",
     "METADATA_POLICY_ID",
     "ORIENTATION_POLICY_ID",
+    "RESPONSIVE_CACHE_DIRNAME",
+    "RESPONSIVE_OUTPUT_SUBDIR",
     "SNIFF_HEADER_BYTES",
     "BackendInfo",
     "EncoderProfile",
@@ -46,9 +49,15 @@ __all__ = [
     "ImageProcessingError",
     "ImageUsage",
     "ImageVariantGenerator",
+    "ResponsiveImageCandidate",
+    "ResponsiveImageEntry",
+    "ResponsiveImageManifest",
+    "ResponsiveImageView",
+    "ResponsiveVariant",
     "SourceImageIdentity",
     "SourceImageProbe",
     "VariantRequest",
+    "build_responsive_image_view",
     "build_source_identity",
     "compute_content_hash",
     "compute_variant_key",
@@ -443,3 +452,96 @@ class ImageVariantGenerator(Protocol):
         :func:`select_candidate_widths` never produces.
         """
         ...
+
+
+#: Directory under ``doctreedir`` that holds generated variants between builds.
+RESPONSIVE_CACHE_DIRNAME: Final = "maatlog_responsive_images"
+
+#: Directory under the builder's image directory that holds published variants.
+#: Keeping MaatLog's files in their own subdirectory is what lets a build prove
+#: which published files it owns, so stale-variant cleanup can never touch a
+#: regular Sphinx image or another extension's output.
+RESPONSIVE_OUTPUT_SUBDIR: Final = "maatlog"
+
+
+@dataclass(frozen=True, slots=True)
+class ResponsiveVariant:
+    width: int
+    height: int
+    image_format: ImageFormat
+    public_basename: str
+
+
+@dataclass(frozen=True, slots=True)
+class ResponsiveImageEntry:
+    """Everything known about one source image's published variants.
+
+    Deliberately free of ``Path`` objects and open files: this record is stored
+    in the Sphinx environment, so it must pickle cleanly, and it is projected
+    into templates, which have no business seeing filesystem paths.
+    """
+
+    identity: SourceImageIdentity
+    natural_width: int
+    natural_height: int
+    image_format: ImageFormat
+    variants: tuple[ResponsiveVariant, ...]
+
+
+#: Published variants keyed by ``SourceImageIdentity.source_relpath``.
+ResponsiveImageManifest: TypeAlias = Mapping[str, ResponsiveImageEntry]
+
+
+@dataclass(frozen=True, slots=True)
+class ResponsiveImageCandidate:
+    url: str
+    width: int
+
+
+@dataclass(frozen=True, slots=True)
+class ResponsiveImageView:
+    """One responsive image as a theme draws it.
+
+    Produced only for images MaatLog actually resized. A source it leaves alone
+    -- SVG, GIF, an animation -- has no view at all, and the theme falls back to
+    the single original URL it already renders. Presence of the view is the
+    signal, which keeps templates from branching on empty candidate lists.
+    """
+
+    src: str
+    candidates: tuple[ResponsiveImageCandidate, ...]
+    width: int
+    height: int
+    usage: ImageUsage
+
+    @property
+    def srcset(self) -> str:
+        return ", ".join(f"{candidate.url} {candidate.width}w" for candidate in self.candidates)
+
+
+def build_responsive_image_view(
+    entry: ResponsiveImageEntry, *, image_root_url: str, usage: ImageUsage
+) -> ResponsiveImageView:
+    """Project *entry* into page-relative URLs for one consumption site.
+
+    *image_root_url* is the page-relative path to the published variant
+    directory, as ``sphinx.util.osutil.relative_uri`` returns it. URL assembly
+    lives here alone so a candidate URL and the ``src`` can never be built two
+    different ways.
+    """
+    if not entry.variants:
+        raise ValueError("a responsive image entry needs at least one variant")
+    root = quote(image_root_url, safe="/:%")
+    if root and not root.endswith("/"):
+        root = f"{root}/"
+    candidates = tuple(
+        ResponsiveImageCandidate(url=f"{root}{variant.public_basename}", width=variant.width)
+        for variant in sorted(entry.variants, key=lambda variant: variant.width)
+    )
+    return ResponsiveImageView(
+        src=candidates[-1].url,
+        candidates=candidates,
+        width=entry.natural_width,
+        height=entry.natural_height,
+        usage=usage,
+    )
