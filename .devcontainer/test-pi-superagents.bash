@@ -909,6 +909,29 @@ test_install_removes_stale_manifest_residue() {
     rm -rf "$npm_dir"
 }
 
+test_install_removes_stale_lockfile_residue() {
+    # package.json は綺麗で package-lock.json にだけ "node_modules/pi-subagents" が
+    # 残っているときも削除を呼ぶ。json 側パターン '"pi-subagents"' は lock のキー
+    # （直前が /）に一致しないため、lock 側パターンが無いとこの残骸は残る。
+    rm -f "$FAKE_STATE" "$FAKE_LOG"
+    local npm_dir="${TEST_ROOT}/fake-home/.pi/agent/npm"
+    mkdir -p "$npm_dir"
+    printf '{\n  "dependencies": {}\n}\n' > "${npm_dir}/package.json"
+    printf '{\n  "packages": {\n    "node_modules/pi-subagents": {}\n  }\n}\n' > "${npm_dir}/package-lock.json"
+    local status out
+    set +e
+    out="$(run_install_fragment 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "0" "cleaning a lockfile-only residue must exit 0"
+    grep -q '^remove: npm:pi-subagents$' "$FAKE_LOG" \
+        || fail "remove must be called when package-lock.json still lists node_modules/pi-subagents"
+    if grep -q 'pi-subagents' "${npm_dir}/package.json" "${npm_dir}/package-lock.json"; then
+        fail "the managed manifests must not keep pi-subagents after the replacement"
+    fi
+    rm -rf "$npm_dir"
+}
+
 test_install_fails_when_manifest_residue_remains() {
     # 掃除後もマニフェストに残っていれば fail-loud。pi remove は未登録のとき exit 1 を
     # 返すため、成否は終了コードではなく掃除後の実体で判定する。
@@ -1019,6 +1042,7 @@ test_install_removal_failure_is_fail_loud
 test_install_new_failure_is_fail_loud
 test_install_skips_remove_when_old_absent
 test_install_removes_stale_manifest_residue
+test_install_removes_stale_lockfile_residue
 test_install_fails_when_manifest_residue_remains
 test_install_fails_when_old_remains_after
 test_install_fails_when_new_missing_after
