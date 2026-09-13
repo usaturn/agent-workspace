@@ -718,6 +718,9 @@ test_install_script_drops_pi_subagents() {
         && fail "install_beforehand.bash must not install npm:pi-subagents"
     grep -q 'pi remove npm:pi-subagents' "$INSTALL_SCRIPT" \
         || fail "install_beforehand.bash must remove npm:pi-subagents"
+    # 一覧（settings）だけでなく、pi が管理する npm マニフェストも見る（#289）。
+    grep -q 'package-lock.json' "$INSTALL_SCRIPT" \
+        || fail "install_beforehand.bash must inspect the managed npm manifests"
     return 0
 }
 
@@ -773,11 +776,26 @@ case "$cmd" in
             echo "fake pi: remove failed" >&2
             exit 1
         fi
+        registered=0
         if [ -f "$state" ] && [ -n "${1:-}" ]; then
+            if grep -qx "${1}" "$state"; then
+                registered=1
+            fi
             # 全行を除去して空になるケースでも grep -v は 1 を返すため、成功として扱う。
             grep -v "^${1}$" "$state" > "${state}.tmp" || true
             mv "${state}.tmp" "$state"
         fi
+        # 実物の pi remove は、settings に未登録でも管理マニフェストの記載は掃除し、
+        # 「No matching package found」で exit 1 を返す。この差が #289 の論点なので、
+        # fake でも同じ振る舞いを再現する。
+        if [ -n "${PI_FAKE_NPM_DIR:-}" ]; then
+            for manifest in "${PI_FAKE_NPM_DIR}/package.json" "${PI_FAKE_NPM_DIR}/package-lock.json"; do
+                [ -f "$manifest" ] || continue
+                grep -v 'pi-subagents' "$manifest" > "${manifest}.tmp" || true
+                mv "${manifest}.tmp" "$manifest"
+            done
+        fi
+        [ "$registered" = 1 ] || exit 1
         ;;
     install)
         printf 'install: %s\n' "$*" >> "$log"
@@ -806,6 +824,7 @@ run_install_fragment() {
     printf 'install_pi_extensions\n' >> "$src"
     env HOME="${TEST_ROOT}/fake-home" PATH="${TEST_ROOT}/bin:${PATH}" \
         PI_FAKE_STATE="$FAKE_STATE" PI_FAKE_LOG="$FAKE_LOG" \
+        PI_FAKE_NPM_DIR="${TEST_ROOT}/fake-home/.pi/agent/npm" \
         bash "$src"
 }
 
@@ -865,6 +884,47 @@ test_install_skips_remove_when_old_absent() {
     fi
     grep -q '^install: --approve npm:@teelicht/pi-superagents$' "$FAKE_LOG" \
         || fail "install of pi-superagents must still be called"
+}
+
+test_install_removes_stale_manifest_residue() {
+    # settings の一覧が綺麗でも、pi が管理する npm マニフェストに旧拡張が残っていれば
+    # 削除を呼ぶ。残っていると `pi update --extensions`（zsh の update()）で
+    # node_modules ごと復活し、subagent ツール名の衝突で pigo / pigod が起動できない（#289）。
+    rm -f "$FAKE_STATE" "$FAKE_LOG"
+    local npm_dir="${TEST_ROOT}/fake-home/.pi/agent/npm"
+    mkdir -p "$npm_dir"
+    printf '{\n  "dependencies": {\n    "pi-subagents": "^0.67.0"\n  }\n}\n' > "${npm_dir}/package.json"
+    printf '{\n  "packages": {\n    "node_modules/pi-subagents": {}\n  }\n}\n' > "${npm_dir}/package-lock.json"
+    local status out
+    set +e
+    out="$(run_install_fragment 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "0" "cleaning a manifest-only residue must exit 0"
+    grep -q '^remove: npm:pi-subagents$' "$FAKE_LOG" \
+        || fail "remove must be called when the managed manifest still lists pi-subagents"
+    if grep -q 'pi-subagents' "${npm_dir}/package.json" "${npm_dir}/package-lock.json"; then
+        fail "the managed manifests must not keep pi-subagents after the replacement"
+    fi
+    rm -rf "$npm_dir"
+}
+
+test_install_fails_when_manifest_residue_remains() {
+    # 掃除後もマニフェストに残っていれば fail-loud。pi remove は未登録のとき exit 1 を
+    # 返すため、成否は終了コードではなく掃除後の実体で判定する。
+    rm -f "$FAKE_STATE" "$FAKE_LOG"
+    local npm_dir="${TEST_ROOT}/fake-home/.pi/agent/npm"
+    mkdir -p "$npm_dir"
+    printf '{\n  "dependencies": {\n    "pi-subagents": "^0.67.0"\n  }\n}\n' > "${npm_dir}/package.json"
+    local status out
+    set +e
+    out="$(FAKE_PI_FAIL_REMOVE=1 run_install_fragment 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "a surviving manifest residue must exit 1"
+    assert_contains "$out" "pi-subagents" "must name the package that must be removed"
+    assert_contains "$out" "manifest" "must point at the managed npm manifest"
+    rm -rf "$npm_dir"
 }
 
 test_install_fails_when_old_remains_after() {
@@ -958,6 +1018,8 @@ test_install_removes_old_and_installs_new
 test_install_removal_failure_is_fail_loud
 test_install_new_failure_is_fail_loud
 test_install_skips_remove_when_old_absent
+test_install_removes_stale_manifest_residue
+test_install_fails_when_manifest_residue_remains
 test_install_fails_when_old_remains_after
 test_install_fails_when_new_missing_after
 test_install_fails_when_list_fails
