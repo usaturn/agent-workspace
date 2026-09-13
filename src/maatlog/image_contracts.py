@@ -12,21 +12,37 @@ never pay for a feature they do not use.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
+from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from re import compile as re_compile
 from types import MappingProxyType
 from typing import Final
 
 __all__ = [
+    "CACHE_SCHEMA_VERSION",
+    "DEFAULT_ENCODER_PROFILE",
     "FORMAT_EXTENSIONS",
+    "ICC_POLICY_ID",
+    "METADATA_POLICY_ID",
+    "ORIENTATION_POLICY_ID",
     "SNIFF_HEADER_BYTES",
+    "BackendInfo",
+    "EncoderProfile",
     "ImageFetchPriority",
     "ImageFormat",
     "ImageLoading",
     "ImageUsage",
+    "SourceImageIdentity",
+    "build_source_identity",
+    "compute_content_hash",
+    "compute_variant_key",
     "sniff_image_format",
     "sniff_source_format",
+    "variant_cache_relpath",
+    "variant_public_basename",
 ]
 
 
@@ -113,3 +129,168 @@ def sniff_source_format(path: Path) -> ImageFormat | None:
     except OSError:
         return None
     return sniff_image_format(header)
+
+
+#: Bumped when the meaning of a cache key input changes, invalidating every entry.
+CACHE_SCHEMA_VERSION: Final = 1
+
+#: EXIF orientation is baked into the pixels; the variant carries no orientation tag.
+ORIENTATION_POLICY_ID: Final = "exif-transpose-1"
+
+#: EXIF, GPS and XMP are dropped from every generated variant.
+METADATA_POLICY_ID: Final = "strip-exif-gps-xmp-1"
+
+#: An embedded ICC profile survives an unchanged colour mode; a mode conversion
+#: (CMYK or palette to RGB) re-embeds sRGB instead.
+ICC_POLICY_ID: Final = "preserve-or-srgb-1"
+
+_HASH_CHUNK_BYTES: Final = 1024 * 1024
+_UNSAFE_STEM_CHARS: Final = re_compile(r"[^A-Za-z0-9._-]+")
+_REPEATED_DASHES: Final = re_compile(r"-{2,}")
+_MAX_STEM_LENGTH: Final = 40
+_KEY_PREFIX_LENGTH: Final = 16
+
+
+@dataclass(frozen=True, slots=True)
+class SourceImageIdentity:
+    """What makes one source image distinct from another.
+
+    Both halves matter. ``content_hash`` alone would let two documents share one
+    published file, which makes per-source ownership -- and therefore safe
+    cleanup of stale variants -- impossible to prove. ``source_relpath`` alone
+    would reuse stale variants after an image is replaced in place.
+    """
+
+    source_relpath: str
+    content_hash: str
+
+
+def compute_content_hash(path: Path) -> str:
+    """Return the SHA-256 hex digest of *path*'s bytes, read in chunks."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(_HASH_CHUNK_BYTES):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def build_source_identity(path: Path, *, srcdir: Path) -> SourceImageIdentity:
+    """Identify *path* by its srcdir-relative POSIX path and content hash.
+
+    *path* must already have passed :func:`maatlog.images.validate_image_uri`,
+    which guarantees it is an existing regular file under *srcdir*.
+    """
+    relative = path.resolve().relative_to(srcdir.resolve())
+    return SourceImageIdentity(
+        source_relpath=relative.as_posix(),
+        content_hash=compute_content_hash(path),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class EncoderProfile:
+    """Fixed encoder settings shared by every generated variant.
+
+    Change a value and you MUST change ``profile_id`` too: the id is what a
+    cache key sees, so leaving it alone silently serves variants encoded with
+    the old settings forever.
+    """
+
+    profile_id: str
+    resample: str = "lanczos"
+    jpeg_quality: int = 82
+    jpeg_progressive: bool = True
+    jpeg_optimize: bool = True
+    jpeg_subsampling: int = 2
+    png_optimize: bool = True
+    png_compress_level: int = 9
+    webp_quality: int = 82
+    webp_method: int = 6
+    webp_alpha_quality: int = 100
+    webp_exact: bool = True
+
+
+DEFAULT_ENCODER_PROFILE: Final = EncoderProfile(profile_id="maatlog-encoder-1")
+
+
+@dataclass(frozen=True, slots=True)
+class BackendInfo:
+    """Identifies the image backend precisely enough to key a cache on it.
+
+    ``supported_formats`` is capability, not output: it never enters a cache key,
+    because a backend built without WebP produces byte-identical JPEG variants
+    to one built with it.
+    """
+
+    backend_id: str
+    backend_version: str
+    codec_versions: tuple[tuple[str, str], ...]
+    supported_formats: frozenset[ImageFormat]
+    pipeline_schema: int
+
+    @property
+    def codec_fingerprint(self) -> str:
+        """``name=version`` pairs joined by commas, ordered by name."""
+        return ",".join(f"{name}={version}" for name, version in sorted(self.codec_versions))
+
+
+def compute_variant_key(
+    *,
+    identity: SourceImageIdentity,
+    width: int,
+    image_format: ImageFormat,
+    encoder: EncoderProfile,
+    backend: BackendInfo,
+) -> str:
+    """Derive the cache key for one variant.
+
+    The inputs are exactly what changes the produced bytes. Absolute checkout
+    paths, build timestamps, temporary names, worker counts and the output
+    directory are deliberately absent, which is what makes the same image,
+    settings and backend produce the same bytes and the same published name on
+    any machine.
+    """
+    fields = (
+        str(CACHE_SCHEMA_VERSION),
+        identity.source_relpath,
+        identity.content_hash,
+        str(width),
+        image_format.value,
+        encoder.profile_id,
+        backend.backend_id,
+        backend.backend_version,
+        backend.codec_fingerprint,
+        str(backend.pipeline_schema),
+        ORIENTATION_POLICY_ID,
+        METADATA_POLICY_ID,
+        ICC_POLICY_ID,
+    )
+    return hashlib.sha256("\x00".join(fields).encode("utf-8")).hexdigest()
+
+
+def variant_cache_relpath(key: str, image_format: ImageFormat) -> PurePosixPath:
+    """Cache location for *key*, sharded by its first two characters."""
+    return PurePosixPath(key[:2]) / f"{key}{FORMAT_EXTENSIONS[image_format]}"
+
+
+def variant_public_basename(*, identity: SourceImageIdentity, key: str, width: int, image_format: ImageFormat) -> str:
+    """Published filename for one variant: readable stem, real width, key prefix.
+
+    The stem is reduced to ASCII so the published URL needs no percent-encoding
+    and behaves the same on every filesystem. Uniqueness comes from the key
+    prefix, not the stem, so two different sources that reduce to the same stem
+    still get distinct files.
+    """
+    stem = _safe_stem(identity.source_relpath)
+    return f"{stem}-{width}w-{key[:_KEY_PREFIX_LENGTH]}{FORMAT_EXTENSIONS[image_format]}"
+
+
+def _safe_stem(source_relpath: str) -> str:
+    # Split the extension off the basename directly: ``Path.stem`` semantics for
+    # dot-only names such as ``...jpg`` differ across Python versions, while the
+    # contract needs the part before the last dot (here ``..``, which sanitises
+    # to the ``image`` fallback).
+    stem = PurePosixPath(source_relpath).name.rsplit(".", 1)[0]
+    stem = _UNSAFE_STEM_CHARS.sub("-", stem)
+    stem = _REPEATED_DASHES.sub("-", stem).strip("-.")
+    return stem[:_MAX_STEM_LENGTH].strip("-.") or "image"
