@@ -8,6 +8,28 @@ readonly GITLEAKS_ARCHIVE_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f
 readonly DSH_VERSION="0.1.5-rc.1"
 readonly DSH_COMMANDCODE_PROVIDER_VERSION="0.10.6"
 
+# postCreate の出力は、途中でコンテナが止まると残らない。どのステップまで進んだかを
+# 後から追えるよう、各ステップの開始を必ず1行で出し、失敗は ERROR 行を残して
+# 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
+# （workspace cleanup）だけを明示的に続行させるため、スクリプト全体には set -e を
+# 付けない。
+readonly STEP_TOTAL=25
+STEP_NUMBER=0
+
+step() {
+    STEP_NUMBER=$((STEP_NUMBER + 1))
+    printf '[install_beforehand] [%2d/%2d] %s\n' "${STEP_NUMBER}" "${STEP_TOTAL}" "$@"
+}
+
+fail() {
+    printf '[install_beforehand] ERROR: %s\n' "$@" >&2
+    exit 1
+}
+
+warn() {
+    printf '[install_beforehand] WARN: %s\n' "$@" >&2
+}
+
 install_pinned_gitleaks() {
     echo "Installing Gitleaks ${GITLEAKS_VERSION}..."
     gitleaks_tmp="$(mktemp -d)" || return 1
@@ -24,68 +46,108 @@ install_pinned_gitleaks() {
     gitleaks version || return 1
 }
 
-cp .devcontainer/tmux.conf ${HOME}/.tmux.conf
-sudo perl -pi -e 's@http://archive\.ubuntu\.com@https://archive.ubuntu.com@g; s@http://security\.ubuntu\.com@https://security.ubuntu.com@g' /etc/apt/sources.list.d/ubuntu.sources && sudo apt update
-sudo apt update && sudo apt install -y tmux vim tig ripgrep fzf bubblewrap libglib2.0-0t64
-echo "Setting up Japanese locale..."
-sudo perl -pi -e 's/# ja_JP\.UTF-8/ja_JP.UTF-8/' /etc/locale.gen
-sudo locale-gen
-echo "Locale setup completed."
+step "Placing ~/.tmux.conf"
+if ! cp .devcontainer/tmux.conf "${HOME}/.tmux.conf"; then
+    fail "Failed to place ~/.tmux.conf."
+fi
 
-echo "Installing Claude Code..."
+step "Rewriting the apt sources to HTTPS and updating the package index"
+if ! sudo perl -pi -e 's@http://archive\.ubuntu\.com@https://archive.ubuntu.com@g; s@http://security\.ubuntu\.com@https://security.ubuntu.com@g' /etc/apt/sources.list.d/ubuntu.sources; then
+    fail "Failed to rewrite /etc/apt/sources.list.d/ubuntu.sources."
+fi
+if ! sudo apt update; then
+    fail "apt update failed."
+fi
+
+step "Installing the base packages"
+if ! sudo apt update; then
+    fail "apt update failed before installing the base packages."
+fi
+if ! sudo apt install -y tmux vim tig ripgrep fzf bubblewrap libglib2.0-0t64; then
+    fail "apt install of the base packages failed."
+fi
+
+step "Generating the Japanese locale"
+if ! sudo perl -pi -e 's/# ja_JP\.UTF-8/ja_JP.UTF-8/' /etc/locale.gen; then
+    fail "Failed to enable ja_JP.UTF-8 in /etc/locale.gen."
+fi
+if ! sudo locale-gen; then
+    fail "locale-gen failed."
+fi
+
+step "Installing Claude Code"
 if ! (
     set -o pipefail
     curl -fsSL https://claude.ai/install.sh | bash
 ); then
-    echo "Claude Code installation failed." >&2
-    exit 1
+    fail "Claude Code installation failed."
 fi
 # 各 CLI インストーラは rc ファイルへ PATH を追記するだけで、実行中のシェルへは export しない。
 # postCreateCommand の /bin/bash は非対話・非ログインで rc を読まないため、
 # 以降の claude / uv 呼び出しのためにここで一度だけ PATH を通す。
 export PATH="${HOME}/.local/bin:${PATH}"
 if ! command -v claude >/dev/null 2>&1; then
-    echo "Claude Code installation completed without placing claude on PATH." >&2
-    exit 1
+    fail "Claude Code installation completed without placing claude on PATH."
 fi
 
+step "Installing the Claude Code plugins"
 if ! claude plugin marketplace add dashed/claude-marketplace; then
-    echo "Adding alberto-marketplace failed." >&2
-    exit 1
+    fail "Failed to add the dashed/claude-marketplace marketplace."
 fi
 for plugin in \
     example-skills@anthropic-agent-skills \
     web-quality-skills@addy-web-quality-skills \
     ripgrep@alberto-marketplace; do
     if ! claude plugin install "$plugin"; then
-        echo "Installing plugin ${plugin} failed." >&2
-        exit 1
+        fail "Installing plugin ${plugin} failed."
     fi
 done
 
-echo "Installing Codex CLI..."
-npm install -g @openai/codex@latest
+step "Installing the Codex CLI"
+if ! npm install -g @openai/codex@latest; then
+    fail "Codex CLI installation failed."
+fi
 
-echo "Installing Grok Build..."
-curl -fsSL https://x.ai/cli/install.sh | bash
+step "Installing Grok Build"
+if ! (
+    set -o pipefail
+    curl -fsSL https://x.ai/cli/install.sh | bash
+); then
+    fail "Grok Build installation failed."
+fi
 
-echo "Installing Cursor CLI..."
-curl https://cursor.com/install -fsS | bash
+step "Installing the Cursor CLI"
+if ! (
+    set -o pipefail
+    curl -fsSL https://cursor.com/install | bash
+); then
+    fail "Cursor CLI installation failed."
+fi
 
-echo "Installing pi..."
+step "Installing pi"
 # ~/.pi は devcontainer.json で bind mount している。ホスト側に存在しない場合は
 # Docker が root 所有で作成するため、以降の pi install が書き込めるよう所有権を直す。
-mkdir -p "${HOME}/.pi" 2>/dev/null || sudo mkdir -p "${HOME}/.pi"
-if [ ! -w "${HOME}/.pi" ]; then
-    sudo chown "$(id -u):$(id -g)" "${HOME}/.pi"
+if ! mkdir -p "${HOME}/.pi" 2>/dev/null; then
+    if ! sudo mkdir -p "${HOME}/.pi"; then
+        fail "Failed to create ~/.pi."
+    fi
 fi
-npm install -g --ignore-scripts @earendil-works/pi-coding-agent
+if [ ! -w "${HOME}/.pi" ]; then
+    if ! sudo chown "$(id -u):$(id -g)" "${HOME}/.pi"; then
+        fail "Failed to take ownership of ~/.pi."
+    fi
+fi
+if ! npm install -g --ignore-scripts @earendil-works/pi-coding-agent; then
+    fail "pi installation failed."
+fi
+
+step "Replacing npm:pi-subagents with @teelicht/pi-superagents"
 # --approve は project trust の確認を自動承認する（.agents/skills があると対話プロンプトで止まる）
 # npm:pi-subagents は @teelicht/pi-superagents の subagent tool と競合する。
 # ~/.pi は bind mount なので、既存環境の settings.json に残った登録も消す。
-# この置換は必須なので、失敗を成功扱いしない（fail-loud）。その他の Pi 拡張の
-# 失敗処理は指摘外のため変更しない。関数化は隔離テスト（test-pi-superagents.bash）
-# が install_pi_extensions だけを取り出して fake pi で実行できるようにするため。
+# この置換は必須なので、失敗を成功扱いしない（fail-loud）。関数化は隔離テスト
+# （test-pi-superagents.bash）が install_pi_extensions だけを取り出して fake pi で
+# 実行できるようにするため。
 install_pi_extensions() {
     # 1) 導入前の一覧を取得する。取得できないと置換の前提が崩れるので打ち切る。
     if ! before="$(pi list 2>&1)"; then
@@ -128,55 +190,63 @@ install_pi_extensions() {
 }
 install_pi_extensions
 
-pi install --approve npm:pi-distill
-pi install --approve npm:@jc4649/notify
-pi install --approve npm:@upstash/context7-pi
-pi install --approve npm:pi-safe-search
-pi install --approve npm:pi-diet-ripgrep
-pi install --approve git:github.com/obra/superpowers
-pi install --approve npm:pi-mcp-adapter
-pi install --approve npm:pi-lens
-pi install --approve npm:pi-simplify
-pi install --approve npm:@howaboua/pi-skill-skill-creator
+step "Installing the pi extensions"
+for extension in \
+    npm:pi-distill \
+    npm:@jc4649/notify \
+    npm:@upstash/context7-pi \
+    npm:pi-safe-search \
+    npm:pi-diet-ripgrep \
+    git:github.com/obra/superpowers \
+    npm:pi-mcp-adapter \
+    npm:pi-lens \
+    npm:pi-simplify \
+    npm:@howaboua/pi-skill-skill-creator; do
+    if ! pi install --approve "${extension}"; then
+        fail "Failed to install the pi extension ${extension}."
+    fi
+done
 
+step "Placing ~/.pi/agent/models.json"
 # models.json は bind mount した ~/.pi 側を正とし、無い場合のみ雛形を配置する。
 # 毎回上書きすると、ホスト側で加えたモデル定義の変更がリビルドで失われる。
-mkdir -p "${HOME}/.pi/agent"
+if ! mkdir -p "${HOME}/.pi/agent"; then
+    fail "Failed to create ~/.pi/agent."
+fi
 if [ ! -f "${HOME}/.pi/agent/models.json" ]; then
     if ! cp .devcontainer/pi-models.json "${HOME}/.pi/agent/models.json"; then
-        echo "Failed to place pi models.json." >&2
-        exit 1
+        fail "Failed to place pi models.json."
     fi
 fi
 
+step "Placing the launchers (pigo / pigod / piccg / piccd)"
 # pigo / pigod / piccg / piccd は ~/.local/bin に置く。ここは bind mount の
 # 対象外でリビルドのたびに失われるため、models.json と違い毎回上書きで配置する。
-mkdir -p "${HOME}/.local/bin"
+if ! mkdir -p "${HOME}/.local/bin"; then
+    fail "Failed to create ~/.local/bin."
+fi
 if ! install -m 0755 .devcontainer/pigo "${HOME}/.local/bin/pigo"; then
-    echo "Failed to place pigo." >&2
-    exit 1
+    fail "Failed to place pigo."
 fi
 if ! install -m 0755 .devcontainer/pigod "${HOME}/.local/bin/pigod"; then
-    echo "Failed to place pigod." >&2
-    exit 1
+    fail "Failed to place pigod."
 fi
 if ! install -m 0755 .devcontainer/piccg "${HOME}/.local/bin/piccg"; then
-    echo "Failed to place piccg." >&2
-    exit 1
+    fail "Failed to place piccg."
 fi
 if ! install -m 0755 .devcontainer/piccd "${HOME}/.local/bin/piccd"; then
-    echo "Failed to place piccd." >&2
-    exit 1
+    fail "Failed to place piccd."
 fi
 
+step "Writing the pi-superagents launcher configs"
 # pi-superagents のランチャー別 model tier 設定を配置する。既存の config は
 # 保持する。tier 表を変更したときは、リポジトリのルートで
 # zsh scripts/setup_pi_superagents.zsh を実行して反映する。
 if ! zsh scripts/setup_pi_superagents.zsh --if-absent; then
-    echo "Failed to set up pi-superagents launcher configs." >&2
-    exit 1
+    fail "Failed to set up pi-superagents launcher configs."
 fi
 
+step "Installing DeepSeek Harness"
 # DeepSeek Harness（dsh）は pi と並行して使う（#282）。dsh の plugin 管理は PATH 上の
 # pnpm を直接 spawn するため、devcontainer.json の Node feature で pnpm を明示導入
 # している（pnpmVersion "none" は導入省略）。
@@ -249,95 +319,116 @@ install_deepseek_harness() {
 }
 install_deepseek_harness
 
-npx -y skills add herdrdev/herdr --skill herdr -g -y -a claude-code -a pi -a grok
-npx -y skills add vercel-labs/skills@find-skills -g -y -a claude-code -a pi -a grok
+step "Installing the shared skills (herdr / find-skills)"
+if ! npx -y skills add herdrdev/herdr --skill herdr -g -y -a claude-code -a pi -a grok; then
+    fail "Failed to install the herdr skill."
+fi
+if ! npx -y skills add vercel-labs/skills@find-skills -g -y -a claude-code -a pi -a grok; then
+    fail "Failed to install the find-skills skill."
+fi
 
+step "Installing uv"
 if ! (
     set -o pipefail
     curl -LsSf https://astral.sh/uv/install.sh | sh
 ); then
-    echo "uv installation failed." >&2
-    exit 1
+    fail "uv installation failed."
 fi
 
-echo "Installing Starship..."
-curl -sS https://starship.rs/install.sh | sh -s -- -y
-mkdir -p "${HOME}/.config"
-cp .devcontainer/starship.toml "${HOME}/.config/starship.toml"
+step "Installing Starship"
+if ! (
+    set -o pipefail
+    curl -fsSL https://starship.rs/install.sh | sh -s -- -y
+); then
+    fail "Starship installation failed."
+fi
+if ! mkdir -p "${HOME}/.config"; then
+    fail "Failed to create ~/.config."
+fi
+if ! cp .devcontainer/starship.toml "${HOME}/.config/starship.toml"; then
+    fail "Failed to place the Starship config."
+fi
 
-mkdir -p "${HOME}/bin"
-cp .devcontainer/herdr-git-status.bash "${HOME}/bin/herdr-git-status.bash"
-chmod +x "${HOME}/bin/herdr-git-status.bash"
-cp .devcontainer/herdr-status-updater.bash "${HOME}/bin/herdr-status-updater.bash"
-chmod +x "${HOME}/bin/herdr-status-updater.bash"
-# herdrstart は PATH 上の herdr-status-updater（拡張子なし）を呼ぶ
-cp .devcontainer/herdr-status-updater.bash "${HOME}/bin/herdr-status-updater"
-chmod +x "${HOME}/bin/herdr-status-updater"
-# 各エージェントは PATH 上の herdr-agent-task（拡張子なし）を呼ぶ
-cp .devcontainer/herdr-agent-task.bash "${HOME}/bin/herdr-agent-task.bash"
-chmod +x "${HOME}/bin/herdr-agent-task.bash"
-cp .devcontainer/herdr-agent-task.bash "${HOME}/bin/herdr-agent-task"
-chmod +x "${HOME}/bin/herdr-agent-task"
-cp .devcontainer/tmux-git-status.bash "${HOME}/bin/tmux-git-status.bash"
-chmod +x "${HOME}/bin/tmux-git-status.bash"
-cp .devcontainer/tmux-url-copy.zsh "${HOME}/bin/tmux-url-copy.zsh"
-chmod +x "${HOME}/bin/tmux-url-copy.zsh"
-# zshrc.txt がシェル起動のたびに間引いて呼ぶための実体を ~/bin に置く（#146）。
-cp .devcontainer/cleanup-workspace.bash "${HOME}/bin/cleanup-workspace.bash"
-chmod +x "${HOME}/bin/cleanup-workspace.bash"
-mkdir -p "${HOME}/.local/bin" && [ -d "${HOME}/.local/bin" ] && export PATH="${HOME}/.local/bin:${PATH}"
+step "Placing the Herdr helper scripts in ~/bin"
+# herdrstart は PATH 上の herdr-status-updater（拡張子なし）を呼ぶ。
+# 各エージェントは PATH 上の herdr-agent-task（拡張子なし）を呼ぶ。
+# zshrc.txt がシェル起動のたびに間引いて呼ぶための実体も ~/bin に置く（#146）。
+# if ! ( set -e; ... ) では条件式の内側で errexit が無効になるため、
+# install_pinned_gitleaks と同じく関数内の || return 1 で失敗を伝える。
+place_herdr_helpers() {
+    mkdir -p "${HOME}/bin" || return 1
+    cp .devcontainer/herdr-git-status.bash "${HOME}/bin/herdr-git-status.bash" || return 1
+    chmod +x "${HOME}/bin/herdr-git-status.bash" || return 1
+    cp .devcontainer/herdr-status-updater.bash "${HOME}/bin/herdr-status-updater.bash" || return 1
+    chmod +x "${HOME}/bin/herdr-status-updater.bash" || return 1
+    cp .devcontainer/herdr-status-updater.bash "${HOME}/bin/herdr-status-updater" || return 1
+    chmod +x "${HOME}/bin/herdr-status-updater" || return 1
+    cp .devcontainer/herdr-agent-task.bash "${HOME}/bin/herdr-agent-task.bash" || return 1
+    chmod +x "${HOME}/bin/herdr-agent-task.bash" || return 1
+    cp .devcontainer/herdr-agent-task.bash "${HOME}/bin/herdr-agent-task" || return 1
+    chmod +x "${HOME}/bin/herdr-agent-task" || return 1
+    cp .devcontainer/tmux-git-status.bash "${HOME}/bin/tmux-git-status.bash" || return 1
+    chmod +x "${HOME}/bin/tmux-git-status.bash" || return 1
+    cp .devcontainer/tmux-url-copy.zsh "${HOME}/bin/tmux-url-copy.zsh" || return 1
+    chmod +x "${HOME}/bin/tmux-url-copy.zsh" || return 1
+    cp .devcontainer/cleanup-workspace.bash "${HOME}/bin/cleanup-workspace.bash" || return 1
+    chmod +x "${HOME}/bin/cleanup-workspace.bash" || return 1
+}
+if ! place_herdr_helpers; then
+    fail "Failed to place the Herdr helper scripts in ~/bin."
+fi
+if ! mkdir -p "${HOME}/.local/bin"; then
+    fail "Failed to create ~/.local/bin."
+fi
+export PATH="${HOME}/.local/bin:${PATH}"
 
-# コンテナ作成時点のディスクを圧迫する使い捨て debris を掃除する
-# （#146。詳細は cleanup-workspace.bash を参照）。
-# 定期的な再発防止は zshrc.txt 側の間引き実行が担う。失敗しても以降の必須処理は続ける。
-echo "Cleaning up stale workspace debris..."
+step "Cleaning up stale workspace debris"
+# コンテナ作成時点のディスクを圧迫する使い捨て debris を掃除する（#146。詳細は
+# cleanup-workspace.bash を参照）。定期的な再発防止は zshrc.txt 側の間引き実行が
+# 担う。失敗しても以降の必須処理は続ける（唯一の意図的なベストエフォート）。
 if ! bash .devcontainer/cleanup-workspace.bash; then
-    echo "Workspace cleanup reported a problem; continuing." >&2
+    warn "Workspace cleanup reported a problem; continuing."
 fi
 
+step "Installing the pinned Gitleaks"
 if ! install_pinned_gitleaks; then
-    echo "Gitleaks installation failed." >&2
-    exit 1
+    fail "Gitleaks installation failed."
 fi
 
+step "Appending the shell setup to ~/.zshrc"
 # 各 CLI インストーラが ~/.zshrc へ PATH を追記した後に zshrc.txt を連結する。
 # Herdr の導入が失敗しても alias・環境変数・PATH 補助を利用できるよう、
 # 失敗時に exit する Herdr block より前で行う。
-cat .devcontainer/zshrc.txt >>${HOME}/.zshrc
+if ! cat .devcontainer/zshrc.txt >>${HOME}/.zshrc; then
+    fail "Failed to append .devcontainer/zshrc.txt to ~/.zshrc."
+fi
 
-echo "Installing Herdr..."
+step "Installing Herdr"
 if ! (
     set -o pipefail
     curl -fsSL https://herdr.dev/install.sh | sh
 ); then
-    echo "Herdr installation failed." >&2
-    exit 1
+    fail "Herdr installation failed."
 fi
-
 if ! mkdir -p "${HOME}/.config/herdr"; then
-    echo "Failed to create Herdr config directory." >&2
-    exit 1
+    fail "Failed to create the Herdr config directory."
 fi
 if [ ! -f "${HOME}/.config/herdr/config.toml" ]; then
     if ! cp .devcontainer/herdr.toml "${HOME}/.config/herdr/config.toml"; then
-        echo "Failed to place Herdr config." >&2
-        exit 1
+        fail "Failed to place the Herdr config."
     fi
 fi
-
 if ! command -v herdr >/dev/null 2>&1; then
-    echo "Herdr installation completed without placing herdr on PATH." >&2
-    exit 1
+    fail "Herdr installation completed without placing herdr on PATH."
 fi
 if ! herdr --version; then
-    echo "Herdr version verification failed." >&2
-    exit 1
+    fail "Herdr version verification failed."
 fi
 
+step "Installing the Playwright browsers"
 # Playwright のブラウザ／OS 依存は取得サイズが大きくネットワーク失敗しやすい。
 # 失敗しても gitleaks 等の必須処理が飛ばないよう、スクリプト末尾で fail-loud にする。
 echo "Installing Playwright browsers..."
 if ! uv run playwright install --with-deps chromium; then
-    echo "Playwright chromium install failed." >&2
-    exit 1
+    fail "Playwright chromium install failed."
 fi

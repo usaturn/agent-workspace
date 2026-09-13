@@ -1,0 +1,365 @@
+"""インストーラの進捗ログと fail-loud の契約テスト。
+
+Dev Container の rebuild 中に VS Code のウィンドウを閉じるとコンテナが停止し、
+postCreate のプロセスはその場で kill される。次に同じコンテナを開いても
+postCreate は再実行されないため、どのステップまで進んだのかが出力に残っていないと
+復旧の手掛かりが無くなる（2026-09-13 の実インシデント）。
+
+`.devcontainer/install_beforehand.bash` について次を固定する。
+
+- 各ステップの開始が `[install_beforehand] [n/total] <label>` の1行で出る
+- 失敗したステップは `ERROR` 行を残して exit 非ゼロで打ち切り、後続ステップを走らせない
+- 外部コマンドを呼ぶステップは必ず失敗判定を持つ（失敗を成功扱いにする経路を残さない）
+
+完走と打ち切りの両方は、`sudo` / `apt` / `npm` / `curl` / `pi` / `dsh` などを
+fake に差し替えた一時 HOME で実際にスクリプトを走らせて検証する。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from pathlib import Path
+
+DEVCONTAINER_DIR = Path(__file__).resolve().parents[3] / ".devcontainer"
+INSTALL_SCRIPT = DEVCONTAINER_DIR / "install_beforehand.bash"
+
+# 進捗ログの契約。順序も含めて固定する。
+STEP_LABELS = (
+    "Placing ~/.tmux.conf",
+    "Rewriting the apt sources to HTTPS and updating the package index",
+    "Installing the base packages",
+    "Generating the Japanese locale",
+    "Installing Claude Code",
+    "Installing the Claude Code plugins",
+    "Installing the Codex CLI",
+    "Installing Grok Build",
+    "Installing the Cursor CLI",
+    "Installing pi",
+    "Replacing npm:pi-subagents with @teelicht/pi-superagents",
+    "Installing the pi extensions",
+    "Placing ~/.pi/agent/models.json",
+    "Placing the launchers (pigo / pigod / piccg / piccd)",
+    "Writing the pi-superagents launcher configs",
+    "Installing DeepSeek Harness",
+    "Installing the shared skills (herdr / find-skills)",
+    "Installing uv",
+    "Installing Starship",
+    "Placing the Herdr helper scripts in ~/bin",
+    "Cleaning up stale workspace debris",
+    "Installing the pinned Gitleaks",
+    "Appending the shell setup to ~/.zshrc",
+    "Installing Herdr",
+    "Installing the Playwright browsers",
+)
+STEP_TOTAL = len(STEP_LABELS)
+
+# 以前は戻り値を見ていなかった外部コマンド。fail-loud の内側にあることを固定する。
+FAIL_LOUD_COMMANDS = (
+    'cp .devcontainer/tmux.conf "${HOME}/.tmux.conf"',
+    "sudo apt install -y tmux vim tig ripgrep fzf bubblewrap libglib2.0-0t64",
+    "sudo locale-gen",
+    "https://claude.ai/install.sh",
+    "npm install -g @openai/codex@latest",
+    "https://x.ai/cli/install.sh",
+    "https://cursor.com/install",
+    "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+    'pi install --approve "${extension}"',
+    "npx -y skills add herdrdev/herdr --skill herdr -g -y -a claude-code -a pi -a grok",
+    "npx -y skills add vercel-labs/skills@find-skills -g -y -a claude-code -a pi -a grok",
+    "https://astral.sh/uv/install.sh",
+    "https://starship.rs/install.sh",
+    'cp .devcontainer/starship.toml "${HOME}/.config/starship.toml"',
+    "cat .devcontainer/zshrc.txt >>${HOME}/.zshrc",
+)
+
+
+def _install_text() -> str:
+    return INSTALL_SCRIPT.read_text()
+
+
+# --- スクリプトの構造 ---------------------------------------------------------
+
+
+def test_step_total_matches_the_number_of_step_calls() -> None:
+    text = _install_text()
+    declared = re.search(r"(?m)^readonly STEP_TOTAL=(\d+)$", text)
+    assert declared is not None, "STEP_TOTAL must be declared in install_beforehand.bash"
+    calls = re.findall(r"(?m)^step ", text)
+    assert int(declared.group(1)) == len(calls), (
+        f"STEP_TOTAL={declared.group(1)} does not match the {len(calls)} step calls; "
+        "update the constant when adding or removing a step"
+    )
+
+
+def test_step_labels_match_the_documented_order() -> None:
+    labels = re.findall(r'(?m)^step "([^"]+)"$', _install_text())
+    assert labels == list(STEP_LABELS)
+
+
+def _guard_covering(text: str, needle: str) -> None:
+    """needle の実行が fail-loud な `if ! ...` ブロックの内側にあることを確認する。"""
+    index = text.index(needle)
+    guard = text.rindex("if ! ", 0, index)
+    closers = [text.find(marker, guard) for marker in ("\nfi\n", "); then")]
+    closers = [closer for closer in closers if closer != -1]
+    assert closers, f"no closing marker after the guard that contains {needle!r}"
+    assert index < min(closers), f"{needle!r} must run inside a fail-loud guard"
+
+
+def test_every_external_command_runs_inside_a_fail_loud_guard() -> None:
+    text = _install_text()
+    for needle in FAIL_LOUD_COMMANDS:
+        _guard_covering(text, needle)
+
+
+# --- 実行の検証（fake ツール + 一時 HOME） ------------------------------------
+
+
+def _write_executable(path: Path, body: str) -> None:
+    path.write_text(body)
+    path.chmod(0o755)
+
+
+DUMP_CONFIG_DISABLED = """\
+- id: agent
+  name: '@deepseek-ai/dsh-agent'
+- id: plugin-package-inventory-deepseek
+  name: '@deepseek-ai/dsh-plugin-package-inventory-deepseek'
+  config:
+    enabled: false
+- id: llm-deepseek
+  name: '@deepseek-ai/dsh-llm-deepseek'
+"""
+
+SUDO = """\
+#!/bin/bash
+exec "$@"
+"""
+
+NOOP = """\
+#!/bin/bash
+exit 0
+"""
+
+NPM = """\
+#!/bin/bash
+printf 'npm %s\\n' "$*" >> "${FAKE_CALLS}"
+if [ -n "${FAKE_NPM_FAIL_ON:-}" ] && [[ " $* " == *" ${FAKE_NPM_FAIL_ON} "* ]]; then
+    printf 'injected npm failure: %s\\n' "$*" >&2
+    exit 1
+fi
+exit 0
+"""
+
+PI = """\
+#!/bin/bash
+printf 'pi %s\\n' "$*" >> "${FAKE_CALLS}"
+if [ "${1:-}" = "list" ]; then
+    printf 'npm:@teelicht/pi-superagents\\n'
+fi
+exit 0
+"""
+
+DSH = """\
+#!/bin/bash
+printf 'dsh %s\\n' "$*" >> "${FAKE_CALLS}"
+for arg in "$@"; do
+    case "${arg}" in
+    --version)
+        printf '%s\\n' "${FAKE_DSH_VERSION}"
+        exit 0
+        ;;
+    --dump-config)
+        cat "${FAKE_DSH_DUMP_CONFIG}"
+        exit 0
+        ;;
+    esac
+done
+exit 0
+"""
+
+# curl はインストーラ本体を stdout へ流す。実インストーラの代わりに、必要な
+# 実行ファイルだけを作るスタブを流す。
+CURL = """\
+#!/bin/bash
+output=""
+url=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+    -o)
+        shift
+        output="$1"
+        ;;
+    http*)
+        url="$1"
+        ;;
+    esac
+    shift
+done
+case "${url}" in
+*claude.ai*) cat "${FAKE_STUB_DIR}/claude.sh" ;;
+*x.ai*) cat "${FAKE_STUB_DIR}/grok.sh" ;;
+*cursor.com*) cat "${FAKE_STUB_DIR}/cursor.sh" ;;
+*herdr.dev*) cat "${FAKE_STUB_DIR}/herdr.sh" ;;
+*)
+    if [ -n "${output}" ]; then
+        printf 'dummy archive\\n' > "${output}"
+    fi
+    ;;
+esac
+exit 0
+"""
+
+# gitleaks の tarball 展開だけは本物の tar を通せないので、中身の代わりに
+# `gitleaks version` が成功するスクリプトを置く。
+TAR = """\
+#!/bin/bash
+directory="."
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+    -C)
+        shift
+        directory="$1"
+        ;;
+    esac
+    shift
+done
+printf '#!/bin/bash\\nprintf "0.0.0\\\\n"\\n' > "${directory}/gitleaks"
+exit 0
+"""
+
+# 指定したコピー先だけ失敗させ、ヘルパ配置の途中失敗が成功扱いにならないことを固定する。
+CP = """\
+#!/bin/bash
+dst="${@: -1}"
+if [ -n "${FAKE_CP_FAIL_ON:-}" ]; then
+    case "${dst}" in
+    *"${FAKE_CP_FAIL_ON}")
+        printf 'injected cp failure: %s\\n' "${dst}" >&2
+        exit 1
+        ;;
+    esac
+fi
+exec /bin/cp "$@"
+"""
+
+
+def _stub(tool: str) -> str:
+    return f"""\
+mkdir -p "${{HOME}}/.local/bin"
+printf '#!/bin/bash\\nexit 0\\n' > "${{HOME}}/.local/bin/{tool}"
+chmod +x "${{HOME}}/.local/bin/{tool}"
+"""
+
+
+def _run_installer(
+    tmp_path: Path,
+    *,
+    npm_fail_on: str | None = None,
+    cp_fail_on: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub_dir = tmp_path / "stubs"
+    stub_dir.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+
+    for name, body in (
+        ("sudo", SUDO),
+        ("apt", NOOP),
+        ("perl", NOOP),
+        ("locale-gen", NOOP),
+        ("curl", CURL),
+        ("tar", TAR),
+        ("sha256sum", NOOP),
+        ("npx", NOOP),
+        ("uv", NOOP),
+        ("zsh", NOOP),
+        ("claude", NOOP),
+        ("npm", NPM),
+        ("pi", PI),
+        ("dsh", DSH),
+        ("cp", CP),
+    ):
+        _write_executable(bin_dir / name, body)
+    for name, tool in (
+        ("claude.sh", "claude"),
+        ("grok.sh", "grok"),
+        ("cursor.sh", "cursor-agent"),
+        ("herdr.sh", "herdr"),
+    ):
+        (stub_dir / name).write_text(_stub(tool))
+
+    dump_config = tmp_path / "dump-config.yml"
+    dump_config.write_text(DUMP_CONFIG_DISABLED)
+    dsh_version = re.search(r'(?m)^readonly DSH_VERSION="([^"]+)"$', _install_text())
+    assert dsh_version is not None, "DSH_VERSION must be declared"
+
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "FAKE_CALLS": str(tmp_path / "calls.log"),
+        "FAKE_STUB_DIR": str(stub_dir),
+        "FAKE_DSH_VERSION": dsh_version.group(1),
+        "FAKE_DSH_DUMP_CONFIG": str(dump_config),
+        # workspace cleanup は dry-run に固定し、テストから実ファイルを消させない。
+        "MAATLOG_CLEANUP_TMP_ROOT": str(tmp_path / "cleanup"),
+        "MAATLOG_CLEANUP_MIN_AGE_DAYS": "0",
+        "MAATLOG_CLEANUP_DRY_RUN": "1",
+    }
+    if npm_fail_on is not None:
+        env["FAKE_NPM_FAIL_ON"] = npm_fail_on
+    if cp_fail_on is not None:
+        env["FAKE_CP_FAIL_ON"] = cp_fail_on
+    return subprocess.run(
+        ["bash", str(INSTALL_SCRIPT)],
+        cwd=DEVCONTAINER_DIR.parent,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _announced_steps(stdout: str) -> list[tuple[int, int, str]]:
+    pattern = r"(?m)^\[install_beforehand\] \[\s*(\d+)/(\d+)\] (.+)$"
+    return [(int(index), int(total), label) for index, total, label in re.findall(pattern, stdout)]
+
+
+def test_run_announces_every_step_and_completes(tmp_path: Path) -> None:
+    result = _run_installer(tmp_path)
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    announced = _announced_steps(result.stdout)
+    assert [(index, total) for index, total, _ in announced] == [
+        (index, STEP_TOTAL) for index in range(1, STEP_TOTAL + 1)
+    ]
+    assert [label for _, _, label in announced] == list(STEP_LABELS)
+    assert "ERROR:" not in result.stderr
+
+
+def test_run_stops_at_the_failing_step(tmp_path: Path) -> None:
+    # pi 本体の導入で npm を失敗させる。後続ステップが走らないことを見る。
+    failing_step = STEP_LABELS.index("Installing pi") + 1
+    result = _run_installer(tmp_path, npm_fail_on="@earendil-works/pi-coding-agent")
+    assert result.returncode != 0
+    announced = _announced_steps(result.stdout)
+    assert [index for index, _, _ in announced] == list(range(1, failing_step + 1))
+    assert f"{STEP_LABELS[failing_step - 1]}" in announced[-1][2]
+    assert "ERROR:" in result.stderr
+    assert "pi installation failed." in result.stderr
+
+
+def test_run_stops_when_a_herdr_helper_copy_fails(tmp_path: Path) -> None:
+    # 8 ファイル中の 1 つだけ cp を失敗させる。最後の chmod が成功しても
+    # そのステップを成功扱いにせず、ERROR 行で打ち切ることを見る。
+    failing_step = STEP_LABELS.index("Placing the Herdr helper scripts in ~/bin") + 1
+    result = _run_installer(tmp_path, cp_fail_on="herdr-git-status.bash")
+    assert result.returncode != 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    announced = _announced_steps(result.stdout)
+    assert [index for index, _, _ in announced] == list(range(1, failing_step + 1))
+    assert STEP_LABELS[failing_step - 1] in announced[-1][2]
+    assert "ERROR:" in result.stderr
+    assert "Failed to place the Herdr helper scripts in ~/bin." in result.stderr
