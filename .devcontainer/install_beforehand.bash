@@ -149,26 +149,47 @@ step "Replacing npm:pi-subagents with @teelicht/pi-superagents"
 # （test-pi-superagents.bash）が install_pi_extensions だけを取り出して fake pi で
 # 実行できるようにするため。
 install_pi_extensions() {
+    local legacy_manifests
+    local legacy_listed
+
     # 1) 導入前の一覧を取得する。取得できないと置換の前提が崩れるので打ち切る。
     if ! before="$(pi list 2>&1)"; then
         echo "Failed to list pi extensions (pi list); aborting pi-superagents replacement." >&2
         exit 1
     fi
-    # 2) 旧 npm:pi-subagents が登録済みの場合だけ削除する。未登録なら呼ばない。
+    # 2) 旧 npm:pi-subagents の残骸を探す。settings の一覧（pi list）だけでなく、
+    #    pi が管理する npm マニフェストも見る。一覧が綺麗でもマニフェストに残って
+    #    いると、`pi update --extensions`（zsh の update() が実行する）で node_modules
+    #    ごと再構築されて復活し、subagent ツール名が @teelicht/pi-superagents と
+    #    衝突して pigo / pigod が起動できなくなる（#289）。
+    legacy_listed=0
     case "$before" in
-    *"npm:pi-subagents"*)
-        if ! pi remove npm:pi-subagents 2>&1; then
-            echo "Failed to remove npm:pi-subagents." >&2
+    *"npm:pi-subagents"*) legacy_listed=1 ;;
+    esac
+    legacy_manifests="$(grep -l -e '"pi-subagents"' -e '"node_modules/pi-subagents"' \
+        "${HOME}/.pi/agent/npm/package.json" \
+        "${HOME}/.pi/agent/npm/package-lock.json" 2>/dev/null || true)"
+    # 3) 登録済み、またはマニフェストに残っていれば削除する。pi remove は未登録の
+    #    とき「No matching package found」で exit 1 を返すが、マニフェストの掃除自体は
+    #    行う。そのため成否は終了コードではなく、掃除後の実体で判定する。
+    if [ "${legacy_listed}" -eq 1 ] || [ -n "${legacy_manifests}" ]; then
+        pi remove npm:pi-subagents 2>&1 || true
+        # 存在しないパスが混ざると grep は一致していても exit 2 になるため、
+        # 終了コードではなく一致したファイルの有無で判定する。
+        legacy_manifests="$(grep -l -e '"pi-subagents"' -e '"node_modules/pi-subagents"' \
+            "${HOME}/.pi/agent/npm/package.json" \
+            "${HOME}/.pi/agent/npm/package-lock.json" 2>/dev/null || true)"
+        if [ -n "${legacy_manifests}" ]; then
+            echo "Failed to remove npm:pi-subagents from the pi managed npm manifest under ${HOME}/.pi/agent/npm." >&2
             exit 1
         fi
-        ;;
-    esac
-    # 3) 新拡張を導入する。導入失敗は対象を明示して打ち切る。
+    fi
+    # 4) 新拡張を導入する。導入失敗は対象を明示して打ち切る。
     if ! pi install --approve npm:@teelicht/pi-superagents 2>&1; then
         echo "Failed to install npm:@teelicht/pi-superagents." >&2
         exit 1
     fi
-    # 4) 導入後に一覧を再取得し、事後条件（旧拡張が残らず新拡張が存在する）を確認する。
+    # 5) 導入後に一覧を再取得し、事後条件（旧拡張が残らず新拡張が存在する）を確認する。
     if ! after="$(pi list 2>&1)"; then
         echo "Failed to re-list pi extensions after install." >&2
         exit 1
