@@ -291,9 +291,9 @@ def compute_variant_key(
         str(width),
         image_format.value,
         encoder.profile_id,
-        # Every remaining encoder field, so a value change can never reuse a
-        # variant encoded with the old settings.
-        str(astuple(encoder)[1:]),
+        # Every encoder field -- profile_id included once more -- so a value
+        # change can never reuse a variant encoded with the old settings.
+        str(astuple(encoder)),
         backend.backend_id,
         backend.backend_version,
         backend.codec_fingerprint,
@@ -392,7 +392,8 @@ class SourceImageProbe:
 
     ``width`` and ``height`` are the natural dimensions *after* EXIF orientation
     has been applied, so callers never see pre-rotation dimensions and never
-    have to reason about them.
+    have to reason about them. Both are positive integers: a backend that
+    cannot measure the image must fail instead of reporting zero.
     """
 
     image_format: ImageFormat

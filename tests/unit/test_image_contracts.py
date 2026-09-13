@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pickle
-from dataclasses import replace
+from dataclasses import fields, replace
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -228,6 +228,19 @@ def test_variant_key_changes_with_encoder_values() -> None:
     changed = replace(DEFAULT_ENCODER_PROFILE, jpeg_quality=95)
     assert changed.profile_id == DEFAULT_ENCODER_PROFILE.profile_id
     assert key(encoder=changed) != key()
+
+
+def test_variant_key_changes_for_every_encoder_field() -> None:
+    """No encoder field may be positionally excluded from the key."""
+    for field in fields(EncoderProfile):
+        current = getattr(DEFAULT_ENCODER_PROFILE, field.name)
+        if isinstance(current, bool):
+            changed = replace(DEFAULT_ENCODER_PROFILE, **{field.name: not current})
+        elif isinstance(current, int):
+            changed = replace(DEFAULT_ENCODER_PROFILE, **{field.name: current + 1})
+        else:
+            changed = replace(DEFAULT_ENCODER_PROFILE, **{field.name: f"{current}-changed"})
+        assert key(encoder=changed) != key(), field.name
 
 
 def test_variant_key_ignores_supported_formats() -> None:
