@@ -492,10 +492,11 @@ hover でしか permalink を開きません。
 どちらも下記「1.21 から 1.22 で変わった仕様」を参照してください。
 ``standalone`` テーマは共通 partial を描画するか、同じ View の仕様どおりに描画します
 
-ブログトップとアーカイブページには #211 で値が入ります。
-投稿とプロフィールの projector は空の View を返すままで、
-投稿は #209、プロフィールは #210 が担当し、
-それぞれのページの OG / X / JSON-LD の値を生成する責務を持ちます
+コアはページ種別ごとに ``maatlog.metadata`` を完成させます。
+内部投稿は ``BlogPosting``、外部投稿は JSON-LD を持たない website summary、
+プロフィール1ページ目は ``ProfilePage`` / ``Person``、実際のブログトップは
+``WebSite``、その他のアーカイブは JSON-LD を持たない website summary です。
+通常ページの View は空のままです。
 
 1.21 から 1.22 で変わった仕様:
 

@@ -35,10 +35,9 @@ POST_CONFIG = {
     "maatlog_categories": {"engineering": "Engineering"},
 }
 
-#: An explicit canonical, kept fragment-free: ``maatlog-canonical-url`` validation rejects
-#: fragments (a canonical pointing into the document is meaningless), so only host+query is
-#: buildable. The controller has recorded the fragment rejection as a separate Ruling.
-CANONICAL_URL = "https://example.test/canonical.html?utm=1"
+#: An explicit canonical including query and fragment: ``maatlog-canonical-url`` preserves
+#: the accepted URL byte-for-byte, so canonical/OG/JSON-LD assertions keep the fragment.
+CANONICAL_URL = "https://example.test/canonical.html?utm=1#summary"
 
 #: An author display name is config-supplied (``maatlog_authors``), never RST-parsed, so a
 #: U+2028/U+2029 can reach ``author[].name`` in the JSON-LD and must be script-escaped there.

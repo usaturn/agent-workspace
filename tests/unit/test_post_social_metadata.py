@@ -72,10 +72,7 @@ def test_internal_post_emits_basic_open_graph() -> None:
 
 
 def test_explicit_canonical_wins_over_page_url() -> None:
-    # A fragment-bearing canonical cannot be produced by a real build: the validator at
-    # maatlog.metadata rejects a fragment in ``maatlog-canonical-url``. This injects the
-    # state into PostView directly to keep the URL-layer coverage; do not "fix" this test
-    # to match the validator, or that coverage is quietly lost.
+    # A fragment-bearing canonical is preserved byte-for-byte by the real metadata input.
     post = make_post(canonical_url="https://example.test/elsewhere.html?utm=1#top")
     view = project_post_metadata(make_context(post), page_url=PAGE_URL)
 

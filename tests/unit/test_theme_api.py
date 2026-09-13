@@ -130,6 +130,27 @@ def test_theme_api_one_twenty_two_documents_social_metadata_contract() -> None:
         assert token in section
 
 
+def test_social_metadata_documentation_matches_completed_projectors() -> None:
+    root = Path(__file__).resolve().parents[2]
+    theme_text = (root / "docs" / "theme-api.rst").read_text(encoding="utf-8")
+    configuration_text = (root / "docs" / "configuration.rst").read_text(encoding="utf-8")
+
+    assert "投稿とプロフィールの projector は空の View を返すまま" not in theme_text
+    for expected in ("BlogPosting", "ProfilePage", "WebSite", "maatlog_social_metadata"):
+        assert expected in theme_text
+    for expected in ("Open Graph", "X/Twitter Card", "JSON-LD", "html_baseurl", "maatlog-canonical-url"):
+        assert expected in configuration_text
+
+
+def test_authoring_canonical_url_rule_allows_query_and_fragment() -> None:
+    authoring = (Path(__file__).resolve().parents[2] / "docs" / "authoring.rst").read_text(encoding="utf-8")
+    canonical = authoring.partition("``maatlog-canonical-url``")[2].partition("``maatlog-external-url``")[0]
+
+    assert "フラグメントは不可" not in canonical
+    for expected in ("query", "fragment"):
+        assert expected in canonical
+
+
 def test_load_maatlog_section_reads_toml() -> None:
     section = load_maatlog_section(
         """
