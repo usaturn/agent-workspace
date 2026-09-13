@@ -24,7 +24,7 @@ GitHub 上の指定された Pull Request（PR）に対して、Codex の `/revi
 - Codex 以外で正確なモデル識別子を取得できない場合、または置換後も安全なファイル名にならない場合は、代替名で続行せず停止してユーザに確認する
 - 過去のセッション履歴（`~/.pi/agent/sessions` 配下の jsonl の `model_change` の `modelId` 等）は実行中のランタイムの提示ではないため、`MODEL_NAME` の根拠にしない。ランタイムが識別子を提示していない場合は履歴へフォールバックせず、前項の「取得できない場合」として停止してユーザに確認する
 - provider にかかわらず、draft と destination は `create` が返した値をそのまま使用する。`save` では model、draft、destination を再指定しない
-- 初回・更新とも `gh pr diff "$PR_NUMBER"` が返す現在の PR 全体差分をレビューする
+- 初回・更新とも `gh pr diff "$PR_URL"` が返す現在の PR 全体差分をレビューする
 - PR 内の各 commit と親 commit の差分、前回 HEAD と現在 HEAD のローカル diff はレビュー対象にしない
 - 更新時は既存 active 指摘を現在の差分と `$WT` のコードで再検証する
 - 継続指摘は ID・タイトル・検出時 HEAD を維持し、位置と根拠を現在値へ更新する
@@ -51,9 +51,9 @@ GitHub 上の指定された Pull Request（PR）に対して、Codex の `/revi
 ## 手順
 
 1. **PR情報の取得**:
-   - ユーザがPR番号またはURLを指定している場合、`PR_JSON=$(gh pr view "$PR_NUMBER" --json number,title,body,baseRefName,headRefName,headRefOid,url)` を実行し、PRのタイトル、説明、ベースブランチ、ヘッドブランチなどのメタ情報を取得してコンテキストを把握する。ヘッドブランチは機械的に `HEAD_BRANCH=$(printf '%s' "$PR_JSON" | jq -r .headRefName)` で確定する。
-   - 指定がない場合、`gh pr view` を実行して現在のブランチに関連付けられたPRの情報を取得する。関連付けられたPRがない場合はユーザにPR番号の指定を促す。
-   - `gh pr view <PR_NUMBER> --comments` で既存のレビューコメント・議論を取得し、既出の指摘を把握する。
+   - ユーザがPR番号またはURLを指定している場合、指定値の前後空白を除去して `PR_ARG` に入れる。番号・`#` 始まり・GitHub URL はいずれも `gh pr view` がそのまま解釈できるため番号へ正規化しない。URL の owner/repository を失うと別リポジトリの同名番号 PR を取得する。`PR_JSON=$(gh pr view "$PR_ARG" --json number,title,body,baseRefName,headRefName,headRefOid,url)` を実行し、PRのタイトル、説明、ベースブランチ、ヘッドブランチなどのメタ情報を取得してコンテキストを把握する。PR 番号・ヘッドブランチ・正規 URL は機械的に `PR_NUMBER=$(printf '%s' "$PR_JSON" | jq -r .number)`・`HEAD_BRANCH=$(printf '%s' "$PR_JSON" | jq -r .headRefName)`・`PR_URL=$(printf '%s' "$PR_JSON" | jq -r .url)` で確定する。以降 `gh pr view`・`gh pr diff` には `"$PR_URL"` を使い、カレントリポジトリへの暗黙解決に依存しない。
+   - 指定がない場合、`PR_JSON=$(gh pr view --json number,title,body,baseRefName,headRefName,headRefOid,url)` を実行して現在のブランチに関連付けられたPRの情報を取得し、同じく `PR_NUMBER`・`HEAD_BRANCH`・`PR_URL` を確定する。関連付けられたPRがない場合はユーザにPR番号の指定を促す。
+   - `gh pr view "$PR_URL" --comments` で既存のレビューコメント・議論を取得し、既出の指摘を把握する。
    - gh が未認証・API エラーの場合はエラー内容をそのまま報告し、`gh auth login` を案内する。
 2. **worktree への展開**:
    - ユーザの作業ブランチ・working tree に触れないため、`gh pr checkout` は使わない。
@@ -89,13 +89,13 @@ GitHub 上の指定された Pull Request（PR）に対して、Codex の `/revi
      fi
      ```
 
-   - `HELPER="$MAIN_ROOT/.agents/skills/pr-review/scripts/pr_review_workspace.py"` を記録する。以降、メインリポジトリに対する Git コマンドには必ず `git -C "$MAIN_ROOT"` を使い、カレントディレクトリへ暗黙に作用させない。
+   - `HELPER="$TOPLEVEL/.agents/skills/pr-review/scripts/pr_review_workspace.py"` を記録する。スキルは親リポジトリにのみ存在するため、`MAIN_ROOT` が `public/` を指す場合でも `$TOPLEVEL` から解決する。以降、メインリポジトリに対する Git コマンドには必ず `git -C "$MAIN_ROOT"` を使い、カレントディレクトリへ暗黙に作用させない。
    - PR head は PR 番号ごとの専用 ref `PR_REF=refs/pr-review/<PR_NUMBER>` に固定する。`git -C "$MAIN_ROOT" fetch origin "+pull/<PR_NUMBER>/head:$PR_REF"` の後、`PR_HEAD=$(git -C "$MAIN_ROOT" rev-parse "$PR_REF")` で検証対象 SHA を確定する。共有の擬似参照 `FETCH_HEAD` は使わない。
    - fetch 後に `git -C "$MAIN_ROOT" merge-base HEAD "$PR_REF"` が成功することを確認する。失敗した場合は `MAIN_ROOT` の選定が誤っている（無関係なリポジトリに PR のオブジェクトを取り込んだ状態）ため、保存を行わず停止して報告する。
    - dedicated ref fetch 後、次で GitHub の head と `PR_HEAD` の一致を確認する（HEAD consistency check 1/3）。不一致、空値、`gh` failure の場合は履歴を追記せず保存しない。
 
      ```bash
-     CURRENT_PR_HEAD=$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)
+     CURRENT_PR_HEAD=$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid)
      test "$CURRENT_PR_HEAD" = "$PR_HEAD"
      ```
 
@@ -138,14 +138,14 @@ GitHub 上の指定された Pull Request（PR）に対して、Codex の `/revi
    - 次で PR 全体の差分を取得する。PR 内の各 commit 差分や前回 HEAD とのローカル diff は使わない。
 
      ```bash
-     PR_DIFF=$(gh pr diff "$PR_NUMBER")
+     PR_DIFF=$(gh pr diff "$PR_URL")
      ```
 
    - `gh pr diff` 失敗時は履歴を追記せず保存しない。
    - 取得直後に HEAD consistency check 2/3 を実行する。不一致、空値、`gh` failure の場合は履歴を追記せず保存しない。
 
      ```bash
-     CURRENT_PR_HEAD=$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)
+     CURRENT_PR_HEAD=$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid)
      test "$CURRENT_PR_HEAD" = "$PR_HEAD"
      ```
 
@@ -169,7 +169,7 @@ GitHub 上の指定された Pull Request（PR）に対して、Codex の `/revi
    - draft/save 直前に HEAD consistency check 3/3 を実行する。不一致、空値、`gh` failure の場合は履歴を追記せず保存しない。
 
      ```bash
-     CURRENT_PR_HEAD=$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)
+     CURRENT_PR_HEAD=$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid)
      test "$CURRENT_PR_HEAD" = "$PR_HEAD"
      ```
 

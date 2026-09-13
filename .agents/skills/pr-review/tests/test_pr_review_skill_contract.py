@@ -11,8 +11,10 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[4]
 AGENTS_SKILL = REPO_ROOT / ".agents/skills/pr-review/SKILL.md"
 CLAUDE_SKILL = REPO_ROOT / ".claude/skills/pr-review/SKILL.md"
+DEVIN_SKILL = REPO_ROOT / ".devin/skills/pr-review/SKILL.md"
 AGENTS_HELPER = REPO_ROOT / ".agents/skills/pr-review/scripts/pr_review_workspace.py"
 CLAUDE_HELPER = REPO_ROOT / ".claude/skills/pr-review/scripts/pr_review_workspace.py"
+DEVIN_HELPER = REPO_ROOT / ".devin/skills/pr-review/scripts/pr_review_workspace.py"
 
 
 class ResolverStopped(Exception):
@@ -186,7 +188,19 @@ def resolver_fixture(tmp_path: Path) -> ResolverFixture:
 
 
 def assert_review_contract(content: str) -> None:
-    assert 'gh pr diff "$PR_NUMBER"' in content
+    # The user-supplied value is kept raw ($PR_ARG) so gh resolves a URL's
+    # owner/repo itself; every later gh call is pinned to the canonical
+    # $PR_URL so a foreign-repository URL cannot silently review the
+    # same-numbered PR of the checkout's repository.
+    assert 'gh pr view "$PR_ARG"' in content
+    assert 'gh pr view "$PR_URL" --comments' in content
+    assert 'gh pr diff "$PR_URL"' in content
+    assert 'gh pr view "$PR_NUMBER"' not in content
+    assert 'gh pr diff "$PR_NUMBER"' not in content
+    # The helper lives in the parent repository's skill tree, so it must
+    # resolve from $TOPLEVEL even when MAIN_ROOT points at public/.
+    assert 'HELPER="$TOPLEVEL/' in content
+    assert 'HELPER="$MAIN_ROOT/' not in content
     assert 'git rev-parse --short=12 "$PR_HEAD"' in content
     assert 'date -u +"%Y-%m-%dT%H:%M:%SZ"' in content
     assert "previous_review" in content
@@ -218,7 +232,7 @@ def assert_review_contract(content: str) -> None:
     assert 'MAIN_ROOT="$(pwd)"' not in content
 
 
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL])
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
 def test_pr_review_skills_define_review_update_contract(skill: Path) -> None:
     assert_review_contract(read(skill))
 
@@ -234,13 +248,23 @@ def assert_cleanup_contract(content: str) -> None:
     assert "最終応答後も削除しない" not in content
 
 
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL])
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
 def test_pr_review_skills_require_session_cleanup(skill: Path) -> None:
     assert_cleanup_contract(read(skill))
 
 
 def test_pr_review_helpers_are_identical() -> None:
     assert CLAUDE_HELPER.read_bytes() == AGENTS_HELPER.read_bytes()
+    # DEVIN_HELPER is a relative symlink to the .agents implementation.
+    assert DEVIN_HELPER.read_bytes() == AGENTS_HELPER.read_bytes()
+
+
+def test_devin_skill_interpolates_only_target_line() -> None:
+    content = read(DEVIN_SKILL)
+    # Devin CLI interpolates $ARGUMENTS and $1-$9 in the skill body. Only the
+    # target-PR line may carry $ARGUMENTS, and no positional token may appear.
+    assert content.count("$ARGUMENTS") == 1
+    assert re.search(r"\$[1-9]", content) is None
 
 
 def test_claude_skill_allows_required_commands() -> None:
@@ -252,7 +276,7 @@ def test_claude_skill_allows_required_commands() -> None:
     assert "--temp-root /tmp" in content
 
 
-@pytest.mark.parametrize("skill_path", [AGENTS_SKILL, CLAUDE_SKILL])
+@pytest.mark.parametrize("skill_path", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
 @pytest.mark.parametrize(
     ("pr_url", "expected_root"),
     [
@@ -269,7 +293,7 @@ def test_pr_review_resolver_selects_only_registered_repositories(
     assert resolver_fixture.resolve(pr_url, skill_path=skill_path) == expected_root
 
 
-@pytest.mark.parametrize("skill_path", [AGENTS_SKILL, CLAUDE_SKILL])
+@pytest.mark.parametrize("skill_path", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
 def test_pr_review_resolver_stops_for_unknown_repository(skill_path: Path, resolver_fixture: ResolverFixture) -> None:
     with pytest.raises(ResolverStopped):
         resolver_fixture.resolve(
@@ -280,5 +304,5 @@ def test_pr_review_resolver_stops_for_unknown_repository(skill_path: Path, resol
 
 @pytest.mark.parametrize("forbidden", ["$TOPLEVEL/devenv", "submodule status -- devenv"])
 def test_pr_review_skills_have_no_legacy_path_selection(forbidden: str) -> None:
-    for skill in (AGENTS_SKILL, CLAUDE_SKILL):
+    for skill in (AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL):
         assert forbidden not in skill.read_text(encoding="utf-8")
