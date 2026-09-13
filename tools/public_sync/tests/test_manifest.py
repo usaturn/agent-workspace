@@ -14,6 +14,7 @@ def test_repository_manifest_classifies_exact_paths() -> None:
     assert manifest.classify(PurePosixPath(".github/workflows/ci.yml"), RepositorySide.PUBLIC) is Ownership.PUBLIC
     assert manifest.classify(PurePosixPath(".github/workflows/ci.yml"), RepositorySide.PARENT) is Ownership.PARENT
     assert manifest.classify(PurePosixPath(".agents/skills/x/SKILL.md"), RepositorySide.PARENT) is Ownership.PARENT
+    assert manifest.classify(PurePosixPath(".devin/skills/x/SKILL.md"), RepositorySide.PARENT) is Ownership.PARENT
     assert manifest.classify(PurePosixPath(".pi/APPEND_SYSTEM.md"), RepositorySide.PARENT) is Ownership.PARENT
     assert manifest.classify(PurePosixPath("unknown.txt"), RepositorySide.PUBLIC) is None
 

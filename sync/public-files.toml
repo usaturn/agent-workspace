@@ -28,6 +28,7 @@ parent = [
   ".claude",
   ".codex",
   ".devcontainer",
+  ".devin",
   ".github",
   ".gitignore",
   ".gitmodules",
