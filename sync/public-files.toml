@@ -47,6 +47,7 @@ parent = [
   "scripts/setup_pi.zsh",
   "scripts/setup_pi_commandcode_goat.zsh",
   "scripts/setup_pi_opencode_go.zsh",
+  "scripts/setup_pi_superagents.zsh",
   "scripts/unpoke_claude_onboarding.py",
   "sync",
   "tools",
