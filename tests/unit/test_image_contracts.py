@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pickle
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -96,6 +97,12 @@ def test_sniff_source_format_returns_none_for_empty_file(tmp_path: Path) -> None
     target = tmp_path / "empty.png"
     target.write_bytes(b"")
     assert sniff_source_format(target) is None
+
+
+def test_sniff_source_format_propagates_oserror(tmp_path: Path) -> None:
+    """An unreadable path is a failure, not an unsupported format."""
+    with pytest.raises(OSError):
+        sniff_source_format(tmp_path / "missing.png")
 
 
 def test_format_extensions_cover_every_format() -> None:
@@ -214,6 +221,13 @@ def test_variant_key_is_stable_for_the_same_inputs() -> None:
 )
 def test_variant_key_changes_with_every_input(overrides: dict[str, object]) -> None:
     assert key(**overrides) != key()
+
+
+def test_variant_key_changes_with_encoder_values() -> None:
+    """Every encoder field feeds the key, even when ``profile_id`` is unchanged."""
+    changed = replace(DEFAULT_ENCODER_PROFILE, jpeg_quality=95)
+    assert changed.profile_id == DEFAULT_ENCODER_PROFILE.profile_id
+    assert key(encoder=changed) != key()
 
 
 def test_variant_key_ignores_supported_formats() -> None:

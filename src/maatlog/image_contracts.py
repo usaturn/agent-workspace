@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from re import compile as re_compile
@@ -156,12 +156,13 @@ def sniff_image_format(header: bytes) -> ImageFormat | None:
 
 
 def sniff_source_format(path: Path) -> ImageFormat | None:
-    """Identify *path* by reading only its first :data:`SNIFF_HEADER_BYTES` bytes."""
-    try:
-        with path.open("rb") as stream:
-            header = stream.read(SNIFF_HEADER_BYTES)
-    except OSError:
-        return None
+    """Identify *path* by reading only its first :data:`SNIFF_HEADER_BYTES` bytes.
+
+    An unreadable *path* raises ``OSError``: an I/O failure is not an
+    unsupported format and must not silently fall back to a single ``src``.
+    """
+    with path.open("rb") as stream:
+        header = stream.read(SNIFF_HEADER_BYTES)
     return sniff_image_format(header)
 
 
@@ -225,9 +226,8 @@ def build_source_identity(path: Path, *, srcdir: Path) -> SourceImageIdentity:
 class EncoderProfile:
     """Fixed encoder settings shared by every generated variant.
 
-    Change a value and you MUST change ``profile_id`` too: the id is what a
-    cache key sees, so leaving it alone silently serves variants encoded with
-    the old settings forever.
+    Every field feeds the variant cache key, so changing a value here changes
+    the produced variant name even when ``profile_id`` stays the same.
     """
 
     profile_id: str
@@ -291,6 +291,9 @@ def compute_variant_key(
         str(width),
         image_format.value,
         encoder.profile_id,
+        # Every remaining encoder field, so a value change can never reuse a
+        # variant encoded with the old settings.
+        str(astuple(encoder)[1:]),
         backend.backend_id,
         backend.backend_version,
         backend.codec_fingerprint,
