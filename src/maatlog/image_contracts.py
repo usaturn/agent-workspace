@@ -13,32 +13,47 @@ never pay for a feature they do not use.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from re import compile as re_compile
 from types import MappingProxyType
-from typing import Final
+from typing import Final, Protocol, runtime_checkable
+
+from .errors import Diagnostic, format_diagnostic
 
 __all__ = [
     "CACHE_SCHEMA_VERSION",
     "DEFAULT_ENCODER_PROFILE",
     "FORMAT_EXTENSIONS",
     "ICC_POLICY_ID",
+    "IMAGE_BACKEND_MISSING",
+    "IMAGE_CACHE_UNWRITABLE",
+    "IMAGE_CODEC_MISSING",
+    "IMAGE_DECODE_FAILED",
+    "IMAGE_ENCODE_FAILED",
+    "IMAGE_TOO_LARGE",
     "METADATA_POLICY_ID",
     "ORIENTATION_POLICY_ID",
     "SNIFF_HEADER_BYTES",
     "BackendInfo",
     "EncoderProfile",
+    "GeneratedVariant",
     "ImageFetchPriority",
     "ImageFormat",
     "ImageLoading",
+    "ImageProcessingError",
     "ImageUsage",
+    "ImageVariantGenerator",
     "SourceImageIdentity",
+    "SourceImageProbe",
+    "VariantRequest",
     "build_source_identity",
     "compute_content_hash",
     "compute_variant_key",
+    "scaled_height",
+    "select_candidate_widths",
     "sniff_image_format",
     "sniff_source_format",
     "variant_cache_relpath",
@@ -294,3 +309,137 @@ def _safe_stem(source_relpath: str) -> str:
     stem = _UNSAFE_STEM_CHARS.sub("-", stem)
     stem = _REPEATED_DASHES.sub("-", stem).strip("-.")
     return stem[:_MAX_STEM_LENGTH].strip("-.") or "image"
+
+
+def select_candidate_widths(configured: Sequence[int], natural_width: int) -> tuple[int, ...]:
+    """Widths to generate for an image whose natural width is *natural_width*.
+
+    Configured widths at or above the natural width are dropped -- MaatLog never
+    upscales -- and the natural width itself is always included, so even an
+    image smaller than the smallest configured width still gets one candidate.
+    """
+    return tuple(sorted({width for width in configured if width < natural_width} | {natural_width}))
+
+
+def scaled_height(*, natural_width: int, natural_height: int, target_width: int) -> int:
+    """Height of the variant at *target_width*, preserving the aspect ratio.
+
+    Rounded to the nearest integer (ties to even, as Python's ``round`` does) and
+    floored at 1: a very wide, very short image must not scale to a zero-height
+    file. One shared implementation keeps every candidate on the same ratio.
+    """
+    return max(1, round(natural_height * target_width / natural_width))
+
+
+#: No usable image backend is installed.
+IMAGE_BACKEND_MISSING: Final = "maatlog.image.backend-missing"
+
+#: The backend cannot encode the requested output format.
+IMAGE_CODEC_MISSING: Final = "maatlog.image.codec-missing"
+
+#: The source bytes could not be decoded into an image.
+IMAGE_DECODE_FAILED: Final = "maatlog.image.decode-failed"
+
+#: The variant could not be encoded into the target format.
+IMAGE_ENCODE_FAILED: Final = "maatlog.image.encode-failed"
+
+#: The source image is too large to decode safely.
+IMAGE_TOO_LARGE: Final = "maatlog.image.too-large"
+
+#: The variant cache directory cannot be written to.
+IMAGE_CACHE_UNWRITABLE: Final = "maatlog.image.cache-unwritable"
+
+
+class ImageProcessingError(Exception):
+    """A supported image could not be processed.
+
+    Reserved for real failures: a corrupt JPEG, a missing codec, an unwritable
+    cache. A format MaatLog simply does not resize -- SVG, GIF, an animation --
+    is not a failure and never reaches this exception; the caller publishes the
+    original instead.
+    """
+
+    def __init__(self, diagnostic: Diagnostic) -> None:
+        self.diagnostic = diagnostic
+        super().__init__(format_diagnostic(diagnostic))
+
+
+@dataclass(frozen=True, slots=True)
+class SourceImageProbe:
+    """What the backend reports about a source image before any resizing.
+
+    ``width`` and ``height`` are the natural dimensions *after* EXIF orientation
+    has been applied, so callers never see pre-rotation dimensions and never
+    have to reason about them.
+    """
+
+    image_format: ImageFormat
+    width: int
+    height: int
+    is_multi_frame: bool
+    has_alpha: bool
+
+
+@dataclass(frozen=True, slots=True)
+class VariantRequest:
+    source_path: Path
+    identity: SourceImageIdentity
+    probe: SourceImageProbe
+    width: int
+    cache_root: Path
+
+
+@dataclass(frozen=True, slots=True)
+class GeneratedVariant:
+    """One variant that exists on disk.
+
+    ``width`` is the width of the file that was actually written, which is what
+    a ``w`` descriptor must advertise -- not the width that was requested.
+    """
+
+    width: int
+    height: int
+    image_format: ImageFormat
+    cache_path: Path
+    public_basename: str
+    byte_size: int
+
+
+@runtime_checkable
+class ImageVariantGenerator(Protocol):
+    """Produces width variants of a source image.
+
+    Implementations know nothing about Sphinx: they take a path and a width and
+    return a file. Everything Sphinx-shaped -- registration, publication,
+    incremental rebuilds -- lives on the caller's side of this boundary.
+    """
+
+    def describe_backend(self) -> BackendInfo:
+        """Identify the backend precisely enough to key a cache on it.
+
+        Raises :class:`ImageProcessingError` with
+        :data:`IMAGE_BACKEND_MISSING` when no usable backend is installed.
+        """
+        ...
+
+    def probe(self, source_path: Path, *, image_format: ImageFormat) -> SourceImageProbe:
+        """Read dimensions and frame count without producing any output.
+
+        Raises :class:`ImageProcessingError` on a decode failure
+        (:data:`IMAGE_DECODE_FAILED`) or an image too large to decode safely
+        (:data:`IMAGE_TOO_LARGE`).
+        """
+        ...
+
+    def generate(self, request: VariantRequest) -> GeneratedVariant:
+        """Return the variant for *request*, reusing the cache when it is intact.
+
+        Writes through a unique temporary file and an atomic replace, so a
+        concurrent build never observes a partial file. Raises
+        :class:`ImageProcessingError` on encode failure
+        (:data:`IMAGE_ENCODE_FAILED`) or an unwritable cache
+        (:data:`IMAGE_CACHE_UNWRITABLE`), and ``ValueError`` when
+        ``request.width`` exceeds ``request.probe.width``, which
+        :func:`select_candidate_widths` never produces.
+        """
+        ...

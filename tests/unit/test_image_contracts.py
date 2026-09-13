@@ -5,21 +5,35 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
+from maatlog.errors import Diagnostic, format_diagnostic
 from maatlog.image_contracts import (
     CACHE_SCHEMA_VERSION,
     DEFAULT_ENCODER_PROFILE,
     FORMAT_EXTENSIONS,
+    IMAGE_BACKEND_MISSING,
+    IMAGE_CACHE_UNWRITABLE,
+    IMAGE_CODEC_MISSING,
+    IMAGE_DECODE_FAILED,
+    IMAGE_ENCODE_FAILED,
+    IMAGE_TOO_LARGE,
     SNIFF_HEADER_BYTES,
     BackendInfo,
     EncoderProfile,
+    GeneratedVariant,
     ImageFetchPriority,
     ImageFormat,
     ImageLoading,
+    ImageProcessingError,
     ImageUsage,
+    ImageVariantGenerator,
     SourceImageIdentity,
+    SourceImageProbe,
+    VariantRequest,
     build_source_identity,
     compute_content_hash,
     compute_variant_key,
+    scaled_height,
+    select_candidate_widths,
     sniff_image_format,
     sniff_source_format,
     variant_cache_relpath,
@@ -280,3 +294,110 @@ def test_variant_public_basename_differs_per_key() -> None:
 
 def test_identity_is_picklable() -> None:
     assert pickle.loads(pickle.dumps(IDENTITY)) == IDENTITY
+
+
+WIDTHS = (480, 768, 960, 1200, 1600)
+
+
+@pytest.mark.parametrize(
+    ("natural_width", "expected"),
+    [
+        (2400, (480, 768, 960, 1200, 1600, 2400)),
+        (1600, (480, 768, 960, 1200, 1600)),
+        (1000, (480, 768, 960, 1000)),
+        (480, (480,)),
+        (300, (300,)),
+        (1, (1,)),
+    ],
+)
+def test_select_candidate_widths(natural_width: int, expected: tuple[int, ...]) -> None:
+    assert select_candidate_widths(WIDTHS, natural_width) == expected
+
+
+def test_select_candidate_widths_normalizes_unsorted_and_duplicated_input() -> None:
+    assert select_candidate_widths([1200, 480, 480, 768], 2000) == (480, 768, 1200, 2000)
+
+
+def test_select_candidate_widths_never_upscales() -> None:
+    for natural_width in (1, 7, 479, 480, 481, 5000):
+        assert max(select_candidate_widths(WIDTHS, natural_width)) == natural_width
+
+
+@pytest.mark.parametrize(
+    ("natural", "target", "expected"),
+    [
+        ((1600, 900), 480, 270),
+        ((1600, 900), 1600, 900),
+        ((100, 3), 10, 1),
+        ((100, 75), 50, 38),
+        ((100, 75), 100, 75),
+        ((3, 100), 1, 33),
+    ],
+)
+def test_scaled_height(natural: tuple[int, int], target: int, expected: int) -> None:
+    natural_width, natural_height = natural
+    assert scaled_height(natural_width=natural_width, natural_height=natural_height, target_width=target) == expected
+
+
+def test_scaled_height_never_returns_zero() -> None:
+    assert scaled_height(natural_width=10000, natural_height=1, target_width=1) == 1
+
+
+def test_diagnostic_codes_share_the_image_namespace() -> None:
+    assert IMAGE_BACKEND_MISSING == "maatlog.image.backend-missing"
+    assert IMAGE_CODEC_MISSING == "maatlog.image.codec-missing"
+    assert IMAGE_DECODE_FAILED == "maatlog.image.decode-failed"
+    assert IMAGE_ENCODE_FAILED == "maatlog.image.encode-failed"
+    assert IMAGE_TOO_LARGE == "maatlog.image.too-large"
+    assert IMAGE_CACHE_UNWRITABLE == "maatlog.image.cache-unwritable"
+
+
+def test_image_processing_error_carries_a_diagnostic() -> None:
+    diagnostic = Diagnostic(code=IMAGE_DECODE_FAILED, message="Cannot decode image", source="posts/a.rst")
+    error = ImageProcessingError(diagnostic)
+    assert error.diagnostic is diagnostic
+    assert str(error) == format_diagnostic(diagnostic)
+
+
+def test_probe_and_variant_records_are_picklable() -> None:
+    probe = SourceImageProbe(
+        image_format=ImageFormat.JPEG, width=1600, height=900, is_multi_frame=False, has_alpha=False
+    )
+    variant = GeneratedVariant(
+        width=480,
+        height=270,
+        image_format=ImageFormat.JPEG,
+        cache_path=Path("/cache/ab/abcdef.jpg"),
+        public_basename="hero-480w-0123456789abcdef.jpg",
+        byte_size=1234,
+    )
+    assert pickle.loads(pickle.dumps(probe)) == probe
+    assert pickle.loads(pickle.dumps(variant)) == variant
+
+
+def test_variant_request_is_a_frozen_record(tmp_path: Path) -> None:
+    request = VariantRequest(
+        source_path=tmp_path / "hero.jpg",
+        identity=IDENTITY,
+        probe=SourceImageProbe(
+            image_format=ImageFormat.JPEG, width=1600, height=900, is_multi_frame=False, has_alpha=False
+        ),
+        width=480,
+        cache_root=tmp_path / "cache",
+    )
+    with pytest.raises(AttributeError):
+        request.width = 960  # type: ignore[misc]
+
+
+def test_generator_protocol_is_runtime_checkable() -> None:
+    class Stub:
+        def describe_backend(self) -> BackendInfo:
+            return BACKEND
+
+        def probe(self, source_path: Path, *, image_format: ImageFormat) -> SourceImageProbe:
+            raise NotImplementedError
+
+        def generate(self, request: VariantRequest) -> GeneratedVariant:
+            raise NotImplementedError
+
+    assert isinstance(Stub(), ImageVariantGenerator)
