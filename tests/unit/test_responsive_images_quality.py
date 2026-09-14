@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 from fixtures.responsive_images.helpers import make_request
+from fixtures.responsive_images.pillow_guard import restored_pillow_modules as restored_pillow_modules
 from PIL import Image
 
 from maatlog._responsive_image_pixels import _encode_variant, _inspect_variant, _srgb_profile_bytes, prepare_pixels

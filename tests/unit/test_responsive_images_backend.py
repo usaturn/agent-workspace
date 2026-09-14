@@ -9,6 +9,7 @@ import sys
 from typing import Any
 
 import pytest
+from fixtures.responsive_images.pillow_guard import restored_pillow_modules as restored_pillow_modules
 from PIL import features as pil_features
 
 from maatlog.image_contracts import (
@@ -29,15 +30,29 @@ def test_import_and_constructor_do_not_load_pillow() -> None:
     # warm-up import below loads that shared chain first, so the assertion
     # measures only what this module and its constructor add: nothing.
     code = (
-        'import sys; '
-        'import maatlog.image_contracts; '
+        "import sys; "
+        "import maatlog.image_contracts; "
         'before = {n for n in sys.modules if n == "PIL" or n.startswith("PIL.")}; '
-        'from maatlog.responsive_images import PillowImageVariantGenerator; '
-        'PillowImageVariantGenerator(); '
+        "from maatlog.responsive_images import PillowImageVariantGenerator; "
+        "PillowImageVariantGenerator(); "
         'after = {n for n in sys.modules if n == "PIL" or n.startswith("PIL.")}; '
-        'assert after == before, sorted(after - before)'
+        "assert after == before, sorted(after - before)"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_pillow_guard_restores_evicted_modules_with_identical_objects() -> None:
+    # Proves the shared guard's mechanism in isolation: after an eviction like
+    # the disabled-build contract test performs, the helper re-registers the
+    # exact collection-time objects, so collection-time references and lazy
+    # production imports agree again. Self-contained in either run order.
+    from fixtures.responsive_images.pillow_guard import restore_pillow_modules
+
+    original = sys.modules["PIL.features"]
+    sys.modules.pop("PIL.features")
+    assert "PIL.features" not in sys.modules
+    restore_pillow_modules()
+    assert sys.modules["PIL.features"] is original
 
 
 def test_pipeline_schema_is_one() -> None:

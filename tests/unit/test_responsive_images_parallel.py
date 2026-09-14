@@ -36,6 +36,7 @@ from typing import Any, Literal
 import pytest
 from fixtures.responsive_images import worker
 from fixtures.responsive_images.helpers import make_request
+from fixtures.responsive_images.pillow_guard import restored_pillow_modules as restored_pillow_modules
 from fixtures.responsive_images.worker import generate_once
 from PIL import Image, ImageCms
 
