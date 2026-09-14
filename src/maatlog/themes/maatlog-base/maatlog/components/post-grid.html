@@ -2,6 +2,7 @@
    the card image presentation; every ``loop`` value the card needs is copied
    into the ``with`` arguments so post-card.html never touches the outer loop. #}
 {%- set _page_kind = maatlog.page_kind if maatlog is defined and maatlog.page_kind is defined else 'unknown' -%}
+{%- set _is_blog_top = _page_kind == 'home' or (maatlog is defined and maatlog.archive is defined and maatlog.archive and maatlog.archive.is_home) -%}
 {%- set _standalone_cards = _page_kind not in ['home', 'archive'] -%}
 {%- set heading = latest_heading if latest_heading is defined else "Older posts" -%}
 {%- if featured_cards is defined or latest_cards is defined -%}
@@ -15,7 +16,7 @@
       image_presentation=('standalone' if _standalone_cards else _featured_variant),
       image_featured_count=featured_list|length,
       image_early=true,
-      image_high=(loop.first and _page_kind == 'home') -%}
+      image_high=(loop.first and _is_blog_top) -%}
   {%- include "maatlog/components/post-card.html" -%}
   {%- endwith -%}
   {%- endfor -%}

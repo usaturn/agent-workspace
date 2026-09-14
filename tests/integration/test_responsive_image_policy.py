@@ -103,6 +103,29 @@ def test_home_lead_only_high_and_seventh_latest_lazy(make_sphinx: SphinxFactory)
     assert all(a["sizes"] != "100vw" for a in managed)
 
 
+def test_archive_root_as_home_gives_lead_high(make_sphinx: SphinxFactory) -> None:
+    app = make_sphinx(files=_blog_files(10), theme="maatlog-default", config={"maatlog_page_size": 7})
+
+    def inject(app: Sphinx, pagename: str, templatename: str, context: dict[str, Any], doctree: object) -> None:
+        del app, pagename, templatename, doctree
+        maatlog = context.get("maatlog")
+        if not maatlog or maatlog.get("page_kind") != "archive":
+            return
+        archive: dict[str, Any] = maatlog.get("archive") or {}
+        if not archive.get("is_home"):
+            return
+        maatlog["featured"] = [_with_responsive(card, ImageUsage.HOME_LEAD) for card in maatlog["featured"]]
+        maatlog["latest"] = [_with_responsive(card, ImageUsage.HOME_LATEST) for card in maatlog["latest"]]
+
+    app.connect("html-page-context", inject, priority=999)
+    app.build()
+    managed = _managed(_read(app, "blog.html"))
+    assert len(managed) == 7
+    assert managed[0]["fetchpriority"] == "high"
+    assert sum(a.get("fetchpriority") == "high" for a in managed) == 1
+    assert [a["loading"] for a in managed] == ["eager"] * 7
+
+
 def test_archive_first_six_eager_seventh_lazy(make_sphinx: SphinxFactory) -> None:
     app = make_sphinx(
         files=_blog_files(7),
