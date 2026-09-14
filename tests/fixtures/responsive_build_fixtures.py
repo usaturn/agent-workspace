@@ -9,12 +9,21 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Mapping, Sequence
+from io import StringIO
 from pathlib import Path
 from typing import Any, cast
 
 from fixtures.responsive_image_fixtures import FakeVariantGenerator, make_test_png
+from sphinx.application import Sphinx
 
-from maatlog.image_contracts import GeneratedVariant, ImageFormat, SourceImageProbe, VariantRequest
+from maatlog.image_contracts import (
+    GeneratedVariant,
+    ImageFormat,
+    ImageVariantGenerator,
+    SourceImageProbe,
+    VariantRequest,
+    register_variant_generator_factory,
+)
 
 PROBE = SourceImageProbe(
     image_format=ImageFormat.PNG,
@@ -39,6 +48,42 @@ class RecordingGenerator(FakeVariantGenerator):
     def generate(self, request: VariantRequest) -> GeneratedVariant:
         self.pids.append(os.getpid())
         return super().generate(request)
+
+
+def reopen_build(
+    previous: Sphinx,
+    generator: ImageVariantGenerator | None,
+    *,
+    overrides: Mapping[str, object] | None = None,
+    parallel: int = 0,
+) -> Sphinx:
+    """Rebuild the same project incrementally with a second Sphinx app (test-only).
+
+    Reuses ``previous`` srcdir/confdir/outdir/doctreedir with ``freshenv=False``
+    so Sphinx itself decides what is stale; never ``force_all=True``. The
+    previous app's ``confoverrides`` do not persist to ``conf.py``, so every
+    intended setting must be passed via *overrides* on every rebuild. The
+    generator factory and the page-context recorder are re-registered because
+    connections belong to the old app, not the directories.
+    """
+    app = Sphinx(
+        str(previous.srcdir),
+        str(previous.confdir),
+        str(previous.outdir),
+        str(previous.doctreedir),
+        previous.builder.name,
+        confoverrides=dict(overrides or {}),
+        freshenv=False,
+        parallel=parallel,
+        status=StringIO(),
+        warning=StringIO(),
+        warningiserror=True,
+    )
+    if generator is not None:
+        register_variant_generator_factory(app, lambda: generator)
+    app.connect("html-page-context", record_page_context, priority=900)
+    app.build()
+    return app
 
 
 FILES: dict[str, str | bytes] = {
