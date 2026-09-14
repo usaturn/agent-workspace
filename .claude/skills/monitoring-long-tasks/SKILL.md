@@ -18,7 +18,7 @@ Completion (artifact or notification arrived), liveness (target process still ex
 
 ## Predeclared PR review delegation deadlines
 
-This is a narrow, predeclared exception to the never-stop-a-live-worker rule. It covers only a read-only PR review delegation whose target identity, absolute deadline, no-progress cutoff, and cancellation means are recorded before dispatch. The parent sets the delegation deadline to the earlier of dispatch time + 10 minutes and the review research deadline, and stops the worker at the deadline or after 5 minutes without substantive progress.
+This is a narrow, predeclared exception to the never-stop-a-live-worker rule. It covers only a read-only PR review delegation whose target identity, absolute deadline, no-progress cutoff, and cancellation means are recorded before dispatch. The parent sets the delegation deadline to the earlier of dispatch time + 10 minutes and the review research deadline, and stops the worker at the deadline or after 5 minutes without substantive progress. Whether progress is substantive follows the time-budget reference: heartbeat, repeated identical state, and log-mtime-only updates do not reset the no-progress clock.
 
 - Stop the worker at its deadline; do not extend it for progress and do not re-dispatch it.
 - Confirm the stop once (about one attempt, capped near 30 seconds). On unconfirmed cancellation, report the delegation target, its unconfirmed state, and every path it may still use, then end the turn. Do not start dependent work, and do not remove its worktree.
@@ -42,7 +42,7 @@ This is a narrow, predeclared exception to the never-stop-a-live-worker rule. It
 | Inline `pgrep -f` that matches the monitor | Use a script file or bracket pattern; inspect matches. |
 | Use the log path as the `pgrep` marker | Match the command line; keep log path for progress only. |
 | Require a fixed manual log redirect | Use the printed log path for each run. |
-| Kill a live stalled task to meet a deadline | Report the stall and request a decision. |
+| Kill a live stalled task to meet a deadline | Report the stall and request a decision, unless it is a predeclared read-only PR review delegation past its deadline or progress cutoff (see `Predeclared PR review delegation deadlines`). |
 | Stop a live worker outside the predeclared exception | Only a predeclared read-only PR review delegation may be stopped, and only at its deadline or progress cutoff. |
 | Start dependent work before reporting | Report first, including all four status fields. |
 
