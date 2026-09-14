@@ -270,6 +270,10 @@ def assert_cleanup_contract(content: str) -> None:
     assert "セッションディレクトリ" in content
     assert "レビュー本文の「根拠」に転記" in content
     assert "削除は helper の `cleanup` だけが行う" in content
+    # The "no $WT paths in the final response" rule must stay scoped to a
+    # successful cleanup; on the stop-unconfirmed branch $WT still exists and
+    # its full path must be reported.
+    assert "`cleanup` 成功後は `$WT` 配下のパスは既に存在しないため案内に含めない" in content
     # Cleanup must stay gated on a verified save and must never be hand-rolled.
     assert "worktree、session state、外部バックアップを自動削除しない" not in content
     assert "残した worktree の完全パス" not in content
@@ -368,6 +372,10 @@ def test_review_budget_has_fixed_deadlines_and_safe_fallback() -> None:
         "再委譲",
         "最大 1 件",
         "停止手段を利用できなければ委譲を省略する",
+        "同期起動のみのランタイムでは委譲しない",
+        "呼び出し元・呼び出し先",
+        "指摘の根拠となる精読をサブエージェント任せにしない",
+        "サブエージェントの報告のみを根拠に【検証済み】を付けない",
         "停止確認不能なら cleanup を省略する",
         "未検証",
         "実時間保証ではない",
