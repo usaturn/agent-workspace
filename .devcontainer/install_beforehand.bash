@@ -124,6 +124,15 @@ if ! (
     fail "Cursor CLI installation failed."
 fi
 
+step "Installing the Devin CLI"
+if ! (
+    set -o pipefail
+    curl -fsSL https://cli.devin.ai/install.sh | bash
+    devin plugins install obra/superpowers
+); then
+    fail "Cursor CLI installation failed."
+fi
+
 step "Installing pi"
 # ~/.pi は devcontainer.json で bind mount している。ホスト側に存在しない場合は
 # Docker が root 所有で作成するため、以降の pi install が書き込めるよう所有権を直す。
