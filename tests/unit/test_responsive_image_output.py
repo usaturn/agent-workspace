@@ -307,6 +307,14 @@ def test_manifest_write_failure_is_build_error(tmp_path: Path) -> None:
     assert error.value.diagnostics[0].code == IMAGE_OUTPUT_UNWRITABLE
 
 
+def test_commit_rejects_manifest_basename_as_owned_file(tmp_path: Path) -> None:
+    root = tmp_path / "maatlog"
+    with pytest.raises(MaatlogBuildError) as error:
+        commit_owned_variants(output_root=root, builder_name="html", current={".manifest.json": "0" * 64})
+    assert error.value.diagnostics[0].code == IMAGE_INVALID_VARIANT
+    assert not root.exists()
+
+
 def test_commit_writes_sorted_manifest(tmp_path: Path) -> None:
     root = tmp_path / "maatlog"
     cache = tmp_path / "cache"

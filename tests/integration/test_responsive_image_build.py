@@ -47,6 +47,7 @@ from maatlog.responsive_image_build import (
     prepare_responsive_images,
     responsive_manifest,
 )
+from maatlog.responsive_image_output import IMAGE_INVALID_VARIANT
 
 MULTIFRAME_PROBE = SourceImageProbe(
     image_format=ImageFormat.PNG,
@@ -261,6 +262,32 @@ def test_backend_failures_keep_their_code_and_publish_nothing(make_sphinx: Sphin
         app.build()
     assert error.value.diagnostics[0].code == code
     assert responsive_manifest(app.env) == {}
+
+
+class _LyingGenerator(RecordingGenerator):
+    """A RecordingGenerator that breaks the adapter contract (test-only)."""
+
+    def __init__(self, *, lie: str) -> None:
+        super().__init__()
+        assert lie in ("width", "format")
+        self._lie = lie
+
+    def generate(self, request: VariantRequest) -> GeneratedVariant:
+        honest = super().generate(request)
+        if self._lie == "width":
+            return replace(honest, width=honest.width + 1)
+        return replace(honest, image_format=ImageFormat.JPEG)
+
+
+@pytest.mark.parametrize("lie", ["width", "format"])
+def test_contract_violating_variant_fails_with_invalid_variant(make_sphinx: SphinxFactory, lie: str) -> None:
+    app = make_sphinx(files=FILES, config={"maatlog_responsive_images": True})
+    register_variant_generator_factory(app, lambda: _LyingGenerator(lie=lie))
+    with pytest.raises(MaatlogBuildError) as error:
+        app.build()
+    assert error.value.diagnostics[0].code == IMAGE_INVALID_VARIANT
+    assert responsive_manifest(app.env) == {}
+    assert not (Path(app.outdir) / "_images" / "maatlog").exists()
 
 
 def test_shared_source_is_probed_once_for_all_usages(make_sphinx: SphinxFactory) -> None:

@@ -211,6 +211,8 @@ def test_two_processes_share_one_cache_root(tmp_path: Path) -> None:
     assert second.returncode == 0, second_err
     assert "pid=" in first_out
     assert "pid=" in second_out
+    assert "variants=10 files=10" in first_out
+    assert "variants=10 files=10" in second_out
     assert (out_first / ".manifest.json").read_bytes() == (out_second / ".manifest.json").read_bytes()
     first_bytes = _output_bytes(out_first)
     assert first_bytes

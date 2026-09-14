@@ -55,7 +55,7 @@ from .images import (
     validate_image_uri,
 )
 from .model import Post
-from .responsive_image_output import commit_owned_variants, publish_variants
+from .responsive_image_output import IMAGE_INVALID_VARIANT, commit_owned_variants, publish_variants
 
 __all__ = [
     "IMAGE_SOURCE_UNREADABLE",
@@ -300,7 +300,7 @@ def _generate_variant(
     cache_root: Path,
 ) -> GeneratedVariant:
     try:
-        return generator.generate(
+        variant = generator.generate(
             VariantRequest(
                 source_path=path,
                 identity=identity,
@@ -311,6 +311,21 @@ def _generate_variant(
         )
     except ImageProcessingError as error:
         raise MaatlogBuildError([error.diagnostic]) from error
+    if variant.width != width or variant.image_format != probe.image_format or variant.height <= 0:
+        raise MaatlogBuildError(
+            [
+                Diagnostic(
+                    code=IMAGE_INVALID_VARIANT,
+                    message=(
+                        "Image backend returned a variant that does not match its request: "
+                        f"{variant.public_basename!r}"
+                    ),
+                    value=variant.public_basename,
+                    expected="a validated responsive variant artifact",
+                )
+            ]
+        )
+    return variant
 
 
 def _unreadable(uri: str, *, owner: str, field: str, error: OSError) -> Diagnostic:

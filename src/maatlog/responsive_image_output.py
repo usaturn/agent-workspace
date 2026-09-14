@@ -60,6 +60,8 @@ def _is_safe_basename(name: str) -> bool:
     """Return True for a single safe path component (never ``.``/``..``)."""
     if not name or name in (".", ".."):
         return False
+    if name == MANIFEST_FILENAME:
+        return False
     if "/" in name or "\\" in name:
         return False
     return _BASENAME_RE.fullmatch(name) is not None
