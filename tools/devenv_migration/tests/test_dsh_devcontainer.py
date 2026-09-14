@@ -162,6 +162,16 @@ def _dsh_function_text() -> str:
     return match.group(0)
 
 
+def _writable_dir_helper_text() -> str:
+    match = re.search(
+        r"^ensure_user_writable_dir\(\) \{\n.*?^\}\n",
+        _install_text(),
+        re.MULTILINE | re.DOTALL,
+    )
+    assert match is not None, "ensure_user_writable_dir() not found in install_beforehand.bash"
+    return match.group(0)
+
+
 def test_install_script_pins_dsh_version() -> None:
     text = _install_text()
     assert f'readonly DSH_VERSION="{DSH_VERSION}"' in text
@@ -309,7 +319,17 @@ exit {plugin_exit}
         if re.match(r"readonly (DSH_VERSION|DSH_COMMANDCODE_PROVIDER_VERSION)=", line)
     ]
     assert len(constants) == 2, "expected the two DSH version pins"
-    fragment.write_text("\n".join([*["set -u", *constants], _dsh_function_text(), "install_deepseek_harness", ""]))
+    fragment.write_text(
+        "\n".join(
+            [
+                *["set -u", *constants],
+                _writable_dir_helper_text(),
+                _dsh_function_text(),
+                "install_deepseek_harness",
+                "",
+            ]
+        )
+    )
     env = {
         **os.environ,
         "HOME": str(home),

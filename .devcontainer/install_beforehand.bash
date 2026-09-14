@@ -13,7 +13,7 @@ readonly DSH_COMMANDCODE_PROVIDER_VERSION="0.10.6"
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
 # （workspace cleanup）だけを明示的に続行させるため、スクリプト全体には set -e を
 # 付けない。
-readonly STEP_TOTAL=26
+readonly STEP_TOTAL=27
 STEP_NUMBER=0
 
 step() {
@@ -28,6 +28,21 @@ fail() {
 
 warn() {
     printf '[install_beforehand] WARN: %s\n' "$@" >&2
+}
+
+# bind mount の target はホスト側に無いと Docker が root 所有で中間ディレクトリごと
+# 作成する。書き込めない対象は、そのディレクトリだけを現在ユーザーへ chown して
+# 復旧する。再帰しない（配下に bind mount があると、ホスト側データの所有権まで
+# 変わるため）。
+ensure_user_writable_dir() {
+    local dir="$1"
+    if ! mkdir -p "$dir" 2>/dev/null; then
+        sudo mkdir -p "$dir" || return 1
+    fi
+    if [ ! -w "$dir" ]; then
+        sudo chown "$(id -u):$(id -g)" "$dir" || return 1
+    fi
+    [ -w "$dir" ]
 }
 
 install_pinned_gitleaks() {
@@ -45,6 +60,20 @@ install_pinned_gitleaks() {
     export PATH="${HOME}/.local/bin:${PATH}"
     gitleaks version || return 1
 }
+
+step "Ensuring user-writable directories under ~"
+# bind mount target の中間ディレクトリ（~/.local/share 等）は Docker が root 所有で
+# 作ることがある。以降の全ステップが $HOME 配下へ書き込むため、最初に親から順に
+# 書き込み可能を保証する（#296）。
+for dir in \
+    "${HOME}/.local" \
+    "${HOME}/.local/share" \
+    "${HOME}/.local/bin" \
+    "${HOME}/.config"; do
+    if ! ensure_user_writable_dir "$dir"; then
+        fail "Failed to prepare writable directory: ${dir}"
+    fi
+done
 
 step "Placing ~/.tmux.conf"
 if ! cp .devcontainer/tmux.conf "${HOME}/.tmux.conf"; then
@@ -120,15 +149,8 @@ step "Installing the Cursor CLI"
 # ~/.local/share/cursor-agent は devcontainer.json で bind mount している。ホスト側に
 # 存在しない場合は Docker が root 所有で作成するため、所有権を直す（~/.pi と同じ対応）。
 # 認証情報と設定が入る ~/.cursor は既に bind mount 済み。
-if ! mkdir -p "${HOME}/.local/share/cursor-agent" 2>/dev/null; then
-    if ! sudo mkdir -p "${HOME}/.local/share/cursor-agent"; then
-        fail "Failed to create ~/.local/share/cursor-agent."
-    fi
-fi
-if [ ! -w "${HOME}/.local/share/cursor-agent" ]; then
-    if ! sudo chown "$(id -u):$(id -g)" "${HOME}/.local/share/cursor-agent"; then
-        fail "Failed to take ownership of ~/.local/share/cursor-agent."
-    fi
+if ! ensure_user_writable_dir "${HOME}/.local/share/cursor-agent"; then
+    fail "Failed to prepare writable directory: ${HOME}/.local/share/cursor-agent."
 fi
 if ! (
     set -o pipefail
@@ -145,10 +167,7 @@ step "Installing the Devin CLI"
 install_devin_cli() {
     local devin_dir
     for devin_dir in "${HOME}/.local/share/devin" "${HOME}/.config/devin"; do
-        mkdir -p "${devin_dir}" 2>/dev/null || sudo mkdir -p "${devin_dir}" || return 1
-        if [ ! -w "${devin_dir}" ]; then
-            sudo chown "$(id -u):$(id -g)" "${devin_dir}" || return 1
-        fi
+        ensure_user_writable_dir "${devin_dir}" || return 1
     done
     local installer
     installer="$(mktemp)" || return 1
@@ -192,15 +211,8 @@ fi
 step "Installing pi"
 # ~/.pi は devcontainer.json で bind mount している。ホスト側に存在しない場合は
 # Docker が root 所有で作成するため、以降の pi install が書き込めるよう所有権を直す。
-if ! mkdir -p "${HOME}/.pi" 2>/dev/null; then
-    if ! sudo mkdir -p "${HOME}/.pi"; then
-        fail "Failed to create ~/.pi."
-    fi
-fi
-if [ ! -w "${HOME}/.pi" ]; then
-    if ! sudo chown "$(id -u):$(id -g)" "${HOME}/.pi"; then
-        fail "Failed to take ownership of ~/.pi."
-    fi
+if ! ensure_user_writable_dir "${HOME}/.pi"; then
+    fail "Failed to prepare writable directory: ${HOME}/.pi."
 fi
 if ! npm install -g --ignore-scripts @earendil-works/pi-coding-agent; then
     fail "pi installation failed."
@@ -357,10 +369,10 @@ install_deepseek_harness() {
     fi
     # ~/.dsh は devcontainer.json で bind mount している。ホスト側に存在しない場合は
     # Docker が root 所有で作成するため、以降の dsh が書き込めるよう所有権を直す。
-    mkdir -p "${HOME}/.dsh" 2>/dev/null || sudo mkdir -p "${HOME}/.dsh"
-    if [ ! -w "${HOME}/.dsh" ]; then
-        sudo chown "$(id -u):$(id -g)" "${HOME}/.dsh"
-    fi
+    ensure_user_writable_dir "${HOME}/.dsh" || {
+        echo "Failed to prepare writable directory: ${HOME}/.dsh." >&2
+        exit 1
+    }
     # settings.yaml は bind mount 側を正とし、無い場合のみ雛形を配置する。
     # 毎回上書きすると、Web UI や利用者が更新した設定がリビルドで失われる。
     if [ ! -f "${HOME}/.dsh/settings.yaml" ]; then
