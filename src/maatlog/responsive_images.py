@@ -95,6 +95,19 @@ def _codec_missing_error(image_format: ImageFormat) -> ImageProcessingError:
     )
 
 
+def _littlecms2_missing_error(source: str | None) -> ImageProcessingError:
+    return ImageProcessingError(
+        Diagnostic(
+            code=IMAGE_CODEC_MISSING,
+            message="Responsive image backend cannot convert palette images without littlecms2",
+            field="image",
+            value="littlecms2",
+            source=source,
+            expected='Install a Pillow build with littlecms2 support (pip install "maatlog[images]")',
+        )
+    )
+
+
 def _decode_failed_error(source: str | None) -> ImageProcessingError:
     return ImageProcessingError(
         Diagnostic(
@@ -492,8 +505,12 @@ class PillowImageVariantGenerator:
                     transposed = ImageOps.exif_transpose(snapshot)
                     try:
                         prepared, _ = prepare_pixels(transposed)
-                    except RuntimeError:
-                        pass  # missing littlecms2 surfaces in the encode phase below
+                    except ImportError as exc:
+                        raise _littlecms2_missing_error(source_path) from exc
+                    except RuntimeError as exc:
+                        if "littlecms2" not in str(exc):
+                            raise
+                        raise _littlecms2_missing_error(source_path) from exc
                     else:
                         prepared.close()
                     finally:
@@ -511,6 +528,8 @@ class PillowImageVariantGenerator:
                 _encode_variant(source_bytes, request, self.encoder, image_temp)
             except ImageProcessingError:
                 raise
+            except ImportError as exc:
+                raise _littlecms2_missing_error(source_path) from exc
             except (ValueError, RuntimeError) as exc:
                 raise _encode_failed_error(source_path) from exc
             except OSError as exc:

@@ -28,6 +28,7 @@ from maatlog._responsive_image_cache import get_or_create
 from maatlog.image_contracts import (
     DEFAULT_ENCODER_PROFILE,
     IMAGE_CACHE_UNWRITABLE,
+    IMAGE_CODEC_MISSING,
     IMAGE_DECODE_FAILED,
     IMAGE_ENCODE_FAILED,
     BackendInfo,
@@ -796,6 +797,21 @@ def test_corrupt_palette_icc_rejected_without_raw_oserror(tmp_path: Path) -> Non
     with pytest.raises(ImageProcessingError) as caught:
         PillowImageVariantGenerator().generate(request)
     assert caught.value.diagnostic.code == IMAGE_DECODE_FAILED
+
+
+def test_palette_without_littlecms2_maps_to_codec_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from PIL import ImageCms
+    from PIL._util import DeferredError
+
+    src = tmp_path / "palette.png"
+    paletted = Image.new("P", (8, 8))
+    paletted.putpalette([255, 0, 0] * 256)
+    paletted.save(src, format="PNG")
+    request = make_request(src, srcdir=tmp_path, cache_root=tmp_path / "cache", width=8)
+    monkeypatch.setattr(ImageCms, "core", DeferredError.new(ImportError("The _imagingcms C module is not installed")))
+    with pytest.raises(ImageProcessingError) as caught:
+        PillowImageVariantGenerator().generate(request)
+    assert caught.value.diagnostic.code == IMAGE_CODEC_MISSING
 
 
 # ---------------------------------------------------------------------------
