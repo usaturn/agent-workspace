@@ -71,6 +71,9 @@ FATAL_CODE_INVENTORY: frozenset[str] = frozenset(
         "maatlog.image.encode-failed",
         "maatlog.image.too-large",
         "maatlog.image.cache-unwritable",
+        "maatlog.image.invalid-variant",
+        "maatlog.image.output-unwritable",
+        "maatlog.image.source-unreadable",
         "maatlog.url.invalid",
         "maatlog.datetime.invalid",
         "maatlog.datetime.order",
@@ -636,6 +639,9 @@ UNIT_FATAL_CASES: tuple[tuple[str, str, str], ...] = (
     ("maatlog.image.encode-failed", "format", "image-encode-failed"),
     ("maatlog.image.too-large", "source", "image-too-large"),
     ("maatlog.image.cache-unwritable", "cache-dir", "image-cache-unwritable"),
+    ("maatlog.image.invalid-variant", "path", "image-invalid-variant"),
+    ("maatlog.image.output-unwritable", "output-dir", "image-output-unwritable"),
+    ("maatlog.image.source-unreadable", "source", "image-source-unreadable"),
 )
 
 
@@ -778,6 +784,27 @@ _IMAGE_FATAL_DETAILS: dict[str, tuple[str, str, str, str, str]] = {
         "the variant cache directory is not writable",
         "maatlog_responsive_images",
         "a writable cache directory",
+    ),
+    "image-invalid-variant": (
+        "maatlog.image.invalid-variant",
+        "path",
+        "the backend returned a variant that does not match its request",
+        "hero-320w-0123456789abcdef.jpg",
+        "a validated responsive variant artifact",
+    ),
+    "image-output-unwritable": (
+        "maatlog.image.output-unwritable",
+        "output-dir",
+        "the responsive image output directory is not writable",
+        "_images/maatlog",
+        "a writable responsive image output directory",
+    ),
+    "image-source-unreadable": (
+        "maatlog.image.source-unreadable",
+        "source",
+        "the source image could not be read",
+        "hero.png",
+        "a readable image file",
     ),
 }
 
