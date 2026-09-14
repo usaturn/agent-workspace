@@ -1,10 +1,12 @@
 """Parallel writers and cross-process shared cache (issue #215 lane C, Task 5).
 
-The Sphinx writer-parallel test proves variant generation stays in the parent
-process while page writing fans out to workers, with identical manifests and
-published bytes across serial and parallel builds. The OS-process test proves
-two independent drivers can share one explicit cache root through the adapter
-publication path (``AtomicTestGenerator.generate`` -> ``publish_variants`` ->
+The Sphinx writer-parallel test shows page writing fanning out to workers
+while variant generation stays in the parent process: the generator appends
+every probe/generate PID to a log file, so generation inside a forked worker
+would be visible to the parent, with identical manifests and published bytes
+across serial and parallel builds. The OS-process test proves two independent
+drivers can share one explicit cache root through the adapter publication path
+(``AtomicTestGenerator.generate`` -> ``publish_variants`` ->
 ``commit_owned_variants``) without a shared Sphinx environment.
 """
 
@@ -99,6 +101,13 @@ def _merge_recorder(sink: list[frozenset[str]]) -> Callable[[Any, Any, Any, Any]
     return on_merge
 
 
+def _generation_pids(pid_log: Path) -> set[int]:
+    """Generation PIDs recorded on disk, empty when nothing was logged (test-only)."""
+    if not pid_log.is_file():
+        return set()
+    return {int(line) for line in pid_log.read_text(encoding="utf-8").split()}
+
+
 def _driver_env() -> dict[str, str]:
     """Environment for the OS-process drivers: the venv plus the tests tree."""
     env = dict(os.environ)
@@ -111,7 +120,9 @@ def _driver_env() -> dict[str, str]:
 
 @pytest.mark.parametrize("builder", ["html", "dirhtml"])
 @pytest.mark.parametrize("parallel", [2, 4])
-def test_parallel_preserves_manifest_and_public_bytes(make_sphinx: SphinxFactory, builder: str, parallel: int) -> None:
+def test_parallel_preserves_manifest_and_public_bytes(
+    make_sphinx: SphinxFactory, builder: str, parallel: int, tmp_path: Path
+) -> None:
     parent_pid = os.getpid()
     files = parallel_files()
     post_pagenames = {
@@ -120,6 +131,8 @@ def test_parallel_preserves_manifest_and_public_bytes(make_sphinx: SphinxFactory
     assert len(post_pagenames) >= 9
 
     generator = RecordingGenerator()
+    pid_log = tmp_path / f"generate-{builder}-{parallel}.log"
+    generator.pid_log = pid_log
     merges: list[frozenset[str]] = []
 
     app = make_sphinx(files=files, config={"maatlog_responsive_images": True}, builder=builder, parallel=parallel)
@@ -129,6 +142,7 @@ def test_parallel_preserves_manifest_and_public_bytes(make_sphinx: SphinxFactory
     app.build()
     assert app.builder.parallel_ok
     assert set(generator.pids) == {parent_pid}
+    assert _generation_pids(pid_log) == {parent_pid}
     assert merges, "expected env-merge-info calls as read-parallel evidence"
     writer_pids = _writer_pids(app)
     assert post_pagenames <= set(writer_pids)
@@ -139,6 +153,8 @@ def test_parallel_preserves_manifest_and_public_bytes(make_sphinx: SphinxFactory
     assert len(bytes_before) == 10
 
     serial_generator = RecordingGenerator()
+    serial_pid_log = tmp_path / f"generate-{builder}-serial.log"
+    serial_generator.pid_log = serial_pid_log
     serial_merges: list[frozenset[str]] = []
 
     serial_app = make_sphinx(files=files, config={"maatlog_responsive_images": True}, builder=builder)
@@ -150,12 +166,14 @@ def test_parallel_preserves_manifest_and_public_bytes(make_sphinx: SphinxFactory
     assert serial_merges == []
     assert set(_writer_pids(serial_app).values()) == {parent_pid}
     assert set(serial_generator.pids) == {parent_pid}
+    assert _generation_pids(serial_pid_log) == {parent_pid}
     assert dict(responsive_manifest(serial_app.env)) == snapshot
     assert _public_state(serial_app) == bytes_before
 
     serial = reopen_build(app, generator, parallel=1)
     assert dict(responsive_manifest(serial.env)) == snapshot
     assert _public_state(app) == bytes_before
+    assert _generation_pids(pid_log) == {parent_pid}
 
 
 def test_two_processes_share_one_cache_root(tmp_path: Path) -> None:

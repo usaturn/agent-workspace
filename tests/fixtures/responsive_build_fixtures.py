@@ -50,14 +50,27 @@ class RecordingGenerator(FakeVariantGenerator):
         super().__init__({"hero.png": PROBE, "top.png": PROBE})
         self.pids: list[int] = []
         self.probed: list[Path] = []
+        #: Opt-in cross-process PID log (test-only). When set, every probe and
+        #: generate call appends its PID, so generation inside a forked worker
+        #: stays visible to the parent. ``None`` keeps existing behavior.
+        self.pid_log: Path | None = None
+
+    def _record_pid(self) -> None:
+        pid = os.getpid()
+        self.pids.append(pid)
+        # getattr: subclasses that bypass this __init__ never set pid_log.
+        pid_log = getattr(self, "pid_log", None)
+        if pid_log is not None:
+            with pid_log.open("a", encoding="utf-8") as stream:
+                stream.write(f"{pid}\n")
 
     def probe(self, source_path: Path, *, image_format: ImageFormat) -> SourceImageProbe:
-        self.pids.append(os.getpid())
+        self._record_pid()
         self.probed.append(source_path)
         return super().probe(source_path, image_format=image_format)
 
     def generate(self, request: VariantRequest) -> GeneratedVariant:
-        self.pids.append(os.getpid())
+        self._record_pid()
         return super().generate(request)
 
 
