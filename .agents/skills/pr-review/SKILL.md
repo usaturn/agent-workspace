@@ -9,6 +9,7 @@ GitHub 上の指定された Pull Request（PR）に対して、Codex の `/revi
 
 ## 規約
 
+- [時間予算と委譲規約](references/time-budget.md)を最初の PR API 呼び出しより前に全文を読む。開始時刻・期限・委譲可否・打ち切りはその規約に従う
 - レビュー出力は助言として扱われる
 - プロダクトコード・テストを編集しない
 - レビュー中に `./scripts/ci/verify.sh` を実行しない。実装時に確認済みであり、レビューで再実行すると時間がかかり冗長だからである。関連する pytest、REPL、最小再現スクリプトなど、verify.sh 以外の検証は実行してよい。helper の `verify`（destination フィンガープリント確認）は `./scripts/ci/verify.sh` ではない。この禁止は `CLAUDE.md` の検証プロファイル規定より優先する
@@ -51,9 +52,11 @@ GitHub 上の指定された Pull Request（PR）に対して、Codex の `/revi
 
 ## 手順
 
+0. **時間予算の開始**:
+   - [時間予算と委譲規約](references/time-budget.md)に従い、最初の PR API 呼び出しより前に開始時刻（UTC と epoch 秒）と予算（全体・調査期限・予約枠）を確定し、値をセッションの進捗記録に保持する。ユーザー指定の予算がある場合は開始時に値を確定する。
 1. **PR情報の取得**:
-   - ユーザがPR番号またはURLを指定している場合、指定値の前後空白を除去して `PR_ARG` に入れる。番号・`#` 始まり・GitHub URL はいずれも `gh pr view` がそのまま解釈できるため番号へ正規化しない。URL の owner/repository を失うと別リポジトリの同名番号 PR を取得する。`PR_JSON=$(gh pr view "$PR_ARG" --json number,title,body,baseRefName,headRefName,headRefOid,url)` を実行し、PRのタイトル、説明、ベースブランチ、ヘッドブランチなどのメタ情報を取得してコンテキストを把握する。PR 番号・ヘッドブランチ・正規 URL は機械的に `PR_NUMBER=$(printf '%s' "$PR_JSON" | jq -r .number)`・`HEAD_BRANCH=$(printf '%s' "$PR_JSON" | jq -r .headRefName)`・`PR_URL=$(printf '%s' "$PR_JSON" | jq -r .url)` で確定する。以降 `gh pr view`・`gh pr diff` には `"$PR_URL"` を使い、カレントリポジトリへの暗黙解決に依存しない。
-   - 指定がない場合、`PR_JSON=$(gh pr view --json number,title,body,baseRefName,headRefName,headRefOid,url)` を実行して現在のブランチに関連付けられたPRの情報を取得し、同じく `PR_NUMBER`・`HEAD_BRANCH`・`PR_URL` を確定する。関連付けられたPRがない場合はユーザにPR番号の指定を促す。
+   - ユーザがPR番号またはURLを指定している場合、指定値の前後空白を除去して `PR_ARG` に入れる。番号・`#` 始まり・GitHub URL はいずれも `gh pr view` がそのまま解釈できるため番号へ正規化しない。URL の owner/repository を失うと別リポジトリの同名番号 PR を取得する。`PR_JSON=$(gh pr view "$PR_ARG" --json number,title,body,baseRefName,headRefName,headRefOid,url,additions,deletions,changedFiles)` を実行し、PRのタイトル、説明、ベースブランチ、ヘッドブランチなどのメタ情報を取得してコンテキストを把握する。PR 番号・ヘッドブランチ・正規 URL は機械的に `PR_NUMBER=$(printf '%s' "$PR_JSON" | jq -r .number)`・`HEAD_BRANCH=$(printf '%s' "$PR_JSON" | jq -r .headRefName)`・`PR_URL=$(printf '%s' "$PR_JSON" | jq -r .url)` で確定する。以降 `gh pr view`・`gh pr diff` には `"$PR_URL"` を使い、カレントリポジトリへの暗黙解決に依存しない。
+   - 指定がない場合、`PR_JSON=$(gh pr view --json number,title,body,baseRefName,headRefName,headRefOid,url,additions,deletions,changedFiles)` を実行して現在のブランチに関連付けられたPRの情報を取得し、同じく `PR_NUMBER`・`HEAD_BRANCH`・`PR_URL` を確定する。関連付けられたPRがない場合はユーザにPR番号の指定を促す。
    - `gh pr view "$PR_URL" --comments` で既存のレビューコメント・議論を取得し、既出の指摘を把握する。
    - gh が未認証・API エラーの場合はエラー内容をそのまま報告し、`gh auth login` を案内する。
 2. **worktree への展開**:
@@ -144,6 +147,7 @@ GitHub 上の指定された Pull Request（PR）に対して、Codex の `/revi
 
    - `gh pr diff` 失敗時は履歴を追記せず保存しない。
    - 取得直後に HEAD consistency check 2/3 を実行する。不一致、空値、`gh` failure の場合は履歴を追記せず保存しない。
+   - 規模判定は手順 1 で取得済みの `PR_JSON` の `additions`・`deletions`・`changedFiles` を使う（規模だけの API 往復を増やさない）。`additions + deletions` と `changedFiles` を上記 2/3 で確認した同一 HEAD に対応付け、空値・取得失敗・不一致は 0 にせず小規模とみなさない。変更量 300 行以下かつ変更ファイル 3 個以下の両方を満たせば既定は本体のみとする。バイナリ差分・規模不明・セキュリティ等は行数だけで軽量判定しない。詳細は[時間予算と委譲規約](references/time-budget.md)の「規模判定」に従う。
 
      ```bash
      CURRENT_PR_HEAD=$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid)
@@ -152,9 +156,11 @@ GitHub 上の指定された Pull Request（PR）に対して、Codex の `/revi
 
 5. **コンテキスト読解**:
    - `$WT` にある変更ファイルは diff だけでなくファイル全体を読む。変更箇所の呼び出し元・呼び出し先、依存関係ファイル（pyproject.toml / package.json / lock ファイル等）、変更に対応する既存テストを辿る。
+   - 早期委譲は[時間予算と委譲規約](references/time-budget.md)の「委譲」の起動条件をすべて満たす場合だけ最大 1 件とし、本体精読と並行して起動する。prompt の必須欄（対象・期限・制約・中間出力・終了）は具体値で埋める。残り調査枠 10 分未満、停止手段なし、追加委譲・再委譲はしない。
 6. **プロジェクト固有観点の取り込み**: CLAUDE.md とプロジェクト内の規約・設計ドキュメントがあれば読み、そのプロジェクトの重点観点（例: XSS 多層防御、並列・増分ビルド互換性）を優先順位のチェックリストに加える。メインリポジトリ側と `$WT` 側の `reviews/` にある他モデルのレビューは情報源にしない。
 7. **候補洗い出し → 検証 → 報告**:
    - 優先順位に沿って候補指摘を洗い出し、検証プロトコルを通過したものだけを指摘フォーマットで報告する。
+   - 調査期限・委譲期限を確認し、期限超過後は新規調査を止めて取得済み根拠で保存へ進む（[時間予算と委譲規約](references/time-budget.md)の「打ち切り」）。
    - 更新時は既存 active 指摘を現在の差分と `$WT` のコードで再検証し、継続・解消・新規に分類する。
    - 継続指摘は ID・タイトル・検出時 HEAD を維持し、位置と根拠を現在値へ更新する。
    - 解消済み指摘は active Severity セクションから `Resolved findings` へ移し、解消確認時 HEAD に今回の `$SHORT_HEAD` と確認根拠を記録する。
@@ -197,6 +203,7 @@ GitHub 上の指定された Pull Request（PR）に対して、Codex の `/revi
 1. **精読**: 指摘に関わる実コードパスを最後まで読む（途中の早期 return・ガード・呼び出し規約を見落とさない）
 2. **反証試行**: 「この指摘が誤りだとしたらどこか」を明示的に検討する（既存のガード、テストによる固定、ドキュメント化された意図的トレードオフ等）。反証に成功したら報告しない
 3. **実行検証**: 挙動が不確かな場合、可能なら worktree 側で実行して確かめる（関連する pytest、REPL、最小再現スクリプト）。`./scripts/ci/verify.sh` は実行しない。テストコマンドが不明な場合は無理に実行しない。一時ホームが必要な場合は `env HOME="$tmpdir" ...` のワンショットだけを使い、永続シェルへ `export HOME=...` してはならない（後続の `gh` が別ホームを見て未認証になる）
+4. **期限確認**: phase 境界・呼び出し復帰時・委譲開始前・新規候補や実行検証の開始前に現在時刻を確認し、調査期限と委譲期限（絶対期限・実質無進捗 5 分）を再評価する。期限超過後は新規調査を増やさず保存へ進む
 
 検証結果に応じて、各指摘に確度ラベルを付ける:
 

@@ -48,3 +48,19 @@ def test_skill_remains_runtime_neutral_for_issue_237() -> None:
     neutralized = content.replace("Monitoring Long Tasks", "").replace("Monitor the log path", "the log path")
     for runtime_term in ("Monitor", "run_in_background", "BashOutput", "AwaitShell"):
         assert runtime_term not in neutralized
+
+
+def test_review_deadline_exception_is_predeclared_and_narrow() -> None:
+    content = read(AGENTS_SKILL)
+    for required in (
+        "## Predeclared PR review delegation deadlines",
+        "read-only PR review delegation",
+        "before dispatch",
+        "target identity",
+        "cancellation",
+        "deadline",
+        "does not apply to verification commands or implementation workers",
+        "do not remove its worktree",
+        "unconfirmed cancellation",
+    ):
+        assert required in content

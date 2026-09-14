@@ -15,6 +15,7 @@ DEVIN_SKILL = REPO_ROOT / ".devin/skills/pr-review/SKILL.md"
 AGENTS_HELPER = REPO_ROOT / ".agents/skills/pr-review/scripts/pr_review_workspace.py"
 CLAUDE_HELPER = REPO_ROOT / ".claude/skills/pr-review/scripts/pr_review_workspace.py"
 DEVIN_HELPER = REPO_ROOT / ".devin/skills/pr-review/scripts/pr_review_workspace.py"
+BUDGET_REFERENCE = REPO_ROOT / ".agents/skills/pr-review/references/time-budget.md"
 
 
 class ResolverStopped(Exception):
@@ -333,3 +334,42 @@ def test_pr_review_resolver_stops_for_unknown_repository(skill_path: Path, resol
 def test_pr_review_skills_have_no_legacy_path_selection(forbidden: str) -> None:
     for skill in (AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL):
         assert forbidden not in skill.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("skill", "relative"),
+    [
+        (AGENTS_SKILL, "references/time-budget.md"),
+        (CLAUDE_SKILL, "../../../.agents/skills/pr-review/references/time-budget.md"),
+        (DEVIN_SKILL, "../../../.agents/skills/pr-review/references/time-budget.md"),
+    ],
+)
+def test_review_budget_reference_is_required_and_resolves(skill: Path, relative: str) -> None:
+    content = read(skill)
+    assert f"[時間予算と委譲規約]({relative})" in content
+    assert "最初の PR API 呼び出しより前に全文を読む" in content
+    assert (skill.parent / relative).resolve() == BUDGET_REFERENCE.resolve()
+    assert BUDGET_REFERENCE.is_file()
+    assert "0. **時間予算の開始**" in content
+
+
+def test_review_budget_has_fixed_deadlines_and_safe_fallback() -> None:
+    content = read(BUDGET_REFERENCE)
+    for required in (
+        "全体 45 分",
+        "開始 40 分",
+        "予約枠は 5 分",
+        "起動時刻 + 10分",
+        "実質進捗から 5 分",
+        "300 行以下",
+        "3 個以下",
+        "進捗があっても延長しない",
+        "停止確認",
+        "再委譲",
+        "最大 1 件",
+        "停止手段を利用できなければ委譲を省略する",
+        "停止確認不能なら cleanup を省略する",
+        "未検証",
+        "実時間保証ではない",
+    ):
+        assert required in content
