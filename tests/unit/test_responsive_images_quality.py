@@ -69,6 +69,12 @@ def _raw_srgb() -> bytes:
     return ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
 
 
+def _flat_data(image: Image.Image) -> list[Any]:
+    """Pixel values via the 12+ accessor with an 11.3-compatible fallback."""
+    getter = getattr(image, "get_flattened_data", None) or image.getdata
+    return list(getter())  # pyright: ignore[reportArgumentType, reportUnknownMemberType, reportUnknownVariableType]
+
+
 # ---------------------------------------------------------------------------
 # Fixed sRGB profile
 # ---------------------------------------------------------------------------
@@ -95,11 +101,11 @@ def test_prepare_pixels_does_not_mutate_source() -> None:
     im.putpalette([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255] * 64)
     im.putdata([0, 1, 2, 3, 3, 2, 1, 0])  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
     before_mode = im.mode
-    before_pixels = list(im.get_flattened_data())
+    before_pixels = _flat_data(im)
     before_info = dict(im.info)
     out, icc = prepare_pixels(im)
     assert im.mode == before_mode
-    assert list(im.get_flattened_data()) == before_pixels
+    assert _flat_data(im) == before_pixels
     assert dict(im.info) == before_info
     assert out is not im
     out.close()
@@ -142,7 +148,7 @@ def test_png_rgba_alpha_preserved_full_width(tmp_path: Path) -> None:
         with Image.open(src) as original:
             original.load()
             expected_alpha = original.convert("RGBA").getchannel("A")
-            assert list(alpha.get_flattened_data()) == list(expected_alpha.get_flattened_data())
+            assert _flat_data(alpha) == _flat_data(expected_alpha)
     assert _inspect_variant(target, image_format=ImageFormat.PNG) == (8, 4)
 
 
@@ -165,9 +171,7 @@ def test_png_rgba_resized_alpha_matches_independent_lanczos(tmp_path: Path) -> N
             rgba = original.convert("RGBA")
             oracle_alpha = rgba.getchannel("A").resize((8, expected_h), Image.Resampling.LANCZOS)  # pyright: ignore[reportUnknownMemberType]
             got_alpha = result.getchannel("A")
-            for got, want in zip(
-                got_alpha.get_flattened_data(), oracle_alpha.get_flattened_data(), strict=True  # pyright: ignore[reportOptionalMemberAccess]
-            ):
+            for got, want in zip(_flat_data(got_alpha), _flat_data(oracle_alpha), strict=True):
                 assert isinstance(got, int) and isinstance(want, int)
                 assert abs(got - want) <= 1
 
@@ -366,7 +370,8 @@ def test_palette_with_icc_converted_and_relabelled_srgb(tmp_path: Path) -> None:
                 outputMode="RGB",
                 flags=0,  # pyright: ignore[reportArgumentType]
             )
-            assert list(result.get_flattened_data()) == list(oracle.get_flattened_data())  # pyright: ignore[reportOptionalMemberAccess]
+            assert oracle is not None
+            assert _flat_data(result) == _flat_data(oracle)
 
 
 def test_palette_alpha_survives_cms_conversion(tmp_path: Path) -> None:
@@ -379,12 +384,12 @@ def test_palette_alpha_survives_cms_conversion(tmp_path: Path) -> None:
     src.write_bytes(buf.getvalue())
     with Image.open(src) as original:
         original.load()
-        expected_alpha = list(original.convert("RGBA").getchannel("A").get_flattened_data())
+        expected_alpha = _flat_data(original.convert("RGBA").getchannel("A"))
     target = _encode_source(src, tmp_path, width=4)
     with Image.open(target) as result:
         result.load()
         assert result.mode == "RGBA"
-        assert list(result.getchannel("A").get_flattened_data()) == expected_alpha
+        assert _flat_data(result.getchannel("A")) == expected_alpha
 
 
 def test_pa_mode_prepare_pixels_direct() -> None:
@@ -427,9 +432,7 @@ def test_corrupt_icc_with_unchanged_mode_copied_verbatim(tmp_path: Path) -> None
         assert result.info.get("icc_profile") == b"not-an-icc"
 
 
-def test_palette_without_lcms_raises_but_rgb_saves(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_palette_without_lcms_raises_but_rgb_saves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from PIL import features
 
     real_check = features.check_module
@@ -454,9 +457,7 @@ def test_palette_without_lcms_raises_but_rgb_saves(
     src_rgb = tmp_path / "rgb.png"
     Image.new("RGB", (4, 4), (200, 30, 30)).save(src_rgb, format="PNG")
     target = tmp_path / "rgb-out.tmp"
-    _encode_variant(
-        src_rgb.read_bytes(), _request(src_rgb, tmp_path, width=4), DEFAULT_ENCODER_PROFILE, target
-    )
+    _encode_variant(src_rgb.read_bytes(), _request(src_rgb, tmp_path, width=4), DEFAULT_ENCODER_PROFILE, target)
     with Image.open(target) as result:
         result.load()
         assert result.size == (4, 4)
@@ -505,7 +506,7 @@ def test_16bit_gray_precision_kept(tmp_path: Path) -> None:
     with Image.open(target) as result:
         result.load()
         assert result.mode == "I;16"
-        assert list(result.get_flattened_data()) == list(im.get_flattened_data())
+        assert _flat_data(result) == _flat_data(im)
 
 
 def test_16bit_trns_quantization_and_alpha_distinction(tmp_path: Path) -> None:
@@ -744,9 +745,7 @@ def test_visual_gradient_checkerboard_and_cmyk(tmp_path: Path) -> None:
     with Image.open(out_c) as result:
         result.load()
         assert result.mode == "RGBA"
-        assert list(result.getchannel("A").get_flattened_data()) == list(
-            checker.getchannel("A").get_flattened_data()
-        )
+        assert _flat_data(result.getchannel("A")) == _flat_data(checker.getchannel("A"))
 
     src_k = tmp_path / "cmyk.jpg"
     cmyk = Image.new("CMYK", (64, 32), (0, 200, 200, 0))

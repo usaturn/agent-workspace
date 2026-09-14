@@ -41,8 +41,9 @@ def _srgb_profile_bytes() -> bytes:
     import struct
 
     from PIL import ImageCms
-    data = bytearray(ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes())  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
-    data[24:36] = struct.pack('>6H', 2000, 1, 1, 0, 0, 0)
+
+    data = bytearray(ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes())  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+    data[24:36] = struct.pack(">6H", 2000, 1, 1, 0, 0, 0)
     data[84:100] = bytes(16)
     return bytes(data)
 
@@ -133,7 +134,8 @@ def _expand_gray16_trns(
     transparent = image.info.get("transparency")
     if not isinstance(transparent, int):
         return (image.copy(), icc)
-    raw_values = image.get_flattened_data()  # pyright: ignore[reportUnknownMemberType]
+    getter = getattr(image, "get_flattened_data", None) or image.getdata
+    raw_values = getter()  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
     values: list[int] = [int(v) for v in raw_values]  # pyright: ignore[reportArgumentType, reportUnknownArgumentType, reportUnknownVariableType]
     pixels = [(round(value / 257), 0 if value == transparent else 255) for value in values]
     out = Image.new("LA", image.size)
