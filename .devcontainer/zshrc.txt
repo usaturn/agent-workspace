@@ -47,6 +47,7 @@ alias gitd="git branch | fzf | xargs git branch -D"
 alias gits="git stash list | fzf | awk -F '{|}' '{print $2}' | git stash apply"
 alias ccd="claude --dangerously-skip-permissions"
 alias cur="agent --yolo"
+alias dev="devin --permission-mode dangerous"
 
 function claude-alibaba ccda () {
   local flash=deepseek-v4-flash-0731
@@ -332,6 +333,8 @@ function update(){
     pi update
     pi update --extensions
     agent update
+    devin update
+    devin plugins update superpowers
 }
 
 
