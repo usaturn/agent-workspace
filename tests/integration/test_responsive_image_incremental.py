@@ -378,6 +378,33 @@ def test_image_content_change_with_preserved_mtime_updates_manifest(make_sphinx:
     assert old_names != new_names
 
 
+def test_maattop_on_non_post_page_forces_rewrite_on_content_change(make_sphinx: SphinxFactory) -> None:
+    files = dict(FILES)
+    files["about.rst"] = "About\n=====\n\n.. maatlog:maattop:: img/hero.png\n\nAbout body.\n"
+    generator = RecordingGenerator()
+    app = _first_build(make_sphinx, generator, files=files)
+    assert "about" in _snapshot_payloads(app)
+    old_names = _manifest_basenames(app)
+    path = Path(app.srcdir) / "img/hero.png"
+    stat = path.stat()
+    data = bytearray(path.read_bytes())
+    data[-1] ^= 1  # fake probe使用。変更検出の証拠でありPNG decodeの検証ではない
+    path.write_bytes(data)
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert path.stat().st_mtime_ns == stat.st_mtime_ns
+    _clear_snapshots(app)
+    rebuilt = reopen_build(app, generator, overrides=_base_config())
+    payloads = _snapshot_payloads(rebuilt)
+    # ``about`` is neither a post nor a post-list page, so only the
+    # ``env-updated`` rewrite instruction can have rewritten it here.
+    assert "about" in payloads
+    new_names = _manifest_basenames(rebuilt)
+    assert old_names != new_names
+    seen = _assert_only_references(rebuilt, new_names)
+    assert seen == new_names
+    _assert_snapshot_candidates_reach(rebuilt)
+
+
 def test_unchanged_build_reuses_encoded_variants(make_sphinx: SphinxFactory) -> None:
     generator = RecordingGenerator()
     app = _first_build(make_sphinx, generator)

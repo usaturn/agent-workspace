@@ -163,11 +163,13 @@ def prepare_responsive_images(app: Sphinx, env: BuildEnvironment) -> list[str]:
     and animations publish the original image: they leave no manifest entry and
     cost no probe, hash, or generate call.
 
-    Returns maattop-owning docnames still in ``found_docs`` for the rewrite
-    pass; Sphinx itself ignores ``env-updated`` return values, so a later step
-    consumes this list. The snapshot and the publication queue are assigned
-    only after every source succeeds, so a failure never exposes a partial
-    manifest to writers.
+    Returns maattop-owning docnames still in ``found_docs`` as an additional
+    rewrite instruction: Sphinx's ``Builder.read()`` extends its write targets
+    with every ``env-updated`` return value, so owners Sphinx considers up to
+    date (for example an image whose bytes changed without an mtime bump) are
+    still rewritten against the fresh snapshot. The snapshot and the
+    publication queue are assigned only after every source succeeds, so a
+    failure never exposes a partial manifest to writers.
     """
     env.__dict__[_MANIFEST_ATTR] = {}
     app.__dict__[_PUBLICATIONS_ATTR] = ()
