@@ -4,9 +4,11 @@ import hashlib
 import json
 import os
 import pickle
+from collections.abc import Mapping
 from dataclasses import replace
 from io import StringIO
 from pathlib import Path
+from typing import Any, cast
 from urllib.parse import unquote, urljoin, urlsplit
 
 import pytest
@@ -555,7 +557,7 @@ def _consumer_generator() -> FakeVariantGenerator:
     return CustomRecordingGenerator(probes)
 
 
-def _load_snapshot(app: Sphinx, pagename: str) -> dict[str, object]:
+def _load_snapshot(app: Sphinx, pagename: str) -> dict[str, Any]:
     path = Path(app.outdir) / "_responsive_test" / f"{pagename}.json"
     assert path.is_file(), f"missing snapshot for {pagename}"
     return json.loads(path.read_text(encoding="utf-8"))  # type: ignore[no-any-return]
@@ -569,16 +571,17 @@ def _assert_reaches_file(app: Sphinx, pagename: str, url: str | None) -> None:
     assert (Path(app.outdir) / relative).is_file(), f"{url} from {pagename} reaches no file"
 
 
-def _assert_entry_reaches(app: Sphinx, pagename: str, entry: dict[str, object] | None, *, usage: str) -> None:
+def _assert_entry_reaches(app: Sphinx, pagename: str, entry: Mapping[str, Any] | None, *, usage: str) -> None:
     assert isinstance(entry, dict), f"missing responsive entry on {pagename}"
     assert entry["usage"] == usage
     candidates = entry["candidates"]
     assert isinstance(candidates, list) and candidates
-    assert entry["src"] == candidates[-1]["url"]
-    expected_srcset = ", ".join(f"{item['url']} {item['width']}w" for item in candidates)
+    candidate_list = cast(list[Any], candidates)
+    assert entry["src"] == candidate_list[-1]["url"]
+    expected_srcset = ", ".join(f"{item['url']} {item['width']}w" for item in candidate_list)
     assert entry["srcset"] == expected_srcset
     assert entry["width"] == 1600
-    for item in candidates:
+    for item in candidate_list:
         _assert_reaches_file(app, pagename, item["url"])
 
 
@@ -653,7 +656,7 @@ def test_responsive_views_cover_every_consumer(make_sphinx: SphinxFactory) -> No
     # Post-list component renders the responsive mapping through the test template.
     listing_html = (Path(app.outdir) / "listing.html").read_text(encoding="utf-8")
     assert 'data-test-responsive="archive-card"' in listing_html
-    assert "data-test-slug=\"p1\"" in listing_html
+    assert 'data-test-slug="p1"' in listing_html
 
 
 def test_responsive_home_keeps_explicit_featured_order(make_sphinx: SphinxFactory) -> None:

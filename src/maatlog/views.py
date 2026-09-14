@@ -628,9 +628,7 @@ def home_context(
             page_url=relative_page_url_for(builder, docname, item.docname),
             image_url=image_url_for(builder, docname, item.image_uri),
             taxonomies=linker(item) if linker is not None else None,
-            responsive_image=responsive_image_for(
-                builder, docname, item.image_uri, usage=ImageUsage.ARCHIVE_CARD
-            ),
+            responsive_image=responsive_image_for(builder, docname, item.image_uri, usage=ImageUsage.ARCHIVE_CARD),
         )
 
     visible_posts = tuple(item for item in published if item.docname != docname)

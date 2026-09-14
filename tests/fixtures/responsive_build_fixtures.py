@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from fixtures.responsive_image_fixtures import FakeVariantGenerator, make_test_png
 
@@ -49,16 +50,20 @@ FILES: dict[str, str | bytes] = {
     "img/hero.png": make_test_png(1600, 900),
     "img/top.png": make_test_png(1600, 900),
 }
-def _responsive_entry_json(entry: Any) -> dict[str, Any] | None:
+
+
+def _responsive_entry_json(entry: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """JSON-safe projection of one responsive entry mapping (test-only)."""
     if not isinstance(entry, dict):
         return None
     candidates = entry.get("candidates")
-    safe_candidates = []
+    safe_candidates: list[dict[str, Any]] = []
     if isinstance(candidates, (list, tuple)):
-        for candidate in candidates:
+        candidate_list = cast(list[Any], candidates)
+        for candidate in candidate_list:
             if isinstance(candidate, dict):
-                safe_candidates.append({"url": candidate.get("url"), "width": candidate.get("width")})
+                candidate_map = cast(dict[str, Any], candidate)
+                safe_candidates.append({"url": candidate_map.get("url"), "width": candidate_map.get("width")})
     usage = entry.get("usage")
     return {
         "src": entry.get("src"),
@@ -70,7 +75,7 @@ def _responsive_entry_json(entry: Any) -> dict[str, Any] | None:
     }
 
 
-def _card_json(card: Any) -> dict[str, Any] | None:
+def _card_json(card: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if not isinstance(card, dict):
         return None
     return {
@@ -80,13 +85,15 @@ def _card_json(card: Any) -> dict[str, Any] | None:
     }
 
 
-def _cards_json(cards: Any) -> list[dict[str, Any]]:
+def _cards_json(cards: Sequence[Any] | None) -> list[dict[str, Any]]:
     if not isinstance(cards, (list, tuple)):
         return []
     return [item for item in (_card_json(card) for card in cards) if item is not None]
 
 
-def record_page_context(app: Any, pagename: str, templatename: str, context: Any, doctree: Any) -> None:
+def record_page_context(
+    app: Any, pagename: str, templatename: str, context: Mapping[str, Any] | None, doctree: Any
+) -> None:
     """Persist image-related ``maatlog`` fields for one page (test-only).
 
     Connected at ``html-page-context`` priority 900. Each worker writes only
@@ -96,10 +103,10 @@ def record_page_context(app: Any, pagename: str, templatename: str, context: Any
     del templatename, doctree
     if not isinstance(context, dict):
         return
-    maatlog = context.get("maatlog")
+    maatlog = cast(dict[str, Any] | None, context.get("maatlog"))
     if not isinstance(maatlog, dict):
         return
-    post = maatlog.get("post")
+    post = cast(dict[str, Any] | None, maatlog.get("post"))
     post_json: dict[str, Any] | None = None
     if isinstance(post, dict):
         post_json = {
@@ -109,14 +116,14 @@ def record_page_context(app: Any, pagename: str, templatename: str, context: Any
             "responsive_image": _responsive_entry_json(post.get("responsive_image")),
             "responsive_top_image": _responsive_entry_json(post.get("responsive_top_image")),
         }
-    navigation = maatlog.get("navigation")
+    navigation = cast(dict[str, Any] | None, maatlog.get("navigation"))
     navigation_json: dict[str, Any] = {"newer_post": None, "older_post": None}
     if isinstance(navigation, dict):
         navigation_json = {
             "newer_post": _card_json(navigation.get("newer_post")),
             "older_post": _card_json(navigation.get("older_post")),
         }
-    profile = maatlog.get("profile")
+    profile = cast(dict[str, Any] | None, maatlog.get("profile"))
     profile_json: dict[str, Any] | None = None
     if isinstance(profile, dict):
         profile_json = {"featured": _cards_json(profile.get("featured"))}

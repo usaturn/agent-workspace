@@ -32,9 +32,16 @@ def test_projection_is_relative_to_each_target(make_sphinx: SphinxFactory, build
 def test_card_mapping_preserves_responsive_fields() -> None:
     view = sample_responsive_image_view()
     card = PostCardView(
-        title="one", page_url="one.html", published_at=None, excerpt=None,
-        image_url="_images/original.png", tags=(), categories=(), authors=(),
-        external_url=None, responsive_image=view,
+        title="one",
+        page_url="one.html",
+        published_at=None,
+        excerpt=None,
+        image_url="_images/original.png",
+        tags=(),
+        categories=(),
+        authors=(),
+        external_url=None,
+        responsive_image=view,
     )
     data = post_card_template_mapping(card)
     assert data["image_url"] == "_images/original.png"

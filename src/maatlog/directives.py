@@ -232,9 +232,7 @@ def html_visit_post_list(self: HTML5Translator, node: post_list) -> None:
             image_url=image_url_for(builder, docname, post.image_uri),
             slug=post.slug,
             taxonomies=linker.for_post(post),
-            responsive_image=responsive_image_for(
-                builder, docname, post.image_uri, usage=ImageUsage.ARCHIVE_CARD
-            ),
+            responsive_image=responsive_image_for(builder, docname, post.image_uri, usage=ImageUsage.ARCHIVE_CARD),
         )
         cards_html.append(_render_post_card(builder, post_card_template_mapping(card)))
     body = "".join(cards_html)
