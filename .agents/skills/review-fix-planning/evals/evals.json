@@ -69,6 +69,18 @@
     },
     {
       "id": 6,
+      "name": "number-argument-resolves-review-directory",
+      "prompt": "#300 のレビューを読んで修正計画をたてて。reviews/ 直下には #300-fix-issue-299-pr-review-budget/ と他の #<番号>-* ディレクトリが複数ある。",
+      "expected_output": "The `#300` argument resolves to the single top-level `reviews/` directory whose name starts with `#300`, and every review file under it is read. No recursive scan.",
+      "files": [],
+      "expectations": [
+        "Only directories directly under reviews/ are considered when resolving `#300`.",
+        "A single prefix match becomes the review directory; on multiple matches the run stops and lists the candidate names.",
+        "Review files under the resolved directory are read and each target HEAD is recorded."
+      ]
+    },
+    {
+      "id": 7,
       "name": "post-status-after-landing",
       "prompt": "承認済み Spec の Fix 項目を実装し、commit / push まで終えたターンである。対象 PR は open。作業結果を残して終了して。",
       "expected_output": "A Japanese PR comment posted or updated after landing, covering レビュー状況 / 作業判断 / 作業結果. The comment updates this agent's existing marker comment instead of creating a second one; --edit-last is not used.",

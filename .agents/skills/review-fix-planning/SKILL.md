@@ -1,6 +1,6 @@
 ---
 name: review-fix-planning
-description: Use when handed a directory of review results (e.g. `reviews/BRANCH/`, `docs/reviews/main/`) and asked for a fix plan, a disposition for the findings, or which findings to act on — including requests like "read the reviews and plan the fixes", "only pick up the valid findings", or "consolidate these multi-model reviews" — or when implementing or landing already-approved review-fix work for a reviewed branch or PR
+description: Use when handed a directory of review results (e.g. `reviews/BRANCH/`, `docs/reviews/main/`, or `#<number>` for `reviews/#<number>-*`) and asked for a fix plan, a disposition for the findings, or which findings to act on — including requests like "read the reviews and plan the fixes", "only pick up the valid findings", or "consolidate these multi-model reviews" — or when implementing or landing already-approved review-fix work for a reviewed branch or PR
 ---
 
 # Review Fix Planning
@@ -9,13 +9,25 @@ Select only the findings that are still alive at the current HEAD, then reach a 
 
 **Core principle: a review is advice about a past HEAD. A finding that does not reproduce against current code is not a finding.**
 
+## Resolving the review directory
+
+When the first argument is `#<number>` (e.g. `#300`), resolve it to a review directory before starting the procedure:
+
+- Look only at directories directly under `reviews/` at the repository root. Do not recurse; files at that level are not candidates.
+- A directory matches when its name starts with the given `#<number>` (e.g. `reviews/#300-fix-issue-299-pr-review-budget/`).
+- Exactly one match → that directory is the review directory.
+- No match → stop and report that nothing under `reviews/` starts with the argument.
+- Multiple matches → stop, list the candidate directory names, and ask the user to pass the full path.
+
+A first argument that is not `#<number>` keeps its existing meaning: the path to the review directory.
+
 ## Procedure
 
 If the request is only to land already-approved, already-implemented review-fix work (no new triage), skip steps 1–7. Confirm the reviewed branch / PR with `git` / `gh`, then run **After implementation**.
 
 Otherwise, create one task per procedure item using the runtime's plan/todo facility (for Codex, use `update_plan`) before starting.
 
-1. **Fix the scope** — read every file under the given review directory. Record the target HEAD stated at the top of each. Multiple generations of HEAD are the norm. Review artifacts are often gitignored and uncommitted (this repository's `reviews/` is), but anything inside the given directory is valid input regardless of its Git tracking state.
+1. **Fix the scope** — read every file under the resolved review directory. Record the target HEAD stated at the top of each. Multiple generations of HEAD are the norm. Review artifacts are often gitignored and uncommitted (this repository's `reviews/` is), but anything inside the given directory is valid input regardless of its Git tracking state.
 2. **Identify the current HEAD** — confirm the tip of the reviewed branch / PR with `git` / `gh`.
 3. **Verify each finding against COMMITTED content at the current HEAD** — read with `git show <HEAD>:<path>`. A committed source or test blob at `REVIEWED_HEAD` for a cited path is valid verification evidence. For behavioural findings, reproduce in an isolated worktree whose path and reviewed HEAD are separate arguments:
 
@@ -155,7 +167,7 @@ A question a repository policy file (CLAUDE.md and friends) has already settled 
 
 ## Scope
 
-Work only on the given review directory and the branch / PR it reviews.
+Work only on the resolved review directory and the branch / PR it reviews.
 
 - **Do not go read uncommitted changes in other worktrees or branches.** If you find them, keep them out of the plan
 - Do not go hunting for problems the reviews did not raise
@@ -192,7 +204,7 @@ Work only on the given review directory and the branch / PR it reviews.
 
 - You cannot state the Spec's path
 - You cannot state the reproduction steps for something you put in Fix
-- A finding or review artifact brought in from outside the given review directory, or an uncommitted source/test file, is load-bearing as verification evidence (review artifacts inside the given directory are valid input whatever their tracking state)
+- A finding or review artifact brought in from outside the resolved review directory, or an uncommitted source/test file, is load-bearing as verification evidence (review artifacts inside the resolved directory are valid input whatever their tracking state)
 - You are about to implement without the user's explicit go-ahead
 - For a finding placed in Fix / 対応する, you cannot show which of (a)–(d) it satisfies and the evidence
 - A Resolved verdict rests on a working-tree file
