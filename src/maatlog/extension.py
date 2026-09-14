@@ -67,6 +67,7 @@ from .profiles import (
     register_avatars,
     resolve_profiles,
 )
+from .responsive_image_build import register_responsive_image_build
 from .social_metadata import project_social_metadata
 from .table_layout import setup_table_layout
 from .taxonomy import DomainIndex
@@ -931,6 +932,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     setup_table_layout(app)
     register_config(app)
     register_responsive_images(app)
+    register_responsive_image_build(app)
     _register_bundled_themes(app)
     app.connect("config-inited", initialize_build_time)
     app.connect("builder-inited", warn_partial_support_once)
