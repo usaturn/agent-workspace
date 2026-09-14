@@ -421,3 +421,35 @@ def test_run_recovers_a_non_writable_local_share(tmp_path: Path) -> None:
         assert not any("chown -R" in line or "chown --recursive" in line for line in calls)
     finally:
         share.chmod(0o755)
+
+
+@pytest.mark.skipif(
+    os.geteuid() == 0,
+    reason="test -w returns true regardless of mode under euid 0",
+)
+def test_run_recovers_non_writable_mount_targets(tmp_path: Path) -> None:
+    # bind mount target 自体（~/.claude や ~/.config/gh 等）がホスト側で root 所有
+    # として残っている場合も、step 1 が非再帰 chown で復旧して完走することを見る。
+    home = tmp_path / "home"
+    targets = [
+        home / ".config" / "gh",
+        home / ".claude",
+    ]
+    for target in targets:
+        target.mkdir(parents=True)
+        target.chmod(0o555)
+    try:
+        result = _run_installer(tmp_path, sudo_fix_chown=True)
+        assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        announced = _announced_steps(result.stdout)
+        assert [(index, total) for index, total, _ in announced] == [
+            (index, STEP_TOTAL) for index in range(1, STEP_TOTAL + 1)
+        ]
+        calls = (tmp_path / "calls.log").read_text().splitlines()
+        chown_calls = [line for line in calls if line.startswith("sudo chown")]
+        # step 1 のリスト順（.config/gh が .claude より先）に chown される。
+        assert chown_calls == [f"sudo chown {os.getuid()}:{os.getgid()} {target}" for target in targets]
+        assert not any("chown -R" in line or "chown --recursive" in line for line in calls)
+    finally:
+        for target in targets:
+            target.chmod(0o755)

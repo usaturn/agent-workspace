@@ -62,14 +62,27 @@ install_pinned_gitleaks() {
 }
 
 step "Ensuring user-writable directories under ~"
-# bind mount target の中間ディレクトリ（~/.local/share 等）は Docker が root 所有で
-# 作ることがある。以降の全ステップが $HOME 配下へ書き込むため、最初に親から順に
-# 書き込み可能を保証する（#296）。
+# bind mount target の中間ディレクトリ（~/.local/share 等）と target 自体は、
+# Docker が root 所有で作る・ホスト側に root 所有のまま残ることがある。
+# 以降の全ステップが $HOME 配下へ書き込むため、最初に親から順に書き込み可能を
+# 保証する（#296）。~/.claude.json はファイル mount のため対象外。
 for dir in \
     "${HOME}/.local" \
     "${HOME}/.local/share" \
+    "${HOME}/.local/share/devin" \
+    "${HOME}/.local/share/cursor-agent" \
     "${HOME}/.local/bin" \
-    "${HOME}/.config"; do
+    "${HOME}/.config" \
+    "${HOME}/.config/devin" \
+    "${HOME}/.config/gh" \
+    "${HOME}/.config/glab-cli" \
+    "${HOME}/.config/gcloud" \
+    "${HOME}/.claude" \
+    "${HOME}/.codex" \
+    "${HOME}/.grok" \
+    "${HOME}/.pi" \
+    "${HOME}/.dsh" \
+    "${HOME}/.cursor"; do
     if ! ensure_user_writable_dir "$dir"; then
         fail "Failed to prepare writable directory: ${dir}"
     fi
