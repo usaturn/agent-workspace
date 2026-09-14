@@ -373,3 +373,23 @@ def test_review_budget_has_fixed_deadlines_and_safe_fallback() -> None:
         "実時間保証ではない",
     ):
         assert required in content
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_incomplete_reviews_preserve_pending_and_gate_approval(skill: Path) -> None:
+    content = read(skill)
+    for section in (
+        "Review coverage",
+        "Unverified candidates",
+        "Pending previous findings",
+        "Review timing",
+    ):
+        assert section in content
+    for rule in (
+        "未再検証の指摘を Resolved にしない",
+        "次回更新で Pending previous findings も再検証する",
+        "active / pending / resolved 全体で ID の衝突を避ける",
+        "確認不足判定は coverage と pending も参照する",
+        "停止確認不能なら cleanup を省略する",
+    ):
+        assert rule in content
