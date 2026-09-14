@@ -415,7 +415,7 @@ def test_timing_separates_observation_from_runtime_measurement() -> None:
         "ターン外時間",
         "和集合",
         "並行した区間を総時間へ加算しない",
-        "本文",
+        "出力しない",
         "未完の末尾行",
         "save/cleanup",
         "最終応答",
