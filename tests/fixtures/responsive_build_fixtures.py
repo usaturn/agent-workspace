@@ -50,6 +50,31 @@ class RecordingGenerator(FakeVariantGenerator):
         return super().generate(request)
 
 
+def _new_app(
+    previous: Sphinx,
+    overrides: Mapping[str, object] | None = None,
+    parallel: int = 0,
+) -> Sphinx:
+    """Create (but do not build) the incremental second app (test-only).
+
+    Split from :func:`reopen_build` so tests that attach extra hooks before
+    building share the exact construction instead of copying it.
+    """
+    return Sphinx(
+        str(previous.srcdir),
+        str(previous.confdir),
+        str(previous.outdir),
+        str(previous.doctreedir),
+        previous.builder.name,
+        confoverrides=dict(overrides or {}),
+        freshenv=False,
+        parallel=parallel,
+        status=StringIO(),
+        warning=StringIO(),
+        warningiserror=True,
+    )
+
+
 def reopen_build(
     previous: Sphinx,
     generator: ImageVariantGenerator | None,
@@ -66,19 +91,7 @@ def reopen_build(
     generator factory and the page-context recorder are re-registered because
     connections belong to the old app, not the directories.
     """
-    app = Sphinx(
-        str(previous.srcdir),
-        str(previous.confdir),
-        str(previous.outdir),
-        str(previous.doctreedir),
-        previous.builder.name,
-        confoverrides=dict(overrides or {}),
-        freshenv=False,
-        parallel=parallel,
-        status=StringIO(),
-        warning=StringIO(),
-        warningiserror=True,
-    )
+    app = _new_app(previous, overrides, parallel)
     if generator is not None:
         register_variant_generator_factory(app, lambda: generator)
     app.connect("html-page-context", record_page_context, priority=900)

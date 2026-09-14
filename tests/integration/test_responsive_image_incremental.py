@@ -16,7 +16,6 @@ import os
 import shutil
 import time
 from collections.abc import Mapping
-from io import StringIO
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import unquote, urljoin, urlsplit
@@ -27,6 +26,7 @@ from fixtures.responsive_build_fixtures import (
     FILES,
     PROBE,
     RecordingGenerator,
+    _new_app,  # pyright: ignore[reportPrivateUsage]
     record_page_context,
     reopen_build,
 )
@@ -187,6 +187,18 @@ def _snapshot_dir(app: Sphinx) -> Path:
 
 def _clear_snapshots(app: Sphinx) -> None:
     shutil.rmtree(_snapshot_dir(app), ignore_errors=True)
+
+
+#: Consumers the build must force-rewrite on every incremental rebuild (post,
+#: home, post-list, archive root). The snapshot directory is cleared before
+#: each rebuild and one JSON is written per rewritten page, so a page the build
+#: fails to rewrite leaves no JSON at all: presence is asserted, not just content.
+_REWRITTEN_CONSUMERS: frozenset[str] = frozenset({"posts/one", "index", "listing", "blog"})
+
+
+def _assert_consumers_rewritten(app: Sphinx) -> None:
+    missing = _REWRITTEN_CONSUMERS - set(_snapshot_payloads(app))
+    assert not missing, f"consumers missing fresh snapshots (not force-rewritten?): {sorted(missing)}"
 
 
 def _snapshot_payloads(app: Sphinx) -> dict[str, dict[str, Any]]:
@@ -350,6 +362,7 @@ def test_image_content_change_with_preserved_mtime_updates_manifest(make_sphinx:
     assert path.stat().st_mtime_ns == stat.st_mtime_ns
     _clear_snapshots(app)
     rebuilt = reopen_build(app, generator, overrides=_base_config())
+    _assert_consumers_rewritten(rebuilt)
     after = responsive_manifest(rebuilt.env)["img/hero.png"]
     assert before.identity.content_hash != after.identity.content_hash
     assert before.variants != after.variants
@@ -458,6 +471,7 @@ def test_on_off_on_preserves_originals(make_sphinx: SphinxFactory) -> None:
         overrides={"maatlog_responsive_images": False, "maatlog_generate_feeds": False},
     )
     _assert_generator_idle(off_generator)
+    _assert_consumers_rewritten(off)
     assert responsive_manifest(off.env) == {}
     assert _public_state(off) == {}
     assert json.loads(_manifest_text(off))["files"] == {}
@@ -474,6 +488,7 @@ def test_on_off_on_preserves_originals(make_sphinx: SphinxFactory) -> None:
     _clear_snapshots(off)
     on_generator = RecordingGenerator()
     on = reopen_build(off, on_generator, overrides=_base_config())
+    _assert_consumers_rewritten(on)
     assert on_generator.encode_count == 0
     assert set(_public_state(on)) == before_names
     assert _manifest_basenames(on) == before_names
@@ -774,18 +789,7 @@ def test_writer_failure_on_rebuild_keeps_owned_variants(make_sphinx: SphinxFacto
     names_before = set(_public_state(app))
     manifest_before = _manifest_text(app)
     state_before = _public_state(app)
-    failing = Sphinx(
-        str(app.srcdir),
-        str(app.confdir),
-        str(app.outdir),
-        str(app.doctreedir),
-        app.builder.name,
-        confoverrides=_base_config(),
-        freshenv=False,
-        status=StringIO(),
-        warning=StringIO(),
-        warningiserror=True,
-    )
+    failing = _new_app(app, _base_config())
     fail_generator = RecordingGenerator()
     register_variant_generator_factory(failing, lambda: fail_generator)
     failing.connect("html-page-context", record_page_context, priority=900)
