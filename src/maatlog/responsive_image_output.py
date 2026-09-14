@@ -358,6 +358,7 @@ def commit_owned_variants(
     for name, digest in wanted.items():
         if not _is_safe_basename(name) or _DIGEST_RE.fullmatch(digest) is None:
             raise _invalid_variant(f"Invalid responsive ownership entry: {name!r}", value=name)
+    _reject_symlink_output_root(output_root)
     manifest_path = output_root / MANIFEST_FILENAME
     if manifest_path.is_symlink():
         _warn_manifest_invalid(output_root, "manifest is a symbolic link")
@@ -407,6 +408,7 @@ def commit_owned_variants(
             f"Cannot create responsive image output directory: {error}",
             value=str(output_root),
         ) from error
+    _reject_symlink_output_root(output_root)
     payload = {
         "schema": MANIFEST_SCHEMA_VERSION,
         "builder": builder_name,

@@ -316,3 +316,43 @@ def test_commit_writes_sorted_manifest(tmp_path: Path) -> None:
     data = json.loads((root / ".manifest.json").read_text(encoding="utf-8"))
     assert data == {"schema": 1, "builder": "html", "files": published}
     assert list(data["files"]) == sorted(data["files"])
+
+
+def test_commit_refuses_symlink_output_root(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    with pytest.raises(MaatlogBuildError) as error:
+        commit_owned_variants(output_root=link, builder_name="html", current={"a.png": "0" * 64})
+    assert error.value.diagnostics[0].code == IMAGE_INVALID_VARIANT
+    assert not (real / ".manifest.json").exists()
+
+
+def test_commit_refuses_symlink_parent_directory(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    with pytest.raises(MaatlogBuildError) as error:
+        commit_owned_variants(output_root=link / "maatlog", builder_name="html", current={"a.png": "0" * 64})
+    assert error.value.diagnostics[0].code == IMAGE_INVALID_VARIANT
+    assert not (real / "maatlog").exists()
+
+
+def test_cleanup_does_not_delete_through_symlink_root(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    old = real / "old.png"
+    old.write_bytes(b"old")
+    digest = hashlib.sha256(b"old").hexdigest()
+    manifest = real / ".manifest.json"
+    manifest.write_text(json.dumps({"schema": 1, "builder": "html", "files": {"old.png": digest}}), encoding="utf-8")
+    manifest_bytes = manifest.read_bytes()
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    with pytest.raises(MaatlogBuildError) as error:
+        commit_owned_variants(output_root=link, builder_name="html", current={})
+    assert error.value.diagnostics[0].code == IMAGE_INVALID_VARIANT
+    assert old.read_bytes() == b"old"
+    assert manifest.read_bytes() == manifest_bytes
