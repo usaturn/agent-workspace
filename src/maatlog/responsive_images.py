@@ -9,25 +9,36 @@ tasks, when probing or generating variants).
 
 from __future__ import annotations
 
+import hashlib
 import warnings
 from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
+from ._responsive_image_cache import get_or_create
+from ._responsive_image_pixels import _encode_variant, _inspect_variant, prepare_pixels
 from .errors import Diagnostic
 from .image_contracts import (
     DEFAULT_ENCODER_PROFILE,
     IMAGE_BACKEND_MISSING,
+    IMAGE_CACHE_UNWRITABLE,
     IMAGE_CODEC_MISSING,
     IMAGE_DECODE_FAILED,
+    IMAGE_ENCODE_FAILED,
     IMAGE_TOO_LARGE,
     SNIFF_HEADER_BYTES,
     BackendInfo,
     EncoderProfile,
+    GeneratedVariant,
     ImageFormat,
     ImageProcessingError,
     SourceImageProbe,
+    VariantRequest,
+    compute_variant_key,
+    scaled_height,
     sniff_image_format,
+    variant_cache_relpath,
+    variant_public_basename,
 )
 
 if TYPE_CHECKING:
@@ -121,6 +132,72 @@ def _probe_failure_error(exc: Exception, source: str | None) -> ImageProcessingE
     if isinstance(exc, (Image.DecompressionBombError, Image.DecompressionBombWarning, MemoryError)):
         return _too_large_error(source)
     return _decode_failed_error(source)
+
+
+def _encode_failed_error(source: str | None) -> ImageProcessingError:
+    return ImageProcessingError(
+        Diagnostic(
+            code=IMAGE_ENCODE_FAILED,
+            message="Image variant cannot be encoded",
+            source=source,
+            field="image",
+            expected="Use an intact source file in a supported format",
+        )
+    )
+
+
+def _cache_unwritable_error(target: Path) -> ImageProcessingError:
+    return ImageProcessingError(
+        Diagnostic(
+            code=IMAGE_CACHE_UNWRITABLE,
+            message="Responsive image variant cache is not writable",
+            field="maatlog_responsive_images",
+            value=str(target),
+            expected="Make the cache directory writable and rebuild",
+        )
+    )
+
+
+def _require_int_range(field: str, value: int, low: int, high: int) -> None:
+    """Reject non-int (including bool) and out-of-range encoder values outright; never clamp."""
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError(f"encoder {field} must be an int in {low}..{high}, got {value!r}")
+
+
+def _require_non_empty_str(field: str, value: object) -> None:
+    """Accept only a non-empty ``str``; anything else is a caller bug, not a default."""
+
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"encoder {field} must be a non-empty string, got {value!r}")
+
+
+def _require_bool(field: str, value: bool) -> None:
+    """Accept only real bools: ``0``/``1`` on a bool field is a caller bug, not ``False``/``True``."""
+    if type(value) is not bool:
+        raise ValueError(f"encoder {field} must be a bool, got {value!r}")
+
+
+def _validate_encoder_profile(encoder: EncoderProfile) -> None:
+    """Reject encoder settings Pillow cannot honour, before any cache write.
+
+    Every range mirrors the encoder contract: JPEG quality 0..100,
+    subsampling 0/1/2, PNG compress level 0..9, WebP quality/alpha 0..100 and
+    method 0..6. Bools are allowed only on bool fields; ``profile_id`` must be
+    a non-empty string. Values are never silently clamped.
+    """
+    _require_non_empty_str("profile_id", encoder.profile_id)
+    if encoder.resample != "lanczos":
+        raise ValueError(f"unsupported resample {encoder.resample!r}")
+    _require_int_range("jpeg_quality", encoder.jpeg_quality, 0, 100)
+    _require_bool("jpeg_progressive", encoder.jpeg_progressive)
+    _require_bool("jpeg_optimize", encoder.jpeg_optimize)
+    _require_int_range("jpeg_subsampling", encoder.jpeg_subsampling, 0, 2)
+    _require_bool("png_optimize", encoder.png_optimize)
+    _require_int_range("png_compress_level", encoder.png_compress_level, 0, 9)
+    _require_int_range("webp_quality", encoder.webp_quality, 0, 100)
+    _require_int_range("webp_method", encoder.webp_method, 0, 6)
+    _require_int_range("webp_alpha_quality", encoder.webp_alpha_quality, 0, 100)
+    _require_bool("webp_exact", encoder.webp_exact)
 
 
 def _with_source(exc: ImageProcessingError, source_path: Path) -> ImageProcessingError:
@@ -351,3 +428,124 @@ class PillowImageVariantGenerator:
             if isinstance(exc, ImageProcessingError):
                 raise
             raise _probe_failure_error(exc, str(source_path)) from exc
+
+    def generate(self, request: VariantRequest) -> GeneratedVariant:
+        """Return the variant for *request*, reusing the cache when it is intact.
+
+        The source bytes are read once; their SHA-256 must match
+        ``request.identity`` before any cache hit is considered, and a miss
+        decodes and re-probes from that same snapshot, comparing
+        format, dimensions, animation and alpha against the request. The source
+        is never re-opened mid-generation. A warm hit skips encoding but still
+        verifies the source hash.
+
+        ``ValueError`` means the request itself is unusable (bad width, bad
+        probe dimensions, a multi-frame source, or an unencodable encoder
+        profile) and is raised before any cache write. Inside the cache,
+        ``ValueError`` and errno-less ``OSError`` from encoding or verification
+        map to ``IMAGE_ENCODE_FAILED``, errno-bearing file I/O to
+        ``IMAGE_CACHE_UNWRITABLE``, and source decode, snapshot and identity
+        mismatches to ``IMAGE_DECODE_FAILED``.
+        """
+        probe = request.probe
+        if type(probe.width) is not int or type(probe.height) is not int or probe.width < 1 or probe.height < 1:
+            raise ValueError(f"probe dimensions must be positive ints, got {(probe.width, probe.height)!r}")
+        if probe.is_multi_frame:
+            raise ValueError("multi-frame sources are published as-is; refusing to generate a variant")
+        width = request.width
+        if type(width) is not int or width < 1 or width > probe.width:
+            raise ValueError(f"request width must be an int in 1..{probe.width}, got {width!r}")
+        _validate_encoder_profile(self.encoder)
+        try:
+            source_bytes = request.source_path.read_bytes()
+        except OSError as exc:
+            raise _decode_failed_error(str(request.source_path)) from exc
+        if hashlib.sha256(source_bytes).hexdigest() != request.identity.content_hash:
+            raise _decode_failed_error(str(request.source_path))
+        image_format = probe.image_format
+        backend = self.describe_backend()
+        key = compute_variant_key(
+            identity=request.identity,
+            width=width,
+            image_format=image_format,
+            encoder=self.encoder,
+            backend=backend,
+        )
+        target = request.cache_root / variant_cache_relpath(key, image_format)
+        height = scaled_height(natural_width=probe.width, natural_height=probe.height, target_width=width)
+        source_path = str(request.source_path)
+
+        def _write(image_temp: Path) -> None:
+            from PIL import Image, ImageOps
+
+            try:
+                with Image.open(BytesIO(source_bytes)) as snapshot:
+                    fresh = _probe_open_image(snapshot, image_format, source_bytes)
+                    if (
+                        fresh.image_format != image_format
+                        or fresh.width != probe.width
+                        or fresh.height != probe.height
+                        or fresh.is_multi_frame
+                        or fresh.has_alpha != probe.has_alpha
+                    ):
+                        raise _decode_failed_error(source_path)
+                    transposed = ImageOps.exif_transpose(snapshot)
+                    try:
+                        prepared, _ = prepare_pixels(transposed)
+                    except RuntimeError:
+                        pass  # missing littlecms2 surfaces in the encode phase below
+                    else:
+                        prepared.close()
+                    finally:
+                        if transposed is not snapshot:
+                            transposed.close()
+            except ImageProcessingError:
+                raise
+            except OSError as exc:
+                if exc.errno is not None:
+                    raise
+                raise _decode_failed_error(source_path) from exc
+            except ValueError as exc:
+                raise _decode_failed_error(source_path) from exc
+            try:
+                _encode_variant(source_bytes, request, self.encoder, image_temp)
+            except ImageProcessingError:
+                raise
+            except (ValueError, RuntimeError) as exc:
+                raise _encode_failed_error(source_path) from exc
+            except OSError as exc:
+                if exc.errno is not None:
+                    raise
+                raise _encode_failed_error(source_path) from exc
+
+        def _inspect(path: Path) -> tuple[int, int]:
+            return _inspect_variant(path, image_format=image_format)
+
+        try:
+            byte_size = get_or_create(
+                target=target,
+                key=key,
+                width=width,
+                height=height,
+                image_format=image_format,
+                write=_write,
+                inspect=_inspect,
+            )
+        except ImageProcessingError:
+            raise
+        except ValueError as exc:
+            raise _encode_failed_error(source_path) from exc
+        except OSError as exc:
+            if exc.errno is None:
+                raise _encode_failed_error(source_path) from exc
+            raise _cache_unwritable_error(target) from exc
+        return GeneratedVariant(
+            width=width,
+            height=height,
+            image_format=image_format,
+            cache_path=target,
+            public_basename=variant_public_basename(
+                identity=request.identity, key=key, width=width, image_format=image_format
+            ),
+            byte_size=byte_size,
+        )
