@@ -232,9 +232,28 @@ def assert_review_contract(content: str) -> None:
     assert 'MAIN_ROOT="$(pwd)"' not in content
 
 
+def assert_no_project_test_execution_contract(content: str) -> None:
+    # Reviewers read existing tests to understand coverage, but must not
+    # run pytest / verify.sh / npm test (or a narrowed subset) as
+    # verification. helper verify is destination fingerprinting, not a
+    # project test runner.
+    assert "プロジェクトのテストを実行しない" in content
+    assert "pytest" in content
+    assert "./scripts/ci/verify.sh" in content
+    assert "helper の `verify`" in content
+    assert "ファイル読解・テスト実行" not in content
+    assert "プロジェクトのテストコマンド" not in content
+    assert "必要な実行検証ができなかった" not in content
+
+
 @pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
 def test_pr_review_skills_define_review_update_contract(skill: Path) -> None:
     assert_review_contract(read(skill))
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_pr_review_skills_forbid_project_test_execution(skill: Path) -> None:
+    assert_no_project_test_execution_contract(read(skill))
 
 
 def assert_cleanup_contract(content: str) -> None:
