@@ -6,24 +6,35 @@ bytes are never decoded, and geometry always comes from the declared probe.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import sys
+import tempfile
 from collections.abc import Mapping, Sequence
 from io import StringIO
 from pathlib import Path
 from typing import Any, cast
 
-from fixtures.responsive_image_fixtures import FakeVariantGenerator, make_test_png
+from fixtures.responsive_image_fixtures import FAKE_BACKEND, FakeVariantGenerator, make_test_png
 from sphinx.application import Sphinx
 
 from maatlog.image_contracts import (
+    DEFAULT_ENCODER_PROFILE,
+    BackendInfo,
     GeneratedVariant,
     ImageFormat,
     ImageVariantGenerator,
+    SourceImageIdentity,
     SourceImageProbe,
     VariantRequest,
+    compute_variant_key,
     register_variant_generator_factory,
+    scaled_height,
+    variant_cache_relpath,
+    variant_public_basename,
 )
+from maatlog.responsive_image_output import commit_owned_variants, publish_variants
 
 PROBE = SourceImageProbe(
     image_format=ImageFormat.PNG,
@@ -197,3 +208,164 @@ def record_page_context(
     output_path = Path(app.outdir) / "_responsive_test" / f"{pagename}.json"
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def parallel_files() -> dict[str, str | bytes]:
+    """Parallel-build fixture: T1 ``FILES`` plus eight extra posts (test-only).
+
+    Every extra post references the same hero/top sources with a unique slug
+    and date, so the Sphinx writer-parallel branch has enough pages to fan out
+    to workers while the manifest stays at two sources.
+    """
+    files = dict(FILES)
+    for index in range(8):
+        title = f"Parallel {index}"
+        files[f"posts/parallel-{index}.rst"] = (
+            ":maatlog-post: true\n"
+            f":maatlog-slug: parallel-{index}\n"
+            f":maatlog-published-at: 2026-07-{index + 2:02d}T00:00:00Z\n"
+            ":maatlog-image: ../img/hero.png\n\n"
+            f"{title}\n{'=' * len(title)}\n\n"
+            ".. maatlog:maattop:: ../img/top.png\n\nBody.\n"
+        )
+    return files
+
+
+class AtomicTestGenerator:
+    """Process-safe variant double for the shared-cache test (test-only).
+
+    Uses lane A's key function and the shared fake's deterministic payload, but
+    every cache miss writes through a unique temporary file and an atomic
+    replace, so two OS processes racing on one cache root never observe a
+    partial file. An intact cache file is reused without rewriting. The cache
+    root is never deleted, and the process id appears only in logs, never in
+    payloads or names.
+
+    This double is evidence of lane C's copy/cache coordination, not a
+    replacement for lane B's parallel-encoding tests.
+    """
+
+    def __init__(
+        self, probes: Mapping[str, SourceImageProbe] | None = None, *, backend: BackendInfo | None = None
+    ) -> None:
+        self._probes = dict(probes) if probes is not None else {"hero.png": PROBE, "top.png": PROBE}
+        self._backend = backend if backend is not None else FAKE_BACKEND
+
+    def describe_backend(self) -> BackendInfo:
+        return self._backend
+
+    def probe(self, source_path: Path, *, image_format: ImageFormat) -> SourceImageProbe:
+        del image_format
+        return self._probes[source_path.name]
+
+    def generate(self, request: VariantRequest) -> GeneratedVariant:
+        if request.width > request.probe.width:
+            raise ValueError("refusing to upscale a responsive image variant")
+        key = compute_variant_key(
+            identity=request.identity,
+            width=request.width,
+            image_format=request.probe.image_format,
+            encoder=DEFAULT_ENCODER_PROFILE,
+            backend=self._backend,
+        )
+        cache_path = request.cache_root / variant_cache_relpath(key, request.probe.image_format)
+        payload = hashlib.sha256(f"{key}:{request.width}".encode("ascii")).digest() * 4
+        if not cache_path.is_file() or cache_path.read_bytes() != payload:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=cache_path.parent, delete=False) as stream:
+                    temporary = Path(stream.name)
+                    stream.write(payload)
+                os.replace(temporary, cache_path)
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+        return GeneratedVariant(
+            width=request.width,
+            height=scaled_height(
+                natural_width=request.probe.width,
+                natural_height=request.probe.height,
+                target_width=request.width,
+            ),
+            image_format=request.probe.image_format,
+            cache_path=cache_path,
+            public_basename=variant_public_basename(
+                identity=request.identity,
+                key=key,
+                width=request.width,
+                image_format=request.probe.image_format,
+            ),
+            byte_size=cache_path.stat().st_size,
+        )
+
+
+_DRIVER_WIDTHS: tuple[int, ...] = (480, 768, 960, 1200, 1600)
+
+_DRIVER_SOURCES: tuple[tuple[str, tuple[int, int, int, int]], ...] = (
+    ("img/hero.png", (32, 64, 128, 255)),
+    ("img/top.png", (16, 32, 48, 255)),
+)
+
+
+def _driver_requests(cache_root: Path) -> list[VariantRequest]:
+    """Identical variant requests for every driver process (test-only).
+
+    Both drivers use the same source bytes, relative identities, and widths,
+    so shared cache entries and published bytes must match exactly.
+    """
+    requests: list[VariantRequest] = []
+    for relpath, rgba in _DRIVER_SOURCES:
+        source_bytes = make_test_png(1600, 900, rgba=rgba)
+        identity = SourceImageIdentity(
+            source_relpath=relpath,
+            content_hash=hashlib.sha256(source_bytes).hexdigest(),
+        )
+        probe = SourceImageProbe(
+            image_format=ImageFormat.PNG,
+            width=1600,
+            height=900,
+            is_multi_frame=False,
+            has_alpha=True,
+        )
+        for width in _DRIVER_WIDTHS:
+            requests.append(
+                VariantRequest(
+                    source_path=Path(relpath),
+                    identity=identity,
+                    probe=probe,
+                    width=width,
+                    cache_root=cache_root,
+                )
+            )
+    return requests
+
+
+def run_shared_cache_driver(argv: Sequence[str]) -> int:
+    """Run one OS-process shared-cache driver (test-only).
+
+    Usage: ``python responsive_build_fixtures.py <cache_root> <output_root>
+    <builder_name>``. Generates every driver variant, publishes it to
+    *output_root* from the shared *cache_root* through the adapter publication
+    path, and records ownership under *builder_name*. Prints the process id and
+    counts to stdout for the parent test to log.
+    """
+    if len(argv) != 3:
+        print(
+            "usage: responsive_build_fixtures.py <cache_root> <output_root> <builder_name>",
+            file=sys.stderr,
+        )
+        return 2
+    cache_root = Path(argv[0])
+    output_root = Path(argv[1])
+    builder_name = argv[2]
+    generator = AtomicTestGenerator()
+    variants = [generator.generate(request) for request in _driver_requests(cache_root)]
+    current = publish_variants(variants, cache_root=cache_root, output_root=output_root)
+    commit_owned_variants(output_root=output_root, builder_name=builder_name, current=current)
+    print(f"shared-cache-driver pid={os.getpid()} variants={len(variants)} files={len(current)}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_shared_cache_driver(sys.argv[1:]))
