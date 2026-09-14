@@ -364,3 +364,30 @@ def test_cleanup_does_not_delete_through_symlink_root(tmp_path: Path) -> None:
     assert error.value.diagnostics[0].code == IMAGE_INVALID_VARIANT
     assert old.read_bytes() == b"old"
     assert manifest.read_bytes() == manifest_bytes
+
+
+def test_commit_with_symlinked_grandparent_and_nothing_to_do_creates_nothing(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    keep = real / "keep.png"
+    keep.write_bytes(b"keep")
+    link = tmp_path / "outlink"
+    link.symlink_to(real, target_is_directory=True)
+    output_root = link / "_images" / "maatlog"
+    commit_owned_variants(output_root=output_root, builder_name="html", current={})
+    assert keep.read_bytes() == b"keep"
+    assert sorted(child.name for child in real.iterdir()) == ["keep.png"]
+    assert not output_root.exists()
+
+
+def test_publish_rejects_symlink_grandparent_directory(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    variant = _make_variant(tmp_path, cache)
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "outlink"
+    link.symlink_to(real, target_is_directory=True)
+    with pytest.raises(MaatlogBuildError) as error:
+        publish_variants((variant,), cache_root=cache, output_root=link / "_images" / "maatlog")
+    assert error.value.diagnostics[0].code == IMAGE_INVALID_VARIANT
+    assert list(real.iterdir()) == []
