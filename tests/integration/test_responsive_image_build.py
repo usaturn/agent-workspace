@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import pickle
 from dataclasses import replace
+from io import StringIO
 from pathlib import Path
 
 import pytest
@@ -17,6 +20,8 @@ from fixtures.responsive_image_fixtures import (
     FakeVariantGenerator,
     make_test_png,
 )
+from sphinx.application import Sphinx
+from sphinx.builders import Builder as SphinxBuilder
 
 from maatlog.errors import Diagnostic, MaatlogBuildError
 from maatlog.image_contracts import (
@@ -34,7 +39,11 @@ from maatlog.image_contracts import (
     VariantRequest,
     register_variant_generator_factory,
 )
-from maatlog.responsive_image_build import prepare_responsive_images, responsive_manifest
+from maatlog.responsive_image_build import (
+    finish_responsive_images,
+    prepare_responsive_images,
+    responsive_manifest,
+)
 
 MULTIFRAME_PROBE = SourceImageProbe(
     image_format=ImageFormat.PNG,
@@ -312,3 +321,147 @@ def test_webp_source_generates_webp_variants(make_sphinx: SphinxFactory) -> None
     manifest = responsive_manifest(app.env)
     assert manifest["img/hero.webp"].image_format == ImageFormat.WEBP
     assert tuple(v.width for v in manifest["img/hero.webp"].variants) == (480, 768, 960, 1200, 1600)
+
+
+def test_publish_places_candidates_before_writer_callbacks(make_sphinx: SphinxFactory) -> None:
+    generator = RecordingGenerator()
+    app = make_sphinx(files=FILES, config={"maatlog_responsive_images": True})
+    register_variant_generator_factory(app, lambda: generator)
+    seen_write_started: list[int] = []
+    seen_page_context: list[int] = []
+
+    def on_write_started(app_inner: Sphinx, builder: SphinxBuilder) -> None:
+        assert isinstance(builder, SphinxBuilder)
+        manifest = responsive_manifest(app_inner.env)
+        assert manifest
+        for entry in manifest.values():
+            for variant in entry.variants:
+                candidate = Path(builder.outdir) / str(builder.imagedir) / "maatlog" / variant.public_basename
+                assert candidate.is_file(), variant.public_basename
+        seen_write_started.append(os.getpid())
+
+    def on_page_context(
+        app_inner: Sphinx,
+        pagename: str,
+        templatename: str,
+        context: object,
+        doctree: object,
+    ) -> None:
+        del pagename, templatename, context, doctree
+        manifest = responsive_manifest(app_inner.env)
+        for entry in manifest.values():
+            for variant in entry.variants:
+                candidate = (
+                    Path(app_inner.outdir) / str(app_inner.builder.imagedir) / "maatlog" / variant.public_basename
+                )
+                assert candidate.is_file(), variant.public_basename
+        seen_page_context.append(os.getpid())
+
+    app.connect("write-started", on_write_started, priority=450)
+    app.connect("html-page-context", on_page_context)
+    app.build()
+    assert seen_write_started == [os.getpid()]
+    assert seen_page_context
+    assert set(generator.pids) == {os.getpid()}
+    assert "img/hero.png" in app.builder.images
+    assert "img/top.png" in app.builder.images
+    assert (Path(app.outdir) / "_images" / "hero.png").is_file()
+    assert (Path(app.outdir) / "_images" / "top.png").is_file()
+    manifest = responsive_manifest(app.env)
+    output_root = Path(app.outdir) / str(app.builder.imagedir) / "maatlog"
+    expected: set[str] = set()
+    for entry in manifest.values():
+        for variant in entry.variants:
+            expected.add(variant.public_basename)
+            assert (output_root / variant.public_basename).is_file()
+    assert len(expected) == 10
+    data = json.loads((output_root / ".manifest.json").read_text(encoding="utf-8"))
+    assert data["schema"] == 1
+    assert data["builder"] == "html"
+    assert set(data["files"]) == expected
+    for name, digest in data["files"].items():
+        assert digest == hashlib.sha256((output_root / name).read_bytes()).hexdigest()
+
+
+def test_off_first_build_creates_no_output_directory(make_sphinx: SphinxFactory) -> None:
+    app = make_sphinx(files=FILES, config={"maatlog_responsive_images": False})
+    app.build()
+    assert [path for path in Path(app.outdir).rglob("maatlog")] == []
+    assert not (Path(app.doctreedir) / "maatlog_responsive_images").exists()
+
+
+def test_off_cleans_previously_owned_variants(make_sphinx: SphinxFactory) -> None:
+    generator = RecordingGenerator()
+    app = make_sphinx(files=FILES, config={"maatlog_responsive_images": True})
+    register_variant_generator_factory(app, lambda: generator)
+    app.build()
+    output_root = Path(app.outdir) / str(app.builder.imagedir) / "maatlog"
+    assert (output_root / ".manifest.json").is_file()
+    owned = {path.name for path in output_root.iterdir() if not path.name.startswith(".")}
+    assert len(owned) == 10
+    foreign = output_root / "keep.png"
+    foreign.write_bytes(b"foreign")
+    second = Sphinx(
+        str(app.srcdir),
+        str(app.confdir),
+        str(app.outdir),
+        str(app.doctreedir),
+        app.builder.name,
+        confoverrides={"maatlog_responsive_images": False},
+        freshenv=False,
+        status=StringIO(),
+        warning=StringIO(),
+        warningiserror=True,
+    )
+    second.build()
+    assert not any((output_root / name).exists() for name in owned)
+    assert foreign.read_bytes() == b"foreign"
+    assert json.loads((output_root / ".manifest.json").read_text(encoding="utf-8")) == {
+        "schema": 1,
+        "builder": "html",
+        "files": {},
+    }
+
+
+def test_non_html_build_leaves_ownership_untouched(make_sphinx: SphinxFactory, tmp_path: Path) -> None:
+    generator = RecordingGenerator()
+    app = make_sphinx(files=FILES, config={"maatlog_responsive_images": True})
+    register_variant_generator_factory(app, lambda: generator)
+    app.build()
+    output_root = Path(app.outdir) / str(app.builder.imagedir) / "maatlog"
+    owned = {path.name: path.read_bytes() for path in output_root.iterdir() if not path.name.startswith(".")}
+    assert len(owned) == 10
+    manifest_bytes = (output_root / ".manifest.json").read_bytes()
+    doctrees_text = tmp_path / "doctrees-text"
+    doctrees_text.mkdir()
+    text_app = Sphinx(
+        str(app.srcdir),
+        str(app.confdir),
+        str(app.outdir),
+        str(doctrees_text),
+        "text",
+        confoverrides={"maatlog_responsive_images": True},
+        freshenv=True,
+        status=StringIO(),
+        warning=StringIO(),
+        warningiserror=True,
+    )
+    register_variant_generator_factory(text_app, lambda: generator)
+    text_app.build()
+    assert (output_root / ".manifest.json").read_bytes() == manifest_bytes
+    for name, data in owned.items():
+        assert (output_root / name).read_bytes() == data
+
+
+def test_failed_build_keeps_old_manifest_and_files(make_sphinx: SphinxFactory) -> None:
+    generator = RecordingGenerator()
+    app = make_sphinx(files=FILES, config={"maatlog_responsive_images": True})
+    register_variant_generator_factory(app, lambda: generator)
+    app.build()
+    output_root = Path(app.outdir) / str(app.builder.imagedir) / "maatlog"
+    manifest_bytes = (output_root / ".manifest.json").read_bytes()
+    first_name = next(iter(json.loads(manifest_bytes.decode("utf-8"))["files"]))
+    variant_bytes = (output_root / first_name).read_bytes()
+    finish_responsive_images(app, RuntimeError("failed"))
+    assert (output_root / ".manifest.json").read_bytes() == manifest_bytes
+    assert (output_root / first_name).read_bytes() == variant_bytes

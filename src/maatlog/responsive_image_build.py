@@ -20,14 +20,17 @@ from typing import Final, cast
 from urllib.parse import quote
 
 from sphinx.application import Sphinx
+from sphinx.builders import Builder
 from sphinx.environment import BuildEnvironment
 
+from .builders import is_full_html_builder
 from .config import MaatlogConfig
 from .domain import MaatlogDomain
 from .errors import Diagnostic, MaatlogBuildError
 from .image_contracts import (
     IMAGE_CODEC_MISSING,
     RESPONSIVE_CACHE_DIRNAME,
+    RESPONSIVE_OUTPUT_SUBDIR,
     GeneratedVariant,
     ImageFormat,
     ImageProcessingError,
@@ -52,10 +55,13 @@ from .images import (
     validate_image_uri,
 )
 from .model import Post
+from .responsive_image_output import commit_owned_variants, publish_variants
 
 __all__ = [
     "IMAGE_SOURCE_UNREADABLE",
+    "finish_responsive_images",
     "prepare_responsive_images",
+    "publish_responsive_images",
     "register_responsive_image_build",
     "responsive_manifest",
 ]
@@ -65,6 +71,7 @@ IMAGE_SOURCE_UNREADABLE: Final = "maatlog.image.source-unreadable"
 
 _MANIFEST_ATTR: Final = "_maatlog_responsive_image_manifest"
 _PUBLICATIONS_ATTR: Final = "_maatlog_responsive_publications"
+_CURRENT_ATTR: Final = "_maatlog_responsive_current"
 
 #: Synthetic source for revalidation: stored URIs are already srcdir-relative,
 #: so resolution is anchored at the source root instead of a real document.
@@ -78,8 +85,13 @@ def register_responsive_image_build(app: Sphinx) -> None:
     Priority 600 lands after ``finalize_domain`` and the backend gate (both at
     the default 500), so the posts and maattop this step reads are final and a
     missing backend already failed the build before any page is written.
+    Publication runs on ``write-started`` at 400, before the representative
+    promotion (500) that owns the original images; ownership commit runs on
+    ``build-finished`` at 900, after page and feed ownership.
     """
     app.connect("env-updated", prepare_responsive_images, priority=600)
+    app.connect("write-started", publish_responsive_images, priority=400)
+    app.connect("build-finished", finish_responsive_images, priority=900)
 
 
 def responsive_manifest(env: BuildEnvironment) -> ResponsiveImageManifest:
@@ -91,6 +103,55 @@ def responsive_manifest(env: BuildEnvironment) -> ResponsiveImageManifest:
     if isinstance(stored, dict):
         return MappingProxyType(cast(dict[str, ResponsiveImageEntry], stored))
     return {}
+
+
+def publish_responsive_images(app: Sphinx, builder: Builder) -> None:
+    """Copy prepared variants from the cache to the output directory.
+
+    Runs on ``write-started`` at priority 400, before the existing
+    representative promotion at 500 that owns the original images. Disabled
+    and non-full-HTML builds store an empty current set and touch nothing, so
+    a first OFF build creates no output directory; a later ``finish`` step
+    still cleans previously owned files for OFF full HTML.
+    """
+    config = MaatlogConfig.from_sphinx(app.config)
+    if not responsive_images_enabled(config, builder):
+        app.__dict__[_CURRENT_ATTR] = {}
+        return
+    stored_raw = app.__dict__.get(_PUBLICATIONS_ATTR, ())
+    if isinstance(stored_raw, tuple):
+        publications = cast(tuple[GeneratedVariant, ...], stored_raw)
+    elif isinstance(stored_raw, list):
+        publications = tuple(cast(list[GeneratedVariant], stored_raw))
+    else:
+        publications = ()
+    cache_root = Path(app.doctreedir) / RESPONSIVE_CACHE_DIRNAME
+    imagedir = str(getattr(builder, "imagedir", "_images"))
+    output_root = Path(app.outdir) / imagedir / RESPONSIVE_OUTPUT_SUBDIR
+    app.__dict__[_CURRENT_ATTR] = publish_variants(publications, cache_root=cache_root, output_root=output_root)
+
+
+def finish_responsive_images(app: Sphinx, exception: Exception | None) -> None:
+    """Record ownership and remove stale variants after a successful build.
+
+    Runs on ``build-finished`` at priority 900, after page and feed ownership.
+    A failed build (``exception`` set) keeps the old manifest and old files so
+    the next build can retry. Non-full-HTML builders never touch ownership,
+    even when they share an output directory with a full HTML build.
+    """
+    if exception is not None:
+        return
+    builder = app.builder
+    if not is_full_html_builder(builder):
+        return
+    stored_raw = app.__dict__.get(_CURRENT_ATTR, {})
+    if isinstance(stored_raw, Mapping):
+        current: dict[str, str] = dict(cast(Mapping[str, str], stored_raw))
+    else:
+        current = {}
+    imagedir = str(getattr(builder, "imagedir", "_images"))
+    output_root = Path(app.outdir) / imagedir / RESPONSIVE_OUTPUT_SUBDIR
+    commit_owned_variants(output_root=output_root, builder_name=builder.name, current=current)
 
 
 def prepare_responsive_images(app: Sphinx, env: BuildEnvironment) -> list[str]:
