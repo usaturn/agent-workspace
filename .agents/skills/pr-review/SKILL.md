@@ -11,7 +11,7 @@ GitHub 上の指定された Pull Request（PR）に対して、Codex の `/revi
 
 - レビュー出力は助言として扱われる
 - プロダクトコード・テストを編集しない
-- レビュー中に `./scripts/ci/verify.sh` を実行しない。実装時に確認済みであり、レビューで再実行すると時間がかかり冗長だからである。関連する pytest、REPL、最小再現スクリプトなど、verify.sh 以外の検証は実行してよい。helper の `verify`（destination フィンガープリント確認）は `./scripts/ci/verify.sh` ではない
+- レビュー中に `./scripts/ci/verify.sh` を実行しない。実装時に確認済みであり、レビューで再実行すると時間がかかり冗長だからである。関連する pytest、REPL、最小再現スクリプトなど、verify.sh 以外の検証は実行してよい。helper の `verify`（destination フィンガープリント確認）は `./scripts/ci/verify.sh` ではない。この禁止は `CLAUDE.md` の検証プロファイル規定より優先する
 - レビュー中は `git clean`、`git checkout -f`、`git reset --hard` を実行しない。既存 worktree を再利用・初期化しない
 - 自セッションの worktree の削除は helper の `cleanup` だけが行う。`git worktree remove`、`rm -rf` などの削除コマンドを自分で組み立てない。`cleanup` が拒否した場合も手で代行しない
 - `cleanup` は保存成功（`$DESTINATION` の内容が `$DRAFT` と一致）を検証できたときだけ削除する。検証できない場合は何も削除せず停止し、`$WT` と `$DRAFT` の完全パスを報告してユーザの判断に委ねる

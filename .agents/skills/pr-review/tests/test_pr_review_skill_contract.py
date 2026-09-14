@@ -245,6 +245,7 @@ def assert_skip_verify_sh_allows_other_verification_contract(content: str) -> No
     assert "REPL" in content
     assert "最小再現スクリプト" in content
     assert "helper の `verify`" in content
+    assert "`CLAUDE.md` の検証プロファイル規定より優先する" in content
     assert "verify.sh が起動するテスト" not in content
     assert "動かして確かめることも行わない" not in content
     assert "プロジェクトのテストを実行しない" not in content
