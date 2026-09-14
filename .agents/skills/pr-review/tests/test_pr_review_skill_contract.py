@@ -393,3 +393,25 @@ def test_incomplete_reviews_preserve_pending_and_gate_approval(skill: Path) -> N
         "停止確認不能なら cleanup を省略する",
     ):
         assert rule in content
+
+
+def test_timing_separates_observation_from_runtime_measurement() -> None:
+    content = read(BUDGET_REFERENCE)
+    for required in (
+        "turn_duration",
+        "durationMs",
+        "tool_use",
+        "tool_result",
+        "モデル応答までの観測間隔",
+        "ツール実時間は不明",
+        "ターン外時間",
+        "和集合",
+        "並行した区間を総時間へ加算しない",
+        "本文",
+        "未完の末尾行",
+        "save/cleanup",
+        "最終応答",
+        "600 秒以下",
+        "2700 秒以下",
+    ):
+        assert required in content
