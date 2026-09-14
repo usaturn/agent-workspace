@@ -9,6 +9,7 @@ import pytest
 from conftest import SphinxFactory
 from fixtures.responsive_image_fixtures import sample_responsive_image_entry, sample_responsive_image_view
 from fixtures.responsive_image_html import img_attrs, render_component
+from sphinx.application import Sphinx
 
 from maatlog.image_contracts import ImageUsage
 
@@ -182,3 +183,56 @@ def test_base_policy_macros_return_plain_strings(make_sphinx: SphinxFactory) -> 
         {"usage": "post-top", "high": True},
     )
     assert priority == "high"
+
+
+HOSTILE_POLICY = """\
+{% macro image_sizes(usage, presentation='standalone', has_rail=none, featured_count=0) -%}
+123px" onload="bad{%- endmacro %}
+{% macro image_loading(usage, early=true) -%}lazy" autofocus="x{%- endmacro %}
+{% macro image_fetchpriority(usage, high=false) -%}auto" data-pwn="1{%- endmacro %}
+"""
+
+SAFE_POLICY = """\
+{% macro image_sizes(usage, presentation='standalone', has_rail=none, featured_count=0) -%}
+{{ '50vw" onload="evil'|safe }}{%- endmacro %}
+{% macro image_loading(usage, early=true) -%}eager{%- endmacro %}
+{% macro image_fetchpriority(usage, high=false) -%}auto{%- endmacro %}
+"""
+
+
+def _make_sphinx_with_policy(make_sphinx: SphinxFactory, policy_source: str) -> Sphinx:
+    return make_sphinx(
+        files={
+            "index.rst": "Index\n=====\n",
+            "_templates/maatlog/components/image-policy.html": policy_source,
+        },
+        theme="maatlog-base",
+        config={"templates_path": ["_templates"]},
+    )
+
+
+def test_hostile_policy_output_is_escaped(make_sphinx: SphinxFactory) -> None:
+    app = _make_sphinx_with_policy(make_sphinx, HOSTILE_POLICY)
+    view = sample_responsive_image_view()
+    html = render_component(app, view, fallback_src="old.png")
+    (attrs,) = img_attrs(html)
+    assert attrs["sizes"] == '123px" onload="bad'
+    assert attrs["loading"] == 'lazy" autofocus="x'
+    assert attrs["fetchpriority"] == 'auto" data-pwn="1'
+    assert "onload" not in attrs
+    assert "autofocus" not in attrs
+    assert "data-pwn" not in attrs
+    assert "&#34;" in html  # Jinja escapes double quotes as &#34;
+    assert 'onload="bad' not in html
+    assert 'autofocus="x' not in html
+    assert 'data-pwn="1' not in html
+
+
+def test_safe_policy_output_is_still_escaped(make_sphinx: SphinxFactory) -> None:
+    app = _make_sphinx_with_policy(make_sphinx, SAFE_POLICY)
+    view = sample_responsive_image_view()
+    html = render_component(app, view, fallback_src="old.png")
+    (attrs,) = img_attrs(html)
+    assert attrs["sizes"] == '50vw" onload="evil'
+    assert "onload" not in attrs
+    assert 'onload="evil' not in html
