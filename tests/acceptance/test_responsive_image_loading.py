@@ -391,102 +391,136 @@ def test_no_js_renders_images(
                 _close(page, context)
 
 
+_LAYOUT_SHIFT_SCRIPT = """window.__imageShifts = [];
+   try {
+     new PerformanceObserver((list) => {
+       for (const entry of list.getEntries()) {
+         window.__imageShifts.push(entry.toJSON());
+       }
+     }).observe({type: 'layout-shift', buffered: true});
+   } catch (e) { window.__imageShifts = 'unsupported'; }"""
+
+# The top image is grid auto-placed after the header/body/navigation, so the
+# first in-flow element below its box is the Sphinx page footer (the header
+# sits above it and the overlay/title siblings are absolutely positioned).
+_TOP_BOXES_JS = """() => {
+    const rectOf = (element) => {
+        const rect = element.getBoundingClientRect();
+        return {x: rect.x, y: rect.y, width: rect.width, height: rect.height};
+    };
+    const bySelector = (selector) => rectOf(document.querySelector(selector));
+    return {
+        wrapper: bySelector('.maatlog-post-top-image'),
+        image: bySelector('.maatlog-post-top-image-img'),
+        marker: bySelector('div.footer'),
+    };
+}"""
+
+_CARD_BOXES_JS = """() => {
+    const rectOf = (element) => {
+        const rect = element.getBoundingClientRect();
+        return {x: rect.x, y: rect.y, width: rect.width, height: rect.height};
+    };
+    const img = document.querySelector('[data-maatlog-card-variant="lead"] img');
+    return {image: rectOf(img), marker: rectOf(img.nextElementSibling)};
+}"""
+
+
+def _boxes_with_held_images(
+    page: Page,
+    base: str,
+    start_path: str,
+    *,
+    ready_selector: str,
+    decode_selector: str,
+    snapshot_js: str,
+) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]]]:
+    """Snapshot boxes with image responses held, release, and re-measure after decode."""
+    held: list[Route] = []
+    page.route(
+        "**/*",
+        lambda route, request: held.append(route) if request.resource_type == "image" else route.continue_(),
+    )
+    page.goto(base + start_path, wait_until="domcontentloaded")
+    page.wait_for_selector(ready_selector, state="attached")
+    before = cast(dict[str, dict[str, float]], page.evaluate(snapshot_js))
+    for route in held:
+        route.continue_()
+    page.wait_for_function(
+        """(selector) => {
+            const img = document.querySelector(selector);
+            return img && img.complete && img.naturalWidth > 0;
+        }""",
+        arg=decode_selector,
+        timeout=15000,
+    )
+    after = cast(dict[str, dict[str, float]], page.evaluate(snapshot_js))
+    return before, after
+
+
+def _assert_box_reserved(
+    before: dict[str, dict[str, float]], after: dict[str, dict[str, float]], *, boxes: tuple[str, ...]
+) -> None:
+    for key in boxes:
+        for dim in ("width", "height"):
+            assert abs(after[key][dim] - before[key][dim]) <= 1, (key, dim, before, after)
+    # Non-tautology guard: the marker must sit below the image box, never inside it.
+    assert before["marker"]["y"] >= before["image"]["y"] + before["image"]["height"] - 1, before
+    assert abs(after["marker"]["y"] - before["marker"]["y"]) <= 1, (before, after)
+
+
 @pytest.mark.browser
 def test_region_reservation(make_sphinx: Callable[..., Sphinx], tmp_path: Path, browser: Browser) -> None:
     """Held image responses keep the reserved box; decode moves nothing by >1px."""
     app = build_image_site(make_sphinx, builder="html", theme="maatlog-default", responsive=True)
     shifts: list[dict[str, object]] = []
+    records: list[dict[str, object]] = []
     with serve_directory(Path(str(app.outdir))) as base:
         context = browser.new_context(viewport={"width": 1280, "height": 900}, device_scale_factor=1)
         try:
             page = context.new_page()
             try:
-                page.add_init_script(
-                    """window.__imageShifts = [];
-                       try {
-                         new PerformanceObserver((list) => {
-                           for (const entry of list.getEntries()) {
-                             window.__imageShifts.push(entry.toJSON());
-                           }
-                         }).observe({type: 'layout-shift', buffered: true});
-                       } catch (e) { window.__imageShifts = 'unsupported'; }"""
+                page.add_init_script(_LAYOUT_SHIFT_SCRIPT)
+                before, after = _boxes_with_held_images(
+                    page,
+                    base,
+                    site_page("html", "post1"),
+                    ready_selector=".maatlog-post-top-image-img",
+                    decode_selector=".maatlog-post-top-image-img",
+                    snapshot_js=_TOP_BOXES_JS,
                 )
-                held: list[Route] = []
-                page.route(
-                    "**/*",
-                    lambda route, request: (
-                        held.append(route) if request.resource_type == "image" else route.continue_()
-                    ),
-                )
-                samples: list[ResponseSample] = []
-                collect_image_responses(page, samples)
-                page.goto(base + site_page("html", "post1"), wait_until="domcontentloaded")
-                page.wait_for_selector(".maatlog-post-top-image-img", state="attached")
-                before = cast(
-                    dict[str, dict[str, float]],
-                    page.evaluate(
-                        """() => {
-                            const box = (selector) => {
-                                const element = document.querySelector(selector);
-                                const rect = element.getBoundingClientRect();
-                                return {x: rect.x, y: rect.y, width: rect.width, height: rect.height};
-                            };
-                            return {
-                                wrapper: box('.maatlog-post-top-image'),
-                                image: box('.maatlog-post-top-image-img'),
-                                marker: box('.maatlog-post-top-image-overlay'),
-                            };
-                        }""",
-                    ),
-                )
-                for route in held:
-                    route.continue_()
-                page.wait_for_function(
-                    """() => {
-                        const img = document.querySelector('.maatlog-post-top-image-img');
-                        return img && img.complete && img.naturalWidth > 0;
-                    }""",
-                    timeout=15000,
-                )
-                after = cast(
-                    dict[str, dict[str, float]],
-                    page.evaluate(
-                        """() => {
-                            const box = (selector) => {
-                                const element = document.querySelector(selector);
-                                const rect = element.getBoundingClientRect();
-                                return {x: rect.x, y: rect.y, width: rect.width, height: rect.height};
-                            };
-                            return {
-                                wrapper: box('.maatlog-post-top-image'),
-                                image: box('.maatlog-post-top-image-img'),
-                                marker: box('.maatlog-post-top-image-overlay'),
-                            };
-                        }""",
-                    ),
-                )
-                for key in ("wrapper", "image"):
-                    for dim in ("width", "height"):
-                        assert abs(after[key][dim] - before[key][dim]) <= 1, (key, dim, before, after)
-                assert abs(after["marker"]["y"] - before["marker"]["y"]) <= 1, (before, after)
+                _assert_box_reserved(before, after, boxes=("wrapper", "image"))
+                records.append({"case": "post-top", "before": before, "after": after})
                 raw_shifts = page.evaluate("() => window.__imageShifts")
                 if isinstance(raw_shifts, list):
                     shifts = cast(list[dict[str, object]], raw_shifts)
             finally:
                 page.close()
+            card_page = context.new_page()
+            try:
+                before, after = _boxes_with_held_images(
+                    card_page,
+                    base,
+                    site_page("html", "home"),
+                    ready_selector='[data-maatlog-card-variant="lead"] img',
+                    decode_selector='[data-maatlog-card-variant="lead"] img',
+                    snapshot_js=_CARD_BOXES_JS,
+                )
+                _assert_box_reserved(before, after, boxes=("image",))
+                marker_tag = card_page.evaluate(
+                    """() => {
+                        const img = document.querySelector('[data-maatlog-card-variant="lead"] img');
+                        return img.nextElementSibling.tagName;
+                    }""",
+                )
+                records.append({"case": "lead-card", "marker_tag": marker_tag, "before": before, "after": after})
+            finally:
+                card_page.close()
         finally:
             context.close()
     write_observations(
         tmp_path / "responsive-image-observations.json",
-        [
-            {
-                "page": "post1",
-                "width": 1280,
-                "before": before,
-                "after": after,
-                "layout_shifts": shifts,
-            }
-        ],
+        [{"page": "post1/home", "width": 1280, "layout_shifts": shifts, "cases": records}],
     )
 
 

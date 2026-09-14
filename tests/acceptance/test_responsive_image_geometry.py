@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from acceptance.responsive_image_site import (
@@ -463,6 +463,72 @@ def test_natural_dimensions_and_crop(
                 page.close()
         finally:
             context.close()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("theme", ["maatlog-default", "maatlog-base"])
+@pytest.mark.parametrize("width", [1280, 640])
+def test_display_and_top_wrapper_ratios(
+    make_sphinx: Callable[..., Sphinx], tmp_path: Path, browser: Browser, theme: str, width: int
+) -> None:
+    """Rendered display ratios: default lead 4/3, hero 21/9, top 16/9; base keeps
+    natural; the top wrapper is 16/9 above 640px and 4/3 at or below."""
+    records: list[dict[str, object]] = []
+    app = build_image_site(make_sphinx, builder="html", theme=theme, responsive=True)
+    with serve_directory(Path(str(app.outdir))) as base:
+        context = browser.new_context(viewport={"width": width, "height": 900}, device_scale_factor=1)
+        try:
+            home = context.new_page()
+            try:
+                home.goto(base + site_page("html", "home"), wait_until="load")
+                decode_all_images(home)
+                lead_ratio = float(
+                    home.locator('[data-maatlog-card-variant="lead"] img').evaluate(
+                        "img => { const rect = img.getBoundingClientRect(); return rect.width / rect.height; }"
+                    )
+                )
+                records.append({"page": "home", "target": "lead", "ratio": lead_ratio})
+                if theme == "maatlog-default":
+                    assert abs(lead_ratio - 4 / 3) < 0.03, lead_ratio
+                else:
+                    # post10 is a landscape natural; base never crops cards.
+                    assert abs(lead_ratio - 16 / 9) < 0.03, lead_ratio
+            finally:
+                home.close()
+            post = context.new_page()
+            try:
+                post.goto(base + site_page("html", "post1"), wait_until="load")
+                decode_all_images(post)
+                ratios = cast(
+                    dict[str, float],
+                    post.evaluate(
+                        """() => {
+                            const ratioOf = (selector) => {
+                                const rect = document.querySelector(selector).getBoundingClientRect();
+                                return rect.width / rect.height;
+                            };
+                            return {
+                                hero: ratioOf('.maatlog-post-hero-image'),
+                                top_img: ratioOf('.maatlog-post-top-image-img'),
+                                top_wrapper: ratioOf('.maatlog-post-top-image'),
+                            };
+                        }""",
+                    ),
+                )
+                records.append({"page": "post1", "width": width, **ratios})
+                if theme == "maatlog-default":
+                    assert abs(ratios["hero"] - 21 / 9) < 0.03, ratios
+                else:
+                    # Landscape representative keeps its natural ratio.
+                    assert abs(ratios["hero"] - 16 / 9) < 0.03, ratios
+                expected_top = 16 / 9 if width > 640 else 4 / 3
+                assert abs(ratios["top_img"] - expected_top) < 0.03, ratios
+                assert abs(ratios["top_wrapper"] - expected_top) < 0.03, ratios
+            finally:
+                post.close()
+        finally:
+            context.close()
+    write_observations(tmp_path / "responsive-image-observations.json", records)
 
 
 def test_observations_record_shape(tmp_path: Path) -> None:
