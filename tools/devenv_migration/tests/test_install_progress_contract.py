@@ -36,6 +36,7 @@ STEP_LABELS = (
     "Installing the Codex CLI",
     "Installing Grok Build",
     "Installing the Cursor CLI",
+    "Installing the Devin CLI",
     "Installing pi",
     "Replacing npm:pi-subagents with @teelicht/pi-superagents",
     "Installing the pi extensions",
@@ -202,6 +203,7 @@ case "${url}" in
 *claude.ai*) cat "${FAKE_STUB_DIR}/claude.sh" ;;
 *x.ai*) cat "${FAKE_STUB_DIR}/grok.sh" ;;
 *cursor.com*) cat "${FAKE_STUB_DIR}/cursor.sh" ;;
+*devin.ai*) cat "${FAKE_STUB_DIR}/devin.sh" > "${output}" ;;
 *herdr.dev*) cat "${FAKE_STUB_DIR}/herdr.sh" ;;
 *)
     if [ -n "${output}" ]; then
@@ -289,6 +291,7 @@ def _run_installer(
         ("claude.sh", "claude"),
         ("grok.sh", "grok"),
         ("cursor.sh", "cursor-agent"),
+        ("devin.sh", "devin"),
         ("herdr.sh", "herdr"),
     ):
         (stub_dir / name).write_text(_stub(tool))

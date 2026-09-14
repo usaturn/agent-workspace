@@ -13,7 +13,7 @@ readonly DSH_COMMANDCODE_PROVIDER_VERSION="0.10.6"
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
 # （workspace cleanup）だけを明示的に続行させるため、スクリプト全体には set -e を
 # 付けない。
-readonly STEP_TOTAL=25
+readonly STEP_TOTAL=26
 STEP_NUMBER=0
 
 step() {
@@ -166,12 +166,24 @@ install_devin_cli() {
     # plugins install はログイン必須。bind mount でログインを永続化しても初回作成時は
     # 未ログインのことがあり、postCreate 中にログインする手段はないため、その場合は
     # 警告してスキップする。-y は install 前の確認プロンプトを自動承認する。
-    if devin auth status 2>/dev/null | grep -q '^Logged in'; then
-        devin plugins install -y obra/superpowers || return 1
-    else
-        echo "devin is not logged in; skipping 'devin plugins install obra/superpowers'." >&2
-        echo "Run 'devin auth login' once, then re-run the plugin install." >&2
-    fi
+    # auth status は未ログインでも exit 0 で "Not logged in." を返すため終了コードでは
+    # 判定できず、先頭が "Logged in" かで分岐する。実行失敗や想定外の出力は未ログインと
+    # 区別して警告する。将来 CLI 側にプロンプトが追加されても postCreate が停止しない
+    # よう、devin の各呼び出しは stdin を閉じる。
+    local auth_status
+    auth_status="$(devin auth status </dev/null 2>/dev/null || true)"
+    case "${auth_status}" in
+    [Ll]ogged\ in*)
+        devin plugins install -y obra/superpowers </dev/null || return 1
+        ;;
+    Not\ logged\ in*)
+        warn "devin is not logged in; skipping 'devin plugins install obra/superpowers'."
+        warn "Run 'devin auth login' once, then re-run the plugin install."
+        ;;
+    *)
+        warn "devin auth status returned an unexpected state; skipping 'devin plugins install obra/superpowers' (output: ${auth_status:-<empty>})."
+        ;;
+    esac
 }
 if ! install_devin_cli; then
     fail "Devin CLI installation failed."
