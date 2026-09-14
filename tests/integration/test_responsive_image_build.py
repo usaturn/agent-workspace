@@ -7,10 +7,11 @@ import pickle
 from dataclasses import replace
 from io import StringIO
 from pathlib import Path
+from urllib.parse import unquote, urljoin, urlsplit
 
 import pytest
 from conftest import SphinxFactory
-from fixtures.responsive_build_fixtures import FILES, PROBE, RecordingGenerator
+from fixtures.responsive_build_fixtures import FILES, PROBE, RecordingGenerator, record_page_context
 from fixtures.responsive_image_fixtures import (
     FAKE_BACKEND,
     GIF_BYTES,
@@ -465,3 +466,199 @@ def test_failed_build_keeps_old_manifest_and_files(make_sphinx: SphinxFactory) -
     finish_responsive_images(app, RuntimeError("failed"))
     assert (output_root / ".manifest.json").read_bytes() == manifest_bytes
     assert (output_root / first_name).read_bytes() == variant_bytes
+
+
+# --- Task 3: view projection across every consumer (test-only snapshot) ---
+
+_POST_CARD_TEST_TEMPLATE = """<article data-test-slug="{{ card.slug|e }}">
+{% if card.responsive_image %}
+<img data-test-responsive="{{ card.responsive_image.usage|e }}"
+     src="{{ card.responsive_image.src|e }}"
+     srcset="{{ card.responsive_image.srcset|e }}"
+     width="{{ card.responsive_image.width }}" height="{{ card.responsive_image.height }}">
+{% elif card.image_url %}<img src="{{ card.image_url|e }}">{% endif %}
+</article>
+"""
+
+
+def _rst_post(
+    slug: str, *, day: int, image: str | None = None, tags: str = "", authors: str = "", maattop: str | None = None
+) -> str:
+    lines = [
+        ":maatlog-post: true",
+        f":maatlog-slug: {slug}",
+        f":maatlog-published-at: 2026-07-{day:02d}T09:00:00Z",
+    ]
+    if image is not None:
+        lines.append(f":maatlog-image: {image}")
+    if tags:
+        lines.append(f":maatlog-tags: {tags}")
+    if authors:
+        lines.append(f":maatlog-authors: {authors}")
+    lines += ["", slug.capitalize(), "=" * len(slug), ""]
+    if maattop is not None:
+        lines.append(f".. maatlog:maattop:: {maattop}")
+        lines.append("")
+    lines.append("Body.")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _consumer_files() -> dict[str, str | bytes]:
+    files: dict[str, str | bytes] = {
+        "index.rst": "Home\n====\n\nWelcome.\n",
+        "p1.rst": _rst_post("p1", day=6, image="img/p1.png", tags="sphinx", authors="alice", maattop="img/top1.png"),
+        "p2.rst": _rst_post("p2", day=5, image="img/p2.png", tags="sphinx", authors="alice"),
+        "p3.md": (
+            "---\n"
+            "maatlog-post: true\n"
+            "maatlog-slug: p3\n"
+            "maatlog-published-at: 2026-07-04T09:00:00Z\n"
+            "maatlog-image: img/p3.png\n"
+            "maatlog-tags: [python]\n"
+            "maatlog-authors: [bob]\n"
+            "maatlog-top-image: img/top3.png\n"
+            "maatlog-top-image-alt: Third hero\n"
+            "---\n# P3\n\nBody.\n"
+        ),
+        "p4.rst": _rst_post("p4", day=3, image="img/p4.png", tags="python", authors="bob"),
+        "p5.rst": _rst_post("p5", day=2, image="img/p5.png", tags="sphinx", authors="bob"),
+        "p6.rst": _rst_post("p6", day=1, image=None, tags="sphinx", authors="alice"),
+        "listing.rst": "Listing\n=======\n\n.. maatlog:post-list::\n",
+        "_templates/maatlog/components/post-card.html": _POST_CARD_TEST_TEMPLATE,
+        "img/p1.png": make_test_png(1600, 900),
+        "img/p2.png": make_test_png(1600, 900),
+        "img/p3.png": make_test_png(1600, 900),
+        "img/p4.png": make_test_png(1600, 900),
+        "img/p5.png": make_test_png(1600, 900),
+        "img/top1.png": make_test_png(1600, 900),
+        "img/top3.png": make_test_png(1600, 900),
+    }
+    return files
+
+
+def _consumer_config(**overrides: object) -> dict[str, object]:
+    config: dict[str, object] = {
+        "maatlog_responsive_images": True,
+        "maatlog_home_docname": "index",
+        "maatlog_page_size": 1,
+        "maatlog_authors": {"alice": "Alice", "bob": "Bob"},
+        "maatlog_author_profiles": {"alice": {"featured_posts": ["p1"]}},
+        "templates_path": ["_templates"],
+    }
+    config.update(overrides)
+    return config
+
+
+def _consumer_generator() -> FakeVariantGenerator:
+    probes = {name: PROBE for name in ("p1.png", "p2.png", "p3.png", "p4.png", "p5.png", "top1.png", "top3.png")}
+    return CustomRecordingGenerator(probes)
+
+
+def _load_snapshot(app: Sphinx, pagename: str) -> dict[str, object]:
+    path = Path(app.outdir) / "_responsive_test" / f"{pagename}.json"
+    assert path.is_file(), f"missing snapshot for {pagename}"
+    return json.loads(path.read_text(encoding="utf-8"))  # type: ignore[no-any-return]
+
+
+def _assert_reaches_file(app: Sphinx, pagename: str, url: str | None) -> None:
+    assert url, f"empty url on {pagename}"
+    target_uri = app.builder.get_target_uri(pagename)
+    joined = urljoin("https://example.test/" + target_uri, url)
+    relative = unquote(urlsplit(joined).path.lstrip("/"))
+    assert (Path(app.outdir) / relative).is_file(), f"{url} from {pagename} reaches no file"
+
+
+def _assert_entry_reaches(app: Sphinx, pagename: str, entry: dict[str, object] | None, *, usage: str) -> None:
+    assert isinstance(entry, dict), f"missing responsive entry on {pagename}"
+    assert entry["usage"] == usage
+    candidates = entry["candidates"]
+    assert isinstance(candidates, list) and candidates
+    assert entry["src"] == candidates[-1]["url"]
+    expected_srcset = ", ".join(f"{item['url']} {item['width']}w" for item in candidates)
+    assert entry["srcset"] == expected_srcset
+    assert entry["width"] == 1600
+    for item in candidates:
+        _assert_reaches_file(app, pagename, item["url"])
+
+
+def _build_consumers(make_sphinx: SphinxFactory, **overrides: object) -> Sphinx:
+    app = make_sphinx(files=_consumer_files(), config=_consumer_config(**overrides))
+    register_variant_generator_factory(app, _consumer_generator)
+    app.connect("html-page-context", record_page_context, priority=900)
+    app.build()
+    return app
+
+
+def test_responsive_views_cover_every_consumer(make_sphinx: SphinxFactory) -> None:
+    app = _build_consumers(make_sphinx)
+
+    # Home: featured 3 + latest 1 with retargeted usages.
+    home = _load_snapshot(app, "index")
+    assert [card["slug"] for card in home["featured"]] == ["p1", "p2", "p3"]  # type: ignore[union-attr]
+    assert [card["slug"] for card in home["latest"]] == ["p4"]  # type: ignore[union-attr]
+    assert [card["slug"] for card in home["posts"]] == ["p1", "p2", "p3", "p4"]  # type: ignore[union-attr]
+    for card, usage in zip(home["featured"], ("home-lead", "home-secondary", "home-secondary"), strict=True):  # type: ignore[union-attr]
+        _assert_entry_reaches(app, "index", card["responsive_image"], usage=usage)  # type: ignore[arg-type]
+        _assert_reaches_file(app, "index", card["image_url"])  # type: ignore[arg-type]
+    for card in home["latest"]:  # type: ignore[union-attr]
+        _assert_entry_reaches(app, "index", card["responsive_image"], usage="home-latest")  # type: ignore[arg-type]
+
+    # Archive root pagination and tag/author/month archives use archive-card.
+    for pagename in ("blog", "blog/page/2", "blog/tag/sphinx", "blog/author/alice", "blog/month/2026-07"):
+        snapshot = _load_snapshot(app, pagename)
+        assert snapshot["posts"], f"no cards on {pagename}"  # type: ignore[union-attr]
+        for card in snapshot["posts"]:  # type: ignore[union-attr]
+            if card["responsive_image"] is None:
+                assert card["image_url"] is None
+                continue
+            _assert_entry_reaches(app, pagename, card["responsive_image"], usage="archive-card")  # type: ignore[arg-type]
+            _assert_reaches_file(app, pagename, card["image_url"])  # type: ignore[arg-type]
+
+    # Post page: representative + top image with distinct usages.
+    p1 = _load_snapshot(app, "p1")
+    assert p1["post"] is not None
+    _assert_entry_reaches(app, "p1", p1["post"]["responsive_image"], usage="post-representative")  # type: ignore[union-attr,index]
+    _assert_entry_reaches(app, "p1", p1["post"]["responsive_top_image"], usage="post-top")  # type: ignore[union-attr,index]
+    _assert_reaches_file(app, "p1", p1["post"]["image_url"])  # type: ignore[union-attr,index]
+    _assert_reaches_file(app, "p1", p1["post"]["top_image_url"])  # type: ignore[union-attr,index]
+    assert p1["post"]["image_url"] != p1["post"]["responsive_image"]["src"]  # type: ignore[union-attr,index]
+
+    # MyST front matter post carries both projections as well.
+    p3 = _load_snapshot(app, "p3")
+    _assert_entry_reaches(app, "p3", p3["post"]["responsive_image"], usage="post-representative")  # type: ignore[union-attr,index]
+    _assert_entry_reaches(app, "p3", p3["post"]["responsive_top_image"], usage="post-top")  # type: ignore[union-attr,index]
+
+    # No-image post projects no responsive views but keeps the page.
+    p6 = _load_snapshot(app, "p6")
+    assert p6["post"] is not None
+    assert p6["post"]["responsive_image"] is None  # type: ignore[union-attr,index]
+    assert p6["post"]["responsive_top_image"] is None  # type: ignore[union-attr,index]
+    assert p6["post"]["image_url"] is None  # type: ignore[union-attr,index]
+
+    # Neighbours of the middle post reuse archive-card.
+    neighbours = p3["navigation"]  # type: ignore[union-attr]
+    assert neighbours["newer_post"]["slug"] == "p2"
+    assert neighbours["older_post"]["slug"] == "p4"
+    _assert_entry_reaches(app, "p3", neighbours["newer_post"]["responsive_image"], usage="archive-card")
+    _assert_entry_reaches(app, "p3", neighbours["older_post"]["responsive_image"], usage="archive-card")
+
+    # Profile featured cards reuse archive-card.
+    profile_page = _load_snapshot(app, "blog/author/alice")
+    assert profile_page["profile"] is not None
+    featured = profile_page["profile"]["featured"]  # type: ignore[union-attr,index]
+    assert [card["slug"] for card in featured] == ["p1"]
+    _assert_entry_reaches(app, "blog/author/alice", featured[0]["responsive_image"], usage="archive-card")
+
+    # Post-list component renders the responsive mapping through the test template.
+    listing_html = (Path(app.outdir) / "listing.html").read_text(encoding="utf-8")
+    assert 'data-test-responsive="archive-card"' in listing_html
+    assert "data-test-slug=\"p1\"" in listing_html
+
+
+def test_responsive_home_keeps_explicit_featured_order(make_sphinx: SphinxFactory) -> None:
+    app = _build_consumers(make_sphinx, maatlog_featured_posts=["p5", "p4"])
+    home = _load_snapshot(app, "index")
+    assert [card["slug"] for card in home["featured"]] == ["p5", "p4", "p1"]  # type: ignore[union-attr]
+    for card, usage in zip(home["featured"], ("home-lead", "home-secondary", "home-secondary"), strict=True):  # type: ignore[union-attr]
+        _assert_entry_reaches(app, "index", card["responsive_image"], usage=usage)  # type: ignore[arg-type]

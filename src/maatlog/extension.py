@@ -53,7 +53,7 @@ from .html_metadata import (
     prepare_body_fragment_store,
     resolved_baseurl,
 )
-from .image_contracts import register_responsive_images
+from .image_contracts import ImageUsage, register_responsive_images
 from .metadata import capture_source, cleanup_sources, collect_maattop_from_myst, collect_post
 from .model import Post
 from .navigation import PostTaxonomyLinker, neighbors, post_taxonomy_linker, taxonomy_navigation
@@ -93,6 +93,7 @@ from .views import (
     post_card_view,
     register_representative_images,
     relative_page_url_for,
+    responsive_image_for,
     theme_can_resolve_template,
 )
 
@@ -397,6 +398,15 @@ def inject_maatlog_page_context(
         top_image_alt=top_image_alt,
         author_summaries=_author_summaries(
             app, from_docname=pagename, config=config, linker=linker, author_ids=post.authors
+        ),
+        responsive_image=responsive_image_for(
+            app.builder, pagename, post.image_uri, usage=ImageUsage.POST_REPRESENTATIVE
+        ),
+        responsive_top_image=responsive_image_for(
+            app.builder,
+            pagename,
+            maattop_data["uri"] if maattop_data else None,
+            usage=ImageUsage.POST_TOP,
         ),
     )
     context["maatlog"] = _as_page_template_mapping(app, pagename, maatlog_context)
@@ -882,6 +892,9 @@ def _neighbor_card(
         page_url=relative_page_url_for(app.builder, from_docname, post.docname),
         image_url=image_url_for(app.builder, from_docname, post.image_uri),
         taxonomies=linker.for_post(post) if linker is not None else None,
+        responsive_image=responsive_image_for(
+            app.builder, from_docname, post.image_uri, usage=ImageUsage.ARCHIVE_CARD
+        ),
     )
 
 

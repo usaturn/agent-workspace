@@ -6,8 +6,10 @@ bytes are never decoded, and geometry always comes from the declared probe.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
+from typing import Any
 
 from fixtures.responsive_image_fixtures import FakeVariantGenerator, make_test_png
 
@@ -47,3 +49,86 @@ FILES: dict[str, str | bytes] = {
     "img/hero.png": make_test_png(1600, 900),
     "img/top.png": make_test_png(1600, 900),
 }
+def _responsive_entry_json(entry: Any) -> dict[str, Any] | None:
+    """JSON-safe projection of one responsive entry mapping (test-only)."""
+    if not isinstance(entry, dict):
+        return None
+    candidates = entry.get("candidates")
+    safe_candidates = []
+    if isinstance(candidates, (list, tuple)):
+        for candidate in candidates:
+            if isinstance(candidate, dict):
+                safe_candidates.append({"url": candidate.get("url"), "width": candidate.get("width")})
+    usage = entry.get("usage")
+    return {
+        "src": entry.get("src"),
+        "srcset": entry.get("srcset"),
+        "width": entry.get("width"),
+        "height": entry.get("height"),
+        "usage": str(usage) if usage is not None else None,
+        "candidates": safe_candidates,
+    }
+
+
+def _card_json(card: Any) -> dict[str, Any] | None:
+    if not isinstance(card, dict):
+        return None
+    return {
+        "slug": card.get("slug"),
+        "image_url": card.get("image_url"),
+        "responsive_image": _responsive_entry_json(card.get("responsive_image")),
+    }
+
+
+def _cards_json(cards: Any) -> list[dict[str, Any]]:
+    if not isinstance(cards, (list, tuple)):
+        return []
+    return [item for item in (_card_json(card) for card in cards) if item is not None]
+
+
+def record_page_context(app: Any, pagename: str, templatename: str, context: Any, doctree: Any) -> None:
+    """Persist image-related ``maatlog`` fields for one page (test-only).
+
+    Connected at ``html-page-context`` priority 900. Each worker writes only
+    its own pagename file under ``<outdir>/_responsive_test/``; nothing is
+    appended to a shared list, so parallel workers never contend.
+    """
+    del templatename, doctree
+    if not isinstance(context, dict):
+        return
+    maatlog = context.get("maatlog")
+    if not isinstance(maatlog, dict):
+        return
+    post = maatlog.get("post")
+    post_json: dict[str, Any] | None = None
+    if isinstance(post, dict):
+        post_json = {
+            "slug": post.get("slug"),
+            "image_url": post.get("image_url"),
+            "top_image_url": post.get("top_image_url"),
+            "responsive_image": _responsive_entry_json(post.get("responsive_image")),
+            "responsive_top_image": _responsive_entry_json(post.get("responsive_top_image")),
+        }
+    navigation = maatlog.get("navigation")
+    navigation_json: dict[str, Any] = {"newer_post": None, "older_post": None}
+    if isinstance(navigation, dict):
+        navigation_json = {
+            "newer_post": _card_json(navigation.get("newer_post")),
+            "older_post": _card_json(navigation.get("older_post")),
+        }
+    profile = maatlog.get("profile")
+    profile_json: dict[str, Any] | None = None
+    if isinstance(profile, dict):
+        profile_json = {"featured": _cards_json(profile.get("featured"))}
+    payload = {
+        "pagename": pagename,
+        "post": post_json,
+        "posts": _cards_json(maatlog.get("posts")),
+        "featured": _cards_json(maatlog.get("featured")),
+        "latest": _cards_json(maatlog.get("latest")),
+        "navigation": navigation_json,
+        "profile": profile_json,
+    }
+    output_path = Path(app.outdir) / "_responsive_test" / f"{pagename}.json"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
