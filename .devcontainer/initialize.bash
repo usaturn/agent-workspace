@@ -10,7 +10,10 @@ mkdir -p \
   "${HOME}/.pi" \
   "${HOME}/.dsh" \
   "${HOME}/.cursor" \
-  "${HOME}/.config/gcloud"
+  "${HOME}/.config/gcloud" \
+  "${HOME}/.local/share/devin" \
+  "${HOME}/.config/devin" \
+  "${HOME}/.local/share/cursor-agent"
 
 # Create required files
 touch \
