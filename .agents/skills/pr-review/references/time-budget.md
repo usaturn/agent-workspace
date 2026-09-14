@@ -77,14 +77,14 @@ RESEARCH_DEADLINE_EPOCH=$((REVIEW_DEADLINE_EPOCH - REVIEW_FINALIZE_SECONDS))
 
 - 「指摘なし」は検証済み範囲に限る。読めていない範囲があるのに全体を問題なしとしない。
 - 未検証候補は active の Severity 件数に入れない。時間が足りないだけの候補を既存の【確認推奨】指摘へ自動昇格させない。既存の根拠を満たす【確認推奨】と【要設計判断】の扱いは維持する。
-- 更新時に前回 active 指摘を再検証できなかった場合、`Unverified candidates` 内の `Pending previous findings` に過去 ID、タイトル、元 Severity、検出時 HEAD、前回の内容と根拠、今回未確認の理由を保存する。未再検証の指摘を Resolved にしない。次回更新ではこの節も再検証対象に読み込み、解消確認時だけ Resolved に移し、継続が確認できたら同じ ID で active に戻す。新規 ID は active / pending / resolved 全体を見て衝突を避ける。Review history と既存 Resolved は従来どおり保持する。
+- 更新時に前回 active 指摘を再検証できなかった場合、`Pending previous findings` に過去 ID、タイトル、元 Severity、検出時 HEAD、前回の内容と根拠、今回未確認の理由を保存する。未再検証の指摘を Resolved にしない。次回更新ではこの節も再検証対象に読み込み、解消確認時だけ Resolved に移し、継続が確認できたら同じ ID で active に戻す。新規 ID は active / pending / resolved 全体を見て衝突を避ける。Review history と既存 Resolved は従来どおり保持する。
 
 各節の必須情報と空欄・省略可能条件は次のとおり。
 
-- `Review coverage` は読んだ範囲、読めなかった範囲、実行検証、未実施の検証、委譲状態と省略・中断理由を持つ。読めなかった範囲がなければ「なし」と書く。省略しない。
+- `Review coverage` は読んだ範囲、読めなかった範囲、実行検証、未実施の検証、委譲状態と省略・中断理由を持つ。読めなかった範囲・未実施の検証がなければそれぞれ「なし」と書く。省略しない。
 - `Unverified candidates` は位置、具体的な疑い、確認済み根拠、不足根拠、次の確認方法を持つ。なければ「なし」と書く。省略しない。
 - `Pending previous findings` は過去 ID、タイトル、元 Severity、検出時 HEAD、前回内容と根拠、今回未確認の理由を持つ。該当なしなら省略可。
-- `Review timing` は開始 UTC、全体予算、調査期限、draft 時点経過、phase 内訳、委譲時刻・状態、超過理由を持つ。省略しない。save/cleanup は本文確定後のため、その実測と全体時間は最終応答で報告する。
+- `Review timing` は開始 UTC、全体予算、調査期限、draft 時点経過、phase 内訳、委譲時刻・状態、超過理由を持つ。委譲しなければ委譲時刻・状態は「委譲なし」、超過がなければ超過理由は「超過なし」と書く。省略しない。save/cleanup は本文確定後のため、その実測と全体時間は最終応答で報告する。
 
 Merge recommendation の判定順は次に固定する。
 
