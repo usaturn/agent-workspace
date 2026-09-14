@@ -232,9 +232,36 @@ def assert_review_contract(content: str) -> None:
     assert 'MAIN_ROOT="$(pwd)"' not in content
 
 
+def assert_skip_verify_sh_allows_other_verification_contract(content: str) -> None:
+    # Review skips ./scripts/ci/verify.sh because implementation already
+    # ran it and repeating it is too slow. Related pytest, REPL, and
+    # minimal repro scripts remain allowed. helper verify is destination
+    # fingerprinting, not the CI runner.
+    assert "レビュー中に `./scripts/ci/verify.sh` を実行しない" in content
+    assert "実装時に確認" in content
+    assert "冗長" in content
+    assert "3. **実行検証**" in content
+    assert "関連する pytest" in content
+    assert "REPL" in content
+    assert "最小再現スクリプト" in content
+    assert "helper の `verify`" in content
+    assert "`CLAUDE.md` の検証プロファイル規定より優先する" in content
+    assert "verify.sh が起動するテスト" not in content
+    assert "動かして確かめることも行わない" not in content
+    assert "プロジェクトのテストを実行しない" not in content
+    assert "プロジェクトのテストコマンド" not in content
+    assert "既存テストファイルは読むが実行しない" not in content
+    assert "npm test" not in content
+
+
 @pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
 def test_pr_review_skills_define_review_update_contract(skill: Path) -> None:
     assert_review_contract(read(skill))
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_pr_review_skills_skip_verify_sh_and_allow_other_verification(skill: Path) -> None:
+    assert_skip_verify_sh_allows_other_verification_contract(read(skill))
 
 
 def assert_cleanup_contract(content: str) -> None:
