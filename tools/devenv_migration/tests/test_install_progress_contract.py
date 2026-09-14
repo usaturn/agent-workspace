@@ -22,11 +22,14 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 DEVCONTAINER_DIR = Path(__file__).resolve().parents[3] / ".devcontainer"
 INSTALL_SCRIPT = DEVCONTAINER_DIR / "install_beforehand.bash"
 
 # 進捗ログの契約。順序も含めて固定する。
 STEP_LABELS = (
+    "Ensuring user-writable directories under ~",
     "Placing ~/.tmux.conf",
     "Rewriting the apt sources to HTTPS and updating the package index",
     "Installing the base packages",
@@ -136,6 +139,12 @@ DUMP_CONFIG_DISABLED = """\
 
 SUDO = """\
 #!/bin/bash
+printf 'sudo %s\\n' "$*" >> "${FAKE_CALLS}"
+if [ "${1:-}" = "chown" ] && [ -n "${FAKE_SUDO_FIX_CHOWN:-}" ]; then
+    # 実権限の代わりに、chown 成功がもたらす「書き込み可能」状態を再現する。
+    chmod 0755 "${3:-}"
+    exit 0
+fi
 exec "$@"
 """
 
@@ -261,13 +270,14 @@ def _run_installer(
     *,
     npm_fail_on: str | None = None,
     cp_fail_on: str | None = None,
+    sudo_fix_chown: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     stub_dir = tmp_path / "stubs"
     stub_dir.mkdir()
     home = tmp_path / "home"
-    home.mkdir()
+    home.mkdir(exist_ok=True)
 
     for name, body in (
         ("sudo", SUDO),
@@ -318,6 +328,8 @@ def _run_installer(
         env["FAKE_NPM_FAIL_ON"] = npm_fail_on
     if cp_fail_on is not None:
         env["FAKE_CP_FAIL_ON"] = cp_fail_on
+    if sudo_fix_chown:
+        env["FAKE_SUDO_FIX_CHOWN"] = "1"
     return subprocess.run(
         ["bash", str(INSTALL_SCRIPT)],
         cwd=DEVCONTAINER_DIR.parent,
@@ -366,3 +378,46 @@ def test_run_stops_when_a_herdr_helper_copy_fails(tmp_path: Path) -> None:
     assert STEP_LABELS[failing_step - 1] in announced[-1][2]
     assert "ERROR:" in result.stderr
     assert "Failed to place the Herdr helper scripts in ~/bin." in result.stderr
+
+
+@pytest.mark.skipif(
+    os.geteuid() == 0,
+    reason="test -w returns true regardless of mode under euid 0",
+)
+def test_run_stops_when_local_share_is_not_writable(tmp_path: Path) -> None:
+    share = tmp_path / "home" / ".local" / "share"
+    share.mkdir(parents=True)
+    share.chmod(0o555)
+    try:
+        result = _run_installer(tmp_path)
+        assert result.returncode != 0
+        announced = _announced_steps(result.stdout)
+        assert [index for index, _, _ in announced] == [1]
+        assert announced[0][2] == STEP_LABELS[0]
+        assert "ERROR:" in result.stderr
+        assert str(share) in result.stderr
+    finally:
+        share.chmod(0o755)
+
+
+@pytest.mark.skipif(
+    os.geteuid() == 0,
+    reason="test -w returns true regardless of mode under euid 0",
+)
+def test_run_recovers_a_non_writable_local_share(tmp_path: Path) -> None:
+    share = tmp_path / "home" / ".local" / "share"
+    share.mkdir(parents=True)
+    share.chmod(0o555)
+    try:
+        result = _run_installer(tmp_path, sudo_fix_chown=True)
+        assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        announced = _announced_steps(result.stdout)
+        assert [(index, total) for index, total, _ in announced] == [
+            (index, STEP_TOTAL) for index in range(1, STEP_TOTAL + 1)
+        ]
+        calls = (tmp_path / "calls.log").read_text().splitlines()
+        chown_calls = [line for line in calls if line.startswith("sudo chown")]
+        assert chown_calls == [f"sudo chown {os.getuid()}:{os.getgid()} {share}"]
+        assert not any("chown -R" in line or "chown --recursive" in line for line in calls)
+    finally:
+        share.chmod(0o755)
