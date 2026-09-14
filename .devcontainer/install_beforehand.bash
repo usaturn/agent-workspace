@@ -13,7 +13,7 @@ readonly DSH_COMMANDCODE_PROVIDER_VERSION="0.10.6"
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
 # （workspace cleanup）だけを明示的に続行させるため、スクリプト全体には set -e を
 # 付けない。
-readonly STEP_TOTAL=25
+readonly STEP_TOTAL=26
 STEP_NUMBER=0
 
 step() {
@@ -117,6 +117,19 @@ if ! (
 fi
 
 step "Installing the Cursor CLI"
+# ~/.local/share/cursor-agent は devcontainer.json で bind mount している。ホスト側に
+# 存在しない場合は Docker が root 所有で作成するため、所有権を直す（~/.pi と同じ対応）。
+# 認証情報と設定が入る ~/.cursor は既に bind mount 済み。
+if ! mkdir -p "${HOME}/.local/share/cursor-agent" 2>/dev/null; then
+    if ! sudo mkdir -p "${HOME}/.local/share/cursor-agent"; then
+        fail "Failed to create ~/.local/share/cursor-agent."
+    fi
+fi
+if [ ! -w "${HOME}/.local/share/cursor-agent" ]; then
+    if ! sudo chown "$(id -u):$(id -g)" "${HOME}/.local/share/cursor-agent"; then
+        fail "Failed to take ownership of ~/.local/share/cursor-agent."
+    fi
+fi
 if ! (
     set -o pipefail
     curl -fsSL https://cursor.com/install | bash
@@ -125,12 +138,55 @@ if ! (
 fi
 
 step "Installing the Devin CLI"
-if ! (
-    set -o pipefail
-    curl -fsSL https://cli.devin.ai/install.sh | bash
-    devin plugins install obra/superpowers
-); then
-    fail "Cursor CLI installation failed."
+# ~/.local/share/devin（認証情報と CLI 本体）と ~/.config/devin（設定）は
+# devcontainer.json で bind mount し、リビルドでログインを失わないようにする。
+# ホスト側に存在しない場合は Docker が root 所有で作成するため、install.sh と
+# 以降の devin 呼び出しが書き込めるよう所有権を直す（~/.pi と同じ対応）。
+install_devin_cli() {
+    local devin_dir
+    for devin_dir in "${HOME}/.local/share/devin" "${HOME}/.config/devin"; do
+        mkdir -p "${devin_dir}" 2>/dev/null || sudo mkdir -p "${devin_dir}" || return 1
+        if [ ! -w "${devin_dir}" ]; then
+            sudo chown "$(id -u):$(id -g)" "${devin_dir}" || return 1
+        fi
+    done
+    local installer
+    installer="$(mktemp)" || return 1
+    if ! curl -fsSL https://cli.devin.ai/install.sh -o "${installer}"; then
+        rm -f "${installer}"
+        return 1
+    fi
+    # install.sh の末尾は devin setup（対話ウィザード）を起動する。postCreate の実行には
+    # TTY がなく、未ログインだとログイン選択プロンプトで停止するため stdin を閉じる。
+    # 未ログイン時の setup は「Login canceled」で即失敗するが、バイナリの配置は setup
+    # より前に完了しているため、終了コードではなく devin コマンドの存在で成否を判定する。
+    bash "${installer}" </dev/null || true
+    rm -f "${installer}"
+    command -v devin >/dev/null 2>&1 || return 1
+    # plugins install はログイン必須。bind mount でログインを永続化しても初回作成時は
+    # 未ログインのことがあり、postCreate 中にログインする手段はないため、その場合は
+    # 警告してスキップする。-y は install 前の確認プロンプトを自動承認する。
+    # auth status は未ログインでも exit 0 で "Not logged in." を返すため終了コードでは
+    # 判定できず、先頭が "Logged in" かで分岐する。実行失敗や想定外の出力は未ログインと
+    # 区別して警告する。将来 CLI 側にプロンプトが追加されても postCreate が停止しない
+    # よう、devin の各呼び出しは stdin を閉じる。
+    local auth_status
+    auth_status="$(devin auth status </dev/null 2>/dev/null || true)"
+    case "${auth_status}" in
+    [Ll]ogged\ in*)
+        devin plugins install -y obra/superpowers </dev/null || return 1
+        ;;
+    Not\ logged\ in*)
+        warn "devin is not logged in; skipping 'devin plugins install obra/superpowers'."
+        warn "Run 'devin auth login' once, then re-run the plugin install."
+        ;;
+    *)
+        warn "devin auth status returned an unexpected state; skipping 'devin plugins install obra/superpowers' (output: ${auth_status:-<empty>})."
+        ;;
+    esac
+}
+if ! install_devin_cli; then
+    fail "Devin CLI installation failed."
 fi
 
 step "Installing pi"
