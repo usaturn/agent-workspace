@@ -82,9 +82,12 @@ _SYNTHETIC_SOURCE_NAME: Final = "__maatlog_source__.rst"
 def register_responsive_image_build(app: Sphinx) -> None:
     """Run variant generation on ``env-updated`` after the domain settles.
 
-    Priority 600 lands after ``finalize_domain`` and the backend gate (both at
-    the default 500), so the posts and maattop this step reads are final and a
-    missing backend already failed the build before any page is written.
+    Priority 600 lands after ``finalize_domain`` and generator resolution (both
+    at the default 500), so the posts and maattop this step reads are final and
+    the generator already exists. This step is also where a missing backend
+    fails the build: ``describe_backend()`` runs before any source is collected,
+    so an enabled build without Pillow fails here -- still on ``env-updated``,
+    before any page is written -- even with zero images.
     Publication runs on ``write-started`` at 400, before the representative
     promotion (500) that owns the original images; ownership commit runs on
     ``build-finished`` at 900, after page and feed ownership.
