@@ -4,6 +4,7 @@ import sys
 
 import pytest
 from conftest import SphinxFactory
+from fixtures.responsive_build_fixtures import PROBE
 from fixtures.responsive_image_fixtures import FakeVariantGenerator, make_test_png
 
 from maatlog.errors import MaatlogBuildError
@@ -59,7 +60,7 @@ def test_registered_generator_satisfies_the_backend_gate(make_sphinx: SphinxFact
 
     def factory() -> FakeVariantGenerator:
         calls.append(1)
-        return FakeVariantGenerator(probes={})
+        return FakeVariantGenerator(probes={"hero.png": PROBE})
 
     app = make_sphinx(files=FILES, config={"maatlog_responsive_images": True})
     register_variant_generator_factory(app, factory)
