@@ -14,7 +14,7 @@ Select only the findings that are still alive at the current HEAD, then reach a 
 When the first argument is `#<number>` (e.g. `#300`), resolve it to a review directory before starting the procedure:
 
 - Look only at directories directly under `reviews/` at the repository root. Do not recurse; files at that level are not candidates.
-- A directory matches when its name starts with the given `#<number>` (e.g. `reviews/#300-fix-issue-299-pr-review-budget/`).
+- A directory matches when its name starts with the given `#<number>-` (i.e. the number followed by a hyphen, e.g. `reviews/#300-fix-issue-299-pr-review-budget/`).
 - Exactly one match → that directory is the review directory.
 - No match → stop and report that nothing under `reviews/` starts with the argument.
 - Multiple matches → stop, list the candidate directory names, and ask the user to pass the full path.

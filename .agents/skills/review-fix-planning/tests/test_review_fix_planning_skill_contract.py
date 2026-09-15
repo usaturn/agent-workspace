@@ -75,6 +75,10 @@ def assert_english_number_argument_contract(content: str) -> None:
     assert "starts with" in content.lower()
     assert "exactly one" in content.lower()
     assert "multiple" in content.lower()
+    # The match must require a hyphen after the number; assert on the body so
+    # the description's `reviews/#<number>-*` cannot satisfy it.
+    body = content.split("---", 2)[2]
+    assert "`#<number>-`" in body
 
 
 def assert_japanese_number_argument_contract(content: str) -> None:
@@ -82,6 +86,8 @@ def assert_japanese_number_argument_contract(content: str) -> None:
     assert "reviews/" in content
     assert "直下" in content
     assert "開始" in content
+    body = content.split("---", 2)[2]
+    assert "`#<番号>-`" in body
     assert "1 件" in content
     assert "複数" in content
 
