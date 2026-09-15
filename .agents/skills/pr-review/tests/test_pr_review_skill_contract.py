@@ -391,6 +391,14 @@ def test_review_budget_has_fixed_deadlines_and_safe_fallback() -> None:
 
 
 @pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_pr_review_skills_keep_delegation_optional_and_readonly(skill: Path) -> None:
+    content = read(skill)
+    assert "読み取り専用の補助委譲として" in content
+    assert "起動してよい" in content
+    assert "並行して起動する" not in content
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
 def test_incomplete_reviews_preserve_pending_and_gate_approval(skill: Path) -> None:
     content = read(skill)
     for section in (
