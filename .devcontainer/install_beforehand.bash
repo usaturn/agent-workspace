@@ -13,7 +13,7 @@ readonly DSH_COMMANDCODE_PROVIDER_VERSION="0.10.6"
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
 # （workspace cleanup）だけを明示的に続行させるため、スクリプト全体には set -e を
 # 付けない。
-readonly STEP_TOTAL=27
+readonly STEP_TOTAL=26
 STEP_NUMBER=0
 
 step() {
@@ -88,11 +88,6 @@ for dir in \
     fi
 done
 
-step "Placing ~/.tmux.conf"
-if ! cp .devcontainer/tmux.conf "${HOME}/.tmux.conf"; then
-    fail "Failed to place ~/.tmux.conf."
-fi
-
 step "Rewriting the apt sources to HTTPS and updating the package index"
 if ! sudo perl -pi -e 's@http://archive\.ubuntu\.com@https://archive.ubuntu.com@g; s@http://security\.ubuntu\.com@https://security.ubuntu.com@g' /etc/apt/sources.list.d/ubuntu.sources; then
     fail "Failed to rewrite /etc/apt/sources.list.d/ubuntu.sources."
@@ -105,7 +100,7 @@ step "Installing the base packages"
 if ! sudo apt update; then
     fail "apt update failed before installing the base packages."
 fi
-if ! sudo apt install -y tmux vim tig ripgrep fzf bubblewrap libglib2.0-0t64; then
+if ! sudo apt install -y vim tig ripgrep fzf bubblewrap libglib2.0-0t64; then
     fail "apt install of the base packages failed."
 fi
 
@@ -478,10 +473,6 @@ place_herdr_helpers() {
     chmod +x "${HOME}/bin/herdr-agent-task.bash" || return 1
     cp .devcontainer/herdr-agent-task.bash "${HOME}/bin/herdr-agent-task" || return 1
     chmod +x "${HOME}/bin/herdr-agent-task" || return 1
-    cp .devcontainer/tmux-git-status.bash "${HOME}/bin/tmux-git-status.bash" || return 1
-    chmod +x "${HOME}/bin/tmux-git-status.bash" || return 1
-    cp .devcontainer/tmux-url-copy.zsh "${HOME}/bin/tmux-url-copy.zsh" || return 1
-    chmod +x "${HOME}/bin/tmux-url-copy.zsh" || return 1
     cp .devcontainer/cleanup-workspace.bash "${HOME}/bin/cleanup-workspace.bash" || return 1
     chmod +x "${HOME}/bin/cleanup-workspace.bash" || return 1
 }

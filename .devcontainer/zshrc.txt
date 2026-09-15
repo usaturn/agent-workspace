@@ -289,7 +289,7 @@ PY
 
 function herdrstart(){
     if [ -n "${HERDR_SOCKET_PATH:-}" ] || [ "${HERDR_ENV:-}" = "1" ] \
-        || [ -n "${TMUX:-}" ] || [ ! -t 0 ] || [ ! -t 1 ]; then
+        || [ ! -t 0 ] || [ ! -t 1 ]; then
         return 0
     fi
     local workspace_dir
@@ -307,24 +307,6 @@ function herdrstart(){
     herdr_repair_session_cwd "$workspace_dir"
     herdr
 }
-
-function tmuxstart(){
-    if [ -n "${TMUX:-}" ] || [ "${HERDR_ENV:-}" = "1" ] || [ -n "${HERDR_SOCKET_PATH:-}" ]; then
-        return 0
-    fi
-    local project_dir="/workspaces/$(ls /workspaces/)"
-    export TZ="${TZ:-Asia/Tokyo}"
-    tmux -u new-session -A -s yamada -n yamada -c "${project_dir}" \; \
-        set-environment -g TZ "${TZ}"
-}
-
-# tmux ステータスバーの即時更新は Starship 管轄外のため precmd に残す。
-function precmd_tmux_refresh() {
-    if [ -n "${TMUX:-}" ]; then
-        tmux refresh-client -S 2>/dev/null
-    fi
-}
-precmd_functions+=(precmd_tmux_refresh)
 
 function update(){
     claude update

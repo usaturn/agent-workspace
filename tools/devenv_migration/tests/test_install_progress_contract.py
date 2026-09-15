@@ -30,7 +30,6 @@ INSTALL_SCRIPT = DEVCONTAINER_DIR / "install_beforehand.bash"
 # 進捗ログの契約。順序も含めて固定する。
 STEP_LABELS = (
     "Ensuring user-writable directories under ~",
-    "Placing ~/.tmux.conf",
     "Rewriting the apt sources to HTTPS and updating the package index",
     "Installing the base packages",
     "Generating the Japanese locale",
@@ -61,8 +60,7 @@ STEP_TOTAL = len(STEP_LABELS)
 
 # 以前は戻り値を見ていなかった外部コマンド。fail-loud の内側にあることを固定する。
 FAIL_LOUD_COMMANDS = (
-    'cp .devcontainer/tmux.conf "${HOME}/.tmux.conf"',
-    "sudo apt install -y tmux vim tig ripgrep fzf bubblewrap libglib2.0-0t64",
+    "sudo apt install -y vim tig ripgrep fzf bubblewrap libglib2.0-0t64",
     "sudo locale-gen",
     "https://claude.ai/install.sh",
     "npm install -g @openai/codex@latest",
@@ -100,6 +98,14 @@ def test_step_total_matches_the_number_of_step_calls() -> None:
 def test_step_labels_match_the_documented_order() -> None:
     labels = re.findall(r'(?m)^step "([^"]+)"$', _install_text())
     assert labels == list(STEP_LABELS)
+
+
+def test_devcontainer_files_contain_no_tmux_references() -> None:
+    # tmux 撤去（#305）の再混入防止。.devcontainer/test-*.bash は CI で実行
+    # されないため、CI で強制される側のガードをここに置く。
+    assert "tmux" not in _install_text().lower()
+    zshrc = DEVCONTAINER_DIR / "zshrc.txt"
+    assert "tmux" not in zshrc.read_text().lower()
 
 
 def _guard_covering(text: str, needle: str) -> None:
@@ -368,7 +374,7 @@ def test_run_stops_at_the_failing_step(tmp_path: Path) -> None:
 
 
 def test_run_stops_when_a_herdr_helper_copy_fails(tmp_path: Path) -> None:
-    # 8 ファイル中の 1 つだけ cp を失敗させる。最後の chmod が成功しても
+    # 6 ファイル中の 1 つだけ cp を失敗させる。最後の chmod が成功しても
     # そのステップを成功扱いにせず、ERROR 行で打ち切ることを見る。
     failing_step = STEP_LABELS.index("Placing the Herdr helper scripts in ~/bin") + 1
     result = _run_installer(tmp_path, cp_fail_on="herdr-git-status.bash")
