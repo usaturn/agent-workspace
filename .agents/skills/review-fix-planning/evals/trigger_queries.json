@@ -77,6 +77,13 @@
       "should_trigger": false,
       "expected_terms": [],
       "notes": "Hard negative: a plain request to comment results on the PR with no review directory or fix plan (guards description-bloat mistrigger)"
+    },
+    {
+      "id": "q12",
+      "query": "#300 のレビューを読んで修正計画をたてて。",
+      "should_trigger": true,
+      "expected_terms": ["review", "plan"],
+      "notes": "Numbered argument selecting a reviews/#<PR>-<branch>/ directory"
     }
   ]
 }

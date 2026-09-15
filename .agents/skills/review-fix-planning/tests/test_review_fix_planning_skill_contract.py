@@ -67,6 +67,39 @@ def assert_japanese_landing_contract(content: str) -> None:
     assert "作業終了前の PR 投稿" in content
 
 
+def assert_english_number_argument_contract(content: str) -> None:
+    """`#<number>` resolves to the single reviews/ top-level dir starting with it."""
+    assert "#<number>" in content
+    assert "reviews/" in content
+    assert "directly under" in content.lower()
+    assert "starts with" in content.lower()
+    assert "exactly one" in content.lower()
+    assert "multiple" in content.lower()
+    # The match must require a hyphen after the number; assert on the body so
+    # the description's `reviews/#<number>-*` cannot satisfy it.
+    body = content.split("---", 2)[2]
+    assert "`#<number>-`" in body
+
+
+def assert_japanese_number_argument_contract(content: str) -> None:
+    assert "#<番号>" in content
+    assert "reviews/" in content
+    assert "直下" in content
+    assert "開始" in content
+    body = content.split("---", 2)[2]
+    assert "`#<番号>-`" in body
+    assert "1 件" in content
+    assert "複数" in content
+
+
+def test_agents_skill_resolves_number_argument_to_reviews_dir() -> None:
+    assert_english_number_argument_contract(read(AGENTS_SKILL))
+
+
+def test_claude_skill_resolves_number_argument_to_reviews_dir() -> None:
+    assert_japanese_number_argument_contract(read(CLAUDE_SKILL))
+
+
 def test_agents_skill_lands_on_existing_pr_after_related_tests() -> None:
     assert_english_landing_contract(read(AGENTS_SKILL))
 
