@@ -379,6 +379,7 @@ def test_review_budget_has_fixed_deadlines_and_safe_fallback() -> None:
         "停止確認不能なら cleanup を省略する",
         "未検証",
         "実時間保証ではない",
+        "応答本文へ逐次記し",
     ):
         assert required in content
 
