@@ -382,6 +382,7 @@ def _assert_clean_phase(phase: Mapping[str, object]) -> None:
     assert phase["settled"], phase["url"]
     assert phase["failures"] == [], phase["failures"]
     assert phase["record_errors"] == [], phase["record_errors"]
+    assert phase["samples"], phase["url"]
     for sample in cast(list[ImageTransfer], phase["samples"]):
         assert sample["status"] == 200, sample["url"]
         assert sample["body_bytes"] > 0, sample["url"]
@@ -613,6 +614,7 @@ def _observe_reservation(
                     record["fallback_settled"] = False
             if strip:
                 page.evaluate(_STRIP_RESERVATION_JS, {"image": branch["image"], "css": branch["strip_css"]})
+            page.locator(branch["image"]).first.evaluate("image => image.scrollIntoView({block: 'center'})")
             record["before"] = measure_reserved_boxes(page, branch["image"])
             record["marker_before"] = measure_reserved_boxes(page, branch["marker"])
             persist(record)
@@ -697,6 +699,7 @@ def test_reserved_space_and_shift(
     if strip:
         # The unreserved image must visibly move its box or the marker.
         assert drift["height"] > 1 or cast(float, record["marker_y_drift"]) > 1, record
+        assert cast(float, record["post_release_shift_sum"]) > 0, record["all_shifts"]
         return
     assert _num(before["width"]) > 0 and _num(before["height"]) > 0
     assert before["complete"] is False, "target image loaded before release"

@@ -644,9 +644,9 @@ wide では rail があると ``width < calc(69.5rem + 16px)`` まで 1 列、
 合計幅で、 ``clamp(50rem, 30rem + 18vw, 72rem) - 2rem`` は ``--maatlog-main-width``
 の有効幅です。
 ``- 2rem - 2px`` と ``- 4rem - 2px`` はカードの padding と border を表します。
-実測では式の評価値と表示幅の差は最大 ``0.015625 CSS px`` でした
-（``evidence/t6/slot-measurement.json``、136 件の exact スロット観測。
-検証スイートが強制する許容値は ``max(2px, 表示幅 * 0.01)`` です）
+検証スイートの 136 件の exact スロット観測では、式の評価値と表示幅の差は
+最大 ``0.015625 CSS px`` でした。
+検証スイートが強制する許容値は ``max(2px, 表示幅 * 0.01)`` です
 
 ``sizes`` の精度の扱いは 2 段です。
 公式レイアウトの既知スロット（``post``、 ``lead``、 ``secondary``、
