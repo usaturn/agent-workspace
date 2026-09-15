@@ -142,9 +142,7 @@ def test_real_infinite_scroll_pages_two_and_three(
                             "slug": slug,
                             "emitted_srcset": original["srcset"] if original else None,
                             "emitted_src": original["src"] if original else None,
-                            "expected_srcset": expected_srcset(original["srcset"], fetched_url)
-                            if original
-                            else None,
+                            "expected_srcset": expected_srcset(original["srcset"], fetched_url) if original else None,
                             "expected_src": urljoin(fetched_url, original["src"]) if original else None,
                             "actual_srcset": image.get_attribute("srcset"),
                             "actual_src": image.get_attribute("src"),
@@ -173,9 +171,7 @@ def test_real_infinite_scroll_pages_two_and_three(
             )
             write_observations(out, observations)
             decode_managed(page)
-            observations[-1]["sample_statuses"] = [
-                {"url": s["url"], "status": s["status"]} for s in samples
-            ]
+            observations[-1]["sample_statuses"] = [{"url": s["url"], "status": s["status"]} for s in samples]
             write_observations(out, observations)
         finally:
             context.close()
@@ -285,9 +281,7 @@ def test_generated_basenames_are_uri_safe(tmp_path: Path, browser: Browser, sour
                     *entries,
                     {
                         "summary": "responses",
-                        "sample_statuses": [
-                            {"url": s["url"], "status": s["status"]} for s in samples
-                        ],
+                        "sample_statuses": [{"url": s["url"], "status": s["status"]} for s in samples],
                     },
                 ],
             )

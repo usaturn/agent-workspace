@@ -132,9 +132,7 @@ def test_real_parallel_build_matches_serial(tmp_path: Path, builder: str) -> Non
     main_pid = int(main_pid_file.read_text(encoding="utf-8").strip())
     generation_pids = {int(line) for line in generation_log.read_text(encoding="utf-8").split()}
     assert generation_pids == {main_pid}, "generation happened outside the main build process"
-    writer_pids = {
-        int(path.read_text(encoding="utf-8").strip()) for path in sorted(writer_dir.rglob("*.txt"))
-    }
+    writer_pids = {int(path.read_text(encoding="utf-8").strip()) for path in sorted(writer_dir.rglob("*.txt"))}
     assert writer_pids - {main_pid}, "expected at least one real writer worker process"
 
 
@@ -158,9 +156,7 @@ def mp_manager() -> Iterator[SyncManager]:
 def _assert_cache_integrity(cache_root: Path) -> dict[str, str]:
     """Every cached image pairs with a sidecar recording its bytes and size."""
     images = sorted(
-        path
-        for path in cache_root.rglob("*")
-        if path.is_file() and path.suffix in {".jpg", ".png", ".webp"}
+        path for path in cache_root.rglob("*") if path.is_file() and path.suffix in {".jpg", ".png", ".webp"}
     )
     assert images
     digests: dict[str, str] = {}

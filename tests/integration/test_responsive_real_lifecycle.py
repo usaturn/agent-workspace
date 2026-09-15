@@ -318,9 +318,7 @@ def test_real_removed_reference_cleans_only_owned(make_sphinx: SphinxFactory) ->
     # A file with an owned name but different bytes is not ours to delete.
     tampered = sorted(rgba_names)[0]
     (output / tampered).write_bytes(b"tampered-by-someone-else")
-    _rewrite_for_reread(
-        Path(app.srcdir) / "representative-only.rst", _post_without_images("representative-only", 17)
-    )
+    _rewrite_for_reread(Path(app.srcdir) / "representative-only.rst", _post_without_images("representative-only", 17))
     rebuilt = reopen(app)
     rebuilt.build()
     manifest_after = responsive_manifest(rebuilt.env)
@@ -408,9 +406,7 @@ def test_real_output_loss_republishes_cache(
 
 
 @pytest.mark.parametrize("target", ["payload", "sidecar"])
-def test_real_corrupt_cache_recovers(
-    make_sphinx: SphinxFactory, monkeypatch: pytest.MonkeyPatch, target: str
-) -> None:
+def test_real_corrupt_cache_recovers(make_sphinx: SphinxFactory, monkeypatch: pytest.MonkeyPatch, target: str) -> None:
     app = _build(make_sphinx)
     images = [path for path in cache_files(app) if path.suffix in {".jpg", ".png", ".webp"}]
     assert images

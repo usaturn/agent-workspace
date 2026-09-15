@@ -86,18 +86,12 @@ def _jsonld_images(node: object) -> list[str]:
 
 
 def _all_pages(outdir: Path) -> list[tuple[str, Path]]:
-    return [
-        (page.relative_to(outdir).as_posix(), page) for page in sorted(outdir.rglob("*.html"))
-    ]
+    return [(page.relative_to(outdir).as_posix(), page) for page in sorted(outdir.rglob("*.html"))]
 
 
 def _source_payloads(project: RealProject) -> dict[str, bytes]:
     """Map every image source basename under ``images/`` to its bytes."""
-    return {
-        path.name: path.read_bytes()
-        for path in sorted((project.srcdir / "images").iterdir())
-        if path.is_file()
-    }
+    return {path.name: path.read_bytes() for path in sorted((project.srcdir / "images").iterdir()) if path.is_file()}
 
 
 def _original_bytes(project: RealProject, url: str, page_path: str) -> bytes:
@@ -240,8 +234,7 @@ def test_body_avatar_and_external_images_are_not_managed(tmp_path: Path) -> None
     body_imgs = [
         attrs
         for attrs in img_attrs(p01.text)
-        if "data-maatlog-srcset" not in attrs
-        and attrs.get("src", "").rsplit("/", 1)[-1] == "photo.jpg"
+        if "data-maatlog-srcset" not in attrs and attrs.get("src", "").rsplit("/", 1)[-1] == "photo.jpg"
     ]
     assert body_imgs, "p01 body occurrence of the managed source not found"
     for attrs in body_imgs:
@@ -258,7 +251,5 @@ def test_body_avatar_and_external_images_are_not_managed(tmp_path: Path) -> None
     og_image = head["property:og:image"][0]
     data = _original_bytes(on, og_image, "posts/external.html")
     assert data == payloads["photo.jpg"]
-    canonical = [
-        value for key, values in head.items() if key.startswith("link:canonical") for value in values
-    ]
+    canonical = [value for key, values in head.items() if key.startswith("link:canonical") for value in values]
     assert canonical == ["https://example.test/docs/posts/external.html"]

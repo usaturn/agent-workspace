@@ -105,11 +105,7 @@ def published_variants(outdir: Path) -> dict[str, bytes]:
 
 def manifest_basenames(app: Sphinx) -> set[str]:
     """Basenames every manifest entry publishes this build."""
-    return {
-        variant.public_basename
-        for entry in responsive_manifest(app.env).values()
-        for variant in entry.variants
-    }
+    return {variant.public_basename for entry in responsive_manifest(app.env).values() for variant in entry.variants}
 
 
 def cache_dir(app: Sphinx) -> Path:

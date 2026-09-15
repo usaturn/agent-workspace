@@ -384,9 +384,7 @@ def test_corrupt_source_fails_without_partial_state(make_sphinx: SphinxFactory, 
     assert not (Path(app.outdir) / _OUTPUT_DIR).exists()
 
 
-def test_missing_codec_reports_codec_missing(
-    make_sphinx: SphinxFactory, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_missing_codec_reports_codec_missing(make_sphinx: SphinxFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     """Boundary mock: only ``describe_backend`` shrinks; the rest stays real."""
     generator_type = responsive_backend.PillowImageVariantGenerator
     original = generator_type.describe_backend
@@ -404,9 +402,7 @@ def test_missing_codec_reports_codec_missing(
     assert not (Path(app.outdir) / _OUTPUT_DIR).exists()
 
 
-def test_encode_failure_reports_diagnostic(
-    make_sphinx: SphinxFactory, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_encode_failure_reports_diagnostic(make_sphinx: SphinxFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fail injection limited to the encoder function the real generator calls."""
 
     def boom(*args: Any, **kwargs: Any) -> None:
@@ -421,9 +417,7 @@ def test_encode_failure_reports_diagnostic(
     assert not (Path(app.outdir) / _OUTPUT_DIR).exists()
 
 
-def test_too_large_source_reports_diagnostic(
-    make_sphinx: SphinxFactory, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_too_large_source_reports_diagnostic(make_sphinx: SphinxFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1_000_000)
     app = make_sphinx(files=project_files(source_name="photo.jpg", post_count=3), config=project_config())
     with pytest.raises(MaatlogBuildError) as error:
@@ -562,9 +556,7 @@ def test_consumer_html_marks_every_site(tmp_path: Path) -> None:
             assert _outdir_file(project.outdir, "posts/p01.html", url).is_file()
 
     home = page("index")
-    _assert_responsive_img(
-        home.select_one(".maatlog-post-card-lead .maatlog-post-card-image"), "home lead"
-    )
+    _assert_responsive_img(home.select_one(".maatlog-post-card-lead .maatlog-post-card-image"), "home lead")
     secondary = home.select(".maatlog-post-card-secondary .maatlog-post-card-image")
     assert len(secondary) == 2
     for attrs in secondary:

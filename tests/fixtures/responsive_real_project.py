@@ -341,9 +341,7 @@ def project_files(*, source_name: str = "photo.jpg", post_count: int = 15) -> di
         ".. image:: images/body.png\n   :alt: Local body image\n\n"
         ".. image:: https://example.test/remote.png\n   :alt: Remote image\n"
     )
-    docnames = sorted(
-        name.rsplit(".", 1)[0] for name in files if name.endswith((".rst", ".md"))
-    )
+    docnames = sorted(name.rsplit(".", 1)[0] for name in files if name.endswith((".rst", ".md")))
     entries = "\n".join(f"   {docname}" for docname in docnames)
     files["index.rst"] = (
         f"Home\n====\n\nA short introduction to the test blog.\n\n.. toctree::\n   :hidden:\n\n{entries}\n"

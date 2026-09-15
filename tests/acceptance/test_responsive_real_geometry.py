@@ -270,14 +270,10 @@ def test_no_rail_geometry(no_rail_site: RealProject, tmp_path: Path, browser: Br
         try:
             with open_page(context, base + page_path("html", "posts/p01")) as page:
                 has_rail = "maatlog-layout-has-rail" in (page.content() or "")
-                observations = capture_geometry(
-                    page, viewport_width=1280, precision="exact", docname="posts/p01"
-                )
+                observations = capture_geometry(page, viewport_width=1280, precision="exact", docname="posts/p01")
                 _persist()
                 decode_managed(page)
-                observations = capture_geometry(
-                    page, viewport_width=1280, precision="exact", docname="posts/p01"
-                )
+                observations = capture_geometry(page, viewport_width=1280, precision="exact", docname="posts/p01")
                 _persist()
         finally:
             context.close()
@@ -348,14 +344,10 @@ def test_archive_count_geometry(
             with open_page(context, base + page_path("html", "nested/blog")) as page:
                 cards = card_states(page)
                 sentinel_count = page.locator(".maatlog-infinite-sentinel").count()
-                observations = capture_geometry(
-                    page, viewport_width=1280, precision="exact", docname="nested/blog"
-                )
+                observations = capture_geometry(page, viewport_width=1280, precision="exact", docname="nested/blog")
                 _persist()
                 decode_managed(page)
-                observations = capture_geometry(
-                    page, viewport_width=1280, precision="exact", docname="nested/blog"
-                )
+                observations = capture_geometry(page, viewport_width=1280, precision="exact", docname="nested/blog")
                 _persist()
         finally:
             context.close()
