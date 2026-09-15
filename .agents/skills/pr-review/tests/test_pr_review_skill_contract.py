@@ -15,6 +15,7 @@ DEVIN_SKILL = REPO_ROOT / ".devin/skills/pr-review/SKILL.md"
 AGENTS_HELPER = REPO_ROOT / ".agents/skills/pr-review/scripts/pr_review_workspace.py"
 CLAUDE_HELPER = REPO_ROOT / ".claude/skills/pr-review/scripts/pr_review_workspace.py"
 DEVIN_HELPER = REPO_ROOT / ".devin/skills/pr-review/scripts/pr_review_workspace.py"
+BUDGET_REFERENCE = REPO_ROOT / ".agents/skills/pr-review/references/time-budget.md"
 
 
 class ResolverStopped(Exception):
@@ -269,6 +270,10 @@ def assert_cleanup_contract(content: str) -> None:
     assert "セッションディレクトリ" in content
     assert "レビュー本文の「根拠」に転記" in content
     assert "削除は helper の `cleanup` だけが行う" in content
+    # The "no $WT paths in the final response" rule must stay scoped to a
+    # successful cleanup; on the stop-unconfirmed branch $WT still exists and
+    # its full path must be reported.
+    assert "`cleanup` 成功後は `$WT` 配下のパスは既に存在しないため案内に含めない" in content
     # Cleanup must stay gated on a verified save and must never be hand-rolled.
     assert "worktree、session state、外部バックアップを自動削除しない" not in content
     assert "残した worktree の完全パス" not in content
@@ -333,3 +338,111 @@ def test_pr_review_resolver_stops_for_unknown_repository(skill_path: Path, resol
 def test_pr_review_skills_have_no_legacy_path_selection(forbidden: str) -> None:
     for skill in (AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL):
         assert forbidden not in skill.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("skill", "relative"),
+    [
+        (AGENTS_SKILL, "references/time-budget.md"),
+        (CLAUDE_SKILL, "../../../.agents/skills/pr-review/references/time-budget.md"),
+        (DEVIN_SKILL, "../../../.agents/skills/pr-review/references/time-budget.md"),
+    ],
+)
+def test_review_budget_reference_is_required_and_resolves(skill: Path, relative: str) -> None:
+    content = read(skill)
+    assert f"[時間予算と委譲規約]({relative})" in content
+    assert "最初の PR API 呼び出しより前に全文を読む" in content
+    assert (skill.parent / relative).resolve() == BUDGET_REFERENCE.resolve()
+    assert BUDGET_REFERENCE.is_file()
+    assert "0. **時間予算の開始**" in content
+
+
+def test_review_budget_has_fixed_deadlines_and_safe_fallback() -> None:
+    content = read(BUDGET_REFERENCE)
+    for required in (
+        "全体 45 分",
+        "開始 40 分",
+        "予約枠は 5 分",
+        "起動時刻 + 10分",
+        "実質進捗から 5 分",
+        "300 行以下",
+        "3 個以下",
+        "進捗があっても延長しない",
+        "停止確認",
+        "再委譲",
+        "最大 1 件",
+        "停止手段を利用できなければ委譲を省略する",
+        "同期起動のみのランタイムでは委譲しない",
+        "呼び出し元・呼び出し先",
+        "指摘の根拠となる精読をサブエージェント任せにしない",
+        "サブエージェントの報告のみを根拠に【検証済み】を付けない",
+        "停止確認不能なら cleanup を省略する",
+        "未検証",
+        "実時間保証ではない",
+        "応答本文へ逐次記し",
+        "重要な未検証候補",
+        "未再検証の過去指摘",
+        "差分の実質的な未読箇所",
+    ):
+        assert required in content
+    assert (
+        content.index("`Request changes`") < content.index("`Needs manual verification`") < content.index("`Approve`")
+    )
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_pr_review_skills_keep_delegation_optional_and_readonly(skill: Path) -> None:
+    content = read(skill)
+    assert "読み取り専用の補助委譲として" in content
+    assert "起動してよい" in content
+    assert "並行して起動する" not in content
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_incomplete_reviews_preserve_pending_and_gate_approval(skill: Path) -> None:
+    content = read(skill)
+    for section in (
+        "Review coverage",
+        "Unverified candidates",
+        "Pending previous findings",
+        "Review timing",
+    ):
+        assert section in content
+    for rule in (
+        "未再検証の指摘を Resolved にしない",
+        "次回更新で Pending previous findings も再検証する",
+        "active / pending / resolved 全体で ID の衝突を避ける",
+        "確認不足判定は coverage と pending も参照する",
+        "停止確認不能なら cleanup を省略する",
+        "重要な未検証候補",
+        "未再検証の過去指摘",
+        "差分の実質的な未読箇所",
+    ):
+        assert rule in content
+    assert (
+        content.index("**Request changes**")
+        < content.index("**Needs manual verification**")
+        < content.index("**Approve**")
+    )
+
+
+def test_timing_separates_observation_from_runtime_measurement() -> None:
+    content = read(BUDGET_REFERENCE)
+    for required in (
+        "turn_duration",
+        "durationMs",
+        "tool_use",
+        "tool_result",
+        "モデル応答までの観測間隔",
+        "ツール実時間は不明",
+        "ターン外時間",
+        "和集合",
+        "並行した区間を総時間へ加算しない",
+        "出力しない",
+        "未完の末尾行",
+        "save/cleanup",
+        "最終応答",
+        "600 秒以下",
+        "2700 秒以下",
+    ):
+        assert required in content
