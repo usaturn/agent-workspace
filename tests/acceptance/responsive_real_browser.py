@@ -10,7 +10,8 @@ compared with the resolved candidate set. Observation dicts are produced
 
 from __future__ import annotations
 
-from collections.abc import Generator
+import time
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from html.parser import HTMLParser
 from pathlib import Path
@@ -26,7 +27,7 @@ from acceptance.responsive_image_site import (
 from fixtures.responsive_real_build import RealProject, create_project
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Browser, BrowserContext, Page
+    from playwright.sync_api import Browser, BrowserContext, Page, Request, Route
 
 #: Marker attribute the base theme emits on every managed ``<img>``.
 MANAGED_MARKER: str = "w-v1"
@@ -407,3 +408,383 @@ def expected_srcset(srcset: str, page_url: str) -> str:
 def local_candidate_basename(url: str) -> str:
     """Basename of an (already absolute) candidate URL."""
     return urlsplit(url).path.rsplit("/", 1)[-1]
+
+
+# ---------------------------------------------------------------------------
+# Task 5: real transfer bytes, image-hold reservation and LCP observation.
+#
+# Byte measurement never goes through network routes and never substitutes
+# candidate files: ``record_transfers`` only observes what Chromium really
+# fetched. ``hold_images`` routes are used solely in the reserved-box tests,
+# where no bytes are measured.
+# ---------------------------------------------------------------------------
+
+
+class ImageTransfer(TypedDict):
+    """One finished image request: encoded body + headers + decoded length."""
+
+    url: str
+    status: int
+    body_bytes: int
+    header_bytes: int
+    decoded_body_bytes: int
+
+
+class ImageTransferFailure(TypedDict):
+    """One ``requestfailed`` image request."""
+
+    url: str
+    failure: str
+
+
+class TransferSamples(list[ImageTransfer]):
+    """``record_transfers`` target.
+
+    Finished requests land in the list itself so byte sums stay clean;
+    ``requestfailed`` entries land in ``failures`` and record-time
+    exceptions in ``record_errors`` -- both persisted and asserted by the
+    caller, never silently swallowed. ``in_flight`` tracks image requests
+    that have started but not finished, for quiescence waits.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.failures: list[ImageTransferFailure] = []
+        self.record_errors: list[str] = []
+        self.in_flight: set[Request] = set()
+
+
+def record_transfers(page: Page, samples: TransferSamples) -> None:
+    """Record real encoded bytes for every image request on *page*.
+
+    ``requestfinished`` -> ``request.sizes()`` ``responseBodySize`` (encoded)
+    + ``responseHeadersSize`` + decoded body length + URL + status.
+    ``requestfailed`` -> ``samples.failures`` (callers must treat it as a
+    test failure). Recording errors are appended to ``samples.record_errors``
+    instead of being raised inside the event handler, where a raise would
+    only reach Playwright's dispatcher; the caller persists then asserts.
+    """
+
+    def started(request: Request) -> None:
+        if request.resource_type == "image":
+            samples.in_flight.add(request)
+
+    def finished(request: Request) -> None:
+        if request.resource_type != "image":
+            return
+        samples.in_flight.discard(request)
+        try:
+            response = request.response()
+            assert response is not None, request.url
+            sizes = request.sizes()
+            samples.append(
+                ImageTransfer(
+                    url=request.url,
+                    status=response.status,
+                    body_bytes=sizes["responseBodySize"],
+                    header_bytes=sizes["responseHeadersSize"],
+                    decoded_body_bytes=len(response.body()),
+                )
+            )
+        except Exception as exc:
+            samples.record_errors.append(f"{request.url}: {exc!r}")
+
+    def failed(request: Request) -> None:
+        if request.resource_type != "image":
+            return
+        samples.in_flight.discard(request)
+        samples.failures.append(ImageTransferFailure(url=request.url, failure=request.failure or "unknown"))
+
+    page.on("request", started)
+    page.on("requestfinished", finished)
+    page.on("requestfailed", failed)
+
+
+def settle_transfers(
+    page: Page,
+    samples: TransferSamples,
+    *,
+    stable_ms: float = 200,
+    timeout_ms: float = 15000,
+) -> bool:
+    """Wait until no image request is in flight and the sample list has not
+    grown for *stable_ms*. ``wait_for_timeout`` slices keep Playwright's
+    event processing moving. Returns False on timeout."""
+    deadline = time.monotonic() + timeout_ms / 1000
+    last_count = -1
+    last_change = time.monotonic()
+    while time.monotonic() < deadline:
+        page.wait_for_timeout(50)
+        if samples.in_flight or len(samples) != last_count:
+            last_count = len(samples)
+            last_change = time.monotonic()
+            continue
+        if (time.monotonic() - last_change) * 1000 >= stable_ms:
+            return True
+    return False
+
+
+_DECODE_IN_VIEW_JS = """async () => {
+  const images = [...document.querySelectorAll('img')].filter((img) => {
+    const box = img.getBoundingClientRect();
+    return box.bottom > 0 && box.top < window.innerHeight;
+  });
+  const results = [];
+  for (const image of images) {
+    try {
+      await image.decode();
+      results.push({current_src: image.currentSrc || image.src,
+        complete: image.complete, natural_width: image.naturalWidth});
+    } catch (exc) {
+      results.push({current_src: image.currentSrc || image.src, error: String(exc)});
+    }
+  }
+  return results;
+}"""
+
+
+def decode_in_viewport(page: Page) -> list[dict[str, object]]:
+    """Decode every ``img`` intersecting the viewport; no scrolling.
+
+    Returns per-image outcome dicts; decode rejections are recorded in the
+    entries (``error`` key) so the caller can persist then assert.
+    """
+    return [dict(entry) for entry in page.evaluate(_DECODE_IN_VIEW_JS)]
+
+
+class ImageState(TypedDict):
+    """Snapshot of one ``img``: identity, fetch state, viewport position."""
+
+    css_class: str
+    marker: str | None
+    slug: str | None
+    variant: str | None
+    grid_index: int
+    src: str | None
+    current_src: str
+    loading: str | None
+    fetchpriority: str | None
+    complete: bool
+    natural_width: int
+    natural_height: int
+    top: float
+    bottom: float
+    width: float
+    height: float
+    in_viewport: bool
+
+
+_IMAGE_STATES_JS = """() => [...document.querySelectorAll('img')].map((img) => {
+  const box = img.getBoundingClientRect();
+  const card = img.closest('.maatlog-post-card');
+  const grid = card && card.closest('.maatlog-post-grid');
+  return {
+    css_class: img.getAttribute('class') || '',
+    marker: img.getAttribute('data-maatlog-srcset'),
+    slug: card ? card.getAttribute('data-slug') : null,
+    variant: card ? (card.getAttribute('data-maatlog-card-variant') || 'card') : null,
+    grid_index: grid ? [...grid.querySelectorAll('.maatlog-post-card')].indexOf(card) : -1,
+    src: img.getAttribute('src'),
+    current_src: img.currentSrc,
+    loading: img.getAttribute('loading'),
+    fetchpriority: img.getAttribute('fetchpriority'),
+    complete: img.complete,
+    natural_width: img.naturalWidth,
+    natural_height: img.naturalHeight,
+    top: box.top,
+    bottom: box.bottom,
+    width: box.width,
+    height: box.height,
+    in_viewport: box.bottom > 0 && box.top < window.innerHeight,
+  };
+})"""
+
+
+def image_states(page: Page) -> list[ImageState]:
+    """Snapshot every ``img`` on the page in document order."""
+    return [ImageState(**entry) for entry in page.evaluate(_IMAGE_STATES_JS)]
+
+
+def _hold_matching(page: Page, hold: Callable[[Request], bool]) -> Callable[[], None]:
+    """Queue routes whose request satisfies *hold*; the result releases them.
+
+    The route only queues matching requests; DOM, CSS and fonts keep loading
+    so the reserved layout can stabilize while the pixels stay absent.
+    """
+    pending: list[Route] = []
+    released = False
+
+    def route_image(route: Route) -> None:
+        if not released and hold(route.request):
+            pending.append(route)
+        else:
+            route.continue_()
+
+    def release() -> None:
+        nonlocal released
+        released = True
+        while pending:
+            pending.pop(0).continue_()
+
+    page.route("**/*", route_image)
+    return release
+
+
+def hold_images(page: Page) -> Callable[[], None]:
+    """Hold every image response until the returned callable releases them."""
+    return _hold_matching(page, lambda request: request.resource_type == "image")
+
+
+def hold_variant_images(page: Page) -> Callable[[], None]:
+    """Hold only managed-variant (``/_images/maatlog/``) image responses.
+
+    Used for pages that mix managed images with an unreserved plain ``<img>``
+    (``posts/p01``'s pinned unmanaged body image): the fallback loads before
+    the release window opens, so the measured interval only covers the
+    managed reservation instead of an unrelated unreserved growth.
+    """
+    return _hold_matching(
+        page,
+        lambda request: request.resource_type == "image" and "/_images/maatlog/" in urlsplit(request.url).path,
+    )
+
+
+#: layout-shift + largest-contentful-paint observers, installed via
+#: ``add_init_script`` before navigation. ``sources`` entries keep
+#: tag/id/class and previous/current rects -- ``entry.toJSON()`` alone
+#: would lose the DOM attribution.
+PERFORMANCE_OBSERVER_JS = """window.__ri = {shifts: [], lcp: [], release: null};
+new PerformanceObserver(list => {
+  for (const entry of list.getEntries()) {
+    window.__ri.shifts.push({
+      time: entry.startTime, value: entry.value, recentInput: entry.hadRecentInput,
+      sources: (entry.sources || []).map(source => ({
+        tag: source.node && source.node.tagName,
+        id: source.node && source.node.id,
+        cls: source.node && source.node.className,
+        previous: source.previousRect, current: source.currentRect
+      }))
+    });
+  }
+}).observe({type: 'layout-shift', buffered: true});
+new PerformanceObserver(list => {
+  for (const entry of list.getEntries()) {
+    window.__ri.lcp.push({
+      time: entry.startTime, url: entry.url, size: entry.size,
+      tag: entry.element && entry.element.tagName,
+      loading: entry.element && entry.element.getAttribute('loading')
+    });
+  }
+}).observe({type: 'largest-contentful-paint', buffered: true});"""
+
+
+class ShiftSource(TypedDict):
+    tag: str | None
+    id: str | None
+    cls: object
+    previous: object
+    current: object
+
+
+class LayoutShiftEvent(TypedDict):
+    time: float
+    value: float
+    recentInput: bool
+    sources: list[ShiftSource]
+
+
+class LcpEvent(TypedDict):
+    time: float
+    url: str | None
+    size: float
+    tag: str | None
+    loading: str | None
+
+
+class RiEvents(TypedDict):
+    """Contents of ``window.__ri`` written by ``PERFORMANCE_OBSERVER_JS``."""
+
+    shifts: list[LayoutShiftEvent]
+    lcp: list[LcpEvent]
+    release: float | None
+
+
+def ri_events(page: Page) -> RiEvents:
+    """Read ``window.__ri`` back. Fails if the observer was never installed."""
+    raw = page.evaluate("() => window.__ri")
+    assert raw is not None, "PERFORMANCE_OBSERVER_JS was not installed"
+    return RiEvents(shifts=list(raw["shifts"]), lcp=list(raw["lcp"]), release=raw["release"])
+
+
+def observer_types(page: Page) -> list[str]:
+    """``PerformanceObserver.supportedEntryTypes`` -- Chromium must support both."""
+    return [str(entry) for entry in page.evaluate("() => PerformanceObserver.supportedEntryTypes")]
+
+
+_LAYOUT_STABLE_JS = """async () => {
+  const pending = [...document.querySelectorAll('link[rel="stylesheet"]')].filter(
+    (link) => link.sheet === null && (!link.media || link.media === '' || matchMedia(link.media).matches)
+  );
+  if (pending.length) return false;
+  await document.fonts.ready;
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  return document.fonts.status === 'loaded';
+}"""
+
+
+def wait_layout_stable(page: Page, *, timeout_ms: float = 10000) -> bool:
+    """Wait for stylesheets + fonts + two frames; images may still be held."""
+    deadline = time.monotonic() + timeout_ms / 1000
+    while time.monotonic() < deadline:
+        if page.evaluate(_LAYOUT_STABLE_JS):
+            return True
+        page.wait_for_timeout(50)
+    return False
+
+
+_RESERVED_BOX_JS = """(selector) => {
+  const element = document.querySelector(selector);
+  if (!element) throw new Error('not found: ' + selector);
+  const box = element.getBoundingClientRect();
+  const img = element instanceof HTMLImageElement ? element : null;
+  return {x: box.x, y: box.y, width: box.width, height: box.height,
+    complete: img ? img.complete : null,
+    naturalWidth: img ? img.naturalWidth : null,
+    currentSrc: img ? img.currentSrc : null};
+}"""
+
+
+def measure_reserved_boxes(page: Page, selector: str) -> dict[str, object]:
+    """Bounding box (+ load state for ``img``) of the first *selector* match.
+
+    Works for downstream marker elements too: non-image elements report
+    ``complete``/``naturalWidth``/``currentSrc`` as null.
+    """
+    return dict(page.evaluate(_RESERVED_BOX_JS, selector))
+
+
+_DECODE_TARGET_JS = """async (selector) => {
+  const image = document.querySelector(selector);
+  if (!image) throw new Error('not found: ' + selector);
+  await image.decode();
+  return {complete: image.complete, naturalWidth: image.naturalWidth,
+    currentSrc: image.currentSrc};
+}"""
+
+
+def decode_target(page: Page, selector: str) -> dict[str, object]:
+    """``img.decode()`` the first *selector* match; rejections propagate."""
+    return dict(page.evaluate(_DECODE_TARGET_JS, selector))
+
+
+def two_frames(page: Page) -> None:
+    """Resolve after two animation frames (post-release layout settle)."""
+    page.evaluate("() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+
+
+def served_file(outdir: Path, url: str) -> Path:
+    """Map a served URL back to its file inside *outdir*."""
+    target = (outdir / urlsplit(url).path.lstrip("/")).resolve()
+    assert target.is_relative_to(outdir.resolve()), url
+    assert target.is_file(), url
+    return target
