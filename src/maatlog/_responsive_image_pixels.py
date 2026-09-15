@@ -65,6 +65,8 @@ def prepare_pixels(image: PillowImageModule.Image) -> tuple[PillowImageModule.Im
     icc: bytes | None = raw_icc if isinstance(raw_icc, bytes) else None
     mode = image.mode
     if mode == "1":
+        if "transparency" in image.info:
+            return _expand_1bit_trns(image, icc)
         return (image.convert("L"), icc)
     if mode in ("P", "PA"):
         return _convert_palette(image, icc)
@@ -98,14 +100,17 @@ def _convert_palette(
                     "sRGB"
                 )
             dst_profile = ImageCms.ImageCmsProfile(BytesIO(_srgb_profile_bytes()))
-            converted = ImageCms.profileToProfile(  # pyright: ignore[reportUnknownMemberType]
-                rgb,
-                src_profile,  # pyright: ignore[reportUnknownArgumentType]
-                dst_profile,  # pyright: ignore[reportUnknownArgumentType]
-                renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC,  # pyright: ignore[reportUnknownMemberType]
-                outputMode="RGB",
-                flags=0,  # pyright: ignore[reportArgumentType]
-            )
+            try:
+                converted = ImageCms.profileToProfile(  # pyright: ignore[reportUnknownMemberType]
+                    rgb,
+                    src_profile,  # pyright: ignore[reportUnknownArgumentType]
+                    dst_profile,  # pyright: ignore[reportUnknownArgumentType]
+                    renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC,  # pyright: ignore[reportUnknownMemberType]
+                    outputMode="RGB",
+                    flags=0,  # pyright: ignore[reportArgumentType]
+                )
+            except ImageCms.PyCMSError as exc:
+                raise ValueError(f"palette CMS transform failed: {exc}") from exc
             assert converted is not None
         finally:
             rgb.close()
@@ -138,6 +143,31 @@ def _expand_gray16_trns(
     raw_values = getter()  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
     values: list[int] = [int(v) for v in raw_values]  # pyright: ignore[reportArgumentType, reportUnknownArgumentType, reportUnknownVariableType]
     pixels = [(round(value / 257), 0 if value == transparent else 255) for value in values]
+    out = Image.new("LA", image.size)
+    out.putdata(pixels)  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+    return (out, icc)
+
+
+def _expand_1bit_trns(
+    image: PillowImageModule.Image, icc: bytes | None
+) -> tuple[PillowImageModule.Image, bytes | None]:
+    """Expand 1-bit ``tRNS`` to ``LA`` comparing pre-conversion values.
+
+    Pillow scales 1-bit samples to 0/255 on load, including the ``tRNS`` value
+    in ``info["transparency"]``, so comparing before any conversion keeps the
+    transparent value distinct from its neighbour. Pixels are built explicitly
+    like the 16-bit path instead of relying on ``convert``; the ICC bytes pass
+    through unchanged.
+    """
+    from PIL import Image
+
+    transparent = image.info.get("transparency")
+    if not isinstance(transparent, int):
+        return (image.convert("L"), icc)
+    getter = getattr(image, "get_flattened_data", None) or image.getdata
+    raw_values = getter()  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    values: list[int] = [int(v) for v in raw_values]  # pyright: ignore[reportArgumentType, reportUnknownArgumentType, reportUnknownVariableType]
+    pixels = [(value, 0 if value == transparent else 255) for value in values]
     out = Image.new("LA", image.size)
     out.putdata(pixels)  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
     return (out, icc)

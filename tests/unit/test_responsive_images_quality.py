@@ -482,6 +482,29 @@ def test_1bit_becomes_l(tmp_path: Path) -> None:
         assert result.getpixel((1, 0)) == 255
 
 
+def test_1bit_trns_becomes_la_with_real_alpha(tmp_path: Path) -> None:
+    src = tmp_path / "one-t.png"
+    im = Image.new("1", (8, 4))
+    im.putdata([0 if x < 4 else 1 for _row in range(4) for x in range(8)])  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+    buffer = BytesIO()
+    im.save(buffer, format="PNG", transparency=0)
+    src.write_bytes(buffer.getvalue())
+    target = _encode_source(src, tmp_path, width=8)
+    with Image.open(target) as result:
+        result.load()
+        assert result.mode == "LA"
+        assert result.getpixel((0, 0)) == (0, 0)  # pyright: ignore[reportIndexIssue, reportOptionalSubscript]
+        assert result.getpixel((7, 0)) == (255, 255)  # pyright: ignore[reportIndexIssue, reportOptionalSubscript]
+    narrow = _encode_source(src, tmp_path, width=4, name="one-t-narrow.tmp")
+    expected_h = scaled_height(natural_width=8, natural_height=4, target_width=4)
+    with Image.open(narrow) as result:
+        result.load()
+        assert result.mode == "LA"
+        assert result.size == (4, expected_h)
+        assert result.getpixel((0, 0))[1] == 0  # pyright: ignore[reportIndexIssue, reportOptionalSubscript]
+        assert result.getpixel((3, 0))[1] == 255  # pyright: ignore[reportIndexIssue, reportOptionalSubscript]
+
+
 def test_16bit_gray_keeps_icc(tmp_path: Path) -> None:
     src = tmp_path / "gray16-icc.png"
     im = Image.new("I;16", (8, 4))

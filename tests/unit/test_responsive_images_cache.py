@@ -787,6 +787,24 @@ def test_truncated_source_snapshot_rejected(tmp_path: Path) -> None:
     assert caught.value.diagnostic.code == IMAGE_DECODE_FAILED
 
 
+def test_palette_cms_transform_failure_maps_to_decode_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from PIL import ImageCms
+
+    src = tmp_path / "palette.png"
+    paletted = Image.new("P", (8, 8))
+    paletted.putpalette([200, 30, 30, 30, 200, 30, 30, 30, 200] * 85 + [0])
+    paletted.save(src, format="PNG")
+    request = make_request(src, srcdir=tmp_path, cache_root=tmp_path / "cache", width=8)
+
+    def failing_transform(*args: Any, **kwargs: Any) -> Any:
+        raise ImageCms.PyCMSError("simulated transform failure")
+
+    monkeypatch.setattr(ImageCms, "profileToProfile", failing_transform)
+    with pytest.raises(ImageProcessingError) as caught:
+        PillowImageVariantGenerator().generate(request)
+    assert caught.value.diagnostic.code == IMAGE_DECODE_FAILED
+
+
 def test_corrupt_palette_icc_rejected_without_raw_oserror(tmp_path: Path) -> None:
     src = tmp_path / "palette.png"
     paletted = Image.new("P", (8, 8))
