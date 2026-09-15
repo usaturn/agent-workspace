@@ -232,6 +232,24 @@ def test_body_avatar_and_external_images_are_not_managed(tmp_path: Path) -> None
         data = _original_bytes(on, src, "general.html")
         assert data in payloads.values(), f"general body image {src} has foreign bytes"
 
+    # p01 embeds the managed source twice: managed card/top markup carries
+    # candidates while the ordinary body occurrence stays a plain <img>
+    # pointing at the published original -- no srcset, sizes, or marker attr.
+    p01 = HtmlPage((on.outdir / "posts" / "p01.html").read_text(encoding="utf-8"))
+    assert managed_image_urls(p01.text), "p01 lost its managed candidate set"
+    body_imgs = [
+        attrs
+        for attrs in img_attrs(p01.text)
+        if "data-maatlog-srcset" not in attrs
+        and attrs.get("src", "").rsplit("/", 1)[-1] == "photo.jpg"
+    ]
+    assert body_imgs, "p01 body occurrence of the managed source not found"
+    for attrs in body_imgs:
+        assert "srcset" not in attrs
+        assert "sizes" not in attrs
+        data = _original_bytes(on, attrs["src"], "posts/p01.html")
+        assert data == payloads["photo.jpg"]
+
     # The external article shares its external URL while the local canonical
     # link and the representative image keep pointing at local originals.
     external = HtmlPage((on.outdir / "posts" / "external.html").read_text(encoding="utf-8"))
