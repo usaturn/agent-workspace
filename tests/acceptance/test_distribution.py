@@ -154,6 +154,7 @@ class IsolatedEnv:
 
 
 def create_isolated_venv(tmp_path: Path) -> IsolatedEnv:
+    tmp_path.mkdir(parents=True, exist_ok=True)
     root = tmp_path / "venv"
     completed = subprocess.run(
         [
@@ -588,11 +589,15 @@ print("ok")
 
 def _isolated_python(env: IsolatedEnv, code: str, *args: str) -> subprocess.CompletedProcess[str]:
     """Run *code* with the isolated interpreter; keep stdout/stderr for failures."""
+    isolated = dict(os.environ)
+    isolated.pop("PYTHONPATH", None)
     return subprocess.run(
         [str(env.python), "-c", code, *args],
         check=False,
         capture_output=True,
         text=True,
+        cwd=str(env.root.parent),
+        env=isolated,
     )
 
 
@@ -651,6 +656,63 @@ def _variant_output_root(outdir: Path) -> Path:
     return outdir / "_images" / "maatlog"
 
 
+# Durable matrix logs for the T7 evidence task (the SDD workspace is
+# git-ignored, so logs never leak into the distribution or docs builds).
+_SDD_DIRNAME = "2026-09-15-issue-217-responsive-image-integration"
+_EVIDENCE_DIR = REPO_ROOT / ".superpowers" / "sdd" / _SDD_DIRNAME / "evidence" / "t6"
+
+
+def _save_matrix_log(name: str, completed: subprocess.CompletedProcess[str]) -> Path:
+    """Persist one matrix run's stdout/stderr under evidence/t6 and return the path."""
+    _EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
+    path = _EVIDENCE_DIR / f"{name}.log"
+    path.write_text(
+        f"$ exit={completed.returncode}\n--- stdout ---\n{completed.stdout}--- stderr ---\n{completed.stderr}",
+        encoding="utf-8",
+    )
+    return path
+
+
+_PARTIAL_SUPPORT_CODE = "maatlog.builder.partial-support"
+# singlehtml renders post-list cards through the base post-card template, but the
+# maatlog_json filter only exists on full-HTML builders, so the minimal-markup
+# fallback warning below always fires there too (pre-existing, independent of
+# this feature: post-card rendering never runs on the text path). Both warnings
+# are tolerated here, but RealProject.build forces -W, so the run itself is
+# expected to exit non-zero; the responsive assertions below are what matter.
+_POST_CARD_FALLBACK_CODE = "maatlog.theme.post-card-render-failed"
+_TOLERATED_SINGLEHTML_WARNINGS = frozenset({_PARTIAL_SUPPORT_CODE, _POST_CARD_FALLBACK_CODE})
+
+
+def _assert_singlehtml_single_source(
+    completed: subprocess.CompletedProcess[str], outdir: Path, *, context: str
+) -> None:
+    """singlehtml stays on the single-source path; only pre-existing warnings may fire."""
+    log = _save_matrix_log(context, completed)
+    assert completed.returncode != 0, f"{context}: singlehtml -W build should warn; see {log}"
+    output = completed.stderr + completed.stdout
+    assert _PARTIAL_SUPPORT_CODE in output, f"{context}: partial-support warning missing; see {log}"
+    assert _POST_CARD_FALLBACK_CODE in output, f"{context}: post-card fallback warning missing; see {log}"
+    for line in output.splitlines():
+        if "WARNING" not in line:
+            continue
+        assert any(code in line for code in _TOLERATED_SINGLEHTML_WARNINGS), (
+            f"{context}: unexpected warning; see {log}\n{line}"
+        )
+    page = (outdir / "index.html").read_text(encoding="utf-8")
+    assert "srcset" not in page, f"{context}: singlehtml must not emit candidates; see {log}"
+    assert not _variant_output_root(outdir).exists(), f"{context}: no variant output expected; see {log}"
+
+
+def _assert_singlehtml_cell(tmp_path: Path, python: Path, *, context: str) -> None:
+    """Enabled singlehtml build: no candidates, only pre-existing warnings."""
+    from fixtures.responsive_real_build import create_project
+
+    project = create_project(tmp_path / "singlehtml", builder="singlehtml", enabled=True, post_count=3)
+    _guard_factory(project.srcdir)
+    _assert_singlehtml_single_source(project.build(python=python), project.outdir, context=context)
+
+
 def _assert_single_source_output(outdir: Path) -> None:
     """The published page keeps the verbatim source image and no candidates."""
     page = (outdir / "posts" / "p01.html").read_text(encoding="utf-8")
@@ -697,6 +759,7 @@ def test_wheel_without_images_extra(built_wheel: Path, tmp_path: Path) -> None:
     off = create_project(tmp_path / "off", enabled=False)
     _guard_factory(off.srcdir)
     result = off.build(python=no_images.python)
+    _save_matrix_log("without-images-off-html", result)
     assert result.returncode == 0, result.stderr + result.stdout
     _assert_single_source_output(off.outdir)
 
@@ -704,7 +767,9 @@ def test_wheel_without_images_extra(built_wheel: Path, tmp_path: Path) -> None:
     # whether or not the project carries any images.
     for builder in ("html", "dirhtml"):
         project = create_project(tmp_path / builder, builder=builder, enabled=True, post_count=3)
-        _assert_backend_missing(project.build(python=no_images.python))
+        result = project.build(python=no_images.python)
+        _save_matrix_log(f"without-images-on-{builder}", result)
+        _assert_backend_missing(result)
     no_image_project = create_project(
         tmp_path / "no-image-sources",
         enabled=True,
@@ -716,14 +781,18 @@ def test_wheel_without_images_extra(built_wheel: Path, tmp_path: Path) -> None:
             "maatlog_default_author": None,
         },
     )
-    _assert_backend_missing(no_image_project.build(python=no_images.python))
+    result = no_image_project.build(python=no_images.python)
+    _save_matrix_log("without-images-on-html-no-sources", result)
+    _assert_backend_missing(result)
 
     # Enabled on non-full-HTML builders keeps single-source behaviour.
     for builder in ("text",):
         project = create_project(tmp_path / builder, builder=builder, enabled=True, post_count=3)
         _guard_factory(project.srcdir)
         result = project.build(python=no_images.python)
+        _save_matrix_log(f"without-images-on-{builder}", result)
         assert result.returncode == 0, result.stderr + result.stdout
+    _assert_singlehtml_cell(tmp_path, no_images.python, context="without-images-on-singlehtml")
 
 
 def test_wheel_with_images_extra(built_wheel: Path, tmp_path: Path) -> None:
@@ -744,6 +813,7 @@ def test_wheel_with_images_extra(built_wheel: Path, tmp_path: Path) -> None:
     off = create_project(tmp_path / "off", enabled=False)
     _guard_factory(off.srcdir)
     result = off.build(python=with_images.python)
+    _save_matrix_log("with-images-off-html", result)
     assert result.returncode == 0, result.stderr + result.stdout
     _assert_single_source_output(off.outdir)
 
@@ -755,6 +825,7 @@ def test_wheel_with_images_extra(built_wheel: Path, tmp_path: Path) -> None:
         files=_multi_format_files(("photo.jpg", "rgba.png", "still.webp")),
     )
     result = on.build(python=with_images.python)
+    _save_matrix_log("with-images-on-html", result)
     assert result.returncode == 0, result.stderr + result.stdout
     page = (on.outdir / "posts" / "p01.html").read_text(encoding="utf-8")
     assert "srcset" in page
@@ -767,7 +838,9 @@ def test_wheel_with_images_extra(built_wheel: Path, tmp_path: Path) -> None:
         project = create_project(tmp_path / builder, builder=builder, enabled=True, post_count=3)
         _guard_factory(project.srcdir)
         result = project.build(python=with_images.python)
+        _save_matrix_log(f"with-images-on-{builder}", result)
         assert result.returncode == 0, result.stderr + result.stdout
+    _assert_singlehtml_cell(tmp_path, with_images.python, context="with-images-on-singlehtml")
 
 
 def test_wheel_with_minimum_pillow(built_wheel: Path, tmp_path: Path) -> None:
@@ -787,6 +860,7 @@ def test_wheel_with_minimum_pillow(built_wheel: Path, tmp_path: Path) -> None:
     off = create_project(tmp_path / "off", enabled=False)
     _guard_factory(off.srcdir)
     result = off.build(python=minimum.python)
+    _save_matrix_log("minimum-pillow-off-html", result)
     assert result.returncode == 0, result.stderr + result.stdout
     _assert_single_source_output(off.outdir)
 
@@ -797,13 +871,16 @@ def test_wheel_with_minimum_pillow(built_wheel: Path, tmp_path: Path) -> None:
         files=_multi_format_files(("orientation-6.jpg", "rgba.png", "icc.png")),
     )
     result = on.build(python=minimum.python)
+    _save_matrix_log("minimum-pillow-on-html", result)
     assert result.returncode == 0, result.stderr + result.stdout
     completed = _isolated_python(minimum, _VERIFY_MINIMUM_SNIPPET, str(_variant_output_root(on.outdir)))
     assert completed.returncode == 0, completed.stderr + completed.stdout
     assert completed.stdout.strip() == "ok"
 
-    # Representative non-HTML builder stays on the single-source path.
+    # Non-HTML builders stay on the single-source path.
     text_project = create_project(tmp_path / "text", builder="text", enabled=True, post_count=3)
     _guard_factory(text_project.srcdir)
     result = text_project.build(python=minimum.python)
+    _save_matrix_log("minimum-pillow-on-text", result)
     assert result.returncode == 0, result.stderr + result.stdout
+    _assert_singlehtml_cell(tmp_path, minimum.python, context="minimum-pillow-on-singlehtml")
