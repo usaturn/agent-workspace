@@ -48,6 +48,7 @@ from maatlog.responsive_image_build import (
     responsive_manifest,
 )
 from maatlog.responsive_image_output import IMAGE_INVALID_VARIANT
+from maatlog.responsive_images import PillowImageVariantGenerator
 
 MULTIFRAME_PROBE = SourceImageProbe(
     image_format=ImageFormat.PNG,
@@ -139,7 +140,19 @@ def test_enabled_non_full_html_builders_generate_nothing(make_sphinx: SphinxFact
     assert [path for path in Path(app.outdir).rglob("maatlog")] == []
 
 
-def test_enabled_without_a_generator_fails_with_backend_missing(make_sphinx: SphinxFactory) -> None:
+def test_enabled_with_unavailable_backend_fails_with_backend_missing(
+    make_sphinx: SphinxFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unavailable(self: PillowImageVariantGenerator) -> None:
+        raise ImageProcessingError(
+            Diagnostic(
+                code=IMAGE_BACKEND_MISSING,
+                message="Backend unavailable in this boundary test",
+                expected='pip install "maatlog[images]"',
+            )
+        )
+
+    monkeypatch.setattr(PillowImageVariantGenerator, "describe_backend", unavailable)
     with pytest.raises(MaatlogBuildError) as error:
         app = make_sphinx(files=FILES, config={"maatlog_responsive_images": True})
         app.build()

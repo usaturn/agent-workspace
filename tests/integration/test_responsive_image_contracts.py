@@ -7,8 +7,13 @@ from conftest import SphinxFactory
 from fixtures.responsive_build_fixtures import PROBE
 from fixtures.responsive_image_fixtures import FakeVariantGenerator, make_test_png
 
-from maatlog.errors import MaatlogBuildError
-from maatlog.image_contracts import IMAGE_BACKEND_MISSING, register_variant_generator_factory
+from maatlog.errors import Diagnostic, MaatlogBuildError
+from maatlog.image_contracts import (
+    IMAGE_BACKEND_MISSING,
+    ImageProcessingError,
+    register_variant_generator_factory,
+)
+from maatlog.responsive_images import PillowImageVariantGenerator
 
 FILES: dict[str, str | bytes] = {
     "index.rst": "Index\n=====\n\n.. toctree::\n\n   post\n",
@@ -35,7 +40,19 @@ def test_disabled_build_emits_no_srcset(make_sphinx: SphinxFactory) -> None:
 
 
 @pytest.mark.parametrize("builder", ["html", "dirhtml"])
-def test_enabled_without_a_generator_fails_with_backend_missing(make_sphinx: SphinxFactory, builder: str) -> None:
+def test_enabled_with_unavailable_backend_fails_with_backend_missing(
+    make_sphinx: SphinxFactory, monkeypatch: pytest.MonkeyPatch, builder: str
+) -> None:
+    def unavailable(self: PillowImageVariantGenerator) -> None:
+        raise ImageProcessingError(
+            Diagnostic(
+                code=IMAGE_BACKEND_MISSING,
+                message="Backend unavailable in this boundary test",
+                expected='pip install "maatlog[images]"',
+            )
+        )
+
+    monkeypatch.setattr(PillowImageVariantGenerator, "describe_backend", unavailable)
     with pytest.raises(MaatlogBuildError) as error:
         app = make_sphinx(files=FILES, config={"maatlog_responsive_images": True}, builder=builder)
         app.build()
