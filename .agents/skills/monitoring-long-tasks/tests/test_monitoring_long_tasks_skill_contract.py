@@ -35,7 +35,10 @@ def test_claude_md_matches_the_controller_rule() -> None:
     assert "終了コード付きプロセス終了通知" in content
     assert "成果物やサブエージェントの結果通知とは区別する" in content
     assert "対象の実行中にターンを終える根拠にしない" in content
-    assert "PR レビュー委譲の期限・無進捗打ち切りに限り、停止確認不能のときは委譲対象・停止状態・残存パスを報告してターンを終えてよい" in content
+    assert (
+        "PR レビュー委譲の期限・無進捗打ち切りに限り、停止確認不能のときは"
+        "委譲対象・停止状態・残存パスを報告してターンを終えてよい" in content
+    )
     assert "実装サブエージェントはテスト、lint、回帰を同期実行し、完了を待ってからターンを終える" in content
 
 

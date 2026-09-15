@@ -386,9 +386,7 @@ def test_review_budget_has_fixed_deadlines_and_safe_fallback() -> None:
     ):
         assert required in content
     assert (
-        content.index("`Request changes`")
-        < content.index("`Needs manual verification`")
-        < content.index("`Approve`")
+        content.index("`Request changes`") < content.index("`Needs manual verification`") < content.index("`Approve`")
     )
 
 
