@@ -21,7 +21,7 @@ from fixtures.responsive_image_html import img_attrs
 from sphinx.application import Sphinx
 
 import maatlog.responsive_images as responsive_backend
-from maatlog.image_contracts import RESPONSIVE_OUTPUT_SUBDIR
+from maatlog.image_contracts import RESPONSIVE_CACHE_DIRNAME, RESPONSIVE_OUTPUT_SUBDIR
 from maatlog.responsive_image_build import responsive_manifest
 
 #: ``html_baseurl`` every real project fixture builds with.
@@ -52,6 +52,7 @@ def reopen(previous: Sphinx, *, overrides: dict[str, object] | None = None, para
 
 def file_snapshot(root: Path) -> dict[str, str]:
     """Map every file under *root* to its SHA-256 hex digest (test-only)."""
+    assert root.is_dir(), root
     return {
         p.relative_to(root).as_posix(): sha256(p.read_bytes()).hexdigest()
         for p in sorted(root.rglob("*"))
@@ -110,7 +111,7 @@ def manifest_basenames(app: Sphinx) -> set[str]:
 
 def cache_dir(app: Sphinx) -> Path:
     """The doctreedir variant cache directory the real pipeline uses."""
-    return Path(app.doctreedir) / "maatlog_responsive_images"
+    return Path(app.doctreedir) / RESPONSIVE_CACHE_DIRNAME
 
 
 def cache_files(app: Sphinx) -> list[Path]:
