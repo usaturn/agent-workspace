@@ -616,12 +616,24 @@ def resolve_variant_generator(app: Sphinx) -> ImageVariantGenerator:
 
 
 def register_responsive_images(app: Sphinx) -> None:
-    """Wire the responsive image backend gate into the Sphinx application."""
+    """Wire generator resolution into the Sphinx application."""
     app.connect("env-updated", _check_responsive_image_backend)
 
 
 def _check_responsive_image_backend(app: Sphinx, env: object) -> None:
-    """Fail early, before any page is written, when the backend is missing."""
+    """Resolve this build's generator on ``env-updated`` (default priority 500).
+
+    This step no longer detects a missing backend, despite the name. ``setup()``
+    always registers the bundled Pillow factory, and building the generator from
+    it never imports Pillow, so ``resolve_variant_generator`` cannot fail here in
+    a normal build -- only when something replaced the factory with none at all.
+    What it still does is force the generator to exist before
+    ``prepare_responsive_images`` (priority 600) needs it.
+
+    A missing Pillow is reported by that later step, through
+    ``describe_backend()``. It runs on ``env-updated`` too, so an enabled build
+    without the ``images`` extra still fails before any page is written.
+    """
     del env
     config = MaatlogConfig.from_sphinx(app.config)
     if not responsive_images_enabled(config, app.builder):

@@ -53,7 +53,12 @@ from .html_metadata import (
     prepare_body_fragment_store,
     resolved_baseurl,
 )
-from .image_contracts import ImageUsage, register_responsive_images
+from .image_contracts import (
+    ImageUsage,
+    ImageVariantGenerator,
+    register_responsive_images,
+    register_variant_generator_factory,
+)
 from .metadata import capture_source, cleanup_sources, collect_maattop_from_myst, collect_post
 from .model import Post
 from .navigation import PostTaxonomyLinker, neighbors, post_taxonomy_linker, taxonomy_navigation
@@ -921,6 +926,12 @@ def _visit_maattop(self: Any, node: maattop_node) -> None:  # type: ignore[type-
     raise nodes.SkipNode
 
 
+def _create_responsive_image_generator() -> ImageVariantGenerator:
+    from .responsive_images import PillowImageVariantGenerator
+
+    return PillowImageVariantGenerator()
+
+
 def setup(app: Sphinx) -> ExtensionMetadata:
     app.require_sphinx("9.1")
     app.setup_extension("myst_parser")
@@ -944,6 +955,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     # Theme API 1.19: docutils 表のスクロール wrapper（完全 HTML ビルドのみ）。
     setup_table_layout(app)
     register_config(app)
+    register_variant_generator_factory(app, _create_responsive_image_generator)
     register_responsive_images(app)
     register_responsive_image_build(app)
     _register_bundled_themes(app)
