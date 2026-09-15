@@ -154,12 +154,13 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 
    - `gh pr diff` 失敗時は履歴を追記せず保存しない。
    - 取得直後に HEAD consistency check 2/3 を実行する。不一致、空値、`gh` failure の場合は履歴を追記せず保存しない。
-   - 規模判定は手順 1 で取得済みの `PR_JSON` の `additions`・`deletions`・`changedFiles` を使う（規模だけの API 往復を増やさない）。`additions + deletions` と `changedFiles` を上記 2/3 で確認した同一 HEAD に対応付け、空値・取得失敗・不一致は 0 にせず小規模とみなさない。変更量 300 行以下かつ変更ファイル 3 個以下の両方を満たせば既定は本体のみとする。バイナリ差分・規模不明・セキュリティ等は行数だけで軽量判定しない。詳細は[時間予算と委譲規約](../../../.agents/skills/pr-review/references/time-budget.md)の「規模判定」に従う。
 
      ```bash
      CURRENT_PR_HEAD=$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid)
      test "$CURRENT_PR_HEAD" = "$PR_HEAD"
      ```
+
+   - 規模判定は手順 1 で取得済みの `PR_JSON` の `additions`・`deletions`・`changedFiles` を使う（規模だけの API 往復を増やさない）。`additions + deletions` と `changedFiles` を上記 2/3 で確認した同一 HEAD に対応付け、空値・取得失敗・不一致は 0 にせず小規模とみなさない。変更量 300 行以下かつ変更ファイル 3 個以下の両方を満たせば既定は本体のみとする。バイナリ差分・規模不明・セキュリティ等は行数だけで軽量判定しない。詳細は[時間予算と委譲規約](../../../.agents/skills/pr-review/references/time-budget.md)の「規模判定」に従う。
 
 5. **コンテキスト読解**:
    - `$WT` にある変更ファイルは diff だけでなくファイル全体を読む。変更箇所の呼び出し元・呼び出し先、依存関係ファイル（pyproject.toml / package.json / lock ファイル等）、変更に対応する既存テストを辿る。

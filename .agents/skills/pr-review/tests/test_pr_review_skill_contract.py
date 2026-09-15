@@ -380,8 +380,16 @@ def test_review_budget_has_fixed_deadlines_and_safe_fallback() -> None:
         "未検証",
         "実時間保証ではない",
         "応答本文へ逐次記し",
+        "重要な未検証候補",
+        "未再検証の過去指摘",
+        "差分の実質的な未読箇所",
     ):
         assert required in content
+    assert (
+        content.index("`Request changes`")
+        < content.index("`Needs manual verification`")
+        < content.index("`Approve`")
+    )
 
 
 @pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
@@ -400,8 +408,16 @@ def test_incomplete_reviews_preserve_pending_and_gate_approval(skill: Path) -> N
         "active / pending / resolved 全体で ID の衝突を避ける",
         "確認不足判定は coverage と pending も参照する",
         "停止確認不能なら cleanup を省略する",
+        "重要な未検証候補",
+        "未再検証の過去指摘",
+        "差分の実質的な未読箇所",
     ):
         assert rule in content
+    assert (
+        content.index("**Request changes**")
+        < content.index("**Needs manual verification**")
+        < content.index("**Approve**")
+    )
 
 
 def test_timing_separates_observation_from_runtime_measurement() -> None:
