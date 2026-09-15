@@ -3,7 +3,6 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GIT_CORE="${REPO_ROOT}/.devcontainer/herdr-git-status.bash"
-TMUX_GIT="${REPO_ROOT}/.devcontainer/tmux-git-status.bash"
 UPDATER="${REPO_ROOT}/.devcontainer/herdr-status-updater.bash"
 HERDR_CONFIG="${REPO_ROOT}/.devcontainer/herdr.toml"
 TEST_ROOT="$(mktemp -d)"
@@ -76,23 +75,6 @@ test_git_core_ahead_indicator() {
     git -C "$repo" commit -q -m ahead
     out="$("$GIT_CORE" "$repo")"
     assert_eq "$out" $'clean\tfeature ↑' "ahead indicator"
-}
-
-test_tmux_adapter() {
-    # コア呼び出しの存在確認（静的）
-    rg -q 'herdr-git-status\.bash' "$TMUX_GIT" || fail "tmux adapter must call herdr-git-status.bash"
-
-    local repo="${TEST_ROOT}/tmux-repo"
-    make_repo "$repo"
-    [ -x "$TMUX_GIT" ] || fail "tmux-git-status.bash missing"
-    out="$("$TMUX_GIT" "$repo" "#000000")"
-    printf '%s\n' "$out" | rg -q 'main' || fail "tmux output missing branch"
-    printf '%s\n' "$out" | rg -q '#\[bg=' || fail "tmux output missing style"
-    printf '%s\n' "$out" | rg -q '#50FA7B' || fail "tmux clean color missing"
-
-    printf 'dirty\n' > "$repo/file.txt"
-    out="$("$TMUX_GIT" "$repo" "#000000")"
-    printf '%s\n' "$out" | rg -q '#FF5555' || fail "tmux dirty color missing"
 }
 
 # private flock で live daemon と隔離して updater を --once dry-run
@@ -290,7 +272,6 @@ test_herdr_toml() {
 test_git_core_missing_script_is_defined
 test_git_core_states
 test_git_core_ahead_indicator
-test_tmux_adapter
 test_updater_dry_run
 test_updater_dry_run_nongit
 test_updater_dry_run_staged

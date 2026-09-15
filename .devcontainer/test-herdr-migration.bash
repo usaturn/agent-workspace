@@ -171,16 +171,16 @@ test_config_and_syntax() {
     assert_before "$ZSHRC_TEMPLATE" \
         'herdr_repair_session_cwd "\$workspace_dir"' '^    herdr$'
 
-    # 手動 tmuxstart: 関数は必須、末尾の単独呼び出しは禁止
-    assert_contains "$ZSHRC_TEMPLATE" '^function tmuxstart\(\)\{$'
-    ! rg -q '^tmuxstart$' "$ZSHRC_TEMPLATE" \
-        || fail 'tmuxstart must not be auto-invoked'
-    # ガード B: herdr 内でも no-op
+    # herdrstart が herdr セッション内で no-op になるガード
     assert_contains "$ZSHRC_TEMPLATE" 'HERDR_ENV'
 
-    # tmux status 即時更新フック
-    assert_contains "$ZSHRC_TEMPLATE" '^function precmd_tmux_refresh\(\) \{'
-    assert_contains "$ZSHRC_TEMPLATE" 'precmd_functions\+=\(precmd_tmux_refresh\)'
+    # tmux 撤去後の再混入防止（#305）。assert_absent は -i 付きのため TMUX も検出する
+    assert_absent "$ZSHRC_TEMPLATE" 'tmux'
+    local removed
+    for removed in tmux.conf tmux-git-status.bash tmux-url-copy.zsh; do
+        [ ! -e "${REPO_ROOT}/.devcontainer/${removed}" ] \
+            || fail "${removed} must not exist"
+    done
 }
 
 # ここで検証するのは herdrstart 経路のみ。
@@ -210,11 +210,12 @@ test_launch_and_guards() {
     # herdrstart 経路では updater を起動しないこと（precmd 経路は存在しない）
     [ ! -s "$test_home/herdr.log.upd" ] || fail 'HERDR_ENV herdrstart updater guard'
 
+    # tmux 撤去後（#305）は TMUX が立っていても herdrstart は進行する
     : > "$test_home/herdr.log"
     : > "$test_home/herdr.log.upd"
     run_zshrc_tty "$test_home" TMUX=/tmp/tmux-test
-    [ ! -s "$test_home/herdr.log" ] || fail 'TMUX guard'
-    [ ! -s "$test_home/herdr.log.upd" ] || fail 'TMUX herdrstart updater guard'
+    [ "$(wc -l < "$test_home/herdr.log")" -eq 1 ] || fail 'TMUX must not suppress herdrstart'
+    [ "$(wc -l < "$test_home/herdr.log.upd")" -eq 1 ] || fail 'TMUX must not suppress herdrstart updater'
 
     mv "$test_home/bin/herdr" "$test_home/bin/herdr.disabled"
     : > "$test_home/herdr.log.upd"
@@ -461,7 +462,6 @@ PY
 
 test_installer_wiring() {
     local installer="${REPO_ROOT}/.devcontainer/install_beforehand.bash"
-    local apt_install
     bash -n "$installer"
 
     assert_before "$installer" 'https://astral\.sh/uv/install\.sh' 'https://herdr\.dev/install\.sh'
@@ -486,17 +486,13 @@ test_installer_wiring() {
     assert_before "$installer" 'curl -fsSL https://claude\.ai/install\.sh \| bash' \
         'if ! claude plugin marketplace add dashed/claude-marketplace; then'
 
-    apt_install="$(rg -m1 -- 'apt install -y' "$installer")" \
-        || fail "$installer does not contain an apt install command"
-    printf '%s\n' "$apt_install" | rg -q -- '(^|[[:space:]])tmux([[:space:]]|$)' \
-        || fail 'apt install command does not retain tmux'
-    assert_contains "$installer" 'cp \.devcontainer/tmux\.conf'
     assert_contains "$installer" 'herdr-git-status\.bash'
     assert_contains "$installer" 'herdr-status-updater\.bash'
     assert_contains "$installer" 'herdr-agent-task\.bash'
     assert_contains "$installer" 'cp \.devcontainer/herdr-agent-task\.bash "\$\{HOME\}/bin/herdr-agent-task"'
-    assert_contains "$installer" 'tmux-git-status\.bash'
-    assert_contains "$installer" 'tmux-url-copy\.zsh'
+
+    # tmux 撤去後の再混入防止（#305）: apt 行・cp・コメントを含め全体で検査
+    assert_absent "$installer" 'tmux'
 }
 
 test_config_and_syntax

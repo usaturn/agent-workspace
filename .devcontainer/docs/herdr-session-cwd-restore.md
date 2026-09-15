@@ -138,7 +138,7 @@ alias・環境変数・PATH 補助は `.zshrc` に残る。
      └─ ~/.zshrc
          ├─ 各インストーラの PATH 設定        ← 変更 3 で前に移動
          └─ herdrstart
-             ├─ ガード（HERDR_ENV / HERDR_SOCKET_PATH / TMUX / tty）
+             ├─ ガード（HERDR_ENV / HERDR_SOCKET_PATH / tty）
              ├─ workspace_dir = herdr_select_workspace
              ├─ cd $workspace_dir
              ├─ herdr_repair_session_cwd      ← 変更 1 で追加

@@ -1,5 +1,5 @@
 #!/bin/bash
-# herdr / tmux 共用の git 状態コア
+# herdr 用の git 状態コア
 # 使い方: herdr-git-status.bash <dir>
 # 成功時 stdout: <clean|staged|dirty>\t<label>
 # 非 git / 失敗: exit 0, stdout 空
