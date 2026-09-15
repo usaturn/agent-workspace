@@ -197,6 +197,7 @@ class GeometryObservation(TypedDict):
     fetchpriority: str | None
     grid_index: int
     in_initial_viewport: bool
+    overflow: float
 
 
 def capture_geometry(
@@ -213,6 +214,7 @@ def capture_geometry(
     """
     viewport = page.viewport_size or {"width": viewport_width, "height": 900}
     viewport_height = float(viewport["height"])
+    overflow = page_overflow(page)
     # _GRID_INDEX_JS maps every <img> in document order, matching measure_images.
     grid_indexes = [int(index) for index in page.evaluate(_GRID_INDEX_JS)]
     observations: list[GeometryObservation] = []
@@ -246,6 +248,7 @@ def capture_geometry(
                 in_initial_viewport=(
                     record["rect"]["y"] + record["rect"]["height"] > 0 and record["rect"]["y"] < viewport_height
                 ),
+                overflow=overflow,
             )
         )
     return observations

@@ -92,6 +92,9 @@ def test_real_infinite_scroll_pages_two_and_three(
     entry = page_path(builder, "nested/blog")
     samples: list[ResponseSample] = []
     observations: list[dict[str, object]] = []
+    all_slugs: list[str | None] = []
+    high_count = -1
+    out = tmp_path / "scroll-observations.json"
     with serve_directory(project.outdir) as base:
         context = new_context(browser, width=SCROLL_VIEWPORT["width"], height=SCROLL_VIEWPORT["height"])
         try:
@@ -103,8 +106,15 @@ def test_real_infinite_scroll_pages_two_and_three(
             page.wait_for_selector(".maatlog-infinite-sentinel", state="attached")
             for expected_page in (2, 3):
                 before = page.locator(".maatlog-post-card").count()
-                next_link = page.locator("a.maatlog-pagination-next")
-                next_href = next_link.get_attribute("href")
+                next_href = page.locator("a.maatlog-pagination-next").get_attribute("href")
+                batch_entry: dict[str, object] = {
+                    "builder": builder,
+                    "page": expected_page,
+                    "cards_before": before,
+                    "next_href": next_href,
+                }
+                observations.append(batch_entry)
+                write_observations(out, observations)
                 assert next_href, f"page {expected_page} next link"
                 page.locator(".maatlog-infinite-sentinel").scroll_into_view_if_needed()
                 page.wait_for_function(
@@ -112,52 +122,84 @@ def test_real_infinite_scroll_pages_two_and_three(
                     arg=before,
                 )
                 batches = appended_batches(page)
-                assert len(batches) >= expected_page - 1
-                batch = batches[expected_page - 2]
-                fetched_url = batch["url"]
-                expected_fetched = urljoin(base + entry, next_href)
-                assert fetched_url == expected_fetched
+                batch = batches[expected_page - 2] if len(batches) >= expected_page - 1 else None
+                fetched_url = batch["url"] if batch else None
+                batch_entry["batch_count"] = len(batches)
+                batch_entry["fetched_url"] = fetched_url
+                batch_entry["expected_fetched"] = urljoin(base + entry, next_href)
+                batch_entry["appended_slugs"] = batch["slugs"] if batch else []
+                if batch is None or fetched_url is None:
+                    batch_entry["images"] = []
+                    write_observations(out, observations)
+                    pytest.fail(f"page {expected_page} produced no append batch")
                 emitted = card_images_in(fetched_page_file(project.outdir, fetched_url))
-                appended_slugs = [slug for slug in batch["slugs"] if slug is not None]
-                assert appended_slugs, f"page {expected_page} appended nothing"
-                for slug in appended_slugs:
+                appended: list[dict[str, object]] = []
+                for slug in [s for s in batch["slugs"] if s is not None]:
                     original = emitted.get(slug)
-                    assert original is not None, f"{slug} has no managed image on {fetched_url}"
                     image = page.locator(f'[data-slug="{slug}"] {MANAGED_SELECTOR}')
-                    expected = expected_srcset(original["srcset"], fetched_url)
-                    assert image.get_attribute("srcset") == expected, slug
-                    assert image.get_attribute("src") == urljoin(fetched_url, original["src"]), slug
-                    assert image.get_attribute("fetchpriority") != "high", slug
-                    observations.append(
+                    appended.append(
                         {
-                            "builder": builder,
-                            "page": expected_page,
-                            "fetched_url": fetched_url,
                             "slug": slug,
-                            "expected_srcset": expected,
+                            "emitted_srcset": original["srcset"] if original else None,
+                            "emitted_src": original["src"] if original else None,
+                            "expected_srcset": expected_srcset(original["srcset"], fetched_url)
+                            if original
+                            else None,
+                            "expected_src": urljoin(fetched_url, original["src"]) if original else None,
+                            "actual_srcset": image.get_attribute("srcset"),
+                            "actual_src": image.get_attribute("src"),
+                            "actual_fetchpriority": image.get_attribute("fetchpriority"),
                         }
                     )
+                batch_entry["images"] = appended
+                write_observations(out, observations)
+                assert fetched_url == batch_entry["expected_fetched"]
+                assert appended, f"page {expected_page} appended nothing"
+                for image_entry in appended:
+                    slug = image_entry["slug"]
+                    assert image_entry["emitted_srcset"] is not None, f"{slug} not on {fetched_url}"
+                    assert image_entry["actual_srcset"] == image_entry["expected_srcset"], slug
+                    assert image_entry["actual_src"] == image_entry["expected_src"], slug
+                    assert image_entry["actual_fetchpriority"] != "high", slug
             all_slugs = card_slugs(page)
-            assert len(all_slugs) == len(set(all_slugs)), "duplicate card slugs after appends"
+            high_count = page.locator('img[fetchpriority="high"]').count()
+            observations.append(
+                {
+                    "summary": "final",
+                    "all_slugs": all_slugs,
+                    "high_count": high_count,
+                    "sample_statuses": [{"url": s["url"], "status": s["status"]} for s in samples],
+                }
+            )
+            write_observations(out, observations)
             decode_managed(page)
-            assert page.locator('img[fetchpriority="high"]').count() <= 1
-            for sample in samples:
-                assert sample["status"] == 200, sample["url"]
+            observations[-1]["sample_statuses"] = [
+                {"url": s["url"], "status": s["status"]} for s in samples
+            ]
+            write_observations(out, observations)
         finally:
             context.close()
-    write_observations(tmp_path / "scroll-observations.json", observations)
+    assert len(all_slugs) == len(set(all_slugs)), "duplicate card slugs after appends"
+    assert high_count <= 1
+    for sample in samples:
+        assert sample["status"] == 200, sample["url"]
 
 
 @pytest.mark.browser
 @pytest.mark.parametrize("builder", ["html", "dirhtml"])
 def test_archive_pagination_without_js(
     scroll_sites: dict[tuple[str, bool], RealProject],
+    tmp_path: Path,
     browser: Browser,
     builder: str,
 ) -> None:
     """Without JavaScript the archive paginates by plain links and decodes."""
     project = scroll_sites[builder, True]
     entry = page_path(builder, "nested/blog")
+    observations: list[dict[str, object]] = []
+    first_counts: dict[str, int] = {}
+    second_counts: dict[str, int] = {}
+    out = tmp_path / "pagination-nojs.json"
     with serve_directory(project.outdir) as base:
         context = browser.new_context(
             viewport={"width": 1280, "height": 900},
@@ -167,17 +209,39 @@ def test_archive_pagination_without_js(
         try:
             page = context.new_page()
             page.goto(base + entry, wait_until="load")
-            assert page.locator(".maatlog-infinite-sentinel").count() == 0
-            assert page.locator(".maatlog-post-card").count() == 4
+            first_counts = {
+                "sentinel_count": page.locator(".maatlog-infinite-sentinel").count(),
+                "card_count": page.locator(".maatlog-post-card").count(),
+                "managed_count": page.locator(MANAGED_SELECTOR).count(),
+            }
+            observations.append(
+                {
+                    "builder": builder,
+                    "page": 1,
+                    **first_counts,
+                    "next_href": page.locator("a.maatlog-pagination-next").get_attribute("href"),
+                }
+            )
+            write_observations(out, observations)
             decode_managed(page)
-            next_href = page.locator("a.maatlog-pagination-next").get_attribute("href")
-            assert next_href
+            next_href = observations[0]["next_href"]
+            assert isinstance(next_href, str) and next_href != "", "page 1 next link"
             page.goto(urljoin(base + entry, next_href), wait_until="load")
-            assert page.locator(".maatlog-post-card").count() == 4
+            second_counts = {
+                "card_count": page.locator(".maatlog-post-card").count(),
+                "managed_count": page.locator(MANAGED_SELECTOR).count(),
+                "high_count": page.locator('img[fetchpriority="high"]').count(),
+            }
+            observations.append({"builder": builder, "page": 2, **second_counts})
+            write_observations(out, observations)
             decode_managed(page)
-            assert page.locator('img[fetchpriority="high"]').count() == 0
         finally:
             context.close()
+    assert first_counts["sentinel_count"] == 0
+    assert first_counts["card_count"] == 4
+    assert second_counts["card_count"] == 4
+    assert second_counts["managed_count"] > 0
+    assert second_counts["high_count"] == 0
 
 
 @pytest.mark.browser
@@ -194,33 +258,44 @@ def test_generated_basenames_are_uri_safe(tmp_path: Path, browser: Browser, sour
     result = project.build()
     assert result.returncode == 0, result.stdout + result.stderr
     samples: list[ResponseSample] = []
-    observations: list[dict[str, object]] = []
+    entries: list[dict[str, object]] = []
+    out = tmp_path / "basenames.json"
     with serve_directory(project.outdir) as base:
         context = new_context(browser, width=1280)
         try:
             page = context.new_page()
             collect_image_responses(page, samples)
             page.goto(base + page_path("html", "nested/blog"), wait_until="load")
-            decode_managed(page)
-            urls = candidate_urls(page)
-            seen: set[str] = set()
-            for raw in urls:
+            for raw in candidate_urls(page):
                 absolute = urljoin(base + "nested/blog.html", str(raw))
                 basename = local_candidate_basename(absolute)
-                assert _URI_SAFE_BASENAME.fullmatch(basename), basename
-                if basename not in seen:
-                    seen.add(basename)
-                    observations.append(
-                        {
-                            "source_name": source_name,
-                            "published_basename": basename,
-                            "url": absolute,
-                        }
-                    )
-            assert seen, "no managed candidates observed"
+                entries.append(
+                    {
+                        "source_name": source_name,
+                        "published_basename": basename,
+                        "url": absolute,
+                        "uri_safe": bool(_URI_SAFE_BASENAME.fullmatch(basename)),
+                    }
+                )
+            write_observations(out, entries)
+            decode_managed(page)
+            write_observations(
+                out,
+                [
+                    *entries,
+                    {
+                        "summary": "responses",
+                        "sample_statuses": [
+                            {"url": s["url"], "status": s["status"]} for s in samples
+                        ],
+                    },
+                ],
+            )
         finally:
             context.close()
-    write_observations(tmp_path / "basenames.json", observations)
+    assert entries, "no managed candidates observed"
+    for entry in entries:
+        assert entry["uri_safe"], entry["published_basename"]
     for sample in samples:
         if urlsplit(sample["url"]).path.startswith("/_images/maatlog/"):
             assert sample["status"] == 200, sample["url"]
