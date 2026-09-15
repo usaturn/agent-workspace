@@ -9,10 +9,10 @@ MaatLog のテーマは Sphinx の HTML テーマに小さなインターフェ�
 API バージョン
 --------------
 
-Theme API の現在のバージョンは **1.22** です。
+Theme API の現在のバージョンは **1.23** です。
 ``api = "1.0"`` を宣言する ``inherits-base`` のテーマは
 引き続き受理されます。
-``standalone`` のテーマは ``api = "1.22"`` を宣言し、
+``standalone`` のテーマは ``api = "1.23"`` を宣言し、
 1.12 追加分と 1.16 追加分の必須テンプレートを自前で同梱する必要があります
 （詳細は下記「1.11 から 1.12 で追加された仕様」と
 「1.15 から 1.16 で追加された仕様」を参照してください）。
@@ -24,6 +24,7 @@ Theme API の現在のバージョンは **1.22** です。
 1.20 も任意仕様だけを足すため、必須セットは 1.16 のままです
 1.21 も任意仕様だけを足すため、必須セットは 1.16 のままです
 1.22 も任意仕様だけを足すため、必須セットは 1.16 のままです
+1.23 も任意仕様だけを足すため、必須セットは 1.16 のままです
 
 開発が安定するまでの間、Theme API の更新は下位互換しない破壊的変更です。
 新しいコアは、以前の ``api`` を宣言するテーマを受理し続けることを約束しません。
@@ -36,7 +37,7 @@ Theme API の現在のバージョンは **1.22** です。
 コアはメジャー ``1`` を実装するテーマを受け入れます。
 テーマがコアの提供するマイナー
 より高いバージョンを要求する場合、検証は失敗します。
-現在の 1.22 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 / 1.11 / 1.12 / 1.13 / 1.14 / 1.15 / 1.16 / 1.17 / 1.18 / 1.19 / 1.20 / 1.21 テーマを受理しますが、次の Theme API 更新が
+現在の 1.23 コアは 1.0 / 1.1 / 1.2 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7 / 1.8 / 1.9 / 1.10 / 1.11 / 1.12 / 1.13 / 1.14 / 1.15 / 1.16 / 1.17 / 1.18 / 1.19 / 1.20 / 1.21 / 1.22 テーマを受理しますが、次の Theme API 更新が
 同じ約束を引き継ぐとは限りません
 
 1.0 から 1.1 で追加された任意の仕様:
@@ -186,8 +187,9 @@ Theme API の現在のバージョンは **1.22** です。
 * **任意 CSS カスタムプロパティ** — ``--maatlog-top-image-title-color``、
   ``--maatlog-top-image-title-font``
 
-``maatlog_post_top_image`` を上書きするテーマは、``maatlog_post_header`` の
-``<h1>`` の可視性も併せて調整してください。標準実装は
+``maatlog_post_top_image`` を上書きするテーマは、 ``maatlog_post_header`` の
+``<h1>`` の可視性も併せて調整してください。
+標準実装は
 ``maatlog.post.top_image_url`` があるとき ``<h1>`` に
 ``maatlog-visually-hidden`` を付け、タイトルをオーバーレイ側で描画します
 
@@ -216,7 +218,8 @@ Theme API の現在のバージョンは **1.22** です。
 ``maatlog-base`` は ``.maatlog-archive-filter`` を既定で ``display: none`` にし、
 テーマ runtime が付ける ``.maatlog-js`` で開きます。
 0 件メッセージ ``.maatlog-archive-empty-filtered`` は ``role="status"`` を
-持ちます。チップ操作は URL 遷移もフォーカス移動も伴わないためです
+持ちます。
+チップ操作は URL 遷移もフォーカス移動も伴わないためです
 
 1.10 から 1.11 で追加された任意の仕様:
 
@@ -233,13 +236,15 @@ Theme API の現在のバージョンは **1.22** です。
 
 狭い viewport（``width <= 48rem``）かつ ``.maatlog-js`` のときだけ、
 テーマ runtime の ``mobile-sidebar`` enhancer が Sidebar を off-canvas
-ドロワーとして開閉します。JavaScript が無いときは従来どおり本文下部の
+ドロワーとして開閉します。
+JavaScript が無いときは従来どおり本文下部の
 縦積みレイアウトで Sidebar 情報へ到達できます。
 ``--maatlog-z-sidebar-*`` と safe-area padding は後続の固定 UI
 （Back to Top など）が衝突しないためのレイヤー仕様です
 
 ドロワーを開いている間、トグルは ``--maatlog-z-sidebar-toggle`` の層へ固定配置され、
-ドロワーの Close コントロールとして機能します。バナーの残りは
+ドロワーの Close コントロールとして機能します。
+バナーの残りは
 ``visibility: hidden`` で描画・hit test・アクセシビリティツリーから外れます。
 トグルの ``aria-label`` はテーマ runtime が開閉のたびに書き換えますが、文言は
 ``data-maatlog-label-open`` / ``data-maatlog-label-close`` から読みます。
@@ -250,7 +255,7 @@ Theme API の現在のバージョンは **1.22** です。
 * **必須テンプレートの追加** — ``maatlog/profile.html``、
   ``maatlog/components/author-links.html``
 * **必須ブロックの追加** — ``maatlog_profile_header``、 ``maatlog_profile_body``
-* **非互換になるのは standalone テーマのみ**。
+* **非互換になるのは standalone テーマのみ** 。
   ``implementation = "inherits-base"`` のテーマは継承チェーン経由で自動追随します
 * **``page_kind``** — ``"profile"`` が加わりました。
   プロフィールページでは TOC 列を出さないため ``maatlog-layout-has-toc`` は付きません
@@ -293,7 +298,8 @@ containing block がそこへ移るためです
 1.13 から 1.14 で追加された任意の仕様:
 
 * **任意ブロック** — ``maatlog_config_style`` （ ``layout.html`` 、
-  ``extrahead`` の末尾。 ``conf.py`` 由来の ``:root`` カスタムプロパティを
+  ``extrahead`` の末尾。
+  ``conf.py`` 由来の ``:root`` カスタムプロパティを
   1 つの ``<style>`` にまとめて出力します）
 * **任意キー** — ``maatlog.site.content_width``
   （ ``maatlog_content_width`` の値。未設定のときは ``None`` です）
@@ -311,7 +317,8 @@ containing block がそこへ移るためです
 ``:root`` のトークンである為、記事ページだけでなく全ページ種別で出ます
 
 ``--maatlog-content-width`` は ``conf.py`` の ``maatlog_content_width`` で
-上書きできます。テーマ側の既定値
+上書きできます。
+テーマ側の既定値
 ``clamp(42rem, 24rem + 16vw, 60rem)`` は変わっていません
 
 1.14 から 1.15 で追加された任意の仕様:
@@ -322,10 +329,12 @@ containing block がそこへ移るためです
 
 Share ボタンは記事ページのメタ情報直後に出力され、単一 runtime の ``share`` enhancer が
 Web Share API 対応環境では ``navigator.share()``、非対応環境では URL の Clipboard コピーを
-行います。共有 URL は ``link[rel="canonical"]`` を優先し、無ければ ``location.href`` です。
+行います。
+共有 URL は ``link[rel="canonical"]`` を優先し、無ければ ``location.href`` です。
 canonical が絶対 URL でない場合は ``location.href`` を使います。
 ``navigator.share`` をユーザーがキャンセルした場合（``AbortError``）は Clipboard へフォールバック
-しません。Clipboard が使えない場合は例外を出さず、URL を選択可能な状態で表示します。
+しません。
+Clipboard が使えない場合は例外を出さず、URL を選択可能な状態で表示します。
 ``.maatlog-share`` は既定で非表示で、JavaScript 有効時（``.maatlog-js``）にのみ表示されます
 
 Share を出すテーマは ``data-maatlog-component="share"`` を付けた要素の内側に
@@ -337,7 +346,7 @@ enhancer はこの 2 つをクラスで取得し、どちらかが欠けると�
 
 * **必須テンプレートの追加** — ``maatlog/components/right-rail.html``、
   ``maatlog/components/author-summary.html``
-* **非互換になるのは standalone テーマのみ**。
+* **非互換になるのは standalone テーマのみ** 。
   ``implementation = "inherits-base"`` のテーマは継承チェーン経由で自動追随します
 * **``maatlog.author_summaries``** — 右ペインが描く著者の **AuthorSummaryView**
   タプル（下記「コンテキスト名前空間」）
@@ -346,7 +355,7 @@ enhancer はこの 2 つをクラスで取得し、どちらかが欠けると�
   3 列グリッドの起動条件は ``maatlog-layout-has-rail`` に移りました。
   ``maatlog-layout-has-toc`` と ``maatlog-layout-has-author-summary`` は
   独立した状態クラスとして残ります
-* **``maatlog_toc`` ブロック** — ``maatlog_right_rail`` に改名しました。
+* ** ``maatlog_toc`` ブロック** — ``maatlog_right_rail`` に改名しました。
   右目次は右列コンポーネント（``maatlog/components/right-rail.html``）の内側に移り、
   要素種別も ``<aside>`` から ``<nav>`` に変わりました
 * この更新は **破壊的変更** です。
@@ -377,16 +386,16 @@ enhancer はこの 2 つをクラスで取得し、どちらかが欠けると�
 ``location.href`` からフラグメントを落としたものに、permalink の ``href`` が持つ
 Sphinx 生成のアンカーを足したものです。
 テーマ runtime は独自の slug を作らないので、配布される URL は必ずページ内の
-既存アンカーと一致します。
+既存アンカーと一致します
 
 新しいマークアップは出力しません。
 昇格は ``title`` と ``aria-label`` の書き換えとイベントリスナの登録だけなので、
 JavaScript が無効な読者には Sphinx 既定の permalink がそのまま残り、
-見出しあたりのコントロールは常に 1 つです。
+見出しあたりのコントロールは常に 1 つです
 
 コピー結果は 2 経路で通知します。
 runtime は ``role="status"`` と ``aria-live="polite"`` を持つ
-``.maatlog-copy-link-status`` を**ページに 1 つだけ**生成し、
+``.maatlog-copy-link-status`` を **ページに 1 つだけ** 生成し、
 ``Copied`` または ``Copy failed`` を書きます。
 同時にアンカーへ ``data-maatlog-copy-state`` と ``data-maatlog-copy-label`` を立てるので、
 テーマは ``content: attr(data-maatlog-copy-label)`` で視覚的なバブルを描けます。
@@ -402,7 +411,8 @@ hover でしか permalink を開きません。
 1.17 から 1.18 で追加された任意の仕様:
 
 * **任意キー** — ``maatlog.featured``、 ``maatlog.latest`` （いずれも
-  ``tuple[PostCardView, ...]``。キーは常に存在し、非 Home では空タプル）
+  ``tuple[PostCardView, ...]``。
+  キーは常に存在し、非 Home では空タプル）
 * **任意クラス** — ``.maatlog-post-card-lead``、
   ``.maatlog-post-card-secondary``
 * **任意属性** — ``data-maatlog-card-variant`` （``lead`` / ``secondary`` /
@@ -412,14 +422,15 @@ hover でしか permalink を開きません。
 専用 Home では ``maatlog.posts`` は ``featured + latest`` である。
 アーカイブがトップを兼ねるページでは ``maatlog.posts`` は時系列のページ窓のまま
 で、 ``featured`` / ``latest`` はその表示投影である。
-``FEATURED_LIMIT`` は 3。4 件目以降の指定記事は表示 Featured に出ないことだけを
+``FEATURED_LIMIT`` は 3。
+4 件目以降の指定記事は表示 Featured に出ないことだけを
 理由に Latest から除外しない。
 公式テーマのマークアップ更新は任意であり、旧テーマは ``posts`` と
 ``featured_count`` スライスを使い続けてよい。
 ``featured`` は最大 3 件である。
 上位の選択処理は不足分を最新公開記事で補完した列を
 ``featured_posts`` 接続口へ渡す（設定 ``maatlog_featured_posts``）。
-選択処理の補完なしで 3 件未満を接続口へ直接渡した場合の旧テーマ互換は約束しない。
+選択処理の補完なしで 3 件未満を接続口へ直接渡した場合の旧テーマ互換は約束しない
 
 1.18 から 1.19 で追加された任意の仕様:
 
@@ -434,7 +445,8 @@ hover でしか permalink を開きません。
   セル内の入れ子表はそれぞれ独立に包まれ、同じ表が二重に包まれることはありません
 * ``tabindex="0"`` はビルド時構造であり、JavaScript 無効でも wrapper をキーボードフォーカスできます
 * 1.21 の ``maatlog-default`` では ``.maatlog-table-wrapper`` が横スクロールの実体です（``table.docutils`` の ``display: block`` 自己スクロールは 1.21 で解除されました）
-* スタイルは任意です。未定義のテーマでは素の block div として描画に影響しません。
+* スタイルは任意です。
+  未定義のテーマでは素の block div として描画に影響しません。
   公式 ``maatlog-default`` は ``overflow-x: auto`` と ``:focus-visible`` アウトライン
   を付け、 ``maatlog-base`` はスタイルを付けません
 * ``singlehtml`` 等の部分対応 builder と非 HTML builder の出力は変わりません
@@ -448,13 +460,14 @@ hover でしか permalink を開きません。
   ``margin: 0 auto`` で中央寄せします。
   上限到達後の余剰 viewport は shell の外側余白になります
 * rail が無いページは 2 列の合計だけを使い、空の 3 列目を確保しません
-* DOM と必須テンプレートは 1.19 のままです。``maatlog-base`` の CSS は
+* DOM と必須テンプレートは 1.19 のままです。
+  ``maatlog-base`` の CSS は
   この上限を適用しません
 
 1.20 から 1.21 で変わった仕様:
 
 * ``default`` の ``--maatlog-content-width`` の対象が、本文見出し（通常ページの
-  ``h2``–``h6`` を含む）・表の wrapper 外形・コード外形に広がりました
+  ``h2`` – ``h6`` を含む）・表の wrapper 外形・コード外形に広がりました
 * ``%`` は本文の参照ボックスで一度だけ解決します。
   入れ子や表セル内で重ねて適用しません
 * ``table.docutils`` の ``display: block`` による自己スクロールをやめ、
@@ -496,7 +509,7 @@ hover でしか permalink を開きません。
 内部投稿は ``BlogPosting``、外部投稿は JSON-LD を持たない website summary、
 プロフィール1ページ目は ``ProfilePage`` / ``Person``、実際のブログトップは
 ``WebSite``、その他のアーカイブは JSON-LD を持たない website summary です。
-通常ページの View は空のままです。
+通常ページの View は空のままです
 
 1.21 から 1.22 で変わった仕様:
 
@@ -516,12 +529,182 @@ hover でしか permalink を開きません。
       <meta name="theme-extra" content="..." />
       {%- endblock maatlog_head -%}
 
+1.22 から 1.23 で追加された任意の仕様:
+
+* **任意キー** — ``PostView.responsive_image`` / ``PostView.responsive_top_image``、
+  ``PostCardView.responsive_image``。
+  いずれも ``ResponsiveImageView | None`` で、
+  ``maatlog_responsive_images`` が有効な完全 HTML ビルドでバリアントが生成された
+  管理画像にだけ populated になります。
+  無効のビルド、対象外の画像（SVG・GIF・アニメーション・リモート・本文画像）、
+  非完全 HTML ビルダーでは ``None`` です。
+  既存の ``image_url`` / ``top_image_url`` はフォールバック URL としてそのまま残ります
+* **ResponsiveImageView** — ``src`` （フォールバック URL）、 ``candidates``
+  （``ResponsiveImageCandidate`` のタプルで、各要素は ``url`` と ``width``）、
+  ``width`` / ``height`` （表示方向適用後の自然寸法）、 ``usage`` を持ちます。
+  派生プロパティ ``srcset`` は ``"<url> <width>w"`` をカンマ区切りで連結した
+  文字列です。
+  ``usage`` は ``post-top``、 ``post-representative``、 ``home-lead``、
+  ``home-secondary``、 ``home-latest``、 ``archive-card`` のいずれかで、
+  投稿のトップ画像、投稿の代表画像、Home の featured lead、featured 2・3 件目、
+  Home の latest、およびアーカイブ・ ``post-list`` のカードを示します
+* **任意テンプレート** — ``maatlog/components/image.html`` と
+  ``maatlog/components/image-policy.html``。
+  前者は共有マクロ ``render_image`` を、後者は ``image_sizes`` /
+  ``image_loading`` / ``image_fetchpriority`` の 3 つのポリシーマクロを提供します
+* **任意クラス** — なし。
+  レスポンシブ画像は既存の ``.maatlog-post-top-image-img`` /
+  ``.maatlog-post-hero-image`` / ``.maatlog-post-card-image`` をそのまま使います
+
+``render_image`` のシグネチャは次のとおりです::
+
+    render_image(image, fallback_src, alt='', css_class='',
+                 presentation='standalone', has_rail=none,
+                 featured_count=0, early=true, high=false)
+
+``image`` が ``ResponsiveImageView`` のとき ``srcset`` / ``sizes`` /
+``width`` / ``height`` / ``loading`` / ``fetchpriority`` / ``decoding="async"``
+付きの ``<img>`` を出力し、 ``None`` で ``fallback_src`` があるときは
+従来どおりの単一 ``src`` の ``<img>`` に下がります。
+``sizes`` / ``loading`` / ``fetchpriority`` の値はポリシーマクロが決めます
+
+``image-policy.html`` の 3 マクロのシグネチャは次のとおりです::
+
+    image_sizes(usage, presentation='standalone', has_rail=none, featured_count=0)
+    image_loading(usage, early=true)
+    image_fetchpriority(usage, high=false)
+
+ポリシーマクロの引数の意味は次のとおりです
+
+* ``usage`` — ``ResponsiveImageView.usage`` の値。
+  画像が使われる役割を示します
+* ``presentation`` — 呼び出し側が渡すレイアウト文脈です。
+  公式テーマは ``post``、 ``lead``、 ``secondary``、 ``featured-primary``、
+  ``featured-secondary``、 ``latest``、 ``archive``、 ``standalone`` を使います。
+  ``standalone`` はスロットを特定しない保守的なフォールバックです
+* ``has_rail`` — そのページに右列（rail）があるかを示します。
+  ``none`` のとき ``image_sizes`` は ``100vw`` にフォールバックします
+* ``featured_count`` — そのページの featured カード件数です。
+  featured の 8:5 分割を使うかどうかの判定に使います
+* ``early`` — 初期 viewport に入る見込みの画像に ``True`` を渡します。
+  公式テーマは latest / archive の先頭 6 件だけに ``True`` を渡します
+* ``high`` — LCP 候補にだけ ``True`` を渡します。
+  ページ全体で ``fetchpriority="high"`` は 0〜1 件です
+
+``maatlog-base`` のポリシーは ``sizes`` に ``100vw`` 、 ``loading`` に
+``early`` 由来の ``eager`` / ``lazy``、 ``fetchpriority`` に ``high`` 由来の
+``high`` / ``auto`` を返します。
+``maatlog-default`` は ``image_sizes`` だけを上書きし、
+レイアウトに対応した式を返します。
+``image_loading`` と ``image_fetchpriority`` の実装は base と同じです
+
+``maatlog-default`` の ``image_sizes`` は、ベースコンテンツ幅 ``C`` と
+スロット式を組み合わせます。
+``C`` は viewport と rail の有無で次のように決まります
+
+* ``width <= 48rem`` — ``calc(100vw - 4rem - 16px)``
+* ``48rem < width <= 64rem`` — ``calc(100vw - 19rem - 16px)``
+* wide で rail あり — ``min(calc(100vw - 34.5rem - 16px), calc(clamp(50rem, 30rem + 18vw, 72rem) - 2rem))``
+* wide で rail なし — ``min(calc(100vw - 19rem - 16px), calc(clamp(50rem, 30rem + 18vw, 72rem) - 2rem))``
+
+``presentation`` ごとのスロット式は次のとおりです
+
+* ``post`` — ``C``
+* ``lead`` — 狭い・中程度の幅では ``C - 4rem - 2px``。
+  wide で featured が 2 件以上のとき ``(C - 1rem) * 8 / 13 - 4rem - 2px``
+* ``secondary`` — 狭い・中程度の幅では ``C - 2rem - 2px``。
+  wide で featured が 2 件以上のとき ``(C - 1rem) * 5 / 13 - 2rem - 2px``
+* ``featured-primary`` — 余白 ``2rem`` で ``lead`` と同じ比率。
+  wide で featured が 2 件以上のとき ``(C - 1rem) * 8 / 13 - 2rem - 2px``、
+  それ以外は ``C - 2rem - 2px``
+* ``featured-secondary`` — ``secondary`` と同じ式です
+* ``latest`` / ``archive`` — ``(C - (n - 1)rem) / n - 2rem - 2px``。
+  ``n`` はその viewport での列数です
+* ``standalone`` — ``100vw``。
+  表示スロットを特定しない保守的なフォールバックであり、
+  精密なスロット幅ではありません
+
+``latest`` と ``archive`` の列数 ``n`` は次の閾値で決まります。
+``latest`` は ``width <= 48rem`` で 1 列、 ``<= 64rem`` で 2 列、
+wide では rail があると ``width < calc(75.5rem + 16px)`` まで 1 列、
+``width < 188.8888888889rem`` まで 2 列、それ以上で 3 列です。
+``archive`` は狭い幅で ``width < calc(35rem + 16px)`` まで 1 列、
+``<= 48rem`` で 2 列、中程度の幅で ``width < calc(50rem + 16px)`` まで 1 列、
+``<= 64rem`` で 2 列です。
+wide では rail があると ``width < calc(69.5rem + 16px)`` まで 1 列、
+``width < 138.8888888889rem`` まで 2 列、それ以上で 3 列です
+
+例として、rail のある投稿ページでは ``sizes`` が次の文字列になります::
+
+    (width <= 48rem) calc(100vw - 4rem - 16px), (width <= 64rem) calc(100vw - 19rem - 16px), min(calc(100vw - 34.5rem - 16px), calc(clamp(50rem, 30rem + 18vw, 72rem) - 2rem))
+
+これらの式は公式テーマの CSS と 1 対 1 に対応します。
+``4rem`` / ``19rem`` / ``34.5rem`` はナビゲーション・rail・gap・padding の
+合計幅で、 ``clamp(50rem, 30rem + 18vw, 72rem) - 2rem`` は ``--maatlog-main-width``
+の有効幅です。
+``- 2rem - 2px`` と ``- 4rem - 2px`` はカードの padding と border を表します。
+実測では式の評価値と表示幅の差は ``0.010818 CSS px`` 未満でした
+
+``sizes`` の精度の扱いは 2 段です。
+公式レイアウトの既知スロット（``post``、 ``lead``、 ``secondary``、
+``featured-primary``、 ``featured-secondary``、 ``latest``、 ``archive``）は、
+評価した ``sizes`` の幅と実際の表示幅の差が
+``max(2px, 表示幅 * 0.01)`` 以内に収まります。
+``standalone`` と第三者テーマのレイアウトは保守的な扱いで、
+``0 < 表示幅 <= 評価した sizes 幅 + 2px`` と
+``評価した sizes 幅 <= viewport 幅 + 2px`` を満たせばよいとします
+
+``loading`` / ``fetchpriority`` の既定の対応は次のとおりです
+
+.. list-table::
+   :header-rows: 1
+   :widths: 44 28 28
+
+   * - 役割
+     - ``loading``
+     - ``fetchpriority``
+   * - ``post-top``
+     - ``eager``
+     - ``high``
+   * - ``post-representative`` （トップ画像なし）
+     - ``eager``
+     - ``high``
+   * - ``post-representative`` （トップ画像あり）
+     - ``eager``
+     - ``auto``
+   * - ``home-lead``
+     - ``eager``
+     - ``high``
+   * - ``home-secondary``
+     - ``eager``
+     - ``auto``
+   * - ``home-latest`` / ``archive-card``
+     - 先頭 6 件は ``eager``、以降 ``lazy``
+     - ``auto``
+   * - ``standalone`` など文脈不明
+     - ``eager``
+     - ``auto``
+
+``high`` を付けられるのは投稿のトップ画像、トップ画像の無い投稿の代表画像、
+Home の featured lead だけです。
+lead が画像を持たなくても ``high`` を secondary へ移譲しません。
+この選択は :term:`Core Web Vitals` の LCP を意識したものですが、
+導入文や利用者の設定で LCP 候補は変わるため、改善を約束するものではありません
+
+``image-policy.html`` を差し替える第三者テーマは、 ``image_sizes`` /
+``image_loading`` / ``image_fetchpriority`` の 3 マクロをすべて上記の
+シグネチャで提供してください。
+1 つでも欠けると ``render_image`` がそのマクロを import できず、
+描画が失敗します。
+``maatlog/components/image.html`` だけを差し替えて base のポリシーを
+そのまま使う構成も可能です
+
 1.0 から 1.11 までの必須テンプレートと必須ブロックは変わっていませんでした。
 ``implementation = "inherits-base"`` のテーマは、宣言する API が ``"1.0"`` から
-``"1.22"`` のどれでも引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
+``"1.23"`` のどれでも引き続き検証を通ります（``maatlog-base`` の継承チェーン経由で
 1.12 追加分と 1.16 追加分の必須テンプレート／ブロックを取得するため）。
 1.16 で追加される必須ブロックはありません。
-``implementation = "standalone"`` のテーマは ``api = "1.22"`` を宣言し、
+``implementation = "standalone"`` のテーマは ``api = "1.23"`` を宣言し、
 1.12 追加分の必須テンプレートと必須ブロック、および 1.16 追加分の必須テンプレートを
 自前で持つ必要があります。
 ``"1.11"`` 以下のままでは ``template-missing`` / ``block-missing`` で、
@@ -559,12 +742,12 @@ hover でしか permalink を開きません。
 * ``maatlog-base`` — 仕様の実装（Sphinx の ``basic`` を継承）
 * ``maatlog-default`` — すぐに使えるテーマ（ ``maatlog-base`` を継承）
 
-公式テーマは ``api = "1.22"`` を宣言します。
+公式テーマは ``api = "1.23"`` を宣言します。
 ``maatlog-base`` は ``standalone``、 ``maatlog-default`` は ``inherits-base`` です。
-第三者の ``inherits-base`` テーマは ``"1.0"`` から ``"1.22"`` のどれでも検証を通ります。
+第三者の ``inherits-base`` テーマは ``"1.0"`` から ``"1.23"`` のどれでも検証を通ります。
 旧テーマは ``maatlog.posts`` と ``featured_count`` スライスを使い続けてよい。
 ``maatlog/home.html`` が無いときは ``maatlog.theme.home-template-missing`` を警告し、
-アーカイブルート 1 ページ目がトップを兼ねます。
+アーカイブルート 1 ページ目がトップを兼ねます
 
 デフォルトテーマは次のように有効化します::
 
@@ -731,8 +914,13 @@ Theme API 1.2 から、 ``maatlog/components/sidebar.html`` の出力はレイ�
   アーカイブルートの 1 ページ目が引き受け、その  ``is_home`` が真になります
 * ``maatlog/components/post-grid.html`` — featured グリッドと通常カード一覧。
   ``cards`` と任意の ``featured_count`` に加え、任意の ``featured_cards`` /
-  ``latest_cards`` / ``latest_heading`` を受け取ります。分離変数が定義されて
-  いればそちらを優先します。 ``maatlog`` 名前空間は読みません
+  ``latest_cards`` / ``latest_heading`` を受け取ります。
+  分離変数が定義されて
+  いればそちらを優先します。
+  ``maatlog`` 名前空間からは
+  ``maatlog.page_kind`` と ``maatlog.archive.is_home`` だけを読み、
+  いずれもガード付きで参照します（1.23 以降。カード画像の
+  ``presentation`` を決めるためです）
 * ``maatlog/components/search.html`` — 検索フォーム。
   ``banner.html`` から
   ``include`` されます
@@ -743,6 +931,12 @@ Theme API 1.2 から、 ``maatlog/components/sidebar.html`` の出力はレイ�
 
 * ``maatlog/components/social-metadata.html`` — ``maatlog.metadata`` の OG / X /
   JSON-LD を head に描画する共通 partial（1.22 以降）
+* ``maatlog/components/image.html`` — レスポンシブ画像を描く共有マクロ
+  ``render_image`` （1.23 以降）
+* ``maatlog/components/image-policy.html`` — ``image_sizes`` / ``image_loading`` /
+  ``image_fetchpriority`` の 3 マクロを定義するポリシーテンプレート（1.23 以降）。
+  差し替える場合は 3 マクロすべてを同じシグネチャで提供してください
+  （詳細は「1.22 から 1.23 で追加された任意の仕様」を参照してください）
 
 必須の Jinja ブロック
 ---------------------
@@ -809,7 +1003,7 @@ MaatLog のすべてのテンプレートは、トップレベルの  ``maatlog`
 
 ::
 
-    maatlog.api_version   # "1.22"
+    maatlog.api_version   # "1.23"
     maatlog.version       # MaatLog ディストリビューションのバージョン（例 "0.1.0"）
     maatlog.page_kind     # "post" | "archive" | "home" | "normal" | "profile"
     maatlog.post          # PostView | None
@@ -844,12 +1038,17 @@ OG / X のタプルは順序と重複を保持し、既定値は ``()`` です�
 ``canonical_url``、 ``external_url``、 ``published_at``、 ``expires_at``、
 ``excerpt``、 ``image_url``、 ``tags``、 ``categories``、 ``authors``、
 ``body_html``、 ``taxonomies`` （``PostTaxonomiesView``）、 ``top_image_url``、
-``top_image_alt``。
-``top_image_url`` はヒーロー画像への相対 URL で、指定がなければ ``None`` です
+``top_image_alt``、 ``responsive_image``、 ``responsive_top_image``。
+``top_image_url`` はヒーロー画像への相対 URL で、指定がなければ ``None`` です。
+``responsive_image`` と ``responsive_top_image`` は ``ResponsiveImageView | None``
+で、バリアントが無いときは ``None`` です（1.23 以降）
 
 **PostCardView** のフィールド: ``title``、 ``page_url``、 ``published_at``、
 ``excerpt``、 ``image_url``、 ``tags``、 ``categories``、 ``authors``、
-``external_url``、 ``slug``、 ``taxonomies`` （``PostTaxonomiesView``）
+``external_url``、 ``slug``、 ``taxonomies`` （``PostTaxonomiesView``）、
+``responsive_image``。
+``responsive_image`` は ``ResponsiveImageView | None`` で、
+バリアントが無いときは ``None`` です（1.23 以降）
 
 **PostTaxonomiesView** のフィールドは  ``tags``、 ``categories``、 ``authors``
 で、各要素は **TaxonomyLinkView** （ ``id``、 ``label``、 ``url``）です。
@@ -936,7 +1135,7 @@ MaatLog のコアは必須の JavaScript を同梱しません。
 * ``.maatlog-post-card-secondary`` — Featured 2・3 件目のカード
 * ``.maatlog-post-card-featured`` — featured として描画された投稿カード
 * ``.maatlog-post-card-eyebrow`` — Home カードでタイトルの上に出すカテゴリ
-* ``.maatlog-post-list-heading`` — featured の下に続く一覧の見出し（Home では `Latest articles`）
+* ``.maatlog-post-list-heading`` — featured の下に続く一覧の見出し（Home では `Latest articles` ）
 * ``.maatlog-post-grid`` — featured 以外のカードを並べるグリッド
 * ``.maatlog-post-eyebrow`` — タイトルの上に出るカテゴリ
 * ``.maatlog-post-tagline`` — タイトルの下に出る抜粋
