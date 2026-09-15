@@ -264,13 +264,18 @@ def _repo_sha() -> str:
     return result.stdout.strip() or "unknown"
 
 
-def _env_meta(browser: Browser) -> dict[str, object]:
+def _source_sha256(source_name: str) -> str:
+    """SHA-256 of the image fixture payload behind *source_name*."""
+    return hashlib.sha256(image_cases()[source_name].payload).hexdigest()
+
+
+def _env_meta(browser: Browser, source_name: str = "photo.jpg") -> dict[str, object]:
     """Environment facts attached to every observation record."""
     meta: dict[str, object] = {
         "repo_sha": _repo_sha(),
         "chromium": browser.version,
         "os": platform.platform(),
-        "source_sha256": hashlib.sha256(image_cases()["photo.jpg"].payload).hexdigest(),
+        "source_sha256": _source_sha256(source_name),
     }
     try:
         import PIL
@@ -813,8 +818,13 @@ def test_visual_format_cases(
     shots_dir = tmp_path / "screenshots"
     shots_dir.mkdir()
     out = tmp_path / "visual-formats.json"
-    records: list[dict[str, object]] = [{"kind": "env", **_env_meta(browser)}]
-    for source_name in _FORMAT_SOURCES:
+    env_records: list[dict[str, object]] = [
+        {"kind": "env", "source": source_name, **_env_meta(browser, source_name)} for source_name in _FORMAT_SOURCES
+    ]
+    records: list[dict[str, object]] = [env_records[0]]
+    for source_index, source_name in enumerate(_FORMAT_SOURCES):
+        records[0] = env_records[source_index]
+        write_observations(out, records)
         case = image_cases()[source_name]
         for enabled in (True, False):
             project = sites["html", enabled] if source_name == "photo.jpg" else format_sites[source_name, enabled]

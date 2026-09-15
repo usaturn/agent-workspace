@@ -188,6 +188,13 @@ def test_base_styles_the_skip_link(make_project: ProjectFactory) -> None:
     assert ".maatlog-skip-link" in css
 
 
+def test_base_caps_every_image_to_its_containing_block(make_project: ProjectFactory) -> None:
+    rule = _css_rule(_stylesheet(make_project, "maatlog-base"), "img")
+
+    assert "max-width: 100%" in rule
+    assert "height: auto" in rule
+
+
 POST_TAXONOMY_SELECTORS = (
     ".maatlog-post-taxonomies",
     ".maatlog-post-categories",

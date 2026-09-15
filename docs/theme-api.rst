@@ -543,6 +543,14 @@ hover でしか permalink を開きません。
 * **任意クラス** — なし。
   レスポンシブ画像は既存の ``.maatlog-post-top-image-img`` /
   ``.maatlog-post-hero-image`` / ``.maatlog-post-card-image`` をそのまま使います
+* **任意スタイル** — ``maatlog-base`` のスタイルシートは 1.23 からすべての
+  ``img`` を containing block に収めます
+  （``max-width: 100%; height: auto;``）。
+  レスポンシブ画像の有効・無効にかかわらず適用されるため、
+  本文中の非管理画像も natural width で横にはみ出しません。
+  ``maatlog-default`` は従来から同じルールを持ちます。
+  この上限を上書きするテーマは、画像のはみ出しを抑える別の手段を用意し、
+  スロット計測の ``overflow <= 1px`` 要件を満たせる状態にしてください
 
 ``render_image`` のシグネチャは次のとおりです::
 
