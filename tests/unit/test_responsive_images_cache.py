@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import tempfile
+import warnings
 from collections.abc import Callable
 from dataclasses import replace
 from io import BytesIO
@@ -32,6 +33,7 @@ from maatlog.image_contracts import (
     IMAGE_CODEC_MISSING,
     IMAGE_DECODE_FAILED,
     IMAGE_ENCODE_FAILED,
+    IMAGE_TOO_LARGE,
     BackendInfo,
     GeneratedVariant,
     ImageFormat,
@@ -787,6 +789,26 @@ def test_truncated_source_snapshot_rejected(tmp_path: Path) -> None:
     assert caught.value.diagnostic.code == IMAGE_DECODE_FAILED
 
 
+def test_snapshot_reprobe_failure_attaches_source(tmp_path: Path) -> None:
+    src = tmp_path / "hero.png"
+    _save_png(src, size=(64, 64))
+    truncated = src.read_bytes()[: len(src.read_bytes()) // 2]
+    src.write_bytes(truncated)
+    request = VariantRequest(
+        source_path=src,
+        identity=SourceImageIdentity(source_relpath="hero.png", content_hash=hashlib.sha256(truncated).hexdigest()),
+        probe=SourceImageProbe(
+            image_format=ImageFormat.PNG, width=64, height=64, is_multi_frame=False, has_alpha=False
+        ),
+        width=32,
+        cache_root=tmp_path / "cache",
+    )
+    with pytest.raises(ImageProcessingError) as caught:
+        PillowImageVariantGenerator().generate(request)
+    assert caught.value.diagnostic.code == IMAGE_DECODE_FAILED
+    assert caught.value.diagnostic.source == str(src)
+
+
 def test_palette_cms_transform_failure_maps_to_decode_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from PIL import ImageCms
 
@@ -848,6 +870,51 @@ def test_warm_hit_verifies_source_hash(tmp_path: Path) -> None:
     with pytest.raises(ImageProcessingError) as caught:
         generator.generate(request)
     assert caught.value.diagnostic.code == IMAGE_DECODE_FAILED
+
+
+def test_warm_hit_over_lowered_pixel_limit_reports_too_large(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = tmp_path / "hero.png"
+    _save_png(src)
+    generator = PillowImageVariantGenerator()
+    request = _request(src, tmp_path)
+    _generate_checked(generator, request)
+    # The cached 7x4 variant (28 px) exceeds 2 * 10; the source does too.
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+    with pytest.raises(ImageProcessingError) as caught:
+        generator.generate(request)
+    assert caught.value.diagnostic.code == IMAGE_TOO_LARGE
+    assert caught.value.diagnostic.source == str(src)
+
+
+def test_warm_hit_warning_band_maps_to_too_large_without_leak(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = tmp_path / "hero.png"
+    _save_png(src)
+    generator = PillowImageVariantGenerator()
+    request = _request(src, tmp_path)
+    _generate_checked(generator, request)
+    # 20 < 28 <= 40: the cached variant lands in Pillow's warning band.
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 20)
+    with warnings.catch_warnings(record=True) as recorded:
+        warnings.simplefilter("always")
+        with pytest.raises(ImageProcessingError) as caught:
+            generator.generate(request)
+    assert caught.value.diagnostic.code == IMAGE_TOO_LARGE
+    assert not any(issubclass(warning.category, Image.DecompressionBombWarning) for warning in recorded)
+
+
+def test_source_warning_band_maps_to_too_large_without_leak(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = tmp_path / "hero.png"
+    _save_png(src)
+    request = _request(src, tmp_path)
+    # 100 < 153 <= 200: the source lands in Pillow's warning band on a miss.
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    with warnings.catch_warnings(record=True) as recorded:
+        warnings.simplefilter("always")
+        with pytest.raises(ImageProcessingError) as caught:
+            PillowImageVariantGenerator().generate(request)
+    assert caught.value.diagnostic.code == IMAGE_TOO_LARGE
+    assert caught.value.diagnostic.source == str(src)
+    assert not any(issubclass(warning.category, Image.DecompressionBombWarning) for warning in recorded)
 
 
 def test_changed_cache_root_regenerates_identical_bytes(tmp_path: Path) -> None:

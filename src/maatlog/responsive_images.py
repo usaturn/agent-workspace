@@ -492,32 +492,36 @@ class PillowImageVariantGenerator:
             from PIL import Image, ImageOps
 
             try:
-                with Image.open(BytesIO(source_bytes)) as snapshot:
-                    fresh = _probe_open_image(snapshot, image_format, source_bytes)
-                    if (
-                        fresh.image_format != image_format
-                        or fresh.width != probe.width
-                        or fresh.height != probe.height
-                        or fresh.is_multi_frame
-                        or fresh.has_alpha != probe.has_alpha
-                    ):
-                        raise _decode_failed_error(source_path)
-                    transposed = ImageOps.exif_transpose(snapshot)
-                    try:
-                        prepared, _ = prepare_pixels(transposed)
-                    except ImportError as exc:
-                        raise _littlecms2_missing_error(source_path) from exc
-                    except RuntimeError as exc:
-                        if "littlecms2" not in str(exc):
-                            raise
-                        raise _littlecms2_missing_error(source_path) from exc
-                    else:
-                        prepared.close()
-                    finally:
-                        if transposed is not snapshot:
-                            transposed.close()
-            except ImageProcessingError:
-                raise
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", Image.DecompressionBombWarning)
+                    with Image.open(BytesIO(source_bytes)) as snapshot:
+                        fresh = _probe_open_image(snapshot, image_format, source_bytes)
+                        if (
+                            fresh.image_format != image_format
+                            or fresh.width != probe.width
+                            or fresh.height != probe.height
+                            or fresh.is_multi_frame
+                            or fresh.has_alpha != probe.has_alpha
+                        ):
+                            raise _decode_failed_error(source_path)
+                        transposed = ImageOps.exif_transpose(snapshot)
+                        try:
+                            prepared, _ = prepare_pixels(transposed)
+                        except ImportError as exc:
+                            raise _littlecms2_missing_error(source_path) from exc
+                        except RuntimeError as exc:
+                            if "littlecms2" not in str(exc):
+                                raise
+                            raise _littlecms2_missing_error(source_path) from exc
+                        else:
+                            prepared.close()
+                        finally:
+                            if transposed is not snapshot:
+                                transposed.close()
+            except ImageProcessingError as exc:
+                raise _with_source(exc, request.source_path) from exc
+            except (Image.DecompressionBombError, Image.DecompressionBombWarning, MemoryError) as exc:
+                raise _too_large_error(source_path) from exc
             except OSError as exc:
                 if exc.errno is not None:
                     raise

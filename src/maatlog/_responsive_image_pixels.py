@@ -10,6 +10,7 @@ classifies them at the cache/generate boundary.
 
 from __future__ import annotations
 
+import warnings
 from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -278,53 +279,61 @@ def _inspect_variant(path: Path, *, image_format: ImageFormat) -> tuple[int, int
 
     Runs ``verify`` then reopens and loads, rejecting animated output, a
     format mismatch, and any surviving metadata (EXIF/GPS/XMP/text) with
-    ``ValueError``. Only an ICC profile may survive. Corrupt or missing files
-    raise the underlying Pillow/OSError untouched.
+    ``ValueError``. Only an ICC profile may survive. Pillow's
+    decompression-bomb guard -- error and warning band alike -- is also
+    reported as ``ValueError`` so a variant over a lowered site limit reads
+    as a cache miss instead of leaking a raw exception or warning. Corrupt
+    or missing files raise the underlying Pillow/OSError untouched.
     """
     from PIL import Image
 
-    with Image.open(path) as probe:
-        probe.verify()
-    with Image.open(path) as image:
-        image.load()
-        if bool(getattr(image, "is_animated", False)):
-            raise ValueError(f"animated output at {path}")
-        n_frames = getattr(image, "n_frames", 1)
-        if isinstance(n_frames, int) and n_frames > 1:
-            raise ValueError(f"multi-frame output at {path}")
-        expected = _SAVE_FORMAT_NAMES[image_format]
-        if image.format != expected:
-            raise ValueError(f"format {image.format!r} does not match {expected!r}")
-        width, height = image.size
-        if width < 1 or height < 1:
-            raise ValueError(f"invalid output dimensions {(width, height)}")
-        if image.getexif():
-            raise ValueError(f"EXIF metadata present at {path}")
-        if image_format is ImageFormat.PNG:
-            text = getattr(image, "text", None)
-            if text:
-                raise ValueError(f"text metadata present at {path}")
-            for key in image.info:
-                if key != "icc_profile":
-                    raise ValueError(f"metadata {key!r} present at {path}")
-            raw = path.read_bytes()
-            for chunk in _png_chunk_types(raw):
-                if chunk in _FORBIDDEN_PNG_CHUNKS:
-                    raise ValueError(f"metadata chunk {chunk!r} present at {path}")
-        elif image_format is ImageFormat.JPEG:
-            if image.info.get("comment") is not None:
-                raise ValueError(f"comment metadata present at {path}")
-            if image.info.get("xmp") is not None:
-                raise ValueError(f"XMP metadata present at {path}")
-            if image.info.get("exif") is not None:
-                raise ValueError(f"EXIF metadata present at {path}")
-        elif image_format is ImageFormat.WEBP:
-            if image.info.get("exif") is not None:
-                raise ValueError(f"EXIF metadata present at {path}")
-            if image.info.get("xmp") is not None:
-                raise ValueError(f"XMP metadata present at {path}")
-            raw = path.read_bytes()
-            for tag in _webp_chunk_tags(raw):
-                if tag in _FORBIDDEN_WEBP_CHUNKS:
-                    raise ValueError(f"metadata chunk {tag!r} present at {path}")
-        return (width, height)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(path) as probe:
+                probe.verify()
+            with Image.open(path) as image:
+                image.load()
+                if bool(getattr(image, "is_animated", False)):
+                    raise ValueError(f"animated output at {path}")
+                n_frames = getattr(image, "n_frames", 1)
+                if isinstance(n_frames, int) and n_frames > 1:
+                    raise ValueError(f"multi-frame output at {path}")
+                expected = _SAVE_FORMAT_NAMES[image_format]
+                if image.format != expected:
+                    raise ValueError(f"format {image.format!r} does not match {expected!r}")
+                width, height = image.size
+                if width < 1 or height < 1:
+                    raise ValueError(f"invalid output dimensions {(width, height)}")
+                if image.getexif():
+                    raise ValueError(f"EXIF metadata present at {path}")
+                if image_format is ImageFormat.PNG:
+                    text = getattr(image, "text", None)
+                    if text:
+                        raise ValueError(f"text metadata present at {path}")
+                    for key in image.info:
+                        if key != "icc_profile":
+                            raise ValueError(f"metadata {key!r} present at {path}")
+                    raw = path.read_bytes()
+                    for chunk in _png_chunk_types(raw):
+                        if chunk in _FORBIDDEN_PNG_CHUNKS:
+                            raise ValueError(f"metadata chunk {chunk!r} present at {path}")
+                elif image_format is ImageFormat.JPEG:
+                    if image.info.get("comment") is not None:
+                        raise ValueError(f"comment metadata present at {path}")
+                    if image.info.get("xmp") is not None:
+                        raise ValueError(f"XMP metadata present at {path}")
+                    if image.info.get("exif") is not None:
+                        raise ValueError(f"EXIF metadata present at {path}")
+                elif image_format is ImageFormat.WEBP:
+                    if image.info.get("exif") is not None:
+                        raise ValueError(f"EXIF metadata present at {path}")
+                    if image.info.get("xmp") is not None:
+                        raise ValueError(f"XMP metadata present at {path}")
+                    raw = path.read_bytes()
+                    for tag in _webp_chunk_tags(raw):
+                        if tag in _FORBIDDEN_WEBP_CHUNKS:
+                            raise ValueError(f"metadata chunk {tag!r} present at {path}")
+                return (width, height)
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        raise ValueError(f"variant exceeds the pixel limit at {path}") from exc
