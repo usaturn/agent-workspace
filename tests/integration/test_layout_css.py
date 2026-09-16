@@ -156,7 +156,7 @@ def _supports_block(css: str, condition_head: str) -> str:
 
 @pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
 def test_theme_stylesheet_is_copied_verbatim_and_linked(make_project: ProjectFactory, theme: str) -> None:
-    """生成 ``_static/maatlog.css`` がソースと一致し、各ページからリンクされる。
+    """生成 ``_static/maatlog.css`` がソースと一致し、``about.html`` からリンクされる。
 
     静的な宣言検査はソースを直接読むため、配布経路（static コピーと
     テーマ継承による置き換え）の破損はここで検出する。
