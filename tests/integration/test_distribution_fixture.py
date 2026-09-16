@@ -137,6 +137,15 @@ def _write_uv_stub(bin_dir: Path, script: str) -> None:
     stub.chmod(0o755)
 
 
+def _rewrite_manifest(directory: Path, *, remove: str | None = None, **updates: object) -> None:
+    manifest = directory / distribution.MANIFEST_NAME
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    if remove is not None:
+        payload.pop(remove)
+    payload.update(updates)
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+
+
 def _stub_path_env(bin_dir: Path) -> str:
     return f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
 
@@ -268,6 +277,45 @@ def test_load_artifacts_rejects_corrupt_manifest(tmp_path: Path) -> None:
     with pytest.raises(distribution.DistributionArtifactsError) as excinfo:
         distribution.load_artifacts(directory)
     assert distribution.MANIFEST_NAME in str(excinfo.value)
+
+
+def test_load_artifacts_rejects_unsupported_manifest_version(tmp_path: Path) -> None:
+    directory = _prebuilt_dir(tmp_path)
+    _rewrite_manifest(directory, version=999)
+
+    with pytest.raises(distribution.DistributionArtifactsError) as excinfo:
+        distribution.load_artifacts(directory)
+
+    assert "version" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("field", ["source_sha", "package_version", "input_sha256"])
+def test_load_artifacts_requires_provenance_field(tmp_path: Path, field: str) -> None:
+    directory = _prebuilt_dir(tmp_path)
+    _rewrite_manifest(directory, remove=field)
+
+    with pytest.raises(distribution.DistributionArtifactsError) as excinfo:
+        distribution.load_artifacts(directory)
+
+    assert field in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("field", "stale_value"),
+    [
+        ("source_sha", "0" * 40),
+        ("package_version", "9.9.9"),
+        ("input_sha256", "f" * 64),
+    ],
+)
+def test_load_artifacts_rejects_stale_provenance(tmp_path: Path, field: str, stale_value: str) -> None:
+    directory = _prebuilt_dir(tmp_path)
+    _rewrite_manifest(directory, **{field: stale_value})
+
+    with pytest.raises(distribution.DistributionArtifactsError) as excinfo:
+        distribution.load_artifacts(directory)
+
+    assert field in str(excinfo.value)
 
 
 def test_build_artifacts_invokes_uv_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -413,6 +461,24 @@ def test_explicit_dir_missing_manifest_fails_run(tmp_path: Path) -> None:
     output = completed.stdout + completed.stderr
     assert distribution.MANIFEST_NAME in output
     assert artifacts_dir.name in output
+
+
+@pytest.mark.parametrize("entrypoint", ["option", "environment"])
+def test_explicit_mode_rejects_stale_manifest(tmp_path: Path, entrypoint: str) -> None:
+    artifacts_dir = _prebuilt_dir(tmp_path)
+    _rewrite_manifest(artifacts_dir, source_sha="0" * 40)
+    module = _write_module(tmp_path, "test_uses_artifacts.py", _USES_ARTIFACTS_MODULE)
+    args = ["-q", str(module)]
+    env_extra: dict[str, str] = {}
+    if entrypoint == "option":
+        args[1:1] = ["--distribution-artifacts-dir", str(artifacts_dir)]
+    else:
+        env_extra[distribution.ENV_VAR] = str(artifacts_dir)
+
+    completed = _run_pytest(args, cwd=tmp_path, env_extra=env_extra)
+
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    assert "source_sha" in completed.stdout + completed.stderr
 
 
 def test_standalone_mode_builds_per_worker(tmp_path: Path) -> None:

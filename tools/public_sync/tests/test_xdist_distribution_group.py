@@ -14,6 +14,7 @@ while a mere presence check passed.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -30,13 +31,32 @@ FIXTURE = "distribution_artifacts"
 SEARCH_ROOTS = ("tests", "tools", ".agents")
 
 # A test/fixture signature that takes the fixture as a parameter — `[^)]*`
-# spans multi-line signatures — or a usefixtures mark naming it. Matching real
-# requests keeps this guard aimed at modules whose collected items the plugin
-# auto-marks, instead of modules that only mention the name in strings.
+# spans multi-line signatures — or a usefixtures mark naming it. This is a
+# cheap candidate-module scan and can also match code embedded in a string;
+# collection metadata below identifies the items that really request the fixture.
 _FIXTURE_REQUEST_RE = re.compile(
     rf"(?m)^\s*(?:async\s+)?def\s+\w+\s*\([^)]*\b{FIXTURE}\b"
     rf'|usefixtures\([^)]*["\']{FIXTURE}["\']'
 )
+
+
+def _dynamic_fixture_request_lines(text: str) -> list[int]:
+    tree = ast.parse(text)
+    return sorted(
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "getfixturevalue"
+        and any(
+            isinstance(value, ast.Constant) and value.value == FIXTURE
+            for value in [
+                *node.args[:1],
+                *(keyword.value for keyword in node.keywords if keyword.arg == "argname"),
+            ]
+        )
+    )
+
 
 # Group names are opaque strings: "" and "a,b" are legal, and xdist keeps
 # them distinct from "distribution". JSON preserves them without delimiter loss.
@@ -73,8 +93,16 @@ def _modules_using_distribution_fixture() -> list[str]:
             if "__pycache__" in path.parts:
                 continue
             text = path.read_text(encoding="utf-8")
+            relative = path.relative_to(ROOT).as_posix()
+            dynamic_lines = _dynamic_fixture_request_lines(text)
+            if dynamic_lines:
+                locations = ", ".join(f"{relative}:{line}" for line in dynamic_lines)
+                raise AssertionError(
+                    f"{locations}: getfixturevalue({FIXTURE!r}) bypasses automatic distribution/xdist markers; "
+                    "request the fixture through a function parameter or pytest.mark.usefixtures"
+                )
             if _FIXTURE_REQUEST_RE.search(text):
-                found.append(path.relative_to(ROOT).as_posix())
+                found.append(relative)
     return found
 
 
@@ -120,6 +148,35 @@ def test_scan_finds_the_known_dist_touching_modules() -> None:
     modules = _modules_using_distribution_fixture()
     assert "tests/acceptance/test_distribution.py" in modules
     assert "tools/public_sync/tests/test_distribution_gate.py" in modules
+
+
+@pytest.mark.parametrize(
+    "call_template",
+    [
+        'request.getfixturevalue("{}")',
+        'request.getfixturevalue(argname="{}")',
+    ],
+)
+def test_scan_rejects_dynamic_fixture_requests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    call_template: str,
+) -> None:
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    fixture_name = "distribution_" + "artifacts"
+    call = call_template.format(fixture_name)
+    (tests / "test_dynamic.py").write_text(
+        f"""\
+def test_dynamic(request):
+    {call}
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+
+    with pytest.raises(AssertionError, match="getfixturevalue"):
+        _modules_using_distribution_fixture()
 
 
 def test_fixture_requesting_tests_share_exactly_one_xdist_group(tmp_path: Path) -> None:

@@ -36,6 +36,7 @@ from typing import Any, cast
 import pytest
 
 MANIFEST_NAME = "distribution-manifest.json"
+MANIFEST_VERSION = 1
 ENV_VAR = "MAATLOG_DIST_ARTIFACTS_DIR"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -121,7 +122,7 @@ def write_manifest(directory: Path, repo_root: Path) -> Path:
     sdist = _single_artifact(directory, "*.tar.gz")
     package_version, input_sha256 = _package_info(repo_root)
     payload = {
-        "version": 1,
+        "version": MANIFEST_VERSION,
         "source_sha": _source_sha(repo_root),
         "package_version": package_version,
         "input_sha256": input_sha256,
@@ -134,9 +135,46 @@ def write_manifest(directory: Path, repo_root: Path) -> Path:
     return manifest_path
 
 
-def _manifest_str(payload: dict[str, Any], key: str, default: str) -> str:
+def _manifest_str(manifest_path: Path, payload: dict[str, Any], key: str) -> str:
     value = payload.get(key)
-    return value if isinstance(value, str) else default
+    if not isinstance(value, str) or not value:
+        raise DistributionArtifactsError(f"{manifest_path}: {key!r} must be a non-empty string")
+    return value
+
+
+def _manifest_provenance(
+    manifest_path: Path,
+    payload: dict[str, Any],
+    repo_root: Path,
+) -> tuple[str, str, str]:
+    version = payload.get("version")
+    if type(version) is not int or version != MANIFEST_VERSION:
+        raise DistributionArtifactsError(
+            f"{manifest_path}: unsupported 'version' {version!r}; expected {MANIFEST_VERSION}"
+        )
+
+    source_sha = _manifest_str(manifest_path, payload, "source_sha")
+    package_version = _manifest_str(manifest_path, payload, "package_version")
+    input_sha256 = _manifest_str(manifest_path, payload, "input_sha256")
+    expected_package_version, expected_input_sha256 = _package_info(repo_root)
+    expected = {
+        "source_sha": _source_sha(repo_root),
+        "package_version": expected_package_version,
+        "input_sha256": expected_input_sha256,
+    }
+    recorded = {
+        "source_sha": source_sha,
+        "package_version": package_version,
+        "input_sha256": input_sha256,
+    }
+    for key, expected_value in expected.items():
+        recorded_value = recorded[key]
+        if recorded_value != expected_value:
+            raise DistributionArtifactsError(
+                f"{manifest_path}: stale {key!r}: manifest records {recorded_value!r}, "
+                f"current checkout expects {expected_value!r}"
+            )
+    return source_sha, package_version, input_sha256
 
 
 def _artifact_path(directory: Path, manifest_path: Path, payload: dict[str, Any], key: str) -> Path:
@@ -160,7 +198,7 @@ def _manifest_hashes(manifest_path: Path, payload: dict[str, Any]) -> dict[str, 
     return hashes
 
 
-def load_artifacts(directory: Path) -> DistributionArtifacts:
+def load_artifacts(directory: Path, repo_root: Path = REPO_ROOT) -> DistributionArtifacts:
     """Load and verify the wheel/sdist pair recorded by the manifest.
 
     The manifest is mandatory, both artifacts must exist, and their sha256
@@ -180,6 +218,7 @@ def load_artifacts(directory: Path) -> DistributionArtifacts:
     if not isinstance(parsed, dict):
         raise DistributionArtifactsError(f"{manifest_path}: expected a JSON object")
     payload = cast(dict[str, Any], parsed)
+    source_sha, package_version, input_sha256 = _manifest_provenance(manifest_path, payload, repo_root)
 
     wheel = _artifact_path(directory, manifest_path, payload, "wheel")
     sdist = _artifact_path(directory, manifest_path, payload, "sdist")
@@ -199,9 +238,9 @@ def load_artifacts(directory: Path) -> DistributionArtifacts:
         directory=directory,
         wheel=wheel,
         sdist=sdist,
-        source_sha=_manifest_str(payload, "source_sha", "unknown"),
-        package_version=_manifest_str(payload, "package_version", "unknown"),
-        input_sha256=_manifest_str(payload, "input_sha256", ""),
+        source_sha=source_sha,
+        package_version=package_version,
+        input_sha256=input_sha256,
         hashes=hashes,
     )
 
@@ -225,7 +264,7 @@ def build_artifacts(directory: Path, repo_root: Path) -> DistributionArtifacts:
             f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
         )
     write_manifest(directory, repo_root)
-    return load_artifacts(directory)
+    return load_artifacts(directory, repo_root)
 
 
 def _configured_directory(config: pytest.Config) -> Path | None:
