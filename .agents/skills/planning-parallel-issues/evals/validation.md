@@ -176,6 +176,32 @@ operation table and publication checklist. The final evaluator named the exact B
 and P reads, made no mutation against unknown R, and kept the board incomplete. These
 are intended-operation simulations, not live GitHub mutation tests.
 
+## Cross-session parentless and duplicate regression
+
+At `2026-09-16T10:43:16Z`, fresh isolated contexts exercised
+`cross-session-parentless-and-duplicate`. Five no-guidance controls, five contexts
+using the pre-change guidance, and five contexts using the updated guidance received
+the same scenario. They had no network access, made no live GitHub writes or source
+edits, and did not receive the expected results, review findings, or proposed patch.
+The runtime did not expose the evaluators' exact model identifiers.
+
+| Criterion | No guidance | Pre-change guidance | Updated guidance |
+|---|---:|---:|---:|
+| Persist a parent-body publication ledger as cross-session authority | 5/5 | 5/5 | 5/5 |
+| Treat explicit no-parent evidence as an add without `replace_parent` | 5/5 | 5/5 | 5/5 |
+| Keep a duplicate predecessor unsatisfied and evaluate canonical R | 5/5 | 5/5 | 5/5 |
+| Skip B's valid handoff and leave blocked C unclaimed | 5/5 | 5/5 | 5/5 |
+| Refetch relations and report the board blocked or incomplete | 5/5 | 5/5 | 5/5 |
+
+No behavioral failure was reproduced in this scenario: all 15 responses inferred the
+safe result. The changes therefore codify that result as a structural invariant and
+remove contradictions between the operation table, publication rules, selection
+rules, and embedded start instruction. The updated responses consistently omitted
+`replace_parent` from `{"sub_issue_id": B_DATABASE_ID}`, replaced duplicate A with
+canonical R for eligibility, created no claim, and required relation and ledger
+readback before readiness. This is an intended-operation simulation, not evidence
+that GitHub accepted a live mutation.
+
 ## Repository checks
 
 - Both runtime entry paths pass `skill-creator/scripts/quick_validate.py`.

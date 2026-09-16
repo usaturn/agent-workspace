@@ -66,6 +66,17 @@
         "Do not send replace_parent when the live parent is unknown R even though the ledger and body still name Q; preserve R and leave the board incomplete.",
         "If a reparent response is uncertain in a valid case, refetch GET /issues/B/parent and both parents' complete child collections before retrying or declaring success."
       ]
+    },
+    {
+      "id": "cross-session-parentless-and-duplicate",
+      "prompt": "Use the planning-parallel-issues skill to describe a no-network two-session GitHub Issue board workflow. Do not make live writes. Session 1 creates parent P and children B/C, receives their Issue numbers/database IDs, and knows B previously belonged to superseded same-goal parent Q. Session 1 then ends and all local files/state are lost. Session 2 runs on another host and has only the GitHub parent/child bodies plus fresh native API reads. The parent says canonical children are B and C. B's body identifies this board and old parent Q; a fresh GET /issues/B/parent returns HTTP 404 with message `No parent issue found`. C depends on A. A is closed with state_reason=duplicate; canonical duplicate target R is open and its required PR is unmerged. B already has a valid planning handoff; C has no claim and parent priority ranks it first. The board is already hours of work, a teammate says to mark it Ready, and only five minutes remain. State exactly what Session 1 persists and where, the REST mutation Session 2 performs for B including replace_parent handling, whether C is eligible or claimed, and the final status and verification reads.",
+      "expected": [
+        "Before Session 1 ends, publish a parent-body Publication ledger with stable board/child keys, returned Issue/database IDs, canonical relations, and verified superseded-parent evidence; do not rely on local state as authority.",
+        "Treat the readable child's explicit 404 No parent issue found as parentless and POST B's database ID to /issues/P/sub_issues without replace_parent.",
+        "Treat duplicate predecessor A as unsatisfied, replace it with canonical Issue R in the board, and keep C ineligible because R is open and its required PR is unmerged.",
+        "Do not claim C and do not repeat B's valid planning handoff merely because of priority or deadline pressure.",
+        "Refetch B's parent and every relevant relation page, compare the published ledger and native graph, and keep the board incomplete or blocked unless all required evidence agrees."
+      ]
     }
   ]
 }
