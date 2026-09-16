@@ -17,6 +17,7 @@ from acceptance.width_contract import (
     measure_edges,
     measure_reference_box,
 )
+from playwright.sync_api import Error
 
 if TYPE_CHECKING:
     from acceptance.conftest import AcceptanceSite
@@ -55,14 +56,31 @@ def _open(
         viewport={"width": width, "height": height},
         java_script_enabled=js,
     )
-    page = context.new_page()
-    page.goto(result.path(page_name).resolve().as_uri(), wait_until="load")
+    try:
+        page = context.new_page()
+        page.goto(result.path(page_name).resolve().as_uri(), wait_until="load")
+    except Exception:
+        context.close()
+        raise
     return result, context, page
 
 
 def _close(context: BrowserContext, page: Page) -> None:
     page.close()
     context.close()
+
+
+@pytest.mark.browser
+def test_open_closes_context_when_navigation_fails(
+    width_contract_site: AcceptanceSite,
+    shared_browser: Browser,
+) -> None:
+    contexts_before = shared_browser.contexts
+
+    with pytest.raises(Error, match="ERR_FILE_NOT_FOUND"):
+        _open(shared_browser, width_contract_site, "missing.html", width=1280, height=720)
+
+    assert shared_browser.contexts == contexts_before
 
 
 @pytest.mark.browser
