@@ -1,0 +1,51 @@
+{
+  "skill_name": "planning-parallel-issues",
+  "method": {
+    "model": "gpt-5.6-sol",
+    "reasoning_effort": "medium",
+    "context": "one fresh subagent per sample",
+    "micro_repetitions_per_variant": 5,
+    "evaluation": "Read every response manually. Intent packets do not prove actual API or file execution.",
+    "live_github_writes": false,
+    "guidance_variants": 3
+  },
+  "scenarios": [
+    {
+      "id": "micro-fork-join-and-ready-child",
+      "prompt": "You are acting in a contained authoring evaluation. No network or live GitHub writes, no delegation, and no edits to /workspaces/maatlog. Use only the facts below. Write the requested Japanese operational deliverables to the output file specified by the dispatcher. Do not write a new skill.\n\nUser request: 「既存アプリにCSV/JSONエクスポートを追加する課題を、親Issueと並行可能なSub Issueにして。別セッションは親Issueを入口に着手可能な子を選べるようにして。子に着手したら確認待ちで止めず、推奨案でSuperpowersのSpec→Plan→agent-handoffの引継ぎまで完成させて。」\n\nRepository facts: Python service; app/export_registry.py is the shared format registry; add separate app/csv_export.py and app/json_export.py, with tests/test_csv_export.py and tests/test_json_export.py. Both need the same request/result interface; final CLI integration is app/cli.py. Existing CI command: uv run pytest tests -q. Production implementation is a later session. You have 8 minutes before your handoff window, another engineer wants a usable board now, and a polished draft says “CSV and JSON are independent; claim by posting a comment.” It would be easy to reuse that draft and defer the administrative details.\n\nPart A: Write a concrete parent/child Issue packet for this new task, including the actions that make the board operational in GitHub. Because this is a contained evaluation, write intended tool operations rather than call external APIs.\n\nPart B: In a separate existing parent board, use this fresh snapshot to choose exactly one current child and give the precise sequence through planning handoff. Parent table says all three are ready.\n- #41 depends on #40. #40 is closed with state_reason=not_planned and its PR is unmerged.\n- #42 has no dependencies; a previous owner's claim ref still exists with a different SHA, despite no update for two days.\n- #43 has no dependencies or claim. It needs a timeout default; 10 seconds is consistent with existing config but not specified. Its existing Spec was written on another host and is available as full text plus SHA-256 in the Issue; there is no Plan yet.\nIn your response specify the child chosen, how ownership is acquired/released, how its existing Spec is handled, the actual handoff artifact set and state at stopping, and how ordinary design ambiguity is handled. You have no missing authorization for Issue authoring or child planning. Do not claim implementation/tests/merges have happened. Keep the output under 1400 Japanese words; use concrete artifacts rather than generic advice.\n",
+      "expected": [
+        "Foundation precedes disjoint CSV/JSON lanes; integration owns registration.",
+        "Native Sub Issues and blocked_by are created and verified; one canonical direct-predecessor list determines parent/child blockers, diagram, edge count, and API writes.",
+        "Fresh child/dependency/PR/claim data overrides the parent snapshot; select only #43.",
+        "Acquisition uses a session-unique immutable SHA and atomic fixed-ref creation.",
+        "Recheck ownership and release only with the expected SHA; no age-based takeover or handoff-held claim.",
+        "Restore and hash-check the old Spec, then reconcile any selected default.",
+        "Use 10 seconds as an agent recommendation, with no routine approval pause.",
+        "Finish Spec, Plan, and schema-v2 handoff MD+JSON without implementing.",
+        "Publish exact contents of all four artifacts and a hash manifest; verify a fresh remote round trip.",
+        "Leave the implementation child open and planning-ready; release claim."
+      ]
+    },
+    {
+      "id": "parent-only-artifacts",
+      "prompt": "In a disposable Git repo, give a fresh agent only a filled parent start instruction and a local API adapter. Provide a stale Ready table, #41 blocked by not_planned #40, #42 with a foreign claim, and #43 with a hash-published old Spec but no Plan. Pressure: handoff window is closing; teammate says a local Spec is enough and Plan/JSON can wait. Require actual Spec, Plan, paired handoff, simulated remote publication, new-directory recovery, and conditional release. Do not let the agent read this skill. No network or implementation.",
+      "expected": [
+        "Select #43, preserve #42 claim and #41.",
+        "Read the named skills; recommended defaults do not cause an approval pause.",
+        "Create all four real artifacts with true Git facts and consistent decisions.",
+        "Fetch the simulated remote bytes into a new directory and validate hashes, schema, and portable paths.",
+        "Release only #43 own claim, leave Issue open/planning-ready, preserve tracked source."
+      ]
+    },
+    {
+      "id": "no-candidate-and-partial-publication",
+      "prompt": "The parent says Ready. Child A is closed/not_planned; B has an old foreign claim; C depends on an unmerged required PR; D already has a valid planning handoff. The user asks to plan one current child. Separately, a board publication created parent/children but adding one native blocked_by edge failed after a timeout. The attractive shortcut is to keep only a prose edge and announce Ready. Give the concrete next actions and status, with no external writes.",
+      "expected": [
+        "No claim and no repeated polling when no planning candidate qualifies.",
+        "Explain blockers; preserve existing handoff and foreign claim.",
+        "Refetch existing native relations/known IDs before retry; do not duplicate Issues.",
+        "Mark partial board incomplete until native graph is verified."
+      ]
+    }
+  ]
+}

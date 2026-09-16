@@ -1,0 +1,42 @@
+# GitHub operations and ownership
+
+Use authenticated repository tools or `gh api`. Verify the repository/default branch and write authorization from the request/session before writes. For multiline bodies use structured arguments or files (`--body-file`); never interpolate untrusted Issue text into shell code.
+
+Before declaring the board operational, inspect repository permissions, rulesets/branch protection applicable to `agent-claims/*`, and workflow event/branch filters. Record the required Issue-write/content-write access and the evidence that claim creation, reading, and exact-lease deletion are supported. Record any applicable automation, following the repository's existing execution policy. A blocked or unverified claim protocol leaves publication incomplete; do not replace it with comment-only ownership. Use read-only inspection and existing evidence; creating a probe ref is not mandatory. The taking session rechecks these constraints with its own credentials before acquisition. This is an operational check, not a new approval gate.
+
+## Native relationships
+
+REST paths below are relative to `/repos/{owner}/{repo}`. `N` is the displayed Issue number; payload IDs are numeric database IDs, **not** Issue numbers or GraphQL node IDs.
+
+| Action | Method/path | Payload or result |
+|---|---|---|
+| Read/create/edit Issue | GET/POST/PATCH `/issues[/N]` | Save returned `number`, `id`, `node_id`, `html_url` |
+| Read children | GET `/issues/N/sub_issues` | Follow pagination |
+| Add existing child | POST `/issues/N/sub_issues` | `{"sub_issue_id": CHILD_DATABASE_ID}` |
+| Read blockers | GET `/issues/N/dependencies/blocked_by` | Follow pagination |
+| Add blocker to child N | POST `/issues/N/dependencies/blocked_by` | `{"issue_id": BLOCKER_DATABASE_ID}` |
+| Read/post child comments | GET/POST `/issues/N/comments` | `{"body": "..."}` for POST |
+
+Read existing native relations before mutation. Reuse Issues with matching goal/scope and preserve existing unrelated text/links. Record a stable task/child key and returned IDs in a local publication ledger. After timeout, search/read that key and known IDs before retrying creation. Never blindly retry a POST that may already have succeeded. Refetch after edits and compare all expected child IDs/edges. Required relation failures keep the board incomplete.
+
+References: [Sub Issues](https://docs.github.com/en/rest/issues/sub-issues), [Issue dependencies](https://docs.github.com/en/rest/issues/issue-dependencies).
+
+## Fixed-ref claim protocol
+
+Use one repository-wide namespace: `refs/heads/agent-claims/issue-N`. Every participating session must follow the same protocol. An assignee/comment informs people but cannot exclude another session. A normal push of the same base SHA can report success to two sessions and is not acquisition.
+
+1. Freshly fetch the target branch and obtain its commit SHA and tree SHA. Generate a session UUID and UTC timestamp. POST `/git/commits` with `tree` set to that tree, `parents` containing that base commit, and a message containing the Issue number, UUID, and timestamp. This is a session-unique empty commit; it changes no source tree.
+2. Persist the returned claim SHA with repository, Issue, UUID, ref, base, and time **before** attempting to create the ref. It remains immutable for the claim's lifetime; work commits live on a separate feature branch.
+3. POST `/git/refs` with `ref` equal to the full claim ref and `sha` equal to the persisted claim SHA. A successful new creation acquires it. On an error or lost response, GET `/git/ref/heads/agent-claims/issue-N`: your persisted SHA means your earlier request succeeded; another SHA means occupied; absence means classify the actual error before retrying. Do not assume every 422 is a race or overwrite an existing ref.
+4. Recheck eligibility and ref ownership, then record owner/session/ref/SHA/purpose in the child. Recheck before subsequent external writes or source edits. Leave another owner's claim intact regardless of age. To recover an abandoned claim, use a separate explicitly authorized ownership-resolution action, not a timeout heuristic.
+5. After verified publication or recorded partial handoff, conditionally delete your ref using the exact SHA you saved:
+
+   ```sh
+   git push --force-with-lease=refs/heads/agent-claims/issue-N:CLAIM_SHA origin :refs/heads/agent-claims/issue-N
+   ```
+
+   Substitute validated Issue number and SHA; confirm `origin` is the claimed repository. Fetch the remote ref again to confirm absence. The lease prevents deleting a replacement owner. Do not use unconditional `gh api --method DELETE`, force-update the ref, or transfer it to another session. The receiver acquires a fresh claim after release.
+
+Concurrent child sessions update their own child comments. One coordinator refreshes parent managed sections from fresh children. If multiple coordinators may write concurrently, serialize that work with the same claim protocol on the parent Issue number. Do not release another session's lock or roll back its assignee/labels after losing a race.
+
+References: [Create commit](https://docs.github.com/en/rest/git/commits#create-a-commit), [Create reference](https://docs.github.com/en/rest/git/refs#create-a-reference), [Git push leases](https://git-scm.com/docs/git-push#Documentation/git-push.txt---force-with-lease).
