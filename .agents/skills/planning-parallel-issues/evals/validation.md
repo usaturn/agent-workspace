@@ -86,7 +86,8 @@ from direct blockers. Five fresh samples are repeated against this revision.
 
 All five final intent packets met these criteria. These results demonstrate the
 specified output behaviors in this scenario, not perfect adherence under every
-future prompt. The final guidance has no behavioral changes after these samples.
+future prompt. Commit `2d005f7` later added requirements to read every child-comment
+page before state selection, so these samples do not validate that pagination behavior.
 
 ## Actual local Git ownership experiment
 
