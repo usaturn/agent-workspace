@@ -17,12 +17,12 @@ from acceptance.width_contract import (
     measure_edges,
     measure_reference_box,
 )
-from playwright.sync_api import sync_playwright
 
 if TYPE_CHECKING:
     from acceptance.conftest import AcceptanceSite
+    from acceptance.site import AcceptanceBuildResult
     from acceptance.width_contract import ElementEdges
-    from playwright.sync_api import Browser, BrowserContext, Page, Playwright
+    from playwright.sync_api import Browser, BrowserContext, Page
 
 POST_PAGE = "posts/width-post.html"
 NORMAL_PAGE = "normal.html"
@@ -41,29 +41,36 @@ def _inside(box: ElementEdges, reference: ElementEdges) -> None:
     assert box["right"] <= reference["right"] + EDGE_TOLERANCE_PX, (box, reference)
 
 
-def _open(site: AcceptanceSite, page_name: str, *, width: int, height: int, js: bool = True):
+def _open(
+    browser: Browser,
+    site: AcceptanceSite,
+    page_name: str,
+    *,
+    width: int,
+    height: int,
+    js: bool = True,
+) -> tuple[AcceptanceBuildResult, BrowserContext, Page]:
     result = site.build("html", theme="maatlog-default")
-    playwright = sync_playwright().start()
-    browser = playwright.chromium.launch()
     context = browser.new_context(
         viewport={"width": width, "height": height},
         java_script_enabled=js,
     )
     page = context.new_page()
     page.goto(result.path(page_name).resolve().as_uri(), wait_until="load")
-    return result, playwright, browser, context, page
+    return result, context, page
 
 
-def _close(playwright: Playwright, browser: Browser, context: BrowserContext, page: Page) -> None:
+def _close(context: BrowserContext, page: Page) -> None:
     page.close()
     context.close()
-    browser.close()
-    playwright.stop()
 
 
 @pytest.mark.browser
-def test_post_targets_share_one_reading_width(width_contract_site: AcceptanceSite) -> None:
-    _, playwright, browser, context, page = _open(width_contract_site, POST_PAGE, width=1280, height=720)
+def test_post_targets_share_one_reading_width(
+    width_contract_site: AcceptanceSite,
+    shared_browser: Browser,
+) -> None:
+    _, context, page = _open(shared_browser, width_contract_site, POST_PAGE, width=1280, height=720)
     try:
         reference = measure_reference_box(page, REFERENCE_BOX_POST)
         prose = measure_edges(page, f"{REFERENCE_BOX_POST} section > p")
@@ -79,76 +86,77 @@ def test_post_targets_share_one_reading_width(width_contract_site: AcceptanceSit
         _inside(prose, main)
         assert document_overflow(page) <= OVERFLOW_TOLERANCE_PX
     finally:
-        _close(playwright, browser, context, page)
+        _close(context, page)
 
 
 @pytest.mark.browser
-def test_normal_page_headings_match_prose(width_contract_site: AcceptanceSite) -> None:
-    _, playwright, browser, context, page = _open(width_contract_site, NORMAL_PAGE, width=1920, height=1080)
+def test_normal_page_headings_match_prose(
+    width_contract_site: AcceptanceSite,
+    shared_browser: Browser,
+) -> None:
+    _, context, page = _open(shared_browser, width_contract_site, NORMAL_PAGE, width=1920, height=1080)
     try:
         prose = measure_edges(page, f"{REFERENCE_BOX_NORMAL} section > p")
         heading = measure_edges(page, f"{REFERENCE_BOX_NORMAL} section > h2")
         assert prose and heading
         _aligned(prose, heading)
     finally:
-        _close(playwright, browser, context, page)
+        _close(context, page)
 
 
 @pytest.mark.browser
 def test_percent_width_does_not_reshrink_nested_lists(
     width_contract_site: AcceptanceSite,
+    shared_browser: Browser,
 ) -> None:
     result = width_contract_site.build(
         "html",
         theme="maatlog-default",
         config_overrides={"maatlog_content_width": "90%"},
     )
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page(viewport={"width": 1280, "height": 720})
-        try:
-            page.goto(result.path(PROSE_PAGE).resolve().as_uri(), wait_until="load")
-            reference = measure_reference_box(page, REFERENCE_BOX_NORMAL)
-            prose = measure_edges(page, f"{REFERENCE_BOX_NORMAL} section > p")
-            widths = page.evaluate(
-                """() => {
-                  const outer = document.querySelector(
-                    '.maatlog-layout-page-normal .body section > ul'
-                  );
-                  const inner = outer ? outer.querySelector('ul') : null;
-                  const quote = document.querySelector(
-                    '.maatlog-layout-page-normal .body section > blockquote'
-                  );
-                  const quoteP = quote ? quote.querySelector('p') : null;
-                  const quoteCS = quote ? getComputedStyle(quote) : null;
-                  return {
-                    outer: outer ? Math.round(outer.getBoundingClientRect().width) : null,
-                    inner: inner ? Math.round(inner.getBoundingClientRect().width) : null,
-                    quoteP: quoteP ? Math.round(quoteP.getBoundingClientRect().width) : null,
-                    // テーマの blockquote は両側 padding + 左罫線を持つため、
-                    // 内側 p は content 幅いっぱい（% 再適用なし）であることを見る。
-                    quoteContent: quote
-                      ? Math.round(
-                          quote.clientWidth -
-                            parseFloat(quoteCS.paddingLeft) -
-                            parseFloat(quoteCS.paddingRight)
-                        )
-                      : null,
-                  };
-                }"""
-            )
-            assert reference and prose
-            expected = round(reference["width"] * 0.9)
-            assert abs(prose["width"] - expected) <= EDGE_TOLERANCE_PX, (prose, expected)
-            assert widths["outer"] is not None and widths["inner"] is not None
-            assert abs(widths["outer"] - prose["width"]) <= EDGE_TOLERANCE_PX
-            assert widths["inner"] > round(widths["outer"] * 0.9) + EDGE_TOLERANCE_PX
-            assert widths["quoteP"] is not None
-            assert widths["quoteContent"] is not None
-            assert abs(widths["quoteP"] - widths["quoteContent"]) <= EDGE_TOLERANCE_PX
-        finally:
-            page.close()
-            browser.close()
+    page = shared_browser.new_page(viewport={"width": 1280, "height": 720})
+    try:
+        page.goto(result.path(PROSE_PAGE).resolve().as_uri(), wait_until="load")
+        reference = measure_reference_box(page, REFERENCE_BOX_NORMAL)
+        prose = measure_edges(page, f"{REFERENCE_BOX_NORMAL} section > p")
+        widths = page.evaluate(
+            """() => {
+              const outer = document.querySelector(
+                '.maatlog-layout-page-normal .body section > ul'
+              );
+              const inner = outer ? outer.querySelector('ul') : null;
+              const quote = document.querySelector(
+                '.maatlog-layout-page-normal .body section > blockquote'
+              );
+              const quoteP = quote ? quote.querySelector('p') : null;
+              const quoteCS = quote ? getComputedStyle(quote) : null;
+              return {
+                outer: outer ? Math.round(outer.getBoundingClientRect().width) : null,
+                inner: inner ? Math.round(inner.getBoundingClientRect().width) : null,
+                quoteP: quoteP ? Math.round(quoteP.getBoundingClientRect().width) : null,
+                // テーマの blockquote は両側 padding + 左罫線を持つため、
+                // 内側 p は content 幅いっぱい（% 再適用なし）であることを見る。
+                quoteContent: quote
+                  ? Math.round(
+                      quote.clientWidth -
+                        parseFloat(quoteCS.paddingLeft) -
+                        parseFloat(quoteCS.paddingRight)
+                    )
+                  : null,
+              };
+            }"""
+        )
+        assert reference and prose
+        expected = round(reference["width"] * 0.9)
+        assert abs(prose["width"] - expected) <= EDGE_TOLERANCE_PX, (prose, expected)
+        assert widths["outer"] is not None and widths["inner"] is not None
+        assert abs(widths["outer"] - prose["width"]) <= EDGE_TOLERANCE_PX
+        assert widths["inner"] > round(widths["outer"] * 0.9) + EDGE_TOLERANCE_PX
+        assert widths["quoteP"] is not None
+        assert widths["quoteContent"] is not None
+        assert abs(widths["quoteP"] - widths["quoteContent"]) <= EDGE_TOLERANCE_PX
+    finally:
+        page.close()
 
 
 @pytest.mark.browser
@@ -156,6 +164,7 @@ def test_percent_width_does_not_reshrink_nested_lists(
 @pytest.mark.parametrize(("width", "height"), [(390, 844), (3840, 2160)])
 def test_percent_settings_stay_inside_the_reference_box(
     width_contract_site: AcceptanceSite,
+    shared_browser: Browser,
     value: str,
     width: int,
     height: int,
@@ -165,26 +174,24 @@ def test_percent_settings_stay_inside_the_reference_box(
         theme="maatlog-default",
         config_overrides={"maatlog_content_width": value},
     )
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page(viewport={"width": width, "height": height})
-        try:
-            page.goto(result.path(POST_PAGE).resolve().as_uri(), wait_until="load")
-            reference = measure_reference_box(page, REFERENCE_BOX_POST)
-            prose = measure_edges(page, f"{REFERENCE_BOX_POST} section > p")
-            assert reference and prose
-            _inside(prose, reference)
-            if value == "100%":
-                assert abs(prose["right"] - reference["right"]) <= EDGE_TOLERANCE_PX
-            assert document_overflow(page) <= OVERFLOW_TOLERANCE_PX
-        finally:
-            page.close()
-            browser.close()
+    page = shared_browser.new_page(viewport={"width": width, "height": height})
+    try:
+        page.goto(result.path(POST_PAGE).resolve().as_uri(), wait_until="load")
+        reference = measure_reference_box(page, REFERENCE_BOX_POST)
+        prose = measure_edges(page, f"{REFERENCE_BOX_POST} section > p")
+        assert reference and prose
+        _inside(prose, reference)
+        if value == "100%":
+            assert abs(prose["right"] - reference["right"]) <= EDGE_TOLERANCE_PX
+        assert document_overflow(page) <= OVERFLOW_TOLERANCE_PX
+    finally:
+        page.close()
 
 
 @pytest.mark.browser
 def test_fixed_and_clamp_widths_do_not_escape_the_reference_box(
     width_contract_site: AcceptanceSite,
+    shared_browser: Browser,
 ) -> None:
     cases = (
         ("72rem", 1920, 1080),
@@ -197,26 +204,24 @@ def test_fixed_and_clamp_widths_do_not_escape_the_reference_box(
             theme="maatlog-default",
             config_overrides={"maatlog_content_width": value},
         )
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch()
-            page = browser.new_page(viewport={"width": width, "height": height})
-            try:
-                page.goto(result.path(POST_PAGE).resolve().as_uri(), wait_until="load")
-                reference = measure_reference_box(page, REFERENCE_BOX_POST)
-                prose = measure_edges(page, f"{REFERENCE_BOX_POST} section > p")
-                assert reference and prose
-                _inside(prose, reference)
-                assert document_overflow(page) <= OVERFLOW_TOLERANCE_PX
-            finally:
-                page.close()
-                browser.close()
+        page = shared_browser.new_page(viewport={"width": width, "height": height})
+        try:
+            page.goto(result.path(POST_PAGE).resolve().as_uri(), wait_until="load")
+            reference = measure_reference_box(page, REFERENCE_BOX_POST)
+            prose = measure_edges(page, f"{REFERENCE_BOX_POST} section > p")
+            assert reference and prose
+            _inside(prose, reference)
+            assert document_overflow(page) <= OVERFLOW_TOLERANCE_PX
+        finally:
+            page.close()
 
 
 @pytest.mark.browser
 def test_short_table_rules_reach_the_right_edge(
     width_contract_site: AcceptanceSite,
+    shared_browser: Browser,
 ) -> None:
-    _, playwright, browser, context, page = _open(width_contract_site, TABLES_PAGE, width=1280, height=720)
+    _, context, page = _open(shared_browser, width_contract_site, TABLES_PAGE, width=1280, height=720)
     try:
         metrics = page.evaluate(
             """() => {
@@ -239,14 +244,15 @@ def test_short_table_rules_reach_the_right_edge(
         assert abs(metrics["cellRight"] - metrics["tableRight"]) <= EDGE_TOLERANCE_PX, metrics
         assert abs(metrics["tableWidth"] - metrics["wrapperWidth"]) <= EDGE_TOLERANCE_PX, metrics
     finally:
-        _close(playwright, browser, context, page)
+        _close(context, page)
 
 
 @pytest.mark.browser
 def test_wide_table_scrolls_inside_the_wrapper(
     width_contract_site: AcceptanceSite,
+    shared_browser: Browser,
 ) -> None:
-    _, playwright, browser, context, page = _open(width_contract_site, TABLES_PAGE, width=390, height=844, js=False)
+    _, context, page = _open(shared_browser, width_contract_site, TABLES_PAGE, width=390, height=844, js=False)
     try:
         metrics = page.evaluate(
             """() => {
@@ -264,12 +270,13 @@ def test_wide_table_scrolls_inside_the_wrapper(
         assert metrics["found"] is True, metrics
         assert metrics["overflow"] <= OVERFLOW_TOLERANCE_PX, metrics
     finally:
-        _close(playwright, browser, context, page)
+        _close(context, page)
 
 
 @pytest.mark.browser
 def test_singlehtml_wide_table_scrolls_without_widening_the_page(
     width_contract_site: AcceptanceSite,
+    shared_browser: Browser,
 ) -> None:
     # singlehtml は wrapper を出さない（Theme API 1.19）。裸の table.docutils が
     # 自己スクロールし、document を横に広げないこと。
@@ -278,9 +285,7 @@ def test_singlehtml_wide_table_scrolls_without_widening_the_page(
         theme="maatlog-default",
         warningiserror=False,
     )
-    playwright = sync_playwright().start()
-    browser = playwright.chromium.launch()
-    context = browser.new_context(
+    context = shared_browser.new_context(
         viewport={"width": 390, "height": 844},
         java_script_enabled=False,
     )
@@ -306,14 +311,15 @@ def test_singlehtml_wide_table_scrolls_without_widening_the_page(
         assert metrics["tableScrolls"] is True, metrics
         assert metrics["overflow"] <= OVERFLOW_TOLERANCE_PX, metrics
     finally:
-        _close(playwright, browser, context, page)
+        _close(context, page)
 
 
 @pytest.mark.browser
 def test_long_code_scrolls_inside_the_outer_box(
     width_contract_site: AcceptanceSite,
+    shared_browser: Browser,
 ) -> None:
-    _, playwright, browser, context, page = _open(width_contract_site, CODE_PAGE, width=1280, height=720)
+    _, context, page = _open(shared_browser, width_contract_site, CODE_PAGE, width=1280, height=720)
     try:
         prose = measure_edges(page, f"{REFERENCE_BOX_NORMAL} section > p")
         captioned = measure_edges(page, CODE_OUTER_CAPTIONED)
@@ -334,14 +340,15 @@ def test_long_code_scrolls_inside_the_outer_box(
         _aligned(prose, plain)
         assert inner is True
     finally:
-        _close(playwright, browser, context, page)
+        _close(context, page)
 
 
 @pytest.mark.browser
 def test_wide_components_are_not_forced_to_reading_width(
     width_contract_site: AcceptanceSite,
+    shared_browser: Browser,
 ) -> None:
-    _, playwright, browser, context, page = _open(width_contract_site, PROSE_PAGE, width=1920, height=1080)
+    _, context, page = _open(shared_browser, width_contract_site, PROSE_PAGE, width=1920, height=1080)
     try:
         prose = measure_edges(page, f"{REFERENCE_BOX_NORMAL} section > p")
         figure = measure_edges(page, "figure")
@@ -350,4 +357,4 @@ def test_wide_components_are_not_forced_to_reading_width(
         assert figure["width"] > prose["width"] + EDGE_TOLERANCE_PX
         assert admonition["width"] > prose["width"] + EDGE_TOLERANCE_PX
     finally:
-        _close(playwright, browser, context, page)
+        _close(context, page)
