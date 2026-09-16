@@ -15,7 +15,7 @@ REST paths below are relative to `/repos/{owner}/{repo}`. `N` is the displayed I
 | Add existing child | POST `/issues/N/sub_issues` | `{"sub_issue_id": CHILD_DATABASE_ID}` |
 | Read blockers | GET `/issues/N/dependencies/blocked_by` | Follow pagination |
 | Add blocker to child N | POST `/issues/N/dependencies/blocked_by` | `{"issue_id": BLOCKER_DATABASE_ID}` |
-| Read/post child comments | GET/POST `/issues/N/comments` | `{"body": "..."}` for POST |
+| Read/post child comments | GET/POST `/issues/N/comments` | Before state selection, GET every page (for example, `gh api --paginate /repos/{owner}/{repo}/issues/N/comments`); `{"body": "..."}` for POST |
 
 Read existing native relations before mutation. Reuse Issues with matching goal/scope and preserve existing unrelated text/links. Record a stable task/child key and returned IDs in a local publication ledger. After timeout, search/read that key and known IDs before retrying creation. Never blindly retry a POST that may already have succeeded. Refetch after edits and compare all expected child IDs/edges. Required relation failures keep the board incomplete.
 

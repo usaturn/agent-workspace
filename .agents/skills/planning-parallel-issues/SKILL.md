@@ -22,7 +22,7 @@ Reuse existing Issues and valid artifacts. Board creation alone does not claim e
 ## Completion rules
 
 - **Board:** concrete acceptance criteria, dependency DAG, file ownership, shared-interface owner, verification, native Sub Issues and `blocked_by`, and a self-contained start instruction in the parent. Follow the required output slots in the reference.
-- **Selection:** refresh children, comments, dependency outcomes, PRs, and claim refs. A parent's Ready label is a snapshot. `not_planned`, an unmerged required PR, or another session's claim blocks selection.
+- **Selection:** refresh children, every comment page, dependency outcomes, PRs, and claim refs before deciding. A single comments response is incomplete evidence; with GitHub CLI, use `gh api --paginate`. A parent's Ready label is a snapshot. `not_planned`, an unmerged required PR, or another session's claim blocks selection.
 - **Ownership:** create a unique empty claim commit and atomically create one fixed remote ref. Save its SHA before ref creation. Recheck ownership before writes; release with an expected-SHA lease. Comments and assignees are visibility, not locks.
 - **Planning:** REQUIRED SUB-SKILLS: `superpowers:brainstorming`, then `superpowers:writing-plans`, then `agent-handoff`. The user's requested artifacts require the written-spec path even for bounded children. Use recommended choices and continue through all three. Record agent decisions, not invented human approval. User authorization overrides routine approval/“which execution mode?” pauses.
 - **Recovery:** publish exact artifact contents with hashes and restore them into a fresh directory before announcing readiness. A local path or commit that was never published is insufficient.
