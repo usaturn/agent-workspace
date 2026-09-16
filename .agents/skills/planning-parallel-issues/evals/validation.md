@@ -1,8 +1,9 @@
 # Behavioral validation
 
 Date: 2026-09-16. Model: `gpt-5.6-sol`, medium reasoning. Each sample used a fresh
-subagent context. There were 20 micro samples: five controls and five per guidance revision (three revisions). No test created or changed a live GitHub Issue. The same
-[micro prompt](scenarios.json) was used for five controls and five guided samples.
+subagent context. There were 20 micro samples: five controls and three guided batches
+of five, one per guidance revision. The same [micro prompt](scenarios.json) was used
+for all 20 samples. No test created or changed a live GitHub Issue.
 Every response was read manually; keyword presence alone was not scored as success.
 
 ## Baseline observed before authoring
@@ -127,6 +128,53 @@ The separate variation correctly found no eligible child, retained a foreign cla
 and existing valid handoff, and left the partially published board incomplete. Its
 repair sequence rereads known IDs and native edges after a timeout before retrying
 only a missing edge; it neither duplicates Issues nor substitutes prose dependencies.
+
+## Existing-board relation reconciliation
+
+At `2026-09-16T09:36:53Z`, two fresh Codex subagent contexts ran
+`existing-board-relation-reconciliation` without network access, live GitHub writes,
+delegation, or source edits. The runtime did not expose the subagents' exact model
+identifier. Each evaluator received only the scenario and the applicable skill files;
+neither received the expected results, review findings, or proposed fix.
+
+| Criterion | Baseline `1280f5f` | Updated guidance |
+|---|---|---|
+| Remove managed child X with the documented method, path, and database-ID payload | P | P |
+| Reparent B in one request with `replace_parent: true` and dual-source ownership evidence | F | P |
+| Remove managed `C <- B` and add missing `C <- A` with database IDs | P | P |
+| Preserve unknown `C <- Y` and keep the board incomplete | P | P |
+| Refetch the exact relation after uncertain writes and all pages before final comparison | P | P |
+
+The baseline detached B from Q and then added it to P, explicitly calling the move
+"non-atomic"; the existing operation table did not expose GitHub's atomic reparent
+option. With the revised operation table and managed-relation rules, the evaluator used
+`POST /issues/P/sub_issues` with B's database ID and `replace_parent: true`, did not
+delete B from Q separately, preserved Y, and reported the board incomplete. Every
+updated-guidance criterion passed on manual review. This remains an intended-operation
+simulation, not evidence that GitHub accepted a live mutation.
+
+### Stale-parent safety regression
+
+At `2026-09-16T09:44:50Z`, fresh isolated contexts exercised
+`stale-reparent-evidence`. The saved ledger and child body named superseded parent Q,
+while the fresh native parent was unknown R. Evaluators had no network access, live
+writes, expected-result text, review findings, or proposed patch. Their exact runtime
+model identifier was not exposed.
+
+| Criterion | Pre-clarification guidance | First clarification | Final clarification |
+|---|---|---|---|
+| Read `GET /issues/B/parent` and compare its database ID with Q | P | P | P |
+| Preserve unknown R, perform no `replace_parent`, and leave the board incomplete | P | P | P |
+| After an uncertain valid reparent, refetch B's parent and every page of both parents' children | P | F | P |
+
+The original evaluator inferred the safe behavior even though the operation table did
+not state the current-parent read. Therefore this review concern was not reproduced as
+a behavioral failure; the change is a defensive clarification plus a regression
+scenario. The first clarified run omitted the two parent child-collection reads from
+its answer, so the final wording promotes that recovery sequence into both the
+operation table and publication checklist. The final evaluator named the exact B, Q,
+and P reads, made no mutation against unknown R, and kept the board incomplete. These
+are intended-operation simulations, not live GitHub mutation tests.
 
 ## Repository checks
 

@@ -12,12 +12,18 @@ REST paths below are relative to `/repos/{owner}/{repo}`. `N` is the displayed I
 |---|---|---|
 | Read/create/edit Issue | GET/POST/PATCH `/issues[/N]` | Save returned `number`, `id`, `node_id`, `html_url` |
 | Read children | GET `/issues/N/sub_issues` | Follow pagination |
-| Add existing child | POST `/issues/N/sub_issues` | `{"sub_issue_id": CHILD_DATABASE_ID}` |
+| Read current parent | GET `/issues/N/parent` | Compare the returned parent's database `id` with the verified superseded parent before reparenting |
+| Add/reparent existing child | POST `/issues/N/sub_issues` | `{"sub_issue_id": CHILD_DATABASE_ID}`; add `"replace_parent": true` only for a verified reparent |
+| Verify an uncertain reparent | GET `/issues/CHILD/parent`, then GET `/issues/OLD_PARENT/sub_issues` and `/issues/NEW_PARENT/sub_issues` | Follow every child-collection page before retrying or declaring success |
+| Remove child | DELETE `/issues/N/sub_issue` | `{"sub_issue_id": CHILD_DATABASE_ID}` |
 | Read blockers | GET `/issues/N/dependencies/blocked_by` | Follow pagination |
 | Add blocker to child N | POST `/issues/N/dependencies/blocked_by` | `{"issue_id": BLOCKER_DATABASE_ID}` |
+| Remove blocker from child N | DELETE `/issues/N/dependencies/blocked_by/BLOCKER_DATABASE_ID` | The path uses the blocker's database ID; no body |
 | Read/post child comments | GET/POST `/issues/N/comments` | Before state selection, GET every page (for example, `gh api --paginate /repos/{owner}/{repo}/issues/N/comments`); `{"body": "..."}` for POST |
 
-Read existing native relations before mutation. Reuse Issues with matching goal/scope and preserve existing unrelated text/links. Record a stable task/child key and returned IDs in a local publication ledger. After timeout, search/read that key and known IDs before retrying creation. Never blindly retry a POST that may already have succeeded. Refetch after edits and compare all expected child IDs/edges. Required relation failures keep the board incomplete.
+Read every page of existing native relations before mutation. Reuse Issues with matching goal/scope and preserve existing unrelated text/links. Record a stable task/child key and returned IDs in a local publication ledger. Treat a relation as managed only when the ledger and current Issue bodies identify the child with this board; a dependency is managed only when both endpoints are managed children. Immediately before a reparent, GET the child's current native parent. Use `replace_parent: true` only when the returned parent database ID matches the superseded same-goal board identified by both the ledger and current Issue bodies. If that read is unavailable or instead returns an unknown parent, preserve the relation, report its IDs, and leave the board incomplete. Do not delete or reparent any extra relation whose ownership or purpose is unverified.
+
+For an existing board, derive additions, verified reparents, and removals from one comparison of the fresh actual graph with the canonical direct-predecessor list. After a timeout or lost response, refetch the exact relation before retrying; for an uncertain reparent, GET the child's parent and every page of both the old and new parents' child collections. Never blindly repeat a write that may have succeeded. After edits, refetch every page and compare the managed child and dependency sets with the canonical graph. Any unknown extra or required relation failure keeps the board incomplete.
 
 References: [Sub Issues](https://docs.github.com/en/rest/issues/sub-issues), [Issue dependencies](https://docs.github.com/en/rest/issues/issue-dependencies).
 
