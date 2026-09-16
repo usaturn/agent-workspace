@@ -15,22 +15,28 @@ from playwright.sync_api import Browser, Error
 
 INDEX_HTML = "<!doctype html><html><body><p>served</p></body></html>"
 
-_SEEN_BROWSER_IDS: set[int] = set()
+
+@pytest.fixture(scope="module")
+def captured_shared_browser(shared_browser: Browser) -> Browser:
+    """module scope の Browser を各ケースの同一性検査用に保持する。"""
+    return shared_browser
 
 
 @pytest.mark.browser
 @pytest.mark.parametrize("round_", [1, 2], ids=["first", "second"])
-def test_shared_browser_is_reused_across_cases(shared_browser: Browser, round_: int) -> None:
-    """同じモジュール内の2ケース目は1ケース目と同じ Browser インスタンスを受け取る。
+def test_shared_browser_is_reused_across_cases(
+    shared_browser: Browser,
+    captured_shared_browser: Browser,
+    round_: int,
+) -> None:
+    """同じモジュール内の各ケースは同じ Browser インスタンスを受け取る。
 
-    function scope へ後退すると2ケース目が新しいインスタンスになり、この検査が
-    失敗する（= 起動がケース数だけ増える）。``--keep-duplicates`` のように同じ
-    モジュールが複数 scope で再収集される場合も成立する形にしてある。
+    function scope へ後退すると module scope fixture から参照できず ScopeMismatch に
+    なる（= 起動がケース数だけ増える退行を検出する）。各ケースは単独・逆順・別
+    worker でも、先行ケースの副作用に依存せず検査できる。
     """
     assert shared_browser.is_connected()
-    if round_ == 2:
-        assert id(shared_browser) in _SEEN_BROWSER_IDS, "2ケース目が別の Browser を受け取った"
-    _SEEN_BROWSER_IDS.add(id(shared_browser))
+    assert shared_browser is captured_shared_browser, f"{round_}ケース目が別の Browser を受け取った"
 
 
 @pytest.mark.browser
