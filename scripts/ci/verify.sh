@@ -200,13 +200,14 @@ case "$profile" in
     # tests/acceptance/test_accessibility.py requires the installed
     # node_modules/axe-core/axe.min.js fixture.
     run_static_checks
-    uv run --no-sync pytest -v "${pytest_targets[@]}"
+    # Issue #318: distribution-marked tests run once in a dedicated pytest
+    # call that reuses the archives built below; twine runs inside that
+    # suite (test_twine_check_strict_passes), so the profile builds once,
+    # checks once, and gates once.
+    uv run --no-sync pytest -m "not distribution" -v "${pytest_targets[@]}"
     uv build --out-dir dist --clear
-    uvx twine check --strict dist/*
-    uv run --no-sync pytest tests/acceptance/test_distribution.py -v
-    if [[ -d tools/public_sync ]]; then
-      uv run --no-sync pytest tools/public_sync/tests/test_distribution_gate.py -v
-    fi
+    uv run --no-sync python tests/fixtures/distribution.py dist
+    uv run --no-sync pytest -m distribution --distribution-artifacts-dir "$repo_root/dist" -v "${pytest_targets[@]}"
     ;;
   static)
     # `static` and `quick` (issue #260) are the development-time profiles: they
@@ -215,19 +216,13 @@ case "$profile" in
     run_static_checks
     ;;
   quick)
-    # Same static checks as `static`, then one browser-less pytest run. Dropping
-    # the browser marker takes out 268 of 2235 tests that account for roughly
-    # two thirds of pytest wall time, at the cost of the browser-based
-    # acceptance coverage — so packaging work, theme layout changes, or anything
-    # touching tests/acceptance still needs `full`.
-    # Issue #263: `-n auto` because `quick` is development-time only — CI runs
-    # full / minimum / latest, never this profile — so it executes on whatever
-    # core count the developer has, and a fixed worker count would be wrong
-    # everywhere but one machine. `--dist loadgroup` because the distribution
-    # tests share the repo-root dist/ and must stay on one worker; the guard
-    # for that lives in tools/public_sync/tests/test_xdist_distribution_group.py.
+    # Same static checks as `static`, then browser-less pytest. The
+    # distribution-marked tests are split into a serial follow-up run whose
+    # session fixture builds the archives once into a run-private basetemp;
+    # nothing here writes to the repo-root dist/.
     run_static_checks
-    uv run --no-sync pytest -n auto --dist loadgroup -m "not browser" -v "${pytest_targets[@]}"
+    uv run --no-sync pytest -n auto --dist loadgroup -m "not browser and not distribution" -v "${pytest_targets[@]}"
+    uv run --no-sync pytest -m distribution -v "${pytest_targets[@]}"
     ;;
   minimum)
     uv pip install 'Sphinx==9.1.0' 'myst-parser==5.1.0'
