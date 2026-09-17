@@ -9,11 +9,11 @@ loading/priority.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 import pytest
+from acceptance.built_sites import BuiltSites
 from acceptance.responsive_image_site import (
     MAIN_WIDTHS,
     ImageRecord,
@@ -26,12 +26,8 @@ from acceptance.responsive_image_site import (
     site_page,
     write_observations,
 )
-from acceptance.server import serve_directory
 from fixtures.responsive_image_fixtures import make_test_png
-from playwright.sync_api import Browser, BrowserContext, Page, Route, sync_playwright
-
-if TYPE_CHECKING:
-    from sphinx.application import Sphinx
+from playwright.sync_api import Browser, BrowserContext, Page, Route
 
 LOADING_PAGES = (
     "home",
@@ -44,16 +40,6 @@ LOADING_PAGES = (
     "showcase",
 )
 BYTES_PAGES = ("home", "archive", "post1")
-
-
-@pytest.fixture(scope="module")
-def browser() -> Generator[Browser, None, None]:
-    with sync_playwright() as playwright:
-        launched = playwright.chromium.launch()
-        try:
-            yield launched
-        finally:
-            launched.close()
 
 
 def _fresh_page(
@@ -109,122 +95,119 @@ def _high_count(page: Page) -> int:
 
 @pytest.mark.browser
 @pytest.mark.parametrize("width", MAIN_WIDTHS)
-def test_loading_attributes_follow_spec(
-    make_sphinx: Callable[..., Sphinx], tmp_path: Path, browser: Browser, width: int
-) -> None:
+def test_loading_attributes_follow_spec(built_sites: BuiltSites, shared_browser: Browser, width: int) -> None:
     """Spec §6 roles: one high per page, first-six eager, rest lazy."""
-    del tmp_path
-    app = build_image_site(make_sphinx, builder="html", theme="maatlog-default", responsive=True)
-    with serve_directory(Path(str(app.outdir))) as base:
-        for page_name in LOADING_PAGES:
-            page, _, context = _fresh_page(browser, base, site_page("html", page_name), width=width)
-            try:
-                assert _high_count(page) <= 1, page_name
-                if page_name == "home":
-                    lead = page.locator('[data-maatlog-card-variant="lead"] img')
-                    assert lead.count() <= 1
-                    if lead.count() == 1:
-                        assert lead.first.get_attribute("loading") == "eager"
-                        assert lead.first.get_attribute("fetchpriority") == "high"
-                    latest_loading = _grid_loading(page, '[data-maatlog-component="latest"] .maatlog-post-card')
-                    assert latest_loading[:6] == ["eager"] * min(6, len(latest_loading))
-                    assert all(value == "lazy" for value in latest_loading[6:]), latest_loading
-                elif page_name == "archive":
-                    # Legacy slice: 3 eager featured + 6 eager + 3 lazy remainder.
-                    loadings = [record["loading"] for record in measure_images(page) if record["marker"] == "w-v1"]
-                    assert loadings == ["eager"] * 9 + ["lazy"] * 3, (page_name, width)
-                    assert _high_count(page) == 0, page_name
-                elif page_name == "post1":
-                    by_class = {record["css_class"]: record for record in measure_images(page)}
-                    assert by_class["maatlog-post-top-image-img"]["fetchpriority"] == "high"
-                    assert by_class["maatlog-post-hero-image"]["fetchpriority"] == "auto"
-                    assert all(record["loading"] == "eager" for record in by_class.values()), page_name
-                elif page_name == "post2":
-                    (top,) = [record for record in measure_images(page) if record["marker"] == "w-v1"]
-                    assert top["css_class"] == "maatlog-post-top-image-img"
-                    assert top["fetchpriority"] == "high"
-                elif page_name == "post3":
-                    (hero,) = [record for record in measure_images(page) if record["marker"] == "w-v1"]
-                    assert hero["css_class"] == "maatlog-post-hero-image"
-                    assert hero["fetchpriority"] == "high"
-                elif page_name == "post4":
-                    assert [record for record in measure_images(page) if record["marker"] == "w-v1"] == []
-                elif page_name == "profile":
-                    for record in measure_images(page):
-                        assert record["marker"] == "w-v1", (page_name, record["slug"])
-                        assert record["loading"] == "eager", (page_name, record["slug"])
-                        assert record["fetchpriority"] != "high", (page_name, record["slug"])
-                elif page_name == "showcase":
-                    # Directive post-list cards keep the single-src fallback:
-                    # no marker, no loading/fetchpriority attributes.
-                    showcase_records = measure_images(page)
-                    assert len(showcase_records) == 3, page_name
-                    for record in showcase_records:
-                        assert record["marker"] is None, (page_name, record["slug"])
-                        assert record["loading"] is None, (page_name, record["slug"])
-                        assert record["fetchpriority"] is None, (page_name, record["slug"])
-                        assert record["src"], (page_name, record["slug"])
-            finally:
-                _close(page, context)
+    built = build_image_site(built_sites, builder="html", theme="maatlog-default", responsive=True)
+    base = built.base_url
+    for page_name in LOADING_PAGES:
+        page, _, context = _fresh_page(shared_browser, base, site_page("html", page_name), width=width)
+        try:
+            assert _high_count(page) <= 1, page_name
+            if page_name == "home":
+                lead = page.locator('[data-maatlog-card-variant="lead"] img')
+                assert lead.count() <= 1
+                if lead.count() == 1:
+                    assert lead.first.get_attribute("loading") == "eager"
+                    assert lead.first.get_attribute("fetchpriority") == "high"
+                latest_loading = _grid_loading(page, '[data-maatlog-component="latest"] .maatlog-post-card')
+                assert latest_loading[:6] == ["eager"] * min(6, len(latest_loading))
+                assert all(value == "lazy" for value in latest_loading[6:]), latest_loading
+            elif page_name == "archive":
+                # Legacy slice: 3 eager featured + 6 eager + 3 lazy remainder.
+                loadings = [record["loading"] for record in measure_images(page) if record["marker"] == "w-v1"]
+                assert loadings == ["eager"] * 9 + ["lazy"] * 3, (page_name, width)
+                assert _high_count(page) == 0, page_name
+            elif page_name == "post1":
+                by_class = {record["css_class"]: record for record in measure_images(page)}
+                assert by_class["maatlog-post-top-image-img"]["fetchpriority"] == "high"
+                assert by_class["maatlog-post-hero-image"]["fetchpriority"] == "auto"
+                assert all(record["loading"] == "eager" for record in by_class.values()), page_name
+            elif page_name == "post2":
+                (top,) = [record for record in measure_images(page) if record["marker"] == "w-v1"]
+                assert top["css_class"] == "maatlog-post-top-image-img"
+                assert top["fetchpriority"] == "high"
+            elif page_name == "post3":
+                (hero,) = [record for record in measure_images(page) if record["marker"] == "w-v1"]
+                assert hero["css_class"] == "maatlog-post-hero-image"
+                assert hero["fetchpriority"] == "high"
+            elif page_name == "post4":
+                assert [record for record in measure_images(page) if record["marker"] == "w-v1"] == []
+            elif page_name == "profile":
+                for record in measure_images(page):
+                    assert record["marker"] == "w-v1", (page_name, record["slug"])
+                    assert record["loading"] == "eager", (page_name, record["slug"])
+                    assert record["fetchpriority"] != "high", (page_name, record["slug"])
+            elif page_name == "showcase":
+                # Directive post-list cards keep the single-src fallback:
+                # no marker, no loading/fetchpriority attributes.
+                showcase_records = measure_images(page)
+                assert len(showcase_records) == 3, page_name
+                for record in showcase_records:
+                    assert record["marker"] is None, (page_name, record["slug"])
+                    assert record["loading"] is None, (page_name, record["slug"])
+                    assert record["fetchpriority"] is None, (page_name, record["slug"])
+                    assert record["src"], (page_name, record["slug"])
+        finally:
+            _close(page, context)
 
 
 @pytest.mark.browser
 @pytest.mark.parametrize("width", MAIN_WIDTHS)
 @pytest.mark.parametrize("dpr", [1, 2])
 def test_bytes_and_current_src(
-    make_sphinx: Callable[..., Sphinx], tmp_path: Path, browser: Browser, width: int, dpr: int
+    built_sites: BuiltSites, tmp_path: Path, shared_browser: Browser, width: int, dpr: int
 ) -> None:
     """Fresh-context DPR runs: currentSrc is a candidate, image URLs stay in-set, no 404."""
-    app = build_image_site(make_sphinx, builder="html", theme="maatlog-default", responsive=True)
-    with serve_directory(Path(str(app.outdir))) as base:
-        observations: list[dict[str, object]] = []
-        for page_name in BYTES_PAGES:
-            page, samples, context = _fresh_page(browser, base, site_page("html", page_name), width=width, dpr=dpr)
-            try:
-                decode_all_images(page)
-                records = measure_images(page)
-                assert records, page_name
-                by_url = {sample["url"]: sample for sample in samples}
-                for record in records:
-                    if record["marker"] != "w-v1":
-                        continue
-                    candidate_hrefs = _candidate_hrefs(page, record["srcset"] or "")
-                    assert record["current_src"] in candidate_hrefs, (page_name, record["slug"])
-                    assert record["complete"] and record["natural_width"] > 0
-                    current = by_url.get(record["current_src"])
-                    assert current is not None, (page_name, record["slug"])
-                    assert current["status"] == 200, current
-                    assert current["bytes"] > 0, current
-                    observations.append(
-                        {
-                            "browser": "chromium",
-                            "browser_version": browser.version,
-                            "theme": "maatlog-default",
-                            "color_scheme": "light",
-                            "viewport": {"width": width, "height": 900},
-                            "dpr": dpr,
-                            "page": page_name,
-                            "slug": record["slug"],
-                            "current_src": record["current_src"],
-                            "candidates": candidate_hrefs,
-                            "rendered": dict(record["rect"]),
-                            "intrinsic": {
-                                "width": record["natural_width"],
-                                "height": record["natural_height"],
-                            },
-                            "response_bytes": current["bytes"],
-                            "http_status": current["status"],
-                            "loading": record["loading"],
-                            "fetchpriority": record["fetchpriority"],
-                        }
-                    )
-                known_hrefs = [href for record in records for href in _candidate_hrefs(page, record["srcset"] or "")]
-                known_srcs = [record["current_src"] for record in records]
-                for sample in samples:
-                    assert sample["status"] == 200, sample
-                    assert sample["url"] in known_hrefs or sample["url"] in known_srcs, sample["url"]
-            finally:
-                _close(page, context)
+    built = build_image_site(built_sites, builder="html", theme="maatlog-default", responsive=True)
+    base = built.base_url
+    observations: list[dict[str, object]] = []
+    for page_name in BYTES_PAGES:
+        page, samples, context = _fresh_page(shared_browser, base, site_page("html", page_name), width=width, dpr=dpr)
+        try:
+            decode_all_images(page)
+            records = measure_images(page)
+            assert records, page_name
+            by_url = {sample["url"]: sample for sample in samples}
+            for record in records:
+                if record["marker"] != "w-v1":
+                    continue
+                candidate_hrefs = _candidate_hrefs(page, record["srcset"] or "")
+                assert record["current_src"] in candidate_hrefs, (page_name, record["slug"])
+                assert record["complete"] and record["natural_width"] > 0
+                current = by_url.get(record["current_src"])
+                assert current is not None, (page_name, record["slug"])
+                assert current["status"] == 200, current
+                assert current["bytes"] > 0, current
+                observations.append(
+                    {
+                        "browser": "chromium",
+                        "browser_version": shared_browser.version,
+                        "theme": "maatlog-default",
+                        "color_scheme": "light",
+                        "viewport": {"width": width, "height": 900},
+                        "dpr": dpr,
+                        "page": page_name,
+                        "slug": record["slug"],
+                        "current_src": record["current_src"],
+                        "candidates": candidate_hrefs,
+                        "rendered": dict(record["rect"]),
+                        "intrinsic": {
+                            "width": record["natural_width"],
+                            "height": record["natural_height"],
+                        },
+                        "response_bytes": current["bytes"],
+                        "http_status": current["status"],
+                        "loading": record["loading"],
+                        "fetchpriority": record["fetchpriority"],
+                    }
+                )
+            known_hrefs = [href for record in records for href in _candidate_hrefs(page, record["srcset"] or "")]
+            known_srcs = [record["current_src"] for record in records]
+            for sample in samples:
+                assert sample["status"] == 200, sample
+                assert sample["url"] in known_hrefs or sample["url"] in known_srcs, sample["url"]
+        finally:
+            _close(page, context)
     write_observations(tmp_path / "responsive-image-observations.json", observations)
 
 
@@ -240,32 +223,33 @@ def _candidate_hrefs(page: Page, srcset: str) -> list[str]:
 
 
 @pytest.mark.browser
-def test_on_bytes_smaller_than_off(make_sphinx: Callable[..., Sphinx], tmp_path: Path, browser: Browser) -> None:
+def test_on_bytes_smaller_than_off(built_sites: BuiltSites, shared_browser: Browser) -> None:
     """390px/DPR1 default lead: the chosen candidate is smaller than the OFF full image."""
-    del tmp_path
-    on_app = build_image_site(make_sphinx, builder="html", theme="maatlog-default", responsive=True)
-    off_app = build_image_site(make_sphinx, builder="html", theme="maatlog-default", responsive=False)
-    with serve_directory(Path(str(on_app.outdir))) as on_base:
-        with serve_directory(Path(str(off_app.outdir))) as off_base:
-            on_page, on_samples, on_context = _fresh_page(browser, on_base, site_page("html", "home"), width=390)
-            try:
-                decode_all_images(on_page)
-                lead = on_page.locator('[data-maatlog-card-variant="lead"] img')
-                assert lead.count() == 1
-                current_src = lead.first.evaluate("(img) => img.currentSrc")
-                on_bytes = next(sample["bytes"] for sample in on_samples if sample["url"] == current_src)
-            finally:
-                _close(on_page, on_context)
-            off_page, off_samples, off_context = _fresh_page(browser, off_base, site_page("html", "home"), width=390)
-            try:
-                decode_all_images(off_page)
-                lead_img = off_page.locator('[data-maatlog-card-variant="lead"] img')
-                assert lead_img.count() == 1
-                assert lead_img.first.get_attribute("srcset") is None
-                off_src = lead_img.first.evaluate("(img) => img.currentSrc")
-                off_bytes = next(sample["bytes"] for sample in off_samples if sample["url"] == off_src)
-            finally:
-                _close(off_page, off_context)
+    on_built = build_image_site(built_sites, builder="html", theme="maatlog-default", responsive=True)
+    off_built = build_image_site(built_sites, builder="html", theme="maatlog-default", responsive=False)
+    on_page, on_samples, on_context = _fresh_page(
+        shared_browser, on_built.base_url, site_page("html", "home"), width=390
+    )
+    try:
+        decode_all_images(on_page)
+        lead = on_page.locator('[data-maatlog-card-variant="lead"] img')
+        assert lead.count() == 1
+        current_src = lead.first.evaluate("(img) => img.currentSrc")
+        on_bytes = next(sample["bytes"] for sample in on_samples if sample["url"] == current_src)
+    finally:
+        _close(on_page, on_context)
+    off_page, off_samples, off_context = _fresh_page(
+        shared_browser, off_built.base_url, site_page("html", "home"), width=390
+    )
+    try:
+        decode_all_images(off_page)
+        lead_img = off_page.locator('[data-maatlog-card-variant="lead"] img')
+        assert lead_img.count() == 1
+        assert lead_img.first.get_attribute("srcset") is None
+        off_src = lead_img.first.evaluate("(img) => img.currentSrc")
+        off_bytes = next(sample["bytes"] for sample in off_samples if sample["url"] == off_src)
+    finally:
+        _close(off_page, off_context)
     assert on_bytes < off_bytes, (on_bytes, off_bytes)
     # Pin the selected candidate without magic numbers: the 390px/DPR1 lead
     # slot (~244px) must resolve to the 480w file, not the full-size image.
@@ -277,18 +261,16 @@ def test_on_bytes_smaller_than_off(make_sphinx: Callable[..., Sphinx], tmp_path:
 @pytest.mark.parametrize("width", [390, 1280, 3840])
 @pytest.mark.parametrize("height", [720, 900])
 def test_viewport_intersection_is_eager(
-    make_sphinx: Callable[..., Sphinx], tmp_path: Path, browser: Browser, width: int, height: int
+    built_sites: BuiltSites, shared_browser: Browser, width: int, height: int
 ) -> None:
     """Images intersecting the initial viewport are never lazy."""
-    del tmp_path
-    app = build_image_site(make_sphinx, builder="html", theme="maatlog-default", responsive=True)
-    nine = build_archive_site(make_sphinx, builder="html", theme="maatlog-default", responsive=True, post_count=9)
-    with serve_directory(Path(str(app.outdir))) as base:
-        with serve_directory(Path(str(nine.outdir))) as nine_base:
-            _assert_intersection_eager(browser, base, "home", width, height)
-            _assert_intersection_eager(browser, base, "archive", width, height)
-            if height == 900 and width in (1280, 2560, 3840):
-                _assert_intersection_eager(browser, nine_base, "archive", width, height)
+    built = build_image_site(built_sites, builder="html", theme="maatlog-default", responsive=True)
+    nine = build_archive_site(built_sites, builder="html", theme="maatlog-default", responsive=True, post_count=9)
+    base = built.base_url
+    _assert_intersection_eager(shared_browser, base, "home", width, height)
+    _assert_intersection_eager(shared_browser, base, "archive", width, height)
+    if height == 900 and width in (1280, 2560, 3840):
+        _assert_intersection_eager(shared_browser, nine.base_url, "archive", width, height)
 
 
 def _assert_intersection_eager(browser: Browser, base: str, page_name: str, width: int, height: int) -> None:
@@ -314,81 +296,70 @@ def _assert_intersection_eager(browser: Browser, base: str, page_name: str, widt
 
 
 @pytest.mark.browser
-def test_seventh_grid_images_are_lazy(make_sphinx: Callable[..., Sphinx], tmp_path: Path, browser: Browser) -> None:
+def test_seventh_grid_images_are_lazy(built_sites: BuiltSites, shared_browser: Browser) -> None:
     """The 7th+ grid images stay lazy so EAGER-everything cannot regress."""
-    del tmp_path
-    app = build_image_site(make_sphinx, builder="html", theme="maatlog-default", responsive=True)
+    built = build_image_site(built_sites, builder="html", theme="maatlog-default", responsive=True)
     plain = build_image_site(
-        make_sphinx,
+        built_sites,
         builder="html",
         theme="maatlog-default",
         responsive=True,
         featured_count=0,
     )
-    nine = build_archive_site(make_sphinx, builder="html", theme="maatlog-default", responsive=True, post_count=9)
-    with serve_directory(Path(str(app.outdir))) as base:
-        with serve_directory(Path(str(plain.outdir))) as plain_base:
-            with serve_directory(Path(str(nine.outdir))) as nine_base:
-                page, _, context = _fresh_page(browser, base, site_page("html", "home"), width=1280)
-                try:
-                    assert page.locator(".maatlog-infinite-sentinel").count() == 0
-                    latest = _grid_loading(page, '[data-maatlog-component="latest"] .maatlog-post-card')
-                    assert len(latest) == 9, latest
-                    assert latest[:6] == ["eager"] * 6
-                    assert latest[6:] == ["lazy"] * 3
-                finally:
-                    _close(page, context)
-                legacy_page, _, legacy_context = _fresh_page(browser, base, site_page("html", "archive"), width=1280)
-                try:
-                    remainder = _grid_loading(legacy_page, '[data-maatlog-component="latest"] .maatlog-post-card')
-                    assert len(remainder) == 9, remainder
-                    assert remainder[:6] == ["eager"] * 6
-                    assert remainder[6:] == ["lazy"] * 3
-                finally:
-                    _close(legacy_page, legacy_context)
-                archive_page, _, archive_context = _fresh_page(
-                    browser, plain_base, site_page("html", "archive"), width=1280
-                )
-                try:
-                    loadings = [
-                        record["loading"] for record in measure_images(archive_page) if record["marker"] == "w-v1"
-                    ]
-                    assert len(loadings) == 12, loadings
-                    assert loadings[:6] == ["eager"] * 6
-                    assert loadings[6:] == ["lazy"] * 6
-                finally:
-                    _close(archive_page, archive_context)
-                nine_page, _, nine_context = _fresh_page(browser, nine_base, site_page("html", "archive"), width=1280)
-                try:
-                    loadings = [
-                        record["loading"] for record in measure_images(nine_page) if record["marker"] == "w-v1"
-                    ]
-                    assert loadings == ["eager"] * 6 + ["lazy"] * 3, loadings
-                finally:
-                    _close(nine_page, nine_context)
+    nine = build_archive_site(built_sites, builder="html", theme="maatlog-default", responsive=True, post_count=9)
+    base = built.base_url
+    page, _, context = _fresh_page(shared_browser, base, site_page("html", "home"), width=1280)
+    try:
+        assert page.locator(".maatlog-infinite-sentinel").count() == 0
+        latest = _grid_loading(page, '[data-maatlog-component="latest"] .maatlog-post-card')
+        assert len(latest) == 9, latest
+        assert latest[:6] == ["eager"] * 6
+        assert latest[6:] == ["lazy"] * 3
+    finally:
+        _close(page, context)
+    legacy_page, _, legacy_context = _fresh_page(shared_browser, base, site_page("html", "archive"), width=1280)
+    try:
+        remainder = _grid_loading(legacy_page, '[data-maatlog-component="latest"] .maatlog-post-card')
+        assert len(remainder) == 9, remainder
+        assert remainder[:6] == ["eager"] * 6
+        assert remainder[6:] == ["lazy"] * 3
+    finally:
+        _close(legacy_page, legacy_context)
+    archive_page, _, archive_context = _fresh_page(
+        shared_browser, plain.base_url, site_page("html", "archive"), width=1280
+    )
+    try:
+        loadings = [record["loading"] for record in measure_images(archive_page) if record["marker"] == "w-v1"]
+        assert len(loadings) == 12, loadings
+        assert loadings[:6] == ["eager"] * 6
+        assert loadings[6:] == ["lazy"] * 6
+    finally:
+        _close(archive_page, archive_context)
+    nine_page, _, nine_context = _fresh_page(shared_browser, nine.base_url, site_page("html", "archive"), width=1280)
+    try:
+        loadings = [record["loading"] for record in measure_images(nine_page) if record["marker"] == "w-v1"]
+        assert loadings == ["eager"] * 6 + ["lazy"] * 3, loadings
+    finally:
+        _close(nine_page, nine_context)
 
 
 @pytest.mark.browser
 @pytest.mark.parametrize("width", [390, 1280])
-def test_no_js_renders_images(
-    make_sphinx: Callable[..., Sphinx], tmp_path: Path, browser: Browser, width: int
-) -> None:
+def test_no_js_renders_images(built_sites: BuiltSites, shared_browser: Browser, width: int) -> None:
     """Without JS the representative images still arrive with bytes."""
-    del tmp_path
-    app = build_image_site(make_sphinx, builder="html", theme="maatlog-default", responsive=True)
-    with serve_directory(Path(str(app.outdir))) as base:
-        for page_name in ("home", "post1"):
-            page, samples, context = _fresh_page(
-                browser, base, site_page("html", page_name), width=width, javascript=False
-            )
-            try:
-                page.wait_for_load_state("load")
-                assert page.locator('img[data-maatlog-srcset="w-v1"]').count() >= 1, page_name
-                image_samples = [sample for sample in samples if sample["status"] == 200]
-                assert image_samples, page_name
-                assert all(sample["bytes"] > 0 for sample in image_samples), page_name
-            finally:
-                _close(page, context)
+    built = build_image_site(built_sites, builder="html", theme="maatlog-default", responsive=True)
+    for page_name in ("home", "post1"):
+        page, samples, context = _fresh_page(
+            shared_browser, built.base_url, site_page("html", page_name), width=width, javascript=False
+        )
+        try:
+            page.wait_for_load_state("load")
+            assert page.locator('img[data-maatlog-srcset="w-v1"]').count() >= 1, page_name
+            image_samples = [sample for sample in samples if sample["status"] == 200]
+            assert image_samples, page_name
+            assert all(sample["bytes"] > 0 for sample in image_samples), page_name
+        finally:
+            _close(page, context)
 
 
 _LAYOUT_SHIFT_SCRIPT = """window.__imageShifts = [];
@@ -470,54 +441,54 @@ def _assert_box_reserved(
 
 
 @pytest.mark.browser
-def test_region_reservation(make_sphinx: Callable[..., Sphinx], tmp_path: Path, browser: Browser) -> None:
+def test_region_reservation(built_sites: BuiltSites, tmp_path: Path, shared_browser: Browser) -> None:
     """Held image responses keep the reserved box; decode moves nothing by >1px."""
-    app = build_image_site(make_sphinx, builder="html", theme="maatlog-default", responsive=True)
+    built = build_image_site(built_sites, builder="html", theme="maatlog-default", responsive=True)
+    base = built.base_url
     shifts: list[dict[str, object]] = []
     records: list[dict[str, object]] = []
-    with serve_directory(Path(str(app.outdir))) as base:
-        context = browser.new_context(viewport={"width": 1280, "height": 900}, device_scale_factor=1)
+    context = shared_browser.new_context(viewport={"width": 1280, "height": 900}, device_scale_factor=1)
+    try:
+        page = context.new_page()
         try:
-            page = context.new_page()
-            try:
-                page.add_init_script(_LAYOUT_SHIFT_SCRIPT)
-                before, after = _boxes_with_held_images(
-                    page,
-                    base,
-                    site_page("html", "post1"),
-                    ready_selector=".maatlog-post-top-image-img",
-                    decode_selector=".maatlog-post-top-image-img",
-                    snapshot_js=_TOP_BOXES_JS,
-                )
-                _assert_box_reserved(before, after, boxes=("wrapper", "image"))
-                records.append({"case": "post-top", "before": before, "after": after})
-                raw_shifts = page.evaluate("() => window.__imageShifts")
-                if isinstance(raw_shifts, list):
-                    shifts = cast(list[dict[str, object]], raw_shifts)
-            finally:
-                page.close()
-            card_page = context.new_page()
-            try:
-                before, after = _boxes_with_held_images(
-                    card_page,
-                    base,
-                    site_page("html", "home"),
-                    ready_selector='[data-maatlog-card-variant="lead"] img',
-                    decode_selector='[data-maatlog-card-variant="lead"] img',
-                    snapshot_js=_CARD_BOXES_JS,
-                )
-                _assert_box_reserved(before, after, boxes=("image",))
-                marker_tag = card_page.evaluate(
-                    """() => {
-                        const img = document.querySelector('[data-maatlog-card-variant="lead"] img');
-                        return img.nextElementSibling.tagName;
-                    }""",
-                )
-                records.append({"case": "lead-card", "marker_tag": marker_tag, "before": before, "after": after})
-            finally:
-                card_page.close()
+            page.add_init_script(_LAYOUT_SHIFT_SCRIPT)
+            before, after = _boxes_with_held_images(
+                page,
+                base,
+                site_page("html", "post1"),
+                ready_selector=".maatlog-post-top-image-img",
+                decode_selector=".maatlog-post-top-image-img",
+                snapshot_js=_TOP_BOXES_JS,
+            )
+            _assert_box_reserved(before, after, boxes=("wrapper", "image"))
+            records.append({"case": "post-top", "before": before, "after": after})
+            raw_shifts = page.evaluate("() => window.__imageShifts")
+            if isinstance(raw_shifts, list):
+                shifts = cast(list[dict[str, object]], raw_shifts)
         finally:
-            context.close()
+            page.close()
+        card_page = context.new_page()
+        try:
+            before, after = _boxes_with_held_images(
+                card_page,
+                base,
+                site_page("html", "home"),
+                ready_selector='[data-maatlog-card-variant="lead"] img',
+                decode_selector='[data-maatlog-card-variant="lead"] img',
+                snapshot_js=_CARD_BOXES_JS,
+            )
+            _assert_box_reserved(before, after, boxes=("image",))
+            marker_tag = card_page.evaluate(
+                """() => {
+                    const img = document.querySelector('[data-maatlog-card-variant="lead"] img');
+                    return img.nextElementSibling.tagName;
+                }""",
+            )
+            records.append({"case": "lead-card", "marker_tag": marker_tag, "before": before, "after": after})
+        finally:
+            card_page.close()
+    finally:
+        context.close()
     write_observations(
         tmp_path / "responsive-image-observations.json",
         [{"page": "post1/home", "width": 1280, "layout_shifts": shifts, "cases": records}],
@@ -525,28 +496,25 @@ def test_region_reservation(make_sphinx: Callable[..., Sphinx], tmp_path: Path, 
 
 
 @pytest.mark.browser
-def test_base_and_dark_spots(make_sphinx: Callable[..., Sphinx], tmp_path: Path, browser: Browser) -> None:
+def test_base_and_dark_spots(built_sites: BuiltSites, shared_browser: Browser) -> None:
     """Base loading roles match; dark mode keeps priority and decodes."""
-    del tmp_path
-    base_app = build_image_site(make_sphinx, builder="html", theme="maatlog-base", responsive=True)
-    dark_app = build_image_site(make_sphinx, builder="html", theme="maatlog-default", responsive=True)
-    with serve_directory(Path(str(base_app.outdir))) as base:
-        with serve_directory(Path(str(dark_app.outdir))) as dark_base:
-            page, _, context = _fresh_page(browser, base, site_page("html", "home"), width=1280)
-            try:
-                for record in measure_images(page):
-                    if record["marker"] == "w-v1":
-                        assert record["sizes"] == "100vw", record["slug"]
-                assert _high_count(page) == 1
-            finally:
-                _close(page, context)
-            dark_page, dark_samples, dark_context = _fresh_page(
-                browser, dark_base, site_page("html", "home"), width=1280, color="dark"
-            )
-            try:
-                decode_all_images(dark_page)
-                assert _high_count(dark_page) == 1
-                assert dark_samples, "expected image responses in dark mode"
-                assert all(sample["status"] == 200 for sample in dark_samples)
-            finally:
-                _close(dark_page, dark_context)
+    base_built = build_image_site(built_sites, builder="html", theme="maatlog-base", responsive=True)
+    dark_built = build_image_site(built_sites, builder="html", theme="maatlog-default", responsive=True)
+    page, _, context = _fresh_page(shared_browser, base_built.base_url, site_page("html", "home"), width=1280)
+    try:
+        for record in measure_images(page):
+            if record["marker"] == "w-v1":
+                assert record["sizes"] == "100vw", record["slug"]
+        assert _high_count(page) == 1
+    finally:
+        _close(page, context)
+    dark_page, dark_samples, dark_context = _fresh_page(
+        shared_browser, dark_built.base_url, site_page("html", "home"), width=1280, color="dark"
+    )
+    try:
+        decode_all_images(dark_page)
+        assert _high_count(dark_page) == 1
+        assert dark_samples, "expected image responses in dark mode"
+        assert all(sample["status"] == 200 for sample in dark_samples)
+    finally:
+        _close(dark_page, dark_context)

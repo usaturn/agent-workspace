@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from acceptance.built_sites import BuiltSite, BuiltSites, SiteKey
 from acceptance.magazine import MAGAZINE_PROJECT_ROOT
-from acceptance.site import AcceptanceSite
+from acceptance.site import DEFAULT_SOURCE_DATE_EPOCH, AcceptanceSite, build_acceptance_site
 from acceptance.width_contract import WIDTH_CONTRACT_PROJECT_ROOT
 from playwright.sync_api import sync_playwright
 
@@ -24,7 +25,85 @@ if TYPE_CHECKING:
     _spec.loader.exec_module(_module)
     ProjectFactory = _module.ProjectFactory
 
-__all__ = ["AcceptanceSite", "magazine_site", "shared_browser", "site", "width_contract_site"]
+__all__ = [
+    "AcceptanceSite",
+    "built_site",
+    "built_sites",
+    "built_width_contract_site",
+    "magazine_site",
+    "shared_browser",
+    "site",
+    "width_contract_site",
+]
+
+
+@pytest.fixture(scope="session")
+def built_sites(tmp_path_factory: pytest.TempPathFactory) -> Generator[BuiltSites]:
+    """Worker-local lazy cache of immutable build outputs and HTTP servers."""
+    with BuiltSites(tmp_path_factory.mktemp("built-sites")) as sites:
+        yield sites
+
+
+@pytest.fixture(scope="session")
+def built_site(built_sites: BuiltSites) -> Callable[..., BuiltSite]:
+    """Return shared builds of the repository's fixed acceptance project."""
+
+    def get(
+        builder: str = "html",
+        *,
+        theme: str | None = "maatlog-default",
+        config_overrides: Mapping[str, object] | None = None,
+        source_date_epoch: str = DEFAULT_SOURCE_DATE_EPOCH,
+    ) -> BuiltSite:
+        key = SiteKey(
+            fixture="acceptance",
+            input_id="fixed-project-v1",
+            builder=builder,
+            theme=theme,
+            config=config_overrides,
+            source_date_epoch=source_date_epoch,
+            responsive_images=False,
+        )
+        return built_sites.get(
+            key,
+            build_acceptance_site(key, config_overrides=config_overrides),
+        )
+
+    return get
+
+
+@pytest.fixture(scope="session")
+def built_width_contract_site(built_sites: BuiltSites) -> Callable[..., BuiltSite]:
+    """Return shared builds of the frozen width-contract project (Issue #314)."""
+
+    def get(
+        builder: str = "html",
+        *,
+        theme: str | None = "maatlog-default",
+        config_overrides: Mapping[str, object] | None = None,
+        source_date_epoch: str = DEFAULT_SOURCE_DATE_EPOCH,
+        warningiserror: bool = True,
+    ) -> BuiltSite:
+        key = SiteKey(
+            fixture="width-contract",
+            input_id="width-contract-v1",
+            builder=builder,
+            theme=theme,
+            config=config_overrides,
+            source_date_epoch=source_date_epoch,
+            responsive_images=False,
+        )
+        return built_sites.get(
+            key,
+            build_acceptance_site(
+                key,
+                config_overrides=config_overrides,
+                project_root=WIDTH_CONTRACT_PROJECT_ROOT,
+                warningiserror=warningiserror,
+            ),
+        )
+
+    return get
 
 
 @pytest.fixture(scope="module")

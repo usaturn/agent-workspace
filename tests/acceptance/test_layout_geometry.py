@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, TypedDict, cast
 
 import pytest
+from acceptance.built_sites import BuiltSite
 
 if TYPE_CHECKING:
-    from acceptance.conftest import AcceptanceSite, ProjectFactory
+    from acceptance.conftest import ProjectFactory
     from playwright.sync_api import Browser, Page
+
+BuiltSiteFactory = Callable[..., BuiltSite]
 
 
 WIDE_VIEWPORTS = ((1280, 720), (1920, 1080), (2560, 1440))
@@ -90,16 +94,16 @@ def _element_width(page: Page, selector: str) -> int:
 
 @pytest.mark.browser
 def test_wide_shell_sends_surplus_viewport_to_outer_gutters(
-    site: AcceptanceSite,
+    built_site: BuiltSiteFactory,
     shared_browser: Browser,
 ) -> None:
-    result = site.build("html", theme="maatlog-default")
+    built = built_site()
     gutters_by_width: dict[int, int] = {}
     mains_by_width: dict[int, int] = {}
     for width, height in ((1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)):
         page = shared_browser.new_page(viewport={"width": width, "height": height})
         try:
-            page.goto(result.path("posts/rst-post.html").resolve().as_uri(), wait_until="load")
+            page.goto((built.outdir / "posts/rst-post.html").resolve().as_uri(), wait_until="load")
             metrics = page.evaluate(
                 """() => {
                   const layout = document.querySelector('.maatlog-layout');
@@ -143,26 +147,26 @@ def test_wide_shell_sends_surplus_viewport_to_outer_gutters(
 
 
 @pytest.mark.browser
-def test_wide_content_fills_the_main_column(site: AcceptanceSite, shared_browser: Browser) -> None:
-    result = site.build("html", theme="maatlog-default")
+def test_wide_content_fills_the_main_column(built_site: BuiltSiteFactory, shared_browser: Browser) -> None:
+    built = built_site()
     page = shared_browser.new_page(viewport={"width": 1920, "height": 1080})
     try:
-        page.goto(result.path("index.html").resolve().as_uri(), wait_until="load")
+        page.goto((built.outdir / "index.html").resolve().as_uri(), wait_until="load")
         main_width = _element_width(page, ".maatlog-layout-main")
         list_width = _element_width(page, ".maatlog-post-list")
         assert abs(list_width - main_width) <= 2
 
-        page.goto(result.path("guide.html").resolve().as_uri(), wait_until="load")
+        page.goto((built.outdir / "guide.html").resolve().as_uri(), wait_until="load")
         guide_body = _element_width(page, ".body")
         assert abs(guide_body - _element_width(page, ".maatlog-layout-main")) <= 2
         assert abs(_element_width(page, ".body > section > h1") - guide_body) <= 2
 
-        page.goto(result.path("blog.html").resolve().as_uri(), wait_until="load")
+        page.goto((built.outdir / "blog.html").resolve().as_uri(), wait_until="load")
         archive_width = _element_width(page, ".maatlog-archive")
         assert abs(archive_width - _element_width(page, ".maatlog-layout-main")) <= 2
         assert abs(_element_width(page, ".maatlog-archive .maatlog-post-list") - (archive_width - 32)) <= 2
 
-        page.goto(result.path("posts/rst-post.html").resolve().as_uri(), wait_until="load")
+        page.goto((built.outdir / "posts/rst-post.html").resolve().as_uri(), wait_until="load")
         post_width = _element_width(page, ".maatlog-post")
         assert abs(post_width - _element_width(page, ".maatlog-layout-main")) <= 2
         assert abs(_element_width(page, ".maatlog-post-body") - (post_width - 32)) <= 2
@@ -173,21 +177,21 @@ def test_wide_content_fills_the_main_column(site: AcceptanceSite, shared_browser
 @pytest.mark.browser
 @pytest.mark.parametrize(("width", "height"), [(1024, 768), (768, 1024)])
 def test_responsive_pages_have_no_horizontal_overflow(
-    site: AcceptanceSite,
+    built_site: BuiltSiteFactory,
     shared_browser: Browser,
     width: int,
     height: int,
 ) -> None:
-    result = site.build("html", theme="maatlog-default")
+    built = built_site()
     page = shared_browser.new_page(viewport={"width": width, "height": height})
     try:
         for relative in REPRESENTATIVE_PAGES:
-            page.goto(result.path(relative).resolve().as_uri(), wait_until="load")
+            page.goto((built.outdir / relative).resolve().as_uri(), wait_until="load")
             metrics = _layout_metrics(page)
             assert metrics["overflow"] == 0, relative
             assert metrics["main_width"] <= width, relative
 
-        page.goto(result.path("index.html").resolve().as_uri(), wait_until="load")
+        page.goto((built.outdir / "index.html").resolve().as_uri(), wait_until="load")
         assert _element_width(page, ".maatlog-post-list") <= _element_width(page, ".body")
     finally:
         page.close()
@@ -725,13 +729,13 @@ def test_home_cards_collapse_to_one_column_on_mobile(make_project: ProjectFactor
 
 
 @pytest.mark.browser
-def test_inline_post_reference_stays_inline(site: AcceptanceSite, shared_browser: Browser) -> None:
+def test_inline_post_reference_stays_inline(built_site: BuiltSiteFactory, shared_browser: Browser) -> None:
     # ``{maatlog:post}`` の出す <code class="maatlog-post"> が記事コンテナの
     # grid ルールを拾うと、インライン参照が全幅の空箱になる。
-    result = site.build("html", theme="maatlog-default")
+    built = built_site()
     page = shared_browser.new_page(viewport={"width": 1440, "height": 900})
     try:
-        page.goto(result.path("guide.html").resolve().as_uri(), wait_until="load")
+        page.goto((built.outdir / "guide.html").resolve().as_uri(), wait_until="load")
         metrics = page.evaluate(
             """() => {
               const ref = document.querySelector('code.maatlog-post');
@@ -755,12 +759,12 @@ def test_inline_post_reference_stays_inline(site: AcceptanceSite, shared_browser
 
 
 @pytest.mark.browser
-def test_wide_tables_scroll_without_widening_the_page(site: AcceptanceSite, shared_browser: Browser) -> None:
+def test_wide_tables_scroll_without_widening_the_page(built_site: BuiltSiteFactory, shared_browser: Browser) -> None:
     # 表は内側でスクロールしてよいが、ページ本体を広げてはいけない。
-    result = site.build("html", theme="maatlog-default")
+    built = built_site()
     page = shared_browser.new_page(viewport={"width": 390, "height": 844})
     try:
-        page.goto(result.path("guide.html").resolve().as_uri(), wait_until="load")
+        page.goto((built.outdir / "guide.html").resolve().as_uri(), wait_until="load")
         metrics = page.evaluate(
             """() => {
               const wrapper = document.querySelector('.maatlog-layout-main .maatlog-table-wrapper');
@@ -782,12 +786,14 @@ def test_wide_tables_scroll_without_widening_the_page(site: AcceptanceSite, shar
 
 
 @pytest.mark.browser
-def test_normal_page_prose_is_narrower_than_its_container(site: AcceptanceSite, shared_browser: Browser) -> None:
+def test_normal_page_prose_is_narrower_than_its_container(
+    built_site: BuiltSiteFactory, shared_browser: Browser
+) -> None:
     # 通常ページのコンテナは main いっぱいのまま、段落だけが行長で止まる。
-    result = site.build("html", theme="maatlog-default")
+    built = built_site()
     page = shared_browser.new_page(viewport={"width": 1920, "height": 1080})
     try:
-        page.goto(result.path("guide.html").resolve().as_uri(), wait_until="load")
+        page.goto((built.outdir / "guide.html").resolve().as_uri(), wait_until="load")
         body_width = _element_width(page, ".body")
         paragraph_width = page.evaluate(
             """() => {
@@ -803,15 +809,17 @@ def test_normal_page_prose_is_narrower_than_its_container(site: AcceptanceSite, 
 
 
 @pytest.mark.browser
-def test_prose_grows_with_wide_viewports_but_stays_below_main(site: AcceptanceSite, shared_browser: Browser) -> None:
+def test_prose_grows_with_wide_viewports_but_stays_below_main(
+    built_site: BuiltSiteFactory, shared_browser: Browser
+) -> None:
     # Issue #110: content-width / main-width を fluid にし、1280 では現行相当、
     # 2560 以上では 42rem 固定より明確に広げ、4K でも上限を超えない。
-    result = site.build("html", theme="maatlog-default")
+    built = built_site()
     prose_by_width: dict[int, int] = {}
     for width, height in WIDTH_POLICY_VIEWPORTS:
         page = shared_browser.new_page(viewport={"width": width, "height": height})
         try:
-            page.goto(result.path("posts/rst-post.html").resolve().as_uri(), wait_until="load")
+            page.goto((built.outdir / "posts/rst-post.html").resolve().as_uri(), wait_until="load")
             metrics = page.evaluate(
                 """() => {
                   const main = document.querySelector('.maatlog-layout-main');
@@ -865,16 +873,16 @@ MODERNIZED_PAGES = (
 @pytest.mark.browser
 @pytest.mark.parametrize(("width", "height"), [(1920, 1080), (1024, 768), (390, 844)])
 def test_every_page_kind_stays_within_the_viewport(
-    site: AcceptanceSite,
+    built_site: BuiltSiteFactory,
     shared_browser: Browser,
     width: int,
     height: int,
 ) -> None:
-    result = site.build("html", theme="maatlog-default")
+    built = built_site()
     page = shared_browser.new_page(viewport={"width": width, "height": height})
     try:
         for relative in MODERNIZED_PAGES:
-            target = result.path(relative)
+            target = built.outdir / relative
             assert target.exists(), f"{relative} was not built"
             page.goto(target.resolve().as_uri(), wait_until="load")
             overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
@@ -915,13 +923,15 @@ def _prose_metrics(page: Page) -> ProseMetrics:
 
 
 @pytest.mark.browser
-def test_content_width_100_percent_fills_the_main_column(site: AcceptanceSite, shared_browser: Browser) -> None:
+def test_content_width_100_percent_fills_the_main_column(
+    built_site: BuiltSiteFactory, shared_browser: Browser
+) -> None:
     """Issue #139: maatlog_content_width = "100%" で prose が中央列いっぱいになる。"""
-    result = site.build(config_overrides={"maatlog_content_width": "100%"})
+    built = built_site(theme=None, config_overrides={"maatlog_content_width": "100%"})
 
     page = shared_browser.new_page(viewport={"width": 2560, "height": 1440})
     try:
-        page.goto(result.path("posts/rst-post.html").resolve().as_uri(), wait_until="load")
+        page.goto((built.outdir / "posts/rst-post.html").resolve().as_uri(), wait_until="load")
         metrics = _prose_metrics(page)
     finally:
         page.close()
@@ -936,18 +946,18 @@ def test_content_width_100_percent_fills_the_main_column(site: AcceptanceSite, s
 @pytest.mark.browser
 @pytest.mark.parametrize(("width", "height"), WIDTH_POLICY_VIEWPORTS + ((375, 667),))
 def test_content_width_100_percent_never_scrolls_horizontally(
-    site: AcceptanceSite,
+    built_site: BuiltSiteFactory,
     shared_browser: Browser,
     width: int,
     height: int,
 ) -> None:
     """行幅を広げても横スクロールは出さない。狭い viewport も含めて確認する。"""
-    result = site.build(config_overrides={"maatlog_content_width": "100%"})
+    built = built_site(theme=None, config_overrides={"maatlog_content_width": "100%"})
 
     page = shared_browser.new_page(viewport={"width": width, "height": height})
     try:
         for name in REPRESENTATIVE_PAGES:
-            page.goto(result.path(name).resolve().as_uri(), wait_until="load")
+            page.goto((built.outdir / name).resolve().as_uri(), wait_until="load")
             metrics = _prose_metrics(page)
             assert metrics["overflow"] == 0, f"{name} at {width}x{height}"
     finally:
