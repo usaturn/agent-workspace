@@ -10,6 +10,7 @@ from urllib.request import urlopen
 import pytest
 from acceptance.built_sites import BuiltSite, BuiltSites, SiteKey
 from acceptance.site import DEFAULT_SOURCE_DATE_EPOCH, PROJECT_ROOT, build_acceptance_site
+from sphinx.application import Sphinx
 
 
 def _write_site(root: Path, monkeypatch: pytest.MonkeyPatch, *, body: str = "ready") -> Path:
@@ -130,6 +131,41 @@ def test_failed_build_is_not_cached(tmp_path: Path) -> None:
 
     assert calls == 2
     assert built.outdir.name == "output"
+
+
+def test_lenient_build_exception_is_not_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    key = SiteKey(
+        fixture="acceptance",
+        input_id="fixed-project-v1",
+        builder="html",
+        theme="maatlog-default",
+        config={},
+        source_date_epoch=DEFAULT_SOURCE_DATE_EPOCH,
+        responsive_images=False,
+        warningiserror=False,
+        project_root=PROJECT_ROOT,
+    )
+    calls = 0
+    real_build = Sphinx.build
+
+    def flaky_build(self: Sphinx) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("build failed")
+        real_build(self)
+
+    monkeypatch.setattr(Sphinx, "build", flaky_build)
+    build = build_acceptance_site(key)
+
+    with BuiltSites(tmp_path) as sites:
+        with pytest.raises(RuntimeError, match="build failed"):
+            sites.get(key, build)
+
+        built = sites.get(key, build)
+
+    assert calls == 2
+    assert (built.outdir / "index.html").is_file()
 
 
 def test_build_environment_is_restored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

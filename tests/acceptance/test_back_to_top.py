@@ -25,11 +25,11 @@ def _prepare(page: Page, base_url: str, *, width: int = 1280, height: int = 800)
 
 
 @pytest.mark.browser
-@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+@pytest.mark.parametrize("theme", ["maatlog-base", None])
 def test_button_appears_past_the_threshold_and_hides_again(
     built_site: BuiltSiteFactory,
     shared_browser: Browser,
-    theme: str,
+    theme: str | None,
 ) -> None:
     result = built_site(theme=theme)
     context = shared_browser.new_context()
@@ -51,7 +51,7 @@ def test_button_appears_past_the_threshold_and_hides_again(
 
 @pytest.mark.browser
 def test_threshold_boundary_is_600px(built_site: BuiltSiteFactory, shared_browser: Browser) -> None:
-    result = built_site(theme="maatlog-default")
+    result = built_site()
     context = shared_browser.new_context()
     try:
         page = context.new_page()
@@ -69,7 +69,7 @@ def test_threshold_boundary_is_600px(built_site: BuiltSiteFactory, shared_browse
 
 @pytest.mark.browser
 def test_click_returns_to_the_top(built_site: BuiltSiteFactory, shared_browser: Browser) -> None:
-    result = built_site(theme="maatlog-default")
+    result = built_site()
     context = shared_browser.new_context()
     try:
         page = context.new_page()
@@ -87,7 +87,7 @@ def test_click_jumps_without_animation_under_reduced_motion(
     built_site: BuiltSiteFactory,
     shared_browser: Browser,
 ) -> None:
-    result = built_site(theme="maatlog-default")
+    result = built_site()
     context = shared_browser.new_context(reduced_motion="reduce")
     try:
         page = context.new_page()
@@ -103,7 +103,7 @@ def test_click_jumps_without_animation_under_reduced_motion(
 
 @pytest.mark.browser
 def test_keyboard_activation_moves_focus_to_the_top(built_site: BuiltSiteFactory, shared_browser: Browser) -> None:
-    result = built_site(theme="maatlog-default")
+    result = built_site()
     context = shared_browser.new_context()
     try:
         page = context.new_page()
@@ -125,7 +125,7 @@ def test_mobile_button_clears_the_sidebar_toggle_and_hides_with_the_drawer(
     built_site: BuiltSiteFactory,
     shared_browser: Browser,
 ) -> None:
-    result = built_site(theme="maatlog-default")
+    result = built_site()
     context = shared_browser.new_context()
     try:
         page = context.new_page()
@@ -159,7 +159,7 @@ def test_mobile_button_clears_the_sidebar_toggle_and_hides_with_the_drawer(
 
 @pytest.mark.browser
 def test_button_stays_absent_without_javascript(built_site: BuiltSiteFactory, shared_browser: Browser) -> None:
-    result = built_site(theme="maatlog-default")
+    result = built_site()
     context = shared_browser.new_context(java_script_enabled=False)
     try:
         page = context.new_page()
@@ -174,7 +174,7 @@ def test_button_stays_absent_without_javascript(built_site: BuiltSiteFactory, sh
 def test_restored_scroll_position_shows_the_button_on_load(
     built_site: BuiltSiteFactory, shared_browser: Browser
 ) -> None:
-    result = built_site(theme="maatlog-default")
+    result = built_site()
     context = shared_browser.new_context()
     try:
         page = context.new_page()

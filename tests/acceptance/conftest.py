@@ -51,7 +51,7 @@ def built_site(built_sites: BuiltSites) -> Callable[..., BuiltSite]:
     def get(
         builder: str = "html",
         *,
-        theme: str | None = "maatlog-default",
+        theme: str | None = None,
         config_overrides: Mapping[str, object] | None = None,
         source_date_epoch: str = DEFAULT_SOURCE_DATE_EPOCH,
     ) -> BuiltSite:
@@ -80,7 +80,7 @@ def built_width_contract_site(built_sites: BuiltSites) -> Callable[..., BuiltSit
     def get(
         builder: str = "html",
         *,
-        theme: str | None = "maatlog-default",
+        theme: str | None = None,
         config_overrides: Mapping[str, object] | None = None,
         source_date_epoch: str = DEFAULT_SOURCE_DATE_EPOCH,
         warningiserror: bool = True,

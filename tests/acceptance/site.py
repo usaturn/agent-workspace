@@ -678,6 +678,8 @@ def build_acceptance_site(
             source_date_epoch=key.source_date_epoch,
             config_overrides=config_overrides,
         )
+        if result.exception is not None:
+            raise result.exception
         return result.outdir
 
     return build

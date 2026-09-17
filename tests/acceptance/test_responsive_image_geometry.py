@@ -130,7 +130,7 @@ def test_main_widths_geometry(
             expected_cards = {"home": 12, "archive": 12, "profile": 6, "showcase": 3}.get(page_name)
             page = context.new_page()
             try:
-                page.goto(built.base_url + site_page("html", page_name), wait_until="load")
+                page.goto(built.base_url + site_page(built.builder, page_name), wait_until="load")
                 assert _overflow(page) <= 1, page_name
                 if expected_cards is not None:
                     # No Infinite Scroll append may sneak cards in mid-measurement.
@@ -177,7 +177,7 @@ def test_featured_count_variants_geometry(
         for page_name in ("home", "archive"):
             page = context.new_page()
             try:
-                page.goto(built.base_url + site_page("html", page_name), wait_until="load")
+                page.goto(built.base_url + site_page(built.builder, page_name), wait_until="load")
                 assert _overflow(page) <= 1, (featured_count, page_name)
                 _check_images(
                     page,
@@ -205,7 +205,7 @@ def test_boundary_widths_geometry(
         for page_name in ("home", "archive"):
             page = context.new_page()
             try:
-                page.goto(built.base_url + site_page("html", page_name), wait_until="load")
+                page.goto(built.base_url + site_page(built.builder, page_name), wait_until="load")
                 assert _overflow(page) <= 1, (width, page_name)
                 _check_images(
                     page,
@@ -236,7 +236,7 @@ def test_archive_counts_geometry(
     try:
         page = context.new_page()
         try:
-            page.goto(built.base_url + site_page("html", "archive"), wait_until="load")
+            page.goto(built.base_url + site_page(built.builder, "archive"), wait_until="load")
             assert _overflow(page) <= 1, (post_count, width)
             assert _card_count(page) == post_count, (post_count, width)
             assert page.locator(".maatlog-infinite-sentinel").count() == 0
@@ -275,7 +275,7 @@ def test_archive_thresholds_geometry(
     try:
         page = context.new_page()
         try:
-            page.goto(built.base_url + site_page("html", "archive"), wait_until="load")
+            page.goto(built.base_url + site_page(built.builder, "archive"), wait_until="load")
             assert _overflow(page) <= 1, width
             assert _card_count(page) == 9, width
             decode_all_images(page)
@@ -317,7 +317,7 @@ def test_no_rail_geometry(
         for page_name in ("home", "archive", "post1"):
             page = context.new_page()
             try:
-                page.goto(built.base_url + site_page("html", page_name), wait_until="load")
+                page.goto(built.base_url + site_page(built.builder, page_name), wait_until="load")
                 assert _overflow(page) <= 1, (width, page_name)
                 assert "maatlog-layout-has-rail" not in (page.content() or ""), page_name
                 _check_images(
@@ -346,7 +346,7 @@ def test_third_party_override_geometry(
         for page_name in ("home", "post1"):
             page = context.new_page()
             try:
-                page.goto(built.base_url + site_page("html", page_name), wait_until="load")
+                page.goto(built.base_url + site_page(built.builder, page_name), wait_until="load")
                 decode_all_images(page)
                 managed = [record for record in measure_images(page) if record["marker"] == "w-v1"]
                 assert managed, page_name
@@ -371,7 +371,7 @@ def test_dirhtml_geometry_smoke(built_sites: BuiltSites, shared_browser: Browser
         for page_name in ("home", "post1"):
             page = context.new_page()
             try:
-                page.goto(built.base_url + site_page("dirhtml", page_name), wait_until="load")
+                page.goto(built.base_url + site_page(built.builder, page_name), wait_until="load")
                 assert _overflow(page) <= 1, page_name
                 _check_images(
                     page,
@@ -394,7 +394,7 @@ def test_natural_dimensions_and_crop(built_sites: BuiltSites, shared_browser: Br
     try:
         page = context.new_page()
         try:
-            page.goto(built.base_url + site_page("html", "home"), wait_until="load")
+            page.goto(built.base_url + site_page(built.builder, "home"), wait_until="load")
             decode_all_images(page)
             by_slug = {record["slug"]: record for record in measure_images(page)}
             expected_naturals = {
@@ -440,7 +440,7 @@ def test_display_and_top_wrapper_ratios(
     try:
         home = context.new_page()
         try:
-            home.goto(built.base_url + site_page("html", "home"), wait_until="load")
+            home.goto(built.base_url + site_page(built.builder, "home"), wait_until="load")
             decode_all_images(home)
             lead_ratio = float(
                 home.locator('[data-maatlog-card-variant="lead"] img').evaluate(
@@ -457,7 +457,7 @@ def test_display_and_top_wrapper_ratios(
             home.close()
         post = context.new_page()
         try:
-            post.goto(built.base_url + site_page("html", "post1"), wait_until="load")
+            post.goto(built.base_url + site_page(built.builder, "post1"), wait_until="load")
             decode_all_images(post)
             ratios = cast(
                 dict[str, float],

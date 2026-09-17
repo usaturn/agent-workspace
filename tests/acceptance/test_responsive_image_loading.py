@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from acceptance.built_sites import BuiltSites
+from acceptance.built_sites import BuiltSite, BuiltSites
 from acceptance.responsive_image_site import (
     MAIN_WIDTHS,
     ImageRecord,
@@ -100,7 +100,7 @@ def test_loading_attributes_follow_spec(built_sites: BuiltSites, shared_browser:
     built = build_image_site(built_sites, builder="html", theme="maatlog-default", responsive=True)
     base = built.base_url
     for page_name in LOADING_PAGES:
-        page, _, context = _fresh_page(shared_browser, base, site_page("html", page_name), width=width)
+        page, _, context = _fresh_page(shared_browser, base, site_page(built.builder, page_name), width=width)
         try:
             assert _high_count(page) <= 1, page_name
             if page_name == "home":
@@ -162,7 +162,9 @@ def test_bytes_and_current_src(
     base = built.base_url
     observations: list[dict[str, object]] = []
     for page_name in BYTES_PAGES:
-        page, samples, context = _fresh_page(shared_browser, base, site_page("html", page_name), width=width, dpr=dpr)
+        page, samples, context = _fresh_page(
+            shared_browser, base, site_page(built.builder, page_name), width=width, dpr=dpr
+        )
         try:
             decode_all_images(page)
             records = measure_images(page)
@@ -228,7 +230,7 @@ def test_on_bytes_smaller_than_off(built_sites: BuiltSites, shared_browser: Brow
     on_built = build_image_site(built_sites, builder="html", theme="maatlog-default", responsive=True)
     off_built = build_image_site(built_sites, builder="html", theme="maatlog-default", responsive=False)
     on_page, on_samples, on_context = _fresh_page(
-        shared_browser, on_built.base_url, site_page("html", "home"), width=390
+        shared_browser, on_built.base_url, site_page(on_built.builder, "home"), width=390
     )
     try:
         decode_all_images(on_page)
@@ -239,7 +241,7 @@ def test_on_bytes_smaller_than_off(built_sites: BuiltSites, shared_browser: Brow
     finally:
         _close(on_page, on_context)
     off_page, off_samples, off_context = _fresh_page(
-        shared_browser, off_built.base_url, site_page("html", "home"), width=390
+        shared_browser, off_built.base_url, site_page(off_built.builder, "home"), width=390
     )
     try:
         decode_all_images(off_page)
@@ -266,15 +268,16 @@ def test_viewport_intersection_is_eager(
     """Images intersecting the initial viewport are never lazy."""
     built = build_image_site(built_sites, builder="html", theme="maatlog-default", responsive=True)
     nine = build_archive_site(built_sites, builder="html", theme="maatlog-default", responsive=True, post_count=9)
-    base = built.base_url
-    _assert_intersection_eager(shared_browser, base, "home", width, height)
-    _assert_intersection_eager(shared_browser, base, "archive", width, height)
+    _assert_intersection_eager(shared_browser, built, "home", width, height)
+    _assert_intersection_eager(shared_browser, built, "archive", width, height)
     if height == 900 and width in (1280, 2560, 3840):
-        _assert_intersection_eager(shared_browser, nine.base_url, "archive", width, height)
+        _assert_intersection_eager(shared_browser, nine, "archive", width, height)
 
 
-def _assert_intersection_eager(browser: Browser, base: str, page_name: str, width: int, height: int) -> None:
-    page, _, context = _fresh_page(browser, base, site_page("html", page_name), width=width, height=height)
+def _assert_intersection_eager(browser: Browser, built: BuiltSite, page_name: str, width: int, height: int) -> None:
+    page, _, context = _fresh_page(
+        browser, built.base_url, site_page(built.builder, page_name), width=width, height=height
+    )
     try:
         entries = page.evaluate(
             """(viewportHeight) => Array.from(document.querySelectorAll('img')).map((img) => {
@@ -308,7 +311,7 @@ def test_seventh_grid_images_are_lazy(built_sites: BuiltSites, shared_browser: B
     )
     nine = build_archive_site(built_sites, builder="html", theme="maatlog-default", responsive=True, post_count=9)
     base = built.base_url
-    page, _, context = _fresh_page(shared_browser, base, site_page("html", "home"), width=1280)
+    page, _, context = _fresh_page(shared_browser, base, site_page(built.builder, "home"), width=1280)
     try:
         assert page.locator(".maatlog-infinite-sentinel").count() == 0
         latest = _grid_loading(page, '[data-maatlog-component="latest"] .maatlog-post-card')
@@ -317,7 +320,7 @@ def test_seventh_grid_images_are_lazy(built_sites: BuiltSites, shared_browser: B
         assert latest[6:] == ["lazy"] * 3
     finally:
         _close(page, context)
-    legacy_page, _, legacy_context = _fresh_page(shared_browser, base, site_page("html", "archive"), width=1280)
+    legacy_page, _, legacy_context = _fresh_page(shared_browser, base, site_page(built.builder, "archive"), width=1280)
     try:
         remainder = _grid_loading(legacy_page, '[data-maatlog-component="latest"] .maatlog-post-card')
         assert len(remainder) == 9, remainder
@@ -326,7 +329,7 @@ def test_seventh_grid_images_are_lazy(built_sites: BuiltSites, shared_browser: B
     finally:
         _close(legacy_page, legacy_context)
     archive_page, _, archive_context = _fresh_page(
-        shared_browser, plain.base_url, site_page("html", "archive"), width=1280
+        shared_browser, plain.base_url, site_page(plain.builder, "archive"), width=1280
     )
     try:
         loadings = [record["loading"] for record in measure_images(archive_page) if record["marker"] == "w-v1"]
@@ -335,7 +338,9 @@ def test_seventh_grid_images_are_lazy(built_sites: BuiltSites, shared_browser: B
         assert loadings[6:] == ["lazy"] * 6
     finally:
         _close(archive_page, archive_context)
-    nine_page, _, nine_context = _fresh_page(shared_browser, nine.base_url, site_page("html", "archive"), width=1280)
+    nine_page, _, nine_context = _fresh_page(
+        shared_browser, nine.base_url, site_page(nine.builder, "archive"), width=1280
+    )
     try:
         loadings = [record["loading"] for record in measure_images(nine_page) if record["marker"] == "w-v1"]
         assert loadings == ["eager"] * 6 + ["lazy"] * 3, loadings
@@ -350,7 +355,7 @@ def test_no_js_renders_images(built_sites: BuiltSites, shared_browser: Browser, 
     built = build_image_site(built_sites, builder="html", theme="maatlog-default", responsive=True)
     for page_name in ("home", "post1"):
         page, samples, context = _fresh_page(
-            shared_browser, built.base_url, site_page("html", page_name), width=width, javascript=False
+            shared_browser, built.base_url, site_page(built.builder, page_name), width=width, javascript=False
         )
         try:
             page.wait_for_load_state("load")
@@ -455,7 +460,7 @@ def test_region_reservation(built_sites: BuiltSites, tmp_path: Path, shared_brow
             before, after = _boxes_with_held_images(
                 page,
                 base,
-                site_page("html", "post1"),
+                site_page(built.builder, "post1"),
                 ready_selector=".maatlog-post-top-image-img",
                 decode_selector=".maatlog-post-top-image-img",
                 snapshot_js=_TOP_BOXES_JS,
@@ -472,7 +477,7 @@ def test_region_reservation(built_sites: BuiltSites, tmp_path: Path, shared_brow
             before, after = _boxes_with_held_images(
                 card_page,
                 base,
-                site_page("html", "home"),
+                site_page(built.builder, "home"),
                 ready_selector='[data-maatlog-card-variant="lead"] img',
                 decode_selector='[data-maatlog-card-variant="lead"] img',
                 snapshot_js=_CARD_BOXES_JS,
@@ -500,7 +505,9 @@ def test_base_and_dark_spots(built_sites: BuiltSites, shared_browser: Browser) -
     """Base loading roles match; dark mode keeps priority and decodes."""
     base_built = build_image_site(built_sites, builder="html", theme="maatlog-base", responsive=True)
     dark_built = build_image_site(built_sites, builder="html", theme="maatlog-default", responsive=True)
-    page, _, context = _fresh_page(shared_browser, base_built.base_url, site_page("html", "home"), width=1280)
+    page, _, context = _fresh_page(
+        shared_browser, base_built.base_url, site_page(base_built.builder, "home"), width=1280
+    )
     try:
         for record in measure_images(page):
             if record["marker"] == "w-v1":
@@ -509,7 +516,7 @@ def test_base_and_dark_spots(built_sites: BuiltSites, shared_browser: Browser) -
     finally:
         _close(page, context)
     dark_page, dark_samples, dark_context = _fresh_page(
-        shared_browser, dark_built.base_url, site_page("html", "home"), width=1280, color="dark"
+        shared_browser, dark_built.base_url, site_page(dark_built.builder, "home"), width=1280, color="dark"
     )
     try:
         decode_all_images(dark_page)
