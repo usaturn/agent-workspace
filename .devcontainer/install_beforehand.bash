@@ -325,8 +325,8 @@ if [ ! -f "${HOME}/.pi/agent/models.json" ]; then
     fi
 fi
 
-step "Placing the launchers (pigo / pigod / piccg / piccd)"
-# pigo / pigod / piccg / piccd は ~/.local/bin に置く。ここは bind mount の
+step "Placing the launchers (pigo / pigod / pigou / piccg / piccd)"
+# pigo / pigod / pigou / piccg / piccd は ~/.local/bin に置く。ここは bind mount の
 # 対象外でリビルドのたびに失われるため、models.json と違い毎回上書きで配置する。
 if ! mkdir -p "${HOME}/.local/bin"; then
     fail "Failed to create ~/.local/bin."
@@ -336,6 +336,9 @@ if ! install -m 0755 .devcontainer/pigo "${HOME}/.local/bin/pigo"; then
 fi
 if ! install -m 0755 .devcontainer/pigod "${HOME}/.local/bin/pigod"; then
     fail "Failed to place pigod."
+fi
+if ! install -m 0755 .devcontainer/pigou "${HOME}/.local/bin/pigou"; then
+    fail "Failed to place pigou."
 fi
 if ! install -m 0755 .devcontainer/piccg "${HOME}/.local/bin/piccg"; then
     fail "Failed to place piccg."

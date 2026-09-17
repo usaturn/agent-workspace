@@ -43,7 +43,7 @@ STEP_LABELS = (
     "Replacing npm:pi-subagents with @teelicht/pi-superagents",
     "Installing the pi extensions",
     "Placing ~/.pi/agent/models.json",
-    "Placing the launchers (pigo / pigod / piccg / piccd)",
+    "Placing the launchers (pigo / pigod / pigou / piccg / piccd)",
     "Writing the pi-superagents launcher configs",
     "Installing DeepSeek Harness",
     "Installing the shared skills (herdr / find-skills)",

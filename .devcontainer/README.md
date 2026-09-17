@@ -76,8 +76,9 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 6. `mkdir -p ~/.pi/agent && cp .devcontainer/pi-models.json ~/.pi/agent/models.json`
 7. `mkdir -p ~/.local/bin && install -m 0755 .devcontainer/pigo ~/.local/bin/pigo`
 8. `install -m 0755 .devcontainer/pigod ~/.local/bin/pigod`
-9. `install -m 0755 .devcontainer/piccg ~/.local/bin/piccg`
-10. `install -m 0755 .devcontainer/piccd ~/.local/bin/piccd`
+9. `install -m 0755 .devcontainer/pigou ~/.local/bin/pigou`
+10. `install -m 0755 .devcontainer/piccg ~/.local/bin/piccg`
+11. `install -m 0755 .devcontainer/piccd ~/.local/bin/piccd`
 
 `--with-deps` は sudo を使うため、エージェントではなく人間が実行する。
 OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
@@ -86,7 +87,7 @@ OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
 プラグインの有効化は `.claude/settings.json` の `extraKnownMarketplaces` と
 `enabledPlugins` で行う。設定の反映には Claude Code の再起動が必要である。
 
-## pi のモデル定義と pigo / pigod / piccg / piccd
+## pi のモデル定義と pigo / pigod / pigou / piccg / piccd
 
 `~/.pi` は `devcontainer.json` で bind mount している。認証情報
 （`~/.pi/agent/auth.json`）とモデル定義（`~/.pi/agent/models.json`）が
@@ -103,6 +104,7 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 - `.devcontainer/pigo` → `~/.local/bin/pigo`。`~/.local/bin` は bind mount の
   対象外でリビルドのたびに失われるため、毎回上書きで配置する
 - `.devcontainer/pigod` → `~/.local/bin/pigod`。pigo と同じ理由で毎回上書き
+- `.devcontainer/pigou` → `~/.local/bin/pigou`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piccg` → `~/.local/bin/piccg`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piccd` → `~/.local/bin/piccd`。pigo と同じ理由で毎回上書き
 - `.devcontainer/pi-superagents/<launcher>.json` → `~/.pi/agent/extensions/subagent.d/<launcher>/config.json`、
@@ -149,7 +151,7 @@ Warning: Model "deepseek-flash" not found for provider "opencode-go". Using cust
 使われる結果、context window は 262,144（本来は 1,000,000）、max output は
 65,536（本来は 384,000）になり、`supportsReasoningEffort` が false のため
 `--thinking max` の `reasoning_effort` も送られない。
-`scripts/setup_pi_opencode_go.zsh` の手順 6 は両ランチャーのモデル ID を
+`scripts/setup_pi_opencode_go.zsh` の手順 6 は各ランチャーのモデル ID を
 `pi --list-models` で検証するので、この種の改名は setup の時点で失敗する。
 
 ID と表示名が一致しないモデルなので注意する。カタログ上の表示名は
@@ -163,6 +165,26 @@ ID と表示名が一致しないモデルなので注意する。カタログ�
 `minimal` / `low` / `medium` / `high` / `xhigh` / `max` の文字列だけで、数値は
 受け付けない（`50` や `100` を送ると 400 になる）。許容値は不正値を送ったときに
 エンドポイント自身が返す検証エラーで確認できる。
+
+`pigou` は同じ `opencode-go` プロバイダを、既定モデル `union-alpha`（表示名
+`Union Alpha Free`）で起動するラッパーである。Union Alpha Free は OpenCode が
+期間限定で無料提供するステルスモデルで、context window は 262,144、
+max output は 131,072、画像入力に対応する。
+
+`union-alpha` は pi のモデルカタログに無いため、`pigo` と同じく定義は
+`pi-models.json` 側にある。ただし api が異なり、このモデルは
+`openai-completions` / `openai-responses` では 500 を返し、Anthropic 互換の
+`https://opencode.ai/zen/go/v1/messages` だけで応答する。そのため定義の
+`api` は `anthropic-messages` で、`baseUrl` は `/v1` を付けない
+`https://opencode.ai/zen/go` である（Anthropic SDK が `/v1/messages` を補う）。
+また Go エンドポイントは `x-opencode-session` ヘッダを必須とするが、pi は
+provider が `opencode-go` のモデルへ `x-opencode-session` と
+`x-opencode-client` を自動で付与するため、ランチャー側での対応は不要である。
+
+`union-alpha` は `thinking` パラメータを受理するが reasoning ブロックを
+返さないため `reasoning: false` としている。`--thinking max` は他ランチャーとの
+統一のため残しており、実装上は送られない。無料枠の提供は期間限定なので、
+提供終了後は `pi-models.json` の定義とこのランチャーを外す。
 
 `piccg` は Muse Spark 1.3 を Command Code GOAT 経由
 （`commandcode` プロバイダ、既定モデル `meta/muse-spark-1.3`）で
@@ -240,10 +262,10 @@ Distillation 専用の `deepinfra-distill` provider は通常利用の `deepinfr
   （`install_beforehand.bash` は既存ファイルを上書きしないため）
 
 いずれも冪等で、`providers` のうち対象プロバイダのエントリだけを置き換える。
-`setup_pi_opencode_go.zsh` は `.devcontainer/pigo` と `.devcontainer/pigod` を、
-`setup_pi_commandcode_goat.zsh` は `.devcontainer/piccg` と
-`.devcontainer/piccd` をそのまま配置するため、実行してもランチャの内容は
-`install_beforehand.bash` の配置結果と一致する。
+`setup_pi_opencode_go.zsh` は `.devcontainer/pigo`・`.devcontainer/pigod`・
+`.devcontainer/pigou` を、`setup_pi_commandcode_goat.zsh` は
+`.devcontainer/piccg` と `.devcontainer/piccd` をそのまま配置するため、
+実行してもランチャの内容は `install_beforehand.bash` の配置結果と一致する。
 
 commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同居して
 受け持つのは、両者が同じ `providers.commandcode` エントリを共有するためで
@@ -255,13 +277,13 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 `OPENCODE_API_KEY`、`DEEPINFRA_TOKEN`、`COMMANDCODE_API_KEY` は永続化せず、
 必要なときに手動で export する。
 
-- `OPENCODE_API_KEY` は `pigo` と `pigod` の実行には不要である。bind mount した
+- `OPENCODE_API_KEY` は `pigo`・`pigod`・`pigou` の実行には不要である。bind mount した
   `auth.json` に資格情報が残るため、pi はそこから読む
   （`pi auth check --provider opencode-go` が `ready` を返す）。
   `setup_pi_opencode_go.zsh` でキーを更新するときだけ必要になる
 - `DEEPINFRA_TOKEN` は `models.json` の `apiKey` が `$DEEPINFRA_TOKEN` を
   参照するため、deepinfra を使うシェルで export しておく必要がある。
-  `pigo` / `pigod`（Main は OpenCode Go）を使う場合も、Distillation は
+  `pigo` / `pigod` / `pigou`（Main は OpenCode Go）を使う場合も、Distillation は
   DeepInfra へ送るため成功には `DEEPINFRA_TOKEN` が必要である
 - `COMMANDCODE_API_KEY` は `DEEPINFRA_TOKEN` と同じ方式である。`models.json`
   の `apiKey` が `$COMMANDCODE_API_KEY` を参照するため、`piccg` と `piccd` を
@@ -287,6 +309,7 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 |---|---|---|---|
 | `pigo` | `opencode-go/muse-spark-1.3-contributor` | `opencode-go/muse-spark-1.3-contributor` | `opencode-go/deepseek-v4.1-flash` |
 | `pigod` | `opencode-go/muse-spark-1.3-contributor` | `opencode-go/deepseek-v4.1-flash` | `opencode-go/deepseek-v4.1-flash` |
+| `pigou` | `opencode-go/union-alpha` | `opencode-go/union-alpha` | `opencode-go/union-alpha` |
 | `piccg` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/deepseek/deepseek-v4.1-flash` |
 | `piccd` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/deepseek/deepseek-v4.1-flash` | `commandcode/deepseek/deepseek-v4.1-flash` |
 
@@ -349,7 +372,7 @@ upstream が git パッケージのスキルを探索するようになったら
 `install_beforehand.bash` は [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 （`dsh`）を `@deepseek-ai/dsh@0.1.5-rc.1` に固定して導入し、直後の `dsh --version` が
 指定版を返さなければ postCreate を失敗させる。既存の `pigo` / `pigod` /
-`piccg` / `piccd` と `~/.pi` の設定には影響しない。
+`pigou` / `piccg` / `piccd` と `~/.pi` の設定には影響しない。
 
 `dsh` の plugin 管理は PATH 上の `pnpm` を直接 spawn する。`pnpmVersion: "none"` は
 pnpm を導入しない指定のため、Node feature で plugin 0.10.6 との組み合わせを

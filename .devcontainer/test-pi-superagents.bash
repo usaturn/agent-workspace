@@ -7,6 +7,10 @@ TEST_ROOT="$(mktemp -d)"
 ZSH_BIN="$(command -v zsh)"
 trap 'rm -rf "${TEST_ROOT}"' EXIT
 
+# 呼び出し側の PI_CODING_AGENT_DIR で結果が変わらないよう、スイート全体で
+# 無効化する。必要なテストは呼び出し単位で明示的に設定する。
+unset PI_CODING_AGENT_DIR
+
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 
 assert_eq() {
@@ -189,6 +193,7 @@ test_tier_tables() {
     local -a rows=(
         "pigo:opencode-go/muse-spark-1.3-contributor:opencode-go/muse-spark-1.3-contributor:opencode-go/deepseek-v4.1-flash"
         "pigod:opencode-go/muse-spark-1.3-contributor:opencode-go/deepseek-v4.1-flash:opencode-go/deepseek-v4.1-flash"
+        "pigou:opencode-go/union-alpha:opencode-go/union-alpha:opencode-go/union-alpha"
         "piccg:commandcode/meta/muse-spark-1.3-contributor:commandcode/meta/muse-spark-1.3-contributor:commandcode/deepseek/deepseek-v4.1-flash"
         "piccd:commandcode/meta/muse-spark-1.3-contributor:commandcode/deepseek/deepseek-v4.1-flash:commandcode/deepseek/deepseek-v4.1-flash"
     )
@@ -234,7 +239,7 @@ if missing:
 
 test_opencode_go_tiers_use_opencode_go() {
     local launcher tier model
-    for launcher in pigo pigod; do
+    for launcher in pigo pigod pigou; do
         for tier in cheap balanced max; do
             model="$(tier_model "$launcher" "$tier")"
             case "$model" in
@@ -277,6 +282,7 @@ assert sorted(data["superagents"]["modelTiers"]) == ["balanced", "cheap", "max"]
 run_launcher() {
     local home="$1" launcher="$2"; shift 2
     env HOME="$home" \
+        PI_CODING_AGENT_DIR="${home}/.pi/agent" \
         COMMANDCODE_API_KEY="dummy-for-dry-run" \
         OPENCODE_API_KEY="dummy-for-dry-run" \
         PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
@@ -288,9 +294,19 @@ pi_args_of() {
     printf '%s\n' "$1" | awk 'seen { print } $0 == "pi" { seen = 1 }'
 }
 
+# run_launcher は zsh 経由で起動するため実行ビットを必要としない。
+# リポジトリからの直接実行を案内するランチャーの git モード落ちをここで検出する。
+test_launcher_files_are_executable() {
+    local launcher
+    for launcher in pigo pigod pigou piccg piccd; do
+        [ -x "${REPO_ROOT}/.devcontainer/${launcher}" ] \
+            || fail ".devcontainer/${launcher} must be executable (git mode 100755)"
+    done
+}
+
 test_launchers_wrap_pi_with_their_own_config() {
     local launcher home out
-    for launcher in pigo pigod piccg piccd; do
+    for launcher in pigo pigod pigou piccg piccd; do
         home="$(make_home "$launcher" with-config)"
         out="$(run_launcher "$home" "$launcher")"
         assert_eq "$(printf '%s\n' "$out" | sed -n 1p)" "bwrap" "${launcher} argv[0]"
@@ -314,6 +330,11 @@ test_launchers_preserve_parent_model_selection() {
     args="$(pi_args_of "$(run_launcher "$home" pigod)")"
     assert_contains "$args" "opencode-go" "pigod provider"
     assert_contains "$args" "deepseek-v4.1-flash" "pigod model"
+
+    home="$(make_home pigou with-config)"
+    args="$(pi_args_of "$(run_launcher "$home" pigou)")"
+    assert_contains "$args" "opencode-go" "pigou provider"
+    assert_contains "$args" "union-alpha" "pigou model"
 
     home="$(make_home piccg with-config)"
     args="$(pi_args_of "$(run_launcher "$home" piccg)")"
@@ -361,6 +382,118 @@ test_launcher_missing_config_fails_closed() {
     assert_contains "$out" "setup_pi_superagents.zsh" "must point at the setup script"
 }
 
+test_pigou_missing_model_def_fails_with_guidance() {
+    local home status out
+    # 専用の home を使う。make_home pigou で同名の home を再利用すると、ここで
+    # 置く models.json が他の pigou テストへ漏れる。
+    home="${TEST_ROOT}/pigou-stale-models"
+    mkdir -p "${home}/.pi/agent/extensions/subagent" \
+        "${home}/.pi/agent/extensions/subagent.d/pigou"
+    printf '{"superagents":{"modelTiers":{}}}\n' \
+        > "${home}/.pi/agent/extensions/subagent.d/pigou/config.json"
+    # union-alpha を含まない既存 models.json（このランチャー追加前の環境）を再現する。
+    printf '%s\n' '{"providers":{"opencode-go":{"models":[{"id":"muse-spark-1.3-contributor"}]}}}' \
+        > "${home}/.pi/agent/models.json"
+    set +e
+    out="$(run_launcher "$home" pigou 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "pigou must exit 1 when union-alpha is undefined"
+    assert_contains "$out" 'model "union-alpha" is not defined' "must name the missing model"
+    assert_contains "$out" "setup_pi_opencode_go.zsh" "must point at the setup script"
+
+    printf '%s\n' '{"providers":{"opencode-go":{"models":[{"id":"union-alpha"}]}}}' \
+        > "${home}/.pi/agent/models.json"
+    out="$(run_launcher "$home" pigou)"
+    assert_contains "$out" "union-alpha" "defined model must reach argv"
+}
+
+test_pigou_missing_provider_def_fails_with_guidance() {
+    local home status out
+    # providers.opencode-go 自体を持たない models.json（commandcode だけを
+    # セットアップした環境）では、モデル欠落ではなくプロバイダ欠落を案内する。
+    home="${TEST_ROOT}/pigou-no-provider-models"
+    mkdir -p "${home}/.pi/agent"
+    printf '%s\n' '{"providers":{"commandcode":{"models":[{"id":"meta/muse-spark-1.3"}]}}}' \
+        > "${home}/.pi/agent/models.json"
+    set +e
+    out="$(run_launcher "$home" pigou 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "pigou must exit 1 when opencode-go provider is absent"
+    assert_contains "$out" 'provider "opencode-go" is not defined' "must name the missing provider"
+    assert_contains "$out" "setup_pi_opencode_go.zsh" "must point at the setup script"
+
+    # providers キー自体を持たない models.json でも union-alpha は確実に
+    # 未定義なので、スキップではなく同じ案内で止まる。
+    printf '%s\n' '{}' > "${home}/.pi/agent/models.json"
+    set +e
+    out="$(run_launcher "$home" pigou 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "pigou must exit 1 when providers key is absent"
+    assert_contains "$out" 'provider "opencode-go" is not defined' "must name the missing provider"
+    assert_contains "$out" "setup_pi_opencode_go.zsh" "must point at the setup script"
+}
+
+test_run_launcher_ignores_external_pi_coding_agent_dir() {
+    local home foreign status out
+    # 呼び出し側で PI_CODING_AGENT_DIR を export していても、run_launcher は
+    # テスト用 home 配下へ固定する。実環境側の models.json を読んで誤って
+    # 成功扱いになることを防ぐ（test_bind_target_ignores_pi_coding_agent_dir
+    # と対になるランチャー側の観点）。
+    home="${TEST_ROOT}/pigou-env-isolation"
+    foreign="${TEST_ROOT}/pigou-env-isolation-foreign"
+    mkdir -p "${home}/.pi/agent/extensions/subagent" \
+        "${home}/.pi/agent/extensions/subagent.d/pigou" "$foreign"
+    printf '{"superagents":{"modelTiers":{}}}\n' \
+        > "${home}/.pi/agent/extensions/subagent.d/pigou/config.json"
+    printf '%s\n' '{"providers":{"opencode-go":{"models":[{"id":"muse-spark-1.3-contributor"}]}}}' \
+        > "${home}/.pi/agent/models.json"
+    # 外部環境側は union-alpha 定義済み。こちらを読まれると exit 0 になる。
+    printf '%s\n' '{"providers":{"opencode-go":{"models":[{"id":"union-alpha"}]}}}' \
+        > "${foreign}/models.json"
+    set +e
+    out="$(PI_CODING_AGENT_DIR="$foreign" run_launcher "$home" pigou 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "run_launcher must pin PI_CODING_AGENT_DIR to the test home"
+    assert_contains "$out" 'model "union-alpha" is not defined' "must read the test home's models.json"
+}
+
+test_pigou_models_json_uses_home_fallback() {
+    local home status out
+    # run_launcher は PI_CODING_AGENT_DIR をテスト用 home へ固定するため、
+    # それ経由では pigou の PI_DIR 解決が ${HOME}/.pi/agent へのフォールバックを
+    # 通らない。env -u で直接起動し、フォールバック経路の models.json 判定を
+    # 被覆する。
+    home="${TEST_ROOT}/pigou-home-fallback"
+    mkdir -p "${home}/.pi/agent/extensions/subagent" \
+        "${home}/.pi/agent/extensions/subagent.d/pigou"
+    printf '{"superagents":{"modelTiers":{}}}\n' \
+        > "${home}/.pi/agent/extensions/subagent.d/pigou/config.json"
+    # union-alpha を含まない models.json がフォールバック先にある環境。
+    printf '%s\n' '{"providers":{"opencode-go":{"models":[{"id":"muse-spark-1.3-contributor"}]}}}' \
+        > "${home}/.pi/agent/models.json"
+    set +e
+    out="$(env -u PI_CODING_AGENT_DIR HOME="$home" \
+        PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
+        zsh "${REPO_ROOT}/.devcontainer/pigou" 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "pigou must exit 1 via the HOME fallback PI_DIR"
+    assert_contains "$out" 'model "union-alpha" is not defined' \
+        "must read models.json under HOME/.pi/agent"
+
+    # フォールバック先の定義が正しく読まれることも確認する。
+    printf '%s\n' '{"providers":{"opencode-go":{"models":[{"id":"union-alpha"}]}}}' \
+        > "${home}/.pi/agent/models.json"
+    out="$(env -u PI_CODING_AGENT_DIR HOME="$home" \
+        PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
+        zsh "${REPO_ROOT}/.devcontainer/pigou")"
+    assert_contains "$out" "union-alpha" "defined model must reach argv via fallback"
+}
+
 SETUP="${REPO_ROOT}/scripts/setup_pi_superagents.zsh"
 
 run_setup() {
@@ -368,12 +501,12 @@ run_setup() {
     env HOME="$home" zsh "$SETUP" "$@"
 }
 
-test_setup_places_all_four_configs() {
+test_setup_places_all_launcher_configs() {
     local home launcher
     home="${TEST_ROOT}/setup-fresh"
     mkdir -p "$home"
     run_setup "$home" >/dev/null
-    for launcher in pigo pigod piccg piccd; do
+    for launcher in pigo pigod pigou piccg piccd; do
         [ -f "${home}/.pi/agent/extensions/subagent.d/${launcher}/config.json" ] \
             || fail "setup did not place ${launcher} config"
         diff -q "${CONFIG_DIR}/${launcher}.json" \
@@ -479,7 +612,7 @@ test_setup_output_mentions_each_launcher() {
     home="${TEST_ROOT}/setup-report"
     mkdir -p "$home"
     out="$(run_setup "$home")"
-    for launcher in pigo pigod piccg piccd; do
+    for launcher in pigo pigod pigou piccg piccd; do
         assert_contains "$out" "$launcher" "setup report must mention ${launcher}"
     done
 }
@@ -654,6 +787,9 @@ case "$1" in
             deepseek-v4.1-flash)
                 printf 'opencode-go deepseek-v4.1-flash 128k\n'
                 ;;
+            union-alpha)
+                printf 'opencode-go union-alpha 262k\n'
+                ;;
             *)
                 printf 'No models matching "%s"\n' "$2"
                 exit 0
@@ -690,7 +826,7 @@ test_setup_opencode_go_completion_mentions_bwrap_and_subagent_d() {
     out="$(run_opencode_setup "$home")"
     assert_contains "$out" "bwrap" "opencode-go completion must explain the bwrap wrapper"
     # 部分一致の "subagent.d" ではなく、tier config の完全パスを要求する。
-    for l in pigo pigod; do
+    for l in pigo pigod pigou; do
         assert_contains "$out" "~/.pi/agent/extensions/subagent.d/${l}/config.json" \
             "opencode-go completion must name the exact ${l} config path"
     done
@@ -996,7 +1132,7 @@ test_readme_documents_the_mechanism() {
         || fail "README must explain the bwrap bind"
     grep -q 'setup_pi_superagents.zsh' "$DEVCONTAINER_README" \
         || fail "README must document how to update tiers"
-    for launcher in pigo pigod piccg piccd; do
+    for launcher in pigo pigod pigou piccg piccd; do
         grep -q "$launcher" "$DEVCONTAINER_README" \
             || fail "README must list ${launcher}"
     done
@@ -1014,12 +1150,17 @@ test_commandcode_models_are_defined_in_pi_models
 test_opencode_go_tiers_use_opencode_go
 test_no_deepinfra_and_no_secrets
 test_configs_are_minimal_partial_configs
+test_launcher_files_are_executable
 test_launchers_wrap_pi_with_their_own_config
 test_launchers_preserve_parent_model_selection
 test_launchers_forward_user_arguments
 test_commandcode_key_check_runs_before_launch
 test_launcher_missing_config_fails_closed
-test_setup_places_all_four_configs
+test_pigou_missing_model_def_fails_with_guidance
+test_pigou_missing_provider_def_fails_with_guidance
+test_run_launcher_ignores_external_pi_coding_agent_dir
+test_pigou_models_json_uses_home_fallback
+test_setup_places_all_launcher_configs
 test_setup_backs_up_modified_config
 test_setup_preserves_prior_generation_on_name_collision
 test_setup_is_idempotent_without_changes
