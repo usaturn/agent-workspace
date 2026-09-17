@@ -461,6 +461,39 @@ test_run_launcher_ignores_external_pi_coding_agent_dir() {
     assert_contains "$out" 'model "union-alpha" is not defined' "must read the test home's models.json"
 }
 
+test_pigou_models_json_uses_home_fallback() {
+    local home status out
+    # run_launcher は PI_CODING_AGENT_DIR をテスト用 home へ固定するため、
+    # それ経由では pigou の PI_DIR 解決が ${HOME}/.pi/agent へのフォールバックを
+    # 通らない。env -u で直接起動し、フォールバック経路の models.json 判定を
+    # 被覆する。
+    home="${TEST_ROOT}/pigou-home-fallback"
+    mkdir -p "${home}/.pi/agent/extensions/subagent" \
+        "${home}/.pi/agent/extensions/subagent.d/pigou"
+    printf '{"superagents":{"modelTiers":{}}}\n' \
+        > "${home}/.pi/agent/extensions/subagent.d/pigou/config.json"
+    # union-alpha を含まない models.json がフォールバック先にある環境。
+    printf '%s\n' '{"providers":{"opencode-go":{"models":[{"id":"muse-spark-1.3-contributor"}]}}}' \
+        > "${home}/.pi/agent/models.json"
+    set +e
+    out="$(env -u PI_CODING_AGENT_DIR HOME="$home" \
+        PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
+        zsh "${REPO_ROOT}/.devcontainer/pigou" 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "pigou must exit 1 via the HOME fallback PI_DIR"
+    assert_contains "$out" 'model "union-alpha" is not defined' \
+        "must read models.json under HOME/.pi/agent"
+
+    # フォールバック先の定義が正しく読まれることも確認する。
+    printf '%s\n' '{"providers":{"opencode-go":{"models":[{"id":"union-alpha"}]}}}' \
+        > "${home}/.pi/agent/models.json"
+    out="$(env -u PI_CODING_AGENT_DIR HOME="$home" \
+        PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
+        zsh "${REPO_ROOT}/.devcontainer/pigou")"
+    assert_contains "$out" "union-alpha" "defined model must reach argv via fallback"
+}
+
 SETUP="${REPO_ROOT}/scripts/setup_pi_superagents.zsh"
 
 run_setup() {
@@ -1126,6 +1159,7 @@ test_launcher_missing_config_fails_closed
 test_pigou_missing_model_def_fails_with_guidance
 test_pigou_missing_provider_def_fails_with_guidance
 test_run_launcher_ignores_external_pi_coding_agent_dir
+test_pigou_models_json_uses_home_fallback
 test_setup_places_all_launcher_configs
 test_setup_backs_up_modified_config
 test_setup_preserves_prior_generation_on_name_collision
