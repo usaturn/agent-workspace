@@ -403,6 +403,23 @@ test_pigou_missing_model_def_fails_with_guidance() {
     assert_contains "$out" "union-alpha" "defined model must reach argv"
 }
 
+test_pigou_missing_provider_def_fails_with_guidance() {
+    local home status out
+    # providers.opencode-go 自体を持たない models.json（commandcode だけを
+    # セットアップした環境）では、モデル欠落ではなくプロバイダ欠落を案内する。
+    home="${TEST_ROOT}/pigou-no-provider-models"
+    mkdir -p "${home}/.pi/agent"
+    printf '%s\n' '{"providers":{"commandcode":{"models":[{"id":"meta/muse-spark-1.3"}]}}}' \
+        > "${home}/.pi/agent/models.json"
+    set +e
+    out="$(run_launcher "$home" pigou 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "pigou must exit 1 when opencode-go provider is absent"
+    assert_contains "$out" 'provider "opencode-go" is not defined' "must name the missing provider"
+    assert_contains "$out" "setup_pi_opencode_go.zsh" "must point at the setup script"
+}
+
 SETUP="${REPO_ROOT}/scripts/setup_pi_superagents.zsh"
 
 run_setup() {
@@ -1066,6 +1083,7 @@ test_launchers_forward_user_arguments
 test_commandcode_key_check_runs_before_launch
 test_launcher_missing_config_fails_closed
 test_pigou_missing_model_def_fails_with_guidance
+test_pigou_missing_provider_def_fails_with_guidance
 test_setup_places_all_launcher_configs
 test_setup_backs_up_modified_config
 test_setup_preserves_prior_generation_on_name_collision

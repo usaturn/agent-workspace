@@ -95,7 +95,7 @@ if not isinstance(providers, dict):
 
 provider = providers.get(sys.argv[2])
 if not isinstance(provider, dict):
-    print("no-model")
+    print("no-provider")
     sys.exit(0)
 
 models = provider.get("models")
@@ -114,6 +114,15 @@ PY
 
     case "${check}" in
         ok)
+            ;;
+        no-provider)
+            print -ru2 -- "[pigou] ERROR: provider \"${PROVIDER}\" is not defined in"
+            print -ru2 -- "  ${MODELS_JSON}"
+            print -ru2 -- ""
+            print -ru2 -- "リポジトリのルートで setup スクリプトを一度実行してください:"
+            print -ru2 -- ""
+            print -ru2 -- "  zsh scripts/setup_pi_opencode_go.zsh"
+            exit 1
             ;;
         no-model)
             print -ru2 -- "[pigou] ERROR: model \"${MODEL}\" is not defined in"
