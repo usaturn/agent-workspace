@@ -33,16 +33,33 @@ LOADING_PAGES = (
 
 
 @pytest.fixture(scope="module")
-def loading_sites(tmp_path_factory: pytest.TempPathFactory) -> Generator[dict[str, BuiltSite]]:
-    """The three fake-site variants the attribute checks need, built once."""
+def loading_built_sites(tmp_path_factory: pytest.TempPathFactory) -> Generator[BuiltSites]:
+    """Worker-local build cache; each fake site is built only when a test asks for it."""
     with BuiltSites(tmp_path_factory.mktemp("loading-attrs")) as sites:
-        yield {
-            "main": build_image_site(sites, builder="html", theme="maatlog-default", responsive=True),
-            "plain": build_image_site(
-                sites, builder="html", theme="maatlog-default", responsive=True, featured_count=0
-            ),
-            "nine": build_archive_site(sites, builder="html", theme="maatlog-default", responsive=True, post_count=9),
-        }
+        yield sites
+
+
+@pytest.fixture(scope="module")
+def main_site(loading_built_sites: BuiltSites) -> BuiltSite:
+    return build_image_site(loading_built_sites, builder="html", theme="maatlog-default", responsive=True)
+
+
+@pytest.fixture(scope="module")
+def plain_site(loading_built_sites: BuiltSites) -> BuiltSite:
+    return build_image_site(
+        loading_built_sites,
+        builder="html",
+        theme="maatlog-default",
+        responsive=True,
+        featured_count=0,
+    )
+
+
+@pytest.fixture(scope="module")
+def nine_site(loading_built_sites: BuiltSites) -> BuiltSite:
+    return build_archive_site(
+        loading_built_sites, builder="html", theme="maatlog-default", responsive=True, post_count=9
+    )
 
 
 def _page(site: BuiltSite, name: str) -> HtmlPage:
@@ -58,16 +75,16 @@ def _loadings(attrs: list[dict[str, str]]) -> list[str | None]:
 
 
 @pytest.mark.parametrize("page_name", LOADING_PAGES)
-def test_at_most_one_high_per_page(loading_sites: dict[str, BuiltSite], page_name: str) -> None:
-    page = _page(loading_sites["main"], page_name)
-    managed = _managed(page.select("img"))
-    assert sum(a.get("fetchpriority") == "high" for a in managed) <= 1, page_name
+def test_at_most_one_high_per_page(main_site: BuiltSite, page_name: str) -> None:
+    page = _page(main_site, page_name)
+    imgs = page.select("img")
+    assert sum(a.get("fetchpriority") == "high" for a in imgs) <= 1, page_name
 
 
-def test_home_featured_lead_high_and_latest_boundary(loading_sites: dict[str, BuiltSite]) -> None:
+def test_home_featured_lead_high_and_latest_boundary(main_site: BuiltSite) -> None:
     """Home: one lead card carries the single high; the 7th+ latest go lazy."""
-    page = _page(loading_sites["main"], "home")
-    assert page.select(".maatlog-infinite-sentinel") == []
+    page = _page(main_site, "home")
+    assert page.select("[data-maatlog-component='pagination']") == []
 
     lead = page.select("[data-maatlog-card-variant='lead'] img")
     assert len(lead) == 1
@@ -85,9 +102,9 @@ def test_home_featured_lead_high_and_latest_boundary(loading_sites: dict[str, Bu
     assert len(_managed(page.select("img"))) == 12
 
 
-def test_archive_featured_and_latest_boundary(loading_sites: dict[str, BuiltSite]) -> None:
+def test_archive_featured_and_latest_boundary(main_site: BuiltSite) -> None:
     """Legacy archive: featured slice plus a 9-card latest grid, all below high."""
-    page = _page(loading_sites["main"], "archive")
+    page = _page(main_site, "archive")
 
     featured = _managed(page.select("[data-maatlog-component='featured'] img"))
     assert len(featured) == 3
@@ -104,9 +121,9 @@ def test_archive_featured_and_latest_boundary(loading_sites: dict[str, BuiltSite
     assert all(a.get("fetchpriority") != "high" for a in managed)
 
 
-def test_post_top_and_hero_share_one_high(loading_sites: dict[str, BuiltSite]) -> None:
+def test_post_top_and_hero_share_one_high(main_site: BuiltSite) -> None:
     """post1 (top+hero): the top image wins the single high slot."""
-    page = _page(loading_sites["main"], "post1")
+    page = _page(main_site, "post1")
     managed = _managed(page.select("img"))
     assert len(managed) == 2
     (top,) = page.select("img.maatlog-post-top-image-img")
@@ -117,9 +134,10 @@ def test_post_top_and_hero_share_one_high(loading_sites: dict[str, BuiltSite]) -
     assert hero["fetchpriority"] == "auto"
 
 
-def test_post_top_only_keeps_hero_fallback(loading_sites: dict[str, BuiltSite]) -> None:
+def test_post_top_only_keeps_hero_fallback(main_site: BuiltSite) -> None:
     """post2 (top only): the top image is managed/high; the hero stays a plain fallback."""
-    page = _page(loading_sites["main"], "post2")
+    page = _page(main_site, "post2")
+    assert len(_managed(page.select("img"))) == 1
     (top,) = _managed(page.select("img.maatlog-post-top-image-img"))
     assert top["loading"] == "eager"
     assert top["fetchpriority"] == "high"
@@ -131,26 +149,28 @@ def test_post_top_only_keeps_hero_fallback(loading_sites: dict[str, BuiltSite]) 
     assert "data-maatlog-srcset" not in hero
 
 
-def test_post_hero_only_is_high(loading_sites: dict[str, BuiltSite]) -> None:
+def test_post_hero_only_is_high(main_site: BuiltSite) -> None:
     """post3 (hero only): the representative image takes the high slot."""
-    page = _page(loading_sites["main"], "post3")
+    page = _page(main_site, "post3")
+    assert len(_managed(page.select("img"))) == 1
     (hero,) = _managed(page.select("img.maatlog-post-hero-image"))
     assert hero["loading"] == "eager"
     assert hero["fetchpriority"] == "high"
     assert page.select("img.maatlog-post-top-image-img") == []
 
 
-def test_post_without_images_has_no_managed(loading_sites: dict[str, BuiltSite]) -> None:
+def test_post_without_images_has_no_managed(main_site: BuiltSite) -> None:
     """post4 (none): no managed markup at all."""
-    page = _page(loading_sites["main"], "post4")
+    page = _page(main_site, "post4")
     assert _managed(page.select("img")) == []
     assert page.select("img.maatlog-post-top-image-img") == []
     assert page.select("img.maatlog-post-hero-image") == []
 
 
-def test_profile_cards_are_all_eager_without_high(loading_sites: dict[str, BuiltSite]) -> None:
+def test_profile_cards_are_all_eager_without_high(main_site: BuiltSite) -> None:
     """Profile: every authored-post card is managed, eager, and never high."""
-    page = _page(loading_sites["main"], "profile")
+    page = _page(main_site, "profile")
+    assert len(page.select("img")) == 6
     cards = page.select("[data-maatlog-component='profile-posts'] img")
     assert len(cards) == 6
     for attrs in cards:
@@ -159,9 +179,10 @@ def test_profile_cards_are_all_eager_without_high(loading_sites: dict[str, Built
         assert attrs.get("fetchpriority") != "high", attrs.get("class")
 
 
-def test_showcase_post_list_keeps_single_src_fallback(loading_sites: dict[str, BuiltSite]) -> None:
+def test_showcase_post_list_keeps_single_src_fallback(main_site: BuiltSite) -> None:
     """Directive post-list cards keep single-src fallbacks: no marker, no loading."""
-    page = _page(loading_sites["main"], "showcase")
+    page = _page(main_site, "showcase")
+    assert len(page.select("img")) == 3
     cards = page.select("[data-maatlog-component='post-list'] img")
     assert len(cards) == 3
     for attrs in cards:
@@ -172,19 +193,19 @@ def test_showcase_post_list_keeps_single_src_fallback(loading_sites: dict[str, B
         assert "fetchpriority" not in attrs
 
 
-def test_plain_archive_first_six_eager(loading_sites: dict[str, BuiltSite]) -> None:
+def test_plain_archive_first_six_eager(plain_site: BuiltSite) -> None:
     """featured_count=0 archive: twelve managed cards, first six eager."""
-    page = _page(loading_sites["plain"], "archive")
-    managed = _managed(page.select("[data-maatlog-component='archive'] img"))
+    page = _page(plain_site, "archive")
+    managed = _managed(page.select("img"))
     assert len(managed) == 12
     assert _loadings(managed) == ["eager"] * 6 + ["lazy"] * 6
     assert all(a.get("fetchpriority") != "high" for a in managed)
 
 
-def test_nine_post_archive_first_six_eager(loading_sites: dict[str, BuiltSite]) -> None:
+def test_nine_post_archive_first_six_eager(nine_site: BuiltSite) -> None:
     """Nine-post single-page archive: first six eager, last three lazy."""
-    page = _page(loading_sites["nine"], "archive")
-    managed = _managed(page.select("[data-maatlog-component='archive'] img"))
+    page = _page(nine_site, "archive")
+    managed = _managed(page.select("img"))
     assert len(managed) == 9
     assert _loadings(managed) == ["eager"] * 6 + ["lazy"] * 3
     assert all(a.get("fetchpriority") != "high" for a in managed)
