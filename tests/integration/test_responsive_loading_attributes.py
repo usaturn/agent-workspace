@@ -84,7 +84,7 @@ def test_at_most_one_high_per_page(main_site: BuiltSite, page_name: str) -> None
 def test_home_featured_lead_high_and_latest_boundary(main_site: BuiltSite) -> None:
     """Home: one lead card carries the single high; the 7th+ latest go lazy."""
     page = _page(main_site, "home")
-    assert page.select("[data-maatlog-component='pagination']") == []
+    assert page.select(".maatlog-pagination-next") == []
 
     lead = page.select("[data-maatlog-card-variant='lead'] img")
     assert len(lead) == 1
@@ -124,7 +124,9 @@ def test_archive_featured_and_latest_boundary(main_site: BuiltSite) -> None:
 def test_post_top_and_hero_share_one_high(main_site: BuiltSite) -> None:
     """post1 (top+hero): the top image wins the single high slot."""
     page = _page(main_site, "post1")
-    managed = _managed(page.select("img"))
+    imgs = page.select("img")
+    assert len(imgs) == 2
+    managed = _managed(imgs)
     assert len(managed) == 2
     (top,) = page.select("img.maatlog-post-top-image-img")
     (hero,) = page.select("img.maatlog-post-hero-image")
