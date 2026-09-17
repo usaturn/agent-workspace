@@ -189,6 +189,7 @@ test_tier_tables() {
     local -a rows=(
         "pigo:opencode-go/muse-spark-1.3-contributor:opencode-go/muse-spark-1.3-contributor:opencode-go/deepseek-v4.1-flash"
         "pigod:opencode-go/muse-spark-1.3-contributor:opencode-go/deepseek-v4.1-flash:opencode-go/deepseek-v4.1-flash"
+        "pigou:opencode-go/union-alpha:opencode-go/union-alpha:opencode-go/union-alpha"
         "piccg:commandcode/meta/muse-spark-1.3-contributor:commandcode/meta/muse-spark-1.3-contributor:commandcode/deepseek/deepseek-v4.1-flash"
         "piccd:commandcode/meta/muse-spark-1.3-contributor:commandcode/deepseek/deepseek-v4.1-flash:commandcode/deepseek/deepseek-v4.1-flash"
     )
@@ -234,7 +235,7 @@ if missing:
 
 test_opencode_go_tiers_use_opencode_go() {
     local launcher tier model
-    for launcher in pigo pigod; do
+    for launcher in pigo pigod pigou; do
         for tier in cheap balanced max; do
             model="$(tier_model "$launcher" "$tier")"
             case "$model" in
@@ -290,7 +291,7 @@ pi_args_of() {
 
 test_launchers_wrap_pi_with_their_own_config() {
     local launcher home out
-    for launcher in pigo pigod piccg piccd; do
+    for launcher in pigo pigod pigou piccg piccd; do
         home="$(make_home "$launcher" with-config)"
         out="$(run_launcher "$home" "$launcher")"
         assert_eq "$(printf '%s\n' "$out" | sed -n 1p)" "bwrap" "${launcher} argv[0]"
@@ -314,6 +315,11 @@ test_launchers_preserve_parent_model_selection() {
     args="$(pi_args_of "$(run_launcher "$home" pigod)")"
     assert_contains "$args" "opencode-go" "pigod provider"
     assert_contains "$args" "deepseek-v4.1-flash" "pigod model"
+
+    home="$(make_home pigou with-config)"
+    args="$(pi_args_of "$(run_launcher "$home" pigou)")"
+    assert_contains "$args" "opencode-go" "pigou provider"
+    assert_contains "$args" "union-alpha" "pigou model"
 
     home="$(make_home piccg with-config)"
     args="$(pi_args_of "$(run_launcher "$home" piccg)")"
@@ -368,12 +374,12 @@ run_setup() {
     env HOME="$home" zsh "$SETUP" "$@"
 }
 
-test_setup_places_all_four_configs() {
+test_setup_places_all_launcher_configs() {
     local home launcher
     home="${TEST_ROOT}/setup-fresh"
     mkdir -p "$home"
     run_setup "$home" >/dev/null
-    for launcher in pigo pigod piccg piccd; do
+    for launcher in pigo pigod pigou piccg piccd; do
         [ -f "${home}/.pi/agent/extensions/subagent.d/${launcher}/config.json" ] \
             || fail "setup did not place ${launcher} config"
         diff -q "${CONFIG_DIR}/${launcher}.json" \
@@ -479,7 +485,7 @@ test_setup_output_mentions_each_launcher() {
     home="${TEST_ROOT}/setup-report"
     mkdir -p "$home"
     out="$(run_setup "$home")"
-    for launcher in pigo pigod piccg piccd; do
+    for launcher in pigo pigod pigou piccg piccd; do
         assert_contains "$out" "$launcher" "setup report must mention ${launcher}"
     done
 }
@@ -654,6 +660,9 @@ case "$1" in
             deepseek-v4.1-flash)
                 printf 'opencode-go deepseek-v4.1-flash 128k\n'
                 ;;
+            union-alpha)
+                printf 'opencode-go union-alpha 262k\n'
+                ;;
             *)
                 printf 'No models matching "%s"\n' "$2"
                 exit 0
@@ -690,7 +699,7 @@ test_setup_opencode_go_completion_mentions_bwrap_and_subagent_d() {
     out="$(run_opencode_setup "$home")"
     assert_contains "$out" "bwrap" "opencode-go completion must explain the bwrap wrapper"
     # 部分一致の "subagent.d" ではなく、tier config の完全パスを要求する。
-    for l in pigo pigod; do
+    for l in pigo pigod pigou; do
         assert_contains "$out" "~/.pi/agent/extensions/subagent.d/${l}/config.json" \
             "opencode-go completion must name the exact ${l} config path"
     done
@@ -996,7 +1005,7 @@ test_readme_documents_the_mechanism() {
         || fail "README must explain the bwrap bind"
     grep -q 'setup_pi_superagents.zsh' "$DEVCONTAINER_README" \
         || fail "README must document how to update tiers"
-    for launcher in pigo pigod piccg piccd; do
+    for launcher in pigo pigod pigou piccg piccd; do
         grep -q "$launcher" "$DEVCONTAINER_README" \
             || fail "README must list ${launcher}"
     done
@@ -1019,7 +1028,7 @@ test_launchers_preserve_parent_model_selection
 test_launchers_forward_user_arguments
 test_commandcode_key_check_runs_before_launch
 test_launcher_missing_config_fails_closed
-test_setup_places_all_four_configs
+test_setup_places_all_launcher_configs
 test_setup_backs_up_modified_config
 test_setup_preserves_prior_generation_on_name_collision
 test_setup_is_idempotent_without_changes

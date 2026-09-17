@@ -1,0 +1,64 @@
+#!/usr/bin/env zsh
+
+set -euo pipefail
+
+#
+# pi-superagents のランチャー別設定を適用する共通ヘルパ。
+# install_beforehand.bash は本体と一緒に ~/.local/bin へ配置する。
+# リポジトリから直接実行する場合は .devcontainer/ 側を使う。
+#
+typeset -a PI_SUPERAGENTS_HELPER_CANDIDATES=(
+    "${0:A:h}/pi-superagents-exec.zsh"
+    "${HOME}/.local/bin/pi-superagents-exec.zsh"
+)
+typeset PI_SUPERAGENTS_HELPER=""
+for _candidate in "${PI_SUPERAGENTS_HELPER_CANDIDATES[@]}"; do
+    if [[ -f "${_candidate}" ]]; then
+        PI_SUPERAGENTS_HELPER="${_candidate}"
+        break
+    fi
+done
+unset _candidate
+if [[ -z "${PI_SUPERAGENTS_HELPER}" ]]; then
+    print -ru2 -- "[${0:t}] ERROR: pi-superagents-exec.zsh が見つかりません。"
+    print -ru2 -- ""
+    print -ru2 -- "リポジトリのルートで setup スクリプトを一度実行してください:"
+    print -ru2 -- ""
+    print -ru2 -- "  zsh scripts/setup_pi_superagents.zsh"
+    exit 1
+fi
+source "${PI_SUPERAGENTS_HELPER}"
+
+#
+# Compatibility with the environment variable used by an older setup.
+#
+if [[ -z "${OPENCODE_API_KEY:-}" && -n "${OPENCODE_GO_API_KEY:-}" ]]; then
+    export OPENCODE_API_KEY="${OPENCODE_GO_API_KEY}"
+fi
+
+#
+# 既定モデルは opencode-go の union-alpha（表示名 "Union Alpha Free"）。
+# 期間限定で無料提供されるステルスモデルで、context window は 262,144、
+# max output は 131,072、画像入力に対応する。
+#
+# union-alpha は pi のモデルカタログに無いため、定義は pi-models.json 側に
+# ある（pigo と同じ形）。カタログに無い ID を渡すと pi は警告を出したうえで
+# opencode-go の既定モデルの定義を複製して使うため、ID は pi-models.json の
+# 値に合わせること。setup スクリプトの手順 6 が各ランチャーの ID を検証する。
+#
+# このモデルは openai-completions / openai-responses では 500 を返し、
+# anthropic-messages（https://opencode.ai/zen/go/v1/messages）だけで応答する。
+# そのため定義の api は "anthropic-messages"、baseUrl は /v1 を付けない
+# "https://opencode.ai/zen/go" である（Anthropic SDK が /v1/messages を補う）。
+# エンドポイントは x-opencode-session ヘッダを必須とするが、pi は provider が
+# opencode-go のモデルへ自動で付与するため、ランチャー側での対応は不要。
+#
+# thinking パラメータは受理されるが reasoning ブロックは返らない
+# （reasoning: false）。--thinking max は他ランチャーとの統一のため残して
+# おり、実装上は送られない。
+#
+pi_superagents_exec pigou \
+    --provider opencode-go \
+    --model union-alpha \
+    --thinking max \
+    "$@" || exit 1

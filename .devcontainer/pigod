@@ -45,7 +45,7 @@ fi
 # 改名された。カタログに無い ID を渡すと pi は警告を出したうえで opencode-go の
 # 既定モデル（kimi-k2.6）の定義を複製して使うため、contextWindow と maxTokens が
 # kimi-k2.6 の値に縮み、reasoning_effort も送られなくなる。ID はカタログ側の値に
-# 合わせること。setup スクリプトの手順 6 が両ランチャーの ID を検証する。
+# 合わせること。setup スクリプトの手順 6 が各ランチャーの ID を検証する。
 #
 # pigo と違い、このモデルは pi のモデルカタログに baseUrl
 # (https://opencode.ai/zen/go/v1) 付きで存在するため、pi-models.json への
