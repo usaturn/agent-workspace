@@ -1,36 +1,68 @@
-"""Guard: every test touching the shared repo-root dist/ must share one xdist group.
+"""Guard: tests requesting ``distribution_artifacts`` share one xdist group.
 
-`quick` runs pytest with `--dist loadgroup` (issue #263). Two module-scoped
-`built_wheel` fixtures run `uv build --out-dir dist --clear` against the same
-repo-root `dist/`, so they must land on one worker. xdist joins *every*
-`xdist_group` mark on an item into the effective group name, so an extra group
-added later would silently split them again while a mere presence check passed.
+``quick`` runs its browser-less pytest with ``--dist loadgroup`` (issue #263)
+and the distribution-marked tests in a serial follow-up run. Since issue #318
+the wheel/sdist pair comes from the shared ``distribution_artifacts`` session
+fixture (tests/fixtures/distribution.py): each pytest process builds once into
+its own basetemp, so workers can never race on a shared repo-root ``dist/``.
+``loadgroup`` still matters for a different reason — it keeps every item of
+the group on one worker so the pair is built once per run instead of once per
+worker. xdist joins *every* ``xdist_group`` mark on an item into the effective
+group name, so an extra group added later would silently split them again
+while a mere presence check passed.
 """
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 GROUP = "distribution"
+FIXTURE = "distribution_artifacts"
 SEARCH_ROOTS = ("tests", "tools", ".agents")
 
-# A module that *defines* the shared dist directory, or *invokes* the build into
-# it. The argv-list form is what the fixtures actually run; matching it keeps
-# this from firing on modules that merely assert on the command as a string
-# (tools/public_sync/tests/test_shared_quality_entrypoint.py does exactly that).
-_DIST_DIR_RE = re.compile(r"(?m)^DIST_DIR\s*=")
-_BUILD_RE = re.compile(r'"--out-dir",\s*"dist"')
+# A test/fixture signature that takes the fixture as a parameter — `[^)]*`
+# spans multi-line signatures — or a usefixtures mark naming it. This is a
+# cheap candidate-module scan and can also match code embedded in a string;
+# collection metadata below identifies the items that really request the fixture.
+_FIXTURE_REQUEST_RE = re.compile(
+    rf"(?m)^\s*(?:async\s+)?def\s+\w+\s*\([^)]*\b{FIXTURE}\b"
+    rf'|usefixtures\([^)]*["\']{FIXTURE}["\']'
+)
+
+
+def _dynamic_fixture_request_lines(text: str) -> list[int]:
+    tree = ast.parse(text)
+    return sorted(
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "getfixturevalue"
+        and any(
+            isinstance(value, ast.Constant) and value.value == FIXTURE
+            for value in [
+                *node.args[:1],
+                *(keyword.value for keyword in node.keywords if keyword.arg == "argname"),
+            ]
+        )
+    )
+
 
 # Group names are opaque strings: "" and "a,b" are legal, and xdist keeps
 # them distinct from "distribution". JSON preserves them without delimiter loss.
+# The dump also records whether each item requests the fixture, because the
+# guard below constrains only those items — other tests in a scanned module
+# are free to stay ungrouped.
 _DUMP_PLUGIN = """
 import json
 import os
@@ -39,16 +71,19 @@ import os
 def pytest_collection_modifyitems(items):
     payload = {}
     for item in items:
-        payload[item.nodeid] = sorted(
-            str(mark.args[0] if mark.args else mark.kwargs.get("name", "default"))
-            for mark in item.iter_markers("xdist_group")
-        )
+        payload[item.nodeid] = {
+            "groups": sorted(
+                str(mark.args[0] if mark.args else mark.kwargs.get("name", "default"))
+                for mark in item.iter_markers("xdist_group")
+            ),
+            "requests_artifacts": "distribution_artifacts" in getattr(item, "fixturenames", ()),
+        }
     with open(os.environ["XDIST_GROUP_DUMP"], "w", encoding="utf-8") as handle:
         json.dump(payload, handle, ensure_ascii=False)
 """
 
 
-def _modules_touching_shared_dist() -> list[str]:
+def _modules_using_distribution_fixture() -> list[str]:
     found: list[str] = []
     for search_root in SEARCH_ROOTS:
         base = ROOT / search_root
@@ -58,12 +93,20 @@ def _modules_touching_shared_dist() -> list[str]:
             if "__pycache__" in path.parts:
                 continue
             text = path.read_text(encoding="utf-8")
-            if _DIST_DIR_RE.search(text) or _BUILD_RE.search(text):
-                found.append(path.relative_to(ROOT).as_posix())
+            relative = path.relative_to(ROOT).as_posix()
+            dynamic_lines = _dynamic_fixture_request_lines(text)
+            if dynamic_lines:
+                locations = ", ".join(f"{relative}:{line}" for line in dynamic_lines)
+                raise AssertionError(
+                    f"{locations}: getfixturevalue({FIXTURE!r}) bypasses automatic distribution/xdist markers; "
+                    "request the fixture through a function parameter or pytest.mark.usefixtures"
+                )
+            if _FIXTURE_REQUEST_RE.search(text):
+                found.append(relative)
     return found
 
 
-def _effective_groups(tmp_path: Path, modules: list[str]) -> dict[str, set[str]]:
+def _collected_items(tmp_path: Path, modules: list[str]) -> dict[str, dict[str, Any]]:
     plugin_dir = tmp_path / "plugin"
     plugin_dir.mkdir()
     (plugin_dir / "_xdist_group_dump.py").write_text(_DUMP_PLUGIN, encoding="utf-8")
@@ -94,27 +137,57 @@ def _effective_groups(tmp_path: Path, modules: list[str]) -> dict[str, set[str]]
     if completed.returncode != 0:
         pytest.fail(f"collection failed:\n{completed.stdout}\n{completed.stderr}")
 
-    return {nodeid: set(names) for nodeid, names in json.loads(dump.read_text(encoding="utf-8")).items()}
+    return dict(json.loads(dump.read_text(encoding="utf-8")))
 
 
 def test_scan_finds_the_known_dist_touching_modules() -> None:
-    """The scan must actually reach both known modules.
+    """The scan must actually reach both known fixture-using modules.
 
     A predicate that silently matched nothing would make the guard below vacuous.
     """
-    modules = _modules_touching_shared_dist()
+    modules = _modules_using_distribution_fixture()
     assert "tests/acceptance/test_distribution.py" in modules
     assert "tools/public_sync/tests/test_distribution_gate.py" in modules
 
 
-def test_dist_touching_tests_share_exactly_one_xdist_group(tmp_path: Path) -> None:
-    modules = _modules_touching_shared_dist()
-    groups = _effective_groups(tmp_path, modules)
-    assert groups, "collected no items from the dist-touching modules"
+@pytest.mark.parametrize(
+    "call_template",
+    [
+        'request.getfixturevalue("{}")',
+        'request.getfixturevalue(argname="{}")',
+    ],
+)
+def test_scan_rejects_dynamic_fixture_requests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    call_template: str,
+) -> None:
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    fixture_name = "distribution_" + "artifacts"
+    call = call_template.format(fixture_name)
+    (tests / "test_dynamic.py").write_text(
+        f"""\
+def test_dynamic(request):
+    {call}
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
 
-    wrong = {nodeid: names for nodeid, names in groups.items() if names != {GROUP}}
+    with pytest.raises(AssertionError, match="getfixturevalue"):
+        _modules_using_distribution_fixture()
+
+
+def test_fixture_requesting_tests_share_exactly_one_xdist_group(tmp_path: Path) -> None:
+    modules = _modules_using_distribution_fixture()
+    items = _collected_items(tmp_path, modules)
+    requesting = {nodeid: set(entry["groups"]) for nodeid, entry in items.items() if entry["requests_artifacts"]}
+    assert requesting, "collected no items requesting the distribution_artifacts fixture"
+
+    wrong = {nodeid: names for nodeid, names in requesting.items() if names != {GROUP}}
     assert not wrong, (
-        "every test touching the shared repo-root dist/ must have the effective "
+        "every test requesting the distribution_artifacts fixture must have the effective "
         f"xdist group {{{GROUP!r}}}; xdist joins all xdist_group marks on an item, "
         f"so these would be scheduled onto other workers: {wrong}"
     )
@@ -141,7 +214,8 @@ def test_comma_group():
         encoding="utf-8",
     )
     groups = {
-        nodeid.rsplit("::", 1)[-1]: names for nodeid, names in _effective_groups(tmp_path, [str(module)]).items()
+        nodeid.rsplit("::", 1)[-1]: set(entry["groups"])
+        for nodeid, entry in _collected_items(tmp_path, [str(module)]).items()
     }
     assert groups == {
         "test_empty_group": {"", "distribution"},

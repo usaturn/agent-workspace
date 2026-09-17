@@ -83,7 +83,9 @@ grep -rnF 'Version: <現行版>' tests tools --include='*.py'
 grep -rn "def test_.*<現行版をアンダースコア区切りにした形>" tests tools --include='*.py'
 ```
 
-更新対象は以下。**1 箇所でも漏れると `verify.sh full` が必ず失敗する。**
+更新対象は以下。実成果物との比較だけでなく、自己完結したテストデータや禁止文字列も含む。
+後者は旧版のままでも個別テストが失敗するとは限らないため、表を更新したあとに上記の版固有検索を再実行し、
+旧版の残存が 0 件であることを完了条件にする。
 
 | ファイル | 内容 |
 |---|---|
@@ -91,10 +93,13 @@ grep -rn "def test_.*<現行版をアンダースコア区切りにした形>" t
 | `docs/conf.py` | `release = "..."` |
 | `uv.lock` | `name = "maatlog"` エントリの `version`（手で編集せず `uv lock` で再生成） |
 | `tests/acceptance/test_distribution.py` | `WHEEL_NAME` / `SDIST_NAME`、`project["version"]`、`package["version"]`、`'release = "..."'`、`Version: ...` メタデータ、`maatlog-<版>/PKG-INFO`、`_isolated_version` の比較 |
-| `tools/public_sync/tests/test_distribution_gate.py` | `WHEEL_NAME` / `SDIST_NAME`、`maatlog-<版>/...` のアーカイブメンバ名 |
+| `tests/integration/test_distribution_fixture.py` | `WHEEL_NAME` / `SDIST_NAME` と fake `uv build` stub が作る同名ファイル（自己完結したテストデータとして一緒に更新） |
+| `tools/public_sync/tests/test_distribution_gate.py` | `maatlog-<版>/...` のアーカイブメンバ名 |
 | `tools/public_sync/tests/test_shared_quality_entrypoint.py` | `FORBIDDEN_SHARED_TEXT` の `maatlog-<版>/sync/`、`maatlog-<版>/tools/` |
 
-`WHEEL_NAME` / `SDIST_NAME` は `dist/` の実ファイルを固定パスで参照する（glob 検出ではない）ため、更新漏れは `FileNotFoundError` になる。
+`tests/acceptance/test_distribution.py` の `WHEEL_NAME` / `SDIST_NAME` は fixture が glob で見つけた成果物名との
+比較に使うため、更新漏れは `AssertionError` になる。integration test 側の同名定数は実 `dist/` の固定パスではなく、
+stub が作る fake artifact 名と manifest の期待値を揃えるためのものである。
 
 ### 1-2. 版番号を含む識別子とアサートも直す
 

@@ -20,6 +20,12 @@ _WORKER_COUNT_RE = re.compile(r"^-n\S*$|^--numprocesses(=.*)?$|^--tx(=.*)?$")
 # `--dist loadfile`, `--dist=loadfile`, and the bare flag.
 _DIST_MODE_RE = re.compile(r"^--dist(=.*)?$")
 
+
+def _worker_flags(argv: str) -> list[str]:
+    """Worker-starting or dist-mode tokens in a recorded pytest argv string."""
+    return [token for token in argv.split() if _WORKER_COUNT_RE.match(token) or _DIST_MODE_RE.match(token)]
+
+
 FRONTEND_SHARED_PATHS = (
     ".nvmrc",
     ".prettierignore",
@@ -60,13 +66,41 @@ def test_shared_quality_entrypoint_is_public_safe() -> None:
     assert "uv lock --check" in text
     assert "uv sync --locked --all-groups" in text
     assert "uv build --out-dir dist --clear" in text
-    assert "uvx twine check --strict dist/*" in text
+    # Issue #318: one build, one manifest record, one `-m distribution` pytest
+    # run reusing those artifacts; twine moved inside that suite
+    # (test_twine_check_strict_passes), so no shell `uvx twine` step remains.
+    assert "uvx twine check --strict dist/*" not in text
+    assert "-m distribution" in text
+    assert "--distribution-artifacts-dir" in text
+    assert "tests/fixtures/distribution.py" in text
     assert re.search(r"(?m)^    uv build$", text) is None
-    # The parent-only distribution gate runs only where the parent tooling exists.
-    assert "uv run --no-sync pytest tools/public_sync/tests/test_distribution_gate.py -v" in text
+    # The parent-only sync tests reach pytest via pytest_targets behind this
+    # existence guard; verify.sh must never name tools/ unconditionally.
     assert "if [[ -d tools/public_sync ]]; then" in text
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(("uv ", "uvx ", "npm ")):
+            assert "tools/" not in stripped, (
+                f"verify.sh invokes a parent-only path outside the existence guards: {stripped}"
+            )
     manifest = load_manifest(ROOT / "sync/public-files.toml")
     assert manifest.classify(PurePosixPath("scripts/ci/verify.sh"), RepositorySide.PUBLIC) is Ownership.SHARED
+
+
+def test_distribution_plugin_is_loaded_from_shared_tests_dir() -> None:
+    """Issue #318: `-p fixtures.distribution` must resolve in both layouts.
+
+    addopts loads the plugin as `fixtures.distribution`, which works because
+    pythonpath lists `tests` — a shared path, so the public checkout resolves
+    the same module (tests/fixtures/distribution.py) from the same import name.
+    """
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    pytest_options = data["tool"]["pytest"]["ini_options"]
+    assert "-p fixtures.distribution" in pytest_options["addopts"]
+    assert "tests" in pytest_options["pythonpath"]
+    assert (ROOT / "tests" / "fixtures" / "distribution.py").is_file()
+    manifest = load_manifest(ROOT / "sync/public-files.toml")
+    assert manifest.classify(PurePosixPath("tests"), RepositorySide.PUBLIC) is Ownership.SHARED
 
 
 def test_shared_readmes_do_not_disclose_private_environment() -> None:
@@ -373,11 +407,19 @@ def test_full_profile_runs_fail_fast_order_before_pytest_and_build(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Issue #148: cheap static checks must run (and fail) before the ~7-minute
-    pytest suite and the distribution build, so a lint/type error is caught in
+    """Issue #148: cheap static checks must run (and fail) before the pytest
+    suites and the distribution build, so a lint/type error is caught in
     seconds instead of after paying for the whole test suite. `npm ci` must
     still precede pytest (tests/acceptance/test_accessibility.py needs the
-    installed axe-core browser fixture)."""
+    installed axe-core browser fixture).
+
+    Issue #318: the distribution-marked tests run once, in a dedicated pytest
+    call that reuses the archives built by the profile's single `uv build`;
+    `tests/fixtures/distribution.py` records the manifest those tests verify
+    against, and twine runs inside that suite (test_twine_check_strict_passes)
+    instead of as a separate shell step. The manifest step is invoked through
+    `uv run --no-sync python`, so the stub logs it as a `uv` call.
+    """
     entries = _run_quality_profile(tmp_path, monkeypatch, "full")
     calls = [(tool, argv) for tool, _cwd, argv in entries]
     assert ("npm", "ci") in calls
@@ -388,11 +430,24 @@ def test_full_profile_runs_fail_fast_order_before_pytest_and_build(
     pyright = calls.index(("uv", "run --no-sync pyright src tests tools .agents"))
     npm_ci = calls.index(("npm", "ci"))
     frontend = calls.index(("npm", "run check"))
-    pytest_call = next(index for index, call in enumerate(calls) if call[0] == "uv" and "pytest -v" in call[1])
-    build = next(index for index, call in enumerate(calls) if call == ("uv", "build --out-dir dist --clear"))
 
-    assert ruff_check < ruff_format < pyright < npm_ci < frontend < pytest_call < build
-    assert all("not browser" not in argv for tool, argv in calls if tool == "uv" and "pytest" in argv)
+    # Exactly two pytest invocations: everything but the distribution marker,
+    # then the distribution gate against the just-built archives.
+    pytest_argv = [argv for tool, argv in calls if tool == "uv" and "pytest" in argv]
+    assert pytest_argv == [
+        "run --no-sync pytest -m not distribution -v tests tools/public_sync/tests .agents",
+        "run --no-sync pytest -m distribution --distribution-artifacts-dir"
+        f" {ROOT}/dist -v tests tools/public_sync/tests .agents",
+    ]
+    not_distribution = calls.index(("uv", pytest_argv[0]))
+    distribution = calls.index(("uv", pytest_argv[1]))
+    build = calls.index(("uv", "build --out-dir dist --clear"))
+    manifest = calls.index(("uv", "run --no-sync python tests/fixtures/distribution.py dist"))
+
+    assert ruff_check < ruff_format < pyright < npm_ci < frontend < not_distribution < build < manifest < distribution
+    assert sum(1 for tool, argv in calls if tool == "uv" and argv.startswith("build")) == 1
+    assert not [argv for tool, argv in calls if tool == "uvx"], "twine runs inside the distribution pytest suite"
+    assert not any("twine" in argv for _tool, argv in calls)
 
 
 def test_full_profile_fail_fast_stops_before_pytest_on_static_lint_failure(
@@ -424,6 +479,85 @@ def test_full_profile_fail_fast_stops_before_pytest_on_static_lint_failure(
     logs = list(log_dir.glob("verify-full-*.log"))
     assert len(logs) == 1
     assert logs[0].read_text().rstrip("\n").splitlines()[-1] == "EXIT=1"
+
+
+def _run_full_profile_with_failing_uv(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fail_pattern: str,
+    fail_code: int,
+) -> tuple[subprocess.CompletedProcess[str], list[tuple[str, str]]]:
+    """Run `full` with logging stubs; `uv` exits `fail_code` when its argv
+    contains `fail_pattern`. Returns the completed process and the calls log."""
+    script = ROOT / "scripts/ci/verify.sh"
+    calls_path = tmp_path / "full.calls"
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(tmp_path / "verify-logs"))
+    log_call = f'printf \'%s\\t%s\\n\' "$(basename "$0")" "$*" >> "{calls_path}"\n'
+    uv_body = log_call + f'if [[ "$*" == *"{fail_pattern}"* ]]; then\n  exit {fail_code}\nfi\nexit 0\n'
+    _fake_bin(tmp_path, "uv", uv_body)
+    _fake_bin(tmp_path, "npm", log_call + "exit 0\n")
+    _fake_bin(tmp_path, "uvx", log_call + "exit 0\n")
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+    calls: list[tuple[str, str]] = []
+    for line in calls_path.read_text().splitlines():
+        tool, argv = line.split("\t", 1)
+        calls.append((tool, argv))
+    return result, calls
+
+
+def test_full_profile_stops_before_distribution_run_when_uv_build_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #318: `set -e` must abort `full` between `uv build` and the
+    distribution pytest run — the manifest step and the gated suite must not
+    run against a missing or half-written dist/."""
+    result, calls = _run_full_profile_with_failing_uv(
+        tmp_path, monkeypatch, fail_pattern="build --out-dir dist --clear", fail_code=5
+    )
+
+    assert result.returncode == 5
+    assert ("uv", "build --out-dir dist --clear") in calls
+    assert not any("tests/fixtures/distribution.py" in argv for _tool, argv in calls)
+    assert not any("pytest -m distribution" in argv for _tool, argv in calls)
+
+
+def test_full_profile_stops_before_distribution_run_when_manifest_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #318: a failing manifest record must abort before the distribution
+    suite too — that suite verifies the archives against the manifest."""
+    result, calls = _run_full_profile_with_failing_uv(
+        tmp_path,
+        monkeypatch,
+        fail_pattern="run --no-sync python tests/fixtures/distribution.py dist",
+        fail_code=6,
+    )
+
+    assert result.returncode == 6
+    assert ("uv", "run --no-sync python tests/fixtures/distribution.py dist") in calls
+    assert not any("pytest -m distribution" in argv for _tool, argv in calls)
+
+
+def test_full_profile_propagates_distribution_pytest_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #318: the `-m distribution` gate failing must fail the profile."""
+    result, calls = _run_full_profile_with_failing_uv(
+        tmp_path, monkeypatch, fail_pattern="pytest -m distribution", fail_code=7
+    )
+
+    assert result.returncode == 7
+    assert (
+        "uv",
+        "run --no-sync pytest -m distribution --distribution-artifacts-dir"
+        f" {ROOT}/dist -v tests tools/public_sync/tests .agents",
+    ) in calls
 
 
 def _uv_pip_install_calls(calls: list[tuple[str, str]]) -> list[str]:
@@ -468,21 +602,22 @@ def test_quick_profile_adds_browser_less_pytest_after_static_checks(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Issue #260: `quick` is `static` plus one browser-less pytest run.
+    """Issue #260: `quick` is `static` plus a browser-less pytest run — and,
+    since issue #318, a serial follow-up run for the distribution marker.
 
     The browser marker covers 268 of 2235 tests but ~62% of pytest wall time
     (~7 of ~11.5 minutes), and `-m "not browser"` is a mechanical filter that
     needs no judgement about what changed. The distribution build and the
-    compatibility-matrix `uv pip install` stay out: the first rewrites dist/
-    on every run, the second rewrites the venv.
+    compatibility-matrix `uv pip install` stay out: the profile never touches
+    the repo-root dist/ or the venv — the second pytest run's session fixture
+    builds the archives once into a run-private basetemp.
 
-    Issue #263 adds `-n auto --dist loadgroup`. `auto` rather than a fixed
-    worker count because `quick` is a development-time profile: CI never runs
-    it (the matrix is full / minimum / latest), so it executes on whatever the
-    developer has — the 8-core Dev Container, another machine, or a public-repo
-    checkout — and a value tuned for one of those is wrong on the others.
-    `loadgroup` because the dist-touching tests share one repo-root dist/ and
-    must stay on a single worker; see
+    Issue #263 adds `-n auto --dist loadgroup` to the first run. `auto` rather
+    than a fixed worker count because `quick` is a development-time profile:
+    CI never runs it (the matrix is full / minimum / latest), so it executes
+    on whatever the developer has — the 8-core Dev Container, another machine,
+    or a public-repo checkout — and a value tuned for one of those is wrong on
+    the others. `loadgroup` keeps each `xdist_group` set on one worker; see
     tools/public_sync/tests/test_xdist_distribution_group.py.
     """
     entries = _run_quality_profile(tmp_path, monkeypatch, "quick")
@@ -495,13 +630,20 @@ def test_quick_profile_adds_browser_less_pytest_after_static_checks(
     frontend = calls.index(("npm", "run check"))
     pytest_calls = [index for index, (tool, argv) in enumerate(calls) if tool == "uv" and "pytest" in argv]
 
-    assert len(pytest_calls) == 1
-    pytest_call = pytest_calls[0]
-    assert calls[pytest_call] == (
+    assert len(pytest_calls) == 2
+    parallel_call, distribution_call = pytest_calls
+    assert calls[parallel_call] == (
         "uv",
-        "run --no-sync pytest -n auto --dist loadgroup -m not browser -v tests tools/public_sync/tests .agents",
+        "run --no-sync pytest -n auto --dist loadgroup"
+        " -m not browser and not distribution -v tests tools/public_sync/tests .agents",
     )
-    assert ruff_check < ruff_format < pyright < npm_ci < frontend < pytest_call
+    # The distribution run is serial: parallelising it would just multiply the
+    # identical per-worker basetemp builds the fixture already isolates.
+    assert calls[distribution_call] == (
+        "uv",
+        "run --no-sync pytest -m distribution -v tests tools/public_sync/tests .agents",
+    )
+    assert ruff_check < ruff_format < pyright < npm_ci < frontend < parallel_call < distribution_call
     assert not [argv for tool, argv in calls if tool == "uvx"]
     assert _uv_pip_install_calls(calls) == []
     assert not any("build" in argv for _tool, argv in calls)
@@ -915,21 +1057,28 @@ def test_quick_profile_pytest_is_parallel_with_group_aware_scheduling(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Issue #263: `quick` must carry BOTH xdist flags, checked separately.
+    """Issue #263: `quick`'s browser-less run must carry BOTH xdist flags.
 
-    `-n auto` alone still runs in parallel but schedules per test, which puts the
-    two module-scoped `built_wheel` fixtures on different workers and lets their
-    concurrent `uv build --out-dir dist --clear` race. Asserting the two flags
-    independently means losing `--dist loadgroup` fails here instead of turning
-    into an intermittent distribution-test failure.
+    `-n auto` alone still runs in parallel but schedules per test; `--dist
+    loadgroup` keeps each `xdist_group`-marked set on one worker. Asserting
+    the two flags independently means losing `--dist loadgroup` fails here
+    instead of weakening the distribution group silently.
+
+    Since issue #318 the distribution-marked tests run in a second, serial
+    pytest call: their session fixture builds the archives once per process
+    into a run-private basetemp, so worker flags there would only multiply
+    identical builds. Only the first call may carry them.
     """
     entries = _run_quality_profile(tmp_path, monkeypatch, "quick")
     calls = [(tool, argv) for tool, _cwd, argv in entries]
     pytest_argv = [argv for tool, argv in calls if tool == "uv" and "pytest" in argv]
 
-    assert len(pytest_argv) == 1
-    assert "-n auto" in pytest_argv[0]
-    assert "--dist loadgroup" in pytest_argv[0]
+    assert len(pytest_argv) == 2
+    parallel_argv, distribution_argv = pytest_argv
+    assert "-n auto" in parallel_argv
+    assert "--dist loadgroup" in parallel_argv
+    leaked = _worker_flags(distribution_argv)
+    assert not leaked, f"the serial distribution run must not gain worker flags: {leaked}"
 
 
 @pytest.mark.parametrize("profile", ["full", "minimum", "latest"])
@@ -950,7 +1099,7 @@ def test_only_quick_runs_pytest_in_parallel(
 
     assert pytest_argv
     for argv in pytest_argv:
-        leaked = [token for token in argv.split() if _WORKER_COUNT_RE.match(token) or _DIST_MODE_RE.match(token)]
+        leaked = _worker_flags(argv)
         assert not leaked, (
             f"issue #263 scopes pytest-xdist to `quick` only; {profile} must not gain parallel execution: {leaked}"
         )
@@ -991,13 +1140,19 @@ def test_parallel_flag_tokens_are_detected(token: str) -> None:
         "-m",
         "not",
         "browser",
+        "distribution",
         "tests",
         "tools/public_sync/tests",
         ".agents",
         "--import-mode=importlib",
+        "--distribution-artifacts-dir",
     ],
 )
 def test_benign_pytest_tokens_are_not_flagged(token: str) -> None:
-    """The predicates must not fire on ordinary arguments, `--no-sync` above all."""
+    """The predicates must not fire on ordinary arguments, `--no-sync` above all.
+
+    `--distribution-artifacts-dir` shares the `--dist` prefix with the xdist
+    scheduling option but must never count as a parallel-execution flag.
+    """
     assert not _WORKER_COUNT_RE.match(token)
     assert not _DIST_MODE_RE.match(token)

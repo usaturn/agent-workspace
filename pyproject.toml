@@ -44,15 +44,23 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
-addopts = ["--import-mode=importlib"]
+addopts = ["--import-mode=importlib", "-p fixtures.distribution"]
 markers = [
     "browser: requires npm ci and an installed Playwright Chromium browser",
+    "distribution: needs built wheel/sdist artifacts via the shared distribution_artifacts fixture (tests/fixtures/distribution.py)",
 ]
 
 [tool.pyright]
 pythonVersion = "3.14"
 typeCheckingMode = "strict"
 include = ["src", "tests"]
+# Mirrors [tool.pytest.ini_options].pythonpath so imports of the shared
+# fixtures package (tests/fixtures/) resolve for files under the parent-only
+# test tree. Scoped via an execution environment: a global extraPaths entry
+# would also change how files under tests/ resolve third-party imports.
+# The "." entry keeps repo-root absolute imports (tools.*) resolvable here,
+# since an execution environment replaces the project root as import root.
+executionEnvironments = [{ root = "tools", extraPaths = [".", "tests"] }]
 # Default exclude includes **/.*, which drops every dotted path segment.
 # Keep only caches and VCS so CLI-specified dotted roots are type-checked.
 exclude = [
