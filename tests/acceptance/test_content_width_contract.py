@@ -307,8 +307,8 @@ def test_singlehtml_wide_table_scrolls_without_widening_the_page(
         viewport={"width": 390, "height": 844},
         java_script_enabled=False,
     )
-    page = context.new_page()
     try:
+        page = context.new_page()
         page.goto(result.path("index.html").resolve().as_uri(), wait_until="load")
         metrics = page.evaluate(
             """() => {
@@ -329,7 +329,7 @@ def test_singlehtml_wide_table_scrolls_without_widening_the_page(
         assert metrics["tableScrolls"] is True, metrics
         assert metrics["overflow"] <= OVERFLOW_TOLERANCE_PX, metrics
     finally:
-        _close(context, page)
+        context.close()
 
 
 @pytest.mark.browser
