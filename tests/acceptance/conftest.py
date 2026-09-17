@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 from acceptance.built_sites import BuiltSite, BuiltSites, SiteKey
 from acceptance.magazine import MAGAZINE_PROJECT_ROOT
-from acceptance.site import DEFAULT_SOURCE_DATE_EPOCH, AcceptanceSite, build_acceptance_site
+from acceptance.site import DEFAULT_SOURCE_DATE_EPOCH, PROJECT_ROOT, AcceptanceSite, build_acceptance_site
 from acceptance.width_contract import WIDTH_CONTRACT_PROJECT_ROOT
 from playwright.sync_api import sync_playwright
 
@@ -63,6 +63,7 @@ def built_site(built_sites: BuiltSites) -> Callable[..., BuiltSite]:
             config=config_overrides,
             source_date_epoch=source_date_epoch,
             responsive_images=False,
+            project_root=PROJECT_ROOT,
         )
         return built_sites.get(
             key,
@@ -92,15 +93,12 @@ def built_width_contract_site(built_sites: BuiltSites) -> Callable[..., BuiltSit
             config=config_overrides,
             source_date_epoch=source_date_epoch,
             responsive_images=False,
+            warningiserror=warningiserror,
+            project_root=WIDTH_CONTRACT_PROJECT_ROOT,
         )
         return built_sites.get(
             key,
-            build_acceptance_site(
-                key,
-                config_overrides=config_overrides,
-                project_root=WIDTH_CONTRACT_PROJECT_ROOT,
-                warningiserror=warningiserror,
-            ),
+            build_acceptance_site(key, config_overrides=config_overrides),
         )
 
     return get

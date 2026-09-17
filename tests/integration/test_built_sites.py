@@ -9,7 +9,7 @@ from urllib.request import urlopen
 
 import pytest
 from acceptance.built_sites import BuiltSite, BuiltSites, SiteKey
-from acceptance.site import DEFAULT_SOURCE_DATE_EPOCH, build_acceptance_site
+from acceptance.site import DEFAULT_SOURCE_DATE_EPOCH, PROJECT_ROOT, build_acceptance_site
 
 
 def _write_site(root: Path, monkeypatch: pytest.MonkeyPatch, *, body: str = "ready") -> Path:
@@ -29,6 +29,8 @@ def _key(**changes: object) -> SiteKey:
         "config": {"maatlog_page_size": 10, "nested": {"items": ["a", "b"]}},
         "source_date_epoch": "1786752000",
         "responsive_images": False,
+        "warningiserror": True,
+        "project_root": Path("/site-project"),
     }
     values.update(changes)
     return SiteKey(**values)  # type: ignore[arg-type]
@@ -40,6 +42,18 @@ def test_site_key_normalizes_equivalent_config() -> None:
 
     assert left == right
     assert hash(left) == hash(right)
+
+
+def test_site_key_distinguishes_config_scalar_types() -> None:
+    keys = [
+        _key(config={"x": True}),
+        _key(config={"x": 1}),
+        _key(config={"x": 1.0}),
+        _key(config={"x": Path("x")}),
+        _key(config={"x": "x"}),
+    ]
+
+    assert len(set(keys)) == len(keys)
 
 
 def test_same_key_builds_and_serves_once(tmp_path: Path) -> None:
@@ -69,6 +83,8 @@ def test_same_key_builds_and_serves_once(tmp_path: Path) -> None:
         ("config", {"maatlog_page_size": 9}),
         ("source_date_epoch", "1786752001"),
         ("responsive_images", True),
+        ("warningiserror", False),
+        ("project_root", Path("/other-project")),
     ],
 )
 def test_each_key_element_selects_a_distinct_site(tmp_path: Path, field: str, value: object) -> None:
@@ -166,6 +182,11 @@ def test_each_key_gets_an_independent_root(tmp_path: Path) -> None:
             assert response.read() == second.outdir.parent.name.encode()
 
 
+def test_acceptance_site_build_requires_project_root() -> None:
+    with pytest.raises(ValueError, match="project_root"):
+        build_acceptance_site(_key(project_root=None))
+
+
 def test_acceptance_site_builder_uses_the_managed_root(tmp_path: Path) -> None:
     key = SiteKey(
         fixture="acceptance",
@@ -175,6 +196,7 @@ def test_acceptance_site_builder_uses_the_managed_root(tmp_path: Path) -> None:
         config={},
         source_date_epoch=DEFAULT_SOURCE_DATE_EPOCH,
         responsive_images=False,
+        project_root=PROJECT_ROOT,
     )
 
     with BuiltSites(tmp_path) as sites:

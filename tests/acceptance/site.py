@@ -648,10 +648,12 @@ def build_acceptance_site(
     key: SiteKey,
     *,
     config_overrides: Mapping[str, object] | None = None,
-    project_root: Path = PROJECT_ROOT,
-    warningiserror: bool = True,
 ) -> BuildSite:
     """Return a managed-build callback for one immutable acceptance project."""
+    if key.project_root is None:
+        msg = "acceptance site builds require SiteKey.project_root"
+        raise ValueError(msg)
+    project_root = key.project_root
     expected_config = SiteKey(
         fixture=key.fixture,
         input_id=key.input_id,
@@ -660,6 +662,8 @@ def build_acceptance_site(
         config=config_overrides,
         source_date_epoch=key.source_date_epoch,
         responsive_images=key.responsive_images,
+        warningiserror=key.warningiserror,
+        project_root=project_root,
     ).config
     if key.config != expected_config:
         msg = "SiteKey.config does not match the acceptance build overrides"
@@ -670,7 +674,7 @@ def build_acceptance_site(
         result = site.build(
             key.builder,
             theme=key.theme,
-            warningiserror=warningiserror,
+            warningiserror=key.warningiserror,
             source_date_epoch=key.source_date_epoch,
             config_overrides=config_overrides,
         )

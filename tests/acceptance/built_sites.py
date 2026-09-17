@@ -12,16 +12,26 @@ from typing import TypeAlias, cast
 import pytest
 from acceptance.server import serve_directory
 
-FrozenValue: TypeAlias = str | int | float | bool | None | tuple["FrozenValue", ...]
+FrozenValue: TypeAlias = tuple[str, object] | None
 FrozenConfig: TypeAlias = tuple[tuple[str, FrozenValue], ...]
 BuildSite: TypeAlias = Callable[[Path, pytest.MonkeyPatch], Path]
 
 
 def _freeze(value: object) -> FrozenValue:
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
+    # Every frozen form is ("tag", payload) or None, so differently-typed inputs
+    # (True/1/1.0, Path("x")/"x") can never collapse into the same key.
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return ("bool", value)
+    if isinstance(value, int):
+        return ("int", value)
+    if isinstance(value, float):
+        return ("float", value)
+    if isinstance(value, str):
+        return ("str", value)
     if isinstance(value, Path):
-        return value.as_posix()
+        return ("path", value.as_posix())
     if isinstance(value, Mapping):
         pairs: list[tuple[str, FrozenValue]] = []
         for key, item in cast("Mapping[object, object]", value).items():
@@ -29,13 +39,13 @@ def _freeze(value: object) -> FrozenValue:
                 msg = f"site config keys must be strings, got {key!r}"
                 raise TypeError(msg)
             pairs.append((key, _freeze(item)))
-        return tuple(sorted(pairs))
+        return ("map", tuple(sorted(pairs)))
     if isinstance(value, (list, tuple)):
         sequence = cast("list[object] | tuple[object, ...]", value)
-        return tuple(_freeze(item) for item in sequence)
+        return ("seq", tuple(_freeze(item) for item in sequence))
     if isinstance(value, Set):
         values = cast("Set[object]", value)
-        return tuple(sorted((_freeze(item) for item in values), key=repr))
+        return ("set", tuple(sorted((_freeze(item) for item in values), key=repr)))
     msg = f"site config value is not stable: {value!r}"
     raise TypeError(msg)
 
@@ -44,8 +54,8 @@ def _freeze_config(config: Mapping[str, object] | None) -> FrozenConfig:
     if config is None:
         return ()
     frozen = _freeze(config)
-    assert isinstance(frozen, tuple)
-    return cast("FrozenConfig", frozen)
+    assert isinstance(frozen, tuple) and frozen[0] == "map"
+    return cast("FrozenConfig", frozen[1])
 
 
 @dataclass(frozen=True, init=False, slots=True)
@@ -59,6 +69,8 @@ class SiteKey:
     config: FrozenConfig
     source_date_epoch: str
     responsive_images: bool
+    warningiserror: bool
+    project_root: Path | None
 
     def __init__(
         self,
@@ -70,6 +82,8 @@ class SiteKey:
         config: Mapping[str, object] | None = None,
         source_date_epoch: str,
         responsive_images: bool,
+        warningiserror: bool = True,
+        project_root: Path | None = None,
     ) -> None:
         object.__setattr__(self, "fixture", fixture)
         object.__setattr__(self, "input_id", input_id)
@@ -78,6 +92,8 @@ class SiteKey:
         object.__setattr__(self, "config", _freeze_config(config))
         object.__setattr__(self, "source_date_epoch", source_date_epoch)
         object.__setattr__(self, "responsive_images", responsive_images)
+        object.__setattr__(self, "warningiserror", warningiserror)
+        object.__setattr__(self, "project_root", project_root)
 
 
 @dataclass(frozen=True, slots=True)
