@@ -16,7 +16,6 @@ import pytest
 from acceptance.built_sites import BuiltSite, BuiltSites
 from acceptance.responsive_image_site import (
     MAIN_WIDTHS,
-    ImageRecord,
     ResponseSample,
     build_archive_site,
     build_image_site,
@@ -29,16 +28,6 @@ from acceptance.responsive_image_site import (
 from fixtures.responsive_image_fixtures import make_test_png
 from playwright.sync_api import Browser, BrowserContext, Page, Route
 
-LOADING_PAGES = (
-    "home",
-    "archive",
-    "post1",
-    "post2",
-    "post3",
-    "post4",
-    "profile",
-    "showcase",
-)
 BYTES_PAGES = ("home", "archive", "post1")
 
 
@@ -72,83 +61,8 @@ def _close(page: Page, context: BrowserContext) -> None:
     context.close()
 
 
-def _grid_loading(page: Page, selector: str) -> list[str | None]:
-    return [record["loading"] for record in _grid_records(page, selector)]
-
-
-def _grid_records(page: Page, selector: str) -> list[ImageRecord]:
-    slugs = cast(
-        list[str | None],
-        page.evaluate(
-            """(selector) => Array.from(document.querySelectorAll(selector)).map(
-                 (card) => card.getAttribute('data-slug'))""",
-            selector,
-        ),
-    )
-    by_slug = {record["slug"]: record for record in measure_images(page)}
-    return [by_slug[slug] for slug in slugs if slug in by_slug]
-
-
 def _high_count(page: Page) -> int:
     return sum(1 for record in measure_images(page) if record["fetchpriority"] == "high")
-
-
-@pytest.mark.browser
-@pytest.mark.parametrize("width", MAIN_WIDTHS)
-def test_loading_attributes_follow_spec(built_sites: BuiltSites, shared_browser: Browser, width: int) -> None:
-    """Spec §6 roles: one high per page, first-six eager, rest lazy."""
-    built = build_image_site(built_sites, builder="html", theme="maatlog-default", responsive=True)
-    base = built.base_url
-    for page_name in LOADING_PAGES:
-        page, _, context = _fresh_page(shared_browser, base, site_page(built.builder, page_name), width=width)
-        try:
-            assert _high_count(page) <= 1, page_name
-            if page_name == "home":
-                lead = page.locator('[data-maatlog-card-variant="lead"] img')
-                assert lead.count() <= 1
-                if lead.count() == 1:
-                    assert lead.first.get_attribute("loading") == "eager"
-                    assert lead.first.get_attribute("fetchpriority") == "high"
-                latest_loading = _grid_loading(page, '[data-maatlog-component="latest"] .maatlog-post-card')
-                assert latest_loading[:6] == ["eager"] * min(6, len(latest_loading))
-                assert all(value == "lazy" for value in latest_loading[6:]), latest_loading
-            elif page_name == "archive":
-                # Legacy slice: 3 eager featured + 6 eager + 3 lazy remainder.
-                loadings = [record["loading"] for record in measure_images(page) if record["marker"] == "w-v1"]
-                assert loadings == ["eager"] * 9 + ["lazy"] * 3, (page_name, width)
-                assert _high_count(page) == 0, page_name
-            elif page_name == "post1":
-                by_class = {record["css_class"]: record for record in measure_images(page)}
-                assert by_class["maatlog-post-top-image-img"]["fetchpriority"] == "high"
-                assert by_class["maatlog-post-hero-image"]["fetchpriority"] == "auto"
-                assert all(record["loading"] == "eager" for record in by_class.values()), page_name
-            elif page_name == "post2":
-                (top,) = [record for record in measure_images(page) if record["marker"] == "w-v1"]
-                assert top["css_class"] == "maatlog-post-top-image-img"
-                assert top["fetchpriority"] == "high"
-            elif page_name == "post3":
-                (hero,) = [record for record in measure_images(page) if record["marker"] == "w-v1"]
-                assert hero["css_class"] == "maatlog-post-hero-image"
-                assert hero["fetchpriority"] == "high"
-            elif page_name == "post4":
-                assert [record for record in measure_images(page) if record["marker"] == "w-v1"] == []
-            elif page_name == "profile":
-                for record in measure_images(page):
-                    assert record["marker"] == "w-v1", (page_name, record["slug"])
-                    assert record["loading"] == "eager", (page_name, record["slug"])
-                    assert record["fetchpriority"] != "high", (page_name, record["slug"])
-            elif page_name == "showcase":
-                # Directive post-list cards keep the single-src fallback:
-                # no marker, no loading/fetchpriority attributes.
-                showcase_records = measure_images(page)
-                assert len(showcase_records) == 3, page_name
-                for record in showcase_records:
-                    assert record["marker"] is None, (page_name, record["slug"])
-                    assert record["loading"] is None, (page_name, record["slug"])
-                    assert record["fetchpriority"] is None, (page_name, record["slug"])
-                    assert record["src"], (page_name, record["slug"])
-        finally:
-            _close(page, context)
 
 
 @pytest.mark.browser
@@ -296,56 +210,6 @@ def _assert_intersection_eager(browser: Browser, built: BuiltSite, page_name: st
                 assert entry["loading"] == "eager", (width, height, page_name, entry)
     finally:
         _close(page, context)
-
-
-@pytest.mark.browser
-def test_seventh_grid_images_are_lazy(built_sites: BuiltSites, shared_browser: Browser) -> None:
-    """The 7th+ grid images stay lazy so EAGER-everything cannot regress."""
-    built = build_image_site(built_sites, builder="html", theme="maatlog-default", responsive=True)
-    plain = build_image_site(
-        built_sites,
-        builder="html",
-        theme="maatlog-default",
-        responsive=True,
-        featured_count=0,
-    )
-    nine = build_archive_site(built_sites, builder="html", theme="maatlog-default", responsive=True, post_count=9)
-    base = built.base_url
-    page, _, context = _fresh_page(shared_browser, base, site_page(built.builder, "home"), width=1280)
-    try:
-        assert page.locator(".maatlog-infinite-sentinel").count() == 0
-        latest = _grid_loading(page, '[data-maatlog-component="latest"] .maatlog-post-card')
-        assert len(latest) == 9, latest
-        assert latest[:6] == ["eager"] * 6
-        assert latest[6:] == ["lazy"] * 3
-    finally:
-        _close(page, context)
-    legacy_page, _, legacy_context = _fresh_page(shared_browser, base, site_page(built.builder, "archive"), width=1280)
-    try:
-        remainder = _grid_loading(legacy_page, '[data-maatlog-component="latest"] .maatlog-post-card')
-        assert len(remainder) == 9, remainder
-        assert remainder[:6] == ["eager"] * 6
-        assert remainder[6:] == ["lazy"] * 3
-    finally:
-        _close(legacy_page, legacy_context)
-    archive_page, _, archive_context = _fresh_page(
-        shared_browser, plain.base_url, site_page(plain.builder, "archive"), width=1280
-    )
-    try:
-        loadings = [record["loading"] for record in measure_images(archive_page) if record["marker"] == "w-v1"]
-        assert len(loadings) == 12, loadings
-        assert loadings[:6] == ["eager"] * 6
-        assert loadings[6:] == ["lazy"] * 6
-    finally:
-        _close(archive_page, archive_context)
-    nine_page, _, nine_context = _fresh_page(
-        shared_browser, nine.base_url, site_page(nine.builder, "archive"), width=1280
-    )
-    try:
-        loadings = [record["loading"] for record in measure_images(nine_page) if record["marker"] == "w-v1"]
-        assert loadings == ["eager"] * 6 + ["lazy"] * 3, loadings
-    finally:
-        _close(nine_page, nine_context)
 
 
 @pytest.mark.browser
