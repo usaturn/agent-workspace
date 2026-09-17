@@ -48,7 +48,7 @@ jobs:
           printf '%s  %s\n' "$GITLEAKS_ARCHIVE_SHA256" "$archive" | sha256sum -c -
           tar -xzf "$archive" -C "$tmp" gitleaks
           sudo install -m 0755 "$tmp/gitleaks" /usr/local/bin/gitleaks
-      - run: ./scripts/ci/verify.sh "${{ matrix.profile }}"
+      - run: ./scripts/ci/verify.sh "${{ matrix.profile }}" ci-shared
 
   private-contract:
     runs-on: ubuntu-latest
@@ -74,7 +74,13 @@ jobs:
           tar -xzf "$archive" -C "$tmp" gitleaks
           sudo install -m 0755 "$tmp/gitleaks" /usr/local/bin/gitleaks
       - run: uv sync --locked --all-groups
-      - run: uv run --no-sync pytest tools/devenv_migration/tests tools/public_sync/tests -v
+      - name: Check parent-only Python
+        run: |
+          uv run --no-sync ruff check tools .agents
+          uv run --no-sync ruff format --check tools .agents
+          uv run --no-sync pyright tools .agents
+      - name: Test parent-only contracts
+        run: uv run --no-sync pytest tools/devenv_migration/tests tools/public_sync/tests .agents -v
 
   public-candidate:
     runs-on: ubuntu-latest

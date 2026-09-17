@@ -118,9 +118,10 @@ def _run_quality_profile(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     profile: str,
+    target_set: str | None = None,
 ) -> list[tuple[str, str, str]]:
     script = ROOT / "scripts/ci/verify.sh"
-    calls = tmp_path / f"{profile}.calls"
+    calls = tmp_path / f"{profile}-{target_set or 'local'}.calls"
     stub = '#!/usr/bin/env bash\nprintf \'%s\\t%s\\t%s\\n\' "$(basename "$0")" "$PWD" "$*" >> "$QUALITY_CALLS"\n'
     for name in ("npm", "uv", "uvx"):
         fake = tmp_path / name
@@ -131,7 +132,10 @@ def _run_quality_profile(
     # Keep verify.sh's own log output out of the real /tmp during tests (issue #150).
     monkeypatch.setenv("VERIFY_LOG_DIR", str(tmp_path / "verify-logs"))
 
-    subprocess.run([str(script), profile], cwd=tmp_path, check=True)
+    argv = [str(script), profile]
+    if target_set is not None:
+        argv.append(target_set)
+    subprocess.run(argv, cwd=tmp_path, check=True)
 
     entries: list[tuple[str, str, str]] = []
     for line in calls.read_text().splitlines():
@@ -140,6 +144,131 @@ def _run_quality_profile(
     assert entries
     assert all(cwd == str(ROOT) for _tool, cwd, _argv in entries)
     return entries
+
+
+def test_ci_shared_target_set_limits_checks_to_public_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entries = _run_quality_profile(tmp_path, monkeypatch, "full", "ci-shared")
+    calls = [(tool, argv) for tool, _cwd, argv in entries]
+
+    assert ("uv", "run --no-sync ruff check src tests") in calls
+    assert ("uv", "run --no-sync ruff format --check src tests") in calls
+    assert ("uv", "run --no-sync pyright src tests") in calls
+    pytest_argv = [argv for tool, argv in calls if tool == "uv" and "pytest" in argv]
+    assert pytest_argv == [
+        "run --no-sync pytest -m not distribution -v tests",
+        f"run --no-sync pytest -m distribution --distribution-artifacts-dir {ROOT}/dist -v tests",
+    ]
+    assert all("tools/public_sync/tests" not in argv and ".agents" not in argv for _tool, argv in calls)
+
+
+@pytest.mark.parametrize("profile", ["minimum", "latest"])
+def test_ci_shared_compatibility_profiles_keep_shared_nonbrowser_tests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    profile: str,
+) -> None:
+    entries = _run_quality_profile(tmp_path, monkeypatch, profile, "ci-shared")
+    pytest_argv = [argv for tool, _cwd, argv in entries if tool == "uv" and "pytest" in argv]
+    assert pytest_argv == ["run --no-sync pytest -m not browser -v tests"]
+
+
+@pytest.mark.parametrize("target_set", ["", "unknown"])
+def test_explicit_target_set_rejects_empty_and_unknown_values(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    target_set: str,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(tmp_path / "verify-logs"))
+
+    result = subprocess.run(
+        [str(script), "minimum", target_set],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 64
+    assert "verification target set" in result.stdout
+
+
+def test_ci_shared_target_set_rejects_checkout_without_shared_targets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checkout = tmp_path / "empty-checkout"
+    script = checkout / "scripts/ci/verify.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text((ROOT / "scripts/ci/verify.sh").read_text())
+    script.chmod(0o755)
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(tmp_path / "verify-logs"))
+
+    result = subprocess.run(
+        [str(script), "minimum", "ci-shared"],
+        cwd=checkout,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 64
+    assert "no verification targets" in result.stdout
+
+
+def test_ci_shared_target_set_requires_both_src_and_tests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checkout = tmp_path / "partial-checkout"
+    script = checkout / "scripts/ci/verify.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text((ROOT / "scripts/ci/verify.sh").read_text())
+    script.chmod(0o755)
+    (checkout / "tests").mkdir()
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(tmp_path / "verify-logs"))
+
+    result = subprocess.run(
+        [str(script), "minimum", "ci-shared"],
+        cwd=checkout,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 64
+    assert "missing required verification target: src" in result.stdout
+
+
+def test_local_target_set_skips_missing_public_sync_tests_dir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checkout = tmp_path / "partial-sync-checkout"
+    script = checkout / "scripts/ci/verify.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text((ROOT / "scripts/ci/verify.sh").read_text())
+    script.chmod(0o755)
+    (checkout / "src").mkdir()
+    (checkout / "tests").mkdir()
+    (checkout / "tools" / "public_sync").mkdir(parents=True)
+    calls = tmp_path / "local-partial-sync.calls"
+    _install_call_logging_quality_stubs(tmp_path, monkeypatch, calls)
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(tmp_path / "verify-logs"))
+
+    subprocess.run([str(script), "full"], cwd=checkout, check=True)
+
+    logged = [line.split("\t", 1) for line in calls.read_text().splitlines()]
+    ruff_argv = [argv for tool, argv in logged if tool == "uv" and "ruff check" in argv]
+    assert ruff_argv == ["run --no-sync ruff check src tests tools"]
+    pytest_argv = [argv for tool, argv in logged if tool == "uv" and "pytest" in argv]
+    assert pytest_argv == [
+        "run --no-sync pytest -m not distribution -v tests",
+        f"run --no-sync pytest -m distribution --distribution-artifacts-dir {checkout}/dist -v tests",
+    ]
 
 
 VERIFY_LOG_NAME_RE = re.compile(r"^verify-(?P<profile>[a-z0-9_-]+)-(?P<timestamp>\d{8}T\d{6}Z)-(?P<pid>\d+)\.log$")
