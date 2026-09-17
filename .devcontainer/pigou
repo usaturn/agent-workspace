@@ -89,8 +89,10 @@ if not isinstance(data, dict):
     sys.exit(0)
 
 providers = data.get("providers")
+# providers 自体が無ければ union-alpha は確実に未定義。piccd とは異なり
+# ここはスキップせず、プロバイダ未定義として setup を案内する。
 if not isinstance(providers, dict):
-    print("ok")
+    print("no-provider")
     sys.exit(0)
 
 provider = providers.get(sys.argv[2])

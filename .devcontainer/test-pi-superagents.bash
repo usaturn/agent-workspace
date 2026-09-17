@@ -7,6 +7,10 @@ TEST_ROOT="$(mktemp -d)"
 ZSH_BIN="$(command -v zsh)"
 trap 'rm -rf "${TEST_ROOT}"' EXIT
 
+# 呼び出し側の PI_CODING_AGENT_DIR で結果が変わらないよう、スイート全体で
+# 無効化する。必要なテストは呼び出し単位で明示的に設定する。
+unset PI_CODING_AGENT_DIR
+
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 
 assert_eq() {
@@ -278,6 +282,7 @@ assert sorted(data["superagents"]["modelTiers"]) == ["balanced", "cheap", "max"]
 run_launcher() {
     local home="$1" launcher="$2"; shift 2
     env HOME="$home" \
+        PI_CODING_AGENT_DIR="${home}/.pi/agent" \
         COMMANDCODE_API_KEY="dummy-for-dry-run" \
         OPENCODE_API_KEY="dummy-for-dry-run" \
         PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
@@ -418,6 +423,42 @@ test_pigou_missing_provider_def_fails_with_guidance() {
     assert_eq "$status" "1" "pigou must exit 1 when opencode-go provider is absent"
     assert_contains "$out" 'provider "opencode-go" is not defined' "must name the missing provider"
     assert_contains "$out" "setup_pi_opencode_go.zsh" "must point at the setup script"
+
+    # providers キー自体を持たない models.json でも union-alpha は確実に
+    # 未定義なので、スキップではなく同じ案内で止まる。
+    printf '%s\n' '{}' > "${home}/.pi/agent/models.json"
+    set +e
+    out="$(run_launcher "$home" pigou 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "pigou must exit 1 when providers key is absent"
+    assert_contains "$out" 'provider "opencode-go" is not defined' "must name the missing provider"
+    assert_contains "$out" "setup_pi_opencode_go.zsh" "must point at the setup script"
+}
+
+test_run_launcher_ignores_external_pi_coding_agent_dir() {
+    local home foreign status out
+    # 呼び出し側で PI_CODING_AGENT_DIR を export していても、run_launcher は
+    # テスト用 home 配下へ固定する。実環境側の models.json を読んで誤って
+    # 成功扱いになることを防ぐ（test_bind_target_ignores_pi_coding_agent_dir
+    # と対になるランチャー側の観点）。
+    home="${TEST_ROOT}/pigou-env-isolation"
+    foreign="${TEST_ROOT}/pigou-env-isolation-foreign"
+    mkdir -p "${home}/.pi/agent/extensions/subagent" \
+        "${home}/.pi/agent/extensions/subagent.d/pigou" "$foreign"
+    printf '{"superagents":{"modelTiers":{}}}\n' \
+        > "${home}/.pi/agent/extensions/subagent.d/pigou/config.json"
+    printf '%s\n' '{"providers":{"opencode-go":{"models":[{"id":"muse-spark-1.3-contributor"}]}}}' \
+        > "${home}/.pi/agent/models.json"
+    # 外部環境側は union-alpha 定義済み。こちらを読まれると exit 0 になる。
+    printf '%s\n' '{"providers":{"opencode-go":{"models":[{"id":"union-alpha"}]}}}' \
+        > "${foreign}/models.json"
+    set +e
+    out="$(PI_CODING_AGENT_DIR="$foreign" run_launcher "$home" pigou 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "run_launcher must pin PI_CODING_AGENT_DIR to the test home"
+    assert_contains "$out" 'model "union-alpha" is not defined' "must read the test home's models.json"
 }
 
 SETUP="${REPO_ROOT}/scripts/setup_pi_superagents.zsh"
@@ -1084,6 +1125,7 @@ test_commandcode_key_check_runs_before_launch
 test_launcher_missing_config_fails_closed
 test_pigou_missing_model_def_fails_with_guidance
 test_pigou_missing_provider_def_fails_with_guidance
+test_run_launcher_ignores_external_pi_coding_agent_dir
 test_setup_places_all_launcher_configs
 test_setup_backs_up_modified_config
 test_setup_preserves_prior_generation_on_name_collision
