@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 from acceptance.built_sites import BuiltSite, BuiltSites, SiteKey
 from acceptance.magazine import MAGAZINE_PROJECT_ROOT
+from acceptance.real_built_sites import RealSites
 from acceptance.site import DEFAULT_SOURCE_DATE_EPOCH, PROJECT_ROOT, AcceptanceSite, build_acceptance_site
 from acceptance.width_contract import WIDTH_CONTRACT_PROJECT_ROOT
 from playwright.sync_api import sync_playwright
@@ -31,6 +32,7 @@ __all__ = [
     "built_sites",
     "built_width_contract_site",
     "magazine_site",
+    "real_sites",
     "shared_browser",
     "site",
     "width_contract_site",
@@ -102,6 +104,12 @@ def built_width_contract_site(built_sites: BuiltSites) -> Callable[..., BuiltSit
         )
 
     return get
+
+
+@pytest.fixture(scope="session")
+def real_sites(built_sites: BuiltSites) -> RealSites:
+    """遅延生成される実画像サイトの共有プロバイダ（Issue #315）。"""
+    return RealSites(built_sites)
 
 
 @pytest.fixture(scope="module")
