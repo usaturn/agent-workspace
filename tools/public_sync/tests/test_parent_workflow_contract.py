@@ -38,9 +38,11 @@ def _one(pattern: str, text: str) -> str:
     return matches[0]
 
 
-def test_parent_workflow_is_a_private_superset() -> None:
+def test_parent_workflow_assigns_each_test_family_to_one_job() -> None:
     workflow = (ROOT / ".github/workflows/ci.yml").read_text()
     quality = _job_body(workflow, "quality")
+    private = _job_body(workflow, "private-contract")
+    candidate = _job_body(workflow, "public-candidate")
     assert "profile: [full, minimum, latest]" in quality
     for profile in ("full", "minimum", "latest"):
         assert profile in quality
@@ -48,13 +50,25 @@ def test_parent_workflow_is_a_private_superset() -> None:
     assert (
         quality.index("actions/checkout@")
         < quality.index("git submodule update --init public")
-        < quality.index('./scripts/ci/verify.sh "${{ matrix.profile }}"')
+        < quality.index('./scripts/ci/verify.sh "${{ matrix.profile }}" ci-shared')
     )
     assert "git submodule update --init devenv" not in workflow
-    assert "tools/devenv_migration/tests tools/public_sync/tests" in workflow
-    assert "python -m tools.public_sync status --ci" in workflow
-    assert "python -m tools.public_sync export" in workflow
-    assert "./scripts/ci/verify.sh full" in workflow
+    assert "ruff check tools .agents" in private
+    assert "ruff format --check tools .agents" in private
+    assert "pyright tools .agents" in private
+    assert "pytest tools/devenv_migration/tests tools/public_sync/tests .agents" in private
+    assert "tools/public_sync/tests" not in quality
+    assert ".agents" not in quality
+    assert "python -m tools.public_sync status --ci" in candidate
+    assert "python -m tools.public_sync export" in candidate
+    assert "./scripts/ci/verify.sh full" in candidate
+    assert candidate.count("./scripts/ci/verify.sh full") == 1
+    assert (
+        candidate.index("python -m tools.public_sync status --ci")
+        < candidate.index("python -m tools.public_sync export")
+        < candidate.index("./scripts/ci/verify.sh full")
+    )
+    assert "working-directory: ${{ steps.export.outputs.path }}" in candidate
 
 
 def test_gitleaks_installer_and_parent_ci_share_approved_pin() -> None:
