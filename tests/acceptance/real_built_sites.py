@@ -2,9 +2,13 @@
 
 Every site is a real ``python -m sphinx`` subprocess build driven by
 ``fixtures.responsive_real_build`` -- nothing is injected into the output.
-Each ``*_site()`` accessor pairs a ``SiteKey`` carrying every input that can
-change the output with the callback ``BuiltSites.get`` runs at most once per
-worker; ``RealSites`` is the thin facade the acceptance tests consume.
+Each ``*_site()`` accessor pairs a ``SiteKey`` with the callback
+``BuiltSites.get`` runs at most once per worker; ``RealSites`` is the thin
+facade the acceptance tests consume. The key records every output-affecting
+input ``SiteKey`` can express (builder, the merged conf.py config,
+``source_date_epoch``, ``responsive_images``); inputs it cannot express --
+``source_name``, ``post_count``, the ``files_factory`` file set and
+``conf_append`` -- are the caller's responsibility to encode in ``input_id``.
 """
 
 from __future__ import annotations
@@ -90,6 +94,9 @@ def _spec(
     default (real builds always run ``-W --keep-going``) and there is no
     template ``project_root``. *files_factory* is a zero-argument callable so
     the source tree is only materialised when the site is actually built.
+    *input_id* must uniquely encode every output-affecting input the key does
+    not carry: *source_name*, *post_count*, the *files_factory* file set and
+    *conf_append*.
     """
     key = SiteKey(
         fixture="responsive-real",
