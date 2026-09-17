@@ -29,6 +29,11 @@ if [[ -z "${PI_SUPERAGENTS_HELPER}" ]]; then
 fi
 source "${PI_SUPERAGENTS_HELPER}"
 
+readonly PI_DIR="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
+readonly MODELS_JSON="${PI_DIR}/models.json"
+readonly PROVIDER="opencode-go"
+readonly MODEL="union-alpha"
+
 #
 # Compatibility with the environment variable used by an older setup.
 #
@@ -57,6 +62,77 @@ fi
 # （reasoning: false）。--thinking max は他ランチャーとの統一のため残して
 # おり、実装上は送られない。
 #
+# union-alpha の定義は pi-models.json にしか無い。
+# install_beforehand.bash は models.json を「無い場合のみ」配置する一方、
+# このランチャは毎回上書きで配置される。そのため既存の models.json を持つ
+# 環境では union-alpha が未定義のままになり、pi は警告を出したうえで
+# opencode-go の既定モデルの定義を複製して起動する。複製される定義は
+# openai-* 系 api を持つため、このモデルへのリクエストは 500 で失敗する。
+# piccd と同じく、起動前に models.json 側の定義を確認して setup を案内する。
+#
+# 判定できないとき（python3 が無い、models.json が読めない・壊れている）は
+# チェックをスキップして pi に委ねる。ランチャが余計に起動を妨げないため。
+#
+if command -v python3 >/dev/null 2>&1 && [[ -f "${MODELS_JSON}" ]]; then
+    if ! check="$(python3 - "${MODELS_JSON}" "${PROVIDER}" "${MODEL}" <<'PY'
+import json
+import sys
+
+try:
+    data = json.loads(open(sys.argv[1]).read())
+except Exception:
+    print("ok")
+    sys.exit(0)
+
+if not isinstance(data, dict):
+    print("ok")
+    sys.exit(0)
+
+providers = data.get("providers")
+if not isinstance(providers, dict):
+    print("ok")
+    sys.exit(0)
+
+provider = providers.get(sys.argv[2])
+if not isinstance(provider, dict):
+    print("no-model")
+    sys.exit(0)
+
+models = provider.get("models")
+if not isinstance(models, list):
+    print("no-model")
+    sys.exit(0)
+
+ids = [entry.get("id") for entry in models if isinstance(entry, dict)]
+
+print("ok" if sys.argv[3] in ids else "no-model")
+PY
+)"
+    then
+        check="ok"
+    fi
+
+    case "${check}" in
+        ok)
+            ;;
+        no-model)
+            print -ru2 -- "[pigou] ERROR: model \"${MODEL}\" is not defined in"
+            print -ru2 -- "  ${MODELS_JSON}"
+            print -ru2 -- ""
+            print -ru2 -- "provider \"${PROVIDER}\" の定義が古い可能性があります。"
+            print -ru2 -- "リポジトリのルートで setup スクリプトを一度実行してください:"
+            print -ru2 -- ""
+            print -ru2 -- "  zsh scripts/setup_pi_opencode_go.zsh"
+            exit 1
+            ;;
+        *)
+            #
+            # 想定外の出力。判断できないのでチェックせず pi に委ねる。
+            #
+            ;;
+    esac
+fi
+
 pi_superagents_exec pigou \
     --provider opencode-go \
     --model union-alpha \

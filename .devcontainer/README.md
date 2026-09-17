@@ -151,7 +151,7 @@ Warning: Model "deepseek-flash" not found for provider "opencode-go". Using cust
 使われる結果、context window は 262,144（本来は 1,000,000）、max output は
 65,536（本来は 384,000）になり、`supportsReasoningEffort` が false のため
 `--thinking max` の `reasoning_effort` も送られない。
-`scripts/setup_pi_opencode_go.zsh` の手順 6 は両ランチャーのモデル ID を
+`scripts/setup_pi_opencode_go.zsh` の手順 6 は各ランチャーのモデル ID を
 `pi --list-models` で検証するので、この種の改名は setup の時点で失敗する。
 
 ID と表示名が一致しないモデルなので注意する。カタログ上の表示名は

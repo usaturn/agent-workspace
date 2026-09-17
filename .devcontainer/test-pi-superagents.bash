@@ -289,6 +289,16 @@ pi_args_of() {
     printf '%s\n' "$1" | awk 'seen { print } $0 == "pi" { seen = 1 }'
 }
 
+# run_launcher は zsh 経由で起動するため実行ビットを必要としない。
+# リポジトリからの直接実行を案内するランチャーの git モード落ちをここで検出する。
+test_launcher_files_are_executable() {
+    local launcher
+    for launcher in pigo pigod pigou piccg piccd; do
+        [ -x "${REPO_ROOT}/.devcontainer/${launcher}" ] \
+            || fail ".devcontainer/${launcher} must be executable (git mode 100755)"
+    done
+}
+
 test_launchers_wrap_pi_with_their_own_config() {
     local launcher home out
     for launcher in pigo pigod pigou piccg piccd; do
@@ -365,6 +375,32 @@ test_launcher_missing_config_fails_closed() {
     set -e
     assert_eq "$status" "1" "launcher must exit 1 without its config"
     assert_contains "$out" "setup_pi_superagents.zsh" "must point at the setup script"
+}
+
+test_pigou_missing_model_def_fails_with_guidance() {
+    local home status out
+    # 専用の home を使う。make_home pigou で同名の home を再利用すると、ここで
+    # 置く models.json が他の pigou テストへ漏れる。
+    home="${TEST_ROOT}/pigou-stale-models"
+    mkdir -p "${home}/.pi/agent/extensions/subagent" \
+        "${home}/.pi/agent/extensions/subagent.d/pigou"
+    printf '{"superagents":{"modelTiers":{}}}\n' \
+        > "${home}/.pi/agent/extensions/subagent.d/pigou/config.json"
+    # union-alpha を含まない既存 models.json（このランチャー追加前の環境）を再現する。
+    printf '%s\n' '{"providers":{"opencode-go":{"models":[{"id":"muse-spark-1.3-contributor"}]}}}' \
+        > "${home}/.pi/agent/models.json"
+    set +e
+    out="$(run_launcher "$home" pigou 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "pigou must exit 1 when union-alpha is undefined"
+    assert_contains "$out" 'model "union-alpha" is not defined' "must name the missing model"
+    assert_contains "$out" "setup_pi_opencode_go.zsh" "must point at the setup script"
+
+    printf '%s\n' '{"providers":{"opencode-go":{"models":[{"id":"union-alpha"}]}}}' \
+        > "${home}/.pi/agent/models.json"
+    out="$(run_launcher "$home" pigou)"
+    assert_contains "$out" "union-alpha" "defined model must reach argv"
 }
 
 SETUP="${REPO_ROOT}/scripts/setup_pi_superagents.zsh"
@@ -1023,11 +1059,13 @@ test_commandcode_models_are_defined_in_pi_models
 test_opencode_go_tiers_use_opencode_go
 test_no_deepinfra_and_no_secrets
 test_configs_are_minimal_partial_configs
+test_launcher_files_are_executable
 test_launchers_wrap_pi_with_their_own_config
 test_launchers_preserve_parent_model_selection
 test_launchers_forward_user_arguments
 test_commandcode_key_check_runs_before_launch
 test_launcher_missing_config_fails_closed
+test_pigou_missing_model_def_fails_with_guidance
 test_setup_places_all_launcher_configs
 test_setup_backs_up_modified_config
 test_setup_preserves_prior_generation_on_name_collision
