@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import pytest
+from acceptance.built_sites import BuiltSite
 from acceptance.width_contract import (
     CODE_OUTER_CAPTIONED,
     CODE_OUTER_PLAIN,
@@ -20,8 +22,6 @@ from acceptance.width_contract import (
 from playwright.sync_api import Error
 
 if TYPE_CHECKING:
-    from acceptance.conftest import AcceptanceSite
-    from acceptance.site import AcceptanceBuildResult
     from acceptance.width_contract import ElementEdges
     from playwright.sync_api import Browser, BrowserContext, Page
 
@@ -30,6 +30,8 @@ NORMAL_PAGE = "normal.html"
 TABLES_PAGE = "tables.html"
 CODE_PAGE = "code.html"
 PROSE_PAGE = "prose.html"
+
+BuiltWidthContractSite = Callable[..., BuiltSite]
 
 
 def _aligned(left: ElementEdges, right: ElementEdges) -> None:
@@ -44,25 +46,24 @@ def _inside(box: ElementEdges, reference: ElementEdges) -> None:
 
 def _open(
     browser: Browser,
-    site: AcceptanceSite,
+    built: BuiltSite,
     page_name: str,
     *,
     width: int,
     height: int,
     js: bool = True,
-) -> tuple[AcceptanceBuildResult, BrowserContext, Page]:
-    result = site.build("html", theme="maatlog-default")
+) -> tuple[BrowserContext, Page]:
     context = browser.new_context(
         viewport={"width": width, "height": height},
         java_script_enabled=js,
     )
     try:
         page = context.new_page()
-        page.goto(result.path(page_name).resolve().as_uri(), wait_until="load")
+        page.goto((built.outdir / page_name).resolve().as_uri(), wait_until="load")
     except Exception:
         context.close()
         raise
-    return result, context, page
+    return context, page
 
 
 def _close(context: BrowserContext, page: Page) -> None:
@@ -72,23 +73,25 @@ def _close(context: BrowserContext, page: Page) -> None:
 
 @pytest.mark.browser
 def test_open_closes_context_when_navigation_fails(
-    width_contract_site: AcceptanceSite,
+    built_width_contract_site: BuiltWidthContractSite,
     shared_browser: Browser,
 ) -> None:
+    built = built_width_contract_site()
     contexts_before = shared_browser.contexts
 
     with pytest.raises(Error, match="ERR_FILE_NOT_FOUND"):
-        _open(shared_browser, width_contract_site, "missing.html", width=1280, height=720)
+        _open(shared_browser, built, "missing.html", width=1280, height=720)
 
     assert shared_browser.contexts == contexts_before
 
 
 @pytest.mark.browser
 def test_post_targets_share_one_reading_width(
-    width_contract_site: AcceptanceSite,
+    built_width_contract_site: BuiltWidthContractSite,
     shared_browser: Browser,
 ) -> None:
-    _, context, page = _open(shared_browser, width_contract_site, POST_PAGE, width=1280, height=720)
+    built = built_width_contract_site()
+    context, page = _open(shared_browser, built, POST_PAGE, width=1280, height=720)
     try:
         reference = measure_reference_box(page, REFERENCE_BOX_POST)
         prose = measure_edges(page, f"{REFERENCE_BOX_POST} section > p")
@@ -109,10 +112,11 @@ def test_post_targets_share_one_reading_width(
 
 @pytest.mark.browser
 def test_normal_page_headings_match_prose(
-    width_contract_site: AcceptanceSite,
+    built_width_contract_site: BuiltWidthContractSite,
     shared_browser: Browser,
 ) -> None:
-    _, context, page = _open(shared_browser, width_contract_site, NORMAL_PAGE, width=1920, height=1080)
+    built = built_width_contract_site()
+    context, page = _open(shared_browser, built, NORMAL_PAGE, width=1920, height=1080)
     try:
         prose = measure_edges(page, f"{REFERENCE_BOX_NORMAL} section > p")
         heading = measure_edges(page, f"{REFERENCE_BOX_NORMAL} section > h2")
@@ -124,17 +128,15 @@ def test_normal_page_headings_match_prose(
 
 @pytest.mark.browser
 def test_percent_width_does_not_reshrink_nested_lists(
-    width_contract_site: AcceptanceSite,
+    built_width_contract_site: BuiltWidthContractSite,
     shared_browser: Browser,
 ) -> None:
-    result = width_contract_site.build(
-        "html",
-        theme="maatlog-default",
+    built = built_width_contract_site(
         config_overrides={"maatlog_content_width": "90%"},
     )
     page = shared_browser.new_page(viewport={"width": 1280, "height": 720})
     try:
-        page.goto(result.path(PROSE_PAGE).resolve().as_uri(), wait_until="load")
+        page.goto((built.outdir / PROSE_PAGE).resolve().as_uri(), wait_until="load")
         reference = measure_reference_box(page, REFERENCE_BOX_NORMAL)
         prose = measure_edges(page, f"{REFERENCE_BOX_NORMAL} section > p")
         widths = page.evaluate(
@@ -181,20 +183,18 @@ def test_percent_width_does_not_reshrink_nested_lists(
 @pytest.mark.parametrize("value", ["90%", "100%"])
 @pytest.mark.parametrize(("width", "height"), [(390, 844), (3840, 2160)])
 def test_percent_settings_stay_inside_the_reference_box(
-    width_contract_site: AcceptanceSite,
+    built_width_contract_site: BuiltWidthContractSite,
     shared_browser: Browser,
     value: str,
     width: int,
     height: int,
 ) -> None:
-    result = width_contract_site.build(
-        "html",
-        theme="maatlog-default",
+    built = built_width_contract_site(
         config_overrides={"maatlog_content_width": value},
     )
     page = shared_browser.new_page(viewport={"width": width, "height": height})
     try:
-        page.goto(result.path(POST_PAGE).resolve().as_uri(), wait_until="load")
+        page.goto((built.outdir / POST_PAGE).resolve().as_uri(), wait_until="load")
         reference = measure_reference_box(page, REFERENCE_BOX_POST)
         prose = measure_edges(page, f"{REFERENCE_BOX_POST} section > p")
         assert reference and prose
@@ -208,7 +208,7 @@ def test_percent_settings_stay_inside_the_reference_box(
 
 @pytest.mark.browser
 def test_fixed_and_clamp_widths_do_not_escape_the_reference_box(
-    width_contract_site: AcceptanceSite,
+    built_width_contract_site: BuiltWidthContractSite,
     shared_browser: Browser,
 ) -> None:
     cases = (
@@ -217,14 +217,12 @@ def test_fixed_and_clamp_widths_do_not_escape_the_reference_box(
         ("clamp(42rem, 70vw, 90rem)", 2560, 1440),
     )
     for value, width, height in cases:
-        result = width_contract_site.build(
-            "html",
-            theme="maatlog-default",
+        built = built_width_contract_site(
             config_overrides={"maatlog_content_width": value},
         )
         page = shared_browser.new_page(viewport={"width": width, "height": height})
         try:
-            page.goto(result.path(POST_PAGE).resolve().as_uri(), wait_until="load")
+            page.goto((built.outdir / POST_PAGE).resolve().as_uri(), wait_until="load")
             reference = measure_reference_box(page, REFERENCE_BOX_POST)
             prose = measure_edges(page, f"{REFERENCE_BOX_POST} section > p")
             assert reference and prose
@@ -236,10 +234,11 @@ def test_fixed_and_clamp_widths_do_not_escape_the_reference_box(
 
 @pytest.mark.browser
 def test_short_table_rules_reach_the_right_edge(
-    width_contract_site: AcceptanceSite,
+    built_width_contract_site: BuiltWidthContractSite,
     shared_browser: Browser,
 ) -> None:
-    _, context, page = _open(shared_browser, width_contract_site, TABLES_PAGE, width=1280, height=720)
+    built = built_width_contract_site()
+    context, page = _open(shared_browser, built, TABLES_PAGE, width=1280, height=720)
     try:
         metrics = page.evaluate(
             """() => {
@@ -267,10 +266,11 @@ def test_short_table_rules_reach_the_right_edge(
 
 @pytest.mark.browser
 def test_wide_table_scrolls_inside_the_wrapper(
-    width_contract_site: AcceptanceSite,
+    built_width_contract_site: BuiltWidthContractSite,
     shared_browser: Browser,
 ) -> None:
-    _, context, page = _open(shared_browser, width_contract_site, TABLES_PAGE, width=390, height=844, js=False)
+    built = built_width_contract_site()
+    context, page = _open(shared_browser, built, TABLES_PAGE, width=390, height=844, js=False)
     try:
         metrics = page.evaluate(
             """() => {
@@ -293,14 +293,13 @@ def test_wide_table_scrolls_inside_the_wrapper(
 
 @pytest.mark.browser
 def test_singlehtml_wide_table_scrolls_without_widening_the_page(
-    width_contract_site: AcceptanceSite,
+    built_width_contract_site: BuiltWidthContractSite,
     shared_browser: Browser,
 ) -> None:
     # singlehtml は wrapper を出さない（Theme API 1.19）。裸の table.docutils が
     # 自己スクロールし、document を横に広げないこと。
-    result = width_contract_site.build(
+    built = built_width_contract_site(
         "singlehtml",
-        theme="maatlog-default",
         warningiserror=False,
     )
     context = shared_browser.new_context(
@@ -309,7 +308,7 @@ def test_singlehtml_wide_table_scrolls_without_widening_the_page(
     )
     try:
         page = context.new_page()
-        page.goto(result.path("index.html").resolve().as_uri(), wait_until="load")
+        page.goto((built.outdir / "index.html").resolve().as_uri(), wait_until="load")
         metrics = page.evaluate(
             """() => {
               const wrappers = [...document.querySelectorAll('.maatlog-table-wrapper')];
@@ -334,10 +333,11 @@ def test_singlehtml_wide_table_scrolls_without_widening_the_page(
 
 @pytest.mark.browser
 def test_long_code_scrolls_inside_the_outer_box(
-    width_contract_site: AcceptanceSite,
+    built_width_contract_site: BuiltWidthContractSite,
     shared_browser: Browser,
 ) -> None:
-    _, context, page = _open(shared_browser, width_contract_site, CODE_PAGE, width=1280, height=720)
+    built = built_width_contract_site()
+    context, page = _open(shared_browser, built, CODE_PAGE, width=1280, height=720)
     try:
         prose = measure_edges(page, f"{REFERENCE_BOX_NORMAL} section > p")
         captioned = measure_edges(page, CODE_OUTER_CAPTIONED)
@@ -363,10 +363,11 @@ def test_long_code_scrolls_inside_the_outer_box(
 
 @pytest.mark.browser
 def test_wide_components_are_not_forced_to_reading_width(
-    width_contract_site: AcceptanceSite,
+    built_width_contract_site: BuiltWidthContractSite,
     shared_browser: Browser,
 ) -> None:
-    _, context, page = _open(shared_browser, width_contract_site, PROSE_PAGE, width=1920, height=1080)
+    built = built_width_contract_site()
+    context, page = _open(shared_browser, built, PROSE_PAGE, width=1920, height=1080)
     try:
         prose = measure_edges(page, f"{REFERENCE_BOX_NORMAL} section > p")
         figure = measure_edges(page, "figure")
