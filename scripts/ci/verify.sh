@@ -168,6 +168,8 @@ case "$target_set" in
     pytest_targets=(tests)
     if [[ -d tools/public_sync ]]; then
       quality_targets+=(tools)
+    fi
+    if [[ -d tools/public_sync/tests ]]; then
       pytest_targets+=(tools/public_sync/tests)
     fi
     if [[ -d .agents ]]; then

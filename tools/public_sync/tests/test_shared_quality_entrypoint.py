@@ -243,6 +243,34 @@ def test_ci_shared_target_set_requires_both_src_and_tests(
     assert "missing required verification target: src" in result.stdout
 
 
+def test_local_target_set_skips_missing_public_sync_tests_dir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checkout = tmp_path / "partial-sync-checkout"
+    script = checkout / "scripts/ci/verify.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text((ROOT / "scripts/ci/verify.sh").read_text())
+    script.chmod(0o755)
+    (checkout / "src").mkdir()
+    (checkout / "tests").mkdir()
+    (checkout / "tools" / "public_sync").mkdir(parents=True)
+    calls = tmp_path / "local-partial-sync.calls"
+    _install_call_logging_quality_stubs(tmp_path, monkeypatch, calls)
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(tmp_path / "verify-logs"))
+
+    subprocess.run([str(script), "full"], cwd=checkout, check=True)
+
+    logged = [line.split("\t", 1) for line in calls.read_text().splitlines()]
+    ruff_argv = [argv for tool, argv in logged if tool == "uv" and "ruff check" in argv]
+    assert ruff_argv == ["run --no-sync ruff check src tests tools"]
+    pytest_argv = [argv for tool, argv in logged if tool == "uv" and "pytest" in argv]
+    assert pytest_argv == [
+        "run --no-sync pytest -m not distribution -v tests",
+        f"run --no-sync pytest -m distribution --distribution-artifacts-dir {checkout}/dist -v tests",
+    ]
+
+
 VERIFY_LOG_NAME_RE = re.compile(r"^verify-(?P<profile>[a-z0-9_-]+)-(?P<timestamp>\d{8}T\d{6}Z)-(?P<pid>\d+)\.log$")
 
 
