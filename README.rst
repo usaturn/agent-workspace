@@ -165,7 +165,7 @@ profiles differ in what they cover, not only in how long they take:
 ``full``
     The release gate: the static checks, the whole test suite including the
     browser-driven accessibility tests, then the distribution build
-    (``uv build``, ``twine check``) and the distribution tests.
+    (``uv build``) and the distribution tests (which run ``twine check``).
 
 ``minimum`` / ``latest``
     The Sphinx compatibility matrix that CI runs. These swap Sphinx versions
@@ -177,7 +177,8 @@ developing. They also stop at the first failing static check, before the test
 suite starts. ``full`` remains the authoritative check.
 
 Measured on an 8-core / 31 GB Dev Container (2026-09-11), with a warm
-``uv sync`` and ``npm ci``:
+``uv sync`` and ``npm ci``. The ``quick`` figure predates the split of the
+distribution tests into their own serial run and does not include it:
 
 ``quick`` runs its browser-less tests in parallel (``-n auto``), so its wall
 time tracks the number of cores available. The distribution tests follow in a
