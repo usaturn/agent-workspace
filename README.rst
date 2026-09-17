@@ -158,7 +158,9 @@ profiles differ in what they cover, not only in how long they take:
     the frontend checks (``npm ci`` and ``npm run check``).
 
 ``quick``
-    The same static checks, followed by ``pytest -m "not browser"``.
+    The same static checks, then the browser-less tests in parallel
+    (``pytest -n auto -m "not browser and not distribution"``), and finally the
+    distribution tests in a separate serial run (``pytest -m distribution``).
 
 ``full``
     The release gate: the static checks, the whole test suite including the
@@ -177,8 +179,9 @@ suite starts. ``full`` remains the authoritative check.
 Measured on an 8-core / 31 GB Dev Container (2026-09-11), with a warm
 ``uv sync`` and ``npm ci``:
 
-``quick`` runs its tests in parallel (``-n auto``), so its wall time tracks the
-number of cores available.
+``quick`` runs its browser-less tests in parallel (``-n auto``), so its wall
+time tracks the number of cores available. The distribution tests follow in a
+separate serial run.
 
 ===========  ================
 profile      wall time
