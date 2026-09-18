@@ -59,6 +59,7 @@ typeset -a cc_launcher_unsets=(
     -u ANTHROPIC_API_KEY
     -u MAAS_ANTHROPIC_TOKEN
     -u DEEPINFRA_TOKEN
+    -u COMMANDCODE_API_KEY
     -u OPENCODE_GO_CLAUDE_API_KEY
     -u OPENCODE_API_KEY
     -u OPENCODE_GO_API_KEY
