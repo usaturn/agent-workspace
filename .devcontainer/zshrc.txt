@@ -57,6 +57,11 @@ alias dev="devin --permission-mode dangerous"
 typeset -a cc_launcher_unsets=(
     -u ANTHROPIC_AUTH_TOKEN
     -u ANTHROPIC_API_KEY
+    -u MAAS_ANTHROPIC_TOKEN
+    -u DEEPINFRA_TOKEN
+    -u OPENCODE_GO_CLAUDE_API_KEY
+    -u OPENCODE_API_KEY
+    -u OPENCODE_GO_API_KEY
     -u ANTHROPIC_AWS_API_KEY
     -u ANTHROPIC_FOUNDRY_API_KEY
     -u ANTHROPIC_FOUNDRY_AUTH_TOKEN
