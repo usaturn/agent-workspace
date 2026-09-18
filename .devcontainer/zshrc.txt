@@ -109,6 +109,44 @@ function claude-deepinfra-glm ccddg () {
     claude --model opus "${opts[@]}" "$@"
 }
 
+#
+# 期間限定で無料提供される OpenCode Go のステルスモデル union-alpha を
+# Claude Code から使う。無料枠の提供が終わったらこの関数ごと外す。
+#
+# 認証は x-api-key 経路（ANTHROPIC_API_KEY）。Bearer（ANTHROPIC_AUTH_TOKEN）は
+# 401 になるため env -u で外す。
+#
+# Go エンドポイントはセッション系ヘッダ（x-opencode-session 等）を必須とするが、
+# Claude Code が送る x-claude-code-session-id を代替として受理するため
+# ANTHROPIC_CUSTOM_HEADERS は設定しない。
+# 400 MissingSessionID が出るようになったら、Claude Code 側がこのヘッダを
+# 送らなくなったということなので、次を足して復旧する:
+#   ANTHROPIC_CUSTOM_HEADERS="x-opencode-session: $(cat /proc/sys/kernel/random/uuid)"
+#
+function claude-opencode-union ccdu () {
+  local -a opts
+  [[ $funcstack[1] == ccdu ]] && opts=(--dangerously-skip-permissions)
+
+  env -u ANTHROPIC_AUTH_TOKEN \
+      -u ANTHROPIC_CUSTOM_HEADERS \
+      -u ANTHROPIC_MODEL \
+      -u ANTHROPIC_DEFAULT_MODEL \
+      -u ANTHROPIC_SMALL_FAST_MODEL \
+      -u CLAUDE_CODE_USE_BEDROCK \
+      -u CLAUDE_CODE_USE_VERTEX \
+    ANTHROPIC_BASE_URL="https://opencode.ai/zen/go" \
+    ANTHROPIC_API_KEY="${OPENCODE_GO_CLAUDE_API_KEY:-${OPENCODE_API_KEY:-${OPENCODE_GO_API_KEY:?OPENCODE_GO_CLAUDE_API_KEY, OPENCODE_API_KEY or OPENCODE_GO_API_KEY is not set}}}" \
+    ANTHROPIC_DEFAULT_FABLE_MODEL=union-alpha \
+    ANTHROPIC_DEFAULT_OPUS_MODEL=union-alpha \
+    ANTHROPIC_DEFAULT_SONNET_MODEL=union-alpha \
+    ANTHROPIC_DEFAULT_HAIKU_MODEL=union-alpha \
+    CLAUDE_CODE_SUBAGENT_MODEL=union-alpha \
+    ENABLE_CLAUDEAI_MCP_SERVERS=false \
+    CLAUDE_CODE_EFFORT_LEVEL=max \
+    CLAUDE_CODE_MAX_OUTPUT_TOKENS=131072 \
+    claude --model union-alpha "${opts[@]}" "$@"
+}
+
 function cod(){
     if [[ -z "$CONTEXT7_API_KEY" ]]; then
         read -rs "CONTEXT7_API_KEY?Context7 API key: "
