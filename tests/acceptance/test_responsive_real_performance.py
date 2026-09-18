@@ -449,8 +449,8 @@ def test_transfer_observation_matrix(
 
     Only the mobile gate enforces byte reduction; here the requirement is a
     valid chosen candidate plus clean decode -- the numbers are evidence.
-    The color scheme is fixed to light; dark transfer evidence lives in
-    test_visual_format_cases.
+    The color scheme is fixed to light; dark screenshots and decoded
+    served-file facts live in test_visual_format_cases.
     """
     out = tmp_path / "transfers.json"
     records: list[dict[str, object]] = [

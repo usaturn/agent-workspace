@@ -116,9 +116,11 @@ def test_main_widths_geometry(
 ) -> None:
     """Managed slots match the rendered width at the six main widths.
 
-    The dark scheme only redefines colour custom properties, so it is a spot
-    check (test_base_and_dark_spots here, test_color_scheme_geometry_spot on
-    the real builds) rather than a factor crossed with theme and width.
+    The dark scheme only redefines colour custom properties, so geometry is
+    spot-checked by test_color_scheme_geometry_spot on the real
+    maatlog-default build rather than crossed with theme and width.
+    test_base_and_dark_spots covers the separate base-theme loading and
+    dark-mode decode paths.
     """
     built = build_image_site(built_sites, builder="html", theme=theme, responsive=True)
     context = shared_browser.new_context(
