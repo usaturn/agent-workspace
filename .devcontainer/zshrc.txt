@@ -54,7 +54,17 @@ function claude-alibaba ccda () {
   local -a opts
   [[ $funcstack[1] == ccda ]] && opts=(--dangerously-skip-permissions)
 
-  env \
+  env -u ANTHROPIC_AUTH_TOKEN \
+      -u ANTHROPIC_CUSTOM_HEADERS \
+      -u ANTHROPIC_MODEL \
+      -u ANTHROPIC_DEFAULT_MODEL \
+      -u ANTHROPIC_SMALL_FAST_MODEL \
+      -u CLAUDE_CODE_USE_BEDROCK \
+      -u CLAUDE_CODE_USE_FOUNDRY \
+      -u CLAUDE_CODE_USE_ANTHROPIC_AWS \
+      -u CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD \
+      -u CLAUDE_CODE_USE_MANTLE \
+      -u CLAUDE_CODE_USE_VERTEX \
     ANTHROPIC_BASE_URL="https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic" \
     ANTHROPIC_AUTH_TOKEN="${MAAS_ANTHROPIC_TOKEN:?MAAS_ANTHROPIC_TOKEN is not set}" \
     ANTHROPIC_DEFAULT_FABLE_MODEL=qwen3.8-max \
@@ -75,7 +85,17 @@ function claude-deepinfra ccdd () {
   local -a opts
   [[ $funcstack[1] == ccdd ]] && opts=(--dangerously-skip-permissions)
 
-  env \
+  env -u ANTHROPIC_AUTH_TOKEN \
+      -u ANTHROPIC_CUSTOM_HEADERS \
+      -u ANTHROPIC_MODEL \
+      -u ANTHROPIC_DEFAULT_MODEL \
+      -u ANTHROPIC_SMALL_FAST_MODEL \
+      -u CLAUDE_CODE_USE_BEDROCK \
+      -u CLAUDE_CODE_USE_FOUNDRY \
+      -u CLAUDE_CODE_USE_ANTHROPIC_AWS \
+      -u CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD \
+      -u CLAUDE_CODE_USE_MANTLE \
+      -u CLAUDE_CODE_USE_VERTEX \
     ANTHROPIC_BASE_URL="https://api.deepinfra.com/anthropic" \
     ANTHROPIC_AUTH_TOKEN="${DEEPINFRA_TOKEN:?DEEPINFRA_TOKEN is not set}" \
     ANTHROPIC_DEFAULT_FABLE_MODEL=${fable} \
@@ -96,7 +116,17 @@ function claude-deepinfra-glm ccddg () {
   local -a opts
   [[ $funcstack[1] == ccddg ]] && opts=(--dangerously-skip-permissions)
 
-  env \
+  env -u ANTHROPIC_AUTH_TOKEN \
+      -u ANTHROPIC_CUSTOM_HEADERS \
+      -u ANTHROPIC_MODEL \
+      -u ANTHROPIC_DEFAULT_MODEL \
+      -u ANTHROPIC_SMALL_FAST_MODEL \
+      -u CLAUDE_CODE_USE_BEDROCK \
+      -u CLAUDE_CODE_USE_FOUNDRY \
+      -u CLAUDE_CODE_USE_ANTHROPIC_AWS \
+      -u CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD \
+      -u CLAUDE_CODE_USE_MANTLE \
+      -u CLAUDE_CODE_USE_VERTEX \
     ANTHROPIC_BASE_URL="https://api.deepinfra.com/anthropic" \
     ANTHROPIC_AUTH_TOKEN="${DEEPINFRA_TOKEN:?DEEPINFRA_TOKEN is not set}" \
     ANTHROPIC_DEFAULT_FABLE_MODEL=${fable} \
@@ -148,6 +178,7 @@ function claude-opencode-union ccdu () {
     ENABLE_CLAUDEAI_MCP_SERVERS=false \
     CLAUDE_CODE_EFFORT_LEVEL=max \
     CLAUDE_CODE_MAX_OUTPUT_TOKENS=131072 \
+    CLAUDE_CODE_MAX_CONTEXT_TOKENS=262144 \
     claude --model union-alpha "${opts[@]}" "$@"
 }
 
