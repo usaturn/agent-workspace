@@ -15,7 +15,6 @@ from typing import cast
 import pytest
 from acceptance.built_sites import BuiltSite, BuiltSites
 from acceptance.responsive_image_site import (
-    MAIN_WIDTHS,
     ResponseSample,
     build_archive_site,
     build_image_site,
@@ -66,12 +65,18 @@ def _high_count(page: Page) -> int:
 
 
 @pytest.mark.browser
-@pytest.mark.parametrize("width", MAIN_WIDTHS)
+@pytest.mark.parametrize("width", [390, 1280, 3840])
 @pytest.mark.parametrize("dpr", [1, 2])
 def test_bytes_and_current_src(
     built_sites: BuiltSites, tmp_path: Path, shared_browser: Browser, width: int, dpr: int
 ) -> None:
-    """Fresh-context DPR runs: currentSrc is a candidate, image URLs stay in-set, no 404."""
+    """Fresh-context DPR runs: currentSrc is a candidate, image URLs stay in-set, no 404.
+
+    The six main widths are covered on the real builds by
+    test_responsive_real_performance.py::test_transfer_observation_matrix;
+    here the narrow/medium/widest widths keep the injected-view site's own
+    candidate selection under both densities.
+    """
     built = build_image_site(built_sites, builder="html", theme="maatlog-default", responsive=True)
     base = built.base_url
     observations: list[dict[str, object]] = []
@@ -89,6 +94,17 @@ def test_bytes_and_current_src(
                     continue
                 candidate_hrefs = _candidate_hrefs(page, record["srcset"] or "")
                 assert record["current_src"] in candidate_hrefs, (page_name, record["slug"])
+                if dpr == 2:
+                    # At DPR 2 the chosen candidate must carry roughly twice the
+                    # CSS pixels of the slot; a chopped candidate list fails
+                    # this. natural_width is density-normalized back to the
+                    # slot, so read the w descriptor off srcset instead -- and
+                    # only where the source (the HTML width attr) has the
+                    # pixels for it.
+                    source_width = int(record["width_attr"] or "0")
+                    if source_width >= record["rect"]["width"] * 1.5:
+                        chosen_w = _candidate_widths(page, record["srcset"] or "")[record["current_src"]]
+                        assert chosen_w >= record["rect"]["width"] * 1.5, (page_name, record["slug"])
                 assert record["complete"] and record["natural_width"] > 0
                 current = by_url.get(record["current_src"])
                 assert current is not None, (page_name, record["slug"])
@@ -136,6 +152,23 @@ def _candidate_hrefs(page: Page, srcset: str) -> list[str]:
             parts,
         ),
     )
+
+
+def _candidate_widths(page: Page, srcset: str) -> dict[str, int]:
+    """Map each resolved candidate URL to its ``w`` descriptor width."""
+    descriptors: list[tuple[str, int]] = []
+    for part in srcset.split(","):
+        tokens = part.strip().split()
+        if len(tokens) == 2 and tokens[1].endswith("w"):
+            descriptors.append((tokens[0], int(tokens[1][:-1])))
+    resolved = cast(
+        list[str],
+        page.evaluate(
+            "(urls) => urls.map((relative) => new URL(relative, document.baseURI).href)",
+            [raw_url for raw_url, _ in descriptors],
+        ),
+    )
+    return {url: width for url, (_, width) in zip(resolved, descriptors, strict=True)}
 
 
 @pytest.mark.browser
