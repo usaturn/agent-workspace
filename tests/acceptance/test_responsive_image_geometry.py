@@ -31,7 +31,6 @@ from acceptance.responsive_image_site import (
 from playwright.sync_api import Browser, Page
 
 EXACT_PAGES = frozenset({"home", "archive", "post1"})
-BOUNDARY_WIDTHS = [width for width in WIDTHS if width not in MAIN_WIDTHS]
 
 
 def _precision(theme: str, page_name: str, record: ImageRecord) -> str | None:
@@ -108,21 +107,25 @@ def _overflow(page: Page) -> float:
 @pytest.mark.browser
 @pytest.mark.parametrize("theme", ["maatlog-default", "maatlog-base"])
 @pytest.mark.parametrize("width", MAIN_WIDTHS)
-@pytest.mark.parametrize("color", ["light", "dark"])
 def test_main_widths_geometry(
     built_sites: BuiltSites,
     tmp_path: Path,
     shared_browser: Browser,
     theme: str,
     width: int,
-    color: str,
 ) -> None:
-    """Managed slots match the rendered width at the six main widths."""
+    """Managed slots match the rendered width at the six main widths.
+
+    The dark scheme only redefines colour custom properties, so geometry is
+    spot-checked by test_color_scheme_geometry_spot on the real
+    maatlog-default build rather than crossed with theme and width.
+    test_base_and_dark_spots covers the separate base-theme loading and
+    dark-mode decode paths.
+    """
     built = build_image_site(built_sites, builder="html", theme=theme, responsive=True)
     context = shared_browser.new_context(
         viewport={"width": width, "height": 900},
         device_scale_factor=1,
-        color_scheme=color,  # type: ignore[arg-type]
     )
     try:
         observations: list[dict[str, object]] = []
@@ -142,7 +145,7 @@ def test_main_widths_geometry(
                             "browser": "chromium",
                             "browser_version": shared_browser.version,
                             "theme": theme,
-                            "color_scheme": color,
+                            "color_scheme": "light",
                             "viewport": {"width": width, "height": 900},
                             "dpr": 1,
                             **entry,
@@ -179,34 +182,6 @@ def test_featured_count_variants_geometry(
             try:
                 page.goto(built.base_url + site_page(built.builder, page_name), wait_until="load")
                 assert _overflow(page) <= 1, (featured_count, page_name)
-                _check_images(
-                    page,
-                    theme="maatlog-default",
-                    page_name=page_name,
-                    viewport_width=width,
-                )
-            finally:
-                page.close()
-    finally:
-        context.close()
-
-
-@pytest.mark.browser
-@pytest.mark.parametrize("width", BOUNDARY_WIDTHS)
-def test_boundary_widths_geometry(
-    built_sites: BuiltSites,
-    shared_browser: Browser,
-    width: int,
-) -> None:
-    """Threshold ±1px widths keep exact slots on the relevant grids."""
-    built = build_image_site(built_sites, builder="html", theme="maatlog-default", responsive=True)
-    context = shared_browser.new_context(viewport={"width": width, "height": 900}, device_scale_factor=1)
-    try:
-        for page_name in ("home", "archive"):
-            page = context.new_page()
-            try:
-                page.goto(built.base_url + site_page(built.builder, page_name), wait_until="load")
-                assert _overflow(page) <= 1, (width, page_name)
                 _check_images(
                     page,
                     theme="maatlog-default",
@@ -263,13 +238,19 @@ def test_archive_counts_geometry(
 
 
 @pytest.mark.browser
-@pytest.mark.parametrize("width", [575, 576, 577, 815, 816, 817, 1127, 1128, 1129, 2221, 2222, 2223, 2560])
+@pytest.mark.parametrize("width", [576, 816, 1128, 2222, 2560])
 def test_archive_thresholds_geometry(
     built_sites: BuiltSites,
     shared_browser: Browser,
     width: int,
 ) -> None:
-    """Archive column thresholds keep exact slots on the 9-card grid."""
+    """Archive column thresholds keep exact slots on the 9-card grid.
+
+    The +-1px neighbours of each threshold are swept by
+    test_responsive_real_geometry.py::test_boundary_widths_geometry against
+    the same theme CSS; this row keeps the 9-card plain-archive grid that
+    the real fixture cannot cheaply produce.
+    """
     built = build_archive_site(built_sites, builder="html", theme="maatlog-default", responsive=True, post_count=9)
     context = shared_browser.new_context(viewport={"width": width, "height": 900}, device_scale_factor=1)
     try:

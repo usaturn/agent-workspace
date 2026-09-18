@@ -103,8 +103,6 @@ def _assert_all(observations: list[GeometryObservation]) -> None:
 
 @pytest.mark.browser
 @pytest.mark.parametrize("builder", ["html", "dirhtml"])
-@pytest.mark.parametrize("color", ["light", "dark"])
-@pytest.mark.parametrize("dpr", [1, 2])
 @pytest.mark.parametrize("width", MAIN_WIDTHS)
 def test_main_viewports_geometry(
     real_sites: RealSites,
@@ -112,17 +110,20 @@ def test_main_viewports_geometry(
     shared_browser: Browser,
     builder: str,
     width: int,
-    dpr: int,
-    color: Color,
 ) -> None:
-    """Every usage decodes and keeps its slot at the six main widths."""
+    """Every usage decodes and keeps its slot at the six main widths.
+
+    DPR is observed by the transfer matrix (candidate choice is a bytes
+    concern, not a CSS-pixel slot concern) and the dark scheme has its own
+    spot test, so neither is crossed with builder x width here.
+    """
     site = real_sites.standard(builder, enabled=True)
     pages = [(docname, "exact") for docname in EXACT_PAGES] + [(docname, "fallback") for docname in FALLBACK_PAGES]
     meta = {
         "builder": builder,
         "theme": "maatlog-default",
-        "color_scheme": color,
-        "dpr": dpr,
+        "color_scheme": "light",
+        "dpr": 1,
         "viewport": {"width": width, "height": 900},
     }
     observations = _observe_pages(
@@ -132,30 +133,61 @@ def test_main_viewports_geometry(
         out=tmp_path / "observations.json",
         meta=meta,
         width=width,
-        dpr=dpr,
-        color=color,
     )
     _assert_all(observations)
 
 
 @pytest.mark.browser
-@pytest.mark.parametrize("builder", ["html", "dirhtml"])
+@pytest.mark.parametrize("width", [390, 1280])
+def test_color_scheme_geometry_spot(
+    real_sites: RealSites,
+    tmp_path: Path,
+    shared_browser: Browser,
+    width: int,
+) -> None:
+    """Dark mode must not move a slot.
+
+    The dark rules in maatlog.css only redefine colour custom properties and
+    the theme-toggle icon display, so this is a guard against a future dark
+    rule touching geometry -- kept as a spot check instead of a factor
+    crossed with builder, DPR and width.
+    """
+    site = real_sites.standard("html", enabled=True)
+    pages = [(docname, "exact") for docname in EXACT_PAGES] + [(docname, "fallback") for docname in FALLBACK_PAGES]
+    observations = _observe_pages(
+        shared_browser,
+        site,
+        pages=pages,
+        out=tmp_path / "observations.json",
+        meta={"builder": "html", "color_scheme": "dark", "dpr": 1},
+        width=width,
+        color="dark",
+    )
+    _assert_all(observations)
+
+
+@pytest.mark.browser
 @pytest.mark.parametrize("width", BOUNDARY_WIDTHS)
 def test_boundary_widths_geometry(
     real_sites: RealSites,
     tmp_path: Path,
     shared_browser: Browser,
-    builder: str,
     width: int,
 ) -> None:
-    """Threshold +-1px widths keep the exact slots on home and archive."""
-    site = real_sites.standard(builder, enabled=True)
+    """Threshold +-1px widths keep the exact slots on home and archive.
+
+    Relative-URL resolution is the only builder-dependent behaviour on these
+    pages and it is asserted by test_main_viewports_geometry,
+    test_no_javascript_decodes, test_off_builds_decode and
+    test_top_roles_and_priority, so the sweep runs on html only.
+    """
+    site = real_sites.standard("html", enabled=True)
     observations = _observe_pages(
         shared_browser,
         site,
         pages=(("index", "exact"), ("nested/blog", "exact")),
         out=tmp_path / "observations.json",
-        meta={"builder": builder, "viewport_width": width},
+        meta={"builder": "html", "viewport_width": width},
         width=width,
     )
     _assert_all(observations)

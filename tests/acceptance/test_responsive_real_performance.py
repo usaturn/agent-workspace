@@ -224,6 +224,19 @@ _BRANCHES: Final = [
 
 _LCP_PAGES: Final = ("index", "posts/p01", "representative-only")
 
+#: (builder, dpr, width) for the initial-phase transfer observation.
+#:
+#: The matrix only opens ``index``, and ``page_path`` returns ``index.html``
+#: for both builders there, so crossing every row with dirhtml would repeat
+#: the same request set. dirhtml keeps two evidence rows; its nested-page
+#: URL resolution is asserted by test_all_images_scrolled_decode and
+#: test_top_roles_and_priority.
+_TRANSFER_CASES: Final[list[tuple[str, int, int]]] = [
+    *[("html", dpr, width) for dpr in (1, 2) for width in MAIN_WIDTHS],
+    ("dirhtml", 1, 390),
+    ("dirhtml", 1, 1280),
+]
+
 #: Sources exercised for the visual/format cases: JPEG blocks, RGBA PNG
 #: (transparency), WebP and an EXIF-orientation JPEG.
 _FORMAT_SOURCES: Final = ("photo.jpg", "rgba.png", "still.webp", "orientation-6.jpg")
@@ -370,14 +383,18 @@ def _assert_clean_phase(phase: Mapping[str, object]) -> None:
 
 
 @pytest.mark.browser
-@pytest.mark.parametrize("builder", ["html", "dirhtml"])
 def test_mobile_transfer_savings_gate(
     real_sites: RealSites,
     tmp_path: Path,
     shared_browser: Browser,
-    builder: str,
 ) -> None:
-    """390x900/DPR1/light: ON must beat OFF on lead-image and total bytes."""
+    """390x900/DPR1/light: ON must beat OFF on lead-image and total bytes.
+
+    Only ``index`` is opened, where page_path returns index.html for both
+    builders, so dirhtml would repeat the same request set. dirhtml byte
+    integrity is asserted by test_all_images_scrolled_decode.
+    """
+    builder = "html"
     out = tmp_path / "mobile-transfers.json"
     phases: dict[bool, dict[str, object]] = {}
     lead_files: dict[bool, dict[str, object]] = {}
@@ -415,30 +432,32 @@ def test_mobile_transfer_savings_gate(
 
 
 @pytest.mark.browser
-@pytest.mark.parametrize("builder", ["html", "dirhtml"])
-@pytest.mark.parametrize("color", ["light", "dark"])
-@pytest.mark.parametrize("dpr", [1, 2])
-@pytest.mark.parametrize("width", MAIN_WIDTHS)
+@pytest.mark.parametrize(
+    ("builder", "dpr", "width"),
+    _TRANSFER_CASES,
+    ids=[f"{builder}-dpr{dpr}-{width}" for builder, dpr, width in _TRANSFER_CASES],
+)
 def test_transfer_observation_matrix(
     real_sites: RealSites,
     tmp_path: Path,
     shared_browser: Browser,
     builder: str,
-    color: Color,
     dpr: int,
     width: int,
 ) -> None:
-    """Record initial-phase ON/OFF transfers at every width/dpr/builder/color.
+    """Record initial-phase ON/OFF transfers at each (builder, dpr, width) case.
 
     Only the mobile gate enforces byte reduction; here the requirement is a
     valid chosen candidate plus clean decode -- the numbers are evidence.
+    The color scheme is fixed to light; dark screenshots and decoded
+    served-file facts live in test_visual_format_cases.
     """
     out = tmp_path / "transfers.json"
     records: list[dict[str, object]] = [
         {
             "kind": "env",
             "builder": builder,
-            "color_scheme": color,
+            "color_scheme": "light",
             "dpr": dpr,
             "viewport": {"width": width, "height": 900},
             **_env_meta(shared_browser),
@@ -455,7 +474,7 @@ def test_transfer_observation_matrix(
             width=width,
             height=900,
             dpr=dpr,
-            color=color,
+            color="light",
         )
         records.append({"kind": "initial-phase", **phases[enabled]})
         write_observations(out, records)
@@ -481,6 +500,20 @@ def test_transfer_observation_matrix(
             assert state["current_src"] in candidates, state["current_src"]
         if state["in_viewport"]:
             assert state["complete"] and state["natural_width"] > 0, state["current_src"]
+    if dpr == 2:
+        lead_src = on["lead_current_src"]
+        assert isinstance(lead_src, str) and lead_src, on["url"]
+        lead_state = next(state for state in cast(list[ImageState], on["images"]) if state["current_src"] == lead_src)
+        # naturalWidth is normalized by the srcset density back to the slot
+        # width, so the candidate's real pixels come from the served file.
+        on_site = real_sites.standard(builder, enabled=True)
+        lead_file = _image_file_info(served_file(on_site.outdir, lead_src))
+        # At DPR 2 the chosen candidate must carry roughly twice the CSS
+        # pixels of the slot; a single-candidate srcset fails this.
+        assert cast(int, lead_file["width"]) >= lead_state["width"] * 1.5, (
+            lead_file["width"],
+            lead_state["width"],
+        )
 
 
 @pytest.mark.browser
@@ -631,22 +664,20 @@ def _observe_reservation(
 @pytest.mark.browser
 @pytest.mark.parametrize("strip", [False, True], ids=["reserved", "control"])
 @pytest.mark.parametrize("branch", _BRANCHES, ids=[branch["name"] for branch in _BRANCHES])
-@pytest.mark.parametrize("builder", ["html", "dirhtml"])
 def test_reserved_space_and_shift(
     real_sites: RealSites,
     tmp_path: Path,
     shared_browser: Browser,
-    builder: str,
     branch: _Branch,
     strip: bool,
 ) -> None:
     """Reserved box stays put on release; the stripped control must move >1px.
 
-    ``strip=True`` is the negative control: the same page in a separate
-    context with the width/height attributes and the CSS reservation removed
-    test-side. If the control detects no change, the reserved run's PASS is
-    not evidence -- so the control asserts a >1px change instead.
+    Reservation is a layout property of the same CSS and markup in both
+    builders; only the image URL depth differs, and that is asserted
+    elsewhere. The sweep runs on html only.
     """
+    builder = "html"
     site = real_sites.standard(builder, enabled=True)
     out = tmp_path / "reservation.json"
 
@@ -693,12 +724,10 @@ def test_reserved_space_and_shift(
 @pytest.mark.parametrize("height", [720, 900])
 @pytest.mark.parametrize("width", [390, 1280, 3840])
 @pytest.mark.parametrize("docname", _LCP_PAGES)
-@pytest.mark.parametrize("builder", ["html", "dirhtml"])
 def test_lcp_observation(
     real_sites: RealSites,
     tmp_path: Path,
     shared_browser: Browser,
-    builder: str,
     docname: str,
     width: int,
     height: int,
@@ -708,6 +737,7 @@ def test_lcp_observation(
     A text LCP is recorded, not treated as an image-LCP failure. No claim is
     made about field CWV from this synthetic, input-free observation.
     """
+    builder = "html"
     site = real_sites.standard(builder, enabled=True)
     out = tmp_path / "lcp.json"
     url = ""
