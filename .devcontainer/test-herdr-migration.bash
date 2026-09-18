@@ -496,7 +496,8 @@ test_installer_wiring() {
 }
 
 # ccda / ccdd / ccddg / ccdu の env -u 共有リストが、親シェルで export された
-# 認証・プロバイダ切替・モデルピン留系の値を子 claude へ漏らさないことを検査する。
+# 主要な認証材料・プロバイダ切替・モデルピン留系の値を子 claude へ漏らさない
+# ことを検査する。対象範囲の正本は下の expected_unsets。
 # 抽出した unset_vars は下の expected_unsets と集合比較する。zshrc の -u リストへの
 # 追加・削除のどちらでも expected_unsets の更新が必要になる（下限検査では
 # リストからの削除を検出できない）。

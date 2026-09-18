@@ -50,8 +50,9 @@ alias cur="agent --yolo"
 alias dev="devin --permission-mode dangerous"
 
 # プロバイダ切替ランチャー（ccda / ccdd / ccddg / ccdu）共通の env -u リスト。
-# 親シェルで export された認証・プロバイダ切替・モデルピン留系の値が、
-# 第三者プロバイダの子プロセスへ漏れるのを防ぐ。関数側で代入する変数は
+# 親シェルで export された主要な認証材料・プロバイダ切替・モデルピン留系の値が
+# 第三者プロバイダの子プロセスへ漏れるのを防ぐ。対象範囲の正本は
+# test-herdr-migration.bash の expected_unsets。関数側で代入する変数は
 # 代入が優先されるため、ccdu が設定する変数も含めて共有してよい。
 typeset -a cc_launcher_unsets=(
     -u ANTHROPIC_AUTH_TOKEN
