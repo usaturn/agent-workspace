@@ -495,9 +495,65 @@ test_installer_wiring() {
     assert_absent "$installer" 'tmux'
 }
 
+# ccda / ccdd / ccddg / ccdu の env -u 共有リストが、親シェルで export された
+# 認証・プロバイダ切替・モデルピン留系の値を子 claude へ漏らさないことを検査する。
+# 対象変数は zshrc の -u リストから抽出するため、リストへの追加は自動で検査対象になる。
+test_cc_launcher_env_unsets() {
+    local test_home="${TEST_ROOT}/home-cc-launcher"
+    make_stub_home "$test_home"
+    local dump_dir="${TEST_ROOT}/cc-launcher-env"
+    mkdir -p "$dump_dir"
+
+    printf '%s\n' \
+        '#!/bin/sh' \
+        'env | sort >> "$HERDR_TEST_CLAUDE_DUMP"' \
+        > "$test_home/bin/claude"
+    chmod +x "$test_home/bin/claude"
+
+    assert_contains "$ZSHRC_TEMPLATE" 'typeset -a cc_launcher_unsets'
+    [ "$(rg -c -- 'env "\$\{cc_launcher_unsets\[@\]\}"' "$ZSHRC_TEMPLATE")" -ge 4 ] \
+        || fail 'cc_launcher_unsets must be shared by all 4 launcher functions'
+
+    local -a unset_vars
+    mapfile -t unset_vars < \
+        <(rg -o -- '-u [A-Z_]+' "$ZSHRC_TEMPLATE" | sort -u | sed 's/^-u //')
+    [ "${#unset_vars[@]}" -ge 18 ] \
+        || fail 'cc_launcher_unsets extraction must yield at least 18 vars'
+
+    local -a env_args=(
+        MAAS_ANTHROPIC_TOKEN=fake-maas
+        DEEPINFRA_TOKEN=fake-di
+        OPENCODE_API_KEY=fake-open
+    )
+    local v
+    for v in "${unset_vars[@]}"; do
+        env_args+=("${v}=POLLUTED_${v}")
+    done
+
+    local fn log
+    for fn in ccda ccdd ccddg ccdu; do
+        log="${dump_dir}/${fn}.log"
+        : > "$log"
+        run_zshrc_code "$test_home" \
+            "source \"\$ZSHRC_TEMPLATE\" >/dev/null 2>&1; ${fn} probe" \
+            HERDR_TEST_CLAUDE_DUMP="$log" \
+            "${env_args[@]}"
+        assert_absent "$log" 'POLLUTED_'
+    done
+
+    # 各関数が実際に起動し、自身の割り当て値で子プロセスを呼んだことの裏付け
+    assert_contains "${dump_dir}/ccda.log" '^ANTHROPIC_AUTH_TOKEN=fake-maas$'
+    assert_contains "${dump_dir}/ccdd.log" '^ANTHROPIC_AUTH_TOKEN=fake-di$'
+    assert_contains "${dump_dir}/ccddg.log" '^ANTHROPIC_AUTH_TOKEN=fake-di$'
+    assert_contains "${dump_dir}/ccdu.log" '^ANTHROPIC_API_KEY=fake-open$'
+    assert_contains "${dump_dir}/ccdu.log" '^CLAUDE_CODE_SUBAGENT_MODEL=union-alpha$'
+    assert_contains "${dump_dir}/ccdu.log" '^CLAUDE_CODE_MAX_CONTEXT_TOKENS=262144$'
+}
+
 test_config_and_syntax
 test_installer_wiring
 test_launch_and_guards
 test_session_cwd_repair
 test_session_cwd_repair_multi_workspace
+test_cc_launcher_env_unsets
 printf 'PASS: herdr Dev Container migration\n'
