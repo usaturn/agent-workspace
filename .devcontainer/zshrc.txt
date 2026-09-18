@@ -94,7 +94,7 @@ function claude-deepinfra-glm ccddg () {
   local sonnet=deepseek-ai/DeepSeek-V4-Flash-0731
   local haiku=openai/gpt-oss-20b
   local -a opts
-  [[ $funcstack[1] == ccdd ]] && opts=(--dangerously-skip-permissions)
+  [[ $funcstack[1] == ccddg ]] && opts=(--dangerously-skip-permissions)
 
   env \
     ANTHROPIC_BASE_URL="https://api.deepinfra.com/anthropic" \
@@ -133,6 +133,10 @@ function claude-opencode-union ccdu () {
       -u ANTHROPIC_DEFAULT_MODEL \
       -u ANTHROPIC_SMALL_FAST_MODEL \
       -u CLAUDE_CODE_USE_BEDROCK \
+      -u CLAUDE_CODE_USE_FOUNDRY \
+      -u CLAUDE_CODE_USE_ANTHROPIC_AWS \
+      -u CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD \
+      -u CLAUDE_CODE_USE_MANTLE \
       -u CLAUDE_CODE_USE_VERTEX \
     ANTHROPIC_BASE_URL="https://opencode.ai/zen/go" \
     ANTHROPIC_API_KEY="${OPENCODE_GO_CLAUDE_API_KEY:-${OPENCODE_API_KEY:-${OPENCODE_GO_API_KEY:?OPENCODE_GO_CLAUDE_API_KEY, OPENCODE_API_KEY or OPENCODE_GO_API_KEY is not set}}}" \
