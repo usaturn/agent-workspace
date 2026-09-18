@@ -497,7 +497,9 @@ test_installer_wiring() {
 
 # ccda / ccdd / ccddg / ccdu の env -u 共有リストが、親シェルで export された
 # 認証・プロバイダ切替・モデルピン留系の値を子 claude へ漏らさないことを検査する。
-# 対象変数は zshrc の -u リストから抽出するため、リストへの追加は自動で検査対象になる。
+# 抽出した unset_vars は下の expected_unsets と集合比較する。zshrc の -u リストへの
+# 追加・削除のどちらでも expected_unsets の更新が必要になる（下限検査では
+# リストからの削除を検出できない）。
 test_cc_launcher_env_unsets() {
     local test_home="${TEST_ROOT}/home-cc-launcher"
     make_stub_home "$test_home"
@@ -514,11 +516,54 @@ test_cc_launcher_env_unsets() {
     [ "$(rg -c -- 'env "\$\{cc_launcher_unsets\[@\]\}"' "$ZSHRC_TEMPLATE")" -ge 4 ] \
         || fail 'cc_launcher_unsets must be shared by all 4 launcher functions'
 
+    local -a expected_unsets=(
+        ANTHROPIC_API_KEY
+        ANTHROPIC_AUTH_TOKEN
+        ANTHROPIC_AWS_API_KEY
+        ANTHROPIC_BETAS
+        ANTHROPIC_CUSTOM_HEADERS
+        ANTHROPIC_CUSTOM_MODEL_OPTION
+        ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION
+        ANTHROPIC_CUSTOM_MODEL_OPTION_NAME
+        ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES
+        ANTHROPIC_DEFAULT_MODEL
+        ANTHROPIC_FOUNDRY_API_KEY
+        ANTHROPIC_FOUNDRY_AUTH_TOKEN
+        ANTHROPIC_IDENTITY_TOKEN
+        ANTHROPIC_IDENTITY_TOKEN_FILE
+        ANTHROPIC_MODEL
+        ANTHROPIC_SMALL_FAST_MODEL
+        ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION
+        CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR
+        CLAUDE_CODE_AUTO_MODE_MODEL
+        CLAUDE_CODE_BG_CLASSIFIER_MODEL
+        CLAUDE_CODE_CLIENT_KEY
+        CLAUDE_CODE_CLIENT_KEY_PASSPHRASE
+        CLAUDE_CODE_GATEWAY_TOKEN
+        CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR
+        CLAUDE_CODE_HFI_BEARER_TOKEN
+        CLAUDE_CODE_MAX_CONTEXT_TOKENS
+        CLAUDE_CODE_OAUTH_REFRESH_TOKEN
+        CLAUDE_CODE_OAUTH_TOKEN
+        CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR
+        CLAUDE_CODE_SESSION_ACCESS_TOKEN
+        CLAUDE_CODE_SUBAGENT_MODEL
+        CLAUDE_CODE_SUBAGENT_MODEL_FORCE
+        CLAUDE_CODE_USE_ANTHROPIC_AWS
+        CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD
+        CLAUDE_CODE_USE_BEDROCK
+        CLAUDE_CODE_USE_FOUNDRY
+        CLAUDE_CODE_USE_GATEWAY
+        CLAUDE_CODE_USE_MANTLE
+        CLAUDE_CODE_USE_VERTEX
+        CLAUDE_CODE_WEBSOCKET_AUTH_FILE_DESCRIPTOR
+    )
     local -a unset_vars
     mapfile -t unset_vars < \
         <(rg -o -- '-u [A-Z0-9_]+' "$ZSHRC_TEMPLATE" | sort -u | sed 's/^-u //')
-    [ "${#unset_vars[@]}" -ge 18 ] \
-        || fail 'cc_launcher_unsets extraction must yield at least 18 vars'
+    diff <(printf '%s\n' "${expected_unsets[@]}" | sort -u) \
+        <(printf '%s\n' "${unset_vars[@]}") \
+        || fail 'cc_launcher_unsets must match expected_unsets exactly'
 
     local -a env_args=(
         MAAS_ANTHROPIC_TOKEN=fake-maas
