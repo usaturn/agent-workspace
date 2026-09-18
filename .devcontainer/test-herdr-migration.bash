@@ -516,14 +516,18 @@ test_cc_launcher_env_unsets() {
 
     local -a unset_vars
     mapfile -t unset_vars < \
-        <(rg -o -- '-u [A-Z_]+' "$ZSHRC_TEMPLATE" | sort -u | sed 's/^-u //')
+        <(rg -o -- '-u [A-Z0-9_]+' "$ZSHRC_TEMPLATE" | sort -u | sed 's/^-u //')
     [ "${#unset_vars[@]}" -ge 18 ] \
         || fail 'cc_launcher_unsets extraction must yield at least 18 vars'
 
     local -a env_args=(
         MAAS_ANTHROPIC_TOKEN=fake-maas
         DEEPINFRA_TOKEN=fake-di
+        # ccdu のキー解決チェーンをテスト値で固定する。空値は :- で未設定扱いとなり、
+        # 親シェルの export が残っていても OPENCODE_API_KEY=fake-open へ必ず倒れる
+        OPENCODE_GO_CLAUDE_API_KEY=
         OPENCODE_API_KEY=fake-open
+        OPENCODE_GO_API_KEY=
     )
     local v
     for v in "${unset_vars[@]}"; do
