@@ -1,6 +1,7 @@
 import os
 import re
 import subprocess
+import sys
 import tomllib
 from pathlib import Path, PurePosixPath
 
@@ -19,6 +20,13 @@ ROOT = Path(__file__).resolve().parents[3]
 _WORKER_COUNT_RE = re.compile(r"^-n\S*$|^--numprocesses(=.*)?$|^--tx(=.*)?$")
 # `--dist loadfile`, `--dist=loadfile`, and the bare flag.
 _DIST_MODE_RE = re.compile(r"^--dist(=.*)?$")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_quality_test_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep subprocess assertions independent of ambient overrides."""
+    monkeypatch.delenv("VERIFY_BROWSER_WORKERS", raising=False)
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
 
 
 def _worker_flags(argv: str) -> list[str]:
@@ -158,7 +166,8 @@ def test_ci_shared_target_set_limits_checks_to_public_paths(
     assert ("uv", "run --no-sync pyright src tests") in calls
     pytest_argv = [argv for tool, argv in calls if tool == "uv" and "pytest" in argv]
     assert pytest_argv == [
-        "run --no-sync pytest -m not distribution -v tests",
+        "run --no-sync pytest -n auto --dist loadgroup -m not browser and not distribution -v tests",
+        "run --no-sync pytest -n 2 --dist loadscope -m browser and not distribution -v tests",
         f"run --no-sync pytest -m distribution --distribution-artifacts-dir {ROOT}/dist -v tests",
     ]
     assert all("tools/public_sync/tests" not in argv and ".agents" not in argv for _tool, argv in calls)
@@ -266,7 +275,8 @@ def test_local_target_set_skips_missing_public_sync_tests_dir(
     assert ruff_argv == ["run --no-sync ruff check src tests tools"]
     pytest_argv = [argv for tool, argv in logged if tool == "uv" and "pytest" in argv]
     assert pytest_argv == [
-        "run --no-sync pytest -m not distribution -v tests",
+        "run --no-sync pytest -n auto --dist loadgroup -m not browser and not distribution -v tests",
+        "run --no-sync pytest -n 2 --dist loadscope -m browser and not distribution -v tests",
         f"run --no-sync pytest -m distribution --distribution-artifacts-dir {checkout}/dist -v tests",
     ]
 
@@ -548,6 +558,10 @@ def test_full_profile_runs_fail_fast_order_before_pytest_and_build(
     against, and twine runs inside that suite (test_twine_check_strict_passes)
     instead of as a separate shell step. The manifest step is invoked through
     `uv run --no-sync python`, so the stub logs it as a `uv` call.
+
+    Issue #320: the non-distribution run is split into nonbrowser and browser
+    phases. They execute sequentially, and the distribution build starts only
+    after both pass.
     """
     entries = _run_quality_profile(tmp_path, monkeypatch, "full")
     calls = [(tool, argv) for tool, _cwd, argv in entries]
@@ -560,23 +574,83 @@ def test_full_profile_runs_fail_fast_order_before_pytest_and_build(
     npm_ci = calls.index(("npm", "ci"))
     frontend = calls.index(("npm", "run check"))
 
-    # Exactly two pytest invocations: everything but the distribution marker,
-    # then the distribution gate against the just-built archives.
+    # Exactly three pytest invocations: parallel browser-less tests, bounded
+    # browser tests, then the serial distribution gate against the archives.
     pytest_argv = [argv for tool, argv in calls if tool == "uv" and "pytest" in argv]
     assert pytest_argv == [
-        "run --no-sync pytest -m not distribution -v tests tools/public_sync/tests .agents",
+        "run --no-sync pytest -n auto --dist loadgroup"
+        " -m not browser and not distribution -v tests tools/public_sync/tests .agents",
+        "run --no-sync pytest -n 2 --dist loadscope"
+        " -m browser and not distribution -v tests tools/public_sync/tests .agents",
         "run --no-sync pytest -m distribution --distribution-artifacts-dir"
         f" {ROOT}/dist -v tests tools/public_sync/tests .agents",
     ]
-    not_distribution = calls.index(("uv", pytest_argv[0]))
-    distribution = calls.index(("uv", pytest_argv[1]))
+    nonbrowser = calls.index(("uv", pytest_argv[0]))
+    browser = calls.index(("uv", pytest_argv[1]))
+    distribution = calls.index(("uv", pytest_argv[2]))
     build = calls.index(("uv", "build --out-dir dist --clear"))
     manifest = calls.index(("uv", "run --no-sync python tests/fixtures/distribution.py dist"))
 
-    assert ruff_check < ruff_format < pyright < npm_ci < frontend < not_distribution < build < manifest < distribution
+    assert ruff_check < ruff_format < pyright < npm_ci < frontend
+    assert frontend < nonbrowser < browser < build < manifest < distribution
     assert sum(1 for tool, argv in calls if tool == "uv" and argv.startswith("build")) == 1
     assert not [argv for tool, argv in calls if tool == "uvx"], "twine runs inside the distribution pytest suite"
     assert not any("twine" in argv for _tool, argv in calls)
+
+
+@pytest.mark.parametrize("workers", ["", "0", "-1", "2.5", "auto", "5"])
+def test_full_profile_rejects_invalid_browser_worker_count_before_setup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    workers: str,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    calls_path = tmp_path / "full.calls"
+    _install_call_logging_quality_stubs(tmp_path, monkeypatch, calls_path)
+    monkeypatch.setenv("VERIFY_BROWSER_WORKERS", workers)
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(tmp_path / "verify-logs"))
+    monkeypatch.setenv("VERIFY_MIN_FREE_MB", "0")
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert result.returncode == 65
+    assert "VERIFY_BROWSER_WORKERS must be an integer from 1 to 4" in result.stdout
+    assert not calls_path.exists(), "invalid worker settings must fail before dependency setup"
+
+
+@pytest.mark.parametrize("workers", ["1", "3", "4", "0002"])
+def test_full_profile_uses_valid_browser_worker_override(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    workers: str,
+) -> None:
+    monkeypatch.setenv("VERIFY_BROWSER_WORKERS", workers)
+
+    entries = _run_quality_profile(tmp_path, monkeypatch, "full")
+
+    pytest_argv = [argv for tool, _cwd, argv in entries if tool == "uv" and "pytest" in argv]
+    expected = str(int(workers))
+    assert [argv for argv in pytest_argv if "-m browser and not distribution" in argv] == [
+        "run --no-sync pytest"
+        f" -n {expected} --dist loadscope -m browser and not distribution"
+        " -v tests tools/public_sync/tests .agents"
+    ]
+
+
+def test_full_profile_reports_browser_parallel_settings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = ROOT / "scripts/ci/verify.sh"
+    _install_noop_quality_stubs(tmp_path, monkeypatch)
+    monkeypatch.setenv("VERIFY_BROWSER_WORKERS", "3")
+    monkeypatch.setenv("VERIFY_LOG_DIR", str(tmp_path / "verify-logs"))
+    monkeypatch.setenv("VERIFY_MIN_FREE_MB", "0")
+
+    result = subprocess.run([str(script), "full"], cwd=tmp_path, check=True, capture_output=True, text=True)
+
+    assert "browser workers: 3" in result.stdout
+    assert "browser distribution: loadscope" in result.stdout
 
 
 def test_full_profile_fail_fast_stops_before_pytest_on_static_lint_failure(
@@ -651,6 +725,40 @@ def test_full_profile_stops_before_distribution_run_when_uv_build_fails(
     assert result.returncode == 5
     assert ("uv", "build --out-dir dist --clear") in calls
     assert not any("tests/fixtures/distribution.py" in argv for _tool, argv in calls)
+    assert not any("pytest -m distribution" in argv for _tool, argv in calls)
+
+
+def test_full_profile_stops_before_browser_when_nonbrowser_pytest_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result, calls = _run_full_profile_with_failing_uv(
+        tmp_path,
+        monkeypatch,
+        fail_pattern="-m not browser and not distribution",
+        fail_code=8,
+    )
+
+    assert result.returncode == 8
+    assert any("-m not browser and not distribution" in argv for _tool, argv in calls)
+    assert not any("-m browser and not distribution" in argv for _tool, argv in calls)
+    assert not any(argv.startswith("build") for _tool, argv in calls)
+
+
+def test_full_profile_stops_before_distribution_build_when_browser_pytest_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result, calls = _run_full_profile_with_failing_uv(
+        tmp_path,
+        monkeypatch,
+        fail_pattern="-m browser and not distribution",
+        fail_code=9,
+    )
+
+    assert result.returncode == 9
+    assert any("-m browser and not distribution" in argv for _tool, argv in calls)
+    assert not any(argv.startswith("build") for _tool, argv in calls)
     assert not any("pytest -m distribution" in argv for _tool, argv in calls)
 
 
@@ -734,9 +842,9 @@ def test_quick_profile_adds_browser_less_pytest_after_static_checks(
     """Issue #260: `quick` is `static` plus a browser-less pytest run — and,
     since issue #318, a serial follow-up run for the distribution marker.
 
-    The browser marker covers 268 of 2235 tests but ~62% of pytest wall time
-    (~7 of ~11.5 minutes), and `-m "not browser"` is a mechanical filter that
-    needs no judgement about what changed. The distribution build and the
+    The browser marker covers the slow browser acceptance suite, and
+    `-m "not browser and not distribution"` is a mechanical filter that needs
+    no judgement about what changed. The distribution build and the
     compatibility-matrix `uv pip install` stay out: the profile never touches
     the repo-root dist/ or the venv — the second pytest run's session fixture
     builds the archives once into a run-private basetemp.
@@ -1210,18 +1318,13 @@ def test_quick_profile_pytest_is_parallel_with_group_aware_scheduling(
     assert not leaked, f"the serial distribution run must not gain worker flags: {leaked}"
 
 
-@pytest.mark.parametrize("profile", ["full", "minimum", "latest"])
-def test_only_quick_runs_pytest_in_parallel(
+@pytest.mark.parametrize("profile", ["minimum", "latest"])
+def test_compatibility_profiles_do_not_run_pytest_in_parallel(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     profile: str,
 ) -> None:
-    """Issue #263 scope: xdist applies to `quick` only.
-
-    `full` is the release gate and its browser-marked tests were never measured
-    under xdist; the compatibility matrix was not measured on CI runners. This
-    pins that scope so a later change cannot widen it unnoticed.
-    """
+    """Compatibility jobs remain serial because they were not benchmarked."""
     entries = _run_quality_profile(tmp_path, monkeypatch, profile)
     calls = [(tool, argv) for tool, _cwd, argv in entries]
     pytest_argv = [argv for tool, argv in calls if tool == "uv" and "pytest" in argv]
@@ -1229,9 +1332,54 @@ def test_only_quick_runs_pytest_in_parallel(
     assert pytest_argv
     for argv in pytest_argv:
         leaked = _worker_flags(argv)
-        assert not leaked, (
-            f"issue #263 scopes pytest-xdist to `quick` only; {profile} must not gain parallel execution: {leaked}"
-        )
+        assert not leaked, f"the compatibility profile {profile} must not gain parallel execution: {leaked}"
+
+
+def test_full_profile_parallelizes_only_non_distribution_suites(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entries = _run_quality_profile(tmp_path, monkeypatch, "full")
+    pytest_argv = [argv for tool, _cwd, argv in entries if tool == "uv" and "pytest" in argv]
+
+    assert len(pytest_argv) == 3
+    nonbrowser_argv, browser_argv, distribution_argv = pytest_argv
+    assert _worker_flags(nonbrowser_argv) == ["-n", "--dist"]
+    assert _worker_flags(browser_argv) == ["-n", "--dist"]
+    assert not _worker_flags(distribution_argv)
+
+
+def _collected_nodeids(marker: str | None = None) -> set[str]:
+    argv = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "--collect-only",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+    ]
+    if marker is not None:
+        argv.extend(["-m", marker])
+    argv.extend(["tests", "tools/public_sync/tests", ".agents"])
+    completed = subprocess.run(argv, cwd=ROOT, check=True, capture_output=True, text=True)
+    prefixes = ("tests/", "tools/", ".agents/")
+    return {line for line in completed.stdout.splitlines() if line.startswith(prefixes) and "::" in line}
+
+
+def test_full_profile_marker_partitions_cover_every_nodeid_once() -> None:
+    all_nodeids = _collected_nodeids()
+    partitions = (
+        _collected_nodeids("not browser and not distribution"),
+        _collected_nodeids("browser and not distribution"),
+        _collected_nodeids("distribution"),
+    )
+
+    assert all(partitions), "each full-profile phase must select at least one test"
+    assert not (partitions[0] & partitions[1])
+    assert not (partitions[0] & partitions[2])
+    assert not (partitions[1] & partitions[2])
+    assert set().union(*partitions) == all_nodeids
 
 
 @pytest.mark.parametrize(
