@@ -55,6 +55,7 @@ function claude-alibaba ccda () {
   [[ $funcstack[1] == ccda ]] && opts=(--dangerously-skip-permissions)
 
   env -u ANTHROPIC_AUTH_TOKEN \
+      -u ANTHROPIC_API_KEY \
       -u ANTHROPIC_CUSTOM_HEADERS \
       -u ANTHROPIC_MODEL \
       -u ANTHROPIC_DEFAULT_MODEL \
@@ -65,6 +66,7 @@ function claude-alibaba ccda () {
       -u CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD \
       -u CLAUDE_CODE_USE_MANTLE \
       -u CLAUDE_CODE_USE_VERTEX \
+      -u CLAUDE_CODE_MAX_CONTEXT_TOKENS \
     ANTHROPIC_BASE_URL="https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic" \
     ANTHROPIC_AUTH_TOKEN="${MAAS_ANTHROPIC_TOKEN:?MAAS_ANTHROPIC_TOKEN is not set}" \
     ANTHROPIC_DEFAULT_FABLE_MODEL=qwen3.8-max \
@@ -86,6 +88,7 @@ function claude-deepinfra ccdd () {
   [[ $funcstack[1] == ccdd ]] && opts=(--dangerously-skip-permissions)
 
   env -u ANTHROPIC_AUTH_TOKEN \
+      -u ANTHROPIC_API_KEY \
       -u ANTHROPIC_CUSTOM_HEADERS \
       -u ANTHROPIC_MODEL \
       -u ANTHROPIC_DEFAULT_MODEL \
@@ -96,6 +99,7 @@ function claude-deepinfra ccdd () {
       -u CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD \
       -u CLAUDE_CODE_USE_MANTLE \
       -u CLAUDE_CODE_USE_VERTEX \
+      -u CLAUDE_CODE_MAX_CONTEXT_TOKENS \
     ANTHROPIC_BASE_URL="https://api.deepinfra.com/anthropic" \
     ANTHROPIC_AUTH_TOKEN="${DEEPINFRA_TOKEN:?DEEPINFRA_TOKEN is not set}" \
     ANTHROPIC_DEFAULT_FABLE_MODEL=${fable} \
@@ -117,6 +121,7 @@ function claude-deepinfra-glm ccddg () {
   [[ $funcstack[1] == ccddg ]] && opts=(--dangerously-skip-permissions)
 
   env -u ANTHROPIC_AUTH_TOKEN \
+      -u ANTHROPIC_API_KEY \
       -u ANTHROPIC_CUSTOM_HEADERS \
       -u ANTHROPIC_MODEL \
       -u ANTHROPIC_DEFAULT_MODEL \
@@ -127,6 +132,7 @@ function claude-deepinfra-glm ccddg () {
       -u CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD \
       -u CLAUDE_CODE_USE_MANTLE \
       -u CLAUDE_CODE_USE_VERTEX \
+      -u CLAUDE_CODE_MAX_CONTEXT_TOKENS \
     ANTHROPIC_BASE_URL="https://api.deepinfra.com/anthropic" \
     ANTHROPIC_AUTH_TOKEN="${DEEPINFRA_TOKEN:?DEEPINFRA_TOKEN is not set}" \
     ANTHROPIC_DEFAULT_FABLE_MODEL=${fable} \
