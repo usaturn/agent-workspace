@@ -207,6 +207,22 @@ if ((${#quality_targets[@]} == 0 || ${#pytest_targets[@]} == 0)); then
   printf 'no verification targets found for target set: %s\n' "$target_set" >&2
   exit 64
 fi
+
+# Issue #320 measured the browser suite with 1/2/4 workers. Two workers with
+# loadscope were the fastest stable candidate; four workers timed out. Keep the
+# override bounded so a host cannot accidentally turn this into `-n auto`.
+verify_browser_workers="${VERIFY_BROWSER_WORKERS-2}"
+if [[ "$profile" == "full" ]]; then
+  if [[ ! "$verify_browser_workers" =~ ^[0-9]+$ ]] \
+    || ((10#$verify_browser_workers < 1 || 10#$verify_browser_workers > 4)); then
+    printf 'ERROR: VERIFY_BROWSER_WORKERS must be an integer from 1 to 4, got: %s\n' \
+      "$verify_browser_workers" >&2
+    exit 65
+  fi
+  verify_browser_workers=$((10#$verify_browser_workers))
+  printf 'browser workers: %d\n' "$verify_browser_workers"
+  printf 'browser distribution: loadscope\n'
+fi
 # The static checks shared by `full`, `static` and `quick` (issue #264). One
 # definition, so adding a tool or changing the targets is a single edit.
 # Fail-fast order (issue #148): these cost seconds, so every profile runs them
@@ -232,11 +248,13 @@ case "$profile" in
     # tests/acceptance/test_accessibility.py requires the installed
     # node_modules/axe-core/axe.min.js fixture.
     run_static_checks
-    # Issue #318: distribution-marked tests run once in a dedicated pytest
-    # call that reuses the archives built below; twine runs inside that
-    # suite (test_twine_check_strict_passes), so the profile builds once,
-    # checks once, and gates once.
-    uv run --no-sync pytest -m "not distribution" -v "${pytest_targets[@]}"
+    # Issue #320: keep the three marker partitions sequential. Browser-less
+    # tests use the group-aware quick-profile scheduling, browser tests use the
+    # measured bounded worker count, and distribution remains serial after its
+    # single archive build (issue #318).
+    uv run --no-sync pytest -n auto --dist loadgroup -m "not browser and not distribution" -v "${pytest_targets[@]}"
+    uv run --no-sync pytest -n "$verify_browser_workers" --dist loadscope \
+      -m "browser and not distribution" -v "${pytest_targets[@]}"
     uv build --out-dir dist --clear
     uv run --no-sync python tests/fixtures/distribution.py dist
     uv run --no-sync pytest -m distribution --distribution-artifacts-dir "$repo_root/dist" -v "${pytest_targets[@]}"
