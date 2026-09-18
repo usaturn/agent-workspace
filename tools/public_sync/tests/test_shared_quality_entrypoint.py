@@ -22,6 +22,13 @@ _WORKER_COUNT_RE = re.compile(r"^-n\S*$|^--numprocesses(=.*)?$|^--tx(=.*)?$")
 _DIST_MODE_RE = re.compile(r"^--dist(=.*)?$")
 
 
+@pytest.fixture(autouse=True)
+def _isolate_quality_test_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep subprocess assertions independent of ambient overrides."""
+    monkeypatch.delenv("VERIFY_BROWSER_WORKERS", raising=False)
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+
 def _worker_flags(argv: str) -> list[str]:
     """Worker-starting or dist-mode tokens in a recorded pytest argv string."""
     return [token for token in argv.split() if _WORKER_COUNT_RE.match(token) or _DIST_MODE_RE.match(token)]
