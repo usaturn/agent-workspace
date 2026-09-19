@@ -1,6 +1,5 @@
 :orphan:
 
-============
 MaatLog 入門
 ============
 
@@ -53,6 +52,7 @@ MaatLog を有効化した最小構成の例です
 .. code-block:: python
 
     project = "My Blog"
+    html_baseurl = "https://example.com/"
     extensions = [
         "maatlog",
         "myst_parser",
@@ -61,6 +61,7 @@ MaatLog を有効化した最小構成の例です
     html_theme = "maatlog-default"
     maatlog_timezone = "Asia/Tokyo"
 
+``html_baseurl`` はフィードを有効にした ``html`` / ``dirhtml`` ビルダーでは **必須** です。
 全設定値の一覧は :doc:`../configuration` を参照してください
 
 最初の投稿を書く
@@ -100,7 +101,8 @@ MyST Markdown の場合、同じ名前のキーを YAML front matter に書き�
 ----------------------
 
 ``maatlog-post: true`` を宣言していない文書は、通常の Sphinx ページのままです。
-MaatLog は、そのような文書のメタデータもアーカイブへの掲載も行いません
+MaatLog は、そのような文書のメタデータもアーカイブへの掲載も行いません。
+投稿でない文書に他の ``maatlog-*`` 投稿フィールドを書くとビルドエラーになります
 
 公開状態
 --------
@@ -150,12 +152,12 @@ MaatLog は、ビルド時刻と投稿のメタデータから公開状態を判
 基本的な画像利用
 ----------------
 
-投稿にアイキャッチ画像を 1 枚設定するには、 ``maatlog-image`` フィールドにソース
+投稿に代表画像を 1 枚設定するには、 ``maatlog-image`` フィールドにソース
 ディレクトリからの相対パスを指定します ::
 
     :maatlog-image: _static/images/first-post.png
 
-レスポンシブ画像やトップ画像など、より高度な画像設定は :doc:`../authoring` を
+レスポンシブ画像は :doc:`../configuration` 、トップ画像は :doc:`../authoring` を
 参照してください
 
 HTML のビルド
