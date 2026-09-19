@@ -96,12 +96,13 @@ MyST Markdown の場合、同じ名前のキーを YAML front matter に書き�
 パターンに従います。
 その他のメタデータキー(タグ、カテゴリ、著者、抜粋、画像など)は :doc:`../authoring`
 を参照してください
+投稿を toctree に載せない場合は先頭に ``:orphan:`` を付けます
 
 通常ページと投稿の違い
 ----------------------
 
 ``maatlog-post: true`` を宣言していない文書は、通常の Sphinx ページのままです。
-MaatLog は、そのような文書のメタデータもアーカイブへの掲載も行いません。
+そのような文書のメタデータは扱わず、アーカイブにも掲載しません。
 投稿でない文書に他の ``maatlog-*`` 投稿フィールドを書くとビルドエラーになります
 
 公開状態
@@ -146,6 +147,7 @@ MaatLog は、ビルド時刻と投稿のメタデータから公開状態を判
     :maatlog-authors: alice
 
 ``conf.py`` の許可リストに存在しない ID を投稿側で指定すると、ビルドエラーになります。
+許可リストを省略した場合は投稿で使った ID がそのまま表示名になります。
 設定側の詳細は :doc:`../configuration` 、投稿側のルールは :doc:`../authoring` を
 参照してください
 
@@ -157,6 +159,7 @@ MaatLog は、ビルド時刻と投稿のメタデータから公開状態を判
 
     :maatlog-image: _static/images/first-post.png
 
+指定したパスの画像ファイルが存在しないとビルドが失敗するため、先に配置しておきます。
 レスポンシブ画像は :doc:`../configuration` 、トップ画像は :doc:`../authoring` を
 参照してください
 
@@ -167,8 +170,10 @@ HTML のビルド
 
     sphinx-build -M html docs docs/_build
 
+（引数の意味は :doc:`sphinx-basics` を参照してください）。
 ビルドが成功すると、 ``docs/_build/html`` に静的サイトが生成されます。
-``docs/_build/html/index.html`` をブラウザで開いて確認してください
+``docs/_build/html/index.html`` をブラウザで開いて確認してください。
+投稿の一覧は ``blog/`` に生成されます
 
 次に読むページ
 --------------
