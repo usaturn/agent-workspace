@@ -9,14 +9,21 @@
 診断コードは
 ``maatlog.`` から始まる形式で表示されます
 
+このページの例は、ソース位置を ``<プロジェクト>/`` で始まるプレースホルダで
+示しています。
+実際のビルド出力では、ソース位置はプロジェクトの絶対パスで表示され、
+Sphinx のログ位置と診断本文の位置が二重に現れます ::
+
+    /<プロジェクト>/posts/example.rst.rst:1: ERROR: /<プロジェクト>/posts/example.rst:1: ERROR: [maatlog.metadata.required] ...
+
 必須メタデータが不足している
 ============================
 
 ``maatlog-post: true`` を指定した投稿で、ドキュメントの見出しまたは
 ``maatlog-slug`` のいずれかが無いと、ビルドはエラーで停止します ::
 
-    docs/posts/example.rst:1: ERROR: [maatlog.metadata.required] A post requires a document title; field=title; expected=a non-empty Sphinx document title
-    docs/posts/example.rst:1: ERROR: [maatlog.metadata.required] A post requires a slug; field=maatlog-slug; expected=[a-z0-9][a-z0-9._-]*
+    <プロジェクト>/posts/example.rst:1: ERROR: [maatlog.metadata.required] A post requires a document title; field=title; expected=a non-empty Sphinx document title
+    <プロジェクト>/posts/example.rst:1: ERROR: [maatlog.metadata.required] A post requires a slug; field=maatlog-slug; expected=[a-z0-9][a-z0-9._-]*
 
 診断コードはどちらも ``maatlog.metadata.required`` です。
 対処は、ドキュメント本文の先頭に見出しを追加するか、 ``maatlog-slug``
@@ -30,7 +37,7 @@ maatlog-slug が不正
 ``maatlog-slug`` に大文字・空白・許可されていない記号を含めると、ビルドは
 エラーで停止します ::
 
-    docs/posts/example.rst:2: ERROR: [maatlog.slug.invalid] Invalid post slug; field=maatlog-slug; value='My Post!'; expected=[a-z0-9][a-z0-9._-]*
+    <プロジェクト>/posts/example.rst:2: ERROR: [maatlog.slug.invalid] Invalid post slug; field=maatlog-slug; value='My Post!'; expected=[a-z0-9][a-z0-9._-]*
 
 ``maatlog-slug`` に文字列以外の値を指定した場合は、診断コードが
 ``maatlog.metadata.type`` になります。
@@ -46,7 +53,7 @@ slug が重複している
 停止します。
 メッセージには重複しているファイルのパスがすべて列挙されます ::
 
-    ERROR: [maatlog.slug.duplicate] Duplicate slug 'sphinx-extension' found in docs/posts/a.rst, docs/posts/b.rst; field=maatlog-slug; value='sphinx-extension'; expected=a unique slug across all posts
+    ERROR: [maatlog.slug.duplicate] Duplicate slug 'sphinx-extension' found in <プロジェクト>/posts/a.rst, <プロジェクト>/posts/b.rst; field=maatlog-slug; value='sphinx-extension'; expected=a unique slug across all posts
 
 診断コードは ``maatlog.slug.duplicate`` です。
 対処は、列挙されたファイルのいずれかの ``maatlog-slug`` を、他と重ならない
@@ -59,7 +66,7 @@ slug が重複している
 ``conf.py`` 側のタクソノミー辞書へ登録されていない ID を指定すると、
 ビルドはエラーで停止します ::
 
-    docs/posts/example.md:4: ERROR: [maatlog.taxonomy.undefined] Taxonomy ID is not configured; field=maatlog-tags; value='unknown-tag'; expected=an ID present in the corresponding MaatLog taxonomy config
+    <プロジェクト>/posts/example.md:4: ERROR: [maatlog.taxonomy.undefined] Taxonomy ID is not configured; field=maatlog-tags; value='unknown-tag'; expected=an ID present in the corresponding MaatLog taxonomy config
 
 診断コードは ``maatlog.taxonomy.undefined`` です。
 ID 自体が ``[a-z0-9][a-z0-9._-]*`` のパターンに一致しない場合は、診断コードが
@@ -93,8 +100,8 @@ MyST の front matter は YAML の暗黙の型付けに従うため、クォー�
 シーケンス内の非文字列要素ごとに1件ずつ診断が出力されるため、
 ``maatlog-tags: [on, 1.2]`` の例では同じ診断が2件出力されます ::
 
-    docs/posts/example.md:4: ERROR: [maatlog.metadata.type] Invalid metadata type; field=maatlog-tags; value=[True, 1.2]; expected=a string or sequence of strings
-    docs/posts/example.md:4: ERROR: [maatlog.metadata.type] Invalid metadata type; field=maatlog-tags; value=[True, 1.2]; expected=a string or sequence of strings
+    <プロジェクト>/posts/example.md:4: ERROR: [maatlog.metadata.type] Invalid metadata type; field=maatlog-tags; value=[True, 1.2]; expected=a string or sequence of strings
+    <プロジェクト>/posts/example.md:4: ERROR: [maatlog.metadata.type] Invalid metadata type; field=maatlog-tags; value=[True, 1.2]; expected=a string or sequence of strings
 
 対処は、曖昧になりうる値をクォートで囲むことと、日時には時刻とタイムゾーンの
 オフセットを両方含めることです
@@ -106,7 +113,7 @@ MyST の front matter は YAML の暗黙の型付けに従うため、クォー�
 日時文字列として解釈できない場合や、オフセットを省略したローカル時刻が
 夏時間の切り替えなどで一意に定まらない場合、ビルドはエラーで停止します ::
 
-    docs/posts/example.rst:3: ERROR: [maatlog.datetime.invalid] Invalid datetime; field=maatlog-published-at; value='2026/07/01'; expected=an ISO 8601 datetime
+    <プロジェクト>/posts/example.rst:3: ERROR: [maatlog.datetime.invalid] Invalid datetime; field=maatlog-published-at; value='2026/07/01'; expected=an ISO 8601 datetime
 
 診断コードは ``maatlog.datetime.invalid`` です。
 ``maatlog-expires-at`` が ``maatlog-published-at`` と同時刻か、それより前の
