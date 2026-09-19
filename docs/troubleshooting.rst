@@ -12,11 +12,12 @@
 このページの例は、ソース位置を ``<プロジェクト>/`` で始まるプレースホルダで
 示しています。
 実際のビルド出力では、ソース位置を持つ診断はプロジェクトの絶対パスで表示され、
-Sphinx のログ位置と診断本文の位置が二重に現れます。
-``maatlog.slug.duplicate`` や ``maatlog.feed.baseurl-required`` のように
-ソース位置を持たない診断は、位置情報なしで表示されます ::
+Sphinx のログ位置と診断本文の位置が二重に現れます ::
 
     <プロジェクト>/posts/example.rst.rst:1: ERROR: <プロジェクト>/posts/example.rst:1: ERROR: [maatlog.metadata.required] ...
+
+``maatlog.slug.duplicate`` や ``maatlog.feed.baseurl-required`` のように
+ソース位置を持たない診断は、位置情報なしで表示されます
 
 必須メタデータが不足している
 ============================
