@@ -50,8 +50,9 @@ Sphinx と :term:`MaatLog` を使って、最初のブログ記事を公開で�
 
    Windows（PowerShell）では ``py -m venv .venv`` で作成し、 ``.venv\Scripts\Activate.ps1`` で有効化する。
    ``&&`` でつないだコマンドは 1 行ずつ分けて実行する。
+   bash / zsh と PowerShell 以外のシェルでは ``.venv/bin/`` （Windows は ``.venv\Scripts\`` ）内の対応する activate スクリプトで有効化する。
    Debian / Ubuntu で ``ensurepip`` が無いために失敗する場合は ``sudo apt install python3.14-venv`` で導入して同じコマンドを再実行するか、
-   ``uv venv --seed .venv`` を使ってください。
+   ``uv venv --seed --clear .venv && source .venv/bin/activate`` を使ってください。
 
 #. プロジェクト直下に ``conf.py`` を作成する ::
 
