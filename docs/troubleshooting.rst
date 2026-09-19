@@ -11,10 +11,12 @@
 
 このページの例は、ソース位置を ``<プロジェクト>/`` で始まるプレースホルダで
 示しています。
-実際のビルド出力では、ソース位置はプロジェクトの絶対パスで表示され、
-Sphinx のログ位置と診断本文の位置が二重に現れます ::
+実際のビルド出力では、ソース位置を持つ診断はプロジェクトの絶対パスで表示され、
+Sphinx のログ位置と診断本文の位置が二重に現れます。
+``maatlog.slug.duplicate`` や ``maatlog.feed.baseurl-required`` のように
+ソース位置を持たない診断は、位置情報なしで表示されます ::
 
-    /<プロジェクト>/posts/example.rst.rst:1: ERROR: /<プロジェクト>/posts/example.rst:1: ERROR: [maatlog.metadata.required] ...
+    <プロジェクト>/posts/example.rst.rst:1: ERROR: <プロジェクト>/posts/example.rst:1: ERROR: [maatlog.metadata.required] ...
 
 必須メタデータが不足している
 ============================
@@ -129,7 +131,8 @@ html_baseurl と Feed の設定
 ===========================
 
 ``maatlog_generate_feeds`` が既定値の ``True`` のまま、完全な HTML を出力する
-ビルダーで ``html_baseurl`` を設定していないと、ビルドはエラーで停止します ::
+ビルダーで ``html_baseurl`` を設定していないか、絶対 HTTP/HTTPS URL として
+不正な値を設定していると、ビルドはエラーで停止します ::
 
     ERROR: [maatlog.feed.baseurl-required] html_baseurl is required for feed generation; field=html_baseurl; value=; expected=an absolute HTTP or HTTPS URL with a host and without userinfo, query, or fragment
 
