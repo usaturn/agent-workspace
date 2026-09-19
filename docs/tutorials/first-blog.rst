@@ -47,6 +47,9 @@ Sphinx と :term:`MaatLog` を使って、最初のブログ記事を公開で�
 
     python3 -m venv .venv && source .venv/bin/activate
 
+   Windows（PowerShell）では ``py -m venv .venv`` で作成し、 ``.venv\Scripts\Activate.ps1`` で有効化する。
+   ``&&`` でつないだコマンドは 1 行ずつ分けて実行する。
+
 #. プロジェクト直下に ``conf.py`` を作成する ::
 
     project = "My Blog"
@@ -134,7 +137,7 @@ HTML をビルドする
 
    * macOS: ``open _build/html/blog.html``
    * Linux: ``xdg-open _build/html/blog.html``
-   * Windows(PowerShell): ``start _build/html/blog.html``
+   * Windows（PowerShell）: ``start _build/html/blog.html``
 
 #. 一覧のカードをクリックし、 ``_build/html/posts/hello-maatlog.html`` に記事本文が
    表示されることを確認する
