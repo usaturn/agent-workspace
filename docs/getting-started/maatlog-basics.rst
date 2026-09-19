@@ -96,7 +96,7 @@ MyST Markdown の場合、同じ名前のキーを YAML front matter に書き�
 パターンに従います。
 その他のメタデータキー(タグ、カテゴリ、著者、抜粋、画像など)は :doc:`../authoring`
 を参照してください
-投稿を toctree に載せない場合は先頭に ``:orphan:`` を付けます
+投稿を toctree に載せない場合は、reStructuredText では先頭に ``:orphan:`` を、MyST Markdown では front matter に ``orphan: true`` を付けます
 
 通常ページと投稿の違い
 ----------------------
@@ -173,7 +173,7 @@ HTML のビルド
 （引数の意味は :doc:`sphinx-basics` を参照してください）。
 ビルドが成功すると、 ``docs/_build/html`` に静的サイトが生成されます。
 ``docs/_build/html/index.html`` をブラウザで開いて確認してください。
-投稿の一覧は ``blog/`` に生成されます
+投稿の一覧は ``blog`` というページに生成され、 ``html`` ビルダーでは ``docs/_build/html/blog.html`` になります
 
 次に読むページ
 --------------
