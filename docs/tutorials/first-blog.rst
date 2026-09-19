@@ -53,6 +53,7 @@ Sphinx と :term:`MaatLog` を使って、最初のブログ記事を公開で�
     copyright = "2026, Example Author"
     author = "Example Author"
     language = "ja"
+    exclude_patterns = ["_build", ".venv"]
 
 #. トップページ ``index.rst`` を作成する ::
 
@@ -62,8 +63,8 @@ Sphinx と :term:`MaatLog` を使って、最初のブログ記事を公開で�
 
     Sphinx で作った最初のブログです。
 
-:term:`MaatLog` を導入する
---------------------------
+MaatLog を導入する
+------------------
 
 #. :term:`MaatLog` をインストールする ::
 
