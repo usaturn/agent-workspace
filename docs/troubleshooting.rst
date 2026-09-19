@@ -59,15 +59,17 @@ slug が重複している
 ``conf.py`` 側のタクソノミー辞書へ登録されていない ID を指定すると、
 ビルドはエラーで停止します ::
 
-    docs/posts/example.md: ERROR: [maatlog.taxonomy.undefined] Taxonomy ID is not configured; field=maatlog-tags; value='unknown-tag'; expected=an ID present in the corresponding MaatLog taxonomy config
+    docs/posts/example.md:4: ERROR: [maatlog.taxonomy.undefined] Taxonomy ID is not configured; field=maatlog-tags; value='unknown-tag'; expected=an ID present in the corresponding MaatLog taxonomy config
 
 診断コードは ``maatlog.taxonomy.undefined`` です。
 ID 自体が ``[a-z0-9][a-z0-9._-]*`` のパターンに一致しない場合は、診断コードが
 ``maatlog.taxonomy-id.invalid`` になります。
 対応するタクソノミー辞書(``maatlog_tags`` ・ ``maatlog_categories`` ・
-``maatlog_authors``)が ``conf.py`` で ``None`` のままだと、この検証自体が
-働きません。
-意図せず ID の妥当性チェックが効いていない場合は、まずこの3つの
+``maatlog_authors``)が ``conf.py`` で ``None`` のままだと、未定義 ID の
+所属チェックだけが行われず、使われた ID は自動登録されます。
+ID の文字種チェック(``maatlog.taxonomy-id.invalid``)は、辞書の有無に
+かかわらず行われます。
+意図せず未定義 ID のチェックが効いていない場合は、まずこの3つの
 設定値を確認してください。
 タクソノミー辞書の設定方法は :doc:`configuration`
 の「タクソノミー辞書」節を参照してください
@@ -87,9 +89,12 @@ MyST の front matter は YAML の暗黙の型付けに従うため、クォー�
 - ``maatlog-published-at: 2026-07-01`` のように時刻を省略すると、YAML の
   日付型として解釈され、MaatLog が受け付ける日時文字列にはなりません
 
-どちらの場合も、診断コードは ``maatlog.metadata.type`` です ::
+どちらの場合も、診断コードは ``maatlog.metadata.type`` です。
+シーケンス内の非文字列要素ごとに1件ずつ診断が出力されるため、
+``maatlog-tags: [on, 1.2]`` の例では同じ診断が2件出力されます ::
 
-    docs/posts/example.md:4: ERROR: [maatlog.metadata.type] Invalid metadata type; field=maatlog-tags; value=True; expected=a string or sequence of strings
+    docs/posts/example.md:4: ERROR: [maatlog.metadata.type] Invalid metadata type; field=maatlog-tags; value=[True, 1.2]; expected=a string or sequence of strings
+    docs/posts/example.md:4: ERROR: [maatlog.metadata.type] Invalid metadata type; field=maatlog-tags; value=[True, 1.2]; expected=a string or sequence of strings
 
 対処は、曖昧になりうる値をクォートで囲むことと、日時には時刻とタイムゾーンの
 オフセットを両方含めることです
@@ -119,7 +124,7 @@ html_baseurl と Feed の設定
 ``maatlog_generate_feeds`` が既定値の ``True`` のまま、完全な HTML を出力する
 ビルダーで ``html_baseurl`` を設定していないと、ビルドはエラーで停止します ::
 
-    ERROR: [maatlog.feed.baseurl-required] html_baseurl is required for feed generation; field=html_baseurl; expected=an absolute HTTP or HTTPS URL with a host and without userinfo, query, or fragment
+    ERROR: [maatlog.feed.baseurl-required] html_baseurl is required for feed generation; field=html_baseurl; value=; expected=an absolute HTTP or HTTPS URL with a host and without userinfo, query, or fragment
 
 診断コードは ``maatlog.feed.baseurl-required`` です。
 対処は、 ``conf.py`` に絶対 URL の ``html_baseurl`` を設定するか、Atom Feed
