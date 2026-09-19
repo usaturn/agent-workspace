@@ -23,7 +23,7 @@ _DIST_MODE_RE = re.compile(r"^--dist(=.*)?$")
 
 
 @pytest.fixture(autouse=True)
-def _isolate_quality_test_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+def isolate_quality_test_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep subprocess assertions independent of ambient overrides."""
     monkeypatch.delenv("VERIFY_BROWSER_WORKERS", raising=False)
     monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
