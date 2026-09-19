@@ -155,13 +155,15 @@ full プロファイルはブラウザを使うアクセシビリティテスト
 
 ``quick``
     static と同じ検査に続けて、ブラウザを使わないテストを並列実行し
-    （``pytest -n auto -m "not browser and not distribution"``）、最後に配布物の
+    （``pytest -n auto --dist loadgroup -m "not browser and not distribution"``）、最後に配布物の
     テストを別の直列実行で行います（``pytest -m distribution``）。
 
 ``full``
-    リリース前のゲートです。static チェック、ブラウザを使うアクセシビリティテストを
-    含む全テスト、配布物のビルド（``uv build``）、配布物のテスト（``twine check``
-    はこの中で実行します）を実行します。
+    リリース前のゲートです。static チェック、非browser・非distributionのテスト
+    （``-n auto --dist loadgroup``）、browser・非distributionのテスト
+    （``-n 2 --dist loadscope``）、配布物のビルド（``uv build``）1回、配布物の
+    テストの直列実行1回（``twine check`` を含む）の順に実行します。
+    ブラウザのテストにはアクセシビリティ検査も含まれます。
 
 ``minimum`` / ``latest``
     CI が実行する Sphinx の互換性マトリクスです。``uv pip install`` で Sphinx の
@@ -172,20 +174,30 @@ full プロファイルはブラウザを使うアクセシビリティテスト
 チェックが失敗した時点で停止し、テストには進みません。authoritative な検証入口は
 引き続き ``full`` です。
 
-8コア / 31GB の Dev Container で、``uv sync`` と ``npm ci`` が済んだ状態での実測値
-（2026-09-11）。``quick`` の値は配布物のテストを直列実行へ分離する前の計測で、その
-直列実行分を含みません:
+``full`` のブラウザ実行は既定で2 workersです。``VERIFY_BROWSER_WORKERS`` に
+1〜4の整数を指定して変更できます。browserに ``-n auto`` は使いません。
+この設定は非browserと配布物の実行には影響しません::
 
-``quick`` はブラウザを使わないテストを並列実行する（``-n auto``）ため、実行時間は
-使えるコア数に依存します。配布物のテストはその後、直列で実行されます。
+    VERIFY_BROWSER_WORKERS=1 ./scripts/ci/verify.sh full
 
-=====================  ================
-プロファイル           実行時間
-=====================  ================
-``static``             約17秒
-``quick``              約1.3〜1.7分
-``full``               約12〜16分
-=====================  ================
+テスト件数は追加・変更に伴って変わります。固定件数に頼らず、現在の対象を収集します::
+
+    uv run --no-sync pytest tests --collect-only -q
+    uv run --no-sync pytest tests --collect-only -q -m 'not browser and not distribution'
+    uv run --no-sync pytest tests --collect-only -q -m 'browser and not distribution'
+    uv run --no-sync pytest tests --collect-only -q -m distribution
+
+開発用リポジトリでは ``full`` / ``quick`` の実行前に
+``git submodule update --init public`` を行い、上記の収集コマンドに
+``tools/public_sync/tests .agents`` を加えます。ローカル検証の既定対象には、
+これらの親専用ディレクトリが存在すれば含まれます。CIでは共有の品質検査を
+``ci-shared``、親専用の検査を ``private-contract`` が担当します。
+``public-candidate`` は実際にexportした公開リポジトリの配置で ``full`` を実行します。
+
+実行時間はCPU、依存、キャッシュ状態、対象revisionに依存します。比較時は入力と環境を
+揃えてスクリプト全体を測り、ローカル・CI・公開候補の時間を分けて記録します。
+ログの初期化に成功すると、保存先を表示し、末尾に ``EXIT=`` で終了状態を記録します。
+測定ごとに ``VERIFY_LOG_DIR`` を分けると、ログのローテーションによる消失を防げます。
 
 ライセンスとステータス
 ----------------------
