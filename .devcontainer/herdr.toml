@@ -1,3 +1,9 @@
+[theme.custom]
+# accent はフォーカス中ペインの枠やハイライトに使われる。
+# catppuccin 既定の青系は非フォーカス枠との差が小さいため、
+# ダーク背景で一目で分かる高コントラストの yellow に変える
+accent = "#f9e2af"
+
 [keys]
 prefix = "ctrl+k"
 
@@ -8,6 +14,8 @@ sidebar_min_width = 28
 sidebar_max_width = 56
 # 状態を色だけに依存させず、記号でも判別できるようにする
 status_indicators = "symbols"
+# 複数ペインを並べたとき、各ペインの枠にエージェント名を表示して識別しやすくする
+show_agent_labels_on_pane_borders = true
 
 [ui.sidebar.spaces]
 # Space 間に空行を作らない（既定値だが意図として固定する）
