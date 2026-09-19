@@ -37,7 +37,8 @@ Sphinx と :term:`MaatLog` を使って、最初のブログ記事を公開で�
 
 #. 作業ディレクトリを作成して移動する ::
 
-    mkdir my-maatlog-blog && cd my-maatlog-blog
+    mkdir my-maatlog-blog
+    cd my-maatlog-blog
 
 #. 記事を置くディレクトリを作成する ::
 
@@ -49,6 +50,8 @@ Sphinx と :term:`MaatLog` を使って、最初のブログ記事を公開で�
 
    Windows（PowerShell）では ``py -m venv .venv`` で作成し、 ``.venv\Scripts\Activate.ps1`` で有効化する。
    ``&&`` でつないだコマンドは 1 行ずつ分けて実行する。
+   Debian / Ubuntu で ``ensurepip`` が無いために失敗する場合は ``apt install python3.14-venv`` で導入するか、
+   ``uv venv .venv`` を使ってください。
 
 #. プロジェクト直下に ``conf.py`` を作成する ::
 
