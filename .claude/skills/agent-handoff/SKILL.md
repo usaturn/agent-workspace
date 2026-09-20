@@ -1,6 +1,6 @@
 ---
 name: agent-handoff
-description: エージェント間で作業を受け渡すときに使う。渡す側 —「区切りのいい所で停止して引き継ぎ資料を作って」「別のエージェントに実装させる」「この Spec を渡せば足りるか」「handoff を書いて」と言われたとき。受け取る側 — 他のエージェント（Codex / Grok / 別セッションの Claude Code）が superpowers・brainstorming・writing-plans・review-fix-planning・subagent-driven-development で進めた作業を「引き継いで」「続きをやって」「どこまで終わったか確認して」と言われたとき。tmp/docs_draft/claude_handoffs/ の handoff アーティファクトを読み書きし、決定済みの裁定・触ってはいけない範囲・検証手順・着地先まで引き渡す
+description: エージェント間で作業を受け渡すときに使う。渡す側 —「区切りのいい所で停止して引き継ぎ資料を作って」「別のエージェントに実装させる」「この Spec を渡せば足りるか」「handoff を書いて」と言われたとき。受け取る側 — 他のエージェント（Codex / Grok / 別セッションの Claude Code）が superpowers・brainstorming・writing-plans・review-fix-planning・subagent-driven-development で進めた作業を「引き継いで」「続きをやって」「どこまで終わったか確認して」と言われたとき。tmp/docs_draft/claude_handoffs/ の handoff アーティファクトを読み書きし、決定済みの裁定・触ってはいけない範囲・検証手順・反映先まで引き渡す
 allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(git *), Bash(gh *), Bash(uv run *), Write(tmp/docs_draft/claude_handoffs/**), Edit(tmp/docs_draft/claude_handoffs/**), Write(docs_draft/superpowers/**), Edit(docs_draft/superpowers/**)
 ---
 
@@ -32,9 +32,9 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(git *), Ba
 4. **自分にしか書けないフィールドを埋める。**次の 5 つは自分で書く。
 
    - `decisions` — 決着済みの判断すべて。disposition は `fix` / `skip` / `deferred` / `resolved` と 1 行の理由。**`skip` の項目は `fix` と同じくらい重要である。** 書かなければ「対応しない」が「まだやっていない」に見える。
-   - `out_of_scope` — 拘束力を持つ。自明に思えても書く。特に紛らわしいもの、つまり「同じ修正が要りそうな隣のファイル」「ついでに直せそうなリファクタ」「ここでは着地条件でないテストスイート」を名指しする。
+   - `out_of_scope` — 拘束力を持つ。自明に思えても書く。特に紛らわしいもの、つまり「同じ修正が要りそうな隣のファイル」「ついでに直せそうなリファクタ」「ここでは完了条件でないテストスイート」を名指しする。
    - `verification` — 実行するコマンドと、それに必要な隔離。`isolation` を落とすと、設定まわりのバグを再現しようとした受け手がユーザの実環境に対して再現してしまう。
-   - `landing` — 着地ブランチ、既存 PR、やってはいけないこと（新規 PR、`*-review-fixes` のような別ブランチ、ここでは適用しないゲート）、リポジトリが要求する commit trailer。
+   - `landing` — 反映先のブランチ、既存 PR、やってはいけないこと（新規 PR、`*-review-fixes` のような別ブランチ、ここでは適用しないゲート）、リポジトリが要求する commit trailer。
    - `git.worktree` / `git.branch` / `git.head` / `git.status` — 実際に作業がある場所と、そのチェックアウトの branch / HEAD / status。Claude Code では `.claude/worktrees/` 配下で作業し、親チェックアウトは detached のことが多い。両方を書く。片方しか書かないと、受け手はこちらのコマンドを親チェックアウトで走らせて別のツリーを編集する。
 
 5. **手書きで落としがちな項目を埋める。**このランタイムでは次が定番の穴になる。
@@ -58,9 +58,9 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(git *), Ba
 
 3. **最新の `.handoff.md` を読む。** 正確なフィールドが要るときは対の `.handoff.json` も読む。`schema_version` を確認する。version 1 のアーティファクトには `decisions` / `out_of_scope` / `verification` / `landing` が無く、その不在は「空」ではなく **「不明」** を意味する。
 
-4. **動く前に状態を報告する。** セッションとエージェント、検出したスキル、現在のフェーズ／ゲート、完了・未完了のタスク、決定済みの裁定、対象外の範囲、検証の証跡、着地先。
+4. **動く前に状態を報告する。** セッションとエージェント、検出したスキル、現在のフェーズ／ゲート、完了・未完了のタスク、決定済みの裁定、対象外の範囲、検証の証跡、反映先。
 
-5. **handoff の状態からのみ続ける。** `out_of_scope` は拘束力を持つ。小さく勝てそうに見えても `skip` の判断を開け直さない。誤っていると考えるなら、そう述べて止まる。handoff が自分の記憶と食い違うときは handoff を採る。`verification.commands` を指定された隔離のもとで走らせ、自分の習慣ではなく `landing` に従って着地する。
+5. **handoff の状態からのみ続ける。** `out_of_scope` は拘束力を持つ。小さく勝てそうに見えても `skip` の判断を開け直さない。誤っていると考えるなら、そう述べて止まる。handoff が自分の記憶と食い違うときは handoff を採る。`verification.commands` を指定された隔離のもとで走らせ、自分の習慣ではなく `landing` の指定どおりに作業を完了させる。
 
 ## アーティファクトの作成
 
@@ -72,7 +72,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(git *), Ba
 
 - `uv run python <skill-creator-path>/scripts/quick_validate.py .agents/skills/agent-handoff`
 - `uv run python <skill-creator-path>/scripts/quick_validate.py .claude/skills/agent-handoff`
-- `uv run pytest .agents/skills/agent-handoff/tests -q` — 両ランタイム版が同じ引き継ぎ契約を述べていること、およびスキルが参照するパスが実在することを検査する
+- `uv run pytest .agents/skills/agent-handoff/tests -q` — 両ランタイム版が同じ引き継ぎ仕様を述べていること、およびスキルが参照するパスが実在することを検査する
 
 ## 参照
 

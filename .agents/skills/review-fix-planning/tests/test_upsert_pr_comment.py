@@ -128,7 +128,7 @@ def test_upsert_patches_existing_own_comment() -> None:
             "html_url": "https://github.com/usaturn/maatlog/pull/225#issuecomment-41",
         },
     )
-    result = mod.upsert(225, "usaturn/maatlog", "claude-opus-5", "### 作業結果\n- 着地済み", runner=gh)
+    result = mod.upsert(225, "usaturn/maatlog", "claude-opus-5", "### 作業結果\n- push 済み", runner=gh)
     assert result["action"] == "updated"
     method_call = next(call for call in gh.calls if call[0][2] == "--method")
     assert method_call[0][3] == "PATCH"

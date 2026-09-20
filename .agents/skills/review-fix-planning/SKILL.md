@@ -108,7 +108,7 @@ The comment must stand alone: a reader with only the PR can understand the decis
 - 解消済み: 件数と代表根拠
 
 ### 作業結果
-- このターン: 計画のみ | 着地済み | 途中停止
+- このターン: 計画のみ | push 済み | 途中停止
 - Spec: `<path>`（gitignore 対象でローカルにしか無い）または未作成
 - commit / push: `<sha>` またはしていない
 - 次: 承認待ち | 完了 | 停止理由
