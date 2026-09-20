@@ -1,15 +1,18 @@
 """Guard: tests requesting ``distribution_artifacts`` share one xdist group.
 
-``quick`` runs its browser-less pytest with ``--dist loadgroup`` (issue #263)
-and the distribution-marked tests in a serial follow-up run. Since issue #318
-the wheel/sdist pair comes from the shared ``distribution_artifacts`` session
-fixture (tests/fixtures/distribution.py): each pytest process builds once into
-its own basetemp, so workers can never race on a shared repo-root ``dist/``.
-``loadgroup`` still matters for a different reason — it keeps every item of
-the group on one worker so the pair is built once per run instead of once per
-worker. xdist joins *every* ``xdist_group`` mark on an item into the effective
-group name, so an extra group added later would silently split them again
-while a mere presence check passed.
+``quick`` runs its single browser-less pytest with ``--dist loadgroup``
+(issues #263, #360), so the distribution-marked tests share that run: the
+group pins them to one worker, whose session fixture builds the wheel/sdist
+pair once into that worker's basetemp while the other workers proceed.
+``full`` instead builds the archives into the repo-root ``dist/`` and runs the
+group serially against them. Since issue #318 the pair comes from the shared
+``distribution_artifacts`` session fixture (tests/fixtures/distribution.py):
+each pytest process builds once into its own basetemp, so workers can never
+race on a shared repo-root ``dist/``. ``loadgroup`` is what keeps every item
+of the group on one worker so the pair is built once per run instead of once
+per worker. xdist joins *every* ``xdist_group`` mark on an item into the
+effective group name, so an extra group added later would silently split them
+again while a mere presence check passed.
 """
 
 from __future__ import annotations

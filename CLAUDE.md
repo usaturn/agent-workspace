@@ -52,11 +52,11 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 ### 検証プロファイル
 
 - 差分全体に次の基準を適用し、該当する最も重いプロファイルを `./scripts/ci/verify.sh <profile>` で実行する。優先順位は `full`、`quick`、`static` の順とする
-- `full` — `pyproject.toml`、`uv.lock`、`package.json`、`package-lock.json`、`MANIFEST*`、`scripts/ci/verify.sh`、`src/maatlog/themes/`、`tests/acceptance/` の変更、またはリリース前の `version-export`
+- `full` — `pyproject.toml`、`uv.lock`、`package.json`、`package-lock.json`、`MANIFEST*`、`scripts/ci/verify.sh`、`src/maatlog/themes/`、`tests/acceptance/`、frontend ツールのルート設定(`.nvmrc`、`.prettierignore`、`eslint.config.mjs`、`prettier.config.mjs`、`stylelint.config.mjs`、`tsconfig.json`)の変更、またはリリース前の `version-export`
 - `quick` — `full` と `static` のいずれにも該当しない変更。Python ロジック、`browser` マーカーのないテスト、`tools/` の変更を含む
 - `static` — 型注釈、docstring、コメント、フォーマット、文書だけの変更
 - `full` と `quick` は pytest が `tools/public_sync/tests` を含むため、実行前に `git submodule update --init public` を行う。`public/` が未初期化の worktree では、差分と無関係に9件が失敗する。`static` は pytest を実行しないため不要
-- `quick` は `browser` マーカー付きのテスト（アクセシビリティを含むブラウザ受け入れテスト）を実行しない。非browser・非distributionを `-n auto --dist loadgroup`、distributionを別の直列実行で検査する
+- `quick` は `browser` マーカー付きのテスト（アクセシビリティを含むブラウザ受け入れテスト）を実行しない。Python の静的検査（ruff / pyright。npm 系は `full` / `static` だけ）のあと、`-n auto --dist loadgroup -m 'not browser'` の1回の並列実行で検査する。distribution テストもこの実行に含まれ、`xdist_group` で単一 worker に固定される
 - `full` は静的検査、非browser・非distribution、browser・非distribution、配布物のbuildとdistributionの順に実行する。browserは `--dist loadscope`、既定2 workers。`VERIFY_BROWSER_WORKERS` で1〜4を指定できる
 - 件数は固定せず、`uv run --no-sync pytest tests tools/public_sync/tests .agents --collect-only -q` で収集する。各実行区分は `-m 'not browser and not distribution'`、`-m 'browser and not distribution'`、`-m distribution` で確認する
 

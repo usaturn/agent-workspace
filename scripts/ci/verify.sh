@@ -223,18 +223,25 @@ if [[ "$profile" == "full" ]]; then
   printf 'browser workers: %d\n' "$verify_browser_workers"
   printf 'browser distribution: loadscope\n'
 fi
-# The static checks shared by `full`, `static` and `quick` (issue #264). One
-# definition, so adding a tool or changing the targets is a single edit.
-# Fail-fast order (issue #148): these cost seconds, so every profile runs them
-# before its pytest invocation and a lint or type error surfaces immediately
-# instead of after the suite. `npm ci` must precede `npm run check`, which needs
-# node_modules (eslint / prettier / tsc / stylelint). `set -e` applies inside
+# The Python-side static checks shared by `full`, `static` and `quick`
+# (issue #264). One definition, so adding a tool or changing the targets is a
+# single edit. Fail-fast order (issue #148): these cost seconds, so the
+# quality profiles (`full`, `static` and `quick`) run them first — `full`
+# and `quick` before pytest — so a lint or type error surfaces
+# immediately instead of after the suite. `set -e` applies inside
 # the body and every call site below is a plain command, so the first failing
 # check still aborts the whole script.
-run_static_checks() {
+run_python_static_checks() {
   uv run --no-sync ruff check "${quality_targets[@]}"
   uv run --no-sync ruff format --check "${quality_targets[@]}"
   uv run --no-sync pyright "${quality_targets[@]}"
+}
+
+# `full` and `static` additionally run the frontend checks. `npm ci` must
+# precede `npm run check`, which needs node_modules (eslint / prettier / tsc /
+# stylelint).
+run_static_checks() {
+  run_python_static_checks
   npm ci
   npm run check
 }
@@ -266,13 +273,19 @@ case "$profile" in
     run_static_checks
     ;;
   quick)
-    # Same static checks as `static`, then browser-less pytest. The
-    # distribution-marked tests are split into a serial follow-up run whose
-    # session fixture builds the archives once into a run-private basetemp;
-    # nothing here writes to the repo-root dist/.
-    run_static_checks
-    uv run --no-sync pytest -n auto --dist loadgroup -m "not browser and not distribution" -v "${pytest_targets[@]}"
-    uv run --no-sync pytest -m distribution -v "${pytest_targets[@]}"
+    # Issue #360: `quick` keeps only the Python static checks. The `npm ci` /
+    # `npm run check` pair guards frontend tooling that `full` already owns —
+    # every path it protects (theme assets under src/maatlog/themes/, the npm
+    # manifests, the frontend tooling root configs) selects the `full`
+    # profile — so quick paid ~5-7 s for no coverage. A single browser-less
+    # pytest run then covers everything else:
+    # `xdist_group("distribution")` holds all distribution tests on one worker
+    # under `--dist loadgroup`, and that worker's session fixture builds the
+    # archives once into its run-private basetemp while the other workers
+    # proceed — the serial follow-up run from issue #318 only pays off in
+    # `full`, where the gate must verify a specific repo-root dist/ tree.
+    run_python_static_checks
+    uv run --no-sync pytest -n auto --dist loadgroup -m "not browser" -v "${pytest_targets[@]}"
     ;;
   minimum)
     uv pip install 'Sphinx==9.1.0' 'myst-parser==5.1.0'

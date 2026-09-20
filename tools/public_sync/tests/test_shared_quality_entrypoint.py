@@ -839,17 +839,22 @@ def test_quick_profile_adds_browser_less_pytest_after_static_checks(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Issue #260: `quick` is `static` plus a browser-less pytest run — and,
-    since issue #318, a serial follow-up run for the distribution marker.
+    """Issue #260: `quick` is a Python-only static pass plus one browser-less
+    pytest run — since issue #360 the distribution-marked tests share that run
+    instead of a serial follow-up.
 
     The browser marker covers the slow browser acceptance suite, and
-    `-m "not browser and not distribution"` is a mechanical filter that needs
-    no judgement about what changed. The distribution build and the
-    compatibility-matrix `uv pip install` stay out: the profile never touches
-    the repo-root dist/ or the venv — the second pytest run's session fixture
-    builds the archives once into a run-private basetemp.
+    `-m "not browser"` is a mechanical filter that needs no judgement about
+    what changed. The distribution tests ride along inside the same run:
+    `xdist_group("distribution")` pins them to a single worker, whose session
+    fixture builds the archives once into that worker's basetemp — one real
+    build, overlapped with the rest of the suite. The distribution build, the
+    frontend `npm` pair and the compatibility-matrix `uv pip install` stay
+    out: the profile never touches the repo-root dist/, the venv or
+    node_modules (issue #360 dropped the npm checks; every path they guard
+    selects `full`).
 
-    Issue #263 adds `-n auto --dist loadgroup` to the first run. `auto` rather
+    Issue #263 adds `-n auto --dist loadgroup` to the run. `auto` rather
     than a fixed worker count because `quick` is a development-time profile:
     CI never runs it (the matrix is full / minimum / latest), so it executes
     on whatever the developer has — the 8-core Dev Container, another machine,
@@ -863,24 +868,16 @@ def test_quick_profile_adds_browser_less_pytest_after_static_checks(
     ruff_check = calls.index(("uv", "run --no-sync ruff check src tests tools .agents"))
     ruff_format = calls.index(("uv", "run --no-sync ruff format --check src tests tools .agents"))
     pyright = calls.index(("uv", "run --no-sync pyright src tests tools .agents"))
-    npm_ci = calls.index(("npm", "ci"))
-    frontend = calls.index(("npm", "run check"))
     pytest_calls = [index for index, (tool, argv) in enumerate(calls) if tool == "uv" and "pytest" in argv]
 
-    assert len(pytest_calls) == 2
-    parallel_call, distribution_call = pytest_calls
+    assert len(pytest_calls) == 1
+    (parallel_call,) = pytest_calls
     assert calls[parallel_call] == (
         "uv",
-        "run --no-sync pytest -n auto --dist loadgroup"
-        " -m not browser and not distribution -v tests tools/public_sync/tests .agents",
+        "run --no-sync pytest -n auto --dist loadgroup -m not browser -v tests tools/public_sync/tests .agents",
     )
-    # The distribution run is serial: parallelising it would just multiply the
-    # identical per-worker basetemp builds the fixture already isolates.
-    assert calls[distribution_call] == (
-        "uv",
-        "run --no-sync pytest -m distribution -v tests tools/public_sync/tests .agents",
-    )
-    assert ruff_check < ruff_format < pyright < npm_ci < frontend < parallel_call < distribution_call
+    assert ruff_check < ruff_format < pyright < parallel_call
+    assert not any(tool == "npm" for tool, _argv in calls)
     assert not [argv for tool, argv in calls if tool == "uvx"]
     assert _uv_pip_install_calls(calls) == []
     assert not any("build" in argv for _tool, argv in calls)
@@ -917,31 +914,43 @@ def test_quick_profile_fail_fast_stops_before_pytest_on_static_lint_failure(
     assert logs[0].read_text().rstrip("\n").splitlines()[-1] == "EXIT=1"
 
 
-STATIC_CHECK_CALLS = (
+PYTHON_STATIC_CHECK_CALLS = (
     ("uv", "run --no-sync ruff check src tests tools .agents"),
     ("uv", "run --no-sync ruff format --check src tests tools .agents"),
     ("uv", "run --no-sync pyright src tests tools .agents"),
+)
+
+STATIC_CHECK_CALLS = (
+    *PYTHON_STATIC_CHECK_CALLS,
     ("npm", "ci"),
     ("npm", "run check"),
 )
 
 
-def _calls_through_static_checks(entries: list[tuple[str, str, str]]) -> list[tuple[str, str]]:
+def _calls_through_static_checks(
+    entries: list[tuple[str, str, str]],
+    *,
+    frontend: bool = True,
+) -> list[tuple[str, str]]:
     """Return every call up to and including the last static check.
 
-    The static checks are contiguous and end with `npm run check` in every
-    profile that runs them, so this slice is what the profiles must share.
+    The static checks are contiguous; `full` and `static` end them with
+    `npm run check`, `quick` (issue #360) ends them with pyright.
     """
     calls = [(tool, argv) for tool, _cwd, argv in entries]
-    return calls[: calls.index(("npm", "run check")) + 1]
+    last = ("npm", "run check") if frontend else PYTHON_STATIC_CHECK_CALLS[-1]
+    return calls[: calls.index(last) + 1]
 
 
-def test_static_checks_are_identical_across_full_static_and_quick(
+def test_static_checks_are_identical_across_profiles(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Issue #264: the static checks have a single definition in verify.sh, so
-    `full`, `static` and `quick` must issue the same calls in the same order.
+    """Issue #264: the static checks have a single definition in verify.sh.
+
+    `full` and `static` issue the same calls in the same order; `quick`
+    (issue #360) runs only their Python prefix — the npm pair guards frontend
+    tooling whose covered paths all select `full`.
 
     Asserting on the recorded calls rather than on the script text keeps this
     meaningful however the shared definition is expressed. What it pins down is
@@ -949,20 +958,28 @@ def test_static_checks_are_identical_across_full_static_and_quick(
     leaves the calls identical and still passes, but this fails as soon as that
     copy and the shared definition say different things.
     """
-    expected = [
+    expected_frontend = [
         ("uv", "lock --check"),
         ("uv", "sync --locked --all-groups"),
         *STATIC_CHECK_CALLS,
+    ]
+    expected_python = [
+        ("uv", "lock --check"),
+        ("uv", "sync --locked --all-groups"),
+        *PYTHON_STATIC_CHECK_CALLS,
     ]
     observed: dict[str, list[tuple[str, str]]] = {}
     for profile in ("full", "static", "quick"):
         profile_dir = tmp_path / profile
         profile_dir.mkdir()
-        observed[profile] = _calls_through_static_checks(_run_quality_profile(profile_dir, monkeypatch, profile))
+        observed[profile] = _calls_through_static_checks(
+            _run_quality_profile(profile_dir, monkeypatch, profile),
+            frontend=profile != "quick",
+        )
 
-    assert observed["full"] == expected
-    assert observed["static"] == expected
-    assert observed["quick"] == expected
+    assert observed["full"] == expected_frontend
+    assert observed["static"] == expected_frontend
+    assert observed["quick"] == expected_python
 
 
 @pytest.mark.parametrize("profile", ["minimum", "latest"])
@@ -1301,21 +1318,18 @@ def test_quick_profile_pytest_is_parallel_with_group_aware_scheduling(
     the two flags independently means losing `--dist loadgroup` fails here
     instead of weakening the distribution group silently.
 
-    Since issue #318 the distribution-marked tests run in a second, serial
-    pytest call: their session fixture builds the archives once per process
-    into a run-private basetemp, so worker flags there would only multiply
-    identical builds. Only the first call may carry them.
+    Since issue #360 the distribution-marked tests share this single run: the
+    group's lone worker is where the session fixture builds the archives once,
+    so `loadgroup` is also what bounds the real `uv build` executions to one.
     """
     entries = _run_quality_profile(tmp_path, monkeypatch, "quick")
     calls = [(tool, argv) for tool, _cwd, argv in entries]
     pytest_argv = [argv for tool, argv in calls if tool == "uv" and "pytest" in argv]
 
-    assert len(pytest_argv) == 2
-    parallel_argv, distribution_argv = pytest_argv
+    assert len(pytest_argv) == 1
+    (parallel_argv,) = pytest_argv
     assert "-n auto" in parallel_argv
     assert "--dist loadgroup" in parallel_argv
-    leaked = _worker_flags(distribution_argv)
-    assert not leaked, f"the serial distribution run must not gain worker flags: {leaked}"
 
 
 @pytest.mark.parametrize("profile", ["minimum", "latest"])
