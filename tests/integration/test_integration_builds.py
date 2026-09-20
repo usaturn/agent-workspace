@@ -469,6 +469,7 @@ def test_xdist_group_shares_one_build_inside_one_worker(tmp_path: Path) -> None:
         text=True,
         cwd=repo,
         check=False,
+        timeout=300,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     logs = list(log_dir.glob("*.jsonl"))
