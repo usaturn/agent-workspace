@@ -226,9 +226,9 @@ fi
 # The Python-side static checks shared by `full`, `static` and `quick`
 # (issue #264). One definition, so adding a tool or changing the targets is a
 # single edit. Fail-fast order (issue #148): these cost seconds, so the
-# quality profiles (`full`, `static` and `quick`) run them before their
-# pytest invocation and a lint or type error surfaces immediately instead of
-# after the suite. `set -e` applies inside
+# quality profiles (`full`, `static` and `quick`) run them first — `full`
+# and `quick` before pytest — so a lint or type error surfaces
+# immediately instead of after the suite. `set -e` applies inside
 # the body and every call site below is a plain command, so the first failing
 # check still aborts the whole script.
 run_python_static_checks() {
