@@ -977,8 +977,8 @@ img {
   max-width: 100%;
 }
 
-/* 単位なし :height: の属性値を尊重し、管理画像の領域予約と専用スタイルを保つ。 */
-img:where(:not([height]), [data-maatlog-srcset]) {
+/* 高さだけを指定した単位なし :height: を尊重し、両属性の画像は比率を保って縮める。 */
+img:where(:not([height]), [width][height], [data-maatlog-srcset]) {
   height: auto;
 }
 

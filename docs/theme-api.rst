@@ -557,10 +557,11 @@ hover でしか permalink を開きません。
   ``.maatlog-post-hero-image`` / ``.maatlog-post-card-image`` をそのまま使います
 * **任意スタイル** — ``maatlog-base`` のスタイルシートは 1.23 からすべての
   ``img`` に ``max-width: 100%`` を適用し、containing block に収めます。
-  ``height: auto`` は ``height`` 属性のない画像と
-  ``data-maatlog-srcset="w-v1"`` を持つ管理画像に適用します。
-  本文中の通常画像では、docutils の単位なし ``:height:`` が出力する
-  ``height`` 属性を尊重します。
+  ``height: auto`` は ``height`` 属性のない画像、``width`` と ``height``
+  の両属性を持つ画像、``data-maatlog-srcset="w-v1"`` を持つ管理画像に適用します。
+  本文中の通常画像では、``width`` 属性を伴わない docutils の単位なし
+  ``:height:`` が出力する ``height`` 属性を尊重します。
+  本文中の通常画像で両属性を持つ場合は、幅が縮んでも縦横比を保ちます。
   管理画像は、専用の高さ指定がない箇所では幅が縮んでも縦横比を保ち、
   トップ画像などの専用の高さ指定は引き続き優先されます。
   これらはレスポンシブ画像の有効・無効にかかわらず適用され、

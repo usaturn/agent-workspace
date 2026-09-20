@@ -23,9 +23,9 @@ img {
   max-width: 100%;
 }
 
-/* 単位なし :height: の属性値を尊重しつつ、管理画像は縦横比を保って縮める。
+/* 高さだけを指定した単位なし :height: を尊重し、両属性を持つ画像は比率を保って縮める。
    :where() で詳細度を上げず、トップ画像などの専用 height 指定を優先する。 */
-img:where(:not([height]), [data-maatlog-srcset]) {
+img:where(:not([height]), [width][height], [data-maatlog-srcset]) {
   height: auto;
 }
 
