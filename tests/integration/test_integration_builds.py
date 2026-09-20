@@ -278,3 +278,81 @@ def test_get_requires_build_callback(tmp_path: Path) -> None:
     callback: Callable[[Path], BuiltProject] = fail_build
     with pytest.raises(RuntimeError, match="boom"):
         sites.get(key, callback)
+
+
+_PROBE = """\
+import json
+import os
+from pathlib import Path
+
+import pytest
+from fixtures.integration_builds import BuiltProjects
+
+LOG_DIR = Path(os.environ["PROBE_LOG_DIR"])
+
+FILES = {"about.rst": "About\\n=====\\n\\nWorker-locality probe.\\n"}
+
+
+@pytest.fixture(scope="session")
+def probe_projects(tmp_path_factory: pytest.TempPathFactory) -> BuiltProjects:
+    return BuiltProjects(tmp_path_factory.mktemp("probe-builds"))
+
+
+def _record(projects: BuiltProjects) -> None:
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "master")
+    built = projects.project(files=FILES)
+    entry = {"worker": worker, "root": str(built.root), "outdir": str(built.outdir)}
+    with (LOG_DIR / f"{worker}.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(entry) + "\\n")
+
+
+@pytest.mark.xdist_group("probe-shared")
+def test_probe_first(probe_projects: BuiltProjects) -> None:
+    _record(probe_projects)
+
+
+@pytest.mark.xdist_group("probe-shared")
+def test_probe_second(probe_projects: BuiltProjects) -> None:
+    _record(probe_projects)
+"""
+
+
+def test_xdist_group_shares_one_build_inside_one_worker(tmp_path: Path) -> None:
+    """Two same-group tests must land on one worker and share one result."""
+    import json
+    import subprocess
+    import sys
+
+    log_dir = tmp_path / "probe-logs"
+    log_dir.mkdir()
+    probe = tmp_path / "test_probe_shared.py"
+    probe.write_text(_PROBE, encoding="utf-8")
+    env = os.environ | {"PROBE_LOG_DIR": str(log_dir)}
+    repo = Path(__file__).parents[2]
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-c",
+            str(repo / "pyproject.toml"),
+            str(probe),
+            "-n",
+            "2",
+            "--dist",
+            "loadgroup",
+            "-q",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        cwd=repo,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    logs = list(log_dir.glob("*.jsonl"))
+    assert len(logs) == 1
+    records = [json.loads(line) for line in logs[0].read_text(encoding="utf-8").splitlines()]
+    assert len(records) == 2
+    assert len({record["root"] for record in records}) == 1
+    assert len({record["outdir"] for record in records}) == 1
