@@ -140,9 +140,8 @@ def test_key_distinguishes_config_shape_and_order() -> None:
         config={"outer": {"inner": [1, 2]}, "alpha": 1, "beta": 2},
         extensions=["b_ext", "a_ext"],
     )
-    assert make_build_key(route="inprocess", files=FILES, config={"p": Path("x")}) != make_build_key(
-        route="inprocess", files=FILES, config={"p": "x"}
-    )
+    with pytest.raises(TypeError, match="not stable"):
+        make_build_key(route="inprocess", files=FILES, config={"p": Path("x")})
     assert make_build_key(route="inprocess", files=FILES, conf_py_prefix="# a") != make_build_key(
         route="inprocess", files=FILES, conf_py_prefix="# b"
     )
@@ -204,6 +203,24 @@ def test_config_rejects_non_builtin_subtypes() -> None:
         make_build_key(route="inprocess", files=FILES, config={"outer": {"inner": StrAxis.CATEGORY}})
     with pytest.raises(TypeError, match="keys must be strings"):
         make_build_key(route="inprocess", files=FILES, config={StrAxis.CATEGORY: 1})  # type: ignore[dict-item]
+
+
+def test_config_accepts_top_level_mapping() -> None:
+    wrapped = MappingProxyType({"x": 1})
+    assert make_build_key(route="inprocess", files=FILES, config=wrapped) == make_build_key(
+        route="inprocess", files=FILES, config={"x": 1}
+    )
+
+
+def test_config_rejects_paths_before_shared_build(tmp_path: Path) -> None:
+    class CustomPath(type(Path())):
+        pass
+
+    with pytest.raises(TypeError, match="not stable"):
+        make_build_key(route="inprocess", files=FILES, config={"p": CustomPath("x")})
+    with pytest.raises(TypeError, match="not stable"):
+        BuiltProjects(tmp_path).project(files=FILES, config={"probe_path": Path("x")})
+    assert not list(tmp_path.iterdir())
 
 
 _KEY_COLLISION_FILES = {"about.rst": "About\n=====\n\n|probe|\n"}

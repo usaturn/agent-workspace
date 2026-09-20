@@ -54,8 +54,6 @@ def _freeze(value: object) -> FrozenValue:
         return ("float", value.hex())
     if type(value) is str:
         return ("str", value)
-    if isinstance(value, Path):
-        return ("path", value.as_posix())
     if type(value) is dict:
         pairs: list[tuple[str, FrozenValue]] = []
         for key, item in cast("Mapping[object, object]", value).items():
@@ -79,7 +77,7 @@ def _freeze(value: object) -> FrozenValue:
 def _freeze_config(config: Mapping[str, object] | None) -> FrozenConfig:
     if config is None:
         return ()
-    frozen = _freeze(config)
+    frozen = _freeze(dict(config))
     assert isinstance(frozen, tuple) and frozen[0] == "map"
     return cast("FrozenConfig", frozen[1])
 
