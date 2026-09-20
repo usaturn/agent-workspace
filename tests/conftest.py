@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 from io import StringIO
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import pytest
 from sphinx.application import Sphinx
@@ -14,6 +14,9 @@ from sphinx.application import Sphinx
 from maatlog.domain import MaatlogDomain
 from maatlog.model import Post
 from maatlog.taxonomy import DomainIndex
+
+if TYPE_CHECKING:
+    from fixtures.integration_builds import BuiltProjects
 
 
 class SphinxFactory(Protocol):
@@ -514,3 +517,11 @@ def make_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ProjectFact
         )
 
     return factory
+
+
+@pytest.fixture(scope="session")
+def built_projects(tmp_path_factory: pytest.TempPathFactory) -> BuiltProjects:
+    """Worker-local shared builds: one manager per test process (issue #364)."""
+    from fixtures.integration_builds import BuiltProjects
+
+    return BuiltProjects(tmp_path_factory.mktemp("integration-builds"))
