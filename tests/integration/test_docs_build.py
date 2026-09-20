@@ -91,8 +91,21 @@ def test_docs_build_has_no_warnings(built_docs: DocsBuild) -> None:
 
 
 def test_docs_index_shows_expected_captions(built_docs: DocsBuild) -> None:
-    captions = set(re.findall(r'<span class="caption-text">([^<]+)</span>', built_docs.html("index.html").text))
-    assert captions == set(EXPECTED_CAPTIONS)
+    """Captions of the ``index.rst`` toctrees, in declaration order.
+
+    ``span.caption-text`` also marks figure and code-block captions, so
+    collect only inside ``.toctree-wrapper`` blocks: a non-toctree caption
+    on the landing page must not fail this test. Order is significant —
+    the toctree sequence is part of the navigation design.
+    """
+    index = built_docs.html("index.html")
+    wrappers = re.findall(r'<div class="toctree-wrapper[^"]*">(.*?)</div>', index.text, re.DOTALL)
+    captions = [
+        caption
+        for wrapper in wrappers
+        for caption in re.findall(r'<span class="caption-text">([^<]+)</span>', wrapper)
+    ]
+    assert captions == list(EXPECTED_CAPTIONS)
 
 
 def test_docs_index_links_all_pages(built_docs: DocsBuild) -> None:
