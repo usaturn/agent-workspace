@@ -114,8 +114,10 @@ Write the pair by hand against `references/handoff-schema.md`.
 
 ## Validation
 
-- `uv run python .claude/skills/skill-creator/scripts/quick_validate.py .agents/skills/agent-handoff`
-- `uv run python .claude/skills/skill-creator/scripts/quick_validate.py .claude/skills/agent-handoff`
+Use the `quick_validate.py` from the globally installed skill-creator.
+
+- `uv run python <skill-creator-path>/scripts/quick_validate.py .agents/skills/agent-handoff`
+- `uv run python <skill-creator-path>/scripts/quick_validate.py .claude/skills/agent-handoff`
 - `uv run pytest .agents/skills/agent-handoff/tests -q` — checks that both
   runtime versions of this skill state the same handoff contract, and that every path
   the skills reference exists.

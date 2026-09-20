@@ -68,8 +68,10 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(git *), Ba
 
 ## 検証
 
-- `uv run python .claude/skills/skill-creator/scripts/quick_validate.py .agents/skills/agent-handoff`
-- `uv run python .claude/skills/skill-creator/scripts/quick_validate.py .claude/skills/agent-handoff`
+`quick_validate.py` はグローバルにインストールされた skill-creator のものを使う。
+
+- `uv run python <skill-creator-path>/scripts/quick_validate.py .agents/skills/agent-handoff`
+- `uv run python <skill-creator-path>/scripts/quick_validate.py .claude/skills/agent-handoff`
 - `uv run pytest .agents/skills/agent-handoff/tests -q` — 両ランタイム版が同じ引き継ぎ契約を述べていること、およびスキルが参照するパスが実在することを検査する
 
 ## 参照

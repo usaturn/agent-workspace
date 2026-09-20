@@ -55,7 +55,7 @@
       "query": "staged files を詳細メッセージで commit して",
       "should_trigger": false,
       "expected_terms": [],
-      "notes": "Belongs to commit-detailed"
+      "notes": "A commit request, not a handoff"
     },
     {
       "id": "q9",
