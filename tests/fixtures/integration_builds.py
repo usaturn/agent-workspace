@@ -1,9 +1,14 @@
 """Worker-local shared Sphinx builds for integration tests (issue #364).
 
-``BuiltProjects`` caches successful builds keyed by every effective build
-input and returns immutable read-only snapshots. A manager instance is rooted
-under one pytest worker's basetemp, so reuse never crosses xdist workers or
-pytest invocations. Failed builds are never cached.
+``BuiltProjects`` caches successful builds keyed by the explicit inputs
+merged with defaults and returns immutable snapshot objects. The key does not
+capture ambient state — process environment beyond the keyed
+``source_date_epoch``, package state, or other runtime conditions — so tests
+that vary those need independent builds. Returned objects and their mappings
+are immutable, but the build tree they point at stays writable; see
+:class:`BuiltProject` for the read-only usage rule. A manager instance is
+rooted under one pytest worker's basetemp, so reuse never crosses xdist
+workers or pytest invocations. Failed builds are never cached.
 """
 
 from __future__ import annotations
@@ -46,7 +51,7 @@ def _freeze(value: object) -> FrozenValue:
         if not math.isfinite(value):
             msg = f"build config float must be finite, got {value!r}"
             raise TypeError(msg)
-        return ("float", value)
+        return ("float", value.hex())
     if isinstance(value, str):
         return ("str", value)
     if isinstance(value, Path):
@@ -65,7 +70,8 @@ def _freeze(value: object) -> FrozenValue:
         return ("tuple", tuple(_freeze(item) for item in cast("tuple[object, ...]", value)))
     if isinstance(value, Set):
         values = cast("Set[object]", value)
-        return ("set", tuple(sorted((_freeze(item) for item in values), key=repr)))
+        tag = "frozenset" if isinstance(value, frozenset) else "set"
+        return (tag, tuple(sorted((_freeze(item) for item in values), key=repr)))
     msg = f"build config value is not stable: {value!r}"
     raise TypeError(msg)
 
@@ -90,7 +96,11 @@ def _freeze_files(files: Mapping[str, str | bytes]) -> _SOURCE_FILES_TAG:
 
 @dataclass(frozen=True, slots=True)
 class BuildKey:
-    """All effective inputs that may change an integration build's output."""
+    """Explicit inputs, merged with defaults, that select one cached build.
+
+    Reuse is decided by these inputs alone; process environment or
+    interpreter state outside ``source_date_epoch`` is not captured.
+    """
 
     route: BuildRoute
     files: _SOURCE_FILES_TAG
@@ -113,7 +123,7 @@ def make_build_key(
     extensions: Sequence[str] | None = None,
     conf_py_prefix: str = "",
 ) -> BuildKey:
-    """Freeze effective build inputs into a hashable cache key."""
+    """Freeze explicit inputs merged with defaults into a hashable cache key."""
     return BuildKey(
         route=route,
         files=_freeze_files(files),
@@ -128,10 +138,16 @@ def make_build_key(
 
 @dataclass(frozen=True, slots=True)
 class BuiltProject:
-    """Immutable read-only snapshot of one successful build.
+    """Immutable snapshot of one successful build.
 
-    Never exposes the Sphinx ``app``/``env`` objects or mutable mappings, so a
-    consumer cannot mutate state that another test relies on.
+    Never exposes the Sphinx ``app``/``env`` objects or mutable mappings. The
+    result object and its ``manifest``/``images`` mappings are immutable, but
+    the build tree under ``root``/``srcdir``/``outdir``/``doctreedir`` stays
+    writable — edits there are visible to every test sharing this result, so
+    consumers must treat it as read-only. Tests that mutate outputs, rebuild
+    incrementally, run parallel builds, inject failures, or need a fresh
+    subprocess environment use ``make_project``/``make_sphinx``/
+    ``create_project`` instead.
     """
 
     root: Path
@@ -160,7 +176,7 @@ class BuiltProject:
 
 
 class BuiltProjects:
-    """Worker-local cache of successful builds keyed by effective inputs."""
+    """Worker-local cache of successful builds keyed by explicit inputs."""
 
     def __init__(self, root: Path) -> None:
         self._root = root
@@ -203,7 +219,7 @@ class BuiltProjects:
         extensions: Sequence[str] | None = None,
         conf_py_prefix: str = "",
     ) -> BuiltProject:
-        """Share an in-process :class:`SphinxProject` build by effective inputs."""
+        """Share an in-process :class:`SphinxProject` build by explicit inputs."""
         merged = dict(config or {})
         merged.setdefault("html_theme", theme if theme is not None else "maatlog-default")
         merged.setdefault("html_baseurl", "https://example.test/")
@@ -259,7 +275,7 @@ class BuiltProjects:
         files: Mapping[str, str | bytes] | None = None,
         config: Mapping[str, object] | None = None,
     ) -> BuiltProject:
-        """Share a real ``python -m sphinx`` subprocess build by effective inputs."""
+        """Share a real ``python -m sphinx`` subprocess build by explicit inputs."""
         effective_files: Mapping[str, str | bytes] = (
             dict(files) if files is not None else project_files(source_name=source_name, post_count=post_count)
         )

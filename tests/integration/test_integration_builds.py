@@ -87,6 +87,9 @@ def test_content_and_scalar_types_select_distinct_keys() -> None:
     assert first != make_build_key(route="inprocess", files={"about.rst": b"About\n"}, config={"flag": True})
     assert first != make_build_key(route="subprocess", files=FILES, config={"flag": True})
     assert first != make_build_key(route="inprocess", files=FILES, builder="dirhtml", config={"flag": True})
+    assert make_build_key(route="inprocess", files=FILES, config={"flag": 0.0}) != make_build_key(
+        route="inprocess", files=FILES, config={"flag": -0.0}
+    )
     with pytest.raises(TypeError):
         make_build_key(route="inprocess", files=FILES, config={"callback": object()})
 
@@ -146,10 +149,57 @@ def test_key_distinguishes_config_shape_and_order() -> None:
     assert make_build_key(route="inprocess", files=FILES, theme="a") != make_build_key(
         route="inprocess", files=FILES, theme="b"
     )
+    assert make_build_key(route="inprocess", files=FILES, config={"tags": {1, 2}}) == make_build_key(
+        route="inprocess", files=FILES, config={"tags": {2, 1}}
+    )
+    assert make_build_key(route="inprocess", files=FILES, config={"tags": frozenset({1, 2})}) == make_build_key(
+        route="inprocess", files=FILES, config={"tags": frozenset({2, 1})}
+    )
+    assert make_build_key(route="inprocess", files=FILES, config={"tags": {1, 2}}) != make_build_key(
+        route="inprocess", files=FILES, config={"tags": frozenset({1, 2})}
+    )
     with pytest.raises(TypeError):
         make_build_key(route="inprocess", files=FILES, config={"bad": float("nan")})
     with pytest.raises(TypeError):
         make_build_key(route="inprocess", files=FILES, config={1: "non-str-key"})  # type: ignore[arg-type]
+
+
+_KEY_COLLISION_FILES = {"about.rst": "About\n=====\n\n|probe|\n"}
+
+_KEY_COLLISION_CONF_PREFIX = """\
+def setup(app):
+    value = app.config.html_context["probe"]
+    app.config.rst_prolog = (
+        ".. |probe| replace:: " + type(value).__name__ + ":" + repr(value) + "\\n"
+    )
+"""
+
+
+@pytest.mark.parametrize(
+    ("first_value", "second_value"),
+    [
+        pytest.param({1, 2}, frozenset({1, 2}), id="set-vs-frozenset"),
+        pytest.param(0.0, -0.0, id="signed-zero"),
+    ],
+)
+def test_project_builds_distinct_results_for_colliding_config_values(
+    tmp_path: Path, first_value: object, second_value: object
+) -> None:
+    """Values that used to freeze to one key must not share a single build."""
+    sites = BuiltProjects(tmp_path)
+    first = sites.project(
+        files=_KEY_COLLISION_FILES,
+        config={"html_context": {"probe": first_value}},
+        conf_py_prefix=_KEY_COLLISION_CONF_PREFIX,
+    )
+    second = sites.project(
+        files=_KEY_COLLISION_FILES,
+        config={"html_context": {"probe": second_value}},
+        conf_py_prefix=_KEY_COLLISION_CONF_PREFIX,
+    )
+    assert second is not first
+    assert f"{type(first_value).__name__}:{first_value!r}" in first.html("about.html")
+    assert f"{type(second_value).__name__}:{second_value!r}" in second.html("about.html")
 
 
 def test_project_result_is_read_only_and_restores_epoch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
