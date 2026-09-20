@@ -68,7 +68,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(git *), Ba
 
 ## 検証
 
-`quick_validate.py` はグローバルにインストールされた skill-creator のものを使う。
+`quick_validate.py` はグローバルにインストールされた skill-creator のものを使う。`<skill-creator-path>` は有効化済みプラグイン(example-skills)同梱のコピーで、`find ~/.claude -name quick_validate.py` で見つかるパスの2階層上の skill-creator ディレクトリである。
 
 - `uv run python <skill-creator-path>/scripts/quick_validate.py .agents/skills/agent-handoff`
 - `uv run python <skill-creator-path>/scripts/quick_validate.py .claude/skills/agent-handoff`

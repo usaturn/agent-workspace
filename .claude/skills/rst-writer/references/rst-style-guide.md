@@ -241,7 +241,7 @@ docutils はダブルバッククォートの外側にスペース（または�
 **正しい例:**
 
 ```rst
-Subagents の格納パスは ``.claude/agents`` （リポジトリ内）である
+スキルの格納パスは ``.claude/skills`` （リポジトリ内）である
 ```
 
 ```rst
@@ -251,7 +251,7 @@ Subagents の格納パスは ``.claude/agents`` （リポジトリ内）であ�
 **誤り（スペースなし）:**
 
 ```rst
-格納パスは``.claude/agents``（リポジトリ内）である
+格納パスは``.claude/skills``（リポジトリ内）である
 ```
 
 ```rst

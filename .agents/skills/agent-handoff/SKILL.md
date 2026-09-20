@@ -115,6 +115,15 @@ Write the pair by hand against `references/handoff-schema.md`.
 ## Validation
 
 Use the `quick_validate.py` from the globally installed skill-creator.
+`<skill-creator-path>` resolves per runtime:
+
+- Codex: `~/.codex/skills/.system/skill-creator`
+- Claude Code / Devin: locate the plugin copy with
+  `find ~/.claude -name quick_validate.py`; the path's skill-creator directory
+  is two levels above the script
+- pi: `@howaboua/pi-skill-skill-creator` ships no `quick_validate.py`; run
+  `~/.pi/agent/npm/node_modules/@howaboua/pi-skill-skill-creator/skills/skill-creator/scripts/skill-efficiency-check.py`
+  with the same argument instead
 
 - `uv run python <skill-creator-path>/scripts/quick_validate.py .agents/skills/agent-handoff`
 - `uv run python <skill-creator-path>/scripts/quick_validate.py .claude/skills/agent-handoff`
