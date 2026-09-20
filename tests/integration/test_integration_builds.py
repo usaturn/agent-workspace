@@ -8,11 +8,14 @@ is shared between workers or between pytest invocations.
 from __future__ import annotations
 
 import os
+from collections import Counter, OrderedDict
+from enum import IntEnum, StrEnum
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 import pytest
+from conftest import ProjectFactory
 from fixtures.integration_builds import BuiltProject, BuiltProjects, make_build_key
 
 if TYPE_CHECKING:
@@ -164,6 +167,45 @@ def test_key_distinguishes_config_shape_and_order() -> None:
         make_build_key(route="inprocess", files=FILES, config={1: "non-str-key"})  # type: ignore[arg-type]
 
 
+def test_config_rejects_non_builtin_subtypes() -> None:
+    """Builtin subtypes must hit TypeError instead of sharing a key with equal builtins."""
+
+    class StrAxis(StrEnum):
+        CATEGORY = "category"
+
+    class IntLevel(IntEnum):
+        LOW = 1
+
+    class CustomFloat(float): ...
+
+    class CustomList(list[object]): ...
+
+    class CustomTuple(tuple[object, ...]): ...
+
+    class CustomSet(set[object]): ...
+
+    unstable_values: tuple[object, ...] = (
+        StrAxis.CATEGORY,
+        IntLevel.LOW,
+        CustomFloat(1.5),
+        CustomList([1]),
+        CustomTuple((1,)),
+        CustomSet({1, 2}),
+        {1: 0, 2: 0}.keys(),
+        {1: 0, 2: 0}.items(),
+        Counter({"a": 1}),
+        OrderedDict({"a": 1}),
+        MappingProxyType({"a": 1}),
+    )
+    for value in unstable_values:
+        with pytest.raises(TypeError, match="not stable"):
+            make_build_key(route="inprocess", files=FILES, config={"v": value})
+    with pytest.raises(TypeError, match="not stable"):
+        make_build_key(route="inprocess", files=FILES, config={"outer": {"inner": StrAxis.CATEGORY}})
+    with pytest.raises(TypeError, match="keys must be strings"):
+        make_build_key(route="inprocess", files=FILES, config={StrAxis.CATEGORY: 1})  # type: ignore[dict-item]
+
+
 _KEY_COLLISION_FILES = {"about.rst": "About\n=====\n\n|probe|\n"}
 
 _KEY_COLLISION_CONF_PREFIX = """\
@@ -245,6 +287,18 @@ def test_caller_config_and_files_are_not_mutated(tmp_path: Path) -> None:
     assert config == {"author": "caller"}
     conf = (result.srcdir / "conf.py").read_text(encoding="utf-8")
     assert "html_theme" in conf
+
+
+def test_project_route_writes_same_conf_py_as_independent_route(
+    make_project: ProjectFactory, built_projects: BuiltProjects
+) -> None:
+    """Shared and independent routes must merge defaults into identical conf.py."""
+    config = {"html_baseurl": "https://docs.example.test/"}
+    shared = built_projects.project(files=FILES, config=config, theme="maatlog-base")
+    independent = make_project(files=FILES, config=config, theme="maatlog-base")
+    shared_conf = (shared.srcdir / "conf.py").read_text(encoding="utf-8")
+    independent_conf = (independent.srcdir / "conf.py").read_text(encoding="utf-8")
+    assert shared_conf == independent_conf
 
 
 def test_separate_managers_do_not_share(tmp_path: Path) -> None:

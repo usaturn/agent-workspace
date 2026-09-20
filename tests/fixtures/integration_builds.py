@@ -23,7 +23,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, TypeAlias, cast
 
 import pytest
-from conftest import HtmlPage, SphinxProject
+from conftest import HtmlPage, SphinxProject, _merge_config  # pyright: ignore[reportPrivateUsage]
 from fixtures.responsive_real_build import _SOURCE_DATE_EPOCH, create_project  # pyright: ignore[reportPrivateUsage]
 from fixtures.responsive_real_project import project_config, project_files
 
@@ -45,32 +45,32 @@ def _freeze(value: object) -> FrozenValue:
         return None
     if isinstance(value, bool):
         return ("bool", value)
-    if isinstance(value, int):
+    if type(value) is int:
         return ("int", value)
-    if isinstance(value, float):
+    if type(value) is float:
         if not math.isfinite(value):
             msg = f"build config float must be finite, got {value!r}"
             raise TypeError(msg)
         return ("float", value.hex())
-    if isinstance(value, str):
+    if type(value) is str:
         return ("str", value)
     if isinstance(value, Path):
         return ("path", value.as_posix())
-    if isinstance(value, Mapping):
+    if type(value) is dict:
         pairs: list[tuple[str, FrozenValue]] = []
         for key, item in cast("Mapping[object, object]", value).items():
-            if not isinstance(key, str):
+            if type(key) is not str:
                 msg = f"build config keys must be strings, got {key!r}"
                 raise TypeError(msg)
             pairs.append((key, _freeze(item)))
         return ("map", tuple(sorted(pairs)))
-    if isinstance(value, list):
+    if type(value) is list:
         return ("list", tuple(_freeze(item) for item in cast("list[object]", value)))
-    if isinstance(value, tuple):
+    if type(value) is tuple:
         return ("tuple", tuple(_freeze(item) for item in cast("tuple[object, ...]", value)))
-    if isinstance(value, Set):
+    if type(value) in (set, frozenset):
         values = cast("Set[object]", value)
-        tag = "frozenset" if isinstance(value, frozenset) else "set"
+        tag = "frozenset" if type(value) is frozenset else "set"
         return (tag, tuple(sorted((_freeze(item) for item in values), key=repr)))
     msg = f"build config value is not stable: {value!r}"
     raise TypeError(msg)
@@ -220,9 +220,7 @@ class BuiltProjects:
         conf_py_prefix: str = "",
     ) -> BuiltProject:
         """Share an in-process :class:`SphinxProject` build by explicit inputs."""
-        merged = dict(config or {})
-        merged.setdefault("html_theme", theme if theme is not None else "maatlog-default")
-        merged.setdefault("html_baseurl", "https://example.test/")
+        merged = _merge_config(config, theme=theme)
         key = make_build_key(
             route="inprocess",
             files=files,

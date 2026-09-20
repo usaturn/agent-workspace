@@ -272,12 +272,7 @@ class SphinxProject:
         self.doctreedir = root / "doctrees"
         self.builder = builder
         self.source_date_epoch = source_date_epoch
-        self.config = dict(config or {})
-        # Official MaatLog HTML default so Theme API validation hard-fails cleanly
-        # for third-party themes without a final-theme manifest (no alabaster soft-skip).
-        self.config.setdefault("html_theme", theme if theme is not None else "maatlog-default")
-        # Feeds default on; provide a valid base so builder-inited validation passes.
-        self.config.setdefault("html_baseurl", "https://example.test/")
+        self.config = _merge_config(config, theme=theme)
         self.extensions = ["maatlog", *(extensions or ())]
         self.conf_py_prefix = conf_py_prefix
         self._monkeypatch = monkeypatch
@@ -385,6 +380,8 @@ def _merge_config(
     theme: str | None,
 ) -> dict[str, object]:
     merged = dict(config or {})
+    # Official MaatLog HTML default so Theme API validation hard-fails cleanly
+    # for third-party themes without a final-theme manifest (no alabaster soft-skip).
     merged.setdefault("html_theme", theme if theme is not None else "maatlog-default")
     # Feeds default on; provide a valid base so builder-inited validation passes.
     merged.setdefault("html_baseurl", "https://example.test/")
