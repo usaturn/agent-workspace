@@ -52,7 +52,7 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 ### 検証プロファイル
 
 - 差分全体に次の基準を適用し、該当する最も重いプロファイルを `./scripts/ci/verify.sh <profile>` で実行する。優先順位は `full`、`quick`、`static` の順とする
-- `full` — `pyproject.toml`、`uv.lock`、`package.json`、`package-lock.json`、`MANIFEST*`、`scripts/ci/verify.sh`、`src/maatlog/themes/`、`tests/acceptance/` の変更、またはリリース前の `version-export`
+- `full` — `pyproject.toml`、`uv.lock`、`package.json`、`package-lock.json`、`MANIFEST*`、`scripts/ci/verify.sh`、`src/maatlog/themes/`、`tests/acceptance/`、frontend ツールのルート設定(`.nvmrc`、`.prettierignore`、`eslint.config.mjs`、`prettier.config.mjs`、`stylelint.config.mjs`、`tsconfig.json`)の変更、またはリリース前の `version-export`
 - `quick` — `full` と `static` のいずれにも該当しない変更。Python ロジック、`browser` マーカーのないテスト、`tools/` の変更を含む
 - `static` — 型注釈、docstring、コメント、フォーマット、文書だけの変更
 - `full` と `quick` は pytest が `tools/public_sync/tests` を含むため、実行前に `git submodule update --init public` を行う。`public/` が未初期化の worktree では、差分と無関係に9件が失敗する。`static` は pytest を実行しないため不要

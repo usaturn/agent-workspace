@@ -225,9 +225,10 @@ if [[ "$profile" == "full" ]]; then
 fi
 # The Python-side static checks shared by `full`, `static` and `quick`
 # (issue #264). One definition, so adding a tool or changing the targets is a
-# single edit. Fail-fast order (issue #148): these cost seconds, so every
-# profile runs them before its pytest invocation and a lint or type error
-# surfaces immediately instead of after the suite. `set -e` applies inside
+# single edit. Fail-fast order (issue #148): these cost seconds, so the
+# quality profiles (`full`, `static` and `quick`) run them before their
+# pytest invocation and a lint or type error surfaces immediately instead of
+# after the suite. `set -e` applies inside
 # the body and every call site below is a plain command, so the first failing
 # check still aborts the whole script.
 run_python_static_checks() {
@@ -275,8 +276,9 @@ case "$profile" in
     # Issue #360: `quick` keeps only the Python static checks. The `npm ci` /
     # `npm run check` pair guards frontend tooling that `full` already owns —
     # every path it protects (theme assets under src/maatlog/themes/, the npm
-    # manifests) selects the `full` profile — so quick paid ~5-7 s for no
-    # coverage. A single browser-less pytest run then covers everything else:
+    # manifests, the frontend tooling root configs) selects the `full`
+    # profile — so quick paid ~5-7 s for no coverage. A single browser-less
+    # pytest run then covers everything else:
     # `xdist_group("distribution")` holds all distribution tests on one worker
     # under `--dist loadgroup`, and that worker's session fixture builds the
     # archives once into its run-private basetemp while the other workers
