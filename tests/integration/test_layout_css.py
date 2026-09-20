@@ -220,11 +220,14 @@ def test_base_styles_the_skip_link() -> None:
     assert ".maatlog-skip-link" in css
 
 
-def test_base_caps_every_image_to_its_containing_block() -> None:
-    rule = _css_element_rule(theme_stylesheet("maatlog-base"), "img")
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_official_themes_cap_images_and_preserve_height_only_hints(theme: str) -> None:
+    css = theme_stylesheet(theme)
+    rule = _css_element_rule(css, "img")
 
     assert "max-width: 100%" in rule
-    assert "height: auto" in rule
+    assert "height:" not in rule
+    assert "height: auto" in _css_rule(css, "img:where(:not([height]), [width][height], [data-maatlog-srcset])")
 
 
 POST_TAXONOMY_SELECTORS = (

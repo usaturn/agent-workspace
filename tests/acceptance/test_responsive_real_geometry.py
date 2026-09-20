@@ -328,6 +328,51 @@ def test_base_theme_fallback_geometry(real_sites: RealSites, tmp_path: Path, sha
 
 
 @pytest.mark.browser
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_managed_card_keeps_ratio_in_narrow_container(
+    real_sites: RealSites, shared_browser: Browser, theme: str
+) -> None:
+    """A width/height-bearing managed image shrinks with its card at 16:9."""
+    site = real_sites.base_theme() if theme == "maatlog-base" else real_sites.standard("html", enabled=True)
+    context = new_context(shared_browser, width=1280)
+    try:
+        with open_page(context, site.base_url + page_path("html", "nested/blog")) as page:
+            card = page.locator(".maatlog-post-card:has(img[data-maatlog-srcset])").first
+            card.evaluate("(element) => { element.style.width = '180px'; }")
+            image = card.locator("img[data-maatlog-srcset]")
+            image.evaluate("(element) => element.decode()")
+            size = image.evaluate(
+                "(element) => ({width: element.getBoundingClientRect().width, "
+                "height: element.getBoundingClientRect().height})"
+            )
+            assert 0 < size["width"] <= 180
+            assert abs(size["height"] - size["width"] * 9 / 16) <= 1, size
+    finally:
+        context.close()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("theme", ["maatlog-base", "maatlog-default"])
+def test_managed_top_image_still_fills_its_crop_frame(
+    real_sites: RealSites, shared_browser: Browser, theme: str
+) -> None:
+    """The generic image rule must not override the top image's height: 100%."""
+    site = real_sites.base_theme() if theme == "maatlog-base" else real_sites.standard("html", enabled=True)
+    context = new_context(shared_browser, width=390)
+    try:
+        with open_page(context, site.base_url + page_path("html", "posts/p01")) as page:
+            image = page.locator(".maatlog-post-top-image-img[data-maatlog-srcset]")
+            image.evaluate("(element) => element.decode()")
+            sizes = image.evaluate(
+                "(element) => ({imageHeight: element.getBoundingClientRect().height, "
+                "frameHeight: element.parentElement.getBoundingClientRect().height})"
+            )
+            assert abs(sizes["imageHeight"] - sizes["frameHeight"]) <= 1, sizes
+    finally:
+        context.close()
+
+
+@pytest.mark.browser
 def test_third_party_override_geometry(real_sites: RealSites, tmp_path: Path, shared_browser: Browser) -> None:
     """The override policy (321px post-top / 123px else) reaches the browser."""
     site = real_sites.override_theme()

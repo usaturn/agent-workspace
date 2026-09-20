@@ -556,11 +556,21 @@ hover でしか permalink を開きません。
   レスポンシブ画像は既存の ``.maatlog-post-top-image-img`` /
   ``.maatlog-post-hero-image`` / ``.maatlog-post-card-image`` をそのまま使います
 * **任意スタイル** — ``maatlog-base`` のスタイルシートは 1.23 からすべての
-  ``img`` を containing block に収めます
-  （``max-width: 100%; height: auto;``）。
-  レスポンシブ画像の有効・無効にかかわらず適用されるため、
+  ``img`` に ``max-width: 100%`` を適用し、containing block に収めます。
+  ``height: auto`` は ``height`` 属性のない画像、``width`` と ``height``
+  の両属性を持つ画像、``data-maatlog-srcset`` を持つ管理画像に適用します。
+  本文中の通常画像では、``width`` 属性を伴わない docutils の単位なし
+  ``:height:`` が出力する ``height`` 属性を尊重します。
+  本文中の通常画像で ``width`` と ``height`` の両属性を持つ場合は、
+  ``height`` 属性は使われず、常に元画像の縦横比で描画されます。
+  管理画像は、専用の高さ指定がない箇所では幅が縮んでも縦横比を保ち、
+  トップ画像などの専用の高さ指定は引き続き優先されます。
+  これらはレスポンシブ画像の有効・無効にかかわらず適用され、
   本文中の非管理画像も natural width で横にはみ出しません。
-  ``maatlog-default`` は従来から同じルールを持ちます。
+  ``maatlog-default`` も同じ規則を持ちます。
+  ``height`` 属性だけを持つ通常画像（単位なし ``:height:`` の指定や、
+  単位付き ``:width:`` と単位なし ``:height:`` の併記を含む）は、
+  幅が ``max-width`` で縮むと縦横比が崩れることがあります。
   この上限を上書きするテーマは、画像のはみ出しを抑える別の手段を用意し、
   スロット計測の ``overflow <= 1px`` 要件を満たせる状態にしてください
 
