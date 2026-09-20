@@ -975,6 +975,10 @@ button:focus-visible,
 
 img {
   max-width: 100%;
+}
+
+/* 単位なし :height: の属性値を尊重し、管理画像の領域予約と専用スタイルを保つ。 */
+img:where(:not([height]), [data-maatlog-srcset]) {
   height: auto;
 }
 

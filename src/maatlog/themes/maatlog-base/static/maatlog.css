@@ -21,6 +21,11 @@
    maatlog-default も同じルールを持つ。 */
 img {
   max-width: 100%;
+}
+
+/* 単位なし :height: の属性値を尊重しつつ、管理画像は縦横比を保って縮める。
+   :where() で詳細度を上げず、トップ画像などの専用 height 指定を優先する。 */
+img:where(:not([height]), [data-maatlog-srcset]) {
   height: auto;
 }
 
