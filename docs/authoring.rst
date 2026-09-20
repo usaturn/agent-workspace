@@ -117,7 +117,7 @@ MaatLog は YAML の真偽値・
      - ``str`` または ``None``
      - 任意\*
      - プレーンテキスト。前後の空白は除去され、空文字列は禁止です。
-       \*``maatlog-external-url`` を設定した場合は必須です。
+       \* ``maatlog-external-url`` を設定した場合は必須です。
    * - ``maatlog-image``
      - ソース相対の URI または ``None``
      - 任意
