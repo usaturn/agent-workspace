@@ -16,9 +16,10 @@ Sphinx のログ位置と診断本文の位置が二重に現れます ::
 
     <プロジェクト>/posts/example.rst.rst:1: ERROR: <プロジェクト>/posts/example.rst:1: ERROR: [maatlog.metadata.required] ...
 
-先頭の ``example.rst.rst`` は、Sphinx がログ位置にファイルの
-ソース拡張子をもう一度付けた表記であり、実在するファイル名では
-ありません
+先頭の ``example.rst.rst`` は、Sphinx がログ位置に ``source_suffix``
+の先頭の拡張子（既定では ``.rst``）をもう一度付けた表記であり、
+実在するファイル名ではありません。
+``.md`` ソースでは ``example.md.rst`` のように表示されます
 
 ``maatlog.slug.duplicate`` や ``maatlog.feed.baseurl-required`` のように
 ソース位置を持たない診断は、位置情報なしで表示されます
