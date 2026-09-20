@@ -172,3 +172,30 @@ def test_validation_quick_validates_claude_skill() -> None:
     needle = "quick_validate.py .claude/skills/agent-handoff"
     assert needle in read(AGENTS_SKILL)
     assert needle in read(CLAUDE_SKILL)
+
+
+#
+# `<skill-creator-path>` is a placeholder on purpose — the script lives in a
+# different place per runtime — but the section must also name how to resolve
+# it. A command that cannot be run is documentation that fails silently: the
+# path-existence check above skips `<>` tokens, so it cannot see this break.
+#
+SKILL_CREATOR_RESOLUTIONS = (
+    "~/.codex/skills/.system/skill-creator",
+    "find ~/.claude -name quick_validate.py",
+)
+
+
+def test_validation_placeholder_comes_with_a_resolution() -> None:
+    for source in (AGENTS_SKILL, CLAUDE_SKILL):
+        content = read(source)
+        if "<skill-creator-path>" not in content:
+            continue
+        assert any(hint in content for hint in SKILL_CREATOR_RESOLUTIONS), (
+            f"{source.name}: <skill-creator-path> is used without naming how to resolve it"
+        )
+
+
+def test_agents_skill_documents_the_pi_fallback() -> None:
+    """pi's global skill-creator ships no quick_validate.py; .agents readers need the alternative."""
+    assert "skill-efficiency-check.py" in read(AGENTS_SKILL)

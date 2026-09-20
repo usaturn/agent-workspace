@@ -48,7 +48,7 @@
       "query": "ローカル main をレビューして docs/reviews/main に記録して。",
       "should_trigger": false,
       "expected_terms": [],
-      "notes": "Hard negative: writing a review into that directory (main-review)"
+      "notes": "Hard negative: writing a review into that directory"
     },
     {
       "id": "q8",
