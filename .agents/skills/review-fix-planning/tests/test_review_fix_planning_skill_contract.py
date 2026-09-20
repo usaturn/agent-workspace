@@ -139,7 +139,7 @@ def test_pr_posting_required_only_after_landing() -> None:
     assert "If this turn stops for approval, post once immediately before stopping" not in agents
     assert "承認待ちで止まるターンは停止直前に1回" not in claude
     assert "only after landing" in agents.lower()
-    assert "着地したターン" in claude
+    assert "commit / push まで完了したターン" in claude
     assert "任意" in agents
     assert "任意" in claude
 
