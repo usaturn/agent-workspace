@@ -154,9 +154,11 @@ full プロファイルはブラウザを使うアクセシビリティテスト
     および frontend の検査（``npm ci`` と ``npm run check``）を実行します。
 
 ``quick``
-    static と同じ検査に続けて、ブラウザを使わないテストを並列実行し
-    （``pytest -n auto --dist loadgroup -m "not browser and not distribution"``）、最後に配布物の
-    テストを別の直列実行で行います（``pytest -m distribution``）。
+    Python の静的検査（``ruff check``、``ruff format --check``、``pyright``。
+    frontend の ``npm`` 系は ``static`` と ``full`` のみ実行）に続けて、
+    ブラウザを使わないテスト全てを1回の並列実行で検査します
+    （``pytest -n auto --dist loadgroup -m "not browser"``）。配布物のテストも
+    この実行に含まれ、``xdist_group`` で単一 worker に固定されます。
 
 ``full``
     リリース前のゲートです。static チェック、非browser・非distributionのテスト

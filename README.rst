@@ -158,9 +158,12 @@ profiles differ in what they cover, not only in how long they take:
     the frontend checks (``npm ci`` and ``npm run check``).
 
 ``quick``
-    The same static checks, then the browser-less tests in parallel
-    (``pytest -n auto --dist loadgroup -m "not browser and not distribution"``), and finally the
-    distribution tests in a separate serial run (``pytest -m distribution``).
+    The Python static checks (``ruff check``, ``ruff format --check`` and
+    ``pyright``; the frontend ``npm`` pair runs only in ``static`` and
+    ``full``), then a single parallel run covering every non-browser test
+    (``pytest -n auto --dist loadgroup -m "not browser"``). The distribution
+    tests share that run: ``xdist_group`` keeps them on one worker, whose
+    session fixture builds the archives once.
 
 ``full``
     The release gate: static checks, non-browser/non-distribution tests with
