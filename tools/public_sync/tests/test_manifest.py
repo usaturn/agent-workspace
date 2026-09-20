@@ -4,6 +4,9 @@ import pytest
 
 from tools.public_sync.manifest import ManifestError, load_manifest
 from tools.public_sync.model import Ownership, RepositorySide
+from tools.public_sync.state import unclassified_parent_paths
+
+ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_repository_manifest_classifies_exact_paths() -> None:
@@ -17,6 +20,13 @@ def test_repository_manifest_classifies_exact_paths() -> None:
     assert manifest.classify(PurePosixPath(".devin/skills/x/SKILL.md"), RepositorySide.PARENT) is Ownership.PARENT
     assert manifest.classify(PurePosixPath(".pi/APPEND_SYSTEM.md"), RepositorySide.PARENT) is Ownership.PARENT
     assert manifest.classify(PurePosixPath("unknown.txt"), RepositorySide.PUBLIC) is None
+
+
+def test_every_tracked_parent_path_is_classified() -> None:
+    # Regression for issue #287: a new tracked file missing from both `shared`
+    # and `parent` must fail here at PR time, not as `unsafe` during release.
+    manifest = load_manifest(ROOT / "sync" / "public-files.toml")
+    assert unclassified_parent_paths(ROOT, manifest) == ()
 
 
 @pytest.mark.parametrize("bad", ["../secret", "/absolute", "src/../secret", "."])
