@@ -7,6 +7,14 @@
   を実行し、Herdr 左サイドバーへ担当タスクを反映すること。
   詳細は `.agents/skills/herdr-agent-task/SKILL.md` を参照すること
 
+## リポジトリの分担
+
+- アプリケーション（`src/`・`tests/`・`docs/` 等の公開内容）の Issue・worktree・検証・PR は、公開リポジトリ `usaturn/maatlog` が操作先。親では `public/` submodule として checkout し、worktree は公開側の `origin/main` から作る
+- 開発環境の同じ操作は親 `usaturn/maatlog-poc` が操作先。worktree は親の `origin/main` から作る
+- 操作前に `git remote get-url origin` と `git -C public remote get-url origin` の `.gitmodules` 一致を確認すること
+- 親での通常 commit に `public` の gitlink を stage しない
+- 正本の手順は `.agents/skills/repository-ownership/SKILL.md`
+
 ## サブエージェントの起動
 
 - 起動前に `subagent` ツールへ `{ action: "list", capabilities: true }` を投げ、`executable` かつ `launchable` なエージェントを確認する

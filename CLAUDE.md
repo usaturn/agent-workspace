@@ -4,6 +4,13 @@
 
 MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡張。
 
+## リポジトリの分担
+
+- アプリケーション（`src/`・`tests/`・`docs/`・`pyproject.toml`・`uv.lock` 等の公開内容）の Issue・worktree・検証・PR はすべて公開リポジトリ `usaturn/maatlog` が操作先。親では `public/` submodule として checkout し、worktree は公開側の `origin/main` から作る
+- 開発環境（`.agents/`・`.claude/`・`.devin/`・`.codex/`・`.pi/`・`.cursor/`・`tools/`・`scripts/`・`.devcontainer/` 等）の同じ操作は親 `usaturn/maatlog-poc`（このリポジトリ）が操作先。worktree は親の `origin/main` から作る
+- 操作前に `git remote get-url origin` と、`git -C public remote get-url origin` が `.gitmodules` の `submodule.public.url` と一致することを確認する。手順と誤ルーティングの症状は `.agents/skills/repository-ownership/SKILL.md`（Claude は `.claude/skills/repository-ownership`）が正本
+- 親での通常 commit に `public` の gitlink を stage しない。gitlink の更新は明示された checkpoint commit だけが明示パス指定で行う
+
 ## 基本方針
 
 - ユーザの指示が曖昧な場合は AskUserQuestion を使う
@@ -37,10 +44,10 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 ## Git・PR・リリース
 
 - ローカルに `main` を作らず、`origin/main` を正とする
-- `origin/main` 向けの変更は、最新の `origin/main` から feature branch の worktree を作り、PR で取り込む。`main` へ commit しない
+- 対象リポジトリ（上記の分担を参照）の `origin/main` 向けの変更は、最新の `origin/main` から feature branch の worktree を作り、PR で取り込む。`main` へ commit しない
 - ユーザの指示なしに commit しない。ただし `.claude/worktrees/` または `/tmp/` 配下の worktree branch では commit と PR 作成を許可する
 - `superpowers:executing-plans` または `superpowers:subagent-driven-development` で更新するときは、worktree で commit し、PR まで作成する
-- `usaturn/maatlog-poc` の PR は、課金の都合で CI が失敗するため、`version-export` の親リポジトリ側 bump PR を含めて CI の完了を待たなくてよい。`usaturn/maatlog` 側の PR は `version-export` の CI green ゲートに従う
+- `usaturn/maatlog-poc` の PR は、課金の都合で CI が失敗するため CI の完了を待たなくてよい。この免除は親リポジトリの PR に限る。`usaturn/maatlog` 側の PR は公開 CI の green を省略しない（`version-export` の CI green ゲートを含む）
 - デプロイとプロビジョニングは人間が行う。例外として、`version-export` による MaatLog のリリースでは、`usaturn/maatlog-poc` と `usaturn/maatlog` に限り、PR マージ、公開リポジトリへの push、`v*` タグ push、GitHub Release 作成を許可する
 
 ## 開発と検証
@@ -51,19 +58,21 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 
 ### 検証プロファイル
 
+- 環境側（このリポジトリ）の検証入口は `./scripts/ci/verify-devenv.sh`（引数なし）。`tools/devenv`・`tools/devenv_migration`・`.agents` の lint・型検査・テストを隔離環境で実行する
+- アプリ変更の検証入口は公開リポジトリ側の `./scripts/ci/verify.sh <profile>` で、`public/` checkout または公開側の単独 checkout で実行する。以下はそのプロファイル基準である
 - 差分全体に次の基準を適用し、該当する最も重いプロファイルを `./scripts/ci/verify.sh <profile>` で実行する。優先順位は `full`、`quick`、`static` の順とする
 - `full` — `pyproject.toml`、`uv.lock`、`package.json`、`package-lock.json`、`MANIFEST*`、`scripts/ci/verify.sh`、`src/maatlog/themes/`、`tests/acceptance/`、frontend ツールのルート設定(`.nvmrc`、`.prettierignore`、`eslint.config.mjs`、`prettier.config.mjs`、`stylelint.config.mjs`、`tsconfig.json`)の変更、またはリリース前の `version-export`
 - `quick` — `full` と `static` のいずれにも該当しない変更。Python ロジック、`browser` マーカーのないテスト、`tools/` の変更を含む
 - `static` — 型注釈、docstring、コメント、フォーマット、文書だけの変更
-- `full` と `quick` は pytest が `tools/public_sync/tests` を含むため、実行前に `git submodule update --init public` を行う。`public/` が未初期化の worktree では、差分と無関係に9件が失敗する。`static` は pytest を実行しないため不要
+- `full` と `quick` の pytest が `tools/public_sync/tests` を含むのは親レイアウトで verify.sh を走らせる場合に限る。その場合は実行前に `git submodule update --init public` を行う。`public/` が未初期化の worktree では、差分と無関係に9件が失敗する。`static` は pytest を実行しないため不要
 - `quick` は `browser` マーカー付きのテスト（アクセシビリティを含むブラウザ受け入れテスト）を実行しない。Python の静的検査（ruff / pyright。npm 系は `full` / `static` だけ）のあと、`-n auto --dist loadgroup -m 'not browser'` の1回の並列実行で検査する。distribution テストもこの実行に含まれ、`xdist_group` で単一 worker に固定される
 - `full` は静的検査、非browser・非distribution、browser・非distribution、配布物のbuildとdistributionの順に実行する。browserは `--dist loadscope`、既定2 workers。`VERIFY_BROWSER_WORKERS` で1〜4を指定できる
-- 件数は固定せず、`uv run --no-sync pytest tests tools/public_sync/tests .agents --collect-only -q` で収集する。各実行区分は `-m 'not browser and not distribution'`、`-m 'browser and not distribution'`、`-m distribution` で確認する
+- 件数は固定せず、親レイアウトでは `uv run --no-sync pytest tests tools/public_sync/tests .agents --collect-only -q` で収集する。公開側ではそのリポジトリの収集対象に従う。各実行区分は `-m 'not browser and not distribution'`、`-m 'browser and not distribution'`、`-m distribution` で確認する
 
 ## 編集前の確認（必須）
 - `git status --porcelain` と `git worktree list` を確認する
-- `/workspaces/maatlog` 直下（detached HEAD の origin/main チェックアウト）では編集しない
-- 修正は必ず `origin/main` 最新から superpowers:using-git-worktrees で worktree を作り、PRまで行う(ユーザの指示なしに commit しないの **例外** である)
+- `/workspaces/maatlog` 直下（detached HEAD の origin/main チェックアウト）では編集しない。アプリの編集は `public/` または公開側の worktree で行う
+- 修正は必ず対象リポジトリの `origin/main` 最新から superpowers:using-git-worktrees で worktree を作り、PRまで行う(ユーザの指示なしに commit しないの **例外** である)
 
 ### 静的 lint の自動修正
 
@@ -86,6 +95,8 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 - 各担当は着手から成果提出までの所要時間と主要 Task 別の内訳を作業報告に記録する
 
 ## テーマ開発
+
+テーマ開発はアプリケーション側の作業であり、`public/`（`usaturn/maatlog`）の checkout で行う。
 
 - HTML/CSS の設計には `frontend-design`、実ブラウザ検証には `webapp-testing` と Python Playwright、品質監査には `web-quality-skills` を使う
 - `example-skills`、`web-quality-skills`、`ripgrep`、Playwright chromium は Dev Container に導入済みのため再導入しない。詳細は `.devcontainer/install_beforehand.bash` と `.devcontainer/README.md` を参照する
