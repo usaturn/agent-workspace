@@ -186,10 +186,7 @@ def test_review_fix_examples_distinguish_public_and_parent_prs() -> None:
 
         # The application-PR example names the public repo and the public
         # root, and never invokes the parent's verifier for it.
-        example_lines = [
-            line for line in content.splitlines()
-            if line.lstrip().startswith(("Example:", "例:"))
-        ]
+        example_lines = [line for line in content.splitlines() if line.lstrip().startswith(("Example:", "例:"))]
         assert example_lines, f"{path}: expected an example line"
         app_example = example_lines[0]
         assert re.search(r"usaturn/maatlog(?!-)", app_example), app_example
@@ -198,8 +195,7 @@ def test_review_fix_examples_distinguish_public_and_parent_prs() -> None:
 
         # An environment-PR example points to the parent and names its verifier.
         env_lines = [
-            line for line in content.splitlines()
-            if "usaturn/maatlog-poc" in line and "verify-devenv.sh" in line
+            line for line in content.splitlines() if "usaturn/maatlog-poc" in line and "verify-devenv.sh" in line
         ]
         assert env_lines, f"{path}: expected a parent-PR example"
 
