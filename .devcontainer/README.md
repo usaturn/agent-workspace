@@ -4,13 +4,33 @@
 実ファイルとして管理する。環境構築に旧 `devenv` サブモジュールや
 `setup.sh` は使用しない。
 
-公開用リポジトリは `public/` サブモジュールに置く。日常開発は親で行い、
-`public/` の通常チェックアウトを開発作業ツリーにしない。同期操作は
-`uv run python -m tools.public_sync status|import|export|ack` を使う。
+公開用リポジトリは `public/` サブモジュールに置く。`public/` はアプリの正本の
+チェックアウトであり、`install_beforehand.bash` はこの checkout の locked な
+依存を使って Playwright を導入する。`public/` を通常の開発作業ツリーにはしない。
 
 `postCreateCommand` は `/bin/bash .devcontainer/install_beforehand.bash` である。
 `.devcontainer/` を変更した場合は Dev Containers: Rebuild Container を実行する。
 Herdr の復元手順は `.devcontainer/docs/herdr-session-cwd-restore.md` を参照する。
+
+## `public/` checkout の検査と復旧
+
+`install_beforehand.bash` は初期化の早い段階で `public/` submodule を検査する。
+未初期化なら `git submodule update --init public` で親の gitlink が指すコミットを
+checkout し、clean であることと `pyproject.toml` / `uv.lock` の存在を確認する。
+clean な checkout の HEAD が gitlink と異なる場合は警告に留め、その checkout を
+そのまま使う（公開 `main` の方が進んでいる通常状態を許容するため）。
+
+`public/` が dirty な場合、または中身のある未初期化ディレクトリの場合は
+ERROR で停止し、既存の内容を上書きしない。次で利用者が状態を調べて解消する。
+
+```bash
+git -C public status --short
+```
+
+スクリプト側には force / reset / clean の経路を用意しない。
+
+この変更を含むコンテナの実 rebuild は `Dev Containers: Rebuild Container` で
+人間が行い、実施者・日時・結果は H の受け入れ証跡へ記録する。
 
 ## npm への一本化（#147）と既存環境の移行
 
@@ -72,7 +92,7 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 2. `claude plugin install example-skills@anthropic-agent-skills`
 3. `claude plugin install web-quality-skills@addy-web-quality-skills`
 4. `claude plugin install ripgrep@alberto-marketplace`
-5. `uv run playwright install --with-deps chromium`
+5. `cd public && uv run --locked playwright install --with-deps chromium`
 6. `mkdir -p ~/.pi/agent && cp .devcontainer/pi-models.json ~/.pi/agent/models.json`
 7. `mkdir -p ~/.local/bin && install -m 0755 .devcontainer/pigo ~/.local/bin/pigo`
 8. `install -m 0755 .devcontainer/pigod ~/.local/bin/pigod`
