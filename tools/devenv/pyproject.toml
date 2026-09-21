@@ -1,0 +1,29 @@
+[project]
+name = "maatlog-devenv"
+version = "0.0.0"
+requires-python = ">=3.14"
+dependencies = []
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = ["pytest", "ruff", "pyright"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "../devenv_migration/tests", "../../.agents"]
+addopts = ["--import-mode=importlib"]
+
+[tool.pyright]
+pythonVersion = "3.14"
+typeCheckingMode = "strict"
+include = [".", "../devenv_migration", "../../.agents"]
+exclude = ["**/.venv", "**/__pycache__", "**/.git", "**/.pytest_cache", "**/.ruff_cache"]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 119
+extend-exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = ["F", "B", "I", "E", "W"]
