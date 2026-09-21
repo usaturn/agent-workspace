@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -7,6 +8,10 @@ AGENTS_SKILL = REPO_ROOT / ".agents/skills/review-fix-planning/SKILL.md"
 CLAUDE_SKILL = REPO_ROOT / ".claude/skills/review-fix-planning/SKILL.md"
 AGENTS_HELPER = REPO_ROOT / ".agents/skills/review-fix-planning/scripts/upsert_pr_comment.py"
 CLAUDE_HELPER = REPO_ROOT / ".claude/skills/review-fix-planning/scripts/upsert_pr_comment.py"
+REPO_CLEANUP_SKILLS = (
+    REPO_ROOT / ".agents/skills/repo-cleanup-after-merge/SKILL.md",
+    REPO_ROOT / ".claude/skills/repo-cleanup-after-merge/SKILL.md",
+)
 
 
 def read(path: Path) -> str:
@@ -162,3 +167,48 @@ def test_skill_descriptions_do_not_advertise_pr_posting() -> None:
     claude_desc = frontmatter_description(read(CLAUDE_SKILL))
     assert "Before finishing, post review status" not in agents_desc
     assert "作業終了前の PR 投稿" not in claude_desc
+
+
+def test_review_fix_examples_distinguish_public_and_parent_prs() -> None:
+    """Issue #377 F-3: the application example names usaturn/maatlog and
+    resolves MAIN_ROOT to the public checkout; the environment example points
+    to the parent. Both keep related tests, not a full verifier, as the
+    commit/push gate."""
+    for path in (AGENTS_SKILL, CLAUDE_SKILL):
+        content = read(path)
+        assert re.search(r"usaturn/maatlog(?!-)", content), path
+        assert "usaturn/maatlog-poc" in content, path
+        assert "./scripts/ci/verify-devenv.sh" in content, path
+
+        # Skill helpers live only in the parent repo; resolve via TOPLEVEL.
+        assert '"$TOPLEVEL/.agents/skills/review-fix-planning/scripts/upsert_pr_comment.py"' in content, path
+        assert '"$MAIN_ROOT/.agents/skills/review-fix-planning' not in content, path
+
+        # The application-PR example names the public repo and the public
+        # root, and never invokes the parent's verifier for it.
+        example_lines = [
+            line for line in content.splitlines()
+            if line.lstrip().startswith(("Example:", "例:"))
+        ]
+        assert example_lines, f"{path}: expected an example line"
+        app_example = example_lines[0]
+        assert re.search(r"usaturn/maatlog(?!-)", app_example), app_example
+        assert "public/" in app_example, app_example
+        assert "verify-devenv.sh" not in app_example, app_example
+
+        # An environment-PR example points to the parent and names its verifier.
+        env_lines = [
+            line for line in content.splitlines()
+            if "usaturn/maatlog-poc" in line and "verify-devenv.sh" in line
+        ]
+        assert env_lines, f"{path}: expected a parent-PR example"
+
+
+def test_repo_cleanup_selects_public_root_for_public_prs() -> None:
+    """Issue #377 F-3: cleanup of a merged usaturn/maatlog PR runs inside the
+    public/ checkout with gh calls pinned to the public repository."""
+    for path in REPO_CLEANUP_SKILLS:
+        content = read(path)
+        assert re.search(r"usaturn/maatlog(?!-)", content), path
+        assert "git -C public" in content, path
+        assert "--repo usaturn/maatlog" in content, path

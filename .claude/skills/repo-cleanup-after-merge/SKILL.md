@@ -15,6 +15,12 @@ git の操作はほぼ全て取り消せる。取り消せないのは次の 2 �
 - **ゲート A**: git 管理外ファイルの `rm` — 復元手段が無い
 - **ゲート B**: リモートへの push（ブランチ削除を含む）— 他人が見る共有物への外向き操作
 
+## 対象リポジトリの確定
+
+整理対象の PR が属するリポジトリで root を決める。`usaturn/maatlog`（公開アプリケーション）の PR なら `public/` submodule の checkout が root であり、Git コマンドは `git -C public ...`、`gh` 呼び出しには `--repo usaturn/maatlog` を付けて実行する。親 `usaturn/maatlog-poc` の PR なら親の toplevel が root である。両リポジトリにまたがる整理は、リポジトリごとにこの手順を回す。
+
+公開経路では次が変わる。手順 7 の `git submodule update --init public` は親側だけの操作なので実行しない。手順 6 の `session.json` の `destination` は対象リポジトリ側の `reviews/` を指す（公開 PR なら `public/reviews/`）。手順 1 の `gh pr list` は `--repo usaturn/maatlog` で公開側を見る。
+
 ## 手順
 
 ### 1. 何も消す前に状態を把握する
