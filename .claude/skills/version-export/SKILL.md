@@ -50,6 +50,8 @@ cd /tmp/maatlog-release-<version>
 git remote get-url origin                               # 公開リポジトリを指すことを再確認
 ```
 
+以降の `git -C public ...` は親 checkout からの実行を前提とする。リリース worktree が公開リポジトリの単独 clone の場合は、`git -C public` をその clone 内の `git` と読み替える。
+
 ### 一時生成物の置き場所
 
 **リリース worktree の中に、追跡されない生成物を作らない。** リリースノート本文のような使い捨てファイルは、セッションの scratchpad ディレクトリ（指定が無い環境では `mktemp -d` の出力）に置く。
@@ -144,7 +146,7 @@ gh pr checks "$PR_NUMBER" --repo usaturn/maatlog --json name,bucket,workflow
 
 ```bash
 gh pr merge "$PR_NUMBER" --repo usaturn/maatlog --squash
-git -C public fetch origin main    # またはリリース worktree が単独 clone なら git fetch origin main
+git -C public fetch origin main
 gh pr view "$PR_NUMBER" --repo usaturn/maatlog --json mergeCommit --jq .mergeCommit.oid
 git -C public rev-parse origin/main
 ```
@@ -216,17 +218,24 @@ git -C public log --oneline "v<前版>..origin/main"
 
 **タグ push はやり直しが効かない。** 次の guard を先に通す。ここを飛ばして下のブロックへ進まない。
 
-`VERSION` は依頼された版、`RELEASE_SHA` は手順 4 で記録した merge SHA。親 checkout から実行する例（リリース worktree が単独 clone の場合は `git -C public` を `git` に読み替える）:
+`VERSION` は依頼された版、`RELEASE_SHA` は手順 4 で記録した merge SHA。親 checkout から実行する例:
 
 ```bash
 # version-export tag guard
-git -C public fetch origin main
+if ! git -C public fetch origin main; then
+    printf 'version-export: cannot fetch public origin/main\n' >&2
+    exit 1
+fi
 ACTUAL_SHA="$(git -C public rev-parse origin/main)"
 if [[ "$ACTUAL_SHA" != "$RELEASE_SHA" ]]; then
     printf 'version-export: public origin/main moved from %s to %s; re-verify before tagging\n' "$RELEASE_SHA" "$ACTUAL_SHA" >&2
     exit 1
 fi
-if git -C public ls-remote --tags origin "v$VERSION" | grep -q .; then
+if ! REMOTE_TAGS="$(git -C public ls-remote --tags origin "v$VERSION")"; then
+    printf 'version-export: cannot list remote tags\n' >&2
+    exit 1
+fi
+if printf '%s' "$REMOTE_TAGS" | grep -q .; then
     printf 'version-export: tag v%s already exists on the public remote\n' "$VERSION" >&2
     exit 1
 fi

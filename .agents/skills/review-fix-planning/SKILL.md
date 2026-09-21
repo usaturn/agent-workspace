@@ -13,10 +13,10 @@ Select only the findings that are still alive at the current HEAD, then reach a 
 
 When the first argument is `#<number>` (e.g. `#300`), resolve it to a review directory before starting the procedure:
 
-- Look only at directories directly under `reviews/` at the repository root. Do not recurse; files at that level are not candidates.
+- Look only at directories directly under `reviews/` at the parent repository root and under `public/reviews/` (where `usaturn/maatlog` PR reviews land). Do not recurse; files at those levels are not candidates.
 - A directory matches when its name starts with the given `#<number>-` (i.e. the number followed by a hyphen, e.g. `reviews/#300-fix-issue-299-pr-review-budget/`).
 - Exactly one match → that directory is the review directory.
-- No match → stop and report that nothing under `reviews/` starts with the argument.
+- No match → stop and report that nothing under `reviews/` or `public/reviews/` starts with the argument.
 - Multiple matches → stop, list the candidate directory names, and ask the user to pass the full path.
 
 A first argument that is not `#<number>` keeps its existing meaning: the path to the review directory.
@@ -28,7 +28,7 @@ If the request is only to land already-approved, already-implemented review-fix 
 Otherwise, create one task per procedure item using the runtime's plan/todo facility (for Codex, use `update_plan`) before starting.
 
 1. **Fix the scope** — read every file under the resolved review directory. Record the target HEAD stated at the top of each. Multiple generations of HEAD are the norm. Review artifacts are often gitignored and uncommitted (this repository's `reviews/` is), but anything inside the given directory is valid input regardless of its Git tracking state.
-2. **Identify the current HEAD** — confirm the tip of the reviewed branch / PR with `git` / `gh`. Fix the reviewed PR's repository here too: `PR_REPO` is its `owner/name`, and `MAIN_ROOT` resolves the way `pr-review` does — `usaturn/maatlog-poc` → the parent toplevel `$TOPLEVEL` (`git rev-parse --show-toplevel`), `usaturn/maatlog` → the verified `public/` submodule (`git -C public remote get-url origin`), anything else → stop. Skill helpers such as `upsert_pr_comment.py` exist only in the parent repository, so resolve them from `$TOPLEVEL`, never `$MAIN_ROOT`.
+2. **Identify the current HEAD** — confirm the tip of the reviewed branch / PR with `git` / `gh`. Fix the reviewed PR's repository here too: `PR_REPO` is its `owner/name`, and `MAIN_ROOT` resolves the way `pr-review` does — `usaturn/maatlog-poc` → the parent toplevel `$TOPLEVEL` (`git rev-parse --show-toplevel` in the parent checkout), `usaturn/maatlog` → the verified public submodule at `$TOPLEVEL/public` (`git -C "$TOPLEVEL/public" remote get-url origin` must equal `submodule.public.url` in `.gitmodules`), anything else → stop. Skill helpers such as `upsert_pr_comment.py` exist only in the parent repository, so resolve them from `$TOPLEVEL`, never `$MAIN_ROOT`.
 3. **Verify each finding against COMMITTED content at the current HEAD** — read with `git show <HEAD>:<path>`. A committed source or test blob at `REVIEWED_HEAD` for a cited path is valid verification evidence. For behavioural findings, reproduce in an isolated worktree whose path and reviewed HEAD are separate arguments:
 
    ```bash
@@ -117,6 +117,7 @@ The comment must stand alone: a reader with only the PR can understand the decis
 ```
 
 ```bash
+TOPLEVEL="$(git rev-parse --show-toplevel)"   # run from the parent checkout
 HELPER="$TOPLEVEL/.agents/skills/review-fix-planning/scripts/upsert_pr_comment.py"
 uv run --no-project python "$HELPER" --pr "$PR_NUMBER" --repo "$PR_REPO" --model-name "$MODEL_NAME" <<EOF
 ## review-fix-planning（$MODEL_NAME）
@@ -159,7 +160,7 @@ A question a repository policy file (CLAUDE.md and friends) has already settled 
 
 `superpowers:brainstorming` says bounded and spike paths need no Spec. **Here the user's instruction wins: write a Spec on all three paths.**
 
-- Location: follow the repository's own rule (in this repository, `$MAIN_ROOT/docs_draft/superpowers/`)
+- Location: follow the repository's own rule (in this repository, `$TOPLEVEL/docs_draft/superpowers/` — always the parent; `docs_draft/` is only gitignored there, so a Spec must never go under `$MAIN_ROOT` when `MAIN_ROOT` is `public/`)
 - Naming: `YYYY-MM-DD-<topic>-review-fixes-design.md`
 - Required contents:
   - Every finding and its bucket (drop none)

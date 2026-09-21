@@ -200,6 +200,23 @@ def test_review_fix_examples_distinguish_public_and_parent_prs() -> None:
         assert env_lines, f"{path}: expected a parent-PR example"
 
 
+def test_number_argument_searches_public_reviews_too() -> None:
+    """Issue #377 review: public-PR review directories live under
+    public/reviews/, so #<number> resolution must look there as well."""
+    for path in (AGENTS_SKILL, CLAUDE_SKILL):
+        content = read(path)
+        assert "public/reviews/" in content, path
+
+
+def test_spec_location_stays_in_parent_docs_draft() -> None:
+    """Issue #377 review: docs_draft/ is only gitignored in the parent repo;
+    pinning Specs to $MAIN_ROOT would drop them unignored into public/."""
+    for path in (AGENTS_SKILL, CLAUDE_SKILL):
+        content = read(path)
+        assert "$MAIN_ROOT/docs_draft" not in content, path
+        assert "$TOPLEVEL/docs_draft/superpowers/" in content, path
+
+
 def test_repo_cleanup_selects_public_root_for_public_prs() -> None:
     """Issue #377 F-3: cleanup of a merged usaturn/maatlog PR runs inside the
     public/ checkout with gh calls pinned to the public repository."""

@@ -11,7 +11,7 @@
 
 - アプリケーション（`src/`・`tests/`・`docs/` 等の公開内容）の Issue・worktree・検証・PR は、公開リポジトリ `usaturn/maatlog` が操作先。親では `public/` submodule として checkout し、worktree は公開側の `origin/main` から作る
 - 開発環境の同じ操作は親 `usaturn/maatlog-poc` が操作先。worktree は親の `origin/main` から作る
-- 操作前に `git remote get-url origin` と `git -C public remote get-url origin` の `.gitmodules` 一致を確認すること
+- 操作前に、親の `git remote get-url origin` が `usaturn/maatlog-poc` を指し、`git -C public remote get-url origin` が `.gitmodules` の `submodule.public.url`（`usaturn/maatlog`）と一致することを確認する
 - 親での通常 commit に `public` の gitlink を stage しない
 - 正本の手順は `.agents/skills/repository-ownership/SKILL.md`
 

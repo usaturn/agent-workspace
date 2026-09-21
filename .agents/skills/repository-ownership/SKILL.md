@@ -65,12 +65,17 @@ to the parent because the public checkout looks wrong.
 
 Everything that ships to users lives in `usaturn/maatlog`.
 
-- **Worktree base:** public `origin/main`, fetched inside the submodule:
+- **Worktree base:** public `origin/main`, fetched inside the submodule. The
+  worktree path must live **outside** the public checkout — a worktree created
+  under `public/` shows up as `modified: public (untracked content)` in the
+  parent and can be swept into the public repo by a blanket `git add` there.
+  Put it under the parent's ignored `.claude/worktrees/` instead:
 
   ```bash
+  # repository-ownership app worktree
   APP_ROOT="$(app_root)"
   git -C "$APP_ROOT" fetch origin main
-  git -C "$APP_ROOT" worktree add "$APP_ROOT/.claude/worktrees/<name>" -b <branch> origin/main
+  git -C "$APP_ROOT" worktree add "$TOPLEVEL/.claude/worktrees/<name>" -b <branch> origin/main
   ```
 
   Never cut an application branch from the parent's `origin/main`: it lacks

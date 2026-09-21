@@ -34,6 +34,22 @@ def extract_route_check(skill_text: str) -> str:
     return "\n".join(line[common:] for line in lines) + "\n"
 
 
+def extract_block(skill_text: str, marker: str) -> str:
+    """Extract a fenced bash block whose first line is the marker comment.
+
+    The block may be indented inside a list item; leading whitespace before
+    the marker and the closing fence is tolerated and removed by the dedent.
+    """
+    pattern = re.compile(r"```bash\n([ \t]*" + re.escape(marker) + r"\n.*?)\n[ \t]*```", re.DOTALL)
+    match = pattern.search(skill_text)
+    assert match is not None, f"{marker!r} bash block not found in skill"
+    block = match.group(1)
+    lines = block.splitlines()
+    indents = [len(line) - len(line.lstrip(" ")) for line in lines if line.strip()]
+    common = min(indents) if indents else 0
+    return "\n".join(line[common:] for line in lines) + "\n"
+
+
 def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", "-c", "user.email=test@example.com", "-c", "user.name=test", *args],
@@ -133,6 +149,33 @@ def test_app_route_uses_public_origin(ownership_fixture: Path, tmp_path: Path) -
     parent_head = _git(ownership_fixture, "rev-parse", "HEAD").stdout.strip()
     assert app_head == public_main
     assert app_head != parent_head
+
+
+def test_app_worktree_path_stays_outside_public(ownership_fixture: Path) -> None:
+    """The documented app worktree must not land inside the public checkout:
+    that leaves `modified: public (untracked content)` in the parent and risks
+    an embedded gitlink if anything blanket-stages the public repo."""
+    content = read(AGENTS_SKILL)
+    assert '"$APP_ROOT/.claude/worktrees' not in content
+    snippet = extract_route_check(content)
+    block = extract_block(content, "# repository-ownership app worktree")
+    driver = f"{snippet}\n{block}".replace("<name>", "app-work").replace("<branch>", "feature-app")
+    result = subprocess.run(
+        ["bash", "-c", f"set -euo pipefail\n{driver}"],
+        cwd=ownership_fixture,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    public_status = _git(ownership_fixture / "public", "status", "--porcelain").stdout
+    assert public_status.strip() == "", public_status
+    parent_status = _git(ownership_fixture, "status", "--porcelain").stdout
+    for line in parent_status.splitlines():
+        assert "public" not in line, line
+    worktree = ownership_fixture / ".claude" / "worktrees" / "app-work"
+    assert worktree.is_dir()
+    assert not worktree.is_relative_to(ownership_fixture / "public")
 
 
 def test_wrong_public_origin_stops(ownership_fixture: Path) -> None:

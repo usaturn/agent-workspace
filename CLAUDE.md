@@ -8,7 +8,7 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 
 - アプリケーション（`src/`・`tests/`・`docs/`・`pyproject.toml`・`uv.lock` 等の公開内容）の Issue・worktree・検証・PR はすべて公開リポジトリ `usaturn/maatlog` が操作先。親では `public/` submodule として checkout し、worktree は公開側の `origin/main` から作る
 - 開発環境（`.agents/`・`.claude/`・`.devin/`・`.codex/`・`.pi/`・`.cursor/`・`tools/`・`scripts/`・`.devcontainer/` 等）の同じ操作は親 `usaturn/maatlog-poc`（このリポジトリ）が操作先。worktree は親の `origin/main` から作る
-- 操作前に `git remote get-url origin` と、`git -C public remote get-url origin` が `.gitmodules` の `submodule.public.url` と一致することを確認する。手順と誤ルーティングの症状は `.agents/skills/repository-ownership/SKILL.md`（Claude は `.claude/skills/repository-ownership`）が正本
+- 操作前に、親の `git remote get-url origin` が `usaturn/maatlog-poc` を指すことと、`git -C public remote get-url origin` が `.gitmodules` の `submodule.public.url`（`usaturn/maatlog`）と一致することを確認する。手順と誤ルーティングの症状は `.agents/skills/repository-ownership/SKILL.md`（Claude は `.claude/skills/repository-ownership`）が正本
 - 親での通常 commit に `public` の gitlink を stage しない。gitlink の更新は明示された checkpoint commit だけが明示パス指定で行う
 
 ## 基本方針
@@ -62,7 +62,7 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 - アプリ変更の検証入口は公開リポジトリ側の `./scripts/ci/verify.sh <profile>` で、`public/` checkout または公開側の単独 checkout で実行する。以下はそのプロファイル基準である
 - 差分全体に次の基準を適用し、該当する最も重いプロファイルを `./scripts/ci/verify.sh <profile>` で実行する。優先順位は `full`、`quick`、`static` の順とする
 - `full` — `pyproject.toml`、`uv.lock`、`package.json`、`package-lock.json`、`MANIFEST*`、`scripts/ci/verify.sh`、`src/maatlog/themes/`、`tests/acceptance/`、frontend ツールのルート設定(`.nvmrc`、`.prettierignore`、`eslint.config.mjs`、`prettier.config.mjs`、`stylelint.config.mjs`、`tsconfig.json`)の変更、またはリリース前の `version-export`
-- `quick` — `full` と `static` のいずれにも該当しない変更。Python ロジック、`browser` マーカーのないテスト、`tools/` の変更を含む
+- `quick` — `full` と `static` のいずれにも該当しない変更。Python ロジック、`browser` マーカーのないテストの変更を含む（`tools/` など親側の変更は `verify-devenv.sh` が担う）
 - `static` — 型注釈、docstring、コメント、フォーマット、文書だけの変更
 - `full` と `quick` の pytest が `tools/public_sync/tests` を含むのは親レイアウトで verify.sh を走らせる場合に限る。その場合は実行前に `git submodule update --init public` を行う。`public/` が未初期化の worktree では、差分と無関係に9件が失敗する。`static` は pytest を実行しないため不要
 - `quick` は `browser` マーカー付きのテスト（アクセシビリティを含むブラウザ受け入れテスト）を実行しない。Python の静的検査（ruff / pyright。npm 系は `full` / `static` だけ）のあと、`-n auto --dist loadgroup -m 'not browser'` の1回の並列実行で検査する。distribution テストもこの実行に含まれ、`xdist_group` で単一 worker に固定される
