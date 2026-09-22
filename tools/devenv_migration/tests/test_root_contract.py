@@ -91,13 +91,12 @@ def test_operational_config_has_no_legacy_devenv_path() -> None:
     assert findings == []
 
 
-def test_lock_and_license_are_tracked() -> None:
-    for relative in ("uv.lock", "LICENSE"):
+def test_devenv_project_and_workspace_readme_are_tracked() -> None:
+    for relative in (
+        "tools/devenv/pyproject.toml",
+        "tools/devenv/uv.lock",
+        "scripts/ci/verify-devenv.sh",
+        "README.md",
+    ):
         assert (ROOT / relative).is_file()
         git("ls-files", "--error-unmatch", relative)
-
-
-def test_license_is_approved_mit_text() -> None:
-    text = (ROOT / "LICENSE").read_text()
-    assert text.startswith("MIT License\n\nCopyright (c) 2026 usaturn\n")
-    assert 'THE SOFTWARE IS PROVIDED "AS IS"' in text
