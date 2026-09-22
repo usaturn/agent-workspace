@@ -1,0 +1,96 @@
+.. _<LABEL_NAME>:
+
+.. authoring: configuration-reference 用。
+対象 project の設定値を、確認した仕様どおりに記述する構成。
+   <UPPER_SNAKE_CASE> は具体値または具体的な文へ置換し、このコメントを除く。
+   見出し・本文は入力の language に合わせ、先頭ラベルは出力ファイル stem を基本に一意にする。
+   optional-start/end の範囲は採用時に境界コメントだけを、非採用時はラベル・見出し・本文・参照を含む範囲全体を除く。
+   :ref: の target は参照先文書の実在ラベルを確認して置き換える。
+   記述の前に conf.py・依存制約・実ソース（add_config_value / setup() / 登録コード）・呼び出し側の確かな入力を確認し、
+   sphinx_min_version 入力・宣言最低版・実行版を別々に記録する。
+   型・default・版番号は確認した値だけを書く。
+   設定値が複数ある場合は「定義」節の対象単位（ラベル + 定義ブロック）を複製し、ラベルを一意にする。
+   定義ブロックは semantic / fallback のいずれか一方だけを対象ごとに選び、両方を残さない。
+   - semantic（confval）: 宣言最低版が 7.4 以上で標準 confval が使える場合は :type: / :default: options を使う。
+     project が同名 object type を独自登録している場合は、その登録の option_spec を確認する。
+     options を持たない登録では :type: / :default: を付けず、登録名の directive の本文をフィールド形式で書く。
+   - fallback: 宣言最低版 7.4 未満、confval 相当の定義記法がどちらの経路でも使えない場合に採用する。
+     見出し + 明示ラベル + 型/default のフィールドで semantic と同じ情報を残し、参照は :ref: にする。
+   版情報が確認できない場合は versionadded を含む行と空の版節を残さず、不明であることを作業報告へ記録する。
+   設定値・API・directive・role を :term: にしない。
+   glossary の新設・追記も行わない。
+   inline 記法の境界空白は記述時点で正しく入れる。
+   1行に複数の修正が必要になると
+   linter が書き込みを拒否し、--fix で直らない状態が残る
+
+================
+<DOCUMENT_TITLE>
+================
+
+<INTRO_TEXT: このページが扱う拡張と設定値の範囲を1-2文で>
+
+.. optional-start: version-info
+
+.. versionadded:: <CONFIRMED_VERSION>
+
+.. optional-end: version-info
+
+.. _<LABEL_NAME>_values:
+
+設定値
+======
+
+.. optional-start: define-semantic
+
+.. confval:: <CONFIG_NAME>
+   :type: <CONFIRMED_TYPE>
+   :default: <CONFIRMED_DEFAULT>
+
+   <DESCRIPTION: 設定値の意味と効果。ソースで確認した範囲で>
+
+   .. 独自登録に :type: / :default: options がない場合、上の options を除き本文に書く:
+
+   :型: <CONFIRMED_TYPE>
+   :デフォルト: <CONFIRMED_DEFAULT>
+
+.. optional-end: define-semantic
+
+.. optional-start: define-fallback
+
+.. _<LABEL_NAME>_<CONFIG_KEY>:
+
+<CONFIG_NAME>
+-------------
+
+:型: <CONFIRMED_TYPE>
+:デフォルト: <CONFIRMED_DEFAULT>
+
+<DESCRIPTION: 設定値の意味と効果。
+ソースで確認した範囲で>
+
+.. optional-end: define-fallback
+
+.. _<LABEL_NAME>_example:
+
+設定例
+======
+
+<EXAMPLE_INTRO: 何を設定する例かを1文で>
+
+.. code-block:: python
+
+   <CONF_PY_EXAMPLE>
+
+.. _<LABEL_NAME>_related:
+
+関連する設定
+============
+
+- <RELATED_ITEM_1>: 対象に定義があれば :ref:`<RELATED_TITLE> <<RELATED_LABEL>>` 、
+  定義がない場合は ``<RELATED_CONFIG_NAME>`` の literal と関係の説明 — <WHY_RELATED>
+
+.. optional-start: related-more
+
+- <RELATED_ITEM_2>: 同上の規則で記述する — <WHY_RELATED_2>
+
+.. optional-end: related-more
