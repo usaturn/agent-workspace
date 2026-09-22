@@ -1,11 +1,13 @@
 .. _<LABEL_NAME>:
 
 .. authoring: directive-reference 用。
-対象拡張が提供する directive の仕様を、確認した内容どおりに記述する構成。
+   対象拡張が提供する directive の仕様を、確認した内容どおりに記述する構成。
    <UPPER_SNAKE_CASE> は具体値または具体的な文へ置換し、このコメントを除く。
    見出し・本文は入力の language に合わせ、先頭ラベルは出力ファイル stem を基本に一意にする。
    optional-start/end の範囲は採用時に境界コメントだけを、非採用時はラベル・見出し・本文・参照を含む範囲全体を除く。
    :ref: の target は参照先文書の実在ラベルを確認して置き換える。
+   関連項目の参照は対象ごとに1種類だけ選び、rst:directive で定義済みの directive は :rst:dir:、
+   明示ラベルを持つページ・節は :ref:、どちらもなければ literal にする。
    記述の前に実ソース（Directive クラス・add_directive・option_spec）・conf.py・依存制約・呼び出し側の確かな入力を確認し、
    sphinx_min_version 入力・宣言最低版・実行版を別々に記録する。
    引数・option・default・版番号は確認した値だけを書く。
@@ -20,6 +22,9 @@
    未有効なら code-block:: rst の記述例と、ソースで裏付けた描画結果の説明にする。
    code-block の例を実行済みとは書かない。
    option が実際に存在しない場合は「option なし」をソース確認のうえ明示し、知らない場合と区別する。
+   版情報は対象の定義ブロック内の version-info 範囲に置き（option 単位の版はその
+   rst:directive:option の body 内）、versionchanged / deprecated も確認できた場合は
+   同じ位置に追加する。
    版情報が確認できない場合は versionadded を含む行と空の版節を残さず、不明であることを作業報告へ記録する。
    構文をインラインで示す場合、literal の中に `` :name:`...` `` 形式の role 記法を入れない
    （lint の split guard で修正不能になる）。
@@ -34,12 +39,6 @@
 ================
 
 <INTRO_TEXT: このページが扱う directive と拡張を1-2文で>
-
-.. optional-start: version-info
-
-.. versionadded:: <CONFIRMED_VERSION>
-
-.. optional-end: version-info
 
 .. _<LABEL_NAME>_spec:
 
@@ -57,6 +56,12 @@
       :type: <CONFIRMED_OPTION_TYPE>
 
       <OPTION_MEANING_AND_DEFAULT: option の意味・取りうる値・省略時の扱い>
+
+   .. optional-start: version-info
+
+   .. versionadded:: <CONFIRMED_VERSION>
+
+   .. optional-end: version-info
 
 .. optional-end: define-semantic
 
@@ -79,6 +84,12 @@
 :option: <OPTION_MEANING_AND_DEFAULT>
 
 <DESCRIPTION: directive の役割を確認した範囲で>
+
+.. optional-start: version-info
+
+.. versionadded:: <CONFIRMED_VERSION>
+
+.. optional-end: version-info
 
 .. optional-end: define-fallback
 
@@ -118,5 +129,4 @@
 関連項目
 ========
 
-- <RELATED_ITEM_1>: 対象に定義があれば :ref:`<RELATED_TITLE> <<RELATED_LABEL>>` 、
-  定義がない場合は ``<RELATED_NAME>`` の literal と関係の説明 — <WHY_RELATED>
+- <RELATED_REF_1> — <WHY_RELATED: この directive と関係する理由>

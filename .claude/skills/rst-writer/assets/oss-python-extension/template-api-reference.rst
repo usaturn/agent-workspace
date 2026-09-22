@@ -1,11 +1,13 @@
 .. _<LABEL_NAME>:
 
 .. authoring: api-reference 用。
-対象の公開 API を、確認した仕様どおりに記述する構成。
+   対象の公開 API を、確認した仕様どおりに記述する構成。
    <UPPER_SNAKE_CASE> は具体値または具体的な文へ置換し、このコメントを除く。
    見出し・本文は入力の language に合わせ、先頭ラベルは出力ファイル stem を基本に一意にする。
    optional-start/end の範囲は採用時に境界コメントだけを、非採用時はラベル・見出し・本文・参照を含む範囲全体を除く。
    :ref: の target は参照先文書の実在ラベルを確認して置き換える。
+   関連項目の参照は対象ごとに1種類だけ選び、Python domain 等で定義済みの object は
+   :py:func: 等の domain role、明示ラベルを持つページ・節は :ref:、どちらもなければ literal にする。
    記述の前に実ソース（公開 API 一覧・signature・docstring）・conf.py・依存制約・既存文書の正本定義を確認し、
    sphinx_min_version 入力・宣言最低版・実行版・有効な拡張を別々に記録する。
    signature・型・default・例外・版番号は確認した値だけを書く。
@@ -14,7 +16,7 @@
    対象は function に限らない。
    対象 object に合う py directive / auto directive（py:class・autoclass 等）を選ぶ。
    定義ブロックは対象ごとに次のいずれか1つだけを選び、同じ object を二重定義しない。
-   - 既に正本定義がある: :py:func: 等の参照と必要な補足だけを書く。
+   - 既に正本定義がある: define-reference の範囲に :py:func: 等の参照と必要な補足だけを書き、
      定義ブロックを新設しない。
    - autodoc が有効で対象を import できる: autofunction 等を使い、短い人手の説明を添える。
    - autodoc が無効・正本もない: 手書きの py directive で定義する。
@@ -26,6 +28,8 @@
    napoleon・viewcode・intersphinx は対象環境で既に有効な場合に限り、その解釈・リンク・外部参照を利用する。
    これらを有効化する手順や conf.py 変更をこのページに書かない。
    外部 object は inventory に項目が実在する場合だけ semantic で参照し、なければ確認済み URL または literal にする。
+   版情報は対象の定義ブロック内の version-info 範囲に置き、versionchanged / deprecated も
+   確認できた場合は同じ位置に追加する。
    版情報が確認できない場合は versionadded を含む行と空の版節を残さず、不明であることを作業報告へ記録する。
    inline 記法の境界空白は記述時点で正しく入れる。
    1行に複数の修正が必要になると
@@ -37,20 +41,29 @@
 
 <INTRO_TEXT: このページが扱う API の範囲を1-2文で>
 
-.. optional-start: version-info
-
-.. versionadded:: <CONFIRMED_VERSION>
-
-.. optional-end: version-info
-
 .. _<LABEL_NAME>_spec:
 
 API
 ===
 
+.. optional-start: define-reference
+
+<REFERENCE_AND_NOTE: :py:func:`<QUALIFIED_PUBLIC_API>` 等、対象に合う domain role で正本を参照し、
+必要な補足だけを確認した範囲で書く。定義ブロックは新設しない>
+
+.. optional-end: define-reference
+
 .. optional-start: define-autodoc
 
 .. autofunction:: <QUALIFIED_PUBLIC_API>
+
+   <DESCRIPTION: docstring を補う短い説明。確認した範囲で>
+
+   .. optional-start: version-info
+
+   .. versionadded:: <CONFIRMED_VERSION>
+
+   .. optional-end: version-info
 
 .. optional-end: define-autodoc
 
@@ -63,6 +76,12 @@ API
    :param <PARAMETER_NAME>: <PARAMETER_MEANING>
    :returns: <RETURN_VALUE_MEANING>
    :rtype: <CONFIRMED_RETURN_TYPE>
+
+   .. optional-start: version-info
+
+   .. versionadded:: <CONFIRMED_VERSION>
+
+   .. optional-end: version-info
 
 .. optional-end: define-py
 
@@ -82,6 +101,12 @@ API
 
 <PURPOSE: API の用途を確認した範囲で>
 
+.. optional-start: version-info
+
+.. versionadded:: <CONFIRMED_VERSION>
+
+.. optional-end: version-info
+
 .. optional-end: define-fallback
 
 .. _<LABEL_NAME>_example:
@@ -100,5 +125,4 @@ API
 関連項目
 ========
 
-- <RELATED_ITEM_1>: 対象に正本定義があれば :py:func:`<QUALIFIED_API>` 等の参照または
-  :ref:`<RELATED_TITLE> <<RELATED_LABEL>>` 、なければ ``<RELATED_NAME>`` の literal — <WHY_RELATED>
+- <RELATED_REF_1> — <WHY_RELATED: この API と関係する理由>

@@ -1,11 +1,13 @@
 .. _<LABEL_NAME>:
 
 .. authoring: role-reference 用。
-対象拡張が提供する role の仕様を、確認した内容どおりに記述する構成。
+   対象拡張が提供する role の仕様を、確認した内容どおりに記述する構成。
    <UPPER_SNAKE_CASE> は具体値または具体的な文へ置換し、このコメントを除く。
    見出し・本文は入力の language に合わせ、先頭ラベルは出力ファイル stem を基本に一意にする。
    optional-start/end の範囲は採用時に境界コメントだけを、非採用時はラベル・見出し・本文・参照を含む範囲全体を除く。
    :ref: の target は参照先文書の実在ラベルを確認して置き換える。
+   関連項目の参照は対象ごとに1種類だけ選び、rst:role で定義済みの role は :rst:role:、
+   明示ラベルを持つページ・節は :ref:、どちらもなければ literal にする。
    記述の前に実ソース（role 関数・add_role の登録）・conf.py・依存制約・呼び出し側の確かな入力を確認し、
    sphinx_min_version 入力・宣言最低版・実行版を別々に記録する。
    構文・描画結果・版番号は確認した値だけを書く。
@@ -23,6 +25,8 @@
    inline 記法の境界空白は記述時点で正しく入れる。
    1行に複数の修正が必要になると
    linter が書き込みを拒否し、--fix で直らない状態が残る。
+   版情報は対象の定義ブロック内の version-info 範囲に置き、versionchanged / deprecated も
+   確認できた場合は同じ位置に追加する。
    版情報が確認できない場合は versionadded を含む行と空の版節を残さず、不明であることを作業報告へ記録する
 
 ================
@@ -30,12 +34,6 @@
 ================
 
 <INTRO_TEXT: このページが扱う role と拡張を1-2文で>
-
-.. optional-start: version-info
-
-.. versionadded:: <CONFIRMED_VERSION>
-
-.. optional-end: version-info
 
 .. _<LABEL_NAME>_spec:
 
@@ -48,6 +46,12 @@
 
    <DESCRIPTION: role の役割。
    入力文字列・必要なエスケープ・描画されるノードを確認した範囲で>
+
+   .. optional-start: version-info
+
+   .. versionadded:: <CONFIRMED_VERSION>
+
+   .. optional-end: version-info
 
 .. optional-end: define-semantic
 
@@ -64,6 +68,12 @@
 
 <DESCRIPTION: role の役割。
 入力文字列・必要なエスケープ・描画されるノードを確認した範囲で>
+
+.. optional-start: version-info
+
+.. versionadded:: <CONFIRMED_VERSION>
+
+.. optional-end: version-info
 
 .. optional-end: define-fallback
 
@@ -98,5 +108,4 @@
 関連項目
 ========
 
-- <RELATED_ITEM_1>: 対象に定義があれば :ref:`<RELATED_TITLE> <<RELATED_LABEL>>` 、
-  定義がない場合は ``<RELATED_NAME>`` の literal と関係の説明 — <WHY_RELATED>
+- <RELATED_REF_1> — <WHY_RELATED: この role と関係する理由>
