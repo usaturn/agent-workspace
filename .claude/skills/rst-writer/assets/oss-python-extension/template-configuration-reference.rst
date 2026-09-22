@@ -8,11 +8,15 @@
    :ref: の target は参照先文書の実在ラベルを確認して置き換える。
    関連項目の参照は対象ごとに1種類だけ選び、confval で定義済みの設定値は :confval:、
    明示ラベルを持つページ・節は :ref:、どちらもなければ literal にする。
-   記述の前に conf.py・依存制約・実ソース（add_config_value / setup() / 登録コード）・呼び出し側の確かな入力を確認し、
+   記述の前に conf.py・依存制約・実ソース（add_config_value / setup() / 登録コード）・呼び出し側の確かな入力・
+   既存文書の正本定義を確認し、
    sphinx_min_version 入力・宣言最低版・実行版を別々に記録する。
    型・default・版番号は確認した値だけを書く。
    設定値が複数ある場合は「設定値」節の対象単位（ラベル + 定義ブロック）を複製し、ラベルを一意にする。
-   定義ブロックは semantic / fallback のいずれか一方だけを対象ごとに選び、両方を残さない。
+   定義ブロックは対象ごとに次のいずれか1つだけを選び、同じ object を二重定義しない。
+   - 既に正本定義がある: define-reference の範囲に正本への参照と必要な補足だけを書き、
+     定義ブロックを新設しない。
+     正本が semantic 定義なら :confval:、明示ラベルの定義なら :ref: で参照する。
    - semantic（confval）: 宣言最低版が 7.4 以上で標準 confval が使える場合は :type: / :default: options を使う。
      project が同名 object type を独自登録している場合は、その登録の option_spec を確認する。
      options を持たない登録では :type: / :default: を付けず、登録名の directive の本文をフィールド形式で書く。
@@ -39,6 +43,14 @@
 
 設定値
 ======
+
+.. optional-start: define-reference
+
+<REFERENCE_AND_NOTE: :confval:`<CONFIG_NAME>` または :ref:`<TITLE> <<LABEL>>` で正本を参照し、
+必要な補足だけを確認した範囲で書く。
+定義ブロックは新設しない>
+
+.. optional-end: define-reference
 
 .. optional-start: define-semantic
 

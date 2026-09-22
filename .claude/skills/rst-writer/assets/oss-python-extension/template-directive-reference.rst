@@ -8,11 +8,15 @@
    :ref: の target は参照先文書の実在ラベルを確認して置き換える。
    関連項目の参照は対象ごとに1種類だけ選び、rst:directive で定義済みの directive は :rst:dir:、
    明示ラベルを持つページ・節は :ref:、どちらもなければ literal にする。
-   記述の前に実ソース（Directive クラス・add_directive・option_spec）・conf.py・依存制約・呼び出し側の確かな入力を確認し、
+   記述の前に実ソース（Directive クラス・add_directive・option_spec）・conf.py・依存制約・呼び出し側の確かな入力・
+   既存文書の正本定義を確認し、
    sphinx_min_version 入力・宣言最低版・実行版を別々に記録する。
    引数・option・default・版番号は確認した値だけを書く。
    directive が複数ある場合は「仕様」節の対象単位を複製し、ラベルを一意にする。
-   定義ブロックは semantic / fallback のいずれか一方だけを対象ごとに選び、両方を残さない。
+   定義ブロックは対象ごとに次のいずれか1つだけを選び、同じ object を二重定義しない。
+   - 既に正本定義がある: define-reference の範囲に正本への参照と必要な補足だけを書き、
+     定義ブロックを新設しない。
+     正本が semantic 定義なら :rst:dir:、明示ラベルの定義なら :ref: で参照する。
    - semantic: RST domain が対象版で有効な場合に .. rst:directive:: を使う。
      各 option の定義は rst:directive:option が対象版で利用可能（Sphinx 2.1+）かつ option が実在する場合だけ使う。
      option 定義が使えない版では rst:directive を維持し、option 名・型・default・説明を本文の表またはフィールドで記す。
@@ -44,6 +48,14 @@
 
 仕様
 ====
+
+.. optional-start: define-reference
+
+<REFERENCE_AND_NOTE: :rst:dir:`<DIRECTIVE_NAME>` または :ref:`<TITLE> <<LABEL>>` で正本を参照し、
+必要な補足だけを確認した範囲で書く。
+定義ブロックは新設しない>
+
+.. optional-end: define-reference
 
 .. optional-start: define-semantic
 
