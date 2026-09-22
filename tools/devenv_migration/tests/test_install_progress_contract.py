@@ -17,19 +17,39 @@ fake に差し替えた一時 HOME で実際にスクリプトを走らせて検
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
+import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
 DEVCONTAINER_DIR = Path(__file__).resolve().parents[3] / ".devcontainer"
 INSTALL_SCRIPT = DEVCONTAINER_DIR / "install_beforehand.bash"
 
+
+def _load_application_checkout() -> ModuleType:
+    # pytest の importlib mode はこの tests ディレクトリを sys.path に載せないため、
+    # 兄弟モジュールはファイルパスから読み込む。
+    path = Path(__file__).with_name("test_application_checkout.py")
+    spec = importlib.util.spec_from_file_location("test_application_checkout_fixture", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+make_submodule_fixture: Callable[[Path], tuple[Path, Path]] = _load_application_checkout().make_submodule_fixture
+
 # 進捗ログの契約。順序も含めて固定する。
 STEP_LABELS = (
     "Ensuring user-writable directories under ~",
+    "Preparing the public application checkout",
     "Rewriting the apt sources to HTTPS and updating the package index",
     "Installing the base packages",
     "Generating the Japanese locale",
@@ -178,6 +198,18 @@ fi
 exit 0
 """
 
+# Playwright 導入は public/ の locked 環境で行う契約のため、uv の呼び出し cwd と
+# 引数を記録し、FAKE_UV_FAIL で失敗を注入できるようにする。
+UV = """\
+#!/bin/bash
+printf 'uv cwd=%s args=%s\\n' "$PWD" "$*" >> "${FAKE_CALLS}"
+if [ -n "${FAKE_UV_FAIL:-}" ]; then
+    printf 'injected uv failure: %s\\n' "$*" >&2
+    exit 1
+fi
+exit 0
+"""
+
 DSH = """\
 #!/bin/bash
 printf 'dsh %s\\n' "$*" >> "${FAKE_CALLS}"
@@ -274,6 +306,9 @@ chmod +x "${{HOME}}/.local/bin/{tool}"
 def _run_installer(
     tmp_path: Path,
     *,
+    install_script: Path = INSTALL_SCRIPT,
+    cwd: Path | None = None,
+    uv_fail: bool = False,
     npm_fail_on: str | None = None,
     cp_fail_on: str | None = None,
     sudo_fix_chown: bool = False,
@@ -294,7 +329,7 @@ def _run_installer(
         ("tar", TAR),
         ("sha256sum", NOOP),
         ("npx", NOOP),
-        ("uv", NOOP),
+        ("uv", UV),
         ("zsh", NOOP),
         ("claude", NOOP),
         ("npm", NPM),
@@ -330,6 +365,8 @@ def _run_installer(
         "MAATLOG_CLEANUP_MIN_AGE_DAYS": "0",
         "MAATLOG_CLEANUP_DRY_RUN": "1",
     }
+    if uv_fail:
+        env["FAKE_UV_FAIL"] = "1"
     if npm_fail_on is not None:
         env["FAKE_NPM_FAIL_ON"] = npm_fail_on
     if cp_fail_on is not None:
@@ -337,8 +374,8 @@ def _run_installer(
     if sudo_fix_chown:
         env["FAKE_SUDO_FIX_CHOWN"] = "1"
     return subprocess.run(
-        ["bash", str(INSTALL_SCRIPT)],
-        cwd=DEVCONTAINER_DIR.parent,
+        ["bash", str(install_script)],
+        cwd=str(cwd) if cwd is not None else install_script.parent.parent,
         env=env,
         capture_output=True,
         text=True,
@@ -348,6 +385,41 @@ def _run_installer(
 def _announced_steps(stdout: str) -> list[tuple[int, int, str]]:
     pattern = r"(?m)^\[install_beforehand\] \[\s*(\d+)/(\d+)\] (.+)$"
     return [(int(index), int(total), label) for index, total, label in re.findall(pattern, stdout)]
+
+
+def test_run_from_other_cwd_uses_public_locked_environment(tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    result = _run_installer(tmp_path, cwd=elsewhere)
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    calls = (tmp_path / "calls.log").read_text()
+    assert (
+        f"uv cwd={DEVCONTAINER_DIR.parent / 'public'} args=run --locked playwright install --with-deps chromium"
+    ) in calls
+
+
+def test_playwright_failure_stops_with_error(tmp_path: Path) -> None:
+    result = _run_installer(tmp_path, uv_fail=True)
+    assert result.returncode != 0
+    assert "ERROR: Playwright chromium install failed." in result.stderr
+    assert _announced_steps(result.stdout)[-1][2] == "Installing the Playwright browsers"
+
+
+def test_root_without_app_project_completes(tmp_path: Path) -> None:
+    # 親 root にアプリ用 project が無くても、複製した .devcontainer と local
+    # submodule だけで初期化が完走し、Playwright は public/ の locked 環境で
+    # 呼ばれることを見る。
+    root, _ = make_submodule_fixture(tmp_path)
+    shutil.copytree(DEVCONTAINER_DIR, root / ".devcontainer")
+    assert not any((root / name).exists() for name in ("pyproject.toml", "uv.lock", "package.json"))
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    result = _run_installer(run_dir, install_script=root / ".devcontainer" / "install_beforehand.bash")
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert (
+        f"uv cwd={root / 'public'} args=run --locked playwright install --with-deps chromium"
+        in (run_dir / "calls.log").read_text()
+    )
 
 
 def test_run_announces_every_step_and_completes(tmp_path: Path) -> None:

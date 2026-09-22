@@ -13,7 +13,7 @@ readonly DSH_COMMANDCODE_PROVIDER_VERSION="0.10.6"
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
 # （workspace cleanup）だけを明示的に続行させるため、スクリプト全体には set -e を
 # 付けない。
-readonly STEP_TOTAL=26
+readonly STEP_TOTAL=27
 STEP_NUMBER=0
 
 step() {
@@ -28,6 +28,45 @@ fail() {
 
 warn() {
     printf '[install_beforehand] WARN: %s\n' "$@" >&2
+}
+
+# アプリの依存は親ではなく public/（公開リポジトリ）の checkout と lock を正本にする。
+# ここでは既存の checkout を上書きしないことだけを保証し、各失敗は ERROR 行で打ち切る。
+prepare_public_checkout() {
+    local app_dir="${WORKSPACE_ROOT}/public"
+    local top parent status expected actual
+    if [ ! -e "${app_dir}/.git" ]; then
+        if [ -d "$app_dir" ] && [ -n "$(find "$app_dir" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+            fail "public is not initialized and contains files; leaving it unchanged."
+        fi
+        if ! git -C "$WORKSPACE_ROOT" submodule update --init public; then
+            fail "Failed to initialize public submodule."
+        fi
+    fi
+    if [ -L "$app_dir" ] || [ ! -e "${app_dir}/.git" ]; then
+        fail "public is not an initialized submodule."
+    fi
+    if ! top="$(git -C "$app_dir" rev-parse --show-toplevel)" ||
+        ! parent="$(git -C "$app_dir" rev-parse --show-superproject-working-tree)"; then
+        fail "public Git checkout is invalid."
+    fi
+    if [ "$top" != "$app_dir" ] || [ "$parent" != "$WORKSPACE_ROOT" ]; then
+        fail "public is not this workspace's submodule."
+    fi
+    if ! status="$(git -C "$app_dir" status --porcelain --untracked-files=all)"; then
+        fail "Cannot inspect public checkout status."
+    fi
+    if [ -n "$status" ]; then
+        fail "public checkout has uncommitted changes; leaving it unchanged."
+    fi
+    if [ ! -f "$app_dir/pyproject.toml" ] || [ ! -f "$app_dir/uv.lock" ]; then
+        fail "public pyproject.toml or uv.lock is missing."
+    fi
+    expected="$(git -C "$WORKSPACE_ROOT" rev-parse HEAD:public)" || fail "Cannot read public gitlink."
+    actual="$(git -C "$app_dir" rev-parse HEAD)" || fail "Cannot read public HEAD."
+    if [ "$expected" != "$actual" ]; then
+        warn "public HEAD differs from the pinned gitlink; using the existing clean checkout."
+    fi
 }
 
 # bind mount の target はホスト側に無いと Docker が root 所有で中間ディレクトリごと
@@ -61,6 +100,12 @@ install_pinned_gitleaks() {
     gitleaks version || return 1
 }
 
+# スクリプトはどの cwd から呼ばれても親 workspace root を正とする。
+# `.devcontainer/...` への相対参照と public/ submodule の検査を同一 root で行う。
+WORKSPACE_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)" || fail "Cannot resolve workspace root."
+readonly WORKSPACE_ROOT
+cd -- "$WORKSPACE_ROOT" || fail "Cannot enter workspace root."
+
 step "Ensuring user-writable directories under ~"
 # bind mount target の中間ディレクトリ（~/.local/share 等）と target 自体は、
 # Docker が root 所有で作る・ホスト側に root 所有のまま残ることがある。
@@ -87,6 +132,11 @@ for dir in \
         fail "Failed to prepare writable directory: ${dir}"
     fi
 done
+
+step "Preparing the public application checkout"
+# 親にはアプリ用 project を置かないため、Playwright の導入に使う public/ の
+# checkout をここで検査・初期化する。dirty な checkout は上書きせず失敗にする。
+prepare_public_checkout
 
 step "Rewriting the apt sources to HTTPS and updating the package index"
 if ! sudo perl -pi -e 's@http://archive\.ubuntu\.com@https://archive.ubuntu.com@g; s@http://security\.ubuntu\.com@https://security.ubuntu.com@g' /etc/apt/sources.list.d/ubuntu.sources; then
@@ -534,6 +584,8 @@ step "Installing the Playwright browsers"
 # Playwright のブラウザ／OS 依存は取得サイズが大きくネットワーク失敗しやすい。
 # 失敗しても gitleaks 等の必須処理が飛ばないよう、スクリプト末尾で fail-loud にする。
 echo "Installing Playwright browsers..."
-if ! uv run playwright install --with-deps chromium; then
+# Playwright は public/ の locked 依存に対して実行する。親にアプリ用
+# pyproject.toml / uv.lock がなくても、アプリ側の lock を正本として使える。
+if ! (cd -- "$WORKSPACE_ROOT/public" && uv run --locked playwright install --with-deps chromium); then
     fail "Playwright chromium install failed."
 fi

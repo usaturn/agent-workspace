@@ -13,10 +13,10 @@ Select only the findings that are still alive at the current HEAD, then reach a 
 
 When the first argument is `#<number>` (e.g. `#300`), resolve it to a review directory before starting the procedure:
 
-- Look only at directories directly under `reviews/` at the repository root. Do not recurse; files at that level are not candidates.
+- Look only at directories directly under `reviews/` at the parent repository root and under `public/reviews/` (where `usaturn/maatlog` PR reviews land). Do not recurse; files at those levels are not candidates.
 - A directory matches when its name starts with the given `#<number>-` (i.e. the number followed by a hyphen, e.g. `reviews/#300-fix-issue-299-pr-review-budget/`).
 - Exactly one match → that directory is the review directory.
-- No match → stop and report that nothing under `reviews/` starts with the argument.
+- No match → stop and report that nothing under `reviews/` or `public/reviews/` starts with the argument.
 - Multiple matches → stop, list the candidate directory names, and ask the user to pass the full path.
 
 A first argument that is not `#<number>` keeps its existing meaning: the path to the review directory.
@@ -28,7 +28,7 @@ If the request is only to land already-approved, already-implemented review-fix 
 Otherwise, create one task per procedure item using the runtime's plan/todo facility (for Codex, use `update_plan`) before starting.
 
 1. **Fix the scope** — read every file under the resolved review directory. Record the target HEAD stated at the top of each. Multiple generations of HEAD are the norm. Review artifacts are often gitignored and uncommitted (this repository's `reviews/` is), but anything inside the given directory is valid input regardless of its Git tracking state.
-2. **Identify the current HEAD** — confirm the tip of the reviewed branch / PR with `git` / `gh`.
+2. **Identify the current HEAD** — confirm the tip of the reviewed branch / PR with `git` / `gh`. Fix the reviewed PR's repository here too: `PR_REPO` is its `owner/name`, and `MAIN_ROOT` resolves the way `pr-review` does — `usaturn/maatlog-poc` → the parent toplevel `$TOPLEVEL` (`git rev-parse --show-toplevel` in the parent checkout), `usaturn/maatlog` → the verified public submodule at `$TOPLEVEL/public` (`git -C "$TOPLEVEL/public" remote get-url origin` must equal `submodule.public.url` in `.gitmodules`), anything else → stop. Skill helpers such as `upsert_pr_comment.py` exist only in the parent repository, so resolve them from `$TOPLEVEL`, never `$MAIN_ROOT`.
 3. **Verify each finding against COMMITTED content at the current HEAD** — read with `git show <HEAD>:<path>`. A committed source or test blob at `REVIEWED_HEAD` for a cited path is valid verification evidence. For behavioural findings, reproduce in an isolated worktree whose path and reviewed HEAD are separate arguments:
 
    ```bash
@@ -72,9 +72,11 @@ If there is no open PR for the reviewed branch, stop and report. Do not create o
 
 **This section is the standing commit/push instruction.** Do not wait for a second "commit" or "push". 「進めて」 approved implementation; this recipe lands it.
 
-**Not a landing gate:** `./scripts/ci/verify.sh full` (CI still runs it on the existing PR), the whole suite, `superpowers:verification-before-completion`'s full-suite rule, `superpowers:finishing-a-development-branch`.
+**Not a landing gate:** the full verifier of the reviewed PR's repository (`./scripts/ci/verify.sh full` in `usaturn/maatlog`, `./scripts/ci/verify-devenv.sh` in `usaturn/maatlog-poc`; CI still runs it on the existing PR), the whole suite, `superpowers:verification-before-completion`'s full-suite rule, `superpowers:finishing-a-development-branch`.
 
-Example: Spec verification named `uv run pytest tests/theme/test_rail.py`. That file plus tests covering the CSS you changed pass. Commit on `feature/issue-102-author-right-rail` and `git push origin HEAD` to PR #142. Do not run `./scripts/ci/verify.sh full` first. Do not open `feature/issue-102-review-fixes`. After the push, create or update the status comment on that same PR.
+Example: Spec verification named `uv run pytest tests/theme/test_rail.py` — an application change, so the reviewed PR is `usaturn/maatlog` #142 and `MAIN_ROOT` is the verified `public/` checkout. That file plus tests covering the CSS you changed pass. Commit on `feature/issue-102-author-right-rail` and `git -C "$MAIN_ROOT" push origin HEAD` to the public PR, with `PR_REPO=usaturn/maatlog` for the status comment. Do not run `./scripts/ci/verify.sh full` first. Do not open `feature/issue-102-review-fixes`. After the push, create or update the status comment on that same PR.
+
+A parent environment PR works the same way on the parent route: `PR_REPO=usaturn/maatlog-poc`, `MAIN_ROOT` is the parent toplevel, and the parent's full verifier `./scripts/ci/verify-devenv.sh` is likewise not a landing gate.
 
 ## PR status comment before finishing
 
@@ -115,7 +117,8 @@ The comment must stand alone: a reader with only the PR can understand the decis
 ```
 
 ```bash
-HELPER="$MAIN_ROOT/.agents/skills/review-fix-planning/scripts/upsert_pr_comment.py"
+TOPLEVEL="$(git rev-parse --show-toplevel)"   # run from the parent checkout
+HELPER="$TOPLEVEL/.agents/skills/review-fix-planning/scripts/upsert_pr_comment.py"
 uv run --no-project python "$HELPER" --pr "$PR_NUMBER" --repo "$PR_REPO" --model-name "$MODEL_NAME" <<EOF
 ## review-fix-planning（$MODEL_NAME）
 
@@ -157,7 +160,7 @@ A question a repository policy file (CLAUDE.md and friends) has already settled 
 
 `superpowers:brainstorming` says bounded and spike paths need no Spec. **Here the user's instruction wins: write a Spec on all three paths.**
 
-- Location: follow the repository's own rule (in this repository, `$MAIN_ROOT/docs_draft/superpowers/`)
+- Location: follow the repository's own rule (in this repository, `$TOPLEVEL/docs_draft/superpowers/` — always the parent; `docs_draft/` is only gitignored there, so a Spec must never go under `$MAIN_ROOT` when `MAIN_ROOT` is `public/`)
 - Naming: `YYYY-MM-DD-<topic>-review-fixes-design.md`
 - Required contents:
   - Every finding and its bucket (drop none)
@@ -209,7 +212,7 @@ Work only on the resolved review directory and the branch / PR it reviews.
 - For a finding placed in Fix / 対応する, you cannot show which of (a)–(d) it satisfies and the evidence
 - A Resolved verdict rests on a working-tree file
 - Hold contains a question about intended behaviour
-- You are about to run `./scripts/ci/verify.sh full` as a condition of commit/push
+- You are about to run `./scripts/ci/verify.sh full` or `./scripts/ci/verify-devenv.sh` as a condition of commit/push
 - You are about to open a new PR for the review fixes, or push a `*-review-fixes` branch
 - You are about to present the `finishing-a-development-branch` menu
 - You are waiting for a second "commit" / "push" after related tests passed
