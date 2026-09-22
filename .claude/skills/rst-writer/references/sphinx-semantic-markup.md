@@ -6,7 +6,7 @@ Sphinx 拡張機能など OSS Python project のドキュメントで、意味�
 
 ## 判定順序
 
-各記法候補は次の順で検査し、最初に成立した段階の記法を使う。
+各記法候補は次の3条件を順に検査し、すべて成立した場合だけ使う。1つでも成立しなければ、その候補の代替記法を使う。
 
 1. **対象版で存在するか**: 宣言された最小版（`needs_sphinx`、project の `sphinx` 依存）を含む全対象版で role / directive が利用可能か。
 2. **project が登録・有効化しているか**: 標準・RST・Python domain の組み込み記法か、`extensions` / `setup()` / `add_object_type` で project が登録した記法か。同名でも別物（独自登録の object type）なら、その登録の仕様に従う。
@@ -18,11 +18,11 @@ Sphinx 拡張機能など OSS Python project のドキュメントで、意味�
 
 | 対象 | 定義時の記法 | 参照時の記法 | 意味的記法を使える条件 | 成立しない場合の代替 |
 |---|---|---|---|---|
-| Python object（module / class / function / method / attribute / exception / data） | `.. py:module::` / `.. py:class::` / `.. py:function::` / `.. py:method::` / `.. py:attribute::` / `.. py:exception::` / `.. py:data::`（`py:currentmodule` で修飾可） | `:py:mod:` `:py:class:` `:py:func:` `:py:meth:` `:py:attr:` `:py:exc:` `:py:data:`、または `:py:obj:` | 対象 object が実在し、公開 API として定義・参照対象登録されていること（autodoc が有効で取り込める、または手書き py directive が正本として登録済み）。外部 package は intersphinx inventory に存在すること | 実在するが参照対象登録がないなら `` `literal` ``。外部 object で inventory が引けないなら公式 URL への外部リンク。存在しない object には role を張らず、要求された対象の不存在を報告する |
+| Python object（module / class / function / method / attribute / exception / data） | `.. py:module::` / `.. py:class::` / `.. py:function::` / `.. py:method::` / `.. py:attribute::` / `.. py:exception::` / `.. py:data::`（`py:currentmodule` で修飾可） | `:py:mod:` `:py:class:` `:py:func:` `:py:meth:` `:py:attr:` `:py:exc:` `:py:data:`、または `:py:obj:` | 対象 object が実在し、公開 API として定義・参照対象登録されていること（autodoc が有効で取り込める、または手書き py directive が正本として登録済み）。外部 package は intersphinx inventory に存在すること | 実在するが参照対象登録がないなら ``` ``literal`` ```。外部 object で inventory が引けないなら公式 URL への外部リンク。存在しない object には role を張らず、要求された対象の不存在を報告する |
 | 設定値（`conf.py` の設定項目） | `.. confval::`（`:type:` / `:default:` などの options、Sphinx 7.4+） | `:confval:` | 宣言最小版が 7.4+ かつ `confval` が project で有効（標準または独自登録）。独自 `add_object_type` 登録の場合はその object type の仕様に従う（下記「同名の独自登録」） | 7.4 未満では見出しレベルを下げた見出し + `.. _label:`、型・default・説明をフィールドまたは表で記述し、参照は `:ref:`。独自 object type 登録はその登録名とフィールド仕様に従う |
-| reStructuredText directive | `.. rst:directive::` | `:rst:dir:` | RST domain が対象版で有効（Sphinx 1.0 以降で標準）。記述する directive が実在すること | `` `.. directive::` `` の literal と必要に応じ `:ref:` |
+| reStructuredText directive | `.. rst:directive::` | `:rst:dir:` | RST domain が対象版で有効（Sphinx 1.0 以降で標準）。記述する directive が実在すること | ``` ``.. directive::`` ``` の literal と必要に応じ `:ref:` |
 | directive option | `.. rst:directive:option::` | `:rst:dir:` からの参照 | RST domain が有効かつ `rst:directive:option` が対象版で利用可能（Sphinx 2.1+）。option がその directive で実在すること | directive 名と option 名を literal で併記 |
-| reStructuredText role | `.. rst:role::` | `:rst:role:` | RST domain が対象版で有効（Sphinx 1.0 以降で標準）。role が実在すること | `` `:role:` `` の literal |
+| reStructuredText role | `.. rst:role::` | `:rst:role:` | RST domain が対象版で有効（Sphinx 1.0 以降で標準）。role が実在すること | ``` ``:role:`` ``` の literal |
 | CLI program / option | `.. program::` + `.. option::` | `:option:`（program 修飾可）、`:program:` | std domain の `program`/`option` が対象版で有効（Sphinx 1.0+ で標準） | コマンド名・option 名の literal（`console` block での使用例を添えてもよい） |
 | 環境変数 | `.. envvar::` | `:envvar:` | std domain の `envvar` が対象版で有効 | 変数名の literal |
 | event / hook / callback | なし（標準 domain に event 用記法はない） | なし | project が独自 object type や role を登録している場合のみ、その記法を使う | `setup(app)` の docstring 相当の説明 + `app.connect("event", ...)` の literal、または API 側の `py` 記法への `:ref:` / `:py:obj:`。独自の `event` 記法を標準にあるように見せかけて使わない |
@@ -37,7 +37,7 @@ Sphinx 拡張機能など OSS Python project のドキュメントで、意味�
 
 - 意味的記法を選ぶ前に、対象 project の宣言最小版（`needs_sphinx` → project の `sphinx` 依存の順で確認）を特定し、呼び出し側 `sphinx_min_version` とは別に記録する。その最小版で記法が使えるかを検証し、実行環境の Sphinx が新しくても宣言最小版で使えない記法は採用しない。
 - `confval` は Sphinx **7.4.0** で `std` domain に追加された。7.2 / 7.3 系では `.. confval::` は「Unknown directive type」エラーになる。7.4 未満を宣言最小版とする project では `confval` を使わず代替へ落とす。
-- 同名の記法でも版で仕様が変わるものがある。特に std domain の option 記法は版で参照形式が変わるため、対象版で実際に解決される形（`:option:`、`--opt`、``:option:`prog --opt``` など）を確認する。
+- 同名の記法でも版で仕様が変わるものがある。特に std domain の option 記法は版で参照形式が変わるため、対象版で実際に解決される形（`:option:`、`--opt`、`` :option:`prog --opt` `` など）を確認する。
 - 宣言最小版・呼び出し側指定・実行版が矛盾する場合、最小版側を優先して記法を選び、矛盾を報告する。新しい版前提の記法に逃げない。
 
 ### 同名の独自登録
@@ -48,7 +48,7 @@ Sphinx 拡張機能など OSS Python project のドキュメントで、意味�
 ### Python object
 
 - `:py:*` role は、参照先 object が実際に Python domain に登録されているときだけ使う。autodoc（`sphinx.ext.autodoc`）が有効で対象が取り込まれているか、手書きの `py` directive が正本として存在するかを確認する。
-- 対象 object が存在するが参照対象登録がない（autodoc 未設定・未記載）場合、role を張って `-n` で未解決にするより `` `literal` `` を選ぶ。未解決参照を残したまま完了しない。
+- 対象 object が存在するが参照対象登録がない（autodoc 未設定・未記載）場合、role を張って `-n` で未解決にするより ``` ``literal`` ``` を選ぶ。未解決参照を残したまま完了しない。
 - 同じ object の手書き定義と autodoc が重複すると「duplicate object description」警告になる。既存の正本（autodoc または既存 `py` directive）を残し、新規ページでは `:py:` role で参照する形にする。正本の移動・`:no-index:` の追加は、すでに重複が存在し解消が必要な場合に限り検討し、不用意に使わない。
 - `demo_ext.setup` など extension の entry point を書く場合、対象関数が実在することを source で確認する。存在しない公開 API を捏造しない。
 
@@ -61,7 +61,7 @@ Sphinx 拡張機能など OSS Python project のドキュメントで、意味�
 ### directive / role / option
 
 - `rst:directive` / `rst:role` / `rst:directive:option` は、記述対象が実在する（project の拡張コードまたは依存で定義済み）場合にだけ使う。fixture やスタブ実装で仕様が不明な場合、存在する使用形式だけを記述し、未確認の option や引数を裏付けなしに足さない。
-- CLI option は `.. program::` でコマンド名を限定し、同名 option が複数 program にある場合は `` `:option:`prog --opt``` `` のように修飾して参照を一意にする。`option` directive の body に説明を書く（`program` は body を持たない）。
+- CLI option は `.. program::` でコマンド名を限定し、同名 option が複数 program にある場合は `` :option:`prog --opt` `` のように修飾して参照を一意にする。`option` directive の body に説明を書く（`program` は body を持たない）。
 
 ### event / hook
 
