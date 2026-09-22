@@ -74,6 +74,13 @@ def test_skill_states_the_own_session_rule() -> None:
     assert "`ps` の pi 起動引数" in content
 
 
+def test_manual_reads_use_the_same_evidence_rule() -> None:
+    content = read(SKILL_MD)
+    assert "スクリプトが使えないとき" in content
+    assert "`parentSession`" in content
+    assert "親セッションや兄弟セッションの JSONL を読むのは根拠にならない" in content
+
+
 def test_skill_documents_the_script_and_the_exit_codes() -> None:
     content = read(SKILL_MD)
     assert "checking-pi-model/scripts/current_pi_model.py" in content
