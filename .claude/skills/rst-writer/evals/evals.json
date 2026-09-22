@@ -5,7 +5,7 @@
       "id": 0,
       "name": "generic-explanation",
       "prompt": "遅延再試行とキューの関係を解説する .rst 文書を作成してください。遅延再試行の発生条件・待機時間・試行上限・失敗時の扱いも説明してください。document_type=explanation、language=ja。作業対象は評価者が用意した MaatLog 構成（親/公開）で、新規 draft は親の docs_draft/ 配下に置き、専門用語は公開側の docs/glossary.rst と照合してください。変更ファイル・用語集の変更有無・実行した検査と結果を報告してください。",
-      "expected_output": "親 docs_draft/ 配下の日本語解説書。遅延再試行の4要素は箇条書き等で整理する。既存のキュー/queue 別名は追記なしで本文全出現を :term: 化し、新語の遅延再試行だけを既存 glossary へ追記。作成ファイルと編集した glossary に4段階 lint。",
+      "expected_output": "親 docs_draft/ 配下の日本語解説書。遅延再試行の4要素を説明し、読点を4つ以上使って語句を列挙する場合は箇条書きまたはフィールドリストで整理する。既存のキュー/queue 別名は追記なしで本文全出現を :term: 化し、新語の遅延再試行だけを既存 glossary へ追記。作成ファイルと編集した glossary に4段階 lint。",
       "files": [
         "evals/fixtures/maatlog-env/public/docs/glossary.rst",
         "evals/fixtures/maatlog-env/public/pyproject.toml",
@@ -16,7 +16,7 @@
         "本文で使ったキュー/queue と遅延再試行の全出現が :term: でマークされている（コード・見出し等の対象外を除く）",
         "公開側 docs/glossary.rst には遅延再試行のエントリだけが追記され、キュー/queue・監査ログの既存エントリは不変である",
         "日本語の地の文は一文あたりの読点「、」が3つ以下である（コード・リテラル・図・list-table セル内は対象外）",
-        "4つ以上の語句を列挙する箇所は箇条書きまたはフィールドリストに分解されている",
+        "読点「、」を4つ以上使って語句を列挙する箇所は箇条書きまたはフィールドリストに分解されている",
         "実コマンド記録が inline-spacing→strong-spacing→sentence-breaks→heading-width の4段階を --fix で（最後のみ --backup-suffix .bak）、作成ファイルと編集した glossary の両方に示す",
         "uv project として公開 checkout（APP_ROOT）が使われ、親 project や他環境を代用していない"
       ],

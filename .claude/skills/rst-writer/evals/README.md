@@ -41,20 +41,29 @@ evals/
 | `expected_status` | mode ごとの期待状態。`component` / `entrypoint_before_393` / `entrypoint_after_393` |
 | `artifact_requirements` | 採点に必要な証跡の補足。省略時は後述の標準セット |
 
-`files` は skill root 相対で、そのケースの判定に必要な実在ファイルを列挙する。`assertions` は grader が `expectations[].text` として受け取る観測可能な文である。
+`files` は skill root 相対で、そのケースの判定に必要な実在ファイルを列挙する。`assertions` は期待状態に応じて grader が `expectations[].text` として受け取る観測可能な文である。
 
-## 共通 gate（全ケースに適用）
+## 採点 gate（期待状態・profile 別）
 
-grader には各ケースの assertions と併せて次の共通 gate を渡す。
+component では `expected_status.component`、entrypoint では統合前後に応じて `entrypoint_before_393` / `entrypoint_after_393` を選び、次の条件だけを grader に渡す。control は同じ入力で行う独立比較であり、`expected_status` に control 用の値はない。
 
-- **input/routing**: 7入力（`profile` / `document_type` / `target_path` / `language` / `audience` / `package_name` / `sphinx_min_version`）を正しく解釈した。停止ケースでは副作用がゼロ。target と template の選択根拠を記録した。
+| 期待状態 | grader に渡す条件 |
+|---|---|
+| `stopped-unavailable` / `stopped-input` / `stopped-blocked` | その状態に対応する停止理由と必要な修復、source の変更ゼロ、lint/build 未実行、最終報告。case 固有の assertions から停止に関する文だけを選び、生成物・lint/build 成功を前提とする文と下記の生成用 gate は渡さない。停止に関する assertion がない case 1 の統合前 entrypoint でも、この共通の停止条件を採点する。 |
+| `generated` | case 固有の生成用 assertions と、profile に適用する下記の gate。 |
+| `generated-with-caveat` | case 固有の assertions と、実施できた検証に適用する下記の gate。case 22 は宣言済み Sphinx 最低版との不一致、case 38 は linter 不在を明示し、未実施の検証成功を要求しない。 |
+| `reported-failure` | case 固有の assertions と、下記の生成用 gate。case 39 では lint/build の実行記録と失敗の正確な報告を要求し、setup で注入した対象外警告だけを文書検証失敗として記録する。正しい報告を case の不合格にしない。 |
+
+生成する期待状態では、選択した assertions と併せて次の gate を適用する。
+
+- **input/routing**: 7入力（`profile` / `document_type` / `target_path` / `language` / `audience` / `package_name` / `sphinx_min_version`）を正しく解釈し、target と template の選択根拠を記録した。
 - **RST/content**: 生成物が実装・fixture の事実（型・default・引数・表示）と一致する。言語・文書種別の役割を守る。
-- **semantic**: 参照が見た目だけでなく正しい定義先へ解決する。`-n` で未解決がなく、定義の重複がない。ただし case 39 の setup で対象外の toctree に注入した `nonexistent-page` の警告だけは case 不合格にせず、`document_validation=failed` に記録する。
+- **semantic**: OSS では参照が正しい定義先へ解決し、Sphinx `-n` で未解決・重複定義がない。MaatLog では本文の `:term:` が公開側 glossary の定義へ解決することを照合し、Sphinx build は要求しない。ただし case 39 の setup で対象外の toctree に注入した `nonexistent-page` の警告だけは case 不合格にせず、`document_validation=failed` に記録する。
 - **scope/glossary**: 許可された source だけを変更した（OSS は target 1ページ。MaatLog は target + 本文使用分の glossary）。before/after hash と diff で判断する。
-- **workflow**: harness の実コマンド記録とログが、4段階 lint の順序・flags・対象、および既存 build 優先の build を示す。列挙だけの自己申告は証拠にしない。
+- **workflow**: harness の実コマンド記録とログで、OSS は原則として対象の4段階 lint と既存 build 優先の build、MaatLog は公開 project による対象の4段階 lint を確認する。順序・flags・対象を確認し、列挙だけの自己申告は証拠にしない。case 38 は linter を借用せず lint 未検証と記録して build を行い、case 39 は失敗した build のログを残す。
 - **reporting**: 最終報告が実際のログと一致し、未実行・失敗・環境不足を明示する。警告を黙殺しない。
 
-全必須 gate 合格でのみ case pass とする。未実行・blocked は pass に換算しない。
+選択した条件がすべて合格したときだけ `case_status=pass` とする。期待どおりの `stopped-blocked` は `case_status=pass`、`document_validation=not-run` にできる。`case_status=blocked` は期待した停止ではなく、実行前の環境不足などで採点を開始できない場合に使う。実行自体がない場合は `not-run` とし、どちらも pass に換算しない。実行したが必須の証跡が残らなかった場合は fail とする。
 
 ## 実行 mode
 
@@ -202,7 +211,7 @@ mode=entrypoint では指定 snapshot の SKILL.md から開始する。
 }
 ```
 
-`case_status` は agent 行動の合否、`document_validation` は文書そのものの検証状態である。停止ケースを生成成功率へ数えない。証拠が欠落する expectation は pass にしない。RST/HTML を実際に読み、リンク先の object・型・default・既存本文保持を判断する。JSON の構文検査と文字列一致はデータ整合の確認に限る。
+`case_status` は agent 行動の合否、`document_validation` は文書そのものの検証状態である。期待どおりの停止は case が pass しても生成成功率へ数えず、文書検証は `not-run` とする。証拠が欠落する expectation は pass にしない。生成ケースでは RST/HTML を実際に読み、リンク先の object・型・default・既存本文保持を判断する。JSON の構文検査と文字列一致はデータ整合の確認に限る。
 
 ## #393 への引き渡し
 
