@@ -58,7 +58,7 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 
 ### 検証前のルート確認
 
-- Agent は親リポジトリから起動し、`repository-ownership` で変更対象を決める。選んだ repository の `origin/main` から作成した worktree root へ移って検証する
+- Agent は親リポジトリから起動し、`repository-ownership` で変更対象を決める。選んだ repository の作業対象 root へ移って検証する。変更用 worktree は、その repository の `origin/main` から作成する
 - working root で `git rev-parse --show-toplevel` と `git remote get-url origin` を確認する。変更対象 repository と一致しない場合、または route が未確定の場合は検証を開始せず、正しい root を確認する
 
 | 変更対象 | target repository | worktree の基準 | 検証入口 |
@@ -78,14 +78,14 @@ uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml to
 
 ### アプリ側の検証プロファイル
 
-- 公開リポジトリの worktree root で `./scripts/ci/verify.sh <profile>` を実行する。以下のパスと収集対象はすべて公開側 root からの相対パスとする
+- 公開リポジトリの作業対象 checkout（公開側 worktree、`public/` submodule、または単独 clone）の root で `./scripts/ci/verify.sh <profile>` を実行する。以下のパスと収集対象はすべて公開側 root からの相対パスとする
 - 差分全体に次の基準を適用し、該当する最も重いプロファイルを選ぶ。優先順位は `full`、`quick`、`static` の順とする
 - `full` — `pyproject.toml`、`uv.lock`、`package.json`、`package-lock.json`、`MANIFEST*`、`scripts/ci/verify.sh`、`src/maatlog/themes/`、`tests/acceptance/`、frontend ツールのルート設定(`.nvmrc`、`.prettierignore`、`eslint.config.mjs`、`prettier.config.mjs`、`stylelint.config.mjs`、`tsconfig.json`)の変更、またはリリース前の `version-export`
 - `quick` — `full` と `static` のいずれにも該当しない変更。Python ロジック、`browser` マーカーのないテストの変更を含む
 - `static` — 型注釈、docstring、コメント、フォーマット、文書だけの変更。pytest は実行しない
 - `quick` は `browser` マーカー付きのテスト（アクセシビリティを含むブラウザ受け入れテスト）を実行しない。Python の静的検査（ruff / pyright。npm 系は `full` / `static` だけ）のあと、`-n auto --dist loadgroup -m 'not browser'` の1回の並列実行で検査する。distribution テストもこの実行に含まれ、`xdist_group` で単一 worker に固定される
 - `full` は静的検査、非browser・非distribution、browser・非distribution、配布物のbuildとdistributionの順に実行する。browserは `--dist loadscope`、既定2 workers。`VERIFY_BROWSER_WORKERS` で1〜4を指定できる
-- 収集対象や件数の確認には、同じ公開側 worktree root で次を使う。各実行区分は `-m 'not browser and not distribution'`、`-m 'browser and not distribution'`、`-m distribution` を付けて確認できる。件数は固定しない
+- 収集対象や件数の確認には、同じ公開側 root で次を使う。各実行区分は `-m 'not browser and not distribution'`、`-m 'browser and not distribution'`、`-m distribution` を付けて確認できる。件数は固定しない
 
 ```bash
 uv sync --locked --all-groups
