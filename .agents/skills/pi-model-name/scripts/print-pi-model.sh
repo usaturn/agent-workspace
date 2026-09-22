@@ -15,8 +15,10 @@ usage: print-pi-model.sh [--model|--provider|--json|--session] [--session-file P
   --session-file PATH: cross-check this explicitly identified session JSONL
   --allow-session-history:
                        informational only: when runtime vars are missing but
-                       PI_SESSION_FILE exists, print the last model_change
+                       a session file exists, print the last model_change
                        modelId as a reference value with a stderr warning.
+                       File priority: --session-file, PI_SESSION_FILE,
+                       PI_SUBAGENT_SESSION.
                        Never use this output as formal MODEL_NAME.
 USAGE
 }
@@ -69,7 +71,7 @@ if [[ -n "$provider" && -n "$model" ]]; then
     full) printf '%s/%s\n' "$provider" "$model" ;;
     model) printf '%s\n' "$model" ;;
     provider) printf '%s\n' "$provider" ;;
-    json) printf '{"provider":%s,"model":%s,"provenance":"runtime","ok":true,"selected":null,"observed":null,"conflicts":[],"warnings":[]}\n' \
+    json) printf '{"provider":%s,"model":%s,"provenance":"runtime","ok":true,"session_file":null,"selected":null,"observed":null,"conflicts":[],"warnings":[]}\n' \
       "$(printf '%s' "$provider" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')" \
       "$(printf '%s' "$model" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')" ;;
     session)
@@ -79,7 +81,7 @@ if [[ -n "$provider" && -n "$model" ]]; then
   exit 0
 fi
 
-session_file="${PI_SESSION_FILE:-}"
+session_file="${explicit_session_file:-${PI_SESSION_FILE:-${PI_SUBAGENT_SESSION:-}}}"
 if [[ "$allow_history" == "1" && -n "$session_file" && -r "$session_file" ]]; then
   hist_model="$(python3 - "$session_file" <<'PY'
 import json, sys
@@ -94,7 +96,7 @@ try:
             if o.get("type") == "model_change" and o.get("modelId"):
                 last = o
 except Exception:
-    pass
+    last = None
 if last:
     print(last.get("modelId", ""))
 PY
@@ -102,14 +104,17 @@ PY
   hist_provider="$(python3 - "$session_file" <<'PY'
 import json, sys
 last = None
-with open(sys.argv[1], encoding="utf-8") as fh:
-    for line in fh:
-        try:
-            o = json.loads(line)
-        except Exception:
-            continue
-        if o.get("type") == "model_change" and o.get("modelId"):
-            last = o
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        for line in fh:
+            try:
+                o = json.loads(line)
+            except Exception:
+                continue
+            if o.get("type") == "model_change" and o.get("modelId"):
+                last = o
+except Exception:
+    last = None
 print(last.get("provider", "") if last else "")
 PY
 )"

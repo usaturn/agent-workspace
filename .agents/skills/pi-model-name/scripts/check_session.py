@@ -54,11 +54,7 @@ def read_path(path: Path) -> tuple[str | None, list[Entry], str | None]:
                     return header_id, [], "session entry is invalid JSON"
                 entry_id = string(item.get("id"))
                 parent = item.get("parentId")
-                if (
-                    entry_id is None
-                    or "parentId" not in item
-                    or (parent is not None and not isinstance(parent, str))
-                ):
+                if entry_id is None or "parentId" not in item or (parent is not None and not isinstance(parent, str)):
                     return header_id, [], "session entry has no valid id/parentId"
                 if entry_id in entries:
                     return header_id, [], "session has duplicate entry ids"
@@ -69,12 +65,13 @@ def read_path(path: Path) -> tuple[str | None, list[Entry], str | None]:
                     model = string(item.get("modelId"))
                 elif kind == "message":
                     message = item.get("message")
-                    if isinstance(message, dict) and message.get("role") == "assistant":
+                    if isinstance(message, dict):
                         message = cast("dict[str, object]", message)
-                        kind = "assistant"
-                        provider = string(message.get("provider"))
-                        model = string(message.get("model"))
-                        response_model = string(message.get("responseModel"))
+                        if message.get("role") == "assistant":
+                            kind = "assistant"
+                            provider = string(message.get("provider"))
+                            model = string(message.get("model"))
+                            response_model = string(message.get("responseModel"))
                 entries[entry_id] = Entry(
                     entry_id,
                     parent,
@@ -154,9 +151,7 @@ def main() -> int:
         required=True,
     )
     parser.add_argument("--session-file", required=True)
-    parser.add_argument(
-        "--source", choices=("explicit", "runtime", "subagent"), required=True
-    )
+    parser.add_argument("--source", choices=("explicit", "runtime", "subagent"), required=True)
     args = parser.parse_args()
     provider = os.environ.get("PI_PROVIDER", "")
     model = os.environ.get("PI_MODEL", "")
@@ -188,8 +183,7 @@ def main() -> int:
         elif (
             selected is not None
             and observed is not None
-            and (observed["provider"], observed["model"])
-            != (selected["provider"], selected["model"])
+            and (observed["provider"], observed["model"]) != (selected["provider"], selected["model"])
         ):
             conflicts.append(
                 f"session selected {selected['provider']}/{selected['model']} but last assistant reply "

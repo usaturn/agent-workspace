@@ -79,13 +79,13 @@ cd public
 "$PI_MODEL_SCRIPT" --allow-session-history
 ```
 
-`--allow-session-history` は stdout へ参考値を出し、stderr へ `provenance=session-history` と警告する。レビュー本文・ファイル名・`MODEL_NAME` には使わない。
+`--allow-session-history` は stdout へ参考値を出し、stderr へ `provenance=session-history` と警告する。この経路の exit 0 は参考値を表示できたことだけを示す。`--json` での出力は `provider` / `model` / `provenance=session-history` の 3 フィールドで、ランタイム照合用の `ok` / `conflicts` / `warnings` は含まない。レビュー本文・ファイル名・`MODEL_NAME` には使わない。
 
-照合するファイルは `--session-file`、`PI_SESSION_FILE`、`PI_SUBAGENT_SESSION` の順に選ぶ。明示するファイルは自分のセッションと確認したものに限る。cwd や更新時刻から他のセッションを推測しない。JSONL の現在の枝だけを読み、`model_change` を `selected`、直近の assistant メッセージを `observed` として比べる。`observed` がモデル切替前なら警告だけを出す。`responseModel` は参考情報で、照合条件には使わない。
+ランタイム照合と明示した履歴表示では、ファイルを `--session-file`、`PI_SESSION_FILE`、`PI_SUBAGENT_SESSION` の順に選ぶ。明示するファイルは自分のセッションと確認したものに限る。cwd や更新時刻から他のセッションを推測しない。ランタイム照合では JSONL の現在の枝だけを読み、`model_change` を `selected`、直近の assistant メッセージを `observed` として比べる。`observed` がモデル切替前なら警告だけを出す。`responseModel` は参考情報で、照合条件には使わない。
 
 値が矛盾すると exit 2 になり、通常のテキスト出力は空になる。`--json` は `ok=false` と `conflicts` を含む。照合できない自動選択ファイルは警告に留め、ランタイム変数の値を返す。明示したファイルを読めない、または別セッションと判明した場合は exit 2 になる。セッションファイルが無くても、ランタイム変数が揃えば従来どおり返す。ランタイム変数が欠けたら strict 既定では exit 2 のままで、セッションファイルから正式値を採用しない。
 
-`--json` の `provider` / `model` と `provenance=runtime` が正式値を示す。`ok` は終了コード 0 と対応する。`selected` / `observed` はセッション内の証拠、`conflicts` は矛盾、`warnings` は切替前の応答や照合不可の理由を示す。
+ランタイム経路の `--json` では `provider` / `model` と `provenance=runtime` が正式値を示す。`ok` は終了コード 0 と対応する。`session_file` は照合ファイルが無い場合に `null` になる。`selected` / `observed` はセッション内の証拠、`conflicts` は矛盾、`warnings` は切替前の応答や照合不可の理由を示す。
 
 ## Common Mistakes
 

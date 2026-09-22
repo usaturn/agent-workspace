@@ -28,10 +28,10 @@
 
 ## モデル名の抽出
 
-スキル: pr-review の MODEL_NAME は以下の手順で決める
+スキル: pr-review の `MODEL_NAME` は `.agents/skills/pi-model-name/SKILL.md` の手順で決める。
 
-1. PI_SUBAGENT_PARENT_SESSIONのIDを含むjsonlを~/.pi/agent/sessions配下から探す。なければカレントディレクトリに対応する最新jsonlを使う
-2. 該当ファイルの最後のmodel_change行から modelId を抽出する
+1. pi の bash ツール内で `PI_PROVIDER` と `PI_MODEL` の両方を確認する。スクリプトを使う場合は、同スキルに記載された親 checkout からの絶対パス取得手順に従う。
+2. 片方でも空なら停止し、ユーザに正確なモデル識別子を確認する。セッション履歴の `model_change` や `PI_DISTILL_MODEL` を正式な `MODEL_NAME` の根拠にしない。
 
 ## Response Persona
 
