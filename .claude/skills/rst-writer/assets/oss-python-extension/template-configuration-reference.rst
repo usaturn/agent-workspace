@@ -16,6 +16,8 @@
    - semantic（confval）: 宣言最低版が 7.4 以上で標準 confval が使える場合は :type: / :default: options を使う。
      project が同名 object type を独自登録している場合は、その登録の option_spec を確認する。
      options を持たない登録では :type: / :default: を付けず、登録名の directive の本文をフィールド形式で書く。
+     標準 confval または options を持つ独自登録では confval-fields の範囲を除き、
+     options を持たない独自登録では :type: / :default: options を除いて同範囲のフィールドを本文に残す。
    - fallback: 宣言最低版 7.4 未満、confval 相当の定義記法がどちらの経路でも使えない場合に採用する。
      見出し + 明示ラベル + 型/default のフィールドで semantic と同じ情報を残し、参照は :ref: にする。
    版情報は対象の定義ブロック内の version-info 範囲に置き、versionchanged / deprecated も
@@ -45,9 +47,6 @@
    :default: <CONFIRMED_DEFAULT>
 
    <DESCRIPTION: 設定値の意味と効果。ソースで確認した範囲で>
-
-   .. 標準 confval または options を持つ独自登録では confval-fields の範囲を除き、
-      options を持たない独自登録では上の :type: / :default: options を除きこの範囲を本文に残す:
 
    .. optional-start: confval-fields
 

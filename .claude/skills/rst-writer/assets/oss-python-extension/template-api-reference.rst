@@ -11,6 +11,9 @@
    記述の前に実ソース（公開 API 一覧・signature・docstring）・conf.py・依存制約・既存文書の正本定義を確認し、
    sphinx_min_version 入力・宣言最低版・実行版・有効な拡張を別々に記録する。
    signature・型・default・例外・版番号は確認した値だけを書く。
+   :type: / :rtype: は型参照を生成するため、組み込み型か対象 docs 内の定義、または有効な
+   intersphinx inventory で -n の参照が解決することを確認する。
+   解決できない確認済みの型は型フィールドに残さず、通常の説明文で literal として記す。
    長い Tutorial は既存ページの実在ラベルへ案内し、このページに複写しない。
    API が複数ある場合は「定義」節の対象単位を複製し、ラベルを一意にする。
    対象は function に限らない。
@@ -49,7 +52,8 @@ API
 .. optional-start: define-reference
 
 <REFERENCE_AND_NOTE: :py:func:`<QUALIFIED_PUBLIC_API>` 等、対象に合う domain role で正本を参照し、
-必要な補足だけを確認した範囲で書く。定義ブロックは新設しない>
+必要な補足だけを確認した範囲で書く。
+定義ブロックは新設しない>
 
 .. optional-end: define-reference
 
