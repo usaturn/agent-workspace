@@ -45,29 +45,47 @@ grep -o '"modelId":"[^"]*"' ~/.pi/agent/sessions/--*/ *.jsonl | tail -1
 | `PI_MODEL` | 現在の model ID | `MODEL_NAME` の正本 |
 | `PI_SESSION_ID` | 現セッション ID | ホストシェルの `!` では入らない |
 | `PI_SESSION_FILE` | 現セッション jsonl | ephemeral では未設定 |
+| `PI_SUBAGENT_SESSION` | 子エージェントのセッション jsonl | `PI_SESSION_FILE` が無いときだけ照合に使う |
 | `PI_REASONING_LEVEL` | reasoning 強度 | `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` |
 | `PI_DISTILL_MODEL` | 要約・distill 用 | 主モデルではない |
 | `AI_AGENT=pi` / `PI_CODING_AGENT=true` | pi 配下の目印 | モデル特定には使わない |
 
 ## Implementation
 
-同梱スクリプトが strict 既定で表示する。履歴読みは情報表示の明示指定だけに使う。
+同梱スクリプトが strict 既定で表示する。ランタイム変数が揃い、現在のセッションファイルがある場合は、選択値と直近の応答記録を照合する。履歴読みは情報表示の明示指定だけに使う。
+
+親 checkout の root にいるうちにスクリプトの絶対パスを取得する。同じシェルなら `public/` や公開側 worktree に移動した後も使える。
 
 ```bash
+# 親 checkout の root で実行
+PI_MODEL_SCRIPT="$(git rev-parse --show-toplevel)/.agents/skills/pi-model-name/scripts/print-pi-model.sh"
+
+# 公開側 checkout に移動した後も実行できる
+cd public
+
 # 既定: provider/model を表示。欠けたら exit 2 で停止
-.agents/skills/pi-model-name/scripts/print-pi-model.sh
+"$PI_MODEL_SCRIPT"
 
 # 部分だけ要る場合
-.agents/skills/pi-model-name/scripts/print-pi-model.sh --model
-.agents/skills/pi-model-name/scripts/print-pi-model.sh --provider
-.agents/skills/pi-model-name/scripts/print-pi-model.sh --json
-.agents/skills/pi-model-name/scripts/print-pi-model.sh --session
+"$PI_MODEL_SCRIPT" --model
+"$PI_MODEL_SCRIPT" --provider
+"$PI_MODEL_SCRIPT" --json
+"$PI_MODEL_SCRIPT" --session
+
+# 自分のセッションファイルを明示して照合する場合
+"$PI_MODEL_SCRIPT" --session-file "$PI_SESSION_FILE" --json
 
 # 情報表示として履歴を許す場合のみ（MODEL_NAME には使わない）
-.agents/skills/pi-model-name/scripts/print-pi-model.sh --allow-session-history
+"$PI_MODEL_SCRIPT" --allow-session-history
 ```
 
 `--allow-session-history` は stdout へ参考値を出し、stderr へ `provenance=session-history` と警告する。レビュー本文・ファイル名・`MODEL_NAME` には使わない。
+
+照合するファイルは `--session-file`、`PI_SESSION_FILE`、`PI_SUBAGENT_SESSION` の順に選ぶ。明示するファイルは自分のセッションと確認したものに限る。cwd や更新時刻から他のセッションを推測しない。JSONL の現在の枝だけを読み、`model_change` を `selected`、直近の assistant メッセージを `observed` として比べる。`observed` がモデル切替前なら警告だけを出す。`responseModel` は参考情報で、照合条件には使わない。
+
+値が矛盾すると exit 2 になり、通常のテキスト出力は空になる。`--json` は `ok=false` と `conflicts` を含む。照合できない自動選択ファイルは警告に留め、ランタイム変数の値を返す。明示したファイルを読めない、または別セッションと判明した場合は exit 2 になる。セッションファイルが無くても、ランタイム変数が揃えば従来どおり返す。ランタイム変数が欠けたら strict 既定では exit 2 のままで、セッションファイルから正式値を採用しない。
+
+`--json` の `provider` / `model` と `provenance=runtime` が正式値を示す。`ok` は終了コード 0 と対応する。`selected` / `observed` はセッション内の証拠、`conflicts` は矛盾、`warnings` は切替前の応答や照合不可の理由を示す。
 
 ## Common Mistakes
 
