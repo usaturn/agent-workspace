@@ -28,10 +28,13 @@
    未有効なら code-block:: rst の記述例と、ソースで裏付けた描画結果の説明にする。
    code-block の例を実行済みとは書かない。
    option が実際に存在しない場合は「option なし」をソース確認のうえ明示し、知らない場合と区別する。
+   その場合、構文・使用例・live 例の option 行は除き、:option: フィールドには「なし」と書く。
    版情報は対象の定義ブロック内の version-info 範囲に置き（option 単位の版はその
    rst:directive:option の body 内）、versionchanged / deprecated も確認できた場合は
    同じ位置に追加する。
-   版情報が確認できない場合は versionadded を含む行と空の版節を残さず、不明であることを作業報告へ記録する。
+   fallback では対象を定義する object directive がないため version directive を使わず、
+   version-info 範囲に :版: フィールドで確認できた版を書く。
+   版情報が確認できない場合は版を示す行と空の版節を残さず、不明であることを作業報告へ記録する。
    構文をインラインで示す場合、literal の中に `` :name:`...` `` 形式の role 記法を入れない
    （lint の split guard で修正不能になる）。
    構文例は code-block:: rst に置き、
@@ -66,6 +69,12 @@
    <DESCRIPTION: directive の役割。
    引数の個数と意味、content の要否と形式を確認した範囲で>
 
+   .. optional-start: version-info
+
+   .. versionadded:: <CONFIRMED_VERSION>
+
+   .. optional-end: version-info
+
    .. optional-start: directive-options
 
    .. rst:directive:option:: <OPTION_NAME>
@@ -80,12 +89,6 @@
       .. optional-end: version-info
 
    .. optional-end: directive-options
-
-   .. optional-start: version-info
-
-   .. versionadded:: <CONFIRMED_VERSION>
-
-   .. optional-end: version-info
 
 .. optional-end: define-semantic
 
@@ -111,7 +114,7 @@
 
 .. optional-start: version-info
 
-.. versionadded:: <CONFIRMED_VERSION>
+:版: <CONFIRMED_VERSION>
 
 .. optional-end: version-info
 

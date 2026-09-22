@@ -13,9 +13,10 @@
    記述の前に実ソース（公開 API 一覧・signature・docstring）・conf.py・依存制約・既存文書の正本定義を確認し、
    sphinx_min_version 入力・宣言最低版・実行版・有効な拡張を別々に記録する。
    signature・型・default・例外・版番号は確認した値だけを書く。
-   :type: / :rtype: は型参照を生成するため、組み込み型か対象 docs 内の定義、または有効な
-   intersphinx inventory で -n の参照が解決することを確認する。
-   解決できない確認済みの型は型フィールドに残さず、通常の説明文で literal として記す。
+   :type: / :rtype: / :raises: の値は py:class / py:exc の参照を生成するため、
+   組み込みの型・例外か対象 docs 内の定義、または有効な intersphinx inventory で
+   -n の参照が解決することを確認する。
+   解決できない確認済みの値はフィールドに残さず、通常の説明文で literal として記す。
    長い Tutorial は既存ページの実在ラベルへ案内し、このページに複写しない。
    API が複数ある場合は「API」節の対象単位を複製し、ラベルを一意にする。
    対象は function に限らない。
@@ -36,7 +37,9 @@
    外部 object は inventory に項目が実在する場合だけ semantic で参照し、なければ確認済み URL または literal にする。
    版情報は対象の定義ブロック内の version-info 範囲に置き、versionchanged / deprecated も
    確認できた場合は同じ位置に追加する。
-   版情報が確認できない場合は versionadded を含む行と空の版節を残さず、不明であることを作業報告へ記録する。
+   fallback では対象を定義する object directive がないため version directive を使わず、
+   version-info 範囲に :版: フィールドで確認できた版を書く。
+   版情報が確認できない場合は版を示す行と空の版節を残さず、不明であることを作業報告へ記録する。
    inline 記法の境界空白は記述時点で正しく入れる。
    バッククォートが隣接する箇所や literal 内の role 記法では split guard により
    --fix が拒否または部分適用になり得るため、修正後は同じ検査の再実行で残存違反を確認する
@@ -122,7 +125,7 @@ API
 
 .. optional-start: version-info
 
-.. versionadded:: <CONFIRMED_VERSION>
+:版: <CONFIRMED_VERSION>
 
 .. optional-end: version-info
 

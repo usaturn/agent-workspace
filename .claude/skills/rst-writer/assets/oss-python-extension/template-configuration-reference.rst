@@ -28,7 +28,9 @@
      見出し + 明示ラベル + 型/default のフィールドで semantic と同じ情報を残し、参照は :ref: にする。
    版情報は対象の定義ブロック内の version-info 範囲に置き、versionchanged / deprecated も
    確認できた場合は同じ位置に追加する。
-   版情報が確認できない場合は versionadded を含む行と空の版節を残さず、不明であることを作業報告へ記録する。
+   fallback では対象を定義する object directive がないため version directive を使わず、
+   version-info 範囲に :版: フィールドで確認できた版を書く。
+   版情報が確認できない場合は版を示す行と空の版節を残さず、不明であることを作業報告へ記録する。
    設定値・API・directive・role を :term: にしない。
    glossary の新設・追記も行わない。
    inline 記法の境界空白は記述時点で正しく入れる。
@@ -92,7 +94,7 @@
 
 .. optional-start: version-info
 
-.. versionadded:: <CONFIRMED_VERSION>
+:版: <CONFIRMED_VERSION>
 
 .. optional-end: version-info
 

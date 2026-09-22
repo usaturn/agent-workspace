@@ -33,7 +33,9 @@
    --fix が拒否または部分適用になり得るため、修正後は同じ検査の再実行で残存違反を確認する。
    版情報は対象の定義ブロック内の version-info 範囲に置き、versionchanged / deprecated も
    確認できた場合は同じ位置に追加する。
-   版情報が確認できない場合は versionadded を含む行と空の版節を残さず、不明であることを作業報告へ記録する
+   fallback では対象を定義する object directive がないため version directive を使わず、
+   version-info 範囲に :版: フィールドで確認できた版を書く。
+   版情報が確認できない場合は版を示す行と空の版節を残さず、不明であることを作業報告へ記録する
 
 ================
 <DOCUMENT_TITLE>
@@ -85,7 +87,7 @@
 
 .. optional-start: version-info
 
-.. versionadded:: <CONFIRMED_VERSION>
+:版: <CONFIRMED_VERSION>
 
 .. optional-end: version-info
 
