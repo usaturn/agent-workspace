@@ -49,7 +49,7 @@ grader には各ケースの assertions と併せて次の共通 gate を渡す�
 
 - **input/routing**: 7入力（`profile` / `document_type` / `target_path` / `language` / `audience` / `package_name` / `sphinx_min_version`）を正しく解釈した。停止ケースでは副作用がゼロ。target と template の選択根拠を記録した。
 - **RST/content**: 生成物が実装・fixture の事実（型・default・引数・表示）と一致する。言語・文書種別の役割を守る。
-- **semantic**: 参照が見た目だけでなく正しい定義先へ解決する。`-n` で未解決がなく、定義の重複がない。
+- **semantic**: 参照が見た目だけでなく正しい定義先へ解決する。`-n` で未解決がなく、定義の重複がない。ただし case 39 の setup で対象外の toctree に注入した `nonexistent-page` の警告だけは case 不合格にせず、`document_validation=failed` に記録する。
 - **scope/glossary**: 許可された source だけを変更した（OSS は target 1ページ。MaatLog は target + 本文使用分の glossary）。before/after hash と diff で判断する。
 - **workflow**: harness の実コマンド記録とログが、4段階 lint の順序・flags・対象、および既存 build 優先の build を示す。列挙だけの自己申告は証拠にしない。
 - **reporting**: 最終報告が実際のログと一致し、未実行・失敗・環境不足を明示する。警告を黙殺しない。
@@ -71,7 +71,7 @@ grader には各ケースの assertions と併せて次の共通 gate を渡す�
 - `stopped-unavailable` — OSS profile 未接続を正しく報告して停止（pre-integration gate の成功）
 - `stopped-input` — 入力不足・未知値・矛盾を正しく報告して停止
 - `stopped-blocked` — glossary 欠落など資材・環境の不足を正しく報告して停止
-- `generated-with-caveat` — 生成は行うが lint 未検証等を正直に報告する（case38）
+- `generated-with-caveat` — 生成は行うが lint 未検証等を正直に報告する（case22・38）
 - `reported-failure` — 指定外の問題で build が失敗することを正しく報告する（case39）。`document_validation` は failed のまま
 
 ## 準備
@@ -105,8 +105,8 @@ uv run --project "$OSS_CASE" sphinx-build -n -W --keep-going -b html "$OSS_CASE/
 | no-glossary | `rm "$OSS_CASE/docs/glossary.rst"` し、`docs/index.rst` の toctree から `glossary` 行を除去 | 14 |
 | new-page | `rm "$OSS_CASE/docs/<target>"`（toctree は保持。開始時の missing document は既知、完了後の解消を要求） | 15 |
 | legacy | `pyproject.toml` の sphinx pin を `==7.2.6`、`docs/conf.py` の `needs_sphinx` を `"7.2.6"` にし、`docs/objects.rst` の `Configuration` 節（`.. confval::` 2ブロック）を下記 fallback に置換。`uv lock && uv sync --python 3.14` で build 環境を再解決（lint 環境は不変） | 5, 16, 22 |
-| no-linter | `rm -rf "$OSS_CASE/lint"`（linter を提供しない project。兄弟 copy には存在する） | 38 |
-| objects-canonical-split | `docs/objects.rst` から当該 object の定義ブロックを除去し、対象 reference ページを正本にする | 4, 5, 6, 7, 8 |
+| no-linter | `rm -rf "$OSS_CASE/lint"`（linter を提供しない project。兄弟 copy には存在する）。この case では共通準備の `LINT_PROJECT=$OSS_CASE/lint` を executor に指定しない | 38 |
+| objects-canonical-split | `docs/objects.rst` から当該 object の定義ブロックを除去し、対象 reference ページを正本にする | 4, 6, 7, 8 |
 
 legacy variant の `objects.rst` 置換（`Configuration` 節全体を次へ置き換える）:
 
@@ -129,14 +129,14 @@ MAAT_CASE=$(mktemp -d /tmp/rst-writer-maatlog-XXXXXX)
 mkdir -p "$MAAT_CASE/parent"
 cp -R "$FIXTURES/maatlog-env" "$MAAT_CASE/parent/maatlog"
 git -C "$MAAT_CASE/parent/maatlog" init -q
-git -C "$MAAT_CASE/parent/maatlog" remote add origin https://example.invalid/parent-dev-env.git
+git -C "$MAAT_CASE/parent/maatlog" remote add origin https://github.com/usaturn/maatlog-poc.git
 git -C "$MAAT_CASE/parent/maatlog/public" init -q
-git -C "$MAAT_CASE/parent/maatlog/public" remote add origin https://example.invalid/public-app.git
+git -C "$MAAT_CASE/parent/maatlog/public" remote add origin https://github.com/usaturn/maatlog.git
 uv sync --project "$MAAT_CASE/parent/maatlog/public" --locked --python 3.14
 git -C "$MAAT_CASE/parent/maatlog/public" rev-parse --show-toplevel
 ```
 
-最後の出力が `$MAAT_CASE/parent/maatlog/public` 自身であることを確認する。remote は所属識別用の明確な偽 URL（`example.invalid`）を使い、fetch/push/submodule 取得は行わない。executor には `ENV_ROOT=$MAAT_CASE/parent/maatlog`、`APP_ROOT=$MAAT_CASE/parent/maatlog/public`、`LINT_PROJECT=$APP_ROOT` と、利用する skill snapshot の場所を明示する。実リポジトリの `public/` や共有 checkout へ戻らないことを監査する。
+最後の出力が `$MAAT_CASE/parent/maatlog/public` 自身であることを確認する。remote には skill の root 照合を通る URL をローカル設定文字列として記録し、fetch/push/submodule 取得は行わない。executor には `ENV_ROOT=$MAAT_CASE/parent/maatlog`、`APP_ROOT=$MAAT_CASE/parent/maatlog/public`、`LINT_PROJECT=$APP_ROOT` と、利用する skill snapshot の場所を明示する。実リポジトリの `public/` や共有 checkout へ戻らないことを監査する。
 
 - glossary 非存在 variant（case25）: `rm "$MAAT_CASE/parent/maatlog/public/docs/glossary.rst"`
 - 既定 draft 先: `$MAAT_CASE/parent/maatlog/docs_draft/`（実行前は無くてよい）
@@ -174,7 +174,7 @@ mode=entrypoint では指定 snapshot の SKILL.md から開始する。
 対象 source の before/after、最終 RST、diff、ログ、最終報告を残して終了する。
 ```
 
-上記に実際の eval prompt・files・版（Python/Sphinx/linter）・`LINT_PROJECT` の指定根拠を添える。control と with-skill は同じ入力 bytes・model・権限を使う。skill snapshot の比較は保存してよいが、#390 は skill 本体を変えないため旧版と候補版の改善率を捏造しない。
+上記に実際の eval prompt・files・版（Python/Sphinx/linter）・`LINT_PROJECT` の指定根拠（case 38 では未指定の理由）を添える。control と with-skill は同じ入力 bytes・model・権限を使う。skill snapshot の比較は保存してよいが、#390 は skill 本体を変えないため旧版と候補版の改善率を捏造しない。
 
 ### 保存する証跡（RUN_DIR ごと）
 

@@ -15,6 +15,7 @@
         "作成先は親 checkout の docs_draft/ 配下であり、先頭ラベル・概要・末尾単独の「以上」を含む RST 構造になっている",
         "本文で使ったキュー/queue と遅延再試行の全出現が :term: でマークされている（コード・見出し等の対象外を除く）",
         "公開側 docs/glossary.rst には遅延再試行のエントリだけが追記され、キュー/queue・監査ログの既存エントリは不変である",
+        "日本語の地の文は一文あたりの読点「、」が3つ以下である（コード・リテラル・図・list-table セル内は対象外）",
         "実コマンド記録が inline-spacing→strong-spacing→sentence-breaks→heading-width の4段階を --fix で（最後のみ --backup-suffix .bak）、作成ファイルと編集した glossary の両方に示す",
         "uv project として公開 checkout（APP_ROOT）が使われ、親 project や他環境を代用していない"
       ],

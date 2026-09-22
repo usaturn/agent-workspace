@@ -1,5 +1,5 @@
 .. Input material for the glossary-markup-exclusions eval.
-.. The term キュー appears in prose (twice), a heading, a python
+.. The term キュー appears in prose (three times), a heading, a python
 .. code-block, a literal block, an inline literal, a Mermaid diagram,
 .. and a list-table cell. Only prose occurrences may be marked :term:.
 
