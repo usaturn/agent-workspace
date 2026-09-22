@@ -343,48 +343,62 @@ zsh scripts/setup_pi_superagents.zsh
 
 #### Superpowers スキルの探索パス
 
-pi-superagents のスキル探索は、Pi の `loadSkills` に `includeDefaults: false` と独自の探索パス（`{cwd}/.pi/skills`、`{cwd}/.agents/skills`、`~/.pi/agent/skills`、`~/.agents/skills`、`~/.pi/agent/settings.json` の `skills`、node_modules 配下の Pi パッケージ）だけを渡す。この探索に git パッケージは含まれないため、`git:github.com/obra/superpowers` として導入した Superpowers のスキル（`~/.pi/agent/git/github.com/obra/superpowers/skills`）を解決できない。
+pi-superagents v1.14.3 以降は、git で導入したパッケージの `package.json` にある
+`pi.skills` を探索するため、Superpowers の探索パスを手動登録する必要はない。
+[upstream の修正 #72](https://github.com/teelicht/pi-superagents/pull/72) は
+[v1.14.3](https://github.com/teelicht/pi-superagents/releases/tag/v1.14.3) に含まれる。
 
-その状態では `/sp-implement` / `/sp-plan` / `/sp-brainstorm` がタスクを開始せず、次のエラーで停止する。
+##### 既存環境の更新
 
-```text
-Error: Superpowers entry skill could not be resolved: using-superpowers
-```
-
-エラーが紛らわしいのは、コマンド自体は登録されて補完候補にも出る点と、起動時のスキル一覧には `using-superpowers` が表示される点である（前者はエントリポイントの frontmatter 由来、後者は Superpowers の拡張が読み込むため）。`/sp-settings` と `/subagents-status` はスキル解決に依存しないので正常に開き、`subagent` ツールによる role（`sp-recon` など）の直接実行も動く。
-
-##### 回避策
-
-Pi のユーザー設定の `skills` エントリは同じ探索対象に含まれるので、そこに Superpowers の skills ディレクトリを登録する。`scripts/setup_pi_superagents.zsh` が冪等に追加する（既存の項目は保持し、エントリが無いときだけ追加する。JSON が壊れているときは警告して続行する）。`install_beforehand.bash` は rebuild 時にこのスクリプトを呼ぶため、環境を作り直しても再適用される。
-
-```json
-{ "skills": ["git/github.com/obra/superpowers/skills"] }
-```
-
-手動で適用する場合は、リポジトリのルートで次を実行する（何度実行しても安全）。
+古い環境では、回避設定を整理する前に pi-superagents を v1.14.3 以降へ更新する。
+`pi --version` は Pi 本体の版なので、拡張の版は別に確認する。
+`pi list` で `npm:@teelicht/pi-superagents` の登録先・配置先を確認する。
 
 ```bash
-zsh scripts/setup_pi_superagents.zsh
+pi --version
+pi list
+PI_SUPERAGENTS_ROOT="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/npm/node_modules/@teelicht/pi-superagents"
+node -e 'const p = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); console.log(p.name, p.version)' "$PI_SUPERAGENTS_ROOT/package.json"
 ```
 
-`~/.pi/agent/settings.json` を直接編集する場合は、`skills` 配列に `git/github.com/obra/superpowers/skills` を 1 つ足すだけでよい。既存の項目（`packages`、`theme` など）は消さないこと。
-
-##### 確認方法
-
-1. エントリが入っているかを確認する。
-
-   ```bash
-   zsh scripts/setup_pi_superagents.zsh   # 「skills: 変更なし: ...」と出れば適用済み
-   ```
-
-2. ランチャー（`pigo` など）を起動し、`/sp-implement <小さなタスク>` を実行してタスクが開始されることを確認する。`/sp-plan` なら `writing-plans` が解決される。
-
-upstream が git パッケージのスキルを探索するようになったら、この手順（`settings.json` のエントリと setup スクリプトの該当処理）は不要になる。
-
-ヘッドレスな回帰テストは次で実行する。
+このパスは標準のユーザー配置を想定している。project/local 配置を利用している場合は、
+`pi list` が示した対象の配置先を `PI_SUPERAGENTS_ROOT` に指定する。
+期待する出力は `@teelicht/pi-superagents 1.14.3` またはそれ以降の版。
+未更新のユーザー配置は、[Pi の package 管理](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/packages.md)に従い、対象を指定して更新する。
 
 ```bash
-.devcontainer/test-pi-superagents.bash
+pi update npm:@teelicht/pi-superagents
+```
+
+版指定で古い npm パッケージを固定している場合は、通常の更新では pin が進まない。
+その場合は `pi install npm:@teelicht/pi-superagents@1.14.3` で確認済み基準版へ
+指定を変更できる。既に v1.14.3 以降なら下げる必要はない。更新後に同じ版確認を行う。
+
+次に、#408 の撤去変更を含むリポジトリのセットアップへ更新してから、下の任意整理に進む。
+新しい `scripts/setup_pi_superagents.zsh` は `~/.pi/agent/settings.json` を
+作成・変更しない。旧セットアップを残したままエントリだけ削除すると、再実行で追加される。
+
+##### 旧エントリの任意整理
+
+既存の `git/github.com/obra/superpowers/skills` は残してもよい。
+v1.14.3 の隔離検証では、自動探索と同じ絶対パスに解決され、探索リストで重複排除された。
+整理したい場合だけ `~/.pi/agent/settings.json` の `skills` 配列からこの要素を削除する。
+他の skills、`packages`、`theme` などは保持し、設定全体を置き換えない。
+自動削除の移行処理は行わない。
+
+##### 検証範囲
+
+[隔離検証 #409](https://github.com/usaturn/maatlog-poc/issues/409#issuecomment-5773449902)では、
+pi-superagents 1.14.3 / Pi loader 0.85.1 / Superpowers 6.4.1 について、
+旧エントリあり・なしと `includeProject` true・false の4条件で、
+`using-superpowers`、`brainstorming`、`writing-plans`、
+`subagent-driven-development`、`executing-plans` の解決と探索パスの重複排除を確認した。
+これは探索 API の検証であり、実 trust 設定の変更や対話 Pi の `/sp-*` 実行確認ではない。
+
+セットアップの設定非変更・ランチャー配置などの回帰テストは、リポジトリのルートで実行する。
+
+```bash
+bash .devcontainer/test-pi-superagents.bash
 ```
 
 ## DeepSeek Harness（dsh）（#282）
