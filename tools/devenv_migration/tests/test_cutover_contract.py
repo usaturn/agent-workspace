@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -50,3 +51,20 @@ def test_public_submodule_configuration_is_preserved() -> None:
         capture_output=True,
         check=False,
     ).stdout
+
+
+def test_parent_ci_uses_only_devenv_verifier() -> None:
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    jobs = workflow.split("\njobs:\n", 1)[1]
+    assert re.findall(r"(?m)^  ([a-z][a-z-]*):\s*$", jobs) == ["devenv"]
+    assert jobs.count("./scripts/ci/verify-devenv.sh") == 1
+    for forbidden in (
+        "private-contract:",
+        "public-candidate:",
+        "matrix.profile",
+        "tools.public_sync",
+        "./scripts/ci/verify.sh",
+        "package-lock.json",
+        "playwright install",
+    ):
+        assert forbidden not in jobs
