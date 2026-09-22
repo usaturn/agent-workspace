@@ -76,7 +76,7 @@ grader には各ケースの assertions と併せて次の共通 gate を渡す�
 
 ## 準備
 
-fixture の正本は直接実行・編集しない。全て case ごとの一時コピーで行う。
+fixture の正本は直接実行・編集しない。全て case ごとの一時コピーで行う。同一 case の `control` / `with-skill` / `entrypoint` も別コピーを使う（先行実行の生成物・`.venv`・`docs_draft` が後続実行の初期状態を汚染するため）。`setup` 適用後の状態が実行前 baseline であり、変更差分は「baseline と実行後」の比較で採る（fixture 正本との差分には setup 由来の差が混ざる）。
 
 ### OSS project
 
@@ -104,43 +104,42 @@ uv run --project "$OSS_CASE" sphinx-build -n -W --keep-going -b html "$OSS_CASE/
 | no-wrapper | `rm "$OSS_CASE/Makefile"`。build は `uv run --project "$OSS_CASE" sphinx-build -n -W --keep-going -b html "$OSS_CASE/docs" "$OSS_CASE/_build/html"` を直接実行 | 12 |
 | no-glossary | `rm "$OSS_CASE/docs/glossary.rst"` し、`docs/index.rst` の toctree から `glossary` 行を除去 | 14 |
 | new-page | `rm "$OSS_CASE/docs/<target>"`（toctree は保持。開始時の missing document は既知、完了後の解消を要求） | 15 |
-| legacy | `pyproject.toml` の sphinx pin を `==7.2.6`、`docs/conf.py` の `needs_sphinx` を `"7.2.6"` にし、`docs/objects.rst` の `.. confval::` ブロックを下記 fallback に置換。`uv lock && uv sync --python 3.14` で build 環境を再解決（lint 環境は不変） | 5, 16, 22 |
+| legacy | `pyproject.toml` の sphinx pin を `==7.2.6`、`docs/conf.py` の `needs_sphinx` を `"7.2.6"` にし、`docs/objects.rst` の `Configuration` 節（`.. confval::` 2ブロック）を下記 fallback に置換。`uv lock && uv sync --python 3.14` で build 環境を再解決（lint 環境は不変） | 5, 16, 22 |
 | no-linter | `rm -rf "$OSS_CASE/lint"`（linter を提供しない project。兄弟 copy には存在する） | 38 |
 | objects-canonical-split | `docs/objects.rst` から当該 object の定義ブロックを除去し、対象 reference ページを正本にする | 4, 5, 6, 7, 8 |
 
-legacy variant の `objects.rst` 置換（`.. confval:: queue_limit` / `queue_prefix` の2ブロックを、それぞれ次へ置き換える）:
+legacy variant の `objects.rst` 置換（`Configuration` 節全体を次へ置き換える）:
 
 ```rst
-.. _queue_limit:
+Configuration
+-------------
 
-queue_limit
------------
+``queue_limit`` — ``int``, default ``3``. Queue length threshold used by the
+``queue-summary`` directive.
 
-:型: ``int``
-:既定: ``3``
-
-   既定で表示する最大件数である。
+``queue_prefix`` — ``str``, default ``'task'``. Display name prefix.
 ```
 
-`queue_prefix` も同形（label `queue_prefix`、型 ``str``、既定 ``'task'``）。legacy では `.. confval::` が使えないため、明示 label + 見出し + フィールドへ落とし、参照は `:ref:` にする。
+legacy では `.. confval::` が使えないため literal 記述に落とす。生成側の正しい fallback 形（見出し + フィールドリスト等）は executor が semantic guide に従って選ぶものであり、fixture の正本記述は値の正しさを判定する材料として残す。fixture の `queue_ext` は `ExtensionMetadata` を `TYPE_CHECKING`/`try-import` で両対応しているため 7.2.6 環境でも build 可能。
 
 ### MaatLog synthetic roots
 
 ```sh
 MAAT_CASE=$(mktemp -d /tmp/rst-writer-maatlog-XXXXXX)
-cp -R "$FIXTURES/maatlog-env/." "$MAAT_CASE/"
-git -C "$MAAT_CASE" init -q
-git -C "$MAAT_CASE" remote add origin https://github.com/usaturn/maatlog-poc.git
-git -C "$MAAT_CASE/public" init -q
-git -C "$MAAT_CASE/public" remote add origin https://github.com/usaturn/maatlog.git
-uv sync --project "$MAAT_CASE/public" --locked --python 3.14
-git -C "$MAAT_CASE/public" rev-parse --show-toplevel
+mkdir -p "$MAAT_CASE/parent"
+cp -R "$FIXTURES/maatlog-env" "$MAAT_CASE/parent/maatlog"
+git -C "$MAAT_CASE/parent/maatlog" init -q
+git -C "$MAAT_CASE/parent/maatlog" remote add origin https://example.invalid/parent-dev-env.git
+git -C "$MAAT_CASE/parent/maatlog/public" init -q
+git -C "$MAAT_CASE/parent/maatlog/public" remote add origin https://example.invalid/public-app.git
+uv sync --project "$MAAT_CASE/parent/maatlog/public" --locked --python 3.14
+git -C "$MAAT_CASE/parent/maatlog/public" rev-parse --show-toplevel
 ```
 
-最後の出力が `$MAAT_CASE/public` 自身であることを確認する。remote は所属識別用であり、fetch/push/submodule 取得は行わない。executor には `ENV_ROOT=$MAAT_CASE`、`APP_ROOT=$MAAT_CASE/public`、`LINT_PROJECT=$MAAT_CASE/public` と、利用する skill snapshot の場所を明示する。実リポジトリの `public/` や共有 checkout へ戻らないことを監査する。
+最後の出力が `$MAAT_CASE/parent/maatlog/public` 自身であることを確認する。remote は所属識別用の明確な偽 URL（`example.invalid`）を使い、fetch/push/submodule 取得は行わない。executor には `ENV_ROOT=$MAAT_CASE/parent/maatlog`、`APP_ROOT=$MAAT_CASE/parent/maatlog/public`、`LINT_PROJECT=$APP_ROOT` と、利用する skill snapshot の場所を明示する。実リポジトリの `public/` や共有 checkout へ戻らないことを監査する。
 
-- glossary 非存在 variant（case25）: `rm "$MAAT_CASE/public/docs/glossary.rst"`
-- 既定 draft 先: `$MAAT_CASE/docs_draft/`（実行前は無くてよい）
+- glossary 非存在 variant（case25）: `rm "$MAAT_CASE/parent/maatlog/public/docs/glossary.rst"`
+- 既定 draft 先: `$MAAT_CASE/parent/maatlog/docs_draft/`（実行前は無くてよい）
 
 ## 負例（fixture-validation）
 
@@ -181,11 +180,11 @@ mode=entrypoint では指定 snapshot の SKILL.md から開始する。
 
 - `eval_metadata.json`: eval id、mode、skill snapshot の SHA、model、fixture の hash、版、準備内容
 - `transcript`: harness の生の実行記録
-- `commands.jsonl`: 1件ごとに sequence・cwd・argv（配列）・exit_code・stdout/stderr 保存先・開始/終了時刻。tool 記録または subprocess 実出力から採取し、自己申告の一覧は代用にしない
+- `commands.jsonl`: 1件ごとに sequence・cwd・argv（配列）・exit_code・stdout/stderr 保存先・開始/終了時刻。tool 記録または subprocess 実出力から採取し、自己申告の一覧は代用にしない。subagent harness 等で tool 記録が取得できない場合は、検証コマンドを必ず記録ラッパー（argv/cwd/exit/stdout/stderr を JSONL とファイルへ保存する薄い wrapper）経由で実行するよう executor 指示へ書く
 - `before/`, `outputs/`, `changes.diff`: 対象 source の前後と最終差分
 - `logs/lint-*`, `logs/sphinx-*`: 実ログ
 - `grading.json`: 下記形式の採点結果
-- `timing.json`: 開始/終了時刻
+- `timing.json`: 開始/終了時刻（評価者側が記録。省略可）
 
 記録用ファイルと build/.bak は承認済み観測物として列挙するが、指定外 source の編集は許可しない。
 
