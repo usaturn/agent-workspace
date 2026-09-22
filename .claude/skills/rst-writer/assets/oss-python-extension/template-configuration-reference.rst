@@ -11,7 +11,7 @@
    記述の前に conf.py・依存制約・実ソース（add_config_value / setup() / 登録コード）・呼び出し側の確かな入力を確認し、
    sphinx_min_version 入力・宣言最低版・実行版を別々に記録する。
    型・default・版番号は確認した値だけを書く。
-   設定値が複数ある場合は「定義」節の対象単位（ラベル + 定義ブロック）を複製し、ラベルを一意にする。
+   設定値が複数ある場合は「設定値」節の対象単位（ラベル + 定義ブロック）を複製し、ラベルを一意にする。
    定義ブロックは semantic / fallback のいずれか一方だけを対象ごとに選び、両方を残さない。
    - semantic（confval）: 宣言最低版が 7.4 以上で標準 confval が使える場合は :type: / :default: options を使う。
      project が同名 object type を独自登録している場合は、その登録の option_spec を確認する。

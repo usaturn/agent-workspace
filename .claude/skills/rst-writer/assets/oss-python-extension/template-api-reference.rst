@@ -15,7 +15,7 @@
    intersphinx inventory で -n の参照が解決することを確認する。
    解決できない確認済みの型は型フィールドに残さず、通常の説明文で literal として記す。
    長い Tutorial は既存ページの実在ラベルへ案内し、このページに複写しない。
-   API が複数ある場合は「定義」節の対象単位を複製し、ラベルを一意にする。
+   API が複数ある場合は「API」節の対象単位を複製し、ラベルを一意にする。
    対象は function に限らない。
    対象 object に合う py directive / auto directive（py:class・autoclass 等）を選ぶ。
    定義ブロックは対象ごとに次のいずれか1つだけを選び、同じ object を二重定義しない。

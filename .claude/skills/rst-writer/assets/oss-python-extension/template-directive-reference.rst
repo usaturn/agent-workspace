@@ -11,7 +11,7 @@
    記述の前に実ソース（Directive クラス・add_directive・option_spec）・conf.py・依存制約・呼び出し側の確かな入力を確認し、
    sphinx_min_version 入力・宣言最低版・実行版を別々に記録する。
    引数・option・default・版番号は確認した値だけを書く。
-   directive が複数ある場合は「定義」節の対象単位を複製し、ラベルを一意にする。
+   directive が複数ある場合は「仕様」節の対象単位を複製し、ラベルを一意にする。
    定義ブロックは semantic / fallback のいずれか一方だけを対象ごとに選び、両方を残さない。
    - semantic: RST domain が対象版で有効な場合に .. rst:directive:: を使う。
      各 option の定義は rst:directive:option が対象版で利用可能（Sphinx 2.1+）かつ option が実在する場合だけ使う。
