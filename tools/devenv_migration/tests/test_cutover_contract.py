@@ -39,6 +39,12 @@ def test_no_parent_app_or_sync_paths_are_tracked() -> None:
     assert not remaining
 
 
+def test_committed_tree_has_cutover_layout_and_verified_public_checkpoint() -> None:
+    committed = {line.split("\t", 1)[1] for line in git("ls-tree", "-r", "HEAD").splitlines()}
+    assert not {name for name in committed for root in FORBIDDEN if name == root or name.startswith(root + "/")}
+    assert git("ls-tree", "HEAD", "public") == ("160000 commit 246412e2fc215bd35c47cddbae1ddca8662f0c40\tpublic")
+
+
 def test_public_submodule_configuration_is_preserved() -> None:
     assert git("config", "-f", ".gitmodules", "--get", "submodule.public.path") == "public"
     assert (
