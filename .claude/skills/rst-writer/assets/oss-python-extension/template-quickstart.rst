@@ -14,8 +14,8 @@
 <DOCUMENT_TITLE>
 ==================
 
-<INTRO_TEXT: このページで得られる最初の成果を1-2文で>。前提として
-:ref:`<INSTALLATION_PAGE_TITLE> <<INSTALLATION_PAGE_LABEL>>` が完了していること。
+<INTRO_TEXT: このページで得られる最初の成果を文末の句点を含む1-2文で>
+前提として :ref:`<INSTALLATION_PAGE_TITLE> <<INSTALLATION_PAGE_LABEL>>` が完了していること。
 
 .. _<LABEL_NAME>_configuration:
 
