@@ -8,6 +8,8 @@
    :ref: の target は参照先文書の実在ラベルを確認して置き換える。
    関連項目の参照は対象ごとに1種類だけ選び、rst:directive で定義済みの directive は :rst:dir:、
    明示ラベルを持つページ・節は :ref:、どちらもなければ literal にする。
+   用語・CLI option・環境変数など他の対象は sphinx-semantic-markup.md の
+   対象別の選択表にある role を1種類だけ選ぶ。
    記述の前に実ソース（Directive クラス・add_directive・option_spec）・conf.py・依存制約・呼び出し側の確かな入力・
    既存文書の正本定義を確認し、
    sphinx_min_version 入力・宣言最低版・実行版を別々に記録する。
@@ -35,8 +37,8 @@
    構文例は code-block:: rst に置き、
    インラインでは directive 名・option 名だけを literal にする。
    inline 記法の境界空白は記述時点で正しく入れる。
-   1行に複数の修正が必要になると
-   linter が書き込みを拒否し、--fix で直らない状態が残る
+   バッククォートが隣接する箇所や literal 内の role 記法では split guard により
+   --fix が拒否または部分適用になり得るため、修正後は同じ検査の再実行で残存違反を確認する
 
 ================
 <DOCUMENT_TITLE>
@@ -64,10 +66,20 @@
    <DESCRIPTION: directive の役割。
    引数の個数と意味、content の要否と形式を確認した範囲で>
 
+   .. optional-start: directive-options
+
    .. rst:directive:option:: <OPTION_NAME>
       :type: <CONFIRMED_OPTION_TYPE>
 
       <OPTION_MEANING_AND_DEFAULT: option の意味・取りうる値・省略時の扱い>
+
+      .. optional-start: version-info
+
+      .. versionadded:: <CONFIRMED_OPTION_VERSION>
+
+      .. optional-end: version-info
+
+   .. optional-end: directive-options
 
    .. optional-start: version-info
 

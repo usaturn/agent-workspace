@@ -8,6 +8,8 @@
    :ref: の target は参照先文書の実在ラベルを確認して置き換える。
    関連項目の参照は対象ごとに1種類だけ選び、rst:role で定義済みの role は :rst:role:、
    明示ラベルを持つページ・節は :ref:、どちらもなければ literal にする。
+   用語・CLI option・環境変数など他の対象は sphinx-semantic-markup.md の
+   対象別の選択表にある role を1種類だけ選ぶ。
    記述の前に実ソース（role 関数・add_role の登録）・conf.py・依存制約・呼び出し側の確かな入力・
    既存文書の正本定義を確認し、
    sphinx_min_version 入力・宣言最低版・実行版を別々に記録する。
@@ -27,8 +29,8 @@
    構文例は code-block:: rst に置き、
    インラインでは role 名だけを literal にする。
    inline 記法の境界空白は記述時点で正しく入れる。
-   1行に複数の修正が必要になると
-   linter が書き込みを拒否し、--fix で直らない状態が残る。
+   バッククォートが隣接する箇所や literal 内の role 記法では split guard により
+   --fix が拒否または部分適用になり得るため、修正後は同じ検査の再実行で残存違反を確認する。
    版情報は対象の定義ブロック内の version-info 範囲に置き、versionchanged / deprecated も
    確認できた場合は同じ位置に追加する。
    版情報が確認できない場合は versionadded を含む行と空の版節を残さず、不明であることを作業報告へ記録する

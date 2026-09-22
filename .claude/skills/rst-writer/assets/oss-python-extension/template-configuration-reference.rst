@@ -8,6 +8,8 @@
    :ref: の target は参照先文書の実在ラベルを確認して置き換える。
    関連項目の参照は対象ごとに1種類だけ選び、confval で定義済みの設定値は :confval:、
    明示ラベルを持つページ・節は :ref:、どちらもなければ literal にする。
+   用語・CLI option・環境変数など他の対象は sphinx-semantic-markup.md の
+   対象別の選択表にある role を1種類だけ選ぶ。
    記述の前に conf.py・依存制約・実ソース（add_config_value / setup() / 登録コード）・呼び出し側の確かな入力・
    既存文書の正本定義を確認し、
    sphinx_min_version 入力・宣言最低版・実行版を別々に記録する。
@@ -30,8 +32,8 @@
    設定値・API・directive・role を :term: にしない。
    glossary の新設・追記も行わない。
    inline 記法の境界空白は記述時点で正しく入れる。
-   1行に複数の修正が必要になると
-   linter が書き込みを拒否し、--fix で直らない状態が残る
+   バッククォートが隣接する箇所や literal 内の role 記法では split guard により
+   --fix が拒否または部分適用になり得るため、修正後は同じ検査の再実行で残存違反を確認する
 
 ================
 <DOCUMENT_TITLE>
