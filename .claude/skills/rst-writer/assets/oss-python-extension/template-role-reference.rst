@@ -25,7 +25,7 @@
    利用例を live の role にできるのは、対象拡張が conf.py で有効化されていて描画結果を確認できる場合だけ。
    未有効なら code-block:: rst の記述例と、ソースで裏付けた描画結果の説明にする。
    構文をインラインで示す場合、literal の中に `` :name:`...` `` 形式の role 記法を入れない
-   （lint の split guard で修正不能になる）。
+   （role 記法が literal の区切りへ直接接すると、lint の split guard が --fix を拒否する）。
    構文例は code-block:: rst に置き、
    インラインでは role 名だけを literal にする。
    inline 記法の境界空白は記述時点で正しく入れる。

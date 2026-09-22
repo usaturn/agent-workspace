@@ -36,7 +36,7 @@
    version-info 範囲に :版: フィールドで確認できた版を書く。
    版情報が確認できない場合は版を示す行と空の版節を残さず、不明であることを作業報告へ記録する。
    構文をインラインで示す場合、literal の中に `` :name:`...` `` 形式の role 記法を入れない
-   （lint の split guard で修正不能になる）。
+   （role 記法が literal の区切りへ直接接すると、lint の split guard が --fix を拒否する）。
    構文例は code-block:: rst に置き、
    インラインでは directive 名・option 名だけを literal にする。
    inline 記法の境界空白は記述時点で正しく入れる。
