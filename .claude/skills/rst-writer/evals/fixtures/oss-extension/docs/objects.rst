@@ -45,13 +45,14 @@ Configuration
    :type: ``int``
    :default: ``3``
 
-   Maximum number of entries shown by default.
+   Registered Sphinx configuration value. The current ``queue-summary``
+   directive does not read it.
 
 .. confval:: queue_prefix
    :type: ``str``
    :default: ``'task'``
 
-   Prefix prepended to badge labels.
+   Registered Sphinx configuration value. Badge labels do not read it.
 
 Markup
 ------

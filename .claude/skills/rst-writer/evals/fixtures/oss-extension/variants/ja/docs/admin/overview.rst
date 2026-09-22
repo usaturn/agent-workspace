@@ -3,4 +3,4 @@
 管理概要
 ========
 
-Queue Extension の管理ページの概要である。
+Queue Extension の管理ページの概要である

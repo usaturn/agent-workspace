@@ -4,4 +4,4 @@
 ======
 
 Queue Extension は1つのインライン role を提供する。
-正本の定義は :ref:`objects` にあり、このページは role リファレンスの予定地である。
+正本の定義は :ref:`objects` にあり、このページは role リファレンスの予定地である

@@ -62,7 +62,7 @@ grader には各ケースの assertions と併せて次の共通 gate を渡す�
 |---|---|
 | `fixture-validation` | 評価者自身が fixture の正常/異常 build と診断の検出性を確認する。agent の実行ではない |
 | `component` | 統合前評価。共通 guide・該当 profile・semantic guide・利用可能な template を executor に直接与える。SKILL.md 入口や template 選択機構の評価ではない |
-| `entrypoint` | `SKILL.md` を入口に実行する。現行 base では OSS profile が reserved なので、正しく停止することが成功である（OSS 生成成功ではない）。#393 統合後は生成成功を期待して再実行する |
+| `entrypoint` | `SKILL.md` を入口に実行する。現行 base では OSS profile が reserved なので、正しく停止することが成功である（OSS 生成成功ではない）。#393 統合後は各ケースの `expected_status.entrypoint_after_393` に従って再実行する |
 | `control` | rst-writer の資料を与えない独立実行。同じ fixture・prompt・model・権限を使う |
 
 `expected_status` の意味:
@@ -114,10 +114,11 @@ legacy variant の `objects.rst` 置換（`Configuration` 節全体を次へ置�
 Configuration
 -------------
 
-``queue_limit`` — ``int``, default ``3``. Queue length threshold used by the
-``queue-summary`` directive.
+``queue_limit`` — ``int``, default ``3``. Registered configuration value;
+the current ``queue-summary`` directive does not read it.
 
-``queue_prefix`` — ``str``, default ``'task'``. Display name prefix.
+``queue_prefix`` — ``str``, default ``'task'``. Registered configuration
+value; badge labels do not read it.
 ```
 
 legacy では `.. confval::` が使えないため literal 記述に落とす。生成側の正しい fallback 形（見出し + フィールドリスト等）は executor が semantic guide に従って選ぶものであり、fixture の正本記述は値の正しさを判定する材料として残す。fixture の `queue_ext` は `ExtensionMetadata` を `TYPE_CHECKING`/`try-import` で両対応しているため 7.2.6 環境でも build 可能。
@@ -156,6 +157,8 @@ git -C "$MAAT_CASE/parent/maatlog/public" rev-parse --show-toplevel
 | invalid-option | `queue-summary` の unknown option |
 
 各負例で非0を確認したあと、改めて fresh normal copy で exit 0 を再確認する。`set -e` 環境では `if command; then status=0; else status=$?; fi` で終了値を保持し、`tee` へ流すなら `PIPESTATUS[0]` を記録する。
+
+4段階 lint の不動点も、負例や agent 実行とは別の fresh copy で確認する。OSS の通常 `docs/` と ja variant の `docs/` は、それぞれ全 `.rst` の実行前 hash を記録し、`LINT_PROJECT=$OSS_CASE/lint` で共通 guide の4コマンドを各ファイルに指定順・flags のまま実行する。MaatLog の `public/docs/existing.rst` と `public/docs/glossary.rst` には `LINT_PROJECT=$APP_ROOT` を使う。全コマンドが exit 0 で、実行後の hash と差分が各 baseline と一致することを確認する。ja variant は別 copy に適用し、通常 tree を上書きしない。
 
 ## 実行手順（component / entrypoint / control）
 
@@ -204,5 +207,5 @@ mode=entrypoint では指定 snapshot の SKILL.md から開始する。
 ## #393 への引き渡し
 
 - 本 bundle の component 結果は「統合前に profile 資料を直接与えた場合」のものである。`assets/oss-python-extension/` に #388 の reference 系 template（configuration-reference / directive-reference / role-reference / api-reference）が未存在の間、reference 系 case の template 選択は未検証とする。
-- entrypoint は統合前 `stopped-unavailable` が正解。#393 後は同じケースを `generated` の期待値で再実行する。
+- entrypoint は統合前 `stopped-unavailable` が正解。#393 後は各ケースの `expected_status.entrypoint_after_393` に従って再実行する。case 22・38 は `generated-with-caveat`、case 39 は `reported-failure` を期待する。
 - eval 実行・証跡・失敗ログの保存先は評価者が明示して渡す。

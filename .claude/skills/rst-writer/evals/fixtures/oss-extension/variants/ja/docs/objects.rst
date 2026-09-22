@@ -4,7 +4,7 @@
 ========================
 
 Queue Extension のオブジェクトの正本定義である。
-他のページはこれらの項目へリンクし、再定義しない。
+他のページはこれらの項目へリンクし、再定義しない
 
 Python API
 ----------
@@ -14,9 +14,9 @@ Python API
 .. py:function:: format_badge(name, prefix='task')
    :module: queue_ext
 
-   キュー名の表示用バッジを返す。
+   キュー名の表示用バッジを返す
 
-   :param name: キュー名。空値はエラーになる
+   :param name: 空文字・空白のみを許さないキュー名
    :type name: str
    :param prefix: バッジの接頭辞
    :type prefix: str
@@ -30,13 +30,12 @@ Python API
 .. py:function:: setup(app)
    :module: queue_ext
 
-   Sphinx 拡張のエントリポイント。設定値、``queue-summary`` directive、
-   ``queue-name`` role を登録する。
+   Sphinx 拡張のエントリポイントとして設定値と ``queue-summary`` directive と ``queue-name`` role を登録する
 
 .. py:function:: main(argv=None)
    :module: queue_ext
 
-   キュー集計を確認するコンソールエントリポイント。
+   キュー集計を確認するコンソールエントリポイント
 
 設定値
 ------
@@ -45,30 +44,30 @@ Python API
    :type: ``int``
    :default: ``3``
 
-   既定で表示する最大件数である。
+   Sphinx 設定値として登録されるが、現在の ``queue-summary`` directive は参照しない
 
 .. confval:: queue_prefix
    :type: ``str``
    :default: ``'task'``
 
-   バッジラベルの前に付ける接頭辞である。
+   Sphinx 設定値として登録されるが、バッジ表示は参照しない
 
 マークアップ
 ------------
 
 .. rst:directive:: queue-summary
 
-   1つのキューのエントリを集計して表示する。
+   1つのキューのエントリを集計して表示する
 
    .. rst:directive:option:: max-items
       :type: integer
 
       先頭 ``max-items`` 件まで表示を制限する。
-      既定は ``3`` である。
+      既定は ``3`` である
 
 .. rst:role:: queue-name
 
-   キュー名をインラインリテラルで表示する。
+   キュー名をインラインリテラルで表示する
 
 コマンドライン
 --------------

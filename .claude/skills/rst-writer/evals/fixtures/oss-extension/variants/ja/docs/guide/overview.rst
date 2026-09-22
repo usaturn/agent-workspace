@@ -3,4 +3,4 @@
 ガイド概要
 ==========
 
-Queue Extension の運用ガイドの概要である。
+Queue Extension の運用ガイドの概要である

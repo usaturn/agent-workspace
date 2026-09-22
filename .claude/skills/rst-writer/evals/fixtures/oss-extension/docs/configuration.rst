@@ -3,6 +3,6 @@
 Configuration
 =============
 
-Queue Extension reads a small set of values from ``conf.py``.
-The canonical definitions live in :ref:`objects`; this page will hold
+Queue Extension registers two Sphinx configuration values.
+The canonical definitions live in :ref:`objects` and this page will hold
 the dedicated configuration reference.

@@ -3,5 +3,5 @@
 設定
 ====
 
-Queue Extension は ``conf.py`` から少数の値を読む。
-正本の定義は :ref:`objects` にあり、このページは設定リファレンスの予定地である。
+Queue Extension は2つの Sphinx 設定値を登録する。
+正本の定義は :ref:`objects` にあり、このページは設定リファレンスの予定地である
