@@ -617,147 +617,97 @@ test_setup_output_mentions_each_launcher() {
     done
 }
 
-# pi-superagents のスキル探索は git パッケージを見ないため、setup は Pi の
-# ユーザー設定 skills に Superpowers の skills を足す。
-test_setup_adds_superpowers_skills_path() {
-    local home settings
-    home="${TEST_ROOT}/setup-skills"
-    mkdir -p "$home"
-    run_setup "$home" >/dev/null
-    settings="${home}/.pi/agent/settings.json"
-    [ -f "$settings" ] || fail "setup did not create ${settings}"
-    python3 - "$settings" <<'PY' || fail "setup did not add the Superpowers skills path"
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as handle:
-    data = json.load(handle)
-
-assert "git/github.com/obra/superpowers/skills" in data["skills"], data
-PY
-}
-
-test_setup_keeps_existing_settings_keys() {
-    local home settings
-    home="${TEST_ROOT}/setup-skills-existing"
-    mkdir -p "${home}/.pi/agent"
-    printf '{\n  "packages": ["npm:x"],\n  "theme": "dark"\n}\n' \
-        > "${home}/.pi/agent/settings.json"
-    run_setup "$home" >/dev/null
-    settings="${home}/.pi/agent/settings.json"
-    python3 - "$settings" <<'PY' || fail "setup must preserve existing settings keys"
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as handle:
-    data = json.load(handle)
-
-assert data["packages"] == ["npm:x"], data
-assert data["theme"] == "dark", data
-assert "git/github.com/obra/superpowers/skills" in data["skills"], data
-PY
-    local backups
-    backups="$(find "${home}/.pi/agent" -maxdepth 1 -name 'settings.json.bak.*' | wc -l)"
-    [ "$backups" -ge 1 ] || fail "setup must back up a modified settings file"
-}
-
-test_setup_skills_entry_is_idempotent() {
-    local home settings first second
-    home="${TEST_ROOT}/setup-skills-idempotent"
-    mkdir -p "$home"
-    run_setup "$home" >/dev/null
-    settings="${home}/.pi/agent/settings.json"
-    first="$(cat "$settings")"
-    run_setup "$home" >/dev/null
-    second="$(cat "$settings")"
-    assert_eq "$second" "$first" "setup must not rewrite an unchanged settings file"
-    assert_eq "$(grep -c 'superpowers/skills' "$settings")" "1" "skills entry must not be duplicated"
-}
-
-test_setup_survives_broken_settings_json() {
-    local home out
-    home="${TEST_ROOT}/setup-skills-broken"
-    mkdir -p "${home}/.pi/agent"
-    printf '{ broken\n' > "${home}/.pi/agent/settings.json"
-    if ! out="$(run_setup "$home" 2>&1)"; then
-        fail "broken settings.json must not abort setup"
-    fi
-    assert_contains "$out" "WARNING: Superpowers スキルの探索パスを設定できませんでした" \
-        "broken settings must warn about the missing skills path"
-    assert_eq "$(cat "${home}/.pi/agent/settings.json")" "{ broken" \
-        "broken settings must be left untouched"
-}
-
-# settings.json の退避も、launcher config と同じく同一秒の名前衝突で前世代を失って
-# はならない。固定時刻の date shim で「同一秒」を作り、内容の異なる settings.json を
-# 2 回退避させ、2 世代が別ファイル (.bak.<ts> と .bak.<ts>.1) に内容ごと残ることを
-# 検証する。エントリがある状態では退避が走らないため、世代の間で skills を外す。
-test_setup_settings_backup_preserves_prior_generation_on_name_collision() {
-    local ts home settings base dir backups
-    ts='20260913-112233'
-    make_date_shim "$ts"
-    home="${TEST_ROOT}/setup-skills-collision"
-    mkdir -p "${home}/.pi/agent"
-    dir="${home}/.pi/agent"
-    settings="${dir}/settings.json"
-    printf '{\n  "gen": "one"\n}\n' > "$settings"
-    run_setup_shim "$home" >/dev/null
-    printf '{\n  "gen": "two"\n}\n' > "$settings"
-    run_setup_shim "$home" >/dev/null
-
-    backups="$(find "$dir" -maxdepth 1 -name 'settings.json.bak.*' | sort)"
-    assert_eq "$(printf '%s\n' "$backups" | wc -l)" "2" \
-        "two settings generations must be preserved, not overwritten"
-    base="settings.json.bak.${ts}"
-    assert_contains "$backups" "${base}" "generation 1 must keep the base name"
-    assert_contains "$backups" "${base}.1" "generation 2 must be saved as .1 on collision"
-    grep -q '"gen": "one"' "${dir}/${base}" \
-        || fail "generation 1 content must be preserved in ${base}"
-    grep -q '"gen": "two"' "${dir}/${base}.1" \
-        || fail "generation 2 content must be preserved in ${base}.1"
-}
-
-# settings.json は ~/.pi 経由でホストと共有されるため、書き込みが失敗しても既存の
-# 内容を失ってはならない。json.dumps を失敗させる sitecustomize を PYTHONPATH に
-# 載せて書き込み失敗を注入し、警告を出して setup が続くこと、既存ファイルがバイト
-# 単位で無傷であること、一時ファイルが残らないことを検証する。
-test_setup_settings_write_failure_keeps_original() {
-    local home dir settings shim before after out leftovers
-    home="${TEST_ROOT}/setup-skills-write-failure"
-    dir="${home}/.pi/agent"
-    mkdir -p "$dir"
-    settings="${dir}/settings.json"
-    printf '{\n  "packages": ["npm:x"],\n  "theme": "dark"\n}\n' > "$settings"
-    before="$(cksum < "$settings")"
-
-    shim="${TEST_ROOT}/write-failure-shim"
+# setup は settings を所有しない。書式を含めて既存のバイト列を比較する。
+test_setup_leaves_user_settings_untouched() {
+    local mode fixture case_home dir settings snapshot shim out
+    local pass launcher original config
+    local -a setup_args
+    shim="${TEST_ROOT}/settings-pi-shim"
     mkdir -p "$shim"
-    cat > "${shim}/sitecustomize.py" <<'SHIM_EOF'
-import json
+    cat > "${shim}/pi" <<'PI_EOF'
+#!/bin/bash
+if [ "${1:-}" = list ]; then
+    printf '%s\n' 'npm:@teelicht/pi-superagents'
+    exit 0
+fi
+exit 64
+PI_EOF
+    chmod +x "${shim}/pi"
 
-_original_dumps = json.dumps
+    for mode in normal if-absent; do
+        setup_args=()
+        if [ "$mode" = if-absent ]; then
+            setup_args=(--if-absent)
+        fi
+        for fixture in missing valid legacy broken; do
+            case_home="${TEST_ROOT}/settings-${mode}-${fixture}"
+            dir="${case_home}/.pi/agent"
+            settings="${dir}/settings.json"
+            snapshot="${TEST_ROOT}/snapshot-${mode}-${fixture}"
+            mkdir -p "$dir" "$snapshot"
+            case "$fixture" in
+                missing) ;;
+                valid)
+                    printf '{\r\n\t"skills": ["./other skill"], "packages": ["npm:x"],\r\n\t"theme": "dark"\r\n}\r\n\r\n' > "$settings"
+                    ;;
+                legacy)
+                    printf '%s' '{ "skills" : ["./other skill", "git/github.com/obra/superpowers/skills"], "packages": ["npm:x"], "theme": "dark" }' > "$settings"
+                    ;;
+                broken)
+                    printf '{ broken\r\n\n' > "$settings"
+                    ;;
+            esac
+            printf 'generation one\r\n\n' > "${dir}/settings.json.bak.20260922-000000"
+            printf '%s' 'generation two without newline' > "${dir}/settings.json.bak.20260922-000000.1"
+            cp "$dir"/settings.json* "$snapshot/"
+            find "$dir" -maxdepth 1 -name 'settings.json*' -printf '%f\n' \
+                | LC_ALL=C sort > "${snapshot}/names.before"
 
+            if [ "$mode" = if-absent ]; then
+                for launcher in pigo pigod pigou piccg piccd; do
+                    config="${dir}/extensions/subagent.d/${launcher}/config.json"
+                    mkdir -p "${config%/*}"
+                    printf '%s\n' '{"user":"keep"}' > "$config"
+                done
+            fi
 
-def dumps(*args, **kwargs):
-    # setup の書き込みだけを失敗させる。読み取り側は json.loads を使う。
-    if kwargs.get("indent") == 2:
-        raise OSError(28, "No space left on device")
-    return _original_dumps(*args, **kwargs)
-
-
-json.dumps = dumps
-SHIM_EOF
-
-    if ! out="$(env HOME="$home" PYTHONPATH="$shim" zsh "$SETUP" 2>&1)"; then
-        fail "a failed settings write must not abort setup"
-    fi
-    assert_contains "$out" "WARNING: Superpowers スキルの探索パスを設定できませんでした" \
-        "a failed settings write must warn about the missing skills path"
-
-    after="$(cksum < "$settings")"
-    assert_eq "$after" "$before" "a failed settings write must leave the original untouched"
-    leftovers="$(find "$dir" -maxdepth 1 -name 'settings.json.*.tmp' | wc -l)"
-    assert_eq "$leftovers" "0" "a failed settings write must not leave a temporary file"
+            for pass in 1 2; do
+                out="${TEST_ROOT}/output-${mode}-${fixture}-${pass}"
+                if ! PATH="${shim}:${PATH}" run_setup "$case_home" "${setup_args[@]}" >"$out" 2>&1; then
+                    fail "setup failed: ${mode}/${fixture}/${pass}"
+                fi
+                if [ "$fixture" = missing ]; then
+                    [ ! -e "$settings" ] && [ ! -L "$settings" ] \
+                        || fail "setup created settings: ${mode}/${fixture}/${pass}"
+                fi
+                find "$dir" -maxdepth 1 -name 'settings.json*' -printf '%f\n' \
+                    | LC_ALL=C sort > "${snapshot}/names.after"
+                cmp -s "${snapshot}/names.before" "${snapshot}/names.after" \
+                    || fail "setup changed settings file names: ${mode}/${fixture}/${pass}"
+                for original in "$snapshot"/settings.json*; do
+                    cmp -s "$original" "${dir}/${original##*/}" \
+                        || fail "setup changed settings bytes: ${mode}/${fixture}/${pass}/${original##*/}"
+                done
+                if grep -Eq 'skills:|settings\.json|Superpowers entry skill|Superpowers スキルの探索パス' "$out"; then
+                    fail "setup emitted settings diagnostics: ${mode}/${fixture}/${pass}"
+                fi
+                for launcher in pigo pigod pigou piccg piccd; do
+                    config="${dir}/extensions/subagent.d/${launcher}/config.json"
+                    if [ "$mode" = if-absent ]; then
+                        printf '%s\n' '{"user":"keep"}' | cmp -s - "$config" \
+                            || fail "setup replaced edited config: ${launcher}"
+                    else
+                        cmp -s "${CONFIG_DIR}/${launcher}.json" "$config" \
+                            || fail "setup did not place config: ${launcher}"
+                    fi
+                done
+                [ -f "${case_home}/.local/bin/pi-superagents-exec.zsh" ] \
+                    || fail "setup did not install helper"
+                [ -d "${dir}/extensions/subagent" ] \
+                    || fail "setup did not create bind target"
+            done
+        done
+    done
 }
 
 # ------------------------------------------------------------------ 完了表示の起動経路
@@ -1166,12 +1116,7 @@ test_setup_preserves_prior_generation_on_name_collision
 test_setup_is_idempotent_without_changes
 test_setup_if_absent_preserves_user_edits
 test_setup_output_mentions_each_launcher
-test_setup_adds_superpowers_skills_path
-test_setup_keeps_existing_settings_keys
-test_setup_skills_entry_is_idempotent
-test_setup_survives_broken_settings_json
-test_setup_settings_backup_preserves_prior_generation_on_name_collision
-test_setup_settings_write_failure_keeps_original
+test_setup_leaves_user_settings_untouched
 test_setup_opencode_go_completion_mentions_bwrap_and_subagent_d
 test_setup_commandcode_goat_completion_mentions_bwrap_and_subagent_d
 test_install_script_drops_pi_subagents
