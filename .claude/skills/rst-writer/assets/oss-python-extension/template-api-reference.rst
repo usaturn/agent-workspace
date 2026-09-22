@@ -19,8 +19,9 @@
    対象は function に限らない。
    対象 object に合う py directive / auto directive（py:class・autoclass 等）を選ぶ。
    定義ブロックは対象ごとに次のいずれか1つだけを選び、同じ object を二重定義しない。
-   - 既に正本定義がある: define-reference の範囲に :py:func: 等の参照と必要な補足だけを書き、
+   - 既に正本定義がある: define-reference の範囲に正本への参照と必要な補足だけを書き、
      定義ブロックを新設しない。
+     正本が semantic 定義なら :py:func: 等の domain role、明示ラベルの定義なら :ref: で参照する。
    - autodoc が有効で対象を import できる: autofunction 等を使い、短い人手の説明を添える。
    - autodoc が無効・正本もない: 手書きの py directive で定義する。
      autodoc を新たに有効化しない。
@@ -51,7 +52,7 @@ API
 
 .. optional-start: define-reference
 
-<REFERENCE_AND_NOTE: :py:func:`<QUALIFIED_PUBLIC_API>` 等、対象に合う domain role で正本を参照し、
+<REFERENCE_AND_NOTE: :py:func:`<QUALIFIED_PUBLIC_API>` 等の domain role または :ref:`<TITLE> <<LABEL>>` で正本を参照し、
 必要な補足だけを確認した範囲で書く。
 定義ブロックは新設しない>
 
