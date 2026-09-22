@@ -56,18 +56,41 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 - 永続シェルで `export HOME=...` しない。一時ホームが必要な検証は `env HOME="$tmpdir" ...` のワンショットに限る
 - Gitleaks は `.devcontainer/install_beforehand.bash` と同じ approved pin を使う。Dev Container では再導入しない
 
-### 検証プロファイル
+### 検証前のルート確認
 
-- 環境側（このリポジトリ）の検証入口は `./scripts/ci/verify-devenv.sh`（引数なし）。`tools/devenv`・`tools/devenv_migration`・`.agents` の lint・型検査・テストを隔離環境で実行する
-- アプリ変更の検証入口は公開リポジトリ側の `./scripts/ci/verify.sh <profile>` で、`public/` checkout または公開側の単独 checkout で実行する。以下はそのプロファイル基準である
-- 差分全体に次の基準を適用し、該当する最も重いプロファイルを `./scripts/ci/verify.sh <profile>` で実行する。優先順位は `full`、`quick`、`static` の順とする
+- Agent は親リポジトリから起動し、`repository-ownership` で変更対象を決める。選んだ repository の `origin/main` から作成した worktree root へ移って検証する
+- working root で `git rev-parse --show-toplevel` と `git remote get-url origin` を確認する。変更対象 repository と一致しない場合、または route が未確定の場合は検証を開始せず、正しい root を確認する
+
+| 変更対象 | target repository | worktree の基準 | 検証入口 |
+|---|---|---|---|
+| 開発環境 | `usaturn/maatlog-poc` | 親の `origin/main` | `./scripts/ci/verify-devenv.sh` |
+| アプリ | `usaturn/maatlog` | 公開側の `origin/main` | `./scripts/ci/verify.sh <profile>` |
+
+### 環境側の検証
+
+- 親 worktree root で `./scripts/ci/verify-devenv.sh` を引数なしで実行する。`tools/devenv` project を使い、`tools/devenv`・`tools/devenv_migration`・`.agents` の lint・型検査・テストを実行する
+- 収集対象や件数の確認には、同じ親 worktree root で次を使う。件数は固定しない。この収集コマンドは検証入口の代わりにはならない
+
+```bash
+uv sync --project tools/devenv --locked
+uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml tools/devenv/tests tools/devenv_migration/tests .agents --collect-only -q
+```
+
+### アプリ側の検証プロファイル
+
+- 公開リポジトリの worktree root で `./scripts/ci/verify.sh <profile>` を実行する。以下のパスと収集対象はすべて公開側 root からの相対パスとする
+- 差分全体に次の基準を適用し、該当する最も重いプロファイルを選ぶ。優先順位は `full`、`quick`、`static` の順とする
 - `full` — `pyproject.toml`、`uv.lock`、`package.json`、`package-lock.json`、`MANIFEST*`、`scripts/ci/verify.sh`、`src/maatlog/themes/`、`tests/acceptance/`、frontend ツールのルート設定(`.nvmrc`、`.prettierignore`、`eslint.config.mjs`、`prettier.config.mjs`、`stylelint.config.mjs`、`tsconfig.json`)の変更、またはリリース前の `version-export`
-- `quick` — `full` と `static` のいずれにも該当しない変更。Python ロジック、`browser` マーカーのないテストの変更を含む（`tools/` など親側の変更は `verify-devenv.sh` が担う）
-- `static` — 型注釈、docstring、コメント、フォーマット、文書だけの変更
-- `full` と `quick` の pytest が `tools/public_sync/tests` を含むのは親レイアウトで verify.sh を走らせる場合に限る。その場合は実行前に `git submodule update --init public` を行う。`public/` が未初期化の worktree では、差分と無関係に9件が失敗する。`static` は pytest を実行しないため不要
+- `quick` — `full` と `static` のいずれにも該当しない変更。Python ロジック、`browser` マーカーのないテストの変更を含む
+- `static` — 型注釈、docstring、コメント、フォーマット、文書だけの変更。pytest は実行しない
 - `quick` は `browser` マーカー付きのテスト（アクセシビリティを含むブラウザ受け入れテスト）を実行しない。Python の静的検査（ruff / pyright。npm 系は `full` / `static` だけ）のあと、`-n auto --dist loadgroup -m 'not browser'` の1回の並列実行で検査する。distribution テストもこの実行に含まれ、`xdist_group` で単一 worker に固定される
 - `full` は静的検査、非browser・非distribution、browser・非distribution、配布物のbuildとdistributionの順に実行する。browserは `--dist loadscope`、既定2 workers。`VERIFY_BROWSER_WORKERS` で1〜4を指定できる
-- 件数は固定せず、親レイアウトでは `uv run --no-sync pytest tests tools/public_sync/tests .agents --collect-only -q` で収集する。公開側ではそのリポジトリの収集対象に従う。各実行区分は `-m 'not browser and not distribution'`、`-m 'browser and not distribution'`、`-m distribution` で確認する
+- 収集対象や件数の確認には、同じ公開側 worktree root で次を使う。各実行区分は `-m 'not browser and not distribution'`、`-m 'browser and not distribution'`、`-m distribution` を付けて確認できる。件数は固定しない
+
+```bash
+uv sync --locked --all-groups
+uv run --no-sync pytest tests --collect-only -q
+```
 
 ## 編集前の確認（必須）
 - `git status --porcelain` と `git worktree list` を確認する
@@ -75,6 +98,8 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 - 修正は必ず対象リポジトリの `origin/main` 最新から superpowers:using-git-worktrees で worktree を作り、PRまで行う(ユーザの指示なしに commit しないの **例外** である)
 
 ### 静的 lint の自動修正
+
+以下は、公開リポジトリ側の `verify.sh` プロファイルに適用する。
 
 - 選択した `verify.sh` プロファイルの静的 lint が失敗し、対象が1〜2ファイルの機械的かつ挙動を変えない修正である場合だけ、その場で autofix する。適用前後の diff を確認する
 - F401 は、Sphinx の `setup()` やプラグイン登録などの副作用 import を消していないと確認できた場合だけ autofix する
@@ -89,7 +114,7 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 ### SDD 実行運用
 
 - Plan に contingency 節を設ける。最初の RED で実環境の出力形式や API 挙動が前提と異なる場合は、仕様の意味を保つ最小限の修正を ledger に記録して継続する。仕様の意味を変える場合だけ Ruling を求める
-- 開発中は変更に関連するテストと静的チェック（ruff / pyright）を実行する。最終 Task では差分に応じて選択した `verify.sh` プロファイルを1回実行する
+- 開発中は変更に関連するテストと静的チェック（ruff / pyright）を実行する。最終 Task では、環境変更は親 worktree の `./scripts/ci/verify-devenv.sh`、アプリ変更は公開側 worktree の `./scripts/ci/verify.sh <profile>` を1回実行する。アプリの profile は上記の差分基準で選ぶ
 - 実装サブエージェントはテスト、lint、回帰を同期実行し、完了を待ってからターンを終える。`monitoring-long-tasks` の監視ルールは controller が長時間タスクを監視するためのものであり、実装サブエージェント内部の待ちをバックグラウンド化する根拠にしない
 - controller は `monitoring-long-tasks` の終了条件が成立するまでターンを保持し、stall ポーリングを担当する。完了通知は harness の終了コード付きプロセス終了通知を指し、成果物やサブエージェントの結果通知とは区別する。これは対象停止の判定材料であり、対象の実行中にターンを終える根拠にしない。ただし事前宣言した読み取り専用の PR レビュー委譲の期限・無進捗打ち切りに限り、停止確認不能のときは委譲対象・停止状態・残存パスを報告してターンを終えてよい。`TaskOutput(block=true)` の raw dump は読まず、途中経過は出力ファイルを必要な範囲だけ読む
 - 各担当は着手から成果提出までの所要時間と主要 Task 別の内訳を作業報告に記録する
