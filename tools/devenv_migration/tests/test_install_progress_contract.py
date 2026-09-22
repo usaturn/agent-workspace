@@ -18,6 +18,7 @@ fake に差し替えた一時 HOME で実際にスクリプトを走らせて検
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -355,6 +356,7 @@ def _run_installer(
     env = {
         **os.environ,
         "HOME": str(home),
+        "PI_CODING_AGENT_DIR": str(home / ".pi" / "agent"),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_CALLS": str(tmp_path / "calls.log"),
         "FAKE_STUB_DIR": str(stub_dir),
@@ -406,11 +408,12 @@ def test_playwright_failure_stops_with_error(tmp_path: Path) -> None:
 
 
 def test_root_without_app_project_completes(tmp_path: Path) -> None:
-    # 親 root にアプリ用 project が無くても、複製した .devcontainer と local
-    # submodule だけで初期化が完走し、Playwright は public/ の locked 環境で
+    # 親 root にアプリ用 project が無くても、複製した .devcontainer・scripts と local
+    # submodule で初期化が完走し、Playwright は public/ の locked 環境で
     # 呼ばれることを見る。
     root, _ = make_submodule_fixture(tmp_path)
     shutil.copytree(DEVCONTAINER_DIR, root / ".devcontainer")
+    shutil.copytree(DEVCONTAINER_DIR.parent / "scripts", root / "scripts")
     assert not any((root / name).exists() for name in ("pyproject.toml", "uv.lock", "package.json"))
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -431,6 +434,24 @@ def test_run_announces_every_step_and_completes(tmp_path: Path) -> None:
     ]
     assert [label for _, _, label in announced] == list(STEP_LABELS)
     assert "ERROR:" not in result.stderr
+
+
+def test_run_isolates_pi_agent_dir_from_the_caller_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caller_agent_dir = tmp_path / "caller-agent"
+    caller_config = caller_agent_dir / "extensions/pi-tool-display/config.json"
+    caller_config.parent.mkdir(parents=True)
+    original = '{"registerToolOverrides":{"bash":true},"keep":"caller"}\n'
+    caller_config.write_text(original)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(caller_agent_dir))
+
+    result = _run_installer(tmp_path)
+
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert caller_config.read_text() == original
+    isolated_config = tmp_path / "home/.pi/agent/extensions/pi-tool-display/config.json"
+    assert json.loads(isolated_config.read_text()) == {"registerToolOverrides": {"bash": False}}
 
 
 def test_run_stops_at_the_failing_step(tmp_path: Path) -> None:
