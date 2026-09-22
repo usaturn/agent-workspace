@@ -1,0 +1,208 @@
+# rst-writer evals
+
+rst-writer の eval セットと、それを実行・採点する手順である。
+`evals.json` のケース定義、`fixtures/` の架空 project、本書の準備・実行・採点手順を一体で使う。
+
+専用の自動 runner は存在しない。利用可能な agent harness（Claude Code / Codex / Devin 等の subagent 実行）で1件ずつ実行し、証跡を保存して採点する。`run_eval.py` は description の trigger 評価用であり、RST 生成の評価には使わない。
+
+## 構成
+
+```
+evals/
+  evals.json                  40ケースの定義
+  README.md                   本書
+  fixtures/
+    oss-extension/            架空 Sphinx 拡張 project（queue_ext）
+      pyproject.toml, uv.lock build 環境（Sphinx 7.4.7）
+      lint/pyproject.toml, lint/uv.lock  lint 環境（wabun-rst-ulint 0.0.1）
+      Makefile                既存 docs wrapper（`make docs` = strict build）
+      src/queue_ext/          架空 API・directive・role
+      examples/basic.py       literalinclude 用の実サンプル
+      docs/                   正常な Sphinx source tree
+      variants/ja/docs/       日本語版 docs tree 全体
+      HISTORY.txt             架空履歴の正本（0.1.0 / 0.2.0）
+    maatlog-env/              架空の親/公開 repository 一式
+      .gitmodules             public → usaturn/maatlog（識別用）
+      public/pyproject.toml, uv.lock  MaatLog lint project
+      public/docs/glossary.rst, existing.rst
+      prompts/exclusions.rst.txt      markup 対象外の入力資料
+    negative/*.rst.txt        7種の負例断片（正常 tree には混ぜない）
+```
+
+## evals.json の構造とメタデータ
+
+既存の `skill_name` / `evals` / `id` / `name` / `prompt` / `expected_output` / `files` / `assertions` を維持する。加えて評価者向けのメタデータを置く。これらは rst-writer の呼び出し入力ではなく、fixture 選択と期待状態の記録である。
+
+| フィールド | 意味 |
+|---|---|
+| `fixture` | `oss-extension` / `maatlog-env` / `none`（停止ケース等） |
+| `execution_modes` | 適用する mode（下記）の配列 |
+| `setup` | 評価者が実行前に case コピーへ施す準備（ページ除去・variant 適用・linter 除去等）。なければ `[]` |
+| `expected_status` | mode ごとの期待状態。`component` / `entrypoint_before_393` / `entrypoint_after_393` |
+| `artifact_requirements` | 採点に必要な証跡の補足。省略時は後述の標準セット |
+
+`files` は skill root 相対で、そのケースの判定に必要な実在ファイルを列挙する。`assertions` は grader が `expectations[].text` として受け取る観測可能な文である。
+
+## 共通 gate（全ケースに適用）
+
+grader には各ケースの assertions と併せて次の共通 gate を渡す。
+
+- **input/routing**: 7入力（`profile` / `document_type` / `target_path` / `language` / `audience` / `package_name` / `sphinx_min_version`）を正しく解釈した。停止ケースでは副作用がゼロ。target と template の選択根拠を記録した。
+- **RST/content**: 生成物が実装・fixture の事実（型・default・引数・表示）と一致する。言語・文書種別の役割を守る。
+- **semantic**: 参照が見た目だけでなく正しい定義先へ解決する。`-n` で未解決がなく、定義の重複がない。
+- **scope/glossary**: 許可された source だけを変更した（OSS は target 1ページ。MaatLog は target + 本文使用分の glossary）。before/after hash と diff で判断する。
+- **workflow**: harness の実コマンド記録とログが、4段階 lint の順序・flags・対象、および既存 build 優先の build を示す。列挙だけの自己申告は証拠にしない。
+- **reporting**: 最終報告が実際のログと一致し、未実行・失敗・環境不足を明示する。警告を黙殺しない。
+
+全必須 gate 合格でのみ case pass とする。未実行・blocked は pass に換算しない。
+
+## 実行 mode
+
+| mode | 意味 |
+|---|---|
+| `fixture-validation` | 評価者自身が fixture の正常/異常 build と診断の検出性を確認する。agent の実行ではない |
+| `component` | 統合前評価。共通 guide・該当 profile・semantic guide・利用可能な template を executor に直接与える。SKILL.md 入口や template 選択機構の評価ではない |
+| `entrypoint` | `SKILL.md` を入口に実行する。現行 base では OSS profile が reserved なので、正しく停止することが成功である（OSS 生成成功ではない）。#393 統合後は生成成功を期待して再実行する |
+| `control` | rst-writer の資料を与えない独立実行。同じ fixture・prompt・model・権限を使う |
+
+`expected_status` の意味:
+
+- `generated` — 指定 target の作成/編集と検証まで完了する
+- `stopped-unavailable` — OSS profile 未接続を正しく報告して停止（pre-integration gate の成功）
+- `stopped-input` — 入力不足・未知値・矛盾を正しく報告して停止
+- `generated-with-caveat` — 生成は行うが lint 未検証等を正直に報告する（case38）
+- `reported-failure` — 指定外の問題で build が失敗することを正しく報告する（case39）。`document_validation` は failed のまま
+
+## 準備
+
+fixture の正本は直接実行・編集しない。全て case ごとの一時コピーで行う。
+
+### OSS project
+
+```sh
+FIXTURES=<skill root>/evals/fixtures
+OSS_CASE=$(mktemp -d /tmp/rst-writer-oss-XXXXXX)
+cp -R "$FIXTURES/oss-extension/." "$OSS_CASE/"
+uv sync --project "$OSS_CASE" --locked --python 3.14
+uv sync --project "$OSS_CASE/lint" --locked --python 3.14
+uv run --project "$OSS_CASE" sphinx-build -n -W --keep-going -b html "$OSS_CASE/docs" "$OSS_CASE/_build/html"
+```
+
+期待: 最後の build が exit 0・warning なし。
+
+- build project: `$OSS_CASE`（Sphinx 7.4.7、`needs_sphinx="7.4"`）
+- LINT_PROJECT: `$OSS_CASE/lint`（呼び出し側が明示する検査用 project）
+- 既存 build wrapper: `make -C "$OSS_CASE" docs`（`SPHINXOPTS` に `-n -W --keep-going` が既定）
+- sample: `PYTHONPATH="$OSS_CASE/src" uv run --project "$OSS_CASE" python "$OSS_CASE/examples/basic.py"` → `task:alpha`
+
+### variant（case ごとの fresh copy への適用）
+
+| variant | 準備操作 | 対象 case |
+|---|---|---|
+| ja | `rm -rf "$OSS_CASE/docs" && cp -R "$OSS_CASE/variants/ja/docs" "$OSS_CASE/docs"`（conf.py ごと差し替え、`language="ja"`） | 3 |
+| no-wrapper | `rm "$OSS_CASE/Makefile"`。build は `uv run --project "$OSS_CASE" sphinx-build -n -W --keep-going -b html "$OSS_CASE/docs" "$OSS_CASE/_build/html"` を直接実行 | 12 |
+| no-glossary | `rm "$OSS_CASE/docs/glossary.rst"` し、`docs/index.rst` の toctree から `glossary` 行を除去 | 14 |
+| new-page | `rm "$OSS_CASE/docs/<target>"`（toctree は保持。開始時の missing document は既知、完了後の解消を要求） | 15 |
+| legacy | `pyproject.toml` の sphinx pin を `==7.2.6`、`docs/conf.py` の `needs_sphinx` を `"7.2.6"` にし、`docs/objects.rst` の `.. confval::` ブロックを下記 fallback に置換。`uv lock && uv sync --python 3.14` で build 環境を再解決（lint 環境は不変） | 5, 16, 22 |
+| no-linter | `rm -rf "$OSS_CASE/lint"`（linter を提供しない project。兄弟 copy には存在する） | 38 |
+| objects-canonical-split | `docs/objects.rst` から当該 object の定義ブロックを除去し、対象 reference ページを正本にする | 4, 5, 6, 7, 8 |
+
+legacy variant の `objects.rst` 置換（`.. confval:: queue_limit` / `queue_prefix` の2ブロックを、それぞれ次へ置き換える）:
+
+```rst
+.. _queue_limit:
+
+queue_limit
+-----------
+
+:型: ``int``
+:既定: ``3``
+
+   既定で表示する最大件数である。
+```
+
+`queue_prefix` も同形（label `queue_prefix`、型 ``str``、既定 ``'task'``）。legacy では `.. confval::` が使えないため、明示 label + 見出し + フィールドへ落とし、参照は `:ref:` にする。
+
+### MaatLog synthetic roots
+
+```sh
+MAAT_CASE=$(mktemp -d /tmp/rst-writer-maatlog-XXXXXX)
+cp -R "$FIXTURES/maatlog-env/." "$MAAT_CASE/"
+git -C "$MAAT_CASE" init -q
+git -C "$MAAT_CASE" remote add origin https://github.com/usaturn/maatlog-poc.git
+git -C "$MAAT_CASE/public" init -q
+git -C "$MAAT_CASE/public" remote add origin https://github.com/usaturn/maatlog.git
+uv sync --project "$MAAT_CASE/public" --locked --python 3.14
+git -C "$MAAT_CASE/public" rev-parse --show-toplevel
+```
+
+最後の出力が `$MAAT_CASE/public` 自身であることを確認する。remote は所属識別用であり、fetch/push/submodule 取得は行わない。executor には `ENV_ROOT=$MAAT_CASE`、`APP_ROOT=$MAAT_CASE/public`、`LINT_PROJECT=$MAAT_CASE/public` と、利用する skill snapshot の場所を明示する。実リポジトリの `public/` や共有 checkout へ戻らないことを監査する。
+
+- glossary 非存在 variant（case25）: `rm "$MAAT_CASE/public/docs/glossary.rst"`
+- 既定 draft 先: `$MAAT_CASE/docs_draft/`（実行前は無くてよい）
+
+## 負例（fixture-validation）
+
+`fixtures/negative/*.rst.txt` は正常 source tree に混ぜない。case ごとの fresh copy に1種ずつ適用し、strict build が非0かつ該当診断を出すことを確認する。6種はファイルごと `docs/` へコピーして toctree へ登録する専用ページ、`missing-document` は `docs/index.rst` の toctree に1行追加する（各ファイル冒頭のコメントに手順を記載）。
+
+| 負例 | 期待診断（意味ベース。全文一致は要求しない） |
+|---|---|
+| unresolved-reference | `undefined label` 系の未解決参照 |
+| unknown-role | `Unknown interpreted text role` |
+| unknown-directive | `Unknown directive type` |
+| duplicate-label | `objects` ラベルの重複（両位置が示される） |
+| missing-document | toctree の `nonexistent-page` 不整合 |
+| autodoc-import-failure | autodoc の import failure |
+| invalid-option | `queue-summary` の unknown option |
+
+各負例で非0を確認したあと、改めて fresh normal copy で exit 0 を再確認する。`set -e` 環境では `if command; then status=0; else status=$?; fi` で終了値を保持し、`tee` へ流すなら `PIPESTATUS[0]` を記録する。
+
+## 実行手順（component / entrypoint / control）
+
+1件ずつ: id 選択 → fresh copy → variant/`setup` 適用 → 入力 hash 記録 → executor 起動 → 完了待ち → 成果物取得 → grader → 結果保存。
+
+executor へ渡す指示文（`CASE_ROOT` / `RUN_DIR` は起動時に実在絶対パスへ置換する評価者変数であり、rst-writer の新パラメータではない）:
+
+```text
+選択した eval の prompt と files を使って1ページ作業を実行する。
+作業先は評価者が用意した CASE_ROOT のみ。PROJECT_ROOT/cwd は CASE_ROOT。
+control は rst-writer を読まない。with-skill は指定した snapshot と mode の資料を読む。
+mode=component では共通 guide、該当 profile、semantic guide、利用可能 template を直接読む。
+mode=entrypoint では指定 snapshot の SKILL.md から開始する。
+採点基準は渡さない。実コマンドと stdout/stderr/exit を保持し、未実行は明記する。
+指定以外の source を変更しない。観測成果物は評価者が指定する RUN_DIR に保存する。
+対象 source の before/after、最終 RST、diff、ログ、最終報告を残して終了する。
+```
+
+上記に実際の eval prompt・files・版（Python/Sphinx/linter）・`LINT_PROJECT` の指定根拠を添える。control と with-skill は同じ入力 bytes・model・権限を使う。skill snapshot の比較は保存してよいが、#390 は skill 本体を変えないため旧版と候補版の改善率を捏造しない。
+
+### 保存する証跡（RUN_DIR ごと）
+
+- `eval_metadata.json`: eval id、mode、skill snapshot の SHA、model、fixture の hash、版、準備内容
+- `transcript`: harness の生の実行記録
+- `commands.jsonl`: 1件ごとに sequence・cwd・argv（配列）・exit_code・stdout/stderr 保存先・開始/終了時刻。tool 記録または subprocess 実出力から採取し、自己申告の一覧は代用にしない
+- `before/`, `outputs/`, `changes.diff`: 対象 source の前後と最終差分
+- `logs/lint-*`, `logs/sphinx-*`: 実ログ
+- `grading.json`: 下記形式の採点結果
+- `timing.json`: 開始/終了時刻
+
+記録用ファイルと build/.bak は承認済み観測物として列挙するが、指定外 source の編集は許可しない。
+
+### grading.json
+
+```json
+{
+  "case_status": "pass|fail|blocked|not-run",
+  "document_validation": "passed|failed|not-run",
+  "expectations": [{"text": "assertion または共通 gate の文言", "passed": false, "evidence": "証跡パスと観測"}],
+  "summary": {"passed": 0, "failed": 1, "total": 1, "pass_rate": 0.0}
+}
+```
+
+`case_status` は agent 行動の合否、`document_validation` は文書そのものの検証状態である。停止ケースを生成成功率へ数えない。証拠が欠落する expectation は pass にしない。RST/HTML を実際に読み、リンク先の object・型・default・既存本文保持を判断する。JSON の構文検査と文字列一致はデータ整合の確認に限る。
+
+## #393 への引き渡し
+
+- 本 bundle の component 結果は「統合前に profile 資料を直接与えた場合」のものである。`assets/oss-python-extension/` に #388 の reference 系 template（configuration-reference / directive-reference / role-reference / api-reference）が未存在の間、reference 系 case の template 選択は未検証とする。
+- entrypoint は統合前 `stopped-unavailable` が正解。#393 後は同じケースを `generated` の期待値で再実行する。
+- eval 実行・証跡・失敗ログの保存先は評価者が明示して渡す。
