@@ -406,11 +406,12 @@ def test_playwright_failure_stops_with_error(tmp_path: Path) -> None:
 
 
 def test_root_without_app_project_completes(tmp_path: Path) -> None:
-    # 親 root にアプリ用 project が無くても、複製した .devcontainer と local
-    # submodule だけで初期化が完走し、Playwright は public/ の locked 環境で
+    # 親 root にアプリ用 project が無くても、複製した .devcontainer・scripts と local
+    # submodule で初期化が完走し、Playwright は public/ の locked 環境で
     # 呼ばれることを見る。
     root, _ = make_submodule_fixture(tmp_path)
     shutil.copytree(DEVCONTAINER_DIR, root / ".devcontainer")
+    shutil.copytree(DEVCONTAINER_DIR.parent / "scripts", root / "scripts")
     assert not any((root / name).exists() for name in ("pyproject.toml", "uv.lock", "package.json"))
     run_dir = tmp_path / "run"
     run_dir.mkdir()

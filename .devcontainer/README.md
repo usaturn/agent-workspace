@@ -131,6 +131,9 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
   `.devcontainer/pi-superagents-exec.zsh` → `~/.local/bin/pi-superagents-exec.zsh`。
   `install_beforehand.bash` は `setup_pi_superagents.zsh` を呼んでこの 2 種を配置する
   （詳細は後述の「pi-superagents のランチャー別 model tier」を参照）
+- `scripts/setup_pi_tool_display.py` は
+  `~/.pi/agent/extensions/pi-tool-display/config.json` の Bash override だけを
+  `false` にする。既存設定の他の項目は保持する
 
 `~/.local/bin` への PATH は `zshrc.txt` が通すため、別途の設定は不要である。
 
@@ -263,6 +266,34 @@ Distillation 専用の `deepinfra-distill` provider は通常利用の `deepinfr
 を UI から入力すると検証エラーになる。その値を設定するときは config.json を
 直接編集する。`/config:distill` で保存した利用者設定は意図的な上書きとして尊重し、
 セットアップから作成・上書き・削除しない。
+
+#### Bash tool のセッション環境変数
+
+`pi-distill` と同時に読み込まれる `pi-extensions-tool-display` の Bash override
+では、Pi 標準 Bash tool にセッション情報が渡らず、LLM が呼ぶ Bash tool 内の
+`PI_PROVIDER`、`PI_MODEL`、`PI_SESSION_ID`、`PI_REASONING_LEVEL` が空になる。
+`install_beforehand.bash` は `pi-distill` のインストール後に
+`scripts/setup_pi_tool_display.py` を実行し、`registerToolOverrides.bash` だけを
+`false` にする。これにより Pi 標準 Bash tool が実行を担当し、`pi-distill` の
+tool result 圧縮は続く。Bash 専用の tool-display 表示は使えなくなる。
+
+既存環境へ反映するときは、リポジトリのルートで次を実行し、Pi で `/reload` する。
+
+```bash
+python3 scripts/setup_pi_tool_display.py
+```
+
+スクリプトは `PI_CODING_AGENT_DIR` を指定している場合、その agent directory 内の
+設定を変更する。既存 JSON が壊れている場合は上書きせずエラーにする。
+確認時は `!` コマンドではなく、LLM に Bash tool で次を実行させる。
+
+```bash
+printf 'provider=<%s> model=<%s> session=<%s> reasoning=<%s>\n' \
+  "$PI_PROVIDER" "$PI_MODEL" "$PI_SESSION_ID" "$PI_REASONING_LEVEL"
+```
+
+`/model` でモデルを切り替えて再実行すると provider / model が更新され、同じ
+session ID が維持される。長い Bash 出力の後に `/distill:stats` で圧縮実績を確認する。
 
 既存環境では `zsh scripts/setup_pi.zsh` を一度実行し、`deepinfra` と
 `deepinfra-distill` を `~/.pi/agent/models.json` へ同期する
