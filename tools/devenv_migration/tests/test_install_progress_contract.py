@@ -18,6 +18,7 @@ fake に差し替えた一時 HOME で実際にスクリプトを走らせて検
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -355,6 +356,7 @@ def _run_installer(
     env = {
         **os.environ,
         "HOME": str(home),
+        "PI_CODING_AGENT_DIR": str(home / ".pi" / "agent"),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_CALLS": str(tmp_path / "calls.log"),
         "FAKE_STUB_DIR": str(stub_dir),
@@ -432,6 +434,24 @@ def test_run_announces_every_step_and_completes(tmp_path: Path) -> None:
     ]
     assert [label for _, _, label in announced] == list(STEP_LABELS)
     assert "ERROR:" not in result.stderr
+
+
+def test_run_isolates_pi_agent_dir_from_the_caller_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caller_agent_dir = tmp_path / "caller-agent"
+    caller_config = caller_agent_dir / "extensions/pi-tool-display/config.json"
+    caller_config.parent.mkdir(parents=True)
+    original = '{"registerToolOverrides":{"bash":true},"keep":"caller"}\n'
+    caller_config.write_text(original)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(caller_agent_dir))
+
+    result = _run_installer(tmp_path)
+
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert caller_config.read_text() == original
+    isolated_config = tmp_path / "home/.pi/agent/extensions/pi-tool-display/config.json"
+    assert json.loads(isolated_config.read_text()) == {"registerToolOverrides": {"bash": False}}
 
 
 def test_run_stops_at_the_failing_step(tmp_path: Path) -> None:
