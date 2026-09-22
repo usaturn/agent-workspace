@@ -72,6 +72,20 @@ def test_rejects_invalid_json_without_overwriting_it(tmp_path: Path) -> None:
     assert config_path.read_text() == '{"registerToolOverrides":'
 
 
+def test_rejects_nonstandard_json_numbers_without_overwriting_them(tmp_path: Path) -> None:
+    agent_dir = tmp_path / "agent"
+    config_path = agent_dir / "extensions/pi-tool-display/config.json"
+    config_path.parent.mkdir(parents=True)
+    original = '{"previewLines":NaN,"registerToolOverrides":{"bash":true}}\n'
+    config_path.write_text(original)
+
+    result = _run_setup(agent_dir)
+
+    assert result.returncode != 0
+    assert "Invalid JSON" in result.stderr
+    assert config_path.read_text() == original
+
+
 def test_does_not_rewrite_config_when_bash_is_already_disabled(tmp_path: Path) -> None:
     agent_dir = tmp_path / "agent"
     config_path = agent_dir / "extensions/pi-tool-display/config.json"

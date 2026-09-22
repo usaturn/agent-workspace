@@ -7,6 +7,11 @@ import stat
 import sys
 import tempfile
 from pathlib import Path
+from typing import NoReturn
+
+
+def _reject_nonstandard_json_constant(value: str) -> NoReturn:
+    raise ValueError(f"nonstandard numeric constant {value}")
 
 
 def main() -> int:
@@ -15,8 +20,15 @@ def main() -> int:
     write_path = config_path.resolve() if config_path.is_symlink() else config_path
 
     try:
-        data = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
-    except (json.JSONDecodeError, UnicodeError) as error:
+        data = (
+            json.loads(
+                config_path.read_text(encoding="utf-8"),
+                parse_constant=_reject_nonstandard_json_constant,
+            )
+            if config_path.exists()
+            else {}
+        )
+    except (ValueError, UnicodeError) as error:
         print(f"Invalid JSON in {config_path}: {error}", file=sys.stderr)
         return 1
     except OSError as error:
@@ -42,12 +54,12 @@ def main() -> int:
             mode="w", encoding="utf-8", dir=write_path.parent, prefix=".config-", delete=False
         ) as temporary_file:
             temporary_path = Path(temporary_file.name)
-            json.dump(data, temporary_file, ensure_ascii=False, indent=2)
+            json.dump(data, temporary_file, ensure_ascii=False, allow_nan=False, indent=2)
             temporary_file.write("\n")
         if write_path.exists():
             temporary_path.chmod(stat.S_IMODE(write_path.stat().st_mode))
         temporary_path.replace(write_path)
-    except OSError as error:
+    except (OSError, ValueError, UnicodeError) as error:
         print(f"Cannot update {config_path}: {error}", file=sys.stderr)
         return 1
     finally:
