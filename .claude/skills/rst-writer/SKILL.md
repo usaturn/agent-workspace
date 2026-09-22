@@ -1,83 +1,50 @@
 ---
 name: rst-writer
-description: ".rst ファイルを作成する際に必須のスキル。「ドキュメントを作成」などのタスクで使用。このスキルを読み込まずに .rst ファイルを作成することは禁止"
+description: Use when creating or editing a single reStructuredText (.rst) document, including a procedure, explanation, or short operational guide. 文書群全体の構成ではなく、単一の RST ページの作成・追記・修正が対象。
 ---
 
-# ドキュメント作成スキル
+# RST の作成・編集
 
-## ワークフロー
+単一ページを、入力仕様と選択した profile に従って書く。
+現在利用可能なのは **MaatLog** の3種である。OSS Python Extension は予約仕様であり、#393 の統合までは生成に使えない。
 
-1. ドキュメントの種類を判断する
-2. 種類に応じたテンプレートを `assets/` から読み込む
-3. `references/rst-style-guide.md` の記述ルールを読み込む
-4. テンプレートに従い配置場所の指定がなかった場合 `docs_draft/` 直下に .rst ファイルを作成する。
-   本文に専門用語が登場するたび `:term:`用語`` でマークする
-   （全出現箇所が対象。コードブロック・mermaid・リテラルブロック・見出しは除く。
-   詳細は `references/rst-style-guide.md` セクション 10）
-5. ステップ 4 でマークした専門用語を `docs/glossary.rst` と突き合わせ、
-   未定義の用語だけ定義を追記する（別名を含め既出ならスキップし、本文のマークのみ行う）。
-   追記対象はこのドキュメントでマークした語だけであり、本文に出てこない語や
-   他の `docs/*.rst` の用語を先回りで定義してはならない。
-   用語集の正本は `docs/glossary.rst` であり、これは「成果物は `docs_draft/` に作る」という
-   原則の明示的な例外である（詳細は `references/rst-style-guide.md` セクション 10）
-6. 作成・編集したファイルに対して RST 静的検査を順次実行し、違反があれば自動修正する。
-   ステップ 5 で `docs/glossary.rst` を編集した場合はそのファイルにも同じ検査を実行する。
-   検査は ``uv run wabun-rst-ulint`` のみを使う。フラグなしは検出のみなので、作成・編集直後は
-   必ず ``--fix`` を付ける。必ずこの順序で実行する ::
+## 入力を確認する
 
-    uv run wabun-rst-ulint inline-spacing --fix <対象ファイル>
-    uv run wabun-rst-ulint strong-spacing --fix <対象ファイル>
-    uv run wabun-rst-ulint sentence-breaks --fix <対象ファイル>
-    uv run wabun-rst-ulint heading-width --fix --backup-suffix .bak <対象ファイル>
+最初に [profile-interface.md](references/profile-interface.md) と [document-types.md](references/document-types.md) を読む。
+`profile` / `document_type` / `target_path` / `language`、任意の `audience` / `package_name` / `sphinx_min_version` を受け取る。
+自然言語依頼も同じ仕様で整理し、明示値を推論・既定値より優先する。
 
-   - ``inline-spacing``: インラインリテラル・role 参照・名前付き参照・内部ターゲット等の外部境界スペース
-   - ``strong-spacing``: 強調 ``**...**`` 前後の半角スペース（単一 ``*...*`` は対象外）
-   - ``sentence-breaks``: 句点直後の改行と、テキストブロック末尾の句点省略
-   - ``heading-width``: セクションタイトルの下線・上下線の表示幅。先行修正で幅が変わりうるため **必ず最後**。
-     ``--backup-suffix .bak`` で書き換え前を ``<対象ファイル>.bak`` に残す
-     （ ``docs_draft/`` と ``*.bak`` は ``.gitignore`` 済）
+入力仕様の順に、明示値の整合、必要情報、profile の利用可能性、root と変更対象、必要資材を確認する。
+省略時の `profile` は `maatlog`。空値や未知値を省略扱いしない。
+不足・不整合・未接続・資材欠落では、具体的な問題と必要な次の入力を返し、文書生成・用語集更新・lint を行わない。
 
-## ドキュメントの種類と選択基準
+## 利用可能な資材を読む
 
-### 手順書（procedure）
+MaatLog の確認を通った場合だけ、以下を読む。
 
-コマンドを実行して何かを構築/変更/復元する手順を記述する場合に選択する
+1. [共通 RST guide](references/rst-core-style-guide.md): ページ・節ラベル、構造、参照、表・リスト、インライン記法、4段階の静的検査
+2. [MaatLog profile](references/profiles/maatlog.md): 文体、出力先、用語集、コード・図、検査方針
+3. [文書種別表](references/document-types.md) が指定する `assets/maatlog/` の template
 
-→ `assets/template-procedure.rst` を読み込む
+`procedure` と `operational` は手順書 template、`explanation` は解説書 template を使う。
+既存編集では指定ファイルを読み、その内容を保持して依頼の変更を加える。
 
-### 解説書（explanation）
+## 作成・編集と検査
 
-概念やアーキテクチャを説明するドキュメントを作成する場合に選択する
+1. 確定した言語・種別・対象パスに従って作成または編集する。
+   新規・出力先省略時の draft は選択した **親 checkout** の `docs_draft/` に置く。
+2. MaatLog profile に従って本文の全出現の専門用語をマークし、選択した **公開 checkout** の `docs/glossary.rst` と照合する。
+   今回本文で使った未定義語だけ既存用語集へ追記する。
+3. 公開 checkout を uv project に指定し、作成・編集した RST の絶対パスに共通 guide の4検査を実行する。
+   用語集にも同じ検査を行うのは、今回用語集を編集した場合だけである。
+4. 最終差分と終了値を確認し、対象パス、用語集の変更有無、実行した検査と結果を報告する。
+   解決した親 root・公開 root・cwd・uv project を記録し、未実行・失敗・不足を区別する。
 
-→ `assets/template-explanation.rst` を読み込む
+## 取り違えやすい点
 
-### 運用手順（operational）
-
-短い確認/操作手順を記述する場合に選択する。手順書の簡易版である
-
-→ `assets/template-procedure.rst` を読み込む（前提条件・手順の流れセクションは省略可）
-
-## 主要ルール（要約）
-
-詳細は `references/rst-style-guide.md` を参照すること。以下は特に重要な項目である
-
-- 日本語・である調で出力する
-- 一文の読点「、」は **最大3つ** 。4つ以上の読点列挙は必ずリストへ分解する。項目が単語や短い語句なら `-` の箇条書き、各項目に説明が伴うならフィールドリスト（`:項目: 説明`）を使う。節の接続で読点が増える場合は文を複数に分割する（詳細は `references/rst-style-guide.md` セクション3「読点（、）の数」）
-- 改行は句点「。」の直後だけに入れ、文の途中を桁数で折り返さない。フィールドリスト（`:項目名: 本文`）の本文が複数行になる場合は継続行の字下げを混在させず本文開始カラムに揃える（揃えが冗長なら項目名行を空にして次行から一定字下げ）。混在は `unexpected unindent` 警告で描画が崩れる（詳細は `references/rst-style-guide.md` セクション3「句点と改行」・セクション6「フィールドリスト」）
-- **新規作成は** `docs/` 配下ではなく `docs_draft/` 配下に作成する。ただし呼び出し元から既存ファイル（`docs/` 配下を含む）への追記・修正を明示的に指示された編集モードでは、その指定された既存ファイルに書く
-- 先頭にリファレンスラベル (`.. _name:`) を付与する
-- タイトルはオーバーライン + アンダーライン (`=` 上下)
-- 必ず「概要」セクションから始める
-- 必ず最後の行に単独で「以上」と記述する
-- zsh, bash, json, yaml のコードブロックは `::` を使用する（`.. code-block::` は python のみ）
-- ドキュメント間・セクション間の参照は `:doc:` ではなく `:ref:`（ラベル参照）を使う。他ドキュメントの特定セクションを参照する場合は、先頭ラベルに文字列を添えるのではなく、対象セクションにラベルを付けて直接 `:ref:` で指す（詳細は `references/rst-style-guide.md` セクション 7）
-- 専門用語は `:term:`用語`` でマークし、`docs/glossary.rst` に定義する（別名を含め既出なら追記不要）。マークした用語に解決先の定義をそろえることで将来のビルド警告を防ぐ（詳細は `references/rst-style-guide.md` セクション 10）
-- 標準シェルは `zsh` である。 `bash` はツールのインストールや bash スクリプトの実行など限定的にしか使用しない
-- 図は `.. mermaid::` ディレクティブを使用する（Sphinx 拡張は sphinx-oceanid だが、ディレクティブ名は `.. mermaid::` である。 `.. oceanid::` ではない）。用途に応じて図表タイプを使い分ける（詳細は `references/rst-style-guide.md` セクション 9 を参照）
-
-## 禁止事項
-
-- Sphinx build（make html）は不要
-- 「本ドキュメントでは」などの自明である記述をしない
-- 特別に指示されない限り GUI の手順は不要
-- `docs_draft/` 配下の既存ドキュメントを参考として読み込んではいけない（作成中・廃棄済みのドキュメントが混在しているため）。ユーザから明示的に指示された場合のみ読み込む。**編集モードで追記・修正の対象として指定されたファイルは、この例外として Read してよい（追記・修正には対象の既存内容の把握が必須）**
+| 状況 | 判断 |
+|---|---|
+| 親 cwd から呼び出された | draft の親 root と用語集・lint の公開 root を分けて確認する |
+| 出力先や言語が明示された | profile の既定値で置換しない |
+| OSS 用ファイルが存在する | 種別表が reserved の間は統合待ちで停止する |
+| 旧 guide を指定された | [移行案内](references/rst-style-guide.md) から共通 guide と MaatLog profile を読む |
