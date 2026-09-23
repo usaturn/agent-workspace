@@ -1,8 +1,8 @@
 {
   "superagents": {
     "modelTiers": {
-      "cheap": { "model": "xai/grok-4.7", "thinking": "xhigh" },
-      "balanced": { "model": "xai/grok-4.7", "thinking": "xhigh" },
+      "cheap": { "model": "openai-codex/gpt-6-luna", "thinking": "xhigh" },
+      "balanced": { "model": "xai/grok-4.7", "thinking": "high" },
       "max": { "model": "xai/grok-4.7", "thinking": "xhigh" }
     }
   }
