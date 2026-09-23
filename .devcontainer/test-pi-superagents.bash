@@ -39,6 +39,17 @@ make_home() {
     printf '%s' "$home"
 }
 
+# xai の OAuth 認証済み auth.json をテスト用 home に置く。
+# pixg は起動前に auth.json の xai credential を確認するため、exec に進む
+# テストではこの fixture が必要。
+write_xai_auth() {
+    local home="$1"
+    mkdir -p "${home}/.pi/agent"
+    printf '%s\n' \
+        '{"xai":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999}}' \
+        > "${home}/.pi/agent/auth.json"
+}
+
 # ヘルパを source して pi_superagents_exec を dry-run で呼ぶ。
 run_helper() {
     local home="$1" launcher="$2"; shift 2
@@ -189,23 +200,27 @@ print(data["superagents"]["modelTiers"][sys.argv[2]]["thinking"])
 
 test_tier_tables() {
     local launcher tier expected
-    # Issue #272 の表。launcher:cheap:balanced:max
+    # Issue #272 の表。launcher:cheap:balanced:max:thinking
     local -a rows=(
-        "pigo:opencode-go/muse-spark-1.3-contributor:opencode-go/muse-spark-1.3-contributor:opencode-go/deepseek-v4.1-flash"
-        "pigod:opencode-go/muse-spark-1.3-contributor:opencode-go/deepseek-v4.1-flash:opencode-go/deepseek-v4.1-flash"
-        "pigou:opencode-go/union-alpha:opencode-go/union-alpha:opencode-go/union-alpha"
-        "piccg:commandcode/meta/muse-spark-1.3-contributor:commandcode/meta/muse-spark-1.3-contributor:commandcode/deepseek/deepseek-v4.1-flash"
-        "piccd:commandcode/meta/muse-spark-1.3-contributor:commandcode/deepseek/deepseek-v4.1-flash:commandcode/deepseek/deepseek-v4.1-flash"
+        "pigo:opencode-go/muse-spark-1.3-contributor:opencode-go/muse-spark-1.3-contributor:opencode-go/deepseek-v4.1-flash:max"
+        "pigod:opencode-go/muse-spark-1.3-contributor:opencode-go/deepseek-v4.1-flash:opencode-go/deepseek-v4.1-flash:max"
+        "pigou:opencode-go/union-alpha:opencode-go/union-alpha:opencode-go/union-alpha:max"
+        "piccg:commandcode/meta/muse-spark-1.3-contributor:commandcode/meta/muse-spark-1.3-contributor:commandcode/deepseek/deepseek-v4.1-flash:max"
+        "piccd:commandcode/meta/muse-spark-1.3-contributor:commandcode/deepseek/deepseek-v4.1-flash:commandcode/deepseek/deepseek-v4.1-flash:max"
+        "piga:openai-codex/gpt-6-astra:openai-codex/gpt-6-astra:openai-codex/gpt-6-astra:max"
+        "pigs:openai-codex/gpt-6-sol:openai-codex/gpt-6-sol:openai-codex/gpt-6-sol:max"
+        "pigl:openai-codex/gpt-6-luna:openai-codex/gpt-6-luna:openai-codex/gpt-6-luna:max"
+        "pixg:xai/grok-4.7:xai/grok-4.7:xai/grok-4.7:xhigh"
     )
     local row
     for row in "${rows[@]}"; do
-        IFS=: read -r launcher cheap balanced max <<< "$row"
+        IFS=: read -r launcher cheap balanced max thinking <<< "$row"
         [ -f "${CONFIG_DIR}/${launcher}.json" ] || fail "${launcher}.json missing"
         assert_eq "$(tier_model "$launcher" cheap)" "$cheap" "${launcher} cheap"
         assert_eq "$(tier_model "$launcher" balanced)" "$balanced" "${launcher} balanced"
         assert_eq "$(tier_model "$launcher" max)" "$max" "${launcher} max"
         for tier in cheap balanced max; do
-            assert_eq "$(tier_thinking "$launcher" "$tier")" "max" "${launcher} ${tier} thinking"
+            assert_eq "$(tier_thinking "$launcher" "$tier")" "$thinking" "${launcher} ${tier} thinking"
         done
     done
 }
@@ -298,7 +313,7 @@ pi_args_of() {
 # リポジトリからの直接実行を案内するランチャーの git モード落ちをここで検出する。
 test_launcher_files_are_executable() {
     local launcher
-    for launcher in pigo pigod pigou piccg piccd; do
+    for launcher in pigo pigod pigou piccg piccd piga pigs pigl pixg; do
         [ -x "${REPO_ROOT}/.devcontainer/${launcher}" ] \
             || fail ".devcontainer/${launcher} must be executable (git mode 100755)"
     done
@@ -306,8 +321,11 @@ test_launcher_files_are_executable() {
 
 test_launchers_wrap_pi_with_their_own_config() {
     local launcher home out
-    for launcher in pigo pigod pigou piccg piccd; do
+    for launcher in pigo pigod pigou piccg piccd pixg; do
         home="$(make_home "$launcher" with-config)"
+        if [ "$launcher" = pixg ]; then
+            write_xai_auth "$home"
+        fi
         out="$(run_launcher "$home" "$launcher")"
         assert_eq "$(printf '%s\n' "$out" | sed -n 1p)" "bwrap" "${launcher} argv[0]"
         assert_contains "$out" "${home}/.pi/agent/extensions/subagent.d/${launcher}" \
@@ -345,6 +363,13 @@ test_launchers_preserve_parent_model_selection() {
     args="$(pi_args_of "$(run_launcher "$home" piccd)")"
     assert_contains "$args" "commandcode" "piccd provider"
     assert_contains "$args" "deepseek/deepseek-v4.1-flash" "piccd model"
+
+    home="$(make_home pixg with-config)"
+    write_xai_auth "$home"
+    args="$(pi_args_of "$(run_launcher "$home" pixg)")"
+    assert_contains "$args" "xai" "pixg provider"
+    assert_contains "$args" "grok-4.7" "pixg model"
+    assert_contains "$args" "xhigh" "pixg thinking"
 }
 
 test_launchers_forward_user_arguments() {
@@ -352,6 +377,50 @@ test_launchers_forward_user_arguments() {
     home="$(make_home pigo with-config)"
     args="$(pi_args_of "$(run_launcher "$home" pigo --resume)")"
     assert_contains "$args" "--resume" "user argument must reach pi"
+}
+
+test_pixg_oauth_guidance() {
+    local home status out
+    # 専用の home を使う。先行テストが ${TEST_ROOT}/pixg に置いた auth.json が
+    # 残っていると未認証ケースを再現できない（pigou の tests と同じ構造）。
+    home="${TEST_ROOT}/pixg-oauth-guidance"
+    mkdir -p "${home}/.pi/agent/extensions/subagent" \
+        "${home}/.pi/agent/extensions/subagent.d/pixg"
+    printf '{"superagents":{"modelTiers":{}}}\n' \
+        > "${home}/.pi/agent/extensions/subagent.d/pixg/config.json"
+
+    # auth.json が無ければ OAuth 未設定として /login の案内で止まる。
+    set +e
+    out="$(run_launcher "$home" pixg 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "pixg must exit 1 without xai OAuth"
+    assert_contains "$out" "/login xai" "must explain xai OAuth login"
+    assert_contains "$out" "SuperGrok" "must name the subscription sign-in"
+    case "$out" in
+        *XAI_API_KEY*) fail "pixg must not request XAI_API_KEY" ;;
+    esac
+
+    # oauth 以外の xai credential（API key 等）も未設定として案内する。
+    printf '%s\n' '{"xai":{"type":"api_key","key":"dummy"}}' \
+        > "${home}/.pi/agent/auth.json"
+    set +e
+    out="$(run_launcher "$home" pixg 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "pixg must exit 1 for non-oauth xai credentials"
+    assert_contains "$out" "/login xai" "non-oauth credential must still guide to /login"
+
+    # 正しい oauth credential があれば exec に進む。
+    write_xai_auth "$home"
+    out="$(run_launcher "$home" pixg)"
+    assert_contains "$out" "grok-4.7" "valid xai OAuth must reach argv"
+
+    # PI_CODING_AGENT_DIR の ~ 展開も共有ヘルパと同じ受理形にする。
+    out="$(env HOME="$home" PI_CODING_AGENT_DIR='~/.pi/agent' \
+        PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
+        zsh "${REPO_ROOT}/.devcontainer/pixg" 2>&1)"
+    assert_contains "$out" "grok-4.7" "tilde agent dir must resolve the OAuth credential"
 }
 
 test_commandcode_key_check_runs_before_launch() {
@@ -506,7 +575,7 @@ test_setup_places_all_launcher_configs() {
     home="${TEST_ROOT}/setup-fresh"
     mkdir -p "$home"
     run_setup "$home" >/dev/null
-    for launcher in pigo pigod pigou piccg piccd; do
+    for launcher in pigo pigod pigou piccg piccd piga pigs pigl pixg; do
         [ -f "${home}/.pi/agent/extensions/subagent.d/${launcher}/config.json" ] \
             || fail "setup did not place ${launcher} config"
         diff -q "${CONFIG_DIR}/${launcher}.json" \
@@ -612,7 +681,7 @@ test_setup_output_mentions_each_launcher() {
     home="${TEST_ROOT}/setup-report"
     mkdir -p "$home"
     out="$(run_setup "$home")"
-    for launcher in pigo pigod pigou piccg piccd; do
+    for launcher in pigo pigod pigou piccg piccd piga pigs pigl pixg; do
         assert_contains "$out" "$launcher" "setup report must mention ${launcher}"
     done
 }
@@ -664,7 +733,7 @@ PI_EOF
                 | LC_ALL=C sort > "${snapshot}/names.before"
 
             if [ "$mode" = if-absent ]; then
-                for launcher in pigo pigod pigou piccg piccd; do
+                for launcher in pigo pigod pigou piccg piccd piga pigs pigl pixg; do
                     config="${dir}/extensions/subagent.d/${launcher}/config.json"
                     mkdir -p "${config%/*}"
                     printf '%s\n' '{"user":"keep"}' > "$config"
@@ -691,7 +760,7 @@ PI_EOF
                 if grep -Eq 'skills:|settings\.json|Superpowers entry skill|Superpowers スキルの探索パス' "$out"; then
                     fail "setup emitted settings diagnostics: ${mode}/${fixture}/${pass}"
                 fi
-                for launcher in pigo pigod pigou piccg piccd; do
+                for launcher in pigo pigod pigou piccg piccd piga pigs pigl pixg; do
                     config="${dir}/extensions/subagent.d/${launcher}/config.json"
                     if [ "$mode" = if-absent ]; then
                         printf '%s\n' '{"user":"keep"}' | cmp -s - "$config" \
@@ -1074,6 +1143,18 @@ test_install_fails_when_list_fails() {
     assert_contains "$out" "pi list" "must mention the failing list command"
 }
 
+test_pixg_live_model() {
+    [ "${PI_XAI_LIVE_CHECK:-0}" = 1 ] || return 0
+
+    # 実環境の pi に xai/grok-4.7 があることを確認する。未認証では xai 行が
+    # 出ないため、先に素の pi で /login xai から SuperGrok / X Premium の
+    # OAuth を済ませておくこと。
+    local output
+    output="$(pi --list-models xai)" || fail "pi --list-models xai failed"
+    printf '%s\n' "$output" | awk '$1 == "xai" && $2 == "grok-4.7" { found = 1 } END { exit !found }' \
+        || fail "xai/grok-4.7 is unavailable; run /login xai or update Pi"
+}
+
 test_readme_documents_the_mechanism() {
     local launcher
     grep -q 'pi-superagents' "$DEVCONTAINER_README" \
@@ -1082,7 +1163,7 @@ test_readme_documents_the_mechanism() {
         || fail "README must explain the bwrap bind"
     grep -q 'setup_pi_superagents.zsh' "$DEVCONTAINER_README" \
         || fail "README must document how to update tiers"
-    for launcher in pigo pigod pigou piccg piccd; do
+    for launcher in pigo pigod pigou piccg piccd piga pigs pigl pixg; do
         grep -q "$launcher" "$DEVCONTAINER_README" \
             || fail "README must list ${launcher}"
     done
@@ -1104,6 +1185,7 @@ test_launcher_files_are_executable
 test_launchers_wrap_pi_with_their_own_config
 test_launchers_preserve_parent_model_selection
 test_launchers_forward_user_arguments
+test_pixg_oauth_guidance
 test_commandcode_key_check_runs_before_launch
 test_launcher_missing_config_fails_closed
 test_pigou_missing_model_def_fails_with_guidance
@@ -1133,5 +1215,6 @@ test_install_fails_when_manifest_residue_remains
 test_install_fails_when_old_remains_after
 test_install_fails_when_new_missing_after
 test_install_fails_when_list_fails
+test_pixg_live_model
 test_readme_documents_the_mechanism
 printf 'OK test-pi-superagents (task5)\n'

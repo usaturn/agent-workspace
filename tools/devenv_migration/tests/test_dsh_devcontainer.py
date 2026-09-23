@@ -11,7 +11,7 @@
 - `initialize.bash` がホスト側の `~/.dsh` を作る
 - `install_beforehand.bash` が dsh と Command Code plugin を Issue 指定の版に固定し、
   初回だけ settings.yaml を配置する
-- 既存の pi / pigo / pigod / pigou / piccg / piccd の導線を壊さない
+- 既存の pi / pigo / pigod / pigou / piccg / piccd / piga / pigs / pigl / pixg の導線を壊さない
 
 `install_deepseek_harness()` は fake の npm / dsh を PATH に置いて挙動も検証する。
 """
@@ -222,7 +222,7 @@ def test_install_script_verifies_the_package_inventory_is_disabled() -> None:
 
 def test_install_script_keeps_the_existing_pi_workflow() -> None:
     text = _install_text()
-    for launcher in ("pigo", "pigod", "pigou", "piccg", "piccd"):
+    for launcher in ("pigo", "pigod", "pigou", "piccg", "piccd", "piga", "pigs", "pigl", "pixg"):
         assert f"install -m 0755 .devcontainer/{launcher}" in text
     assert "install_pi_extensions" in text
     assert "zsh scripts/setup_pi_superagents.zsh --if-absent" in text
