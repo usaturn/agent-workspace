@@ -11,11 +11,11 @@
    用語・CLI option・環境変数など他の対象は sphinx-semantic-markup.md の
    対象別の選択表にある role を1種類だけ選ぶ。
    記述の前に実ソース（公開 API 一覧・signature・docstring）・conf.py・依存制約・既存文書の正本定義を確認し、
-   sphinx_min_version 入力・宣言最低版・実行版・有効な拡張を別々に記録する。
+   有効な拡張を記録する。
    signature・型・default・例外・版番号は確認した値だけを書く。
    :type: / :rtype: / :raises: の値と signature の引数・戻り値の型注釈は py:class / py:exc の参照を生成するため、
-   組み込みの型・例外か対象 docs 内の定義、または有効な intersphinx inventory で
-   -n の参照が解決することを確認する。
+   autodoc が docstring から生成するこれらのフィールドも含めて、組み込みの型・例外か対象 docs 内の定義、
+   または有効な intersphinx inventory で -n の参照が解決することを確認する。
    解決できない確認済みの値はフィールドや signature の注釈に残さず、通常の説明文で literal として記す。
    長い Tutorial は既存ページの実在ラベルへ案内し、このページに複写しない。
    API が複数ある場合は「API」節の対象単位を複製し、ラベルを一意にする。
@@ -25,9 +25,9 @@
    - 既に正本定義がある: define-reference の範囲に正本への参照と必要な補足だけを書き、
      定義ブロックを新設しない。
      正本が semantic 定義なら :py:func: 等の domain role、明示ラベルの定義なら :ref: で参照する。
-   - autodoc が有効で対象を import でき、生成される signature の注釈がすべて解決する:
+   - autodoc が有効で対象を import でき、生成される signature の注釈と docstring の情報フィールドの参照がすべて解決する:
      autofunction 等を使い、短い人手の説明を添える。
-   - autodoc が無効、または生成される signature に解決できない注釈がある（正本もない）:
+   - autodoc が無効、または生成される signature の注釈か docstring の情報フィールドに解決できない参照がある（正本もない）:
      手書きの py directive で定義する。
      autodoc を新たに有効化しない。
    - Python domain の記法が使えない: 明示ラベル + 小見出し + literal signature + フィールド/表で同じ仕様を記す。

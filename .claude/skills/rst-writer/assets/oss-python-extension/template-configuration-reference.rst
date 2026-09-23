@@ -11,20 +11,21 @@
    用語・CLI option・環境変数など他の対象は sphinx-semantic-markup.md の
    対象別の選択表にある role を1種類だけ選ぶ。
    記述の前に conf.py・依存制約・実ソース（add_config_value / setup() / 登録コード）・呼び出し側の確かな入力・
-   既存文書の正本定義を確認し、
-   sphinx_min_version 入力・宣言最低版・実行版を別々に記録する。
+   既存文書の正本定義を確認する。
    型・default・版番号は確認した値だけを書く。
+   confval の :type: / :default: と fallback の :型: / :デフォルト: の値はインライン記法として解釈される。
+   値に * など記法の文字を含む場合は値全体をインラインリテラルにし、引用符で囲むだけで済ませない。
    設定値が複数ある場合は「設定値」節の対象単位（ラベル + 定義ブロック）を複製し、ラベルを一意にする。
    定義ブロックは対象ごとに次のいずれか1つだけを選び、同じ object を二重定義しない。
    - 既に正本定義がある: define-reference の範囲に正本への参照と必要な補足だけを書き、
      定義ブロックを新設しない。
      正本が semantic 定義なら :confval:、明示ラベルの定義なら :ref: で参照する。
-   - semantic（confval）: 宣言最低版が 7.4 以上で標準 confval が使える場合は :type: / :default: options を使う。
+   - semantic（confval）: 標準 confval では :type: / :default: options を使う。
      project が同名 object type を独自登録している場合は、その登録の option_spec を確認する。
      options を持たない登録では :type: / :default: を付けず、登録名の directive の本文をフィールド形式で書く。
      標準 confval または options を持つ独自登録では confval-fields の範囲を除き、
      options を持たない独自登録では :type: / :default: options を除いて同範囲のフィールドを本文に残す。
-   - fallback: 宣言最低版 7.4 未満、confval 相当の定義記法がどちらの経路でも使えない場合に採用する。
+   - fallback: confval 相当の定義記法がどちらの経路でも使えない場合に採用する。
      見出し + 明示ラベル + 型/default のフィールドで semantic と同じ情報を残し、参照は :ref: にする。
    版情報は対象の定義ブロック内の version-info 範囲に置き、versionchanged / deprecated も
    確認できた場合は同じ位置に追加する。

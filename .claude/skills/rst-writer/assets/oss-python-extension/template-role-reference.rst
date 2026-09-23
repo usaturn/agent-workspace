@@ -11,15 +11,14 @@
    用語・CLI option・環境変数など他の対象は sphinx-semantic-markup.md の
    対象別の選択表にある role を1種類だけ選ぶ。
    記述の前に実ソース（role 関数・add_role の登録）・conf.py・依存制約・呼び出し側の確かな入力・
-   既存文書の正本定義を確認し、
-   sphinx_min_version 入力・宣言最低版・実行版を別々に記録する。
+   既存文書の正本定義を確認する。
    構文・描画結果・版番号は確認した値だけを書く。
    role が複数ある場合は「仕様」節の対象単位を複製し、ラベルを一意にする。
    定義ブロックは対象ごとに次のいずれか1つだけを選び、同じ object を二重定義しない。
    - 既に正本定義がある: define-reference の範囲に正本への参照と必要な補足だけを書き、
      定義ブロックを新設しない。
      正本が semantic 定義なら :rst:role:、明示ラベルの定義なら :ref: で参照する。
-   - semantic: RST domain が対象版で有効な場合に .. rst:role:: を使う。
+   - semantic: RST domain が有効な場合に .. rst:role:: を使う。
    - fallback: RST domain が使えない場合は、明示ラベル + 小見出し + 構文の literal + 同じ本文構造に切り替える。
    記述用の RST domain 定義と、利用例として実際に role を実行することは別の判断である。
    利用例を live の role にできるのは、対象拡張が conf.py で有効化されていて描画結果を確認できる場合だけ。
