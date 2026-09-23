@@ -402,7 +402,7 @@ test_pixg_oauth_guidance() {
     esac
 
     # oauth 以外の xai credential（API key 等）も未設定として案内する。
-    printf '%s\n' '{"xai":{"type":"api","key":"dummy"}}' \
+    printf '%s\n' '{"xai":{"type":"api_key","key":"dummy"}}' \
         > "${home}/.pi/agent/auth.json"
     set +e
     out="$(run_launcher "$home" pixg 2>&1)"
