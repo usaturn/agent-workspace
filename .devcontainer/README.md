@@ -260,9 +260,8 @@ provider が `opencode-go` のモデルへ `x-opencode-session` と
 
 3 つとも ChatGPT Pro サブスクリプションの Codex OAuth 認証を使う。
 `OPENAI_API_KEY` は不要で、OpenAI API のキー課金用 provider には接続しない。
-初回だけ素の `pi` を起動して `/login` を実行し、
-`ChatGPT Plus/Pro (Codex)` を選んでログインする。OAuth 情報は
-`~/.pi/agent/auth.json` に保存される。`~/.pi` は Dev Container に bind mount
+初回だけ素の `pi` を起動して `/login openai-codex` を実行し、ログインする。
+OAuth 情報は `~/.pi/agent/auth.json` に保存される。`~/.pi` は Dev Container に bind mount
 されているため、リビルド後もログイン状態を保持する。認証は対話操作が必要で、
 `postCreateCommand` から自動ログインしない。未認証のままランチャーを起動した
 場合は、このログイン手順を表示して終了する。

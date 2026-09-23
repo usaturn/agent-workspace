@@ -27,7 +27,9 @@
 
 pi_openai_codex_require_oauth() {
     local agent_dir="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
-    if [[ "${agent_dir}" == "~/"* ]]; then
+    if [[ "${agent_dir}" == "~" ]]; then
+        agent_dir="${HOME}"
+    elif [[ "${agent_dir}" == "~/"* ]]; then
         agent_dir="${HOME}/${agent_dir#'~/'}"
     fi
     local auth_file="${agent_dir}/auth.json"
@@ -54,10 +56,7 @@ process.exit(credential?.type === "oauth" &&
     print -ru2 -- "  pi"
     print -ru2 -- ""
     print -ru2 -- "and execute:"
-    print -ru2 -- "  /login"
-    print -ru2 -- ""
-    print -ru2 -- "Then select:"
-    print -ru2 -- "  ChatGPT Plus/Pro (Codex)"
+    print -ru2 -- "  /login openai-codex"
     return 1
 }
 

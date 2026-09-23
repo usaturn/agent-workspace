@@ -72,6 +72,8 @@ test_launchers_accept_tilde_agent_dir() {
     mkdir -p "${home}/.pi/agent"
     printf '%s\n' '{"openai-codex":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999}}' \
         > "${home}/.pi/agent/auth.json"
+    printf '%s\n' '{"openai-codex":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999}}' \
+        > "${home}/auth.json"
     setup_for_home "$home"
 
     for launcher in piga pigs pigl; do
@@ -81,7 +83,7 @@ test_launchers_accept_tilde_agent_dir() {
             pigl) model=gpt-6-luna ;;
         esac
         expected="$(printf '%s\n' --provider openai-codex --model "$model" --thinking max --resume)"
-        for agent_dir in "${home}/.pi/agent" '~/.pi/agent'; do
+        for agent_dir in "${home}/.pi/agent" '~/.pi/agent' '~'; do
             output="$(env HOME="$home" PI_CODING_AGENT_DIR="$agent_dir" \
                 PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
                 zsh "${REPO_ROOT}/.devcontainer/${launcher}" --resume 2>&1)" \
@@ -104,10 +106,10 @@ test_missing_oauth_guides_login_without_requesting_api_key() {
         status=$?
         set -e
         assert_eq "$status" "1" "${launcher} must stop without OAuth"
-        printf '%s\n' "$output" | grep -Fq '/login' || fail "${launcher} must explain /login"
-        printf '%s\n' "$output" | grep -Fq 'ChatGPT Plus/Pro (Codex)' \
-            || fail "${launcher} must name the OAuth provider"
+        printf '%s\n' "$output" | grep -Fq '/login openai-codex' \
+            || fail "${launcher} must explain direct Codex OAuth login"
         case "$output" in
+            *'ChatGPT Plus/Pro (Codex)'*) fail "${launcher} must not name a nonexistent login choice" ;;
             *OPENAI_API_KEY*) fail "${launcher} must not request OPENAI_API_KEY" ;;
         esac
     done
