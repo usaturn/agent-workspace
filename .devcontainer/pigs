@@ -29,5 +29,5 @@ pi_openai_codex_require_oauth || exit 1
 pi_superagents_exec pigs \
     --provider openai-codex \
     --model gpt-6-sol \
-    --thinking max \
+    --thinking xhigh \
     "$@" || exit 1

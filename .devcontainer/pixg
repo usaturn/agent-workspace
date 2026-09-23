@@ -25,6 +25,8 @@ fi
 source "${PI_SUPERAGENTS_HELPER}"
 
 pi_xai_require_oauth || exit 1
+# cheap tier の子 Pi は Codex の Luna を使うため、親の起動前に両方を確認する。
+pi_openai_codex_require_oauth || exit 1
 
 #
 # xai は pi の built-in provider で、grok-4.7 も組み込みのモデルカタログに
