@@ -362,6 +362,9 @@ for extension in \
         fail "Failed to install the pi extension ${extension}."
     fi
 done
+if ! python3 scripts/setup_pi_tool_display.py; then
+    fail "Failed to disable the pi tool-display Bash override."
+fi
 
 step "Placing ~/.pi/agent/models.json"
 # models.json は bind mount した ~/.pi 側を正とし、無い場合のみ雛形を配置する。
