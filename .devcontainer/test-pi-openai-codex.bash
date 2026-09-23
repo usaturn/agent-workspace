@@ -18,28 +18,34 @@ setup_for_home() {
 }
 
 test_setup_places_independent_gpt6_tiers() {
-    local home="${TEST_ROOT}/setup" launcher model tier config
+    local home="${TEST_ROOT}/setup" launcher tier model thinking config row
+    local -a expected_tiers=(
+        "piga:cheap:gpt-6-luna:xhigh"
+        "piga:balanced:gpt-6-sol:xhigh"
+        "piga:max:gpt-6-astra:max"
+        "pigs:cheap:gpt-6-luna:xhigh"
+        "pigs:balanced:gpt-6-sol:xhigh"
+        "pigs:max:gpt-6-sol:max"
+        "pigl:cheap:gpt-6-luna:xhigh"
+        "pigl:balanced:gpt-6-sol:xhigh"
+        "pigl:max:gpt-6-sol:xhigh"
+    )
     mkdir -p "$home"
     setup_for_home "$home"
 
-    for launcher in piga pigs pigl; do
-        case "$launcher" in
-            piga) model=gpt-6-astra ;;
-            pigs) model=gpt-6-sol ;;
-            pigl) model=gpt-6-luna ;;
-        esac
+    for row in "${expected_tiers[@]}"; do
+        IFS=: read -r launcher tier model thinking <<< "$row"
         config="${home}/.pi/agent/extensions/subagent.d/${launcher}/config.json"
         [ -f "$config" ] || fail "setup did not place ${launcher} config"
-        for tier in cheap balanced max; do
-            python3 - "$config" "$tier" "openai-codex/${model}" <<'PY' || fail "${launcher}.${tier} must use ${model} at max thinking"
+        python3 - "$config" "$tier" "openai-codex/${model}" "$thinking" <<'PY' \
+            || fail "${launcher}.${tier} must use ${model} at ${thinking} thinking"
 import json
 import sys
 
 with open(sys.argv[1], encoding="utf-8") as source:
     tier = json.load(source)["superagents"]["modelTiers"][sys.argv[2]]
-assert tier == {"model": sys.argv[3], "thinking": "max"}
+assert tier == {"model": sys.argv[3], "thinking": sys.argv[4]}
 PY
-        done
     done
 }
 
@@ -60,7 +66,7 @@ test_launchers_select_models_and_forward_arguments() {
         output="$(env HOME="$home" PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
             zsh "${REPO_ROOT}/.devcontainer/${launcher}" --resume)"
         args="$(printf '%s\n' "$output" | awk 'seen { print } $0 == "pi" { seen = 1 }')"
-        expected="$(printf '%s\n' --provider openai-codex --model "$model" --thinking max --resume)"
+        expected="$(printf '%s\n' --provider openai-codex --model "$model" --thinking xhigh --resume)"
         assert_eq "$args" "$expected" "${launcher} Pi arguments"
         printf '%s\n' "$output" | grep -Fxq "${home}/.pi/agent/extensions/subagent.d/${launcher}" \
             || fail "${launcher} must use its own tier config"
@@ -82,7 +88,7 @@ test_launchers_accept_tilde_agent_dir() {
             pigs) model=gpt-6-sol ;;
             pigl) model=gpt-6-luna ;;
         esac
-        expected="$(printf '%s\n' --provider openai-codex --model "$model" --thinking max --resume)"
+        expected="$(printf '%s\n' --provider openai-codex --model "$model" --thinking xhigh --resume)"
         for agent_dir in "${home}/.pi/agent" '~/.pi/agent' '~'; do
             output="$(env HOME="$home" PI_CODING_AGENT_DIR="$agent_dir" \
                 PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \

@@ -295,9 +295,10 @@ pi --list-models gpt-6-luna
 
 モデル行が無い場合は Pi を更新する。`pi --list-models` は利用可能なモデルを
 表示するため、未認証時には Pi がモデル定義を持っていても `openai-codex` 行は
-表示されない。3 ランチャーは `--thinking max` で起動し、子 Pi の
-`cheap` / `balanced` / `max` tier もそれぞれ同じ GPT-6 モデルを使う。
-ログイン済みの環境では、次のテストでも Pi の版と 3 モデルを検証できる。
+表示されない。3 ランチャーは `--thinking xhigh` で起動する。子 Pi の
+`cheap` / `balanced` / `max` tier はランチャーごとに GPT-6 Luna / Sol / Astra
+を割り当てる（下表を参照）。ログイン済みの環境では、次のテストでも Pi の版と
+3 モデルを検証できる。
 
 ```bash
 PI_CODEX_LIVE_CHECK=1 bash .devcontainer/test-pi-openai-codex.bash
@@ -329,9 +330,9 @@ pi --list-models xai
 表示するため、未認証時には Pi がモデル定義を持っていても `xai` 行は
 表示されない。`pixg` は `--thinking xhigh` で起動する。Grok 4.7 の
 thinking level は `low` / `medium` / `high` / `xhigh` で、`xhigh` が実際の
-最大値である。子 Pi の `cheap` / `balanced` / `max` tier もすべて
-`xai/grok-4.7` の `xhigh` に固定しており、tier による他モデルへの
-フォールバックはない。
+最大値である。子 Pi の `cheap` / `balanced` / `max` tier はすべて
+`xai/grok-4.7` を使い、thinking は `cheap` / `max` が `xhigh`、
+`balanced` が `high` である。他プロバイダのモデルへのフォールバックはない。
 
 ### pi-distill の分離（Main / Distillation）
 
@@ -453,12 +454,14 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 | `pigou` | `opencode-go/union-alpha` | `opencode-go/union-alpha` | `opencode-go/union-alpha` |
 | `piccg` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/deepseek/deepseek-v4.1-flash` |
 | `piccd` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/deepseek/deepseek-v4.1-flash` | `commandcode/deepseek/deepseek-v4.1-flash` |
-| `piga` | `openai-codex/gpt-6-astra` | `openai-codex/gpt-6-astra` | `openai-codex/gpt-6-astra` |
-| `pigs` | `openai-codex/gpt-6-sol` | `openai-codex/gpt-6-sol` | `openai-codex/gpt-6-sol` |
-| `pigl` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6-luna` |
+| `piga` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6-sol` | `openai-codex/gpt-6-astra` |
+| `pigs` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6-sol` | `openai-codex/gpt-6-sol` |
+| `pigl` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6-sol` | `openai-codex/gpt-6-sol` |
 | `pixg` | `xai/grok-4.7` | `xai/grok-4.7` | `xai/grok-4.7` |
 
-`pixg` の tier は thinking も `xhigh` 固定である（他ランチャーは `max`）。
+`piga` / `pigs` の子 Pi は `cheap` / `balanced` が `xhigh`、`max` が `max`、
+`pigl` の子 Pi は全 tier が `xhigh`。`pixg` の子 Pi は `cheap` / `max` が
+`xhigh`、`balanced` が `high`。
 tier を変更するときは、リポジトリの `.devcontainer/pi-superagents/<launcher>.json` を編集してから次を実行する。`install_beforehand.bash` は既存の設定を保持するため、rebuild だけでは反映されない。
 
 ```bash

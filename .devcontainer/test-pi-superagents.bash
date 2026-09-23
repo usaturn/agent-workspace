@@ -199,29 +199,29 @@ print(data["superagents"]["modelTiers"][sys.argv[2]]["thinking"])
 }
 
 test_tier_tables() {
-    local launcher tier expected
-    # Issue #272 の表。launcher:cheap:balanced:max:thinking
+    local launcher cheap balanced max cheap_thinking balanced_thinking max_thinking
+    # launcher:cheap model:balanced model:max model:cheap thinking:balanced thinking:max thinking
     local -a rows=(
-        "pigo:opencode-go/muse-spark-1.3-contributor:opencode-go/muse-spark-1.3-contributor:opencode-go/deepseek-v4.1-flash:max"
-        "pigod:opencode-go/muse-spark-1.3-contributor:opencode-go/deepseek-v4.1-flash:opencode-go/deepseek-v4.1-flash:max"
-        "pigou:opencode-go/union-alpha:opencode-go/union-alpha:opencode-go/union-alpha:max"
-        "piccg:commandcode/meta/muse-spark-1.3-contributor:commandcode/meta/muse-spark-1.3-contributor:commandcode/deepseek/deepseek-v4.1-flash:max"
-        "piccd:commandcode/meta/muse-spark-1.3-contributor:commandcode/deepseek/deepseek-v4.1-flash:commandcode/deepseek/deepseek-v4.1-flash:max"
-        "piga:openai-codex/gpt-6-astra:openai-codex/gpt-6-astra:openai-codex/gpt-6-astra:max"
-        "pigs:openai-codex/gpt-6-sol:openai-codex/gpt-6-sol:openai-codex/gpt-6-sol:max"
-        "pigl:openai-codex/gpt-6-luna:openai-codex/gpt-6-luna:openai-codex/gpt-6-luna:max"
-        "pixg:xai/grok-4.7:xai/grok-4.7:xai/grok-4.7:xhigh"
+        "pigo:opencode-go/muse-spark-1.3-contributor:opencode-go/muse-spark-1.3-contributor:opencode-go/deepseek-v4.1-flash:max:max:max"
+        "pigod:opencode-go/muse-spark-1.3-contributor:opencode-go/deepseek-v4.1-flash:opencode-go/deepseek-v4.1-flash:max:max:max"
+        "pigou:opencode-go/union-alpha:opencode-go/union-alpha:opencode-go/union-alpha:max:max:max"
+        "piccg:commandcode/meta/muse-spark-1.3-contributor:commandcode/meta/muse-spark-1.3-contributor:commandcode/deepseek/deepseek-v4.1-flash:max:max:max"
+        "piccd:commandcode/meta/muse-spark-1.3-contributor:commandcode/deepseek/deepseek-v4.1-flash:commandcode/deepseek/deepseek-v4.1-flash:max:max:max"
+        "piga:openai-codex/gpt-6-luna:openai-codex/gpt-6-sol:openai-codex/gpt-6-astra:xhigh:xhigh:max"
+        "pigs:openai-codex/gpt-6-luna:openai-codex/gpt-6-sol:openai-codex/gpt-6-sol:xhigh:xhigh:max"
+        "pigl:openai-codex/gpt-6-luna:openai-codex/gpt-6-sol:openai-codex/gpt-6-sol:xhigh:xhigh:xhigh"
+        "pixg:xai/grok-4.7:xai/grok-4.7:xai/grok-4.7:xhigh:high:xhigh"
     )
     local row
     for row in "${rows[@]}"; do
-        IFS=: read -r launcher cheap balanced max thinking <<< "$row"
+        IFS=: read -r launcher cheap balanced max cheap_thinking balanced_thinking max_thinking <<< "$row"
         [ -f "${CONFIG_DIR}/${launcher}.json" ] || fail "${launcher}.json missing"
         assert_eq "$(tier_model "$launcher" cheap)" "$cheap" "${launcher} cheap"
         assert_eq "$(tier_model "$launcher" balanced)" "$balanced" "${launcher} balanced"
         assert_eq "$(tier_model "$launcher" max)" "$max" "${launcher} max"
-        for tier in cheap balanced max; do
-            assert_eq "$(tier_thinking "$launcher" "$tier")" "$thinking" "${launcher} ${tier} thinking"
-        done
+        assert_eq "$(tier_thinking "$launcher" cheap)" "$cheap_thinking" "${launcher} cheap thinking"
+        assert_eq "$(tier_thinking "$launcher" balanced)" "$balanced_thinking" "${launcher} balanced thinking"
+        assert_eq "$(tier_thinking "$launcher" max)" "$max_thinking" "${launcher} max thinking"
     done
 }
 
