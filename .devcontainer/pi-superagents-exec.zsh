@@ -25,6 +25,41 @@
 # 1 行 1 要素で出力する。テスト用。
 #
 
+pi_openai_codex_require_oauth() {
+    local agent_dir="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
+    if [[ "${agent_dir}" == "~" ]]; then
+        agent_dir="${HOME}"
+    elif [[ "${agent_dir}" == "~/"* ]]; then
+        agent_dir="${HOME}/${agent_dir#'~/'}"
+    fi
+    local auth_file="${agent_dir}/auth.json"
+
+    if [[ -f "${auth_file}" ]] && node -e '
+const fs = require("node:fs");
+let credential;
+try {
+    credential = JSON.parse(fs.readFileSync(process.argv[1], "utf8"))["openai-codex"];
+} catch {
+    process.exit(1);
+}
+process.exit(credential?.type === "oauth" &&
+    typeof credential.access === "string" && credential.access.length > 0 &&
+    typeof credential.refresh === "string" && credential.refresh.length > 0 &&
+    typeof credential.expires === "number" ? 0 : 1);
+' "${auth_file}" >/dev/null 2>&1; then
+        return 0
+    fi
+
+    print -ru2 -- "OpenAI Codex OAuth authentication is not configured."
+    print -ru2 -- ""
+    print -ru2 -- "Run:"
+    print -ru2 -- "  pi"
+    print -ru2 -- ""
+    print -ru2 -- "and execute:"
+    print -ru2 -- "  /login openai-codex"
+    return 1
+}
+
 pi_superagents_exec() {
     local launcher="$1"
     shift
