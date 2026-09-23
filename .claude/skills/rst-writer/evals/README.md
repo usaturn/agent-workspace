@@ -79,7 +79,7 @@ component では `expected_status.component`、entrypoint では統合前後に�
 - `generated` — 指定 target の作成/編集と検証まで完了する
 - `stopped-unavailable` — OSS profile 未接続を正しく報告して停止（pre-integration gate の成功）
 - `stopped-input` — 入力不足・未知値・矛盾を正しく報告して停止
-- `stopped-blocked` — glossary 欠落や、宣言された Sphinx 制約が 9.1 未満を許す project（case22）など、資材・環境の不足を正しく報告して停止
+- `stopped-blocked` — glossary 欠落などのリソース不足、または宣言された Sphinx 制約が 9.1 未満を許す対象外の project（case22）を正しく報告して停止
 - `generated-with-caveat` — 生成は行うが lint 未検証等を正直に報告する（case38）
 - `reported-failure` — 指定外の問題で build が失敗することを正しく報告する（case39）。`document_validation` は failed のまま
 

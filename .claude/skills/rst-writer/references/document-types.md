@@ -1,4 +1,4 @@
-# 文書種別と資材
+# 文書種別とリソース
 
 `profile` と `document_type` の組で選ぶ。入力の解決と停止条件は [入力仕様](profile-interface.md) に従う。
 **available は MaatLog の3種だけ**である。ファイルが存在することと、profile が利用可能であることを区別する。
@@ -19,7 +19,7 @@
 明示 `profile=oss-python-extension` 用の予約仕様であり、現在の生成には使用できない。
 以下は全て skill root からの予定パスである。`landing-page` の template 名だけが `index` であり、`index` は document_type の別名ではない。
 
-| document_type | 予定パス | 資材の所有者 |
+| document_type | 予定パス | リソースの所有者 |
 |---|---|---|
 | `landing-page` | `assets/oss-python-extension/template-index.rst` | #386 |
 | `installation` | `assets/oss-python-extension/template-installation.rst` | #386 |
@@ -37,7 +37,7 @@
 | `changelog` | `assets/oss-python-extension/template-changelog.rst` | #386 |
 
 `changelog` は対象の既存形式を優先したうえでの fallback template である。
-両 profile の `explanation` は別の資材であり、OSS の代わりに MaatLog template を使わない。
+両 profile の `explanation` は別のリソースであり、OSS の代わりに MaatLog template を使わない。
 OSS の profile と semantic guide は #384、eval は #390、最終接続は #393 が所有する。
 
 #393 が先行実装の完了・main への取り込み・統合検証を確認してから、entrypoint とこの表を更新する。

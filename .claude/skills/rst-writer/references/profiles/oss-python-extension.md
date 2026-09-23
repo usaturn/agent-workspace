@@ -3,7 +3,7 @@
 `profile=oss-python-extension` に適用する執筆・環境確認・検証方針である。
 この文書は **#393 の統合で entrypoint が接続されたあとに使う**。統合前に直接この文書を使う評価・作業では、呼び出し仕様の停止条件ではなく本書の手順を適用する。
 
-RST 構造・ラベル・4段階 lint は [共通 guide](../rst-core-style-guide.md)、6つの入力と停止条件は [入力仕様](../profile-interface.md)、document_type と資材の対応は [文書種別表](../document-types.md) を正本とする。
+RST 構造・ラベル・4段階 lint は [共通 guide](../rst-core-style-guide.md)、6つの入力と停止条件は [入力仕様](../profile-interface.md)、document_type とリソースの対応は [文書種別表](../document-types.md) を正本とする。
 role・directive の選択条件と fallback は [Sphinx semantic markup](../sphinx-semantic-markup.md) を読む。
 
 ## 入力と対象 project

@@ -14,11 +14,11 @@ description: Use when creating or editing a single reStructuredText (.rst) docum
 `profile` / `document_type` / `target_path` / `language`、任意の `audience` / `package_name` を受け取る。
 自然言語依頼も同じ仕様で整理し、明示値を推論・既定値より優先する。
 
-入力仕様の順に、明示値の整合、必要情報、profile の利用可能性、root と変更対象、必要資材を確認する。
+入力仕様の順に、明示値の整合、必要情報、profile の利用可能性、root と変更対象、必要なリソースを確認する。
 省略時の `profile` は `maatlog`。空値や未知値を省略扱いしない。
-不足・不整合・未接続・資材欠落では、具体的な問題と必要な次の入力を返し、文書生成・用語集更新・lint を行わない。
+不足・不整合・未接続・リソースの欠落では、具体的な問題と必要な次の入力を返し、文書生成・用語集更新・lint を行わない。
 
-## 利用可能な資材を読む
+## 利用可能なリソースを読む
 
 MaatLog の確認を通った場合だけ、以下を読む。
 
