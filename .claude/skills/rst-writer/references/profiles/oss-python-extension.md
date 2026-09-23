@@ -27,7 +27,7 @@ role・directive の選択条件と fallback は [Sphinx semantic markup](../sph
 1. 対象 checkout・`target_path` の実体パス・編集対象を確定する。
 2. `conf.py`（`docs/conf.py` 固定とは限らない。既存 build の `-c` や別 source dir も確認）→ `pyproject.toml` → `tox.ini` → `noxfile.py` → root `Makefile` → `docs/Makefile` → `requirements*.txt` と対応 lock。
 3. `needs_sphinx`、依存に含まれる Sphinx 制約、docs 用環境、実際に動く Sphinx version、有効な `extensions` と既存のローカル登録を確認する。設定ファイル上の記述と実環境の確認を区別し、dynamic config を推測で補わない。
-   宣言された Sphinx 制約が 9.1 未満を許す場合（下限が 9.1 未満、または下限がなく実行版が 9.1 未満）は対象外として停止し、書き込み・lint・build をせずに報告する。`needs_sphinx` や依存を書き換えない。下限の宣言がなく実行版が 9.1 以上なら進める。
+   `needs_sphinx`・依存の Sphinx 制約のいずれか1つでも下限が 9.1 未満の場合、または実行中の Sphinx が 9.1 未満の場合は、対象外として停止し、書き込み・lint・build をせずに報告する。`needs_sphinx` や依存を書き換えない。下限の宣言がなく実行版が 9.1 以上なら進める。
 4. 既存文書の文体・ラベル慣習・glossary の有無と項目・changelog 形式・図表拡張の有無を読む。
 
 ## 内部で確定するパス

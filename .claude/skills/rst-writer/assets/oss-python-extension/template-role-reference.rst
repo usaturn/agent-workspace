@@ -19,7 +19,7 @@
      定義ブロックを新設しない。
      正本が semantic 定義なら :rst:role:、明示ラベルの定義なら :ref: で参照する。
    - semantic: RST domain が有効な場合に .. rst:role:: を使う。
-   - fallback: RST domain が使えない場合は、明示ラベル + 小見出し + 構文の literal + 同じ本文構造に切り替える。
+   - fallback: RST domain 自体が使えない場合は、明示ラベル + 小見出し + 構文の literal + 同じ本文構造に切り替える。
    記述用の RST domain 定義と、利用例として実際に role を実行することは別の判断である。
    利用例を live の role にできるのは、対象拡張が conf.py で有効化されていて描画結果を確認できる場合だけ。
    未有効なら code-block:: rst の記述例と、ソースで裏付けた描画結果の説明にする。
