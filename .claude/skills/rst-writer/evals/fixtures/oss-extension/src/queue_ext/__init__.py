@@ -5,20 +5,13 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import Any, ClassVar
 
 from docutils import nodes
 from docutils.parsers.rst import Directive, directives
 from docutils.parsers.rst.states import Inliner
 from sphinx.application import Sphinx
-
-if TYPE_CHECKING:
-    from sphinx.util.typing import ExtensionMetadata
-else:
-    try:
-        from sphinx.util.typing import ExtensionMetadata
-    except ImportError:  # Sphinx < 7.4
-        ExtensionMetadata = dict[str, Any]
+from sphinx.util.typing import ExtensionMetadata
 
 __version__ = "0.2.0"
 

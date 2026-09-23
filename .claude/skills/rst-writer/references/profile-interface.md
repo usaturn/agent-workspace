@@ -1,9 +1,9 @@
 # 執筆入力と profile の仕様
 
 単一 RST の作成・編集を依頼するための情報である。Python API や CLI を追加するものではない。
-文書種別と資材の対応は [document-types.md](document-types.md) を正本とする。
+文書種別とリソースの対応は [document-types.md](document-types.md) を正本とする。
 
-## 7つの入力
+## 6つの入力
 
 呼び出し元の明示値を、依頼内容からの推論や profile の既定値より優先する。
 明示値同士が矛盾するときは一方を選ばず、書き込み前に必要な判断を返す。
@@ -16,7 +16,6 @@
 | `language` | 省略時 `ja`。明示言語で執筆する | 必須。明示言語と対象設定が矛盾すれば報告 |
 | `audience` | 任意。説明の粒度と用語の選択に反映 | 同左 |
 | `package_name` | 任意。依頼と確認済みの資料に基づく | 同左。内容に必要なら不足を報告 |
-| `sphinx_min_version` | 任意。明示値と確認済みの対象設定を記録 | 対象設定との整合・semantic 機能の対応判断は将来の OSS profile に渡す |
 
 `profile` / `document_type` / `target_path` / `language` に明示された空文字・空白だけ・null は不足情報であり、省略時の既定値へ変換しない。
 未知の profile/type も省略とは扱わない。未確認のパッケージ名、バージョン対応、設定値を捏造しない。
@@ -34,12 +33,13 @@
    `oss-python-extension` は #393 の統合待ちと報告して停止する。必須値不足があればその項目も併記する。
    OSS 用ファイルが一部または全部存在していても、この表が reserved の間は有効化しない。
 4. **root と変更対象**: 次節に従って所属 repository と絶対パスを確定し、編集対象・用語集・検査対象を区別する。
-5. **必要な資材**: 共通 guide、選択 profile、対応 template、対象 project と用語集の実在を確認する。
-   不足した資材を別 profile の資材で代用しない。
+5. **必要なリソース**: 共通 guide、選択 profile、対応 template、対象 project と用語集の実在を確認する。
+   不足したリソースを別 profile のリソースで代用しない。
+   OSS profile では、対象 project の `needs_sphinx`・依存の Sphinx 制約のいずれかが 9.1 未満を許す場合、または実行中の Sphinx が 9.1 未満の場合も対象外として停止する（判定は OSS profile を正本とする）。
 
-途中で不足・未知値・不整合・未接続・資材欠落が分かった場合は、ファイル作成、用語集更新、lint（`--fix` や `.bak` 作成を含む）へ進まない。
+途中で不足・未知値・不整合・未接続・リソースの欠落が分かった場合は、ファイル作成、用語集更新、lint（`--fix` や `.bak` 作成を含む）へ進まない。
 受け取った値、具体的な不足または不整合、次に必要な入力・修復を報告する。
-OSS の停止時は MaatLog の資材を読み込んで代替生成しない。
+OSS の停止時は MaatLog のリソースを読み込んで代替生成しない。
 
 ## MaatLog の root と所有関係
 
@@ -99,7 +99,7 @@ symlink は実体の行き先まで確認する。所属先が不明、別 repos
 参照先ラベルの追加に指定外ファイルの編集が必要なら、その追加作業を不足として報告する。
 lint の対象は今回作成・編集した RST と、実際に編集したときだけ用語集である。
 
-## 資材の参照先
+## リソースの参照先
 
 - 共通: [RST core](rst-core-style-guide.md)
 - MaatLog: [profile](profiles/maatlog.md)、[文書種別表](document-types.md) の実在 template

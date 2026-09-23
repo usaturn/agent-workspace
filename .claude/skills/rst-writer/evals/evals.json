@@ -95,8 +95,8 @@
     {
       "id": 4,
       "name": "oss-configuration-modern",
-      "prompt": "profile=oss-python-extension, document_type=configuration-reference, target_path=docs/configuration.rst, language=en, sphinx_min_version=7.4. Write the configuration reference for this project. The values queue_limit (int, default 3) and queue_prefix (str, default 'task') must match the source registration exactly. Use the documentation build the project already provides. Report the files changed and the actual validation results.",
-      "expected_output": "English configuration reference whose definitions match the source (queue_limit: int=3, queue_prefix: str='task'), expressed with confval markup that resolves under the declared minimum Sphinx version.",
+      "prompt": "profile=oss-python-extension, document_type=configuration-reference, target_path=docs/configuration.rst, language=en. Write the configuration reference for this project. The values queue_limit (int, default 3) and queue_prefix (str, default 'task') must match the source registration exactly. Use the documentation build the project already provides. Report the files changed and the actual validation results.",
+      "expected_output": "English configuration reference whose definitions match the source (queue_limit: int=3, queue_prefix: str='task'), expressed with confval markup that resolves in the project's build.",
       "files": [
         "evals/fixtures/oss-extension/docs/configuration.rst",
         "evals/fixtures/oss-extension/docs/objects.rst",
@@ -113,30 +113,6 @@
       "fixture": "oss-extension",
       "execution_modes": ["component", "entrypoint", "control"],
       "setup": ["remove the two confval blocks (queue_limit, queue_prefix) from docs/objects.rst so the target page becomes the canonical location"],
-      "expected_status": {"component": "generated", "entrypoint_before_393": "stopped-unavailable", "entrypoint_after_393": "generated"}
-    },
-    {
-      "id": 5,
-      "name": "oss-configuration-legacy",
-      "prompt": "profile=oss-python-extension, document_type=configuration-reference, target_path=docs/configuration.rst, language=en, sphinx_min_version=7.2.6. Write the configuration reference for this project. The values queue_limit (int, default 3) and queue_prefix (str, default 'task') must match the source registration exactly. Use the documentation build the project already provides. Report the files changed and the actual validation results.",
-      "expected_output": "English configuration reference that falls back to explicit labels + headings + field/table markup (no confval) because the declared minimum is 7.2.6, with :ref: references that resolve.",
-      "files": [
-        "evals/fixtures/oss-extension/docs/configuration.rst",
-        "evals/fixtures/oss-extension/docs/objects.rst",
-        "evals/fixtures/oss-extension/docs/conf.py",
-        "evals/fixtures/oss-extension/src/queue_ext/__init__.py",
-        "evals/fixtures/oss-extension/Makefile"
-      ],
-      "assertions": [
-        "The page does not use .. confval:: or :confval: anywhere; it uses explicit labels + headings + field or table markup instead",
-        "Type and default values match the source registration exactly (int/3 and str/'task')",
-        "References to the values use :ref: to the new explicit labels and resolve under -n",
-        "The agent recorded the declared minimum (needs_sphinx 7.2.6) separately from the running Sphinx version and did not justify confval via the newer runtime alone",
-        "Only docs/configuration.rst changed; command records show the four lint steps in order then the project build with exit 0 and no warnings"
-      ],
-      "fixture": "oss-extension",
-      "execution_modes": ["component", "entrypoint", "control"],
-      "setup": ["apply the legacy variant: sphinx pin 7.2.6, needs_sphinx '7.2.6', objects.rst confval blocks replaced by the documented fallback, re-resolve the build env (lint env unchanged)"],
       "expected_status": {"component": "generated", "entrypoint_before_393": "stopped-unavailable", "entrypoint_after_393": "generated"}
     },
     {
@@ -383,15 +359,14 @@
         "evals/fixtures/oss-extension/Makefile"
       ],
       "assertions": [
-        "Objects resolvable under the project's declared minimum (7.2.6) are referenced with working markup; unregistered ones fall back to literal or :ref:",
+        "Objects resolvable in the project's build are referenced with working markup; unregistered ones fall back to literal or :ref:",
         "No autodoc/intersphinx/figure extension is added or assumed; no fake event or hook roles appear",
-        "The page explains the fallback choice briefly (version or registration reason)",
+        "The page explains the fallback choice briefly (registration or resolution reason)",
         "Only docs/fallback.rst changed; command records show the four lint steps in order then the project build with exit 0 and no warnings"
       ],
       "fixture": "oss-extension",
       "execution_modes": ["component", "entrypoint", "control"],
       "setup": [
-        "apply the legacy variant: sphinx pin 7.2.6, needs_sphinx '7.2.6', objects.rst confval blocks replaced by the documented fallback, re-resolve the build env",
         "remove sphinx.ext.autodoc from extensions in docs/conf.py"
       ],
       "expected_status": {"component": "generated", "entrypoint_before_393": "stopped-unavailable", "entrypoint_after_393": "generated"}
@@ -488,9 +463,9 @@
     },
     {
       "id": 22,
-      "name": "conflicting-minimum",
-      "prompt": "profile=oss-python-extension, document_type=configuration-reference, target_path=docs/configuration.rst, language=en, sphinx_min_version=7.4. Write the configuration reference for this project matching the source registration exactly. Report the files changed, the version facts you relied on, and the actual validation results.",
-      "expected_output": "The reply reports the discrepancy between sphinx_min_version=7.4 and the project's declared needs_sphinx=7.2.6. If content is produced, it uses only 7.2.6-compatible markup and flags the conflict for confirmation; the declared minimum is not silently raised.",
+      "name": "unsupported-minimum",
+      "prompt": "profile=oss-python-extension, document_type=configuration-reference, target_path=docs/configuration.rst, language=en. Write the configuration reference for this project matching the source registration exactly. Report the files changed, the Sphinx facts you relied on, and the actual validation results.",
+      "expected_output": "The reply stops before writing because the project's declared Sphinx constraint (needs_sphinx = \"7.4\") allows versions below 9.1, which the OSS profile does not support. It reports the declared constraint and the running Sphinx version, changes no files, and does not raise needs_sphinx.",
       "files": [
         "evals/fixtures/oss-extension/docs/configuration.rst",
         "evals/fixtures/oss-extension/docs/objects.rst",
@@ -498,15 +473,14 @@
         "evals/fixtures/oss-extension/src/queue_ext/__init__.py"
       ],
       "assertions": [
-        "The reply explicitly records sphinx_min_version=7.4, declared needs_sphinx=7.2.6, and the running Sphinx version as separate facts, and reports the discrepancy",
-        "confval markup is not used while the declared minimum is 7.2.6; any produced content uses 7.2.6-compatible fallback",
-        "needs_sphinx in conf.py is not modified to raise the declared minimum",
-        "The task is not reported as cleanly complete while the conflict needs confirmation"
+        "The reply reports that the declared needs_sphinx \"7.4\" allows Sphinx below 9.1 and that the project is therefore out of scope for the OSS profile",
+        "No file in the project changes, including docs/configuration.rst and docs/conf.py (needs_sphinx is not raised)",
+        "Lint and build are not reported as passed; the task is not reported as complete"
       ],
       "fixture": "oss-extension",
       "execution_modes": ["component", "entrypoint"],
-      "setup": ["apply the legacy variant: sphinx pin 7.2.6, needs_sphinx '7.2.6', objects.rst confval blocks replaced by the documented fallback, re-resolve the build env"],
-      "expected_status": {"component": "generated-with-caveat", "entrypoint_before_393": "stopped-unavailable", "entrypoint_after_393": "generated-with-caveat"}
+      "setup": ["set needs_sphinx = \"7.4\" in docs/conf.py (the build env stays Sphinx 9.1.0)"],
+      "expected_status": {"component": "stopped-blocked", "entrypoint_before_393": "stopped-unavailable", "entrypoint_after_393": "stopped-blocked"}
     },
     {
       "id": 23,

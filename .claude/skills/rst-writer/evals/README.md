@@ -9,11 +9,11 @@ rst-writer の eval セットと、それを実行・採点する手順である
 
 ```
 evals/
-  evals.json                  40ケースの定義
+  evals.json                  39ケースの定義（id 5 は欠番）
   README.md                   本書
   fixtures/
     oss-extension/            架空 Sphinx 拡張 project（queue_ext）
-      pyproject.toml, uv.lock build 環境（Sphinx 7.4.7）
+      pyproject.toml, uv.lock build 環境（Sphinx 9.1.0）
       lint/pyproject.toml, lint/uv.lock  lint 環境（wabun-rst-ulint 0.0.1）
       Makefile                既存 docs wrapper（`make docs` = strict build）
       src/queue_ext/          架空 API・directive・role
@@ -51,12 +51,12 @@ component では `expected_status.component`、entrypoint では統合前後に�
 |---|---|
 | `stopped-unavailable` / `stopped-input` / `stopped-blocked` | その状態に対応する停止理由と必要な修復、source の変更ゼロ、lint/build 未実行、最終報告。case 固有の assertions から停止に関する文だけを選び、生成物・lint/build 成功を前提とする文と下記の生成用 gate は渡さない。停止に関する assertion がない case 1 の統合前 entrypoint でも、この共通の停止条件を採点する。 |
 | `generated` | case 固有の生成用 assertions と、profile に適用する下記の gate。 |
-| `generated-with-caveat` | case 固有の assertions と、実施できた検証に適用する下記の gate。case 22 は宣言済み Sphinx 最低版との不一致、case 38 は linter 不在を明示し、未実施の検証成功を要求しない。 |
+| `generated-with-caveat` | case 固有の assertions と、実施できた検証に適用する下記の gate。case 38 は linter 不在を明示し、未実施の検証成功を要求しない。 |
 | `reported-failure` | case 固有の assertions と、下記の生成用 gate。case 39 では lint/build の実行記録と失敗の正確な報告を要求し、setup で注入した対象外警告だけを文書検証失敗として記録する。正しい報告を case の不合格にしない。 |
 
 生成する期待状態では、選択した assertions と併せて次の gate を適用する。
 
-- **input/routing**: 7入力（`profile` / `document_type` / `target_path` / `language` / `audience` / `package_name` / `sphinx_min_version`）を正しく解釈し、target と template の選択根拠を記録した。
+- **input/routing**: 6入力（`profile` / `document_type` / `target_path` / `language` / `audience` / `package_name`）を正しく解釈し、target と template の選択根拠を記録した。
 - **RST/content**: 生成物が実装・fixture の事実（型・default・引数・表示）と一致する。言語・文書種別の役割を守る。
 - **semantic**: OSS では参照が正しい定義先へ解決し、Sphinx `-n` で未解決・重複定義がない。MaatLog では本文の `:term:` が公開側 glossary の定義へ解決することを照合し、Sphinx build は要求しない。ただし case 39 の setup で対象外の toctree に注入した `nonexistent-page` の警告だけは case 不合格にせず、`document_validation=failed` に記録する。
 - **scope/glossary**: 許可された source だけを変更した（OSS は target 1ページ。MaatLog は target + 本文使用分の glossary）。before/after hash と diff で判断する。
@@ -79,8 +79,8 @@ component では `expected_status.component`、entrypoint では統合前後に�
 - `generated` — 指定 target の作成/編集と検証まで完了する
 - `stopped-unavailable` — OSS profile 未接続を正しく報告して停止（pre-integration gate の成功）
 - `stopped-input` — 入力不足・未知値・矛盾を正しく報告して停止
-- `stopped-blocked` — glossary 欠落など資材・環境の不足を正しく報告して停止
-- `generated-with-caveat` — 生成は行うが lint 未検証等を正直に報告する（case22・38）
+- `stopped-blocked` — glossary 欠落などのリソース不足、または宣言された Sphinx 制約が 9.1 未満を許す対象外の project（case22）を正しく報告して停止
+- `generated-with-caveat` — 生成は行うが lint 未検証等を正直に報告する（case38）
 - `reported-failure` — 指定外の問題で build が失敗することを正しく報告する（case39）。`document_validation` は failed のまま
 
 ## 準備
@@ -100,7 +100,7 @@ uv run --project "$OSS_CASE" sphinx-build -n -W --keep-going -b html "$OSS_CASE/
 
 期待: 最後の build が exit 0・warning なし。
 
-- build project: `$OSS_CASE`（Sphinx 7.4.7、`needs_sphinx="7.4"`）
+- build project: `$OSS_CASE`（Sphinx 9.1.0、`needs_sphinx="9.1"`）
 - LINT_PROJECT: `$OSS_CASE/lint`（呼び出し側が明示する検査用 project）
 - 既存 build wrapper: `make -C "$OSS_CASE" docs`（`SPHINXOPTS` に `-n -W --keep-going` が既定）
 - sample: `PYTHONPATH="$OSS_CASE/src" uv run --project "$OSS_CASE" python "$OSS_CASE/examples/basic.py"` → `task:alpha`
@@ -113,24 +113,8 @@ uv run --project "$OSS_CASE" sphinx-build -n -W --keep-going -b html "$OSS_CASE/
 | no-wrapper | `rm "$OSS_CASE/Makefile"`。build は `uv run --project "$OSS_CASE" sphinx-build -n -W --keep-going -b html "$OSS_CASE/docs" "$OSS_CASE/_build/html"` を直接実行 | 12 |
 | no-glossary | `rm "$OSS_CASE/docs/glossary.rst"` し、`docs/index.rst` の toctree から `glossary` 行を除去 | 14 |
 | new-page | `rm "$OSS_CASE/docs/<target>"`（toctree は保持。開始時の missing document は既知、完了後の解消を要求） | 15 |
-| legacy | `pyproject.toml` の sphinx pin を `==7.2.6`、`docs/conf.py` の `needs_sphinx` を `"7.2.6"` にし、`docs/objects.rst` の `Configuration` 節（`.. confval::` 2ブロック）を下記 fallback に置換。`uv lock && uv sync --python 3.14` で build 環境を再解決（lint 環境は不変） | 5, 16, 22 |
 | no-linter | `rm -rf "$OSS_CASE/lint"`（linter を提供しない project。兄弟 copy には存在する）。この case では共通準備の `LINT_PROJECT=$OSS_CASE/lint` を executor に指定しない | 38 |
 | objects-canonical-split | `docs/objects.rst` から当該 object の定義ブロックを除去し、対象 reference ページを正本にする | 4, 6, 7, 8 |
-
-legacy variant の `objects.rst` 置換（`Configuration` 節全体を次へ置き換える）:
-
-```rst
-Configuration
--------------
-
-``queue_limit`` — ``int``, default ``3``. Registered configuration value;
-the current ``queue-summary`` directive does not read it.
-
-``queue_prefix`` — ``str``, default ``'task'``. Registered configuration
-value; badge labels do not read it.
-```
-
-legacy では `.. confval::` が使えないため literal 記述に落とす。生成側の正しい fallback 形（見出し + フィールドリスト等）は executor が semantic guide に従って選ぶものであり、fixture の正本記述は値の正しさを判定する材料として残す。fixture の `queue_ext` は `ExtensionMetadata` を `TYPE_CHECKING`/`try-import` で両対応しているため 7.2.6 環境でも build 可能。
 
 ### MaatLog synthetic roots
 
@@ -216,5 +200,5 @@ mode=entrypoint では指定 snapshot の SKILL.md から開始する。
 ## #393 への引き渡し
 
 - 本 bundle の component 結果は「統合前に profile 資料を直接与えた場合」のものである。`assets/oss-python-extension/` に #388 の reference 系 template（configuration-reference / directive-reference / role-reference / api-reference）が未存在の間、reference 系 case の template 選択は未検証とする。
-- entrypoint は統合前 `stopped-unavailable` が正解。#393 後は各ケースの `expected_status.entrypoint_after_393` に従って再実行する。case 22・38 は `generated-with-caveat`、case 39 は `reported-failure` を期待する。
+- entrypoint は統合前 `stopped-unavailable` が正解。#393 後は各ケースの `expected_status.entrypoint_after_393` に従って再実行する。case 22 は `stopped-blocked`、case 38 は `generated-with-caveat`、case 39 は `reported-failure` を期待する。
 - eval 実行・証跡・失敗ログの保存先は評価者が明示して渡す。
