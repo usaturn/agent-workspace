@@ -11,7 +11,7 @@ description: Use when creating or editing a single reStructuredText (.rst) docum
 ## 入力を確認する
 
 最初に [profile-interface.md](references/profile-interface.md) と [document-types.md](references/document-types.md) を読む。
-`profile` / `document_type` / `target_path` / `language`、任意の `audience` / `package_name` / `sphinx_min_version` を受け取る。
+`profile` / `document_type` / `target_path` / `language`、任意の `audience` / `package_name` を受け取る。
 自然言語依頼も同じ仕様で整理し、明示値を推論・既定値より優先する。
 
 入力仕様の順に、明示値の整合、必要情報、profile の利用可能性、root と変更対象、必要資材を確認する。
