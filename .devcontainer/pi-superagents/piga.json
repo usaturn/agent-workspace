@@ -1,0 +1,9 @@
+{
+  "superagents": {
+    "modelTiers": {
+      "cheap": { "model": "openai-codex/gpt-6-astra", "thinking": "max" },
+      "balanced": { "model": "openai-codex/gpt-6-astra", "thinking": "max" },
+      "max": { "model": "openai-codex/gpt-6-astra", "thinking": "max" }
+    }
+  }
+}

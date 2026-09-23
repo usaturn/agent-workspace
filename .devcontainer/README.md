@@ -99,6 +99,10 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 9. `install -m 0755 .devcontainer/pigou ~/.local/bin/pigou`
 10. `install -m 0755 .devcontainer/piccg ~/.local/bin/piccg`
 11. `install -m 0755 .devcontainer/piccd ~/.local/bin/piccd`
+12. `install -m 0755 .devcontainer/piga ~/.local/bin/piga`
+13. `install -m 0755 .devcontainer/pigs ~/.local/bin/pigs`
+14. `install -m 0755 .devcontainer/pigl ~/.local/bin/pigl`
+15. `zsh scripts/setup_pi_superagents.zsh`
 
 `--with-deps` は sudo を使うため、エージェントではなく人間が実行する。
 OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
@@ -107,7 +111,7 @@ OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
 プラグインの有効化は `.claude/settings.json` の `extraKnownMarketplaces` と
 `enabledPlugins` で行う。設定の反映には Claude Code の再起動が必要である。
 
-## pi のモデル定義と pigo / pigod / pigou / piccg / piccd
+## pi のモデル定義とランチャー
 
 `~/.pi` は `devcontainer.json` で bind mount している。認証情報
 （`~/.pi/agent/auth.json`）とモデル定義（`~/.pi/agent/models.json`）が
@@ -127,6 +131,7 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 - `.devcontainer/pigou` → `~/.local/bin/pigou`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piccg` → `~/.local/bin/piccg`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piccd` → `~/.local/bin/piccd`。pigo と同じ理由で毎回上書き
+- `.devcontainer/piga`・`pigs`・`pigl` → `~/.local/bin/`。同様に毎回上書き
 - `.devcontainer/pi-superagents/<launcher>.json` → `~/.pi/agent/extensions/subagent.d/<launcher>/config.json`、
   `.devcontainer/pi-superagents-exec.zsh` → `~/.local/bin/pi-superagents-exec.zsh`。
   `install_beforehand.bash` は `setup_pi_superagents.zsh` を呼んでこの 2 種を配置する
@@ -139,9 +144,11 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 
 ### モデル定義の正
 
-`.devcontainer/pi-models.json` を単一の情報源とする。`install_beforehand.bash`
-も 3 つの setup スクリプトも、定義を埋め込まずこのファイルから読む。定義を
-変更するときはこのファイルを編集してコミットする。
+独自のモデル定義は `.devcontainer/pi-models.json` を単一の情報源とする。
+`install_beforehand.bash` も 3 つの setup スクリプトも、定義を埋め込まずこの
+ファイルから読む。定義を変更するときはこのファイルを編集してコミットする。
+`openai-codex` の GPT-6 モデルは Pi の組み込みカタログを使うため、この
+ファイルには追加しない。
 
 `pigo` は pi を `opencode-go` プロバイダの `muse-spark-1.3-contributor` で
 起動するラッパーである。このモデルは pi の組み込みカタログ
@@ -242,6 +249,43 @@ provider が `opencode-go` のモデルへ `x-opencode-session` と
 実行済みの環境がこれに当たる）では、pi が
 `No models matching "deepseek/deepseek-v4.1-flash"` で落ちるためである。
 `piccd` はこの場合も setup スクリプトの実行を案内する。
+
+### ChatGPT Pro の GPT-6 ランチャー
+
+| launcher | Provider / Model |
+|---|---|
+| `piga` | `openai-codex/gpt-6-astra` |
+| `pigs` | `openai-codex/gpt-6-sol` |
+| `pigl` | `openai-codex/gpt-6-luna` |
+
+3 つとも ChatGPT Pro サブスクリプションの Codex OAuth 認証を使う。
+`OPENAI_API_KEY` は不要で、OpenAI API のキー課金用 provider には接続しない。
+初回だけ素の `pi` を起動して `/login` を実行し、
+`ChatGPT Plus/Pro (Codex)` を選んでログインする。OAuth 情報は
+`~/.pi/agent/auth.json` に保存される。`~/.pi` は Dev Container に bind mount
+されているため、リビルド後もログイン状態を保持する。認証は対話操作が必要で、
+`postCreateCommand` から自動ログインしない。未認証のままランチャーを起動した
+場合は、このログイン手順を表示して終了する。
+
+GPT-6 Sol / Luna のため Pi 0.87.1 以上が必要。利用前に `pi --version` を確認し、
+ログイン後に各モデルが `openai-codex` 行にあることを確認する。
+
+```bash
+pi --version
+pi --list-models gpt-6-astra
+pi --list-models gpt-6-sol
+pi --list-models gpt-6-luna
+```
+
+モデル行が無い場合は Pi を更新する。`pi --list-models` は利用可能なモデルを
+表示するため、未認証時には Pi がモデル定義を持っていても `openai-codex` 行は
+表示されない。3 ランチャーは `--thinking max` で起動し、子 Pi の
+`cheap` / `balanced` / `max` tier もそれぞれ同じ GPT-6 モデルを使う。
+ログイン済みの環境では、次のテストでも Pi の版と 3 モデルを検証できる。
+
+```bash
+PI_CODEX_LIVE_CHECK=1 bash .devcontainer/test-pi-openai-codex.bash
+```
 
 ### pi-distill の分離（Main / Distillation）
 
@@ -363,6 +407,9 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 | `pigou` | `opencode-go/union-alpha` | `opencode-go/union-alpha` | `opencode-go/union-alpha` |
 | `piccg` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/deepseek/deepseek-v4.1-flash` |
 | `piccd` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/deepseek/deepseek-v4.1-flash` | `commandcode/deepseek/deepseek-v4.1-flash` |
+| `piga` | `openai-codex/gpt-6-astra` | `openai-codex/gpt-6-astra` | `openai-codex/gpt-6-astra` |
+| `pigs` | `openai-codex/gpt-6-sol` | `openai-codex/gpt-6-sol` | `openai-codex/gpt-6-sol` |
+| `pigl` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6-luna` |
 
 tier を変更するときは、リポジトリの `.devcontainer/pi-superagents/<launcher>.json` を編集してから次を実行する。`install_beforehand.bash` は既存の設定を保持するため、rebuild だけでは反映されない。
 
@@ -430,6 +477,7 @@ pi-superagents 1.14.3 / Pi loader 0.85.1 / Superpowers 6.4.1 について、
 
 ```bash
 bash .devcontainer/test-pi-superagents.bash
+bash .devcontainer/test-pi-openai-codex.bash
 ```
 
 ## DeepSeek Harness（dsh）（#282）
