@@ -59,6 +59,21 @@ apt 経由での yarn 常駐インストールをやめた。`npm prefix -g` の
    `yarn global add @openai/codex@latest` を、最新の `.devcontainer/zshrc.txt`
    の内容に置き換える（またはシェルを再作成する）。
 
+## Codex で `CLAUDE.md` を指示ファイルとして読む
+
+Codex は標準では `CLAUDE.md` を自動で読まない。
+`~/.codex/config.toml` の最初の `[projects...]` などのテーブルより前に、次のトップレベル設定を追加する。
+既存の設定は残し、同じキーがある場合はその配列に `CLAUDE.md` を加える。
+
+```toml
+project_doc_fallback_filenames = ["CLAUDE.md"]
+```
+
+保存後に Codex を再起動し、新しいセッションで「読み込んだ指示ファイルを列挙して」と尋ね、リポジトリ直下の `CLAUDE.md` が含まれることを確認する。
+同じディレクトリに `AGENTS.override.md` または `AGENTS.md` がある場合はそちらが優先される。
+この設定は Dev Container に bind mount された `~/.codex` に保存される。
+詳しくは [Codex の指示ファイルの説明](https://learn.chatgpt.com/docs/agent-configuration/agents-md)を参照する。
+
 ## Herdr サイドバーの設定移行
 
 `install_beforehand.bash` は `~/.config/herdr/config.toml` が存在しないときだけ
