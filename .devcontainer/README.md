@@ -102,7 +102,8 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 12. `install -m 0755 .devcontainer/piga ~/.local/bin/piga`
 13. `install -m 0755 .devcontainer/pigs ~/.local/bin/pigs`
 14. `install -m 0755 .devcontainer/pigl ~/.local/bin/pigl`
-15. `zsh scripts/setup_pi_superagents.zsh`
+15. `install -m 0755 .devcontainer/pixg ~/.local/bin/pixg`
+16. `zsh scripts/setup_pi_superagents.zsh`
 
 `--with-deps` は sudo を使うため、エージェントではなく人間が実行する。
 OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
@@ -132,6 +133,7 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 - `.devcontainer/piccg` → `~/.local/bin/piccg`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piccd` → `~/.local/bin/piccd`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piga`・`pigs`・`pigl` → `~/.local/bin/`。同様に毎回上書き
+- `.devcontainer/pixg` → `~/.local/bin/pixg`。同様に毎回上書き
 - `.devcontainer/pi-superagents/<launcher>.json` → `~/.pi/agent/extensions/subagent.d/<launcher>/config.json`、
   `.devcontainer/pi-superagents-exec.zsh` → `~/.local/bin/pi-superagents-exec.zsh`。
   `install_beforehand.bash` は `setup_pi_superagents.zsh` を呼んでこの 2 種を配置する
@@ -147,8 +149,8 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 独自のモデル定義は `.devcontainer/pi-models.json` を単一の情報源とする。
 `install_beforehand.bash` も 3 つの setup スクリプトも、定義を埋め込まずこの
 ファイルから読む。定義を変更するときはこのファイルを編集してコミットする。
-`openai-codex` の GPT-6 モデルは Pi の組み込みカタログを使うため、この
-ファイルには追加しない。
+`openai-codex` の GPT-6 モデルと `xai` の Grok 4.7 は Pi の組み込みカタログを
+使うため、このファイルには追加しない。
 
 `pigo` は pi を `opencode-go` プロバイダの `muse-spark-1.3-contributor` で
 起動するラッパーである。このモデルは pi の組み込みカタログ
@@ -286,6 +288,36 @@ pi --list-models gpt-6-luna
 PI_CODEX_LIVE_CHECK=1 bash .devcontainer/test-pi-openai-codex.bash
 ```
 
+### SuperGrok / X Premium の Grok 4.7 ランチャー
+
+| launcher | Provider / Model |
+|---|---|
+| `pixg` | `xai/grok-4.7` |
+
+`pixg` は SuperGrok または X Premium サブスクリプションの xAI OAuth 認証を
+使う。`XAI_API_KEY` は不要で、xAI API のキー課金には接続しない。
+初回だけ素の `pi` を起動して `/login xai` を実行し、
+`Sign in with SuperGrok or X Premium` からログインする。
+OAuth 情報は `~/.pi/agent/auth.json` に保存される。`~/.pi` は Dev Container に bind mount
+されているため、リビルド後もログイン状態を保持する。認証は対話操作が必要で、
+`postCreateCommand` から自動ログインしない。未認証のままランチャーを起動した
+場合は、このログイン手順を表示して終了する。
+
+Grok 4.7 は Pi の組み込みカタログにあるため、`pi-models.json` への定義追加は
+不要である。ログイン後に `xai` 行へ `grok-4.7` があることを確認する。
+
+```bash
+pi --list-models xai
+```
+
+モデル行が無い場合は Pi を更新する。`pi --list-models` は利用可能なモデルを
+表示するため、未認証時には Pi がモデル定義を持っていても `xai` 行は
+表示されない。`pixg` は `--thinking xhigh` で起動する。Grok 4.7 の
+thinking level は `low` / `medium` / `high` / `xhigh` で、`xhigh` が実際の
+最大値である。子 Pi の `cheap` / `balanced` / `max` tier もすべて
+`xai/grok-4.7` の `xhigh` に固定しており、tier による他モデルへの
+フォールバックはない。
+
 ### pi-distill の分離（Main / Distillation）
 
 リポジトリ既定では Main は起動時に選んだモデルを使い、Distillation だけを
@@ -409,7 +441,9 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 | `piga` | `openai-codex/gpt-6-astra` | `openai-codex/gpt-6-astra` | `openai-codex/gpt-6-astra` |
 | `pigs` | `openai-codex/gpt-6-sol` | `openai-codex/gpt-6-sol` | `openai-codex/gpt-6-sol` |
 | `pigl` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6-luna` |
+| `pixg` | `xai/grok-4.7` | `xai/grok-4.7` | `xai/grok-4.7` |
 
+`pixg` の tier は thinking も `xhigh` 固定である（他ランチャーは `max`）。
 tier を変更するときは、リポジトリの `.devcontainer/pi-superagents/<launcher>.json` を編集してから次を実行する。`install_beforehand.bash` は既存の設定を保持するため、rebuild だけでは反映されない。
 
 ```bash

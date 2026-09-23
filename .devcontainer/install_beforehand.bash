@@ -378,7 +378,7 @@ if [ ! -f "${HOME}/.pi/agent/models.json" ]; then
     fi
 fi
 
-step "Placing the launchers (pigo / pigod / pigou / piccg / piccd / piga / pigs / pigl)"
+step "Placing the launchers (pigo / pigod / pigou / piccg / piccd / piga / pigs / pigl / pixg)"
 # Pi ランチャーは ~/.local/bin に置く。ここは bind mount の
 # 対象外でリビルドのたびに失われるため、models.json と違い毎回上書きで配置する。
 if ! mkdir -p "${HOME}/.local/bin"; then
@@ -407,6 +407,9 @@ if ! install -m 0755 .devcontainer/pigs "${HOME}/.local/bin/pigs"; then
 fi
 if ! install -m 0755 .devcontainer/pigl "${HOME}/.local/bin/pigl"; then
     fail "Failed to place pigl."
+fi
+if ! install -m 0755 .devcontainer/pixg "${HOME}/.local/bin/pixg"; then
+    fail "Failed to place pixg."
 fi
 
 step "Writing the pi-superagents launcher configs"
