@@ -26,7 +26,11 @@
 #
 
 pi_openai_codex_require_oauth() {
-    local auth_file="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}/auth.json"
+    local agent_dir="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
+    if [[ "${agent_dir}" == "~/"* ]]; then
+        agent_dir="${HOME}/${agent_dir#'~/'}"
+    fi
+    local auth_file="${agent_dir}/auth.json"
 
     if [[ -f "${auth_file}" ]] && node -e '
 const fs = require("node:fs");

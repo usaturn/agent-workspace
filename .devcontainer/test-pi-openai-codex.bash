@@ -67,6 +67,31 @@ test_launchers_select_models_and_forward_arguments() {
     done
 }
 
+test_launchers_accept_tilde_agent_dir() {
+    local home="${TEST_ROOT}/tilde-auth" launcher model agent_dir output args expected
+    mkdir -p "${home}/.pi/agent"
+    printf '%s\n' '{"openai-codex":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999}}' \
+        > "${home}/.pi/agent/auth.json"
+    setup_for_home "$home"
+
+    for launcher in piga pigs pigl; do
+        case "$launcher" in
+            piga) model=gpt-6-astra ;;
+            pigs) model=gpt-6-sol ;;
+            pigl) model=gpt-6-luna ;;
+        esac
+        expected="$(printf '%s\n' --provider openai-codex --model "$model" --thinking max --resume)"
+        for agent_dir in "${home}/.pi/agent" '~/.pi/agent'; do
+            output="$(env HOME="$home" PI_CODING_AGENT_DIR="$agent_dir" \
+                PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
+                zsh "${REPO_ROOT}/.devcontainer/${launcher}" --resume 2>&1)" \
+                || fail "${launcher} rejected ${agent_dir}: ${output}"
+            args="$(printf '%s\n' "$output" | awk 'seen { print } $0 == "pi" { seen = 1 }')"
+            assert_eq "$args" "$expected" "${launcher} Pi arguments with ${agent_dir}"
+        done
+    done
+}
+
 test_missing_oauth_guides_login_without_requesting_api_key() {
     local home="${TEST_ROOT}/no-oauth" launcher output status
     mkdir -p "$home"
@@ -122,6 +147,7 @@ test_live_openai_codex_models() {
 
 test_setup_places_independent_gpt6_tiers
 test_launchers_select_models_and_forward_arguments
+test_launchers_accept_tilde_agent_dir
 test_missing_oauth_guides_login_without_requesting_api_key
 test_install_places_all_three_launchers
 test_live_openai_codex_models
