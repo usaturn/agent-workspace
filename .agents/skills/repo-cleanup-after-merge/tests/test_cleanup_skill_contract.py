@@ -29,6 +29,22 @@ def test_missing_or_invalid_helper_evidence_is_reported_and_nonblocking(skill: P
 
 
 @pytest.mark.parametrize("skill", SKILLS)
+def test_cleanup_requires_only_known_helper_entries_and_retains_unknown_ones(
+    skill: Path,
+) -> None:
+    content = skill.read_text(encoding="utf-8")
+    cleanup_step = content.split("### 6.", maxsplit=1)[1].split("### 7.", maxsplit=1)[0]
+
+    assert "worktree/` が残っている候補は手順 4・5 の worktree 安全確認に委ね" in cleanup_step
+    assert "ゲート A では削除しない" in cleanup_step
+    assert "worktree 削除後" in cleanup_step
+    assert "直下のエントリが `session.json` と `review-backup/` のみ" in cleanup_step
+    assert "未知のエントリ" in cleanup_step
+    assert "パスとともに報告して保持" in cleanup_step
+    assert "候補を削除しない" in cleanup_step
+
+
+@pytest.mark.parametrize("skill", SKILLS)
 def test_valid_helper_debris_keeps_diff_rq_gate(skill: Path) -> None:
     content = skill.read_text(encoding="utf-8")
     cleanup_step = content.split("### 6.", maxsplit=1)[1].split("### 7.", maxsplit=1)[0]
