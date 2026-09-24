@@ -1425,6 +1425,103 @@ def test_reap_check_rejects_ignored_or_flagged_files_inside_initialized_submodul
     assert worktree.is_dir()
 
 
+def test_reap_check_accepts_empty_uninitialized_submodule(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = create_session(tmp_path, monkeypatch, with_submodule=True)
+    result = session["result"]
+    saved_session(session)
+
+    checked = workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"]))
+
+    assert checked == {"status": "eligible"}
+
+
+@pytest.mark.parametrize("entry_point", ["reap-check", "strict-cleanup"])
+def test_strict_reap_rejects_files_inside_uninitialized_submodule(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    entry_point: str,
+) -> None:
+    session = create_session(tmp_path, monkeypatch, with_submodule=True)
+    result = session["result"]
+    session_dir = Path(result["state_file"]).parent
+    worktree = Path(result["worktree"])
+    saved_session(session)
+    assert workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"])) == {"status": "eligible"}
+    hidden = worktree / "vendor" / "hidden.txt"
+    hidden.write_text("keep me\n", encoding="utf-8")
+    assert git(worktree, "status", "--porcelain", "--untracked-files=all") == ""
+
+    with pytest.raises(workspace.WorkspaceError, match="uninitialized submodule"):
+        if entry_point == "reap-check":
+            workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"]))
+        else:
+            workspace.cleanup(argparse.Namespace(state=result["state_file"], strict_reap=True))
+
+    assert hidden.read_text(encoding="utf-8") == "keep me\n"
+    assert session_dir.is_dir()
+    assert worktree.is_dir()
+
+
+def test_reap_check_rejects_files_inside_nested_uninitialized_submodule(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nested_source = tmp_path / "nested-source"
+    make_repo(nested_source, tracked_reviews=False)
+    session = create_session(tmp_path, monkeypatch, with_submodule=True)
+    repo = session["repo"]
+    submodule_source = tmp_path / "submodule-source"
+    git(submodule_source, "-c", "protocol.file.allow=always", "submodule", "add", str(nested_source), "nested")
+    git(submodule_source, "commit", "-am", "add nested submodule")
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "update", "--remote", "vendor")
+    git(repo, "commit", "-am", "bump submodule")
+    workspace_root = tmp_path / "nested-sessions"
+    result = workspace.create(
+        argparse.Namespace(
+            repo=str(repo),
+            pr_number=4,
+            commit=git(repo, "rev-parse", "HEAD"),
+            head_branch="fix/nested-submodule",
+            model_name=None,
+            temp_root=str(workspace_root),
+        )
+    )
+    worktree = Path(result["worktree"])
+    git(worktree, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "vendor")
+    saved_session({"result": result})
+    assert workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"])) == {"status": "eligible"}
+    hidden = worktree / "vendor" / "nested" / "hidden.txt"
+    hidden.write_text("keep me\n", encoding="utf-8")
+
+    with pytest.raises(workspace.WorkspaceError, match="uninitialized submodule"):
+        workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"]))
+
+    assert hidden.read_text(encoding="utf-8") == "keep me\n"
+
+
+def test_strict_cleanup_reports_malformed_destination_without_traceback(
+    created_session: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    result = created_session["result"]
+    state_file = Path(result["state_file"])
+    session_dir = state_file.parent
+    saved_session(created_session)
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    state["destination"] = 123
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+
+    exit_code = workspace.main(["cleanup", "--strict-reap", "--state", str(state_file)])
+
+    assert exit_code == 2
+    assert "invalid or incomplete PR-review session" in capsys.readouterr().err
+    assert session_dir.is_dir()
+    assert Path(result["worktree"]).is_dir()
+
+
 def test_reap_check_parser_accepts_state_and_reports_eligibility(created_session: dict[str, Any]) -> None:
     result = created_session["result"]
     saved_session(created_session)

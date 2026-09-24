@@ -540,6 +540,21 @@ def _has_hidden_tracked_index_entries(listed_files: str) -> bool:
     return any(entry and (entry[0].islower() or entry[0] == "S") for entry in listed_files.split("\0"))
 
 
+def _require_empty_uninitialized_submodules(repo_dir: Path) -> None:
+    """Reject files inside uninitialized submodules, which status and foreach never scan."""
+    for entry in read_only_git(repo_dir, "ls-files", "--stage", "-z").split("\0"):
+        metadata, _, relative_path = entry.partition("\t")
+        if not metadata.startswith("160000 "):
+            continue
+        submodule = repo_dir / relative_path
+        if (submodule / ".git").exists():
+            _require_empty_uninitialized_submodules(submodule)
+        elif submodule.is_symlink() or (submodule.exists() and not submodule.is_dir()):
+            raise WorkspaceError(f"uninitialized submodule path is not a directory: {submodule}")
+        elif submodule.is_dir() and next(submodule.iterdir(), None) is not None:
+            raise WorkspaceError(f"session worktree contains files inside an uninitialized submodule: {submodule}")
+
+
 def _require_regular_file(path: Path, description: str) -> None:
     try:
         metadata = path.lstat()
@@ -638,6 +653,7 @@ def _validate_reapable_session(state_value: str) -> tuple[Path, dict[str, Any]]:
         )
         if status or ignored or submodule_artifacts:
             raise WorkspaceError("session worktree contains dirty, untracked, or ignored files")
+        _require_empty_uninitialized_submodules(worktree)
         if _has_hidden_tracked_index_entries(index_entries) or _has_hidden_tracked_index_entries(
             submodule_index_entries
         ):
@@ -703,14 +719,14 @@ def cleanup(args: argparse.Namespace) -> dict[str, str]:
     strict_reap = bool(getattr(args, "strict_reap", False))
     try:
         repo, state = load_state(args.state)
+        session_dir = Path(args.state).resolve(strict=True).parent
+        worktree = Path(state["worktree"]).resolve(strict=True)
+        draft = Path(state["draft"]).resolve(strict=False)
+        destination = safe_destination(repo, state["destination"])
     except (OSError, ValueError, TypeError, AttributeError, KeyError) as error:
         if not strict_reap:
             raise
         raise WorkspaceError(f"invalid or incomplete PR-review session: {error}") from error
-    session_dir = Path(args.state).resolve(strict=True).parent
-    worktree = Path(state["worktree"]).resolve(strict=True)
-    draft = Path(state["draft"]).resolve(strict=False)
-    destination = safe_destination(repo, state["destination"])
 
     with review_save_lock(repo):
         if strict_reap:
