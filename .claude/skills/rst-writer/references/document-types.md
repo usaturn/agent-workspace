@@ -1,6 +1,6 @@
 # 文書種別とリソース
 
-`profile` と `document_type` の組で選ぶ。入力の解決と停止条件は [入力仕様](profile-interface.md) に従う。
+`profile` と `document_type` の組で選ぶ。入力の解決と停止条件は [入力仕様](profile-interface.md) に従う。ただし OSS の統合待ち・未接続を理由とする停止とリソースの読み込み・生成禁止は適用しない。
 **available は MaatLog の3種と、明示 `profile=oss-python-extension` の14種**である。未知の組や不足したリソースを別 profile で代用しない。
 
 ## MaatLog — available
