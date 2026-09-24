@@ -274,6 +274,13 @@ def assert_cleanup_contract(content: str) -> None:
     # successful cleanup; on the stop-unconfirmed branch $WT still exists and
     # its full path must be reported.
     assert "`cleanup` 成功後は `$WT` 配下のパスは既に存在しないため案内に含めない" in content
+    # Cleanup owns the pinned PR ref too: the fetch step must say so, the
+    # cleanup step must delete it, and the failure/skip paths must report the
+    # full ref name that remains.
+    assert "この ref は手順 9 の `cleanup` が削除する" in content
+    assert "worktree・セッションディレクトリ・`refs/pr-review/<PR_NUMBER>` を削除する" in content
+    assert "`refs/pr-review/<PR_NUMBER>` が残っている場合はその完全名も報告" in content
+    assert "当該 PR 以外の `refs/pr-review/*` を変更しない" in content
     # Cleanup must stay gated on a verified save and must never be hand-rolled.
     assert "worktree、session state、外部バックアップを自動削除しない" not in content
     assert "残した worktree の完全パス" not in content

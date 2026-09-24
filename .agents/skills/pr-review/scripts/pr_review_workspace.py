@@ -519,6 +519,22 @@ def require_saved_review(draft: Path, destination: Path) -> None:
         )
 
 
+def pinned_review_ref(pr_number: int) -> str:
+    """Derive the session's pinned fetch ref; it can never leave refs/pr-review/."""
+    if type(pr_number) is not int or pr_number < 1:
+        raise WorkspaceError("invalid PR number in session state")
+    return f"refs/pr-review/{pr_number}"
+
+
+def delete_pinned_ref(repo: Path, pr_ref: str) -> bool:
+    """Drop the session's pinned fetch ref; a no-op when it is already gone."""
+    existing = str(git(repo, "for-each-ref", "--format=%(refname)", pr_ref))
+    if pr_ref not in existing.splitlines():
+        return False
+    git(repo, "update-ref", "-d", pr_ref)
+    return True
+
+
 def cleanup(args: argparse.Namespace) -> dict[str, str]:
     repo, state = load_state(args.state)
     session_dir = Path(args.state).resolve(strict=True).parent
@@ -532,9 +548,12 @@ def cleanup(args: argparse.Namespace) -> dict[str, str]:
         git(repo, "worktree", "remove", "--force", str(worktree))
         if worktree.exists():
             raise WorkspaceError(f"git did not remove the review worktree: {worktree}")
+        pr_ref = pinned_review_ref(state["pr_number"])
+        delete_pinned_ref(repo, pr_ref)
         shutil.rmtree(session_dir)
     return {
         "destination": str(destination),
+        "pr_ref": pr_ref,
         "session_dir": str(session_dir),
         "worktree": str(worktree),
     }

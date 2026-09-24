@@ -1099,3 +1099,64 @@ def test_cleanup_waits_for_repository_review_lock(
     assert process.returncode == 0, stderr
     assert json.loads(stdout)["session_dir"] == str(session_dir)
     assert not session_dir.exists()
+
+
+def test_pinned_review_ref_derives_only_pr_review_namespace() -> None:
+    assert workspace.pinned_review_ref(4) == "refs/pr-review/4"
+
+    for invalid in (0, -1, "4", "refs/heads/main", None):
+        with pytest.raises(workspace.WorkspaceError, match="invalid PR number"):
+            workspace.pinned_review_ref(invalid)
+
+
+def test_cleanup_removes_pinned_review_ref(created_session: dict[str, Any]) -> None:
+    result = created_session["result"]
+    repo = created_session["repo"]
+    commit = git(repo, "rev-parse", "HEAD")
+    git(repo, "update-ref", "refs/pr-review/4", commit)
+    saved_session(created_session)
+
+    removed = workspace.cleanup(argparse.Namespace(state=result["state_file"]))
+
+    assert removed["pr_ref"] == "refs/pr-review/4"
+    assert git(repo, "for-each-ref", "refs/pr-review") == ""
+
+
+def test_cleanup_succeeds_when_pinned_review_ref_is_missing(
+    created_session: dict[str, Any],
+) -> None:
+    result = created_session["result"]
+    repo = created_session["repo"]
+    saved_session(created_session)
+
+    removed = workspace.cleanup(argparse.Namespace(state=result["state_file"]))
+
+    assert removed["pr_ref"] == "refs/pr-review/4"
+    assert git(repo, "for-each-ref", "refs/pr-review") == ""
+
+
+def test_cleanup_removes_only_own_pr_review_ref(created_session: dict[str, Any]) -> None:
+    result = created_session["result"]
+    repo = created_session["repo"]
+    commit = git(repo, "rev-parse", "HEAD")
+    git(repo, "update-ref", "refs/pr-review/4", commit)
+    git(repo, "update-ref", "refs/pr-review/77", commit)
+    saved_session(created_session)
+
+    workspace.cleanup(argparse.Namespace(state=result["state_file"]))
+
+    assert git(repo, "for-each-ref", "--format=%(refname)", "refs/pr-review") == "refs/pr-review/77"
+    assert git(repo, "rev-parse", "--verify", "refs/heads/main")
+
+
+def test_cleanup_refusal_before_save_keeps_pinned_ref(created_session: dict[str, Any]) -> None:
+    result = created_session["result"]
+    repo = created_session["repo"]
+    commit = git(repo, "rev-parse", "HEAD")
+    git(repo, "update-ref", "refs/pr-review/4", commit)
+    Path(result["draft"]).write_text("review\n", encoding="utf-8")
+
+    with pytest.raises(workspace.WorkspaceError, match="not saved"):
+        workspace.cleanup(argparse.Namespace(state=result["state_file"]))
+
+    assert git(repo, "rev-parse", "--verify", "refs/pr-review/4") == commit
