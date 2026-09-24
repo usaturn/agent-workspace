@@ -38,9 +38,14 @@ OSS の `landing-page` は `assets/oss-python-extension/template-index.rst` を�
 
 ## 作成・編集と検査
 
-作業・lint/build の前に、選択した各 root で `git status --porcelain --ignored` を確認し、
+作業・lint/build の前に、選択した各 root が Git 管理下か確認する。
+Git 管理下の root では `git status --porcelain --ignored` を確認し、
 未追跡・ignored を含む対象外の既存ファイル（`uv.lock`、`.bak`、build 出力など）の有無と作業前の状態を記録する。
+Git 管理外の root では `git status` に頼らず、予定する作成・lint・build が触れる
+対象パス、backup 出力先、build 出力先、`uv.lock` などについて、ディレクトリ内も含めて
+既存ファイルの一覧と作業前の状態を記録する。
 未追跡・ignored ディレクトリの中も確認し、予定するコマンドで既存ファイルの内容が変わり得る場合は元の内容も控える。
+作業前の状態を確認・記録できない場合は実行前に停止し、未検証として報告する。
 
 1. 確定した言語・種別・対象パスに従って作成または編集する。
    MaatLog の新規・出力先省略時の draft は選択した **親 checkout** の `docs_draft/`、明示された既存アプリ文書は選択した **公開 checkout** に置く。
