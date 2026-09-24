@@ -18,6 +18,7 @@ description: Use when creating or editing a single reStructuredText (.rst) docum
 入力仕様の順に、明示値の整合、必要情報、profile の利用可能性、root と変更対象、必要なリソースを確認する。
 **最初に明示値を検査する。** `profile=''`、空白だけ、`null` は「省略」ではない。`document_type=procedure` や MaatLog の依頼文が同時にあっても `maatlog` を選ばず、必要な値を確認してここで停止する。`document_type` / `target_path` / `language` の明示空値も同じである。停止時は root 確認・リソース読込・生成・用語集更新・lint/build を行わない。
 `profile` が**指定されていない場合だけ** `maatlog`。未知値も省略扱いしない。
+OSS の `document_type` は必須の明示値であり、`target_path` のファイル名・既存ページ・docs 内のページ名から推定しない。依頼に明示がなければ不足として停止する。
 [入力仕様](references/profile-interface.md) に残る「OSS は #393 の統合待ち」「未接続」は統合前の記述であり、確認順 3 のその理由による停止と「リソースの参照先」の OSS 読み込み・生成禁止は適用しない。
 現在の利用可能性は文書種別表を正本とし、それ以外の入力名・必須値・停止条件・root の確認順は入力仕様に従う。
 不足・不整合・未知値・リソースの欠落では、具体的な問題と必要な次の入力を返し、文書生成・用語集更新・lint を行わない。
