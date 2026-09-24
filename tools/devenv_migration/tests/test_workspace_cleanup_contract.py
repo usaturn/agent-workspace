@@ -68,6 +68,13 @@ def test_install_beforehand_invokes_cleanup_script() -> None:
     assert "cleanup-workspace.bash" in text
 
 
+def test_installer_uses_absolute_workspace_cleanup_symlink() -> None:
+    text = INSTALL_SCRIPT.read_text()
+    assert 'ln -sfnT -- "${WORKSPACE_ROOT}/.devcontainer/cleanup-workspace.bash"' in text
+    assert '"${HOME}/bin/cleanup-workspace.bash"' in text
+    assert "cp .devcontainer/cleanup-workspace.bash" not in text
+
+
 def test_zshrc_invokes_cleanup_periodically_without_manual_action() -> None:
     text = ZSHRC.read_text()
     assert "cleanup-workspace" in text
@@ -300,6 +307,71 @@ def test_reaps_saved_helper_session(isolated_root: Path, tmp_path: Path) -> None
     assert str(session_dir) in result.stdout
     assert "removed pr-review debris" in result.stdout
     assert not state_file.exists()
+    assert _registered_worktrees(repo) == [str(repo)]
+
+
+def test_installed_cleanup_launcher_reaps_saved_session_and_protects_unknown_files(
+    isolated_root: Path, tmp_path: Path
+) -> None:
+    repo, session_dir, state_file, _ = _create_helper_session(isolated_root, tmp_path)
+    unknown_dir = isolated_root / "pr-review-999-session"
+    unknown_dir.mkdir()
+    unknown_file = unknown_dir / "unique-user-content.txt"
+    unknown_file.write_text("keep this directory\n", encoding="utf-8")
+    _make_old(unknown_dir)
+    loose_file = isolated_root / "pr-review-999-session.env"
+    loose_file.write_text("unique loose content\n", encoding="utf-8")
+    _make_old(loose_file)
+
+    home = tmp_path / "home-without-agents"
+    launcher_dir = home / "bin"
+    launcher_dir.mkdir(parents=True)
+    launcher = launcher_dir / "cleanup-workspace.bash"
+    launcher.symlink_to(CLEANUP_SCRIPT.resolve())
+    assert launcher.is_symlink()
+    assert launcher.resolve() == CLEANUP_SCRIPT.resolve()
+    assert not (home / ".agents").exists()
+
+    env = os.environ.copy()
+    env.update(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+    env["HOME"] = str(home)
+    dry = subprocess.run(
+        [str(launcher)],
+        env={**env, "MAATLOG_CLEANUP_DRY_RUN": "1"},
+        check=False,
+        text=True,
+        capture_output=True,
+        cwd=tmp_path,
+    )
+
+    assert dry.returncode == 0, dry.stderr
+    assert session_dir.exists()
+    assert state_file.exists()
+    assert "dry-run: would remove pr-review debris" in dry.stdout
+    assert str(session_dir) in dry.stdout
+    assert unknown_file.read_text(encoding="utf-8") == "keep this directory\n"
+    assert str(unknown_dir) in dry.stdout
+    assert loose_file.read_text(encoding="utf-8") == "unique loose content\n"
+    assert str(loose_file) in dry.stdout
+
+    live = subprocess.run(
+        [str(launcher)],
+        env=env,
+        check=False,
+        text=True,
+        capture_output=True,
+        cwd=tmp_path,
+    )
+
+    assert live.returncode == 0, live.stderr
+    assert not session_dir.exists()
+    assert not state_file.exists()
+    assert "removed pr-review debris" in live.stdout
+    assert str(session_dir) in live.stdout
+    assert unknown_file.read_text(encoding="utf-8") == "keep this directory\n"
+    assert str(unknown_dir) in live.stdout
+    assert loose_file.read_text(encoding="utf-8") == "unique loose content\n"
+    assert str(loose_file) in live.stdout
     assert _registered_worktrees(repo) == [str(repo)]
 
 

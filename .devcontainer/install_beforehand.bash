@@ -541,8 +541,7 @@ place_herdr_helpers() {
     chmod +x "${HOME}/bin/herdr-agent-task.bash" || return 1
     cp .devcontainer/herdr-agent-task.bash "${HOME}/bin/herdr-agent-task" || return 1
     chmod +x "${HOME}/bin/herdr-agent-task" || return 1
-    cp .devcontainer/cleanup-workspace.bash "${HOME}/bin/cleanup-workspace.bash" || return 1
-    chmod +x "${HOME}/bin/cleanup-workspace.bash" || return 1
+    ln -sfnT -- "${WORKSPACE_ROOT}/.devcontainer/cleanup-workspace.bash" "${HOME}/bin/cleanup-workspace.bash" || return 1
 }
 if ! place_herdr_helpers; then
     fail "Failed to place the Herdr helper scripts in ~/bin."

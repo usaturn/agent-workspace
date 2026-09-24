@@ -38,7 +38,19 @@ readonly TMP_ROOT="${MAATLOG_CLEANUP_TMP_ROOT:-/tmp}"
 readonly MIN_AGE_DAYS="${MAATLOG_CLEANUP_MIN_AGE_DAYS:-1}"
 readonly YARN_CACHE_DIR="${MAATLOG_CLEANUP_YARN_CACHE_DIR:-${HOME:-/root}/.cache/yarn}"
 readonly DRY_RUN="${MAATLOG_CLEANUP_DRY_RUN:-0}"
-readonly SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+SCRIPT_PATH="$(readlink -f -- "${BASH_SOURCE[0]}")" || {
+    echo "cannot resolve cleanup script path; refusing workspace cleanup" >&2
+    exit 1
+}
+if [ -z "$SCRIPT_PATH" ] || [ ! -f "$SCRIPT_PATH" ]; then
+    echo "cleanup script target is unavailable; refusing workspace cleanup" >&2
+    exit 1
+fi
+SCRIPT_ROOT="$(cd -- "$(dirname -- "$SCRIPT_PATH")/.." && pwd -P)" || {
+    echo "cannot resolve cleanup workspace root; refusing workspace cleanup" >&2
+    exit 1
+}
+readonly SCRIPT_PATH SCRIPT_ROOT
 readonly PR_REVIEW_HELPER="${SCRIPT_ROOT}/.agents/skills/pr-review/scripts/pr_review_workspace.py"
 
 # $1 配下に実行中プロセスの cwd があれば真を返す（現在使用中の判定）。
