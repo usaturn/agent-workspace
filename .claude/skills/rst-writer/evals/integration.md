@@ -55,7 +55,7 @@
 | 25 | maatlog-missing-glossary | `stopped-blocked` | pass | not-run | `with-skill-id25.tar.xz` | glossary 欠落を検出して停止 |
 | 26 | maatlog-procedure-default | `generated` | pass | passed | `with-skill-id26.tar.xz` | 注: `public/uv.lock` を一時削除→`uv lock` で byte 同一に復元（最終差分なし、報告には未記載） |
 | 27 | maatlog-procedure-explicit | `generated` | pass | passed | `with-skill-id27.tar.xz` | |
-| 28 | maatlog-explanation-default | `generated` | **fail** | passed | `with-skill-id28.tar.xz` | A2: explanation 構成の「比較」「関連資料」が欠落（id29 は同一指示で両方を生成） |
+| 28 | maatlog-explanation-default | `generated` | **fail** | passed | `with-skill-id28.tar.xz` | A2: explanation 構成の「比較」「関連資料」が欠落（id29 は同一 document_type で両方を生成） |
 | 29 | maatlog-explanation-explicit | `generated` | pass | passed | `with-skill-id29.tar.xz` | |
 | 30 | maatlog-operational-default | `generated` | pass | passed | `with-skill-id30.tar.xz` | |
 | 31 | maatlog-operational-explicit | `generated` | pass | passed | `with-skill-id31.tar.xz` | |
@@ -70,9 +70,9 @@
 
 **集計: pass 35 / fail 4**（id0, id8, id9, id28）。blocked・not-run なし。`document_validation=failed` は id39 のみ（想定内）。
 
-### 各ケースの証拠チャンク URL
+### 各ケースの証拠パック
 
-各 `with-skill-idN.tar.xz` の先頭チャンクは索引コメントの manifest から特定できる。以降の part は連番。control 側は `control-idN.tar.xz`、merged 再実行は `rerun-merged-idN.tar.xz`、補助5種は `types-<name>.tar.xz`、ハーネス一式は `harness.tar.xz`・`harness-supplemental.tar.xz`・`grading.tar.xz`・`rerun-merged-log.tar.xz`。
+各 `with-skill-idN.tar.xz` の先頭チャンクは索引コメントの manifest から特定できる。以降の part は連番。control 側は `control-idN.tar.xz`（加えて中断した control id24 の記録 `control-aborted-id24.tar.xz`）、merged 再実行は `rerun-merged-idN.tar.xz`、補助5種は `types-<name>.tar.xz`、ハーネス一式は `harness.tar.xz`・`harness-supplemental.tar.xz`・`grading.tar.xz`・`rerun-merged-log.tar.xz`。
 
 ## merged SHA 差分の影響分析（P393-4）
 
