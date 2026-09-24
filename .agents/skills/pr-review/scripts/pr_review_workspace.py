@@ -519,6 +519,130 @@ def require_saved_review(draft: Path, destination: Path) -> None:
         )
 
 
+def read_only_git(repo: Path, *args: str) -> str:
+    """Run an inspection-only Git command without optional index writes."""
+    environment = os.environ.copy()
+    environment["GIT_OPTIONAL_LOCKS"] = "0"
+    result = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=False,
+        capture_output=True,
+        env=environment,
+    )
+    if result.returncode:
+        message = result.stderr.decode("utf-8", errors="replace").strip()
+        raise WorkspaceError(f"git {' '.join(args)} failed: {message}")
+    return result.stdout.decode("utf-8", errors="strict")
+
+
+def _require_regular_file(path: Path, description: str) -> None:
+    try:
+        metadata = path.lstat()
+    except OSError as error:
+        raise WorkspaceError(f"{description} is missing: {path}") from error
+    if not stat.S_ISREG(metadata.st_mode):
+        raise WorkspaceError(f"{description} must be a regular file: {path}")
+
+
+def _require_directory(path: Path, description: str) -> None:
+    try:
+        metadata = path.lstat()
+    except OSError as error:
+        raise WorkspaceError(f"{description} is missing: {path}") from error
+    if not stat.S_ISDIR(metadata.st_mode):
+        raise WorkspaceError(f"{description} must be a real directory: {path}")
+
+
+def _validate_reapable_session(state_value: str) -> tuple[Path, dict[str, Any]]:
+    """Validate all session data that strict periodic cleanup would remove."""
+    state_path = Path(os.path.abspath(state_value))
+    session_dir = state_path.parent
+    try:
+        _require_directory(session_dir, "session directory")
+        _require_regular_file(state_path, "session state")
+        repo, state = load_state(str(state_path))
+
+        pr_number = state["pr_number"]
+        pinned_review_ref(pr_number)
+        if re.fullmatch(rf"pr-review-{pr_number}-[a-z0-9_]{{8}}", session_dir.name) is None:
+            raise WorkspaceError("session directory name does not match its pinned PR number and mkdtemp suffix")
+
+        backup_dir = session_dir / "review-backup"
+        worktree = session_dir / "worktree"
+        _require_directory(backup_dir, "session backup directory")
+        _require_directory(worktree, "session worktree")
+        if state["backup_dir"] != str(backup_dir) or state["worktree"] != str(worktree):
+            raise WorkspaceError("session paths do not match the pinned state")
+        if {entry.name for entry in session_dir.iterdir()} != {"session.json", "review-backup", "worktree"}:
+            raise WorkspaceError("session contains unaccounted-for files")
+
+        expected_draft, expected_destination = review_artifact_paths(
+            backup_dir,
+            state["head_branch"],
+            state["model_name"],
+            pr_number=pr_number,
+        )
+        if state["draft"] != str(expected_draft) or state["destination"] != expected_destination:
+            raise WorkspaceError("session artifact paths do not match the pinned review")
+        if state["previous_review"] is not None and state["previous_review"] != str(backup_dir / "previous-review.md"):
+            raise WorkspaceError("previous review snapshot does not match its session")
+
+        allowed_backup = {expected_draft.name}
+        if state["previous_review"]:
+            allowed_backup.add("previous-review.md")
+        if {entry.name for entry in backup_dir.iterdir()} != allowed_backup:
+            raise WorkspaceError("review backup contains unaccounted-for files")
+        _require_regular_file(expected_draft, "review draft")
+        if state["previous_review"]:
+            previous = backup_dir / "previous-review.md"
+            _require_regular_file(previous, "previous review snapshot")
+            original_fingerprint = state["destination_fingerprint"]
+            if (
+                not isinstance(original_fingerprint, dict)
+                or original_fingerprint.get("kind") != "file"
+                or destination_fingerprint(previous).get("sha256") != original_fingerprint.get("sha256")
+            ):
+                raise WorkspaceError("previous review snapshot does not match its pinned contents")
+
+        destination = safe_destination(repo, state["destination"])
+        require_saved_review(expected_draft, destination)
+        require_session_worktree(worktree, repo)
+        if read_only_git(worktree, "rev-parse", "HEAD").strip() != state["commit"]:
+            raise WorkspaceError("session worktree does not match the pinned commit")
+        if read_only_git(worktree, "branch", "--show-current").strip():
+            raise WorkspaceError("session worktree is not detached")
+
+        status = read_only_git(worktree, "status", "--porcelain", "--untracked-files=all")
+        ignored = read_only_git(worktree, "ls-files", "--others", "--ignored", "--exclude-standard")
+        submodule_artifacts = read_only_git(
+            worktree,
+            "submodule",
+            "foreach",
+            "--quiet",
+            "--recursive",
+            "git status --porcelain --untracked-files=all && "
+            "git ls-files --others --ignored --exclude-standard",
+        )
+        if status or ignored or submodule_artifacts:
+            raise WorkspaceError("session worktree contains dirty, untracked, or ignored files")
+        return repo, state
+    except WorkspaceError:
+        raise
+    except (OSError, ValueError, TypeError, AttributeError, KeyError) as error:
+        raise WorkspaceError(f"invalid or incomplete PR-review session: {error}") from error
+
+
+def require_reapable_session(state_file: str) -> None:
+    """Refuse periodic removal unless the saved session is fully accounted for."""
+    _validate_reapable_session(state_file)
+
+
+def check_reap_candidate(args: argparse.Namespace) -> dict[str, str]:
+    """Read-only eligibility check used by periodic workspace cleanup."""
+    require_reapable_session(args.state)
+    return {"status": "eligible"}
+
+
 def pinned_review_ref(pr_number: int) -> str:
     """Derive the session's pinned fetch ref; it can never leave refs/pr-review/."""
     if type(pr_number) is not int or pr_number < 1:
@@ -557,13 +681,27 @@ def delete_pinned_ref(repo: Path, pr_ref: str, expected_commit: str) -> str:
 
 
 def cleanup(args: argparse.Namespace) -> dict[str, str]:
-    repo, state = load_state(args.state)
+    strict_reap = bool(getattr(args, "strict_reap", False))
+    try:
+        repo, state = load_state(args.state)
+    except (OSError, ValueError, TypeError, AttributeError, KeyError) as error:
+        if not strict_reap:
+            raise
+        raise WorkspaceError(f"invalid or incomplete PR-review session: {error}") from error
     session_dir = Path(args.state).resolve(strict=True).parent
     worktree = Path(state["worktree"]).resolve(strict=True)
     draft = Path(state["draft"]).resolve(strict=False)
     destination = safe_destination(repo, state["destination"])
 
     with review_save_lock(repo):
+        if strict_reap:
+            validated_repo, state = _validate_reapable_session(args.state)
+            if validated_repo != repo:
+                raise WorkspaceError("session repository changed while waiting for the cleanup lock")
+            session_dir = Path(args.state).resolve(strict=True).parent
+            worktree = Path(state["worktree"]).resolve(strict=True)
+            draft = Path(state["draft"]).resolve(strict=False)
+            destination = safe_destination(repo, state["destination"])
         require_saved_review(draft, destination)
         require_session_worktree(worktree, repo)
         pr_ref = pinned_review_ref(state["pr_number"])
@@ -609,8 +747,13 @@ def parser() -> argparse.ArgumentParser:
     save_parser.add_argument("--state", required=True)
     save_parser.set_defaults(handler=save)
 
+    reap_check_parser = commands.add_parser("reap-check", help="check whether a saved session is safe to reap")
+    reap_check_parser.add_argument("--state", required=True)
+    reap_check_parser.set_defaults(handler=check_reap_candidate)
+
     cleanup_parser = commands.add_parser("cleanup", help="remove the session worktree once the review is saved")
     cleanup_parser.add_argument("--state", required=True)
+    cleanup_parser.add_argument("--strict-reap", action="store_true")
     cleanup_parser.set_defaults(handler=cleanup)
     return root
 
