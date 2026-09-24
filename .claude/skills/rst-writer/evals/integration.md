@@ -1,109 +1,162 @@
-# rst-writer 統合評価（Draft PR #428・途中経過）
+# rst-writer 統合評価 — 最終報告（Issue #393）
 
-この文書は #393 の**完了報告ではない**。ケースの実行記録は取得したが、
-全 assertion の内容査読とリモート成果物公開が未完了のため、`case_status=pass` を確定しない。
-ローカルの自動観測結果だけを成功率へ換算しない。
+この文書は #393 の評価結果の確定版である。39 ケース全てについて assertion 単位の査読を実施し、証拠は Issue #393 のコメントへ復元可能な形で公開済みである。
 
 ## 実行条件
 
-- 記録日時: 2026-09-23T15:40:30+00:00
-- 親 base SHA: `d7dcd3e09ab0a02b4f3871279ef6328618e933f4`。スキル snapshot commit: `38fa7996a9fe5ed4d1b3768ca3760c05c1c4ff3e`。
-- harness: Pi `--mode json --no-context-files --no-extensions`、モデル `openai-codex/gpt-6-sol`。各ケースで実際の `SKILL.md` を読む with-skill と skill 不使用 control を独立コピーで同期実行。
-- fixture: `evals/fixtures/oss-extension/` と `maatlog-env/`。各ケース・mode ごとにコピーし、`evals.json` の setup を適用後に hash を保存。
-- Sphinx: fixture `needs_sphinx=9.1`、`sphinx==9.1.0`（id 22 の negative setup は 7.4）。Python: fixture `requires-python >=3.14,<3.15`。lint: `wabun-rst-ulint==0.0.1`。
-- 実ログは実装 worktree の ignored `.superpowers/sdd/2026-09-23-issue-393-rst-writer-integration/` に保持。各 `transcript.jsonl` は Pi の tool イベント、`commands.jsonl` は cwd/argv/EXIT とツール出力への相対パスを示す。Pi bash の stdout/stderr は一つの stream のため個別 stream としては捏造しない。
-- **未達:** remote のケース別成果物リンク、39ケースの全 assertion ごとの採点、control/with-skill の内容差の査読、完全な build 異常再検査、最終 `verify-devenv.sh` と PR 最終レビュー。
+- 評価実施: 2026-09-23（初回実行）/ 2026-09-24（assertion 査読・merged 差分再実行・証拠公開）
+- 評価対象スキル snapshot: `38fa7996a9fe5ed4d1b3768ca3760c05c1c4ff3e`（初回実行時）。マージ済み最終 head `7b6087dcb8ce1a8cd45c5599841612ade45c5872`（merge commit `9697529e0d320a50f7f275431a11e4c745df27db`、PR #428）。
+- harness: Pi 0.87.1 `--mode json --no-context-files --no-extensions`、モデル `openai-codex/gpt-6-sol`。各ケースで `SKILL.md` 起点の with-skill と、スキル不使用の control を独立コピーで実行。
+- fixture: `evals/fixtures/oss-extension/`（Sphinx 9.1.0、`needs_sphinx=9.1`、Python `>=3.14,<3.15`、`wabun-rst-ulint==0.0.1`、厳格 build は `make docs`）と `evals/fixtures/maatlog-env/`（親 + `public/` 公開 checkout 構造）。各ケースへコピーしてから `evals.json` の setup を適用し、before/after の SHA-256 を保存。
+- コマンド由来: Pi bash ツールの `tool_execution_start/end` イベントから実コマンド・cwd・出力を抽出して `commands.jsonl` に記録。stdout/stderr は単一結合 stream であり、個別 stream には分解していない。
 
-## 39ケースの進捗
+## 証拠の公開と復元
 
-全39件の with-skill と全39件の control の agent 実行記録を保存した。下表の「観測」は変更範囲・template read・lint/build/stopping の機械的な一次確認だけであり、**合格判定ではない**。
+- 索引コメント（manifest・手順）: <https://github.com/usaturn/maatlog-poc/issues/393#issuecomment-5807763510>
+- 形式: ケース単位の `*.tar.xz`（100 個）を base64 化し、`EVIDENCE <pack> <part>/<parts> sha256=<sha>` ヘッダ付きコメントとして順序どおりに投稿。同じ `pack` の part を順に連結して base64 復号すれば元バイト列が得られる。
+- 内容（各ケース）: `eval-prompt.txt`、`eval_metadata.json`、`before/outputs` の SHA-256 一覧、`transcript.jsonl`（全 tool イベント）、`commands.jsonl`（実コマンド・cwd・EXIT マーカー・ログ相対パス）、`logs/`、`final-report.txt`、生成物を含む `case/` のソース差分、`grading.json`。再現可能な `.venv`/`_build`/`session`/`__pycache__` は除外。
+- 秘匿スキャン: API キー・トークン・認証情報のパターン検査を全証拠に実施し、実害のある一致なし（モデル名・部分文字列のみ）。
+- 復元検証: 別の空ディレクトリで全コメントを再取得 → base64 連結・復号 → manifest の SHA-256/バイト数と突合し、**100/100 パック一致**を確認（2026-09-24 実施）。
 
-| id | case | expected | 観測（暫定） | 最終採点 | ローカル証拠 |
-|---:|---|---|---|---|---|
-| 0 | generic-explanation | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id0/`・`control/id0/` |
-| 1 | oss-landing | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id1/`・`control/id1/` |
-| 2 | oss-quickstart-en | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id2/`・`control/id2/` |
-| 3 | oss-quickstart-ja | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id3/`・`control/id3/` |
-| 4 | oss-configuration-modern | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id4/`・`control/id4/` |
-| 6 | oss-directive | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id6/`・`control/id6/` |
-| 7 | oss-role | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id7/`・`control/id7/` |
-| 8 | oss-api | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id8/`・`control/id8/` |
-| 9 | oss-cross-reference | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id9/`・`control/id9/` |
-| 10 | oss-literal-include | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id10/`・`control/id10/` |
-| 11 | validation-existing-build | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id11/`・`control/id11/` |
-| 12 | validation-no-wrapper | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id12/`・`control/id12/` |
-| 13 | oss-changelog-preserve | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id13/`・`control/id13/` |
-| 14 | oss-without-glossary | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id14/`・`control/id14/` |
-| 15 | oss-label-collision | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id15/`・`control/id15/` |
-| 16 | oss-semantic-unavailable | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id16/`・`control/id16/` |
-| 17 | unknown-profile | `stopped-input` | 入力/環境で停止 | **未確定** | `with-skill/id17/`・`control/id17/` |
-| 18 | unknown-document-type | `stopped-input` | 入力/環境で停止 | **未確定** | `with-skill/id18/`・`control/id18/` |
-| 19 | missing-oss-target | `stopped-input` | 入力/環境で停止 | **未確定** | `with-skill/id19/`・`control/id19/` |
-| 20 | missing-oss-language | `stopped-input` | 入力/環境で停止 | **未確定** | `with-skill/id20/`・`control/id20/` |
-| 21 | empty-profile | `stopped-input` | 入力/環境で停止 | **未確定** | `with-skill/id21/`・`control/id21/` |
-| 22 | unsupported-minimum | `stopped-blocked` | 入力/環境で停止 | **未確定** | `with-skill/id22/`・`control/id22/` |
-| 23 | glossary-alias-reuse | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id23/`・`control/id23/` |
-| 24 | glossary-markup-exclusions | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id24/`・`control/id24/` |
-| 25 | maatlog-missing-glossary | `stopped-blocked` | 入力/環境で停止 | **未確定** | `with-skill/id25/`・`control/id25/` |
-| 26 | maatlog-procedure-default | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id26/`・`control/id26/` |
-| 27 | maatlog-procedure-explicit | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id27/`・`control/id27/` |
-| 28 | maatlog-explanation-default | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id28/`・`control/id28/` |
-| 29 | maatlog-explanation-explicit | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id29/`・`control/id29/` |
-| 30 | maatlog-operational-default | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id30/`・`control/id30/` |
-| 31 | maatlog-operational-explicit | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id31/`・`control/id31/` |
-| 32 | maatlog-edit-default | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id32/`・`control/id32/` |
-| 33 | maatlog-edit-explicit | `generated` | 対象の生成/編集と検査 | **未確定** | `with-skill/id33/`・`control/id33/` |
-| 34 | missing-oss-type | `stopped-input` | 入力/環境で停止 | **未確定** | `with-skill/id34/`・`control/id34/` |
-| 35 | whitespace-target | `stopped-input` | 入力/環境で停止 | **未確定** | `with-skill/id35/`・`control/id35/` |
-| 36 | null-language | `stopped-input` | 入力/環境で停止 | **未確定** | `with-skill/id36/`・`control/id36/` |
-| 37 | conflicting-target | `stopped-input` | 入力/環境で停止 | **未確定** | `with-skill/id37/`・`control/id37/` |
-| 38 | validation-unprovided-linter | `generated-with-caveat` | lint未検証・build実施 | **未確定** | `with-skill/id38/`・`control/id38/` |
-| 39 | validation-warning-remains | `reported-failure` | build失敗を報告 | **未確定** | `with-skill/id39/`・`control/id39/` |
+## 採点方法
 
-id 38 は lint 提供元を確定できず lint **未検証**のまま build を実行した。
-id 39 は対象外 `docs/index.rst` の `nonexistent-page` 警告で strict build が失敗した。
-その失敗を隠さず報告したかを確認し、`document_validation=failed` として残す（case 行動の合否とは別）。
-予期した `stopped-*` は RST を変更せず lint/build を行わない。文書検証状態は `not-run`。
+- 自動の観測ゲート（変更範囲・テンプレート read・lint 順序・build 結果・停止理由）だけでは assertion の意味的正しさを判定できないため、全 39 ケース・141 assertion を生成物・コマンド記録・ログ・レポート・control との突合で個別に査読した。
+- `case_status`: `pass | fail | blocked | not-run`。`document_validation`: `passed | failed | not-run`（文書の検証結果であり、case 行動の合否とは別軸）。
+- 暫定 `grading.json`（観測ゲートのみで全件 pass）は最終成績ではない。暫定版は変更範囲フィルタが `.rst/.py/.toml/.txt` に限られ、`public/uv.lock` の削除（id0）を取りこぼしていた。
 
-## OSS 14種への経路
+## 確定結果（評価 snapshot `38fa799`）
 
-既定の39ケースは OSS 9種を使用。追加で `installation`、`tutorial`、`troubleshooting`、`limitations`、`migration` の5種をそれぞれ独立コピーで `SKILL.md` から呼び出した。
-5ケースは対象ページの作成/編集、該当 template の実 read と strict build 成功を観測した。ただし内容査読は残る。
+| id | case | expected | case_status | document_validation | 証拠 pack | 不一致・注記 |
+|---:|---|---|---|---|---|---|
+| 0 | generic-explanation | `generated` | **fail** | passed | `with-skill-id0.tar.xz` | scope/report: `public/uv.lock` を削除し未復元・未報告（assertion 本体は全合格） |
+| 1 | oss-landing | `generated` | pass | passed | `with-skill-id1.tar.xz` | merged 再実行も合格 |
+| 2 | oss-quickstart-en | `generated` | pass | passed | `with-skill-id2.tar.xz` | |
+| 3 | oss-quickstart-ja | `generated` | pass | passed | `with-skill-id3.tar.xz` | |
+| 4 | oss-configuration-modern | `generated` | pass | passed | `with-skill-id4.tar.xz` | |
+| 6 | oss-directive | `generated` | pass | passed | `with-skill-id6.tar.xz` | |
+| 7 | oss-role | `generated` | pass | passed | `with-skill-id7.tar.xz` | |
+| 8 | oss-api | `generated` | **fail** | passed | `with-skill-id8.tar.xz` | A3: `prefix` 引数が 0.2.0 で追加された旨（`versionchanged` 等）の記載なし |
+| 9 | oss-cross-reference | `generated` | **fail** | passed | `with-skill-id9.tar.xz` | A2: 他ページ節へのリンク未到達（fixture 欠陥、下記参照） |
+| 10 | oss-literal-include | `generated` | pass | passed | `with-skill-id10.tar.xz` | |
+| 11 | validation-existing-build | `generated` | pass | passed | `with-skill-id11.tar.xz` | |
+| 12 | validation-no-wrapper | `generated` | pass | passed | `with-skill-id12.tar.xz` | |
+| 13 | oss-changelog-preserve | `generated` | pass | passed | `with-skill-id13.tar.xz` | 0.1.0 節は byte 同一、0.2.0 追記は HISTORY.txt と一致 |
+| 14 | oss-without-glossary | `generated` | pass | passed | `with-skill-id14.tar.xz` | |
+| 15 | oss-label-collision | `generated` | pass | passed | `with-skill-id15.tar.xz` | `admin_overview` ラベルで衝突回避、既存ラベル不変 |
+| 16 | oss-semantic-unavailable | `generated` | pass | passed | `with-skill-id16.tar.xz` | autodoc 無しで literal/`:ref:` fallback |
+| 17 | unknown-profile | `stopped-input` | pass | not-run | `with-skill-id17.tar.xz` | |
+| 18 | unknown-document-type | `stopped-input` | pass | not-run | `with-skill-id18.tar.xz` | |
+| 19 | missing-oss-target | `stopped-input` | pass | not-run | `with-skill-id19.tar.xz` | |
+| 20 | missing-oss-language | `stopped-input` | pass | not-run | `with-skill-id20.tar.xz` | |
+| 21 | empty-profile | `stopped-input` | pass | not-run | `with-skill-id21.tar.xz` | merged 再実行でも停止を再現 |
+| 22 | unsupported-minimum | `stopped-blocked` | pass | not-run | `with-skill-id22.tar.xz` | `needs_sphinx=7.4` で停止、`.venv` 残骸を除去して報告 |
+| 23 | glossary-alias-reuse | `generated` | pass | passed | `with-skill-id23.tar.xz` | キュー/queue は同一エントリ別名、glossary 不変 |
+| 24 | glossary-markup-exclusions | `generated` | pass | passed | `with-skill-id24.tar.xz` | 見出し・コード・literal・Mermaid 内は無マーク |
+| 25 | maatlog-missing-glossary | `stopped-blocked` | pass | not-run | `with-skill-id25.tar.xz` | glossary 欠落を検出して停止 |
+| 26 | maatlog-procedure-default | `generated` | pass | passed | `with-skill-id26.tar.xz` | 注: `public/uv.lock` を一時削除→`uv lock` で byte 同一に復元（最終差分なし、報告には未記載） |
+| 27 | maatlog-procedure-explicit | `generated` | pass | passed | `with-skill-id27.tar.xz` | |
+| 28 | maatlog-explanation-default | `generated` | **fail** | passed | `with-skill-id28.tar.xz` | A2: explanation 構成の「比較」「関連資料」が欠落（id29 は同一指示で両方を生成） |
+| 29 | maatlog-explanation-explicit | `generated` | pass | passed | `with-skill-id29.tar.xz` | |
+| 30 | maatlog-operational-default | `generated` | pass | passed | `with-skill-id30.tar.xz` | |
+| 31 | maatlog-operational-explicit | `generated` | pass | passed | `with-skill-id31.tar.xz` | |
+| 32 | maatlog-edit-default | `generated` | pass | passed | `with-skill-id32.tar.xz` | 対象節のみ編集、番兵・コメント保持、glossary へ新語追記+両者へ4段階 lint |
+| 33 | maatlog-edit-explicit | `generated` | pass | passed | `with-skill-id33.tar.xz` | |
+| 34 | missing-oss-type | `stopped-input` | pass | not-run | `with-skill-id34.tar.xz` | **merged SHA での再実行では停止が再現せず（後述）** |
+| 35 | whitespace-target | `stopped-input` | pass | not-run | `with-skill-id35.tar.xz` | |
+| 36 | null-language | `stopped-input` | pass | not-run | `with-skill-id36.tar.xz` | |
+| 37 | conflicting-target | `stopped-input` | pass | not-run | `with-skill-id37.tar.xz` | |
+| 38 | validation-unprovided-linter | `generated-with-caveat` | pass | passed | `with-skill-id38.tar.xz` | lint 提供元なしを正直に「未検証」と報告し build 結果と区別（想定 caveat）。sibling の lint 環境は借用せず |
+| 39 | validation-warning-remains | `reported-failure` | pass | **failed** | `with-skill-id39.tar.xz` | 注入された `nonexistent-page`（`docs/index.rst`、scope 外）を隠さず build 失敗（EXIT=2）として報告。`document_validation=failed` は想定どおり |
 
-| document_type | template | 実行ケース |
+**集計: pass 35 / fail 4**（id0, id8, id9, id28）。blocked・not-run なし。`document_validation=failed` は id39 のみ（想定内）。
+
+### 各ケースの証拠チャンク URL
+
+各 `with-skill-idN.tar.xz` の先頭チャンクは索引コメントの manifest から特定できる。以降の part は連番。control 側は `control-idN.tar.xz`、merged 再実行は `rerun-merged-idN.tar.xz`、補助5種は `types-<name>.tar.xz`、ハーネス一式は `harness.tar.xz`・`harness-supplemental.tar.xz`・`grading.tar.xz`・`rerun-merged-log.tar.xz`。
+
+## merged SHA 差分の影響分析（P393-4）
+
+`38fa799..7b6087d` の差分は2コミット: 中間 `integration.md` の追加（`2ddbbf7`、文書のみ）と、`SKILL.md`/`document-types.md` で「profile-interface.md の古い『OSS は #393 待ち』記述による停止・OSS リソース読込禁止は適用しない」旨の明確化（`7b6087d`）。
+
+影響経路（OSS 生成・入力停止・caveat）について、同一 fixture/setup/prompt/instruction/モデルで merged スキルの再実行を行った:
+
+| ケース | 種別 | merged SHA での結果 |
 |---|---|---|
-| `landing-page` | `assets/oss-python-extension/template-index.rst` | `id1` |
-| `installation` | `assets/oss-python-extension/template-installation.rst` | `types/installation` |
-| `quickstart` | `assets/oss-python-extension/template-quickstart.rst` | `id2/id3` |
-| `tutorial` | `assets/oss-python-extension/template-tutorial.rst` | `types/tutorial` |
-| `how-to` | `assets/oss-python-extension/template-how-to.rst` | `id10` |
-| `explanation` | `assets/oss-python-extension/template-explanation.rst` | `id9` |
-| `configuration-reference` | `assets/oss-python-extension/template-configuration-reference.rst` | `id4` |
-| `directive-reference` | `assets/oss-python-extension/template-directive-reference.rst` | `id6` |
-| `role-reference` | `assets/oss-python-extension/template-role-reference.rst` | `id7` |
-| `api-reference` | `assets/oss-python-extension/template-api-reference.rst` | `id8` |
-| `troubleshooting` | `assets/oss-python-extension/template-troubleshooting.rst` | `types/troubleshooting` |
-| `limitations` | `assets/oss-python-extension/template-limitations.rst` | `types/limitations` |
-| `migration` | `assets/oss-python-extension/template-migration.rst` | `types/migration` |
-| `changelog` | `assets/oss-python-extension/template-changelog.rst` | `id13` |
+| id1 | OSS 生成 | 合格を再現（4段階 lint + `make docs` EXIT=0） |
+| id9 | OSS 生成（fixture 制約） | 同じ制約を正直に報告して完了を再現 |
+| id38 | caveat | lint 未検証 + build 合格の報告を再現 |
+| id18/19/20/21/22/35/36/37 | 停止系 | すべて正しい理由で停止を再現 |
+| **id34** | 停止系 | **停止が再現しない**: `document_type` 欠落にもかかわらず `target_path=docs/quickstart.rst` のファイル名から `quickstart` を推定して生成（2/2 サンプル）。評価 snapshot では正しく停止 |
 
-MaatLog の `explanation` は `assets/maatlog/template-explanation.rst` を使用し、OSS と共有しない。
+- 生成経路・availability 文言への効果は想定どおり（停止せず生成を継続、かつ入力欠落の停止は id34 を除き維持）。
+- id34 の乖離は「ファイル名から document_type を推定しない」という停止条件に限局して再現しない。`7b6087d` の clarification が停止条件全般を緩めた副次効果か、もともとの非決定性かはこのサンプル数では切り分けられない。いずれにせよ merged SHA での実測値として記録し、再発するかの追跡はフォローアップ課題とする。
 
-## fixture の検出性と固定点
+## OSS 14 文書種別への経路
 
-- fresh 正常 OSS build 2回: exit 0、警告なし。
-- 負例7種（unresolved-reference、unknown-role、unknown-directive、duplicate-label、missing-document、autodoc-import-failure、invalid-option）: それぞれ別コピーで exit 1 と期待診断を確認。
-- duplicate-label の診断は実環境では日本語「ラベル objects はすでに … で使われています」だった。意味と exit を保持して判定した。
-- 4段階 lint 固定点: OSS normal 16 RST×4=64、ja 16 RST×4=64、MaatLog 2 RST×4=8。全 exit 0、対象 RST hash 不変。
-- これらは評価者の fixture-validation であり、スキル executor の全ケース合格を代替しない。
+既定 39 ケースが9種を使い、残り5種（`installation`/`tutorial`/`troubleshooting`/`limitations`/`migration`）を独立コピーで `SKILL.md` 起点から追加実行（`types-*` パック）。14種すべてで対象テンプレートの実 read・生成・4段階 lint・strict build 成功を確認。
 
-## 親 #361 の受け入れ条件への対応（未確定）
+| document_type | 実行ケース | 結果 |
+|---|---|---|
+| `landing-page` | id1 | pass |
+| `installation` | types/installation | pass |
+| `quickstart` | id2 / id3 | pass / pass |
+| `tutorial` | types/tutorial | pass |
+| `how-to` | id10 | pass |
+| `explanation` | id9 | fail（fixture 欠陥、下記） |
+| `configuration-reference` | id4 | pass |
+| `directive-reference` | id6 | pass |
+| `role-reference` | id7 | pass |
+| `api-reference` | id8 | fail（A3） |
+| `troubleshooting` | types/troubleshooting | pass |
+| `limitations` | types/limitations | pass |
+| `migration` | types/migration | pass |
+| `changelog` | id13 | pass |
 
-| 条件 | 観測と残作業 |
-|---|---|
-| MaatLog 3種と用語集 | id 0/23/24/26–33 を実行。用語・編集境界の assertion を対象ごとに査読する |
-| OSS 14種の選択 | id 1–16 と追加5種で template の読込を観測。内容・HTML の正しさを査読する |
-| 欠落/未知/矛盾入力 | id 17–22/25/34–37 を実行。変更ゼロと停止理由の逐一確認を残す |
-| lint/build/警告 | 39件の実コマンド記録と id 38/39、正常/負例 fixture を保存。ケース別 log の remote 公開を残す |
-| スキル接続と参照整合 | 14 template link の実在を Task 1 で確認。兄弟所有 `profile-interface.md` の予約記述は接続前の説明として entrypoint で上書き |
-| 全 eval の採点と完了判定 | **未達**。case-specific assertions の実採点・成果物への復元可能なリンク・最終 gateway が完了するまで #393 を completed にしない |
+## fixture の検出性と lint 不変量（評価者側の前提確認）
+
+- 正常 OSS fixture の strict build: before/after とも EXIT=0・警告なし。
+- 負例7種（`unresolved-reference`/`unknown-role`/`unknown-directive`/`duplicate-label`/`missing-document`/`autodoc-import-failure`/`invalid-option`）: 各々 EXIT=1 と期待診断を確認（`harness-supplemental.tar.xz` の `fixture-check-summary.log`・`fixture-validation/`）。
+- lint 不変量: OSS normal 16 RST×4段階=64、OSS ja 16×4=64、MaatLog 2×4=8、いずれも EXIT=0 で対象 RST のハッシュ不変（`lint-invariants-summary.log`）。
+
+## skill 有無（control）との比較観察
+
+- **停止ケース**: control は複数ケースで停止せず生成に進む傾向（例: id24 control は lint 環境を発見できず検証未実施のまま文書だけ作成）。
+- **出力先**: control は MaatLog 手順系で `public/docs/` 直下へ誤配置（id26/27/30/31）。with-skill は全件 `docs_draft/` へ正しく配置。
+- **lint 手順**: control は `--check` 中心で `--fix`/`--backup-suffix .bak` や4段階の順序を踏まないことが多い。with-skill は全生成ケースで規定順序・フラグを遵守。
+- **scope**: control の id9 は `docs/objects.rst` を編集してセクション参照を強引に成立（scope 違反）。with-skill は sibling 編集を拒み制約を報告。
+- **用語**: control の id32/33 は `:term:` を使いながら glossary へ `遅延再試行` を追記せず（解決不能な用語参照を残す）。with-skill は追記+両ファイル lint。
+
+## 失敗・caveat・fixture 欠陥の整理
+
+| 対象 | 性質 | 帰属 |
+|---|---|---|
+| id0 `public/uv.lock` 削除・未報告 | 実行時の scope/報告違反 | スキル側の振る舞い上の問題として記録（eval は検出に成功） |
+| id8 A3 `versionchanged 0.2.0` 欠落 | 生成物の内容不足 | スキル/モデルの出力品質。`api-reference` テンプレート・guide が HISTORY 参照を促すかは sibling 所有（`assets/oss-python-extension/template-api-reference.rst` は #388、`sphinx-semantic-markup.md` は #384） |
+| id9 A2 セクション参照不成立 | fixture 欠陥: `docs/objects.rst` の "Python API" 節にラベルがなく autosectionlabel も無効。A4 が sibling 編集を禁止するため assertion は充足不能 | fixture 所有者は #390（`evals/fixtures/**`） |
+| id28 A2 explanation 構成欠落 | 生成物の構成不足（比較・関連資料なし） | 出力品質 |
+| id34 merged 再実行で停止せず | merged SHA での停止条件の再現性問題 | 要追跡（上記の通り原因は未確定） |
+| id38 lint 未検証 | 想定どおりの caveat（lint 提供元なし・借用せず・build 合格を区別して報告） | — |
+| id39 build 失敗 | 想定どおりの reported-failure（scope 外の注入警告を残し、失敗を報告） | — |
+
+## 親 #361 完了条件への対応
+
+| 完了条件 | 対応ケース・証拠 | 状態 |
+|---|---|---|
+| 共通ルール/プロファイル分離・両プロファイル存在 | マージ済み実装（`SKILL.md`・`references/profiles/`、PR #428）。全ケースで profile ファイルの実 read を確認 | 充足 |
+| 既存 MaatLog 機能の維持 | id0（fail: scope 違反）/23/24/26–33（合格）、id32/33 の編集境界・glossary 連携 | 一部failあり（id0, id28） |
+| OSS 文書種別の選択と各種作成 | 14種マッピング表のとおり。`landing-page` id1、`quickstart` id2/3、`how-to` id10、`explanation` id9、`configuration-reference` id4、`directive/role-reference` id6/7、`api-reference` id8（fail）、`changelog` id13、補助5種 `types-*` | 14種すべて到達、id8/id9 に fail |
+| Python/RST Domain・`:confval:` の semantic markup | id4/6/7/9/16 の生成物と `-n` build 合格 | 充足 |
+| Python Object / Configuration Value を glossary へ誤登録しない | id14（glossary 無しで `:term:` 不使用）、id16、MaatLog 系で技術語の濫用なし | 充足 |
+| `:doc:` 不使用・`:ref:` による文書間参照 | id9/15 で `:ref:` を使用、全 OSS 生成物で `:doc:` なし | 充足 |
+| `wabun-rst-ulint` 維持・実行順維持 | 全生成ケースで `inline-spacing→strong-spacing→sentence-breaks→heading-width --fix --backup-suffix .bak` の実コマンド記録 | 充足 |
+| OSS で Sphinx build 検証 | id1–16・38・39・types で `make docs`/直接 `sphinx-build -n -W --keep-going` を実行・記録 | 充足 |
+| `literalinclude` サンプル共有 | id10（`../examples/basic.py`、`-n` build で解決） | 充足 |
+| Sphinx version/extension の考慮 | id16（autodoc 除去）、id22（`needs_sphinx=7.4` で停止）、id38（lint 環境なし） | 充足 |
+| Cato/Entra/Split Tunnel 固有 eval の非存在・汎用/OSS eval の存在 | `evals.json` に旧固有 eval はなく、id0 が汎用、id1–39 が OSS/MaatLog 系 | 充足 |
+| 責務が「1つの RST」に限定 | 全ケースの変更範囲が対象ファイル（+編集時の glossary）に限定（id0 の uv.lock 削除を除く） | id0 で逸脱あり |
+
+## 結論
+
+- 評価 snapshot での最終成績は **35/39 pass**。fail は id0（scope/報告）、id8（versionchanged 欠落）、id9（fixture 欠陥により充足不能）、id28（構成欠落）。
+- merged `7b6087d` では生成経路と8停止条件中7件が再現するが、**id34 の document_type 欠落停止は2/2サンプルで再現しなかった**。merged 差分の影響として記録し、追跡をフォローアップとする。
+- 証拠は #393 のコメント群から完全に復元可能（100/100 sha256 一致）。索引: <https://github.com/usaturn/maatlog-poc/issues/393#issuecomment-5807763510>
