@@ -5,10 +5,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[4]
-SKILLS = [
-    ROOT / f"{host}/skills/repo-cleanup-after-merge/SKILL.md"
-    for host in (".agents", ".claude")
-]
+SKILLS = [ROOT / f"{host}/skills/repo-cleanup-after-merge/SKILL.md" for host in (".agents", ".claude")]
 
 
 @pytest.mark.parametrize("skill", SKILLS)
