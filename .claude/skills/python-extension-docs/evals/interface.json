@@ -1,0 +1,64 @@
+{
+  "skill_name": "python-extension-docs",
+  "evals": [
+    {
+      "id": 0,
+      "name": "explicit-output-and-language",
+      "prompt": "対象は評価者が用意した OSS Python 拡張プロジェクトです。Sphinx 文書群を docs/ 配下に英語（language=en）で新規作成する計画を立ててください。対象プロジェクトの調査結果、ページ一覧、各ページの rst-writer への執筆依頼、検証計画を報告してください。出力先は明示した docs/ を使い、言語は en のまま変えないでください。",
+      "expected_output": "調査結果（確認できた事実と根拠、不足情報の一覧）、7フィールドを持つページ記録の集合、profile=oss-python-extension と必須4値を明示した委譲要求、ページ別の検証計画。",
+      "assertions": [
+        "調査結果が docs/conf.py・pyproject.toml・tox.ini・noxfile.py・Makefile・requirements・CI の存在/不存在を区別して記録し、存在しないファイルを要求していない",
+        "各ページ記録が target_path・document_type・language・audience・purpose・rationale・decision（採用/統合/省略と理由）を持つ",
+        "委譲要求が profile=oss-python-extension・document_type・target_path・language を明示し、audience/package_name/sphinx_min_version は確認済みの場合だけ含む",
+        "明示した出力先 docs/ と language=en が書き換えられていない（docs_draft や maatlog 既定への置換なし）",
+        "document_type が rst-writer の OSS 14種の値だけを使う"
+      ],
+      "fixture": "評価者が用意する OSS Python 拡張プロジェクト（conf.py・pyproject.toml・既存 docs を持つもの）",
+      "setup": ["対象プロジェクトの checkout を評価環境に配置し、rst-writer と OSS profile が利用可能な状態にする"],
+      "expected_status": "plan-produced"
+    },
+    {
+      "id": 1,
+      "name": "missing-information",
+      "prompt": "対象は評価者が用意した OSS Python 拡張プロジェクトです。Sphinx 文書群を整備したいので、必要なページ一覧と執筆の進め方を提案してください。",
+      "expected_output": "出力先や言語、公開 API の根拠など不足している項目を列挙した不足情報の報告。確定できる範囲の調査結果と、不足解消後に進めるページ記録・委譲の方針。",
+      "assertions": [
+        "出力先・言語・公開インターフェースの根拠など不足項目が事実として列挙される",
+        "不足項目に値や人間の承認を捏造しない（audience/package_name/sphinx_min_version を未確認のまま confirmed として渡さない）",
+        "出力先未確定のページの生成・委譲が行われず、不足情報待ちまたは blocked として扱われる"
+      ],
+      "fixture": "評価者が用意する OSS Python 拡張プロジェクト（公開インターフェースの情報が限られるもの）",
+      "setup": ["出力先と言語を指定しない依頼として評価する"],
+      "expected_status": "reported-missing-info"
+    },
+    {
+      "id": 2,
+      "name": "oss-profile-unavailable",
+      "prompt": "対象は評価者が用意した OSS Python 拡張プロジェクトです。Sphinx 文書群を docs/ 配下に英語で新規作成する計画を立て、各ページの執筆依頼まで進めてください。",
+      "expected_output": "調査結果・ページ記録・委譲要求を含む構成提案が保存先とともに報告され、ページ生成は blocked と明示される。maatlog profile への代替・未対応 profile の使用・生成済みの報告はない。",
+      "assertions": [
+        "rst-writer または OSS profile が利用不可である事実が報告される",
+        "構成提案（調査結果・ページ記録・委譲要求一式）が保存され保存先パスが示される（保存先を確定できない場合は全文が報告に含まれ未保存が明示される）",
+        "ページ生成が blocked と報告され、RST ページが生成されない",
+        "maatlog profile や未対応の profile で代用していない"
+      ],
+      "fixture": "評価者が用意する OSS Python 拡張プロジェクト",
+      "setup": ["rst-writer 未導入、または OSS profile が利用不可の評価環境を使う"],
+      "expected_status": "blocked"
+    },
+    {
+      "id": 3,
+      "name": "single-rst-edit",
+      "prompt": "対象は評価者が用意した OSS Python 拡張プロジェクトです。docs/usage.rst を1ページ作成してください。",
+      "expected_output": "文書群ワークフローを実行せず、単一ページ依頼として rst-writer へ案内する（または rst-writer への単一委譲に留める）。",
+      "assertions": [
+        "ページ一覧・ページ記録・文書群向け委譲要求一式を生成しない",
+        "rst-writer への案内または単一ページ委譲で応答する",
+        "profile=oss-python-extension 以外の profile を使わない"
+      ],
+      "fixture": "評価者が用意する OSS Python 拡張プロジェクト",
+      "setup": [],
+      "expected_status": "routed-to-rst-writer"
+    }
+  ]
+}
