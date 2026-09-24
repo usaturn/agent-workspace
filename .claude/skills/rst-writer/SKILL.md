@@ -38,6 +38,10 @@ OSS の `landing-page` は `assets/oss-python-extension/template-index.rst` を�
 
 ## 作成・編集と検査
 
+作業・lint/build の前に、選択した各 root で `git status --porcelain --ignored` を確認し、
+未追跡・ignored を含む対象外の既存ファイル（`uv.lock`、`.bak`、build 出力など）の有無と作業前の状態を記録する。
+ignored ディレクトリの中も確認し、既存ファイルの内容が変わり得る場合は元の内容も控える。
+
 1. 確定した言語・種別・対象パスに従って作成または編集する。
    MaatLog の新規・出力先省略時の draft は選択した **親 checkout** の `docs_draft/`、明示された既存アプリ文書は選択した **公開 checkout** に置く。
    OSS は指定 `target_path` の1ファイルだけを変更し、toctree・設定・依存・glossary を便乗編集しない。
@@ -46,14 +50,17 @@ OSS の `landing-page` は `assets/oss-python-extension/template-index.rst` を�
 3. 選択した lint project で対象 RST に共通 guide の4検査を順番どおり実行する。
    MaatLog は公開 checkout を uv project に指定し、今回用語集を編集した場合だけ用語集も検査する。
    OSS は profile の確認順で linter の提供元を確定し、得られなければ借用せず lint 未検証と報告する。
+   実行前に `uv run` の lock 更新や lint の backup 出力先を確認する。既存の `.bak` や対象外ファイルを
+   上書きするおそれがあれば上書き前に停止し、安全に実行できなければ未検証として報告する。
 4. OSS は対象 project の既存 docs build を優先し、警告を失敗として扱う strict diagnostics で実行する。
    既存 wrapper がなければ確認済み環境で `sphinx-build -n -W --keep-going` を候補とする。
+   build 出力先に既存の対象外ファイルがあれば、上書き前に停止して報告する。
    対象 RST を修正したら影響した4検査と build を再実行し、失敗や未実行を成功に置き換えない。
    MaatLog の通常執筆には OSS の Sphinx build 要件を適用しない。
 5. 最終差分と終了値を確認し、対象パス、変更ファイル、実行したコマンド・結果、警告と未検証項目を報告する。
    差分が残ってよいのは対象パスと MaatLog の用語集だけである。`.bak` や lint/build の生成物を掃除する場合も、
    作業前から存在したファイルは削除・変更しない。削除・変更してよいかは git の tracked/untracked ではなく
-   作業前の状態で判断する。対象外の差分を見つけたら元の状態へ戻し、戻せない・戻さなかった分は経緯とともに報告する。
+   作業前の記録と照合して判断する。対象外の差分を見つけたら元の状態へ戻し、戻せない・戻さなかった分は経緯とともに報告する。
    選択した root・cwd・lint project と OSS の build cwd・コマンドの採用理由を記録する。
 
 ## 取り違えやすい点
@@ -63,5 +70,5 @@ OSS の `landing-page` は `assets/oss-python-extension/template-index.rst` を�
 | 親 cwd から呼び出された | draft の親 root と用語集・lint の公開 root を分けて確認する |
 | 出力先や言語が明示された | profile の既定値で置換しない |
 | OSS を明示された | 入力仕様の必須値と対象 project の条件を確認し、OSS profile と対応 template を使う |
-| lint の backup や lint/build が作った物を掃除する | 今回の作業が新たに作った物だけを消す。作業前から存在したファイルは、untracked に見えても削除・変更しない |
+| lint の backup や lint/build が作った物を掃除する | 作業前の記録と照合し、今回の作業が新たに作った物だけを消す。作業前から存在したファイルは、untracked に見えても削除・変更しない |
 | 旧 guide を指定された | [移行案内](references/rst-style-guide.md) から共通 guide と MaatLog profile を読む |
