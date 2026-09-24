@@ -475,7 +475,44 @@ def test_keeps_fresh_debris_directory_younger_than_min_age(isolated_root: Path, 
     assert str(fresh) in result.stdout
 
 
-def test_keeps_old_loose_files_even_after_sibling_directory_is_reaped(isolated_root: Path, tmp_path: Path) -> None:
+def test_keeps_matching_pr_loose_file_when_saved_helper_session_is_reaped(
+    isolated_root: Path, tmp_path: Path
+) -> None:
+    _, session_dir, state_file, _ = _create_helper_session(isolated_root, tmp_path)
+    loose_file = isolated_root / "pr-review-999-diff.patch"
+    loose_file.write_text("unique matching-PR patch content\n", encoding="utf-8")
+    _make_old(loose_file)
+    env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
+    dry_env = {**env, "MAATLOG_CLEANUP_DRY_RUN": "1"}
+
+    dry = _run_cleanup(dry_env)
+
+    assert dry.returncode == 0, dry.stderr
+    assert session_dir.exists()
+    assert state_file.exists()
+    assert (
+        loose_file.read_text(encoding="utf-8") == "unique matching-PR patch content\n"
+    )
+    assert "dry-run: would remove pr-review debris" in dry.stdout
+    assert str(session_dir) in dry.stdout
+    assert "protected loose pr-review file" in dry.stdout
+    assert str(loose_file) in dry.stdout
+
+    live = _run_cleanup(env)
+
+    assert live.returncode == 0, live.stderr
+    assert not session_dir.exists()
+    assert not state_file.exists()
+    assert (
+        loose_file.read_text(encoding="utf-8") == "unique matching-PR patch content\n"
+    )
+    assert "removed pr-review debris" in live.stdout
+    assert str(session_dir) in live.stdout
+    assert "protected loose pr-review file" in live.stdout
+    assert str(loose_file) in live.stdout
+
+
+def test_keeps_old_loose_files_alongside_unverifiable_sibling_directory(isolated_root: Path, tmp_path: Path) -> None:
     debris = isolated_root / "pr-review-999-aaaaaaaa"
     debris.mkdir()
     _make_old(debris)
