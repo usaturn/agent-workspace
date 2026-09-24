@@ -535,6 +535,11 @@ def read_only_git(repo: Path, *args: str) -> str:
     return result.stdout.decode("utf-8", errors="strict")
 
 
+def _has_hidden_tracked_index_entries(listed_files: str) -> bool:
+    """Detect index flags that can hide modified tracked files from status."""
+    return any(entry and (entry[0].islower() or entry[0] == "S") for entry in listed_files.split("\0"))
+
+
 def _require_regular_file(path: Path, description: str) -> None:
     try:
         metadata = path.lstat()
@@ -614,17 +619,31 @@ def _validate_reapable_session(state_value: str) -> tuple[Path, dict[str, Any]]:
 
         status = read_only_git(worktree, "status", "--porcelain", "--untracked-files=all")
         ignored = read_only_git(worktree, "ls-files", "--others", "--ignored", "--exclude-standard")
+        index_entries = read_only_git(worktree, "ls-files", "-v", "-z")
         submodule_artifacts = read_only_git(
             worktree,
             "submodule",
             "foreach",
             "--quiet",
             "--recursive",
-            "git status --porcelain --untracked-files=all && "
-            "git ls-files --others --ignored --exclude-standard",
+            "git status --porcelain --untracked-files=all && git ls-files --others --ignored --exclude-standard",
+        )
+        submodule_index_entries = read_only_git(
+            worktree,
+            "submodule",
+            "foreach",
+            "--quiet",
+            "--recursive",
+            "git ls-files -v -z",
         )
         if status or ignored or submodule_artifacts:
             raise WorkspaceError("session worktree contains dirty, untracked, or ignored files")
+        if _has_hidden_tracked_index_entries(index_entries) or _has_hidden_tracked_index_entries(
+            submodule_index_entries
+        ):
+            raise WorkspaceError(
+                "session worktree contains tracked files with skip-worktree or assume-unchanged flags"
+            )
         return repo, state
     except WorkspaceError:
         raise

@@ -1344,9 +1344,33 @@ def test_reap_check_rejects_unverified_session_without_removing_data(
         assert worktree.exists()
 
 
-def test_reap_check_rejects_ignored_files_inside_initialized_submodule(
+@pytest.mark.parametrize("index_flag", ["--skip-worktree", "--assume-unchanged"])
+def test_reap_check_rejects_flagged_modified_tracked_files(
+    created_session: dict[str, Any],
+    index_flag: str,
+) -> None:
+    result = created_session["result"]
+    worktree = Path(result["worktree"])
+    saved_session(created_session)
+    tracked_file = worktree / "README.md"
+
+    git(worktree, "update-index", index_flag, "README.md")
+    tracked_file.write_text("unsaved local work\n", encoding="utf-8")
+    assert git(worktree, "status", "--porcelain", "--untracked-files=all") == ""
+    assert git(worktree, "ls-files", "--others").strip() == ""
+
+    with pytest.raises(workspace.WorkspaceError):
+        workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"]))
+
+    assert tracked_file.read_text(encoding="utf-8") == "unsaved local work\n"
+    assert worktree.is_dir()
+
+
+@pytest.mark.parametrize("problem", ["ignored", "--skip-worktree", "--assume-unchanged"])
+def test_reap_check_rejects_ignored_or_flagged_files_inside_initialized_submodule(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    problem: str,
 ) -> None:
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     monkeypatch.delenv("CODEX_HOME", raising=False)
@@ -1369,19 +1393,28 @@ def test_reap_check_rejects_ignored_files_inside_initialized_submodule(
     )
     worktree = Path(result["worktree"])
     git(worktree, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
-    ignored = tmp_path / "submodule-excludes"
-    ignored.write_text("ignored-build/\n", encoding="utf-8")
     submodule = worktree / "vendor"
-    git(submodule, "config", "core.excludesFile", str(ignored))
-    artifact = submodule / "ignored-build" / "result.bin"
-    artifact.parent.mkdir()
-    artifact.write_bytes(b"keep me")
+    if problem == "ignored":
+        ignored = tmp_path / "submodule-excludes"
+        ignored.write_text("ignored-build/\n", encoding="utf-8")
+        git(submodule, "config", "core.excludesFile", str(ignored))
+        artifact = submodule / "ignored-build" / "result.bin"
+        artifact.parent.mkdir()
+        artifact.write_bytes(b"keep me")
+    else:
+        git(submodule, "update-index", problem, "README.md")
+        tracked_file = submodule / "README.md"
+        tracked_file.write_text("unsaved submodule work\n", encoding="utf-8")
+        assert git(submodule, "status", "--porcelain", "--untracked-files=all") == ""
     saved_session({"result": result})
 
     with pytest.raises(workspace.WorkspaceError):
         workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"]))
 
-    assert artifact.is_file()
+    if problem == "ignored":
+        assert artifact.is_file()
+    else:
+        assert tracked_file.read_text(encoding="utf-8") == "unsaved submodule work\n"
     assert worktree.is_dir()
 
 
@@ -1415,6 +1448,29 @@ def test_strict_cleanup_refuses_state_changed_after_successful_reap_check(
     assert session_dir.is_dir()
     assert Path(result["worktree"]).is_dir()
     assert Path(saved["destination"]).read_text(encoding="utf-8") == "changed after preflight\n"
+
+
+@pytest.mark.parametrize("index_flag", ["--skip-worktree", "--assume-unchanged"])
+def test_strict_cleanup_rechecks_for_flagged_modified_tracked_files(
+    created_session: dict[str, Any],
+    index_flag: str,
+) -> None:
+    result = created_session["result"]
+    session_dir = Path(result["state_file"]).parent
+    worktree = Path(result["worktree"])
+    saved_session(created_session)
+    assert workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"])) == {"status": "eligible"}
+
+    git(worktree, "update-index", index_flag, "README.md")
+    tracked_file = worktree / "README.md"
+    tracked_file.write_text("unsaved local work after preflight\n", encoding="utf-8")
+
+    with pytest.raises(workspace.WorkspaceError):
+        workspace.cleanup(argparse.Namespace(state=result["state_file"], strict_reap=True))
+
+    assert session_dir.is_dir()
+    assert worktree.is_dir()
+    assert tracked_file.read_text(encoding="utf-8") == "unsaved local work after preflight\n"
 
 
 def test_strict_cleanup_removes_an_eligible_session(created_session: dict[str, Any]) -> None:
