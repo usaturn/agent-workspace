@@ -519,6 +519,43 @@ def require_saved_review(draft: Path, destination: Path) -> None:
         )
 
 
+def pinned_review_ref(pr_number: int) -> str:
+    """Derive the session's pinned fetch ref; it can never leave refs/pr-review/."""
+    if type(pr_number) is not int or pr_number < 1:
+        raise WorkspaceError("invalid PR number in session state")
+    return f"refs/pr-review/{pr_number}"
+
+
+def pinned_ref_commit(repo: Path, pr_ref: str) -> str | None:
+    """Return the exact pinned ref's commit, not a similarly named ref."""
+    existing = str(git(repo, "for-each-ref", "--format=%(refname) %(objectname)", pr_ref))
+    for line in existing.splitlines():
+        name, _, commit = line.partition(" ")
+        if name == pr_ref:
+            return commit
+    return None
+
+
+def delete_pinned_ref(repo: Path, pr_ref: str, expected_commit: str) -> str:
+    """Only delete the ref if it still names this session's commit."""
+    current = pinned_ref_commit(repo, pr_ref)
+    if current is None:
+        return "missing"
+    if current != expected_commit:
+        return "repinned"
+    try:
+        git(repo, "update-ref", "-d", pr_ref, expected_commit)
+    except WorkspaceError:
+        # A concurrent fetch can change the ref between the read and delete.
+        current = pinned_ref_commit(repo, pr_ref)
+        if current is None:
+            return "missing"
+        if current != expected_commit:
+            return "repinned"
+        raise
+    return "deleted"
+
+
 def cleanup(args: argparse.Namespace) -> dict[str, str]:
     repo, state = load_state(args.state)
     session_dir = Path(args.state).resolve(strict=True).parent
@@ -529,12 +566,16 @@ def cleanup(args: argparse.Namespace) -> dict[str, str]:
     with review_save_lock(repo):
         require_saved_review(draft, destination)
         require_session_worktree(worktree, repo)
+        pr_ref = pinned_review_ref(state["pr_number"])
+        pr_ref_status = delete_pinned_ref(repo, pr_ref, state["commit"])
         git(repo, "worktree", "remove", "--force", str(worktree))
         if worktree.exists():
             raise WorkspaceError(f"git did not remove the review worktree: {worktree}")
         shutil.rmtree(session_dir)
     return {
         "destination": str(destination),
+        "pr_ref": pr_ref,
+        "pr_ref_status": pr_ref_status,
         "session_dir": str(session_dir),
         "worktree": str(worktree),
     }

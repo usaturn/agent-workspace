@@ -29,6 +29,7 @@ git の操作はほぼ全て取り消せる。取り消せないのは次の 2 �
 
 ```bash
 git status && git worktree list --porcelain && git branch -vv && git remote -v
+git for-each-ref refs/pr-review
 gh pr list --state open --json number,title,headRefName,headRefOid
 gh pr list --state all --limit 20 --json number,title,state,headRefName,mergedAt
 ```
@@ -39,6 +40,7 @@ Open PR が残っていれば、次は **整理対象外**である。残存 PR 
 - その branch をチェックアウトしている worktree
 - `git worktree list --porcelain` の `HEAD` がオープン PR の `headRefOid` と一致する worktree（detached でも対象外）
 - パスが `/tmp/pr-review-*` の worktree と親ディレクトリ。親の `session.json` の `head_branch` がオープン PR の `headRefName` である場合も含む
+- オープン PR の番号に対応する `refs/pr-review/<PR番号>`（手順 9 の到達可能性判定でも残す）
 
 ### 2. リモートを取り込む
 
@@ -160,7 +162,25 @@ warning: deleting branch '<branch>' that has been merged to
          'refs/remotes/origin/<branch>', but not yet merged to HEAD
 ```
 
-### 9. ゲート B — リモートブランチ削除はユーザに確認する
+### 9. pr-review の pinned ref を削除する
+
+pr-review スキルはレビュー対象の PR head をローカル専用 ref `refs/pr-review/<PR番号>` に pin する。正常終了時は helper の `cleanup` が自セッションの commit を指す ref だけ削除する。別セッションが pin し直した ref や、中断・失敗したセッションの ref は残り得る。
+
+手順 1 のオープン PR の番号に対応する ref は到達可能でも削除しない。残した ref の完全名をユーザに報告する。その他の残存 ref について、指す commit が `origin/main` から到達可能かを確認する。
+
+```bash
+git merge-base --is-ancestor <sha> origin/main
+```
+
+オープン PR に対応しない ref が到達可能なら内容は `origin/main` に取り込み済みであり、pin を消しても失うものは無い。ローカル専用 ref でありゲート B の対象外なので、ユーザー確認なしに削除してよい。
+
+```bash
+git update-ref -d refs/pr-review/<PR番号>
+```
+
+到達不能な ref は削除しない。対応する PR がオープンなら進行中・中断したレビューの可能性があるため残し、マージ済みなのに到達不能なら（force-push 等で履歴から外れた場合）ユーザに報告する。
+
+### 10. ゲート B — リモートブランチ削除はユーザに確認する
 
 手順 8 でローカルブランチを消すと対象名が手元から消える。リモート側から独立に洗い出す。
 
@@ -177,7 +197,7 @@ git push origin --delete <branch>
 git fetch --prune
 ```
 
-### 10. 最終状態を報告する
+### 11. 最終状態を報告する
 
 `git status` / `git worktree list` / `git branch -a` の出力と、削除した対象を報告する。
 
@@ -191,7 +211,7 @@ git fetch --prune
 - リモートブランチを削除してから「不要なら戻せます」と報告しようとしている
 - 「時間が無い」「手早く」と言われたので確認を飛ばそうとしている
 
-**いずれかに該当したら、削除をやめて手順 6 または 9 に戻る。**
+**いずれかに該当したら、削除をやめて手順 6 または 10 に戻る。**
 
 ## 言い訳と現実
 
@@ -214,10 +234,10 @@ git fetch --prune
 - `git branch -D` によるマージ判定の握り潰し
 - clean を確認していない worktree への `--force`
 - ユーザ確認なしの `git push`（`--delete` を含む）
-- Open PR が残っている branch / worktree の削除（detached な pr-review worktree を含む）
+- Open PR が残っている branch / worktree / 対応する `refs/pr-review/*` の削除（detached な pr-review worktree を含む）
 - `reviews/` や `docs_draft/` など gitignore 対象ディレクトリの内容の削除
 
 ## 関連スキル
 
-- `pr-review` — `/tmp/pr-review-*/` の使い捨て worktree と `review-backup/` を作る側。手順 6 の残骸はこのスキルの生成物である
+- `pr-review` — `/tmp/pr-review-*/` の使い捨て worktree、`review-backup/`、`refs/pr-review/<PR番号>` の pinned ref を作る側。手順 6 の残骸と手順 9 の ref はこのスキルの生成物である
 - `version-export` — リリース手順。一時生成物を worktree の外（scratchpad）へ出す原則を共有する
