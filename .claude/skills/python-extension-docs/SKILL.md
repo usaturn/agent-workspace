@@ -11,7 +11,7 @@ OSS の Python 拡張・プラグイン向けに、対象プロジェクトの�
 ## 使う場面 / 使わない場面
 
 - Sphinx 文書群の新規作成・再構成: 本スキル。
-- 単一 `.rst` ページの作成・編集: rst-writer へ案内し、本スキルのワークフローは実行しない。
+- 単一 `.rst` ページの作成・編集: OSS 対象なら `profile: oss-python-extension` を明示して rst-writer へ案内し、本スキルのワークフローは実行しない。
 
 ## 進め方
 
@@ -25,7 +25,8 @@ OSS の Python 拡張・プラグイン向けに、対象プロジェクトの�
 ## 委譲入力
 
 必須: `profile: oss-python-extension`、`document_type`、`target_path`、`language`。
-任意（確認済みの場合だけ渡す）: `audience`、`package_name`、`sphinx_min_version`。
+任意（確認済みの場合だけ渡す）: `audience`、`package_name`。
+確認できた Sphinx 下限と根拠は、委譲入力を増やさず委譲本文に自然言語で添える。
 
 `document_type` の取り得る値と単一ページの書き方の正本は rst-writer の `references/profile-interface.md`・`references/document-types.md` である。独自の文書種別・入力名・runtime API/CLI は追加しない。
 
