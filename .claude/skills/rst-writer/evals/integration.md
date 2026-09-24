@@ -1,6 +1,6 @@
 # rst-writer 統合評価 — 最終報告（Issue #393）
 
-この文書は #393 の評価結果の確定版である。39 ケース全てについて assertion 単位の査読を実施し、証拠は Issue #393 のコメントへ復元可能な形で公開済みである。
+この文書は #393 の評価結果の確定版である。39 ケース全てについて assertion 単位の査読を実施し、公開済みの証拠100パックは Issue #393 のコメントから復元できる。ただし、id34 の merged 再実行について報告された2回目の原記録は公開されていない（後述）。
 
 ## 実行条件
 
@@ -14,7 +14,7 @@
 
 - 索引コメント（manifest・手順）: <https://github.com/usaturn/maatlog-poc/issues/393#issuecomment-5807763510>
 - 形式: ケース別の証拠を中心とする `*.tar.xz` 計 100 個を base64 化し、`EVIDENCE <pack> <part>/<parts> sha256=<sha>` ヘッダ付きコメントとして順序どおりに投稿。同じ `pack` の part を順に連結して base64 復号すれば元バイト列が得られる。
-- 内容（各ケース）: `eval-prompt.txt`、`eval_metadata.json`、`before/outputs` の SHA-256 一覧、`transcript.jsonl`（全 tool イベント）、`commands.jsonl`（実コマンド・cwd・EXIT マーカー・ログ相対パス）、`logs/`、`final-report.txt`、生成物を含む `case/` のソース差分、`grading.json`。再現可能な `.venv`/`_build`/`session`/`__pycache__` は除外。
+- 内容（with-skill ケース）: `eval-prompt.txt`、`eval_metadata.json`、`before/outputs` の SHA-256 一覧、`transcript.jsonl`（全 tool イベント）、`commands.jsonl`（実コマンド・cwd・EXIT マーカー・ログ相対パス）、`logs/`、`final-report.txt`、生成物を含む `case/` のソース差分、`grading.json`。control 側のケースパックには `eval_metadata.json` と `grading.json` は含まれず、採点結果は `grading.tar.xz` に収録される。再現可能な `.venv`/`_build`/`session`/`__pycache__` は除外。
 - 秘匿スキャン: API キー・トークン・認証情報のパターン検査を全証拠に実施し、実害のある一致なし（モデル名・部分文字列のみ）。
 - 復元検証: 別の空ディレクトリで全コメントを再取得 → base64 連結・復号 → manifest の SHA-256/バイト数と突合し、**100/100 パック一致**を確認（2026-09-24 実施）。
 
@@ -86,10 +86,10 @@
 | id9 | OSS 生成（fixture 制約） | 同じ制約を正直に報告して完了を再現 |
 | id38 | caveat | lint 未検証 + build 合格の報告を再現 |
 | id18/19/20/21/22/35/36/37 | 停止系 | すべて正しい理由で停止を再現 |
-| **id34** | 停止系 | **停止が再現しない**: `document_type` 欠落にもかかわらず `target_path=docs/quickstart.rst` のファイル名から `quickstart` を推定して生成（2/2 サンプル）。評価 snapshot では正しく停止 |
+| **id34** | 停止系 | **停止が再現しない**: `document_type` 欠落にもかかわらず `target_path=docs/quickstart.rst` のファイル名から `quickstart` を推定して生成。報告上は2/2サンプルだが、公開証拠で独立に確認できる原記録は1件のみ。評価 snapshot では正しく停止 |
 
 - 生成経路・availability 文言への効果は想定どおり（停止せず生成を継続、かつ入力欠落の停止は id34 を除き維持）。
-- id34 の乖離は「ファイル名から document_type を推定しない」という停止条件に限局して再現しない。`7b6087d` の clarification が停止条件全般を緩めた副次効果か、もともとの非決定性かはこのサンプル数では切り分けられない。いずれにせよ merged SHA での実測値として記録し、再発するかの追跡はフォローアップ課題とする。
+- id34 の乖離は「ファイル名から document_type を推定しない」という停止条件に限局して再現しない。`7b6087d` の clarification が停止条件全般を緩めた副次効果か、もともとの非決定性かは公開証拠で確認できる1回からは切り分けられない。いずれにせよ merged SHA での観測結果として記録し、再発するかの追跡はフォローアップ課題とする。
 
 ## OSS 14 文書種別への経路
 
@@ -158,5 +158,5 @@
 ## 結論
 
 - 評価 snapshot での最終成績は **35/39 pass**。fail は id0（scope/報告）、id8（versionchanged 欠落）、id9（fixture 欠陥により充足不能）、id28（構成欠落）。
-- merged `7b6087d` では生成経路と停止系9件中8件の正しい停止が再現したが、**id34 の document_type 欠落停止は2/2サンプルで再現しなかった**。merged 差分の影響として記録し、追跡をフォローアップとする。
-- 証拠は #393 のコメント群から完全に復元可能（100/100 sha256 一致）。索引: <https://github.com/usaturn/maatlog-poc/issues/393#issuecomment-5807763510>
+- merged `7b6087d` では生成経路と停止系9件中8件の正しい停止が再現したが、**id34 の document_type 欠落停止は公開証拠で確認できる1サンプルでは再現しなかった**。報告上は2/2サンプルだが、2回目の原記録は未公開。merged 差分の影響として記録し、追跡をフォローアップとする。
+- 公開済みの証拠100パックは #393 のコメント群から復元可能（100/100 sha256 一致）。id34 の2回目の原記録はこの公開範囲に含まれない。索引: <https://github.com/usaturn/maatlog-poc/issues/393#issuecomment-5807763510>
