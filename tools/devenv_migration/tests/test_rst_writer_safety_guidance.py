@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-SKILL = Path(__file__).resolve().parents[1] / "SKILL.md"
+SKILL = Path(__file__).resolve().parents[3] / ".claude/skills/rst-writer/SKILL.md"
 
 
 def test_preflight_inspects_untracked_directories_as_well_as_ignored_ones() -> None:
