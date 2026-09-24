@@ -1,24 +1,14 @@
-"""Issue #146 の契約テスト: /tmp/pr-review-* の残骸と yarn キャッシュの定期掃除。
+"""定期 cleanup が保護対象を残し、保存済み helper session だけを reaper に渡すことを検証する。
 
-安全条件（Issue #152 共有仕様 §4）を固定する:
-
-- 未コミット変更のある git 作業ツリーは削除しない
-- 使用中（プロセスの cwd）と判定できるものは削除しない
-- 経過日数のみを削除条件にしない（安全条件との AND）
-- 冪等に何度でも実行できる。削除した対象と件数を出力する
-- 実行契機を「手動で持ち越さない」（install_beforehand.bash と zshrc.txt から呼ばれる）
-- git worktree として登録済みでも、上記の安全条件を満たせば `git worktree remove
-  --force`（1 回。status が取得できて空のときに限る）で git 管理と整合させて
-  撤去する。PR #159 以降 pr-review スキルは save 成功時に worktree を自動削除
-  するが、異常終了や cleanup 失敗時には残るため、これをしないと debris が
-  溜まり続ける。submodule 初期化済み worktree も対象。
-- loose なセッション状態ファイルの掃除は、ディレクトリ削除を契機にせず独立に
-  走らせる。#159 以降 pr-review が自分でディレクトリを消すため、契機にすると
-  loose ファイルには二度と掃除が来ない。
+- pr-review-* directory は経過日数・名前だけで削除しない。helper が完全な保存済み session と確認した場合のみ削除する。
+- 未知の session state、追加ファイル、dirty/ignored worktree、loose pr-review-* file は保護して理由とパスを報告する。
+- review-fix-planning.* と yarn の既存 cleanup、定期実行の間引きは維持する。
 """
 
 from __future__ import annotations
 
+import argparse
+import importlib.util
 import os
 import shlex
 import subprocess
@@ -31,6 +21,11 @@ ROOT = Path(__file__).resolve().parents[3]
 CLEANUP_SCRIPT = ROOT / ".devcontainer/cleanup-workspace.bash"
 INSTALL_SCRIPT = ROOT / ".devcontainer/install_beforehand.bash"
 ZSHRC = ROOT / ".devcontainer/zshrc.txt"
+HELPER_SCRIPT = ROOT / ".agents/skills/pr-review/scripts/pr_review_workspace.py"
+HELPER_SPEC = importlib.util.spec_from_file_location("pr_review_workspace", HELPER_SCRIPT)
+assert HELPER_SPEC is not None and HELPER_SPEC.loader is not None
+pr_review_workspace = importlib.util.module_from_spec(HELPER_SPEC)
+HELPER_SPEC.loader.exec_module(pr_review_workspace)
 
 TWO_DAYS_SECONDS = 2 * 24 * 60 * 60
 
@@ -40,7 +35,7 @@ def _make_old(path: Path, days: float = 2) -> None:
     os.utime(path, (old, old))
 
 
-def _run_cleanup(env_overrides: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def _run_cleanup(env_overrides: dict[str, str], cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env.update(env_overrides)
     return subprocess.run(
@@ -49,6 +44,7 @@ def _run_cleanup(env_overrides: dict[str, str]) -> subprocess.CompletedProcess[s
         check=False,
         text=True,
         capture_output=True,
+        cwd=cwd,
     )
 
 
@@ -203,6 +199,44 @@ def _init_repo(path: Path) -> None:
     subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=path, check=True)
 
 
+def _create_helper_session(
+    isolated_root: Path,
+    tmp_path: Path,
+    *,
+    save: bool = True,
+    write_draft: bool = True,
+    ignored_file: bool = False,
+) -> tuple[Path, Path, Path, Path]:
+    repo = tmp_path / "helper-main-repo"
+    _init_repo(repo)
+    if ignored_file:
+        (repo / ".gitignore").write_text("ignored.log\n", encoding="utf-8")
+        subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "add ignored file rule"], cwd=repo, check=True)
+    commit = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, check=True, text=True, capture_output=True
+    ).stdout.strip()
+    created = pr_review_workspace.create(
+        argparse.Namespace(
+            repo=str(repo),
+            pr_number=999,
+            commit=commit,
+            head_branch="feature/periodic-cleanup",
+            model_name="test-model",
+            temp_root=str(isolated_root),
+        )
+    )
+    session_dir = Path(created["state_file"]).parent
+    state_file = Path(created["state_file"])
+    draft = Path(created["draft"])
+    if write_draft:
+        draft.write_text("saved review draft\n", encoding="utf-8")
+    if save:
+        pr_review_workspace.save(argparse.Namespace(state=str(state_file)))
+    _make_old(session_dir)
+    return repo, session_dir, state_file, draft
+
+
 def _add_worktree(main_repo: Path, worktree: Path) -> None:
     subprocess.run(
         ["git", "worktree", "add", "--detach", str(worktree)],
@@ -254,7 +288,166 @@ def _old_registered_submodule_worktree(isolated_root: Path, tmp_path: Path, name
     return main_repo, review_dir, worktree
 
 
-def test_removes_old_pure_debris_directory(isolated_root: Path, tmp_path: Path) -> None:
+def test_reaps_saved_helper_session(isolated_root: Path, tmp_path: Path) -> None:
+    repo, session_dir, state_file, _ = _create_helper_session(isolated_root, tmp_path)
+    worktree = session_dir / "worktree"
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"), cwd=tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert not session_dir.exists()
+    assert not worktree.exists()
+    assert str(session_dir) in result.stdout
+    assert "removed pr-review debris" in result.stdout
+    assert not state_file.exists()
+    assert _registered_worktrees(repo) == [str(repo)]
+
+
+def test_skips_copied_session_state(isolated_root: Path, tmp_path: Path) -> None:
+    _, source_dir, state_file, _ = _create_helper_session(isolated_root, tmp_path)
+    copied_dir = isolated_root / "pr-review-999-copied00"
+    copied_dir.mkdir()
+    copied_state = copied_dir / "session.json"
+    copied_state.write_bytes(state_file.read_bytes())
+    _make_old(copied_dir)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert copied_dir.exists()
+    assert copied_state.exists()
+    assert "skip (unverifiable pr-review session)" in result.stdout
+    assert str(copied_dir) in result.stdout
+    assert not source_dir.exists()
+
+
+def test_keeps_old_unverifiable_loose_file(isolated_root: Path, tmp_path: Path) -> None:
+    loose = isolated_root / "pr-review-999-session.env"
+    loose.write_text("unique user content\n", encoding="utf-8")
+    _make_old(loose)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert loose.read_text(encoding="utf-8") == "unique user content\n"
+    assert str(loose) in result.stdout
+    assert "protected loose pr-review file" in result.stdout
+
+
+def test_keeps_unknown_scratch_directory_suffixes(isolated_root: Path, tmp_path: Path) -> None:
+    candidates = [
+        isolated_root / "pr-review-999-session",
+        isolated_root / "pr-review-999-progress",
+        isolated_root / "pr-review-999-collect",
+    ]
+    for candidate in candidates:
+        candidate.mkdir()
+        (candidate / "user-data.txt").write_text("keep me\n", encoding="utf-8")
+        _make_old(candidate)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    for candidate in candidates:
+        assert (candidate / "user-data.txt").read_text(encoding="utf-8") == "keep me\n"
+        assert str(candidate) in result.stdout
+    assert "skip (unverifiable pr-review session)" in result.stdout
+
+
+def test_keeps_unsaved_helper_session(isolated_root: Path, tmp_path: Path) -> None:
+    _, session_dir, _, draft = _create_helper_session(isolated_root, tmp_path, save=False)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert session_dir.exists()
+    assert draft.read_text(encoding="utf-8") == "saved review draft\n"
+    assert "review destination does not hold the pinned draft" in result.stdout
+    assert str(session_dir) in result.stdout
+
+
+def test_keeps_saved_session_with_extra_file(isolated_root: Path, tmp_path: Path) -> None:
+    _, session_dir, _, _ = _create_helper_session(isolated_root, tmp_path)
+    extra = session_dir / "user-notes.txt"
+    extra.write_text("unique note\n", encoding="utf-8")
+    _make_old(session_dir)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert extra.read_text(encoding="utf-8") == "unique note\n"
+    assert "session contains unaccounted-for files" in result.stdout
+    assert str(session_dir) in result.stdout
+
+
+def test_dry_run_preserves_saved_session_then_live_cleanup_reaps_it(isolated_root: Path, tmp_path: Path) -> None:
+    repo, session_dir, _, _ = _create_helper_session(isolated_root, tmp_path)
+    worktree = session_dir / "worktree"
+    env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
+    dry_env = {**env, "MAATLOG_CLEANUP_DRY_RUN": "1"}
+
+    dry = _run_cleanup(dry_env)
+    assert dry.returncode == 0, dry.stderr
+    assert session_dir.exists()
+    assert worktree.exists()
+    assert "dry-run: would remove pr-review debris" in dry.stdout
+    assert "pr-review cleanup: removed=1 skipped=0" in dry.stdout
+
+    live = _run_cleanup(env)
+    assert live.returncode == 0, live.stderr
+    assert not session_dir.exists()
+    assert not worktree.exists()
+    assert "removed pr-review debris" in live.stdout
+    assert _registered_worktrees(repo) == [str(repo)]
+
+
+def test_keeps_helper_session_with_dirty_worktree(isolated_root: Path, tmp_path: Path) -> None:
+    _, session_dir, _, _ = _create_helper_session(isolated_root, tmp_path)
+    secret = session_dir / "worktree" / "untracked-secret.txt"
+    secret.write_text("retain this\n", encoding="utf-8")
+    _make_old(session_dir)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert secret.read_text(encoding="utf-8") == "retain this\n"
+    assert "dirty, untracked, or ignored files" in result.stdout
+    assert str(session_dir) in result.stdout
+
+
+def test_keeps_helper_session_with_ignored_worktree_file(isolated_root: Path, tmp_path: Path) -> None:
+    _, session_dir, _, _ = _create_helper_session(isolated_root, tmp_path, ignored_file=True)
+    worktree = session_dir / "worktree"
+    ignored = worktree / "ignored.log"
+    ignored.write_text("retain ignored data\n", encoding="utf-8")
+    _make_old(session_dir)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert ignored.read_text(encoding="utf-8") == "retain ignored data\n"
+    assert "dirty, untracked, or ignored files" in result.stdout
+    assert str(session_dir) in result.stdout
+
+
+def test_skips_symlink_pr_review_directory(isolated_root: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside-session"
+    outside.mkdir()
+    marker = outside / "unique-user-data.txt"
+    marker.write_text("keep outside\n", encoding="utf-8")
+    candidate = isolated_root / "pr-review-999-symlink"
+    candidate.symlink_to(outside, target_is_directory=True)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert candidate.is_symlink()
+    assert marker.read_text(encoding="utf-8") == "keep outside\n"
+    assert "symlink" in result.stdout
+    assert str(candidate) in result.stdout
+
+
+def test_keeps_old_unverifiable_pr_review_directory(isolated_root: Path, tmp_path: Path) -> None:
     debris = isolated_root / "pr-review-999-aaaaaaaa"
     (debris / "review-backup").mkdir(parents=True)
     (debris / "session.json").write_text("{}")
@@ -263,9 +456,10 @@ def test_removes_old_pure_debris_directory(isolated_root: Path, tmp_path: Path) 
     result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
 
     assert result.returncode == 0, result.stderr
-    assert not debris.exists()
-    assert "removed" in result.stdout
+    assert debris.exists()
+    assert (debris / "session.json").read_text() == "{}"
     assert str(debris) in result.stdout
+    assert "unverifiable pr-review session" in result.stdout
 
 
 def test_keeps_fresh_debris_directory_younger_than_min_age(isolated_root: Path, tmp_path: Path) -> None:
@@ -277,13 +471,11 @@ def test_keeps_fresh_debris_directory_younger_than_min_age(isolated_root: Path, 
 
     assert result.returncode == 0, result.stderr
     assert fresh.exists()
+    assert "younger than" in result.stdout
+    assert str(fresh) in result.stdout
 
 
-def test_removes_orphaned_loose_session_files_when_no_sibling_directory_remains(
-    isolated_root: Path, tmp_path: Path
-) -> None:
-    """PR 番号を共有する pr-review-<PR>-* ディレクトリが他に残っていなければ、
-    /tmp 直下の対になる loose なセッション状態ファイルも一緒に片付く。"""
+def test_keeps_old_loose_files_even_after_sibling_directory_is_reaped(isolated_root: Path, tmp_path: Path) -> None:
     debris = isolated_root / "pr-review-999-aaaaaaaa"
     debris.mkdir()
     _make_old(debris)
@@ -297,57 +489,41 @@ def test_removes_orphaned_loose_session_files_when_no_sibling_directory_remains(
     result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
 
     assert result.returncode == 0, result.stderr
-    assert not debris.exists()
-    assert not patch_file.exists()
-    assert not env_file.exists()
-    assert "removed orphaned session file" in result.stdout
+    assert debris.exists()
+    assert patch_file.read_text() == "diff\n"
+    assert env_file.read_text() == "PR_NUMBER=999\n"
+    assert str(patch_file) in result.stdout
+    assert str(env_file) in result.stdout
+    assert "protected loose pr-review file" in result.stdout
 
 
-def test_keeps_fresh_orphaned_loose_session_files(isolated_root: Path, tmp_path: Path) -> None:
-    """sibling ディレクトリが消えても、作りたての loose ファイルは age ゲートで残す。"""
-    debris = isolated_root / "pr-review-999-looseaaa"
-    debris.mkdir()
-    _make_old(debris)
+def test_keeps_fresh_loose_files_and_reports_them(isolated_root: Path, tmp_path: Path) -> None:
     patch_file = isolated_root / "pr-review-999-diff.patch"
     patch_file.write_text("fresh patch\n")
 
     result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
 
     assert result.returncode == 0, result.stderr
-    assert not debris.exists()
-    assert patch_file.exists()
-    assert "removed orphaned session file" not in result.stdout
+    assert patch_file.read_text() == "fresh patch\n"
+    assert str(patch_file) in result.stdout
 
 
-def test_keeps_loose_session_files_while_a_sibling_directory_remains(isolated_root: Path, tmp_path: Path) -> None:
-    """同じ PR 番号の別インスタンスがまだ残っていれば、loose ファイルには触れない
-    （他インスタンスがまだ参照しているかもしれないため）。"""
-    removable = isolated_root / "pr-review-999-aaaaaaaa"
-    removable.mkdir()
-    _make_old(removable)
+def test_keeps_loose_files_while_a_sibling_directory_remains(isolated_root: Path, tmp_path: Path) -> None:
     still_active = isolated_root / "pr-review-999-bbbbbbbb"
     still_active.mkdir()
-    # mtime is "now": too young to remove, so this sibling survives the run.
     patch_file = isolated_root / "pr-review-999-diff.patch"
     patch_file.write_text("diff\n")
 
     result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
 
     assert result.returncode == 0, result.stderr
-    assert not removable.exists()
     assert still_active.exists()
-    assert patch_file.exists()
+    assert patch_file.read_text() == "diff\n"
+    assert str(still_active) in result.stdout
+    assert str(patch_file) in result.stdout
 
 
-def test_removes_orphaned_loose_session_files_when_no_directory_ever_existed(
-    isolated_root: Path, tmp_path: Path
-) -> None:
-    """ディレクトリが 1 つも無い PR の loose ファイルも掃除される。
-
-    PR #159 で pr-review スキルが自身の worktree・セッションディレクトリを
-    削除するようになったため、loose ファイルは「ディレクトリ削除」という
-    トリガを失う。ディレクトリの有無と独立に掃除できなければならない。
-    """
+def test_keeps_old_loose_files_when_no_directory_ever_existed(isolated_root: Path, tmp_path: Path) -> None:
     patch_file = isolated_root / "pr-review-777-diff.patch"
     patch_file.write_text("diff\n")
     env_file = isolated_root / "pr-review-777-session.env"
@@ -358,13 +534,13 @@ def test_removes_orphaned_loose_session_files_when_no_directory_ever_existed(
     result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
 
     assert result.returncode == 0, result.stderr
-    assert not patch_file.exists()
-    assert not env_file.exists()
-    assert "removed orphaned session file" in result.stdout
+    assert patch_file.read_text() == "diff\n"
+    assert env_file.read_text() == "PR_NUMBER=777\n"
+    assert str(patch_file) in result.stdout
+    assert str(env_file) in result.stdout
 
 
-def test_removes_orphaned_loose_session_files_with_dot_suffix(isolated_root: Path, tmp_path: Path) -> None:
-    """`pr-review-<PR>.diff` のようなドット区切りも PR 番号を取り出して掃除する。"""
+def test_keeps_old_loose_files_with_dot_suffix(isolated_root: Path, tmp_path: Path) -> None:
     dotted = isolated_root / "pr-review-778.diff"
     dotted.write_text("diff\n")
     bare = isolated_root / "pr-review-779"
@@ -375,8 +551,10 @@ def test_removes_orphaned_loose_session_files_with_dot_suffix(isolated_root: Pat
     result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
 
     assert result.returncode == 0, result.stderr
-    assert not dotted.exists()
-    assert not bare.exists()
+    assert dotted.read_text() == "diff\n"
+    assert bare.read_text() == "shorthead\n"
+    assert str(dotted) in result.stdout
+    assert str(bare) in result.stdout
 
 
 def test_ignores_loose_files_that_do_not_match_the_pr_number_pattern(isolated_root: Path, tmp_path: Path) -> None:
@@ -424,33 +602,27 @@ def test_keeps_loose_session_files_while_a_directory_remains_without_removal(
     assert result.returncode == 0, result.stderr
     assert still_active.exists()
     assert patch_file.exists()
+    assert str(patch_file) in result.stdout
 
 
-def test_survivor_check_is_scoped_per_pr_number(isolated_root: Path, tmp_path: Path) -> None:
-    """生存ディレクトリの有無は PR 番号ごとに判定される（他 PR の loose を巻き込まない）。
-
-    survivor 判定を「1 つでも生存ディレクトリがあれば全 PR の loose 掃除を止める」
-    に劣化させると、791 の loose が保護されてしまいこのテストは FAIL する
-    （劣化の実測は Task 3 の修正レポートを参照）。
-    """
+def test_all_matching_loose_files_are_protected_independent_of_pr_number(isolated_root: Path, tmp_path: Path) -> None:
     still_active = isolated_root / "pr-review-790-bbbbbbbb"
     still_active.mkdir()
-    # mtime is "now": too young to remove, so 790 survives regardless of PR 791.
     patch_790 = isolated_root / "pr-review-790-diff.patch"
-    patch_790.write_text("diff\n")
+    patch_790.write_text("diff-790\n")
     _make_old(patch_790)
-
-    # 791 にはディレクトリが一切無い（#159 以降の典型パターン）。
     patch_791 = isolated_root / "pr-review-791-diff.patch"
-    patch_791.write_text("diff\n")
+    patch_791.write_text("diff-791\n")
     _make_old(patch_791)
 
     result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
 
     assert result.returncode == 0, result.stderr
     assert still_active.exists()
-    assert patch_790.exists()
-    assert not patch_791.exists()
+    assert patch_790.read_text() == "diff-790\n"
+    assert patch_791.read_text() == "diff-791\n"
+    assert str(patch_790) in result.stdout
+    assert str(patch_791) in result.stdout
 
 
 def test_keeps_fresh_loose_session_files_without_any_directory(isolated_root: Path, tmp_path: Path) -> None:
@@ -462,10 +634,10 @@ def test_keeps_fresh_loose_session_files_without_any_directory(isolated_root: Pa
 
     assert result.returncode == 0, result.stderr
     assert patch_file.exists()
+    assert str(patch_file) in result.stdout
 
 
-def test_dry_run_reports_orphaned_loose_files_without_deleting(isolated_root: Path, tmp_path: Path) -> None:
-    """dry-run はディレクトリ無しの loose ファイルを報告するが削除しない。"""
+def test_dry_run_reports_protected_loose_files_without_deleting(isolated_root: Path, tmp_path: Path) -> None:
     patch_file = isolated_root / "pr-review-782-diff.patch"
     patch_file.write_text("diff\n")
     _make_old(patch_file)
@@ -475,25 +647,12 @@ def test_dry_run_reports_orphaned_loose_files_without_deleting(isolated_root: Pa
     result = _run_cleanup(env)
 
     assert result.returncode == 0, result.stderr
-    assert patch_file.exists()
-    assert "dry-run: would remove orphaned session file" in result.stdout
+    assert patch_file.read_text() == "diff\n"
+    assert "protected loose pr-review file" in result.stdout
     assert str(patch_file) in result.stdout
 
 
-def test_dry_run_and_live_agree_on_orphaned_loose_files(isolated_root: Path, tmp_path: Path) -> None:
-    """ディレクトリ削除が実際に成功する経路では、dry-run の報告対象と実行の
-    削除対象が一致する。
-
-    dry-run ではディレクトリが実際には消えないため、「同じ PR のディレクトリが
-    残っているか」の判定が実行時とずれ得る。ずれないことを固定する。
-
-    ただし dry-run は `git worktree remove --force` / `rm -rf` を一切実行せず
-    成功したものとみなすため、実際にそれらが失敗する経路では一致しない。
-    その場合の乖離は常に dry-run が過剰報告する方向にのみ起きる（live は
-    ディレクトリが物理的に残るため loose ファイルを保護する側に倒れ、
-    データを失う方向には乖離しない）。この安全な乖離は
-    `test_dry_run_over_reports_when_directory_removal_actually_fails` で固定する。
-    """
+def test_dry_run_and_live_keep_unverified_directory_and_loose_file(isolated_root: Path, tmp_path: Path) -> None:
     debris = isolated_root / "pr-review-783-aaaaaaaa"
     debris.mkdir()
     _make_old(debris)
@@ -501,69 +660,44 @@ def test_dry_run_and_live_agree_on_orphaned_loose_files(isolated_root: Path, tmp
     patch_file.write_text("diff\n")
     _make_old(patch_file)
 
-    env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
-    env["MAATLOG_CLEANUP_DRY_RUN"] = "1"
-    dry = _run_cleanup(env)
-
-    assert dry.returncode == 0, dry.stderr
-    assert "dry-run: would remove orphaned session file" in dry.stdout
-    assert str(patch_file) in dry.stdout
-    assert debris.exists()
-    assert patch_file.exists()
-
+    dry_env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
+    dry_env["MAATLOG_CLEANUP_DRY_RUN"] = "1"
+    dry = _run_cleanup(dry_env)
     live = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
 
+    assert dry.returncode == 0, dry.stderr
     assert live.returncode == 0, live.stderr
-    assert not debris.exists()
-    assert not patch_file.exists()
+    assert debris.exists()
+    assert patch_file.read_text() == "diff\n"
+    assert str(debris) in dry.stdout and str(debris) in live.stdout
+    assert str(patch_file) in dry.stdout and str(patch_file) in live.stdout
 
 
-def test_dry_run_over_reports_when_directory_removal_actually_fails(isolated_root: Path, tmp_path: Path) -> None:
-    """`rm -rf` が実際には失敗する経路で、dry-run と live の乖離が
-    安全な方向（過剰報告）にのみ起きることを固定する。
-
-    isolated_root 自体を書き込み不可にし、配下のエントリを一切 unlink
-    できない状態を作る。dry-run は実削除を試みないため常に「削除できる」
-    前提で loose ファイルを過剰報告する。live は実際に `rm -rf` が失敗し、
-    ディレクトリが物理的に残るため、同じ PR の loose ファイルは
-    生存ディレクトリありとして保護される（= 誤って消えることは無い）。
-    """
+def test_dry_run_and_live_retain_legacy_worktree_and_loose_file(isolated_root: Path, tmp_path: Path) -> None:
     debris = isolated_root / "pr-review-784-aaaaaaaa"
     debris.mkdir()
+    (debris / "worktree").mkdir()
     _make_old(debris)
     patch_file = isolated_root / "pr-review-784-diff.patch"
     patch_file.write_text("diff\n")
     _make_old(patch_file)
 
-    original_mode = isolated_root.stat().st_mode
-    isolated_root.chmod(0o555)  # 親ディレクトリから書き込み権限を外し、unlink を禁止する。
-    try:
-        env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
-        env["MAATLOG_CLEANUP_DRY_RUN"] = "1"
-        dry = _run_cleanup(env)
+    dry_env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
+    dry_env["MAATLOG_CLEANUP_DRY_RUN"] = "1"
+    dry = _run_cleanup(dry_env)
+    live = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
 
-        assert dry.returncode == 0, dry.stderr
-        assert "dry-run: would remove pr-review debris" in dry.stdout
-        assert "dry-run: would remove orphaned session file" in dry.stdout
-        assert str(patch_file) in dry.stdout
-        assert debris.exists()
-        assert patch_file.exists()
-
-        live = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
-
-        assert live.returncode == 0, live.stderr
-        assert "failed to remove" in live.stderr
-        # live は実際には消せなかった -> ディレクトリも loose ファイルも残る
-        # （dry-run は両方消せると報告していたため、ここが乖離点）。
-        assert debris.exists()
-        assert patch_file.exists()
-    finally:
-        isolated_root.chmod(original_mode)
+    assert dry.returncode == 0, dry.stderr
+    assert live.returncode == 0, live.stderr
+    assert debris.exists()
+    assert (debris / "worktree").exists()
+    assert patch_file.read_text() == "diff\n"
+    assert str(debris) in dry.stdout and str(debris) in live.stdout
+    assert str(patch_file) in dry.stdout and str(patch_file) in live.stdout
 
 
-def test_releases_registered_clean_old_worktree_via_git_worktree_remove(isolated_root: Path, tmp_path: Path) -> None:
-    """登録済み・クリーン・古い worktree は git worktree remove で撤去され、
-    親ディレクトリごと削除される（#146 フォローアップ: 根本原因への対応）。"""
+def test_keeps_registered_old_worktree_without_helper_state(isolated_root: Path, tmp_path: Path) -> None:
+    """登録済みでクリーンでも、helper state が無い worktree は自動削除しない。"""
     main_repo = tmp_path / "main-repo"
     _init_repo(main_repo)
 
@@ -579,17 +713,16 @@ def test_releases_registered_clean_old_worktree_via_git_worktree_remove(isolated
     result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
 
     assert result.returncode == 0, result.stderr
-    assert "released registered worktree via git worktree remove" in result.stdout
-    assert not review_dir.exists()
-    assert not worktree.exists()
-    # 元のリポジトリ自体は無傷で、worktree の登録だけが正しく外れている。
+    assert review_dir.exists()
+    assert worktree.exists()
+    assert str(review_dir) in result.stdout
+    assert "unverifiable pr-review session" in result.stdout
     assert main_repo.exists()
-    assert str(worktree) not in _registered_worktrees(main_repo)
-    assert _registered_worktrees(main_repo) == [str(main_repo)]
+    assert str(worktree) in _registered_worktrees(main_repo)
 
 
-def test_dry_run_does_not_release_registered_worktree(isolated_root: Path, tmp_path: Path) -> None:
-    """dry-run では git worktree remove を実行しない（稼働中の他レビューを壊さないための確認手段）。"""
+def test_dry_run_keeps_unverified_registered_worktree(isolated_root: Path, tmp_path: Path) -> None:
+    """dry-run でも helper state の無い worktree は削除候補として報告しない。"""
     main_repo = tmp_path / "main-repo-dry"
     _init_repo(main_repo)
 
@@ -605,16 +738,15 @@ def test_dry_run_does_not_release_registered_worktree(isolated_root: Path, tmp_p
     result = _run_cleanup(env)
 
     assert result.returncode == 0, result.stderr
-    assert "would run: git worktree remove" in result.stdout
+    assert "would run: git worktree remove" not in result.stdout
     assert review_dir.exists()
     assert worktree.exists()
+    assert str(review_dir) in result.stdout
     assert str(worktree) in _registered_worktrees(main_repo)
 
 
-def test_releases_registered_clean_old_worktree_with_initialized_submodule(
-    isolated_root: Path, tmp_path: Path
-) -> None:
-    """submodule を update --init した登録済み・クリーン・古い worktree も撤去する（#146 の典型残骸）。"""
+def test_keeps_registered_old_submodule_worktree_without_helper_state(isolated_root: Path, tmp_path: Path) -> None:
+    """submodule を初期化した legacy worktree も helper state が無ければ保持する。"""
     main_repo, review_dir, worktree = _old_registered_submodule_worktree(isolated_root, tmp_path, "submodaa")
     assert (worktree / "public" / ".git").exists()
     assert str(worktree) in _registered_worktrees(main_repo)
@@ -622,30 +754,31 @@ def test_releases_registered_clean_old_worktree_with_initialized_submodule(
     result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
 
     assert result.returncode == 0, result.stderr
-    assert "released registered worktree via git worktree remove" in result.stdout
-    assert not review_dir.exists()
-    assert str(worktree) not in _registered_worktrees(main_repo)
-    assert _registered_worktrees(main_repo) == [str(main_repo)]
+    assert review_dir.exists()
+    assert str(worktree) in _registered_worktrees(main_repo)
+    assert str(review_dir) in result.stdout
+    assert "unverifiable pr-review session" in result.stdout
     assert main_repo.exists()
 
 
-def test_dry_run_and_live_agree_on_initialized_submodule_worktree(isolated_root: Path, tmp_path: Path) -> None:
-    """submodule 初期化済み worktree でも dry-run と本番の removed/skipped が一致する。"""
+def test_dry_run_and_live_preserve_unverified_submodule_worktree(isolated_root: Path, tmp_path: Path) -> None:
     main_repo, review_dir, worktree = _old_registered_submodule_worktree(isolated_root, tmp_path, "subdry01")
     env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
-    dry_env = dict(env)
-    dry_env["MAATLOG_CLEANUP_DRY_RUN"] = "1"
+    dry_env = {**env, "MAATLOG_CLEANUP_DRY_RUN": "1"}
 
     dry = _run_cleanup(dry_env)
     assert dry.returncode == 0, dry.stderr
     assert review_dir.exists()
     assert str(worktree) in _registered_worktrees(main_repo)
-    assert "pr-review cleanup: removed=1 skipped=0" in dry.stdout
+    assert "pr-review cleanup: removed=0 skipped=1" in dry.stdout
+    assert str(review_dir) in dry.stdout
 
     live = _run_cleanup(env)
     assert live.returncode == 0, live.stderr
-    assert not review_dir.exists()
-    assert "pr-review cleanup: removed=1 skipped=0" in live.stdout
+    assert review_dir.exists()
+    assert str(worktree) in _registered_worktrees(main_repo)
+    assert "pr-review cleanup: removed=0 skipped=1" in live.stdout
+    assert str(review_dir) in live.stdout
 
 
 def test_keeps_directory_when_git_status_is_unverifiable(isolated_root: Path, tmp_path: Path) -> None:
@@ -678,7 +811,8 @@ def test_keeps_directory_when_git_status_is_unverifiable(isolated_root: Path, tm
     assert result.returncode == 0, result.stderr
     assert review_dir.exists()
     assert (worktree / "secret.txt").exists()
-    assert "block (unverifiable git state)" in result.stderr
+    assert str(review_dir) in result.stdout
+    assert "unverifiable" in result.stdout or "skip" in result.stdout
     assert str(worktree) in _registered_worktrees(main_repo)
 
 
@@ -692,7 +826,8 @@ def test_keeps_directory_with_uncommitted_changes_inside_submodule(isolated_root
     assert result.returncode == 0, result.stderr
     assert review_dir.exists()
     assert (worktree / "public" / "secret.txt").exists()
-    assert "block (uncommitted changes)" in result.stderr
+    assert str(review_dir) in result.stdout
+    assert "unverifiable" in result.stdout or "skip" in result.stdout
     assert str(worktree) in _registered_worktrees(main_repo)
 
 
@@ -714,6 +849,7 @@ def test_keeps_directory_with_uncommitted_changes_in_worktree(isolated_root: Pat
     assert review_dir.exists()
     assert worktree.exists()
     assert str(worktree) in _registered_worktrees(main_repo)
+    assert str(review_dir) in result.stdout
 
 
 def test_skips_directory_currently_in_use_by_a_process(isolated_root: Path, tmp_path: Path) -> None:
@@ -727,12 +863,14 @@ def test_skips_directory_currently_in_use_by_a_process(isolated_root: Path, tmp_
         result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
         assert result.returncode == 0, result.stderr
         assert busy.exists(), "directory in use by a live process must not be removed"
+        assert "in use by a running process" in result.stdout
+        assert str(busy) in result.stdout
     finally:
         proc.terminate()
         proc.wait(timeout=5)
 
 
-def test_cleanup_is_idempotent(isolated_root: Path, tmp_path: Path) -> None:
+def test_cleanup_repeatedly_reports_legacy_directory_as_protected(isolated_root: Path, tmp_path: Path) -> None:
     debris = isolated_root / "pr-review-999-ffffffff"
     debris.mkdir()
     _make_old(debris)
@@ -740,15 +878,14 @@ def test_cleanup_is_idempotent(isolated_root: Path, tmp_path: Path) -> None:
 
     first = _run_cleanup(env)
     assert first.returncode == 0
-    assert not debris.exists()
+    assert debris.exists()
+    assert str(debris) in first.stdout
 
     second = _run_cleanup(env)
     assert second.returncode == 0
-    # "removed=0" 部分一致だけだと、pr-review cleanup 側が removed=1 のまま
-    # orphaned session file cleanup 側だけ removed=0 でも通ってしまう。
-    # 両方の行を個別に固定する。
-    assert "pr-review cleanup: removed=0" in second.stdout
-    assert "orphaned session file cleanup: removed=0" in second.stdout
+    assert debris.exists()
+    assert "pr-review cleanup: removed=0 skipped=1" in second.stdout
+    assert "orphaned session file cleanup: protected=0" in second.stdout
     assert "review-fix-planning cleanup: removed=0" in second.stdout
 
 
@@ -779,7 +916,9 @@ def test_dry_run_reports_without_deleting(isolated_root: Path, tmp_path: Path) -
     assert result.returncode == 0, result.stderr
     assert debris.exists()
     assert yarn_cache.exists()
-    assert "would remove" in result.stdout
+    assert str(debris) in result.stdout
+    assert "skip" in result.stdout
+    assert "would remove pr-review debris" not in result.stdout
 
 
 def test_yarn_cache_absent_is_a_no_op(isolated_root: Path, tmp_path: Path) -> None:
