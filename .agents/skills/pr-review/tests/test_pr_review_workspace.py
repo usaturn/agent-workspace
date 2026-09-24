@@ -1123,6 +1123,36 @@ def test_cleanup_removes_pinned_review_ref(created_session: dict[str, Any]) -> N
     assert git(repo, "for-each-ref", "refs/pr-review") == ""
 
 
+def test_cleanup_keeps_session_when_pinned_ref_delete_fails(
+    created_session: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = created_session["result"]
+    repo = created_session["repo"]
+    commit = git(repo, "rev-parse", "HEAD")
+    git(repo, "update-ref", "refs/pr-review/4", commit)
+    saved_session(created_session)
+    original_git = workspace.git
+
+    def fail_delete(path: Path, *args: str, binary: bool = False) -> str | bytes:
+        if args[:2] == ("update-ref", "-d"):
+            raise workspace.WorkspaceError("ref lock held")
+        return original_git(path, *args, binary=binary)
+
+    monkeypatch.setattr(workspace, "git", fail_delete)
+    with pytest.raises(workspace.WorkspaceError, match="ref lock held"):
+        workspace.cleanup(argparse.Namespace(state=result["state_file"]))
+
+    assert Path(result["worktree"]).exists()
+    assert Path(result["state_file"]).exists()
+    assert git(repo, "rev-parse", "refs/pr-review/4") == commit
+
+    monkeypatch.setattr(workspace, "git", original_git)
+    removed = workspace.cleanup(argparse.Namespace(state=result["state_file"]))
+    assert removed["pr_ref_status"] == "deleted"
+    assert not Path(result["state_file"]).exists()
+    assert not Path(result["worktree"]).exists()
+
+
 def test_cleanup_keeps_ref_repinned_by_another_session(created_session: dict[str, Any]) -> None:
     result = created_session["result"]
     repo = created_session["repo"]

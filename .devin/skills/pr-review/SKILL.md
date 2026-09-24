@@ -109,8 +109,22 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
      ```
 
    - `HELPER="$TOPLEVEL/.devin/skills/pr-review/scripts/pr_review_workspace.py"` を記録する。スキルは親リポジトリにのみ存在するため、`MAIN_ROOT` が `public/` を指す場合でも `$TOPLEVEL` から解決する。以降、メインリポジトリに対する Git コマンドには必ず `git -C "$MAIN_ROOT"` を使い、カレントディレクトリへ暗黙に作用させない。
-   - PR head は PR 番号ごとの専用 ref `PR_REF=refs/pr-review/<PR_NUMBER>` に固定する。`git -C "$MAIN_ROOT" fetch origin "+pull/<PR_NUMBER>/head:$PR_REF"` の後、`PR_HEAD=$(git -C "$MAIN_ROOT" rev-parse "$PR_REF")` で検証対象 SHA を確定する。共有の擬似参照 `FETCH_HEAD` は使わない。この ref は手順 9 の `cleanup` が削除する。ただし後続セッションが別 SHA に pin し直していれば残す。
-   - fetch 後に `git -C "$MAIN_ROOT" merge-base HEAD "$PR_REF"` が成功することを確認する。失敗した場合は `MAIN_ROOT` の選定が誤っている（無関係なリポジトリに PR のオブジェクトを取り込んだ状態）ため、保存を行わず停止して報告する。
+   - PR head は PR 番号ごとの専用 ref `PR_REF=refs/pr-review/<PR_NUMBER>` に固定する。`git -C "$MAIN_ROOT" fetch origin "+pull/<PR_NUMBER>/head:$PR_REF"` の後、次で検証対象 SHA `PR_HEAD` を確定する。先行セッションの `cleanup` が ref を削除した可能性があるため、ref の解決に失敗した場合に限り一度だけ再 fetch する。再 fetch または再解決も失敗した場合は、その失敗を報告して保存せず停止する。共有の擬似参照 `FETCH_HEAD` は使わない。create・save 後に手順 9 の `cleanup` がこの ref を削除する。ただし後続セッションが別 SHA に pin し直していれば残す。create 前に停止した場合は ref が残り、repo-cleanup-after-merge の手順 9 で残存 ref を確認する。
+
+     ```bash
+     PR_HEAD=$(git -C "$MAIN_ROOT" rev-parse --verify "$PR_REF^{commit}") || {
+       git -C "$MAIN_ROOT" fetch origin "+pull/$PR_NUMBER/head:$PR_REF" || {
+         printf 'pinned PR ref refetch failed: %s\n' "$PR_REF" >&2
+         exit 1
+       }
+       PR_HEAD=$(git -C "$MAIN_ROOT" rev-parse --verify "$PR_REF^{commit}") || {
+         printf 'pinned PR ref missing after refetch: %s\n' "$PR_REF" >&2
+         exit 1
+       }
+     }
+     ```
+
+   - fetch 後に `git -C "$MAIN_ROOT" merge-base HEAD "$PR_HEAD"` が成功することを確認する。失敗した場合は履歴の不一致等を確認し、`MAIN_ROOT` の選定ミスと断定せず、保存を行わず停止して報告する。
    - dedicated ref fetch 後、次で GitHub の head と `PR_HEAD` の一致を確認する（HEAD consistency check 1/3）。不一致、空値、`gh` failure の場合は履歴を追記せず保存しない。
 
      ```bash
@@ -371,7 +385,7 @@ Merge recommendation の判定基準:
 - 「コメントしないこと」に該当する指摘が紛れていないか
 - メインリポジトリ側と `$WT` 側の `reviews/#<PR番号>-<変換後ブランチ名>/` にある他モデルのレビュー本文を開いたり、検索対象に含めたりしていないか
 - Merge recommendation が判定基準と整合しているか。重大度判定は active findings、確認不足判定は coverage と pending も参照する
-- `MAIN_ROOT` は PR URL の `owner/repository` と `origin` の照合で確定したか（親=toplevel、`usaturn/maatlog`=検証済み `public/`、その他は停止）。`merge-base HEAD "$PR_REF"` の成功を確認したか
+- `MAIN_ROOT` は PR URL の `owner/repository` と `origin` の照合で確定したか（親=toplevel、`usaturn/maatlog`=検証済み `public/`、その他は停止）。`merge-base HEAD "$PR_HEAD"` の成功を確認したか
 - `create` が返した `model_name`、`draft`、`destination`、`previous_review` を変更・再構築せず使用したか
 - 正確な `$MODEL_NAME`（システムプロンプトの `You are powered by <MODEL>`）を `--model-name "$MODEL_NAME"` で渡し、filename から推測していないか
 - `save` を `--state "$STATE_FILE"` だけで実行し、caller-selected path を渡していないか

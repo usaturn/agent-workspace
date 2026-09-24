@@ -566,11 +566,11 @@ def cleanup(args: argparse.Namespace) -> dict[str, str]:
     with review_save_lock(repo):
         require_saved_review(draft, destination)
         require_session_worktree(worktree, repo)
+        pr_ref = pinned_review_ref(state["pr_number"])
+        pr_ref_status = delete_pinned_ref(repo, pr_ref, state["commit"])
         git(repo, "worktree", "remove", "--force", str(worktree))
         if worktree.exists():
             raise WorkspaceError(f"git did not remove the review worktree: {worktree}")
-        pr_ref = pinned_review_ref(state["pr_number"])
-        pr_ref_status = delete_pinned_ref(repo, pr_ref, state["commit"])
         shutil.rmtree(session_dir)
     return {
         "destination": str(destination),

@@ -277,7 +277,9 @@ def assert_cleanup_contract(content: str) -> None:
     # Cleanup owns the pinned PR ref too: the fetch step must say so, the
     # cleanup step must delete it, and the failure/skip paths must report the
     # full ref name that remains.
-    assert "この ref は手順 9 の `cleanup` が削除する" in content
+    assert "create・save 後に手順 9 の `cleanup` がこの ref を削除する" in content
+    assert "create 前に停止した場合は ref が残り" in content
+    assert "repo-cleanup-after-merge の手順 9 で残存 ref を確認する" in content
     assert "worktree・セッションディレクトリ・`refs/pr-review/<PR_NUMBER>` を削除する" in content
     assert "`refs/pr-review/<PR_NUMBER>` が残っている場合はその完全名も報告" in content
     assert "当該 PR 以外の `refs/pr-review/*` を変更しない" in content
@@ -290,6 +292,17 @@ def assert_cleanup_contract(content: str) -> None:
 @pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
 def test_pr_review_skills_require_session_cleanup(skill: Path) -> None:
     assert_cleanup_contract(read(skill))
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_pr_review_skills_handle_parallel_pinned_ref_disappearance(skill: Path) -> None:
+    content = read(skill)
+    assert 'rev-parse --verify "$PR_REF^{commit}"' in content
+    assert 'fetch origin "+pull/$PR_NUMBER/head:$PR_REF"' in content
+    assert 'merge-base HEAD "$PR_HEAD"' in content
+    assert 'merge-base HEAD "$PR_REF"' not in content
+    assert "先行セッションの `cleanup` が ref を削除した可能性" in content
+    assert "`MAIN_ROOT` の選定が誤っている" not in content
 
 
 def test_pr_review_helpers_are_identical() -> None:
