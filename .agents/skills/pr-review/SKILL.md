@@ -99,7 +99,7 @@ GitHub 上の指定された Pull Request（PR）に対して、Codex の `/revi
      ```
 
    - `HELPER="$TOPLEVEL/.agents/skills/pr-review/scripts/pr_review_workspace.py"` を記録する。スキルは親リポジトリにのみ存在するため、`MAIN_ROOT` が `public/` を指す場合でも `$TOPLEVEL` から解決する。以降、メインリポジトリに対する Git コマンドには必ず `git -C "$MAIN_ROOT"` を使い、カレントディレクトリへ暗黙に作用させない。
-   - PR head は PR 番号ごとの専用 ref `PR_REF=refs/pr-review/<PR_NUMBER>` に固定する。`git -C "$MAIN_ROOT" fetch origin "+pull/<PR_NUMBER>/head:$PR_REF"` の後、`PR_HEAD=$(git -C "$MAIN_ROOT" rev-parse "$PR_REF")` で検証対象 SHA を確定する。共有の擬似参照 `FETCH_HEAD` は使わない。この ref は手順 9 の `cleanup` が削除する。
+   - PR head は PR 番号ごとの専用 ref `PR_REF=refs/pr-review/<PR_NUMBER>` に固定する。`git -C "$MAIN_ROOT" fetch origin "+pull/<PR_NUMBER>/head:$PR_REF"` の後、`PR_HEAD=$(git -C "$MAIN_ROOT" rev-parse "$PR_REF")` で検証対象 SHA を確定する。共有の擬似参照 `FETCH_HEAD` は使わない。この ref は手順 9 の `cleanup` が削除する。ただし後続セッションが別 SHA に pin し直していれば残す。
    - fetch 後に `git -C "$MAIN_ROOT" merge-base HEAD "$PR_REF"` が成功することを確認する。失敗した場合は `MAIN_ROOT` の選定が誤っている（無関係なリポジトリに PR のオブジェクトを取り込んだ状態）ため、保存を行わず停止して報告する。
    - dedicated ref fetch 後、次で GitHub の head と `PR_HEAD` の一致を確認する（HEAD consistency check 1/3）。不一致、空値、`gh` failure の場合は履歴を追記せず保存しない。
 
@@ -194,17 +194,18 @@ GitHub 上の指定された Pull Request（PR）に対して、Codex の `/revi
    - 途中確認用の `uv run --no-project python "$HELPER" verify --state "$STATE_FILE"` は残してよいが、`verify` も同じ共有ロックと上記の destination フィンガープリント検証を行う。ただし保存の安全性はその事前実行に依存しない。
    - 別モデルのレビュー結果は、`create` が返した `$DESTINATION` に従って同じ PR ディレクトリ内の別ファイルへ保存する。レビュー成果物を `$WT` 内には書かない。
 9. **後片付けと報告**:
-   - `save` が成功したら、続けて次を実行し、このセッションの worktree・セッションディレクトリ（`$DRAFT`・`previous-review.md`・`session.json` を含む）・pinned ref `refs/pr-review/<PR_NUMBER>` を削除する。
+   - `save` が成功したら、続けて次を実行し、このセッションの worktree・セッションディレクトリ（`$DRAFT`・`previous-review.md`・`session.json` を含む）を削除する。pinned ref `refs/pr-review/<PR_NUMBER>` は自セッションの commit を指す場合だけ削除する。
 
      ```bash
      uv run --no-project python "$HELPER" cleanup --state "$STATE_FILE"
      ```
 
-   - `cleanup` は共有ロック下で、`$DESTINATION` が通常ファイルとして存在し内容が `$DRAFT` と一致すること（= 保存成功）と、削除対象が state file に固定された自セッションの linked worktree であることを確認してから、worktree・セッションディレクトリ・`refs/pr-review/<PR_NUMBER>` を削除する。どちらかを満たさない場合は何も削除せず失敗する。
+   - `cleanup` は共有ロック下で、`$DESTINATION` が通常ファイルとして存在し内容が `$DRAFT` と一致すること（= 保存成功）と、削除対象が state file に固定された自セッションの linked worktree であることを確認してから、worktree・セッションディレクトリ・`refs/pr-review/<PR_NUMBER>` を削除する。ただし ref は state file の commit と一致する場合だけ条件付きで削除し、別 SHA を指す場合は残す。どちらかを満たさない場合は何も削除せず失敗する。
+   - `cleanup` の JSON 出力で `pr_ref_status` が `repinned` なら、後続セッションの ref を残した理由と `refs/pr-review/<PR_NUMBER>` の完全名を報告する。`deleted` は削除済み、`missing` は元から不在を示す。
    - `cleanup` が失敗した場合は削除を手で代行せず停止し、`$WT`・セッションディレクトリ・`$DESTINATION` の完全パスと失敗理由を報告し、`refs/pr-review/<PR_NUMBER>` が残っている場合はその完全名も報告してユーザの判断に委ねる。
    - `cleanup` は他の worktree、`$MAIN_ROOT` の working tree、`reviews/` 配下の他ファイル、当該 PR 以外の `refs/pr-review/*` を変更しない。
    - 停止確認不能なら cleanup を省略する。停止確認不能のときだけ cleanup を省略する限定条件であり、helper が失敗した場合の既存停止規則は保持する。省略時は残った委譲 ID・停止状態・WT とセッションの完全パス・`refs/pr-review/<PR_NUMBER>` の完全名を報告し、このターンを終了する。
-   - 最終応答では save/cleanup の結果、`$DESTINATION` の完全パス、削除したセッションディレクトリのパスと `refs/pr-review/<PR_NUMBER>`（省略・失敗時は残した完全名と理由）、開始からの経過と全体実時間を報告する。保存済みレビューを後から直接書き換えない。`cleanup` 成功後は `$WT` 配下のパスは既に存在しないため案内に含めない。
+   - 最終応答では save/cleanup の結果、`$DESTINATION` の完全パス、削除したセッションディレクトリのパスと `refs/pr-review/<PR_NUMBER>`（`repinned`・省略・失敗時は残した完全名と理由）、開始からの経過と全体実時間を報告する。保存済みレビューを後から直接書き換えない。`cleanup` 成功後は `$WT` 配下のパスは既に存在しないため案内に含めない。
 
 ## 検証プロトコル
 
@@ -376,6 +377,6 @@ Merge recommendation の判定基準:
 - `git clean`、強制 checkout/reset を実行していないか。worktree の削除を `cleanup` 以外の手段で行っていないか
 - 保存前に検証（確定 `$DESTINATION` のフィンガープリントが不変）が成功し、`save` の出力先が存在するか
 - あとで見返す必要がある根拠をレビュー本文に転記し、`$WT` とセッションディレクトリにしか無い証跡ファイルに依存していないか
-- `save` の成功後に `cleanup --state "$STATE_FILE"` を実行し、worktree・セッションディレクトリ・`refs/pr-review/<PR_NUMBER>` が削除されたか（停止確認不能で省略した場合は、省略理由と残した完全パス・ref の完全名を報告したか）
+- `save` の成功後に `cleanup --state "$STATE_FILE"` を実行し、worktree・セッションディレクトリが削除されたか。ref の `pr_ref_status` を確認し、`repinned` または停止確認不能で省略した場合は、理由と残した ref の完全名を報告したか
 - `cleanup` が失敗した場合に `git worktree remove`・`git update-ref -d`・`rm -rf` を手で組み立てず、停止してパスと残った `refs/pr-review/<PR_NUMBER>` の完全名を報告したか
-- 最終応答に `$DESTINATION` の完全パスと削除したセッションディレクトリ・`refs/pr-review/<PR_NUMBER>` を記載し、`$WT` 配下のパスを参照していないか（省略時は省略理由と残した完全パス・ref の完全名を報告する）
+- 最終応答に `$DESTINATION` の完全パスと削除したセッションディレクトリ・ref の結果を記載し、`$WT` 配下のパスを参照していないか（`repinned` または省略時は理由と残した ref の完全名を報告する）

@@ -526,13 +526,34 @@ def pinned_review_ref(pr_number: int) -> str:
     return f"refs/pr-review/{pr_number}"
 
 
-def delete_pinned_ref(repo: Path, pr_ref: str) -> bool:
-    """Drop the session's pinned fetch ref; a no-op when it is already gone."""
-    existing = str(git(repo, "for-each-ref", "--format=%(refname)", pr_ref))
-    if pr_ref not in existing.splitlines():
-        return False
-    git(repo, "update-ref", "-d", pr_ref)
-    return True
+def pinned_ref_commit(repo: Path, pr_ref: str) -> str | None:
+    """Return the exact pinned ref's commit, not a similarly named ref."""
+    existing = str(git(repo, "for-each-ref", "--format=%(refname) %(objectname)", pr_ref))
+    for line in existing.splitlines():
+        name, _, commit = line.partition(" ")
+        if name == pr_ref:
+            return commit
+    return None
+
+
+def delete_pinned_ref(repo: Path, pr_ref: str, expected_commit: str) -> str:
+    """Only delete the ref if it still names this session's commit."""
+    current = pinned_ref_commit(repo, pr_ref)
+    if current is None:
+        return "missing"
+    if current != expected_commit:
+        return "repinned"
+    try:
+        git(repo, "update-ref", "-d", pr_ref, expected_commit)
+    except WorkspaceError:
+        # A concurrent fetch can change the ref between the read and delete.
+        current = pinned_ref_commit(repo, pr_ref)
+        if current is None:
+            return "missing"
+        if current != expected_commit:
+            return "repinned"
+        raise
+    return "deleted"
 
 
 def cleanup(args: argparse.Namespace) -> dict[str, str]:
@@ -549,11 +570,12 @@ def cleanup(args: argparse.Namespace) -> dict[str, str]:
         if worktree.exists():
             raise WorkspaceError(f"git did not remove the review worktree: {worktree}")
         pr_ref = pinned_review_ref(state["pr_number"])
-        delete_pinned_ref(repo, pr_ref)
+        pr_ref_status = delete_pinned_ref(repo, pr_ref, state["commit"])
         shutil.rmtree(session_dir)
     return {
         "destination": str(destination),
         "pr_ref": pr_ref,
+        "pr_ref_status": pr_ref_status,
         "session_dir": str(session_dir),
         "worktree": str(worktree),
     }

@@ -42,6 +42,7 @@ def test_pr_review_skills_report_leftover_ref_by_full_name(skill: Path) -> None:
     content = _read(skill)
     assert "`refs/pr-review/<PR_NUMBER>` が残っている場合はその完全名も報告" in content
     assert "`refs/pr-review/<PR_NUMBER>` の完全名を報告" in content
+    assert "`pr_ref_status` が `repinned`" in content
     assert "当該 PR 以外の `refs/pr-review/*` を変更しない" in content
 
 
@@ -63,6 +64,10 @@ def test_repo_cleanup_keeps_open_pr_refs(skill: Path) -> None:
     content = _read(skill)
     assert "オープン PR の番号に対応する `refs/pr-review/<PR番号>`" in content
     assert "refs/pr-review/*" in content
+    step_nine = content.split("### 9. pr-review の pinned ref を削除する", 1)[1].split("### 10.", 1)[0]
+    exclusion = "オープン PR の番号に対応する ref は到達可能でも削除しない"
+    assert exclusion in step_nine
+    assert step_nine.index(exclusion) < step_nine.index("git update-ref -d refs/pr-review/<PR番号>")
 
 
 def test_helper_deletes_pinned_ref_inside_cleanup() -> None:

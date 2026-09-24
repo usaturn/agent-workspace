@@ -1119,7 +1119,53 @@ def test_cleanup_removes_pinned_review_ref(created_session: dict[str, Any]) -> N
     removed = workspace.cleanup(argparse.Namespace(state=result["state_file"]))
 
     assert removed["pr_ref"] == "refs/pr-review/4"
+    assert removed["pr_ref_status"] == "deleted"
     assert git(repo, "for-each-ref", "refs/pr-review") == ""
+
+
+def test_cleanup_keeps_ref_repinned_by_another_session(created_session: dict[str, Any]) -> None:
+    result = created_session["result"]
+    repo = created_session["repo"]
+    first_commit = git(repo, "rev-parse", "HEAD")
+    git(repo, "update-ref", "refs/pr-review/4", first_commit)
+    (repo / "README.md").write_text("updated head\n", encoding="utf-8")
+    git(repo, "commit", "-am", "updated head")
+    new_commit = git(repo, "rev-parse", "HEAD")
+    git(repo, "update-ref", "refs/pr-review/4", new_commit)
+    saved_session(created_session)
+
+    removed = workspace.cleanup(argparse.Namespace(state=result["state_file"]))
+
+    assert removed["pr_ref_status"] == "repinned"
+    assert git(repo, "rev-parse", "refs/pr-review/4") == new_commit
+    assert not Path(result["state_file"]).exists()
+    assert result["worktree"] not in git(repo, "worktree", "list")
+
+
+def test_cleanup_preserves_ref_changed_during_delete(
+    created_session: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = created_session["result"]
+    repo = created_session["repo"]
+    original_commit = git(repo, "rev-parse", "HEAD")
+    (repo / "README.md").write_text("new head\n", encoding="utf-8")
+    git(repo, "commit", "-am", "new head")
+    new_commit = git(repo, "rev-parse", "HEAD")
+    git(repo, "update-ref", "refs/pr-review/4", original_commit)
+    saved_session(created_session)
+    original_git = workspace.git
+
+    def repin_before_delete(path: Path, *args: str, binary: bool = False) -> str | bytes:
+        if args[:2] == ("update-ref", "-d"):
+            git(repo, "update-ref", "refs/pr-review/4", new_commit)
+        return original_git(path, *args, binary=binary)
+
+    monkeypatch.setattr(workspace, "git", repin_before_delete)
+    removed = workspace.cleanup(argparse.Namespace(state=result["state_file"]))
+
+    assert removed["pr_ref_status"] == "repinned"
+    assert git(repo, "rev-parse", "refs/pr-review/4") == new_commit
+    assert not Path(result["state_file"]).exists()
 
 
 def test_cleanup_succeeds_when_pinned_review_ref_is_missing(
@@ -1132,6 +1178,7 @@ def test_cleanup_succeeds_when_pinned_review_ref_is_missing(
     removed = workspace.cleanup(argparse.Namespace(state=result["state_file"]))
 
     assert removed["pr_ref"] == "refs/pr-review/4"
+    assert removed["pr_ref_status"] == "missing"
     assert git(repo, "for-each-ref", "refs/pr-review") == ""
 
 

@@ -164,15 +164,15 @@ warning: deleting branch '<branch>' that has been merged to
 
 ### 9. pr-review の pinned ref を削除する
 
-pr-review スキルはレビュー対象の PR head をローカル専用 ref `refs/pr-review/<PR番号>` に pin する。正常終了時は helper の `cleanup` が削除するため、残っている ref は中断・失敗したセッションの残骸である。
+pr-review スキルはレビュー対象の PR head をローカル専用 ref `refs/pr-review/<PR番号>` に pin する。正常終了時は helper の `cleanup` が自セッションの commit を指す ref だけ削除する。別セッションが pin し直した ref や、中断・失敗したセッションの ref は残り得る。
 
-残存する各 ref について、指す commit が `origin/main` から到達可能かを確認する。
+手順 1 のオープン PR の番号に対応する ref は到達可能でも削除しない。残した ref の完全名をユーザに報告する。その他の残存 ref について、指す commit が `origin/main` から到達可能かを確認する。
 
 ```bash
 git merge-base --is-ancestor <sha> origin/main
 ```
 
-到達可能なら内容は `origin/main` に取り込み済みであり、pin を消しても失うものは無い。ローカル専用 ref でありゲート B の対象外なので、ユーザー確認なしに削除してよい。
+オープン PR に対応しない ref が到達可能なら内容は `origin/main` に取り込み済みであり、pin を消しても失うものは無い。ローカル専用 ref でありゲート B の対象外なので、ユーザー確認なしに削除してよい。
 
 ```bash
 git update-ref -d refs/pr-review/<PR番号>
