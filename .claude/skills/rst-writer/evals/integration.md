@@ -143,12 +143,12 @@
 | 完了条件 | 対応ケース・証拠 | 状態 |
 |---|---|---|
 | 共通ルール/プロファイル分離・両プロファイル存在 | マージ済み実装（`SKILL.md`・`references/profiles/`、PR #428）。全ケースで profile ファイルの実 read を確認 | 充足 |
-| 既存 MaatLog 機能の維持 | id0（fail: scope 違反）/23/24/26–33（合格）、id32/33 の編集境界・glossary 連携 | 一部failあり（id0, id28） |
+| 既存 MaatLog 機能の維持 | id0（fail: scope 違反）、id28（fail: 構成欠落）、id23/24/26/27/29–33（合格）、id32/33 の編集境界・glossary 連携 | 一部failあり（id0, id28） |
 | OSS 文書種別の選択と各種作成 | 14種マッピング表のとおり。`landing-page` id1、`quickstart` id2/3、`how-to` id10、`explanation` id9、`configuration-reference` id4、`directive/role-reference` id6/7、`api-reference` id8（fail）、`changelog` id13、補助5種 `types-*` | 14種すべて到達、id8/id9 に fail |
 | Python/RST Domain・`:confval:` の semantic markup | id4/6/7/9/16 の生成物と `-n` build 合格 | 充足 |
 | Python Object / Configuration Value を glossary へ誤登録しない | id14（glossary 無しで `:term:` 不使用）、id16、MaatLog 系で技術語の濫用なし | 充足 |
 | `:doc:` 不使用・`:ref:` による文書間参照 | id9/15 で `:ref:` を使用、全 OSS 生成物で `:doc:` なし | 充足 |
-| `wabun-rst-ulint` 維持・実行順維持 | 全生成ケースで `inline-spacing→strong-spacing→sentence-breaks→heading-width --fix --backup-suffix .bak` の実コマンド記録 | 充足 |
+| `wabun-rst-ulint` 維持・実行順維持 | lint 提供元がある生成ケースでは `inline-spacing→strong-spacing→sentence-breaks→heading-width --fix --backup-suffix .bak` の実コマンド記録を確認。id38 は提供元なしで4段階 lint 未検証（build は成功） | 充足 |
 | OSS で Sphinx build 検証 | id1–16・38・39・types で `make docs`/直接 `sphinx-build -n -W --keep-going` を実行・記録 | 充足 |
 | `literalinclude` サンプル共有 | id10（`../examples/basic.py`、`-n` build で解決） | 充足 |
 | Sphinx version/extension の考慮 | id16（autodoc 除去）、id22（`needs_sphinx=7.4` で停止）、id38（lint 環境なし） | 充足 |
@@ -158,5 +158,5 @@
 ## 結論
 
 - 評価 snapshot での最終成績は **35/39 pass**。fail は id0（scope/報告）、id8（versionchanged 欠落）、id9（fixture 欠陥により充足不能）、id28（構成欠落）。
-- merged `7b6087d` では生成経路と8停止条件中7件が再現するが、**id34 の document_type 欠落停止は2/2サンプルで再現しなかった**。merged 差分の影響として記録し、追跡をフォローアップとする。
+- merged `7b6087d` では生成経路と停止系9件中8件の正しい停止が再現したが、**id34 の document_type 欠落停止は2/2サンプルで再現しなかった**。merged 差分の影響として記録し、追跡をフォローアップとする。
 - 証拠は #393 のコメント群から完全に復元可能（100/100 sha256 一致）。索引: <https://github.com/usaturn/maatlog-poc/issues/393#issuecomment-5807763510>
