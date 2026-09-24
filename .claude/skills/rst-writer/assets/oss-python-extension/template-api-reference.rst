@@ -12,6 +12,8 @@
    対象別の選択表にある role を1種類だけ選ぶ。
    記述の前に実ソース（公開 API 一覧・signature・docstring）・conf.py・依存制約・既存文書の正本定義を確認し、
    有効な拡張を記録する。
+   版情報の有無は project の版情報源（changelog・リリースノート・HISTORY・タグ等）と
+   既存文書の version directive を確認してから判断する。
    signature・型・default・例外・版番号は確認した値だけを書く。
    :type: / :rtype: / :raises: の値と signature の引数・戻り値の型注釈は py:class / py:exc の参照を生成するため、
    autodoc が docstring から生成するこれらのフィールドも含めて、組み込みの型・例外か対象 docs 内の定義、
@@ -38,7 +40,8 @@
    これらを有効化する手順や conf.py 変更をこのページに書かない。
    外部 object は inventory に項目が実在する場合だけ semantic で参照し、なければ確認済み URL または literal にする。
    版情報は対象の定義ブロック内の version-info 範囲に置き、versionchanged / deprecated も
-   確認できた場合は同じ位置に追加する。
+   版情報源で確認できた場合は同じ位置に追加する。
+   引数・option・戻り値の追加や変更も版情報である。
    fallback では対象を定義する object directive がないため version directive を使わず、
    version-info 範囲に :版: フィールドで確認できた版を書く。
    版情報が確認できない場合は版を示す行と空の版節を残さず、不明であることを作業報告へ記録する。
