@@ -6,6 +6,8 @@ Object reference
 Canonical definitions for the objects of Queue Extension.
 Other pages link to these entries instead of redefining them.
 
+.. _objects_python_api:
+
 Python API
 ----------
 
@@ -38,6 +40,8 @@ Python API
 
    Console entry point for inspecting queue summaries.
 
+.. _objects_configuration:
+
 Configuration
 -------------
 
@@ -53,6 +57,8 @@ Configuration
    :default: ``'task'``
 
    Registered Sphinx configuration value. Badge labels do not read it.
+
+.. _objects_markup:
 
 Markup
 ------
@@ -71,6 +77,8 @@ Markup
 
    Display a queue name as an inline literal.
 
+.. _objects_command_line:
+
 Command line
 ------------
 
@@ -79,6 +87,8 @@ Command line
 .. option:: --limit N
 
    Limit the summary to ``N`` entries.
+
+.. _objects_environment:
 
 Environment
 -----------

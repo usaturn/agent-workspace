@@ -6,6 +6,8 @@
 Queue Extension のオブジェクトの正本定義である。
 他のページはこれらの項目へリンクし、再定義しない
 
+.. _objects_python_api:
+
 Python API
 ----------
 
@@ -37,6 +39,8 @@ Python API
 
    キュー集計を確認するコンソールエントリポイント
 
+.. _objects_configuration:
+
 設定値
 ------
 
@@ -51,6 +55,8 @@ Python API
    :default: ``'task'``
 
    Sphinx 設定値として登録されるが、バッジ表示は参照しない
+
+.. _objects_markup:
 
 マークアップ
 ------------
@@ -69,6 +75,8 @@ Python API
 
    キュー名をインラインリテラルで表示する
 
+.. _objects_command_line:
+
 コマンドライン
 --------------
 
@@ -77,6 +85,8 @@ Python API
 .. option:: --limit N
 
    集計の表示を ``N`` 件に制限する。
+
+.. _objects_environment:
 
 環境変数
 --------
