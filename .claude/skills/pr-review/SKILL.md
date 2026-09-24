@@ -1,7 +1,7 @@
 ---
 name: pr-review
 description: GitHub の指定した PR をレビューする。PRのメタデータ、説明、差分（diff）を gh CLI で取得し、使い捨て git worktree 上で検証した指摘を Severity・位置・根拠付きで reviews/#PR-branch/model.md に作成または更新する。PR番号・URLを指定したコードレビュー依頼で使用する
-allowed-tools: Read, Grep, Glob, Bash(gh *), Bash(git *), Bash(date *), Bash(uv run --no-project python *pr_review_workspace.py *), Edit(/tmp/pr-review-*/review-backup/**), Write(/tmp/pr-review-*/review-backup/**), Agent
+allowed-tools: Read, Grep, Glob, Bash(gh *), Bash(git *), Bash(date *), Bash(mktemp *), Bash(uv run --no-project python *pr_review_workspace.py *), Edit(/tmp/pr-review-*/review-backup/**), Write(/tmp/pr-review-*/review-backup/**), Edit(/tmp/maatlog-pr-review-scratch-*/**), Write(/tmp/maatlog-pr-review-scratch-*/**), Agent
 ---
 
 # GitHub PR レビュー（Claude Code 版）
@@ -21,6 +21,8 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 - `cleanup` は保存成功（`$DESTINATION` の内容が `$DRAFT` と一致）を検証できたときだけ削除する。検証できない場合は何も削除せず停止し、`$WT` と `$DRAFT` の完全パスを報告してユーザの判断に委ねる
 - レビュー中に生成した検証ログ・スクリーンショット・一時スクリプト等の証跡を `$WT` に残さない。あとで見返す必要がある内容はレビュー本文の「根拠」に転記し、`$DESTINATION` だけで完結させる
 - 最終応答で `$WT` 配下のパスを参照しない（`cleanup` 成功後は `$WT` が存在しないため）。`cleanup` の失敗または停止確認不能による省略時は、残った `$WT`・セッション・`refs/pr-review/<PR_NUMBER>` の完全パスを報告する
+- `pr-review-<PR_NUMBER>-*` は `pr_review_workspace.py` が作成・管理するセッション専用名前空間であり、ログ・進捗記録・検証成果物などの追加スクラッチには使わない。必要な場合だけ、別名前空間に `mktemp -d "${TMPDIR:-/tmp}/maatlog-pr-review-scratch-${PR_NUMBER}-XXXXXXXX"` で作成する。helper の `session.json` を複製しない。必要な証跡だけを `$DRAFT` へ転記する。内容を確認して不要と確認できない追加スクラッチは削除せず保持して報告し、その完全パスを最終報告に含める
+- Claude Code では追加スクラッチの Edit/Write 許可先を `/tmp/maatlog-pr-review-scratch-*` に限定している。`TMPDIR` が `/tmp` 以外の場合は追加スクラッチを作らず、必要な証跡を許可済みの `$DRAFT` に転記する
 - 独立したレビューを行うため、`reviews/#<PR番号>-<変換後ブランチ名>/` にある他モデルのレビュー本文は、候補の洗い出し・重点観点の収集・重複確認・自分の指摘の検証を含むいかなる目的でも読まない。レビュー完了後も読まない。メインリポジトリ側と `$WT` 側（PR に同梱された `reviews/`）のどちらも対象とする
 - `MAIN_ROOT` は PR URL の GitHub `owner/repository` を現在のリポジトリの `origin` と照合して確定する。親リポジトリ一致なら toplevel、公開リポジトリ `usaturn/maatlog` なら登録済み `public/` submodule、それ以外は推測せず停止する
 - 自モデルの既存レビューはライブの `$DESTINATION` ではなく、`create` が返した `$PREVIOUS_REVIEW`（セッション内 snapshot）だけを読む。`$PREVIOUS_REVIEW` が空なら既存レビューなしとして扱う
