@@ -712,6 +712,7 @@ def create_session(
     monkeypatch: pytest.MonkeyPatch,
     *,
     tracked_reviews: bool = True,
+    with_submodule: bool = False,
 ) -> dict[str, Any]:
     codex_home = tmp_path / "codex"
     write_rollout(codex_home, ["gpt-5.6-sol"])
@@ -719,6 +720,12 @@ def create_session(
     monkeypatch.setenv("CODEX_THREAD_ID", THREAD_ID)
     repo = tmp_path / "repo"
     commit = make_repo(repo, tracked_reviews=tracked_reviews)
+    if with_submodule:
+        submodule_source = tmp_path / "submodule-source"
+        make_repo(submodule_source, tracked_reviews=False)
+        git(repo, "-c", "protocol.file.allow=always", "submodule", "add", str(submodule_source), "vendor")
+        git(repo, "commit", "-am", "add submodule")
+        commit = git(repo, "rev-parse", "HEAD")
     result = workspace.create(
         argparse.Namespace(
             repo=str(repo),
@@ -1394,16 +1401,16 @@ def test_reap_check_rejects_ignored_or_flagged_files_inside_initialized_submodul
     worktree = Path(result["worktree"])
     git(worktree, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
     submodule = worktree / "vendor"
+    artifact = submodule / "ignored-build" / "result.bin"
+    tracked_file = submodule / "README.md"
     if problem == "ignored":
         ignored = tmp_path / "submodule-excludes"
         ignored.write_text("ignored-build/\n", encoding="utf-8")
         git(submodule, "config", "core.excludesFile", str(ignored))
-        artifact = submodule / "ignored-build" / "result.bin"
         artifact.parent.mkdir()
         artifact.write_bytes(b"keep me")
     else:
         git(submodule, "update-index", problem, "README.md")
-        tracked_file = submodule / "README.md"
         tracked_file.write_text("unsaved submodule work\n", encoding="utf-8")
         assert git(submodule, "status", "--porcelain", "--untracked-files=all") == ""
     saved_session({"result": result})
@@ -1471,6 +1478,46 @@ def test_strict_cleanup_rechecks_for_flagged_modified_tracked_files(
     assert session_dir.is_dir()
     assert worktree.is_dir()
     assert tracked_file.read_text(encoding="utf-8") == "unsaved local work after preflight\n"
+
+
+@pytest.mark.parametrize("problem", ["ignored", "--skip-worktree", "--assume-unchanged"])
+def test_strict_cleanup_rechecks_hidden_data_in_initialized_submodule(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    problem: str,
+) -> None:
+    session = create_session(tmp_path, monkeypatch, with_submodule=True)
+    result = session["result"]
+    session_dir = Path(result["state_file"]).parent
+    worktree = Path(result["worktree"])
+    git(worktree, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+    submodule = worktree / "vendor"
+    artifact = submodule / "ignored-build" / "result.bin"
+    tracked_file = submodule / "README.md"
+    saved_session(session)
+    assert workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"])) == {"status": "eligible"}
+
+    if problem == "ignored":
+        excludes_file = tmp_path / "submodule-excludes"
+        excludes_file.write_text("ignored-build/\n", encoding="utf-8")
+        git(submodule, "config", "core.excludesFile", str(excludes_file))
+        artifact.parent.mkdir()
+        artifact.write_bytes(b"keep me")
+        assert git(submodule, "status", "--porcelain", "--untracked-files=all") == ""
+    else:
+        git(submodule, "update-index", problem, "README.md")
+        tracked_file.write_text("unsaved submodule work after preflight\n", encoding="utf-8")
+        assert git(submodule, "status", "--porcelain", "--untracked-files=all") == ""
+
+    with pytest.raises(workspace.WorkspaceError):
+        workspace.cleanup(argparse.Namespace(state=result["state_file"], strict_reap=True))
+
+    assert session_dir.is_dir()
+    assert worktree.is_dir()
+    if problem == "ignored":
+        assert artifact.read_bytes() == b"keep me"
+    else:
+        assert tracked_file.read_text(encoding="utf-8") == "unsaved submodule work after preflight\n"
 
 
 def test_strict_cleanup_removes_an_eligible_session(created_session: dict[str, Any]) -> None:

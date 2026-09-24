@@ -601,9 +601,9 @@ def _validate_reapable_session(state_value: str) -> tuple[Path, dict[str, Any]]:
         if state["previous_review"]:
             previous = backup_dir / "previous-review.md"
             _require_regular_file(previous, "previous review snapshot")
-            original_fingerprint = state["destination_fingerprint"]
+            original_fingerprint = _json_object(state["destination_fingerprint"])
             if (
-                not isinstance(original_fingerprint, dict)
+                original_fingerprint is None
                 or original_fingerprint.get("kind") != "file"
                 or destination_fingerprint(previous).get("sha256") != original_fingerprint.get("sha256")
             ):
