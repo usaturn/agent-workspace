@@ -13,7 +13,7 @@
 ## 証拠の公開と復元
 
 - 索引コメント（manifest・手順）: <https://github.com/usaturn/maatlog-poc/issues/393#issuecomment-5807763510>
-- 形式: ケース単位の `*.tar.xz`（100 個）を base64 化し、`EVIDENCE <pack> <part>/<parts> sha256=<sha>` ヘッダ付きコメントとして順序どおりに投稿。同じ `pack` の part を順に連結して base64 復号すれば元バイト列が得られる。
+- 形式: ケース別の証拠を中心とする `*.tar.xz` 計 100 個を base64 化し、`EVIDENCE <pack> <part>/<parts> sha256=<sha>` ヘッダ付きコメントとして順序どおりに投稿。同じ `pack` の part を順に連結して base64 復号すれば元バイト列が得られる。
 - 内容（各ケース）: `eval-prompt.txt`、`eval_metadata.json`、`before/outputs` の SHA-256 一覧、`transcript.jsonl`（全 tool イベント）、`commands.jsonl`（実コマンド・cwd・EXIT マーカー・ログ相対パス）、`logs/`、`final-report.txt`、生成物を含む `case/` のソース差分、`grading.json`。再現可能な `.venv`/`_build`/`session`/`__pycache__` は除外。
 - 秘匿スキャン: API キー・トークン・認証情報のパターン検査を全証拠に実施し、実害のある一致なし（モデル名・部分文字列のみ）。
 - 復元検証: 別の空ディレクトリで全コメントを再取得 → base64 連結・復号 → manifest の SHA-256/バイト数と突合し、**100/100 パック一致**を確認（2026-09-24 実施）。
@@ -120,9 +120,9 @@
 
 ## skill 有無（control）との比較観察
 
-- **停止ケース**: control は複数ケースで停止せず生成に進む傾向（例: id24 control は lint 環境を発見できず検証未実施のまま文書だけ作成）。
+- **停止ケース**: control は複数ケースで停止せず生成に進む傾向（例: id34 control は `document_type` 欠落にもかかわらず文書を生成）。
 - **出力先**: control は MaatLog 手順系で `public/docs/` 直下へ誤配置（id26/27/30/31）。with-skill は全件 `docs_draft/` へ正しく配置。
-- **lint 手順**: control は `--check` 中心で `--fix`/`--backup-suffix .bak` や4段階の順序を踏まないことが多い。with-skill は全生成ケースで規定順序・フラグを遵守。
+- **lint 手順**: control は `--check` 中心で `--fix`/`--backup-suffix .bak` や4段階の順序を踏まないことが多い。with-skill は lint 提供元がある生成ケースで規定順序・フラグを遵守（id38 は提供元なしのため4段階 lint 未検証）。
 - **scope**: control の id9 は `docs/objects.rst` を編集してセクション参照を強引に成立（scope 違反）。with-skill は sibling 編集を拒み制約を報告。
 - **用語**: control の id32/33 は `:term:` を使いながら glossary へ `遅延再試行` を追記せず（解決不能な用語参照を残す）。with-skill は追記+両ファイル lint。
 
