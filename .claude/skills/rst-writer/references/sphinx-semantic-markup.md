@@ -74,6 +74,7 @@ Sphinx 拡張機能など OSS Python project のドキュメントで、意味�
 ### 版履歴 directive
 
 - `versionadded` / `versionchanged` / `deprecated` は、記載する版番号・変更内容が対象の実履歴として確認済みの場合だけ使う。版番号を推測で書かない。
+- 版番号の確認先は project の版情報源（changelog、release notes、HISTORY、git tag）と、正本定義・既存文書の version directive とする。いずれにも無い場合だけ「確認できない」と判断し、見つけた版情報源を報告に記録する。引数・option など object 内の追加・変更も版履歴の対象である。
 - `versionchanged` / `deprecated` の本文は確認できた事実だけを書く。具体的な新旧値・代替 API が確認できないなら、その文だけを書く（例: 「default が変更された」「deprecated」）か、不明を報告する。裏付けのない詳細を補わない。
 - これらは対象 object を定義する directive（`py:function` など）の body 内に置き、その object に紐付ける。独立した記法としてだけでなく、正本となる定義に付随させる。
 

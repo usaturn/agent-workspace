@@ -11,7 +11,7 @@
 | document_type | 選択基準・構造 | template（skill root 基準） |
 |---|---|---|
 | `procedure` | 構築・変更・復元。前提条件、手順の流れ、実施手順と結果確認 | [assets/maatlog/template-procedure.rst](../assets/maatlog/template-procedure.rst) |
-| `explanation` | 概念・アーキテクチャ。概念、構造、比較、関連資料 | [assets/maatlog/template-explanation.rst](../assets/maatlog/template-explanation.rst) |
+| `explanation` | 概念・アーキテクチャ。概念・構造・比較・関連資料の4軸に対応する節を省略せず書く | [assets/maatlog/template-explanation.rst](../assets/maatlog/template-explanation.rst) |
 | `operational` | 短い確認・操作。procedure を共用し、前提条件と手順の流れは省略可 | [assets/maatlog/template-procedure.rst](../assets/maatlog/template-procedure.rst) |
 
 ## OSS Python Extension — available
