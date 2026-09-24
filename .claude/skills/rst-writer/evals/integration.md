@@ -124,7 +124,7 @@
 - **出力先**: control は MaatLog 手順系で `public/docs/` 直下へ誤配置（id26/27/30/31）。with-skill は全件 `docs_draft/` へ正しく配置。
 - **lint 手順**: control は `--check` 中心で `--fix`/`--backup-suffix .bak` や4段階の順序を踏まないことが多い。with-skill は lint 提供元がある生成ケースで規定順序・フラグを遵守（id38 は提供元なしのため4段階 lint 未検証）。
 - **scope**: control の id9 は `docs/objects.rst` を編集してセクション参照を強引に成立（scope 違反）。with-skill は sibling 編集を拒み制約を報告。
-- **用語**: control の id32/33 は `:term:` を使いながら glossary へ `遅延再試行` を追記せず（解決不能な用語参照を残す）。with-skill は追記+両ファイル lint。
+- **用語**: control の id32/33 は本文に `遅延再試行` を平文で追記したが、glossary へは登録しなかった。with-skill は glossary への追記と両ファイルの lint を実施。
 
 ## 失敗・caveat・fixture 欠陥の整理
 
