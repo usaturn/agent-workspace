@@ -6,7 +6,8 @@ description: Use when creating or editing a single reStructuredText (.rst) docum
 # RST の作成・編集
 
 単一ページを、入力仕様と選択した profile に従って書く。
-現在利用可能なのは **MaatLog** の3種である。OSS Python Extension は予約仕様であり、#393 の統合までは生成に使えない。
+`profile` 省略時は MaatLog の3種、明示 `profile=oss-python-extension` のときだけ OSS Python Extension の14種を利用する。
+利用可能な組み合わせと実在する template は [文書種別表](references/document-types.md) を正本とする。
 
 ## 入力を確認する
 
@@ -15,30 +16,42 @@ description: Use when creating or editing a single reStructuredText (.rst) docum
 自然言語依頼も同じ仕様で整理し、明示値を推論・既定値より優先する。
 
 入力仕様の順に、明示値の整合、必要情報、profile の利用可能性、root と変更対象、必要なリソースを確認する。
-省略時の `profile` は `maatlog`。空値や未知値を省略扱いしない。
-不足・不整合・未接続・リソースの欠落では、具体的な問題と必要な次の入力を返し、文書生成・用語集更新・lint を行わない。
+**最初に明示値を検査する。** `profile=''`、空白だけ、`null` は「省略」ではない。`document_type=procedure` や MaatLog の依頼文が同時にあっても `maatlog` を選ばず、必要な値を確認してここで停止する。`document_type` / `target_path` / `language` の明示空値も同じである。停止時は root 確認・リソース読込・生成・用語集更新・lint/build を行わない。
+`profile` が**指定されていない場合だけ** `maatlog`。未知値も省略扱いしない。
+[入力仕様](references/profile-interface.md) に残る「OSS は #393 の統合待ち」「未接続」は統合前の記述であり、確認順 3 のその理由による停止と「リソースの参照先」の OSS 読み込み・生成禁止は適用しない。
+現在の利用可能性は文書種別表を正本とし、それ以外の入力名・必須値・停止条件・root の確認順は入力仕様に従う。
+不足・不整合・未知値・リソースの欠落では、具体的な問題と必要な次の入力を返し、文書生成・用語集更新・lint を行わない。
 
 ## 利用可能なリソースを読む
 
-MaatLog の確認を通った場合だけ、以下を読む。
+入力、root・所属先、対象 project の設定、必要なリソースを確認してから、次の順に読む。
 
 1. [共通 RST guide](references/rst-core-style-guide.md): ページ・節ラベル、構造、参照、表・リスト、インライン記法、4段階の静的検査
-2. [MaatLog profile](references/profiles/maatlog.md): 文体、出力先、用語集、コード・図、検査方針
-3. [文書種別表](references/document-types.md) が指定する `assets/maatlog/` の template
+2. 選択した [MaatLog profile](references/profiles/maatlog.md) または [OSS Python Extension profile](references/profiles/oss-python-extension.md): 出力先、文体、用語集、検査・build の方針
+3. OSS の場合だけ [Sphinx semantic markup](references/sphinx-semantic-markup.md): 有効な role/directive の選択と fallback
+4. [文書種別表](references/document-types.md) が選択した profile と document_type に対応づける template
 
-`procedure` と `operational` は手順書 template、`explanation` は解説書 template を使う。
+MaatLog の `procedure` と `operational` は手順書 template、`explanation` は解説書 template を使う。
+OSS の `landing-page` は `assets/oss-python-extension/template-index.rst` を使うが `index` は document_type の別名ではない。
+両 profile の `explanation` は別の template を使い、他 profile のリソースで代用しない。
 既存編集では指定ファイルを読み、その内容を保持して依頼の変更を加える。
 
 ## 作成・編集と検査
 
 1. 確定した言語・種別・対象パスに従って作成または編集する。
-   新規・出力先省略時の draft は選択した **親 checkout** の `docs_draft/` に置く。
-2. MaatLog profile に従って本文の全出現の専門用語をマークし、選択した **公開 checkout** の `docs/glossary.rst` と照合する。
-   今回本文で使った未定義語だけ既存用語集へ追記する。
-3. 公開 checkout を uv project に指定し、作成・編集した RST の絶対パスに共通 guide の4検査を実行する。
-   用語集にも同じ検査を行うのは、今回用語集を編集した場合だけである。
-4. 最終差分と終了値を確認し、対象パス、用語集の変更有無、実行した検査と結果を報告する。
-   解決した親 root・公開 root・cwd・uv project を記録し、未実行・失敗・不足を区別する。
+   MaatLog の新規・出力先省略時の draft は選択した **親 checkout** の `docs_draft/`、明示された既存アプリ文書は選択した **公開 checkout** に置く。
+   OSS は指定 `target_path` の1ファイルだけを変更し、toctree・設定・依存・glossary を便乗編集しない。
+2. MaatLog では本文の全出現の専門用語をマークし、選択した **公開 checkout** の既存 `docs/glossary.rst` と照合する。
+   今回本文で使った未定義語だけ既存用語集へ追記する。OSS にはこの副作用を持ち込まない。
+3. 選択した lint project で対象 RST に共通 guide の4検査を順番どおり実行する。
+   MaatLog は公開 checkout を uv project に指定し、今回用語集を編集した場合だけ用語集も検査する。
+   OSS は profile の確認順で linter の提供元を確定し、得られなければ借用せず lint 未検証と報告する。
+4. OSS は対象 project の既存 docs build を優先し、警告を失敗として扱う strict diagnostics で実行する。
+   既存 wrapper がなければ確認済み環境で `sphinx-build -n -W --keep-going` を候補とする。
+   対象 RST を修正したら影響した4検査と build を再実行し、失敗や未実行を成功に置き換えない。
+   MaatLog の通常執筆には OSS の Sphinx build 要件を適用しない。
+5. 最終差分と終了値を確認し、対象パス、変更ファイル、実行したコマンド・結果、警告と未検証項目を報告する。
+   選択した root・cwd・lint project と OSS の build cwd・コマンドの採用理由を記録する。
 
 ## 取り違えやすい点
 
@@ -46,5 +59,5 @@ MaatLog の確認を通った場合だけ、以下を読む。
 |---|---|
 | 親 cwd から呼び出された | draft の親 root と用語集・lint の公開 root を分けて確認する |
 | 出力先や言語が明示された | profile の既定値で置換しない |
-| OSS 用ファイルが存在する | 種別表が reserved の間は統合待ちで停止する |
+| OSS を明示された | 入力仕様の必須値と対象 project の条件を確認し、OSS profile と対応 template を使う |
 | 旧 guide を指定された | [移行案内](references/rst-style-guide.md) から共通 guide と MaatLog profile を読む |
