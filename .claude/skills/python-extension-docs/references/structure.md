@@ -53,7 +53,7 @@ docs/
 └── changelog.rst
 ```
 
-- `installation` と `quickstart` の独立採用は [page-types.md](page-types.md) の採用条件で決める。`installation` は前提条件・導入経路が複数ある場合に独立採用とし、条件を満たさない場合や内容が薄い場合は index/usage への `integrate` を記録する。
+- `installation` と `quickstart` の独立採用は [page-types.md](page-types.md) の採用条件で決める。`installation` は前提条件・導入経路が複数ある場合に独立採用とし、条件を満たさない場合は index/usage への `integrate` を記録する。
 - guide 層の内容は [page-types.md](page-types.md) の対応付けに従い `how-to` / `explanation` / `tutorial` へ分解する。
 - `api-reference`: 採用・`integrate` の判断は [page-types.md](page-types.md) の採用条件に従う。guide の代替にしない（後述の禁止事項）。
 
