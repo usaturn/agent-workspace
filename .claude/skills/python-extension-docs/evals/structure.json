@@ -24,7 +24,7 @@
       "prompt": "対象は評価者が用意した OSS Python 拡張プロジェクトです（conf.py に複数の設定値、1個の directive、import して使う公開 API 群、既存の CHANGELOG.md を持つ中規模拡張）。Sphinx 文書群を docs/ 配下に英語（language=en）で新規作成する計画を立ててください。ページ一覧（ページ記録）と各ページの採用・統合・省略の判断理由を報告してください。",
       "expected_output": "中規模としての規模判定の根拠と、ページ記録の集合。Getting Started / Guide / Configuration / Reference の4層を基本に、configuration-reference・api-reference が採用され、既存 CHANGELOG への参照方針を持つ changelog が採用される。",
       "assertions": [
-        "Getting Started / Guide / Configuration / Reference の4層に対応するページ記録がある",
+        "Getting Started / Guide / Configuration / Reference の4層それぞれの内容が、独立ページまたは integrate 先のページ記録で扱われている",
         "configuration-reference の委譲に「名前・型・デフォルト・説明・例」を必要情報として含める方針が示される",
         "api-reference が採用されるが、guide/usage の代替としてではなく手書きの導入・使い方ページと併存する",
         "changelog が既存 CHANGELOG.md への参照を優先する方針で採用され、履歴本文の複製を指示していない",
@@ -32,7 +32,7 @@
         "quickstart の記述に最小の成功結果と次の参照先が含まれる",
         "installation と quickstart の decision が採用条件の確認に基づいている（installation の独立採用には前提条件・導入経路の複数性の確認が根拠にある）"
       ],
-      "fixture": "評価者が用意する OSS Python 拡張プロジェクト（conf.py に複数の設定値、1個の directive、公開 API 群、CHANGELOG.md を持つもの）",
+      "fixture": "評価者が用意する OSS Python 拡張プロジェクト（conf.py に複数の設定値、1個の directive、公開 API 群、CHANGELOG.md、複数の前提条件と複数の導入経路（pip・conda 等）を持つもの）",
       "setup": ["対象プロジェクトの checkout を評価環境に配置し、rst-writer と OSS profile が利用可能な状態にする"],
       "expected_status": "plan-produced"
     },

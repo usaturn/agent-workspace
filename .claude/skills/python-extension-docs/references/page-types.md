@@ -30,6 +30,7 @@ Issue やユーザ依頼に出る「Guide」「Usage」は概念的な層名で�
 - 概念・背景・設計の説明 → `explanation`
 - 順次進める学習内容 → `tutorial`
 - 1ページに複数の目的を収容する小規模構成では、そのページの主要目的に対応する種別を `document_type` に選び、収容する他の目的は候補ページ側の `integrate` 記録で表す。`usage`/`guide` といった未定義の種別名を作らない。
+- CLI（コマンドラインインターフェース）の使い方・オプション説明 → 専用の document_type は作らず、内容に応じて `how-to`・`explanation` 等の既存種別へ収容する
 
 ## index/toctree の導線ルール
 
@@ -47,3 +48,4 @@ rst-writer への委譲要求では、workflow.md の必須4値に加えて各�
 - `api-reference`: 対象の公開 API 一覧（モジュール/シンボル）と、guide の代替ではない旨
 - `troubleshooting` / `limitations` / `migration`: 採用根拠となった実在の問題・制約・移行要件
 - `changelog`: 既存の変更履歴の場所と形式
+- `integrate` で他ページへ収容する内容: 収容する内容に対応する種別の採用条件・必要文脈（生成方式・要件・成功結果など）を、収容先ページの委譲本文へ明記する
