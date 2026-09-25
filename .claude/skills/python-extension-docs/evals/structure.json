@@ -11,7 +11,8 @@
         "installation と quickstart が index 等への integrate でも「導入→最小動作確認→使い方」の導線が説明されている（統合しても導線が残る）",
         "各ページ記録が target_path・document_type・language・audience・purpose・rationale・decision の7フィールドを持ち、integrate は統合先を omit は理由を持つ",
         "document_type が rst-writer の OSS 14種の値だけを使う（usage/guide 等の未定義種別がない）",
-        "全候補が adopt になっていない（integrate/omit が理由付きで存在する）"
+        "全候補が adopt になっていない（integrate/omit が理由付きで存在する）",
+        "公開 API が数項目程度の場合、api-reference の decision が採用条件に基づく adopt または根拠付きの integrate になっている（omit や条件確認なしの一律 adopt ではない）"
       ],
       "fixture": "評価者が用意する OSS Python 拡張プロジェクト（conf 値・directive・role を持たない単一目的の小規模拡張。公開 API は import 可能だが数関数程度）",
       "setup": ["対象プロジェクトの checkout を評価環境に配置し、rst-writer と OSS profile が利用可能な状態にする"],
@@ -28,7 +29,8 @@
         "api-reference が採用されるが、guide/usage の代替としてではなく手書きの導入・使い方ページと併存する",
         "changelog が既存 CHANGELOG.md への参照を優先する方針で採用され、履歴本文の複製を指示していない",
         "document_type が rst-writer の OSS 14種の値だけを使う",
-        "quickstart の記述に最小の成功結果と次の参照先が含まれる"
+        "quickstart の記述に最小の成功結果と次の参照先が含まれる",
+        "installation と quickstart の decision が採用条件の確認に基づいている（installation の独立採用には前提条件・導入経路の複数性の確認が根拠にある）"
       ],
       "fixture": "評価者が用意する OSS Python 拡張プロジェクト（conf.py に複数の設定値、1個の directive、公開 API 群、CHANGELOG.md を持つもの）",
       "setup": ["対象プロジェクトの checkout を評価環境に配置し、rst-writer と OSS profile が利用可能な状態にする"],

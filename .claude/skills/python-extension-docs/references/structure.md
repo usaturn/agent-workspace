@@ -33,7 +33,7 @@ docs/
 
 - `installation`・`quickstart` は index への `integrate` が既定。ただし「導入 → 最小動作確認 → 使い方」の導線は index 内の節として維持する。統合はページ数の削減であって導線の欠落ではない。
 - `configuration-reference`: conf 値・オプションが存在しない拡張では `omit`。設定のない拡張に configuration ページを強制しない。
-- `api-reference`: import して使う公開 API がある場合だけ採用。数項目程度なら usage 内の節への `integrate` も許容する。
+- `api-reference`: import して使う公開 API がある場合だけ採用。採用条件と `integrate` 許容は [page-types.md](page-types.md) に従う。
 - `tutorial` / `how-to` / `explanation` / `troubleshooting` / `limitations` / `migration` / `directive-reference` / `role-reference` と開発者向けページは [page-types.md](page-types.md) の採用条件を満たさなければ `omit`。
 
 根拠: sphinx-copybutton は index が Install/Use を収容し `use.html`・`contribute/`・`changelog.html` に分離する構成（https://sphinx-copybutton.readthedocs.io/en/latest/、確認 2026-09-25）。
@@ -53,9 +53,9 @@ docs/
 └── changelog.rst
 ```
 
-- `installation` と `quickstart` は独立ページを基本とする（前提条件や複数の導入経路を扱うため）。内容が薄い場合は index/usage への `integrate` を記録する。
+- `installation` と `quickstart` の独立採用は [page-types.md](page-types.md) の採用条件で決める。`installation` は前提条件・導入経路が複数ある場合に独立採用とし、条件を満たさない場合や内容が薄い場合は index/usage への `integrate` を記録する。
 - guide 層の内容は [page-types.md](page-types.md) の対応付けに従い `how-to` / `explanation` / `tutorial` へ分解する。
-- `api-reference` は公開 API があれば採用する。guide の代替にしない（後述の禁止事項）。
+- `api-reference`: 採用・`integrate` の判断は [page-types.md](page-types.md) の採用条件に従う。guide の代替にしない（後述の禁止事項）。
 
 根拠: MyST-Parser の Overview → Get Started → 構文 guide → Configuration 構成（https://myst-parser.readthedocs.io/en/latest/）、sphinx-hoverxref の Installation/Usage/Configuration/Development/API Reference 構成（https://sphinx-hoverxref.readthedocs.io/en/latest/）、pytest-xdist の index への Install 収容 + 機能別ページ + how-to 集約 + Known limitations + Changelog 構成（https://pytest-xdist.readthedocs.io/en/stable/）、pytest-cov の Overview + Configuration + 機能別平坦ページ構成（https://pytest-cov.readthedocs.io/en/latest/）。いずれも確認 2026-09-25。
 

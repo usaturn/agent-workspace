@@ -16,7 +16,7 @@ rst-writer `document-types.md` の OSS 14種それぞれについて、目的（
 | `configuration-reference` | 設定値の名前・型・デフォルト・説明・例を正確に確認する | conf 値・オプションが存在する場合に採用。委譲本文に上記5項目を必要情報として明記する。設定がない拡張では `omit` | configuration 層 / reference 層 |
 | `directive-reference` | directive の構文・オプション・出力を確認する | 対象が directive を提供する場合に採用 | reference 層 |
 | `role-reference` | role の構文・用途を確認する | 対象が role を提供する場合に採用 | reference 層 |
-| `api-reference` | 公開 Python API の正確な仕様を確認する | 公開 API がある場合に採用。autodoc/autosummary による生成を前提とし、Guide/Usage の代替にしない | reference 層 |
+| `api-reference` | 公開 Python API の正確な仕様を確認する | 公開 API がある場合に採用。数項目程度なら usage 等のページ内節への `integrate` も許容する。定義ブロックの生成方式（autodoc/autosummary・手書き `py` directive・fallback）は rst-writer の api-reference template に従い、autodoc を新たに有効化しない。Guide/Usage の代替にしない | reference 層 |
 | `troubleshooting` | 既知の問題と対処法を確認する | 既知問題と対処法が実在する場合のみ採用。空ページ禁止 | 末尾層。重大な問題は quickstart 等から到達可能に |
 | `limitations` | 仕様上の制約・非対応事項を確認する | 制約が実在する場合のみ採用。重大な制約は quickstart 等の必要な場所から到達可能にする | 末尾層 |
 | `migration` | 破壊的変更をまたぐ移行手順を得る | 移行要件（破壊的変更の履歴または予告）がある場合のみ採用 | 末尾層 |
