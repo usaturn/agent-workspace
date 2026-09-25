@@ -35,7 +35,7 @@ doc set が必要とする `extensions` は目的ごとに選び、全拡張を�
 文書群が前提にできる記法は、対象の最小対応 Sphinx と有効化する extensions で決まる。
 
 - 最小対応 Sphinx は `needs_sphinx` または依存制約から確認した下限であり、未確認なら推定しない。
-- `confval` とその options（`:type:`・`:default:` 等）、RST/Python domain、`versionadded`・`versionchanged`・`deprecated` は対象環境で使えることを確認する。使えないと判明した記法は、互換な記法（見出し・フィールドリスト・literal 等）で情報を保持する方針を計画と委譲本文に記録する。
+- `confval` とその options（`:type:`・`:default:` 等）、RST/Python domain、`versionadded`・`versionchanged`・`deprecated` は対象環境で使えることを確認する。使えないと判明した記法は、互換な記法（見出し・フィールドリスト・literal 等）で情報を保持する方針を計画と委譲本文に記録する。委譲が Sphinx 前提条件で `blocked` となる場合も、この方針は構成提案・計画の残作業に記録する（下限引き上げ後の再委譲や、対象プロジェクトが別手段で文書化する場合の入力になる）。
 - 版番号・型・既定値を裏付けなしに書かない。版履歴は対象の実履歴（changelog・release notes・tag 等）が確認できる場合だけ書く。
 - ページ内で具体的にどの role/directive を使いどう fallback するかは writer 側の正本に従う。本ガイドが決めるのは「文書群が前提にしてよい環境条件の確認」と「使えない場合の情報保持方針」までである。
 
