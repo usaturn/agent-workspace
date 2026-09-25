@@ -324,8 +324,12 @@ def test_claude_skill_allows_required_commands() -> None:
     assert "Bash(date *)" in content
     assert '--model-name "$MODEL_NAME"' in content
     assert ".claude/skills/pr-review/scripts/pr_review_workspace.py" in content
-    # Claude allowed-tools only permit Edit/Write under /tmp/pr-review-*/...
+    # Claude allowed-tools only permit Edit/Write under the approved /tmp scratch namespaces.
     assert "--temp-root /tmp" in content
+    assert "Bash(mktemp *)" in content
+    assert "Edit(/tmp/maatlog-pr-review-scratch-*/**)" in content
+    assert "Write(/tmp/maatlog-pr-review-scratch-*/**)" in content
+    assert "`TMPDIR` が `/tmp` 以外の場合" in content
 
 
 @pytest.mark.parametrize("skill_path", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
@@ -466,3 +470,16 @@ def test_timing_separates_observation_from_runtime_measurement() -> None:
         "2700 秒以下",
     ):
         assert required in content
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_pr_review_reserves_helper_namespace_and_classifies_extra_scratch(skill: Path) -> None:
+    content = read(skill)
+    assert "pr-review-<PR_NUMBER>-*" in content
+    assert 'mktemp -d "${TMPDIR:-/tmp}/maatlog-pr-review-scratch-${PR_NUMBER}-XXXXXXXX"' in content
+    assert "session.json" in content
+    assert "複製しない" in content
+    assert "$DRAFT" in content
+    assert "必要な証跡だけを `$DRAFT` へ転記する" in content
+    assert "追加スクラッチ" in content
+    assert "保持して報告" in content

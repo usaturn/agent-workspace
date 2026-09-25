@@ -110,13 +110,17 @@ worktree 本体の削除と、手順 6 の残骸削除は **別の判断**であ
 
 `git worktree remove` は作業ツリーだけを消す。親ディレクトリに残る `session.json` や `review-backup/` は **git 管理外**であり、`git status` にも `git worktree list` にも現れない。
 
-正本パスは残骸ディレクトリの `session.json` の `destination` から取る。branch 名の変換で推測しない。
+ゲート A の照合候補にする前に、helper の `state_file` が候補直下の `session.json` であることを確かめ、その state の `worktree` が候補内の `worktree/`、`backup_dir` が実在する候補内の `review-backup/`、`draft` がその `review-backup/` 内を指すことを確認する。さらに `destination` が安全に解決できて正しいリポジトリの `reviews/` 配下に収まることを確認する。`review-backup/` がない場合は **`review-backup/ 欠落`** と分類する。
+
+`worktree/` が残っている候補は手順 4・5 の worktree 安全確認に委ね、ゲート A では削除しない。worktree 削除後にゲート A で候補を削除できるのは、直下のエントリが `session.json` と `review-backup/` のみの場合に限る。その他の未知のエントリは `未知のエントリ` としてパスとともに報告して保持し、候補を削除しない。この保留を理由に全体を停止せず、他の手順で独立して安全に確認できる操作を続行する。
+
+`session.json` がない・読めない・有効でない、`review-backup/` が欠落またはディレクトリでない、あるいは `destination` の安全性を確認できない候補は **`対象外・保留`** とする。そのパスと不足・不一致の根拠を報告して保持し、削除しない。この分類だけを理由に全体を停止せず、他の手順で独立して安全に確認できる操作を続行する。名前や古さ、コピーされた state の `destination` だけを削除根拠にしない。
+
+照合対象の正本パスは有効な `session.json` の `destination` から取り、branch 名の変換で推測しない。
 
 ```bash
 python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["destination"])' <残骸ディレクトリ>/session.json
 ```
-
-`session.json` が無い、`destination` が読めない、またはその親がリポジトリの `reviews/` 配下に無い場合は削除せず停止する。
 
 ```bash
 diff -rq <残骸ディレクトリ>/review-backup <正本ディレクトリ> > /tmp/gate-a.out 2> /tmp/gate-a.err; echo $?
@@ -225,10 +229,11 @@ git branch -a
 - 中身を正本と照合せずに「軽微なメモ」「レビューのメタデータ」と分類している
 - `rm -rf` を実行しようとしているが、直前に `diff` または `cmp` を実行していない
 - `Files ... differ` や `diff` の失敗を無視して「固有ファイルが無いから消してよい」としている
+- `review-backup/` 欠落、無効な `session.json`、未知のトップレベルエントリがある候補を削除しようとしている、またはその候補だけを理由に独立して安全な cleanup まで停止しようとしている
 - リモート branch を削除してから「不要なら戻せます」と報告しようとしている
 - 「時間が無い」「手早く」と言われたので確認を飛ばそうとしている
 
-**いずれかに該当したら、削除を中止して手順 6 または 10 に戻る。**
+**いずれかに該当したら、対象の削除を中止する。残骸候補は手順 6 で報告・保留し、独立して安全性を確認できた操作は続行する。**
 
 ## 言い訳と現実
 

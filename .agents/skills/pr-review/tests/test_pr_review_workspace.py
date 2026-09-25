@@ -712,6 +712,7 @@ def create_session(
     monkeypatch: pytest.MonkeyPatch,
     *,
     tracked_reviews: bool = True,
+    with_submodule: bool = False,
 ) -> dict[str, Any]:
     codex_home = tmp_path / "codex"
     write_rollout(codex_home, ["gpt-5.6-sol"])
@@ -719,6 +720,12 @@ def create_session(
     monkeypatch.setenv("CODEX_THREAD_ID", THREAD_ID)
     repo = tmp_path / "repo"
     commit = make_repo(repo, tracked_reviews=tracked_reviews)
+    if with_submodule:
+        submodule_source = tmp_path / "submodule-source"
+        make_repo(submodule_source, tracked_reviews=False)
+        git(repo, "-c", "protocol.file.allow=always", "submodule", "add", str(submodule_source), "vendor")
+        git(repo, "commit", "-am", "add submodule")
+        commit = git(repo, "rev-parse", "HEAD")
     result = workspace.create(
         argparse.Namespace(
             repo=str(repo),
@@ -1237,3 +1244,386 @@ def test_cleanup_refusal_before_save_keeps_pinned_ref(created_session: dict[str,
         workspace.cleanup(argparse.Namespace(state=result["state_file"]))
 
     assert git(repo, "rev-parse", "--verify", "refs/pr-review/4") == commit
+
+
+def test_reap_check_accepts_saved_clean_session_without_changing_it(
+    created_session: dict[str, Any],
+) -> None:
+    result = created_session["result"]
+    session_dir = Path(result["state_file"]).parent
+    saved = saved_session(created_session)
+    entries_before = sorted(path.name for path in session_dir.iterdir())
+
+    checked = workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"]))
+
+    assert checked == {"status": "eligible"}
+    assert sorted(path.name for path in session_dir.iterdir()) == entries_before
+    assert Path(result["worktree"]).is_dir()
+    assert Path(saved["destination"]).read_text(encoding="utf-8") == "review\n"
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "changed-destination",
+        "copied-state",
+        "unknown-session-entry",
+        "unknown-backup-entry",
+        "dirty-worktree",
+        "untracked-worktree",
+        "ignored-worktree",
+        "state-symlink",
+        "backup-symlink",
+        "worktree-symlink",
+        "draft-symlink",
+        "session-symlink",
+    ],
+)
+def test_reap_check_rejects_unverified_session_without_removing_data(
+    tmp_path: Path,
+    created_session: dict[str, Any],
+    problem: str,
+) -> None:
+    result = created_session["result"]
+    repo = created_session["repo"]
+    state_file = Path(result["state_file"])
+    session_dir = state_file.parent
+    backup_dir = Path(result["backup_dir"])
+    worktree = Path(result["worktree"])
+    saved = saved_session(created_session)
+
+    if problem == "changed-destination":
+        Path(saved["destination"]).write_text("hand-edited review\n", encoding="utf-8")
+    elif problem == "copied-state":
+        copied_session = session_dir.parent / "pr-review-4-abcdefgh"
+        copied_session.mkdir()
+        copied_state = copied_session / "session.json"
+        copied_state.write_bytes(state_file.read_bytes())
+        state_file = copied_state
+    elif problem == "unknown-session-entry":
+        (session_dir / "operator-note.txt").write_text("keep me\n", encoding="utf-8")
+    elif problem == "unknown-backup-entry":
+        (backup_dir / "operator-note.txt").write_text("keep me\n", encoding="utf-8")
+    elif problem == "dirty-worktree":
+        (worktree / "README.md").write_text("edited\n", encoding="utf-8")
+    elif problem == "untracked-worktree":
+        (worktree / "untracked.txt").write_text("keep me\n", encoding="utf-8")
+    elif problem == "ignored-worktree":
+        excludes = tmp_path / "git-excludes"
+        excludes.write_text("build/\n", encoding="utf-8")
+        git(worktree, "config", "core.excludesFile", str(excludes))
+        build = worktree / "build"
+        build.mkdir()
+        (build / "artifact.log").write_text("keep me\n", encoding="utf-8")
+    elif problem == "state-symlink":
+        external_state = tmp_path / "external-session.json"
+        external_state.write_bytes(state_file.read_bytes())
+        state_file.unlink()
+        state_file.symlink_to(external_state)
+    elif problem in {"backup-symlink", "worktree-symlink"}:
+        target = tmp_path / f"external-{problem}"
+        path = backup_dir if problem == "backup-symlink" else worktree
+        path.rename(target)
+        path.symlink_to(target, target_is_directory=True)
+    elif problem == "draft-symlink":
+        draft = Path(result["draft"])
+        external_draft = tmp_path / "external-draft.md"
+        external_draft.write_bytes(draft.read_bytes())
+        draft.unlink()
+        draft.symlink_to(external_draft)
+    else:
+        external_session = tmp_path / "external-session"
+        session_dir.rename(external_session)
+        session_dir.symlink_to(external_session, target_is_directory=True)
+
+    with pytest.raises(workspace.WorkspaceError):
+        workspace.check_reap_candidate(argparse.Namespace(state=str(state_file)))
+
+    assert Path(saved["destination"]).exists()
+    assert repo.is_dir()
+    if problem == "session-symlink":
+        assert session_dir.is_symlink()
+        assert (tmp_path / "external-session" / "session.json").is_file()
+        assert worktree.is_dir()
+    else:
+        assert state_file.exists() or state_file.is_symlink()
+        assert session_dir.exists()
+        assert worktree.exists()
+
+
+@pytest.mark.parametrize("index_flag", ["--skip-worktree", "--assume-unchanged"])
+def test_reap_check_rejects_flagged_modified_tracked_files(
+    created_session: dict[str, Any],
+    index_flag: str,
+) -> None:
+    result = created_session["result"]
+    worktree = Path(result["worktree"])
+    saved_session(created_session)
+    tracked_file = worktree / "README.md"
+
+    git(worktree, "update-index", index_flag, "README.md")
+    tracked_file.write_text("unsaved local work\n", encoding="utf-8")
+    assert git(worktree, "status", "--porcelain", "--untracked-files=all") == ""
+    assert git(worktree, "ls-files", "--others").strip() == ""
+
+    with pytest.raises(workspace.WorkspaceError):
+        workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"]))
+
+    assert tracked_file.read_text(encoding="utf-8") == "unsaved local work\n"
+    assert worktree.is_dir()
+
+
+@pytest.mark.parametrize("problem", ["ignored", "--skip-worktree", "--assume-unchanged"])
+def test_reap_check_rejects_ignored_or_flagged_files_inside_initialized_submodule(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    problem: str,
+) -> None:
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    repo = tmp_path / "repo-with-submodule"
+    make_repo(repo, tracked_reviews=False)
+    submodule_source = tmp_path / "submodule-source"
+    make_repo(submodule_source, tracked_reviews=False)
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", str(submodule_source), "vendor")
+    git(repo, "commit", "-am", "add submodule")
+    commit = git(repo, "rev-parse", "HEAD")
+    result = workspace.create(
+        argparse.Namespace(
+            repo=str(repo),
+            pr_number=4,
+            commit=commit,
+            head_branch="fix/submodule",
+            model_name="gpt-5.6-sol",
+            temp_root=str(tmp_path / "sessions"),
+        )
+    )
+    worktree = Path(result["worktree"])
+    git(worktree, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+    submodule = worktree / "vendor"
+    artifact = submodule / "ignored-build" / "result.bin"
+    tracked_file = submodule / "README.md"
+    if problem == "ignored":
+        ignored = tmp_path / "submodule-excludes"
+        ignored.write_text("ignored-build/\n", encoding="utf-8")
+        git(submodule, "config", "core.excludesFile", str(ignored))
+        artifact.parent.mkdir()
+        artifact.write_bytes(b"keep me")
+    else:
+        git(submodule, "update-index", problem, "README.md")
+        tracked_file.write_text("unsaved submodule work\n", encoding="utf-8")
+        assert git(submodule, "status", "--porcelain", "--untracked-files=all") == ""
+    saved_session({"result": result})
+
+    with pytest.raises(workspace.WorkspaceError):
+        workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"]))
+
+    if problem == "ignored":
+        assert artifact.is_file()
+    else:
+        assert tracked_file.read_text(encoding="utf-8") == "unsaved submodule work\n"
+    assert worktree.is_dir()
+
+
+def test_reap_check_accepts_empty_uninitialized_submodule(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = create_session(tmp_path, monkeypatch, with_submodule=True)
+    result = session["result"]
+    saved_session(session)
+
+    checked = workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"]))
+
+    assert checked == {"status": "eligible"}
+
+
+@pytest.mark.parametrize("entry_point", ["reap-check", "strict-cleanup"])
+def test_strict_reap_rejects_files_inside_uninitialized_submodule(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    entry_point: str,
+) -> None:
+    session = create_session(tmp_path, monkeypatch, with_submodule=True)
+    result = session["result"]
+    session_dir = Path(result["state_file"]).parent
+    worktree = Path(result["worktree"])
+    saved_session(session)
+    assert workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"])) == {"status": "eligible"}
+    hidden = worktree / "vendor" / "hidden.txt"
+    hidden.write_text("keep me\n", encoding="utf-8")
+    assert git(worktree, "status", "--porcelain", "--untracked-files=all") == ""
+
+    with pytest.raises(workspace.WorkspaceError, match="uninitialized submodule"):
+        if entry_point == "reap-check":
+            workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"]))
+        else:
+            workspace.cleanup(argparse.Namespace(state=result["state_file"], strict_reap=True))
+
+    assert hidden.read_text(encoding="utf-8") == "keep me\n"
+    assert session_dir.is_dir()
+    assert worktree.is_dir()
+
+
+def test_reap_check_rejects_files_inside_nested_uninitialized_submodule(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nested_source = tmp_path / "nested-source"
+    make_repo(nested_source, tracked_reviews=False)
+    session = create_session(tmp_path, monkeypatch, with_submodule=True)
+    repo = session["repo"]
+    submodule_source = tmp_path / "submodule-source"
+    git(submodule_source, "-c", "protocol.file.allow=always", "submodule", "add", str(nested_source), "nested")
+    git(submodule_source, "commit", "-am", "add nested submodule")
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "update", "--remote", "vendor")
+    git(repo, "commit", "-am", "bump submodule")
+    workspace_root = tmp_path / "nested-sessions"
+    result = workspace.create(
+        argparse.Namespace(
+            repo=str(repo),
+            pr_number=4,
+            commit=git(repo, "rev-parse", "HEAD"),
+            head_branch="fix/nested-submodule",
+            model_name=None,
+            temp_root=str(workspace_root),
+        )
+    )
+    worktree = Path(result["worktree"])
+    git(worktree, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "vendor")
+    saved_session({"result": result})
+    assert workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"])) == {"status": "eligible"}
+    hidden = worktree / "vendor" / "nested" / "hidden.txt"
+    hidden.write_text("keep me\n", encoding="utf-8")
+
+    with pytest.raises(workspace.WorkspaceError, match="uninitialized submodule"):
+        workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"]))
+
+    assert hidden.read_text(encoding="utf-8") == "keep me\n"
+
+
+def test_strict_cleanup_reports_malformed_destination_without_traceback(
+    created_session: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    result = created_session["result"]
+    state_file = Path(result["state_file"])
+    session_dir = state_file.parent
+    saved_session(created_session)
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    state["destination"] = 123
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+
+    exit_code = workspace.main(["cleanup", "--strict-reap", "--state", str(state_file)])
+
+    assert exit_code == 2
+    assert "invalid or incomplete PR-review session" in capsys.readouterr().err
+    assert session_dir.is_dir()
+    assert Path(result["worktree"]).is_dir()
+
+
+def test_reap_check_parser_accepts_state_and_reports_eligibility(created_session: dict[str, Any]) -> None:
+    result = created_session["result"]
+    saved_session(created_session)
+
+    args = workspace.parser().parse_args(["reap-check", "--state", result["state_file"]])
+
+    assert args.handler(args) == {"status": "eligible"}
+
+
+def test_strict_cleanup_parser_requires_explicit_guard_flag() -> None:
+    args = workspace.parser().parse_args(["cleanup", "--strict-reap", "--state", "/tmp/session.json"])
+
+    assert args.strict_reap is True
+
+
+def test_strict_cleanup_refuses_state_changed_after_successful_reap_check(
+    created_session: dict[str, Any],
+) -> None:
+    result = created_session["result"]
+    session_dir = Path(result["state_file"]).parent
+    saved = saved_session(created_session)
+    assert workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"])) == {"status": "eligible"}
+    Path(saved["destination"]).write_text("changed after preflight\n", encoding="utf-8")
+
+    with pytest.raises(workspace.WorkspaceError):
+        workspace.cleanup(argparse.Namespace(state=result["state_file"], strict_reap=True))
+
+    assert session_dir.is_dir()
+    assert Path(result["worktree"]).is_dir()
+    assert Path(saved["destination"]).read_text(encoding="utf-8") == "changed after preflight\n"
+
+
+@pytest.mark.parametrize("index_flag", ["--skip-worktree", "--assume-unchanged"])
+def test_strict_cleanup_rechecks_for_flagged_modified_tracked_files(
+    created_session: dict[str, Any],
+    index_flag: str,
+) -> None:
+    result = created_session["result"]
+    session_dir = Path(result["state_file"]).parent
+    worktree = Path(result["worktree"])
+    saved_session(created_session)
+    assert workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"])) == {"status": "eligible"}
+
+    git(worktree, "update-index", index_flag, "README.md")
+    tracked_file = worktree / "README.md"
+    tracked_file.write_text("unsaved local work after preflight\n", encoding="utf-8")
+
+    with pytest.raises(workspace.WorkspaceError):
+        workspace.cleanup(argparse.Namespace(state=result["state_file"], strict_reap=True))
+
+    assert session_dir.is_dir()
+    assert worktree.is_dir()
+    assert tracked_file.read_text(encoding="utf-8") == "unsaved local work after preflight\n"
+
+
+@pytest.mark.parametrize("problem", ["ignored", "--skip-worktree", "--assume-unchanged"])
+def test_strict_cleanup_rechecks_hidden_data_in_initialized_submodule(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    problem: str,
+) -> None:
+    session = create_session(tmp_path, monkeypatch, with_submodule=True)
+    result = session["result"]
+    session_dir = Path(result["state_file"]).parent
+    worktree = Path(result["worktree"])
+    git(worktree, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+    submodule = worktree / "vendor"
+    artifact = submodule / "ignored-build" / "result.bin"
+    tracked_file = submodule / "README.md"
+    saved_session(session)
+    assert workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"])) == {"status": "eligible"}
+
+    if problem == "ignored":
+        excludes_file = tmp_path / "submodule-excludes"
+        excludes_file.write_text("ignored-build/\n", encoding="utf-8")
+        git(submodule, "config", "core.excludesFile", str(excludes_file))
+        artifact.parent.mkdir()
+        artifact.write_bytes(b"keep me")
+        assert git(submodule, "status", "--porcelain", "--untracked-files=all") == ""
+    else:
+        git(submodule, "update-index", problem, "README.md")
+        tracked_file.write_text("unsaved submodule work after preflight\n", encoding="utf-8")
+        assert git(submodule, "status", "--porcelain", "--untracked-files=all") == ""
+
+    with pytest.raises(workspace.WorkspaceError):
+        workspace.cleanup(argparse.Namespace(state=result["state_file"], strict_reap=True))
+
+    assert session_dir.is_dir()
+    assert worktree.is_dir()
+    if problem == "ignored":
+        assert artifact.read_bytes() == b"keep me"
+    else:
+        assert tracked_file.read_text(encoding="utf-8") == "unsaved submodule work after preflight\n"
+
+
+def test_strict_cleanup_removes_an_eligible_session(created_session: dict[str, Any]) -> None:
+    result = created_session["result"]
+    saved = saved_session(created_session)
+    assert workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"])) == {"status": "eligible"}
+
+    removed = workspace.cleanup(argparse.Namespace(state=result["state_file"], strict_reap=True))
+
+    assert removed["destination"] == saved["destination"]
+    assert not Path(result["state_file"]).parent.exists()
+    assert not Path(result["worktree"]).exists()

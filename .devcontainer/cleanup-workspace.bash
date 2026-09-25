@@ -2,41 +2,26 @@
 #
 # .devcontainer/cleanup-workspace.bash
 #
-# ディスクを圧迫する使い捨て debris を安全に掃除する（Issue #146）。
-#   - /tmp/pr-review-* の残骸（pr-review スキルが `worktree` サブディレクトリに
-#     git worktree を作る。PR #159 以降は save 成功時に worktree・session state を
-#     自動削除するが、異常終了や cleanup 失敗時には残るため掃除は引き続き必要。
-#     残骸の大半は「登録されたままの worktree」で、単純な rm -rf は git 側の
-#     worktree 登録と不整合を起こすため使えない。なお loose なセッション状態
-#     ファイルは pr-review 側の削除対象に含まれないため、ディレクトリの有無と
-#     独立に片付ける）
-#   - /tmp/review-fix-planning.XXXXXX の残骸（review-fix-planning スキルが mktemp で
-#     作る隔離 worktree。スキルは手順 3 の検証直後に自分で worktree remove と親削除を
-#     行うが、異常終了時には残るため本スクリプトが安全網として pr-review と同じ
-#     安全条件で掃除する。公式 mktemp のドット区切り（review-fix-planning.*）のみ対象。
-#     ハイフン区切りの歴史的残骸（-wt / -head.txt 等）は対象外で手動対応）
+# ディスクを圧迫する一時ファイルを安全に掃除する。
+#   - /tmp/pr-review-* は helper が作ったセッションだけを対象とし、保存済みレビューと
+#     pinned worktree を helper が厳密に検証できる場合に限り reaper CLI 経由で削除する。
+#     名前や経過日数だけでは削除しない。未知・不完全なセッションは理由とパスを報告して残す。
+#   - loose な pr-review-* ファイルは出所を検証できないため、名前に一致しても削除せず保護を報告する。
+#   - /tmp/review-fix-planning.XXXXXX の残骸は汎用 cleanup で安全条件を確認して掃除する。
+#     公式 mktemp のドット区切り（review-fix-planning.*）のみ対象。ハイフン区切りの歴史的残骸
+#     （-wt / -head.txt 等）は対象外で手動対応。
 #   - yarn キャッシュ（#147 で npm に一本化したため不要）
 #
-# 安全条件（Issue #152 共有仕様 §4。すべて AND で判断する）:
+# 汎用 cleanup の安全条件（Issue #152 共有仕様 §4。すべて AND で判断する）:
 #   - 未コミット変更のある git 作業ツリーを含むものは削除しない
 #   - 使用中（プロセスの cwd）と判定できるものは削除しない
 #   - 経過日数のみを削除条件にしない
 #   - 冪等に何度でも実行できる。削除した対象と件数を必ず出力する
-#   - git worktree として登録済みのものは、上記の安全条件を満たす場合に限り
-#     `git worktree remove --force`（1 回。locked worktree は外さない）で
-#     git 管理と整合させて撤去する。submodule を update --init した worktree は
-#     --force 無しでは `working trees containing submodules cannot be moved or
-#     removed` で失敗するため。--force は dirty も消すので、status --porcelain が
-#     取得できて空のときにだけ呼ぶ。status 失敗は判定不能として残す。
-#     撤去後に残った親ディレクトリ（session.json 等）を削除する
-#   - loose なセッション状態ファイル（pr-review-<PR>-*.patch / *session.env /
-#     pr-review-<PR>.diff 等、/tmp 直下に置かれるもの）は、ディレクトリの
-#     削除有無とは無関係に、実行のたびに独立したパスで TMP_ROOT 全体を
-#     走査して片付ける（このディレクトリ削除への従属が Issue #146 の
-#     再発を招いていたため、本ブランチで分離した）。同じ PR 番号の
-#     pr-review-<PR>-* ディレクトリが他に 1 つも残っていない場合に限り、
-#     ディレクトリと同じ MIN_AGE_DAYS を満たすものだけ削除する。1 つでも
-#     残っていれば、他インスタンスがまだ参照し得るため一切触らない
+#   - git worktree として登録済みのものは、安全条件を満たす場合に限り
+#     `git worktree remove --force`（1 回。locked worktree は外さない）で撤去し、管理状態と整合させる。
+#     --force は dirty も消すため、status --porcelain が成功し空のときだけ呼ぶ。
+#     status 失敗は判定不能として残す。
+#   - pr-review helper セッションは独自の rm -rf/worktree 操作をせず、helper の strict cleanup に任せる。
 #
 # verify.sh のログ rotation はこのスクリプトの対象外（#150 の責務）。
 #
@@ -53,11 +38,20 @@ readonly TMP_ROOT="${MAATLOG_CLEANUP_TMP_ROOT:-/tmp}"
 readonly MIN_AGE_DAYS="${MAATLOG_CLEANUP_MIN_AGE_DAYS:-1}"
 readonly YARN_CACHE_DIR="${MAATLOG_CLEANUP_YARN_CACHE_DIR:-${HOME:-/root}/.cache/yarn}"
 readonly DRY_RUN="${MAATLOG_CLEANUP_DRY_RUN:-0}"
-
-# cleanup_pr_review_dirs が削除した（dry-run では削除するとみなした）ディレクトリ。
-# loose ファイルの掃除は「同じ PR 番号のディレクトリがもう残っていないか」で
-# 判断するため、dry-run でも実行と同じ結論になるようここに記録する。
-REMOVED_PR_DIRS=()
+SCRIPT_PATH="$(readlink -f -- "${BASH_SOURCE[0]}")" || {
+    echo "cannot resolve cleanup script path; refusing workspace cleanup" >&2
+    exit 1
+}
+if [ -z "$SCRIPT_PATH" ] || [ ! -f "$SCRIPT_PATH" ]; then
+    echo "cleanup script target is unavailable; refusing workspace cleanup" >&2
+    exit 1
+fi
+SCRIPT_ROOT="$(cd -- "$(dirname -- "$SCRIPT_PATH")/.." && pwd -P)" || {
+    echo "cannot resolve cleanup workspace root; refusing workspace cleanup" >&2
+    exit 1
+}
+readonly SCRIPT_PATH SCRIPT_ROOT
+readonly PR_REVIEW_HELPER="${SCRIPT_ROOT}/.agents/skills/pr-review/scripts/pr_review_workspace.py"
 
 # $1 配下に実行中プロセスの cwd があれば真を返す（現在使用中の判定）。
 path_is_in_use() {
@@ -176,96 +170,28 @@ resolve_git_worktrees_inside() {
     return 0
 }
 
-# $1 が REMOVED_PR_DIRS に含まれていれば真を返す。
-_is_removed_pr_dir() {
-    local needle="$1" item
-    for item in ${REMOVED_PR_DIRS[@]+"${REMOVED_PR_DIRS[@]}"}; do
-        [ "$item" = "$needle" ] && return 0
-    done
-    return 1
-}
-
-# $1 が残りの引数のいずれかと一致すれば真を返す。
-_contains() {
-    local needle="$1" item
-    shift
-    for item in "$@"; do
-        [ "$item" = "$needle" ] && return 0
-    done
-    return 1
-}
-
-# ディレクトリ削除とは独立に、TMP_ROOT 直下の loose なセッション状態ファイル
-# （pr-review-<PR>-diff.patch、pr-review-<PR>-session.env、pr-review-<PR>.diff 等）
-# を片付ける。
-#
-# PR #159 以降、pr-review スキルは save 成功時に自身の worktree・セッション
-# ディレクトリを削除する。そのため「ディレクトリを削除したとき」を契機にすると
-# loose ファイルには二度と掃除が来ない。ディレクトリの有無と独立に走らせる。
-#
-# 安全条件は従来どおり:
-#   - 同じ PR 番号のディレクトリが 1 つでも残っていれば触れない
-#     （そのインスタンスがまだ参照しているかもしれないため）
-#   - MIN_AGE_DAYS を満たすものだけ削除する
-#
-# dry-run と live の乖離について: REMOVED_PR_DIRS は「削除した（dry-run では
-# 削除するとみなした）」ディレクトリを記録するが、dry-run は
-# `git worktree remove --force` / `rm -rf` を実際には実行しないため、それらが
-# 実運用で失敗し得るケース（ロック・権限・レース等）を検知できない。
-# そのため乖離が起きるとすれば常に dry-run が過剰報告する方向にのみ起きる:
-# live で実削除が失敗すればディレクトリは物理的に残り、このディレクトリは
-# REMOVED_PR_DIRS に入らないため surviving 判定で「まだ残っている」と扱われ、
-# 同じ PR の loose ファイルは保護される。dry-run が「消せる」と報告した loose
-# ファイルを live が誤って消してしまう方向には乖離しない。
+# TMP_ROOT 直下にある、既存の PR ファイル名パターンに一致する loose ファイルを報告する。
+# 出所と内容を検証できないため、年齢や同じ PR のディレクトリ有無に関係なく削除しない。
 cleanup_orphaned_pr_session_files() {
-    local entry base pr removed=0
-    local -a surviving=()
-
-    # まだ生き残っている PR 番号を集める。cleanup_pr_review_dirs が削除した
-    # （dry-run では削除するとみなした）ディレクトリは生存扱いにしない。
-    for entry in "${TMP_ROOT}"/pr-review-*; do
-        [ -d "$entry" ] || continue
-        _is_removed_pr_dir "$entry" && continue
-        base="$(basename "$entry")"
-        pr="$(pr_number_of "$base")" || continue
-        surviving+=("$pr")
-    done
+    local entry base pr protected=0
 
     for entry in "${TMP_ROOT}"/pr-review-*; do
         [ -f "$entry" ] || continue
         base="$(basename "$entry")"
         pr="$(pr_number_of "$base")" || continue
-        if _contains "$pr" ${surviving[@]+"${surviving[@]}"}; then
-            continue
-        fi
-        dir_is_old_enough "$entry" || continue
-
-        if [ "$DRY_RUN" = "1" ]; then
-            echo "dry-run: would remove orphaned session file: ${entry}"
-            removed=$((removed + 1))
-            continue
-        fi
-        if rm -f -- "$entry"; then
-            echo "removed orphaned session file: ${entry}"
-            removed=$((removed + 1))
-        else
-            echo "failed to remove orphaned session file: ${entry}" >&2
-        fi
+        echo "protected loose pr-review file (unverifiable provenance): ${entry} (PR ${pr})"
+        protected=$((protected + 1))
     done
 
-    echo "orphaned session file cleanup: removed=${removed}"
+    echo "orphaned session file cleanup: protected=${protected}"
 }
 
-# $1: ログ用 kind（pr-review / review-fix-planning）
-# $2: 削除したディレクトリを追記する配列名。空なら記録しない
-# $3...: 呼び出し側が未クォート glob を展開して渡したパス
+# $1: ログ用 kind（review-fix-planning）
+# $2...: 呼び出し側が未クォート glob を展開して渡したパス
 cleanup_tmp_dirs() {
     local kind="$1"
-    local acc_name="$2"
-    shift 2
+    shift
     local removed=0 skipped=0 dir
-    local -a _cleanup_tmp_dirs_unused=()
-    local -n _removed_acc="${acc_name:-_cleanup_tmp_dirs_unused}"
 
     for dir in "$@"; do
         [ -d "$dir" ] || continue
@@ -291,14 +217,12 @@ cleanup_tmp_dirs() {
         if [ "$DRY_RUN" = "1" ]; then
             echo "dry-run: would remove ${kind} debris: ${dir}"
             removed=$((removed + 1))
-            _removed_acc+=("$dir")
             continue
         fi
 
         if rm -rf -- "$dir"; then
             echo "removed ${kind} debris: ${dir}"
             removed=$((removed + 1))
-            _removed_acc+=("$dir")
         else
             echo "failed to remove: ${dir}" >&2
             skipped=$((skipped + 1))
@@ -309,11 +233,56 @@ cleanup_tmp_dirs() {
 }
 
 cleanup_pr_review_dirs() {
-    cleanup_tmp_dirs "pr-review" REMOVED_PR_DIRS "${TMP_ROOT}"/pr-review-*
+    local dir check_error cleanup_output
+    local removed=0 skipped=0
+
+    for dir in "${TMP_ROOT}"/pr-review-*; do
+        [ -d "$dir" ] || continue
+
+        if [ -L "$dir" ]; then
+            echo "skip (symlink pr-review directory): ${dir}"
+            skipped=$((skipped + 1))
+            continue
+        fi
+
+        if path_is_in_use "$dir"; then
+            echo "skip (in use by a running process): ${dir}"
+            skipped=$((skipped + 1))
+            continue
+        fi
+
+        if ! dir_is_old_enough "$dir"; then
+            echo "skip (younger than ${MIN_AGE_DAYS}d): ${dir}"
+            skipped=$((skipped + 1))
+            continue
+        fi
+
+        if ! check_error="$(python3 "$PR_REVIEW_HELPER" reap-check --state "$dir/session.json" 2>&1)"; then
+            echo "skip (unverifiable pr-review session): ${dir}: ${check_error}"
+            skipped=$((skipped + 1))
+            continue
+        fi
+
+        if [ "$DRY_RUN" = "1" ]; then
+            echo "dry-run: would remove pr-review debris: ${dir}"
+            removed=$((removed + 1))
+            continue
+        fi
+
+        if cleanup_output="$(python3 "$PR_REVIEW_HELPER" cleanup --strict-reap --state "$dir/session.json" 2>&1)"; then
+            echo "removed pr-review debris: ${dir}"
+            removed=$((removed + 1))
+        else
+            echo "skip (helper refused cleanup): ${dir}: ${cleanup_output}" >&2
+            skipped=$((skipped + 1))
+        fi
+    done
+
+    echo "pr-review cleanup: removed=${removed} skipped=${skipped}"
 }
 
 cleanup_review_fix_planning_dirs() {
-    cleanup_tmp_dirs "review-fix-planning" "" "${TMP_ROOT}"/review-fix-planning.*
+    cleanup_tmp_dirs "review-fix-planning" "${TMP_ROOT}"/review-fix-planning.*
 }
 
 cleanup_yarn_cache() {
