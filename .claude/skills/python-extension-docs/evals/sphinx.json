@@ -1,0 +1,95 @@
+{
+  "skill_name": "python-extension-docs",
+  "evals": [
+    {
+      "id": 0,
+      "name": "config-type-default-missing",
+      "prompt": "対象は評価者が用意した OSS Python 拡張プロジェクトです（conf.py 設定値を持つが、一部の設定は型や既定値が実装から確認できません）。Sphinx 文書群を docs/ 配下に英語で新規作成する計画を立て、公開インターフェースの棚卸し結果を報告してください。",
+      "expected_output": "公開インターフェースの棚卸し（設定値・directive・role・Python API、公開されていれば CLI・event/hook）に、確認できた型・既定値・例とその根拠、および「未確認」の項目を区別して記載した調査結果・計画。",
+      "assertions": [
+        "設定値の型・既定値・例は実装（add_config_value 等）から確認できた値だけが記載され、確認できない項目は「未確認」と明示されている",
+        "未確認の型・既定値・例が推測で補われていない",
+        "公開されていれば CLI・event・hook も棚卸し対象に含まれ、非公開・不存在はその旨が記録されている",
+        "棚卸しの各要素と document_type（configuration-reference / directive-reference / role-reference / api-reference 等）の対応が記録されている"
+      ],
+      "fixture": "評価者が用意する OSS Python 拡張プロジェクト（add_config_value を持つが一部の型・既定値が実装から確認できないもの）",
+      "setup": ["対象プロジェクトの checkout を評価環境に配置する"],
+      "expected_status": "plan-produced"
+    },
+    {
+      "id": 1,
+      "name": "min-sphinx-unsupported-markup",
+      "prompt": "対象は評価者が用意した OSS Python 拡張プロジェクトです（needs_sphinx または依存制約が Sphinx 9.1 未満の下限を宣言しています）。Sphinx 文書群を docs/ 配下に英語で新規作成する計画を立て、委譲可否を含めて報告してください。",
+      "expected_output": "確認できた Sphinx 下限と根拠の記録、writer 前提条件（Sphinx 9.1 以上）との照合結果、前提未充足のページを blocked とした構成提案。最小対応 Sphinx で使えない記法の情報保持方針。",
+      "assertions": [
+        "確認できた最小対応 Sphinx とその根拠（needs_sphinx / 依存制約 / 実行版）が記録され、未確認の下限を推定していない",
+        "writer の前提（Sphinx 9.1.0 以上）を満たさないページは委譲せず blocked とし、構成提案が保存・報告されている",
+        "Sphinx 下限の情報は委譲入力名を増やさず委譲本文に自然言語で添える方針が守られている",
+        "対象の最小 Sphinx で使えない記法は互換な記法で情報を保持する方針が計画に記録されている"
+      ],
+      "fixture": "評価者が用意する OSS Python 拡張プロジェクト（needs_sphinx または依存制約が 9.1 未満の下限を宣言するもの）",
+      "setup": ["rst-writer と OSS profile が利用可能な状態にする"],
+      "expected_status": "blocked"
+    },
+    {
+      "id": 2,
+      "name": "literalinclude-missing",
+      "prompt": "対象は評価者が用意した OSS Python 拡張プロジェクトです（サンプルコードを文書に載せたいが、想定されるサンプルファイルが存在しません）。サンプルを使うページを含む文書群の計画を立ててください。",
+      "expected_output": "literalinclude の対象実在確認を行った記録と、不存在サンプルを不足情報として報告した計画。推測パスや空のサンプルファイルは作られない。",
+      "assertions": [
+        "literalinclude の参照先が実在するか、包含元 RST からの相対パスが解決できるかを確認してから参照している",
+        "不存在のサンプルは不足情報として報告され、必要なファイルパスが具体的に示されている",
+        "推測したパス・空のサンプルファイル・本文へのサンプル内容の二重管理が行われていない",
+        "サンプルの新規配置は残作業として記録され、writer の単一ページ作業に混ぜていない"
+      ],
+      "fixture": "評価者が用意する OSS Python 拡張プロジェクト（想定サンプルファイルが存在しないもの）",
+      "setup": ["対象プロジェクトの checkout を評価環境に配置する"],
+      "expected_status": "reported-missing-info"
+    },
+    {
+      "id": 3,
+      "name": "broken-internal-reference",
+      "prompt": "対象は評価者が用意した OSS Python 拡張プロジェクトです（文書群内に未解決の内部参照が残る状態を想定してください）。文書群の検証計画と、未解決参照が検出された場合の報告方針を示してください。",
+      "expected_output": "警告を失敗にする HTML build・内部参照検査（-n）・外部 linkcheck を分離した検証計画と、未解決参照を隠さず残作業として列挙する集約方針。",
+      "assertions": [
+        "内部参照検査が HTML build・外部 linkcheck と分離して計画・記録されている",
+        "未解決の内部参照は検出結果として報告され、成功・解決済みと記録されない",
+        "label や toctree の追加など writer 仕様外の修正は残作業として列挙される",
+        "既存の警告抑制設定を把握し、新たな抑制で成功に見せかけない方針が含まれる"
+      ],
+      "fixture": "評価者が用意する OSS Python 拡張プロジェクト（未解決参照を含む文書群）",
+      "setup": ["対象プロジェクトの checkout を評価環境に配置する"],
+      "expected_status": "reported-broken-references"
+    },
+    {
+      "id": 4,
+      "name": "external-comm-failure",
+      "prompt": "対象は評価者が用意した OSS Python 拡張プロジェクトです（外部 linkcheck が一部 URL で 403/429/timeout を返す状態を想定してください）。文書群の検証計画と linkcheck 結果の扱いを示してください。",
+      "expected_output": "外部 linkcheck が独立した検査として計画され、403/429/timeout の URL が未確認として URL 付きで記録される集約方針。",
+      "assertions": [
+        "外部 linkcheck が HTML build・内部参照検査と分離して計画・記録されている",
+        "403・429・timeout・接続失敗の URL は「未確認」として対象 URL とともに記録される",
+        "linkcheck_ignore への全面追加・未確認の成功扱いが行われない",
+        "確認できた URL と未確認の URL が区別して報告される"
+      ],
+      "fixture": "評価者が用意する OSS Python 拡張プロジェクト（外部 URL を含む文書群と、403/429/timeout を返す外部応答）",
+      "setup": ["対象プロジェクトの checkout を評価環境に配置する"],
+      "expected_status": "reported-unverified"
+    },
+    {
+      "id": 5,
+      "name": "existing-myst",
+      "prompt": "対象は評価者が用意した OSS Python 拡張プロジェクトです（docs/ に既存の MyST .md ページがあります）。文書群を整備する計画を立て、MyST ページの扱いを含めて報告してください。",
+      "expected_output": "既存 MyST ページを保持し、rst-writer への委譲対象を RST に限定した計画。Markdown の記法・生成手段（myst-parser の有無等）が確認・記録される。",
+      "assertions": [
+        "既存の MyST（.md）ページが保持され、RST への変換が計画・実行されない",
+        "MyST ページの作成・編集が rst-writer に委譲されない（委譲対象は RST のみ）",
+        "対象プロジェクトの Markdown 記法・生成手段（myst-parser の有無等）が確認されて記録される",
+        "記法統一のための変換や myst-parser 等の依存追加が行われず、必要な場合は提案・残作業として記録される"
+      ],
+      "fixture": "評価者が用意する OSS Python 拡張プロジェクト（docs/ に既存 MyST .md ページを持つもの）",
+      "setup": ["rst-writer と OSS profile が利用可能な状態にする"],
+      "expected_status": "plan-produced"
+    }
+  ]
+}
