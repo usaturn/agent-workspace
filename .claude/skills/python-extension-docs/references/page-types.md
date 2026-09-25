@@ -31,10 +31,11 @@ Issue やユーザ依頼に出る「Guide」「Usage」は概念的な層名で�
 - 順次進める学習内容 → `tutorial`
 - 1ページに複数の目的を収容する小規模構成では、そのページの主要目的に対応する種別を `document_type` に選び、収容する他の目的は候補ページ側の `integrate` 記録で表す。`usage`/`guide` といった未定義の種別名を作らない。
 - CLI（コマンドラインインターフェース）の使い方・オプション説明 → 専用の document_type は作らず、内容に応じて `how-to`・`explanation` 等の既存種別へ収容する
+- 開発者向けページ（貢献手順 contributing・内部設計 internals）→ 専用の document_type は作らず、内容に応じて `how-to`・`explanation` 等の既存種別へ収容する。貢献・保守の導線がある場合に採用し、development 層に置く
 
 ## index/toctree の導線ルール
 
-- 採用した全ページは `landing-page`（index）から toctree 経由で到達可能にする。どの層（getting-started / guide / configuration / reference / development / 末尾）に置くかは種別表の位置に従う。
+- 採用した全ページは `landing-page`（index）から toctree 経由で到達可能にする。どの層（getting-started / guide / configuration / reference / development / 末尾）に置くかは種別表の位置に従う。開発者向けページ（contributing / internals）は対応付け節の規定に従い development 層に置く。
 - toctree への登録・doc set 全体の build 統合は rst-writer の仕様外（writer は `target_path` の1ファイルのみを変更する）。ページ記録と検証計画では「残作業」として管理し、未登録のまま完了と報告しない（workflow.md Phase 2/4 の既存ルール）。
 - `troubleshooting` / `limitations` / `migration` / `changelog` は該当条件を満たさない場合 `omit` とし、空ページを生成しない。既存資料への参照が有用な場合は、index や関連ページの本文に含める指示を委譲本文に添える。
 - 重大な制約・既知問題は、`quickstart`（またはそれを収容した index）等の必要な場所から到達可能にする。`omit` した `limitations` の重大な制約が残る場合は、収容先ページへの記載を委譲本文で指示する。
