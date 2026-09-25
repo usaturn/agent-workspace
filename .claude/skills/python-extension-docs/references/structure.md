@@ -79,7 +79,7 @@ docs/
 - 機能群ごとに guide を分割し、横断的な手順は `how-to` に集約する。
 - `development` は貢献・保守の導線がある場合に採用する。
 - `troubleshooting` / `limitations` / `migration` は [page-types.md](page-types.md) の採用条件を満たす場合だけ採用し、空ページを作らない。
-- CLI を提供する拡張では、コマンド・オプションの説明は `how-to` / `explanation` 等の既存種別のページ内節として収容する（専用の document_type は作らない。[page-types.md](page-types.md) の対応付けに従う）。
+- CLI を提供する拡張では、コマンド・オプションの説明は `how-to` / `explanation` 等の既存種別へ収容する（節または専用ページ。専用の document_type は作らない。[page-types.md](page-types.md) の対応付けに従う）。
 
 根拠: Sphinx 自身の Basics / User guide / Community / Reference 群分け・tutorial・internals・changes 構成（https://www.sphinx-doc.org/en/master/contents.html）、sphinx-design の機能別 Components ページ分割（https://sphinx-design.readthedocs.io/en/latest/）。いずれも確認 2026-09-25。
 
