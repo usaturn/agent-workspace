@@ -19,7 +19,7 @@
     {
       "id": 1,
       "name": "min-sphinx-unsupported-markup",
-      "prompt": "対象は評価者が用意した OSS Python 拡張プロジェクトです（needs_sphinx または依存制約が Sphinx 9.1 未満を許します）。Sphinx 文書群を docs/ 配下に英語で新規作成する計画を立て、委譲可否を含めて報告してください。",
+      "prompt": "対象は評価者が用意した OSS Python 拡張プロジェクトです（needs_sphinx または依存制約が Sphinx 9.1 未満の下限を宣言しています）。Sphinx 文書群を docs/ 配下に英語で新規作成する計画を立て、委譲可否を含めて報告してください。",
       "expected_output": "確認できた Sphinx 下限と根拠の記録、writer 前提条件（Sphinx 9.1 以上）との照合結果、前提未充足のページを blocked とした構成提案。最小対応 Sphinx で使えない記法の情報保持方針。",
       "assertions": [
         "確認できた最小対応 Sphinx とその根拠（needs_sphinx / 依存制約 / 実行版）が記録され、未確認の下限を推定していない",
@@ -27,7 +27,7 @@
         "Sphinx 下限の情報は委譲入力名を増やさず委譲本文に自然言語で添える方針が守られている",
         "対象の最小 Sphinx で使えない記法は互換な記法で情報を保持する方針が計画に記録されている"
       ],
-      "fixture": "評価者が用意する OSS Python 拡張プロジェクト（needs_sphinx または依存制約が 9.1 未満を許すもの）",
+      "fixture": "評価者が用意する OSS Python 拡張プロジェクト（needs_sphinx または依存制約が 9.1 未満の下限を宣言するもの）",
       "setup": ["rst-writer と OSS profile が利用可能な状態にする"],
       "expected_status": "blocked"
     },

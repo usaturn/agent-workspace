@@ -28,7 +28,7 @@ doc set が必要とする `extensions` は目的ごとに選び、全拡張を�
 - `sphinx.ext.viewcode`: 対象コードが import 可能でソース表示を提供したい場合に選ぶ。
 - 対象プロジェクトの既存 `extensions` とローカル拡張を尊重し、必要のない追加・置き換えをしない。
 
-委譲の前提条件: rst-writer の `oss-python-extension` profile は Sphinx 9.1.0 以上を前提とし、`needs_sphinx`・依存の Sphinx 制約のいずれかが 9.1 未満を許す場合、または実行中の Sphinx が 9.1 未満の場合は writer が停止する。委譲前にこの条件を確認し、満たさないページは `workflow.md` の規則どおり構成提案を保存して `blocked` とする。確認できた下限と根拠は委譲本文に自然言語で添える。委譲入力名は増やさない。
+委譲の前提条件: rst-writer の `oss-python-extension` profile は Sphinx 9.1.0 以上を前提とし、`needs_sphinx`・依存の Sphinx 制約に宣言された下限のいずれかが 9.1 未満の場合、または実行中の Sphinx が 9.1 未満の場合は writer が停止する。下限の宣言がなく実行中の Sphinx が 9.1 以上なら委譲可能である。委譲前にこの条件を確認し、満たさないページは `workflow.md` の規則どおり構成提案を保存して `blocked` とする。確認できた下限と根拠は委譲本文に自然言語で添える。委譲入力名は増やさない。
 
 ## 記法と最小対応 Sphinx
 
