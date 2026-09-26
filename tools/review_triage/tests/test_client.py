@@ -17,11 +17,14 @@ import pytest
 
 from tools.review_triage import client as client_module
 from tools.review_triage.client import (
+    API_KEY_ENV,
     MAX_TIMEOUT_S,
     RESPONSE_BYTE_LIMIT,
     HttpsTransport,
     SystemOneClient,
     TransportError,
+    api_key_from_env,
+    connectivity_request,
 )
 from tools.review_triage.models import (
     API_ENDPOINT,
@@ -897,3 +900,55 @@ def test_loopback_redirect_becomes_a_redirect_outcome(make_server: Callable[...,
     assert len(server.received) == 1
     assert server.requested == [("api.typesafe.ai", 443)]
     _assert_no_secrets(outcome.model_dump_json())
+
+
+# --- 補助関数 --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("environ", "expected"),
+    [
+        ({}, None),
+        ({API_KEY_ENV: ""}, None),
+        ({API_KEY_ENV: "  \n"}, None),
+        ({API_KEY_ENV: " abc\n"}, "abc"),
+        ({"OTHER_API_KEY": "x", "TYPESAFE_TOKEN": "y"}, None),
+    ],
+)
+def test_api_key_is_read_only_from_its_variable(environ: dict[str, str], expected: str | None) -> None:
+    assert api_key_from_env(environ) == expected
+
+
+def test_api_key_defaults_to_the_process_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(API_KEY_ENV, " from-env\n")
+    assert api_key_from_env() == "from-env"
+    monkeypatch.delenv(API_KEY_ENV)
+    assert api_key_from_env() is None
+
+
+def test_connectivity_request_is_synthetic_and_sendable() -> None:
+    request = connectivity_request()
+    assert request.model == DEFAULT_MODEL_ID
+    assert request.state == {"note": "The sky is blue on a clear day."}
+    assert list(request.questions) == ["sky_is_blue"]
+    assert (request.purpose, request.finding_ids) == ("finding", ("connectivity-check",))
+    assert request.payload_bytes() < 1_000
+    body = _json(
+        {
+            "model": "jev-latest",
+            "answers": {"sky_is_blue": {"type": "noul", "noul": 0.99}},
+            "usage": {"input_tokens": 20, "output_tokens": 1},
+        }
+    )
+    assert _client(FakeTransport(_response(200, body))).evaluate(request).ok
+
+
+def test_connectivity_request_uses_the_given_model() -> None:
+    assert connectivity_request(model="jev-1.13.0").model == "jev-1.13.0"
+
+
+def test_offline_check_in_the_access_guide_reports_no_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    # access.rst の「キーなしの確認」と同じ呼び出し
+    monkeypatch.delenv(API_KEY_ENV, raising=False)
+    outcome = SystemOneClient(api_key=api_key_from_env(), model=DEFAULT_MODEL_ID).evaluate(connectivity_request())
+    _refused(outcome, ErrorKind.NO_KEY)

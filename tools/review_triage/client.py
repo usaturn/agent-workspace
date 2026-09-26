@@ -11,6 +11,7 @@ import hashlib
 import http.client
 import json
 import math
+import os
 import re
 import ssl
 import time
@@ -22,12 +23,14 @@ from pydantic import ValidationError
 
 from tools.review_triage.models import (
     API_ENDPOINT,
+    DEFAULT_MODEL_ID,
     REQUEST_BYTE_LIMIT,
     ClientError,
     ClientOutcome,
     ErrorKind,
     HttpRequest,
     HttpResponse,
+    NoulQuestion,
     SystemOneRequest,
     SystemOneResponse,
     Transport,
@@ -38,6 +41,7 @@ RESPONSE_BYTE_LIMIT = 1_000_000  # 応答本文の上限。v1 の応答は数 KB
 _MESSAGE_LIMIT = 200  # ClientError.message の上限と同じ
 _READ_CHUNK = 65_536
 
+API_KEY_ENV = "TYPESAFE_API_KEY"
 REQUEST_ID_HEADER = "x-typesafe-request-id"
 MAX_TIMEOUT_S = 300.0
 _MAX_KEY_CHARS = 4096
@@ -377,3 +381,23 @@ class SystemOneClient:
         if self._transport is None:
             self._transport = HttpsTransport()
         return self._transport
+
+
+def api_key_from_env(environ: Mapping[str, str] | None = None) -> str | None:
+    """``TYPESAFE_API_KEY`` だけを読む。前後の空白を除いて空なら ``None``。"""
+    source = os.environ if environ is None else environ
+    return source.get(API_KEY_ENV, "").strip() or None
+
+
+def connectivity_request(*, model: str = DEFAULT_MODEL_ID) -> SystemOneRequest:
+    """疎通確認用の固定の合成 request。秘密やリポジトリの内容を含まない。"""
+    state = {"note": "The sky is blue on a clear day."}
+    return SystemOneRequest(
+        model=model,
+        state=state,
+        questions={"sky_is_blue": NoulQuestion(instructions="Does `note` say that the sky is blue?")},
+        state_sha256=state_digest(state)[0],
+        question_set_version="connectivity-1",
+        purpose="finding",
+        finding_ids=("connectivity-check",),
+    )
