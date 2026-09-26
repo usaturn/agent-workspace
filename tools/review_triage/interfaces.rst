@@ -148,7 +148,7 @@ Jev の回答は助言であり、指摘の成立を示す検証証拠ではな�
    * - ``PreparedState``
      - ``_Strict``
      - ``version`` 、 ``purpose`` （ ``finding`` ・ ``pair`` ）、 ``finding_ids: tuple[str, ...]`` （1〜2 件）、 ``sections: dict[str, str]`` （節キー付きの本文）、 ``sources: tuple[StateSource, ...]`` 、 ``content_sha256: str`` 、 ``char_count: int`` 、 ``byte_count: int`` 、 ``allowed: bool`` 、 ``allowed_by: tuple[str, ...]`` 、 ``blocked_reasons: tuple[str, ...]``
-     - ``sections`` は空でなく、節キーは ``^[a-z][a-z0-9_]*$`` 。 ``content_sha256`` ・ ``char_count`` ・ ``byte_count`` は ``state_digest(sections)`` と一致する。 ``allowed`` なら ``blocked_reasons`` は空で ``content_sha256`` が ``allowed_by`` に含まれる。 ``allowed`` でなければ ``blocked_reasons`` は空でない。 ``pair`` なら ``finding_ids`` は 2 件
+     - ``sections`` は空でなく、節キーは ``^[a-z][a-z0-9_]*$`` 。 ``content_sha256`` ・ ``char_count`` ・ ``byte_count`` は ``state_digest(sections)`` と一致する。 ``allowed`` なら ``blocked_reasons`` は空で ``content_sha256`` が ``allowed_by`` に含まれる。 ``allowed`` でなければ ``blocked_reasons`` は空でない。 ``finding`` なら ``finding_ids`` は 1 件、 ``pair`` なら異なる 2 件
    * - ``NoulQuestion``
      - ``_Strict``
      - ``type: Literal["noul"]`` 、 ``instructions: str`` 、 ``criteria: dict[Literal["true", "false"], str] | None``
@@ -168,7 +168,7 @@ Jev の回答は助言であり、指摘の成立を示す検証証拠ではな�
    * - ``SystemOneRequest``
      - ``_Strict``
      - ``version`` 、 ``model: str`` 、 ``state: dict[str, str]`` 、 ``questions: dict[str, Question]`` 、 ``state_sha256: str`` 、 ``question_set_version: str`` 、 ``purpose`` （ ``finding`` ・ ``pair`` ）、 ``finding_ids: tuple[str, ...]`` （1〜2 件）
-     - ``state`` と ``questions`` は空でない。節キーと質問 ID は規約に一致する。 ``pair`` なら ``finding_ids`` は 2 件。 ``to_api_payload() -> ApiPayload`` は ``state`` ・ ``model`` ・ ``questions`` だけを返し ``criteria=None`` を省く。 ``payload_bytes() -> int`` はその compact JSON の UTF-8 バイト数を返す
+     - ``state`` と ``questions`` は空でない。節キーと質問 ID は規約に一致する。 ``finding`` なら ``finding_ids`` は 1 件、 ``pair`` なら異なる 2 件。 ``to_api_payload() -> ApiPayload`` は ``state`` ・ ``model`` ・ ``questions`` だけを返し ``criteria=None`` を省く。 ``payload_bytes() -> int`` はその compact JSON の UTF-8 バイト数を返す
    * - ``NoulAnswer``
      - ``_FromApi``
      - ``type: Literal["noul"]`` 、 ``noul: float`` （0〜1）
@@ -200,7 +200,7 @@ Jev の回答は助言であり、指摘の成立を示す検証証拠ではな�
    * - ``ClientOutcome``
      - ``_Strict``
      - ``version`` 、 ``ok: bool`` 、 ``response: SystemOneResponse | None`` 、 ``error: ClientError | None`` 、 ``model_requested: str`` 、 ``request_sha256: str`` 、 ``purpose`` 、 ``finding_ids: tuple[str, ...]`` 、 ``elapsed_ms: int | None`` 、 ``calls_made: int``
-     - ``ok`` が ``True`` であることと ``response`` があることと ``error`` が無いことは同値。 ``purpose`` と ``finding_ids`` は request から転記し、state 本文は持たない
+     - ``ok`` が ``True`` であることと ``response`` があることと ``error`` が無いことは同値。 ``finding`` なら ``finding_ids`` は 1 件、 ``pair`` なら異なる 2 件。 ``purpose`` と ``finding_ids`` は request から転記し、state 本文は持たない
    * - ``Thresholds``
      - ``_Strict``
      - ``version`` 、 ``model_id: str`` 、 ``choice_min_confidence: float`` 、 ``score_min_confidence: float`` 、 ``noul_yes_min: float`` 、 ``noul_no_max: float``

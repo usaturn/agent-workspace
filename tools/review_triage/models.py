@@ -139,6 +139,13 @@ class ApiPayload(TypedDict):
     questions: dict[str, dict[str, object]]
 
 
+def _check_purpose(purpose: str, finding_ids: tuple[str, ...]) -> None:
+    """finding は 1 件、pair は異なる 2 件の finding_ids を持つことを検査する。"""
+    expected = 1 if purpose == "finding" else 2
+    if len(finding_ids) != expected or len(set(finding_ids)) != expected:
+        raise ValueError(f"a {purpose} needs exactly {expected} distinct finding id(s)")
+
+
 class SystemOneRequest(_Strict):
     version: Literal[1] = 1
     model: str = Field(min_length=1)
@@ -161,8 +168,7 @@ class SystemOneRequest(_Strict):
         for question_id in self.questions:
             if not QUESTION_ID_PATTERN.match(question_id):
                 raise ValueError(f"invalid question id: {question_id!r}")
-        if self.purpose == "pair" and len(self.finding_ids) != 2:
-            raise ValueError("a pair request needs exactly two finding ids")
+        _check_purpose(self.purpose, self.finding_ids)
         return self
 
     def to_api_payload(self) -> ApiPayload:
@@ -254,6 +260,7 @@ class ClientOutcome(_Strict):
     def _check(self) -> Self:
         if self.ok != (self.response is not None) or self.ok != (self.error is None):
             raise ValueError("ok must be True exactly when response is present and error is absent")
+        _check_purpose(self.purpose, self.finding_ids)
         return self
 
 
@@ -418,8 +425,7 @@ class PreparedState(_Strict):
                 raise ValueError(f"invalid section key: {key!r}")
         if state_digest(self.sections) != (self.content_sha256, self.char_count, self.byte_count):
             raise ValueError("content_sha256 / char_count / byte_count do not match sections")
-        if self.purpose == "pair" and len(self.finding_ids) != 2:
-            raise ValueError("a pair state needs exactly two finding ids")
+        _check_purpose(self.purpose, self.finding_ids)
         if self.allowed:
             if self.blocked_reasons:
                 raise ValueError("an allowed state cannot carry blocked_reasons")

@@ -427,3 +427,31 @@ def test_triage_report_invariants() -> None:
     assert fallback.status is ReportStatus.FALLBACK
     with pytest.raises(ValidationError):
         TriageReport.model_validate({**fallback.model_dump(), "version": 2})
+
+
+def test_purpose_and_finding_ids_must_agree() -> None:
+    two = ["claude-opus-5/active/L-1", "grok-4.7/active/L-2"]
+    with pytest.raises(ValidationError):
+        _prepared({"finding": "本文"}, finding_ids=two)
+    with pytest.raises(ValidationError):
+        _prepared({"finding_a": "a", "finding_b": "b"}, purpose="pair", finding_ids=[two[0], two[0]])
+    request = _finding_request().model_dump()
+    with pytest.raises(ValidationError):
+        SystemOneRequest.model_validate({**request, "finding_ids": two})
+    with pytest.raises(ValidationError):
+        SystemOneRequest.model_validate({**request, "purpose": "pair", "finding_ids": [two[0], two[0]]})
+    error = ClientError(kind=ErrorKind.TIMEOUT, message="timed out", retryable=True).model_dump()
+    outcome: dict[str, object] = {
+        "ok": False,
+        "error": error,
+        "model_requested": "jev-latest",
+        "request_sha256": SHA64,
+        "calls_made": 0,
+    }
+    assert ClientOutcome.model_validate({**outcome, "purpose": "pair", "finding_ids": two}).purpose == "pair"
+    with pytest.raises(ValidationError):
+        ClientOutcome.model_validate({**outcome, "purpose": "finding", "finding_ids": two})
+    with pytest.raises(ValidationError):
+        ClientOutcome.model_validate({**outcome, "purpose": "pair", "finding_ids": two[:1]})
+    with pytest.raises(ValidationError):
+        ClientOutcome.model_validate({**outcome, "purpose": "pair", "finding_ids": [two[0], two[0]]})
