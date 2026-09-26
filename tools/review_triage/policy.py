@@ -32,6 +32,7 @@ from tools.review_triage.questions import (
     QUESTION_SET_VERSION,
     applies_question_id,
     proposal_question_id,
+    same_question_id,
 )
 
 
@@ -150,6 +151,8 @@ def triage(
         for fid, assessment in assessments.items():
             if assessment.finding.status is FindingStatus.ACTIVE:
                 _assess_finding(assessment, finding_outcomes.get(fid, []), thresholds)
+        for pair in sorted(pair_outcomes, key=lambda ids: (order[ids[0]], order[ids[1]])):
+            _assess_pair(assessments[pair[0]], assessments[pair[1]], pair_outcomes[pair], thresholds)
         for assessment in assessments.values():
             if assessment.finding.status is FindingStatus.ACTIVE:
                 _cross_check(assessment, assessments, order)
@@ -297,6 +300,47 @@ def _assess_finding(assessment: _Assessment, outcomes: Sequence[ClientOutcome], 
         reasons.append(_reason(EscalationCode.VERIFIED_FINDING_REJECTED))
 
 
+def _assess_pair(
+    first: _Assessment, second: _Assessment, outcomes: Sequence[ClientOutcome], thresholds: Thresholds
+) -> None:
+    """重複の組の回答を読み、候補と理由を両方の active な指摘へ付ける。"""
+    question_id = same_question_id(first.finding.finding_key, second.finding.finding_key)
+    problem = ""
+    answer: NoulAnswer | None = None
+    if len(outcomes) > 1:
+        problem = f"duplicate_outcome count={len(outcomes)}"
+    elif outcomes[0].response is None:
+        problem = "invalid_request"
+    else:
+        answers = outcomes[0].response.answers
+        found = answers.get(question_id)
+        extra = sorted(set(answers) - {question_id})
+        if found is None:
+            problem = f"answer_missing {question_id}"
+        elif not isinstance(found, NoulAnswer):
+            problem = f"answer_type_mismatch {question_id} expected noul got {found.type}"
+        elif extra:
+            problem = "answer_unexpected " + ",".join(extra)
+        else:
+            answer = found
+    for mine, partner in ((first, second), (second, first)):
+        if mine.finding.status is not FindingStatus.ACTIVE:
+            continue
+        partner_id = partner.finding.finding_id
+        if answer is None:
+            mine.reasons.append(_reason(EscalationCode.PAIR_INVALID, f"partner={partner_id} {problem}"))
+            continue
+        mine.answers[question_id] = answer
+        if answer.noul >= thresholds.noul_yes_min:
+            mine.candidates.add(partner_id)
+            mine.confident_candidates.add(partner_id)
+        elif answer.noul > thresholds.noul_no_max:
+            mine.candidates.add(partner_id)
+            mine.reasons.append(
+                _reason(EscalationCode.DUPLICATE_UNCERTAIN, f"partner={partner_id} noul={answer.noul!r}")
+            )
+
+
 def _severity_group(
     assessment: _Assessment, assessments: Mapping[str, _Assessment], order: Mapping[str, int]
 ) -> dict[str, Severity]:
@@ -319,6 +363,12 @@ def _cross_check(assessment: _Assessment, assessments: Mapping[str, _Assessment]
         assessment.reasons.append(
             _reason(EscalationCode.SEVERE_NOT_FIX_NOW, f"proposal={chosen.value} severe={','.join(severe)}")
         )
+    for partner in sorted(assessment.confident_candidates, key=order.__getitem__):
+        other = assessments[partner].proposal
+        if other is not None and other is not chosen:
+            assessment.reasons.append(
+                _reason(EscalationCode.DUPLICATE_PROPOSAL_CONFLICT, f"partner={partner} {chosen.value}!={other.value}")
+            )
 
 
 def _decision(

@@ -28,6 +28,7 @@ from tools.review_triage.questions import (
     QUESTION_SET_VERSION,
     applies_question_id,
     proposal_question_id,
+    same_question_id,
 )
 
 TARGET = "fdfc294f57fb773d9024d041d834e7ede1c7cd78"
@@ -138,6 +139,27 @@ def _finding_outcome(
         request_sha256=request_sha,
         purpose="finding",
         finding_ids=(finding.finding_id,),
+        calls_made=1,
+    )
+
+
+def _pair_outcome(
+    first: ReviewFinding,
+    second: ReviewFinding,
+    noul: float,
+    *,
+    answers: dict[str, dict[str, object]] | None = None,
+    request_sha: str = "2" * 64,
+) -> ClientOutcome:
+    if answers is None:
+        answers = {same_question_id(first.finding_key, second.finding_key): _noul(noul)}
+    return ClientOutcome(
+        ok=True,
+        response=_response(answers, model="jev-1.13.0", request_id=None),
+        model_requested=MODEL,
+        request_sha256=request_sha,
+        purpose="pair",
+        finding_ids=(first.finding_id, second.finding_id),
         calls_made=1,
     )
 
@@ -546,3 +568,192 @@ def test_escalation_codes_are_unique_strings() -> None:
     values = [code.value for code in EscalationCode]
     assert len(values) == len(set(values))
     assert all(re.fullmatch(r"[a-z_]+", value) for value in values)
+
+
+# --- 重複候補と横断検査 -------------------------------------------------------
+
+
+def test_severity_protection_follows_the_duplicate_group() -> None:
+    low, high = _finding("alpha", "L-1", severity=Severity.LOW), _finding("beta", "H-1", severity=Severity.HIGH)
+    outcomes = [
+        _finding_outcome(low, applies=0.0, proposal="reject", request_sha="a" * 64),
+        _finding_outcome(high, applies=0.0, proposal="reject", request_sha="b" * 64),
+        _pair_outcome(low, high, 0.99),
+    ]
+    decision = _decision(_run(_batch(low, high), outcomes), low)
+    assert decision.proposal is Proposal.HUMAN_REVIEW
+    assert decision.escalation_reasons == ("severe_not_fix_now: proposal=reject severe=high",)
+    summary = decision.severity_summary
+    assert summary.by_model == {low.finding_id: Severity.LOW, high.finding_id: Severity.HIGH}
+    assert (summary.highest, summary.lowest, summary.agreement) == (Severity.HIGH, Severity.LOW, False)
+
+
+@pytest.mark.parametrize(
+    ("noul", "listed", "codes"),
+    [
+        (0.99, True, []),
+        (0.95, True, []),
+        (0.5, True, ["duplicate_uncertain"]),
+        (0.05, False, []),
+        (0.0, False, []),
+    ],
+)
+def test_duplicate_pairs_are_shown_as_candidates(noul: float, listed: bool, codes: list[str]) -> None:
+    first, second = _finding("alpha"), _finding("beta")
+    outcomes = [
+        _finding_outcome(first, request_sha="a" * 64),
+        _finding_outcome(second, request_sha="b" * 64),
+        _pair_outcome(first, second, noul),
+    ]
+    report = _run(_batch(first, second), outcomes)
+    question_id = same_question_id(first.finding_key, second.finding_key)
+    for mine, partner in ((first, second), (second, first)):
+        decision = _decision(report, mine)
+        assert decision.duplicate_candidates == ((partner.finding_id,) if listed else ())
+        assert _codes(decision) == codes
+        assert question_id in decision.answers
+        assert f"request:{'2' * 64}" in decision.evidence_refs
+
+
+def test_duplicates_are_not_merged_transitively() -> None:
+    first, second, third = _finding("alpha"), _finding("beta"), _finding("gamma")
+    outcomes = [
+        _finding_outcome(first, request_sha="a" * 64),
+        _finding_outcome(second, request_sha="b" * 64),
+        _finding_outcome(third, request_sha="c" * 64),
+        _pair_outcome(first, second, 0.99, request_sha="d" * 64),
+        _pair_outcome(second, third, 0.99, request_sha="e" * 64),
+    ]
+    batch = _batch(first, second, third)
+    report = _run(batch, outcomes)
+    _assert_every_finding_kept(batch, report)
+    assert _decision(report, first).duplicate_candidates == (second.finding_id,)
+    assert _decision(report, second).duplicate_candidates == (first.finding_id, third.finding_id)
+    assert _decision(report, third).duplicate_candidates == (second.finding_id,)
+
+
+def test_confident_duplicates_with_different_proposals_are_escalated() -> None:
+    first, second = _finding("alpha"), _finding("beta")
+    outcomes = [
+        _finding_outcome(first, applies=1.0, proposal="fix_now", request_sha="a" * 64),
+        _finding_outcome(second, applies=1.0, proposal="separate_issue", request_sha="b" * 64),
+        _pair_outcome(first, second, 0.99),
+    ]
+    report = _run(_batch(first, second), outcomes)
+    assert _decision(report, first).escalation_reasons == (
+        f"duplicate_proposal_conflict: partner={second.finding_id} fix_now!=separate_issue",
+    )
+    assert _decision(report, second).escalation_reasons == (
+        f"duplicate_proposal_conflict: partner={first.finding_id} separate_issue!=fix_now",
+    )
+
+
+@pytest.mark.parametrize(
+    ("answers", "problem"),
+    [
+        ({}, "answer_missing"),
+        ({"same": _choice("fix_now", 0.99)}, "answer_type_mismatch"),
+        ({"same": _noul(0.99), "same_ffffffffffff_ffffffffffff": _noul(0.99)}, "answer_unexpected"),
+    ],
+)
+def test_unusable_pair_answers_escalate_both_findings(answers: dict[str, dict[str, object]], problem: str) -> None:
+    first, second = _finding("alpha"), _finding("beta")
+    question_id = same_question_id(first.finding_key, second.finding_key)
+    pair_answers = {question_id if name == "same" else name: value for name, value in answers.items()}
+    outcomes = [
+        _finding_outcome(first, request_sha="a" * 64),
+        _finding_outcome(second, request_sha="b" * 64),
+        _pair_outcome(first, second, 0.0, answers=pair_answers),
+    ]
+    report = _run(_batch(first, second), outcomes)
+    for mine, partner in ((first, second), (second, first)):
+        decision = _decision(report, mine)
+        assert decision.proposal is Proposal.HUMAN_REVIEW
+        assert decision.escalation_reasons[0].startswith(f"pair_invalid: partner={partner.finding_id} {problem}")
+        assert decision.duplicate_candidates == ()
+
+
+def test_invalid_request_on_a_pair_escalates_both_findings() -> None:
+    first, second = _finding("alpha"), _finding("beta")
+    outcomes = [
+        _finding_outcome(first, request_sha="a" * 64),
+        _finding_outcome(second, request_sha="b" * 64),
+        _failed((first.finding_id, second.finding_id), ErrorKind.INVALID_REQUEST),
+    ]
+    report = _run(_batch(first, second), outcomes)
+    assert report.status is ReportStatus.ADVISORY
+    assert _decision(report, first).escalation_reasons == (
+        f"pair_invalid: partner={second.finding_id} invalid_request",
+    )
+
+
+def test_the_same_pair_sent_twice_is_not_used() -> None:
+    first, second = _finding("alpha"), _finding("beta")
+    outcomes = [
+        _finding_outcome(first, request_sha="a" * 64),
+        _finding_outcome(second, request_sha="b" * 64),
+        _pair_outcome(first, second, 0.99, request_sha="c" * 64),
+        _pair_outcome(second, first, 0.99, request_sha="d" * 64),
+    ]
+    report = _run(_batch(first, second), outcomes)
+    assert _decision(report, first).escalation_reasons == (
+        f"pair_invalid: partner={second.finding_id} duplicate_outcome count=2",
+    )
+    assert _decision(report, first).duplicate_candidates == ()
+
+
+def test_pair_with_a_finding_outside_the_batch_falls_back() -> None:
+    finding, stranger = _finding("alpha"), _finding("zeta")
+    batch = _batch(finding)
+    report = _run(batch, [_finding_outcome(finding), _pair_outcome(finding, stranger, 0.99)])
+    assert report.status is ReportStatus.FALLBACK
+    _assert_every_finding_kept(batch, report)
+
+
+def test_resolved_partner_is_listed_but_not_escalated() -> None:
+    active, resolved = _finding("alpha"), _finding("beta", status=FindingStatus.RESOLVED)
+    outcomes = [_finding_outcome(active, request_sha="a" * 64), _pair_outcome(active, resolved, 0.99)]
+    report = _run(_batch(active, resolved), outcomes)
+    assert _decision(report, active).duplicate_candidates == (resolved.finding_id,)
+    assert _decision(report, active).proposal is Proposal.FIX_NOW
+    assert _decision(report, resolved).escalation_reasons == ("status_resolved",)
+    assert _decision(report, resolved).duplicate_candidates == ()
+
+
+def _mixed_case() -> tuple[ReviewBatch, list[ClientOutcome]]:
+    first = _finding("alpha", "H-1", severity=Severity.HIGH)
+    second = _finding("beta", "M-1", severity=Severity.MEDIUM)
+    third = _finding("gamma", "L-1")
+    fourth = _finding("delta", "I-1", severity=Severity.INFO)
+    resolved = _finding("alpha", "L-2", status=FindingStatus.RESOLVED, line=40)
+    outcomes = [
+        _finding_outcome(first, request_sha="a" * 64, request_id="req-a"),
+        _finding_outcome(second, request_sha="b" * 64),
+        _finding_outcome(third, confidence=0.5, request_sha="c" * 64),
+        _finding_outcome(fourth, proposal="separate_issue", confidence=0.93, request_sha="d" * 64),
+        _pair_outcome(first, second, 0.97, request_sha="e" * 64),
+        _pair_outcome(second, third, 0.5, request_sha="f" * 64),
+    ]
+    return _batch(first, second, third, fourth, resolved, unparsed=1, anomalies=("x",)), outcomes
+
+
+def test_same_inputs_give_the_same_report_in_any_outcome_order() -> None:
+    batch, outcomes = _mixed_case()
+    report = _run(batch, outcomes)
+    assert _run(batch, outcomes) == report
+    assert _run(batch, list(reversed(outcomes))).model_dump_json() == report.model_dump_json()
+    _assert_every_finding_kept(batch, report)
+
+
+def test_report_round_trips_through_json() -> None:
+    batch, outcomes = _mixed_case()
+    report = _run(batch, outcomes)
+    assert TriageReport.model_validate_json(report.model_dump_json()) == report
+
+
+def test_reason_notes_unparsed_blocks_and_anomalies() -> None:
+    batch, outcomes = _mixed_case()
+    report = _run(batch, outcomes)
+    assert report.unparsed_count == 1
+    assert "unparsed blocks: 1 (not triaged; check the review files)" in report.reason
+    assert "input anomalies: 1" in report.reason
