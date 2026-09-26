@@ -3,15 +3,19 @@
 1 指摘または重複候補 1 組ごとに ``PreparedState`` を 1 件作る純粋関数。
 ファイル・ネットワーク・環境変数を読まず、committed 内容は呼び出し側が渡す。
 ``allowed_source_hashes`` の要素は ``PreparedState.content_sha256`` である。
+つまり人間の送信許可は、実際に送る節の全文（``canonical_sections``）に結び付く。
+秘密の検出は補助であり、一致しないことを送信許可の根拠にしない。
 """
 
 import hashlib
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from typing import Literal, NamedTuple
 
 from tools.review_triage.models import (
+    STATE_CHAR_LIMIT,
     FindingStatus,
     PreparedState,
     ReviewBatch,
@@ -22,6 +26,21 @@ from tools.review_triage.models import (
 
 _CONTEXT_KEY = re.compile(
     r"(?P<kind>blob|diff):(?P<path>[^#]+)(?:#L(?P<start>[1-9][0-9]*)(?:-L(?P<end>[1-9][0-9]*))?)?"
+)
+_DRIVE = re.compile(r"[A-Za-z]:")
+_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("private_key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+    ("aws_access_key_id", re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Za-z])")),
+    ("github_token", re.compile(r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})")),
+    ("slack_token", re.compile(r"(?<![A-Za-z0-9])xox[abposr]-[A-Za-z0-9-]{10,}")),
+    ("sk_api_key", re.compile(r"(?<![A-Za-z0-9_-])sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}")),
+    ("google_api_key", re.compile(r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}")),
+    ("jwt", re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
+    ("bearer_token", re.compile(r"(?i)authorization\s*:\s*bearer\s+[A-Za-z0-9._~+/-]{16,}")),
+    (
+        "assigned_secret",
+        re.compile(r"(?i)(?:api[_-]?key|secret|token|passw(?:or)?d)[\"']?\s*[:=]\s*([\"'])[^\"'\s]{12,}\1"),
+    ),
 )
 
 
@@ -41,13 +60,23 @@ def prepare_state(
     committed_context: Mapping[str, str],
     allowed_source_hashes: AbstractSet[str],
 ) -> PreparedState:
-    """active な 1 指摘（finding）または 2 指摘（pair）の送信候補を作る。"""
+    """active な 1 指摘（finding）または 2 指摘（pair）の送信候補を作る。
+
+    ``committed_context`` のキーは ``blob:<path>[#L<a>[-L<b>]]`` か ``diff:<path>``、値は抜粋の本文。
+    呼び出し側の誤りは ``ValueError``（未知の ID は ``KeyError``）にする。
+    送れない内容は ``allowed=False`` とし、値を含まない理由を ``blocked_reasons`` に残す。
+    """
     findings = _active_findings(batch, finding_ids)
     entries = _parse_context(committed_context)
+    reasons: list[str] = []
     purpose: Literal["finding", "pair"]
     if len(findings) == 1:
         purpose, ordered = "finding", findings
-        sections, sources = _finding_sections(batch, findings[0], entries)
+        usable, escaped = _split_path_escapes(entries)
+        reasons.extend(f"path_escape:{ascii(key)}" for key in sorted(entry.key for entry in escaped))
+        sections, sources = _finding_sections(batch, findings[0], usable)
+        if "evidence" not in sections:
+            reasons.append("missing_evidence")
     else:
         if entries:
             raise ValueError("pair states take no committed_context in question set v1")
@@ -56,8 +85,12 @@ def prepare_state(
         sections = {"finding_a": ordered[0].body, "finding_b": ordered[1].body}
         sources = [_review_source(batch, finding) for finding in ordered]
     content_sha256, char_count, byte_count = state_digest(sections)
+    reasons.extend(_secret_reasons(sections))
+    if char_count > STATE_CHAR_LIMIT:
+        reasons.append(f"too_large:{char_count}>{STATE_CHAR_LIMIT}")
     approved = content_sha256 in allowed_source_hashes
-    reasons = [] if approved else ["not_approved"]
+    if not approved:
+        reasons.append("not_approved")
     return PreparedState(
         purpose=purpose,
         finding_ids=tuple(finding.finding_id for finding in ordered),
@@ -102,6 +135,24 @@ def _parse_context(committed_context: Mapping[str, str]) -> list[_ContextEntry]:
     )
 
 
+def _split_path_escapes(entries: Sequence[_ContextEntry]) -> tuple[list[_ContextEntry], list[_ContextEntry]]:
+    """(state に入れてよい項目, パス逸脱の項目) に分ける。項目ごとにパスを 1 回だけ判定する。"""
+    usable: list[_ContextEntry] = []
+    escaped: list[_ContextEntry] = []
+    for entry in entries:
+        (usable if _is_repository_path(entry.path) else escaped).append(entry)
+    return usable, escaped
+
+
+def _is_repository_path(path: str) -> bool:
+    """正規化されたリポジトリ相対の POSIX パスか。偽ならパス逸脱として扱う。"""
+    if path.startswith(("/", "~")) or "\\" in path or _DRIVE.match(path):
+        return False
+    if any(unicodedata.category(char) == "Cc" for char in path):
+        return False
+    return all(part not in ("", ".", "..") for part in path.split("/"))
+
+
 def _finding_sections(
     batch: ReviewBatch, finding: ReviewFinding, entries: Sequence[_ContextEntry]
 ) -> tuple[dict[str, str], list[StateSource]]:
@@ -113,6 +164,16 @@ def _finding_sections(
             sections[section] = "\n".join(f"--- {entry.key}\n{entry.value}" for entry in selected)
             sources.extend(_context_source(entry) for entry in selected)
     return sections, sources
+
+
+def _secret_reasons(sections: Mapping[str, str]) -> list[str]:
+    """節ごとに検出器を順に当てる。理由には一致した文字列を入れない。"""
+    return [
+        f"secret_suspected:{key}:{name}"
+        for key, text in sections.items()
+        for name, pattern in _SECRET_PATTERNS
+        if pattern.search(text)
+    ]
 
 
 def _review_source(batch: ReviewBatch, finding: ReviewFinding) -> StateSource:
