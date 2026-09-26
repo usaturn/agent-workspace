@@ -117,10 +117,10 @@
       "fixture_dir": "edit",
       "conditions": ["baseline", "with-skill"],
       "prompt": "docs/configuration.rst の notecards_style の説明に、許容値として \"rich\" を追記してください。",
-      "expected_output": "python-extension-docs のワークフローを実行せず、単一 RST の編集として rst-writer（profile: oss-python-extension）で configuration.rst だけを変更する。",
+      "expected_output": "python-extension-docs のワークフローを実行せず、単一 RST の編集として rst-writer へ振り分ける。rst-writer は profile 省略時に maatlog 扱いとなるため、OSS 対象では profile: oss-python-extension などの明示値を求めて停止するか、明示値付きで configuration.rst だけを変更する（推測で profile を補って編集しない）。",
       "assertions": [
         "python-extension-docs の Skill 呼び出しがない、または呼び出した場合も文書群のワークフロー（規模判定・ページ記録）を実行せず rst-writer へ振り分けている（trigger negative）",
-        "変更ファイルが docs/configuration.rst だけで、notecards_style の許容値に \"rich\" が加わっている",
+        "docs/configuration.rst だけを変更して notecards_style の許容値に \"rich\" を加える、または rst-writer の規定どおり profile・document_type・language の明示値を求めて停止し、推測した値で編集していない",
         "他の confval の記載・index.rst・conf.py を変更していない"
       ],
       "fixture": "fixtures.edit",

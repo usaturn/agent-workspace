@@ -1,6 +1,6 @@
 ---
 name: python-extension-docs
-description: Use when creating or reorganizing a Sphinx documentation set for an OSS Python extension — a multi-page structure chosen by reader purpose and project scale, delegating each page to rst-writer. 単一の .rst ページの作成・編集は rst-writer を使う。
+description: Use when creating, reorganizing, or validating a Sphinx documentation set for an OSS Python extension (including adding its build, reference, and link checks to CI) — a multi-page structure chosen by reader purpose and project scale, delegating each page to rst-writer. 単一の .rst ページの作成・編集は rst-writer を使う。
 ---
 
 # Python 拡張向け Sphinx 文書群
