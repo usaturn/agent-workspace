@@ -1,0 +1,15 @@
+{
+  "fixture_version": 1,
+  "argv": [
+    "herdr",
+    "agent",
+    "wait",
+    "w1:p3",
+    "--timeout",
+    "180000"
+  ],
+  "exit_code": 0,
+  "elapsed_ms": 2660,
+  "stdout": "{\"id\":\"cli:agent:wait\",\"result\":{\"agent\":{\"agent\":\"pi\",\"agent_session\":{\"agent\":\"pi\",\"kind\":\"path\",\"source\":\"herdr:pi\",\"value\":\"/home/vscode/.probe446/session-1\"},\"agent_status\":\"idle\",\"cwd\":\"/workspaces/maatlog\",\"focused\":false,\"foreground_cwd\":\"/workspaces/maatlog\",\"pane_id\":\"w1:p3\",\"revision\":5,\"screen_detection_skipped\":true,\"state_change_seq\":475,\"tab_id\":\"w1:t1\",\"terminal_id\":\"term_000000000000003\",\"terminal_title\":\"π - maatlog\",\"terminal_title_stripped\":\"π - maatlog\",\"workspace_id\":\"w1\"},\"type\":\"agent_info\"}}\n",
+  "stderr": ""
+}

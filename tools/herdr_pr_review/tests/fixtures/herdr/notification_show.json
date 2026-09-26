@@ -1,0 +1,17 @@
+{
+  "fixture_version": 1,
+  "argv": [
+    "herdr",
+    "notification",
+    "show",
+    "probe446",
+    "--body",
+    "herdr probe notification test (#447)",
+    "--sound",
+    "none"
+  ],
+  "exit_code": 0,
+  "elapsed_ms": 4,
+  "stdout": "{\"id\":\"cli:notification:show\",\"result\":{\"reason\":\"shown\",\"shown\":true,\"type\":\"notification_show\"}}\n",
+  "stderr": ""
+}

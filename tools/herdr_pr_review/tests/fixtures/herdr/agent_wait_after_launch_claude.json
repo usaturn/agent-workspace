@@ -1,0 +1,15 @@
+{
+  "fixture_version": 1,
+  "argv": [
+    "herdr",
+    "agent",
+    "wait",
+    "w1:p1",
+    "--timeout",
+    "180000"
+  ],
+  "exit_code": 1,
+  "elapsed_ms": 10,
+  "stdout": "",
+  "stderr": "{\"error\":{\"code\":\"agent_not_found\",\"message\":\"agent target w1:p1 not found\"},\"id\":\"cli:agent:wait\"}\n"
+}

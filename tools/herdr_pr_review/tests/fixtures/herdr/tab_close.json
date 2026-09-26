@@ -1,0 +1,13 @@
+{
+  "fixture_version": 1,
+  "argv": [
+    "herdr",
+    "tab",
+    "close",
+    "w1:t1"
+  ],
+  "exit_code": 0,
+  "elapsed_ms": 775,
+  "stdout": "{\"id\":\"cli:tab:close\",\"result\":{\"type\":\"ok\"}}\n",
+  "stderr": ""
+}

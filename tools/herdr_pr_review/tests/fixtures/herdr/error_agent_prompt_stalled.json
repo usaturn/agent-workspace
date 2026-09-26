@@ -1,0 +1,17 @@
+{
+  "fixture_version": 1,
+  "argv": [
+    "herdr",
+    "agent",
+    "prompt",
+    "probe446-r1-claude",
+    "/help",
+    "--wait",
+    "--timeout",
+    "30000"
+  ],
+  "exit_code": 1,
+  "elapsed_ms": 5325,
+  "stdout": "",
+  "stderr": "{\"error\":{\"code\":\"agent_prompt_stalled\",\"message\":\"agent prompt produced no observed working or blocked state within 5000 ms; current status is done\"},\"id\":\"cli:agent:prompt\"}\n"
+}

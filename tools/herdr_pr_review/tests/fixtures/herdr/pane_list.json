@@ -1,0 +1,14 @@
+{
+  "fixture_version": 1,
+  "argv": [
+    "herdr",
+    "pane",
+    "list",
+    "--workspace",
+    "w1"
+  ],
+  "exit_code": 0,
+  "elapsed_ms": 30,
+  "stdout": "{\"id\":\"cli:pane:list\",\"result\":{\"panes\":[{\"agent_status\":\"unknown\",\"cwd\":\"/workspaces/maatlog\",\"focused\":false,\"foreground_cwd\":\"/workspaces/maatlog\",\"pane_id\":\"w1:p1\",\"revision\":0,\"scroll\":{\"max_offset_from_bottom\":0,\"offset_from_bottom\":0,\"viewport_rows\":30},\"tab_id\":\"w1:t1\",\"terminal_id\":\"term_000000000000001\",\"workspace_id\":\"w1\"},{\"agent_status\":\"unknown\",\"cwd\":\"/workspaces/maatlog\",\"focused\":false,\"foreground_cwd\":\"/workspaces/maatlog\",\"pane_id\":\"w1:p3\",\"revision\":0,\"scroll\":{\"max_offset_from_bottom\":0,\"offset_from_bottom\":0,\"viewport_rows\":30},\"tab_id\":\"w1:t1\",\"terminal_id\":\"term_000000000000003\",\"workspace_id\":\"w1\"},{\"agent_status\":\"unknown\",\"cwd\":\"/workspaces/maatlog\",\"focused\":false,\"foreground_cwd\":\"/workspaces/maatlog\",\"pane_id\":\"w1:p2\",\"revision\":0,\"scroll\":{\"max_offset_from_bottom\":0,\"offset_from_bottom\":0,\"viewport_rows\":30},\"tab_id\":\"w1:t1\",\"terminal_id\":\"term_000000000000002\",\"workspace_id\":\"w1\"},{\"agent_status\":\"unknown\",\"cwd\":\"/workspaces/maatlog\",\"focused\":false,\"foreground_cwd\":\"/workspaces/maatlog\",\"pane_id\":\"w1:p4\",\"revision\":0,\"scroll\":{\"max_offset_from_bottom\":0,\"offset_from_bottom\":0,\"viewport_rows\":30},\"tab_id\":\"w1:t1\",\"terminal_id\":\"term_000000000000004\",\"workspace_id\":\"w1\"}],\"type\":\"pane_list\"}}\n",
+  "stderr": ""
+}

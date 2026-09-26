@@ -1,0 +1,14 @@
+{
+  "fixture_version": 1,
+  "argv": [
+    "herdr",
+    "tab",
+    "list",
+    "--workspace",
+    "w1"
+  ],
+  "exit_code": 0,
+  "elapsed_ms": 115,
+  "stdout": "{\"id\":\"cli:tab:list\",\"result\":{\"tabs\":[{\"agent_status\":\"unknown\",\"focused\":false,\"label\":\"probe446\",\"number\":14,\"pane_count\":4,\"tab_id\":\"w1:t1\",\"workspace_id\":\"w1\"}],\"type\":\"tab_list\"}}\n",
+  "stderr": ""
+}

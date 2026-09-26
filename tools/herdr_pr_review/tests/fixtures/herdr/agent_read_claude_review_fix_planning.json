@@ -1,0 +1,17 @@
+{
+  "fixture_version": 1,
+  "argv": [
+    "herdr",
+    "agent",
+    "read",
+    "probe446-r1-claude",
+    "--source",
+    "recent-unwrapped",
+    "--lines",
+    "120"
+  ],
+  "exit_code": 0,
+  "elapsed_ms": 106,
+  "stdout": "\n╭─ /workspaces/maatlog 🐍 3.14.4 󰎙 v24.21.0  HEAD ☁️ example-project(asia-northeast1)\n╰─ 20:43:38 ❯ ccd\n ▐▛███▛█   Claude Code v2.1.283\n▝▜██████▀  Opus 5.5 with xhigh effort · Claude Pro\n ▝▝   ▝▝   /workspaces/maatlog\n\n\n❯ /pr-review #999999\n\n● Bash(cat /workspaces/maatlog/.agents/skills/pr-review/references/time-budget.md; date -u\n      +\"%Y-%m-%dT%H:%M:%SZ %s\")\n  ⎿  # PR レビュー時間予算と委譲規約\n\n     この文書は PR レビュー実行時の時間予算・規模判定・委譲・打ち切りの規約である。\n     … +157 lines (ctrl+o to expand)\n\n● 進捗記録を残しました（開始11:45:48Z、調査期限12:30:48Z、全体期限12:35:48Z）。次にPR情報を取得します。\n\n● Bash(PR_ARG='#999999'; gh pr view \"$PR_ARG\" --json\n      number,title,body,baseRefName,headRefName,headRefOid,url,additions,deletions,changedFiles; echo\n      \"exit=$?\"; date -u…)\n  ⎿  GraphQL: Could not resolve to a PullRequest with the number of 999999. (repository.pullReques\n     t)\n     exit=1\n     2026-01-01T00:00:00Z 1790423153\n\n● Bash(git remote get-url origin; gh pr view 999999 --repo usaturn/maatlog --json number,url 2>&1; echo\n      \"exit=$?\"; gh pr list --state all --limit 1 --json number --jq…)\n  ⎿  https://github.com/usaturn/maatlog-poc.git\n     GraphQL: Could not resolve to a PullRequest with the number of 999999. (repository.pullReques\n     t)\n     … +4 lines (ctrl+o to expand)\n\n● PR #999999\n  が見つからなかったため、レビューせずに止めました。レビューファイル、worktree、refs/pr-review/999999\n  はどれも作っていません。\n\n  - 取得結果: gh pr view '#999999' はカレントリポジトリ usaturn/maatlog-poc で次のエラーを返しました。\n  GraphQL: Could not resolve to a PullRequest with the number of 999999. (repository.pullRequest)\n    API 自体は応答しているので、gh の認証の問題ではありません。\n  - 公開リポジトリ: 念のため読み取りだけで usaturn/maatlog も確認しましたが、同じく存在しませんでした。\n  - 最新の PR 番号: 現時点で usaturn/maatlog-poc は #453、usaturn/maatlog は #18 です。\n\n  経過時間: 開始 2026-01-01T00:00:00Z、停止 11:46:02Z で、全体の実時間は約 14 秒です（予算 45 分）。\n\n  次の手順: 正しい PR 番号か URL を指定してください。公開リポジトリの PR\n  なら、https://github.com/usaturn/maatlog/pull/<番号> のように URL\n  で指定すると、リポジトリを取り違えずに取得できます。\n\n✻ Cogitated for 23s · done 20:46\n\n❯ /review-fix-planning #999999\n\n● Bash(for d in reviews public/reviews; do printf '%s: ' \"$d\"; if [ -d \"$d\" ]; then find \"$d\" -mindepth\n      1 -maxdepth 1 -type d -name '#999999-*' -printf '%f\\n' | sort;…)\n  ⎿  reviews: (end)\n     public/reviews: (end)\n\n● #999999 に対応するレビューディレクトリが見つからなかったため、選別も計画も行わずに止めました。\n\n  - 探した場所: /workspaces/maatlog/reviews/ と /workspaces/maatlog/public/reviews/\n    の直下にある、名前が #999999- で始まるディレクトリです。\n  - 結果: どちらにも 0 件でした。\n  - 変更: worktree、一時ディレクトリ、Spec、PR コメントはどれも作っていません。\n\n  直前の /pr-review #999999 でも、PR #999999 は usaturn/maatlog-poc にも usaturn/maatlog\n  にもありませんでした。番号の打ち間違いの可能性があります。現時点の最新 PR は usaturn/maatlog-poc が\n  #453、usaturn/maatlog が #18 です。\n\n  正しい番号で #<番号>\n  を指定するか、レビューディレクトリのフルパスを渡してもらえれば、そこから再開します。\n\n✻ Worked for 7s · done 20:46\n\n───────────────────────────────────────────────────────────────────────────────────────────────────────\n❯ \n───────────────────────────────────────────────────────────────────────────────────────────────────────\n  Opus 5.5 | 5h: 15% (reset 00:20) | 7d: 28% (reset 9/26(土) 22:00) | 7dO: --\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents",
+  "stderr": ""
+}
