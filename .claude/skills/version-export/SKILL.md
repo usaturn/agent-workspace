@@ -7,7 +7,7 @@ description: "MaatLog を指定したバージョンで公開リポジトリ（u
 
 MaatLog を指定バージョンで公開リポジトリ (`usaturn/maatlog`) からリリースする手順。公開側の bump PR、CI 確認、merge SHA の固定、`v<version>` タグ、GitHub Release、PyPI 公開確認までを **エージェントが最後まで実行する**。
 
-**中核原則: バージョン番号は公開リポジトリの `pyproject.toml` にのみ定義する。** リリースは公開リポジトリ側だけで完結する。親リポジトリへの同期、親側の bump PR、`public/` submodule 指針の更新は、通常のリリース手順には含めない。
+**中核原則: バージョン番号の定義元は公開リポジトリの `pyproject.toml` である。** リリースは公開リポジトリ側だけで完結する。親リポジトリへの同期、親側の bump PR、`public/` submodule 指針の更新は、通常のリリース手順には含めない。
 
 ## リポジトリの対応
 
@@ -277,7 +277,7 @@ gh release list --repo usaturn/maatlog
 
 | やりがちな判断 | 実際 |
 |---|---|
-| 親リポジトリで version を bump して公開へ運ぶ | バージョン番号は公開 `pyproject.toml` にのみ定義する。公開側で bump して公開 PR を出す |
+| 親リポジトリで version を bump して公開へ運ぶ | バージョン番号の定義元は公開 `pyproject.toml`。公開側で bump して公開 PR を出す |
 | `pyproject.toml` と `docs/conf.py` だけ直す | テスト 2 ファイルに版番号が直書きされており必ず落ちる |
 | 版番号を一括置換して終わり | テスト関数名と否定アサート (`not in`) は置換では直らない |
 | `uv.lock` を手編集する | `uv lock` で再生成する |

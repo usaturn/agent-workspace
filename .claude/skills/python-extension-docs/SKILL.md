@@ -6,7 +6,7 @@ description: Use when creating, reorganizing, or validating a Sphinx documentati
 # Python 拡張向け Sphinx 文書群
 
 OSS の Python 拡張・プラグイン向けに、対象調査 → ページ構成 → 執筆委譲 → 品質検証を一つの流れで進める。
-ワークフロー・ページ記録・委譲要求は [references/workflow.md](references/workflow.md) にのみ定義する。各 Phase の判断基準は下表の reference にのみ定義し、本ファイルには要約を持たない。
+ワークフロー・ページ記録・委譲要求の定義元は [references/workflow.md](references/workflow.md) である。各 Phase の判断基準は下表の reference にのみ定義し、本ファイルには要約を持たない。
 
 ## 使う場面 / 使わない場面
 
