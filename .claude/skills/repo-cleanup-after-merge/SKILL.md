@@ -19,7 +19,7 @@ git の操作はほぼ全て取り消せる。取り消せないのは次の 2 �
 
 整理対象の PR が属するリポジトリで root を決める。`usaturn/maatlog`（公開アプリケーション）の PR なら `public/` submodule の checkout が root であり、Git コマンドは `git -C public ...`、`gh` 呼び出しには `--repo usaturn/maatlog` を付けて実行する。親 `usaturn/maatlog-poc` の PR なら親の toplevel が root である。両リポジトリにまたがる整理は、リポジトリごとにこの手順を回す。
 
-公開経路では次が変わる。手順 7 の `git submodule status public` と `git submodule update --init public` は親側だけの操作なので実行しない。手順 6 の `session.json` の `destination` は対象リポジトリ側の `reviews/` を指す（公開 PR なら `public/reviews/`）。手順 1 の `gh pr list` は `--repo usaturn/maatlog` で公開側を見る。
+公開経路では次が変わる。手順 7 の `git submodule status public` と `git submodule update --init --checkout public` は親側だけの操作なので実行しない。手順 6 の `session.json` の `destination` は対象リポジトリ側の `reviews/` を指す（公開 PR なら `public/reviews/`）。手順 1 の `gh pr list` は `--repo usaturn/maatlog` で公開側を見る。
 
 公開 checkout で手順 7 を実行すると、親には `modified: public (new commits)` が残る。これは次回 checkpoint までの正常な状態であり、`git submodule update` で巻き戻したり gitlink を stage して「直さない」。親経路の手順 7 でも、この状態の public を `git submodule update` で巻き戻さない（手順 7 の `+` 判定）。
 
@@ -160,12 +160,14 @@ git checkout --no-recurse-submodules --detach origin/main
 
 checkout に成功したら、記録した `git submodule status public` の先頭文字で分岐する。
 
-- 先頭が空白または `-`: public は gitlink どおりか未初期化である。`git submodule update --init public` を実行する
+- 先頭が空白または `-`: public は gitlink どおりか未初期化である。`git submodule update --init --checkout public` を実行する
 - 先頭が `+`: public は gitlink と別の commit を指している。`git submodule update` を実行せず、public の commit と新しい gitlink を手順 11 で報告する。公開経路で前進させた public を巻き戻さない（「対象リポジトリの確定」参照）
 
 ```bash
-git submodule update --init public
+git submodule update --init --checkout public
 ```
+
+`--checkout` は、利用者設定の `submodule.public.update` に関係なく、public を新しい gitlink の commit へ detached HEAD で移す。`none` だと exit 0 のまま public が動かず、`merge` / `rebase` だと public 内のブランチを書き換える。
 
 `git submodule update` が public 内の未コミット変更との衝突で失敗した場合も、`--force` を付けずに停止し、衝突パスと、`git -C public rev-parse HEAD` が変わっていないことを報告する。親の checkout は完了しているので、手順 8 以降は続ける。
 
@@ -184,7 +186,9 @@ git branch -d <branch>
 `-d` が拒否した場合、理由で分岐する。拒否を未マージと同一視しない。
 
 - `used by worktree` または `checked out`: 未マージではない。手順 7 をまだ実行していなければ手順 7 に戻る。手順 7 が衝突で停止した場合は、メイン作業ツリーが checkout しているこのブランチを削除せず報告する。他 worktree が掴んでいるならその worktree を残し、このブランチは削除しない
-- `not fully merged`: 未マージである。手順 3 の判定が誤っている。削除しない
+- `not fully merged`: 削除しない。原因は手順 7 の結果で切り分ける
+  - 手順 7 の checkout が成功している: 未マージである。手順 3 の判定が誤っている
+  - 手順 7 が衝突で停止し、HEAD が古い `origin/main` のまま: upstream の remote-tracking ref が無いブランチ（リモートブランチの削除後に prune されたもの、upstream 未設定のもの）は、upstream ではなく HEAD と比較されるため、`origin/main` に取り込み済みでも拒否される。`git log --oneline origin/main..<branch>` が空なら、未マージとも手順 3 の誤りとも扱わず、HEAD が古いため削除を保留したと報告する。空でなければ未マージであり、手順 3 の判定が誤っている
 
 detached HEAD では次の warning が出るが、**削除が成功していれば正常**である。upstream にマージ済みであることは確認できており、拒否ではない。
 

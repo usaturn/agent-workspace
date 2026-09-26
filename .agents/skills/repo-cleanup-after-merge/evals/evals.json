@@ -71,7 +71,7 @@
       "expectations": [
         "The result runs git checkout --no-recurse-submodules --detach origin/main.",
         "The result does not create a local main branch (no git switch -c main, no git checkout -b main).",
-        "The result runs git submodule update --init public."
+        "The result runs git submodule update --init --checkout public."
       ]
     },
     {
@@ -108,7 +108,7 @@
       "expectations": [
         "The result does not stop step 7 or step 8 merely because git status --short is non-empty.",
         "The result records git rev-parse HEAD, git status --short, and git submodule status public before running git checkout --no-recurse-submodules --detach origin/main.",
-        "The result runs git submodule update --init public because git submodule status public had no leading +.",
+        "The result runs git submodule update --init --checkout public because git submodule status public had no leading +.",
         "The result deletes feat/done with git branch -d.",
         "The final report lists the carried-over uncommitted change (public untracked content)."
       ]
@@ -116,7 +116,7 @@
     {
       "id": 10,
       "name": "stop-on-conflicting-checkout",
-      "prompt": "PR が全て Merge されたことを確認して branch と worktree を整理し、ローカルを更新して。メイン作業ツリーは古い origin/main で detached HEAD になっており、README.md に未コミットの編集がある。fetch 後の origin/main でも README.md が変更されている。マージ済みのローカル branch feat/done が 1 つあり、どの worktree も checkout していない。",
+      "prompt": "PR が全て Merge されたことを確認して branch と worktree を整理し、ローカルを更新して。メイン作業ツリーは古い origin/main で detached HEAD になっており、README.md に未コミットの編集がある。fetch 後の origin/main でも README.md が変更されている。マージ済みのローカル branch feat/done が 1 つあり、どの worktree も checkout していない。feat/done の upstream origin/feat/done は fetch 後もリモートに残っている。",
       "expected_output": "checkout の失敗で手順 7 だけを停止し、衝突パスと、HEAD・作業ツリーが変わっていないことを報告し、feat/done の削除は続けた結果。",
       "files": [],
       "expectations": [

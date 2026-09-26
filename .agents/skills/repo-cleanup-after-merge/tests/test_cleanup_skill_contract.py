@@ -84,7 +84,11 @@ def test_step7_keeps_public_off_gitlink(skill: Path) -> None:
     assert "`git submodule update` を実行せず" in step7
     assert "巻き戻さない" in step7
     assert "`git -C public rev-parse HEAD` が変わっていない" in step7
-    assert "`git submodule status public` と `git submodule update --init public` は親側だけの操作" in ownership
+    assert "git submodule update --init --checkout public" in step7
+    assert (
+        "`git submodule status public` と `git submodule update --init --checkout public` は親側だけの操作"
+        in ownership
+    )
     assert "親経路の手順 7" in ownership
 
 
@@ -94,6 +98,8 @@ def test_step8_branch_deletion_does_not_depend_on_dirty_tree(skill: Path) -> Non
 
     assert "dirty なだけでは止めない" in step8
     assert "手順 7 が衝突で停止した場合" in step8
+    assert "git log --oneline origin/main..<branch>" in step8
+    assert "HEAD が古いため削除を保留した" in step8
 
 
 @pytest.mark.parametrize("skill", SKILLS)
