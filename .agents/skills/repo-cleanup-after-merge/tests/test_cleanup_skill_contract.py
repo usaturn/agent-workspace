@@ -93,6 +93,17 @@ def test_step7_keeps_public_off_gitlink(skill: Path) -> None:
 
 
 @pytest.mark.parametrize("skill", SKILLS)
+def test_step7_records_carried_changes_after_submodule_branch(skill: Path) -> None:
+    step7 = _section(skill.read_text(encoding="utf-8"), "### 7.", "### 8.")
+
+    assert step7.count("引き継いだ未コミット変更") == 1
+    assert step7.index("引き継いだ未コミット変更") > step7.index(
+        "`git submodule update` が public 内の未コミット変更との衝突で失敗した場合"
+    )
+    assert "checkout の直後には記録しない" in step7
+
+
+@pytest.mark.parametrize("skill", SKILLS)
 def test_step8_branch_deletion_does_not_depend_on_dirty_tree(skill: Path) -> None:
     step8 = _section(skill.read_text(encoding="utf-8"), "### 8.", "### 9.")
 
@@ -100,6 +111,10 @@ def test_step8_branch_deletion_does_not_depend_on_dirty_tree(skill: Path) -> Non
     assert "手順 7 が衝突で停止した場合" in step8
     assert "git log --oneline origin/main..<branch>" in step8
     assert "HEAD が古いため削除を保留した" in step8
+    assert "upstream が tip を含まないため削除を保留した" in step8
+    assert "even though it is merged to HEAD" in step8
+    assert "手順 7 の checkout が成功している: 未マージである" not in step8
+    assert step8.index("git log --oneline origin/main..<branch>") < step8.index("手順 3 の判定が誤っている")
 
 
 @pytest.mark.parametrize("skill", SKILLS)
@@ -108,6 +123,8 @@ def test_step11_reports_carried_changes_and_skipped_update(skill: Path) -> None:
 
     assert "手順 7 で引き継いだ未コミット変更" in step11
     assert "`git submodule update` を省略した" in step11
+    assert "checkout 後の `git status --short`" not in step11
+    assert "submodule の分岐を終えた後の `git status --short`" in step11
 
 
 @pytest.mark.parametrize(

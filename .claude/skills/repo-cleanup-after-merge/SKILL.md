@@ -153,7 +153,7 @@ git checkout --no-recurse-submodules --detach origin/main
 
 `--no-recurse-submodules` は、利用者設定の `submodule.recurse` に関係なく、checkout が public の中身に触れないようにする。public を動かすのは後続の `git submodule update` だけである。
 
-- 成功（exit 0）: 引き継いだ未コミット変更を `git status --short` で記録し、手順 11 で報告する
+- 成功（exit 0）: 後述の submodule の分岐へ進む
 - 失敗（exit 0 以外）: git が出力した衝突パスを添えてユーザへ報告し、手順 7 を停止する。`git rev-parse HEAD` と `git status --short` が checkout 前の記録と一致し、HEAD と作業ツリーが変わっていないことを確認する。手順 8 以降は続ける
 
 衝突を `--force` / `--merge` / `git stash` / `git reset` で回避しない。
@@ -171,6 +171,8 @@ git submodule update --init --checkout public
 
 `git submodule update` が public 内の未コミット変更との衝突で失敗した場合も、`--force` を付けずに停止し、衝突パスと、`git -C public rev-parse HEAD` が変わっていないことを報告する。親の checkout は完了しているので、手順 8 以降は続ける。
 
+checkout に成功した場合は、手順 7 の最後に、引き継いだ未コミット変更を `git status --short` で記録し、手順 11 で報告する。親経路では submodule の分岐（更新・省略・更新の失敗のいずれか）を終えてから記録し、checkout の直後には記録しない。gitlink が変わる checkout の直後は、public が更新前のため ` M public` と表示される。これは未コミット変更ではなく、public の untracked content（` ? public`）もこの表示に隠れる。
+
 ローカル `main` ブランチは作らない（プロジェクト規約）。
 
 ### 8. マージ済みローカルブランチを削除する
@@ -186,9 +188,11 @@ git branch -d <branch>
 `-d` が拒否した場合、理由で分岐する。拒否を未マージと同一視しない。
 
 - `used by worktree` または `checked out`: 未マージではない。手順 7 をまだ実行していなければ手順 7 に戻る。手順 7 が衝突で停止した場合は、メイン作業ツリーが checkout しているこのブランチを削除せず報告する。他 worktree が掴んでいるならその worktree を残し、このブランチは削除しない
-- `not fully merged`: 削除しない。原因は手順 7 の結果で切り分ける
-  - 手順 7 の checkout が成功している: 未マージである。手順 3 の判定が誤っている
-  - 手順 7 が衝突で停止し、HEAD が古い `origin/main` のまま: upstream の remote-tracking ref が無いブランチ（リモートブランチの削除後に prune されたもの、upstream 未設定のもの）は、upstream ではなく HEAD と比較されるため、`origin/main` に取り込み済みでも拒否される。`git log --oneline origin/main..<branch>` が空なら、未マージとも手順 3 の誤りとも扱わず、HEAD が古いため削除を保留したと報告する。空でなければ未マージであり、手順 3 の判定が誤っている
+- `not fully merged`: 削除しない。`git log --oneline origin/main..<branch>` で切り分ける
+  - 出力がある: 未マージである。手順 3 の判定が誤っている
+  - 出力が空: `origin/main` には取り込み済みである。未マージとも手順 3 の誤りとも扱わず、削除を保留した理由を報告する。`git branch -d` は、upstream の remote-tracking ref があれば upstream と、無ければ HEAD と比較するため、次のどちらかで拒否される
+    - upstream がブランチの tip を含まない（別のブランチを upstream にしている、マージ後にリモートブランチが書き換えられた）: 手順 7 の checkout が成功していても拒否され、HEAD が tip を含むと git は `even though it is merged to HEAD` の warning を出す。upstream が tip を含まないため削除を保留したと報告する
+    - upstream の remote-tracking ref が無い（リモートブランチの削除後に prune されたもの、upstream 未設定のもの）うえに、手順 7 が衝突で停止して HEAD が古い `origin/main` のまま: HEAD が古いため削除を保留したと報告する
 
 detached HEAD では次の warning が出るが、**削除が成功していれば正常**である。upstream にマージ済みであることは確認できており、拒否ではない。
 
@@ -234,7 +238,7 @@ git fetch --prune
 
 ### 11. 最終状態を報告する
 
-`git status` / `git worktree list` / `git branch -a` の出力と、削除した対象を報告する。手順 7 で引き継いだ未コミット変更（checkout 後の `git status --short`）、`git submodule update` を省略した場合の public の commit と gitlink、手順 7 が衝突で停止した場合の衝突パスも報告する。
+`git status` / `git worktree list` / `git branch -a` の出力と、削除した対象を報告する。手順 7 で引き継いだ未コミット変更（submodule の分岐を終えた後の `git status --short`）、`git submodule update` を省略した場合の public の commit と gitlink、手順 7 が衝突で停止した場合の衝突パスも報告する。
 
 ## Red Flags — 手を止めて手順に戻れ
 
