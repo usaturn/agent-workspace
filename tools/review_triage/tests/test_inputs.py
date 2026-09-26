@@ -1439,14 +1439,47 @@ def test_fenced_bullet_is_not_a_field(tmp_path: Path) -> None:
         ("```md\n``` x\n## Critical\n### C-1: フェンス内\n```", ["m/active/H-1"]),
         # 異なる文字の行は終了行ではない
         ("~~~md\n```\n## Critical\n### C-1: フェンス内\n~~~", ["m/active/H-1"]),
+        # ~ のフェンスは info 文字列にバッククォートを含んでも開く
+        ("~~~ `md`\n## Critical\n### C-1: フェンス内\n~~~", ["m/active/H-1"]),
     ],
-    ids=["two-backticks", "longer-closer", "closer-with-text", "other-character"],
+    ids=["two-backticks", "longer-closer", "closer-with-text", "other-character", "tilde-info-with-backtick"],
 )
 def test_fence_boundaries(tmp_path: Path, summary: str, expected_ids: list[str]) -> None:
     text = f"{HEADER_LINE}\n\n## Summary\n\n{summary}\n\n## High\n\n### H-1: フェンスの後の指摘\n"
     batch = _load(_review_dir(tmp_path, {"m.md": text}))
     assert [finding.finding_id for finding in batch.findings] == expected_ids
     assert (batch.unparsed, batch.anomalies) == ((), ())
+
+
+_INLINE_CODE_LINE = "```x``` で始まる段落。"
+_AFTER_FIRST_FINDING = "### L-2: 二つ目\n\n```text\nfenced\n```\n\n### L-3: 三つ目\n"
+
+
+@pytest.mark.parametrize(
+    ("summary", "low", "inline_is_unparsed"),
+    [
+        # 指摘の本文にある。後ろの本物のフェンスの終了行で閉じるとみなすと、L-2 が L-1 の本文に吸収される
+        ("要約。", f"### L-1: 一つ目\n\n{_INLINE_CODE_LINE}\n\n{_AFTER_FIRST_FINDING}", False),
+        # 節の見出しより前にある。閉じるとみなすと、## Low と L-1・L-2 の見出しが隠れる
+        (_INLINE_CODE_LINE, f"### L-1: 一つ目\n\n{_AFTER_FIRST_FINDING}", False),
+        # 指摘の節で最初の見出しより前にある。行自体は従来どおり unparsed に残る
+        ("要約。", f"{_INLINE_CODE_LINE}\n\n### L-1: 一つ目\n\n{_AFTER_FIRST_FINDING}", True),
+        # 後ろに終了行が無い。閉じないフェンスの anomaly も出さない
+        ("要約。", f"### L-1: 一つ目\n\n{_INLINE_CODE_LINE}\n\n### L-2: 二つ目\n\n### L-3: 三つ目\n", False),
+    ],
+    ids=["in-finding-body", "before-section-heading", "before-first-finding", "no-closer"],
+)
+def test_inline_code_at_line_start_does_not_open_a_fence(
+    tmp_path: Path, summary: str, low: str, inline_is_unparsed: bool
+) -> None:
+    # CommonMark と同じく、バッククォートのフェンスは info 文字列にバッククォートを含む行では開かない
+    text = f"{HEADER_LINE}\n\n## Summary\n\n{summary}\n\n## Low\n\n{low}"
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    assert [finding.finding_id for finding in batch.findings] == ["m/active/L-1", "m/active/L-2", "m/active/L-3"]
+    line = _line_no_exact(text, _INLINE_CODE_LINE)
+    expected = [(line, line, "text outside a finding heading")] if inline_is_unparsed else []
+    assert [(block.line_start, block.line_end, block.reason) for block in batch.unparsed] == expected
+    assert batch.anomalies == ()
 
 
 def test_lines_are_split_only_on_newline(tmp_path: Path) -> None:

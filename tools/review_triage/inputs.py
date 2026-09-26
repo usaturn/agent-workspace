@@ -333,6 +333,8 @@ def _parse_header(context: _Context) -> tuple[int | None, str | None]:
 def _fence_mask(context: _Context) -> list[bool]:
     """コードフェンスの内側（開始行と終了行を含む）を真にする。閉じないフェンスは無視して記録する。
 
+    CommonMark と同じく、バッククォートの開始は後ろ（info 文字列）にバッククォートを含む行では開かない。
+    行頭のインラインコード（```` ```x``` ````）を開始とみなすと、別のフェンスの終了行までの見出しが隠れるため。
     後ろに終了行の候補が無い開始は走査せずに閉じないと判定し、閉じる場合だけ最初の終了行まで走査する。
     閉じた範囲は読み飛ばすので、全体で行数に比例する時間で済む。
     """
@@ -341,8 +343,9 @@ def _fence_mask(context: _Context) -> list[bool]:
     longest_closer = _longest_closers(lines)
     index = 0
     while index < len(lines):
-        opener = _FENCE.match(lines[index].lstrip())
-        if opener is None:
+        stripped = lines[index].lstrip()
+        opener = _FENCE.match(stripped)
+        if opener is None or (stripped[0] == "`" and "`" in stripped[opener.end() :]):
             index += 1
             continue
         fence = opener.group()
