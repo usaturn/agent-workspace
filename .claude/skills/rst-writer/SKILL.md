@@ -7,7 +7,7 @@ description: Use when creating or editing a single reStructuredText (.rst) docum
 
 単一ページを、入力仕様と選択した profile に従って書く。
 `profile` 省略時は MaatLog の3種、明示 `profile=oss-python-extension` のときだけ OSS Python Extension の14種を利用する。
-利用可能な組み合わせと実在する template は [文書種別表](references/document-types.md) にのみ定義する。
+利用可能な組み合わせと実在する template の定義元は [文書種別表](references/document-types.md) である。
 
 ## 入力を確認する
 

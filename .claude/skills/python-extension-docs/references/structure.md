@@ -1,7 +1,7 @@
 # 規模別の情報設計: ページ集合の選択
 
 `python-extension-docs` が Phase 1 の調査結果から、対象プロジェクトに必要なページと統合・省略の判断を決めるための基準である。
-ページ記録フォーマットとワークフローは [workflow.md](workflow.md)、各ページ種別の目的・採用条件・導線は [page-types.md](page-types.md) にのみ定義する。RST の書き方・template は rst-writer が所有し、本ファイルは複製しない。
+ページ記録フォーマットとワークフローの定義元は [workflow.md](workflow.md)、各ページ種別の目的・採用条件・導線の定義元は [page-types.md](page-types.md) である。本ファイルに書く採用条件は規模別の要約であり、食い違えば page-types.md に従う。RST の書き方・template は rst-writer が所有し、本ファイルは複製しない。
 
 ## 規模の判定
 
