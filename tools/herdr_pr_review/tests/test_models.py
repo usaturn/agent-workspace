@@ -1,10 +1,25 @@
+import json
 from datetime import UTC
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
 import tools.herdr_pr_review as package
+from tools.herdr_pr_review.herdr import (
+    AGENT_NAME_PATTERN,
+    INPUT_READY_STATUSES,
+    SETTLED_STATUSES,
+    AgentInfo,
+    AgentStatus,
+    CommandResult,
+    CreatedTab,
+    HerdrError,
+    HerdrErrorCode,
+    PaneInfo,
+    TabInfo,
+)
 from tools.herdr_pr_review.models import (
     MAX_REVIEWERS,
     AgentEntry,
@@ -257,3 +272,99 @@ def test_slot_status_values() -> None:
         "timed_out",
     ]
     assert [status.value for status in RunStatus] == ["planning_started", "review_failed", "planning_failed"]
+
+
+HERDR_FIXTURES = Path(__file__).parent / "fixtures" / "herdr"
+
+
+def _envelopes() -> list[tuple[str, dict[str, Any]]]:
+    envelopes: list[tuple[str, dict[str, Any]]] = []
+    for path in sorted(HERDR_FIXTURES.glob("*.json")):
+        data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("type") != "startup_timeline":
+            envelopes.append((path.name, data))
+    return envelopes
+
+
+def _results(result_type: str) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    for _, envelope in _envelopes():
+        stdout: str = envelope["stdout"].strip()
+        if envelope["exit_code"] == 0 and stdout.startswith("{"):
+            result: dict[str, Any] = json.loads(stdout)["result"]
+            if result["type"] == result_type:
+                results.append(result)
+    return results
+
+
+def test_agent_info_parses_every_probe_agent_response() -> None:
+    raw = [result["agent"] for kind in ("agent_info", "agent_prompted") for result in _results(kind)]
+    raw += [agent for result in _results("agent_list") for agent in result["agents"]]
+    assert len(raw) == 22
+    parsed = [AgentInfo.model_validate(agent) for agent in raw]
+    assert {info.agent for info in parsed} == {"claude", "devin", "pi", "cursor"}
+    assert {info.workspace_id for info in parsed} == {"w1"}
+    assert any(info.name is None for info in parsed)
+    assert any(info.name == "probe446-r1-claude" for info in parsed)
+    assert {info.agent_status for info in parsed} == {AgentStatus.IDLE, AgentStatus.DONE}
+    extra = parsed[0].model_extra
+    assert extra is not None
+    assert "terminal_id" in extra
+
+
+def test_tab_and_pane_types_parse_probe_responses() -> None:
+    created = [CreatedTab.model_validate(result) for result in _results("tab_created")]
+    assert [(item.tab.label, item.tab.tab_id, item.root_pane.pane_id) for item in created] == [
+        ("probe446", "w1:t1", "w1:p1")
+    ]
+    tabs = [TabInfo.model_validate(tab) for result in _results("tab_list") for tab in result["tabs"]]
+    assert [(tab.tab_id, tab.label) for tab in tabs] == [("w1:t1", "probe446")]
+    panes = [PaneInfo.model_validate(result["pane"]) for result in _results("pane_info")]
+    assert sorted(pane.pane_id for pane in panes) == ["w1:p2", "w1:p3", "w1:p4"]
+    assert {pane.tab_id for pane in panes} == {"w1:t1"}
+
+
+def test_error_codes_cover_every_probe_error() -> None:
+    observed: set[str] = set()
+    for _, envelope in _envelopes():
+        stderr: str = envelope["stderr"].strip()
+        if stderr.startswith("{"):
+            observed.add(json.loads(stderr)["error"]["code"])
+    known = {code.value for code in HerdrErrorCode}
+    assert observed <= known
+    assert known - observed == {"agent_blocked", "cli_usage", "invalid_response", "execution_failed"}
+
+
+def test_herdr_error_keeps_code_and_unknown_codes() -> None:
+    error = HerdrError(
+        HerdrErrorCode.AGENT_NOT_FOUND, "agent target x not found", argv=["herdr", "agent", "get", "x"], exit_code=1
+    )
+    assert isinstance(error, HerdrPrReviewError)
+    assert error.code == "agent_not_found"
+    assert str(error) == "agent_not_found: agent target x not found"
+    assert error.message == "agent target x not found"
+    assert (error.argv, error.exit_code) == (("herdr", "agent", "get", "x"), 1)
+    future = HerdrError("future_code", "new behaviour")
+    assert (future.code, future.argv, future.exit_code) == ("future_code", (), None)
+
+
+def test_status_sets_and_agent_name_pattern() -> None:
+    assert SETTLED_STATUSES == {AgentStatus.IDLE, AgentStatus.DONE, AgentStatus.BLOCKED}
+    assert INPUT_READY_STATUSES == {AgentStatus.IDLE, AgentStatus.DONE}
+    for good in ("pr445-r1-claude", "pub12-plan-devin", "a", "a" * 32, "a_b-1"):
+        assert AGENT_NAME_PATTERN.fullmatch(good)
+    for bad in ("Probe446-Upper", "1abc", "a" * 33, "pr#445", "", "-a", "a b"):
+        assert not AGENT_NAME_PATTERN.fullmatch(bad)
+
+
+def test_command_result_matches_fixture_envelope() -> None:
+    for name, envelope in _envelopes():
+        result = CommandResult(
+            argv=tuple(envelope["argv"]),
+            exit_code=envelope["exit_code"],
+            stdout=envelope["stdout"],
+            stderr=envelope["stderr"],
+        )
+        assert result.argv[0] == "herdr", name
+    with pytest.raises(ValidationError):
+        CommandResult.model_validate({"argv": ["herdr"], "exit_code": 0, "stdout": "", "stderr": "", "elapsed_ms": 1})
