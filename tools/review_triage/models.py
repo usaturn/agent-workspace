@@ -428,3 +428,102 @@ class PreparedState(_Strict):
         elif not self.blocked_reasons:
             raise ValueError("a blocked state must give at least one reason")
         return self
+
+
+class Thresholds(_Strict):
+    version: Literal[1] = 1
+    model_id: str = Field(min_length=1)
+    choice_min_confidence: float = Field(default=0.9, ge=0.0, le=1.0)
+    score_min_confidence: float = Field(default=0.9, ge=0.0, le=1.0)
+    noul_yes_min: float = Field(default=0.95, ge=0.0, le=1.0)
+    noul_no_max: float = Field(default=0.05, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.noul_no_max >= self.noul_yes_min:
+            raise ValueError("noul_no_max must be below noul_yes_min")
+        return self
+
+
+_SEVERITY_RANK: dict[Severity, int] = {
+    Severity.CRITICAL: 5,
+    Severity.HIGH: 4,
+    Severity.MEDIUM: 3,
+    Severity.LOW: 2,
+    Severity.INFO: 1,
+    Severity.UNKNOWN: 0,
+}
+
+
+class SeveritySummary(_Strict):
+    by_model: dict[str, Severity]
+    highest: Severity
+    lowest: Severity
+    agreement: bool
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if not self.by_model:
+            raise ValueError("by_model must not be empty")
+        ranked = sorted(self.by_model.values(), key=lambda severity: _SEVERITY_RANK[severity])
+        if (ranked[-1], ranked[0]) != (self.highest, self.lowest):
+            raise ValueError("highest / lowest do not match by_model")
+        if self.agreement != (len(set(self.by_model.values())) == 1):
+            raise ValueError("agreement does not match by_model")
+        return self
+
+
+def summarize_severity(by_model: Mapping[str, Severity]) -> SeveritySummary:
+    """元レビューの severity から決定論的に要約する。Jev の Score は使わない。"""
+    if not by_model:
+        raise ValueError("by_model must not be empty")
+    ranked = sorted(by_model.values(), key=lambda severity: _SEVERITY_RANK[severity])
+    return SeveritySummary(
+        by_model=dict(by_model),
+        highest=ranked[-1],
+        lowest=ranked[0],
+        agreement=len(set(by_model.values())) == 1,
+    )
+
+
+class TriageDecision(_Strict):
+    finding_id: str = Field(min_length=1)
+    proposal: Proposal
+    duplicate_candidates: tuple[str, ...] = ()
+    severity_summary: SeveritySummary
+    evidence_refs: tuple[str, ...] = ()
+    escalation_reasons: tuple[str, ...] = ()
+    answers: dict[str, Answer] = Field(default_factory=dict)
+    advisory: Literal[True] = True
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.proposal is Proposal.HUMAN_REVIEW and not self.escalation_reasons:
+            raise ValueError("human_review needs at least one escalation reason")
+        return self
+
+
+class TriageReport(_Strict):
+    version: Literal[1] = 1
+    repository: Repository
+    review_dir: str = Field(min_length=1)
+    reviewed_head: str = Field(pattern=_HEAD)
+    model_id_requested: str = Field(min_length=1)
+    model_id_responded: str | None = None
+    question_set_version: str = Field(min_length=1)
+    thresholds: Thresholds
+    status: ReportStatus
+    reason: str = Field(min_length=1)
+    decisions: tuple[TriageDecision, ...] = ()
+    unparsed_count: int = Field(ge=0)
+    generated_at: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        finding_ids = [decision.finding_id for decision in self.decisions]
+        if len(finding_ids) != len(set(finding_ids)):
+            raise ValueError("decisions must have unique finding ids")
+        if self.status is not ReportStatus.ADVISORY:
+            if any(decision.proposal is not Proposal.HUMAN_REVIEW for decision in self.decisions):
+                raise ValueError(f"status {self.status.value} requires every decision to be human_review")
+        return self

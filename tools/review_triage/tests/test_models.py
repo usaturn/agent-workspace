@@ -17,6 +17,8 @@ from tools.review_triage.models import (
     NoulAnswer,
     NoulQuestion,
     PreparedState,
+    Proposal,
+    ReportStatus,
     Repository,
     ReviewBatch,
     ReviewFile,
@@ -24,11 +26,16 @@ from tools.review_triage.models import (
     ScoreAnswer,
     ScoreQuestion,
     Severity,
+    SeveritySummary,
     SystemOneRequest,
     SystemOneResponse,
+    Thresholds,
+    TriageDecision,
+    TriageReport,
     Usage,
     finding_key,
     state_digest,
+    summarize_severity,
 )
 
 
@@ -336,3 +343,87 @@ def test_prepared_state_invariants() -> None:
     assert pair.purpose == "pair"
     with pytest.raises(ValidationError):
         PreparedState.model_validate({**state.model_dump(), "version": 2})
+
+
+def _decision(proposal: Proposal = Proposal.REJECT, **overrides: object) -> TriageDecision:
+    fields: dict[str, object] = {
+        "finding_id": "claude-opus-5/active/L-1",
+        "proposal": proposal,
+        "severity_summary": summarize_severity({"claude-opus-5": Severity.LOW, "grok-4.7": Severity.LOW}).model_dump(),
+        "evidence_refs": ["claude-opus-5.md:40-48"],
+        "escalation_reasons": ["needs a person"] if proposal is Proposal.HUMAN_REVIEW else [],
+    }
+    fields.update(overrides)
+    return TriageDecision.model_validate(fields)
+
+
+def _report(status: ReportStatus, *decisions: TriageDecision) -> TriageReport:
+    return TriageReport(
+        repository=Repository.PARENT,
+        review_dir="#406-feature-issue-382-rst-writer-foundation",
+        reviewed_head="e0bff6690762",
+        model_id_requested="jev-latest",
+        model_id_responded="jev-latest",
+        question_set_version="1",
+        thresholds=Thresholds(model_id="jev-latest"),
+        status=status,
+        reason="offline replay",
+        decisions=decisions,
+        unparsed_count=0,
+        generated_at="2026-09-26T00:00:00Z",
+    )
+
+
+def test_thresholds_defaults_ranges_and_ordering() -> None:
+    thresholds = Thresholds(model_id="jev-latest")
+    assert (thresholds.choice_min_confidence, thresholds.score_min_confidence) == (0.9, 0.9)
+    assert (thresholds.noul_yes_min, thresholds.noul_no_max) == (0.95, 0.05)
+    with pytest.raises(ValidationError):
+        Thresholds(model_id="jev-latest", noul_yes_min=1.5)
+    with pytest.raises(ValidationError):
+        Thresholds(model_id="jev-latest", noul_yes_min=0.5, noul_no_max=0.5)
+    with pytest.raises(ValidationError):
+        Thresholds.model_validate({"model_id": "jev-latest", "version": 2})
+
+
+def test_severity_summary_is_deterministic_and_self_consistent() -> None:
+    summary = summarize_severity({"a": Severity.HIGH, "b": Severity.INFO, "c": Severity.UNKNOWN})
+    assert (summary.highest, summary.lowest, summary.agreement) == (Severity.HIGH, Severity.UNKNOWN, False)
+    assert summarize_severity({"a": Severity.LOW}).agreement is True
+    with pytest.raises(ValueError):
+        summarize_severity({})
+    with pytest.raises(ValidationError):
+        SeveritySummary(by_model={"a": Severity.LOW}, highest=Severity.HIGH, lowest=Severity.LOW, agreement=True)
+    with pytest.raises(ValidationError):
+        SeveritySummary(
+            by_model={"a": Severity.LOW, "b": Severity.HIGH},
+            highest=Severity.HIGH,
+            lowest=Severity.LOW,
+            agreement=True,
+        )
+
+
+def test_triage_decision_is_advisory_only() -> None:
+    assert _decision().advisory is True
+    with pytest.raises(ValidationError):
+        _decision(advisory=False)
+    with pytest.raises(ValidationError):
+        TriageDecision.model_validate({**_decision().model_dump(), "proposal": "merge_now"})
+    with pytest.raises(ValidationError):
+        _decision(Proposal.HUMAN_REVIEW, escalation_reasons=[])
+    assert _decision(Proposal.HUMAN_REVIEW).escalation_reasons == ("needs a person",)
+
+
+def test_triage_report_invariants() -> None:
+    advisory = _report(
+        ReportStatus.ADVISORY, _decision(Proposal.FIX_NOW), _decision(Proposal.HUMAN_REVIEW, finding_id="x/active/L-2")
+    )
+    assert len(advisory.decisions) == 2
+    with pytest.raises(ValidationError):
+        _report(ReportStatus.ADVISORY, _decision(), _decision())
+    with pytest.raises(ValidationError):
+        _report(ReportStatus.FALLBACK, _decision(Proposal.FIX_NOW))
+    fallback = _report(ReportStatus.FALLBACK, _decision(Proposal.HUMAN_REVIEW))
+    assert fallback.status is ReportStatus.FALLBACK
+    with pytest.raises(ValidationError):
+        TriageReport.model_validate({**fallback.model_dump(), "version": 2})
