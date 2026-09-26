@@ -36,6 +36,7 @@ from tools.review_triage.questions import (
 )
 
 
+@enum.unique
 class EscalationCode(enum.StrEnum):
     """``TriageDecision.escalation_reasons`` の各要素の先頭に置く理由コード。"""
 
@@ -115,14 +116,16 @@ def triage(
     requested = sorted({outcome.model_requested for outcome in outcomes})
     responded = sorted({outcome.response.model for outcome in outcomes if outcome.response is not None})
 
-    mismatched = any(model != thresholds.model_id for model in requested)
+    mismatched = [model for model in requested if model != thresholds.model_id]
     notes: list[str] = []
     if unknown:
         notes.append(f"outcomes reference {len(unknown)} finding id(s) outside the batch")
     if failures:
         notes.append("client failures: " + ", ".join(f"{kind} x{count}" for kind, count in sorted(failures.items())))
     if mismatched:
-        notes.append(f"requested model {','.join(requested)} does not match thresholds.model_id {thresholds.model_id}")
+        notes.append(
+            f"requested model {','.join(mismatched)} does not match thresholds.model_id {thresholds.model_id}"
+        )
     if active_count and not outcomes:
         notes.append(f"no outcomes for {active_count} active finding(s)")
     if unknown or failures or (active_count and not outcomes):
@@ -296,8 +299,8 @@ def _assess_finding(assessment: _Assessment, outcomes: Sequence[ClientOutcome], 
             reasons.append(
                 _reason(EscalationCode.APPLIES_PROPOSAL_CONFLICT, f"applies={applies_text} proposal={chosen.value}")
             )
-    if chosen is Proposal.REJECT and assessment.finding.marker is Marker.VERIFIED:
-        reasons.append(_reason(EscalationCode.VERIFIED_FINDING_REJECTED))
+        if chosen is Proposal.REJECT and assessment.finding.marker is Marker.VERIFIED:
+            reasons.append(_reason(EscalationCode.VERIFIED_FINDING_REJECTED))
 
 
 def _assess_pair(
@@ -308,19 +311,19 @@ def _assess_pair(
     problem = ""
     answer: NoulAnswer | None = None
     if len(outcomes) > 1:
-        problem = f"duplicate_outcome count={len(outcomes)}"
+        problem = f"{EscalationCode.DUPLICATE_OUTCOME.value} count={len(outcomes)}"
     elif outcomes[0].response is None:
-        problem = "invalid_request"
+        problem = EscalationCode.INVALID_REQUEST.value
     else:
         answers = outcomes[0].response.answers
         found = answers.get(question_id)
         extra = sorted(set(answers) - {question_id})
         if found is None:
-            problem = f"answer_missing {question_id}"
+            problem = f"{EscalationCode.ANSWER_MISSING.value} {question_id}"
         elif not isinstance(found, NoulAnswer):
-            problem = f"answer_type_mismatch {question_id} expected noul got {found.type}"
+            problem = f"{EscalationCode.ANSWER_TYPE_MISMATCH.value} {question_id} expected noul got {found.type}"
         elif extra:
-            problem = "answer_unexpected " + ",".join(extra)
+            problem = f"{EscalationCode.ANSWER_UNEXPECTED.value} " + ",".join(extra)
         else:
             answer = found
     for mine, partner in ((first, second), (second, first)):
@@ -378,7 +381,7 @@ def _decision(
     reasons = tuple(dict.fromkeys(assessment.reasons))
     proposal = assessment.proposal if assessment.proposal is not None and not reasons else Proposal.HUMAN_REVIEW
     refs = [f"review:{finding.source_file}#L{finding.line_start}-L{finding.line_end}"]
-    if finding.location:
+    if finding.location and finding.location.strip():
         refs.append(f"location:{finding.location}")
     if finding.reviewed_head:
         refs.append(f"reviewed_head:{finding.reviewed_head}")

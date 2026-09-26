@@ -199,6 +199,7 @@ def _codes(decision: TriageDecision) -> list[str]:
 def _assert_every_finding_kept(batch: ReviewBatch, report: TriageReport) -> None:
     assert [decision.finding_id for decision in report.decisions] == [f.finding_id for f in batch.findings]
     assert all(decision.advisory is True for decision in report.decisions)
+    assert all(any(ref.startswith("review:") for ref in decision.evidence_refs) for decision in report.decisions)
 
 
 # --- 高 confidence の助言 -------------------------------------------------------
@@ -403,6 +404,24 @@ def test_mixed_requested_models_are_joined_and_uncalibrated() -> None:
     report = _run(_batch(first, second), outcomes)
     assert report.status is ReportStatus.UNCALIBRATED
     assert report.model_id_requested == "jev-1.13.0,jev-latest"
+    assert report.reason == "uncalibrated: requested model jev-1.13.0 does not match thresholds.model_id jev-latest"
+
+
+def test_failure_and_uncalibrated_model_are_both_written_in_the_reason() -> None:
+    first, second = _finding("alpha"), _finding("beta")
+    batch = _batch(first, second)
+    outcomes = [
+        _finding_outcome(first),
+        _failed((second.finding_id,), ErrorKind.SERVICE, model_requested="jev-1.13.0"),
+    ]
+    report = _run(batch, outcomes)
+    assert report.status is ReportStatus.FALLBACK
+    assert report.reason == (
+        "fallback: client failures: service x1; "
+        "requested model jev-1.13.0 does not match thresholds.model_id jev-latest"
+    )
+    _assert_every_finding_kept(batch, report)
+    assert all(decision.escalation_reasons[0] == "report_fallback" for decision in report.decisions)
 
 
 def test_no_outcomes_means_nothing_was_sent() -> None:
@@ -483,6 +502,13 @@ def test_insufficient_evidence_is_escalated(location: str | None, evidence: str 
     assert decision.escalation_reasons == (f"insufficient_evidence: {detail}",)
 
 
+def test_blank_location_is_not_listed_as_a_reference() -> None:
+    finding = _finding(location="  ")
+    decision = _decision(_run(_batch(finding), [_finding_outcome(finding)]), finding)
+    assert decision.escalation_reasons == ("insufficient_evidence: missing=location",)
+    assert [ref for ref in decision.evidence_refs if ref.startswith("location:")] == []
+
+
 def test_design_judgment_marker_is_always_escalated() -> None:
     finding = _finding(marker=Marker.DESIGN_JUDGMENT)
     decision = _decision(_run(_batch(finding), [_finding_outcome(finding)]), finding)
@@ -493,6 +519,7 @@ def test_design_judgment_marker_is_always_escalated() -> None:
     ("applies", "proposal", "expected", "codes"),
     [
         (0.0, "reject", Proposal.HUMAN_REVIEW, ["verified_finding_rejected"]),
+        (0.5, "reject", Proposal.HUMAN_REVIEW, ["applies_uncertain"]),
         (1.0, "fix_now", Proposal.FIX_NOW, []),
     ],
 )
@@ -571,6 +598,8 @@ def test_generated_at_defaults_to_the_utc_clock() -> None:
 def test_escalation_codes_are_unique_strings() -> None:
     values = [code.value for code in EscalationCode]
     assert len(values) == len(set(values))
+    assert len(EscalationCode.__members__) == 24
+    assert len({code.value for code in EscalationCode}) == 24
     assert all(re.fullmatch(r"[a-z_]+", value) for value in values)
 
 
@@ -764,6 +793,11 @@ def test_reason_notes_unparsed_blocks_and_anomalies() -> None:
 
 
 def test_golden_report_json() -> None:
+    """golden_report.json の再生成手順と更新の判断基準。
+
+    `_run(*_mixed_case())` の `TriageReport.model_dump_json(indent=2)` に改行 1 つを足した文字列で置き換える。
+    理由コード・提案・候補・件数が変わる差分は fixture を置き換えず規則の変更として扱い、表記だけの差分なら置き換える。
+    """
     batch, outcomes = _mixed_case()
     expected = json.loads((FIXTURES / "golden_report.json").read_text(encoding="utf-8"))
     assert json.loads(_run(batch, outcomes).model_dump_json()) == expected
@@ -772,18 +806,60 @@ def test_golden_report_json() -> None:
 # --- 禁止事項 -------------------------------------------------------------------
 
 _ALLOWED_IMPORTS = {"collections", "dataclasses", "datetime", "enum", "re", "typing", "tools"}
+_ALLOWED_TOOLS_MODULES = {"tools.review_triage.models", "tools.review_triage.questions"}
+
+
+def _disallowed_imports(tree: ast.Module) -> set[str]:
+    """許可外の import を返す。
+
+    先頭の名前が `_ALLOWED_IMPORTS` に無いもの、tools 配下で `_ALLOWED_TOOLS_MODULES` と完全一致しないもの、
+    相対 import を許可外とする。
+    """
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level > 0 or node.module is None:
+                found.add("." * node.level + (node.module or ""))
+                continue
+            names = [node.module]
+        else:
+            continue
+        for name in names:
+            top = name.split(".")[0]
+            if top not in _ALLOWED_IMPORTS or (top == "tools" and name not in _ALLOWED_TOOLS_MODULES):
+                found.add(name)
+    return found
+
+
+def test_import_check_rejects_other_tools_modules_and_relative_imports() -> None:
+    source = "\n".join(
+        [
+            "import re",
+            "from collections.abc import Sequence",
+            "from tools.review_triage.models import Proposal",
+            "import tools.review_triage.questions",
+            "import socket",
+            "from tools.review_triage import client",
+            "import tools.devenv.cli",
+            "from . import client",
+            "from ..review_triage.models import Proposal",
+        ]
+    )
+    assert _disallowed_imports(ast.parse(source)) == {
+        "socket",
+        "tools.review_triage",
+        "tools.devenv.cli",
+        ".",
+        "..review_triage.models",
+    }
 
 
 @pytest.mark.parametrize("module", ["policy.py", "report.py"])
 def test_policy_and_report_do_no_io(module: str) -> None:
     tree = ast.parse((Path(__file__).parents[1] / module).read_text(encoding="utf-8"))
-    imported: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imported.update(alias.name.split(".")[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module is not None:
-            imported.add(node.module.split(".")[0])
-    assert imported <= _ALLOWED_IMPORTS
+    assert _disallowed_imports(tree) == set()
     called = {
         node.func.id for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
     }

@@ -22,14 +22,24 @@ ADVISORY_NOTICE = (
 )
 HUMAN_REVIEW_NOTICE = "`human_review` の指摘は、既存の review-fix-planning 手順で人間またはエージェントが判断する。"
 _PROPOSAL_ORDER = (Proposal.FIX_NOW, Proposal.SEPARATE_ISSUE, Proposal.REJECT, Proposal.HUMAN_REVIEW)
-_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+# C0・DEL・C1 の制御文字と U+2028 / U+2029。str.splitlines() が行の区切りとして扱う文字をすべて含む
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _CONTROL_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
 _BACKTICK_RUN = re.compile(r"`+")
+_PIPE_AFTER_BACKSLASHES = re.compile(r"(\\*)\|")
+
+
+def _escape_control(char: str) -> str:
+    """制御文字を ``\\n`` / ``\\r`` / ``\\t``、ほかの ASCII 範囲は ``\\xNN``、非 ASCII は ``\\uXXXX`` の表記にする。"""
+    if char in _CONTROL_ESCAPES:
+        return _CONTROL_ESCAPES[char]
+    code = ord(char)
+    return f"\\x{code:02x}" if code < 0x80 else f"\\u{code:04x}"
 
 
 def _code(value: object) -> str:
     """値を 1 行の inline code にする。制御文字は ``\\n`` 形式にし、中のバッククォートより長いフェンスで囲む。"""
-    text = _CONTROL.sub(lambda match: _CONTROL_ESCAPES.get(match.group(), f"\\x{ord(match.group()):02x}"), str(value))
+    text = _CONTROL.sub(lambda match: _escape_control(match.group()), str(value))
     if not text:
         return "（空）"
     fence = "`" * (max((len(run) for run in _BACKTICK_RUN.findall(text)), default=0) + 1)
@@ -39,8 +49,12 @@ def _code(value: object) -> str:
 
 
 def _cell(text: str) -> str:
-    """表のセルでは `|` を `\\|` にして列の区切りと区別する。"""
-    return text.replace("|", "\\|")
+    """表のセルでは `|` を `\\|` にして列の区切りと区別する。
+
+    GFM の表は `\\` と ASCII 記号の 2 文字を 1 単位として読むため、`|` の直前のバックスラッシュ列を 2 倍にしてから
+    `\\|` を置く。これで `|` の直前のバックスラッシュが常に奇数個になり、`|` はセルの区切りとして読まれない。
+    """
+    return _PIPE_AFTER_BACKSLASHES.sub(lambda match: match.group(1) * 2 + "\\|", text)
 
 
 def _answer_text(answer: Answer) -> str:

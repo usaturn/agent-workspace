@@ -1,4 +1,5 @@
 import json
+import string
 from pathlib import Path
 
 import pytest
@@ -100,6 +101,28 @@ def _sections(markdown: str) -> dict[str, str]:
     return sections
 
 
+def _table_cells(row: str) -> list[str]:
+    """GFM の表の行を、両端の `|` の内側にあるセルに分ける。
+
+    cmark-gfm の表と同じく `\\` と ASCII 記号の 2 文字（escaped_char）を 1 単位として読み、それ以外の `|` で区切る。
+    """
+    pieces = [""]
+    index = 0
+    while index < len(row):
+        pair = row[index : index + 2]
+        if len(pair) == 2 and pair[0] == "\\" and pair[1] in string.punctuation:
+            pieces[-1] += pair
+            index += 2
+        elif row[index] == "|":
+            pieces.append("")
+            index += 1
+        else:
+            pieces[-1] += row[index]
+            index += 1
+    assert pieces[0] == "" and pieces[-1].strip() == ""
+    return [piece.strip() for piece in pieces[1:-1]]
+
+
 def test_report_opens_with_the_advisory_notice() -> None:
     markdown = render_report(_rich_report())
     assert markdown.startswith(f"# Jev トリアージ助言ドラフト\n\n> {ADVISORY_NOTICE}\n")
@@ -162,11 +185,14 @@ def test_json_and_markdown_carry_the_same_meaning() -> None:
     for proposal in Proposal:
         count = sum(1 for decision in data["decisions"] if decision["proposal"] == proposal.value)
         assert f"| `{proposal.value}` | {count} |" in markdown.splitlines()
-    for decision in data["decisions"]:
+    for row, decision in zip(table_rows, data["decisions"], strict=True):
         body = sections[decision["finding_id"]]
         assert f"- 提案: `{decision['proposal']}`（助言）" in body
         summary = decision["severity_summary"]
-        assert f"最高 `{summary['highest']}` / 最低 `{summary['lowest']}`" in body
+        highest, lowest = summary["highest"], summary["lowest"]
+        agreement = "一致" if summary["agreement"] else "不一致"
+        assert f" | `{highest}` / `{lowest}` / {agreement} | " in row
+        assert f"- severity: 最高 `{highest}` / 最低 `{lowest}` / {agreement}" in body.splitlines()
         for finding_id, severity in summary["by_model"].items():
             assert f"  - `{finding_id}`: `{severity}`" in body
         for value in decision["duplicate_candidates"] + decision["escalation_reasons"] + decision["evidence_refs"]:
@@ -186,17 +212,24 @@ def test_answers_show_the_raw_numbers() -> None:
     ("raw", "rendered"),
     [
         ("a|b/active/L-1", "`a\\|b/active/L-1`"),
+        # `|` の直前のバックスラッシュ列（1 個）を 2 倍にしてから `|` を `\|` にする（バックスラッシュ 3 個 + `|`）
+        ("a\\|b/active/L-1", "`a\\\\\\|b/active/L-1`"),
         ("a`b/active/L-1", "``a`b/active/L-1``"),
         ("`ab/active/L-1", "`` `ab/active/L-1 ``"),
         ("a\nb/active/L-1", "`a\\nb/active/L-1`"),
+        ("a\rb/active/L-1", "`a\\rb/active/L-1`"),
+        ("a\x01b/active/L-1", "`a\\x01b/active/L-1`"),
+        ("a\x85b/active/L-1", "`a\\u0085b/active/L-1`"),
+        ("a\u2028b/active/L-1", "`a\\u2028b/active/L-1`"),
+        (" a ", "`  a  `"),
     ],
 )
 def test_values_cannot_break_the_table(raw: str, rendered: str) -> None:
     markdown = render_report(_report(_decision(raw, Proposal.FIX_NOW)))
     row = next(line for line in markdown.splitlines() if line.startswith("| 1 | "))
-    assert row.split(" | ")[1] == rendered
-    unescaped_pipes = row.replace("\\|", "").count("|")
-    assert unescaped_pipes == 7
+    cells = _table_cells(row)
+    assert len(cells) == 6
+    assert cells[1] == rendered
 
 
 def test_unknown_answer_fields_stay_in_json_and_do_not_break_markdown() -> None:
@@ -215,5 +248,11 @@ def test_render_is_deterministic() -> None:
 
 
 def test_golden_report_markdown() -> None:
+    """golden_report.md の再生成手順と更新の判断基準。
+
+    golden_report.json（test_policy.py の `_mixed_case()` を `triage` にかけた report）を読み、
+    `render_report` にかけた文字列で置き換える。
+    理由コード・提案・候補・件数が変わる差分は fixture を置き換えず規則の変更として扱い、表記だけの差分なら置き換える。
+    """
     report = TriageReport.model_validate_json((FIXTURES / "golden_report.json").read_text(encoding="utf-8"))
     assert render_report(report) == (FIXTURES / "golden_report.md").read_text(encoding="utf-8")
