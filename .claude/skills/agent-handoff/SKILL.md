@@ -10,7 +10,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(git *), Ba
 
 引き継ぎ先のエージェントは**コールドスタート**である。持っているのはリポジトリと、こちらが書き残したものだけで、それ以外は何も無い。このスキルは受け渡しの両端を扱う。作業を止める側の **handoff を書く**手順と、続きを引き取る側の **handoff を読む**手順である。
 
-アーティファクトは `tmp/docs_draft/claude_handoffs/` に置く Markdown と JSON の対で、スキーマは `.agents/skills/agent-handoff/references/handoff-schema.md` にある（両ランタイムで同じ 1 本を正本として共有する）。書く前・解釈する前に必ず読む。
+アーティファクトは `tmp/docs_draft/claude_handoffs/` に置く Markdown と JSON の対で、スキーマは `.agents/skills/agent-handoff/references/handoff-schema.md` にある（両ランタイムがこの 1 ファイルを共有し、複製を持たない）。書く前・解釈する前に必ず読む。
 
 **引き継ぎが失敗する原因は、要約の不足ではないことがほとんどである。** 差分ならコールドなエージェントでも読み直せる。読み直せないのは「何を決めて、何を棄却したか」である。高くつく失敗は次の 4 つに集中する。決着済みの判断を蒸し返す、意図的に除外した指摘に手を出す、独自の検証を発明して実環境に対して走らせる、二本目の PR を開く。`decisions` / `out_of_scope` / `verification` / `landing` はこの 4 つのためだけに存在する。
 

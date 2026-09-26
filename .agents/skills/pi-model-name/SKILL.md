@@ -35,14 +35,14 @@ echo "$PI_DISTILL_MODEL"
 grep -o '"modelId":"[^"]*"' ~/.pi/agent/sessions/--*/ *.jsonl | tail -1
 ```
 
-正式な `MODEL_NAME` に履歴を使わない。`PI_PROVIDER` / `PI_MODEL` が空なら履歴へフォールバックせず、停止してユーザに確認する。これは `pr-review` の契約と同じである。
+正式な `MODEL_NAME` に履歴を使わない。`PI_PROVIDER` / `PI_MODEL` が空なら履歴へフォールバックせず、停止してユーザに確認する。これは `pr-review` と同じ規則である。
 
 ## Quick Reference
 
 | 変数 | 意味 | 備考 |
 | --- | --- | --- |
 | `PI_PROVIDER` | 現在の provider | bash / powershell ツールにのみ注入 |
-| `PI_MODEL` | 現在の model ID | `MODEL_NAME` の正本 |
+| `PI_MODEL` | 現在の model ID | `MODEL_NAME` に使う値 |
 | `PI_SESSION_ID` | 現セッション ID | ホストシェルの `!` では入らない |
 | `PI_SESSION_FILE` | 現セッション jsonl | ephemeral では未設定 |
 | `PI_SUBAGENT_SESSION` | 子エージェントのセッション jsonl | `PI_SESSION_FILE` が無いときだけ照合に使う |

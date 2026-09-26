@@ -1,8 +1,8 @@
 # Sphinx 環境・公開インターフェース・サンプル管理の方針
 
-`python-extension-docs` が文書群レベルで「対象プロジェクトの公開インターフェースの棚卸し」「Sphinx 機能と記法の選択」「サンプルコード管理」「RST と MyST の境界」を決めるための正本である。`workflow.md` の Phase 1（調査）から Phase 3（執筆依頼）で参照する。
+`python-extension-docs` が文書群レベルで「対象プロジェクトの公開インターフェースの棚卸し」「Sphinx 機能と記法の選択」「サンプルコード管理」「RST と MyST の境界」を決めるときの判断基準を定義する。`workflow.md` の Phase 1（調査）から Phase 3（執筆依頼）で参照する。
 
-単一ページ内での記法選択・fallback の正本は rst-writer の `references/sphinx-semantic-markup.md`、環境確認順と停止条件は同 `references/profiles/oss-python-extension.md`、RST 構造・4段階 lint は同 `references/rst-core-style-guide.md` にある。本ファイルはそれらの手順・表を複製せず、文書群として決めるべきことだけを書く。
+単一ページ内での記法選択・fallback は rst-writer の `references/sphinx-semantic-markup.md`、環境確認順と停止条件は同 `references/profiles/oss-python-extension.md`、RST 構造・4段階 lint は同 `references/rst-core-style-guide.md` に定義されている。本ファイルはそれらの手順・表を複製せず、文書群として決めるべきことだけを書く。
 
 ## 公開インターフェースの棚卸し
 
@@ -37,11 +37,11 @@ doc set が必要とする `extensions` は目的ごとに選び、全拡張を�
 - 最小対応 Sphinx は `needs_sphinx` または依存制約から確認した下限であり、未確認なら推定しない。
 - `confval` とその options（`:type:`・`:default:` 等）、RST/Python domain、`versionadded`・`versionchanged`・`deprecated` は対象環境で使えることを確認する。使えないと判明した記法は、互換な記法（見出し・フィールドリスト・literal 等）で情報を保持する方針を計画と委譲本文に記録する。委譲が Sphinx 前提条件で `blocked` となる場合も、この方針は構成提案・計画の残作業に記録する（下限引き上げ後の再委譲や、対象プロジェクトが別手段で文書化する場合の入力になる）。
 - 版番号・型・既定値を裏付けなしに書かない。版履歴は対象の実履歴（changelog・release notes・tag 等）が確認できる場合だけ書く。
-- ページ内で具体的にどの role/directive を使いどう fallback するかは writer 側の正本に従う。本ガイドが決めるのは「文書群が前提にしてよい環境条件の確認」と「使えない場合の情報保持方針」までである。
+- ページ内で具体的にどの role/directive を使いどう fallback するかは rst-writer の `references/sphinx-semantic-markup.md` に従う。本ガイドが決めるのは「文書群が前提にしてよい環境条件の確認」と「使えない場合の情報保持方針」までである。
 
 ## サンプルコードの管理
 
-- `literalinclude` は実在する共有サンプルを対象にする。`docs/snippets/` や対象プロジェクトの既存の例ファイル・テスト用コードなど、文書とコードで二重管理しない場所に正本を置く。
+- `literalinclude` は実在する共有サンプルを対象にする。`docs/snippets/` や対象プロジェクトの既存の例ファイル・テスト用コードなど、文書とコードで二重管理しない場所にサンプル本体を置く。
 - 委譲本文と計画には、包含元 RST から解決可能な相対パスと、必要な行・領域の参照（`:lines:`・`:start-at:` 等）を明記する。
 - 対象ファイルの不存在・パス未解決・参照領域の不確実さは不足情報として報告する。推測したパスや空のサンプルファイルを作らない。
 - サンプルの新規配置・生成は文書群計画の残作業として管理し、writer の単一ページ作業に含めない（writer が変更するのは `target_path` の1ファイルのみ）。

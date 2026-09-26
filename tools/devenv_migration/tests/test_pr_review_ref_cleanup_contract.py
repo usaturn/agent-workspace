@@ -1,4 +1,4 @@
-"""Issue #433: pr-review の pinned ref refs/pr-review/<PR> の後片付け契約。
+"""Issue #433: pr-review の pinned ref refs/pr-review/<PR> の後片付けの仕様。
 
 pr-review は PR head をローカル専用 ref `refs/pr-review/<PR番号>` に pin するが、
 正常終了時の cleanup がこの ref を削除せず、repo-cleanup-after-merge の対象からも

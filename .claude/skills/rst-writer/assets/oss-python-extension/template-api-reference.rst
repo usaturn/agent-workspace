@@ -10,7 +10,7 @@
    :py:func: 等の domain role、明示ラベルを持つページ・節は :ref:、どちらもなければ literal にする。
    用語・CLI option・環境変数など他の対象は sphinx-semantic-markup.md の
    対象別の選択表にある role を1種類だけ選ぶ。
-   記述の前に実ソース（公開 API 一覧・signature・docstring）・conf.py・依存制約・既存文書の正本定義を確認し、
+   記述の前に実ソース（公開 API 一覧・signature・docstring）・conf.py・依存制約・既存文書にある対象の定義を確認し、
    有効な拡張を記録する。
    版情報の有無は project の版情報源（changelog・リリースノート・HISTORY・タグ等）と
    既存文書の version directive を確認してから判断する。
@@ -24,12 +24,12 @@
    対象は function に限らない。
    対象 object に合う py directive / auto directive（py:class・autoclass 等）を選ぶ。
    定義ブロックは対象ごとに次のいずれか1つだけを選び、同じ object を二重定義しない。
-   - 既に正本定義がある: define-reference の範囲に正本への参照と必要な補足だけを書き、
+   - 既存文書に対象の定義がある: define-reference の範囲に既存の定義への参照と必要な補足だけを書き、
      定義ブロックを新設しない。
-     正本が semantic 定義なら :py:func: 等の domain role、明示ラベルの定義なら :ref: で参照する。
+     既存の定義が semantic 定義なら :py:func: 等の domain role、明示ラベルの定義なら :ref: で参照する。
    - autodoc が有効で対象を import でき、生成される signature の注釈と docstring の情報フィールドの参照がすべて解決する:
      autofunction 等を使い、短い人手の説明を添える。
-   - autodoc が無効、または生成される signature の注釈か docstring の情報フィールドに解決できない参照がある（正本もない）:
+   - autodoc が無効、または生成される signature の注釈か docstring の情報フィールドに解決できない参照がある（既存の定義もない）:
      手書きの py directive で定義する。
      autodoc を新たに有効化しない。
    - Python domain の記法が使えない: 明示ラベル + 小見出し + literal signature + フィールド/表で同じ仕様を記す。
@@ -62,7 +62,7 @@ API
 
 .. optional-start: define-reference
 
-<REFERENCE_AND_NOTE: :py:func:`<QUALIFIED_PUBLIC_API>` 等の domain role または :ref:`<TITLE> <<LABEL>>` で正本を参照し、
+<REFERENCE_AND_NOTE: :py:func:`<QUALIFIED_PUBLIC_API>` 等の domain role または :ref:`<TITLE> <<LABEL>>` で既存の定義を参照し、
 必要な補足だけを確認した範囲で書く。
 定義ブロックは新設しない>
 

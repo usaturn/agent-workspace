@@ -17,7 +17,7 @@ Sphinx 拡張機能など OSS Python project のドキュメントで、意味�
 
 | 対象 | 定義時の記法 | 参照時の記法 | 意味的記法を使える条件 | 成立しない場合の代替 |
 |---|---|---|---|---|
-| Python object（module / class / function / method / attribute / exception / data） | `.. py:module::` / `.. py:class::` / `.. py:function::` / `.. py:method::` / `.. py:attribute::` / `.. py:exception::` / `.. py:data::`（`py:currentmodule` で修飾可） | `:py:mod:` `:py:class:` `:py:func:` `:py:meth:` `:py:attr:` `:py:exc:` `:py:data:`、または `:py:obj:` | 対象 object が実在し、公開 API として定義・参照対象登録されていること（autodoc が有効で取り込める、または手書き py directive が正本として登録済み）。外部 package は intersphinx inventory に存在すること | 実在するが参照対象登録がないなら ``` ``literal`` ```。外部 object で inventory が引けないなら公式 URL への外部リンク。存在しない object には role を張らず、要求された対象の不存在を報告する |
+| Python object（module / class / function / method / attribute / exception / data） | `.. py:module::` / `.. py:class::` / `.. py:function::` / `.. py:method::` / `.. py:attribute::` / `.. py:exception::` / `.. py:data::`（`py:currentmodule` で修飾可） | `:py:mod:` `:py:class:` `:py:func:` `:py:meth:` `:py:attr:` `:py:exc:` `:py:data:`、または `:py:obj:` | 対象 object が実在し、公開 API として定義・参照対象登録されていること（autodoc が有効で取り込める、または手書き py directive で定義・登録済み）。外部 package は intersphinx inventory に存在すること | 実在するが参照対象登録がないなら ``` ``literal`` ```。外部 object で inventory が引けないなら公式 URL への外部リンク。存在しない object には role を張らず、要求された対象の不存在を報告する |
 | 設定値（`conf.py` の設定項目） | `.. confval::`（`:type:` / `:default:` などの options） | `:confval:` | `confval` が project で有効（標準または独自登録）。独自 `add_object_type` 登録の場合はその object type の仕様に従う（下記「同名の独自登録」） | 定義記法が使えない場合は見出しレベルを下げた見出し + `.. _label:`、型・default・説明をフィールドまたは表で記述し、参照は `:ref:`。独自 object type 登録はその登録名とフィールド仕様に従う |
 | reStructuredText directive | `.. rst:directive::` | `:rst:dir:` | RST domain が有効（組み込み）。記述する directive が実在すること | ``` ``.. directive::`` ``` の literal と必要に応じ `:ref:` |
 | directive option | `.. rst:directive:option::` | `:rst:dir:` からの参照 | RST domain が有効。option がその directive で実在すること | directive 名と option 名を literal で併記 |
@@ -39,9 +39,9 @@ Sphinx 拡張機能など OSS Python project のドキュメントで、意味�
 
 ### Python object
 
-- `:py:*` role は、参照先 object が実際に Python domain に登録されているときだけ使う。autodoc（`sphinx.ext.autodoc`）が有効で対象が取り込まれているか、手書きの `py` directive が正本として存在するかを確認する。
+- `:py:*` role は、参照先 object が実際に Python domain に登録されているときだけ使う。autodoc（`sphinx.ext.autodoc`）が有効で対象が取り込まれているか、手書きの `py` directive による定義が存在するかを確認する。
 - 対象 object が存在するが参照対象登録がない（autodoc 未設定・未記載）場合、role を張って `-n` で未解決にするより ``` ``literal`` ``` を選ぶ。未解決参照を残したまま完了しない。
-- 同じ object の手書き定義と autodoc が重複すると「duplicate object description」警告になる。既存の正本（autodoc または既存 `py` directive）を残し、新規ページでは `:py:` role で参照する形にする。正本の移動・`:no-index:` の追加は、すでに重複が存在し解消が必要な場合に限り検討し、不用意に使わない。
+- 同じ object の手書き定義と autodoc が重複すると「duplicate object description」警告になる。既存の定義（autodoc または既存 `py` directive）を残し、新規ページでは `:py:` role で参照する形にする。定義の移動・`:no-index:` の追加は、すでに重複が存在し解消が必要な場合に限り検討し、不用意に使わない。
 - `demo_ext.setup` など extension の entry point を書く場合、対象関数が実在することを source で確認する。存在しない公開 API を捏造しない。
 
 ### 設定値
@@ -74,9 +74,9 @@ Sphinx 拡張機能など OSS Python project のドキュメントで、意味�
 ### 版履歴 directive
 
 - `versionadded` / `versionchanged` / `deprecated` は、記載する版番号・変更内容が対象の実履歴として確認済みの場合だけ使う。版番号を推測で書かない。
-- 版番号の確認先は project の版情報源（changelog、release notes、HISTORY、git tag）と、正本定義・既存文書の version directive とする。いずれにも無い場合だけ「確認できない」と判断し、見つけた版情報源を報告に記録する。引数・option など object 内の追加・変更も版履歴の対象である。
+- 版番号の確認先は project の版情報源（changelog、release notes、HISTORY、git tag）と、対象 object を定義している箇所・既存文書の version directive とする。いずれにも無い場合だけ「確認できない」と判断し、見つけた版情報源を報告に記録する。引数・option など object 内の追加・変更も版履歴の対象である。
 - `versionchanged` / `deprecated` の本文は確認できた事実だけを書く。具体的な新旧値・代替 API が確認できないなら、その文だけを書く（例: 「default が変更された」「deprecated」）か、不明を報告する。裏付けのない詳細を補わない。
-- これらは対象 object を定義する directive（`py:function` など）の body 内に置き、その object に紐付ける。独立した記法としてだけでなく、正本となる定義に付随させる。
+- これらは対象 object を定義する directive（`py:function` など）の body 内に置き、その object に紐付ける。独立した記法としてだけでなく、その object の定義に付随させる。
 
 ## 代替記法の選び方
 

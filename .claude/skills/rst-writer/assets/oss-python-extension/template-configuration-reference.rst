@@ -11,15 +11,15 @@
    用語・CLI option・環境変数など他の対象は sphinx-semantic-markup.md の
    対象別の選択表にある role を1種類だけ選ぶ。
    記述の前に conf.py・依存制約・実ソース（add_config_value / setup() / 登録コード）・呼び出し側の確かな入力・
-   既存文書の正本定義を確認する。
+   既存文書にある対象の定義を確認する。
    型・default・版番号は確認した値だけを書く。
    confval の :type: / :default: と fallback の :型: / :デフォルト: の値はインライン記法として解釈される。
    値に * など記法の文字を含む場合は値全体を literal（``…``）にし、引用符で囲むだけで済ませない。
    設定値が複数ある場合は「設定値」節の対象単位（ラベル + 定義ブロック）を複製し、ラベルを一意にする。
    定義ブロックは対象ごとに次のいずれか1つだけを選び、同じ object を二重定義しない。
-   - 既に正本定義がある: define-reference の範囲に正本への参照と必要な補足だけを書き、
+   - 既存文書に対象の定義がある: define-reference の範囲に既存の定義への参照と必要な補足だけを書き、
      定義ブロックを新設しない。
-     正本が semantic 定義なら :confval:、明示ラベルの定義なら :ref: で参照する。
+     既存の定義が semantic 定義なら :confval:、明示ラベルの定義なら :ref: で参照する。
    - semantic（confval）: 標準 confval では :type: / :default: options を使う。
      project が同名 object type を独自登録している場合は、その登録の option_spec を確認する。
      options を持たない登録では :type: / :default: を付けず、登録名の directive の本文をフィールド形式で書く。
@@ -52,7 +52,7 @@
 
 .. optional-start: define-reference
 
-<REFERENCE_AND_NOTE: :confval:`<CONFIG_NAME>` または :ref:`<TITLE> <<LABEL>>` で正本を参照し、
+<REFERENCE_AND_NOTE: :confval:`<CONFIG_NAME>` または :ref:`<TITLE> <<LABEL>>` で既存の定義を参照し、
 必要な補足だけを確認した範囲で書く。
 定義ブロックは新設しない>
 

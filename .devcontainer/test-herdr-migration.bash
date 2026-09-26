@@ -503,7 +503,7 @@ test_installer_wiring() {
 
 # ccda / ccdd / ccddg / ccdu の env -u 共有リストが、親シェルで export された
 # 主要な認証材料・プロバイダ切替・モデルピン留系の値を子 claude へ漏らさない
-# ことを検査する。対象範囲の正本は下の expected_unsets。
+# ことを検査する。対象範囲の基準は下の expected_unsets とする。
 # 共有配列ブロックから抽出した unset_vars は下の expected_unsets と集合比較する。
 # 配列への追加・削除のどちらでも expected_unsets の更新が必要になる（下限検査では
 # リストからの削除を検出できない）。配列外の env -u は比較対象にしない。

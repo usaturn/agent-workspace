@@ -299,7 +299,7 @@ assert sorted(data["superagents"]["modelTiers"]) == ["balanced", "cheap", "max"]
 }
 
 # ランチャーは install 後 ~/.local/bin に置かれるが、テストはリポジトリ内の
-# 正本を直接叩く。ヘルパの探索がリポジトリ相対で解決できることも同時に見る。
+# 元ファイルを直接叩く。ヘルパの探索がリポジトリ相対で解決できることも同時に見る。
 run_launcher() {
     local home="$1" launcher="$2"; shift 2
     env HOME="$home" \

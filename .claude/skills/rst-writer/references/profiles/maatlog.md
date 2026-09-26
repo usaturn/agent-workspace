@@ -85,7 +85,7 @@ Gantt、Pie、Mindmap、Timeline、Sankey 等を追加しない。
 
 ## 専門用語と用語集
 
-用語集の正本は、入力仕様で確認した **`APP_ROOT/docs/glossary.rst`** である。
+用語集は、入力仕様で確認した **`APP_ROOT/docs/glossary.rst`** を使う。
 新規 draft の既定先 `ENV_ROOT/docs_draft/` と混同しない。親 `docs/glossary.rst` は読まず、新設・編集しない。
 
 ドメイン固有の略語、プロダクト・アーキテクチャ固有の語、説明なしでは通じない IT 専門用語を扱う。

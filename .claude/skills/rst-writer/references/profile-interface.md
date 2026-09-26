@@ -1,7 +1,7 @@
 # 執筆入力と profile の仕様
 
 単一 RST の作成・編集を依頼するための情報である。Python API や CLI を追加するものではない。
-文書種別とリソースの対応は [document-types.md](document-types.md) を正本とする。
+文書種別とリソースの対応の定義元は [document-types.md](document-types.md) である。
 
 ## 6つの入力
 
@@ -37,7 +37,7 @@
 4. **root と変更対象**: 次節に従って所属 repository と絶対パスを確定し、編集対象・用語集・検査対象を区別する。
 5. **必要なリソース**: 共通 guide、選択 profile、対応 template、対象 project と用語集の実在を確認する。
    不足したリソースを別 profile のリソースで代用しない。
-   OSS profile では、対象 project の `needs_sphinx`・依存の Sphinx 制約のいずれかが 9.1 未満を許す場合、または実行中の Sphinx が 9.1 未満の場合も対象外として停止する（判定は OSS profile を正本とする）。
+   OSS profile では、対象 project の `needs_sphinx`・依存の Sphinx 制約のいずれかが 9.1 未満を許す場合、または実行中の Sphinx が 9.1 未満の場合も対象外として停止する（判定条件は OSS profile に定義する）。
 
 途中で不足・未知値・不整合・未接続・リソースの欠落が分かった場合は、ファイル作成、用語集更新、lint（`--fix` や `.bak` 作成を含む）へ進まない。
 受け取った値、具体的な不足または不整合、次に必要な入力・修復を報告する。

@@ -1,7 +1,7 @@
 # ページ種別: 目的・採用条件・導線
 
 rst-writer `document-types.md` の OSS 14種それぞれについて、目的（そのページで読者ができるようになること）・採用/統合/省略の条件・index/toctree 上の導線を定める。
-文書群の規模別選択は [structure.md](structure.md)、ページ記録フォーマットと委譲の流れは [workflow.md](workflow.md) が正本。RST の書き方・semantic markup・template の選択は rst-writer が所有し、本ファイルは複製しない。
+文書群の規模判定と規模別の標準ページ集合の定義元は [structure.md](structure.md)、ページ記録フォーマットと委譲の流れの定義元は [workflow.md](workflow.md) である。規模別の既定を含む各種別の採用条件の定義元は本ファイルであり、structure.md の採用条件はその要約である。RST の書き方・semantic markup・template の選択は rst-writer が所有し、本ファイルは複製しない。
 
 ## 種別ごとの目的と条件
 

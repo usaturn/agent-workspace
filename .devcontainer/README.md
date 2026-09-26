@@ -4,7 +4,7 @@
 実ファイルとして管理する。環境構築に旧 `devenv` サブモジュールや
 `setup.sh` は使用しない。
 
-公開用リポジトリは `public/` サブモジュールに置く。`public/` はアプリの正本の
+公開用リポジトリは `public/` サブモジュールに置く。`public/` はアプリ本体の
 チェックアウトであり、`install_beforehand.bash` はこの checkout の locked な
 依存を使って Playwright を導入する。`public/` を通常の開発作業ツリーにはしない。
 
