@@ -531,6 +531,14 @@ def test_request_cannot_hold_text_that_is_not_utf8() -> None:
     assert transport.requests == []
 
 
+def test_missing_key_is_reported_before_the_utf8_check() -> None:
+    # Spec §5.3 の検査順 1（no_key）を、孤立サロゲート検出より前に保つ（review 指摘 F1）。
+    request = _request(state={"finding": "\ud800"}, state_sha256="0" * 64)
+    transport = FakeTransport()
+    _refused(_client(transport, api_key=None).evaluate(request), ErrorKind.NO_KEY)
+    assert transport.requests == []
+
+
 # --- client: 送信内容 ----------------------------------------------------------------
 
 

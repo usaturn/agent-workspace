@@ -280,21 +280,25 @@ class SystemOneClient:
 
     def evaluate(self, request: SystemOneRequest) -> ClientOutcome:
         """request を 1 回だけ送る。送信前の検査に当たれば通信せずに失敗の outcome を返す。"""
+        not_utf8 = False
         try:
             body = _encode_body(request)
         except UnicodeEncodeError:
-            # pydantic は孤立サロゲートを含む str を受け付けるため、ここで弾く（Plan の contingency）
-            surrogate_body = json.dumps(request.to_api_payload(), ensure_ascii=False, separators=(",", ":")).encode(
+            # pydantic は孤立サロゲートを含む str を受け付けるため、ここで弾く（Plan の contingency）。
+            # Spec §5.3 は検査 1（no_key）を最優先にするため、ここでは request_sha256 の計算だけ行い、
+            # invalid_request の返却はキー検査の後（_refusal の前）まで遅らせる。
+            body = json.dumps(request.to_api_payload(), ensure_ascii=False, separators=(",", ":")).encode(
                 "utf-8", errors="surrogatepass"
             )
-            request_sha256 = hashlib.sha256(surrogate_body).hexdigest()
-            return _failure(request, request_sha256, ErrorKind.INVALID_REQUEST, "request text is not valid UTF-8")
+            not_utf8 = True
         request_sha256 = hashlib.sha256(body).hexdigest()
         key = self._api_key
         if key is None or not key.strip():
             return _failure(request, request_sha256, ErrorKind.NO_KEY, "no API key configured")
         if len(key) > _MAX_KEY_CHARS or not _KEY_PATTERN.fullmatch(key):
             return _failure(request, request_sha256, ErrorKind.NO_KEY, "API key is not a valid HTTP header value")
+        if not_utf8:
+            return _failure(request, request_sha256, ErrorKind.INVALID_REQUEST, "request text is not valid UTF-8")
         refusal = self._refusal(request, len(body))
         if refusal is not None:
             return _failure(request, request_sha256, refusal[0], refusal[1])
