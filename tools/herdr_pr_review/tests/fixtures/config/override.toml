@@ -1,0 +1,4 @@
+reviewers = ["ccd", { command = "dev" }, { command = "cur", instruction = "/custom-{skill} {args}" }]
+planner = { command = "ccd", instruction = "/{skill} {args}" }
+detect_timeout_seconds = 30
+review_timeout_seconds = 5400
