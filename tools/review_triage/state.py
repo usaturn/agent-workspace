@@ -1,0 +1,139 @@
+"""送信対象 state の組み立て（#383 input）。
+
+1 指摘または重複候補 1 組ごとに ``PreparedState`` を 1 件作る純粋関数。
+ファイル・ネットワーク・環境変数を読まず、committed 内容は呼び出し側が渡す。
+``allowed_source_hashes`` の要素は ``PreparedState.content_sha256`` である。
+"""
+
+import hashlib
+import re
+from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
+from typing import Literal, NamedTuple
+
+from tools.review_triage.models import (
+    FindingStatus,
+    PreparedState,
+    ReviewBatch,
+    ReviewFinding,
+    StateSource,
+    state_digest,
+)
+
+_CONTEXT_KEY = re.compile(
+    r"(?P<kind>blob|diff):(?P<path>[^#]+)(?:#L(?P<start>[1-9][0-9]*)(?:-L(?P<end>[1-9][0-9]*))?)?"
+)
+
+
+class _ContextEntry(NamedTuple):
+    key: str
+    kind: Literal["blob", "diff"]
+    path: str
+    line_start: int | None
+    line_end: int | None
+    value: str
+
+
+def prepare_state(
+    batch: ReviewBatch,
+    *,
+    finding_ids: Sequence[str],
+    committed_context: Mapping[str, str],
+    allowed_source_hashes: AbstractSet[str],
+) -> PreparedState:
+    """active な 1 指摘（finding）または 2 指摘（pair）の送信候補を作る。"""
+    findings = _active_findings(batch, finding_ids)
+    entries = _parse_context(committed_context)
+    purpose: Literal["finding", "pair"]
+    if len(findings) == 1:
+        purpose, ordered = "finding", findings
+        sections, sources = _finding_sections(batch, findings[0], entries)
+    else:
+        if entries:
+            raise ValueError("pair states take no committed_context in question set v1")
+        purpose = "pair"
+        ordered = sorted(findings, key=lambda finding: finding.finding_key)
+        sections = {"finding_a": ordered[0].body, "finding_b": ordered[1].body}
+        sources = [_review_source(batch, finding) for finding in ordered]
+    content_sha256, char_count, byte_count = state_digest(sections)
+    approved = content_sha256 in allowed_source_hashes
+    reasons = [] if approved else ["not_approved"]
+    return PreparedState(
+        purpose=purpose,
+        finding_ids=tuple(finding.finding_id for finding in ordered),
+        sections=sections,
+        sources=tuple(sources),
+        content_sha256=content_sha256,
+        char_count=char_count,
+        byte_count=byte_count,
+        allowed=not reasons,
+        allowed_by=(content_sha256,) if approved else (),
+        blocked_reasons=tuple(reasons),
+    )
+
+
+def _active_findings(batch: ReviewBatch, finding_ids: Sequence[str]) -> list[ReviewFinding]:
+    ids = list(finding_ids)
+    if len(ids) not in (1, 2) or len(set(ids)) != len(ids):
+        raise ValueError(f"finding_ids must be one id or two distinct ids: {ids!r}")
+    findings = [batch.finding(finding_id) for finding_id in ids]
+    for finding in findings:
+        if finding.status is not FindingStatus.ACTIVE:
+            raise ValueError(f"{finding.finding_id} is {finding.status.value}; only active findings can be sent")
+    return findings
+
+
+def _parse_context(committed_context: Mapping[str, str]) -> list[_ContextEntry]:
+    entries: list[_ContextEntry] = []
+    for key, value in committed_context.items():
+        match = _CONTEXT_KEY.fullmatch(key)
+        if match is None:
+            raise ValueError(f"committed_context key must be blob:<path>[#L<a>[-L<b>]] or diff:<path>: {key!r}")
+        kind: Literal["blob", "diff"] = "blob" if match.group("kind") == "blob" else "diff"
+        start = int(match.group("start")) if match.group("start") else None
+        end = int(match.group("end")) if match.group("end") else start
+        if kind == "diff" and start is not None:
+            raise ValueError(f"committed_context diff keys take no line range: {key!r}")
+        if start is not None and (end is None or end < start):
+            raise ValueError(f"committed_context key has an invalid line range: {key!r}")
+        entries.append(_ContextEntry(key, kind, match.group("path"), start, end, value))
+    return sorted(
+        entries, key=lambda entry: (entry.kind, entry.path, entry.line_start or 0, entry.line_end or 0, entry.key)
+    )
+
+
+def _finding_sections(
+    batch: ReviewBatch, finding: ReviewFinding, entries: Sequence[_ContextEntry]
+) -> tuple[dict[str, str], list[StateSource]]:
+    sections = {"finding": finding.body}
+    sources = [_review_source(batch, finding)]
+    for section, kind in (("evidence", "blob"), ("diff", "diff")):
+        selected = [entry for entry in entries if entry.kind == kind]
+        if selected:
+            sections[section] = "\n".join(f"--- {entry.key}\n{entry.value}" for entry in selected)
+            sources.extend(_context_source(entry) for entry in selected)
+    return sections, sources
+
+
+def _review_source(batch: ReviewBatch, finding: ReviewFinding) -> StateSource:
+    data = finding.body.encode("utf-8")
+    return StateSource(
+        kind="review",
+        path=f"{batch.review_dir}/{finding.source_file}",
+        sha256=hashlib.sha256(data).hexdigest(),
+        line_start=finding.line_start,
+        line_end=finding.line_end,
+        byte_count=len(data),
+    )
+
+
+def _context_source(entry: _ContextEntry) -> StateSource:
+    data = entry.value.encode("utf-8")
+    return StateSource(
+        kind=entry.kind,
+        path=entry.path,
+        sha256=hashlib.sha256(data).hexdigest(),
+        line_start=entry.line_start,
+        line_end=entry.line_end,
+        byte_count=len(data),
+    )
