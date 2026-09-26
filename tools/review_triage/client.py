@@ -213,6 +213,31 @@ def _parse_response(response: HttpResponse) -> SystemOneResponse | str:
         return "response does not match the SystemOneResponse schema"
 
 
+_STATUS_MESSAGES: dict[ErrorKind, str] = {
+    ErrorKind.REDIRECT: "HTTP {status} redirect not followed",
+    ErrorKind.AUTH: "HTTP {status}: authentication rejected",
+    ErrorKind.INVALID_REQUEST: "HTTP {status}: request failed validation",
+    ErrorKind.RATE_LIMIT: "HTTP {status}: rate limited",
+    ErrorKind.SERVICE: "HTTP {status}: service unavailable",
+    ErrorKind.UNEXPECTED_STATUS: "HTTP {status}: unexpected status",
+}
+
+
+def _status_kind(status: int) -> ErrorKind:
+    """200 以外の status の失敗種別（interfaces.rst の ErrorKind 表）。"""
+    if 300 <= status <= 399:
+        return ErrorKind.REDIRECT
+    if status in (401, 403):
+        return ErrorKind.AUTH
+    if status == 422:
+        return ErrorKind.INVALID_REQUEST
+    if status == 429:
+        return ErrorKind.RATE_LIMIT
+    if 500 <= status <= 599:
+        return ErrorKind.SERVICE
+    return ErrorKind.UNEXPECTED_STATUS
+
+
 def _judge(request: SystemOneRequest, request_sha256: str, response: HttpResponse, elapsed_ms: int) -> ClientOutcome:
     """送信後の応答を outcome にする。"""
     status = response.status
@@ -222,8 +247,11 @@ def _judge(request: SystemOneRequest, request_sha256: str, response: HttpRespons
             request, request_sha256, kind, message, http_status=status, calls_made=1, elapsed_ms=elapsed_ms
         )
 
+    if response.final_url != API_ENDPOINT:  # transport が redirect を追った場合の多重防御
+        return failed(ErrorKind.REDIRECT, "transport reported a different final URL")
     if status != 200:
-        return failed(ErrorKind.UNEXPECTED_STATUS, f"HTTP {status}: unexpected status")
+        kind = _status_kind(status)
+        return failed(kind, _STATUS_MESSAGES[kind].format(status=status))
     parsed = _parse_response(response)
     if isinstance(parsed, str):
         return failed(ErrorKind.MALFORMED_RESPONSE, parsed)
@@ -315,7 +343,22 @@ class SystemOneClient:
         )
         self._calls_made += 1
         started = time.monotonic()
-        response = self._get_transport().send(http_request)
+
+        def failed(kind: ErrorKind, message: str) -> ClientOutcome:
+            return _failure(request, request_sha256, kind, message, calls_made=1, elapsed_ms=_elapsed_ms(started))
+
+        # TimeoutError と ssl.SSLError は OSError の派生なので、この順で捕まえる。
+        # ほかの例外は transport のバグとして伝える
+        try:
+            response = self._get_transport().send(http_request)
+        except TransportError as exc:
+            return failed(exc.kind, exc.safe_message)
+        except TimeoutError:
+            return failed(ErrorKind.TIMEOUT, f"no response within {self._timeout_s:g}s")
+        except ssl.SSLError as exc:
+            return failed(ErrorKind.TLS, f"TLS failed ({type(exc).__name__})")
+        except (OSError, http.client.HTTPException) as exc:
+            return failed(ErrorKind.CONNECTION, f"connection failed ({type(exc).__name__})")
         return _judge(request, request_sha256, response, _elapsed_ms(started))
 
     def _refusal(self, request: SystemOneRequest, body_bytes: int) -> tuple[ErrorKind, str] | None:

@@ -4,7 +4,9 @@ import hashlib
 import http.client
 import http.server
 import json
+import logging
 import socket
+import ssl
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -49,6 +51,8 @@ FIXTURES = Path(__file__).parent / "fixtures" / "api"
 QUICKSTART_SOURCE = "https://docs.typesafe.ai/introduction/quickstart"
 NOUL_SOURCE = "https://docs.typesafe.ai/primitives/noul"
 SCHEMA_MISMATCH = "response does not match the SystemOneResponse schema"
+ERROR_BODY_SENTINEL = "ERROR-BODY-SENTINEL"
+EXC_SENTINEL = "EXCEPTION-SENTINEL"
 
 
 @pytest.fixture(autouse=True)
@@ -305,6 +309,17 @@ def _failed(outcome: ClientOutcome, kind: ErrorKind) -> ClientError:
     assert outcome.error is not None and outcome.error.kind is kind
     assert outcome.calls_made == 1 and outcome.elapsed_ms is not None and outcome.elapsed_ms >= 0
     return outcome.error
+
+
+def _error_body() -> bytes:
+    """サーバがキーや state を反射したと仮定したエラー本文。"""
+    return _json({"error": {"message": f"{ERROR_BODY_SENTINEL} rejected key {KEY} for {STATE_TEXT}"}})
+
+
+def _assert_no_secrets(*texts: str) -> None:
+    for text in texts:
+        for secret in (KEY, STATE_TEXT, ERROR_BODY_SENTINEL, EXC_SENTINEL):
+            assert secret not in text
 
 
 # --- transport ------------------------------------------------------------------
@@ -727,3 +742,148 @@ def test_response_body_limit_is_inclusive() -> None:
     outcome = _client(FakeTransport(_response(200, padded + b" "))).evaluate(_request())
     error = _failed(outcome, ErrorKind.MALFORMED_RESPONSE)
     assert error.message == f"response body exceeds {RESPONSE_BYTE_LIMIT} bytes"
+
+
+# --- client: 失敗の分類 ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("status", "kind", "retryable", "message"),
+    [
+        (301, ErrorKind.REDIRECT, False, "HTTP 301 redirect not followed"),
+        (302, ErrorKind.REDIRECT, False, "HTTP 302 redirect not followed"),
+        (307, ErrorKind.REDIRECT, False, "HTTP 307 redirect not followed"),
+        (308, ErrorKind.REDIRECT, False, "HTTP 308 redirect not followed"),
+        (401, ErrorKind.AUTH, False, "HTTP 401: authentication rejected"),
+        (403, ErrorKind.AUTH, False, "HTTP 403: authentication rejected"),
+        (422, ErrorKind.INVALID_REQUEST, False, "HTTP 422: request failed validation"),
+        (429, ErrorKind.RATE_LIMIT, True, "HTTP 429: rate limited"),
+        (500, ErrorKind.SERVICE, True, "HTTP 500: service unavailable"),
+        (502, ErrorKind.SERVICE, True, "HTTP 502: service unavailable"),
+        (503, ErrorKind.SERVICE, True, "HTTP 503: service unavailable"),
+        (529, ErrorKind.SERVICE, True, "HTTP 529: service unavailable"),
+        (201, ErrorKind.UNEXPECTED_STATUS, False, "HTTP 201: unexpected status"),
+        (204, ErrorKind.UNEXPECTED_STATUS, False, "HTTP 204: unexpected status"),
+        (400, ErrorKind.UNEXPECTED_STATUS, False, "HTTP 400: unexpected status"),
+        (404, ErrorKind.UNEXPECTED_STATUS, False, "HTTP 404: unexpected status"),
+        (408, ErrorKind.UNEXPECTED_STATUS, False, "HTTP 408: unexpected status"),
+        (413, ErrorKind.UNEXPECTED_STATUS, False, "HTTP 413: unexpected status"),
+    ],
+)
+def test_non_200_status_is_a_sanitized_failure(status: int, kind: ErrorKind, retryable: bool, message: str) -> None:
+    transport = FakeTransport(_response(status, _error_body(), headers={"Location": "https://evil.example/steal"}))
+    outcome = _client(transport).evaluate(_request())
+    error = _failed(outcome, kind)
+    assert (error.http_status, error.retryable, error.message) == (status, retryable, message)
+    assert len(transport.requests) == 1
+    _assert_no_secrets(outcome.model_dump_json())
+
+
+def test_success_from_another_url_is_treated_as_a_redirect() -> None:
+    transport = FakeTransport(_response(200, _ok_body(), final_url="https://evil.example/v1/systemone"))
+    error = _failed(_client(transport).evaluate(_request()), ErrorKind.REDIRECT)
+    assert (error.http_status, error.message) == (200, "transport reported a different final URL")
+
+
+@pytest.mark.parametrize(
+    ("raised", "kind", "retryable", "message"),
+    [
+        (TimeoutError(EXC_SENTINEL), ErrorKind.TIMEOUT, True, "no response within 30s"),
+        (ssl.SSLCertVerificationError(EXC_SENTINEL), ErrorKind.TLS, False, "TLS failed (SSLCertVerificationError)"),
+        (ssl.SSLError(EXC_SENTINEL), ErrorKind.TLS, False, "TLS failed (SSLError)"),
+        (
+            ConnectionRefusedError(EXC_SENTINEL),
+            ErrorKind.CONNECTION,
+            True,
+            "connection failed (ConnectionRefusedError)",
+        ),
+        (socket.gaierror(EXC_SENTINEL), ErrorKind.CONNECTION, True, "connection failed (gaierror)"),
+        (
+            http.client.RemoteDisconnected(EXC_SENTINEL),
+            ErrorKind.CONNECTION,
+            True,
+            "connection failed (RemoteDisconnected)",
+        ),
+        (
+            http.client.IncompleteRead(EXC_SENTINEL.encode()),
+            ErrorKind.CONNECTION,
+            True,
+            "connection failed (IncompleteRead)",
+        ),
+        (
+            TransportError(ErrorKind.RATE_LIMIT, "throttled before the endpoint"),
+            ErrorKind.RATE_LIMIT,
+            True,
+            "throttled before the endpoint",
+        ),
+        (
+            TransportError(ErrorKind.UNEXPECTED_STATUS, "HTTP status 999 is out of range"),
+            ErrorKind.UNEXPECTED_STATUS,
+            False,
+            "HTTP status 999 is out of range",
+        ),
+    ],
+)
+def test_transport_failures_become_sanitized_outcomes(
+    raised: BaseException, kind: ErrorKind, retryable: bool, message: str
+) -> None:
+    outcome = _client(FakeTransport(raised)).evaluate(_request())
+    error = _failed(outcome, kind)
+    assert (error.http_status, error.retryable, error.message) == (None, retryable, message)
+    _assert_no_secrets(outcome.model_dump_json())
+
+
+def test_a_transport_bug_is_not_hidden() -> None:
+    with pytest.raises(RuntimeError):
+        _client(FakeTransport(RuntimeError("bug"))).evaluate(_request())
+
+
+def test_no_secret_reaches_repr_logs_or_output(
+    caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    transport = FakeTransport(
+        _response(401, _error_body()),
+        _response(500, _error_body()),
+        TimeoutError(EXC_SENTINEL),
+        ssl.SSLError(EXC_SENTINEL),
+        _response(200, _error_body()),
+        _response(200, _ok_body()),
+    )
+    client = _client(transport)
+    outcomes = [client.evaluate(_request()) for _ in range(6)]
+    outcomes.append(_client(api_key=None).evaluate(_request()))
+    captured = capsys.readouterr()
+    assert [outcome.ok for outcome in outcomes] == [False, False, False, False, False, True, False]
+    _assert_no_secrets(
+        repr(client), caplog.text, captured.out, captured.err, *(outcome.model_dump_json() for outcome in outcomes)
+    )
+
+
+def test_redirect_never_carries_the_key_to_another_host() -> None:
+    recorder = ConnectionRecorder(FakeHttpResponse(302, [("Location", "https://evil.example/steal")], _error_body()))
+    outcome = _client(HttpsTransport(connection_factory=recorder)).evaluate(_request())
+    error = _failed(outcome, ErrorKind.REDIRECT)
+    assert error.http_status == 302
+    assert [(c.host, c.port) for c in recorder.connections] == [("api.typesafe.ai", 443)]
+    [(method, path, _, headers)] = recorder.connections[0].sent
+    assert (method, path, headers["Authorization"]) == ("POST", "/v1/systemone", f"Bearer {KEY}")
+    _assert_no_secrets(outcome.model_dump_json())
+
+
+def test_loopback_success_goes_through_http_client(make_server: Callable[..., LoopbackServer]) -> None:
+    server = make_server(200, {"X-TypeSafe-Request-Id": "req-loop"}, _ok_body())
+    outcome = _client(HttpsTransport(connection_factory=server.connection_factory)).evaluate(_request())
+    assert outcome.ok and outcome.response is not None and outcome.response.request_id == "req-loop"
+    [(method, path, authorization, body)] = server.received
+    assert (method, path, authorization) == ("POST", "/v1/systemone", f"Bearer {KEY}")
+    assert hashlib.sha256(body).hexdigest() == outcome.request_sha256
+
+
+def test_loopback_timeout_becomes_a_timeout_outcome(make_server: Callable[..., LoopbackServer]) -> None:
+    server = make_server(200, {}, _ok_body(), delay_s=0.5)
+    transport = HttpsTransport(connection_factory=server.connection_factory)
+    outcome = _client(transport, timeout_s=0.1).evaluate(_request())
+    error = _failed(outcome, ErrorKind.TIMEOUT)
+    assert error.message == "no response within 0.1s"
+    assert outcome.elapsed_ms is not None and outcome.elapsed_ms < 500
