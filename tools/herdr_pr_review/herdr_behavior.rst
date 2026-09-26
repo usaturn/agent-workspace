@@ -326,7 +326,8 @@ JSON を返すコマンドは stdout に1行の compact JSON（ ``{"id":"cli:<gr
 端末の領域 212×64 に対し、A（0,0）・B（106,0）・C（0,32）・D（106,32）がそれぞれ 106×32 で並んだ。
 ``splits`` は right 1つと down 2つで、ratio はすべて 0.5 である。
 ``layout.focused_pane_id`` は新しいタブの中で focus されたペイン（A）を指し、利用者の画面のフォーカスとは別である。
-タブとペインはすべて ``--no-focus`` で作り、probe のタブは確認の間一度も ``focused`` にならなかった。
+タブとペインはすべて ``--no-focus`` で作り、 ``tab_list.json`` では probe のタブの ``focused`` は false だった。
+ただし ``agent_wait_idle.json`` では probe のペイン A の AgentInfo の ``focused`` が true だった（ `片付けとフォーカス`_ を参照）。
 pane ID と tab ID は英大文字と数字を含む不透明な値だった（fixture では ``w1:p1`` などに置換している）。
 対応する fixture は ``tab_create.json`` ・ ``pane_split_right.json`` ・ ``pane_split_down_left.json`` ・ ``pane_split_down_right.json`` ・ ``pane_layout_2x2.json`` ・ ``pane_run.json`` ・ ``tab_list.json`` ・ ``pane_list.json`` ・ ``agent_list.json`` ・ ``notification_show.json`` ・ ``tab_close.json`` である
 
@@ -406,7 +407,9 @@ herdr のサーバーが返すエラーは stderr に1行の JSON（ ``{"error":
 ``tab close`` で probe のタブを閉じた後、 ``tab list`` にそのタブが無く、 ``agent list`` に ``probe446-`` の名前が無いことを確認した。
 フォーカスされたタブは、準備時と終了時で異なっていた。
 途中の ``agent list`` では、準備の後に作られた probe 以外のタブのペインが focused になっていた。
-probe は focus を移すコマンドを使っておらず、probe のタブはどの時点でも ``focused`` ではなかったため、フォーカスの移動は利用者または並行する作業によるものと判断した
+waits の時点の ``agent_wait_idle.json`` では probe のペイン A（ ``w1:p1`` ）の ``focused`` が true で、同じ ``revision`` 3・ ``state_change_seq`` 473 の ``agent_rename.json`` ・ ``agent_get_claude.json`` ・ ``agent_list.json`` では false だった。
+probe は focus を移すコマンドを使っていないため、フォーカスの移動は利用者または並行する作業によるものと判断した。
+AgentInfo の ``focused`` の意味は schema に説明が無く、waits の時点で利用者が probe のタブを見ていたかは確認していない
 
 .. _herdr_behavior_guidance:
 
