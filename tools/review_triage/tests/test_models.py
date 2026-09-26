@@ -12,13 +12,23 @@ from tools.review_triage.models import (
     ClientError,
     ClientOutcome,
     ErrorKind,
+    FindingStatus,
+    Marker,
     NoulAnswer,
     NoulQuestion,
+    PreparedState,
+    Repository,
+    ReviewBatch,
+    ReviewFile,
+    ReviewFinding,
     ScoreAnswer,
     ScoreQuestion,
+    Severity,
     SystemOneRequest,
     SystemOneResponse,
     Usage,
+    finding_key,
+    state_digest,
 )
 
 
@@ -212,3 +222,117 @@ def test_client_outcome_invariants() -> None:
         ClientOutcome.model_validate({**base, "ok": False, "error": error.model_dump(), "version": 2})
     with pytest.raises(ValidationError):
         ClientError(kind=ErrorKind.SERVICE, http_status=500, message="x" * 201, retryable=True)
+
+
+def _finding(finding_id: str = "claude-opus-5/active/L-1", **overrides: object) -> ReviewFinding:
+    fields: dict[str, object] = {
+        "finding_id": finding_id,
+        "finding_key": finding_key(Repository.PARENT, "#406-feature-issue-382-rst-writer-foundation", finding_id),
+        "repository": Repository.PARENT,
+        "review_dir": "#406-feature-issue-382-rst-writer-foundation",
+        "source_file": "claude-opus-5.md",
+        "model_name": "claude-opus-5",
+        "line_start": 40,
+        "line_end": 48,
+        "reviewed_head": "e0bff6690762",
+        "detected_head": "e0bff6690762",
+        "severity": Severity.LOW,
+        "status": FindingStatus.ACTIVE,
+        "code": "L-1",
+        "title": "見出し",
+        "marker": Marker.VERIFIED,
+        "body": "### L-1: 見出し【検証済み】\n- 位置: a.py:1\n",
+        "location": "a.py:1",
+        "missing": ["根拠"],
+    }
+    fields.update(overrides)
+    return ReviewFinding.model_validate(fields)
+
+
+def _batch(*findings: ReviewFinding) -> ReviewBatch:
+    return ReviewBatch(
+        repository=Repository.PARENT,
+        review_dir="#406-feature-issue-382-rst-writer-foundation",
+        reviewed_head="e0bff6690762",
+        files=(ReviewFile(source_file="claude-opus-5.md", model_name="claude-opus-5"),),
+        findings=findings,
+    )
+
+
+def _prepared(sections: dict[str, str], *, allowed: bool = True, **overrides: object) -> PreparedState:
+    digest, chars, size = state_digest(sections)
+    fields: dict[str, object] = {
+        "purpose": "finding",
+        "finding_ids": ["claude-opus-5/active/L-1"],
+        "sections": sections,
+        "content_sha256": digest,
+        "char_count": chars,
+        "byte_count": size,
+        "allowed": allowed,
+        "allowed_by": [digest] if allowed else [],
+        "blocked_reasons": [] if allowed else ["hash not allowed"],
+    }
+    fields.update(overrides)
+    return PreparedState.model_validate(fields)
+
+
+def test_finding_key_is_deterministic_12_hex() -> None:
+    key = finding_key(Repository.PARENT, "#1-dir", "m/active/L-1")
+    assert len(key) == 12 and int(key, 16) >= 0
+    assert key == finding_key(Repository.PARENT, "#1-dir", "m/active/L-1")
+    assert key != finding_key(Repository.PUBLIC, "#1-dir", "m/active/L-1")
+
+
+def test_review_finding_allows_unknown_severity_and_rejects_bad_lines_code_body() -> None:
+    assert _finding(severity=Severity.UNKNOWN).severity is Severity.UNKNOWN
+    with pytest.raises(ValidationError):
+        _finding(line_end=39)
+    with pytest.raises(ValidationError):
+        _finding(code="l1")
+    with pytest.raises(ValidationError):
+        _finding(body="")
+
+
+def test_review_batch_rejects_duplicates_and_unknown_files() -> None:
+    first = _finding()
+    resolved = _finding("claude-opus-5/resolved/L-1", status=FindingStatus.RESOLVED)
+    batch = _batch(first, resolved)
+    assert batch.active_findings() == (first,)
+    assert batch.finding("claude-opus-5/resolved/L-1") is resolved
+    with pytest.raises(KeyError):
+        batch.finding("nope")
+    with pytest.raises(ValidationError):
+        _batch(first, _finding())
+    with pytest.raises(ValidationError):
+        _batch(first, _finding("other/active/L-2", finding_key=first.finding_key))
+    with pytest.raises(ValidationError):
+        _batch(_finding(source_file="ghost.md"))
+    with pytest.raises(ValidationError):
+        ReviewBatch.model_validate({**_batch(first).model_dump(), "version": 2})
+
+
+def test_prepared_state_invariants() -> None:
+    state = _prepared({"finding": "本文", "evidence": "抜粋"})
+    assert state.allowed and state.char_count == 4
+    with pytest.raises(ValidationError):
+        _prepared({"finding": "本文"}, blocked_reasons=["x"])
+    with pytest.raises(ValidationError):
+        _prepared({"finding": "本文"}, allowed_by=[])
+    with pytest.raises(ValidationError):
+        _prepared({"finding": "本文"}, allowed=False, blocked_reasons=[])
+    with pytest.raises(ValidationError):
+        _prepared({"finding": "本文"}, content_sha256=SHA64)
+    with pytest.raises(ValidationError):
+        _prepared({"finding": "本文"}, char_count=99)
+    with pytest.raises(ValidationError):
+        _prepared({"Finding": "本文"})
+    with pytest.raises(ValidationError):
+        _prepared({})
+    with pytest.raises(ValidationError):
+        _prepared({"finding_a": "a", "finding_b": "b"}, purpose="pair")
+    pair = _prepared(
+        {"finding_a": "a", "finding_b": "b"}, purpose="pair", finding_ids=["x/active/L-1", "y/active/L-2"]
+    )
+    assert pair.purpose == "pair"
+    with pytest.raises(ValidationError):
+        PreparedState.model_validate({**state.model_dump(), "version": 2})

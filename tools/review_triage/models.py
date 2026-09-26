@@ -6,8 +6,10 @@ TypeSafe System One（Jev）を使うレビュートリアージ PoC の全レ�
 """
 
 import enum
+import hashlib
 import json
 import re
+from collections.abc import Mapping
 from typing import Annotated, Literal, Protocol, Self, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -274,3 +276,155 @@ class Transport(Protocol):
     """client が差し替える HTTP 層。redirect を追わず 3xx をそのまま返す。"""
 
     def send(self, request: HttpRequest) -> HttpResponse: ...
+
+
+_HEAD = r"^[0-9a-f]{7,40}$"
+
+
+class ReviewHistoryRow(_Strict):
+    reviewed_at: str = Field(min_length=1)
+    head: str = Field(pattern=_HEAD)
+    mode: str = Field(min_length=1)
+
+
+class ReviewFile(_Strict):
+    source_file: str = Field(min_length=1)
+    model_name: str = Field(min_length=1)
+    target_pr: int | None = Field(default=None, ge=1)
+    header_head: str | None = Field(default=None, pattern=_HEAD)
+    header_date: str | None = None
+    history: tuple[ReviewHistoryRow, ...] = ()
+
+
+class ReviewFinding(_Strict):
+    finding_id: str = Field(min_length=1)
+    finding_key: str = Field(pattern=_HEX12)
+    repository: Repository
+    review_dir: str = Field(min_length=1)
+    source_file: str = Field(min_length=1)
+    model_name: str = Field(min_length=1)
+    line_start: int = Field(ge=1)
+    line_end: int = Field(ge=1)
+    reviewed_head: str | None = Field(default=None, pattern=_HEAD)
+    detected_head: str | None = Field(default=None, pattern=_HEAD)
+    severity: Severity
+    status: FindingStatus
+    code: str = Field(pattern=r"^[A-Z]{1,2}-[0-9]+$")
+    title: str = Field(min_length=1)
+    marker: Marker
+    body: str = Field(min_length=1)
+    location: str | None = None
+    content: str | None = None
+    evidence: str | None = None
+    recommendation: str | None = None
+    missing: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.line_end < self.line_start:
+            raise ValueError("line_end must not precede line_start")
+        return self
+
+
+def finding_key(repository: Repository, review_dir: str, finding_id: str) -> str:
+    """質問 ID に使う 12 桁 hex。repository / review_dir / finding_id から決定論的に作る。"""
+    digest = hashlib.sha256(f"{repository.value}\n{review_dir}\n{finding_id}".encode()).hexdigest()
+    return digest[:12]
+
+
+class UnparsedBlock(_Strict):
+    source_file: str = Field(min_length=1)
+    line_start: int = Field(ge=1)
+    line_end: int = Field(ge=1)
+    text_sha256: str = Field(pattern=_SHA256)
+    reason: str = Field(min_length=1)
+
+
+class ReviewBatch(_Strict):
+    version: Literal[1] = 1
+    repository: Repository
+    review_dir: str = Field(min_length=1)
+    reviewed_head: str = Field(pattern=_HEAD)
+    files: tuple[ReviewFile, ...]
+    findings: tuple[ReviewFinding, ...] = ()
+    unparsed: tuple[UnparsedBlock, ...] = ()
+    anomalies: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        file_names = {review_file.source_file for review_file in self.files}
+        ids: set[str] = set()
+        keys: set[str] = set()
+        for finding in self.findings:
+            if finding.finding_id in ids:
+                raise ValueError(f"duplicate finding_id: {finding.finding_id}")
+            if finding.finding_key in keys:
+                raise ValueError(f"duplicate finding_key: {finding.finding_key}")
+            if finding.source_file not in file_names:
+                raise ValueError(f"finding {finding.finding_id} refers to unknown file {finding.source_file}")
+            ids.add(finding.finding_id)
+            keys.add(finding.finding_key)
+        return self
+
+    def active_findings(self) -> tuple[ReviewFinding, ...]:
+        return tuple(finding for finding in self.findings if finding.status is FindingStatus.ACTIVE)
+
+    def finding(self, finding_id: str) -> ReviewFinding:
+        for finding in self.findings:
+            if finding.finding_id == finding_id:
+                return finding
+        raise KeyError(finding_id)
+
+
+class StateSource(_Strict):
+    kind: Literal["review", "diff", "blob", "context"]
+    path: str = Field(min_length=1)
+    sha256: str = Field(pattern=_SHA256)
+    line_start: int | None = Field(default=None, ge=1)
+    line_end: int | None = Field(default=None, ge=1)
+    byte_count: int = Field(ge=0)
+
+
+def canonical_sections(sections: Mapping[str, str]) -> bytes:
+    """節の順序を保った compact JSON（UTF-8）。ハッシュとバイト数の基準。"""
+    return json.dumps(dict(sections), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def state_digest(sections: Mapping[str, str]) -> tuple[str, int, int]:
+    """(content_sha256, char_count, byte_count) を返す。#383 が PreparedState を作るときに使う。"""
+    canonical = canonical_sections(sections)
+    return hashlib.sha256(canonical).hexdigest(), sum(len(value) for value in sections.values()), len(canonical)
+
+
+class PreparedState(_Strict):
+    version: Literal[1] = 1
+    purpose: Literal["finding", "pair"]
+    finding_ids: tuple[str, ...] = Field(min_length=1, max_length=2)
+    sections: dict[str, str]
+    sources: tuple[StateSource, ...] = ()
+    content_sha256: str = Field(pattern=_SHA256)
+    char_count: int = Field(ge=0)
+    byte_count: int = Field(ge=0)
+    allowed: bool
+    allowed_by: tuple[str, ...] = ()
+    blocked_reasons: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if not self.sections:
+            raise ValueError("sections must not be empty")
+        for key in self.sections:
+            if not SECTION_KEY_PATTERN.match(key):
+                raise ValueError(f"invalid section key: {key!r}")
+        if state_digest(self.sections) != (self.content_sha256, self.char_count, self.byte_count):
+            raise ValueError("content_sha256 / char_count / byte_count do not match sections")
+        if self.purpose == "pair" and len(self.finding_ids) != 2:
+            raise ValueError("a pair state needs exactly two finding ids")
+        if self.allowed:
+            if self.blocked_reasons:
+                raise ValueError("an allowed state cannot carry blocked_reasons")
+            if self.content_sha256 not in self.allowed_by:
+                raise ValueError("an allowed state must list its own content_sha256 in allowed_by")
+        elif not self.blocked_reasons:
+            raise ValueError("a blocked state must give at least one reason")
+        return self
