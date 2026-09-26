@@ -887,3 +887,13 @@ def test_loopback_timeout_becomes_a_timeout_outcome(make_server: Callable[..., L
     error = _failed(outcome, ErrorKind.TIMEOUT)
     assert error.message == "no response within 0.1s"
     assert outcome.elapsed_ms is not None and outcome.elapsed_ms < 500
+
+
+def test_loopback_redirect_becomes_a_redirect_outcome(make_server: Callable[..., LoopbackServer]) -> None:
+    server = make_server(302, {"Location": "http://127.0.0.1:9/steal"}, _error_body())
+    outcome = _client(HttpsTransport(connection_factory=server.connection_factory)).evaluate(_request())
+    error = _failed(outcome, ErrorKind.REDIRECT)
+    assert error.http_status == 302
+    assert len(server.received) == 1
+    assert server.requested == [("api.typesafe.ai", 443)]
+    _assert_no_secrets(outcome.model_dump_json())
