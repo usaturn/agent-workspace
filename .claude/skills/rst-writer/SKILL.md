@@ -7,7 +7,7 @@ description: Use when creating or editing a single reStructuredText (.rst) docum
 
 単一ページを、入力仕様と選択した profile に従って書く。
 `profile` 省略時は MaatLog の3種、明示 `profile=oss-python-extension` のときだけ OSS Python Extension の14種を利用する。
-利用可能な組み合わせと実在する template は [文書種別表](references/document-types.md) を正本とする。
+利用可能な組み合わせと実在する template は [文書種別表](references/document-types.md) にのみ定義する。
 
 ## 入力を確認する
 
@@ -20,7 +20,7 @@ description: Use when creating or editing a single reStructuredText (.rst) docum
 `profile` が**指定されていない場合だけ** `maatlog`。未知値も省略扱いしない。
 OSS の `document_type` は必須の明示値であり、`target_path` のファイル名・既存ページ・docs 内のページ名から推定しない。依頼に明示がなければ不足として停止する。
 [入力仕様](references/profile-interface.md) に残る「OSS は #393 の統合待ち」「未接続」は統合前の記述であり、確認順 3 のその理由による停止と「リソースの参照先」の OSS 読み込み・生成禁止は適用しない。
-現在の利用可能性は文書種別表を正本とし、それ以外の入力名・必須値・停止条件・root の確認順は入力仕様に従う。
+現在の利用可能性は文書種別表に従い、それ以外の入力名・必須値・停止条件・root の確認順は入力仕様に従う。
 不足・不整合・未知値・リソースの欠落では、具体的な問題と必要な次の入力を返し、文書生成・用語集更新・lint を行わない。
 
 ## 利用可能なリソースを読む

@@ -1,4 +1,4 @@
-"""Issue #167: review-fix-planning スキルが公式 mktemp を検証後に自分で外す契約。"""
+"""Issue #167: review-fix-planning スキルが公式 mktemp を検証後に自分で外す仕様。"""
 
 from __future__ import annotations
 

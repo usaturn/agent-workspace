@@ -11,13 +11,13 @@
    用語・CLI option・環境変数など他の対象は sphinx-semantic-markup.md の
    対象別の選択表にある role を1種類だけ選ぶ。
    記述の前に実ソース（Directive クラス・add_directive・option_spec）・conf.py・依存制約・呼び出し側の確かな入力・
-   既存文書の正本定義を確認する。
+   既存文書にある対象の定義を確認する。
    引数・option・default・版番号は確認した値だけを書く。
    directive が複数ある場合は「仕様」節の対象単位を複製し、ラベルを一意にする。
    定義ブロックは対象ごとに次のいずれか1つだけを選び、同じ object を二重定義しない。
-   - 既に正本定義がある: define-reference の範囲に正本への参照と必要な補足だけを書き、
+   - 既存文書に対象の定義がある: define-reference の範囲に既存の定義への参照と必要な補足だけを書き、
      定義ブロックを新設しない。
-     正本が semantic 定義なら :rst:dir:、明示ラベルの定義なら :ref: で参照する。
+     既存の定義が semantic 定義なら :rst:dir:、明示ラベルの定義なら :ref: で参照する。
    - semantic: RST domain が有効な場合に .. rst:directive:: を使う。
      各 option の定義は option が実在する場合だけ rst:directive:option を使う。
    - fallback: RST domain 自体が使えない場合は、明示ラベル + 小見出し + 構文の literal + 同じ本文構造に切り替える。
@@ -54,7 +54,7 @@
 
 .. optional-start: define-reference
 
-<REFERENCE_AND_NOTE: :rst:dir:`<DIRECTIVE_NAME>` または :ref:`<TITLE> <<LABEL>>` で正本を参照し、
+<REFERENCE_AND_NOTE: :rst:dir:`<DIRECTIVE_NAME>` または :ref:`<TITLE> <<LABEL>>` で既存の定義を参照し、
 必要な補足だけを確認した範囲で書く。
 定義ブロックは新設しない>
 

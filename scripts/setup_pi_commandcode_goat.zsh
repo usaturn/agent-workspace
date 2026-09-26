@@ -17,7 +17,7 @@ set -euo pipefail
 # （"$COMMANDCODE_API_KEY"）が実行時に環境変数を参照して解決する。
 # API キーのローテーションでこのスクリプトを実行し直す必要はない。
 #
-# モデル定義の正本は .devcontainer/pi-models.json。
+# モデル定義の元データは .devcontainer/pi-models.json である。
 #
 # piccg と piccd は同じ commandcode プロバイダを共有する。プロバイダ定義の
 # 書き手を 1 本に保つため、両ランチャーをこのスクリプトが受け持つ。分けると

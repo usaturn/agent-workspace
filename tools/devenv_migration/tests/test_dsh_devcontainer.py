@@ -1,6 +1,6 @@
-"""Issue #282 の契約テスト: Dev Container に DeepSeek Harness（dsh）を追加する。
+"""Issue #282 の仕様テスト: Dev Container に DeepSeek Harness（dsh）を追加する。
 
-`.devcontainer/` の次の契約を固定する。
+`.devcontainer/` の次の仕様を固定する。
 
 - `.devcontainer/dsh-settings.yaml` が OpenCode Go と Command Code の設定を持ち、
   API key の値ではなく環境変数名だけを参照する

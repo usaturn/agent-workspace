@@ -1,4 +1,4 @@
-"""Issue #147 の契約テスト: Dev Container の CLI 導入を yarn から npm へ一本化する。
+"""Issue #147 の仕様テスト: Dev Container の CLI 導入を yarn から npm へ一本化する。
 
 `.devcontainer/` 配下のスクリプトから yarn 呼び出しが消えていること、
 Codex CLI の導入・更新が npm 経由になっていること、devcontainer.json が

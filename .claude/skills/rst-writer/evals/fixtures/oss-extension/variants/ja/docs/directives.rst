@@ -4,4 +4,4 @@
 ==============
 
 Queue Extension は1つの directive を提供する。
-正本の定義は :ref:`objects` にあり、このページは directive リファレンスの予定地である
+各オブジェクトの定義は :ref:`objects` にあり、このページは directive リファレンスの予定地である

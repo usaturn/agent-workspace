@@ -1,6 +1,6 @@
 # MaatLog development workspace
 
-このリポジトリ (`usaturn/maatlog-poc`) は Dev Container、開発環境、エージェント設定を管理します。MaatLog アプリの正本は `public/` submodule の [`usaturn/maatlog`](https://github.com/usaturn/maatlog) です。
+このリポジトリ (`usaturn/maatlog-poc`) は Dev Container、開発環境、エージェント設定を管理します。MaatLog アプリ本体は `public/` submodule の [`usaturn/maatlog`](https://github.com/usaturn/maatlog) で管理します。
 
 アプリの Issue、worktree、変更、検証、PR は公開リポジトリで行ってください。親リポジトリの変更は開発環境とエージェント設定に限定します。
 

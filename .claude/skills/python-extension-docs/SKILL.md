@@ -6,7 +6,7 @@ description: Use when creating, reorganizing, or validating a Sphinx documentati
 # Python 拡張向け Sphinx 文書群
 
 OSS の Python 拡張・プラグイン向けに、対象調査 → ページ構成 → 執筆委譲 → 品質検証を一つの流れで進める。
-ワークフロー・ページ記録・委譲要求の正本は [references/workflow.md](references/workflow.md)。各 Phase の判断基準は下表の reference が正本であり、本ファイルには要約を持たない。
+ワークフロー・ページ記録・委譲要求は [references/workflow.md](references/workflow.md) にのみ定義する。各 Phase の判断基準は下表の reference にのみ定義し、本ファイルには要約を持たない。
 
 ## 使う場面 / 使わない場面
 
@@ -32,7 +32,7 @@ Phase 0〜4 を順に進め、各 Phase で右列の reference を読んでか�
 任意（確認済みの場合だけ渡す）: `audience`、`package_name`。
 確認できた Sphinx 下限と根拠は、委譲入力を増やさず委譲本文に自然言語で添える。
 
-`document_type` の取り得る値と単一ページの書き方の正本は rst-writer の `references/profile-interface.md`・`references/document-types.md` である。独自の文書種別・入力名・runtime API/CLI は追加しない。
+`document_type` の取り得る値と単一ページの書き方は rst-writer の `references/profile-interface.md`・`references/document-types.md` にのみ定義する。独自の文書種別・入力名・runtime API/CLI は追加しない。
 
 ## 不足情報と停止
 

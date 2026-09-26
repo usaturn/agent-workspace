@@ -30,7 +30,7 @@ warn() {
     printf '[install_beforehand] WARN: %s\n' "$@" >&2
 }
 
-# アプリの依存は親ではなく public/（公開リポジトリ）の checkout と lock を正本にする。
+# アプリの依存は親ではなく public/（公開リポジトリ）の checkout と lock から解決する。
 # ここでは既存の checkout を上書きしないことだけを保証し、各失敗は ERROR 行で打ち切る。
 prepare_public_checkout() {
     local app_dir="${WORKSPACE_ROOT}/public"
@@ -599,7 +599,7 @@ step "Installing the Playwright browsers"
 # 失敗しても gitleaks 等の必須処理が飛ばないよう、スクリプト末尾で fail-loud にする。
 echo "Installing Playwright browsers..."
 # Playwright は public/ の locked 依存に対して実行する。親にアプリ用
-# pyproject.toml / uv.lock がなくても、アプリ側の lock を正本として使える。
+# pyproject.toml / uv.lock がなくても、アプリ側の lock をそのまま使える。
 if ! (cd -- "$WORKSPACE_ROOT/public" && uv run --locked playwright install --with-deps chromium); then
     fail "Playwright chromium install failed."
 fi

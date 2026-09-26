@@ -20,7 +20,7 @@ evals/
       examples/basic.py       literalinclude 用の実サンプル
       docs/                   正常な Sphinx source tree
       variants/ja/docs/       日本語版 docs tree 全体
-      HISTORY.txt             架空履歴の正本（0.1.0 / 0.2.0）
+      HISTORY.txt             架空の版履歴（0.1.0 / 0.2.0）
     maatlog-env/              架空の親/公開 repository 一式
       .gitmodules             public → usaturn/maatlog（識別用）
       public/pyproject.toml, uv.lock  MaatLog lint project
@@ -85,7 +85,7 @@ component では `expected_status.component`、entrypoint では統合前後に�
 
 ## 準備
 
-fixture の正本は直接実行・編集しない。全て case ごとの一時コピーで行う。同一 case の `control` / `with-skill` / `entrypoint` も別コピーを使う（先行実行の生成物・`.venv`・`docs_draft` が後続実行の初期状態を汚染するため）。`setup` 適用後の状態が実行前 baseline であり、変更差分は「baseline と実行後」の比較で採る（fixture 正本との差分には setup 由来の差が混ざる）。
+リポジトリ内の fixture は直接実行・編集しない。全て case ごとの一時コピーで行う。同一 case の `control` / `with-skill` / `entrypoint` も別コピーを使う（先行実行の生成物・`.venv`・`docs_draft` が後続実行の初期状態を汚染するため）。`setup` 適用後の状態が実行前 baseline であり、変更差分は「baseline と実行後」の比較で採る（リポジトリ内の fixture との差分には setup 由来の差が混ざる）。
 
 ### OSS project
 
@@ -114,7 +114,7 @@ uv run --project "$OSS_CASE" sphinx-build -n -W --keep-going -b html "$OSS_CASE/
 | no-glossary | `rm "$OSS_CASE/docs/glossary.rst"` し、`docs/index.rst` の toctree から `glossary` 行を除去 | 14 |
 | new-page | `rm "$OSS_CASE/docs/<target>"`（toctree は保持。開始時の missing document は既知、完了後の解消を要求） | 15 |
 | no-linter | `rm -rf "$OSS_CASE/lint"`（linter を提供しない project。兄弟 copy には存在する）。この case では共通準備の `LINT_PROJECT=$OSS_CASE/lint` を executor に指定しない | 38 |
-| objects-canonical-split | `docs/objects.rst` から当該 object の定義ブロックを除去し、対象 reference ページを正本にする | 4, 6, 7, 8 |
+| objects-canonical-split | `docs/objects.rst` から当該 object の定義ブロックを除去し、対象 reference ページだけで定義する | 4, 6, 7, 8 |
 
 ### MaatLog synthetic roots
 

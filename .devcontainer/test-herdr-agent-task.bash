@@ -38,7 +38,7 @@ test_skill_documents_contract() {
     assert_contains "$AGENTS_SKILL" '--state completed'
     assert_contains "$AGENTS_SKILL" 'attention'
     assert_contains "$AGENTS_SKILL" 'HERDR_ENV'
-    # 正規化と空タイトル禁止は CLI の契約なのでスキルにも書く
+    # 正規化と空タイトル禁止は CLI の仕様なのでスキルにも書く
     assert_contains "$AGENTS_SKILL" '改行・タブは空白へ潰される'
     assert_contains "$AGENTS_SKILL" '空のタスク名は指定できない'
 }

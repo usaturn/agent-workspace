@@ -68,7 +68,7 @@ git -C <worktree の絶対パス> status --short
 
 #### 毎回ここで止まるなら、直すのは片付け側ではなく生成側である
 
-untracked ファイルは正本と照合する述語を持たないため、ゲート A の対象として必ず人間の判断を要求する。同じ種類のファイルで毎回止まるのは、**worktree 内に判定不能な生成物を残す手順が上流にある**ということである。ゲートを緩めて解決してはならない。
+untracked ファイルは保存先と照合する述語を持たないため、ゲート A の対象として必ず人間の判断を要求する。同じ種類のファイルで毎回止まるのは、**worktree 内に判定不能な生成物を残す手順が上流にある**ということである。ゲートを緩めて解決してはならない。
 
 報告時は「どのスキル・どの手順の生成物か」を添えて指摘し、生成側を次の原則へ合わせるよう促す。
 
@@ -105,30 +105,30 @@ worktree 本体の削除と、手順 6 の残骸削除は **別の判断**であ
 
 `session.json` がない・読めない・有効でない、`review-backup/` が欠落またはディレクトリでない、あるいは `destination` の安全性を確認できない候補は **`対象外・保留`** とする。そのパスと不足・不一致の根拠を報告して保持し、削除しない。この分類だけを理由に全体を停止せず、他の手順で独立して安全に確認できる操作を続行する。名前や古さ、コピーされた state の `destination` だけを削除根拠にしない。
 
-照合対象の正本パスは有効な `session.json` の `destination` から取り、ブランチ名の変換で推測しない。
+照合する保存先のパスは有効な `session.json` の `destination` から取り、ブランチ名の変換で推測しない。
 
 ```bash
 python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["destination"])' <残骸>/session.json
 ```
 
 ```bash
-diff -rq <残骸>/review-backup <正本ディレクトリ> > /tmp/gate-a.out 2> /tmp/gate-a.err; echo $?
+diff -rq <残骸>/review-backup <保存先ディレクトリ> > /tmp/gate-a.out 2> /tmp/gate-a.err; echo $?
 ```
 
 削除してよいのは、次をすべて満たすときだけである。空の `grep '^Only in .*review-backup'` だけを削除許可にしてはならない。
 
-- `diff` の stderr が空（正本ディレクトリ不在は終了コード 2 でここに出る）
+- `diff` の stderr が空（保存先ディレクトリ不在は終了コード 2 でここに出る）
 - stdout に `Files ... differ` が無い
-- stdout の `Only in ...review-backup` が `previous-review.md` 以外に無い。`previous-review.md` はセッション snapshot なので正本へコピーせず、この判定からも除外する
+- stdout の `Only in ...review-backup` が `previous-review.md` 以外に無い。`previous-review.md` はセッション snapshot なので保存先へコピーせず、この判定からも除外する
 
 どれか一つでも欠ければ削除しない。
 
-- `Only in ...review-backup` の対象が `<model>.md` なら正本へ `cp` する。コピーは非破壊なので AskUserQuestion は不要。コピー後に述語を再実行する
-- `previous-review.md` は正本へコピーしない
-- `Files ... differ` の `<model>.md` は正本を上書きしない。残すか別名退避するかをユーザに確認し、確認が終わるまで残骸は消さない
+- `Only in ...review-backup` の対象が `<model>.md` なら保存先へ `cp` する。コピーは非破壊なので AskUserQuestion は不要。コピー後に述語を再実行する
+- `previous-review.md` は保存先へコピーしない
+- `Files ... differ` の `<model>.md` は保存先のファイルを上書きしない。残すか別名退避するかをユーザに確認し、確認が終わるまで残骸は消さない
 
 ```bash
-cp <残骸>/review-backup/<model>.md <正本ディレクトリ>/
+cp <残骸>/review-backup/<model>.md <保存先ディレクトリ>/
 ```
 
 `reviews/` は `.gitignore` 対象なので、git は一切守ってくれない。
@@ -209,7 +209,7 @@ git fetch --prune
 
 - 「Merge 済みなので役目は終えている」を根拠に git 管理外ファイルを消そうとしている
 - 「ディレクトリ名が `stale` / `tmp` / `pr-review-*` だから」を削除の根拠にしている
-- 中身を正本と照合せずに「軽微なメモ」「レビューのメタデータ」と分類している
+- 中身を保存先と照合せずに「軽微なメモ」「レビューのメタデータ」と分類している
 - `rm -rf` を打とうとしているが、直前に `diff` / `cmp` を実行していない
 - `Files ... differ` や `diff` の失敗を無視して「固有ファイルが無いから消してよい」としている
 - `review-backup/` 欠落、無効な `session.json`、未知のトップレベルエントリがある候補を削除しようとしている、またはその候補だけを理由に独立して安全な cleanup まで停止しようとしている
@@ -224,7 +224,7 @@ git fetch --prune
 |---|---|
 | 「PR は Merge 済みだから、レビュー成果物の役目も終わった」 | マージされたのは追跡対象のコードだけである。git 管理外のレビュー結果は 1 バイトもマージされていない |
 | 「ディレクトリ名が stale なので消してよい」 | 名前は中身を保証しない。照合していないなら未保存データの有無を知らないだけである |
-| 「中を見たら軽微なメモだった」 | 軽微だと判断したのではなく、正本と照合していないだけである。照合は `diff -r` 1 回で済む |
+| 「中を見たら軽微なメモだった」 | 軽微だと判断したのではなく、保存先と照合していないだけである。照合は `diff -r` 1 回で済む |
 | 「内容差分があっても固有ファイルが無ければ失うものはない」 | 同名の未保存稿は `Files ... differ` になる。`previous-review.md` だけをコピーして消すと新しい原稿が消える |
 | 「worktree は clean だったのでデータ損失はない」 | `git status` は gitignore 対象ファイルも、worktree の外にある残骸も見ない |
 | 「消した後で問題があれば言ってもらえばいい」 | `rm -rf` に取り消しは無い。削除の前だけが確認である |

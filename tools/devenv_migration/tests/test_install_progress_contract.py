@@ -1,4 +1,4 @@
-"""インストーラの進捗ログと fail-loud の契約テスト。
+"""インストーラの進捗ログと fail-loud の仕様テスト。
 
 Dev Container の rebuild 中に VS Code のウィンドウを閉じるとコンテナが停止し、
 postCreate のプロセスはその場で kill される。次に同じコンテナを開いても
@@ -47,7 +47,7 @@ def _load_application_checkout() -> ModuleType:
 
 make_submodule_fixture: Callable[[Path], tuple[Path, Path]] = _load_application_checkout().make_submodule_fixture
 
-# 進捗ログの契約。順序も含めて固定する。
+# 進捗ログの仕様。順序も含めて固定する。
 STEP_LABELS = (
     "Ensuring user-writable directories under ~",
     "Preparing the public application checkout",
@@ -199,7 +199,7 @@ fi
 exit 0
 """
 
-# Playwright 導入は public/ の locked 環境で行う契約のため、uv の呼び出し cwd と
+# Playwright 導入は public/ の locked 環境で行う仕様のため、uv の呼び出し cwd と
 # 引数を記録し、FAKE_UV_FAIL で失敗を注入できるようにする。
 UV = """\
 #!/bin/bash
