@@ -156,23 +156,24 @@ def load_reviews(review_dir: Path, *, repository: Repository, reviewed_head: str
         raise ReviewInputError(f"unknown repository: {repository!r}") from exc
     if not _HEAD.fullmatch(reviewed_head):
         raise ReviewInputError(f"reviewed_head must be 7 to 40 lowercase hex characters: {reviewed_head!r}")
+    shown_dir = _display_name(os.fspath(review_dir))
     if review_dir.is_symlink() or not review_dir.is_dir():
-        raise ReviewInputError(f"review_dir must be an existing directory and not a symlink: {review_dir}")
+        raise ReviewInputError(f"review_dir must be an existing directory and not a symlink: {shown_dir}")
     dir_name = review_dir.resolve().name
     if not dir_name:
-        raise ReviewInputError(f"review_dir has no directory name: {review_dir}")
+        raise ReviewInputError(f"review_dir has no directory name: {shown_dir}")
     if _display_name(dir_name) != dir_name:
         raise ReviewInputError(f"review_dir name is not valid UTF-8: {_display_name(dir_name)}")
     # 以後は開いた記述子からの相対名で読む。記述子がディレクトリを固定するので、差し替えられても外を読まない
     try:
         dir_fd = os.open(review_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as exc:
-        raise ReviewInputError(f"review_dir cannot be opened: {review_dir}") from exc
+        raise ReviewInputError(f"review_dir cannot be opened: {shown_dir}") from exc
     try:
         try:
             names = sorted(os.listdir(dir_fd))
         except OSError as exc:
-            raise ReviewInputError(f"review_dir cannot be listed: {review_dir}") from exc
+            raise ReviewInputError(f"review_dir cannot be listed: {shown_dir}") from exc
         return _load_entries(dir_fd, names, repository=repo, review_dir=dir_name, reviewed_head=reviewed_head)
     finally:
         os.close(dir_fd)

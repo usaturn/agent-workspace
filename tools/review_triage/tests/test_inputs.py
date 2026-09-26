@@ -139,6 +139,20 @@ def test_review_dir_whose_name_is_not_utf8_is_rejected(tmp_path: Path) -> None:
         _load(directory)
 
 
+def test_review_input_error_escapes_a_parent_name_that_is_not_utf8(tmp_path: Path) -> None:
+    # 例外の文言にも対になっていないサロゲートを入れない。親の不正なバイトは \xfe の形で示す
+    raw = os.path.join(os.fsencode(tmp_path), b"parent-\xfe")
+    try:
+        os.mkdir(raw)
+    except OSError:
+        pytest.skip("the filesystem refuses names that are not valid UTF-8")
+    with pytest.raises(ReviewInputError, match="must be an existing directory") as caught:
+        _load(Path(os.fsdecode(raw)) / "missing")
+    message = str(caught.value)
+    message.encode("utf-8")
+    assert "parent-\\xfe" in message
+
+
 class _OpenRecord(NamedTuple):
     path: str
     flags: int
@@ -1409,7 +1423,7 @@ def test_fence_boundaries(tmp_path: Path, summary: str, expected_ids: list[str])
 
 def test_lines_are_split_only_on_newline(tmp_path: Path) -> None:
     # splitlines() だけが区切りとみなす文字は行を分けない。分けると偽の見出しができ、行番号がずれる
-    odd = "前半\x0b## Critical\x0c### C-9: 偽の見出し\x1c中間\x85### C-8: 偽 後半 終わり"
+    odd = "前半\x0b## Critical\x0c### C-9: 偽の見出し\x1c中間\x85### C-8: 偽\u2028後半\u2029終わり"
     text = MINIMAL.replace("- 内容: 合成データ。", f"- 内容: {odd}") + "\n### L-2: 次の指摘\n"
     batch = _load(_review_dir(tmp_path, {"m.md": text}))
     assert [finding.finding_id for finding in batch.findings] == ["m/active/L-1", "m/active/L-2"]

@@ -390,7 +390,6 @@ def _secret_variants() -> dict[str, tuple[str, str]]:
     """検出器の別表記（ラベル → (検出器, 値)）。値は _fake_secrets と同じく実行時に連結で作る。"""
     variants = {
         "aws_asia": ("aws_access_key_id", "ASIA" + "QRSTUVWXYZ234567"),
-        "github_oauth": ("github_token", "gho" + "_" + "p" * 36),
         "github_pat": ("github_token", "github" + "_pat_" + "q" * 22),
         "sk_proj": ("sk_api_key", "sk-" + "proj-" + "r" * 20),
         "sk_plain": ("sk_api_key", "sk-" + "s" * 20),
@@ -398,7 +397,6 @@ def _secret_variants() -> dict[str, tuple[str, str]]:
         "assigned_password_equals": ("assigned_secret", "password=" + "'" + "u" * 12 + "'"),
         "assigned_quoted_name": ("assigned_secret", '"client_secret": ' + '"' + "v" * 12 + '"'),
         # spec の検出器表にある形（最小長・大文字小文字）
-        "slack_min_length": ("slack_token", "xox" + "b-" + "c" * 10),
         "bearer_min_length": ("bearer_token", "Authorization: " + "Bearer " + "d" * 16),
         "bearer_lowercase": ("bearer_token", "authorization: " + "bearer " + "d" * 16),
         "private_key_pkcs8": ("private_key", "-----BEGIN " + "PRIVATE KEY-----"),
@@ -415,6 +413,7 @@ def _secret_variants() -> dict[str, tuple[str, str]]:
         "assigned_secret_access_key_camel": ("assigned_secret", "secretAccessKey: " + '"' + "h" * 12 + '"'),
         "assigned_client_secret": ("assigned_secret", "client_secret = " + '"' + "h" * 12 + '"'),
     }
+    # 接頭辞ごとの形。値はどちらも最小長ちょうど
     for prefix in ("ghp", "gho", "ghu", "ghs", "ghr"):
         variants[f"github_{prefix}"] = ("github_token", prefix + "_" + "p" * 36)
     for letter in "abposr":
