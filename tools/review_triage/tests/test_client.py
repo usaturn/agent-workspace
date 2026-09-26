@@ -625,20 +625,32 @@ def test_zero_call_budget_never_sends() -> None:
     assert transport.requests == []
 
 
-def test_request_cannot_hold_text_that_is_not_utf8() -> None:
+def _request_not_utf8(where: str) -> SystemOneRequest:
+    """孤立サロゲートを state の本文か ``finding_ids`` に置いた request。"""
+    if where == "state":
+        return _request(state={"finding": "\ud800"}, state_sha256="0" * 64)
+    # finding_ids は payload に含まれないが outcome へ転記される。pydantic はこの値も受け付ける
+    return SystemOneRequest.model_validate({**_request().model_dump(), "finding_ids": ("\ud800",)})
+
+
+@pytest.mark.parametrize("where", ["state", "finding_ids"])
+def test_request_cannot_hold_text_that_is_not_utf8(where: str) -> None:
     # pydantic は孤立サロゲートを含む str を受け付けるため、client の送信前検査で弾く（Plan の contingency 参照）
-    request = _request(state={"finding": "\ud800"}, state_sha256="0" * 64)
     transport = FakeTransport()
-    error = _refused(_client(transport).evaluate(request), ErrorKind.INVALID_REQUEST)
+    outcome = _client(transport).evaluate(_request_not_utf8(where))
+    error = _refused(outcome, ErrorKind.INVALID_REQUEST)
     assert error.message == "request text is not valid UTF-8"
     assert transport.requests == []
+    if where == "finding_ids":  # 送信本文は変わらないため、request_sha256 も finding_ids が正常な request と同じ
+        sent = _client(FakeTransport(_response(200, _ok_body()))).evaluate(_request())
+        assert outcome.request_sha256 == sent.request_sha256
 
 
-def test_missing_key_is_reported_before_the_utf8_check() -> None:
+@pytest.mark.parametrize("where", ["state", "finding_ids"])
+def test_missing_key_is_reported_before_the_utf8_check(where: str) -> None:
     # Spec §5.3 の検査順 1（no_key）を、孤立サロゲート検出より前に保つ（review 指摘 F1）。
-    request = _request(state={"finding": "\ud800"}, state_sha256="0" * 64)
     transport = FakeTransport()
-    _refused(_client(transport, api_key=None).evaluate(request), ErrorKind.NO_KEY)
+    _refused(_client(transport, api_key=None).evaluate(_request_not_utf8(where)), ErrorKind.NO_KEY)
     assert transport.requests == []
 
 

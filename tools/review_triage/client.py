@@ -355,8 +355,11 @@ class SystemOneClient:
         not_utf8 = False
         try:
             body = _encode_body(request)
+            for finding_id in request.finding_ids:
+                finding_id.encode("utf-8")
         except UnicodeEncodeError:
             # pydantic は孤立サロゲートを含む str を受け付けるため、ここで弾く（Plan の contingency）。
+            # finding_ids は payload に含まれないが outcome へ転記するため、同じ検査にかける。
             # Spec §5.3 は検査 1（no_key）を最優先にするため、ここでは request_sha256 の計算だけ行い、
             # invalid_request の返却はキー検査の後（_refusal の前）まで遅らせる。
             body = json.dumps(request.to_api_payload(), ensure_ascii=False, separators=(",", ":")).encode(
