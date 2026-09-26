@@ -8,7 +8,7 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 
 - アプリケーション（`src/`・`tests/`・`docs/`・`pyproject.toml`・`uv.lock` 等の公開内容）の Issue・worktree・検証・PR はすべて公開リポジトリ `usaturn/maatlog` が操作先。親では `public/` submodule として checkout し、worktree は公開側の `origin/main` から作る
 - 開発環境（`.agents/`・`.claude/`・`.devin/`・`.codex/`・`.pi/`・`.cursor/`・`tools/`・`scripts/`・`.devcontainer/` 等）の同じ操作は親 `usaturn/maatlog-poc`（このリポジトリ）が操作先。worktree は親の `origin/main` から作る
-- 操作前に、親の `git remote get-url origin` が `usaturn/maatlog-poc` を指すことと、`git -C public remote get-url origin` が `.gitmodules` の `submodule.public.url`（`usaturn/maatlog`）と一致することを確認する。手順と誤ルーティングの症状は `.agents/skills/repository-ownership/SKILL.md`（Claude は `.claude/skills/repository-ownership`）が正本
+- 操作前に、親の `git remote get-url origin` が `usaturn/maatlog-poc` を指すことと、`git -C public remote get-url origin` が `.gitmodules` の `submodule.public.url`（`usaturn/maatlog`）と一致することを確認する。手順と誤ルーティングの症状は `.agents/skills/repository-ownership/SKILL.md`（Claude は `.claude/skills/repository-ownership`）に定義する
 - 親での通常 commit に `public` の gitlink を stage しない。gitlink の更新は明示された checkpoint commit だけが明示パス指定で行う
 
 ## 基本方針
@@ -34,6 +34,8 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 - 作業終了を表す際に「着地」「着地完了」は使用しない。
 
   - 文脈に応じて「完了」「作業完了」「対応完了」「実装完了」「修正完了」を使用する。
+
+- 「正本」は使用しない。「採用条件は `page-types.md` にのみ定義する」のようにファイル名と関係を具体的に書く。抽象語が必要な場合は、仕様・ルールを定義するファイルを「定義元」、判断基準となる文書を「基準文書」または「基準となる文書」と表現する。
 
 ## ファイルとドラフト
 
@@ -109,7 +111,7 @@ uv run --no-sync pytest tests --collect-only -q
 
 ## エージェント運用
 
-- 長時間コマンド、検証、バックグラウンド処理、サブエージェントの完了・生存・進捗を監視するときは `monitoring-long-tasks` を使う。監視手順はスキルが正本であり、各ランタイムでどのツールを使うかは `.agents/monitoring-runtimes.md` を参照する
+- 長時間コマンド、検証、バックグラウンド処理、サブエージェントの完了・生存・進捗を監視するときは `monitoring-long-tasks` を使う。監視手順はこのスキルの SKILL.md に定義する。各ランタイムでどのツールを使うかは `.agents/monitoring-runtimes.md` を参照する
 
 ### SDD 実行運用
 
