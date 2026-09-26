@@ -50,7 +50,7 @@ class StateTooLargeError(ValueError):
 
 
 def _check_key(key: str) -> str:
-    if not _KEY.match(key):
+    if not _KEY.fullmatch(key):
         raise ValueError(f"finding key must be 12 hex chars: {key!r}")
     return key
 
@@ -98,7 +98,7 @@ def build_request(state: PreparedState, *, questions: Mapping[str, Question], mo
     if not questions:
         raise ValueError("questions must not be empty")
     for question_id, question in questions.items():
-        if not QUESTION_ID_PATTERN.match(question_id):
+        if not QUESTION_ID_PATTERN.fullmatch(question_id):
             raise ValueError(f"invalid question id: {question_id!r}")
         missing = referenced_sections(question) - OPTIONAL_SECTION_KEYS - set(state.sections)
         if missing:

@@ -55,6 +55,10 @@ def test_question_ids_are_deterministic_and_valid() -> None:
     assert applies_question_id(KEY_A) != applies_question_id(KEY_B)
     with pytest.raises(ValueError):
         applies_question_id("not-hex")
+    with pytest.raises(ValueError):
+        applies_question_id(f"{KEY_A}\n")
+    with pytest.raises(ValueError):
+        same_question_id(f"{KEY_A}\n", KEY_B)
 
 
 def test_question_sets_have_fixed_shape_and_pair_order_is_normalized() -> None:
@@ -112,6 +116,13 @@ def test_build_request_requires_referenced_sections() -> None:
         build_request(_state({"finding": "x"}), questions=questions, model=DEFAULT_MODEL_ID)
     request = build_request(_state({"finding": "x", "evidence": "y"}), questions=questions, model=DEFAULT_MODEL_ID)
     assert "diff" not in request.state
+
+
+def test_build_request_rejects_question_id_with_trailing_newline() -> None:
+    state = _state({"finding": "x", "evidence": "y"})
+    questions = {f"{applies_question_id(KEY_A)}\n": NoulQuestion(instructions="Is `finding` true?")}
+    with pytest.raises(ValueError, match="invalid question id"):
+        build_request(state, questions=questions, model=DEFAULT_MODEL_ID)
 
 
 def test_instructions_are_single_propositions() -> None:

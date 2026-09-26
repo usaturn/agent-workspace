@@ -161,12 +161,12 @@ class SystemOneRequest(_Strict):
         if not self.state:
             raise ValueError("state must not be empty")
         for key in self.state:
-            if not SECTION_KEY_PATTERN.match(key):
+            if not SECTION_KEY_PATTERN.fullmatch(key):
                 raise ValueError(f"invalid state section key: {key!r}")
         if not self.questions:
             raise ValueError("questions must not be empty")
         for question_id in self.questions:
-            if not QUESTION_ID_PATTERN.match(question_id):
+            if not QUESTION_ID_PATTERN.fullmatch(question_id):
                 raise ValueError(f"invalid question id: {question_id!r}")
         _check_purpose(self.purpose, self.finding_ids)
         return self
@@ -421,7 +421,7 @@ class PreparedState(_Strict):
         if not self.sections:
             raise ValueError("sections must not be empty")
         for key in self.sections:
-            if not SECTION_KEY_PATTERN.match(key):
+            if not SECTION_KEY_PATTERN.fullmatch(key):
                 raise ValueError(f"invalid section key: {key!r}")
         if state_digest(self.sections) != (self.content_sha256, self.char_count, self.byte_count):
             raise ValueError("content_sha256 / char_count / byte_count do not match sections")

@@ -90,6 +90,11 @@ def test_request_rejects_bad_question_id_empty_state_and_version_2() -> None:
         SystemOneRequest.model_validate({**good.model_dump(), "state": {}})
     with pytest.raises(ValidationError):
         SystemOneRequest.model_validate({**good.model_dump(), "state": {"Bad Key": "v"}})
+    newline_id = {"applies_0123456789ab\n": {"type": "noul", "instructions": "q"}}
+    with pytest.raises(ValidationError):
+        SystemOneRequest.model_validate({**good.model_dump(), "questions": newline_id})
+    with pytest.raises(ValidationError):
+        SystemOneRequest.model_validate({**good.model_dump(), "state": {"finding\n": "v"}})
     with pytest.raises(ValidationError):
         SystemOneRequest.model_validate({**good.model_dump(), "version": 2})
     with pytest.raises(ValidationError):
@@ -333,6 +338,8 @@ def test_prepared_state_invariants() -> None:
         _prepared({"finding": "本文"}, char_count=99)
     with pytest.raises(ValidationError):
         _prepared({"Finding": "本文"})
+    with pytest.raises(ValidationError):
+        _prepared({"finding\n": "本文"})
     with pytest.raises(ValidationError):
         _prepared({})
     with pytest.raises(ValidationError):
