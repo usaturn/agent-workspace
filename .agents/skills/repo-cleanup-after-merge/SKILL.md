@@ -20,9 +20,9 @@ git の操作はほぼ全て取り消せる。取り消せないのは次の 2 �
 
 整理対象の PR が属するリポジトリで root を決める。`usaturn/maatlog`（公開アプリケーション）の PR なら `public/` submodule の checkout が root であり、Git コマンドは `git -C public ...`、`gh` 呼び出しには `--repo usaturn/maatlog` を付けて実行する。親 `usaturn/maatlog-poc` の PR なら親の toplevel が root である。両リポジトリにまたがる整理は、リポジトリごとにこの手順を回す。
 
-公開経路では次が変わる。手順 7 の `git submodule update --init public` は親側だけの操作なので実行しない。手順 6 の `session.json` の `destination` は対象リポジトリ側の `reviews/` を指す（公開 PR なら `public/reviews/`）。手順 1 の `gh pr list` は `--repo usaturn/maatlog` で公開側を見る。
+公開経路では次が変わる。手順 7 の `git submodule status public` と `git submodule update --init public` は親側だけの操作なので実行しない。手順 6 の `session.json` の `destination` は対象リポジトリ側の `reviews/` を指す（公開 PR なら `public/reviews/`）。手順 1 の `gh pr list` は `--repo usaturn/maatlog` で公開側を見る。
 
-公開 checkout で手順 7 を実行すると、親には `modified: public (new commits)` が残る。これは次回 checkpoint までの正常な状態であり、`git submodule update` で巻き戻したり gitlink を stage して「直さない」。
+公開 checkout で手順 7 を実行すると、親には `modified: public (new commits)` が残る。これは次回 checkpoint までの正常な状態であり、`git submodule update` で巻き戻したり gitlink を stage して「直さない」。親経路の手順 7 でも、この状態の public を `git submodule update` で巻き戻さない（手順 7 の `+` 判定）。
 
 ## ワークフロー
 
@@ -146,18 +146,45 @@ cp <残骸ディレクトリ>/review-backup/<model>.md <保存先ディレクト
 
 ### 7. 作業ツリーを origin/main へ更新する
 
-メイン作業ツリーの `git status --short` が空であることを確認する。空でなければ checkout も branch 削除もせず、ユーザーへ報告する。
+メイン作業ツリーが dirty かどうかでは止めない。未コミットの変更を失うかどうかは checkout の成否で決まる。`--force` / `--merge` を付けない `git checkout` は、ローカルの変更が checkout 先と衝突すると何も変更せずに中断し、衝突しない変更はそのまま引き継ぐ。
+
+checkout の前に、失敗時の比較用として HEAD と作業ツリーの状態を、submodule 更新の判定用として public の状態を記録する。
 
 ```bash
-git checkout --detach origin/main
+git rev-parse HEAD
+git status --short
+git submodule status public
+```
+
+public の判定は checkout の前に行う。checkout で gitlink が変わると、gitlink どおりだった public も checkout 後は `+` になり、区別できなくなる。
+
+```bash
+git checkout --no-recurse-submodules --detach origin/main
+```
+
+`--no-recurse-submodules` は、利用者設定の `submodule.recurse` に関係なく、checkout が public の中身に触れないようにする。public を動かすのは後続の `git submodule update` だけである。
+
+- 成功（exit 0）: 引き継いだ未コミット変更を `git status --short` で記録し、手順 11 で報告する
+- 失敗（exit 0 以外）: git が出力した衝突パスを添えてユーザーへ報告し、手順 7 を停止する。`git rev-parse HEAD` と `git status --short` が checkout 前の記録と一致し、HEAD と作業ツリーが変わっていないことを確認する。手順 8 以降は続ける
+
+衝突を `--force` / `--merge` / `git stash` / `git reset` で回避しない。
+
+checkout に成功したら、記録した `git submodule status public` の先頭文字で分岐する。
+
+- 先頭が空白または `-`: public は gitlink どおりか未初期化である。`git submodule update --init public` を実行する
+- 先頭が `+`: public は gitlink と別の commit を指している。`git submodule update` を実行せず、public の commit と新しい gitlink を手順 11 で報告する。公開経路で前進させた public を巻き戻さない（「対象リポジトリの確定」参照）
+
+```bash
 git submodule update --init public
 ```
+
+`git submodule update` が public 内の未コミット変更との衝突で失敗した場合も、`--force` を付けずに停止し、衝突パスと、`git -C public rev-parse HEAD` が変わっていないことを報告する。親の checkout は完了しているので、手順 8 以降は続ける。
 
 ローカル `main` branch は作成しない（プロジェクト規約）。
 
 ### 8. マージ済みローカル branch を削除する
 
-手順 7 の detach のあとで実行する。メイン作業ツリーが feature を checkout したままだと `git branch -d` は `used by worktree` / `checked out` で失敗する。
+手順 7 のあとで実行する。`git branch -d` の判定はメイン作業ツリーの未コミット変更に依存しないため、dirty なだけでは止めない。手順 7 が衝突で停止しても続ける。メイン作業ツリーが feature を checkout したままだと `git branch -d` は `used by worktree` / `checked out` で失敗する。
 
 ```bash
 git branch -d <branch>
@@ -167,7 +194,7 @@ git branch -d <branch>
 
 `-d` が拒否した場合、理由で分岐する。拒否を未マージと同一視しない。
 
-- `used by worktree` または `checked out`: 未マージではない。手順 7 の detach が済んでいなければ手順 7 に戻る。他 worktree が掴んでいるならその worktree を残し、この branch は削除しない
+- `used by worktree` または `checked out`: 未マージではない。手順 7 をまだ実行していなければ手順 7 に戻る。手順 7 が衝突で停止した場合は、メイン作業ツリーが checkout しているこの branch を削除せず報告する。他 worktree が掴んでいるならその worktree を残し、この branch は削除しない
 - `not fully merged`: 未マージである。手順 3 の判定が誤っている。削除しない
 
 detached HEAD では次の warning が出るが、**削除が成功していれば正常**である。upstream にマージ済みであることは確認できており、拒否ではない。
@@ -220,7 +247,7 @@ git worktree list
 git branch -a
 ```
 
-削除した対象、保留した対象、その理由を報告する。
+削除した対象、保留した対象、その理由を報告する。手順 7 で引き継いだ未コミット変更（checkout 後の `git status --short`）、`git submodule update` を省略した場合の public の commit と gitlink、手順 7 が衝突で停止した場合の衝突パスも報告する。
 
 ## Red Flags: 手を止めてワークフローに戻る
 
@@ -249,12 +276,15 @@ git branch -a
 | 「手早くと言われた」 | 照合は数秒で終わる。失ったレビューの再生成はそれより桁違いに高い |
 | 「untracked が出るのは仕方ない。毎回訊けばよい」 | 訊かれるのは、判定不能な生成物を作り続けている上流の手順があるからである。生成側を直せば訊く必要そのものが無くなる |
 | 「毎回同じ確認で面倒なので `.gitignore` に入れる」 | `git status` から消えるだけで、復元不能なファイルであることは変わらない。gitignore 対象は本スキルのガードレールで照合なしの削除を禁じており、判定不能なまま残り続ける |
+| 「メイン作業ツリーが dirty なので、origin/main への更新も branch 削除も止める方が安全」 | `--force` / `--merge` なしの `git checkout` は、衝突すると何も変更せずに中断する。失うかどうかは dirty かどうかではなく checkout の成否で決まる。一律に止めると、失うものが無い整理まで止まる |
 
 ## ガードレール
 
 - ローカル `main` branch を作成しない。
 - `git branch -D` でマージ判定を握り潰さない。
 - clean を確認していない worktree に `--force` を付けない。
+- 手順 7 の checkout・submodule 更新の衝突を `--force` / `--merge` / `git stash` / `git reset` で回避しない。衝突したら停止して報告する。
+- gitlink と別の commit を指している public を `git submodule update` で巻き戻さない。
 - ユーザー確認なしに `git push`（`--delete` を含む）を実行しない。
 - Open PR が残っている branch と worktree、および対応する `refs/pr-review/*` を削除しない。detached な pr-review worktree も含む。
 - `reviews/` や `docs_draft/` など gitignore 対象ディレクトリの内容を、照合せずに削除しない。

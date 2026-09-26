@@ -6,6 +6,11 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[4]
 SKILLS = [ROOT / f"{host}/skills/repo-cleanup-after-merge/SKILL.md" for host in (".agents", ".claude")]
+CONFLICT_BYPASS = "`--force` / `--merge` / `git stash` / `git reset`"
+
+
+def _section(content: str, start: str, end: str) -> str:
+    return content.split(start, maxsplit=1)[1].split(end, maxsplit=1)[0]
 
 
 @pytest.mark.parametrize("skill", SKILLS)
@@ -50,3 +55,59 @@ def test_valid_helper_debris_keeps_diff_rq_gate(skill: Path) -> None:
     assert "Files ... differ" in cleanup_step
     assert "stderr" in cleanup_step
     assert "previous-review.md" in cleanup_step
+
+
+@pytest.mark.parametrize("skill", SKILLS)
+def test_step7_gates_on_checkout_result_not_dirty_tree(skill: Path) -> None:
+    step7 = _section(skill.read_text(encoding="utf-8"), "### 7.", "### 8.")
+
+    assert "`git status --short` が空であることを確認する" not in step7
+    assert "git checkout --no-recurse-submodules --detach origin/main" in step7
+    assert "衝突パス" in step7
+    assert "手順 7 を停止する" in step7
+    assert "`git rev-parse HEAD` と `git status --short` が checkout 前の記録と一致" in step7
+    assert CONFLICT_BYPASS in step7
+
+
+@pytest.mark.parametrize("skill", SKILLS)
+def test_step7_keeps_public_off_gitlink(skill: Path) -> None:
+    content = skill.read_text(encoding="utf-8")
+    step7 = _section(content, "### 7.", "### 8.")
+    ownership = _section(content, "## 対象リポジトリの確定", "\n## ")
+
+    assert "git submodule status public" in step7
+    assert step7.index("git submodule status public") < step7.index("git checkout --no-recurse-submodules")
+    assert "先頭が空白または `-`" in step7
+    assert "先頭が `+`" in step7
+    assert "`git submodule update` を実行せず" in step7
+    assert "巻き戻さない" in step7
+    assert "`git -C public rev-parse HEAD` が変わっていない" in step7
+    assert "`git submodule status public` と `git submodule update --init public` は親側だけの操作" in ownership
+    assert "親経路の手順 7" in ownership
+
+
+@pytest.mark.parametrize("skill", SKILLS)
+def test_step8_branch_deletion_does_not_depend_on_dirty_tree(skill: Path) -> None:
+    step8 = _section(skill.read_text(encoding="utf-8"), "### 8.", "### 9.")
+
+    assert "dirty なだけでは止めない" in step8
+    assert "手順 7 が衝突で停止した場合" in step8
+
+
+@pytest.mark.parametrize("skill", SKILLS)
+def test_step11_reports_carried_changes_and_skipped_update(skill: Path) -> None:
+    step11 = _section(skill.read_text(encoding="utf-8"), "### 11.", "\n## ")
+
+    assert "手順 7 で引き継いだ未コミット変更" in step11
+    assert "`git submodule update` を省略した" in step11
+
+
+@pytest.mark.parametrize(
+    ("skill", "heading"),
+    [(SKILLS[0], "## ガードレール"), (SKILLS[1], "## やらないこと")],
+)
+def test_guardrails_forbid_bypassing_checkout_conflicts(skill: Path, heading: str) -> None:
+    prohibitions = _section(skill.read_text(encoding="utf-8"), heading, "## 関連スキル")
+
+    assert CONFLICT_BYPASS in prohibitions
+    assert "gitlink と別の commit を指している public" in prohibitions
