@@ -4,8 +4,9 @@ import shutil
 import socket
 import stat
 import subprocess
+import sys
 from pathlib import Path
-from typing import NoReturn
+from typing import NamedTuple, NoReturn
 
 import pytest
 
@@ -22,8 +23,9 @@ from tools.review_triage.models import (
 )
 
 REVIEWED_HEAD = "a" * 40
-MINIMAL = (
-    "- 対象: PR #999 / head `aaaaaaaaaaaa` / 2026-09-22\n"
+HEADER_LINE = "- 対象: PR #999 / head `aaaaaaaaaaaa` / 2026-09-22"
+MINIMAL = HEADER_LINE + (
+    "\n"
     "\n"
     "## Low\n"
     "\n"
@@ -35,6 +37,11 @@ MINIMAL = (
     "- 根拠: 合成データ。\n"
     "- 推奨対応: なし。\n"
 )
+FIXTURES = Path(__file__).parent / "fixtures" / "input"
+SYNTHETIC = FIXTURES / "pr-901-synthetic"
+ODD = FIXTURES / "pr-902-odd"
+ACTIVE_FIELDS = ("位置", "検出時 HEAD", "内容", "根拠", "推奨対応")
+RESOLVED_FIELDS = ("検出時 HEAD", "解消確認時 HEAD", "確認根拠")
 
 
 def _review_dir(tmp_path: Path, files: dict[str, str], name: str = "pr-999-runtime") -> Path:
@@ -45,20 +52,17 @@ def _review_dir(tmp_path: Path, files: dict[str, str], name: str = "pr-999-runti
     return directory
 
 
-def _load(directory: Path) -> ReviewBatch:
-    return load_reviews(directory, repository=Repository.PARENT, reviewed_head=REVIEWED_HEAD)
+def _load(
+    directory: Path, *, repository: Repository = Repository.PARENT, reviewed_head: str = REVIEWED_HEAD
+) -> ReviewBatch:
+    return load_reviews(directory, repository=repository, reviewed_head=reviewed_head)
 
 
-FIXTURES = Path(__file__).parent / "fixtures" / "input"
-SYNTHETIC = FIXTURES / "pr-901-synthetic"
-ODD = FIXTURES / "pr-902-odd"
-HEADER_LINE = "- 対象: PR #999 / head `aaaaaaaaaaaa` / 2026-09-22"
-ACTIVE_FIELDS = ("位置", "検出時 HEAD", "内容", "根拠", "推奨対応")
-RESOLVED_FIELDS = ("検出時 HEAD", "解消確認時 HEAD", "確認根拠")
+def _line_no_by_prefix(path: Path, prefix: str, occurrence: int = 1) -> int:
+    """fixture ``path`` の中で ``prefix`` で始まる（前方一致）``occurrence`` 番目の行の行番号（1 始まり）。
 
-
-def _line_of(path: Path, prefix: str, occurrence: int = 1) -> int:
-    """fixture の中で ``prefix`` で始まる ``occurrence`` 番目の行番号（1 始まり）。行番号を手で数えないため。"""
+    行番号を手で数えないため。
+    """
     seen = 0
     for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), start=1):
         if line.startswith(prefix):
@@ -68,13 +72,21 @@ def _line_of(path: Path, prefix: str, occurrence: int = 1) -> int:
     raise AssertionError(f"{prefix!r} (occurrence {occurrence}) not found in {path.name}")
 
 
+def _line_no_exact(text: str, line: str) -> int:
+    """実行時に組み立てた本文 ``text`` の中で ``line`` と完全一致する最初の行の行番号（1 始まり）。"""
+    return text.split("\n").index(line) + 1
+
+
 def _by_id(batch: ReviewBatch) -> dict[str, ReviewFinding]:
     return {finding.finding_id: finding for finding in batch.findings}
 
 
-def _number(text: str, line: str) -> int:
-    """実行時に組み立てた本文 ``text`` の中で ``line`` と一致する最初の行の行番号（1 始まり）。"""
-    return text.split("\n").index(line) + 1
+def _history(batch: ReviewBatch) -> list[tuple[str, str, str]]:
+    return [(row.reviewed_at, row.head, row.mode) for row in batch.files[0].history]
+
+
+def _unparsed_spans(batch: ReviewBatch) -> list[tuple[int, int, str]]:
+    return [(block.line_start, block.line_end, block.reason) for block in batch.unparsed]
 
 
 def test_default_file_limit_is_one_megabyte() -> None:
@@ -102,14 +114,140 @@ def test_rejects_bad_reviewed_head_repository_and_review_dir(tmp_path: Path) -> 
         _load(link)
 
 
-def test_root_directory_is_rejected_without_listing_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    # `/` は resolve() 後の名前が空なので、一覧を取る前に ReviewInputError で止まる
-    def refuse_listing(self: Path) -> NoReturn:
-        raise AssertionError(f"{self} must not be listed")
+def test_root_directory_is_rejected_without_opening_or_listing_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    # `/` は resolve() 後の名前が空なので、開く前・一覧を取る前に ReviewInputError で止まる
+    def refuse(*args: object, **kwargs: object) -> NoReturn:
+        raise AssertionError(f"/ must not be opened or listed: {args!r}")
 
-    monkeypatch.setattr(Path, "iterdir", refuse_listing)
-    with pytest.raises(ReviewInputError):
-        _load(Path("/"))
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", refuse)
+        patch.setattr(os, "listdir", refuse)
+        patch.setattr(Path, "iterdir", refuse)
+        with pytest.raises(ReviewInputError):
+            _load(Path("/"))
+
+
+def test_review_dir_whose_name_is_not_utf8_is_rejected(tmp_path: Path) -> None:
+    raw = os.path.join(os.fsencode(tmp_path), b"pr-\xff")
+    try:
+        os.mkdir(raw)
+    except OSError:
+        pytest.skip("the filesystem refuses names that are not valid UTF-8")
+    directory = Path(os.fsdecode(raw))
+    (directory / "ok.md").write_text(MINIMAL, encoding="utf-8")
+    with pytest.raises(ReviewInputError, match=r"pr-\\xff"):
+        _load(directory)
+
+
+class _OpenRecord(NamedTuple):
+    path: str
+    flags: int
+    dir_fd: int | None
+    descriptor: int
+
+
+def _record_opens(monkeypatch: pytest.MonkeyPatch) -> list[_OpenRecord]:
+    """``os.open`` を実際に呼んだうえで、渡したパス・フラグ・``dir_fd`` と返した記述子を順に記録する。"""
+    real_open = os.open
+    opened: list[_OpenRecord] = []
+
+    def recording_open(
+        path: str | os.PathLike[str], flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+    ) -> int:
+        descriptor = real_open(path, flags, mode, dir_fd=dir_fd)
+        opened.append(_OpenRecord(os.fspath(path), flags, dir_fd, descriptor))
+        return descriptor
+
+    monkeypatch.setattr(os, "open", recording_open)
+    return opened
+
+
+def _swap_for_symlink(directory: Path, target: Path) -> Path:
+    """``directory`` を横へ移し、元の場所に ``target`` への symlink を置く。移した先を返す。"""
+    moved = directory.rename(directory.with_name(directory.name + "-moved-away"))
+    directory.symlink_to(target, target_is_directory=True)
+    return moved
+
+
+def test_review_dir_that_becomes_a_symlink_before_it_is_opened_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = _review_dir(tmp_path, {"ok.md": MINIMAL})
+    outside = _review_dir(tmp_path, {"outside.md": MINIMAL}, name="outside")
+    real_open = os.open
+    swapped: list[Path] = []
+
+    def swap_then_open(
+        path: str | os.PathLike[str], flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+    ) -> int:
+        # 引数の検査の後、review_dir を開く直前に symlink へ差し替える
+        if dir_fd is None and os.fspath(path) == os.fspath(directory) and not swapped:
+            swapped.append(_swap_for_symlink(directory, outside))
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", swap_then_open)
+    with pytest.raises(ReviewInputError, match="cannot be opened"):
+        _load(directory)
+    monkeypatch.undo()
+    assert swapped == [tmp_path / "pr-999-runtime-moved-away"]
+
+
+def test_review_dir_swapped_for_a_symlink_after_it_is_opened_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = _review_dir(tmp_path, {"ok.md": MINIMAL})
+    outside = _review_dir(
+        tmp_path, {"outside.md": MINIMAL.replace("最小の指摘", "outside-only-title")}, name="outside"
+    )
+    real_open = os.open
+    swapped: list[Path] = []
+
+    def open_then_swap(
+        path: str | os.PathLike[str], flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+    ) -> int:
+        descriptor = real_open(path, flags, mode, dir_fd=dir_fd)
+        # review_dir を開いた直後に、元の場所を review_dir の外を指す symlink へ差し替える
+        if dir_fd is None and os.fspath(path) == os.fspath(directory) and not swapped:
+            swapped.append(_swap_for_symlink(directory, outside))
+        return descriptor
+
+    monkeypatch.setattr(os, "open", open_then_swap)
+    batch = _load(directory)
+    monkeypatch.undo()
+    assert swapped == [tmp_path / "pr-999-runtime-moved-away"]
+    assert directory.is_symlink()
+    # 開いた記述子が元のディレクトリを固定するので、差し替え後のリンク先は読まない
+    assert batch.review_dir == "pr-999-runtime"
+    assert [review_file.source_file for review_file in batch.files] == ["ok.md"]
+    assert [finding.title for finding in batch.findings] == ["最小の指摘"]
+    assert batch.anomalies == ()
+    dumped = batch.model_dump_json()
+    assert "outside-only-title" not in dumped
+    assert "outside.md" not in dumped
+
+
+def test_listing_failure_raises_review_input_error_and_closes_the_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = _review_dir(tmp_path, {"ok.md": MINIMAL})
+    opened = _record_opens(monkeypatch)
+    real_close = os.close
+    closed: list[int] = []
+
+    def recording_close(fd: int) -> None:
+        closed.append(fd)
+        real_close(fd)
+
+    def refuse_listing(path: object) -> NoReturn:
+        raise PermissionError("listing refused")
+
+    monkeypatch.setattr(os, "close", recording_close)
+    monkeypatch.setattr(os, "listdir", refuse_listing)
+    with pytest.raises(ReviewInputError, match="cannot be listed"):
+        _load(directory)
+    monkeypatch.undo()
+    assert [record.path for record in opened] == [os.fspath(directory)]
+    assert closed == [opened[0].descriptor]
 
 
 def test_accepts_repository_given_as_string(tmp_path: Path) -> None:
@@ -124,6 +262,52 @@ def test_accepts_repository_given_as_string(tmp_path: Path) -> None:
     assert batch.reviewed_head == REVIEWED_HEAD
     assert [review_file.source_file for review_file in batch.files] == ["ok.md"]
     assert batch.files[0].model_name == "ok"
+
+
+def test_finding_key_depends_on_the_repository(tmp_path: Path) -> None:
+    directory = _review_dir(tmp_path, {"m.md": MINIMAL})
+    keys: dict[Repository, str] = {}
+    for repository in (Repository.PUBLIC, Repository.PARENT):
+        [finding] = _load(directory, repository=repository).findings
+        assert finding.repository is repository
+        assert finding.finding_key == finding_key(repository, "pr-999-runtime", "m/active/L-1")
+        keys[repository] = finding.finding_key
+    assert keys[Repository.PUBLIC] != keys[Repository.PARENT]
+
+
+@pytest.mark.parametrize(
+    ("header_head", "reviewed_head", "differs"),
+    [
+        ("aaaaaaaaaaaa", "aaaaaaa", False),
+        ("aaaaaaa", "a" * 40, False),
+        ("abcdef0123", "abcdef0", False),
+        ("abcdef0", "abcdef0123456789", False),
+        ("abcdef1", "abcdef0123", True),
+        ("aaaaaab", "a" * 40, True),
+    ],
+)
+def test_short_heads_are_accepted_and_compared_as_prefixes_both_ways(
+    tmp_path: Path, header_head: str, reviewed_head: str, differs: bool
+) -> None:
+    text = MINIMAL.replace("head `aaaaaaaaaaaa`", f"head `{header_head}`")
+    batch = _load(_review_dir(tmp_path, {"m.md": text}), reviewed_head=reviewed_head)
+    assert (batch.reviewed_head, batch.files[0].header_head) == (reviewed_head, header_head)
+    expected = f"m.md: header head {header_head} differs from reviewed_head {reviewed_head}"
+    assert batch.anomalies == ((expected,) if differs else ())
+    assert [finding.finding_id for finding in batch.findings] == ["m/active/L-1"]
+
+
+def test_relative_review_dir_gives_the_same_batch_as_the_absolute_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = _review_dir(tmp_path, {"m.md": MINIMAL})
+    absolute = _load(directory)
+    monkeypatch.chdir(directory)
+    relative = _load(Path("."))
+    assert relative.review_dir == "pr-999-runtime"
+    assert relative.model_dump() == absolute.model_dump()
+    [finding] = relative.findings
+    assert finding.finding_key == finding_key(Repository.PARENT, "pr-999-runtime", "m/active/L-1")
 
 
 def test_skips_entries_it_must_not_read(tmp_path: Path) -> None:
@@ -146,6 +330,33 @@ def test_skips_entries_it_must_not_read(tmp_path: Path) -> None:
     )
 
 
+def test_entry_names_that_are_not_utf8_are_shown_escaped_and_not_read(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.md"
+    outside.write_text(MINIMAL, encoding="utf-8")
+    directory = _review_dir(tmp_path, {"ok.md": MINIMAL})
+    raw = os.fsencode(directory)
+    try:
+        for name, data in ((b"\xff.md", MINIMAL.encode()), (b".\xfe", b"hidden"), (b"x\xfd.txt", b"memo")):
+            with open(os.path.join(raw, name), "wb") as handle:
+                handle.write(data)
+        os.mkdir(os.path.join(raw, b"d\xfc"))
+        os.symlink(os.fsencode(outside), os.path.join(raw, b"l\xfb.md"))
+    except OSError:
+        pytest.skip("the filesystem refuses names that are not valid UTF-8")
+    batch = _load(directory)
+    assert [review_file.source_file for review_file in batch.files] == ["ok.md"]
+    assert [finding.source_file for finding in batch.findings] == ["ok.md"]
+    # 名前の不正なバイトは \xff の形で記録し、名前が UTF-8 として不正な .md は開かずに読み飛ばす
+    assert batch.anomalies == (
+        ".\\xfe: ignored hidden entry",
+        "d\\xfc: ignored directory",
+        "l\\xfb.md: skipped symlink",
+        "x\\xfd.txt: ignored non-markdown entry",
+        "\\xff.md: skipped, not valid UTF-8",
+    )
+    batch.model_dump_json()
+
+
 def test_skip_conditions_are_checked_in_table_order(tmp_path: Path) -> None:
     # hidden → symlink → ディレクトリ → 非 md の順に判定する。先に当てはまった理由だけを記録する
     outside = tmp_path / "outside.md"
@@ -163,6 +374,14 @@ def test_skip_conditions_are_checked_in_table_order(tmp_path: Path) -> None:
     )
 
 
+def test_markdown_suffix_is_case_sensitive_and_checked_before_the_file_type(tmp_path: Path) -> None:
+    directory = _review_dir(tmp_path, {"ok.md": MINIMAL, "X.MD": MINIMAL})
+    os.mkfifo(directory / "p.fifo")
+    batch = _load(directory)
+    assert [review_file.source_file for review_file in batch.files] == ["ok.md"]
+    assert batch.anomalies == ("X.MD: ignored non-markdown entry", "p.fifo: ignored non-markdown entry")
+
+
 def test_skips_oversized_files_without_truncating(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     directory = _review_dir(tmp_path, {"big.md": MINIMAL})
     monkeypatch.setattr(inputs, "REVIEW_FILE_BYTE_LIMIT", 64)
@@ -172,16 +391,59 @@ def test_skips_oversized_files_without_truncating(tmp_path: Path, monkeypatch: p
     assert batch.anomalies == ("big.md: skipped, larger than 64 bytes", "no review files")
 
 
-def _report_lstat(monkeypatch: pytest.MonkeyPatch, entry: Path, reported: os.stat_result) -> None:
-    """``entry`` の ``os.lstat`` だけ ``reported`` を返す。lstat の後で項目が差し替えられた状況を再現する。"""
-    real_lstat = os.lstat
+def test_file_of_exactly_the_limit_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    prefix = HEADER_LINE + " "
+    text = prefix + "x" * (63 - len(prefix.encode())) + "\n"
+    assert len(text.encode()) == 64
+    monkeypatch.setattr(inputs, "REVIEW_FILE_BYTE_LIMIT", 64)
+    batch = _load(_review_dir(tmp_path, {"edge.md": text}))
+    assert [review_file.source_file for review_file in batch.files] == ["edge.md"]
+    assert (batch.files[0].target_pr, batch.anomalies) == (999, ())
 
-    def fake_lstat(path: str | os.PathLike[str], *, dir_fd: int | None = None) -> os.stat_result:
-        if os.fspath(path) == os.fspath(entry):
+
+def _with_size(info: os.stat_result, size: int) -> os.stat_result:
+    fields = list(info)
+    fields[stat.ST_SIZE] = size
+    return os.stat_result(fields)
+
+
+def _report_entry_stat(monkeypatch: pytest.MonkeyPatch, name: str, reported: os.stat_result) -> list[str]:
+    """review_dir の記述子からの lstat で ``name`` だけ ``reported`` を返す。
+
+    対象は ``os.stat(name, dir_fd=..., follow_symlinks=False)`` の呼び出しだけで、それ以外は本物に任せる。
+    lstat の後で項目が差し替えられた状況を再現する。偽の値を返すたびに ``name`` を記録したリストを返す。
+    """
+    real_stat = os.stat
+    hits: list[str] = []
+
+    def fake_stat(
+        path: str | os.PathLike[str] | int, *, dir_fd: int | None = None, follow_symlinks: bool = True
+    ) -> os.stat_result:
+        if dir_fd is not None and not follow_symlinks and path == name:
+            hits.append(name)
             return reported
-        return real_lstat(path, dir_fd=dir_fd)
+        return real_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
 
-    monkeypatch.setattr(os, "lstat", fake_lstat)
+    monkeypatch.setattr(os, "stat", fake_stat)
+    return hits
+
+
+def _report_fstat(monkeypatch: pytest.MonkeyPatch, name: str, reported: os.stat_result) -> list[str]:
+    """``name`` を開いた記述子の ``os.fstat`` だけ ``reported`` を返す。開いた後で中身が変わった状況を再現する。"""
+    opened = _record_opens(monkeypatch)
+    real_fstat = os.fstat
+    hits: list[str] = []
+
+    def fake_fstat(fd: int) -> os.stat_result:
+        # 閉じた記述子の番号は再利用されるので、その番号を最後に返した open だけを見る
+        latest = next((record for record in reversed(opened) if record.descriptor == fd), None)
+        if latest is not None and latest.path == name:
+            hits.append(name)
+            return reported
+        return real_fstat(fd)
+
+    monkeypatch.setattr(os, "fstat", fake_fstat)
+    return hits
 
 
 def test_entry_swapped_to_a_symlink_after_lstat_is_not_followed(
@@ -190,31 +452,93 @@ def test_entry_swapped_to_a_symlink_after_lstat_is_not_followed(
     outside = tmp_path / "outside.md"
     outside.write_text(MINIMAL.replace("最小の指摘", "outside-only-title"), encoding="utf-8")
     directory = _review_dir(tmp_path, {})
-    swap = directory / "swap.md"
-    swap.symlink_to(outside)
+    (directory / "swap.md").symlink_to(outside)
     # lstat は review_dir の外にある通常ファイルの情報を返すが、open は O_NOFOLLOW でリンクをたどらない
-    _report_lstat(monkeypatch, swap, os.lstat(outside))
+    hits = _report_entry_stat(monkeypatch, "swap.md", os.lstat(outside))
     batch = _load(directory)
     monkeypatch.undo()
+    assert hits == ["swap.md"]
     assert batch.anomalies == ("swap.md: skipped, unreadable (OSError)", "no review files")
     assert (batch.files, batch.findings, batch.unparsed) == ((), (), ())
     assert "outside-only-title" not in batch.model_dump_json()
+
+
+def test_fifo_swapped_in_after_lstat_is_skipped_without_blocking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    regular = tmp_path / "regular.md"
+    regular.write_text(MINIMAL, encoding="utf-8")
+    directory = _review_dir(tmp_path, {})
+    os.mkfifo(directory / "swap.md")
+    # lstat は通常ファイルの情報を返すが、開いた後の fstat で FIFO と分かる
+    hits = _report_entry_stat(monkeypatch, "swap.md", os.lstat(regular))
+    real_open = os.open
+
+    def nonblocking_only(
+        path: str | os.PathLike[str], flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+    ) -> int:
+        # O_NONBLOCK なしで FIFO を開くと書き手が現れるまで止まるので、止まる前にテストを失敗させる
+        if os.fspath(path) == "swap.md" and not flags & os.O_NONBLOCK:
+            raise AssertionError("swap.md would block without O_NONBLOCK")
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", nonblocking_only)
+    batch = _load(directory)
+    monkeypatch.undo()
+    assert hits == ["swap.md"]
+    assert (batch.files, batch.findings, batch.unparsed) == ((), (), ())
+    assert batch.anomalies == ("swap.md: skipped non-regular file", "no review files")
 
 
 def test_file_larger_than_its_lstat_size_is_skipped_without_truncating(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     directory = _review_dir(tmp_path, {"grown.md": MINIMAL})
-    grown = directory / "grown.md"
-    fields = list(os.lstat(grown))
-    fields[stat.ST_SIZE] = 1
     # lstat の時点では上限以下に見えても、開いた後の大きさで判定し、切り詰めて読まない
     monkeypatch.setattr(inputs, "REVIEW_FILE_BYTE_LIMIT", 64)
-    _report_lstat(monkeypatch, grown, os.stat_result(fields))
+    hits = _report_entry_stat(monkeypatch, "grown.md", _with_size(os.lstat(directory / "grown.md"), 1))
     batch = _load(directory)
     monkeypatch.undo()
+    assert hits == ["grown.md"]
     assert (batch.files, batch.findings) == ((), ())
     assert batch.anomalies == ("grown.md: skipped, larger than 64 bytes", "no review files")
+
+
+def test_file_growing_after_fstat_is_skipped_without_truncating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = _review_dir(tmp_path, {"grown.md": MINIMAL})
+    assert len(MINIMAL.encode()) > 64
+    # lstat も fstat も 1 バイトと報告するが、実際には上限より大きい（開いた後に伸びた状況）。
+    # 上限 + 1 バイトまで読んで大きさを確かめ、切り詰めた本文を解析しない
+    small = _with_size(os.lstat(directory / "grown.md"), 1)
+    monkeypatch.setattr(inputs, "REVIEW_FILE_BYTE_LIMIT", 64)
+    stat_hits = _report_entry_stat(monkeypatch, "grown.md", small)
+    fstat_hits = _report_fstat(monkeypatch, "grown.md", small)
+    batch = _load(directory)
+    monkeypatch.undo()
+    assert (stat_hits, fstat_hits) == (["grown.md"], ["grown.md"])
+    assert (batch.files, batch.findings, batch.unparsed) == ((), (), ())
+    assert batch.anomalies == ("grown.md: skipped, larger than 64 bytes", "no review files")
+
+
+def test_fstat_size_over_the_limit_is_skipped_before_reading(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    directory = _review_dir(tmp_path, {"small.md": "0123456789"})
+    monkeypatch.setattr(inputs, "REVIEW_FILE_BYTE_LIMIT", 64)
+    # lstat の後で上限を超えたことが fstat で分かれば、読む前に止める（R-7）
+    hits = _report_fstat(monkeypatch, "small.md", _with_size(os.lstat(directory / "small.md"), 65))
+    real_read = os.read
+    reads: list[int] = []
+
+    def recording_read(fd: int, length: int) -> bytes:
+        reads.append(fd)
+        return real_read(fd, length)
+
+    monkeypatch.setattr(os, "read", recording_read)
+    batch = _load(directory)
+    monkeypatch.undo()
+    assert (hits, reads) == (["small.md"], [])
+    assert batch.anomalies == ("small.md: skipped, larger than 64 bytes", "no review files")
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can read files without permission bits")
@@ -268,6 +592,8 @@ def test_reads_header_and_review_history() -> None:
         ("# PR #12 レビュー", (None, None, None)),
         ("- 対象: local main `0123456`...HEAD `89abcde` / 2026-08-01", (None, None, None)),
         ("- 対象: PR #0 / head `0123456789ab` / 2026-09-01", (None, None, None)),
+        ("x - 対象: PR #12 / head `0123456789ab` / 2026-09-01", (None, None, None)),
+        ("- 対象: PR #12 / head `0123456789ab` / 2026-09-0112", (None, None, None)),
     ],
 )
 def test_header_line_variants(
@@ -278,6 +604,22 @@ def test_header_line_variants(
     review_file = batch.files[0]
     assert (review_file.target_pr, review_file.header_head, review_file.header_date) == expected
     assert ("m.md:1: unrecognized header line" in batch.anomalies) == (expected[0] is None)
+
+
+def test_pr_number_too_long_for_int_is_an_unrecognized_header(tmp_path: Path) -> None:
+    # Python の int 変換は既定で 4300 桁までなので、4301 桁の PR 番号は読めない。1 ファイルの問題で全体を止めない
+    text = MINIMAL.replace("PR #999", "PR #1" + "0" * 4300)
+    previous = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(4300)
+    try:
+        batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    finally:
+        sys.set_int_max_str_digits(previous)
+    review_file = batch.files[0]
+    assert (review_file.target_pr, review_file.header_head, review_file.header_date) == (None, None, None)
+    assert batch.anomalies == ("m.md:1: unrecognized header line",)
+    [finding] = batch.findings
+    assert (finding.finding_id, finding.reviewed_head) == ("m/active/L-1", None)
 
 
 def test_history_rows_with_an_empty_first_or_third_cell_are_recorded(tmp_path: Path) -> None:
@@ -304,7 +646,125 @@ def test_history_rows_with_an_empty_first_or_third_cell_are_recorded(tmp_path: P
         ("2026-09-22T01:00:00Z", "aaaaaaaaaaaa", "Update")
     ]
     assert batch.anomalies == tuple(
-        f"m.md:{_number(text, row)}: unrecognized review history row" for row in (empty_first, empty_third, four_cells)
+        f"m.md:{_line_no_exact(text, row)}: unrecognized review history row"
+        for row in (empty_first, empty_third, four_cells)
+    )
+
+
+def test_fenced_lines_in_review_history_are_not_rows(tmp_path: Path) -> None:
+    text = "\n".join(
+        [
+            HEADER_LINE,
+            "",
+            "## Review history",
+            "",
+            "| Reviewed at (UTC) | HEAD | Mode |",
+            "| --- | --- | --- |",
+            "| 2026-09-20T00:00:00Z | `aaaaaaaaaaaa` | Initial |",
+            "",
+            "```text",
+            "| x | `0123456789ab` | y |",
+            "| junk |",
+            "```",
+            "| 2026-09-21T00:00:00Z | `bbbbbbbbbbbb` | Update |",
+            "",
+        ]
+    )
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    # フェンス内の行は表の行として読まない（履歴にも anomaly にもならない）
+    assert _history(batch) == [
+        ("2026-09-20T00:00:00Z", "aaaaaaaaaaaa", "Initial"),
+        ("2026-09-21T00:00:00Z", "bbbbbbbbbbbb", "Update"),
+    ]
+    assert batch.anomalies == ()
+
+
+@pytest.mark.parametrize("sub_heading", ["### 補足", "### L-1: 履歴の中にある指摘の形の見出し"])
+def test_sub_headings_inside_review_history_do_not_stop_the_table(tmp_path: Path, sub_heading: str) -> None:
+    broken = "| broken |"
+    text = "\n".join(
+        [
+            HEADER_LINE,
+            "",
+            "## Review history",
+            "",
+            "### 過去の実行",
+            "",
+            "| Reviewed at (UTC) | HEAD | Mode |",
+            "| --- | --- | --- |",
+            "| 2026-09-20T00:00:00Z | `aaaaaaaaaaaa` | Initial |",
+            sub_heading,
+            "| 2026-09-21T00:00:00Z | `aaaaaaaaaaaa` | Update |",
+            broken,
+            "",
+            "## Summary",
+            "",
+            "| 2026-09-22T00:00:00Z | `aaaaaaaaaaaa` | NotHistory |",
+            "",
+        ]
+    )
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    # 節の境界は # と ## だけなので、### の小見出しの後の表の行も履歴として読む
+    assert _history(batch) == [
+        ("2026-09-20T00:00:00Z", "aaaaaaaaaaaa", "Initial"),
+        ("2026-09-21T00:00:00Z", "aaaaaaaaaaaa", "Update"),
+    ]
+    assert batch.anomalies == (f"m.md:{_line_no_exact(text, broken)}: unrecognized review history row",)
+    # 指摘の形の見出しは、履歴の節でも「指摘の節の外にある指摘の見出し」として unparsed に残す
+    heading = _line_no_exact(text, sub_heading)
+    outside = [(heading, heading + 2, "finding heading outside a finding section")]
+    assert _unparsed_spans(batch) == (outside if sub_heading.startswith("### L-1:") else [])
+
+
+def test_review_history_separators_with_colons_and_repeated_header_rows(tmp_path: Path) -> None:
+    text = "\n".join(
+        [
+            HEADER_LINE,
+            "",
+            "## Review history",
+            "",
+            "| Reviewed at (UTC) | HEAD | Mode |",
+            "| :--- | :---: | ---: |",
+            "| 2026-09-20T00:00:00Z | `aaaaaaaaaaaa` | Initial |",
+            "",
+            "| reviewed_at | head commit | mode |",
+            "| --- | --- | --- |",
+            "| 2026-09-21T00:00:00Z | `bbbbbbbbbbbb` | Update |",
+            "",
+        ]
+    )
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    # 区切り行はコロン付きでも読み飛ばし、同じ節の 2 つ目の表の見出し行も 1 つ目と同じく読み飛ばす
+    assert _history(batch) == [
+        ("2026-09-20T00:00:00Z", "aaaaaaaaaaaa", "Initial"),
+        ("2026-09-21T00:00:00Z", "bbbbbbbbbbbb", "Update"),
+    ]
+    assert batch.anomalies == ()
+
+
+def test_review_history_head_cells_must_be_hex_heads_as_a_whole(tmp_path: Path) -> None:
+    rows = [
+        "| 2026-09-21T00:00:00Z | `aaaaaaaaaaaa` (rebased) | Update |",
+        "| 2026-09-21T01:00:00Z | `AAAAAAAAAAAA` | Update |",
+        "| 2026-09-21T02:00:00Z | `" + "a" * 41 + "` | Update |",
+    ]
+    text = "\n".join(
+        [
+            HEADER_LINE,
+            "",
+            "## Review history",
+            "",
+            "| Reviewed at (UTC) | HEAD | Mode |",
+            "| --- | --- | --- |",
+            "| 2026-09-20T00:00:00Z | aaaaaaa | Initial |",
+            *rows,
+            "",
+        ]
+    )
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    assert _history(batch) == [("2026-09-20T00:00:00Z", "aaaaaaa", "Initial")]
+    assert batch.anomalies == tuple(
+        f"m.md:{_line_no_exact(text, row)}: unrecognized review history row" for row in rows
     )
 
 
@@ -390,8 +850,8 @@ def test_finding_fields_lines_and_body() -> None:
     batch = _load(SYNTHETIC)
     alpha_path = SYNTHETIC / "alpha-model.md"
     finding = _by_id(batch)["alpha-model/active/L-1"]
-    assert finding.line_start == _line_of(alpha_path, "### L-1:")
-    assert finding.line_end == _line_of(alpha_path, "```", occurrence=2)
+    assert finding.line_start == _line_no_by_prefix(alpha_path, "### L-1:")
+    assert finding.line_end == _line_no_by_prefix(alpha_path, "```", occurrence=2)
     lines = alpha_path.read_text(encoding="utf-8").split("\n")
     assert finding.body == "\n".join(lines[finding.line_start - 1 : finding.line_end])
     assert "### L-9: フェンス内の見出しは指摘ではない" in finding.body
@@ -446,16 +906,17 @@ def test_markers_missing_fields_and_recorded_anomalies() -> None:
     assert (second.code, second.marker, second.location) == ("L-1", Marker.NONE, "`src/tmp.py:20`")
     assert second.title == "同じ番号を 2 回使った指摘【検証済み・既出】"
     assert findings["beta-model/active/M-2"].severity is Severity.LOW
-    first_line = _line_of(beta_path, "### L-1:")
-    second_line = _line_of(beta_path, "### L-1:", occurrence=2)
+    first_line = _line_no_by_prefix(beta_path, "### L-1:")
+    second_line = _line_no_by_prefix(beta_path, "### L-1:", occurrence=2)
+    duplicate_line = _line_no_by_prefix(beta_path, "- 位置: `src/tmp.py:21`")
     assert batch.anomalies == (
         f"beta-model.md: header head bbbbbbbbbbbb differs from reviewed_head {REVIEWED_HEAD}",
-        f"beta-model.md:{_line_of(beta_path, '| 2026-09-18T09:00:00Z')}: unrecognized review history row",
+        f"beta-model.md:{_line_no_by_prefix(beta_path, '| 2026-09-18T09:00:00Z')}: unrecognized review history row",
         f"beta-model.md:{first_line}: unrecognized 検出時 HEAD value",
-        f"beta-model.md:{second_line}: unknown marker 【検証済み・既出】",
-        f"beta-model.md:{_line_of(beta_path, '- 位置: `src/tmp.py:21`')}: duplicate field 位置; first value kept",
+        f"beta-model.md:{second_line}: unknown marker 【...】",
+        f"beta-model.md:{duplicate_line}: duplicate field 位置; first value kept",
         f"beta-model.md:{second_line}: duplicate finding id beta-model/active/L-1; renamed to beta-model/active/L-1~2",
-        f"beta-model.md:{_line_of(beta_path, '### M-2:')}: code M-2 does not match section Low",
+        f"beta-model.md:{_line_no_by_prefix(beta_path, '### M-2:')}: code M-2 does not match section Low",
     )
 
 
@@ -463,20 +924,20 @@ def test_marker_is_split_at_the_first_opening_after_the_last_inner_closing(tmp_p
     # 末尾の 】 と、その手前にある最後の 】 より後で最初の 【 との間をマーカとする。
     # 閉じない 【 を大量に並べた見出しも同じ規則で title・marker・anomaly を決める（時間は assert しない）
     many = 20_000
-    # (見出しの題名部分, title, marker, anomaly unknown marker 【...】 の中身。anomaly がなければ None)
-    cases: list[tuple[str, str, Marker, str | None]] = [
-        ("a【b【c】", "a【b【c】", Marker.NONE, "b【c"),
-        ("a】【b】", "a】【b】", Marker.NONE, "b"),
-        ("a】【検証済み】", "a】", Marker.VERIFIED, None),
-        ("a【b】【要設計判断】", "a【b】", Marker.DESIGN_JUDGMENT, None),
-        ("a【検証済み】【確認推奨】", "a【検証済み】", Marker.CONFIRM_RECOMMENDED, None),
-        ("a【【検証済み】", "a【【検証済み】", Marker.NONE, "【検証済み"),
-        ("a【検証済み】 b", "a【検証済み】 b", Marker.NONE, None),
-        ("a 【確認推奨】", "a", Marker.CONFIRM_RECOMMENDED, None),
-        ("【】", "【】", Marker.NONE, ""),
-        ("【" * many, "【" * many, Marker.NONE, None),
-        ("【" * many + "】", "【" * many + "】", Marker.NONE, "【" * (many - 1)),
-        ("【" * many + "】【検証済み】", "【" * many + "】", Marker.VERIFIED, None),
+    # (見出しの題名部分, title, marker, 未知のマーカとして anomaly を記録するか)。未知のマーカは title に残す
+    cases: list[tuple[str, str, Marker, bool]] = [
+        ("a【b【c】", "a【b【c】", Marker.NONE, True),
+        ("a】【b】", "a】【b】", Marker.NONE, True),
+        ("a】【検証済み】", "a】", Marker.VERIFIED, False),
+        ("a【b】【要設計判断】", "a【b】", Marker.DESIGN_JUDGMENT, False),
+        ("a【検証済み】【確認推奨】", "a【検証済み】", Marker.CONFIRM_RECOMMENDED, False),
+        ("a【【検証済み】", "a【【検証済み】", Marker.NONE, True),
+        ("a【検証済み】 b", "a【検証済み】 b", Marker.NONE, False),
+        ("a 【確認推奨】", "a", Marker.CONFIRM_RECOMMENDED, False),
+        ("【】", "【】", Marker.NONE, True),
+        ("【" * many, "【" * many, Marker.NONE, False),
+        ("【" * many + "】", "【" * many + "】", Marker.NONE, True),
+        ("【" * many + "】【検証済み】", "【" * many + "】", Marker.VERIFIED, False),
     ]
     headings = [f"### L-{number}: {rest}" for number, (rest, _, _, _) in enumerate(cases, start=1)]
     text = "\n\n".join([HEADER_LINE, "## Low", *headings]) + "\n"
@@ -484,10 +945,11 @@ def test_marker_is_split_at_the_first_opening_after_the_last_inner_closing(tmp_p
     assert [(finding.title, finding.marker) for finding in batch.findings] == [
         (title, marker) for _, title, marker, _ in cases
     ]
+    # anomaly にはマーカの原文を写さず、固定の文言だけを記録する
     assert batch.anomalies == tuple(
-        f"m.md:{_number(text, heading)}: unknown marker 【{name}】"
-        for heading, (_, _, _, name) in zip(headings, cases, strict=True)
-        if name is not None
+        f"m.md:{_line_no_exact(text, heading)}: unknown marker 【...】"
+        for heading, (_, _, _, unknown) in zip(headings, cases, strict=True)
+        if unknown
     )
     assert batch.unparsed == ()
 
@@ -517,8 +979,8 @@ def test_duplicate_field_anomaly_only_for_fields_whose_values_are_used(tmp_path:
     assert "- 備考: 二つ目。" in active.body
     assert (active.missing, resolved.missing) == ((), ())
     assert batch.anomalies == (
-        f"m.md:{_number(text, '- 内容: 二つ目の内容。')}: duplicate field 内容; first value kept",
-        f"m.md:{_number(text, '- 確認根拠: 二つ目。')}: duplicate field 確認根拠; first value kept",
+        f"m.md:{_line_no_exact(text, '- 内容: 二つ目の内容。')}: duplicate field 内容; first value kept",
+        f"m.md:{_line_no_exact(text, '- 確認根拠: 二つ目。')}: duplicate field 確認根拠; first value kept",
     )
 
 
@@ -527,9 +989,25 @@ def test_third_finding_with_the_same_code_is_renamed_with_suffix_3(tmp_path: Pat
     batch = _load(_review_dir(tmp_path, {"m.md": text}))
     assert [finding.finding_id for finding in batch.findings] == ["m/active/L-1", "m/active/L-1~2", "m/active/L-1~3"]
     assert [finding.title for finding in batch.findings] == ["最小の指摘", "二つ目", "三つ目"]
+    second, third = _line_no_exact(text, "### L-1: 二つ目"), _line_no_exact(text, "### L-1: 三つ目")
     assert batch.anomalies == (
-        f"m.md:{_number(text, '### L-1: 二つ目')}: duplicate finding id m/active/L-1; renamed to m/active/L-1~2",
-        f"m.md:{_number(text, '### L-1: 三つ目')}: duplicate finding id m/active/L-1; renamed to m/active/L-1~3",
+        f"m.md:{second}: duplicate finding id m/active/L-1; renamed to m/active/L-1~2",
+        f"m.md:{third}: duplicate finding id m/active/L-1; renamed to m/active/L-1~3",
+    )
+
+
+def test_many_findings_with_the_same_code_are_renamed_in_order(tmp_path: Path) -> None:
+    count = 2000
+    heading = "### L-1: x"
+    text = "\n\n".join([HEADER_LINE, "## Low", *([heading] * count)]) + "\n"
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    ids = ["m/active/L-1", *(f"m/active/L-1~{number}" for number in range(2, count + 1))]
+    assert [finding.finding_id for finding in batch.findings] == ids
+    heading_lines = [number for number, line in enumerate(text.split("\n"), start=1) if line == heading]
+    assert [finding.line_start for finding in batch.findings] == heading_lines
+    assert batch.anomalies == tuple(
+        f"m.md:{line}: duplicate finding id m/active/L-1; renamed to {renamed}"
+        for line, renamed in zip(heading_lines[1:], ids[1:], strict=True)
     )
 
 
@@ -546,7 +1024,7 @@ def test_detected_head_value_boundaries(tmp_path: Path, value: str, expected: st
     batch = _load(_review_dir(tmp_path, {"m.md": text}))
     [finding] = batch.findings
     assert finding.detected_head == expected
-    anomaly = f"m.md:{_number(text, '### L-1: 最小の指摘')}: unrecognized 検出時 HEAD value"
+    anomaly = f"m.md:{_line_no_exact(text, '### L-1: 最小の指摘')}: unrecognized 検出時 HEAD value"
     assert batch.anomalies == ((anomaly,) if expected is None else ())
 
 
@@ -585,10 +1063,101 @@ def test_names_and_section_titles_are_read_literally(tmp_path: Path) -> None:
     [finding] = batch.findings
     assert (finding.finding_id, finding.location, finding.missing) == ("m/active/L-1", None, ("位置",))
     # (b) `## ` の後ろは末尾の空白だけ除く
-    heading = _number(text, "### L-2: 節名の前に空白が 2 つある")
+    heading = _line_no_exact(text, "### L-2: 節名の前に空白が 2 つある")
     assert [(block.line_start, block.line_end, block.reason) for block in batch.unparsed] == [
         (heading, heading, "finding heading outside a finding section")
     ]
+    assert batch.anomalies == ()
+
+
+def test_top_level_heading_ends_the_section_and_the_finding_block(tmp_path: Path) -> None:
+    paragraph = "本文 I-9 を含む段落"
+    text = MINIMAL + "\n".join(
+        [
+            "",
+            "# 付録",
+            "",
+            "付録の本文。",
+            "",
+            "### L-2: 付録の見出し",
+            "",
+            "## Info",
+            paragraph,
+            "### I-1(a): x",
+            "",
+        ]
+    )
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    [finding] = batch.findings
+    # `# ` は節の境界であり、指摘のブロックの終わりでもある
+    assert finding.line_end == _line_no_exact(text, "- 推奨対応: なし。")
+    assert "# 付録" not in finding.body
+    l2, block, i1a = (_line_no_exact(text, line) for line in ("### L-2: 付録の見出し", paragraph, "### I-1(a): x"))
+    # 見出しの前の段落は、その後の見出しのブロックより前に並ぶ（ファイル内の出現順）
+    assert _unparsed_spans(batch) == [
+        (l2, l2, "finding heading outside a finding section"),
+        (block, block, "text outside a finding heading"),
+        (i1a, i1a, "unrecognized finding heading"),
+    ]
+    assert batch.anomalies == ()
+
+
+def test_other_headings_outside_finding_sections_are_skipped(tmp_path: Path) -> None:
+    text = MINIMAL.replace("## Low\n", "## Summary\n\n### Low\n\n- L-1: 概要の一覧\n\n## Low\n")
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    assert [finding.finding_id for finding in batch.findings] == ["m/active/L-1"]
+    assert (batch.unparsed, batch.anomalies) == ((), ())
+
+
+def test_heading_with_only_a_marker_has_no_title(tmp_path: Path) -> None:
+    text = MINIMAL.replace("### L-1: 最小の指摘", "### L-1: 【検証済み】")
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    heading = _line_no_exact(text, "### L-1: 【検証済み】")
+    assert batch.findings == ()
+    assert _unparsed_spans(batch) == [
+        (heading, _line_no_exact(text, "- 推奨対応: なし。"), "finding heading without title")
+    ]
+    assert batch.anomalies == ()
+
+
+def test_bullet_rules(tmp_path: Path) -> None:
+    text = "\n".join(
+        [
+            HEADER_LINE,
+            "",
+            "## Low",
+            "",
+            "### L-1: 箇条の規則",
+            "",
+            "- 位置：`full-width.py:1`",
+            "- 内容:   前後に空白がある値  ",
+            "\tタブで字下げした継続行",
+            "",
+            "- 根拠:",
+            "- 推奨対応:    ",
+            "- 検出時 HEAD: abcdef0 の時点",
+            "",
+            "### L-2: 空白のない箇条",
+            "",
+            "-位置: `nospace.py:1`",
+            "- 検出時 HEAD: `aaaaaaaaaaaa`",
+            "- 内容: 合成データ。",
+            "- 根拠: 合成データ。",
+            "- 推奨対応: なし。",
+            "",
+        ]
+    )
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    first, second = batch.findings
+    # 全角コロンも区切りとして読み、値の前後の空白を除き、タブで始まる行も継続行にする
+    assert first.location == "`full-width.py:1`"
+    assert first.content == "前後に空白がある値  \n\tタブで字下げした継続行"
+    # 値が空（空白だけを含む）の箇条はフィールドにせず missing に入れる
+    assert (first.evidence, first.recommendation, first.missing) == (None, None, ("根拠", "推奨対応"))
+    # 検出時 HEAD はバッククォートがなくても読む
+    assert first.detected_head == "abcdef0"
+    # `-` の後に空白がない行は箇条ではない
+    assert (second.location, second.missing) == (None, ("位置",))
     assert batch.anomalies == ()
 
 
@@ -615,7 +1184,7 @@ def test_no_findings_statements_are_neither_findings_nor_unparsed() -> None:
 def test_no_findings_statement_boundaries(tmp_path: Path, statement: str, skipped: bool) -> None:
     text = f"{HEADER_LINE}\n\n## Info\n\n{statement}\n\n### I-1: 後続の指摘\n"
     batch = _load(_review_dir(tmp_path, {"m.md": text}))
-    first = _number(text, statement.split("\n")[0])
+    first = _line_no_exact(text, statement.split("\n")[0])
     last = first + statement.count("\n")
     expected = [] if skipped else [(first, last, "text outside a finding heading")]
     assert [(block.line_start, block.line_end, block.reason) for block in batch.unparsed] == expected
@@ -623,29 +1192,66 @@ def test_no_findings_statement_boundaries(tmp_path: Path, statement: str, skippe
     assert batch.anomalies == ()
 
 
+@pytest.mark.parametrize(
+    ("after", "later"),
+    [("", None), ("## Summary\n\n本文。\n", None), ("## Info\n別の節の本文。\n", "別の節の本文。")],
+    ids=["end-of-file", "next-section", "next-finding-section"],
+)
+def test_text_without_a_heading_in_a_finding_section_is_unparsed(
+    tmp_path: Path, after: str, later: str | None
+) -> None:
+    # 段落の直後がファイル末尾の場合と、空行を挟まずに次の ## 節が始まる場合のどちらも unparsed に残す。
+    # 次の節が指摘の節なら、その節の段落は別のブロックになる（節の境界で段落を区切る）
+    paragraph = ["- 位置: `a.py:1`", "- 内容: 見出しのない指摘。"]
+    text = "\n".join([HEADER_LINE, "", "## Low", "", *paragraph]) + "\n" + after
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    first = _line_no_exact(text, paragraph[0])
+    expected = [(first, first + 1, "text outside a finding heading")]
+    if later is not None:
+        expected.append((_line_no_exact(text, later), _line_no_exact(text, later), "text outside a finding heading"))
+    assert _unparsed_spans(batch) == expected
+    assert (batch.findings, batch.anomalies) == ((), ())
+
+
 def test_keeps_unrecognised_blocks_as_unparsed() -> None:
     batch = _load(ODD)
     path = ODD / "delta-model.md"
     lines = path.read_text(encoding="utf-8").split("\n")
-    info_first = _line_of(path, "実行可能な新規指摘")
-    bullet = _line_of(path, "- `widget.py`")
-    carried = _line_of(path, "なし（前回 active")
+    info_first = _line_no_by_prefix(path, "実行可能な新規指摘")
+    bullet = _line_no_by_prefix(path, "- `widget.py`")
+    carried = _line_no_by_prefix(path, "なし（前回 active")
     assert [(block.line_start, block.line_end, block.reason) for block in batch.unparsed] == [
         (
-            _line_of(path, "### L-5:"),
-            _line_of(path, "- 内容: 指摘の節の外にある。"),
+            _line_no_by_prefix(path, "### L-5:"),
+            _line_no_by_prefix(path, "- 内容: 指摘の節の外にある。"),
             "finding heading outside a finding section",
         ),
-        (_line_of(path, "### L-2:"), _line_of(path, "- 内容: 題名のない見出し。"), "finding heading without title"),
-        (_line_of(path, "### L-3 "), _line_of(path, "- 内容: 形式外の見出し。"), "unrecognized finding heading"),
+        (
+            _line_no_by_prefix(path, "### L-2:"),
+            _line_no_by_prefix(path, "- 内容: 題名のない見出し。"),
+            "finding heading without title",
+        ),
+        (
+            _line_no_by_prefix(path, "### L-3 "),
+            _line_no_by_prefix(path, "- 内容: 形式外の見出し。"),
+            "unrecognized finding heading",
+        ),
         (info_first, info_first, "text outside a finding heading"),
         (bullet, bullet, "text outside a finding heading"),
         (carried, carried, "text outside a finding heading"),
-        (_line_of(path, "```text"), _line_of(path, "未閉じのフェンス"), "text outside a finding heading"),
-        (_line_of(path, "### L-1(a):"), _line_of(path, "- 確認根拠: 形式外。"), "unrecognized finding heading"),
         (
-            _line_of(path, "### PR #7 M-1:"),
-            _line_of(path, "- 確認根拠: 形式外。", occurrence=2),
+            _line_no_by_prefix(path, "```text"),
+            _line_no_by_prefix(path, "未閉じのフェンス"),
+            "text outside a finding heading",
+        ),
+        (
+            _line_no_by_prefix(path, "### L-1(a):"),
+            _line_no_by_prefix(path, "- 確認根拠: 形式外。"),
+            "unrecognized finding heading",
+        ),
+        (
+            _line_no_by_prefix(path, "### PR #7 M-1:"),
+            _line_no_by_prefix(path, "- 確認根拠: 形式外。", occurrence=2),
             "unrecognized finding heading",
         ),
     ]
@@ -658,7 +1264,7 @@ def test_keeps_unrecognised_blocks_as_unparsed() -> None:
     assert (late.reviewed_head, late.detected_head, late.location) == (None, "cccccccccccc", "`src/late.py:2`")
     assert batch.anomalies == (
         "delta-model.md:1: unrecognized header line",
-        f"delta-model.md:{_line_of(path, '```text')}: unclosed code fence ignored",
+        f"delta-model.md:{_line_no_by_prefix(path, '```text')}: unclosed code fence ignored",
         "notes.txt: ignored non-markdown entry",
     )
 
@@ -749,6 +1355,69 @@ def test_many_unclosed_fences_are_each_recorded(tmp_path: Path) -> None:
     assert batch.unparsed == ()
 
 
+def test_unclosed_fences_of_decreasing_length_are_each_recorded(tmp_path: Path) -> None:
+    # 長さが単調に減る閉じない開始行。各開始の後に本文の行を挟む（時間は assert しない）
+    fence_lines = [line for length in range(1200, 2, -1) for line in ("`" * length + "text", "本文")]
+    text = MINIMAL.replace("## Low\n", "## Summary\n\n" + "\n".join(fence_lines) + "\n\n## Low\n")
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    opener_lines = [number for number, line in enumerate(text.split("\n"), start=1) if line.startswith("```")]
+    assert len(opener_lines) == 1198
+    assert batch.anomalies == tuple(f"m.md:{number}: unclosed code fence ignored" for number in opener_lines)
+    assert [finding.finding_id for finding in batch.findings] == ["m/active/L-1"]
+    assert batch.findings[0].missing == ()
+    assert batch.unparsed == ()
+
+
+def test_column_zero_fences_outside_finding_blocks_hide_structure(tmp_path: Path) -> None:
+    hidden = "```md\n## Critical\n### C-1: x\n```\n"
+    # 最初の節の前と ## Summary の中にある、字下げのないフェンス
+    text = MINIMAL.replace("\n## Low\n", "\n" + hidden + "\n## Summary\n\n" + hidden + "\n## Low\n")
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    assert [finding.finding_id for finding in batch.findings] == ["m/active/L-1"]
+    assert (batch.unparsed, batch.anomalies) == ((), ())
+
+
+def test_fenced_bullet_is_not_a_field(tmp_path: Path) -> None:
+    fenced = "```text\n- 位置: `fake.py:1`\n```\n\n"
+    text = MINIMAL.replace("### L-1: 最小の指摘\n\n", "### L-1: 最小の指摘\n\n" + fenced)
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    [finding] = batch.findings
+    assert (finding.location, finding.missing) == ("`a.py:1`", ())
+    assert batch.anomalies == ()
+
+
+@pytest.mark.parametrize(
+    ("summary", "expected_ids"),
+    [
+        # バッククォート 2 個はフェンスを開かない
+        ("``md\n## Critical\n\n### C-1: 見出しとして読む\n``", ["m/active/C-1", "m/active/H-1"]),
+        # 開始より長い終了行でも閉じる
+        ("```md\n## Critical\n### C-1: フェンス内\n`````", ["m/active/H-1"]),
+        # フェンス文字以外を含む行は終了行ではない
+        ("```md\n``` x\n## Critical\n### C-1: フェンス内\n```", ["m/active/H-1"]),
+        # 異なる文字の行は終了行ではない
+        ("~~~md\n```\n## Critical\n### C-1: フェンス内\n~~~", ["m/active/H-1"]),
+    ],
+    ids=["two-backticks", "longer-closer", "closer-with-text", "other-character"],
+)
+def test_fence_boundaries(tmp_path: Path, summary: str, expected_ids: list[str]) -> None:
+    text = f"{HEADER_LINE}\n\n## Summary\n\n{summary}\n\n## High\n\n### H-1: フェンスの後の指摘\n"
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    assert [finding.finding_id for finding in batch.findings] == expected_ids
+    assert (batch.unparsed, batch.anomalies) == ((), ())
+
+
+def test_lines_are_split_only_on_newline(tmp_path: Path) -> None:
+    # splitlines() だけが区切りとみなす文字は行を分けない。分けると偽の見出しができ、行番号がずれる
+    odd = "前半\x0b## Critical\x0c### C-9: 偽の見出し\x1c中間\x85### C-8: 偽 後半 終わり"
+    text = MINIMAL.replace("- 内容: 合成データ。", f"- 内容: {odd}") + "\n### L-2: 次の指摘\n"
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    assert [finding.finding_id for finding in batch.findings] == ["m/active/L-1", "m/active/L-2"]
+    assert batch.findings[0].content == odd
+    assert batch.findings[1].line_start == _line_no_exact(text, "### L-2: 次の指摘")
+    assert batch.anomalies == ()
+
+
 def test_full_width_colon_crlf_and_missing_final_newline(tmp_path: Path) -> None:
     plain = _load(_review_dir(tmp_path / "plain", {"m.md": MINIMAL}))
     variant_dir = _review_dir(tmp_path / "variant", {})
@@ -797,26 +1466,24 @@ def test_reads_only_direct_children_without_network_subprocess_or_writes(
     directory = tmp_path / "pr-901-synthetic"
     shutil.copytree(SYNTHETIC, directory)
     before = {path.name: (path.read_bytes(), path.stat().st_mtime_ns) for path in directory.iterdir()}
-    opened: list[tuple[Path, int]] = []
-    real_open = os.open
-
-    def recording_open(
-        path: str | os.PathLike[str], flags: int, mode: int = 0o777, *, dir_fd: int | None = None
-    ) -> int:
-        opened.append((Path(path), flags))
-        return real_open(path, flags, mode, dir_fd=dir_fd)
-
-    monkeypatch.setattr(os, "open", recording_open)
+    opened = _record_opens(monkeypatch)
     monkeypatch.setattr(socket.socket, "connect", _refuse)
     monkeypatch.setattr(socket, "create_connection", _refuse)
     monkeypatch.setattr(subprocess, "Popen", _refuse)
     batch = _load(directory)
     monkeypatch.undo()
-    assert sorted(path.name for path, _ in opened) == ["alpha-model.md", "beta-model.md", "gamma-model.md"]
-    assert all(path.parent == directory for path, _ in opened)
-    # symlink への差し替えをたどらず、FIFO への差し替えで止まらないフラグで開く
+    # review_dir を読み取り専用・O_DIRECTORY・O_NOFOLLOW で 1 回だけ開く
+    [directory_open, *file_opens] = opened
+    assert (directory_open.path, directory_open.dir_fd) == (os.fspath(directory), None)
+    assert directory_open.flags & os.O_ACCMODE == os.O_RDONLY
+    assert directory_open.flags & (os.O_DIRECTORY | os.O_NOFOLLOW) == os.O_DIRECTORY | os.O_NOFOLLOW
+    # 直下の項目だけを、その記述子からの相対名（パス区切りを含まない名前）で開く
+    assert sorted(record.path for record in file_opens) == ["alpha-model.md", "beta-model.md", "gamma-model.md"]
+    assert all(record.dir_fd == directory_open.descriptor for record in file_opens)
+    # 読み取り専用で、symlink への差し替えをたどらず、FIFO への差し替えで止まらないフラグで開く
     required = os.O_NOFOLLOW | os.O_NONBLOCK
-    assert all(flags & required == required for _, flags in opened)
+    assert all(record.flags & os.O_ACCMODE == os.O_RDONLY for record in file_opens)
+    assert all(record.flags & required == required for record in file_opens)
     after = {path.name: (path.read_bytes(), path.stat().st_mtime_ns) for path in directory.iterdir()}
     assert after == before
     injected = _by_id(batch)["alpha-model/active/I-2"]

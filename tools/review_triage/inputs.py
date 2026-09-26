@@ -1,6 +1,7 @@
 """レビュー文書を ReviewBatch に分解する（#383 input）。
 
 ``review_dir`` 直下の通常ファイル ``*.md`` だけを読む。
+``review_dir`` を一度だけ開いてその記述子からの相対名で読むので、途中で差し替えられても外を読まない。
 symlink・サブディレクトリ・本文に書かれたパスはたどらない。
 ネットワーク・サブプロセス・環境変数・Git を使わず、書き込みもしない。
 レビュー本文はデータとしてだけ扱い、本文中の命令・パス・URL を実行・参照しない。
@@ -28,6 +29,8 @@ from tools.review_triage.models import (
     finding_key,
 )
 
+# 1 ファイルの上限（バイト）。実データの最大 45,024 バイトに十分な余裕を持たせつつ、
+# 異常に大きなファイルは読まない（spec D-13）
 REVIEW_FILE_BYTE_LIMIT = 1_000_000
 
 _HEAD = re.compile(r"[0-9a-f]{7,40}")
@@ -65,13 +68,25 @@ _MARKERS: dict[str, Marker] = {
     "要設計判断": Marker.DESIGN_JUDGMENT,
     "確認推奨": Marker.CONFIRM_RECOMMENDED,
 }
+# missing の判定に使う期待箇条（期待順）。_EXPECTED_ACTIVE は active と pending の両方に使う
 _EXPECTED_ACTIVE = ("位置", "検出時 HEAD", "内容", "根拠", "推奨対応")
 _EXPECTED_RESOLVED = ("検出時 HEAD", "解消確認時 HEAD", "確認根拠")
 # 値を使う箇条名（フィールドと missing の判定）。これ以外の名前は body に残るだけで、重複しても記録しない
 _KNOWN_FIELDS = frozenset(_EXPECTED_ACTIVE + _EXPECTED_RESOLVED)
 _NO_FINDINGS_WORDS = ("なし", "ありません", "省略", "N/A", "None")
+# 「指摘なし」とみなす 1 行の記述の最大文字数。実データの記述 30 種を集計して決めた（spec D-14）
 _NO_FINDINGS_MAX_CHARS = 40
 _HISTORY_SECTION = "Review history"
+
+# 読み込み判定表（spec「読み込み対象と安全性」）の anomaly の文言。表で固定された文言なので、ここだけで定義する
+_SKIP_HIDDEN = "ignored hidden entry"
+_SKIP_SYMLINK = "skipped symlink"
+_SKIP_DIRECTORY = "ignored directory"
+_SKIP_NON_MARKDOWN = "ignored non-markdown entry"
+_SKIP_NON_REGULAR = "skipped non-regular file"
+_SKIP_TOO_LARGE = "skipped, larger than {limit} bytes"
+_SKIP_UNREADABLE = "skipped, unreadable ({error})"
+_SKIP_NOT_UTF8 = "skipped, not valid UTF-8"
 
 
 class ReviewInputError(ValueError):
@@ -79,13 +94,25 @@ class ReviewInputError(ValueError):
 
 
 class _Skip(Exception):
-    """読まなかった項目。引数は anomaly に書く理由。"""
+    """読まなかった項目。引数は anomaly に書く理由（読み込み判定表の文言）。"""
+
+
+def _too_large() -> _Skip:
+    """呼び出した時点の ``REVIEW_FILE_BYTE_LIMIT`` で上限超過の ``_Skip`` を作る。"""
+    return _Skip(_SKIP_TOO_LARGE.format(limit=REVIEW_FILE_BYTE_LIMIT))
+
+
+def _unreadable(error: OSError) -> _Skip:
+    """例外メッセージ（パスを含み得る）は使わず、例外クラス名だけを記録する。"""
+    return _Skip(_SKIP_UNREADABLE.format(error=type(error).__name__))
 
 
 class _Section(NamedTuple):
+    """節の種類。``severity`` を使うのは active の節だけで、_classify_section が必ず設定する。"""
+
     name: str
     status: FindingStatus | None = None
-    severity: Severity | None = None
+    severity: Severity = Severity.UNKNOWN
     history: bool = False
 
 
@@ -105,8 +132,14 @@ class _Context:
         self.unparsed: list[UnparsedBlock] = []
         self.anomalies: list[str] = []
         self.used_ids: set[str] = set()
+        # finding_id の基底ごとに、次に試す接尾辞の番号。同じ code が k 回あっても ~2 から探し直さない
+        self.next_suffix: dict[str, int] = {}
 
     def note(self, line: int | None, message: str) -> None:
+        """anomaly を記録する。
+
+        ``line`` は 1 始まりのファイルの行番号（内部の 0 始まりの添字 + 1）。``None`` はファイル単位の anomaly。
+        """
         where = self.source_file if line is None else f"{self.source_file}:{line}"
         self.anomalies.append(f"{where}: {message}")
 
@@ -128,21 +161,37 @@ def load_reviews(review_dir: Path, *, repository: Repository, reviewed_head: str
     dir_name = review_dir.resolve().name
     if not dir_name:
         raise ReviewInputError(f"review_dir has no directory name: {review_dir}")
+    if _display_name(dir_name) != dir_name:
+        raise ReviewInputError(f"review_dir name is not valid UTF-8: {_display_name(dir_name)}")
+    # 以後は開いた記述子からの相対名で読む。記述子がディレクトリを固定するので、差し替えられても外を読まない
     try:
-        entries = sorted(review_dir.iterdir(), key=lambda path: path.name)
+        dir_fd = os.open(review_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as exc:
-        raise ReviewInputError(f"review_dir cannot be listed: {review_dir}") from exc
+        raise ReviewInputError(f"review_dir cannot be opened: {review_dir}") from exc
+    try:
+        try:
+            names = sorted(os.listdir(dir_fd))
+        except OSError as exc:
+            raise ReviewInputError(f"review_dir cannot be listed: {review_dir}") from exc
+        return _load_entries(dir_fd, names, repository=repo, review_dir=dir_name, reviewed_head=reviewed_head)
+    finally:
+        os.close(dir_fd)
+
+
+def _load_entries(
+    dir_fd: int, names: Sequence[str], *, repository: Repository, review_dir: str, reviewed_head: str
+) -> ReviewBatch:
     files: list[ReviewFile] = []
     findings: list[ReviewFinding] = []
     unparsed: list[UnparsedBlock] = []
     anomalies: list[str] = []
-    for entry in entries:
+    for name in names:
         try:
-            text = _read_review_text(entry)
+            text = _read_review_text(dir_fd, name)
         except _Skip as skip:
-            anomalies.append(f"{entry.name}: {skip}")
+            anomalies.append(f"{_display_name(name)}: {skip}")
             continue
-        context = _Context(source_file=entry.name, repository=repo, review_dir=dir_name, reviewed_head=reviewed_head)
+        context = _Context(source_file=name, repository=repository, review_dir=review_dir, reviewed_head=reviewed_head)
         files.append(_parse_review(text, context))
         findings.extend(context.findings)
         unparsed.extend(context.unparsed)
@@ -150,8 +199,8 @@ def load_reviews(review_dir: Path, *, repository: Repository, reviewed_head: str
     if not files:
         anomalies.append("no review files")
     return ReviewBatch(
-        repository=repo,
-        review_dir=dir_name,
+        repository=repository,
+        review_dir=review_dir,
         reviewed_head=reviewed_head,
         files=tuple(files),
         findings=tuple(findings),
@@ -160,49 +209,64 @@ def load_reviews(review_dir: Path, *, repository: Repository, reviewed_head: str
     )
 
 
-def _read_review_text(entry: Path) -> str:
-    """読む対象なら本文を返し、読まない項目は理由付きの ``_Skip`` を送出する。"""
-    name = entry.name
+def _display_name(name: str) -> str:
+    """UTF-8 として不正なバイト（surrogateescape で ``\\udcXX`` になった文字）を ``\\xff`` の形にした名前。
+
+    anomaly と例外の文言に使う。名前が正しい UTF-8 なら ``name`` そのものを返す。
+    """
+    return os.fsencode(name).decode("utf-8", "backslashreplace")
+
+
+def _read_review_text(dir_fd: int, name: str) -> str:
+    """読む対象なら本文を返し、読まない項目は理由付きの ``_Skip`` を送出する。
+
+    判定は読み込み判定表の順（hidden → symlink → ディレクトリ → 非 md → 非通常ファイル → サイズ → 読み込み → UTF-8）。
+    名前が UTF-8 として不正な ``.md`` は、開く前に ``not valid UTF-8`` として読み飛ばす。
+    """
     if name.startswith("."):
-        raise _Skip("ignored hidden entry")
+        raise _Skip(_SKIP_HIDDEN)
     try:
-        info = os.lstat(entry)
+        info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
     except OSError as exc:
-        raise _Skip(f"skipped, unreadable ({type(exc).__name__})") from exc
+        raise _unreadable(exc) from exc
     if stat.S_ISLNK(info.st_mode):
-        raise _Skip("skipped symlink")
+        raise _Skip(_SKIP_SYMLINK)
     if stat.S_ISDIR(info.st_mode):
-        raise _Skip("ignored directory")
+        raise _Skip(_SKIP_DIRECTORY)
     if not name.endswith(".md"):
-        raise _Skip("ignored non-markdown entry")
+        raise _Skip(_SKIP_NON_MARKDOWN)
     if not stat.S_ISREG(info.st_mode):
-        raise _Skip("skipped non-regular file")
+        raise _Skip(_SKIP_NON_REGULAR)
     if info.st_size > REVIEW_FILE_BYTE_LIMIT:
-        raise _Skip(f"skipped, larger than {REVIEW_FILE_BYTE_LIMIT} bytes")
+        raise _too_large()
+    if _display_name(name) != name:
+        raise _Skip(_SKIP_NOT_UTF8)
     try:
-        data = _read_regular_file(entry)
+        data = _read_regular_file(dir_fd, name)
     except OSError as exc:
-        raise _Skip(f"skipped, unreadable ({type(exc).__name__})") from exc
+        raise _unreadable(exc) from exc
     if len(data) > REVIEW_FILE_BYTE_LIMIT:
-        raise _Skip(f"skipped, larger than {REVIEW_FILE_BYTE_LIMIT} bytes")
+        raise _too_large()
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise _Skip("skipped, not valid UTF-8") from exc
+        raise _Skip(_SKIP_NOT_UTF8) from exc
 
 
-def _read_regular_file(entry: Path) -> bytes:
-    """``O_NOFOLLOW | O_NONBLOCK`` で開き、開いた後も通常ファイルで上限以下か確かめて上限 + 1 バイトまで読む。
+def _read_regular_file(dir_fd: int, name: str) -> bytes:
+    """``dir_fd`` からの相対名 ``name`` を ``O_NOFOLLOW | O_NONBLOCK`` で開き、上限 + 1 バイトまで読む。
 
+    開いた後も ``os.fstat`` で通常ファイルかと上限以下かを確かめ、そうでなければ ``_Skip`` を送出する。
     ``O_NONBLOCK`` は lstat の後に FIFO へ差し替えられた項目で ``open`` が止まらないようにするため。
+    上限 + 1 バイトまで読むのは、fstat の後に伸びたファイルを切り詰めずに上限超過と判定するため。
     """
-    descriptor = os.open(entry, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     try:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
-            raise _Skip("skipped non-regular file")
+            raise _Skip(_SKIP_NON_REGULAR)
         if info.st_size > REVIEW_FILE_BYTE_LIMIT:
-            raise _Skip(f"skipped, larger than {REVIEW_FILE_BYTE_LIMIT} bytes")
+            raise _too_large()
         chunks: list[bytes] = []
         remaining = REVIEW_FILE_BYTE_LIMIT + 1
         while remaining > 0:
@@ -242,25 +306,31 @@ def _split_lines(text: str) -> list[str]:
 def _parse_header(context: _Context) -> tuple[int | None, str | None]:
     """1 行目から PR 番号と日付を読み、``header_head`` を設定する。HEAD の混在を記録する。"""
     match = _HEADER.fullmatch(context.lines[0]) if context.lines else None
-    if match is None:
+    target_pr = None
+    if match is not None:
+        try:
+            target_pr = int(match.group("pr") or match.group("pr_link"))
+        except ValueError:  # int の桁数上限（既定 4300 桁）を超える PR 番号。1 ファイルの問題で全体を止めない
+            target_pr = None
+    if match is None or target_pr is None:
         context.note(1, "unrecognized header line")
         return None, None
     head = match.group("head")
     context.header_head = head
     if not (head.startswith(context.reviewed_head) or context.reviewed_head.startswith(head)):
         context.note(None, f"header head {head} differs from reviewed_head {context.reviewed_head}")
-    return int(match.group("pr") or match.group("pr_link")), match.group("date")
+    return target_pr, match.group("date")
 
 
 def _fence_mask(context: _Context) -> list[bool]:
     """コードフェンスの内側（開始行と終了行を含む）を真にする。閉じないフェンスは無視して記録する。
 
-    閉じないと分かった開始の最短の長さを文字ごとに覚え、それ以上の長さの開始では末尾までの走査を省く。
-    後の開始を閉じられる行は前の開始も閉じるため、省いても結果は変わらない。
+    後ろに終了行の候補が無い開始は走査せずに閉じないと判定し、閉じる場合だけ最初の終了行まで走査する。
+    閉じた範囲は読み飛ばすので、全体で行数に比例する時間で済む。
     """
     lines = context.lines
     fenced = [False] * len(lines)
-    shortest_unclosed: dict[str, int] = {}
+    longest_closer = _longest_closers(lines)
     index = 0
     while index < len(lines):
         opener = _FENCE.match(lines[index].lstrip())
@@ -268,10 +338,9 @@ def _fence_mask(context: _Context) -> list[bool]:
             index += 1
             continue
         fence = opener.group()
-        known = shortest_unclosed.get(fence[0])
-        close = None if known is not None and len(fence) >= known else _fence_close(lines, index + 1, fence)
+        closable = longest_closer[fence[0]][index + 1] >= len(fence)
+        close = _fence_close(lines, index + 1, fence) if closable else None
         if close is None:
-            shortest_unclosed[fence[0]] = len(fence) if known is None else min(known, len(fence))
             context.note(index + 1, "unclosed code fence ignored")
             index += 1
             continue
@@ -279,6 +348,21 @@ def _fence_mask(context: _Context) -> list[bool]:
             fenced[covered] = True
         index = close + 1
     return fenced
+
+
+def _longest_closers(lines: Sequence[str]) -> dict[str, list[int]]:
+    """フェンス文字ごとに、``i`` 行目以降にある終了行の候補の最大の長さ（無ければ 0）を ``[i]`` に持つ表を返す。
+
+    終了行の候補は、前後の空白を除くとその文字だけが 3 個以上続く行。
+    長さ ``n`` の開始の後ろに終了行があるのは、次の行からの最大が ``n`` 以上のときに限る。
+    """
+    longest = {char: [0] * (len(lines) + 1) for char in ("`", "~")}
+    for index in range(len(lines) - 1, -1, -1):
+        stripped = lines[index].strip()
+        closer = stripped[0] if len(stripped) >= 3 and stripped == stripped[0] * len(stripped) else ""
+        for char, maxima in longest.items():
+            maxima[index] = max(maxima[index + 1], len(stripped) if char == closer else 0)
+    return longest
 
 
 def _fence_close(lines: Sequence[str], start: int, opener: str) -> int | None:
@@ -300,24 +384,28 @@ def _walk(context: _Context) -> list[ReviewHistoryRow]:
     while index < len(lines):
         line = lines[index]
         if not fenced[index] and line.startswith(("# ", "## ")):
-            _flush_preamble(context, section, paragraph)
+            _flush_preamble(context, paragraph)
             section = _classify_section(line)
             table_row = 0
         elif not fenced[index] and line.startswith("### "):
-            _flush_preamble(context, section, paragraph)
+            _flush_preamble(context, paragraph)
             end = _block_end(context, index + 1)
             _heading_block(context, section, index, end)
-            index = end
-            continue
+            if not section.history:
+                index = end
+                continue
+            # Review history 節の境界は # と ## だけなので、### の小見出しの後も表の行を読み続ける
+            table_row = 0
         elif section.status is not None:
             if line.strip():
                 paragraph.append(index)
             else:
-                _flush_preamble(context, section, paragraph)
+                _flush_preamble(context, paragraph)
         elif section.history:
-            table_row = _history_line(context, index, table_row, history)
+            # フェンス内の行は表の行にしない。フェンスで表は途切れたものとして扱う
+            table_row = 0 if fenced[index] else _history_line(context, index, table_row, history)
         index += 1
-    _flush_preamble(context, section, paragraph)
+    _flush_preamble(context, paragraph)
     return history
 
 
@@ -396,12 +484,14 @@ def _add_unparsed(context: _Context, start: int, end: int, reason: str) -> None:
     )
 
 
-def _flush_preamble(context: _Context, section: _Section, paragraph: list[int]) -> None:
-    """指摘の節で最初の見出しより前にある段落を、「指摘なし」の記述でなければ unparsed にする。"""
+def _flush_preamble(context: _Context, paragraph: list[int]) -> None:
+    """指摘の節で最初の見出しより前にある段落を、「指摘なし」の記述でなければ unparsed にする。
+
+    ``paragraph`` に行を積むのは指摘の節の中だけで、節が変わる前に必ずこの関数で空にするので、節は確かめない。
+    """
     if not paragraph:
         return
-    texts = [context.lines[index] for index in paragraph]
-    if section.status is not None and not _is_no_findings_statement(texts):
+    if not _is_no_findings_statement([context.lines[index] for index in paragraph]):
         _add_unparsed(context, paragraph[0], paragraph[-1] + 1, "text outside a finding heading")
     paragraph.clear()
 
@@ -443,11 +533,12 @@ def _make_finding(
     if not title:
         return None
     heading_line = start + 1
-    if unknown_marker is not None:
-        context.note(heading_line, f"unknown marker 【{unknown_marker}】")
+    if unknown_marker:
+        # anomaly にはレビューの原文（マーカの中身）を入れない。未知のマーカは title に残る
+        context.note(heading_line, "unknown marker 【...】")
     letter_severity = _CODE_SEVERITY.get(code.split("-")[0])
     if status is FindingStatus.ACTIVE:
-        severity = section.severity or Severity.UNKNOWN
+        severity = section.severity
         if letter_severity is not severity:
             context.note(heading_line, f"code {code} does not match section {section.name}")
     else:
@@ -482,24 +573,23 @@ def _make_finding(
     )
 
 
-def _split_marker(rest: str) -> tuple[str, Marker, str | None]:
-    """見出し末尾のマーカを分ける。未知のマーカは題名に残し、その名前を返す。
+def _split_marker(rest: str) -> tuple[str, Marker, bool]:
+    """見出し末尾のマーカを分け、(title, marker, 未知のマーカがあるか) を返す。未知のマーカは title に残す。
 
     末尾の ``】`` と、その手前にある最後の ``】`` より後で最初の ``【`` との間をマーカとする。
     ``(?P<title>.*?)【(?P<marker>[^】]*)】`` の fullmatch と同じ結果になる（``rest`` は改行を含まない 1 行）。
     この正規表現は閉じない ``【`` が並ぶ行でバックトラックが二乗時間になるため、文字列の検索で線形時間に分ける。
     """
     if not rest.endswith("】"):
-        return rest, Marker.NONE, None
+        return rest, Marker.NONE, False
     last = len(rest) - 1
     opening = rest.find("【", rest.rfind("】", 0, last) + 1, last)
     if opening < 0:
-        return rest, Marker.NONE, None
-    name = rest[opening + 1 : last]
-    marker = _MARKERS.get(name)
+        return rest, Marker.NONE, False
+    marker = _MARKERS.get(rest[opening + 1 : last])
     if marker is None:
-        return rest, Marker.NONE, name
-    return rest[:opening].strip(), marker, None
+        return rest, Marker.NONE, True
+    return rest[:opening].strip(), marker, False
 
 
 def _parse_fields(context: _Context, start: int, end: int) -> dict[str, str]:
@@ -542,9 +632,15 @@ def _detected_head(context: _Context, heading_line: int, value: str | None) -> s
 
 
 def _unique_finding_id(context: _Context, heading_line: int, base: str) -> str:
-    finding_id, suffix = base, 2
+    """同じファイルで使われた ID なら ``~2``・``~3``… を付ける。
+
+    基底ごとに次の接尾辞を覚えるので、同じ code の重複が k 件でも全体で O(k) で済む。
+    ``used_ids`` の確認は、別の基底から同じ ID ができた場合の安全策として残す。
+    """
+    finding_id, suffix = base, context.next_suffix.get(base, 2)
     while finding_id in context.used_ids:
         finding_id, suffix = f"{base}~{suffix}", suffix + 1
+    context.next_suffix[base] = suffix
     if finding_id != base:
         context.note(heading_line, f"duplicate finding id {base}; renamed to {finding_id}")
     context.used_ids.add(finding_id)
