@@ -1,0 +1,17 @@
+{
+  "fixture_version": 1,
+  "argv": [
+    "herdr",
+    "agent",
+    "prompt",
+    "probe446-r4-cursor",
+    "/review-fix-planning #999999",
+    "--wait",
+    "--timeout",
+    "600000"
+  ],
+  "exit_code": 0,
+  "elapsed_ms": 17360,
+  "stdout": "{\"id\":\"cli:agent:prompt\",\"result\":{\"agent\":{\"agent\":\"cursor\",\"agent_session\":{\"agent\":\"cursor\",\"kind\":\"id\",\"source\":\"herdr:cursor\",\"value\":\"00000000-0000-4000-8000-000000000002\"},\"agent_status\":\"done\",\"cwd\":\"/workspaces/maatlog\",\"focused\":false,\"foreground_cwd\":\"/workspaces/maatlog\",\"name\":\"probe446-r4-cursor\",\"pane_id\":\"w1:p4\",\"revision\":4,\"state_change_seq\":501,\"tab_id\":\"w1:t1\",\"terminal_id\":\"term_000000000000004\",\"terminal_title\":\"PR Review\",\"terminal_title_stripped\":\"PR Review\",\"workspace_id\":\"w1\"},\"type\":\"agent_prompted\"}}\n",
+  "stderr": ""
+}

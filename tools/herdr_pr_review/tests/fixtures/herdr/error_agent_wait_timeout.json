@@ -1,0 +1,17 @@
+{
+  "fixture_version": 1,
+  "argv": [
+    "herdr",
+    "agent",
+    "wait",
+    "probe446-r1-claude",
+    "--until",
+    "blocked",
+    "--timeout",
+    "2000"
+  ],
+  "exit_code": 1,
+  "elapsed_ms": 2120,
+  "stdout": "",
+  "stderr": "{\"error\":{\"code\":\"timeout\",\"message\":\"timed out waiting for agent status\"},\"id\":\"cli:agent:wait\"}\n"
+}

@@ -1,0 +1,17 @@
+{
+  "fixture_version": 1,
+  "argv": [
+    "herdr",
+    "pane",
+    "read",
+    "w1:p3",
+    "--source",
+    "recent-unwrapped",
+    "--lines",
+    "40"
+  ],
+  "exit_code": 0,
+  "elapsed_ms": 5,
+  "stdout": "\n╭─ /workspaces/maatlog 🐍 3.14.4 󰎙 v24.21.0  HEAD ☁️ example-project(asia-northeast1)\n╰─ 20:43:38 ❯ env -u COMMANDCODE_API_KEY piccd\n[piccd] ERROR: COMMANDCODE_API_KEY is not set.\n\nCommand Code の API キーを export してから再実行してください:\n\n  export COMMANDCODE_API_KEY=\"...\"\n\nキーは https://commandcode.ai/settings/keys で作成できます。\n\n╭─ /workspaces/maatlog 🐍 3.14.4 󰎙 v24.21.0  HEAD ☁️ example-project(asia-northeast1)\n╰─ 20:43:51 ❯",
+  "stderr": ""
+}

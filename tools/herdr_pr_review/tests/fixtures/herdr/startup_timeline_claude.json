@@ -1,0 +1,49 @@
+{
+  "fixture_version": 1,
+  "type": "startup_timeline",
+  "slot": "r1",
+  "launcher": "ccd",
+  "expected_kind": "claude",
+  "interval_ms": 500,
+  "samples": [
+    {
+      "t_ms": 10,
+      "exit_code": 1,
+      "error_code": "agent_not_found"
+    },
+    {
+      "t_ms": 699,
+      "exit_code": 0,
+      "agent": "claude",
+      "agent_status": "unknown",
+      "interactive_ready": null,
+      "launch_pending": null
+    },
+    {
+      "t_ms": 3903,
+      "exit_code": 0,
+      "agent": "claude",
+      "agent_status": "idle",
+      "interactive_ready": null,
+      "launch_pending": null
+    }
+  ],
+  "end": {
+    "reason": "settled",
+    "t_ms": 5025
+  },
+  "waits": [
+    {
+      "fixture": "agent_wait_after_launch_claude",
+      "started_t_ms": 0,
+      "returned_t_ms": 10,
+      "exit_code": 1
+    },
+    {
+      "fixture": "agent_wait_after_detect_claude",
+      "started_t_ms": 699,
+      "returned_t_ms": 3903,
+      "exit_code": 0
+    }
+  ]
+}

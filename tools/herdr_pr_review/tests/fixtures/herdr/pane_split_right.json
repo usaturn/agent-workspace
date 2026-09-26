@@ -1,0 +1,18 @@
+{
+  "fixture_version": 1,
+  "argv": [
+    "herdr",
+    "pane",
+    "split",
+    "w1:p1",
+    "--direction",
+    "right",
+    "--cwd",
+    "/workspaces/maatlog",
+    "--no-focus"
+  ],
+  "exit_code": 0,
+  "elapsed_ms": 87,
+  "stdout": "{\"id\":\"cli:pane:split\",\"result\":{\"pane\":{\"agent_status\":\"unknown\",\"cwd\":\"/workspaces/maatlog\",\"focused\":false,\"foreground_cwd\":\"/workspaces/maatlog\",\"pane_id\":\"w1:p2\",\"revision\":0,\"scroll\":{\"max_offset_from_bottom\":0,\"offset_from_bottom\":0,\"viewport_rows\":32},\"tab_id\":\"w1:t1\",\"terminal_id\":\"term_000000000000002\",\"workspace_id\":\"w1\"},\"type\":\"pane_info\"}}\n",
+  "stderr": ""
+}

@@ -1,0 +1,17 @@
+{
+  "fixture_version": 1,
+  "argv": [
+    "herdr",
+    "agent",
+    "prompt",
+    "probe446-r3-pi",
+    "/skill:pr-review #999999",
+    "--wait",
+    "--timeout",
+    "600000"
+  ],
+  "exit_code": 0,
+  "elapsed_ms": 44521,
+  "stdout": "{\"id\":\"cli:agent:prompt\",\"result\":{\"agent\":{\"agent\":\"pi\",\"agent_session\":{\"agent\":\"pi\",\"kind\":\"path\",\"source\":\"herdr:pi\",\"value\":\"/home/vscode/.probe446/session-1\"},\"agent_status\":\"done\",\"cwd\":\"/workspaces/maatlog\",\"focused\":false,\"foreground_cwd\":\"/workspaces/maatlog\",\"name\":\"probe446-r3-pi\",\"pane_id\":\"w1:p3\",\"revision\":6,\"screen_detection_skipped\":true,\"state_change_seq\":495,\"state_labels\":{\"blocked\":\"Working\",\"done\":\"Working\",\"idle\":\"Working\",\"unknown\":\"Working\",\"working\":\"Working\"},\"tab_id\":\"w1:t1\",\"terminal_id\":\"term_000000000000003\",\"terminal_title\":\"π - maatlog\",\"terminal_title_stripped\":\"π - maatlog\",\"tokens\":{\"task\":\"Review PR #999999\"},\"workspace_id\":\"w1\"},\"type\":\"agent_prompted\"}}\n",
+  "stderr": ""
+}
