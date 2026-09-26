@@ -44,6 +44,8 @@ _FIELD = re.compile(r"- (?P<name>[^:：\s][^:：]{0,19}?)[:：][ \t]?(?P<value>.
 _DETECTED_HEAD = re.compile(r"`?(?P<head>[0-9a-f]{7,40})(?![0-9A-Za-z])")
 _TABLE_SEPARATOR = re.compile(r":?-+:?")
 _FINDING_CODE = re.compile(r"[A-Z]{1,2}-[0-9]+")
+# 箇条の開始。1 行の箇条は既定語を含んでも指摘の可能性があるので、「指摘なし」の記述とみなさない
+_LIST_ITEM = re.compile(r"(?:[-*+]|[0-9]{1,9}[.)])[ \t]")
 
 _ACTIVE_SECTIONS: dict[str, Severity] = {
     "Critical": Severity.CRITICAL,
@@ -498,13 +500,14 @@ def _flush_preamble(context: _Context, paragraph: list[int]) -> None:
 
 
 def _is_no_findings_statement(lines: Sequence[str]) -> bool:
-    """``（該当なし）`` のような 1 行の記述か。長文や指摘コードを含む文は該当しない。"""
+    """``（該当なし）`` のような 1 行の記述か。長文、指摘コードを含む文、箇条は該当しない。"""
     if len(lines) != 1:
         return False
     text = lines[0].strip()
     return (
         len(text) <= _NO_FINDINGS_MAX_CHARS
         and _FINDING_CODE.search(text) is None
+        and _LIST_ITEM.match(text) is None
         and any(word in text for word in _NO_FINDINGS_WORDS)
     )
 

@@ -1193,6 +1193,11 @@ def test_no_findings_statements_are_neither_findings_nor_unparsed() -> None:
         ("None", True),
         ("UTF-8 なし", False),
         ("なし\n（前回と同じ）", False),
+        # 箇条は既定語を含んでも指摘の可能性があるので読み飛ばさない
+        ("- 引数なしで `run()` を呼ぶと KeyError", False),
+        ("* `--force` 指定時に確認を省略する", False),
+        ("+ `load()` が None を返す", False),
+        ("1. 確認を省略する", False),
     ],
 )
 def test_no_findings_statement_boundaries(tmp_path: Path, statement: str, skipped: bool) -> None:
