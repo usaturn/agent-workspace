@@ -415,6 +415,21 @@ def test_https_transport_default_limit_is_the_module_limit() -> None:
     assert len(response.body) == RESPONSE_BYTE_LIMIT + 1
 
 
+def test_default_connection_checks_the_certificate_and_the_host_name() -> None:
+    # 既定の factory を差し替えずに呼び、TLS 検証（証明書・ホスト名）の退行を検出する（final review F2）。
+    # HTTPSConnection は構築しただけでは名前解決も接続もしないため、オフラインで確かめられる
+    assert HttpsTransport()._connect is client_module._https_connection  # pyright: ignore[reportPrivateUsage]
+    connection = client_module._https_connection("api.typesafe.ai", 443, 1.5)  # pyright: ignore[reportPrivateUsage]
+    assert isinstance(connection, http.client.HTTPSConnection)
+    assert (connection.host, connection.port, connection.timeout) == ("api.typesafe.ai", 443, 1.5)
+    assert connection.sock is None
+    assert connection.debuglevel == 0  # 送信ヘッダ（Authorization）を標準出力へ書かない
+    context = vars(connection)["_context"]
+    assert isinstance(context, ssl.SSLContext)
+    assert context.check_hostname is True
+    assert context.verify_mode == ssl.CERT_REQUIRED
+
+
 def test_transport_error_truncates_its_message() -> None:
     error = TransportError(ErrorKind.CONNECTION, "x" * 500)
     assert error.safe_message == "x" * 200
@@ -704,7 +719,8 @@ def test_request_id_comes_only_from_a_safe_header(
     [
         (b"not json", "response is not valid JSON"),
         (b"\xff\xfe{}", "response is not valid JSON"),
-        (b"[" * 10_000, "response is not valid JSON"),
+        # Python 3.14 の json は 10,000 段では JSONDecodeError を出し、RecursionError の経路を通らない
+        (b"[" * 200_000, "response is not valid JSON"),
         (b"[]", "response JSON is not an object"),
         (_json({"model": "jev-latest", "usage": {"input_tokens": 1, "output_tokens": 1}}), SCHEMA_MISMATCH),
         (_json({"model": "jev-latest", "answers": {"is_urgent": {"type": "noul", "noul": 0.9}}}), SCHEMA_MISMATCH),
@@ -714,6 +730,12 @@ def test_request_id_comes_only_from_a_safe_header(
             SCHEMA_MISMATCH,
         ),
         (_ok_body(answers={"is_urgent": {"type": "noul", "noul": 1.5}}), SCHEMA_MISMATCH),
+        # 型の違う値を数値へ変換しない（true を 1.0、"0.9" を 0.9 として受け取らない）
+        (_ok_body(answers={"is_urgent": {"type": "noul", "noul": True}}), SCHEMA_MISMATCH),
+        (_ok_body(answers={"is_urgent": {"type": "noul", "noul": "0.9"}}), SCHEMA_MISMATCH),
+        (_ok_body(usage={"input_tokens": "12", "output_tokens": 2}), SCHEMA_MISMATCH),
+        (_ok_body(usage={"input_tokens": True, "output_tokens": 2}), SCHEMA_MISMATCH),
+        (_ok_body(usage={"input_tokens": 10, "output_tokens": True}), SCHEMA_MISMATCH),
         (
             _ok_body(answers={"is_urgent": {"type": "choice", "choice": "yes", "confidence": 0.9}}),
             "answers do not match the request (1 problem(s))",
@@ -728,6 +750,51 @@ def test_request_id_comes_only_from_a_safe_header(
 def test_malformed_200_response_is_not_a_success(body: bytes, message: str) -> None:
     error = _failed(_client(FakeTransport(_response(200, body))).evaluate(_request()), ErrorKind.MALFORMED_RESPONSE)
     assert (error.message, error.http_status, error.retryable) == (message, 200, False)
+
+
+def test_recursion_error_while_parsing_is_malformed(monkeypatch: pytest.MonkeyPatch) -> None:
+    # インタプリタの再帰上限やスタック量に依らず、RecursionError を malformed_response にする（final review F3）
+    body = _ok_body()
+
+    def too_deep(*args: object, **kwargs: object) -> object:
+        raise RecursionError(EXC_SENTINEL)
+
+    monkeypatch.setattr(json, "loads", too_deep)
+    outcome = _client(FakeTransport(_response(200, body))).evaluate(_request())
+    error = _failed(outcome, ErrorKind.MALFORMED_RESPONSE)
+    assert (error.message, error.http_status, error.retryable) == ("response is not valid JSON", 200, False)
+    _assert_no_secrets(outcome.model_dump_json())
+
+
+@pytest.mark.parametrize(
+    ("original", "replaced"),
+    [
+        ('"confidence": 0.596', '"confidence": "0.596"'),
+        ('"technical": 0.84', '"technical": true'),
+        ('"score": 1.035', '"score": "1.035"'),
+        ('"confidence": 0.842', '"confidence": true'),
+        ('"noul": 0.999', '"noul": true'),
+    ],
+)
+def test_answer_value_of_another_type_is_not_a_success(original: str, replaced: str) -> None:
+    # 回答の種別が合っていても、値の型が違えば成功にしない（final review F1）
+    text = (FIXTURES / "quickstart_response.json").read_text(encoding="utf-8")
+    assert text.count(original) == 1
+    body = text.replace(original, replaced).encode("utf-8")
+    outcome = _client(FakeTransport(_response(200, body))).evaluate(_request(_quickstart_questions()))
+    assert _failed(outcome, ErrorKind.MALFORMED_RESPONSE).message == SCHEMA_MISMATCH
+
+
+def test_integer_is_accepted_in_a_float_field() -> None:
+    # strict の検証でも JSON の整数は float の欄に入れてよい（1 は 1.0）。float の欄で拒否するのは真偽値と数値の文字列
+    text = (FIXTURES / "quickstart_response.json").read_text(encoding="utf-8")
+    body = text.replace('"score": 1.035', '"score": 1').replace('"noul": 0.999', '"noul": 1').encode("utf-8")
+    outcome = _client(FakeTransport(_response(200, body))).evaluate(_request(_quickstart_questions()))
+    assert outcome.ok and outcome.response is not None
+    frustration = outcome.response.answers["frustration"]
+    urgent = outcome.response.answers["is_urgent"]
+    assert isinstance(frustration, ScoreAnswer) and frustration.score == 1.0
+    assert isinstance(urgent, NoulAnswer) and urgent.noul == 1.0
 
 
 def test_choice_outside_the_criteria_is_not_a_success() -> None:

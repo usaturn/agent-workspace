@@ -212,7 +212,8 @@ def _parse_response(response: HttpResponse) -> SystemOneResponse | str:
     if not _is_object(loaded):
         return "response JSON is not an object"
     try:
-        return SystemOneResponse.model_validate({**loaded, "request_id": _request_id(response.headers)})
+        # strict: 真偽値や数値の文字列を数値へ変換しない（true を 1.0 にしない）。float の欄は JSON の整数を受け取る
+        return SystemOneResponse.model_validate({**loaded, "request_id": _request_id(response.headers)}, strict=True)
     except ValidationError:
         return "response does not match the SystemOneResponse schema"
 
