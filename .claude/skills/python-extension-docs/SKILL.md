@@ -5,22 +5,26 @@ description: Use when creating or reorganizing a Sphinx documentation set for an
 
 # Python 拡張向け Sphinx 文書群
 
-OSS の Python 拡張・プラグイン向けに、対象プロジェクトの調査からページ一覧・執筆依頼・検証結果へ進む。
-ワークフロー・ページ記録・委譲要求の正本は [references/workflow.md](references/workflow.md)。
+OSS の Python 拡張・プラグイン向けに、対象調査 → ページ構成 → 執筆委譲 → 品質検証を一つの流れで進める。
+ワークフロー・ページ記録・委譲要求の正本は [references/workflow.md](references/workflow.md)。各 Phase の判断基準は下表の reference が正本であり、本ファイルには要約を持たない。
 
 ## 使う場面 / 使わない場面
 
 - Sphinx 文書群の新規作成・再構成: 本スキル。
 - 単一 `.rst` ページの作成・編集: OSS 対象なら `profile: oss-python-extension` を明示して rst-writer へ案内し、本スキルのワークフローは実行しない。
+- MyST（`.md`）ページの作成・編集は対象外。既存 MyST ページは変換せず保持する。
 
 ## 進め方
 
-[references/workflow.md](references/workflow.md) の Phase 0〜4 に従う。
+Phase 0〜4 を順に進め、各 Phase で右列の reference を読んでから判断する。
 
-1. 対象プロジェクトを調査し、確認できた事実と不足情報を出す（存在しないファイルは要求しない）。
-2. 読者の目的と規模に合わせてページ記録（`target_path`・`document_type`・`language`・`audience`・`purpose`・`rationale`・`decision`）を作り、検証計画を出す。
-3. `adopt` ページごとに rst-writer へ委譲要求を組み立てる。
-4. ページ別の状態（`generated` / `blocked` / `unverified`）と警告・残作業を集約して報告する。
+| Phase | やること | 読む reference |
+|---|---|---|
+| 0 起動と振り分け | 文書群か単一ページかを判定し、明示値を記録する | [workflow.md](references/workflow.md)「Phase 0」 |
+| 1 対象調査 | 公開インターフェース・環境・Sphinx 条件・読者を確認し、事実と不足情報を分ける | [workflow.md](references/workflow.md)「Phase 1」、[sphinx.md](references/sphinx.md)「公開インターフェースの棚卸し」「記法と最小対応 Sphinx」 |
+| 2 ページ構成と検証計画 | 規模判定 → 候補列挙 → ページ記録（`decision` と理由）、検証計画 | [structure.md](references/structure.md)、[page-types.md](references/page-types.md)、[workflow.md](references/workflow.md)「Phase 2」、[validation.md](references/validation.md)「3つの検査の分離」 |
+| 3 執筆委譲 | `adopt` ページごとに rst-writer へ委譲する | [workflow.md](references/workflow.md)「Phase 3」、[page-types.md](references/page-types.md)「委譲時に添える文脈」、[sphinx.md](references/sphinx.md)「Sphinx 機能・拡張の選択」「サンプルコードの管理」「RST と MyST の境界」 |
+| 4 品質検証と集約 | ページ別の状態（`generated` / `blocked` / `unverified`）、文書群の3検査、残作業を報告する | [workflow.md](references/workflow.md)「Phase 4」、[validation.md](references/validation.md) |
 
 ## 委譲入力
 
@@ -37,4 +41,8 @@ OSS の Python 拡張・プラグイン向けに、対象プロジェクトの�
 
 ## 評価
 
-振る舞い評価の入力は `evals/interface.json`。明示的な出力先と言語、情報不足、OSS profile 未導入、単一 RST 編集の4シナリオを定義し、入力の勝手な書き換えと未対応 profile の使用を検出する。
+- [evals/interface.json](evals/interface.json): 入口の振る舞い（明示値、情報不足、OSS profile 未導入、単一 RST 編集）。
+- [evals/structure.json](evals/structure.json): 規模別のページ構成と採否の判断。
+- [evals/sphinx.json](evals/sphinx.json): 公開インターフェースの棚卸し、Sphinx 条件、検証方針。
+- [evals/integration.json](evals/integration.json): 小・中・大規模の架空 OSS で skill なし/ありを比較する統合評価。
+- 実測の記録（実行条件、ケース別結果、Sphinx 検証、証跡）は [evals/validation.md](evals/validation.md)。
