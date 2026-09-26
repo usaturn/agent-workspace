@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[4]
 SKILLS = [ROOT / f"{host}/skills/repo-cleanup-after-merge/SKILL.md" for host in (".agents", ".claude")]
 CONFLICT_BYPASS = "`--force` / `--merge` / `git stash` / `git reset`"
+EVALS = ROOT / ".agents/skills/repo-cleanup-after-merge/evals/evals.json"
 
 
 def _section(content: str, start: str, end: str) -> str:
@@ -111,3 +113,16 @@ def test_guardrails_forbid_bypassing_checkout_conflicts(skill: Path, heading: st
 
     assert CONFLICT_BYPASS in prohibitions
     assert "gitlink と別の commit を指している public" in prohibitions
+
+
+def test_evals_cover_dirty_tree_cases() -> None:
+    evals = json.loads(EVALS.read_text(encoding="utf-8"))["evals"]
+    names = {case["name"] for case in evals}
+    ids = [case["id"] for case in evals]
+
+    assert {
+        "proceed-with-non-conflicting-dirty-tree",
+        "stop-on-conflicting-checkout",
+        "keep-public-ahead-of-gitlink",
+    } <= names
+    assert len(ids) == len(set(ids))
