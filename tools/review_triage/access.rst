@@ -105,7 +105,7 @@ Phase 0 の完了・未完了は Issue #385 と #391 に記録する。
         usage = outcome.response.usage
         print("ok", outcome.response.model, usage.input_tokens, usage.output_tokens, outcome.response.request_id)
     elif outcome.error is not None:
-        print("error", outcome.error.kind, outcome.error.http_status, outcome.error.message)
+        print("error", outcome.error.kind, outcome.error.http_status)
     '
 
 .. _access_results:
@@ -123,7 +123,7 @@ Phase 0 の完了・未完了は Issue #385 と #391 に記録する。
 失敗の見方
 ==========
 
-``error`` で始まる行は、 ``ErrorKind`` の値・HTTP status・短い理由を示す。
+``error`` で始まる行は、 ``ErrorKind`` の値と HTTP status を示す。
 主な値と人間の対処は次のとおりである
 
 .. list-table:: 失敗の種別と対処
