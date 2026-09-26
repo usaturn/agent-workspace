@@ -44,8 +44,6 @@ _FIELD = re.compile(r"- (?P<name>[^:：\s][^:：]{0,19}?)[:：][ \t]?(?P<value>.
 _DETECTED_HEAD = re.compile(r"`?(?P<head>[0-9a-f]{7,40})(?![0-9A-Za-z])")
 _TABLE_SEPARATOR = re.compile(r":?-+:?")
 _FINDING_CODE = re.compile(r"[A-Z]{1,2}-[0-9]+")
-# 箇条の開始。1 行の箇条は既定語を含んでも指摘の可能性があるので、「指摘なし」の記述とみなさない
-_LIST_ITEM = re.compile(r"(?:[-*+]|[0-9]{1,9}[.)])[ \t]")
 
 _ACTIVE_SECTIONS: dict[str, Severity] = {
     "Critical": Severity.CRITICAL,
@@ -75,7 +73,14 @@ _EXPECTED_ACTIVE = ("位置", "検出時 HEAD", "内容", "根拠", "推奨対�
 _EXPECTED_RESOLVED = ("検出時 HEAD", "解消確認時 HEAD", "確認根拠")
 # 値を使う箇条名（フィールドと missing の判定）。これ以外の名前は body に残るだけで、重複しても記録しない
 _KNOWN_FIELDS = frozenset(_EXPECTED_ACTIVE + _EXPECTED_RESOLVED)
-_NO_FINDINGS_WORDS = ("なし", "ありません", "省略", "N/A", "None")
+# 「指摘なし」とみなす 1 行の記述の定型。行全体で照合するので、既定語を含むだけの散文や、箇条・見出し・引用・表の行は
+# 一致しない。括弧の中にはバッククォートと入れ子の括弧を許さない（コード片を含む括弧書きは指摘の可能性がある）
+_NO_FINDINGS = re.compile(
+    r"(?:[（(](?:該当|指摘|特に)?(?:なし|ありません|省略|N/A|None)[）)]"  # （該当なし）
+    r"|(?:該当|指摘|特に)?(?:なし|ありません|省略|N/A|None)(?:[（(][^（()）`]*[）)])?"  # 該当なし（初回のため）
+    r"|[（(][^（()）`]*(?:なし|ありません|省略)[）)]"  # （初回レビューのため省略）
+    r")[。.]?"
+)
 # 「指摘なし」とみなす 1 行の記述の最大文字数。実データの記述 30 種を集計して決めた（spec D-14）
 _NO_FINDINGS_MAX_CHARS = 40
 _HISTORY_SECTION = "Review history"
@@ -500,15 +505,14 @@ def _flush_preamble(context: _Context, paragraph: list[int]) -> None:
 
 
 def _is_no_findings_statement(lines: Sequence[str]) -> bool:
-    """``（該当なし）`` のような 1 行の記述か。長文、指摘コードを含む文、箇条は該当しない。"""
+    """行全体が ``（該当なし）`` のような定型に一致する 1 行の記述か。長文と指摘コードを含む文は該当しない。"""
     if len(lines) != 1:
         return False
     text = lines[0].strip()
     return (
         len(text) <= _NO_FINDINGS_MAX_CHARS
         and _FINDING_CODE.search(text) is None
-        and _LIST_ITEM.match(text) is None
-        and any(word in text for word in _NO_FINDINGS_WORDS)
+        and _NO_FINDINGS.fullmatch(text) is not None
     )
 
 

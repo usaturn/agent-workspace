@@ -1186,11 +1186,19 @@ def test_no_findings_statements_are_neither_findings_nor_unparsed() -> None:
 @pytest.mark.parametrize(
     ("statement", "skipped"),
     [
-        ("なし" + "あ" * 38, True),
-        ("なし" + "あ" * 39, False),
+        ("（" + "あ" * 36 + "省略）", True),
+        ("（" + "あ" * 37 + "省略）", False),
         ("省略", True),
         ("N/A", True),
         ("None", True),
+        # 実データとフィクスチャにある「指摘なし」の記述は読み飛ばし続ける
+        ("なし", True),
+        ("（該当なし）", True),
+        ("（なし）", True),
+        ("（指摘なし）", True),
+        ("（初回レビューのため省略）", True),
+        ("該当なし（初回レビューのため）。", True),
+        ("指摘なし。", True),
         ("UTF-8 なし", False),
         ("なし\n（前回と同じ）", False),
         # 箇条は既定語を含んでも指摘の可能性があるので読み飛ばさない
@@ -1198,6 +1206,21 @@ def test_no_findings_statements_are_neither_findings_nor_unparsed() -> None:
         ("* `--force` 指定時に確認を省略する", False),
         ("+ `load()` が None を返す", False),
         ("1. 確認を省略する", False),
+        # 行全体が定型に一致しない散文は、既定語を含んでいても、既定語で始まっていても読み飛ばさない
+        ("`load()` を引数なしで呼ぶと TypeError になる", False),
+        ("`--dest` 省略時に KeyError で停止する", False),
+        ("`save()` に排他制御がありません", False),
+        ("Nonetheless, `close()` leaks the fd", False),
+        ("省略時に `--dest` が KeyError になる", False),
+        ("None of the handlers close the fd", False),
+        ("なしで呼ぶと KeyError", False),
+        # コード片を含む括弧書きは指摘の可能性がある
+        ("（`--dest` の検証なし）", False),
+        # 箇条以外の構造を持つ行も定型ではない
+        ("#### なし", False),
+        ("> なし", False),
+        ("| なし |", False),
+        ("<!-- なし -->", False),
     ],
 )
 def test_no_findings_statement_boundaries(tmp_path: Path, statement: str, skipped: bool) -> None:
