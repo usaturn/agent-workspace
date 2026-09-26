@@ -1,7 +1,7 @@
 # 執筆入力と profile の仕様
 
 単一 RST の作成・編集を依頼するための情報である。Python API や CLI を追加するものではない。
-文書種別とリソースの対応は [document-types.md](document-types.md) にのみ定義する。
+文書種別とリソースの対応の定義元は [document-types.md](document-types.md) である。
 
 ## 6つの入力
 
