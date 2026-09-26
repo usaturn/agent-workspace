@@ -1,0 +1,8 @@
+planner = "ccd"
+
+[[reviewers]]
+command = "piccd"
+
+[[reviewers]]
+command = "cur"
+instruction = "/{skill} {args}"
