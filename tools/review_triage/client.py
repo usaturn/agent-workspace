@@ -7,18 +7,44 @@ redirect を追わず、自動 retry をしない。
 仕様の定義元: ``interfaces.rst`` の「client の振る舞い」「エラー種別と意味」。
 """
 
+import hashlib
 import http.client
+import json
+import math
+import re
 import ssl
 import time
 import urllib.parse
 from collections.abc import Callable, Mapping
-from typing import Protocol
+from typing import Protocol, TypeGuard
 
-from tools.review_triage.models import ErrorKind, HttpRequest, HttpResponse
+from pydantic import ValidationError
+
+from tools.review_triage.models import (
+    API_ENDPOINT,
+    REQUEST_BYTE_LIMIT,
+    ClientError,
+    ClientOutcome,
+    ErrorKind,
+    HttpRequest,
+    HttpResponse,
+    SystemOneRequest,
+    SystemOneResponse,
+    Transport,
+    state_digest,
+)
 
 RESPONSE_BYTE_LIMIT = 1_000_000  # 応答本文の上限。v1 の応答は数 KB
 _MESSAGE_LIMIT = 200  # ClientError.message の上限と同じ
 _READ_CHUNK = 65_536
+
+REQUEST_ID_HEADER = "x-typesafe-request-id"
+MAX_TIMEOUT_S = 300.0
+_MAX_KEY_CHARS = 4096
+_USER_AGENT = "maatlog-review-triage/1"
+_KEY_PATTERN = re.compile(r"[\x21-\x7e]+")  # HTTP ヘッダ値に使える可視 ASCII だけ
+_REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+_RETRYABLE = frozenset({ErrorKind.TIMEOUT, ErrorKind.CONNECTION, ErrorKind.RATE_LIMIT, ErrorKind.SERVICE})
 
 
 class TransportError(Exception):
@@ -123,3 +149,184 @@ class HttpsTransport:
         finally:
             connection.close()
         return HttpResponse(status=status, headers=headers, body=body, final_url=request.url)
+
+
+def _encode_body(request: SystemOneRequest) -> bytes:
+    """``SystemOneRequest.payload_bytes()`` と同じ直列化で送信本文を作る。"""
+    return json.dumps(request.to_api_payload(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _elapsed_ms(started: float) -> int:
+    return max(0, round((time.monotonic() - started) * 1000))
+
+
+def _failure(
+    request: SystemOneRequest,
+    request_sha256: str,
+    kind: ErrorKind,
+    message: str,
+    *,
+    http_status: int | None = None,
+    calls_made: int = 0,
+    elapsed_ms: int | None = None,
+) -> ClientOutcome:
+    error = ClientError(
+        kind=kind, http_status=http_status, message=message[:_MESSAGE_LIMIT], retryable=kind in _RETRYABLE
+    )
+    return ClientOutcome(
+        ok=False,
+        error=error,
+        model_requested=request.model,
+        request_sha256=request_sha256,
+        purpose=request.purpose,
+        finding_ids=request.finding_ids,
+        elapsed_ms=elapsed_ms,
+        calls_made=calls_made,
+    )
+
+
+def _is_object(value: object) -> TypeGuard[dict[str, object]]:
+    return isinstance(value, dict)
+
+
+def _request_id(headers: Mapping[str, str]) -> str | None:
+    """``x-typesafe-request-id`` の値。安全な文字の 128 文字以内でなければ ``None``。"""
+    for name, value in headers.items():
+        if name.lower() == REQUEST_ID_HEADER:
+            return value if _REQUEST_ID_PATTERN.fullmatch(value) else None
+    return None
+
+
+def _parse_response(response: HttpResponse) -> SystemOneResponse | str:
+    """200 の本文を解析した結果、または失敗理由（サニタイズ済みの短文）を返す。"""
+    if len(response.body) > RESPONSE_BYTE_LIMIT:
+        return f"response body exceeds {RESPONSE_BYTE_LIMIT} bytes"
+    try:
+        loaded: object = json.loads(response.body.decode("utf-8"))
+    except ValueError, RecursionError:  # UnicodeDecodeError と JSONDecodeError は ValueError の派生
+        return "response is not valid JSON"
+    if not _is_object(loaded):
+        return "response JSON is not an object"
+    try:
+        return SystemOneResponse.model_validate({**loaded, "request_id": _request_id(response.headers)})
+    except ValidationError:
+        return "response does not match the SystemOneResponse schema"
+
+
+def _judge(request: SystemOneRequest, request_sha256: str, response: HttpResponse, elapsed_ms: int) -> ClientOutcome:
+    """送信後の応答を outcome にする。"""
+    status = response.status
+
+    def failed(kind: ErrorKind, message: str) -> ClientOutcome:
+        return _failure(
+            request, request_sha256, kind, message, http_status=status, calls_made=1, elapsed_ms=elapsed_ms
+        )
+
+    if status != 200:
+        return failed(ErrorKind.UNEXPECTED_STATUS, f"HTTP {status}: unexpected status")
+    parsed = _parse_response(response)
+    if isinstance(parsed, str):
+        return failed(ErrorKind.MALFORMED_RESPONSE, parsed)
+    problems = parsed.check_against(request)
+    if problems:
+        return failed(ErrorKind.MALFORMED_RESPONSE, f"answers do not match the request ({len(problems)} problem(s))")
+    return ClientOutcome(
+        ok=True,
+        response=parsed,
+        model_requested=request.model,
+        request_sha256=request_sha256,
+        purpose=request.purpose,
+        finding_ids=request.finding_ids,
+        elapsed_ms=elapsed_ms,
+        calls_made=1,
+    )
+
+
+class SystemOneClient:
+    """Jev へ request を 1 回だけ送り ``ClientOutcome`` を返す。失敗は例外にせず outcome で返す。"""
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None,
+        model: str,
+        transport: Transport | None = None,
+        timeout_s: float = 30.0,
+        max_request_bytes: int = REQUEST_BYTE_LIMIT,
+        max_calls: int = 50,
+    ) -> None:
+        if not model:
+            raise ValueError("model must not be empty")
+        if not math.isfinite(timeout_s) or not 0 < timeout_s <= MAX_TIMEOUT_S:
+            raise ValueError(f"timeout_s must be in (0, {MAX_TIMEOUT_S:g}]")
+        if isinstance(max_request_bytes, bool) or not 1 <= max_request_bytes <= REQUEST_BYTE_LIMIT:
+            raise ValueError(f"max_request_bytes must be in [1, {REQUEST_BYTE_LIMIT}]")
+        if isinstance(max_calls, bool) or max_calls < 0:
+            raise ValueError("max_calls must be a non-negative int")
+        self._api_key = api_key
+        self._model = model
+        self._transport = transport
+        self._timeout_s = float(timeout_s)
+        self._max_request_bytes = max_request_bytes
+        self._max_calls = max_calls
+        self._calls_made = 0
+
+    def __repr__(self) -> str:
+        key_state = "<set>" if self._api_key else "<unset>"
+        return (
+            f"SystemOneClient(model={self._model!r}, api_key={key_state}, timeout_s={self._timeout_s:g}, "
+            f"max_request_bytes={self._max_request_bytes}, max_calls={self._max_calls}, calls_made={self._calls_made})"
+        )
+
+    def evaluate(self, request: SystemOneRequest) -> ClientOutcome:
+        """request を 1 回だけ送る。送信前の検査に当たれば通信せずに失敗の outcome を返す。"""
+        try:
+            body = _encode_body(request)
+        except UnicodeEncodeError:
+            # pydantic は孤立サロゲートを含む str を受け付けるため、ここで弾く（Plan の contingency）
+            surrogate_body = json.dumps(request.to_api_payload(), ensure_ascii=False, separators=(",", ":")).encode(
+                "utf-8", errors="surrogatepass"
+            )
+            request_sha256 = hashlib.sha256(surrogate_body).hexdigest()
+            return _failure(request, request_sha256, ErrorKind.INVALID_REQUEST, "request text is not valid UTF-8")
+        request_sha256 = hashlib.sha256(body).hexdigest()
+        key = self._api_key
+        if key is None or not key.strip():
+            return _failure(request, request_sha256, ErrorKind.NO_KEY, "no API key configured")
+        if len(key) > _MAX_KEY_CHARS or not _KEY_PATTERN.fullmatch(key):
+            return _failure(request, request_sha256, ErrorKind.NO_KEY, "API key is not a valid HTTP header value")
+        refusal = self._refusal(request, len(body))
+        if refusal is not None:
+            return _failure(request, request_sha256, refusal[0], refusal[1])
+        http_request = HttpRequest(
+            url=API_ENDPOINT,
+            headers={
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": _USER_AGENT,
+            },
+            body=body,
+            timeout_s=self._timeout_s,
+        )
+        self._calls_made += 1
+        started = time.monotonic()
+        response = self._get_transport().send(http_request)
+        return _judge(request, request_sha256, response, _elapsed_ms(started))
+
+    def _refusal(self, request: SystemOneRequest, body_bytes: int) -> tuple[ErrorKind, str] | None:
+        """キー以外の送信前検査。最初に当たった (kind, message) を返す。"""
+        if state_digest(request.state)[0] != request.state_sha256:
+            return ErrorKind.NOT_ALLOWED, "request state does not match state_sha256; refusing to send"
+        if request.model != self._model:
+            return ErrorKind.INVALID_REQUEST, "request model does not match the client model"
+        if body_bytes > self._max_request_bytes:  # body_bytes == request.payload_bytes()
+            return ErrorKind.TOO_LARGE, f"request body is {body_bytes} bytes, limit is {self._max_request_bytes}"
+        if self._calls_made >= self._max_calls:
+            return ErrorKind.CALL_BUDGET, f"call budget of {self._max_calls} request(s) exhausted"
+        return None
+
+    def _get_transport(self) -> Transport:
+        if self._transport is None:
+            self._transport = HttpsTransport()
+        return self._transport

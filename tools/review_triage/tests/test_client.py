@@ -1,19 +1,54 @@
 """client（#385）のオフライン試験。外部ネットワークと実キーを使わない。"""
 
+import hashlib
 import http.client
 import http.server
+import json
 import socket
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tools.review_triage.client import RESPONSE_BYTE_LIMIT, HttpsTransport, TransportError
-from tools.review_triage.models import API_ENDPOINT, ErrorKind, HttpRequest, HttpResponse
+from tools.review_triage import client as client_module
+from tools.review_triage.client import (
+    MAX_TIMEOUT_S,
+    RESPONSE_BYTE_LIMIT,
+    HttpsTransport,
+    SystemOneClient,
+    TransportError,
+)
+from tools.review_triage.models import (
+    API_ENDPOINT,
+    DEFAULT_MODEL_ID,
+    REQUEST_BYTE_LIMIT,
+    ChoiceAnswer,
+    ChoiceQuestion,
+    ClientError,
+    ClientOutcome,
+    ErrorKind,
+    HttpRequest,
+    HttpResponse,
+    NoulAnswer,
+    NoulQuestion,
+    Question,
+    ScoreAnswer,
+    ScoreQuestion,
+    SystemOneRequest,
+    Transport,
+    state_digest,
+)
 
 KEY = "ts-test-key-SENTINEL-7f3a"
+STATE_TEXT = "STATE-SENTINEL private finding text"
+FIXTURES = Path(__file__).parent / "fixtures" / "api"
+# fixtures/api の JSON は公式文書の応答例をそのまま保存したもの（2026-09-26 取得）
+QUICKSTART_SOURCE = "https://docs.typesafe.ai/introduction/quickstart"
+NOUL_SOURCE = "https://docs.typesafe.ai/primitives/noul"
+SCHEMA_MISMATCH = "response does not match the SystemOneResponse schema"
 
 
 @pytest.fixture(autouse=True)
@@ -155,6 +190,123 @@ def _http_request(url: str = API_ENDPOINT, *, timeout_s: float = 5.0) -> HttpReq
     )
 
 
+# --- client 用の fake と helper -------------------------------------------------
+
+
+class FakeTransport:
+    """渡された HttpRequest を記録し、用意した結果を順に返す（例外なら送出する）。"""
+
+    def __init__(self, *results: HttpResponse | BaseException) -> None:
+        self._results = list(results)
+        self.requests: list[HttpRequest] = []
+
+    def send(self, request: HttpRequest) -> HttpResponse:
+        self.requests.append(request)
+        result = self._results.pop(0)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+
+def _json(value: object) -> bytes:
+    return json.dumps(value).encode("utf-8")
+
+
+def _response(
+    status: int = 200,
+    body: bytes = b"",
+    *,
+    headers: Mapping[str, str] | None = None,
+    final_url: str = API_ENDPOINT,
+) -> HttpResponse:
+    return HttpResponse(status=status, headers=dict(headers or {}), body=body, final_url=final_url)
+
+
+def _ok_body(**overrides: object) -> bytes:
+    """``_noul_questions()`` に対応する正常な応答本文。``overrides`` で最上位の項目を差し替える。"""
+    body: dict[str, object] = {
+        "model": "jev-latest",
+        "answers": {"is_urgent": {"type": "noul", "noul": 0.9}},
+        "usage": {"input_tokens": 10, "output_tokens": 2},
+    }
+    body.update(overrides)
+    return _json(body)
+
+
+def _noul_questions() -> dict[str, Question]:
+    return {"is_urgent": NoulQuestion(instructions="Is `finding` urgent?")}
+
+
+def _quickstart_questions() -> dict[str, Question]:
+    """quickstart の応答例に対応する質問。"""
+    return {
+        "department": ChoiceQuestion(
+            instructions="Which department should handle this?",
+            criteria={"billing": None, "technical": None, "sales": None},
+        ),
+        "frustration": ScoreQuestion(
+            instructions="How frustrated is the customer?",
+            criteria=("Calm, just stating facts", "Frustrated but civil", "Very angry, strong language"),
+        ),
+        "is_urgent": NoulQuestion(instructions="Is this urgent?"),
+    }
+
+
+def _request(
+    questions: Mapping[str, Question] | None = None,
+    *,
+    state: Mapping[str, str] | None = None,
+    model: str = DEFAULT_MODEL_ID,
+    state_sha256: str | None = None,
+) -> SystemOneRequest:
+    sections = dict(state) if state is not None else {"finding": STATE_TEXT}
+    return SystemOneRequest(
+        model=model,
+        state=sections,
+        questions=dict(questions) if questions is not None else _noul_questions(),
+        state_sha256=state_sha256 or state_digest(sections)[0],
+        question_set_version="test-1",
+        purpose="finding",
+        finding_ids=("F-1",),
+    )
+
+
+def _client(
+    transport: Transport | None = None,
+    *,
+    api_key: str | None = KEY,
+    model: str = DEFAULT_MODEL_ID,
+    timeout_s: float = 30.0,
+    max_request_bytes: int = REQUEST_BYTE_LIMIT,
+    max_calls: int = 50,
+) -> SystemOneClient:
+    return SystemOneClient(
+        api_key=api_key,
+        model=model,
+        transport=transport,
+        timeout_s=timeout_s,
+        max_request_bytes=max_request_bytes,
+        max_calls=max_calls,
+    )
+
+
+def _refused(outcome: ClientOutcome, kind: ErrorKind) -> ClientError:
+    """通信 0 回で kind の失敗になったことを確かめ、ClientError を返す。"""
+    assert outcome.ok is False and outcome.response is None
+    assert outcome.error is not None and outcome.error.kind is kind
+    assert outcome.error.http_status is None and outcome.error.retryable is False
+    assert outcome.calls_made == 0 and outcome.elapsed_ms is None
+    return outcome.error
+
+
+def _failed(outcome: ClientOutcome, kind: ErrorKind) -> ClientError:
+    """1 回送って kind の失敗になったことを確かめ、ClientError を返す。"""
+    assert outcome.ok is False and outcome.response is None
+    assert outcome.error is not None and outcome.error.kind is kind
+    assert outcome.calls_made == 1 and outcome.elapsed_ms is not None and outcome.elapsed_ms >= 0
+    return outcome.error
+
+
 # --- transport ------------------------------------------------------------------
 
 
@@ -268,3 +420,302 @@ def test_https_transport_over_loopback_times_out(make_server: Callable[..., Loop
     with pytest.raises(TimeoutError):
         HttpsTransport(connection_factory=server.connection_factory).send(_http_request(timeout_s=0.1))
     assert time.monotonic() - started < 0.5
+
+
+# --- client: 構築 ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"model": ""},
+        {"timeout_s": 0.0},
+        {"timeout_s": -1.0},
+        {"timeout_s": float("nan")},
+        {"timeout_s": float("inf")},
+        {"timeout_s": MAX_TIMEOUT_S + 0.1},
+        {"max_request_bytes": 0},
+        {"max_request_bytes": REQUEST_BYTE_LIMIT + 1},
+        {"max_request_bytes": True},
+        {"max_calls": -1},
+        {"max_calls": True},
+    ],
+)
+def test_invalid_settings_are_rejected(overrides: dict[str, Any]) -> None:
+    settings: dict[str, Any] = {"api_key": KEY, "model": DEFAULT_MODEL_ID, **overrides}
+    with pytest.raises(ValueError):
+        SystemOneClient(**settings)
+
+
+def test_boundary_settings_are_accepted() -> None:
+    SystemOneClient(
+        api_key=None,
+        model=DEFAULT_MODEL_ID,
+        timeout_s=MAX_TIMEOUT_S,
+        max_request_bytes=REQUEST_BYTE_LIMIT,
+        max_calls=0,
+    )
+    SystemOneClient(api_key=None, model=DEFAULT_MODEL_ID, timeout_s=0.001, max_request_bytes=1)
+
+
+def test_repr_never_shows_the_key() -> None:
+    text = repr(_client(api_key=KEY))
+    assert KEY not in text and "api_key=<set>" in text
+    assert "api_key=<unset>" in repr(_client(api_key=None))
+
+
+# --- client: 送信前の検査 ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("api_key", [None, "", "   ", "bad key", "key\nnext", "キー", "k" * 4097])
+def test_unusable_key_is_refused_without_calling_the_transport(api_key: str | None) -> None:
+    transport = FakeTransport()
+    _refused(_client(transport, api_key=api_key).evaluate(_request()), ErrorKind.NO_KEY)
+    assert transport.requests == []
+
+
+def test_key_of_the_maximum_length_is_sent() -> None:
+    assert _client(FakeTransport(_response(200, _ok_body())), api_key="k" * 4096).evaluate(_request()).ok
+
+
+def test_state_that_does_not_match_its_hash_is_not_sent() -> None:
+    transport = FakeTransport()
+    error = _refused(_client(transport).evaluate(_request(state_sha256="0" * 64)), ErrorKind.NOT_ALLOWED)
+    assert error.message == "request state does not match state_sha256; refusing to send"
+    assert transport.requests == []
+
+
+def test_missing_key_is_reported_before_other_refusals() -> None:
+    outcome = _client(FakeTransport(), api_key=None).evaluate(_request(state_sha256="0" * 64, model="other"))
+    _refused(outcome, ErrorKind.NO_KEY)
+
+
+def test_request_for_another_model_is_an_invalid_request() -> None:
+    transport = FakeTransport()
+    error = _refused(_client(transport).evaluate(_request(model="jev-1.13.0")), ErrorKind.INVALID_REQUEST)
+    assert error.message == "request model does not match the client model"
+    assert transport.requests == []
+
+
+def test_request_over_the_byte_limit_is_too_large() -> None:
+    request = _request()
+    size = request.payload_bytes()
+    transport = FakeTransport(_response(200, _ok_body()))
+    error = _refused(_client(transport, max_request_bytes=size - 1).evaluate(request), ErrorKind.TOO_LARGE)
+    assert error.message == f"request body is {size} bytes, limit is {size - 1}"
+    assert _client(transport, max_request_bytes=size).evaluate(request).ok
+    assert len(transport.requests) == 1
+
+
+def test_call_budget_counts_every_attempt() -> None:
+    transport = FakeTransport(_response(503, b""), _response(200, _ok_body()))
+    client = _client(transport, max_calls=1)
+    assert client.evaluate(_request()).ok is False  # 失敗した送信も budget を消費する
+    error = _refused(client.evaluate(_request()), ErrorKind.CALL_BUDGET)
+    assert error.message == "call budget of 1 request(s) exhausted"
+    assert len(transport.requests) == 1
+
+
+def test_zero_call_budget_never_sends() -> None:
+    transport = FakeTransport()
+    _refused(_client(transport, max_calls=0).evaluate(_request()), ErrorKind.CALL_BUDGET)
+    assert transport.requests == []
+
+
+def test_request_cannot_hold_text_that_is_not_utf8() -> None:
+    # pydantic は孤立サロゲートを含む str を受け付けるため、client の送信前検査で弾く（Plan の contingency 参照）
+    request = _request(state={"finding": "\ud800"}, state_sha256="0" * 64)
+    transport = FakeTransport()
+    error = _refused(_client(transport).evaluate(request), ErrorKind.INVALID_REQUEST)
+    assert error.message == "request text is not valid UTF-8"
+    assert transport.requests == []
+
+
+# --- client: 送信内容 ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("state", [{"finding": STATE_TEXT}, {"finding": "日本語の指摘 — 全角を含む"}])
+def test_sends_the_exact_payload_to_the_fixed_endpoint(state: dict[str, str]) -> None:
+    request = _request(state=state)
+    transport = FakeTransport(_response(200, _ok_body()))
+    outcome = _client(transport, timeout_s=12.5).evaluate(request)
+    expected = json.dumps(request.to_api_payload(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    [sent] = transport.requests
+    assert (sent.method, sent.url, sent.timeout_s) == ("POST", API_ENDPOINT, 12.5)
+    assert sent.headers == {
+        "Authorization": f"Bearer {KEY}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "maatlog-review-triage/1",
+    }
+    assert sent.body == expected
+    assert len(sent.body) == request.payload_bytes()
+    assert outcome.request_sha256 == hashlib.sha256(expected).hexdigest()
+
+
+def test_refused_outcome_carries_the_same_request_hash() -> None:
+    request = _request()
+    sent = _client(FakeTransport(_response(200, _ok_body()))).evaluate(request)
+    refused = _client(api_key=None).evaluate(request)
+    assert refused.request_sha256 == sent.request_sha256
+    assert (refused.purpose, refused.finding_ids, refused.model_requested) == ("finding", ("F-1",), DEFAULT_MODEL_ID)
+
+
+def test_default_transport_is_not_built_without_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    def forbidden() -> Transport:
+        raise AssertionError("HttpsTransport must not be built without a key")
+
+    monkeypatch.setattr(client_module, "HttpsTransport", forbidden)
+    _refused(SystemOneClient(api_key=None, model=DEFAULT_MODEL_ID).evaluate(_request()), ErrorKind.NO_KEY)
+
+
+def test_default_transport_is_built_once_on_first_send(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeTransport(_response(200, _ok_body()), _response(200, _ok_body()))
+    built: list[FakeTransport] = []
+
+    def build() -> FakeTransport:
+        built.append(fake)
+        return fake
+
+    monkeypatch.setattr(client_module, "HttpsTransport", build)
+    client = SystemOneClient(api_key=KEY, model=DEFAULT_MODEL_ID)
+    assert client.evaluate(_request()).ok and client.evaluate(_request()).ok
+    assert built == [fake] and len(fake.requests) == 2
+
+
+# --- client: 200 応答 ------------------------------------------------------------------
+
+
+def test_parses_the_quickstart_example_as_is() -> None:
+    body = (FIXTURES / "quickstart_response.json").read_bytes()
+    transport = FakeTransport(_response(200, body, headers={"X-TypeSafe-Request-Id": "req_01HX"}))
+    outcome = _client(transport).evaluate(_request(_quickstart_questions()))
+    assert outcome.ok and outcome.error is None and outcome.response is not None
+    assert outcome.calls_made == 1 and outcome.elapsed_ms is not None
+    response = outcome.response
+    assert (response.model, response.request_id) == ("jev-latest", "req_01HX")
+    assert (response.usage.input_tokens, response.usage.output_tokens) == (312, 48)
+    department = response.answers["department"]
+    assert isinstance(department, ChoiceAnswer)
+    assert (department.choice, department.confidence) == ("technical", 0.596)
+    assert department.probabilities == {"billing": 0.159, "technical": 0.84, "sales": 0.001}
+    frustration = response.answers["frustration"]
+    assert isinstance(frustration, ScoreAnswer)
+    assert (frustration.score, frustration.confidence) == (1.035, 0.842)
+    assert frustration.legend == {
+        "0": "Calm, just stating facts",
+        "1": "Frustrated but civil",
+        "2": "Very angry, strong language",
+    }
+    urgent = response.answers["is_urgent"]
+    assert isinstance(urgent, NoulAnswer) and urgent.noul == 0.999
+
+
+def test_parses_the_noul_example_as_is() -> None:
+    body = (FIXTURES / "noul_response.json").read_bytes()
+    questions: dict[str, Question] = {
+        "is_human_escalation": NoulQuestion(instructions="Does the customer ask for a human?"),
+        "is_repeat_contact": NoulQuestion(instructions="Has the customer contacted us before?"),
+    }
+    outcome = _client(FakeTransport(_response(200, body))).evaluate(_request(questions))
+    assert outcome.response is not None
+    nouls = [(key, answer.noul) for key, answer in outcome.response.answers.items() if isinstance(answer, NoulAnswer)]
+    assert nouls == [("is_human_escalation", 0.99), ("is_repeat_contact", 0.93)]
+    assert (outcome.response.usage.input_tokens, outcome.response.usage.output_tokens) == (360, 39)
+
+
+def test_keeps_score_probabilities() -> None:
+    questions: dict[str, Question] = {
+        "severity": ScoreQuestion(instructions="How severe is it?", criteria=("low", "mid", "high"))
+    }
+    score = {
+        "type": "score",
+        "score": 1.2,
+        "legend": {"0": "low", "1": "mid", "2": "high"},
+        "probabilities": {"0": 0.1, "1": 0.6, "2": 0.3},
+        "confidence": 0.7,
+    }
+    body = _ok_body(answers={"severity": score})
+    outcome = _client(FakeTransport(_response(200, body))).evaluate(_request(questions))
+    assert outcome.response is not None
+    answer = outcome.response.answers["severity"]
+    assert isinstance(answer, ScoreAnswer) and answer.probabilities == {"0": 0.1, "1": 0.6, "2": 0.3}
+
+
+def test_records_the_model_that_actually_answered() -> None:
+    outcome = _client(FakeTransport(_response(200, _ok_body(model="jev-1.14.0")))).evaluate(_request())
+    assert outcome.ok and outcome.response is not None
+    assert (outcome.model_requested, outcome.response.model) == ("jev-latest", "jev-1.14.0")
+
+
+def test_keeps_unknown_response_fields_aside() -> None:
+    outcome = _client(FakeTransport(_response(200, _ok_body(latency_ms=12)))).evaluate(_request())
+    assert outcome.response is not None and outcome.response.model_extra == {"latency_ms": 12}
+
+
+@pytest.mark.parametrize(
+    ("headers", "body_request_id", "expected"),
+    [
+        ({}, None, None),
+        ({"x-typesafe-request-id": "req-9"}, None, "req-9"),
+        ({"X-TYPESAFE-REQUEST-ID": "req:9.a_b-c"}, None, "req:9.a_b-c"),
+        ({"x-typesafe-request-id": "bad id"}, None, None),
+        ({"x-typesafe-request-id": "r" * 129}, None, None),
+        ({"x-typesafe-request-id": "req-9"}, "from-body", "req-9"),
+        ({}, "from-body", None),
+    ],
+)
+def test_request_id_comes_only_from_a_safe_header(
+    headers: dict[str, str], body_request_id: str | None, expected: str | None
+) -> None:
+    body = _ok_body(request_id=body_request_id) if body_request_id is not None else _ok_body()
+    outcome = _client(FakeTransport(_response(200, body, headers=headers))).evaluate(_request())
+    assert outcome.response is not None and outcome.response.request_id == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (b"not json", "response is not valid JSON"),
+        (b"\xff\xfe{}", "response is not valid JSON"),
+        (b"[" * 10_000, "response is not valid JSON"),
+        (b"[]", "response JSON is not an object"),
+        (_json({"model": "jev-latest", "usage": {"input_tokens": 1, "output_tokens": 1}}), SCHEMA_MISMATCH),
+        (_json({"model": "jev-latest", "answers": {"is_urgent": {"type": "noul", "noul": 0.9}}}), SCHEMA_MISMATCH),
+        (
+            b'{"model":"jev-latest","answers":{"is_urgent":{"type":"noul","noul":NaN}},'
+            b'"usage":{"input_tokens":1,"output_tokens":1}}',
+            SCHEMA_MISMATCH,
+        ),
+        (_ok_body(answers={"is_urgent": {"type": "noul", "noul": 1.5}}), SCHEMA_MISMATCH),
+        (
+            _ok_body(answers={"is_urgent": {"type": "choice", "choice": "yes", "confidence": 0.9}}),
+            "answers do not match the request (1 problem(s))",
+        ),
+        (
+            _ok_body(answers={"is_urgent": {"type": "noul", "noul": 0.9}, "extra": {"type": "noul", "noul": 0.5}}),
+            "answers do not match the request (1 problem(s))",
+        ),
+        (_ok_body(answers={}), "answers do not match the request (1 problem(s))"),
+    ],
+)
+def test_malformed_200_response_is_not_a_success(body: bytes, message: str) -> None:
+    error = _failed(_client(FakeTransport(_response(200, body))).evaluate(_request()), ErrorKind.MALFORMED_RESPONSE)
+    assert (error.message, error.http_status, error.retryable) == (message, 200, False)
+
+
+def test_choice_outside_the_criteria_is_not_a_success() -> None:
+    text = (FIXTURES / "quickstart_response.json").read_text(encoding="utf-8")
+    body = text.replace('"choice": "technical"', '"choice": "legal"').encode("utf-8")
+    outcome = _client(FakeTransport(_response(200, body))).evaluate(_request(_quickstart_questions()))
+    error = _failed(outcome, ErrorKind.MALFORMED_RESPONSE)
+    assert error.message == "answers do not match the request (1 problem(s))"
+
+
+def test_response_body_limit_is_inclusive() -> None:
+    body = _ok_body()
+    padded = body + b" " * (RESPONSE_BYTE_LIMIT - len(body))
+    assert _client(FakeTransport(_response(200, padded))).evaluate(_request()).ok
+    outcome = _client(FakeTransport(_response(200, padded + b" "))).evaluate(_request())
+    error = _failed(outcome, ErrorKind.MALFORMED_RESPONSE)
+    assert error.message == f"response body exceeds {RESPONSE_BYTE_LIMIT} bytes"
