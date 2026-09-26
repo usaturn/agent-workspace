@@ -383,6 +383,39 @@ def test_markers_missing_fields_and_recorded_anomalies() -> None:
     )
 
 
+def test_marker_is_split_at_the_first_opening_after_the_last_inner_closing(tmp_path: Path) -> None:
+    # 末尾の 】 と、その手前にある最後の 】 より後で最初の 【 との間をマーカとする。
+    # 閉じない 【 を大量に並べた見出しも同じ規則で title・marker・anomaly を決める（時間は assert しない）
+    many = 20_000
+    # (見出しの題名部分, title, marker, anomaly unknown marker 【...】 の中身。anomaly がなければ None)
+    cases: list[tuple[str, str, Marker, str | None]] = [
+        ("a【b【c】", "a【b【c】", Marker.NONE, "b【c"),
+        ("a】【b】", "a】【b】", Marker.NONE, "b"),
+        ("a】【検証済み】", "a】", Marker.VERIFIED, None),
+        ("a【b】【要設計判断】", "a【b】", Marker.DESIGN_JUDGMENT, None),
+        ("a【検証済み】【確認推奨】", "a【検証済み】", Marker.CONFIRM_RECOMMENDED, None),
+        ("a【【検証済み】", "a【【検証済み】", Marker.NONE, "【検証済み"),
+        ("a【検証済み】 b", "a【検証済み】 b", Marker.NONE, None),
+        ("a 【確認推奨】", "a", Marker.CONFIRM_RECOMMENDED, None),
+        ("【】", "【】", Marker.NONE, ""),
+        ("【" * many, "【" * many, Marker.NONE, None),
+        ("【" * many + "】", "【" * many + "】", Marker.NONE, "【" * (many - 1)),
+        ("【" * many + "】【検証済み】", "【" * many + "】", Marker.VERIFIED, None),
+    ]
+    headings = [f"### L-{number}: {rest}" for number, (rest, _, _, _) in enumerate(cases, start=1)]
+    text = "\n\n".join([HEADER_LINE, "## Low", *headings]) + "\n"
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    assert [(finding.title, finding.marker) for finding in batch.findings] == [
+        (title, marker) for _, title, marker, _ in cases
+    ]
+    assert batch.anomalies == tuple(
+        f"m.md:{_number(text, heading)}: unknown marker 【{name}】"
+        for heading, (_, _, _, name) in zip(headings, cases, strict=True)
+        if name is not None
+    )
+    assert batch.unparsed == ()
+
+
 def test_duplicate_field_anomaly_only_for_fields_whose_values_are_used(tmp_path: Path) -> None:
     text = "\n".join(
         [

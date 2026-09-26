@@ -37,7 +37,6 @@ _HEADER = re.compile(
 )
 _FENCE = re.compile(r"`{3,}|~{3,}")
 _FINDING_HEADING = re.compile(r"### (?P<code>[A-Z]{1,2}-[0-9]+)[:：][ \t]*(?P<rest>.*)")
-_MARKER = re.compile(r"(?P<title>.*?)【(?P<marker>[^】]*)】")
 _FIELD = re.compile(r"- (?P<name>[^:：\s][^:：]{0,19}?)[:：][ \t]?(?P<value>.*)")
 _DETECTED_HEAD = re.compile(r"`?(?P<head>[0-9a-f]{7,40})(?![0-9A-Za-z])")
 _TABLE_SEPARATOR = re.compile(r":?-+:?")
@@ -484,14 +483,23 @@ def _make_finding(
 
 
 def _split_marker(rest: str) -> tuple[str, Marker, str | None]:
-    """見出し末尾のマーカを分ける。未知のマーカは題名に残し、その名前を返す。"""
-    match = _MARKER.fullmatch(rest)
-    if match is None:
+    """見出し末尾のマーカを分ける。未知のマーカは題名に残し、その名前を返す。
+
+    末尾の ``】`` と、その手前にある最後の ``】`` より後で最初の ``【`` との間をマーカとする。
+    ``(?P<title>.*?)【(?P<marker>[^】]*)】`` の fullmatch と同じ結果になる（``rest`` は改行を含まない 1 行）。
+    この正規表現は閉じない ``【`` が並ぶ行でバックトラックが二乗時間になるため、文字列の検索で線形時間に分ける。
+    """
+    if not rest.endswith("】"):
         return rest, Marker.NONE, None
-    marker = _MARKERS.get(match.group("marker"))
+    last = len(rest) - 1
+    opening = rest.find("【", rest.rfind("】", 0, last) + 1, last)
+    if opening < 0:
+        return rest, Marker.NONE, None
+    name = rest[opening + 1 : last]
+    marker = _MARKERS.get(name)
     if marker is None:
-        return rest, Marker.NONE, match.group("marker")
-    return match.group("title").strip(), marker, None
+        return rest, Marker.NONE, name
+    return rest[:opening].strip(), marker, None
 
 
 def _parse_fields(context: _Context, start: int, end: int) -> dict[str, str]:
