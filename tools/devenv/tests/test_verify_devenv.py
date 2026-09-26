@@ -18,7 +18,13 @@ class UvCall(TypedDict):
 
 def make_minimal_parent_fixture(tmp_path: Path, failure: str | None = None) -> tuple[Path, Path, dict[str, str]]:
     root = tmp_path / "parent"
-    for part in ("scripts/ci", "tools/devenv/tests", "tools/devenv_migration/tests", ".agents"):
+    for part in (
+        "scripts/ci",
+        "tools/devenv/tests",
+        "tools/devenv_migration/tests",
+        "tools/review_triage/tests",
+        ".agents",
+    ):
         (root / part).mkdir(parents=True)
     shutil.copy2(SOURCE_ROOT / "scripts/ci/verify-devenv.sh", root / "scripts/ci/verify-devenv.sh")
     shutil.copy2(SOURCE_ROOT / "tools/devenv/pyproject.toml", root / "tools/devenv/pyproject.toml")

@@ -2,7 +2,7 @@
 name = "maatlog-devenv"
 version = "0.0.0"
 requires-python = ">=3.14"
-dependencies = []
+dependencies = ["pydantic>=2.12,<3"]
 
 [tool.uv]
 package = false
@@ -11,13 +11,15 @@ package = false
 dev = ["pytest", "ruff", "pyright"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "../devenv_migration/tests", "../../.agents"]
+testpaths = ["tests", "../devenv_migration/tests", "../../.agents", "../review_triage/tests"]
 addopts = ["--import-mode=importlib"]
+pythonpath = ["../.."]
 
 [tool.pyright]
 pythonVersion = "3.14"
 typeCheckingMode = "strict"
-include = [".", "../devenv_migration", "../../.agents"]
+include = [".", "../devenv_migration", "../../.agents", "../review_triage"]
+extraPaths = ["../.."]
 exclude = ["**/.venv", "**/__pycache__", "**/.git", "**/.pytest_cache", "**/.ruff_cache"]
 
 [tool.ruff]
@@ -27,3 +29,6 @@ extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
 select = ["F", "B", "I", "E", "W"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["tools"]
