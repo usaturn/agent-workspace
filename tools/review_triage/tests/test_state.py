@@ -1,6 +1,7 @@
 import hashlib
 import socket
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 from typing import NoReturn
 
@@ -20,6 +21,7 @@ from tools.review_triage.questions import (
     build_request,
     question_set_for_finding,
     question_set_for_pair,
+    same_question_id,
 )
 from tools.review_triage.state import prepare_state
 
@@ -27,14 +29,46 @@ SYNTHETIC = Path(__file__).parent / "fixtures" / "input" / "pr-901-synthetic"
 REVIEWED_HEAD = "a" * 40
 NOTHING_ALLOWED: frozenset[str] = frozenset()
 L1 = "alpha-model/active/L-1"
+BETA_L1 = "beta-model/active/L-1"
 BLOB_KEY = "blob:src/widget.py#L10-L12"
 BLOB = "def ratio(total, count):\n    return total / count\n"
 DIFF_KEY = "diff:src/widget.py"
 DIFF = "@@ -10,2 +10,2 @@\n-    return 0\n+    return total / count\n"
+TEMP_REVIEW_HEADER = "- 対象: PR #903 / head `aaaaaaaaaaaa` / 2026-09-22\n\n## Low\n\n"
+# このディレクトリ名では finding_key の順（beta → alpha）が finding_id の順（alpha → beta）と逆になる。
+# test_pair_follows_finding_key_order_not_finding_id_order がこの前提も確認する
+PAIR_DIR = "pr-905-pair"
+PAIR_ALPHA = "alpha/active/L-1"
+PAIR_BETA = "beta/active/L-1"
 
 
-def _batch() -> ReviewBatch:
-    return load_reviews(SYNTHETIC, repository=Repository.PARENT, reviewed_head=REVIEWED_HEAD)
+def _batch(directory: Path = SYNTHETIC) -> ReviewBatch:
+    return load_reviews(directory, repository=Repository.PARENT, reviewed_head=REVIEWED_HEAD)
+
+
+def _low_finding(code: str, title: str, content: str) -> str:
+    """箇条がそろった合成の指摘 1 件（`## Low` 節に置く）。content は `- 内容:` の値。"""
+    return (
+        f"### {code}: {title}\n\n- 位置: `a.py:1`\n- 検出時 HEAD: `aaaaaaaaaaaa`\n"
+        f"- 内容: {content}\n- 根拠: 合成データ。\n- 推奨対応: 伏せる。\n"
+    )
+
+
+def _temp_batch(tmp_path: Path, dir_name: str, reviews: Mapping[str, str]) -> ReviewBatch:
+    """tmp_path/<dir_name> に `<model>.md` を書いて読み込む。値は `## Low` 節の本文（_low_finding の連結）。"""
+    directory = tmp_path / dir_name
+    directory.mkdir()
+    for model, low_section in reviews.items():
+        (directory / f"{model}.md").write_text(TEMP_REVIEW_HEADER + low_section, encoding="utf-8")
+    return _batch(directory)
+
+
+def _pair_batch(tmp_path: Path, *, alpha: str, beta: str) -> ReviewBatch:
+    """PAIR_DIR に、alpha と beta の 2 モデルが同じ code の L-1 を書いたレビューを作る。引数は `- 内容:` の値。"""
+    title = "一時ファイルが残る"
+    return _temp_batch(
+        tmp_path, PAIR_DIR, {"alpha": _low_finding("L-1", title, alpha), "beta": _low_finding("L-1", title, beta)}
+    )
 
 
 def _state(
@@ -68,7 +102,25 @@ def test_finding_state_sections_sources_and_digest() -> None:
     assert state.sources[0].sha256 == hashlib.sha256(finding.body.encode("utf-8")).hexdigest()
     assert state.sources[1].sha256 == hashlib.sha256(BLOB.encode("utf-8")).hexdigest()
     assert state.sources[1].byte_count == len(BLOB.encode("utf-8"))
+    assert state.sources[2].sha256 == hashlib.sha256(DIFF.encode("utf-8")).hexdigest()
     assert (state.allowed, state.allowed_by, state.blocked_reasons) == (False, (), ("not_approved",))
+
+
+def test_source_byte_counts_are_utf8_byte_lengths() -> None:
+    batch = _batch()
+    finding = batch.finding(L1)
+    value = "日本語\n"
+    state = _state(batch, [L1], {"blob:src/日本.py#L3": value, "diff:src/日本.py": value})
+    review, blob, diff = state.sources
+    # 指摘の本文は日本語を含むので、文字数とバイト数が異なる
+    assert len(finding.body.encode("utf-8")) != len(finding.body)
+    assert review.byte_count == len(finding.body.encode("utf-8"))
+    assert (blob.byte_count, diff.byte_count) == (10, 10)
+    assert blob.sha256 == diff.sha256 == hashlib.sha256(value.encode("utf-8")).hexdigest()
+    assert [(source.kind, source.path, source.line_start, source.line_end) for source in (blob, diff)] == [
+        ("blob", "src/日本.py", 3, 3),
+        ("diff", "src/日本.py", None, None),
+    ]
 
 
 def test_context_order_does_not_change_the_state() -> None:
@@ -117,6 +169,33 @@ def test_diff_entries_are_ordered_by_path_and_line_range() -> None:
     ]
 
 
+def test_context_entries_are_ordered_numerically_not_by_key_text() -> None:
+    batch = _batch()
+    # キー文字列の順では '#L10' が '#L9' より、'#L3-L10' が '#L3-L9' より前になるが、行番号は数値で比べる
+    expected = [
+        ("blob:a.py#L2", "a.py", 2, 2),
+        ("blob:a.py#L3-L9", "a.py", 3, 9),
+        ("blob:a.py#L3-L10", "a.py", 3, 10),
+        ("blob:a.py#L9", "a.py", 9, 9),
+        ("blob:a.py#L10", "a.py", 10, 10),
+        ("blob:a.py#L10-L11", "a.py", 10, 11),
+        ("blob:b.py#L1", "b.py", 1, 1),
+    ]
+    entries = [(key, f"{key} の抜粋\n") for key, _, _, _ in expected] + [
+        ("diff:b.py", "b diff\n"),
+        ("diff:a.py", "a diff\n"),
+    ]
+    insertion_orders = [entries, entries[::-1], sorted(entries), sorted(entries, reverse=True)]
+    states = [_state(batch, [L1], dict(order)) for order in insertion_orders]
+    assert all(state == states[0] for state in states)
+    state = states[0]
+    assert state.sections["evidence"] == "\n".join(f"--- {key}\n{key} の抜粋\n" for key, _, _, _ in expected)
+    assert state.sections["diff"] == "--- diff:a.py\na diff\n\n--- diff:b.py\nb diff\n"
+    assert [(source.kind, source.path, source.line_start, source.line_end) for source in state.sources[1:]] == [
+        ("blob", path, start, end) for _, path, start, end in expected
+    ] + [("diff", "a.py", None, None), ("diff", "b.py", None, None)]
+
+
 def test_approval_is_bound_to_the_exact_state_hash() -> None:
     batch = _batch()
     key = batch.finding(L1).finding_key
@@ -126,6 +205,13 @@ def test_approval_is_bound_to_the_exact_state_hash() -> None:
     approved = _state(batch, [L1], context, allowed=frozenset({draft.content_sha256}))
     assert (approved.allowed, approved.allowed_by, approved.blocked_reasons) == (True, (draft.content_sha256,), ())
     assert approved.sections == draft.sections
+    # 許可集合に他のハッシュが混ざっていても、allowed_by にはこの state の content_sha256 だけが載る
+    among_others = _state(batch, [L1], context, allowed=frozenset({"0" * 64, draft.content_sha256, "f" * 64}))
+    assert (among_others.allowed, among_others.allowed_by, among_others.blocked_reasons) == (
+        True,
+        (draft.content_sha256,),
+        (),
+    )
     changed = _state(batch, [L1], {BLOB_KEY: BLOB + "# edited\n"}, allowed=frozenset({draft.content_sha256}))
     assert (changed.allowed, changed.allowed_by, changed.blocked_reasons) == (False, (), ("not_approved",))
     per_source = frozenset(source.sha256 for source in draft.sources)
@@ -138,7 +224,7 @@ def test_approval_is_bound_to_the_exact_state_hash() -> None:
 
 def test_pair_state_is_independent_of_argument_order() -> None:
     batch = _batch()
-    first, second = "alpha-model/active/L-1", "beta-model/active/L-1"
+    first, second = L1, BETA_L1
     forward = _state(batch, [first, second])
     backward = _state(batch, [second, first])
     assert forward == backward
@@ -154,13 +240,86 @@ def test_pair_state_is_independent_of_argument_order() -> None:
     assert (request.purpose, request.finding_ids) == ("pair", forward.finding_ids)
 
 
+def test_pair_follows_finding_key_order_not_finding_id_order(tmp_path: Path) -> None:
+    batch = _pair_batch(tmp_path, alpha="alpha の本文。", beta="beta の本文。")
+    alpha, beta = batch.finding(PAIR_ALPHA), batch.finding(PAIR_BETA)
+    # 前提: finding_id の順（alpha → beta）と finding_key の順（beta → alpha）が逆
+    assert alpha.finding_id < beta.finding_id
+    assert beta.finding_key < alpha.finding_key
+    forward = _state(batch, [PAIR_ALPHA, PAIR_BETA])
+    backward = _state(batch, [PAIR_BETA, PAIR_ALPHA])
+    assert forward == backward
+    assert forward.finding_ids == (PAIR_BETA, PAIR_ALPHA)
+    assert list(forward.sections) == ["finding_a", "finding_b"]
+    assert forward.sections == {"finding_a": beta.body, "finding_b": alpha.body}
+    assert [(source.path, source.sha256) for source in forward.sources] == [
+        (f"{PAIR_DIR}/beta.md", hashlib.sha256(beta.body.encode("utf-8")).hexdigest()),
+        (f"{PAIR_DIR}/alpha.md", hashlib.sha256(alpha.body.encode("utf-8")).hexdigest()),
+    ]
+    # 質問 ID の並び（same_<小さい key>_<大きい key>）と finding_ids の並びがそろう
+    assert same_question_id(alpha.finding_key, beta.finding_key) == f"same_{beta.finding_key}_{alpha.finding_key}"
+
+
+def test_pair_accepts_only_two_distinct_active_findings() -> None:
+    batch = _batch()
+    for inactive in ("alpha-model/resolved/I-1", "beta-model/pending/I-3"):
+        for finding_ids in ([L1, inactive], [inactive, L1]):
+            with pytest.raises(ValueError, match="only active findings"):
+                _state(batch, finding_ids)
+    for repeated in ([L1, L1], [BETA_L1, BETA_L1]):
+        with pytest.raises(ValueError, match="one id or two distinct ids"):
+            _state(batch, repeated)
+
+
+@pytest.mark.parametrize(("holder", "section"), [("beta", "finding_a"), ("alpha", "finding_b")])
+def test_secret_in_either_pair_body_blocks_the_pair(tmp_path: Path, holder: str, section: str) -> None:
+    token = "ghp" + "_" + "w" * 36
+    contents = {"alpha": "alpha の本文。", "beta": "beta の本文。"}
+    contents[holder] = f"ログに `{token}` が出る。"
+    batch = _pair_batch(tmp_path, alpha=contents["alpha"], beta=contents["beta"])
+    draft = _state(batch, [PAIR_ALPHA, PAIR_BETA])
+    assert token in draft.sections[section]
+    approved = _state(batch, [PAIR_ALPHA, PAIR_BETA], allowed=frozenset({draft.content_sha256}))
+    assert (approved.allowed, approved.allowed_by, approved.blocked_reasons) == (
+        False,
+        (draft.content_sha256,),
+        (f"secret_suspected:{section}:github_token",),
+    )
+    questions = question_set_for_pair(batch.finding(PAIR_ALPHA).finding_key, batch.finding(PAIR_BETA).finding_key)
+    with pytest.raises(NotAllowedStateError):
+        build_request(approved, questions=questions, model=DEFAULT_MODEL_ID)
+
+
+def test_oversized_pair_is_blocked_without_truncation(tmp_path: Path) -> None:
+    half = "x" * (STATE_CHAR_LIMIT // 2)
+    batch = _pair_batch(tmp_path, alpha=half, beta=half.replace("x", "y"))
+    draft = _state(batch, [PAIR_ALPHA, PAIR_BETA])
+    assert draft.char_count > STATE_CHAR_LIMIT
+    too_large = f"too_large:{draft.char_count}>{STATE_CHAR_LIMIT}"
+    assert draft.blocked_reasons == (too_large, "not_approved")
+    approved = _state(batch, [PAIR_ALPHA, PAIR_BETA], allowed=frozenset({draft.content_sha256}))
+    assert (approved.allowed, approved.allowed_by, approved.blocked_reasons) == (
+        False,
+        (draft.content_sha256,),
+        (too_large,),
+    )
+    assert approved.sections == {
+        "finding_a": batch.finding(PAIR_BETA).body,
+        "finding_b": batch.finding(PAIR_ALPHA).body,
+    }
+    assert half in approved.sections["finding_b"]
+    questions = question_set_for_pair(batch.finding(PAIR_ALPHA).finding_key, batch.finding(PAIR_BETA).finding_key)
+    with pytest.raises(NotAllowedStateError):
+        build_request(approved, questions=questions, model=DEFAULT_MODEL_ID)
+
+
 def test_rejects_caller_errors() -> None:
     batch = _batch()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="one id or two distinct ids"):
         _state(batch, [])
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="one id or two distinct ids"):
         _state(batch, [L1, L1])
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="one id or two distinct ids"):
         _state(batch, [L1, "alpha-model/active/I-1", "alpha-model/active/I-2"])
     with pytest.raises(KeyError):
         _state(batch, ["nobody/active/L-1"])
@@ -174,13 +333,25 @@ def test_rejects_caller_errors() -> None:
         "blob:src/a.py#L0",
         "blob:src/a.py#L01",
         "blob:src/a.py#L5-L3",
+        "blob:a.py#L1-L02",
+        "blob:src/a.py#L1\n",
         "diff:src/a.py#L1",
         "blob:src/a#b.py",
     ):
         with pytest.raises(ValueError, match="committed_context"):
             _state(batch, [L1], {key: "x"})
     with pytest.raises(ValueError, match="pair"):
-        _state(batch, [L1, "beta-model/active/L-1"], {BLOB_KEY: BLOB})
+        _state(batch, [L1, BETA_L1], {BLOB_KEY: BLOB})
+    with pytest.raises(ValueError, match="pair"):
+        _state(batch, [L1, BETA_L1], {DIFF_KEY: DIFF})
+
+
+def test_single_string_finding_ids_are_rejected() -> None:
+    batch = _batch()
+    # str も Sequence[str] なので型検査を通る。文字ごとに分解して KeyError などにせず、呼び出し側の誤りとして止める
+    for finding_ids in (L1, "ab", "x"):
+        with pytest.raises(ValueError, match="sequence of finding ids"):
+            prepare_state(batch, finding_ids=finding_ids, committed_context={}, allowed_source_hashes=NOTHING_ALLOWED)
 
 
 def _refuse(*args: object, **kwargs: object) -> NoReturn:
@@ -202,9 +373,22 @@ def _fake_secrets() -> dict[str, str]:
     }
 
 
+def _bare_tokens() -> dict[str, tuple[str, str]]:
+    """後読みで前の文字を制限する検出器の、前後に何も付けない最小長の値（ラベル → (検出器, 値)）。"""
+    return {
+        "aws": ("aws_access_key_id", "AKIA" + "ABCDEFGHIJKLMNOP"),
+        "github": ("github_token", "ghp" + "_" + "k" * 36),
+        "github_pat": ("github_token", "github" + "_pat_" + "k" * 22),
+        "slack": ("slack_token", "xox" + "b-" + "k" * 10),
+        "sk": ("sk_api_key", "sk-" + "k" * 20),
+        "google": ("google_api_key", "AI" + "za" + "k" * 35),
+        "jwt": ("jwt", "eyJ" + "k" * 10 + "." + "eyJ" + "k" * 10 + "." + "k" * 10),
+    }
+
+
 def _secret_variants() -> dict[str, tuple[str, str]]:
     """検出器の別表記（ラベル → (検出器, 値)）。値は _fake_secrets と同じく実行時に連結で作る。"""
-    return {
+    variants = {
         "aws_asia": ("aws_access_key_id", "ASIA" + "QRSTUVWXYZ234567"),
         "github_oauth": ("github_token", "gho" + "_" + "p" * 36),
         "github_pat": ("github_token", "github" + "_pat_" + "q" * 22),
@@ -213,12 +397,48 @@ def _secret_variants() -> dict[str, tuple[str, str]]:
         "assigned_token_colon_single_quotes": ("assigned_secret", "token: " + "'" + "t" * 12 + "'"),
         "assigned_password_equals": ("assigned_secret", "password=" + "'" + "u" * 12 + "'"),
         "assigned_quoted_name": ("assigned_secret", '"client_secret": ' + '"' + "v" * 12 + '"'),
+        # spec の検出器表にある形（最小長・大文字小文字）
+        "slack_min_length": ("slack_token", "xox" + "b-" + "c" * 10),
+        "bearer_min_length": ("bearer_token", "Authorization: " + "Bearer " + "d" * 16),
+        "bearer_lowercase": ("bearer_token", "authorization: " + "bearer " + "d" * 16),
+        "private_key_pkcs8": ("private_key", "-----BEGIN " + "PRIVATE KEY-----"),
+        "private_key_openssh": ("private_key", "-----BEGIN " + "OPENSSH PRIVATE KEY-----"),
+        "assigned_api_key_upper": ("assigned_secret", "API_KEY = " + '"' + "e" * 12 + '"'),
+        "assigned_apikey": ("assigned_secret", "apikey: " + "'" + "e" * 12 + "'"),
+        "assigned_passwd": ("assigned_secret", "passwd=" + '"' + "e" * 12 + '"'),
+        # R-33 で広げた形
+        "private_key_pgp_block": ("private_key", "-----BEGIN " + "PGP PRIVATE KEY BLOCK-----"),
+        "bearer_json_header": ("bearer_token", '{"Authorization": "' + "Bearer " + "g" * 20 + '"}'),
+        "bearer_dict_lowercase": ("bearer_token", "{'authorization': '" + "bearer " + "g" * 16 + "'}"),
+        "assigned_secret_key_upper": ("assigned_secret", "SECRET_KEY = " + '"' + "h" * 12 + '"'),
+        "assigned_aws_secret_access_key": ("assigned_secret", "aws_secret_access_key = " + "'" + "h" * 12 + "'"),
+        "assigned_secret_access_key_camel": ("assigned_secret", "secretAccessKey: " + '"' + "h" * 12 + '"'),
+        "assigned_client_secret": ("assigned_secret", "client_secret = " + '"' + "h" * 12 + '"'),
     }
+    for prefix in ("ghp", "gho", "ghu", "ghs", "ghr"):
+        variants[f"github_{prefix}"] = ("github_token", prefix + "_" + "p" * 36)
+    for letter in "abposr":
+        variants[f"slack_xox{letter}"] = ("slack_token", "xox" + letter + "-" + "c" * 10)
+    for label, (detector, token) in _bare_tokens().items():
+        variants[f"{label}_next_to_japanese"] = (detector, "値は" + token + "です")
+    return variants
 
 
-def test_path_escape_keeps_content_out_of_the_state() -> None:
-    batch = _batch()
-    bad_paths = (
+def _undetected_values() -> dict[str, str]:
+    """検出してはならない値: 最小長に 1 文字足りない値と、英字・数字の直後に続く値（後読みで除く）。"""
+    values = {
+        "slack_one_char_short": "xox" + "b-" + "c" * 9,
+        "bearer_one_char_short": "Authorization: " + "Bearer " + "d" * 15,
+    }
+    for label, (_, token) in _bare_tokens().items():
+        values[f"{label}_after_letter"] = "x" + token
+        values[f"{label}_after_digit"] = "7" + token
+    return values
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
         "/etc/passwd",
         "../outside/secret.txt",
         "src/../../x",
@@ -226,17 +446,28 @@ def test_path_escape_keeps_content_out_of_the_state() -> None:
         "./src/a.py",
         "~/x",
         "C:/x",
+        "c:/x",
         "src\\a.py",
         "src/a\x00.py",
         "src/a\n.py",
-        "src/a\x85.py",
-    )
-    for bad_path in bad_paths:
-        key = f"blob:{bad_path}"
-        state = _state(batch, [L1], {key: "LEAKED", BLOB_KEY: BLOB})
-        assert state.blocked_reasons == (f"path_escape:{ascii(key)}", "not_approved")
-        assert all("LEAKED" not in text for text in state.sections.values())
-        assert [source.path for source in state.sources] == ["pr-901-synthetic/alpha-model.md", "src/widget.py"]
+        "src/a.py\n",  # 末尾の改行も制御文字（R-23）
+        "src/a\x7f.py",  # DEL
+        "src/a\x85.py",  # C1 制御文字
+        "src/a\u2028.py",  # Zl（行区切り）
+        "src/a\u2029.py",  # Zp（段落区切り）
+        "src/\u202eyp.a",  # Cf（右から左への上書き）
+        "src/a\u200b.py",  # Cf（ゼロ幅スペース）
+        "src/a\ud800.py",  # Cs（対になっていないサロゲート）
+    ],
+)
+def test_path_escape_keeps_content_out_of_the_state(bad_path: str) -> None:
+    batch = _batch()
+    key = f"blob:{bad_path}"
+    state = _state(batch, [L1], {key: "LEAKED", BLOB_KEY: BLOB})
+    assert state.blocked_reasons == (f"path_escape:{ascii(key)}", "not_approved")
+    assert all("LEAKED" not in text for text in state.sections.values())
+    assert [source.path for source in state.sources] == ["pr-901-synthetic/alpha-model.md", "src/widget.py"]
+    assert "LEAKED" not in state.model_dump_json()
 
 
 def test_path_escape_reasons_follow_key_order() -> None:
@@ -299,6 +530,12 @@ def test_secret_detector_variants_are_detected(label: str) -> None:
     assert secret_reasons == (f"secret_suspected:evidence:{detector}",)
 
 
+@pytest.mark.parametrize("label", sorted(_undetected_values()))
+def test_secret_detector_boundaries_are_respected(label: str) -> None:
+    state = _state(_batch(), [L1], {BLOB_KEY: BLOB + _undetected_values()[label] + "\n"})
+    assert state.blocked_reasons == ("not_approved",)
+
+
 def test_secret_next_to_japanese_text_is_detected() -> None:
     batch = _batch()
     state = _state(batch, [L1], {BLOB_KEY: "値は" + "ghp" + "_" + "k" * 36 + "です\n"})
@@ -306,32 +543,17 @@ def test_secret_next_to_japanese_text_is_detected() -> None:
 
 
 def test_secret_in_review_text_blocks_the_finding_section(tmp_path: Path) -> None:
-    directory = tmp_path / "pr-903-secret"
-    directory.mkdir()
     token = "ghp" + "_" + "z" * 36
-    (directory / "m.md").write_text(
-        "- 対象: PR #903 / head `aaaaaaaaaaaa` / 2026-09-22\n\n## Low\n\n### L-1: ログに token が出る\n\n"
-        "- 位置: `a.py:1`\n- 検出時 HEAD: `aaaaaaaaaaaa`\n"
-        f"- 内容: ログに `{token}` が出力される。\n- 根拠: 合成データ。\n- 推奨対応: 伏せる。\n",
-        encoding="utf-8",
-    )
-    batch = load_reviews(directory, repository=Repository.PARENT, reviewed_head=REVIEWED_HEAD)
+    finding = _low_finding("L-1", "ログに token が出る", f"ログに `{token}` が出力される。")
+    batch = _temp_batch(tmp_path, "pr-903-secret", {"m": finding})
     state = _state(batch, ["m/active/L-1"], {"blob:a.py": "print(value)\n"})
     assert state.blocked_reasons == ("secret_suspected:finding:github_token", "not_approved")
     assert token in state.sections["finding"]
 
 
 def test_secret_reasons_follow_section_then_detector_order(tmp_path: Path) -> None:
-    directory = tmp_path / "pr-904-secrets"
-    directory.mkdir()
     token = "ghp" + "_" + "y" * 36
-    (directory / "m.md").write_text(
-        "- 対象: PR #904 / head `aaaaaaaaaaaa` / 2026-09-22\n\n## Low\n\n### L-1: 秘密が残る\n\n"
-        "- 位置: `a.py:1`\n- 検出時 HEAD: `aaaaaaaaaaaa`\n"
-        f"- 内容: `{token}` が残る。\n- 根拠: 合成データ。\n- 推奨対応: 伏せる。\n",
-        encoding="utf-8",
-    )
-    batch = load_reviews(directory, repository=Repository.PARENT, reviewed_head=REVIEWED_HEAD)
+    batch = _temp_batch(tmp_path, "pr-904-secrets", {"m": _low_finding("L-1", "秘密が残る", f"`{token}` が残る。")})
     jwt = "eyJ" + "m" * 12 + "." + "eyJ" + "n" * 12 + "." + "o" * 12
     aws = "AKIA" + "ABCDEFGHIJKLMNOP"
     private_key = "-----BEGIN " + "EC PRIVATE KEY-----"

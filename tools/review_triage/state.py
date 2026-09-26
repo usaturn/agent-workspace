@@ -28,18 +28,27 @@ _CONTEXT_KEY = re.compile(
     r"(?P<kind>blob|diff):(?P<path>[^#]+)(?:#L(?P<start>[1-9][0-9]*)(?:-L(?P<end>[1-9][0-9]*))?)?"
 )
 _DRIVE = re.compile(r"[A-Za-z]:")
+# パスに含まれていればパス逸脱とする Unicode の一般カテゴリ。制御文字（Cc）、書式文字（Cf: 双方向制御・ゼロ幅文字）、
+# 対になっていないサロゲート（Cs）、行区切り（Zl）、段落区切り（Zp）。evidence の `--- <key>` 見出しで改行や
+# 表示順を偽装でき、人間が確認する全文と見た目が変わるため（R-16・R-34）
+_PATH_REJECTED_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
+# 検出器はどれも線形時間で走る形に限る。キーワードの前に長さ無制限の識別子文字を置くと、同じ文字の長い連続で
+# 二乗時間になるため、名前の前後は長さに上限のある選択肢だけで広げる（R-33）
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("private_key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+    ("private_key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")),
     ("aws_access_key_id", re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Za-z])")),
     ("github_token", re.compile(r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})")),
     ("slack_token", re.compile(r"(?<![A-Za-z0-9])xox[abposr]-[A-Za-z0-9-]{10,}")),
     ("sk_api_key", re.compile(r"(?<![A-Za-z0-9_-])sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}")),
     ("google_api_key", re.compile(r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}")),
     ("jwt", re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
-    ("bearer_token", re.compile(r"(?i)authorization\s*:\s*bearer\s+[A-Za-z0-9._~+/-]{16,}")),
+    ("bearer_token", re.compile(r"(?i)authorization[\"']?\s*:\s*[\"']?bearer\s+[A-Za-z0-9._~+/-]{16,}")),
     (
         "assigned_secret",
-        re.compile(r"(?i)(?:api[_-]?key|secret|token|passw(?:or)?d)[\"']?\s*[:=]\s*([\"'])[^\"'\s]{12,}\1"),
+        re.compile(
+            r"(?i)(?:api[_-]?key|secret(?:[_-]?(?:access[_-]?)?key)?|token|passw(?:or)?d)"
+            r"[\"']?\s*[:=]\s*([\"'])[^\"'\s]{12,}\1"
+        ),
     ),
 )
 
@@ -106,6 +115,9 @@ def prepare_state(
 
 
 def _active_findings(batch: ReviewBatch, finding_ids: Sequence[str]) -> list[ReviewFinding]:
+    # str も Sequence[str] なので型検査を通る。文字ごとに分解すると原因の分かりにくい KeyError などになるため先に止める
+    if isinstance(finding_ids, str):
+        raise ValueError(f"finding_ids must be a sequence of finding ids, not a single str: {finding_ids!r}")
     ids = list(finding_ids)
     if len(ids) not in (1, 2) or len(set(ids)) != len(ids):
         raise ValueError(f"finding_ids must be one id or two distinct ids: {ids!r}")
@@ -123,12 +135,16 @@ def _parse_context(committed_context: Mapping[str, str]) -> list[_ContextEntry]:
         if match is None:
             raise ValueError(f"committed_context key must be blob:<path>[#L<a>[-L<b>]] or diff:<path>: {key!r}")
         kind: Literal["blob", "diff"] = "blob" if match.group("kind") == "blob" else "diff"
-        start = int(match.group("start")) if match.group("start") else None
-        end = int(match.group("end")) if match.group("end") else start
-        if kind == "diff" and start is not None:
-            raise ValueError(f"committed_context diff keys take no line range: {key!r}")
-        if start is not None and (end is None or end < start):
-            raise ValueError(f"committed_context key has an invalid line range: {key!r}")
+        start: int | None = None
+        end: int | None = None
+        # 正規表現では end の群が start の群の内側にあるので、end だけがある一致は無い
+        if (start_text := match.group("start")) is not None:
+            if kind == "diff":
+                raise ValueError(f"committed_context diff keys take no line range: {key!r}")
+            start = int(start_text)
+            end = int(match.group("end") or start_text)
+            if end < start:
+                raise ValueError(f"committed_context key has an invalid line range: {key!r}")
         entries.append(_ContextEntry(key, kind, match.group("path"), start, end, value))
     return sorted(
         entries, key=lambda entry: (entry.kind, entry.path, entry.line_start or 0, entry.line_end or 0, entry.key)
@@ -148,7 +164,7 @@ def _is_repository_path(path: str) -> bool:
     """正規化されたリポジトリ相対の POSIX パスか。偽ならパス逸脱として扱う。"""
     if path.startswith(("/", "~")) or "\\" in path or _DRIVE.match(path):
         return False
-    if any(unicodedata.category(char) == "Cc" for char in path):
+    if any(unicodedata.category(char) in _PATH_REJECTED_CATEGORIES for char in path):
         return False
     return all(part not in ("", ".", "..") for part in path.split("/"))
 
