@@ -111,7 +111,7 @@ integration の CLI はこの基底でまとめて捕捉できる
      - 保持する属性
    * - ``ConfigError``
      - ``config.py``
-     - 個人設定・書式表のファイルが読めない、TOML として不正、モデルの検証に失敗
+     - 個人設定・書式表のファイルが読めない（UTF-8 でない場合を含む）、TOML として不正、モデルの検証に失敗
      - ``path: Path``
    * - ``ConfigNotFoundError`` （ ``ConfigError`` の派生）
      - ``config.py``
@@ -296,8 +296,10 @@ PR の指定の型
 雛形は integration（#451）が作るため、foundation のマージから #451 のマージまでは示す場所にファイルが無い。
 起動コマンドの既定値はコードに持たず、設定が無い状態では何も起動しない
 
-TOML として不正な場合、ディレクトリなどで読めない場合、モデルの検証に失敗した場合は ``ConfigError`` を送出する。
+TOML として不正な場合、UTF-8 として読めない場合、ディレクトリなどで読めない場合は ``ConfigError`` を送出する。
+モデルの検証に失敗した場合も ``ConfigError`` を送出する。
 pydantic の ``ValidationError`` を包むときは ``loc`` と ``msg`` だけを並べ、入力値を含めない。
+上書き欄の未知の置換欄も、中身を示さずに置換欄の規則だけを示す。
 起動コマンドに環境変数の代入などが書かれていても、その値をエラー表示へ転記しないためである
 
 .. _herdr_pr_review_interfaces_skill_syntax:

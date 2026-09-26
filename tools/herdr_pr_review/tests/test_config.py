@@ -93,6 +93,29 @@ def test_config_error_does_not_echo_input_values() -> None:
     assert "do-not-echo-marker" not in str(caught.value)
 
 
+def test_config_error_does_not_echo_unknown_placeholder_names(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(
+        'reviewers = [{ command = "launch-a", instruction = "/{skill} {args} {TOKEN=do-not-echo-marker}" }]\n'
+        'planner = "launch-a"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError) as caught:
+        load_config(path)
+    assert "reviewers.0.instruction" in str(caught.value)
+    assert "do-not-echo-marker" not in str(caught.value)
+
+
+@pytest.mark.parametrize("encoding", ["shift_jis", "utf-16"])
+def test_non_utf8_config_is_config_error(tmp_path: Path, encoding: str) -> None:
+    path = tmp_path / "config.toml"
+    path.write_bytes('reviewers = ["起動"]\nplanner = "a"\n'.encode(encoding))
+    with pytest.raises(ConfigError) as caught:
+        load_config(path)
+    assert not isinstance(caught.value, ConfigNotFoundError)
+    assert "UTF-8" in str(caught.value)
+
+
 def test_directory_path_is_config_error(tmp_path: Path) -> None:
     with pytest.raises(ConfigError) as caught:
         load_config(tmp_path)

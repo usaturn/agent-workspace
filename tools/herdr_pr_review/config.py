@@ -56,6 +56,8 @@ def _read_toml(path: Path) -> dict[str, Any]:
     try:
         with path.open("rb") as stream:
             return tomllib.load(stream)
+    except UnicodeDecodeError as error:
+        raise ConfigError(path, f"UTF-8 のテキストとして読めません（{error.start} バイト目）") from error
     except tomllib.TOMLDecodeError as error:
         raise ConfigError(path, f"TOML として解釈できません: {error}") from error
     except OSError as error:

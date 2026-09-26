@@ -44,8 +44,9 @@ def _check_text(value: str) -> str:
 def _check_template(value: str, *, required: frozenset[str]) -> str:
     _check_text(value)
     names = {match.group(0)[1:-1] for match in _PLACEHOLDER_PATTERN.finditer(value)}
-    if unknown := names - _ALL_PLACEHOLDERS:
-        raise ValueError(f"unknown placeholders: {sorted(unknown)}")
+    if names - _ALL_PLACEHOLDERS:
+        # 置換欄の中身は利用者の入力なので、エラーの表示に含めない
+        raise ValueError("only {skill} and {args} placeholders are allowed")
     if missing := required - names:
         raise ValueError(f"missing placeholders: {sorted(missing)}")
     rest = _PLACEHOLDER_PATTERN.sub("", value)
