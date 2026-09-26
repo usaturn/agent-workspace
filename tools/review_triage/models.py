@@ -8,7 +8,7 @@ TypeSafe System One（Jev）を使うレビュートリアージ PoC の全レ�
 import enum
 import json
 import re
-from typing import Annotated, Literal, Self, TypedDict
+from typing import Annotated, Literal, Protocol, Self, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -29,6 +29,12 @@ class _Strict(BaseModel):
     """本ツールが生成する型。未知フィールド・NaN・inf を拒否し、生成後は変更できない。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+
+class _FromApi(BaseModel):
+    """TypeSafe 応答由来の型。公式仕様に無いフィールドを ``model_extra`` に保持する。"""
+
+    model_config = ConfigDict(extra="allow", frozen=True, allow_inf_nan=False)
 
 
 class Repository(enum.StrEnum):
@@ -167,3 +173,104 @@ class SystemOneRequest(_Strict):
 
     def payload_bytes(self) -> int:
         return len(json.dumps(self.to_api_payload(), ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+class NoulAnswer(_FromApi):
+    type: Literal["noul"]
+    noul: float = Field(ge=0.0, le=1.0)
+
+
+class ChoiceAnswer(_FromApi):
+    type: Literal["choice"]
+    choice: str
+    probabilities: dict[str, float] | None = None
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+class ScoreAnswer(_FromApi):
+    type: Literal["score"]
+    score: float
+    legend: dict[str, str] | None = None
+    probabilities: dict[str, float] | None = None
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+Answer = Annotated[NoulAnswer | ChoiceAnswer | ScoreAnswer, Field(discriminator="type")]
+
+
+class Usage(_FromApi):
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+
+
+class SystemOneResponse(_FromApi):
+    model: str = Field(min_length=1)
+    answers: dict[str, Answer]
+    usage: Usage
+    request_id: str | None = None
+
+    def check_against(self, request: SystemOneRequest) -> tuple[str, ...]:
+        """request の質問と answers の整合を検査し、問題を列挙する（空なら整合）。"""
+        problems: list[str] = []
+        for question_id, question in request.questions.items():
+            answer = self.answers.get(question_id)
+            if answer is None:
+                problems.append(f"missing answer: {question_id}")
+                continue
+            if answer.type != question.type:
+                problems.append(f"type mismatch: {question_id} expected {question.type} got {answer.type}")
+                continue
+            if isinstance(question, ChoiceQuestion) and isinstance(answer, ChoiceAnswer):
+                if answer.choice not in question.criteria:
+                    problems.append(f"choice outside criteria: {question_id} -> {answer.choice}")
+        for question_id in self.answers:
+            if question_id not in request.questions:
+                problems.append(f"unknown answer: {question_id}")
+        return tuple(problems)
+
+
+class ClientError(_Strict):
+    kind: ErrorKind
+    http_status: int | None = None
+    message: str = Field(max_length=200)  # サニタイズ済みの短い理由。キー・state・応答本文を含めない
+    retryable: bool
+
+
+class ClientOutcome(_Strict):
+    version: Literal[1] = 1
+    ok: bool
+    response: SystemOneResponse | None = None
+    error: ClientError | None = None
+    model_requested: str = Field(min_length=1)
+    request_sha256: str = Field(pattern=_SHA256)
+    purpose: Literal["finding", "pair"]
+    finding_ids: tuple[str, ...] = Field(min_length=1, max_length=2)
+    elapsed_ms: int | None = Field(default=None, ge=0)
+    calls_made: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.ok != (self.response is not None) or self.ok != (self.error is None):
+            raise ValueError("ok must be True exactly when response is present and error is absent")
+        return self
+
+
+class HttpRequest(_Strict):
+    method: Literal["POST"] = "POST"
+    url: str = Field(min_length=1)
+    headers: dict[str, str]
+    body: bytes
+    timeout_s: float = Field(gt=0)
+
+
+class HttpResponse(_Strict):
+    status: int = Field(ge=100, le=599)
+    headers: dict[str, str]
+    body: bytes
+    final_url: str = Field(min_length=1)
+
+
+class Transport(Protocol):
+    """client が差し替える HTTP 層。redirect を追わず 3xx をそのまま返す。"""
+
+    def send(self, request: HttpRequest) -> HttpResponse: ...

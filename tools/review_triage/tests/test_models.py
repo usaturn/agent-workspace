@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -6,10 +7,18 @@ from pydantic import ValidationError
 from tools.review_triage import models
 from tools.review_triage.models import (
     CHOICE_MAX_OPTIONS,
+    ChoiceAnswer,
     ChoiceQuestion,
+    ClientError,
+    ClientOutcome,
+    ErrorKind,
+    NoulAnswer,
     NoulQuestion,
+    ScoreAnswer,
     ScoreQuestion,
     SystemOneRequest,
+    SystemOneResponse,
+    Usage,
 )
 
 
@@ -91,3 +100,115 @@ def test_models_are_frozen() -> None:
     request = _finding_request()
     with pytest.raises(ValidationError):
         request.model = "other"  # type: ignore[misc]
+
+
+FIXTURES = Path(__file__).parent / "fixtures" / "foundation"
+
+
+def _usage() -> dict[str, int]:
+    return {"input_tokens": 1, "output_tokens": 1}
+
+
+def test_quickstart_response_parses_with_typed_answers() -> None:
+    response = SystemOneResponse.model_validate_json((FIXTURES / "quickstart_response.json").read_bytes())
+    assert response.model == "jev-latest"
+    department = response.answers["department"]
+    assert isinstance(department, ChoiceAnswer)
+    assert department.choice == "technical"
+    assert department.confidence == 0.596
+    assert department.probabilities is not None and len(department.probabilities) == 3
+    frustration = response.answers["frustration"]
+    assert isinstance(frustration, ScoreAnswer)
+    assert frustration.score == 1.035
+    assert frustration.legend is not None and len(frustration.legend) == 3
+    assert frustration.probabilities is None
+    urgent = response.answers["is_urgent"]
+    assert isinstance(urgent, NoulAnswer)
+    assert urgent.noul == 0.999
+    assert (response.usage.input_tokens, response.usage.output_tokens) == (312, 48)
+    assert response.request_id is None
+
+
+def test_response_keeps_unknown_fields() -> None:
+    raw = json.loads((FIXTURES / "quickstart_response.json").read_text(encoding="utf-8"))
+    raw["request_id"] = "req_1"
+    raw["experimental"] = {"x": 1}
+    raw["answers"]["is_urgent"]["reasoning"] = "n/a"
+    response = SystemOneResponse.model_validate(raw)
+    assert response.request_id == "req_1"
+    assert response.model_extra == {"experimental": {"x": 1}}
+    assert response.answers["is_urgent"].model_extra == {"reasoning": "n/a"}
+
+
+def test_answer_ranges_reject_out_of_range_nan_and_negative_usage() -> None:
+    for bad in (-0.1, 1.1, float("nan"), float("inf")):
+        with pytest.raises(ValidationError):
+            NoulAnswer.model_validate({"type": "noul", "noul": bad})
+    with pytest.raises(ValidationError):
+        ChoiceAnswer.model_validate({"type": "choice", "choice": "a", "confidence": 1.5})
+    with pytest.raises(ValidationError):
+        Usage.model_validate({"input_tokens": -1, "output_tokens": 0})
+    assert ScoreAnswer.model_validate({"type": "score", "score": 0.5, "confidence": 0.5}).legend is None
+
+
+def test_check_against_reports_missing_unknown_mismatch_and_choice_outside_criteria() -> None:
+    request = _finding_request()
+    response = SystemOneResponse.model_validate(
+        {
+            "model": "jev-latest",
+            "answers": {
+                "applies_0123456789ab": {"type": "choice", "choice": "x", "confidence": 0.5},
+                "proposal_0123456789ab": {"type": "choice", "choice": "not_an_option", "confidence": 0.9},
+                "extra_q": {"type": "noul", "noul": 0.1},
+            },
+            "usage": _usage(),
+        }
+    )
+    problems = response.check_against(request)
+    assert any(p.startswith("type mismatch: applies_0123456789ab") for p in problems)
+    assert any(p.startswith("choice outside criteria: proposal_0123456789ab") for p in problems)
+    assert "unknown answer: extra_q" in problems
+    empty = SystemOneResponse.model_validate({"model": "jev-latest", "answers": {}, "usage": _usage()})
+    assert set(empty.check_against(request)) == {
+        "missing answer: applies_0123456789ab",
+        "missing answer: proposal_0123456789ab",
+    }
+    good = SystemOneResponse.model_validate(
+        {
+            "model": "jev-latest",
+            "answers": {
+                "applies_0123456789ab": {"type": "noul", "noul": 0.9},
+                "proposal_0123456789ab": {"type": "choice", "choice": "reject", "confidence": 0.9},
+            },
+            "usage": _usage(),
+        }
+    )
+    assert good.check_against(request) == ()
+
+
+def test_client_outcome_invariants() -> None:
+    error = ClientError(kind=ErrorKind.TIMEOUT, http_status=None, message="timed out", retryable=True)
+    response = SystemOneResponse.model_validate({"model": "jev-latest", "answers": {}, "usage": _usage()})
+    base: dict[str, object] = {
+        "model_requested": "jev-latest",
+        "request_sha256": SHA64,
+        "purpose": "finding",
+        "finding_ids": ["claude-opus-5/active/L-1"],
+        "calls_made": 1,
+    }
+    failed = ClientOutcome.model_validate({**base, "ok": False, "error": error.model_dump()})
+    assert failed.error is not None and failed.error.kind is ErrorKind.TIMEOUT
+    succeeded = ClientOutcome.model_validate({**base, "ok": True, "response": response.model_dump()})
+    assert succeeded.response is not None
+    with pytest.raises(ValidationError):
+        ClientOutcome.model_validate({**base, "ok": True})
+    with pytest.raises(ValidationError):
+        ClientOutcome.model_validate({**base, "ok": False})
+    with pytest.raises(ValidationError):
+        ClientOutcome.model_validate(
+            {**base, "ok": True, "response": response.model_dump(), "error": error.model_dump()}
+        )
+    with pytest.raises(ValidationError):
+        ClientOutcome.model_validate({**base, "ok": False, "error": error.model_dump(), "version": 2})
+    with pytest.raises(ValidationError):
+        ClientError(kind=ErrorKind.SERVICE, http_status=500, message="x" * 201, retryable=True)
