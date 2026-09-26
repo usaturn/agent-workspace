@@ -55,6 +55,7 @@ QUICKSTART_SOURCE = "https://docs.typesafe.ai/introduction/quickstart"
 NOUL_SOURCE = "https://docs.typesafe.ai/primitives/noul"
 SCHEMA_MISMATCH = "response does not match the SystemOneResponse schema"
 ERROR_BODY_SENTINEL = "ERROR-BODY-SENTINEL"
+TRUNCATED_BODY = b'{"model":"jev-latest","answers"'  # Content-Length 未達で切れた本文の断片
 EXC_SENTINEL = "EXCEPTION-SENTINEL"
 
 
@@ -138,9 +139,19 @@ class _QuietServer(http.server.ThreadingHTTPServer):
 
 
 class LoopbackServer:
-    """127.0.0.1 で待ち受ける平文 HTTP サーバ。受けた request を記録し、決めた応答を返す。"""
+    """127.0.0.1 で待ち受ける平文 HTTP サーバ。受けた request を記録し、決めた応答を返す。
 
-    def __init__(self, status: int, headers: Mapping[str, str], body: bytes, delay_s: float = 0.0) -> None:
+    ``declared_length`` を渡すと、本文の長さの代わりにその値を Content-Length に宣言する（途中切断の再現用）。
+    """
+
+    def __init__(
+        self,
+        status: int,
+        headers: Mapping[str, str],
+        body: bytes,
+        delay_s: float = 0.0,
+        declared_length: int | None = None,
+    ) -> None:
         self.received: list[tuple[str, str, str | None, bytes]] = []
         self.requested: list[tuple[str, int]] = []
         received = self.received
@@ -153,7 +164,7 @@ class LoopbackServer:
                 self.send_response(status)
                 for name, value in headers.items():
                     self.send_header(name, value)
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Length", str(len(body) if declared_length is None else declared_length))
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -178,8 +189,14 @@ class LoopbackServer:
 def make_server() -> Iterator[Callable[..., LoopbackServer]]:
     servers: list[LoopbackServer] = []
 
-    def make(status: int, headers: Mapping[str, str], body: bytes, delay_s: float = 0.0) -> LoopbackServer:
-        server = LoopbackServer(status, headers, body, delay_s)
+    def make(
+        status: int,
+        headers: Mapping[str, str],
+        body: bytes,
+        delay_s: float = 0.0,
+        declared_length: int | None = None,
+    ) -> LoopbackServer:
+        server = LoopbackServer(status, headers, body, delay_s, declared_length)
         servers.append(server)
         return server
 
@@ -415,6 +432,40 @@ def test_https_transport_default_limit_is_the_module_limit() -> None:
     assert len(response.body) == RESPONSE_BYTE_LIMIT + 1
 
 
+def test_https_transport_reports_a_body_cut_before_its_content_length() -> None:
+    # http.client は Content-Length 未達の切断で IncompleteRead を送出せず空バイトを返すため、transport が検出する
+    recorder = ConnectionRecorder(FakeHttpResponse(200, [("Content-Length", "1000")], TRUNCATED_BODY))
+    with pytest.raises(TransportError) as caught:
+        HttpsTransport(connection_factory=recorder).send(_http_request())
+    assert caught.value.kind is ErrorKind.CONNECTION
+    assert caught.value.safe_message == "response body ended before Content-Length"
+    assert recorder.connections[0].closed
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "body", "max_response_bytes", "expected_body"),
+    [
+        # 304 は本文を持たない。Content-Length は表現の長さを示すだけ
+        (304, [("Content-Length", "100")], b"", 100, b""),
+        # Transfer-Encoding がある応答では http.client が Content-Length を使わない
+        (200, [("Transfer-Encoding", "chunked"), ("Content-Length", "1000")], b"{}", 100, b"{}"),
+        # 上限まで読めたら宣言長に届かなくても切断ではない。上限超過の判定は client に任せる
+        (200, [("Content-Length", "1000")], b"x" * 100, 10, b"x" * 11),
+        # 整数として解釈できない Content-Length は判定に使わない
+        (200, [("Content-Length", "abc")], b"{}", 100, b"{}"),
+        (200, [("Content-Length", "2"), ("Content-Length", "2")], b"{}", 100, b"{}"),
+        (200, [("Content-Length", "2")], b"{}", 100, b"{}"),
+    ],
+)
+def test_https_transport_does_not_misreport_a_complete_body(
+    status: int, headers: list[tuple[str, str]], body: bytes, max_response_bytes: int, expected_body: bytes
+) -> None:
+    recorder = ConnectionRecorder(FakeHttpResponse(status, headers, body))
+    transport = HttpsTransport(max_response_bytes=max_response_bytes, connection_factory=recorder)
+    response = transport.send(_http_request())
+    assert (response.status, response.body) == (status, expected_body)
+
+
 def test_default_connection_checks_the_certificate_and_the_host_name(monkeypatch: pytest.MonkeyPatch) -> None:
     # 既定の factory を差し替えずに呼び、TLS 検証（証明書・ホスト名）の退行を検出する（final review F2）。
     # HTTPSConnection は構築しただけでは名前解決も接続もしないため、オフラインで確かめられる
@@ -643,22 +694,24 @@ def test_parses_the_quickstart_example_as_is() -> None:
     assert outcome.ok and outcome.error is None and outcome.response is not None
     assert outcome.calls_made == 1 and outcome.elapsed_ms is not None
     response = outcome.response
-    assert (response.model, response.request_id) == ("jev-latest", "req_01HX")
-    assert (response.usage.input_tokens, response.usage.output_tokens) == (312, 48)
+    # 応答の model は要求した alias（jev-latest）ではなく、実際に応答した版
+    assert (response.model, response.request_id) == ("jev-1.13.0", "req_01HX")
+    assert (response.usage.input_tokens, response.usage.output_tokens) == (392, 65)
     department = response.answers["department"]
     assert isinstance(department, ChoiceAnswer)
-    assert (department.choice, department.confidence) == ("technical", 0.596)
-    assert department.probabilities == {"billing": 0.159, "technical": 0.84, "sales": 0.001}
+    assert (department.choice, department.confidence) == ("technical", 0.78)
+    assert department.probabilities == {"technical": 0.85, "sales": 0.0, "billing": 0.15}
     frustration = response.answers["frustration"]
     assert isinstance(frustration, ScoreAnswer)
-    assert (frustration.score, frustration.confidence) == (1.035, 0.842)
+    assert (frustration.score, frustration.confidence) == (1.0, 1.0)
     assert frustration.legend == {
         "0": "Calm, just stating facts",
         "1": "Frustrated but civil",
         "2": "Very angry, strong language",
     }
+    assert frustration.probabilities == {"0": 0.0, "1": 1.0, "2": 0.0}
     urgent = response.answers["is_urgent"]
-    assert isinstance(urgent, NoulAnswer) and urgent.noul == 0.999
+    assert isinstance(urgent, NoulAnswer) and urgent.noul == 1.0
 
 
 def test_parses_the_noul_example_as_is() -> None:
@@ -669,6 +722,7 @@ def test_parses_the_noul_example_as_is() -> None:
     }
     outcome = _client(FakeTransport(_response(200, body))).evaluate(_request(questions))
     assert outcome.response is not None
+    assert outcome.response.model == "jev-1.13.0"
     nouls = [(key, answer.noul) for key, answer in outcome.response.answers.items() if isinstance(answer, NoulAnswer)]
     assert nouls == [("is_human_escalation", 0.99), ("is_repeat_contact", 0.93)]
     assert (outcome.response.usage.input_tokens, outcome.response.usage.output_tokens) == (360, 39)
@@ -778,11 +832,11 @@ def test_recursion_error_while_parsing_is_malformed(monkeypatch: pytest.MonkeyPa
 @pytest.mark.parametrize(
     ("original", "replaced"),
     [
-        ('"confidence": 0.596', '"confidence": "0.596"'),
-        ('"technical": 0.84', '"technical": true'),
-        ('"score": 1.035', '"score": "1.035"'),
-        ('"confidence": 0.842', '"confidence": true'),
-        ('"noul": 0.999', '"noul": true'),
+        ('"confidence": 0.78', '"confidence": "0.78"'),
+        ('"technical": 0.85', '"technical": true'),
+        ('"score": 1.0', '"score": "1.0"'),
+        ('"confidence": 1.0', '"confidence": true'),
+        ('"noul": 1.0', '"noul": true'),
     ],
 )
 def test_answer_value_of_another_type_is_not_a_success(original: str, replaced: str) -> None:
@@ -797,7 +851,11 @@ def test_answer_value_of_another_type_is_not_a_success(original: str, replaced: 
 def test_integer_is_accepted_in_a_float_field() -> None:
     # strict の検証でも JSON の整数は float の欄に入れてよい（1 は 1.0）。float の欄で拒否するのは真偽値と数値の文字列
     text = (FIXTURES / "quickstart_response.json").read_text(encoding="utf-8")
-    body = text.replace('"score": 1.035', '"score": 1').replace('"noul": 0.999', '"noul": 1').encode("utf-8")
+    assert text.count('"score": 1.0') == 1 and text.count('"noul": 1.0') == 1
+    body = text.replace('"score": 1.0', '"score": 1').replace('"noul": 1.0', '"noul": 1').encode("utf-8")
+    # 公式例の値はもともと 1.0 のため、置換が起きずに通る空振りを防ぐ
+    raw = json.loads(body)["answers"]
+    assert type(raw["frustration"]["score"]) is int and type(raw["is_urgent"]["noul"]) is int
     outcome = _client(FakeTransport(_response(200, body))).evaluate(_request(_quickstart_questions()))
     assert outcome.ok and outcome.response is not None
     frustration = outcome.response.answers["frustration"]
@@ -976,6 +1034,24 @@ def test_loopback_redirect_becomes_a_redirect_outcome(make_server: Callable[...,
     assert len(server.received) == 1
     assert server.requested == [("api.typesafe.ai", 443)]
     _assert_no_secrets(outcome.model_dump_json())
+
+
+def test_loopback_body_cut_before_its_content_length_is_a_connection_failure(
+    make_server: Callable[..., LoopbackServer],
+) -> None:
+    # 実際の http.client で、Content-Length 未達の切断が chunked の途中切断と同じ再送可能な connection になる
+    server = make_server(200, {"Content-Type": "application/json"}, TRUNCATED_BODY, declared_length=1000)
+    outcome = _client(HttpsTransport(connection_factory=server.connection_factory)).evaluate(_request())
+    error = _failed(outcome, ErrorKind.CONNECTION)
+    assert (error.http_status, error.retryable, error.message) == (
+        None,
+        True,
+        "response body ended before Content-Length",
+    )
+    assert len(server.received) == 1
+    dumped = outcome.model_dump_json()
+    _assert_no_secrets(dumped)
+    assert TRUNCATED_BODY.decode() not in dumped
 
 
 # --- 補助関数 --------------------------------------------------------------------------

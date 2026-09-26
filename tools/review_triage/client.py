@@ -118,11 +118,24 @@ def _read_body(response: ResponseLike, limit: int, deadline: float) -> bytes:
     return b"".join(chunks)
 
 
+def _declared_length(status: int, headers: Mapping[str, str]) -> int | None:
+    """本文の長さとして宣言された Content-Length。本文の長さを示さない応答では ``None``。
+
+    本文を持たない status（1xx・204・304）、Transfer-Encoding がある応答（http.client は Content-Length を使わない）、
+    1 個の非負整数として読めない値（``_merge_headers`` が連結した複数値を含む）は ``None`` とする。
+    """
+    if 100 <= status < 200 or status in (204, 304) or "transfer-encoding" in headers:
+        return None
+    value = headers.get("content-length", "").strip()
+    return int(value) if value.isascii() and value.isdigit() else None
+
+
 class HttpsTransport:
     """``http.client`` による既定の transport。
 
     1 回だけ送り、redirect を追わず 3xx をそのまま返す。
     本文は ``max_response_bytes + 1`` バイトで打ち切り、上限を超えたかの判定は client に任せる。
+    本文が Content-Length より前に終わったら ``TransportError(CONNECTION)`` を送出する。
     """
 
     def __init__(
@@ -155,7 +168,13 @@ class HttpsTransport:
             if not 100 <= status <= 599:
                 raise TransportError(ErrorKind.UNEXPECTED_STATUS, f"HTTP status {status} is out of range")
             headers = _merge_headers(response.getheaders())
-            body = _read_body(response, self._max_response_bytes + 1, deadline)
+            limit = self._max_response_bytes + 1
+            body = _read_body(response, limit, deadline)
+            # http.client は Content-Length 未達の切断を IncompleteRead にせず空バイトで返す。
+            # limit 未満で読み終えたのは空バイト（EOF）で止まった場合だけなので、長さの比較で途中切断と分かる
+            declared = _declared_length(status, headers)
+            if declared is not None and len(body) < min(declared, limit):
+                raise TransportError(ErrorKind.CONNECTION, "response body ended before Content-Length")
         finally:
             connection.close()
         return HttpResponse(status=status, headers=headers, body=body, final_url=request.url)

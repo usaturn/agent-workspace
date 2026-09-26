@@ -48,7 +48,7 @@ Phase 0（人間の作業）
 エージェントは申込み・キーの作成・秘密の登録を行わない
 
 #. TypeSafe の early access（waitlist 制）に申し込む
-#. 利用を認められたら、console（ https://console.typesafe.ai/settings/keys ）で API キーを作る
+#. 利用を認められたら、console（ https://console.typesafe.ai/keys ）で API キーを作る
 #. 作ったキーを :ref:`access_key_handling` に従って、使うシェルへ渡す
 #. 実データ（過去のレビュー）を送る前に、評価 Issue #391 のゲートで送信対象の内容ハッシュの許可を得る
 
