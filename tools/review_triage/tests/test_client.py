@@ -47,7 +47,7 @@ from tools.review_triage.models import (
     state_digest,
 )
 
-KEY = "ts-test-key-SENTINEL-7f3a"
+KEY = "ts-test-key-SENTINEL-7f3a"  # gitleaks:allow
 STATE_TEXT = "STATE-SENTINEL private finding text"
 FIXTURES = Path(__file__).parent / "fixtures" / "api"
 # fixtures/api の JSON は公式文書の応答例をそのまま保存したもの（2026-09-26 取得）
@@ -415,7 +415,7 @@ def test_https_transport_default_limit_is_the_module_limit() -> None:
     assert len(response.body) == RESPONSE_BYTE_LIMIT + 1
 
 
-def test_default_connection_checks_the_certificate_and_the_host_name() -> None:
+def test_default_connection_checks_the_certificate_and_the_host_name(monkeypatch: pytest.MonkeyPatch) -> None:
     # 既定の factory を差し替えずに呼び、TLS 検証（証明書・ホスト名）の退行を検出する（final review F2）。
     # HTTPSConnection は構築しただけでは名前解決も接続もしないため、オフラインで確かめられる
     assert HttpsTransport()._connect is client_module._https_connection  # pyright: ignore[reportPrivateUsage]
@@ -428,6 +428,15 @@ def test_default_connection_checks_the_certificate_and_the_host_name() -> None:
     assert isinstance(context, ssl.SSLContext)
     assert context.check_hostname is True
     assert context.verify_mode == ssl.CERT_REQUIRED
+
+    # プロセス全体の debuglevel が 1（有効）に設定されていても、既定の接続は 0 に固定する（final review M4）
+    monkeypatch.setattr(http.client.HTTPConnection, "debuglevel", 1)
+    patched_connection = client_module._https_connection(  # pyright: ignore[reportPrivateUsage]
+        "api.typesafe.ai", 443, 1.5
+    )
+    assert isinstance(patched_connection, http.client.HTTPSConnection)
+    assert patched_connection.sock is None
+    assert patched_connection.debuglevel == 0
 
 
 def test_transport_error_truncates_its_message() -> None:

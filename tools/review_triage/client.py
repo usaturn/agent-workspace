@@ -85,7 +85,13 @@ ConnectionFactory = Callable[[str, int, float], ConnectionLike]
 
 def _https_connection(host: str, port: int, timeout: float) -> ConnectionLike:
     """証明書とホスト名を検証する HTTPS 接続。proxy の環境変数は読まない。"""
-    return http.client.HTTPSConnection(host, port, timeout=timeout, context=ssl.create_default_context())
+    connection: http.client.HTTPSConnection = http.client.HTTPSConnection(
+        host, port, timeout=timeout, context=ssl.create_default_context()
+    )
+    # プロセス全体の HTTPConnection.debuglevel が 1 以上だと http.client が送信ヘッダ（Authorization）と本文を
+    # 標準出力へ print するため、既定の接続では常に 0 にする。
+    connection.set_debuglevel(0)
+    return connection
 
 
 def _merge_headers(pairs: list[tuple[str, str]]) -> dict[str, str]:
