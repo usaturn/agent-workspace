@@ -7,8 +7,12 @@ herdr の型は herdr.py、設定の読み込みは config.py、指示の組み�
 
 import enum
 import re
+import time
 import unicodedata
 from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Protocol, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -136,3 +140,111 @@ class SkillSyntax(StrictModel):
                 raise ValueError(f"invalid agent kind key: {kind!r}")
             _check_template(template, required=_ALL_PLACEHOLDERS)
         return value
+
+
+class Clock(Protocol):
+    """orchestrator が待機と時刻の比較に使う時計。"""
+
+    def monotonic(self) -> float:
+        """経過時間の計測に使う単調増加の秒数。"""
+        ...
+
+    def sleep(self, seconds: float) -> None:
+        """seconds 秒待つ。"""
+        ...
+
+    def now(self) -> datetime:
+        """現在時刻（UTC の aware datetime）。成果物の更新時刻との比較に使う。"""
+        ...
+
+
+class SystemClock:
+    """実時間の Clock。"""
+
+    def monotonic(self) -> float:
+        return time.monotonic()
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def now(self) -> datetime:
+        return datetime.now(UTC)
+
+
+class SlotRole(enum.StrEnum):
+    REVIEWER = "reviewer"
+    PLANNER = "planner"
+
+
+class SlotStatus(enum.StrEnum):
+    """スロット（1つのペインのエージェント）の最終状態。"""
+
+    COMPLETED = "completed"
+    LAUNCH_FAILED = "launch_failed"
+    KIND_UNRESOLVED = "kind_unresolved"
+    PROMPT_FAILED = "prompt_failed"
+    BLOCKED = "blocked"
+    TIMED_OUT = "timed_out"
+
+
+class SlotResult(StrictModel):
+    """1つのスロットの結果。レビュアーの completed は成果物を必須とする。"""
+
+    role: SlotRole
+    position: int | None = None
+    command: str = Field(min_length=1)
+    status: SlotStatus
+    pane_id: str | None = None
+    agent_name: str | None = None
+    kind: str | None = None
+    artifact: Path | None = None
+    detail: str = ""
+
+    @model_validator(mode="after")
+    def _check_role(self) -> Self:
+        if self.role is SlotRole.REVIEWER:
+            if self.position is None or self.position < 1:
+                raise ValueError("reviewer position must be 1 or greater")
+            if self.status is SlotStatus.COMPLETED and self.artifact is None:
+                raise ValueError("completed reviewer requires an artifact")
+        else:
+            if self.position is not None:
+                raise ValueError("planner position must be None")
+            if self.artifact is not None:
+                raise ValueError("planner artifact must be None")
+        return self
+
+
+class RunStatus(enum.StrEnum):
+    PLANNING_STARTED = "planning_started"
+    REVIEW_FAILED = "review_failed"
+    PLANNING_FAILED = "planning_failed"
+
+
+class RunResult(StrictModel):
+    """run_review の結果。status とスロットの結果が食い違う組み合わせを拒否する。"""
+
+    target: PullRequestTarget
+    tab_id: str = Field(min_length=1)
+    status: RunStatus
+    reviewers: tuple[SlotResult, ...] = Field(min_length=1)
+    planner: SlotResult | None = None
+
+    @model_validator(mode="after")
+    def _check_consistency(self) -> Self:
+        if any(slot.role is not SlotRole.REVIEWER for slot in self.reviewers):
+            raise ValueError("reviewers must have the reviewer role")
+        if [slot.position for slot in self.reviewers] != list(range(1, len(self.reviewers) + 1)):
+            raise ValueError("reviewer positions must be 1..n in order")
+        if self.planner is not None and self.planner.role is not SlotRole.PLANNER:
+            raise ValueError("planner must have the planner role")
+        reviewed = all(slot.status is SlotStatus.COMPLETED for slot in self.reviewers)
+        planned = self.planner is not None and self.planner.status is SlotStatus.COMPLETED
+        expected = {
+            RunStatus.PLANNING_STARTED: reviewed and planned,
+            RunStatus.REVIEW_FAILED: not reviewed and self.planner is None,
+            RunStatus.PLANNING_FAILED: reviewed and self.planner is not None and not planned,
+        }
+        if not expected[self.status]:
+            raise ValueError(f"status {self.status} is inconsistent with the slot results")
+        return self

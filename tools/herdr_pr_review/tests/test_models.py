@@ -1,3 +1,6 @@
+from datetime import UTC
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -5,12 +8,19 @@ import tools.herdr_pr_review as package
 from tools.herdr_pr_review.models import (
     MAX_REVIEWERS,
     AgentEntry,
+    Clock,
     HerdrPrReviewError,
     PullRequestTarget,
     Repository,
     ReviewConfig,
     RunConflictError,
+    RunResult,
+    RunStatus,
     SkillSyntax,
+    SlotResult,
+    SlotRole,
+    SlotStatus,
+    SystemClock,
     contains_control_character,
 )
 
@@ -149,3 +159,101 @@ def test_run_conflict_error_lists_conflicts() -> None:
     assert "pr445-r1-claude" in str(error)
     with pytest.raises(ValueError):
         RunConflictError(tab_label=None, agent_names=[])
+
+
+def test_system_clock_is_a_clock() -> None:
+    clock: Clock = SystemClock()
+    first = clock.monotonic()
+    clock.sleep(0)
+    assert clock.monotonic() >= first
+    assert clock.now().tzinfo is UTC
+
+
+TARGET_445 = PullRequestTarget(repository=Repository.PARENT, number=445)
+
+
+def _reviewer(position: int, status: SlotStatus = SlotStatus.COMPLETED) -> SlotResult:
+    artifact = Path(f"reviews/#445-feat/model-{position}.md") if status is SlotStatus.COMPLETED else None
+    return SlotResult(
+        role=SlotRole.REVIEWER, position=position, command=f"launch-{position}", status=status, artifact=artifact
+    )
+
+
+def _planner(status: SlotStatus = SlotStatus.COMPLETED) -> SlotResult:
+    return SlotResult(role=SlotRole.PLANNER, command="launch-plan", status=status)
+
+
+def test_run_result_accepts_consistent_statuses() -> None:
+    started = RunResult(
+        target=TARGET_445,
+        tab_id="w1:t1",
+        status=RunStatus.PLANNING_STARTED,
+        reviewers=(_reviewer(1), _reviewer(2)),
+        planner=_planner(),
+    )
+    assert started.planner is not None
+    failed = RunResult(
+        target=TARGET_445,
+        tab_id="w1:t1",
+        status=RunStatus.REVIEW_FAILED,
+        reviewers=(_reviewer(1), _reviewer(2, SlotStatus.BLOCKED)),
+    )
+    assert failed.planner is None
+    RunResult(
+        target=TARGET_445,
+        tab_id="w1:t1",
+        status=RunStatus.PLANNING_FAILED,
+        reviewers=(_reviewer(1),),
+        planner=_planner(SlotStatus.LAUNCH_FAILED),
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "reviewers", "planner"),
+    [
+        (RunStatus.PLANNING_STARTED, (_reviewer(1), _reviewer(2, SlotStatus.TIMED_OUT)), _planner()),
+        (RunStatus.PLANNING_STARTED, (_reviewer(1),), None),
+        (RunStatus.PLANNING_STARTED, (_reviewer(1),), _planner(SlotStatus.PROMPT_FAILED)),
+        (RunStatus.REVIEW_FAILED, (_reviewer(1), _reviewer(2)), None),
+        (RunStatus.REVIEW_FAILED, (_reviewer(1, SlotStatus.LAUNCH_FAILED),), _planner()),
+        (RunStatus.PLANNING_FAILED, (_reviewer(1),), _planner()),
+        (RunStatus.PLANNING_FAILED, (_reviewer(1),), None),
+        (RunStatus.PLANNING_STARTED, (_reviewer(2), _reviewer(1)), _planner()),
+        (RunStatus.PLANNING_STARTED, (_reviewer(1), _planner()), _planner()),
+        (RunStatus.PLANNING_STARTED, (_reviewer(1),), _reviewer(2)),
+        (RunStatus.REVIEW_FAILED, (), None),
+    ],
+)
+def test_run_result_rejects_inconsistent_statuses(
+    status: RunStatus, reviewers: tuple[SlotResult, ...], planner: SlotResult | None
+) -> None:
+    with pytest.raises(ValidationError):
+        RunResult(target=TARGET_445, tab_id="w1:t1", status=status, reviewers=reviewers, planner=planner)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"role": "reviewer", "command": "launch-a", "status": "blocked"},
+        {"role": "reviewer", "position": 0, "command": "launch-a", "status": "blocked"},
+        {"role": "reviewer", "position": 1, "command": "launch-a", "status": "completed"},
+        {"role": "planner", "position": 1, "command": "launch-a", "status": "completed"},
+        {"role": "planner", "command": "launch-a", "status": "completed", "artifact": "reviews/x.md"},
+        {"role": "planner", "command": "", "status": "completed"},
+    ],
+)
+def test_slot_result_rejects_invalid(data: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        SlotResult.model_validate(data)
+
+
+def test_slot_status_values() -> None:
+    assert [status.value for status in SlotStatus] == [
+        "completed",
+        "launch_failed",
+        "kind_unresolved",
+        "prompt_failed",
+        "blocked",
+        "timed_out",
+    ]
+    assert [status.value for status in RunStatus] == ["planning_started", "review_failed", "planning_failed"]
