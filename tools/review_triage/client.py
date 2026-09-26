@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping
 from typing import Protocol, TypeGuard
 
 from pydantic import ValidationError
+from pydantic_core import PydanticSerializationError
 
 from tools.review_triage.models import (
     API_ENDPOINT,
@@ -122,12 +123,18 @@ def _declared_length(status: int, headers: Mapping[str, str]) -> int | None:
     """本文の長さとして宣言された Content-Length。本文の長さを示さない応答では ``None``。
 
     本文を持たない status（1xx・204・304）、Transfer-Encoding がある応答（http.client は Content-Length を使わない）、
-    1 個の非負整数として読めない値（``_merge_headers`` が連結した複数値を含む）は ``None`` とする。
+    1 個の非負整数として読めない値（``_merge_headers`` が連結した複数値や、int の桁数上限を超える値を含む）は
+    ``None`` とする。
     """
     if 100 <= status < 200 or status in (204, 304) or "transfer-encoding" in headers:
         return None
     value = headers.get("content-length", "").strip()
-    return int(value) if value.isascii() and value.isdigit() else None
+    if not (value.isascii() and value.isdigit()):
+        return None
+    try:
+        return int(value)
+    except ValueError:  # int の桁数上限（既定 4300 桁）を超える。http.client も長さ不明として扱う
+        return None
 
 
 class HttpsTransport:
@@ -238,9 +245,16 @@ def _parse_response(response: HttpResponse) -> SystemOneResponse | str:
         return "response JSON is not an object"
     try:
         # strict: 真偽値や数値の文字列を数値へ変換しない（true を 1.0 にしない）。float の欄は JSON の整数を受け取る
-        return SystemOneResponse.model_validate({**loaded, "request_id": _request_id(response.headers)}, strict=True)
+        parsed = SystemOneResponse.model_validate({**loaded, "request_id": _request_id(response.headers)}, strict=True)
     except ValidationError:
         return "response does not match the SystemOneResponse schema"
+    try:
+        # 未知フィールドは値を検証せずに残すため、孤立サロゲートや深い入れ子を含むと JSON へ書き出せない。
+        # ok=True の outcome を model_dump_json() できるよう、ここで確かめる
+        parsed.model_dump_json()
+    except PydanticSerializationError:
+        return "response cannot be serialized as JSON"
+    return parsed
 
 
 _STATUS_MESSAGES: dict[ErrorKind, str] = {

@@ -257,6 +257,14 @@ def _ok_body(**overrides: object) -> bytes:
     return _json(body)
 
 
+def _nested_list(depth: int) -> object:
+    """``depth`` 段に入れ子にしたリスト。"""
+    nested: object = 0
+    for _ in range(depth):
+        nested = [nested]
+    return nested
+
+
 def _noul_questions() -> dict[str, Question]:
     return {"is_urgent": NoulQuestion(instructions="Is `finding` urgent?")}
 
@@ -454,6 +462,8 @@ def test_https_transport_reports_a_body_cut_before_its_content_length() -> None:
         # 整数として解釈できない Content-Length は判定に使わない
         (200, [("Content-Length", "abc")], b"{}", 100, b"{}"),
         (200, [("Content-Length", "2"), ("Content-Length", "2")], b"{}", 100, b"{}"),
+        # int の桁数上限（既定 4300 桁）を超える値でも例外を送出しない
+        (200, [("Content-Length", "1" * 4301)], b"{}", 100, b"{}"),
         (200, [("Content-Length", "2")], b"{}", 100, b"{}"),
     ],
 )
@@ -808,6 +818,10 @@ def test_request_id_comes_only_from_a_safe_header(
             "answers do not match the request (1 problem(s))",
         ),
         (_ok_body(answers={}), "answers do not match the request (1 problem(s))"),
+        # 未知フィールドは値を検証せずに残るため、JSON へ書き出せない値を成功にしない
+        # （_json は "\ud800" をエスケープで出力し、json.loads が孤立サロゲートを含む str に戻す）
+        (_ok_body(note="\ud800"), "response cannot be serialized as JSON"),
+        (_ok_body(note=_nested_list(300)), "response cannot be serialized as JSON"),
     ],
 )
 def test_malformed_200_response_is_not_a_success(body: bytes, message: str) -> None:
