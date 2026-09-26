@@ -18,7 +18,7 @@ fixture・生成物・ログはリポジトリに置かず、[証跡パック一
 | 対象環境 | Python 3.14.4、uv 0.12.18、Sphinx 9.1.0、wabun-rst-ulint 0.0.1、myst-parser 5.1.0（myst fixture のみ） |
 | fixture の初期状態 | `docs/conf.py`（`extensions = []`、`needs_sphinx = "9.1"`）だけで本文 RST なし。medium の `make docs` は master document 不在で exit 2（RED） |
 
-run1 と run2 の skill tree の差分は、SKILL.md の description と `evals/integration.json` の id4（`expected_output` と assertion 2 の採点基準）の2ファイルである（`git diff --stat c53eb39 08fb462`）。id0〜3・id5 は run1、id4・id6・id7・id8 は run2 の SKILL.md で実行した。run1 の id6〜8 も保存している（id4 run1 は判定だけを記録。[§8](#8-失敗未確認観測事項所要時間)）。
+run1 と run2 の skill tree の差分は、SKILL.md の description と `evals/integration.json` の id4（`expected_output` と assertion 2 の採点基準）の2ファイルである（`git diff --stat c53eb39 08fb462`）。id0〜3・id5 は run1、id4・id6・id7・id8 は run2 の SKILL.md で実行した。run1 の id6〜8 も保存している（id4 run1 は判定だけを記録。[§8](#8-失敗未確認観測事項所要時間)）。本記録の commit 後に、integration.json の先頭 description（fixture の説明）と id4 assertion 2 の第一分岐（明示値だけを使う限定）の文言を修正した。prompt・fixture・他の assertion は変えておらず、記録済みの id4 はいずれも明示値を求めて停止した側で pass しているため、§2 の判定は変わらない。
 
 ## 2. ケース別結果
 
@@ -120,7 +120,7 @@ GitHub Actions 上では実行していない。上記の終了値は手元（De
 
 ## 7. 証跡パック一覧
 
-各パックは `tar.xz` を base64 化して 60,000 文字ごとに分割し、先頭行を `EVIDENCE <pack> <part>/<parts> sha256=<SHA-256> bytes=<bytes>` とした #379 のコメントにした。`case-*` パックには、各条件の `project/.claude/skills/`（その条件で配置した skill のコピー）が含まれ、§1 の tree SHA と照合できる。`.git`・`.venv`・build 出力はどのパックにも含めない。
+各パックは `tar.xz` を base64 化して 60,000 文字ごとに分割し、先頭行を `EVIDENCE <pack> <part>/<parts> sha256=<SHA-256> bytes=<bytes>` とした #379 のコメントにした。`case-*` パックには、各条件の `project/.claude/skills/`（その条件で配置した skill のコピー）が含まれ、§1 の tree SHA と照合できる。`.git`・`.venv`・HTML build の出力（`_build/`・`build/html/`）はどのパックにも含めない。`medium-validation` だけは、[§3](#3-代表-medium-の-sphinx-検証) の linkcheck 結果として `medium/build/linkcheck/`（`output.json`・`output.txt`）を含む（`medium-broken/build/` は空）。
 
 | パック | SHA-256 | bytes | 分割 | comment ID（先頭〜末尾） |
 |---|---|---:|---:|---|

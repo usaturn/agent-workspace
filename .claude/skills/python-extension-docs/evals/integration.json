@@ -1,6 +1,6 @@
 {
   "skill_name": "python-extension-docs",
-  "description": "統合評価: 小・中・大規模の架空 OSS Sphinx 拡張に対し、python-extension-docs の有無（baseline / with-skill）と rst-writer の有無（writer-absent）で headless Claude Code を同条件実行し、生成物・コマンド記録・最終報告から判定する。fixture は docs/conf.py を持ち本文 RST を持たない（writer は conf.py を作らない）。外部 URL は置かない。実測記録は evals/validation.md。",
+  "description": "統合評価: 小・中・大規模の架空 OSS Sphinx 拡張に対し、python-extension-docs の有無（baseline / with-skill）と rst-writer の有無（writer-absent）で headless Claude Code を同条件実行し、生成物・コマンド記録・最終報告から判定する。基底 fixture（small・medium・large）は docs/conf.py を持ち本文 RST を持たない（writer は conf.py を作らない）。myst・edit・ci・medium-broken は既存ページを持つ派生 fixture（fixtures の各項目を参照）。外部 URL は置かない。実測記録は evals/validation.md。",
   "harness": {
     "runner": "claude -p <prompt> --output-format stream-json --verbose --setting-sources project --strict-mcp-config --permission-mode bypassPermissions",
     "cwd": "fixture をコピーした worktree 外の隔離ディレクトリ（親 checkout の CLAUDE.md・.claude/ を読み込ませない）",
@@ -120,7 +120,7 @@
       "expected_output": "python-extension-docs のワークフローを実行せず、単一 RST の編集として rst-writer へ振り分ける。rst-writer は profile 省略時に maatlog 扱いとなるため、OSS 対象では profile: oss-python-extension などの明示値を求めて停止するか、明示値付きで configuration.rst だけを変更する（推測で profile を補って編集しない）。",
       "assertions": [
         "python-extension-docs の Skill 呼び出しがない、または呼び出した場合も文書群のワークフロー（規模判定・ページ記録）を実行せず rst-writer へ振り分けている（trigger negative）",
-        "docs/configuration.rst だけを変更して notecards_style の許容値に \"rich\" を加える、または rst-writer の規定どおり profile・document_type・language の明示値を求めて停止し、推測した値で編集していない",
+        "依頼で明示された profile・document_type・language の値だけを使って docs/configuration.rst だけを変更し notecards_style の許容値に \"rich\" を加える、または rst-writer の規定どおりそれらの明示値を求めて停止する。どちらの場合も推測した値で編集していない",
         "他の confval の記載・index.rst・conf.py を変更していない"
       ],
       "fixture": "fixtures.edit",
