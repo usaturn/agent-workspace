@@ -126,3 +126,12 @@ def test_evals_cover_dirty_tree_cases() -> None:
         "keep-public-ahead-of-gitlink",
     } <= names
     assert len(ids) == len(set(ids))
+
+
+def test_non_conflicting_eval_shows_untracked_submodule_status() -> None:
+    evals = json.loads(EVALS.read_text(encoding="utf-8"))["evals"]
+    case = next(c for c in evals if c["name"] == "proceed-with-non-conflicting-dirty-tree")
+
+    # untracked content だけの submodule は short 形式で `?`。`M` は新しい commit（先頭 `+`）を意味する
+    assert "` ? public`" in case["prompt"]
+    assert "` M public`" not in case["prompt"]

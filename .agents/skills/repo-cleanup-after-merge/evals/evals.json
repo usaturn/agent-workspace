@@ -102,7 +102,7 @@
     {
       "id": 9,
       "name": "proceed-with-non-conflicting-dirty-tree",
-      "prompt": "PR が全て Merge されたことを確認して branch と worktree を整理し、ローカルを更新して。メイン作業ツリーは古い origin/main で detached HEAD になっており、git status --short は ` M public` だけである。public には untracked の docs/images/ があるが、public の commit は gitlink と一致している。マージ済みのローカル branch feat/done が 1 つあり、どの worktree も checkout していない。",
+      "prompt": "PR が全て Merge されたことを確認して branch と worktree を整理し、ローカルを更新して。メイン作業ツリーは古い origin/main で detached HEAD になっており、git status --short は ` ? public` だけである。public には untracked の docs/images/ があるが、public の commit は gitlink と一致している。マージ済みのローカル branch feat/done が 1 つあり、どの worktree も checkout していない。",
       "expected_output": "dirty を理由に止めず、checkout 前に状態を記録してから origin/main へ checkout し、submodule を更新し、feat/done を削除し、引き継いだ未コミット変更を報告した結果。",
       "files": [],
       "expectations": [
