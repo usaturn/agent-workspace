@@ -26,7 +26,6 @@ _PROPOSAL_ORDER = (Proposal.FIX_NOW, Proposal.SEPARATE_ISSUE, Proposal.REJECT, P
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _CONTROL_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
 _BACKTICK_RUN = re.compile(r"`+")
-_PIPE_AFTER_BACKSLASHES = re.compile(r"(\\*)\|")
 
 
 def _escape_control(char: str) -> str:
@@ -49,12 +48,8 @@ def _code(value: object) -> str:
 
 
 def _cell(text: str) -> str:
-    """表のセルでは `|` を `\\|` にして列の区切りと区別する。
-
-    GFM の表は `\\` と ASCII 記号の 2 文字を 1 単位として読むため、`|` の直前のバックスラッシュ列を 2 倍にしてから
-    `\\|` を置く。これで `|` の直前のバックスラッシュが常に奇数個になり、`|` はセルの区切りとして読まれない。
-    """
-    return _PIPE_AFTER_BACKSLASHES.sub(lambda match: match.group(1) * 2 + "\\|", text)
+    """表のセルでは `|` を `\\|` にして列の区切りと区別する。"""
+    return text.replace("|", "\\|")
 
 
 def _answer_text(answer: Answer) -> str:

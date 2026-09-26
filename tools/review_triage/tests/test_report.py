@@ -1,5 +1,5 @@
 import json
-import string
+import re
 from pathlib import Path
 
 import pytest
@@ -21,6 +21,7 @@ from tools.review_triage.report import ADVISORY_NOTICE, HUMAN_REVIEW_NOTICE, ren
 
 FIXTURES = Path(__file__).parent / "fixtures" / "policy"
 HEAD = "fdfc294f57fb773d9024d041d834e7ede1c7cd78"
+_CELL_SEPARATOR = re.compile(r"(?<!\\)\|")
 
 
 def _decision(
@@ -102,25 +103,14 @@ def _sections(markdown: str) -> dict[str, str]:
 
 
 def _table_cells(row: str) -> list[str]:
-    """GFM の表の行を、両端の `|` の内側にあるセルに分ける。
+    """GFM の表の行を両端の `|` の内側にあるセルに分け、各セルを inline として読まれる文字列にする。
 
-    cmark-gfm の表と同じく `\\` と ASCII 記号の 2 文字（escaped_char）を 1 単位として読み、それ以外の `|` で区切る。
+    cmark-gfm の表と同じく、直前が `\\` の `|` はセルの区切りにしない（`table_cell` は最長一致で読むため、
+    `\\` の直後の `|` は常にセルの中に入る）。各セルでは `unescape_pipes` と同じく、`|` の直前の `\\` を 1 個だけ外す。
     """
-    pieces = [""]
-    index = 0
-    while index < len(row):
-        pair = row[index : index + 2]
-        if len(pair) == 2 and pair[0] == "\\" and pair[1] in string.punctuation:
-            pieces[-1] += pair
-            index += 2
-        elif row[index] == "|":
-            pieces.append("")
-            index += 1
-        else:
-            pieces[-1] += row[index]
-            index += 1
+    pieces = _CELL_SEPARATOR.split(row)
     assert pieces[0] == "" and pieces[-1].strip() == ""
-    return [piece.strip() for piece in pieces[1:-1]]
+    return [piece.strip().replace("\\|", "|") for piece in pieces[1:-1]]
 
 
 def test_report_opens_with_the_advisory_notice() -> None:
@@ -209,27 +199,29 @@ def test_answers_show_the_raw_numbers() -> None:
 
 
 @pytest.mark.parametrize(
-    ("raw", "rendered"),
+    ("raw", "rendered", "shown"),
     [
-        ("a|b/active/L-1", "`a\\|b/active/L-1`"),
-        # `|` の直前のバックスラッシュ列（1 個）を 2 倍にしてから `|` を `\|` にする（バックスラッシュ 3 個 + `|`）
-        ("a\\|b/active/L-1", "`a\\\\\\|b/active/L-1`"),
-        ("a`b/active/L-1", "``a`b/active/L-1``"),
-        ("`ab/active/L-1", "`` `ab/active/L-1 ``"),
-        ("a\nb/active/L-1", "`a\\nb/active/L-1`"),
-        ("a\rb/active/L-1", "`a\\rb/active/L-1`"),
-        ("a\x01b/active/L-1", "`a\\x01b/active/L-1`"),
-        ("a\x85b/active/L-1", "`a\\u0085b/active/L-1`"),
-        ("a\u2028b/active/L-1", "`a\\u2028b/active/L-1`"),
-        (" a ", "`  a  `"),
+        ("a|b/active/L-1", "`a\\|b/active/L-1`", "`a|b/active/L-1`"),
+        # raw の `\|` は `|` だけが `\|` になる（`\\|`）。
+        # cmark-gfm は `|` の直前の `\` を 1 個だけ外すので、表示は raw の `\|` に戻る
+        ("a\\|b/active/L-1", "`a\\\\|b/active/L-1`", "`a\\|b/active/L-1`"),
+        ("a`b/active/L-1", "``a`b/active/L-1``", "``a`b/active/L-1``"),
+        ("`ab/active/L-1", "`` `ab/active/L-1 ``", "`` `ab/active/L-1 ``"),
+        ("a\nb/active/L-1", "`a\\nb/active/L-1`", "`a\\nb/active/L-1`"),
+        ("a\rb/active/L-1", "`a\\rb/active/L-1`", "`a\\rb/active/L-1`"),
+        ("a\x01b/active/L-1", "`a\\x01b/active/L-1`", "`a\\x01b/active/L-1`"),
+        ("a\x85b/active/L-1", "`a\\u0085b/active/L-1`", "`a\\u0085b/active/L-1`"),
+        ("a\u2028b/active/L-1", "`a\\u2028b/active/L-1`", "`a\\u2028b/active/L-1`"),
+        (" a ", "`  a  `", "`  a  `"),
     ],
 )
-def test_values_cannot_break_the_table(raw: str, rendered: str) -> None:
+def test_values_cannot_break_the_table(raw: str, rendered: str, shown: str) -> None:
     markdown = render_report(_report(_decision(raw, Proposal.FIX_NOW)))
     row = next(line for line in markdown.splitlines() if line.startswith("| 1 | "))
+    assert row.startswith(f"| 1 | {rendered} | ")
     cells = _table_cells(row)
     assert len(cells) == 6
-    assert cells[1] == rendered
+    assert cells[1] == shown
 
 
 def test_unknown_answer_fields_stay_in_json_and_do_not_break_markdown() -> None:
