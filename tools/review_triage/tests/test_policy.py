@@ -1,4 +1,7 @@
+import ast
+import json
 import re
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -37,6 +40,7 @@ MODEL = "jev-latest"
 REVIEW_DIR = "reviews/#999-feature-example"
 THRESHOLDS = Thresholds(model_id=MODEL)
 GENERATED_AT = "2026-09-26T00:00:00Z"
+FIXTURES = Path(__file__).parent / "fixtures" / "policy"
 
 
 def _finding(
@@ -757,3 +761,30 @@ def test_reason_notes_unparsed_blocks_and_anomalies() -> None:
     assert report.unparsed_count == 1
     assert "unparsed blocks: 1 (not triaged; check the review files)" in report.reason
     assert "input anomalies: 1" in report.reason
+
+
+def test_golden_report_json() -> None:
+    batch, outcomes = _mixed_case()
+    expected = json.loads((FIXTURES / "golden_report.json").read_text(encoding="utf-8"))
+    assert json.loads(_run(batch, outcomes).model_dump_json()) == expected
+
+
+# --- 禁止事項 -------------------------------------------------------------------
+
+_ALLOWED_IMPORTS = {"collections", "dataclasses", "datetime", "enum", "re", "typing", "tools"}
+
+
+@pytest.mark.parametrize("module", ["policy.py", "report.py"])
+def test_policy_and_report_do_no_io(module: str) -> None:
+    tree = ast.parse((Path(__file__).parents[1] / module).read_text(encoding="utf-8"))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module is not None:
+            imported.add(node.module.split(".")[0])
+    assert imported <= _ALLOWED_IMPORTS
+    called = {
+        node.func.id for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+    assert not called & {"open", "exec", "eval", "__import__", "print"}
