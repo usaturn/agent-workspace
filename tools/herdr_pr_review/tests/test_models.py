@@ -133,6 +133,36 @@ def test_review_config_requires_planner() -> None:
         ReviewConfig.model_validate({"reviewers": ["launch-a"]})
 
 
+@pytest.mark.parametrize(
+    ("reviewers", "positions"),
+    [
+        (["launch-a", "launch-b", "launch-a"], "1・3 番目"),
+        (["launch-a --fast", "  launch-a   --fast  "], "1・2 番目"),
+        (["launch-a", "launch-a　"], "1・2 番目"),
+        ([{"command": "launch-a", "instruction": "/{skill} {args}"}, "launch-a"], "1・2 番目"),
+        (["launch-a", "launch-b", "launch-a", "launch-b", "launch-a"], "1・3・5 番目、2・4 番目"),
+    ],
+    ids=["same", "spaces", "ideographic-space", "instruction", "groups"],
+)
+def test_review_config_rejects_reviewers_with_the_same_command(reviewers: list[object], positions: str) -> None:
+    with pytest.raises(ValidationError) as caught:
+        ReviewConfig.model_validate(_config(reviewers=reviewers))
+    (detail,) = caught.value.errors(include_url=False, include_input=False)
+    assert detail["loc"] == ("reviewers",)
+    message = detail["msg"]
+    assert f"（{positions}）" in message
+    assert "<モデル名>.md" in message
+    assert "別のモデルを起動するコマンド" in message
+    assert "launch-" not in message
+
+
+def test_review_config_accepts_distinct_commands_and_a_planner_sharing_one() -> None:
+    reviewers = ["launch-a", "launch-ab", "launch-a --fast", "Launch-a", "  launch-c  "]
+    config = ReviewConfig.model_validate(_config(reviewers=reviewers, planner="launch-a"))
+    assert [entry.command for entry in config.reviewers] == reviewers
+    assert config.planner.command == "launch-a"
+
+
 def test_skill_syntax_accepts_valid_table() -> None:
     syntax = SkillSyntax(formats={"claude": "/{skill} {args}", "my-agent_2": "/x:{skill} {args}"})
     assert syntax.formats["my-agent_2"] == "/x:{skill} {args}"

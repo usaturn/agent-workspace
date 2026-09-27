@@ -55,6 +55,11 @@ def _check_template(value: str, *, required: frozenset[str]) -> str:
     return value
 
 
+def _normalized_command(command: str) -> str:
+    """重複の判定に使う起動コマンド。前後と連続する空白の違いを除く。"""
+    return " ".join(command.split())
+
+
 class StrictModel(BaseModel):
     """本ツールが生成・検証する型の基底。未知のフィールド・NaN・inf を拒否し、生成後は変更できない。"""
 
@@ -126,6 +131,23 @@ class ReviewConfig(StrictModel):
     review_timeout_seconds: int = Field(
         default=DEFAULT_REVIEW_TIMEOUT_SECONDS, ge=1, le=MAX_REVIEW_TIMEOUT_SECONDS, strict=True
     )
+
+    @field_validator("reviewers")
+    @classmethod
+    def _reject_same_commands(cls, value: tuple[AgentEntry, ...]) -> tuple[AgentEntry, ...]:
+        positions: dict[str, list[int]] = {}
+        for position, entry in enumerate(value, start=1):
+            positions.setdefault(_normalized_command(entry.command), []).append(position)
+        groups = ["・".join(map(str, group)) + " 番目" for group in positions.values() if len(group) > 1]
+        if groups:
+            # 起動コマンドは環境変数の代入などで秘密を含みうるため、位置だけを示す
+            raise ValueError(
+                f"同じ起動コマンドのレビュアーがいます（{'、'.join(groups)}）。"
+                "同じモデルのレビューは同じ <モデル名>.md に保存されるため、"
+                "後から保存する側は pr-review に拒否され、レビュー待ちの上限の後に失敗します。"
+                "別のモデルを起動するコマンドに変えるか、重複するレビュアーを外してください"
+            )
+        return value
 
 
 class SkillSyntax(StrictModel):

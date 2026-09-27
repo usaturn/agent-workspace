@@ -106,6 +106,23 @@ def test_config_error_does_not_echo_unknown_placeholder_names(tmp_path: Path) ->
     assert "do-not-echo-marker" not in str(caught.value)
 
 
+def test_same_reviewer_commands_are_config_error_without_the_commands(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(
+        'reviewers = ["TOKEN=do-not-echo-marker launch-a", " TOKEN=do-not-echo-marker  launch-a", "launch-b"]\n'
+        'planner = "launch-a"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError) as caught:
+        load_config(path)
+    message = str(caught.value)
+    assert message.startswith(f"{path}: ")
+    assert "reviewers: " in message
+    assert "（1・2 番目）" in message
+    assert "do-not-echo-marker" not in message
+    assert caught.value.path == path
+
+
 @pytest.mark.parametrize("encoding", ["shift_jis", "utf-16"])
 def test_non_utf8_config_is_config_error(tmp_path: Path, encoding: str) -> None:
     path = tmp_path / "config.toml"
