@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from tools.herdr_pr_review.artifacts import ArtifactError
 from tools.herdr_pr_review.config import load_skill_syntax
 from tools.herdr_pr_review.fake_herdr import (
     AgentScript,
@@ -11,7 +12,7 @@ from tools.herdr_pr_review.fake_herdr import (
     ScheduledClock,
     StatusStep,
 )
-from tools.herdr_pr_review.herdr import AgentInfo, AgentStatus, HerdrError, HerdrErrorCode, TabInfo
+from tools.herdr_pr_review.herdr import AgentInfo, AgentStatus, CreatedTab, HerdrError, HerdrErrorCode, TabInfo
 from tools.herdr_pr_review.models import (
     PullRequestTarget,
     Repository,
@@ -585,3 +586,133 @@ def test_vanished_agent_is_notified_once_and_times_out(tmp_path: Path) -> None:
     bodies = [body for _, body in fake.notifications]
     assert len(bodies) == 3  # 取得できない、失敗の確定、まとめ
     assert "状態を取得できません" in bodies[0]
+
+
+def test_public_pull_request_uses_url_and_public_reviews(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude")], "plan": [AgentScript(kind="claude")]})
+    public_dir = tmp_path / "public" / "reviews" / "#12-feat-pub"
+    _save_at(clock, 150.0, tmp_path / "reviews" / "#12-feat-parent" / "claude.md", "parent PR #12")  # 証拠にしない
+    _save_at(clock, 204.0, public_dir / "claude.md", "public PR #12")
+
+    result = _run(fake, clock, _config("ccd"), tmp_path, target=PUB_12)
+
+    assert result.status is RunStatus.PLANNING_STARTED
+    assert (result.reviewers[0].agent_name, result.reviewers[0].artifact) == (
+        "pub12-r1-claude",
+        public_dir / "claude.md",
+    )
+    assert _args(fake, "create_tab") == [("pub#12", str(tmp_path))]
+    assert fake.prompts == (
+        ("w1:p1", "/pr-review https://github.com/usaturn/maatlog/pull/12"),
+        ("w1:p2", "/review-fix-planning public/reviews/#12-feat-pub"),
+    )
+    assert fake.notifications[-1][0] == "herdr-pr-review pub#12"
+
+
+def test_overlapping_number_passes_the_detected_directory(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude")], "plan": [AgentScript(kind="claude")]})
+    (tmp_path / "public" / "reviews" / "#445-public-branch").mkdir(parents=True)
+    _save_at(clock, 204.0, tmp_path / "reviews" / "#445-feat-x" / "claude.md", "review")
+
+    result = _run(fake, clock, _config("ccd"), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_STARTED
+    assert fake.prompts[-1] == ("w1:p2", "/review-fix-planning reviews/#445-feat-x")
+
+
+def test_planner_turn_that_ends_quickly_still_counts_as_started(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    planner = _reviewer("claude", (0.5, WORKING), (3.0, DONE))
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude"), planner]})
+    _save_at(clock, 204.0, tmp_path / "reviews" / "#445-feat-x" / "claude.md", "review")
+
+    result = _run(fake, clock, _config("ccd", planner="ccd"), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_STARTED
+
+
+@pytest.mark.parametrize(
+    ("planner", "status"),
+    [
+        (LaunchFailure(output="planner launcher failed"), SlotStatus.LAUNCH_FAILED),
+        (AgentScript(kind="unknown"), SlotStatus.KIND_UNRESOLVED),
+        (
+            AgentScript(kind="claude", after_prompt=(StatusStep(after_s=10.0, status=WORKING),)),
+            SlotStatus.PROMPT_FAILED,
+        ),
+    ],
+)
+def test_planner_failure_is_planning_failed(
+    tmp_path: Path, planner: AgentScript | LaunchFailure, status: SlotStatus
+) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude")], "plan": [planner]})
+    _save_at(clock, 204.0, tmp_path / "reviews" / "#445-feat-x" / "claude.md", "review")
+
+    result = _run(fake, clock, _config("ccd", detect=10), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_FAILED
+    assert result.planner is not None
+    assert result.planner.status is status
+    assert "review-fix-planning を起動できませんでした" in fake.notifications[-1][1]
+
+
+def test_unusable_review_dir_name_fails_planning(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude")], "plan": [AgentScript(kind="claude")]})
+    (tmp_path / "public" / "reviews" / "#445-other").mkdir(parents=True)
+    _save_at(clock, 204.0, tmp_path / "reviews" / "#445-feat x" / "claude.md", "review")
+
+    result = _run(fake, clock, _config("ccd"), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_FAILED
+    assert result.planner is not None
+    assert (result.planner.status, result.planner.pane_id) == (SlotStatus.PROMPT_FAILED, None)
+    assert fake.remaining_launches() == {"plan": 1}
+
+
+class _BrokenTabHerdr(FakeHerdr):
+    def create_tab(self, *, label: str, cwd: Path) -> CreatedTab:
+        raise HerdrError(HerdrErrorCode.EXECUTION_FAILED, "herdr is not running")
+
+
+def test_tab_creation_failure_is_raised(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = _BrokenTabHerdr(clock, {"ccd": [_reviewer("claude")]})
+    with pytest.raises(HerdrError):
+        _run(fake, clock, _config("ccd"), tmp_path)
+    assert _args(fake, "split_pane") == []
+
+
+def test_unreadable_reviews_root_stops_before_creating_anything(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude")]})
+    (tmp_path / "reviews").write_text("not a directory", encoding="utf-8")
+    with pytest.raises(ArtifactError):
+        _run(fake, clock, _config("ccd"), tmp_path)
+    assert [call.method for call in fake.calls] == ["list_tabs", "list_agents"]
+
+
+def test_relative_repo_root_is_rejected() -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude")]})
+    with pytest.raises(ValueError):
+        _run(fake, clock, _config("ccd"), Path("relative/repo"))
+    assert fake.calls == ()
+
+
+class _SilentHerdr(FakeHerdr):
+    def notify(self, title: str, *, body: str) -> None:
+        raise HerdrError(HerdrErrorCode.EXECUTION_FAILED, "notification failed")
+
+
+def test_notification_failure_does_not_stop_the_run(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = _SilentHerdr(clock, {"ccd": [_reviewer("claude")], "plan": [AgentScript(kind="claude")]})
+    _save_at(clock, 204.0, tmp_path / "reviews" / "#445-feat-x" / "claude.md", "review")
+
+    result = _run(fake, clock, _config("ccd"), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_STARTED
