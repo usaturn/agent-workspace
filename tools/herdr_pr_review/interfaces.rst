@@ -503,9 +503,11 @@ herdr のエラー
      - 観測済み
      - 稼働中のエージェントの名前と重複する
    * - ``timeout``
-     - herdr
+     - herdr・クライアント
      - 観測済み
-     - 待機の上限を超えた
+     - 待機の上限を超えた。
+       クライアントは、herdr のプロセスが上限時間内に終了しない場合にも ``exit_code`` を ``None`` にして作る。
+       どちらも操作が行われたか分からない
    * - ``agent_prompt_stalled``
      - herdr
      - 観測済み
@@ -517,11 +519,13 @@ herdr のエラー
    * - ``cli_usage``
      - クライアント
      - 対象外
-     - herdr が終了コード 2 の構文エラーで終了した
+     - herdr が終了コード 2 の構文エラーで終了した。
+       または、起動コマンド・指示が ``-`` で始まるため、herdr を実行せずに拒否した（ ``exit_code`` は ``None`` ）
    * - ``invalid_response``
      - クライアント
      - 対象外
-     - stdout が JSON でない、または型に合わない
+     - stdout が JSON でない、または型に合わない。
+       ``wait_agent`` ・ ``prompt_agent`` の戻りの状態が待ち条件に無い場合と、 ``rename_agent`` の戻りの名前が指定と違う場合を含む
    * - ``execution_failed``
      - クライアント
      - 対象外
@@ -602,7 +606,9 @@ herdr のエラー
      - ``notification show <title> --body <body>``
      - 利用者に通知する。音の指定は herdr-cli が決める
 
-すべてのメソッドは失敗を ``HerdrError`` で表し、それ以外の例外を送出しない。
+すべてのメソッドは、呼び出し側の誤りを ``ValueError`` で、それ以外の失敗を ``HerdrError`` で表し、ほかの例外を送出しない。
+herdr-cli は、空または空白だけの値、制御文字を含む値、 ``-`` で始まる ID・名前・label・title、相対パスの ``cwd`` 、1 未満の ``timeout_ms`` ・ ``lines`` 、NUL を含む ``body`` を ``ValueError`` にする。
+``FakeHerdr`` が検査するのは ``timeout_ms`` ・ ``lines`` だけである。
 herdr-cli は subprocess・JSON・pydantic の例外を ``execution_failed`` ・ ``invalid_response`` などへ変換する
 
 .. _herdr_pr_review_interfaces_prompt:
