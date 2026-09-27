@@ -1,5 +1,4 @@
 import json
-from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -98,9 +97,10 @@ def test_review_config_defaults() -> None:
     assert (config.detect_timeout_seconds, config.review_timeout_seconds) == (120, 3600)
 
 
-def test_review_config_accepts_duplicates_up_to_the_limit() -> None:
+def test_review_config_accepts_up_to_the_limit() -> None:
+    reviewers = [f"launch-{number}" for number in range(1, MAX_REVIEWERS + 1)]
     config = ReviewConfig.model_validate(
-        _config(reviewers=["launch-a"] * MAX_REVIEWERS, detect_timeout_seconds=1, review_timeout_seconds=86400)
+        _config(reviewers=reviewers, detect_timeout_seconds=1, review_timeout_seconds=86400)
     )
     assert len(config.reviewers) == MAX_REVIEWERS == 8
     assert (config.detect_timeout_seconds, config.review_timeout_seconds) == (1, 86400)
@@ -110,7 +110,7 @@ def test_review_config_accepts_duplicates_up_to_the_limit() -> None:
     "overrides",
     [
         {"reviewers": []},
-        {"reviewers": ["launch-a"] * (MAX_REVIEWERS + 1)},
+        {"reviewers": [f"launch-{number}" for number in range(MAX_REVIEWERS + 1)]},
         {"reviewers": "launch-a"},
         {"planner": None},
         {"reviewer": ["typo"]},
@@ -130,6 +130,36 @@ def test_review_config_rejects_invalid(overrides: dict[str, object]) -> None:
 def test_review_config_requires_planner() -> None:
     with pytest.raises(ValidationError):
         ReviewConfig.model_validate({"reviewers": ["launch-a"]})
+
+
+@pytest.mark.parametrize(
+    ("reviewers", "positions"),
+    [
+        (["launch-a", "launch-b", "launch-a"], "1・3 番目"),
+        (["launch-a --fast", "  launch-a   --fast  "], "1・2 番目"),
+        (["launch-a", "launch-a\u3000"], "1・2 番目"),
+        ([{"command": "launch-a", "instruction": "/{skill} {args}"}, "launch-a"], "1・2 番目"),
+        (["launch-a", "launch-b", "launch-a", "launch-b", "launch-a"], "1・3・5 番目、2・4 番目"),
+    ],
+    ids=["same", "spaces", "ideographic-space", "instruction", "groups"],
+)
+def test_review_config_rejects_reviewers_with_the_same_command(reviewers: list[object], positions: str) -> None:
+    with pytest.raises(ValidationError) as caught:
+        ReviewConfig.model_validate(_config(reviewers=reviewers))
+    (detail,) = caught.value.errors(include_url=False, include_input=False)
+    assert detail["loc"] == ("reviewers",)
+    message = detail["msg"]
+    assert f"（{positions}）" in message
+    assert "<モデル名>.md" in message
+    assert "別のモデルを起動するコマンド" in message
+    assert "launch-" not in message
+
+
+def test_review_config_accepts_distinct_commands_and_a_planner_sharing_one() -> None:
+    reviewers = ["launch-a", "launch-ab", "launch-a --fast", "Launch-a", "  launch-c  "]
+    config = ReviewConfig.model_validate(_config(reviewers=reviewers, planner="launch-a"))
+    assert [entry.command for entry in config.reviewers] == reviewers
+    assert config.planner.command == "launch-a"
 
 
 def test_skill_syntax_accepts_valid_table() -> None:
@@ -181,7 +211,6 @@ def test_system_clock_is_a_clock() -> None:
     first = clock.monotonic()
     clock.sleep(0)
     assert clock.monotonic() >= first
-    assert clock.now().tzinfo is UTC
 
 
 TARGET_445 = PullRequestTarget(repository=Repository.PARENT, number=445)

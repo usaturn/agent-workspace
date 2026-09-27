@@ -111,7 +111,7 @@ class CommandRunner(Protocol):
 
 
 class HerdrClient(Protocol):
-    """herdr の操作。失敗はすべて HerdrError で表す。意味の定義元は interfaces.rst。"""
+    """herdr の操作。呼び出し側の誤りは ValueError、ほかの失敗は HerdrError で表す。意味の定義元は interfaces.rst。"""
 
     def create_tab(self, *, label: str, cwd: Path) -> CreatedTab:
         """構築時の workspace に、フォーカスを移さずにタブを作る。"""

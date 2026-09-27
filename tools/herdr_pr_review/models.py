@@ -10,7 +10,6 @@ import re
 import time
 import unicodedata
 from collections.abc import Sequence
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol, Self
 
@@ -53,6 +52,11 @@ def _check_template(value: str, *, required: frozenset[str]) -> str:
     if "{" in rest or "}" in rest:
         raise ValueError("braces are allowed only in {skill} and {args}")
     return value
+
+
+def _normalized_command(command: str) -> str:
+    """重複の判定に使う起動コマンド。前後と連続する空白の違いを除く。"""
+    return " ".join(command.split())
 
 
 class StrictModel(BaseModel):
@@ -127,6 +131,23 @@ class ReviewConfig(StrictModel):
         default=DEFAULT_REVIEW_TIMEOUT_SECONDS, ge=1, le=MAX_REVIEW_TIMEOUT_SECONDS, strict=True
     )
 
+    @field_validator("reviewers")
+    @classmethod
+    def _reject_same_commands(cls, value: tuple[AgentEntry, ...]) -> tuple[AgentEntry, ...]:
+        positions: dict[str, list[int]] = {}
+        for position, entry in enumerate(value, start=1):
+            positions.setdefault(_normalized_command(entry.command), []).append(position)
+        groups = ["・".join(map(str, group)) + " 番目" for group in positions.values() if len(group) > 1]
+        if groups:
+            # 起動コマンドは環境変数の代入などで秘密を含みうるため、位置だけを示す
+            raise ValueError(
+                f"同じ起動コマンドのレビュアーがいます（{'、'.join(groups)}）。"
+                "同じモデルのレビューは同じ <モデル名>.md に保存されるため、"
+                "後から保存する側は pr-review に拒否され、レビュー待ちの上限の後に失敗します。"
+                "別のモデルを起動するコマンドに変えるか、重複するレビュアーを外してください"
+            )
+        return value
+
 
 class SkillSyntax(StrictModel):
     """herdr が判定した種別ごとのスキル呼び出しの書式表（skill_syntax.toml の [skill_syntax]）。"""
@@ -144,7 +165,7 @@ class SkillSyntax(StrictModel):
 
 
 class Clock(Protocol):
-    """orchestrator が待機と時刻の比較に使う時計。"""
+    """orchestrator が待機と経過時間の計測に使う時計。"""
 
     def monotonic(self) -> float:
         """経過時間の計測に使う単調増加の秒数。"""
@@ -152,10 +173,6 @@ class Clock(Protocol):
 
     def sleep(self, seconds: float) -> None:
         """seconds 秒待つ。"""
-        ...
-
-    def now(self) -> datetime:
-        """現在時刻（UTC の aware datetime）。成果物の更新時刻との比較に使う。"""
         ...
 
 
@@ -167,9 +184,6 @@ class SystemClock:
 
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
-
-    def now(self) -> datetime:
-        return datetime.now(UTC)
 
 
 class SlotRole(enum.StrEnum):

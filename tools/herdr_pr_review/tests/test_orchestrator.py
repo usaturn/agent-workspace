@@ -234,8 +234,9 @@ def test_reviewer_panes_form_a_grid_in_row_major_order(
     tmp_path: Path, count: int, splits: list[tuple[str, str]], panes: list[str]
 ) -> None:
     clock = ScheduledClock()
-    fake = FakeHerdr(clock, {"x": [LaunchFailure(output="")] * count})
-    result = _run(fake, clock, _config(*["x"] * count, detect=1), tmp_path)
+    commands = [f"x{number}" for number in range(1, count + 1)]
+    fake = FakeHerdr(clock, {command: [LaunchFailure(output="")] for command in commands})
+    result = _run(fake, clock, _config(*commands, detect=1), tmp_path)
     assert result.status is RunStatus.REVIEW_FAILED
     assert _args(fake, "split_pane") == [(pane, direction, str(tmp_path)) for pane, direction in splits]
     assert [slot.pane_id for slot in result.reviewers] == panes
@@ -557,14 +558,18 @@ def test_transient_idle_does_not_take_another_reviewers_write(tmp_path: Path) ->
     assert [slot.artifact for slot in result.reviewers] == [claude, devin]
 
 
-def test_same_model_reviewers_overwriting_one_file_both_complete(tmp_path: Path) -> None:
+def test_two_writes_to_one_file_complete_both_reviewers(tmp_path: Path) -> None:
+    # 起動コマンドが違っても同じモデルなら同じ <モデル名>.md に保存する（ReviewConfig では検出できない）
     clock = ScheduledClock()
-    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude"), _reviewer("claude")], "plan": [AgentScript(kind="claude")]})
+    fake = FakeHerdr(
+        clock,
+        {"ccd": [_reviewer("claude")], "ccd-opus": [_reviewer("claude")], "plan": [AgentScript(kind="claude")]},
+    )
     artifact = tmp_path / "reviews" / "#445-feat-x" / "Claude-Opus.md"
     _save_at(clock, _sent_at(1) + 200.0, artifact, "first review")
     _save_at(clock, _sent_at(2) + 200.0, artifact, "second review")
 
-    result = _run(fake, clock, _config("ccd", "ccd"), tmp_path)
+    result = _run(fake, clock, _config("ccd", "ccd-opus"), tmp_path)
 
     assert result.status is RunStatus.PLANNING_STARTED
     assert [(slot.status, slot.artifact) for slot in result.reviewers] == [
@@ -573,13 +578,14 @@ def test_same_model_reviewers_overwriting_one_file_both_complete(tmp_path: Path)
     ]
 
 
-def test_one_write_is_never_counted_for_two_same_model_reviewers(tmp_path: Path) -> None:
+def test_one_write_is_never_counted_for_two_reviewers(tmp_path: Path) -> None:
+    # 起動コマンドが違っても同じモデルなら同じ <モデル名>.md に保存する（ReviewConfig では検出できない）
     clock = ScheduledClock()
-    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude"), _reviewer("claude")]})
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude")], "ccd-opus": [_reviewer("claude")]})
     artifact = tmp_path / "reviews" / "#445-feat-x" / "Claude-Opus.md"
     _save_at(clock, _sent_at(1) + 200.0, artifact, "only one review")
 
-    result = _run(fake, clock, _config("ccd", "ccd", review=600), tmp_path)
+    result = _run(fake, clock, _config("ccd", "ccd-opus", review=600), tmp_path)
 
     assert result.status is RunStatus.REVIEW_FAILED
     assert [slot.status for slot in result.reviewers] == [SlotStatus.COMPLETED, SlotStatus.TIMED_OUT]

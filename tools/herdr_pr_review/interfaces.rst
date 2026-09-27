@@ -237,7 +237,7 @@ PR の指定の型
      - 配列。要素は文字列（起動コマンド）または ``{ command, instruction }`` の table
      - 必須
      - なし
-     - 1〜8件。順序がペインの並び順。同じ起動コマンドの重複を許す
+     - 1〜8件。順序がペインの並び順。前後と連続する空白の違いを除いて同じ起動コマンドのレビュアーを2人以上置けない（ ``instruction`` の違いは問わない）。同じモデルのレビューは同じ ``<モデル名>.md`` に保存され、後から保存する側が pr-review に拒否されるためである。起動コマンドが違っても同じモデルになる組み合わせは検出しない。planner はレビュアーと同じ起動コマンドでよい
    * - ``planner``
      - 文字列または ``{ command, instruction }`` の table
      - 必須
@@ -648,15 +648,13 @@ orchestrator と integration の試験は、実際の herdr の代わりにこ�
 FakeClock
 ---------
 
-``FakeClock(start: datetime = DEFAULT_START)`` は ``Clock`` を満たし、 ``DEFAULT_START`` は 2026-01-01T00:00:00Z である。
-``start`` は timezone 付きの datetime だけを受け付ける
+``FakeClock()`` は ``Clock`` を満たし、引数を取らない
 
 - ``monotonic()`` は 0.0 から始まり、 ``sleep(seconds)`` と ``advance(seconds)`` で進む。
   負の値は ``ValueError`` になる
 - ``advance_to(instant)`` は ``monotonic()`` の値をちょうど ``instant`` にする。
   過去の値なら何もしない。
   fake が筋書きの時刻へ進めるときに、浮動小数点の誤差を出さないためである
-- ``now()`` は ``start`` に経過秒を足した時刻を返す
 
 .. _herdr_pr_review_interfaces_fake_script:
 
@@ -741,7 +739,7 @@ orchestrator は待機を ``Clock`` で表し、試験では fake と同じ ``Fa
   スロットごとの失敗は ``RunResult`` に記録し、例外にしない
 - 各ペインの cwd は ``repo_root`` （親リポジトリの toplevel）である
 
-``Clock`` は ``models.py`` の Protocol であり、 ``monotonic() -> float`` 、 ``sleep(seconds: float) -> None`` 、 ``now() -> datetime`` （UTC の aware datetime）を持つ。
+``Clock`` は ``models.py`` の Protocol であり、 ``monotonic() -> float`` と ``sleep(seconds: float) -> None`` を持つ。
 実装は実時間の ``SystemClock`` （ ``models.py`` ）と ``FakeClock`` （ ``fake_herdr.py`` ）である
 
 .. list-table:: 結果型（ ``models.py`` ）
