@@ -1,3 +1,4 @@
+import math
 import os
 from pathlib import Path
 
@@ -467,6 +468,30 @@ def test_blocked_during_review_is_notified_once_and_not_answered(tmp_path: Path)
     assert "レビュー中に承認・質問の画面で止まっています" in bodies[0]
 
 
+def test_blocked_at_startup_and_again_after_the_prompt_are_both_notified(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    startup = (StatusStep(after_s=1.0, status=BLOCKED), StatusStep(after_s=4.0, status=IDLE))
+    after_prompt = _reviewer("claude", (0.5, WORKING), (2.0, BLOCKED), (100.0, WORKING), (300.0, DONE)).after_prompt
+    fake = FakeHerdr(
+        clock,
+        {
+            "ccd": [AgentScript(kind="claude", startup=startup, after_prompt=after_prompt)],
+            "plan": [AgentScript(kind="claude")],
+        },
+    )
+    # 送信は 4 秒。6〜104 秒の blocked を、送信後の最初の観測（19 秒）から見る
+    _save_at(clock, 250.0, tmp_path / "reviews" / "#445-feat-x" / "claude.md", "review")
+
+    result = _run(fake, clock, _config("ccd"), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_STARTED
+    assert len([prompt for prompt in fake.prompts if prompt[0] == "w1:p1"]) == 1
+    bodies = [body for _, body in fake.notifications]
+    assert len(bodies) == 3
+    assert "起動後に承認・質問の画面で止まっています" in bodies[0]
+    assert "レビュー中に承認・質問の画面で止まっています" in bodies[1]
+
+
 def test_blocked_until_the_review_limit_is_reported_as_blocked(tmp_path: Path) -> None:
     clock = ScheduledClock()
     fake = FakeHerdr(clock, {"ccd": [_reviewer("claude", (0.5, WORKING), (50.0, BLOCKED))]})
@@ -747,3 +772,20 @@ def test_write_during_failed_observations_still_counts_for_its_writer(tmp_path: 
 
     assert result.status is RunStatus.PLANNING_STARTED
     assert result.reviewers[0].artifact == artifact
+
+
+def test_agent_unreadable_after_detection_is_not_reported_as_undetected(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    # 1 秒に unknown で検出し、2 秒以降は get_agent が失敗し続ける
+    startup = (StatusStep(after_s=1.0, status=UNKNOWN),)
+    fake = _FlakyHerdr(
+        clock, {"ccd": [AgentScript(kind="claude", startup=startup)]}, fail_from=2.0, fail_until=math.inf
+    )
+
+    result = _run(fake, clock, _config("ccd", detect=30), tmp_path)
+
+    slot = result.reviewers[0]
+    assert (slot.status, slot.kind) == (SlotStatus.LAUNCH_FAILED, "claude")
+    assert "種別 claude" in slot.detail
+    assert "herdr did not answer" in slot.detail
+    assert "検出できませんでした" not in slot.detail

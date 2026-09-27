@@ -274,10 +274,11 @@ def _launch(herdr: HerdrClient, clock: Clock, slots: Sequence[_Slot], *, timeout
     while waiting:
         for slot in list(waiting):
             status = _observe(herdr, slot)
+            # 入力可能の観測でも呼び、blocked の通知済みを戻す（完了待ちへ引き継がない）
+            _notify_blocked(slot, status, notifier, phase="起動後")
             if status in INPUT_READY_STATUSES:
                 waiting.remove(slot)
                 continue
-            _notify_blocked(slot, status, notifier, phase="起動後")
             if clock.monotonic() - slot.launched_at >= timeout_s:
                 _fail_startup(herdr, slot, timeout_s, notifier)
                 waiting.remove(slot)
@@ -289,14 +290,19 @@ def _fail_startup(herdr: HerdrClient, slot: _Slot, timeout_s: int, notifier: _No
     limit = f"検出待ちの上限（{timeout_s} 秒）"
     if slot.last_status is AgentStatus.BLOCKED:
         status, reason = SlotStatus.BLOCKED, f"承認・質問の画面で止まったまま、{limit}を超えました"
-    elif slot.last_status is None:
+    elif slot.kind is None:  # get_agent が一度も成功していない
         error = "" if slot.last_error is None else f"（最後の herdr の応答: {slot.last_error}）"
         status, reason = SlotStatus.LAUNCH_FAILED, f"{limit}までにエージェントを検出できませんでした{error}"
     else:
+        last = (
+            f"最後の状態: {slot.last_status}"
+            if slot.last_status is not None
+            else f"最後の観測では状態を取得できませんでした。最後の herdr の応答: {slot.last_error}"
+        )
         status, reason = (
             SlotStatus.LAUNCH_FAILED,
             f"エージェント（種別 {slot.kind}）を検出しましたが、{limit}までに入力を受け付ける状態（idle・done）に"
-            f"なりませんでした（最後の状態: {slot.last_status}）",
+            f"なりませんでした（{last}）",
         )
     _fail(slot, status, f"{reason}\n{_pane_tail(herdr, slot.pane_id)}", notifier)
 
