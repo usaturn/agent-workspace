@@ -113,15 +113,31 @@ class _ErrorEnvelope(_Result):
     error: _ErrorBody
 
 
-def _check_value(value: str, what: str) -> str:
+def _check_text(value: str, what: str) -> str:
     """herdr へ1引数として渡す値の検査。違反は呼び出し側の誤りなので ValueError。"""
     if not value.strip():
         raise ValueError(f"{what} must not be blank")
     if contains_control_character(value):
         raise ValueError(f"{what} must not contain control characters")
-    if value.startswith("-"):
+    return value
+
+
+def _check_value(value: str, what: str) -> str:
+    """_check_text に加え、herdr がオプションと解釈しうる - 始まりを拒否する。ID・名前など呼び出し側が作る値に使う。"""
+    if _check_text(value, what).startswith("-"):
         raise ValueError(f"{what} must not start with '-'")
     return value
+
+
+def _reject_leading_dash(argv: tuple[str, ...], value: str, what: str) -> None:
+    """個人設定に由来する値（起動コマンド・指示）の - 始まりは、herdr を実行せずに HerdrError にする。
+
+    foundation の検証はこれを拒否しないため、呼び出し側の誤りを表す ValueError にせず、
+    orchestrator がスロットの失敗として扱えるようにする。
+    """
+    if value.startswith("-"):
+        message = f"{what}が - で始まるため、herdr がオプションとして解釈するおそれがあり送りません"
+        raise HerdrError(HerdrErrorCode.CLI_USAGE, message, argv=argv)
 
 
 def _check_cwd(cwd: Path) -> str:
@@ -231,7 +247,9 @@ class CliHerdrClient:
 
     def run_in_pane(self, pane_id: str, command: str) -> None:
         # 成功時の stdout は空（probe）。版で出力が増えても失敗にしないよう、終了コードだけで判定する
-        self._execute(self._argv("pane", "run", _check_value(pane_id, "pane_id"), _check_value(command, "command")))
+        argv = self._argv("pane", "run", _check_value(pane_id, "pane_id"), _check_text(command, "command"))
+        _reject_leading_dash(argv, command, "起動コマンド")
+        self._execute(argv)
 
     def read_pane(self, pane_id: str, *, lines: int) -> str:
         argv = self._argv(
@@ -272,11 +290,12 @@ class CliHerdrClient:
             "agent",
             "prompt",
             _check_value(target, "target"),
-            _check_value(text, "text"),
+            _check_text(text, "text"),
             "--wait",
             "--timeout",
             timeout,
         )
+        _reject_leading_dash(argv, text, "指示")
         agent = self._query(argv, _AgentPrompted, timeout_s=_wait_timeout_s(timeout_ms)).agent
         return _expect_status(argv, agent, SETTLED_STATUSES)
 

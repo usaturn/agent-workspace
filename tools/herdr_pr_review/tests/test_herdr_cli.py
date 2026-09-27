@@ -683,7 +683,6 @@ REJECTED: list[Callable[[CliHerdrClient], object]] = [
     lambda client: client.create_tab(label="pr#445", cwd=Path("/tmp/a\nb")),
     lambda client: client.split_pane("w1:p1\n", direction=SplitDirection.RIGHT, cwd=REPO),
     lambda client: client.run_in_pane("w1:p1", "ccd\necho second"),
-    lambda client: client.run_in_pane("w1:p1", "--help"),
     lambda client: client.run_in_pane("", "ccd"),
     lambda client: client.read_pane("w1:p1", lines=0),
     lambda client: client.get_agent(""),
@@ -692,7 +691,6 @@ REJECTED: list[Callable[[CliHerdrClient], object]] = [
     lambda client: client.rename_agent("w1:p1", "-name"),
     lambda client: client.prompt_agent("probe446-r1-claude", "/pr-review #445\n", timeout_ms=15_000),
     lambda client: client.prompt_agent("probe446-r1-claude", "/pr-review\t#445", timeout_ms=15_000),
-    lambda client: client.prompt_agent("probe446-r1-claude", "-p", timeout_ms=15_000),
     lambda client: client.prompt_agent("probe446-r1-claude", "/pr-review #445", timeout_ms=-1),
     lambda client: client.notify("title\n", body=""),
     lambda client: client.notify("title", body="a\x00b"),
@@ -704,6 +702,26 @@ def test_invalid_arguments_raise_value_error_without_running_herdr(call: Callabl
     runner = ReplayRunner()
     with pytest.raises(ValueError):
         call(CliHerdrClient(workspace_id="w1", runner=runner))
+    assert runner.calls == []
+
+
+# 起動コマンドと指示は個人設定に由来し、foundation の検証は - 始まりを拒否しない。
+# 呼び出し側の誤りを表す ValueError ではなく HerdrError にし、orchestrator がスロットの失敗として扱えるようにする
+LEADING_DASH_CONTENT: list[tuple[Callable[[CliHerdrClient], object], str]] = [
+    (lambda client: client.run_in_pane("w1:p1", "--help"), "起動コマンド"),
+    (lambda client: client.prompt_agent("probe446-r1-claude", "-review #445", timeout_ms=15_000), "指示"),
+]
+
+
+@pytest.mark.parametrize(("call", "what"), LEADING_DASH_CONTENT)
+def test_configured_content_starting_with_dash_is_herdr_error_without_running_herdr(
+    call: Callable[[CliHerdrClient], object], what: str
+) -> None:
+    runner = ReplayRunner()
+    with pytest.raises(HerdrError) as caught:
+        call(CliHerdrClient(workspace_id="w1", runner=runner))
+    assert (caught.value.code, caught.value.exit_code) == (HerdrErrorCode.CLI_USAGE, None)
+    assert caught.value.message.startswith(f"{what}が - で始まるため")
     assert runner.calls == []
 
 
