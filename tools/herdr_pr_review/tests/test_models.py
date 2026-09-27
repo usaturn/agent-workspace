@@ -137,7 +137,7 @@ def test_review_config_requires_planner() -> None:
     [
         (["launch-a", "launch-b", "launch-a"], "1・3 番目"),
         (["launch-a --fast", "  launch-a   --fast  "], "1・2 番目"),
-        (["launch-a", "launch-a　"], "1・2 番目"),
+        (["launch-a", "launch-a\u3000"], "1・2 番目"),
         ([{"command": "launch-a", "instruction": "/{skill} {args}"}, "launch-a"], "1・2 番目"),
         (["launch-a", "launch-b", "launch-a", "launch-b", "launch-a"], "1・3・5 番目、2・4 番目"),
     ],
