@@ -11,7 +11,7 @@ from tools.herdr_pr_review.fake_herdr import (
     ScheduledClock,
     StatusStep,
 )
-from tools.herdr_pr_review.herdr import AgentInfo, AgentStatus, TabInfo
+from tools.herdr_pr_review.herdr import AgentInfo, AgentStatus, HerdrError, HerdrErrorCode, TabInfo
 from tools.herdr_pr_review.models import (
     PullRequestTarget,
     Repository,
@@ -271,3 +271,317 @@ def test_public_pull_request_does_not_conflict_with_parent_names(tmp_path: Path)
     result = _run(fake, clock, _config("x", detect=1), tmp_path, target=PUB_12)
     assert result.status is RunStatus.REVIEW_FAILED
     assert _args(fake, "create_tab") == [("pub#12", str(tmp_path))]
+
+
+def test_launch_failure_notifies_the_pane_tail_and_skips_planning(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    output = "\n".join(f"line {number}" for number in range(30)) + "\n[piccd] ERROR: COMMANDCODE_API_KEY is not set."
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude")], "piccd": [LaunchFailure(output=output)]})
+    # 起動待ちは r2 の上限 120 秒まで続くため、r1 の送信は 120 秒、最初の観測は 135 秒
+    _save_at(clock, 320.0, tmp_path / "reviews" / "#445-feat-x" / "claude.md", "review")
+
+    result = _run(fake, clock, _config("ccd", "piccd", review=600), tmp_path)
+
+    assert result.status is RunStatus.REVIEW_FAILED
+    assert result.planner is None
+    first, second = result.reviewers
+    assert first.status is SlotStatus.COMPLETED
+    assert second.status is SlotStatus.LAUNCH_FAILED
+    assert "120 秒" in second.detail
+    assert "COMMANDCODE_API_KEY is not set" in second.detail
+    assert "line 11" in second.detail
+    assert "line 10" not in second.detail
+    assert fake.prompts == (("w1:p1", "/pr-review #445"),)
+    bodies = [body for _, body in fake.notifications]
+    assert "COMMANDCODE_API_KEY is not set" in bodies[0]
+    assert bodies[0].startswith("r2（piccd、ペイン w1:p2）")
+    assert "review-fix-planning を起動しませんでした（1/2 件）" in bodies[-1]
+    assert len(bodies) == 2
+
+
+def test_blocked_at_startup_is_notified_once_and_waited_out(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    startup = (
+        StatusStep(after_s=1.0, status=UNKNOWN),
+        StatusStep(after_s=2.0, status=BLOCKED),
+        StatusStep(after_s=30.0, status=IDLE),
+    )
+    script = AgentScript(kind="claude", startup=startup, after_prompt=_reviewer("claude").after_prompt)
+    fake = FakeHerdr(clock, {"ccd": [script], "plan": [AgentScript(kind="claude")]})
+    _save_at(clock, 230.0, tmp_path / "reviews" / "#445-feat-x" / "claude.md", "review")  # 送信 30 秒、観測 45 秒から
+
+    result = _run(fake, clock, _config("ccd"), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_STARTED
+    bodies = [body for _, body in fake.notifications]
+    assert len(bodies) == 2
+    assert "起動後に承認・質問の画面で止まっています" in bodies[0]
+
+
+def test_blocked_until_the_detect_limit_is_reported_as_blocked(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    startup = (StatusStep(after_s=1.0, status=UNKNOWN), StatusStep(after_s=2.0, status=BLOCKED))
+    fake = FakeHerdr(clock, {"ccd": [AgentScript(kind="claude", startup=startup, output="Trust this folder?")]})
+
+    result = _run(fake, clock, _config("ccd", detect=60), tmp_path)
+
+    slot = result.reviewers[0]
+    assert slot.status is SlotStatus.BLOCKED
+    assert "60 秒" in slot.detail
+    assert "Trust this folder?" in slot.detail
+    assert fake.prompts == ()
+
+
+def test_detected_agent_that_never_becomes_ready_is_a_launch_failure(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    startup = (StatusStep(after_s=1.0, status=UNKNOWN),)
+    fake = FakeHerdr(clock, {"ccd": [AgentScript(kind="claude", startup=startup)]})
+
+    result = _run(fake, clock, _config("ccd", detect=30), tmp_path)
+
+    slot = result.reviewers[0]
+    assert slot.status is SlotStatus.LAUNCH_FAILED
+    assert slot.kind == "claude"
+    assert "種別 claude" in slot.detail
+    assert "最後の状態: unknown" in slot.detail
+
+
+@pytest.mark.parametrize("kind", ["unknown", "codex"])
+def test_unresolved_kind_is_not_prompted(tmp_path: Path, kind: str) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"odd": [AgentScript(kind=kind)]})
+
+    result = _run(fake, clock, _config("odd"), tmp_path)
+
+    slot = result.reviewers[0]
+    assert (slot.status, slot.kind, slot.agent_name) == (SlotStatus.KIND_UNRESOLVED, kind, None)
+    assert "'odd'" in slot.detail
+    assert f"'{kind}'" in slot.detail
+    assert fake.prompts == ()
+    assert _args(fake, "rename_agent") == []
+    assert "'odd'" in fake.notifications[0][1]
+
+
+def test_override_instruction_is_sent_for_a_kind_missing_from_the_syntax_table(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"odd": [_reviewer("codex")], "plan": [AgentScript(kind="claude")]})
+    _save_at(clock, _sent_at(1) + 200.0, tmp_path / "reviews" / "#445-feat-x" / "codex.md", "review")
+
+    result = _run(fake, clock, _config({"command": "odd", "instruction": "/{skill} {args} --fast"}), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_STARTED
+    assert result.reviewers[0].agent_name == "pr445-r1-codex"
+    assert fake.prompts[0] == ("w1:p1", "/pr-review #445 --fast")
+
+
+def test_kind_that_breaks_the_agent_name_rule_is_unresolved(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"odd": [AgentScript(kind="Codex")]})
+
+    result = _run(fake, clock, _config({"command": "odd", "instruction": "/{skill} {args}"}), tmp_path)
+
+    slot = result.reviewers[0]
+    assert slot.status is SlotStatus.KIND_UNRESOLVED
+    assert "pr445-r1-Codex" in slot.detail
+    assert fake.prompts == ()
+
+
+class _TakenNameHerdr(FakeHerdr):
+    def rename_agent(self, target: str, name: str) -> AgentInfo:
+        raise HerdrError(HerdrErrorCode.AGENT_NAME_TAKEN, f"agent name {name} is already used")
+
+
+def test_rename_failure_is_not_followed_by_a_prompt(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = _TakenNameHerdr(clock, {"ccd": [_reviewer("claude")]})
+
+    result = _run(fake, clock, _config("ccd"), tmp_path)
+
+    slot = result.reviewers[0]
+    assert slot.status is SlotStatus.PROMPT_FAILED
+    assert "pr445-r1-claude" in slot.detail
+    assert "指示を送っていません" in slot.detail
+    assert fake.prompts == ()
+
+
+class _BlockedPromptHerdr(FakeHerdr):
+    def prompt_agent(self, target: str, text: str, *, timeout_ms: int) -> AgentInfo:
+        raise HerdrError(HerdrErrorCode.AGENT_BLOCKED, f"agent {target} is blocked")
+
+
+def test_rejected_prompt_is_a_prompt_failure(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = _BlockedPromptHerdr(clock, {"ccd": [_reviewer("claude")]})
+
+    result = _run(fake, clock, _config("ccd"), tmp_path)
+
+    slot = result.reviewers[0]
+    assert slot.status is SlotStatus.PROMPT_FAILED
+    assert "agent_blocked" in slot.detail
+    assert result.status is RunStatus.REVIEW_FAILED
+
+
+def test_stalled_prompt_is_not_resent_and_completion_is_still_detected(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    script = _reviewer("claude", (10.0, WORKING), (300.0, DONE))  # 送信から 5 秒以内に活動が無い
+    fake = FakeHerdr(clock, {"ccd": [script], "plan": [AgentScript(kind="claude")]})
+    # 送信 4 秒、stalled で 9 秒に戻り、観測は 9 秒から 5 秒ごと
+    _save_at(clock, 204.0, tmp_path / "reviews" / "#445-feat-x" / "claude.md", "review")
+
+    result = _run(fake, clock, _config("ccd"), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_STARTED
+    assert fake.prompts[0] == ("w1:p1", "/pr-review #445")
+    assert len([prompt for prompt in fake.prompts if prompt[0] == "w1:p1"]) == 1
+    bodies = [body for _, body in fake.notifications]
+    assert "turn の開始を確認できませんでした" in bodies[0]
+    assert "再送しません" in bodies[0]
+
+
+def test_stalled_prompt_without_later_activity_is_a_prompt_failure(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [AgentScript(kind="claude", after_prompt=())]})
+
+    result = _run(fake, clock, _config("ccd", review=300), tmp_path)
+
+    slot = result.reviewers[0]
+    assert slot.status is SlotStatus.PROMPT_FAILED
+    assert "agent_prompt_stalled" in slot.detail
+    bodies = [body for _, body in fake.notifications]
+    assert len(bodies) == 3  # stalled、失敗の確定、まとめ（成果物待ちの通知は出さない）
+
+
+def test_blocked_during_review_is_notified_once_and_not_answered(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    script = _reviewer("claude", (0.5, WORKING), (50.0, BLOCKED), (80.0, WORKING), (300.0, DONE))
+    fake = FakeHerdr(clock, {"ccd": [script], "plan": [AgentScript(kind="claude")]})
+    _save_at(clock, 204.0, tmp_path / "reviews" / "#445-feat-x" / "claude.md", "review")
+
+    result = _run(fake, clock, _config("ccd"), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_STARTED
+    assert len([prompt for prompt in fake.prompts if prompt[0] == "w1:p1"]) == 1
+    bodies = [body for _, body in fake.notifications]
+    assert len(bodies) == 2
+    assert "レビュー中に承認・質問の画面で止まっています" in bodies[0]
+
+
+def test_blocked_until_the_review_limit_is_reported_as_blocked(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude", (0.5, WORKING), (50.0, BLOCKED))]})
+
+    result = _run(fake, clock, _config("ccd", review=300), tmp_path)
+
+    slot = result.reviewers[0]
+    assert slot.status is SlotStatus.BLOCKED
+    assert "300 秒" in slot.detail
+    assert len(fake.notifications) == 3  # blocked、失敗の確定、まとめ
+
+
+def test_review_that_never_finishes_times_out(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude", (0.5, WORKING))]})
+
+    result = _run(fake, clock, _config("ccd", review=300), tmp_path)
+
+    slot = result.reviewers[0]
+    assert slot.status is SlotStatus.TIMED_OUT
+    assert "最後の状態: working" in slot.detail
+    assert result.status is RunStatus.REVIEW_FAILED
+
+
+def test_missing_artifact_is_blamed_on_the_reviewer_that_wrote_nothing(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude")], "dev": [_reviewer("devin", (0.5, WORKING), (50.0, DONE))]})
+    # r2 は 69 秒で done になり、何も書かない。r1 は 204 秒に書く（観測は 34 秒から 5 秒ごと）
+    artifact = tmp_path / "reviews" / "#445-feat-x" / "claude.md"
+    _save_at(clock, 204.0, artifact, "review")
+
+    result = _run(fake, clock, _config("ccd", "dev", review=600), tmp_path)
+
+    first, second = result.reviewers
+    assert (first.status, first.artifact) == (SlotStatus.COMPLETED, artifact)
+    assert second.status is SlotStatus.TIMED_OUT
+    assert "成果物の欠落" in second.detail
+    bodies = [body for _, body in fake.notifications]
+    assert any(body.startswith("r2（dev") and "作成・更新を確認できません" in body for body in bodies)
+    assert result.status is RunStatus.REVIEW_FAILED
+
+
+def test_transient_idle_does_not_take_another_reviewers_write(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    flicker = _reviewer("claude", (0.5, WORKING), (100.0, IDLE), (103.0, WORKING), (300.0, DONE))
+    fake = FakeHerdr(
+        clock,
+        {
+            "ccd": [flicker],
+            "dev": [_reviewer("devin", (0.5, WORKING), (100.0, DONE))],
+            "plan": [AgentScript(kind="claude")],
+        },
+    )
+    # 観測は 34 秒から 5 秒ごと。r1 は 104 秒の観測だけ idle。r2 は 99 秒に書いて 119 秒で done
+    devin = tmp_path / "reviews" / "#445-feat-x" / "devin.md"
+    claude = tmp_path / "reviews" / "#445-feat-x" / "claude.md"
+    _save_at(clock, 99.0, devin, "devin review")
+    _save_at(clock, 204.0, claude, "claude review")
+
+    result = _run(fake, clock, _config("ccd", "dev"), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_STARTED
+    assert [slot.artifact for slot in result.reviewers] == [claude, devin]
+
+
+def test_same_model_reviewers_overwriting_one_file_both_complete(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude"), _reviewer("claude")], "plan": [AgentScript(kind="claude")]})
+    artifact = tmp_path / "reviews" / "#445-feat-x" / "Claude-Opus.md"
+    _save_at(clock, _sent_at(1) + 200.0, artifact, "first review")
+    _save_at(clock, _sent_at(2) + 200.0, artifact, "second review")
+
+    result = _run(fake, clock, _config("ccd", "ccd"), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_STARTED
+    assert [(slot.status, slot.artifact) for slot in result.reviewers] == [
+        (SlotStatus.COMPLETED, artifact),
+        (SlotStatus.COMPLETED, artifact),
+    ]
+
+
+def test_one_write_is_never_counted_for_two_same_model_reviewers(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude"), _reviewer("claude")]})
+    artifact = tmp_path / "reviews" / "#445-feat-x" / "Claude-Opus.md"
+    _save_at(clock, _sent_at(1) + 200.0, artifact, "only one review")
+
+    result = _run(fake, clock, _config("ccd", "ccd", review=600), tmp_path)
+
+    assert result.status is RunStatus.REVIEW_FAILED
+    assert [slot.status for slot in result.reviewers] == [SlotStatus.COMPLETED, SlotStatus.TIMED_OUT]
+
+
+class _VanishingHerdr(FakeHerdr):
+    """vanish_after 秒以降、get_agent がエージェントを見つけられなくなる。"""
+
+    def __init__(self, clock: ScheduledClock, launches: dict[str, list[AgentScript]], *, vanish_after: float) -> None:
+        super().__init__(clock, launches)
+        self._now = clock.monotonic
+        self._vanish_after = vanish_after
+
+    def get_agent(self, target: str) -> AgentInfo:
+        if self._now() >= self._vanish_after:
+            raise HerdrError(HerdrErrorCode.AGENT_NOT_FOUND, f"agent target {target} not found")
+        return super().get_agent(target)
+
+
+def test_vanished_agent_is_notified_once_and_times_out(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = _VanishingHerdr(clock, {"ccd": [_reviewer("claude")]}, vanish_after=100.0)
+
+    result = _run(fake, clock, _config("ccd", review=300), tmp_path)
+
+    slot = result.reviewers[0]
+    assert slot.status is SlotStatus.TIMED_OUT
+    assert "agent_not_found" in slot.detail
+    bodies = [body for _, body in fake.notifications]
+    assert len(bodies) == 3  # 取得できない、失敗の確定、まとめ
+    assert "状態を取得できません" in bodies[0]
