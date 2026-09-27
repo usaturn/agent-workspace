@@ -99,7 +99,7 @@ class _Slot:
     last_error: HerdrError | None = None
     stalled: bool = False
     seen_active: bool = False
-    active_before: bool = False
+    writable_before: bool = False
     settled_streak: int = 0
     settled_since: float | None = None
     blocked_notified: bool = False
@@ -360,7 +360,7 @@ def _instruct_reviewers(
         )
         if delivery is _Delivery.STARTED:
             slot.seen_active = True
-            slot.active_before = True
+            slot.writable_before = True
         elif delivery is _Delivery.STALLED:
             slot.stalled = True
             notifier.send(f"{slot.describe()}: {_STALLED_MESSAGE}。完了の監視は続けます")
@@ -444,16 +444,19 @@ def _await_reviews(
     while pending:
         now = clock.monotonic()
         active_now: dict[int, bool] = {}
+        writable_now: dict[int, bool] = {}
         for position, slot in pending:
             observed = _observe(herdr, slot)
             active_now[position] = observed is not None and observed not in INPUT_READY_STATUSES
+            # 状態を取得できなかった観測では書いていないと言い切れないため、帰属の候補には残す
+            writable_now[position] = observed not in INPUT_READY_STATUSES
             _track_settled(slot, observed, now)
             _notify_blocked(slot, observed, notifier, phase="レビュー中")
             _notify_error(slot, notifier)
-        candidates = [position for position, slot in pending if slot.active_before or active_now[position]]
+        candidates = [position for position, slot in pending if slot.writable_before or writable_now[position]]
         ledger.record(watcher.poll(now), candidates=candidates)
         for position, slot in pending:
-            slot.active_before = active_now[position]
+            slot.writable_before = writable_now[position]
             if active_now[position]:
                 slot.seen_active = True
                 slot.evidence_notified = False

@@ -716,3 +716,34 @@ def test_notification_failure_does_not_stop_the_run(tmp_path: Path) -> None:
     result = _run(fake, clock, _config("ccd"), tmp_path)
 
     assert result.status is RunStatus.PLANNING_STARTED
+
+
+class _FlakyHerdr(FakeHerdr):
+    """[fail_from, fail_until) 秒の間だけ get_agent が失敗する（herdr の一時的な不調）。"""
+
+    def __init__(
+        self, clock: ScheduledClock, launches: dict[str, list[AgentScript]], *, fail_from: float, fail_until: float
+    ) -> None:
+        super().__init__(clock, launches)
+        self._now = clock.monotonic
+        self._window = (fail_from, fail_until)
+
+    def get_agent(self, target: str) -> AgentInfo:
+        if self._window[0] <= self._now() < self._window[1]:
+            raise HerdrError(HerdrErrorCode.EXECUTION_FAILED, "herdr did not answer")
+        return super().get_agent(target)
+
+
+def test_write_during_failed_observations_still_counts_for_its_writer(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    # 観測は 19 秒から 5 秒ごと。199・204・209 秒の観測が失敗し、その間の 204 秒に成果物を書く
+    fake = _FlakyHerdr(
+        clock, {"ccd": [_reviewer("claude")], "plan": [AgentScript(kind="claude")]}, fail_from=196.0, fail_until=210.0
+    )
+    artifact = tmp_path / "reviews" / "#445-feat-x" / "claude.md"
+    _save_at(clock, 204.0, artifact, "review")
+
+    result = _run(fake, clock, _config("ccd", review=600), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_STARTED
+    assert result.reviewers[0].artifact == artifact
