@@ -6,7 +6,7 @@ wait_agent と prompt_agent は、待つべき時刻まで FakeClock を進め�
 orchestrator（#450）と integration（#451）は、既存の API を変えずに追加だけを行える。
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
@@ -65,6 +65,40 @@ class FakeClock:
     def advance_to(self, instant: float) -> None:
         """monotonic() をちょうど instant にする。過去の値なら何もしない。"""
         self._elapsed = max(self._elapsed, instant)
+
+
+class ScheduledClock(FakeClock):
+    """予定した時刻に処理を実行する FakeClock（#450 で追加）。
+
+    成果物の書き込みのように、エージェントの外で時間に沿って起きる変化を試験で再現する。
+    monotonic() が予定の時刻以上になった進め方（sleep・advance・advance_to）の直後に、
+    時刻の順（同じ時刻は登録順）に実行する。すでに過ぎた時刻の予定は、次に時計が進んだときに実行する。
+    """
+
+    def __init__(self, start: datetime = DEFAULT_START) -> None:
+        super().__init__(start)
+        self._scheduled: list[tuple[float, int, Callable[[], None]]] = []
+        self._sequence = 0
+
+    def schedule(self, instant: float, action: Callable[[], None]) -> None:
+        if instant < 0:
+            raise ValueError(f"instant must not be negative: {instant}")
+        self._scheduled.append((instant, self._sequence, action))
+        self._sequence += 1
+        self._scheduled.sort(key=lambda item: (item[0], item[1]))
+
+    def advance(self, seconds: float) -> None:
+        super().advance(seconds)
+        self._run_due()
+
+    def advance_to(self, instant: float) -> None:
+        super().advance_to(instant)
+        self._run_due()
+
+    def _run_due(self) -> None:
+        while self._scheduled and self._scheduled[0][0] <= self.monotonic():
+            _, _, action = self._scheduled.pop(0)
+            action()
 
 
 class StatusStep(StrictModel):
