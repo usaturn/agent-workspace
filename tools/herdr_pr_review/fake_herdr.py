@@ -8,7 +8,6 @@ orchestrator（#450）と integration（#451）は、既存の API を変えず�
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 from typing import Self
@@ -29,7 +28,6 @@ from tools.herdr_pr_review.herdr import (
 )
 from tools.herdr_pr_review.models import StrictModel
 
-DEFAULT_START = datetime(2026, 1, 1, tzinfo=UTC)
 PROMPT_ACTIVITY_WINDOW_S = 5.0
 _ACTIVITY_STATUSES = frozenset({AgentStatus.WORKING, AgentStatus.BLOCKED})
 _TIMEOUT_MESSAGE = "timed out waiting for agent status"
@@ -42,10 +40,7 @@ _INVALID_NAME_MESSAGE = (
 class FakeClock:
     """Clock を満たす時計。sleep・advance・advance_to でだけ進む。"""
 
-    def __init__(self, start: datetime = DEFAULT_START) -> None:
-        if start.tzinfo is None:
-            raise ValueError("start must be timezone-aware")
-        self._start = start
+    def __init__(self) -> None:
         self._elapsed = 0.0
 
     def monotonic(self) -> float:
@@ -53,9 +48,6 @@ class FakeClock:
 
     def sleep(self, seconds: float) -> None:
         self.advance(seconds)
-
-    def now(self) -> datetime:
-        return self._start + timedelta(seconds=self._elapsed)
 
     def advance(self, seconds: float) -> None:
         if seconds < 0:
@@ -75,8 +67,8 @@ class ScheduledClock(FakeClock):
     時刻の順（同じ時刻は登録順）に実行する。すでに過ぎた時刻の予定は、次に時計が進んだときに実行する。
     """
 
-    def __init__(self, start: datetime = DEFAULT_START) -> None:
-        super().__init__(start)
+    def __init__(self) -> None:
+        super().__init__()
         self._scheduled: list[tuple[float, int, Callable[[], None]]] = []
         self._sequence = 0
 

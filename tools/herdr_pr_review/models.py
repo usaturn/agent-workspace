@@ -10,7 +10,6 @@ import re
 import time
 import unicodedata
 from collections.abc import Sequence
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol, Self
 
@@ -166,7 +165,7 @@ class SkillSyntax(StrictModel):
 
 
 class Clock(Protocol):
-    """orchestrator が待機と時刻の比較に使う時計。"""
+    """orchestrator が待機と経過時間の計測に使う時計。"""
 
     def monotonic(self) -> float:
         """経過時間の計測に使う単調増加の秒数。"""
@@ -174,10 +173,6 @@ class Clock(Protocol):
 
     def sleep(self, seconds: float) -> None:
         """seconds 秒待つ。"""
-        ...
-
-    def now(self) -> datetime:
-        """現在時刻（UTC の aware datetime）。成果物の更新時刻との比較に使う。"""
         ...
 
 
@@ -189,9 +184,6 @@ class SystemClock:
 
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
-
-    def now(self) -> datetime:
-        return datetime.now(UTC)
 
 
 class SlotRole(enum.StrEnum):

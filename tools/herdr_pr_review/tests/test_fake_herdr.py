@@ -1,5 +1,4 @@
 import json
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -45,15 +44,12 @@ def test_fake_clock_is_a_clock() -> None:
     assert clock.monotonic() == 0.0
     clock.sleep(2.5)
     assert clock.monotonic() == 2.5
-    assert clock.now() == datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=2.5)
     fake_clock.advance_to(1.0)
     assert clock.monotonic() == 2.5
     fake_clock.advance_to(3.25)
     assert clock.monotonic() == 3.25
     with pytest.raises(ValueError):
         clock.sleep(-1)
-    with pytest.raises(ValueError):
-        FakeClock(datetime(2026, 1, 1))
 
 
 def test_scripts_validate_step_order() -> None:

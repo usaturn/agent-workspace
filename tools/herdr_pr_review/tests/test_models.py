@@ -1,5 +1,4 @@
 import json
-from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -212,7 +211,6 @@ def test_system_clock_is_a_clock() -> None:
     first = clock.monotonic()
     clock.sleep(0)
     assert clock.monotonic() >= first
-    assert clock.now().tzinfo is UTC
 
 
 TARGET_445 = PullRequestTarget(repository=Repository.PARENT, number=445)
