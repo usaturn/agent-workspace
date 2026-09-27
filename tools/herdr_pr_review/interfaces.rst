@@ -607,7 +607,8 @@ herdr のエラー
      - 利用者に通知する。音の指定は herdr-cli が決める
 
 すべてのメソッドは、呼び出し側の誤りを ``ValueError`` で、それ以外の失敗を ``HerdrError`` で表し、ほかの例外を送出しない。
-herdr-cli は、空または空白だけの値、制御文字を含む値、 ``-`` で始まる ID・名前・label・title、相対パスの ``cwd`` 、1 未満の ``timeout_ms`` ・ ``lines`` 、NUL を含む ``body`` を ``ValueError`` にする。
+herdr-cli は、 ``body`` 以外の値が空・空白だけ・制御文字を含む場合と、 ``-`` で始まる ID・名前・label・title、相対パスの ``cwd`` 、1 未満の ``timeout_ms`` ・ ``lines`` を ``ValueError`` にする。
+``body`` は空の値と改行などの制御文字を受け付け、argv に渡せない NUL を含む場合だけ ``ValueError`` にする。
 ``FakeHerdr`` が検査するのは ``timeout_ms`` ・ ``lines`` だけである。
 herdr-cli は subprocess・JSON・pydantic の例外を ``execution_failed`` ・ ``invalid_response`` などへ変換する
 
