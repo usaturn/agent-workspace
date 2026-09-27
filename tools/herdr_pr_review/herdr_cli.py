@@ -23,13 +23,16 @@ from typing import Literal, NoReturn
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from tools.herdr_pr_review.herdr import (
+    SETTLED_STATUSES,
     AgentInfo,
     AgentStatus,
     CommandResult,
     CommandRunner,
+    CreatedTab,
     HerdrError,
     HerdrErrorCode,
     PaneInfo,
+    SplitDirection,
     TabInfo,
 )
 from tools.herdr_pr_review.models import contains_control_character
@@ -195,11 +198,96 @@ class CliHerdrClient:
         self._executable = _check_value(executable, "executable")
         self._runner: CommandRunner = SubprocessRunner() if runner is None else runner
 
+    def create_tab(self, *, label: str, cwd: Path) -> CreatedTab:
+        argv = self._argv(
+            "tab",
+            "create",
+            "--workspace",
+            self._workspace_id,
+            "--label",
+            _check_value(label, "label"),
+            "--cwd",
+            _check_cwd(cwd),
+            "--no-focus",
+        )
+        created = self._query(argv, _TabCreated)
+        return CreatedTab(tab=created.tab, root_pane=created.root_pane)
+
+    def list_tabs(self) -> tuple[TabInfo, ...]:
+        return self._query(self._argv("tab", "list", "--workspace", self._workspace_id), _TabList).tabs
+
+    def split_pane(self, pane_id: str, *, direction: SplitDirection, cwd: Path) -> PaneInfo:
+        argv = self._argv(
+            "pane",
+            "split",
+            _check_value(pane_id, "pane_id"),
+            "--direction",
+            direction.value,
+            "--cwd",
+            _check_cwd(cwd),
+            "--no-focus",
+        )
+        return self._query(argv, _PaneCreated).pane
+
+    def run_in_pane(self, pane_id: str, command: str) -> None:
+        # 成功時の stdout は空（probe）。版で出力が増えても失敗にしないよう、終了コードだけで判定する
+        self._execute(self._argv("pane", "run", _check_value(pane_id, "pane_id"), _check_value(command, "command")))
+
+    def read_pane(self, pane_id: str, *, lines: int) -> str:
+        argv = self._argv(
+            "pane",
+            "read",
+            _check_value(pane_id, "pane_id"),
+            "--source",
+            _READ_SOURCE,
+            "--lines",
+            _check_positive(lines, "lines"),
+        )
+        return self._execute(argv).stdout
+
     def list_agents(self) -> tuple[AgentInfo, ...]:
         return self._query(self._argv("agent", "list"), _AgentList).agents
 
     def get_agent(self, target: str) -> AgentInfo:
         return self._query(self._argv("agent", "get", _check_value(target, "target")), _AgentFound).agent
+
+    def wait_agent(self, target: str, *, timeout_ms: int, until: AgentStatus | None = None) -> AgentInfo:
+        condition = () if until is None else ("--until", until.value)
+        timeout = _check_positive(timeout_ms, "timeout_ms")
+        argv = self._argv("agent", "wait", _check_value(target, "target"), *condition, "--timeout", timeout)
+        agent = self._query(argv, _AgentFound, timeout_s=_wait_timeout_s(timeout_ms)).agent
+        return _expect_status(argv, agent, SETTLED_STATUSES if until is None else frozenset({until}))
+
+    def rename_agent(self, target: str, name: str) -> AgentInfo:
+        argv = self._argv("agent", "rename", _check_value(target, "target"), _check_value(name, "name"))
+        agent = self._query(argv, _AgentFound).agent
+        if agent.name != name:
+            raise _invalid(argv, "名前を付けたエージェントの名前が、指定した名前と一致しません")
+        return agent
+
+    def prompt_agent(self, target: str, text: str, *, timeout_ms: int) -> AgentInfo:
+        # 送信の回避手順は持たない（モジュールの docstring を参照）。herdr の実行は1回だけ
+        timeout = _check_positive(timeout_ms, "timeout_ms")
+        argv = self._argv(
+            "agent",
+            "prompt",
+            _check_value(target, "target"),
+            _check_value(text, "text"),
+            "--wait",
+            "--timeout",
+            timeout,
+        )
+        agent = self._query(argv, _AgentPrompted, timeout_s=_wait_timeout_s(timeout_ms)).agent
+        return _expect_status(argv, agent, SETTLED_STATUSES)
+
+    def notify(self, title: str, *, body: str) -> None:
+        # body は起動失敗の端末出力の末尾を含むため改行を許す。argv に渡せない NUL だけを拒否する
+        if "\x00" in body:
+            raise ValueError("body must not contain NUL")
+        argv = self._argv(
+            "notification", "show", _check_value(title, "title"), "--body", body, "--sound", NOTIFICATION_SOUND
+        )
+        self._query(argv, _NotificationShown)
 
     def _argv(self, *args: str) -> tuple[str, ...]:
         return (self._executable, *args)

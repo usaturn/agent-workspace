@@ -1,4 +1,5 @@
 import json
+import math
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
@@ -8,19 +9,24 @@ from typing import Any
 import pytest
 
 from tools.herdr_pr_review.herdr import (
+    SETTLED_STATUSES,
     AgentStatus,
     CommandResult,
     HerdrClient,
     HerdrError,
     HerdrErrorCode,
+    SplitDirection,
 )
 from tools.herdr_pr_review.herdr_cli import (
     DEFAULT_COMMAND_TIMEOUT_S,
+    NOTIFICATION_SOUND,
+    WAIT_GRACE_S,
     CliHerdrClient,
     SubprocessRunner,
 )
 
 HERDR_FIXTURES = Path(__file__).parent / "fixtures" / "herdr"
+REPO = Path("/workspaces/maatlog")
 ECHO_ARGS = "import json, sys; sys.stdout.buffer.write(json.dumps(sys.argv[1:], ensure_ascii=False).encode('utf-8'))"
 KINDS = ("claude", "devin", "pi", "cursor")
 PANE_OF_KIND = {"claude": "w1:p1", "devin": "w1:p2", "pi": "w1:p3", "cursor": "w1:p4"}
@@ -225,6 +231,56 @@ FIXTURE_ERRORS: list[ErrorCase] = [
     ),
     ("agent_get_shell_pane.json", lambda client: client.get_agent("w1:p1"), HerdrErrorCode.AGENT_NOT_FOUND),
     ("agent_get_after_launch_failure.json", lambda client: client.get_agent("w1:p3"), HerdrErrorCode.AGENT_NOT_FOUND),
+    (
+        "agent_wait_after_launch_claude.json",
+        lambda client: client.wait_agent("w1:p1", timeout_ms=180_000),
+        HerdrErrorCode.AGENT_NOT_FOUND,
+    ),
+    (
+        "agent_wait_after_launch_devin.json",
+        lambda client: client.wait_agent("w1:p2", timeout_ms=180_000),
+        HerdrErrorCode.AGENT_NOT_FOUND,
+    ),
+    (
+        "agent_wait_after_launch_pi.json",
+        lambda client: client.wait_agent("w1:p3", timeout_ms=180_000),
+        HerdrErrorCode.AGENT_NOT_FOUND,
+    ),
+    (
+        "agent_wait_after_launch_cursor.json",
+        lambda client: client.wait_agent("w1:p4", timeout_ms=180_000),
+        HerdrErrorCode.AGENT_NOT_FOUND,
+    ),
+    (
+        "agent_wait_after_launch_failure.json",
+        lambda client: client.wait_agent("w1:p3", timeout_ms=5000),
+        HerdrErrorCode.AGENT_NOT_FOUND,
+    ),
+    (
+        "error_agent_wait_timeout.json",
+        lambda client: client.wait_agent("probe446-r1-claude", timeout_ms=2000, until=AgentStatus.BLOCKED),
+        HerdrErrorCode.TIMEOUT,
+    ),
+    (
+        "error_agent_rename_invalid_name.json",
+        lambda client: client.rename_agent("probe446-r4-cursor", "Probe446-Upper"),
+        HerdrErrorCode.INVALID_AGENT_NAME,
+    ),
+    (
+        "error_agent_rename_duplicate.json",
+        lambda client: client.rename_agent("probe446-r4-cursor", "probe446-r1-claude"),
+        HerdrErrorCode.AGENT_NAME_TAKEN,
+    ),
+    (
+        "error_agent_prompt_timeout.json",
+        lambda client: client.prompt_agent("probe446-r1-claude", "Reply with exactly: probe446-ok", timeout_ms=1000),
+        HerdrErrorCode.TIMEOUT,
+    ),
+    (
+        "error_agent_prompt_stalled.json",
+        lambda client: client.prompt_agent("probe446-r1-claude", "/help", timeout_ms=30_000),
+        HerdrErrorCode.AGENT_PROMPT_STALLED,
+    ),
 ]
 
 
@@ -388,3 +444,306 @@ def test_unexpected_agent_fields_are_invalid_response_without_values(
     assert caught.value.code == HerdrErrorCode.INVALID_RESPONSE
     assert caught.value.message.startswith("応答が想定した型に合いません: ")
     assert SENTINEL not in str(caught.value)
+
+
+# --- 各メソッドの fixture 再生 ---------------------------------------------------
+
+
+def test_create_tab_replays_fixture() -> None:
+    client, runner = _replay("tab_create.json")
+    created = client.create_tab(label="probe446", cwd=REPO)
+    assert (created.tab.tab_id, created.tab.label, created.tab.workspace_id) == ("w1:t1", "probe446", "w1")
+    assert (created.root_pane.pane_id, created.root_pane.tab_id) == ("w1:p1", "w1:t1")
+    assert runner.calls[0][1] == DEFAULT_COMMAND_TIMEOUT_S
+
+
+def test_list_tabs_replays_fixture() -> None:
+    client, _ = _replay("tab_list.json")
+    tabs = client.list_tabs()
+    assert [(tab.tab_id, tab.label) for tab in tabs] == [("w1:t1", "probe446")]
+    assert tabs[0].model_extra is not None and tabs[0].model_extra["pane_count"] == 4
+
+
+@pytest.mark.parametrize(
+    ("name", "pane_id", "direction", "created"),
+    [
+        ("pane_split_right.json", "w1:p1", SplitDirection.RIGHT, "w1:p2"),
+        ("pane_split_down_left.json", "w1:p1", SplitDirection.DOWN, "w1:p3"),
+        ("pane_split_down_right.json", "w1:p2", SplitDirection.DOWN, "w1:p4"),
+    ],
+)
+def test_split_pane_replays_fixture(name: str, pane_id: str, direction: SplitDirection, created: str) -> None:
+    client, _ = _replay(name)
+    pane = client.split_pane(pane_id, direction=direction, cwd=REPO)
+    assert (pane.pane_id, pane.tab_id, pane.workspace_id) == (created, "w1:t1", "w1")
+
+
+def test_run_in_pane_replays_fixture_and_reports_failure() -> None:
+    client, runner = _replay("pane_run.json")
+    client.run_in_pane("w1:p1", "ccd")
+    assert runner.argvs == [("herdr", "pane", "run", "w1:p1", "ccd")]
+    failed = CommandResult(
+        argv=("herdr", "pane", "run", "w1:p999999", "ccd"),
+        exit_code=1,
+        stdout="",
+        stderr=_fixture("error_pane_not_found.json").stderr,
+    )
+    client, _ = _answering(failed)
+    with pytest.raises(HerdrError) as caught:
+        client.run_in_pane("w1:p999999", "ccd")
+    assert caught.value.code == HerdrErrorCode.PANE_NOT_FOUND
+
+
+def test_read_pane_returns_terminal_text() -> None:
+    client, _ = _replay("pane_read_piccd_missing_key.json")
+    text = client.read_pane("w1:p3", lines=40)
+    assert text == _fixture("pane_read_piccd_missing_key.json").stdout
+    assert "[piccd] ERROR: COMMANDCODE_API_KEY is not set." in text
+
+
+def test_read_pane_of_missing_pane_is_pane_not_found() -> None:
+    client, runner = _answering(_fixture("error_pane_not_found.json"))
+    with pytest.raises(HerdrError) as caught:
+        client.read_pane("w1:p999999", lines=40)
+    assert (caught.value.code, caught.value.message) == (HerdrErrorCode.PANE_NOT_FOUND, "pane w1:p999999 not found")
+    assert runner.argvs == [("herdr", "pane", "read", "w1:p999999", "--source", "recent-unwrapped", "--lines", "40")]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_wait_agent_after_detect_replays_unnamed_idle_agent(kind: str) -> None:
+    client, runner = _replay(f"agent_wait_after_detect_{kind}.json")
+    info = client.wait_agent(PANE_OF_KIND[kind], timeout_ms=180_000)
+    assert (info.agent, info.agent_status, info.name) == (kind, AgentStatus.IDLE, None)
+    assert runner.calls[0][1] == 180 + WAIT_GRACE_S
+
+
+def test_wait_agent_replays_named_idle_agent() -> None:
+    client, _ = _replay("agent_wait_idle.json")
+    info = client.wait_agent("probe446-r1-claude", timeout_ms=10_000)
+    assert (info.agent_status, info.name) == (AgentStatus.IDLE, "probe446-r1-claude")
+
+
+def test_rename_agent_replays_fixture() -> None:
+    client, _ = _replay("agent_rename.json")
+    info = client.rename_agent("w1:p1", "probe446-r1-claude")
+    assert (info.agent, info.name, info.pane_id) == ("claude", "probe446-r1-claude", "w1:p1")
+
+
+@pytest.mark.parametrize("skill", ["pr_review", "review_fix_planning"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_prompt_agent_replays_each_kind_with_a_single_call(kind: str, skill: str) -> None:
+    name = f"agent_prompt_{kind}_{skill}.json"
+    fixture = _fixture(name)
+    _, _, _, target, text, _, _, timeout = fixture.argv
+    client, runner = _replay(name)
+    info = client.prompt_agent(target, text, timeout_ms=int(timeout))
+    assert (info.agent, info.agent_status, info.name) == (kind, AgentStatus.DONE, NAME_OF_KIND[kind])
+    # 送信の回避手順を適用しないので、herdr の実行は agent prompt の1回だけ
+    assert runner.calls == [(fixture.argv, int(timeout) / 1000 + WAIT_GRACE_S)]
+
+
+def test_notify_replays_fixture_with_sound_none() -> None:
+    client, runner = _replay("notification_show.json")
+    client.notify("probe446", body="herdr probe notification test (#447)")
+    assert runner.argvs[0][-2:] == ("--sound", NOTIFICATION_SOUND)
+
+
+# --- 状態と応答の型の検査 ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("status", sorted(SETTLED_STATUSES))
+def test_wait_agent_accepts_settled_statuses(status: AgentStatus) -> None:
+    changed = _with_result("agent_wait_idle.json", lambda result: result["agent"].update(agent_status=status.value))
+    client, _ = _answering(changed)
+    assert client.wait_agent("probe446-r1-claude", timeout_ms=10_000).agent_status is status
+
+
+StatusCase = tuple[str, Callable[[CliHerdrClient], object], str]
+UNEXPECTED_STATUS: list[StatusCase] = [
+    ("agent_wait_idle.json", lambda client: client.wait_agent("probe446-r1-claude", timeout_ms=10_000), "working"),
+    ("agent_wait_idle.json", lambda client: client.wait_agent("probe446-r1-claude", timeout_ms=10_000), "unknown"),
+    (
+        "agent_wait_idle.json",
+        lambda client: client.wait_agent("probe446-r1-claude", timeout_ms=2000, until=AgentStatus.BLOCKED),
+        "idle",
+    ),
+    (
+        "agent_prompt_claude_pr_review.json",
+        lambda client: client.prompt_agent("probe446-r1-claude", "/pr-review #999999", timeout_ms=600_000),
+        "working",
+    ),
+    (
+        "agent_prompt_claude_pr_review.json",
+        lambda client: client.prompt_agent("probe446-r1-claude", "/pr-review #999999", timeout_ms=600_000),
+        "unknown",
+    ),
+]
+
+
+@pytest.mark.parametrize(("name", "call", "status"), UNEXPECTED_STATUS)
+def test_unexpected_status_is_not_success(name: str, call: Callable[[CliHerdrClient], object], status: str) -> None:
+    client, _ = _answering(_with_result(name, lambda result: result["agent"].update(agent_status=status)))
+    with pytest.raises(HerdrError) as caught:
+        call(client)
+    assert caught.value.code == HerdrErrorCode.INVALID_RESPONSE
+    assert caught.value.message.startswith(f"エージェントの状態 {status} は想定した状態")
+
+
+def test_rename_agent_rejects_response_with_another_name() -> None:
+    client, _ = _answering(_fixture("agent_rename.json"))
+    with pytest.raises(HerdrError) as caught:
+        client.rename_agent("w1:p1", "probe446-other")
+    assert caught.value.code == HerdrErrorCode.INVALID_RESPONSE
+
+
+WrongResultCase = tuple[str, Callable[[CliHerdrClient], object]]
+WRONG_RESULT: list[WrongResultCase] = [
+    ("agent_get_claude.json", lambda client: client.create_tab(label="probe446", cwd=REPO)),
+    ("tab_create.json", lambda client: client.list_tabs()),
+    ("tab_list.json", lambda client: client.split_pane("w1:p1", direction=SplitDirection.RIGHT, cwd=REPO)),
+    ("agent_get_claude.json", lambda client: client.list_agents()),
+    ("tab_create.json", lambda client: client.get_agent("probe446-r1-claude")),
+    ("agent_prompt_claude_pr_review.json", lambda client: client.wait_agent("probe446-r1-claude", timeout_ms=10_000)),
+    ("agent_prompt_claude_pr_review.json", lambda client: client.rename_agent("w1:p1", "probe446-r1-claude")),
+    (
+        "agent_get_claude.json",
+        lambda client: client.prompt_agent("probe446-r1-claude", "/pr-review #1", timeout_ms=600_000),
+    ),
+    ("tab_list.json", lambda client: client.notify("probe446", body="x")),
+]
+
+
+@pytest.mark.parametrize(("name", "call"), WRONG_RESULT)
+def test_result_of_another_command_is_invalid_response(name: str, call: Callable[[CliHerdrClient], object]) -> None:
+    client, _ = _answering(_fixture(name))
+    with pytest.raises(HerdrError) as caught:
+        call(client)
+    assert caught.value.code == HerdrErrorCode.INVALID_RESPONSE
+
+
+# --- 引数と上限時間 -------------------------------------------------------------
+
+
+def test_values_with_spaces_hash_and_japanese_stay_single_arguments() -> None:
+    client, runner = _answering(
+        _fixture("tab_create.json"),
+        _fixture("pane_split_right.json"),
+        _fixture("pane_run.json"),
+        _fixture("agent_prompt_claude_pr_review.json"),
+        _fixture("notification_show.json"),
+    )
+    cwd = Path("/tmp/作業 dir #1")
+    client.create_tab(label="pr#445 レビュー", cwd=cwd)
+    client.split_pane("w1:p1", direction=SplitDirection.DOWN, cwd=cwd)
+    client.run_in_pane("w1:p1", "ccd --name 'レビュー 1' $HOME # 起動")
+    client.prompt_agent("probe446-r1-claude", "/pr-review #445  日本語 の補足", timeout_ms=15_000)
+    client.notify("pr#445 の起動失敗", body="r3 piccd:\n[piccd] ERROR: 鍵が未設定 #1")
+    assert runner.argvs == [
+        (
+            "herdr",
+            "tab",
+            "create",
+            "--workspace",
+            "w1",
+            "--label",
+            "pr#445 レビュー",
+            "--cwd",
+            "/tmp/作業 dir #1",
+            "--no-focus",
+        ),
+        ("herdr", "pane", "split", "w1:p1", "--direction", "down", "--cwd", "/tmp/作業 dir #1", "--no-focus"),
+        ("herdr", "pane", "run", "w1:p1", "ccd --name 'レビュー 1' $HOME # 起動"),
+        (
+            "herdr",
+            "agent",
+            "prompt",
+            "probe446-r1-claude",
+            "/pr-review #445  日本語 の補足",
+            "--wait",
+            "--timeout",
+            "15000",
+        ),
+        (
+            "herdr",
+            "notification",
+            "show",
+            "pr#445 の起動失敗",
+            "--body",
+            "r3 piccd:\n[piccd] ERROR: 鍵が未設定 #1",
+            "--sound",
+            "none",
+        ),
+    ]
+
+
+REJECTED: list[Callable[[CliHerdrClient], object]] = [
+    lambda client: client.create_tab(label="-pr445", cwd=REPO),
+    lambda client: client.create_tab(label="  ", cwd=REPO),
+    lambda client: client.create_tab(label="pr#445", cwd=Path("relative/dir")),
+    lambda client: client.create_tab(label="pr#445", cwd=Path("/tmp/a\nb")),
+    lambda client: client.split_pane("w1:p1\n", direction=SplitDirection.RIGHT, cwd=REPO),
+    lambda client: client.run_in_pane("w1:p1", "ccd\necho second"),
+    lambda client: client.run_in_pane("w1:p1", "--help"),
+    lambda client: client.run_in_pane("", "ccd"),
+    lambda client: client.read_pane("w1:p1", lines=0),
+    lambda client: client.get_agent(""),
+    lambda client: client.get_agent("-h"),
+    lambda client: client.wait_agent("probe446-r1-claude", timeout_ms=0),
+    lambda client: client.rename_agent("w1:p1", "-name"),
+    lambda client: client.prompt_agent("probe446-r1-claude", "/pr-review #445\n", timeout_ms=15_000),
+    lambda client: client.prompt_agent("probe446-r1-claude", "/pr-review\t#445", timeout_ms=15_000),
+    lambda client: client.prompt_agent("probe446-r1-claude", "-p", timeout_ms=15_000),
+    lambda client: client.prompt_agent("probe446-r1-claude", "/pr-review #445", timeout_ms=-1),
+    lambda client: client.notify("title\n", body=""),
+    lambda client: client.notify("title", body="a\x00b"),
+]
+
+
+@pytest.mark.parametrize("call", REJECTED)
+def test_invalid_arguments_raise_value_error_without_running_herdr(call: Callable[[CliHerdrClient], object]) -> None:
+    runner = ReplayRunner()
+    with pytest.raises(ValueError):
+        call(CliHerdrClient(workspace_id="w1", runner=runner))
+    assert runner.calls == []
+
+
+def test_every_call_has_a_finite_timeout() -> None:
+    names = [
+        "tab_create.json",
+        "tab_list.json",
+        "pane_split_right.json",
+        "pane_run.json",
+        "pane_read_piccd_missing_key.json",
+        "agent_list.json",
+        "agent_get_claude.json",
+        "agent_wait_idle.json",
+        "agent_rename.json",
+        "agent_prompt_claude_pr_review.json",
+        "notification_show.json",
+    ]
+    client, runner = _answering(*(_fixture(name) for name in names))
+    client.create_tab(label="pr#445", cwd=REPO)
+    client.list_tabs()
+    client.split_pane("w1:p1", direction=SplitDirection.RIGHT, cwd=REPO)
+    client.run_in_pane("w1:p1", "ccd")
+    client.read_pane("w1:p3", lines=40)
+    client.list_agents()
+    client.get_agent("probe446-r1-claude")
+    client.wait_agent("probe446-r1-claude", timeout_ms=120_000)
+    client.rename_agent("w1:p1", "probe446-r1-claude")
+    client.prompt_agent("probe446-r1-claude", "/pr-review #445", timeout_ms=600_000)
+    client.notify("pr#445", body="done")
+    timeouts = [timeout for _, timeout in runner.calls]
+    assert all(timeout is not None and math.isfinite(timeout) and timeout > 0 for timeout in timeouts)
+    default = DEFAULT_COMMAND_TIMEOUT_S
+    assert timeouts == [default] * 7 + [120 + WAIT_GRACE_S, default, 600 + WAIT_GRACE_S, default]
+
+
+def test_prompt_process_timeout_is_timeout_without_exit_code() -> None:
+    error = subprocess.TimeoutExpired(["herdr", "agent", "prompt"], 25.0)
+    client = CliHerdrClient(workspace_id="w1", runner=RaisingRunner(error))
+    with pytest.raises(HerdrError) as caught:
+        client.prompt_agent("pr445-r1-claude", "/pr-review #445", timeout_ms=15_000)
+    assert (caught.value.code, caught.value.exit_code) == (HerdrErrorCode.TIMEOUT, None)
+    assert caught.value.message == "herdr が 25 秒以内に終了しませんでした"
+    assert "/pr-review" not in str(caught.value)
