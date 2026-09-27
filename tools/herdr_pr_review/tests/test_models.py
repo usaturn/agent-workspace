@@ -98,9 +98,10 @@ def test_review_config_defaults() -> None:
     assert (config.detect_timeout_seconds, config.review_timeout_seconds) == (120, 3600)
 
 
-def test_review_config_accepts_duplicates_up_to_the_limit() -> None:
+def test_review_config_accepts_up_to_the_limit() -> None:
+    reviewers = [f"launch-{number}" for number in range(1, MAX_REVIEWERS + 1)]
     config = ReviewConfig.model_validate(
-        _config(reviewers=["launch-a"] * MAX_REVIEWERS, detect_timeout_seconds=1, review_timeout_seconds=86400)
+        _config(reviewers=reviewers, detect_timeout_seconds=1, review_timeout_seconds=86400)
     )
     assert len(config.reviewers) == MAX_REVIEWERS == 8
     assert (config.detect_timeout_seconds, config.review_timeout_seconds) == (1, 86400)
@@ -110,7 +111,7 @@ def test_review_config_accepts_duplicates_up_to_the_limit() -> None:
     "overrides",
     [
         {"reviewers": []},
-        {"reviewers": ["launch-a"] * (MAX_REVIEWERS + 1)},
+        {"reviewers": [f"launch-{number}" for number in range(MAX_REVIEWERS + 1)]},
         {"reviewers": "launch-a"},
         {"planner": None},
         {"reviewer": ["typo"]},
