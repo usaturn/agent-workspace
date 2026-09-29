@@ -209,11 +209,14 @@ def test_number_argument_searches_public_reviews_too() -> None:
 
 
 def test_spec_location_stays_in_parent_docs_draft() -> None:
-    """Issue #377 review: docs_draft/ is only gitignored in the parent repo;
-    pinning Specs to $MAIN_ROOT would drop them unignored into public/."""
+    """Issue #377 review: Specs belong to the parent's docs_draft/; pinning them to
+    $MAIN_ROOT would put parent development artifacts into the public/ checkout."""
     for path in (AGENTS_SKILL, CLAUDE_SKILL):
         content = read(path)
         assert "$MAIN_ROOT/docs_draft" not in content, path
+        # Issue #333 review: public/.gitignore ignores docs_draft/ too, so the skill must not claim otherwise.
+        assert "only gitignored" not in content, path
+        assert "親でだけ gitignore 対象" not in content, path
         # Issue #333 review: `git rev-parse --show-toplevel` is the linked worktree itself when a session
         # starts there, so the Spec location is anchored at the main worktree through agent_tmp.py.
         assert "$TOPLEVEL/docs_draft/superpowers/" not in content, path
