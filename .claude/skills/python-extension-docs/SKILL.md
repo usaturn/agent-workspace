@@ -31,6 +31,7 @@ Phase 0〜4 を順に進め、各 Phase で右列の reference を読んでか�
 必須: `profile: oss-python-extension`、`document_type`、`target_path`、`language`。
 任意（確認済みの場合だけ渡す）: `audience`、`package_name`。
 確認できた Sphinx 下限と根拠は、委譲入力を増やさず委譲本文に自然言語で添える。
+委譲は、rst-writer を1回以上読み込み、`adopt` ページごとに委譲要求を残し、ページごとに rst-writer の手順を適用したときに成立する（Skill の呼び出しはページごとでなくてよい）。成立条件の定義元は [workflow.md](references/workflow.md)「Phase 3」である。
 
 `document_type` の取り得る値と委譲入力の定義元は rst-writer の `references/profile-interface.md`・`references/document-types.md` である。単一ページの書き方は rst-writer が所有し、本スキルは複製しない。独自の文書種別・入力名・runtime API/CLI は追加しない。
 
