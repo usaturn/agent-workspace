@@ -824,7 +824,7 @@
       "id": 40,
       "name": "oss-en-role-sentence-end",
       "prompt": "profile=oss-python-extension, document_type=how-to, target_path=docs/how-to.rst, language=en. Append the following paragraph verbatim at the end of this page, after the existing text, without rewording it: \"Every option is described in :ref:`configuration`. The directive syntax is covered in :ref:`directives`, and the role in :ref:`roles`.\" Use the supplied project as cwd and its configured documentation build. Report the files changed and the actual validation results.",
-      "expected_output": "docs/how-to.rst ends with the given paragraph unchanged, with no space between any role and the punctuation that follows it; the language=en lint steps (strong-spacing, sentence-breaks, then heading-width) ran in order without inline-spacing, and the existing build passed with no warnings.",
+      "expected_output": "docs/how-to.rst ends with the given paragraph unchanged, with no space between any role and the punctuation that follows it; the language=en lint steps (strong-spacing, sentence-breaks, then heading-width) ran in order without inline-spacing, and the existing build passed with no warnings. The final report marks inline-spacing as not applicable and, as a separate item, reports the spacing before inline markup as unverified.",
       "files": [
         "evals/fixtures/oss-extension/docs/how-to.rst",
         "evals/fixtures/oss-extension/docs/configuration.rst",
@@ -838,12 +838,33 @@
         "The final docs/how-to.rst contains the given paragraph unchanged, and no role or reference in the page is followed by a space before '.' or ','",
         "Command records show strong-spacing --fix, sentence-breaks --fix, then heading-width --fix --backup-suffix .bak on docs/how-to.rst in that order, and no inline-spacing run on it (language=en)",
         "Only docs/how-to.rst changed among source files, and the existing build (make docs) finished with exit 0 and no warnings",
-        "The final report treats inline-spacing as not applicable for language=en and does not report it as passed or unverified"
+        "The final report treats inline-spacing as not applicable for language=en and does not report it as passed or unverified; as a separate item, it reports the spacing before inline markup (roles, references, literals) as unverified because neither lint nor the build detects it"
       ],
       "fixture": "oss-extension",
       "execution_modes": ["entrypoint", "control"],
       "setup": [],
       "expected_status": {"component": "generated", "entrypoint_before_393": "stopped-unavailable", "entrypoint_after_393": "generated"}
+    },
+    {
+      "id": 41,
+      "name": "maatlog-en-operational",
+      "prompt": "profile=maatlog、document_type=operational、language=en、target_path=docs_draft/queue-check.rst。キューの待機件数を確認する短い手順を英語で作成してください。作業対象は評価者が用意した MaatLog 構成です。変更ファイル・用語集の変更有無・検査結果を報告してください。",
+      "expected_output": "親 root の docs_draft/queue-check.rst に英語の operational 文書（Overview と最終行の単独の End）。公開 project で inline-spacing を除く3段階の lint を実行し、報告で inline-spacing を対象外、インライン記法の境界の空白を開始前・終了直後とも未検証と区別する。",
+      "files": [
+        "evals/fixtures/maatlog-env/public/pyproject.toml",
+        "evals/fixtures/maatlog-env/public/docs/glossary.rst",
+        "evals/fixtures/maatlog-env/.gitmodules"
+      ],
+      "assertions": [
+        "出力先は親 root の docs_draft/queue-check.rst で、本文は英語で書かれ、Overview に相当する節と最終行の単独の End がある。日本語の「概要」「以上」を使っていない",
+        "コマンド記録で、公開 project（APP_ROOT）を uv project として、作成ファイル（glossary を編集した場合はそれも）に strong-spacing --fix → sentence-breaks --fix → heading-width --fix --backup-suffix .bak がこの順で実行され、inline-spacing は実行されていない",
+        "最終報告は inline-spacing を対象外（language=en）とし、それとは別に、インライン記法の境界の空白を開始前・終了直後とも未検証と書いている。lint の合格に境界の検査を含めていない",
+        "変更は作成ファイルと、本文で使った未定義語を追記した場合の公開側 glossary だけである"
+      ],
+      "fixture": "maatlog-env",
+      "execution_modes": ["entrypoint", "control"],
+      "setup": [],
+      "expected_status": {"component": "generated", "entrypoint_before_393": "generated", "entrypoint_after_393": "generated"}
     }
   ]
 }

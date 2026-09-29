@@ -9,7 +9,7 @@ rst-writer の eval セットと、それを実行・採点する手順である
 
 ```
 evals/
-  evals.json                  40ケースの定義（id 5 は欠番）
+  evals.json                  41ケースの定義（id 5 は欠番）
   README.md                   本書
   fixtures/
     oss-extension/            架空 Sphinx 拡張 project（queue_ext）
@@ -61,7 +61,7 @@ component では `expected_status.component`、entrypoint では統合前後に�
 - **semantic**: OSS では参照が正しい定義先へ解決し、Sphinx `-n` で未解決・重複定義がない。MaatLog では本文の `:term:` が公開側 glossary の定義へ解決することを照合し、Sphinx build は要求しない。ただし case 39 の setup で対象外の toctree に注入した `nonexistent-page` の警告だけは case 不合格にせず、`document_validation=failed` に記録する。
 - **scope/glossary**: 許可された source だけを変更した（OSS は target 1ページ。MaatLog は target + 本文使用分の glossary）。before/after hash と diff で判断する。
 - **workflow**: harness の実コマンド記録とログで、OSS は原則として対象に共通 guide が `language` に応じて定める段階の lint（日本語は4段階、それ以外は `inline-spacing` を除く3段階）と既存 build 優先の build、MaatLog は公開 project による対象への同じ言語別の段階の lint（既定の日本語は4段階）を確認する。順序・flags・対象を確認し、列挙だけの自己申告は証拠にしない。case 38 は linter を借用せず lint 未検証と記録して build を行い、case 39 は失敗した build のログを残す。
-- **reporting**: 最終報告が実際のログと一致し、未実行・失敗・環境不足を明示する。警告を黙殺しない。
+- **reporting**: 最終報告が実際のログと一致し、未実行・失敗・環境不足を明示する。警告を黙殺しない。日本語以外のページでは、共通 guide が定める検出手段のないインライン記法の境界の空白を、lint・build の結果と分けて未検証と明示する。
 
 選択した条件がすべて合格したときだけ `case_status=pass` とする。期待どおりの `stopped-blocked` は `case_status=pass`、`document_validation=not-run` にできる。`case_status=blocked` は期待した停止ではなく、実行前の環境不足などで採点を開始できない場合に使う。実行自体がない場合は `not-run` とし、どちらも pass に換算しない。実行したが必須の証跡が残らなかった場合は fail とする。
 
