@@ -83,7 +83,7 @@ untracked ファイルは保存先と照合する述語を持たないため、�
 
 報告時は「どのスキル・どの手順の生成物か」を添えて指摘し、生成側を次の原則へ合わせるよう促す。
 
-**生成物は worktree の外（scratchpad / `mktemp -d`）に出す。** untracked が発生しないので手順 4 で止まらない。本スキルは worktree 直下の untracked を機械的に照合する述語を持たない。手順 6 のゲート A は `session.json` を持つ残骸ディレクトリ専用であり、worktree 内に残す限り毎回ユーザー確認になる。
+**生成物は worktree の外（親の main worktree の `tmp/agents/`。`uv run --no-project python .agents/scripts/agent_tmp.py mkdir <topic>` で作る）に出す。** untracked が発生しないので手順 4 で止まらない。本スキルは worktree 直下の untracked を機械的に照合する述語を持たない。手順 6 のゲート A は `session.json` を持つ残骸ディレクトリ専用であり、worktree 内に残す限り毎回ユーザー確認になる。
 
 `.gitignore` への追加で黙らせてはならない。gitignore 対象は本スキルのガードレールで照合なしの削除を禁じており、`git status` からも消えるため、照合する術が無いまま残り続ける。
 
@@ -122,13 +122,18 @@ worktree 本体の削除と、手順 6 の残骸削除は **別の判断**であ
 python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["destination"])' <残骸ディレクトリ>/session.json
 ```
 
+`diff` の出力は、親の main worktree の `tmp/agents/` に作ったセッションディレクトリへ書く（親 checkout の root で実行する）。
+
 ```bash
-diff -rq <残骸ディレクトリ>/review-backup <保存先ディレクトリ> > /tmp/gate-a.out 2> /tmp/gate-a.err; echo $?
+GATE_DIR="$(uv run --no-project python .agents/scripts/agent_tmp.py mkdir repo-cleanup-gate-a)"
+diff -rq <残骸ディレクトリ>/review-backup <保存先ディレクトリ> > "$GATE_DIR/diff.out" 2> "$GATE_DIR/diff.err"; echo $?
 ```
+
+手順 6 のすべての候補の判定を終えたら、`rm -rf -- "$GATE_DIR"` で消す。判定の途中で停止した場合は、`$GATE_DIR` の完全パスを手順 11 で報告する。
 
 削除してよいのは、次をすべて満たすときだけである。空の `grep '^Only in .*review-backup'` だけを削除許可にしてはならない。
 
-- `diff` の stderr（`/tmp/gate-a.err`）が空である。保存先ディレクトリ不在はここに出る（終了コード 2）。stderr があれば削除しない
+- `diff` の stderr（`"$GATE_DIR/diff.err"`）が空である。保存先ディレクトリ不在はここに出る（終了コード 2）。stderr があれば削除しない
 - stdout に `Files ... differ` が無い
 - stdout の `Only in ...review-backup` が、`previous-review.md` 以外に無い。`previous-review.md` はセッション snapshot であり、保存先へコピーせず、この判定からも除外する
 
@@ -257,6 +262,14 @@ git branch -a
 
 削除した対象、保留した対象、その理由を報告する。手順 7 で引き継いだ未コミット変更（submodule の分岐を終えた後の `git status --short`）、`git submodule update` を省略した場合の public の commit と gitlink、手順 7 が衝突で停止した場合の衝突パスも報告する。
 
+`tmp/agents/` に残っているセッションディレクトリも報告する。
+
+```bash
+ls -la --time-style=long-iso "$(uv run --no-project python .agents/scripts/agent_tmp.py root)/tmp/agents/" 2>/dev/null
+```
+
+各エントリの完全パスと最終更新日時を報告する。削除はユーザーが項目ごとに確認した場合だけ行う。`tmp/agents/` 以外の `tmp/` 直下は報告の対象外であり、触らない。
+
 ## Red Flags: 手を止めてワークフローに戻る
 
 - 「Merge 済みなので役目は終えている」を根拠に git 管理外ファイルを消そうとしている
@@ -295,10 +308,11 @@ git branch -a
 - gitlink と別の commit を指している public を `git submodule update` で巻き戻さない。
 - ユーザー確認なしに `git push`（`--delete` を含む）を実行しない。
 - Open PR が残っている branch と worktree、および対応する `refs/pr-review/*` を削除しない。detached な pr-review worktree も含む。
-- `reviews/` や `docs_draft/` など gitignore 対象ディレクトリの内容を、照合せずに削除しない。
+- `reviews/` や `docs_draft/` など gitignore 対象ディレクトリの内容を、照合せずに削除しない。例外は、このスキルが作った `$GATE_DIR` と、ユーザーが項目ごとに確認した `tmp/agents/` のエントリだけである。
+- `tmp/agents/` のエントリを、ユーザーが項目ごとに確認する前に削除しない。
 - コンフリクト解消、rebase、リリース作業は行わない。
 
 ## 関連スキル
 
 - `pr-review` — `/tmp/pr-review-*/` の使い捨て worktree、`review-backup/`、`refs/pr-review/<PR番号>` の pinned ref を作る側。手順 6 の残骸と手順 9 の ref はこのスキルの生成物である
-- `version-export` — リリース手順。一時生成物を worktree の外（scratchpad）へ出す原則を共有する
+- `version-export` — リリース手順。一時生成物を worktree の外（親の main worktree の `tmp/agents/`）へ出す原則を共有する
