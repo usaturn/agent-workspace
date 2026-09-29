@@ -117,6 +117,7 @@ herdr-pr-review usaturn/maatlog#12                         # 同じ
 - レビュアーはタブの中に格子状に並ぶ。各ペインで個人設定の起動コマンドを実行し、herdr が判定した種別（claude・devin・pi・cursor）の書式で `pr-review` の指示を送る。書式は `tools/herdr_pr_review/skill_syntax.toml` にある
 - コマンドは終わるまで戻らない（レビュー待ちの上限は既定で 3600 秒）。進行と失敗は herdr の通知で知らせる。待つ間に作業するときは、別のペインで実行する
 - Ctrl-C で中断できる。作ったタブ・ペイン・エージェントは、成功・失敗・中断のどの場合も閉じない。出力を確かめてから手で閉じる
+- コマンドが終わるまで、タブのペインを閉じない。planner のペインは最後のレビュアーのペインを分割して作るため、そのペインを閉じると planning を起動できない
 
 各ペインは、実行した場所にかかわらず親リポジトリのメインの作業ツリー（Dev Container では `/workspaces/maatlog`）で動く。
 `public/` や `.claude/worktrees/` の中から実行しても同じである。
@@ -194,7 +195,7 @@ pr-review は同じモデルのレビューを同じ `<モデル名>.md` に保�
 完了しなかったレビュアーがあると、review-fix-planning は自動では起動しない。
 完了したレビューだけで planning を始めるかは、結果を見て判断する。始める場合は次のとおり。
 
-1. 同じタブの最後のペインを分割し、planner の起動コマンド（例 `ccd`）を実行する
+1. 同じタブの残っているペインを分割し、planner の起動コマンド（例 `ccd`）を実行する
 2. エージェントが入力を受け付けたら、`/review-fix-planning #<番号>` を送る。
    書式は種別ごとに `skill_syntax.toml` に従う（pi なら `/skill:review-fix-planning #<番号>`）。
    `reviews/` と `public/reviews/` の両方に `#<番号>-` で始まるディレクトリがある場合は、番号の代わりにレビュー結果のディレクトリのパス（例 `public/reviews/#12-feat-x`）を渡す
