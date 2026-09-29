@@ -2,7 +2,7 @@
 
 `python-extension-docs` が文書群レベルで「対象プロジェクトの公開インターフェースの棚卸し」「Sphinx 機能と記法の選択」「サンプルコード管理」「RST と MyST の境界」を決めるときの判断基準を定義する。`workflow.md` の Phase 1（調査）から Phase 3（執筆依頼）で参照する。
 
-単一ページ内での記法選択・fallback は rst-writer の `references/sphinx-semantic-markup.md`、環境確認順と停止条件は同 `references/profiles/oss-python-extension.md`、RST 構造・4段階 lint は同 `references/rst-core-style-guide.md` に定義されている。本ファイルはそれらの手順・表を複製せず、文書群として決めるべきことだけを書く。
+単一ページ内での記法選択・fallback は rst-writer の `references/sphinx-semantic-markup.md`、環境確認順と停止条件は同 `references/profiles/oss-python-extension.md`、RST 構造・言語別の段階を含む lint は同 `references/rst-core-style-guide.md` に定義されている。本ファイルはそれらの手順・表を複製せず、文書群として決めるべきことだけを書く。
 
 ## 公開インターフェースの棚卸し
 

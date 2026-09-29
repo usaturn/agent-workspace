@@ -26,7 +26,7 @@
 
 ## RST 静的検査
 
-文書群側で RST の静的検査が必要な場合は、rst-writer と同じ `wabun-rst-ulint` の4段階を指定順で使う: `inline-spacing` → `strong-spacing` → `sentence-breaks` → `heading-width`。編集を伴う場合は全段階に `--fix` を付け、最終段階のみ `--backup-suffix .bak` を付ける。`.bak` を含む作業前状態の記録と今回生成物の後始末は rst-writer の `SKILL.md`（作成・編集と検査の節）に従う。既存の `.bak` や対象外ファイルを上書き・削除するおそれがある場合は実行前に停止し、lint 未検証として報告する。
+文書群側で RST の静的検査が必要な場合は、rst-writer の `references/rst-core-style-guide.md` が `language` に応じて定める `wabun-rst-ulint` の段階を指定順で使う。日本語のページは `inline-spacing` → `strong-spacing` → `sentence-breaks` → `heading-width` の4段階、それ以外のページは `inline-spacing` を除く3段階である。英語の文書群の CI に `inline-spacing --check` を入れない。編集を伴う場合は実行する全段階に `--fix` を付け、最終段階のみ `--backup-suffix .bak` を付ける。`.bak` を含む作業前状態の記録と今回生成物の後始末は rst-writer の `SKILL.md`（作成・編集と検査の節）に従う。既存の `.bak` や対象外ファイルを上書き・削除するおそれがある場合は実行前に停止し、lint 未検証として報告する。
 
 検査用 Python project（`LINT_PROJECT`）の確定は writer 仕様と同じ規則に従う: 対象プロジェクト自身が `wabun-rst-ulint` を提供するならそれを使い、呼び出し側の明示指定があればそれを使い、いずれも得られなければ lint 未検証として明示する。他の project を暗黙に借用せず、作業者側で一時的な検査環境を新設しても（`uv run --with` 等の一時実行を含む）`LINT_PROJECT` 確定の扱いにしない。確定規則は rst-writer の `references/profiles/oss-python-extension.md` に、順序・フラグの根拠と詳細は同 `references/rst-core-style-guide.md` に定義されている。
 

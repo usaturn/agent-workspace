@@ -3,7 +3,7 @@
 `profile=oss-python-extension` に適用する執筆・環境確認・検証方針である。
 この文書は **#393 の統合で entrypoint が接続されたあとに使う**。統合前に直接この文書を使う評価・作業では、呼び出し仕様の停止条件ではなく本書の手順を適用する。
 
-RST 構造・ラベル・4段階 lint は [共通 guide](../rst-core-style-guide.md)、6つの入力と停止条件は [入力仕様](../profile-interface.md)、document_type とリソースの対応は [文書種別表](../document-types.md) に定義する。
+RST 構造・ラベル・言語別の段階を含む lint は [共通 guide](../rst-core-style-guide.md)、6つの入力と停止条件は [入力仕様](../profile-interface.md)、document_type とリソースの対応は [文書種別表](../document-types.md) に定義する。
 role・directive の選択条件と fallback は [Sphinx semantic markup](../sphinx-semantic-markup.md) を読む。
 
 ## 入力と対象 project
@@ -53,7 +53,7 @@ role・directive の選択条件と fallback は [Sphinx semantic markup](../sph
 
 ## 執筆方針
 
-- `language` と対象の既存スタイルを使う。日本語・である調、固定の「概要」、末尾の単独「以上」、zsh、Python 以外の一律 `::` などの MaatLog 制限は持ち込まない。ページ・節ラベル、一意性、RST 構造、`:doc:` 不使用、4段階 lint は共通 guide に従い維持する。
+- `language` と対象の既存スタイルを使う。日本語・である調、固定の「概要」、末尾の単独「以上」、zsh、Python 以外の一律 `::` などの MaatLog 制限は持ち込まない。ページ・節ラベル、一意性、RST 構造、`:doc:` 不使用、言語別の段階の lint は共通 guide に従い維持する。
 - 言語・用途が明確なら `.. code-block::` に `console` / `python` / `rst` / `json` / `yaml` / `toml` / `text` を使う。shell 固有機能にだけ shell 系を明示する。
 - 実在する sample は `.. literalinclude::` を優先する。包含元 RST からの相対パス、選択範囲（`:lines:` 等）、対象ファイルの実在を確認する。短い説明用の例は `code-block` を使う。
 - 実行可能な Python 例は、対象の既存 doctest 環境が使える場合だけ実行を検討する。表示だけの例を実行済みとはしない。
@@ -68,7 +68,7 @@ role・directive の選択条件と fallback は [Sphinx semantic markup](../sph
 
 ## 検査手順
 
-1. 変更した RST の絶対パスを `TARGET` として、共通 guide の4段階 lint を `uv run --project "$LINT_PROJECT"` で指定順・指定フラグのまま実行する。`LINT_PROJECT` が得られない場合は lint 未検証として進め、報告で明示する。
+1. 変更した RST の絶対パスを `TARGET` として、共通 guide が `language` に応じて定める段階の lint を `uv run --project "$LINT_PROJECT"` で指定順・指定フラグのまま実行する。OSS では `language` が明示値で、日本語以外（`en` 等）なら `inline-spacing` を実行しない。`LINT_PROJECT` が得られない場合は lint 未検証として進め、報告で明示する。
 2. 対象 project の既存 docs build を優先して実行する。wrapper が用意する生成処理・import path・環境を維持し、wrapper 流の option 渡し方（`SPHINXOPTS` 等）を読んで、warning を失敗として扱う診断有りの検査にする。既存の警告抑制設定を把握し、新しい警告の抑制で成功にしない。
 3. 既存 build がない場合だけ、確認済みの Sphinx 環境で `sphinx-build -n -W --keep-going -b html SOURCE BUILD` を候補にする。uv project のない対象に `uv run --project` を決め打ちしない。
 4. 拡張を import できない、ネットワーク・既存警告・環境差異に起因する問題は、対象とコマンド・終了値を保存して blocker として報告する。`conf.py` や依存を直して回復しない（指定外の変更）。
@@ -76,7 +76,7 @@ role・directive の選択条件と fallback は [Sphinx semantic markup](../sph
 完了判定:
 
 - warning、未解決参照、未知 role/directive、重複ラベル、missing document、autodoc import failure、invalid option、RST error は未解決なら完了としない。
-- 本文を修正したら、変更した RST の4段階 lint と build を再実行する。影響した検査を未実行のまま成功としない。
+- 本文を修正したら、変更した RST の lint と build を再実行する。影響した検査を未実行のまま成功としない。
 - lint の終了値 0 と Sphinx build 成功を混同しない。
 
 ## 報告

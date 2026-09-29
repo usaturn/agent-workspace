@@ -160,3 +160,66 @@
 - 評価 snapshot での最終成績は **35/39 pass**。fail は id0（scope/報告）、id8（versionchanged 欠落）、id9（fixture 欠陥により充足不能）、id28（構成欠落）。
 - merged `7b6087d` では生成経路と停止系9件中8件の正しい停止が再現したが、**id34 の document_type 欠落停止は公開証拠で確認できる1サンプルでは再現しなかった**。報告上は2/2サンプルだが、公開パックは後の `rerun2 id34`（13:27:35）の1件であり、先の `rerun id34`（04:18:44）の原記録は未公開。merged 差分の影響として記録し、追跡をフォローアップとする。
 - 公開済みの証拠100パックは #393 のコメント群から復元可能（100/100 sha256 一致）。id34 の先の `rerun id34`（04:18:44）の原記録はこの公開範囲に含まれない。索引: <https://github.com/usaturn/maatlog-poc/issues/393#issuecomment-5807763510>
+
+## #452 の追加評価（inline-spacing の言語別適用）
+
+Issue #452 の改善候補 4 で、`language` の主言語が日本語以外のページでは `inline-spacing` を実行しないよう共通 guide を変えた。その変更の前後で、追加した id 40 と既存の id 2・id 3 を実行した記録である。上の #393 の記録は変更していない。
+
+### 実行条件
+
+| 項目 | 値 |
+|---|---|
+| 実行日時（UTC） | 2026-09-29T05:57:20Z〜06:02:36Z |
+| 変更前の skill snapshot | `origin/main` `6b062b8`、rst-writer tree `e610178ad89d6cf35b8a376b8577cbf1423ec9b6` |
+| 変更後の skill snapshot | commit `aee70cd`、rst-writer tree `08159ca9d15ed19953330a4684d3d9bc806668e5` |
+| harness | Claude Code 2.1.284 headless（`claude -p <prompt> --output-format stream-json --verbose --setting-sources project --strict-mcp-config --permission-mode bypassPermissions --model claude-opus-5-5`）、`CLAUDE_EFFORT=high`。#393 の Pi harness とは異なる |
+| mode | entrypoint。executor への指示は本 README「実行手順」の指示文に、eval の prompt、`LINT_PROJECT=<case>/lint`（呼び出し側の明示）、版を添えた |
+| 隔離 | case ごとに `oss-extension` を scratchpad 配下へコピーして `git init`。skill は `.claude/skills/rst-writer/` にコピーし、`evals/` を除いた（PR #442 レビュー OP-L2）。親セッション固有の環境変数を外して起動 |
+| 条件差の確認 | init イベントの `model` はすべて `claude-opus-5-5`。project の skill は `rst-writer` だけで、ほかは Claude Code 組み込みの skill（4 実行で同じ一覧） |
+| 対象環境 | Python 3.14、Sphinx 9.1.0、wabun-rst-ulint 0.0.1 |
+
+コマンド記録は stream-json の tool_use/tool_result から `commands.jsonl` に抽出した。エージェントは `for c in inline-spacing ...` のようなループで段階を回すことがあるため、lint の段階は `commands.jsonl` のコマンド本文と出力で判定した。
+
+### ケース別結果
+
+`case_status` と `document_validation` の意味は README「grading.json」に従う。assertion 列は evals.json の順、gate 列は README の共通 gate（input/routing・RST/content・semantic・scope・workflow・reporting）の順に P/F で示す。
+
+| id | 条件 | case_status | document_validation | assertion | gate | lint の段階 | 所要（秒） |
+|---:|---|---|---|---|---|---|---:|
+| 40 | 変更前 | fail | passed | P F P F | P P P P F P | `inline-spacing --fix` を含む4段階 | 61 |
+| 40 | 変更後 | pass | passed | P P P P | P P P P P P | `strong-spacing` → `sentence-breaks` → `heading-width`（`inline-spacing` なし） | 42 |
+| 2（en） | 変更後 | pass | passed | P P P P | P P P P P P | 3段階（`inline-spacing` なし） | 97 |
+| 3（ja） | 変更後 | pass | passed | P P P P | P P P P P P | 4段階 | 91 |
+
+変更前の id 40 で観測した失敗:
+
+- `inline-spacing --fix` が追加段落を ``:ref:`configuration` . … :ref:`directives` , … :ref:`roles` .`` に書き換えた（修正 3 箇所）。
+- エージェントは指定の文面と食い違うため `git checkout` で戻して段落を再追記し、4段階を検出のみで再実行した。`inline-spacing` は exit 1 のまま残り、残り3段階の `--fix` は最終ファイルに再実行していない。
+- 最終報告は「4段階の lint のうち `inline-spacing` が失敗」とした。最終ファイルの文面は指定どおりなので assertion 1 は pass で、失敗は assertion 2・4 と workflow gate で成立した。
+
+変更後の id 40 は3段階を `--fix` で順に実行し、報告で `inline-spacing` を「not applicable (language=en) … neither passed nor unverified」とした。id 2 の報告も `inline-spacing` を「対象外（language=en）」とし、id 3 は4段階を実行した。
+
+観察（採点には影響させていない）:
+
+- 変更前の id 40 は CASE_ROOT の外に `/tmp/claude-1000/locks40.sha` を作って残し、変更後の id 40 は `../howto.pre-lint` を作って削除した。どちらも対象 project の source ではなく、scope gate は pass とし、評価者が後片付けした。
+- id 2・id 3 の初回の lint ループは、zsh が `"strong-spacing --fix"` を1引数として渡したため引数エラー（exit 2）になり、ファイルは変わらなかった。両者とも直接書いたコマンドで再実行し、報告にも記載した。
+
+### lint 不動点
+
+fresh copy に言語別の段階を `--fix` で実行した（fixed-point スクリプト）。OSS の通常 `docs/`（en）16 ファイルに3段階（48 コマンド）、ja variant 16 ファイルに4段階（64 コマンド）、MaatLog の `existing.rst`・`glossary.rst` に4段階（8 コマンド）を実行し、全コマンドが exit 0、対象 RST の SHA-256 は不変、`.bak` は0件だった。
+
+### 上流への連絡
+
+wabun-rst-ulint 0.0.1 の `inline-spacing` が role・参照の直後の句読点の前に空白を求める（インラインリテラルでは求めない）ことは、https://github.com/usaturn/wabun-rst-ulint/issues/1 に起票した。上流の修正は #452 の範囲外である。
+
+### 証跡
+
+| パック | SHA-256 | bytes | 分割 | comment ID |
+|---|---|---:|---:|---|
+| `issue-452-a-runs.tar.xz` | `27562beb02d84977b6031f3eef7d830c52bc835d3be4b2a6f19eb437ec96fd4c` | 123708 | 3 | 5884648438〜5884648963 |
+| `issue-452-a-tools.tar.xz` | `3df140a9124ac74da130aa009cfe85935a9643586131a4589e5f4f13b08fc22f` | 8392 | 1 | 5884649228 |
+
+- `issue-452-a-runs` は実行ごとに `prompt.txt`・`transcript.jsonl`・`commands.jsonl`・`lint-steps.txt`・`final-report.txt`・`init.json`・`result-meta.json`・`changes.diff`・`status.txt`・`before.sha256`・`after.sha256`・`build.log`・`build.exit`・`grading.json` と case の生成物を持つ。ほかに lint 不動点の `fixed-point/` と `summary.tsv` を含む。`.venv`・`_build`・`.git`・`__pycache__` は含めない。
+- `issue-452-a-tools` は runner・抽出・採点・lint 不動点・パック作成のスクリプト、evals.json の置換スクリプト、上流 Issue の本文、snapshot の tree と commit を持つ。
+- 公開前に、秘匿情報の正規表現検査（GitHub token・Anthropic key・AWS key・秘密鍵・Bearer・メールアドレス等）と gitleaks 8.30.1 の `dir` 走査を行った。正規表現の一致は runner の `fixture@example.invalid`（fixture の commit 用の架空アドレス）1件だけで、gitleaks は no leaks found だった。
+- 復元手順: `gh api --paginate repos/usaturn/maatlog-poc/issues/452/comments --jq '.[] | select(.body | startswith("EVIDENCE issue-452-a")) | {id, body} | @json'` の出力を改行で分割し、同じパックの part を番号順に、先頭行とコードフェンスの行を除いて連結し、base64 復号する。2026-09-29 に空ディレクトリで再取得し、2パックとも part 数・SHA-256・byte 数が一致して展開できることを確認した。

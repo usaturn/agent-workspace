@@ -114,18 +114,26 @@ uv run --project "$LINT_PROJECT" wabun-rst-ulint sentence-breaks --fix "$TARGET"
 uv run --project "$LINT_PROJECT" wabun-rst-ulint heading-width --fix --backup-suffix .bak "$TARGET"
 ```
 
+確定した `language` の主言語が日本語（`ja`、`ja_JP` など）のページでは、上の4段階をすべて実行する。
+それ以外のページでは `inline-spacing` を実行せず、残りの3段階を上の順序・フラグのまま実行する。
+`inline-spacing` は和文向けの境界スペース規則で、role・参照の直後の句読点の前にも空白を入れるため、英文では ``:ref:`x` .`` のような表記になる（https://github.com/usaturn/wabun-rst-ulint/issues/1）。
+日本語以外のページのインライン記法の境界の誤りのうち、role・参照の終了直後に空白がない ``:ref:`x`word`` などは、profile が定める strict build の警告で検出する。
+開始前に空白がない `` the:ref:`x` `` では `:ref:` が role として解釈されず、`` `x` `` だけが `default_role`（未設定なら docutils 既定の title-reference）の interpreted text になる。
+警告になるかは `default_role` の設定と参照先の解決結果で変わり、未設定なら参照先が未定義でも警告にならないため、strict build では確実には検出できない。
+
 | 順序 | 検査 | 対象 |
 |---|---|---|
-| 1 | `inline-spacing` | インラインリテラル・role・参照などの外側の境界スペース |
+| 1 | `inline-spacing` | インラインリテラル・role・参照などの外側の境界スペース。主言語が日本語のページだけ |
 | 2 | `strong-spacing` | `**...**` の前後。単一 `*...*` は対象外 |
 | 3 | `sentence-breaks` | 句点直後の改行とテキストブロック末尾の句点 |
 | 4 | `heading-width` | 見出しの上下線・下線の表示幅 |
 
-フラグなしは検出のみなので、作成・編集後は全段階で `--fix` を使う。
+フラグなしは検出のみなので、作成・編集後は実行する全段階で `--fix` を使う。
 先行修正で見出しの幅が変わりうるため `heading-width` は必ず最後にする。
 `--backup-suffix .bak` は書き換えがある場合の元ファイルを `<対象>.bak` に残す。
-未編集のファイルを検査対象へ追加しない。profile が用語集の更新を認めており、今回その用語集も編集した場合は、その絶対パスにも同じ4段階を適用する。
+未編集のファイルを検査対象へ追加しない。profile が用語集の更新を認めており、今回その用語集も編集した場合は、その絶対パスにも同じ段階を適用する。
 
 実行コマンド、cwd、uv project、終了値、最終差分を確認し、失敗した検査や未実行の検査を成功として報告しない。
+`language` によって実行しなかった `inline-spacing` は `対象外（language=<値>）` と報告し、合格・未検証と区別する。
 検査には `wabun-rst-ulint` を使い、旧 `scripts/check_rst_*.py` 等へ代替しない。
 build の要否は profile の規則で判断する。

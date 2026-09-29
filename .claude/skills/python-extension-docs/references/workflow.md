@@ -41,7 +41,7 @@
 
 **検証計画**を併せて出す:
 
-- ページごとに、writer 報告の lint 4段階と docs build の結果・警告・未検証事項を収集する。
+- ページごとに、writer 報告の lint（共通 guide が定める段階）と docs build の結果・警告・未検証事項を収集する。
 - toctree への登録、doc set 全体の build 統合は writer の仕様外（writer は `target_path` の1ファイルのみを変更する）のため、残作業として別途管理する。
 - 未検証・警告・blocked を成功と併記しない。
 
@@ -74,7 +74,7 @@ package_name: <対象パッケージ名を確認済みの場合>
 
 ## Phase 4: 検証結果の集約
 
-- ページごとに状態を付ける: `generated` / `blocked` / `unverified`。writer の報告（変更ファイル、lint 4段階、docs build、警告、未検証事項）を対応づける。
+- ページごとに状態を付ける: `generated` / `blocked` / `unverified`。writer の報告（変更ファイル、lint（共通 guide が定める段階）、docs build、警告、未検証事項）を対応づける。
 - `blocked` の理由（writer 未対応、必須値不足、対象の Sphinx 条件不適合等）と構成提案の保存先を明記する。
 - toctree 登録・doc set の build 統合・その他 writer 仕様上の指定外作業を「残作業」として列挙する。
 - 未実行の検証・未生成のページを成功として報告しない。

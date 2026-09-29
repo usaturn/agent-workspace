@@ -1,7 +1,7 @@
 # MaatLog profile
 
 `profile=maatlog`（省略時の既定）に適用する。
-RST 構造と4段階 lint は [共通 guide](../rst-core-style-guide.md)、入力と root 解決は [入力仕様](../profile-interface.md) を読む。
+RST 構造と `language` に応じた段階の lint は [共通 guide](../rst-core-style-guide.md)、入力と root 解決は [入力仕様](../profile-interface.md) を読む。
 
 ## 言語と文書構造
 
@@ -140,7 +140,8 @@ list-table のセル内は term を使ってよいが必須ではない。
 
 `LINT_PROJECT` は選択した `APP_ROOT` の公開 Python project とする。
 対象は今回作成・編集した RST の絶対パス。用語集も編集したときだけその絶対パスを加える。
-親 cwd でも `uv run --project "$APP_ROOT" ...` 相当で公開 project を選び、共通 guide の4検査を指定順・指定フラグで実行する。
+親 cwd でも `uv run --project "$APP_ROOT" ...` 相当で公開 project を選び、共通 guide が `language` に応じて定める段階の lint を指定順・指定フラグで実行する。
+既定の日本語では4段階を実行し、日本語以外（`en` 等）が明示されたページでは `inline-spacing` を実行しない。
 親の `.venv` や `tools/devenv` を検査 project の代わりに使わない。
 
 MaatLog の通常執筆では Sphinx build（`make html`）は不要である。
