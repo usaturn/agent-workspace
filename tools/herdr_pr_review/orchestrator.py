@@ -11,6 +11,7 @@
 署名の定義元は interfaces.rst、判定の規則は #450 の Spec。
 """
 
+import contextlib
 import enum
 import math
 from collections.abc import Callable, Sequence
@@ -18,7 +19,13 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
-from tools.herdr_pr_review.artifacts import ArtifactWatcher, EvidenceLedger, planning_review_dir, snapshot_artifacts
+from tools.herdr_pr_review.artifacts import (
+    ArtifactError,
+    ArtifactWatcher,
+    EvidenceLedger,
+    planning_review_dir,
+    review_dirs_for_number,
+)
 from tools.herdr_pr_review.herdr import (
     INPUT_READY_STATUSES,
     AgentStatus,
@@ -154,7 +161,9 @@ def run_review(
     if not repo_root.is_absolute():
         raise ValueError(f"repo_root must be an absolute path: {repo_root}")
     _check_conflicts(herdr, target)
-    snapshot_artifacts(target, repo_root)  # 何も作る前に、成果物の場所を読めることを確かめる
+    # 何も作る前に、後の段階が読む成果物の場所をすべて読めることを確かめる。watcher の状態は基準の初期値になる
+    watcher = ArtifactWatcher(target, repo_root)
+    review_dirs_for_number(target, repo_root)
     notifier = _Notifier(herdr, target)
     created = herdr.create_tab(label=tab_label(target), cwd=repo_root)
     panes = _create_grid(herdr, created.root_pane.pane_id, len(config.reviewers), cwd=repo_root)
@@ -163,7 +172,8 @@ def run_review(
         for position, (entry, pane) in enumerate(zip(config.reviewers, panes, strict=True), start=1)
     ]
     _launch(herdr, clock, reviewers, timeout_s=config.detect_timeout_seconds, notifier=notifier)
-    watcher = ArtifactWatcher(target, repo_root)
+    with contextlib.suppress(ArtifactError):  # 読めなければ事前確認の基準を残す（前回読めた状態を基準に保つ）
+        watcher.rebase()
     _instruct_reviewers(herdr, clock, target, syntax, reviewers, notifier=notifier)
     _await_reviews(herdr, clock, reviewers, watcher, timeout_s=config.review_timeout_seconds, notifier=notifier)
     results = tuple(slot.result() for slot in reviewers)

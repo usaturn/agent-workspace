@@ -75,6 +75,32 @@ def _save_at(clock: ScheduledClock, at: float, path: Path, text: str) -> None:
     clock.schedule(at, save)
 
 
+def _unreadable_between(clock: ScheduledClock, root: Path, start: float, end: float) -> Path:
+    """start 秒から end 秒まで root を退避して同じ名前のファイルを置き、読めなくする。退避先を返す。
+
+    読めない間の os.scandir(root) は NotADirectoryError になる。読めない間に保存する成果物は退避先に書く。
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    hidden = root.with_name(f"{root.name}.hidden")
+
+    def hide() -> None:
+        root.rename(hidden)
+        root.write_text("", encoding="utf-8")
+
+    def restore() -> None:
+        root.unlink()
+        hidden.rename(root)
+
+    clock.schedule(start, hide)
+    clock.schedule(end, restore)
+    return hidden
+
+
+def _unreadable_notices(fake: FakeHerdr) -> list[str]:
+    """成果物の場所を読めない区間の通知（区間ごとに1回）。"""
+    return [body for _, body in fake.notifications if "読めるようになるまで" in body]
+
+
 def _run(
     fake: FakeHerdr, clock: ScheduledClock, config: ReviewConfig, repo: Path, target: PullRequestTarget = PR_445
 ) -> RunResult:
@@ -724,6 +750,39 @@ def test_unreadable_reviews_root_stops_before_creating_anything(tmp_path: Path) 
     with pytest.raises(ArtifactError):
         _run(fake, clock, _config("ccd"), tmp_path)
     assert [call.method for call in fake.calls] == ["list_tabs", "list_agents"]
+
+
+@pytest.mark.parametrize(
+    ("target", "broken"),
+    [(PR_445, Path("public/reviews")), (PUB_12, Path("reviews"))],
+)
+def test_unreadable_other_root_stops_before_creating_anything(
+    tmp_path: Path, target: PullRequestTarget, broken: Path
+) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude")]})
+    path = tmp_path / broken
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("not a directory", encoding="utf-8")
+    with pytest.raises(ArtifactError) as caught:
+        _run(fake, clock, _config("ccd", review=300), tmp_path, target=target)
+    assert caught.value.path == path
+    assert [call.method for call in fake.calls] == ["list_tabs", "list_agents"]
+
+
+def test_baseline_falls_back_to_the_pre_check_when_it_cannot_be_retaken(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude")], "plan": [AgentScript(kind="claude")]})
+    # 1〜10 秒は reviews/ を読めない。送信直前（4 秒）の基準の取り直しは失敗し、事前確認（0 秒）の基準が残る。
+    # 6 秒に保存し、19 秒からの観測は読める
+    hidden = _unreadable_between(clock, tmp_path / "reviews", 1.0, 10.0)
+    _save_at(clock, 6.0, hidden / "#445-feat-x" / "claude.md", "review")
+
+    result = _run(fake, clock, _config("ccd"), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_STARTED
+    assert result.reviewers[0].artifact == tmp_path / "reviews" / "#445-feat-x" / "claude.md"
+    assert _unreadable_notices(fake) == []
 
 
 def test_relative_repo_root_is_rejected() -> None:
