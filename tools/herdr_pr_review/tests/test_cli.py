@@ -147,7 +147,8 @@ class _ListTabsFails(FakeHerdr):
 
 class _SplitFails(FakeHerdr):
     def split_pane(self, pane_id: str, *, direction: SplitDirection, cwd: Path) -> PaneInfo:
-        raise HerdrError(HerdrErrorCode.PANE_NOT_FOUND, "pane disappeared")
+        argv = ("herdr", "pane", "split", pane_id, "--direction", direction.value, "--cwd", str(cwd), "--no-focus")
+        raise HerdrError(HerdrErrorCode.PANE_NOT_FOUND, "pane disappeared", argv=argv)
 
 
 class _InterruptedLaunch(FakeHerdr):
@@ -419,8 +420,10 @@ def test_herdr_failure_after_creating_the_tab_reports_what_remains(
 
     err = capsys.readouterr().err
     assert code == EXIT_FAILED
-    assert "pane_not_found: pane disappeared" in err
-    assert "タブ pr#445（w1:t1）と、その中のペイン 1 件が残っています" in err
+    # 実機では外部の操作でペインが閉じられることがあるため、残っているとは断定せず、閉じていないことを示す
+    assert "herdr の操作（pane split）に失敗したため停止しました: pane_not_found: pane disappeared" in err
+    assert "このコマンドが作ったタブ pr#445（w1:t1）とペイン 1 件は閉じていません" in err
+    assert "残っています" not in err
     assert "何も作らずに" not in err
 
 
@@ -433,7 +436,8 @@ def test_interrupt_during_the_run_reports_what_remains(
     code = _run_cli(["445"], repo=repo, home=home, fake=_InterruptedLaunch(clock, {}), clock=clock)
 
     assert code == EXIT_INTERRUPTED
-    assert "中断しました。タブ pr#445（w1:t1）と、その中のペイン 2 件が残っています" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "中断しました。このコマンドが作ったタブ pr#445（w1:t1）とペイン 2 件は閉じていません" in err
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]

@@ -130,12 +130,12 @@ class _TrackingClient:
         self.panes = 0
 
     def leftovers(self) -> str:
-        """作ったものの説明。何も作っていなければその旨。"""
+        """作ったものの説明。外部の操作で閉じられることがあるため、残っているとは断定しない。"""
         if self.tab is None:
             return _NOTHING_CREATED
         return (
-            f"タブ {self.tab.label or '-'}（{self.tab.tab_id}）と、その中のペイン {self.panes} 件が残っています"
-            "（起動したエージェントがあれば、それも残っています）。確認してから閉じてください"
+            f"このコマンドが作ったタブ {self.tab.label or '-'}（{self.tab.tab_id}）とペイン {self.panes} 件は"
+            "閉じていません（起動したエージェントも止めていません）。確認してから閉じてください"
         )
 
     def create_tab(self, *, label: str, cwd: Path) -> CreatedTab:
@@ -271,11 +271,18 @@ def _review(
     except RunConflictError as error:
         return _error(f"{error}。前回のタブとエージェントを閉じてから再実行してください", EXIT_FAILED)
     except HerdrError as error:
-        return _error(f"herdr の操作に失敗したため停止しました: {error}\n{herdr.leftovers()}", EXIT_FAILED)
+        message = f"herdr の操作{_operation(error)}に失敗したため停止しました: {error}\n{herdr.leftovers()}"
+        return _error(message, EXIT_FAILED)
     except HerdrPrReviewError as error:  # ArtifactError（成果物の場所を読めない）など
         return _error(f"{error}\n{herdr.leftovers()}", EXIT_FAILED)
     print(format_result(result, repo_root=repo_root), flush=True)
     return EXIT_OK if result.status is RunStatus.PLANNING_STARTED else EXIT_RUN_FAILED
+
+
+def _operation(error: HerdrError) -> str:
+    """失敗した herdr のサブコマンド（例 pane split）。argv が無ければ空。ID や値は含めない。"""
+    words = error.argv[1:3]
+    return f"（{' '.join(words)}）" if len(words) == 2 else ""
 
 
 def format_result(result: RunResult, *, repo_root: Path) -> str:
