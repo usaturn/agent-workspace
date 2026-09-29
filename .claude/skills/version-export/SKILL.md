@@ -282,7 +282,7 @@ Release の本文が `<ノートファイル>` と一致していることを確
 
 ```bash
 NOTES_DIR=<表示された絶対パス>
-gh release view "v$VERSION" --repo usaturn/maatlog --json body --jq .body | diff - "<ノートファイル>" && rm -rf -- "${NOTES_DIR:?}"
+gh release view "v$VERSION" --repo usaturn/maatlog --json body --template '{{.body}}' | diff - "<ノートファイル>" && rm -rf -- "${NOTES_DIR:?}"
 ```
 
 `diff` が差分を出した場合は `$NOTES_DIR` を消さず、完全パスを報告する。`NOTES_DIR` が空なら `:?` が失敗し、何も消さない。

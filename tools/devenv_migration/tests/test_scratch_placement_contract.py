@@ -117,6 +117,13 @@ def test_version_export_keeps_release_notes_in_agent_tmp() -> None:
     ) in content
     assert '"$NOTES_DIR/release-notes-<version>.md"' in content
     assert "NOTES_DIR=<表示された絶対パス>" in content
+    # --jq は出力の末尾に改行を足すため、保存済みの本文と同じファイルでも diff が一致しない。
+    # --template '{{.body}}' は本文をそのまま出力する。
+    assert (
+        "gh release view \"v$VERSION\" --repo usaturn/maatlog --json body --template '{{.body}}' "
+        '| diff - "<ノートファイル>" && rm -rf -- "${NOTES_DIR:?}"'
+    ) in content
+    assert "--jq .body | diff" not in content
     assert 'rm -rf -- "${NOTES_DIR:?}"' in content
     assert 'rm -rf -- "$NOTES_DIR"' not in content
     assert "scratchpad" not in content
