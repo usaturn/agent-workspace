@@ -528,6 +528,24 @@ def test_herdr_failure_after_creating_the_tab_reports_what_remains(
     assert "何も作らずに" not in err
 
 
+def test_planner_pane_failure_points_to_starting_planning_by_hand(
+    repo: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_config(home, "launch-a")
+    clock = ScheduledClock()
+    fake = _SplitFails(clock, {"launch-a": [_reviewer("claude")]})  # レビュアー1件なので、分割は planner のペインだけ
+    _save_at(clock, _sent_at(1) + 200.0, repo / REVIEW_DIR / "claude.md")
+
+    code = _run_cli(["445"], repo=repo, home=home, fake=fake, clock=clock)
+
+    out = capsys.readouterr().out
+    assert code == EXIT_RUN_FAILED
+    assert "結果: planning_failed（全レビュアーは完了しましたが、review-fix-planning を起動できませんでした）" in out
+    assert "- planner: launch_failed（種別 -、エージェント -、ペイン -）" in out
+    # 全レビューはそろっているため、手で planning を始める手順を示す
+    assert f"planning を手で始める手順は {README_SECTION} を参照してください" in out
+
+
 def test_interrupt_during_the_run_reports_what_remains(
     repo: Path, home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

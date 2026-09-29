@@ -69,6 +69,13 @@ _SUMMARIES = {
     RunStatus.REVIEW_FAILED: "完了しなかったレビュアーがあるため、review-fix-planning を起動していません",
     RunStatus.PLANNING_FAILED: "全レビュアーは完了しましたが、review-fix-planning を起動できませんでした",
 }
+_MANUAL_PLANNING_GUIDES = {  # planning を自動で起動しなかった状態だけ、手で始める手順を示す
+    RunStatus.REVIEW_FAILED: (
+        "review-fix-planning は自動では起動していません。"
+        f"残りのレビューで planning を始める手順は {README_SECTION} を参照してください"
+    ),
+    RunStatus.PLANNING_FAILED: f"planning を手で始める手順は {README_SECTION} を参照してください",
+}
 _PARENT_ORIGIN = re.compile(
     r"(?:https://(?:[^@/]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)usaturn/maatlog-poc(?:\.git)?/?",
     re.IGNORECASE,
@@ -346,11 +353,8 @@ def format_result(result: RunResult, *, repo_root: Path) -> str:
     ]
     slots = [*result.reviewers, *([] if result.planner is None else [result.planner])]
     lines.extend(_format_slot(slot, repo_root) for slot in slots)
-    if result.status is RunStatus.REVIEW_FAILED:
-        lines.append(
-            "review-fix-planning は自動では起動していません。"
-            f"残りのレビューで planning を始める手順は {README_SECTION} を参照してください"
-        )
+    if (guide := _MANUAL_PLANNING_GUIDES.get(result.status)) is not None:
+        lines.append(guide)
     return "\n".join(lines)
 
 
