@@ -43,7 +43,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 
    **検証対象の source/test を working tree のファイルから読まない。** 手元の作業ツリーには誰かの未コミット変更が入っていることがあり、「もう直っている」という誤判定を生む。実際にこの誤判定は起きている。これは検証根拠の制約であり、入力であるレビュー成果物の読み取りには適用しない。
 
-   **閉じ込め:** このセッションが検証のために作る一時ファイル（HEAD メモ、ログ、pytest 出力、スクラッチ）はすべて `$REPRO_ROOT` 配下に置く。`${TMPDIR:-/tmp}` 直下へ `review-fix-planning-*`、`review-fix-planning-*.txt`、ハイフン区切り名（`review-fix-planning-wt` / `review-fix-planning-head` / `review-fix-planning-repro-root`）を作らない。そのルートに置いてよいのは `mktemp` が返したディレクトリだけである。
+   **閉じ込め:** このセッションが検証のために作る一時ファイル（HEAD メモ、ログ、pytest 出力、スクラッチ）はすべて `$REPRO_ROOT` 配下に置く。`${TMPDIR:-/tmp}` 直下へ `review-fix-planning-*`、`review-fix-planning-*.txt`、ハイフン区切り名（`review-fix-planning-wt` / `review-fix-planning-head` / `review-fix-planning-repro-root`）を作らない。そのルートに置いてよいのは `mktemp` が返したディレクトリだけである。`$REPRO_ROOT` は使い捨て worktree の作業領域なので `/tmp` に置く（CLAUDE.md の「コミットしないファイルの置き場所」）。teardown 後も参照する証跡は Spec に転記し、`$REPRO_ROOT` に残さない。
 
    **teardown（手順 3 の終わり）:** `$WT` を使う検証がすべて終わったら、このセッションの worktree を外し、続けて親ディレクトリを消す。Spec 作成や承認待ちまで残さない。あとで再検証が必要なら新しい `mktemp` を作る。消したディレクトリは再利用しない。
 
@@ -161,7 +161,7 @@ EOF
 
 `superpowers:brainstorming` は bounded / spike 経路では Spec 不要と書いているが、**このスキルではユーザ指示が優先し、3 経路すべてで Spec を書く。**
 
-- 配置: CLAUDE.md の規定に従う（本リポジトリでは `$TOPLEVEL/docs_draft/superpowers/` — 常に親側。`docs_draft/` は親でだけ gitignore 対象なので、`MAIN_ROOT` が `public/` のとき `$MAIN_ROOT` 配下へ置いてはならない）
+- 配置: CLAUDE.md の規定に従う（本リポジトリでは `"$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" root)/docs_draft/superpowers/"` — 常に親の main worktree。linked worktree から起動したセッションでは `$TOPLEVEL` がその worktree を指すため、`$TOPLEVEL/docs_draft/` へ直接置かない。`MAIN_ROOT` が `public/` のときも `$MAIN_ROOT` 配下へ置いてはならない。`public/` は公開リポジトリの checkout であり、親の開発成果物を置く場所ではない）
 - 命名: `YYYY-MM-DD-<topic>-review-fixes-design.md`
 - 必須の中身:
   - 全指摘の一覧と 4 区分の振り分け（1 件も落とさない）

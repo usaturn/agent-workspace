@@ -3,7 +3,7 @@
 **`schema_version` 2.** Readers must still accept version 1 artifacts; see
 [Reading a version 1 artifact](#reading-a-version-1-artifact).
 
-A handoff is a pair of files under `tmp/docs_draft/claude_handoffs/`:
+A handoff is a pair of files under `tmp/docs_draft/claude_handoffs/` in the parent repository's main worktree (the directory `uv run --no-project python .agents/scripts/agent_tmp.py root` prints):
 
 - `<timestamp>-<session>.handoff.md` — what a person reads
 - `<timestamp>-<session>.handoff.json` — what a program reads

@@ -40,8 +40,25 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 ## ファイルとドラフト
 
 - `docs_draft/` は、タスクで指定された場合だけ読む
-- Superpowers の Spec と Plan は Markdown で `$MAIN_ROOT/docs_draft/superpowers` に置く。gitignored のまま commit せず、`docs/superpowers/` は使わない
+- Superpowers の Spec と Plan は Markdown で、親の main worktree の `docs_draft/superpowers/` に置く。gitignored のまま commit せず、`docs/superpowers/` は使わない
 - ユーザから作成を依頼された文書は、`source/` ではなく `docs_draft/` に reStructuredText で作成する
+
+### コミットしないファイルの置き場所
+
+コミット予定のないファイルは、用途ごとに次の場所へ置く。表の相対パスは、すべて親の main worktree（親 checkout で `uv run --no-project python .agents/scripts/agent_tmp.py root` が出力するディレクトリ）が基準である。feature worktree やレビュー用 worktree の中には作らない。
+
+| 用途 | 置き場所 |
+|---|---|
+| セッション後も参照し得るスクラッチ・検証ログ・下書き | `tmp/agents/<topic>.XXXXXX/`（`uv run --no-project python .agents/scripts/agent_tmp.py mkdir <topic>` で作る） |
+| エージェント間の引き継ぎ | `tmp/docs_draft/claude_handoffs/` |
+| Superpowers の Spec / Plan | `docs_draft/superpowers/` |
+| PR レビュー結果 | `reviews/#<PR>-<branch>/`（公開 PR は `public/reviews/`。保存先は pr-review helper が決める） |
+| 使い捨ての git worktree とその作業領域 | `/tmp`（pr-review helper のセッション、review-fix-planning の `mktemp -d`） |
+| 消えても困らない中間出力 | `/tmp`、Claude Code の scratchpad |
+
+- `/tmp` 直下に固定名のファイルを作らない。`/tmp` を使う場合も `mktemp -d` などで一意のディレクトリを作り、その中に置く
+- `tmp/agents/` のセッションディレクトリは、不要と確認できた時点で作成したスキル自身が消す。消せなかったものは最終報告に完全パスを書く。`tmp/agents/` 以外の `tmp/` 直下（人の置いたファイルを含む）には触らない
+- `/tmp` の既存残骸は `.devcontainer/cleanup-workspace.bash` が安全条件付きで片付ける
 
 ## Git・PR・リリース
 

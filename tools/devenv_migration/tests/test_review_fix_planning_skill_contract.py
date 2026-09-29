@@ -28,3 +28,16 @@ def test_review_fix_planning_skills_tear_down_repro_worktree(skill: Path) -> Non
 def test_claude_review_fix_planning_skill_allows_rm() -> None:
     content = _read(CLAUDE_SKILL)
     assert "Bash(rm *)" in content
+
+
+@pytest.mark.parametrize(
+    ("skill", "spec_rule"),
+    [
+        (AGENTS_SKILL, "Anything you still need after teardown goes into the Spec"),
+        (CLAUDE_SKILL, "teardown 後も参照する証跡は Spec に転記し"),
+    ],
+)
+def test_review_fix_planning_keeps_repro_root_disposable(skill: Path, spec_rule: str) -> None:
+    content = _read(skill)
+    assert "コミットしないファイルの置き場所" in content
+    assert spec_rule in content

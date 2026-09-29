@@ -42,7 +42,7 @@ Otherwise, create one task per procedure item using the runtime's plan/todo faci
 
    **Never read the source/test under verification from working-tree files.** A working tree may carry someone's uncommitted changes and will produce false "already fixed" verdicts. This misjudgement has actually occurred. This constrains verification evidence only; it does not apply to reading the review artifacts that are the input.
 
-   **Containment:** Put every temporary file this session creates for verification (HEAD notes, logs, pytest output, scratch) under `$REPRO_ROOT`. Do not create `review-fix-planning-*`, `review-fix-planning-*.txt`, or hyphenated names such as `review-fix-planning-wt` / `review-fix-planning-head` / `review-fix-planning-repro-root` directly in `${TMPDIR:-/tmp}`. The only path at that root is the directory `mktemp` returned.
+   **Containment:** Put every temporary file this session creates for verification (HEAD notes, logs, pytest output, scratch) under `$REPRO_ROOT`. Do not create `review-fix-planning-*`, `review-fix-planning-*.txt`, or hyphenated names such as `review-fix-planning-wt` / `review-fix-planning-head` / `review-fix-planning-repro-root` directly in `${TMPDIR:-/tmp}`. The only path at that root is the directory `mktemp` returned. `$REPRO_ROOT` is the working area of a disposable worktree, so it stays under `/tmp` (see "コミットしないファイルの置き場所" in CLAUDE.md). Anything you still need after teardown goes into the Spec, not into `$REPRO_ROOT`.
 
    **Teardown (end of step 3):** After every finding that needed `$WT` has been verified, remove this session's worktree and then the parent directory. Do not wait until spec writing or approval. If you need to re-verify later, create a new `mktemp` directory; do not reuse a removed one.
 
@@ -160,7 +160,7 @@ A question a repository policy file (CLAUDE.md and friends) has already settled 
 
 `superpowers:brainstorming` says bounded and spike paths need no Spec. **Here the user's instruction wins: write a Spec on all three paths.**
 
-- Location: follow the repository's own rule (in this repository, `$TOPLEVEL/docs_draft/superpowers/` — always the parent; `docs_draft/` is only gitignored there, so a Spec must never go under `$MAIN_ROOT` when `MAIN_ROOT` is `public/`)
+- Location: follow the repository's own rule (in this repository, `"$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" root)/docs_draft/superpowers/"` — always the parent's main worktree; in a session started from a linked worktree, `$TOPLEVEL` is that worktree, so never write directly under `$TOPLEVEL/docs_draft/`; a Spec must never go under `$MAIN_ROOT` when `MAIN_ROOT` is `public/`, because that is the public repository's checkout and not a place for the parent's development artifacts)
 - Naming: `YYYY-MM-DD-<topic>-review-fixes-design.md`
 - Required contents:
   - Every finding and its bucket (drop none)

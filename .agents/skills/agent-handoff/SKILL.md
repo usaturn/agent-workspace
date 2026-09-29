@@ -12,8 +12,11 @@ repository and whatever you wrote down, and nothing else. This skill covers both
 that move — **writing** a handoff when you are the one stopping, and **reading** one when
 you are the one continuing.
 
-The artifact is a pair of files under `tmp/docs_draft/claude_handoffs/`, described in
-`references/handoff-schema.md`. Read that file before writing or interpreting one.
+The artifact is a pair of files under `tmp/docs_draft/claude_handoffs/` in the parent
+repository's main worktree — the directory that
+`uv run --no-project python .agents/scripts/agent_tmp.py root` prints — never inside a
+linked worktree. It is described in `references/handoff-schema.md`. Read that file before
+writing or interpreting one.
 
 **What makes a handoff fail is rarely a missing summary.** A cold agent can re-read the
 diff. What it cannot recover is what was already decided and rejected. The expensive
@@ -46,7 +49,7 @@ you should be writing loses the decisions.
    in both places guarantees they drift. If there is no spec, set `sources.spec` to
    `null` (JSON) / `none` (Markdown) and state why. Do not invent a path.
 
-3. **Write both files** under `tmp/docs_draft/claude_handoffs/` as
+3. **Write both files** under the main worktree's `tmp/docs_draft/claude_handoffs/` as
    `<timestamp>-<session>.handoff.md` and `.handoff.json` by hand against
    `references/handoff-schema.md`.
 
@@ -86,7 +89,7 @@ you should be writing loses the decisions.
 1. **Look for an existing one:**
 
    ```bash
-   ls -t tmp/docs_draft/claude_handoffs/*.handoff.md 2>/dev/null | head
+   ls -t "$(uv run --no-project python .agents/scripts/agent_tmp.py root)/tmp/docs_draft/claude_handoffs/"*.handoff.md 2>/dev/null | head
    ```
 
 2. **If none fits, write one** before continuing — write it from what you can establish
