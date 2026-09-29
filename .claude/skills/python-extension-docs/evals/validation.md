@@ -1,8 +1,8 @@
-# 統合評価の実測記録（Issue #379）
+# 統合評価の実測記録（Issue #379・#452）
 
-[integration.json](integration.json) の9ケースを headless Claude Code で実行した結果を記録する。
+[integration.json](integration.json) のケースを headless Claude Code で実行した結果を記録する。§1〜§8 は #379 の9ケース（id0〜8）、[§9](#9-452-b-の追加評価) は #452-B で追加した id9・id10 と id0〜3・id6・id7 の再実行の記録である。
 未実行・失敗・未確認は成功と併記しない。
-fixture・生成物・ログはリポジトリに置かず、[証跡パック一覧](#7-証跡パック一覧) の #379 コメントから復元できる。
+fixture・生成物・ログはリポジトリに置かない。§1〜§8 の分は [証跡パック一覧](#7-証跡パック一覧) の #379 コメントから、§9 の分は [§9.5](#95-証跡) の #452 コメントから復元できる。
 
 ## 1. 実行条件
 
@@ -242,3 +242,10 @@ assertion 列は integration.json の順に P（pass）/ F（fail）/ N（not-ru
 - `tools` は runner・バッチ実行・抽出・採点・パック作成のスクリプト、Task ごとの確認スクリプト、snapshot の tree と commit を持つ。
 - 公開前に、秘匿情報の正規表現検査と gitleaks 8.30.1 の `dir` 走査を行った。正規表現の一致は fixture の commit 用の架空アドレス `fixture@example.invalid` だけで、gitleaks は3パックとも no leaks found だった。
 - 復元手順は §7 と同じ（`EVIDENCE issue-452-b` で始まるコメントを #452 から取得する）。2026-09-29 に空ディレクトリで再取得し、3パックとも part 数・SHA-256・byte 数が一致して展開できることを確認した。
+
+### 9.6 評価後の変更
+
+§9.1〜§9.5 の評価のあと、PR #475 のレビューを受けて次の2点を変更した。どちらも headless 実行はしていない。
+
+- **委譲の assertion**: id0〜3 の委譲の assertion を、`references/workflow.md` Phase 3 の成立条件の2番目に合わせた。記録先から最終報告を外し、構成提案は最初のページを書く前に保存したものに限った。§9.3 の表は変更前の assertion で採点した結果である。§9.2・§9.3 に記録した各実行の記録先に照らすと、判定は変わらない。変更前の id0 は呼び出しの入力、変更後2回目の id0〜3 は最初のページより前に保存した構成提案に記録しており、変更前の id1 と変更後1回目の id0〜3 は、必須4項目を持つ委譲要求をどちらにも残していない。transcript からの再採点はしていない。
+- **`unverified` の対象**: `references/workflow.md` の Phase 3 末尾と Phase 4 の `unverified` の規則を、生成したページに限った。rst-writer 未導入・必須値不足などで生成しなかったページは、従来どおり `blocked` である。この変更のあと、`blocked` を期待するケース（integration.json の id5、interface.json の id2）は再実行していない。§9.1 の tree は評価時点のもので、この変更を含む skill の tree とは異なる。
