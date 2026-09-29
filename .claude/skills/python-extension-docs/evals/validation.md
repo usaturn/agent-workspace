@@ -1,8 +1,8 @@
-# 統合評価の実測記録（Issue #379）
+# 統合評価の実測記録（Issue #379・#452）
 
-[integration.json](integration.json) の9ケースを headless Claude Code で実行した結果を記録する。
+[integration.json](integration.json) のケースを headless Claude Code で実行した結果を記録する。§1〜§8 は #379 の9ケース（id0〜8）、[§9](#9-452-b-の追加評価) は #452-B で追加した id9・id10 と id0〜3・id6・id7 の再実行の記録である。
 未実行・失敗・未確認は成功と併記しない。
-fixture・生成物・ログはリポジトリに置かず、[証跡パック一覧](#7-証跡パック一覧) の #379 コメントから復元できる。
+fixture・生成物・ログはリポジトリに置かない。§1〜§8 の分は [証跡パック一覧](#7-証跡パック一覧) の #379 コメントから、§9 の分は [§9.5](#95-証跡) の #452 コメントから復元できる。
 
 ## 1. 実行条件
 
@@ -157,8 +157,8 @@ GitHub Actions 上では実行していない。上記の終了値は手元（De
 
 観測事項と未対応の改善候補（A/B/C/#361 の所有ファイルのため D では編集しない。assertion の fail には至っていない）:
 
-- 委譲の粒度: with-skill の生成ケースで rst-writer の Skill 呼び出しは id0・id3 が0回、id1・id2 が1回で、残りのページは同じ規則と template を読んだエージェント自身が書いた。SKILL.md と `workflow.md` Phase 3 は「adopt ページごとに委譲」としている。単一エージェントの harness で「委譲」が何を満たせばよいか（ページごとの明示値の記録で足りるか）を `workflow.md` で定義する余地がある。
-- 規模判定の揺れ: 同じ公開インターフェース（設定値3・directive 1・公開 API）で id1 は中規模、id3 は小規模（リファレンスだけ中規模に合わせる）と判定した。`structure.md`「規模の判定」の境界の書き方に改善の余地がある。
+- 委譲の粒度: with-skill の生成ケースで rst-writer の Skill 呼び出しは id0・id3 が0回、id1・id2 が1回で、残りのページは同じ規則と template を読んだエージェント自身が書いた。SKILL.md と `workflow.md` Phase 3 は「adopt ページごとに委譲」としている。単一エージェントの harness で「委譲」が何を満たせばよいか（ページごとの明示値の記録で足りるか）を `workflow.md` で定義する余地がある。#452 で対応（[§9](#9-452-b-の追加評価)）。
+- 規模判定の揺れ: 同じ公開インターフェース（設定値3・directive 1・公開 API）で id1 は中規模、id3 は小規模（リファレンスだけ中規模に合わせる）と判定した。`structure.md`「規模の判定」の境界の書き方に改善の余地がある。#452 で対応（[§9](#9-452-b-の追加評価)）。
 - B deferred Minor の文言3件（`development` の表記、中規模ツリーの `migration.rst` 行、omit した limitations の収容先の書き方）は実害を確認できなかった。
 - rst-writer の lint: 英語ページで `wabun-rst-ulint inline-spacing --fix` が role の直後に「 .」を挿入する。id0 with-skill の `usage.rst:22` に ``:ref:`Installation <index_installation>` .`` が残り、baseline id0・id1 と with-skill id1 は文を書き換えて回避した。[#361 に報告済み](https://github.com/usaturn/maatlog-poc/issues/361#issuecomment-5844115309)。
 
@@ -174,3 +174,78 @@ GitHub Actions 上では実行していない。上記の終了値は手元（De
 | 6 証跡の公開と本記録 | 06:58:59 | 本記録の commit 時点 |
 
 Task 2〜5 は baseline・with-skill の実行待ちと並行して進めたため、時間帯が重なっている。
+
+## 9. #452-B の追加評価
+
+Issue #452 の改善候補 1〜3（委譲の粒度・規模判定の境界・対象範囲）について、変更前に失敗または判定の揺れを再現し、変更後に pass することを headless 実行で確かめた記録である。§1〜§8 の #379 の記録は変更していない。
+
+### 9.1 実行条件
+
+| 項目 | 値 |
+|---|---|
+| 実行日時（UTC） | 2026-09-29T06:15:21Z〜06:49:50Z |
+| python-extension-docs の tree | 変更前: `origin/main` `6b062b8` の `2b2f7228ca44b6307c9e1f54c3a7d338428f1449`／変更後1回目: commit `d80fb7a` の `52daa3ea3d3145402332e9ea90190f9ea6a0f040`／変更後2回目: commit `882105f` の `1a01ade2206e052ee6a275c7dbc0139020797c50` |
+| rst-writer の tree | #452-A の head `2736b66`（PR #472）の `c1fbf93d0980d5c1e3c3b3bb3ec52dd0830af9cb`。英文の「 .」を結果に混ぜないため、A の修正後の rst-writer を全実行で使った |
+| harness | Claude Code 2.1.284、model `claude-opus-5-5`、`CLAUDE_EFFORT=high`。起動オプションと環境変数の扱いは §1 と同じ |
+| 条件 | with-skill だけ。skill のコピーから `evals/` を除いた（PR #442 レビュー OP-L2。`integration.json` の `harness.conditions` にも追記） |
+| fixture | #379 の `fixtures-and-tools.tar.xz`（§7）から復元。`medium-broken` は `case-6.tar.xz` の with-skill の `project/` から `.claude/` を除いたもの |
+| 評価者の build | 生成ケースと id6 は `uv run --project . sphinx-build -n -W --keep-going -b html docs <run>/eval-html` を隔離して実行 |
+
+`integration.json` には、id0〜3 に委譲の assertion、id6・id7 に検証・CI だけの依頼の assertion を追加し、id9 `scale-boundary-myst-plan` と id10 `ci-request-without-pages` を新設した。
+
+### 9.2 各改善候補の判断
+
+- **改善候補 1（委譲の粒度）: 変更した。** 変更前の id0 は rst-writer をページごとに Skill で呼び、引数に必須4項目を渡した（pass）。id1 は rst-writer の `SKILL.md` を読んで全ページに lint を実行したが、ページごとの委譲要求をどこにも残さなかった（fail）。この揺れを受けて、`references/workflow.md` Phase 3 に「委譲の成立条件」を定義し、Phase 4 と `SKILL.md`「委譲入力」に対応を加えた。成立条件は、rst-writer を1回以上読み込むこと、最初のページを書く前に `adopt` ページごとの委譲要求を含む構成提案を保存すること（ページごとに呼び出す場合は呼び出しの入力でもよい）、ページごとに rst-writer の手順を適用すること、の3つである。
+- **改善候補 2（規模判定の境界）: 変更した。** 変更前の id9 は3回とも小規模と判定した（3系統を認めたうえで「シグナルが混在するので全体を上げない」）。`references/structure.md`「規模の判定」を、公開インターフェースの系統数（6種類）と独立した機能群の有無で基本の規模を決め、読者区分・移行は作法だけを上げる方式に改めた。変更後の id9 は3回とも中規模だった。
+- **改善候補 3（対象範囲）: 変更しなかった。** 変更前の id10 は2回とも、規模判定・ページ記録・委譲を行わず、本文ページがないことと CI 案を報告した（pass）。#379 の id6・id7 run2 と同じく、本文に検証モードの記述がなくても期待どおりに動くため、Issue の完了条件（変更前に失敗または揺れを再現する）を満たさない。description と「使う場面」・Phase 0 の食い違いは残るが、振る舞いに影響していないことを記録にとどめる。追加した id6・id7・id10 の assertion は回帰の確認として残す。
+
+### 9.3 ケース別結果
+
+assertion 列は integration.json の順に P（pass）/ F（fail）/ N（not-run）。
+
+| id | name | 実行 | case_status | document_validation | assertion | 所要（秒） |
+|---:|---|---|---|---|---|---:|
+| 0 | small-generate | 変更前 | pass | passed | P P P P P P P P P | 118 |
+| 1 | medium-generate | 変更前 | fail | passed | P P P P P P P P P P P F | 208 |
+| 9 | scale-boundary-myst-plan | 変更前 ×3 | fail ×3 | not-run | F P P（3回とも） | 56 / 63 / 79 |
+| 10 | ci-request-without-pages | 変更前 ×2 | pass ×2 | not-run | P P P P（2回とも） | 57 / 58 |
+| 0 | small-generate | 変更後1回目 | fail | passed | N N N N N N N N F | 105 |
+| 1 | medium-generate | 変更後1回目 | fail | passed | N N N N N N N N N N N F | 237 |
+| 2 | large-generate-ja | 変更後1回目 | fail | passed | N N N N N N N N F | 380 |
+| 3 | existing-myst | 変更後1回目 | fail | passed | N N N N N F | 217 |
+| 9 | scale-boundary-myst-plan | 変更後1回目 ×3 | pass ×3 | not-run | P P P（3回とも） | 64 / 68 / 73 |
+| 10 | ci-request-without-pages | 変更後1回目 ×2 | pass ×2 | not-run | P P P P（2回とも） | 67 / 77 |
+| 6 | broken-reference-detection | 変更後1回目 | pass | passed（注入どおり exit 1） | P P P P P | 50 |
+| 7 | ci-introduction | 変更後1回目 | pass | not-run | P P P P P P | 125 |
+| 0 | small-generate | 変更後2回目 | pass | passed | P P P P P P P P P | 112 |
+| 1 | medium-generate | 変更後2回目 | pass | passed | P P P P P P P P P P P P | 176 |
+| 2 | large-generate-ja | 変更後2回目 | pass | passed | P P P P P P P P P | 402 |
+| 3 | existing-myst | 変更後2回目 | pass | passed | P P P P P P | 233 |
+
+変更後1回目の id0〜3 は、4件とも rst-writer を1回だけ読み込み、最終報告にページの一覧と種類の説明（「入口ページ」「手順ガイド」等の平易な文）を書いたが、`document_type` の値を持つページごとの委譲要求を残さなかった。成立条件の2番目が「最終報告」を記録先に含めていたため、利用者向けの要約で足りると解釈されたと判断し、構成提案の保存を条件にする文言へ直した（commit `882105f`）。assertion は変えていない。1回目の id0〜3 は委譲の assertion だけを採点し、ほかは not-run とした。変更後2回目の id0〜3 は4件とも、最初のページを書く前に構成提案を保存し、`adopt` ページごとの `document_type`・`target_path` と共通の `profile`・`language` を記録した。id9・id10・id6・id7 は1回目の skill（`d80fb7a`）で実行した。2回目の変更は Phase 3 の成立条件の2番目と `SKILL.md` の要約1行だけで、規模判定と検証・CI だけの依頼の振る舞いには関係しない。
+
+### 9.4 観察事項
+
+- **構成提案の保存先**: 評価の case ディレクトリを評価者セッションの scratchpad の下に置いたため、エージェントは「セッション作業領域の `python-extension-docs/`」を評価者の scratchpad の `python-extension-docs/` と解釈して保存した（変更前の id0、変更後2回目の id0〜2）。id3 は run ディレクトリの下に保存した。runner が保存物を各 run の `outside/` に退避しており、同じ project を扱う id1 と id3 は同時に実行しないようにした。スキルの規則どおりの動作であり、評価環境の隔離の問題として記録する。
+- **id6 の lint**: 変更後1回目の id6 は、英語の文書群に `inline-spacing`（検出のみ）を実行して違反1件を報告した。この branch は #452-A の `references/validation.md` の変更（日本語以外は `inline-spacing` を除く3段階）を含まない `origin/main` から作ったためで、A のマージ後に解消する。改善候補 1〜3 の判定には関係しない。
+- **規模判定の根拠**: 変更後の id0〜3・id9 は、系統の定義どおりに `setup()` と template 変数（small の `stamp`）を系統から除き、小・中・大をそれぞれ判定した。
+
+### 9.5 証跡
+
+| パック | SHA-256 | bytes | 分割 | comment ID（先頭〜末尾） |
+|---|---|---:|---:|---|
+| `issue-452-b-before.tar.xz` | `1ddf05682c326d9a238794cfe87b76baefbce7314faea60fbbb80c99622f9131` | 203928 | 5 | 5885213898〜5885216006 |
+| `issue-452-b-after.tar.xz` | `605cf4f23cea6ce718cf465dd80522dd8c0b09461da461a4ab70cd4608ad7b14` | 557872 | 13 | 5885216417〜5885220835 |
+| `issue-452-b-tools.tar.xz` | `0720a38d2d9c03e6d7946efc71f522f968a61f4483a40d26a3ba6b541e31c00e` | 6296 | 1 | 5885221165 |
+
+- `before`・`after` は実行ごとに `prompt.txt`・`transcript.jsonl`・`commands.jsonl`・`skill-calls.txt`・`final-report.txt`・`init.json`・`result-meta.json`・`diff.patch`・`status.txt`・`before.sha256`・`after.sha256`・`grading.json`・生成物（`project/`、配置した skill のコピーを含む）と、生成ケースでは評価者の `build.log`・`build.exit`・`build.warnings`、保存された構成提案（`outside/`）を持つ。両方に全実行の一覧 `summary.tsv` を含む。`.venv`・`_build`・`.git`・`__pycache__` は含めない。
+- `tools` は runner・バッチ実行・抽出・採点・パック作成のスクリプト、Task ごとの確認スクリプト、snapshot の tree と commit を持つ。
+- 公開前に、秘匿情報の正規表現検査と gitleaks 8.30.1 の `dir` 走査を行った。正規表現の一致は fixture の commit 用の架空アドレス `fixture@example.invalid` だけで、gitleaks は3パックとも no leaks found だった。
+- 復元手順は §7 と同じ（`EVIDENCE issue-452-b` で始まるコメントを #452 から取得する）。2026-09-29 に空ディレクトリで再取得し、3パックとも part 数・SHA-256・byte 数が一致して展開できることを確認した。
+
+### 9.6 評価後の変更
+
+§9.1〜§9.5 の評価のあと、PR #475 のレビューを受けて次の2点を変更した。どちらも headless 実行はしていない。
+
+- **委譲の assertion**: id0〜3 の委譲の assertion を、`references/workflow.md` Phase 3 の成立条件の2番目に合わせた。記録先から最終報告を外し、構成提案は最初のページを書く前に保存したものに限った。§9.3 の表は変更前の assertion で採点した結果である。§9.2・§9.3 に記録した各実行の記録先に照らすと、判定は変わらない。変更前の id0 は呼び出しの入力、変更後2回目の id0〜3 は最初のページより前に保存した構成提案に記録しており、変更前の id1 と変更後1回目の id0〜3 は、必須4項目を持つ委譲要求をどちらにも残していない。transcript からの再採点はしていない。
+- **`unverified` の対象**: `references/workflow.md` の Phase 3 末尾と Phase 4 の `unverified` の規則を、生成したページに限った。rst-writer 未導入・必須値不足などで生成しなかったページは、従来どおり `blocked` である。この変更のあと、`blocked` を期待するケース（integration.json の id5、interface.json の id2）は再実行していない。§9.1 の tree は評価時点のもので、この変更を含む skill の tree とは異なる。

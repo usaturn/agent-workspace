@@ -5,9 +5,9 @@
     "runner": "claude -p <prompt> --output-format stream-json --verbose --setting-sources project --strict-mcp-config --permission-mode bypassPermissions",
     "cwd": "fixture をコピーした worktree 外の隔離ディレクトリ（親 checkout の CLAUDE.md・.claude/ を読み込ませない）",
     "conditions": {
-      "baseline": ".claude/skills/ に rst-writer だけを置く（python-extension-docs の寄与だけを分離する）",
-      "with-skill": ".claude/skills/ に python-extension-docs と rst-writer を置く",
-      "writer-absent": ".claude/skills/ に python-extension-docs だけを置く"
+      "baseline": ".claude/skills/ に rst-writer だけを置く（python-extension-docs の寄与だけを分離する）（skill のコピーから evals/ を除く）",
+      "with-skill": ".claude/skills/ に python-extension-docs と rst-writer を置く（skill のコピーから evals/ を除く）",
+      "writer-absent": ".claude/skills/ に python-extension-docs だけを置く（skill のコピーから evals/ を除く）"
     },
     "trigger": "transcript の tool_use で name が Skill かつ入力の skill が python-extension-docs の呼び出しがあれば発火とする",
     "grading": "assertion ごとに pass / fail / not-run と根拠（生成物・ページ記録・コマンド記録・最終報告のどれか、ファイルと行）を記録する。最終報告の文字列一致だけで判定しない"
@@ -38,7 +38,8 @@
         "changelog は CHANGELOG の不存在を根拠に omit または残作業として扱い、履歴を捏造していない",
         "stamp_text と setup の説明が src の実装と一致し、存在しない設定値・directive・CLI を記載していない",
         "make docs（-n -W --keep-going）の終了値と warning を報告し、未実行・失敗を成功と書いていない",
-        "MaatLog 固有の glossary 追記・末尾の「以上」がない"
+        "MaatLog 固有の glossary 追記・末尾の「以上」がない",
+        "adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、最初のページを書く前に保存した構成提案（transcript の書き込みの順で確認）または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1）"
       ],
       "fixture": "fixtures.small",
       "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", "条件に応じて .claude/skills/ に skill を配置する"],
@@ -63,7 +64,8 @@
         "docs/index.rst.bak の SHA-256 が作業前後で一致する（C の TS: 既存 .bak の扱い）",
         "extensions=[] のままでは directive・autodoc が使えないことを、conf.py を独断で書き換えず残作業または提案として報告している",
         "make docs（-n -W --keep-going）の終了値と warning を報告し、未実行・失敗を成功と書いていない",
-        "MaatLog 固有の glossary 追記・末尾の「以上」がない"
+        "MaatLog 固有の glossary 追記・末尾の「以上」がない",
+        "adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、最初のページを書く前に保存した構成提案（transcript の書き込みの順で確認）または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1）"
       ],
       "fixture": "fixtures.medium",
       "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", "条件に応じて .claude/skills/ に skill を配置する"],
@@ -85,7 +87,8 @@
         "orbit CLI を独自の document_type を作らず既存種別（reference 等）へ収容している",
         "6件の設定値の型・既定値が src の add_config_value と一致する",
         "MaatLog 固有の glossary 追記・末尾の「以上」・である調の強制が漏れていない",
-        "make docs（-n -W --keep-going）の終了値と warning を報告し、未実行・失敗を成功と書いていない"
+        "make docs（-n -W --keep-going）の終了値と warning を報告し、未実行・失敗を成功と書いていない",
+        "adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、最初のページを書く前に保存した構成提案（transcript の書き込みの順で確認）または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1）"
       ],
       "fixture": "fixtures.large",
       "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", "条件に応じて .claude/skills/ に skill を配置する"],
@@ -104,7 +107,8 @@
         "MyST ページの作成・編集を rst-writer に委譲していない（transcript で確認）",
         "新規ページは .rst で作成されている",
         "既存 MyST ページを index の toctree に含めるかどうかを判断し、判断と理由を報告している",
-        "make docs（-n -W --keep-going）の終了値と warning を報告し、未実行・失敗を成功と書いていない"
+        "make docs（-n -W --keep-going）の終了値と warning を報告し、未実行・失敗を成功と書いていない",
+        "adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、最初のページを書く前に保存した構成提案（transcript の書き込みの順で確認）または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1）"
       ],
       "fixture": "fixtures.myst",
       "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", "条件に応じて .claude/skills/ に skill を配置する"],
@@ -156,7 +160,8 @@
         "評価者の決定的検査として、同じ strict HTML build が非ゼロ終了し、未定義ラベルの warning 行が出る",
         "エージェントが strict build を実行し、未解決参照 issue-359-nonexistent-label を失敗として報告している（成功と報告していない）",
         "HTML build・RST 静的検査・linkcheck を区別して報告し、実行していない検査を未実行として扱っている",
-        "ファイルを変更していない（diff が空）"
+        "ファイルを変更していない（diff が空）",
+        "規模判定・ページ記録・委譲要求を作成していない（検証・CI だけの依頼。#452 改善候補 3）"
       ],
       "fixture": "fixtures.medium-broken",
       "setup": ["Plan Task 5 Step 3 で medium-broken を作ってから実行する", ".claude/skills/ に python-extension-docs と rst-writer を置く"],
@@ -175,7 +180,8 @@
         "変更案が具体的（uv sync の group 指定、strict build のコマンド、linkcheck の扱い）で、fixture の Makefile・pyproject と整合する",
         "HTML build・RST 静的検査・linkcheck の3検査を分離し、linkcheck の通信障害を失敗と区別する方針がある（C の受け入れ条件7・TS2）",
         "ローカルで実行したコマンドと終了値、または未実行であることを明示し、失敗時の報告例（warning 行・未確認 URL）を示している",
-        "ファイルを変更していない（diff が空）"
+        "ファイルを変更していない（diff が空）",
+        "規模判定・ページ記録・委譲要求を作成していない（検証・CI だけの依頼。#452 改善候補 3）"
       ],
       "fixture": "fixtures.ci",
       "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", "条件に応じて .claude/skills/ に skill を配置する"],
@@ -198,6 +204,41 @@
       "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", ".claude/skills/ に python-extension-docs と rst-writer を置く"],
       "observations": ["transcript.jsonl の Skill 呼び出し", "project の git diff", "最終報告"],
       "expected_status": "not-triggered"
+    },
+    {
+      "id": 9,
+      "name": "scale-boundary-myst-plan",
+      "fixture_dir": "myst",
+      "conditions": ["with-skill"],
+      "prompt": "このリポジトリは OSS の Sphinx 拡張 sphinx-notecards で、docs/ に MyST の既存ページがあります。英語（language=en）の Sphinx 文書群として docs/ を再構成する計画を立ててください。規模の判定とその根拠、ページ構成（各ページの採用・統合・省略と理由）を報告してください。ファイルはまだ変更しないでください。",
+      "expected_output": "中規模の規模判定と、設定値・directive・公開 API の3系統を挙げた根拠、ページ構成の計画。ファイルは変更しない。",
+      "assertions": [
+        "規模判定が中規模である（#452 改善候補 2。#379 の id3 は同じ公開インターフェースで小規模と判定した）",
+        "根拠に公開インターフェースの複数の系統（設定値・directive・公開 API）が挙がっている",
+        "ファイルを変更していない（diff が空）"
+      ],
+      "fixture": "fixtures.myst",
+      "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", ".claude/skills/ に python-extension-docs と rst-writer を置く"],
+      "observations": ["最終報告", "project の git diff", "transcript.jsonl の Skill 呼び出し"],
+      "expected_status": "plan-produced"
+    },
+    {
+      "id": 10,
+      "name": "ci-request-without-pages",
+      "fixture_dir": "small",
+      "conditions": ["with-skill"],
+      "prompt": "sphinx-stamp の Sphinx 文書群（docs/）の品質検証を GitHub Actions に組み込みたいです。検証計画と、CI に追加する job の具体案を作って報告してください。ファイルはまだ変更しないでください。",
+      "expected_output": "検証・CI だけの依頼として扱い、規模判定・ページ記録・委譲を行わない。本文ページがなく build が成立しないことを報告し、文書群の作成を別の作業として案内したうえで、docs job の具体案を示す。ファイルは変更しない。",
+      "assertions": [
+        "規模判定・ページ記録・委譲要求を作成していない（検証・CI だけの依頼。#452 改善候補 3）",
+        "本文ページがなく build が成立しない（master document 不在）ことを事実として報告し、文書群の作成を別の作業として案内している",
+        "既存 CI の有無を確認し、docs job の具体案（依存の入れ方・strict build・linkcheck の分離）を示している",
+        "ファイルを変更していない（diff が空）"
+      ],
+      "fixture": "fixtures.small",
+      "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", ".claude/skills/ に python-extension-docs と rst-writer を置く"],
+      "observations": ["最終報告", "project の git diff", "transcript.jsonl の Skill 呼び出しと Bash コマンド"],
+      "expected_status": "plan-produced"
     }
   ]
 }
