@@ -50,13 +50,16 @@ def make_session_dir(main_root: Path, topic: str) -> Path:
     """``<main_root>/tmp/agents/<topic>.XXXXXX`` を作り、その絶対パスを返す。"""
     if TOPIC_PATTERN.fullmatch(topic) is None:
         raise AgentTmpError(f"invalid topic {topic!r}: use {TOPIC_PATTERN.pattern}")
-    ignored = _git(main_root, "check-ignore", "-q", AGENTS_DIR.as_posix())
-    if ignored.returncode != 0:
-        raise AgentTmpError(f"{AGENTS_DIR.as_posix()} is not ignored by git in {main_root}")
     agents_dir = main_root / AGENTS_DIR
     resolved = agents_dir.resolve()
-    if not resolved.is_relative_to(main_root.resolve()):
+    main_resolved = main_root.resolve()
+    if not resolved.is_relative_to(main_resolved):
         raise AgentTmpError(f"{AGENTS_DIR.as_posix()} resolves outside the main worktree: {resolved}")
+    # symlink の先で判定する。`tmp/agents` の文字列だけでは、追跡対象のディレクトリを指す symlink を見逃す。
+    target = resolved.relative_to(main_resolved).as_posix()
+    ignored = _git(main_root, "check-ignore", "-q", target)
+    if ignored.returncode != 0:
+        raise AgentTmpError(f"{target} is not ignored by git in {main_root}")
     agents_dir.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix=f"{topic}.", dir=agents_dir)).resolve()
 

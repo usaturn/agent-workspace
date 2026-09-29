@@ -120,6 +120,22 @@ def test_make_session_dir_refuses_symlink_escaping_main_worktree(tmp_path: Path,
     assert list(outside.iterdir()) == []
 
 
+def test_make_session_dir_refuses_symlink_into_unignored_directory(tmp_path: Path) -> None:
+    # `tmp/agents` itself matches the `tmp` ignore rule, so only the resolved target shows it is tracked.
+    main = make_repo(tmp_path / "main")
+    src = main / "src"
+    src.mkdir()
+    (src / "keep.py").write_text("x = 1\n", encoding="utf-8")
+    git(main, "add", "src/keep.py")
+    git(main, "commit", "-m", "tracked src")
+    (main / "tmp").mkdir()
+    (main / "tmp/agents").symlink_to(Path("../src"), target_is_directory=True)
+
+    with pytest.raises(agent_tmp.AgentTmpError, match="not ignored"):
+        agent_tmp.make_session_dir(main, "issue-333")
+    assert [path.name for path in src.iterdir()] == ["keep.py"]
+
+
 def test_cli_rejects_invalid_topic_without_stdout(capsys: pytest.CaptureFixture[str]) -> None:
     assert agent_tmp.main(["mkdir", "bad/topic"]) == 1
 
