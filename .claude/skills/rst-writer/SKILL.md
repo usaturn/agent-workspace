@@ -27,7 +27,7 @@ OSS の `document_type` は必須の明示値であり、`target_path` のファ
 
 入力、root・所属先、対象 project の設定、必要なリソースを確認してから、次の順に読む。
 
-1. [共通 RST guide](references/rst-core-style-guide.md): ページ・節ラベル、構造、参照、表・リスト、インライン記法、4段階の静的検査
+1. [共通 RST guide](references/rst-core-style-guide.md): ページ・節ラベル、構造、参照、表・リスト、インライン記法、`language` に応じた段階の静的検査
 2. 選択した [MaatLog profile](references/profiles/maatlog.md) または [OSS Python Extension profile](references/profiles/oss-python-extension.md): 出力先、文体、用語集、検査・build の方針
 3. OSS の場合だけ [Sphinx semantic markup](references/sphinx-semantic-markup.md): 有効な role/directive の選択と fallback
 4. [文書種別表](references/document-types.md) が選択した profile と document_type に対応づける template
@@ -53,7 +53,7 @@ Git 管理外の root では `git status` に頼らず、予定する作成・li
    OSS は指定 `target_path` の1ファイルだけを変更し、toctree・設定・依存・glossary を便乗編集しない。
 2. MaatLog では本文の全出現の専門用語をマークし、選択した **公開 checkout** の既存 `docs/glossary.rst` と照合する。
    今回本文で使った未定義語だけ既存用語集へ追記する。OSS にはこの副作用を持ち込まない。
-3. 選択した lint project で対象 RST に共通 guide の4検査を順番どおり実行する。
+3. 選択した lint project で対象 RST に、共通 guide が `language` に応じて定める検査を順番どおり実行する。
    MaatLog は公開 checkout を uv project に指定し、今回用語集を編集した場合だけ用語集も検査する。
    OSS は profile の確認順で linter の提供元を確定し、得られなければ借用せず lint 未検証と報告する。
    実行前に `uv run` の lock 更新や lint の backup 出力先を確認する。作業前から存在した `.bak` や
@@ -63,7 +63,7 @@ Git 管理外の root では `git status` に頼らず、予定する作成・li
    既存 wrapper がなければ確認済み環境で `sphinx-build -n -W --keep-going` を候補とする。
    作業前から存在した再生成可能な build 出力（既存 wrapper が生成する HTML など）や今回生成した出力だけなら、build を実行・再実行してよい。
    生成物以外の既存ファイルを上書き・削除するおそれがある場合や、生成物か確認できない場合は、実行前に停止して未検証と報告する。
-   対象 RST を修正したら影響した4検査と build を再実行し、失敗や未実行を成功に置き換えない。
+   対象 RST を修正したら影響した検査と build を再実行し、失敗や未実行を成功に置き換えない。
    MaatLog の通常執筆には OSS の Sphinx build 要件を適用しない。
 5. 最終差分と終了値を確認し、対象パス、変更ファイル、実行したコマンド・結果、警告と未検証項目を報告する。
    差分が残ってよいのは対象パスと MaatLog の用語集だけである。ただし、確認済みの build 出力先にある
