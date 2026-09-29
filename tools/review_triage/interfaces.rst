@@ -208,11 +208,11 @@ Jev の回答は助言であり、指摘の成立を示す検証証拠ではな�
    * - ``SeveritySummary``
      - ``_Strict``
      - ``by_model: dict[str, Severity]`` 、 ``highest: Severity`` 、 ``lowest: Severity`` 、 ``agreement: bool``
-     - ``by_model`` は空でない。 ``highest`` ・ ``lowest`` ・ ``agreement`` は ``by_model`` と一致する。元 severity から ``summarize_severity()`` で決定論的に作り、Jev の Score は使わない
+     - ``by_model`` のキーは対象の指摘と重複候補の ``finding_id`` 、値は各指摘の元の severity であり、空でない。 ``highest`` ・ ``lowest`` ・ ``agreement`` は ``by_model`` と一致する。元 severity から ``summarize_severity()`` で決定論的に作り、Jev の Score は使わない
    * - ``TriageDecision``
      - ``_Strict``
      - ``finding_id: str`` 、 ``proposal: Proposal`` 、 ``duplicate_candidates: tuple[str, ...]`` 、 ``severity_summary: SeveritySummary`` 、 ``evidence_refs: tuple[str, ...]`` 、 ``escalation_reasons: tuple[str, ...]`` 、 ``answers: dict[str, Answer]`` （判断に使った回答）、 ``advisory: Literal[True]``
-     - ``advisory`` は常に ``True`` 。 ``proposal=human_review`` なら ``escalation_reasons`` は空でない
+     - ``advisory`` は常に ``True`` 。 ``proposal=human_review`` なら ``escalation_reasons`` は空でない。 ``escalation_reasons`` の各要素の形式は :ref:`エスカレーション理由 <interfaces_escalation>` で定める
    * - ``TriageReport``
      - ``_Strict``
      - ``version`` 、 ``repository: Repository`` 、 ``review_dir: str`` 、 ``reviewed_head: str`` 、 ``model_id_requested: str`` 、 ``model_id_responded: str | None`` 、 ``question_set_version: str`` 、 ``thresholds: Thresholds`` 、 ``status: ReportStatus`` 、 ``reason: str`` 、 ``decisions: tuple[TriageDecision, ...]`` 、 ``unparsed_count: int`` 、 ``generated_at: str``
@@ -245,12 +245,13 @@ Jev の回答は助言であり、指摘の成立を示す検証証拠ではな�
     build_request(state: PreparedState, *, questions: Mapping[str, Question], model: str) -> SystemOneRequest
     SystemOneClient(*, api_key: str | None, model: str, transport: Transport | None = None, timeout_s: float = 30.0, max_request_bytes: int = REQUEST_BYTE_LIMIT, max_calls: int = 50)
     SystemOneClient.evaluate(request: SystemOneRequest) -> ClientOutcome
-    triage(batch: ReviewBatch, outcomes: Sequence[ClientOutcome], *, thresholds: Thresholds) -> TriageReport
+    triage(batch: ReviewBatch, outcomes: Sequence[ClientOutcome], *, thresholds: Thresholds, generated_at: str | None = None) -> TriageReport
     render_report(report: TriageReport) -> str
 
-CLI と評価の入口は次のとおりである ::
+CLI と評価の入口は次のとおりである。
+CLI のオプション・出力・手順は ``README.rst`` に定める ::
 
-    uv run --project tools/devenv --no-sync python -m tools.review_triage --review-dir DIR --reviewed-head SHA --output-dir OUT [--live] [--response-file FILE]   （終了コード 0 = レポート生成、2 = 入力/利用方法エラー）
+    uv run --project tools/devenv --no-sync python -m tools.review_triage --review-dir DIR --repository REPO --reviewed-head SHA --output-dir OUT [--source-repo PATH] [--diff-base SHA] [--allow-file FILE] [--live | --response-file FILE] [--thresholds FILE] [--max-calls N]   （終了コード 0 = レポート生成、2 = 入力/利用方法エラー）
     uv run --project tools/devenv --no-sync python -m tools.review_triage.evaluate --dataset DATASET --responses RESPONSES --output-dir OUTPUT
 
 .. list-table:: 署名の担当
@@ -265,7 +266,7 @@ CLI と評価の入口は次のとおりである ::
      - レビューディレクトリを ``ReviewBatch`` に分解する。 ``repository`` はディレクトリ名や本文から推定できないため呼び出し側が明示する。解釈できないブロックは ``unparsed`` に残す
    * - ``prepare_state``
      - input（#383）。 ``state.py``
-     - 1 指摘または重複候補 1 組ごとに ``PreparedState`` を1件作る。バッチ全体を1つの state にしない。 ``allowed_source_hashes`` に一致しない内容は ``allowed=False`` にする
+     - 1 指摘または重複候補 1 組ごとに ``PreparedState`` を1件作る。バッチ全体を1つの state にしない。 ``allowed_source_hashes`` の要素は ``PreparedState.content_sha256`` （送る節の全文 ``canonical_sections(sections)`` の SHA-256）であり、含まれない state は ``allowed=False`` にする
    * - ``build_request``
      - foundation（#381）。 ``questions.py``
      - 許可済みで上限内の state と質問から ``SystemOneRequest`` を組み立てる純粋関数
@@ -274,13 +275,13 @@ CLI と評価の入口は次のとおりである ::
      - request を1回だけ送り ``ClientOutcome`` を返す。自動 retry をしない
    * - ``triage``
      - policy（#387）。 ``policy.py``
-     - 1 指摘・1 組ごとの outcome を ``finding_ids`` で batch に対応づけ、 ``TriageReport`` を作る
+     - 1 指摘・1 組ごとの outcome を ``finding_ids`` で batch に対応づけ、 ``TriageReport`` を作る。 ``generated_at`` を省略したときだけ UTC の現在時刻を読む
    * - ``render_report``
      - policy（#387）。 ``report.py``
      - ``TriageReport`` を人が読むレポート文字列にする。state 本文を含めない
    * - CLI
      - cli（#389）。 ``__main__.py`` ・ ``cli.py``
-     - 入力・接続・判定を結線する。 ``--live`` が無ければ通信しない
+     - 入力・接続・判定を結線する。 ``--live`` と許可ファイルが無ければ通信せず、 ``allowed=False`` の state では ``build_request`` を呼ばない
    * - evaluate
      - evaluation（#391）。 ``evaluate.py``
      - 保存した応答とラベルから閾値と精度を評価する。CLI の実装は変えない
@@ -322,14 +323,55 @@ client の振る舞い
 
 ``SystemOneClient`` は次の振る舞いを守る
 
-- ``api_key`` が ``None`` なら通信を0回にして ``no_key`` を返す
-- 未許可の state に由来する request は通信を0回にして ``not_allowed`` を返す
-- ``payload_bytes()`` が ``max_request_bytes`` を超えたら ``too_large`` を返し、 ``max_calls`` を超えたら ``call_budget`` を返す
-- redirect を追わず、自動 retry をしない
-- 既定の model は ``DEFAULT_MODEL_ID`` （ ``jev-latest`` ）である。
-  実応答の ``model`` を ``SystemOneResponse`` に残す
+- ``model`` は既定値を持たない。
+  呼び出し側（CLI）が ``DEFAULT_MODEL_ID`` （ ``jev-latest`` ）を渡し、実応答の ``model`` を ``SystemOneResponse`` に残す
+- 送信前に次の表の順で検査し、最初に当たった失敗を通信0回の outcome で返す
+- redirect を追わず、自動 retry をしない。
+  retry を有効にする引数も持たない
+- ``SystemOneResponse.request_id`` は応答の ``x-typesafe-request-id`` ヘッダの値である。
+  英数字と ``._:-`` からなる 128 文字以内の値でなければ ``None`` にする
 - 実装とテストに実キーを要求しない。
   テストは ``Transport`` の fake で応答を再生する
+
+.. list-table:: 送信前の検査
+   :header-rows: 1
+   :widths: 1 6 2
+
+   * - 順
+     - 条件
+     - ErrorKind
+   * - 1
+     - ``api_key`` が ``None`` か空白だけ、または HTTP ヘッダ値に使えない（可視 ASCII 以外を含む、4096 文字を超える）
+     - ``no_key``
+   * - 2
+     - state 本文または ``finding_ids`` を UTF-8 にできない（孤立サロゲートを含む）
+     - ``invalid_request``
+   * - 3
+     - state 本文の digest が ``state_sha256`` と一致しない
+     - ``not_allowed``
+   * - 4
+     - request の ``model`` が client の ``model`` と異なる
+     - ``invalid_request``
+   * - 5
+     - ``payload_bytes()`` が ``max_request_bytes`` を超える
+     - ``too_large``
+   * - 6
+     - 送信回数が ``max_calls`` に達している
+     - ``call_budget``
+
+client は次の補助の名前も公開する。
+CLI はキーの読み出しや疎通確認の request を自前で作らず、これらを使う
+
+.. code-block:: python
+
+    api_key_from_env(environ: Mapping[str, str] | None = None) -> str | None  # TYPESAFE_API_KEY だけを読む。空なら None
+    connectivity_request(*, model: str = DEFAULT_MODEL_ID) -> SystemOneRequest  # 疎通確認用の固定の合成 request
+    HttpsTransport(*, max_response_bytes: int = RESPONSE_BYTE_LIMIT, connection_factory: ConnectionFactory | None = None)
+    TransportError(kind: ErrorKind, safe_message: str)  # transport が失敗種別を明示するときに送出する
+    API_KEY_ENV = "TYPESAFE_API_KEY"
+    REQUEST_ID_HEADER = "x-typesafe-request-id"
+    RESPONSE_BYTE_LIMIT = 1_000_000
+    MAX_TIMEOUT_S = 300.0
 
 .. _interfaces_errors:
 
@@ -349,16 +391,16 @@ policy は ``invalid_request`` 以外の失敗を障害として扱い、 ``Repo
      - 生成元
      - policy の扱い
    * - ``no_key``
-     - API キーが無い。通信は0回
+     - API キーが無い、空白だけ、または HTTP ヘッダ値に使えない。通信は0回
      - client
      - 全件 ``human_review`` へフォールバックする
    * - ``not_allowed``
-     - 送信を許可されていない state。通信は0回
-     - client。 ``build_request`` の ``NotAllowedStateError`` を受けた場合は CLI
+     - 送信を許可されていない state。client は state 本文と ``state_sha256`` の不一致で判定する。通信は0回
+     - client。CLI は ``allowed=False`` の state で ``build_request`` を呼ばず、outcome を作らない
      - 全件 ``human_review`` へフォールバックする
    * - ``too_large``
      - ``payload_bytes()`` が ``max_request_bytes`` を超えた
-     - client。 ``build_request`` の ``StateTooLargeError`` を受けた場合は CLI
+     - client。 ``STATE_CHAR_LIMIT`` を超える state は input が ``allowed=False`` にするため、CLI は送らない
      - 全件 ``human_review`` へフォールバックする
    * - ``call_budget``
      - 呼び出し回数が ``max_calls`` を超えた
@@ -369,7 +411,7 @@ policy は ``invalid_request`` 以外の失敗を障害として扱い、 ``Repo
      - client
      - 全件 ``human_review`` へフォールバックする
    * - ``connection``
-     - 接続に失敗した
+     - 接続に失敗した。HTTP status によらず、応答本文が Content-Length に届く前に切れた場合を含む
      - client
      - 全件 ``human_review`` へフォールバックする
    * - ``tls``
@@ -385,7 +427,7 @@ policy は ``invalid_request`` 以外の失敗を障害として扱い、 ``Repo
      - client
      - 全件 ``human_review`` へフォールバックする
    * - ``invalid_request``
-     - 422 が返った
+     - 422 が返った。または送信前の検査で、本文を UTF-8 にできない、request の model が client と異なる（通信は0回）
      - client
      - 送信側の不正として実装エラー扱いにし、障害と区別して報告する。助言は出さず、該当する指摘は ``human_review`` にする
    * - ``rate_limit``
@@ -416,6 +458,70 @@ policy は ``invalid_request`` 以外の失敗を障害として扱い、 ``Repo
     ``ValueError`` の派生
 :``ValueError``:
     質問が空である、質問 ID が規約に合わない、または指示文が参照する節キーが state に無い
+
+.. _interfaces_escalation:
+
+エスカレーション理由
+====================
+
+``TriageDecision.escalation_reasons`` の各要素は ``<code>`` または ``<code>: <detail>`` の文字列である。
+``<code>`` は ``policy.EscalationCode`` （ ``enum.StrEnum`` ）の24値のいずれかであり、集計は先頭のコードで行う。
+``<detail>`` は finding id・質問 ID・値などの補足であり、レビュー本文や state 本文を含めない
+
+.. list-table:: EscalationCode
+   :header-rows: 1
+   :widths: 3 6
+
+   * - 値
+     - 条件
+   * - ``report_fallback``
+     - レポートが ``fallback`` （障害・キーなし・未送信・batch に無い finding id を参照する outcome）
+   * - ``report_uncalibrated``
+     - request の model が ``Thresholds.model_id`` と異なる
+   * - ``status_resolved``
+     - 指摘が resolved。以降の検査をしない
+   * - ``status_pending``
+     - 指摘が pending。以降の検査をしない
+   * - ``head_unknown``
+     - ``reviewed_head`` も ``detected_head`` も無い
+   * - ``head_mismatch``
+     - 指摘の HEAD と対象 HEAD が前方一致しない
+   * - ``insufficient_evidence``
+     - ``location`` または ``evidence`` が無い
+   * - ``design_judgment_marker``
+     - 見出しが【要設計判断】
+   * - ``missing_outcome``
+     - active な指摘の outcome が0件（未許可・未送信を含む）
+   * - ``duplicate_outcome``
+     - 同じ指摘の outcome が2件以上
+   * - ``invalid_request``
+     - outcome の失敗種別が ``invalid_request``
+   * - ``answer_missing``
+     - ``applies_*`` または ``proposal_*`` の回答が無い
+   * - ``answer_type_mismatch``
+     - 回答の型が質問の型と異なる
+   * - ``answer_unexpected``
+     - 質問に無い ID の回答がある
+   * - ``choice_outside_criteria``
+     - ``proposal_*`` の choice が4区分のいずれでもない
+   * - ``applies_uncertain``
+     - ``noul_no_max < noul < noul_yes_min``
+   * - ``proposal_low_confidence``
+     - ``confidence < choice_min_confidence``
+   * - ``model_chose_human_review``
+     - モデルが ``human_review`` を選んだ
+   * - ``applies_proposal_conflict``
+     - applies が yes なのに ``reject`` 、または no なのに ``fix_now`` ・ ``separate_issue``
+   * - ``verified_finding_rejected``
+     - 【検証済み】の指摘にモデルが ``reject`` を選んだ
+   * - ``severe_not_fix_now``
+     - 重複候補を含む severity に ``critical`` ・ ``high`` ・ ``unknown`` があるのに ``reject`` ・ ``separate_issue``
+   * - ``pair_invalid``
+     - 組の outcome を使えない（重複・ ``invalid_request`` ・回答の欠落・型の違い・想定外の回答）
+   * - ``duplicate_uncertain``
+     - 組の ``noul`` が ``noul_no_max`` と ``noul_yes_min`` の間
+   * - ``duplicate_proposal_conflict``
+     - 確信ありの重複候補と提案が異なる
 
 .. _interfaces_questions:
 
@@ -464,7 +570,8 @@ input は state の節キーを次のとおり作る。
     pair の各指摘の原文
 :``evidence_a`` と ``evidence_b``:
     pair の各指摘の committed 内容の抜粋。
-    任意
+    任意。
+    v1 の input は作らず、pair に ``committed_context`` を渡すと ``ValueError`` にする
 
 .. _interfaces_questions_text:
 
