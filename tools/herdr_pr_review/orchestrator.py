@@ -549,7 +549,7 @@ def _run_planner(
     artifacts = [slot.artifact for slot in reviewers if slot.artifact is not None]
     try:
         args = review_fix_planning_args(target, review_dir=planning_review_dir(target, repo_root, artifacts))
-    except ValueError as error:
+    except (ValueError, ArtifactError) as error:
         detail = f"review-fix-planning の args を組み立てられませんでした: {error}"
         notifier.send(f"planner（{config.planner.command}）: {detail}")
         return SlotResult(

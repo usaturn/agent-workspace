@@ -730,6 +730,25 @@ def test_unusable_review_dir_name_fails_planning(tmp_path: Path) -> None:
     assert fake.remaining_launches() == {"plan": 1}
 
 
+def test_unreadable_review_root_at_the_planner_stage_fails_planning(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude")], "plan": [AgentScript(kind="claude")]})
+    # 完了待ちは reviews/ だけを読む。public/reviews/ は 10 秒以降読めず、planner の段階で初めて読む
+    _unreadable_between(clock, tmp_path / "public" / "reviews", 10.0, math.inf)
+    _save_at(clock, 204.0, tmp_path / "reviews" / "#445-feat-x" / "claude.md", "review")
+
+    result = _run(fake, clock, _config("ccd"), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_FAILED
+    assert [slot.status for slot in result.reviewers] == [SlotStatus.COMPLETED]
+    planner = result.planner
+    assert planner is not None
+    assert (planner.status, planner.pane_id) == (SlotStatus.PROMPT_FAILED, None)
+    assert "レビュー成果物の場所を読めません" in planner.detail
+    assert fake.remaining_launches() == {"plan": 1}
+    assert "review-fix-planning を起動できませんでした" in fake.notifications[-1][1]
+
+
 class _BrokenTabHerdr(FakeHerdr):
     def create_tab(self, *, label: str, cwd: Path) -> CreatedTab:
         raise HerdrError(HerdrErrorCode.EXECUTION_FAILED, "herdr is not running")
