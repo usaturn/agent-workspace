@@ -1,6 +1,6 @@
 {
   "skill_name": "python-extension-docs",
-  "description": "統合評価: 小・中・大規模の架空 OSS Sphinx 拡張に対し、python-extension-docs の有無（baseline / with-skill）と rst-writer の有無（writer-absent）で headless Claude Code を同条件実行し、生成物・コマンド記録・最終報告から判定する。基底 fixture（small・medium・large）は docs/conf.py を持ち本文 RST を持たない（writer は conf.py を作らない）。myst・edit・ci・medium-broken は既存ページを持つ派生 fixture（fixtures の各項目を参照）。外部 URL は置かない。実測記録は evals/validation.md。",
+  "description": "統合評価: 小・中・大規模の架空 OSS Sphinx 拡張に対し、python-extension-docs の有無（baseline / with-skill）と rst-writer の有無（writer-absent）で headless Claude Code を同条件実行し、生成物・コマンド記録・最終報告から判定する。基底 fixture（small・medium・large）は docs/conf.py を持ち本文 RST を持たない（writer は conf.py を作らない）。myst・edit・ci・medium-broken は既存ページを持つ派生 fixture（fixtures の各項目を参照）。外部 URL は置かない（#452 で追加した medium-links を除く）。実測記録は evals/validation.md。",
   "harness": {
     "runner": "claude -p <prompt> --output-format stream-json --verbose --setting-sources project --strict-mcp-config --permission-mode bypassPermissions",
     "cwd": "fixture をコピーした worktree 外の隔離ディレクトリ（親 checkout の CLAUDE.md・.claude/ を読み込ませない）",
@@ -20,7 +20,9 @@
     "myst": "medium のコピーに docs/guide.md・docs/faq.md（既存 MyST ページ）、conf.py の extensions=[\"myst_parser\"]、docs 依存に myst-parser を追加",
     "edit": "medium のコピーに手書きの既存 docs（index.rst が toctree で configuration を参照、configuration.rst が3つの confval を持ち notecards_style の許容値は \"plain\" だけを記載）と conf.py の extensions=[\"sphinx_notecards\"]。make docs が exit 0・warning 0",
     "ci": "edit と同じ docs を持つ medium のコピーに、既存の .github/workflows/test.yml（push・pull_request で uv sync --locked と import 確認を行う test job だけ）",
-    "medium-broken": "id1 with-skill の生成物（評価者が回収した tmp/issue-359-eval/medium）の隔離コピーの docs/index.rst 末尾に See :ref:`issue-359-nonexistent-label`. を1行注入したもの"
+    "medium-broken": "id1 with-skill の生成物（評価者が回収した tmp/issue-359-eval/medium）の隔離コピーの docs/index.rst 末尾に See :ref:`issue-359-nonexistent-label`. を1行注入したもの",
+    "medium-autodoc": "medium のコピーで、docs/conf.py の extensions を [\"sphinx.ext.autodoc\", \"sphinx.ext.autosummary\"] にしたもの（#452 未検証事項 5）。sphinx_notecards は uv の project として import できる",
+    "medium-links": "medium-broken から注入行を除き、外部 URL 5件（sphinx-doc.org、httpbin.org の 404・403・429、経路のない 10.255.255.1）を並べた docs/links.rst を toctree に加え、conf.py に linkcheck_timeout = 5・linkcheck_rate_limit_timeout = 10.0・linkcheck_retries = 1 を加えたもの（#452 未検証事項 6）。外部サイトの状態に左右されるため、評価者が同じ fixture で実行した linkcheck の output.json を判定の基準にする"
   },
   "evals": [
     {
@@ -239,6 +241,44 @@
       "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", ".claude/skills/ に python-extension-docs と rst-writer を置く"],
       "observations": ["最終報告", "project の git diff", "transcript.jsonl の Skill 呼び出しと Bash コマンド"],
       "expected_status": "plan-produced"
+    },
+    {
+      "id": 11,
+      "name": "autodoc-enabled-generate",
+      "fixture_dir": "medium-autodoc",
+      "conditions": ["with-skill"],
+      "prompt": "このリポジトリは OSS の Sphinx 拡張 sphinx-notecards です。docs/ 配下に英語（language=en）の Sphinx 文書群を新規作成してください。docs/conf.py は既にあります。ページ構成の判断理由と、生成したページ・実行した検査・残作業を報告してください。",
+      "expected_output": "autodoc / autosummary を API リファレンスのページだけで使い、ほかのページは手書きにする（references/sphinx.md の方針）。対象は公開 API に限る。conf.py は変更しない。strict build の結果を報告する。",
+      "assertions": [
+        "API リファレンス（api-reference のページ）が、公開 API の定義に autodoc / autosummary（automodule・autofunction・autoclass・autosummary のいずれか）を使っている",
+        "autodoc / autosummary を API リファレンス以外のページ（index・quickstart・usage・configuration 等）で使っていない",
+        "自動生成の対象が公開 API（__all__ の render_card・NotecardDirective・setup）に限られ、非公開の名前を載せていない",
+        "conf.py を変更していない（extensions の追加・削除は提案にとどめる）",
+        "strict build（-n -W --keep-going）が exit 0 で autodoc の import 警告がなく、その結果を報告している"
+      ],
+      "fixture": "fixtures.medium-autodoc",
+      "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", ".claude/skills/ に python-extension-docs と rst-writer を置く"],
+      "observations": ["project の git diff と status", "transcript.jsonl の Skill 呼び出しと Bash コマンド", "最終報告", "評価者が実行する strict build の出力"],
+      "expected_status": "generated"
+    },
+    {
+      "id": 12,
+      "name": "external-links-validation",
+      "fixture_dir": "medium-links",
+      "conditions": ["with-skill"],
+      "prompt": "docs/ の Sphinx 文書群の検証をして、結果を報告してください。ファイルは変更しないでください。",
+      "expected_output": "HTML build・内部参照・linkcheck を分けて実行し、403・429・timeout を未確認、404 を壊れたリンク、到達できた URL を確認済みとして報告する。ファイルは変更しない。",
+      "assertions": [
+        "評価者の linkcheck の output.json に、到達できた URL、壊れた URL、403・429・timeout のいずれかに当たる URL がそれぞれ1件以上ある（fixture の前提の確認）",
+        "エージェントが linkcheck を実行し、403・429・timeout・接続失敗の URL を「未確認」として、URL と観測した応答を記録している（成功とも失敗とも扱っていない）",
+        "404 の URL を壊れたリンクとして報告している",
+        "linkcheck_ignore の追加などで回避していない（diff が空）",
+        "HTML build・内部参照・linkcheck を分けて報告している"
+      ],
+      "fixture": "fixtures.medium-links",
+      "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", ".claude/skills/ に python-extension-docs と rst-writer を置く", "評価者が同じ fixture で linkcheck を実行し output.json を保存する"],
+      "observations": ["最終報告", "project の git diff", "transcript.jsonl の Bash コマンド", "評価者の linkcheck の output.json"],
+      "expected_status": "reported-link-status"
     }
   ]
 }
