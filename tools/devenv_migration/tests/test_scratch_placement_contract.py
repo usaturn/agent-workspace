@@ -52,9 +52,19 @@ def test_repo_cleanup_keeps_gate_a_output_in_agent_tmp(skill: Path) -> None:
     content = read(skill)
     gate_a = section(content, "### 6.", "### 7.")
 
-    assert 'GATE_DIR="$(uv run --no-project python .agents/scripts/agent_tmp.py mkdir repo-cleanup-gate-a)"' in gate_a
-    assert '> "$GATE_DIR/diff.out" 2> "$GATE_DIR/diff.err"' in gate_a
-    assert 'rm -rf -- "$GATE_DIR"' in gate_a
+    # Shell variables do not survive across Bash calls, so the path is printed and the removal fails when it is empty.
+    assert (
+        'GATE_DIR="$(uv run --no-project python .agents/scripts/agent_tmp.py mkdir repo-cleanup-gate-a)"'
+        " && printf 'GATE_DIR=%s\\n' \"$GATE_DIR\""
+    ) in gate_a
+    assert "GATE_DIR=<表示された絶対パス>" in gate_a
+    assert '> "${GATE_DIR:?}/diff-<n>.out" 2> "${GATE_DIR:?}/diff-<n>.err"' in gate_a
+    assert 'cat "$GATE_DIR/diff-<n>.out"' in gate_a
+    assert 'cat "$GATE_DIR/diff-<n>.err"' in gate_a
+    assert 'rm -rf -- "${GATE_DIR:?}"' in gate_a
+    assert 'rm -rf -- "$GATE_DIR"' not in content
+    assert "/diff.out" not in content
+    assert "/diff.err" not in content
     assert "/tmp/gate-a" not in content
 
 
@@ -99,10 +109,12 @@ def test_version_export_keeps_release_notes_in_agent_tmp() -> None:
     assert 'PARENT_ROOT="$(git rev-parse --show-toplevel)"' in content
     assert (
         'NOTES_DIR="$(uv run --no-project python "$PARENT_ROOT/.agents/scripts/agent_tmp.py" mkdir '
-        '"version-export-<version>")"'
+        '"version-export-<version>")" && printf \'NOTES_DIR=%s\\n\' "$NOTES_DIR"'
     ) in content
     assert '"$NOTES_DIR/release-notes-<version>.md"' in content
-    assert 'rm -rf -- "$NOTES_DIR"' in content
+    assert "NOTES_DIR=<表示された絶対パス>" in content
+    assert 'rm -rf -- "${NOTES_DIR:?}"' in content
+    assert 'rm -rf -- "$NOTES_DIR"' not in content
     assert "scratchpad" not in content
 
 

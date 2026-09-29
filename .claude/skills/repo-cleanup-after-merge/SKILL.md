@@ -111,14 +111,21 @@ worktree 本体の削除と、手順 6 の残骸削除は **別の判断**であ
 python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["destination"])' <残骸>/session.json
 ```
 
-`diff` の出力は、親の main worktree の `tmp/agents/` に作ったセッションディレクトリへ書く（親 checkout の root で実行する）。
+`diff` の出力は、親の main worktree の `tmp/agents/` に作ったセッションディレクトリへ書く（親 checkout の root で実行する）。セッションディレクトリは手順 6 の最初に 1 回だけ作り、表示された絶対パスを控える。
 
 ```bash
-GATE_DIR="$(uv run --no-project python .agents/scripts/agent_tmp.py mkdir repo-cleanup-gate-a)"
-diff -rq <残骸>/review-backup <保存先ディレクトリ> > "$GATE_DIR/diff.out" 2> "$GATE_DIR/diff.err"; echo $?
+GATE_DIR="$(uv run --no-project python .agents/scripts/agent_tmp.py mkdir repo-cleanup-gate-a)" && printf 'GATE_DIR=%s\n' "$GATE_DIR"
 ```
 
-手順 6 のすべての候補の判定を終えたら、`rm -rf -- "$GATE_DIR"` で消す。判定の途中で停止した場合は、`$GATE_DIR` の完全パスを手順 11 で報告する。
+シェル変数は Bash の呼び出しをまたいで残らない。以降の呼び出しでは、先頭で `GATE_DIR=<表示された絶対パス>` を設定し直す。候補ごとに番号 `<n>` を振り、判定に使う出力は `diff` と同じ呼び出しの中で表示する。
+
+```bash
+GATE_DIR=<表示された絶対パス>
+diff -rq <残骸>/review-backup <保存先ディレクトリ> > "${GATE_DIR:?}/diff-<n>.out" 2> "${GATE_DIR:?}/diff-<n>.err"; echo "exit=$?"
+cat "$GATE_DIR/diff-<n>.out"; printf '%s\n' '--- stderr ---'; cat "$GATE_DIR/diff-<n>.err"
+```
+
+手順 6 のすべての候補の判定を終えたら、`GATE_DIR=<表示された絶対パス>` を設定し直したうえで `rm -rf -- "${GATE_DIR:?}"` で消す。`GATE_DIR` が空なら `:?` が失敗し、何も消さない。判定の途中で停止した場合は、`$GATE_DIR` の完全パスを手順 11 で報告する。
 
 削除してよいのは、次をすべて満たすときだけである。空の `grep '^Only in .*review-backup'` だけを削除許可にしてはならない。
 

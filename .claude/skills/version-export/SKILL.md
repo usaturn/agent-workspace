@@ -58,8 +58,10 @@ git remote get-url origin                               # 公開リポジトリ�
 **リリース worktree の中に、追跡されない生成物を作らない。** リリースノート本文のような一時ファイルは、親の main worktree の `tmp/agents/` に作ったセッションディレクトリに置く（CLAUDE.md の「コミットしないファイルの置き場所」）。helper は自分の置き場所から親の main worktree を求めるので、リリース worktree に `cd` した後でも同じ場所に作られる。
 
 ```bash
-NOTES_DIR="$(uv run --no-project python "$PARENT_ROOT/.agents/scripts/agent_tmp.py" mkdir "version-export-<version>")"
+NOTES_DIR="$(uv run --no-project python "$PARENT_ROOT/.agents/scripts/agent_tmp.py" mkdir "version-export-<version>")" && printf 'NOTES_DIR=%s\n' "$NOTES_DIR"
 ```
+
+表示された絶対パスを控える。シェル変数は Bash の呼び出しをまたいで残らないので、以降 `$NOTES_DIR` を使う呼び出しでは先頭で `NOTES_DIR=<表示された絶対パス>` を設定し直す。Write ツールでは表示された絶対パスをそのまま使う。
 
 `$NOTES_DIR` は、手順 5-3 で GitHub Release の本文を確認した後に消す。
 
@@ -277,10 +279,11 @@ gh release list --repo usaturn/maatlog
 Release の本文が `<ノートファイル>` と一致していることを確認してから、セッションディレクトリを消す。
 
 ```bash
-gh release view "v$VERSION" --repo usaturn/maatlog --json body --jq .body | diff - "<ノートファイル>" && rm -rf -- "$NOTES_DIR"
+NOTES_DIR=<表示された絶対パス>
+gh release view "v$VERSION" --repo usaturn/maatlog --json body --jq .body | diff - "<ノートファイル>" && rm -rf -- "${NOTES_DIR:?}"
 ```
 
-`diff` が差分を出した場合は `$NOTES_DIR` を消さず、完全パスを報告する。
+`diff` が差分を出した場合は `$NOTES_DIR` を消さず、完全パスを報告する。`NOTES_DIR` が空なら `:?` が失敗し、何も消さない。
 
 ## 親リポジトリとの関係
 

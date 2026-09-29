@@ -484,10 +484,13 @@ def test_pr_review_reserves_helper_namespace_and_classifies_extra_scratch(skill:
     assert "pr-review-<PR_NUMBER>-*" in content
     assert (
         'SCRATCH="$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" mkdir '
-        '"pr-review-scratch-${PR_NUMBER}")"'
+        '"pr-review-scratch-${PR_NUMBER}")" && printf \'SCRATCH=%s\\n\' "$SCRATCH"'
     ) in content
     assert "maatlog-pr-review-scratch" not in content
-    assert 'rm -rf -- "$SCRATCH"' in content
+    # Shell variables do not survive across Bash calls: reset the printed path and fail on an empty variable.
+    assert "SCRATCH=<表示された絶対パス>" in content
+    assert 'rm -rf -- "${SCRATCH:?}"' in content
+    assert 'rm -rf -- "$SCRATCH"' not in content
     assert "session.json" in content
     assert "複製しない" in content
     assert "$DRAFT" in content
