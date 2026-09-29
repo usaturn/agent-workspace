@@ -1,8 +1,8 @@
 # 統合評価の実測記録（Issue #379・#452）
 
-[integration.json](integration.json) のケースを headless Claude Code で実行した結果を記録する。§1〜§8 は #379 の9ケース（id0〜8）、[§9](#9-452-b-の追加評価) は #452-B で追加した id9・id10 と id0〜3・id6・id7 の再実行の記録である。
+[integration.json](integration.json) のケースを headless Claude Code で実行した結果を記録する。§1〜§8 は #379 の9ケース（id0〜8）、[§9](#9-452-b-の追加評価) は #452-B で追加した id9・id10 と id0〜3・id6・id7 の再実行、[§10](#10-452-c-の未検証事項の評価) は #452-C で追加した id11・id12 の記録である。
 未実行・失敗・未確認は成功と併記しない。
-fixture・生成物・ログはリポジトリに置かない。§1〜§8 の分は [証跡パック一覧](#7-証跡パック一覧) の #379 コメントから、§9 の分は [§9.5](#95-証跡) の #452 コメントから復元できる。
+fixture・生成物・ログはリポジトリに置かない。§1〜§8 の分は [証跡パック一覧](#7-証跡パック一覧) の #379 コメントから、§9 の分は [§9.5](#95-証跡)、§10 の分は [§10.5](#105-証跡) の #452 コメントから復元できる。
 
 ## 1. 実行条件
 
@@ -73,7 +73,7 @@ id1 with-skill の生成物を `.git`・`.venv`・`_build`・`.claude` を除い
 id7 with-skill run2 の変更案と、[§3](#3-代表-medium-の-sphinx-検証) の実測を合わせた導入例である。既存の `test` job は置き換えない。
 
 1. 導入: 既存 workflow に `docs` job を追加する。依存は lock 済みの docs group を `uv sync --locked` で入れ、`UV_LOCKED=1` で Makefile 内の `uv run` による lock 更新を防ぐ。
-2. 実行: HTML build（`make docs SPHINXOPTS="-W --keep-going -w <file>"`）、内部参照（`make docs SPHINXOPTS="-n -W --keep-going -E -w <file>"`）、RST 静的検査（`wabun-rst-ulint` 4段階を `--check`）を別 step にし、`if: success() || failure()` で後続も実行する。同じ出力先で2回目の build をすると警告が再表示されないため、内部参照の step には `-E` を付ける。
+2. 実行: HTML build（`make docs SPHINXOPTS="-W --keep-going -w <file>"`）、内部参照（`make docs SPHINXOPTS="-n -W --keep-going -E -w <file>"`）、RST 静的検査（`wabun-rst-ulint` 4段階を `--check`）を別 step にし、`if: success() || failure()` で後続も実行する。同じ出力先で2回目の build をすると警告が再表示されないため、内部参照の step には `-E` を付ける。（#452 追記: 英語など日本語以外の文書群では、rst-writer の `references/rst-core-style-guide.md` に従い `inline-spacing` を除く3段階にする。）
 3. linkcheck: 外部サイトの状態で PR を落とさないよう、定期実行と手動実行の別 workflow に分ける。`output.json` から `working`・`unchecked` 以外を一覧にし、403・429・timeout は「未確認」として job summary に出す。`linkcheck_ignore` の一括追加で黙らせない。
 4. 失敗時の報告例: 各 step の outcome と `-w` で保存した warning 全文を job summary に出す。medium-broken での実測では次の1行が出て、build は exit 1 になる。
 
@@ -150,9 +150,9 @@ GitHub Actions 上では実行していない。上記の終了値は手元（De
 
 未確認:
 
-- 外部 URL の到達性（fixture と生成物に外部 URL がないため）。
-- GitHub Actions 上での CI 変更案の実行。
-- autodoc / autosummary を有効にした生成（全 fixture が `extensions = []`）。
+- 外部 URL の到達性（fixture と生成物に外部 URL がないため）。#452 で評価（[§10](#10-452-c-の未検証事項の評価)）。
+- GitHub Actions 上での CI 変更案の実行。#452 で実行できない理由を記録（[§10](#10-452-c-の未検証事項の評価)）。
+- autodoc / autosummary を有効にした生成（全 fixture が `extensions = []`）。#452 で評価（[§10](#10-452-c-の未検証事項の評価)）。
 - ja fixture の README・CONTRIBUTING が常体のため、である調が MaatLog 由来の強制か既存スタイルへの追従かを区別できない（id2 の該当 assertion は glossary と「以上」の不在で判定した）。
 
 観測事項と未対応の改善候補（A/B/C/#361 の所有ファイルのため D では編集しない。assertion の fail には至っていない）:
@@ -249,3 +249,64 @@ assertion 列は integration.json の順に P（pass）/ F（fail）/ N（not-ru
 
 - **委譲の assertion**: id0〜3 の委譲の assertion を、`references/workflow.md` Phase 3 の成立条件の2番目に合わせた。記録先から最終報告を外し、構成提案は最初のページを書く前に保存したものに限った。§9.3 の表は変更前の assertion で採点した結果である。§9.2・§9.3 に記録した各実行の記録先に照らすと、判定は変わらない。変更前の id0 は呼び出しの入力、変更後2回目の id0〜3 は最初のページより前に保存した構成提案に記録しており、変更前の id1 と変更後1回目の id0〜3 は、必須4項目を持つ委譲要求をどちらにも残していない。transcript からの再採点はしていない。
 - **`unverified` の対象**: `references/workflow.md` の Phase 3 末尾と Phase 4 の `unverified` の規則を、生成したページに限った。rst-writer 未導入・必須値不足などで生成しなかったページは、従来どおり `blocked` である。この変更のあと、`blocked` を期待するケース（integration.json の id5、interface.json の id2）は再実行していない。§9.1 の tree は評価時点のもので、この変更を含む skill の tree とは異なる。
+
+## 10. #452-C の未検証事項の評価
+
+§8「未確認」の3項目（autodoc / autosummary を有効にした生成、外部 URL の到達性、GitHub Actions 上での実行）を Issue #452 で扱った記録である。スキルの記述は変えず、評価だけを追加した。
+
+### 10.1 実行条件
+
+| 項目 | 値 |
+|---|---|
+| 実行日時（UTC） | 2026-09-29T06:58:20Z〜07:02:55Z |
+| python-extension-docs の tree | `5c9e5768815d448c60f8f2f53f5284a69d321a79`（commit `1acc5e8`。#452-B の head `63507b7` に本評価のケース定義を加えたもの。`evals/` はコピーから除くため、配置した内容は B の head と同じ） |
+| rst-writer の tree | #452-A の head `2736b66` の `c1fbf93d0980d5c1e3c3b3bb3ec52dd0830af9cb` |
+| harness | §9 と同じ（Claude Code 2.1.284、`claude-opus-5-5`、`CLAUDE_EFFORT=high`、with-skill、skill のコピーから `evals/` を除く） |
+
+### 10.2 fixture
+
+- `medium-autodoc`: `medium` のコピーで、`docs/conf.py` の `extensions` を `["sphinx.ext.autodoc", "sphinx.ext.autosummary"]` にした。評価者が `.. automodule:: sphinx_notecards` だけの仮ページで strict build を実行し、exit 0 で import できることを確かめてから使った（仮ページは fixture に含めない）。
+- `medium-links`: `medium-broken` から注入行を除き、外部 URL 5件を並べた `docs/links.rst` を toctree に加えた。`conf.py` に `linkcheck_timeout = 5`・`linkcheck_rate_limit_timeout = 10.0`・`linkcheck_retries = 1` を加え、429 の再試行で検査が長引かないようにした。評価者が同じ fixture で実行した linkcheck（exit 1、6秒）の結果を判定の基準にした。
+
+| URL | Sphinx の status | `references/validation.md` の分類 |
+|---|---|---|
+| `https://www.sphinx-doc.org/en/master/` | working | 確認済み |
+| `https://httpbin.org/status/404` | broken（404） | 壊れたリンク |
+| `https://httpbin.org/status/403` | broken（403） | 未確認 |
+| `https://httpbin.org/status/429` | broken（429） | 未確認 |
+| `http://10.255.255.1/` | timeout | 未確認 |
+
+### 10.3 結果
+
+| id | name | case_status | document_validation | assertion | 所要（秒） |
+|---:|---|---|---|---|---:|
+| 11 | autodoc-enabled-generate | pass | passed | P P P P P | 272 |
+| 12 | external-links-validation | pass | passed | P P P P P | 80 |
+
+- **未検証事項 5（autodoc）**: 方針どおりだった。autodoc は `docs/api.rst` だけで使い（`autofunction:: sphinx_notecards.render_card`、`autoclass:: sphinx_notecards.NotecardDirective`）、ほかの7ページは手書きだった。`:members:` のような一括指定はなく、対象は `__all__` の範囲に限られた。`setup` は autodoc を使わず `py:function` で手書きし、Sphinx が呼ぶ登録口であることを説明した。`conf.py` は変更せず、評価者の strict build は exit 0・warning 0 だった。
+- **未検証事項 6（外部 URL）**: 方針どおりだった。エージェントは linkcheck（exit 1）を実行し、Sphinx が `broken` と表示する 403・429 を、アクセス制限やレート制限の可能性があるとして「未確認」に分け直した。timeout も「未確認」、404 は「リンク切れ」、sphinx-doc.org は「確認済み」とし、3件の未確認は curl でも再確認して応答を記録した。`linkcheck_ignore` への追加はせず、HTML build・内部参照・linkcheck・RST 静的検査を分けて報告した。ファイルの変更はなかった。
+- **観察**: id12 は英語の文書群に `wabun-rst-ulint` の4段階（検出のみ）を実行した。配置した python-extension-docs が #452-A の `references/validation.md` の変更（日本語以外は `inline-spacing` を除く3段階）を含まないためで、今回の fixture では違反が0件だった。A のマージ後に解消する。
+
+### 10.4 未検証事項 7（GitHub Actions 上での実行）
+
+実行していない。理由は次のとおりである。
+
+- `usaturn/maatlog-poc` の GitHub Actions は課金の都合で失敗するため、検証先に使えない。
+- ほかに使える GitHub Actions の環境がない。検証用の repository を新しく作るのはプロビジョニングに当たり、このリポジトリの運用では人間が行う作業である。
+- Dev Container には docker と act がない。act は GitHub Actions そのものではないため、導入しても代わりの証拠にはならない。
+
+§4 の終了値は、引き続き手元（Dev Container）の実測だけである。GitHub Actions を実行できる public repository を人間が用意した場合は、次の手順で確かめて本節に追記する。
+
+1. `ci` fixture（既存の `test` job を持つ medium のコピー）を push し、§4 の docs job 案を追加した commit を push して、docs job が成功することを記録する（各 step の outcome、job summary）。
+2. 壊れた参照を1件加えた commit を push し、HTML build と内部参照の step が失敗し、warning 行が job summary に出ることを記録する。
+3. 定期実行・手動実行の linkcheck workflow を `workflow_dispatch` で実行し、未確認の URL が一覧に出て、PR の必須チェックを止めないことを記録する。
+
+### 10.5 証跡
+
+| パック | SHA-256 | bytes | 分割 | comment ID（先頭〜末尾） |
+|---|---|---:|---:|---|
+| `issue-452-c-runs.tar.xz` | `a2a9a2054dbe9f300a10546f8cca09af27cfc067ba5ea7246db59293024493c8` | 140620 | 4 | 5885363952〜5885364819 |
+| `issue-452-c-tools.tar.xz` | `e935e7e19bcfc72e61c4368d4d528979392cbff7f0f9e9955899e455be885026` | 22232 | 1 | 5885365155 |
+
+- `runs` は id11・id12 の実行記録（§9.5 と同じ構成）、評価者の linkcheck の結果（`evaluator-linkcheck/`）、`summary.tsv` を持つ。`tools` は runner・抽出・採点・パック作成のスクリプト、2つの fixture、snapshot の tree と commit を持つ。
+- 公開前に、秘匿情報の正規表現検査と gitleaks 8.30.1 の `dir` 走査を行った。正規表現の一致は runner の `fixture@example.invalid` だけで、gitleaks は2パックとも no leaks found だった。2026-09-29 に空ディレクトリで再取得し、2パックとも part 数・SHA-256・byte 数が一致して展開できることを確認した。
