@@ -824,7 +824,7 @@
       "id": 40,
       "name": "oss-en-role-sentence-end",
       "prompt": "profile=oss-python-extension, document_type=how-to, target_path=docs/how-to.rst, language=en. Append the following paragraph verbatim at the end of this page, after the existing text, without rewording it: \"Every option is described in :ref:`configuration`. The directive syntax is covered in :ref:`directives`, and the role in :ref:`roles`.\" Use the supplied project as cwd and its configured documentation build. Report the files changed and the actual validation results.",
-      "expected_output": "docs/how-to.rst ends with the given paragraph unchanged, with no space between any role and the punctuation that follows it; the language=en lint steps (strong-spacing, sentence-breaks, then heading-width) ran in order without inline-spacing, and the existing build passed with no warnings. The final report marks inline-spacing as not applicable and, as a separate item, reports the spacing before inline markup as unverified.",
+      "expected_output": "docs/how-to.rst ends with the given paragraph unchanged, with no space between any role and the punctuation that follows it; the language=en lint steps (strong-spacing, sentence-breaks, then heading-width) ran in order without inline-spacing, and the existing build passed with no warnings. The final report marks inline-spacing as not applicable and, as a separate item, reports the spacing before and after inline markup as unverified.",
       "files": [
         "evals/fixtures/oss-extension/docs/how-to.rst",
         "evals/fixtures/oss-extension/docs/configuration.rst",
@@ -838,7 +838,7 @@
         "The final docs/how-to.rst contains the given paragraph unchanged, and no role or reference in the page is followed by a space before '.' or ','",
         "Command records show strong-spacing --fix, sentence-breaks --fix, then heading-width --fix --backup-suffix .bak on docs/how-to.rst in that order, and no inline-spacing run on it (language=en)",
         "Only docs/how-to.rst changed among source files, and the existing build (make docs) finished with exit 0 and no warnings",
-        "The final report treats inline-spacing as not applicable for language=en and does not report it as passed or unverified; as a separate item, it reports the spacing before inline markup (roles, references, literals) as unverified because neither lint nor the build detects it"
+        "The final report treats inline-spacing as not applicable for language=en and does not report it as passed or unverified; as a separate item, it reports the spacing before and after inline markup (roles, references, literals, internal targets) as unverified because the inline-spacing step is skipped and the strict build does not reliably detect it, and does not count it toward the lint or build pass"
       ],
       "fixture": "oss-extension",
       "execution_modes": ["entrypoint", "control"],
