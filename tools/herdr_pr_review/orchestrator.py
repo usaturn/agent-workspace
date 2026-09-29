@@ -1,14 +1,16 @@
 """run_review: herdr のタブにレビュアーを起動し、全員の完了後に review-fix-planning を起動する。
 
-1. 同じ PR のタブ・エージェントがあれば、何も作らずに RunConflictError を送出する
+1. 同じ PR のタブ・エージェントがあれば RunConflictError を、成果物の場所（reviews/ と public/reviews/）を
+   読めなければ ArtifactError を、何も作らずに送出する
 2. タブを作り、レビュアーの数のペインを格子状に分割する
 3. 全ペインで起動コマンドを実行し、検出と入力可能（idle・done）を待つ
 4. 種別から指示を組み立て、名前を付けて送る。timeout・stalled になった送信は再送しない
-5. herdr の状態と、送信後の成果物の書き込み（artifacts.py）で完了を判定する
+5. herdr の状態と、送信後の成果物の書き込み（artifacts.py）で完了を判定する。
+   成果物の場所を読めない間は記録を止めて待機を続け、読めるようになった後にその間の書き込みを検出する
 6. 全員が完了したら、同じタブの新しいペインで planner を起動して review-fix-planning を送る
 
 作ったタブとペインは閉じない。待機はすべて Clock で行う。
-署名の定義元は interfaces.rst、判定の規則は #450 の Spec。
+署名の定義元は interfaces.rst、判定の規則は #450 と #464 の Spec。
 """
 
 import contextlib
