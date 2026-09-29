@@ -107,6 +107,10 @@ def test_version_export_keeps_release_notes_in_agent_tmp() -> None:
     content = read(VERSION_EXPORT)
 
     assert 'PARENT_ROOT="$(git rev-parse --show-toplevel)"' in content
+    # PARENT_ROOT も呼び出しをまたいで残らない。リリース worktree で取り直すと公開側の root になるので、
+    # 表示した値を NOTES_DIR の作成前に設定し直す。
+    assert "printf 'PARENT_ROOT=%s\\n' \"$PARENT_ROOT\"" in content
+    assert "PARENT_ROOT=<表示された親 checkout の root>" in content
     assert (
         'NOTES_DIR="$(uv run --no-project python "$PARENT_ROOT/.agents/scripts/agent_tmp.py" mkdir '
         '"version-export-<version>")" && printf \'NOTES_DIR=%s\\n\' "$NOTES_DIR"'

@@ -43,7 +43,8 @@ MaatLog を指定バージョンで公開リポジトリ (`usaturn/maatlog`) か
 
 ```bash
 # 親 checkout から公開側 worktree を作る例
-PARENT_ROOT="$(git rev-parse --show-toplevel)"          # 親 checkout の root。一時ファイルの置き場所の解決に使う
+# PARENT_ROOT は親 checkout の root。一時ファイルの置き場所の解決に使う
+PARENT_ROOT="$(git rev-parse --show-toplevel)" && printf 'PARENT_ROOT=%s\n' "$PARENT_ROOT"
 git -C public remote get-url origin                     # https://github.com/usaturn/maatlog.git であること
 git -C public fetch origin main
 git -C public worktree add /tmp/maatlog-release-<version> -b release/<version> origin/main
@@ -58,10 +59,11 @@ git remote get-url origin                               # 公開リポジトリ�
 **リリース worktree の中に、追跡されない生成物を作らない。** リリースノート本文のような一時ファイルは、親の main worktree の `tmp/agents/` に作ったセッションディレクトリに置く（CLAUDE.md の「コミットしないファイルの置き場所」）。helper は自分の置き場所から親の main worktree を求めるので、リリース worktree に `cd` した後でも同じ場所に作られる。
 
 ```bash
+PARENT_ROOT=<表示された親 checkout の root>
 NOTES_DIR="$(uv run --no-project python "$PARENT_ROOT/.agents/scripts/agent_tmp.py" mkdir "version-export-<version>")" && printf 'NOTES_DIR=%s\n' "$NOTES_DIR"
 ```
 
-表示された絶対パスを控える。シェル変数は Bash の呼び出しをまたいで残らないので、以降 `$NOTES_DIR` を使う呼び出しでは先頭で `NOTES_DIR=<表示された絶対パス>` を設定し直す。Write ツールでは表示された絶対パスをそのまま使う。
+シェル変数は Bash の呼び出しをまたいで残らない。このブロックでは、先頭で `PARENT_ROOT` を「作業場所」節で表示された値に設定し直す。リリース worktree へ `cd` した後に `git rev-parse --show-toplevel` を実行すると公開側の root が返るので、`PARENT_ROOT` の取り直しには使わない。表示された `NOTES_DIR` の絶対パスを控え、以降 `$NOTES_DIR` を使う呼び出しでは先頭で `NOTES_DIR=<表示された絶対パス>` を設定し直す。Write ツールでは表示された絶対パスをそのまま使う。
 
 `$NOTES_DIR` は、手順 5-3 で GitHub Release の本文を確認した後に消す。
 
