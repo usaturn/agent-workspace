@@ -118,7 +118,8 @@ uv run --project "$LINT_PROJECT" wabun-rst-ulint heading-width --fix --backup-su
 それ以外のページでは `inline-spacing` を実行せず、残りの3段階を上の順序・フラグのまま実行する。
 `inline-spacing` は和文向けの境界スペース規則で、role・参照の直後の句読点の前にも空白を入れるため、英文では ``:ref:`x` .`` のような表記になる（https://github.com/usaturn/wabun-rst-ulint/issues/1）。
 日本語以外のページのインライン記法の境界の誤りのうち、role・参照の終了直後に空白がない ``:ref:`x`word`` などは、profile が定める strict build の警告で検出する。
-開始前に空白がない `` the:ref:`x` `` は role・参照として解釈されず、参照先が未定義でも警告にならないため、strict build では検出できない。
+開始前に空白がない `` the:ref:`x` `` では `:ref:` が role として解釈されず、`` `x` `` だけが `default_role`（未設定なら docutils 既定の title-reference）の interpreted text になる。
+警告になるかは `default_role` の設定と参照先の解決結果で変わり、未設定なら参照先が未定義でも警告にならないため、strict build では確実には検出できない。
 
 | 順序 | 検査 | 対象 |
 |---|---|---|
