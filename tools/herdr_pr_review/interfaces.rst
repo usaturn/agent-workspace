@@ -137,6 +137,10 @@ integration の CLI はこの基底でまとめて捕捉できる
      - ``models.py``
      - 同じ名前のタブまたはエージェントがすでにある（orchestrator が何も作らずに送出する）
      - ``tab_label: str | None`` ・ ``agent_names: tuple[str, ...]``
+   * - ``ArtifactError``
+     - ``artifacts.py``
+     - レビュー成果物の場所（ ``reviews/`` ・ ``public/reviews/`` ）のディレクトリ・ファイルを読めない。 ``run_review`` が送出する時点は `ArtifactError`_ を参照
+     - ``path: Path``
 
 ``RunConflictError`` は ``tab_label`` と ``agent_names`` の両方が空なら ``ValueError`` を送出する。
 利用者に見せる例外メッセージは日本語であり、pydantic の組み込みメッセージは英語のまま使う
