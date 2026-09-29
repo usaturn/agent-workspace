@@ -110,12 +110,19 @@ def snapshot_artifacts(target: PullRequestTarget, repo_root: Path) -> dict[Path,
 
 
 class ArtifactWatcher:
-    """作成した時点の状態を基準に、成果物の作成・更新を検出する。削除は無視する。"""
+    """作成した時点の状態を基準に、成果物の作成・更新を検出する。削除は無視する。
+
+    成果物の場所を読めなければ ArtifactError を送出し、基準は変えない（前回読めた状態を基準のまま保つ）。
+    """
 
     def __init__(self, target: PullRequestTarget, repo_root: Path) -> None:
         self._target = target
         self._repo_root = repo_root
         self._states = snapshot_artifacts(target, repo_root)
+
+    def rebase(self) -> None:
+        """現在の状態を基準にする。"""
+        self._states = snapshot_artifacts(self._target, self._repo_root)
 
     def poll(self, observed_at: float) -> tuple[ArtifactWrite, ...]:
         """前回の観測からの書き込み。同じ観測の書き込みは更新時刻・パスの順。"""
