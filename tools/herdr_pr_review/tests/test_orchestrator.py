@@ -75,6 +75,32 @@ def _save_at(clock: ScheduledClock, at: float, path: Path, text: str) -> None:
     clock.schedule(at, save)
 
 
+def _unreadable_between(clock: ScheduledClock, root: Path, start: float, end: float) -> Path:
+    """start 秒から end 秒まで root を退避して同じ名前のファイルを置き、読めなくする。退避先を返す。
+
+    読めない間の os.scandir(root) は NotADirectoryError になる。読めない間に保存する成果物は退避先に書く。
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    hidden = root.with_name(f"{root.name}.hidden")
+
+    def hide() -> None:
+        root.rename(hidden)
+        root.write_text("", encoding="utf-8")
+
+    def restore() -> None:
+        root.unlink()
+        hidden.rename(root)
+
+    clock.schedule(start, hide)
+    clock.schedule(end, restore)
+    return hidden
+
+
+def _unreadable_notices(fake: FakeHerdr) -> list[str]:
+    """成果物の場所を読めない区間の通知（区間ごとに1回）。"""
+    return [body for _, body in fake.notifications if "読めるようになるまで" in body]
+
+
 def _run(
     fake: FakeHerdr, clock: ScheduledClock, config: ReviewConfig, repo: Path, target: PullRequestTarget = PR_445
 ) -> RunResult:
@@ -704,6 +730,25 @@ def test_unusable_review_dir_name_fails_planning(tmp_path: Path) -> None:
     assert fake.remaining_launches() == {"plan": 1}
 
 
+def test_unreadable_review_root_at_the_planner_stage_fails_planning(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude")], "plan": [AgentScript(kind="claude")]})
+    # 完了待ちは reviews/ だけを読む。public/reviews/ は 10 秒以降読めず、planner の段階で初めて読む
+    _unreadable_between(clock, tmp_path / "public" / "reviews", 10.0, math.inf)
+    _save_at(clock, 204.0, tmp_path / "reviews" / "#445-feat-x" / "claude.md", "review")
+
+    result = _run(fake, clock, _config("ccd"), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_FAILED
+    assert [slot.status for slot in result.reviewers] == [SlotStatus.COMPLETED]
+    planner = result.planner
+    assert planner is not None
+    assert (planner.status, planner.pane_id) == (SlotStatus.PROMPT_FAILED, None)
+    assert "レビュー成果物の場所を読めません" in planner.detail
+    assert fake.remaining_launches() == {"plan": 1}
+    assert "review-fix-planning を起動できませんでした" in fake.notifications[-1][1]
+
+
 class _BrokenTabHerdr(FakeHerdr):
     def create_tab(self, *, label: str, cwd: Path) -> CreatedTab:
         raise HerdrError(HerdrErrorCode.EXECUTION_FAILED, "herdr is not running")
@@ -724,6 +769,39 @@ def test_unreadable_reviews_root_stops_before_creating_anything(tmp_path: Path) 
     with pytest.raises(ArtifactError):
         _run(fake, clock, _config("ccd"), tmp_path)
     assert [call.method for call in fake.calls] == ["list_tabs", "list_agents"]
+
+
+@pytest.mark.parametrize(
+    ("target", "broken"),
+    [(PR_445, Path("public/reviews")), (PUB_12, Path("reviews"))],
+)
+def test_unreadable_other_root_stops_before_creating_anything(
+    tmp_path: Path, target: PullRequestTarget, broken: Path
+) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude")]})
+    path = tmp_path / broken
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("not a directory", encoding="utf-8")
+    with pytest.raises(ArtifactError) as caught:
+        _run(fake, clock, _config("ccd", review=300), tmp_path, target=target)
+    assert caught.value.path == path
+    assert [call.method for call in fake.calls] == ["list_tabs", "list_agents"]
+
+
+def test_baseline_falls_back_to_the_pre_check_when_it_cannot_be_retaken(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude")], "plan": [AgentScript(kind="claude")]})
+    # 1〜10 秒は reviews/ を読めない。送信直前（4 秒）の基準の取り直しは失敗し、事前確認（0 秒）の基準が残る。
+    # 6 秒に保存し、19 秒からの観測は読める
+    hidden = _unreadable_between(clock, tmp_path / "reviews", 1.0, 10.0)
+    _save_at(clock, 6.0, hidden / "#445-feat-x" / "claude.md", "review")
+
+    result = _run(fake, clock, _config("ccd"), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_STARTED
+    assert result.reviewers[0].artifact == tmp_path / "reviews" / "#445-feat-x" / "claude.md"
+    assert _unreadable_notices(fake) == []
 
 
 def test_relative_repo_root_is_rejected() -> None:
@@ -795,3 +873,98 @@ def test_agent_unreadable_after_detection_is_not_reported_as_undetected(tmp_path
     assert "種別 claude" in slot.detail
     assert "herdr did not answer" in slot.detail
     assert "検出できませんでした" not in slot.detail
+
+
+def test_write_while_the_reviews_root_is_unreadable_completes_its_writer(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude")], "plan": [AgentScript(kind="claude")]})
+    # 観測は 19 秒から 5 秒ごと。154〜259 秒の観測は reviews/ を読めず、その間の 200 秒に保存する（done は 304 秒）
+    hidden = _unreadable_between(clock, tmp_path / "reviews", 150.0, 260.0)
+    _save_at(clock, 200.0, hidden / "#445-feat-x" / "claude.md", "review")
+
+    result = _run(fake, clock, _config("ccd"), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_STARTED
+    assert result.reviewers[0].artifact == tmp_path / "reviews" / "#445-feat-x" / "claude.md"
+    notices = _unreadable_notices(fake)
+    assert len(notices) == 1
+    assert notices[0].startswith(str(tmp_path / "reviews"))
+    assert "レビュー成果物の場所を読めません" in notices[0]
+
+
+def test_writer_that_settles_while_unreadable_still_receives_its_write(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(
+        clock,
+        {"ccd": [_reviewer("claude", (0.5, WORKING), (200.0, DONE))], "plan": [AgentScript(kind="claude")]},
+    )
+    # 202 秒に保存して 204 秒に done。204・209 秒の観測で2回落ち着くが、reviews/ は 150〜260 秒に読めない
+    hidden = _unreadable_between(clock, tmp_path / "reviews", 150.0, 260.0)
+    _save_at(clock, 202.0, hidden / "#445-feat-x" / "claude.md", "review")
+
+    result = _run(fake, clock, _config("ccd", review=600), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_STARTED
+    assert result.reviewers[0].artifact == tmp_path / "reviews" / "#445-feat-x" / "claude.md"
+
+
+def test_each_unreadable_interval_is_notified_once(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude")], "plan": [AgentScript(kind="claude")]})
+    # 104〜119 秒と 154〜169 秒の観測が失敗する。間の 124〜149 秒は読める
+    _unreadable_between(clock, tmp_path / "reviews", 100.0, 120.0)
+    _unreadable_between(clock, tmp_path / "reviews", 150.0, 170.0)
+    _save_at(clock, 204.0, tmp_path / "reviews" / "#445-feat-x" / "claude.md", "review")
+
+    result = _run(fake, clock, _config("ccd"), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_STARTED
+    assert len(_unreadable_notices(fake)) == 2
+
+
+def test_reviews_root_unreadable_until_the_limit_is_not_blamed_as_missing(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude", (0.5, WORKING), (100.0, DONE))]})
+    # 104 秒に done。54 秒以降は reviews/ を読めないまま、304 秒にレビュー待ちの上限を超える
+    _unreadable_between(clock, tmp_path / "reviews", 50.0, math.inf)
+
+    result = _run(fake, clock, _config("ccd", review=300), tmp_path)
+
+    assert result.status is RunStatus.REVIEW_FAILED
+    slot = result.reviewers[0]
+    assert slot.status is SlotStatus.TIMED_OUT
+    assert "成果物の場所を読めず" in slot.detail
+    assert "レビュー成果物の場所を読めません" in slot.detail
+    assert "最後の状態: done" in slot.detail
+    assert "成果物の欠落" not in slot.detail
+    assert len(_unreadable_notices(fake)) == 1
+
+
+def test_reviews_root_unreadable_from_the_launch_uses_the_pre_check_baseline(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccd": [_reviewer("claude")], "plan": [AgentScript(kind="claude")]})
+    # 1〜100 秒は読めない。送信直前（4 秒）の基準の取り直しと、19〜99 秒の観測が失敗する
+    hidden = _unreadable_between(clock, tmp_path / "reviews", 1.0, 100.0)
+    _save_at(clock, 60.0, hidden / "#445-feat-x" / "claude.md", "review")
+
+    result = _run(fake, clock, _config("ccd"), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_STARTED
+    assert result.reviewers[0].artifact == tmp_path / "reviews" / "#445-feat-x" / "claude.md"
+    assert len(_unreadable_notices(fake)) == 1
+
+
+def test_recovery_at_the_review_limit_still_completes_the_writer(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(
+        clock,
+        {"ccd": [_reviewer("claude", (0.5, WORKING), (100.0, DONE))], "plan": [AgentScript(kind="claude")]},
+    )
+    # 102 秒に保存して 104 秒に done。reviews/ は 50〜304 秒に読めず、上限（304 秒）の観測で読めるようになる
+    hidden = _unreadable_between(clock, tmp_path / "reviews", 50.0, 304.0)
+    _save_at(clock, 102.0, hidden / "#445-feat-x" / "claude.md", "review")
+
+    result = _run(fake, clock, _config("ccd", review=300), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_STARTED
+    assert result.reviewers[0].artifact == tmp_path / "reviews" / "#445-feat-x" / "claude.md"

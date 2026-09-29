@@ -1,24 +1,33 @@
 """run_review: herdr のタブにレビュアーを起動し、全員の完了後に review-fix-planning を起動する。
 
-1. 同じ PR のタブ・エージェントがあれば、何も作らずに RunConflictError を送出する
+1. 同じ PR のタブ・エージェントがあれば RunConflictError を、成果物の場所（reviews/ と public/reviews/）を
+   読めなければ ArtifactError を、何も作らずに送出する
 2. タブを作り、レビュアーの数のペインを格子状に分割する
 3. 全ペインで起動コマンドを実行し、検出と入力可能（idle・done）を待つ
 4. 種別から指示を組み立て、名前を付けて送る。timeout・stalled になった送信は再送しない
-5. herdr の状態と、送信後の成果物の書き込み（artifacts.py）で完了を判定する
+5. herdr の状態と、送信後の成果物の書き込み（artifacts.py）で完了を判定する。
+   成果物の場所を読めない間は記録を止めて待機を続け、読めるようになった後にその間の書き込みを検出する
 6. 全員が完了したら、同じタブの新しいペインで planner を起動して review-fix-planning を送る
 
 作ったタブとペインは閉じない。待機はすべて Clock で行う。
-署名の定義元は interfaces.rst、判定の規則は #450 の Spec。
+署名の定義元は interfaces.rst、判定の規則は #450 と #464 の Spec。
 """
 
+import contextlib
 import enum
 import math
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
-from tools.herdr_pr_review.artifacts import ArtifactWatcher, EvidenceLedger, planning_review_dir, snapshot_artifacts
+from tools.herdr_pr_review.artifacts import (
+    ArtifactError,
+    ArtifactWatcher,
+    EvidenceLedger,
+    planning_review_dir,
+    review_dirs_for_number,
+)
 from tools.herdr_pr_review.herdr import (
     INPUT_READY_STATUSES,
     AgentStatus,
@@ -141,6 +150,34 @@ class _Notifier:
             return
 
 
+@dataclass
+class _ArtifactPoller:
+    """成果物の書き込みを ledger へ記録する。
+
+    成果物の場所を読めない観測では記録せず、その間に帰属の候補になったレビュアーを回復後の最初の記録まで保持する。
+    watcher は読めない間も前回読めた状態を基準に保つため、読めない間の書き込みは回復後に検出される。
+    """
+
+    watcher: ArtifactWatcher
+    ledger: EvidenceLedger
+    notifier: _Notifier
+    error: ArtifactError | None = None  # 最後の観測で読めなければ、そのエラー
+    held: set[int] = field(default_factory=set[int])
+
+    def poll(self, now: float, candidates: set[int], *, unfinished: set[int]) -> None:
+        try:
+            writes = self.watcher.poll(now)
+        except ArtifactError as error:
+            if self.error is None:  # 読めない区間ごとに1回通知する
+                self.notifier.send(f"{error}。読めるようになるまで、レビュー待ちの上限まで待機を続けます")
+            self.error = error
+            self.held |= candidates
+            return
+        self.ledger.record(writes, candidates=candidates | (self.held & unfinished))
+        self.error = None
+        self.held.clear()
+
+
 def run_review(
     target: PullRequestTarget,
     config: ReviewConfig,
@@ -154,7 +191,9 @@ def run_review(
     if not repo_root.is_absolute():
         raise ValueError(f"repo_root must be an absolute path: {repo_root}")
     _check_conflicts(herdr, target)
-    snapshot_artifacts(target, repo_root)  # 何も作る前に、成果物の場所を読めることを確かめる
+    # 何も作る前に、後の段階が読む成果物の場所をすべて読めることを確かめる。watcher の状態は基準の初期値になる
+    watcher = ArtifactWatcher(target, repo_root)
+    review_dirs_for_number(target, repo_root)
     notifier = _Notifier(herdr, target)
     created = herdr.create_tab(label=tab_label(target), cwd=repo_root)
     panes = _create_grid(herdr, created.root_pane.pane_id, len(config.reviewers), cwd=repo_root)
@@ -163,7 +202,8 @@ def run_review(
         for position, (entry, pane) in enumerate(zip(config.reviewers, panes, strict=True), start=1)
     ]
     _launch(herdr, clock, reviewers, timeout_s=config.detect_timeout_seconds, notifier=notifier)
-    watcher = ArtifactWatcher(target, repo_root)
+    with contextlib.suppress(ArtifactError):  # 読めなければ事前確認の基準を残す（前回読めた状態を基準に保つ）
+        watcher.rebase()
     _instruct_reviewers(herdr, clock, target, syntax, reviewers, notifier=notifier)
     _await_reviews(herdr, clock, reviewers, watcher, timeout_s=config.review_timeout_seconds, notifier=notifier)
     results = tuple(slot.result() for slot in reviewers)
@@ -286,6 +326,12 @@ def _launch(herdr: HerdrClient, clock: Clock, slots: Sequence[_Slot], *, timeout
             clock.sleep(STARTUP_POLL_INTERVAL_SECONDS)
 
 
+def _last_observation(slot: _Slot) -> str:
+    if slot.last_status is not None:
+        return f"最後の状態: {slot.last_status}"
+    return f"最後の観測では状態を取得できませんでした。最後の herdr の応答: {slot.last_error}"
+
+
 def _fail_startup(herdr: HerdrClient, slot: _Slot, timeout_s: int, notifier: _Notifier) -> None:
     limit = f"検出待ちの上限（{timeout_s} 秒）"
     if slot.last_status is AgentStatus.BLOCKED:
@@ -294,15 +340,10 @@ def _fail_startup(herdr: HerdrClient, slot: _Slot, timeout_s: int, notifier: _No
         error = "" if slot.last_error is None else f"（最後の herdr の応答: {slot.last_error}）"
         status, reason = SlotStatus.LAUNCH_FAILED, f"{limit}までにエージェントを検出できませんでした{error}"
     else:
-        last = (
-            f"最後の状態: {slot.last_status}"
-            if slot.last_status is not None
-            else f"最後の観測では状態を取得できませんでした。最後の herdr の応答: {slot.last_error}"
-        )
         status, reason = (
             SlotStatus.LAUNCH_FAILED,
             f"エージェント（種別 {slot.kind}）を検出しましたが、{limit}までに入力を受け付ける状態（idle・done）に"
-            f"なりませんでした（{last}）",
+            f"なりませんでした（{_last_observation(slot)}）",
         )
     _fail(slot, status, f"{reason}\n{_pane_tail(herdr, slot.pane_id)}", notifier)
 
@@ -411,8 +452,8 @@ def _notify_missing_evidence(slot: _Slot, now: float, notifier: _Notifier) -> No
     )
 
 
-def _review_timeout(slot: _Slot, timeout_s: int) -> tuple[SlotStatus, str]:
-    """レビュー待ちの上限を超えたレビュアーの状態と理由（Spec §5.7.2）。"""
+def _review_timeout(slot: _Slot, timeout_s: int, *, unreadable: ArtifactError | None) -> tuple[SlotStatus, str]:
+    """レビュー待ちの上限を超えたレビュアーの状態と理由（#450 の Spec §5.7.2、#464 の Spec §4.3）。"""
     limit = f"レビュー待ちの上限（{timeout_s} 秒）"
     if slot.last_status is AgentStatus.BLOCKED:
         return SlotStatus.BLOCKED, f"承認・質問の画面で止まったまま、{limit}を超えました"
@@ -420,6 +461,11 @@ def _review_timeout(slot: _Slot, timeout_s: int) -> tuple[SlotStatus, str]:
         return (
             SlotStatus.PROMPT_FAILED,
             f"送信後に turn の開始を確認できず（agent_prompt_stalled）、{limit}までに完了も確認できませんでした",
+        )
+    if unreadable is not None:  # 成果物は保存されているかもしれず、欠落とは言い切れない
+        return (
+            SlotStatus.TIMED_OUT,
+            f"{limit}まで成果物の場所を読めず、完了を確認できませんでした（{unreadable}）。{_last_observation(slot)}",
         )
     if slot.last_status in INPUT_READY_STATUSES:
         return (
@@ -444,8 +490,9 @@ def _await_reviews(
     timeout_s: int,
     notifier: _Notifier,
 ) -> None:
-    """送信済みのレビュアーの完了を、herdr の状態と成果物の書き込みの帰属で判定する（Spec §5.7）。"""
+    """送信済みのレビュアーの完了を、herdr の状態と成果物の書き込みの帰属で判定する（#450 の Spec §5.7）。"""
     ledger = EvidenceLedger()
+    poller = _ArtifactPoller(watcher=watcher, ledger=ledger, notifier=notifier)
     pending = [(position, slot) for position, slot in enumerate(reviewers, start=1) if slot.status is None]
     while pending:
         now = clock.monotonic()
@@ -459,8 +506,8 @@ def _await_reviews(
             _track_settled(slot, observed, now)
             _notify_blocked(slot, observed, notifier, phase="レビュー中")
             _notify_error(slot, notifier)
-        candidates = [position for position, slot in pending if slot.writable_before or writable_now[position]]
-        ledger.record(watcher.poll(now), candidates=candidates)
+        candidates = {position for position, slot in pending if slot.writable_before or writable_now[position]}
+        poller.poll(now, candidates, unfinished={position for position, _ in pending})
         for position, slot in pending:
             slot.writable_before = writable_now[position]
             if active_now[position]:
@@ -479,7 +526,7 @@ def _await_reviews(
             if slot.status is not None:
                 continue
             if now - slot.sent_at >= timeout_s:
-                final_status, detail = _review_timeout(slot, timeout_s)
+                final_status, detail = _review_timeout(slot, timeout_s, unreadable=poller.error)
                 _fail(slot, final_status, detail, notifier)
                 ledger.retire(position)
             else:
@@ -504,7 +551,7 @@ def _run_planner(
     artifacts = [slot.artifact for slot in reviewers if slot.artifact is not None]
     try:
         args = review_fix_planning_args(target, review_dir=planning_review_dir(target, repo_root, artifacts))
-    except ValueError as error:
+    except (ValueError, ArtifactError) as error:
         detail = f"review-fix-planning の args を組み立てられませんでした: {error}"
         notifier.send(f"planner（{config.planner.command}）: {detail}")
         return SlotResult(

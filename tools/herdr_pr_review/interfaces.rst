@@ -62,8 +62,8 @@ herdr-pr-review は、herdr のタブに pr-review のエージェント群を�
      - foundation（#448）
      - ``parse_target`` 、命名（タブ名・エージェント名・接頭辞）、スキルの args、 ``build_instruction`` 、 ``TargetError`` ・ ``NamingError`` ・ ``InstructionError``
    * - ``fake_herdr.py``
-     - foundation（#448）が作成。以後は orchestrator（#450）と integration（#451）が追加だけ行う
-     - ``FakeClock`` 、筋書きの型（ ``StatusStep`` ・ ``AgentScript`` ・ ``LaunchFailure`` ）、 ``FakeCall`` 、 ``FakeScenarioError`` 、 ``FakeHerdr``
+     - foundation（#448）が作成。以後の編集は `変更手順`_ に従う
+     - ``FakeClock`` ・ ``ScheduledClock`` 、筋書きの型（ ``StatusStep`` ・ ``AgentScript`` ・ ``LaunchFailure`` ）、 ``FakeCall`` 、 ``FakeScenarioError`` 、 ``FakeHerdr``
    * - ``skill_syntax.toml``
      - foundation（#448）
      - 種別ごとのスキル呼び出しの書式表
@@ -78,7 +78,7 @@ herdr-pr-review は、herdr のタブに pr-review のエージェント群を�
      - ``CliHerdrClient`` （ ``HerdrClient`` の実装）
    * - ``orchestrator.py`` ・ ``artifacts.py``
      - orchestrator（#450）
-     - ``run_review`` と成果物の検出
+     - ``run_review`` と成果物の検出。公開名は `orchestrator の公開名`_ を参照
    * - ``cli.py`` ・ ``__main__.py``
      - integration（#451）
      - 利用者が実行する入口。 ``HERDR_ENV`` の確認と ``HERDR_WORKSPACE_ID`` の取得を含む
@@ -656,6 +656,20 @@ FakeClock
   過去の値なら何もしない。
   fake が筋書きの時刻へ進めるときに、浮動小数点の誤差を出さないためである
 
+.. _herdr_pr_review_interfaces_fake_scheduled_clock:
+
+ScheduledClock
+--------------
+
+``ScheduledClock()`` は ``FakeClock`` の派生であり、引数を取らない。
+成果物の書き込みのように、エージェントの外で時間に沿って起きる変化を試験で再現する
+
+- ``schedule(instant: float, action: Callable[[], None]) -> None`` は、 ``monotonic()`` が ``instant`` 以上になった進め方（ ``sleep`` ・ ``advance`` ・ ``advance_to`` ）の直後に ``action`` を実行する。
+  負の ``instant`` は ``ValueError`` になる
+- 予定は時刻の順に実行し、同じ時刻の予定は登録順に実行する。
+  すでに過ぎた時刻の予定は、次に時計が進んだときに実行する
+- ``FakeHerdr`` に渡すと、 ``FakeHerdr`` が待機で時計を進めたときにも予定を実行する
+
 .. _herdr_pr_review_interfaces_fake_script:
 
 筋書き
@@ -735,7 +749,7 @@ orchestrator は待機を ``Clock`` で表し、試験では fake と同じ ``Fa
   ``runner`` が ``None`` なら subprocess で herdr を実行する既定の runner を使う。
   ``HERDR_ENV`` の確認と ``workspace_id`` の取得（ ``HERDR_WORKSPACE_ID`` ）は integration（#451）が行う
 - ``run_review`` は、同じ名前のタブ（ ``tab_label(target)`` ）または ``agent_name_prefix(target)`` で始まる名前のエージェントがすでにあれば、何も作らずに ``RunConflictError`` を送出する
-- タブ・ペインの作成など特定のスロットに帰属しない herdr の失敗は、 ``HerdrError`` として送出する。
+- 送出する例外と時点は `run_review の例外`_ に示す。
   スロットごとの失敗は ``RunResult`` に記録し、例外にしない
 - 各ペインの cwd は ``repo_root`` （親リポジトリの toplevel）である
 
@@ -758,6 +772,75 @@ orchestrator は待機を ``Clock`` で表し、試験では fake と同じ ``Fa
      - ``StrEnum`` 。 ``planning_started`` ・ ``review_failed`` ・ ``planning_failed``
    * - ``RunResult``
      - ``target: PullRequestTarget`` 、 ``tab_id: str`` （空でない）、 ``status: RunStatus`` 、 ``reviewers: tuple[SlotResult, ...]`` （1件以上、すべて ``reviewer`` 、 ``position`` は1からの連番）、 ``planner: SlotResult | None`` （ ``planner`` の役割）。 ``planning_started`` は全レビュアーと planner が ``completed`` 。 ``review_failed`` は ``completed`` でないレビュアーが1件以上で planner が ``None`` （planning を自動では起動しない）。 ``planning_failed`` は全レビュアーが ``completed`` で planner が ``completed`` 以外
+
+.. _herdr_pr_review_interfaces_orchestrator:
+
+orchestrator の公開名
+=====================
+
+integration（#451）が import するものと、利用者の目に触れるものだけを載せる。
+待機の定数（ ``STARTUP_POLL_INTERVAL_SECONDS`` など）、 ``grid_shape`` 、 ``artifacts.py`` の補助関数とモジュール定数は、内部の調整値と実装である。
+これらは ``orchestrator.py`` ・ ``artifacts.py`` のコードと docstring を定義元とし、変更のたびに `変更手順`_ を経なくてよいように、この文書には載せない
+
+.. _herdr_pr_review_interfaces_run_review_errors:
+
+run_review の例外
+-----------------
+
+``run_review`` はスロットごとの失敗を ``RunResult`` に記録し、次の場合だけ例外を送出する
+
+.. list-table:: run_review が送出する例外
+   :header-rows: 1
+   :widths: 2 5 3
+
+   * - 例外
+     - 送出する時点
+     - herdr に作ったもの
+   * - ``ValueError``
+     - ``repo_root`` が絶対パスでない（呼び出し側の誤り）
+     - なし（herdr を呼ぶ前）
+   * - ``RunConflictError``
+     - 同じ名前のタブまたはエージェントがすでにある
+     - なし
+   * - ``ArtifactError``
+     - 事前確認で ``reviews/`` か ``public/reviews/`` を読めない
+     - なし
+   * - ``HerdrError``
+     - 事前確認の ``list_tabs`` ・ ``list_agents`` の失敗
+     - なし
+   * - ``HerdrError``
+     - タブ・ペインの作成（ ``create_tab`` ・ ``split_pane`` 。planner のペインを含む）の失敗
+     - 作成済みのタブ・ペインが残る
+
+``ArtifactError`` と ``RunConflictError`` は何も作る前にだけ送出する。
+integration はどちらも、何も作らずに止まったエラーとして扱える
+
+.. _herdr_pr_review_interfaces_artifact_error:
+
+ArtifactError
+-------------
+
+``ArtifactError(path: Path, message: str)`` は ``artifacts.py`` で定義し、 ``HerdrPrReviewError`` の派生である。
+``path`` 属性に、読めなかったディレクトリまたはファイルを持つ。
+存在しないディレクトリは空として扱い、送出しない
+
+- 事前確認では、対象の root（親の PR は ``reviews/`` 、公開側の PR は ``public/reviews/`` ）の ``#<番号>-`` のディレクトリと、両方の root の直下を読む。
+  後の段階が読む範囲と同じである
+- 完了待ちで読めない間は、書き込みの記録を止めて待機を続ける。
+  読めるようになった後に読めない間の書き込みを検出し、読めない間に帰属の候補になったレビュアーも候補に含める。
+  通知は、連続して読めない区間ごとに1回である
+- レビュー待ちの上限まで読めなければ、そのレビュアーは ``timed_out`` になり、 ``detail`` に成果物の場所を読めなかったことが入る。
+  ``blocked`` と、stalled のまま活動を確認できない ``prompt_failed`` は、読めない場合も変わらない
+- planner の段階で読めなければ、planner はペインを作らずに ``prompt_failed`` になり、 ``RunStatus`` は ``planning_failed`` になる
+
+.. _herdr_pr_review_interfaces_notification:
+
+通知
+----
+
+通知のタイトルは ``f"{NOTIFICATION_TITLE_PREFIX} {tab_label(target)}"`` である。
+``NOTIFICATION_TITLE_PREFIX`` は ``orchestrator.py`` の ``"herdr-pr-review"`` であり、例は ``herdr-pr-review pr#445`` である。
+本文の文言は ``orchestrator.py`` を定義元とし、この文書では固定しない
 
 .. _herdr_pr_review_interfaces_unconfirmed:
 

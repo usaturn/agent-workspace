@@ -32,6 +32,19 @@ def _write(name: str, observed_at: float) -> ArtifactWrite:
     return ArtifactWrite(path=Path("/repo/reviews/#445-feat-x") / name, observed_at=observed_at)
 
 
+def _hide(root: Path) -> Path:
+    """root を退避して同じ名前のファイルを置き、os.scandir(root) を NotADirectoryError にする。退避先を返す。"""
+    hidden = root.with_name(f"{root.name}.hidden")
+    root.rename(hidden)
+    root.write_text("", encoding="utf-8")
+    return hidden
+
+
+def _restore(root: Path, hidden: Path) -> None:
+    root.unlink()
+    hidden.rename(root)
+
+
 def test_artifact_root_and_prefix(tmp_path: Path) -> None:
     assert artifact_root(PARENT_445, tmp_path) == tmp_path / "reviews"
     assert artifact_root(PUBLIC_12, tmp_path) == tmp_path / "public" / "reviews"
@@ -212,3 +225,34 @@ def test_planning_review_dir_is_none_when_artifacts_span_directories(tmp_path: P
     _save(second, "b")
     assert planning_review_dir(PARENT_445, tmp_path, [first, second]) is None
     assert planning_review_dir(PARENT_445, tmp_path, []) is None
+
+
+def test_watcher_rebase_takes_the_current_state_as_the_baseline(tmp_path: Path) -> None:
+    watcher = ArtifactWatcher(PARENT_445, tmp_path)
+    _save(tmp_path / "reviews" / "#445-feat-x" / "claude.md", "before rebase")
+    watcher.rebase()
+    assert watcher.poll(1.0) == ()
+
+
+def test_watcher_keeps_its_baseline_while_the_root_is_unreadable(tmp_path: Path) -> None:
+    root = tmp_path / "reviews"
+    root.mkdir()
+    watcher = ArtifactWatcher(PARENT_445, tmp_path)
+    hidden = _hide(root)
+    _save(hidden / "#445-feat-x" / "claude.md", "written while unreadable")
+    with pytest.raises(ArtifactError):
+        watcher.poll(1.0)
+    _restore(root, hidden)
+    assert watcher.poll(2.0) == (ArtifactWrite(path=root / "#445-feat-x" / "claude.md", observed_at=2.0),)
+
+
+def test_failed_rebase_keeps_the_previous_baseline(tmp_path: Path) -> None:
+    root = tmp_path / "reviews"
+    root.mkdir()
+    watcher = ArtifactWatcher(PARENT_445, tmp_path)
+    _save(root / "#445-feat-x" / "claude.md", "written before the failed rebase")
+    hidden = _hide(root)
+    with pytest.raises(ArtifactError):
+        watcher.rebase()
+    _restore(root, hidden)
+    assert watcher.poll(1.0) == (ArtifactWrite(path=root / "#445-feat-x" / "claude.md", observed_at=1.0),)

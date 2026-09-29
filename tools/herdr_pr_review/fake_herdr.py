@@ -3,7 +3,7 @@
 起動コマンドごとの筋書き（AgentScript / LaunchFailure）に従って、エージェントの検出と状態が進む。
 wait_agent と prompt_agent は、待つべき時刻まで FakeClock を進めてから返る。
 逐次の呼び出しを前提にし、スレッド安全ではない。
-orchestrator（#450）と integration（#451）は、既存の API を変えずに追加だけを行える。
+編集の規則は interfaces.rst の「変更手順」に従う。
 """
 
 from collections.abc import Callable, Mapping, Sequence
