@@ -10,7 +10,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(git *), Ba
 
 引き継ぎ先のエージェントは**コールドスタート**である。持っているのはリポジトリと、こちらが書き残したものだけで、それ以外は何も無い。このスキルは受け渡しの両端を扱う。作業を止める側の **handoff を書く**手順と、続きを引き取る側の **handoff を読む**手順である。
 
-アーティファクトは `tmp/docs_draft/claude_handoffs/` に置く Markdown と JSON の対で、スキーマは `.agents/skills/agent-handoff/references/handoff-schema.md` にある（両ランタイムがこの 1 ファイルを共有し、複製を持たない）。書く前・解釈する前に必ず読む。
+アーティファクトは、親リポジトリの main worktree（`uv run --no-project python .agents/scripts/agent_tmp.py root` が出力するディレクトリ）の `tmp/docs_draft/claude_handoffs/` に置く Markdown と JSON の対で（linked worktree の中には置かない）、スキーマは `.agents/skills/agent-handoff/references/handoff-schema.md` にある（両ランタイムがこの 1 ファイルを共有し、複製を持たない）。書く前・解釈する前に必ず読む。
 
 **引き継ぎが失敗する原因は、要約の不足ではないことがほとんどである。** 差分ならコールドなエージェントでも読み直せる。読み直せないのは「何を決めて、何を棄却したか」である。高くつく失敗は次の 4 つに集中する。決着済みの判断を蒸し返す、意図的に除外した指摘に手を出す、独自の検証を発明して実環境に対して走らせる、二本目の PR を開く。`decisions` / `out_of_scope` / `verification` / `landing` はこの 4 つのためだけに存在する。
 
@@ -27,7 +27,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(git *), Ba
 
 2. **理屈の置き場所を決める。** 長い論証は Spec / Plan 側（本リポジトリでは `docs_draft/superpowers/`）に置き、handoff は 1 行の裁定だけを持って `sources.spec` で指す。両方に書くと必ず食い違う。Spec が無いときは `sources.spec` を `null`（JSON）/ `none`（Markdown）にし、理由を書く。存在しないパスを捏造しない。
 
-3. **対の 2 ファイルを手書きする。** `tmp/docs_draft/claude_handoffs/<timestamp>-<session>.handoff.md` と同名の `.handoff.json` をスキーマに従って手書きする。
+3. **対の 2 ファイルを手書きする。** main worktree の `tmp/docs_draft/claude_handoffs/<timestamp>-<session>.handoff.md` と同名の `.handoff.json` をスキーマに従って手書きする。
 
 4. **自分にしか書けないフィールドを埋める。**次の 5 つは自分で書く。
 
@@ -51,7 +51,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(ls *), Bash(cat *), Bash(git *), Ba
 1. **既存を探す:**
 
    ```bash
-   ls -t tmp/docs_draft/claude_handoffs/*.handoff.md 2>/dev/null | head
+   ls -t "$(uv run --no-project python .agents/scripts/agent_tmp.py root)/tmp/docs_draft/claude_handoffs/"*.handoff.md 2>/dev/null | head
    ```
 
 2. **合うものが無ければ、続きに入る前に作る。** 確認できた範囲で書き起こし、埋まらない箇所は推測せずユーザに確認する。

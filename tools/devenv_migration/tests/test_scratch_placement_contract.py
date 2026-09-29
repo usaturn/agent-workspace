@@ -103,3 +103,31 @@ def test_version_export_keeps_release_notes_in_agent_tmp() -> None:
     assert '"$NOTES_DIR/release-notes-<version>.md"' in content
     assert 'rm -rf -- "$NOTES_DIR"' in content
     assert "scratchpad" not in content
+
+
+HANDOFF_DOCS = [
+    ROOT / ".agents/skills/agent-handoff/SKILL.md",
+    ROOT / ".claude/skills/agent-handoff/SKILL.md",
+    ROOT / ".agents/skills/agent-handoff/references/handoff-schema.md",
+    ROOT / ".agents/skills/planning-parallel-issues/references/session-workflow.md",
+]
+HANDOFF_LOOKUP = (
+    'ls -t "$(uv run --no-project python .agents/scripts/agent_tmp.py root)/tmp/docs_draft/claude_handoffs/"'
+    "*.handoff.md"
+)
+
+
+@pytest.mark.parametrize("doc", HANDOFF_DOCS)
+def test_handoff_location_is_anchored_at_main_worktree(doc: Path) -> None:
+    content = read(doc)
+
+    assert "tmp/docs_draft/claude_handoffs" in content
+    assert "uv run --no-project python .agents/scripts/agent_tmp.py root" in content
+
+
+@pytest.mark.parametrize("doc", HANDOFF_DOCS[:2])
+def test_handoff_lookup_uses_main_worktree(doc: Path) -> None:
+    content = read(doc)
+
+    assert HANDOFF_LOOKUP in content
+    assert "ls -t tmp/docs_draft" not in content
