@@ -10,6 +10,7 @@ input（#383）・client（#385）・policy（#387）を 1 つのコマンドで
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -25,6 +26,7 @@ from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
+from tools.review_triage.client import SystemOneClient, api_key_from_env
 from tools.review_triage.inputs import ReviewInputError, load_reviews
 from tools.review_triage.models import (
     DEFAULT_MODEL_ID,
@@ -68,6 +70,7 @@ __all__ = [
     "candidate_pairs",
     "location_refs",
     "main",
+    "request_sha256",
 ]
 
 EXIT_OK = 0
@@ -776,9 +779,51 @@ def _collect_outcomes(
     options: _Options, plan: _Plan, *, environ: Mapping[str, str] | None, transport: Transport | None
 ) -> tuple[tuple[ClientOutcome, ...], int]:
     """mode ごとに outcome を集める。戻り値は (outcome, 照合できなかった保存 outcome の件数)。"""
-    if options.mode == "dry-run":
-        return (), 0
-    raise NotImplementedError(f"{options.mode} is implemented in Task 4")
+    if options.mode == "live":
+        return _live_outcomes(plan.requests, environ=environ, transport=transport, max_calls=options.max_calls), 0
+    if options.mode == "replay":
+        return _replay_outcomes(plan.requests, plan.inputs.recorded)
+    return (), 0
+
+
+def request_sha256(request: SystemOneRequest) -> str:
+    """client の ``ClientOutcome.request_sha256`` と同じ直列化（送信本文）の SHA-256。"""
+    body = json.dumps(request.to_api_payload(), ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(body.encode("utf-8", errors="surrogatepass")).hexdigest()
+
+
+def _live_outcomes(
+    requests: Sequence[SystemOneRequest],
+    *,
+    environ: Mapping[str, str] | None,
+    transport: Transport | None,
+    max_calls: int,
+) -> tuple[ClientOutcome, ...]:
+    """許可済みの request を client で 1 回ずつ送る。キーが無ければ client が通信せずに ``no_key`` を返す。"""
+    if not requests:
+        return ()
+    client = SystemOneClient(
+        api_key=api_key_from_env(environ), model=DEFAULT_MODEL_ID, transport=transport, max_calls=max_calls
+    )
+    return tuple(client.evaluate(request) for request in requests)
+
+
+def _replay_outcomes(
+    requests: Sequence[SystemOneRequest], recorded: Sequence[ClientOutcome]
+) -> tuple[tuple[ClientOutcome, ...], int]:
+    """保存した outcome を ``request_sha256`` で今回の request に対応づける。
+
+    並びは request の順で、同じ値の outcome はファイルの順に並べる。
+    どの request とも一致しない outcome は使わない。
+    別の HEAD や許可ファイルで作った答えを、別の本文への答えとして使わないため。
+    """
+    by_hash: dict[str, list[ClientOutcome]] = {}
+    for outcome in recorded:
+        by_hash.setdefault(outcome.request_sha256, []).append(outcome)
+    used: list[ClientOutcome] = []
+    for request in requests:
+        used.extend(by_hash.pop(request_sha256(request), []))
+    return tuple(used), len(recorded) - len(used)
 
 
 # --- 出力 ----------------------------------------------------------------------

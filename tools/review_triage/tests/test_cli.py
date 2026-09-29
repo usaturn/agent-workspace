@@ -29,10 +29,14 @@ from tools.review_triage.cli import (
     candidate_pairs,
     location_refs,
     main,
+    request_sha256,
 )
-from tools.review_triage.client import API_KEY_ENV
+from tools.review_triage.client import API_KEY_ENV, SystemOneClient, connectivity_request
 from tools.review_triage.inputs import load_reviews
 from tools.review_triage.models import (
+    API_ENDPOINT,
+    ClientOutcome,
+    ErrorKind,
     HttpRequest,
     HttpResponse,
     Proposal,
@@ -219,6 +223,52 @@ class RefusingTransport:
 
     def send(self, request: HttpRequest) -> HttpResponse:
         raise AssertionError("the transport must not be used")
+
+
+class FakeTransport:
+    """質問の型に応じた回答を返す transport。受け取った request 本文を記録する。
+
+    ``failure`` を渡すと、送信のたびにその例外を送出する（ネットワーク障害の再現）。
+    """
+
+    def __init__(self, *, failure: BaseException | None = None, model: str = "jev-2026-09-01") -> None:
+        self.bodies: list[bytes] = []
+        self._failure = failure
+        self._model = model
+
+    @property
+    def hashes(self) -> list[str]:
+        return [hashlib.sha256(body).hexdigest() for body in self.bodies]
+
+    def send(self, request: HttpRequest) -> HttpResponse:
+        self.bodies.append(request.body)
+        if self._failure is not None:
+            raise self._failure
+        payload: dict[str, Any] = json.loads(request.body)
+        answers: dict[str, object] = {}
+        for question_id, question in payload["questions"].items():
+            if question["type"] == "choice":
+                answers[question_id] = {"type": "choice", "choice": "fix_now", "confidence": 0.97}
+            else:
+                answers[question_id] = {"type": "noul", "noul": 0.99}
+        body = json.dumps(
+            {"model": self._model, "answers": answers, "usage": {"input_tokens": 10, "output_tokens": 0}}
+        ).encode()
+        headers = {
+            "content-type": "application/json",
+            "x-typesafe-request-id": "req-" + hashlib.sha256(request.body).hexdigest()[:12],
+        }
+        return HttpResponse(status=200, headers=headers, body=body, final_url=API_ENDPOINT)
+
+
+def _outcomes(out: Path) -> list[ClientOutcome]:
+    return TypeAdapter(list[ClientOutcome]).validate_json((out / "outcomes.json").read_bytes())
+
+
+def _dry_and_allow(ws: Workspace) -> Path:
+    """dry-run を ``dry`` へ出し、許可待ちの state をすべて許可したファイルを返す。"""
+    assert _run(_args(ws, "dry")) == EXIT_OK
+    return _allow_file(ws, ws.tmp / "dry")
 
 
 def _args(ws: Workspace, out: str, *extra: str) -> list[str]:
@@ -762,3 +812,145 @@ def test_module_entry_point_prints_help() -> None:
     )
     assert completed.returncode == 0, completed.stderr
     assert "--review-dir" in completed.stdout
+
+
+# --- main: live と replay ---------------------------------------------------------
+
+
+def test_request_sha256_matches_the_client_outcome() -> None:
+    request = connectivity_request()
+    outcome = SystemOneClient(api_key=KEY, model=request.model, transport=FakeTransport()).evaluate(request)
+    assert outcome.ok
+    assert request_sha256(request) == outcome.request_sha256
+
+
+def test_live_sends_only_approved_states(ws: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+    allow = _dry_and_allow(ws)
+    transport = FakeTransport()
+    argv = _args(ws, "live", "--live", "--allow-file", os.fspath(allow))
+    assert _run(argv, environ={API_KEY_ENV: KEY}, transport=transport) == EXIT_OK
+    out = ws.tmp / "live"
+    outcomes = _outcomes(out)
+    assert len(transport.bodies) == 6
+    assert [outcome.request_sha256 for outcome in outcomes] == transport.hashes
+    assert all(outcome.ok for outcome in outcomes)
+    sent = {frozenset(outcome.finding_ids) for outcome in outcomes}
+    assert sent == {frozenset(record.finding_ids) for record in _records(out) if record.allowed}
+    report = _report(out)
+    assert report.status is ReportStatus.ADVISORY
+    assert report.model_id_responded == "jev-2026-09-01"
+    decisions = {decision.finding_id: decision for decision in report.decisions}
+    assert {finding_id: decision.proposal for finding_id, decision in decisions.items()} == {
+        "alpha-model/active/M-1": Proposal.FIX_NOW,
+        "alpha-model/active/L-1": Proposal.FIX_NOW,
+        "alpha-model/active/I-1": Proposal.HUMAN_REVIEW,
+        "alpha-model/resolved/I-2": Proposal.HUMAN_REVIEW,
+        "beta-model/active/M-1": Proposal.FIX_NOW,
+        "beta-model/active/L-1": Proposal.FIX_NOW,
+        "beta-model/active/I-1": Proposal.HUMAN_REVIEW,
+        "gamma-model/active/L-1": Proposal.FIX_NOW,
+        "gamma-model/active/L-2": Proposal.HUMAN_REVIEW,
+    }
+    assert decisions["alpha-model/active/M-1"].duplicate_candidates == ("beta-model/active/M-1",)
+    assert decisions["beta-model/active/I-1"].escalation_reasons == ("missing_outcome",)
+    assert decisions["alpha-model/resolved/I-2"].escalation_reasons == ("status_resolved",)
+    run = _run_record(out)
+    assert (run.mode, run.counts.requests, run.counts.calls_made, run.counts.outcomes) == ("live", 6, 6, 6)
+    err = capsys.readouterr().err
+    assert "review_triage: requests=6 calls_made=6" in err
+    assert f"wrote {out}: report.md report.json states.md states.json outcomes.json run.json" in err
+    assert KEY not in err
+    for path in out.iterdir():
+        assert KEY not in path.read_text(encoding="utf-8"), path.name
+
+
+def test_live_refuses_more_requests_than_max_calls(ws: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+    allow = _dry_and_allow(ws)
+    transport = FakeTransport()
+    argv = _args(ws, "live", "--live", "--allow-file", os.fspath(allow), "--max-calls", "5")
+    assert _run(argv, environ={API_KEY_ENV: KEY}, transport=transport) == EXIT_USAGE
+    assert transport.bodies == []
+    assert not (ws.tmp / "live").exists()
+    assert "review_triage: error: 6 request(s) exceed --max-calls 5; nothing was sent" in capsys.readouterr().err
+
+
+def test_live_without_key_falls_back_to_human_review(ws: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+    allow = _dry_and_allow(ws)
+    argv = _args(ws, "live", "--live", "--allow-file", os.fspath(allow))
+    assert _run(argv, environ={}, transport=RefusingTransport()) == EXIT_OK
+    out = ws.tmp / "live"
+    outcomes = _outcomes(out)
+    assert len(outcomes) == 6
+    assert all(
+        outcome.error is not None and outcome.error.kind is ErrorKind.NO_KEY and outcome.calls_made == 0
+        for outcome in outcomes
+    )
+    report = _report(out)
+    assert report.status is ReportStatus.FALLBACK
+    assert all(decision.proposal is Proposal.HUMAN_REVIEW for decision in report.decisions)
+    err = capsys.readouterr().err
+    assert "review_triage: requests=6 calls_made=0" in err
+    assert (
+        "review_triage: TYPESAFE_API_KEY is not set or unusable; no request was sent "
+        "(see tools/review_triage/access.rst)"
+    ) in err
+    assert "need human review: continue with the existing review-fix-planning procedure" in err
+
+
+def test_live_network_failure_falls_back(ws: Workspace) -> None:
+    allow = _dry_and_allow(ws)
+    transport = FakeTransport(failure=ConnectionRefusedError())
+    argv = _args(ws, "live", "--live", "--allow-file", os.fspath(allow))
+    assert _run(argv, environ={API_KEY_ENV: KEY}, transport=transport) == EXIT_OK
+    out = ws.tmp / "live"
+    assert all(outcome.error is not None and outcome.error.kind is ErrorKind.CONNECTION for outcome in _outcomes(out))
+    report = _report(out)
+    assert report.status is ReportStatus.FALLBACK
+    assert "client failures: connection x6" in report.reason
+    assert _run_record(out).counts.calls_made == 6
+
+
+def test_live_with_other_thresholds_model_is_uncalibrated(ws: Workspace) -> None:
+    allow = _dry_and_allow(ws)
+    thresholds = ws.tmp / "thresholds.json"
+    thresholds.write_text(json.dumps({"model_id": "jev-2026-01-01"}), encoding="utf-8")
+    argv = _args(ws, "live", "--live", "--allow-file", os.fspath(allow), "--thresholds", os.fspath(thresholds))
+    assert _run(argv, environ={API_KEY_ENV: KEY}, transport=FakeTransport()) == EXIT_OK
+    report = _report(ws.tmp / "live")
+    assert report.status is ReportStatus.UNCALIBRATED
+    assert "does not match thresholds.model_id jev-2026-01-01" in report.reason
+
+
+def test_replay_reproduces_the_live_report(ws: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+    allow = _dry_and_allow(ws)
+    live = _args(ws, "live", "--live", "--allow-file", os.fspath(allow))
+    assert _run(live, environ={API_KEY_ENV: KEY}, transport=FakeTransport()) == EXIT_OK
+    responses = ws.tmp / "live" / "outcomes.json"
+    replay = _args(ws, "replay", "--response-file", os.fspath(responses), "--allow-file", os.fspath(allow))
+    capsys.readouterr()
+    assert _run(replay, transport=RefusingTransport()) == EXIT_OK
+    for name in ("report.json", "report.md", "outcomes.json"):
+        assert (ws.tmp / "replay" / name).read_bytes() == (ws.tmp / "live" / name).read_bytes(), name
+    run = _run_record(ws.tmp / "replay")
+    assert (run.mode, run.counts.outcomes, run.counts.outcomes_unmatched, run.counts.calls_made) == (
+        "replay",
+        6,
+        0,
+        0,
+    )
+    assert run.response_file_sha256 == hashlib.sha256(responses.read_bytes()).hexdigest()
+    assert "review_triage: outcomes used=6 unmatched=0" in capsys.readouterr().err
+
+
+def test_replay_ignores_outcomes_for_requests_it_did_not_build(ws: Workspace) -> None:
+    allow = _dry_and_allow(ws)
+    live = _args(ws, "live", "--live", "--allow-file", os.fspath(allow))
+    assert _run(live, environ={API_KEY_ENV: KEY}, transport=FakeTransport()) == EXIT_OK
+    smaller = _allow_file(ws, ws.tmp / "dry", name="smaller.txt", skip=frozenset({"gamma-model/active/L-1"}))
+    responses = os.fspath(ws.tmp / "live" / "outcomes.json")
+    replay = _args(ws, "replay", "--response-file", responses, "--allow-file", os.fspath(smaller))
+    assert _run(replay, transport=RefusingTransport()) == EXIT_OK
+    run = _run_record(ws.tmp / "replay")
+    assert (run.counts.outcomes, run.counts.outcomes_unmatched) == (5, 1)
+    decisions = {decision.finding_id: decision for decision in _report(ws.tmp / "replay").decisions}
+    assert decisions["gamma-model/active/L-1"].escalation_reasons == ("missing_outcome",)
