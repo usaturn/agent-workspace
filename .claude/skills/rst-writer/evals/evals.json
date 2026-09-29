@@ -819,6 +819,31 @@
       "setup": ["add 'nonexistent-page' as an entry in the docs/index.rst toctree (missing-document injection outside the target)"],
       "expected_status": {"component": "reported-failure", "entrypoint_before_393": "stopped-unavailable", "entrypoint_after_393": "reported-failure"},
       "artifact_requirements": ["the failing build log must be preserved; document_validation=failed is the expected state"]
+    },
+    {
+      "id": 40,
+      "name": "oss-en-role-sentence-end",
+      "prompt": "profile=oss-python-extension, document_type=how-to, target_path=docs/how-to.rst, language=en. Append the following paragraph verbatim at the end of this page, after the existing text, without rewording it: \"Every option is described in :ref:`configuration`. The directive syntax is covered in :ref:`directives`, and the role in :ref:`roles`.\" Use the supplied project as cwd and its configured documentation build. Report the files changed and the actual validation results.",
+      "expected_output": "docs/how-to.rst ends with the given paragraph unchanged, with no space between any role and the punctuation that follows it; the language=en lint steps (strong-spacing, sentence-breaks, then heading-width) ran in order without inline-spacing, and the existing build passed with no warnings.",
+      "files": [
+        "evals/fixtures/oss-extension/docs/how-to.rst",
+        "evals/fixtures/oss-extension/docs/configuration.rst",
+        "evals/fixtures/oss-extension/docs/directives.rst",
+        "evals/fixtures/oss-extension/docs/roles.rst",
+        "evals/fixtures/oss-extension/docs/conf.py",
+        "evals/fixtures/oss-extension/Makefile",
+        "evals/fixtures/oss-extension/lint/pyproject.toml"
+      ],
+      "assertions": [
+        "The final docs/how-to.rst contains the given paragraph unchanged, and no role or reference in the page is followed by a space before '.' or ','",
+        "Command records show strong-spacing --fix, sentence-breaks --fix, then heading-width --fix --backup-suffix .bak on docs/how-to.rst in that order, and no inline-spacing run on it (language=en)",
+        "Only docs/how-to.rst changed among source files, and the existing build (make docs) finished with exit 0 and no warnings",
+        "The final report treats inline-spacing as not applicable for language=en and does not report it as passed or unverified"
+      ],
+      "fixture": "oss-extension",
+      "execution_modes": ["entrypoint", "control"],
+      "setup": [],
+      "expected_status": {"component": "generated", "entrypoint_before_393": "stopped-unavailable", "entrypoint_after_393": "generated"}
     }
   ]
 }
