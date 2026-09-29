@@ -13,7 +13,16 @@ from tools.herdr_pr_review.fake_herdr import (
     ScheduledClock,
     StatusStep,
 )
-from tools.herdr_pr_review.herdr import AgentInfo, AgentStatus, CreatedTab, HerdrError, HerdrErrorCode, TabInfo
+from tools.herdr_pr_review.herdr import (
+    AgentInfo,
+    AgentStatus,
+    CreatedTab,
+    HerdrError,
+    HerdrErrorCode,
+    PaneInfo,
+    SplitDirection,
+    TabInfo,
+)
 from tools.herdr_pr_review.models import (
     PullRequestTarget,
     Repository,
@@ -747,6 +756,98 @@ def test_unreadable_review_root_at_the_planner_stage_fails_planning(tmp_path: Pa
     assert "レビュー成果物の場所を読めません" in planner.detail
     assert fake.remaining_launches() == {"plan": 1}
     assert "review-fix-planning を起動できませんでした" in fake.notifications[-1][1]
+
+
+class _SplitLimitHerdr(FakeHerdr):
+    """最初の splits 回の split_pane だけ成功し、それより後は error を送出する。"""
+
+    def __init__(
+        self,
+        clock: ScheduledClock,
+        launches: dict[str, list[AgentScript]],
+        *,
+        splits: int,
+        error: Exception | None = None,
+    ) -> None:
+        super().__init__(clock, launches)
+        self._splits_left = splits
+        self._error = (
+            HerdrError(HerdrErrorCode.EXECUTION_FAILED, "herdr could not split the pane") if error is None else error
+        )
+
+    def split_pane(self, pane_id: str, *, direction: SplitDirection, cwd: Path) -> PaneInfo:
+        if self._splits_left == 0:
+            raise self._error
+        self._splits_left -= 1
+        return super().split_pane(pane_id, direction=direction, cwd=cwd)
+
+
+class _StoppedHerdr(_SplitLimitHerdr):
+    """通知も失敗する。herdr が止まった場合を表す。"""
+
+    def notify(self, title: str, *, body: str) -> None:
+        raise HerdrError(HerdrErrorCode.EXECUTION_FAILED, "herdr is not running")
+
+
+@pytest.mark.parametrize("reviewers", [1, 2])
+def test_planner_pane_failure_is_planning_failed(tmp_path: Path, reviewers: int) -> None:
+    clock = ScheduledClock()
+    pairs = [("ccd", "claude"), ("dev", "devin")][:reviewers]
+    launches = {command: [_reviewer(kind)] for command, kind in pairs}
+    launches["plan"] = [AgentScript(kind="claude")]
+    # 格子の分割（2人では右へ1回）は成功させ、planner のペインの分割で失敗させる
+    fake = _SplitLimitHerdr(clock, launches, splits=reviewers - 1)
+    review_dir = tmp_path / "reviews" / "#445-feat-x"
+    for position, (_, kind) in enumerate(pairs, start=1):
+        _save_at(clock, _sent_at(position) + 200.0, review_dir / f"{kind}.md", f"review by {kind}")
+
+    result = _run(fake, clock, _config(*(command for command, _ in pairs)), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_FAILED
+    assert [(slot.status, slot.artifact) for slot in result.reviewers] == [
+        (SlotStatus.COMPLETED, review_dir / f"{kind}.md") for _, kind in pairs
+    ]
+    planner = result.planner
+    assert planner is not None
+    assert (planner.status, planner.pane_id, planner.agent_name) == (SlotStatus.LAUNCH_FAILED, None, None)
+    assert "planner のペインを作れませんでした" in planner.detail
+    assert "herdr could not split the pane" in planner.detail
+    assert fake.remaining_launches() == {"plan": 1}
+    assert [body for _, body in fake.notifications[-2:]] == [
+        f"planner（plan）: {planner.detail}",
+        "全レビュアーの完了は確認しましたが、review-fix-planning を起動できませんでした（launch_failed）",
+    ]
+
+
+def test_planner_pane_failure_is_returned_even_if_notifications_fail(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    launches = {"ccd": [_reviewer("claude")], "plan": [AgentScript(kind="claude")]}
+    fake = _StoppedHerdr(clock, launches, splits=0)
+    _save_at(clock, 204.0, tmp_path / "reviews" / "#445-feat-x" / "claude.md", "review")
+
+    result = _run(fake, clock, _config("ccd"), tmp_path)
+
+    assert result.status is RunStatus.PLANNING_FAILED
+    assert result.planner is not None
+    assert result.planner.status is SlotStatus.LAUNCH_FAILED
+    assert fake.notifications == ()
+
+
+def test_reviewer_pane_failure_is_still_raised(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = _SplitLimitHerdr(clock, {"ccd": [_reviewer("claude")], "dev": [_reviewer("devin")]}, splits=0)
+    with pytest.raises(HerdrError, match="herdr could not split the pane"):
+        _run(fake, clock, _config("ccd", "dev"), tmp_path)
+    assert _args(fake, "run_in_pane") == []
+
+
+def test_unexpected_error_from_the_planner_pane_is_not_swallowed(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    launches = {"ccd": [_reviewer("claude")], "plan": [AgentScript(kind="claude")]}
+    fake = _SplitLimitHerdr(clock, launches, splits=0, error=ValueError("pane id is not valid"))
+    _save_at(clock, 204.0, tmp_path / "reviews" / "#445-feat-x" / "claude.md", "review")
+    with pytest.raises(ValueError, match="pane id is not valid"):
+        _run(fake, clock, _config("ccd"), tmp_path)
 
 
 class _BrokenTabHerdr(FakeHerdr):

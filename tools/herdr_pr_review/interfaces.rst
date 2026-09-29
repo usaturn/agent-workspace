@@ -137,6 +137,10 @@ integration の CLI はこの基底でまとめて捕捉できる
      - ``models.py``
      - 同じ名前のタブまたはエージェントがすでにある（orchestrator が何も作らずに送出する）
      - ``tab_label: str | None`` ・ ``agent_names: tuple[str, ...]``
+   * - ``ArtifactError``
+     - ``artifacts.py``
+     - レビュー成果物の場所（ ``reviews/`` ・ ``public/reviews/`` ）のディレクトリ・ファイルを読めない。 ``run_review`` が送出する時点は `ArtifactError`_ を参照
+     - ``path: Path``
 
 ``RunConflictError`` は ``tab_label`` と ``agent_names`` の両方が空なら ``ValueError`` を送出する。
 利用者に見せる例外メッセージは日本語であり、pydantic の組み込みメッセージは英語のまま使う
@@ -765,7 +769,7 @@ orchestrator は待機を ``Clock`` で表し、試験では fake と同じ ``Fa
    * - ``SlotRole``
      - ``StrEnum`` 。 ``reviewer`` ・ ``planner``
    * - ``SlotStatus``
-     - ``StrEnum`` 。 ``completed`` （レビュアーは herdr の状態と成果物で完了を確認、planner は指示を送り turn の開始を確認）、 ``launch_failed`` （検出待ちの上限までにエージェントが検出されない）、 ``kind_unresolved`` （ ``unknown`` または書式表に無い種別）、 ``prompt_failed`` （stalled・blocked による拒否などの送信の失敗）、 ``blocked`` （上限時間まで ``blocked`` のまま）、 ``timed_out`` （レビュー待ちの上限を超えた）
+     - ``StrEnum`` 。 ``completed`` （レビュアーは herdr の状態と成果物で完了を確認、planner は指示を送り turn の開始を確認）、 ``launch_failed`` （ペインを作れない、起動コマンドを実行できない、または検出待ちの上限までにエージェントが検出されない・入力を受け付ける状態にならない）、 ``kind_unresolved`` （ ``unknown`` または書式表に無い種別）、 ``prompt_failed`` （stalled・blocked による拒否などの送信の失敗）、 ``blocked`` （上限時間まで ``blocked`` のまま）、 ``timed_out`` （レビュー待ちの上限を超えた）
    * - ``SlotResult``
      - ``role`` 、 ``position: int | None`` （レビュアーは1以上、planner は ``None`` ）、 ``command: str`` （空でない）、 ``status`` 、 ``pane_id: str | None = None`` 、 ``agent_name: str | None = None`` 、 ``kind: str | None = None`` 、 ``artifact: Path | None = None`` 、 ``detail: str = ""`` 。レビュアーの ``completed`` は ``artifact`` を必須とし、planner の ``artifact`` は常に ``None``
    * - ``RunStatus``
@@ -809,11 +813,14 @@ run_review の例外
      - 事前確認の ``list_tabs`` ・ ``list_agents`` の失敗
      - なし
    * - ``HerdrError``
-     - タブ・ペインの作成（ ``create_tab`` ・ ``split_pane`` 。planner のペインを含む）の失敗
+     - タブとレビュアーのペインの作成（ ``create_tab`` ・ ``split_pane`` ）の失敗
      - 作成済みのタブ・ペインが残る
 
 ``ArtifactError`` と ``RunConflictError`` は何も作る前にだけ送出する。
 integration はどちらも、何も作らずに止まったエラーとして扱える
+
+planner のペインを作れない場合は例外にせず、planner は ``launch_failed`` （ ``pane_id`` は ``None`` ）、 ``RunStatus`` は ``planning_failed`` になる。
+作ったタブとレビュアーのペインは残る
 
 .. _herdr_pr_review_interfaces_artifact_error:
 

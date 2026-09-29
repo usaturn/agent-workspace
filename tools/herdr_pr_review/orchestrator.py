@@ -7,7 +7,8 @@
 4. 種別から指示を組み立て、名前を付けて送る。timeout・stalled になった送信は再送しない
 5. herdr の状態と、送信後の成果物の書き込み（artifacts.py）で完了を判定する。
    成果物の場所を読めない間は記録を止めて待機を続け、読めるようになった後にその間の書き込みを検出する
-6. 全員が完了したら、同じタブの新しいペインで planner を起動して review-fix-planning を送る
+6. 全員が完了したら、同じタブの新しいペインで planner を起動して review-fix-planning を送る。
+   planner のペインを作れなければ、例外にせず planner を launch_failed として planning_failed を返す
 
 作ったタブとペインは閉じない。待機はすべて Clock で行う。
 署名の定義元は interfaces.rst、判定の規則は #450 と #464 の Spec。
@@ -536,6 +537,12 @@ def _await_reviews(
             clock.sleep(REVIEW_POLL_INTERVAL_SECONDS)
 
 
+def _planner_not_started(config: ReviewConfig, status: SlotStatus, detail: str, notifier: _Notifier) -> SlotResult:
+    """ペインで起動する前に planner を確定させる。通知して、ペインの無い結果を返す。"""
+    notifier.send(f"planner（{config.planner.command}）: {detail}")
+    return SlotResult(role=SlotRole.PLANNER, command=config.planner.command, status=status, detail=detail)
+
+
 def _run_planner(
     herdr: HerdrClient,
     clock: Clock,
@@ -547,17 +554,21 @@ def _run_planner(
     repo_root: Path,
     notifier: _Notifier,
 ) -> SlotResult:
-    """最後のレビュアーのペインを分割した新しいペインで planner を起動し、review-fix-planning を送る。"""
+    """最後のレビュアーのペインを分割した新しいペインで planner を起動し、review-fix-planning を送る。
+
+    args を組み立てられない場合とペインを作れない場合は、例外にせずに planner を確定させる。
+    """
     artifacts = [slot.artifact for slot in reviewers if slot.artifact is not None]
     try:
         args = review_fix_planning_args(target, review_dir=planning_review_dir(target, repo_root, artifacts))
     except (ValueError, ArtifactError) as error:
         detail = f"review-fix-planning の args を組み立てられませんでした: {error}"
-        notifier.send(f"planner（{config.planner.command}）: {detail}")
-        return SlotResult(
-            role=SlotRole.PLANNER, command=config.planner.command, status=SlotStatus.PROMPT_FAILED, detail=detail
-        )
-    pane = herdr.split_pane(reviewers[-1].pane_id, direction=SplitDirection.DOWN, cwd=repo_root).pane_id
+        return _planner_not_started(config, SlotStatus.PROMPT_FAILED, detail, notifier)
+    try:
+        pane = herdr.split_pane(reviewers[-1].pane_id, direction=SplitDirection.DOWN, cwd=repo_root).pane_id
+    except HerdrError as error:  # 全レビュアーの結果を RunResult で返すため、送出しない
+        detail = f"planner のペインを作れませんでした: {error}"
+        return _planner_not_started(config, SlotStatus.LAUNCH_FAILED, detail, notifier)
     slot = _Slot(role=SlotRole.PLANNER, position=None, entry=config.planner, pane_id=pane)
     _launch(herdr, clock, [slot], timeout_s=config.detect_timeout_seconds, notifier=notifier)
     if slot.status is None:
