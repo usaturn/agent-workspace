@@ -87,3 +87,19 @@ def test_claude_repo_cleanup_allows_agent_tmp_helper() -> None:
     frontmatter = read(REPO_CLEANUP_SKILLS[1]).split("---", 2)[1]
 
     assert "Bash(uv run --no-project python *agent_tmp.py *)" in frontmatter
+
+
+VERSION_EXPORT = ROOT / ".claude/skills/version-export/SKILL.md"
+
+
+def test_version_export_keeps_release_notes_in_agent_tmp() -> None:
+    content = read(VERSION_EXPORT)
+
+    assert 'PARENT_ROOT="$(git rev-parse --show-toplevel)"' in content
+    assert (
+        'NOTES_DIR="$(uv run --no-project python "$PARENT_ROOT/.agents/scripts/agent_tmp.py" mkdir '
+        '"version-export-<version>")"'
+    ) in content
+    assert '"$NOTES_DIR/release-notes-<version>.md"' in content
+    assert 'rm -rf -- "$NOTES_DIR"' in content
+    assert "scratchpad" not in content

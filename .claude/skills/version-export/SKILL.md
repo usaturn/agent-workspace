@@ -43,6 +43,7 @@ MaatLog を指定バージョンで公開リポジトリ (`usaturn/maatlog`) か
 
 ```bash
 # 親 checkout から公開側 worktree を作る例
+PARENT_ROOT="$(git rev-parse --show-toplevel)"          # 親 checkout の root。一時ファイルの置き場所の解決に使う
 git -C public remote get-url origin                     # https://github.com/usaturn/maatlog.git であること
 git -C public fetch origin main
 git -C public worktree add /tmp/maatlog-release-<version> -b release/<version> origin/main
@@ -54,7 +55,13 @@ git remote get-url origin                               # 公開リポジトリ�
 
 ### 一時生成物の置き場所
 
-**リリース worktree の中に、追跡されない生成物を作らない。** リリースノート本文のような使い捨てファイルは、セッションの scratchpad ディレクトリ（指定が無い環境では `mktemp -d` の出力）に置く。
+**リリース worktree の中に、追跡されない生成物を作らない。** リリースノート本文のような一時ファイルは、親の main worktree の `tmp/agents/` に作ったセッションディレクトリに置く（CLAUDE.md の「コミットしないファイルの置き場所」）。helper は自分の置き場所から親の main worktree を求めるので、リリース worktree に `cd` した後でも同じ場所に作られる。
+
+```bash
+NOTES_DIR="$(uv run --no-project python "$PARENT_ROOT/.agents/scripts/agent_tmp.py" mkdir "version-export-<version>")"
+```
+
+`$NOTES_DIR` は、手順 5-3 で GitHub Release の本文を確認した後に消す。
 
 worktree 直下の untracked ファイルは、`repo-cleanup-after-merge` から見るとユーザの未保存データと区別が付かず、片付けのたびにゲート A で停止する。`.gitignore` への追加も解にならない。
 
@@ -168,7 +175,7 @@ git -C public log --oneline "v<前版>..origin/main"
 
 `--generate-notes` は使わない（英日併記にならない）。以下の形で本文ファイルを作る。ユーザ承認は不要。
 
-**本文ファイルはリリース worktree の中に作らない。** scratchpad に `release-notes-<version>.md` として作り、以降これを `<ノートファイル>` と表記する。Release 作成後は GitHub Release の本文（`gh release view "v$VERSION" --repo usaturn/maatlog --json body`）を基準にし、ローカルのファイルはタグ push 後に不要になる。
+**本文ファイルはリリース worktree の中に作らない。** `"$NOTES_DIR/release-notes-<version>.md"` として作り、以降これを `<ノートファイル>` と表記する。Release 作成後は GitHub Release の本文（`gh release view "v$VERSION" --repo usaturn/maatlog --json body`）を基準にし、ローカルのファイルは手順 5-3 で消す。
 
 ### 取捨選択の基準
 
@@ -267,6 +274,14 @@ gh release list --repo usaturn/maatlog
 
 ワークフローが失敗していたら、Release は作成済みでもリリースは未完了である。ログを読んで報告する。
 
+Release の本文が `<ノートファイル>` と一致していることを確認してから、セッションディレクトリを消す。
+
+```bash
+gh release view "v$VERSION" --repo usaturn/maatlog --json body --jq .body | diff - "<ノートファイル>" && rm -rf -- "$NOTES_DIR"
+```
+
+`diff` が差分を出した場合は `$NOTES_DIR` を消さず、完全パスを報告する。
+
 ## 親リポジトリとの関係
 
 - 通常のリリースでは親リポジトリに PR を作らない。親側で `public/` submodule の指すコミットを進める checkpoint が必要なときだけ、明示的に依頼された別タスクの別 PR で行う。
@@ -286,7 +301,7 @@ gh release list --repo usaturn/maatlog
 | `public/` 内でブランチを切り替えて作業する | 親に `modified: public` が残る。submodule の別 worktree か単独 clone を使う |
 | 親リポジトリにタグを打つ | PyPI トリガーは公開リポジトリのタグ |
 | `gh release create --generate-notes` で済ませる | 英日併記の本文を自分で書く |
-| リリースノート本文をリリース worktree 直下に作る | 片付け時に判定不能な untracked として残る。scratchpad に作る |
+| リリースノート本文をリリース worktree 直下に作る | 片付け時に判定不能な untracked として残る。親の main worktree の `tmp/agents/`（`$NOTES_DIR`）に作る |
 | Release を作った時点で完了と報告する | ワークフロー成功と PyPI 反映を実出力で確認するまで未完了 |
 | `gh` 呼び出しの `--repo` を省略する | 親 checkout では親リポジトリへ解決される。すべての `gh` に `--repo usaturn/maatlog` を付ける |
 
@@ -296,9 +311,10 @@ gh release list --repo usaturn/maatlog
 - [ ] リリース worktree で `verify.sh full` が通り、公開 PR を公開 CI green 確認後に `--squash` でマージ済み
 - [ ] `RELEASE_SHA` が公開 `origin/main` の merge commit と一致していることを確認済み
 - [ ] tag guard（`origin/main` 不変・`v<version>` 未使用）を通してから注釈タグを push 済み
-- [ ] 英日併記のリリースノートを scratchpad に作成済み（リリース worktree 直下に置いていない）
+- [ ] 英日併記のリリースノートを `$NOTES_DIR`（親の main worktree の `tmp/agents/`）に作成済み（リリース worktree 直下に置いていない）
 - [ ] `gh release create` を実行済み
 - [ ] "Publish Python distribution" の成功、PyPI 上の新バージョン、`gh release list` を実出力で確認済み
+- [ ] Release 本文と `<ノートファイル>` の一致を確認し、`$NOTES_DIR` を削除済み
 - [ ] リリース worktree に untracked の生成物が残っていない（`git -C <リリース worktree> status --short` が空）
 - [ ] 残ったブランチ／worktree を `repo-cleanup-after-merge` に引き継ぎ済み
 
