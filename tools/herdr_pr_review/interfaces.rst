@@ -854,7 +854,7 @@ ArtifactError
   このため Protocol は常に ``--wait`` を使う。
   orchestrator が別の送信方法を必要とする場合は、この文書の変更として扱う
 - ``agent_blocked`` は未観測であり、herdr スキルの記述から型を定めた
-- ``agent wait --until`` の ``blocked`` 以外の値と、 ``#`` を含むタブの label（ ``pr#445`` ）は未観測である。
+- ``agent wait --until`` の ``blocked`` 以外の値は未観測である。
   herdr-cli の fixture の再生では確かめられない
 
 .. _herdr_pr_review_interfaces_comparison:
