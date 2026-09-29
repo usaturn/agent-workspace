@@ -23,6 +23,7 @@ from tools.herdr_pr_review.cli import (
 from tools.herdr_pr_review.fake_herdr import AgentScript, FakeHerdr, LaunchFailure, ScheduledClock, StatusStep
 from tools.herdr_pr_review.herdr import (
     AgentStatus,
+    CreatedTab,
     HerdrClient,
     HerdrError,
     HerdrErrorCode,
@@ -156,6 +157,28 @@ class _InterruptedLaunch(FakeHerdr):
         raise KeyboardInterrupt
 
 
+class _CreateTabFails(FakeHerdr):
+    """created が真なら、herdr がタブを作った後に error で終わる（応答を受け取れなかった）。"""
+
+    def __init__(self, clock: ScheduledClock, error: BaseException, *, created: bool) -> None:
+        super().__init__(clock, {})
+        self._error = error
+        self._created = created
+
+    def create_tab(self, *, label: str, cwd: Path) -> CreatedTab:
+        if self._created:
+            super().create_tab(label=label, cwd=cwd)
+        raise self._error
+
+
+class _SplitThenBadResponse(FakeHerdr):
+    """herdr はペインを作って 0 で終了したが、応答を解釈できなかった。"""
+
+    def split_pane(self, pane_id: str, *, direction: SplitDirection, cwd: Path) -> PaneInfo:
+        super().split_pane(pane_id, direction=direction, cwd=cwd)
+        raise HerdrError(HerdrErrorCode.INVALID_RESPONSE, "bad json", argv=("herdr", "pane", "split"), exit_code=0)
+
+
 def test_repo_root_is_the_toplevel_from_a_subdirectory(repo: Path) -> None:
     nested = repo / "a" / "b"
     nested.mkdir(parents=True)
@@ -174,6 +197,17 @@ def test_repo_root_moves_from_the_public_submodule_to_the_superproject(tmp_path:
     main = _init_repo(tmp_path / "parent", commit=True)
     _git(main, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(source), "public")
     assert resolve_repo_root(main / "public") == main
+
+
+def test_repo_root_moves_from_a_public_linked_worktree_to_the_parent(tmp_path: Path) -> None:
+    # repository-ownership は公開側の worktree も親の .claude/worktrees/ に置く。
+    # submodule の worktree list の先頭は checkout ではなく gitdir（.git/modules/public）になる
+    source = _init_repo(tmp_path / "public-source", origin=None, commit=True)
+    main = _init_repo(tmp_path / "parent", commit=True)
+    _git(main, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(source), "public")
+    linked = main / ".claude" / "worktrees" / "app-x"
+    _git(main / "public", "worktree", "add", "-q", "--detach", str(linked))
+    assert resolve_repo_root(linked) == main
 
 
 @pytest.mark.parametrize(
@@ -265,6 +299,54 @@ def test_launch_failure_reports_review_failed_with_escaped_pane_output(
     assert "- planner:" not in out
 
 
+@pytest.mark.parametrize("kind", ["unknown", "codex"])  # 判定できない種別と、書式表に無い種別
+def test_kind_unresolved_shows_the_position_instead_of_the_launch_command(
+    repo: Path, home: Path, kind: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_config(home, "TOKEN=abc123 launch-a", review=600)
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"TOKEN=abc123 launch-a": [AgentScript(kind=kind)]})
+
+    code = _run_cli(["445"], repo=repo, home=home, fake=fake, clock=clock)
+
+    captured = capsys.readouterr()
+    assert code == EXIT_RUN_FAILED
+    assert f"- r1: kind_unresolved（種別 {kind}、" in captured.out
+    assert "（起動コマンド: <r1 の起動コマンド>、判定された種別: " in captured.out
+    assert "abc123" not in captured.out + captured.err
+
+
+@pytest.mark.parametrize(
+    ("command", "output", "shown"),
+    [
+        (
+            "TOKEN=abc123 launch-a",
+            "╰─ 20:43:38 ❯ TOKEN=abc123 launch-a\n[launch-a] ERROR: key is not set",
+            "\n    ╰─ 20:43:38 ❯ <r1 の起動コマンド>\n    [launch-a] ERROR: key is not set",
+        ),
+        # 空白で区切られた語だけを伏せる。短いコマンドを含む cursor や /dev/cur は診断のまま残す
+        (
+            "cur",
+            "❯ cur\ncursor-agent: /dev/cur not found",
+            "\n    ❯ <r1 の起動コマンド>\n    cursor-agent: /dev/cur not found",
+        ),
+    ],
+)
+def test_launch_failure_hides_the_typed_launch_command_in_the_pane_output(
+    repo: Path, home: Path, command: str, output: str, shown: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_config(home, command, review=600)
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {command: [LaunchFailure(output=output)]})
+
+    code = _run_cli(["445"], repo=repo, home=home, fake=fake, clock=clock)
+
+    out = capsys.readouterr().out
+    assert code == EXIT_RUN_FAILED
+    assert shown in out
+    assert "abc123" not in out
+
+
 @pytest.mark.parametrize("env", [{}, {"HERDR_ENV": "0", "HERDR_WORKSPACE_ID": "w1"}])
 def test_outside_herdr_stops_before_reading_config_or_creating_a_client(
     repo: Path, home: Path, env: dict[str, str], capsys: pytest.CaptureFixture[str]
@@ -333,6 +415,25 @@ def test_missing_config_shows_the_template_and_how_to_create_it(
     assert code == EXIT_USAGE
     assert f"{config}: 個人設定が見つかりません" in err
     assert f"mkdir -p {config.parent} && cp {template} {config}" in err
+
+
+def test_dangling_config_symlink_is_reported_without_a_copy_command(
+    repo: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # install は壊れた symlink を残す。cp はそのリンクへ書き込まないため、案内しても失敗する
+    config = home / ".config" / "herdr-pr-review" / "config.toml"
+    config.parent.mkdir(parents=True)
+    target = tmp_path / "dotfiles" / "herdr-pr-review.toml"
+    config.symlink_to(target)
+
+    code = _run_cli(["445"], repo=repo, home=home)
+
+    err = capsys.readouterr().err
+    assert code == EXIT_USAGE
+    assert f"{config}: 個人設定が見つかりません" in err
+    assert f"個人設定の場所は壊れた symlink です（リンク先: {target}）。" in err
+    assert "リンク先に個人設定を置くか、リンクを直してください" in err
+    assert "&& cp" not in err
 
 
 def test_relative_config_path_is_resolved_from_the_working_directory(
@@ -438,6 +539,76 @@ def test_interrupt_during_the_run_reports_what_remains(
     assert code == EXIT_INTERRUPTED
     err = capsys.readouterr().err
     assert "中断しました。このコマンドが作ったタブ pr#445（w1:t1）とペイン 2 件は閉じていません" in err
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_code"),
+    [
+        (HerdrError(HerdrErrorCode.TIMEOUT, "herdr did not finish", argv=("herdr", "tab", "create")), EXIT_FAILED),
+        (KeyboardInterrupt(), EXIT_INTERRUPTED),
+    ],
+)
+def test_unconfirmed_tab_creation_does_not_claim_nothing_was_created(
+    repo: Path, home: Path, error: BaseException, expected_code: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_config(home, "launch-a")
+    clock = ScheduledClock()
+    fake = _CreateTabFails(clock, error, created=True)
+
+    code = _run_cli(["445"], repo=repo, home=home, fake=fake, clock=clock)
+
+    err = capsys.readouterr().err
+    assert code == expected_code
+    assert "タブ pr#445 が作られたかを確かめられませんでした。herdr のタブを確認し、あれば閉じてください" in err
+    assert "何も作らずに" not in err
+
+
+def test_rejected_tab_creation_reports_nothing_created(
+    repo: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_config(home, "launch-a")
+    clock = ScheduledClock()
+    error = HerdrError("workspace_not_found", "workspace w1 not found", argv=("herdr", "tab", "create"), exit_code=1)
+
+    code = _run_cli(["445"], repo=repo, home=home, fake=_CreateTabFails(clock, error, created=False), clock=clock)
+
+    err = capsys.readouterr().err
+    assert code == EXIT_FAILED
+    assert "何も作らずに停止しました" in err
+    assert "確かめられませんでした" not in err
+
+
+def test_bad_response_after_splitting_reports_the_unconfirmed_pane(
+    repo: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_config(home, "launch-a", "launch-b")
+    clock = ScheduledClock()
+
+    code = _run_cli(["445"], repo=repo, home=home, fake=_SplitThenBadResponse(clock, {}), clock=clock)
+
+    err = capsys.readouterr().err
+    assert code == EXIT_FAILED
+    assert "このコマンドが作ったタブ pr#445（w1:t1）とペイン 1 件は閉じていません" in err
+    assert "ほかに、作られたかを確かめられなかったペインが 1 件あります" in err
+
+
+def test_interrupt_while_printing_the_result_reports_what_remains(
+    repo: Path, home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_config(home, "launch-a", review=600)
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"launch-a": [AgentScript(kind="unknown")]})  # kind_unresolved で RunResult が返る
+
+    def interrupt(*_args: object, **_kwargs: object) -> str:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("tools.herdr_pr_review.cli.format_result", interrupt)
+
+    code = _run_cli(["445"], repo=repo, home=home, fake=fake, clock=clock)
+
+    err = capsys.readouterr().err
+    assert code == EXIT_INTERRUPTED
+    assert "中断しました。このコマンドが作ったタブ pr#445（w1:t1）とペイン 1 件は閉じていません" in err
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
