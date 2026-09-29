@@ -3,19 +3,74 @@
 ~/bin/herdr-pr-review（.devcontainer/herdr-pr-review.bash への symlink）から python -m で呼ばれる。
 各ペインの cwd は、実行した場所にかかわらず親リポジトリのメインの作業ツリーにそろえる。
 pr-review はペインの toplevel に成果物を保存し、linked worktree には public/ が無いためである。
+終了コードは 0（planning を起動）、1（レビューか planning の失敗）、2（入力の誤り）、3（herdr 外）、
+4（実行の失敗）、130（中断）。
 表示には起動コマンドと origin の URL を含めない（秘密を含みうるため）。
 """
 
+import argparse
 import re
+import shlex
 import subprocess
+import sys
+import unicodedata
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from tools.herdr_pr_review.models import HerdrPrReviewError
+from tools.herdr_pr_review.config import (
+    CONFIG_TEMPLATE_PATH,
+    ConfigError,
+    ConfigNotFoundError,
+    load_config,
+    load_skill_syntax,
+    resolve_config_path,
+)
+from tools.herdr_pr_review.herdr import (
+    AgentInfo,
+    AgentStatus,
+    CreatedTab,
+    HerdrClient,
+    HerdrError,
+    PaneInfo,
+    SplitDirection,
+    TabInfo,
+)
+from tools.herdr_pr_review.instructions import TargetError, parse_target, tab_label
+from tools.herdr_pr_review.models import (
+    Clock,
+    HerdrPrReviewError,
+    PullRequestTarget,
+    ReviewConfig,
+    RunConflictError,
+    RunResult,
+    RunStatus,
+    SkillSyntax,
+    SlotResult,
+)
+from tools.herdr_pr_review.orchestrator import run_review
 
+PROG = "herdr-pr-review"
+EXIT_OK = 0
+EXIT_RUN_FAILED = 1
+EXIT_USAGE = 2
+EXIT_OUTSIDE_HERDR = 3
+EXIT_FAILED = 4
+EXIT_INTERRUPTED = 130
+HERDR_ENV_VAR = "HERDR_ENV"
+WORKSPACE_ENV_VAR = "HERDR_WORKSPACE_ID"
+README_SECTION = ".devcontainer/README.md の「PR レビューの一括起動（herdr-pr-review）」"
+_NOTHING_CREATED = "何も作らずに停止しました"
+_SUMMARIES = {
+    RunStatus.PLANNING_STARTED: "全レビュアーが完了し、review-fix-planning を起動しました",
+    RunStatus.REVIEW_FAILED: "完了しなかったレビュアーがあるため、review-fix-planning を起動していません",
+    RunStatus.PLANNING_FAILED: "全レビュアーは完了しましたが、review-fix-planning を起動できませんでした",
+}
 _PARENT_ORIGIN = re.compile(
     r"(?:https://(?:[^@/]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)usaturn/maatlog-poc(?:\.git)?/?",
     re.IGNORECASE,
 )
+
+MakeClient = Callable[[str], HerdrClient]
 
 
 class RepoRootError(HerdrPrReviewError):
@@ -58,3 +113,203 @@ def resolve_repo_root(cwd: Path) -> Path:
         # origin の URL は資格情報を含みうるため表示しない
         raise RepoRootError(f"親リポジトリ usaturn/maatlog-poc の checkout の中で実行してください: {root}")
     return root
+
+
+class _TrackingClient:
+    """HerdrClient を委譲し、作ったタブとペインの数を記録する。
+
+    run_review の HerdrError が作成の前（事前確認）か後（タブ・ペインの作成）かを、表示で区別するためである。
+    """
+
+    def __init__(self, inner: HerdrClient) -> None:
+        self._inner = inner
+        self.tab: TabInfo | None = None
+        self.panes = 0
+
+    def leftovers(self) -> str:
+        """作ったものの説明。何も作っていなければその旨。"""
+        if self.tab is None:
+            return _NOTHING_CREATED
+        return (
+            f"タブ {self.tab.label or '-'}（{self.tab.tab_id}）と、その中のペイン {self.panes} 件が残っています"
+            "（起動したエージェントがあれば、それも残っています）。確認してから閉じてください"
+        )
+
+    def create_tab(self, *, label: str, cwd: Path) -> CreatedTab:
+        created = self._inner.create_tab(label=label, cwd=cwd)
+        self.tab = created.tab
+        self.panes += 1
+        return created
+
+    def list_tabs(self) -> tuple[TabInfo, ...]:
+        return self._inner.list_tabs()
+
+    def split_pane(self, pane_id: str, *, direction: SplitDirection, cwd: Path) -> PaneInfo:
+        pane = self._inner.split_pane(pane_id, direction=direction, cwd=cwd)
+        self.panes += 1
+        return pane
+
+    def run_in_pane(self, pane_id: str, command: str) -> None:
+        self._inner.run_in_pane(pane_id, command)
+
+    def read_pane(self, pane_id: str, *, lines: int) -> str:
+        return self._inner.read_pane(pane_id, lines=lines)
+
+    def list_agents(self) -> tuple[AgentInfo, ...]:
+        return self._inner.list_agents()
+
+    def get_agent(self, target: str) -> AgentInfo:
+        return self._inner.get_agent(target)
+
+    def wait_agent(self, target: str, *, timeout_ms: int, until: AgentStatus | None = None) -> AgentInfo:
+        return self._inner.wait_agent(target, timeout_ms=timeout_ms, until=until)
+
+    def rename_agent(self, target: str, name: str) -> AgentInfo:
+        return self._inner.rename_agent(target, name)
+
+    def prompt_agent(self, target: str, text: str, *, timeout_ms: int) -> AgentInfo:
+        return self._inner.prompt_agent(target, text, timeout_ms=timeout_ms)
+
+    def notify(self, title: str, *, body: str) -> None:
+        self._inner.notify(title, body=body)
+
+
+def _error(message: str, code: int) -> int:
+    print(f"{PROG}: {message}", file=sys.stderr, flush=True)
+    return code
+
+
+def _template_hint(repo_root: Path, config_path: Path) -> str:
+    template = repo_root / CONFIG_TEMPLATE_PATH
+    command = " ".join(
+        [
+            "mkdir -p",
+            shlex.quote(str(config_path.parent)),
+            "&& cp",
+            shlex.quote(str(template)),
+            shlex.quote(str(config_path)),
+        ]
+    )
+    return f"雛形から作る場合は次を実行してください:\n  {command}"
+
+
+def run(
+    argv: Sequence[str],
+    *,
+    env: Mapping[str, str],
+    cwd: Path,
+    home: Path,
+    make_client: MakeClient,
+    clock: Clock,
+) -> int:
+    """CLI の本体。結果を stdout、エラーを stderr に書き、終了コードを返す。"""
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description="herdr のタブに pr-review のエージェント群を起動し、全員の完了後に review-fix-planning を起動する",
+    )
+    parser.add_argument("pr", help="PR の指定（番号、#番号、owner/repo#番号、PR の URL）")
+    try:
+        args = parser.parse_args(list(argv))
+    except SystemExit as stop:  # --help は 0、引数の誤りは 2
+        return stop.code if isinstance(stop.code, int) else EXIT_USAGE
+    try:
+        target = parse_target(args.pr)
+    except TargetError as error:
+        return _error(str(error), EXIT_USAGE)
+    if env.get(HERDR_ENV_VAR) != "1":
+        message = f"herdr のペインの中で実行してください（{HERDR_ENV_VAR}=1 ではありません）。{_NOTHING_CREATED}"
+        return _error(message, EXIT_OUTSIDE_HERDR)
+    workspace_id = env.get(WORKSPACE_ENV_VAR, "")
+    if not workspace_id.strip():
+        message = f"{WORKSPACE_ENV_VAR} が設定されていません。herdr のペインの中で実行してください"
+        return _error(message, EXIT_OUTSIDE_HERDR)
+    try:
+        repo_root = resolve_repo_root(cwd)
+    except RepoRootError as error:
+        return _error(str(error), EXIT_USAGE)
+    config_path = cwd / resolve_config_path(env, home=home)  # 相対パスは cwd 基準、絶対パスはそのまま
+    try:
+        config = load_config(config_path)
+    except ConfigNotFoundError as error:
+        return _error(f"{error}\n{_template_hint(repo_root, config_path)}", EXIT_USAGE)
+    except ConfigError as error:  # 連鎖した ValidationError は起動コマンドを含むため、str だけを示す
+        return _error(str(error), EXIT_USAGE)
+    try:
+        syntax = load_skill_syntax()
+    except ConfigError as error:
+        return _error(str(error), EXIT_FAILED)
+    try:
+        herdr = _TrackingClient(make_client(workspace_id))
+    except ValueError as error:
+        return _error(f"{WORKSPACE_ENV_VAR} の値を使えません: {error}", EXIT_OUTSIDE_HERDR)
+    return _review(target, config, syntax, herdr, repo_root=repo_root, clock=clock)
+
+
+def _review(
+    target: PullRequestTarget,
+    config: ReviewConfig,
+    syntax: SkillSyntax,
+    herdr: _TrackingClient,
+    *,
+    repo_root: Path,
+    clock: Clock,
+) -> int:
+    print(
+        f"{target.repository.value}#{target.number} のレビューを始めます"
+        f"（タブ {tab_label(target)}、レビュアー {len(config.reviewers)} 件、作業ツリー {repo_root}）。"
+        f"レビュー待ちの上限は {config.review_timeout_seconds} 秒です。"
+        "進行は herdr の通知で知らせます（Ctrl-C で中断）",
+        flush=True,
+    )
+    try:
+        result = run_review(target, config, syntax, herdr, repo_root=repo_root, clock=clock)
+    except KeyboardInterrupt:
+        return _error(f"中断しました。{herdr.leftovers()}", EXIT_INTERRUPTED)
+    except RunConflictError as error:
+        return _error(f"{error}。前回のタブとエージェントを閉じてから再実行してください", EXIT_FAILED)
+    except HerdrError as error:
+        return _error(f"herdr の操作に失敗したため停止しました: {error}\n{herdr.leftovers()}", EXIT_FAILED)
+    except HerdrPrReviewError as error:  # ArtifactError（成果物の場所を読めない）など
+        return _error(f"{error}\n{herdr.leftovers()}", EXIT_FAILED)
+    print(format_result(result, repo_root=repo_root), flush=True)
+    return EXIT_OK if result.status is RunStatus.PLANNING_STARTED else EXIT_RUN_FAILED
+
+
+def format_result(result: RunResult, *, repo_root: Path) -> str:
+    """run_review の結果の表示。起動コマンドは含めず、位置（r1 など）で個人設定と対応させる。"""
+    lines = [
+        f"結果: {result.status.value}（{_SUMMARIES[result.status]}）",
+        f"タブ: {tab_label(result.target)}（{result.tab_id}）",
+    ]
+    slots = [*result.reviewers, *([] if result.planner is None else [result.planner])]
+    lines.extend(_format_slot(slot, repo_root) for slot in slots)
+    if result.status is RunStatus.REVIEW_FAILED:
+        lines.append(
+            "review-fix-planning は自動では起動していません。"
+            f"残りのレビューで planning を始める手順は {README_SECTION} を参照してください"
+        )
+    return "\n".join(lines)
+
+
+def _format_slot(slot: SlotResult, repo_root: Path) -> str:
+    label = "planner" if slot.position is None else f"r{slot.position}"
+    line = (
+        f"- {label}: {slot.status.value}"
+        f"（種別 {slot.kind or '-'}、エージェント {slot.agent_name or '-'}、ペイン {slot.pane_id or '-'}）"
+    )
+    if slot.artifact is not None:
+        line += f" 成果物 {_relative(slot.artifact, repo_root)}"
+    if slot.detail:
+        line += "".join(f"\n    {part}" for part in _printable(slot.detail).split("\n"))
+    return line
+
+
+def _relative(path: Path, root: Path) -> str:
+    return str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
+
+
+def _printable(text: str) -> str:
+    """改行以外の制御文字を \\x1b の形にする。ペインの出力の末尾を端末へそのまま書かないため。"""
+    return "".join(
+        char if char == "\n" or unicodedata.category(char) != "Cc" else f"\\x{ord(char):02x}" for char in text
+    )

@@ -1,11 +1,35 @@
 """cli.py の試験。herdr は FakeHerdr、時計は ScheduledClock、作業ツリーは一時の git リポジトリを使う。"""
 
+import os
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
-from tools.herdr_pr_review.cli import RepoRootError, resolve_repo_root
+from tools.herdr_pr_review.cli import (
+    EXIT_FAILED,
+    EXIT_INTERRUPTED,
+    EXIT_OK,
+    EXIT_OUTSIDE_HERDR,
+    EXIT_RUN_FAILED,
+    EXIT_USAGE,
+    README_SECTION,
+    RepoRootError,
+    resolve_repo_root,
+    run,
+)
+from tools.herdr_pr_review.fake_herdr import AgentScript, FakeHerdr, LaunchFailure, ScheduledClock, StatusStep
+from tools.herdr_pr_review.herdr import (
+    AgentStatus,
+    HerdrClient,
+    HerdrError,
+    HerdrErrorCode,
+    PaneInfo,
+    SplitDirection,
+    TabInfo,
+)
+from tools.herdr_pr_review.orchestrator import PROMPT_TIMEOUT_MS
 
 PARENT_ORIGIN = "https://github.com/usaturn/maatlog-poc.git"
 _GIT_OPTIONS = ("-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false")
@@ -29,6 +53,105 @@ def _init_repo(path: Path, *, origin: str | None = PARENT_ORIGIN, commit: bool =
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     return _init_repo(tmp_path / "parent")
+
+
+READY_AT = 4.0  # AgentScript の既定の startup で idle になる時刻
+REVIEW_DIR = Path("reviews") / "#445-feat-x"
+
+
+@pytest.fixture
+def home(tmp_path: Path) -> Path:
+    path = tmp_path / "home"
+    path.mkdir()
+    return path
+
+
+def _write_config(home: Path, *reviewers: str, planner: str = "plan", review: int = 3600) -> Path:
+    path = home / ".config" / "herdr-pr-review" / "config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    listed = ", ".join(f'"{command}"' for command in reviewers)
+    path.write_text(
+        f'reviewers = [{listed}]\nplanner = "{planner}"\nreview_timeout_seconds = {review}\n', encoding="utf-8"
+    )
+    return path
+
+
+def _herdr_env(**extra: str) -> dict[str, str]:
+    return {"HERDR_ENV": "1", "HERDR_WORKSPACE_ID": "w1", **extra}
+
+
+def _reviewer(kind: str) -> AgentScript:
+    """送信後 0.5 秒で working、300 秒で done になるレビュアー。"""
+    return AgentScript(
+        kind=kind,
+        after_prompt=(
+            StatusStep(after_s=0.5, status=AgentStatus.WORKING),
+            StatusStep(after_s=300.0, status=AgentStatus.DONE),
+        ),
+    )
+
+
+def _sent_at(position: int) -> float:
+    """全員が READY_AT に入力可能になったときの r<position> の送信時刻。送信は PROMPT_TIMEOUT_MS で順に戻る。"""
+    return READY_AT + PROMPT_TIMEOUT_MS / 1000 * (position - 1)
+
+
+def _save_at(clock: ScheduledClock, at: float, path: Path) -> None:
+    """at 秒に、pr-review の helper と同じく一時ファイルからの os.replace で成果物を保存する。"""
+
+    def save() -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f".{path.name}.tmp")
+        temporary.write_text(f"review {path.stem}", encoding="utf-8")
+        os.replace(temporary, path)
+
+    clock.schedule(at, save)
+
+
+def _run_cli(
+    argv: list[str],
+    *,
+    repo: Path,
+    home: Path,
+    fake: HerdrClient | None = None,
+    clock: ScheduledClock | None = None,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """fake が None なら、herdr のクライアントを作ろうとした時点で試験を失敗させる。"""
+
+    def make_client(workspace_id: str) -> HerdrClient:
+        if fake is None:
+            raise AssertionError(f"herdr のクライアントを作ってはいけない: {workspace_id}")
+        assert workspace_id == "w1"
+        return fake
+
+    return run(
+        argv,
+        env=_herdr_env() if env is None else env,
+        cwd=repo,
+        home=home,
+        make_client=make_client,
+        clock=ScheduledClock() if clock is None else clock,
+    )
+
+
+def _args(fake: FakeHerdr, method: str) -> list[tuple[str, ...]]:
+    return [call.args for call in fake.calls if call.method == method]
+
+
+class _ListTabsFails(FakeHerdr):
+    def list_tabs(self) -> tuple[TabInfo, ...]:
+        raise HerdrError(HerdrErrorCode.EXECUTION_FAILED, "herdr is not running")
+
+
+class _SplitFails(FakeHerdr):
+    def split_pane(self, pane_id: str, *, direction: SplitDirection, cwd: Path) -> PaneInfo:
+        raise HerdrError(HerdrErrorCode.PANE_NOT_FOUND, "pane disappeared")
+
+
+class _InterruptedLaunch(FakeHerdr):
+    def run_in_pane(self, pane_id: str, command: str) -> None:
+        raise KeyboardInterrupt
 
 
 def test_repo_root_is_the_toplevel_from_a_subdirectory(repo: Path) -> None:
@@ -83,3 +206,230 @@ def test_repo_root_outside_git_is_an_error(tmp_path: Path, monkeypatch: pytest.M
     plain.mkdir()
     with pytest.raises(RepoRootError, match="git の作業ツリーの中で実行してください"):
         resolve_repo_root(plain)
+
+
+def test_success_starts_planning_and_prints_each_slot_without_commands(
+    repo: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_config(home, "launch-a", "launch-b", planner="launch-a")
+    clock = ScheduledClock()
+    fake = FakeHerdr(
+        clock, {"launch-a": [_reviewer("claude"), AgentScript(kind="claude")], "launch-b": [_reviewer("devin")]}
+    )
+    _save_at(clock, _sent_at(1) + 200.0, repo / REVIEW_DIR / "claude.md")
+    _save_at(clock, _sent_at(2) + 200.0, repo / REVIEW_DIR / "devin.md")
+
+    code = _run_cli(["#445"], repo=repo, home=home, fake=fake, clock=clock)
+
+    captured = capsys.readouterr()
+    assert code == EXIT_OK
+    assert captured.err == ""
+    lines = captured.out.splitlines()
+    assert lines[0].startswith("usaturn/maatlog-poc#445 のレビューを始めます（タブ pr#445、レビュアー 2 件、")
+    assert lines[1:] == [
+        "結果: planning_started（全レビュアーが完了し、review-fix-planning を起動しました）",
+        "タブ: pr#445（w1:t1）",
+        "- r1: completed（種別 claude、エージェント pr445-r1-claude、ペイン w1:p1）"
+        " 成果物 reviews/#445-feat-x/claude.md",
+        "- r2: completed（種別 devin、エージェント pr445-r2-devin、ペイン w1:p2） 成果物 reviews/#445-feat-x/devin.md",
+        "- planner: completed（種別 claude、エージェント pr445-plan-claude、ペイン w1:p3）",
+    ]
+    assert "launch-" not in captured.out
+    assert _args(fake, "create_tab") == [("pr#445", str(repo))]
+
+
+def test_launch_failure_reports_review_failed_with_escaped_pane_output(
+    repo: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_config(home, "launch-a", "launch-b", review=600)
+    clock = ScheduledClock()
+    fake = FakeHerdr(
+        clock,
+        {"launch-a": [_reviewer("claude")], "launch-b": [LaunchFailure(output="\x1b[31mlauncher failed\x1b[0m")]},
+    )
+    # 起動待ちは r2 の検出待ちの上限 120 秒まで続くため、r1 の送信は 120 秒ごろ（test_orchestrator と同じ値）
+    _save_at(clock, 320.0, repo / REVIEW_DIR / "claude.md")
+
+    code = _run_cli(["445"], repo=repo, home=home, fake=fake, clock=clock)
+
+    out = capsys.readouterr().out
+    assert code == EXIT_RUN_FAILED
+    assert "結果: review_failed（完了しなかったレビュアーがあるため、review-fix-planning を起動していません）" in out
+    assert "- r1: completed（種別 claude" in out
+    assert "- r2: launch_failed（種別 -、エージェント -、ペイン w1:p2）" in out
+    assert "\n    \\x1b[31mlauncher failed\\x1b[0m" in out
+    assert "\x1b" not in out
+    assert README_SECTION in out
+    assert "- planner:" not in out
+
+
+@pytest.mark.parametrize("env", [{}, {"HERDR_ENV": "0", "HERDR_WORKSPACE_ID": "w1"}])
+def test_outside_herdr_stops_before_reading_config_or_creating_a_client(
+    repo: Path, home: Path, env: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 個人設定を置いていないため、読み込みまで進めば終了コードは 2 になる
+    assert _run_cli(["445"], repo=repo, home=home, env=env) == EXIT_OUTSIDE_HERDR
+    assert "herdr のペインの中で実行してください（HERDR_ENV=1 ではありません）" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("env", [{"HERDR_ENV": "1"}, {"HERDR_ENV": "1", "HERDR_WORKSPACE_ID": " "}])
+def test_missing_workspace_id_is_outside_herdr(
+    repo: Path, home: Path, env: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run_cli(["445"], repo=repo, home=home, env=env) == EXIT_OUTSIDE_HERDR
+    assert "HERDR_WORKSPACE_ID が設定されていません" in capsys.readouterr().err
+
+
+def test_unusable_workspace_id_is_outside_herdr(repo: Path, home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _write_config(home, "launch-a")
+
+    def make_client(workspace_id: str) -> HerdrClient:
+        raise ValueError("workspace_id must not start with '-'")
+
+    code = run(["445"], env=_herdr_env(), cwd=repo, home=home, make_client=make_client, clock=ScheduledClock())
+
+    assert code == EXIT_OUTSIDE_HERDR
+    assert "HERDR_WORKSPACE_ID の値を使えません: workspace_id must not start with '-'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("spec", "message"), [("abc", "PR の指定を解釈できません"), ("someone/else#1", "対象外のリポジトリです")]
+)
+def test_invalid_pr_spec_is_a_usage_error(
+    repo: Path, home: Path, spec: str, message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run_cli([spec], repo=repo, home=home) == EXIT_USAGE
+    assert message in capsys.readouterr().err
+
+
+def test_missing_argument_is_a_usage_error(repo: Path, home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run_cli([], repo=repo, home=home) == EXIT_USAGE
+    assert "usage: herdr-pr-review" in capsys.readouterr().err
+
+
+def test_help_exits_zero(repo: Path, home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run_cli(["--help"], repo=repo, home=home) == EXIT_OK
+    assert "usage: herdr-pr-review" in capsys.readouterr().out
+
+
+def test_running_outside_the_parent_checkout_is_a_usage_error(
+    tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    other = _init_repo(tmp_path / "other", origin="https://github.com/usaturn/maatlog.git")
+    assert _run_cli(["445"], repo=other, home=home) == EXIT_USAGE
+    assert "親リポジトリ usaturn/maatlog-poc の checkout の中で実行してください" in capsys.readouterr().err
+
+
+def test_missing_config_shows_the_template_and_how_to_create_it(
+    repo: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = _run_cli(["445"], repo=repo, home=home)
+
+    err = capsys.readouterr().err
+    config = home / ".config" / "herdr-pr-review" / "config.toml"
+    template = repo / ".devcontainer" / "herdr-pr-review.toml"
+    assert code == EXIT_USAGE
+    assert f"{config}: 個人設定が見つかりません" in err
+    assert f"mkdir -p {config.parent} && cp {template} {config}" in err
+
+
+def test_relative_config_path_is_resolved_from_the_working_directory(
+    repo: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env = _herdr_env(HERDR_PR_REVIEW_CONFIG="conf/review.toml")
+    assert _run_cli(["445"], repo=repo, home=home, env=env) == EXIT_USAGE
+    assert f"{repo / 'conf' / 'review.toml'}: 個人設定が見つかりません" in capsys.readouterr().err
+
+
+def test_invalid_config_shows_the_positions_without_the_commands(
+    repo: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_config(home, "TOKEN=abc123 launch", "TOKEN=abc123  launch")
+
+    code = _run_cli(["445"], repo=repo, home=home)
+
+    err = capsys.readouterr().err
+    assert code == EXIT_USAGE
+    assert "同じ起動コマンドのレビュアーがいます（1・2 番目）" in err
+    assert "abc123" not in err
+    assert "Traceback" not in err
+
+
+@pytest.mark.parametrize("commands", [("alpha", "beta"), ("alpha", "beta", "gamma")])
+def test_reviewer_commands_and_count_follow_the_config(
+    repo: Path, home: Path, commands: tuple[str, ...], capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_config(home, *commands, planner="alpha")
+    clock = ScheduledClock()
+    kinds = ("claude", "devin", "pi")
+    launches: dict[str, list[AgentScript | LaunchFailure]] = {
+        command: [_reviewer(kind)] for command, kind in zip(commands, kinds, strict=False)
+    }
+    launches["alpha"].append(AgentScript(kind="claude"))
+    for position, kind in enumerate(kinds[: len(commands)], start=1):
+        _save_at(clock, _sent_at(position) + 200.0, repo / REVIEW_DIR / f"{kind}.md")
+    fake = FakeHerdr(clock, launches)
+
+    code = _run_cli(["445"], repo=repo, home=home, fake=fake, clock=clock)
+
+    assert code == EXIT_OK, capsys.readouterr()
+    runs = _args(fake, "run_in_pane")
+    assert [command for _, command in runs] == [*commands, "alpha"]
+    assert len({pane for pane, _ in runs}) == len(commands) + 1
+
+
+def test_existing_tab_stops_without_creating_anything(
+    repo: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_config(home, "launch-a")
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {}, existing_tabs=[TabInfo(tab_id="w1:t9", workspace_id="w1", label="pr#445")])
+
+    code = _run_cli(["445"], repo=repo, home=home, fake=fake, clock=clock)
+
+    err = capsys.readouterr().err
+    assert code == EXIT_FAILED
+    assert "何も作らずに停止しました" in err
+    assert "前回のタブとエージェントを閉じてから再実行してください" in err
+    assert _args(fake, "create_tab") == []
+
+
+def test_herdr_failure_before_creating_reports_nothing_created(
+    repo: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_config(home, "launch-a")
+    clock = ScheduledClock()
+
+    code = _run_cli(["445"], repo=repo, home=home, fake=_ListTabsFails(clock, {}), clock=clock)
+
+    err = capsys.readouterr().err
+    assert code == EXIT_FAILED
+    assert "herdr の操作に失敗したため停止しました: execution_failed: herdr is not running" in err
+    assert "何も作らずに停止しました" in err
+
+
+def test_herdr_failure_after_creating_the_tab_reports_what_remains(
+    repo: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_config(home, "launch-a", "launch-b")
+    clock = ScheduledClock()
+
+    code = _run_cli(["445"], repo=repo, home=home, fake=_SplitFails(clock, {}), clock=clock)
+
+    err = capsys.readouterr().err
+    assert code == EXIT_FAILED
+    assert "pane_not_found: pane disappeared" in err
+    assert "タブ pr#445（w1:t1）と、その中のペイン 1 件が残っています" in err
+    assert "何も作らずに" not in err
+
+
+def test_interrupt_during_the_run_reports_what_remains(
+    repo: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_config(home, "launch-a", "launch-b")
+    clock = ScheduledClock()
+
+    code = _run_cli(["445"], repo=repo, home=home, fake=_InterruptedLaunch(clock, {}), clock=clock)
+
+    assert code == EXIT_INTERRUPTED
+    assert "中断しました。タブ pr#445（w1:t1）と、その中のペイン 2 件が残っています" in capsys.readouterr().err
