@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -433,3 +434,39 @@ def test_interrupt_during_the_run_reports_what_remains(
 
     assert code == EXIT_INTERRUPTED
     assert "中断しました。タブ pr#445（w1:t1）と、その中のペイン 2 件が残っています" in capsys.readouterr().err
+
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _module(*args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+    """ラッパーと同じく python -P -m で入口を実行する。herdr の環境変数は渡さない。"""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("HERDR")}
+    env["PYTHONPATH"] = str(REPO_ROOT)
+    return subprocess.run(
+        [sys.executable, "-P", "-m", "tools.herdr_pr_review", *args],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_module_entry_prints_help_from_another_directory(tmp_path: Path) -> None:
+    result = _module("--help", cwd=tmp_path)
+    assert result.returncode == EXIT_OK, result.stderr
+    assert "usage: herdr-pr-review" in result.stdout
+
+
+def test_module_entry_ignores_a_package_of_the_same_name_in_the_working_directory(tmp_path: Path) -> None:
+    decoy = tmp_path / "tools" / "herdr_pr_review"
+    decoy.mkdir(parents=True)
+    (tmp_path / "tools" / "__init__.py").write_text("", encoding="utf-8")
+    (decoy / "__init__.py").write_text("", encoding="utf-8")
+    (decoy / "__main__.py").write_text("raise SystemExit(99)\n", encoding="utf-8")
+
+    result = _module("445", cwd=tmp_path)
+
+    assert result.returncode == EXIT_OUTSIDE_HERDR, result.stderr
+    assert "HERDR_ENV=1 ではありません" in result.stderr

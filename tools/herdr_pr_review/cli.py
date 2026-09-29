@@ -9,6 +9,7 @@ pr-review はペインの toplevel に成果物を保存し、linked worktree �
 """
 
 import argparse
+import os
 import re
 import shlex
 import subprocess
@@ -35,6 +36,7 @@ from tools.herdr_pr_review.herdr import (
     SplitDirection,
     TabInfo,
 )
+from tools.herdr_pr_review.herdr_cli import CliHerdrClient
 from tools.herdr_pr_review.instructions import TargetError, parse_target, tab_label
 from tools.herdr_pr_review.models import (
     Clock,
@@ -46,6 +48,7 @@ from tools.herdr_pr_review.models import (
     RunStatus,
     SkillSyntax,
     SlotResult,
+    SystemClock,
 )
 from tools.herdr_pr_review.orchestrator import run_review
 
@@ -313,3 +316,22 @@ def _printable(text: str) -> str:
     return "".join(
         char if char == "\n" or unicodedata.category(char) != "Cc" else f"\\x{ord(char):02x}" for char in text
     )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """実際の環境（os.environ・cwd・HOME・herdr・実時間）で run を実行する。"""
+    try:
+        return run(
+            sys.argv[1:] if argv is None else argv,
+            env=os.environ,
+            cwd=Path.cwd(),
+            home=Path.home(),
+            make_client=_cli_client,
+            clock=SystemClock(),
+        )
+    except KeyboardInterrupt:  # run_review の前の中断。run_review の中の中断は run が扱う
+        return _error(f"中断しました。{_NOTHING_CREATED}", EXIT_INTERRUPTED)
+
+
+def _cli_client(workspace_id: str) -> HerdrClient:
+    return CliHerdrClient(workspace_id=workspace_id)
