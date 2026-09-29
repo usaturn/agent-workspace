@@ -214,7 +214,13 @@ def test_spec_location_stays_in_parent_docs_draft() -> None:
     for path in (AGENTS_SKILL, CLAUDE_SKILL):
         content = read(path)
         assert "$MAIN_ROOT/docs_draft" not in content, path
-        assert "$TOPLEVEL/docs_draft/superpowers/" in content, path
+        # Issue #333 review: `git rev-parse --show-toplevel` is the linked worktree itself when a session
+        # starts there, so the Spec location is anchored at the main worktree through agent_tmp.py.
+        assert "$TOPLEVEL/docs_draft/superpowers/" not in content, path
+        assert (
+            '"$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" root)/docs_draft/superpowers/"'
+            in content
+        ), path
 
 
 def test_repo_cleanup_selects_public_root_for_public_prs() -> None:

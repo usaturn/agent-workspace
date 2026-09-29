@@ -160,7 +160,7 @@ A question a repository policy file (CLAUDE.md and friends) has already settled 
 
 `superpowers:brainstorming` says bounded and spike paths need no Spec. **Here the user's instruction wins: write a Spec on all three paths.**
 
-- Location: follow the repository's own rule (in this repository, `$TOPLEVEL/docs_draft/superpowers/` — always the parent; `docs_draft/` is only gitignored there, so a Spec must never go under `$MAIN_ROOT` when `MAIN_ROOT` is `public/`)
+- Location: follow the repository's own rule (in this repository, `"$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" root)/docs_draft/superpowers/"` — always the parent's main worktree; in a session started from a linked worktree, `$TOPLEVEL` is that worktree, so never write directly under `$TOPLEVEL/docs_draft/`; `docs_draft/` is only gitignored in the parent, so a Spec must never go under `$MAIN_ROOT` when `MAIN_ROOT` is `public/`)
 - Naming: `YYYY-MM-DD-<topic>-review-fixes-design.md`
 - Required contents:
   - Every finding and its bucket (drop none)
