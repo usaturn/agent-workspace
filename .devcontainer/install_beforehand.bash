@@ -529,6 +529,22 @@ step "Placing the Herdr helper scripts in ~/bin"
 # zshrc.txt がシェル起動のたびに間引いて呼ぶための実体も ~/bin に置く（#146）。
 # if ! ( set -e; ... ) では条件式の内側で errexit が無効になるため、
 # install_pinned_gitleaks と同じく関数内の || return 1 で失敗を伝える。
+# herdr-pr-review は checkout のラッパーへの symlink と、個人設定が無いときだけの雛形を置く（#451）。
+# 個人設定の場所は config.py の resolve_config_path と同じく、絶対パスの XDG_CONFIG_HOME、無ければ ~/.config の下。
+# HERDR_PR_REVIEW_CONFIG はシェルの設定で決まるため見ない。既存の個人設定（壊れた symlink を含む）は上書きしない。
+place_herdr_pr_review_config() {
+    local config_home="${XDG_CONFIG_HOME:-}"
+    case "$config_home" in
+    /*) ;;
+    *) config_home="${HOME}/.config" ;;
+    esac
+    local config="${config_home}/herdr-pr-review/config.toml"
+    if [ -e "$config" ] || [ -L "$config" ]; then
+        return 0
+    fi
+    mkdir -p "${config_home}/herdr-pr-review" || return 1
+    cp .devcontainer/herdr-pr-review.toml "$config" || return 1
+}
 place_herdr_helpers() {
     mkdir -p "${HOME}/bin" || return 1
     cp .devcontainer/herdr-git-status.bash "${HOME}/bin/herdr-git-status.bash" || return 1
@@ -542,6 +558,8 @@ place_herdr_helpers() {
     cp .devcontainer/herdr-agent-task.bash "${HOME}/bin/herdr-agent-task" || return 1
     chmod +x "${HOME}/bin/herdr-agent-task" || return 1
     ln -sfnT -- "${WORKSPACE_ROOT}/.devcontainer/cleanup-workspace.bash" "${HOME}/bin/cleanup-workspace.bash" || return 1
+    ln -sfnT -- "${WORKSPACE_ROOT}/.devcontainer/herdr-pr-review.bash" "${HOME}/bin/herdr-pr-review" || return 1
+    place_herdr_pr_review_config || return 1
 }
 if ! place_herdr_helpers; then
     fail "Failed to place the Herdr helper scripts in ~/bin."

@@ -357,6 +357,8 @@ def _run_installer(
         **os.environ,
         "HOME": str(home),
         "PI_CODING_AGENT_DIR": str(home / ".pi" / "agent"),
+        # herdr-pr-review の雛形の配置先を一時 HOME に固定する（呼び出し元の XDG_CONFIG_HOME へ書かない）。
+        "XDG_CONFIG_HOME": str(home / ".config"),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_CALLS": str(tmp_path / "calls.log"),
         "FAKE_STUB_DIR": str(stub_dir),
@@ -467,7 +469,7 @@ def test_run_stops_at_the_failing_step(tmp_path: Path) -> None:
 
 
 def test_run_stops_when_a_herdr_helper_copy_fails(tmp_path: Path) -> None:
-    # 6 ファイル中の 1 つだけ cp を失敗させる。最後の chmod が成功しても
+    # 配置するファイルの 1 つだけ cp を失敗させる。最後の chmod が成功しても
     # そのステップを成功扱いにせず、ERROR 行で打ち切ることを見る。
     failing_step = STEP_LABELS.index("Placing the Herdr helper scripts in ~/bin") + 1
     result = _run_installer(tmp_path, cp_fail_on="herdr-git-status.bash")
