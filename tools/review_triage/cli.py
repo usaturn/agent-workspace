@@ -216,13 +216,19 @@ class GitSource:
         return completed.stdout
 
     def resolve_commit(self, sha: str) -> str:
-        """7〜40 桁の小文字 hex を 40 桁の commit に解決する。解決できなければ ``GitError``。"""
+        """7〜40 桁の小文字 hex を 40 桁の commit に解決する。
+
+        解決できないとき、または同名の ref が別の commit を指すときは ``GitError``。
+        """
         if not _HEAD.fullmatch(sha):
             raise GitError("a commit must be 7 to 40 lowercase hex characters")
         full = self._run("rev-parse", "--verify", "--quiet", "--end-of-options", f"{sha}^{{commit}}")
         text = full.decode("ascii", "replace").strip()
         if not _FULL_HEAD.fullmatch(text):
             raise GitError("only SHA-1 object names are supported")
+        # git は短縮 SHA より同名の ref を優先し、--quiet で曖昧さの警告も出さない
+        if not text.startswith(sha):
+            raise GitError("a ref with the same name points to another commit")
         return text
 
     def blob_lines(self, commit: str, path: str) -> tuple[str, ...] | str:

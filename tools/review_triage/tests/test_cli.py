@@ -375,6 +375,16 @@ def test_git_source_rejects_unknown_or_malformed_commits(ws: Workspace, sha: str
         GitSource(ws.repo).resolve_commit(sha)
 
 
+def test_git_source_rejects_a_ref_that_shadows_a_short_head(ws: Workspace) -> None:
+    """git は短縮 SHA より同名の ref を優先するため、別の commit を指す ref があれば解決しない。"""
+    other = _commit(ws.repo, "other")
+    _fixture_git("branch", ws.head[:7], other, cwd=ws.repo)
+    source = GitSource(ws.repo)
+    with pytest.raises(GitError, match="another commit"):
+        source.resolve_commit(ws.head[:7])
+    assert source.resolve_commit(ws.head) == ws.head
+
+
 def test_git_source_rejects_a_directory_outside_git(tmp_path: Path) -> None:
     (tmp_path / "plain").mkdir()
     with pytest.raises(GitError):
@@ -641,6 +651,15 @@ def test_input_errors_exit_2_without_output(
     err = capsys.readouterr().err
     assert f"review_triage: error: {message}" in err
     assert (out.exists() and not any(out.iterdir())) if existed else not out.exists()
+
+
+def test_diff_base_shadowed_by_a_ref_exits_2_without_output(ws: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+    """``--diff-base`` は review header との照合が無いため、同名の ref による取り違えを解決の時点で止める。"""
+    other = _commit(ws.repo, "other")
+    _fixture_git("branch", other[:7], ws.head, cwd=ws.repo)
+    assert _run(_args(ws, "out", "--diff-base", other[:7])) == EXIT_USAGE
+    assert f"review_triage: error: --diff-base {other[:7]} is not a commit in " in capsys.readouterr().err
+    assert not (ws.tmp / "out").exists()
 
 
 # --- main: dry-run ------------------------------------------------------------
