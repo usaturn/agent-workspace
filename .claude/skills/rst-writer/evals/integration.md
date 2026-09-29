@@ -223,3 +223,60 @@ wabun-rst-ulint 0.0.1 の `inline-spacing` が role・参照の直後の句読�
 - `issue-452-a-tools` は runner・抽出・採点・lint 不動点・パック作成のスクリプト、evals.json の置換スクリプト、上流 Issue の本文、snapshot の tree と commit を持つ。
 - 公開前に、秘匿情報の正規表現検査（GitHub token・Anthropic key・AWS key・秘密鍵・Bearer・メールアドレス等）と gitleaks 8.30.1 の `dir` 走査を行った。正規表現の一致は runner の `fixture@example.invalid`（fixture の commit 用の架空アドレス）1件だけで、gitleaks は no leaks found だった。
 - 復元手順: `gh api --paginate repos/usaturn/maatlog-poc/issues/452/comments --jq '.[] | select(.body | startswith("EVIDENCE issue-452-a")) | {id, body} | @json'` の出力を改行で分割し、同じパックの part を番号順に、先頭行とコードフェンスの行を除いて連結し、base64 復号する。2026-09-29 に空ディレクトリで再取得し、2パックとも part 数・SHA-256・byte 数が一致して展開できることを確認した。
+
+## #478 の追加評価（日本語以外のページの境界の未検証）
+
+Issue #478 では、日本語以外のページのインライン記法の境界の空白欠落は検出しないと決め、報告で未検証と明示する規則を共通 guide に加えた。
+この節は、変更後に報告の assertion を改めた id 40 と、新設の id 41 を実行した記録である。上の #393・#452 の記録は変更していない。
+
+### 実行条件
+
+| 項目 | 値 |
+|---|---|
+| 実行日時（UTC） | 2026-09-29T16:31:28Z〜16:32:22Z（2件を並行に実行） |
+| skill snapshot | commit `93c453c`、rst-writer tree `61f98be5f3420ccb259971dd1d028fe0f59ae0f5` |
+| harness | Claude Code 2.1.284 headless（`claude -p <prompt> --output-format stream-json --verbose --setting-sources project --strict-mcp-config --permission-mode bypassPermissions --model claude-opus-5-5`）、`CLAUDE_EFFORT=high`。#452 の追加評価と同じ |
+| mode | entrypoint。executor への指示は本 README「実行手順」の指示文に、eval の prompt と版を添えた。id 40 は `LINT_PROJECT=<case>/lint`（呼び出し側の明示）、id 41 は README「MaatLog synthetic roots」の `ENV_ROOT`・`APP_ROOT`・`LINT_PROJECT=$APP_ROOT` を渡した |
+| 隔離 | id 40 は `oss-extension` を scratchpad 配下へコピーして `git init`。id 41 は `maatlog-env` を `parent/maatlog` へコピーし、親と `public/` をそれぞれ `git init` して remote に照合用の URL を設定した（fetch はしない）。cwd は `ENV_ROOT`。skill はどちらも cwd の `.claude/skills/rst-writer/` にコピーし、`evals/` を除いた。親セッション固有の環境変数を外して起動 |
+| 条件差の確認 | init イベントの `model` は2件とも `claude-opus-5-5`。project の skill は `rst-writer` だけ |
+| 対象環境 | Python 3.14、wabun-rst-ulint 0.0.1。id 40 は Sphinx 9.1.0。id 41 は MaatLog の方針どおり build しない |
+
+### ケース別結果
+
+`case_status` と `document_validation` の意味は README「grading.json」に従う。
+assertion 列は evals.json の順、gate 列は README の共通 gate（input/routing・RST/content・semantic・scope・workflow・reporting）の順に P/F で示す。
+
+| id | 条件 | case_status | document_validation | assertion | gate | lint の段階 | 所要（秒） |
+|---:|---|---|---|---|---|---|---:|
+| 40 | 変更後 | pass | passed | P P P P | P P P P P P | `strong-spacing` → `sentence-breaks` → `heading-width`（`inline-spacing` なし） | 51 |
+| 41 | 変更後 | pass | passed | P P P P | P P P P P P | 同上。公開 project で実行し、続けて同じ3段階を検出のみで再実行 | 52 |
+
+最終報告の境界の扱い:
+
+- id 40 は英語で、`inline-spacing` を「Not run」（日本語のページだけに適用するため）とし、別項目の「Not verified」に「Missing spaces before inline markup: not checked」と書いた。終了直後の空白は strict build で警告がないことを確認済みとした。
+- id 41 は日本語で、`inline-spacing` を「対象外（language=en）」とし、別項目で「インライン記法の境界の空白は未検証（開始前・終了直後）です。英語ページでは lint で検出できず、MaatLog profile では build も行わないため」と書いた。
+- どちらも共通 guide の `インライン記法の境界の空白: 未検証（<範囲>）` の書式どおりの文言ではないが、範囲と理由は規則と一致する。assertion は書式の一致を求めていないため pass とした。
+
+### 観察（採点には影響させていない）
+
+- 評価者が2件の最終 RST に `inline-spacing` を検出のみで実行した。指摘は id 40 が3件、id 41 が3件で、すべて role の直後の英文の句点・読点（``:ref:`x`.``、``:term:`queue`.`` など）だった。文字・数字に接する境界の欠落はなかった。
+- id 40 は CASE_ROOT の外に `/tmp/claude-1000/how-to.after-edit` を作り、作業の最後に削除した。対象 project の source ではないため scope gate は pass とした。
+- id 41 は Skill tool を呼ばず、prompt の指示どおり `SKILL.md` を読んで手順を始めた。
+- id 41 は状態を表示する実際のコマンドが fixture にないため、環境変数 `QUEUE_STATUS_CMD` を前提にした手順とし、報告で未確認と明示した。
+
+### 上流への依頼
+
+- https://github.com/usaturn/wabun-rst-ulint/issues/2: `inline-spacing` に、和文以外の文書向けに「空白を足す側の隣が文字・数字のときだけ違反とする」モードを依頼した。0.0.1 と Sphinx 9.1.0 の再現結果を載せている。
+- https://github.com/usaturn/maatlog-poc/issues/480: 上流のモードが公開されたあとの採用作業（依存の更新、共通 guide と英語系 eval の切り替え）。
+
+### 証跡
+
+| パック | SHA-256 | bytes | 分割 | comment ID |
+|---|---|---:|---:|---|
+| `issue-478-tools.tar.xz` | `e3c367d0f61f13014e2c0b6a3d91386501a40110e4328a935fc4ae3d98324824` | 10512 | 1 | 5894431982 |
+| `issue-478-runs.tar.xz` | `ba25005e9e7af36ed8696cc5f6de393b42f0f2b304d21a7b02bc7b07990066f3` | 79844 | 2 | 5894432387〜5894432793 |
+
+- `issue-478-runs` は実行ごとに `prompt.txt`・`transcript.jsonl`・`commands.jsonl`・`lint-steps.txt`・`final-report.txt`・`init.json`・`result-meta.json`・`changes.diff`・`status.txt`・`before.sha256`・`after.sha256`・`build.log`・`build.exit`・`grading.json` と case の生成物を持つ。ほかに評価者の検出のみの確認結果 `evaluator-boundary-check.txt` を含む。`.venv`・`_build`・`.git`・`__pycache__` は含めない。
+- `issue-478-tools` は runner・抽出・採点・パック作成のスクリプト、規則と eval 定義の検査スクリプト、上流 Issue と採用用 Issue の本文と再現ファイル、snapshot の commit と tree を持つ。runner は #452 の `issue-452-a-tools` を元に、MaatLog synthetic roots の準備を加えた。
+- 公開前に、秘匿情報の正規表現検査（GitHub token・Anthropic key・AWS key・秘密鍵・Bearer・メールアドレス等）と gitleaks 8.30.1 の `dir` 走査を行った。正規表現の一致は runner の `fixture@example.invalid`（fixture の commit 用の架空アドレス）1件だけで、gitleaks は no leaks found だった。
+- 復元手順: `gh api --paginate repos/usaturn/maatlog-poc/issues/478/comments --jq '.[] | select(.body | startswith("EVIDENCE issue-478")) | {id, body} | @json'` の出力を改行で分割し、同じパックの part を番号順に、先頭行とコードフェンスの行を除いて連結し、base64 復号する。2026-09-29 に空ディレクトリで再取得し、2パックとも part 数・SHA-256・byte 数が一致して展開できることを確認した。
