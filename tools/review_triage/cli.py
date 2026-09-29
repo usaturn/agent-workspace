@@ -102,7 +102,7 @@ _BACKTICK_RUN = re.compile(r"`+")
 
 
 class LocationRef(NamedTuple):
-    """``location`` の 1 つの参照。``path`` が空文字なら、直前に解決したパスを指す。"""
+    """``location`` の 1 つの参照。``path`` が空文字なら、直前の参照のパスを指す。"""
 
     path: str
     start: int
@@ -328,24 +328,31 @@ def build_evidence(
     抜粋は参照の前後 ``CONTEXT_LINES`` 行を含み、各行に行番号を付ける。
     同じパスで重なるか隣接する範囲は 1 つにし、1 指摘あたり ``MAX_EXCERPTS_PER_FINDING`` 件までにする。
     使えない参照は飛ばし、理由を ``note.unresolved`` に残す。
+    直前の参照のパスを解決できなかったときは、続く ``:N`` も抜粋しない。
     ``diff_base`` を渡すと、抜粋したパスごとに ``diff:<path>`` を足す。
     """
     files: dict[str, tuple[str, ...]] = {}  # 解決したパスの行（最初の出現順）
     anchors: list[LocationRef] = []
     unresolved: list[str] = []
-    last: str | None = None
+    last: str | None = None  # 直前の参照のパス。行番号だけが範囲外でも、パスを解決できていれば入れる
+    # 直前の参照のパスを解決できなかった。続く `:N` をそれより前の別ファイルに結び付けない
+    after_unresolved = False
     for ref in location_refs(finding.location or ""):
         shown = f"{ref.path}:{ref.start}-{ref.end}"
+        if not ref.path and after_unresolved:
+            unresolved.append(f"{shown}: bare line reference after an unresolved path")
+            continue
         resolved = _resolve(ref.path, last, list(files), source, head)
         if isinstance(resolved, str):
             unresolved.append(f"{shown}: {resolved}")
+            last, after_unresolved = None, bool(ref.path)
             continue
         path, lines = resolved
+        last, after_unresolved = path, False
         if ref.start > len(lines):
             unresolved.append(f"{shown}: line out of range")
             continue
         files[path] = lines
-        last = path
         anchors.append(LocationRef(path, ref.start, min(ref.end, len(lines))))
     excerpts = _excerpts(anchors, files)
     if len(excerpts) > MAX_EXCERPTS_PER_FINDING:
@@ -369,7 +376,7 @@ def _resolve(
 ) -> tuple[str, tuple[str, ...]] | str:
     """参照のパスを解決して (パス, 行) を返す。解決できなければ理由の短文を返す。
 
-    空のパスは直前に解決したパス。対象 HEAD に無い短いパスは、同じ位置欄で解決済みのパスとの後方一致が
+    空のパスは ``last`` （直前の参照のパス）。対象 HEAD に無い短いパスは、同じ位置欄で解決済みのパスとの後方一致が
     1 件だけのときに、そのパスとみなす。
     """
     if not path:

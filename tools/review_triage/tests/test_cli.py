@@ -456,6 +456,31 @@ def test_unusable_references_are_recorded_and_skipped(odd_ws: Workspace, locatio
     assert all(not key.startswith(f"blob:{unresolved.split(':')[0]}#") for key in evidence.context)
 
 
+@pytest.mark.parametrize(
+    ("middle", "reason"),
+    [
+        ("src/link.js:20", "src/link.js:20-20: not a regular file at reviewed head"),
+        ("src/removed.js:20", "src/removed.js:20-20: not found at reviewed head"),
+    ],
+)
+def test_bare_line_after_an_unresolved_path_is_not_excerpted(odd_ws: Workspace, middle: str, reason: str) -> None:
+    """`:N` は解決できなかった直前のパスを飛ばして、それより前の別ファイルに結び付かない。"""
+    location = f"`src/calc.js:3`、`{middle}`、`:25`"
+    evidence = build_evidence(_with_location(odd_ws, location), GitSource(odd_ws.repo), head=odd_ws.head)
+    assert list(evidence.context) == ["blob:src/calc.js#L1-L8"]
+    assert evidence.anchors == (LocationRef("src/calc.js", 3, 3),)
+    assert evidence.note.unresolved == (reason, ":25-25: bare line reference after an unresolved path")
+
+
+def test_bare_line_after_an_out_of_range_line_uses_that_path(odd_ws: Workspace) -> None:
+    """行番号だけが範囲外のパスは直前のパスになり、続く `:N` はそのファイルの行として抜粋する。"""
+    location = "`src/calc.js:3`、`docs/long.txt:999`、`:25`"
+    evidence = build_evidence(_with_location(odd_ws, location), GitSource(odd_ws.repo), head=odd_ws.head)
+    assert list(evidence.context) == ["blob:src/calc.js#L1-L8", "blob:docs/long.txt#L20-L30"]
+    assert evidence.anchors == (LocationRef("src/calc.js", 3, 3), LocationRef("docs/long.txt", 25, 25))
+    assert evidence.note.unresolved == ("docs/long.txt:999-999: line out of range",)
+
+
 def test_crlf_lines_lose_the_carriage_return(odd_ws: Workspace) -> None:
     evidence = build_evidence(_with_location(odd_ws, "`src/crlf.js:2`"), GitSource(odd_ws.repo), head=odd_ws.head)
     assert evidence.context == {"blob:src/crlf.js#L1-L3": "     1  first\n     2  second\n     3  third"}
