@@ -96,6 +96,125 @@ herdr server reload-config
 各エージェントは PATH 上の `herdr-agent-task` でタスク名を投稿する。
 使い方は `.agents/skills/herdr-agent-task/SKILL.md` を参照する。
 
+## PR レビューの一括起動（herdr-pr-review）
+
+`herdr-pr-review <PR>` は、herdr の新しいタブに pr-review のエージェント群を起動し、
+全員の完了を確認してから、同じタブの新しいペインで review-fix-planning を起動する（#446）。
+PR の作成を検知した自動起動は行わない。
+
+### 使い方
+
+herdr のペインの中で、親リポジトリの checkout から実行する。
+
+```bash
+herdr-pr-review 470                                        # 親リポジトリ usaturn/maatlog-poc の PR
+herdr-pr-review '#470'                                     # 同じ。zsh では行頭の # がコメントになるため引用する
+herdr-pr-review https://github.com/usaturn/maatlog/pull/12 # 公開リポジトリ usaturn/maatlog の PR
+herdr-pr-review usaturn/maatlog#12                         # 同じ
+```
+
+- タブ名は親の PR が `pr#<番号>`、公開側の PR が `pub#<番号>` である。タブはフォーカスを移さずに作る
+- レビュアーはタブの中に格子状に並ぶ。各ペインで個人設定の起動コマンドを実行し、herdr が判定した種別（claude・devin・pi・cursor）の書式で `pr-review` の指示を送る。書式は `tools/herdr_pr_review/skill_syntax.toml` にある
+- コマンドは終わるまで戻らない（レビュー待ちの上限は既定で 3600 秒）。進行と失敗は herdr の通知で知らせる。待つ間に作業するときは、別のペインで実行する
+- Ctrl-C で中断できる。作ったタブ・ペイン・エージェントは、成功・失敗・中断のどの場合も閉じない。出力を確かめてから手で閉じる
+- コマンドが終わるまで、タブのペインを閉じない。planner のペインは最後のレビュアーのペインを分割して作るため、そのペインを閉じると planning を起動できない
+
+各ペインは、実行した場所にかかわらず親リポジトリのメインの作業ツリー（Dev Container では `/workspaces/maatlog`）で動く。
+`public/` や `.claude/worktrees/` の中から実行しても同じである。
+pr-review はペインの toplevel に成果物を保存するため、成果物は `reviews/`（公開側の PR は `public/reviews/`）に集まる。
+
+### 個人設定
+
+起動コマンドは個人設定だけに書く。場所は次の順に決まる。
+
+1. 環境変数 `HERDR_PR_REVIEW_CONFIG`（`~/` で始まる値はホームディレクトリに置き換える。相対パスは実行した場所が基準）
+2. `XDG_CONFIG_HOME` が絶対パスなら `$XDG_CONFIG_HOME/herdr-pr-review/config.toml`
+3. `~/.config/herdr-pr-review/config.toml`
+
+`install_beforehand.bash` は、2・3 の場所に個人設定が無いときだけ雛形 `.devcontainer/herdr-pr-review.toml` をコピーする。
+既存の個人設定は上書きしない。
+`HERDR_PR_REVIEW_CONFIG` で場所を変えた場合と、Dev Container を使わない環境では、自分でコピーする。
+
+```bash
+mkdir -p ~/.config/herdr-pr-review
+cp .devcontainer/herdr-pr-review.toml ~/.config/herdr-pr-review/config.toml
+```
+
+個人設定が無いまま実行すると、何も起動せずに、場所と雛形からの作り方を示して停止する。
+
+```toml
+reviewers = ["ccd", "dev", "piccd", "cur"]
+planner = "ccd"
+detect_timeout_seconds = 120    # 省略可。起動からエージェントが入力を受け付けるまでの上限（1〜3600 秒）
+review_timeout_seconds = 3600   # 省略可。レビューの指示を送ってから完了までの上限（1〜86400 秒）
+```
+
+- `reviewers` はレビュアーの起動コマンドの並び（1〜8件）である。並び順がペインの並び順と、エージェント名の `r1`・`r2` などになる
+- `planner` は review-fix-planning を動かすエージェントの起動コマンドである。レビュアーと同じ起動コマンドでよい
+- 起動コマンドはペインのシェルにそのまま入力されるため、alias（`ccd` など）とランチャー（`piccd` など）を使える
+- 起動コマンドとレビュアーの数は、この2つのキーを書き換えるだけで変えられる。例えば Devin を外して3人にするには `reviewers = ["ccd", "piccd", "cur"]` とする
+
+#### 上書き欄
+
+特定のレビュアーだけ別の指示を送るときは、文字列の代わりに table で書く。
+
+```toml
+reviewers = ["ccd", "dev", "piccd", { command = "cur", instruction = "/{skill} {args}" }]
+```
+
+- `{args}` は必須、`{skill}` は任意である。ほかの波括弧は書けない
+- herdr が種別を判定できないペイン（`unknown`）には、上書き欄があっても指示を送らない
+
+#### 同じモデルのレビュアーを並べない
+
+pr-review は同じモデルのレビューを同じ `<モデル名>.md` に保存する。
+同じモデルのレビュアーが2人いると、後から保存する側が拒否され、レビュー待ちの上限の後に失敗する。
+
+- 同じ起動コマンドのレビュアーは、個人設定の読み込みで拒否される（#463）。前後と連続する空白の違いは同じとみなす
+- 起動コマンドが違っても同じモデルになる組み合わせは検出しない。
+  環境変数の前置だけが違う組み合わせ（`A=1 ccd` と `ccd`）、大文字小文字だけが違う組み合わせ、別名のコマンドなどである。
+  このようなレビュアーを並べない
+
+### 結果と終了コード
+
+終了時に、レビュアーごとの状態、判定された種別、エージェント名、ペイン、成果物を表示する。
+状態は `completed`・`launch_failed`・`kind_unresolved`・`prompt_failed`・`blocked`・`timed_out` のどれかである。
+起動コマンドは表示しない。`r1` などの番号で個人設定と対応させる。
+
+| 終了コード | 意味 |
+| --- | --- |
+| 0 | 全レビュアーが完了し、review-fix-planning を起動した |
+| 1 | 完了しなかったレビュアーがある（planning は起動していない）、または planning を起動できなかった |
+| 2 | 引数・PR の指定・個人設定・実行した場所の誤り。何も作っていない |
+| 3 | herdr の外で実行した（`HERDR_ENV=1` でない、`HERDR_WORKSPACE_ID` が無い）。何も作っていない |
+| 4 | 同じ名前のタブ・エージェントがある、成果物の場所を読めない、herdr の操作に失敗した。作成済みのタブ・ペインがあれば表示する |
+| 130 | Ctrl-C で中断した。作成済みのタブ・ペインがあれば表示する |
+
+### 失敗したとき
+
+完了しなかったレビュアーがあると（`review_failed`）、review-fix-planning は自動では起動しない。
+完了したレビューだけで planning を始めるかは、結果を見て判断する。
+全レビュアーが完了しても planner を起動できなかった場合（`planning_failed`）も、planning は手で始める。
+どちらの場合も、始める手順は次のとおり。
+
+1. 同じタブの残っているペインを分割し、planner の起動コマンド（例 `ccd`）を実行する
+2. エージェントが入力を受け付けたら、`/review-fix-planning #<番号>` を送る。
+   書式は種別ごとに `skill_syntax.toml` に従う（pi なら `/skill:review-fix-planning #<番号>`）。
+   `reviews/` と `public/reviews/` の両方に `#<番号>-` で始まるディレクトリがある場合は、番号の代わりにレビュー結果のディレクトリのパス（例 `public/reviews/#12-feat-x`）を渡す
+
+再実行する前に、前回のタブ（`pr#<番号>` など）と、`pr<番号>-` などで始まる名前のエージェントを閉じる。
+残っていると、何も作らずに停止する。
+
+### 仕組み
+
+`~/bin/herdr-pr-review` は、`install_beforehand.bash` が置く `.devcontainer/herdr-pr-review.bash` への symlink である。
+ラッパーは symlink の実体がある checkout の `tools/herdr_pr_review` を、`tools/devenv` の uv 環境で実行する（`python -m tools.herdr_pr_review`）。
+マージ前のコードを試すときは、worktree のラッパーを直接実行する。
+
+```bash
+.claude/worktrees/<名前>/.devcontainer/herdr-pr-review.bash 470
+```
+
 ## エージェント向けツールの導入
 
 `install_beforehand.bash` は Claude Code のプラグインと Playwright chromium を

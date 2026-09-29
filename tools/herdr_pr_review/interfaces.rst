@@ -297,7 +297,7 @@ PR の指定の型
 
 ``load_config`` はファイルが無ければ ``ConfigNotFoundError`` を送出する。
 メッセージは解決したパス、雛形の場所 ``.devcontainer/herdr-pr-review.toml`` （定数 ``CONFIG_TEMPLATE_PATH`` ）、場所を変える環境変数 ``HERDR_PR_REVIEW_CONFIG`` （定数 ``CONFIG_ENV_VAR`` ）を含む。
-雛形は integration（#451）が作るため、foundation のマージから #451 のマージまでは示す場所にファイルが無い。
+雛形はリポジトリの ``.devcontainer/herdr-pr-review.toml`` にあり、 ``install_beforehand.bash`` は個人設定が無いときだけ既定の場所へコピーする（integration #451）。
 起動コマンドの既定値はコードに持たず、設定が無い状態では何も起動しない
 
 TOML として不正な場合、UTF-8 として読めない場合、ディレクトリなどで読めない場合は ``ConfigError`` を送出する。
@@ -861,7 +861,7 @@ ArtifactError
   このため Protocol は常に ``--wait`` を使う。
   orchestrator が別の送信方法を必要とする場合は、この文書の変更として扱う
 - ``agent_blocked`` は未観測であり、herdr スキルの記述から型を定めた
-- ``agent wait --until`` の ``blocked`` 以外の値と、 ``#`` を含むタブの label（ ``pr#445`` ）は未観測である。
+- ``agent wait --until`` の ``blocked`` 以外の値は未観測である。
   herdr-cli の fixture の再生では確かめられない
 
 .. _herdr_pr_review_interfaces_comparison:
