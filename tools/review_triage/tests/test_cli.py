@@ -1,24 +1,49 @@
 """cli（#389）のオフライン試験。外部ネットワーク・実キー・実データ（reviews/）を使わない。"""
 
+import hashlib
+import json
 import os
 import shutil
+import socket
 import subprocess
+import sys
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, NoReturn
 
 import pytest
+from pydantic import TypeAdapter
 
 from tools.review_triage.cli import (
+    EXIT_OK,
+    EXIT_USAGE,
     EvidenceNote,
     GitError,
     GitSource,
     LocationRef,
+    RunRecord,
+    StateRecord,
     build_evidence,
     candidate_pairs,
     location_refs,
+    main,
 )
+from tools.review_triage.client import API_KEY_ENV
 from tools.review_triage.inputs import load_reviews
-from tools.review_triage.models import Repository, ReviewBatch, ReviewFinding
+from tools.review_triage.models import (
+    HttpRequest,
+    HttpResponse,
+    Proposal,
+    ReportStatus,
+    Repository,
+    ReviewBatch,
+    ReviewFinding,
+    Transport,
+    TriageReport,
+)
+from tools.review_triage.report import render_report
 
 FIXTURES = Path(__file__).parent / "fixtures" / "cli"
 SOURCE = FIXTURES / "source"
@@ -37,6 +62,16 @@ FINDING_IDS = (
     "gamma-model/active/L-2",
 )
 ACTIVE_IDS = tuple(finding_id for finding_id in FINDING_IDS if "/active/" in finding_id)
+KEY = "ts-cli-test-key-SENTINEL-5c1e"  # gitleaks:allow
+SECRET_LINE = "-----BEGIN TEST PRIVATE KEY-----"
+FIXED_NOW = datetime(2026, 9, 29, 0, 0, 0, tzinfo=UTC)
+AWAITING_FINDINGS = {
+    "alpha-model/active/M-1",
+    "alpha-model/active/L-1",
+    "beta-model/active/M-1",
+    "beta-model/active/L-1",
+    "gamma-model/active/L-1",
+}
 
 
 def _render_reviews(tmp_path: Path, head: str, *, name: str = REVIEW_DIR_NAME) -> Path:
@@ -164,6 +199,115 @@ def test_fixture_reviews_parse_cleanly(tmp_path: Path) -> None:
     assert batch.unparsed == ()
     assert tuple(finding.finding_id for finding in batch.findings) == FINDING_IDS
     assert tuple(finding.finding_id for finding in batch.active_findings()) == ACTIVE_IDS
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CLI の試験では、名前解決と接続をすべて試験の失敗にする。"""
+
+    def refuse(*args: Any, **kwargs: Any) -> NoReturn:
+        raise AssertionError("network access attempted in a CLI test")
+
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket.socket, "connect_ex", refuse)
+
+
+class RefusingTransport:
+    """呼ばれたら試験を失敗させる transport（dry-run と replay が client を使わないことの確認）。"""
+
+    def send(self, request: HttpRequest) -> HttpResponse:
+        raise AssertionError("the transport must not be used")
+
+
+def _args(ws: Workspace, out: str, *extra: str) -> list[str]:
+    return [
+        "--review-dir",
+        os.fspath(ws.reviews),
+        "--repository",
+        Repository.PARENT.value,
+        "--reviewed-head",
+        ws.head[:12],
+        "--output-dir",
+        os.fspath(ws.tmp / out),
+        "--source-repo",
+        os.fspath(ws.repo),
+        *extra,
+    ]
+
+
+def _run(argv: Sequence[str], *, environ: Mapping[str, str] | None = None, transport: Transport | None = None) -> int:
+    return main(argv, environ={} if environ is None else environ, transport=transport, now=lambda: FIXED_NOW)
+
+
+def _replace(argv: list[str], option: str, value: str) -> list[str]:
+    result = list(argv)
+    result[result.index(option) + 1] = value
+    return result
+
+
+def _records(out: Path) -> list[StateRecord]:
+    return TypeAdapter(list[StateRecord]).validate_json((out / "states.json").read_bytes())
+
+
+def _report(out: Path) -> TriageReport:
+    return TriageReport.model_validate_json((out / "report.json").read_bytes())
+
+
+def _run_record(out: Path) -> RunRecord:
+    return RunRecord.model_validate_json((out / "run.json").read_bytes())
+
+
+def _allow_file(
+    ws: Workspace,
+    dry_out: Path,
+    *,
+    name: str = "allow.txt",
+    skip: frozenset[str] = frozenset(),
+    bom: bool = False,
+    crlf: bool = False,
+) -> Path:
+    """dry-run の states.json から、許可待ちの state のハッシュを許可ファイルに書く。
+
+    ``skip`` の指摘を含む state は書かない。
+    """
+    lines = ["# 許可した state"]
+    for record in _records(dry_out):
+        if record.awaiting_approval and not skip & set(record.finding_ids):
+            lines.append(f"{record.content_sha256}  # {', '.join(record.finding_ids)}")
+    newline = "\r\n" if crlf else "\n"
+    text = ("﻿" if bom else "") + newline.join(lines) + newline
+    path = ws.tmp / name
+    path.write_bytes(text.encode("utf-8"))
+    return path
+
+
+def _snapshot(*roots: Path) -> dict[str, tuple[int, int, str]]:
+    """ディレクトリ配下の全エントリの (サイズ, mtime_ns, 内容の SHA-256)。"""
+    state: dict[str, tuple[int, int, str]] = {}
+    for root in roots:
+        for path in sorted(root.rglob("*")):
+            info = path.lstat()
+            regular = path.is_file() and not path.is_symlink()
+            digest = hashlib.sha256(path.read_bytes()).hexdigest() if regular else ""
+            state[os.fspath(path)] = (info.st_size, info.st_mtime_ns, digest)
+    return state
+
+
+def _record_subprocess(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """``subprocess.run`` の呼び出しの argv を記録する（実行はそのまま行う）。"""
+    calls: list[list[str]] = []
+    real_run = subprocess.run
+
+    def recording(
+        args: list[str], *, stdin: int, capture_output: bool, env: dict[str, str], timeout: float, check: bool
+    ) -> subprocess.CompletedProcess[bytes]:
+        calls.append(list(args))
+        return real_run(args, stdin=stdin, capture_output=capture_output, env=env, timeout=timeout, check=check)
+
+    monkeypatch.setattr(subprocess, "run", recording)
+    return calls
 
 
 # --- GitSource ---------------------------------------------------------------
@@ -321,3 +465,300 @@ def test_candidate_pairs_skip_the_same_file_and_missing_anchors(ws: Workspace) -
     )
     same = [LocationRef("src/a.js", 10, 10)]
     assert candidate_pairs([m1, l1, gamma], {m1.finding_id: same, l1.finding_id: same}) == ()
+
+
+# --- main: 引数と入力の検証 --------------------------------------------------------
+
+_BASE = ["--review-dir", "r", "--repository", "usaturn/maatlog-poc", "--reviewed-head", "abcdef1", "--output-dir", "o"]
+
+
+def test_help_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--help"]) == EXIT_OK
+    assert "--allow-file" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        [],
+        _BASE[:-2],
+        [*_BASE, "--live", "--response-file", "x.json", "--allow-file", "a.txt"],
+        [*_BASE, "--live"],
+        [*_BASE, "--response-file", "x.json"],
+        _replace(_BASE, "--repository", "other/repo"),
+        [*_BASE, "--max-calls", "0"],
+        [*_BASE, "--max-calls", "many"],
+    ],
+)
+def test_argument_errors_exit_2(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(argv) == EXIT_USAGE
+    assert "usage:" in capsys.readouterr().err
+
+
+def _write_input(ws: Workspace, name: str, data: bytes) -> str:
+    path = ws.tmp / name
+    path.write_bytes(data)
+    return os.fspath(path)
+
+
+def _case_head_format(ws: Workspace) -> list[str]:
+    return _replace(_args(ws, "out"), "--reviewed-head", "XYZ")
+
+
+def _case_head_unknown(ws: Workspace) -> list[str]:
+    return _replace(_args(ws, "out"), "--reviewed-head", "0123456789abcdef")
+
+
+def _case_diff_base_unknown(ws: Workspace) -> list[str]:
+    return _args(ws, "out", "--diff-base", "0123456")
+
+
+def _case_source_not_git(ws: Workspace) -> list[str]:
+    (ws.tmp / "plain").mkdir()
+    return _replace(_args(ws, "out"), "--source-repo", os.fspath(ws.tmp / "plain"))
+
+
+def _case_output_exists(ws: Workspace) -> list[str]:
+    (ws.tmp / "out").mkdir()
+    return _args(ws, "out")
+
+
+def _case_output_parent_missing(ws: Workspace) -> list[str]:
+    return _args(ws, "missing/out")
+
+
+def _case_output_inside_review_dir(ws: Workspace) -> list[str]:
+    return _replace(_args(ws, "out"), "--output-dir", os.fspath(ws.reviews / "out"))
+
+
+def _case_review_dir_missing(ws: Workspace) -> list[str]:
+    return _replace(_args(ws, "out"), "--review-dir", os.fspath(ws.tmp / "nope"))
+
+
+def _case_allow_line(ws: Workspace) -> list[str]:
+    return _args(ws, "out", "--allow-file", _write_input(ws, "allow.txt", b"not-a-hash\n"))
+
+
+def _case_allow_missing(ws: Workspace) -> list[str]:
+    return _args(ws, "out", "--allow-file", os.fspath(ws.tmp / "absent.txt"))
+
+
+def _case_allow_not_utf8(ws: Workspace) -> list[str]:
+    return _args(ws, "out", "--allow-file", _write_input(ws, "allow.txt", b"\xff\n"))
+
+
+def _case_response_json(ws: Workspace) -> list[str]:
+    allow = _write_input(ws, "allow.txt", b"")
+    return _args(ws, "out", "--response-file", _write_input(ws, "r.json", b"{"), "--allow-file", allow)
+
+
+def _case_response_schema(ws: Workspace) -> list[str]:
+    allow = _write_input(ws, "allow.txt", b"")
+    return _args(ws, "out", "--response-file", _write_input(ws, "r.json", b'[{"ok": true}]'), "--allow-file", allow)
+
+
+def _case_thresholds(ws: Workspace) -> list[str]:
+    data = json.dumps({"model_id": "jev-latest", "noul_no_max": 0.99}).encode()
+    return _args(ws, "out", "--thresholds", _write_input(ws, "t.json", data))
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        (_case_head_format, "--reviewed-head must be 7 to 40 lowercase hex characters"),
+        (_case_head_unknown, "--reviewed-head 0123456789abcdef is not a commit in "),
+        (_case_diff_base_unknown, "--diff-base 0123456 is not a commit in "),
+        (_case_source_not_git, "--source-repo is not a readable git work tree: "),
+        (_case_output_exists, "--output-dir already exists: "),
+        (_case_output_parent_missing, "the parent of --output-dir does not exist: "),
+        (_case_output_inside_review_dir, "--output-dir must not be inside --review-dir: "),
+        (_case_review_dir_missing, "review_dir must be an existing directory and not a symlink"),
+        (_case_allow_line, "--allow-file line 1 is not a sha256 value"),
+        (_case_allow_missing, "--allow-file cannot be read: "),
+        (_case_allow_not_utf8, "--allow-file is not valid UTF-8"),
+        (_case_response_json, "--response-file is not a JSON list of ClientOutcome records"),
+        (_case_response_schema, "--response-file is not a JSON list of ClientOutcome records"),
+        (_case_thresholds, "--thresholds is not a valid Thresholds JSON object"),
+    ],
+)
+def test_input_errors_exit_2_without_output(
+    ws: Workspace, case: Callable[[Workspace], list[str]], message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = case(ws)
+    out = Path(argv[argv.index("--output-dir") + 1])
+    existed = out.exists()
+    assert _run(argv) == EXIT_USAGE
+    err = capsys.readouterr().err
+    assert f"review_triage: error: {message}" in err
+    assert (out.exists() and not any(out.iterdir())) if existed else not out.exists()
+
+
+# --- main: dry-run ------------------------------------------------------------
+
+
+def test_dry_run_writes_outputs_without_network(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(API_KEY_ENV, KEY)
+    assert _run(_args(ws, "out"), environ={API_KEY_ENV: KEY}, transport=RefusingTransport()) == EXIT_OK
+    out = ws.tmp / "out"
+    assert sorted(path.name for path in out.iterdir()) == [
+        "report.json",
+        "report.md",
+        "run.json",
+        "states.json",
+        "states.md",
+    ]
+    report = _report(out)
+    assert report.status is ReportStatus.FALLBACK
+    assert report.reason == "fallback: no outcomes for 8 active finding(s)"
+    assert report.review_dir == REVIEW_DIR_NAME
+    assert report.reviewed_head == ws.head
+    assert report.generated_at == "2026-09-29T00:00:00Z"
+    assert tuple(decision.finding_id for decision in report.decisions) == FINDING_IDS
+    assert all(decision.proposal is Proposal.HUMAN_REVIEW for decision in report.decisions)
+    assert (out / "report.md").read_text(encoding="utf-8") == render_report(report)
+    run = _run_record(out)
+    assert (run.mode, run.reviewed_head, run.generated_at) == ("dry-run", ws.head, "2026-09-29T00:00:00Z")
+    assert (run.counts.requests, run.counts.calls_made, run.counts.outcomes) == (0, 0, 0)
+    err = capsys.readouterr().err.splitlines()
+    assert err[:4] == [
+        "review_triage: mode=dry-run findings=9 active=8 unparsed=0 anomalies=0",
+        "review_triage: states=9 (finding 8, pair 1) sendable=0 awaiting_approval=6 blocked=3 withheld=1",
+        "review_triage: dry-run: no request was sent",
+        "review_triage: report status=fallback: fallback: no outcomes for 8 active finding(s)",
+    ]
+    assert err[4] == (f"review_triage: wrote {out}: report.md report.json states.md states.json run.json")
+    assert any(line.startswith(f"review_triage: to send: check {out / 'states.md'}, ") for line in err)
+    assert err[-1] == (
+        "review_triage: 9 of 9 finding(s) need human review: "
+        f"continue with the existing review-fix-planning procedure for {ws.reviews}"
+    )
+
+
+def test_dry_run_states_list_every_candidate(ws: Workspace) -> None:
+    assert _run(_args(ws, "out")) == EXIT_OK
+    out = ws.tmp / "out"
+    records = _records(out)
+    assert [record.index for record in records] == list(range(1, 10))
+    assert [record.finding_ids for record in records[:8]] == [(finding_id,) for finding_id in ACTIVE_IDS]
+    pair = records[8]
+    assert pair.purpose == "pair"
+    assert set(pair.finding_ids) == {"alpha-model/active/M-1", "beta-model/active/M-1"}
+    assert pair.awaiting_approval and pair.sections is not None
+    by_id = {record.finding_ids[0]: record for record in records[:8]}
+    assert {finding_id for finding_id, record in by_id.items() if record.awaiting_approval} == AWAITING_FINDINGS
+    assert by_id["alpha-model/active/I-1"].blocked_reasons == ("missing_evidence", "not_approved")
+    assert by_id["gamma-model/active/L-2"].blocked_reasons == ("missing_evidence", "not_approved")
+    assert by_id["beta-model/active/I-1"].blocked_reasons == ("secret_suspected:finding:private_key", "not_approved")
+    finding = _batch(ws).finding("alpha-model/active/L-1")
+    assert by_id["alpha-model/active/L-1"].sections == {
+        "finding": finding.body,
+        "evidence": "--- blob:src/calc.js#L1-L10\n" + _numbered(ws.repo / "src" / "calc.js", 1, 10),
+    }
+    notes = {note.finding_id: note for note in _run_record(out).evidence}
+    assert notes["gamma-model/active/L-2"] == EvidenceNote(
+        finding_id="gamma-model/active/L-2", unresolved=("src/missing.js:3-3: not found at reviewed head",)
+    )
+    markdown = (out / "states.md").read_text(encoding="utf-8")
+    assert "## 1. finding: `alpha-model/active/M-1`" in markdown
+    assert f"- content_sha256: `{records[0].content_sha256}`" in markdown
+    assert "- 状態: 許可待ち" in markdown
+
+
+def test_secret_state_body_is_never_written(ws: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run(_args(ws, "out")) == EXIT_OK
+    out = ws.tmp / "out"
+    record = next(record for record in _records(out) if record.finding_ids == ("beta-model/active/I-1",))
+    assert record.withheld and record.sections is None
+    for path in out.iterdir():
+        assert SECRET_LINE not in path.read_text(encoding="utf-8"), path.name
+    assert SECRET_LINE not in capsys.readouterr().err
+    assert "秘密の疑いがあるため本文を表示しない。" in (out / "states.md").read_text(encoding="utf-8")
+
+
+def test_dry_run_with_allow_file_marks_states_but_sends_nothing(ws: Workspace) -> None:
+    assert _run(_args(ws, "first")) == EXIT_OK
+    allow = _allow_file(ws, ws.tmp / "first")
+    assert _run(_args(ws, "second", "--allow-file", os.fspath(allow)), transport=RefusingTransport()) == EXIT_OK
+    out = ws.tmp / "second"
+    assert sum(record.allowed for record in _records(out)) == 6
+    run = _run_record(out)
+    assert (run.counts.requests, run.counts.calls_made, run.counts.allowed_hashes_unused) == (6, 0, 0)
+    assert run.allow_file_sha256 == hashlib.sha256(allow.read_bytes()).hexdigest()
+    assert not (out / "outcomes.json").exists()
+
+
+def test_allow_file_accepts_bom_and_crlf(ws: Workspace) -> None:
+    assert _run(_args(ws, "first")) == EXIT_OK
+    allow = _allow_file(ws, ws.tmp / "first", bom=True, crlf=True)
+    assert _run(_args(ws, "second", "--allow-file", os.fspath(allow))) == EXIT_OK
+    assert sum(record.allowed for record in _records(ws.tmp / "second")) == 6
+
+
+def test_directory_without_reviews_still_writes_a_report(ws: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+    empty = ws.tmp / "reviews" / "empty"
+    empty.mkdir()
+    (empty / "notes.txt").write_text("メモ\n", encoding="utf-8")
+    assert _run(_replace(_args(ws, "out"), "--review-dir", os.fspath(empty))) == EXIT_OK
+    out = ws.tmp / "out"
+    assert _report(out).decisions == ()
+    assert _run_record(out).anomalies == ("notes.txt: ignored non-markdown entry", "no review files")
+    assert "送信候補の state はない。" in (out / "states.md").read_text(encoding="utf-8")
+    assert "anomalies=2" in capsys.readouterr().err
+
+
+def test_unparsed_blocks_point_back_to_review_fix_planning(ws: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+    odd = ws.tmp / "reviews" / "odd"
+    odd.mkdir()
+    header = f"- 対象: PR #9001 / head `{ws.head[:12]}` / 2026-09-28\n"
+    text = header + "\n## Low\n\n見出しの無い散文が指摘の節にある。\n"
+    (odd / "delta-model.md").write_text(text, encoding="utf-8")
+    assert _run(_replace(_args(ws, "out"), "--review-dir", os.fspath(odd))) == EXIT_OK
+    out = ws.tmp / "out"
+    assert _report(out).unparsed_count == 1
+    assert "解釈できなかったブロックが 1 件ある" in (out / "report.md").read_text(encoding="utf-8")
+    err = capsys.readouterr().err
+    assert f"review_triage: 1 unparsed block(s) were not triaged: check {odd} with the existing" in err
+
+
+def test_summary_escapes_control_characters(ws: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+    target = _render_reviews(ws.tmp, ws.head, name="pr-\x1b[31m-escape")
+    assert _run(_replace(_args(ws, "out"), "--review-dir", os.fspath(target))) == EXIT_OK
+    err = capsys.readouterr().err
+    assert "\x1b" not in err
+    assert "pr-\\x1b[31m-escape" in err
+    assert "\x1b" not in (ws.tmp / "out" / "states.md").read_text(encoding="utf-8")
+
+
+def test_thresholds_file_is_used_and_recorded(ws: Workspace) -> None:
+    path = ws.tmp / "thresholds.json"
+    path.write_text(json.dumps({"model_id": "jev-latest", "choice_min_confidence": 0.8}), encoding="utf-8")
+    assert _run(_args(ws, "out", "--thresholds", os.fspath(path))) == EXIT_OK
+    assert _report(ws.tmp / "out").thresholds.choice_min_confidence == 0.8
+    assert _run_record(ws.tmp / "out").thresholds_file_sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_run_writes_only_the_output_directory(ws: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    before = _snapshot(ws.reviews, ws.repo)
+    calls = _record_subprocess(monkeypatch)
+    assert _run(_args(ws, "out", "--diff-base", ws.head[:7])) == EXIT_OK
+    assert _snapshot(ws.reviews, ws.repo) == before
+    assert calls
+    for argv in calls:
+        assert Path(argv[0]).name == "git" and argv[1] == "-C", argv
+        assert argv[3] in {"rev-parse", "ls-tree", "cat-file", "diff"}, argv
+
+
+def test_module_entry_point_prints_help() -> None:
+    root = Path(__file__).resolve().parents[3]
+    completed = subprocess.run(
+        [sys.executable, "-m", "tools.review_triage", "--help"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "--review-dir" in completed.stdout
