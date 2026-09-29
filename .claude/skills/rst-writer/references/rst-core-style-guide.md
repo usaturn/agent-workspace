@@ -51,6 +51,7 @@
 
 - インラインリテラル、role、名前付き参照、内部ターゲットの外側に境界スペースを置く。
   行頭・行末では余分なスペースは不要。日本語の句読点や括弧が隣接する場合も半角スペースを入れる。
+  主言語が日本語以外のページでは、外側が文字・数字に接する場合に空白を置き、句読点・括弧・引用符に接する場合は空白を入れない（英文の ``:ref:`x`.``、``(:ref:`x`)`` など）。
 - `**強調**` の前後にも半角スペースを入れる。強調は必要な箇所に絞る。
 - literal block は導入文のあとに半角スペースと `::` を置き、空行を挟む。中身はその文脈から4スペース字下げする。
 - directive は options と本文の間に空行を置き、本文の字下げを統一する。コード言語に応じた directive の選択は profile に従う。
@@ -116,10 +117,17 @@ uv run --project "$LINT_PROJECT" wabun-rst-ulint heading-width --fix --backup-su
 
 確定した `language` の主言語が日本語（`ja`、`ja_JP` など）のページでは、上の4段階をすべて実行する。
 それ以外のページでは `inline-spacing` を実行せず、残りの3段階を上の順序・フラグのまま実行する。
-`inline-spacing` は和文向けの境界スペース規則で、role・参照の直後の句読点の前にも空白を入れるため、英文では ``:ref:`x` .`` のような表記になる（https://github.com/usaturn/wabun-rst-ulint/issues/1）。
-日本語以外のページのインライン記法の境界の誤りのうち、role・参照の終了直後に空白がない ``:ref:`x`word`` などは、profile が定める strict build の警告で検出する。
-開始前に空白がない `` the:ref:`x` `` では `:ref:` が role として解釈されず、`` `x` `` だけが `default_role`（未設定なら docutils 既定の title-reference）の interpreted text になる。
-警告になるかは `default_role` の設定と参照先の解決結果で変わり、未設定なら参照先が未定義でも警告にならないため、strict build では確実には検出できない。
+`inline-spacing` は和文向けの境界スペース規則で、role・参照に接する句読点・括弧の側にも空白を入れるため、英文では ``:ref:`x` .`` や ``( :ref:`x` )`` のような表記になる（https://github.com/usaturn/wabun-rst-ulint/issues/1、https://github.com/usaturn/wabun-rst-ulint/issues/2）。
+
+日本語以外のページでは、インライン記法の境界の空白欠落を lint で検出しない。
+wabun-rst-ulint に和文以外の文書向けの検査が入るまでの扱いであり（https://github.com/usaturn/wabun-rst-ulint/issues/2）、欠落の位置によって build で検出できるかが変わる。
+
+- 終了直後の欠落（``:ref:`x`word``、``` ``x``word ``` など）では、docutils が記法の終わりを認識できずに警告を出す。profile が定める strict build を実行する場合は、その警告で検出する。
+- 開始前の欠落（`` the:ref:`x` ``、``` the``x`` ``` など）では、記法そのものが認識されない。
+  インラインリテラル・参照・内部ターゲットは記号を含めて本文の文字として残り、警告は出ない。
+  role は `:ref:` の部分が本文の文字として残り、`` `x` `` だけが `default_role`（未設定なら docutils 既定の title-reference）の interpreted text になる。
+  警告になるかは `default_role` の設定と参照先の解決結果で変わり、未設定なら参照先が未定義でも警告にならない。
+  したがって strict build では確実には検出できない。
 
 | 順序 | 検査 | 対象 |
 |---|---|---|
@@ -135,5 +143,8 @@ uv run --project "$LINT_PROJECT" wabun-rst-ulint heading-width --fix --backup-su
 
 実行コマンド、cwd、uv project、終了値、最終差分を確認し、失敗した検査や未実行の検査を成功として報告しない。
 `language` によって実行しなかった `inline-spacing` は `対象外（language=<値>）` と報告し、合格・未検証と区別する。
+日本語以外のページでは、これとは別の項目として、検出手段のない境界を `インライン記法の境界の空白: 未検証（<範囲>）` と報告する。
+範囲は、strict build を実行して警告を確認できた場合は `開始前`、build を実行しない場合や、build が完了せず警告を確認できない場合は `開始前・終了直後` とする。
+未検証の境界を lint や build の合格に含めない。
 検査には `wabun-rst-ulint` を使い、旧 `scripts/check_rst_*.py` 等へ代替しない。
 build の要否は profile の規則で判断する。

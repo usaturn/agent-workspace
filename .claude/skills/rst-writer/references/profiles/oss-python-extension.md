@@ -68,7 +68,7 @@ role・directive の選択条件と fallback は [Sphinx semantic markup](../sph
 
 ## 検査手順
 
-1. 変更した RST の絶対パスを `TARGET` として、共通 guide が `language` に応じて定める段階の lint を `uv run --project "$LINT_PROJECT"` で指定順・指定フラグのまま実行する。OSS では `language` が明示値で、日本語以外（`en` 等）なら `inline-spacing` を実行しない。`LINT_PROJECT` が得られない場合は lint 未検証として進め、報告で明示する。
+1. 変更した RST の絶対パスを `TARGET` として、共通 guide が `language` に応じて定める段階の lint を `uv run --project "$LINT_PROJECT"` で指定順・指定フラグのまま実行する。OSS では `language` が明示値で、日本語以外（`en` 等）なら `inline-spacing` を実行しない。日本語以外のページで strict build が検出しない境界の空白（開始前の境界の空白と、build で警告を確認できなかった場合の終了直後）は、共通 guide に従い未検証と報告する。`LINT_PROJECT` が得られない場合は lint 未検証として進め、報告で明示する。
 2. 対象 project の既存 docs build を優先して実行する。wrapper が用意する生成処理・import path・環境を維持し、wrapper 流の option 渡し方（`SPHINXOPTS` 等）を読んで、warning を失敗として扱う診断有りの検査にする。既存の警告抑制設定を把握し、新しい警告の抑制で成功にしない。
 3. 既存 build がない場合だけ、確認済みの Sphinx 環境で `sphinx-build -n -W --keep-going -b html SOURCE BUILD` を候補にする。uv project のない対象に `uv run --project` を決め打ちしない。
 4. 拡張を import できない、ネットワーク・既存警告・環境差異に起因する問題は、対象とコマンド・終了値を保存して blocker として報告する。`conf.py` や依存を直して回復しない（指定外の変更）。
