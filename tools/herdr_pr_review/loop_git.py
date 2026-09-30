@@ -417,7 +417,17 @@ class GitPrAdapter:
         if actual_head != base_sha:
             raise GitAdapterError("worktree HEAD changed before commit")
         self._assert_initialized_gitlinks_pinned(worktree, base_sha)
-        tracked = self._git("-C", str(worktree), "diff", "--name-only", "--no-renames", "-z", base_sha, "--").stdout
+        tracked = self._git(
+            "-C",
+            str(worktree),
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "-z",
+            base_sha,
+            "--",
+        ).stdout
         untracked = self._git("-C", str(worktree), "ls-files", "--others", "--exclude-standard", "-z").stdout
         paths = tuple(sorted(set(path for path in (*tracked.split("\0"), *untracked.split("\0")) if path)))
         self._validate_scope(snapshot, paths)
@@ -456,16 +466,21 @@ class GitPrAdapter:
                 cursor = cursor / part
                 if cursor.is_symlink():
                     raise GitAdapterError("initialized gitlink path is a symlink")
-            if not module_path.is_dir() or not (module_path / ".git").is_file():
+            if not module_path.is_dir():
                 continue
+            git_marker = module_path / ".git"
+            if not git_marker.exists() and not git_marker.is_symlink():
+                continue
+            if git_marker.is_symlink():
+                raise GitAdapterError(f"initialized gitlink metadata is unsafe: {relative}")
             top = self._git("-C", str(module_path), "rev-parse", "--show-toplevel", check=False)
             gitdir = self._git("-C", str(module_path), "rev-parse", "--path-format=absolute", "--git-dir", check=False)
             if top.returncode != 0 or gitdir.returncode != 0:
                 raise GitAdapterError("initialized gitlink HEAD could not be verified")
             actual_root = Path(top.stdout.strip()).resolve()
             actual_gitdir = Path(gitdir.stdout.strip()).resolve()
-            if actual_root != module_path.resolve() or not actual_gitdir.is_relative_to(modules_dir):
-                continue
+            if actual_root != module_path.resolve() or not actual_gitdir.is_relative_to(modules_dir.resolve()):
+                raise GitAdapterError(f"initialized gitlink is outside the owned worktree: {relative}")
             head = self._git("-C", str(module_path), "rev-parse", "--verify", "HEAD", check=False)
             if head.returncode != 0 or head.stdout.strip() != pinned_sha:
                 raise GitAdapterError(f"initialized gitlink HEAD differs from pinned entry: {relative}")

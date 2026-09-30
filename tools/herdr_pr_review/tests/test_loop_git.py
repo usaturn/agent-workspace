@@ -781,9 +781,9 @@ def test_source_tree_fingerprint_ignores_untracked_ignored_files(tmp_path: Path)
     assert _git(worktree, "status", "--porcelain=v1", "--untracked-files=all") == status_before
 
 
-def test_source_tree_keeps_gitlink_object_pinned_and_rejects_a_changed_gitlink(
-    tmp_path: Path,
-) -> None:
+@pytest.mark.parametrize("metadata", ["git-directory", "foreign-gitfile"])
+@pytest.mark.parametrize("ignore_all", [False, True])
+def test_unowned_initialized_gitlink_is_rejected(tmp_path: Path, metadata: str, ignore_all: bool) -> None:
     root, _head = _repo(tmp_path)
     submodule = tmp_path / "submodule"
     submodule.mkdir()
@@ -805,11 +805,18 @@ def test_source_tree_keeps_gitlink_object_pinned_and_rejects_a_changed_gitlink(
     public = worktree / "public"
     if public.exists():
         public.rmdir()
-    subprocess.run(["git", "clone", "--quiet", "--no-checkout", str(submodule), str(public)], check=True)
+    clone = ["git", "clone", "--quiet", "--no-checkout"]
+    if metadata == "foreign-gitfile":
+        clone.append(f"--separate-git-dir={tmp_path / 'foreign-submodule.git'}")
+    clone.extend([str(submodule), str(public)])
+    subprocess.run(clone, check=True)
     _git(public, "checkout", "--quiet", advanced_sha)
+    if ignore_all:
+        _git(root, "config", "submodule.public.ignore", "all")
 
-    assert len(adapter.fingerprint(worktree, base_sha=head)) == 64
-    with pytest.raises(GitAdapterError, match="public"):
+    with pytest.raises(GitAdapterError, match="gitlink"):
+        adapter.fingerprint(worktree, base_sha=head)
+    with pytest.raises(GitAdapterError, match="gitlink"):
         adapter.changed_files(worktree, base_sha=head)
 
 
@@ -861,6 +868,11 @@ def test_initialized_gitlink_head_change_is_rejected_even_when_submodule_ignore_
     assert _git(worktree / "public", "rev-parse", "HEAD") == pinned_sha
     assert adapter.fingerprint(worktree, base_sha=head)
     assert adapter.changed_files(worktree, base_sha=head) == ()
+
+    (worktree / "public" / "inside.txt").write_text("dirty but still pinned\n", encoding="utf-8")
+    with pytest.raises(GitAdapterError, match="public"):
+        adapter.changed_files(worktree, base_sha=head)
+    (worktree / "public" / "inside.txt").write_text("pinned\n", encoding="utf-8")
 
     _git(worktree / "public", "checkout", "--quiet", advanced_sha)
 
