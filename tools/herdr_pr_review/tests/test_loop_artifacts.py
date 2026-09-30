@@ -4,11 +4,13 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from tools.herdr_pr_review import loop_artifacts
 from tools.herdr_pr_review.loop_artifacts import (
     ArtifactError,
     ArtifactReference,
     build_review_manifest,
     load_result,
+    save_plan_spec,
     save_result,
     validate_manifest_inputs,
     validate_plan_artifacts,
@@ -59,6 +61,11 @@ def _manifest(root: Path, *, findings: tuple[ReviewFinding, ...] | None = None) 
     context = _context()
     receipt = ReviewReceipt(
         review_id="review-1",
+        slot_id="reviewer-1",
+        model_id="model-a",
+        status=ReviewStatus.COMPLETED,
+        saved=True,
+        cleanup_status=CleanupStatus.SUCCEEDED,
         context=context,
         path=Path("reviews/review-1.md"),
         sha256=_digest(review_path),
@@ -69,8 +76,6 @@ def _manifest(root: Path, *, findings: tuple[ReviewFinding, ...] | None = None) 
                 id="R-1",
                 content="Fix the bug",
                 source="review-1",
-                original_disposition=Disposition.FIX,
-                reason="The current code reproduces the bug",
             ),
         )
     return build_review_manifest(
@@ -82,35 +87,36 @@ def _manifest(root: Path, *, findings: tuple[ReviewFinding, ...] | None = None) 
 
 
 def _plan(root: Path, manifest: ReviewManifest, *, context: LoopContext | None = None) -> LoopPlan:
-    spec = root / "docs_draft/superpowers/plan.md"
-    spec.parent.mkdir(parents=True, exist_ok=True)
-    spec.write_text("approved plan", encoding="utf-8")
-    return LoopPlan(
+    spec_path = Path("docs_draft/superpowers/plan.md")
+    plan = LoopPlan(
         context=context or _context(LoopPhase.PLAN),
         status=PlanStatus.COMPLETED,
         manifest_sha256=manifest.manifest_sha256,
         reviewed_review_ids=tuple(review.review_id for review in manifest.reviews),
-        fixed_policy="Fix reproducible problems",
-        policy_source="the review policy",
-        spec_path=Path("docs_draft/superpowers/plan.md"),
-        spec_sha256=_digest(spec),
+        fixed_policy="skip",
+        policy_source=SettingProvenance.BUILTIN,
+        spec_path=spec_path,
+        spec_sha256="0" * 64,
         findings=tuple(
             PlanFinding(
                 id=finding.id,
                 content=finding.content,
                 source=finding.source,
-                original_disposition=finding.original_disposition,
-                reason=finding.reason,
-                final_disposition=finding.original_disposition,
-                decision_reason="Reproduceable defect confirmed",
+                original_disposition=Disposition.FIX,
+                reason="The planner triaged this as a reproducible defect",
+                final_disposition=Disposition.FIX,
+                decision_reason="The planner selected this fix",
                 fix_approach="Fix the reported bug",
                 change_targets=("src/module.py",),
                 verification="Run focused tests",
+                verification_argv=(("uv", "run", "pytest", "tests/test_module.py"),),
             )
             for finding in manifest.findings
         ),
         cleanup_status=CleanupStatus.SUCCEEDED,
     )
+    reference = save_plan_spec(plan, spec_path, root=root)
+    return plan.model_copy(update={"spec_sha256": reference.sha256})
 
 
 def test_result_round_trip_binds_path_and_content_hash(tmp_path: Path) -> None:
@@ -167,10 +173,13 @@ def test_result_rejects_symlinked_paths_and_path_escape(tmp_path: Path) -> None:
 
 
 def test_result_loader_rejects_a_previous_run_or_different_head(tmp_path: Path) -> None:
+    implementation_context = _context(LoopPhase.IMPLEMENT, run_id="old-run")
     result = ImplementationResult(
-        context=_context(LoopPhase.IMPLEMENT, run_id="old-run"),
+        context=implementation_context,
+        start_context=implementation_context,
         status=ExecutionStatus.COMPLETED,
         worktree=Path("/tmp/worktree"),
+        adopted_finding_ids=("R-1",),
         commit_sha=HEAD,
         changed_files=("src/module.py",),
         detail="implemented",
@@ -232,20 +241,20 @@ def test_manifest_input_validation_rejects_symlinked_review(tmp_path: Path) -> N
 
 
 def test_spec_validation_detects_tampering_and_symlink_escape(tmp_path: Path) -> None:
-    spec = tmp_path / "docs_draft/superpowers/plan.md"
-    spec.parent.mkdir(parents=True)
-    spec.write_text("approved plan", encoding="utf-8")
-    expected = _digest(spec)
-    assert validate_spec(Path("docs_draft/superpowers/plan.md"), expected, root=tmp_path).sha256 == expected
+    manifest = _manifest(tmp_path)
+    plan = _plan(tmp_path, manifest)
+    spec = tmp_path / plan.spec_path
+    expected = plan.spec_sha256
+    assert validate_spec(plan.spec_path, expected, plan=plan, root=tmp_path).sha256 == expected
     spec.write_text("modified plan", encoding="utf-8")
     with pytest.raises(ArtifactError, match="hash"):
-        validate_spec(Path("docs_draft/superpowers/plan.md"), expected, root=tmp_path)
+        validate_spec(plan.spec_path, expected, plan=plan, root=tmp_path)
     spec.unlink()
     outside = tmp_path / "outside.md"
     outside.write_text("approved plan", encoding="utf-8")
     spec.symlink_to(outside)
     with pytest.raises(ArtifactError, match="symlink"):
-        validate_spec(Path("docs_draft/superpowers/plan.md"), expected, root=tmp_path)
+        validate_spec(plan.spec_path, expected, plan=plan, root=tmp_path)
 
 
 def test_plan_artifact_validation_binds_manifest_inputs_and_spec(
@@ -289,3 +298,41 @@ def test_manifest_may_explicitly_contain_no_findings(tmp_path: Path) -> None:
 def test_artifact_reference_rejects_invalid_sha256() -> None:
     with pytest.raises(ValidationError):
         ArtifactReference(path=Path("result.json"), sha256="not-a-hash")
+
+
+def test_plan_spec_is_canonical_and_limited_to_superpowers_directory(tmp_path: Path) -> None:
+    manifest = _manifest(tmp_path)
+    plan = _plan(tmp_path, manifest)
+    assert hasattr(loop_artifacts, "render_plan_spec")
+    assert hasattr(loop_artifacts, "save_plan_spec")
+    assert hasattr(loop_artifacts, "validate_plan_spec")
+    reference = loop_artifacts.save_plan_spec(plan, Path("docs_draft/superpowers/plan.md"), root=tmp_path)
+    assert loop_artifacts.validate_plan_spec(reference.path, reference.sha256, plan=plan, root=tmp_path) == reference
+    assert '"verification_argv"' in (tmp_path / reference.path).read_text(encoding="utf-8")
+
+    altered = tmp_path / reference.path
+    altered.write_text("different content", encoding="utf-8")
+    altered_reference = ArtifactReference(path=reference.path, sha256=_digest(altered))
+    with pytest.raises(ArtifactError, match="plan|canonical"):
+        loop_artifacts.validate_plan_spec(altered_reference.path, altered_reference.sha256, plan=plan, root=tmp_path)
+
+    with pytest.raises(ArtifactError, match="superpowers"):
+        loop_artifacts.save_plan_spec(plan, Path("docs_draft/elsewhere/plan.md"), root=tmp_path)
+    with pytest.raises(ArtifactError, match="superpowers"):
+        loop_artifacts.validate_plan_spec(Path("outside/plan.md"), "a" * 64, plan=plan, root=tmp_path)
+
+
+def test_completed_implementation_result_is_precommit_and_binds_adopted_ids_and_start_context() -> None:
+    start_context = _context(LoopPhase.IMPLEMENT)
+    result = ImplementationResult(
+        schema_version=1,
+        context=start_context,
+        start_context=start_context,
+        status=ExecutionStatus.COMPLETED,
+        worktree=Path("/tmp/maatlog-worktree"),
+        adopted_finding_ids=("R-1",),
+        changed_files=("src/module.py",),
+    )
+    assert result.commit_sha is None
+    assert result.adopted_finding_ids == ("R-1",)
+    assert result.start_context == start_context

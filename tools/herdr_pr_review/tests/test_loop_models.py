@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 import pytest
 from pydantic import ValidationError
@@ -42,17 +42,17 @@ def _context(phase: LoopPhase = LoopPhase.REVIEW, *, run_id: str = "run-1", head
 
 def _review_finding(
     finding_id: str,
-    disposition: Disposition,
+    disposition: Disposition | None = None,
     *,
     reason: str | None = None,
     text: str | None = None,
 ) -> ReviewFinding:
+    """Create raw advice; disposition and reason are assigned later by the planner."""
+    del disposition, reason
     return ReviewFinding(
         id=finding_id,
         content=text or f"Finding {finding_id}",
         source="review-1",
-        original_disposition=disposition,
-        reason=reason or f"Original rationale {finding_id}",
     )
 
 
@@ -61,6 +61,11 @@ def _manifest(findings: tuple[ReviewFinding, ...] | None = None) -> ReviewManife
     receipts = (
         ReviewReceipt(
             review_id="review-1",
+            slot_id="reviewer-1",
+            model_id="model-a",
+            status=ReviewStatus.COMPLETED,
+            saved=True,
+            cleanup_status=CleanupStatus.SUCCEEDED,
             context=context,
             path=Path("reviews/review-1.md"),
             sha256=REVIEW_SHA,
@@ -70,16 +75,7 @@ def _manifest(findings: tuple[ReviewFinding, ...] | None = None) -> ReviewManife
         context=context,
         status=ReviewStatus.COMPLETED,
         reviews=receipts,
-        findings=(
-            findings
-            if findings is not None
-            else (
-                _review_finding("R-1", Disposition.FIX),
-                _review_finding("R-2", Disposition.HOLD),
-                _review_finding("R-3", Disposition.SKIP),
-                _review_finding("R-4", Disposition.RESOLVED),
-            )
-        ),
+        findings=(findings if findings is not None else tuple(_review_finding(f"R-{index}") for index in range(1, 5))),
     )
 
 
@@ -88,32 +84,63 @@ def _plan(
     *,
     findings: tuple[PlanFinding, ...] | None = None,
     context: LoopContext | None = None,
+    policy: Literal["skip", "fix"] = "skip",
+    provenance: SettingProvenance = SettingProvenance.BUILTIN,
 ) -> LoopPlan:
     if findings is None:
+        dispositions = (Disposition.FIX, Disposition.HOLD, Disposition.SKIP, Disposition.RESOLVED)
         findings = tuple(
             PlanFinding(
                 id=finding.id,
                 content=finding.content,
                 source=finding.source,
-                original_disposition=finding.original_disposition,
-                reason=finding.reason,
-                final_disposition=Disposition(apply_hold_action(finding.original_disposition.value, "skip")),
+                original_disposition=dispositions[index] if index < len(dispositions) else Disposition.SKIP,
+                reason=f"Planner triage rationale {finding.id}",
+                final_disposition=Disposition(
+                    apply_hold_action(
+                        (dispositions[index] if index < len(dispositions) else Disposition.SKIP).value,
+                        policy,
+                    )
+                ),
                 decision_reason=f"Decision for {finding.id}",
                 fix_approach="Correct the reported behavior"
-                if finding.original_disposition is Disposition.FIX
+                if apply_hold_action(
+                    (dispositions[index] if index < len(dispositions) else Disposition.SKIP).value,
+                    policy,
+                )
+                == "fix"
                 else None,
-                change_targets=("src/module.py",) if finding.original_disposition is Disposition.FIX else (),
-                verification="Run the focused tests" if finding.original_disposition is Disposition.FIX else None,
+                change_targets=("src/module.py",)
+                if apply_hold_action(
+                    (dispositions[index] if index < len(dispositions) else Disposition.SKIP).value,
+                    policy,
+                )
+                == "fix"
+                else (),
+                verification="Run the focused tests"
+                if apply_hold_action(
+                    (dispositions[index] if index < len(dispositions) else Disposition.SKIP).value,
+                    policy,
+                )
+                == "fix"
+                else None,
+                verification_argv=(("uv", "run", "pytest", "tests/test_module.py"),)
+                if apply_hold_action(
+                    (dispositions[index] if index < len(dispositions) else Disposition.SKIP).value,
+                    policy,
+                )
+                == "fix"
+                else (),
             )
-            for finding in manifest.findings
+            for index, finding in enumerate(manifest.findings)
         )
     return LoopPlan(
         context=context or _context(LoopPhase.PLAN),
         status=PlanStatus.COMPLETED,
         manifest_sha256=manifest.manifest_sha256,
         reviewed_review_ids=tuple(review.review_id for review in manifest.reviews),
-        fixed_policy="Only reproduceable defects are fixed",
-        policy_source="review-fix-planning policy",
+        fixed_policy=policy,
+        policy_source=provenance,
         spec_path=Path("docs_draft/superpowers/plan.md"),
         spec_sha256=SPEC_SHA,
         findings=findings,
@@ -232,7 +259,7 @@ def test_hold_action_rejects_unknown_classifications(original: str, action: str)
         apply_hold_action(original, action)
 
 
-def test_plan_requires_exact_manifest_findings_and_hold_policy() -> None:
+def test_plan_requires_exact_raw_manifest_findings_and_preserves_planner_triage() -> None:
     manifest = _manifest()
     settings = resolve_loop_settings(ReviewConfig.model_validate({"reviewers": ["a"], "planner": "a"}).loop)
     valid = _plan(manifest)
@@ -245,21 +272,8 @@ def test_plan_requires_exact_manifest_findings_and_hold_policy() -> None:
         )
         == valid
     )
-    changed_reason = valid.model_copy(
-        update={
-            "findings": (
-                valid.findings[0].model_copy(update={"reason": "rewritten"}),
-                *valid.findings[1:],
-            )
-        }
-    )
-    with pytest.raises(ValueError, match="original"):
-        validate_plan(
-            changed_reason,
-            context=_context(LoopPhase.PLAN),
-            settings=settings,
-            manifest=manifest,
-        )
+    assert valid.findings[0].original_disposition is Disposition.FIX
+    assert valid.findings[0].reason == "Planner triage rationale R-1"
     changed_hold = valid.model_copy(
         update={
             "findings": (
@@ -324,6 +338,19 @@ def test_plan_rejects_different_run_or_head(context: LoopContext) -> None:
 def test_plan_rejects_incomplete_fix_and_failed_status() -> None:
     manifest = _manifest((_review_finding("R-1", Disposition.FIX),))
     settings = resolve_loop_settings(ReviewConfig.model_validate({"reviewers": ["a"], "planner": "a"}).loop)
+    with pytest.raises(ValidationError, match="verification argv"):
+        PlanFinding(
+            id="R-1",
+            content="Finding R-1",
+            source="review-1",
+            original_disposition=Disposition.FIX,
+            reason="Planner triage rationale",
+            final_disposition=Disposition.FIX,
+            decision_reason="Fix it",
+            fix_approach="Correct it",
+            change_targets=("src/module.py",),
+            verification="Run pytest",
+        )
     with pytest.raises(ValidationError, match="fix"):
         PlanFinding(
             id="R-1",
@@ -351,15 +378,16 @@ def test_validate_plan_converts_hold_to_fix_when_selected() -> None:
         id=original.id,
         content=original.content,
         source=original.source,
-        original_disposition=original.original_disposition,
-        reason=original.reason,
+        original_disposition=Disposition.HOLD,
+        reason="Planner triage selected Hold",
         final_disposition=Disposition.FIX,
         decision_reason="The user selected the Hold action",
         fix_approach="Remove the latent bug",
         change_targets=("src/module.py",),
         verification="Run the focused tests",
+        verification_argv=(("pytest", "-q"),),
     )
-    plan = _plan(manifest, findings=(finding,))
+    plan = _plan(manifest, findings=(finding,), policy="fix", provenance=SettingProvenance.CONFIG)
     settings = resolve_loop_settings(
         ReviewConfig.model_validate({"reviewers": ["a"], "planner": "a", "loop": {"hold_action": "fix"}}).loop
     )
@@ -377,8 +405,28 @@ def test_plan_accepts_an_explicit_zero_finding_manifest() -> None:
 def test_manifest_rejects_duplicate_review_and_finding_ids() -> None:
     context = _context()
     duplicate_receipts = (
-        ReviewReceipt(review_id="review-1", context=context, path=Path("a.md"), sha256=REVIEW_SHA),
-        ReviewReceipt(review_id="review-1", context=context, path=Path("b.md"), sha256=REVIEW_SHA),
+        ReviewReceipt(
+            review_id="review-1",
+            slot_id="reviewer-1",
+            model_id="model-a",
+            status=ReviewStatus.COMPLETED,
+            saved=True,
+            cleanup_status=CleanupStatus.SUCCEEDED,
+            context=context,
+            path=Path("a.md"),
+            sha256=REVIEW_SHA,
+        ),
+        ReviewReceipt(
+            review_id="review-1",
+            slot_id="reviewer-2",
+            model_id="model-b",
+            status=ReviewStatus.COMPLETED,
+            saved=True,
+            cleanup_status=CleanupStatus.SUCCEEDED,
+            context=context,
+            path=Path("b.md"),
+            sha256=REVIEW_SHA,
+        ),
     )
     with pytest.raises(ValidationError, match="duplicate"):
         build_review_manifest(
@@ -398,3 +446,160 @@ def test_manifest_rejects_duplicate_review_and_finding_ids() -> None:
 def test_loop_context_requires_a_full_commit_hash() -> None:
     with pytest.raises(ValidationError):
         _context(head="deadbeef")
+
+
+def test_loop_context_starts_at_round_zero_and_rejects_unknown_schema_versions() -> None:
+    context = LoopContext(
+        schema_version=1,
+        run_id="run-1",
+        round_number=0,
+        phase=LoopPhase.REVIEW,
+        repository=Repository.PARENT,
+        pr_number=482,
+        head_sha=HEAD,
+    )
+    assert context.round_number == 0
+    assert context.schema_version == 1
+    with pytest.raises(ValidationError, match="schema_version"):
+        LoopContext.model_validate(
+            {
+                "schema_version": 99,
+                "run_id": "run-1",
+                "round_number": 0,
+                "phase": LoopPhase.REVIEW,
+                "repository": Repository.PARENT,
+                "pr_number": 482,
+                "head_sha": HEAD,
+            }
+        )
+
+
+def test_loop_plan_rejects_unknown_schema_versions() -> None:
+    manifest = _manifest(())
+    with pytest.raises(ValidationError, match="schema_version"):
+        LoopPlan.model_validate(
+            {
+                "schema_version": 2,
+                "context": _context(LoopPhase.PLAN),
+                "status": PlanStatus.COMPLETED,
+                "manifest_sha256": manifest.manifest_sha256,
+                "reviewed_review_ids": ("review-1",),
+                "fixed_policy": "skip",
+                "policy_source": SettingProvenance.BUILTIN,
+                "spec_path": Path("docs_draft/superpowers/plan.md"),
+                "spec_sha256": SPEC_SHA,
+                "findings": (),
+                "cleanup_status": CleanupStatus.SUCCEEDED,
+            }
+        )
+
+
+def test_review_receipt_records_review_slot_model_save_and_cleanup_evidence() -> None:
+    receipt = ReviewReceipt(
+        review_id="review-1",
+        slot_id="reviewer-1",
+        model_id="model-a",
+        status=ReviewStatus.COMPLETED,
+        saved=True,
+        cleanup_status=CleanupStatus.SUCCEEDED,
+        context=_context(),
+        path=Path("reviews/review-1.md"),
+        sha256=REVIEW_SHA,
+    )
+    assert receipt.model_id == "model-a"
+    with pytest.raises(ValidationError, match="cleanup"):
+        ReviewReceipt(
+            review_id="review-1",
+            slot_id="reviewer-1",
+            model_id="model-a",
+            status=ReviewStatus.COMPLETED,
+            saved=True,
+            cleanup_status=CleanupStatus.FAILED,
+            context=_context(),
+            path=Path("reviews/review-1.md"),
+            sha256=REVIEW_SHA,
+        )
+    with pytest.raises(ValidationError, match="phase"):
+        ReviewReceipt(
+            review_id="review-1",
+            slot_id="reviewer-1",
+            model_id="model-a",
+            status=ReviewStatus.COMPLETED,
+            saved=True,
+            cleanup_status=CleanupStatus.SUCCEEDED,
+            context=_context(LoopPhase.PLAN),
+            path=Path("reviews/review-1.md"),
+            sha256=REVIEW_SHA,
+        )
+
+
+def test_planner_triages_raw_review_advice_and_policy_matches_effective_settings() -> None:
+    context = _context()
+    receipt = ReviewReceipt(
+        review_id="review-1",
+        slot_id="reviewer-1",
+        model_id="model-a",
+        status=ReviewStatus.COMPLETED,
+        saved=True,
+        cleanup_status=CleanupStatus.SUCCEEDED,
+        context=context,
+        path=Path("reviews/review-1.md"),
+        sha256=REVIEW_SHA,
+    )
+    manifest = build_review_manifest(
+        context=context,
+        status=ReviewStatus.COMPLETED,
+        reviews=(receipt,),
+        findings=(ReviewFinding(id="R-1", content="Advice", source="review-1"),),
+    )
+    planned = PlanFinding(
+        id="R-1",
+        content="Advice",
+        source="review-1",
+        original_disposition=Disposition.HOLD,
+        reason="Needs more evidence",
+        final_disposition=Disposition.SKIP,
+        decision_reason="Hold policy is skip",
+    )
+    plan = LoopPlan(
+        schema_version=1,
+        context=_context(LoopPhase.PLAN),
+        status=PlanStatus.COMPLETED,
+        manifest_sha256=manifest.manifest_sha256,
+        reviewed_review_ids=("review-1",),
+        fixed_policy="skip",
+        policy_source=SettingProvenance.BUILTIN,
+        spec_path=Path("docs_draft/superpowers/plan.md"),
+        spec_sha256=SPEC_SHA,
+        findings=(planned,),
+        cleanup_status=CleanupStatus.SUCCEEDED,
+    )
+    settings = resolve_loop_settings(ReviewConfig.model_validate({"reviewers": ["a"], "planner": "a"}).loop)
+    assert (
+        validate_plan(
+            plan,
+            context=_context(LoopPhase.PLAN),
+            settings=settings,
+            manifest=manifest,
+        )
+        == plan
+    )
+
+    untraced = plan.model_copy(update={"findings": (planned.model_copy(update={"source": "old-review"}),)})
+    with pytest.raises(ValueError, match="source"):
+        validate_plan(untraced, context=_context(LoopPhase.PLAN), settings=settings, manifest=manifest)
+
+    wrong_policy = plan.model_copy(update={"fixed_policy": "fix"})
+    with pytest.raises(ValueError, match="policy"):
+        validate_plan(wrong_policy, context=_context(LoopPhase.PLAN), settings=settings, manifest=manifest)
+    wrong_source = plan.model_copy(update={"policy_source": SettingProvenance.RUNTIME})
+    with pytest.raises(ValueError, match="provenance"):
+        validate_plan(wrong_source, context=_context(LoopPhase.PLAN), settings=settings, manifest=manifest)
+
+
+def test_failed_plan_cleanup_is_rejected() -> None:
+    manifest = _manifest()
+    settings = resolve_loop_settings(ReviewConfig.model_validate({"reviewers": ["a"], "planner": "a"}).loop)
+    failed_cleanup = _plan(manifest).model_copy(update={"cleanup_status": CleanupStatus.FAILED})
+    with pytest.raises(ValueError, match="cleanup"):
+        validate_plan(failed_cleanup, context=_context(LoopPhase.PLAN), settings=settings, manifest=manifest)

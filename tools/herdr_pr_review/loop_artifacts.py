@@ -150,16 +150,93 @@ def validate_manifest_inputs(manifest: ReviewManifest, *, root: Path) -> tuple[P
     return tuple(verified)
 
 
-def validate_spec(path: Path, expected_sha256: str, *, root: Path) -> ArtifactReference:
-    """Spec が存在し、root 相対で、記録した内容 hash から変わっていないことを検証する。"""
+def _require_spec_path(path: Path) -> None:
     try:
         _require_relative_path(path)
     except ValueError as error:
         raise ArtifactError(path, str(error)) from error
-    if len(expected_sha256) != 64 or any(char not in "0123456789abcdef" for char in expected_sha256):
-        raise ArtifactError(path, "invalid Spec SHA-256")
-    _read_verified(path, root=root, expected_sha256=expected_sha256)
+    if len(path.parts) < 3 or path.parts[:2] != ("docs_draft", "superpowers"):
+        raise ArtifactError(path, "Spec path must be under docs_draft/superpowers")
+
+
+def render_plan_spec(plan: LoopPlan) -> str:
+    """計画メタデータ・分類・方針・検証を一意な Markdown/JSON として描画する。"""
+    payload = {
+        "schema_version": plan.schema_version,
+        "context": plan.context.model_dump(mode="json"),
+        "status": plan.status.value,
+        "manifest_sha256": plan.manifest_sha256,
+        "reviewed_review_ids": list(plan.reviewed_review_ids),
+        "policy": {
+            "hold_action": plan.fixed_policy,
+            "source": plan.policy_source.value,
+        },
+        "spec_path": plan.spec_path.as_posix(),
+        "cleanup": {
+            "status": plan.cleanup_status.value,
+            "detail": plan.cleanup_detail,
+        },
+        "findings": [finding.model_dump(mode="json") for finding in plan.findings],
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2)
+    return f"# PR 修正計画\n\n```json\n{encoded}\n```\n"
+
+
+def save_plan_spec(plan: LoopPlan, path: Path, *, root: Path) -> ArtifactReference:
+    """唯一の計画 renderer の出力を、指定ディレクトリ内へ安全に保存する。"""
+    _require_spec_path(path)
+    if path != plan.spec_path:
+        raise ArtifactError(path, "Spec path does not match the plan")
+    destination = _safe_path(root, path, create_parent=True)
+    contents = render_plan_spec(plan).encode("utf-8")
+    temporary: Path | None = None
+    try:
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent
+        )
+        temporary = Path(temporary_name)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(contents)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if destination.is_symlink():
+            raise ArtifactError(path, "symlink artifact path is not allowed")
+        os.replace(temporary, destination)
+        temporary = None
+        directory_fd = os.open(destination.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    except ArtifactError:
+        raise
+    except OSError as error:
+        raise ArtifactError(path, "Spec could not be saved") from error
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return ArtifactReference(path=path, sha256=hashlib.sha256(contents).hexdigest())
+
+
+def validate_plan_spec(
+    path: Path,
+    expected_sha256: str,
+    *,
+    plan: LoopPlan,
+    root: Path,
+) -> ArtifactReference:
+    """path/hash に加え、Spec 全文が canonical renderer の出力と一致することを検証する。"""
+    _require_spec_path(path)
+    if path != plan.spec_path:
+        raise ArtifactError(path, "Spec path does not match the plan")
+    contents = _read_verified(path, root=root, expected_sha256=expected_sha256)
+    if contents != render_plan_spec(plan).encode("utf-8"):
+        raise ArtifactError(path, "Spec content does not match canonical plan rendering")
     return ArtifactReference(path=path, sha256=expected_sha256)
+
+
+# Existing callers retain the general validator name; both names use the same implementation.
+validate_spec = validate_plan_spec
 
 
 def save_result(result: StrictModel, path: Path, *, root: Path) -> ArtifactReference:
@@ -229,5 +306,5 @@ def validate_plan_artifacts(
     """計画の意味を検証した後、レビュー入力と Spec の実ファイル hash を確認する。"""
     checked = validate_plan(plan, context=context, settings=settings, manifest=manifest)
     validate_manifest_inputs(manifest, root=root)
-    validate_spec(plan.spec_path, plan.spec_sha256, root=root)
+    validate_plan_spec(plan.spec_path, plan.spec_sha256, plan=plan, root=root)
     return checked

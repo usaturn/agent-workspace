@@ -5,9 +5,9 @@ import hashlib
 import json
 import re
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, StrictBool, field_validator, model_validator
 
 from tools.herdr_pr_review.models import (
     HerdrPrReviewError,
@@ -19,6 +19,7 @@ from tools.herdr_pr_review.models import (
 
 _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 _GIT_SHA_PATTERN = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+SCHEMA_VERSION = 1
 
 
 def _nonblank(value: str) -> str:
@@ -114,8 +115,9 @@ class LoopStatus(enum.StrEnum):
 class LoopContext(StrictModel):
     """ループ内の各結果を run・round・phase・対象 PR・完全な head SHA で識別する。"""
 
+    schema_version: Literal[1] = SCHEMA_VERSION
     run_id: str = Field(min_length=1)
-    round_number: int = Field(ge=1, strict=True)
+    round_number: int = Field(ge=0, strict=True)
     phase: LoopPhase
     repository: Repository
     pr_number: int = Field(ge=1, strict=True)
@@ -148,17 +150,29 @@ class LoopContext(StrictModel):
 
 
 class ReviewReceipt(StrictModel):
-    """読み込んだレビュー入力と、その内容を識別する SHA-256。"""
+    """今回起動したレビュアーと、保存・後片付け済みのレビュー入力を識別する。"""
 
     review_id: str = Field(min_length=1)
+    slot_id: str = Field(min_length=1)
+    model_id: str = Field(min_length=1)
+    status: ReviewStatus
+    saved: StrictBool
+    save_detail: str | None = None
+    cleanup_status: CleanupStatus
+    cleanup_detail: str | None = None
     context: LoopContext
     path: Path
     sha256: str
 
-    @field_validator("review_id")
+    @field_validator("review_id", "slot_id", "model_id")
     @classmethod
-    def _check_review_id(cls, value: str) -> str:
+    def _check_identifiers(cls, value: str) -> str:
         return _nonblank(value)
+
+    @field_validator("save_detail", "cleanup_detail")
+    @classmethod
+    def _check_optional_detail(cls, value: str | None) -> str | None:
+        return None if value is None else _nonblank(value)
 
     @field_validator("path")
     @classmethod
@@ -170,25 +184,35 @@ class ReviewReceipt(StrictModel):
     def _check_digest(cls, value: str) -> str:
         return _check_sha256(value)
 
+    @model_validator(mode="after")
+    def _check_review_evidence(self) -> Self:
+        if self.context.phase is not LoopPhase.REVIEW:
+            raise ValueError("review receipt context phase must be review")
+        if self.status is ReviewStatus.COMPLETED:
+            if not self.saved:
+                raise ValueError("completed review receipt requires saved review evidence")
+            if self.cleanup_status is not CleanupStatus.SUCCEEDED:
+                raise ValueError("completed review receipt requires successful cleanup")
+        return self
+
 
 class ReviewFinding(StrictModel):
-    """元レビューの指摘。入力時の分類と理由を計画で変更しない。"""
+    """レビュー本文から抽出した未トリアージの助言。分類は計画フェーズで決める。"""
 
     id: str = Field(min_length=1)
     content: str = Field(min_length=1)
     source: str = Field(min_length=1)
-    original_disposition: Disposition
-    reason: str = Field(min_length=1)
 
-    @field_validator("id", "content", "source", "reason")
+    @field_validator("id", "content", "source")
     @classmethod
     def _check_text(cls, value: str) -> str:
         return _nonblank(value)
 
 
 class ReviewManifest(StrictModel):
-    """検証済みの入力一覧と、元レビューから抽出したすべての指摘。"""
+    """検証済みの入力一覧と、元レビューから抽出した未トリアージの助言。"""
 
+    schema_version: Literal[1] = SCHEMA_VERSION
     context: LoopContext
     status: ReviewStatus
     manifest_sha256: str
@@ -212,6 +236,14 @@ class ReviewManifest(StrictModel):
             raise ValueError("duplicate finding IDs in manifest")
         if any(not review.context.same_iteration(self.context) for review in self.reviews):
             raise ValueError("review receipt context does not match manifest")
+        review_id_set = set(review_ids)
+        if any(finding.source not in review_id_set for finding in self.findings):
+            raise ValueError("finding source does not identify a current review receipt")
+        if self.status is ReviewStatus.COMPLETED:
+            if not self.reviews:
+                raise ValueError("completed review manifest has no inputs")
+            if any(review.status is not ReviewStatus.COMPLETED for review in self.reviews):
+                raise ValueError("completed review manifest contains an unsuccessful review")
         expected = compute_manifest_sha256(self.context, self.status, self.reviews, self.findings)
         if self.manifest_sha256 != expected:
             raise ValueError("manifest hash does not match manifest contents")
@@ -231,6 +263,7 @@ class PlanFinding(StrictModel):
     fix_approach: str | None = None
     change_targets: tuple[str, ...] = ()
     verification: str | None = None
+    verification_argv: tuple[tuple[str, ...], ...] = ()
 
     @field_validator("id", "content", "source", "reason", "decision_reason")
     @classmethod
@@ -250,12 +283,36 @@ class PlanFinding(StrictModel):
             raise ValueError("duplicate change targets")
         return checked
 
+    @field_validator("verification_argv")
+    @classmethod
+    def _check_verification_argv(cls, value: tuple[tuple[str, ...], ...]) -> tuple[tuple[str, ...], ...]:
+        checked: list[tuple[str, ...]] = []
+        for argv in value:
+            if not argv:
+                raise ValueError("verification argv must not be empty")
+            checked.append(tuple(_nonblank(argument) for argument in argv))
+        return tuple(checked)
+
     @model_validator(mode="after")
     def _check_fix_details(self) -> Self:
+        has_implementation_details = (
+            self.fix_approach is not None
+            or bool(self.change_targets)
+            or self.verification is not None
+            or bool(self.verification_argv)
+        )
         if self.final_disposition is Disposition.FIX:
-            if self.fix_approach is None or not self.change_targets or self.verification is None:
-                raise ValueError("a Fix finding requires fix approach, change targets, and verification")
-        elif self.fix_approach is not None or self.change_targets or self.verification is not None:
+            if (
+                self.fix_approach is None
+                or not self.change_targets
+                or self.verification is None
+                or not self.verification_argv
+            ):
+                raise ValueError(
+                    "a Fix finding requires fix approach, change targets, explanatory verification, "
+                    "and verification argv"
+                )
+        elif has_implementation_details:
             raise ValueError("only a Fix finding may include implementation details")
         return self
 
@@ -263,12 +320,13 @@ class PlanFinding(StrictModel):
 class LoopPlan(StrictModel):
     """計画成果物。入力・Spec・対象 head へ結び付く全指摘と後片付け結果を持つ。"""
 
+    schema_version: Literal[1] = SCHEMA_VERSION
     context: LoopContext
     status: PlanStatus
     manifest_sha256: str
     reviewed_review_ids: tuple[str, ...]
-    fixed_policy: str = Field(min_length=1)
-    policy_source: str = Field(min_length=1)
+    fixed_policy: Literal["skip", "fix"]
+    policy_source: SettingProvenance
     spec_path: Path
     spec_sha256: str
     findings: tuple[PlanFinding, ...]
@@ -283,7 +341,10 @@ class LoopPlan(StrictModel):
     @field_validator("spec_path")
     @classmethod
     def _check_spec_path(cls, value: Path) -> Path:
-        return _check_relative_path(value)
+        checked = _check_relative_path(value)
+        if len(checked.parts) < 3 or checked.parts[:2] != ("docs_draft", "superpowers"):
+            raise ValueError("Spec path must be under docs_draft/superpowers")
+        return checked
 
     @field_validator("reviewed_review_ids")
     @classmethod
@@ -292,11 +353,6 @@ class LoopPlan(StrictModel):
         if len(checked) != len(set(checked)):
             raise ValueError("duplicate reviewed review IDs")
         return checked
-
-    @field_validator("fixed_policy", "policy_source")
-    @classmethod
-    def _check_policy(cls, value: str) -> str:
-        return _nonblank(value)
 
     @field_validator("cleanup_detail")
     @classmethod
@@ -312,11 +368,14 @@ class LoopPlan(StrictModel):
 
 
 class ImplementationResult(StrictModel):
-    """実装フェーズの完了または失敗。"""
+    """実装開始時の context、採用指摘、変更ファイルを持つ pre-commit の結果。"""
 
+    schema_version: Literal[1] = SCHEMA_VERSION
     context: LoopContext
+    start_context: LoopContext
     status: ExecutionStatus
     worktree: Path
+    adopted_finding_ids: tuple[str, ...]
     commit_sha: str | None = None
     changed_files: tuple[str, ...] = ()
     detail: str = ""
@@ -331,16 +390,32 @@ class ImplementationResult(StrictModel):
     def _check_changed_files(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(_nonblank(path) for path in value)
 
+    @field_validator("adopted_finding_ids")
+    @classmethod
+    def _check_adopted_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        checked = tuple(_nonblank(finding_id) for finding_id in value)
+        if len(checked) != len(set(checked)):
+            raise ValueError("duplicate adopted finding IDs")
+        return checked
+
     @model_validator(mode="after")
-    def _check_success(self) -> Self:
-        if self.status is ExecutionStatus.COMPLETED and self.commit_sha is None:
-            raise ValueError("completed implementation requires a commit SHA")
+    def _check_start_context(self) -> Self:
+        if self.context.phase is not LoopPhase.IMPLEMENT:
+            raise ValueError("implementation result context phase must be implement")
+        if self.start_context != self.context:
+            raise ValueError("implementation start context must match result context")
+        if self.status is ExecutionStatus.COMPLETED:
+            if not self.adopted_finding_ids:
+                raise ValueError("completed implementation requires adopted finding IDs")
+            if not self.changed_files:
+                raise ValueError("completed implementation requires changed files")
         return self
 
 
 class VerificationResult(StrictModel):
     """検証フェーズの結果と、検証した完全な head SHA。"""
 
+    schema_version: Literal[1] = SCHEMA_VERSION
     context: LoopContext
     status: ExecutionStatus
     checked_head_sha: str
@@ -372,6 +447,7 @@ class VerificationResult(StrictModel):
 class LoopSummary(StrictModel):
     """1 run の最終状態と完了した round 数。"""
 
+    schema_version: Literal[1] = SCHEMA_VERSION
     context: LoopContext
     status: LoopStatus
     rounds_completed: int = Field(ge=0, strict=True)
@@ -390,6 +466,7 @@ class LoopError(HerdrPrReviewError):
 
 def _context_identity(context: LoopContext) -> dict[str, object]:
     return {
+        "schema_version": context.schema_version,
         "run_id": context.run_id,
         "round_number": context.round_number,
         "repository": context.repository.value,
@@ -467,9 +544,11 @@ def validate_plan(
     settings: EffectiveLoopSettings,
     manifest: ReviewManifest,
 ) -> LoopPlan:
-    """計画が今回の要求・入力一覧・元レビューに完全一致することを検証する。"""
+    """計画が今回の要求・入力一覧・有効方針・元レビューに完全一致することを検証する。"""
     if plan.status is not PlanStatus.COMPLETED:
         raise ValueError("failed plan cannot be used")
+    if plan.cleanup_status is CleanupStatus.FAILED:
+        raise ValueError("plan cleanup failed")
     if context.phase is not LoopPhase.PLAN or plan.context != context:
         raise ValueError("plan context does not match requested context")
     if manifest.status is not ReviewStatus.COMPLETED:
@@ -478,6 +557,8 @@ def validate_plan(
         raise ValueError("review manifest context does not match requested context")
     if plan.manifest_sha256 != manifest.manifest_sha256:
         raise ValueError("plan manifest hash does not match review manifest")
+    if plan.fixed_policy != settings.hold_action or plan.policy_source is not settings.hold_action_provenance:
+        raise ValueError("plan policy or policy provenance does not match effective settings")
     expected_review_ids = tuple(review.review_id for review in manifest.reviews)
     if plan.reviewed_review_ids != expected_review_ids:
         raise ValueError("plan reviewed review IDs do not match manifest")
@@ -485,25 +566,37 @@ def validate_plan(
         raise ValueError("review manifest has no inputs")
     if len(plan.findings) != len(manifest.findings):
         raise ValueError("plan findings do not match manifest findings")
-    for planned, original in zip(plan.findings, manifest.findings, strict=True):
-        if planned.id != original.id:
+    receipt_ids = set(expected_review_ids)
+    for planned, raw_finding in zip(plan.findings, manifest.findings, strict=True):
+        if planned.id != raw_finding.id:
             raise ValueError("plan finding IDs do not match manifest")
-        if (
-            planned.content != original.content
-            or planned.source != original.source
-            or planned.original_disposition is not original.original_disposition
-            or planned.reason != original.reason
-        ):
-            raise ValueError(f"plan finding {original.id} rewrites original content or rationale")
-        expected_disposition = apply_hold_action(original.original_disposition.value, settings.hold_action)
+        if planned.content != raw_finding.content or planned.source != raw_finding.source:
+            raise ValueError(f"plan finding {raw_finding.id} rewrites review input content or source")
+        if planned.source not in receipt_ids:
+            raise ValueError(f"plan finding {planned.id} source does not identify a current review receipt")
+        try:
+            original_disposition = Disposition(planned.original_disposition)
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"plan finding {planned.id} has an unknown original disposition") from error
+        expected_disposition = apply_hold_action(original_disposition.value, settings.hold_action)
         try:
             final_disposition = Disposition(planned.final_disposition)
         except (TypeError, ValueError) as error:
-            raise ValueError(f"plan finding {original.id} has an unknown final disposition") from error
+            raise ValueError(f"plan finding {planned.id} has an unknown final disposition") from error
         if final_disposition.value != expected_disposition:
-            raise ValueError(f"plan finding {original.id} does not follow hold action and original disposition")
+            raise ValueError(f"plan finding {planned.id} does not follow hold action and original disposition")
         if final_disposition is Disposition.FIX and (
-            planned.fix_approach is None or not planned.change_targets or planned.verification is None
+            planned.fix_approach is None
+            or not planned.change_targets
+            or planned.verification is None
+            or not planned.verification_argv
         ):
-            raise ValueError(f"Fix finding {original.id} has an incomplete implementation plan")
+            raise ValueError(f"Fix finding {planned.id} has an incomplete implementation plan")
+        if final_disposition is not Disposition.FIX and (
+            planned.fix_approach is not None
+            or planned.change_targets
+            or planned.verification is not None
+            or planned.verification_argv
+        ):
+            raise ValueError(f"non-Fix finding {planned.id} includes implementation details")
     return plan
