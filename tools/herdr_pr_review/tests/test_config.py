@@ -46,6 +46,13 @@ def test_load_minimal_config() -> None:
     assert (config.detect_timeout_seconds, config.review_timeout_seconds) == (120, 3600)
 
 
+def test_load_config_without_loop_settings_uses_loop_defaults() -> None:
+    config = load_config(CONFIG_FIXTURES / "minimal.toml")
+    assert config.loop.max_iterations == 3
+    assert config.loop.hold_action == "skip"
+    assert config.loop.model_fields_set == set()
+
+
 def test_load_config_with_overrides_and_timeouts() -> None:
     config = load_config(CONFIG_FIXTURES / "override.toml")
     assert config.reviewers[1] == AgentEntry(command="dev")

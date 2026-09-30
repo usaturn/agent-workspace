@@ -1,0 +1,233 @@
+"""PR 修正ループの成果物・入力・Spec のハッシュ検証と安全な保存。"""
+
+import hashlib
+import json
+import os
+import tempfile
+from pathlib import Path
+from typing import TypeVar
+
+from pydantic import ValidationError, field_validator
+
+from tools.herdr_pr_review.loop_models import (
+    EffectiveLoopSettings,
+    LoopContext,
+    LoopError,
+    LoopPlan,
+    ReviewFinding,
+    ReviewManifest,
+    ReviewReceipt,
+    ReviewStatus,
+    compute_manifest_sha256,
+    validate_plan,
+)
+from tools.herdr_pr_review.models import StrictModel
+
+_ModelT = TypeVar("_ModelT", bound=StrictModel)
+
+
+class ArtifactError(LoopError):
+    """ループ成果物のパス、形式、ハッシュ、または内容が不正。"""
+
+    def __init__(self, path: Path, message: str) -> None:
+        super().__init__(f"{path}: {message}")
+        self.path = path
+
+
+class ArtifactReference(StrictModel):
+    """ルート相対成果物パスと、保存時の内容 SHA-256。"""
+
+    path: Path
+    sha256: str
+
+    @field_validator("path")
+    @classmethod
+    def _check_path(cls, value: Path) -> Path:
+        _require_relative_path(value)
+        return value
+
+    @field_validator("sha256")
+    @classmethod
+    def _check_hash(cls, value: str) -> str:
+        if len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
+            raise ValueError("sha256 must be a lowercase SHA-256 digest")
+        return value
+
+
+def _require_relative_path(path: Path) -> None:
+    if path.is_absolute() or not path.parts or any(part in {".", ".."} for part in path.parts):
+        raise ValueError("path must be relative and cannot traverse outside the artifact root")
+
+
+def sha256_file(path: Path) -> str:
+    """既存ファイルの内容を SHA-256 で識別する。"""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def build_review_manifest(
+    *,
+    context: LoopContext,
+    status: ReviewStatus,
+    reviews: tuple[ReviewReceipt, ...],
+    findings: tuple[ReviewFinding, ...],
+) -> ReviewManifest:
+    """レビュー入力一覧と元分類をまとめ、決定的な manifest hash を付ける。"""
+    digest = compute_manifest_sha256(context, status, reviews, findings)
+    return ReviewManifest(
+        context=context,
+        status=status,
+        manifest_sha256=digest,
+        reviews=reviews,
+        findings=findings,
+    )
+
+
+def _root_path(root: Path) -> Path:
+    try:
+        resolved = root.resolve(strict=True)
+    except OSError as error:
+        raise ArtifactError(root, "artifact root does not exist or cannot be read") from error
+    if not resolved.is_dir():
+        raise ArtifactError(root, "artifact root is not a directory")
+    return resolved
+
+
+def _safe_path(root: Path, relative: Path, *, create_parent: bool = False) -> Path:
+    _require_relative_path(relative)
+    base = _root_path(root)
+    current = base
+    for part in relative.parts[:-1]:
+        current = current / part
+        if current.is_symlink():
+            raise ArtifactError(relative, "symlink in artifact path is not allowed")
+        if current.exists():
+            if not current.is_dir():
+                raise ArtifactError(relative, "an artifact path component is not a directory")
+        elif create_parent:
+            current.mkdir()
+        else:
+            raise ArtifactError(relative, "artifact path is missing")
+    destination = current / relative.parts[-1]
+    if destination.is_symlink():
+        raise ArtifactError(relative, "symlink artifact path is not allowed")
+    try:
+        destination.parent.resolve(strict=True).relative_to(base)
+    except (OSError, ValueError) as error:
+        raise ArtifactError(relative, "artifact path escapes its root") from error
+    return destination
+
+
+def _read_verified(path: Path, *, root: Path, expected_sha256: str) -> bytes:
+    destination = _safe_path(root, path)
+    try:
+        if not destination.is_file():
+            raise ArtifactError(path, "artifact is missing or is not a regular file")
+        contents = destination.read_bytes()
+    except ArtifactError:
+        raise
+    except OSError as error:
+        raise ArtifactError(path, "artifact is missing or cannot be read") from error
+    actual_sha256 = hashlib.sha256(contents).hexdigest()
+    if actual_sha256 != expected_sha256:
+        raise ArtifactError(path, "artifact content hash does not match")
+    return contents
+
+
+def validate_manifest_inputs(manifest: ReviewManifest, *, root: Path) -> tuple[Path, ...]:
+    """全レビュー入力が存在し、symlink を経由せず記録済み hash と一致することを検証する。"""
+    if manifest.status is not ReviewStatus.COMPLETED:
+        raise ArtifactError(Path("."), "review manifest is not completed")
+    verified: list[Path] = []
+    for review in manifest.reviews:
+        _read_verified(review.path, root=root, expected_sha256=review.sha256)
+        verified.append(_safe_path(root, review.path))
+    if not verified:
+        raise ArtifactError(Path("."), "review manifest has no input files")
+    return tuple(verified)
+
+
+def validate_spec(path: Path, expected_sha256: str, *, root: Path) -> ArtifactReference:
+    """Spec が存在し、root 相対で、記録した内容 hash から変わっていないことを検証する。"""
+    try:
+        _require_relative_path(path)
+    except ValueError as error:
+        raise ArtifactError(path, str(error)) from error
+    if len(expected_sha256) != 64 or any(char not in "0123456789abcdef" for char in expected_sha256):
+        raise ArtifactError(path, "invalid Spec SHA-256")
+    _read_verified(path, root=root, expected_sha256=expected_sha256)
+    return ArtifactReference(path=path, sha256=expected_sha256)
+
+
+def save_result(result: StrictModel, path: Path, *, root: Path) -> ArtifactReference:
+    """型検証済み結果を一時ファイルから replace し、保存内容への参照を返す。"""
+    destination = _safe_path(root, path, create_parent=True)
+    try:
+        contents = result.model_dump_json(indent=2).encode("utf-8")
+    except (TypeError, ValueError) as error:
+        raise ArtifactError(path, "result cannot be serialized") from error
+    temporary: Path | None = None
+    try:
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent
+        )
+        temporary = Path(temporary_name)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(contents)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if destination.is_symlink():
+            raise ArtifactError(path, "symlink artifact path is not allowed")
+        os.replace(temporary, destination)
+        temporary = None
+        directory_fd = os.open(destination.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    except ArtifactError:
+        raise
+    except OSError as error:
+        raise ArtifactError(path, "result could not be saved") from error
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return ArtifactReference(path=path, sha256=hashlib.sha256(contents).hexdigest())
+
+
+def load_result(
+    reference: ArtifactReference,
+    *,
+    root: Path,
+    model_type: type[_ModelT],
+    expected_context: LoopContext | None = None,
+) -> _ModelT:
+    """参照先の hash を検証してから JSON を型検証し、必要なら run/head も照合する。"""
+    contents = _read_verified(reference.path, root=root, expected_sha256=reference.sha256)
+    try:
+        result = model_type.model_validate_json(contents)
+    except (ValidationError, ValueError, json.JSONDecodeError) as error:
+        raise ArtifactError(reference.path, "result JSON is invalid") from error
+    if expected_context is not None:
+        result_context = getattr(result, "context", None)
+        if result_context != expected_context:
+            raise ArtifactError(reference.path, "result context does not match requested run and head")
+    return result
+
+
+def validate_plan_artifacts(
+    plan: LoopPlan,
+    *,
+    context: LoopContext,
+    settings: EffectiveLoopSettings,
+    manifest: ReviewManifest,
+    root: Path,
+) -> LoopPlan:
+    """計画の意味を検証した後、レビュー入力と Spec の実ファイル hash を確認する。"""
+    checked = validate_plan(plan, context=context, settings=settings, manifest=manifest)
+    validate_manifest_inputs(manifest, root=root)
+    validate_spec(plan.spec_path, plan.spec_sha256, root=root)
+    return checked
