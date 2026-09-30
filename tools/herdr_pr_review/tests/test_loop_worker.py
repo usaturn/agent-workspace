@@ -56,6 +56,7 @@ def test_private_worker_cli_exposes_explicit_completion_commands() -> None:
         "plan-complete",
         "implementation-complete",
         "input-write",
+        "fail",
     }
 
 
@@ -1009,3 +1010,87 @@ def test_input_write_cli_rejects_stale_request_and_escaping_input_path(
         assert "schema" in error or "session-relative" in error or "normalized" in error
 
     assert not (tmp_path / "outside.json").exists()
+
+
+def test_worker_fail_command_records_a_one_line_typed_failure_for_the_current_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tools.herdr_pr_review import loop_worker
+
+    root = _main_root(tmp_path)
+    monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    monkeypatch.setattr(loop_worker, "_module_source_root", _source_root)
+    store, request, request_path = _worker_request(root)
+    request_path.parent.mkdir(parents=True)
+    save_result(request, request_path.relative_to(store.session_dir), root=store.session_dir)
+    command = ["fail", "--request", str(request_path), "--main-root", str(root)]
+
+    with store.acquire(request.context.target):
+        store.begin_run(request.context.run_id, request.context.target)
+        _register_current(store, request, request_path)
+        assert loop_worker.main([*command, "--reason", "   "]) == 2
+        assert not (store.session_dir / request.result_path).exists()
+        assert loop_worker.main([*command, "--reason", "no safe verification\nfor Hold F2"]) == 0
+        assert loop_worker.main([*command, "--reason", "second stop"]) == 2
+
+    saved = loop_worker.WorkerFailure.model_validate_json(
+        (store.session_dir / request.result_path).read_text(encoding="utf-8")
+    )
+    assert saved.request_id == request.request_id
+    assert saved.detail == "worker stopped: no safe verification for Hold F2"
+    capsys.readouterr()
+
+
+def test_planner_input_write_rejects_unknown_finding_keys_before_the_single_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from io import StringIO
+
+    from tools.herdr_pr_review import loop_worker
+
+    root = _main_root(tmp_path)
+    monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    monkeypatch.setattr(loop_worker, "_module_source_root", _source_root)
+    store, request, request_path, findings_path, _settings = _planning_fixture(root)
+    findings_path.unlink()
+    finding = {
+        "id": "reviewer-1:f1",
+        "original_disposition": "skip",
+        "reason": "style only",
+        "decision_reason": "not actionable",
+    }
+    command = ["input-write", "--request", str(request_path), "--main-root", str(root)]
+
+    with store.acquire(request.context.target):
+        store.begin_run(request.context.run_id, request.context.target)
+        _register_current(store, request, request_path)
+        with_source = {"schema_version": 1, "findings": [{**finding, "source": "review-1"}]}
+        monkeypatch.setattr(loop_worker.sys, "stdin", StringIO(json.dumps(with_source)))
+        assert loop_worker.main(command) == 2
+        assert "unsupported" in capsys.readouterr().err
+        assert not findings_path.exists()
+        monkeypatch.setattr(
+            loop_worker.sys, "stdin", StringIO(json.dumps({"schema_version": 1, "findings": [finding]}))
+        )
+        assert loop_worker.main(command) == 0
+
+    assert json.loads(findings_path.read_text(encoding="utf-8"))["findings"] == [finding]
+
+
+def test_planner_inspect_returns_the_absolute_current_manifest_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.herdr_pr_review import loop_worker
+
+    root = _main_root(tmp_path)
+    monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    monkeypatch.setattr(loop_worker, "_module_source_root", _source_root)
+    store, request, request_path, _findings_path, _settings = _planning_fixture(root)
+
+    with store.acquire(request.context.target):
+        store.begin_run(request.context.run_id, request.context.target)
+        _register_current(store, request, request_path)
+        inspected = inspect_request(request_path, main_root=root)
+
+    assert request.manifest_reference is not None
+    assert inspected["manifest_path"] == str(store.session_dir / request.manifest_reference.path)

@@ -50,6 +50,7 @@ from tools.herdr_pr_review.loop_models import (
     ReviewReceipt,
     ReviewStatus,
     apply_hold_action,
+    one_line_detail,
 )
 from tools.herdr_pr_review.loop_store import LoopRunRecord
 from tools.herdr_pr_review.models import Repository, StrictModel
@@ -762,6 +763,20 @@ def _read_findings_for_session(path: Path, relative: Path, session_dir: Path) ->
     return tuple(result)
 
 
+_PLANNER_FINDING_KEYS = frozenset(
+    {
+        "id",
+        "original_disposition",
+        "reason",
+        "decision_reason",
+        "fix_approach",
+        "change_targets",
+        "verification",
+        "verification_argv",
+    }
+)
+
+
 def write_current_input(request_path: Path, *, main_root: Path, payload: bytes) -> dict[str, str]:
     """Write versioned worker JSON only to the exact incoming path in the current request."""
     request = load_current_request(request_path, main_root=main_root)
@@ -803,6 +818,13 @@ def write_current_input(request_path: Path, *, main_root: Path, payload: bytes) 
             ids.append(str(finding["id"]))
         if len(ids) != len(set(ids)):
             raise WorkerOperationError("review input finding IDs must be unique")
+    if request.role == "planner":
+        # Reject what plan-complete would reject before the single write; the input can never be rewritten.
+        for finding_value in findings:
+            if not isinstance(finding_value, dict):
+                raise WorkerOperationError("each planner finding must be an object")
+            if set(cast(dict[str, object], finding_value)) - _PLANNER_FINDING_KEYS:
+                raise WorkerOperationError("planner finding contains unsupported fields")
 
     session_dir = _session_dir(request_path)
     target = session_dir / request.input_path
@@ -815,6 +837,16 @@ def write_current_input(request_path: Path, *, main_root: Path, payload: bytes) 
         raise WorkerOperationError("worker input path contains a symlink")
     _safe_write(target, payload, root=session_dir)
     return {"request_id": request.request_id, "input_path": request.input_path.as_posix()}
+
+
+def record_worker_stop(request_path: Path, *, main_root: Path, reason: str) -> dict[str, str]:
+    """Persist a typed failure for the current request so the controller stops without waiting for its timeout."""
+    request = load_current_request(request_path, main_root=main_root)
+    detail = one_line_detail(reason)
+    if not detail:
+        raise WorkerOperationError("a stop reason is required")
+    _record_failure(request, request_path, WorkerOperationError(f"worker stopped: {detail}"))
+    return {"request_id": request.request_id, "status": "failed"}
 
 
 def _review_history_section(lines: list[str]) -> tuple[int, int] | None:
@@ -920,21 +952,11 @@ def complete_plan(request_path: Path, *, main_root: Path, findings_path: Path) -
             raise WorkerOperationError("planner JSON must contain a findings array")
         proposed_list = cast(list[object], proposed_value)
         proposed: list[dict[str, object]] = []
-        allowed_keys = {
-            "id",
-            "original_disposition",
-            "reason",
-            "decision_reason",
-            "fix_approach",
-            "change_targets",
-            "verification",
-            "verification_argv",
-        }
         for item in proposed_list:
             if not isinstance(item, dict):
                 raise WorkerOperationError("each planner finding must be an object")
             mapping = cast(dict[str, object], item)
-            if set(mapping) - allowed_keys:
+            if set(mapping) - _PLANNER_FINDING_KEYS:
                 raise WorkerOperationError("planner finding contains unsupported fields")
             proposed.append(mapping)
         if len(proposed) != len(manifest.findings):
@@ -1150,6 +1172,11 @@ def inspect_request(request_path: Path, *, main_root: Path) -> dict[str, object]
         "worktree": None if request.worktree is None else str(request.worktree),
         "adopted_finding_ids": request.adopted_finding_ids,
         "manifest_sha256": None if request.manifest_reference is None else request.manifest_reference.sha256,
+        "manifest_path": (
+            None
+            if request.manifest_reference is None
+            else str(_session_dir(request_path) / request.manifest_reference.path)
+        ),
         "plan_sha256": None if request.plan_reference is None else request.plan_reference.sha256,
         "spec_path": None if plan is None else str(plan.spec_path),
         "spec_sha256": None if plan is None else plan.spec_sha256,
@@ -1196,12 +1223,18 @@ def parser() -> argparse.ArgumentParser:
         "input-write", help="write versioned JSON to the current request's incoming path"
     )
     _add_common_arguments(input_write)
+
+    stop = commands.add_parser("fail", help="record why this worker stopped without a completed result")
+    _add_common_arguments(stop)
+    stop.add_argument("--reason", required=True, help="one-line reason shown in the controller summary")
     return root
 
 
 def _dispatch(args: argparse.Namespace) -> object:
     if args.command == "request-inspect":
         return inspect_request(args.request, main_root=args.main_root)
+    if args.command == "fail":
+        return record_worker_stop(args.request, main_root=args.main_root, reason=args.reason)
     if args.command == "input-write":
         return write_current_input(args.request, main_root=args.main_root, payload=sys.stdin.read().encode("utf-8"))
     if args.command == "review-prepare":

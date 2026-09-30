@@ -564,7 +564,11 @@ def run_loop(
                 actual_paths = git.changed_files(worktree, base_sha=state.snapshot.head_sha)
                 reported_paths = implementation.changed_files
                 if not actual_paths:
-                    raise _LoopFailure("no_diff", "implementation reported no actual source changes")
+                    raise _LoopFailure(
+                        "no_diff",
+                        "implementation reported no actual source changes in the owned worktree; "
+                        "check that no other checkout was edited",
+                    )
                 if not _safe_changed_paths(reported_paths) or tuple(sorted(reported_paths)) != actual_paths:
                     raise _LoopFailure(
                         "changed_files_mismatch", "implementation changed_files differs from the actual diff"

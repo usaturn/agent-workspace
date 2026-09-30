@@ -184,6 +184,7 @@ def test_idle_or_done_without_current_typed_receipt_is_not_a_completed_phase(tmp
     assert manifest is not None, "review phases must return a typed manifest"
     assert manifest.status is ReviewStatus.FAILED
     assert manifest.reviews == ()
+    assert manifest.failure_detail.startswith("reviewer-1: ")
     assert not any(call.method in {"close_pane", "close_tab"} for call in fake.calls)
 
 
@@ -766,6 +767,12 @@ def test_planner_and_executor_use_durable_phase_bound_requests(
     assert "request-inspect" in fake.prompts[1][1]
     for prompt in (fake.prompts[0][1], fake.prompts[1][1]):
         assert "input-write" in prompt and "完全な JSON で一度だけ実行する" in prompt
+        assert "loop_worker fail --request" in prompt and "--reason" in prompt
+    planner_prompt, executor_prompt = fake.prompts[0][1], fake.prompts[1][1]
+    assert str(store.session_dir / "inputs") in planner_prompt or "manifest_path" in planner_prompt
+    assert "decision_reason" in planner_prompt
+    assert f"作業場所（owned worktree）: {worktree}" in executor_prompt
+    assert "change_targets はこの worktree からの相対パス" in executor_prompt
     assert "CUSTOM" not in fake.prompts[1][1]
     assert sum(fake.result_race_polls.values()) == 4
     assert [call.method for call in fake.calls].count("close_pane") == 2
@@ -813,3 +820,87 @@ def test_startup_failure_is_logged_and_never_closed_as_a_successful_phase(tmp_pa
     assert any(
         path.is_file() for path in (store.session_dir / "logs/run-startup-failure/round-0/review").glob("*.log")
     )
+
+
+def test_review_instruction_build_failure_fails_the_slot_without_waiting_for_the_phase_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.herdr_pr_review import loop_phases
+    from tools.herdr_pr_review.instructions import InstructionError
+
+    root = tmp_path / "main root"
+    store = _store(root)
+    target = PullRequestTarget(repository=Repository.PARENT, number=482)
+    clock = FakeClock()
+    fake = FakeHerdr(clock, {"reviewer-a": [AgentScript(kind="claude")]})
+    context = LoopContext(
+        run_id="run-build-failure",
+        round_number=0,
+        phase=LoopPhase.REVIEW,
+        repository=target.repository,
+        pr_number=target.number,
+        head_sha="a" * 40,
+    )
+    config = ReviewConfig.model_validate({"reviewers": ["reviewer-a"], "planner": "planner"})
+
+    def refuse(*_args: object, **_kwargs: object) -> str:
+        raise InstructionError(
+            "no skill syntax for this agent kind", command="reviewer-a", kind="claude", skill="pr-review"
+        )
+
+    monkeypatch.setattr(loop_phases, "build_instruction", refuse)
+    with store.acquire(target):
+        store.begin_run(context.run_id, target)
+        phases = HerdrLoopPhases(
+            herdr=fake,
+            clock=clock,
+            config=config,
+            syntax=load_skill_syntax(),
+            code_root=tmp_path,
+            main_root=root,
+            store=store,
+            detect_timeout_seconds=10,
+            phase_timeout_seconds=600,
+        )
+        manifest = phases.review(context)
+
+    assert manifest.status is ReviewStatus.FAILED
+    assert "instruction could not be built" in manifest.failure_detail
+    assert not any(call.method == "prompt_agent" for call in fake.calls)
+    assert clock.monotonic() < 600
+
+
+def test_executor_reported_failure_keeps_its_detail(tmp_path: Path) -> None:
+    from tools.herdr_pr_review.loop_phases import checked_implementation_result
+
+    context = LoopContext(
+        run_id="run-executor",
+        round_number=0,
+        phase=LoopPhase.IMPLEMENT,
+        repository=Repository.PARENT,
+        pr_number=482,
+        head_sha="a" * 40,
+    )
+    worktree = tmp_path / "owned worktree"
+    worktree.mkdir()
+    failed = ImplementationResult(
+        context=context,
+        start_context=context,
+        status=ExecutionStatus.FAILED,
+        worktree=worktree,
+        adopted_finding_ids=("reviewer-1:f1",),
+        changed_files=(),
+        detail="target file is generated; cannot apply the planned change",
+    )
+
+    with pytest.raises(LoopError, match="cannot apply the planned change"):
+        checked_implementation_result(
+            failed, context=context, worktree=worktree, adopted_finding_ids=("reviewer-1:f1",)
+        )
+    with pytest.raises(LoopError, match="did not match the fixed current request"):
+        checked_implementation_result(
+            failed.model_copy(update={"status": ExecutionStatus.COMPLETED}),
+            context=context,
+            worktree=worktree,
+            adopted_finding_ids=("reviewer-1:other",),
+        )

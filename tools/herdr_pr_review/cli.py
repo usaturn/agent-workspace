@@ -393,7 +393,9 @@ def _resolve_target_root(target: PullRequestTarget, main_root: Path) -> Path:
         gitmodules.returncode
         or gitmodules.stdout.strip() != expected_url
         or status.returncode
-        or not status.stdout.startswith(" ")
+        # " " and "+" are both initialized checkouts; "+" only means HEAD differs from the parent's gitlink,
+        # which is the normal state here because the gitlink moves only at checkpoints.
+        or status.stdout[:1] not in {" ", "+"}
         or public_root.is_symlink()
         or not public_root.is_dir()
     ):
@@ -513,6 +515,10 @@ def format_loop_summary(summary: LoopSummary, *, store: LoopStore, target: PullR
     if final_round is not None and final_round.spec_path is None:
         lines.append(f"最終round {final_round.round_number} の指摘分類: 不明（計画未完了）")
         lines.append(f"最終round {final_round.round_number} の未対応Fix IDs: 不明（計画未完了）")
+        previous = summary.rounds[-2] if len(summary.rounds) >= 2 else None
+        if previous is not None and previous.push_succeeded:
+            pushed_ids = ", ".join((*previous.native_fix_ids, *previous.hold_fix_ids)) or "なし"
+            lines.append(f"round {previous.round_number} の push 済み・未再レビューの Fix IDs: {pushed_ids}")
     elif final_round is not None:
         outstanding = tuple(
             finding for finding in final_round.classifications if finding.final_disposition is Disposition.FIX

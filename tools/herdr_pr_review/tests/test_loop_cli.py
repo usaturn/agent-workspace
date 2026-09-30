@@ -442,3 +442,84 @@ def test_loop_summary_distinguishes_pushed_but_unreviewed_fixes_from_outstanding
 
     assert "最終round 0 の push 済み・未再レビューの Fix IDs: F1" in rendered
     assert "未対応Fix IDs: F1" not in rendered
+
+
+@pytest.mark.parametrize(
+    ("status_line", "accepted"),
+    [
+        (" 6d59e0c74efab56d66cf080ec81c7bab8d5b121d public (v0.6.0)", True),
+        ("+6d59e0c74efab56d66cf080ec81c7bab8d5b121d public (v0.6.0-7-g6d59e0c)", True),
+        ("-6d59e0c74efab56d66cf080ec81c7bab8d5b121d public", False),
+        ("U6d59e0c74efab56d66cf080ec81c7bab8d5b121d public", False),
+    ],
+)
+def test_public_target_accepts_a_checked_out_submodule_that_differs_from_the_gitlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status_line: str, accepted: bool
+) -> None:
+    import subprocess
+
+    main_root = tmp_path / "parent"
+    public_root = main_root / "public"
+    public_root.mkdir(parents=True)
+
+    def fake_git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        outputs: dict[tuple[str, ...], str] = {
+            (
+                "config",
+                "-f",
+                ".gitmodules",
+                "--get",
+                "submodule.public.url",
+            ): "https://github.com/usaturn/maatlog.git\n",
+            ("submodule", "status", "--", "public"): status_line + "\n",
+            ("rev-parse", "--show-toplevel"): f"{cwd}\n",
+            ("remote", "get-url", "origin"): "https://github.com/usaturn/maatlog.git\n",
+        }
+        return subprocess.CompletedProcess(["git", *args], 0, outputs[args], "")
+
+    monkeypatch.setattr(cli, "_git", fake_git)
+    target = PullRequestTarget(repository=Repository.PUBLIC, number=160)
+
+    if accepted:
+        assert cli._resolve_target_root(target, main_root) == public_root.resolve()  # pyright: ignore[reportPrivateUsage]
+    else:
+        with pytest.raises(cli.RepoRootError):
+            cli._resolve_target_root(target, main_root)  # pyright: ignore[reportPrivateUsage]
+
+
+def test_unplanned_final_round_also_lists_the_previous_rounds_pushed_but_unreviewed_fixes(tmp_path: Path) -> None:
+    summary = LoopSummary(
+        context=_summary_context(1),
+        status=LoopStatus.FAILED,
+        rounds_completed=1,
+        final_head_sha="b" * 40,
+        last_reviewed_head_sha="a" * 40,
+        stop_reason="review_failed",
+        rounds=(
+            _summary_round(
+                0,
+                "skip",
+                classifications=(
+                    FindingClassification(
+                        finding_id="F1",
+                        original_disposition=Disposition.FIX,
+                        original_reason="bug",
+                        final_disposition=Disposition.FIX,
+                        decision_reason="fix it",
+                    ),
+                ),
+                native_fix_ids=("F1",),
+                native_fix_result="applied",
+                implementation_started=True,
+                push_succeeded=True,
+                spec_path=tmp_path / "round-0-spec.md",
+            ),
+            _summary_round(1, "skip", stop_reason="review_failed"),
+        ),
+        disposition_counts=(DispositionCount(disposition=Disposition.FIX, count=1),),
+    )
+
+    rendered = _render_summary(tmp_path, summary)
+
+    assert "最終round 1 の未対応Fix IDs: 不明（計画未完了）" in rendered
+    assert "round 0 の push 済み・未再レビューの Fix IDs: F1" in rendered

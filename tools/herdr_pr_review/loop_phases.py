@@ -64,12 +64,16 @@ from tools.herdr_pr_review.models import (
     PullRequestTarget,
     ReviewConfig,
     SkillSyntax,
+    StrictModel,
 )
 from tools.herdr_pr_review.phase_runtime import StartupRequest, launch_and_wait
 
 RESULT_POLL_INTERVAL_SECONDS = 1.0
 PANE_LOG_LINES = 80
 _LOOP_SKILL = "pr-review-fix-loop"
+_WORKER_STOP = (
+    "続行すると安全条件を満たせない場合は成果を作らず、次で停止理由を一行で一度だけ記録して終了する: {command}"
+)
 _INPUT_WRITE_ONCE = (
     "input-write は完全な JSON で一度だけ実行する。既存の入力は上書きできないため、拒否されたら再実行せず停止する。"
 )
@@ -196,9 +200,6 @@ class HerdrLoopPhases(LoopPhaseDriver):
                 continue
             name = _agent_name(target, context, position, outcome.agent.agent)
             try:
-                self.herdr.rename_agent(pane.pane_id, name)
-                pane.agent_name, pane.agent_kind = name, outcome.agent.agent
-                self._persist_resources(resources)
                 instruction = build_instruction(
                     entry,
                     kind=outcome.agent.agent,
@@ -206,8 +207,16 @@ class HerdrLoopPhases(LoopPhaseDriver):
                     args=self._review_instruction_args(context, request),
                     syntax=self.syntax,
                 )
+            except InstructionError as error:
+                # Nothing was sent, so there is no uncertain delivery to wait for.
+                failures[request.slot_id] = f"instruction could not be built (not sent): {error}"
+                continue
+            try:
+                self.herdr.rename_agent(pane.pane_id, name)
+                pane.agent_name, pane.agent_kind = name, outcome.agent.agent
+                self._persist_resources(resources)
                 self.herdr.prompt_agent(pane.pane_id, instruction, timeout_ms=15_000)
-            except (HerdrError, InstructionError) as error:
+            except HerdrError as error:
                 # Timeout/stall is uncertain delivery; never resend a prompt.
                 failures[request.slot_id] = f"review prompt failed or stalled (not resent): {error}"
                 if pane.agent_name is None:
@@ -285,7 +294,18 @@ class HerdrLoopPhases(LoopPhaseDriver):
             for finding in completed[request.slot_id].findings
         )
         status = ReviewStatus.COMPLETED if not failures and len(receipts) == len(requests) else ReviewStatus.FAILED
-        manifest = build_review_manifest(context=context, status=status, reviews=receipts, findings=findings)
+        failure_detail = ""
+        if status is ReviewStatus.FAILED:
+            failure_detail = "; ".join(f"{slot_id}: {reason}" for slot_id, reason in failures.items()) or (
+                "not every reviewer returned a current typed receipt"
+            )
+        manifest = build_review_manifest(
+            context=context,
+            status=status,
+            reviews=receipts,
+            findings=findings,
+            failure_detail=failure_detail,
+        )
         manifest_path = self.store.session_dir / "results" / f"review-{context.run_id}-r{context.round_number}.json"
         self._save_logs(resources)
         save_result(
@@ -410,18 +430,12 @@ class HerdrLoopPhases(LoopPhaseDriver):
             self._preserve_failure_logs(resources, error)
             raise
         try:
-            implementation = ImplementationResult.model_validate(result.model_dump())
-            if (
-                implementation.context != context
-                or implementation.worktree.resolve() != worktree.resolve()
-                or implementation.adopted_finding_ids != request.adopted_finding_ids
-                or implementation.status is not ExecutionStatus.COMPLETED
-                or implementation.commit_sha is not None
-            ):
-                raise ValueError("executor result does not match the fixed request")
-        except (AttributeError, TypeError, ValueError) as error:
+            implementation = checked_implementation_result(
+                result, context=context, worktree=worktree, adopted_finding_ids=request.adopted_finding_ids
+            )
+        except LoopError as error:
             self._preserve_failure_logs(resources, error)
-            raise LoopError("implementation result did not match the fixed current request") from error
+            raise
         self._save_logs(resources)
         resources.close_allowed = True
         self._persist_resources(resources)
@@ -751,12 +765,15 @@ class HerdrLoopPhases(LoopPhaseDriver):
         pane.agent_kind = outcome.agent.agent
         pane.agent_name = _agent_name(request.context.target, request.context, 1, outcome.agent.agent)
         try:
-            self.herdr.rename_agent(pane.pane_id, pane.agent_name)
             prompt = build_instruction(
                 entry, kind=outcome.agent.agent, skill=skill, args=extra_instruction, syntax=self.syntax
             )
+        except InstructionError as error:
+            raise LoopError(f"{request.role} instruction could not be built (not sent): {error}") from error
+        try:
+            self.herdr.rename_agent(pane.pane_id, pane.agent_name)
             self.herdr.prompt_agent(pane.pane_id, prompt, timeout_ms=15_000)
-        except (HerdrError, InstructionError) as error:
+        except HerdrError as error:
             # Prompts may have been delivered despite timeout. Never resend.
             delivery_error = f"worker prompt failed or stalled (not resent): {error}"
         else:
@@ -1102,7 +1119,8 @@ class HerdrLoopPhases(LoopPhaseDriver):
             "quoted shell here-string で標準入力に渡し、incoming path へ直接 Write/Edit しない。 "
             "JSON body は完全な current finding 集合に置き換える。 "
             f"入力例: {input_example}; {_INPUT_WRITE_ONCE}"
-            f"各 finding は id と content のみ。成功後、state_file に prepare の出力を指定して完了する: {complete}"
+            f"各 finding は id と content のみ。成功後、state_file に prepare の出力を指定して完了する: {complete}; "
+            + _WORKER_STOP.format(command=self._stop_command(request))
         )
 
     def _plan_instruction_args(
@@ -1123,16 +1141,19 @@ class HerdrLoopPhases(LoopPhaseDriver):
         return (
             f"{self._context_text(context, request)}; current request を検証して scope を確認する: {inspect}; "
             "返却された role/context/head が指示と一致しなければ停止する。"
-            f"今回の manifest は {manifest.manifest_sha256}; "
+            f"今回の manifest は {manifest.manifest_sha256}（ファイル: {self._manifest_file(request)}。"
+            "request-inspect の manifest_path と同じ）; "
             f"有効 Hold 方針は {settings.hold_action}（指定元: {settings.hold_action_provenance.value}）; "
-            "すべての元指摘 ID を順序どおり分類し、original_disposition と reason を保持する。 "
+            "すべての元指摘 ID を順序どおり分類し、original_disposition と reason を保持し、"
+            "採否の理由を decision_reason に書く。 "
             "Fix または hold_action=fix で Fix になる Hold は、安全で具体的な fix_approach、change_targets、"
             "verification、"
             "verification_argv が全て必要。不足・不安全な対象または検証は作り上げず停止する。 "
             "Hold の最終変換と Spec 描画は helper が行う。incoming path へ直接 Write/Edit せず、"
             "次の request-bound helper へ完全な現在の入力集合を quoted shell here-string で stdin に渡す: "
             f"{input_example}; {_INPUT_WRITE_ONCE}"
-            f"入力保存成功後にだけ plan-complete を一度実行する: {command}"
+            f"入力保存成功後にだけ plan-complete を一度実行する: {command}; "
+            + _WORKER_STOP.format(command=self._stop_command(request))
         )
 
     def _implementation_instruction_args(self, context: LoopContext, request: WorkerRequest, plan: LoopPlan) -> str:
@@ -1158,6 +1179,8 @@ class HerdrLoopPhases(LoopPhaseDriver):
         input_example = input_write + " <<< " + shlex.quote(result_example)
         return (
             f"{self._context_text(context, request)}; Spec: {self.main_root / plan.spec_path}; "
+            f"作業場所（owned worktree）: {request.worktree}。"
+            "change_targets はこの worktree からの相対パスであり、cwd や repository_root を基準に編集しない。"
             f"変更できる指摘 ID: {', '.join(request.adopted_finding_ids)}。"
             f"編集前に必ずこの current request を検証して scope を確認する: {inspect}; "
             "返却された context/head/worktree/adopted_finding_ids がこの指示と一致しなければ編集せず停止する。"
@@ -1165,8 +1188,17 @@ class HerdrLoopPhases(LoopPhaseDriver):
             "result JSON は schema_version 1 と adopted_finding_ids/changed_files/detail/status を持つ "
             "result object にする。incoming path へ直接 Write/Edit せず、次の request-bound stdin helper を使う: "
             f"{input_example}; {_INPUT_WRITE_ONCE}"
-            f"JSON body を完全な実装結果に置き換えて保存後、完了コマンドを実行する: {command}"
+            f"JSON body を完全な実装結果に置き換えて保存後、完了コマンドを実行する: {command}; "
+            + _WORKER_STOP.format(command=self._stop_command(request))
         )
+
+    def _stop_command(self, request: WorkerRequest) -> str:
+        return self._worker_command(request, "fail", ("--reason", "<一行の停止理由>"))
+
+    def _manifest_file(self, request: WorkerRequest) -> Path:
+        if request.manifest_reference is None:
+            raise LoopError("planner request lost its current manifest reference")
+        return self.store.session_dir / request.manifest_reference.path
 
     def _context_text(self, context: LoopContext, request: WorkerRequest) -> str:
         payload = {
@@ -1216,6 +1248,30 @@ class HerdrLoopPhases(LoopPhaseDriver):
     def _require_phase(self, context: LoopContext, phase: LoopPhase) -> None:
         if context.phase is not phase:
             raise LoopError(f"phase context must identify {phase.value}")
+
+
+def checked_implementation_result(
+    result: object,
+    *,
+    context: LoopContext,
+    worktree: Path,
+    adopted_finding_ids: tuple[str, ...],
+) -> ImplementationResult:
+    """Accept only a completed pre-commit result for the fixed request; keep the executor's own failure reason."""
+    try:
+        implementation = ImplementationResult.model_validate(cast(StrictModel, result).model_dump())
+    except (AttributeError, TypeError, ValueError) as error:
+        raise LoopError("implementation result did not match the fixed current request") from error
+    if implementation.context == context and implementation.status is not ExecutionStatus.COMPLETED:
+        raise LoopError(f"executor reported failure: {implementation.detail or 'no detail'}")
+    if (
+        implementation.context != context
+        or implementation.worktree.resolve() != worktree.resolve()
+        or implementation.adopted_finding_ids != adopted_finding_ids
+        or implementation.commit_sha is not None
+    ):
+        raise LoopError("implementation result did not match the fixed current request")
+    return implementation
 
 
 def _agent_name(target: PullRequestTarget, context: LoopContext, position: int, kind: str) -> str:
