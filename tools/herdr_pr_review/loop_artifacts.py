@@ -137,6 +137,40 @@ def _is_parent_origin(origin: str) -> bool:
     return repository.removesuffix(".git").rstrip("/") == "usaturn/maatlog-poc"
 
 
+def _source_primary_worktree() -> Path:
+    """Resolve the primary worktree sharing this module's Git common directory."""
+    try:
+        source_file = Path(__file__).resolve(strict=True)
+    except OSError as error:
+        raise ArtifactError(Path(__file__), "module source is not available in a Git checkout") from error
+    source_root = Path(_git_read(source_file.parent, "rev-parse", "--show-toplevel")).resolve()
+    common_dir = Path(_git_read(source_root, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
+    records = _git_read(source_root, "worktree", "list", "--porcelain").split("\n\n")
+    entries = [record.splitlines() for record in records if record.strip()]
+    source_entry = next(
+        (entry for entry in entries if f"worktree {source_root}" in entry),
+        None,
+    )
+    primary_entry = next(
+        (
+            entry
+            for entry in entries
+            if any(line.startswith("worktree ") for line in entry)
+            and not any(line.startswith("gitdir ") for line in entry)
+        ),
+        None,
+    )
+    if source_entry is None or primary_entry is None:
+        raise ArtifactError(source_file, "module source is not in a registered Git worktree")
+    primary_line = next(line for line in primary_entry if line.startswith("worktree "))
+    primary_root = Path(primary_line.removeprefix("worktree ")).resolve()
+    if not (primary_root / ".git").is_dir() or (primary_root / ".git").is_symlink():
+        raise ArtifactError(source_file, "module source's primary Git worktree is unavailable")
+    if (primary_root / ".git").resolve() != common_dir:
+        raise ArtifactError(source_file, "module source's primary worktree does not match its Git common directory")
+    return primary_root
+
+
 def _require_canonical_parent_root(root: Path) -> Path:
     """Require the primary, non-linked checkout for the parent repository."""
     base = _root_path(root)
@@ -160,6 +194,8 @@ def _require_canonical_parent_root(root: Path) -> Path:
     origin = _git_read(base, "config", "--local", "--get", "remote.origin.url")
     if not _is_parent_origin(origin):
         raise ArtifactError(root, "artifact root origin is not usaturn/maatlog-poc")
+    if base != _source_primary_worktree():
+        raise ArtifactError(root, "artifact root does not match this module source's canonical checkout")
     return base
 
 

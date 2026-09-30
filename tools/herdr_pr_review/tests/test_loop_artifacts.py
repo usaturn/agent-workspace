@@ -61,6 +61,17 @@ def _canonical_parent_repo(tmp_path: Path, name: str = "parent") -> Path:
     return root
 
 
+def _source_bound_parent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = _canonical_parent_repo(tmp_path)
+    source = tmp_path / "feature-source"
+    _git(root, "worktree", "add", "--quiet", "-b", "feature-source", str(source))
+    module_path = source / "tools/herdr_pr_review/loop_artifacts.py"
+    module_path.parent.mkdir(parents=True)
+    module_path.write_text("# isolated module source anchor\n", encoding="utf-8")
+    monkeypatch.setattr(loop_artifacts, "__file__", str(module_path))
+    return root
+
+
 def _context(phase: LoopPhase = LoopPhase.REVIEW, *, run_id: str = "run-1", head: str = HEAD) -> LoopContext:
     return LoopContext(
         run_id=run_id,
@@ -295,8 +306,8 @@ def test_manifest_input_validation_rejects_symlinked_review(tmp_path: Path) -> N
         validate_manifest_inputs(manifest, root=tmp_path)
 
 
-def test_spec_validation_detects_tampering_and_symlink_escape(tmp_path: Path) -> None:
-    root = _canonical_parent_repo(tmp_path)
+def test_spec_validation_detects_tampering_and_symlink_escape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _source_bound_parent(tmp_path, monkeypatch)
     manifest = _manifest(root)
     plan = _plan(root, manifest)
     spec = root / plan.spec_path
@@ -314,9 +325,9 @@ def test_spec_validation_detects_tampering_and_symlink_escape(tmp_path: Path) ->
 
 
 def test_plan_artifact_validation_binds_manifest_inputs_and_spec(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    root = _canonical_parent_repo(tmp_path)
+    root = _source_bound_parent(tmp_path, monkeypatch)
     manifest = _manifest(root)
     plan = _plan(root, manifest)
     settings = EffectiveLoopSettings(
@@ -365,8 +376,10 @@ def test_artifact_reference_rejects_invalid_sha256() -> None:
         ArtifactReference(path=Path("result.json"), sha256="not-a-hash")
 
 
-def test_plan_spec_is_canonical_and_limited_to_superpowers_directory(tmp_path: Path) -> None:
-    root = _canonical_parent_repo(tmp_path)
+def test_plan_spec_is_canonical_and_limited_to_superpowers_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _source_bound_parent(tmp_path, monkeypatch)
     manifest = _manifest(root)
     plan = _plan(root, manifest)
     assert hasattr(loop_artifacts, "render_plan_spec")
@@ -388,8 +401,10 @@ def test_plan_spec_is_canonical_and_limited_to_superpowers_directory(tmp_path: P
         loop_artifacts.validate_plan_spec(Path("outside/plan.md"), "a" * 64, plan=plan, root=root)
 
 
-def test_spec_artifact_root_must_be_canonical_parent_main_checkout(tmp_path: Path) -> None:
-    canonical = _canonical_parent_repo(tmp_path)
+def test_spec_artifact_root_must_be_canonical_parent_main_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    canonical = _source_bound_parent(tmp_path, monkeypatch)
     manifest = _manifest(canonical)
     plan = _plan(canonical, manifest)
     reference = ArtifactReference(path=plan.spec_path, sha256=plan.spec_sha256)
@@ -408,6 +423,13 @@ def test_spec_artifact_root_must_be_canonical_parent_main_checkout(tmp_path: Pat
         loop_artifacts.save_plan_spec(plan, plan.spec_path, root=foreign)
     with pytest.raises(ArtifactError, match="origin|parent"):
         loop_artifacts.validate_plan_spec(plan.spec_path, reference.sha256, plan=plan, root=foreign)
+
+    same_origin_clone = _canonical_parent_repo(tmp_path, "same-origin-clone")
+    clone_spec = same_origin_clone / plan.spec_path
+    clone_spec.parent.mkdir(parents=True)
+    clone_spec.write_bytes((canonical / plan.spec_path).read_bytes())
+    with pytest.raises(ArtifactError, match="source|canonical|checkout"):
+        loop_artifacts.validate_plan_spec(plan.spec_path, reference.sha256, plan=plan, root=same_origin_clone)
 
     linked = tmp_path / "linked"
     _git(canonical, "worktree", "add", "--quiet", "-b", "linked-fixture", str(linked))
