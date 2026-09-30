@@ -41,6 +41,6 @@ Reviewer は `findings` の id/content、planner は全 finding の disposition/
 
 ### 停止時の記録
 
-完了 helper が拒否した場合は helper が失敗結果を記録済みなので、再実行せずにそのまま停止する（完了 helper は `review-complete`・`plan-complete`・`implementation-complete`）。それ以外の理由で成果を作らずに停止するとき（request-inspect の結果が指示と一致しない、input-write が拒否した、安全な Fix や検証を定義できない、指定外の変更が必要など）は、controller が提示した `fail --request ... --main-root ... --reason '<一行の理由>'` を一度だけ実行してから停止する。request が stale で `fail` も拒否された場合は、それ以上何も書かない。記録した理由は controller の summary に表示され、フェーズの期限切れを待たずに loop が停止する。
+成果を作らずに停止するとき（request-inspect の結果が指示と一致しない、input-write が拒否した、安全な Fix や検証を定義できない、指定外の変更が必要、完了 helper の `review-complete`・`plan-complete`・`implementation-complete` が拒否したなど）は、再実行せずに、controller が提示した `fail --request ... --main-root ... --reason '<一行の理由>'` を一度だけ実行してから停止する。helper が既に失敗結果を記録していれば `fail` は拒否されるので、それ以上何もしない。request が stale で `fail` も拒否された場合も同じである。記録した理由は controller の summary に表示される。止まった worker の枠は期限を待たずに失敗扱いになり、planner と executor のフェーズはすぐに停止する。review フェーズは、ほかの reviewer の完了か期限を待ってから停止する。
 
 Worker の JSON schema、path、ID、HEAD、所有権の検証を helper に委ねる。helper が拒否した結果を手動保存・修正して成功扱いにしない。失敗時はそのまま停止し、確認できた request/context と保存済み成果物のみを報告する。

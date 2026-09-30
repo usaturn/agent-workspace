@@ -519,3 +519,4 @@ def test_private_loop_section_follows_the_standalone_rules_instead_of_capturing_
     assert rules < first_rule < loop < steps
     assert "LOOP_CONTEXT_V1=" in content[loop:steps]
     assert "review-complete" in content[loop:steps]
+    assert "何も書かず" not in content[loop:steps]

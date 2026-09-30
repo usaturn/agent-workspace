@@ -148,7 +148,8 @@ def test_private_workers_record_why_they_stop_with_the_request_bound_fail_helper
     for path in (AGENTS_LOOP, CLAUDE_LOOP, AGENTS_REVIEW, CLAUDE_REVIEW, DEVIN_REVIEW, AGENTS_PLAN, CLAUDE_PLAN):
         content = read(path)
         assert "`fail --request ... --main-root ... --reason '<一行の理由>'`" in content, path
-        assert "完了 helper が拒否した場合は helper が失敗結果を記録済み" in content, path
+        assert "helper が既に失敗結果を記録していれば `fail` は拒否される" in content, path
+        assert "失敗結果を記録済みなので" not in content, path
     frontmatter = read(CLAUDE_REVIEW).split("---", 2)[1]
     assert "Bash(uv run *loop_worker fail *)" in frontmatter
 
@@ -167,6 +168,13 @@ def test_loop_startup_from_an_agent_runs_in_the_background_and_is_monitored() ->
         assert "run_in_background" in content
         assert "monitoring-long-tasks" in content
         assert "前景" in content
+
+
+def test_stop_docs_say_only_the_stopped_slot_skips_the_timeout() -> None:
+    interfaces = read(REPO_ROOT / "tools/herdr_pr_review/interfaces.rst")
+    for content in (read(AGENTS_LOOP), read(CLAUDE_LOOP), read(README), interfaces):
+        assert "フェーズの期限を待たずに停止" not in content
+        assert "ほかの reviewer の完了か期限" in content
 
 
 def test_readme_documents_owner_recovery_and_claude_executor_permissions() -> None:
