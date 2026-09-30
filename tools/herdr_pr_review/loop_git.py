@@ -10,7 +10,7 @@ import re
 import subprocess
 import tempfile
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any, Protocol, cast
 from urllib.parse import urlparse
@@ -85,6 +85,7 @@ class CommandRunner(Protocol):
         check: bool = True,
         shell: bool = False,
         timeout: float | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         """argv を shell=False で、必要なら期限付きで実行する。"""
         ...
@@ -97,6 +98,7 @@ def run_command(
     check: bool = True,
     shell: bool = False,
     timeout: float | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """環境由来の Git override を除き、配列 argv のみで実行する。"""
     if shell:
@@ -110,12 +112,10 @@ def run_command(
         "GIT_OBJECT_DIRECTORY",
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         "GIT_CEILING_DIRECTORIES",
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_COUNT",
-        "GIT_CONFIG_GLOBAL",
-        "GIT_CONFIG_SYSTEM",
     ):
         environment.pop(name, None)
+    if env is not None:
+        environment.update(env)
     return subprocess.run(
         list(argv),
         cwd=cwd,
@@ -185,7 +185,7 @@ class GitPrAdapter:
             name = name[:-4]
         return name if _REPOSITORY_PATTERN.fullmatch(name) else None
 
-    def _validate_repository(self, target: PullRequestTarget) -> None:
+    def _validate_repository(self, target: PullRequestTarget, *, head_repository: str | None = None) -> None:
         top = self._run(("git", "-C", str(self.repo_root), "rev-parse", "--show-toplevel"))
         origin = self._run(("git", "-C", str(self.repo_root), "remote", "get-url", "origin"))
         rewrites = self._run(
@@ -194,23 +194,40 @@ class GitPrAdapter:
                 "-C",
                 str(self.repo_root),
                 "config",
-                "--local",
+                "--includes",
+                "--null",
                 "--get-regexp",
                 r"^url\..*\.(insteadof|pushinsteadof)$",
             ),
             check=False,
         )
-        if rewrites.returncode == 0:
-            raise GitAdapterError("Git URL rewrite could redirect a fetch or push destination")
-        if rewrites.returncode != 1:
+        if rewrites.returncode not in {0, 1}:
             raise GitAdapterError("Git URL rewrite configuration could not be verified")
+        rules: list[tuple[str, str, str]] = []
+        for record in rewrites.stdout.split("\0"):
+            if not record:
+                continue
+            key, separator, prefix = record.partition("\n")
+            if not separator:
+                raise GitAdapterError("Git URL rewrite configuration could not be parsed")
+            replacement, _, kind = key.removeprefix("url.").rpartition(".")
+            if not replacement or kind not in {"insteadof", "pushinsteadof"}:
+                raise GitAdapterError("Git URL rewrite configuration could not be parsed")
+            rules.append((replacement, prefix, kind))
+        destinations = [(f"https://github.com/{target.repository.value}.git", False)]
+        if head_repository is not None:
+            destinations.append((f"https://github.com/{head_repository}.git", True))
+        for destination, is_push_destination in destinations:
+            kinds = {"insteadof", "pushinsteadof"} if is_push_destination else {"insteadof"}
+            if any(kind in kinds and destination.startswith(prefix) for _replacement, prefix, kind in rules):
+                raise GitAdapterError("Git URL rewrite could redirect a fetch or push destination")
         actual_root = Path(top.stdout.strip()).resolve()
         actual_repository = self._normalize_github_repository(origin.stdout)
         if actual_root != self.repo_root or actual_repository != target.repository.value:
             raise GitAdapterError(f"repository root/origin does not match target {target.repository.value}")
 
     def _validate_worktree(self, worktree: Path, snapshot: PullRequestSnapshot) -> Path:
-        self._validate_repository(snapshot.target)
+        self._validate_repository(snapshot.target, head_repository=snapshot.head_repository)
         resolved = worktree.resolve(strict=True)
         owned = self._owned_worktrees.get(resolved)
         if owned != snapshot:
@@ -231,12 +248,15 @@ class GitPrAdapter:
         cwd: Path | None = None,
         check: bool = True,
         timeout: float | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         try:
-            if timeout is None:
-                result = self.runner(argv, cwd=cwd, check=check, shell=False)
-            else:
-                result = self.runner(argv, cwd=cwd, check=check, shell=False, timeout=timeout)
+            options: dict[str, Any] = {"cwd": cwd, "check": check, "shell": False}
+            if timeout is not None:
+                options["timeout"] = timeout
+            if env is not None:
+                options["env"] = env
+            result = self.runner(argv, **options)
         except (OSError, subprocess.CalledProcessError) as error:
             command = " ".join(argv[:3])
             raise GitAdapterError(f"{command}: command failed") from error
@@ -296,7 +316,7 @@ class GitPrAdapter:
         exists = self._git("cat-file", "-e", f"{snapshot.head_sha}^{{commit}}", check=False)
         if exists.returncode == 0:
             return
-        self._validate_repository(snapshot.target)
+        self._validate_repository(snapshot.target, head_repository=snapshot.head_repository)
         ref = f"refs/heads/{snapshot.head_branch}"
         self._git("check-ref-format", ref)
         url = f"https://github.com/{snapshot.head_repository}.git"
@@ -312,7 +332,7 @@ class GitPrAdapter:
         on_allocated: Callable[[Path], None] | None = None,
     ) -> Path:
         """Allocate and record an isolated worktree before fetch/add can partially fail."""
-        self._validate_repository(snapshot.target)
+        self._validate_repository(snapshot.target, head_repository=snapshot.head_repository)
         if snapshot.state != "OPEN":
             raise GitAdapterError("cannot create a worktree for a non-open pull request")
         if snapshot.head_branch == "main":
@@ -395,36 +415,55 @@ class GitPrAdapter:
                 raise GitAdapterError("symlink changes are forbidden")
         return paths
 
+    def _source_tree_sha(self, worktree: Path, base_sha: str) -> str:
+        """Build a Git tree from pinned sources, treating gitlinks as opaque entries."""
+        listing = self._run(("git", "-C", str(worktree), "ls-tree", "-r", "-z", "--full-tree", base_sha)).stdout
+        gitlinks: list[str] = []
+        for entry in listing.split("\0"):
+            if not entry:
+                continue
+            metadata, separator, path = entry.partition("\t")
+            if not separator:
+                raise GitAdapterError("pinned source tree listing could not be parsed")
+            if metadata.startswith("160000 commit "):
+                gitlinks.append(path)
+        pathspecs = (".", *(f":(top,exclude,literal){path}" for path in gitlinks))
+        with tempfile.TemporaryDirectory(prefix="maatlog-source-index-") as temporary:
+            environment = {"GIT_INDEX_FILE": str(Path(temporary) / "index")}
+            self._run(
+                ("git", "-C", str(worktree), "read-tree", f"{base_sha}^{{tree}}"),
+                env=environment,
+            )
+            self._run(
+                (
+                    "git",
+                    "-C",
+                    str(worktree),
+                    "-c",
+                    "core.filemode=true",
+                    "add",
+                    "--all",
+                    "--",
+                    *pathspecs,
+                ),
+                env=environment,
+            )
+            tree = self._run(("git", "-C", str(worktree), "write-tree"), env=environment).stdout.strip()
+        if not _SHA_PATTERN.fullmatch(tree):
+            raise GitAdapterError("canonical source tree identity is invalid")
+        return tree
+
+    @staticmethod
+    def _fingerprint_tree_sha(tree_sha: str) -> str:
+        return hashlib.sha256(tree_sha.encode("ascii")).hexdigest()
+
     def fingerprint(self, worktree: Path, *, base_sha: str) -> str:
-        """Hash the full tracked/unignored source tree, independent of the per-HEAD delta."""
+        """Return a SHA-256 fingerprint derived from the canonical Git source tree."""
         snapshot = self._owned_snapshot(worktree)
         if base_sha != snapshot.head_sha:
             raise GitAdapterError("requested fingerprint base differs from the owned worktree head")
         resolved = self._validate_worktree(worktree, snapshot)
-        listing = self._git("-C", str(resolved), "ls-files", "--cached", "--others", "--exclude-standard", "-z").stdout
-        paths = tuple(sorted(set(path for path in listing.split("\0") if path)))
-        digest = hashlib.sha256()
-        for relative in paths:
-            self._validate_changed_path(relative)
-            path = resolved / relative
-            digest.update(relative.encode("utf-8", errors="surrogateescape"))
-            digest.update(b"\0")
-            try:
-                info = path.lstat()
-            except FileNotFoundError:
-                continue
-            if path.is_symlink():
-                digest.update(b"symlink\0")
-                digest.update(os.readlink(path).encode("utf-8", errors="surrogateescape"))
-            elif path.is_file():
-                digest.update(b"file\0")
-                digest.update(str(info.st_mode & 0o777).encode())
-                digest.update(b"\0")
-                digest.update(path.read_bytes())
-            else:
-                raise GitAdapterError("source tree contains a non-regular file")
-            digest.update(b"\0")
-        return digest.hexdigest()
+        return self._fingerprint_tree_sha(self._source_tree_sha(resolved, base_sha))
 
     @staticmethod
     def _text(value: str | bytes | None) -> str:
@@ -552,17 +591,20 @@ class GitPrAdapter:
         pre_staged_paths = tuple(sorted(path for path in pre_staged.split("\0") if path))
         if any(path not in paths for path in pre_staged_paths):
             raise GitAdapterError("index contains staged paths outside the adopted changes")
-        self._git("-C", str(worktree), "add", "--", *paths)
+        self._git("-C", str(worktree), "-c", "core.filemode=true", "add", "--", *paths)
         staged = self._git(
             "-C", str(worktree), "diff", "--cached", "--name-only", "--no-renames", "-z", base_sha, "--"
         ).stdout
         staged_paths = tuple(sorted(path for path in staged.split("\0") if path))
         if staged_paths != paths:
             raise GitAdapterError("Git staged paths differ from the verified changed paths")
-        if self.fingerprint(worktree, base_sha=base_sha) != verified_fingerprint:
+        source_tree = self._source_tree_sha(worktree, base_sha)
+        if self._fingerprint_tree_sha(source_tree) != verified_fingerprint:
             raise GitAdapterError("source tree changed while staging adopted paths")
         self._git("-C", str(worktree), "diff", "--cached", "--check", base_sha, "--")
         expected_tree = self._git("-C", str(worktree), "write-tree").stdout.strip()
+        if expected_tree != source_tree:
+            raise GitAdapterError("staged tree does not match the verified source tree")
         self._git("-C", str(worktree), "commit", "-m", message)
         commit_sha = self._git("-C", str(worktree), "rev-parse", "HEAD").stdout.strip()
         committed_tree = self._git("-C", str(worktree), "rev-parse", f"{commit_sha}^{{tree}}").stdout.strip()
@@ -575,7 +617,11 @@ class GitPrAdapter:
             or committed_tree != expected_tree
         ):
             raise GitAdapterError("new commit is not the verified direct child tree of the fixed head")
-        if self.fingerprint(worktree, base_sha=base_sha) != verified_fingerprint:
+        committed_source_tree = self._source_tree_sha(worktree, base_sha)
+        if (
+            committed_source_tree != committed_tree
+            or self._fingerprint_tree_sha(committed_source_tree) != verified_fingerprint
+        ):
             raise GitAdapterError("commit hook changed the verified source tree")
         status = self._git("-C", str(worktree), "status", "--porcelain=v1", "--untracked-files=all").stdout
         if status:
@@ -584,7 +630,7 @@ class GitPrAdapter:
 
     def push(self, snapshot: PullRequestSnapshot, *, commit_sha: str) -> None:
         """Push one exact child commit only if the confirmed remote branch still equals the source."""
-        self._validate_repository(snapshot.target)
+        self._validate_repository(snapshot.target, head_repository=snapshot.head_repository)
         if not _SHA_PATTERN.fullmatch(commit_sha):
             raise GitAdapterError("push commit SHA is invalid")
         if snapshot.state != "OPEN":

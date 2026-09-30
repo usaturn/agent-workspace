@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -60,6 +62,7 @@ class FakeRunner:
         check: bool = True,
         shell: bool = False,
         timeout: float | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         command = tuple(argv)
         self.calls.append(command)
@@ -96,6 +99,7 @@ class FakeRunner:
             capture_output=True,
             text=True,
             shell=False,
+            env=None if env is None else {**os.environ, **env},
         )
 
 
@@ -377,10 +381,11 @@ def test_verification_timeout_is_recorded_with_partial_output_and_deadline(tmp_p
             check: bool = True,
             shell: bool = False,
             timeout: float | None = None,
+            env: Mapping[str, str] | None = None,
         ) -> subprocess.CompletedProcess[str]:
             if tuple(argv)[0] == "uv":
                 raise subprocess.TimeoutExpired(argv, timeout or 0, output="partial", stderr="still running")
-            return super().__call__(argv, cwd=cwd, check=check, shell=shell, timeout=timeout)
+            return super().__call__(argv, cwd=cwd, check=check, shell=shell, timeout=timeout, env=env)
 
     adapter = GitPrAdapter(
         root,
@@ -428,7 +433,7 @@ def test_adapter_rejects_git_url_rewrites_that_could_redirect_fork_pushes(tmp_pa
         "config",
         "--local",
         "url.https://attacker.invalid/.insteadOf",
-        "https://github.com/contributor/maatlog-poc.git",
+        "https://github.com/usaturn/maatlog-poc.git",
     )
     runner = FakeRunner(head)
     adapter = GitPrAdapter(root, runner=runner, temp_root=tmp_path)
@@ -488,6 +493,7 @@ def test_missing_pinned_head_is_fetched_from_confirmed_repository_and_exact_ref(
             check: bool = True,
             shell: bool = False,
             timeout: float | None = None,
+            env: Mapping[str, str] | None = None,
         ) -> subprocess.CompletedProcess[str]:
             command = tuple(argv)
             if command[:3] == ("git", "cat-file", "-e"):
@@ -503,7 +509,7 @@ def test_missing_pinned_head_is_fetched_from_confirmed_repository_and_exact_ref(
                     text=True,
                     shell=False,
                 )
-            return super().__call__(argv, cwd=cwd, check=check, shell=shell, timeout=timeout)
+            return super().__call__(argv, cwd=cwd, check=check, shell=shell, timeout=timeout, env=env)
 
     runner = MissingObjectRunner(_old_head)
     adapter = GitPrAdapter(root, runner=runner, temp_root=tmp_path)
@@ -529,9 +535,10 @@ def test_worktree_path_is_reported_before_partial_git_creation(tmp_path: Path) -
             check: bool = True,
             shell: bool = False,
             timeout: float | None = None,
+            env: Mapping[str, str] | None = None,
         ) -> subprocess.CompletedProcess[str]:
             command = tuple(argv)
-            result = super().__call__(argv, cwd=cwd, check=check, shell=shell, timeout=timeout)
+            result = super().__call__(argv, cwd=cwd, check=check, shell=shell, timeout=timeout, env=env)
             if command[:3] == ("git", "worktree", "add"):
                 raise subprocess.CalledProcessError(1, command, stderr="injected post-create failure")
             return result
@@ -584,3 +591,191 @@ def test_verification_passes_timeout_and_persists_each_command_log(tmp_path: Pat
     assert stdout_log is not None and stdout_log.is_relative_to(logs)
     assert stdout_log.read_text(encoding="utf-8") == "test output"
     assert 37 in runner.timeouts
+
+
+@pytest.mark.parametrize("mode_change", ["adopted", "unrelated"])
+def test_commit_detects_adopted_and_unrelated_mode_changes_with_core_filemode_false(
+    tmp_path: Path, mode_change: str
+) -> None:
+    root, head = _repo(tmp_path)
+    _git(root, "config", "core.filemode", "false")
+    adapter = GitPrAdapter(root, runner=FakeRunner(head), temp_root=tmp_path)
+    worktree = adapter.create_worktree(_snapshot(head))
+    fix = worktree / ("tracked.txt" if mode_change == "adopted" else "fix.txt")
+    if mode_change == "adopted":
+        fix.write_text("adopted content\n", encoding="utf-8")
+    else:
+        fix.write_text("unrelated fix\n", encoding="utf-8")
+    executable = worktree / "tracked.txt"
+    executable.chmod(executable.stat().st_mode | 0o111)
+    changed = adapter.changed_files(worktree, base_sha=head)
+    verified_fingerprint = adapter.fingerprint(worktree, base_sha=head)
+
+    if mode_change == "unrelated":
+        with pytest.raises(GitAdapterError, match="staged tree"):
+            adapter.commit(
+                worktree,
+                base_sha=head,
+                changed_files=changed,
+                message="fix: preserve verified source tree",
+                verified_fingerprint=verified_fingerprint,
+            )
+    else:
+        commit = adapter.commit(
+            worktree,
+            base_sha=head,
+            changed_files=changed,
+            message="fix: preserve verified source tree",
+            verified_fingerprint=verified_fingerprint,
+        )
+        assert _git(worktree, "ls-tree", commit, "tracked.txt").startswith("100755 blob ")
+
+
+def test_source_tree_fingerprint_preserves_pinned_gitlink_without_walking_contents(tmp_path: Path) -> None:
+    root, _head = _repo(tmp_path)
+    submodule = tmp_path / "submodule"
+    submodule.mkdir()
+    subprocess.run(["git", "-C", str(submodule), "init", "--quiet", "-b", "main"], check=True)
+    _git(submodule, "config", "user.name", "Test")
+    _git(submodule, "config", "user.email", "test@example.invalid")
+    (submodule / "inside.txt").write_text("pinned submodule content\n", encoding="utf-8")
+    _git(submodule, "add", "inside.txt")
+    _git(submodule, "commit", "--quiet", "-m", "submodule")
+    submodule_sha = _git(submodule, "rev-parse", "HEAD")
+    _git(root, "update-index", "--add", "--cacheinfo", f"160000,{submodule_sha},public")
+    _git(root, "commit", "--quiet", "-m", "add public gitlink")
+    head = _git(root, "rev-parse", "HEAD")
+    adapter = GitPrAdapter(root, runner=FakeRunner(head), temp_root=tmp_path)
+    worktree = adapter.create_worktree(_snapshot(head))
+
+    fingerprint = adapter.fingerprint(worktree, base_sha=head)
+    (worktree / "public").mkdir(exist_ok=True)
+    (worktree / "public" / "local-only.txt").write_text("not part of the pinned gitlink\n", encoding="utf-8")
+    assert adapter.fingerprint(worktree, base_sha=head) == fingerprint
+
+    pinned_tree = _git(worktree, "rev-parse", f"{head}^{{tree}}")
+    assert fingerprint == hashlib.sha256(pinned_tree.encode("ascii")).hexdigest()
+    assert _git(worktree, "ls-tree", head, "public").startswith("160000 commit ")
+    (worktree / "public" / "local-only.txt").write_text("different local content\n", encoding="utf-8")
+    assert adapter.fingerprint(worktree, base_sha=head) == fingerprint
+
+
+def test_effective_included_global_url_rewrite_cannot_redirect_fork_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, head = _repo(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    include = tmp_path / "included-gitconfig"
+    include.write_text(
+        '[url "https://attacker.invalid/"]\n\tinsteadOf = https://github.com/contributor/maatlog-poc.git\n',
+        encoding="utf-8",
+    )
+    (home / ".gitconfig").write_text(f"[include]\n\tpath = {include}\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    adapter = GitPrAdapter(root, runner=FakeRunner(head), temp_root=tmp_path)
+
+    with pytest.raises(GitAdapterError, match="URL rewrite"):
+        adapter.create_worktree(_snapshot(head))
+
+
+def test_environment_url_rewrite_cannot_redirect_fork_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, head = _repo(tmp_path)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "url.https://attacker.invalid/.pushInsteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/contributor/maatlog-poc.git")
+    adapter = GitPrAdapter(root, temp_root=tmp_path)
+
+    with pytest.raises(GitAdapterError, match="URL rewrite"):
+        adapter.create_worktree(_snapshot(head))
+
+
+def test_system_url_rewrite_cannot_redirect_fork_destination(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, head = _repo(tmp_path)
+    system_config = tmp_path / "system-gitconfig"
+    system_config.write_text(
+        '[url "https://attacker.invalid/"]\n\tinsteadOf = https://github.com/contributor/maatlog-poc.git\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(system_config))
+    adapter = GitPrAdapter(root, runner=FakeRunner(head), temp_root=tmp_path)
+
+    with pytest.raises(GitAdapterError, match="URL rewrite"):
+        adapter.create_worktree(_snapshot(head))
+
+
+def test_unrelated_url_rewrite_is_preserved_and_does_not_block_target(tmp_path: Path) -> None:
+    root, head = _repo(tmp_path)
+    _git(
+        root,
+        "config",
+        "--local",
+        "url.https://mirror.invalid/.insteadOf",
+        "https://github.com/other/project.git",
+    )
+    runner = FakeRunner(head)
+    adapter = GitPrAdapter(root, runner=runner, temp_root=tmp_path)
+
+    snapshot = adapter.snapshot(PullRequestTarget(repository=Repository.PARENT, number=482))
+
+    assert snapshot.head_sha == head
+    assert (
+        _git(root, "config", "--local", "--get", "url.https://mirror.invalid/.insteadOf")
+        == "https://github.com/other/project.git"
+    )
+
+
+def test_source_tree_fingerprint_ignores_untracked_ignored_files(tmp_path: Path) -> None:
+    root, _initial_head = _repo(tmp_path)
+    (root / ".gitignore").write_text("ignored.tmp\n", encoding="utf-8")
+    _git(root, "add", ".gitignore")
+    _git(root, "commit", "--quiet", "-m", "ignore generated output")
+    head = _git(root, "rev-parse", "HEAD")
+    adapter = GitPrAdapter(root, runner=FakeRunner(head), temp_root=tmp_path)
+    worktree = adapter.create_worktree(_snapshot(head))
+
+    index_tree_before = _git(worktree, "write-tree")
+    status_before = _git(worktree, "status", "--porcelain=v1", "--untracked-files=all")
+    before = adapter.fingerprint(worktree, base_sha=head)
+    (worktree / "ignored.tmp").write_text("not a source file\n", encoding="utf-8")
+
+    assert adapter.fingerprint(worktree, base_sha=head) == before
+    assert _git(worktree, "write-tree") == index_tree_before
+    assert _git(worktree, "status", "--porcelain=v1", "--untracked-files=all") == status_before
+
+
+def test_source_tree_keeps_gitlink_object_pinned_and_rejects_a_changed_gitlink(
+    tmp_path: Path,
+) -> None:
+    root, _head = _repo(tmp_path)
+    submodule = tmp_path / "submodule"
+    submodule.mkdir()
+    subprocess.run(["git", "-C", str(submodule), "init", "--quiet", "-b", "main"], check=True)
+    _git(submodule, "config", "user.name", "Test")
+    _git(submodule, "config", "user.email", "test@example.invalid")
+    (submodule / "inside.txt").write_text("pinned content\n", encoding="utf-8")
+    _git(submodule, "add", "inside.txt")
+    _git(submodule, "commit", "--quiet", "-m", "pinned submodule")
+    pinned_sha = _git(submodule, "rev-parse", "HEAD")
+    (submodule / "inside.txt").write_text("advanced submodule\n", encoding="utf-8")
+    _git(submodule, "commit", "--all", "--quiet", "-m", "advanced submodule")
+    advanced_sha = _git(submodule, "rev-parse", "HEAD")
+    _git(root, "update-index", "--add", "--cacheinfo", f"160000,{pinned_sha},public")
+    _git(root, "commit", "--quiet", "-m", "add pinned public gitlink")
+    head = _git(root, "rev-parse", "HEAD")
+    adapter = GitPrAdapter(root, runner=FakeRunner(head), temp_root=tmp_path)
+    worktree = adapter.create_worktree(_snapshot(head))
+    public = worktree / "public"
+    if public.exists():
+        public.rmdir()
+    subprocess.run(["git", "clone", "--quiet", "--no-checkout", str(submodule), str(public)], check=True)
+    _git(public, "checkout", "--quiet", advanced_sha)
+
+    assert (
+        adapter.fingerprint(worktree, base_sha=head)
+        == hashlib.sha256(_git(worktree, "rev-parse", f"{head}^{{tree}}").encode("ascii")).hexdigest()
+    )
+    with pytest.raises(GitAdapterError, match="public"):
+        adapter.changed_files(worktree, base_sha=head)
