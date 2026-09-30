@@ -112,6 +112,25 @@ class LoopStatus(enum.StrEnum):
     STOPPED = "stopped"
 
 
+class LoopEventKind(enum.StrEnum):
+    REVIEW_COMPLETED = "review_completed"
+    PLAN_COMPLETED = "plan_completed"
+    IMPLEMENTATION_STARTED = "implementation_started"
+    IMPLEMENTATION_COMPLETED = "implementation_completed"
+    VERIFICATION_COMPLETED = "verification_completed"
+    COMMIT_CREATED = "commit_created"
+    PUSH_COMPLETED = "push_completed"
+    PUSH_FAILED = "push_failed"
+    HEAD_CONFIRMED = "head_confirmed"
+    HEAD_CONFIRMATION_FAILED = "head_confirmation_failed"
+    COMMENT_UPDATED = "comment_updated"
+    COMMENT_FAILED = "comment_failed"
+    VERIFICATION_FAILED = "verification_failed"
+    WORKTREE_CLEANED = "worktree_cleaned"
+    STOPPED = "stopped"
+    FAILED = "failed"
+
+
 class LoopContext(StrictModel):
     """ループ内の各結果を run・round・phase・対象 PR・完全な head SHA で識別する。"""
 
@@ -482,7 +501,7 @@ class VerificationResult(StrictModel):
 
 
 class LoopSummary(StrictModel):
-    """1 run の最終状態と完了した round 数。"""
+    """1 run の最終状態、実装開始数、round 別の判断・反映履歴。"""
 
     schema_version: Literal[1] = SCHEMA_VERSION
     context: LoopContext
@@ -490,11 +509,105 @@ class LoopSummary(StrictModel):
     rounds_completed: int = Field(ge=0, strict=True)
     final_head_sha: str
     detail: str = ""
+    implementation_starts: int = Field(default=0, ge=0, strict=True)
+    final_review_completed: bool = False
+    stop_reason: str | None = None
+    retained_worktrees: tuple[Path, ...] = ()
+    rounds: tuple[LoopRoundSummary, ...] = ()
+    disposition_counts: tuple[DispositionCount, ...] = ()
 
     @field_validator("final_head_sha")
     @classmethod
     def _check_final_head(cls, value: str) -> str:
         return _check_git_sha(value)
+
+
+class FindingClassification(StrictModel):
+    """1 件のレビュー指摘について、元分類・理由と採否を記録する。"""
+
+    finding_id: str = Field(min_length=1)
+    original_disposition: Disposition
+    original_reason: str = Field(min_length=1)
+    final_disposition: Disposition
+    decision_reason: str = Field(min_length=1)
+
+    @field_validator("finding_id", "original_reason", "decision_reason")
+    @classmethod
+    def _check_text(cls, value: str) -> str:
+        return _nonblank(value)
+
+
+class LoopEvent(StrictModel):
+    """Durable ledger に追記する1件の状態遷移と、その判断根拠。"""
+
+    schema_version: Literal[1] = SCHEMA_VERSION
+    sequence: int = Field(ge=1, strict=True)
+    kind: LoopEventKind
+    context: LoopContext
+    detail: str = ""
+    classifications: tuple[FindingClassification, ...] = ()
+    hold_action: str | None = None
+    policy_source: SettingProvenance | None = None
+    verification_commands: tuple[tuple[str, ...], ...] = ()
+    commit_sha: str | None = None
+    push_succeeded: bool | None = None
+
+    @field_validator("detail")
+    @classmethod
+    def _check_detail(cls, value: str) -> str:
+        return "" if not value else _nonblank(value)
+
+    @field_validator("hold_action")
+    @classmethod
+    def _check_hold_action(cls, value: str | None) -> str | None:
+        if value is not None and value not in {"skip", "fix"}:
+            raise ValueError("hold_action must be 'skip' or 'fix'")
+        return value
+
+    @field_validator("commit_sha")
+    @classmethod
+    def _check_commit_sha(cls, value: str | None) -> str | None:
+        return None if value is None else _check_git_sha(value)
+
+
+class LoopRoundSummary(StrictModel):
+    """各 round の分類・方針・検証・反映結果。"""
+
+    round_number: int = Field(ge=1, strict=True)
+    head_sha: str
+    classifications: tuple[FindingClassification, ...] = ()
+    hold_action: str
+    policy_source: SettingProvenance
+    implementation_started: bool = False
+    verification_commands: tuple[tuple[str, ...], ...] = ()
+    commit_sha: str | None = None
+    push_succeeded: bool = False
+    head_sha_after: str | None = None
+    stop_reason: str | None = None
+
+    @field_validator("head_sha", "head_sha_after")
+    @classmethod
+    def _check_sha(cls, value: str | None) -> str | None:
+        return None if value is None else _check_git_sha(value)
+
+    @field_validator("hold_action")
+    @classmethod
+    def _check_action(cls, value: str) -> str:
+        if value not in {"skip", "fix"}:
+            raise ValueError("hold_action must be 'skip' or 'fix'")
+        return value
+
+    @field_validator("commit_sha")
+    @classmethod
+    def _check_optional_commit(cls, value: str | None) -> str | None:
+        return None if value is None else _check_git_sha(value)
+
+
+class DispositionCount(StrictModel):
+    """累積した最終分類ごとの指摘数。"""
+
+    disposition: Disposition
+    count: int = Field(ge=0, strict=True)
 
 
 class LoopError(HerdrPrReviewError):

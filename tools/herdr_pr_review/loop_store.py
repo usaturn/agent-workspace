@@ -1,0 +1,436 @@
+"""Durable per-run ledger and PR-wide process locks."""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import BinaryIO, Callable, Literal, Self, cast
+
+from pydantic import ValidationError, model_validator
+
+from tools.herdr_pr_review.loop_artifacts import validate_manifest_inputs, validate_plan_artifacts
+from tools.herdr_pr_review.loop_models import (
+    DispositionCount,
+    EffectiveLoopSettings,
+    LoopContext,
+    LoopError,
+    LoopEvent,
+    LoopPlan,
+    LoopRoundSummary,
+    LoopStatus,
+    LoopSummary,
+    ReviewManifest,
+    StrictModel,
+)
+from tools.herdr_pr_review.models import PullRequestTarget
+
+_RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_SESSION_DIR_FACTORY = Callable[[Path, str], Path]
+
+
+class LoopStoreError(LoopError):
+    """Durable loop state could not be created, read, or updated safely."""
+
+
+class LoopLockError(LoopStoreError):
+    """Another live owner already holds the repository/PR loop lock."""
+
+
+class LoopRunRecord(StrictModel):
+    """Append-only event history and terminal summary for one durable run."""
+
+    schema_version: Literal[1] = 1
+    run_id: str
+    target: PullRequestTarget
+    created_at: str
+    state: Literal["running", "completed", "failed", "stopped"]
+    events: tuple[LoopEvent, ...] = ()
+    summary: LoopSummary | None = None
+    path: Path
+
+    @model_validator(mode="after")
+    def _check_record(self) -> Self:
+        if not _RUN_ID_PATTERN.fullmatch(self.run_id):
+            raise ValueError("unsafe run ID")
+        for sequence, event in enumerate(self.events, start=1):
+            if (
+                event.sequence != sequence
+                or event.context.run_id != self.run_id
+                or event.context.target != self.target
+            ):
+                raise ValueError("event sequence or identity does not match the ledger")
+        if self.state == "running":
+            if self.summary is not None:
+                raise ValueError("running ledger must not have a terminal summary")
+        elif (
+            self.summary is None
+            or self.summary.status.value != self.state
+            or self.summary.context.run_id != self.run_id
+            or self.summary.context.target != self.target
+        ):
+            raise ValueError("terminal ledger summary does not match its state")
+        return self
+
+
+class LoopLease:
+    """An advisory lock lease whose owner record is released only by matching token."""
+
+    def __init__(self, lock_file: BinaryIO, owner_path: Path, token: str) -> None:
+        self._lock_file = lock_file
+        self.owner_path = owner_path
+        self.owner_token = token
+        self._released = False
+
+    def __enter__(self) -> LoopLease:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.release()
+
+    def release(self) -> None:
+        if self._released:
+            return
+        try:
+            try:
+                raw_owner: object = json.loads(self.owner_path.read_text(encoding="utf-8"))
+            except OSError, ValueError:
+                raw_owner = None
+            owner = cast(dict[str, object], raw_owner) if isinstance(raw_owner, dict) else None
+            if owner is not None and owner.get("token") == self.owner_token:
+                self.owner_path.unlink(missing_ok=True)
+        finally:
+            fcntl.flock(self._lock_file.fileno(), fcntl.LOCK_UN)
+            self._lock_file.close()
+            self._released = True
+
+
+class LoopStore:
+    """Store run artifacts under an agent_tmp directory and coordinate per-PR ownership."""
+
+    def __init__(
+        self,
+        main_root: Path,
+        *,
+        session_dir_factory: _SESSION_DIR_FACTORY | None = None,
+    ) -> None:
+        self.main_root = self._validate_main_root(main_root)
+        self.common_dir = (self.main_root / ".git").resolve(strict=True)
+        factory = session_dir_factory or self._create_agent_tmp_session
+        try:
+            session_dir = factory(self.main_root, "pr-review-loop")
+            resolved_session = session_dir.resolve(strict=True)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise LoopStoreError("agent_tmp session directory could not be created") from error
+        allowed = self.main_root / "tmp" / "agents"
+        try:
+            resolved_session.relative_to(allowed.resolve(strict=False))
+        except ValueError as error:
+            raise LoopStoreError("session directory is outside main-root tmp/agents") from error
+        if not resolved_session.is_dir() or resolved_session.is_symlink():
+            raise LoopStoreError("agent_tmp session directory is invalid")
+        self.session_dir = resolved_session
+        self._records: dict[str, LoopRunRecord] = {}
+
+    @staticmethod
+    def _git(root: Path, *args: str) -> str:
+        environment = os.environ.copy()
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
+            environment.pop(name, None)
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(root), *args],
+                check=True,
+                capture_output=True,
+                text=True,
+                shell=False,
+                env=environment,
+                stdin=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise LoopStoreError("main root is not a usable Git checkout") from error
+        return result.stdout.strip()
+
+    @classmethod
+    def _validate_main_root(cls, root: Path) -> Path:
+        try:
+            resolved = root.resolve(strict=True)
+        except OSError as error:
+            raise LoopStoreError("main root does not exist") from error
+        if not resolved.is_dir() or (resolved / ".git").is_symlink() or not (resolved / ".git").is_dir():
+            raise LoopStoreError("LoopStore requires a primary Git worktree")
+        if Path(cls._git(resolved, "rev-parse", "--show-toplevel")).resolve() != resolved:
+            raise LoopStoreError("main root must be the Git repository root")
+        common_dir = Path(cls._git(resolved, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
+        if common_dir != (resolved / ".git").resolve():
+            raise LoopStoreError("LoopStore root must be the primary checkout, not a linked worktree")
+        return resolved
+
+    @staticmethod
+    def _create_agent_tmp_session(main_root: Path, topic: str) -> Path:
+        helper = Path(__file__).resolve().parents[2] / ".agents" / "scripts" / "agent_tmp.py"
+        try:
+            canonical_result = subprocess.run(
+                [sys.executable, str(helper), "root"],
+                check=True,
+                capture_output=True,
+                text=True,
+                shell=False,
+                stdin=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise LoopStoreError("agent_tmp could not resolve the parent main root") from error
+        try:
+            canonical_root = Path(canonical_result.stdout.strip()).resolve(strict=True)
+            requested_root = main_root.resolve(strict=True)
+        except OSError as error:
+            raise LoopStoreError("agent_tmp main root could not be verified") from error
+        if canonical_root != requested_root:
+            raise LoopStoreError("agent_tmp main root does not match the requested main root")
+        try:
+            result = subprocess.run(
+                [sys.executable, str(helper), "mkdir", topic],
+                check=True,
+                capture_output=True,
+                text=True,
+                shell=False,
+                stdin=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise LoopStoreError("agent_tmp refused to create the durable session directory") from error
+        created = Path(result.stdout.strip()).resolve(strict=True)
+        if created.parent != (main_root / "tmp" / "agents").resolve(strict=True):
+            raise LoopStoreError("agent_tmp returned a directory outside the requested main root")
+        return created
+
+    def _lock_paths(self, target: PullRequestTarget) -> tuple[Path, Path]:
+        key = hashlib.sha256(f"{target.repository.value}#{target.number}".encode()).hexdigest()
+        directory = self.common_dir / "herdr-pr-review" / "locks"
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory / f"{key}.lock", directory / f"{key}.owner.json"
+
+    def acquire(self, target: PullRequestTarget) -> LoopLease:
+        """Acquire one non-blocking lock per common Git directory/repository/PR."""
+        lock_path, owner_path = self._lock_paths(target)
+        lock_file: BinaryIO | None = None
+        try:
+            lock_file = lock_path.open("a+b")
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            if lock_file is not None:
+                lock_file.close()
+            raise LoopLockError(f"loop for {target.repository.value}#{target.number} is already active") from error
+        except OSError as error:
+            if lock_file is not None:
+                lock_file.close()
+            raise LoopStoreError("PR lock could not be acquired") from error
+        assert lock_file is not None
+        token = uuid.uuid4().hex
+        payload = json.dumps(
+            {
+                "token": token,
+                "pid": os.getpid(),
+                "repository": target.repository.value,
+                "pr_number": target.number,
+                "created_at": datetime.now(UTC).isoformat(),
+            },
+            sort_keys=True,
+        ).encode("utf-8")
+        temporary: Path | None = None
+        try:
+            descriptor, name = tempfile.mkstemp(prefix=".owner.", suffix=".tmp", dir=owner_path.parent)
+            temporary = Path(name)
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, owner_path)
+            temporary = None
+        except OSError as error:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            lock_file.close()
+            raise LoopStoreError("PR lock owner could not be recorded") from error
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        return LoopLease(lock_file, owner_path, token)
+
+    @staticmethod
+    def _validate_run_id(run_id: str) -> str:
+        if not _RUN_ID_PATTERN.fullmatch(run_id):
+            raise LoopStoreError("run ID is not a safe ledger filename")
+        return run_id
+
+    def ledger_path(self, run_id: str) -> Path:
+        return self.session_dir / f"{self._validate_run_id(run_id)}.json"
+
+    def _persist(self, record: LoopRunRecord) -> None:
+        path = self.ledger_path(record.run_id)
+        payload = record.model_dump_json(indent=2).encode("utf-8")
+        temporary: Path | None = None
+        try:
+            descriptor, name = tempfile.mkstemp(prefix=f".{record.run_id}.", suffix=".tmp", dir=self.session_dir)
+            temporary = Path(name)
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+            temporary = None
+            directory_fd = os.open(self.session_dir, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError as error:
+            raise LoopStoreError("durable loop ledger could not be saved") from error
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        self._records[record.run_id] = record.model_copy(update={"path": path})
+
+    def begin_run(self, run_id: str, target: PullRequestTarget) -> None:
+        """Create a new durable run ledger without overwriting previous run state."""
+        self._validate_run_id(run_id)
+        path = self.ledger_path(run_id)
+        if path.exists():
+            raise LoopStoreError("run ledger already exists")
+        record = LoopRunRecord(
+            run_id=run_id,
+            target=target,
+            created_at=datetime.now(UTC).isoformat(),
+            state="running",
+            path=path,
+        )
+        self._persist(record)
+
+    def _current_record(self, run_id: str) -> LoopRunRecord:
+        # Re-read on every update so external truncation or corruption is never overwritten.
+        return self.load_run(run_id)
+
+    def append_event(self, run_id: str, event: LoopEvent) -> None:
+        """Persist each typed state transition before its caller advances phases."""
+        record = self._current_record(run_id)
+        if record.state != "running" or record.summary is not None:
+            raise LoopStoreError("cannot append to a terminal run ledger")
+        if event.context.run_id != run_id or event.sequence != len(record.events) + 1:
+            raise LoopStoreError("event run ID or sequence does not match the ledger")
+        if event.context.target != record.target:
+            raise LoopStoreError("event PR target does not match the ledger")
+        self._persist(record.model_copy(update={"events": (*record.events, event)}))
+
+    def make_summary(
+        self,
+        *,
+        run_id: str,
+        context: LoopContext,
+        status: LoopStatus,
+        rounds_completed: int,
+        final_head_sha: str,
+        detail: str = "",
+        implementation_starts: int = 0,
+        final_review_completed: bool = False,
+        stop_reason: str | None = None,
+        retained_worktrees: tuple[Path, ...] = (),
+        rounds: tuple[LoopRoundSummary, ...] = (),
+        disposition_counts: tuple[DispositionCount, ...] = (),
+    ) -> LoopSummary:
+        """Build a typed summary with the run identity bound to its context."""
+        if context.run_id != run_id:
+            raise LoopStoreError("summary context run ID does not match")
+        return LoopSummary(
+            context=context,
+            status=status,
+            rounds_completed=rounds_completed,
+            final_head_sha=final_head_sha,
+            detail=detail,
+            implementation_starts=implementation_starts,
+            final_review_completed=final_review_completed,
+            stop_reason=stop_reason,
+            retained_worktrees=retained_worktrees,
+            rounds=rounds,
+            disposition_counts=disposition_counts,
+        )
+
+    def finish(self, summary: LoopSummary) -> None:
+        """Durably mark a run terminal while retaining the full event history."""
+        record = self._current_record(summary.context.run_id)
+        if record.state != "running" or summary.context.target != record.target:
+            raise LoopStoreError("terminal summary does not match an active run")
+        state = summary.status.value
+        self._persist(record.model_copy(update={"state": state, "summary": summary}))
+
+    def load_run(self, run_id: str) -> LoopRunRecord:
+        """Read and validate the on-disk ledger; malformed state is never ignored."""
+        path = self.ledger_path(run_id)
+        try:
+            raw_payload: object = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(raw_payload, dict):
+                raise ValueError("ledger root is not an object")
+            payload = cast(dict[str, object], raw_payload)
+            if payload.get("schema_version") != 1:
+                raise ValueError("ledger schema version is missing or unsupported")
+            raw_events = payload.get("events", [])
+            if not isinstance(raw_events, list):
+                raise ValueError("ledger events are not a list")
+            for raw_event in cast(list[object], raw_events):
+                if not isinstance(raw_event, dict):
+                    raise ValueError("ledger event is not an object")
+                event = cast(dict[str, object], raw_event)
+                raw_context = event.get("context")
+                if "schema_version" not in event or not isinstance(raw_context, dict):
+                    raise ValueError("event schema version is missing")
+                if "schema_version" not in cast(dict[str, object], raw_context):
+                    raise ValueError("event context schema version is missing")
+            raw_summary = payload.get("summary")
+            if raw_summary is not None:
+                if not isinstance(raw_summary, dict):
+                    raise ValueError("ledger summary is not an object")
+                summary = cast(dict[str, object], raw_summary)
+                raw_context = summary.get("context")
+                if "schema_version" not in summary or not isinstance(raw_context, dict):
+                    raise ValueError("summary schema version is missing")
+                if "schema_version" not in cast(dict[str, object], raw_context):
+                    raise ValueError("summary context schema version is missing")
+            record = LoopRunRecord.model_validate(payload)
+        except (OSError, ValueError, ValidationError, TypeError) as error:
+            raise LoopStoreError("durable loop ledger is missing or invalid") from error
+        if record.run_id != run_id or record.path != path:
+            raise LoopStoreError("durable loop ledger identity does not match its path")
+        self._records[run_id] = record
+        return record
+
+    def validate_manifest(self, manifest: ReviewManifest) -> None:
+        """Recheck all review input paths and hashes against the canonical main root."""
+        try:
+            validate_manifest_inputs(manifest, root=self.main_root)
+        except Exception as error:
+            raise LoopStoreError("review manifest inputs are missing or invalid") from error
+
+    def validate_plan(
+        self,
+        plan: LoopPlan,
+        *,
+        context: LoopContext,
+        settings: EffectiveLoopSettings,
+        manifest: ReviewManifest,
+    ) -> LoopPlan:
+        """Validate plan semantics, reviewed inputs, and canonical parent Spec bytes."""
+        try:
+            return validate_plan_artifacts(
+                plan,
+                context=context,
+                settings=settings,
+                manifest=manifest,
+                root=self.main_root,
+            )
+        except Exception as error:
+            raise LoopStoreError("plan or its durable artifacts are missing or invalid") from error
