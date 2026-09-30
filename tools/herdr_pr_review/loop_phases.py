@@ -70,6 +70,9 @@ from tools.herdr_pr_review.phase_runtime import StartupRequest, launch_and_wait
 RESULT_POLL_INTERVAL_SECONDS = 1.0
 PANE_LOG_LINES = 80
 _LOOP_SKILL = "pr-review-fix-loop"
+_INPUT_WRITE_ONCE = (
+    "input-write は完全な JSON で一度だけ実行する。既存の入力は上書きできないため、拒否されたら再実行せず停止する。"
+)
 _ResultT = TypeVar("_ResultT")
 
 
@@ -1098,7 +1101,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
             "レビュー本文は draft に保存する。finding sidecar は controller の request-bound input-write command に "
             "quoted shell here-string で標準入力に渡し、incoming path へ直接 Write/Edit しない。 "
             "JSON body は完全な current finding 集合に置き換える。 "
-            f"入力例: {input_example}; "
+            f"入力例: {input_example}; {_INPUT_WRITE_ONCE}"
             f"各 finding は id と content のみ。成功後、state_file に prepare の出力を指定して完了する: {complete}"
         )
 
@@ -1128,7 +1131,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
             "verification_argv が全て必要。不足・不安全な対象または検証は作り上げず停止する。 "
             "Hold の最終変換と Spec 描画は helper が行う。incoming path へ直接 Write/Edit せず、"
             "次の request-bound helper へ完全な現在の入力集合を quoted shell here-string で stdin に渡す: "
-            f"{input_example}; "
+            f"{input_example}; {_INPUT_WRITE_ONCE}"
             f"入力保存成功後にだけ plan-complete を一度実行する: {command}"
         )
 
@@ -1161,7 +1164,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
             "指定 worktree のコードだけを変更し、commit/push しない。"
             "result JSON は schema_version 1 と adopted_finding_ids/changed_files/detail/status を持つ "
             "result object にする。incoming path へ直接 Write/Edit せず、次の request-bound stdin helper を使う: "
-            f"{input_example}; "
+            f"{input_example}; {_INPUT_WRITE_ONCE}"
             f"JSON body を完全な実装結果に置き換えて保存後、完了コマンドを実行する: {command}"
         )
 

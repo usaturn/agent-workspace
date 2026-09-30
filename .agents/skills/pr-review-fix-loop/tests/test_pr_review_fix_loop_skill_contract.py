@@ -109,3 +109,23 @@ def test_readme_explains_n_repairs_as_n_plus_one_review_plan_executions() -> Non
     readme = (REPO_ROOT / ".devcontainer/README.md").read_text(encoding="utf-8")
     assert "N 回の修正には N+1 回の review/plan 実行" in readme
     assert "最後の round 番号は N（0 始まり）" in readme
+
+
+def test_claude_executor_skill_preapproves_only_its_private_helper_commands() -> None:
+    frontmatter = read(CLAUDE_LOOP).split("---", 2)[1]
+    allowed_lines = [line for line in frontmatter.splitlines() if line.startswith("allowed-tools:")]
+    assert len(allowed_lines) == 1
+    tools = {item.strip() for item in allowed_lines[0].removeprefix("allowed-tools:").split(",")}
+    assert tools == {
+        "Bash(uv run *loop_worker request-inspect *)",
+        "Bash(uv run *loop_worker input-write *)",
+        "Bash(uv run *loop_worker implementation-complete *)",
+    }
+
+
+def test_private_input_write_is_documented_as_a_single_complete_write() -> None:
+    for path in (AGENTS_LOOP, CLAUDE_LOOP, AGENTS_REVIEW, CLAUDE_REVIEW, AGENTS_PLAN, CLAUDE_PLAN):
+        content = read(path)
+        assert "input-write" in content
+        assert "完全な JSON で一度だけ実行する" in content, path
+        assert "既存の入力は上書きできない" in content, path

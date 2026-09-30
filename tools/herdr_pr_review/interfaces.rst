@@ -853,7 +853,7 @@ CLI は ``ReviewConfig`` と skill syntax を各 phase の起動に再利用し�
 
 終了 summary は有効設定と指定元、停止理由、実装開始数と round 数、最後の round に残る finding ID・元分類から最終分類・理由（nativeFix / HoldFix / HoldSkip / Skip の区別）、累積分類数、最後にレビューした HEAD と実際に観測した HEAD、検証 command/result/log、Spec/session/ledger/lock path、残存資源を表示する。終了値は対応 Fix が残らない完了が 0、最後の review 後に上限到達が 5、loop failure が 6、中断が 130。通常 CLI の既存終了値は変わらない。
 
-Private loop worker は ``LOOP_CONTEXT_V1`` と owner-bound controller request を受け取る。``python -m tools.herdr_pr_review.loop_worker request-inspect`` は worker が作業する前に current ledger request と owner token を検証する。reviewer/planner は version-1 JSON を stdin で ``input-write`` に渡し、helper が書き込み先を request の incoming path のみに限定する。reviewer/planner/executor の成果はそれぞれ ``review-complete`` / ``plan-complete`` / ``implementation-complete`` で保存し、executor は pre-commit 結果だけを渡す。関連検証、Git/PR の公開操作は controller だけが行う。
+Private loop worker は ``LOOP_CONTEXT_V1`` と owner-bound controller request を受け取る。``python -m tools.herdr_pr_review.loop_worker request-inspect`` は worker が作業する前に current ledger request と owner token を検証する。reviewer/planner/executor は version-1 JSON を stdin で ``input-write`` に一度だけ渡し、helper が書き込み先を request の incoming path のみに限定する。既存の入力は上書きしない。reviewer/planner/executor の成果はそれぞれ ``review-complete`` / ``plan-complete`` / ``implementation-complete`` で保存し、executor は pre-commit 結果だけを渡す。関連検証、Git/PR の公開操作は controller だけが行う。
 
 .. _herdr_pr_review_interfaces_artifact_error:
 

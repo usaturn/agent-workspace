@@ -510,7 +510,10 @@ def format_loop_summary(summary: LoopSummary, *, store: LoopStore, target: PullR
         f"実装対象の累積結果: nativeFix={native_applied}, HoldFix={hold_applied}"
     )
     final_round = summary.rounds[-1] if summary.rounds else None
-    if final_round is not None:
+    if final_round is not None and final_round.spec_path is None:
+        lines.append(f"最終round {final_round.round_number} の指摘分類: 不明（計画未完了）")
+        lines.append(f"最終round {final_round.round_number} の未対応Fix IDs: 不明（計画未完了）")
+    elif final_round is not None:
         outstanding = tuple(
             finding for finding in final_round.classifications if finding.final_disposition is Disposition.FIX
         )
@@ -527,7 +530,10 @@ def format_loop_summary(summary: LoopSummary, *, store: LoopStore, target: PullR
                 f"({finding_kind}) — {finding.original_reason} / {finding.decision_reason}"
             )
         remaining_ids = ", ".join(finding.finding_id for finding in outstanding) or "なし"
-        lines.append(f"最終round {final_round.round_number} の未対応Fix IDs: {remaining_ids}")
+        if final_round.push_succeeded:
+            lines.append(f"最終round {final_round.round_number} の push 済み・未再レビューの Fix IDs: {remaining_ids}")
+        else:
+            lines.append(f"最終round {final_round.round_number} の未対応Fix IDs: {remaining_ids}")
     for record in summary.rounds:
         lines.append(
             f"- round {record.round_number}: HEAD={record.head_sha}; "

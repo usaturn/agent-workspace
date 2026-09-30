@@ -382,6 +382,7 @@ def test_completed_review_closes_only_controller_owned_pane_and_tab(tmp_path: Pa
     assert "LOOP_CONTEXT_V1=" in prompt
     assert "review-prepare" in prompt and "review-complete" in prompt
     assert "request-inspect" in prompt
+    assert "input-write" in prompt and "完全な JSON で一度だけ実行する" in prompt
     assert shlex.quote(str(root)) in prompt
 
 
@@ -763,6 +764,8 @@ def test_planner_and_executor_use_durable_phase_bound_requests(
     assert "request-inspect" in fake.prompts[0][1]
     assert fake.prompts[1][1].startswith("/skill:pr-review-fix-loop")
     assert "request-inspect" in fake.prompts[1][1]
+    for prompt in (fake.prompts[0][1], fake.prompts[1][1]):
+        assert "input-write" in prompt and "完全な JSON で一度だけ実行する" in prompt
     assert "CUSTOM" not in fake.prompts[1][1]
     assert sum(fake.result_race_polls.values()) == 4
     assert [call.method for call in fake.calls].count("close_pane") == 2

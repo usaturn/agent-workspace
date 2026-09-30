@@ -236,40 +236,69 @@ def test_loop_exit_code_distinguishes_no_actionable_limit_and_failure(
     assert exit_code(summary) == expected
 
 
-def test_loop_summary_reports_final_outstanding_finding_classifications_separately_from_cumulative_totals(
-    tmp_path: Path,
-) -> None:
-    context = LoopContext(
+def _summary_context(round_number: int) -> LoopContext:
+    return LoopContext(
         run_id="summary-findings",
-        round_number=1,
+        round_number=round_number,
         phase=LoopPhase.REVIEW,
         repository=Repository.PARENT,
         pr_number=482,
         head_sha="b" * 40,
     )
+
+
+def _summary_round(round_number: int, hold_action: str, **fields: object) -> LoopRoundSummary:
+    return LoopRoundSummary.model_validate(
+        {
+            "round_number": round_number,
+            "head_sha": ("a" if round_number == 0 else "b") * 40,
+            "hold_action": hold_action,
+            "policy_source": SettingProvenance.RUNTIME,
+            "max_iterations": 1,
+            "max_iterations_source": SettingProvenance.RUNTIME,
+            **fields,
+        }
+    )
+
+
+def _render_summary(tmp_path: Path, summary: LoopSummary) -> str:
+    class Store:
+        session_dir = tmp_path
+        common_dir = tmp_path
+
+        def ledger_path(self, run_id: str) -> Path:
+            return self.session_dir / f"{run_id}.json"
+
+    return cli.format_loop_summary(
+        summary,
+        store=cast(cli.LoopStore, Store()),
+        target=PullRequestTarget(repository=Repository.PARENT, number=482),
+    )
+
+
+def test_loop_summary_reports_final_outstanding_finding_classifications_separately_from_cumulative_totals(
+    tmp_path: Path,
+) -> None:
     summary = LoopSummary(
-        context=context,
+        context=_summary_context(1),
         status=LoopStatus.STOPPED,
         rounds_completed=2,
         final_head_sha="b" * 40,
         last_reviewed_head_sha="b" * 40,
         stop_reason="max_iterations",
         rounds=(
-            LoopRoundSummary(
-                round_number=0,
-                head_sha="a" * 40,
-                hold_action="fix",
-                policy_source=SettingProvenance.RUNTIME,
-                max_iterations=1,
-                max_iterations_source=SettingProvenance.RUNTIME,
+            _summary_round(
+                0,
+                "fix",
                 native_fix_ids=("F-applied-native",),
                 hold_fix_ids=("F-applied-hold",),
                 native_fix_result="applied",
                 hold_fix_result="applied",
+                spec_path=tmp_path / "round-0-spec.md",
             ),
-            LoopRoundSummary(
-                round_number=1,
-                head_sha="b" * 40,
+            _summary_round(
+                1,
+                "fix",
                 classifications=(
                     FindingClassification(
                         finding_id="F-native",
@@ -287,44 +316,129 @@ def test_loop_summary_reports_final_outstanding_finding_classifications_separate
                     ),
                     FindingClassification(
                         finding_id="F-skip",
-                        original_disposition=Disposition.HOLD,
-                        original_reason="unsafe to fix",
+                        original_disposition=Disposition.SKIP,
+                        original_reason="style only",
                         final_disposition=Disposition.SKIP,
-                        decision_reason="details insufficient",
+                        decision_reason="not actionable",
                     ),
                 ),
-                hold_action="fix",
-                policy_source=SettingProvenance.RUNTIME,
-                max_iterations=1,
-                max_iterations_source=SettingProvenance.RUNTIME,
                 native_fix_ids=("F-native",),
                 hold_fix_ids=("F-hold",),
+                spec_path=tmp_path / "round-1-spec.md",
             ),
         ),
         disposition_counts=(
             DispositionCount(disposition=Disposition.FIX, count=4),
-            DispositionCount(disposition=Disposition.SKIP, count=2),
+            DispositionCount(disposition=Disposition.SKIP, count=1),
         ),
     )
 
-    class Store:
-        session_dir = tmp_path
-        common_dir = tmp_path
-
-        def ledger_path(self, run_id: str) -> Path:
-            return self.session_dir / f"{run_id}.json"
-
-    rendered = cli.format_loop_summary(
-        summary,
-        store=cast(cli.LoopStore, Store()),
-        target=PullRequestTarget(repository=Repository.PARENT, number=482),
-    )
+    rendered = _render_summary(tmp_path, summary)
 
     assert "最終round 1 の指摘分類:" in rendered
     assert "F-native: fix→fix (nativeFix) — native reason / still outstanding" in rendered
     assert "F-hold: hold→fix (HoldFix) — hold reason / hold policy selected fix" in rendered
-    assert "F-skip: hold→skip (HoldSkip) — unsafe to fix / details insufficient" in rendered
+    assert "F-skip: skip→skip (Skip) — style only / not actionable" in rendered
     assert "最終round 1 の未対応Fix IDs: F-native, F-hold" in rendered
     assert "累積分類数" in rendered
     assert "Fix=4" in rendered
     assert "実装対象の累積結果: nativeFix=1, HoldFix=1" in rendered
+
+
+def test_loop_summary_labels_hold_converted_to_skip_under_skip_policy(tmp_path: Path) -> None:
+    summary = LoopSummary(
+        context=_summary_context(0),
+        status=LoopStatus.COMPLETED,
+        rounds_completed=1,
+        final_head_sha="a" * 40,
+        last_reviewed_head_sha="a" * 40,
+        stop_reason="no_actionable_fixes",
+        rounds=(
+            _summary_round(
+                0,
+                "skip",
+                classifications=(
+                    FindingClassification(
+                        finding_id="F-hold",
+                        original_disposition=Disposition.HOLD,
+                        original_reason="needs a product decision",
+                        final_disposition=Disposition.SKIP,
+                        decision_reason="hold action is skip",
+                    ),
+                ),
+                spec_path=tmp_path / "round-0-spec.md",
+            ),
+        ),
+        disposition_counts=(DispositionCount(disposition=Disposition.SKIP, count=1),),
+    )
+
+    rendered = _render_summary(tmp_path, summary)
+
+    assert "F-hold: hold→skip (HoldSkip) — needs a product decision / hold action is skip" in rendered
+    assert "最終round 0 の未対応Fix IDs: なし" in rendered
+
+
+def test_loop_summary_does_not_report_no_residuals_when_the_final_round_was_never_planned(tmp_path: Path) -> None:
+    summary = LoopSummary(
+        context=_summary_context(1),
+        status=LoopStatus.FAILED,
+        rounds_completed=1,
+        final_head_sha="b" * 40,
+        last_reviewed_head_sha="a" * 40,
+        stop_reason="operation_failed",
+        rounds=(
+            _summary_round(
+                0,
+                "skip",
+                native_fix_ids=("F1",),
+                native_fix_result="applied",
+                push_succeeded=True,
+                spec_path=tmp_path / "round-0-spec.md",
+            ),
+            _summary_round(1, "skip", stop_reason="operation_failed"),
+        ),
+        disposition_counts=(DispositionCount(disposition=Disposition.FIX, count=1),),
+    )
+
+    rendered = _render_summary(tmp_path, summary)
+
+    assert "最終round 1 の指摘分類: 不明（計画未完了）" in rendered
+    assert "最終round 1 の未対応Fix IDs: 不明（計画未完了）" in rendered
+    assert "未対応Fix IDs: なし" not in rendered
+
+
+def test_loop_summary_distinguishes_pushed_but_unreviewed_fixes_from_outstanding_ones(tmp_path: Path) -> None:
+    summary = LoopSummary(
+        context=_summary_context(0),
+        status=LoopStatus.FAILED,
+        rounds_completed=1,
+        final_head_sha="b" * 40,
+        last_reviewed_head_sha="a" * 40,
+        stop_reason="operation_failed",
+        rounds=(
+            _summary_round(
+                0,
+                "skip",
+                classifications=(
+                    FindingClassification(
+                        finding_id="F1",
+                        original_disposition=Disposition.FIX,
+                        original_reason="bug",
+                        final_disposition=Disposition.FIX,
+                        decision_reason="fix it",
+                    ),
+                ),
+                native_fix_ids=("F1",),
+                native_fix_result="applied",
+                implementation_started=True,
+                push_succeeded=True,
+                spec_path=tmp_path / "round-0-spec.md",
+            ),
+        ),
+        disposition_counts=(DispositionCount(disposition=Disposition.FIX, count=1),),
+    )
+
+    rendered = _render_summary(tmp_path, summary)
+
+    assert "最終round 0 の push 済み・未再レビューの Fix IDs: F1" in rendered
+    assert "未対応Fix IDs: F1" not in rendered

@@ -2,6 +2,7 @@
 name: pr-review-fix-loop
 description: Use when the user explicitly invokes `herdr-pr-review <PR> --loop`, or when handling a current controller-issued private loop worker request; do not auto-start from ordinary review or planning requests.
 disable-model-invocation: true
+allowed-tools: Bash(uv run *loop_worker request-inspect *), Bash(uv run *loop_worker input-write *), Bash(uv run *loop_worker implementation-complete *)
 ---
 
 # PR review fix loop
@@ -27,7 +28,7 @@ herdr-pr-review <PR> --loop [--max-iterations N] [--hold-action skip|fix]
 
 ### Private input の安全な書き込み
 
-reviewer/planner/executor は controller が各自に提示した完全な `input-write` command を使い、入力 JSON を標準入力から渡す。CLI の引数と安全な quoting は次の形で、controller が実際の絶対パスを入れた完全な command を提示するため、command を作り直さない。JSON payload は shell 展開を防ぐ quoted here-string にする。CLI は current request を再検証し、JSON version と role を確認して `incoming/<request-id>.json` 以外には書かない。`Write` / `Edit` に incoming path の permission を追加しない。
+reviewer/planner/executor は controller が各自に提示した完全な `input-write` command を使い、入力 JSON を標準入力から渡す。CLI の引数と安全な quoting は次の形で、controller が実際の絶対パスを入れた完全な command を提示するため、command を作り直さない。JSON payload は shell 展開を防ぐ quoted here-string にする。CLI は current request を再検証し、JSON version と role を確認して `incoming/<request-id>.json` 以外には書かない。`Write` / `Edit` に incoming path の permission を追加しない。input-write は完全な JSON で一度だけ実行する。既存の入力は上書きできないため、拒否されたら再実行せず停止する。
 
 ```bash
 uv run --directory "$CODE_ROOT" --project "$CODE_ROOT/tools/devenv" --no-sync python -m tools.herdr_pr_review.loop_worker input-write --request "$REQUEST_PATH" --main-root "$MAIN_ROOT" <<< '{"schema_version":1,"findings":[]}'
