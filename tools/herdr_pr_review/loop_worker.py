@@ -359,6 +359,7 @@ def _session_dir(request_path: Path) -> Path:
 def _safe_write(path: Path, content: bytes, *, root: Path) -> None:
     if path.exists() or path.is_symlink():
         raise WorkerOperationError("worker output already exists; refusing to overwrite a previous result")
+    temporary: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.parent.resolve(strict=True).relative_to(root.resolve(strict=True))
@@ -367,19 +368,26 @@ def _safe_write(path: Path, content: bytes, *, root: Path) -> None:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        os.link(temporary, path)
+    except FileExistsError as error:
+        raise WorkerOperationError("worker output already exists; refusing to overwrite a previous result") from error
     except (OSError, ValueError) as error:
         raise WorkerOperationError("worker output could not be saved safely") from error
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def _replace_prepared_marker(path: Path, value: dict[str, object], *, root: Path) -> None:
     """Atomically update the marker already preclaimed by this exact worker request."""
     current = _read_json(path)
     mapping = cast(dict[str, object], current)
-    if mapping.get("request_id") != value.get("request_id") or mapping.get("request_sha256") != value.get(
-        "request_sha256"
+    if (
+        mapping.get("request_id") != value.get("request_id")
+        or mapping.get("request_sha256") != value.get("request_sha256")
+        or mapping.get("preparation_owner") != value.get("preparation_owner")
     ):
-        raise WorkerOperationError("review preparation marker no longer belongs to the current request")
+        raise WorkerOperationError("review preparation marker no longer belongs to this preparation owner")
     temporary: Path | None = None
     try:
         resolved_root = root.resolve(strict=True)
@@ -464,6 +472,7 @@ def prepare_review(request_path: Path, *, main_root: Path, model_name: str | Non
         "status": "preparing",
         "request_id": request.request_id,
         "request_sha256": request_sha256,
+        "preparation_owner": uuid.uuid4().hex,
         "slot_id": request.slot_id,
         "context": request.context.model_dump(mode="json"),
         "session_dir": str(planned_session),
@@ -540,7 +549,11 @@ def prepare_review(request_path: Path, *, main_root: Path, model_name: str | Non
             }
         )
         _replace_prepared_marker(marker_path, marker, root=session_dir)
-        return {key: value for key, value in marker.items() if key not in {"request_sha256", "context"}}
+        return {
+            key: value
+            for key, value in marker.items()
+            if key not in {"request_sha256", "preparation_owner", "context"}
+        }
     except Exception as error:
         marker.update({"status": "failed", "failure": str(error) or type(error).__name__})
         try:

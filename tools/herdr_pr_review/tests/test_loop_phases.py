@@ -61,6 +61,90 @@ def _store(root: Path) -> LoopStore:
     return LoopStore(root, session_dir_factory=lambda _root, _topic: session)
 
 
+@pytest.mark.parametrize("result_at", [5.0, 5.5])
+def test_review_receipt_at_or_after_original_phase_deadline_is_rejected(tmp_path: Path, result_at: float) -> None:
+    root = tmp_path / "main root"
+    store = _store(root)
+    target = PullRequestTarget(repository=Repository.PARENT, number=482)
+    clock = ScheduledClock()
+    fake = FakeHerdr(
+        clock,
+        {
+            "reviewer-a": [
+                AgentScript(
+                    kind="claude",
+                    after_prompt=(
+                        StatusStep(after_s=0.5, status=AgentStatus.WORKING),
+                        StatusStep(after_s=1.0, status=AgentStatus.DONE),
+                    ),
+                )
+            ]
+        },
+    )
+    context = LoopContext(
+        run_id="run-review-deadline",
+        round_number=0,
+        phase=LoopPhase.REVIEW,
+        repository=target.repository,
+        pr_number=target.number,
+        head_sha="a" * 40,
+    )
+    config = ReviewConfig.model_validate({"reviewers": ["reviewer-a"], "planner": "planner"})
+
+    def write_current_result() -> None:
+        request_path = next((store.session_dir / "requests").glob("*.json"))
+        request = WorkerRequest.model_validate_json(request_path.read_text(encoding="utf-8"))
+        review_path = store.session_dir / "reviews" / context.run_id / "round-0" / "reviewer-1.md"
+        review_path.parent.mkdir(parents=True)
+        review_path.write_text("saved review body", encoding="utf-8")
+        raw_path = store.session_dir / "raw-findings" / f"{request.request_id}.json"
+        raw_path.parent.mkdir(parents=True)
+        raw_path.write_text('{"schema_version":1,"findings":[]}', encoding="utf-8")
+        receipt = ReviewReceipt(
+            review_id=request.request_id,
+            slot_id=request.slot_id,
+            model_id="model-a",
+            status=ReviewStatus.COMPLETED,
+            saved=True,
+            cleanup_status=CleanupStatus.SUCCEEDED,
+            context=context,
+            path=review_path.relative_to(root),
+            sha256=sha256_file(review_path),
+        )
+        result = ReviewWorkerResult(
+            request_id=request.request_id,
+            context=context,
+            slot_id=request.slot_id,
+            status=ReviewStatus.COMPLETED,
+            receipt=receipt,
+            raw_findings_path=raw_path.relative_to(root),
+            raw_findings_sha256=sha256_file(raw_path),
+        )
+        save_result(result, request.result_path, root=store.session_dir)
+
+    clock.schedule(result_at, write_current_result)
+    with store.acquire(target):
+        store.begin_run(context.run_id, target)
+        phases = HerdrLoopPhases(
+            herdr=fake,
+            clock=clock,
+            config=config,
+            syntax=load_skill_syntax(),
+            code_root=tmp_path,
+            main_root=root,
+            store=store,
+            detect_timeout_seconds=5,
+            phase_timeout_seconds=5,
+        )
+        manifest = phases.review(context)
+        phases.close_phase(context, LoopPhase.REVIEW)
+
+    assert manifest.status is ReviewStatus.FAILED
+    assert manifest.reviews == ()
+    assert clock.monotonic() == 5.0
+    assert not any(call.method in {"close_pane", "close_tab"} for call in fake.calls)
+
+
 def test_idle_or_done_without_current_typed_receipt_is_not_a_completed_phase(tmp_path: Path) -> None:
     root = tmp_path / "main root"
     store = _store(root)
@@ -234,7 +318,7 @@ def test_completed_review_closes_only_controller_owned_pane_and_tab(tmp_path: Pa
             main_root=root,
             store=store,
             detect_timeout_seconds=5,
-            phase_timeout_seconds=5,
+            phase_timeout_seconds=8,
         )
         manifest = phases.review(context)
         if change in {"blocked-after-result", "replacement-after-result"}:
@@ -289,7 +373,7 @@ def test_completed_review_closes_only_controller_owned_pane_and_tab(tmp_path: Pa
     if change == "extra-tab":
         assert any("foreign tab" in reason for reason in state["retained_foreign_resources"])
     if change == "result-before-settled":
-        assert clock.monotonic() > 4.5
+        assert 4.5 < clock.monotonic() < 8.0
         assert isinstance(fake, ResultRaceFake)
         assert fake.race_polls == 2
     if change == "extra":
@@ -490,8 +574,9 @@ def test_resource_creation_attempt_and_unknown_effect_are_persisted(tmp_path: Pa
     assert state["close_reasons"] or state["creation_attempts"]
 
 
+@pytest.mark.parametrize("late_phase", [None, "plan", "implement"])
 def test_planner_and_executor_use_durable_phase_bound_requests(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, late_phase: str | None
 ) -> None:
     from tools.herdr_pr_review import loop_artifacts
 
@@ -508,6 +593,8 @@ def test_planner_and_executor_use_durable_phase_bound_requests(
 
         def list_agents(self):
             agents = super().list_agents()
+            if late_phase is not None:
+                return agents
             for result_file in (store.session_dir / "results").glob("*.json"):
                 count = self.result_race_polls.get(result_file, 0)
                 if count < 2:
@@ -623,9 +710,14 @@ def test_planner_and_executor_use_durable_phase_bound_requests(
         plan = plan.model_copy(update={"spec_sha256": spec.sha256})
         save_result(plan, request.result_path, root=store.session_dir)
 
-    clock.schedule(4.5, write_plan_result)
+    clock.schedule(8.0 if late_phase == "plan" else 4.5, write_plan_result)
     with store.acquire(target):
         store.begin_run(review_context.run_id, target)
+        if late_phase == "plan":
+            with pytest.raises(LoopError, match="without a current typed result"):
+                phases.plan(plan_context, manifest, settings)
+            assert not any(call.method in {"close_pane", "close_tab"} for call in fake.calls)
+            return
         plan = phases.plan(plan_context, manifest, settings)
         phases.close_phase(plan_context, LoopPhase.PLAN)
 
@@ -652,7 +744,14 @@ def test_planner_and_executor_use_durable_phase_bound_requests(
             )
             save_result(result, request.result_path, root=store.session_dir)
 
-        clock.schedule(clock.monotonic() + 4.5, write_implementation_result)
+        clock.schedule(clock.monotonic() + (8.0 if late_phase == "implement" else 4.5), write_implementation_result)
+        if late_phase == "implement":
+            with pytest.raises(LoopError, match="without a current typed result"):
+                phases.implement(implement_context, plan, worktree)
+            resource_state = store.session_dir / "resources/run-plan-impl/round-0/implement.json"
+            assert json.loads(resource_state.read_text(encoding="utf-8"))["close_allowed"] is False
+            assert [call.method for call in fake.calls].count("close_pane") == 1
+            return
         implementation = phases.implement(implement_context, plan, worktree)
         phases.close_phase(implement_context, LoopPhase.IMPLEMENT)
 

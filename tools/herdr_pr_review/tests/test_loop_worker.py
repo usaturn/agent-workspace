@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -588,6 +590,107 @@ def test_prepare_review_preclaims_request_before_any_workspace_side_effect(
     marker = json.loads(marker_path.read_text(encoding="utf-8"))
     assert marker["status"] == "prepared"
     assert Path(marker["session_dir"]).is_dir()
+
+
+def test_concurrent_review_prepare_has_one_atomic_owner_before_external_effects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from tools.herdr_pr_review import loop_worker
+
+    root = _main_root(tmp_path)
+    monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    monkeypatch.setattr(loop_worker, "_module_source_root", _source_root)
+    private_tmp = tmp_path / "private-temp"
+    private_tmp.mkdir()
+    monkeypatch.setattr(loop_worker.tempfile, "gettempdir", lambda: str(private_tmp))
+    store, request, request_path = _worker_request(root)
+    request_path.parent.mkdir(parents=True)
+    save_result(request, request_path.relative_to(store.session_dir), root=store.session_dir)
+    marker_path = store.session_dir / "prepared" / f"{request.request_id}.json"
+    claim_barrier = threading.Barrier(2)
+    arrived: set[int | None] = set()
+    arrived_lock = threading.Lock()
+    original_exists = Path.exists
+
+    def synchronized_exists(path: Path) -> bool:
+        exists = original_exists(path)
+        if path == marker_path:
+            identifier = threading.get_ident()
+            with arrived_lock:
+                first_claim_check = identifier not in arrived
+                arrived.add(identifier)
+            if first_claim_check:
+                claim_barrier.wait(timeout=10)
+        return exists
+
+    monkeypatch.setattr(Path, "exists", synchronized_exists)
+    effects: list[str] = []
+    created_sessions: list[Path] = []
+
+    class FakeGitPrAdapter:
+        def __init__(self, repo_root: Path) -> None:
+            assert repo_root == root
+
+        def snapshot(self, target: PullRequestTarget) -> object:
+            effects.append("snapshot")
+            return SimpleNamespace(
+                target=target,
+                head_sha=request.context.head_sha,
+                head_branch="feature",
+                head_repository="contributor/maatlog-poc",
+            )
+
+        def prepare_snapshot_head(self, snapshot: object, *, expected_sha: str) -> None:
+            effects.append("fetch")
+
+    monkeypatch.setattr(loop_worker, "GitPrAdapter", FakeGitPrAdapter, raising=False)
+
+    def fake_helper(helper: Path, args: tuple[str, ...] | list[str], *, cwd: Path) -> dict[str, object]:
+        planned_session = Path(args[args.index("--session-dir") + 1])
+        planned_session.mkdir()
+        created_sessions.append(planned_session)
+        state_file = planned_session / "session.json"
+        state_file.write_text("fresh", encoding="utf-8")
+        effects.append("create")
+        return {
+            "state_file": str(state_file),
+            "worktree": str(planned_session / "worktree"),
+            "draft": str(planned_session / "draft.md"),
+            "destination": "reviews/#482-feature/model.md",
+            "model_name": "model",
+        }
+
+    monkeypatch.setattr(loop_worker, "_helper_call", fake_helper)
+
+    def prepare() -> object:
+        return prepare_review(request_path, main_root=root, model_name="model")
+
+    with store.acquire(request.context.target):
+        store.begin_run(request.context.run_id, request.context.target)
+        _register_current(store, request, request_path)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(prepare) for _ in range(2)]
+            successes: list[object] = []
+            failures: list[WorkerOperationError] = []
+            for future in futures:
+                try:
+                    successes.append(future.result(timeout=20))
+                except WorkerOperationError as error:
+                    failures.append(error)
+
+    assert len(successes) == 1
+    assert len(failures) == 1
+    assert len(effects) == 3
+    assert effects.count("snapshot") == effects.count("fetch") == effects.count("create") == 1
+    assert len(created_sessions) == 1
+    marker = json.loads(marker_path.read_text(encoding="utf-8"))
+    assert marker["status"] == "prepared"
+    assert Path(marker["session_dir"]) == created_sessions[0]
+    assert Path(marker["worktree"]) == created_sessions[0] / "worktree"
+    assert Path(marker["state_file"]) == created_sessions[0] / "session.json"
+    assert Path(marker["state_file"]).is_file()
 
 
 @pytest.mark.parametrize("cleanup_fails", [False, True])

@@ -154,6 +154,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
 
     def review(self, context: LoopContext) -> ReviewManifest:
         self._require_phase(context, LoopPhase.REVIEW)
+        phase_deadline = self.clock.monotonic() + self.phase_timeout_seconds
         target = context.target
         repository_root = self._repository_root(context)
         entries = self.config.reviewers
@@ -220,9 +221,8 @@ class HerdrLoopPhases(LoopPhaseDriver):
             pending[request.slot_id] = (pane, request, outcome.agent)
 
         completed: dict[str, ReviewWorkerResult] = {}
-        deadlines = {slot: self.clock.monotonic() + self.phase_timeout_seconds for slot in pending}
+        deadlines = {slot: phase_deadline for slot in pending}
         while pending:
-            now = self.clock.monotonic()
             for slot_id, (pane, request, started_agent) in tuple(pending.items()):
                 current_agent = self._current_agent(pane, resources.tab, require_ready=False)
                 if current_agent is None:
@@ -250,15 +250,21 @@ class HerdrLoopPhases(LoopPhaseDriver):
                         pending.pop(slot_id)
                         continue
                     if current_agent.agent_status in INPUT_READY_STATUSES:
+                        if self.clock.monotonic() >= deadlines[slot_id]:
+                            failures[slot_id] = "no current typed review receipt before the phase timeout"
+                            pending.pop(slot_id)
+                            continue
                         completed[slot_id] = result
                         failures.pop(slot_id, None)
                         pending.pop(slot_id)
                         continue
-                if now >= deadlines[slot_id]:
+                if self.clock.monotonic() >= deadlines[slot_id]:
                     failures.setdefault(slot_id, "no current typed review receipt before the phase timeout")
                     pending.pop(slot_id)
             if pending:
-                self.clock.sleep(min(RESULT_POLL_INTERVAL_SECONDS, max(0.0, min(deadlines.values()) - now)))
+                now = self.clock.monotonic()
+                next_deadline = min(deadlines[slot] for slot in pending)
+                self.clock.sleep(min(RESULT_POLL_INTERVAL_SECONDS, max(0.0, next_deadline - now)))
 
         models = [result.receipt.model_id for result in completed.values() if result.receipt is not None]
         if len(models) != len(set(models)):
@@ -779,9 +785,11 @@ class HerdrLoopPhases(LoopPhaseDriver):
             result = self._load_worker_result(request, result_type)
             if isinstance(result, WorkerFailure):
                 return result
-            if result is not None and current.agent_status in INPUT_READY_STATUSES:
-                return result
             now = self.clock.monotonic()
+            if result is not None and current.agent_status in INPUT_READY_STATUSES:
+                if now >= deadline:
+                    return None
+                return result
             if now >= deadline:
                 return None
             self.clock.sleep(min(RESULT_POLL_INTERVAL_SECONDS, deadline - now))

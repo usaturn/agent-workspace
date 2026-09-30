@@ -166,9 +166,104 @@ def test_review_preparation_fetches_pinned_head_into_objects_without_creating_re
     assert _git(root, "for-each-ref", "--format=%(refname) %(objectname)") == refs_before
     fetches = [call for call in runner.calls if call[0] == "git" and "fetch" in call]
     assert len(fetches) == 2
-    assert fetches[0][fetches[0].index("fetch") + 2] == "https://github.com/contributor/maatlog-poc.git"
+    assert fetches[0][fetches[0].index("fetch") + 3] == "https://github.com/contributor/maatlog-poc.git"
     assert "--no-write-fetch-head" in fetches[1]
     assert not any("refs/pr-review" in value for call in fetches for value in call)
+
+
+def test_review_preparation_imports_an_advertised_cache_ref_for_unowned_commit(tmp_path: Path) -> None:
+    root, _root_head = _repo(tmp_path)
+    source = tmp_path / "source"
+    source.mkdir()
+    subprocess.run(["git", "-C", str(source), "init", "--quiet", "-b", "main"], check=True)
+    _git(source, "config", "user.name", "Test")
+    _git(source, "config", "user.email", "test@example.invalid")
+    (source / "unowned.txt").write_text("not in the target repository\n", encoding="utf-8")
+    _git(source, "add", "unowned.txt")
+    _git(source, "commit", "--quiet", "-m", "unowned head")
+    head = _git(source, "rev-parse", "HEAD")
+    fork = tmp_path / "fork.git"
+    subprocess.run(["git", "clone", "--quiet", "--bare", str(source), str(fork)], check=True)
+    _git(fork, "update-ref", "refs/heads/feature/issue-482", head)
+
+    cache = tmp_path / "unadvertised-cache.git"
+    subprocess.run(["git", "init", "--quiet", "--bare", str(cache)], check=True)
+    subprocess.run(
+        ["git", "-C", str(cache), "fetch", "--no-tags", fork.as_uri(), "refs/heads/feature/issue-482"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert _git(cache, "for-each-ref", "--format=%(refname)") == ""
+    assert _git(cache, "rev-parse", "FETCH_HEAD") == head
+    probe_target = tmp_path / "probe.git"
+    subprocess.run(["git", "init", "--quiet", "--bare", str(probe_target)], check=True)
+    unadvertised = subprocess.run(
+        [
+            "git",
+            "-c",
+            "protocol.version=0",
+            "-C",
+            str(probe_target),
+            "fetch",
+            "--no-tags",
+            cache.as_uri(),
+            head,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert unadvertised.returncode != 0, "default upload-pack must reject the unadvertised SHA"
+
+    assert (
+        subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{head}^{{commit}}"], check=False).returncode != 0
+    )
+    actual_fetch_head = root / ".git" / "FETCH_HEAD"
+    actual_fetch_head.write_text("pre-existing user fetch state\n", encoding="utf-8")
+    refs_before = _git(root, "for-each-ref", "--format=%(refname) %(objectname)")
+    runner = FakeRunner(head, fetch_source=fork)
+    adapter = GitPrAdapter(root, runner=runner, temp_root=tmp_path)
+
+    adapter.prepare_snapshot_head(_snapshot(head), expected_sha=head)
+
+    assert _git(root, "cat-file", "-e", f"{head}^{{commit}}") == ""
+    assert _git(root, "for-each-ref", "--format=%(refname) %(objectname)") == refs_before
+    assert actual_fetch_head.read_text(encoding="utf-8") == "pre-existing user fetch state\n"
+    fetches = [call for call in runner.calls if call[0] == "git" and "fetch" in call]
+    assert len(fetches) == 2
+    cache_ref = fetches[0][fetches[0].index("fetch") + 4]
+    assert cache_ref.startswith("+refs/heads/feature/issue-482:refs/maatlog/pr-review/")
+    assert fetches[1][-1].startswith("refs/maatlog/pr-review/")
+    assert fetches[1][-1] != head
+    assert "--no-write-fetch-head" in fetches[1]
+
+
+def test_review_cache_fetch_checks_cache_gitdir_url_rewrites(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, head = _repo(tmp_path)
+    fork = tmp_path / "fork.git"
+    subprocess.run(["git", "clone", "--quiet", "--bare", str(root), str(fork)], check=True)
+    _git(fork, "update-ref", "refs/heads/feature/issue-482", head)
+    home = tmp_path / "home"
+    home.mkdir()
+    rewrite = home / "cache-rewrite.inc"
+    rewrite.write_text(
+        '[url "https://redirect.invalid/contributor/"]\n'
+        "\tinsteadOf = https://github.com/contributor/maatlog-poc.git\n",
+        encoding="utf-8",
+    )
+    (home / ".gitconfig").write_text(
+        f'[includeIf "gitdir:{tmp_path}/maatlog-review-head-*/"]\n\tpath = {rewrite}\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(home))
+    runner = FakeRunner(head, fetch_source=fork)
+    adapter = GitPrAdapter(root, runner=runner, temp_root=tmp_path)
+
+    with pytest.raises(GitAdapterError, match="rewrite"):
+        adapter.prepare_snapshot_head(_snapshot(head), expected_sha=head)
+
+    assert not any(call[0] == "git" and "fetch" in call for call in runner.calls)
 
 
 def test_review_preparation_rejects_a_different_snapshot_sha_without_fetching(tmp_path: Path) -> None:

@@ -195,14 +195,14 @@ class GitPrAdapter:
             name = name[:-4]
         return name if _REPOSITORY_PATTERN.fullmatch(name) else None
 
-    def _validate_repository(self, target: PullRequestTarget, *, head_repository: str | None = None) -> None:
-        top = self._run(("git", "-C", str(self.repo_root), "rev-parse", "--show-toplevel"))
-        origin = self._run(("git", "-C", str(self.repo_root), "remote", "get-url", "origin"))
+    def _validate_url_rewrites(
+        self, config_root: Path, target: PullRequestTarget, *, head_repository: str | None = None
+    ) -> None:
         rewrites = self._run(
             (
                 "git",
                 "-C",
-                str(self.repo_root),
+                str(config_root),
                 "config",
                 "--includes",
                 "--null",
@@ -231,6 +231,11 @@ class GitPrAdapter:
             kinds = {"insteadof", "pushinsteadof"} if is_push_destination else {"insteadof"}
             if any(kind in kinds and destination.startswith(prefix) for _replacement, prefix, kind in rules):
                 raise GitAdapterError("Git URL rewrite could redirect a fetch or push destination")
+
+    def _validate_repository(self, target: PullRequestTarget, *, head_repository: str | None = None) -> None:
+        top = self._run(("git", "-C", str(self.repo_root), "rev-parse", "--show-toplevel"))
+        origin = self._run(("git", "-C", str(self.repo_root), "remote", "get-url", "origin"))
+        self._validate_url_rewrites(self.repo_root, target, head_repository=head_repository)
         actual_root = Path(top.stdout.strip()).resolve()
         actual_repository = self._normalize_github_repository(origin.stdout)
         if actual_root != self.repo_root or actual_repository != target.repository.value:
@@ -323,8 +328,22 @@ class GitPrAdapter:
             with tempfile.TemporaryDirectory(prefix="maatlog-review-head-", dir=self.temp_root) as cache_value:
                 cache = Path(cache_value)
                 self._run(("git", "init", "--bare", "--quiet", str(cache)), cwd=self.repo_root)
-                self._run(("git", "-C", str(cache), "fetch", "--no-tags", url, ref), cwd=self.repo_root)
-                fetched = self._run(("git", "-C", str(cache), "rev-parse", "FETCH_HEAD"), cwd=self.repo_root)
+                self._validate_url_rewrites(cache, snapshot.target, head_repository=snapshot.head_repository)
+                cache_ref = f"refs/maatlog/pr-review/{uuid.uuid4().hex}"
+                self._run(
+                    (
+                        "git",
+                        "-C",
+                        str(cache),
+                        "fetch",
+                        "--no-tags",
+                        "--no-write-fetch-head",
+                        url,
+                        f"+{ref}:{cache_ref}",
+                    ),
+                    cwd=self.repo_root,
+                )
+                fetched = self._run(("git", "-C", str(cache), "rev-parse", cache_ref), cwd=self.repo_root)
                 if fetched.stdout.strip() != expected_sha:
                     raise GitAdapterError("fetched PR head does not match the pinned snapshot SHA")
                 self._run(
@@ -336,7 +355,7 @@ class GitPrAdapter:
                         "--no-tags",
                         "--no-write-fetch-head",
                         str(cache),
-                        expected_sha,
+                        cache_ref,
                     ),
                     cwd=self.repo_root,
                 )
