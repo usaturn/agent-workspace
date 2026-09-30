@@ -53,7 +53,7 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 | エージェント間の引き継ぎ | `tmp/docs_draft/claude_handoffs/` |
 | Superpowers の Spec / Plan | `docs_draft/superpowers/` |
 | PR レビュー結果 | `reviews/#<PR>-<branch>/`（公開 PR は `public/reviews/`。保存先は pr-review helper が決める） |
-| 使い捨ての git worktree とその作業領域 | `/tmp`（pr-review helper のセッション、review-fix-planning の `mktemp -d`） |
+| 使い捨ての git worktree とその作業領域 | `/tmp`（pr-review helper のセッション、review-fix-planning の `mktemp -d`、PR 修正ループの所有 worktree `maatlog-pr-loop-*`） |
 | 消えても困らない中間出力 | `/tmp`、Claude Code の scratchpad |
 
 - `/tmp` 直下に固定名のファイルを作らない。`/tmp` を使う場合も `mktemp -d` などで一意のディレクトリを作り、その中に置く
