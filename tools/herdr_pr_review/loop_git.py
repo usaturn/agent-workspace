@@ -117,6 +117,8 @@ def run_command(
         environment.pop(name, None)
     if env is not None:
         environment.update(env)
+    # stdin is closed, but Git still asks for credentials on the controlling terminal unless told not to.
+    environment["GIT_TERMINAL_PROMPT"] = "0"
     return subprocess.run(
         list(argv),
         cwd=cwd,
@@ -383,14 +385,8 @@ class GitPrAdapter:
         exists = self._git("cat-file", "-e", f"{snapshot.head_sha}^{{commit}}", check=False)
         if exists.returncode == 0:
             return
-        self._validate_repository(snapshot.target, head_repository=snapshot.head_repository)
-        ref = f"refs/heads/{snapshot.head_branch}"
-        self._git("check-ref-format", ref)
-        url = f"https://github.com/{snapshot.head_repository}.git"
-        self._run(("git", "fetch", "--no-tags", url, ref), cwd=self.repo_root)
-        fetched = self._git("rev-parse", "FETCH_HEAD").stdout.strip()
-        if fetched != snapshot.head_sha:
-            raise GitAdapterError("fetched PR head does not match the pinned snapshot SHA")
+        # Same isolated cache/temporary-ref fetch as review preparation; never reads or writes the user's FETCH_HEAD.
+        self.prepare_snapshot_head(snapshot, expected_sha=snapshot.head_sha)
 
     def create_worktree(
         self,

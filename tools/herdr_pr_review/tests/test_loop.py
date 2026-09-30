@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal, cast
@@ -179,6 +180,7 @@ class FakeGit:
         self.comments: list[str] = []
         self.removed: list[Path] = []
         self._fingerprints: dict[Path, str] = {}
+        self._inspected: set[Path] = set()
         self._paths: dict[Path, tuple[str, ...]] = {}
         self.default_paths: tuple[str, ...] = ("src/module.py",)
 
@@ -212,10 +214,17 @@ class FakeGit:
 
     def changed_files(self, worktree: Path, *, base_sha: str) -> tuple[str, ...]:
         assert base_sha == HEAD or base_sha in self.commits
+        self._inspected.add(worktree)
         return self._paths[worktree]
 
+    @staticmethod
+    def base_fingerprint(base_sha: str) -> str:
+        return hashlib.sha256(f"reviewed-tree:{base_sha}".encode()).hexdigest()
+
     def fingerprint(self, worktree: Path, *, base_sha: str) -> str:
-        del base_sha
+        # A fresh worktree still has the reviewed tree until the implementation diff is inspected.
+        if worktree not in self._inspected:
+            return self.base_fingerprint(base_sha)
         return self._fingerprints[worktree]
 
     def verify(
@@ -268,9 +277,13 @@ class FakeGit:
 class _Lease:
     def __init__(self) -> None:
         self.owner_preserved = False
+        self.released = False
 
     def preserve_owner(self) -> None:
         self.owner_preserved = True
+
+    def release(self) -> None:
+        self.released = True
 
     def __enter__(self) -> _Lease:
         return self
@@ -624,3 +637,111 @@ def test_worktree_cleanup_failure_is_persisted_as_a_terminal_failure(tmp_path: P
     assert summary.status is LoopStatus.FAILED
     assert summary.stop_reason == "worktree_cleanup_failed"
     assert any(event.kind.value == "failed" for event in store.events)
+
+
+def _settings(hold_action: str = "skip") -> EffectiveLoopSettings:
+    return EffectiveLoopSettings(
+        max_iterations=3,
+        hold_action=hold_action,
+        max_iterations_provenance=SettingProvenance.BUILTIN,
+        hold_action_provenance=SettingProvenance.RUNTIME,
+    )
+
+
+def test_multiline_worker_error_is_persisted_as_one_failed_event_line(tmp_path: Path) -> None:
+    class MultilineFailurePhases(FakePhases):
+        def plan(self, context: LoopContext, manifest: ReviewManifest, settings: EffectiveLoopSettings) -> LoopPlan:
+            raise LoopError("plan-complete rejected\n  Fix finding F1 has an incomplete implementation plan\x1b[0m")
+
+    summary, _phases, _git, store = _run(tmp_path, MultilineFailurePhases())
+
+    assert summary.status is LoopStatus.FAILED
+    failed = [event for event in store.events if event.kind.value == "failed"]
+    assert len(failed) == 1
+    assert failed[0].detail.startswith("operation_failed: plan-complete rejected Fix finding F1")
+    assert all(ord(char) >= 32 for char in failed[0].detail)
+
+
+def test_failure_before_the_run_ledger_releases_the_owner_instead_of_preserving_it(tmp_path: Path) -> None:
+    class UnavailableGit(FakeGit):
+        def snapshot(self, target: PullRequestTarget) -> PullRequestSnapshot:
+            raise RuntimeError("gh pr view failed transiently")
+
+    store = FakeStore(tmp_path)
+    with pytest.raises(RuntimeError, match="transiently"):
+        run_loop(
+            target=PullRequestTarget(repository=Repository.PARENT, number=482),
+            settings=_settings(),
+            phases=cast(LoopPhaseDriver, FakePhases()),
+            git=cast(GitPrPort, UnavailableGit(tmp_path)),
+            store=cast(LoopStorePort, store),
+        )
+
+    assert store.lease is not None
+    assert store.lease.released is True
+    assert store.lease.owner_preserved is False
+    assert store.ledger is None
+
+
+def test_run_start_records_effective_settings_and_provenance_in_the_ledger(tmp_path: Path) -> None:
+    summary, _phases, _git, store = _run(tmp_path, FakePhases(fixes_before_resolved=0), hold_action="fix")
+
+    assert summary.status is LoopStatus.COMPLETED
+    started = store.events[0]
+    assert started.kind.value == "run_started"
+    assert started.hold_action == "fix"
+    assert started.policy_source is SettingProvenance.RUNTIME
+    assert "max_iterations=3 (runtime)" in started.detail
+    assert "hold_action=fix (runtime)" in started.detail
+
+
+def test_implementation_that_reverts_to_the_reviewed_round_zero_tree_is_cyclic(tmp_path: Path) -> None:
+    class RevertingGit(FakeGit):
+        def create_worktree(
+            self, snapshot: PullRequestSnapshot, *, on_allocated: Callable[[Path], None] | None = None
+        ) -> Path:
+            path = super().create_worktree(snapshot, on_allocated=on_allocated)
+            if len(self._paths) == 2:
+                self._fingerprints[path] = self.base_fingerprint(HEAD)
+            return path
+
+    git = RevertingGit(tmp_path)
+    summary, _phases, _git, _store = _run(tmp_path, FakePhases(), git=git)
+
+    assert summary.status is LoopStatus.FAILED
+    assert summary.stop_reason == "cyclic_tree"
+    assert len(git.pushes) == 1
+
+
+def test_failed_review_manifest_stops_with_its_recorded_reason(tmp_path: Path) -> None:
+    class FailedReviewPhases(FakePhases):
+        def review(self, context: LoopContext) -> ReviewManifest:
+            self.reviewed.append(context.round_number)
+            return build_review_manifest(
+                context=context,
+                status=ReviewStatus.FAILED,
+                reviews=(),
+                findings=(),
+                failure_detail="reviewer-2: reviewer model IDs are not distinct",
+            )
+
+    summary, _phases, _git, _store = _run(tmp_path, FailedReviewPhases())
+
+    assert summary.status is LoopStatus.FAILED
+    assert summary.stop_reason == "review_failed"
+    assert "reviewer model IDs are not distinct" in summary.detail
+
+
+def test_later_round_failure_removes_reflected_worktrees_and_keeps_only_the_failed_one(tmp_path: Path) -> None:
+    class SecondPushFailsGit(FakeGit):
+        def push(self, snapshot: PullRequestSnapshot, *, commit_sha: str) -> None:
+            if self.pushes:
+                raise RuntimeError("push rejected")
+            super().push(snapshot, commit_sha=commit_sha)
+
+    git = SecondPushFailsGit(tmp_path)
+    summary, _phases, _git, _store = _run(tmp_path, FakePhases(), git=git)
+
+    assert summary.status is LoopStatus.FAILED
+    assert git.removed == [tmp_path / "worktree-1"]
+    assert summary.retained_worktrees == (tmp_path / "worktree-2",)

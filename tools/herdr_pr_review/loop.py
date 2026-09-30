@@ -33,6 +33,7 @@ from tools.herdr_pr_review.loop_models import (
     ReviewStatus,
     VerificationCommandResult,
     VerificationResult,
+    one_line_detail,
 )
 from tools.herdr_pr_review.models import PullRequestTarget
 
@@ -186,6 +187,8 @@ class _RunState:
     round_records: list[LoopRoundSummary] = field(default_factory=_new_round_records)
     worktrees: list[Path] = field(default_factory=_new_worktrees)
     allocated_worktrees: list[Path] = field(default_factory=_new_worktrees)
+    reflected_worktrees: list[Path] = field(default_factory=_new_worktrees)
+    removed_worktrees: list[Path] = field(default_factory=_new_worktrees)
     spec_paths: list[Path] = field(default_factory=_new_paths)
     log_paths: list[Path] = field(default_factory=_new_paths)
     final_head_sha: str | None = None
@@ -238,6 +241,9 @@ def _record_event(
     **values: object,
 ) -> None:
     state.event_sequence += 1
+    detail = values.get("detail")
+    if isinstance(detail, str):
+        values["detail"] = one_line_detail(detail)
     payload: dict[str, object] = {
         "sequence": state.event_sequence,
         "kind": kind,
@@ -314,7 +320,11 @@ def _summary(state: _RunState, settings: EffectiveLoopSettings) -> LoopSummary:
         if state.disposition_totals[disposition]
     )
     retained = (
-        tuple(path for path in state.allocated_worktrees if path.exists() or path.parent.exists())
+        tuple(
+            path
+            for path in state.allocated_worktrees
+            if path not in state.removed_worktrees and (path.exists() or path.parent.exists())
+        )
         if state.status is LoopStatus.FAILED
         else ()
     )
@@ -365,18 +375,37 @@ def run_loop(
         raise LoopError("loop target or settings are malformed") from error
     run_id = uuid.uuid4().hex
     with store.acquire(target) as lease:
-        initial_snapshot = _validated_snapshot(git, target)
-        if initial_snapshot.target != target or initial_snapshot.state != "OPEN":
-            raise LoopError("pull request is not the requested open target")
-        initial_context = _context(run_id, target, 0, initial_snapshot.head_sha, LoopPhase.REVIEW)
-        state = _RunState(
-            run_id=run_id,
-            target=target,
-            snapshot=initial_snapshot,
-            context=initial_context,
-            final_head_sha=initial_snapshot.head_sha,
+        try:
+            initial_snapshot = _validated_snapshot(git, target)
+            if initial_snapshot.target != target or initial_snapshot.state != "OPEN":
+                raise LoopError("pull request is not the requested open target")
+            initial_context = _context(run_id, target, 0, initial_snapshot.head_sha, LoopPhase.REVIEW)
+            state = _RunState(
+                run_id=run_id,
+                target=target,
+                snapshot=initial_snapshot,
+                context=initial_context,
+                final_head_sha=initial_snapshot.head_sha,
+            )
+            store.begin_run(run_id, target)
+        except BaseException:
+            # No ledger, worker, or owned resource exists yet, so a preserved owner would only block reruns.
+            release = getattr(lease, "release", None)
+            if release is not None:
+                release()
+            raise
+        _record_event(
+            state,
+            store,
+            LoopEventKind.RUN_STARTED,
+            initial_context,
+            hold_action=settings.hold_action,
+            policy_source=settings.hold_action_provenance,
+            detail=(
+                f"max_iterations={settings.max_iterations} ({settings.max_iterations_provenance.value}); "
+                f"hold_action={settings.hold_action} ({settings.hold_action_provenance.value})"
+            ),
         )
-        store.begin_run(run_id, target)
 
         try:
             while True:
@@ -391,10 +420,10 @@ def run_loop(
                     manifest = ReviewManifest.model_validate(manifest.model_dump())
                 except (AttributeError, TypeError, ValueError) as error:
                     raise _LoopFailure("malformed_review", "review phase returned an invalid manifest") from error
-                if manifest.status is not ReviewStatus.COMPLETED or manifest.context != review_context:
-                    raise _LoopFailure(
-                        "malformed_review", "review manifest is failed or belongs to a different round/head"
-                    )
+                if manifest.context != review_context:
+                    raise _LoopFailure("malformed_review", "review manifest belongs to a different round/head")
+                if manifest.status is not ReviewStatus.COMPLETED:
+                    raise _LoopFailure("review_failed", manifest.failure_detail or "review phase failed")
                 store.validate_manifest(manifest)
                 state.last_reviewed_head_sha = state.snapshot.head_sha
                 _record_event(
@@ -497,6 +526,8 @@ def run_loop(
                 state.worktrees.append(worktree)
                 if worktree not in state.allocated_worktrees:
                     record_allocation(worktree)
+                # The reviewed tree is a previous state too; returning to it is a revert, not progress.
+                state.tree_fingerprints.add(git.fingerprint(worktree, base_sha=state.snapshot.head_sha))
                 state.implementation_starts += 1
                 round_state.implementation_started = True
                 _record_event(
@@ -739,6 +770,7 @@ def run_loop(
                     commit_sha=commit_sha,
                     detail="round progress comment posted",
                 )
+                state.reflected_worktrees.append(worktree)
                 _append_round(state, round_state, settings)
                 state.current_round = None
                 state.context = _context(run_id, target, round_number, pushed_snapshot.head_sha, LoopPhase.REVIEW)
@@ -840,10 +872,26 @@ def run_loop(
         else:
             state.detail = "all review findings were resolved or skipped"
 
-        if state.status is not LoopStatus.FAILED:
+        if state.status is LoopStatus.FAILED:
+            # Rounds whose push, reflection and status comment all succeeded are finished work; keep the rest.
+            for worktree in state.reflected_worktrees:
+                try:
+                    git.remove_worktree(worktree)
+                    state.removed_worktrees.append(worktree)
+                    _record_event(
+                        state,
+                        store,
+                        LoopEventKind.WORKTREE_CLEANED,
+                        state.context,
+                        detail=str(worktree),
+                    )
+                except Exception:
+                    continue
+        else:
             try:
                 for worktree in state.worktrees:
                     git.remove_worktree(worktree)
+                    state.removed_worktrees.append(worktree)
                     _record_event(
                         state,
                         store,

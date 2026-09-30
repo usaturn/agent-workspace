@@ -280,8 +280,8 @@ class LoopStore:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
             lock_file.close()
             raise LoopLockError(
-                f"an owner record already exists for {target.repository.value}#{target.number}; "
-                "confirm the previous controller and workers are stopped before recovery"
+                f"an owner record already exists for {target.repository.value}#{target.number} "
+                f"({owner_path}); confirm the previous controller and workers are stopped before recovery"
             )
         token = uuid.uuid4().hex
         payload = json.dumps(
@@ -290,6 +290,7 @@ class LoopStore:
                 "pid": os.getpid(),
                 "repository": target.repository.value,
                 "pr_number": target.number,
+                "session_dir": str(self.session_dir),
                 "created_at": datetime.now(UTC).isoformat(),
             },
             sort_keys=True,

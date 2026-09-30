@@ -20,6 +20,7 @@ from tools.herdr_pr_review.loop_models import (
     ReviewReceipt,
     ReviewStatus,
     compute_manifest_sha256,
+    one_line_detail,
     validate_plan,
 )
 from tools.herdr_pr_review.models import StrictModel
@@ -75,8 +76,12 @@ def build_review_manifest(
     status: ReviewStatus,
     reviews: tuple[ReviewReceipt, ...],
     findings: tuple[ReviewFinding, ...],
+    failure_detail: str = "",
 ) -> ReviewManifest:
-    """レビュー入力一覧と元分類をまとめ、決定的な manifest hash を付ける。"""
+    """レビュー入力一覧と元分類をまとめ、決定的な manifest hash を付ける。
+
+    ``failure_detail`` は失敗時の診断用で、入力一覧の同一性を表す hash には含めない。
+    """
     digest = compute_manifest_sha256(context, status, reviews, findings)
     return ReviewManifest(
         context=context,
@@ -84,6 +89,7 @@ def build_review_manifest(
         manifest_sha256=digest,
         reviews=reviews,
         findings=findings,
+        failure_detail=one_line_detail(failure_detail),
     )
 
 

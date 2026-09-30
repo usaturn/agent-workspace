@@ -30,6 +30,12 @@ def _nonblank(value: str) -> str:
     return value
 
 
+def one_line_detail(value: str) -> str:
+    """Collapse control characters and whitespace so diagnostic text fits a single ledger field."""
+    cleaned = "".join(" " if ord(char) < 32 or 127 <= ord(char) < 160 else char for char in value)
+    return " ".join(cleaned.split())
+
+
 def _check_sha256(value: str) -> str:
     if not _SHA256_PATTERN.fullmatch(value):
         raise ValueError("must be a lowercase SHA-256 digest")
@@ -113,6 +119,7 @@ class LoopStatus(enum.StrEnum):
 
 
 class LoopEventKind(enum.StrEnum):
+    RUN_STARTED = "run_started"
     REVIEW_COMPLETED = "review_completed"
     PLAN_COMPLETED = "plan_completed"
     WORKTREE_ALLOCATED = "worktree_allocated"
@@ -238,11 +245,17 @@ class ReviewManifest(StrictModel):
     manifest_sha256: str
     reviews: tuple[ReviewReceipt, ...] = ()
     findings: tuple[ReviewFinding, ...] = ()
+    failure_detail: str = ""
 
     @field_validator("manifest_sha256")
     @classmethod
     def _check_manifest_digest(cls, value: str) -> str:
         return _check_sha256(value)
+
+    @field_validator("failure_detail")
+    @classmethod
+    def _check_failure_detail(cls, value: str) -> str:
+        return "" if not value else _nonblank(value)
 
     @model_validator(mode="after")
     def _check_manifest(self) -> Self:
@@ -260,6 +273,8 @@ class ReviewManifest(StrictModel):
         if any(finding.source not in review_id_set for finding in self.findings):
             raise ValueError("finding source does not identify a current review receipt")
         if self.status is ReviewStatus.COMPLETED:
+            if self.failure_detail:
+                raise ValueError("completed review manifest cannot carry a failure detail")
             if not self.reviews:
                 raise ValueError("completed review manifest has no inputs")
             if any(review.status is not ReviewStatus.COMPLETED for review in self.reviews):

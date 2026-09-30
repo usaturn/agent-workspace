@@ -304,3 +304,20 @@ def test_current_worker_request_rejects_symlinked_session_parent(tmp_path: Path)
                 context.run_id,
                 (("request-current", "reviewer-1", LoopPhase.REVIEW, context, relative, digest),),
             )
+
+
+def test_owner_record_names_its_session_and_lock_error_names_the_owner_path(tmp_path: Path) -> None:
+    store = _store(_repo(tmp_path))
+    owner_path: Path | None = None
+
+    with pytest.raises(KeyboardInterrupt):
+        with store.acquire(_target()) as lease:
+            owner_path = lease.owner_path
+            raise KeyboardInterrupt
+
+    assert owner_path is not None
+    owner = json.loads(owner_path.read_text(encoding="utf-8"))
+    assert owner["session_dir"] == str(store.session_dir)
+    with pytest.raises(LoopLockError) as rejected:
+        _store(store.main_root).acquire(_target())
+    assert str(owner_path) in str(rejected.value)

@@ -5,6 +5,7 @@ import os
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -652,8 +653,12 @@ def test_missing_pinned_head_is_fetched_from_confirmed_repository_and_exact_ref(
     remote_head = _git(remote_source, "rev-parse", "HEAD")
     bare = tmp_path / "fork.git"
     subprocess.run(["git", "clone", "--bare", "--quiet", str(remote_source), str(bare)], check=True)
+    user_fetch_head = root / ".git" / "FETCH_HEAD"
+    user_fetch_head.write_text("pre-existing user fetch state\n", encoding="utf-8")
 
     class MissingObjectRunner(FakeRunner):
+        probed = False
+
         def __call__(
             self,
             argv: Sequence[str],
@@ -665,30 +670,42 @@ def test_missing_pinned_head_is_fetched_from_confirmed_repository_and_exact_ref(
             env: Mapping[str, str] | None = None,
         ) -> subprocess.CompletedProcess[str]:
             command = tuple(argv)
-            if command[:3] == ("git", "cat-file", "-e"):
-                return subprocess.CompletedProcess(command, 1, "", "missing pinned object")
-            if command[:2] == ("git", "fetch"):
+            if command[:3] == ("git", "cat-file", "-e") and not self.probed:
+                self.probed = True
                 self.calls.append(command)
-                assert command[3] == "https://github.com/contributor/maatlog-poc.git"
-                assert command[4] == "refs/heads/feature/issue-482"
-                return subprocess.run(
-                    ("git", "-C", str(root), "fetch", "--no-tags", str(bare), command[4]),
-                    check=check,
-                    capture_output=True,
-                    text=True,
-                    shell=False,
-                )
+                return subprocess.CompletedProcess(command, 1, "", "missing pinned object")
             return super().__call__(argv, cwd=cwd, check=check, shell=shell, timeout=timeout, env=env)
 
-    runner = MissingObjectRunner(_old_head)
+    runner = MissingObjectRunner(remote_head, fetch_source=bare)
     adapter = GitPrAdapter(root, runner=runner, temp_root=tmp_path)
     snapshot = _snapshot(remote_head)
 
     worktree = adapter.create_worktree(snapshot)
 
     assert _git(worktree, "rev-parse", "HEAD") == remote_head
-    fetch = next(call for call in runner.calls if call[:2] == ("git", "fetch"))
-    assert fetch[2:] == ("--no-tags", "https://github.com/contributor/maatlog-poc.git", "refs/heads/feature/issue-482")
+    fetches = [call for call in runner.calls if call[0] == "git" and "fetch" in call]
+    assert fetches[0][fetches[0].index("fetch") + 3] == "https://github.com/contributor/maatlog-poc.git"
+    assert fetches[0][fetches[0].index("fetch") + 4].startswith("+refs/heads/feature/issue-482:")
+    assert all("--no-write-fetch-head" in call for call in fetches)
+    assert user_fetch_head.read_text(encoding="utf-8") == "pre-existing user fetch state\n"
+    assert not any(call[-2:] == ("rev-parse", "FETCH_HEAD") for call in runner.calls)
+
+
+def test_adapter_git_commands_never_wait_for_a_terminal_credential_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tools.herdr_pr_review import loop_git
+
+    captured: dict[str, str] = {}
+
+    def fake_run(argv: Sequence[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        captured.update(cast(Mapping[str, str], kwargs["env"]))
+        return subprocess.CompletedProcess(list(argv), 0, "", "")
+
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "1")
+    monkeypatch.setattr(loop_git.subprocess, "run", fake_run)
+
+    loop_git.run_command(("git", "fetch", "origin"))
+
+    assert captured["GIT_TERMINAL_PROMPT"] == "0"
 
 
 def test_worktree_path_is_reported_before_partial_git_creation(tmp_path: Path) -> None:
