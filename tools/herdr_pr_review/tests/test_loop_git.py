@@ -31,12 +31,22 @@ def _repo(tmp_path: Path) -> tuple[Path, str]:
     (root / "tracked.txt").write_text("committed\n", encoding="utf-8")
     _git(root, "add", "tracked.txt")
     _git(root, "commit", "--quiet", "-m", "initial")
+    _git(root, "remote", "add", "origin", "https://github.com/usaturn/maatlog-poc.git")
     return root, _git(root, "rev-parse", "HEAD")
 
 
 class FakeRunner:
-    def __init__(self, head_sha: str, *, fail_push: bool = False, fail_comment: bool = False) -> None:
+    def __init__(
+        self,
+        head_sha: str,
+        *,
+        fail_push: bool = False,
+        fail_comment: bool = False,
+        remote_sha: str | None | object = "same-as-head",
+    ) -> None:
         self.head_sha = head_sha
+        self.remote_sha = head_sha if remote_sha == "same-as-head" else remote_sha
+        self.timeouts: list[float | None] = []
         self.fail_push = fail_push
         self.fail_comment = fail_comment
         self.calls: list[tuple[str, ...]] = []
@@ -49,10 +59,12 @@ class FakeRunner:
         cwd: Path | None = None,
         check: bool = True,
         shell: bool = False,
+        timeout: float | None = None,
     ) -> subprocess.CompletedProcess[str]:
         command = tuple(argv)
         self.calls.append(command)
         self.shell_values.append(shell)
+        self.timeouts.append(timeout)
         assert shell is False
         if command[0] == "gh" and command[1:3] == ("pr", "view"):
             payload = {
@@ -71,6 +83,12 @@ class FakeRunner:
             if self.fail_push:
                 raise subprocess.CalledProcessError(1, command, stderr="push rejected")
             return subprocess.CompletedProcess(command, 0, "pushed", "")
+        if command[0] == "git" and "ls-remote" in command:
+            if self.remote_sha is None:
+                return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.CompletedProcess(command, 0, f"{self.remote_sha}\trefs/heads/feature/issue-482\n", "")
+        if command[0] == "uv":
+            return subprocess.CompletedProcess(command, 0, "test output", "")
         return subprocess.run(
             command,
             cwd=cwd,
@@ -100,6 +118,7 @@ def _committed_worktree(adapter: GitPrAdapter, snapshot: PullRequestSnapshot) ->
         base_sha=snapshot.head_sha,
         changed_files=changed,
         message="fix: address PR review findings",
+        verified_fingerprint=adapter.fingerprint(worktree, base_sha=snapshot.head_sha),
     )
     return worktree, commit
 
@@ -115,7 +134,7 @@ def test_snapshot_uses_explicit_repository_and_captures_head_repository(tmp_path
     assert snapshot.head_branch == "feature/issue-482"
     assert snapshot.head_sha == head
     assert snapshot.state == "OPEN"
-    call = runner.calls[0]
+    call = next(call for call in runner.calls if call[:3] == ("gh", "pr", "view"))
     assert call[:4] == ("gh", "pr", "view", "482")
     assert call[call.index("--repo") + 1] == "usaturn/maatlog-poc"
 
@@ -137,6 +156,7 @@ def test_fixed_head_worktree_keeps_dirty_user_worktree_untouched_and_stages_only
         base_sha=head,
         changed_files=changed,
         message="fix: address PR review findings",
+        verified_fingerprint=adapter.fingerprint(worktree, base_sha=head),
     )
 
     assert changed == ("src/fix.py",)
@@ -181,7 +201,24 @@ def test_push_is_non_force_and_targets_the_explicit_pr_head_branch(tmp_path: Pat
 def test_push_and_comment_failures_are_reported_without_retry(tmp_path: Path) -> None:
     root, head = _repo(tmp_path)
     runner = FakeRunner(head, fail_push=True, fail_comment=True)
-    adapter = GitPrAdapter(root, runner=runner, temp_root=tmp_path)
+    comment_calls: list[tuple[str, ...]] = []
+
+    def comment_runner(args: Sequence[str], *, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        command = tuple(args)
+        comment_calls.append(command)
+        if command[1:4] == ("pr", "view", "482"):
+            return subprocess.CompletedProcess(
+                command, 0, json.dumps({"url": "https://github.com/usaturn/maatlog-poc/pull/482", "number": 482}), ""
+            )
+        if "comments" in command[-1] and "--paginate" in command:
+            return subprocess.CompletedProcess(command, 0, "[]", "")
+        if "POST" in command and runner.fail_comment:
+            raise subprocess.CalledProcessError(1, command, stderr="comment rejected")
+        if "POST" in command:
+            return subprocess.CompletedProcess(command, 0, json.dumps({"id": 1}), "")
+        return subprocess.CompletedProcess(command, 0, "[]", "")
+
+    adapter = GitPrAdapter(root, runner=runner, temp_root=tmp_path, comment_runner=comment_runner)
     target = PullRequestTarget(repository=Repository.PARENT, number=482)
     snapshot = _snapshot(head)
     _worktree, commit_sha = _committed_worktree(adapter, snapshot)
@@ -192,7 +229,38 @@ def test_push_and_comment_failures_are_reported_without_retry(tmp_path: Path) ->
         adapter.comment(target, body="loop progress")
 
     assert sum("push" in call for call in runner.calls) == 1
-    assert sum(call[:2] == ("gh", "pr") and "comment" in call for call in runner.calls) == 1
+    assert sum("POST" in call for call in comment_calls) == 1
+
+
+def test_comment_reuses_the_controller_marker_through_existing_upsert_helper(tmp_path: Path) -> None:
+    root, _head = _repo(tmp_path)
+    posted: list[str] = []
+    calls: list[tuple[str, ...]] = []
+
+    def comment_runner(args: Sequence[str], *, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        command = tuple(args)
+        calls.append(command)
+        if command[:3] == ("gh", "pr", "view"):
+            return subprocess.CompletedProcess(
+                command, 0, json.dumps({"url": "https://github.com/usaturn/maatlog-poc/pull/482", "number": 482}), ""
+            )
+        if "--paginate" in command:
+            current = [{"id": 12, "body": posted[0]}] if posted else []
+            return subprocess.CompletedProcess(command, 0, json.dumps(current), "")
+        payload = json.loads(input_text or "{}")
+        posted[:] = [payload["body"]]
+        response = {"id": 12, "html_url": "https://example.invalid/comment/12"}
+        return subprocess.CompletedProcess(command, 0, json.dumps(response), "")
+
+    adapter = GitPrAdapter(root, runner=FakeRunner(_git(root, "rev-parse", "HEAD")), comment_runner=comment_runner)
+    target = PullRequestTarget(repository=Repository.PARENT, number=482)
+    adapter.comment(target, body="nativeFix: finding-a")
+    adapter.comment(target, body="holdFix: finding-b")
+
+    assert len([call for call in calls if "--method" in call and "POST" in call]) == 1
+    assert len([call for call in calls if "--method" in call and "PATCH" in call]) == 1
+    assert posted[0].startswith("<!-- review-fix-planning:agent:maatlog-pr-review-loop -->")
+    assert "holdFix: finding-b" in posted[0]
 
 
 def test_adapter_rejects_a_commit_that_is_not_the_owned_direct_child(tmp_path: Path) -> None:
@@ -224,6 +292,7 @@ def test_commit_rejects_external_head_advance_after_worktree_creation(tmp_path: 
             base_sha=head,
             changed_files=changed,
             message="fix: address PR review findings",
+            verified_fingerprint=adapter.fingerprint(worktree, base_sha=head),
         )
 
     assert _git(worktree, "rev-parse", "HEAD") == head
@@ -256,3 +325,262 @@ def test_adapter_refuses_to_reflect_changes_to_the_main_branch(tmp_path: Path) -
         adapter.create_worktree(snapshot)
     with pytest.raises(GitAdapterError, match="main branch"):
         adapter.push(snapshot, commit_sha=head)
+
+
+def test_precommit_hook_cannot_change_the_tree_after_verification(tmp_path: Path) -> None:
+    import os
+
+    root, head = _repo(tmp_path)
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    hook = hooks / "pre-commit"
+    hook.write_text(
+        "#!/bin/sh\nprintf 'hook mutation\n' >> fix.txt\ngit add fix.txt\n",
+        encoding="utf-8",
+    )
+    os.chmod(hook, 0o755)
+    _git(root, "config", "core.hooksPath", str(hooks))
+    runner = FakeRunner(head)
+    adapter = GitPrAdapter(root, runner=runner, temp_root=tmp_path)
+    snapshot = _snapshot(head)
+    worktree = adapter.create_worktree(snapshot)
+    (worktree / "fix.txt").write_text("verified content\n", encoding="utf-8")
+    changed = adapter.changed_files(worktree, base_sha=head)
+    verified_fingerprint = adapter.fingerprint(worktree, base_sha=head)
+
+    with pytest.raises(GitAdapterError, match="verified direct child tree"):
+        adapter.commit(
+            worktree,
+            base_sha=head,
+            changed_files=changed,
+            message="fix: address PR review findings",
+            verified_fingerprint=verified_fingerprint,
+        )
+
+    assert _git(worktree, "rev-parse", "HEAD^") == head
+    assert not any(call[0] == "git" and "push" in call for call in runner.calls)
+
+
+def test_verification_timeout_is_recorded_with_partial_output_and_deadline(tmp_path: Path) -> None:
+    from tools.herdr_pr_review.loop_models import LoopContext, LoopPhase
+
+    root, head = _repo(tmp_path)
+    logs = tmp_path / "timeout-logs"
+    logs.mkdir()
+
+    class TimeoutRunner(FakeRunner):
+        def __call__(
+            self,
+            argv: Sequence[str],
+            *,
+            cwd: Path | None = None,
+            check: bool = True,
+            shell: bool = False,
+            timeout: float | None = None,
+        ) -> subprocess.CompletedProcess[str]:
+            if tuple(argv)[0] == "uv":
+                raise subprocess.TimeoutExpired(argv, timeout or 0, output="partial", stderr="still running")
+            return super().__call__(argv, cwd=cwd, check=check, shell=shell, timeout=timeout)
+
+    adapter = GitPrAdapter(
+        root,
+        runner=TimeoutRunner(head),
+        temp_root=tmp_path,
+        verification_timeout_seconds=13,
+        log_directory=logs,
+    )
+    worktree = adapter.create_worktree(_snapshot(head))
+    context = LoopContext(
+        run_id="timeout-run",
+        round_number=0,
+        phase=LoopPhase.VERIFY,
+        repository=Repository.PARENT,
+        pr_number=482,
+        head_sha=head,
+    )
+
+    result = adapter.verify(worktree, context=context, commands=(("uv", "run", "pytest", "-q"),))
+
+    assert result.status.value == "failed"
+    assert result.command_results[0].returncode is None
+    assert result.command_results[0].stdout == "partial"
+    assert "13 seconds" in result.command_results[0].stderr
+    assert result.command_results[0].stdout_log is not None
+    assert result.command_results[0].stdout_log.read_text(encoding="utf-8") == "partial"
+
+
+def test_adapter_rejects_repository_root_whose_origin_does_not_match_target(tmp_path: Path) -> None:
+    root, head = _repo(tmp_path)
+    _git(root, "remote", "set-url", "origin", "https://github.com/usaturn/maatlog.git")
+    runner = FakeRunner(head)
+    adapter = GitPrAdapter(root, runner=runner, temp_root=tmp_path)
+
+    with pytest.raises(GitAdapterError, match="origin does not match"):
+        adapter.snapshot(PullRequestTarget(repository=Repository.PARENT, number=482))
+
+    assert not any(call[:3] == ("gh", "pr", "view") for call in runner.calls)
+
+
+def test_adapter_rejects_git_url_rewrites_that_could_redirect_fork_pushes(tmp_path: Path) -> None:
+    root, head = _repo(tmp_path)
+    _git(
+        root,
+        "config",
+        "--local",
+        "url.https://attacker.invalid/.insteadOf",
+        "https://github.com/contributor/maatlog-poc.git",
+    )
+    runner = FakeRunner(head)
+    adapter = GitPrAdapter(root, runner=runner, temp_root=tmp_path)
+
+    with pytest.raises(GitAdapterError, match="URL rewrite"):
+        adapter.snapshot(PullRequestTarget(repository=Repository.PARENT, number=482))
+
+    assert not any(call[:3] == ("gh", "pr", "view") for call in runner.calls)
+
+
+def test_push_refuses_missing_or_advanced_remote_head_without_recreating_branch(tmp_path: Path) -> None:
+    root, head = _repo(tmp_path)
+    runner = FakeRunner(head, remote_sha=None)
+    adapter = GitPrAdapter(root, runner=runner, temp_root=tmp_path)
+    snapshot = _snapshot(head)
+    _worktree, commit_sha = _committed_worktree(adapter, snapshot)
+
+    with pytest.raises(GitAdapterError, match="remote branch"):
+        adapter.push(snapshot, commit_sha=commit_sha)
+
+    assert not any(call[0] == "git" and "push" in call for call in runner.calls)
+
+
+def test_push_refuses_remote_head_advanced_from_expected_source(tmp_path: Path) -> None:
+    root, head = _repo(tmp_path)
+    runner = FakeRunner(head, remote_sha="f" * 40)
+    adapter = GitPrAdapter(root, runner=runner, temp_root=tmp_path)
+    snapshot = _snapshot(head)
+    _worktree, commit_sha = _committed_worktree(adapter, snapshot)
+
+    with pytest.raises(GitAdapterError, match="remote branch"):
+        adapter.push(snapshot, commit_sha=commit_sha)
+
+    assert not any(call[0] == "git" and "push" in call for call in runner.calls)
+
+
+def test_missing_pinned_head_is_fetched_from_confirmed_repository_and_exact_ref(tmp_path: Path) -> None:
+    root, _old_head = _repo(tmp_path)
+    remote_source = tmp_path / "remote-source"
+    remote_source.mkdir()
+    subprocess.run(["git", "-C", str(remote_source), "init", "--quiet", "-b", "feature/issue-482"], check=True)
+    _git(remote_source, "config", "user.name", "Test")
+    _git(remote_source, "config", "user.email", "test@example.invalid")
+    (remote_source / "remote.txt").write_text("pinned fork head\n", encoding="utf-8")
+    _git(remote_source, "add", "remote.txt")
+    _git(remote_source, "commit", "--quiet", "-m", "fork head")
+    remote_head = _git(remote_source, "rev-parse", "HEAD")
+    bare = tmp_path / "fork.git"
+    subprocess.run(["git", "clone", "--bare", "--quiet", str(remote_source), str(bare)], check=True)
+
+    class MissingObjectRunner(FakeRunner):
+        def __call__(
+            self,
+            argv: Sequence[str],
+            *,
+            cwd: Path | None = None,
+            check: bool = True,
+            shell: bool = False,
+            timeout: float | None = None,
+        ) -> subprocess.CompletedProcess[str]:
+            command = tuple(argv)
+            if command[:3] == ("git", "cat-file", "-e"):
+                return subprocess.CompletedProcess(command, 1, "", "missing pinned object")
+            if command[:2] == ("git", "fetch"):
+                self.calls.append(command)
+                assert command[3] == "https://github.com/contributor/maatlog-poc.git"
+                assert command[4] == "refs/heads/feature/issue-482"
+                return subprocess.run(
+                    ("git", "-C", str(root), "fetch", "--no-tags", str(bare), command[4]),
+                    check=check,
+                    capture_output=True,
+                    text=True,
+                    shell=False,
+                )
+            return super().__call__(argv, cwd=cwd, check=check, shell=shell, timeout=timeout)
+
+    runner = MissingObjectRunner(_old_head)
+    adapter = GitPrAdapter(root, runner=runner, temp_root=tmp_path)
+    snapshot = _snapshot(remote_head)
+
+    worktree = adapter.create_worktree(snapshot)
+
+    assert _git(worktree, "rev-parse", "HEAD") == remote_head
+    fetch = next(call for call in runner.calls if call[:2] == ("git", "fetch"))
+    assert fetch[2:] == ("--no-tags", "https://github.com/contributor/maatlog-poc.git", "refs/heads/feature/issue-482")
+
+
+def test_worktree_path_is_reported_before_partial_git_creation(tmp_path: Path) -> None:
+    root, head = _repo(tmp_path)
+    allocated: list[Path] = []
+
+    class FailAfterWorktreeRegistration(FakeRunner):
+        def __call__(
+            self,
+            argv: Sequence[str],
+            *,
+            cwd: Path | None = None,
+            check: bool = True,
+            shell: bool = False,
+            timeout: float | None = None,
+        ) -> subprocess.CompletedProcess[str]:
+            command = tuple(argv)
+            result = super().__call__(argv, cwd=cwd, check=check, shell=shell, timeout=timeout)
+            if command[:3] == ("git", "worktree", "add"):
+                raise subprocess.CalledProcessError(1, command, stderr="injected post-create failure")
+            return result
+
+    adapter = GitPrAdapter(root, runner=FailAfterWorktreeRegistration(head), temp_root=tmp_path)
+    with pytest.raises(GitAdapterError):
+        adapter.create_worktree(_snapshot(head), on_allocated=allocated.append)
+
+    assert len(allocated) == 1
+    assert allocated[0].parent.exists()
+
+
+def test_source_fingerprint_covers_unchanged_files_in_the_full_tree(tmp_path: Path) -> None:
+    root, head = _repo(tmp_path)
+    adapter = GitPrAdapter(root, runner=FakeRunner(head), temp_root=tmp_path)
+    worktree = adapter.create_worktree(_snapshot(head))
+    (worktree / "fix.txt").write_text("fixed\n", encoding="utf-8")
+
+    before = adapter.fingerprint(worktree, base_sha=head)
+    (worktree / "tracked.txt").write_text("changed outside the fix\n", encoding="utf-8")
+    after = adapter.fingerprint(worktree, base_sha=head)
+
+    assert before != after
+
+
+def test_verification_passes_timeout_and_persists_each_command_log(tmp_path: Path) -> None:
+    from tools.herdr_pr_review.loop_models import LoopContext, LoopPhase
+
+    root, head = _repo(tmp_path)
+    logs = tmp_path / "durable-logs"
+    logs.mkdir()
+    runner = FakeRunner(head)
+    adapter = GitPrAdapter(
+        root, runner=runner, temp_root=tmp_path, verification_timeout_seconds=37, log_directory=logs
+    )
+    worktree = adapter.create_worktree(_snapshot(head))
+    context = LoopContext(
+        run_id="test-run",
+        round_number=0,
+        phase=LoopPhase.VERIFY,
+        repository=Repository.PARENT,
+        pr_number=482,
+        head_sha=head,
+    )
+
+    result = adapter.verify(worktree, context=context, commands=(("uv", "run", "pytest", "-q"),))
+
+    assert result.command_results[0].returncode == 0
+    stdout_log = result.command_results[0].stdout_log
+    assert stdout_log is not None and stdout_log.is_relative_to(logs)
+    assert stdout_log.read_text(encoding="utf-8") == "test output"
+    assert 37 in runner.timeouts

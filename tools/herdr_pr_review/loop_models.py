@@ -115,6 +115,7 @@ class LoopStatus(enum.StrEnum):
 class LoopEventKind(enum.StrEnum):
     REVIEW_COMPLETED = "review_completed"
     PLAN_COMPLETED = "plan_completed"
+    WORKTREE_ALLOCATED = "worktree_allocated"
     IMPLEMENTATION_STARTED = "implementation_started"
     IMPLEMENTATION_COMPLETED = "implementation_completed"
     VERIFICATION_COMPLETED = "verification_completed"
@@ -468,8 +469,26 @@ class ImplementationResult(StrictModel):
         return self
 
 
+class VerificationCommandResult(StrictModel):
+    """検証コマンド1件の終了状態、出力、永続ログの参照。"""
+
+    argv: tuple[str, ...]
+    returncode: int | None = Field(strict=True)
+    stdout: str
+    stderr: str
+    stdout_log: Path | None = None
+    stderr_log: Path | None = None
+
+    @field_validator("argv")
+    @classmethod
+    def _check_argv(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if not value or any(not argument.strip() for argument in value):
+            raise ValueError("verification command argv must be non-empty")
+        return value
+
+
 class VerificationResult(StrictModel):
-    """検証フェーズの結果と、検証した完全な head SHA。"""
+    """検証フェーズの結果、完全な head SHA、ツリー識別子とコマンドログ。"""
 
     schema_version: Literal[1] = SCHEMA_VERSION
     context: LoopContext
@@ -477,6 +496,8 @@ class VerificationResult(StrictModel):
     checked_head_sha: str
     commands: tuple[str, ...]
     detail: str
+    command_results: tuple[VerificationCommandResult, ...] = ()
+    tree_fingerprint: str | None = None
 
     @field_validator("checked_head_sha")
     @classmethod
@@ -497,6 +518,8 @@ class VerificationResult(StrictModel):
     def _check_context_head(self) -> Self:
         if self.checked_head_sha != self.context.head_sha:
             raise ValueError("verified head does not match result context")
+        if self.tree_fingerprint is not None:
+            _check_sha256(self.tree_fingerprint)
         return self
 
 
@@ -507,8 +530,12 @@ class LoopSummary(StrictModel):
     context: LoopContext
     status: LoopStatus
     rounds_completed: int = Field(ge=0, strict=True)
-    final_head_sha: str
+    final_head_sha: str | None
+    last_reviewed_head_sha: str | None = None
     detail: str = ""
+    settings: EffectiveLoopSettings | None = None
+    spec_paths: tuple[Path, ...] = ()
+    log_paths: tuple[Path, ...] = ()
     implementation_starts: int = Field(default=0, ge=0, strict=True)
     final_review_completed: bool = False
     stop_reason: str | None = None
@@ -516,10 +543,10 @@ class LoopSummary(StrictModel):
     rounds: tuple[LoopRoundSummary, ...] = ()
     disposition_counts: tuple[DispositionCount, ...] = ()
 
-    @field_validator("final_head_sha")
+    @field_validator("final_head_sha", "last_reviewed_head_sha")
     @classmethod
-    def _check_final_head(cls, value: str) -> str:
-        return _check_git_sha(value)
+    def _check_final_head(cls, value: str | None) -> str | None:
+        return None if value is None else _check_git_sha(value)
 
 
 class FindingClassification(StrictModel):
@@ -549,6 +576,9 @@ class LoopEvent(StrictModel):
     hold_action: str | None = None
     policy_source: SettingProvenance | None = None
     verification_commands: tuple[tuple[str, ...], ...] = ()
+    verification_results: tuple[VerificationCommandResult, ...] = ()
+    verified_tree_fingerprint: str | None = None
+    spec_path: Path | None = None
     commit_sha: str | None = None
     push_succeeded: bool | None = None
 
@@ -569,17 +599,31 @@ class LoopEvent(StrictModel):
     def _check_commit_sha(cls, value: str | None) -> str | None:
         return None if value is None else _check_git_sha(value)
 
+    @field_validator("verified_tree_fingerprint")
+    @classmethod
+    def _check_verified_tree_fingerprint(cls, value: str | None) -> str | None:
+        return None if value is None else _check_sha256(value)
+
 
 class LoopRoundSummary(StrictModel):
-    """各 round の分類・方針・検証・反映結果。"""
+    """各 round の分類・設定・検証・反映結果。"""
 
-    round_number: int = Field(ge=1, strict=True)
+    round_number: int = Field(ge=0, strict=True)
     head_sha: str
     classifications: tuple[FindingClassification, ...] = ()
     hold_action: str
     policy_source: SettingProvenance
+    max_iterations: int = Field(ge=1, strict=True)
+    max_iterations_source: SettingProvenance
+    native_fix_ids: tuple[str, ...] = ()
+    hold_fix_ids: tuple[str, ...] = ()
+    native_fix_result: Literal["not_run", "none", "applied", "failed"] = "not_run"
+    hold_fix_result: Literal["not_run", "none", "applied", "failed"] = "not_run"
     implementation_started: bool = False
     verification_commands: tuple[tuple[str, ...], ...] = ()
+    verification_results: tuple[VerificationCommandResult, ...] = ()
+    verified_tree_fingerprint: str | None = None
+    spec_path: Path | None = None
     commit_sha: str | None = None
     push_succeeded: bool = False
     head_sha_after: str | None = None
@@ -601,6 +645,11 @@ class LoopRoundSummary(StrictModel):
     @classmethod
     def _check_optional_commit(cls, value: str | None) -> str | None:
         return None if value is None else _check_git_sha(value)
+
+    @field_validator("verified_tree_fingerprint")
+    @classmethod
+    def _check_tree_fingerprint(cls, value: str | None) -> str | None:
+        return None if value is None else _check_sha256(value)
 
 
 class DispositionCount(StrictModel):

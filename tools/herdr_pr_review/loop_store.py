@@ -89,12 +89,19 @@ class LoopLease:
         self.owner_path = owner_path
         self.owner_token = token
         self._released = False
+        self._preserve_owner = False
 
     def __enter__(self) -> LoopLease:
         return self
 
-    def __exit__(self, *_args: object) -> None:
+    def __exit__(self, exc_type: object, *_args: object) -> None:
+        if exc_type is not None:
+            self.preserve_owner()
         self.release()
+
+    def preserve_owner(self) -> None:
+        """Leave durable ownership behind when worker/process completion is uncertain."""
+        self._preserve_owner = True
 
     def release(self) -> None:
         if self._released:
@@ -105,7 +112,7 @@ class LoopLease:
             except OSError, ValueError:
                 raw_owner = None
             owner = cast(dict[str, object], raw_owner) if isinstance(raw_owner, dict) else None
-            if owner is not None and owner.get("token") == self.owner_token:
+            if not self._preserve_owner and owner is not None and owner.get("token") == self.owner_token:
                 self.owner_path.unlink(missing_ok=True)
         finally:
             fcntl.flock(self._lock_file.fileno(), fcntl.LOCK_UN)
@@ -233,6 +240,13 @@ class LoopStore:
                 lock_file.close()
             raise LoopStoreError("PR lock could not be acquired") from error
         assert lock_file is not None
+        if owner_path.exists():
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            lock_file.close()
+            raise LoopLockError(
+                f"an owner record already exists for {target.repository.value}#{target.number}; "
+                "confirm the previous controller and workers are stopped before recovery"
+            )
         token = uuid.uuid4().hex
         payload = json.dumps(
             {
@@ -334,7 +348,11 @@ class LoopStore:
         context: LoopContext,
         status: LoopStatus,
         rounds_completed: int,
-        final_head_sha: str,
+        final_head_sha: str | None,
+        last_reviewed_head_sha: str | None = None,
+        settings: EffectiveLoopSettings | None = None,
+        spec_paths: tuple[Path, ...] = (),
+        log_paths: tuple[Path, ...] = (),
         detail: str = "",
         implementation_starts: int = 0,
         final_review_completed: bool = False,
@@ -351,6 +369,10 @@ class LoopStore:
             status=status,
             rounds_completed=rounds_completed,
             final_head_sha=final_head_sha,
+            last_reviewed_head_sha=last_reviewed_head_sha,
+            settings=settings,
+            spec_paths=spec_paths,
+            log_paths=log_paths,
             detail=detail,
             implementation_starts=implementation_starts,
             final_review_completed=final_review_completed,

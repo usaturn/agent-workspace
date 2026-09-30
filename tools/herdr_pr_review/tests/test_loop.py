@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal, cast
 
@@ -196,11 +197,15 @@ class FakeGit:
             state="OPEN",
         )
 
-    def create_worktree(self, snapshot: PullRequestSnapshot) -> Path:
+    def create_worktree(
+        self, snapshot: PullRequestSnapshot, *, on_allocated: Callable[[Path], None] | None = None
+    ) -> Path:
         path = self.tmp_path / f"worktree-{len(self._paths) + 1}"
+        if on_allocated is not None:
+            on_allocated(path)
         path.mkdir()
         self._paths[path] = self.default_paths
-        self._fingerprints[path] = "d" * 64 if self.repeat_tree else chr(ord("d") + len(self._paths)) * 64
+        self._fingerprints[path] = "d" * 64 if self.repeat_tree else format(len(self._paths) + 13, "064x")
         assert snapshot.head_sha == self.head
         return path
 
@@ -236,8 +241,9 @@ class FakeGit:
         base_sha: str,
         changed_files: tuple[str, ...],
         message: str,
+        verified_fingerprint: str,
     ) -> str:
-        del message
+        del message, verified_fingerprint
         assert self.changed_files(worktree, base_sha=base_sha) == changed_files
         sha = chr(ord("b") + len(self.commits)) * 40
         self.commits.append(sha)
@@ -336,7 +342,7 @@ def test_initial_review_with_no_fix_completes_without_starting_implementation(tm
     assert summary.status is LoopStatus.COMPLETED
     assert summary.implementation_starts == 0
     assert summary.rounds_completed == 1
-    assert phases.reviewed == [1]
+    assert phases.reviewed == [0]
     assert git.commits == []
     assert summary.final_review_completed is True
 
@@ -346,7 +352,7 @@ def test_hold_is_skipped_when_policy_says_skip(tmp_path: Path) -> None:
 
     assert summary.status is LoopStatus.COMPLETED
     assert summary.implementation_starts == 0
-    assert phases.reviewed == [1]
+    assert phases.reviewed == [0]
     assert git.pushes == []
     assert summary.rounds[0].classifications[0].original_disposition is Disposition.HOLD
     assert summary.rounds[0].classifications[0].final_disposition is Disposition.SKIP
@@ -361,9 +367,13 @@ def test_hold_is_fixed_when_policy_says_fix(tmp_path: Path) -> None:
 
     assert summary.status is LoopStatus.COMPLETED
     assert summary.implementation_starts == 1
-    assert phases.reviewed == [1, 2]
+    assert phases.reviewed == [0, 1]
     assert len(git.pushes) == 1
     assert summary.rounds[0].classifications[0].final_disposition is Disposition.FIX
+    assert summary.rounds[0].native_fix_ids == ()
+    assert summary.rounds[0].hold_fix_ids == ("finding-0",)
+    assert summary.rounds[0].hold_fix_result == "applied"
+    assert "holdFix: finding-0 (applied)" in git.comments[0]
 
 
 @pytest.mark.parametrize(("maximum", "expected_reviews"), [(1, 2), (3, 4)])
@@ -377,7 +387,7 @@ def test_iteration_limit_counts_starts_and_still_runs_the_final_review(
     assert summary.status is LoopStatus.STOPPED
     assert summary.stop_reason == "max_iterations"
     assert summary.implementation_starts == maximum
-    assert phases.reviewed == list(range(1, maximum + 2))
+    assert phases.reviewed == list(range(maximum + 1))
     assert len(git.pushes) == maximum
     assert summary.final_review_completed is True
     assert summary.rounds_completed == expected_reviews
@@ -391,6 +401,7 @@ def test_implementation_start_is_counted_before_a_worker_failure(tmp_path: Path)
     assert summary.implementation_starts == 1
     assert git.commits == []
     assert git.pushes == []
+    assert LoopPhase.IMPLEMENT not in _phases.closed
 
 
 def test_verification_mutation_is_rejected_before_commit(tmp_path: Path) -> None:
@@ -469,6 +480,7 @@ def test_worker_must_adopt_exact_fix_ids_and_report_the_actual_worktree(tmp_path
     assert summary.stop_reason == "implementation_result_mismatch"
     assert git.commits == []
     assert git.pushes == []
+    assert LoopPhase.IMPLEMENT not in _phases.closed
 
 
 @pytest.mark.parametrize("stale_call", [2, 3])
@@ -512,6 +524,67 @@ def test_malformed_plan_is_rejected_before_any_implementation(tmp_path: Path) ->
     assert summary.implementation_starts == 0
     assert phases.started == []
     assert git.pushes == []
+    assert LoopPhase.PLAN not in phases.closed
+
+
+def test_terminal_no_fix_round_refreshes_pr_head_before_reporting_completion(tmp_path: Path) -> None:
+    git = FakeGit(tmp_path, stale_on_snapshot=2)
+    summary, _phases, _git, _store = _run(tmp_path, FakePhases(fixes_before_resolved=0), git=git)
+
+    assert summary.status is LoopStatus.FAILED
+    assert summary.stop_reason == "stale_head"
+    assert summary.final_head_sha == "f" * 40
+
+
+def test_partial_worktree_allocation_is_durable_when_creation_fails(tmp_path: Path) -> None:
+    class PartialWorktreeGit(FakeGit):
+        def create_worktree(
+            self, snapshot: PullRequestSnapshot, *, on_allocated: Callable[[Path], None] | None = None
+        ) -> Path:
+            del snapshot
+            path = self.tmp_path / "partial-worktree"
+            path.mkdir()
+            if on_allocated is not None:
+                on_allocated(path)
+            raise RuntimeError("git worktree add failed after allocation")
+
+    git = PartialWorktreeGit(tmp_path)
+    phases = FakePhases(fixes_before_resolved=1)
+    summary, _phases, _git, store = _run(tmp_path, phases, git=git)
+
+    assert summary.status is LoopStatus.FAILED
+    assert summary.retained_worktrees == (tmp_path / "partial-worktree",)
+    allocation = [event for event in store.events if event.kind.value == "worktree_allocated"]
+    assert len(allocation) == 1
+    assert allocation[0].detail == str(tmp_path / "partial-worktree")
+
+
+def test_postpush_head_mismatch_records_observed_sha_without_comment_or_retry(tmp_path: Path) -> None:
+    class AdvancedAfterPushGit(FakeGit):
+        def push(self, snapshot: PullRequestSnapshot, *, commit_sha: str) -> None:
+            assert snapshot.head_sha == self.head
+            self.pushes.append(commit_sha)
+            self.head = "f" * 40
+
+    git = AdvancedAfterPushGit(tmp_path)
+    summary, _phases, _git, _store = _run(tmp_path, FakePhases(fixes_before_resolved=1), git=git)
+
+    assert summary.status is LoopStatus.FAILED
+    assert summary.stop_reason == "pushed_head_mismatch"
+    assert summary.final_head_sha == "f" * 40
+    assert summary.rounds[0].head_sha_after == "f" * 40
+    assert git.comments == []
+    assert len(git.pushes) == 1
+
+
+def test_limit_termination_refreshes_pr_head_after_final_review(tmp_path: Path) -> None:
+    git = FakeGit(tmp_path, stale_on_snapshot=6)
+    summary, phases, _git, _store = _run(tmp_path, FakePhases(), max_iterations=1, git=git)
+
+    assert phases.reviewed == [0, 1]
+    assert summary.status is LoopStatus.FAILED
+    assert summary.stop_reason == "stale_head"
+    assert summary.final_head_sha == "f" * 40
 
 
 def test_worktree_cleanup_failure_is_persisted_as_a_terminal_failure(tmp_path: Path) -> None:

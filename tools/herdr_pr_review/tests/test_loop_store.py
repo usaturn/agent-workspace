@@ -96,6 +96,37 @@ def test_release_does_not_delete_an_owner_record_replaced_by_a_new_token(tmp_pat
     assert json.loads(owner_path.read_text(encoding="utf-8"))["token"] == "new-owner-token"
 
 
+def test_stale_owner_record_is_not_overwritten_after_process_lock_is_released(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    store = _store(root)
+    lease = store.acquire(_target())
+    owner_path = lease.owner_path
+    owner_path.write_text(
+        json.dumps({"token": "previous-controller", "pid": 999999, "worker": "possibly-active"}),
+        encoding="utf-8",
+    )
+    lease.release()
+
+    with pytest.raises(LoopLockError, match="owner record"):
+        store.acquire(_target())
+
+    assert json.loads(owner_path.read_text(encoding="utf-8"))["token"] == "previous-controller"
+
+
+def test_interruption_preserves_owner_record_for_uncertain_workers(tmp_path: Path) -> None:
+    store = _store(_repo(tmp_path))
+    owner_path: Path | None = None
+
+    with pytest.raises(KeyboardInterrupt):
+        with store.acquire(_target()) as lease:
+            owner_path = lease.owner_path
+            raise KeyboardInterrupt
+
+    assert owner_path is not None and owner_path.exists()
+    with pytest.raises(LoopLockError, match="owner record"):
+        store.acquire(_target())
+
+
 def test_run_events_and_terminal_summary_are_durable(tmp_path: Path) -> None:
     root = _repo(tmp_path)
     store = _store(root)

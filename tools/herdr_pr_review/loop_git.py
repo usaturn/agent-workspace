@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
 import subprocess
 import tempfile
-from collections.abc import Sequence
+import uuid
+from collections.abc import Callable, Sequence
 from pathlib import Path, PurePosixPath
-from typing import Protocol
+from typing import Any, Protocol, cast
+from urllib.parse import urlparse
 
 from pydantic import field_validator
 
@@ -19,6 +22,7 @@ from tools.herdr_pr_review.loop_models import (
     LoopContext,
     LoopError,
     LoopPhase,
+    VerificationCommandResult,
     VerificationResult,
 )
 from tools.herdr_pr_review.models import PullRequestTarget, Repository, StrictModel
@@ -80,8 +84,9 @@ class CommandRunner(Protocol):
         cwd: Path | None = None,
         check: bool = True,
         shell: bool = False,
+        timeout: float | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        """argv を shell=False で実行する。"""
+        """argv を shell=False で、必要なら期限付きで実行する。"""
         ...
 
 
@@ -91,6 +96,7 @@ def run_command(
     cwd: Path | None = None,
     check: bool = True,
     shell: bool = False,
+    timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """環境由来の Git override を除き、配列 argv のみで実行する。"""
     if shell:
@@ -119,6 +125,25 @@ def run_command(
         shell=False,
         env=environment,
         stdin=subprocess.DEVNULL,
+        timeout=timeout,
+    )
+
+
+class CommentRunner(Protocol):
+    """既存の PR コメント upsert helper に渡す差し替え可能 runner。"""
+
+    def __call__(self, args: Sequence[str], *, input_text: str | None = None) -> subprocess.CompletedProcess[str]: ...
+
+
+def _comment_command(args: Sequence[str], *, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        list(args),
+        input=input_text,
+        text=True,
+        capture_output=True,
+        check=False,
+        shell=False,
+        stdin=subprocess.DEVNULL if input_text is None else None,
     )
 
 
@@ -131,17 +156,87 @@ class GitPrAdapter:
         *,
         runner: CommandRunner = run_command,
         temp_root: Path | None = None,
+        verification_timeout_seconds: float = 3600,
+        log_directory: Path | None = None,
+        comment_runner: CommentRunner = _comment_command,
     ) -> None:
         self.repo_root = repo_root.resolve(strict=True)
         self.runner = runner
         self.temp_root = None if temp_root is None else temp_root.resolve(strict=True)
+        self.verification_timeout_seconds = verification_timeout_seconds
+        self.log_directory = None if log_directory is None else log_directory.resolve(strict=True)
+        if self.log_directory is not None and not self.log_directory.is_dir():
+            raise GitAdapterError("verification log destination is not a directory")
+        self.comment_runner = comment_runner
         self._owned_worktrees: dict[Path, PullRequestSnapshot] = {}
+        self._allocated_worktrees: dict[Path, PullRequestSnapshot] = {}
+
+    @staticmethod
+    def _normalize_github_repository(url: str) -> str | None:
+        value = url.strip()
+        if value.startswith("git@github.com:"):
+            name = value.removeprefix("git@github.com:")
+        else:
+            parsed = urlparse(value)
+            if parsed.hostname != "github.com" or parsed.path.count("/") != 2:
+                return None
+            name = parsed.path.lstrip("/")
+        if name.endswith(".git"):
+            name = name[:-4]
+        return name if _REPOSITORY_PATTERN.fullmatch(name) else None
+
+    def _validate_repository(self, target: PullRequestTarget) -> None:
+        top = self._run(("git", "-C", str(self.repo_root), "rev-parse", "--show-toplevel"))
+        origin = self._run(("git", "-C", str(self.repo_root), "remote", "get-url", "origin"))
+        rewrites = self._run(
+            (
+                "git",
+                "-C",
+                str(self.repo_root),
+                "config",
+                "--local",
+                "--get-regexp",
+                r"^url\..*\.(insteadof|pushinsteadof)$",
+            ),
+            check=False,
+        )
+        if rewrites.returncode == 0:
+            raise GitAdapterError("Git URL rewrite could redirect a fetch or push destination")
+        if rewrites.returncode != 1:
+            raise GitAdapterError("Git URL rewrite configuration could not be verified")
+        actual_root = Path(top.stdout.strip()).resolve()
+        actual_repository = self._normalize_github_repository(origin.stdout)
+        if actual_root != self.repo_root or actual_repository != target.repository.value:
+            raise GitAdapterError(f"repository root/origin does not match target {target.repository.value}")
+
+    def _validate_worktree(self, worktree: Path, snapshot: PullRequestSnapshot) -> Path:
+        self._validate_repository(snapshot.target)
+        resolved = worktree.resolve(strict=True)
+        owned = self._owned_worktrees.get(resolved)
+        if owned != snapshot:
+            raise GitAdapterError("worktree is not owned for this PR snapshot")
+        top = self._git("-C", str(resolved), "rev-parse", "--show-toplevel").stdout.strip()
+        common = self._git(
+            "-C", str(resolved), "rev-parse", "--path-format=absolute", "--git-common-dir"
+        ).stdout.strip()
+        expected_common = self._git("rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+        if Path(top).resolve() != resolved or Path(common).resolve() != Path(expected_common).resolve():
+            raise GitAdapterError("worktree root/common directory does not match the owned repository")
+        return resolved
 
     def _run(
-        self, argv: Sequence[str], *, cwd: Path | None = None, check: bool = True
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: Path | None = None,
+        check: bool = True,
+        timeout: float | None = None,
     ) -> subprocess.CompletedProcess[str]:
         try:
-            result = self.runner(argv, cwd=cwd, check=check, shell=False)
+            if timeout is None:
+                result = self.runner(argv, cwd=cwd, check=check, shell=False)
+            else:
+                result = self.runner(argv, cwd=cwd, check=check, shell=False, timeout=timeout)
         except (OSError, subprocess.CalledProcessError) as error:
             command = " ".join(argv[:3])
             raise GitAdapterError(f"{command}: command failed") from error
@@ -154,6 +249,7 @@ class GitPrAdapter:
 
     def snapshot(self, target: PullRequestTarget) -> PullRequestSnapshot:
         """Fetch a PR snapshot while always selecting its repository explicitly."""
+        self._validate_repository(target)
         result = self._run(
             (
                 "gh",
@@ -196,30 +292,58 @@ class GitPrAdapter:
         ):
             raise GitAdapterError("pull request head changed outside this loop")
 
-    def create_worktree(self, snapshot: PullRequestSnapshot) -> Path:
-        """Create an adapter-owned detached worktree at the immutable snapshot SHA."""
+    def _ensure_head_object(self, snapshot: PullRequestSnapshot) -> None:
+        exists = self._git("cat-file", "-e", f"{snapshot.head_sha}^{{commit}}", check=False)
+        if exists.returncode == 0:
+            return
+        self._validate_repository(snapshot.target)
+        ref = f"refs/heads/{snapshot.head_branch}"
+        self._git("check-ref-format", ref)
+        url = f"https://github.com/{snapshot.head_repository}.git"
+        self._run(("git", "fetch", "--no-tags", url, ref), cwd=self.repo_root)
+        fetched = self._git("rev-parse", "FETCH_HEAD").stdout.strip()
+        if fetched != snapshot.head_sha:
+            raise GitAdapterError("fetched PR head does not match the pinned snapshot SHA")
+
+    def create_worktree(
+        self,
+        snapshot: PullRequestSnapshot,
+        *,
+        on_allocated: Callable[[Path], None] | None = None,
+    ) -> Path:
+        """Allocate and record an isolated worktree before fetch/add can partially fail."""
+        self._validate_repository(snapshot.target)
         if snapshot.state != "OPEN":
             raise GitAdapterError("cannot create a worktree for a non-open pull request")
         if snapshot.head_branch == "main":
             raise GitAdapterError("reflection to the main branch is forbidden")
         if self.temp_root is not None and not self.temp_root.is_dir():
             raise GitAdapterError("temporary worktree parent is unavailable")
+        self._ensure_head_object(snapshot)
         try:
             parent = Path(tempfile.mkdtemp(prefix="maatlog-pr-loop-", dir=self.temp_root))
         except OSError as error:
             raise GitAdapterError("temporary worktree directory could not be created") from error
         worktree = parent / "worktree"
+        allocated = worktree.absolute()
+        self._allocated_worktrees[allocated] = snapshot
+        if on_allocated is not None:
+            on_allocated(allocated)
+        # Register ownership before the risky Git call so failures remain recoverable.
+        self._owned_worktrees[allocated] = snapshot
         try:
             self._git("worktree", "add", "--detach", "--", str(worktree), snapshot.head_sha)
-            actual_head = self._git("-C", str(worktree), "rev-parse", "HEAD").stdout.strip()
-            branch = self._git("-C", str(worktree), "branch", "--show-current").stdout.strip()
+            resolved = worktree.resolve(strict=True)
+            self._validate_worktree(resolved, snapshot)
+            actual_head = self._git("-C", str(resolved), "rev-parse", "HEAD").stdout.strip()
+            branch = self._git("-C", str(resolved), "branch", "--show-current").stdout.strip()
             if actual_head != snapshot.head_sha or branch:
                 raise GitAdapterError("created worktree is not detached at the requested head")
         except Exception:
-            # Keep a possibly registered/partially-created worktree for explicit recovery.
+            # Retain allocation and any partial registration for explicit recovery.
             raise
-        resolved = worktree.resolve(strict=True)
         self._owned_worktrees[resolved] = snapshot
+        self._allocated_worktrees.pop(allocated, None)
         return resolved
 
     def _owned_snapshot(self, worktree: Path) -> PullRequestSnapshot:
@@ -272,22 +396,64 @@ class GitPrAdapter:
         return paths
 
     def fingerprint(self, worktree: Path, *, base_sha: str) -> str:
-        """Hash every changed path and its verified working-tree bytes."""
-        paths = self.changed_files(worktree, base_sha=base_sha)
+        """Hash the full tracked/unignored source tree, independent of the per-HEAD delta."""
+        snapshot = self._owned_snapshot(worktree)
+        if base_sha != snapshot.head_sha:
+            raise GitAdapterError("requested fingerprint base differs from the owned worktree head")
+        resolved = self._validate_worktree(worktree, snapshot)
+        listing = self._git("-C", str(resolved), "ls-files", "--cached", "--others", "--exclude-standard", "-z").stdout
+        paths = tuple(sorted(set(path for path in listing.split("\0") if path)))
         digest = hashlib.sha256()
         for relative in paths:
-            path = worktree / relative
+            self._validate_changed_path(relative)
+            path = resolved / relative
             digest.update(relative.encode("utf-8", errors="surrogateescape"))
             digest.update(b"\0")
-            if not path.exists():
-                digest.update(b"deleted\0")
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
                 continue
-            if path.is_symlink() or not path.is_file():
-                raise GitAdapterError("changed path is not a regular file")
-            digest.update(b"file\0")
-            digest.update(path.read_bytes())
+            if path.is_symlink():
+                digest.update(b"symlink\0")
+                digest.update(os.readlink(path).encode("utf-8", errors="surrogateescape"))
+            elif path.is_file():
+                digest.update(b"file\0")
+                digest.update(str(info.st_mode & 0o777).encode())
+                digest.update(b"\0")
+                digest.update(path.read_bytes())
+            else:
+                raise GitAdapterError("source tree contains a non-regular file")
             digest.update(b"\0")
         return digest.hexdigest()
+
+    @staticmethod
+    def _text(value: str | bytes | None) -> str:
+        if value is None:
+            return ""
+        return value.decode("utf-8", errors="replace") if isinstance(value, bytes) else value
+
+    def _persist_log(self, context: LoopContext, index: int, suffix: str, text: str) -> Path | None:
+        if self.log_directory is None:
+            return None
+        name = f"{context.run_id}-round-{context.round_number}-command-{index}-{uuid.uuid4().hex}.{suffix}.log"
+        destination = self.log_directory / name
+        descriptor, temporary_name = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=self.log_directory)
+        temporary = Path(temporary_name)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                stream.write(text)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, destination)
+            directory_fd = os.open(self.log_directory, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError:
+            temporary.unlink(missing_ok=True)
+            raise
+        return destination
 
     def verify(
         self,
@@ -296,11 +462,13 @@ class GitPrAdapter:
         context: LoopContext,
         commands: tuple[tuple[str, ...], ...],
     ) -> VerificationResult:
-        """Run only validated argv commands with shell disabled, collecting failures."""
-        self._owned_snapshot(worktree)
+        """Run argv commands with a deadline and retain each command's output and exit status."""
+        snapshot = self._owned_snapshot(worktree)
+        resolved = self._validate_worktree(worktree, snapshot)
         if context.phase is not LoopPhase.VERIFY:
             raise GitAdapterError("verification context phase must be verify")
         encoded_commands = tuple(json.dumps(command, ensure_ascii=False) for command in commands)
+        tree_fingerprint = self.fingerprint(resolved, base_sha=snapshot.head_sha)
         if not commands:
             return VerificationResult(
                 context=context,
@@ -308,25 +476,46 @@ class GitPrAdapter:
                 checked_head_sha=context.head_sha,
                 commands=encoded_commands,
                 detail="no verification commands were supplied",
+                tree_fingerprint=tree_fingerprint,
             )
-        for command in commands:
+        results: list[VerificationCommandResult] = []
+        failed = False
+        for index, command in enumerate(commands, start=1):
             if not command or any(not argument for argument in command):
                 raise GitAdapterError("verification command argv is empty or malformed")
-            result = self._run(command, cwd=worktree, check=False)
-            if result.returncode != 0:
-                return VerificationResult(
-                    context=context,
-                    status=ExecutionStatus.FAILED,
-                    checked_head_sha=context.head_sha,
-                    commands=encoded_commands,
-                    detail=f"verification command failed with exit code {result.returncode}",
+            try:
+                result = self._run(command, cwd=resolved, check=False, timeout=self.verification_timeout_seconds)
+                returncode: int | None = result.returncode
+                stdout = self._text(result.stdout)
+                stderr = self._text(result.stderr)
+            except subprocess.TimeoutExpired as error:
+                returncode = None
+                stdout = self._text(cast(str | bytes | None, error.stdout))
+                stderr = self._text(cast(str | bytes | None, error.stderr))
+                stderr += f"\ncommand exceeded {self.verification_timeout_seconds} seconds"
+            stdout_log = self._persist_log(context, index, "stdout", stdout)
+            stderr_log = self._persist_log(context, index, "stderr", stderr)
+            results.append(
+                VerificationCommandResult(
+                    argv=command,
+                    returncode=returncode,
+                    stdout=stdout,
+                    stderr=stderr,
+                    stdout_log=stdout_log,
+                    stderr_log=stderr_log,
                 )
+            )
+            if returncode != 0:
+                failed = True
+                break
         return VerificationResult(
             context=context,
-            status=ExecutionStatus.COMPLETED,
+            status=ExecutionStatus.FAILED if failed else ExecutionStatus.COMPLETED,
             checked_head_sha=context.head_sha,
             commands=encoded_commands,
-            detail="all related verification commands passed",
+            detail="related verification failed" if failed else "all related verification commands passed",
+            command_results=tuple(results),
+            tree_fingerprint=tree_fingerprint,
         )
 
     def commit(
@@ -336,9 +525,11 @@ class GitPrAdapter:
         base_sha: str,
         changed_files: tuple[str, ...],
         message: str,
+        verified_fingerprint: str,
     ) -> str:
-        """Stage only the verified paths and create one child commit of the snapshot head."""
+        """Stage only adopted paths and prove index/commit trees equal verified source."""
         snapshot = self._owned_snapshot(worktree)
+        self._validate_repository(snapshot.target)
         if base_sha != snapshot.head_sha:
             raise GitAdapterError("commit base differs from the fixed PR head")
         self.assert_snapshot_unchanged(snapshot, self.snapshot(snapshot.target))
@@ -349,9 +540,18 @@ class GitPrAdapter:
         actual_paths = self.changed_files(worktree, base_sha=base_sha)
         if paths != actual_paths:
             raise GitAdapterError("worker changed_files does not match the actual worktree diff")
+        current_fingerprint = self.fingerprint(worktree, base_sha=base_sha)
+        if current_fingerprint != verified_fingerprint:
+            raise GitAdapterError("source tree changed immediately before staging")
         current_head = self._git("-C", str(worktree), "rev-parse", "HEAD").stdout.strip()
         if current_head != base_sha:
             raise GitAdapterError("worktree HEAD changed before commit")
+        pre_staged = self._git(
+            "-C", str(worktree), "diff", "--cached", "--name-only", "--no-renames", "-z", base_sha, "--"
+        ).stdout
+        pre_staged_paths = tuple(sorted(path for path in pre_staged.split("\0") if path))
+        if any(path not in paths for path in pre_staged_paths):
+            raise GitAdapterError("index contains staged paths outside the adopted changes")
         self._git("-C", str(worktree), "add", "--", *paths)
         staged = self._git(
             "-C", str(worktree), "diff", "--cached", "--name-only", "--no-renames", "-z", base_sha, "--"
@@ -359,20 +559,32 @@ class GitPrAdapter:
         staged_paths = tuple(sorted(path for path in staged.split("\0") if path))
         if staged_paths != paths:
             raise GitAdapterError("Git staged paths differ from the verified changed paths")
+        if self.fingerprint(worktree, base_sha=base_sha) != verified_fingerprint:
+            raise GitAdapterError("source tree changed while staging adopted paths")
         self._git("-C", str(worktree), "diff", "--cached", "--check", base_sha, "--")
+        expected_tree = self._git("-C", str(worktree), "write-tree").stdout.strip()
         self._git("-C", str(worktree), "commit", "-m", message)
         commit_sha = self._git("-C", str(worktree), "rev-parse", "HEAD").stdout.strip()
+        committed_tree = self._git("-C", str(worktree), "rev-parse", f"{commit_sha}^{{tree}}").stdout.strip()
         parent_sha = self._git("-C", str(worktree), "rev-parse", "HEAD^").stdout.strip()
         branch = self._git("-C", str(worktree), "branch", "--show-current").stdout.strip()
-        if not _SHA_PATTERN.fullmatch(commit_sha) or parent_sha != base_sha or branch:
-            raise GitAdapterError("new commit is not a direct child of the fixed detached head")
+        if (
+            not _SHA_PATTERN.fullmatch(commit_sha)
+            or parent_sha != base_sha
+            or branch
+            or committed_tree != expected_tree
+        ):
+            raise GitAdapterError("new commit is not the verified direct child tree of the fixed head")
+        if self.fingerprint(worktree, base_sha=base_sha) != verified_fingerprint:
+            raise GitAdapterError("commit hook changed the verified source tree")
         status = self._git("-C", str(worktree), "status", "--porcelain=v1", "--untracked-files=all").stdout
         if status:
             raise GitAdapterError("worktree is not clean after the commit")
         return commit_sha
 
     def push(self, snapshot: PullRequestSnapshot, *, commit_sha: str) -> None:
-        """Push one commit to the explicit PR head ref; never force or retry."""
+        """Push one exact child commit only if the confirmed remote branch still equals the source."""
+        self._validate_repository(snapshot.target)
         if not _SHA_PATTERN.fullmatch(commit_sha):
             raise GitAdapterError("push commit SHA is invalid")
         if snapshot.state != "OPEN":
@@ -382,29 +594,55 @@ class GitPrAdapter:
         ref = f"refs/heads/{snapshot.head_branch}"
         self._git("check-ref-format", ref)
         self.assert_snapshot_unchanged(snapshot, self.snapshot(snapshot.target))
+        url = f"https://github.com/{snapshot.head_repository}.git"
         owned_worktree = next(
             (path for path, owned_snapshot in self._owned_worktrees.items() if owned_snapshot == snapshot),
             None,
         )
         if owned_worktree is None:
             raise GitAdapterError("push commit has no adapter-owned worktree")
+        self._validate_worktree(owned_worktree, snapshot)
         worktree_head = self._git("-C", str(owned_worktree), "rev-parse", "HEAD").stdout.strip()
         parents = self._git("-C", str(owned_worktree), "rev-list", "--parents", "-n", "1", commit_sha).stdout.split()
         if worktree_head != commit_sha or len(parents) != 2 or parents[1] != snapshot.head_sha:
             raise GitAdapterError("push commit is not the verified direct child of the PR snapshot")
-        url = f"https://github.com/{snapshot.head_repository}.git"
+        remote = self._run(("git", "ls-remote", "--heads", url, ref))
+        rows = [line.split() for line in remote.stdout.splitlines() if line.strip()]
+        if len(rows) != 1 or len(rows[0]) != 2 or rows[0][1] != ref or rows[0][0] != snapshot.head_sha:
+            raise GitAdapterError("remote branch is missing or no longer equals the expected PR source SHA")
         self._run(("git", "push", "--porcelain", url, f"{commit_sha}:{ref}"), cwd=self.repo_root)
 
     def comment(self, target: PullRequestTarget, *, body: str) -> None:
-        """Post loop progress as a PR comment using an explicit target repository."""
+        """Upsert the controller's stable PR status comment instead of posting duplicates."""
         if not body.strip():
             raise GitAdapterError("PR comment body must not be blank")
-        self._run(("gh", "pr", "comment", str(target.number), "--repo", target.repository.value, "--body", body))
+        script = (
+            Path(__file__).resolve().parents[2] / ".agents/skills/review-fix-planning/scripts/upsert_pr_comment.py"
+        )
+        spec = importlib.util.spec_from_file_location("maatlog_pr_comment_upsert", script)
+        if spec is None or spec.loader is None:
+            raise GitAdapterError("existing PR comment upsert helper could not be loaded")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        upsert = getattr(module, "upsert", None)
+        if not callable(upsert):
+            raise GitAdapterError("existing PR comment upsert helper has no callable upsert API")
+        try:
+            cast(Any, upsert)(
+                target.number,
+                target.repository.value,
+                "maatlog-pr-review-loop",
+                body,
+                runner=self.comment_runner,
+            )
+        except Exception as error:
+            raise GitAdapterError("PR status comment upsert failed") from error
 
     def remove_worktree(self, worktree: Path) -> None:
         """Remove only an owned, clean worktree; dirty or unowned paths are preserved."""
+        snapshot = self._owned_snapshot(worktree)
+        self._validate_worktree(worktree, snapshot)
         resolved = worktree.resolve(strict=True)
-        self._owned_snapshot(resolved)
         parent = resolved.parent
         self._git("worktree", "remove", "--", str(resolved))
         self._owned_worktrees.pop(resolved, None)
