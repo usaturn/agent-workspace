@@ -1116,6 +1116,44 @@ def test_pinned_review_ref_derives_only_pr_review_namespace() -> None:
             workspace.pinned_review_ref(invalid)
 
 
+def test_cleanup_can_explicitly_preserve_unowned_pinned_review_ref(created_session: dict[str, Any]) -> None:
+    result = created_session["result"]
+    repo = created_session["repo"]
+    commit = git(repo, "rev-parse", "HEAD")
+    git(repo, "update-ref", "refs/pr-review/4", commit)
+    saved_session(created_session)
+
+    removed = workspace.cleanup(argparse.Namespace(state=result["state_file"], preserve_unowned_ref=True))
+
+    assert removed["pr_ref_status"] == "preserved-unowned"
+    assert git(repo, "rev-parse", "refs/pr-review/4") == commit
+    assert not Path(result["worktree"]).exists()
+
+
+def test_create_uses_only_a_preclaimed_session_directory(created_session: dict[str, Any]) -> None:
+    result = created_session["result"]
+    repo = created_session["repo"]
+    session_dir = Path(result["state_file"]).parent.parent / "pr-review-4-abcdefgh"
+    commit = git(repo, "rev-parse", "HEAD")
+
+    created = workspace.create(
+        argparse.Namespace(
+            repo=str(repo),
+            pr_number=4,
+            commit=commit,
+            head_branch="feature",
+            model_name=None,
+            temp_root=str(session_dir.parent),
+            session_dir=str(session_dir),
+            preserve_unowned_ref=True,
+        )
+    )
+
+    state = json.loads(Path(created["state_file"]).read_text(encoding="utf-8"))
+    assert Path(created["state_file"]).parent == session_dir
+    assert state["preserve_unowned_ref"] is True
+
+
 def test_cleanup_removes_pinned_review_ref(created_session: dict[str, Any]) -> None:
     result = created_session["result"]
     repo = created_session["repo"]

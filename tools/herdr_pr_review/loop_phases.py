@@ -14,8 +14,11 @@ from typing import Literal, TypeVar, cast
 from tools.herdr_pr_review.herdr import (
     INPUT_READY_STATUSES,
     AgentInfo,
+    AgentStatus,
+    CreatedTab,
     HerdrClient,
     HerdrError,
+    PaneInfo,
     SplitDirection,
     TabInfo,
 )
@@ -66,7 +69,7 @@ from tools.herdr_pr_review.phase_runtime import StartupRequest, launch_and_wait
 
 RESULT_POLL_INTERVAL_SECONDS = 1.0
 PANE_LOG_LINES = 80
-_LOOP_SKILL = "herdr-agent-task"
+_LOOP_SKILL = "pr-review-fix-loop"
 _ResultT = TypeVar("_ResultT")
 
 
@@ -87,6 +90,10 @@ def _close_reasons() -> list[str]:
     return []
 
 
+def _creation_attempts() -> list[dict[str, str | None]]:
+    return []
+
+
 @dataclass(frozen=True)
 class _PlanEvidence:
     plan_reference: ArtifactReference
@@ -100,10 +107,13 @@ class _PhaseResources:
     context: LoopContext
     tab: TabInfo | None = None
     panes: list[_OwnedPane] = field(default_factory=_owned_panes)
+    creation_attempts: list[dict[str, str | None]] = field(default_factory=_creation_attempts)
     close_allowed: bool = False
     close_attempted: bool = False
     tab_closed: bool = False
     close_reasons: list[str] = field(default_factory=_close_reasons)
+    close_failures: list[str] = field(default_factory=_close_reasons)
+    retained_foreign_resources: list[str] = field(default_factory=_close_reasons)
 
 
 class HerdrLoopPhases(LoopPhaseDriver):
@@ -214,6 +224,15 @@ class HerdrLoopPhases(LoopPhaseDriver):
         while pending:
             now = self.clock.monotonic()
             for slot_id, (pane, request, started_agent) in tuple(pending.items()):
+                current_agent = self._current_agent(pane, resources.tab, require_ready=False)
+                if current_agent is None:
+                    failures[slot_id] = "current agent identity or Herdr state could not be verified"
+                    pending.pop(slot_id)
+                    continue
+                if current_agent.agent_status is AgentStatus.BLOCKED:
+                    failures[slot_id] = "current agent is blocked after the completion request"
+                    pending.pop(slot_id)
+                    continue
                 try:
                     result = self._load_worker_result(request, ReviewWorkerResult)
                 except LoopError as error:
@@ -228,11 +247,6 @@ class HerdrLoopPhases(LoopPhaseDriver):
                     error = self._validate_review_result(result, request, pane, started_agent)
                     if error is not None:
                         failures[slot_id] = error
-                        pending.pop(slot_id)
-                        continue
-                    current_agent = self._current_agent(pane, resources.tab)
-                    if current_agent is None:
-                        failures[slot_id] = "current agent identity or settled status could not be verified"
                         pending.pop(slot_id)
                         continue
                     if current_agent.agent_status in INPUT_READY_STATUSES:
@@ -406,20 +420,32 @@ class HerdrLoopPhases(LoopPhaseDriver):
         return implementation
 
     def close_phase(self, context: LoopContext, phase: LoopPhase) -> None:
-        """Close only exact owned panes after a validated result and durable phase logs exist."""
+        """Close exact owned panes; raise on uncertain owned cleanup, but retain foreign additions safely."""
         resources = self._resources.get((context.run_id, context.round_number, phase))
-        if (
-            resources is None
-            or resources.context != context
-            or not resources.close_allowed
-            or resources.close_attempted
-        ):
+        if resources is None or resources.context != context:
+            return
+        uncertain_creations = [
+            attempt for attempt in resources.creation_attempts if attempt.get("status") in {"attempted", "unknown"}
+        ]
+        if uncertain_creations:
+            details = "; ".join(
+                f"{attempt.get('operation')} ({attempt.get('reason') or 'effect not verified'})"
+                for attempt in uncertain_creations
+            )
+            self._close_note(resources, f"resource creation effect remains unknown: {details}")
+            raise LoopError("resource creation effect remains unknown; owned resource closure is unsafe")
+        if resources.close_attempted:
+            if resources.close_failures:
+                raise LoopError("owned Herdr resource closure failed: " + "; ".join(resources.close_failures))
+            return
+        if not resources.close_allowed:
             return
         resources.close_attempted = True
         self._persist_resources(resources)
         if resources.tab is None:
             self._close_note(resources, "owned tab ID is unavailable")
-            return
+            raise LoopError("owned Herdr tab closure could not be verified")
+
         closed: set[str] = set()
         for owned in resources.panes:
             try:
@@ -427,7 +453,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
                 panes = self.herdr.list_panes()
                 agents = self.herdr.list_agents()
             except HerdrError as error:
-                self._close_note(resources, f"ownership recheck failed for {owned.pane_id}: {error}")
+                self._close_note(resources, f"ownership recheck failed for owned pane {owned.pane_id}: {error}")
                 continue
             tab = next((item for item in tabs if item.tab_id == resources.tab.tab_id), None)
             pane = next((item for item in panes if item.pane_id == owned.pane_id), None)
@@ -437,7 +463,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
                     closed.add(owned.pane_id)
                     self._persist_resources(resources)
                 else:
-                    self._close_note(resources, f"agent remains after pane {owned.pane_id} disappeared")
+                    self._close_note(resources, f"agent remains after owned pane {owned.pane_id} disappeared")
                 continue
             if (
                 tab is None
@@ -446,7 +472,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
                 or pane.tab_id != resources.tab.tab_id
                 or pane.workspace_id != resources.tab.workspace_id
             ):
-                self._close_note(resources, f"pane {owned.pane_id} moved or its owned tab was replaced")
+                self._close_note(resources, f"owned pane {owned.pane_id} moved or its owned tab was replaced")
                 continue
             matching = [agent for agent in agents if agent.pane_id == owned.pane_id]
             if (
@@ -458,22 +484,29 @@ class HerdrLoopPhases(LoopPhaseDriver):
                 or matching[0].workspace_id != resources.tab.workspace_id
                 or matching[0].agent_status not in INPUT_READY_STATUSES
             ):
-                self._close_note(resources, f"current agent identity or status changed for pane {owned.pane_id}")
+                self._close_note(resources, f"current agent identity or status changed for owned pane {owned.pane_id}")
                 continue
+            rpc_failed = False
             try:
                 self.herdr.close_pane(owned.pane_id)
             except HerdrError as error:
-                self._close_note(resources, f"close result is uncertain for owned pane {owned.pane_id}: {error}")
+                rpc_failed = True
+                self._close_note(resources, f"close RPC failed for owned pane {owned.pane_id}: {error}")
             try:
                 panes_after = self.herdr.list_panes()
                 agents_after = self.herdr.list_agents()
             except HerdrError as error:
-                self._close_note(resources, f"pane disappearance could not be verified for {owned.pane_id}: {error}")
+                self._close_note(
+                    resources,
+                    f"owned pane disappearance could not be verified for {owned.pane_id}: {error}",
+                )
                 continue
-            if any(item.pane_id == owned.pane_id for item in panes_after) or any(
+            remains = any(item.pane_id == owned.pane_id for item in panes_after) or any(
                 item.pane_id == owned.pane_id for item in agents_after
-            ):
-                self._close_note(resources, f"owned pane {owned.pane_id} remained after close")
+            )
+            if remains:
+                if not rpc_failed:
+                    self._close_note(resources, f"owned pane {owned.pane_id} remained after close")
             else:
                 owned.closed = True
                 closed.add(owned.pane_id)
@@ -483,35 +516,64 @@ class HerdrLoopPhases(LoopPhaseDriver):
             tabs_after_panes = self.herdr.list_tabs()
             panes_after_panes = self.herdr.list_panes()
         except HerdrError as error:
-            self._close_note(resources, f"tab close preflight failed: {error}")
-            return
+            self._close_note(resources, f"owned tab close preflight failed: {error}")
+            raise LoopError("owned Herdr tab closure could not be verified") from error
         current_tab = next((item for item in tabs_after_panes if item.tab_id == resources.tab.tab_id), None)
+        for foreign_tab in tabs_after_panes:
+            if foreign_tab.workspace_id == resources.tab.workspace_id and foreign_tab.tab_id != resources.tab.tab_id:
+                self._close_note(
+                    resources,
+                    f"retained foreign tab {foreign_tab.tab_id} in workspace {resources.tab.workspace_id}",
+                    failure=False,
+                )
         if current_tab is None:
             resources.tab_closed = True
             self._persist_resources(resources)
+            if resources.close_failures:
+                raise LoopError("owned pane cleanup failed before its tab disappeared")
             return
-        if (
-            current_tab.workspace_id != resources.tab.workspace_id
-            or current_tab.label != resources.tab.label
-            or any(pane.tab_id == resources.tab.tab_id for pane in panes_after_panes)
-            or closed != {pane.pane_id for pane in resources.panes}
-        ):
-            self._close_note(resources, "owned tab still has an unowned, moved, or unconfirmed pane")
+        if current_tab.workspace_id != resources.tab.workspace_id or current_tab.label != resources.tab.label:
+            self._close_note(resources, f"owned tab {resources.tab.tab_id} was replaced")
+        owned_ids = {pane.pane_id for pane in resources.panes}
+        foreign = [
+            pane for pane in panes_after_panes if pane.tab_id == resources.tab.tab_id and pane.pane_id not in owned_ids
+        ]
+        for pane in foreign:
+            self._close_note(
+                resources,
+                f"retained foreign pane {pane.pane_id} in owned tab {resources.tab.tab_id}",
+                failure=False,
+            )
+        unconfirmed = owned_ids - closed
+        if foreign and not unconfirmed and not resources.close_failures:
             return
-        try:
-            self.herdr.close_tab(resources.tab.tab_id)
-        except HerdrError as error:
-            self._close_note(resources, f"tab close result is uncertain: {error}")
-        try:
-            final_tabs = self.herdr.list_tabs()
-        except HerdrError as error:
-            self._close_note(resources, f"tab disappearance could not be verified: {error}")
-            return
-        if any(item.tab_id == resources.tab.tab_id for item in final_tabs):
-            self._close_note(resources, "owned tab remained after close")
-        else:
-            resources.tab_closed = True
-            self._persist_resources(resources)
+        if unconfirmed:
+            self._close_note(
+                resources,
+                f"owned tab {resources.tab.tab_id} retains unconfirmed owned panes: {', '.join(sorted(unconfirmed))}",
+            )
+        elif not foreign and any(pane.tab_id == resources.tab.tab_id for pane in panes_after_panes):
+            self._close_note(resources, f"owned tab {resources.tab.tab_id} still contains an unclassified pane")
+        elif closed != owned_ids:
+            self._close_note(resources, f"owned pane closure set is incomplete for tab {resources.tab.tab_id}")
+
+        if not foreign and not unconfirmed and closed == owned_ids and not resources.close_failures:
+            try:
+                self.herdr.close_tab(resources.tab.tab_id)
+            except HerdrError as error:
+                self._close_note(resources, f"close RPC failed for owned tab {resources.tab.tab_id}: {error}")
+            try:
+                final_tabs = self.herdr.list_tabs()
+            except HerdrError as error:
+                self._close_note(resources, f"owned tab disappearance could not be verified: {error}")
+            else:
+                if any(item.tab_id == resources.tab.tab_id for item in final_tabs):
+                    self._close_note(resources, f"owned tab {resources.tab.tab_id} remained after close")
+                else:
+                    resources.tab_closed = True
+                    self._persist_resources(resources)
+        if resources.close_failures:
+            raise LoopError("owned Herdr resource closure failed: " + "; ".join(resources.close_failures))
 
     def _make_request(
         self,
@@ -571,20 +633,87 @@ class HerdrLoopPhases(LoopPhaseDriver):
     def _create_resources(self, context: LoopContext, count: int) -> _PhaseResources:
         resources = _PhaseResources(context=context)
         self._resources[(context.run_id, context.round_number, context.phase)] = resources
-        created = self.herdr.create_tab(
-            label=f"{tab_label(context.target)}-loop-r{context.round_number}-{context.phase.value}",
-            cwd=self.code_root,
-        )
+        self._persist_resources(resources)
+        label = f"{tab_label(context.target)}-loop-r{context.round_number}-{context.phase.value}"
+        tab_attempt: dict[str, str | None] = {
+            "operation": "create_tab",
+            "status": "attempted",
+            "label": label,
+            "cwd": str(self.code_root),
+            "tab_id": None,
+            "parent_pane_id": None,
+            "pane_id": None,
+            "reported_tab_id": None,
+            "reported_pane_id": None,
+            "reason": None,
+        }
+        resources.creation_attempts.append(tab_attempt)
+        self._persist_resources(resources)
+        try:
+            created_value = cast(object, self.herdr.create_tab(label=label, cwd=self.code_root))
+            if not isinstance(created_value, CreatedTab):
+                raise ValueError("Herdr create_tab returned an unparseable response")
+            tab_attempt.update(
+                reported_tab_id=created_value.tab.tab_id,
+                reported_pane_id=created_value.root_pane.pane_id,
+            )
+            created = CreatedTab.model_validate(created_value.model_dump())
+            if (
+                not created.tab.tab_id
+                or not created.tab.workspace_id
+                or not created.root_pane.pane_id
+                or created.root_pane.tab_id != created.tab.tab_id
+                or created.root_pane.workspace_id != created.tab.workspace_id
+            ):
+                raise ValueError("Herdr create_tab response IDs do not identify one tab and its root pane")
+        except Exception as error:
+            tab_attempt.update(status="unknown", reason=f"create_tab effect unknown: {error}")
+            self._persist_resources(resources)
+            self._preserve_creation_logs(resources, error)
+            raise LoopError(f"Herdr create_tab effect is unknown: {error}") from error
         resources.tab = created.tab
         resources.panes.append(_OwnedPane(pane_id=created.root_pane.pane_id, slot_id="slot-1"))
+        tab_attempt.update(status="created", tab_id=created.tab.tab_id, pane_id=created.root_pane.pane_id)
         self._persist_resources(resources)
+
         for position in range(2, count + 1):
-            pane = self.herdr.split_pane(
-                resources.panes[-1].pane_id,
-                direction=SplitDirection.RIGHT,
-                cwd=self.code_root,
-            )
+            parent_pane_id = resources.panes[-1].pane_id
+            split_attempt: dict[str, str | None] = {
+                "operation": "split_pane",
+                "status": "attempted",
+                "label": None,
+                "cwd": str(self.code_root),
+                "tab_id": created.tab.tab_id,
+                "parent_pane_id": parent_pane_id,
+                "pane_id": None,
+                "reported_tab_id": created.tab.tab_id,
+                "reported_pane_id": None,
+                "reason": None,
+            }
+            resources.creation_attempts.append(split_attempt)
+            self._persist_resources(resources)
+            try:
+                pane_value = cast(
+                    object,
+                    self.herdr.split_pane(parent_pane_id, direction=SplitDirection.RIGHT, cwd=self.code_root),
+                )
+                if not isinstance(pane_value, PaneInfo):
+                    raise ValueError("Herdr split_pane returned an unparseable response")
+                split_attempt["reported_pane_id"] = pane_value.pane_id
+                pane = PaneInfo.model_validate(pane_value.model_dump())
+                if (
+                    not pane.pane_id
+                    or pane.tab_id != created.tab.tab_id
+                    or pane.workspace_id != created.tab.workspace_id
+                ):
+                    raise ValueError("Herdr split_pane response does not identify a pane in the owned tab")
+            except Exception as error:
+                split_attempt.update(status="unknown", reason=f"split_pane effect unknown: {error}")
+                self._persist_resources(resources)
+                self._preserve_creation_logs(resources, error)
+                raise LoopError(f"Herdr split_pane effect is unknown: {error}") from error
             resources.panes.append(_OwnedPane(pane_id=pane.pane_id, slot_id=f"slot-{position}"))
+            split_attempt.update(status="created", pane_id=pane.pane_id)
             self._persist_resources(resources)
         return resources
 
@@ -598,6 +727,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
         extra_instruction: str,
         result_type: type[_ResultT],
     ) -> _ResultT:
+        deadline = self.clock.monotonic() + self.phase_timeout_seconds
         pane = resources.panes[0]
         pane.slot_id = request.slot_id
         self._persist_resources(resources)
@@ -622,10 +752,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
             delivery_error = f"worker prompt failed or stalled (not resent): {error}"
         else:
             delivery_error = ""
-        result = self._wait_one_result(request, result_type)
-        current = self._current_agent(pane, resources.tab)
-        if current is None:
-            raise LoopError(delivery_error or "worker identity or settled status could not be verified")
+        result = self._wait_one_result(resources, pane, request, result_type, deadline=deadline)
         if delivery_error and result is None:
             raise LoopError(delivery_error)
         if result is None:
@@ -634,11 +761,25 @@ class HerdrLoopPhases(LoopPhaseDriver):
             raise LoopError(result.detail)
         return result
 
-    def _wait_one_result(self, request: WorkerRequest, result_type: type[_ResultT]) -> _ResultT | WorkerFailure | None:
-        deadline = self.clock.monotonic() + self.phase_timeout_seconds
+    def _wait_one_result(
+        self,
+        resources: _PhaseResources,
+        pane: _OwnedPane,
+        request: WorkerRequest,
+        result_type: type[_ResultT],
+        *,
+        deadline: float,
+    ) -> _ResultT | WorkerFailure | None:
         while True:
+            current = self._current_agent(pane, resources.tab, require_ready=False)
+            if current is None:
+                raise LoopError("worker identity or Herdr state could not be verified")
+            if current.agent_status is AgentStatus.BLOCKED:
+                raise LoopError("worker became blocked before its current result settled")
             result = self._load_worker_result(request, result_type)
-            if result is not None:
+            if isinstance(result, WorkerFailure):
+                return result
+            if result is not None and current.agent_status in INPUT_READY_STATUSES:
                 return result
             now = self.clock.monotonic()
             if now >= deadline:
@@ -728,7 +869,9 @@ class HerdrLoopPhases(LoopPhaseDriver):
         if self._read_session_artifact(result.receipt.path, result.receipt.sha256) is None:
             return "saved review copy hash or path does not match its typed receipt"
         current = self._current_agent(
-            pane, self._resources[(request.context.run_id, request.context.round_number, request.context.phase)].tab
+            pane,
+            self._resources[(request.context.run_id, request.context.round_number, request.context.phase)].tab,
+            require_ready=False,
         )
         if current is None or current.name != pane.agent_name or current.agent != started_agent.agent:
             return "current Herdr agent identity does not match the review slot"
@@ -753,7 +896,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
             return None
         return contents if hashlib.sha256(contents).hexdigest() == expected_sha256 else None
 
-    def _current_agent(self, pane: _OwnedPane, tab: TabInfo | None) -> AgentInfo | None:
+    def _current_agent(self, pane: _OwnedPane, tab: TabInfo | None, *, require_ready: bool = True) -> AgentInfo | None:
         if tab is None or pane.agent_name is None or pane.agent_kind is None:
             return None
         try:
@@ -781,7 +924,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
             or agent.agent != pane.agent_kind
             or agent.tab_id != tab.tab_id
             or agent.workspace_id != tab.workspace_id
-            or agent.agent_status not in INPUT_READY_STATUSES
+            or (require_ready and agent.agent_status not in INPUT_READY_STATUSES)
         ):
             return None
         return agent
@@ -821,6 +964,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
                     "workspace_id": tab.workspace_id,
                     "label": tab.label,
                 },
+                "creation_attempts": resources.creation_attempts,
                 "panes": [
                     {
                         "pane_id": pane.pane_id,
@@ -835,6 +979,8 @@ class HerdrLoopPhases(LoopPhaseDriver):
                 "close_attempted": resources.close_attempted,
                 "tab_closed": resources.tab_closed,
                 "close_reasons": resources.close_reasons,
+                "close_failures": resources.close_failures,
+                "retained_foreign_resources": resources.retained_foreign_resources,
             }
             temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
             descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -874,9 +1020,21 @@ class HerdrLoopPhases(LoopPhaseDriver):
         except (OSError, ValueError) as error:
             raise LoopError("session artifact parent is unsafe") from error
 
-    def _close_note(self, resources: _PhaseResources, detail: str) -> None:
+    def _close_note(self, resources: _PhaseResources, detail: str, *, failure: bool = True) -> None:
         resources.close_reasons.append(detail)
+        if failure:
+            resources.close_failures.append(detail)
+        else:
+            resources.retained_foreign_resources.append(detail)
         self._persist_resources(resources)
+
+    def _preserve_creation_logs(self, resources: _PhaseResources, original_error: Exception) -> None:
+        if resources.tab is None or not resources.panes:
+            return
+        try:
+            self._save_logs(resources)
+        except (LoopError, OSError, ValueError) as log_error:
+            original_error.add_note(f"known pane logs could not be preserved after a creation failure: {log_error}")
 
     def _save_logs(self, resources: _PhaseResources) -> None:
         if resources.tab is None:
@@ -951,6 +1109,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
         )
 
     def _implementation_instruction_args(self, context: LoopContext, request: WorkerRequest, plan: LoopPlan) -> str:
+        inspect = self._worker_command(request, "request-inspect", ())
         command = self._worker_command(
             request,
             "implementation-complete",
@@ -959,6 +1118,8 @@ class HerdrLoopPhases(LoopPhaseDriver):
         return (
             f"{self._context_text(context, request)}; Spec: {self.main_root / plan.spec_path}; "
             f"変更できる指摘 ID: {', '.join(request.adopted_finding_ids)}。"
+            f"編集前に必ずこの current request を検証して scope を確認する: {inspect}; "
+            "返却された context/head/worktree/adopted_finding_ids がこの指示と一致しなければ編集せず停止する。"
             "指定 worktree のコードだけを変更し、commit/push しない。"
             "result JSON は schema_version 1 と adopted_finding_ids/changed_files/detail/status を持つ "
             "result object にする。"

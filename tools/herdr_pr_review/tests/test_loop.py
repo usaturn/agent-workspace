@@ -16,6 +16,7 @@ from tools.herdr_pr_review.loop_models import (
     ExecutionStatus,
     ImplementationResult,
     LoopContext,
+    LoopError,
     LoopEvent,
     LoopPhase,
     LoopPlan,
@@ -265,6 +266,12 @@ class FakeGit:
 
 
 class _Lease:
+    def __init__(self) -> None:
+        self.owner_preserved = False
+
+    def preserve_owner(self) -> None:
+        self.owner_preserved = True
+
     def __enter__(self) -> _Lease:
         return self
 
@@ -278,10 +285,12 @@ class FakeStore:
         self.events: list[LoopEvent] = []
         self.summary: LoopSummary | None = None
         self.ledger: tuple[str, PullRequestTarget] | None = None
+        self.lease: _Lease | None = None
 
     def acquire(self, target: PullRequestTarget) -> _Lease:
         del target
-        return _Lease()
+        self.lease = _Lease()
+        return self.lease
 
     def begin_run(self, run_id: str, target: PullRequestTarget) -> None:
         self.ledger = (run_id, target)
@@ -334,6 +343,22 @@ def _run(
         store=cast(LoopStorePort, store),
     )
     return summary, phases, fake_git, store
+
+
+def test_owned_phase_closure_failure_stops_the_loop_and_preserves_its_owner(tmp_path: Path) -> None:
+    class ClosureFailurePhases(FakePhases):
+        def close_phase(self, context: LoopContext, phase: LoopPhase) -> None:
+            if phase is LoopPhase.REVIEW:
+                raise LoopError("owned Herdr pane close failed")
+            super().close_phase(context, phase)
+
+    summary, phases, git, store = _run(tmp_path, ClosureFailurePhases())
+
+    assert summary.status is LoopStatus.FAILED
+    assert summary.stop_reason == "operation_failed"
+    assert phases.started == []
+    assert git.commits == []
+    assert store.lease is not None and store.lease.owner_preserved is True
 
 
 def test_initial_review_with_no_fix_completes_without_starting_implementation(tmp_path: Path) -> None:

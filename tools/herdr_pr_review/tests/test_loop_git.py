@@ -44,6 +44,7 @@ class FakeRunner:
         fail_push: bool = False,
         fail_comment: bool = False,
         remote_sha: str | None | object = "same-as-head",
+        fetch_source: Path | None = None,
     ) -> None:
         self.head_sha = head_sha
         self.remote_sha = head_sha if remote_sha == "same-as-head" else remote_sha
@@ -53,6 +54,7 @@ class FakeRunner:
         self.calls: list[tuple[str, ...]] = []
         self.call_cwds: list[Path | None] = []
         self.shell_values: list[bool] = []
+        self.fetch_source = fetch_source
 
     def __call__(
         self,
@@ -87,6 +89,10 @@ class FakeRunner:
             if self.fail_push:
                 raise subprocess.CalledProcessError(1, command, stderr="push rejected")
             return subprocess.CompletedProcess(command, 0, "pushed", "")
+        if command[0] == "git" and "fetch" in command and self.fetch_source is not None:
+            source_url = "https://github.com/contributor/maatlog-poc.git"
+            actual = tuple(str(self.fetch_source) if value == source_url else value for value in command)
+            return subprocess.run(actual, cwd=cwd, check=check, capture_output=True, text=True, shell=False)
         if command[0] == "git" and "ls-remote" in command:
             if self.remote_sha is None:
                 return subprocess.CompletedProcess(command, 0, "", "")
@@ -142,6 +148,38 @@ def test_snapshot_uses_explicit_repository_and_captures_head_repository(tmp_path
     call = next(call for call in runner.calls if call[:3] == ("gh", "pr", "view"))
     assert call[:4] == ("gh", "pr", "view", "482")
     assert call[call.index("--repo") + 1] == "usaturn/maatlog-poc"
+
+
+def test_review_preparation_fetches_pinned_head_into_objects_without_creating_refs(tmp_path: Path) -> None:
+    root, head = _repo(tmp_path)
+    fork = tmp_path / "fork.git"
+    subprocess.run(["git", "clone", "--quiet", "--bare", str(root), str(fork)], check=True)
+    _git(fork, "update-ref", "refs/heads/feature/issue-482", head)
+    runner = FakeRunner(head, fetch_source=fork)
+    adapter = GitPrAdapter(root, runner=runner, temp_root=tmp_path)
+    snapshot = _snapshot(head)
+    refs_before = _git(root, "for-each-ref", "--format=%(refname) %(objectname)")
+
+    adapter.prepare_snapshot_head(snapshot, expected_sha=head)
+
+    assert _git(root, "cat-file", "-e", f"{head}^{{commit}}") == ""
+    assert _git(root, "for-each-ref", "--format=%(refname) %(objectname)") == refs_before
+    fetches = [call for call in runner.calls if call[0] == "git" and "fetch" in call]
+    assert len(fetches) == 2
+    assert fetches[0][fetches[0].index("fetch") + 2] == "https://github.com/contributor/maatlog-poc.git"
+    assert "--no-write-fetch-head" in fetches[1]
+    assert not any("refs/pr-review" in value for call in fetches for value in call)
+
+
+def test_review_preparation_rejects_a_different_snapshot_sha_without_fetching(tmp_path: Path) -> None:
+    root, head = _repo(tmp_path)
+    runner = FakeRunner(head)
+    adapter = GitPrAdapter(root, runner=runner, temp_root=tmp_path)
+
+    with pytest.raises(GitAdapterError, match="does not match"):
+        adapter.prepare_snapshot_head(_snapshot(head), expected_sha="b" * 40)
+
+    assert not any(call[0] == "git" and "fetch" in call for call in runner.calls)
 
 
 def test_fixed_head_worktree_keeps_dirty_user_worktree_untouched_and_stages_only_changes(tmp_path: Path) -> None:

@@ -309,6 +309,43 @@ class GitPrAdapter:
             raise GitAdapterError("gh returned a missing or malformed pull request snapshot") from error
         return snapshot
 
+    def prepare_snapshot_head(self, snapshot: PullRequestSnapshot, *, expected_sha: str) -> None:
+        """Fetch one validated PR head into the local object database without creating shared refs."""
+        if snapshot.head_sha != expected_sha:
+            raise GitAdapterError("live pull request head does not match the pinned request SHA")
+        if snapshot.state != "OPEN":
+            raise GitAdapterError("cannot prepare a review workspace for a non-open pull request")
+        self._validate_repository(snapshot.target, head_repository=snapshot.head_repository)
+        ref = f"refs/heads/{snapshot.head_branch}"
+        self._git("check-ref-format", ref)
+        url = f"https://github.com/{snapshot.head_repository}.git"
+        try:
+            with tempfile.TemporaryDirectory(prefix="maatlog-review-head-", dir=self.temp_root) as cache_value:
+                cache = Path(cache_value)
+                self._run(("git", "init", "--bare", "--quiet", str(cache)), cwd=self.repo_root)
+                self._run(("git", "-C", str(cache), "fetch", "--no-tags", url, ref), cwd=self.repo_root)
+                fetched = self._run(("git", "-C", str(cache), "rev-parse", "FETCH_HEAD"), cwd=self.repo_root)
+                if fetched.stdout.strip() != expected_sha:
+                    raise GitAdapterError("fetched PR head does not match the pinned snapshot SHA")
+                self._run(
+                    (
+                        "git",
+                        "-C",
+                        str(self.repo_root),
+                        "fetch",
+                        "--no-tags",
+                        "--no-write-fetch-head",
+                        str(cache),
+                        expected_sha,
+                    ),
+                    cwd=self.repo_root,
+                )
+                self._git("cat-file", "-e", f"{expected_sha}^{{commit}}")
+        except GitAdapterError:
+            raise
+        except Exception as error:
+            raise GitAdapterError("pinned PR head could not be fetched into the local object database") from error
+
     @staticmethod
     def assert_snapshot_unchanged(expected: PullRequestSnapshot, actual: PullRequestSnapshot) -> None:
         """Reject closed, retargeted, or externally advanced PR heads."""

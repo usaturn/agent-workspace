@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
@@ -31,6 +32,7 @@ from tools.herdr_pr_review.loop_artifacts import (
     sha256_file,
     validate_plan_artifacts,
 )
+from tools.herdr_pr_review.loop_git import GitAdapterError, GitPrAdapter
 from tools.herdr_pr_review.loop_models import (
     CleanupStatus,
     Disposition,
@@ -370,6 +372,32 @@ def _safe_write(path: Path, content: bytes, *, root: Path) -> None:
         raise WorkerOperationError("worker output could not be saved safely") from error
 
 
+def _replace_prepared_marker(path: Path, value: dict[str, object], *, root: Path) -> None:
+    """Atomically update the marker already preclaimed by this exact worker request."""
+    current = _read_json(path)
+    mapping = cast(dict[str, object], current)
+    if mapping.get("request_id") != value.get("request_id") or mapping.get("request_sha256") != value.get(
+        "request_sha256"
+    ):
+        raise WorkerOperationError("review preparation marker no longer belongs to the current request")
+    temporary: Path | None = None
+    try:
+        resolved_root = root.resolve(strict=True)
+        path.resolve(strict=True).relative_to(resolved_root)
+        temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        with temporary.open("xb") as stream:
+            stream.write(json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        temporary = None
+    except (OSError, ValueError) as error:
+        raise WorkerOperationError("review preparation state could not be updated safely") from error
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def _save_worker_result(request: WorkerRequest, request_path: Path, result: StrictModel) -> None:
     session_dir = _session_dir(request_path)
     path = session_dir / request.result_path
@@ -412,84 +440,118 @@ def _helper_call(helper: Path, args: Sequence[str], *, cwd: Path) -> dict[str, o
     return cast(dict[str, object], payload)
 
 
-def _pull_url(request: WorkerRequest) -> str:
-    return f"https://github.com/{request.context.repository.value}/pull/{request.context.pr_number}"
-
-
-def _head_branch(request: WorkerRequest) -> str:
-    result = _run(
-        ["gh", "pr", "view", _pull_url(request), "--json", "headRefName", "--jq", ".headRefName"],
-        cwd=request.repository_root,
-    )
-    branch = result.stdout.strip()
-    if result.returncode or not branch or any(ord(char) < 32 for char in branch):
-        raise WorkerOperationError("PR head branch could not be read; review workspace was not created")
-    return branch
-
-
 def _prepared_path(request_path: Path, request: WorkerRequest) -> Path:
     return _session_dir(request_path) / "prepared" / f"{request.request_id}.json"
 
 
 def prepare_review(request_path: Path, *, main_root: Path, model_name: str | None = None) -> dict[str, object]:
-    """Create a fresh, isolated review workspace and bind it to this request."""
+    """Fetch the exact validated PR head, then create a fresh workspace for one current review request."""
     request = load_current_request(request_path, main_root=main_root)
     if request.role != "reviewer" or request.context.phase is not LoopPhase.REVIEW:
         raise WorkerRequestError("review-prepare requires a current review slot request")
     if model_name is not None and (not model_name.strip() or model_name != model_name.strip()):
         raise WorkerRequestError("model name must be non-empty and have no edge whitespace")
-    helper = _workspace_helper(request)
-    command = [
-        "create",
-        "--repo",
-        str(request.repository_root),
-        "--pr-number",
-        str(request.context.pr_number),
-        "--commit",
-        request.context.head_sha,
-        "--head-branch",
-        _head_branch(request),
-    ]
-    if model_name is not None:
-        command.extend(("--model-name", model_name))
-    created = _helper_call(helper, command, cwd=request.source_root)
-    state_file = Path(str(created.get("state_file", "")))
-    worktree = Path(str(created.get("worktree", "")))
-    draft = Path(str(created.get("draft", "")))
-    destination = created.get("destination")
-    helper_model_name = created.get("model_name")
-    if (
-        not state_file.is_absolute()
-        or state_file.is_symlink()
-        or not state_file.is_file()
-        or state_file.name != "session.json"
-        or not state_file.parent.name.startswith(f"pr-review-{request.context.pr_number}-")
-    ):
-        raise WorkerOperationError("workspace helper did not return a fresh PR-review session state")
-    if not worktree.is_absolute() or not draft.is_absolute() or not isinstance(destination, str):
-        raise WorkerOperationError("workspace helper returned incomplete fresh workspace paths")
-    safe_model = helper_model_name if isinstance(helper_model_name, str) else ""
-    actual_model = model_name if model_name is not None else safe_model
-    if not actual_model or not actual_model.strip():
-        raise WorkerOperationError("workspace helper did not identify the actual reviewer model")
-    prepared = {
+
+    session_dir = _session_dir(request_path)
+    marker_path = _prepared_path(request_path, request)
+    request_sha256 = sha256_file(request_path)
+    temp_root = Path(tempfile.gettempdir()).resolve(strict=True)
+    planned_session = temp_root / f"pr-review-{request.context.pr_number}-{uuid.uuid4().hex[:8]}"
+    planned_worktree = planned_session / "worktree"
+    planned_state_file = planned_session / "session.json"
+    marker: dict[str, object] = {
         "schema_version": 1,
+        "status": "preparing",
         "request_id": request.request_id,
-        "request_sha256": sha256_file(request_path),
+        "request_sha256": request_sha256,
         "slot_id": request.slot_id,
         "context": request.context.model_dump(mode="json"),
-        "state_file": str(state_file.resolve(strict=True)),
-        "worktree": str(worktree),
-        "draft": str(draft),
-        "destination": destination,
-        "model_id": actual_model,
-        "helper_model_name": safe_model,
+        "session_dir": str(planned_session),
+        "worktree": str(planned_worktree),
+        "state_file": str(planned_state_file),
+        "operation": "validate-fetch-create-review-workspace",
     }
-    path = _prepared_path(request_path, request)
-    _safe_write(
-        path, json.dumps(prepared, ensure_ascii=False, sort_keys=True).encode("utf-8"), root=_session_dir(request_path)
-    )
-    return {key: value for key, value in prepared.items() if key not in {"request_sha256", "context"}}
+    # The exclusive marker claim precedes GitHub reads/fetches and every workspace side effect.
+    _safe_write(marker_path, json.dumps(marker, ensure_ascii=False, sort_keys=True).encode("utf-8"), root=session_dir)
+    try:
+        adapter = GitPrAdapter(request.repository_root)
+        snapshot = adapter.snapshot(request.context.target)
+        if snapshot.target != request.context.target or snapshot.head_sha != request.context.head_sha:
+            raise WorkerOperationError("live PR snapshot does not match the pinned request target and head SHA")
+        adapter.prepare_snapshot_head(snapshot, expected_sha=request.context.head_sha)
+
+        helper = _workspace_helper(request)
+        command = [
+            "create",
+            "--repo",
+            str(request.repository_root),
+            "--pr-number",
+            str(request.context.pr_number),
+            "--commit",
+            request.context.head_sha,
+            "--head-branch",
+            snapshot.head_branch,
+            "--temp-root",
+            str(temp_root),
+            "--session-dir",
+            str(planned_session),
+            "--preserve-unowned-ref",
+        ]
+        if model_name is not None:
+            command.extend(("--model-name", model_name))
+        created = _helper_call(helper, command, cwd=request.source_root)
+        state_file = Path(str(created.get("state_file", "")))
+        worktree = Path(str(created.get("worktree", "")))
+        draft = Path(str(created.get("draft", "")))
+        destination = created.get("destination")
+        helper_model_name = created.get("model_name")
+        if (
+            not state_file.is_absolute()
+            or state_file.is_symlink()
+            or not state_file.is_file()
+            or state_file.resolve(strict=True) != planned_state_file.resolve(strict=True)
+        ):
+            raise WorkerOperationError("workspace helper did not return the preclaimed PR-review session state")
+        if (
+            not worktree.is_absolute()
+            or worktree.resolve(strict=False) != planned_worktree
+            or not draft.is_absolute()
+            or not isinstance(destination, str)
+        ):
+            raise WorkerOperationError("workspace helper returned paths outside the preclaimed fresh workspace")
+        try:
+            draft.resolve(strict=False).relative_to(planned_session.resolve(strict=True))
+        except (OSError, ValueError) as error:
+            raise WorkerOperationError("workspace helper draft path is outside the preclaimed session") from error
+        safe_model = helper_model_name if isinstance(helper_model_name, str) else ""
+        actual_model = model_name if model_name is not None else safe_model
+        if not actual_model or not actual_model.strip():
+            raise WorkerOperationError("workspace helper did not identify the actual reviewer model")
+        marker.update(
+            {
+                "status": "prepared",
+                "draft": str(draft),
+                "destination": destination,
+                "model_id": actual_model,
+                "helper_model_name": safe_model,
+                "head_sha": snapshot.head_sha,
+                "head_repository": snapshot.head_repository,
+                "head_branch": snapshot.head_branch,
+            }
+        )
+        _replace_prepared_marker(marker_path, marker, root=session_dir)
+        return {key: value for key, value in marker.items() if key not in {"request_sha256", "context"}}
+    except Exception as error:
+        marker.update({"status": "failed", "failure": str(error) or type(error).__name__})
+        try:
+            _replace_prepared_marker(marker_path, marker, root=session_dir)
+        except WorkerOperationError as record_error:
+            error.add_note(f"review preparation failure could not be persisted: {record_error}")
+        if isinstance(error, WorkerOperationError):
+            raise
+        if isinstance(error, GitAdapterError):
+            raise WorkerOperationError(str(error)) from error
+        raise WorkerOperationError(str(error) or type(error).__name__) from error
 
 
 def complete_review(
@@ -508,7 +570,8 @@ def complete_review(
     prepared_value = _read_json(prepared_file)
     prepared = cast(dict[str, object], prepared_value)
     if (
-        prepared.get("request_id") != request.request_id
+        prepared.get("status") != "prepared"
+        or prepared.get("request_id") != request.request_id
         or prepared.get("slot_id") != request.slot_id
         or prepared.get("request_sha256") != sha256_file(request_path)
         or prepared.get("context") != request.context.model_dump(mode="json")
@@ -556,7 +619,21 @@ def complete_review(
         ).encode("utf-8")
         _atomic_new_file(raw_copy, raw_body, session_dir)
         # Cleanup is deliberately last: on failure, retain the fresh workspace for diagnosis.
-        _helper_call(helper, ("cleanup", "--state", str(state_file)), cwd=request.source_root)
+        cleanup_result = _helper_call(
+            helper,
+            ("cleanup", "--state", str(state_file), "--preserve-unowned-ref"),
+            cwd=request.source_root,
+        )
+        if (
+            cleanup_result.get("worktree") != prepared.get("worktree")
+            or cleanup_result.get("session_dir") != prepared.get("session_dir")
+            or cleanup_result.get("destination") != str(destination)
+            or cleanup_result.get("pr_ref_status") != "preserved-unowned"
+            or Path(str(prepared.get("worktree", ""))).exists()
+            or Path(str(prepared.get("session_dir", ""))).exists()
+            or state_file.exists()
+        ):
+            raise WorkerOperationError("workspace cleanup did not confirm removal of its fresh worktree/session")
     except Exception as error:
         try:
             _record_failure(request, request_path, error)
@@ -797,14 +874,7 @@ def _argv_tuple(value: object) -> tuple[tuple[str, ...], ...]:
     return tuple(commands)
 
 
-def complete_implementation(request_path: Path, *, main_root: Path, result_json: Path) -> ImplementationResult:
-    """Save only a pre-commit result for the fixed adopted IDs; never commit or push."""
-    request = load_current_request(request_path, main_root=main_root)
-    if request.role != "executor" or request.context.phase is not LoopPhase.IMPLEMENT:
-        raise WorkerRequestError("implementation-complete requires a current executor request")
-    if request.worktree is None:
-        raise WorkerRequestError("implementation request is missing its owned worktree")
-    session_dir = _session_dir(request_path)
+def _validate_executor_evidence(request: WorkerRequest, session_dir: Path) -> tuple[LoopPlan, ReviewManifest]:
     if request.plan_reference is None or request.manifest_reference is None or request.settings is None:
         raise WorkerRequestError("implementation request is missing its plan validation inputs")
     try:
@@ -830,6 +900,28 @@ def complete_implementation(request_path: Path, *, main_root: Path, result_json:
         planned_ids = tuple(finding.id for finding in plan.findings if finding.final_disposition.value == "fix")
         if plan.status is not PlanStatus.COMPLETED or planned_ids != request.adopted_finding_ids:
             raise WorkerOperationError("implementation request adopted IDs do not match its current plan")
+        if request.worktree is None or request.worktree.is_symlink():
+            raise WorkerOperationError("implementation request worktree is missing or unsafe")
+        resolved_worktree = request.worktree.resolve(strict=True)
+        if resolved_worktree != request.worktree or not resolved_worktree.is_dir():
+            raise WorkerOperationError("implementation request worktree is not a canonical real directory")
+        return plan, manifest
+    except WorkerRequestError:
+        raise
+    except Exception as error:
+        raise WorkerRequestError("executor request plan, manifest, Spec, or worktree failed validation") from error
+
+
+def complete_implementation(request_path: Path, *, main_root: Path, result_json: Path) -> ImplementationResult:
+    """Save only a pre-commit result for the fixed adopted IDs; never commit or push."""
+    request = load_current_request(request_path, main_root=main_root)
+    if request.role != "executor" or request.context.phase is not LoopPhase.IMPLEMENT:
+        raise WorkerRequestError("implementation-complete requires a current executor request")
+    if request.worktree is None:
+        raise WorkerRequestError("implementation request is missing its owned worktree")
+    session_dir = _session_dir(request_path)
+    try:
+        _validate_executor_evidence(request, session_dir)
         envelope = _read_input_object(result_json, request.input_path, session_dir)
         raw_data = envelope.get("result")
         if not isinstance(raw_data, dict):
@@ -874,6 +966,28 @@ def complete_implementation(request_path: Path, *, main_root: Path, result_json:
     return result
 
 
+def inspect_request(request_path: Path, *, main_root: Path) -> dict[str, object]:
+    """Return safe, read-only worker scope only after full current-request authorization."""
+    request = load_current_request(request_path, main_root=main_root)
+    plan: LoopPlan | None = None
+    if request.role == "executor":
+        plan, _manifest = _validate_executor_evidence(request, _session_dir(request_path))
+    return {
+        "schema_version": 1,
+        "request_id": request.request_id,
+        "slot_id": request.slot_id,
+        "role": request.role,
+        "context": request.context.model_dump(mode="json"),
+        "repository_root": str(request.repository_root),
+        "worktree": None if request.worktree is None else str(request.worktree),
+        "adopted_finding_ids": request.adopted_finding_ids,
+        "manifest_sha256": None if request.manifest_reference is None else request.manifest_reference.sha256,
+        "plan_sha256": None if request.plan_reference is None else request.plan_reference.sha256,
+        "spec_path": None if plan is None else str(plan.spec_path),
+        "spec_sha256": None if plan is None else plan.spec_sha256,
+    }
+
+
 def _add_common_arguments(command: argparse.ArgumentParser) -> None:
     command.add_argument("--request", required=True, type=Path, help="absolute controller request JSON")
     command.add_argument("--main-root", required=True, type=Path, help="canonical parent main checkout")
@@ -885,6 +999,9 @@ def parser() -> argparse.ArgumentParser:
         description="Private PR-loop worker completion helpers; requests must be current and owner-bound.",
     )
     commands = root.add_subparsers(dest="command", required=True)
+
+    inspect = commands.add_parser("request-inspect", help="validate and display the current request's safe scope")
+    _add_common_arguments(inspect)
 
     prepare = commands.add_parser("review-prepare", help="create a fresh review workspace for this request")
     _add_common_arguments(prepare)
@@ -910,6 +1027,8 @@ def parser() -> argparse.ArgumentParser:
 
 
 def _dispatch(args: argparse.Namespace) -> object:
+    if args.command == "request-inspect":
+        return inspect_request(args.request, main_root=args.main_root)
     if args.command == "review-prepare":
         return prepare_review(args.request, main_root=args.main_root, model_name=args.model_name)
     if args.command == "review-complete":

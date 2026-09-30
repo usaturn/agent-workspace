@@ -4,6 +4,7 @@ import json
 import shlex
 import subprocess
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -16,7 +17,7 @@ from tools.herdr_pr_review.fake_herdr import (
     ScheduledClock,
     StatusStep,
 )
-from tools.herdr_pr_review.herdr import AgentStatus, HerdrError, PaneInfo, SplitDirection
+from tools.herdr_pr_review.herdr import AgentStatus, CreatedTab, HerdrError, PaneInfo, SplitDirection
 from tools.herdr_pr_review.loop_artifacts import build_review_manifest, save_result, sha256_file
 from tools.herdr_pr_review.loop_models import (
     CleanupStatus,
@@ -25,6 +26,7 @@ from tools.herdr_pr_review.loop_models import (
     ExecutionStatus,
     ImplementationResult,
     LoopContext,
+    LoopError,
     LoopPhase,
     LoopPlan,
     PlanFinding,
@@ -106,13 +108,63 @@ class CloseFailureFake(FakeHerdr):
         raise HerdrError("execution_failed", f"could not close {pane_id}")
 
 
-@pytest.mark.parametrize("change", ["none", "extra", "moved", "close-fails"])
+class TabCloseFailureFake(FakeHerdr):
+    def close_tab(self, tab_id: str) -> None:
+        self._record("close_tab", tab_id)
+        raise HerdrError("execution_failed", f"could not close tab {tab_id}")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "none",
+        "extra",
+        "extra-tab",
+        "moved",
+        "close-fails",
+        "tab-close-fails",
+        "result-before-settled",
+        "blocked-after-result",
+        "replacement-after-result",
+    ],
+)
 def test_completed_review_closes_only_controller_owned_pane_and_tab(tmp_path: Path, change: str) -> None:
     root = tmp_path / "main root"
     store = _store(root)
     target = PullRequestTarget(repository=Repository.PARENT, number=482)
     clock = ScheduledClock()
-    fake_type = CloseFailureFake if change == "close-fails" else FakeHerdr
+
+    class ResultRaceFake(FakeHerdr):
+        race_polls: int = 0
+
+        def list_agents(self):
+            agents = super().list_agents()
+            result_files = tuple((store.session_dir / "results").glob("*.json"))
+            if result_files and self.race_polls < 2:
+                self.race_polls += 1
+                return tuple(agent.model_copy(update={"agent_status": AgentStatus.WORKING}) for agent in agents)
+            return agents
+
+    class ResultIdentityFailureFake(FakeHerdr):
+        def list_agents(self):
+            agents = super().list_agents()
+            if tuple((store.session_dir / "results").glob("*.json")):
+                if change == "blocked-after-result":
+                    return tuple(agent.model_copy(update={"agent_status": AgentStatus.BLOCKED}) for agent in agents)
+                return tuple(agent.model_copy(update={"name": "replacement-agent"}) for agent in agents)
+            return agents
+
+    fake_type = (
+        ResultIdentityFailureFake
+        if change in {"blocked-after-result", "replacement-after-result"}
+        else CloseFailureFake
+        if change == "close-fails"
+        else TabCloseFailureFake
+        if change == "tab-close-fails"
+        else ResultRaceFake
+        if change == "result-before-settled"
+        else FakeHerdr
+    )
     fake = fake_type(
         clock,
         {
@@ -185,14 +237,29 @@ def test_completed_review_closes_only_controller_owned_pane_and_tab(tmp_path: Pa
             phase_timeout_seconds=5,
         )
         manifest = phases.review(context)
+        if change in {"blocked-after-result", "replacement-after-result"}:
+            assert manifest.status is ReviewStatus.FAILED
+            phases.close_phase(context, LoopPhase.REVIEW)
+            assert not any(call.method in {"close_pane", "close_tab"} for call in fake.calls)
+            state = json.loads(
+                (store.session_dir / "resources/run-owned/round-0/review.json").read_text(encoding="utf-8")
+            )
+            assert state["close_allowed"] is False
+            return
         assert manifest.status is ReviewStatus.COMPLETED, (fake.calls, fake.prompts, clock.monotonic())
         owned_pane = fake.list_agents()[0].pane_id
         foreign_pane: PaneInfo | None = None
         if change == "extra":
             foreign_pane = fake.split_pane(owned_pane, direction=SplitDirection.RIGHT, cwd=tmp_path)
+        elif change == "extra-tab":
+            foreign_pane = fake.create_tab(label="user-added-tab", cwd=tmp_path).root_pane
         elif change == "moved":
             fake.move_pane_for_test(owned_pane, tab_id="user-owned-tab")
-        phases.close_phase(context, LoopPhase.REVIEW)
+        if change in {"close-fails", "moved", "tab-close-fails"}:
+            with pytest.raises(LoopError, match="closure failed"):
+                phases.close_phase(context, LoopPhase.REVIEW)
+        else:
+            phases.close_phase(context, LoopPhase.REVIEW)
 
     resource_state = store.session_dir / "resources/run-owned/round-0/review.json"
     assert resource_state.is_file()
@@ -202,18 +269,31 @@ def test_completed_review_closes_only_controller_owned_pane_and_tab(tmp_path: Pa
     assert state["tab"]["tab_id"]
     methods = [call.method for call in fake.calls]
     assert methods.count("close_pane") == (0 if change in {"moved", "close-fails"} else 1)
-    assert methods.count("close_tab") == (1 if change == "none" else 0)
+    should_close_tab = change in {"none", "extra-tab", "tab-close-fails", "result-before-settled"}
+    assert methods.count("close_tab") == (1 if should_close_tab else 0)
     remaining = {pane.pane_id for pane in fake.list_panes()}
     if change == "none":
         assert remaining == set()
-    elif change == "extra":
+    elif change in {"extra", "extra-tab"}:
         assert foreign_pane is not None
         assert remaining == {foreign_pane.pane_id}
-    else:
+    elif change == "moved":
         assert remaining == {owned_pane}
-    if change == "close-fails":
-        assert state["panes"][0]["closed"] is False
+    elif change in {"close-fails", "result-before-settled", "tab-close-fails"}:
+        assert remaining == (set() if change in {"result-before-settled", "tab-close-fails"} else {owned_pane})
+    if change in {"close-fails", "moved", "tab-close-fails"}:
         assert state["close_reasons"]
+        assert state["close_failures"]
+        if change == "close-fails":
+            assert state["panes"][0]["closed"] is False
+    if change == "extra-tab":
+        assert any("foreign tab" in reason for reason in state["retained_foreign_resources"])
+    if change == "result-before-settled":
+        assert clock.monotonic() > 4.5
+        assert isinstance(fake, ResultRaceFake)
+        assert fake.race_polls == 2
+    if change == "extra":
+        assert any("foreign pane" in reason for reason in state["retained_foreign_resources"])
     prompt = fake.prompts[0][1]
     assert "LOOP_CONTEXT_V1=" in prompt
     assert "review-prepare" in prompt and "review-complete" in prompt
@@ -314,6 +394,102 @@ def test_failed_stale_or_partial_result_is_never_completion_evidence(tmp_path: P
     assert not any(call.method in {"close_pane", "close_tab"} for call in fake.calls)
 
 
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "create_tab",
+        "split_pane",
+        "create_tab-unparseable",
+        "split_pane-unparseable",
+        "create_tab-inconsistent",
+        "split_pane-inconsistent",
+    ],
+)
+def test_resource_creation_attempt_and_unknown_effect_are_persisted(tmp_path: Path, operation: str) -> None:
+    class EffectThenErrorFake(FakeHerdr):
+        def create_tab(self, *, label: str, cwd: Path) -> CreatedTab:
+            created = super().create_tab(label=label, cwd=cwd)
+            if operation == "create_tab":
+                raise HerdrError("execution_failed", "create response was lost")
+            if operation == "create_tab-unparseable":
+                return cast(CreatedTab, object())
+            if operation == "create_tab-inconsistent":
+                wrong_root = created.root_pane.model_copy(update={"tab_id": "foreign-tab"})
+                return created.model_copy(update={"root_pane": wrong_root})
+            return created
+
+        def split_pane(self, pane_id: str, *, direction: SplitDirection, cwd: Path) -> PaneInfo:
+            pane = super().split_pane(pane_id, direction=direction, cwd=cwd)
+            if operation == "split_pane":
+                raise HerdrError("execution_failed", "split response was lost")
+            if operation == "split_pane-unparseable":
+                return cast(PaneInfo, object())
+            if operation == "split_pane-inconsistent":
+                return pane.model_copy(update={"tab_id": "foreign-tab"})
+            return pane
+
+    root = tmp_path / "main root"
+    store = _store(root)
+    target = PullRequestTarget(repository=Repository.PARENT, number=482)
+    context = LoopContext(
+        run_id="run-unknown-create",
+        round_number=0,
+        phase=LoopPhase.REVIEW,
+        repository=target.repository,
+        pr_number=target.number,
+        head_sha="a" * 40,
+    )
+    clock = FakeClock()
+    fake = EffectThenErrorFake(
+        clock,
+        {"reviewer-a": [AgentScript(kind="claude")], "reviewer-b": [AgentScript(kind="pi")]},
+    )
+    reviewers = ["reviewer-a"] if operation.startswith("create_tab") else ["reviewer-a", "reviewer-b"]
+    config = ReviewConfig.model_validate({"reviewers": reviewers, "planner": "planner"})
+    with store.acquire(target):
+        store.begin_run(context.run_id, target)
+        phases = HerdrLoopPhases(
+            herdr=fake,
+            clock=clock,
+            config=config,
+            syntax=load_skill_syntax(),
+            code_root=tmp_path,
+            main_root=root,
+            store=store,
+            detect_timeout_seconds=2,
+            phase_timeout_seconds=2,
+        )
+        message = (
+            "unparseable"
+            if operation.endswith("unparseable")
+            else "response IDs"
+            if operation == "create_tab-inconsistent"
+            else "does not identify"
+            if operation == "split_pane-inconsistent"
+            else "response was lost"
+        )
+        with pytest.raises(LoopError, match=message):
+            phases.review(context)
+        with pytest.raises(LoopError, match="creation"):
+            phases.close_phase(context, LoopPhase.REVIEW)
+
+    state = json.loads(
+        (store.session_dir / "resources/run-unknown-create/round-0/review.json").read_text(encoding="utf-8")
+    )
+    attempts = state["creation_attempts"]
+    expected_operation = operation.removesuffix("-unparseable").removesuffix("-inconsistent")
+    failed = next(attempt for attempt in attempts if attempt["operation"] == expected_operation)
+    assert failed["status"] == "unknown"
+    assert failed["reason"]
+    if operation.endswith("inconsistent"):
+        assert failed["reported_pane_id"]
+        if expected_operation == "create_tab":
+            assert failed["reported_tab_id"]
+    if expected_operation == "split_pane":
+        assert failed["parent_pane_id"]
+    assert state["close_reasons"] or state["creation_attempts"]
+
+
 def test_planner_and_executor_use_durable_phase_bound_requests(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -324,7 +500,22 @@ def test_planner_and_executor_use_durable_phase_bound_requests(
     store = _store(root)
     target = PullRequestTarget(repository=Repository.PARENT, number=482)
     clock = ScheduledClock()
-    fake = FakeHerdr(
+
+    class SettlingAfterResultFake(FakeHerdr):
+        def __init__(self, fake_clock: FakeClock, launches: dict[str, list[AgentScript]]) -> None:
+            super().__init__(fake_clock, launches)
+            self.result_race_polls: dict[Path, int] = {}
+
+        def list_agents(self):
+            agents = super().list_agents()
+            for result_file in (store.session_dir / "results").glob("*.json"):
+                count = self.result_race_polls.get(result_file, 0)
+                if count < 2:
+                    self.result_race_polls[result_file] = count + 1
+                    return tuple(agent.model_copy(update={"agent_status": AgentStatus.WORKING}) for agent in agents)
+            return agents
+
+    fake = SettlingAfterResultFake(
         clock,
         {
             "planner-cmd": [
@@ -394,7 +585,7 @@ def test_planner_and_executor_use_durable_phase_bound_requests(
         main_root=root,
         store=store,
         detect_timeout_seconds=5,
-        phase_timeout_seconds=5,
+        phase_timeout_seconds=8,
     )
 
     plan_context = review_context.model_copy(update={"phase": LoopPhase.PLAN})
@@ -469,8 +660,10 @@ def test_planner_and_executor_use_durable_phase_bound_requests(
     assert implementation.context == implement_context
     assert implementation.adopted_finding_ids == ("reviewer-1:f1",)
     assert fake.prompts[0][1].startswith("CUSTOM review-fix-planning")
-    assert fake.prompts[1][1].startswith("/skill:herdr-agent-task")
+    assert fake.prompts[1][1].startswith("/skill:pr-review-fix-loop")
+    assert "request-inspect" in fake.prompts[1][1]
     assert "CUSTOM" not in fake.prompts[1][1]
+    assert sum(fake.result_race_polls.values()) == 4
     assert [call.method for call in fake.calls].count("close_pane") == 2
     assert [call.method for call in fake.calls].count("close_tab") == 2
 

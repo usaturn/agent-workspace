@@ -35,6 +35,7 @@ from tools.herdr_pr_review.loop_worker import (
     complete_implementation,
     complete_plan,
     complete_review,
+    inspect_request,
     load_current_request,
     parser,
     prepare_review,
@@ -47,6 +48,7 @@ def test_private_worker_cli_exposes_explicit_completion_commands() -> None:
     actions = next(action for action in root._actions if action.dest == "command")
 
     assert set(actions.choices or {}) == {
+        "request-inspect",
         "review-prepare",
         "review-complete",
         "plan-complete",
@@ -201,6 +203,7 @@ def test_current_worker_request_must_match_the_persisted_run_pointer_and_owner(
 
     root = _main_root(tmp_path)
     monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    monkeypatch.setattr(loop_worker, "_module_source_root", _source_root)
     store, request, request_path = _worker_request(root)
     request_path.parent.mkdir(parents=True)
     save_result(request, request_path.relative_to(store.session_dir), root=store.session_dir)
@@ -209,6 +212,10 @@ def test_current_worker_request_must_match_the_persisted_run_pointer_and_owner(
         _register_current(store, request, request_path)
         loaded = load_current_request(request_path, main_root=root)
         assert loaded == request
+        inspected = inspect_request(request_path, main_root=root)
+        assert inspected["request_id"] == request.request_id
+        assert inspected["role"] == "reviewer"
+        assert inspected["context"] == request.context.model_dump(mode="json")
         stale = request_path.parent / "same-head-but-not-current.json"
         save_result(request, stale.relative_to(store.session_dir), root=store.session_dir)
         with pytest.raises(WorkerRequestError, match="CURRENT"):
@@ -225,6 +232,7 @@ def test_serialized_worker_request_must_include_supported_schema_versions(
 
     root = _main_root(tmp_path)
     monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    monkeypatch.setattr(loop_worker, "_module_source_root", _source_root)
     store, request, request_path = _worker_request(root)
     request_path.parent.mkdir(parents=True)
     with store.acquire(request.context.target):
@@ -376,12 +384,210 @@ def test_implementation_complete_saves_only_precommit_result_and_never_commits_o
     with store.acquire(target):
         store.begin_run(context.run_id, target)
         _register_current(store, request, request_path)
+        inspected = inspect_request(request_path, main_root=root)
+        assert inspected["role"] == "executor"
+        assert inspected["worktree"] == str(worktree)
+        assert inspected["adopted_finding_ids"] == request.adopted_finding_ids
+        assert inspected["spec_path"] == str(plan.spec_path)
+        assert request.plan_reference is not None
+        plan_file = session / request.plan_reference.path
+        original_plan = plan_file.read_bytes()
+        plan_file.write_bytes(original_plan + b"\n")
+        with pytest.raises(WorkerRequestError, match="failed validation"):
+            inspect_request(request_path, main_root=root)
+        plan_file.write_bytes(original_plan)
         result = complete_implementation(request_path, main_root=root, result_json=result_json)
     assert result.status is ExecutionStatus.COMPLETED
     assert result.worktree == worktree
     assert result.adopted_finding_ids == ("reviewer-1:f1",)
     assert (session / request.result_path).is_file()
     assert not any(command[0] == "git" and any(arg in {"commit", "push"} for arg in command) for command in commands)
+
+
+def test_prepare_review_fetches_matching_pinned_head_before_workspace_create(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.herdr_pr_review import loop_worker
+
+    root = _main_root(tmp_path)
+    monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    monkeypatch.setattr(loop_worker, "_module_source_root", _source_root)
+    private_tmp = tmp_path / "private-temp"
+    private_tmp.mkdir()
+    monkeypatch.setattr(loop_worker.tempfile, "gettempdir", lambda: str(private_tmp))
+    store, request, request_path = _worker_request(root)
+    request_path.parent.mkdir(parents=True)
+    save_result(request, request_path.relative_to(store.session_dir), root=store.session_dir)
+    events: list[str] = []
+
+    class FakeGitPrAdapter:
+        def __init__(self, repo_root: Path) -> None:
+            assert repo_root == root
+
+        def snapshot(self, target: PullRequestTarget) -> object:
+            from types import SimpleNamespace
+
+            assert target.number == request.context.pr_number
+            events.append("snapshot")
+            return SimpleNamespace(
+                target=request.context.target,
+                head_sha=request.context.head_sha,
+                head_branch="feature",
+                head_repository="contributor/maatlog-poc",
+            )
+
+        def prepare_snapshot_head(self, snapshot: object, *, expected_sha: str) -> None:
+            assert expected_sha == request.context.head_sha
+            events.append("fetch-pinned-head")
+
+    monkeypatch.setattr(loop_worker, "GitPrAdapter", FakeGitPrAdapter, raising=False)
+    session_state = tmp_path / "pr-review-482-fresh" / "session.json"
+    session_state.parent.mkdir()
+    session_state.write_text("fresh", encoding="utf-8")
+
+    def fake_helper(helper: Path, args: tuple[str, ...] | list[str], *, cwd: Path) -> dict[str, object]:
+        assert helper.name == "pr_review_workspace.py"
+        assert args[0] == "create"
+        events.append("create")
+        planned_session = Path(args[args.index("--session-dir") + 1])
+        planned_session.mkdir()
+        state_file = planned_session / "session.json"
+        state_file.write_text("fresh", encoding="utf-8")
+        return {
+            "state_file": str(state_file),
+            "worktree": str(planned_session / "worktree"),
+            "draft": str(planned_session / "draft.md"),
+            "destination": "reviews/#482-feature/model.md",
+            "model_name": "model",
+        }
+
+    monkeypatch.setattr(loop_worker, "_helper_call", fake_helper)
+    with store.acquire(request.context.target):
+        store.begin_run(request.context.run_id, request.context.target)
+        _register_current(store, request, request_path)
+        prepare_review(request_path, main_root=root, model_name="model")
+
+    assert events.index("snapshot") < events.index("fetch-pinned-head") < events.index("create")
+
+
+def test_prepare_review_rejects_a_live_head_that_differs_from_the_requested_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from tools.herdr_pr_review import loop_worker
+
+    root = _main_root(tmp_path)
+    monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    monkeypatch.setattr(loop_worker, "_module_source_root", _source_root)
+    private_tmp = tmp_path / "private-temp"
+    private_tmp.mkdir()
+    monkeypatch.setattr(loop_worker.tempfile, "gettempdir", lambda: str(private_tmp))
+    store, request, request_path = _worker_request(root)
+    request_path.parent.mkdir(parents=True)
+    save_result(request, request_path.relative_to(store.session_dir), root=store.session_dir)
+    helper_calls: list[str] = []
+
+    class FakeGitPrAdapter:
+        def __init__(self, repo_root: Path) -> None:
+            pass
+
+        def snapshot(self, target: PullRequestTarget) -> object:
+            return SimpleNamespace(
+                target=request.context.target,
+                head_sha="b" * 40,
+                head_branch="feature",
+                head_repository="contributor/maatlog-poc",
+            )
+
+        def prepare_snapshot_head(self, snapshot: object, *, expected_sha: str) -> None:
+            pytest.fail("a mismatched live snapshot must not be fetched")
+
+    monkeypatch.setattr(loop_worker, "GitPrAdapter", FakeGitPrAdapter, raising=False)
+
+    def fake_helper(helper: Path, args: tuple[str, ...] | list[str], *, cwd: Path) -> dict[str, object]:
+        helper_calls.append(str(args[0]))
+        raise AssertionError("mismatched snapshot must not create a review workspace")
+
+    monkeypatch.setattr(loop_worker, "_helper_call", fake_helper)
+    with store.acquire(request.context.target):
+        store.begin_run(request.context.run_id, request.context.target)
+        _register_current(store, request, request_path)
+        with pytest.raises(WorkerOperationError, match="does not match"):
+            prepare_review(request_path, main_root=root, model_name="model")
+
+    assert helper_calls == []
+    prepared = json.loads((store.session_dir / "prepared" / f"{request.request_id}.json").read_text(encoding="utf-8"))
+    assert prepared["status"] == "failed"
+
+
+def test_prepare_review_preclaims_request_before_any_workspace_side_effect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from tools.herdr_pr_review import loop_worker
+
+    root = _main_root(tmp_path)
+    monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    monkeypatch.setattr(loop_worker, "_module_source_root", _source_root)
+    private_tmp = tmp_path / "private-temp"
+    private_tmp.mkdir()
+    monkeypatch.setattr(loop_worker.tempfile, "gettempdir", lambda: str(private_tmp))
+    store, request, request_path = _worker_request(root)
+    request_path.parent.mkdir(parents=True)
+    save_result(request, request_path.relative_to(store.session_dir), root=store.session_dir)
+    effects: list[str] = []
+    marker_path = store.session_dir / "prepared" / f"{request.request_id}.json"
+
+    class FakeGitPrAdapter:
+        def __init__(self, repo_root: Path) -> None:
+            pass
+
+        def snapshot(self, target: PullRequestTarget) -> object:
+            effects.append("snapshot")
+            return SimpleNamespace(
+                target=target,
+                head_sha=request.context.head_sha,
+                head_branch="feature",
+                head_repository="contributor/maatlog-poc",
+            )
+
+        def prepare_snapshot_head(self, snapshot: object, *, expected_sha: str) -> None:
+            marker = json.loads(marker_path.read_text(encoding="utf-8"))
+            assert marker["status"] == "preparing"
+            assert marker["session_dir"]
+            effects.append("fetch")
+
+    monkeypatch.setattr(loop_worker, "GitPrAdapter", FakeGitPrAdapter, raising=False)
+
+    def fake_helper(helper: Path, args: tuple[str, ...] | list[str], *, cwd: Path) -> dict[str, object]:
+        assert json.loads(marker_path.read_text(encoding="utf-8"))["status"] == "preparing"
+        planned_session = Path(args[args.index("--session-dir") + 1])
+        planned_session.mkdir()
+        state_file = planned_session / "session.json"
+        state_file.write_text("fresh", encoding="utf-8")
+        effects.append("create")
+        return {
+            "state_file": str(state_file),
+            "worktree": str(planned_session / "worktree"),
+            "draft": str(planned_session / "draft.md"),
+            "destination": "reviews/#482-feature/model.md",
+            "model_name": "model",
+        }
+
+    monkeypatch.setattr(loop_worker, "_helper_call", fake_helper)
+    with store.acquire(request.context.target):
+        store.begin_run(request.context.run_id, request.context.target)
+        _register_current(store, request, request_path)
+        prepare_review(request_path, main_root=root, model_name="model")
+        with pytest.raises(WorkerOperationError, match="already exists"):
+            prepare_review(request_path, main_root=root, model_name="model")
+
+    assert effects == ["snapshot", "fetch", "create"]
+    marker = json.loads(marker_path.read_text(encoding="utf-8"))
+    assert marker["status"] == "prepared"
+    assert Path(marker["session_dir"]).is_dir()
 
 
 @pytest.mark.parametrize("cleanup_fails", [False, True])
@@ -393,6 +599,26 @@ def test_review_completion_copies_body_and_raw_ids_before_workspace_cleanup(
 
     root = _main_root(tmp_path)
     monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    monkeypatch.setattr(loop_worker, "_module_source_root", _source_root)
+    private_tmp = tmp_path / "private-temp"
+    private_tmp.mkdir()
+    monkeypatch.setattr(loop_worker.tempfile, "gettempdir", lambda: str(private_tmp))
+
+    class FakeGitPrAdapter:
+        def __init__(self, repo_root: Path) -> None:
+            assert repo_root == root
+
+        def snapshot(self, target: PullRequestTarget) -> object:
+            from types import SimpleNamespace
+
+            return SimpleNamespace(
+                target=target, head_sha="a" * 40, head_branch="feature", head_repository="contributor/maatlog-poc"
+            )
+
+        def prepare_snapshot_head(self, snapshot: object, *, expected_sha: str) -> None:
+            assert expected_sha == "a" * 40
+
+    monkeypatch.setattr(loop_worker, "GitPrAdapter", FakeGitPrAdapter, raising=False)
     session = root / "tmp" / "agents" / "worker-session"
     store = LoopStore(root, session_dir_factory=lambda _root, _topic: session)
     target = PullRequestTarget(repository=Repository.PARENT, number=482)
@@ -424,8 +650,6 @@ def test_review_completion_copies_body_and_raw_ids_before_workspace_cleanup(
         json.dumps({"schema_version": 1, "findings": [{"id": "f1", "content": "issue"}]}), encoding="utf-8"
     )
     state_file = tmp_path / "pr-review-482-fresh" / "session.json"
-    state_file.parent.mkdir()
-    state_file.write_text("fresh workspace", encoding="utf-8")
     destination = "reviews/#482-feature/model-a.md"
     calls: list[str] = []
 
@@ -439,14 +663,18 @@ def test_review_completion_copies_body_and_raw_ids_before_workspace_cleanup(
         command = args[2]
         calls.append(command)
         if command == "create":
+            planned_session = Path(args[args.index("--session-dir") + 1])
+            planned_session.mkdir()
+            actual_state_file = planned_session / "session.json"
+            actual_state_file.write_text("fresh workspace", encoding="utf-8")
             return subprocess.CompletedProcess(
                 args,
                 0,
                 json.dumps(
                     {
-                        "state_file": str(state_file),
-                        "worktree": str(tmp_path / "wt"),
-                        "draft": str(tmp_path / "draft.md"),
+                        "state_file": str(actual_state_file),
+                        "worktree": str(planned_session / "worktree"),
+                        "draft": str(planned_session / "draft.md"),
                         "destination": destination,
                         "model_name": "model-a",
                     }
@@ -459,12 +687,28 @@ def test_review_completion_copies_body_and_raw_ids_before_workspace_cleanup(
             path.write_text("saved review body", encoding="utf-8")
             return subprocess.CompletedProcess(args, 0, json.dumps({"destination": str(path)}), "")
         if command == "cleanup":
+            assert "--preserve-unowned-ref" in args
             assert (session / "reviews" / context.run_id / "round-0" / "reviewer-1.md").is_file()
             assert (session / "raw-findings" / "review-current.json").is_file()
             if cleanup_fails:
                 return subprocess.CompletedProcess(args, 1, "", "cleanup failed")
-            state_file.unlink()
-            return subprocess.CompletedProcess(args, 0, "{}", "")
+            actual_state_file = Path(args[args.index("--state") + 1])
+            review_session = actual_state_file.parent
+            actual_state_file.unlink()
+            review_session.rmdir()
+            return subprocess.CompletedProcess(
+                args,
+                0,
+                json.dumps(
+                    {
+                        "worktree": str(review_session / "worktree"),
+                        "session_dir": str(review_session),
+                        "destination": str(root / destination),
+                        "pr_ref_status": "preserved-unowned",
+                    }
+                ),
+                "",
+            )
         return subprocess.CompletedProcess(args, 0, "{}", "")
 
     monkeypatch.setattr(loop_worker, "_run", fake_run)
@@ -473,12 +717,13 @@ def test_review_completion_copies_body_and_raw_ids_before_workspace_cleanup(
         store.begin_run(context.run_id, target)
         _register_current(store, request, request_path)
         prepared = prepare_review(request_path, main_root=root, model_name="Model A")
+        state_file = Path(str(prepared["state_file"]))
         if cleanup_fails:
             with pytest.raises(WorkerOperationError, match="cleanup failed"):
                 complete_review(request_path, main_root=root, state_file=state_file, findings_path=findings_path)
         else:
             result = complete_review(request_path, main_root=root, state_file=state_file, findings_path=findings_path)
-    assert calls == ["gh", "create", "verify", "save", "cleanup"]
+    assert calls == ["create", "verify", "save", "cleanup"]
     if cleanup_fails:
         assert state_file.is_file()
         assert (session / "reviews" / context.run_id / "round-0" / "reviewer-1.md").is_file()
