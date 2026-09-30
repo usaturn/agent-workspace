@@ -779,3 +779,17 @@ def test_source_tree_keeps_gitlink_object_pinned_and_rejects_a_changed_gitlink(
     )
     with pytest.raises(GitAdapterError, match="public"):
         adapter.changed_files(worktree, base_sha=head)
+
+
+def test_source_fingerprint_does_not_write_to_shared_git_object_database(tmp_path: Path) -> None:
+    root, head = _repo(tmp_path)
+    adapter = GitPrAdapter(root, runner=FakeRunner(head), temp_root=tmp_path)
+    worktree = adapter.create_worktree(_snapshot(head))
+    (worktree / "new-source.txt").write_text("new source blob\n", encoding="utf-8")
+    object_directory = Path(_git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects"))
+    before = {path.relative_to(object_directory) for path in object_directory.rglob("*") if path.is_file()}
+
+    adapter.fingerprint(worktree, base_sha=head)
+
+    after = {path.relative_to(object_directory) for path in object_directory.rglob("*") if path.is_file()}
+    assert after == before

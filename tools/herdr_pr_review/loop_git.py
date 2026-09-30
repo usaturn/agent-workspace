@@ -428,8 +428,27 @@ class GitPrAdapter:
             if metadata.startswith("160000 commit "):
                 gitlinks.append(path)
         pathspecs = (".", *(f":(top,exclude,literal){path}" for path in gitlinks))
+        object_directory = Path(
+            self._run(
+                (
+                    "git",
+                    "-C",
+                    str(worktree),
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-path",
+                    "objects",
+                )
+            ).stdout.strip()
+        ).resolve(strict=True)
         with tempfile.TemporaryDirectory(prefix="maatlog-source-index-") as temporary:
-            environment = {"GIT_INDEX_FILE": str(Path(temporary) / "index")}
+            temporary_objects = Path(temporary) / "objects"
+            temporary_objects.mkdir()
+            environment = {
+                "GIT_INDEX_FILE": str(Path(temporary) / "index"),
+                "GIT_OBJECT_DIRECTORY": str(temporary_objects),
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(object_directory),
+            }
             self._run(
                 ("git", "-C", str(worktree), "read-tree", f"{base_sha}^{{tree}}"),
                 env=environment,
