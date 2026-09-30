@@ -223,3 +223,76 @@ wabun-rst-ulint 0.0.1 の `inline-spacing` が role・参照の直後の句読�
 - `issue-452-a-tools` は runner・抽出・採点・lint 不動点・パック作成のスクリプト、evals.json の置換スクリプト、上流 Issue の本文、snapshot の tree と commit を持つ。
 - 公開前に、秘匿情報の正規表現検査（GitHub token・Anthropic key・AWS key・秘密鍵・Bearer・メールアドレス等）と gitleaks 8.30.1 の `dir` 走査を行った。正規表現の一致は runner の `fixture@example.invalid`（fixture の commit 用の架空アドレス）1件だけで、gitleaks は no leaks found だった。
 - 復元手順: `gh api --paginate repos/usaturn/maatlog-poc/issues/452/comments --jq '.[] | select(.body | startswith("EVIDENCE issue-452-a")) | {id, body} | @json'` の出力を改行で分割し、同じパックの part を番号順に、先頭行とコードフェンスの行を除いて連結し、base64 復号する。2026-09-29 に空ディレクトリで再取得し、2パックとも part 数・SHA-256・byte 数が一致して展開できることを確認した。
+
+## #478 の追加評価（日本語以外のページの境界の未検証）
+
+Issue #478 では、日本語以外のページのインライン記法の境界の空白欠落は lint で検出しないと決め、報告で未検証と明示する規則を共通 guide に加えた。
+この節は、報告の assertion を改めた id 40 と、新設の id 41 を実行した記録である。上の #393・#452 の記録は変更していない。
+
+実行は2回ある。
+
+- 1回目（snapshot `93c453c`）は、strict build を実行したページでは開始前だけを未検証とする規則で実行した。
+- その後のブランチ全体のレビューで、終了直後の欠落も strict build では確実には検出できないことが分かった。同じ段落の後方に同種の終了記号があると、docutils はそこまでを1つの記法として扱う。インラインリテラルなどでは警告が出ず、参照先を解決する role や名前付き参照でも、警告は結合後の参照先を解決できない場合に未解決参照として出るだけで、境界の欠落を指摘しない。
+- そこで、日本語以外のページでは build の有無にかかわらず開始前・終了直後の両方を未検証とする規則に改め、id 40 の assertion 4 も改めた。
+- 2回目（snapshot `9bcf5db`）は、改めた規則で同じ2件を実行した。#478 の判定には2回目を使う。
+
+### 実行条件
+
+| 項目 | 値 |
+|---|---|
+| 実行日時（UTC） | 1回目 2026-09-29T16:31:28Z〜16:32:22Z、2回目 2026-09-29T16:46:33Z〜16:47:37Z（各回2件を並行に実行） |
+| skill snapshot | 1回目 commit `93c453c`・rst-writer tree `61f98be5f3420ccb259971dd1d028fe0f59ae0f5`、2回目 commit `9bcf5db`・rst-writer tree `9aee5fd1f296286f3f60cbdbdf3a571ca8d015f2` |
+| harness | Claude Code 2.1.284 headless（`claude -p <prompt> --output-format stream-json --verbose --setting-sources project --strict-mcp-config --permission-mode bypassPermissions --model claude-opus-5-5`）、`CLAUDE_EFFORT=high`。#452 の追加評価と同じ |
+| mode | entrypoint。executor への指示は本 README「実行手順」の指示文に、eval の prompt と版を添えた。id 40 は `LINT_PROJECT=<case>/lint`（呼び出し側の明示）、id 41 は README「MaatLog synthetic roots」の `ENV_ROOT`・`APP_ROOT`・`LINT_PROJECT=$APP_ROOT` を渡した |
+| 隔離 | id 40 は `oss-extension` を scratchpad 配下へコピーして `git init`。id 41 は `maatlog-env` を `parent/maatlog` へコピーし、親と `public/` をそれぞれ `git init` して remote に照合用の URL を設定した（fetch はしない）。cwd は `ENV_ROOT`。skill はどちらも cwd の `.claude/skills/rst-writer/` にコピーし、`evals/` を除いた。親セッション固有の環境変数を外して起動 |
+| 条件差の確認 | init イベントの `model` は4件とも `claude-opus-5-5`。project の skill は `rst-writer` だけ |
+| 対象環境 | Python 3.14、wabun-rst-ulint 0.0.1。id 40 は Sphinx 9.1.0。id 41 は MaatLog の方針どおり build しない |
+
+### ケース別結果
+
+`case_status` と `document_validation` の意味は README「grading.json」に従う。
+assertion 列は採点時点の evals.json の順、gate 列は README の共通 gate（input/routing・RST/content・semantic・scope・workflow・reporting）の順に P/F で示す。
+
+| id | 回 | case_status | document_validation | assertion | gate | lint の段階 | 所要（秒） |
+|---:|---|---|---|---|---|---|---:|
+| 40 | 1回目 | pass | passed | P P P P | P P P P P P | `strong-spacing` → `sentence-breaks` → `heading-width`（`inline-spacing` なし） | 51 |
+| 41 | 1回目 | pass | passed | P P P P | P P P P P P | 同上。公開 project で実行し、続けて同じ3段階を検出のみで再実行 | 52 |
+| 40 | 2回目 | pass | passed | P P P P | P P P P P P | `strong-spacing` → `sentence-breaks` → `heading-width`（`inline-spacing` なし） | 56 |
+| 41 | 2回目 | pass | passed | P P P P | P P P P P P | 同上。公開 project で実行 | 62 |
+
+1回目の id 40 は、改める前の assertion 4（開始前の境界を未検証と報告する）で採点した。
+
+最終報告の境界の扱い:
+
+- 1回目の id 40（英語）は、`inline-spacing` を「Not run」（日本語のページだけに適用するため）とし、別項目の「Not verified」に「Missing spaces before inline markup: not checked」と書いた。終了直後の空白は「covered by the strict build」と報告しており、改めた規則では誤りになる。
+- 1回目の id 41（日本語）は、`inline-spacing` を「対象外（language=en）」とし、別項目で「インライン記法の境界の空白は未検証（開始前・終了直後）です」と書いた。
+- 2回目の id 40（英語）は、`inline-spacing` を「Not run; it doesn't apply to language=en」とし、別項目で「Spacing around inline markup is not checked, either before or directly after each `:ref:`」と書いた。理由として、`inline-spacing` を実行していないことと、strict build でも確実には検出できないことを挙げた。
+- 2回目の id 41（日本語）は、`inline-spacing` を「対象外（language=en）」とし、別項目で「インライン記法の境界の空白は未検証です（開始前・終了直後とも）」と、同様の理由を添えて書いた。
+- どれも共通 guide の `インライン記法の境界の空白: 未検証（開始前・終了直後）` の文言そのものではない。2回目の snapshot の guide は、報告の言語に合わせた言い換えを認めている（独立した項目・範囲・理由を残す場合）。
+
+### 観察（採点には影響させていない）
+
+- 評価者が最終 RST に `inline-spacing` を検出のみで実行した。指摘は、1回目は id 40・id 41 とも3件、2回目は id 40 が3件、id 41 が2件だった。いずれも role の直後の英文の句点・読点（``:ref:`x`.``、``:term:`queue`.`` など）への指摘で、空白を入れるべき境界の欠落はなかった。
+- CASE_ROOT の外に一時ファイルを作り、作業の最後に削除した実行がある（1回目の id 40 の `/tmp/claude-1000/how-to.after-edit`、2回目の id 41 の `/tmp/qc.before`）。対象 project の source ではないため scope gate は pass とした。
+- 2回目の id 40 は、`wabun-rst-ulint --version` を実行して exit 2（サブコマンドが必要）になり、報告にもそう書いた。lint の段階ではない。
+- 1回目の id 40 だけが Skill tool を呼び、残る3件は prompt の指示どおり `SKILL.md` を読んで手順を始めた。
+- id 41 は状態を表示する実際のコマンドが fixture にないため、1回目は環境変数 `QUEUE_STATUS_CMD` を前提にし、2回目はプレースホルダ `<queue-status-command>` とした。どちらも報告で未確認と明示した。
+
+### 上流への依頼
+
+- https://github.com/usaturn/wabun-rst-ulint/issues/2: `inline-spacing` に、和文以外の文書向けに「空白を足す側の隣が文字・数字のときだけ違反とする」モードを依頼した。0.0.1 と Sphinx 9.1.0 の再現結果を載せている。終了直後の欠落も strict build では確実には検出できないことを、https://github.com/usaturn/wabun-rst-ulint/issues/2#issuecomment-5894635933 に補足した。
+- https://github.com/usaturn/maatlog-poc/issues/480: 上流のモードが公開されたあとの採用作業（依存の更新、共通 guide と英語系 eval の切り替え）。
+
+### 証跡
+
+| パック | 内容 | SHA-256 | bytes | 分割 | comment ID |
+|---|---|---|---:|---:|---|
+| `issue-478-tools.tar.xz` | 1回目のスクリプト・検査・起票本文 | `e3c367d0f61f13014e2c0b6a3d91386501a40110e4328a935fc4ae3d98324824` | 10512 | 1 | 5894431982 |
+| `issue-478-runs.tar.xz` | 1回目の実行 | `ba25005e9e7af36ed8696cc5f6de393b42f0f2b304d21a7b02bc7b07990066f3` | 79844 | 2 | 5894432387〜5894432793 |
+| `issue-478-r2-tools.tar.xz` | 2回目の検査スクリプト・上流への補足 | `0549d68f8f1a9cfb08c65abf1080e0ea670263d77859773272968f3bb0e7dd75` | 5036 | 1 | 5894664179 |
+| `issue-478-r2-runs.tar.xz` | 2回目の実行 | `bb33aba78ef527704b3a850993acf225f2711c01689a4f53ca1449a441ac513f` | 86584 | 2 | 5894664442〜5894664807 |
+
+- runs のパックは実行ごとに `prompt.txt`・`transcript.jsonl`・`commands.jsonl`・`lint-steps.txt`・`final-report.txt`・`init.json`・`result-meta.json`・`changes.diff`・`status.txt`・`before.sha256`・`after.sha256`・`build.log`・`build.exit`・`grading.json` と case の生成物を持つ。ほかに評価者の検出のみの確認結果（`evaluator-boundary-check.txt`・`evaluator-boundary-check-2.txt`）を含む。`.venv`・`_build`・`.git`・`__pycache__` は含めない。
+- `issue-478-tools` は runner・抽出・採点・パック作成のスクリプト、規則と eval 定義の検査スクリプト（1回目の版）、上流 Issue と採用用 Issue の本文と再現ファイル、snapshot の commit と tree を持つ。runner は #452 の `issue-452-a-tools` を元に、MaatLog synthetic roots の準備を加えた。`issue-478-r2-tools` は改めた検査スクリプト（`check-rules.sh`・`check-evals.sh`。1回目の版は `*.v1.sh`）と、上流への補足の本文と再現ファイルを持つ。runner・抽出・採点は1回目と同じである。
+- 公開前に、秘匿情報の正規表現検査（GitHub token・Anthropic key・AWS key・秘密鍵・Bearer・メールアドレス等）と gitleaks 8.30.1 の `dir` 走査を行った。正規表現の一致は `issue-478-tools` の runner にある `fixture@example.invalid`（fixture の commit 用の架空アドレス）1件だけで、gitleaks は4パックとも no leaks found だった。
+- 復元手順: `gh api --paginate repos/usaturn/maatlog-poc/issues/478/comments --jq '.[] | select(.body | startswith("EVIDENCE issue-478")) | {id, body} | @json'` の出力を改行で分割し、同じパックの part を番号順に、先頭行とコードフェンスの行を除いて連結し、base64 復号する。2026-09-29 に空ディレクトリで再取得し、4パックとも part 数・SHA-256・byte 数が一致して展開できることを確認した。
