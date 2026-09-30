@@ -1,0 +1,236 @@
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import cast
+
+import pytest
+
+import tools.herdr_pr_review.cli as cli
+from tools.herdr_pr_review.fake_herdr import FakeClock
+from tools.herdr_pr_review.herdr import HerdrClient
+from tools.herdr_pr_review.loop_models import (
+    Disposition,
+    DispositionCount,
+    EffectiveLoopSettings,
+    FindingClassification,
+    LoopContext,
+    LoopPhase,
+    LoopRoundSummary,
+    LoopStatus,
+    LoopSummary,
+    SettingProvenance,
+    VerificationCommandResult,
+)
+from tools.herdr_pr_review.models import PullRequestTarget, Repository
+
+
+@pytest.fixture
+def runtime(tmp_path: Path) -> tuple[Path, Path]:
+    root = tmp_path / "checkout"
+    root.mkdir()
+    home = tmp_path / "home"
+    config = home / ".config/herdr-pr-review/config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        'reviewers = ["reviewer"]\nplanner = "planner"\n[loop]\nmax_iterations = 7\nhold_action = "fix"\n',
+        encoding="utf-8",
+    )
+    return root, home
+
+
+def _run(argv: list[str], *, root: Path, home: Path, make_client: Callable[[str], HerdrClient]) -> int:
+    env: Mapping[str, str] = {"HERDR_ENV": "1", "HERDR_WORKSPACE_ID": "w1"}
+    return cli.run(argv, env=env, cwd=root, home=home, make_client=make_client, clock=FakeClock())
+
+
+@pytest.mark.parametrize("option", ["--max-iterations", "--hold-action"])
+def test_loop_specific_options_are_rejected_without_loop_before_creating_herdr(
+    runtime: tuple[Path, Path], option: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, home = runtime
+    created: list[str] = []
+
+    def make_client(workspace_id: str) -> HerdrClient:
+        created.append(workspace_id)
+        raise AssertionError("Herdr must not be created for invalid CLI input")
+
+    value = "2" if option == "--max-iterations" else "fix"
+    code = _run(["482", option, value], root=root, home=home, make_client=make_client)
+
+    assert code == cli.EXIT_USAGE
+    assert created == []
+    assert "--loop" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", "nope"])
+def test_invalid_iteration_count_is_rejected_before_herdr_creation(
+    runtime: tuple[Path, Path], value: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, home = runtime
+    created: list[str] = []
+
+    def make_client(workspace_id: str) -> HerdrClient:
+        created.append(workspace_id)
+        raise AssertionError("Herdr must not be created for an invalid loop setting")
+
+    code = _run(["482", "--loop", "--max-iterations", value], root=root, home=home, make_client=make_client)
+
+    assert code == cli.EXIT_USAGE
+    assert created == []
+    assert "正の整数" in capsys.readouterr().err
+
+
+def test_loop_cli_applies_runtime_over_config_and_reports_the_source(
+    runtime: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _unused_root, home = runtime
+    source_root = Path(cli.__file__).resolve().parents[2]
+    session_dir = source_root / "tmp" / "agents" / "fake-loop-session"
+    calls: dict[str, object] = {}
+
+    class Store:
+        def __init__(self, root: Path) -> None:
+            self.main_root = root
+            self.session_dir = session_dir
+            self.common_dir = root / ".git"
+            calls["store_root"] = root
+
+        def ledger_path(self, run_id: str) -> Path:
+            return self.session_dir / f"{run_id}.json"
+
+    class GitAdapter:
+        def __init__(self, root: Path, **kwargs: object) -> None:
+            calls["git_root"] = root
+            calls["git_kwargs"] = kwargs
+
+    class Phases:
+        def __init__(self, **kwargs: object) -> None:
+            calls["phase_kwargs"] = kwargs
+
+    def make_client(workspace_id: str) -> HerdrClient:
+        calls["workspace"] = workspace_id
+        return cast(HerdrClient, object())
+
+    def fake_run_loop(**kwargs: object) -> LoopSummary:
+        settings = cast(EffectiveLoopSettings, kwargs["settings"])
+        calls["settings"] = settings
+        target = cast(PullRequestTarget, kwargs["target"])
+        context = LoopContext(
+            run_id="cli-run",
+            round_number=0,
+            phase=LoopPhase.REVIEW,
+            repository=target.repository,
+            pr_number=target.number,
+            head_sha="a" * 40,
+        )
+        return LoopSummary(
+            context=context,
+            status=LoopStatus.COMPLETED,
+            rounds_completed=1,
+            final_head_sha="a" * 40,
+            last_reviewed_head_sha="a" * 40,
+            settings=settings,
+            final_review_completed=True,
+            stop_reason="no_actionable_fixes",
+            rounds=(
+                LoopRoundSummary(
+                    round_number=0,
+                    head_sha="a" * 40,
+                    classifications=(
+                        FindingClassification(
+                            finding_id="finding-skip",
+                            original_disposition=Disposition.SKIP,
+                            original_reason="not verified",
+                            final_disposition=Disposition.SKIP,
+                            decision_reason="leave untouched",
+                        ),
+                    ),
+                    hold_action=settings.hold_action,
+                    policy_source=settings.hold_action_provenance,
+                    max_iterations=settings.max_iterations,
+                    max_iterations_source=settings.max_iterations_provenance,
+                    stop_reason="no_actionable_fixes",
+                    verification_results=(
+                        VerificationCommandResult(
+                            argv=("uv", "run", "pytest", "tests/test_loop.py"),
+                            returncode=0,
+                            stdout="",
+                            stderr="",
+                            stdout_log=Path("/tmp/verify.stdout.log"),
+                        ),
+                    ),
+                ),
+            ),
+            disposition_counts=(DispositionCount(disposition=Disposition.SKIP, count=1),),
+        )
+
+    def resolve_repo_root(_cwd: Path) -> Path:
+        return source_root
+
+    monkeypatch.setattr(cli, "resolve_repo_root", resolve_repo_root)
+    monkeypatch.setattr(cli, "LoopStore", Store, raising=False)
+    monkeypatch.setattr(cli, "GitPrAdapter", GitAdapter, raising=False)
+    monkeypatch.setattr(cli, "HerdrLoopPhases", Phases, raising=False)
+    monkeypatch.setattr(cli, "run_loop", fake_run_loop, raising=False)
+
+    code = _run(
+        ["482", "--loop", "--max-iterations", "2"],
+        root=source_root,
+        home=home,
+        make_client=make_client,
+    )
+
+    output = capsys.readouterr().out
+    assert code == 0
+    effective = cast(EffectiveLoopSettings, calls["settings"])
+    assert effective.max_iterations == 2
+    assert effective.max_iterations_provenance is SettingProvenance.RUNTIME
+    assert effective.hold_action == "fix"
+    assert effective.hold_action_provenance is SettingProvenance.CONFIG
+    assert "max_iterations=2 (runtime)" in output
+    assert "hold_action=fix (config)" in output
+    assert "Skip=1" in output
+    assert "all findings resolved" not in output.lower()
+    assert "tests/test_loop.py" in output
+    assert "returncode=0" in output
+    assert "/tmp/verify.stdout.log" in output
+    assert calls["git_root"] == source_root
+    git_kwargs = cast(dict[str, object], calls["git_kwargs"])
+    assert git_kwargs["verification_timeout_seconds"] == 3600
+    assert git_kwargs["log_directory"] == session_dir
+    phase_kwargs = cast(dict[str, object], calls["phase_kwargs"])
+    assert phase_kwargs["code_root"] == source_root
+    assert phase_kwargs["main_root"] == source_root
+    assert phase_kwargs["store"] is not None
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "expected"),
+    [
+        (LoopStatus.COMPLETED, "no_actionable_fixes", 0),
+        (LoopStatus.STOPPED, "max_iterations", 5),
+        (LoopStatus.STOPPED, "unexpected_stop", 6),
+        (LoopStatus.FAILED, "verification_failed", 6),
+    ],
+)
+def test_loop_exit_code_distinguishes_no_actionable_limit_and_failure(
+    status: LoopStatus, reason: str, expected: int
+) -> None:
+    exit_code = getattr(cli, "_loop_exit_code", None)
+    assert callable(exit_code), "CLI needs an explicit loop result-to-exit-code mapping"
+    summary = LoopSummary(
+        context=LoopContext(
+            run_id="exit-test",
+            round_number=0,
+            phase=LoopPhase.REVIEW,
+            repository=Repository.PARENT,
+            pr_number=482,
+            head_sha="a" * 40,
+        ),
+        status=status,
+        rounds_completed=0,
+        final_head_sha="a" * 40,
+        stop_reason=reason,
+    )
+    assert exit_code(summary) == expected

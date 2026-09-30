@@ -123,6 +123,32 @@ herdr-pr-review usaturn/maatlog#12                         # 同じ
 `public/` や `.claude/worktrees/` の中から実行しても同じである。
 pr-review はペインの toplevel に成果物を保存するため、成果物は `reviews/`（公開側の PR は `public/reviews/`）に集まる。
 
+### オプトイン PR 修正ループ
+
+レビューから修正・関連検証・commit/push・PR コメント更新・次のレビューまでを自動反復する場合だけ、明示的に `--loop` を付ける。通常の `herdr-pr-review <PR>` は従来どおりレビューと planning を起動し、単独の `pr-review` / `review-fix-planning` も自動実装を許可しない。
+
+```bash
+herdr-pr-review 470 --loop
+herdr-pr-review 470 --loop --max-iterations 2 --hold-action fix
+```
+
+- `--max-iterations` は実装を開始する回数の上限で、厳格な正の整数。既定は 3。上限到達後も最後の push に対する review・plan・Hold policy 適用を実行し、Fix がまだ残る場合に停止する。そのため修正開始 N 回の場合、最後の確認 round は N+1 になり得る。
+- `--hold-action skip|fix` は Hold 指摘の既定扱いを選び、既定は `skip`。分類と元の根拠を残し、共通 helper と controller が Hold 変換を検証する。
+- 値の優先順位は CLI 引数、個人設定の `[loop]`、組み込み既定値。開始・終了 summary に有効値と指定元を表示する。`--max-iterations` / `--hold-action` は `--loop` なしでは拒否される。
+- 終了コード: `0` は対応する Fix が残らず終了、`5` は上限後の最終 review/plan で Fix が残った、`6` は loop 失敗、`130` は中断。既存通常モードの終了コードは変わらない。summary には実装開始数、各 round の元・最終分類、レビュー済みと実際の最終 HEAD、検証結果とログ、Spec、ledger/session、残存 worktree/Herdr resource を表示する。
+- 失敗・中断時は session、ledger、owner record、ログ、worktree、確認できない Herdr pane/tab を保持する場合がある。summary の session path から ledger と `resources/<run>/round-<n>/<phase>.json` を開き、記録された pane/tab ID・所有状態と現在の Herdr resource を照合する。名前だけで所有者を判断せず、追加・移動された pane は閉じない。owner record が残る間は再実行せず、lock/owner file や worktree を推測で削除しない。force push、rebase、merge、新 PR 作成は行わない。
+- エージェントからのスキル起動も明示操作に限る: Pi は `/skill:pr-review-fix-loop <PR>`、Claude Code は `/pr-review-fix-loop <PR>`。private worker request は current run/round/HEAD/owner を検証し、worker は controller 指定の pre-commit 結果だけを返す。commit/push/コメント・検証・cleanup は controller が行う。
+
+個人設定例（任意）:
+
+```toml
+[loop]
+max_iterations = 3
+hold_action = "skip"
+```
+
+この table が無い場合も組み込み値が適用される。テンプレートは個人設定が存在しない場合だけコピーされ、既存設定を更新しない。
+
 ### 個人設定
 
 起動コマンドは個人設定だけに書く。場所は次の順に決まる。
@@ -147,6 +173,9 @@ reviewers = ["ccd", "dev", "piccd", "cur"]
 planner = "ccd"
 detect_timeout_seconds = 120    # 省略可。起動からエージェントが入力を受け付けるまでの上限（1〜3600 秒）
 review_timeout_seconds = 3600   # 省略可。レビューの指示を送ってから完了までの上限（1〜86400 秒）
+[loop]
+max_iterations = 3
+hold_action = "skip"
 ```
 
 - `reviewers` はレビュアーの起動コマンドの並び（1〜8件）である。並び順がペインの並び順と、エージェント名の `r1`・`r2` などになる

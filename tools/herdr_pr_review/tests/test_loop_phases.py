@@ -381,6 +381,7 @@ def test_completed_review_closes_only_controller_owned_pane_and_tab(tmp_path: Pa
     prompt = fake.prompts[0][1]
     assert "LOOP_CONTEXT_V1=" in prompt
     assert "review-prepare" in prompt and "review-complete" in prompt
+    assert "request-inspect" in prompt
     assert shlex.quote(str(root)) in prompt
 
 
@@ -759,6 +760,7 @@ def test_planner_and_executor_use_durable_phase_bound_requests(
     assert implementation.context == implement_context
     assert implementation.adopted_finding_ids == ("reviewer-1:f1",)
     assert fake.prompts[0][1].startswith("CUSTOM review-fix-planning")
+    assert "request-inspect" in fake.prompts[0][1]
     assert fake.prompts[1][1].startswith("/skill:pr-review-fix-loop")
     assert "request-inspect" in fake.prompts[1][1]
     assert "CUSTOM" not in fake.prompts[1][1]

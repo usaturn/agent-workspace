@@ -9,6 +9,7 @@ pr-review はペインの toplevel に成果物を保存し、linked worktree �
 """
 
 import argparse
+import hashlib
 import os
 import re
 import shlex
@@ -39,6 +40,17 @@ from tools.herdr_pr_review.herdr import (
 )
 from tools.herdr_pr_review.herdr_cli import CliHerdrClient
 from tools.herdr_pr_review.instructions import TargetError, parse_target, tab_label
+from tools.herdr_pr_review.loop import run_loop
+from tools.herdr_pr_review.loop_git import GitPrAdapter
+from tools.herdr_pr_review.loop_models import (
+    Disposition,
+    EffectiveLoopSettings,
+    LoopStatus,
+    LoopSummary,
+    resolve_loop_settings,
+)
+from tools.herdr_pr_review.loop_phases import HerdrLoopPhases
+from tools.herdr_pr_review.loop_store import LoopStore
 from tools.herdr_pr_review.models import (
     Clock,
     HerdrPrReviewError,
@@ -60,6 +72,9 @@ EXIT_USAGE = 2
 EXIT_OUTSIDE_HERDR = 3
 EXIT_FAILED = 4
 EXIT_INTERRUPTED = 130
+EXIT_LOOP_NO_ACTIONABLE = EXIT_OK
+EXIT_LOOP_LIMIT = 5
+EXIT_LOOP_FAILED = 6
 HERDR_ENV_VAR = "HERDR_ENV"
 WORKSPACE_ENV_VAR = "HERDR_WORKSPACE_ID"
 README_SECTION = ".devcontainer/README.md の「PR レビューの一括起動（herdr-pr-review）」"
@@ -279,10 +294,15 @@ def run(
         description="herdr のタブに pr-review のエージェント群を起動し、全員の完了後に review-fix-planning を起動する",
     )
     parser.add_argument("pr", help="PR の指定（番号、#番号、owner/repo#番号、PR の URL）")
+    parser.add_argument("--loop", action="store_true", help="レビューから修正・検証・PR 反映までを反復する")
+    parser.add_argument("--max-iterations", type=_positive_integer, help="実装開始回数の上限（--loop が必要）")
+    parser.add_argument("--hold-action", choices=("skip", "fix"), help="Hold 指摘の扱い（--loop が必要）")
     try:
         args = parser.parse_args(list(argv))
     except SystemExit as stop:  # --help は 0、引数の誤りは 2
         return stop.code if isinstance(stop.code, int) else EXIT_USAGE
+    if not args.loop and (args.max_iterations is not None or args.hold_action is not None):
+        return _error("--max-iterations と --hold-action は --loop と一緒に指定してください", EXIT_USAGE)
     try:
         target = parse_target(args.pr)
     except TargetError as error:
@@ -310,11 +330,226 @@ def run(
         syntax = load_skill_syntax()
     except ConfigError as error:
         return _error(str(error), EXIT_FAILED)
+    loop_setup: tuple[EffectiveLoopSettings, Path, Path] | None = None
+    if args.loop:
+        try:
+            settings = resolve_loop_settings(
+                config.loop,
+                max_iterations=args.max_iterations,
+                hold_action=args.hold_action,
+            )
+            source_root = _resolve_source_root()
+            target_root = _resolve_target_root(target, repo_root)
+            loop_setup = (settings, source_root, target_root)
+        except (RepoRootError, ValueError) as error:
+            return _error(str(error), EXIT_USAGE)
     try:
         herdr = _TrackingClient(make_client(workspace_id))
     except ValueError as error:
         return _error(f"{WORKSPACE_ENV_VAR} の値を使えません: {error}", EXIT_OUTSIDE_HERDR)
+    if loop_setup is not None:
+        settings, source_root, target_root = loop_setup
+        return _run_loop(
+            target,
+            config,
+            syntax,
+            herdr,
+            settings=settings,
+            source_root=source_root,
+            main_root=repo_root,
+            target_root=target_root,
+            clock=clock,
+        )
     return _review(target, config, syntax, herdr, repo_root=repo_root, clock=clock)
+
+
+def _positive_integer(value: str) -> int:
+    if re.fullmatch(r"[0-9]+", value) is None or int(value) < 1:
+        raise argparse.ArgumentTypeError("正の整数を指定してください")
+    return int(value)
+
+
+def _resolve_source_root() -> Path:
+    """Bind private worker code and skill discovery to this trusted source checkout."""
+    root = Path(__file__).resolve().parents[2]
+    actual = _git(root, "rev-parse", "--show-toplevel")
+    origin = _git(root, "remote", "get-url", "origin")
+    if actual.returncode or Path(actual.stdout.rstrip("\n")).resolve() != root:
+        raise RepoRootError("herdr-pr-review の実行元 checkout を検証できません")
+    if origin.returncode or _PARENT_ORIGIN.fullmatch(origin.stdout.strip()) is None:
+        raise RepoRootError("herdr-pr-review の実行元が親リポジトリではありません")
+    return root
+
+
+def _resolve_target_root(target: PullRequestTarget, main_root: Path) -> Path:
+    """Resolve the PR repository to the parent checkout or its registered public submodule."""
+    if target.repository.value == "usaturn/maatlog-poc":
+        return main_root
+    expected_url = "https://github.com/usaturn/maatlog.git"
+    gitmodules = _git(main_root, "config", "-f", ".gitmodules", "--get", "submodule.public.url")
+    status = _git(main_root, "submodule", "status", "--", "public")
+    public_root = main_root / "public"
+    if (
+        gitmodules.returncode
+        or gitmodules.stdout.strip() != expected_url
+        or status.returncode
+        or not status.stdout.startswith(" ")
+        or public_root.is_symlink()
+        or not public_root.is_dir()
+    ):
+        raise RepoRootError("公開リポジトリ usaturn/maatlog の登録済み public checkout を検証できません")
+    actual = _git(public_root, "rev-parse", "--show-toplevel")
+    origin = _git(public_root, "remote", "get-url", "origin")
+    if (
+        actual.returncode
+        or Path(actual.stdout.rstrip("\n")).resolve() != public_root.resolve()
+        or origin.returncode
+        or _PUBLIC_ORIGIN.fullmatch(origin.stdout.strip()) is None
+    ):
+        raise RepoRootError("公開リポジトリ public checkout の root または origin が一致しません")
+    return public_root.resolve(strict=True)
+
+
+_PUBLIC_ORIGIN = re.compile(
+    r"(?:https://(?:[^@/]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)usaturn/maatlog(?:\.git)?/?",
+    re.IGNORECASE,
+)
+
+
+def _run_loop(
+    target: PullRequestTarget,
+    config: ReviewConfig,
+    syntax: SkillSyntax,
+    herdr: _TrackingClient,
+    *,
+    settings: EffectiveLoopSettings,
+    source_root: Path,
+    main_root: Path,
+    target_root: Path,
+    clock: Clock,
+) -> int:
+    """Run the opt-in state machine; its Git adapter owns all PR publication."""
+    print(
+        f"{target.repository.value}#{target.number} の PR 修正ループを開始します。"
+        f"max_iterations={settings.max_iterations} ({settings.max_iterations_provenance.value}), "
+        f"hold_action={settings.hold_action} ({settings.hold_action_provenance.value})。",
+        flush=True,
+    )
+    store: LoopStore | None = None
+    try:
+        store = LoopStore(main_root)
+        git = GitPrAdapter(
+            target_root,
+            verification_timeout_seconds=config.review_timeout_seconds,
+            log_directory=store.session_dir,
+        )
+        phases = HerdrLoopPhases(
+            herdr=herdr,
+            clock=clock,
+            config=config,
+            syntax=syntax,
+            code_root=source_root,
+            main_root=main_root,
+            store=store,
+        )
+        summary = run_loop(target=target, settings=settings, phases=phases, git=git, store=store)
+    except KeyboardInterrupt:
+        session = "" if store is None else f" セッション: {store.session_dir}"
+        return _error(f"PR 修正ループを中断しました。記録と所有資源を確認してください。{session}", EXIT_INTERRUPTED)
+    except (HerdrError, HerdrPrReviewError, OSError, ValueError) as error:
+        detail = str(error) or type(error).__name__
+        suffix = "" if store is None else f"\nセッション: {store.session_dir}"
+        return _error(f"PR 修正ループを開始・完了できませんでした: {detail}{suffix}", EXIT_LOOP_FAILED)
+    print(format_loop_summary(summary, store=store, target=target), flush=True)
+    return _loop_exit_code(summary)
+
+
+def _loop_exit_code(summary: LoopSummary) -> int:
+    if summary.status is LoopStatus.FAILED:
+        return EXIT_LOOP_FAILED
+    if summary.status is LoopStatus.STOPPED:
+        return EXIT_LOOP_LIMIT if summary.stop_reason == "max_iterations" else EXIT_LOOP_FAILED
+    return EXIT_LOOP_NO_ACTIONABLE
+
+
+def format_loop_summary(summary: LoopSummary, *, store: LoopStore, target: PullRequestTarget) -> str:
+    """Render effective policy, actual/reviewed HEADs, remaining findings, and durable resources."""
+    reasons = {
+        "no_actionable_fixes": "対応する Fix が残っていません（Skip / Resolved の判断は分類数を参照）",
+        "max_iterations": "実装開始回数の上限に達しました。上限到達後のレビューも完了しています",
+    }
+    settings = summary.settings
+    max_iterations = (
+        "不明" if settings is None else f"{settings.max_iterations} ({settings.max_iterations_provenance.value})"
+    )
+    hold_action = "不明" if settings is None else f"{settings.hold_action} ({settings.hold_action_provenance.value})"
+    status_text = summary.stop_reason or summary.status.value
+    lines = [
+        f"結果: {summary.status.value} / 終了理由: {status_text} — "
+        f"{reasons.get(status_text, summary.detail or status_text)}",
+        f"実装開始: {summary.implementation_starts}/{max_iterations.split(' ', 1)[0]}、"
+        f"完了 round: {summary.rounds_completed}",
+        f"設定: max_iterations={max_iterations}、hold_action={hold_action}",
+        f"レビュー済み HEAD: {summary.last_reviewed_head_sha or '未確認'} / "
+        f"実際の最終 HEAD: {summary.final_head_sha or '未確認'}",
+        f"最終レビュー完了: {'yes' if summary.final_review_completed else 'no'}",
+    ]
+    totals = {item.disposition: item.count for item in summary.disposition_counts}
+    native_ids = tuple(finding_id for item in summary.rounds for finding_id in item.native_fix_ids)
+    hold_ids = tuple(finding_id for item in summary.rounds for finding_id in item.hold_fix_ids)
+    skipped = totals.get(Disposition.SKIP, 0)
+    resolved = totals.get(Disposition.RESOLVED, 0)
+    lines.append(
+        f"指摘分類: nativeFix={len(native_ids)} ({_latest_result(summary, 'native')}), "
+        f"holdFix={len(hold_ids)} ({_latest_result(summary, 'hold')}), Skip={skipped}, Resolved={resolved}"
+    )
+    for record in summary.rounds:
+        lines.append(
+            f"- round {record.round_number}: HEAD={record.head_sha}; "
+            f"nativeFix={len(record.native_fix_ids)} ({record.native_fix_result}), "
+            f"holdFix={len(record.hold_fix_ids)} ({record.hold_fix_result}), "
+            f"Skip={sum(item.final_disposition is Disposition.SKIP for item in record.classifications)}, "
+            f"Resolved={sum(item.final_disposition is Disposition.RESOLVED for item in record.classifications)}, "
+            f"commit={'yes' if record.commit_sha else 'no'}, push={'yes' if record.push_succeeded else 'no'}"
+        )
+        for result in record.verification_results:
+            stdout_log = "inline output" if result.stdout_log is None else str(result.stdout_log)
+            stderr_log = "inline output" if result.stderr_log is None else str(result.stderr_log)
+            returncode = "unknown" if result.returncode is None else str(result.returncode)
+            lines.append(
+                f"  verification: {result.argv!r} -> returncode={returncode}; "
+                f"stdout_log={stdout_log}; stderr_log={stderr_log}"
+            )
+    lines.extend((f"Spec: {_path_list(summary.spec_paths)}", f"ログ: {_path_list(summary.log_paths)}"))
+    lines.append(f"セッション: {store.session_dir}")
+    lines.append(f"台帳: {store.ledger_path(summary.context.run_id)}")
+    key = hashlib.sha256(f"{target.repository.value}#{target.number}".encode()).hexdigest()
+    lock_root = store.common_dir / "herdr-pr-review" / "locks"
+    lines.append(f"排他ロック: {lock_root / f'{key}.lock'}")
+    owner_path = lock_root / f"{key}.owner.json"
+    if owner_path.exists():
+        lines.append(f"保持中の所有者記録: {owner_path}")
+    if summary.retained_worktrees:
+        lines.append("保持した worktree: " + ", ".join(map(str, summary.retained_worktrees)))
+    resources = store.session_dir / "resources" / summary.context.run_id
+    if resources.exists():
+        lines.append(f"Herdr 所有資源記録: {resources}")
+    if summary.detail:
+        lines.append(f"詳細: {summary.detail}")
+    return "\n".join(lines)
+
+
+def _latest_result(summary: LoopSummary, kind: str) -> str:
+    attribute = "native_fix_result" if kind == "native" else "hold_fix_result"
+    for record in reversed(summary.rounds):
+        result = getattr(record, attribute)
+        if result != "not_run":
+            return result
+    return "none"
+
+
+def _path_list(paths: tuple[Path, ...]) -> str:
+    return ", ".join(map(str, paths)) if paths else "なし"
 
 
 def _review(

@@ -9,6 +9,17 @@ GitHub 上の指定された Pull Request（PR）に対して、Codex の `/revi
 
 ## 規約
 
+## PR 修正ループの private review request
+
+この分岐は、指示に `LOOP_CONTEXT_V1=` と controller request / canonical parent main root の両方がある場合に限り使う。marker が無い通常レビューは従来の手順をそのまま行う。loop worker は助言用 review を作るだけであり、コード・テストを変更しない。
+
+- 最初に controller が提示した `python -m tools.herdr_pr_review.loop_worker request-inspect --request "$REQUEST" --main-root "$MAIN_ROOT"` を含む完全な `uv run ...` command を実行する。成功 JSON の role=`reviewer` と run/round/phase/repository/PR/HEAD が marker・依頼と完全一致することを確認する。これは現在の request hash と owner token を検証する private helper であり、エージェントの署名認証ではない。失敗・古さ・不一致なら停止し、何も書かず再送もしない。
+- controller が示す `review-prepare` command の `--model-name` placeholder だけを、実行ランタイムが提示する正確な model ID へ置き換えて一度実行する。返された pinned HEAD の fresh `worktree`、`draft`、`state_file`、destination 以外を探したり再構成したりしない。通常のレビュー手順のうち PR/head の再解決、worktree/helper の手動作成、既存 destination snapshot、save/cleanup、PR comment、時間予算・委譲は行わない。
+- その fresh worktree の現在 PR 全体差分とコードを review し、本文を返却された draft に保存する。
+- GitHub の差分 API を使う場合も PR と repository を明示し、取得前後の `headRefOid` が controller request の固定 SHA と一致することを確認する。不一致・確認不能なら成功扱いにせず停止する。live HEAD が進んだ状態の diff を固定 HEAD のレビューに混ぜない。controller request が指定した input sidecar に `{"schema_version":1,"findings":[{"id":"...","content":"..."}]}` の JSON を保存する。finding ID は一意な安全な ID、content はレビュー指摘の根拠を含む本文とする。
+- controller が提示した `review-complete --request ... --main-root ... --state "$STATE_FILE" --findings ...` を一度実行する。helper の receipt 保存と fresh review workspace cleanup の両方が成功したことを確認する。destination へ直接保存したり、receipt を手で作ったりせず、typed result を返して終了する。
+- request の current 性、固定 HEAD、reviewer 枠、destination、保存と cleanup は helper/controller が検証する。検証失敗・stale request・レビュー成果物の不整合時に通常レビュー手順へフォールバックしない。
+
 - [時間予算と委譲規約](references/time-budget.md)を最初の PR API 呼び出しより前に全文を読む。開始時刻・期限・委譲可否・打ち切りはその規約に従う
 - レビュー出力は助言として扱われる
 - プロダクトコード・テストを編集しない

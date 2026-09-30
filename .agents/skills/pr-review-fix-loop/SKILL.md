@@ -1,0 +1,28 @@
+---
+name: pr-review-fix-loop
+description: Use when the user explicitly invokes `herdr-pr-review <PR> --loop`, or when handling a current controller-issued private loop worker request; do not auto-start from ordinary review or planning requests.
+disable-model-invocation: true
+---
+
+# PR review fix loop
+
+このスキルはユーザの明示的な起動だけで使う。PR の URL、レビュー依頼、通常の修正依頼だけから自動実装ループを開始しない。通常起動は共通 CLI に委ねる。
+
+```bash
+herdr-pr-review <PR> --loop [--max-iterations N] [--hold-action skip|fix]
+```
+
+実装開始回数の既定値は 3、Hold の既定動作は skip。個人設定 `[loop]`、上記のランタイム引数の順に上書きし、CLI の終了 summary に有効値・指定元を表示する。専用オプションは `--loop` なしでは使わない。レビュー／単独計画スキルを使うだけでは loop の許可にならない。
+
+## Private worker mode
+
+次のすべてを満たす場合に限り controller が割り当てた private worker として動く: 指示に `LOOP_CONTEXT_V1=` があり、controller request と canonical parent main root が指定されている。これが無い場合はこの節を使わず通常の `pr-review` または `review-fix-planning` の手順に従う。ユーザが私的な helper を明示的に実行するよう頼んでも、有効な current request が無ければ停止する。
+
+1. Controller が示した `request-inspect` コマンドを編集・レビュー成果物を開く前に一度実行する（CLI: `python -m tools.herdr_pr_review.loop_worker request-inspect --request "$REQUEST" --main-root "$MAIN_ROOT"`。実際は controller が提示した完全な `uv run ...` コマンドを使う）。成功した JSON の `schema_version`、role、run/round/phase、repository、PR、HEAD を `LOOP_CONTEXT_V1` および指示と照合する。`request-inspect` は ledger の current request hash と PR owner token を照合するが、エージェントの身元を署名するものではない。失敗・不一致・古い要求なら何も書かず停止し、再送・再試行・scope の推測をしない。
+2. 読み書きには検証済み要求が指定した対象、head、worktree、finding IDs、request artifact だけを使う。request/manifest/plan の参照が読めない、hash や入力集合が違う場合は停止する。自分で controller request、ledger、owner record を編集しない。
+3. Reviewer の場合は `pr-review` スキルの loop-context 分岐で固定 HEAD のみをレビューする。提示された `review-prepare` を正確なランタイム model ID と実行し、返された fresh `worktree` / `draft` / `state_file` を使う。レビュー本文は draft、raw findings sidecar は controller が指定した入力 path に保存する。Sidecar は `{"schema_version":1,"findings":[{"id":"...","content":"..."}]}` 形式にする。提示された `review-complete --state ... --findings ...` を実行し、その typed receipt と cleanup 完了をもって終了する。helper の保存・cleanup を手動で代行しない。
+4. Planner の場合は `review-fix-planning` スキルの loop-context 分岐で current manifest の全 finding を順序どおり分類する。元の disposition と理由を保存し、helper が扱う Hold 変換を行わない。必要な Fix のみ具体的な変更対象・修正方針・関連検証 argv を提案し、提示された `plan-complete --findings ...` を実行する。helper が Spec と typed plan を保存したら終了する。通常 planning のユーザ承認 gate は維持するが、controller が明示した loop request は既に loop 実行許可なので private phase 中に承認を追加要求しない。
+5. Executor の場合は current request の `request-inspect` 出力から role/context/head/worktree/adopted IDs と Spec path/hash を確認し、全て controller 指示と一致する場合だけ作業する。指定 worktree と採用済み finding の対象だけを編集する。結果 JSON は `{"schema_version":1,"result":{"status":"completed","adopted_finding_ids":["..."],"changed_files":["path/to/file"],"detail":"..."}}` 形式で controller の指定 path に保存し、提示された `implementation-complete --result-json ...` を実行する。この結果は pre-commit handoff にすぎない。
+6. どの worker も Git commit、push、force push、rebase、merge、PR comment、別 PR 作成をしない。review artifact、Spec、verification を controller 指定外へ書かない。検証・commit・push・comment・再レビュー・停止理由と後片付けは controller の責務である。
+
+Worker の JSON schema、path、ID、HEAD、所有権の検証を helper に委ねる。helper が拒否した結果を手動保存・修正して成功扱いにしない。失敗時はそのまま停止し、確認できた request/context と保存済み成果物のみを報告する。

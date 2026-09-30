@@ -1076,6 +1076,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
         self.store.record_worker_requests(run_id, ())
 
     def _review_instruction_args(self, context: LoopContext, request: WorkerRequest) -> str:
+        inspect = self._worker_command(request, "request-inspect", ())
         prepare = self._worker_command(
             request,
             "review-prepare",
@@ -1088,6 +1089,8 @@ class HerdrLoopPhases(LoopPhaseDriver):
         )
         return (
             f"{pr_review_args(context.target)}; {self._context_text(context, request)}; "
+            f"作業前に current request を検証して scope を確認する: {inspect}; "
+            "返却された role/context/head が指示と一致しなければ停止する。"
             "レビュー開始前に __ACTIVE_MODEL_ID__ をこの実行モデルの正確な識別子に置き換えて次を実行し、"
             f"返された fresh state_file/worktree/draft/destination を使う: {prepare}; "
             "レビュー本文と raw findings sidecar を request の入力パスに保存し、"
@@ -1103,13 +1106,16 @@ class HerdrLoopPhases(LoopPhaseDriver):
         manifest: ReviewManifest,
         settings: EffectiveLoopSettings,
     ) -> str:
+        inspect = self._worker_command(request, "request-inspect", ())
         command = self._worker_command(
             request,
             "plan-complete",
             ("--findings", str(self.store.session_dir / request.input_path)),
         )
         return (
-            f"{self._context_text(context, request)}; 今回の manifest は {manifest.manifest_sha256}; "
+            f"{self._context_text(context, request)}; current request を検証して scope を確認する: {inspect}; "
+            "返却された role/context/head が指示と一致しなければ停止する。"
+            f"今回の manifest は {manifest.manifest_sha256}; "
             f"有効 Hold 方針は {settings.hold_action}（指定元: {settings.hold_action_provenance.value}）; "
             "すべての元指摘 ID を順序どおり分類し、original_disposition と reason を保持する。"
             "Hold の最終変換と Spec 描画は helper が行う。入力 JSON は schema_version 1 と findings 配列を含める。"
