@@ -1,0 +1,1023 @@
+"""Herdr-backed LoopPhaseDriver with durable worker requests and owned-resource cleanup."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shlex
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal, TypeVar, cast
+
+from tools.herdr_pr_review.herdr import (
+    INPUT_READY_STATUSES,
+    AgentInfo,
+    HerdrClient,
+    HerdrError,
+    SplitDirection,
+    TabInfo,
+)
+from tools.herdr_pr_review.instructions import (
+    PR_REVIEW_SKILL,
+    REVIEW_FIX_PLANNING_SKILL,
+    InstructionError,
+    build_instruction,
+    pr_review_args,
+    tab_label,
+)
+from tools.herdr_pr_review.loop import LoopPhaseDriver
+from tools.herdr_pr_review.loop_artifacts import (
+    ArtifactError,
+    ArtifactReference,
+    build_review_manifest,
+    load_result,
+    save_result,
+    sha256_file,
+)
+from tools.herdr_pr_review.loop_models import (
+    CleanupStatus,
+    EffectiveLoopSettings,
+    ExecutionStatus,
+    ImplementationResult,
+    LoopContext,
+    LoopError,
+    LoopPhase,
+    LoopPlan,
+    ReviewManifest,
+    ReviewStatus,
+    validate_plan,
+)
+from tools.herdr_pr_review.loop_store import LoopStore
+from tools.herdr_pr_review.loop_worker import (
+    ReviewWorkerResult,
+    WorkerFailure,
+    WorkerRequest,
+)
+from tools.herdr_pr_review.models import (
+    AgentEntry,
+    Clock,
+    PullRequestTarget,
+    ReviewConfig,
+    SkillSyntax,
+)
+from tools.herdr_pr_review.phase_runtime import StartupRequest, launch_and_wait
+
+RESULT_POLL_INTERVAL_SECONDS = 1.0
+PANE_LOG_LINES = 80
+_LOOP_SKILL = "herdr-agent-task"
+_ResultT = TypeVar("_ResultT")
+
+
+@dataclass
+class _OwnedPane:
+    pane_id: str
+    slot_id: str
+    agent_name: str | None = None
+    agent_kind: str | None = None
+    closed: bool = False
+
+
+def _owned_panes() -> list[_OwnedPane]:
+    return []
+
+
+def _close_reasons() -> list[str]:
+    return []
+
+
+@dataclass(frozen=True)
+class _PlanEvidence:
+    plan_reference: ArtifactReference
+    manifest_reference: ArtifactReference
+    manifest: ReviewManifest
+    settings: EffectiveLoopSettings
+
+
+@dataclass
+class _PhaseResources:
+    context: LoopContext
+    tab: TabInfo | None = None
+    panes: list[_OwnedPane] = field(default_factory=_owned_panes)
+    close_allowed: bool = False
+    close_attempted: bool = False
+    tab_closed: bool = False
+    close_reasons: list[str] = field(default_factory=_close_reasons)
+
+
+class HerdrLoopPhases(LoopPhaseDriver):
+    """Launch loop workers through Herdr and close only validated, controller-owned panes."""
+
+    def __init__(
+        self,
+        *,
+        herdr: HerdrClient,
+        clock: Clock,
+        config: ReviewConfig,
+        syntax: SkillSyntax,
+        code_root: Path,
+        main_root: Path,
+        store: LoopStore,
+        detect_timeout_seconds: int | None = None,
+        phase_timeout_seconds: int | None = None,
+    ) -> None:
+        self.herdr = herdr
+        self.clock = clock
+        self.config = config
+        self.syntax = syntax
+        self.code_root = code_root.resolve(strict=True)
+        self.main_root = main_root.resolve(strict=True)
+        self.store = store
+        self.detect_timeout_seconds = (
+            config.detect_timeout_seconds if detect_timeout_seconds is None else detect_timeout_seconds
+        )
+        self.phase_timeout_seconds = (
+            config.review_timeout_seconds if phase_timeout_seconds is None else phase_timeout_seconds
+        )
+        if self.main_root != store.main_root:
+            raise ValueError("main_root must match LoopStore.main_root")
+        if self.detect_timeout_seconds < 1 or self.phase_timeout_seconds < 1:
+            raise ValueError("phase timeouts must be positive")
+        self._resources: dict[tuple[str, int, LoopPhase], _PhaseResources] = {}
+        self._plan_evidence: dict[tuple[str, int, str], _PlanEvidence] = {}
+
+    def review(self, context: LoopContext) -> ReviewManifest:
+        self._require_phase(context, LoopPhase.REVIEW)
+        target = context.target
+        repository_root = self._repository_root(context)
+        entries = self.config.reviewers
+        resources = self._create_resources(context, len(entries))
+        requests = tuple(
+            self._make_request(
+                context=context,
+                slot_id=f"reviewer-{position}",
+                role="reviewer",
+                repository_root=repository_root,
+            )
+            for position in range(1, len(entries) + 1)
+        )
+        self._register_requests(requests)
+        outcomes = launch_and_wait(
+            self.herdr,
+            self.clock,
+            tuple(
+                StartupRequest(pane_id=pane.pane_id, command=entry.command)
+                for pane, entry in zip(resources.panes, entries, strict=True)
+            ),
+            timeout_s=self.detect_timeout_seconds,
+        )
+        failures: dict[str, str] = {}
+        pending: dict[str, tuple[_OwnedPane, WorkerRequest, AgentInfo]] = {}
+        for position, (pane, entry, request, outcome) in enumerate(
+            zip(resources.panes, entries, requests, outcomes, strict=True), start=1
+        ):
+            pane.slot_id = request.slot_id
+            self._persist_resources(resources)
+            if outcome.launch_error is not None:
+                failures[request.slot_id] = f"launch failed: {outcome.launch_error}"
+                continue
+            if not outcome.ready or outcome.agent is None:
+                failures[request.slot_id] = "agent did not become input-ready before the startup timeout"
+                continue
+            name = _agent_name(target, context, position, outcome.agent.agent)
+            try:
+                self.herdr.rename_agent(pane.pane_id, name)
+                pane.agent_name, pane.agent_kind = name, outcome.agent.agent
+                self._persist_resources(resources)
+                instruction = build_instruction(
+                    entry,
+                    kind=outcome.agent.agent,
+                    skill=PR_REVIEW_SKILL,
+                    args=self._review_instruction_args(context, request),
+                    syntax=self.syntax,
+                )
+                self.herdr.prompt_agent(pane.pane_id, instruction, timeout_ms=15_000)
+            except (HerdrError, InstructionError) as error:
+                # Timeout/stall is uncertain delivery; never resend a prompt.
+                failures[request.slot_id] = f"review prompt failed or stalled (not resent): {error}"
+                if pane.agent_name is None:
+                    try:
+                        current = self.herdr.get_agent(pane.pane_id)
+                    except HerdrError:
+                        pass
+                    else:
+                        pane.agent_name, pane.agent_kind = current.name, current.agent
+                        self._persist_resources(resources)
+                if pane.agent_name is not None:
+                    pending[request.slot_id] = (pane, request, outcome.agent)
+                continue
+            pending[request.slot_id] = (pane, request, outcome.agent)
+
+        completed: dict[str, ReviewWorkerResult] = {}
+        deadlines = {slot: self.clock.monotonic() + self.phase_timeout_seconds for slot in pending}
+        while pending:
+            now = self.clock.monotonic()
+            for slot_id, (pane, request, started_agent) in tuple(pending.items()):
+                try:
+                    result = self._load_worker_result(request, ReviewWorkerResult)
+                except LoopError as error:
+                    failures[slot_id] = str(error)
+                    pending.pop(slot_id)
+                    continue
+                if isinstance(result, WorkerFailure):
+                    failures[slot_id] = result.detail
+                    pending.pop(slot_id)
+                    continue
+                if result is not None:
+                    error = self._validate_review_result(result, request, pane, started_agent)
+                    if error is not None:
+                        failures[slot_id] = error
+                        pending.pop(slot_id)
+                        continue
+                    current_agent = self._current_agent(pane, resources.tab)
+                    if current_agent is None:
+                        failures[slot_id] = "current agent identity or settled status could not be verified"
+                        pending.pop(slot_id)
+                        continue
+                    if current_agent.agent_status in INPUT_READY_STATUSES:
+                        completed[slot_id] = result
+                        failures.pop(slot_id, None)
+                        pending.pop(slot_id)
+                        continue
+                if now >= deadlines[slot_id]:
+                    failures.setdefault(slot_id, "no current typed review receipt before the phase timeout")
+                    pending.pop(slot_id)
+            if pending:
+                self.clock.sleep(min(RESULT_POLL_INTERVAL_SECONDS, max(0.0, min(deadlines.values()) - now)))
+
+        models = [result.receipt.model_id for result in completed.values() if result.receipt is not None]
+        if len(models) != len(set(models)):
+            failures["review-models"] = "reviewer model IDs are not distinct"
+        receipt_items = [
+            result.receipt
+            for request in requests
+            if (result := completed.get(request.slot_id)) is not None and result.receipt is not None
+        ]
+        receipts = tuple(receipt_items)
+        findings = tuple(
+            finding
+            for request in requests
+            if request.slot_id in completed
+            for finding in completed[request.slot_id].findings
+        )
+        status = ReviewStatus.COMPLETED if not failures and len(receipts) == len(requests) else ReviewStatus.FAILED
+        manifest = build_review_manifest(context=context, status=status, reviews=receipts, findings=findings)
+        manifest_path = self.store.session_dir / "results" / f"review-{context.run_id}-r{context.round_number}.json"
+        self._save_logs(resources)
+        save_result(
+            manifest,
+            manifest_path.relative_to(self.store.session_dir),
+            root=self.store.session_dir,
+        )
+        resources.close_allowed = status is ReviewStatus.COMPLETED
+        self._persist_resources(resources)
+        if status is ReviewStatus.COMPLETED:
+            self._invalidate_requests(context.run_id)
+        return manifest
+
+    def plan(self, context: LoopContext, manifest: ReviewManifest, settings: EffectiveLoopSettings) -> LoopPlan:
+        self._require_phase(context, LoopPhase.PLAN)
+        if manifest.status is not ReviewStatus.COMPLETED or not manifest.context.same_iteration(context):
+            raise LoopError("planning request does not match a completed current review manifest")
+        resources = self._create_resources(context, 1)
+        request = self._make_request(
+            context=context,
+            slot_id="planner",
+            role="planner",
+            repository_root=self._repository_root(context),
+            settings=settings,
+            manifest=manifest,
+        )
+        self._register_requests((request,))
+        try:
+            result = self._run_single_worker(
+                resources,
+                request,
+                self.config.planner,
+                skill=REVIEW_FIX_PLANNING_SKILL,
+                extra_instruction=self._plan_instruction_args(context, request, manifest, settings),
+                result_type=LoopPlan,
+            )
+        except (ArtifactError, HerdrError, InstructionError, LoopError, OSError, ValueError) as error:
+            self._preserve_failure_logs(resources, error)
+            raise
+        try:
+            plan = LoopPlan.model_validate(result.model_dump())
+            validate_plan(plan, context=context, settings=settings, manifest=manifest)
+            self.store.validate_plan(plan, context=context, settings=settings, manifest=manifest)
+        except Exception as error:
+            self._preserve_failure_logs(resources, error)
+            raise LoopError("planner result or its canonical Spec failed validation") from error
+        reference = ArtifactReference(
+            path=request.result_path,
+            sha256=sha256_file(self.store.session_dir / request.result_path),
+        )
+        if request.manifest_reference is None:
+            raise LoopError("planner request lost its current manifest reference")
+        self._plan_evidence[(context.run_id, context.round_number, context.head_sha)] = _PlanEvidence(
+            plan_reference=reference,
+            manifest_reference=request.manifest_reference,
+            manifest=manifest,
+            settings=settings,
+        )
+        self._save_logs(resources)
+        resources.close_allowed = True
+        self._persist_resources(resources)
+        self._invalidate_requests(context.run_id)
+        return plan
+
+    def implement(self, context: LoopContext, plan: LoopPlan, worktree: Path) -> ImplementationResult:
+        self._require_phase(context, LoopPhase.IMPLEMENT)
+        plan_context = context.model_copy(update={"phase": LoopPhase.PLAN})
+        evidence = self._plan_evidence.get((context.run_id, context.round_number, context.head_sha))
+        if evidence is None:
+            raise LoopError("executor has no current controller-owned plan result")
+        try:
+            plan = LoopPlan.model_validate(plan.model_dump())
+            stored_plan = load_result(
+                evidence.plan_reference,
+                root=self.store.session_dir,
+                model_type=LoopPlan,
+                expected_context=plan_context,
+            )
+            manifest = load_result(
+                evidence.manifest_reference,
+                root=self.store.session_dir,
+                model_type=ReviewManifest,
+            )
+            if plan != stored_plan or manifest != evidence.manifest:
+                raise ValueError("executor inputs differ from the controller-owned plan")
+            self.store.validate_plan(
+                stored_plan,
+                context=plan_context,
+                settings=evidence.settings,
+                manifest=manifest,
+            )
+            fixes = tuple(finding for finding in stored_plan.findings if finding.final_disposition.value == "fix")
+            if not fixes:
+                raise ValueError("plan has no adopted Fix findings")
+        except Exception as error:
+            raise LoopError("executor plan or its review inputs are malformed") from error
+        resources = self._create_resources(context, 1)
+        # The executor inherits only the launch command; planner-specific instruction overrides are not reused.
+        executor_entry = AgentEntry(command=self.config.planner.command)
+        request = self._make_request(
+            context=context,
+            slot_id="executor",
+            role="executor",
+            repository_root=self._repository_root(context),
+            adopted_finding_ids=tuple(finding.id for finding in fixes),
+            worktree=worktree,
+            plan_reference=evidence.plan_reference,
+            manifest_reference=evidence.manifest_reference,
+            settings=evidence.settings,
+        )
+        self._register_requests((request,))
+        try:
+            result = self._run_single_worker(
+                resources,
+                request,
+                executor_entry,
+                skill=_LOOP_SKILL,
+                extra_instruction=self._implementation_instruction_args(context, request, plan),
+                result_type=ImplementationResult,
+            )
+        except (ArtifactError, HerdrError, InstructionError, LoopError, OSError, ValueError) as error:
+            self._preserve_failure_logs(resources, error)
+            raise
+        try:
+            implementation = ImplementationResult.model_validate(result.model_dump())
+            if (
+                implementation.context != context
+                or implementation.worktree.resolve() != worktree.resolve()
+                or implementation.adopted_finding_ids != request.adopted_finding_ids
+                or implementation.status is not ExecutionStatus.COMPLETED
+                or implementation.commit_sha is not None
+            ):
+                raise ValueError("executor result does not match the fixed request")
+        except (AttributeError, TypeError, ValueError) as error:
+            self._preserve_failure_logs(resources, error)
+            raise LoopError("implementation result did not match the fixed current request") from error
+        self._save_logs(resources)
+        resources.close_allowed = True
+        self._persist_resources(resources)
+        self._invalidate_requests(context.run_id)
+        return implementation
+
+    def close_phase(self, context: LoopContext, phase: LoopPhase) -> None:
+        """Close only exact owned panes after a validated result and durable phase logs exist."""
+        resources = self._resources.get((context.run_id, context.round_number, phase))
+        if (
+            resources is None
+            or resources.context != context
+            or not resources.close_allowed
+            or resources.close_attempted
+        ):
+            return
+        resources.close_attempted = True
+        self._persist_resources(resources)
+        if resources.tab is None:
+            self._close_note(resources, "owned tab ID is unavailable")
+            return
+        closed: set[str] = set()
+        for owned in resources.panes:
+            try:
+                tabs = self.herdr.list_tabs()
+                panes = self.herdr.list_panes()
+                agents = self.herdr.list_agents()
+            except HerdrError as error:
+                self._close_note(resources, f"ownership recheck failed for {owned.pane_id}: {error}")
+                continue
+            tab = next((item for item in tabs if item.tab_id == resources.tab.tab_id), None)
+            pane = next((item for item in panes if item.pane_id == owned.pane_id), None)
+            if pane is None:
+                if not any(agent.pane_id == owned.pane_id for agent in agents):
+                    owned.closed = True
+                    closed.add(owned.pane_id)
+                    self._persist_resources(resources)
+                else:
+                    self._close_note(resources, f"agent remains after pane {owned.pane_id} disappeared")
+                continue
+            if (
+                tab is None
+                or tab.workspace_id != resources.tab.workspace_id
+                or tab.label != resources.tab.label
+                or pane.tab_id != resources.tab.tab_id
+                or pane.workspace_id != resources.tab.workspace_id
+            ):
+                self._close_note(resources, f"pane {owned.pane_id} moved or its owned tab was replaced")
+                continue
+            matching = [agent for agent in agents if agent.pane_id == owned.pane_id]
+            if (
+                len(matching) != 1
+                or owned.agent_name is None
+                or matching[0].name != owned.agent_name
+                or matching[0].agent != owned.agent_kind
+                or matching[0].tab_id != resources.tab.tab_id
+                or matching[0].workspace_id != resources.tab.workspace_id
+                or matching[0].agent_status not in INPUT_READY_STATUSES
+            ):
+                self._close_note(resources, f"current agent identity or status changed for pane {owned.pane_id}")
+                continue
+            try:
+                self.herdr.close_pane(owned.pane_id)
+            except HerdrError as error:
+                self._close_note(resources, f"close result is uncertain for owned pane {owned.pane_id}: {error}")
+            try:
+                panes_after = self.herdr.list_panes()
+                agents_after = self.herdr.list_agents()
+            except HerdrError as error:
+                self._close_note(resources, f"pane disappearance could not be verified for {owned.pane_id}: {error}")
+                continue
+            if any(item.pane_id == owned.pane_id for item in panes_after) or any(
+                item.pane_id == owned.pane_id for item in agents_after
+            ):
+                self._close_note(resources, f"owned pane {owned.pane_id} remained after close")
+            else:
+                owned.closed = True
+                closed.add(owned.pane_id)
+                self._persist_resources(resources)
+
+        try:
+            tabs_after_panes = self.herdr.list_tabs()
+            panes_after_panes = self.herdr.list_panes()
+        except HerdrError as error:
+            self._close_note(resources, f"tab close preflight failed: {error}")
+            return
+        current_tab = next((item for item in tabs_after_panes if item.tab_id == resources.tab.tab_id), None)
+        if current_tab is None:
+            resources.tab_closed = True
+            self._persist_resources(resources)
+            return
+        if (
+            current_tab.workspace_id != resources.tab.workspace_id
+            or current_tab.label != resources.tab.label
+            or any(pane.tab_id == resources.tab.tab_id for pane in panes_after_panes)
+            or closed != {pane.pane_id for pane in resources.panes}
+        ):
+            self._close_note(resources, "owned tab still has an unowned, moved, or unconfirmed pane")
+            return
+        try:
+            self.herdr.close_tab(resources.tab.tab_id)
+        except HerdrError as error:
+            self._close_note(resources, f"tab close result is uncertain: {error}")
+        try:
+            final_tabs = self.herdr.list_tabs()
+        except HerdrError as error:
+            self._close_note(resources, f"tab disappearance could not be verified: {error}")
+            return
+        if any(item.tab_id == resources.tab.tab_id for item in final_tabs):
+            self._close_note(resources, "owned tab remained after close")
+        else:
+            resources.tab_closed = True
+            self._persist_resources(resources)
+
+    def _make_request(
+        self,
+        *,
+        context: LoopContext,
+        slot_id: str,
+        role: Literal["reviewer", "planner", "executor"],
+        repository_root: Path,
+        settings: EffectiveLoopSettings | None = None,
+        manifest: ReviewManifest | None = None,
+        manifest_reference: ArtifactReference | None = None,
+        adopted_finding_ids: tuple[str, ...] = (),
+        worktree: Path | None = None,
+        plan_reference: ArtifactReference | None = None,
+    ) -> WorkerRequest:
+        request_id = uuid.uuid4().hex
+        if manifest is not None:
+            if manifest_reference is not None:
+                raise ValueError("provide either a review manifest or its reference, not both")
+            manifest_path = Path("inputs") / f"manifest-{request_id}.json"
+            manifest_reference = save_result(manifest, manifest_path, root=self.store.session_dir)
+        return WorkerRequest(
+            request_id=request_id,
+            slot_id=slot_id,
+            role=role,
+            context=context,
+            source_root=self.code_root,
+            main_root=self.main_root,
+            repository_root=repository_root,
+            result_path=Path("results") / f"{request_id}.json",
+            input_path=Path("incoming") / f"{request_id}.json",
+            manifest_reference=manifest_reference,
+            plan_reference=plan_reference,
+            settings=settings,
+            adopted_finding_ids=adopted_finding_ids,
+            worktree=worktree,
+        )
+
+    def _register_requests(self, requests: tuple[WorkerRequest, ...]) -> None:
+        registrations: list[tuple[str, str, LoopPhase, LoopContext, Path, str]] = []
+        for request in requests:
+            relative = Path("requests") / f"{request.request_id}.json"
+            reference = save_result(request, relative, root=self.store.session_dir)
+            registrations.append(
+                (
+                    request.request_id,
+                    request.slot_id,
+                    request.context.phase,
+                    request.context,
+                    reference.path,
+                    reference.sha256,
+                )
+            )
+        if requests:
+            self.store.record_worker_requests(requests[0].context.run_id, tuple(registrations))
+
+    def _create_resources(self, context: LoopContext, count: int) -> _PhaseResources:
+        resources = _PhaseResources(context=context)
+        self._resources[(context.run_id, context.round_number, context.phase)] = resources
+        created = self.herdr.create_tab(
+            label=f"{tab_label(context.target)}-loop-r{context.round_number}-{context.phase.value}",
+            cwd=self.code_root,
+        )
+        resources.tab = created.tab
+        resources.panes.append(_OwnedPane(pane_id=created.root_pane.pane_id, slot_id="slot-1"))
+        self._persist_resources(resources)
+        for position in range(2, count + 1):
+            pane = self.herdr.split_pane(
+                resources.panes[-1].pane_id,
+                direction=SplitDirection.RIGHT,
+                cwd=self.code_root,
+            )
+            resources.panes.append(_OwnedPane(pane_id=pane.pane_id, slot_id=f"slot-{position}"))
+            self._persist_resources(resources)
+        return resources
+
+    def _run_single_worker(
+        self,
+        resources: _PhaseResources,
+        request: WorkerRequest,
+        entry: AgentEntry,
+        *,
+        skill: str,
+        extra_instruction: str,
+        result_type: type[_ResultT],
+    ) -> _ResultT:
+        pane = resources.panes[0]
+        pane.slot_id = request.slot_id
+        self._persist_resources(resources)
+        (outcome,) = launch_and_wait(
+            self.herdr,
+            self.clock,
+            (StartupRequest(pane.pane_id, entry.command),),
+            timeout_s=self.detect_timeout_seconds,
+        )
+        if outcome.launch_error is not None or not outcome.ready or outcome.agent is None:
+            raise LoopError(f"{request.role} worker failed to become input-ready")
+        pane.agent_kind = outcome.agent.agent
+        pane.agent_name = _agent_name(request.context.target, request.context, 1, outcome.agent.agent)
+        try:
+            self.herdr.rename_agent(pane.pane_id, pane.agent_name)
+            prompt = build_instruction(
+                entry, kind=outcome.agent.agent, skill=skill, args=extra_instruction, syntax=self.syntax
+            )
+            self.herdr.prompt_agent(pane.pane_id, prompt, timeout_ms=15_000)
+        except (HerdrError, InstructionError) as error:
+            # Prompts may have been delivered despite timeout. Never resend.
+            delivery_error = f"worker prompt failed or stalled (not resent): {error}"
+        else:
+            delivery_error = ""
+        result = self._wait_one_result(request, result_type)
+        current = self._current_agent(pane, resources.tab)
+        if current is None:
+            raise LoopError(delivery_error or "worker identity or settled status could not be verified")
+        if delivery_error and result is None:
+            raise LoopError(delivery_error)
+        if result is None:
+            raise LoopError("worker completed without a current typed result")
+        if isinstance(result, WorkerFailure):
+            raise LoopError(result.detail)
+        return result
+
+    def _wait_one_result(self, request: WorkerRequest, result_type: type[_ResultT]) -> _ResultT | WorkerFailure | None:
+        deadline = self.clock.monotonic() + self.phase_timeout_seconds
+        while True:
+            result = self._load_worker_result(request, result_type)
+            if result is not None:
+                return result
+            now = self.clock.monotonic()
+            if now >= deadline:
+                return None
+            self.clock.sleep(min(RESULT_POLL_INTERVAL_SECONDS, deadline - now))
+
+    def _load_worker_result(
+        self, request: WorkerRequest, result_type: type[_ResultT]
+    ) -> _ResultT | WorkerFailure | None:
+        path = self.store.session_dir / request.result_path
+        if not path.exists():
+            return None
+        if path.is_symlink() or not path.is_file():
+            raise LoopError("worker result path is not a regular file")
+        reference = ArtifactReference(path=request.result_path, sha256=sha256_file(path))
+        try:
+            return load_result(
+                reference,
+                root=self.store.session_dir,
+                model_type=result_type,  # type: ignore[arg-type]
+                expected_context=request.context,
+            )
+        except ArtifactError as result_error:
+            try:
+                return load_result(
+                    reference,
+                    root=self.store.session_dir,
+                    model_type=WorkerFailure,
+                    expected_context=request.context,
+                )
+            except ArtifactError as failure_error:
+                raise LoopError(
+                    f"worker result is malformed or belongs to another request: {failure_error}"
+                ) from result_error
+
+    def _validate_review_result(
+        self,
+        result: ReviewWorkerResult,
+        request: WorkerRequest,
+        pane: _OwnedPane,
+        started_agent: AgentInfo,
+    ) -> str | None:
+        if (
+            result.request_id != request.request_id
+            or result.slot_id != request.slot_id
+            or result.context != request.context
+            or result.status is not ReviewStatus.COMPLETED
+            or result.receipt is None
+            or result.receipt.review_id != request.request_id
+            or result.receipt.cleanup_status is not CleanupStatus.SUCCEEDED
+        ):
+            return "review receipt is incomplete, uncleaned, or belongs to another slot"
+        if result.receipt.model_id.strip() == "" or result.receipt.slot_id != request.slot_id:
+            return "review receipt has no current model or slot identity"
+        session_relative = self.store.session_dir.relative_to(self.main_root)
+        if result.raw_findings_path is None or result.raw_findings_sha256 is None:
+            return "review raw findings sidecar is missing"
+        raw_expected = session_relative / "raw-findings"
+        if result.raw_findings_path.parts[: len(raw_expected.parts)] != raw_expected.parts:
+            return "review raw findings sidecar is outside this worker session"
+        raw_body = self._read_session_artifact(result.raw_findings_path, result.raw_findings_sha256)
+        if raw_body is None:
+            return "review raw findings sidecar hash or path does not match"
+        try:
+            raw_value: object = json.loads(raw_body)
+        except ValueError:
+            return "review raw findings sidecar is invalid JSON"
+        if not isinstance(raw_value, dict):
+            return "review raw findings sidecar has an unsupported schema"
+        raw_mapping = cast(dict[str, object], raw_value)
+        if raw_mapping.get("schema_version") != 1:
+            return "review raw findings sidecar has an unsupported schema"
+        raw_items: object = raw_mapping.get("findings")
+        if not isinstance(raw_items, list):
+            return "review raw findings sidecar does not contain a findings array"
+        expected_items: list[dict[str, str]] = []
+        prefix = f"{request.slot_id}:"
+        for finding in result.findings:
+            if finding.source != request.request_id or not finding.id.startswith(prefix):
+                return "review findings do not identify this request and slot"
+            expected_items.append({"id": finding.id.removeprefix(prefix), "content": finding.content})
+        if raw_items != expected_items:
+            return "review result findings do not match the preserved raw findings sidecar"
+        receipt_expected = session_relative / "reviews"
+        if result.receipt.path.parts[: len(receipt_expected.parts)] != receipt_expected.parts:
+            return "saved review copy is outside this worker session"
+        if self._read_session_artifact(result.receipt.path, result.receipt.sha256) is None:
+            return "saved review copy hash or path does not match its typed receipt"
+        current = self._current_agent(
+            pane, self._resources[(request.context.run_id, request.context.round_number, request.context.phase)].tab
+        )
+        if current is None or current.name != pane.agent_name or current.agent != started_agent.agent:
+            return "current Herdr agent identity does not match the review slot"
+        return None
+
+    def _read_session_artifact(self, relative: Path, expected_sha256: str) -> bytes | None:
+        if relative.is_absolute() or not relative.parts or any(part in {"", ".", ".."} for part in relative.parts):
+            return None
+        root = self.main_root.resolve(strict=True)
+        path = root
+        for part in relative.parts:
+            path = path / part
+            if path.is_symlink():
+                return None
+        try:
+            resolved = path.resolve(strict=True)
+            resolved.relative_to(root)
+            if not resolved.is_file():
+                return None
+            contents = resolved.read_bytes()
+        except OSError, ValueError:
+            return None
+        return contents if hashlib.sha256(contents).hexdigest() == expected_sha256 else None
+
+    def _current_agent(self, pane: _OwnedPane, tab: TabInfo | None) -> AgentInfo | None:
+        if tab is None or pane.agent_name is None or pane.agent_kind is None:
+            return None
+        try:
+            tabs = self.herdr.list_tabs()
+            panes = self.herdr.list_panes()
+            agents = self.herdr.list_agents()
+        except HerdrError:
+            return None
+        if not any(
+            item.tab_id == tab.tab_id and item.workspace_id == tab.workspace_id and item.label == tab.label
+            for item in tabs
+        ):
+            return None
+        if not any(
+            item.pane_id == pane.pane_id and item.tab_id == tab.tab_id and item.workspace_id == tab.workspace_id
+            for item in panes
+        ):
+            return None
+        matches = [item for item in agents if item.pane_id == pane.pane_id]
+        if len(matches) != 1:
+            return None
+        agent = matches[0]
+        if (
+            agent.name != pane.agent_name
+            or agent.agent != pane.agent_kind
+            or agent.tab_id != tab.tab_id
+            or agent.workspace_id != tab.workspace_id
+            or agent.agent_status not in INPUT_READY_STATUSES
+        ):
+            return None
+        return agent
+
+    def _preserve_failure_logs(self, resources: _PhaseResources, original_error: Exception) -> None:
+        try:
+            self._save_logs(resources)
+            self._persist_resources(resources)
+        except (LoopError, OSError, ValueError) as log_error:
+            original_error.add_note(f"phase logs or resource state could not be preserved: {log_error}")
+
+    def _resource_state_path(self, resources: _PhaseResources) -> Path:
+        context = resources.context
+        return (
+            self.store.session_dir
+            / "resources"
+            / context.run_id
+            / f"round-{context.round_number}"
+            / f"{context.phase.value}.json"
+        )
+
+    def _persist_resources(self, resources: _PhaseResources) -> None:
+        path = self._resource_state_path(resources)
+        temporary: Path | None = None
+        try:
+            self._ensure_session_parent(path.parent)
+            if path.is_symlink():
+                raise ValueError("resource state path is a symlink")
+            tab = resources.tab
+            payload = {
+                "schema_version": 1,
+                "context": resources.context.model_dump(mode="json"),
+                "tab": None
+                if tab is None
+                else {
+                    "tab_id": tab.tab_id,
+                    "workspace_id": tab.workspace_id,
+                    "label": tab.label,
+                },
+                "panes": [
+                    {
+                        "pane_id": pane.pane_id,
+                        "slot_id": pane.slot_id,
+                        "agent_name": pane.agent_name,
+                        "agent_kind": pane.agent_kind,
+                        "closed": pane.closed,
+                    }
+                    for pane in resources.panes
+                ],
+                "close_allowed": resources.close_allowed,
+                "close_attempted": resources.close_attempted,
+                "tab_closed": resources.tab_closed,
+                "close_reasons": resources.close_reasons,
+            }
+            temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                json.dump(payload, stream, ensure_ascii=False, sort_keys=True)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+            temporary = None
+            directory_fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except (OSError, ValueError) as error:
+            raise LoopError("owned Herdr resource state could not be persisted safely") from error
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    def _ensure_session_parent(self, parent: Path) -> None:
+        session = self.store.session_dir.resolve(strict=True)
+        try:
+            relative = parent.relative_to(session)
+            current = session
+            for part in relative.parts:
+                current = current / part
+                if current.is_symlink():
+                    raise ValueError("symlink in session artifact parent")
+                if current.exists():
+                    if not current.is_dir():
+                        raise ValueError("session artifact parent is not a directory")
+                else:
+                    current.mkdir()
+                current.resolve(strict=True).relative_to(session)
+        except (OSError, ValueError) as error:
+            raise LoopError("session artifact parent is unsafe") from error
+
+    def _close_note(self, resources: _PhaseResources, detail: str) -> None:
+        resources.close_reasons.append(detail)
+        self._persist_resources(resources)
+
+    def _save_logs(self, resources: _PhaseResources) -> None:
+        if resources.tab is None:
+            raise LoopError("cannot save phase logs without the owned tab")
+        for pane in resources.panes:
+            try:
+                text = self.herdr.read_pane(pane.pane_id, lines=PANE_LOG_LINES)
+            except HerdrError as error:
+                text = f"pane log could not be read: {error}"
+            relative = (
+                Path("logs")
+                / resources.context.run_id
+                / f"round-{resources.context.round_number}"
+                / resources.context.phase.value
+                / f"{pane.slot_id}.log"
+            )
+            path = self.store.session_dir / relative
+            if path.exists() or path.is_symlink():
+                raise LoopError("phase log path already exists; refusing to overwrite")
+            self._ensure_session_parent(path.parent)
+            try:
+                descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                    stream.write(text)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            except (OSError, ValueError) as error:
+                raise LoopError("phase log could not be saved safely") from error
+
+    def _invalidate_requests(self, run_id: str) -> None:
+        self.store.record_worker_requests(run_id, ())
+
+    def _review_instruction_args(self, context: LoopContext, request: WorkerRequest) -> str:
+        prepare = self._worker_command(
+            request,
+            "review-prepare",
+            ("--model-name", "__ACTIVE_MODEL_ID__"),
+        )
+        complete = self._worker_command(
+            request,
+            "review-complete",
+            ("--state", "<STATE_FILE>", "--findings", str(self.store.session_dir / request.input_path)),
+        )
+        return (
+            f"{pr_review_args(context.target)}; {self._context_text(context, request)}; "
+            "レビュー開始前に __ACTIVE_MODEL_ID__ をこの実行モデルの正確な識別子に置き換えて次を実行し、"
+            f"返された fresh state_file/worktree/draft/destination を使う: {prepare}; "
+            "レビュー本文と raw findings sidecar を request の入力パスに保存し、"
+            "state_file は prepare の出力を使用して save/cleanup を完了する: "
+            f"{complete}; raw findings JSON は schema_version 1 と findings 配列を持ち、"
+            "各要素は id と content のみを含める。"
+        )
+
+    def _plan_instruction_args(
+        self,
+        context: LoopContext,
+        request: WorkerRequest,
+        manifest: ReviewManifest,
+        settings: EffectiveLoopSettings,
+    ) -> str:
+        command = self._worker_command(
+            request,
+            "plan-complete",
+            ("--findings", str(self.store.session_dir / request.input_path)),
+        )
+        return (
+            f"{self._context_text(context, request)}; 今回の manifest は {manifest.manifest_sha256}; "
+            f"有効 Hold 方針は {settings.hold_action}（指定元: {settings.hold_action_provenance.value}）; "
+            "すべての元指摘 ID を順序どおり分類し、original_disposition と reason を保持する。"
+            "Hold の最終変換と Spec 描画は helper が行う。入力 JSON は schema_version 1 と findings 配列を含める。"
+            f"完了コマンド: {command}"
+        )
+
+    def _implementation_instruction_args(self, context: LoopContext, request: WorkerRequest, plan: LoopPlan) -> str:
+        command = self._worker_command(
+            request,
+            "implementation-complete",
+            ("--result-json", str(self.store.session_dir / request.input_path)),
+        )
+        return (
+            f"{self._context_text(context, request)}; Spec: {self.main_root / plan.spec_path}; "
+            f"変更できる指摘 ID: {', '.join(request.adopted_finding_ids)}。"
+            "指定 worktree のコードだけを変更し、commit/push しない。"
+            "result JSON は schema_version 1 と adopted_finding_ids/changed_files/detail/status を持つ "
+            "result object にする。"
+            f"完了結果の保存コマンド: {command}"
+        )
+
+    def _context_text(self, context: LoopContext, request: WorkerRequest) -> str:
+        payload = {
+            "schema_version": context.schema_version,
+            "run_id": context.run_id,
+            "round_number": context.round_number,
+            "phase": context.phase.value,
+            "repository": context.repository.value,
+            "pr_number": context.pr_number,
+            "head_sha": context.head_sha,
+        }
+        request_path = self.store.session_dir / "requests" / f"{request.request_id}.json"
+        return (
+            "LOOP_CONTEXT_V1="
+            + json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            + f"; Controller request: {shlex.quote(str(request_path))}"
+            + f"; Canonical parent main root: {shlex.quote(str(self.main_root))}"
+        )
+
+    def _worker_command(self, request: WorkerRequest, command: str, extra: tuple[str, ...]) -> str:
+        argv = (
+            "uv",
+            "run",
+            "--directory",
+            str(self.code_root),
+            "--project",
+            str(self.code_root / "tools" / "devenv"),
+            "--no-sync",
+            "python",
+            "-m",
+            "tools.herdr_pr_review.loop_worker",
+            command,
+            "--request",
+            str(self.store.session_dir / "requests" / f"{request.request_id}.json"),
+            "--main-root",
+            str(self.main_root),
+            *extra,
+        )
+        return shlex.join(argv)
+
+    def _repository_root(self, context: LoopContext) -> Path:
+        root = self.main_root if context.repository.value == "usaturn/maatlog-poc" else self.main_root / "public"
+        if not root.is_dir():
+            raise LoopError("target repository checkout is missing from the canonical parent main root")
+        return root
+
+    def _require_phase(self, context: LoopContext, phase: LoopPhase) -> None:
+        if context.phase is not phase:
+            raise LoopError(f"phase context must identify {phase.value}")
+
+
+def _agent_name(target: PullRequestTarget, context: LoopContext, position: int, kind: str) -> str:
+    prefix = "pr" if target.repository.value == "usaturn/maatlog-poc" else "pub"
+    normalized_kind = "".join(char for char in kind.lower() if char.isalnum() or char in "-_") or "agent"
+    run_tag = "".join(char.lower() for char in context.run_id if char.isalnum())[:4] or "run"
+    name = f"{prefix}{target.number}-l{run_tag}r{position}-{normalized_kind}"
+    return name[:32].rstrip("-_")

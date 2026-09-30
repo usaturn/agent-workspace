@@ -1,0 +1,518 @@
+from __future__ import annotations
+
+import json
+import shlex
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tools.herdr_pr_review.config import load_skill_syntax
+from tools.herdr_pr_review.fake_herdr import (
+    AgentScript,
+    FakeClock,
+    FakeHerdr,
+    LaunchFailure,
+    ScheduledClock,
+    StatusStep,
+)
+from tools.herdr_pr_review.herdr import AgentStatus, HerdrError, PaneInfo, SplitDirection
+from tools.herdr_pr_review.loop_artifacts import build_review_manifest, save_result, sha256_file
+from tools.herdr_pr_review.loop_models import (
+    CleanupStatus,
+    Disposition,
+    EffectiveLoopSettings,
+    ExecutionStatus,
+    ImplementationResult,
+    LoopContext,
+    LoopPhase,
+    LoopPlan,
+    PlanFinding,
+    PlanStatus,
+    ReviewFinding,
+    ReviewReceipt,
+    ReviewStatus,
+    SettingProvenance,
+)
+from tools.herdr_pr_review.loop_phases import HerdrLoopPhases
+from tools.herdr_pr_review.loop_store import LoopStore
+from tools.herdr_pr_review.loop_worker import (
+    ReviewWorkerResult,
+    WorkerFailure,
+    WorkerRequest,
+)
+from tools.herdr_pr_review.models import PullRequestTarget, Repository, ReviewConfig
+
+
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True, shell=False)
+
+
+def _store(root: Path) -> LoopStore:
+    root.mkdir()
+    _git(root, "init", "-b", "main")
+    _git(root, "remote", "add", "origin", "https://github.com/usaturn/maatlog-poc.git")
+    sessions = root / "tmp" / "agents"
+    sessions.mkdir(parents=True)
+    session = sessions / "phase-session"
+    session.mkdir()
+    return LoopStore(root, session_dir_factory=lambda _root, _topic: session)
+
+
+def test_idle_or_done_without_current_typed_receipt_is_not_a_completed_phase(tmp_path: Path) -> None:
+    root = tmp_path / "main root"
+    store = _store(root)
+    target = PullRequestTarget(repository=Repository.PARENT, number=482)
+    clock = FakeClock()
+    fake = FakeHerdr(clock, {"reviewer-a": [AgentScript(kind="claude")]})
+    context = LoopContext(
+        run_id="run-current",
+        round_number=0,
+        phase=LoopPhase.REVIEW,
+        repository=target.repository,
+        pr_number=target.number,
+        head_sha="a" * 40,
+    )
+    config = ReviewConfig.model_validate({"reviewers": ["reviewer-a"], "planner": "planner"})
+    lease = store.acquire(target)
+    with lease:
+        store.begin_run(context.run_id, target)
+        previous = root / "reviews" / "old-run" / "round-0" / "reviewer-1.md"
+        previous.parent.mkdir(parents=True)
+        previous.write_text("old review only", encoding="utf-8")
+        phases = HerdrLoopPhases(
+            herdr=fake,
+            clock=clock,
+            config=config,
+            syntax=load_skill_syntax(),
+            code_root=tmp_path,
+            main_root=root,
+            store=store,
+            detect_timeout_seconds=2,
+            phase_timeout_seconds=2,
+        )
+
+        manifest = phases.review(context)
+        phases.close_phase(context, LoopPhase.REVIEW)
+
+    assert manifest is not None, "review phases must return a typed manifest"
+    assert manifest.status is ReviewStatus.FAILED
+    assert manifest.reviews == ()
+    assert not any(call.method in {"close_pane", "close_tab"} for call in fake.calls)
+
+
+class CloseFailureFake(FakeHerdr):
+    def close_pane(self, pane_id: str) -> None:
+        raise HerdrError("execution_failed", f"could not close {pane_id}")
+
+
+@pytest.mark.parametrize("change", ["none", "extra", "moved", "close-fails"])
+def test_completed_review_closes_only_controller_owned_pane_and_tab(tmp_path: Path, change: str) -> None:
+    root = tmp_path / "main root"
+    store = _store(root)
+    target = PullRequestTarget(repository=Repository.PARENT, number=482)
+    clock = ScheduledClock()
+    fake_type = CloseFailureFake if change == "close-fails" else FakeHerdr
+    fake = fake_type(
+        clock,
+        {
+            "reviewer-a": [
+                AgentScript(
+                    kind="claude",
+                    after_prompt=(
+                        StatusStep(after_s=0.5, status=AgentStatus.WORKING),
+                        StatusStep(after_s=1.0, status=AgentStatus.DONE),
+                    ),
+                )
+            ]
+        },
+    )
+    context = LoopContext(
+        run_id="run-owned",
+        round_number=0,
+        phase=LoopPhase.REVIEW,
+        repository=target.repository,
+        pr_number=target.number,
+        head_sha="a" * 40,
+    )
+    config = ReviewConfig.model_validate({"reviewers": ["reviewer-a"], "planner": "planner"})
+
+    def write_current_result() -> None:
+        session = store.session_dir
+        request_path = next((session / "requests").glob("*.json"))
+        request = WorkerRequest.model_validate_json(request_path.read_text(encoding="utf-8"))
+        review_path = session / "reviews" / context.run_id / "round-0" / "reviewer-1.md"
+        review_path.parent.mkdir(parents=True)
+        review_path.write_text("saved review body", encoding="utf-8")
+        raw_path = session / "raw-findings" / f"{request.request_id}.json"
+        raw_path.parent.mkdir(parents=True)
+        raw_path.write_text('{"schema_version":1,"findings":[{"id":"f1","content":"issue"}]}', encoding="utf-8")
+        receipt = ReviewReceipt(
+            review_id=request.request_id,
+            slot_id=request.slot_id,
+            model_id="model-a",
+            status=ReviewStatus.COMPLETED,
+            saved=True,
+            cleanup_status=CleanupStatus.SUCCEEDED,
+            context=context,
+            path=review_path.relative_to(root),
+            sha256=sha256_file(review_path),
+        )
+        result = ReviewWorkerResult(
+            request_id=request.request_id,
+            context=context,
+            slot_id=request.slot_id,
+            status=ReviewStatus.COMPLETED,
+            receipt=receipt,
+            findings=(ReviewFinding(id="reviewer-1:f1", content="issue", source=request.request_id),),
+            raw_findings_path=raw_path.relative_to(root),
+            raw_findings_sha256=sha256_file(raw_path),
+        )
+        save_result(result, request.result_path, root=session)
+
+    clock.schedule(4.5, write_current_result)
+    with store.acquire(target):
+        store.begin_run(context.run_id, target)
+        phases = HerdrLoopPhases(
+            herdr=fake,
+            clock=clock,
+            config=config,
+            syntax=load_skill_syntax(),
+            code_root=tmp_path,
+            main_root=root,
+            store=store,
+            detect_timeout_seconds=5,
+            phase_timeout_seconds=5,
+        )
+        manifest = phases.review(context)
+        assert manifest.status is ReviewStatus.COMPLETED, (fake.calls, fake.prompts, clock.monotonic())
+        owned_pane = fake.list_agents()[0].pane_id
+        foreign_pane: PaneInfo | None = None
+        if change == "extra":
+            foreign_pane = fake.split_pane(owned_pane, direction=SplitDirection.RIGHT, cwd=tmp_path)
+        elif change == "moved":
+            fake.move_pane_for_test(owned_pane, tab_id="user-owned-tab")
+        phases.close_phase(context, LoopPhase.REVIEW)
+
+    resource_state = store.session_dir / "resources/run-owned/round-0/review.json"
+    assert resource_state.is_file()
+    state = json.loads(resource_state.read_text(encoding="utf-8"))
+    assert state["close_allowed"] is True
+    assert state["close_attempted"] is True
+    assert state["tab"]["tab_id"]
+    methods = [call.method for call in fake.calls]
+    assert methods.count("close_pane") == (0 if change in {"moved", "close-fails"} else 1)
+    assert methods.count("close_tab") == (1 if change == "none" else 0)
+    remaining = {pane.pane_id for pane in fake.list_panes()}
+    if change == "none":
+        assert remaining == set()
+    elif change == "extra":
+        assert foreign_pane is not None
+        assert remaining == {foreign_pane.pane_id}
+    else:
+        assert remaining == {owned_pane}
+    if change == "close-fails":
+        assert state["panes"][0]["closed"] is False
+        assert state["close_reasons"]
+    prompt = fake.prompts[0][1]
+    assert "LOOP_CONTEXT_V1=" in prompt
+    assert "review-prepare" in prompt and "review-complete" in prompt
+    assert shlex.quote(str(root)) in prompt
+
+
+@pytest.mark.parametrize("result_kind", ["failed", "wrong-run", "wrong-head", "cleanup-incomplete", "partial"])
+def test_failed_stale_or_partial_result_is_never_completion_evidence(tmp_path: Path, result_kind: str) -> None:
+    root = tmp_path / "main root"
+    store = _store(root)
+    target = PullRequestTarget(repository=Repository.PARENT, number=482)
+    clock = ScheduledClock()
+    fake = FakeHerdr(
+        clock,
+        {
+            "reviewer-a": [
+                AgentScript(
+                    kind="claude",
+                    after_prompt=(
+                        StatusStep(after_s=0.5, status=AgentStatus.WORKING),
+                        StatusStep(after_s=1.0, status=AgentStatus.DONE),
+                    ),
+                )
+            ]
+        },
+    )
+    context = LoopContext(
+        run_id="run-outcome",
+        round_number=0,
+        phase=LoopPhase.REVIEW,
+        repository=target.repository,
+        pr_number=target.number,
+        head_sha="a" * 40,
+    )
+    config = ReviewConfig.model_validate({"reviewers": ["reviewer-a"], "planner": "planner"})
+
+    def write_result() -> None:
+        request_path = next((store.session_dir / "requests").glob("*.json"))
+        request = WorkerRequest.model_validate_json(request_path.read_text(encoding="utf-8"))
+        result_path = store.session_dir / request.result_path
+        result_path.parent.mkdir(parents=True, exist_ok=True)
+        if result_kind == "partial":
+            result_path.write_text(
+                json.dumps({"schema_version": 1, "request_id": request.request_id}), encoding="utf-8"
+            )
+            return
+        if result_kind == "cleanup-incomplete":
+            receipt = ReviewReceipt(
+                review_id=request.request_id,
+                slot_id=request.slot_id,
+                model_id="model-a",
+                status=ReviewStatus.FAILED,
+                saved=False,
+                cleanup_status=CleanupStatus.FAILED,
+                context=request.context,
+                path=Path("reviews/failed.md"),
+                sha256="a" * 64,
+            )
+            result = ReviewWorkerResult(
+                request_id=request.request_id,
+                context=request.context,
+                slot_id=request.slot_id,
+                status=ReviewStatus.FAILED,
+                receipt=receipt,
+                detail="cleanup failed",
+            )
+            save_result(result, request.result_path, root=store.session_dir)
+            return
+        failure_context = request.context
+        if result_kind == "wrong-run":
+            failure_context = request.context.model_copy(update={"run_id": "another-run"})
+        elif result_kind == "wrong-head":
+            failure_context = request.context.model_copy(update={"head_sha": "b" * 40})
+        failure = WorkerFailure(
+            request_id=request.request_id, slot_id=request.slot_id, context=failure_context, detail="worker failed"
+        )
+        save_result(failure, request.result_path, root=store.session_dir)
+
+    clock.schedule(4.5, write_result)
+    with store.acquire(target):
+        store.begin_run(context.run_id, target)
+        phases = HerdrLoopPhases(
+            herdr=fake,
+            clock=clock,
+            config=config,
+            syntax=load_skill_syntax(),
+            code_root=tmp_path,
+            main_root=root,
+            store=store,
+            detect_timeout_seconds=5,
+            phase_timeout_seconds=5,
+        )
+        manifest = phases.review(context)
+        phases.close_phase(context, LoopPhase.REVIEW)
+
+    assert manifest.status is ReviewStatus.FAILED
+    assert manifest.reviews == ()
+    assert not any(call.method in {"close_pane", "close_tab"} for call in fake.calls)
+
+
+def test_planner_and_executor_use_durable_phase_bound_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.herdr_pr_review import loop_artifacts
+
+    root = tmp_path / "main root"
+    monkeypatch.setattr(loop_artifacts, "_source_primary_worktree", lambda: root)
+    store = _store(root)
+    target = PullRequestTarget(repository=Repository.PARENT, number=482)
+    clock = ScheduledClock()
+    fake = FakeHerdr(
+        clock,
+        {
+            "planner-cmd": [
+                AgentScript(
+                    kind="pi",
+                    after_prompt=(
+                        StatusStep(after_s=0.5, status=AgentStatus.WORKING),
+                        StatusStep(after_s=1.0, status=AgentStatus.DONE),
+                    ),
+                ),
+                AgentScript(
+                    kind="pi",
+                    after_prompt=(
+                        StatusStep(after_s=0.5, status=AgentStatus.WORKING),
+                        StatusStep(after_s=1.0, status=AgentStatus.DONE),
+                    ),
+                ),
+            ]
+        },
+    )
+    review_context = LoopContext(
+        run_id="run-plan-impl",
+        round_number=0,
+        phase=LoopPhase.REVIEW,
+        repository=target.repository,
+        pr_number=target.number,
+        head_sha="a" * 40,
+    )
+    review_path = root / "reviews" / "reviewer.md"
+    review_path.parent.mkdir()
+    review_path.write_text("review input", encoding="utf-8")
+    receipt = ReviewReceipt(
+        review_id="review-1",
+        slot_id="reviewer-1",
+        model_id="model-a",
+        status=ReviewStatus.COMPLETED,
+        saved=True,
+        cleanup_status=CleanupStatus.SUCCEEDED,
+        context=review_context,
+        path=review_path.relative_to(root),
+        sha256=sha256_file(review_path),
+    )
+    manifest = build_review_manifest(
+        context=review_context,
+        status=ReviewStatus.COMPLETED,
+        reviews=(receipt,),
+        findings=(ReviewFinding(id="reviewer-1:f1", content="issue", source="review-1"),),
+    )
+    settings = EffectiveLoopSettings(
+        max_iterations=2,
+        hold_action="skip",
+        max_iterations_provenance=SettingProvenance.BUILTIN,
+        hold_action_provenance=SettingProvenance.BUILTIN,
+    )
+    config = ReviewConfig.model_validate(
+        {
+            "reviewers": ["reviewer-a"],
+            "planner": {"command": "planner-cmd", "instruction": "CUSTOM {skill} {args}"},
+        }
+    )
+    phases = HerdrLoopPhases(
+        herdr=fake,
+        clock=clock,
+        config=config,
+        syntax=load_skill_syntax(),
+        code_root=tmp_path,
+        main_root=root,
+        store=store,
+        detect_timeout_seconds=5,
+        phase_timeout_seconds=5,
+    )
+
+    plan_context = review_context.model_copy(update={"phase": LoopPhase.PLAN})
+
+    def write_plan_result() -> None:
+        request_path = next((store.session_dir / "requests").glob("*.json"))
+        request = WorkerRequest.model_validate_json(request_path.read_text(encoding="utf-8"))
+        plan = LoopPlan(
+            context=request.context,
+            status=PlanStatus.COMPLETED,
+            manifest_sha256=manifest.manifest_sha256,
+            reviewed_review_ids=("review-1",),
+            fixed_policy="skip",
+            policy_source=settings.hold_action_provenance,
+            spec_path=Path("docs_draft/superpowers/loop-plan.md"),
+            spec_sha256="0" * 64,
+            findings=(
+                PlanFinding(
+                    id="reviewer-1:f1",
+                    content="issue",
+                    source="review-1",
+                    original_disposition=Disposition.FIX,
+                    reason="original reason",
+                    final_disposition=Disposition.FIX,
+                    decision_reason="adopted",
+                    fix_approach="correct the issue",
+                    change_targets=("src/example.py",),
+                    verification="run tests",
+                    verification_argv=(("uv", "run", "pytest"),),
+                ),
+            ),
+            cleanup_status=CleanupStatus.NOT_REQUIRED,
+        )
+        spec = loop_artifacts.save_plan_spec(plan, plan.spec_path, root=root)
+        plan = plan.model_copy(update={"spec_sha256": spec.sha256})
+        save_result(plan, request.result_path, root=store.session_dir)
+
+    clock.schedule(4.5, write_plan_result)
+    with store.acquire(target):
+        store.begin_run(review_context.run_id, target)
+        plan = phases.plan(plan_context, manifest, settings)
+        phases.close_phase(plan_context, LoopPhase.PLAN)
+
+        implement_context = plan_context.model_copy(update={"phase": LoopPhase.IMPLEMENT})
+        worktree = tmp_path / "isolated worktree"
+        worktree.mkdir()
+
+        def write_implementation_result() -> None:
+            request_path = next(
+                path
+                for path in (store.session_dir / "requests").glob("*.json")
+                if json.loads(path.read_text(encoding="utf-8"))["role"] == "executor"
+            )
+            request = WorkerRequest.model_validate_json(request_path.read_text(encoding="utf-8"))
+            assert request.worktree is not None
+            result = ImplementationResult(
+                context=request.context,
+                start_context=request.context,
+                status=ExecutionStatus.COMPLETED,
+                worktree=request.worktree,
+                adopted_finding_ids=request.adopted_finding_ids,
+                changed_files=("src/example.py",),
+                detail="precommit result",
+            )
+            save_result(result, request.result_path, root=store.session_dir)
+
+        clock.schedule(clock.monotonic() + 4.5, write_implementation_result)
+        implementation = phases.implement(implement_context, plan, worktree)
+        phases.close_phase(implement_context, LoopPhase.IMPLEMENT)
+
+    assert plan.context == plan_context
+    assert implementation.context == implement_context
+    assert implementation.adopted_finding_ids == ("reviewer-1:f1",)
+    assert fake.prompts[0][1].startswith("CUSTOM review-fix-planning")
+    assert fake.prompts[1][1].startswith("/skill:herdr-agent-task")
+    assert "CUSTOM" not in fake.prompts[1][1]
+    assert [call.method for call in fake.calls].count("close_pane") == 2
+    assert [call.method for call in fake.calls].count("close_tab") == 2
+
+
+def test_startup_failure_is_logged_and_never_closed_as_a_successful_phase(tmp_path: Path) -> None:
+    root = tmp_path / "main root"
+    store = _store(root)
+    target = PullRequestTarget(repository=Repository.PARENT, number=482)
+    clock = FakeClock()
+    fake = FakeHerdr(clock, {"reviewer-a": [LaunchFailure(output="launch rejected")]})
+    context = LoopContext(
+        run_id="run-startup-failure",
+        round_number=0,
+        phase=LoopPhase.REVIEW,
+        repository=target.repository,
+        pr_number=target.number,
+        head_sha="a" * 40,
+    )
+    config = ReviewConfig.model_validate({"reviewers": ["reviewer-a"], "planner": "planner"})
+    with store.acquire(target):
+        store.begin_run(context.run_id, target)
+        phases = HerdrLoopPhases(
+            herdr=fake,
+            clock=clock,
+            config=config,
+            syntax=load_skill_syntax(),
+            code_root=tmp_path,
+            main_root=root,
+            store=store,
+            detect_timeout_seconds=2,
+            phase_timeout_seconds=2,
+        )
+        manifest = phases.review(context)
+        phases.close_phase(context, LoopPhase.REVIEW)
+
+    assert manifest.status is ReviewStatus.FAILED
+    assert not fake.prompts
+    assert not any(call.method in {"close_pane", "close_tab"} for call in fake.calls)
+    resource_state = json.loads(
+        (store.session_dir / "resources/run-startup-failure/round-0/review.json").read_text(encoding="utf-8")
+    )
+    assert resource_state["close_allowed"] is False
+    assert any(
+        path.is_file() for path in (store.session_dir / "logs/run-startup-failure/round-0/review").glob("*.log")
+    )

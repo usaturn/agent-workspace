@@ -279,3 +279,22 @@ def test_tabs_panes_notifications_and_calls() -> None:
         "notify",
     ]
     assert fake.calls[0].args == ("pub#12", str(REPO))
+
+
+def test_fake_herdr_lists_and_closes_owned_panes_and_tab_in_order() -> None:
+    clock = FakeClock()
+    fake = FakeHerdr(clock, {})
+    tab = fake.create_tab(label="loop", cwd=REPO)
+    root_pane = tab.root_pane.pane_id
+    child_pane = fake.split_pane(root_pane, direction=SplitDirection.RIGHT, cwd=REPO).pane_id
+
+    assert {pane.pane_id for pane in fake.list_panes()} == {root_pane, child_pane}
+    with pytest.raises(FakeScenarioError, match="still has panes"):
+        fake.close_tab(tab.tab.tab_id)
+
+    fake.close_pane(root_pane)
+    fake.close_pane(child_pane)
+    fake.close_tab(tab.tab.tab_id)
+
+    assert fake.list_panes() == ()
+    assert not any(item.tab_id == tab.tab.tab_id for item in fake.list_tabs())

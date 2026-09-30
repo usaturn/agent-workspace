@@ -193,6 +193,15 @@ class _TrackingClient:
     def list_tabs(self) -> tuple[TabInfo, ...]:
         return self._inner.list_tabs()
 
+    def list_panes(self) -> tuple[PaneInfo, ...]:
+        return self._inner.list_panes()
+
+    def close_pane(self, pane_id: str) -> None:
+        self._inner.close_pane(pane_id)
+
+    def close_tab(self, tab_id: str) -> None:
+        self._inner.close_tab(tab_id)
+
     def split_pane(self, pane_id: str, *, direction: SplitDirection, cwd: Path) -> PaneInfo:
         try:
             pane = self._inner.split_pane(pane_id, direction=direction, cwd=cwd)

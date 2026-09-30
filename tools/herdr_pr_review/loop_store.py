@@ -24,6 +24,7 @@ from tools.herdr_pr_review.loop_models import (
     LoopContext,
     LoopError,
     LoopEvent,
+    LoopPhase,
     LoopPlan,
     LoopRoundSummary,
     LoopStatus,
@@ -35,6 +36,29 @@ from tools.herdr_pr_review.models import PullRequestTarget
 
 _RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _SESSION_DIR_FACTORY = Callable[[Path, str], Path]
+
+
+class CurrentWorkerRequest(StrictModel):
+    """One hash-bound worker request authorized by the active PR owner record."""
+
+    schema_version: Literal[1] = 1
+    request_id: str
+    slot_id: str
+    phase: LoopPhase
+    context: LoopContext
+    path: Path
+    sha256: str
+    owner_token: str
+
+    @model_validator(mode="after")
+    def _check_request(self) -> Self:
+        if self.context.phase is not self.phase or not self.request_id or not self.slot_id or not self.owner_token:
+            raise ValueError("current worker request identity is invalid")
+        if self.path.is_absolute() or not self.path.parts or any(part in {".", ".."} for part in self.path.parts):
+            raise ValueError("current worker request path must be normalized and relative")
+        if not re.fullmatch(r"[0-9a-f]{64}", self.sha256):
+            raise ValueError("current worker request hash is invalid")
+        return self
 
 
 class LoopStoreError(LoopError):
@@ -55,6 +79,7 @@ class LoopRunRecord(StrictModel):
     state: Literal["running", "completed", "failed", "stopped"]
     events: tuple[LoopEvent, ...] = ()
     summary: LoopSummary | None = None
+    current_worker_requests: tuple[CurrentWorkerRequest, ...] = ()
     path: Path
 
     @model_validator(mode="after")
@@ -71,6 +96,17 @@ class LoopRunRecord(StrictModel):
         if self.state == "running":
             if self.summary is not None:
                 raise ValueError("running ledger must not have a terminal summary")
+            if any(
+                request.context.run_id != self.run_id or request.context.target != self.target
+                for request in self.current_worker_requests
+            ):
+                raise ValueError("current worker request does not match the active run")
+            if len({request.request_id for request in self.current_worker_requests}) != len(
+                self.current_worker_requests
+            ):
+                raise ValueError("duplicate current worker request IDs")
+            if len({request.slot_id for request in self.current_worker_requests}) != len(self.current_worker_requests):
+                raise ValueError("duplicate current worker request slots")
         elif (
             self.summary is None
             or self.summary.status.value != self.state
@@ -330,6 +366,68 @@ class LoopStore:
         # Re-read on every update so external truncation or corruption is never overwritten.
         return self.load_run(run_id)
 
+    def record_worker_requests(
+        self,
+        run_id: str,
+        requests: tuple[tuple[str, str, LoopPhase, LoopContext, Path, str], ...],
+    ) -> None:
+        """Replace CURRENT requests, invalidating every request from the previous phase or round.
+
+        Each entry is (request_id, slot_id, phase, context, session-relative path, sha256).
+        """
+        record = self._current_record(run_id)
+        if record.state != "running":
+            raise LoopStoreError("cannot register worker requests for a terminal run")
+        _lock_path, owner_path = self._lock_paths(record.target)
+        try:
+            owner_value: object = json.loads(owner_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise LoopStoreError("active PR owner record is missing or invalid") from error
+        if not isinstance(owner_value, dict):
+            raise LoopStoreError("active PR owner record is invalid")
+        owner = cast(dict[str, object], owner_value)
+        token = owner.get("token")
+        if (
+            not isinstance(token, str)
+            or owner.get("repository") != record.target.repository.value
+            or owner.get("pr_number") != record.target.number
+        ):
+            raise LoopStoreError("active PR owner does not match the worker request target")
+
+        pointers: list[CurrentWorkerRequest] = []
+        for request_id, slot_id, phase, context, relative, expected_sha256 in requests:
+            if context.run_id != run_id or context.target != record.target or context.phase is not phase:
+                raise LoopStoreError("worker request context does not match the active run")
+            if relative.is_absolute() or not relative.parts or any(part in {".", ".."} for part in relative.parts):
+                raise LoopStoreError("worker request path is not a normalized session-relative path")
+            lexical_path = self.session_dir
+            try:
+                for part in relative.parts:
+                    lexical_path = lexical_path / part
+                    if lexical_path.is_symlink():
+                        raise ValueError("symlink in worker request path")
+                resolved_path = lexical_path.resolve(strict=True)
+                resolved_path.relative_to(self.session_dir)
+                if not resolved_path.is_file():
+                    raise ValueError("request is not a regular file")
+                actual_sha256 = hashlib.sha256(resolved_path.read_bytes()).hexdigest()
+            except (OSError, ValueError) as error:
+                raise LoopStoreError("worker request file is missing or unsafe") from error
+            if actual_sha256 != expected_sha256:
+                raise LoopStoreError("worker request file hash does not match")
+            pointers.append(
+                CurrentWorkerRequest(
+                    request_id=request_id,
+                    slot_id=slot_id,
+                    phase=phase,
+                    context=context,
+                    path=relative,
+                    sha256=expected_sha256,
+                    owner_token=token,
+                )
+            )
+        self._persist(record.model_copy(update={"current_worker_requests": tuple(pointers)}))
+
     def append_event(self, run_id: str, event: LoopEvent) -> None:
         """Persist each typed state transition before its caller advances phases."""
         record = self._current_record(run_id)
@@ -388,7 +486,43 @@ class LoopStore:
         if record.state != "running" or summary.context.target != record.target:
             raise LoopStoreError("terminal summary does not match an active run")
         state = summary.status.value
-        self._persist(record.model_copy(update={"state": state, "summary": summary}))
+        log_paths = list(summary.log_paths)
+        known_logs = set(log_paths)
+        for path in self._run_log_paths(record.run_id):
+            if path not in known_logs:
+                known_logs.add(path)
+                log_paths.append(path)
+        if tuple(log_paths) != summary.log_paths:
+            summary = summary.model_copy(update={"log_paths": tuple(log_paths)})
+        self._persist(record.model_copy(update={"state": state, "summary": summary, "current_worker_requests": ()}))
+
+    def _run_log_paths(self, run_id: str) -> tuple[Path, ...]:
+        logs_root = self.session_dir / "logs"
+        if logs_root.is_symlink() or not logs_root.is_dir():
+            return ()
+        candidates = list(logs_root.glob(f"{run_id}-*.log"))
+        phase_log_root = logs_root / run_id
+        if not phase_log_root.is_symlink() and phase_log_root.is_dir():
+            candidates.extend(phase_log_root.rglob("*.log"))
+        safe_paths: list[Path] = []
+        for path in sorted(set(candidates)):
+            try:
+                unsafe_parent = False
+                for parent in path.parents:
+                    if parent == logs_root.parent:
+                        break
+                    if parent.is_symlink():
+                        unsafe_parent = True
+                        break
+                if path.is_symlink() or unsafe_parent:
+                    continue
+                resolved = path.resolve(strict=True)
+                resolved.relative_to(self.session_dir)
+                if resolved.is_file():
+                    safe_paths.append(path)
+            except OSError, ValueError:
+                continue
+        return tuple(safe_paths)
 
     def load_run(self, run_id: str) -> LoopRunRecord:
         """Read and validate the on-disk ledger; malformed state is never ignored."""
@@ -412,6 +546,18 @@ class LoopStore:
                     raise ValueError("event schema version is missing")
                 if "schema_version" not in cast(dict[str, object], raw_context):
                     raise ValueError("event context schema version is missing")
+            raw_requests = payload.get("current_worker_requests", [])
+            if not isinstance(raw_requests, list):
+                raise ValueError("current worker requests are not a list")
+            for raw_request in cast(list[object], raw_requests):
+                if not isinstance(raw_request, dict):
+                    raise ValueError("current worker request is not an object")
+                request = cast(dict[str, object], raw_request)
+                raw_context = request.get("context")
+                if "schema_version" not in request or not isinstance(raw_context, dict):
+                    raise ValueError("current worker request schema version is missing")
+                if "schema_version" not in cast(dict[str, object], raw_context):
+                    raise ValueError("current worker request context schema version is missing")
             raw_summary = payload.get("summary")
             if raw_summary is not None:
                 if not isinstance(raw_summary, dict):

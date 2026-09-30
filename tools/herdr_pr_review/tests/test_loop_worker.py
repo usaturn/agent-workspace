@@ -1,0 +1,591 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from tools.herdr_pr_review import loop_artifacts
+from tools.herdr_pr_review.loop_artifacts import ArtifactReference, build_review_manifest, save_result
+from tools.herdr_pr_review.loop_models import (
+    CleanupStatus,
+    Disposition,
+    EffectiveLoopSettings,
+    ExecutionStatus,
+    LoopContext,
+    LoopPhase,
+    LoopPlan,
+    PlanFinding,
+    PlanStatus,
+    ReviewFinding,
+    ReviewManifest,
+    ReviewReceipt,
+    ReviewStatus,
+    SettingProvenance,
+)
+from tools.herdr_pr_review.loop_store import LoopStore
+from tools.herdr_pr_review.loop_worker import (
+    ReviewWorkerResult,
+    WorkerOperationError,
+    WorkerRequest,
+    WorkerRequestError,
+    complete_implementation,
+    complete_plan,
+    complete_review,
+    load_current_request,
+    parser,
+    prepare_review,
+)
+from tools.herdr_pr_review.models import PullRequestTarget, Repository
+
+
+def test_private_worker_cli_exposes_explicit_completion_commands() -> None:
+    root = parser()
+    actions = next(action for action in root._actions if action.dest == "command")
+
+    assert set(actions.choices or {}) == {
+        "review-prepare",
+        "review-complete",
+        "plan-complete",
+        "implementation-complete",
+    }
+
+
+def _main_root(tmp_path: Path) -> Path:
+    root = tmp_path / "controller main root"
+    root.mkdir()
+    subprocess.run(["git", "-C", str(root), "init", "-b", "main"], check=True, capture_output=True, text=True)
+    subprocess.run(
+        ["git", "-C", str(root), "remote", "add", "origin", "https://github.com/usaturn/maatlog-poc.git"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    (root / "tmp" / "agents" / "worker-session").mkdir(parents=True)
+    return root
+
+
+def _source_root() -> Path:
+    result = subprocess.run(["git", "rev-parse", "--show-toplevel"], check=True, capture_output=True, text=True)
+    return Path(result.stdout.strip()).resolve()
+
+
+def _worker_request(root: Path) -> tuple[LoopStore, WorkerRequest, Path]:
+    session = root / "tmp" / "agents" / "worker-session"
+    store = LoopStore(root, session_dir_factory=lambda _root, _topic: session)
+    target = PullRequestTarget(repository=Repository.PARENT, number=482)
+    context = LoopContext(
+        run_id="run-worker",
+        round_number=0,
+        phase=LoopPhase.REVIEW,
+        repository=target.repository,
+        pr_number=target.number,
+        head_sha="a" * 40,
+    )
+    request = WorkerRequest(
+        request_id="request-current",
+        slot_id="reviewer-1",
+        role="reviewer",
+        context=context,
+        source_root=_source_root(),
+        main_root=root,
+        repository_root=root,
+        result_path=Path("results/request-current.json"),
+        input_path=Path("incoming/request-current.json"),
+    )
+    return store, request, session / "requests" / "request-current.json"
+
+
+def _planning_fixture(
+    root: Path,
+) -> tuple[LoopStore, WorkerRequest, Path, Path, EffectiveLoopSettings]:
+    session = root / "tmp" / "agents" / "worker-session"
+    store = LoopStore(root, session_dir_factory=lambda _root, _topic: session)
+    target = PullRequestTarget(repository=Repository.PARENT, number=482)
+    review_context = LoopContext(
+        run_id="run-plan",
+        round_number=0,
+        phase=LoopPhase.REVIEW,
+        repository=target.repository,
+        pr_number=target.number,
+        head_sha="a" * 40,
+    )
+    review_path = root / "reviews" / "review-1.md"
+    review_path.parent.mkdir(parents=True)
+    review_path.write_text("current review body", encoding="utf-8")
+    receipt = ReviewReceipt(
+        review_id="review-1",
+        slot_id="reviewer-1",
+        model_id="model-a",
+        status=ReviewStatus.COMPLETED,
+        saved=True,
+        cleanup_status=CleanupStatus.SUCCEEDED,
+        context=review_context,
+        path=review_path.relative_to(root),
+        sha256=hashlib.sha256(review_path.read_bytes()).hexdigest(),
+    )
+    manifest = build_review_manifest(
+        context=review_context,
+        status=ReviewStatus.COMPLETED,
+        reviews=(receipt,),
+        findings=(ReviewFinding(id="reviewer-1:f1", content="A concrete issue", source="review-1"),),
+    )
+    manifest_ref = save_result(manifest, Path("inputs/manifest.json"), root=session)
+    settings = EffectiveLoopSettings(
+        max_iterations=3,
+        hold_action="skip",
+        max_iterations_provenance=SettingProvenance.BUILTIN,
+        hold_action_provenance=SettingProvenance.BUILTIN,
+    )
+    context = LoopContext(
+        run_id=review_context.run_id,
+        round_number=0,
+        phase=LoopPhase.PLAN,
+        repository=target.repository,
+        pr_number=target.number,
+        head_sha=review_context.head_sha,
+    )
+    request = WorkerRequest(
+        request_id="plan-current",
+        slot_id="planner",
+        role="planner",
+        context=context,
+        source_root=_source_root(),
+        main_root=root,
+        repository_root=root,
+        result_path=Path("results/plan-current.json"),
+        input_path=Path("incoming/plan-current.json"),
+        manifest_reference=manifest_ref,
+        settings=settings,
+    )
+    request_relative = Path("requests/plan-current.json")
+    request_path = session / request_relative
+    save_result(request, request_relative, root=session)
+    findings_path = session / request.input_path
+    findings_path.parent.mkdir(parents=True, exist_ok=True)
+    findings_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "findings": [
+                    {
+                        "id": "reviewer-1:f1",
+                        "original_disposition": "hold",
+                        "reason": "original reason",
+                        "decision_reason": "skip for this loop",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return store, request, request_path, findings_path, settings
+
+
+def _register_current(store: LoopStore, request: WorkerRequest, request_path: Path) -> None:
+    relative = request_path.relative_to(store.session_dir)
+    digest = hashlib.sha256(request_path.read_bytes()).hexdigest()
+    store.record_worker_requests(
+        request.context.run_id,
+        ((request.request_id, request.slot_id, request.context.phase, request.context, relative, digest),),
+    )
+
+
+def test_current_worker_request_must_match_the_persisted_run_pointer_and_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.herdr_pr_review import loop_worker
+
+    root = _main_root(tmp_path)
+    monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    store, request, request_path = _worker_request(root)
+    request_path.parent.mkdir(parents=True)
+    save_result(request, request_path.relative_to(store.session_dir), root=store.session_dir)
+    with store.acquire(request.context.target):
+        store.begin_run(request.context.run_id, request.context.target)
+        _register_current(store, request, request_path)
+        loaded = load_current_request(request_path, main_root=root)
+        assert loaded == request
+        stale = request_path.parent / "same-head-but-not-current.json"
+        save_result(request, stale.relative_to(store.session_dir), root=store.session_dir)
+        with pytest.raises(WorkerRequestError, match="CURRENT"):
+            load_current_request(stale, main_root=root)
+        request_path.write_text("CURRENT", encoding="utf-8")
+        with pytest.raises(WorkerRequestError):
+            load_current_request(request_path, main_root=root)
+
+
+def test_serialized_worker_request_must_include_supported_schema_versions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.herdr_pr_review import loop_worker
+
+    root = _main_root(tmp_path)
+    monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    store, request, request_path = _worker_request(root)
+    request_path.parent.mkdir(parents=True)
+    with store.acquire(request.context.target):
+        store.begin_run(request.context.run_id, request.context.target)
+        data = request.model_dump(mode="json")
+        data["schema_version"] = 2
+        request_path.write_text(json.dumps(data), encoding="utf-8")
+        relative = request_path.relative_to(store.session_dir)
+        store.record_worker_requests(
+            request.context.run_id,
+            (
+                (
+                    request.request_id,
+                    request.slot_id,
+                    request.context.phase,
+                    request.context,
+                    relative,
+                    hashlib.sha256(request_path.read_bytes()).hexdigest(),
+                ),
+            ),
+        )
+        with pytest.raises(WorkerRequestError, match="schema"):
+            load_current_request(request_path, main_root=root)
+        data = request.model_dump(mode="json")
+        data["context"]["schema_version"] = 2
+        request_path.write_text(json.dumps(data), encoding="utf-8")
+        with pytest.raises(WorkerRequestError, match="schema"):
+            load_current_request(request_path, main_root=root)
+
+
+def test_plan_complete_applies_hold_policy_and_saves_canonical_spec(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.herdr_pr_review import loop_worker
+
+    root = _main_root(tmp_path)
+    monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    monkeypatch.setattr(loop_artifacts, "_source_primary_worktree", lambda: root)
+    store, request, request_path, findings_path, _settings = _planning_fixture(root)
+    with store.acquire(request.context.target):
+        store.begin_run(request.context.run_id, request.context.target)
+        _register_current(store, request, request_path)
+        plan = complete_plan(request_path, main_root=root, findings_path=findings_path)
+    assert plan.status.value == "completed"
+    assert plan.findings[0].original_disposition.value == "hold"
+    assert plan.findings[0].final_disposition.value == "skip"
+    assert plan.fixed_policy == "skip"
+    spec = root / plan.spec_path
+    assert spec.is_file()
+    assert hashlib.sha256(spec.read_bytes()).hexdigest() == plan.spec_sha256
+    assert (store.session_dir / request.result_path).is_file()
+
+
+def test_implementation_complete_saves_only_precommit_result_and_never_commits_or_pushes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.herdr_pr_review import loop_worker
+
+    root = _main_root(tmp_path)
+    monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    monkeypatch.setattr(loop_artifacts, "_source_primary_worktree", lambda: root)
+    store, planner_request, _planner_path, _planner_input, settings = _planning_fixture(root)
+    session = store.session_dir
+    target = PullRequestTarget(repository=Repository.PARENT, number=482)
+    context = LoopContext(
+        run_id="run-plan",
+        round_number=0,
+        phase=LoopPhase.IMPLEMENT,
+        repository=target.repository,
+        pr_number=482,
+        head_sha="a" * 40,
+    )
+    worktree = tmp_path / "isolated worktree"
+    worktree.mkdir()
+    assert planner_request.manifest_reference is not None
+    manifest = loop_artifacts.load_result(planner_request.manifest_reference, root=session, model_type=ReviewManifest)
+    plan_context = context.model_copy(update={"phase": LoopPhase.PLAN})
+    plan = LoopPlan(
+        context=plan_context,
+        status=PlanStatus.COMPLETED,
+        manifest_sha256=manifest.manifest_sha256,
+        reviewed_review_ids=("review-1",),
+        fixed_policy="skip",
+        policy_source=settings.hold_action_provenance,
+        spec_path=Path("docs_draft/superpowers/plan.md"),
+        spec_sha256="0" * 64,
+        findings=(
+            PlanFinding(
+                id="reviewer-1:f1",
+                content="A concrete issue",
+                source="review-1",
+                original_disposition=Disposition.FIX,
+                reason="reason",
+                final_disposition=Disposition.FIX,
+                decision_reason="adopt",
+                fix_approach="fix it",
+                change_targets=("src/example.py",),
+                verification="run tests",
+                verification_argv=(("uv", "run", "pytest"),),
+            ),
+        ),
+        cleanup_status=CleanupStatus.NOT_REQUIRED,
+    )
+    spec_reference = loop_artifacts.save_plan_spec(plan, plan.spec_path, root=root)
+    plan = plan.model_copy(update={"spec_sha256": spec_reference.sha256})
+    plan_reference = save_result(plan, Path("results/current-plan.json"), root=session)
+    request = WorkerRequest(
+        request_id="implementation-current",
+        slot_id="executor",
+        role="executor",
+        context=context,
+        source_root=_source_root(),
+        main_root=root,
+        repository_root=root,
+        result_path=Path("results/implementation-current.json"),
+        input_path=Path("incoming/implementation-current.json"),
+        adopted_finding_ids=("reviewer-1:f1",),
+        worktree=worktree,
+        plan_reference=plan_reference,
+        manifest_reference=planner_request.manifest_reference,
+        settings=settings,
+    )
+    request_path = session / "requests/implementation-current.json"
+    save_result(request, request_path.relative_to(session), root=session)
+    result_json = session / request.input_path
+    result_json.parent.mkdir(parents=True, exist_ok=True)
+    result_json.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "result": {
+                    "adopted_finding_ids": ["reviewer-1:f1"],
+                    "changed_files": ["src/example.py"],
+                    "detail": "precommit edit complete",
+                    "status": "completed",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    commands: list[tuple[str, ...]] = []
+    original_run = loop_worker._run  # pyright: ignore[reportPrivateUsage]
+
+    def tracking_run(argv: list[str] | tuple[str, ...], *, cwd: Path) -> subprocess.CompletedProcess[str]:
+        commands.append(tuple(argv))
+        return original_run(argv, cwd=cwd)
+
+    monkeypatch.setattr(loop_worker, "_run", tracking_run)
+    with store.acquire(target):
+        store.begin_run(context.run_id, target)
+        _register_current(store, request, request_path)
+        result = complete_implementation(request_path, main_root=root, result_json=result_json)
+    assert result.status is ExecutionStatus.COMPLETED
+    assert result.worktree == worktree
+    assert result.adopted_finding_ids == ("reviewer-1:f1",)
+    assert (session / request.result_path).is_file()
+    assert not any(command[0] == "git" and any(arg in {"commit", "push"} for arg in command) for command in commands)
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+def test_review_completion_copies_body_and_raw_ids_before_workspace_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cleanup_fails: bool
+) -> None:
+    from tools.herdr_pr_review import loop_worker
+    from tools.herdr_pr_review.loop_worker import ReviewWorkerResult
+
+    root = _main_root(tmp_path)
+    monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    session = root / "tmp" / "agents" / "worker-session"
+    store = LoopStore(root, session_dir_factory=lambda _root, _topic: session)
+    target = PullRequestTarget(repository=Repository.PARENT, number=482)
+    context = LoopContext(
+        run_id="run-review",
+        round_number=0,
+        phase=LoopPhase.REVIEW,
+        repository=target.repository,
+        pr_number=target.number,
+        head_sha="a" * 40,
+    )
+    request = WorkerRequest(
+        request_id="review-current",
+        slot_id="reviewer-1",
+        role="reviewer",
+        context=context,
+        source_root=_source_root(),
+        main_root=root,
+        repository_root=root,
+        result_path=Path("results/review-current.json"),
+        input_path=Path("incoming/review-current.json"),
+    )
+    request_relative = Path("requests/review-current.json")
+    request_path = session / request_relative
+    save_result(request, request_relative, root=session)
+    findings_path = session / request.input_path
+    findings_path.parent.mkdir(parents=True, exist_ok=True)
+    findings_path.write_text(
+        json.dumps({"schema_version": 1, "findings": [{"id": "f1", "content": "issue"}]}), encoding="utf-8"
+    )
+    state_file = tmp_path / "pr-review-482-fresh" / "session.json"
+    state_file.parent.mkdir()
+    state_file.write_text("fresh workspace", encoding="utf-8")
+    destination = "reviews/#482-feature/model-a.md"
+    calls: list[str] = []
+
+    def fake_run(argv: list[str] | tuple[str, ...], *, cwd: Path) -> subprocess.CompletedProcess[str]:
+        args = tuple(argv)
+        if args[0] == "git":
+            return subprocess.run(args, cwd=cwd, capture_output=True, text=True, check=False)
+        if args[0] == "gh":
+            calls.append("gh")
+            return subprocess.CompletedProcess(args, 0, "feature", "")
+        command = args[2]
+        calls.append(command)
+        if command == "create":
+            return subprocess.CompletedProcess(
+                args,
+                0,
+                json.dumps(
+                    {
+                        "state_file": str(state_file),
+                        "worktree": str(tmp_path / "wt"),
+                        "draft": str(tmp_path / "draft.md"),
+                        "destination": destination,
+                        "model_name": "model-a",
+                    }
+                ),
+                "",
+            )
+        if command == "save":
+            path = root / destination
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("saved review body", encoding="utf-8")
+            return subprocess.CompletedProcess(args, 0, json.dumps({"destination": str(path)}), "")
+        if command == "cleanup":
+            assert (session / "reviews" / context.run_id / "round-0" / "reviewer-1.md").is_file()
+            assert (session / "raw-findings" / "review-current.json").is_file()
+            if cleanup_fails:
+                return subprocess.CompletedProcess(args, 1, "", "cleanup failed")
+            state_file.unlink()
+            return subprocess.CompletedProcess(args, 0, "{}", "")
+        return subprocess.CompletedProcess(args, 0, "{}", "")
+
+    monkeypatch.setattr(loop_worker, "_run", fake_run)
+    result: ReviewWorkerResult | None = None
+    with store.acquire(target):
+        store.begin_run(context.run_id, target)
+        _register_current(store, request, request_path)
+        prepared = prepare_review(request_path, main_root=root, model_name="Model A")
+        if cleanup_fails:
+            with pytest.raises(WorkerOperationError, match="cleanup failed"):
+                complete_review(request_path, main_root=root, state_file=state_file, findings_path=findings_path)
+        else:
+            result = complete_review(request_path, main_root=root, state_file=state_file, findings_path=findings_path)
+    assert calls == ["gh", "create", "verify", "save", "cleanup"]
+    if cleanup_fails:
+        assert state_file.is_file()
+        assert (session / "reviews" / context.run_id / "round-0" / "reviewer-1.md").is_file()
+        assert (session / "raw-findings" / "review-current.json").is_file()
+        assert (session / request.result_path).is_file()
+        return
+    assert not cleanup_fails
+    assert isinstance(result, ReviewWorkerResult)
+    assert result.receipt is not None and result.receipt.model_id == "Model A"
+    assert result.receipt.cleanup_status is CleanupStatus.SUCCEEDED
+    saved_copy = root / result.receipt.path
+    assert hashlib.sha256(saved_copy.read_bytes()).hexdigest() == result.receipt.sha256
+    assert result.findings[0].id == "reviewer-1:f1"
+    assert prepared["state_file"] == str(state_file.resolve())
+    assert not state_file.exists()
+
+
+def test_executor_request_requires_a_current_plan_reference(tmp_path: Path) -> None:
+    root = _main_root(tmp_path)
+    context = LoopContext(
+        run_id="run-executor",
+        round_number=0,
+        phase=LoopPhase.IMPLEMENT,
+        repository=Repository.PARENT,
+        pr_number=482,
+        head_sha="a" * 40,
+    )
+    with pytest.raises(ValidationError, match="plan reference"):
+        WorkerRequest(
+            request_id="executor-current",
+            slot_id="executor",
+            role="executor",
+            context=context,
+            source_root=_source_root(),
+            main_root=root,
+            repository_root=root,
+            result_path=Path("results/executor-current.json"),
+            input_path=Path("incoming/executor-current.json"),
+            adopted_finding_ids=("reviewer-1:f1",),
+            worktree=tmp_path / "isolated worktree",
+            plan_reference=ArtifactReference(path=Path("results/plan.json"), sha256="a" * 64),
+        )
+
+
+def test_executor_request_requires_manifest_and_settings_for_plan_revalidation(tmp_path: Path) -> None:
+    root = _main_root(tmp_path)
+    context = LoopContext(
+        run_id="run-executor-evidence",
+        round_number=0,
+        phase=LoopPhase.IMPLEMENT,
+        repository=Repository.PARENT,
+        pr_number=482,
+        head_sha="a" * 40,
+    )
+    with pytest.raises(ValidationError, match="manifest and effective settings"):
+        WorkerRequest(
+            request_id="executor-current",
+            slot_id="executor",
+            role="executor",
+            context=context,
+            source_root=_source_root(),
+            main_root=root,
+            repository_root=root,
+            result_path=Path("results/executor-current.json"),
+            input_path=Path("incoming/executor-current.json"),
+            adopted_finding_ids=("reviewer-1:f1",),
+            worktree=tmp_path / "isolated worktree",
+            plan_reference=ArtifactReference(path=Path("results/plan.json"), sha256="a" * 64),
+        )
+
+
+def test_raw_findings_path_cannot_escape_the_canonical_agent_area() -> None:
+    context = LoopContext(
+        run_id="run-review",
+        round_number=0,
+        phase=LoopPhase.REVIEW,
+        repository=Repository.PARENT,
+        pr_number=482,
+        head_sha="a" * 40,
+    )
+    with pytest.raises(ValidationError, match="tmp/agents"):
+        ReviewWorkerResult(
+            request_id="review-current",
+            context=context,
+            slot_id="reviewer-1",
+            status=ReviewStatus.FAILED,
+            raw_findings_path=Path("../outside.json"),
+            raw_findings_sha256="a" * 64,
+        )
+
+
+def test_planner_input_rejects_a_symlinked_session_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tools.herdr_pr_review import loop_worker
+
+    root = _main_root(tmp_path)
+    monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    monkeypatch.setattr(loop_artifacts, "_source_primary_worktree", lambda: root)
+    store, request, request_path, findings_path, _settings = _planning_fixture(root)
+    outside = tmp_path / "outside incoming"
+    outside.mkdir()
+    external_input = outside / findings_path.name
+    external_input.write_bytes(findings_path.read_bytes())
+    findings_path.unlink()
+    findings_path.parent.rmdir()
+    findings_path.parent.symlink_to(outside, target_is_directory=True)
+    with store.acquire(request.context.target):
+        store.begin_run(request.context.run_id, request.context.target)
+        _register_current(store, request, request_path)
+        with pytest.raises(WorkerOperationError, match="symlink"):
+            complete_plan(request_path, main_root=root, findings_path=findings_path)

@@ -63,8 +63,8 @@ from tools.herdr_pr_review.models import (
     SlotRole,
     SlotStatus,
 )
+from tools.herdr_pr_review.phase_runtime import StartupRequest, launch_and_wait
 
-STARTUP_POLL_INTERVAL_SECONDS = 0.5
 REVIEW_POLL_INTERVAL_SECONDS = 5.0
 PROMPT_TIMEOUT_MS = 15_000
 SETTLE_CONFIRMATIONS = 2
@@ -302,29 +302,31 @@ def _pane_tail(herdr: HerdrClient, pane_id: str) -> str:
 
 
 def _launch(herdr: HerdrClient, clock: Clock, slots: Sequence[_Slot], *, timeout_s: int, notifier: _Notifier) -> None:
-    """全ペインで起動コマンドを実行し、検出と入力可能を待つ。準備できたスロットは status が None のまま残る。"""
-    waiting: list[_Slot] = []
-    for slot in slots:
-        try:
-            herdr.run_in_pane(slot.pane_id, slot.entry.command)
-        except HerdrError as error:
-            _fail(slot, SlotStatus.LAUNCH_FAILED, f"起動コマンドを実行できませんでした: {error}", notifier)
-            continue
-        slot.launched_at = clock.monotonic()
-        waiting.append(slot)
-    while waiting:
-        for slot in list(waiting):
-            status = _observe(herdr, slot)
-            # 入力可能の観測でも呼び、blocked の通知済みを戻す（完了待ちへ引き継がない）
-            _notify_blocked(slot, status, notifier, phase="起動後")
-            if status in INPUT_READY_STATUSES:
-                waiting.remove(slot)
-                continue
-            if clock.monotonic() - slot.launched_at >= timeout_s:
-                _fail_startup(herdr, slot, timeout_s, notifier)
-                waiting.remove(slot)
-        if waiting:
-            clock.sleep(STARTUP_POLL_INTERVAL_SECONDS)
+    """共通 runtime で全ペインを起動・検出し、旧 run の SlotResult 表現へ変換する。"""
+    by_pane = {slot.pane_id: slot for slot in slots}
+
+    def report_status(pane_id: str, status: AgentStatus | None) -> None:
+        _notify_blocked(by_pane[pane_id], status, notifier, phase="起動後")
+
+    outcomes = launch_and_wait(
+        herdr,
+        clock,
+        tuple(StartupRequest(pane_id=slot.pane_id, command=slot.entry.command) for slot in slots),
+        timeout_s=timeout_s,
+        on_status=report_status,
+    )
+    for slot, outcome in zip(slots, outcomes, strict=True):
+        slot.launched_at = outcome.started_at or 0.0
+        slot.last_status = outcome.last_status
+        slot.last_error = outcome.last_error
+        if outcome.agent is not None:
+            slot.kind = outcome.agent.agent
+        if outcome.launch_error is not None:
+            _fail(
+                slot, SlotStatus.LAUNCH_FAILED, f"起動コマンドを実行できませんでした: {outcome.launch_error}", notifier
+            )
+        elif not outcome.ready:
+            _fail_startup(herdr, slot, timeout_s, notifier)
 
 
 def _last_observation(slot: _Slot) -> str:

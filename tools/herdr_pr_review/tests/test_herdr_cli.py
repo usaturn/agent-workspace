@@ -765,3 +765,37 @@ def test_prompt_process_timeout_is_timeout_without_exit_code() -> None:
     assert (caught.value.code, caught.value.exit_code) == (HerdrErrorCode.TIMEOUT, None)
     assert caught.value.message == "herdr が 25 秒以内に終了しませんでした"
     assert "/pr-review" not in str(caught.value)
+
+
+# --- Loop-owned resource operations -----------------------------------------
+
+
+def test_list_panes_and_close_operations_use_observed_herdr_cli_shapes() -> None:
+    runner = ReplayRunner(
+        _fixture("pane_list_loop.json"),
+        _fixture("pane_close_loop.json"),
+        _fixture("tab_close_loop.json"),
+    )
+    client = CliHerdrClient(workspace_id="w1", runner=runner)
+
+    panes = client.list_panes()
+    client.close_pane("w1:p1")
+    client.close_tab("w1:t1")
+
+    assert [(pane.pane_id, pane.tab_id, pane.workspace_id) for pane in panes] == [("w1:p1", "w1:t1", "w1")]
+    assert runner.argvs == [
+        ("herdr", "pane", "list", "--workspace", "w1"),
+        ("herdr", "pane", "close", "w1:p1"),
+        ("herdr", "tab", "close", "w1:t1"),
+    ]
+
+
+def test_resource_close_rejects_non_ok_success_envelope() -> None:
+    fixture = _fixture("pane_close_loop.json")
+    envelope = json.loads(fixture.stdout)
+    envelope["result"]["type"] = "unexpected"
+    runner = ReplayRunner(fixture.model_copy(update={"stdout": json.dumps(envelope)}))
+    client = CliHerdrClient(workspace_id="w1", runner=runner)
+
+    with pytest.raises(HerdrError):
+        client.close_pane("w1:p1")

@@ -150,6 +150,31 @@ def test_run_events_and_terminal_summary_are_durable(tmp_path: Path) -> None:
     assert loaded.path.is_relative_to(store.session_dir)
 
 
+def test_terminal_summary_includes_durable_phase_logs(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    store = _store(root)
+    target = _target()
+    context = _event().context
+    store.begin_run(context.run_id, target)
+    log_path = store.session_dir / "logs" / context.run_id / "round-0" / "review" / "reviewer-1.log"
+    log_path.parent.mkdir(parents=True)
+    log_path.write_text("phase output", encoding="utf-8")
+    summary = store.make_summary(
+        run_id=context.run_id,
+        context=context,
+        status=LoopStatus.COMPLETED,
+        rounds_completed=1,
+        final_head_sha="a" * 40,
+        final_review_completed=True,
+    )
+
+    store.finish(summary)
+
+    loaded = store.load_run(context.run_id)
+    assert loaded.summary is not None
+    assert log_path in loaded.summary.log_paths
+
+
 def test_corrupt_durable_ledger_fails_closed(tmp_path: Path) -> None:
     store = _store(_repo(tmp_path))
     store.begin_run("run-1", _target())
@@ -185,3 +210,97 @@ def test_agent_tmp_root_is_checked_before_a_unique_session_is_created(
 
     assert len(calls) == 1
     assert calls[0][-1] == "root"
+
+
+def test_current_worker_request_is_hash_and_owner_bound_in_the_durable_ledger(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    store = _store(root)
+    target = _target()
+    context = LoopContext(
+        run_id="run-worker",
+        round_number=0,
+        phase=LoopPhase.REVIEW,
+        repository=target.repository,
+        pr_number=target.number,
+        head_sha="a" * 40,
+    )
+    request_path = Path("requests/request-current.json")
+    request_file = store.session_dir / request_path
+    request_file.parent.mkdir(parents=True)
+    request_file.write_text('{"schema_version":1}', encoding="utf-8")
+    digest = __import__("hashlib").sha256(request_file.read_bytes()).hexdigest()
+
+    with store.acquire(target):
+        store.begin_run(context.run_id, target)
+        store.record_worker_requests(
+            context.run_id,
+            (("request-current", "reviewer-1", LoopPhase.REVIEW, context, request_path, digest),),
+        )
+        record = store.load_run(context.run_id)
+
+    (pointer,) = record.current_worker_requests
+    assert (pointer.request_id, pointer.slot_id, pointer.context, pointer.path, pointer.sha256) == (
+        "request-current",
+        "reviewer-1",
+        context,
+        request_path,
+        digest,
+    )
+    assert pointer.owner_token
+
+
+def test_current_worker_request_registration_rejects_wrong_run_or_changed_request_file(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    store = _store(root)
+    target = _target()
+    context = LoopContext(
+        run_id="run-worker",
+        round_number=0,
+        phase=LoopPhase.REVIEW,
+        repository=target.repository,
+        pr_number=target.number,
+        head_sha="a" * 40,
+    )
+    request_path = Path("requests/request-current.json")
+    request_file = store.session_dir / request_path
+    request_file.parent.mkdir(parents=True)
+    request_file.write_text("original", encoding="utf-8")
+    digest = __import__("hashlib").sha256(request_file.read_bytes()).hexdigest()
+
+    with store.acquire(target):
+        store.begin_run(context.run_id, target)
+        request_file.write_text("tampered", encoding="utf-8")
+        with pytest.raises(LoopStoreError, match="hash"):
+            store.record_worker_requests(
+                context.run_id,
+                (("request-current", "reviewer-1", LoopPhase.REVIEW, context, request_path, digest),),
+            )
+
+
+def test_current_worker_request_rejects_symlinked_session_parent(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    store = _store(root)
+    target = _target()
+    context = LoopContext(
+        run_id="run-worker",
+        round_number=0,
+        phase=LoopPhase.REVIEW,
+        repository=target.repository,
+        pr_number=target.number,
+        head_sha="a" * 40,
+    )
+    real_requests = store.session_dir / "real-requests"
+    real_requests.mkdir()
+    request_file = real_requests / "request-current.json"
+    request_file.write_text('{"schema_version":1}', encoding="utf-8")
+    (store.session_dir / "requests").symlink_to(real_requests, target_is_directory=True)
+    relative = Path("requests/request-current.json")
+    digest = __import__("hashlib").sha256(request_file.read_bytes()).hexdigest()
+
+    with store.acquire(target):
+        store.begin_run(context.run_id, target)
+        with pytest.raises(LoopStoreError, match="unsafe"):
+            store.record_worker_requests(
+                context.run_id,
+                (("request-current", "reviewer-1", LoopPhase.REVIEW, context, relative, digest),),
+            )
