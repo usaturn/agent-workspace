@@ -17,6 +17,7 @@ import sys
 import tempfile
 import uuid
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, cast
 
@@ -513,6 +514,7 @@ def prepare_review(request_path: Path, *, main_root: Path, model_name: str | Non
         worktree = Path(str(created.get("worktree", "")))
         draft = Path(str(created.get("draft", "")))
         destination = created.get("destination")
+        previous_review_value = created.get("previous_review")
         helper_model_name = created.get("model_name")
         if (
             not state_file.is_absolute()
@@ -532,6 +534,18 @@ def prepare_review(request_path: Path, *, main_root: Path, model_name: str | Non
             draft.resolve(strict=False).relative_to(planned_session.resolve(strict=True))
         except (OSError, ValueError) as error:
             raise WorkerOperationError("workspace helper draft path is outside the preclaimed session") from error
+        previous_review: Path | None = None
+        if previous_review_value is not None:
+            if not isinstance(previous_review_value, str):
+                raise WorkerOperationError("workspace helper returned an invalid previous review snapshot")
+            previous_review = Path(previous_review_value)
+            expected_previous = planned_session / "review-backup" / "previous-review.md"
+            if (
+                previous_review.is_symlink()
+                or not previous_review.is_file()
+                or previous_review.resolve(strict=True) != expected_previous.resolve(strict=True)
+            ):
+                raise WorkerOperationError("workspace helper returned an unsafe previous review snapshot")
         safe_model = helper_model_name if isinstance(helper_model_name, str) else ""
         actual_model = model_name if model_name is not None else safe_model
         if not actual_model or not actual_model.strip():
@@ -541,6 +555,7 @@ def prepare_review(request_path: Path, *, main_root: Path, model_name: str | Non
                 "status": "prepared",
                 "draft": str(draft),
                 "destination": destination,
+                "previous_review": None if previous_review is None else str(previous_review),
                 "model_id": actual_model,
                 "helper_model_name": safe_model,
                 "head_sha": snapshot.head_sha,
@@ -594,6 +609,27 @@ def complete_review(
 
     try:
         raw_findings = _read_findings_for_session(findings_path, request.input_path, session_dir)
+        draft_path = Path(str(prepared.get("draft", "")))
+        previous_review_value = prepared.get("previous_review")
+        previous_review_path = None if previous_review_value is None else Path(str(previous_review_value))
+        if (
+            not draft_path.is_absolute()
+            or draft_path.is_symlink()
+            or not draft_path.is_file()
+            or not draft_path.resolve(strict=True).is_relative_to(
+                Path(str(prepared["session_dir"])).resolve(strict=True)
+            )
+        ):
+            raise WorkerOperationError("prepared review draft is missing or outside its fresh session")
+        if previous_review_path is not None and (
+            previous_review_path.is_symlink()
+            or not previous_review_path.is_file()
+            or not previous_review_path.resolve(strict=True).is_relative_to(
+                Path(str(prepared["session_dir"])).resolve(strict=True)
+            )
+        ):
+            raise WorkerOperationError("prepared previous review snapshot is missing or outside its fresh session")
+        _preserve_review_history(draft_path, previous_review_path, request.context.head_sha)
         helper = _workspace_helper(request)
         _helper_call(helper, ("verify", "--state", str(state_file)), cwd=request.source_root)
         saved = _helper_call(helper, ("save", "--state", str(state_file)), cwd=request.source_root)
@@ -724,6 +760,125 @@ def _read_findings_for_session(path: Path, relative: Path, session_dir: Path) ->
     if len(set(ids)) != len(result):
         raise WorkerOperationError("raw finding IDs must be unique")
     return tuple(result)
+
+
+def write_current_input(request_path: Path, *, main_root: Path, payload: bytes) -> dict[str, str]:
+    """Write versioned worker JSON only to the exact incoming path in the current request."""
+    request = load_current_request(request_path, main_root=main_root)
+    try:
+        decoded_value: object = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as error:
+        raise WorkerOperationError("worker input must be valid UTF-8 JSON") from error
+    if not isinstance(decoded_value, dict):
+        raise WorkerOperationError("worker input must be a JSON object")
+    decoded = cast(dict[str, object], decoded_value)
+    if type(decoded.get("schema_version")) is not int or decoded["schema_version"] != 1:
+        raise WorkerOperationError("worker input schema_version must be 1")
+    findings: list[object] = []
+    if request.role in {"reviewer", "planner"}:
+        if set(decoded) != {"schema_version", "findings"}:
+            raise WorkerOperationError("review and planning input must contain only schema_version and findings")
+        findings_value = decoded.get("findings")
+        if not isinstance(findings_value, list):
+            raise WorkerOperationError("worker input findings must be an array")
+        findings = cast(list[object], findings_value)
+    elif request.role == "executor":
+        result_value = decoded.get("result")
+        if set(decoded) != {"schema_version", "result"} or not isinstance(result_value, dict):
+            raise WorkerOperationError("implementation input must contain schema_version and a result object")
+    else:
+        raise WorkerOperationError("input-write is unavailable for this worker role")
+    if request.role == "reviewer":
+        ids: list[str] = []
+        for finding_value in findings:
+            if not isinstance(finding_value, dict):
+                raise WorkerOperationError("review input findings must contain only string id and content")
+            finding = cast(dict[str, object], finding_value)
+            if (
+                set(finding) != {"id", "content"}
+                or not isinstance(finding.get("id"), str)
+                or not isinstance(finding.get("content"), str)
+            ):
+                raise WorkerOperationError("review input findings must contain only string id and content")
+            ids.append(str(finding["id"]))
+        if len(ids) != len(set(ids)):
+            raise WorkerOperationError("review input finding IDs must be unique")
+
+    session_dir = _session_dir(request_path)
+    target = session_dir / request.input_path
+    current = session_dir
+    for part in request.input_path.parts[:-1]:
+        current = current / part
+        if current.is_symlink():
+            raise WorkerOperationError("worker input path contains a symlink")
+    if target.is_symlink():
+        raise WorkerOperationError("worker input path contains a symlink")
+    _safe_write(target, payload, root=session_dir)
+    return {"request_id": request.request_id, "input_path": request.input_path.as_posix()}
+
+
+def _review_history_section(lines: list[str]) -> tuple[int, int] | None:
+    for start, line in enumerate(lines):
+        if line.strip() == "## Review history":
+            end = next((index for index in range(start + 1, len(lines)) if lines[index].startswith("## ")), len(lines))
+            return start, end
+    return None
+
+
+def _history_table(lines: list[str]) -> tuple[str | None, str | None, list[str], list[str]]:
+    header = next((line for line in lines if line.lstrip().startswith("|") and "Reviewed at (UTC)" in line), None)
+    separator = next(
+        (
+            line
+            for line in lines
+            if line.lstrip().startswith("|") and re.fullmatch(r"\|\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?", line.strip())
+        ),
+        None,
+    )
+    rows = [line for line in lines if line.lstrip().startswith("|") and line != header and line != separator]
+    extra = [line for line in lines if line != header and line != separator and line not in rows]
+    return header, separator, rows, extra
+
+
+def _preserve_review_history(draft: Path, previous_review: Path | None, head_sha: str) -> None:
+    """Retain prior history rows and guarantee one new entry without importing old findings."""
+    current_text = draft.read_text(encoding="utf-8")
+    current_lines = current_text.splitlines()
+    previous_lines = [] if previous_review is None else previous_review.read_text(encoding="utf-8").splitlines()
+    current_section = _review_history_section(current_lines)
+    previous_section = _review_history_section(previous_lines) if previous_review is not None else None
+    current_body = [] if current_section is None else current_lines[current_section[0] + 1 : current_section[1]]
+    previous_body = [] if previous_section is None else previous_lines[previous_section[0] + 1 : previous_section[1]]
+    current_header, current_separator, current_rows, current_extra = _history_table(current_body)
+    previous_header, previous_separator, previous_rows, _previous_extra = _history_table(previous_body)
+
+    retained_old: list[str] = []
+    old_counts: dict[str, int] = {}
+    for row in previous_rows:
+        retained_old.append(row)
+        old_counts[row] = old_counts.get(row, 0) + 1
+    new_rows: list[str] = []
+    for row in current_rows:
+        if old_counts.get(row, 0):
+            old_counts[row] -= 1
+        else:
+            new_rows.append(row)
+    short_head = head_sha[:12]
+    if not any(short_head in row and row not in previous_rows for row in new_rows):
+        reviewed_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        mode = "Update" if previous_review is not None else "Initial"
+        new_rows.append(f"| {reviewed_at} | `{short_head}` | {mode} |")
+    header = previous_header or current_header or "| Reviewed at (UTC) | HEAD | Mode |"
+    separator = (
+        previous_separator or current_separator or "| ----------------- | ------------------ | ------------------- |"
+    )
+    section_lines = ["## Review history", *current_extra, header, separator, *retained_old, *new_rows]
+    if current_section is None:
+        current_lines.extend(["", *section_lines])
+    else:
+        start, end = current_section
+        current_lines[start:end] = section_lines
+    draft.write_text("\n".join(current_lines).rstrip() + "\n", encoding="utf-8")
 
 
 def _read_input_object(path: Path, relative: Path, session_dir: Path) -> dict[str, object]:
@@ -1036,12 +1191,19 @@ def parser() -> argparse.ArgumentParser:
     implementation.add_argument(
         "--result-json", required=True, type=Path, help="request-bound implementation result JSON"
     )
+
+    input_write = commands.add_parser(
+        "input-write", help="write versioned JSON to the current request's incoming path"
+    )
+    _add_common_arguments(input_write)
     return root
 
 
 def _dispatch(args: argparse.Namespace) -> object:
     if args.command == "request-inspect":
         return inspect_request(args.request, main_root=args.main_root)
+    if args.command == "input-write":
+        return write_current_input(args.request, main_root=args.main_root, payload=sys.stdin.read().encode("utf-8"))
     if args.command == "review-prepare":
         return prepare_review(args.request, main_root=args.main_root, model_name=args.model_name)
     if args.command == "review-complete":

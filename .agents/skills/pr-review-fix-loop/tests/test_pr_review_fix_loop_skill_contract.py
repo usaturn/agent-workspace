@@ -60,3 +60,52 @@ def test_loop_worker_protocol_uses_real_cli_arguments_and_versioned_raw_findings
         assert '"findings"' in content
         assert '"id"' in content
         assert '"content"' in content
+
+
+def test_private_planner_reads_committed_target_head_and_rejects_incomplete_hold_fixes() -> None:
+    for path in (AGENTS_PLAN, CLAUDE_PLAN):
+        content = read(path)
+        assert 'git -C "$REPOSITORY_ROOT" show "$HEAD_SHA:$SOURCE_PATH"' in content
+        assert "COMMITTED" in content or "コミット済み" in content
+        assert "repository_root" in content and "head_sha" in content
+        assert (
+            "Never read source/test under verification from working-tree files" in content
+            or "working tree のファイルから読まない" in content
+        )
+        assert "fix_approach" in content and "change_targets" in content
+        assert "verification_argv" in content
+        assert "hold_action=fix" in content or "hold_action = fix" in content
+        assert "STOP" in content or "停止" in content
+
+
+def test_private_review_and_planning_use_request_bound_stdin_writer_and_keep_phase_boundaries() -> None:
+    for path in (AGENTS_LOOP, CLAUDE_LOOP):
+        content = read(path)
+        assert "input-write" in content
+        assert "python -m tools.herdr_pr_review.loop_worker input-write --request" in content
+        assert "--main-root" in content
+        assert "<<< " in content and '"schema_version":1' in content
+        assert '"schema_version":1' in content
+        assert "reviewer/planner/executor" in content or "reviewer・planner・executor" in content
+        assert "never" in content.lower() or "行わない" in content
+        assert "controller" in content.lower() or "controller" in content
+    frontmatter = read(CLAUDE_REVIEW).split("---", 2)[1]
+    assert "Bash(uv run *loop_worker input-write *)" in frontmatter
+
+
+def test_private_review_snapshot_is_history_only_and_not_current_finding_evidence() -> None:
+    for path in (AGENTS_REVIEW, CLAUDE_REVIEW):
+        content = read(path)
+        assert "previous_review" in content
+        assert "Review history" in content
+        assert "今回の入力" in content or "current findings" in content
+        assert (
+            "Do not use old findings as current" in content
+            or "過去の指摘を今回の入力・finding・receiptとして扱わない" in content
+        )
+
+
+def test_readme_explains_n_repairs_as_n_plus_one_review_plan_executions() -> None:
+    readme = (REPO_ROOT / ".devcontainer/README.md").read_text(encoding="utf-8")
+    assert "N 回の修正には N+1 回の review/plan 実行" in readme
+    assert "最後の round 番号は N（0 始まり）" in readme

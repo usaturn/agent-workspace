@@ -15,9 +15,19 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 `LOOP_CONTEXT_V1=` と controller request / canonical parent main root の両方を含む指示だけがこの private 分岐に入る。marker が無い standalone planning は以下の承認ゲートを含む従来手順をそのまま使う。
 
 1. controller が提示した `python -m tools.herdr_pr_review.loop_worker request-inspect --request "$REQUEST" --main-root "$MAIN_ROOT"` を含む完全な `uv run ...` command を最初に実行する。成功 JSON の role=`planner` と run/round/phase/repository/PR/HEAD を marker・依頼と照合する。不一致、stale、所有者検証失敗なら停止し、レビューdirectoryの探索や user approval で代替しない。
+   - 成功 JSON の `repository_root` と `context.head_sha` を使い、指摘の根拠となる各 source/test を COMMITTED（コミット済み）対象コードから読む。各対象 path ごとに正確な次の形で読み、reviewer の助言だけで採否を決めない:
+
+     ```bash
+     REPOSITORY_ROOT=<request-inspect の repository_root>
+     HEAD_SHA=<request-inspect の context.head_sha>
+     SOURCE_PATH=<finding が指す repository-relative path>
+     git -C "$REPOSITORY_ROOT" show "$HEAD_SHA:$SOURCE_PATH"
+     ```
+
+     Never read source/test under verification from working-tree files. 利用者の primary files を編集しない。挙動再現が必要な場合だけ、HEAD が同じと確認できる controller-owned registered repro worktree を使う。所有・登録・HEAD を確認できない repro workspace は使わず停止する。
 2. 確認後、request が参照する当該 round の manifest とレビュー成果物だけを使う。全 finding を manifest の順序・ID・source のまま一つずつ分類し、`reason` に元分類の根拠、`decision_reason` に採否の理由を残す。古い review files、別モデルの結果、current request に無い ID を足さない。
-3. Controller request が指定する input JSON は `{"schema_version":1,"findings":[...]}`。各 finding は必ず `id`、`original_disposition` (`resolved` / `fix` / `hold` / `skip`)、`reason`、`decision_reason` を含める。Fix のときだけ `fix_approach`、`change_targets`、`verification`、`verification_argv` を具体的に含める。`verification_argv` は argv 配列の配列とし shell string にしない。非 Fix に実装 details を付けない。`final_disposition` や Spec path を作らず、Hold 変換と Spec 生成は helper に任せる。
-4. 指定 input path に JSON を保存し、controller が提示した `plan-complete --request ... --main-root ... --findings ...` を一度実行する。helper が current manifest coverage / finding order / schema / Hold policy を再検証し、canonical `docs_draft/superpowers/` Spec と typed plan を保存する。結果を controller へ返したら終了する。
+3. Controller request が指定する input JSON は `{"schema_version":1,"findings":[...]}`。各 finding は必ず `id`、`original_disposition` (`resolved` / `fix` / `hold` / `skip`)、`reason`、`decision_reason` を含める。元分類が `fix` の指摘と、元分類が `hold` でも有効な `hold_action=fix` により最終 Fix になる指摘は、どちらも安全で具体的な `fix_approach`、`change_targets`、`verification`、`verification_argv` を必須とする。`verification_argv` は argv 配列の配列とし shell string にしない。対象や関連検証を COMMITTED 対象コードから具体化できない、または安全な検証 command を定義できない場合は、詳細を作り上げず STOP する。最終 disposition が Fix でない指摘に実装 details を付けない。`final_disposition` や Spec path を作らず、Hold 変換と Spec 生成は helper に任せる。
+4. incoming path に直接 Write/Edit せず、controller が提示した request-bound `input-write` command に shell-safe に single-quote した JSON の here-string で JSON を標準入力から渡す。stale / invalid / escaping request の拒否は helper に任せ、拒否されたら停止する。その後、controller が提示した `plan-complete --request ... --main-root ... --findings ...` を一度実行する。helper が current manifest coverage / finding order / schema / Hold policy を再検証し、canonical `docs_draft/superpowers/` Spec と typed plan を保存する。結果を controller へ返したら終了する。
 5. この分岐は自動実装ループが明示的に許可した private phase であり、standalone の「Spec 提示後にユーザ承認まで待つ」手順を適用しない。ただし planner 自身はコードを編集せず commit/push も行わない。採用された Fix を実装するのは別の controller 起動 executor だけである。
 
 ## 第1引数の解決

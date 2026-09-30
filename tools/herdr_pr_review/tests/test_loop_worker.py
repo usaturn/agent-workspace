@@ -55,6 +55,7 @@ def test_private_worker_cli_exposes_explicit_completion_commands() -> None:
         "review-complete",
         "plan-complete",
         "implementation-complete",
+        "input-write",
     }
 
 
@@ -770,6 +771,8 @@ def test_review_completion_copies_body_and_raw_ids_before_workspace_cleanup(
             planned_session.mkdir()
             actual_state_file = planned_session / "session.json"
             actual_state_file.write_text("fresh workspace", encoding="utf-8")
+            draft = planned_session / "draft.md"
+            draft.write_text("# current review\n", encoding="utf-8")
             return subprocess.CompletedProcess(
                 args,
                 0,
@@ -777,7 +780,7 @@ def test_review_completion_copies_body_and_raw_ids_before_workspace_cleanup(
                     {
                         "state_file": str(actual_state_file),
                         "worktree": str(planned_session / "worktree"),
-                        "draft": str(planned_session / "draft.md"),
+                        "draft": str(draft),
                         "destination": destination,
                         "model_name": "model-a",
                     }
@@ -798,6 +801,7 @@ def test_review_completion_copies_body_and_raw_ids_before_workspace_cleanup(
             actual_state_file = Path(args[args.index("--state") + 1])
             review_session = actual_state_file.parent
             actual_state_file.unlink()
+            (review_session / "draft.md").unlink()
             review_session.rmdir()
             return subprocess.CompletedProcess(
                 args,
@@ -937,3 +941,71 @@ def test_planner_input_rejects_a_symlinked_session_directory(tmp_path: Path, mon
         _register_current(store, request, request_path)
         with pytest.raises(WorkerOperationError, match="symlink"):
             complete_plan(request_path, main_root=root, findings_path=findings_path)
+
+
+def test_input_write_cli_writes_v1_findings_only_to_the_current_declared_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from io import StringIO
+
+    from tools.herdr_pr_review import loop_worker
+
+    root = _main_root(tmp_path)
+    monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    monkeypatch.setattr(loop_worker, "_module_source_root", _source_root)
+    store, request, request_path = _worker_request(root)
+    request_path.parent.mkdir(parents=True)
+    save_result(request, request_path.relative_to(store.session_dir), root=store.session_dir)
+    payload = {"schema_version": 1, "findings": [{"id": "F1", "content": "current finding"}]}
+
+    with store.acquire(request.context.target):
+        store.begin_run(request.context.run_id, request.context.target)
+        _register_current(store, request, request_path)
+        monkeypatch.setattr(loop_worker.sys, "stdin", StringIO(json.dumps(payload)))
+        assert loop_worker.main(["input-write", "--request", str(request_path), "--main-root", str(root)]) == 0
+
+    target = store.session_dir / request.input_path
+    assert json.loads(target.read_text(encoding="utf-8")) == payload
+    assert capsys.readouterr().out
+    assert not (root / "incoming" / request.request_id).exists()
+
+
+def test_input_write_cli_rejects_stale_request_and_escaping_input_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from io import StringIO
+
+    from tools.herdr_pr_review import loop_worker
+
+    root = _main_root(tmp_path)
+    monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    monkeypatch.setattr(loop_worker, "_module_source_root", _source_root)
+    store, request, request_path = _worker_request(root)
+    request_path.parent.mkdir(parents=True)
+    save_result(request, request_path.relative_to(store.session_dir), root=store.session_dir)
+    stale_path = request_path.parent / "stale.json"
+    save_result(request, stale_path.relative_to(store.session_dir), root=store.session_dir)
+    payload = json.dumps({"schema_version": 1, "findings": []})
+
+    with store.acquire(request.context.target):
+        store.begin_run(request.context.run_id, request.context.target)
+        _register_current(store, request, request_path)
+        invalid_payload = json.dumps({"schema_version": 2, "findings": []})
+        monkeypatch.setattr(loop_worker.sys, "stdin", StringIO(invalid_payload))
+        assert loop_worker.main(["input-write", "--request", str(request_path), "--main-root", str(root)]) == 2
+        assert "schema_version" in capsys.readouterr().err
+        assert not (store.session_dir / request.input_path).exists()
+        monkeypatch.setattr(loop_worker.sys, "stdin", StringIO(payload))
+        assert loop_worker.main(["input-write", "--request", str(stale_path), "--main-root", str(root)]) == 2
+        assert "CURRENT" in capsys.readouterr().err
+
+        unsafe_request = request.model_copy(update={"input_path": Path("../../outside.json")})
+        unsafe_path = request_path.parent / "unsafe.json"
+        save_result(unsafe_request, unsafe_path.relative_to(store.session_dir), root=store.session_dir)
+        _register_current(store, unsafe_request, unsafe_path)
+        monkeypatch.setattr(loop_worker.sys, "stdin", StringIO(payload))
+        assert loop_worker.main(["input-write", "--request", str(unsafe_path), "--main-root", str(root)]) == 2
+        error = capsys.readouterr().err
+        assert "schema" in error or "session-relative" in error or "normalized" in error
+
+    assert not (tmp_path / "outside.json").exists()

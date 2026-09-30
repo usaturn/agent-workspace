@@ -234,3 +234,97 @@ def test_loop_exit_code_distinguishes_no_actionable_limit_and_failure(
         stop_reason=reason,
     )
     assert exit_code(summary) == expected
+
+
+def test_loop_summary_reports_final_outstanding_finding_classifications_separately_from_cumulative_totals(
+    tmp_path: Path,
+) -> None:
+    context = LoopContext(
+        run_id="summary-findings",
+        round_number=1,
+        phase=LoopPhase.REVIEW,
+        repository=Repository.PARENT,
+        pr_number=482,
+        head_sha="b" * 40,
+    )
+    summary = LoopSummary(
+        context=context,
+        status=LoopStatus.STOPPED,
+        rounds_completed=2,
+        final_head_sha="b" * 40,
+        last_reviewed_head_sha="b" * 40,
+        stop_reason="max_iterations",
+        rounds=(
+            LoopRoundSummary(
+                round_number=0,
+                head_sha="a" * 40,
+                hold_action="fix",
+                policy_source=SettingProvenance.RUNTIME,
+                max_iterations=1,
+                max_iterations_source=SettingProvenance.RUNTIME,
+                native_fix_ids=("F-applied-native",),
+                hold_fix_ids=("F-applied-hold",),
+                native_fix_result="applied",
+                hold_fix_result="applied",
+            ),
+            LoopRoundSummary(
+                round_number=1,
+                head_sha="b" * 40,
+                classifications=(
+                    FindingClassification(
+                        finding_id="F-native",
+                        original_disposition=Disposition.FIX,
+                        original_reason="native reason",
+                        final_disposition=Disposition.FIX,
+                        decision_reason="still outstanding",
+                    ),
+                    FindingClassification(
+                        finding_id="F-hold",
+                        original_disposition=Disposition.HOLD,
+                        original_reason="hold reason",
+                        final_disposition=Disposition.FIX,
+                        decision_reason="hold policy selected fix",
+                    ),
+                    FindingClassification(
+                        finding_id="F-skip",
+                        original_disposition=Disposition.HOLD,
+                        original_reason="unsafe to fix",
+                        final_disposition=Disposition.SKIP,
+                        decision_reason="details insufficient",
+                    ),
+                ),
+                hold_action="fix",
+                policy_source=SettingProvenance.RUNTIME,
+                max_iterations=1,
+                max_iterations_source=SettingProvenance.RUNTIME,
+                native_fix_ids=("F-native",),
+                hold_fix_ids=("F-hold",),
+            ),
+        ),
+        disposition_counts=(
+            DispositionCount(disposition=Disposition.FIX, count=4),
+            DispositionCount(disposition=Disposition.SKIP, count=2),
+        ),
+    )
+
+    class Store:
+        session_dir = tmp_path
+        common_dir = tmp_path
+
+        def ledger_path(self, run_id: str) -> Path:
+            return self.session_dir / f"{run_id}.json"
+
+    rendered = cli.format_loop_summary(
+        summary,
+        store=cast(cli.LoopStore, Store()),
+        target=PullRequestTarget(repository=Repository.PARENT, number=482),
+    )
+
+    assert "最終round 1 の指摘分類:" in rendered
+    assert "F-native: fix→fix (nativeFix) — native reason / still outstanding" in rendered
+    assert "F-hold: hold→fix (HoldFix) — hold reason / hold policy selected fix" in rendered
+    assert "F-skip: hold→skip (HoldSkip) — unsafe to fix / details insufficient" in rendered
+    assert "最終round 1 の未対応Fix IDs: F-native, F-hold" in rendered
+    assert "累積分類数" in rendered
+    assert "Fix=4" in rendered
+    assert "実装対象の累積結果: nativeFix=1, HoldFix=1" in rendered

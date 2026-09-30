@@ -495,14 +495,39 @@ def format_loop_summary(summary: LoopSummary, *, store: LoopStore, target: PullR
         f"最終レビュー完了: {'yes' if summary.final_review_completed else 'no'}",
     ]
     totals = {item.disposition: item.count for item in summary.disposition_counts}
-    native_ids = tuple(finding_id for item in summary.rounds for finding_id in item.native_fix_ids)
-    hold_ids = tuple(finding_id for item in summary.rounds for finding_id in item.hold_fix_ids)
-    skipped = totals.get(Disposition.SKIP, 0)
-    resolved = totals.get(Disposition.RESOLVED, 0)
-    lines.append(
-        f"指摘分類: nativeFix={len(native_ids)} ({_latest_result(summary, 'native')}), "
-        f"holdFix={len(hold_ids)} ({_latest_result(summary, 'hold')}), Skip={skipped}, Resolved={resolved}"
+    cumulative_counts = (
+        ", ".join(
+            f"{disposition.value.capitalize()}={totals.get(disposition, 0)}"
+            for disposition in Disposition
+            if totals.get(disposition, 0)
+        )
+        or "なし"
     )
+    native_applied = sum(len(item.native_fix_ids) for item in summary.rounds if item.native_fix_result == "applied")
+    hold_applied = sum(len(item.hold_fix_ids) for item in summary.rounds if item.hold_fix_result == "applied")
+    lines.append(
+        f"累積分類数（各 round の延べ数。最終残件とは別）: {cumulative_counts}; "
+        f"実装対象の累積結果: nativeFix={native_applied}, HoldFix={hold_applied}"
+    )
+    final_round = summary.rounds[-1] if summary.rounds else None
+    if final_round is not None:
+        outstanding = tuple(
+            finding for finding in final_round.classifications if finding.final_disposition is Disposition.FIX
+        )
+        lines.append(f"最終round {final_round.round_number} の指摘分類:")
+        for finding in final_round.classifications:
+            if finding.final_disposition is Disposition.FIX:
+                finding_kind = "nativeFix" if finding.original_disposition is Disposition.FIX else "HoldFix"
+            elif finding.original_disposition is Disposition.HOLD and finding.final_disposition is Disposition.SKIP:
+                finding_kind = "HoldSkip"
+            else:
+                finding_kind = finding.final_disposition.value.capitalize()
+            lines.append(
+                f"- {finding.finding_id}: {finding.original_disposition.value}→{finding.final_disposition.value} "
+                f"({finding_kind}) — {finding.original_reason} / {finding.decision_reason}"
+            )
+        remaining_ids = ", ".join(finding.finding_id for finding in outstanding) or "なし"
+        lines.append(f"最終round {final_round.round_number} の未対応Fix IDs: {remaining_ids}")
     for record in summary.rounds:
         lines.append(
             f"- round {record.round_number}: HEAD={record.head_sha}; "
@@ -537,15 +562,6 @@ def format_loop_summary(summary: LoopSummary, *, store: LoopStore, target: PullR
     if summary.detail:
         lines.append(f"詳細: {summary.detail}")
     return "\n".join(lines)
-
-
-def _latest_result(summary: LoopSummary, kind: str) -> str:
-    attribute = "native_fix_result" if kind == "native" else "hold_fix_result"
-    for record in reversed(summary.rounds):
-        result = getattr(record, attribute)
-        if result != "not_run":
-            return result
-    return "none"
 
 
 def _path_list(paths: tuple[Path, ...]) -> str:

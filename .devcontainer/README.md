@@ -132,10 +132,10 @@ herdr-pr-review 470 --loop
 herdr-pr-review 470 --loop --max-iterations 2 --hold-action fix
 ```
 
-- `--max-iterations` は実装を開始する回数の上限で、厳格な正の整数。既定は 3。上限到達後も最後の push に対する review・plan・Hold policy 適用を実行し、Fix がまだ残る場合に停止する。そのため修正開始 N 回の場合、最後の確認 round は N+1 になり得る。
+- `--max-iterations` は実装を開始する回数の上限で、厳格な正の整数。既定は 3。上限到達後も最後の push に対する review・plan・Hold policy 適用を実行し、Fix がまだ残る場合に停止する。N 回の修正には N+1 回の review/plan 実行があり、最後の round 番号は N（0 始まり）となる。
 - `--hold-action skip|fix` は Hold 指摘の既定扱いを選び、既定は `skip`。分類と元の根拠を残し、共通 helper と controller が Hold 変換を検証する。
 - 値の優先順位は CLI 引数、個人設定の `[loop]`、組み込み既定値。開始・終了 summary に有効値と指定元を表示する。`--max-iterations` / `--hold-action` は `--loop` なしでは拒否される。
-- 終了コード: `0` は対応する Fix が残らず終了、`5` は上限後の最終 review/plan で Fix が残った、`6` は loop 失敗、`130` は中断。既存通常モードの終了コードは変わらない。summary には実装開始数、各 round の元・最終分類、レビュー済みと実際の最終 HEAD、検証結果とログ、Spec、ledger/session、残存 worktree/Herdr resource を表示する。
+- 終了コード: `0` は対応する Fix が残らず終了、`5` は上限後の最終 review/plan で Fix が残った、`6` は loop 失敗、`130` は中断。既存通常モードの終了コードは変わらない。summary には実装開始数、最終 round の各 finding ID・元分類→最終分類・判断理由（nativeFix / HoldFix / HoldSkip を区別）、累積分類数と最終未対応 Fix IDs、レビュー済みと実際の最終 HEAD、検証結果とログ、Spec、ledger/session、残存 worktree/Herdr resource を表示する。
 - 失敗・中断時は session、ledger、owner record、ログ、worktree、確認できない Herdr pane/tab を保持する場合がある。summary の session path から ledger と `resources/<run>/round-<n>/<phase>.json` を開き、記録された pane/tab ID・所有状態と現在の Herdr resource を照合する。名前だけで所有者を判断せず、追加・移動された pane は閉じない。owner record が残る間は再実行せず、lock/owner file や worktree を推測で削除しない。force push、rebase、merge、新 PR 作成は行わない。
 - エージェントからのスキル起動も明示操作に限る: Pi は `/skill:pr-review-fix-loop <PR>`、Claude Code は `/pr-review-fix-loop <PR>`。private worker request は current run/round/HEAD/owner を検証し、worker は controller 指定の pre-commit 結果だけを返す。commit/push/コメント・検証・cleanup は controller が行う。
 

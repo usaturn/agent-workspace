@@ -1077,6 +1077,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
 
     def _review_instruction_args(self, context: LoopContext, request: WorkerRequest) -> str:
         inspect = self._worker_command(request, "request-inspect", ())
+        input_write = self._worker_command(request, "input-write", ())
         prepare = self._worker_command(
             request,
             "review-prepare",
@@ -1087,16 +1088,18 @@ class HerdrLoopPhases(LoopPhaseDriver):
             "review-complete",
             ("--state", "<STATE_FILE>", "--findings", str(self.store.session_dir / request.input_path)),
         )
+        input_example = input_write + " <<< " + shlex.quote('{"schema_version":1,"findings":[]}')
         return (
             f"{pr_review_args(context.target)}; {self._context_text(context, request)}; "
             f"作業前に current request を検証して scope を確認する: {inspect}; "
             "返却された role/context/head が指示と一致しなければ停止する。"
             "レビュー開始前に __ACTIVE_MODEL_ID__ をこの実行モデルの正確な識別子に置き換えて次を実行し、"
             f"返された fresh state_file/worktree/draft/destination を使う: {prepare}; "
-            "レビュー本文と raw findings sidecar を request の入力パスに保存し、"
-            "state_file は prepare の出力を使用して save/cleanup を完了する: "
-            f"{complete}; raw findings JSON は schema_version 1 と findings 配列を持ち、"
-            "各要素は id と content のみを含める。"
+            "レビュー本文は draft に保存する。finding sidecar は controller の request-bound input-write command に "
+            "quoted shell here-string で標準入力に渡し、incoming path へ直接 Write/Edit しない。 "
+            "JSON body は完全な current finding 集合に置き換える。 "
+            f"入力例: {input_example}; "
+            f"各 finding は id と content のみ。成功後、state_file に prepare の出力を指定して完了する: {complete}"
         )
 
     def _plan_instruction_args(
@@ -1107,28 +1110,49 @@ class HerdrLoopPhases(LoopPhaseDriver):
         settings: EffectiveLoopSettings,
     ) -> str:
         inspect = self._worker_command(request, "request-inspect", ())
+        input_write = self._worker_command(request, "input-write", ())
         command = self._worker_command(
             request,
             "plan-complete",
             ("--findings", str(self.store.session_dir / request.input_path)),
         )
+        input_example = input_write + " <<< " + shlex.quote('{"schema_version":1,"findings":[]}')
         return (
             f"{self._context_text(context, request)}; current request を検証して scope を確認する: {inspect}; "
             "返却された role/context/head が指示と一致しなければ停止する。"
             f"今回の manifest は {manifest.manifest_sha256}; "
             f"有効 Hold 方針は {settings.hold_action}（指定元: {settings.hold_action_provenance.value}）; "
-            "すべての元指摘 ID を順序どおり分類し、original_disposition と reason を保持する。"
-            "Hold の最終変換と Spec 描画は helper が行う。入力 JSON は schema_version 1 と findings 配列を含める。"
-            f"完了コマンド: {command}"
+            "すべての元指摘 ID を順序どおり分類し、original_disposition と reason を保持する。 "
+            "Fix または hold_action=fix で Fix になる Hold は、安全で具体的な fix_approach、change_targets、"
+            "verification、"
+            "verification_argv が全て必要。不足・不安全な対象または検証は作り上げず停止する。 "
+            "Hold の最終変換と Spec 描画は helper が行う。incoming path へ直接 Write/Edit せず、"
+            "次の request-bound helper へ完全な現在の入力集合を quoted shell here-string で stdin に渡す: "
+            f"{input_example}; "
+            f"入力保存成功後にだけ plan-complete を一度実行する: {command}"
         )
 
     def _implementation_instruction_args(self, context: LoopContext, request: WorkerRequest, plan: LoopPlan) -> str:
         inspect = self._worker_command(request, "request-inspect", ())
+        input_write = self._worker_command(request, "input-write", ())
         command = self._worker_command(
             request,
             "implementation-complete",
             ("--result-json", str(self.store.session_dir / request.input_path)),
         )
+        result_example = json.dumps(
+            {
+                "schema_version": 1,
+                "result": {
+                    "status": "completed",
+                    "adopted_finding_ids": [],
+                    "changed_files": [],
+                    "detail": "",
+                },
+            },
+            separators=(",", ":"),
+        )
+        input_example = input_write + " <<< " + shlex.quote(result_example)
         return (
             f"{self._context_text(context, request)}; Spec: {self.main_root / plan.spec_path}; "
             f"変更できる指摘 ID: {', '.join(request.adopted_finding_ids)}。"
@@ -1136,8 +1160,9 @@ class HerdrLoopPhases(LoopPhaseDriver):
             "返却された context/head/worktree/adopted_finding_ids がこの指示と一致しなければ編集せず停止する。"
             "指定 worktree のコードだけを変更し、commit/push しない。"
             "result JSON は schema_version 1 と adopted_finding_ids/changed_files/detail/status を持つ "
-            "result object にする。"
-            f"完了結果の保存コマンド: {command}"
+            "result object にする。incoming path へ直接 Write/Edit せず、次の request-bound stdin helper を使う: "
+            f"{input_example}; "
+            f"JSON body を完全な実装結果に置き換えて保存後、完了コマンドを実行する: {command}"
         )
 
     def _context_text(self, context: LoopContext, request: WorkerRequest) -> str:

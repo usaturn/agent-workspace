@@ -281,6 +281,8 @@ class Scenario:
         self.reviewed_rounds: list[int] = []
         self.inspected_executor_requests: list[tuple[str, ...]] = []
         self._review_request_paths: list[Path] = []
+        self.previous_review_snapshots: list[str] = []
+        self.current_review_ids: list[tuple[str, ...]] = []
 
     def __call__(self, _pane_id: str) -> None:
         ledger_paths = tuple(self.store.session_dir.glob("*.json"))
@@ -302,16 +304,22 @@ class Scenario:
                 else [{"id": "F1", "content": "Update the module value"}]
             )
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps({"schema_version": 1, "findings": findings}), encoding="utf-8")
+            input_payload = json.dumps({"schema_version": 1, "findings": findings})
+            loop_worker.write_current_input(request_path, main_root=self.root, payload=input_payload.encode())
             prepared = prepare_review(request_path, main_root=self.root, model_name="fake-reviewer")
+            previous_review = prepared.get("previous_review")
+            if previous_review is not None:
+                previous_path = Path(str(previous_review))
+                self.previous_review_snapshots.append(previous_path.read_text(encoding="utf-8"))
             draft = Path(str(prepared["draft"]))
             draft.write_text("# Isolated fake review\n", encoding="utf-8")
-            complete_review(
+            result = complete_review(
                 request_path,
                 main_root=self.root,
                 state_file=Path(str(prepared["state_file"])),
                 findings_path=path,
             )
+            self.current_review_ids.append(tuple(finding.id for finding in result.findings))
             return
 
         if request.role == "planner":
@@ -349,8 +357,11 @@ class Scenario:
                         }
                     )
                 findings.append(finding)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps({"schema_version": 1, "findings": findings}), encoding="utf-8")
+            loop_worker.write_current_input(
+                request_path,
+                main_root=self.root,
+                payload=json.dumps({"schema_version": 1, "findings": findings}).encode(),
+            )
             complete_plan(request_path, main_root=self.root, findings_path=path)
             return
 
@@ -371,8 +382,7 @@ class Scenario:
                 "detail": "repair applied in the controller-owned worktree",
             },
         }
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload), encoding="utf-8")
+        loop_worker.write_current_input(request_path, main_root=self.root, payload=json.dumps(payload).encode())
         complete_implementation(request_path, main_root=self.root, result_json=path)
 
     def _review_is_clean(self, round_number: int) -> bool:
@@ -397,6 +407,16 @@ def _run_scenario(
     root = tmp_path / "parent"
     remote = tmp_path / "github-fake.git"
     _initialize_isolated_repo(root, remote)
+    old_review = root / "reviews" / "#482-feature-loop" / "fake-reviewer.md"
+    old_review.parent.mkdir(parents=True)
+    old_review.write_text(
+        "# Prior model report\n\n## Review history\n\n"
+        "| Reviewed at (UTC) | HEAD | Mode |\n| --- | --- | --- |\n"
+        "| 2025-01-01T00:00:00Z | `111111111111` | Initial |\n"
+        "| 2025-01-02T00:00:00Z | `222222222222` | Update |\n\n"
+        "## High\n\n### OLD-FINDING: historical only\n",
+        encoding="utf-8",
+    )
     session_dir = root / "tmp" / "agents" / "loop-session"
     session_dir.mkdir(parents=True)
     store = LoopStore(root, session_dir_factory=lambda _main, _topic: session_dir)
@@ -463,6 +483,14 @@ def test_fake_herdr_real_phases_workers_and_isolated_git_repair_then_final_no_ac
     assert git.comment_attempts == 1
     assert len(scenario.inspected_executor_requests) == 1
     assert scenario.reviewed_rounds == [0, 1]
+    assert scenario.current_review_ids == [("reviewer-1:F1",), ()]
+    assert len(scenario.previous_review_snapshots) == 2
+    destination = store.main_root / "reviews" / "#482-feature-loop" / "fake-reviewer.md"
+    final_review = destination.read_text(encoding="utf-8")
+    assert "| 2025-01-01T00:00:00Z | `111111111111` | Initial |" in final_review
+    assert "| 2025-01-02T00:00:00Z | `222222222222` | Update |" in final_review
+    assert final_review.count("| Update |") == 3  # one prior entry plus both current review rounds
+    assert "OLD-FINDING" not in final_review.split("## Review history", 1)[0]
     assert git.removed and not summary.retained_worktrees
     run_record = store.load_run(summary.context.run_id)
     assert any(event.kind.value == "push_completed" for event in run_record.events)
