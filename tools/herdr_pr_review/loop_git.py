@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import subprocess
 import tempfile
 import uuid
@@ -132,10 +133,18 @@ def run_command(
 class CommentRunner(Protocol):
     """既存の PR コメント upsert helper に渡す差し替え可能 runner。"""
 
-    def __call__(self, args: Sequence[str], *, input_text: str | None = None) -> subprocess.CompletedProcess[str]: ...
+    def __call__(
+        self,
+        args: Sequence[str],
+        *,
+        input_text: str | None = None,
+        cwd: Path | None = None,
+    ) -> subprocess.CompletedProcess[str]: ...
 
 
-def _comment_command(args: Sequence[str], *, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+def _comment_command(
+    args: Sequence[str], *, input_text: str | None = None, cwd: Path | None = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         list(args),
         input=input_text,
@@ -144,6 +153,7 @@ def _comment_command(args: Sequence[str], *, input_text: str | None = None) -> s
         check=False,
         shell=False,
         stdin=subprocess.DEVNULL if input_text is None else None,
+        cwd=cwd,
     )
 
 
@@ -280,7 +290,8 @@ class GitPrAdapter:
                 target.repository.value,
                 "--json",
                 "number,state,headRefName,headRefOid,headRepository",
-            )
+            ),
+            cwd=self.repo_root,
         )
         try:
             payload = json.loads(result.stdout)
@@ -405,6 +416,7 @@ class GitPrAdapter:
         actual_head = self._git("-C", str(worktree), "rev-parse", "HEAD").stdout.strip()
         if actual_head != base_sha:
             raise GitAdapterError("worktree HEAD changed before commit")
+        self._assert_initialized_gitlinks_pinned(worktree, base_sha)
         tracked = self._git("-C", str(worktree), "diff", "--name-only", "--no-renames", "-z", base_sha, "--").stdout
         untracked = self._git("-C", str(worktree), "ls-files", "--others", "--exclude-standard", "-z").stdout
         paths = tuple(sorted(set(path for path in (*tracked.split("\0"), *untracked.split("\0")) if path)))
@@ -415,18 +427,53 @@ class GitPrAdapter:
                 raise GitAdapterError("symlink changes are forbidden")
         return paths
 
-    def _source_tree_sha(self, worktree: Path, base_sha: str) -> str:
-        """Build a Git tree from pinned sources, treating gitlinks as opaque entries."""
+    def _gitlink_entries(self, worktree: Path, base_sha: str) -> tuple[tuple[str, str], ...]:
         listing = self._run(("git", "-C", str(worktree), "ls-tree", "-r", "-z", "--full-tree", base_sha)).stdout
-        gitlinks: list[str] = []
+        entries: list[tuple[str, str]] = []
         for entry in listing.split("\0"):
             if not entry:
                 continue
             metadata, separator, path = entry.partition("\t")
-            if not separator:
+            fields = metadata.split()
+            if not separator or len(fields) != 3:
                 raise GitAdapterError("pinned source tree listing could not be parsed")
-            if metadata.startswith("160000 commit "):
-                gitlinks.append(path)
+            if fields[0] == "160000" and fields[1] == "commit":
+                entries.append((path, fields[2]))
+        return tuple(entries)
+
+    def _assert_initialized_gitlinks_pinned(self, worktree: Path, base_sha: str) -> None:
+        gitlinks = self._gitlink_entries(worktree, base_sha)
+        if not gitlinks:
+            return
+        worktree_gitdir = Path(
+            self._git("-C", str(worktree), "rev-parse", "--path-format=absolute", "--git-dir").stdout.strip()
+        ).resolve()
+        modules_dir = worktree_gitdir / "modules"
+        for relative, pinned_sha in gitlinks:
+            module_path = worktree.joinpath(*PurePosixPath(relative).parts)
+            cursor = worktree
+            for part in PurePosixPath(relative).parts:
+                cursor = cursor / part
+                if cursor.is_symlink():
+                    raise GitAdapterError("initialized gitlink path is a symlink")
+            if not module_path.is_dir() or not (module_path / ".git").is_file():
+                continue
+            top = self._git("-C", str(module_path), "rev-parse", "--show-toplevel", check=False)
+            gitdir = self._git("-C", str(module_path), "rev-parse", "--path-format=absolute", "--git-dir", check=False)
+            if top.returncode != 0 or gitdir.returncode != 0:
+                raise GitAdapterError("initialized gitlink HEAD could not be verified")
+            actual_root = Path(top.stdout.strip()).resolve()
+            actual_gitdir = Path(gitdir.stdout.strip()).resolve()
+            if actual_root != module_path.resolve() or not actual_gitdir.is_relative_to(modules_dir):
+                continue
+            head = self._git("-C", str(module_path), "rev-parse", "--verify", "HEAD", check=False)
+            if head.returncode != 0 or head.stdout.strip() != pinned_sha:
+                raise GitAdapterError(f"initialized gitlink HEAD differs from pinned entry: {relative}")
+
+    def _source_tree_sha(self, worktree: Path, base_sha: str) -> str:
+        """Build a Git tree from pinned sources, treating gitlinks as opaque entries."""
+        self._assert_initialized_gitlinks_pinned(worktree, base_sha)
+        gitlinks = [path for path, _sha in self._gitlink_entries(worktree, base_sha)]
         pathspecs = (".", *(f":(top,exclude,literal){path}" for path in gitlinks))
         object_directory = Path(
             self._run(
@@ -472,17 +519,64 @@ class GitPrAdapter:
             raise GitAdapterError("canonical source tree identity is invalid")
         return tree
 
-    @staticmethod
-    def _fingerprint_tree_sha(tree_sha: str) -> str:
-        return hashlib.sha256(tree_sha.encode("ascii")).hexdigest()
+    def _raw_source_sha(self, worktree: Path, base_sha: str) -> str:
+        """Hash raw source bytes and modes without descending into gitlinks."""
+        gitlinks = {path for path, _sha in self._gitlink_entries(worktree, base_sha)}
+        listing = self._git(
+            "-C",
+            str(worktree),
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ).stdout
+        paths = sorted({path for path in listing.split("\0") if path})
+        digest = hashlib.sha256()
+        for relative in paths:
+            if relative in gitlinks or any(relative.startswith(f"{path}/") for path in gitlinks):
+                continue
+            source = worktree.joinpath(*PurePosixPath(relative).parts)
+            cursor = worktree
+            for part in PurePosixPath(relative).parts[:-1]:
+                cursor = cursor / part
+                if cursor.is_symlink():
+                    raise GitAdapterError("source path traverses a symlink directory")
+            try:
+                metadata = source.lstat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(metadata.st_mode):
+                mode = b"120000"
+                content = os.fsencode(os.readlink(source))
+            elif stat.S_ISREG(metadata.st_mode):
+                mode = b"100755" if metadata.st_mode & 0o111 else b"100644"
+                try:
+                    content = source.read_bytes()
+                except OSError as error:
+                    raise GitAdapterError("raw source bytes could not be read") from error
+            elif stat.S_ISDIR(metadata.st_mode):
+                continue
+            else:
+                raise GitAdapterError("source path is not a regular file or symlink")
+            for field in (os.fsencode(relative), mode, content):
+                digest.update(len(field).to_bytes(8, "big"))
+                digest.update(field)
+        return digest.hexdigest()
 
     def fingerprint(self, worktree: Path, *, base_sha: str) -> str:
-        """Return a SHA-256 fingerprint derived from the canonical Git source tree."""
+        """Bind canonical Git tree identity to raw non-gitlink source bytes and modes."""
         snapshot = self._owned_snapshot(worktree)
         if base_sha != snapshot.head_sha:
             raise GitAdapterError("requested fingerprint base differs from the owned worktree head")
         resolved = self._validate_worktree(worktree, snapshot)
-        return self._fingerprint_tree_sha(self._source_tree_sha(resolved, base_sha))
+        raw_before = self._raw_source_sha(resolved, base_sha)
+        tree_sha = self._source_tree_sha(resolved, base_sha)
+        raw_after = self._raw_source_sha(resolved, base_sha)
+        if raw_before != raw_after:
+            raise GitAdapterError("raw source bytes changed while computing canonical fingerprint")
+        canonical_sha = hashlib.sha256(tree_sha.encode("ascii")).hexdigest()
+        return hashlib.sha256(f"{canonical_sha}:{raw_after}".encode("ascii")).hexdigest()
 
     @staticmethod
     def _text(value: str | bytes | None) -> str:
@@ -617,9 +711,10 @@ class GitPrAdapter:
         staged_paths = tuple(sorted(path for path in staged.split("\0") if path))
         if staged_paths != paths:
             raise GitAdapterError("Git staged paths differ from the verified changed paths")
+        staged_fingerprint = self.fingerprint(worktree, base_sha=base_sha)
+        if staged_fingerprint != verified_fingerprint:
+            raise GitAdapterError("canonical or raw source files changed while staging adopted paths")
         source_tree = self._source_tree_sha(worktree, base_sha)
-        if self._fingerprint_tree_sha(source_tree) != verified_fingerprint:
-            raise GitAdapterError("source tree changed while staging adopted paths")
         self._git("-C", str(worktree), "diff", "--cached", "--check", base_sha, "--")
         expected_tree = self._git("-C", str(worktree), "write-tree").stdout.strip()
         if expected_tree != source_tree:
@@ -637,11 +732,10 @@ class GitPrAdapter:
         ):
             raise GitAdapterError("new commit is not the verified direct child tree of the fixed head")
         committed_source_tree = self._source_tree_sha(worktree, base_sha)
-        if (
-            committed_source_tree != committed_tree
-            or self._fingerprint_tree_sha(committed_source_tree) != verified_fingerprint
-        ):
-            raise GitAdapterError("commit hook changed the verified source tree")
+        if committed_source_tree != committed_tree:
+            raise GitAdapterError("commit hook changed the verified canonical source tree")
+        if self.fingerprint(worktree, base_sha=base_sha) != verified_fingerprint:
+            raise GitAdapterError("commit hook changed verified raw source bytes or modes")
         status = self._git("-C", str(worktree), "status", "--porcelain=v1", "--untracked-files=all").stdout
         if status:
             raise GitAdapterError("worktree is not clean after the commit")
@@ -671,7 +765,7 @@ class GitPrAdapter:
         parents = self._git("-C", str(owned_worktree), "rev-list", "--parents", "-n", "1", commit_sha).stdout.split()
         if worktree_head != commit_sha or len(parents) != 2 or parents[1] != snapshot.head_sha:
             raise GitAdapterError("push commit is not the verified direct child of the PR snapshot")
-        remote = self._run(("git", "ls-remote", "--heads", url, ref))
+        remote = self._run(("git", "ls-remote", "--heads", url, ref), cwd=self.repo_root)
         rows = [line.split() for line in remote.stdout.splitlines() if line.strip()]
         if len(rows) != 1 or len(rows[0]) != 2 or rows[0][1] != ref or rows[0][0] != snapshot.head_sha:
             raise GitAdapterError("remote branch is missing or no longer equals the expected PR source SHA")
@@ -692,13 +786,19 @@ class GitPrAdapter:
         upsert = getattr(module, "upsert", None)
         if not callable(upsert):
             raise GitAdapterError("existing PR comment upsert helper has no callable upsert API")
+
+        def scoped_comment_runner(
+            args: Sequence[str], *, input_text: str | None = None
+        ) -> subprocess.CompletedProcess[str]:
+            return self.comment_runner(args, input_text=input_text, cwd=self.repo_root)
+
         try:
             cast(Any, upsert)(
                 target.number,
                 target.repository.value,
                 "maatlog-pr-review-loop",
                 body,
-                runner=self.comment_runner,
+                runner=scoped_comment_runner,
             )
         except Exception as error:
             raise GitAdapterError("PR status comment upsert failed") from error

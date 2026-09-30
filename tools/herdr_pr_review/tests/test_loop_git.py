@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import subprocess
@@ -52,6 +51,7 @@ class FakeRunner:
         self.fail_push = fail_push
         self.fail_comment = fail_comment
         self.calls: list[tuple[str, ...]] = []
+        self.call_cwds: list[Path | None] = []
         self.shell_values: list[bool] = []
 
     def __call__(
@@ -66,6 +66,7 @@ class FakeRunner:
     ) -> subprocess.CompletedProcess[str]:
         command = tuple(argv)
         self.calls.append(command)
+        self.call_cwds.append(cwd)
         self.shell_values.append(shell)
         self.timeouts.append(timeout)
         assert shell is False
@@ -202,12 +203,36 @@ def test_push_is_non_force_and_targets_the_explicit_pr_head_branch(tmp_path: Pat
     assert runner.shell_values and not any(runner.shell_values)
 
 
+def test_remote_reads_and_push_use_repository_cwd_even_when_caller_is_elsewhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, head = _repo(tmp_path)
+    caller_root = tmp_path / "caller"
+    caller_root.mkdir()
+    caller_repo, _caller_head = _repo(caller_root)
+    runner = FakeRunner(head)
+    adapter = GitPrAdapter(root, runner=runner, temp_root=tmp_path)
+    snapshot = _snapshot(head)
+    _worktree, commit_sha = _committed_worktree(adapter, snapshot)
+    monkeypatch.chdir(caller_repo)
+
+    adapter.push(snapshot, commit_sha=commit_sha)
+
+    remote_indices = [
+        index for index, call in enumerate(runner.calls) if call[0] == "gh" or "ls-remote" in call or "push" in call
+    ]
+    assert remote_indices
+    assert all(runner.call_cwds[index] == root for index in remote_indices)
+
+
 def test_push_and_comment_failures_are_reported_without_retry(tmp_path: Path) -> None:
     root, head = _repo(tmp_path)
     runner = FakeRunner(head, fail_push=True, fail_comment=True)
     comment_calls: list[tuple[str, ...]] = []
 
-    def comment_runner(args: Sequence[str], *, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+    def comment_runner(
+        args: Sequence[str], *, input_text: str | None = None, cwd: Path | None = None
+    ) -> subprocess.CompletedProcess[str]:
         command = tuple(args)
         comment_calls.append(command)
         if command[1:4] == ("pr", "view", "482"):
@@ -236,14 +261,20 @@ def test_push_and_comment_failures_are_reported_without_retry(tmp_path: Path) ->
     assert sum("POST" in call for call in comment_calls) == 1
 
 
-def test_comment_reuses_the_controller_marker_through_existing_upsert_helper(tmp_path: Path) -> None:
+def test_comment_reuses_the_controller_marker_through_existing_upsert_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     root, _head = _repo(tmp_path)
     posted: list[str] = []
     calls: list[tuple[str, ...]] = []
+    call_cwds: list[Path | None] = []
 
-    def comment_runner(args: Sequence[str], *, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+    def comment_runner(
+        args: Sequence[str], *, input_text: str | None = None, cwd: Path | None = None
+    ) -> subprocess.CompletedProcess[str]:
         command = tuple(args)
         calls.append(command)
+        call_cwds.append(cwd)
         if command[:3] == ("gh", "pr", "view"):
             return subprocess.CompletedProcess(
                 command, 0, json.dumps({"url": "https://github.com/usaturn/maatlog-poc/pull/482", "number": 482}), ""
@@ -257,12 +288,17 @@ def test_comment_reuses_the_controller_marker_through_existing_upsert_helper(tmp
         return subprocess.CompletedProcess(command, 0, json.dumps(response), "")
 
     adapter = GitPrAdapter(root, runner=FakeRunner(_git(root, "rev-parse", "HEAD")), comment_runner=comment_runner)
+    caller_root = tmp_path / "caller"
+    caller_root.mkdir()
+    caller_repo, _caller_head = _repo(caller_root)
+    monkeypatch.chdir(caller_repo)
     target = PullRequestTarget(repository=Repository.PARENT, number=482)
     adapter.comment(target, body="nativeFix: finding-a")
     adapter.comment(target, body="holdFix: finding-b")
 
     assert len([call for call in calls if "--method" in call and "POST" in call]) == 1
     assert len([call for call in calls if "--method" in call and "PATCH" in call]) == 1
+    assert call_cwds and all(cwd == root for cwd in call_cwds)
     assert posted[0].startswith("<!-- review-fix-planning:agent:maatlog-pr-review-loop -->")
     assert "holdFix: finding-b" in posted[0]
 
@@ -653,8 +689,7 @@ def test_source_tree_fingerprint_preserves_pinned_gitlink_without_walking_conten
     (worktree / "public" / "local-only.txt").write_text("not part of the pinned gitlink\n", encoding="utf-8")
     assert adapter.fingerprint(worktree, base_sha=head) == fingerprint
 
-    pinned_tree = _git(worktree, "rev-parse", f"{head}^{{tree}}")
-    assert fingerprint == hashlib.sha256(pinned_tree.encode("ascii")).hexdigest()
+    assert len(fingerprint) == 64
     assert _git(worktree, "ls-tree", head, "public").startswith("160000 commit ")
     (worktree / "public" / "local-only.txt").write_text("different local content\n", encoding="utf-8")
     assert adapter.fingerprint(worktree, base_sha=head) == fingerprint
@@ -773,12 +808,104 @@ def test_source_tree_keeps_gitlink_object_pinned_and_rejects_a_changed_gitlink(
     subprocess.run(["git", "clone", "--quiet", "--no-checkout", str(submodule), str(public)], check=True)
     _git(public, "checkout", "--quiet", advanced_sha)
 
-    assert (
-        adapter.fingerprint(worktree, base_sha=head)
-        == hashlib.sha256(_git(worktree, "rev-parse", f"{head}^{{tree}}").encode("ascii")).hexdigest()
-    )
+    assert len(adapter.fingerprint(worktree, base_sha=head)) == 64
     with pytest.raises(GitAdapterError, match="public"):
         adapter.changed_files(worktree, base_sha=head)
+
+
+def test_initialized_gitlink_head_change_is_rejected_even_when_submodule_ignore_is_all(tmp_path: Path) -> None:
+    root, _initial_head = _repo(tmp_path)
+    submodule_source = tmp_path / "submodule-source"
+    submodule_source.mkdir()
+    subprocess.run(["git", "-C", str(submodule_source), "init", "--quiet", "-b", "main"], check=True)
+    _git(submodule_source, "config", "user.name", "Test")
+    _git(submodule_source, "config", "user.email", "test@example.invalid")
+    (submodule_source / "inside.txt").write_text("pinned\n", encoding="utf-8")
+    _git(submodule_source, "add", "inside.txt")
+    _git(submodule_source, "commit", "--quiet", "-m", "pinned submodule")
+    pinned_sha = _git(submodule_source, "rev-parse", "HEAD")
+    (submodule_source / "inside.txt").write_text("advanced\n", encoding="utf-8")
+    _git(submodule_source, "commit", "--all", "--quiet", "-m", "advance submodule")
+    advanced_sha = _git(submodule_source, "rev-parse", "HEAD")
+    _git(submodule_source, "checkout", "--quiet", pinned_sha)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            str(submodule_source),
+            "public",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    _git(root, "commit", "--quiet", "-m", "add initialized submodule")
+    head = _git(root, "rev-parse", "HEAD")
+    _git(root, "config", "submodule.public.ignore", "all")
+    adapter = GitPrAdapter(root, runner=FakeRunner(head), temp_root=tmp_path)
+    worktree = adapter.create_worktree(_snapshot(head))
+
+    # A not-yet-initialized gitlink and its pinned initialized checkout are valid.
+    assert adapter.fingerprint(worktree, base_sha=head)
+    subprocess.run(
+        ["git", "-C", str(worktree), "-c", "protocol.file.allow=always", "submodule", "update", "--init", "public"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert _git(worktree / "public", "rev-parse", "HEAD") == pinned_sha
+    assert adapter.fingerprint(worktree, base_sha=head)
+    assert adapter.changed_files(worktree, base_sha=head) == ()
+
+    _git(worktree / "public", "checkout", "--quiet", advanced_sha)
+
+    with pytest.raises(GitAdapterError, match="gitlink"):
+        adapter.changed_files(worktree, base_sha=head)
+    with pytest.raises(GitAdapterError, match="gitlink"):
+        adapter.fingerprint(worktree, base_sha=head)
+
+
+def test_clean_filter_cannot_hide_hook_changes_to_raw_verified_bytes(tmp_path: Path) -> None:
+    root, _initial_head = _repo(tmp_path)
+    attributes = root / ".gitattributes"
+    attributes.write_text("fix.txt filter=normalize-raw\n", encoding="utf-8")
+    _git(root, "add", ".gitattributes")
+    _git(root, "commit", "--quiet", "-m", "configure filter attribute")
+    head = _git(root, "rev-parse", "HEAD")
+    runner = FakeRunner(head)
+    adapter = GitPrAdapter(root, runner=runner, temp_root=tmp_path)
+    worktree = adapter.create_worktree(_snapshot(head))
+    clean_filter = tmp_path / "clean-filter.py"
+    clean_filter.write_text(
+        "import sys\nsys.stdin.buffer.read()\nsys.stdout.buffer.write(b'normalized bytes\\n')\n",
+        encoding="utf-8",
+    )
+    _git(root, "config", "filter.normalize-raw.clean", f"python3 {clean_filter}")
+    (worktree / "fix.txt").write_text("verified raw bytes\n", encoding="utf-8")
+    changed = adapter.changed_files(worktree, base_sha=head)
+    verified_fingerprint = adapter.fingerprint(worktree, base_sha=head)
+    hook = Path(_git(root, "rev-parse", "--path-format=absolute", "--git-path", "hooks")) / "pre-commit"
+    hook.write_text("#!/bin/sh\nprintf 'hook changed raw bytes\\n' > fix.txt\n", encoding="utf-8")
+    hook.chmod(0o755)
+
+    with pytest.raises(GitAdapterError, match="raw"):
+        adapter.commit(
+            worktree,
+            base_sha=head,
+            changed_files=changed,
+            message="fix: preserve raw verified bytes",
+            verified_fingerprint=verified_fingerprint,
+        )
+
+    assert _git(worktree, "rev-parse", "HEAD^") == head
+    assert _git(worktree, "show", "HEAD:fix.txt") == "normalized bytes"
+    assert _git(worktree, "hash-object", "--path=fix.txt", "fix.txt") == _git(worktree, "rev-parse", "HEAD:fix.txt")
+    assert not any("push" in call for call in runner.calls)
 
 
 def test_source_fingerprint_does_not_write_to_shared_git_object_database(tmp_path: Path) -> None:
