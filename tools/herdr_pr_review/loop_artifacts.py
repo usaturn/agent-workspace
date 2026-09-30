@@ -3,11 +3,12 @@
 import hashlib
 import json
 import os
+import subprocess
 import tempfile
 from pathlib import Path
-from typing import TypeVar
+from typing import TypeVar, cast, get_args, get_origin
 
-from pydantic import ValidationError, field_validator
+from pydantic import BaseModel, ValidationError, field_validator
 
 from tools.herdr_pr_review.loop_models import (
     EffectiveLoopSettings,
@@ -94,6 +95,110 @@ def _root_path(root: Path) -> Path:
     if not resolved.is_dir():
         raise ArtifactError(root, "artifact root is not a directory")
     return resolved
+
+
+def _git_read(root: Path, *args: str) -> str:
+    environment = os.environ.copy()
+    for name in (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+    ):
+        environment.pop(name, None)
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(root), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=environment,
+        )
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ArtifactError(root, "could not verify the canonical parent Git checkout") from error
+    return completed.stdout.strip()
+
+
+def _is_parent_origin(origin: str) -> bool:
+    value = origin.strip().lower()
+    if value.startswith("git@github.com:"):
+        repository = value.removeprefix("git@github.com:")
+    elif value.startswith(("https://github.com/", "http://github.com/", "ssh://git@github.com/")):
+        repository = value.rsplit("github.com/", maxsplit=1)[-1]
+    else:
+        return False
+    return repository.removesuffix(".git").rstrip("/") == "usaturn/maatlog-poc"
+
+
+def _require_canonical_parent_root(root: Path) -> Path:
+    """Require the primary, non-linked checkout for the parent repository."""
+    base = _root_path(root)
+    top_level = Path(_git_read(base, "rev-parse", "--show-toplevel")).resolve()
+    git_dir = Path(_git_read(base, "rev-parse", "--absolute-git-dir")).resolve()
+    common_dir = Path(_git_read(base, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
+    if top_level != base:
+        raise ArtifactError(root, "artifact root must be the canonical parent repository root")
+    if git_dir != common_dir or not (base / ".git").is_dir() or (base / ".git").is_symlink():
+        raise ArtifactError(root, "artifact root must be the parent main checkout, not a linked worktree")
+    if git_dir != (base / ".git").resolve():
+        raise ArtifactError(root, "artifact root is not the canonical parent main checkout")
+
+    records = _git_read(base, "worktree", "list", "--porcelain").split("\n\n")
+    primary_entry = next(
+        (record.splitlines() for record in records if f"worktree {base}" in record.splitlines()),
+        None,
+    )
+    if primary_entry is None or any(line.startswith("gitdir ") for line in primary_entry):
+        raise ArtifactError(root, "artifact root is not the parent main worktree")
+    origin = _git_read(base, "config", "--local", "--get", "remote.origin.url")
+    if not _is_parent_origin(origin):
+        raise ArtifactError(root, "artifact root origin is not usaturn/maatlog-poc")
+    return base
+
+
+def _model_types(annotation: object) -> tuple[type[BaseModel], ...]:
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return (annotation,)
+    return tuple(model for argument in get_args(annotation) for model in _model_types(argument))
+
+
+def _require_explicit_schema_versions(
+    payload: object,
+    model_type: type[BaseModel],
+    *,
+    path: Path,
+    location: str = "$",
+) -> None:
+    if not isinstance(payload, dict):
+        return
+    mapping = cast(dict[str, object], payload)
+    if "schema_version" in model_type.model_fields and "schema_version" not in mapping:
+        raise ArtifactError(path, f"{location} is missing required schema_version")
+    for field_name, field_info in model_type.model_fields.items():
+        if field_name not in mapping:
+            continue
+        value: object = mapping[field_name]
+        nested_models = _model_types(field_info.annotation)
+        if not nested_models:
+            continue
+        children: tuple[tuple[object, str], ...]
+        if get_origin(field_info.annotation) in (list, tuple, set, frozenset):
+            if not isinstance(value, (list, tuple)):
+                continue
+            elements = cast(list[object] | tuple[object, ...], value)
+            children = tuple((item, f"{location}.{field_name}[{index}]") for index, item in enumerate(elements))
+        else:
+            children = ((value, f"{location}.{field_name}"),)
+        for child, child_location in children:
+            for nested_model in nested_models:
+                _require_explicit_schema_versions(child, nested_model, path=path, location=child_location)
 
 
 def _safe_path(root: Path, relative: Path, *, create_parent: bool = False) -> Path:
@@ -187,7 +292,8 @@ def save_plan_spec(plan: LoopPlan, path: Path, *, root: Path) -> ArtifactReferen
     _require_spec_path(path)
     if path != plan.spec_path:
         raise ArtifactError(path, "Spec path does not match the plan")
-    destination = _safe_path(root, path, create_parent=True)
+    artifact_root = _require_canonical_parent_root(root)
+    destination = _safe_path(artifact_root, path, create_parent=True)
     contents = render_plan_spec(plan).encode("utf-8")
     temporary: Path | None = None
     try:
@@ -218,6 +324,22 @@ def save_plan_spec(plan: LoopPlan, path: Path, *, root: Path) -> ArtifactReferen
     return ArtifactReference(path=path, sha256=hashlib.sha256(contents).hexdigest())
 
 
+def _validate_plan_spec_at_root(
+    path: Path,
+    expected_sha256: str,
+    *,
+    plan: LoopPlan,
+    artifact_root: Path,
+) -> ArtifactReference:
+    _require_spec_path(path)
+    if path != plan.spec_path:
+        raise ArtifactError(path, "Spec path does not match the plan")
+    contents = _read_verified(path, root=artifact_root, expected_sha256=expected_sha256)
+    if contents != render_plan_spec(plan).encode("utf-8"):
+        raise ArtifactError(path, "Spec content does not match canonical plan rendering")
+    return ArtifactReference(path=path, sha256=expected_sha256)
+
+
 def validate_plan_spec(
     path: Path,
     expected_sha256: str,
@@ -226,13 +348,8 @@ def validate_plan_spec(
     root: Path,
 ) -> ArtifactReference:
     """path/hash に加え、Spec 全文が canonical renderer の出力と一致することを検証する。"""
-    _require_spec_path(path)
-    if path != plan.spec_path:
-        raise ArtifactError(path, "Spec path does not match the plan")
-    contents = _read_verified(path, root=root, expected_sha256=expected_sha256)
-    if contents != render_plan_spec(plan).encode("utf-8"):
-        raise ArtifactError(path, "Spec content does not match canonical plan rendering")
-    return ArtifactReference(path=path, sha256=expected_sha256)
+    artifact_root = _require_canonical_parent_root(root)
+    return _validate_plan_spec_at_root(path, expected_sha256, plan=plan, artifact_root=artifact_root)
 
 
 # Existing callers retain the general validator name; both names use the same implementation.
@@ -285,8 +402,13 @@ def load_result(
     """参照先の hash を検証してから JSON を型検証し、必要なら run/head も照合する。"""
     contents = _read_verified(reference.path, root=root, expected_sha256=reference.sha256)
     try:
-        result = model_type.model_validate_json(contents)
-    except (ValidationError, ValueError, json.JSONDecodeError) as error:
+        payload = json.loads(contents)
+    except ValueError as error:
+        raise ArtifactError(reference.path, "result JSON is invalid") from error
+    _require_explicit_schema_versions(payload, model_type, path=reference.path)
+    try:
+        result = model_type.model_validate(payload)
+    except (ValidationError, ValueError, TypeError) as error:
         raise ArtifactError(reference.path, "result JSON is invalid") from error
     if expected_context is not None:
         result_context = getattr(result, "context", None)
@@ -304,7 +426,13 @@ def validate_plan_artifacts(
     root: Path,
 ) -> LoopPlan:
     """計画の意味を検証した後、レビュー入力と Spec の実ファイル hash を確認する。"""
+    artifact_root = _require_canonical_parent_root(root)
     checked = validate_plan(plan, context=context, settings=settings, manifest=manifest)
-    validate_manifest_inputs(manifest, root=root)
-    validate_plan_spec(plan.spec_path, plan.spec_sha256, plan=plan, root=root)
+    validate_manifest_inputs(manifest, root=artifact_root)
+    _validate_plan_spec_at_root(
+        plan.spec_path,
+        plan.spec_sha256,
+        plan=plan,
+        artifact_root=artifact_root,
+    )
     return checked

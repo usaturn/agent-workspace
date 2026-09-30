@@ -259,6 +259,65 @@ def test_hold_action_rejects_unknown_classifications(original: str, action: str)
         apply_hold_action(original, action)
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("uv", "run", "pytest", "tests/test_module.py"),
+        ("uv", "run", "--project", "tools/devenv", "--no-sync", "ruff", "check", "tools/herdr_pr_review"),
+        ("uv", "run", "pyright", "--project", "tools/devenv/pyproject.toml"),
+        ("./scripts/ci/verify-devenv.sh",),
+        ("./scripts/ci/verify.sh", "quick"),
+    ],
+)
+def test_fix_finding_accepts_documented_verification_commands(argv: tuple[str, ...]) -> None:
+    finding = PlanFinding(
+        id="R-1",
+        content="Finding R-1",
+        source="review-1",
+        original_disposition=Disposition.FIX,
+        reason="Triage rationale",
+        final_disposition=Disposition.FIX,
+        decision_reason="Implement the fix",
+        fix_approach="Correct the behavior",
+        change_targets=("src/module.py",),
+        verification="Run verification",
+        verification_argv=(argv,),
+    )
+    assert finding.verification_argv == (argv,)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("sh", "-c", "echo unsafe"),
+        ("bash", "-c", "echo unsafe"),
+        ("python", "-c", "print('unsafe')"),
+        ("uv", "run", "sh", "-c", "echo unsafe"),
+        ("uv", "run", "bash", "-c", "echo unsafe"),
+        ("uv", "run", "python", "-c", "print('unsafe')"),
+        ("uv", "run", "python", "-m", "pytest"),
+        ("uv", "run", "unknown-tool", "--version"),
+        ("./scripts/ci/verify.sh", "not-a-profile"),
+        ("./scripts/ci/verify-devenv.sh", "extra"),
+    ],
+)
+def test_fix_finding_rejects_unsupported_or_shell_evaluating_verification_commands(argv: tuple[str, ...]) -> None:
+    with pytest.raises(ValidationError, match="verification|command"):
+        PlanFinding(
+            id="R-1",
+            content="Finding R-1",
+            source="review-1",
+            original_disposition=Disposition.FIX,
+            reason="Triage rationale",
+            final_disposition=Disposition.FIX,
+            decision_reason="Implement the fix",
+            fix_approach="Correct the behavior",
+            change_targets=("src/module.py",),
+            verification="Run verification",
+            verification_argv=(argv,),
+        )
+
+
 def test_plan_requires_exact_raw_manifest_findings_and_preserves_planner_triage() -> None:
     manifest = _manifest()
     settings = resolve_loop_settings(ReviewConfig.model_validate({"reviewers": ["a"], "planner": "a"}).loop)
@@ -385,7 +444,7 @@ def test_validate_plan_converts_hold_to_fix_when_selected() -> None:
         fix_approach="Remove the latent bug",
         change_targets=("src/module.py",),
         verification="Run the focused tests",
-        verification_argv=(("pytest", "-q"),),
+        verification_argv=(("uv", "run", "pytest", "-q"),),
     )
     plan = _plan(manifest, findings=(finding,), policy="fix", provenance=SettingProvenance.CONFIG)
     settings = resolve_loop_settings(

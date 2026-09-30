@@ -250,6 +250,41 @@ class ReviewManifest(StrictModel):
         return self
 
 
+def _validate_verification_command(argv: tuple[str, ...]) -> None:
+    """Allow only direct uv test/lint/type commands or the repository verification scripts.
+
+    Supported forms are ``uv run [--project PATH] [--no-sync] [--locked]
+    {pytest,ruff,pyright} ...``, ``./scripts/ci/verify-devenv.sh``, and
+    ``./scripts/ci/verify.sh {static,quick,full}``. Callers must execute each
+    argv with ``shell=False``; arbitrary interpreters and command wrappers are rejected.
+    This limits command forms, not code executed by repository tests or scripts.
+    """
+    if argv[0] == "./scripts/ci/verify-devenv.sh":
+        if len(argv) != 1:
+            raise ValueError("unsupported verification command arguments")
+        return
+    if argv[0] == "./scripts/ci/verify.sh":
+        if len(argv) != 2 or argv[1] not in {"static", "quick", "full"}:
+            raise ValueError("unsupported verification script profile")
+        return
+    if argv[0] != "uv" or len(argv) < 3 or argv[1] != "run":
+        raise ValueError("unsupported verification command; use uv run pytest/ruff/pyright or a verify script")
+
+    index = 2
+    while index < len(argv):
+        argument = argv[index]
+        if argument == "--project":
+            if index + 1 >= len(argv) or not argv[index + 1] or argv[index + 1].startswith("-"):
+                raise ValueError("uv run --project requires a project path")
+            index += 2
+        elif argument in {"--no-sync", "--locked"}:
+            index += 1
+        else:
+            break
+    if index >= len(argv) or argv[index] not in {"pytest", "ruff", "pyright"}:
+        raise ValueError("unsupported verification command; use uv run pytest/ruff/pyright or a verify script")
+
+
 class PlanFinding(StrictModel):
     """計画上の指摘。元分類・理由を保ち、採否と Fix の実施内容を別に記録する。"""
 
@@ -290,7 +325,9 @@ class PlanFinding(StrictModel):
         for argv in value:
             if not argv:
                 raise ValueError("verification argv must not be empty")
-            checked.append(tuple(_nonblank(argument) for argument in argv))
+            command = tuple(_nonblank(argument) for argument in argv)
+            _validate_verification_command(command)
+            checked.append(command)
         return tuple(checked)
 
     @model_validator(mode="after")

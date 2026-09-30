@@ -1,5 +1,8 @@
 import hashlib
+import json
+import subprocess
 from pathlib import Path
+from typing import cast
 
 import pytest
 from pydantic import ValidationError
@@ -34,9 +37,28 @@ from tools.herdr_pr_review.loop_models import (
     SettingProvenance,
     VerificationResult,
 )
-from tools.herdr_pr_review.models import Repository
+from tools.herdr_pr_review.models import Repository, StrictModel
 
 HEAD = "a" * 40
+PARENT_ORIGIN = "https://github.com/usaturn/maatlog-poc.git"
+
+
+def _git(root: Path, *args: str) -> str:
+    completed = subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True)
+    return completed.stdout.strip()
+
+
+def _canonical_parent_repo(tmp_path: Path, name: str = "parent") -> Path:
+    root = tmp_path / name
+    root.mkdir()
+    _git(root, "init", "--quiet")
+    _git(root, "remote", "add", "origin", PARENT_ORIGIN)
+    _git(root, "config", "user.name", "Test")
+    _git(root, "config", "user.email", "test@example.invalid")
+    (root / "README.md").write_text("fixture\n", encoding="utf-8")
+    _git(root, "add", "README.md")
+    _git(root, "commit", "--quiet", "-m", "fixture")
+    return root
 
 
 def _context(phase: LoopPhase = LoopPhase.REVIEW, *, run_id: str = "run-1", head: str = HEAD) -> LoopContext:
@@ -216,6 +238,39 @@ def test_failed_result_is_preserved_as_failed_on_disk(tmp_path: Path) -> None:
     assert loaded.detail == "tests failed"
 
 
+def test_result_loader_requires_explicit_schema_versions_recursively(tmp_path: Path) -> None:
+    result = VerificationResult(
+        context=_context(LoopPhase.VERIFY),
+        status=ExecutionStatus.COMPLETED,
+        checked_head_sha=HEAD,
+        commands=("uv run pytest -q",),
+        detail="passed",
+    )
+    root_missing = result.model_dump(mode="json")
+    root_missing.pop("schema_version")
+    context_missing = result.model_dump(mode="json")
+    cast(dict[str, object], context_missing["context"]).pop("schema_version")
+
+    manifest = _manifest(tmp_path)
+    nested_missing = manifest.model_dump(mode="json")
+    receipts = cast(list[object], nested_missing["reviews"])
+    receipt = cast(dict[str, object], receipts[0])
+    cast(dict[str, object], receipt["context"]).pop("schema_version")
+
+    cases: tuple[tuple[type[StrictModel], dict[str, object]], ...] = (
+        (VerificationResult, root_missing),
+        (VerificationResult, context_missing),
+        (ReviewManifest, nested_missing),
+    )
+    for index, (model_type, payload) in enumerate(cases):
+        path = Path(f"incoming-{index}.json")
+        contents = json.dumps(payload).encode("utf-8")
+        (tmp_path / path).write_bytes(contents)
+        reference = ArtifactReference(path=path, sha256=hashlib.sha256(contents).hexdigest())
+        with pytest.raises(ArtifactError, match="schema_version"):
+            load_result(reference, root=tmp_path, model_type=model_type)
+
+
 def test_manifest_input_validation_rejects_missing_or_modified_review(
     tmp_path: Path,
 ) -> None:
@@ -241,27 +296,29 @@ def test_manifest_input_validation_rejects_symlinked_review(tmp_path: Path) -> N
 
 
 def test_spec_validation_detects_tampering_and_symlink_escape(tmp_path: Path) -> None:
-    manifest = _manifest(tmp_path)
-    plan = _plan(tmp_path, manifest)
-    spec = tmp_path / plan.spec_path
+    root = _canonical_parent_repo(tmp_path)
+    manifest = _manifest(root)
+    plan = _plan(root, manifest)
+    spec = root / plan.spec_path
     expected = plan.spec_sha256
-    assert validate_spec(plan.spec_path, expected, plan=plan, root=tmp_path).sha256 == expected
+    assert validate_spec(plan.spec_path, expected, plan=plan, root=root).sha256 == expected
     spec.write_text("modified plan", encoding="utf-8")
     with pytest.raises(ArtifactError, match="hash"):
-        validate_spec(plan.spec_path, expected, plan=plan, root=tmp_path)
+        validate_spec(plan.spec_path, expected, plan=plan, root=root)
     spec.unlink()
     outside = tmp_path / "outside.md"
     outside.write_text("approved plan", encoding="utf-8")
     spec.symlink_to(outside)
     with pytest.raises(ArtifactError, match="symlink"):
-        validate_spec(plan.spec_path, expected, plan=plan, root=tmp_path)
+        validate_spec(plan.spec_path, expected, plan=plan, root=root)
 
 
 def test_plan_artifact_validation_binds_manifest_inputs_and_spec(
     tmp_path: Path,
 ) -> None:
-    manifest = _manifest(tmp_path)
-    plan = _plan(tmp_path, manifest)
+    root = _canonical_parent_repo(tmp_path)
+    manifest = _manifest(root)
+    plan = _plan(root, manifest)
     settings = EffectiveLoopSettings(
         max_iterations=3,
         hold_action="skip",
@@ -274,18 +331,26 @@ def test_plan_artifact_validation_binds_manifest_inputs_and_spec(
             context=_context(LoopPhase.PLAN),
             settings=settings,
             manifest=manifest,
-            root=tmp_path,
+            root=root,
         )
         == plan
     )
-    (tmp_path / "docs_draft/superpowers/plan.md").write_text("altered", encoding="utf-8")
-    with pytest.raises(ArtifactError, match="hash"):
+    with pytest.raises(ArtifactError, match="canonical|Git|git"):
         validate_plan_artifacts(
             plan,
             context=_context(LoopPhase.PLAN),
             settings=settings,
             manifest=manifest,
             root=tmp_path,
+        )
+    (root / "docs_draft/superpowers/plan.md").write_text("altered", encoding="utf-8")
+    with pytest.raises(ArtifactError, match="hash"):
+        validate_plan_artifacts(
+            plan,
+            context=_context(LoopPhase.PLAN),
+            settings=settings,
+            manifest=manifest,
+            root=root,
         )
 
 
@@ -301,25 +366,53 @@ def test_artifact_reference_rejects_invalid_sha256() -> None:
 
 
 def test_plan_spec_is_canonical_and_limited_to_superpowers_directory(tmp_path: Path) -> None:
-    manifest = _manifest(tmp_path)
-    plan = _plan(tmp_path, manifest)
+    root = _canonical_parent_repo(tmp_path)
+    manifest = _manifest(root)
+    plan = _plan(root, manifest)
     assert hasattr(loop_artifacts, "render_plan_spec")
     assert hasattr(loop_artifacts, "save_plan_spec")
     assert hasattr(loop_artifacts, "validate_plan_spec")
-    reference = loop_artifacts.save_plan_spec(plan, Path("docs_draft/superpowers/plan.md"), root=tmp_path)
-    assert loop_artifacts.validate_plan_spec(reference.path, reference.sha256, plan=plan, root=tmp_path) == reference
-    assert '"verification_argv"' in (tmp_path / reference.path).read_text(encoding="utf-8")
+    reference = loop_artifacts.save_plan_spec(plan, Path("docs_draft/superpowers/plan.md"), root=root)
+    assert loop_artifacts.validate_plan_spec(reference.path, reference.sha256, plan=plan, root=root) == reference
+    assert '"verification_argv"' in (root / reference.path).read_text(encoding="utf-8")
 
-    altered = tmp_path / reference.path
+    altered = root / reference.path
     altered.write_text("different content", encoding="utf-8")
     altered_reference = ArtifactReference(path=reference.path, sha256=_digest(altered))
     with pytest.raises(ArtifactError, match="plan|canonical"):
-        loop_artifacts.validate_plan_spec(altered_reference.path, altered_reference.sha256, plan=plan, root=tmp_path)
+        loop_artifacts.validate_plan_spec(altered_reference.path, altered_reference.sha256, plan=plan, root=root)
 
     with pytest.raises(ArtifactError, match="superpowers"):
-        loop_artifacts.save_plan_spec(plan, Path("docs_draft/elsewhere/plan.md"), root=tmp_path)
+        loop_artifacts.save_plan_spec(plan, Path("docs_draft/elsewhere/plan.md"), root=root)
     with pytest.raises(ArtifactError, match="superpowers"):
-        loop_artifacts.validate_plan_spec(Path("outside/plan.md"), "a" * 64, plan=plan, root=tmp_path)
+        loop_artifacts.validate_plan_spec(Path("outside/plan.md"), "a" * 64, plan=plan, root=root)
+
+
+def test_spec_artifact_root_must_be_canonical_parent_main_checkout(tmp_path: Path) -> None:
+    canonical = _canonical_parent_repo(tmp_path)
+    manifest = _manifest(canonical)
+    plan = _plan(canonical, manifest)
+    reference = ArtifactReference(path=plan.spec_path, sha256=plan.spec_sha256)
+    assert loop_artifacts.validate_plan_spec(plan.spec_path, reference.sha256, plan=plan, root=canonical) == reference
+
+    arbitrary = tmp_path / "arbitrary"
+    arbitrary.mkdir()
+    with pytest.raises(ArtifactError, match="canonical|Git|git"):
+        loop_artifacts.save_plan_spec(plan, plan.spec_path, root=arbitrary)
+    with pytest.raises(ArtifactError, match="canonical|Git|git"):
+        loop_artifacts.validate_plan_spec(plan.spec_path, reference.sha256, plan=plan, root=arbitrary)
+
+    foreign = _canonical_parent_repo(tmp_path, "foreign")
+    _git(foreign, "remote", "set-url", "origin", "https://github.com/other/project.git")
+    with pytest.raises(ArtifactError, match="origin|parent"):
+        loop_artifacts.save_plan_spec(plan, plan.spec_path, root=foreign)
+    with pytest.raises(ArtifactError, match="origin|parent"):
+        loop_artifacts.validate_plan_spec(plan.spec_path, reference.sha256, plan=plan, root=foreign)
+
+    linked = tmp_path / "linked"
+    _git(canonical, "worktree", "add", "--quiet", "-b", "linked-fixture", str(linked))
+    with pytest.raises(ArtifactError, match="main|linked|canonical|worktree"):
+        loop_artifacts.validate_plan_spec(plan.spec_path, reference.sha256, plan=plan, root=linked)
 
 
 def test_completed_implementation_result_is_precommit_and_binds_adopted_ids_and_start_context() -> None:
