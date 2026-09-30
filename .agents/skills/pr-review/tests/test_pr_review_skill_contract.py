@@ -500,10 +500,22 @@ def test_pr_review_reserves_helper_namespace_and_classifies_extra_scratch(skill:
 
 
 def test_private_loop_uses_previous_review_snapshot_for_history_only() -> None:
-    for path in (AGENTS_SKILL, CLAUDE_SKILL):
+    for path in (AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL):
         content = read(path)
-        private = content.split("PR 修正ループの private review request", 1)[1].split("\n- [時間予算", 1)[0]
+        private = content.split("## PR 修正ループの private review request", 1)[1].split("\n## 手順", 1)[0]
         assert "previous_review" in private
         assert "Review history" in private
         assert "今回の入力" in private or "current findings" in private
         assert "過去の指摘を今回の入力" in private or "Do not use old findings as current" in private
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_private_loop_section_follows_the_standalone_rules_instead_of_capturing_them(skill: Path) -> None:
+    content = read(skill)
+    rules = content.index("## 規約")
+    first_rule = content.index("時間予算と委譲規約", rules)
+    loop = content.index("## PR 修正ループの private review request")
+    steps = content.index("## 手順")
+    assert rules < first_rule < loop < steps
+    assert "LOOP_CONTEXT_V1=" in content[loop:steps]
+    assert "review-complete" in content[loop:steps]

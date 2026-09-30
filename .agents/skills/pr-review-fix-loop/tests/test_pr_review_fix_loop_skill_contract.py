@@ -9,6 +9,12 @@ AGENTS_REVIEW = REPO_ROOT / ".agents/skills/pr-review/SKILL.md"
 CLAUDE_REVIEW = REPO_ROOT / ".claude/skills/pr-review/SKILL.md"
 AGENTS_PLAN = REPO_ROOT / ".agents/skills/review-fix-planning/SKILL.md"
 CLAUDE_PLAN = REPO_ROOT / ".claude/skills/review-fix-planning/SKILL.md"
+DEVIN_REVIEW = REPO_ROOT / ".devin/skills/pr-review/SKILL.md"
+README = REPO_ROOT / ".devcontainer/README.md"
+COMMITTED_SOURCE_RECIPE = (
+    "git -C '<request-inspect の repository_root>' show "
+    "'<request-inspect の context.head_sha>:<finding が指す repository 相対パス>'"
+)
 
 
 def read(path: Path) -> str:
@@ -65,7 +71,8 @@ def test_loop_worker_protocol_uses_real_cli_arguments_and_versioned_raw_findings
 def test_private_planner_reads_committed_target_head_and_rejects_incomplete_hold_fixes() -> None:
     for path in (AGENTS_PLAN, CLAUDE_PLAN):
         content = read(path)
-        assert 'git -C "$REPOSITORY_ROOT" show "$HEAD_SHA:$SOURCE_PATH"' in content
+        assert COMMITTED_SOURCE_RECIPE in content
+        assert "$REPOSITORY_ROOT" not in content
         assert "COMMITTED" in content or "コミット済み" in content
         assert "repository_root" in content and "head_sha" in content
         assert (
@@ -117,15 +124,54 @@ def test_claude_executor_skill_preapproves_only_its_private_helper_commands() ->
     assert len(allowed_lines) == 1
     tools = {item.strip() for item in allowed_lines[0].removeprefix("allowed-tools:").split(",")}
     assert tools == {
+        "Read",
+        "Grep",
+        "Glob",
+        "Edit(//tmp/maatlog-pr-loop-*/worktree/**)",
+        "Write(//tmp/maatlog-pr-loop-*/worktree/**)",
         "Bash(uv run *loop_worker request-inspect *)",
         "Bash(uv run *loop_worker input-write *)",
         "Bash(uv run *loop_worker implementation-complete *)",
+        "Bash(uv run *loop_worker fail *)",
     }
 
 
 def test_private_input_write_is_documented_as_a_single_complete_write() -> None:
-    for path in (AGENTS_LOOP, CLAUDE_LOOP, AGENTS_REVIEW, CLAUDE_REVIEW, AGENTS_PLAN, CLAUDE_PLAN):
+    for path in (AGENTS_LOOP, CLAUDE_LOOP, AGENTS_REVIEW, CLAUDE_REVIEW, DEVIN_REVIEW, AGENTS_PLAN, CLAUDE_PLAN):
         content = read(path)
         assert "input-write" in content
         assert "完全な JSON で一度だけ実行する" in content, path
         assert "既存の入力は上書きできない" in content, path
+
+
+def test_private_workers_record_why_they_stop_with_the_request_bound_fail_helper() -> None:
+    for path in (AGENTS_LOOP, CLAUDE_LOOP, AGENTS_REVIEW, CLAUDE_REVIEW, DEVIN_REVIEW, AGENTS_PLAN, CLAUDE_PLAN):
+        content = read(path)
+        assert "`fail --request ... --main-root ... --reason '<一行の理由>'`" in content, path
+        assert "完了 helper が拒否した場合は helper が失敗結果を記録済み" in content, path
+    frontmatter = read(CLAUDE_REVIEW).split("---", 2)[1]
+    assert "Bash(uv run *loop_worker fail *)" in frontmatter
+
+
+def test_executor_edits_only_the_owned_worktree_and_leaves_verification_to_the_controller() -> None:
+    for path in (AGENTS_LOOP, CLAUDE_LOOP):
+        content = read(path)
+        assert "change_targets はこの worktree からの相対パス" in content
+        assert "cwd や `repository_root` を基準に編集しない" in content
+        assert "helper 以外のコマンド" in content
+
+
+def test_loop_startup_from_an_agent_runs_in_the_background_and_is_monitored() -> None:
+    for path in (AGENTS_LOOP, CLAUDE_LOOP):
+        content = read(path)
+        assert "run_in_background" in content
+        assert "monitoring-long-tasks" in content
+        assert "前景" in content
+
+
+def test_readme_documents_owner_recovery_and_claude_executor_permissions() -> None:
+    readme = read(README)
+    assert "owner record の復旧" in readme
+    assert "`session_dir`" in readme and "`pid`" in readme
+    assert "確認できた場合に限り" in readme
+    assert "/tmp/maatlog-pr-loop-*/worktree" in readme
