@@ -1129,17 +1129,7 @@ def complete_implementation(request_path: Path, *, main_root: Path, result_json:
             raise WorkerOperationError("implementation adopted IDs do not match the fixed controller request")
         if not isinstance(data["detail"], str) or not isinstance(data["status"], str):
             raise WorkerOperationError("implementation status and detail must be strings")
-        for changed_path in changed_files:
-            if (
-                not changed_path
-                or changed_path.startswith("-")
-                or "\\" in changed_path
-                or Path(changed_path).is_absolute()
-                or ".." in Path(changed_path).parts
-            ):
-                raise WorkerOperationError("implementation changed file path is unsafe")
-        if len(changed_files) != len(set(changed_files)):
-            raise WorkerOperationError("implementation changed files must be unique")
+        # ImplementationResult applies the shared path rule and rejects duplicate changed files.
         result = ImplementationResult(
             context=request.context,
             start_context=request.context,

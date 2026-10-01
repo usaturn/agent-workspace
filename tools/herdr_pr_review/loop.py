@@ -8,7 +8,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from functools import partial
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Literal, Protocol, TypeVar
 
 from tools.herdr_pr_review.loop_git import PullRequestSnapshot
@@ -269,14 +269,6 @@ def _classifications(plan: LoopPlan) -> tuple[FindingClassification, ...]:
 
 def _fix_findings(plan: LoopPlan):  # noqa: ANN202
     return tuple(finding for finding in plan.findings if finding.final_disposition is Disposition.FIX)
-
-
-def _safe_changed_paths(paths: tuple[str, ...]) -> bool:
-    for path in paths:
-        pure = PurePosixPath(path)
-        if not path or pure.is_absolute() or ".." in pure.parts or path.startswith("-") or "\\" in path:
-            return False
-    return len(paths) == len(set(paths))
 
 
 def _targeted_paths(paths: tuple[str, ...], targets: tuple[str, ...]) -> bool:
@@ -569,7 +561,8 @@ def run_loop(
                         "implementation reported no actual source changes in the owned worktree; "
                         "check that no other checkout was edited",
                     )
-                if not _safe_changed_paths(reported_paths) or tuple(sorted(reported_paths)) != actual_paths:
+                # ImplementationResult validation above already rejected unsafe and duplicate paths.
+                if tuple(sorted(reported_paths)) != actual_paths:
                     raise _LoopFailure(
                         "changed_files_mismatch", "implementation changed_files differs from the actual diff"
                     )

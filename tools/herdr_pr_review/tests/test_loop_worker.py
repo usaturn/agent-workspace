@@ -503,6 +503,7 @@ def test_implementation_complete_saves_only_precommit_result_and_never_commits_o
         pytest.param(["src/example.py/"], "repository-relative path", id="trailing-slash"),
         pytest.param([".git/config"], "repository-relative path", id="git-metadata"),
         pytest.param(["."], "repository-relative path", id="dot"),
+        pytest.param(["src/example.py", "src/example.py"], "duplicate changed files", id="duplicate"),
     ],
 )
 def test_implementation_complete_rejects_changed_files_outside_the_path_rule(
