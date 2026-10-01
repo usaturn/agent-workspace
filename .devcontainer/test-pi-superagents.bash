@@ -48,14 +48,6 @@ write_xai_auth() {
         > "${home}/.pi/agent/auth.json"
 }
 
-write_pixg_auth() {
-    local home="$1"
-    mkdir -p "${home}/.pi/agent"
-    printf '%s\n' \
-        '{"xai":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999},"openai-codex":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999}}' \
-        > "${home}/.pi/agent/auth.json"
-}
-
 # ヘルパを source して pi_superagents_exec を dry-run で呼ぶ。
 run_helper() {
     local home="$1" launcher="$2"; shift 2
@@ -216,7 +208,7 @@ test_tier_tables() {
         "piga:openai-codex/gpt-6-luna:openai-codex/gpt-6-sol:openai-codex/gpt-6-astra:xhigh:xhigh:max"
         "pigs:openai-codex/gpt-6-luna:openai-codex/gpt-6-sol:openai-codex/gpt-6-sol:xhigh:xhigh:max"
         "pigl:openai-codex/gpt-6-luna:openai-codex/gpt-6-sol:openai-codex/gpt-6-sol:xhigh:xhigh:xhigh"
-        "pixg:openai-codex/gpt-6-luna:xai/grok-4.7:xai/grok-4.7:xhigh:high:xhigh"
+        "pixg:opencode-go/deepseek-v4.1-flash:opencode-go/deepseek-v4.1-flash:xai/grok-4.7:max:max:xhigh"
     )
     local row
     for row in "${rows[@]}"; do
@@ -330,7 +322,7 @@ test_launchers_wrap_pi_with_their_own_config() {
     for launcher in pigo pigod pigou piccg piccd pixg; do
         home="$(make_home "$launcher" with-config)"
         if [ "$launcher" = pixg ]; then
-            write_pixg_auth "$home"
+            write_xai_auth "$home"
         fi
         out="$(run_launcher "$home" "$launcher")"
         assert_eq "$(printf '%s\n' "$out" | sed -n 1p)" "bwrap" "${launcher} argv[0]"
@@ -371,7 +363,7 @@ test_launchers_preserve_parent_model_selection() {
     assert_contains "$args" "deepseek/deepseek-v4.1-flash" "piccd model"
 
     home="$(make_home pixg with-config)"
-    write_pixg_auth "$home"
+    write_xai_auth "$home"
     args="$(pi_args_of "$(run_launcher "$home" pixg)")"
     assert_contains "$args" "xai" "pixg provider"
     assert_contains "$args" "grok-4.7" "pixg model"
@@ -417,19 +409,12 @@ test_pixg_oauth_guidance() {
     assert_eq "$status" "1" "pixg must exit 1 for non-oauth xai credentials"
     assert_contains "$out" "/login xai" "non-oauth credential must still guide to /login"
 
-    # xAI OAuth だけでは cheap tier の Luna に接続できないので、起動前に案内する。
+    # xAI OAuth があれば起動する。cheap / balanced tier の子 Pi が使う
+    # opencode-go の資格情報は auth.json の api_key または OPENCODE_API_KEY で
+    # 解決し、ランチャーは起動前に確認しない（pigo / pigod と同じ）。
     write_xai_auth "$home"
-    set +e
-    out="$(run_launcher "$home" pixg 2>&1)"
-    status=$?
-    set -e
-    assert_eq "$status" "1" "pixg must stop without Codex OAuth for Luna"
-    assert_contains "$out" "/login openai-codex" "must explain Codex OAuth login"
-
-    # 両プロバイダの OAuth があれば Grok 親を起動する。
-    write_pixg_auth "$home"
     out="$(run_launcher "$home" pixg)"
-    assert_contains "$out" "grok-4.7" "valid xAI and Codex OAuth must reach argv"
+    assert_contains "$out" "grok-4.7" "valid xAI OAuth must reach argv"
 
     # PI_CODING_AGENT_DIR の ~ 展開も共有ヘルパと同じ受理形にする。
     out="$(env HOME="$home" PI_CODING_AGENT_DIR='~/.pi/agent' \
