@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import io
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -1095,3 +1097,121 @@ def test_comments_from_api_reports_an_error_page_inside_slurped_output() -> None
     assert "comments[1]: gh api returned an error: API rate limit exceeded" in problems_of(
         lambda: review_records.comments_from_api(payload)
     )
+
+
+def write_json(path: Path, value: object) -> Path:
+    path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def test_cli_fold_prints_the_current_state(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    body = status_body(review_records.validate_record(round_one()))
+    pages = [[api_comment(101, body), api_comment(150, "普通のコメント")]]
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(pages, ensure_ascii=False)))
+    assert review_records.main(["fold", "--repo", "usaturn/maatlog-poc", "--pr", "484"]) == 0
+    state = json.loads(capsys.readouterr().out)
+    assert [entry["id"] for entry in state["decisions"]] == [
+        "Grok-4.7#M-1@25e76f6c513f",
+        "Grok-4.7#M-2@25e76f6c513f",
+        "Grok-4.7#L-1@25e76f6c513f/b",
+    ]
+    assert state["rounds"][0]["comment_id"] == 101
+    assert state["ignored_comments"] == []
+
+
+def test_cli_fold_accepts_a_pull_request_without_comments(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO("[[]]"))
+    assert review_records.main(["fold"]) == 0
+    assert json.loads(capsys.readouterr().out) == EMPTY_STATE
+
+
+def test_cli_fold_reports_records_of_another_pull_request(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    body = status_body(review_records.validate_record(round_one()))
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps([[api_comment(101, body)]], ensure_ascii=False)))
+    assert review_records.main(["fold", "--repo", "usaturn/maatlog", "--pr", "484"]) == 65
+    assert "comment 101: belongs to a different pull request" in capsys.readouterr().err
+
+
+def test_cli_fold_needs_both_repo_and_pr() -> None:
+    with pytest.raises(SystemExit) as raised:
+        review_records.main(["fold", "--repo", "usaturn/maatlog-poc"])
+    assert raised.value.code == 2
+
+
+def test_cli_fold_exits_65_on_a_broken_record(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    markers = "<!-- review-fix-planning:agent:claude-opus-5-5 -->\n" + review_records.round_marker(1, HEAD_1)
+    body = markers + "\n" + review_records.BLOCK_START
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps([api_comment(8, body)])))
+    assert review_records.main(["fold"]) == 65
+    assert "comment 8: body: must contain exactly one review-records block" in capsys.readouterr().err
+
+
+def test_cli_fold_reports_gh_errors(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"message": "Not Found"}'))
+    assert review_records.main(["fold"]) == 65
+    assert "comments: gh api returned an error: Not Found" in capsys.readouterr().err
+
+
+def test_cli_validate_checks_the_record_against_earlier_comments(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first_body = status_body(review_records.validate_record(round_one()))
+    second_body = status_body(review_records.validate_record(round_two()))
+    comments = write_json(tmp_path / "comments.json", [[api_comment(101, first_body)]])
+    with_own = write_json(tmp_path / "with-own.json", [[api_comment(101, first_body), api_comment(202, second_body)]])
+    record_file = write_json(tmp_path / "round-2.json", round_two())
+    assert review_records.main(["validate", "--record-file", str(record_file)]) == 0
+    with_comments = ["validate", "--record-file", str(record_file), "--comments-file", str(comments)]
+    assert review_records.main(with_comments) == 0
+    update = ["validate", "--record-file", str(record_file), "--comments-file", str(with_own)]
+    assert review_records.main([*update, "--exclude-comment", "202"]) == 0
+    assert review_records.main(update) == 65
+    assert "round: round 2 is already recorded by claude-opus-5-5" in capsys.readouterr().err
+    broken = round_two()
+    del broken["decisions"][1]
+    broken_file = write_json(tmp_path / "broken.json", broken)
+    arguments = ["validate", "--record-file", str(broken_file), "--comments-file", str(comments)]
+    assert review_records.main(arguments) == 65
+    expected = "decisions: must list every decision whose earlier state is fix: Grok-4.7#M-1@25e76f6c513f"
+    assert expected in capsys.readouterr().err
+
+
+def test_cli_render_prints_the_block(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    record_file = write_json(tmp_path / "round-1.json", round_one())
+    assert review_records.main(["render", "--record-file", str(record_file)]) == 0
+    assert capsys.readouterr().out == review_records.render_block(round_one()) + "\n"
+
+
+def test_cli_reports_an_unreadable_file_with_exit_66(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert review_records.main(["render", "--record-file", str(tmp_path / "missing.json")]) == 66
+    assert "missing.json" in capsys.readouterr().err
+
+
+def test_cli_reports_invalid_json_with_exit_65(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "bad.json"
+    path.write_text("{", encoding="utf-8")
+    assert review_records.main(["validate", "--record-file", str(path)]) == 65
+    assert "invalid JSON" in capsys.readouterr().err
+
+
+def test_cli_reports_input_that_is_not_utf8(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "latin1.json"
+    path.write_bytes(b'{"reason": "\xff"}')
+    assert review_records.main(["validate", "--record-file", str(path)]) == 65
+    assert "input: not valid UTF-8" in capsys.readouterr().err
+
+
+def test_cli_validate_ignores_an_unknown_excluded_comment(tmp_path: Path) -> None:
+    body = status_body(review_records.validate_record(round_one()))
+    comments = write_json(tmp_path / "comments.json", [[api_comment(101, body)]])
+    record_file = write_json(tmp_path / "round-2.json", round_two())
+    arguments = ["validate", "--record-file", str(record_file), "--comments-file", str(comments)]
+    assert review_records.main([*arguments, "--exclude-comment", "999"]) == 0

@@ -4,15 +4,24 @@ Issue #494。形式と規則の定義元は ``.agents/review-records.md`` にあ
 このモジュールは、pr-review と review-fix-planning が受け渡す記録の
 検査・照合・集約・描画・取り出しを、標準ライブラリだけで実装する。
 ``uv run --no-project`` で動く。
+
+- ``fold``: 標準入力の ``gh api --paginate --slurp`` のコメント一覧から、
+  判断の現在の状態を出力する
+- ``validate --record-file PATH``: 巡の記録を検査する。
+  ``--comments-file`` を渡すと、前の状態とも照合する
+- ``render --record-file PATH``: 状況コメントに付ける記録のブロックを出力する
 """
 
 from __future__ import annotations
 
+import argparse
 import copy
 import json
 import re
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
+from pathlib import Path
 from typing import Any, cast
 
 SCHEMA_ID = "review-records/v1"
@@ -914,3 +923,66 @@ def read_state(
     state = fold(records, expected_pr=expected_pr)
     state["ignored_comments"] = ignored
     return state
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="review_records.py", description="review-records v1 の記録を扱う")
+    commands = parser.add_subparsers(dest="command", required=True)
+    fold_command = commands.add_parser("fold", help="コメント一覧から判断の現在の状態を出力する")
+    fold_command.add_argument("--repo", help="期待する PR のリポジトリ（owner/name）")
+    fold_command.add_argument("--pr", type=int, help="期待する PR の番号")
+    fold_command.add_argument("--exclude-comment", type=int, action="append", help="読まないコメント ID")
+    validate_command = commands.add_parser("validate", help="巡の記録を検査する")
+    validate_command.add_argument("--record-file", type=Path, required=True)
+    validate_command.add_argument("--comments-file", type=Path, help="照合に使うコメント一覧")
+    validate_command.add_argument("--exclude-comment", type=int, action="append", help="照合から除くコメント ID")
+    render_command = commands.add_parser("render", help="記録のブロックを出力する")
+    render_command.add_argument("--record-file", type=Path, required=True)
+    return parser
+
+
+def _load_json(text: str, source: str) -> object:
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as error:
+        raise RecordError([f"{source}: invalid JSON at line {error.lineno}: {error.msg}"]) from error
+
+
+def _read_json(path: Path) -> object:
+    return _load_json(path.read_text(encoding="utf-8"), str(path))
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.command == "fold" and (args.repo is None) != (args.pr is None):
+        parser.error("--repo and --pr must be given together")
+    excluded: list[int] = getattr(args, "exclude_comment", None) or []
+    try:
+        if args.command == "fold":
+            expected = None if args.repo is None else {"repository": args.repo, "number": args.pr}
+            comments = comments_from_api(_load_json(sys.stdin.read(), "stdin"))
+            state = read_state(comments, expected_pr=expected, exclude_comment_ids=excluded)
+            sys.stdout.write(json.dumps(state, ensure_ascii=False, indent=2) + "\n")
+        elif args.command == "validate":
+            checked = validate_record(_read_json(args.record_file))
+            if args.comments_file is not None:
+                comments = comments_from_api(_read_json(args.comments_file))
+                check_against(checked, read_state(comments, expected_pr=checked["pr"], exclude_comment_ids=excluded))
+        else:
+            sys.stdout.write(render_block(validate_record(_read_json(args.record_file))) + "\n")
+    except RecordError as error:
+        for problem in error.problems:
+            print(problem, file=sys.stderr)
+        return 65
+    except UnicodeDecodeError as error:
+        print(f"input: not valid UTF-8 ({error.reason})", file=sys.stderr)
+        return 65
+    except OSError as error:
+        print(f"{error.filename or 'input'}: {error.strerror or type(error).__name__}", file=sys.stderr)
+        return 66
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
