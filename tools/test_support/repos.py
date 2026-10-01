@@ -23,11 +23,16 @@ _GIT_FLAGS = (
     "user.name=Test",
     "-c",
     "user.email=test@example.invalid",
+    "-c",
+    "commit.gpgsign=false",
 )
 
 
 class TestSupportError(Exception):
     """fixture の構築結果が期待する実環境の形と一致しないときに送出する。"""
+
+    # 名前が `Test*` に一致するため、import した test module で pytest が収集しないようにする。
+    __test__ = False
 
 
 class SubmoduleState(Enum):
@@ -95,7 +100,8 @@ def create_parent_repo(base_dir: Path, *, submodule_state: SubmoduleState) -> Pa
 
     親は `public` gitlink と実物をコピーした `tools/devenv/pyproject.toml`・
     `tools/devenv/uv.lock` を tracked に持ち、clone の repo config には
-    `user.name`/`user.email`/`protocol.file.allow=always` を設定済みとする。
+    `user.name`/`user.email`/`protocol.file.allow=always`/`commit.gpgsign=false`
+    を設定済みとする。
     """
     if base_dir.exists() and any(base_dir.iterdir()):
         raise TestSupportError(f"base_dir is not empty: {base_dir}")
@@ -136,6 +142,7 @@ def create_parent_repo(base_dir: Path, *, submodule_state: SubmoduleState) -> Pa
         ("user.name", "Test"),
         ("user.email", "test@example.invalid"),
         ("protocol.file.allow", "always"),
+        ("commit.gpgsign", "false"),
     ):
         _git(root, "config", key, value)
 

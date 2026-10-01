@@ -12,7 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from tools.test_support.repos import SubmoduleState, create_owned_worktree, create_parent_repo
+from tools.test_support.repos import (
+    SubmoduleState,
+    TestSupportError,
+    create_owned_worktree,
+    create_parent_repo,
+)
 
 
 def _git(root: Path, *args: str) -> str:
@@ -83,6 +88,32 @@ def test_pinned_head_matches_gitlink_and_diverged_differs(tmp_path: Path) -> Non
     assert uninit.submodule_head is None
     assert (uninit.root / "public").is_dir()
     assert list((uninit.root / "public").iterdir()) == []
+
+
+def test_create_parent_repo_rejects_non_empty_base_dir(tmp_path: Path) -> None:
+    """`TestSupportError` を import した test module でも、pytest がこの例外をテストクラスとして収集しない。"""
+    base_dir = tmp_path / "case"
+    base_dir.mkdir()
+    (base_dir / "leftover").write_text("", encoding="utf-8")
+
+    with pytest.raises(TestSupportError, match="base_dir is not empty"):
+        create_parent_repo(base_dir, submodule_state=SubmoduleState.PINNED)
+
+
+def test_parent_repo_builds_and_commits_when_global_config_requires_signing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """global の `commit.gpgsign=true` でも、fixture の構築と利用側の追加 commit が署名を要求しない。
+
+    fixture 内の commit は submodule の状態による分岐より前に済むため、状態は既定の DIVERGED だけで確かめる。
+    """
+    global_config = tmp_path / "gitconfig"
+    global_config.write_text("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+
+    parent = create_parent_repo(tmp_path / "case", submodule_state=SubmoduleState.DIVERGED)
+
+    _git(parent.root, "commit", "-q", "--allow-empty", "-m", "consumer commit")
 
 
 def test_owned_worktree_is_detached_and_has_no_venv(tmp_path: Path) -> None:
