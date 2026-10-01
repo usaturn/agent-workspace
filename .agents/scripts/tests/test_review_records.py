@@ -316,6 +316,16 @@ INVALID_RECORDS = [
         id="unknown-state",
     ),
     pytest.param(
+        set_value("decisions", 0, "state", value=["fix"]),
+        'decisions[0].state: must be one of "fix", "hold", "skip", "resolved", "unverified"',
+        id="state-as-array",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "state", value={"kind": "fix"}),
+        'decisions[0].state: must be one of "fix", "hold", "skip", "resolved", "unverified"',
+        id="state-as-object",
+    ),
+    pytest.param(
         set_value("decisions", 0, "change", value="kept"),
         'decisions[0].change: must be one of "new", "inherited", "changed"',
         id="unknown-change",
@@ -468,6 +478,12 @@ INVALID_RECORDS = [
         id="source-shared-across-bases",
     ),
     pytest.param(
+        add_decision(decision("Grok-4.7#L-1@25e76f6c513f", "skip", severity="Low")),
+        "decisions: Grok-4.7#L-1@25e76f6c513f is in more than one decision "
+        "(Grok-4.7#L-1@25e76f6c513f/b, Grok-4.7#L-1@25e76f6c513f); only its parts may share it",
+        id="whole-reference-shared-with-its-part",
+    ),
+    pytest.param(
         set_value("outcome", value="done"), "outcome: must be one of " + OUTCOME_CHOICES, id="unknown-outcome"
     ),
     pytest.param(delete("commit"), "commit: required when outcome is fixes_pushed", id="pushed-without-commit"),
@@ -563,6 +579,18 @@ VALID_VARIANTS = [
         id="legacy-seat-with-unknown-runtime",
     ),
     pytest.param(set_value("decisions", 0, "d1", value=PLANNER_REPRODUCTION), id="planner-reproduction-for-d1"),
+    pytest.param(
+        set_value(
+            "decisions",
+            0,
+            "d1",
+            value={
+                **PLANNER_D1,
+                "reproduction": {**REPRODUCTION, "commands": ["python - <<'EOF'\nprint(1)\nEOF", "cmd\t--flag"]},
+            },
+        ),
+        id="reproduction-commands-over-several-lines",
+    ),
     pytest.param(
         apply(
             set_value("decisions", 1, "reason", value="1 行目\n\t2 行目\r\n3 行目"),
@@ -849,6 +877,48 @@ def test_check_against_accepts_a_renumbered_reference() -> None:
         decision("SWE-2-Max#planner-2@25e76f6c513f", "skip", change="inherited", severity="Info", sources=renumbered)
     )
     review_records.check_against(review_records.validate_record(record), prior)
+
+
+SPLIT_BASE = "Grok-4.7#L-1@25e76f6c513f"
+ANOTHER_SEAT_FINDING = "qwen3.8-max#L-2@25e76f6c513f"
+
+
+def prior_with_a_part_holding_another_finding() -> dict[str, Any]:
+    first = round_one()
+    first["decisions"].append(
+        decision(f"{SPLIT_BASE}/a", "skip", severity="Low", sources=[SPLIT_BASE, ANOTHER_SEAT_FINDING])
+    )
+    return review_records.fold([(101, review_records.validate_record(first))])
+
+
+def test_check_against_keeps_a_reference_with_the_part_that_holds_it() -> None:
+    record = round_two()
+    record["decisions"].append(
+        decision(
+            f"{SPLIT_BASE}/b", "skip", change="inherited", severity="Low", sources=[SPLIT_BASE, ANOTHER_SEAT_FINDING]
+        )
+    )
+    checked = review_records.validate_record(record)
+    prior = prior_with_a_part_holding_another_finding()
+    assert (
+        "decisions[3].sources: qwen3.8-max#L-2@25e76f6c513f already belongs to Grok-4.7#L-1@25e76f6c513f/a"
+        in problems_of(lambda: review_records.check_against(checked, prior))
+    )
+
+
+@pytest.mark.parametrize(
+    ("part", "sources"),
+    [
+        pytest.param("a", [SPLIT_BASE, ANOTHER_SEAT_FINDING], id="part-keeps-its-own-reference"),
+        pytest.param("b", [SPLIT_BASE], id="part-keeps-the-shared-base"),
+    ],
+)
+def test_check_against_lets_parts_keep_their_references(part: str, sources: list[str]) -> None:
+    record = round_two()
+    record["decisions"].append(
+        decision(f"{SPLIT_BASE}/{part}", "skip", change="inherited", severity="Low", sources=sources)
+    )
+    review_records.check_against(review_records.validate_record(record), prior_with_a_part_holding_another_finding())
 
 
 def test_check_against_lets_a_stopped_round_omit_earlier_fixes() -> None:

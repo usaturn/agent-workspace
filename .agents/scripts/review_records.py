@@ -144,6 +144,11 @@ def _base(decision_id: str) -> str:
     return decision_id.split("/", 1)[0]
 
 
+def _parts_of(ref: str, decision_ids: Iterable[str]) -> bool:
+    """decision_ids がすべて、ref を基にした部分（ref/<部分>）か。"""
+    return all(decision_id != ref and _base(decision_id) == ref for decision_id in decision_ids)
+
+
 def _keys(
     problems: _Problems,
     where: str,
@@ -394,7 +399,7 @@ def _check_reproduction(problems: _Problems, where: str, value: object) -> None:
             problems.add(f"{where}.commands", "must be a non-empty array")
         else:
             for index, command in enumerate(commands):
-                _text(problems, f"{where}.commands[{index}]", command, free=False)
+                _text(problems, f"{where}.commands[{index}]", command, free=True)
     for key in ("place", "conditions", "result"):
         if key in reproduction:
             _text(problems, f"{where}.{key}", reproduction[key], free=True)
@@ -489,7 +494,7 @@ def _check_shared_sources(problems: _Problems, decisions: Sequence[Mapping[str, 
             if isinstance(ref, str):
                 holders.setdefault(ref, []).append(decision_id)
     for ref, ids in sorted(holders.items()):
-        if len(ids) > 1 and any(_base(decision_id) != ref for decision_id in ids):
+        if len(ids) > 1 and not _parts_of(ref, ids):
             problems.add(
                 "decisions", f"{ref} is in more than one decision ({', '.join(ids)}); only its parts may share it"
             )
@@ -526,7 +531,7 @@ def _check_outcome(
     outcome = record.get("outcome")
     if "outcome" in record:
         _choice(problems, "outcome", outcome, OUTCOMES)
-    states = {decision.get("state") for decision in decisions}
+    states = {state for decision in decisions if isinstance(state := decision.get("state"), str)}
     if outcome == "fixes_pushed":
         if "commit" not in record:
             problems.add("commit", "required when outcome is fixes_pushed")
@@ -604,9 +609,12 @@ def _check_change(
     where: str,
     decision: Mapping[str, Any],
     previous: Mapping[str, Any] | None,
-    owners: Mapping[str, str],
+    owners: Mapping[str, set[str]],
 ) -> None:
-    """判断の変化（新規・引き継ぎ・変更）と出典を、前の状態と照らす。"""
+    """判断の変化（新規・引き継ぎ・変更）と出典を、前の状態と照らす。
+
+    owners は、参照ごとの、前の状態でその参照を持つ判断 ID の集合。
+    """
     decision_id = cast(str, decision["id"])
     base = _base(decision_id)
     change = decision["change"]
@@ -614,7 +622,8 @@ def _check_change(
         if previous is not None:
             problems.add(f"{where}.change", f"{decision_id} is already recorded; use inherited or changed")
         elif base in owners:
-            problems.add(f"{where}.id", f"{base} is already recorded under {owners[base]}; inherit or change it")
+            holders = ", ".join(sorted(owners[base]))
+            problems.add(f"{where}.id", f"{base} is already recorded under {holders}; inherit or change it")
     elif previous is None:
         problems.add(f"{where}.change", f"{decision_id} is not in the earlier records; use new")
     elif change == "inherited":
@@ -626,9 +635,9 @@ def _check_change(
     elif decision["previous_state"] != previous["state"]:
         problems.add(f"{where}.previous_state", f"must be the earlier state {previous['state']}")
     for ref in decision["sources"]:
-        owner = owners.get(ref)
-        if owner is not None and owner != base:
-            problems.add(f"{where}.sources", f"{ref} already belongs to {owner}")
+        others = owners.get(ref, set()) - {decision_id}
+        if others and not _parts_of(ref, others | {decision_id}):
+            problems.add(f"{where}.sources", f"{ref} already belongs to {', '.join(sorted(others))}")
 
 
 def check_against(record: Mapping[str, Any], prior: Mapping[str, Any]) -> None:
@@ -642,7 +651,10 @@ def check_against(record: Mapping[str, Any], prior: Mapping[str, Any]) -> None:
         problems.add("pr", "must match the earlier records of this pull request")
     _check_round_number(problems, record, cast(list[dict[str, Any]], prior.get("rounds", [])))
     earlier = {entry["id"]: entry for entry in cast(list[dict[str, Any]], prior.get("decisions", []))}
-    owners = {ref: _base(key) for key, entry in earlier.items() for ref in entry["sources"]}
+    owners: dict[str, set[str]] = {}
+    for key, entry in earlier.items():
+        for ref in entry["sources"]:
+            owners.setdefault(ref, set()).add(key)
     states = {key: entry["state"] for key, entry in earlier.items()}
     listed: set[str] = set()
     for index, decision in enumerate(cast(list[dict[str, Any]], record["decisions"])):
