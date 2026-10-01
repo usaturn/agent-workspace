@@ -885,8 +885,12 @@ def collect_records(
     """記録を持つ巡の状況コメントから、(コメント ID, 記録) の一覧を作る。
 
     読むのは、書き込み権限のある投稿者のコメントのうち、1 行目がエージェントの
-    マーカー、2 行目が巡のマーカーのものだけ。読まなかったマーカー付きの
-    コメントは、理由とともに 2 つ目の戻り値に入れる。
+    マーカー、2 行目が巡のマーカーのものだけ。読まなかったコメントのうち、
+    2 つ目の戻り値に理由とともに入れるのは、マーカーを持つ信頼しない投稿者の
+    コメントと、巡の状況コメントの形でないのに記録のブロックを持つコメントだけ。
+    それ以外の読まなかったコメントは黙って読み飛ばす。除外したコメント、
+    マーカーの無いコメント、巡の状況コメントの形でなく記録のブロックも
+    持たないコメント（PR 修正ループの進捗コメントなど）である。
     読むべきコメントの記録が壊れていれば、コメント ID を示して RecordError。
     """
     excluded = set(exclude_comment_ids)
@@ -932,7 +936,11 @@ def read_state(
     expected_pr: Mapping[str, Any] | None = None,
     exclude_comment_ids: Iterable[int] = (),
 ) -> dict[str, Any]:
-    """コメントの一覧から、判断の現在の状態と、読まなかったコメントを作る。"""
+    """コメントの一覧から、判断の現在の状態と ignored_comments を作る。
+
+    ignored_comments は collect_records の 2 つ目の戻り値で、読まなかった
+    コメントの全部ではない。
+    """
     records, ignored = collect_records(comments, exclude_comment_ids=exclude_comment_ids)
     state = fold(records, expected_pr=expected_pr)
     state["ignored_comments"] = ignored
