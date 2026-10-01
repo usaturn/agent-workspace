@@ -849,7 +849,7 @@ PR 修正ループ CLI
 
 ``--max-iterations`` は厳格な正の整数で、review round ではなく実装開始回数を数える。最後の push 後も review と plan を行い、Fix が残れば上限で停止する。上限に達していても Fix が無い plan は正常終了する。``--loop`` が無い状態で loop 専用引数を指定した場合は Herdr 作成前に拒否する。``--loop`` を省いた既存経路とその終了コードは変えない。
 
-CLI は ``ReviewConfig`` と skill syntax を各 phase の起動に再利用し、親の canonical main checkout を使う ``LoopStore``、検証済みの対象 repository を root とする ``GitPrAdapter``、信頼済み CLI source checkout を使う ``HerdrLoopPhases`` を構築する。``GitPrAdapter`` には ``review_timeout_seconds`` と ``LoopStore.session_dir`` をそれぞれ検証 timeout と永続ログ directory として渡す。executor 起動には planner 固有の instruction override を流用しない。
+CLI は ``ReviewConfig`` と skill syntax を各 phase の起動に再利用し、親の canonical main checkout を使う ``LoopStore``、検証済みの対象 repository を root とする ``GitPrAdapter``、信頼済み CLI source checkout を使う ``HerdrLoopPhases`` を構築する。``GitPrAdapter`` には ``review_timeout_seconds`` を検証 timeout として、CLI が作成する ``LoopStore.session_dir`` 配下の ``logs/`` を永続ログ directory として渡す。``LoopStore.finish()`` は summary のログをこの ``logs/`` の下だけから探す。executor 起動には planner 固有の instruction override を流用しない。
 
 終了 summary は有効設定と指定元、停止理由、実装開始数と round 数、最後の round に残る finding ID・元分類から最終分類・理由（nativeFix / HoldFix / HoldSkip / Skip の区別）、累積分類数、最後にレビューした HEAD と実際に観測した HEAD、検証 command/result/log、Spec/session/ledger/lock path、残存資源を表示する。終了値は対応 Fix が残らない完了が 0、最後の review 後に上限到達が 5、loop failure が 6、中断が 130。通常 CLI の既存終了値は変わらない。
 
