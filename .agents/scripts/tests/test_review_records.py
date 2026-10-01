@@ -855,3 +855,243 @@ def test_check_against_lets_a_stopped_round_omit_earlier_fixes() -> None:
     record["outcome"] = "stopped_insufficient_verification"
     record["stop_reason"] = "公開側 PR の検証環境を用意できなかった"
     review_records.check_against(review_records.validate_record(record), prior_after_round_one())
+
+
+HUMAN_PART = "\n".join(["## review-fix-planning（claude-opus-5-5）", "", "### レビュー状況", "", "- 分類: 例"])
+LOOP_COMMENT = "<!-- review-fix-planning:agent:maatlog-pr-review-loop -->\nPR review fix loop: round 1"
+
+
+def status_body(record: dict[str, Any]) -> str:
+    return review_records.compose_comment(record, HUMAN_PART)
+
+
+def comment(comment_id: int, body: str, *, association: str = "OWNER") -> dict[str, Any]:
+    return {"id": comment_id, "body": body, "author": "usaturn", "author_association": association}
+
+
+def api_comment(comment_id: int, body: str, *, association: str = "OWNER") -> dict[str, Any]:
+    return {"id": comment_id, "body": body, "user": {"login": "usaturn"}, "author_association": association}
+
+
+def test_round_marker_holds_the_round_number_and_the_full_head() -> None:
+    marker = review_records.round_marker(2, HEAD_2)
+    assert marker == f"<!-- review-fix-planning:round:2:{HEAD_2} -->"
+    assert review_records.ROUND_MARKER_PATTERN.fullmatch(marker) is not None
+
+
+@pytest.mark.parametrize(("round_number", "head"), [(2, "a78ab78"), (0, HEAD_2)])
+def test_round_marker_rejects_a_short_head_or_round_zero(round_number: int, head: str) -> None:
+    assert problems_of(lambda: review_records.round_marker(round_number, head)) == (
+        "round marker: needs a round of 1 or more and a full lowercase commit hash",
+    )
+
+
+def test_rendered_block_round_trips_through_extract() -> None:
+    record = review_records.validate_record(round_two())
+    block = review_records.render_block(record)
+    assert block.startswith(review_records.BLOCK_SUMMARY + "\n\n" + review_records.BLOCK_START + "\n```json\n")
+    assert block.endswith("\n```\n" + review_records.BLOCK_END + "\n\n</details>")
+    assert review_records.extract_record(status_body(record)) == record
+
+
+def test_records_with_unicode_line_separators_round_trip() -> None:
+    record = round_one()
+    record["decisions"][1]["reason"] = "段落 1 段落 2 段落 3"
+    checked = review_records.validate_record(record)
+    assert review_records.extract_record(review_records.render_block(checked)) == checked
+
+
+def test_extract_accepts_crlf_line_endings() -> None:
+    record = review_records.validate_record(round_two())
+    assert review_records.extract_record(status_body(record).replace("\n", "\r\n")) == record
+
+
+def test_extract_returns_none_without_a_block() -> None:
+    assert review_records.extract_record(LOOP_COMMENT) is None
+
+
+def test_extract_rejects_two_blocks() -> None:
+    block = review_records.render_block(round_one())
+    assert problems_of(lambda: review_records.extract_record(block + "\n" + block)) == (
+        "body: must contain exactly one review-records block",
+    )
+
+
+def test_extract_rejects_an_end_marker_before_the_start() -> None:
+    body = review_records.BLOCK_END + "\n" + review_records.BLOCK_START
+    assert problems_of(lambda: review_records.extract_record(body)) == (
+        "body: the end marker comes before the start marker",
+    )
+
+
+def test_extract_rejects_a_block_without_a_json_fence() -> None:
+    body = "\n".join([review_records.BLOCK_START, "{}", review_records.BLOCK_END])
+    assert problems_of(lambda: review_records.extract_record(body)) == (
+        "body: the block must hold one fenced json code block",
+    )
+
+
+def test_extract_rejects_invalid_json() -> None:
+    body = "\n".join([review_records.BLOCK_START, "```json", "{", "```", review_records.BLOCK_END])
+    problems = problems_of(lambda: review_records.extract_record(body))
+    assert len(problems) == 1
+    assert problems[0].startswith("body: invalid JSON at line 1:")
+
+
+def test_compose_comment_puts_the_markers_before_the_body() -> None:
+    record = review_records.validate_record(round_two())
+    lines = status_body(record).split("\n")
+    assert lines[0] == "<!-- review-fix-planning:agent:claude-opus-5-5 -->"
+    assert lines[1] == review_records.round_marker(2, HEAD_2)
+    assert lines[2] == "## review-fix-planning（claude-opus-5-5）"
+    assert status_body(record).endswith("\n\n" + review_records.render_block(record))
+
+
+def test_compose_comment_rejects_markers_in_the_body() -> None:
+    body = HUMAN_PART + "\n<!-- review-fix-planning:agent:x -->\n" + review_records.BLOCK_START
+    assert problems_of(lambda: review_records.compose_comment(round_one(), body)) == (
+        "body: must not contain an agent marker; the helper adds it",
+        "body: must not contain a records block marker; the helper adds it",
+    )
+
+
+def test_compose_comment_rejects_a_blank_body() -> None:
+    assert problems_of(lambda: review_records.compose_comment(round_one(), "  \n")) == ("body: must not be blank",)
+
+
+def test_compose_comment_rejects_a_comment_over_the_limit() -> None:
+    problems = problems_of(
+        lambda: review_records.compose_comment(round_one(), "x" * review_records.COMMENT_BODY_LIMIT)
+    )
+    assert len(problems) == 1
+    assert problems[0].startswith("comment: ")
+    assert problems[0].endswith("characters exceed the limit of 65536")
+
+
+def test_comments_from_api_accepts_slurped_pages_and_flat_arrays() -> None:
+    raw = {**api_comment(1, "a"), "html_url": "https://github.com/usaturn/maatlog-poc/pull/484#issuecomment-1"}
+    expected = [comment(1, "a")]
+    assert review_records.comments_from_api([[raw]]) == expected
+    assert review_records.comments_from_api([raw]) == expected
+    assert review_records.comments_from_api([[]]) == []
+    assert review_records.comments_from_api([]) == []
+
+
+def test_comments_from_api_treats_a_null_body_as_empty() -> None:
+    raw = {**api_comment(3, ""), "body": None}
+    assert review_records.comments_from_api([raw]) == [comment(3, "")]
+
+
+def test_comments_from_api_rejects_comments_without_id_or_body() -> None:
+    message = "must be an object with an integer id and a body"
+    payload = [{"id": "1", "body": "a"}, {"id": 2}]
+    assert problems_of(lambda: review_records.comments_from_api(payload)) == (
+        f"comments[0]: {message}",
+        f"comments[1]: {message}",
+    )
+
+
+def test_comments_from_api_reports_gh_errors() -> None:
+    assert problems_of(lambda: review_records.comments_from_api({"message": "Not Found"})) == (
+        "comments: gh api returned an error: Not Found",
+    )
+    assert problems_of(lambda: review_records.comments_from_api([{"message": "Bad credentials"}])) == (
+        "comments[0]: gh api returned an error: Bad credentials",
+    )
+
+
+def test_collect_records_reads_trusted_round_status_comments_only() -> None:
+    first = review_records.validate_record(round_one())
+    second = review_records.validate_record(round_two())
+    forged = round_two()
+    forged["decisions"][0] = decision("claude-opus-5-5#M-1@a78ab78d6b32", "skip")
+    forged["outcome"] = "no_fix_needed"
+    del forged["commit"]
+    comments = [
+        comment(101, status_body(first)),
+        comment(150, "普通のコメント"),
+        comment(160, f"文書の例を引用する: {review_records.BLOCK_START}"),
+        comment(170, LOOP_COMMENT),
+        comment(180, status_body(review_records.validate_record(forged)), association="NONE"),
+        comment(202, status_body(second)),
+    ]
+    records, ignored = review_records.collect_records(comments)
+    assert records == [(101, first), (202, second)]
+    assert ignored == [
+        {
+            "comment_id": 160,
+            "author": "usaturn",
+            "author_association": "OWNER",
+            "reason": "has a records block but is not a round status comment",
+        },
+        {
+            "comment_id": 180,
+            "author": "usaturn",
+            "author_association": "NONE",
+            "reason": "the author is not trusted",
+        },
+    ]
+    assert review_records.collect_records(comments, exclude_comment_ids=[202])[0] == [(101, first)]
+
+
+def test_collect_records_names_every_broken_comment() -> None:
+    marker_lines = "<!-- review-fix-planning:agent:claude-opus-5-5 -->\n" + review_records.round_marker(1, HEAD_1)
+    broken = status_body(review_records.validate_record(round_one())).replace('"round": 1,', '"round": 0,')
+    comments = [
+        comment(7, broken),
+        comment(8, marker_lines + "\n" + review_records.BLOCK_START),
+        comment(9, marker_lines + "\n本文だけで、記録のブロックが無い"),
+    ]
+    problems = problems_of(lambda: review_records.collect_records(comments))
+    assert "comment 7: round: must be an integer of 1 or more" in problems
+    assert "comment 8: body: must contain exactly one review-records block" in problems
+    assert "comment 9: body: a round status comment must contain a records block" in problems
+
+
+def test_collect_records_rejects_markers_that_disagree_with_the_record() -> None:
+    body = status_body(review_records.validate_record(round_one()))
+    lines = body.split("\n")
+    lines[0] = "<!-- review-fix-planning:agent:gpt-6-sol -->"
+    lines[1] = review_records.round_marker(3, HEAD_1)
+    problems = problems_of(lambda: review_records.collect_records([comment(7, "\n".join(lines))]))
+    assert problems == (
+        "comment 7: body: the agent marker does not match planner.agent_id",
+        "comment 7: body: the round marker does not match round and reviewed_head",
+    )
+
+
+def test_read_state_lists_ignored_comments_and_checks_the_pull_request() -> None:
+    first = review_records.validate_record(round_one())
+    comments = [comment(101, status_body(first)), comment(180, status_body(first), association="CONTRIBUTOR")]
+    state = review_records.read_state(comments, expected_pr=POC_PR)
+    assert [entry["round"] for entry in state["rounds"]] == [1]
+    assert [entry["comment_id"] for entry in state["ignored_comments"]] == [180]
+    other_pr = {"repository": "usaturn/maatlog", "number": 484}
+    assert problems_of(lambda: review_records.read_state(comments, expected_pr=other_pr)) == (
+        "comment 101: belongs to a different pull request",
+    )
+
+
+def test_updating_the_same_round_excludes_its_own_comment() -> None:
+    first = review_records.validate_record(round_one())
+    second = review_records.validate_record(round_two())
+    comments = [comment(101, status_body(first)), comment(202, status_body(second))]
+    review_records.check_against(second, review_records.read_state(comments, exclude_comment_ids=[202]))
+    with_own = review_records.read_state(comments)
+    assert "round: round 2 is already recorded by claude-opus-5-5" in problems_of(
+        lambda: review_records.check_against(second, with_own)
+    )
+
+
+def test_collect_records_lists_a_status_comment_with_a_line_added_on_top() -> None:
+    body = "追記: 人が先頭に足した行\n" + status_body(review_records.validate_record(round_one()))
+    records, ignored = review_records.collect_records([comment(7, body)])
+    assert records == []
+    assert [entry["reason"] for entry in ignored] == ["has a records block but is not a round status comment"]
+
+
+def test_comments_from_api_reports_an_error_page_inside_slurped_output() -> None:
+    payload = [[api_comment(1, "a")], {"message": "API rate limit exceeded"}]
+    assert "comments[1]: gh api returned an error: API rate limit exceeded" in problems_of(
+        lambda: review_records.comments_from_api(payload)
+    )

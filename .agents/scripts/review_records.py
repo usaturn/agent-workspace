@@ -11,11 +11,23 @@ from __future__ import annotations
 import copy
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, cast
 
 SCHEMA_ID = "review-records/v1"
+
+BLOCK_START = "<!-- review-records:v1:start -->"
+BLOCK_END = "<!-- review-records:v1:end -->"
+BLOCK_SUMMARY = "<details><summary>判断の記録（review-records v1）</summary>"
+AGENT_MARKER_PREFIX = "<!-- review-fix-planning:agent:"
+AGENT_MARKER_PATTERN = re.compile(r"<!-- review-fix-planning:agent:(?P<agent_id>[A-Za-z0-9][A-Za-z0-9._-]*) -->")
+ROUND_MARKER_PREFIX = "<!-- review-fix-planning:round:"
+ROUND_MARKER_PATTERN = re.compile(
+    r"<!-- review-fix-planning:round:(?P<round>[1-9][0-9]*):(?P<head>[0-9a-f]{40}|[0-9a-f]{64}) -->"
+)
+TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+COMMENT_BODY_LIMIT = 65536
 
 _NAME = r"[A-Za-z0-9][A-Za-z0-9._-]*"
 _SHORT_HEAD = r"(?:[0-9a-f]{12}|unknown)"
@@ -697,3 +709,208 @@ def fold(
         "decisions": list(decisions.values()),
         "ignored_comments": [],
     }
+
+
+def round_marker(round_number: int, reviewed_head: str) -> str:
+    """状況コメントの 2 行目に置く、巡のマーカー。"""
+    if not _positive_integer(round_number) or _FULL_HEAD.fullmatch(reviewed_head) is None:
+        raise RecordError(["round marker: needs a round of 1 or more and a full lowercase commit hash"])
+    return f"{ROUND_MARKER_PREFIX}{round_number}:{reviewed_head} -->"
+
+
+def extract_record(body: str) -> dict[str, Any] | None:
+    """コメント本文から記録を取り出して検査する。
+
+    記録のブロックが無ければ None を返す。
+    行は改行（LF と CRLF）だけで分ける。U+2028 などで分けない。
+    """
+    starts = body.count(BLOCK_START)
+    ends = body.count(BLOCK_END)
+    if starts == 0 and ends == 0:
+        return None
+    if starts != 1 or ends != 1:
+        raise RecordError(["body: must contain exactly one review-records block"])
+    start = body.index(BLOCK_START) + len(BLOCK_START)
+    end = body.index(BLOCK_END)
+    if end < start:
+        raise RecordError(["body: the end marker comes before the start marker"])
+    lines = body[start:end].replace("\r\n", "\n").strip().split("\n")
+    if len(lines) < 3 or lines[0].strip() != "```json" or lines[-1].strip() != "```":
+        raise RecordError(["body: the block must hold one fenced json code block"])
+    try:
+        value = json.loads("\n".join(lines[1:-1]))
+    except json.JSONDecodeError as error:
+        raise RecordError([f"body: invalid JSON at line {error.lineno}: {error.msg}"]) from error
+    return validate_record(value)
+
+
+def render_block(record: Mapping[str, Any]) -> str:
+    """状況コメントの末尾に付ける、記録のブロック。
+
+    描画した文字列から同じ記録を読み戻せることも確かめる。
+    """
+    checked = validate_record(dict(record))
+    payload = json.dumps(checked, ensure_ascii=False, indent=2)
+    block = "\n".join((BLOCK_SUMMARY, "", BLOCK_START, "```json", payload, "```", BLOCK_END, "", "</details>"))
+    if extract_record(block) != checked:
+        raise RecordError(["record: does not read back unchanged after rendering"])
+    return block
+
+
+def record_markers_in(text: str) -> tuple[str, ...]:
+    """本文に含まれる、helper が付けるべきマーカーの種類。"""
+    found: list[str] = []
+    if AGENT_MARKER_PREFIX in text:
+        found.append("an agent marker")
+    if ROUND_MARKER_PREFIX in text:
+        found.append("a round marker")
+    if BLOCK_START in text or BLOCK_END in text:
+        found.append("a records block marker")
+    return tuple(found)
+
+
+def compose_comment(record: Mapping[str, Any], body: str) -> str:
+    """記録付きの状況コメントの全文を組み立てる。
+
+    エージェントのマーカー、巡のマーカー、本文、記録のブロックの順に並べる。
+    本文にマーカーがあるとき、全文が上限を超えるときは RecordError。
+    """
+    checked = validate_record(dict(record))
+    problems = [f"body: must not contain {kind}; the helper adds it" for kind in record_markers_in(body)]
+    text = body.strip()
+    if not text:
+        problems.append("body: must not be blank")
+    if problems:
+        raise RecordError(problems)
+    lines = (
+        f"{AGENT_MARKER_PREFIX}{checked['planner']['agent_id']} -->",
+        round_marker(checked["round"], checked["reviewed_head"]),
+        text,
+        "",
+        render_block(checked),
+    )
+    comment = "\n".join(lines)
+    if len(comment) > COMMENT_BODY_LIMIT:
+        raise RecordError([f"comment: {len(comment)} characters exceed the limit of {COMMENT_BODY_LIMIT}"])
+    return comment
+
+
+def _is_integer(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def comments_from_api(payload: object) -> list[dict[str, Any]]:
+    """gh api の出力から、コメントの一覧を作る。
+
+    --slurp のページの配列と、平たい配列の両方を受け付ける。
+    各コメントは id・body・author・author_association に整える。
+    body が null のコメントは、空の本文として扱う。
+    """
+    items = _array(payload)
+    if items is None:
+        error = _mapping(payload)
+        if error is not None and isinstance(error.get("message"), str):
+            raise RecordError([f"comments: gh api returned an error: {error['message']}"])
+        raise RecordError(["comments: must be the JSON array printed by gh api"])
+    flat: list[object] = []
+    if items and all(isinstance(item, list) for item in items):
+        for page in items:
+            flat.extend(cast(list[object], page))
+    else:
+        flat = items
+    problems = _Problems()
+    comments: list[dict[str, Any]] = []
+    for index, item in enumerate(flat):
+        comment = _mapping(item)
+        if comment is not None and "id" not in comment and isinstance(comment.get("message"), str):
+            problems.add(f"comments[{index}]", f"gh api returned an error: {comment['message']}")
+            continue
+        if comment is None or not _is_integer(comment.get("id")) or "body" not in comment:
+            problems.add(f"comments[{index}]", "must be an object with an integer id and a body")
+            continue
+        body = "" if comment["body"] is None else comment["body"]
+        if not isinstance(body, str):
+            problems.add(f"comments[{index}]", "must be an object with an integer id and a body")
+            continue
+        user = _mapping(comment.get("user"))
+        login = None if user is None else user.get("login")
+        association = comment.get("author_association")
+        comments.append(
+            {
+                "id": comment["id"],
+                "body": body,
+                "author": login if isinstance(login, str) else "",
+                "author_association": association if isinstance(association, str) else "",
+            }
+        )
+    problems.raise_if_any()
+    return comments
+
+
+def _marker_problems(record: Mapping[str, Any], agent: re.Match[str], round_match: re.Match[str]) -> list[str]:
+    problems: list[str] = []
+    if agent["agent_id"] != record["planner"]["agent_id"]:
+        problems.append("body: the agent marker does not match planner.agent_id")
+    if int(round_match["round"]) != record["round"] or round_match["head"] != record["reviewed_head"]:
+        problems.append("body: the round marker does not match round and reviewed_head")
+    return problems
+
+
+def collect_records(
+    comments: Sequence[Mapping[str, Any]], *, exclude_comment_ids: Iterable[int] = ()
+) -> tuple[list[tuple[int, dict[str, Any]]], list[dict[str, Any]]]:
+    """記録を持つ巡の状況コメントから、(コメント ID, 記録) の一覧を作る。
+
+    読むのは、書き込み権限のある投稿者のコメントのうち、1 行目がエージェントの
+    マーカー、2 行目が巡のマーカーのものだけ。読まなかったマーカー付きの
+    コメントは、理由とともに 2 つ目の戻り値に入れる。
+    読むべきコメントの記録が壊れていれば、コメント ID を示して RecordError。
+    """
+    excluded = set(exclude_comment_ids)
+    records: list[tuple[int, dict[str, Any]]] = []
+    ignored: list[dict[str, Any]] = []
+    problems: list[str] = []
+    for comment in comments:
+        comment_id = cast(int, comment["id"])
+        body = cast(str, comment["body"])
+        if comment_id in excluded or not record_markers_in(body):
+            continue
+        association = cast(str, comment.get("author_association", ""))
+        note = {"comment_id": comment_id, "author": comment.get("author", ""), "author_association": association}
+        if association not in TRUSTED_ASSOCIATIONS:
+            ignored.append({**note, "reason": "the author is not trusted"})
+            continue
+        lines = body.replace("\r\n", "\n").split("\n")
+        agent = AGENT_MARKER_PATTERN.fullmatch(lines[0])
+        round_match = ROUND_MARKER_PATTERN.fullmatch(lines[1]) if len(lines) > 1 else None
+        if agent is None or round_match is None:
+            if BLOCK_START in body or BLOCK_END in body:
+                ignored.append({**note, "reason": "has a records block but is not a round status comment"})
+            continue
+        try:
+            record = extract_record(body)
+            if record is None:
+                raise RecordError(["body: a round status comment must contain a records block"])
+            marker_problems = _marker_problems(record, agent, round_match)
+            if marker_problems:
+                raise RecordError(marker_problems)
+        except RecordError as error:
+            problems.extend(f"comment {comment_id}: {problem}" for problem in error.problems)
+            continue
+        records.append((comment_id, record))
+    if problems:
+        raise RecordError(problems)
+    return records, ignored
+
+
+def read_state(
+    comments: Sequence[Mapping[str, Any]],
+    *,
+    expected_pr: Mapping[str, Any] | None = None,
+    exclude_comment_ids: Iterable[int] = (),
+) -> dict[str, Any]:
+    """コメントの一覧から、判断の現在の状態と、読まなかったコメントを作る。"""
+    records, ignored = collect_records(comments, exclude_comment_ids=exclude_comment_ids)
+    state = fold(records, expected_pr=expected_pr)
+    state["ignored_comments"] = ignored
+    return state
