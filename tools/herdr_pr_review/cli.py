@@ -3,8 +3,9 @@
 ~/bin/herdr-pr-review（.devcontainer/herdr-pr-review.bash への symlink）から python -m で呼ばれる。
 各ペインの cwd は、実行した場所にかかわらず親リポジトリのメインの作業ツリーにそろえる。
 pr-review はペインの toplevel に成果物を保存し、linked worktree には public/ が無いためである。
-終了コードは 0（planning を起動）、1（レビューか planning の失敗）、2（入力の誤り）、3（herdr 外）、
-4（実行の失敗）、130（中断）。
+終了コードは 0（通常は planning を起動、--loop では対応する Fix が残らず終了）、
+1（レビューか planning の失敗。--loop では返さない）、2（入力の誤り）、3（herdr 外）、4（実行の失敗）、
+5（--loop で上限後の最終 review/plan に Fix が残った）、6（--loop の失敗）、130（中断）。
 表示には起動コマンドと origin の URL を含めない（秘密を含みうるため）。
 """
 

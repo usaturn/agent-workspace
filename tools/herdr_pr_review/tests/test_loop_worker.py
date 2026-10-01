@@ -290,6 +290,44 @@ def test_plan_complete_applies_hold_policy_and_saves_canonical_spec(
     assert (store.session_dir / request.result_path).is_file()
 
 
+def test_plan_complete_rejects_change_targets_outside_the_worktree_before_writing_a_spec(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.herdr_pr_review import loop_worker
+
+    root = _main_root(tmp_path)
+    monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    monkeypatch.setattr(loop_artifacts, "_source_primary_worktree", lambda: root)
+    store, request, request_path, findings_path, _settings = _planning_fixture(root)
+    findings_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "findings": [
+                    {
+                        "id": "reviewer-1:f1",
+                        "original_disposition": "fix",
+                        "reason": "original reason",
+                        "decision_reason": "adopt",
+                        "fix_approach": "fix it",
+                        "change_targets": ["src/example.py", "../outside.txt"],
+                        "verification": "run tests",
+                        "verification_argv": [["uv", "run", "pytest"]],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with store.acquire(request.context.target):
+        store.begin_run(request.context.run_id, request.context.target)
+        _register_current(store, request, request_path)
+        with pytest.raises(WorkerOperationError, match="change target"):
+            complete_plan(request_path, main_root=root, findings_path=findings_path)
+    spec_dir = root / "docs_draft" / "superpowers"
+    assert not spec_dir.exists() or not any(spec_dir.iterdir())
+
+
 def test_implementation_complete_saves_only_precommit_result_and_never_commits_or_pushes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

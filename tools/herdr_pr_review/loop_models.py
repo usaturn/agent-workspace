@@ -54,6 +54,23 @@ def _check_relative_path(value: Path) -> Path:
     return value
 
 
+def _check_change_target(value: str) -> str:
+    """実差分の検査と同じ規則で、owned worktree 内の repository 相対パスだけを受け付ける。
+
+    PurePosixPath は "." 要素と連続する "/" を消すため、元の文字列を分割して調べる。
+    ディレクトリ対象を示す末尾の "/" は 1 つだけ許す。
+    """
+    segments = (value[:-1] if value.endswith("/") else value).split("/")
+    if (
+        value.startswith(("/", "-"))
+        or "\\" in value
+        or segments[0] == ".git"
+        or any(segment in {"", ".", ".."} for segment in segments)
+    ):
+        raise ValueError("change target must be a repository-relative path inside the worktree")
+    return value
+
+
 class SettingProvenance(enum.StrEnum):
     RUNTIME = "runtime"
     CONFIG = "config"
@@ -348,7 +365,7 @@ class PlanFinding(StrictModel):
     @field_validator("change_targets")
     @classmethod
     def _check_targets(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        checked = tuple(_nonblank(target) for target in value)
+        checked = tuple(_check_change_target(_nonblank(target)) for target in value)
         if len(checked) != len(set(checked)):
             raise ValueError("duplicate change targets")
         return checked
