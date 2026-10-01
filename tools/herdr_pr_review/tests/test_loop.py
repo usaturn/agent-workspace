@@ -7,6 +7,7 @@ from typing import Literal, cast
 
 import pytest
 
+from tools.herdr_pr_review.fake_herdr import FakeClock
 from tools.herdr_pr_review.loop import GitPrPort, LoopPhaseDriver, LoopStorePort, run_loop
 from tools.herdr_pr_review.loop_artifacts import build_review_manifest
 from tools.herdr_pr_review.loop_git import PullRequestSnapshot
@@ -32,7 +33,7 @@ from tools.herdr_pr_review.loop_models import (
     SettingProvenance,
     VerificationResult,
 )
-from tools.herdr_pr_review.models import PullRequestTarget, Repository
+from tools.herdr_pr_review.models import Clock, PullRequestTarget, Repository
 
 HEAD = "a" * 40
 
@@ -274,6 +275,31 @@ class FakeGit:
         self.removed.append(worktree)
 
 
+class LaggyHeadGit(FakeGit):
+    """Post-push snapshots keep returning the replaced head for `lag_reads` reads."""
+
+    def __init__(self, tmp_path: Path, *, lag_reads: int) -> None:
+        super().__init__(tmp_path)
+        self.lag_reads = lag_reads
+        self.post_push_reads = 0
+        self._replaced_head = ""
+        self._pushed = False
+
+    def push(self, snapshot: PullRequestSnapshot, *, commit_sha: str) -> None:
+        assert snapshot.head_sha == self.head
+        self.pushes.append(commit_sha)
+        self._replaced_head = self.head
+        self.head = commit_sha
+        self._pushed = True
+
+    def snapshot(self, target: PullRequestTarget) -> PullRequestSnapshot:
+        snapshot = super().snapshot(target)
+        if self._pushed and self.post_push_reads < self.lag_reads:
+            self.post_push_reads += 1
+            return snapshot.model_copy(update={"head_sha": self._replaced_head})
+        return snapshot
+
+
 class _Lease:
     def __init__(self) -> None:
         self.owner_preserved = False
@@ -338,6 +364,7 @@ def _run(
     max_iterations: int = 3,
     hold_action: str = "skip",
     git: FakeGit | None = None,
+    clock: Clock | None = None,
 ) -> tuple[LoopSummary, FakePhases, FakeGit, FakeStore]:
     target = PullRequestTarget(repository=Repository.PARENT, number=482)
     settings = EffectiveLoopSettings(
@@ -354,6 +381,7 @@ def _run(
         phases=cast(LoopPhaseDriver, phases),
         git=cast(GitPrPort, fake_git),
         store=cast(LoopStorePort, store),
+        clock=clock,
     )
     return summary, phases, fake_git, store
 
@@ -687,6 +715,31 @@ def test_postpush_head_mismatch_records_observed_sha_without_comment_or_retry(tm
     assert summary.rounds[0].head_sha_after == "f" * 40
     assert git.comments == []
     assert len(git.pushes) == 1
+
+
+def test_postpush_head_confirmation_retries_a_stale_read_until_the_push_is_visible(
+    tmp_path: Path,
+) -> None:
+    git = LaggyHeadGit(tmp_path, lag_reads=2)
+    clock = FakeClock()
+    summary, _phases, _git, _store = _run(tmp_path, FakePhases(fixes_before_resolved=1), git=git, clock=clock)
+
+    assert summary.status is LoopStatus.COMPLETED
+    assert len(git.pushes) == 1
+    assert clock.monotonic() == 1.0
+
+
+def test_postpush_head_confirmation_gives_up_when_the_head_stays_stale(tmp_path: Path) -> None:
+    git = LaggyHeadGit(tmp_path, lag_reads=1_000_000)
+    clock = FakeClock()
+    summary, _phases, _git, _store = _run(tmp_path, FakePhases(fixes_before_resolved=1), git=git, clock=clock)
+
+    assert summary.status is LoopStatus.FAILED
+    assert summary.stop_reason == "pushed_head_mismatch"
+    assert summary.final_head_sha == HEAD
+    assert summary.rounds[0].head_sha_after == HEAD
+    assert len(git.pushes) == 1
+    assert clock.monotonic() == 15.0
 
 
 def test_limit_termination_refreshes_pr_head_after_final_review(tmp_path: Path) -> None:

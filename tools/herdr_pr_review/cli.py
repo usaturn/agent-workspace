@@ -459,7 +459,7 @@ def _run_loop(
             main_root=main_root,
             store=store,
         )
-        summary = run_loop(target=target, settings=settings, phases=phases, git=git, store=store)
+        summary = run_loop(target=target, settings=settings, phases=phases, git=git, store=store, clock=clock)
     except KeyboardInterrupt:
         session = "" if store is None else f" セッション: {store.session_dir}"
         return _error(f"PR 修正ループを中断しました。記録と所有資源を確認してください。{session}", EXIT_INTERRUPTED)
