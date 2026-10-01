@@ -35,7 +35,7 @@ from tools.herdr_pr_review.loop_models import (
     VerificationResult,
     one_line_detail,
 )
-from tools.herdr_pr_review.models import PullRequestTarget
+from tools.herdr_pr_review.models import Clock, PullRequestTarget, SystemClock
 
 
 class LoopPhaseDriver(Protocol):
@@ -220,6 +220,32 @@ def _validated_snapshot(git: GitPrPort, target: PullRequestTarget) -> PullReques
         raise LoopError("Git adapter returned a malformed PR snapshot") from error
 
 
+_PUSHED_HEAD_CONFIRM_TIMEOUT_SECONDS = 15.0
+_PUSHED_HEAD_CONFIRM_INTERVAL_SECONDS = 0.5
+
+
+def _confirmed_pushed_snapshot(
+    git: GitPrPort,
+    target: PullRequestTarget,
+    *,
+    previous: PullRequestSnapshot,
+    clock: Clock,
+) -> PullRequestSnapshot:
+    """Return a PR snapshot after a push, waiting out GitHub's stale headRefOid.
+
+    Right after a push the API may keep answering the replaced head for a short window.
+    Poll while the snapshot is identical to the pre-push one; return on any deviation —
+    convergence to the pushed commit or a real external change, both of which the caller
+    validates. A still-stale read at the deadline is returned for normal rejection.
+    """
+    deadline = clock.monotonic() + _PUSHED_HEAD_CONFIRM_TIMEOUT_SECONDS
+    snapshot = _validated_snapshot(git, target)
+    while snapshot == previous and clock.monotonic() < deadline:
+        clock.sleep(_PUSHED_HEAD_CONFIRM_INTERVAL_SECONDS)
+        snapshot = _validated_snapshot(git, target)
+    return snapshot
+
+
 def _context(
     run_id: str, target: PullRequestTarget, round_number: int, head_sha: str, phase: LoopPhase
 ) -> LoopContext:
@@ -353,6 +379,7 @@ def run_loop(
     phases: LoopPhaseDriver,
     git: GitPrPort,
     store: LoopStorePort,
+    clock: Clock | None = None,
 ) -> LoopSummary:
     """Run review → plan → policy → implementation → verify → commit/push → final review.
 
@@ -365,6 +392,7 @@ def run_loop(
         settings = EffectiveLoopSettings.model_validate(settings.model_dump())
     except (AttributeError, TypeError, ValueError) as error:
         raise LoopError("loop target or settings are malformed") from error
+    clock = clock or SystemClock()
     run_id = uuid.uuid4().hex
     with store.acquire(target) as lease:
         try:
@@ -705,7 +733,7 @@ def run_loop(
                 )
 
                 state.final_review_completed = False
-                pushed_snapshot = _validated_snapshot(git, target)
+                pushed_snapshot = _confirmed_pushed_snapshot(git, target, previous=state.snapshot, clock=clock)
                 state.final_head_sha = pushed_snapshot.head_sha
                 round_state.head_sha_after = pushed_snapshot.head_sha
                 if (
