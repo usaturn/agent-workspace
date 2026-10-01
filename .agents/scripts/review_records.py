@@ -8,6 +8,7 @@ Issue #494。形式と規則の定義元は ``.agents/review-records.md`` にあ
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -556,3 +557,143 @@ def validate_record(value: object) -> dict[str, Any]:
     _check_outcome(problems, record, seats, decisions)
     problems.raise_if_any()
     return cast(dict[str, Any], record)
+
+
+_ROUND_KEYS = ("round", "reviewed_head", "recorded_at", "planner", "seats", "outcome")
+_PENDING_STATES = ("fix", "hold", "unverified")
+
+
+def _check_round_number(problems: _Problems, record: Mapping[str, Any], rounds: Sequence[Mapping[str, Any]]) -> None:
+    """1 つの巡は 1 人の planner だけが記録し、更新できるのは最新の巡だけ。"""
+    number = cast(int, record["round"])
+    same = [entry for entry in rounds if entry["round"] == number]
+    later = [cast(int, entry["round"]) for entry in rounds if entry["round"] > number]
+    if same:
+        problems.add("round", f"round {number} is already recorded by {same[0]['planner']['agent_id']}")
+    elif later:
+        problems.add("round", f"round {number} can no longer be updated because round {max(later)} exists")
+    else:
+        expected = max((cast(int, entry["round"]) for entry in rounds), default=0) + 1
+        if number != expected:
+            problems.add("round", f"must be {expected}")
+
+
+def _check_change(
+    problems: _Problems,
+    where: str,
+    decision: Mapping[str, Any],
+    previous: Mapping[str, Any] | None,
+    owners: Mapping[str, str],
+) -> None:
+    """判断の変化（新規・引き継ぎ・変更）と出典を、前の状態と照らす。"""
+    decision_id = cast(str, decision["id"])
+    base = _base(decision_id)
+    change = decision["change"]
+    if change == "new":
+        if previous is not None:
+            problems.add(f"{where}.change", f"{decision_id} is already recorded; use inherited or changed")
+        elif base in owners:
+            problems.add(f"{where}.id", f"{base} is already recorded under {owners[base]}; inherit or change it")
+    elif previous is None:
+        problems.add(f"{where}.change", f"{decision_id} is not in the earlier records; use new")
+    elif change == "inherited":
+        earlier_state = previous["state"]
+        if decision["state"] != earlier_state:
+            problems.add(f"{where}.state", f"an inherited decision must keep the earlier state {earlier_state}")
+        if "d1" in previous and decision.get("d1") != previous["d1"]:
+            problems.add(f"{where}.d1", "an inherited decision must keep the earlier d1")
+    elif decision["previous_state"] != previous["state"]:
+        problems.add(f"{where}.previous_state", f"must be the earlier state {previous['state']}")
+    for ref in decision["sources"]:
+        owner = owners.get(ref)
+        if owner is not None and owner != base:
+            problems.add(f"{where}.sources", f"{ref} already belongs to {owner}")
+
+
+def check_against(record: Mapping[str, Any], prior: Mapping[str, Any]) -> None:
+    """validate_record を通した巡の記録を、前の状態と照合する。
+
+    prior は、更新するコメントを除いたほかの記録を fold した結果。
+    """
+    problems = _Problems()
+    prior_pr = prior.get("pr")
+    if prior_pr is not None and prior_pr != record["pr"]:
+        problems.add("pr", "must match the earlier records of this pull request")
+    _check_round_number(problems, record, cast(list[dict[str, Any]], prior.get("rounds", [])))
+    earlier = {entry["id"]: entry for entry in cast(list[dict[str, Any]], prior.get("decisions", []))}
+    owners = {ref: _base(key) for key, entry in earlier.items() for ref in entry["sources"]}
+    states = {key: entry["state"] for key, entry in earlier.items()}
+    listed: set[str] = set()
+    for index, decision in enumerate(cast(list[dict[str, Any]], record["decisions"])):
+        decision_id = cast(str, decision["id"])
+        listed.add(decision_id)
+        states[decision_id] = decision["state"]
+        _check_change(problems, f"decisions[{index}]", decision, earlier.get(decision_id), owners)
+    if not str(record["outcome"]).startswith("stopped_"):
+        missing = sorted(key for key, entry in earlier.items() if entry["state"] == "fix" and key not in listed)
+        if missing:
+            problems.add("decisions", "must list every decision whose earlier state is fix: " + ", ".join(missing))
+    if record["outcome"] == "no_fix_needed":
+        pending = sorted(key for key, state in states.items() if state in _PENDING_STATES)
+        if pending:
+            problems.add("outcome", "no_fix_needed leaves pending decisions: " + ", ".join(pending))
+    problems.raise_if_any()
+
+
+def fold(
+    records: Sequence[tuple[int, Mapping[str, Any]]], *, expected_pr: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """判断 ID ごとの現在の状態を作る。
+
+    records は (コメント ID, validate_record を通した記録)。
+    巡の番号・記録時刻・コメント ID の順に並べ、後の記載を優先する。
+    expected_pr を渡すと、ほかの PR の記録を問題として示す。
+    """
+    ordered = sorted(records, key=lambda item: (item[1]["round"], item[1]["recorded_at"], item[0]))
+    problems = _Problems()
+    pr: object = None if expected_pr is None else dict(expected_pr)
+    rounds: list[dict[str, Any]] = []
+    decisions: dict[str, dict[str, Any]] = {}
+    for comment_id, record in ordered:
+        if pr is None:
+            pr = record["pr"]
+        elif record["pr"] != pr:
+            problems.add(f"comment {comment_id}", "belongs to a different pull request")
+            continue
+        entry: dict[str, Any] = {key: copy.deepcopy(record[key]) for key in _ROUND_KEYS}
+        for key in ("commit", "stop_reason"):
+            if key in record:
+                entry[key] = record[key]
+        entry["comment_id"] = comment_id
+        rounds.append(entry)
+        for decision in record["decisions"]:
+            decision_id = decision["id"]
+            current = decisions.get(decision_id)
+            sources: list[str] = list(current["sources"]) if current is not None else []
+            for ref in decision["sources"]:
+                if ref not in sources:
+                    sources.append(ref)
+            history: list[dict[str, Any]] = list(current["history"]) if current is not None else []
+            history.append(
+                {
+                    "round": record["round"],
+                    "reviewed_head": record["reviewed_head"],
+                    "planner_model": record["planner"]["model"],
+                    "state": decision["state"],
+                    "change": decision["change"],
+                    "outcome": record["outcome"],
+                    "comment_id": comment_id,
+                }
+            )
+            latest: dict[str, Any] = copy.deepcopy(dict(decision))
+            latest["sources"] = sources
+            latest["history"] = history
+            decisions[decision_id] = latest
+    problems.raise_if_any()
+    return {
+        "schema": SCHEMA_ID,
+        "pr": copy.deepcopy(pr),
+        "rounds": rounds,
+        "decisions": list(decisions.values()),
+        "ignored_comments": [],
+    }

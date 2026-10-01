@@ -623,3 +623,235 @@ def test_agent_id_for_rejects_a_model_without_a_safe_id() -> None:
     assert problems_of(lambda: review_records.agent_id_for("..")) == (
         "planner.model: cannot be turned into an agent id: '..'",
     )
+
+
+EMPTY_STATE: dict[str, Any] = {
+    "schema": "review-records/v1",
+    "pr": None,
+    "rounds": [],
+    "decisions": [],
+    "ignored_comments": [],
+}
+POC_PR: dict[str, Any] = {"repository": "usaturn/maatlog-poc", "number": 484}
+
+
+def prior_after_round_one() -> dict[str, Any]:
+    return review_records.fold([(101, review_records.validate_record(round_one()))])
+
+
+def test_fold_without_records_is_empty() -> None:
+    assert review_records.fold([]) == EMPTY_STATE
+
+
+def test_fold_keeps_the_latest_state_merged_sources_and_planner_models() -> None:
+    first = review_records.validate_record(round_one())
+    second_record = round_two()
+    second_record["planner"] = {"model": "gpt-6-sol", "runtime": "codex", "agent_id": "gpt-6-sol"}
+    second_record["decisions"][2]["sources"] = ["Grok-4.7#M-2@25e76f6c513f", "SWE-2-Max#M-3@a78ab78d6b32"]
+    second = review_records.validate_record(second_record)
+    state = review_records.fold([(202, second), (101, first)])
+    decisions = {entry["id"]: entry for entry in state["decisions"]}
+    assert [entry["id"] for entry in state["decisions"]] == [
+        "Grok-4.7#M-1@25e76f6c513f",
+        "Grok-4.7#M-2@25e76f6c513f",
+        "Grok-4.7#L-1@25e76f6c513f/b",
+        "claude-opus-5-5#M-1@a78ab78d6b32",
+    ]
+    assert decisions["Grok-4.7#M-1@25e76f6c513f"]["state"] == "resolved"
+    assert decisions["Grok-4.7#M-2@25e76f6c513f"]["sources"] == [
+        "Grok-4.7#M-2@25e76f6c513f",
+        "SWE-2-Max#M-3@a78ab78d6b32",
+    ]
+    history = decisions["Grok-4.7#M-2@25e76f6c513f"]["history"]
+    assert [(item["planner_model"], item["outcome"]) for item in history] == [
+        ("claude-opus-5-5", "fixes_pushed"),
+        ("gpt-6-sol", "fixes_pushed"),
+    ]
+    assert decisions["Grok-4.7#L-1@25e76f6c513f/b"]["history"][0]["comment_id"] == 101
+    assert [(entry["round"], entry["comment_id"], entry["commit"]) for entry in state["rounds"]] == [
+        (1, 101, HEAD_2),
+        (2, 202, COMMIT_2),
+    ]
+    assert state["pr"] == POC_PR
+
+
+def test_fold_orders_one_round_by_time_and_then_comment_id() -> None:
+    early = review_records.validate_record(round_one())
+    late_record = round_one()
+    late_record["recorded_at"] = "2026-10-01T01:50:00Z"
+    late_record["decisions"][1]["state"] = "hold"
+    del late_record["decisions"][1]["revisit_when"]
+    late = review_records.validate_record(late_record)
+    by_time = review_records.fold([(300, early), (100, late)])
+    assert by_time["decisions"][1]["state"] == "hold"
+    same_time = review_records.fold([(300, early), (100, review_records.validate_record(round_one()))])
+    assert [entry["comment_id"] for entry in same_time["rounds"]] == [100, 300]
+
+
+def test_fold_keeps_split_decisions_apart() -> None:
+    record = round_one()
+    record["decisions"].append(decision("Grok-4.7#L-1@25e76f6c513f/a", "resolved", severity="Low"))
+    state = review_records.fold([(101, review_records.validate_record(record))])
+    decisions = {entry["id"]: entry for entry in state["decisions"]}
+    assert decisions["Grok-4.7#L-1@25e76f6c513f/a"]["state"] == "resolved"
+    assert decisions["Grok-4.7#L-1@25e76f6c513f/b"]["state"] == "skip"
+    assert decisions["Grok-4.7#L-1@25e76f6c513f/a"]["sources"] == ["Grok-4.7#L-1@25e76f6c513f"]
+
+
+def test_fold_rejects_records_of_another_pull_request() -> None:
+    other = round_two()
+    other["pr"] = {"repository": "usaturn/maatlog", "number": 484}
+    records = [
+        (101, review_records.validate_record(round_one())),
+        (202, review_records.validate_record(other)),
+    ]
+    assert problems_of(lambda: review_records.fold(records)) == ("comment 202: belongs to a different pull request",)
+
+
+def test_fold_blames_the_records_that_differ_from_the_expected_pull_request() -> None:
+    other = round_one()
+    other["pr"] = {"repository": "usaturn/maatlog", "number": 484}
+    records = [
+        (7, review_records.validate_record(other)),
+        (101, review_records.validate_record(round_one())),
+    ]
+    assert problems_of(lambda: review_records.fold(records, expected_pr=POC_PR)) == (
+        "comment 7: belongs to a different pull request",
+    )
+
+
+def test_check_against_accepts_the_next_round() -> None:
+    review_records.check_against(review_records.validate_record(round_two()), prior_after_round_one())
+
+
+INVALID_NEXT_ROUNDS = [
+    pytest.param(
+        set_value("decisions", 2, "change", value="new"),
+        "decisions[2].change: Grok-4.7#M-2@25e76f6c513f is already recorded; use inherited or changed",
+        id="new-but-recorded",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "change", value="inherited"),
+        "decisions[0].change: claude-opus-5-5#M-1@a78ab78d6b32 is not in the earlier records; use new",
+        id="inherited-but-unknown",
+    ),
+    pytest.param(
+        apply(set_value("decisions", 2, "state", value="fix"), delete("decisions", 2, "revisit_when")),
+        "decisions[2].state: an inherited decision must keep the earlier state skip",
+        id="inherited-with-another-state",
+    ),
+    pytest.param(
+        set_value("decisions", 1, "previous_state", value="hold"),
+        "decisions[1].previous_state: must be the earlier state fix",
+        id="changed-from-the-wrong-state",
+    ),
+    pytest.param(set_value("round", value=3), "round: must be 2", id="skipped-round-number"),
+    pytest.param(
+        set_value("pr", "number", value=485),
+        "pr: must match the earlier records of this pull request",
+        id="another-pull-request",
+    ),
+    pytest.param(
+        delete("decisions", 1),
+        "decisions: must list every decision whose earlier state is fix: Grok-4.7#M-1@25e76f6c513f",
+        id="earlier-fix-omitted",
+    ),
+    pytest.param(
+        set_value(
+            "decisions",
+            2,
+            value=decision(
+                "qwen3.8-max#M-5@a78ab78d6b32",
+                "fix",
+                sources=["qwen3.8-max#M-5@a78ab78d6b32", "Grok-4.7#M-2@25e76f6c513f"],
+            ),
+        ),
+        "decisions[2].sources: Grok-4.7#M-2@25e76f6c513f already belongs to Grok-4.7#M-2@25e76f6c513f",
+        id="skip-reference-moved-to-a-new-decision",
+    ),
+    pytest.param(
+        set_value("decisions", 2, value=decision("Grok-4.7#M-2@25e76f6c513f/b", "fix")),
+        "decisions[2].id: Grok-4.7#M-2@25e76f6c513f is already recorded under Grok-4.7#M-2@25e76f6c513f; "
+        "inherit or change it",
+        id="new-part-of-a-recorded-reference",
+    ),
+]
+
+
+@pytest.mark.parametrize(("mutate", "expected"), INVALID_NEXT_ROUNDS)
+def test_check_against_rejects_inconsistent_rounds(mutate: Mutation, expected: str) -> None:
+    record = round_two()
+    mutate(record)
+    checked = review_records.validate_record(record)
+    assert expected in problems_of(lambda: review_records.check_against(checked, prior_after_round_one()))
+
+
+def test_check_against_keeps_one_planner_per_round() -> None:
+    prior = review_records.fold(
+        [
+            (101, review_records.validate_record(round_one())),
+            (202, review_records.validate_record(round_two())),
+        ]
+    )
+    record = round_two()
+    record["planner"] = {"model": "gpt-6-sol", "runtime": "codex", "agent_id": "gpt-6-sol"}
+    checked = review_records.validate_record(record)
+    assert "round: round 2 is already recorded by claude-opus-5-5" in problems_of(
+        lambda: review_records.check_against(checked, prior)
+    )
+
+
+def test_check_against_refuses_to_update_a_round_after_a_later_one() -> None:
+    prior = review_records.fold([(202, review_records.validate_record(round_two()))])
+    checked = review_records.validate_record(round_one())
+    assert "round: round 1 can no longer be updated because round 2 exists" in problems_of(
+        lambda: review_records.check_against(checked, prior)
+    )
+
+
+def test_check_against_rejects_finishing_with_an_earlier_hold() -> None:
+    first = round_one()
+    first["decisions"][1]["state"] = "hold"
+    del first["decisions"][1]["revisit_when"]
+    prior = review_records.fold([(101, review_records.validate_record(first))])
+    record = round_two()
+    record["decisions"] = [decision("Grok-4.7#M-1@25e76f6c513f", "resolved", change="changed", previous_state="fix")]
+    record["outcome"] = "no_fix_needed"
+    del record["commit"]
+    checked = review_records.validate_record(record)
+    assert "outcome: no_fix_needed leaves pending decisions: Grok-4.7#M-2@25e76f6c513f" in problems_of(
+        lambda: review_records.check_against(checked, prior)
+    )
+
+
+def test_check_against_keeps_d1_of_an_inherited_fix() -> None:
+    first = round_one()
+    first["decisions"][0]["d1"] = PLANNER_REPRODUCTION
+    prior = review_records.fold([(101, review_records.validate_record(first))])
+    record = round_two()
+    record["decisions"][1] = decision("Grok-4.7#M-1@25e76f6c513f", "fix", change="inherited")
+    checked = review_records.validate_record(record)
+    assert "decisions[1].d1: an inherited decision must keep the earlier d1" in problems_of(
+        lambda: review_records.check_against(checked, prior)
+    )
+
+
+def test_check_against_accepts_a_renumbered_reference() -> None:
+    first = round_one()
+    first["decisions"].append(decision("SWE-2-Max#planner-2@25e76f6c513f", "skip", severity="Info"))
+    prior = review_records.fold([(101, review_records.validate_record(first))])
+    record = round_two()
+    renumbered = ["SWE-2-Max#planner-2@25e76f6c513f", "SWE-2-Max#I-2@25e76f6c513f"]
+    record["decisions"].append(
+        decision("SWE-2-Max#planner-2@25e76f6c513f", "skip", change="inherited", severity="Info", sources=renumbered)
+    )
+    review_records.check_against(review_records.validate_record(record), prior)
+
+
+def test_check_against_lets_a_stopped_round_omit_earlier_fixes() -> None:
+    record = round_two()
+    del record["decisions"][1]
+    del record["commit"]
+    record["outcome"] = "stopped_insufficient_verification"
+    record["stop_reason"] = "公開側 PR の検証環境を用意できなかった"
+    review_records.check_against(review_records.validate_record(record), prior_after_round_one())
