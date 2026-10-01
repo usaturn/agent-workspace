@@ -6,6 +6,7 @@ import copy
 import importlib.util
 import io
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -1215,3 +1216,72 @@ def test_cli_validate_ignores_an_unknown_excluded_comment(tmp_path: Path) -> Non
     record_file = write_json(tmp_path / "round-2.json", round_two())
     arguments = ["validate", "--record-file", str(record_file), "--comments-file", str(comments)]
     assert review_records.main([*arguments, "--exclude-comment", "999"]) == 0
+
+
+DOCUMENT = Path(__file__).resolve().parents[2] / "review-records.md"
+EXAMPLE = re.compile(
+    r"<!-- review-records:example (?P<name>[a-z0-9-]+) -->\n"
+    r"(?P<fence>`{3,})[a-z]*\n(?P<body>.*?)\n(?P=fence)\n",
+    re.DOTALL,
+)
+EVIDENCE_LABELS = (
+    "- 再現: 実行した",
+    "  - コマンド:",
+    "  - 場所:",
+    "  - 条件:",
+    "  - 結果:",
+    "- 利用経路: 通常",
+    "- 結果の種類: 機能停止",
+    "- PR 起因: 持ち込み",
+    "- 同種箇所:",
+    "- 前回の修正との関係:",
+)
+
+
+def document_examples() -> dict[str, str]:
+    text = DOCUMENT.read_text(encoding="utf-8")
+    return {match["name"]: match["body"] for match in EXAMPLE.finditer(text)}
+
+
+def document_rounds() -> tuple[dict[str, Any], dict[str, Any], str]:
+    examples = document_examples()
+    first = review_records.validate_record(json.loads(examples["round-1"]))
+    comment_text = examples["status-comment-round-2"]
+    second = review_records.extract_record(comment_text)
+    assert second is not None
+    return first, second, comment_text
+
+
+def test_document_has_every_example() -> None:
+    assert set(document_examples()) == {"finding", "round-1", "status-comment-round-2"}
+
+
+def test_document_finding_example_has_every_evidence_label() -> None:
+    finding = document_examples()["finding"]
+    for label in EVIDENCE_LABELS:
+        assert label in finding
+
+
+def test_document_status_comment_is_what_compose_comment_builds() -> None:
+    first, second, comment_text = document_rounds()
+    review_records.check_against(second, review_records.fold([(1, first)]))
+    body = comment_text.split("\n", 2)[2].removesuffix("\n\n" + review_records.render_block(second))
+    assert review_records.compose_comment(second, body) == comment_text
+
+
+def test_document_d1_examples_follow_the_criterion() -> None:
+    first, second, _comment_text = document_rounds()
+    first_decisions = {entry["id"]: entry for entry in first["decisions"]}
+    second_decisions = {entry["id"]: entry for entry in second["decisions"]}
+    c_m1 = second_decisions["claude-opus-5-5#M-1@a78ab78d6b32"]
+    assert (c_m1["state"], c_m1["severity"], c_m1["d1"]["result_kind"]) == ("fix", "Medium", "stop")
+    assert c_m1["d1"]["reproduced_by"] == "claude-opus-5-5#M-1@a78ab78d6b32"
+    not_met = (
+        first_decisions["Grok-4.7#L-1@25e76f6c513f/b"],
+        first_decisions["SWE-2-Max#planner-2@25e76f6c513f"],
+        second_decisions["claude-opus-5-5#U-1@a78ab78d6b32"],
+    )
+    for entry in not_met:
+        assert entry["state"] == "skip"
+        assert "d1" not in entry
+        assert "D1 の対象外" in entry["reason"]
