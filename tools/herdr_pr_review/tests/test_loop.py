@@ -561,24 +561,38 @@ def test_reported_changed_files_outside_the_path_rule_stop_before_commit(
     assert git.pushes == []
 
 
-def test_directory_change_target_admits_changes_beneath_it(tmp_path: Path) -> None:
-    class DirectoryTargetPhases(FakePhases):
-        def plan(self, context: LoopContext, manifest: ReviewManifest, settings: EffectiveLoopSettings) -> LoopPlan:
-            plan = super().plan(context, manifest, settings)
-            findings = tuple(
-                finding.model_copy(update={"change_targets": ("src/",)})
-                if finding.final_disposition is Disposition.FIX
-                else finding
-                for finding in plan.findings
-            )
-            return plan.model_copy(update={"findings": findings})
+class DirectoryTargetPhases(FakePhases):
+    """Plans each Fix finding against the src/ directory instead of a single file."""
 
+    def plan(self, context: LoopContext, manifest: ReviewManifest, settings: EffectiveLoopSettings) -> LoopPlan:
+        plan = super().plan(context, manifest, settings)
+        findings = tuple(
+            finding.model_copy(update={"change_targets": ("src/",)})
+            if finding.final_disposition is Disposition.FIX
+            else finding
+            for finding in plan.findings
+        )
+        return plan.model_copy(update={"findings": findings})
+
+
+def test_directory_change_target_admits_changes_beneath_it(tmp_path: Path) -> None:
     summary, _phases, git, _store = _run(tmp_path, DirectoryTargetPhases(fixes_before_resolved=1))
 
     assert summary.status is LoopStatus.COMPLETED
     assert summary.implementation_starts == 1
     assert len(git.commits) == 1
     assert len(git.pushes) == 1
+
+
+def test_report_that_omits_an_actual_change_stops_as_changed_files_mismatch(tmp_path: Path) -> None:
+    git = FakeGit(tmp_path)
+    git.default_paths = ("src/module.py", "src/unreported.py")
+    summary, _phases, _git, _store = _run(tmp_path, DirectoryTargetPhases(fixes_before_resolved=1), git=git)
+
+    assert summary.status is LoopStatus.FAILED
+    assert summary.stop_reason == "changed_files_mismatch"
+    assert git.commits == []
+    assert git.pushes == []
 
 
 @pytest.mark.parametrize("stale_call", [2, 3])

@@ -21,7 +21,7 @@ from tools.herdr_pr_review.models import Repository
 # (入力, 計画の変更対象として受理するか, 実装結果の変更ファイル・実差分として受理するか)
 # 期待値はここに直接書き、テスト対象の関数から計算しない。
 PATH_CASES = [
-    # Issue #487 の表の入力（63c4d79 では経路ごとに判定が食い違った）
+    # Issue #487 の表の入力（63c4d79 では a/ と src/a.py 以外で経路ごとに判定が食い違った）
     pytest.param("a\\b", False, False, id="issue-backslash"),
     pytest.param(".git/config", False, False, id="issue-git-metadata"),
     pytest.param("./a", False, False, id="issue-leading-dot-element"),
