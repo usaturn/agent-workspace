@@ -11,7 +11,7 @@ import time
 import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Protocol, Self
+from typing import Literal, Protocol, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -119,11 +119,19 @@ class AgentEntry(StrictModel):
         return None if value is None else _check_template(value, required=_OVERRIDE_REQUIRED)
 
 
+class LoopSettings(StrictModel):
+    """PR 修正ループの個人設定。model_fields_set で明示指定と既定値を区別する。"""
+
+    max_iterations: int = Field(default=3, ge=1, strict=True)
+    hold_action: Literal["skip", "fix"] = "skip"
+
+
 class ReviewConfig(StrictModel):
     """利用者の個人設定。起動コマンドの既定値は持たない。"""
 
     reviewers: tuple[AgentEntry, ...] = Field(min_length=1, max_length=MAX_REVIEWERS)
     planner: AgentEntry
+    loop: LoopSettings = Field(default_factory=LoopSettings)
     detect_timeout_seconds: int = Field(
         default=DEFAULT_DETECT_TIMEOUT_SECONDS, ge=1, le=MAX_DETECT_TIMEOUT_SECONDS, strict=True
     )

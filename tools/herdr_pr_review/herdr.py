@@ -121,6 +121,18 @@ class HerdrClient(Protocol):
         """構築時の workspace のタブ。"""
         ...
 
+    def list_panes(self) -> tuple[PaneInfo, ...]:
+        """構築時の workspace に属する現在のペイン。"""
+        ...
+
+    def close_pane(self, pane_id: str) -> None:
+        """指定したペインを閉じる。所有確認は呼び出し側が行う。"""
+        ...
+
+    def close_tab(self, tab_id: str) -> None:
+        """指定したタブを閉じる。所有確認は呼び出し側が行う。"""
+        ...
+
     def split_pane(self, pane_id: str, *, direction: SplitDirection, cwd: Path) -> PaneInfo:
         """フォーカスを移さずにペインを分割する。"""
         ...

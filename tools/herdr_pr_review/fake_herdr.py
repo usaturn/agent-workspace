@@ -227,6 +227,31 @@ class FakeHerdr:
         self._record("split_pane", pane_id, direction.value, str(cwd))
         return self._add_pane(self._pane(pane_id).tab_id, cwd)
 
+    def list_panes(self) -> tuple[PaneInfo, ...]:
+        self._record("list_panes")
+        return tuple(
+            PaneInfo(pane_id=pane.pane_id, tab_id=pane.tab_id, workspace_id=self._workspace_id)
+            for pane in self._panes.values()
+        )
+
+    def close_pane(self, pane_id: str) -> None:
+        self._record("close_pane", pane_id)
+        if pane_id not in self._panes:
+            raise HerdrError(HerdrErrorCode.PANE_NOT_FOUND, f"pane {pane_id} not found")
+        del self._panes[pane_id]
+
+    def close_tab(self, tab_id: str) -> None:
+        self._record("close_tab", tab_id)
+        if any(pane.tab_id == tab_id for pane in self._panes.values()):
+            raise FakeScenarioError(f"tab {tab_id} still has panes")
+        if not any(tab.tab_id == tab_id for tab in self._tabs):
+            raise HerdrError(HerdrErrorCode.PANE_NOT_FOUND, f"tab {tab_id} not found")
+        self._tabs = [tab for tab in self._tabs if tab.tab_id != tab_id]
+
+    def move_pane_for_test(self, pane_id: str, *, tab_id: str) -> None:
+        """Simulate a user moving an existing pane after resource ownership was recorded."""
+        self._pane(pane_id).tab_id = tab_id
+
     def run_in_pane(self, pane_id: str, command: str) -> None:
         self._record("run_in_pane", pane_id, command)
         pane = self._pane(pane_id)

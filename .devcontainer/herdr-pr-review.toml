@@ -16,3 +16,9 @@ planner = "ccd"
 
 # レビューの指示を送ってから完了までの上限（秒、1〜86400）。
 # review_timeout_seconds = 3600
+
+# PR 修正ループの設定（herdr-pr-review <PR> --loop のときだけ使用）。
+# CLI 引数があればそちらを優先する。値を省略した場合は max_iterations=3、hold_action=skip。
+[loop]
+max_iterations = 3
+hold_action = "skip"

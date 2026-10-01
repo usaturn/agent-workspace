@@ -1,0 +1,8 @@
+{
+  "fixture_version": 1,
+  "argv": ["herdr", "pane", "list", "--workspace", "w1"],
+  "exit_code": 0,
+  "elapsed_ms": 25,
+  "stdout": "{\"id\":\"cli:pane:list\",\"result\":{\"panes\":[{\"pane_id\":\"w1:p1\",\"tab_id\":\"w1:t1\",\"workspace_id\":\"w1\",\"agent_status\":\"unknown\",\"cwd\":\"/tmp/repo\"}],\"type\":\"pane_list\"}}\n",
+  "stderr": ""
+}

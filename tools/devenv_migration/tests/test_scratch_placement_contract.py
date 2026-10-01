@@ -35,6 +35,7 @@ def test_claude_md_defines_placement_table() -> None:
     assert "uv run --no-project python .agents/scripts/agent_tmp.py root" in placement
     assert "uv run --no-project python .agents/scripts/agent_tmp.py mkdir <topic>" in placement
     assert "`/tmp` 直下に固定名のファイルを作らない" in placement
+    assert "PR 修正ループの所有 worktree `maatlog-pr-loop-*`" in placement
 
 
 def test_claude_md_does_not_anchor_drafts_at_main_root() -> None:
@@ -163,7 +164,7 @@ SKILL_ROOTS = (ROOT / ".agents/skills", ROOT / ".claude/skills", ROOT / ".devin/
 # `\w` は日本語にも一致するので使わない。日本語の直後の `/tmp/...` は検査対象にする。
 TMP_PATH = re.compile(r"(?<![A-Za-z0-9_.)}\]-])(?:\$\{TMPDIR:-/tmp\}|/?/tmp)(?P<rest>/[^\s`\"')]*)?")
 # 使い捨ての場所として CLAUDE.md の「コミットしないファイルの置き場所」が認めるもの。
-ALLOWED_TMP_PREFIXES = ("/pr-review-", "/review-fix-planning.", "/maatlog-release-")
+ALLOWED_TMP_PREFIXES = ("/pr-review-", "/review-fix-planning.", "/maatlog-release-", "/maatlog-pr-loop-")
 RETIRED_NAMES = ("maatlog-pr-review-scratch", "/tmp/gate-a")
 
 
@@ -200,6 +201,7 @@ def disallowed_tmp_paths(text: str) -> list[str]:
         'ls -t "$(uv run --no-project python .agents/scripts/agent_tmp.py root)/tmp/docs_draft/claude_handoffs/"',
         '"$ROOT/tmp/agents/x"',
         "Edit(tmp/agents/pr-review-scratch-*/**)",
+        "Edit(//tmp/maatlog-pr-loop-*/worktree/**)",
     ],
 )
 def test_scan_accepts_approved_tmp_usage(text: str) -> None:

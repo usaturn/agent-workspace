@@ -308,7 +308,19 @@ def create(args: argparse.Namespace) -> dict[str, str | None]:
     commit = str(git(repo, "rev-parse", "--verify", f"{args.commit}^{{commit}}"))
     temp_root = Path(args.temp_root).resolve() if args.temp_root else Path(tempfile.gettempdir()).resolve()
     temp_root.mkdir(parents=True, exist_ok=True)
-    session_dir = Path(tempfile.mkdtemp(prefix=f"pr-review-{args.pr_number}-", dir=temp_root))
+    session_dir_value = getattr(args, "session_dir", None)
+    if session_dir_value is None:
+        session_dir = Path(tempfile.mkdtemp(prefix=f"pr-review-{args.pr_number}-", dir=temp_root))
+    else:
+        session_dir = Path(session_dir_value).absolute()
+        if (
+            session_dir.parent.resolve(strict=True) != temp_root
+            or re.fullmatch(rf"pr-review-{args.pr_number}-[a-z0-9_]{{8}}", session_dir.name) is None
+            or session_dir.exists()
+            or session_dir.is_symlink()
+        ):
+            raise WorkspaceError("requested session directory is not a fresh direct child of the temp root")
+        session_dir.mkdir(mode=0o700)
     worktree = session_dir / "worktree"
     backup_dir = session_dir / "review-backup"
     backup_dir.mkdir()
@@ -349,6 +361,7 @@ def create(args: argparse.Namespace) -> dict[str, str | None]:
             "pr_number": args.pr_number,
             "model_name": model_name,
             "model_source": model_source,
+            "preserve_unowned_ref": bool(getattr(args, "preserve_unowned_ref", False)),
             "draft": str(draft.resolve(strict=False)),
             "previous_review": (str(previous.resolve(strict=True)) if previous is not None else None),
             "destination": destination,
@@ -740,7 +753,12 @@ def cleanup(args: argparse.Namespace) -> dict[str, str]:
         require_saved_review(draft, destination)
         require_session_worktree(worktree, repo)
         pr_ref = pinned_review_ref(state["pr_number"])
-        pr_ref_status = delete_pinned_ref(repo, pr_ref, state["commit"])
+        preserve_unowned_ref = bool(state.get("preserve_unowned_ref", False)) or bool(
+            getattr(args, "preserve_unowned_ref", False)
+        )
+        pr_ref_status = (
+            "preserved-unowned" if preserve_unowned_ref else delete_pinned_ref(repo, pr_ref, state["commit"])
+        )
         git(repo, "worktree", "remove", "--force", str(worktree))
         if worktree.exists():
             raise WorkspaceError(f"git did not remove the review worktree: {worktree}")
@@ -772,6 +790,8 @@ def parser() -> argparse.ArgumentParser:
     create_parser.add_argument("--head-branch", required=True)
     create_parser.add_argument("--model-name")
     create_parser.add_argument("--temp-root")
+    create_parser.add_argument("--session-dir", help="use this preclaimed, fresh session directory")
+    create_parser.add_argument("--preserve-unowned-ref", action="store_true")
     create_parser.set_defaults(handler=create)
 
     verify_parser = commands.add_parser("verify", help="verify that the main checkout is unchanged")
@@ -789,6 +809,7 @@ def parser() -> argparse.ArgumentParser:
     cleanup_parser = commands.add_parser("cleanup", help="remove the session worktree once the review is saved")
     cleanup_parser.add_argument("--state", required=True)
     cleanup_parser.add_argument("--strict-reap", action="store_true")
+    cleanup_parser.add_argument("--preserve-unowned-ref", action="store_true")
     cleanup_parser.set_defaults(handler=cleanup)
     return root
 

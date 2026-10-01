@@ -65,6 +65,22 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 - 最終応答には save/cleanup の結果と開始からの経過・全体実時間を載せ、保存済みレビューを後から直接書き換えない
 - 既存 Review history と Resolved findings は削除・並べ替えず、今回分だけ追記する。同じ HEAD の再レビューでも Review history 行を追加する
 
+## PR 修正ループの private review request
+
+この分岐は、指示に `LOOP_CONTEXT_V1=` と controller request / canonical parent main root の両方がある場合に限り使う。marker が無い通常レビューは従来の手順をそのまま行う。loop worker は助言用 review を作るだけであり、コード・テストを変更しない。
+
+- 最初に controller が提示した `python -m tools.herdr_pr_review.loop_worker request-inspect --request "$REQUEST" --main-root "$MAIN_ROOT"` を含む完全な `uv run ...` command を実行する。成功 JSON の role=`reviewer` と run/round/phase/repository/PR/HEAD が marker・依頼と完全一致することを確認する。これは現在の request hash と owner token を検証する private helper であり、エージェントの署名認証ではない。失敗・古さ・不一致なら成果を書かずに停止し、再送もしない（停止理由は末尾の `fail` 手順で記録する）。
+- controller が示す `review-prepare` command の `--model-name` placeholder だけを、実行ランタイムが提示する正確な model ID へ置き換えて一度実行する。返された pinned HEAD の fresh `worktree`、`draft`、`state_file`、destination、`previous_review` 以外を探したり再構成したりしない。`previous_review` がある場合も `## Review history` の履歴行だけを参照し、過去の指摘を今回の入力・finding・receiptとして扱わない。今回の finding sidecar は現在の pinned HEAD を独立にレビューして作る。通常のレビュー手順のうち PR/head の再解決、worktree/helper の手動作成、ライブ destination の読取、save/cleanup、PR comment、時間予算・委譲は行わない。
+- その fresh worktree の現在 PR 全体差分とコードを review し、本文を返却された draft に保存する。
+- GitHub の差分 API を使う場合も PR と repository を明示し、取得前後の `headRefOid` が controller request の固定 SHA と一致することを確認する。不一致・確認不能なら成功扱いにせず停止する。live HEAD が進んだ状態の diff を固定 HEAD のレビューに混ぜない。finding ID は一意な安全な ID、content は現在のレビュー指摘の根拠を含む本文とする。controller が提示した `input-write` command に、shell-safe に single-quote した version-1 JSON を here-string で標準入力から渡す。incoming path へ直接 Write/Edit したり、別 path を選んだりしない。input-write は完全な JSON で一度だけ実行する。既存の入力は上書きできないため、拒否されたら再実行せず停止する。`previous_review` から過去の finding を今回の sidecar に移さない。
+
+  ```bash
+  <controller が提示した input-write command> <<< '{"schema_version":1,"findings":[{"id":"F1","content":"現在の HEAD で確認した指摘"}]}'
+  ```
+- controller が提示した `review-complete --request ... --main-root ... --state "$STATE_FILE" --findings ...` を一度実行する。helper の receipt 保存と fresh review workspace cleanup の両方が成功したことを確認する。destination へ直接保存したり、receipt を手で作ったりせず、typed result を返して終了する。
+- request の current 性、固定 HEAD、reviewer 枠、destination、保存と cleanup は helper/controller が検証する。検証失敗・stale request・レビュー成果物の不整合時に通常レビュー手順へフォールバックしない。
+- 成果を作らずに停止するとき（request-inspect の不一致、input-write の拒否、固定 HEAD を確認できないなど）は、controller が提示した `fail --request ... --main-root ... --reason '<一行の理由>'` を一度だけ実行してから停止する。`review-complete` が拒否した場合も再実行せず、同じ `fail` を一度だけ実行して停止する。helper が既に失敗結果を記録していれば `fail` は拒否されるので、それ以上何もしない。
+
 ## 手順
 
 0. **時間予算の開始**:

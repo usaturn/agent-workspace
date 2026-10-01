@@ -234,3 +234,35 @@ def test_repo_cleanup_selects_public_root_for_public_prs() -> None:
         assert re.search(r"usaturn/maatlog(?!-)", content), path
         assert "git -C public" in content, path
         assert "--repo usaturn/maatlog" in content, path
+
+
+def test_loop_planning_verifies_findings_against_committed_requested_source() -> None:
+    for path in (AGENTS_SKILL, CLAUDE_SKILL):
+        content = read(path)
+        assert (
+            "git -C '<request-inspect の repository_root>' show "
+            "'<request-inspect の context.head_sha>:<finding が指す repository 相対パス>'"
+        ) in content
+        assert "repository_root" in content and "head_sha" in content
+        assert "COMMITTED" in content or "コミット済み" in content
+        assert (
+            "working tree のファイルから読まない" in content
+            or "Never read source/test under verification from working-tree files" in content
+        )
+        assert "元分類が `fix`" in content and "元分類が `hold`" in content
+        assert "`hold_action=fix`" in content
+        assert "original_disposition" in content and "reason" in content
+        assert "fix_approach" in content and "change_targets" in content
+        assert "verification`" in content and "verification_argv" in content
+        assert "安全な検証 command" in content and "STOP" in content
+
+
+def test_loop_planning_reads_the_manifest_path_and_sends_only_supported_fields() -> None:
+    for path in (AGENTS_SKILL, CLAUDE_SKILL):
+        content = read(path)
+        private = content.split("## PR 修正ループの private planning request", 1)[1].split("\n## ", 1)[0]
+        assert "`manifest_path`" in private
+        assert "`source` などこれ以外のキーを入力に含めない" in private
+        assert "`change_targets` は repository 相対パスの配列" in private
+        assert "`verification` は検証内容を説明する文字列" in private
+        assert "plan-complete が拒否した場合" in private

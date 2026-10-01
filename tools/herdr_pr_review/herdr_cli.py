@@ -80,6 +80,15 @@ class _TabList(_Result):
     tabs: tuple[TabInfo, ...]
 
 
+class _PaneList(_Result):
+    type: Literal["pane_list"]
+    panes: tuple[PaneInfo, ...]
+
+
+class _Ok(_Result):
+    type: Literal["ok"]
+
+
 class _PaneCreated(_Result):
     type: Literal["pane_info"]
     pane: PaneInfo
@@ -231,6 +240,15 @@ class CliHerdrClient:
 
     def list_tabs(self) -> tuple[TabInfo, ...]:
         return self._query(self._argv("tab", "list", "--workspace", self._workspace_id), _TabList).tabs
+
+    def list_panes(self) -> tuple[PaneInfo, ...]:
+        return self._query(self._argv("pane", "list", "--workspace", self._workspace_id), _PaneList).panes
+
+    def close_pane(self, pane_id: str) -> None:
+        self._query(self._argv("pane", "close", _check_value(pane_id, "pane_id")), _Ok)
+
+    def close_tab(self, tab_id: str) -> None:
+        self._query(self._argv("tab", "close", _check_value(tab_id, "tab_id")), _Ok)
 
     def split_pane(self, pane_id: str, *, direction: SplitDirection, cwd: Path) -> PaneInfo:
         argv = self._argv(

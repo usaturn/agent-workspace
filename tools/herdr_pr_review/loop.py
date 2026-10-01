@@ -1,0 +1,928 @@
+"""Fail-closed review/plan/implement/publish state machine."""
+
+from __future__ import annotations
+
+import uuid
+from collections import Counter
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, field
+from functools import partial
+from pathlib import Path
+from typing import Literal, Protocol, TypeVar
+
+from tools.herdr_pr_review.loop_git import PullRequestSnapshot
+from tools.herdr_pr_review.loop_models import (
+    Disposition,
+    DispositionCount,
+    EffectiveLoopSettings,
+    ExecutionStatus,
+    FindingClassification,
+    ImplementationResult,
+    LoopContext,
+    LoopError,
+    LoopEvent,
+    LoopEventKind,
+    LoopPhase,
+    LoopPlan,
+    LoopRoundSummary,
+    LoopStatus,
+    LoopSummary,
+    PlanStatus,
+    ReviewManifest,
+    ReviewStatus,
+    VerificationCommandResult,
+    VerificationResult,
+    one_line_detail,
+)
+from tools.herdr_pr_review.models import PullRequestTarget
+
+
+class LoopPhaseDriver(Protocol):
+    """Injectable review, planning, implementation, and phase cleanup operations."""
+
+    def review(self, context: LoopContext) -> ReviewManifest:
+        """Run this round's reviews and return their saved, typed manifest."""
+        ...
+
+    def plan(self, context: LoopContext, manifest: ReviewManifest, settings: EffectiveLoopSettings) -> LoopPlan:
+        """Classify every input finding and save a complete canonical plan."""
+        ...
+
+    def implement(self, context: LoopContext, plan: LoopPlan, worktree: Path) -> ImplementationResult:
+        """Apply only adopted Fix findings in the supplied isolated worktree."""
+        ...
+
+    def close_phase(self, context: LoopContext, phase: LoopPhase) -> None:
+        """Close only resources created for this loop phase."""
+        ...
+
+
+class GitPrPort(Protocol):
+    """Git/PR operations used by the state machine; production adapter is argv-only."""
+
+    def snapshot(self, target: PullRequestTarget) -> PullRequestSnapshot: ...
+
+    @staticmethod
+    def assert_snapshot_unchanged(expected: PullRequestSnapshot, actual: PullRequestSnapshot) -> None: ...
+
+    def create_worktree(
+        self, snapshot: PullRequestSnapshot, *, on_allocated: Callable[[Path], None] | None = None
+    ) -> Path: ...
+
+    def changed_files(self, worktree: Path, *, base_sha: str) -> tuple[str, ...]: ...
+
+    def fingerprint(self, worktree: Path, *, base_sha: str) -> str: ...
+
+    def verify(
+        self,
+        worktree: Path,
+        *,
+        context: LoopContext,
+        commands: tuple[tuple[str, ...], ...],
+    ) -> VerificationResult: ...
+
+    def commit(
+        self,
+        worktree: Path,
+        *,
+        base_sha: str,
+        changed_files: tuple[str, ...],
+        message: str,
+        verified_fingerprint: str,
+    ) -> str: ...
+
+    def push(self, snapshot: PullRequestSnapshot, *, commit_sha: str) -> None: ...
+
+    def comment(self, target: PullRequestTarget, *, body: str) -> None: ...
+
+    def remove_worktree(self, worktree: Path) -> None: ...
+
+
+class LoopStorePort(Protocol):
+    """Durable run/PR lock interface consumed by the state machine."""
+
+    main_root: Path
+
+    def acquire(self, target: PullRequestTarget) -> AbstractContextManager[object]: ...
+
+    def begin_run(self, run_id: str, target: PullRequestTarget) -> None: ...
+
+    def append_event(self, run_id: str, event: LoopEvent) -> None: ...
+
+    def finish(self, summary: LoopSummary) -> None: ...
+
+    def validate_manifest(self, manifest: ReviewManifest) -> None: ...
+
+    def validate_plan(
+        self,
+        plan: LoopPlan,
+        *,
+        context: LoopContext,
+        settings: EffectiveLoopSettings,
+        manifest: ReviewManifest,
+    ) -> LoopPlan: ...
+
+
+class _LoopFailure(Exception):
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
+        self.detail = detail
+
+
+@dataclass
+class _RoundState:
+    number: int
+    head_sha: str
+    classifications: tuple[FindingClassification, ...] = ()
+    verification_commands: tuple[tuple[str, ...], ...] = ()
+    verification_results: tuple[VerificationCommandResult, ...] = ()
+    verified_tree_fingerprint: str | None = None
+    spec_path: Path | None = None
+    native_fix_ids: tuple[str, ...] = ()
+    hold_fix_ids: tuple[str, ...] = ()
+    native_fix_result: Literal["not_run", "none", "applied", "failed"] = "not_run"
+    hold_fix_result: Literal["not_run", "none", "applied", "failed"] = "not_run"
+    implementation_started: bool = False
+    commit_sha: str | None = None
+    push_succeeded: bool = False
+    head_sha_after: str | None = None
+    stop_reason: str | None = None
+
+
+def _new_round_records() -> list[LoopRoundSummary]:
+    return []
+
+
+def _new_worktrees() -> list[Path]:
+    return []
+
+
+def _new_fingerprints() -> set[str]:
+    return set()
+
+
+def _new_disposition_totals() -> Counter[Disposition]:
+    return Counter()
+
+
+def _new_paths() -> list[Path]:
+    return []
+
+
+@dataclass
+class _RunState:
+    run_id: str
+    target: PullRequestTarget
+    snapshot: PullRequestSnapshot
+    context: LoopContext
+    implementation_starts: int = 0
+    rounds_completed: int = 0
+    final_review_completed: bool = False
+    stop_reason: str | None = None
+    status: LoopStatus = LoopStatus.FAILED
+    detail: str = ""
+    event_sequence: int = 0
+    round_records: list[LoopRoundSummary] = field(default_factory=_new_round_records)
+    worktrees: list[Path] = field(default_factory=_new_worktrees)
+    allocated_worktrees: list[Path] = field(default_factory=_new_worktrees)
+    reflected_worktrees: list[Path] = field(default_factory=_new_worktrees)
+    removed_worktrees: list[Path] = field(default_factory=_new_worktrees)
+    spec_paths: list[Path] = field(default_factory=_new_paths)
+    log_paths: list[Path] = field(default_factory=_new_paths)
+    final_head_sha: str | None = None
+    last_reviewed_head_sha: str | None = None
+    tree_fingerprints: set[str] = field(default_factory=_new_fingerprints)
+    disposition_totals: Counter[Disposition] = field(default_factory=_new_disposition_totals)
+    current_round: _RoundState | None = None
+
+
+_ResultT = TypeVar("_ResultT")
+
+
+def _phase_call(
+    callback: Callable[[], _ResultT],
+) -> _ResultT:
+    """Run a phase without closing its resource before its result is validated."""
+    return callback()
+
+
+def _close_phase(phases: LoopPhaseDriver, context: LoopContext, phase: LoopPhase) -> None:
+    phases.close_phase(context, phase)
+
+
+def _validated_snapshot(git: GitPrPort, target: PullRequestTarget) -> PullRequestSnapshot:
+    snapshot = git.snapshot(target)
+    try:
+        return PullRequestSnapshot.model_validate(snapshot.model_dump())
+    except (AttributeError, TypeError, ValueError) as error:
+        raise LoopError("Git adapter returned a malformed PR snapshot") from error
+
+
+def _context(
+    run_id: str, target: PullRequestTarget, round_number: int, head_sha: str, phase: LoopPhase
+) -> LoopContext:
+    return LoopContext(
+        run_id=run_id,
+        round_number=round_number,
+        phase=phase,
+        repository=target.repository,
+        pr_number=target.number,
+        head_sha=head_sha,
+    )
+
+
+def _record_event(
+    state: _RunState,
+    store: LoopStorePort,
+    kind: LoopEventKind,
+    context: LoopContext,
+    **values: object,
+) -> None:
+    state.event_sequence += 1
+    detail = values.get("detail")
+    if isinstance(detail, str):
+        values["detail"] = one_line_detail(detail)
+    payload: dict[str, object] = {
+        "sequence": state.event_sequence,
+        "kind": kind,
+        "context": context,
+        **values,
+    }
+    event = LoopEvent.model_validate(payload)
+    store.append_event(state.run_id, event)
+
+
+def _classifications(plan: LoopPlan) -> tuple[FindingClassification, ...]:
+    return tuple(
+        FindingClassification(
+            finding_id=finding.id,
+            original_disposition=finding.original_disposition,
+            original_reason=finding.reason,
+            final_disposition=finding.final_disposition,
+            decision_reason=finding.decision_reason,
+        )
+        for finding in plan.findings
+    )
+
+
+def _fix_findings(plan: LoopPlan):  # noqa: ANN202
+    return tuple(finding for finding in plan.findings if finding.final_disposition is Disposition.FIX)
+
+
+def _targeted_paths(paths: tuple[str, ...], targets: tuple[str, ...]) -> bool:
+    for path in paths:
+        if not any(path == target or path.startswith(target.rstrip("/") + "/") for target in targets):
+            return False
+    return True
+
+
+def _append_round(state: _RunState, round_state: _RoundState, settings: EffectiveLoopSettings) -> None:
+    state.round_records.append(
+        LoopRoundSummary(
+            round_number=round_state.number,
+            head_sha=round_state.head_sha,
+            classifications=round_state.classifications,
+            hold_action=settings.hold_action,
+            policy_source=settings.hold_action_provenance,
+            max_iterations=settings.max_iterations,
+            max_iterations_source=settings.max_iterations_provenance,
+            native_fix_ids=round_state.native_fix_ids,
+            hold_fix_ids=round_state.hold_fix_ids,
+            native_fix_result=round_state.native_fix_result,
+            hold_fix_result=round_state.hold_fix_result,
+            implementation_started=round_state.implementation_started,
+            verification_commands=round_state.verification_commands,
+            verification_results=round_state.verification_results,
+            verified_tree_fingerprint=round_state.verified_tree_fingerprint,
+            spec_path=round_state.spec_path,
+            commit_sha=round_state.commit_sha,
+            push_succeeded=round_state.push_succeeded,
+            head_sha_after=round_state.head_sha_after,
+            stop_reason=round_state.stop_reason,
+        )
+    )
+
+
+def _summary(state: _RunState, settings: EffectiveLoopSettings) -> LoopSummary:
+    counts = tuple(
+        DispositionCount(disposition=disposition, count=state.disposition_totals[disposition])
+        for disposition in Disposition
+        if state.disposition_totals[disposition]
+    )
+    retained = (
+        tuple(
+            path
+            for path in state.allocated_worktrees
+            if path not in state.removed_worktrees and (path.exists() or path.parent.exists())
+        )
+        if state.status is LoopStatus.FAILED
+        else ()
+    )
+    return LoopSummary(
+        context=state.context,
+        status=state.status,
+        rounds_completed=state.rounds_completed,
+        final_head_sha=state.final_head_sha,
+        last_reviewed_head_sha=state.last_reviewed_head_sha,
+        detail=state.detail,
+        settings=settings,
+        spec_paths=tuple(state.spec_paths),
+        log_paths=tuple(state.log_paths),
+        implementation_starts=state.implementation_starts,
+        final_review_completed=state.final_review_completed,
+        stop_reason=state.stop_reason,
+        retained_worktrees=retained,
+        rounds=tuple(state.round_records),
+        disposition_counts=counts,
+    )
+
+
+def _verify_result(result: VerificationResult, expected: LoopContext) -> None:
+    if result.context != expected:
+        raise _LoopFailure("verification_context_mismatch", "verification result does not match this round and head")
+    if result.status is not ExecutionStatus.COMPLETED:
+        raise _LoopFailure("verification_failed", result.detail or "related verification failed")
+
+
+def run_loop(
+    *,
+    target: PullRequestTarget,
+    settings: EffectiveLoopSettings,
+    phases: LoopPhaseDriver,
+    git: GitPrPort,
+    store: LoopStorePort,
+) -> LoopSummary:
+    """Run review → plan → policy → implementation → verify → commit/push → final review.
+
+    Iteration limits count implementation starts. A pushed implementation is always followed
+    by another review and plan before the limit is applied. Operational failures return and
+    durably record a FAILED summary; they never trigger a retry or force push.
+    """
+    try:
+        target = PullRequestTarget.model_validate(target.model_dump())
+        settings = EffectiveLoopSettings.model_validate(settings.model_dump())
+    except (AttributeError, TypeError, ValueError) as error:
+        raise LoopError("loop target or settings are malformed") from error
+    run_id = uuid.uuid4().hex
+    with store.acquire(target) as lease:
+        try:
+            initial_snapshot = _validated_snapshot(git, target)
+            if initial_snapshot.target != target or initial_snapshot.state != "OPEN":
+                raise LoopError("pull request is not the requested open target")
+            initial_context = _context(run_id, target, 0, initial_snapshot.head_sha, LoopPhase.REVIEW)
+            state = _RunState(
+                run_id=run_id,
+                target=target,
+                snapshot=initial_snapshot,
+                context=initial_context,
+                final_head_sha=initial_snapshot.head_sha,
+            )
+            store.begin_run(run_id, target)
+        except BaseException:
+            # No ledger, worker, or owned resource exists yet, so a preserved owner would only block reruns.
+            release = getattr(lease, "release", None)
+            if release is not None:
+                release()
+            raise
+        _record_event(
+            state,
+            store,
+            LoopEventKind.RUN_STARTED,
+            initial_context,
+            hold_action=settings.hold_action,
+            policy_source=settings.hold_action_provenance,
+            detail=(
+                f"max_iterations={settings.max_iterations} ({settings.max_iterations_provenance.value}); "
+                f"hold_action={settings.hold_action} ({settings.hold_action_provenance.value})"
+            ),
+        )
+
+        try:
+            while True:
+                round_number = state.rounds_completed
+                review_context = _context(run_id, target, round_number, state.snapshot.head_sha, LoopPhase.REVIEW)
+                state.context = review_context
+                round_state = _RoundState(number=round_number, head_sha=state.snapshot.head_sha)
+                state.current_round = round_state
+
+                manifest = _phase_call(partial(phases.review, review_context))
+                try:
+                    manifest = ReviewManifest.model_validate(manifest.model_dump())
+                except (AttributeError, TypeError, ValueError) as error:
+                    raise _LoopFailure("malformed_review", "review phase returned an invalid manifest") from error
+                if manifest.context != review_context:
+                    raise _LoopFailure("malformed_review", "review manifest belongs to a different round/head")
+                if manifest.status is not ReviewStatus.COMPLETED:
+                    raise _LoopFailure("review_failed", manifest.failure_detail or "review phase failed")
+                store.validate_manifest(manifest)
+                state.last_reviewed_head_sha = state.snapshot.head_sha
+                _record_event(
+                    state,
+                    store,
+                    LoopEventKind.REVIEW_COMPLETED,
+                    review_context,
+                    detail=f"saved_reviews={len(manifest.reviews)} findings={len(manifest.findings)}",
+                )
+                _close_phase(phases, review_context, LoopPhase.REVIEW)
+
+                plan_context = _context(run_id, target, round_number, state.snapshot.head_sha, LoopPhase.PLAN)
+                plan = _phase_call(partial(phases.plan, plan_context, manifest, settings))
+                try:
+                    plan = LoopPlan.model_validate(plan.model_dump())
+                    plan = store.validate_plan(
+                        plan,
+                        context=plan_context,
+                        settings=settings,
+                        manifest=manifest,
+                    )
+                    plan = LoopPlan.model_validate(plan.model_dump())
+                except Exception as error:
+                    raise _LoopFailure("malformed_plan", "plan or its artifacts failed validation") from error
+                if plan.status is not PlanStatus.COMPLETED:
+                    raise _LoopFailure("malformed_plan", "plan is not completed")
+                full_spec_path = (store.main_root / plan.spec_path).resolve(strict=False)
+                state.spec_paths.append(full_spec_path)
+                round_state.spec_path = full_spec_path
+                state.final_review_completed = True
+                round_state.classifications = _classifications(plan)
+                state.disposition_totals.update(item.final_disposition for item in round_state.classifications)
+                state.rounds_completed += 1
+                _record_event(
+                    state,
+                    store,
+                    LoopEventKind.PLAN_COMPLETED,
+                    plan_context,
+                    detail=f"findings={len(plan.findings)} cleanup={plan.cleanup_status.value}",
+                    classifications=round_state.classifications,
+                    hold_action=settings.hold_action,
+                    policy_source=settings.hold_action_provenance,
+                    spec_path=full_spec_path,
+                )
+                _close_phase(phases, plan_context, LoopPhase.PLAN)
+
+                fixes = _fix_findings(plan)
+                round_state.native_fix_ids = tuple(
+                    finding.id for finding in fixes if finding.original_disposition is Disposition.FIX
+                )
+                round_state.hold_fix_ids = tuple(
+                    finding.id for finding in fixes if finding.original_disposition is Disposition.HOLD
+                )
+                if not fixes:
+                    state.status = LoopStatus.COMPLETED
+                    state.stop_reason = "no_actionable_fixes"
+                    round_state.stop_reason = state.stop_reason
+                    _append_round(state, round_state, settings)
+                    break
+
+                if state.implementation_starts >= settings.max_iterations:
+                    state.status = LoopStatus.STOPPED
+                    state.stop_reason = "max_iterations"
+                    state.detail = f"implementation start limit reached ({settings.max_iterations}) after final review"
+                    round_state.stop_reason = state.stop_reason
+                    _record_event(
+                        state,
+                        store,
+                        LoopEventKind.STOPPED,
+                        plan_context,
+                        detail=state.detail,
+                        classifications=round_state.classifications,
+                        hold_action=settings.hold_action,
+                        policy_source=settings.hold_action_provenance,
+                    )
+                    _append_round(state, round_state, settings)
+                    break
+
+                before_implement = _validated_snapshot(git, target)
+                try:
+                    git.assert_snapshot_unchanged(state.snapshot, before_implement)
+                except Exception as error:
+                    raise _LoopFailure("stale_head", "PR head changed before implementation") from error
+
+                implementation_context = _context(
+                    run_id, target, round_number, state.snapshot.head_sha, LoopPhase.IMPLEMENT
+                )
+
+                def record_allocation(path: Path, allocation_context: LoopContext = implementation_context) -> None:
+                    state.allocated_worktrees.append(path)
+                    _record_event(
+                        state,
+                        store,
+                        LoopEventKind.WORKTREE_ALLOCATED,
+                        allocation_context,
+                        detail=str(path),
+                    )
+
+                worktree = git.create_worktree(state.snapshot, on_allocated=record_allocation)
+                state.worktrees.append(worktree)
+                if worktree not in state.allocated_worktrees:
+                    record_allocation(worktree)
+                # The reviewed tree is a previous state too; returning to it is a revert, not progress.
+                state.tree_fingerprints.add(git.fingerprint(worktree, base_sha=state.snapshot.head_sha))
+                state.implementation_starts += 1
+                round_state.implementation_started = True
+                _record_event(
+                    state,
+                    store,
+                    LoopEventKind.IMPLEMENTATION_STARTED,
+                    implementation_context,
+                    detail=f"start={state.implementation_starts} findings={len(fixes)}",
+                    classifications=round_state.classifications,
+                    hold_action=settings.hold_action,
+                    policy_source=settings.hold_action_provenance,
+                )
+                implementation = _phase_call(partial(phases.implement, implementation_context, plan, worktree))
+                try:
+                    implementation = ImplementationResult.model_validate(implementation.model_dump())
+                except (AttributeError, TypeError, ValueError) as error:
+                    raise _LoopFailure(
+                        "malformed_implementation", "implementation result failed schema validation"
+                    ) from error
+                if implementation.status is not ExecutionStatus.COMPLETED:
+                    raise _LoopFailure("implementation_failed", implementation.detail or "implementation phase failed")
+                expected_ids = tuple(finding.id for finding in fixes)
+                if (
+                    implementation.context != implementation_context
+                    or implementation.start_context != implementation_context
+                    or implementation.status is not ExecutionStatus.COMPLETED
+                    or implementation.worktree.resolve() != worktree.resolve()
+                    or implementation.adopted_finding_ids != expected_ids
+                ):
+                    raise _LoopFailure(
+                        "implementation_result_mismatch",
+                        "implementation result does not match the adopted findings, worktree, or starting head",
+                    )
+                actual_paths = git.changed_files(worktree, base_sha=state.snapshot.head_sha)
+                reported_paths = implementation.changed_files
+                if not actual_paths:
+                    raise _LoopFailure(
+                        "no_diff",
+                        "implementation reported no actual source changes in the owned worktree; "
+                        "check that no other checkout was edited",
+                    )
+                # ImplementationResult validation above already rejected unsafe and duplicate paths.
+                if tuple(sorted(reported_paths)) != actual_paths:
+                    raise _LoopFailure(
+                        "changed_files_mismatch", "implementation changed_files differs from the actual diff"
+                    )
+                planned_targets = tuple(target for finding in fixes for target in finding.change_targets)
+                if not _targeted_paths(actual_paths, planned_targets):
+                    raise _LoopFailure("change_outside_plan", "implementation changed paths outside planned targets")
+                before_verify = git.fingerprint(worktree, base_sha=state.snapshot.head_sha)
+                if before_verify in state.tree_fingerprints:
+                    raise _LoopFailure("cyclic_tree", "implementation returned to a previously verified source tree")
+                state.tree_fingerprints.add(before_verify)
+                round_state.verified_tree_fingerprint = before_verify
+                _close_phase(phases, implementation_context, LoopPhase.IMPLEMENT)
+                _record_event(
+                    state,
+                    store,
+                    LoopEventKind.IMPLEMENTATION_COMPLETED,
+                    implementation_context,
+                    detail=f"changed_files={len(actual_paths)} adopted={len(expected_ids)}",
+                    classifications=round_state.classifications,
+                    verified_tree_fingerprint=before_verify,
+                )
+
+                commands = tuple(command for finding in fixes for command in finding.verification_argv)
+                round_state.verification_commands = commands
+                verification_context = _context(
+                    run_id, target, round_number, state.snapshot.head_sha, LoopPhase.VERIFY
+                )
+                verification = git.verify(worktree, context=verification_context, commands=commands)
+                try:
+                    verification = VerificationResult.model_validate(verification.model_dump())
+                except (TypeError, ValueError) as error:
+                    raise _LoopFailure(
+                        "malformed_verification", "verification result failed schema validation"
+                    ) from error
+                round_state.verification_results = verification.command_results
+                round_state.verified_tree_fingerprint = verification.tree_fingerprint
+                state.log_paths.extend(
+                    path
+                    for result in verification.command_results
+                    for path in (result.stdout_log, result.stderr_log)
+                    if path is not None
+                )
+                if verification.status is not ExecutionStatus.COMPLETED:
+                    _record_event(
+                        state,
+                        store,
+                        LoopEventKind.VERIFICATION_FAILED,
+                        verification_context,
+                        detail=verification.detail,
+                        verification_commands=commands,
+                        verification_results=verification.command_results,
+                        verified_tree_fingerprint=verification.tree_fingerprint,
+                    )
+                _verify_result(verification, verification_context)
+                if verification.tree_fingerprint is not None and verification.tree_fingerprint != before_verify:
+                    raise _LoopFailure("verified_tree_mismatch", "test result is bound to a different source tree")
+                after_verify = git.fingerprint(worktree, base_sha=state.snapshot.head_sha)
+                if after_verify != before_verify:
+                    raise _LoopFailure(
+                        "source_tree_changed_after_verification",
+                        "source files changed after related verification completed",
+                    )
+                round_state.verified_tree_fingerprint = before_verify
+                _record_event(
+                    state,
+                    store,
+                    LoopEventKind.VERIFICATION_COMPLETED,
+                    verification_context,
+                    detail=verification.detail,
+                    verification_commands=commands,
+                    verification_results=verification.command_results,
+                    verified_tree_fingerprint=before_verify,
+                )
+
+                before_commit = _validated_snapshot(git, target)
+                try:
+                    git.assert_snapshot_unchanged(state.snapshot, before_commit)
+                except Exception as error:
+                    raise _LoopFailure("stale_head", "PR head changed after verification and before commit") from error
+                immediately_before_commit = git.fingerprint(worktree, base_sha=state.snapshot.head_sha)
+                if immediately_before_commit != before_verify:
+                    raise _LoopFailure(
+                        "source_tree_changed_before_commit",
+                        "source files changed immediately before commit",
+                    )
+                commit_sha = git.commit(
+                    worktree,
+                    base_sha=state.snapshot.head_sha,
+                    changed_files=actual_paths,
+                    message="fix: address PR review findings",
+                    verified_fingerprint=before_verify,
+                )
+                committed_fingerprint = git.fingerprint(worktree, base_sha=state.snapshot.head_sha)
+                if committed_fingerprint != before_verify:
+                    raise _LoopFailure(
+                        "committed_tree_mismatch",
+                        "committed source tree differs from the verified source tree",
+                    )
+                if len(commit_sha) not in {40, 64} or any(char not in "0123456789abcdef" for char in commit_sha):
+                    raise _LoopFailure("invalid_commit", "Git adapter returned an invalid commit SHA")
+                if commit_sha == state.snapshot.head_sha:
+                    raise _LoopFailure("invalid_commit", "commit did not advance the fixed PR head")
+                round_state.commit_sha = commit_sha
+                _record_event(
+                    state,
+                    store,
+                    LoopEventKind.COMMIT_CREATED,
+                    implementation_context,
+                    commit_sha=commit_sha,
+                    detail=f"changed_files={len(actual_paths)}",
+                )
+
+                before_push = _validated_snapshot(git, target)
+                try:
+                    git.assert_snapshot_unchanged(state.snapshot, before_push)
+                except Exception as error:
+                    raise _LoopFailure("stale_head", "PR head changed before push") from error
+                try:
+                    git.push(state.snapshot, commit_sha=commit_sha)
+                except Exception as error:
+                    _record_event(
+                        state,
+                        store,
+                        LoopEventKind.PUSH_FAILED,
+                        implementation_context,
+                        commit_sha=commit_sha,
+                        push_succeeded=False,
+                        detail=str(error) or type(error).__name__,
+                    )
+                    raise _LoopFailure("push_failed", "push was rejected; it will not be retried") from error
+                round_state.push_succeeded = True
+                _record_event(
+                    state,
+                    store,
+                    LoopEventKind.PUSH_COMPLETED,
+                    implementation_context,
+                    commit_sha=commit_sha,
+                    push_succeeded=True,
+                    detail="push returned successfully",
+                )
+
+                state.final_review_completed = False
+                pushed_snapshot = _validated_snapshot(git, target)
+                state.final_head_sha = pushed_snapshot.head_sha
+                round_state.head_sha_after = pushed_snapshot.head_sha
+                if (
+                    pushed_snapshot.target != target
+                    or pushed_snapshot.state != "OPEN"
+                    or pushed_snapshot.head_repository != state.snapshot.head_repository
+                    or pushed_snapshot.head_branch != state.snapshot.head_branch
+                    or pushed_snapshot.head_sha != commit_sha
+                ):
+                    _record_event(
+                        state,
+                        store,
+                        LoopEventKind.HEAD_CONFIRMATION_FAILED,
+                        implementation_context,
+                        commit_sha=commit_sha,
+                        detail="PR head does not match the pushed commit",
+                    )
+                    raise _LoopFailure("pushed_head_mismatch", "PR head does not match the pushed commit")
+                state.snapshot = pushed_snapshot
+                _record_event(
+                    state,
+                    store,
+                    LoopEventKind.HEAD_CONFIRMED,
+                    _context(run_id, target, round_number, pushed_snapshot.head_sha, LoopPhase.REVIEW),
+                    commit_sha=commit_sha,
+                    detail="GitHub PR head matches pushed commit",
+                )
+                round_state.native_fix_result = "applied" if round_state.native_fix_ids else "none"
+                round_state.hold_fix_result = "applied" if round_state.hold_fix_ids else "none"
+                comment_body = (
+                    f"PR review fix loop: round {round_number}; commit `{commit_sha}`.\n\n"
+                    f"- nativeFix: {', '.join(round_state.native_fix_ids) or 'none'} "
+                    f"({round_state.native_fix_result})\n"
+                    f"- holdFix: {', '.join(round_state.hold_fix_ids) or 'none'} "
+                    f"({round_state.hold_fix_result})\n\n"
+                    "A follow-up review will verify the result."
+                )
+                try:
+                    git.comment(target, body=comment_body)
+                except Exception as error:
+                    _record_event(
+                        state,
+                        store,
+                        LoopEventKind.COMMENT_FAILED,
+                        _context(run_id, target, round_number, pushed_snapshot.head_sha, LoopPhase.REVIEW),
+                        commit_sha=commit_sha,
+                        push_succeeded=True,
+                        detail=str(error) or type(error).__name__,
+                    )
+                    raise _LoopFailure(
+                        "comment_failed",
+                        "push succeeded but PR progress comment failed; the push will not be repeated",
+                    ) from error
+                _record_event(
+                    state,
+                    store,
+                    LoopEventKind.COMMENT_UPDATED,
+                    _context(run_id, target, round_number, pushed_snapshot.head_sha, LoopPhase.REVIEW),
+                    commit_sha=commit_sha,
+                    detail="round progress comment posted",
+                )
+                state.reflected_worktrees.append(worktree)
+                _append_round(state, round_state, settings)
+                state.current_round = None
+                state.context = _context(run_id, target, round_number, pushed_snapshot.head_sha, LoopPhase.REVIEW)
+
+        except _LoopFailure as error:
+            state.status = LoopStatus.FAILED
+            state.stop_reason = error.reason
+            state.detail = error.detail
+            if state.current_round is not None:
+                state.current_round.stop_reason = error.reason
+                if state.current_round.implementation_started:
+                    if state.current_round.native_fix_ids and state.current_round.native_fix_result == "not_run":
+                        state.current_round.native_fix_result = "failed"
+                    if state.current_round.hold_fix_ids and state.current_round.hold_fix_result == "not_run":
+                        state.current_round.hold_fix_result = "failed"
+                _append_round(state, state.current_round, settings)
+                state.current_round = None
+        except Exception as error:
+            state.status = LoopStatus.FAILED
+            state.stop_reason = "operation_failed"
+            state.detail = str(error) or type(error).__name__
+            if state.current_round is not None:
+                state.current_round.stop_reason = state.stop_reason
+                if state.current_round.implementation_started:
+                    if state.current_round.native_fix_ids and state.current_round.native_fix_result == "not_run":
+                        state.current_round.native_fix_result = "failed"
+                    if state.current_round.hold_fix_ids and state.current_round.hold_fix_result == "not_run":
+                        state.current_round.hold_fix_result = "failed"
+                _append_round(state, state.current_round, settings)
+                state.current_round = None
+
+        try:
+            final_snapshot = _validated_snapshot(git, target)
+        except Exception as error:
+            state.final_head_sha = None
+            if state.status is not LoopStatus.FAILED:
+                state.status = LoopStatus.FAILED
+                state.stop_reason = "final_head_unknown"
+                state.detail = str(error) or "terminal PR head could not be observed"
+                if state.current_round is not None:
+                    state.current_round.stop_reason = state.stop_reason
+                    if state.round_records and state.round_records[-1].round_number == state.current_round.number:
+                        state.round_records[-1] = state.round_records[-1].model_copy(
+                            update={"stop_reason": state.stop_reason}
+                        )
+        else:
+            state.final_head_sha = final_snapshot.head_sha
+            if final_snapshot.target != target or final_snapshot.state != "OPEN":
+                if state.status is not LoopStatus.FAILED:
+                    state.status = LoopStatus.FAILED
+                    state.stop_reason = "pr_not_open_at_termination"
+                    state.detail = "PR was not open at termination"
+            reviewed_head = state.last_reviewed_head_sha
+            if reviewed_head is not None and final_snapshot.head_sha != reviewed_head:
+                if state.status is not LoopStatus.FAILED:
+                    state.status = LoopStatus.FAILED
+                    state.stop_reason = "stale_head"
+                    state.detail = "PR head changed after the last reviewed snapshot"
+                if state.current_round is not None:
+                    state.current_round.stop_reason = state.stop_reason
+                    if state.round_records and state.round_records[-1].round_number == state.current_round.number:
+                        state.round_records[-1] = state.round_records[-1].model_copy(
+                            update={"stop_reason": state.current_round.stop_reason}
+                        )
+                try:
+                    _record_event(
+                        state,
+                        store,
+                        LoopEventKind.HEAD_CONFIRMATION_FAILED,
+                        state.context,
+                        detail=(f"observed terminal PR head {final_snapshot.head_sha}; last reviewed {reviewed_head}"),
+                    )
+                except Exception as error:
+                    state.status = LoopStatus.FAILED
+                    state.stop_reason = "ledger_failed"
+                    state.detail = str(error) or "terminal HEAD mismatch could not be saved"
+
+        if state.status is LoopStatus.FAILED:
+            preserve_owner = getattr(lease, "preserve_owner", None)
+            if preserve_owner is not None:
+                preserve_owner()
+            try:
+                _record_event(
+                    state,
+                    store,
+                    LoopEventKind.FAILED,
+                    state.context,
+                    detail=f"{state.stop_reason}: {state.detail}",
+                    push_succeeded=(
+                        state.current_round.push_succeeded
+                        if state.current_round is not None
+                        else (state.round_records[-1].push_succeeded if state.round_records else False)
+                    ),
+                )
+            except Exception as error:
+                raise LoopError("loop failed and its terminal failure event could not be persisted") from error
+        elif state.status is LoopStatus.STOPPED:
+            pass
+        else:
+            state.detail = "all review findings were resolved or skipped"
+
+        if state.status is LoopStatus.FAILED:
+            # Rounds whose push, reflection and status comment all succeeded are finished work; keep the rest.
+            for worktree in state.reflected_worktrees:
+                try:
+                    git.remove_worktree(worktree)
+                    state.removed_worktrees.append(worktree)
+                    _record_event(
+                        state,
+                        store,
+                        LoopEventKind.WORKTREE_CLEANED,
+                        state.context,
+                        detail=str(worktree),
+                    )
+                except Exception:
+                    continue
+        else:
+            try:
+                for worktree in state.worktrees:
+                    git.remove_worktree(worktree)
+                    state.removed_worktrees.append(worktree)
+                    _record_event(
+                        state,
+                        store,
+                        LoopEventKind.WORKTREE_CLEANED,
+                        state.context,
+                        detail=str(worktree),
+                    )
+            except Exception as error:
+                state.status = LoopStatus.FAILED
+                state.stop_reason = "worktree_cleanup_failed"
+                state.detail = str(error) or type(error).__name__
+                try:
+                    _record_event(
+                        state,
+                        store,
+                        LoopEventKind.FAILED,
+                        state.context,
+                        detail=f"{state.stop_reason}: {state.detail}",
+                    )
+                except Exception as persistence_error:
+                    raise LoopError(
+                        "worktree cleanup failed and its failure event could not be persisted"
+                    ) from persistence_error
+
+        if state.status is LoopStatus.FAILED:
+            preserve_owner = getattr(lease, "preserve_owner", None)
+            if preserve_owner is not None:
+                preserve_owner()
+        summary = _summary(state, settings)
+        try:
+            store.finish(summary)
+        except Exception as error:
+            preserve_owner = getattr(lease, "preserve_owner", None)
+            if preserve_owner is not None:
+                preserve_owner()
+            raise LoopError("terminal loop summary could not be saved") from error
+        return summary
