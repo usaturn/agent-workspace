@@ -1165,8 +1165,8 @@ def test_collect_records_lists_a_status_comment_with_a_line_added_on_top() -> No
 
 def test_comments_from_api_reports_an_error_page_inside_slurped_output() -> None:
     payload = [[api_comment(1, "a")], {"message": "API rate limit exceeded"}]
-    assert "comments[1]: gh api returned an error: API rate limit exceeded" in problems_of(
-        lambda: review_records.comments_from_api(payload)
+    assert problems_of(lambda: review_records.comments_from_api(payload)) == (
+        "comments[1]: gh api returned an error: API rate limit exceeded",
     )
 
 

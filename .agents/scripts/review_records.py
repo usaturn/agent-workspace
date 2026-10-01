@@ -824,6 +824,8 @@ def comments_from_api(payload: object) -> list[dict[str, Any]]:
     """gh api の出力から、コメントの一覧を作る。
 
     --slurp のページの配列と、平たい配列の両方を受け付ける。
+    配列の要素のうち配列はページとして展開し、ページの間に混ざった
+    gh のエラーオブジェクトはそのまま 1 件として扱う。
     各コメントは id・body・author・author_association に整える。
     body が null のコメントは、空の本文として扱う。
     """
@@ -834,11 +836,11 @@ def comments_from_api(payload: object) -> list[dict[str, Any]]:
             raise RecordError([f"comments: gh api returned an error: {error['message']}"])
         raise RecordError(["comments: must be the JSON array printed by gh api"])
     flat: list[object] = []
-    if items and all(isinstance(item, list) for item in items):
-        for page in items:
-            flat.extend(cast(list[object], page))
-    else:
-        flat = items
+    for item in items:
+        if isinstance(item, list):
+            flat.extend(cast(list[object], item))
+        else:
+            flat.append(item)
     problems = _Problems()
     comments: list[dict[str, Any]] = []
     for index, item in enumerate(flat):
