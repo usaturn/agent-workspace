@@ -610,6 +610,13 @@ def complete_review(
 
     try:
         raw_findings = _read_findings_for_session(findings_path, request.input_path, session_dir)
+        # Type the findings before saving or cleanup so a rejected body leaves a typed failure, not an orphan save.
+        findings = tuple(
+            ReviewFinding(
+                id=f"{request.slot_id}:{item['id']}", content=str(item["content"]), source=request.request_id
+            )
+            for item in raw_findings
+        )
         draft_path = Path(str(prepared.get("draft", "")))
         previous_review_value = prepared.get("previous_review")
         previous_review_path = None if previous_review_value is None else Path(str(previous_review_value))
@@ -701,10 +708,6 @@ def complete_review(
         context=request.context,
         path=review_copy.relative_to(request.main_root),
         sha256=sha256_file(review_copy),
-    )
-    findings = tuple(
-        ReviewFinding(id=f"{request.slot_id}:{item['id']}", content=str(item["content"]), source=receipt.review_id)
-        for item in raw_findings
     )
     result = ReviewWorkerResult(
         request_id=request.request_id,

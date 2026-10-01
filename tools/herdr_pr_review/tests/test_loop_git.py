@@ -779,6 +779,52 @@ def test_verification_passes_timeout_and_persists_each_command_log(tmp_path: Pat
     assert 37 in runner.timeouts
 
 
+def test_verification_logs_in_the_store_log_directory_reach_the_summary_after_a_launch_failure(
+    tmp_path: Path,
+) -> None:
+    from tools.herdr_pr_review.loop_models import LoopContext, LoopPhase, LoopStatus
+    from tools.herdr_pr_review.loop_store import LoopStore
+
+    root, head = _repo(tmp_path)
+    session = root / "tmp" / "agents" / "loop-session"
+    session.mkdir(parents=True)
+    store = LoopStore(root, session_dir_factory=lambda _root, _topic: session)
+    logs = store.session_dir / "logs"
+    logs.mkdir()
+    adapter = GitPrAdapter(root, runner=FakeRunner(head), temp_root=tmp_path, log_directory=logs)
+    worktree = adapter.create_worktree(_snapshot(head))
+    context = LoopContext(
+        run_id="test-run",
+        round_number=0,
+        phase=LoopPhase.VERIFY,
+        repository=Repository.PARENT,
+        pr_number=482,
+        head_sha=head,
+    )
+    store.begin_run(context.run_id, _snapshot(head).target)
+
+    # The second command cannot start, so verify() raises after the first command's logs were saved.
+    with pytest.raises(GitAdapterError, match="command failed"):
+        adapter.verify(
+            worktree, context=context, commands=(("uv", "run", "pytest", "-q"), ("./scripts/ci/verify.sh", "quick"))
+        )
+    store.finish(
+        store.make_summary(
+            run_id=context.run_id,
+            context=context,
+            status=LoopStatus.FAILED,
+            rounds_completed=0,
+            final_head_sha=None,
+        )
+    )
+
+    first_command_logs = sorted(logs.glob(f"{context.run_id}-round-0-command-1-*.log"))
+    loaded = store.load_run(context.run_id)
+    assert len(first_command_logs) == 2
+    assert loaded.summary is not None
+    assert set(first_command_logs) <= set(loaded.summary.log_paths)
+
+
 @pytest.mark.parametrize("mode_change", ["adopted", "unrelated"])
 def test_commit_detects_adopted_and_unrelated_mode_changes_with_core_filemode_false(
     tmp_path: Path, mode_change: str

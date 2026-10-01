@@ -1149,6 +1149,8 @@ class HerdrLoopPhases(LoopPhaseDriver):
             "Fix または hold_action=fix で Fix になる Hold は、安全で具体的な fix_approach、change_targets、"
             "verification、"
             "verification_argv が全て必要。不足・不安全な対象または検証は作り上げず停止する。 "
+            "verification_argv は controller が owned worktree の root を cwd にし、venv の無い状態から実行する。"
+            "uv run に --no-sync を付けない（plan-complete が拒否する）。 "
             "Hold の最終変換と Spec 描画は helper が行う。incoming path へ直接 Write/Edit せず、"
             "次の request-bound helper へ完全な現在の入力集合を quoted shell here-string で stdin に渡す: "
             f"{input_example}; {_INPUT_WRITE_ONCE}"

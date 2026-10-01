@@ -290,6 +290,40 @@ def test_plan_complete_applies_hold_policy_and_saves_canonical_spec(
     assert (store.session_dir / request.result_path).is_file()
 
 
+def test_plan_complete_keeps_multiline_planner_reasons(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tools.herdr_pr_review import loop_worker
+
+    root = _main_root(tmp_path)
+    monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    monkeypatch.setattr(loop_artifacts, "_source_primary_worktree", lambda: root)
+    store, request, request_path, findings_path, _settings = _planning_fixture(root)
+    reason = "reproduced at the current HEAD\n- evidence: loop_worker.py"
+    decision_reason = "skip for this loop\tstyle only"
+    findings_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "findings": [
+                    {
+                        "id": "reviewer-1:f1",
+                        "original_disposition": "hold",
+                        "reason": reason,
+                        "decision_reason": decision_reason,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with store.acquire(request.context.target):
+        store.begin_run(request.context.run_id, request.context.target)
+        _register_current(store, request, request_path)
+        plan = complete_plan(request_path, main_root=root, findings_path=findings_path)
+    assert plan.findings[0].reason == reason
+    assert plan.findings[0].decision_reason == decision_reason
+    assert (root / plan.spec_path).is_file()
+
+
 def test_plan_complete_rejects_change_targets_outside_the_worktree_before_writing_a_spec(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -733,9 +767,10 @@ def test_concurrent_review_prepare_has_one_atomic_owner_before_external_effects(
     assert Path(marker["state_file"]).is_file()
 
 
+@pytest.mark.parametrize("content", ["issue", "issue\nevidence line\twith detail"])
 @pytest.mark.parametrize("cleanup_fails", [False, True])
 def test_review_completion_copies_body_and_raw_ids_before_workspace_cleanup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cleanup_fails: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cleanup_fails: bool, content: str
 ) -> None:
     from tools.herdr_pr_review import loop_worker
     from tools.herdr_pr_review.loop_worker import ReviewWorkerResult
@@ -790,7 +825,7 @@ def test_review_completion_copies_body_and_raw_ids_before_workspace_cleanup(
     findings_path = session / request.input_path
     findings_path.parent.mkdir(parents=True, exist_ok=True)
     findings_path.write_text(
-        json.dumps({"schema_version": 1, "findings": [{"id": "f1", "content": "issue"}]}), encoding="utf-8"
+        json.dumps({"schema_version": 1, "findings": [{"id": "f1", "content": content}]}), encoding="utf-8"
     )
     state_file = tmp_path / "pr-review-482-fresh" / "session.json"
     destination = "reviews/#482-feature/model-a.md"
@@ -883,8 +918,84 @@ def test_review_completion_copies_body_and_raw_ids_before_workspace_cleanup(
     saved_copy = root / result.receipt.path
     assert hashlib.sha256(saved_copy.read_bytes()).hexdigest() == result.receipt.sha256
     assert result.findings[0].id == "reviewer-1:f1"
+    assert result.findings[0].content == content
     assert prepared["state_file"] == str(state_file.resolve())
     assert not state_file.exists()
+
+
+def test_review_completion_rejects_invalid_finding_text_before_saving_or_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from tools.herdr_pr_review import loop_worker
+
+    root = _main_root(tmp_path)
+    monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
+    monkeypatch.setattr(loop_worker, "_module_source_root", _source_root)
+    private_tmp = tmp_path / "private-temp"
+    private_tmp.mkdir()
+    monkeypatch.setattr(loop_worker.tempfile, "gettempdir", lambda: str(private_tmp))
+    store, request, request_path = _worker_request(root)
+    request_path.parent.mkdir(parents=True)
+    save_result(request, request_path.relative_to(store.session_dir), root=store.session_dir)
+    findings_path = store.session_dir / request.input_path
+    findings_path.parent.mkdir(parents=True)
+    findings_path.write_text(
+        json.dumps({"schema_version": 1, "findings": [{"id": "f1", "content": "\x1b[31missue"}]}), encoding="utf-8"
+    )
+
+    class FakeGitPrAdapter:
+        def __init__(self, repo_root: Path) -> None:
+            pass
+
+        def snapshot(self, target: PullRequestTarget) -> object:
+            return SimpleNamespace(
+                target=target,
+                head_sha=request.context.head_sha,
+                head_branch="feature",
+                head_repository="contributor/maatlog-poc",
+            )
+
+        def prepare_snapshot_head(self, snapshot: object, *, expected_sha: str) -> None:
+            pass
+
+    monkeypatch.setattr(loop_worker, "GitPrAdapter", FakeGitPrAdapter, raising=False)
+    calls: list[str] = []
+
+    def fake_helper(helper: Path, args: tuple[str, ...] | list[str], *, cwd: Path) -> dict[str, object]:
+        calls.append(args[0])
+        if args[0] != "create":
+            return {}
+        planned_session = Path(args[args.index("--session-dir") + 1])
+        planned_session.mkdir()
+        state_file = planned_session / "session.json"
+        state_file.write_text("fresh", encoding="utf-8")
+        draft = planned_session / "draft.md"
+        draft.write_text("# current review\n", encoding="utf-8")
+        return {
+            "state_file": str(state_file),
+            "worktree": str(planned_session / "worktree"),
+            "draft": str(draft),
+            "destination": "reviews/#482-feature/model.md",
+            "model_name": "model",
+        }
+
+    monkeypatch.setattr(loop_worker, "_helper_call", fake_helper)
+    with store.acquire(request.context.target):
+        store.begin_run(request.context.run_id, request.context.target)
+        _register_current(store, request, request_path)
+        prepared = prepare_review(request_path, main_root=root, model_name="model")
+        state_file = Path(str(prepared["state_file"]))
+        with pytest.raises(WorkerOperationError, match="control characters"):
+            complete_review(request_path, main_root=root, state_file=state_file, findings_path=findings_path)
+
+    assert calls == ["create"]
+    assert state_file.is_file()
+    saved = loop_worker.WorkerFailure.model_validate_json(
+        (store.session_dir / request.result_path).read_text(encoding="utf-8")
+    )
+    assert "control characters" in saved.detail
 
 
 def test_executor_request_requires_a_current_plan_reference(tmp_path: Path) -> None:

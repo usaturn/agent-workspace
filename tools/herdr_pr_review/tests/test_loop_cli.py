@@ -84,9 +84,10 @@ def test_invalid_iteration_count_is_rejected_before_herdr_creation(
 def test_loop_cli_applies_runtime_over_config_and_reports_the_source(
     runtime: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _unused_root, home = runtime
+    checkout, home = runtime
     source_root = Path(cli.__file__).resolve().parents[2]
-    session_dir = source_root / "tmp" / "agents" / "fake-loop-session"
+    session_dir = checkout.parent / "fake-loop-session"
+    session_dir.mkdir()
     calls: dict[str, object] = {}
 
     class Store:
@@ -198,7 +199,8 @@ def test_loop_cli_applies_runtime_over_config_and_reports_the_source(
     assert calls["git_root"] == source_root
     git_kwargs = cast(dict[str, object], calls["git_kwargs"])
     assert git_kwargs["verification_timeout_seconds"] == 3600
-    assert git_kwargs["log_directory"] == session_dir
+    assert git_kwargs["log_directory"] == session_dir / "logs"
+    assert (session_dir / "logs").is_dir()
     phase_kwargs = cast(dict[str, object], calls["phase_kwargs"])
     assert phase_kwargs["code_root"] == source_root
     assert phase_kwargs["main_root"] == source_root
@@ -317,9 +319,9 @@ def test_loop_summary_reports_final_outstanding_finding_classifications_separate
                     FindingClassification(
                         finding_id="F-skip",
                         original_disposition=Disposition.SKIP,
-                        original_reason="style only",
+                        original_reason="style only\nsecond line",
                         final_disposition=Disposition.SKIP,
-                        decision_reason="not actionable",
+                        decision_reason="not\tactionable",
                     ),
                 ),
                 native_fix_ids=("F-native",),
@@ -338,7 +340,7 @@ def test_loop_summary_reports_final_outstanding_finding_classifications_separate
     assert "最終round 1 の指摘分類:" in rendered
     assert "F-native: fix→fix (nativeFix) — native reason / still outstanding" in rendered
     assert "F-hold: hold→fix (HoldFix) — hold reason / hold policy selected fix" in rendered
-    assert "F-skip: skip→skip (Skip) — style only / not actionable" in rendered
+    assert "F-skip: skip→skip (Skip) — style only second line / not actionable" in rendered
     assert "最終round 1 の未対応Fix IDs: F-native, F-hold" in rendered
     assert "累積分類数" in rendered
     assert "Fix=4" in rendered

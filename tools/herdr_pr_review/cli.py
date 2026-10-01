@@ -48,6 +48,7 @@ from tools.herdr_pr_review.loop_models import (
     EffectiveLoopSettings,
     LoopStatus,
     LoopSummary,
+    one_line_detail,
     resolve_loop_settings,
 )
 from tools.herdr_pr_review.loop_phases import HerdrLoopPhases
@@ -441,10 +442,13 @@ def _run_loop(
     store: LoopStore | None = None
     try:
         store = LoopStore(main_root)
+        # LoopStore.finish() discovers run logs only under logs/, including verification logs left by a failure.
+        log_directory = store.session_dir / "logs"
+        log_directory.mkdir(exist_ok=True)
         git = GitPrAdapter(
             target_root,
             verification_timeout_seconds=config.review_timeout_seconds,
-            log_directory=store.session_dir,
+            log_directory=log_directory,
         )
         phases = HerdrLoopPhases(
             herdr=herdr,
@@ -534,7 +538,8 @@ def format_loop_summary(summary: LoopSummary, *, store: LoopStore, target: PullR
                 finding_kind = finding.final_disposition.value.capitalize()
             lines.append(
                 f"- {finding.finding_id}: {finding.original_disposition.value}→{finding.final_disposition.value} "
-                f"({finding_kind}) — {finding.original_reason} / {finding.decision_reason}"
+                f"({finding_kind}) — {one_line_detail(finding.original_reason)} / "
+                f"{one_line_detail(finding.decision_reason)}"
             )
         remaining_ids = ", ".join(finding.finding_id for finding in outstanding) or "なし"
         if final_round.push_succeeded:

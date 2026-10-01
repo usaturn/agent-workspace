@@ -30,6 +30,15 @@ def _nonblank(value: str) -> str:
     return value
 
 
+def _free_text(value: str) -> str:
+    """指摘本文や理由のような自由記述の欄。改行とタブは許し、それ以外の制御文字は拒否する。"""
+    if not value.strip():
+        raise ValueError("must not be blank")
+    if any((ord(char) < 32 and char not in "\t\n\r") or 127 <= ord(char) < 160 for char in value):
+        raise ValueError("must not contain control characters other than tabs and line breaks")
+    return value
+
+
 def one_line_detail(value: str) -> str:
     """Collapse control characters and whitespace so diagnostic text fits a single ledger field."""
     cleaned = "".join(" " if ord(char) < 32 or 127 <= ord(char) < 160 else char for char in value)
@@ -247,10 +256,15 @@ class ReviewFinding(StrictModel):
     content: str = Field(min_length=1)
     source: str = Field(min_length=1)
 
-    @field_validator("id", "content", "source")
+    @field_validator("id", "source")
     @classmethod
     def _check_text(cls, value: str) -> str:
         return _nonblank(value)
+
+    @field_validator("content")
+    @classmethod
+    def _check_content(cls, value: str) -> str:
+        return _free_text(value)
 
 
 class ReviewManifest(StrictModel):
@@ -305,10 +319,13 @@ class ReviewManifest(StrictModel):
 def _validate_verification_command(argv: tuple[str, ...]) -> None:
     """Allow only direct uv test/lint/type commands or the repository verification scripts.
 
-    Supported forms are ``uv run [--project PATH] [--no-sync] [--locked]
+    Supported forms are ``uv run [--project PATH] [--locked]
     {pytest,ruff,pyright} ...``, ``./scripts/ci/verify-devenv.sh``, and
     ``./scripts/ci/verify.sh {static,quick,full}``. Callers must execute each
     argv with ``shell=False``; arbitrary interpreters and command wrappers are rejected.
+    ``--no-sync`` is rejected because the controller runs each argv from the root of a
+    fresh owned worktree without a virtual environment, where uv would silently fall back
+    to the controller's own tools on PATH instead of the PR's locked environment.
     This limits command forms, not code executed by repository tests or scripts.
     """
     if argv[0] == "./scripts/ci/verify-devenv.sh":
@@ -329,7 +346,7 @@ def _validate_verification_command(argv: tuple[str, ...]) -> None:
             if index + 1 >= len(argv) or not argv[index + 1] or argv[index + 1].startswith("-"):
                 raise ValueError("uv run --project requires a project path")
             index += 2
-        elif argument in {"--no-sync", "--locked"}:
+        elif argument == "--locked":
             index += 1
         else:
             break
@@ -352,15 +369,20 @@ class PlanFinding(StrictModel):
     verification: str | None = None
     verification_argv: tuple[tuple[str, ...], ...] = ()
 
-    @field_validator("id", "content", "source", "reason", "decision_reason")
+    @field_validator("id", "source")
     @classmethod
     def _check_text(cls, value: str) -> str:
         return _nonblank(value)
 
+    @field_validator("content", "reason", "decision_reason")
+    @classmethod
+    def _check_free_text(cls, value: str) -> str:
+        return _free_text(value)
+
     @field_validator("fix_approach", "verification")
     @classmethod
     def _check_optional_text(cls, value: str | None) -> str | None:
-        return None if value is None else _nonblank(value)
+        return None if value is None else _free_text(value)
 
     @field_validator("change_targets")
     @classmethod
@@ -590,10 +612,15 @@ class FindingClassification(StrictModel):
     final_disposition: Disposition
     decision_reason: str = Field(min_length=1)
 
-    @field_validator("finding_id", "original_reason", "decision_reason")
+    @field_validator("finding_id")
     @classmethod
     def _check_text(cls, value: str) -> str:
         return _nonblank(value)
+
+    @field_validator("original_reason", "decision_reason")
+    @classmethod
+    def _check_reason(cls, value: str) -> str:
+        return _free_text(value)
 
 
 class LoopEvent(StrictModel):

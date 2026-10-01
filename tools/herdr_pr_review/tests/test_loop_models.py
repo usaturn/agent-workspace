@@ -8,6 +8,7 @@ from tools.herdr_pr_review.loop_artifacts import build_review_manifest
 from tools.herdr_pr_review.loop_models import (
     CleanupStatus,
     Disposition,
+    FindingClassification,
     LoopContext,
     LoopPhase,
     LoopPlan,
@@ -263,7 +264,7 @@ def test_hold_action_rejects_unknown_classifications(original: str, action: str)
     "argv",
     [
         ("uv", "run", "pytest", "tests/test_module.py"),
-        ("uv", "run", "--project", "tools/devenv", "--no-sync", "ruff", "check", "tools/herdr_pr_review"),
+        ("uv", "run", "--project", "tools/devenv", "--locked", "ruff", "check", "tools/herdr_pr_review"),
         ("uv", "run", "pyright", "--project", "tools/devenv/pyproject.toml"),
         ("./scripts/ci/verify-devenv.sh",),
         ("./scripts/ci/verify.sh", "quick"),
@@ -297,6 +298,8 @@ def test_fix_finding_accepts_documented_verification_commands(argv: tuple[str, .
         ("uv", "run", "python", "-c", "print('unsafe')"),
         ("uv", "run", "python", "-m", "pytest"),
         ("uv", "run", "unknown-tool", "--version"),
+        ("uv", "run", "--no-sync", "pytest"),
+        ("uv", "run", "--project", "tools/devenv", "--no-sync", "pytest", "-q"),
         ("./scripts/ci/verify.sh", "not-a-profile"),
         ("./scripts/ci/verify-devenv.sh", "extra"),
     ],
@@ -316,6 +319,66 @@ def test_fix_finding_rejects_unsupported_or_shell_evaluating_verification_comman
             verification="Run verification",
             verification_argv=(argv,),
         )
+
+
+_PLAN_TEXT_FIELDS = ("content", "reason", "decision_reason", "fix_approach", "verification")
+
+
+def _fix_finding_values() -> dict[str, object]:
+    return {
+        "id": "R-1",
+        "content": "Finding R-1",
+        "source": "review-1",
+        "original_disposition": Disposition.FIX,
+        "reason": "Triage rationale",
+        "final_disposition": Disposition.FIX,
+        "decision_reason": "Implement the fix",
+        "fix_approach": "Correct the behavior",
+        "change_targets": ("src/module.py",),
+        "verification": "Run verification",
+        "verification_argv": (("uv", "run", "pytest"),),
+    }
+
+
+@pytest.mark.parametrize("text", ["issue\nevidence line", "column\tvalue", "windows\r\nline"])
+def test_finding_text_fields_accept_line_breaks_and_tabs(text: str) -> None:
+    review = ReviewFinding(id="reviewer-1:F1", content=text, source="review-1")
+    finding = PlanFinding.model_validate({**_fix_finding_values(), **dict.fromkeys(_PLAN_TEXT_FIELDS, text)})
+    classification = FindingClassification(
+        finding_id="R-1",
+        original_disposition=Disposition.FIX,
+        original_reason=text,
+        final_disposition=Disposition.FIX,
+        decision_reason=text,
+    )
+
+    assert review.content == text
+    assert all(getattr(finding, field) == text for field in _PLAN_TEXT_FIELDS)
+    assert classification.original_reason == classification.decision_reason == text
+
+
+@pytest.mark.parametrize("text", ["\x1b[31missue", "issue\x00detail", "issue\x85detail", "   ", "\n\t"])
+def test_finding_text_fields_reject_other_control_characters_and_blank_text(text: str) -> None:
+    with pytest.raises(ValidationError):
+        ReviewFinding(id="reviewer-1:F1", content=text, source="review-1")
+    for field in _PLAN_TEXT_FIELDS:
+        with pytest.raises(ValidationError):
+            PlanFinding.model_validate({**_fix_finding_values(), field: text})
+    with pytest.raises(ValidationError):
+        FindingClassification(
+            finding_id="R-1",
+            original_disposition=Disposition.FIX,
+            original_reason=text,
+            final_disposition=Disposition.FIX,
+            decision_reason="Implement the fix",
+        )
+
+
+@pytest.mark.parametrize("field", ["id", "source"])
+def test_review_finding_identifiers_still_reject_line_breaks(field: str) -> None:
+    values = {"id": "reviewer-1:F1", "content": "issue", "source": "review-1", field: "line1\nline2"}
+    with pytest.raises(ValidationError, match="control characters"):
+        ReviewFinding.model_validate(values)
 
 
 @pytest.mark.parametrize("target", ["src/module.py", "tools/herdr_pr_review/"])
