@@ -319,6 +319,50 @@ def test_parent_public_gitlink_changes_are_rejected(tmp_path: Path) -> None:
         adapter.changed_files(worktree, base_sha=head)
 
 
+def test_changed_files_rejects_an_untracked_nested_repository(tmp_path: Path) -> None:
+    root, head = _repo(tmp_path)
+    adapter = GitPrAdapter(root, runner=FakeRunner(head), temp_root=tmp_path)
+    worktree = adapter.create_worktree(_snapshot(head))
+    nested = worktree / "nested"
+    nested.mkdir()
+    subprocess.run(["git", "-C", str(nested), "init", "--quiet", "-b", "main"], check=True)
+    (nested / "inside.txt").write_text("nested repository content\n", encoding="utf-8")
+
+    # git lists an untracked nested repository as "nested/"; the path rule rejects the trailing "/".
+    assert _git(worktree, "ls-files", "--others", "--exclude-standard").splitlines() == ["nested/"]
+    with pytest.raises(GitAdapterError, match="changed path is unsafe: 'nested/'"):
+        adapter.changed_files(worktree, base_sha=head)
+
+
+@pytest.mark.parametrize("name", ["tools\\a.py", ".GIT/config"])
+def test_changed_files_rejects_names_git_lists_outside_the_path_rule(tmp_path: Path, name: str) -> None:
+    root, head = _repo(tmp_path)
+    adapter = GitPrAdapter(root, runner=FakeRunner(head), temp_root=tmp_path)
+    worktree = adapter.create_worktree(_snapshot(head))
+    path = worktree / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("listed by git\n", encoding="utf-8")
+
+    assert _git(worktree, "ls-files", "--others", "--exclude-standard", "-z").split("\0")[0] == name
+    with pytest.raises(GitAdapterError, match="changed path is unsafe"):
+        adapter.changed_files(worktree, base_sha=head)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [".gitignore", ".gitattributes", ".github/workflows/ci.yml", "docs/日本語 ファイル.rst"],
+)
+def test_changed_files_accepts_dotfiles_spaces_and_non_ascii_names(tmp_path: Path, name: str) -> None:
+    root, head = _repo(tmp_path)
+    adapter = GitPrAdapter(root, runner=FakeRunner(head), temp_root=tmp_path)
+    worktree = adapter.create_worktree(_snapshot(head))
+    path = worktree / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("# legitimate change\n", encoding="utf-8")
+
+    assert adapter.changed_files(worktree, base_sha=head) == (name,)
+
+
 def test_push_is_non_force_and_targets_the_explicit_pr_head_branch(tmp_path: Path) -> None:
     root, head = _repo(tmp_path)
     runner = FakeRunner(head)

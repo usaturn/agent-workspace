@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from tools.herdr_pr_review.loop_git import GitAdapterError, GitPrAdapter
 from tools.herdr_pr_review.loop_models import (
     Disposition,
     ExecutionStatus,
@@ -137,6 +138,10 @@ def test_every_route_applies_the_same_path_rule(path: str, as_target: bool, as_c
         "ImplementationResult.changed_files": _accepted(
             lambda: _implementation_result(_COMPANION, path), ValidationError
         ),
+        "GitPrAdapter._validate_changed_path": _accepted(
+            lambda: GitPrAdapter._validate_changed_path(path),  # pyright: ignore[reportPrivateUsage]
+            GitAdapterError,
+        ),
     }
 
     assert target_routes == dict.fromkeys(target_routes, as_target)
@@ -146,3 +151,8 @@ def test_every_route_applies_the_same_path_rule(path: str, as_target: bool, as_c
 def test_implementation_result_rejects_duplicate_changed_files() -> None:
     with pytest.raises(ValidationError, match="duplicate changed files"):
         _implementation_result("src/module.py", "src/module.py")
+
+
+def test_adapter_reports_dot_as_an_unsafe_changed_path() -> None:
+    with pytest.raises(GitAdapterError, match=r"changed path is unsafe: '\.'"):
+        GitPrAdapter._validate_changed_path(".")  # pyright: ignore[reportPrivateUsage]

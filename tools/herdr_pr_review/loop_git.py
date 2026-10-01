@@ -25,6 +25,7 @@ from tools.herdr_pr_review.loop_models import (
     LoopPhase,
     VerificationCommandResult,
     VerificationResult,
+    check_repository_path,
 )
 from tools.herdr_pr_review.models import PullRequestTarget, Repository, StrictModel
 
@@ -441,18 +442,10 @@ class GitPrAdapter:
 
     @staticmethod
     def _validate_changed_path(path: str) -> None:
-        pure = PurePosixPath(path)
-        if (
-            not path
-            or pure.is_absolute()
-            or ".." in pure.parts
-            or "." in pure.parts
-            or path.startswith("-")
-            or "\x00" in path
-            or any(ord(char) < 32 or 127 <= ord(char) < 160 for char in path)
-            or pure.parts[0] == ".git"
-        ):
-            raise GitAdapterError("changed path is unsafe")
+        try:
+            check_repository_path(path)
+        except ValueError as error:
+            raise GitAdapterError(f"changed path is unsafe: {path!r}") from error
 
     def _validate_scope(self, snapshot: PullRequestSnapshot, paths: tuple[str, ...]) -> None:
         for path in paths:
