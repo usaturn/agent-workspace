@@ -1,0 +1,558 @@
+"""review-records v1: PR コメントで共有する判断の記録。
+
+Issue #494。形式と規則の定義元は ``.agents/review-records.md`` にある。
+このモジュールは、pr-review と review-fix-planning が受け渡す記録の
+検査・照合・集約・描画・取り出しを、標準ライブラリだけで実装する。
+``uv run --no-project`` で動く。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Mapping, Sequence
+from datetime import datetime
+from typing import Any, cast
+
+SCHEMA_ID = "review-records/v1"
+
+_NAME = r"[A-Za-z0-9][A-Za-z0-9._-]*"
+_SHORT_HEAD = r"(?:[0-9a-f]{12}|unknown)"
+FINDING_REF = re.compile(rf"(?P<file>{_NAME})#(?P<finding>{_NAME})@(?P<head>{_SHORT_HEAD})")
+DECISION_ID = re.compile(rf"(?P<ref>{_NAME}#{_NAME}@{_SHORT_HEAD})(?:/[a-z0-9]+)?")
+_FULL_HEAD = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_FILE_HEAD = re.compile(_SHORT_HEAD)
+_FILE_NAME = re.compile(_NAME)
+_REPOSITORY = re.compile(rf"{_NAME}/{_NAME}")
+_RUNTIME = re.compile(r"[a-z0-9][a-z0-9._-]*")
+_ISSUE = re.compile(r"#[1-9][0-9]*|https://github\.com/[^/\s]+/[^/\s]+/issues/[1-9][0-9]*")
+_UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_UTC_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+_UNVERIFIED_PREFIX = "U-"
+
+STATES = ("fix", "hold", "skip", "resolved", "unverified")
+CHANGES = ("new", "inherited", "changed")
+SEVERITIES = ("Critical", "High", "Medium", "Low", "Info")
+PR_RELATIONS = ("introduced", "surfaced", "preexisting", "unknown")
+RESULT_KINDS = ("stop", "wrong_result")
+MODES = ("Initial", "Update")
+MERGE_RECOMMENDATIONS = ("Request changes", "Needs manual verification", "Approve")
+OUTCOMES = (
+    "awaiting_approval",
+    "fixes_pushed",
+    "no_fix_needed",
+    "stopped_insufficient_verification",
+    "stopped_iteration_limit",
+    "stopped_no_progress",
+    "stopped_other",
+)
+
+_TOP_REQUIRED = frozenset(
+    {"schema", "pr", "round", "reviewed_head", "recorded_at", "planner", "seats", "decisions", "outcome"}
+)
+_TOP_KEYS = _TOP_REQUIRED | {"commit", "stop_reason"}
+_PR_KEYS = frozenset({"repository", "number"})
+_PLANNER_KEYS = frozenset({"model", "runtime", "agent_id"})
+_SEAT_REQUIRED = frozenset({"review_file", "model", "runtime", "file_head", "mode", "rerun", "merge_recommendation"})
+_SEAT_KEYS = _SEAT_REQUIRED | {"note"}
+_DECISION_REQUIRED = frozenset(
+    {"id", "sources", "summary", "locations", "state", "change", "severity", "pr_relation", "reason"}
+)
+_DECISION_KEYS = _DECISION_REQUIRED | {
+    "previous_state",
+    "new_evidence",
+    "revisit_when",
+    "unverified_reason",
+    "d1",
+    "carry_over",
+}
+_D1_REQUIRED = frozenset({"reproduced_by", "usage_path", "result_kind"})
+_D1_KEYS = _D1_REQUIRED | {"reproduction"}
+_REPRODUCTION_KEYS = frozenset({"commands", "place", "conditions", "result"})
+_CARRY_OVER_KEYS = frozenset({"issue", "candidate"})
+
+
+class RecordError(ValueError):
+    """記録が形式を満たさない。
+
+    ``problems`` に、場所付きの問題をすべて持つ。
+    """
+
+    def __init__(self, problems: Sequence[str]) -> None:
+        self.problems = tuple(problems)
+        super().__init__("; ".join(self.problems))
+
+
+class _Problems:
+    """検査で見つけた問題を、場所付きで集める。"""
+
+    def __init__(self) -> None:
+        self.items: list[str] = []
+
+    def add(self, where: str, message: str) -> None:
+        self.items.append(f"{where}: {message}")
+
+    def raise_if_any(self) -> None:
+        if self.items:
+            raise RecordError(self.items)
+
+
+def _mapping(value: object) -> dict[str, object] | None:
+    if not isinstance(value, dict):
+        return None
+    return cast(dict[str, object], value)
+
+
+def _array(value: object) -> list[object] | None:
+    if not isinstance(value, list):
+        return None
+    return cast(list[object], value)
+
+
+def _positive_integer(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def _join(where: str, key: str) -> str:
+    return f"{where}.{key}" if where else key
+
+
+def _base(decision_id: str) -> str:
+    """判断 ID から /<部分> を除いた、指摘の参照の部分。"""
+    return decision_id.split("/", 1)[0]
+
+
+def _keys(
+    problems: _Problems,
+    where: str,
+    mapping: Mapping[str, object],
+    allowed: frozenset[str],
+    required: frozenset[str],
+) -> None:
+    for key in sorted(set(mapping) - allowed):
+        problems.add(_join(where, key), "unknown key")
+    for key in sorted(required - set(mapping)):
+        problems.add(_join(where, key), "required")
+
+
+def _is_control(char: str) -> bool:
+    code = ord(char)
+    return code < 32 or 127 <= code < 160
+
+
+def _text(problems: _Problems, where: str, value: object, *, free: bool) -> None:
+    """文字列の欄を検査する。
+
+    free が偽なら 1 行の欄、真なら自由記述の欄（改行とタブを許す）。
+    """
+    if not isinstance(value, str):
+        problems.add(where, "must be a string")
+        return
+    if not value.strip():
+        problems.add(where, "must not be blank")
+        return
+    if free:
+        if any(_is_control(char) and char not in "\t\n\r" for char in value):
+            problems.add(where, "must not contain control characters other than tabs and line breaks")
+    elif any(_is_control(char) for char in value):
+        problems.add(where, "must be a single line without control characters")
+    if "<!--" in value or "-->" in value:
+        problems.add(where, "must not contain '<!--' or '-->'")
+
+
+def _pattern(problems: _Problems, where: str, value: object, pattern: re.Pattern[str], description: str) -> None:
+    if not isinstance(value, str) or pattern.fullmatch(value) is None:
+        problems.add(where, f"must be {description}")
+
+
+def _choice(problems: _Problems, where: str, value: object, choices: Sequence[object]) -> None:
+    if value not in choices:
+        problems.add(where, "must be one of " + ", ".join(json.dumps(choice) for choice in choices))
+
+
+def _conditional_text(
+    problems: _Problems, where: str, mapping: Mapping[str, object], key: str, *, when: bool, condition: str
+) -> None:
+    """when が真なら key を必須の自由記述の欄にし、偽なら key を書かせない。"""
+    path = _join(where, key)
+    if when:
+        if key not in mapping:
+            problems.add(path, f"required when {condition}")
+        else:
+            _text(problems, path, mapping[key], free=True)
+    elif key in mapping:
+        problems.add(path, f"allowed only when {condition}")
+
+
+def _valid_time(value: object) -> bool:
+    if not isinstance(value, str) or _UTC.fullmatch(value) is None:
+        return False
+    try:
+        datetime.strptime(value, _UTC_FORMAT)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_unverified(ref: str) -> bool:
+    match = FINDING_REF.fullmatch(ref)
+    return match is not None and match["finding"].startswith(_UNVERIFIED_PREFIX)
+
+
+def agent_id_for(model: str) -> str:
+    """モデル識別子から、状況コメントのマーカーに使う ID を作る。
+
+    ``/`` と半角空白を ``-`` にし、連続する ``-`` を 1 つにまとめる。
+    """
+    agent_id = model.replace("/", "-").replace(" ", "-")
+    while "--" in agent_id:
+        agent_id = agent_id.replace("--", "-")
+    if _FILE_NAME.fullmatch(agent_id) is None:
+        raise RecordError([f"planner.model: cannot be turned into an agent id: {model!r}"])
+    return agent_id
+
+
+def _check_pr(problems: _Problems, value: object) -> None:
+    pr = _mapping(value)
+    if pr is None:
+        problems.add("pr", "must be an object")
+        return
+    _keys(problems, "pr", pr, _PR_KEYS, _PR_KEYS)
+    if "repository" in pr:
+        _pattern(problems, "pr.repository", pr["repository"], _REPOSITORY, "owner/name")
+    if "number" in pr and not _positive_integer(pr["number"]):
+        problems.add("pr.number", "must be an integer of 1 or more")
+
+
+def _check_planner(problems: _Problems, value: object) -> None:
+    planner = _mapping(value)
+    if planner is None:
+        problems.add("planner", "must be an object")
+        return
+    _keys(problems, "planner", planner, _PLANNER_KEYS, _PLANNER_KEYS)
+    model = planner.get("model")
+    agent_id = planner.get("agent_id")
+    if "model" in planner:
+        _text(problems, "planner.model", model, free=False)
+    if "runtime" in planner:
+        _pattern(problems, "planner.runtime", planner["runtime"], _RUNTIME, "a lowercase runtime name")
+        if planner["runtime"] == "unknown":
+            problems.add("planner.runtime", "must be known for the planner")
+    if "agent_id" in planner:
+        _pattern(problems, "planner.agent_id", agent_id, _FILE_NAME, "a file-name-safe agent id")
+    if isinstance(model, str) and model.strip() and isinstance(agent_id, str):
+        try:
+            expected = agent_id_for(model)
+        except RecordError as error:
+            problems.items.extend(error.problems)
+        else:
+            if agent_id != expected:
+                problems.add("planner.agent_id", f"must be {expected} (agent_id_for(planner.model))")
+
+
+def _check_seat(problems: _Problems, where: str, value: object, reviewed_head: object) -> dict[str, object] | None:
+    seat = _mapping(value)
+    if seat is None:
+        problems.add(where, "must be an object")
+        return None
+    _keys(problems, where, seat, _SEAT_KEYS, _SEAT_REQUIRED)
+    if "review_file" in seat:
+        name = seat["review_file"]
+        _pattern(problems, f"{where}.review_file", name, _FILE_NAME, "a review file name")
+        if isinstance(name, str) and name.endswith(".md"):
+            problems.add(f"{where}.review_file", "must not end with .md")
+    if "model" in seat:
+        _text(problems, f"{where}.model", seat["model"], free=False)
+    if "runtime" in seat:
+        _pattern(problems, f"{where}.runtime", seat["runtime"], _RUNTIME, "a lowercase runtime name")
+        if seat["runtime"] == "unknown" and "note" not in seat:
+            problems.add(f"{where}.note", "required when runtime is unknown")
+    if "note" in seat:
+        _text(problems, f"{where}.note", seat["note"], free=True)
+    file_head = seat.get("file_head")
+    if "file_head" in seat:
+        _pattern(problems, f"{where}.file_head", file_head, _FILE_HEAD, "12 lowercase hex characters or unknown")
+    if "mode" in seat:
+        _choice(problems, f"{where}.mode", seat["mode"], MODES)
+    if "rerun" in seat:
+        rerun = seat["rerun"]
+        if not isinstance(rerun, bool):
+            problems.add(f"{where}.rerun", "must be a boolean")
+        elif (
+            isinstance(file_head, str)
+            and _FILE_HEAD.fullmatch(file_head) is not None
+            and isinstance(reviewed_head, str)
+            and _FULL_HEAD.fullmatch(reviewed_head) is not None
+            and rerun != (file_head == reviewed_head[:12])
+        ):
+            problems.add(
+                f"{where}.rerun", "must be true exactly when file_head is the first 12 characters of reviewed_head"
+            )
+    if "merge_recommendation" in seat:
+        _choice(
+            problems, f"{where}.merge_recommendation", seat["merge_recommendation"], (*MERGE_RECOMMENDATIONS, None)
+        )
+    return seat
+
+
+def _check_seats(
+    problems: _Problems, value: object, reviewed_head: object, *, stopped: bool
+) -> list[dict[str, object]]:
+    values = _array(value)
+    if values is None:
+        problems.add("seats", "must be an array")
+        return []
+    if not values and not stopped:
+        problems.add("seats", "must not be empty unless the round stopped")
+        return []
+    seats: list[dict[str, object]] = []
+    names: list[str] = []
+    for index, item in enumerate(values):
+        seat = _check_seat(problems, f"seats[{index}]", item, reviewed_head)
+        if seat is None:
+            continue
+        seats.append(seat)
+        name = seat.get("review_file")
+        if isinstance(name, str):
+            names.append(name)
+    if len(set(names)) != len(names):
+        problems.add("seats", "must not repeat a review_file")
+    return seats
+
+
+def _check_sources(problems: _Problems, where: str, value: object, id_match: re.Match[str] | None) -> list[str]:
+    sources = _array(value)
+    if not sources:
+        problems.add(f"{where}.sources", "must be a non-empty array")
+        return []
+    refs: list[str] = []
+    for index, ref in enumerate(sources):
+        if isinstance(ref, str) and FINDING_REF.fullmatch(ref) is not None:
+            refs.append(ref)
+        else:
+            problems.add(f"{where}.sources[{index}]", "must be a finding reference <file>#<id>@<head>")
+    if len(set(refs)) != len(refs):
+        problems.add(f"{where}.sources", "must not contain duplicates")
+    if id_match is not None and id_match["ref"] not in refs:
+        problems.add(f"{where}.sources", "must contain the reference part of the decision id")
+    return refs
+
+
+def _check_d1(problems: _Problems, where: str, value: object, refs: Sequence[str]) -> None:
+    d1 = _mapping(value)
+    if d1 is None:
+        problems.add(where, "must be an object")
+        return
+    _keys(problems, where, d1, _D1_KEYS, _D1_REQUIRED)
+    reproduced_by = d1.get("reproduced_by")
+    if "reproduced_by" in d1 and reproduced_by != "planner":
+        if not isinstance(reproduced_by, str) or FINDING_REF.fullmatch(reproduced_by) is None:
+            problems.add(f"{where}.reproduced_by", "must be a finding reference or planner")
+        elif reproduced_by not in refs:
+            problems.add(f"{where}.reproduced_by", "must be one of the decision's sources or planner")
+    if "usage_path" in d1:
+        _text(problems, f"{where}.usage_path", d1["usage_path"], free=True)
+    if "result_kind" in d1:
+        _choice(problems, f"{where}.result_kind", d1["result_kind"], RESULT_KINDS)
+    if reproduced_by == "planner" and "reproduction" not in d1:
+        problems.add(f"{where}.reproduction", "required when reproduced_by is planner")
+    if "reproduction" in d1:
+        _check_reproduction(problems, f"{where}.reproduction", d1["reproduction"])
+
+
+def _check_reproduction(problems: _Problems, where: str, value: object) -> None:
+    reproduction = _mapping(value)
+    if reproduction is None:
+        problems.add(where, "must be an object")
+        return
+    _keys(problems, where, reproduction, _REPRODUCTION_KEYS, _REPRODUCTION_KEYS)
+    if "commands" in reproduction:
+        commands = _array(reproduction["commands"])
+        if not commands:
+            problems.add(f"{where}.commands", "must be a non-empty array")
+        else:
+            for index, command in enumerate(commands):
+                _text(problems, f"{where}.commands[{index}]", command, free=False)
+    for key in ("place", "conditions", "result"):
+        if key in reproduction:
+            _text(problems, f"{where}.{key}", reproduction[key], free=True)
+
+
+def _check_carry_over(problems: _Problems, where: str, value: object) -> None:
+    carry_over = _mapping(value)
+    if carry_over is None:
+        problems.add(where, "must be an object")
+        return
+    _keys(problems, where, carry_over, _CARRY_OVER_KEYS, frozenset())
+    if len([key for key in ("issue", "candidate") if key in carry_over]) != 1:
+        problems.add(where, "must have exactly one of issue or candidate")
+    if "issue" in carry_over:
+        _pattern(problems, f"{where}.issue", carry_over["issue"], _ISSUE, "#<number> or an issue URL")
+    if "candidate" in carry_over:
+        _text(problems, f"{where}.candidate", carry_over["candidate"], free=True)
+
+
+def _check_decision(problems: _Problems, where: str, value: object) -> dict[str, object] | None:
+    decision = _mapping(value)
+    if decision is None:
+        problems.add(where, "must be an object")
+        return None
+    _keys(problems, where, decision, _DECISION_KEYS, _DECISION_REQUIRED)
+    decision_id = decision.get("id")
+    id_match = DECISION_ID.fullmatch(decision_id) if isinstance(decision_id, str) else None
+    if "id" in decision and id_match is None:
+        problems.add(f"{where}.id", "must be a finding reference <file>#<id>@<head>, optionally followed by /<part>")
+    refs = _check_sources(problems, where, decision["sources"], id_match) if "sources" in decision else []
+    if "summary" in decision:
+        _text(problems, f"{where}.summary", decision["summary"], free=False)
+    if "locations" in decision:
+        locations = _array(decision["locations"])
+        if not locations:
+            problems.add(f"{where}.locations", "must be a non-empty array")
+        else:
+            for index, location in enumerate(locations):
+                _text(problems, f"{where}.locations[{index}]", location, free=False)
+    state = decision.get("state")
+    change = decision.get("change")
+    if "state" in decision:
+        _choice(problems, f"{where}.state", state, STATES)
+    if "change" in decision:
+        _choice(problems, f"{where}.change", change, CHANGES)
+    previous_state = decision.get("previous_state")
+    if change == "changed":
+        if "previous_state" not in decision:
+            problems.add(f"{where}.previous_state", "required when change is changed")
+        elif previous_state not in STATES:
+            _choice(problems, f"{where}.previous_state", previous_state, STATES)
+        elif previous_state == state:
+            problems.add(f"{where}.previous_state", "must differ from state")
+    elif "previous_state" in decision:
+        problems.add(f"{where}.previous_state", "allowed only when change is changed")
+    reopened = change == "changed" and previous_state == "skip"
+    _conditional_text(problems, where, decision, "new_evidence", when=reopened, condition="previous_state is skip")
+    _conditional_text(problems, where, decision, "revisit_when", when=state == "skip", condition="state is skip")
+    _conditional_text(
+        problems, where, decision, "unverified_reason", when=state == "unverified", condition="state is unverified"
+    )
+    if "severity" in decision:
+        severity = decision["severity"]
+        _choice(problems, f"{where}.severity", severity, (*SEVERITIES, None))
+        if severity is None and refs and not all(_is_unverified(ref) for ref in refs):
+            problems.add(f"{where}.severity", "may be null only when every source is an Unverified candidate")
+    if "pr_relation" in decision:
+        _choice(problems, f"{where}.pr_relation", decision["pr_relation"], PR_RELATIONS)
+    if "reason" in decision:
+        _text(problems, f"{where}.reason", decision["reason"], free=True)
+    if "d1" in decision:
+        if state != "fix":
+            problems.add(f"{where}.d1", "allowed only when state is fix")
+        if decision.get("pr_relation") not in ("introduced", "surfaced"):
+            problems.add(f"{where}.d1", "requires pr_relation introduced or surfaced")
+        _check_d1(problems, f"{where}.d1", decision["d1"], refs)
+    if "carry_over" in decision:
+        if state != "skip":
+            problems.add(f"{where}.carry_over", "allowed only when state is skip")
+        _check_carry_over(problems, f"{where}.carry_over", decision["carry_over"])
+    return decision
+
+
+def _check_shared_sources(problems: _Problems, decisions: Sequence[Mapping[str, object]]) -> None:
+    """1 つの参照を複数の判断に入れてよいのは、その参照を基にした部分どうしだけ。"""
+    holders: dict[str, list[str]] = {}
+    for decision in decisions:
+        decision_id = decision.get("id")
+        if not isinstance(decision_id, str) or DECISION_ID.fullmatch(decision_id) is None:
+            continue
+        for ref in _array(decision.get("sources")) or []:
+            if isinstance(ref, str):
+                holders.setdefault(ref, []).append(decision_id)
+    for ref, ids in sorted(holders.items()):
+        if len(ids) > 1 and any(_base(decision_id) != ref for decision_id in ids):
+            problems.add(
+                "decisions", f"{ref} is in more than one decision ({', '.join(ids)}); only its parts may share it"
+            )
+
+
+def _check_decisions(problems: _Problems, value: object) -> list[dict[str, object]]:
+    values = _array(value)
+    if values is None:
+        problems.add("decisions", "must be an array")
+        return []
+    decisions: list[dict[str, object]] = []
+    ids: list[str] = []
+    for index, item in enumerate(values):
+        decision = _check_decision(problems, f"decisions[{index}]", item)
+        if decision is None:
+            continue
+        decisions.append(decision)
+        decision_id = decision.get("id")
+        if isinstance(decision_id, str):
+            ids.append(decision_id)
+    duplicates = sorted({decision_id for decision_id in ids if ids.count(decision_id) > 1})
+    if duplicates:
+        problems.add("decisions", "duplicate decision id: " + ", ".join(duplicates))
+    _check_shared_sources(problems, decisions)
+    return decisions
+
+
+def _check_outcome(
+    problems: _Problems,
+    record: Mapping[str, object],
+    seats: Sequence[Mapping[str, object]],
+    decisions: Sequence[Mapping[str, object]],
+) -> None:
+    outcome = record.get("outcome")
+    if "outcome" in record:
+        _choice(problems, "outcome", outcome, OUTCOMES)
+    states = {decision.get("state") for decision in decisions}
+    if outcome == "fixes_pushed":
+        if "commit" not in record:
+            problems.add("commit", "required when outcome is fixes_pushed")
+        else:
+            _pattern(problems, "commit", record["commit"], _FULL_HEAD, "a full lowercase commit hash")
+            if record["commit"] == record.get("reviewed_head"):
+                problems.add("commit", "must differ from reviewed_head")
+        if "fix" not in states:
+            problems.add("outcome", "fixes_pushed requires at least one fix decision")
+    elif "commit" in record:
+        problems.add("commit", "allowed only when outcome is fixes_pushed")
+    stopped = isinstance(outcome, str) and outcome.startswith("stopped_")
+    _conditional_text(problems, "", record, "stop_reason", when=stopped, condition="outcome starts with stopped_")
+    if outcome == "awaiting_approval" and not states & {"fix", "hold"}:
+        problems.add("outcome", "awaiting_approval requires a fix or hold decision")
+    if outcome == "no_fix_needed" and states & {"fix", "hold", "unverified"}:
+        problems.add("outcome", "no_fix_needed must not leave fix, hold, or unverified decisions")
+    if seats and not stopped and not any(seat.get("rerun") is True for seat in seats):
+        problems.add("seats", "at least one seat must have rerun true unless the round stopped")
+
+
+def validate_record(value: object) -> dict[str, Any]:
+    """巡の記録を単体で検査する。
+
+    通れば記録を返す。問題があれば、すべてを RecordError で送出する。
+    """
+    record = _mapping(value)
+    if record is None:
+        raise RecordError(["record: must be a JSON object"])
+    problems = _Problems()
+    _keys(problems, "", record, _TOP_KEYS, _TOP_REQUIRED)
+    if "schema" in record and record["schema"] != SCHEMA_ID:
+        problems.add("schema", f"must be {SCHEMA_ID}")
+    if "pr" in record:
+        _check_pr(problems, record["pr"])
+    if "round" in record and not _positive_integer(record["round"]):
+        problems.add("round", "must be an integer of 1 or more")
+    reviewed_head = record.get("reviewed_head")
+    if "reviewed_head" in record:
+        _pattern(problems, "reviewed_head", reviewed_head, _FULL_HEAD, "a full lowercase commit hash")
+    if "recorded_at" in record and not _valid_time(record["recorded_at"]):
+        problems.add("recorded_at", "must be a UTC time YYYY-MM-DDTHH:MM:SSZ")
+    if "planner" in record:
+        _check_planner(problems, record["planner"])
+    outcome = record.get("outcome")
+    stopped = isinstance(outcome, str) and outcome.startswith("stopped_")
+    seats = _check_seats(problems, record["seats"], reviewed_head, stopped=stopped) if "seats" in record else []
+    decisions = _check_decisions(problems, record["decisions"]) if "decisions" in record else []
+    _check_outcome(problems, record, seats, decisions)
+    problems.raise_if_any()
+    return cast(dict[str, Any], record)

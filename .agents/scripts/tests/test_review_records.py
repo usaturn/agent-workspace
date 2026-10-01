@@ -1,0 +1,625 @@
+"""Issue #494: review-records v1 の検査・照合・集約・描画・取り出しと、文書の記入例。"""
+
+from __future__ import annotations
+
+import copy
+import importlib.util
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "review_records.py"
+SPEC = importlib.util.spec_from_file_location("review_records", SCRIPT)
+assert SPEC is not None and SPEC.loader is not None
+review_records = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(review_records)
+
+HEAD_1 = "25e76f6c513f8083cb229077cde193047be4cf24"
+HEAD_2 = "a78ab78d6b329b647864d4c850dc03e612a0f057"
+COMMIT_2 = "63c4d79d5298e2d709d6b76b78189f012914612d"
+SHA256_HEAD = "0123456789abcdef" * 4
+UNSYNCED = "000000000000"
+
+Mutation = Callable[[dict[str, Any]], None]
+
+
+def seat(name: str, file_head: str, *, rerun: bool = True) -> dict[str, Any]:
+    return {
+        "review_file": name,
+        "model": name,
+        "runtime": "codex",
+        "file_head": file_head,
+        "mode": "Initial",
+        "rerun": rerun,
+        "merge_recommendation": "Approve",
+    }
+
+
+def decision(decision_id: str, state: str, *, change: str = "new", **extra: Any) -> dict[str, Any]:
+    value: dict[str, Any] = {
+        "id": decision_id,
+        "sources": [decision_id.split("/")[0]],
+        "summary": f"{decision_id} の要約",
+        "locations": ["tools/example.py:1"],
+        "state": state,
+        "change": change,
+        "severity": "Medium",
+        "pr_relation": "introduced",
+        "reason": "理由",
+    }
+    if state == "skip":
+        value["revisit_when"] = "新しい根拠が出たとき"
+    if state == "unverified":
+        value["unverified_reason"] = "足りない確認"
+    value.update(extra)
+    return value
+
+
+def round_one() -> dict[str, Any]:
+    return {
+        "schema": "review-records/v1",
+        "pr": {"repository": "usaturn/maatlog-poc", "number": 484},
+        "round": 1,
+        "reviewed_head": HEAD_1,
+        "recorded_at": "2026-10-01T01:40:13Z",
+        "planner": {"model": "claude-opus-5-5", "runtime": "claude-code", "agent_id": "claude-opus-5-5"},
+        "seats": [seat("Grok-4.7", "25e76f6c513f"), seat("qwen3.8-max", "25e76f6c513f")],
+        "decisions": [
+            decision("Grok-4.7#M-1@25e76f6c513f", "fix"),
+            decision("Grok-4.7#M-2@25e76f6c513f", "skip"),
+            decision("Grok-4.7#L-1@25e76f6c513f/b", "skip", severity="Low"),
+        ],
+        "outcome": "fixes_pushed",
+        "commit": HEAD_2,
+    }
+
+
+def round_two() -> dict[str, Any]:
+    d1 = {
+        "reproduced_by": "claude-opus-5-5#M-1@a78ab78d6b32",
+        "usage_path": "herdr-pr-review <公開側 PR> --loop の検証",
+        "result_kind": "stop",
+    }
+    return {
+        "schema": "review-records/v1",
+        "pr": {"repository": "usaturn/maatlog-poc", "number": 484},
+        "round": 2,
+        "reviewed_head": HEAD_2,
+        "recorded_at": "2026-10-01T02:25:26Z",
+        "planner": {"model": "claude-opus-5-5", "runtime": "claude-code", "agent_id": "claude-opus-5-5"},
+        "seats": [seat("claude-opus-5-5", "a78ab78d6b32"), seat("qwen3.8-max", "25e76f6c513f", rerun=False)],
+        "decisions": [
+            decision("claude-opus-5-5#M-1@a78ab78d6b32", "fix", d1=d1),
+            decision("Grok-4.7#M-1@25e76f6c513f", "resolved", change="changed", previous_state="fix"),
+            decision("Grok-4.7#M-2@25e76f6c513f", "skip", change="inherited"),
+        ],
+        "outcome": "fixes_pushed",
+        "commit": COMMIT_2,
+    }
+
+
+def problems_of(call: Callable[[], object]) -> tuple[str, ...]:
+    try:
+        call()
+    except review_records.RecordError as error:
+        return tuple(error.problems)
+    raise AssertionError("RecordError was not raised")
+
+
+def set_value(*path: object, value: object) -> Mutation:
+    def mutate(record: dict[str, Any]) -> None:
+        target: Any = record
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = value
+
+    return mutate
+
+
+def delete(*path: object) -> Mutation:
+    def mutate(record: dict[str, Any]) -> None:
+        target: Any = record
+        for key in path[:-1]:
+            target = target[key]
+        del target[path[-1]]
+
+    return mutate
+
+
+def apply(*mutations: Mutation) -> Mutation:
+    def mutate(record: dict[str, Any]) -> None:
+        for mutation in mutations:
+            mutation(record)
+
+    return mutate
+
+
+def duplicate_second_decision(record: dict[str, Any]) -> None:
+    record["decisions"].append(copy.deepcopy(record["decisions"][1]))
+
+
+def share_a_source_across_bases(record: dict[str, Any]) -> None:
+    record["decisions"][1]["sources"].append("Grok-4.7#M-1@25e76f6c513f")
+
+
+def add_decision(entry: dict[str, Any]) -> Mutation:
+    def mutate(record: dict[str, Any]) -> None:
+        record["decisions"].append(entry)
+
+    return mutate
+
+
+PLANNER_D1: dict[str, Any] = {
+    "reproduced_by": "planner",
+    "usage_path": "通常の入口・入力・環境",
+    "result_kind": "stop",
+}
+REPRODUCTION: dict[str, Any] = {
+    "commands": ["uv run --no-sync pytest tests/test_extension.py -q"],
+    "place": "公開側のコピー（.venv なし）",
+    "conditions": "uv run --project tools/devenv の中から実行した",
+    "result": "ModuleNotFoundError: No module named 'sphinx'（終了コード 4）",
+}
+PLANNER_REPRODUCTION: dict[str, Any] = {**PLANNER_D1, "reproduction": REPRODUCTION}
+OUTCOME_CHOICES = (
+    '"awaiting_approval", "fixes_pushed", "no_fix_needed", "stopped_insufficient_verification", '
+    '"stopped_iteration_limit", "stopped_no_progress", "stopped_other"'
+)
+
+INVALID_RECORDS = [
+    pytest.param(set_value("extra", value=1), "extra: unknown key", id="unknown-top-level-key"),
+    pytest.param(delete("planner"), "planner: required", id="missing-planner"),
+    pytest.param(
+        set_value("schema", value="review-records/v2"), "schema: must be review-records/v1", id="other-schema"
+    ),
+    pytest.param(set_value("pr", value="usaturn/maatlog-poc#484"), "pr: must be an object", id="pr-as-text"),
+    pytest.param(
+        set_value("pr", "repository", value="maatlog-poc"),
+        "pr.repository: must be owner/name",
+        id="repository-without-owner",
+    ),
+    pytest.param(
+        set_value("pr", "number", value=0), "pr.number: must be an integer of 1 or more", id="pr-number-zero"
+    ),
+    pytest.param(set_value("round", value=True), "round: must be an integer of 1 or more", id="round-as-boolean"),
+    pytest.param(
+        set_value("reviewed_head", value="a78ab78"),
+        "reviewed_head: must be a full lowercase commit hash",
+        id="short-reviewed-head",
+    ),
+    pytest.param(
+        set_value("recorded_at", value="2026-10-01 01:40:13"),
+        "recorded_at: must be a UTC time YYYY-MM-DDTHH:MM:SSZ",
+        id="time-without-utc-format",
+    ),
+    pytest.param(
+        set_value("recorded_at", value="2026-13-01T00:00:00Z"),
+        "recorded_at: must be a UTC time YYYY-MM-DDTHH:MM:SSZ",
+        id="impossible-date",
+    ),
+    pytest.param(
+        set_value("planner", "model", value=" "), "planner.model: must not be blank", id="blank-planner-model"
+    ),
+    pytest.param(
+        set_value("planner", "runtime", value="Codex"),
+        "planner.runtime: must be a lowercase runtime name",
+        id="uppercase-runtime",
+    ),
+    pytest.param(
+        set_value("planner", "runtime", value="unknown"),
+        "planner.runtime: must be known for the planner",
+        id="unknown-planner-runtime",
+    ),
+    pytest.param(
+        set_value("planner", "agent_id", value="claude"),
+        "planner.agent_id: must be claude-opus-5-5 (agent_id_for(planner.model))",
+        id="agent-id-not-derived-from-model",
+    ),
+    pytest.param(set_value("seats", value=[]), "seats: must not be empty unless the round stopped", id="empty-seats"),
+    pytest.param(
+        set_value("seats", 0, "review_file", value="Grok-4.7.md"),
+        "seats[0].review_file: must not end with .md",
+        id="review-file-with-suffix",
+    ),
+    pytest.param(
+        set_value("seats", 1, "review_file", value="Grok-4.7"),
+        "seats: must not repeat a review_file",
+        id="repeated-review-file",
+    ),
+    pytest.param(delete("seats", 0, "model"), "seats[0].model: required", id="seat-without-model"),
+    pytest.param(
+        set_value("seats", 0, "runtime", value="unknown"),
+        "seats[0].note: required when runtime is unknown",
+        id="unknown-runtime-without-note",
+    ),
+    pytest.param(
+        set_value("seats", 0, "file_head", value="25e76f6"),
+        "seats[0].file_head: must be 12 lowercase hex characters or unknown",
+        id="short-file-head",
+    ),
+    pytest.param(
+        set_value("seats", 0, "mode", value="Rerun"),
+        'seats[0].mode: must be one of "Initial", "Update"',
+        id="unknown-mode",
+    ),
+    pytest.param(set_value("seats", 0, "rerun", value="yes"), "seats[0].rerun: must be a boolean", id="rerun-as-text"),
+    pytest.param(
+        set_value("seats", 0, "rerun", value=False),
+        "seats[0].rerun: must be true exactly when file_head is the first 12 characters of reviewed_head",
+        id="rerun-disagrees-with-heads",
+    ),
+    pytest.param(
+        set_value("seats", 0, "merge_recommendation", value="マージ推奨"),
+        'seats[0].merge_recommendation: must be one of "Request changes", "Needs manual verification", '
+        '"Approve", null',
+        id="merge-recommendation-outside-the-three-values",
+    ),
+    pytest.param(
+        apply(
+            set_value("seats", 0, "file_head", value=UNSYNCED),
+            set_value("seats", 0, "rerun", value=False),
+            set_value("seats", 1, "file_head", value=UNSYNCED),
+            set_value("seats", 1, "rerun", value=False),
+        ),
+        "seats: at least one seat must have rerun true unless the round stopped",
+        id="no-rerun-seat",
+    ),
+    pytest.param(set_value("decisions", value={}), "decisions: must be an array", id="decisions-as-object"),
+    pytest.param(
+        set_value("decisions", 2, "id", value="Grok-4.7#L-1@25e76f6c513f/B"),
+        "decisions[2].id: must be a finding reference <file>#<id>@<head>, optionally followed by /<part>",
+        id="uppercase-part",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "sources", value=[]),
+        "decisions[0].sources: must be a non-empty array",
+        id="empty-sources",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "sources", value=["Grok-4.7#M-1@25e76f6c513f", "Grok-4.7#M-1@25e76f6c513f"]),
+        "decisions[0].sources: must not contain duplicates",
+        id="duplicate-sources",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "sources", value=["Grok-4.7#M-1"]),
+        "decisions[0].sources[0]: must be a finding reference <file>#<id>@<head>",
+        id="reference-without-head",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "sources", value=["Grok-4.7#M-9@25e76f6c513f"]),
+        "decisions[0].sources: must contain the reference part of the decision id",
+        id="sources-without-decision-id",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "summary", value="  "),
+        "decisions[0].summary: must not be blank",
+        id="blank-summary",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "summary", value="1 行目\n2 行目"),
+        "decisions[0].summary: must be a single line without control characters",
+        id="multiline-summary",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "locations", value=[]),
+        "decisions[0].locations: must be a non-empty array",
+        id="empty-locations",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "state", value="wontfix"),
+        'decisions[0].state: must be one of "fix", "hold", "skip", "resolved", "unverified"',
+        id="unknown-state",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "change", value="kept"),
+        'decisions[0].change: must be one of "new", "inherited", "changed"',
+        id="unknown-change",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "change", value="changed"),
+        "decisions[0].previous_state: required when change is changed",
+        id="changed-without-previous-state",
+    ),
+    pytest.param(
+        apply(
+            set_value("decisions", 0, "change", value="changed"),
+            set_value("decisions", 0, "previous_state", value="fix"),
+        ),
+        "decisions[0].previous_state: must differ from state",
+        id="previous-state-equal-to-state",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "previous_state", value="hold"),
+        "decisions[0].previous_state: allowed only when change is changed",
+        id="previous-state-on-a-new-decision",
+    ),
+    pytest.param(
+        apply(
+            set_value("decisions", 1, "state", value="fix"),
+            set_value("decisions", 1, "change", value="changed"),
+            set_value("decisions", 1, "previous_state", value="skip"),
+            delete("decisions", 1, "revisit_when"),
+        ),
+        "decisions[1].new_evidence: required when previous_state is skip",
+        id="reopened-skip-without-new-evidence",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "new_evidence", value="再現した"),
+        "decisions[0].new_evidence: allowed only when previous_state is skip",
+        id="new-evidence-without-reopening",
+    ),
+    pytest.param(
+        delete("decisions", 1, "revisit_when"),
+        "decisions[1].revisit_when: required when state is skip",
+        id="skip-without-revisit-condition",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "revisit_when", value="条件"),
+        "decisions[0].revisit_when: allowed only when state is skip",
+        id="revisit-condition-on-fix",
+    ),
+    pytest.param(
+        apply(set_value("decisions", 1, "state", value="unverified"), delete("decisions", 1, "revisit_when")),
+        "decisions[1].unverified_reason: required when state is unverified",
+        id="unverified-without-reason",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "severity", value="Major"),
+        'decisions[0].severity: must be one of "Critical", "High", "Medium", "Low", "Info", null',
+        id="unknown-severity",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "severity", value=None),
+        "decisions[0].severity: may be null only when every source is an Unverified candidate",
+        id="null-severity-for-a-finding",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "pr_relation", value="new"),
+        'decisions[0].pr_relation: must be one of "introduced", "surfaced", "preexisting", "unknown"',
+        id="unknown-pr-relation",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "reason", value="理由\x07"),
+        "decisions[0].reason: must not contain control characters other than tabs and line breaks",
+        id="control-character-in-reason",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "reason", value="理由 <!-- x -->"),
+        "decisions[0].reason: must not contain '<!--' or '-->'",
+        id="comment-marker-in-text",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "reason", value="a --> b"),
+        "decisions[0].reason: must not contain '<!--' or '-->'",
+        id="comment-end-in-text",
+    ),
+    pytest.param(
+        set_value("decisions", 1, "d1", value=PLANNER_REPRODUCTION),
+        "decisions[1].d1: allowed only when state is fix",
+        id="d1-on-skip",
+    ),
+    pytest.param(
+        apply(
+            set_value("decisions", 0, "d1", value=PLANNER_REPRODUCTION),
+            set_value("decisions", 0, "pr_relation", value="preexisting"),
+        ),
+        "decisions[0].d1: requires pr_relation introduced or surfaced",
+        id="d1-on-a-preexisting-problem",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "d1", value=PLANNER_D1),
+        "decisions[0].d1.reproduction: required when reproduced_by is planner",
+        id="planner-d1-without-reproduction",
+    ),
+    pytest.param(
+        set_value(
+            "decisions",
+            0,
+            "d1",
+            value={**PLANNER_D1, "reproduced_by": "Grok-4.7#M-2@25e76f6c513f"},
+        ),
+        "decisions[0].d1.reproduced_by: must be one of the decision's sources or planner",
+        id="d1-reproduced-by-another-finding",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "d1", value={**PLANNER_REPRODUCTION, "result_kind": "slow"}),
+        'decisions[0].d1.result_kind: must be one of "stop", "wrong_result"',
+        id="unknown-result-kind",
+    ),
+    pytest.param(
+        set_value(
+            "decisions",
+            0,
+            "d1",
+            value={**PLANNER_REPRODUCTION, "reproduction": {**REPRODUCTION, "commands": []}},
+        ),
+        "decisions[0].d1.reproduction.commands: must be a non-empty array",
+        id="reproduction-without-commands",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "carry_over", value={"candidate": "別 Issue の候補"}),
+        "decisions[0].carry_over: allowed only when state is skip",
+        id="carry-over-on-fix",
+    ),
+    pytest.param(
+        set_value("decisions", 1, "carry_over", value={"issue": "#486", "candidate": "別 Issue の候補"}),
+        "decisions[1].carry_over: must have exactly one of issue or candidate",
+        id="carry-over-with-both",
+    ),
+    pytest.param(
+        set_value("decisions", 1, "carry_over", value={"issue": "486"}),
+        "decisions[1].carry_over.issue: must be #<number> or an issue URL",
+        id="carry-over-issue-without-hash",
+    ),
+    pytest.param(
+        duplicate_second_decision,
+        "decisions: duplicate decision id: Grok-4.7#M-2@25e76f6c513f",
+        id="duplicate-decision-id",
+    ),
+    pytest.param(
+        share_a_source_across_bases,
+        "decisions: Grok-4.7#M-1@25e76f6c513f is in more than one decision "
+        "(Grok-4.7#M-1@25e76f6c513f, Grok-4.7#M-2@25e76f6c513f); only its parts may share it",
+        id="source-shared-across-bases",
+    ),
+    pytest.param(
+        set_value("outcome", value="done"), "outcome: must be one of " + OUTCOME_CHOICES, id="unknown-outcome"
+    ),
+    pytest.param(delete("commit"), "commit: required when outcome is fixes_pushed", id="pushed-without-commit"),
+    pytest.param(
+        set_value("commit", value="a78ab78"), "commit: must be a full lowercase commit hash", id="short-commit"
+    ),
+    pytest.param(
+        set_value("commit", value=HEAD_1), "commit: must differ from reviewed_head", id="commit-equal-to-reviewed"
+    ),
+    pytest.param(
+        apply(
+            set_value("decisions", 0, "state", value="skip"),
+            set_value("decisions", 0, "revisit_when", value="条件"),
+        ),
+        "outcome: fixes_pushed requires at least one fix decision",
+        id="pushed-without-fix",
+    ),
+    pytest.param(
+        set_value("outcome", value="awaiting_approval"),
+        "commit: allowed only when outcome is fixes_pushed",
+        id="commit-while-awaiting-approval",
+    ),
+    pytest.param(
+        apply(set_value("outcome", value="stopped_other"), delete("commit")),
+        "stop_reason: required when outcome starts with stopped_",
+        id="stopped-without-reason",
+    ),
+    pytest.param(
+        set_value("stop_reason", value="理由"),
+        "stop_reason: allowed only when outcome starts with stopped_",
+        id="stop-reason-on-a-pushed-round",
+    ),
+    pytest.param(
+        apply(
+            set_value("outcome", value="awaiting_approval"),
+            delete("commit"),
+            set_value("decisions", 0, "state", value="skip"),
+            set_value("decisions", 0, "revisit_when", value="条件"),
+        ),
+        "outcome: awaiting_approval requires a fix or hold decision",
+        id="awaiting-approval-without-fix-or-hold",
+    ),
+    pytest.param(
+        apply(set_value("outcome", value="no_fix_needed"), delete("commit")),
+        "outcome: no_fix_needed must not leave fix, hold, or unverified decisions",
+        id="no-fix-needed-with-fix",
+    ),
+]
+
+VALID_VARIANTS = [
+    pytest.param(
+        apply(
+            set_value("seats", 0, "merge_recommendation", value=None),
+            set_value("seats", 0, "note", value="Merge recommendation の記載が「マージ推奨」で、3 つの値に当たらない"),
+        ),
+        id="merge-recommendation-null-with-note",
+    ),
+    pytest.param(
+        apply(
+            set_value("reviewed_head", value=SHA256_HEAD),
+            set_value("commit", value="f" * 64),
+            set_value("seats", 0, "file_head", value=SHA256_HEAD[:12]),
+            set_value("seats", 1, "file_head", value=SHA256_HEAD[:12]),
+        ),
+        id="sha256-heads",
+    ),
+    pytest.param(
+        set_value("decisions", 1, "carry_over", value={"issue": "https://github.com/usaturn/maatlog-poc/issues/486"}),
+        id="carry-over-issue-url",
+    ),
+    pytest.param(
+        apply(
+            set_value("seats", value=[]),
+            set_value("outcome", value="stopped_other"),
+            set_value("stop_reason", value="レビューファイルが 1 つも無い"),
+            delete("commit"),
+        ),
+        id="stopped-round-without-seats",
+    ),
+    pytest.param(
+        add_decision(decision("claude-opus-5-5#U-1@a78ab78d6b32", "skip", severity=None)),
+        id="unverified-candidate-with-null-severity",
+    ),
+    pytest.param(
+        add_decision(decision("Grok-4.7#L-1@25e76f6c513f/a", "resolved", severity="Low")),
+        id="parts-share-their-base",
+    ),
+    pytest.param(
+        apply(
+            set_value("seats", 0, "runtime", value="unknown"),
+            set_value("seats", 0, "note", value="レビュアーの行が無い旧形式のため、ランタイムは不明"),
+        ),
+        id="legacy-seat-with-unknown-runtime",
+    ),
+    pytest.param(set_value("decisions", 0, "d1", value=PLANNER_REPRODUCTION), id="planner-reproduction-for-d1"),
+    pytest.param(
+        apply(
+            set_value("decisions", 1, "reason", value="1 行目\n\t2 行目\r\n3 行目"),
+            set_value("decisions", 1, "revisit_when", value="条件 1\n条件 2"),
+        ),
+        id="free-text-with-tabs-and-line-breaks",
+    ),
+    pytest.param(
+        set_value("decisions", 1, "reason", value="段落 1 段落 2 段落 3"),
+        id="free-text-with-unicode-separators",
+    ),
+]
+
+
+def test_round_records_pass_validation() -> None:
+    for record in (round_one(), round_two()):
+        assert review_records.validate_record(record) == record
+
+
+@pytest.mark.parametrize("mutate", VALID_VARIANTS)
+def test_valid_variants_pass_validation(mutate: Mutation) -> None:
+    record = round_one()
+    mutate(record)
+    assert review_records.validate_record(record) == record
+
+
+@pytest.mark.parametrize(("mutate", "expected"), INVALID_RECORDS)
+def test_invalid_records_are_rejected(mutate: Mutation, expected: str) -> None:
+    record = round_one()
+    mutate(record)
+    assert expected in problems_of(lambda: review_records.validate_record(record))
+
+
+def test_validation_reports_every_problem() -> None:
+    record = round_one()
+    del record["decisions"][1]["revisit_when"]
+    del record["commit"]
+    problems = problems_of(lambda: review_records.validate_record(record))
+    assert "decisions[1].revisit_when: required when state is skip" in problems
+    assert "commit: required when outcome is fixes_pushed" in problems
+
+
+def test_a_record_must_be_an_object() -> None:
+    assert problems_of(lambda: review_records.validate_record([])) == ("record: must be a JSON object",)
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("claude-opus-5-5", "claude-opus-5-5"),
+        ("opencode/deepseek-v4-flash-free", "opencode-deepseek-v4-flash-free"),
+        ("Cursor Grok 4.6", "Cursor-Grok-4.6"),
+        ("a / b", "a-b"),
+    ],
+)
+def test_agent_id_for_follows_the_marker_rule(model: str, expected: str) -> None:
+    assert review_records.agent_id_for(model) == expected
+
+
+def test_agent_id_for_rejects_a_model_without_a_safe_id() -> None:
+    assert problems_of(lambda: review_records.agent_id_for("..")) == (
+        "planner.model: cannot be turned into an agent id: '..'",
+    )
