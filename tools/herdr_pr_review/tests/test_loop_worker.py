@@ -356,15 +356,15 @@ def test_plan_complete_rejects_change_targets_outside_the_worktree_before_writin
     with store.acquire(request.context.target):
         store.begin_run(request.context.run_id, request.context.target)
         _register_current(store, request, request_path)
-        with pytest.raises(WorkerOperationError, match="change target"):
+        with pytest.raises(WorkerOperationError, match="repository-relative path"):
             complete_plan(request_path, main_root=root, findings_path=findings_path)
     spec_dir = root / "docs_draft" / "superpowers"
     assert not spec_dir.exists() or not any(spec_dir.iterdir())
 
 
-def test_implementation_complete_saves_only_precommit_result_and_never_commits_or_pushes(
+def _implementation_fixture(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+) -> tuple[LoopStore, WorkerRequest, Path, Path, LoopPlan]:
     from tools.herdr_pr_review import loop_worker
 
     root = _main_root(tmp_path)
@@ -433,7 +433,10 @@ def test_implementation_complete_saves_only_precommit_result_and_never_commits_o
     )
     request_path = session / "requests/implementation-current.json"
     save_result(request, request_path.relative_to(session), root=session)
-    result_json = session / request.input_path
+    return store, request, request_path, session / request.input_path, plan
+
+
+def _write_implementation_result(result_json: Path, changed_files: list[str]) -> None:
     result_json.parent.mkdir(parents=True, exist_ok=True)
     result_json.write_text(
         json.dumps(
@@ -441,7 +444,7 @@ def test_implementation_complete_saves_only_precommit_result_and_never_commits_o
                 "schema_version": 1,
                 "result": {
                     "adopted_finding_ids": ["reviewer-1:f1"],
-                    "changed_files": ["src/example.py"],
+                    "changed_files": changed_files,
                     "detail": "precommit edit complete",
                     "status": "completed",
                 },
@@ -449,6 +452,18 @@ def test_implementation_complete_saves_only_precommit_result_and_never_commits_o
         ),
         encoding="utf-8",
     )
+
+
+def test_implementation_complete_saves_only_precommit_result_and_never_commits_or_pushes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.herdr_pr_review import loop_worker
+
+    store, request, request_path, result_json, plan = _implementation_fixture(tmp_path, monkeypatch)
+    _write_implementation_result(result_json, ["src/example.py"])
+    root = request.main_root
+    session = store.session_dir
+    worktree = request.worktree
     commands: list[tuple[str, ...]] = []
     original_run = loop_worker._run  # pyright: ignore[reportPrivateUsage]
 
@@ -457,8 +472,8 @@ def test_implementation_complete_saves_only_precommit_result_and_never_commits_o
         return original_run(argv, cwd=cwd)
 
     monkeypatch.setattr(loop_worker, "_run", tracking_run)
-    with store.acquire(target):
-        store.begin_run(context.run_id, target)
+    with store.acquire(request.context.target):
+        store.begin_run(request.context.run_id, request.context.target)
         _register_current(store, request, request_path)
         inspected = inspect_request(request_path, main_root=root)
         assert inspected["role"] == "executor"
@@ -478,6 +493,35 @@ def test_implementation_complete_saves_only_precommit_result_and_never_commits_o
     assert result.adopted_finding_ids == ("reviewer-1:f1",)
     assert (session / request.result_path).is_file()
     assert not any(command[0] == "git" and any(arg in {"commit", "push"} for arg in command) for command in commands)
+
+
+@pytest.mark.parametrize(
+    ("changed_files", "reason"),
+    [
+        pytest.param(["./src/example.py"], "repository-relative path", id="leading-dot-element"),
+        pytest.param(["src//example.py"], "repository-relative path", id="empty-element"),
+        pytest.param(["src/example.py/"], "repository-relative path", id="trailing-slash"),
+        pytest.param([".git/config"], "repository-relative path", id="git-metadata"),
+        pytest.param(["."], "repository-relative path", id="dot"),
+    ],
+)
+def test_implementation_complete_rejects_changed_files_outside_the_path_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed_files: list[str], reason: str
+) -> None:
+    from tools.herdr_pr_review import loop_worker
+
+    store, request, request_path, result_json, _plan = _implementation_fixture(tmp_path, monkeypatch)
+    _write_implementation_result(result_json, changed_files)
+    with store.acquire(request.context.target):
+        store.begin_run(request.context.run_id, request.context.target)
+        _register_current(store, request, request_path)
+        with pytest.raises(WorkerOperationError, match=reason):
+            complete_implementation(request_path, main_root=request.main_root, result_json=result_json)
+
+    saved = loop_worker.WorkerFailure.model_validate_json(
+        (store.session_dir / request.result_path).read_text(encoding="utf-8")
+    )
+    assert reason in saved.detail
 
 
 def test_prepare_review_fetches_matching_pinned_head_before_workspace_create(

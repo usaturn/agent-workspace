@@ -381,56 +381,6 @@ def test_review_finding_identifiers_still_reject_line_breaks(field: str) -> None
         ReviewFinding.model_validate(values)
 
 
-@pytest.mark.parametrize("target", ["src/module.py", "tools/herdr_pr_review/"])
-def test_fix_finding_accepts_repository_relative_change_targets(target: str) -> None:
-    finding = PlanFinding(
-        id="R-1",
-        content="Finding R-1",
-        source="review-1",
-        original_disposition=Disposition.FIX,
-        reason="Triage rationale",
-        final_disposition=Disposition.FIX,
-        decision_reason="Implement the fix",
-        fix_approach="Correct the behavior",
-        change_targets=(target,),
-        verification="Run verification",
-        verification_argv=(("uv", "run", "pytest"),),
-    )
-    assert finding.change_targets == (target,)
-
-
-@pytest.mark.parametrize(
-    "target",
-    [
-        "../outside.txt",
-        "tools/../outside.txt",
-        "/etc/passwd",
-        "./tools/a.py",
-        "tools/./a.py",
-        "tools//a.py",
-        "tools/herdr_pr_review//",
-        ".git/config",
-        "-rf",
-        "tools\\a.py",
-    ],
-)
-def test_fix_finding_rejects_change_targets_that_leave_the_worktree_or_never_match_a_diff(target: str) -> None:
-    with pytest.raises(ValidationError, match="change target"):
-        PlanFinding(
-            id="R-1",
-            content="Finding R-1",
-            source="review-1",
-            original_disposition=Disposition.FIX,
-            reason="Triage rationale",
-            final_disposition=Disposition.FIX,
-            decision_reason="Implement the fix",
-            fix_approach="Correct the behavior",
-            change_targets=("src/module.py", target),
-            verification="Run verification",
-            verification_argv=(("uv", "run", "pytest"),),
-        )
-
-
 def test_plan_requires_exact_raw_manifest_findings_and_preserves_planner_triage() -> None:
     manifest = _manifest()
     settings = resolve_loop_settings(ReviewConfig.model_validate({"reviewers": ["a"], "planner": "a"}).loop)

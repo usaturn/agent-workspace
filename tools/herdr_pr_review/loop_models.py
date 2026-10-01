@@ -63,20 +63,25 @@ def _check_relative_path(value: Path) -> Path:
     return value
 
 
-def _check_change_target(value: str) -> str:
-    """実差分の検査と同じ規則で、owned worktree 内の repository 相対パスだけを受け付ける。
+def check_repository_path(value: str, *, allow_directory: bool = False) -> str:
+    """owned worktree 内の repository 相対パスを検査する。変更パスの検査は、写しを作らずにこの関数を使う。
 
-    PurePosixPath は "." 要素と連続する "/" を消すため、元の文字列を分割して調べる。
-    ディレクトリ対象を示す末尾の "/" は 1 つだけ許す。
+    次のどれかに当たる値を ValueError にする。
+    - 空、空白だけ、制御文字を含む（_nonblank と同じ判定）
+    - "/" か "-" で始まる、バックスラッシュを含む
+    - "/" で分けた要素に、空の要素（"a//b"、末尾の "/"）、"."、".."、".git"（大文字小文字を区別しない）がある
+
+    allow_directory=True のときだけ、ディレクトリ対象を表す末尾の "/" を 1 つ許す。
+    PurePosixPath は "." の要素と連続する "/" を消すため、元の文字列を分割して調べる。
     """
-    segments = (value[:-1] if value.endswith("/") else value).split("/")
+    _nonblank(value)
+    elements = (value.removesuffix("/") if allow_directory else value).split("/")
     if (
         value.startswith(("/", "-"))
         or "\\" in value
-        or segments[0] == ".git"
-        or any(segment in {"", ".", ".."} for segment in segments)
+        or any(element in {"", ".", ".."} or element.lower() == ".git" for element in elements)
     ):
-        raise ValueError("change target must be a repository-relative path inside the worktree")
+        raise ValueError("must be a repository-relative path inside the owned worktree")
     return value
 
 
@@ -387,7 +392,7 @@ class PlanFinding(StrictModel):
     @field_validator("change_targets")
     @classmethod
     def _check_targets(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        checked = tuple(_check_change_target(_nonblank(target)) for target in value)
+        checked = tuple(check_repository_path(target, allow_directory=True) for target in value)
         if len(checked) != len(set(checked)):
             raise ValueError("duplicate change targets")
         return checked
@@ -499,7 +504,10 @@ class ImplementationResult(StrictModel):
     @field_validator("changed_files")
     @classmethod
     def _check_changed_files(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        return tuple(_nonblank(path) for path in value)
+        checked = tuple(check_repository_path(path) for path in value)
+        if len(checked) != len(set(checked)):
+            raise ValueError("duplicate changed files")
+        return checked
 
     @field_validator("adopted_finding_ids")
     @classmethod

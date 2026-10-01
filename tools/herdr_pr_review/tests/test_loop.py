@@ -521,6 +521,66 @@ def test_worker_must_adopt_exact_fix_ids_and_report_the_actual_worktree(tmp_path
     assert LoopPhase.IMPLEMENT not in _phases.closed
 
 
+@pytest.mark.parametrize(
+    "changed",
+    [
+        pytest.param(("./src/module.py",), id="leading-dot-element"),
+        pytest.param(("src//module.py",), id="empty-element"),
+        pytest.param(("src/module.py/",), id="trailing-slash"),
+        pytest.param((".git/config",), id="git-metadata"),
+        pytest.param((".",), id="dot"),
+        pytest.param(("src/module.py", "src/module.py"), id="duplicate"),
+    ],
+)
+def test_reported_changed_files_outside_the_path_rule_stop_before_commit(
+    tmp_path: Path, changed: tuple[str, ...]
+) -> None:
+    class UnvalidatedWorker(FakePhases):
+        def implement(self, context: LoopContext, plan: LoopPlan, worktree: Path) -> ImplementationResult:
+            self.started.append(worktree)
+            # model_construct skips validation, as a faulty phase driver could; run_loop must validate again.
+            return ImplementationResult.model_construct(
+                context=context,
+                start_context=context,
+                status=ExecutionStatus.COMPLETED,
+                worktree=worktree,
+                adopted_finding_ids=tuple(
+                    finding.id for finding in plan.findings if finding.final_disposition is Disposition.FIX
+                ),
+                changed_files=changed,
+                detail="",
+            )
+
+    git = FakeGit(tmp_path)
+    git.default_paths = changed
+    summary, _phases, _git, _store = _run(tmp_path, UnvalidatedWorker(fixes_before_resolved=1), git=git)
+
+    assert summary.status is LoopStatus.FAILED
+    assert summary.stop_reason == "malformed_implementation"
+    assert git.commits == []
+    assert git.pushes == []
+
+
+def test_directory_change_target_admits_changes_beneath_it(tmp_path: Path) -> None:
+    class DirectoryTargetPhases(FakePhases):
+        def plan(self, context: LoopContext, manifest: ReviewManifest, settings: EffectiveLoopSettings) -> LoopPlan:
+            plan = super().plan(context, manifest, settings)
+            findings = tuple(
+                finding.model_copy(update={"change_targets": ("src/",)})
+                if finding.final_disposition is Disposition.FIX
+                else finding
+                for finding in plan.findings
+            )
+            return plan.model_copy(update={"findings": findings})
+
+    summary, _phases, git, _store = _run(tmp_path, DirectoryTargetPhases(fixes_before_resolved=1))
+
+    assert summary.status is LoopStatus.COMPLETED
+    assert summary.implementation_starts == 1
+    assert len(git.commits) == 1
+    assert len(git.pushes) == 1
+
+
 @pytest.mark.parametrize("stale_call", [2, 3])
 def test_external_head_change_before_implementation_or_commit_stops_without_push(
     tmp_path: Path, stale_call: int
