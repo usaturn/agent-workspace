@@ -63,6 +63,7 @@ STEP_LABELS = (
     "Installing pi",
     "Replacing npm:pi-subagents with @teelicht/pi-superagents",
     "Removing npm:pi-mcp-adapter (superseded by built-in MCP)",
+    "Removing npm:pi-distill (distillation retired)",
     "Installing the pi extensions",
     "Placing ~/.pi/agent/models.json",
     "Placing the launchers (pigo / pigod / pigou / piccg / piccd / piga / pigs / pigl / pixg)",
@@ -442,19 +443,30 @@ def test_run_announces_every_step_and_completes(tmp_path: Path) -> None:
 def test_run_isolates_pi_agent_dir_from_the_caller_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # install 中に agent dir を書き換える処理（pi-mcp-adapter 撤去で settings.json の
+    # -builtin:mcp を取り除く掃除）は、テストが隔離した PI_CODING_AGENT_DIR 側へ
+    # 向かい、呼び出し元が指していた同名ファイルは無改変でなければならない。
     caller_agent_dir = tmp_path / "caller-agent"
-    caller_config = caller_agent_dir / "extensions/pi-tool-display/config.json"
-    caller_config.parent.mkdir(parents=True)
-    original = '{"registerToolOverrides":{"bash":true},"keep":"caller"}\n'
-    caller_config.write_text(original)
+    caller_settings = caller_agent_dir / "settings.json"
+    caller_agent_dir.mkdir(parents=True)
+    original = '{"extensions":["-builtin:mcp"],"keep":"caller"}\n'
+    caller_settings.write_text(original)
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(caller_agent_dir))
+
+    isolated_agent_dir = tmp_path / "home/.pi/agent"
+    isolated_agent_dir.mkdir(parents=True)
+    isolated_settings = isolated_agent_dir / "settings.json"
+    isolated_settings.write_text('{"extensions":["-builtin:mcp"]}\n')
 
     result = _run_installer(tmp_path)
 
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-    assert caller_config.read_text() == original
-    isolated_config = tmp_path / "home/.pi/agent/extensions/pi-tool-display/config.json"
-    assert json.loads(isolated_config.read_text()) == {"registerToolOverrides": {"bash": False}}
+    assert caller_settings.read_text() == original
+    assert json.loads(isolated_settings.read_text()) == {"extensions": []}
+    # pi-distill / pi-tool-display の撤去後は、installer が拡張の override 設定を
+    # 作らないこともこのテストで固定する。
+    assert not (isolated_agent_dir / "extensions/pi-distill").exists()
+    assert not (isolated_agent_dir / "extensions/pi-tool-display").exists()
 
 
 def test_run_stops_at_the_failing_step(tmp_path: Path) -> None:

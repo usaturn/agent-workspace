@@ -5,13 +5,13 @@ description: Use when asking which AI model or provider is currently running in 
 
 # Pi Model Name
 
-pi が今どの provider / model で動いているかは、bash ツールに注入される `PI_PROVIDER` / `PI_MODEL` で確認する。システムプロンプトの推測、`PI_DISTILL_MODEL`、セッション履歴の `model_change` / `modelId` を根拠にしない。
+pi が今どの provider / model で動いているかは、bash ツールに注入される `PI_PROVIDER` / `PI_MODEL` で確認する。システムプロンプトの推測、セッション履歴の `model_change` / `modelId` を根拠にしない。
 
 ## When to Use
 
 - 「今のモデル名を表示して」と聞かれた
 - レビューや成果物へ `MODEL_NAME` を記録する
-- `PI_MODEL` が空、または `PI_DISTILL_MODEL` と区別できない
+- `PI_MODEL` が空のとき
 - provider / reasoning / session を合わせて確認したい
 
 When NOT to use:
@@ -28,9 +28,6 @@ printf '%s/%s\n' "$PI_PROVIDER" "$PI_MODEL"
 ```
 
 ```bash
-# ❌ BAD: 要約用モデルを主モデルと混同する
-echo "$PI_DISTILL_MODEL"
-
 # ❌ BAD: 履歴を正式な MODEL_NAME の根拠にする
 grep -o '"modelId":"[^"]*"' ~/.pi/agent/sessions/--*/ *.jsonl | tail -1
 ```
@@ -47,7 +44,6 @@ grep -o '"modelId":"[^"]*"' ~/.pi/agent/sessions/--*/ *.jsonl | tail -1
 | `PI_SESSION_FILE` | 現セッション jsonl | ephemeral では未設定 |
 | `PI_SUBAGENT_SESSION` | 子エージェントのセッション jsonl | `PI_SESSION_FILE` が無いときだけ照合に使う |
 | `PI_REASONING_LEVEL` | reasoning 強度 | `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` |
-| `PI_DISTILL_MODEL` | 要約・distill 用 | 主モデルではない |
 | `AI_AGENT=pi` / `PI_CODING_AGENT=true` | pi 配下の目印 | モデル特定には使わない |
 
 ## Implementation
@@ -90,6 +86,5 @@ cd public
 ## Common Mistakes
 
 - ホストのターミナル（`!` / `!!` / 素の shell）で `env` を見て「空だから履歴で代用する」。注入対象は LLM-callable な bash / powershell だけだ。まずツール内で `printf` する。
-- `PI_DISTILL_MODEL=deepinfra-distill/openai/gpt-oss-20b` を主モデルとして報告する。distill は要約用であり、`PI_PROVIDER` / `PI_MODEL` と別物である。
 - `~/.pi/agent/sessions` の最後の `model_change` を正式値として記録する。並行セッションや古い切替が混ざる。情報表示の参考値に留め、正式値が無ければユーザ確認で止める。
 - `provider/model` を手で組み立て直す。`/`・空白を含む形式はそのまま渡す。ファイル名化が必要な場合の置換は各スキルのヘルパーに任せる。

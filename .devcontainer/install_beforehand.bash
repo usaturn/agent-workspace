@@ -13,7 +13,7 @@ readonly DSH_COMMANDCODE_PROVIDER_VERSION="0.10.6"
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
 # （workspace cleanup）だけを明示的に続行させるため、スクリプト全体には set -e を
 # 付けない。
-readonly STEP_TOTAL=28
+readonly STEP_TOTAL=29
 STEP_NUMBER=0
 
 step() {
@@ -443,9 +443,72 @@ PYEOF
 }
 remove_pi_mcp_adapter
 
+step "Removing npm:pi-distill (distillation retired)"
+# pi-distill は廃止する（#508）。~/.pi は bind mount なので、インストール対象から
+# 外すだけでは既存環境の settings.json 登録は消えない。依存の
+# pi-extensions-tool-display / pi-extensions-i18n は通常 pi-distill の npm 依存と
+# してのみ入るが、単独登録された環境では一緒に外す。
+remove_pi_distill() {
+    local agent_dir listed
+    local distill_manifests
+    local distill_listed=0 helpers_listed=0
+
+    # settings.json の packages と npm マニフェストは同じ agent directory を参照する。
+    agent_dir="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
+    if ! listed="$(pi list 2>&1)"; then
+        echo "Failed to list pi extensions (pi list); aborting pi-distill removal." >&2
+        exit 1
+    fi
+    # 一覧が綺麗でも pi 管理の npm マニフェストに残っていると
+    # `pi update --extensions`（zsh の update() が実行する）で node_modules ごと
+    # 復活する（pi-subagents 撤去の #289 と同じ穴）。
+    distill_manifests="$(grep -l -e '"pi-distill"' -e '"node_modules/pi-distill"' \
+        "${agent_dir}/npm/package.json" \
+        "${agent_dir}/npm/package-lock.json" 2>/dev/null || true)"
+    case "$listed" in
+    *"npm:pi-distill"*) distill_listed=1 ;;
+    esac
+    case "$listed" in
+    *"npm:pi-extensions-tool-display"*|*"npm:pi-extensions-i18n"*) helpers_listed=1 ;;
+    esac
+    if [ "${distill_listed}" -eq 0 ] && [ -z "${distill_manifests}" ] && [ "${helpers_listed}" -eq 0 ]; then
+        return 0
+    fi
+    # pi remove は未登録のとき「No matching package found」で exit 1 を返すが、
+    # マニフェストの掃除自体は行う。成否は終了コードではなく掃除後の実体で判定する。
+    if [ "${distill_listed}" -eq 1 ] || [ -n "${distill_manifests}" ]; then
+        pi remove npm:pi-distill 2>&1 || true
+    fi
+    case "$listed" in
+    *"npm:pi-extensions-tool-display"*)
+        pi remove npm:pi-extensions-tool-display 2>&1 || true ;;
+    esac
+    case "$listed" in
+    *"npm:pi-extensions-i18n"*)
+        pi remove npm:pi-extensions-i18n 2>&1 || true ;;
+    esac
+    distill_manifests="$(grep -l -e '"pi-distill"' -e '"node_modules/pi-distill"' \
+        "${agent_dir}/npm/package.json" \
+        "${agent_dir}/npm/package-lock.json" 2>/dev/null || true)"
+    if [ -n "${distill_manifests}" ]; then
+        echo "Failed to remove npm:pi-distill from the pi managed npm manifest under ${agent_dir}/npm." >&2
+        exit 1
+    fi
+    if ! listed="$(pi list 2>&1)"; then
+        echo "Failed to re-list pi extensions (pi list) after pi-distill removal." >&2
+        exit 1
+    fi
+    case "$listed" in
+    *"npm:pi-distill"*|*"npm:pi-extensions-tool-display"*|*"npm:pi-extensions-i18n"*)
+        echo "npm:pi-distill or its bundled extensions are still registered after removal." >&2
+        exit 1
+        ;;
+    esac
+}
+remove_pi_distill
+
 step "Installing the pi extensions"
 for extension in \
-    npm:pi-distill \
     npm:@jc4649/notify \
     npm:@upstash/context7-pi \
     npm:pi-safe-search \
@@ -458,9 +521,6 @@ for extension in \
         fail "Failed to install the pi extension ${extension}."
     fi
 done
-if ! python3 scripts/setup_pi_tool_display.py; then
-    fail "Failed to disable the pi tool-display Bash override."
-fi
 
 step "Placing ~/.pi/agent/models.json"
 # models.json は bind mount した ~/.pi 側を正とし、無い場合のみ雛形を配置する。

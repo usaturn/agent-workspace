@@ -33,7 +33,6 @@ def test_skill_mentions_runtime_contract() -> None:
     for keyword in (
         "PI_PROVIDER",
         "PI_MODEL",
-        "PI_DISTILL_MODEL",
         "model_change",
         "MODEL_NAME",
     ):
