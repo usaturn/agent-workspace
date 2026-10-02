@@ -528,6 +528,31 @@ def test_worktree_cleanup_removes_only_adapter_owned_worktree(tmp_path: Path) ->
     assert _git(root, "worktree", "list", "--porcelain").count("worktree ") == 1
 
 
+def test_worktree_cleanup_removes_a_worktree_with_an_initialized_submodule(tmp_path: Path) -> None:
+    source = tmp_path / "public-source"
+    source.mkdir()
+    subprocess.run(["git", "-C", str(source), "init", "--quiet", "-b", "main"], check=True)
+    _git(source, "config", "user.name", "Test")
+    _git(source, "config", "user.email", "test@example.invalid")
+    (source / "app.txt").write_text("app\n", encoding="utf-8")
+    _git(source, "add", "app.txt")
+    _git(source, "commit", "--quiet", "-m", "app initial")
+    root, _base = _repo(tmp_path)
+    _git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(source), "public")
+    _git(root, "commit", "--quiet", "-m", "add public submodule")
+    head = _git(root, "rev-parse", "HEAD")
+    runner = FakeRunner(head)
+    adapter = GitPrAdapter(root, runner=runner, temp_root=tmp_path)
+    worktree = adapter.create_worktree(_snapshot(head))
+    _git(worktree, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--", "public")
+    assert (worktree / "public" / ".git").is_file()
+
+    adapter.remove_worktree(worktree)
+
+    assert not worktree.exists()
+    assert _git(root, "worktree", "list", "--porcelain").count("worktree ") == 1
+
+
 def test_adapter_refuses_to_reflect_changes_to_the_main_branch(tmp_path: Path) -> None:
     root, head = _repo(tmp_path)
     adapter = GitPrAdapter(root, runner=FakeRunner(head), temp_root=tmp_path)

@@ -752,7 +752,7 @@ def test_limit_termination_refreshes_pr_head_after_final_review(tmp_path: Path) 
     assert summary.final_head_sha == "f" * 40
 
 
-def test_worktree_cleanup_failure_is_persisted_as_a_terminal_failure(tmp_path: Path) -> None:
+def test_worktree_cleanup_failure_keeps_the_result_and_preserves_the_owner(tmp_path: Path) -> None:
     class CleanupFailureGit(FakeGit):
         def remove_worktree(self, worktree: Path) -> None:
             del worktree
@@ -761,9 +761,32 @@ def test_worktree_cleanup_failure_is_persisted_as_a_terminal_failure(tmp_path: P
     git = CleanupFailureGit(tmp_path)
     summary, _phases, _git, store = _run(tmp_path, FakePhases(fixes_before_resolved=1), git=git)
 
-    assert summary.status is LoopStatus.FAILED
-    assert summary.stop_reason == "worktree_cleanup_failed"
-    assert any(event.kind.value == "failed" for event in store.events)
+    assert summary.status is LoopStatus.COMPLETED
+    assert summary.stop_reason == "no_actionable_fixes"
+    assert summary.retained_worktrees == (tmp_path / "worktree-1",)
+    assert "worktree cleanup failed" in summary.detail
+    assert store.lease is not None and store.lease.owner_preserved is True
+    cleanup_failures = [event for event in store.events if event.kind.value == "worktree_cleanup_failed"]
+    assert len(cleanup_failures) == 1
+    assert "worktree still dirty" in cleanup_failures[0].detail
+    assert not any(event.kind.value == "failed" for event in store.events)
+
+
+def test_worktree_cleanup_failure_is_isolated_per_worktree(tmp_path: Path) -> None:
+    class PartialCleanupFailureGit(FakeGit):
+        def remove_worktree(self, worktree: Path) -> None:
+            if worktree.name == "worktree-1":
+                raise RuntimeError("stuck")
+            super().remove_worktree(worktree)
+
+    git = PartialCleanupFailureGit(tmp_path)
+    summary, _phases, git, store = _run(tmp_path, FakePhases(fixes_before_resolved=2), git=git)
+
+    assert summary.status is LoopStatus.COMPLETED
+    assert git.removed == [tmp_path / "worktree-2"]
+    assert summary.retained_worktrees == (tmp_path / "worktree-1",)
+    assert sum(event.kind.value == "worktree_cleanup_failed" for event in store.events) == 1
+    assert sum(event.kind.value == "worktree_cleaned" for event in store.events) == 1
 
 
 def _settings(hold_action: str = "skip") -> EffectiveLoopSettings:

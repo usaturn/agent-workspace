@@ -166,6 +166,7 @@ class LoopEventKind(enum.StrEnum):
     COMMENT_FAILED = "comment_failed"
     VERIFICATION_FAILED = "verification_failed"
     WORKTREE_CLEANED = "worktree_cleaned"
+    WORKTREE_CLEANUP_FAILED = "worktree_cleanup_failed"
     STOPPED = "stopped"
     FAILED = "failed"
 
