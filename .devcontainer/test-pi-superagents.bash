@@ -302,6 +302,46 @@ run_launcher() {
         zsh "${REPO_ROOT}/.devcontainer/${launcher}" "$@"
 }
 
+test_pigs_opencode_key_reaches_child_process() {
+    local home="${TEST_ROOT}/pigs-opencode-key" shim_dir="${TEST_ROOT}/pigs-opencode-bin"
+    local row primary legacy expected output
+    local -a key_env cases=(
+        '<unset>:dummy-legacy:dummy-legacy'
+        ':dummy-legacy:dummy-legacy'
+        'dummy-primary:dummy-legacy:dummy-primary'
+        '<unset>:<unset>:<unset>'
+    )
+    mkdir -p "${home}/.pi/agent/extensions/subagent.d/pigs" "$shim_dir"
+    cp "${CONFIG_DIR}/pigs.json" "${home}/.pi/agent/extensions/subagent.d/pigs/config.json"
+    printf '%s\n' \
+        '{"openai-codex":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999}}' \
+        > "${home}/.pi/agent/auth.json"
+
+    # 実ランチャーから exec された bwrap の子で、export された値を観測する。
+    # 実際の mount namespace や Pi の API 呼び出しはこのテストには不要。
+    cat > "${shim_dir}/bwrap" <<'BWRAP_ENV_EOF'
+#!/bin/bash
+bash -c 'printf "%s\n" "${OPENCODE_API_KEY-<unset>}"'
+BWRAP_ENV_EOF
+    chmod +x "${shim_dir}/bwrap"
+
+    for row in "${cases[@]}"; do
+        IFS=: read -r primary legacy expected <<< "$row"
+        key_env=(env -u OPENCODE_API_KEY -u OPENCODE_GO_API_KEY)
+        if [ "$primary" != '<unset>' ]; then
+            key_env+=("OPENCODE_API_KEY=$primary")
+        fi
+        if [ "$legacy" != '<unset>' ]; then
+            key_env+=("OPENCODE_GO_API_KEY=$legacy")
+        fi
+        output="$("${key_env[@]}" HOME="$home" \
+            PI_CODING_AGENT_DIR="${home}/.pi/agent" PATH="${shim_dir}:${PATH}" \
+            PI_SUPERAGENTS_LAUNCHER_DRY_RUN=0 \
+            "${ZSH_BIN}" "${REPO_ROOT}/.devcontainer/pigs")"
+        assert_eq "$output" "$expected" "pigs child key with primary='${primary}' legacy='${legacy}'"
+    done
+}
+
 # dry-run 出力から pi へ渡る引数だけを取り出す（"--" の次の "pi" より後ろ）。
 pi_args_of() {
     printf '%s\n' "$1" | awk 'seen { print } $0 == "pi" { seen = 1 }'
@@ -1185,6 +1225,7 @@ test_launcher_files_are_executable
 test_launchers_wrap_pi_with_their_own_config
 test_launchers_preserve_parent_model_selection
 test_launchers_forward_user_arguments
+test_pigs_opencode_key_reaches_child_process
 test_pixg_oauth_guidance
 test_commandcode_key_check_runs_before_launch
 test_launcher_missing_config_fails_closed
