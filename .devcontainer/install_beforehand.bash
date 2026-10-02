@@ -650,7 +650,7 @@ install_deepseek_harness() {
             exit 1
         fi
     fi
-    # Command Code plugin は web profile にだけ導入する。plugin add は導入済みなら
+    # Command Code provider は web と "${DSH_TERMINAL_PROFILE}" の両 profile に導入する。plugin add は導入済みなら
     # lockfile 一致で成功する（冪等）ため、rebuild のたびに実行して欠落を検出する。
     if ! dsh plugin --profile web add "@mars-sea/dsh-commandcode-provider@${DSH_COMMANDCODE_PROVIDER_VERSION}"; then
         echo "Failed to add the Command Code provider to the dsh web profile." >&2
