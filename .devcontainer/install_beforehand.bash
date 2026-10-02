@@ -454,7 +454,18 @@ remove_pi_distill() {
     local distill_listed=0 helpers_listed=0
 
     # settings.json の packages と npm マニフェストは同じ agent directory を参照する。
-    agent_dir="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
+    # pi は PI_CODING_AGENT_DIR の先頭の ~ を展開するが、bash は変数値の ~ を展開しない。
+    # remove_pi_mcp_adapter と同じ解決にそろえ、マニフェストの検査先を pi と一致させる。
+    if ! agent_dir="$(python3 - <<'PYEOF'
+import os
+from pathlib import Path
+
+print(Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent").expanduser())
+PYEOF
+    )"; then
+        echo "Failed to resolve the pi agent directory; aborting pi-distill removal." >&2
+        exit 1
+    fi
     if ! listed="$(pi list 2>&1)"; then
         echo "Failed to list pi extensions (pi list); aborting pi-distill removal." >&2
         exit 1

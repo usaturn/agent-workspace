@@ -567,3 +567,68 @@ def test_run_recovers_non_writable_mount_targets(tmp_path: Path) -> None:
     finally:
         for target in targets:
             target.chmod(0o755)
+
+
+# --- pi-distill 撤去（関数単体 + fake pi） -------------------------------------
+
+# settings に未登録（一覧は空）の状態を再現する。remove は実物と同じく、管理マニフェスト
+# から記載を取り除いたうえで「No matching package found」相当の exit 1 を返す。
+DISTILL_PI = """\
+#!/bin/bash
+printf 'pi %s\\n' "$*" >> "${FAKE_CALLS}"
+if [ "${1:-}" = "remove" ]; then
+    for manifest in "${FAKE_NPM_DIR}/package.json" "${FAKE_NPM_DIR}/package-lock.json"; do
+        [ -f "${manifest}" ] || continue
+        grep -v -- "${2#npm:}" "${manifest}" > "${manifest}.tmp" || true
+        mv "${manifest}.tmp" "${manifest}"
+    done
+    exit 1
+fi
+exit 0
+"""
+
+
+def test_remove_pi_distill_expands_tilde_agent_dir(tmp_path: Path) -> None:
+    # pi は PI_CODING_AGENT_DIR の先頭の ~ をホームへ展開する。installer が展開せずに
+    # マニフェストを探すと、マニフェストにだけ残った pi-distill を見落として
+    # `pi update --extensions` での復活を許す。関数だけを取り出して検証する
+    # （.devcontainer/test-*.bash は CI で実行されないため、CI 側にもガードを置く）。
+    # test-pi-superagents.bash の awk と同じく、定義行から最初の行頭 } までを取り出す。
+    definition = re.search(r"(?ms)^remove_pi_distill\(\) \{$.*?^\}", _install_text())
+    assert definition is not None, "remove_pi_distill() must be defined in install_beforehand.bash"
+    fragment = tmp_path / "remove-pi-distill.bash"
+    fragment.write_text(f"{definition.group(0)}\nremove_pi_distill\n")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_executable(bin_dir / "pi", DISTILL_PI)
+
+    home = tmp_path / "home"
+    npm_dir = home / ".pi" / "agent" / "npm"
+    npm_dir.mkdir(parents=True)
+    package_json = npm_dir / "package.json"
+    package_lock = npm_dir / "package-lock.json"
+    package_json.write_text('{\n  "dependencies": {\n    "pi-distill": "^1.9.2"\n  }\n}\n')
+    package_lock.write_text('{\n  "packages": {\n    "node_modules/pi-distill": {}\n  }\n}\n')
+    calls = tmp_path / "calls.log"
+
+    # cwd にはリテラルの ~ ディレクトリが無いので、展開しなければマニフェストは見つからない。
+    result = subprocess.run(
+        ["bash", str(fragment)],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "HOME": str(home),
+            "PI_CODING_AGENT_DIR": "~/.pi/agent",
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "FAKE_CALLS": str(calls),
+            "FAKE_NPM_DIR": str(npm_dir),
+        },
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert "pi remove npm:pi-distill" in calls.read_text().splitlines()
+    assert "pi-distill" not in package_json.read_text()
+    assert "pi-distill" not in package_lock.read_text()
