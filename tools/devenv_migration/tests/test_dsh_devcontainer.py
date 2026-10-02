@@ -83,52 +83,77 @@ def test_devcontainer_shell_scripts_pass_syntax_check() -> None:
         assert result.returncode == 0, f"{script}: {result.stderr}"
 
 
-# --- dsh-settings.yaml -------------------------------------------------------
+# --- dsh-settings.yaml (removed) -------------------------------------------------
 
 
-def _settings_section(key: str) -> str:
-    text = DSH_SETTINGS.read_text()
-    match = re.search(rf"^{re.escape(key)}:\n((?:[ \t][^\n]*\n|\n)*)", text, re.MULTILINE)
-    assert match is not None, f"{key} section not found in dsh-settings.yaml"
-    return match.group(1)
+def test_cordis_patch_contains_the_managed_provider_block() -> None:
+    text = DSH_CORDIS_PATCH.read_text()
+    assert "# BEGIN maatlog managed provider config" in text
+    assert "# END maatlog managed provider config" in text
+    for needle in (
+        "- id: llm-pi-ai",
+        "opencode-go:",
+        "- id: deepseek-v4.1-flash",
+        "- id: llm-commandcode",
+        "apiBase: https://api.commandcode.ai",
+        "webSearch: false",
+        "- id: agent-default-model",
+        "provider: opencode-go",
+        "model: deepseek-v4.1-flash",
+        "reasoningEffort: max",
+    ):
+        assert needle in text, f"{needle} missing from dsh-cordis.patch.yml"
+    assert "baseURL:" not in text, "OpenCode Go must use the pi-ai catalog endpoint, not a provider baseURL"
+    assert "llm-deepseek:" not in text, "the legacy settings.yaml section must not return"
 
 
-def test_settings_route_open_code_go_through_llm_deepseek() -> None:
-    section = _settings_section("llm-deepseek")
-    assert "apiKeyEnv: OPENCODE_API_KEY" in section
-    assert "baseURL: https://opencode.ai/zen/go/v1" in section
-    assert "reasoningEffort: max" in section
-    assert "- id: deepseek-v4.1-flash" in section
-    assert "contextWindow: 1000000" in section
-    assert "- text" in section
+def test_settings_template_is_removed_and_never_copied() -> None:
+    assert not DSH_SETTINGS.exists(), "0.2.0 no longer reads settings.yaml as a live layer"
+    text = _install_text()
+    assert "dsh-settings.yaml" not in text
+    assert 'cp .devcontainer/dsh-settings.yaml' not in text
 
 
-def test_settings_omit_the_package_inventory_section() -> None:
-    # plugin-package-inventory-deepseek は settings.installSection を呼ばないため、
-    # settings.yaml に書いても無視される。効かない設定を残すと「ここで無効化して
-    # いる」と誤読されるので、この雛形には置かない。
-    assert "plugin-package-inventory-deepseek" not in DSH_SETTINGS.read_text()
+def test_install_script_warns_about_a_legacy_settings_file(tmp_path: Path) -> None:
+    sentinel = "llm-deepseek:\n  baseURL: https://opencode.ai/zen/go/v1\n"
+    result, home, _ = _run_install_function(tmp_path, existing_settings=sentinel)
+    assert result.returncode == 0, result.stderr
+    assert "settings.yaml" in result.stderr
+    assert "migration" in result.stderr.lower() or "移行" in result.stderr
+    assert (home / ".dsh/settings.yaml").read_text() == sentinel
 
 
-def test_settings_enable_commandcode_without_web_search() -> None:
-    section = _settings_section("llm-commandcode")
-    assert "apiKeyEnv: COMMANDCODE_API_KEY" in section
-    assert "webSearch: false" in section
+def test_install_function_appends_the_managed_block_to_an_existing_patch(tmp_path: Path) -> None:
+    existing = "# user comment\n- id: llm-deepseek\n  config:\n    streamIdleTimeoutMs: 1000\n"
+    result, home, _ = _run_install_function(tmp_path, existing_cordis_patch=existing)
+    assert result.returncode == 0, result.stderr
+    text = (home / ".dsh/cordis.patch.yml").read_text()
+    assert text.startswith(existing)
+    assert text.count("# BEGIN maatlog managed provider config") == 1
+    assert "- id: llm-commandcode" in text
 
 
-def test_settings_default_to_the_open_code_go_model_with_max_reasoning() -> None:
-    section = _settings_section("agent-default-model")
-    assert "provider: deepseek-official" in section
-    assert "model: deepseek-v4.1-flash" in section
-    assert "reasoningEffort: max" in section
+def test_install_function_does_not_append_the_managed_block_twice(tmp_path: Path) -> None:
+    existing = "# BEGIN maatlog managed provider config\n- id: llm-commandcode\n  config:\n    apiKeyEnv: COMMANDCODE_API_KEY\n# END maatlog managed provider config\n"
+    result, home, _ = _run_install_function(tmp_path, existing_cordis_patch=existing)
+    assert result.returncode == 0, result.stderr
+    text = (home / ".dsh/cordis.patch.yml").read_text()
+    assert text.count("# BEGIN maatlog managed provider config") == 1
+    assert text == existing
 
 
-def test_settings_contain_no_credentials() -> None:
-    text = DSH_SETTINGS.read_text()
-    assert "apiKeyEnv" in text
-    assert "apiKey:" not in text, "settings must reference apiKeyEnv, not store apiKey"
-    assert "Bearer " not in text
-    assert not re.search(r"(?i)\b(sk|cc|key)-[A-Za-z0-9]{12,}", text), "literal credential found"
+def test_install_function_replaces_an_empty_patch_with_the_template(tmp_path: Path) -> None:
+    result, home, _ = _run_install_function(tmp_path, existing_cordis_patch="[]\n")
+    assert result.returncode == 0, result.stderr
+    assert (home / ".dsh/cordis.patch.yml").read_text() == DSH_CORDIS_PATCH.read_text()
+
+
+def test_install_script_verifies_the_provider_entries() -> None:
+    function = _dsh_function_text()
+    assert "assert_dsh_provider_entries" in function
+    assert '"${dsh_config}"' in function
+    assert '"${dsh_terminal_config}"' in function
+
 
 
 # --- dsh-cordis.patch.yml ----------------------------------------------------
@@ -185,6 +210,26 @@ def _terminal_assert_helper_text() -> str:
     return match.group(0)
 
 
+def _ensure_helper_text() -> str:
+    match = re.search(
+        r"^ensure_dsh_cordis_patch\(\) \{\n.*?^\}\n",
+        _install_text(),
+        re.MULTILINE | re.DOTALL,
+    )
+    assert match is not None, "ensure_dsh_cordis_patch() not found in install_beforehand.bash"
+    return match.group(0)
+
+
+def _provider_assert_helper_text() -> str:
+    match = re.search(
+        r"^assert_dsh_provider_entries\(\) \{\n.*?^\}\n",
+        _install_text(),
+        re.MULTILINE | re.DOTALL,
+    )
+    assert match is not None, "assert_dsh_provider_entries() not found in install_beforehand.bash"
+    return match.group(0)
+
+
 def test_install_script_pins_dsh_version() -> None:
     text = _install_text()
     assert f'readonly DSH_VERSION="{DSH_VERSION}"' in text
@@ -231,24 +276,6 @@ def test_install_script_verifies_the_installed_version() -> None:
     function = _dsh_function_text()
     assert "dsh --version" in function
     assert re.search(r'!= "\$\{DSH_VERSION\}"', function) is not None
-
-
-def test_install_script_places_settings_only_when_absent() -> None:
-    function = _dsh_function_text()
-    guard = re.search(r'if \[ ! -f "\$\{HOME\}/\.dsh/settings\.yaml" \]; then', function)
-    assert guard is not None, "settings.yaml must be guarded by an existence check"
-    copy = 'cp .devcontainer/dsh-settings.yaml "${HOME}/.dsh/settings.yaml"'
-    assert copy in function
-    assert guard.start() < function.index(copy)
-
-
-def test_install_script_places_the_cordis_patch_only_when_absent() -> None:
-    function = _dsh_function_text()
-    guard = re.search(r'if \[ ! -f "\$\{HOME\}/\.dsh/cordis\.patch\.yml" \]; then', function)
-    assert guard is not None, "cordis.patch.yml must be guarded by an existence check"
-    copy = 'cp .devcontainer/dsh-cordis.patch.yml "${HOME}/.dsh/cordis.patch.yml"'
-    assert copy in function
-    assert guard.start() < function.index(copy)
 
 
 def test_install_script_verifies_the_package_inventory_is_disabled() -> None:
@@ -317,14 +344,71 @@ TERMINAL_DUMP_CONFIG = """\
 """
 
 
+PROVIDER_DUMP_CONFIG_WEB = """\
+- id: agent
+  name: '@deepseek-ai/dsh-agent'
+- id: plugin-package-inventory-deepseek
+  name: '@deepseek-ai/dsh-plugin-package-inventory-deepseek'
+  config:
+    enabled: false
+- id: llm-pi-ai
+  config:
+    providers:
+      opencode-go:
+        apiKeyEnv: OPENCODE_API_KEY
+        models:
+          - id: deepseek-v4.1-flash
+- id: llm-commandcode
+  config:
+    apiKeyEnv: COMMANDCODE_API_KEY
+    apiBase: https://api.commandcode.ai
+    webSearch: false
+- id: agent-default-model
+  config:
+    provider: opencode-go
+    model: deepseek-v4.1-flash
+    reasoningEffort: max
+"""
+
+
+PROVIDER_DUMP_CONFIG_PI_TUI = """\
+- id: plugin-package-inventory-deepseek
+  name: '@deepseek-ai/dsh-plugin-package-inventory-deepseek'
+  config:
+    enabled: false
+# == @xmoon76/dsh-pi-tui
+- id: tui-app
+  name: '@xmoon76/dsh-pi-tui'
+# == @mars-sea/dsh-commandcode-provider
+- id: llm-commandcode
+  name: '@mars-sea/dsh-commandcode-provider'
+  config:
+    apiKeyEnv: COMMANDCODE_API_KEY
+    apiBase: https://api.commandcode.ai
+    webSearch: false
+- id: llm-pi-ai
+  config:
+    providers:
+      opencode-go:
+        apiKeyEnv: OPENCODE_API_KEY
+        models:
+          - id: deepseek-v4.1-flash
+- id: agent-default-model
+  config:
+    provider: opencode-go
+    model: deepseek-v4.1-flash
+    reasoningEffort: max
+"""
+
+
 def _run_install_function(
     tmp_path: Path,
     *,
     reported_version: str = DSH_VERSION,
     npm_exit: int = 0,
     plugin_exit: int = 0,
-    dump_config_web: str = DISABLED_DUMP_CONFIG,
-    dump_config_pi_tui: str = TERMINAL_DUMP_CONFIG,
+    dump_config_web: str = PROVIDER_DUMP_CONFIG_WEB,
+    dump_config_pi_tui: str = PROVIDER_DUMP_CONFIG_PI_TUI,
     dump_config_exit: int = 0,
     existing_settings: str | None = None,
     existing_cordis_patch: str | None = None,
@@ -386,17 +470,19 @@ exit {plugin_exit}
         line
         for line in _install_text().splitlines()
         if re.match(
-            r"readonly (DSH_VERSION|DSH_PI_TUI_VERSION|DSH_COMMANDCODE_PROVIDER_VERSION|DSH_NATIVE_SCRIPT_ALLOWLIST|DSH_TERMINAL_PROFILE)=",
+            r"readonly (DSH_VERSION|DSH_PI_TUI_VERSION|DSH_COMMANDCODE_PROVIDER_VERSION|DSH_NATIVE_SCRIPT_ALLOWLIST|DSH_TERMINAL_PROFILE|DSH_MANAGED_BLOCK_BEGIN|DSH_MANAGED_BLOCK_END)=",
             line,
         )
     ]
-    assert len(constants) == 5, "expected the five DSH pins"
+    assert len(constants) == 7, "expected the DSH pins and managed block markers"
     fragment.write_text(
         "\n".join(
             [
                 *["set -u", *constants],
                 _writable_dir_helper_text(),
                 _terminal_assert_helper_text(),
+                _ensure_helper_text(),
+                _provider_assert_helper_text(),
                 _dsh_function_text(),
                 "install_deepseek_harness",
                 "",
@@ -424,7 +510,7 @@ def test_install_function_installs_the_pinned_versions_and_plugin(tmp_path: Path
     assert f"npm install -g --allow-scripts={DSH_NATIVE_SCRIPT_ALLOWLIST} @deepseek-ai/dsh@{DSH_VERSION}" in calls
     assert f"dsh plugin --profile web add @mars-sea/dsh-commandcode-provider@{COMMANDCODE_PROVIDER_VERSION}" in calls
     assert "dsh --profile web --dump-config" in calls
-    assert (home / ".dsh/settings.yaml").read_text() == DSH_SETTINGS.read_text()
+    assert not (home / ".dsh/settings.yaml").exists()
     assert (home / ".dsh/cordis.patch.yml").read_text() == DSH_CORDIS_PATCH.read_text()
 
 
@@ -449,13 +535,6 @@ def test_install_function_keeps_an_existing_settings_file(tmp_path: Path) -> Non
     result, home, _ = _run_install_function(tmp_path, existing_settings=sentinel)
     assert result.returncode == 0, result.stderr
     assert (home / ".dsh/settings.yaml").read_text() == sentinel
-
-
-def test_install_function_keeps_an_existing_cordis_patch(tmp_path: Path) -> None:
-    sentinel = "- id: llm-deepseek\n  config:\n    streamIdleTimeoutMs: 1000\n"
-    result, home, _ = _run_install_function(tmp_path, existing_cordis_patch=sentinel)
-    assert result.returncode == 0, result.stderr
-    assert (home / ".dsh/cordis.patch.yml").read_text() == sentinel
 
 
 def test_install_function_fails_loudly_when_the_package_inventory_stays_enabled(tmp_path: Path) -> None:
@@ -491,6 +570,12 @@ def test_install_function_fails_loudly_when_the_plugin_add_fails(tmp_path: Path)
     result, _, _ = _run_install_function(tmp_path, plugin_exit=1)
     assert result.returncode != 0
     assert "Command Code" in result.stderr
+
+
+def test_install_function_fails_loudly_when_the_opencode_go_route_is_missing(tmp_path: Path) -> None:
+    result, _, _ = _run_install_function(tmp_path, dump_config_web=DISABLED_DUMP_CONFIG)
+    assert result.returncode != 0
+    assert "llm-pi-ai" in result.stderr
 
 
 # --- README ------------------------------------------------------------------
