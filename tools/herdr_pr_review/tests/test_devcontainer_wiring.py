@@ -13,6 +13,7 @@ from tools.herdr_pr_review.models import MAX_REVIEWERS
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEVCONTAINER = REPO_ROOT / ".devcontainer"
 WRAPPER = DEVCONTAINER / "herdr-pr-review.bash"
+LAUNCH_WRAPPER = DEVCONTAINER / "herdr-pr-review-launch.bash"
 TEMPLATE = DEVCONTAINER / "herdr-pr-review.toml"
 INSTALL_SCRIPT = DEVCONTAINER / "install_beforehand.bash"
 PACKAGE = REPO_ROOT / "tools" / "herdr_pr_review"
@@ -93,6 +94,44 @@ def test_wrapper_runs_its_own_checkout_through_uv_without_changing_the_directory
     ]
 
 
+def test_launch_wrapper_is_an_executable_bash_script() -> None:
+    assert os.access(LAUNCH_WRAPPER, os.X_OK)
+    subprocess.run(["bash", "-n", str(LAUNCH_WRAPPER)], check=True)
+
+
+def test_launch_wrapper_runs_the_launch_module_through_uv(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _executable(bin_dir / "uv", FAKE_UV)
+    link = tmp_path / "home-bin" / "herdr-pr-review-launch"
+    link.parent.mkdir()
+    link.symlink_to(LAUNCH_WRAPPER)
+    caller = tmp_path / "caller"
+    caller.mkdir()
+    log = tmp_path / "uv.log"
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_UV_LOG": str(log), "FAKE_UV_EXIT": "7"}
+    env.pop("PYTHONPATH", None)
+
+    result = subprocess.run([str(link), "509", "--check"], cwd=caller, env=env, capture_output=True, text=True)
+
+    assert result.returncode == 7, result.stderr
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert lines[:2] == [f"cwd={caller}", f"pythonpath={REPO_ROOT}"]
+    assert [line.removeprefix("arg=") for line in lines[2:]] == [
+        "run",
+        "--project",
+        f"{REPO_ROOT}/tools/devenv",
+        "--locked",
+        "--quiet",
+        "python",
+        "-P",
+        "-m",
+        "tools.herdr_pr_review.launch",
+        "509",
+        "--check",
+    ]
+
+
 def test_template_is_a_valid_config_with_distinct_reviewer_commands() -> None:
     # 雛形の起動コマンドは運用で変わるため、値ではなく構造だけを検証する
     config = load_config(TEMPLATE)
@@ -153,6 +192,9 @@ def test_installer_links_the_wrapper_and_places_the_template(tmp_path: Path, hom
     link = home / "bin" / "herdr-pr-review"
     assert link.is_symlink()
     assert os.readlink(link) == str(WRAPPER)
+    launch_link = home / "bin" / "herdr-pr-review-launch"
+    assert launch_link.is_symlink()
+    assert os.readlink(launch_link) == str(LAUNCH_WRAPPER)
     assert (home / CONFIG).read_bytes() == TEMPLATE.read_bytes()
 
 

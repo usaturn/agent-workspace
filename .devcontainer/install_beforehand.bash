@@ -655,6 +655,8 @@ place_herdr_helpers() {
     chmod +x "${HOME}/bin/herdr-agent-task" || return 1
     ln -sfnT -- "${WORKSPACE_ROOT}/.devcontainer/cleanup-workspace.bash" "${HOME}/bin/cleanup-workspace.bash" || return 1
     ln -sfnT -- "${WORKSPACE_ROOT}/.devcontainer/herdr-pr-review.bash" "${HOME}/bin/herdr-pr-review" || return 1
+    # --loop の起動前チェックとデタッチ起動を 1 コマンドにしたラッパー（#510）。
+    ln -sfnT -- "${WORKSPACE_ROOT}/.devcontainer/herdr-pr-review-launch.bash" "${HOME}/bin/herdr-pr-review-launch" || return 1
     place_herdr_pr_review_config || return 1
 }
 if ! place_herdr_helpers; then

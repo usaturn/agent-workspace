@@ -170,6 +170,40 @@ def test_loop_startup_from_an_agent_runs_in_the_background_and_is_monitored() ->
         assert "前景" in content
 
 
+def test_loop_docs_cover_launch_wrapper_and_failure_recovery() -> None:
+    for path in (AGENTS_LOOP, CLAUDE_LOOP):
+        content = read(path)
+        assert "herdr-pr-review-launch" in content
+        assert "--wait" in content
+        assert "EXIT=<code>" in content
+        assert "bounded polling" in content
+        assert "## 失敗・中断時の後処理" in content
+        assert "kill -0" in content
+        assert "worktree remove --force" in content
+        assert "worktree prune" in content
+        assert "owner record" in content
+
+
+def test_monitoring_runtimes_pin_pi_bounded_polling() -> None:
+    doc = read(REPO_ROOT / ".agents/monitoring-runtimes.md")
+    assert "| pi |" in doc
+    assert "herdr-pr-review-launch" in doc
+    assert "--wait" in doc
+    assert "EXIT=<code>" in doc
+    assert "kill -0" in doc
+
+
+def test_readme_documents_the_launch_wrapper() -> None:
+    readme = read(README)
+    assert "herdr-pr-review-launch" in readme
+    assert "--check" in readme and "--wait" in readme
+    assert "run-loop.sh" in readme
+    assert "herdr-pr-review-loop.log" in readme
+    assert "launch.json" in readme
+    assert "EXIT=<code>" in readme
+    assert ".agents/monitoring-runtimes.md" in readme
+
+
 def test_stop_docs_say_only_the_stopped_slot_skips_the_timeout() -> None:
     interfaces = read(REPO_ROOT / "tools/herdr_pr_review/interfaces.rst")
     for content in (read(AGENTS_LOOP), read(CLAUDE_LOOP), read(README), interfaces):
