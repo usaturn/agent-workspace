@@ -14,7 +14,7 @@ herdr-pr-review <PR> --loop [--max-iterations N] [--hold-action skip|fix]
 
 実装開始回数の既定値は 3、Hold の既定動作は skip。個人設定 `[loop]`、上記のランタイム引数の順に上書きし、CLI の終了 summary に有効値・指定元を表示する。専用オプションは `--loop` なしでは使わない。レビュー／単独計画スキルを使うだけでは loop の許可にならない。
 
-エージェントから起動するときは `herdr-pr-review-launch <PR>` を使う。起動前チェックで問題があれば次の操作を 1 行ずつ示して止まり、通れば agent_tmp.py 経由の `tmp/agents/herdr-pr-review-<N>.XXXXXX/` に `run-loop.sh`・`herdr-pr-review-loop.pid`・`herdr-pr-review-loop.log`・`launch.json` を残して切り離して起動する。監視は `monitoring-long-tasks` の手順で、ログ末尾の `EXIT=<code>` か PID の停止が終了条件であり、stall はログの mtime/サイズが 10 分間隔の確認で 2 回連続不変なこととする。完了通知のあるランタイム（Claude Code の `run_in_background` など）は `--wait` なしで起動して通知で戻り、完了通知を持たないランタイム（pi など）は `--wait` を付けた前景実行で bounded polling し、ループの終了コードをそのまま受け取る。ランタイム別の監視手段は `.agents/monitoring-runtimes.md`。controller が途中で止まると owner record・ペイン・worktree が残り、確認するまで同じ PR で再実行できない。
+エージェントから起動するときは `herdr-pr-review-launch <PR>` を使う。起動前チェックで問題があれば次の操作を 1 行ずつ示して止まり、通れば agent_tmp.py 経由の `tmp/agents/herdr-pr-review-<N>.XXXXXX/` に `run-loop.sh`・`herdr-pr-review-loop.pid`・`herdr-pr-review-loop.log`・`launch.json` を残して切り離して起動する。監視は `monitoring-long-tasks` の手順で、ログ末尾の `EXIT=<code>` か PID の停止が終了条件であり、ループ本体のログは完了まで静かなため、stall はログとループの session dir（`tmp/agents/pr-review-loop.*`）の更新が 10 分間隔の確認で 2 回連続不変なこととする。完了通知のあるランタイム（Claude Code の `run_in_background` など）は `--wait` なしで起動して通知で戻り、完了通知を持たないランタイム（pi など）は `--wait` を付けた前景実行で bounded polling し、ループの終了コードをそのまま受け取る。ランタイム別の監視手段は `.agents/monitoring-runtimes.md`。controller が途中で止まると owner record・ペイン・worktree が残り、確認するまで同じ PR で再実行できない。
 
 ## 失敗・中断時の後処理
 

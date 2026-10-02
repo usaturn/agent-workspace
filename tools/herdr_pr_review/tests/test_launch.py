@@ -541,3 +541,36 @@ def test_wait_reports_stall_once_without_killing(
     assert code == 0
     out = capsys.readouterr().out
     assert out.count("stall 候補") == 1
+
+
+def test_wait_does_not_report_stall_while_session_dir_is_active(
+    environment: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    calls = _install_happy_path(monkeypatch, environment)
+    monkeypatch.setattr(launch, "_pid_alive", _live_pid)
+    sleeps: list[float] = []
+
+    def busy_sleep(_seconds: float) -> None:
+        # ループの session dir（tmp/agents 配下）に成果物が出続ける間は stall とみなさない
+        sleeps.append(_seconds)
+        session = cast(list[Path], calls["sessions"])[0]
+        (session / f"progress-{len(sleeps)}").write_text("x", encoding="utf-8")
+        if len(sleeps) == 4:
+            (session / "herdr-pr-review-loop.log").write_text("done\nEXIT=0\n", encoding="utf-8")
+
+    ticks = iter([0.0, 100.0, 700.0, 1300.0, 1900.0, 2500.0, 3100.0])
+
+    def monotonic() -> float:
+        return next(ticks)
+
+    code = _run(
+        ["509", "--wait", "--poll-interval", "0", "--stall-after", "600", "--wait-timeout", "100000"],
+        environment,
+        calls,
+        sleep=busy_sleep,
+        monotonic=monotonic,
+    )
+    assert code == 0
+    assert "stall 候補" not in capsys.readouterr().out

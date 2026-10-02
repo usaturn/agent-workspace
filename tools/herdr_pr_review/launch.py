@@ -648,12 +648,24 @@ def _read_exit_code(log: Path) -> int | None:
     return int(matches[-1]) if matches else None
 
 
-def _log_signature(log: Path) -> tuple[int, int] | None:
+def _activity_signature(log: Path, agents_root: Path) -> tuple[tuple[int, int] | None, int]:
+    """進行の観測値。ループ本体のログは完了まで静かなため、ループが作業する
+    `tmp/agents/` 配下（session dir・ledger・results）の最新更新も併せて見る。"""
     try:
-        stat = log.stat()
+        stat_result = log.stat()
+        log_signature: tuple[int, int] | None = (stat_result.st_mtime_ns, stat_result.st_size)
     except OSError:
-        return None
-    return stat.st_mtime_ns, stat.st_size
+        log_signature = None
+    latest = 0
+    try:
+        for path in agents_root.rglob("*"):
+            try:
+                latest = max(latest, path.stat().st_mtime_ns)
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return log_signature, latest
 
 
 def _wait(
@@ -666,9 +678,10 @@ def _wait(
     timeout: float,
     sleep: Callable[[float], None],
     monotonic: Callable[[], float],
+    activity_root: Path,
 ) -> int:
     start = monotonic()
-    last_signature = _log_signature(session.log)
+    last_signature = _activity_signature(session.log, activity_root)
     last_change = start
     stall_reported = False
     while True:
@@ -690,12 +703,12 @@ def _wait(
                 flush=True,
             )
             return EXIT_WAIT_TIMEOUT
-        signature = _log_signature(session.log)
+        signature = _activity_signature(session.log, activity_root)
         if signature != last_signature:
             last_signature, last_change, stall_reported = signature, now, False
         elif not stall_reported and now - last_change >= stall_after:
             print(
-                f"stall 候補: ログが {stall_after:.0f} 秒以上更新されていません"
+                f"stall 候補: ログと tmp/agents が {stall_after:.0f} 秒以上更新されていません"
                 f"（pid {pid} は稼働中。調査してください）",
                 flush=True,
             )
@@ -727,7 +740,11 @@ def _print_launch(session: LaunchSession, plan: LaunchPlan, spawned: SpawnedProc
     print("監視:", flush=True)
     print(f"  終了条件: ログの EXIT=<code> 行、または pid {spawned.pid} の停止", flush=True)
     print(f"  進行: tail -f {session.log}", flush=True)
-    print("  stall 判定: ログの mtime/サイズが 10 分間隔の確認で 2 回連続不変（プロセスは止めない）", flush=True)
+    print(
+        "  stall 判定: ログと tmp/agents の更新が 10 分間隔の確認で 2 回連続不変"
+        "（ループ本体のログは完了まで静か。プロセスは止めない）",
+        flush=True,
+    )
     print(f"回収手順: {_RECOVERY_DOC}、{_RECOVERY_SKILL}", flush=True)
 
 
@@ -839,6 +856,7 @@ def run(
         timeout=args.wait_timeout,
         sleep=sleep,
         monotonic=monotonic,
+        activity_root=plan.main_root / "tmp" / "agents",
     )
 
 
