@@ -425,13 +425,19 @@ provider が `opencode-go` のモデルへ `x-opencode-session` と
 | `pigs` | `openai-codex/gpt-6.1-sol` |
 | `pigl` | `openai-codex/gpt-6-luna` |
 
-3 つとも ChatGPT Pro サブスクリプションの Codex OAuth 認証を使う。
+3 つとも親 Pi は ChatGPT Pro サブスクリプションの Codex OAuth 認証を使う。
 `OPENAI_API_KEY` は不要で、OpenAI API のキー課金用 provider には接続しない。
 初回だけ素の `pi` を起動して `/login openai-codex` を実行し、ログインする。
 OAuth 情報は `~/.pi/agent/auth.json` に保存される。`~/.pi` は Dev Container に bind mount
 されているため、リビルド後もログイン状態を保持する。認証は対話操作が必要で、
 `postCreateCommand` から自動ログインしない。未認証のままランチャーを起動した
 場合は、このログイン手順を表示して終了する。
+`pigs` の `cheap` tier の子 Pi は OpenCode Go の `deepseek-v4.1-flash` を
+使う。子 Pi が使う OpenCode Go の資格情報は `setup_pi_opencode_go.zsh` が
+`auth.json` に書いた api_key または `OPENCODE_API_KEY` で解決され、`pixg` と
+同じく起動前の確認は行わない。`auth.json` に資格情報が無い環境では `cheap`
+tier の子 Pi が provider 認証エラーになるため、必要なら `OPENCODE_API_KEY` を
+設定して `zsh scripts/setup_pi_opencode_go.zsh` を実行する。
 
 GPT-6.1 Sol のため Pi 0.99.1 以上が必要（GPT-6 Astra / Luna もこの版に含まれる）。利用前に `pi --version` を確認し、
 ログイン後に各モデルが `openai-codex` 行にあることを確認する。
@@ -447,7 +453,8 @@ pi --list-models gpt-6-luna
 表示するため、未認証時には Pi がモデル定義を持っていても `openai-codex` 行は
 表示されない。3 ランチャーは `--thinking xhigh` で起動する。子 Pi の
 `cheap` / `balanced` / `max` tier はランチャーごとに GPT-6 Luna / GPT-6.1
-Sol / GPT-6 Astra を割り当てる（下表を参照）。ログイン済みの環境では、次のテストでも Pi の版と
+Sol / GPT-6 Astra を割り当てる（`pigs` の `cheap` だけは OpenCode Go の
+`deepseek-v4.1-flash`。下表を参照）。ログイン済みの環境では、次のテストでも Pi の版と
 3 モデルを検証できる。
 
 ```bash
@@ -616,11 +623,12 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 | `piccg` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/deepseek/deepseek-v4.1-flash` |
 | `piccd` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/deepseek/deepseek-v4.1-flash` | `commandcode/deepseek/deepseek-v4.1-flash` |
 | `piga` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6-astra` |
-| `pigs` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6.1-sol` |
+| `pigs` | `opencode-go/deepseek-v4.1-flash` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6.1-sol` |
 | `pigl` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6.1-sol` |
 | `pixg` | `opencode-go/deepseek-v4.1-flash` | `opencode-go/deepseek-v4.1-flash` | `xai/grok-4.7` |
 
-`piga` / `pigs` の子 Pi は `cheap` / `balanced` が `xhigh`、`max` が `max`、
+`piga` の子 Pi は `cheap` / `balanced` が `xhigh`、`max` が `max`。
+`pigs` の子 Pi は `cheap` が `max`、`balanced` が `xhigh`、`max` が `max`。
 `pigl` の子 Pi は全 tier が `xhigh`。`pixg` の子 Pi は DeepSeek の
 `cheap` / `balanced` が `max`、Grok の `max` が `xhigh`。
 tier を変更するときは、リポジトリの `.devcontainer/pi-superagents/<launcher>.json` を編集してから次を実行する。`install_beforehand.bash` は既存の設定を保持するため、rebuild だけでは反映されない。
