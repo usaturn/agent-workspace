@@ -353,9 +353,22 @@ step "Removing npm:pi-mcp-adapter (superseded by built-in MCP)"
 # 無効化するため、パッケージ削除と併せてそのエントリも取り除く。
 remove_pi_mcp_adapter() {
     local listed
+    local after
+    local agent_dir
     local adapter_manifests
     local adapter_listed=0
 
+    # settings と npm マニフェストは同じ agent directory を参照する。
+    if ! agent_dir="$(python3 - <<'PYEOF'
+import os
+from pathlib import Path
+
+print(Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent").expanduser())
+PYEOF
+    )"; then
+        echo "Failed to resolve the pi agent directory; aborting pi-mcp-adapter removal." >&2
+        exit 1
+    fi
     if ! listed="$(pi list 2>&1)"; then
         echo "Failed to list pi extensions (pi list); aborting pi-mcp-adapter removal." >&2
         exit 1
@@ -363,8 +376,8 @@ remove_pi_mcp_adapter() {
     # 一覧だけでなく pi 管理の npm マニフェストも見る。マニフェストに残っていると
     # pi update --extensions で node_modules ごと再構築されて復活する。
     adapter_manifests="$(grep -l -e '"pi-mcp-adapter"' -e '"node_modules/pi-mcp-adapter"' \
-        "${HOME}/.pi/agent/npm/package.json" \
-        "${HOME}/.pi/agent/npm/package-lock.json" 2>/dev/null || true)"
+        "${agent_dir}/npm/package.json" \
+        "${agent_dir}/npm/package-lock.json" 2>/dev/null || true)"
     case "$listed" in
     *"npm:pi-mcp-adapter"*) adapter_listed=1 ;;
     esac
@@ -373,21 +386,27 @@ remove_pi_mcp_adapter() {
         # マニフェストの掃除自体は行う。成否は終了コードではなく掃除後の実体で判定する。
         pi remove npm:pi-mcp-adapter 2>&1 || true
         adapter_manifests="$(grep -l -e '"pi-mcp-adapter"' -e '"node_modules/pi-mcp-adapter"' \
-            "${HOME}/.pi/agent/npm/package.json" \
-            "${HOME}/.pi/agent/npm/package-lock.json" 2>/dev/null || true)"
+            "${agent_dir}/npm/package.json" \
+            "${agent_dir}/npm/package-lock.json" 2>/dev/null || true)"
         if [ -n "${adapter_manifests}" ]; then
-            echo "Failed to remove npm:pi-mcp-adapter from the pi managed npm manifest under ${HOME}/.pi/agent/npm." >&2
+            echo "Failed to remove npm:pi-mcp-adapter from the pi managed npm manifest under ${agent_dir}/npm." >&2
             exit 1
         fi
-        if pi list 2>&1 | grep -q "npm:pi-mcp-adapter"; then
+        if ! after="$(pi list 2>&1)"; then
+            echo "Failed to re-list pi extensions (pi list) after pi-mcp-adapter removal." >&2
+            exit 1
+        fi
+        case "$after" in
+        *"npm:pi-mcp-adapter"*)
             echo "npm:pi-mcp-adapter is still registered after removal." >&2
             exit 1
-        fi
+            ;;
+        esac
     fi
     # pi remove はパッケージ登録を消すだけで、adapter が書き込んだ extensions の
     # -builtin:mcp は settings.json に残る。そのままだと組み込み MCP が無効のまま
     # なので、該当エントリだけを取り除く。他の extensions エントリは保持する。
-    if ! python3 - <<'PYEOF'
+    if ! python3 - "$agent_dir" <<'PYEOF'
 import json
 import os
 import stat
@@ -395,12 +414,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-agent_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent").expanduser()
-settings_path = agent_dir / "settings.json"
+settings_path = Path(sys.argv[1]) / "settings.json"
 if not settings_path.exists():
     sys.exit(0)
 try:
-    data = json.loads(settings_path.read_text(encoding="utf-8"))
+    data = json.loads(settings_path.read_text(encoding="utf-8-sig"))
 except (ValueError, UnicodeError) as error:
     print(f"Invalid JSON in {settings_path}: {error}", file=sys.stderr)
     sys.exit(1)
@@ -419,7 +437,7 @@ os.chmod(temp_path, stat.S_IMODE(settings_path.stat().st_mode))
 os.replace(temp_path, settings_path)
 PYEOF
     then
-        echo "Failed to clean -builtin:mcp from ${HOME}/.pi/agent/settings.json." >&2
+        echo "Failed to clean -builtin:mcp from ${agent_dir}/settings.json." >&2
         exit 1
     fi
 }
