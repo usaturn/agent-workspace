@@ -13,7 +13,7 @@ readonly DSH_COMMANDCODE_PROVIDER_VERSION="0.10.6"
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
 # （workspace cleanup）だけを明示的に続行させるため、スクリプト全体には set -e を
 # 付けない。
-readonly STEP_TOTAL=27
+readonly STEP_TOTAL=28
 STEP_NUMBER=0
 
 step() {
@@ -346,6 +346,103 @@ install_pi_extensions() {
 }
 install_pi_extensions
 
+step "Removing npm:pi-mcp-adapter (superseded by built-in MCP)"
+# pi 1.0 の組み込み MCP 拡張（builtin:mcp）に一本化するため pi-mcp-adapter を外す。
+# ~/.pi は bind mount なので、既存環境の settings.json には登録が残っている。
+# adapter のインストーラは同じ settings.json に -builtin:mcp を書き込んで組み込み側を
+# 無効化するため、パッケージ削除と併せてそのエントリも取り除く。
+remove_pi_mcp_adapter() {
+    local listed
+    local after
+    local agent_dir
+    local adapter_manifests
+    local adapter_listed=0
+
+    # settings と npm マニフェストは同じ agent directory を参照する。
+    if ! agent_dir="$(python3 - <<'PYEOF'
+import os
+from pathlib import Path
+
+print(Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent").expanduser())
+PYEOF
+    )"; then
+        echo "Failed to resolve the pi agent directory; aborting pi-mcp-adapter removal." >&2
+        exit 1
+    fi
+    if ! listed="$(pi list 2>&1)"; then
+        echo "Failed to list pi extensions (pi list); aborting pi-mcp-adapter removal." >&2
+        exit 1
+    fi
+    # 一覧だけでなく pi 管理の npm マニフェストも見る。マニフェストに残っていると
+    # pi update --extensions で node_modules ごと再構築されて復活する。
+    adapter_manifests="$(grep -l -e '"pi-mcp-adapter"' -e '"node_modules/pi-mcp-adapter"' \
+        "${agent_dir}/npm/package.json" \
+        "${agent_dir}/npm/package-lock.json" 2>/dev/null || true)"
+    case "$listed" in
+    *"npm:pi-mcp-adapter"*) adapter_listed=1 ;;
+    esac
+    if [ "${adapter_listed}" -eq 1 ] || [ -n "${adapter_manifests}" ]; then
+        # pi remove は未登録のとき「No matching package found」で exit 1 を返すが、
+        # マニフェストの掃除自体は行う。成否は終了コードではなく掃除後の実体で判定する。
+        pi remove npm:pi-mcp-adapter 2>&1 || true
+        adapter_manifests="$(grep -l -e '"pi-mcp-adapter"' -e '"node_modules/pi-mcp-adapter"' \
+            "${agent_dir}/npm/package.json" \
+            "${agent_dir}/npm/package-lock.json" 2>/dev/null || true)"
+        if [ -n "${adapter_manifests}" ]; then
+            echo "Failed to remove npm:pi-mcp-adapter from the pi managed npm manifest under ${agent_dir}/npm." >&2
+            exit 1
+        fi
+        if ! after="$(pi list 2>&1)"; then
+            echo "Failed to re-list pi extensions (pi list) after pi-mcp-adapter removal." >&2
+            exit 1
+        fi
+        case "$after" in
+        *"npm:pi-mcp-adapter"*)
+            echo "npm:pi-mcp-adapter is still registered after removal." >&2
+            exit 1
+            ;;
+        esac
+    fi
+    # pi remove はパッケージ登録を消すだけで、adapter が書き込んだ extensions の
+    # -builtin:mcp は settings.json に残る。そのままだと組み込み MCP が無効のまま
+    # なので、該当エントリだけを取り除く。他の extensions エントリは保持する。
+    if ! python3 - "$agent_dir" <<'PYEOF'
+import json
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+settings_path = Path(sys.argv[1]) / "settings.json"
+if not settings_path.exists():
+    sys.exit(0)
+try:
+    data = json.loads(settings_path.read_text(encoding="utf-8-sig"))
+except (ValueError, UnicodeError) as error:
+    print(f"Invalid JSON in {settings_path}: {error}", file=sys.stderr)
+    sys.exit(1)
+if not isinstance(data, dict):
+    sys.exit(0)
+extensions = data.get("extensions")
+if not isinstance(extensions, list) or "-builtin:mcp" not in extensions:
+    sys.exit(0)
+data["extensions"] = [entry for entry in extensions if entry != "-builtin:mcp"]
+fd, temp_name = tempfile.mkstemp(dir=settings_path.parent, prefix=".settings-", suffix=".tmp")
+temp_path = Path(temp_name)
+with os.fdopen(fd, "w", encoding="utf-8") as temp_file:
+    json.dump(data, temp_file, ensure_ascii=False, indent=2)
+    temp_file.write("\n")
+os.chmod(temp_path, stat.S_IMODE(settings_path.stat().st_mode))
+os.replace(temp_path, settings_path)
+PYEOF
+    then
+        echo "Failed to clean -builtin:mcp from ${agent_dir}/settings.json." >&2
+        exit 1
+    fi
+}
+remove_pi_mcp_adapter
+
 step "Installing the pi extensions"
 for extension in \
     npm:pi-distill \
@@ -354,7 +451,6 @@ for extension in \
     npm:pi-safe-search \
     npm:pi-diet-ripgrep \
     git:github.com/obra/superpowers \
-    npm:pi-mcp-adapter \
     npm:pi-lens \
     npm:pi-simplify \
     npm:@howaboua/pi-skill-skill-creator; do
