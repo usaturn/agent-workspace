@@ -46,6 +46,8 @@ alias gitc="git branch -a| fzf | xargs git checkout"
 alias gitd="git branch | fzf | xargs git branch -D"
 alias gits="git stash list | fzf | awk -F '{|}' '{print $2}' | git stash apply"
 alias ccd="claude --dangerously-skip-permissions"
+alias ccdo="claude --dangerously-skip-permissions --model opus"
+alias ccds="claude --dangerously-skip-permissions --model sonnet"
 alias cur="agent --yolo"
 alias dev="devin --permission-mode dangerous"
 
