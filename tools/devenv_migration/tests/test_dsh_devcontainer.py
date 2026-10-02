@@ -31,8 +31,11 @@ DSH_SETTINGS = DEVCONTAINER_DIR / "dsh-settings.yaml"
 DSH_CORDIS_PATCH = DEVCONTAINER_DIR / "dsh-cordis.patch.yml"
 README = DEVCONTAINER_DIR / "README.md"
 
-DSH_VERSION = "0.1.5-rc.1"
-COMMANDCODE_PROVIDER_VERSION = "0.10.6"
+DSH_VERSION = "0.2.0-rc.2"
+DSH_PI_TUI_VERSION = "0.5.0"
+COMMANDCODE_PROVIDER_VERSION = "0.12.2"
+DSH_NATIVE_SCRIPT_ALLOWLIST = "@deepseek-ai/dsh-subprocess-local,koffi,node-pty"
+DSH_TERMINAL_PROFILE = "pi-tui"
 
 DSH_HOME_MOUNT = "source=${localEnv:HOME}/.dsh,target=/home/vscode/.dsh,type=bind,consistency=cached"
 PI_MOUNT = "source=${localEnv:HOME}/.pi,target=/home/vscode/.pi,type=bind,consistency=cached"
@@ -172,11 +175,48 @@ def _writable_dir_helper_text() -> str:
     return match.group(0)
 
 
+def _terminal_assert_helper_text() -> str:
+    match = re.search(
+        r"^assert_dsh_terminal_profile_entries\(\) \{\n.*?^\}\n",
+        _install_text(),
+        re.MULTILINE | re.DOTALL,
+    )
+    assert match is not None, "assert_dsh_terminal_profile_entries() not found in install_beforehand.bash"
+    return match.group(0)
+
+
 def test_install_script_pins_dsh_version() -> None:
     text = _install_text()
     assert f'readonly DSH_VERSION="{DSH_VERSION}"' in text
-    assert 'npm install -g "@deepseek-ai/dsh@${DSH_VERSION}"' in text
+    assert f'readonly DSH_NATIVE_SCRIPT_ALLOWLIST="{DSH_NATIVE_SCRIPT_ALLOWLIST}"' in text
+    assert 'npm install -g --allow-scripts="${DSH_NATIVE_SCRIPT_ALLOWLIST}" "@deepseek-ai/dsh@${DSH_VERSION}"' in text
     assert "@deepseek-ai/dsh@latest" not in text
+
+
+def test_install_script_pins_the_pi_tui_version_into_the_terminal_profile() -> None:
+    text = _install_text()
+    assert f'readonly DSH_PI_TUI_VERSION="{DSH_PI_TUI_VERSION}"' in text
+    assert f'readonly DSH_TERMINAL_PROFILE="{DSH_TERMINAL_PROFILE}"' in text
+    expected = 'dsh plugin --profile "${DSH_TERMINAL_PROFILE}" -- add "@xmoon76/dsh-pi-tui@${DSH_PI_TUI_VERSION}"'
+    assert expected in text
+    assert "@xmoon76/dsh-pi-tui@latest" not in text
+
+
+def test_install_script_adds_the_commandcode_provider_to_both_profiles() -> None:
+    text = _install_text()
+    web = 'dsh plugin --profile web add "@mars-sea/dsh-commandcode-provider@${DSH_COMMANDCODE_PROVIDER_VERSION}"'
+    terminal = 'dsh plugin --profile "${DSH_TERMINAL_PROFILE}" -- add "@mars-sea/dsh-commandcode-provider@${DSH_COMMANDCODE_PROVIDER_VERSION}"'
+    assert web in text
+    assert terminal in text
+    assert "@mars-sea/dsh-commandcode-provider@latest" not in text
+
+
+def test_install_script_verifies_the_terminal_profile_bundle() -> None:
+    function = _dsh_function_text()
+    assert '--profile "${DSH_TERMINAL_PROFILE}" --dump-config' in function
+    assert "assert_dsh_terminal_profile_entries" in function
+    assert "@xmoon76/dsh-pi-tui" in function
+    assert "@mars-sea/dsh-commandcode-provider" in function
 
 
 def test_install_script_pins_commandcode_provider_version() -> None:
@@ -263,13 +303,28 @@ ENABLED_DUMP_CONFIG = """\
 """
 
 
+TERMINAL_DUMP_CONFIG = """\
+- id: plugin-package-inventory-deepseek
+  name: '@deepseek-ai/dsh-plugin-package-inventory-deepseek'
+  config:
+    enabled: false
+# == @xmoon76/dsh-pi-tui
+- id: tui-app
+  name: '@xmoon76/dsh-pi-tui'
+# == @mars-sea/dsh-commandcode-provider
+- id: llm-commandcode
+  name: '@mars-sea/dsh-commandcode-provider'
+"""
+
+
 def _run_install_function(
     tmp_path: Path,
     *,
     reported_version: str = DSH_VERSION,
     npm_exit: int = 0,
     plugin_exit: int = 0,
-    dump_config: str = DISABLED_DUMP_CONFIG,
+    dump_config_web: str = DISABLED_DUMP_CONFIG,
+    dump_config_pi_tui: str = TERMINAL_DUMP_CONFIG,
     dump_config_exit: int = 0,
     existing_settings: str | None = None,
     existing_cordis_patch: str | None = None,
@@ -285,8 +340,10 @@ def _run_install_function(
             (dsh_dir / "settings.yaml").write_text(existing_settings)
         if existing_cordis_patch is not None:
             (dsh_dir / "cordis.patch.yml").write_text(existing_cordis_patch)
-    dump_file = tmp_path / "dump-config.yml"
-    dump_file.write_text(dump_config)
+    dump_web = tmp_path / "dump-config-web.yml"
+    dump_web.write_text(dump_config_web)
+    dump_pi_tui = tmp_path / "dump-config-pi-tui.yml"
+    dump_pi_tui.write_text(dump_config_pi_tui)
     log = tmp_path / "calls.log"
     _write_executable(
         bin_dir / "npm",
@@ -303,9 +360,21 @@ if [ "${{1:-}}" = "--version" ]; then
     printf '%s\\n' '{reported_version}'
     exit 0
 fi
+profile=""
+prev=""
+for arg in "$@"; do
+    if [ "$prev" = "--profile" ]; then
+        profile="$arg"
+    fi
+    prev="$arg"
+done
 for arg in "$@"; do
     if [ "$arg" = "--dump-config" ]; then
-        cat "$FAKE_DUMP_CONFIG"
+        if [ "$profile" = "{DSH_TERMINAL_PROFILE}" ]; then
+            cat "$FAKE_DUMP_CONFIG_PI_TUI"
+        else
+            cat "$FAKE_DUMP_CONFIG_WEB"
+        fi
         exit {dump_config_exit}
     fi
 done
@@ -316,14 +385,18 @@ exit {plugin_exit}
     constants = [
         line
         for line in _install_text().splitlines()
-        if re.match(r"readonly (DSH_VERSION|DSH_COMMANDCODE_PROVIDER_VERSION)=", line)
+        if re.match(
+            r"readonly (DSH_VERSION|DSH_PI_TUI_VERSION|DSH_COMMANDCODE_PROVIDER_VERSION|DSH_NATIVE_SCRIPT_ALLOWLIST|DSH_TERMINAL_PROFILE)=",
+            line,
+        )
     ]
-    assert len(constants) == 2, "expected the two DSH version pins"
+    assert len(constants) == 5, "expected the five DSH pins"
     fragment.write_text(
         "\n".join(
             [
                 *["set -u", *constants],
                 _writable_dir_helper_text(),
+                _terminal_assert_helper_text(),
                 _dsh_function_text(),
                 "install_deepseek_harness",
                 "",
@@ -335,7 +408,8 @@ exit {plugin_exit}
         "HOME": str(home),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_LOG": str(log),
-        "FAKE_DUMP_CONFIG": str(dump_file),
+        "FAKE_DUMP_CONFIG_WEB": str(dump_web),
+        "FAKE_DUMP_CONFIG_PI_TUI": str(dump_pi_tui),
     }
     result = subprocess.run(
         ["bash", str(fragment)], cwd=DEVCONTAINER_DIR.parent, env=env, capture_output=True, text=True
@@ -347,11 +421,27 @@ def test_install_function_installs_the_pinned_versions_and_plugin(tmp_path: Path
     result, home, log = _run_install_function(tmp_path)
     assert result.returncode == 0, result.stderr
     calls = log.read_text().splitlines()
-    assert f"npm install -g @deepseek-ai/dsh@{DSH_VERSION}" in calls
+    assert f"npm install -g --allow-scripts={DSH_NATIVE_SCRIPT_ALLOWLIST} @deepseek-ai/dsh@{DSH_VERSION}" in calls
     assert f"dsh plugin --profile web add @mars-sea/dsh-commandcode-provider@{COMMANDCODE_PROVIDER_VERSION}" in calls
     assert "dsh --profile web --dump-config" in calls
     assert (home / ".dsh/settings.yaml").read_text() == DSH_SETTINGS.read_text()
     assert (home / ".dsh/cordis.patch.yml").read_text() == DSH_CORDIS_PATCH.read_text()
+
+
+def test_install_function_adds_the_pi_tui_plugins_and_checks_both_profiles(tmp_path: Path) -> None:
+    result, _, log = _run_install_function(tmp_path)
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text().splitlines()
+    assert f"dsh plugin --profile {DSH_TERMINAL_PROFILE} -- add @xmoon76/dsh-pi-tui@{DSH_PI_TUI_VERSION}" in calls
+    assert f"dsh plugin --profile {DSH_TERMINAL_PROFILE} -- add @mars-sea/dsh-commandcode-provider@{COMMANDCODE_PROVIDER_VERSION}" in calls
+    assert "dsh --profile web --dump-config" in calls
+    assert f"dsh --profile {DSH_TERMINAL_PROFILE} --dump-config" in calls
+
+
+def test_install_function_fails_loudly_when_the_terminal_profile_is_missing_the_tui(tmp_path: Path) -> None:
+    result, _, _ = _run_install_function(tmp_path, dump_config_pi_tui=DISABLED_DUMP_CONFIG)
+    assert result.returncode != 0
+    assert "@xmoon76/dsh-pi-tui" in result.stderr
 
 
 def test_install_function_keeps_an_existing_settings_file(tmp_path: Path) -> None:
@@ -372,7 +462,7 @@ def test_install_function_fails_loudly_when_the_package_inventory_stays_enabled(
     # 既存の cordis.patch.yml に無効化が入っていない環境を模す。
     result, _, _ = _run_install_function(
         tmp_path,
-        dump_config=ENABLED_DUMP_CONFIG,
+        dump_config_web=ENABLED_DUMP_CONFIG,
         existing_cordis_patch="[]\n",
     )
     assert result.returncode != 0

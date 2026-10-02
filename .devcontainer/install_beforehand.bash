@@ -5,8 +5,11 @@ set -u
 readonly GITLEAKS_VERSION="8.30.1"
 readonly GITLEAKS_ARCHIVE_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
 # DeepSeek Harness は Developer Preview のため、Issue #282 指定の版に固定する。
-readonly DSH_VERSION="0.1.5-rc.1"
-readonly DSH_COMMANDCODE_PROVIDER_VERSION="0.10.6"
+readonly DSH_VERSION="0.2.0-rc.2"
+readonly DSH_PI_TUI_VERSION="0.5.0"
+readonly DSH_COMMANDCODE_PROVIDER_VERSION="0.12.2"
+readonly DSH_NATIVE_SCRIPT_ALLOWLIST="@deepseek-ai/dsh-subprocess-local,koffi,node-pty"
+readonly DSH_TERMINAL_PROFILE="pi-tui"
 
 # postCreate の出力は、途中でコンテナが止まると残らない。どのステップまで進んだかを
 # 後から追えるよう、各ステップの開始を必ず1行で出し、失敗は ERROR 行を残して
@@ -82,6 +85,20 @@ ensure_user_writable_dir() {
         sudo chown "$(id -u):$(id -g)" "$dir" || return 1
     fi
     [ -w "$dir" ]
+}
+
+# pi-tui profile の dump-config に TUI bundle と Command Code provider が
+# 解決されていることを確認する。$1: profile 名, $2: dump-config 出力。
+assert_dsh_terminal_profile_entries() {
+    local profile="$1"
+    local config="$2"
+    local needle
+    for needle in "@xmoon76/dsh-pi-tui" "@mars-sea/dsh-commandcode-provider"; do
+        if ! printf '%s\n' "${config}" | grep -qF "${needle}"; then
+            echo "dsh --profile ${profile} is missing ${needle}; check the profile plugin list." >&2
+            return 1
+        fi
+    done
 }
 
 install_pinned_gitleaks() {
@@ -593,7 +610,7 @@ step "Installing DeepSeek Harness"
 # している（pnpmVersion "none" は導入省略）。
 install_deepseek_harness() {
     echo "Installing DeepSeek Harness ${DSH_VERSION}..."
-    if ! npm install -g "@deepseek-ai/dsh@${DSH_VERSION}"; then
+    if ! npm install -g --allow-scripts="${DSH_NATIVE_SCRIPT_ALLOWLIST}" "@deepseek-ai/dsh@${DSH_VERSION}"; then
         echo "DeepSeek Harness installation failed." >&2
         exit 1
     fi
@@ -639,6 +656,16 @@ install_deepseek_harness() {
         echo "Failed to add the Command Code provider to the dsh web profile." >&2
         exit 1
     fi
+    # terminal profile は plugin 一覧が独立しているため、TUI と Command Code
+    # provider を明示的に追加する。導入済みなら lockfile 一致で成功する（冪等）。
+    if ! dsh plugin --profile "${DSH_TERMINAL_PROFILE}" -- add "@xmoon76/dsh-pi-tui@${DSH_PI_TUI_VERSION}"; then
+        echo "Failed to add the pi-tui bundle to the dsh ${DSH_TERMINAL_PROFILE} profile." >&2
+        exit 1
+    fi
+    if ! dsh plugin --profile "${DSH_TERMINAL_PROFILE}" -- add "@mars-sea/dsh-commandcode-provider@${DSH_COMMANDCODE_PROVIDER_VERSION}"; then
+        echo "Failed to add the Command Code provider to the dsh ${DSH_TERMINAL_PROFILE} profile." >&2
+        exit 1
+    fi
     # 既に別内容の cordis.patch.yml を持つ環境では無効化が入らない。効いていない
     # 設定を silent に通すと「設定したつもり」を再生産するため、解決後の構成を見て
     # fail-loud にする。
@@ -655,6 +682,13 @@ install_deepseek_harness() {
         END { exit found ? 0 : 1 }
     '; then
         echo "dsh still enables plugin-package-inventory-deepseek; check ${HOME}/.dsh/cordis.patch.yml." >&2
+        exit 1
+    fi
+    if ! dsh_terminal_config="$(dsh --profile "${DSH_TERMINAL_PROFILE}" --dump-config)"; then
+        echo "dsh --profile ${DSH_TERMINAL_PROFILE} --dump-config failed." >&2
+        exit 1
+    fi
+    if ! assert_dsh_terminal_profile_entries "${DSH_TERMINAL_PROFILE}" "${dsh_terminal_config}"; then
         exit 1
     fi
 }
