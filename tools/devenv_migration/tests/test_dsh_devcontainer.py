@@ -599,15 +599,19 @@ def test_readme_documents_the_dsh_setup() -> None:
     text = README.read_text()
     for needle in (
         "## DeepSeek Harness",
-        "@deepseek-ai/dsh@0.1.5-rc.1",
-        "@mars-sea/dsh-commandcode-provider@0.10.6",
-        "~/.dsh",
+        "@deepseek-ai/dsh@0.2.0-rc.2",
+        "@xmoon76/dsh-pi-tui@0.5.0",
+        "@mars-sea/dsh-commandcode-provider@0.12.2",
+        "dsh --profile pi-tui",
+        "--session",
         "OPENCODE_API_KEY",
         "COMMANDCODE_API_KEY",
-        "3080",
-        "dsh --version",
+        "apiBase: https://api.commandcode.ai",
+        "llm-pi-ai",
+        "cordis.patch.yml",
+        "settings.yaml.imported",
+        "managed block",
+        "未確認",
         "Rebuild Container",
-        "~/.dsh/cordis.patch.yml",
-        "effort の設定項目が無く",
     ):
         assert needle in text, f"{needle} missing from .devcontainer/README.md"
