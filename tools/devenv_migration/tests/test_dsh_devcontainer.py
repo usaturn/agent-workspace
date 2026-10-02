@@ -111,7 +111,7 @@ def test_settings_template_is_removed_and_never_copied() -> None:
     assert not DSH_SETTINGS.exists(), "0.2.0 no longer reads settings.yaml as a live layer"
     text = _install_text()
     assert "dsh-settings.yaml" not in text
-    assert 'cp .devcontainer/dsh-settings.yaml' not in text
+    assert "cp .devcontainer/dsh-settings.yaml" not in text
 
 
 def test_install_script_warns_about_a_legacy_settings_file(tmp_path: Path) -> None:
@@ -134,7 +134,10 @@ def test_install_function_appends_the_managed_block_to_an_existing_patch(tmp_pat
 
 
 def test_install_function_does_not_append_the_managed_block_twice(tmp_path: Path) -> None:
-    existing = "# BEGIN maatlog managed provider config\n- id: llm-commandcode\n  config:\n    apiKeyEnv: COMMANDCODE_API_KEY\n# END maatlog managed provider config\n"
+    existing = (
+        "# BEGIN maatlog managed provider config\n- id: llm-commandcode\n  config:\n"
+        "    apiKeyEnv: COMMANDCODE_API_KEY\n# END maatlog managed provider config\n"
+    )
     result, home, _ = _run_install_function(tmp_path, existing_cordis_patch=existing)
     assert result.returncode == 0, result.stderr
     text = (home / ".dsh/cordis.patch.yml").read_text()
@@ -167,7 +170,6 @@ def test_install_script_verifies_the_provider_entries() -> None:
     assert "assert_dsh_provider_entries" in function
     assert '"${dsh_config}"' in function
     assert '"${dsh_terminal_config}"' in function
-
 
 
 # --- dsh-cordis.patch.yml ----------------------------------------------------
@@ -264,7 +266,10 @@ def test_install_script_pins_the_pi_tui_version_into_the_terminal_profile() -> N
 def test_install_script_adds_the_commandcode_provider_to_both_profiles() -> None:
     text = _install_text()
     web = 'dsh plugin --profile web add "@mars-sea/dsh-commandcode-provider@${DSH_COMMANDCODE_PROVIDER_VERSION}"'
-    terminal = 'dsh plugin --profile "${DSH_TERMINAL_PROFILE}" -- add "@mars-sea/dsh-commandcode-provider@${DSH_COMMANDCODE_PROVIDER_VERSION}"'
+    terminal = (
+        'dsh plugin --profile "${DSH_TERMINAL_PROFILE}" -- add '
+        '"@mars-sea/dsh-commandcode-provider@${DSH_COMMANDCODE_PROVIDER_VERSION}"'
+    )
     assert web in text
     assert terminal in text
     assert "@mars-sea/dsh-commandcode-provider@latest" not in text
@@ -484,7 +489,9 @@ exit {plugin_exit}
         line
         for line in _install_text().splitlines()
         if re.match(
-            r"readonly (DSH_VERSION|DSH_PI_TUI_VERSION|DSH_COMMANDCODE_PROVIDER_VERSION|DSH_NATIVE_SCRIPT_ALLOWLIST|DSH_TERMINAL_PROFILE|DSH_MANAGED_BLOCK_BEGIN|DSH_MANAGED_BLOCK_END)=",
+            r"readonly (DSH_VERSION|DSH_PI_TUI_VERSION|DSH_COMMANDCODE_PROVIDER_VERSION|"
+            r"DSH_NATIVE_SCRIPT_ALLOWLIST|DSH_TERMINAL_PROFILE|DSH_MANAGED_BLOCK_BEGIN|"
+            r"DSH_MANAGED_BLOCK_END)=",
             line,
         )
     ]
@@ -533,7 +540,10 @@ def test_install_function_adds_the_pi_tui_plugins_and_checks_both_profiles(tmp_p
     assert result.returncode == 0, result.stderr
     calls = log.read_text().splitlines()
     assert f"dsh plugin --profile {DSH_TERMINAL_PROFILE} -- add @xmoon76/dsh-pi-tui@{DSH_PI_TUI_VERSION}" in calls
-    assert f"dsh plugin --profile {DSH_TERMINAL_PROFILE} -- add @mars-sea/dsh-commandcode-provider@{COMMANDCODE_PROVIDER_VERSION}" in calls
+    assert (
+        f"dsh plugin --profile {DSH_TERMINAL_PROFILE} -- add "
+        f"@mars-sea/dsh-commandcode-provider@{COMMANDCODE_PROVIDER_VERSION}"
+    ) in calls
     assert "dsh --profile web --dump-config" in calls
     assert f"dsh --profile {DSH_TERMINAL_PROFILE} --dump-config" in calls
 

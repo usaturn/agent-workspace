@@ -155,6 +155,8 @@ def _write_executable(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
+# inventory は無効のまま、provider 設定と terminal bundle は解決済みという
+# happy-path の dump。install script の fail-loud 検証を通過させる。
 DUMP_CONFIG_DISABLED = """\
 - id: agent
   name: '@deepseek-ai/dsh-agent'
@@ -162,8 +164,28 @@ DUMP_CONFIG_DISABLED = """\
   name: '@deepseek-ai/dsh-plugin-package-inventory-deepseek'
   config:
     enabled: false
-- id: llm-deepseek
-  name: '@deepseek-ai/dsh-llm-deepseek'
+# == @xmoon76/dsh-pi-tui
+- id: tui-app
+  name: '@xmoon76/dsh-pi-tui'
+# == @mars-sea/dsh-commandcode-provider
+- id: llm-commandcode
+  name: '@mars-sea/dsh-commandcode-provider'
+  config:
+    apiKeyEnv: COMMANDCODE_API_KEY
+    apiBase: https://api.commandcode.ai
+    webSearch: false
+- id: llm-pi-ai
+  config:
+    providers:
+      opencode-go:
+        apiKeyEnv: OPENCODE_API_KEY
+        models:
+          - id: deepseek-v4.1-flash
+- id: agent-default-model
+  config:
+    provider: opencode-go
+    model: deepseek-v4.1-flash
+    reasoningEffort: max
 """
 
 SUDO = """\
