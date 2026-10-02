@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from tools.herdr_pr_review.config import load_config
+from tools.herdr_pr_review.models import MAX_REVIEWERS
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEVCONTAINER = REPO_ROOT / ".devcontainer"
@@ -93,9 +94,12 @@ def test_wrapper_runs_its_own_checkout_through_uv_without_changing_the_directory
 
 
 def test_template_is_a_valid_config_with_distinct_reviewer_commands() -> None:
+    # 雛形の起動コマンドは運用で変わるため、値ではなく構造だけを検証する
     config = load_config(TEMPLATE)
-    assert [entry.command for entry in config.reviewers] == ["ccd", "dev", "piccd", "cur"]
-    assert config.planner.command == "ccd"
+    commands = [entry.command for entry in config.reviewers]
+    assert 1 <= len(commands) <= MAX_REVIEWERS
+    assert len(commands) == len(set(commands))
+    assert config.planner.command
 
 
 def test_package_code_does_not_hardcode_the_template_commands() -> None:
