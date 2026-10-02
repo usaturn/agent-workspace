@@ -624,5 +624,7 @@ def test_readme_documents_the_dsh_setup() -> None:
         "未確認",
         "Rebuild Container",
         "mktemp -d",
+        "--allow-scripts=",
+        "deepseek-official",
     ):
         assert needle in text, f"{needle} missing from .devcontainer/README.md"

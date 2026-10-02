@@ -761,6 +761,7 @@ patch 層で行う。`install_beforehand.bash` は `dsh --profile web --dump-con
 セッション中の切替は TUI の `/model` で行う。一覧には
 `opencode-go/deepseek-v4.1-flash` と `commandcode/deepseek/deepseek-v4.1-flash` が
 出る。起動直後の既定は `agent-default-model` の OpenCode Go 経路である。
+一覧に出る `deepseek-official` は公式 DeepSeek API 用の未設定の既定カタログであり、本 Issue の対象外である。
 グローバルな既定を変える場合は `~/.dsh/cordis.patch.yml` を編集する（TUI の
 settings form からは上書きできない）。managed block の内側を変えた場合は、
 将来のリビルドで雛形の更新が自動反映されなくなるため、差分を覚えておくこと。
@@ -821,7 +822,7 @@ cp -r ~/.dsh ~/.dsh.bak
 plugin を消してしまった場合は、pin 指定で入れ直す。
 
 ```bash
-npm install -g "@deepseek-ai/dsh@0.2.0-rc.2"
+npm install -g --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty "@deepseek-ai/dsh@0.2.0-rc.2"
 dsh plugin --profile web add "@mars-sea/dsh-commandcode-provider@0.12.2"
 dsh plugin --profile pi-tui -- add "@xmoon76/dsh-pi-tui@0.5.0"
 dsh plugin --profile pi-tui -- add "@mars-sea/dsh-commandcode-provider@0.12.2"
@@ -877,7 +878,7 @@ Dev Container を使わないローカル環境では、`pnpm` を用意した�
 手動で導入する。既に `~/.dsh/` 側にファイルがある場合はコピーしない。
 
 ```bash
-npm install -g @deepseek-ai/dsh@0.2.0-rc.2
+npm install -g --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty @deepseek-ai/dsh@0.2.0-rc.2
 mkdir -p ~/.dsh
 [ -f ~/.dsh/cordis.patch.yml ] || cp .devcontainer/dsh-cordis.patch.yml ~/.dsh/cordis.patch.yml
 dsh plugin --profile web add @mars-sea/dsh-commandcode-provider@0.12.2
