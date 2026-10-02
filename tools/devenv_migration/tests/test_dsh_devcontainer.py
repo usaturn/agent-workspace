@@ -148,6 +148,20 @@ def test_install_function_replaces_an_empty_patch_with_the_template(tmp_path: Pa
     assert (home / ".dsh/cordis.patch.yml").read_text() == DSH_CORDIS_PATCH.read_text()
 
 
+def test_install_function_replaces_empty_patch_spellings_with_the_template(tmp_path: Path) -> None:
+    # "[]" 以外の空の表記（空白・inline comment・null・~）も追記ではなく雛形で置換する。
+    # 追記すると root node の後に block sequence が続く壊れた YAML になり、
+    # marker 検出で次回以降 short-circuit して修復不能になる。
+    for index, existing in enumerate(("[] # empty\n", "[ ]\n", "null\n", "~\n")):
+        case_dir = tmp_path / f"case-{index}"
+        case_dir.mkdir()
+        result, home, _ = _run_install_function(case_dir, existing_cordis_patch=existing)
+        assert result.returncode == 0, result.stderr
+        assert (home / ".dsh/cordis.patch.yml").read_text() == DSH_CORDIS_PATCH.read_text(), (
+            f"{existing!r} must be replaced by the template, not appended to"
+        )
+
+
 def test_install_script_verifies_the_provider_entries() -> None:
     function = _dsh_function_text()
     assert "assert_dsh_provider_entries" in function

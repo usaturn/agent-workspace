@@ -120,7 +120,11 @@ ensure_dsh_cordis_patch() {
         return 0
     fi
     remaining="$(grep -vE '^[[:space:]]*(#|$)' "${target}" || true)"
-    if [ -z "${remaining}" ] || [ "${remaining}" = "[]" ]; then
+    # 空の表記揺れ（`[ ]`・`[] # comment`・`null`・`~`）も雛形で置換する。
+    # 完全一致の `[]` だけを見ると、残りは追記経路へ落ちて root node の後に
+    # block sequence が続く壊れた YAML になる。marker が入ると次回以降
+    # short-circuit して修復不能になるため、ここで正規化して判定する。
+    if [ -z "${remaining}" ] || ! printf '%s\n' "${remaining}" | grep -qvE '^[[:space:]]*(\[[[:space:]]*\]|[Nn][Uu][Ll][Ll]|~)[[:space:]]*(#.*)?$'; then
         if ! cp "${template}" "${target}"; then
             echo "Failed to replace the empty dsh cordis.patch.yml." >&2
             return 1
