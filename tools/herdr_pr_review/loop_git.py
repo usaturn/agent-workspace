@@ -864,12 +864,18 @@ class GitPrAdapter:
             raise GitAdapterError("PR status comment upsert failed") from error
 
     def remove_worktree(self, worktree: Path) -> None:
-        """Remove only an owned, clean worktree; dirty or unowned paths are preserved."""
+        """Remove only an adapter-owned worktree; unowned paths are still rejected.
+
+        Forced removal is safe here because ownership was proven above and the
+        worktree lives in this adapter's own temporary directory. Git refuses to
+        remove a worktree once its submodule is initialized, so --force is
+        required for the cleanup path to converge.
+        """
         snapshot = self._owned_snapshot(worktree)
         self._validate_worktree(worktree, snapshot)
         resolved = worktree.resolve(strict=True)
         parent = resolved.parent
-        self._git("worktree", "remove", "--", str(resolved))
+        self._git("worktree", "remove", "--force", "--", str(resolved))
         self._owned_worktrees.pop(resolved, None)
         try:
             parent.rmdir()

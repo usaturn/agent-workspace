@@ -193,6 +193,7 @@ class _RunState:
     log_paths: list[Path] = field(default_factory=_new_paths)
     final_head_sha: str | None = None
     last_reviewed_head_sha: str | None = None
+    cleanup_failed: bool = False
     tree_fingerprints: set[str] = field(default_factory=_new_fingerprints)
     disposition_totals: Counter[Disposition] = field(default_factory=_new_disposition_totals)
     current_round: _RoundState | None = None
@@ -343,7 +344,7 @@ def _summary(state: _RunState, settings: EffectiveLoopSettings) -> LoopSummary:
             for path in state.allocated_worktrees
             if path not in state.removed_worktrees and (path.exists() or path.parent.exists())
         )
-        if state.status is LoopStatus.FAILED
+        if state.status is LoopStatus.FAILED or state.cleanup_failed
         else ()
     )
     return LoopSummary(
@@ -370,6 +371,43 @@ def _verify_result(result: VerificationResult, expected: LoopContext) -> None:
         raise _LoopFailure("verification_context_mismatch", "verification result does not match this round and head")
     if result.status is not ExecutionStatus.COMPLETED:
         raise _LoopFailure("verification_failed", result.detail or "related verification failed")
+
+
+def _cleanup_worktrees(
+    state: _RunState,
+    store: LoopStorePort,
+    git: GitPrPort,
+    worktrees: list[Path],
+) -> bool:
+    """Remove each owned worktree independently; failures are recorded, not fatal."""
+    failed = False
+    for worktree in worktrees:
+        try:
+            git.remove_worktree(worktree)
+        except Exception as error:
+            failed = True
+            try:
+                _record_event(
+                    state,
+                    store,
+                    LoopEventKind.WORKTREE_CLEANUP_FAILED,
+                    state.context,
+                    detail=f"{worktree}: {error or type(error).__name__}",
+                )
+            except Exception as persistence_error:
+                raise LoopError(
+                    "worktree cleanup failed and its failure event could not be persisted"
+                ) from persistence_error
+            continue
+        state.removed_worktrees.append(worktree)
+        _record_event(
+            state,
+            store,
+            LoopEventKind.WORKTREE_CLEANED,
+            state.context,
+            detail=str(worktree),
+        )
+    return failed
 
 
 def run_loop(
@@ -899,47 +937,17 @@ def run_loop(
 
         if state.status is LoopStatus.FAILED:
             # Rounds whose push, reflection and status comment all succeeded are finished work; keep the rest.
-            for worktree in state.reflected_worktrees:
-                try:
-                    git.remove_worktree(worktree)
-                    state.removed_worktrees.append(worktree)
-                    _record_event(
-                        state,
-                        store,
-                        LoopEventKind.WORKTREE_CLEANED,
-                        state.context,
-                        detail=str(worktree),
-                    )
-                except Exception:
-                    continue
+            _cleanup_worktrees(state, store, git, state.reflected_worktrees)
         else:
-            try:
-                for worktree in state.worktrees:
-                    git.remove_worktree(worktree)
-                    state.removed_worktrees.append(worktree)
-                    _record_event(
-                        state,
-                        store,
-                        LoopEventKind.WORKTREE_CLEANED,
-                        state.context,
-                        detail=str(worktree),
-                    )
-            except Exception as error:
-                state.status = LoopStatus.FAILED
-                state.stop_reason = "worktree_cleanup_failed"
-                state.detail = str(error) or type(error).__name__
-                try:
-                    _record_event(
-                        state,
-                        store,
-                        LoopEventKind.FAILED,
-                        state.context,
-                        detail=f"{state.stop_reason}: {state.detail}",
-                    )
-                except Exception as persistence_error:
-                    raise LoopError(
-                        "worktree cleanup failed and its failure event could not be persisted"
-                    ) from persistence_error
+            # The result is already durable, so a removal failure is a recorded warning, not a
+            # failed run: the owner record stays behind as the recovery handle for the leftovers.
+            state.cleanup_failed = _cleanup_worktrees(state, store, git, state.worktrees)
+            if state.cleanup_failed:
+                preserve_owner = getattr(lease, "preserve_owner", None)
+                if preserve_owner is not None:
+                    preserve_owner()
+                note = "worktree cleanup failed; retained worktrees and the owner record await manual recovery"
+                state.detail = f"{state.detail} {note}".strip()
 
         if state.status is LoopStatus.FAILED:
             preserve_owner = getattr(lease, "preserve_owner", None)
