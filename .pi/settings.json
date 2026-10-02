@@ -1,3 +1,4 @@
 {
-  "skills": ["../.claude/skills/version-export"]
+  "skills": ["../.claude/skills/version-export"],
+  "extensions": ["+builtin:mcp"]
 }

@@ -62,6 +62,7 @@ STEP_LABELS = (
     "Installing the Devin CLI",
     "Installing pi",
     "Replacing npm:pi-subagents with @teelicht/pi-superagents",
+    "Removing npm:pi-mcp-adapter (superseded by built-in MCP)",
     "Installing the pi extensions",
     "Placing ~/.pi/agent/models.json",
     "Placing the launchers (pigo / pigod / pigou / piccg / piccd / piga / pigs / pigl / pixg)",
