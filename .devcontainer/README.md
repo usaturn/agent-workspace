@@ -303,9 +303,6 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
   `.devcontainer/pi-superagents-exec.zsh` → `~/.local/bin/pi-superagents-exec.zsh`。
   `install_beforehand.bash` は `setup_pi_superagents.zsh` を呼んでこの 2 種を配置する
   （詳細は後述の「pi-superagents のランチャー別 model tier」を参照）
-- `scripts/setup_pi_tool_display.py` は
-  `~/.pi/agent/extensions/pi-tool-display/config.json` の Bash override だけを
-  `false` にする。既存設定の他の項目は保持する
 
 `~/.local/bin` への PATH は `zshrc.txt` が通すため、別途の設定は不要である。
 
@@ -498,65 +495,29 @@ Grok 4.7 の thinking level は `low` / `medium` / `high` / `xhigh` で、
 `opencode-go/deepseek-v4.1-flash` の `max`、`max` が `xai/grok-4.7` の
 `xhigh` を使う。未認証時に別モデルへ自動フォールバックはしない。
 
-### pi-distill の分離（Main / Distillation）
+### pi-distill の撤去（#508）
 
-リポジトリ既定では Main は起動時に選んだモデルを使い、Distillation だけを
-`deepinfra-distill/openai/gpt-oss-20b` へ送る（#247）。`zshrc.txt` で
-`PI_DISTILL_MODEL` と `PI_DISTILL_ERROR_RETRY_COUNT=0` を設定しており、認証エラーや
-provider エラーなどの非タイムアウト失敗は再試行しない。タイムアウト再試行
-（`PI_DISTILL_TIMEOUT_RETRY_COUNT`）は変更していない。
+pi-distill（ツール出力の Distillation）は廃止した。インストール対象から外す
+だけでは bind mount 側の登録が残るため、`install_beforehand.bash` はリビルド時に
+`pi remove npm:pi-distill` で既存環境の登録と pi 管理の npm マニフェストも
+掃除する。`pi-extensions-tool-display` / `pi-extensions-i18n` が単独登録されて
+いる環境でも同じステップで外す。
 
-Distillation 専用の `deepinfra-distill` provider は通常利用の `deepinfra` から分離しており、
-`reasoning: false` と `reasoning_effort: "none"` で Distillation に不要な reasoning token を
-最小化する。実測上は `reasoning_content` が残るため、reasoning の完全停止は保証しない。
-
-このため `pigo`（Main は OpenCode Go）を使う場合も、Distillation を成功させる
-には `DEEPINFRA_TOKEN` が必要である。未設定でも Main は利用でき、Distillation
-の失敗は pi-distill の fail-open により元のツール出力を保持する。
-
-`~/.pi/agent/extensions/pi-distill/config.json` に `model` または
-`errorRetryCount` がある場合、その値が環境変数より優先される。`model` が空文字の
-場合は Main モデルを使い、DeepInfra へは送らない。`/config:distill` の UI は
-スラッシュを 1 つしか受け付けないため、`deepinfra-distill/openai/gpt-oss-20b`
-を UI から入力すると検証エラーになる。その値を設定するときは config.json を
-直接編集する。`/config:distill` で保存した利用者設定は意図的な上書きとして尊重し、
-セットアップから作成・上書き・削除しない。
-
-#### Bash tool のセッション環境変数
-
-`pi-distill` と同時に読み込まれる `pi-extensions-tool-display` の Bash override
-では、Pi 標準 Bash tool にセッション情報が渡らず、LLM が呼ぶ Bash tool 内の
-`PI_PROVIDER`、`PI_MODEL`、`PI_SESSION_ID`、`PI_REASONING_LEVEL` が空になる。
-`install_beforehand.bash` は `pi-distill` のインストール後に
-`scripts/setup_pi_tool_display.py` を実行し、`registerToolOverrides.bash` だけを
-`false` にする。これにより Pi 標準 Bash tool が実行を担当し、`pi-distill` の
-tool result 圧縮は続く。Bash 専用の tool-display 表示は使えなくなる。
-
-既存環境へ反映するときは、リポジトリのルートで次を実行し、Pi で `/reload` する。
+リビルドしない既存環境では、次を実行して登録を消し、`~/.zshrc` に残った
+`PI_DISTILL_*` と `PI_EXTENSIONS_LOCALE` の export を手で取り除く。
 
 ```bash
-python3 scripts/setup_pi_tool_display.py
+pi remove npm:pi-distill
 ```
 
-スクリプトは `PI_CODING_AGENT_DIR` を指定している場合、その agent directory 内の
-設定を変更する。既存 JSON が壊れている場合は上書きせずエラーにする。
-確認時は `!` コマンドではなく、LLM に Bash tool で次を実行させる。
-
-```bash
-printf 'provider=<%s> model=<%s> session=<%s> reasoning=<%s>\n' \
-  "$PI_PROVIDER" "$PI_MODEL" "$PI_SESSION_ID" "$PI_REASONING_LEVEL"
-```
-
-`/model` でモデルを切り替えて再実行すると provider / model が更新され、同じ
-session ID が維持される。長い Bash 出力の後に `/distill:stats` で圧縮実績を確認する。
-
-既存環境では `zsh scripts/setup_pi.zsh` を一度実行し、`deepinfra` と
-`deepinfra-distill` を `~/.pi/agent/models.json` へ同期する
-（`install_beforehand.bash` は既存ファイルを上書きしないため）。
+`~/.pi/agent/extensions/pi-distill/` と `~/.pi/agent/extensions/pi-tool-display/`
+の設定ディレクトリ、および `~/.pi/agent/models.json` の `deepinfra-distill`
+ブロックは、参照されなくなった不活性な残骸として残る。消す場合は利用者側で
+削除する。手動選択用の `deepinfra` provider は残してある。
 
 ### setup スクリプトを使う場面
 
-`scripts/setup_pi.zsh`（deepinfra / deepinfra-distill）、`scripts/setup_pi_opencode_go.zsh`
+`scripts/setup_pi.zsh`（deepinfra）、`scripts/setup_pi_opencode_go.zsh`
 （opencode-go）、`scripts/setup_pi_commandcode_goat.zsh`（commandcode）は、
 リビルドのたびに実行するものではない。次の場面で使う。
 
@@ -589,8 +550,8 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
   `setup_pi_opencode_go.zsh` でキーを更新するときだけ必要になる
 - `DEEPINFRA_TOKEN` は `models.json` の `apiKey` が `$DEEPINFRA_TOKEN` を
   参照するため、deepinfra を使うシェルで export しておく必要がある。
-  `pigo` / `pigod` / `pigou`（Main は OpenCode Go）を使う場合も、Distillation は
-  DeepInfra へ送るため成功には `DEEPINFRA_TOKEN` が必要である
+  `ccdd` / `ccddg`（Claude Code を DeepInfra の Anthropic エンドポイントへ
+  向けるラッパー）もこの値を読む
 - `COMMANDCODE_API_KEY` は `DEEPINFRA_TOKEN` と同じ方式である。`models.json`
   の `apiKey` が `$COMMANDCODE_API_KEY` を参照するため、`piccg` と `piccd` を
   使うシェルで export しておく必要がある。未設定のまま実行すると

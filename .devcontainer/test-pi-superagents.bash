@@ -919,6 +919,17 @@ test_install_script_drops_pi_subagents() {
     return 0
 }
 
+test_install_script_drops_pi_distill() {
+    # pi-distill の導入経路が残っていないことと、bind mount 側の既存登録を消す
+    # 除去経路があることを固定する（#508）。
+    if sed -n '/^for extension in/,/^done/p' "$INSTALL_SCRIPT" | grep -q 'pi-distill'; then
+        fail "the pi extension install list must not include pi-distill"
+    fi
+    grep -q 'pi remove npm:pi-distill' "$INSTALL_SCRIPT" \
+        || fail "install_beforehand.bash must remove npm:pi-distill"
+    return 0
+}
+
 test_install_script_installs_pi_superagents() {
     grep -q 'pi install --approve npm:@teelicht/pi-superagents' "$INSTALL_SCRIPT" \
         || fail "install_beforehand.bash must install @teelicht/pi-superagents"
@@ -959,6 +970,12 @@ case "$cmd" in
             printf 'npm:pi-subagents\nnpm:@teelicht/pi-superagents\n'
             exit 0
         fi
+        if [ "${FAKE_PI_KEEP_DISTILL:-0}" = 1 ]; then
+            # remove 後の再一覧にも npm:pi-distill が残り続ける状態を再現する。
+            [ -f "$state" ] && cat "$state" || true
+            printf 'npm:pi-distill\n'
+            exit 0
+        fi
         if [ "${FAKE_PI_MISSING_NEW:-0}" = 1 ]; then
             [ -f "$state" ] && grep -v '^npm:@teelicht/pi-superagents$' "$state" || true
             exit 0
@@ -986,7 +1003,7 @@ case "$cmd" in
         if [ -n "${PI_FAKE_NPM_DIR:-}" ]; then
             for manifest in "${PI_FAKE_NPM_DIR}/package.json" "${PI_FAKE_NPM_DIR}/package-lock.json"; do
                 [ -f "$manifest" ] || continue
-                grep -v 'pi-subagents' "$manifest" > "${manifest}.tmp" || true
+                grep -v -- "${1#npm:}" "$manifest" > "${manifest}.tmp" || true
                 mv "${manifest}.tmp" "$manifest"
             done
         fi
@@ -1183,6 +1200,142 @@ test_install_fails_when_list_fails() {
     assert_contains "$out" "pi list" "must mention the failing list command"
 }
 
+# ---------------------------------------------------------------- pi-distill 撤去
+# install_pi_extensions() と同じく、install_beforehand.bash の remove_pi_distill()
+# 関数だけを取り出して fake pi で検証する。
+run_remove_distill_fragment() {
+    local src="${TEST_ROOT}/fragment-remove-distill.bash"
+    awk '/^remove_pi_distill\(\) \{/{p=1} p{print} p && /^\}/{exit}' "$INSTALL_SCRIPT" > "$src"
+    printf 'remove_pi_distill\n' >> "$src"
+    env HOME="${TEST_ROOT}/fake-home" PATH="${TEST_ROOT}/bin:${PATH}" \
+        PI_CODING_AGENT_DIR="${TEST_ROOT}/fake-home/.pi/agent" \
+        PI_FAKE_STATE="$FAKE_STATE" PI_FAKE_LOG="$FAKE_LOG" \
+        PI_FAKE_NPM_DIR="${TEST_ROOT}/fake-home/.pi/agent/npm" \
+        bash "$src"
+}
+
+seed_distill_manifests() {
+    local npm_dir="${TEST_ROOT}/fake-home/.pi/agent/npm"
+    mkdir -p "$npm_dir"
+    printf '{\n  "dependencies": {\n    "pi-distill": "^1.9.2"\n  }\n}\n' > "${npm_dir}/package.json"
+    printf '{\n  "packages": {\n    "node_modules/pi-distill": {}\n  }\n}\n' > "${npm_dir}/package-lock.json"
+}
+
+clear_distill_manifests() {
+    rm -rf "${TEST_ROOT}/fake-home/.pi/agent/npm"
+}
+
+test_remove_distill_runs_when_registered() {
+    # 登録済みなら remove が呼ばれ、一覧から消えて exit 0 になる。
+    rm -f "$FAKE_STATE" "$FAKE_LOG"
+    printf 'npm:pi-distill\n' >> "$FAKE_STATE"
+    local status out
+    set +e
+    out="$(run_remove_distill_fragment 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "0" "successful removal must exit 0"
+    grep -q '^remove: npm:pi-distill$' "$FAKE_LOG" || fail "remove must be called"
+    if grep -q 'pi-distill' "$FAKE_STATE"; then
+        fail "pi-distill must disappear from the registry"
+    fi
+}
+
+test_remove_distill_removes_registered_helpers() {
+    # pi-distill の依存（tool-display / i18n）が単独登録されている環境も吸収する。
+    rm -f "$FAKE_STATE" "$FAKE_LOG"
+    printf 'npm:pi-distill\nnpm:pi-extensions-tool-display\nnpm:pi-extensions-i18n\n' >> "$FAKE_STATE"
+    local status out pkg
+    set +e
+    out="$(run_remove_distill_fragment 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "0" "helper removal must exit 0"
+    for pkg in npm:pi-distill npm:pi-extensions-tool-display npm:pi-extensions-i18n; do
+        grep -q "^remove: ${pkg}$" "$FAKE_LOG" || fail "remove must be called for ${pkg}"
+    done
+    if grep -q 'pi-distill\|pi-extensions' "$FAKE_STATE"; then
+        fail "the registry must not keep pi-distill or its helpers"
+    fi
+}
+
+test_remove_distill_skips_when_absent() {
+    # 未登録でマニフェストも綺麗なら remove を呼ばず exit 0。
+    rm -f "$FAKE_STATE" "$FAKE_LOG"
+    clear_distill_manifests
+    local status out
+    set +e
+    out="$(run_remove_distill_fragment 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "0" "absent removal must exit 0"
+    if [ -f "$FAKE_LOG" ] && grep -q '^remove: ' "$FAKE_LOG"; then
+        fail "remove must not be called when pi-distill is absent"
+    fi
+}
+
+test_remove_distill_removes_manifest_only_residue() {
+    # 一覧が綺麗でも npm マニフェストに pi-distill が残っていれば remove を呼ぶ。
+    # 残っていると `pi update --extensions` で node_modules ごと復活する（#289）。
+    rm -f "$FAKE_STATE" "$FAKE_LOG"
+    seed_distill_manifests
+    local status out
+    set +e
+    out="$(run_remove_distill_fragment 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "0" "manifest-only residue must still exit 0"
+    grep -q '^remove: npm:pi-distill$' "$FAKE_LOG" \
+        || fail "remove must be called when the managed manifest still lists pi-distill"
+    local npm_dir="${TEST_ROOT}/fake-home/.pi/agent/npm"
+    if grep -q 'pi-distill' "${npm_dir}/package.json" "${npm_dir}/package-lock.json"; then
+        fail "the managed manifests must not keep pi-distill after removal"
+    fi
+    clear_distill_manifests
+}
+
+test_remove_distill_fails_when_manifest_residue_remains() {
+    # remove に失敗してマニフェストに残るなら fail-loud。pi remove は未登録で
+    # exit 1 を返すため、成否は終了コードではなく掃除後の実体で判定する。
+    rm -f "$FAKE_STATE" "$FAKE_LOG"
+    seed_distill_manifests
+    local status out
+    set +e
+    out="$(FAKE_PI_FAIL_REMOVE=1 run_remove_distill_fragment 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "a surviving manifest residue must exit 1"
+    assert_contains "$out" "pi-distill" "must name the package that must be removed"
+    assert_contains "$out" "manifest" "must point at the managed npm manifest"
+    clear_distill_manifests
+}
+
+test_remove_distill_fails_when_still_registered() {
+    # 除去後の再一覧に pi-distill が残っていたら非 0 で、残存を stderr に示す。
+    rm -f "$FAKE_STATE" "$FAKE_LOG"
+    printf 'npm:pi-distill\n' >> "$FAKE_STATE"
+    local status out
+    set +e
+    out="$(FAKE_PI_KEEP_DISTILL=1 run_remove_distill_fragment 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "pi-distill remaining after removal must exit 1"
+    assert_contains "$out" "pi-distill" "must name which extension still remains"
+}
+
+test_remove_distill_fails_when_list_fails() {
+    # 一覧取得自体に失敗したら非 0 で、理由を stderr に示す。
+    rm -f "$FAKE_STATE" "$FAKE_LOG"
+    clear_distill_manifests
+    local status out
+    set +e
+    out="$(FAKE_PI_FAIL_LIST=1 run_remove_distill_fragment 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "failed pi list must exit 1"
+    assert_contains "$out" "pi list" "must mention the failing list command"
+}
+
 test_pixg_live_model() {
     [ "${PI_XAI_LIVE_CHECK:-0}" = 1 ] || return 0
 
@@ -1243,6 +1396,7 @@ test_setup_leaves_user_settings_untouched
 test_setup_opencode_go_completion_mentions_bwrap_and_subagent_d
 test_setup_commandcode_goat_completion_mentions_bwrap_and_subagent_d
 test_install_script_drops_pi_subagents
+test_install_script_drops_pi_distill
 test_install_script_installs_pi_superagents
 test_install_script_seeds_launcher_configs
 make_fake_pi
@@ -1256,6 +1410,13 @@ test_install_fails_when_manifest_residue_remains
 test_install_fails_when_old_remains_after
 test_install_fails_when_new_missing_after
 test_install_fails_when_list_fails
+test_remove_distill_runs_when_registered
+test_remove_distill_removes_registered_helpers
+test_remove_distill_skips_when_absent
+test_remove_distill_removes_manifest_only_residue
+test_remove_distill_fails_when_manifest_residue_remains
+test_remove_distill_fails_when_still_registered
+test_remove_distill_fails_when_list_fails
 test_pixg_live_model
 test_readme_documents_the_mechanism
 printf 'OK test-pi-superagents (task5)\n'

@@ -138,7 +138,6 @@ fi
 cat >&2 <<'MSG'
 PI_PROVIDER/PI_MODEL is not presented by the pi runtime in this shell.
 Stop and ask the user for the exact model identifier.
-Do not fall back to ~/.pi/agent/sessions history or PI_DISTILL_MODEL for formal MODEL_NAME.
-PI_DISTILL_MODEL is the summarizer, not the main model.
+Do not fall back to ~/.pi/agent/sessions history for formal MODEL_NAME.
 MSG
 exit 2
