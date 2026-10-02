@@ -15,7 +15,17 @@ herdr-pr-review <PR> --loop [--max-iterations N] [--hold-action skip|fix]
 
 実装開始回数の既定値は 3、Hold の既定動作は skip。個人設定 `[loop]`、上記のランタイム引数の順に上書きし、CLI の終了 summary に有効値・指定元を表示する。専用オプションは `--loop` なしでは使わない。レビュー／単独計画スキルを使うだけでは loop の許可にならない。
 
-エージェントからこの CLI を起動するときは、複数 round にわたる長時間コマンドとしてバックグラウンドで実行し、`monitoring-long-tasks` の手順で完了・生存・進捗を確認する。Claude Code では Bash の `run_in_background` を使う。ツールの timeout で打ち切られる前景実行にしない。controller が途中で止まると owner record・ペイン・worktree が残り、確認するまで同じ PR で再実行できない。
+エージェントから起動するときは `herdr-pr-review-launch <PR>` を使う。起動前チェックで問題があれば次の操作を 1 行ずつ示して止まり、通れば agent_tmp.py 経由の `tmp/agents/herdr-pr-review-<N>.XXXXXX/` に `run-loop.sh`・`herdr-pr-review-loop.pid`・`herdr-pr-review-loop.log`・`launch.json` を残して切り離して起動する。監視は `monitoring-long-tasks` の手順で、ログ末尾の `EXIT=<code>` か PID の停止が終了条件であり、ループ本体のログは完了まで静かなため、stall はログとループの session dir（`tmp/agents/pr-review-loop.*`）の更新が 10 分間隔の確認で 2 回連続不変なこととする。完了通知のあるランタイム（Claude Code の `run_in_background` など）は `--wait` なしで起動して通知で戻り、完了通知を持たないランタイム（pi など）は `--wait` を付けた前景実行で bounded polling し、ループの終了コードをそのまま受け取る。ランタイム別の監視手段は `.agents/monitoring-runtimes.md`。controller が途中で止まると owner record・ペイン・worktree が残り、確認するまで同じ PR で再実行できない。
+
+## 失敗・中断時の後処理
+
+ループや起動が失敗・中断したときは、次の順で残ったものを確認する。owner record が残っている間は同じ PR で再実行しない。lock/owner file や worktree を推測で削除しない。
+
+1. owner record（`<main_root>/.git/herdr-pr-review/locks/<sha256>.owner.json`）が残っていれば、記録の `pid` が停止していることを `kill -0` で確認する。稼働中なら回収しない
+2. 記録の `session_dir` の ledger と `resources/` に記録された Herdr タブ・ペインを現在の一覧と照合し、所有が確認できたものだけ閉じる。名前だけで所有を判断しない
+3. `/tmp/maatlog-pr-loop-*` の所有 worktree に未反映の変更が無いことを確認してから、`git worktree remove --force`（初期化済み submodule を含むため `--force` が要る）と `git worktree prune` で消す
+4. すべて確認できた場合だけ、owner record を内容（token を含む）を控えた別の場所へ退避してから削除する
+5. 起動が `an owner record already exists for ...` や `herdr-pr-review-launch` の NG チェックで拒否された場合も同じ手順である。詳細は `.devcontainer/README.md` の「owner record の復旧」に従う
 
 ## Private worker mode
 

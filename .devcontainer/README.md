@@ -136,6 +136,20 @@ herdr-pr-review 470 --loop --max-iterations 2 --hold-action fix
 - `--hold-action skip|fix` は Hold 指摘の既定扱いを選び、既定は `skip`。分類と元の根拠を残し、共通 helper と controller が Hold 変換を検証する。
 - 値の優先順位は CLI 引数、個人設定の `[loop]`、組み込み既定値。開始・終了 summary に有効値と指定元を表示する。`--max-iterations` / `--hold-action` は `--loop` なしでは拒否される。
 - 終了コード: `0` は対応する Fix が残らず終了、`5` は上限後の最終 review/plan で Fix が残った、`6` は loop 失敗、`130` は中断。既存通常モードの終了コードは変わらない。summary には実装開始数、最終 round の各 finding ID・元分類→最終分類・判断理由（nativeFix / HoldFix / HoldSkip を区別）、累積分類数と最終未対応 Fix IDs、レビュー済みと実際の最終 HEAD、検証結果とログ、Spec、ledger/session、残存 worktree/Herdr resource を表示する。
+
+エージェントからの起動や、起動前チェック・監視までを同じ手順で再現したい場合は `herdr-pr-review-launch <PR>` を使う（#510）。`herdr-pr-review <PR> --loop` と同じオプション（`--max-iterations` / `--hold-action`）を受け付ける。
+
+```bash
+herdr-pr-review-launch 470 --check   # 起動前チェックだけ（何も作らない）
+herdr-pr-review-launch 470           # チェック後に setsid+nohup で切り離して起動
+herdr-pr-review-launch 470 --wait    # 起動後に終了まで待ち、ループの終了コードを返す
+```
+
+- 起動前チェックは herdr 環境、親リポジトリのメイン checkout、実行元ラッパー、対象 checkout（公開側 PR は登録済み public/ submodule）、個人設定、有効なループ設定と指定元、PR の状態と head、owner record・排他ロック、残存ループプロセス、Herdr の残存タブ・エージェント、対象ブランチの既存 worktree を検査する。見つかった問題ごとに次に取るべき操作を 1 行で示す
+- 起動時に `tmp/agents/herdr-pr-review-<N>.XXXXXX/` を作り、`run-loop.sh`・`herdr-pr-review-loop.pid`・`herdr-pr-review-loop.log`・`launch.json` を残す。実行されるループはこのランチャーの checkout の `.devcontainer/herdr-pr-review.bash` で、PATH に依存しない
+- 監視の終了条件はログ末尾の `EXIT=<code>` 行または PID の停止。ループ本体のログは完了まで静かなため、stall はログとループの session dir（`tmp/agents/pr-review-loop.*`）の更新が 10 分間隔の確認で 2 回連続不変で判定し、プロセスは止めない。ランタイム別の監視手順は `.agents/monitoring-runtimes.md`
+- `--wait` は bounded polling（既定: 10 秒間隔、総上限 4 時間、ログと `tmp/agents/` が 600 秒不変で stall 警告を 1 回）を前景で行い、ログの `EXIT=<code>` を読んでループの終了コードをそのまま返す。完了通知を持たないランタイム（pi など）でも起動から監視までを 1 コマンドで再現できる
+- 起動ラッパーの終了コード: `0`（チェック合格・起動済み・ループが 0）、`2`（入力の誤り）、`3`（herdr 外）、`4`（チェック不合格・起動失敗）、`6`（起動したプロセスが `EXIT=` を残さず消えた）、`7`（--wait のタイムアウト）、`130`（中断）
 - 失敗・中断時は session、ledger、owner record、ログ、worktree、確認できない Herdr pane/tab を保持する場合がある。summary の session path から ledger と `resources/<run>/round-<n>/<phase>.json` を開き、記録された pane/tab ID・所有状態と現在の Herdr resource を照合する。名前だけで所有者を判断せず、追加・移動された pane は閉じない。owner record が残る間は再実行せず、lock/owner file や worktree を推測で削除しない。force push、rebase、merge、新 PR 作成は行わない。ledger 作成前の事前確認（PR 情報の取得など）で失敗した場合は、worker や資源がまだ無いため owner record を残さない。
 - owner record の復旧: 起動が `an owner record already exists for ... (<path>)` で拒否された場合は、表示された owner record（JSON）の `pid` の controller が終了していること、`session_dir` の ledger と `resources/` に記録された pane/tab が残っていないこと（残っていれば上記の手順で所有を確認して閉じる）、記録された worktree に未反映の変更が無いことを確認する。すべて確認できた場合に限り、その owner record を手動で削除して再実行する。確認できないものは削除しない。
 - エージェントからのスキル起動も明示操作に限る: Pi は `/skill:pr-review-fix-loop <PR>`、Claude Code は `/pr-review-fix-loop <PR>`。スキルは CLI をバックグラウンドで起動して監視する。private worker request は current run/round/HEAD/owner を検証し、worker は controller 指定の pre-commit 結果だけを返す。commit/push/コメント・検証・cleanup は controller が行う。成果を作らずに止まる worker は `fail --reason` で理由を記録する。止まった worker の枠は期限を待たずに失敗扱いになり、planner・executor のフェーズはすぐに停止し、review フェーズはほかの reviewer の完了か期限を待ってから停止する。
@@ -238,8 +252,8 @@ pr-review は同じモデルのレビューを同じ `<モデル名>.md` に保�
 
 ### 仕組み
 
-`~/bin/herdr-pr-review` は、`install_beforehand.bash` が置く `.devcontainer/herdr-pr-review.bash` への symlink である。
-ラッパーは symlink の実体がある checkout の `tools/herdr_pr_review` を、`tools/devenv` の uv 環境で実行する（`python -m tools.herdr_pr_review`）。
+`~/bin/herdr-pr-review` と `~/bin/herdr-pr-review-launch` は、`install_beforehand.bash` が置く `.devcontainer/herdr-pr-review.bash` と `.devcontainer/herdr-pr-review-launch.bash` への symlink である。
+ラッパーは symlink の実体がある checkout の `tools/herdr_pr_review` を、`tools/devenv` の uv 環境で実行する（`python -m tools.herdr_pr_review` / `python -m tools.herdr_pr_review.launch`）。
 マージ前のコードを試すときは、worktree のラッパーを直接実行する。
 
 ```bash
