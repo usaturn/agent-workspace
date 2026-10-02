@@ -206,7 +206,7 @@ test_tier_tables() {
         "piccg:commandcode/meta/muse-spark-1.3-contributor:commandcode/meta/muse-spark-1.3-contributor:commandcode/deepseek/deepseek-v4.1-flash:max:max:max"
         "piccd:commandcode/meta/muse-spark-1.3-contributor:commandcode/deepseek/deepseek-v4.1-flash:commandcode/deepseek/deepseek-v4.1-flash:max:max:max"
         "piga:openai-codex/gpt-6-luna:openai-codex/gpt-6.1-sol:openai-codex/gpt-6-astra:xhigh:xhigh:max"
-        "pigs:openai-codex/gpt-6-luna:openai-codex/gpt-6.1-sol:openai-codex/gpt-6.1-sol:xhigh:xhigh:max"
+        "pigs:opencode-go/deepseek-v4.1-flash:openai-codex/gpt-6.1-sol:openai-codex/gpt-6.1-sol:max:xhigh:max"
         "pigl:openai-codex/gpt-6-luna:openai-codex/gpt-6.1-sol:openai-codex/gpt-6.1-sol:xhigh:xhigh:xhigh"
         "pixg:opencode-go/deepseek-v4.1-flash:opencode-go/deepseek-v4.1-flash:xai/grok-4.7:max:max:xhigh"
     )
@@ -300,6 +300,46 @@ run_launcher() {
         OPENCODE_API_KEY="dummy-for-dry-run" \
         PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
         zsh "${REPO_ROOT}/.devcontainer/${launcher}" "$@"
+}
+
+test_pigs_opencode_key_reaches_child_process() {
+    local home="${TEST_ROOT}/pigs-opencode-key" shim_dir="${TEST_ROOT}/pigs-opencode-bin"
+    local row primary legacy expected output
+    local -a key_env cases=(
+        '<unset>:dummy-legacy:dummy-legacy'
+        ':dummy-legacy:dummy-legacy'
+        'dummy-primary:dummy-legacy:dummy-primary'
+        '<unset>:<unset>:<unset>'
+    )
+    mkdir -p "${home}/.pi/agent/extensions/subagent.d/pigs" "$shim_dir"
+    cp "${CONFIG_DIR}/pigs.json" "${home}/.pi/agent/extensions/subagent.d/pigs/config.json"
+    printf '%s\n' \
+        '{"openai-codex":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999}}' \
+        > "${home}/.pi/agent/auth.json"
+
+    # 実ランチャーから exec された bwrap の子で、export された値を観測する。
+    # 実際の mount namespace や Pi の API 呼び出しはこのテストには不要。
+    cat > "${shim_dir}/bwrap" <<'BWRAP_ENV_EOF'
+#!/bin/bash
+bash -c 'printf "%s\n" "${OPENCODE_API_KEY-<unset>}"'
+BWRAP_ENV_EOF
+    chmod +x "${shim_dir}/bwrap"
+
+    for row in "${cases[@]}"; do
+        IFS=: read -r primary legacy expected <<< "$row"
+        key_env=(env -u OPENCODE_API_KEY -u OPENCODE_GO_API_KEY)
+        if [ "$primary" != '<unset>' ]; then
+            key_env+=("OPENCODE_API_KEY=$primary")
+        fi
+        if [ "$legacy" != '<unset>' ]; then
+            key_env+=("OPENCODE_GO_API_KEY=$legacy")
+        fi
+        output="$("${key_env[@]}" HOME="$home" \
+            PI_CODING_AGENT_DIR="${home}/.pi/agent" PATH="${shim_dir}:${PATH}" \
+            PI_SUPERAGENTS_LAUNCHER_DRY_RUN=0 \
+            "${ZSH_BIN}" "${REPO_ROOT}/.devcontainer/pigs")"
+        assert_eq "$output" "$expected" "pigs child key with primary='${primary}' legacy='${legacy}'"
+    done
 }
 
 # dry-run 出力から pi へ渡る引数だけを取り出す（"--" の次の "pi" より後ろ）。
@@ -1185,6 +1225,7 @@ test_launcher_files_are_executable
 test_launchers_wrap_pi_with_their_own_config
 test_launchers_preserve_parent_model_selection
 test_launchers_forward_user_arguments
+test_pigs_opencode_key_reaches_child_process
 test_pixg_oauth_guidance
 test_commandcode_key_check_runs_before_launch
 test_launcher_missing_config_fails_closed
