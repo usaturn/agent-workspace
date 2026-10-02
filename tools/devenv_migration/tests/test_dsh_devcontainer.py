@@ -613,5 +613,6 @@ def test_readme_documents_the_dsh_setup() -> None:
         "managed block",
         "未確認",
         "Rebuild Container",
+        "mktemp -d",
     ):
         assert needle in text, f"{needle} missing from .devcontainer/README.md"

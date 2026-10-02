@@ -722,12 +722,12 @@ Command Code のキーは TUI の `/settings` → Command Code から設定す�
 ### 接続設定（managed block）
 
 provider と既定モデルの設定は home レベルの patch 層
-`~/.dsh/cordis.patch.yml` にある managed block が正である。home レベルの patch 層は
+`~/.dsh/cordis.patch.yml` の managed block に定義する。home レベルの patch 層は
 全 profile に効く。block の範囲は次の 2 つのマーカーで示す。マーカーの内側は
 手で編集しない。
 
 ```text
-# BEGIN maatlog managed provider config
+# BEGIN maatlog managed provider config — do not edit inside this block.
 # END maatlog managed provider config
 ```
 
@@ -810,8 +810,7 @@ dsh --profile pi-tui --dump-config | grep -F 'llm-pi-ai'
 dsh 本体と 2 つの plugin の版を変える場合は、3 つの pin
 （`DSH_VERSION` / `DSH_PI_TUI_VERSION` / `DSH_COMMANDCODE_PROVIDER_VERSION`）を
 同時に更新し、Dev Containers: Rebuild Container で反映する。
-`dsh plugin --profile pi-tui -- update` は使わない。手動 update は pin と
-実導入版をずらし、次回 postCreate の版確認を失敗させる。
+`dsh plugin --profile pi-tui -- update` は使わない。install script は dsh 本体の版だけを確認し、plugin は pin 指定の `plugin add` を実行し直す。手動 update は pin と実導入版をずらすため使わない。
 
 `~/.dsh` を壊したときに戻せるよう、変更前には複製を残す。
 
@@ -842,8 +841,8 @@ dsh 関連だけを先に確認するときは次を実行する。
 uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml tools/devenv_migration/tests/test_dsh_devcontainer.py -v
 ```
 
-設定を変更しない読み取り専用の確認は、隔離した確認用コマンドとして次の block を
-使う。API key は要らず、実セッションも開始しない。
+現在の環境での読み取り専用確認は次の block を使う。設定を変更せず、API key は
+要らず、実セッションも開始しない。
 
 ```bash
 dsh --version                     # 0.2.0-rc.2 と表示される
@@ -851,6 +850,27 @@ dsh --profile pi-tui --dump-config
                                   # llm-pi-ai / llm-commandcode / agent-default-model が見える
 dsh --profile web --dump-config | grep -A4 'plugin-package-inventory-deepseek'
                                   # config の enabled: false が見える
+```
+
+隔離環境の統合確認は次の block を使う。一時ディレクトリに dsh 本体と 2 つの
+plugin を入れ、home patch の雛形を置いて解決後の構成を確認する。現在の
+`~/.dsh/` には触れず、API key は要らず、実セッションも開始しない。
+
+```bash
+TMP_DSH="$(mktemp -d /tmp/dsh-verify-XXXXXX)"
+npm install -g --prefix "$TMP_DSH/prefix" --no-audit --no-fund \
+  --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty \
+  @deepseek-ai/dsh@0.2.0-rc.2
+"$TMP_DSH/prefix/bin/dsh" --version   # 0.2.0-rc.2
+mkdir -p "$TMP_DSH/home"
+env HOME="$TMP_DSH/home" DSH_HOME="$TMP_DSH/home/.dsh" PATH="$TMP_DSH/prefix/bin:$PATH" \
+  dsh plugin --profile pi-tui -- add @xmoon76/dsh-pi-tui@0.5.0
+env HOME="$TMP_DSH/home" DSH_HOME="$TMP_DSH/home/.dsh" PATH="$TMP_DSH/prefix/bin:$PATH" \
+  dsh plugin --profile pi-tui -- add @mars-sea/dsh-commandcode-provider@0.12.2
+cp .devcontainer/dsh-cordis.patch.yml "$TMP_DSH/home/.dsh/cordis.patch.yml"
+env HOME="$TMP_DSH/home" DSH_HOME="$TMP_DSH/home/.dsh" PATH="$TMP_DSH/prefix/bin:$PATH" \
+  dsh --profile pi-tui --dump-config > "$TMP_DSH/dump.yml"
+grep -E "id: llm-pi-ai|opencode-go|id: llm-commandcode|apiBase: https://api.commandcode.ai|provider: opencode-go|enabled: false" "$TMP_DSH/dump.yml"
 ```
 
 Dev Container を使わないローカル環境では、`pnpm` を用意したうえで次の順に
