@@ -874,15 +874,17 @@ review 失敗、不正 plan、残る Hold-as-Fix、上限停止、中断、stale
 Controller は target lease を保持したまま次を行う。
 
 #. target、レビュー済み HEAD、最終分類/理由、成功した修正/push 履歴と hash-bound review/plan 証跡を durable checkpoint に保存する。
+   理由の原文は checkpoint に保持し、helper 予約 marker の引用はコメント表示時だけエスケープする。所有 marker の検証は緩めない。
    既存の controller 所有 PR コメントに ``actionable=0``、レビュー済み SHA、修正の有無、スキップした指摘の元分類・元の理由・policy 理由と pending の merge/Issue 更新を示す。初回コメント失敗なら merge しない
 #. GitHub の明示的な closing/link 関係と premerge Issue snapshot を取得・保存する。
    pagination と repository/番号/URL を検証し、cross-repository の明示リンクも個別の identity で扱う。単なる ``#N`` 言及は採用せず、リンク取得失敗を「関連なし」にしない
 #. 修正しなかった場合も exact reviewed HEAD の隔離 worktree で必須検証を行う。
    親は ``./scripts/ci/verify-devenv.sh``、公開側は PR 全差分から選ぶ ``./scripts/ci/verify.sh <profile>``。HEAD/fingerprint は検証前後と merge 直前に照合する。
    path だけで static-only を証明できない公開側 Python 変更は保守的に quick を使う
-#. merge 直前に repository/PR、head repository/branch、レビュー済み SHA、OPEN・non-draft・既知の mergeability・保護条件を再確認する。
+#. merge 直前に repository/PR、head repository/branch、レビュー済み SHA と base branch、OPEN・non-draft・既知の mergeability・保護条件を再確認する。
    公開 CI は同じ SHA の check が存在し green が必須で、pending/missing/failing は deferred。
    親の課金都合の CI waiver は親の check 結果だけで、公開 CI、ローカル検証、他の merge 制限を免除しない。
+   base branch はレビュー開始時・merge 直前・merge 確認後・復旧時に同一であることを要求する。base commit の通常の前進は拒否しない。
    expected head SHA で保護した通常 merge commit を使い、admin/bypass/force は使わない。受付だけで成功とせず、remote の MERGED と merge SHA を確認して保存する
 #. merge 確認後だけ各関連 Issue の進捗を upsert する。
    PR URL、レビュー済み HEAD、merged range、残作業の評価を記載し、認証済み author + target 固有 marker で所有を確認する。他人のコメントを変更しない。
@@ -936,13 +938,14 @@ Controller は target lease を保持したまま次を行う。
     acquire_recovery(target: PullRequestTarget, run_id: str) -> LoopLease
 
 ``github`` は ``run_loop`` の必須 port である。
-``FinalizationRecoveryEvidence`` は ``record``、``request``、``previous``、``settings`` を持つ。
+``FinalizationRecoveryEvidence`` は ``record``、検証済み lineage の元 workflow を示す ``workflow_record``、``request``、``previous``、``settings`` を持つ。
 ``GitHubFinalizationError.status=UNKNOWN`` の不確定 write だけが inline merge reconciliation を許可し、DEFERRED/FAILED の preflight 拒否を外部 merge で成功に読み替えない。
 ``comment_confirmed`` は Issue comment 成功後の close 失敗でも確認済み進捗を残す。
 checkpoint の永続化失敗後は次の remote effect を行わない。
 
 schema version は 1 のまま、``LoopSummary.finalization`` と ``previous_run_id`` を optional/default 付きで追加する。
 ``LoopEvent`` は review manifest/validated plan/effective settings、finalization request/result、previous run ID を保存し、``finalization_started`` / ``finalization_checkpoint`` / ``finalization_recovery`` を追加する。
+``PullRequestSnapshot.base_branch`` は GitHub の明示値を保存する。旧 schema-v1 読み取り用の既定値は ``None`` で、欠落値を ``main`` と推測せず、merge・復旧の許可には使わない。
 旧 schema-v1 ledger は読み取れても、新しい durable finalization 証跡が無ければ復旧の許可にはならない。
 
 Finalization-only recovery CLI
@@ -958,11 +961,12 @@ launcher ではなく direct CLI を使う::
 ``--loop`` なし、invalid RUN_ID、``--max-iterations`` / ``--hold-action`` の併用は使用誤り 2。
 既存の Herdr 環境・個人設定・source/target checkout 検証は維持するが、Herdr client/phase driver/worker resource は作らない。
 
-同じ PR lease の下で actual hash-bound review/plan、zero-Fix 分類、target/HEAD、verification receipt と premerge Issue snapshot/lineage を検証する。
+同じ PR lease の下で actual hash-bound review/plan、zero-Fix 分類、target/HEAD/base branch、verification receipt と premerge Issue snapshot/lineage を検証する。
 対象不一致・変更 HEAD・不足/未対応証跡は拒否する。旧 terminal ledger/summary は変更せず、``previous_run_id`` で関連付けた新 run に独自の ledger/summary を作る。
 MERGED 後も remote merge/Issue state と所有 marker を照合して未完了段階だけを実行する。
 確定済み merge・完了済み Issue 更新・review・implementation・push は繰り返さない。一般的な workflow resume ではない。
 復旧 lineage の各 checkpoint は、検証済みの元の premerge Issue reference/snapshot 集合を維持する。
+中断された復旧を再度復旧しても、元 workflow の summary または phase events から round・実装開始数・分類集計・修正履歴を復元する。
 
 既存 owner は有効な prior evidence、同一 target/session、確実に停止した PID が揃うときだけ controller が新 token に置き換えられる。適合する owner を事前に手動削除する必要はない。
 PID 再利用・権限不足・稼働中・不一致は拒否する。確認不能な lease を奪わない。

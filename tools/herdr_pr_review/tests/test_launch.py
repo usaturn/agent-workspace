@@ -73,6 +73,7 @@ def _snapshot(state: str = "OPEN") -> PullRequestSnapshot:
     return PullRequestSnapshot(
         target=PullRequestTarget(repository=PARENT, number=509),
         head_repository="usaturn/maatlog-poc",
+        base_branch="main",
         head_branch="chore/remove-pi-distill",
         head_sha="d" * 40,
         state=state,

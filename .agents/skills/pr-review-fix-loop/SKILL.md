@@ -20,10 +20,10 @@ herdr-pr-review <PR> --loop [--max-iterations N] [--hold-action skip|fix]
 
 明示起動した loop では、完了した最終レビューと検証済み plan が揃い、Hold policy 適用後の有効 Fix が 0 なら、controller だけが次の順で finalization（最終コメント・merge・関連 Issue 更新）を行う。初回から修正不要の場合も、修正後の最終レビューの場合も同じ。通常 review/planning に merge・Issue 更新の権限はない。レビュー失敗・不正な plan・残る Hold-as-Fix・上限停止・中断・stale HEAD は対象外。
 
-1. PR の lease を保持したまま、target、レビュー済み HEAD、最終分類と理由、修正・push 履歴、review/plan の検証証跡を durable checkpoint に保存する。既存の controller 所有コメントを更新し、`actionable=0`、レビュー済み SHA、修正の有無、スキップした指摘の元分類・元の理由・policy 理由を示す。この時点で merge・Issue 更新は pending と表示し、初回コメント失敗なら merge しない。他人のコメントは上書きしない。
+1. PR の lease を保持したまま、target、レビュー済み HEAD、最終分類と理由、修正・push 履歴、review/plan の検証証跡を durable checkpoint に保存する。既存の controller 所有コメントを更新し、`actionable=0`、レビュー済み SHA、修正の有無、スキップした指摘の元分類・元の理由・policy 理由を示す。理由の原文は checkpoint に保持し、helper 予約 marker の引用はコメント表示時だけエスケープする。所有 marker の検証は緩めない。この時点で merge・Issue 更新は pending と表示し、初回コメント失敗なら merge しない。他人のコメントは上書きしない。
 2. merge 前に GitHub の明示的な closing/link 関係と Issue snapshot を保存する。単なる #N 言及を関連付けに使わない。repository/番号/URL を検証し、cross-repository の明示リンクもその identity で扱う。リンク取得失敗を「関連なし」に置き換えない。
 3. 修正をしなかった場合も、レビュー済み HEAD の隔離 worktree で必須検証を行う。親は `./scripts/ci/verify-devenv.sh`、公開側は PR 全差分から選ぶ `./scripts/ci/verify.sh <profile>`。検証前後と merge 直前の HEAD/fingerprint が変われば止める。
-4. merge 直前に repository/PR・head repository/branch・レビュー済み SHA を再照合し、OPEN・non-draft・mergeability と保護条件を確認する。公開側 CI は同じ SHA で存在し green が必須で、pending・missing・failing は deferred。親の課金都合の CI waiver は親の check 結果だけで、公開 CI・ローカル検証・他の merge 条件を免除しない。expected head SHA で保護した通常の merge commit を使い、admin/bypass・force は使わない。受付応答だけで成功にせず、remote の MERGED と merge SHA を確認して保存する。
+4. merge 直前に repository/PR・head repository/branch・レビュー済み SHA・レビュー開始時の base branch を再照合し、OPEN・non-draft・mergeability と保護条件を確認する。公開側 CI は同じ SHA で存在し green が必須で、pending・missing・failing は deferred。親の課金都合の CI waiver は親の check 結果だけで、公開 CI・ローカル検証・他の merge 条件を免除しない。expected head SHA で保護した通常の merge commit を使い、admin/bypass・force は使わない。受付応答だけで成功にせず、remote の MERGED と merge SHA、同じ base branch を確認して保存する。base commit の通常の前進は拒否しない。base branch が欠落する旧証跡は `main` と推測せず、merge・復旧の許可に使わない。
 5. merge 確認後だけ関連 Issue の進捗を更新する。PR URL、レビュー済み HEAD、merged range、残作業の評価を認証済み author + target 固有 marker のコメントで upsert し、他人のコメントは変更しない。明示的に全 task/acceptance checkbox が checked、残作業・post-merge audit がなく open child/sub-Issue がない場合だけ close する。closing 関係だけでは完了の証明にならず、曖昧・空の要件は OPEN のまま理由を示す。既に CLOSED の Issue はそのままにし、残作業があれば完了と断言しない。複数・関連 Issue なしも結果に記録する。
 6. 最後の PR コメントと summary/ledger は実際の結果を示す。各必須段階と各 Issue の状態は `not_started` / `pending` / `succeeded` / `deferred` / `failed` / `unknown`。merge 後の失敗は部分完了で、応答不明は remote state/marker を照合し、書き込みを盲目的に繰り返さない。必須段階が未完了・保留・不明なら終了コード 6 とし、merge 済みでも全成功と報告しない。要件不足で Issue を OPEN に保つ評価は正常な結果であり、必須段階の失敗とは区別する。
 
@@ -36,7 +36,7 @@ herdr-pr-review OWNER/REPO#PR --loop --resume-finalization RUN_ID
 ```
 
 - `OWNER/REPO` は保存した `usaturn/maatlog-poc` または `usaturn/maatlog`、`PR` はその PR 番号。RUN_ID は保存済み run ID（直前の recovery run ID も可）で、path ではない。CLI の Herdr 環境・個人設定・source/target checkout 検証は必要だが、新しい worker は起動しない。
-- 同じ PR lease の下で hash-bound review/plan、zero-Fix 分類、target/HEAD、過去の verification と Issue snapshot/lineage を再検証する。対象不一致・変更 HEAD・証跡不足は拒否し、保存済み設定を `--max-iterations / --hold-action` で上書きしない。旧 ledger/summary は変更せず、`previous_run_id` で関連付けた新 run を作る。
+- 同じ PR lease の下で hash-bound review/plan、zero-Fix 分類、target/HEAD/base branch、過去の verification と Issue snapshot/lineage を再検証する。対象不一致・変更 HEAD・証跡不足は拒否し、保存済み設定を `--max-iterations / --hold-action` で上書きしない。旧 ledger/summary は変更せず、`previous_run_id` で関連付けた新 run を作る。中断された復旧の再復旧でも、検証済み lineage の元 workflow から round・実装開始数・分類集計・修正履歴を復元する。
 - MERGED 後も対応する。remote state と所有コメント marker を照合して未完了段階だけを実行し、確定済み merge・完了済み Issue 更新や review・implementation・push を繰り返さない。一般的な workflow resume ではない。旧 run の retained worktree は自動で引き継がず削除しない。remote 復旧が完了しても残存資源を確認し、旧・新 session の資源記録を使って手動回収する。
 
 ## 失敗・中断時の後処理

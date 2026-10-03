@@ -25,13 +25,15 @@ def _free_text(value: str) -> str:
 
 
 class PullRequestSnapshot(StrictModel):
-    """明示した PR と、現在の head repository/ref/SHA/state。"""
+    """明示した PR と、現在の head repository/ref/SHA/state と base branch。"""
 
     target: PullRequestTarget
     head_repository: str
     head_branch: str
     head_sha: str
     state: str
+    # Old schema-v1 records remain readable, but None grants no merge/recovery authority.
+    base_branch: str | None = None
 
     @field_validator("head_repository")
     @classmethod
@@ -46,6 +48,11 @@ class PullRequestSnapshot(StrictModel):
         if not value or value.startswith("-") or any(ord(char) < 32 for char in value):
             raise ValueError("head branch is invalid")
         return value
+
+    @field_validator("base_branch")
+    @classmethod
+    def _check_base_branch(cls, value: str | None) -> str | None:
+        return None if value is None else cls._check_branch(value)
 
     @field_validator("head_sha")
     @classmethod

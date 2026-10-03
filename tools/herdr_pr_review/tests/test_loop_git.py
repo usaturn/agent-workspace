@@ -79,6 +79,7 @@ class FakeRunner:
                 "state": "OPEN",
                 "headRefOid": self.head_sha,
                 "headRefName": "feature/issue-482",
+                "baseRefName": "main",
                 "headRepository": {"nameWithOwner": "contributor/maatlog-poc"},
             }
             return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
@@ -115,6 +116,7 @@ def _snapshot(head: str) -> PullRequestSnapshot:
     return PullRequestSnapshot(
         target=PullRequestTarget(repository=Repository.PARENT, number=482),
         head_repository="contributor/maatlog-poc",
+        base_branch="main",
         head_branch="feature/issue-482",
         head_sha=head,
         state="OPEN",
@@ -560,6 +562,7 @@ def test_adapter_refuses_to_reflect_changes_to_the_main_branch(tmp_path: Path) -
     snapshot = PullRequestSnapshot(
         target=PullRequestTarget(repository=Repository.PARENT, number=482),
         head_repository="contributor/maatlog-poc",
+        base_branch="main",
         head_branch="main",
         head_sha=head,
         state="OPEN",
@@ -1239,6 +1242,7 @@ def test_finalization_profile_uses_all_pr_paths_not_only_the_loop_fix(
                             "state": "OPEN",
                             "headRefOid": head,
                             "headRefName": "feature/issue-482",
+                            "baseRefName": "main",
                             "headRepository": {"nameWithOwner": "contributor/maatlog-poc"},
                             "changedFiles": len(paths),
                         }

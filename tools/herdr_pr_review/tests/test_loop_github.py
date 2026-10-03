@@ -44,6 +44,7 @@ def _pr(target: PullRequestTarget = TARGET, **changes: Any) -> dict[str, Any]:
         "mergeable": True,
         "mergeable_state": "clean",
         "merge_commit_sha": None,
+        "base": {"ref": "main", "sha": "c" * 40},
         "head": {"sha": HEAD, "ref": "feature/533", "repo": {"full_name": "contributor/project"}},
     }
     payload.update(changes)

@@ -867,6 +867,8 @@ def run_loop(
                     or pushed_snapshot.state != "OPEN"
                     or pushed_snapshot.head_repository != state.snapshot.head_repository
                     or pushed_snapshot.head_branch != state.snapshot.head_branch
+                    or state.snapshot.base_branch is None
+                    or pushed_snapshot.base_branch != state.snapshot.base_branch
                     or pushed_snapshot.head_sha != commit_sha
                 ):
                     _record_event(
@@ -979,6 +981,8 @@ def run_loop(
                 final_snapshot.head_sha != reviewed_head
                 or final_snapshot.head_repository != state.snapshot.head_repository
                 or final_snapshot.head_branch != state.snapshot.head_branch
+                or state.snapshot.base_branch is None
+                or final_snapshot.base_branch != state.snapshot.base_branch
             ):
                 if state.status is not LoopStatus.FAILED:
                     state.status = LoopStatus.FAILED
@@ -1112,12 +1116,24 @@ def resume_finalization(
             remote = github.readiness(target)
             snapshot = remote.snapshot
             expected = request.reviewed_snapshot
-            if (snapshot.target, snapshot.head_repository, snapshot.head_branch, snapshot.head_sha) != (
-                target,
-                expected.head_repository,
-                expected.head_branch,
-                expected.head_sha,
-            ) or snapshot.state not in {"OPEN", "MERGED"}:
+            if (
+                expected.base_branch is None
+                or (
+                    snapshot.target,
+                    snapshot.head_repository,
+                    snapshot.head_branch,
+                    snapshot.head_sha,
+                    snapshot.base_branch,
+                )
+                != (
+                    target,
+                    expected.head_repository,
+                    expected.head_branch,
+                    expected.head_sha,
+                    expected.base_branch,
+                )
+                or snapshot.state not in {"OPEN", "MERGED"}
+            ):
                 raise LoopError("saved finalization does not match the current target/reviewed HEAD")
         except BaseException:
             # The new run and its resources do not exist yet. Release this fresh
@@ -1130,7 +1146,8 @@ def resume_finalization(
         context = _context(
             new_id, target, evidence.record.events[-1].context.round_number, expected.head_sha, LoopPhase.REVIEW
         )
-        prior_summary = evidence.record.summary
+        workflow_record = evidence.workflow_record
+        prior_summary = workflow_record.summary
         state = _RunState(
             run_id=new_id,
             target=target,
@@ -1157,12 +1174,13 @@ def resume_finalization(
             )
         else:
             # An interruption may have saved every checkpoint but no terminal summary.
-            # Reconstruct history from durable phase events, never start another phase.
+            # The store already validated lineage to the workflow ancestor. Recovery
+            # ledgers have no phase events: reconstruct from that ancestor only.
             settings = evidence.settings
-            for event in evidence.record.events:
+            for event in workflow_record.events:
                 if event.kind is not LoopEventKind.PLAN_COMPLETED:
                     continue
-                related = tuple(item for item in evidence.record.events if item.context.same_iteration(event.context))
+                related = tuple(item for item in workflow_record.events if item.context.same_iteration(event.context))
                 implementation = any(item.kind is LoopEventKind.IMPLEMENTATION_STARTED for item in related)
                 pushed = next((item for item in related if item.kind is LoopEventKind.PUSH_COMPLETED), None)
                 verification = next(
@@ -1189,8 +1207,12 @@ def resume_finalization(
                         max_iterations_source=settings.max_iterations_provenance,
                         native_fix_ids=native,
                         hold_fix_ids=hold,
-                        native_fix_result="applied" if native and pushed is not None else "none",
-                        hold_fix_result="applied" if hold and pushed is not None else "none",
+                        native_fix_result=("applied" if native and pushed is not None else "none")
+                        if implementation
+                        else "not_run",
+                        hold_fix_result=("applied" if hold and pushed is not None else "none")
+                        if implementation
+                        else "not_run",
                         implementation_started=implementation,
                         commit_sha=None if pushed is None else pushed.commit_sha,
                         push_succeeded=pushed is not None,

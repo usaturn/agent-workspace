@@ -106,6 +106,7 @@ class IsolatedGit:
         snapshot = PullRequestSnapshot(
             target=target,
             head_repository=target.repository.value,
+            base_branch="main",
             head_branch="feature/loop",
             head_sha=head,
             state="OPEN",

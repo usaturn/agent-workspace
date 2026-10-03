@@ -198,6 +198,7 @@ class FakeGit:
         return PullRequestSnapshot(
             target=target,
             head_repository=target.repository.value,
+            base_branch="main",
             head_branch="feature/issue-482",
             head_sha=head,
             state="OPEN",

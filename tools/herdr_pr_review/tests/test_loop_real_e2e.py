@@ -171,6 +171,7 @@ class FakeGitHub:
             "number": number,
             "state": "MERGED" if (repository, number) in self.merged else "OPEN",
             "headRefName": self.pulls[(repository, number)],
+            "baseRefName": "main",
             "headRefOid": self.head(repository, number),
             "headRepository": {"id": f"R_{name}", "name": name, "nameWithOwner": repository},
             "url": f"https://github.com/{repository}/pull/{number}",
@@ -288,6 +289,7 @@ class FakeGitHub:
             {
                 "number": number,
                 "html_url": f"https://github.com/{repository}/pull/{number}",
+                "base": {"ref": "main", "sha": "c" * 40},
                 "head": {"repo": {"full_name": repository}, "ref": self.pulls[(repository, number)], "sha": head},
                 "merged": (repository, number) in self.merged,
                 "state": "closed" if (repository, number) in self.merged else "open",

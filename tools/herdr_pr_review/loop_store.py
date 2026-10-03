@@ -123,6 +123,7 @@ class LoopRunRecord(StrictModel):
 
 class FinalizationRecoveryEvidence(StrictModel):
     record: LoopRunRecord
+    workflow_record: LoopRunRecord
     request: FinalizationRequest
     previous: FinalizationResult
     settings: EffectiveLoopSettings
@@ -403,6 +404,8 @@ class LoopStore:
         start, latest = checkpoints[0], checkpoints[-1]
         request, previous = latest.finalization_request, latest.finalization
         assert request is not None and previous is not None
+        if request.reviewed_snapshot.base_branch is None:
+            raise LoopStoreError("saved reviewed base branch identity is missing")
         if any(event.finalization_request != request for event in checkpoints):
             raise LoopStoreError("saved finalization evidence changed")
         if (
@@ -457,7 +460,11 @@ class LoopStore:
                     ):
                         raise LoopStoreError("recovery Issue snapshots differ from prior explicit link evidence")
             return FinalizationRecoveryEvidence(
-                record=record, request=request, previous=previous, settings=original.settings
+                record=record,
+                workflow_record=original.workflow_record,
+                request=request,
+                previous=previous,
+                settings=original.settings,
             )
         reviews = [
             event
@@ -528,7 +535,9 @@ class LoopStore:
             )
         if request.fix_history != tuple(history):
             raise LoopStoreError("saved finalization fix/push history differs from the durable ledger")
-        return FinalizationRecoveryEvidence(record=record, request=request, previous=previous, settings=settings)
+        return FinalizationRecoveryEvidence(
+            record=record, workflow_record=record, request=request, previous=previous, settings=settings
+        )
 
     @staticmethod
     def _validate_run_id(run_id: str) -> str:

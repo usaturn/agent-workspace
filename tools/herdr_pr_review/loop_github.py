@@ -207,6 +207,7 @@ class GitHubFinalizationAdapter:
                 head_branch=_string(head["ref"]),
                 head_sha=_string(head["sha"]),
                 state="MERGED" if merged else state.upper(),
+                base_branch=_string(_object(payload["base"])["ref"]),
             )
             return snapshot, payload
         except (KeyError, TypeError, ValueError) as error:
@@ -293,8 +294,11 @@ class GitHubFinalizationAdapter:
         """
         readiness = self.readiness(target)
         snapshot = readiness.snapshot
+        reviewed = expected_snapshot or snapshot
         reason: str | None = None
-        if expected_snapshot is not None and snapshot != expected_snapshot:
+        if reviewed.base_branch is None:
+            reason = "reviewed base branch identity is missing"
+        elif expected_snapshot is not None and snapshot != expected_snapshot:
             reason = "live PR identity differs from reviewed snapshot"
         elif snapshot.head_sha != expected_head_sha:
             reason = "live head differs from reviewed HEAD"
@@ -333,10 +337,8 @@ class GitHubFinalizationAdapter:
             write_error = error
         try:
             confirmed, payload = self._read_pr(target)
-            if confirmed.head_sha != expected_head_sha or (
-                expected_snapshot is not None and confirmed.model_copy(update={"state": "OPEN"}) != expected_snapshot
-            ):
-                raise ValueError("head identity changed during merge")
+            if confirmed.head_sha != expected_head_sha or confirmed.model_copy(update={"state": "OPEN"}) != reviewed:
+                raise ValueError("head/base identity changed during merge")
             if confirmed.state != "MERGED":
                 raise ValueError("remote PR is not confirmed merged")
             # Use model validation for the full hash, never the write's accepted response.

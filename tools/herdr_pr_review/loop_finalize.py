@@ -69,15 +69,29 @@ def finalization_succeeded(result: FinalizationResult) -> bool:
 
 def _identity(request: FinalizationRequest, readiness: MergeReadiness) -> None:
     expected, actual = request.reviewed_snapshot, readiness.snapshot
-    if (expected.target, expected.head_repository, expected.head_branch, expected.head_sha) != (
+    if expected.base_branch is None or (
+        expected.target,
+        expected.head_repository,
+        expected.head_branch,
+        expected.head_sha,
+        expected.base_branch,
+    ) != (
         actual.target,
         actual.head_repository,
         actual.head_branch,
         actual.head_sha,
+        actual.base_branch,
     ):
-        raise GitHubFinalizationError("PR identity or reviewed HEAD changed", status=Step.DEFERRED)
+        raise GitHubFinalizationError("PR identity, reviewed HEAD or base branch changed", status=Step.DEFERRED)
     if actual.state not in {"OPEN", "MERGED"}:
         raise GitHubFinalizationError("PR is neither open nor merged", status=Step.DEFERRED)
+
+
+def _display_text(value: str) -> str:
+    """Escape helper-reserved markup only at the untrusted display boundary."""
+    for prefix in ("<!-- review-fix-planning:agent:", "<!-- review-fix-planning:round:", "<!-- review-records:v1:"):
+        value = value.replace(prefix, "&lt;" + prefix[1:])
+    return value
 
 
 def _status_body(request: FinalizationRequest, result: FinalizationResult) -> str:
@@ -92,14 +106,15 @@ def _status_body(request: FinalizationRequest, result: FinalizationResult) -> st
     for fix in request.fix_history:
         lines.append(
             f"- fixed round {fix.round_number}: commit `{fix.commit_sha}` pushed; "
-            f"nativeFix={', '.join(fix.native_fix_ids) or 'none'}; "
-            f"holdFix={', '.join(fix.hold_fix_ids) or 'none'}"
+            f"nativeFix={', '.join(_display_text(item) for item in fix.native_fix_ids) or 'none'}; "
+            f"holdFix={', '.join(_display_text(item) for item in fix.hold_fix_ids) or 'none'}"
         )
     for finding in request.final_classifications:
         lines.append(
-            f"- {finding.finding_id}: {finding.original_disposition.value} → {finding.final_disposition.value}"
-            f"; original: {finding.original_reason}"
-            f"; policy: {finding.decision_reason}"
+            f"- {_display_text(finding.finding_id)}: {finding.original_disposition.value}"
+            f" → {finding.final_disposition.value}"
+            f"; original: {_display_text(finding.original_reason)}"
+            f"; policy: {_display_text(finding.decision_reason)}"
         )
     if result.links_status is Step.SUCCEEDED and not result.issues:
         lines.append("No explicitly related Issues.")
@@ -107,10 +122,10 @@ def _status_body(request: FinalizationRequest, result: FinalizationResult) -> st
         lines.append(
             f"- {issue.reference.url}: comment={issue.comment_status.value}"
             f"; close={issue.close_status.value}"
-            f"; state={issue.state or 'unknown'}; {issue.detail}"
+            f"; state={issue.state or 'unknown'}; {_display_text(issue.detail)}"
         )
     if result.detail:
-        lines.append(result.detail)
+        lines.append(_display_text(result.detail))
     return "\n".join(lines)
 
 

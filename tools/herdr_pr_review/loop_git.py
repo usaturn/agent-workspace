@@ -257,7 +257,7 @@ class GitPrAdapter:
                 "--repo",
                 target.repository.value,
                 "--json",
-                "number,state,headRefName,headRefOid,headRepository",
+                "number,state,headRefName,headRefOid,headRepository,baseRefName",
             ),
             cwd=self.repo_root,
         )
@@ -272,7 +272,10 @@ class GitPrAdapter:
                 head_branch=payload["headRefName"],
                 head_sha=payload["headRefOid"],
                 state=payload["state"],
+                base_branch=payload["baseRefName"],
             )
+            if snapshot.base_branch is None:
+                raise ValueError("base branch identity is missing")
         except (KeyError, TypeError, ValueError) as error:
             raise GitAdapterError("gh returned a missing or malformed pull request snapshot") from error
         return snapshot
@@ -444,6 +447,8 @@ class GitPrAdapter:
             raise GitAdapterError("pull request target changed")
         if actual.state != "OPEN":
             raise GitAdapterError(f"pull request is no longer open: {actual.state.lower()}")
+        if expected.base_branch is None or actual.base_branch != expected.base_branch:
+            raise GitAdapterError("pull request base branch is missing or changed")
         if (
             actual.head_repository != expected.head_repository
             or actual.head_branch != expected.head_branch
