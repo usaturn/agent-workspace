@@ -18,6 +18,20 @@ def read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def section(content: str, heading: str) -> str:
+    """Body of the level-2 section whose heading starts with ``heading``."""
+    marker = f"\n## {heading}"
+    assert marker in content, heading
+    return content.split(marker, 1)[1].split("\n## ", 1)[0]
+
+
+def posting_table(content: str) -> str:
+    rows = [line for line in content.splitlines() if line.startswith("| `") and "`fixes_pushed`" in line]
+    assert rows, "posting table must have a fixes_pushed row"
+    start = content.splitlines().index(rows[0])
+    return "\n".join(content.splitlines()[start : start + 4])
+
+
 def frontmatter_description(content: str) -> str:
     """Return the YAML frontmatter block (between the first two --- lines)."""
     parts = content.split("---")
@@ -135,18 +149,18 @@ def test_pr_comment_lists_skipped_findings_without_spec_dependency() -> None:
     assert "単体で読める" in claude
 
 
-def test_pr_posting_required_only_after_landing() -> None:
-    """Issue #235 B: mandatory posting is limited to landing turns."""
+def test_pr_posting_required_for_rounds_that_end_and_optional_while_awaiting_approval() -> None:
+    """Issue #235 B kept planning-only posting optional; #494 U4 makes rounds that end post too."""
     agents = read(AGENTS_SKILL)
     claude = read(CLAUDE_SKILL)
     assert "Planning-only sessions still post" not in agents
     assert "計画のみのセッションも投稿する" not in claude
     assert "If this turn stops for approval, post once immediately before stopping" not in agents
     assert "承認待ちで止まるターンは停止直前に1回" not in claude
-    assert "only after landing" in agents.lower()
-    assert "commit / push まで完了したターン" in claude
-    assert "任意" in agents
-    assert "任意" in claude
+    for content in (agents, claude):
+        table = posting_table(content)
+        assert "`fixes_pushed`" in table and "`no_fix_needed`" in table and "`stopped_" in table, table
+        assert "`awaiting_approval`" in table and "任意" in table, table
 
 
 def test_pr_comment_purpose_is_record_not_stall_relief() -> None:
@@ -266,3 +280,116 @@ def test_loop_planning_reads_the_manifest_path_and_sends_only_supported_fields()
         assert "`change_targets` は repository 相対パスの配列" in private
         assert "`verification` は検証内容を説明する文字列" in private
         assert "plan-complete が拒否した場合" in private
+
+
+# Issue #485: adoption by PR relation and severity, ending a round, review-records v1.
+
+SKILL_HEADINGS = {
+    AGENTS_SKILL: {"rules": "Decision rules", "ending": "Ending a round", "loop": "PR 修正ループの private planning"},
+    CLAUDE_SKILL: {"rules": "判断の規則", "ending": "巡の終え方", "loop": "PR 修正ループの private planning"},
+}
+STATES = ("`fix`", "`hold`", "`skip`", "`resolved`", "`unverified`")
+CRITERIA = ("`H`", "`D1`", "`N`")
+OUTCOMES = (
+    "`awaiting_approval`",
+    "`fixes_pushed`",
+    "`no_fix_needed`",
+    "`stopped_insufficient_verification`",
+    "`stopped_iteration_limit`",
+    "`stopped_no_progress`",
+    "`stopped_other`",
+)
+SKILL_DIR = REPO_ROOT / ".agents/skills/review-fix-planning"
+
+
+def test_both_runtimes_share_the_decision_states_and_criteria() -> None:
+    for path, headings in SKILL_HEADINGS.items():
+        rules = section(read(path), headings["rules"])
+        for token in (*STATES, *CRITERIA):
+            assert token in rules, f"{path}: {token}"
+
+
+def test_both_runtimes_share_the_round_outcomes() -> None:
+    for path, headings in SKILL_HEADINGS.items():
+        ending = section(read(path), headings["ending"])
+        for token in OUTCOMES:
+            assert token in ending, f"{path}: {token}"
+
+
+def test_old_a_to_d_criteria_are_gone() -> None:
+    for path in (AGENTS_SKILL, CLAUDE_SKILL):
+        content = read(path)
+        for old in ("(a)–(d)", "(a)〜(d)", "(a) a malfunction reproduced", "(a) 現行 HEAD で再現を確認した誤動作"):
+            assert old not in content, f"{path}: {old}"
+
+
+def test_prior_decisions_are_read_and_rounds_are_posted_with_records() -> None:
+    for path in (AGENTS_SKILL, CLAUDE_SKILL):
+        content = read(path)
+        assert '"$TOPLEVEL/.agents/scripts/review_records.py" fold --repo "$PR_REPO" --pr "$PR_NUMBER"' in content
+        assert '--records-file "$ROUND_JSON"' in content
+        assert "references/round-records.md" in content
+        assert ".agents/review-records.md" in content
+
+
+def test_loop_branch_applies_the_same_adoption_rules() -> None:
+    for path, headings in SKILL_HEADINGS.items():
+        private = section(read(path), headings["loop"])
+        assert "`H:`" in private and "`D1:`" in private, path
+        assert "確認不足" in private and "fail" in private, path
+        assert "`hold_action=fix`" in private, path
+        assert "引き継ぎ" in private, path
+
+
+def test_claude_skill_may_write_round_records() -> None:
+    frontmatter = frontmatter_description(read(CLAUDE_SKILL))
+    assert "Write(tmp/agents/**)" in frontmatter
+
+
+def test_references_exist_for_records_and_porting() -> None:
+    records = (SKILL_DIR / "references/round-records.md").read_text(encoding="utf-8")
+    for token in ("fold", "validate", "--records-file", "agent_tmp.py", "outcome", "seats", "d1", "carry_over"):
+        assert token in records, token
+    porting = (SKILL_DIR / "references/porting.md").read_text(encoding="utf-8")
+    for token in ("upsert_pr_comment.py", "review_records.py", "agent_tmp.py", "Superpowers", "gh", "uv", "#483"):
+        assert token in porting, token
+
+
+def test_evals_cover_the_issue_cases() -> None:
+    import json
+
+    evals = json.loads((SKILL_DIR / "evals/evals.json").read_text(encoding="utf-8"))["evals"]
+    names = {item["name"] for item in evals}
+    required = {
+        "pr-introduced-verified-high-is-fixed",
+        "preexisting-problem-is-carried-over",
+        "surfaced-defect-counts-as-pr-caused",
+        "only-medium-low-info-remain-ends-the-round",
+        "info-feature-proposal-is-a-separate-candidate",
+        "user-named-medium-is-additional-adoption",
+        "suspected-high-without-environment-stops",
+        "verification-uses-committed-content",
+        "same-cause-findings-become-one-fix",
+        "skipped-finding-without-new-evidence-is-inherited",
+        "fix-introduced-high-is-new-pr-caused",
+        "stale-approve-is-not-current-approval",
+        "zero-fix-round-ends-without-commit",
+        "hold-action-fix-adopts-only-hold",
+        "iteration-limit-and-no-progress-are-stops",
+        "no-copy-of-an-existing-rule",
+        "rejections-keep-accepting-real-inputs",
+        "seats-and-stale-files-are-reported",
+        "decisions-are-posted-as-round-records",
+        "d1-medium-with-reproduction-is-fixed",
+        "historical-reviews-converge-earlier",
+    }
+    assert required <= names, sorted(required - names)
+    for item in evals:
+        assert item["expectations"], item["name"]
+
+
+def test_claude_references_are_symlinks_to_the_agents_references() -> None:
+    for name in ("round-records.md", "porting.md"):
+        linked = REPO_ROOT / ".claude/skills/review-fix-planning/references" / name
+        assert linked.is_symlink(), linked
+        assert linked.resolve() == (SKILL_DIR / "references" / name).resolve()
