@@ -659,11 +659,13 @@ class HerdrLoopPhases(LoopPhaseDriver):
         self._resources[(context.run_id, context.round_number, context.phase)] = resources
         self._persist_resources(resources)
         label = f"{tab_label(context.target)}-loop-r{context.round_number}-{context.phase.value}"
+        # Reuse the canonical workspace; a fresh code checkout can still be initializing when prompted.
+        # Helpers run from code_root and executor edits remain bound to the request's owned worktree.
         tab_attempt: dict[str, str | None] = {
             "operation": "create_tab",
             "status": "attempted",
             "label": label,
-            "cwd": str(self.code_root),
+            "cwd": str(self.main_root),
             "tab_id": None,
             "parent_pane_id": None,
             "pane_id": None,
@@ -674,7 +676,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
         resources.creation_attempts.append(tab_attempt)
         self._persist_resources(resources)
         try:
-            created_value = cast(object, self.herdr.create_tab(label=label, cwd=self.code_root))
+            created_value = cast(object, self.herdr.create_tab(label=label, cwd=self.main_root))
             if not isinstance(created_value, CreatedTab):
                 raise ValueError("Herdr create_tab returned an unparseable response")
             tab_attempt.update(
@@ -705,7 +707,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
                 "operation": "split_pane",
                 "status": "attempted",
                 "label": None,
-                "cwd": str(self.code_root),
+                "cwd": str(self.main_root),
                 "tab_id": created.tab.tab_id,
                 "parent_pane_id": parent_pane_id,
                 "pane_id": None,
@@ -718,7 +720,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
             try:
                 pane_value = cast(
                     object,
-                    self.herdr.split_pane(parent_pane_id, direction=direction, cwd=self.code_root),
+                    self.herdr.split_pane(parent_pane_id, direction=direction, cwd=self.main_root),
                 )
                 if not isinstance(pane_value, PaneInfo):
                     raise ValueError("Herdr split_pane returned an unparseable response")

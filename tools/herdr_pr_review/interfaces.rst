@@ -851,6 +851,10 @@ PR 修正ループ CLI
 
 CLI は ``ReviewConfig`` と skill syntax を各 phase の起動に再利用し、親の canonical main checkout を使う ``LoopStore``、検証済みの対象 repository を root とする ``GitPrAdapter``、信頼済み CLI source checkout を使う ``HerdrLoopPhases`` を構築する。``GitPrAdapter`` には ``review_timeout_seconds`` を検証 timeout として、CLI が作成する ``LoopStore.session_dir`` 配下の ``logs/`` を永続ログ directory として渡す。``LoopStore.finish()`` は summary のログをこの ``logs/`` の下だけから探す。executor 起動には planner 固有の instruction override を流用しない。
 
+loop の全 worker のタブ・ペインは、通常 review と同じ親の canonical main checkout を cwd として作成し、その cwd を資源作成の記録にも保存する。公開側 PR でも起動 cwd は親の main checkout とする。信頼済み CLI source checkout は helper command の ``--directory`` / ``--project`` と worker request の ``source_root`` にだけ使い、agent の起動 cwd には使わない。対象 repository は ``main_root`` または ``main_root/public``、executor の編集先は request の ``worktree`` として分離する。
+
+``agent_prompt_stalled`` は配達失敗の確証ではないため、プロンプトは再送しない。遅れて始まる worker や活動状態の観測を逃した worker でも、元の phase deadline までに有効な current receipt と入力可能状態を確認できれば成功する。receipt が無ければ、従来どおりその deadline で失敗する。
+
 終了 summary は有効設定と指定元、停止理由、実装開始数と round 数、最後の round に残る finding ID・元分類から最終分類・理由（nativeFix / HoldFix / HoldSkip / Skip の区別）、累積分類数、最後にレビューした HEAD と実際に観測した HEAD、検証 command/result/log、Spec/session/ledger/lock path、残存資源を表示する。終了値は対応 Fix が残らない完了が 0、最後の review 後に上限到達が 5、loop failure が 6、中断が 130。通常 CLI の既存終了値は変わらない。
 
 Private loop worker は ``LOOP_CONTEXT_V1`` と owner-bound controller request を受け取る。``python -m tools.herdr_pr_review.loop_worker request-inspect`` は worker が作業する前に current ledger request と owner token を検証する。reviewer/planner/executor は version-1 JSON を stdin で ``input-write`` に一度だけ渡し、helper が書き込み先を request の incoming path のみに限定する。既存の入力は上書きしない。reviewer/planner/executor の成果はそれぞれ ``review-complete`` / ``plan-complete`` / ``implementation-complete`` で保存し、executor は pre-commit 結果だけを渡す。成果を作らずに停止する worker は ``fail --reason`` で request に紐づく ``WorkerFailure`` を記録する。controller はその枠を期限を待たずに失敗扱いにし、planner・executor のフェーズは直ちに停止し、review フェーズはほかの reviewer の完了か期限を待ってから停止する。planner 向けの ``request-inspect`` は当該 round の ``manifest_path`` を返す。関連検証、Git/PR の公開操作は controller だけが行う。
