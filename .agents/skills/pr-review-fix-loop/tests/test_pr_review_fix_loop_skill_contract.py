@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[4]
 AGENTS_LOOP = REPO_ROOT / ".agents/skills/pr-review-fix-loop/SKILL.md"
 CLAUDE_LOOP = REPO_ROOT / ".claude/skills/pr-review-fix-loop/SKILL.md"
@@ -217,3 +219,99 @@ def test_readme_documents_owner_recovery_and_claude_executor_permissions() -> No
     assert "`session_dir`" in readme and "`pid`" in readme
     assert "確認できた場合に限り" in readme
     assert "/tmp/maatlog-pr-loop-*/worktree" in readme
+
+
+@pytest.mark.parametrize("path", (AGENTS_LOOP, CLAUDE_LOOP))
+def test_explicit_loop_finalizes_only_completed_zero_fix_review_with_controller_authority(path: Path) -> None:
+    content = read(path)
+    assert "## 成功時の finalization" in content
+    assert "検証済み plan" in content and "Hold policy 適用後の有効 Fix が 0" in content
+    assert "初回から修正不要" in content and "修正後の最終レビュー" in content
+    assert "controller だけ" in content and "通常 review/planning に merge・Issue 更新の権限はない" in content
+    assert "レビュー失敗・不正な plan・残る Hold-as-Fix・上限停止・中断・stale HEAD" in content
+
+
+@pytest.mark.parametrize("path", (AGENTS_LOOP, CLAUDE_LOOP))
+def test_finalization_documents_owned_pending_comment_before_guarded_confirmed_merge(path: Path) -> None:
+    content = read(path)
+    assert "actionable=0" in content and "修正の有無" in content and "元分類・元の理由・policy 理由" in content
+    assert "既存の controller 所有コメント" in content and "初回コメント失敗なら merge しない" in content
+    assert "repository/PR・head repository/branch・レビュー済み SHA" in content
+    assert "expected head SHA" in content and "OPEN・non-draft・mergeability" in content
+    assert "admin/bypass" in content and "MERGED と merge SHA" in content
+
+
+@pytest.mark.parametrize("path", (AGENTS_LOOP, CLAUDE_LOOP))
+def test_finalization_requires_exact_head_verification_and_public_ci_not_parent_waiver(path: Path) -> None:
+    content = read(path)
+    assert "修正をしなかった場合も" in content and "隔離 worktree" in content
+    assert "./scripts/ci/verify-devenv.sh" in content and "./scripts/ci/verify.sh <profile>" in content
+    assert "PR 全差分" in content and "fingerprint" in content
+    assert "公開側 CI は同じ SHA で存在し green" in content
+    assert "pending・missing・failing" in content
+    assert "親の課金都合の CI waiver は親の check 結果だけ" in content
+
+
+@pytest.mark.parametrize("path", (AGENTS_LOOP, CLAUDE_LOOP))
+def test_linked_issue_updates_are_explicit_owned_and_conservatively_closed_after_merge(path: Path) -> None:
+    content = read(path)
+    assert "明示的な closing/link 関係" in content and "単なる #N 言及" in content
+    assert "merge 前に" in content and "snapshot" in content
+    assert "認証済み author + target 固有 marker" in content and "他人のコメント" in content
+    assert "全 task/acceptance checkbox が checked" in content
+    assert "残作業・post-merge audit がなく open child/sub-Issue がない" in content
+    assert "曖昧・空の要件は OPEN" in content and "既に CLOSED" in content
+    assert "複数・関連 Issue なし" in content and "cross-repository" in content
+
+
+@pytest.mark.parametrize("path", (AGENTS_LOOP, CLAUDE_LOOP))
+def test_finalization_status_exposes_partial_and_uncertain_writes_without_blind_retry(path: Path) -> None:
+    content = read(path)
+    for status in ("not_started", "pending", "succeeded", "deferred", "failed", "unknown"):
+        assert status in content, (path, status)
+    assert "merge 後の失敗は部分完了" in content
+    assert "応答不明は remote state/marker" in content and "書き込みを盲目的に繰り返さない" in content
+    assert "終了コード 6" in content and "summary/ledger" in content
+
+
+@pytest.mark.parametrize("path", (AGENTS_LOOP, CLAUDE_LOOP))
+def test_recovery_is_direct_cli_new_run_bound_to_immutable_evidence_and_exact_target(path: Path) -> None:
+    content = read(path)
+    assert "herdr-pr-review OWNER/REPO#PR --loop --resume-finalization RUN_ID" in content
+    assert (
+        "herdr-pr-review-launch"
+        not in content.split("```bash\nherdr-pr-review OWNER/REPO#PR", 1)[1].split("```", 1)[0]
+    )
+    assert "RUN_ID は保存済み run ID" in content and "path ではない" in content
+    assert "旧 ledger/summary は変更せず" in content and "previous_run_id" in content
+    assert "対象不一致・変更 HEAD・証跡不足" in content
+    assert "--max-iterations / --hold-action" in content and "上書きしない" in content
+    assert "確定済み merge・完了済み Issue 更新" in content
+    assert "review・implementation・push を繰り返さない" in content and "MERGED 後も" in content
+
+
+@pytest.mark.parametrize("path", (AGENTS_LOOP, CLAUDE_LOOP))
+def test_recovery_requires_owner_safety_and_does_not_adopt_or_delete_prior_resources(path: Path) -> None:
+    content = read(path)
+    assert "owner/resource の確認を finalization-only recovery より先" in content
+    assert "有効な prior evidence" in content and "同一 target/session" in content
+    assert "確実に停止した PID" in content and "PID 再利用・権限不足・稼働中・不一致" in content
+    assert "旧 run の retained worktree は自動で引き継がず削除しない" in content
+    assert "旧・新 session の資源記録" in content and "新 owner を旧 token で削除しない" in content
+
+
+@pytest.mark.parametrize("path", (AGENTS_LOOP, CLAUDE_LOOP))
+def test_private_workers_never_receive_finalization_or_recovery_write_authority(path: Path) -> None:
+    worker = read(path).split("## Private worker mode", 1)[1]
+    assert "Issue comment・Issue state 更新・finalization/recovery をしない" in worker
+    assert "Git commit、push、force push、rebase、merge、PR comment、別 PR 作成をしない" in worker
+
+
+@pytest.mark.parametrize(
+    "path", (AGENTS_LOOP, CLAUDE_LOOP, README, REPO_ROOT / "tools/herdr_pr_review/interfaces.rst")
+)
+def test_operational_docs_have_recovery_cli_and_no_obsolete_blanket_no_merge_policy(path: Path) -> None:
+    content = read(path)
+    assert "force push、rebase、merge、新 PR 作成は行わない" not in content
+    assert "自動マージしない" not in content and "no auto-merge" not in content.lower()
+    assert "herdr-pr-review OWNER/REPO#PR --loop --resume-finalization RUN_ID" in content

@@ -17,15 +17,38 @@ herdr-pr-review <PR> --loop [--max-iterations N] [--hold-action skip|fix]
 
 エージェントから起動するときは `herdr-pr-review-launch <PR>` を使う。起動前チェックで問題があれば次の操作を 1 行ずつ示して止まり、通れば agent_tmp.py 経由の `tmp/agents/herdr-pr-review-<N>.XXXXXX/` に `run-loop.sh`・`herdr-pr-review-loop.pid`・`herdr-pr-review-loop.log`・`launch.json` を残して切り離して起動する。監視は `monitoring-long-tasks` の手順で、ログ末尾の `EXIT=<code>` か PID の停止が終了条件であり、ループ本体のログは完了まで静かなため、stall はログとループの session dir（`tmp/agents/pr-review-loop.*`）の更新が 10 分間隔の確認で 2 回連続不変なこととする。完了通知のあるランタイム（Claude Code の `run_in_background` など）は `--wait` なしで起動して通知で戻り、完了通知を持たないランタイム（pi など）は `--wait` を付けた前景実行で bounded polling し、ループの終了コードをそのまま受け取る。ランタイム別の監視手段は `.agents/monitoring-runtimes.md`。controller が途中で止まると owner record・ペイン・worktree が残り、確認するまで同じ PR で再実行できない。
 
+## 成功時の finalization
+
+明示起動した loop では、完了した最終レビューと検証済み plan が揃い、Hold policy 適用後の有効 Fix が 0 なら、controller だけが次の順で finalization（最終コメント・merge・関連 Issue 更新）を行う。初回から修正不要の場合も、修正後の最終レビューの場合も同じ。通常 review/planning に merge・Issue 更新の権限はない。レビュー失敗・不正な plan・残る Hold-as-Fix・上限停止・中断・stale HEAD は対象外。
+
+1. PR の lease を保持したまま、target、レビュー済み HEAD、最終分類と理由、修正・push 履歴、review/plan の検証証跡を durable checkpoint に保存する。既存の controller 所有コメントを更新し、`actionable=0`、レビュー済み SHA、修正の有無、スキップした指摘の元分類・元の理由・policy 理由を示す。この時点で merge・Issue 更新は pending と表示し、初回コメント失敗なら merge しない。他人のコメントは上書きしない。
+2. merge 前に GitHub の明示的な closing/link 関係と Issue snapshot を保存する。単なる #N 言及を関連付けに使わない。repository/番号/URL を検証し、cross-repository の明示リンクもその identity で扱う。リンク取得失敗を「関連なし」に置き換えない。
+3. 修正をしなかった場合も、レビュー済み HEAD の隔離 worktree で必須検証を行う。親は `./scripts/ci/verify-devenv.sh`、公開側は PR 全差分から選ぶ `./scripts/ci/verify.sh <profile>`。検証前後と merge 直前の HEAD/fingerprint が変われば止める。
+4. merge 直前に repository/PR・head repository/branch・レビュー済み SHA を再照合し、OPEN・non-draft・mergeability と保護条件を確認する。公開側 CI は同じ SHA で存在し green が必須で、pending・missing・failing は deferred。親の課金都合の CI waiver は親の check 結果だけで、公開 CI・ローカル検証・他の merge 条件を免除しない。expected head SHA で保護した通常の merge commit を使い、admin/bypass・force は使わない。受付応答だけで成功にせず、remote の MERGED と merge SHA を確認して保存する。
+5. merge 確認後だけ関連 Issue の進捗を更新する。PR URL、レビュー済み HEAD、merged range、残作業の評価を認証済み author + target 固有 marker のコメントで upsert し、他人のコメントは変更しない。明示的に全 task/acceptance checkbox が checked、残作業・post-merge audit がなく open child/sub-Issue がない場合だけ close する。closing 関係だけでは完了の証明にならず、曖昧・空の要件は OPEN のまま理由を示す。既に CLOSED の Issue はそのままにし、残作業があれば完了と断言しない。複数・関連 Issue なしも結果に記録する。
+6. 最後の PR コメントと summary/ledger は実際の結果を示す。各必須段階と各 Issue の状態は `not_started` / `pending` / `succeeded` / `deferred` / `failed` / `unknown`。merge 後の失敗は部分完了で、応答不明は remote state/marker を照合し、書き込みを盲目的に繰り返さない。必須段階が未完了・保留・不明なら終了コード 6 とし、merge 済みでも全成功と報告しない。要件不足で Issue を OPEN に保つ評価は正常な結果であり、必須段階の失敗とは区別する。
+
+## Finalization-only recovery
+
+owner/resource の確認を finalization-only recovery より先に行う（次節）。復旧は launcher ではなく direct CLI で、保存済み証跡と同じ repository/PR を明示する。
+
+```bash
+herdr-pr-review OWNER/REPO#PR --loop --resume-finalization RUN_ID
+```
+
+- `OWNER/REPO` は保存した `usaturn/maatlog-poc` または `usaturn/maatlog`、`PR` はその PR 番号。RUN_ID は保存済み run ID（直前の recovery run ID も可）で、path ではない。CLI の Herdr 環境・個人設定・source/target checkout 検証は必要だが、新しい worker は起動しない。
+- 同じ PR lease の下で hash-bound review/plan、zero-Fix 分類、target/HEAD、過去の verification と Issue snapshot/lineage を再検証する。対象不一致・変更 HEAD・証跡不足は拒否し、保存済み設定を `--max-iterations / --hold-action` で上書きしない。旧 ledger/summary は変更せず、`previous_run_id` で関連付けた新 run を作る。
+- MERGED 後も対応する。remote state と所有コメント marker を照合して未完了段階だけを実行し、確定済み merge・完了済み Issue 更新や review・implementation・push を繰り返さない。一般的な workflow resume ではない。旧 run の retained worktree は自動で引き継がず削除しない。remote 復旧が完了しても残存資源を確認し、旧・新 session の資源記録を使って手動回収する。
+
 ## 失敗・中断時の後処理
 
-ループや起動が失敗・中断したときは、次の順で残ったものを確認する。owner record が残っている間は同じ PR で再実行しない。lock/owner file や worktree を推測で削除しない。
+ループや起動が失敗・中断したときは次の順で確認する。owner record が残っている間は通常 loop/launcher を再起動しない。lock/owner file や worktree を推測で削除しない。remote の不明結果を手動 merge・Issue 更新で埋め合わせない。
 
-1. owner record（`<main_root>/.git/herdr-pr-review/locks/<sha256>.owner.json`）が残っていれば、記録の `pid` が停止していることを `kill -0` で確認する。稼働中なら回収しない
-2. 記録の `session_dir` の ledger と `resources/` に記録された Herdr タブ・ペインを現在の一覧と照合し、所有が確認できたものだけ閉じる。名前だけで所有を判断しない
-3. `/tmp/maatlog-pr-loop-*` の所有 worktree に未反映の変更が無いことを確認してから、`git worktree remove --force`（初期化済み submodule を含むため `--force` が要る）と `git worktree prune` で消す
-4. すべて確認できた場合だけ、owner record を内容（token を含む）を控えた別の場所へ退避してから削除する
-5. 起動が `an owner record already exists for ...` や `herdr-pr-review-launch` の NG チェックで拒否された場合も同じ手順である。詳細は `.devcontainer/README.md` の「owner record の復旧」に従う
+1. 表示された owner record（`<main_root>/.git/herdr-pr-review/locks/<sha256>.owner.json`）の repository、PR、token、`pid`、`session_dir` を控え、対象と一致することを確認する。`kill -0` と process identity で controller の停止を確認する。PID 再利用・権限不足・稼働中・不一致など停止や所有を確定できない場合は回収しない。
+2. 記録の `session_dir` の ledger と `resources/` を現在の Herdr 一覧と照合し、worker の停止と所有を確認した pane/tab だけ閉じる。名前だけで所有を判断せず、追加・移動された pane は触らない。旧 ledger/summary の内容は編集しない。
+3. summary/ledger に記録された `/tmp/maatlog-pr-loop-*/worktree` の exact path と対象 repository の `git worktree list` を照合する。未反映の変更を確認・保全し、所有と不要であることを確認したものだけ、対象 repository から `git worktree remove --force <owned-path>`（初期化済み submodule を含むため `--force` が要る）と `git worktree prune` で回収する。glob で一括削除しない。
+4. 有効な prior evidence による finalization-only recovery なら、同一 target/session の確実に停止した PID の owner だけを controller が検証して新 token に置き換えられる。事前に owner を手動削除する必要はない。適合しない owner は復旧でも拒否される。復旧対象の証跡が無い場合は、すべて確認できた場合だけ owner の内容（token を含む）を安全な別の場所へ退避し、同一 token の record だけ手動削除する。lock file は削除しない。
+5. recovery 後も残る資源は手動回収する。新 owner を旧 token で削除しない。owner が残っていれば、その新 token・PID・session に対して上記の確認をやり直す。`an owner record already exists for ...` や launcher の NG も同じ確認を行う。詳細は `.devcontainer/README.md` の「owner record の復旧」に従う。
 
 ## Private worker mode
 
@@ -36,7 +59,7 @@ herdr-pr-review <PR> --loop [--max-iterations N] [--hold-action skip|fix]
 3. Reviewer の場合は `pr-review` スキルの loop-context 分岐で固定 HEAD のみをレビューする。提示された `review-prepare` を正確なランタイム model ID と実行し、返された fresh `worktree` / `draft` / `state_file` を使う。レビュー本文は prepare が返した draft に保存する。raw findings sidecar は controller が提示した request-bound `input-write` command に single-quoted here-string で渡し、入力 path へ直接 Write/Edit しない。形式は `{"schema_version":1,"findings":[{"id":"...","content":"..."}]}`。stale / invalid / escaping request を helper が拒否したら停止する。提示された `review-complete --state ... --findings ...` を実行し、その typed receipt と cleanup 完了をもって終了する。helper の保存・cleanup を手動で代行しない。
 4. Planner の場合は `review-fix-planning` スキルの loop-context 分岐で current manifest の全 finding を順序どおり分類する。元の disposition と理由を保存し、helper が扱う Hold 変換を行わない。元分類が Fix、または `hold_action=fix` で最終 Fix になる Hold は、どちらも安全で具体的な修正方針・変更対象・説明付き検証・検証 argv を必須とする。対象や安全な検証を確定できなければ詳細を作らず STOP する。JSON は controller が提示した request-bound `input-write` command に single-quoted here-string で渡し、incoming path へ直接 Write/Edit しない。提示された `plan-complete --findings ...` を実行する。helper が Spec と typed plan を保存したら終了する。通常 planning のユーザ承認 gate は維持するが、controller が明示した loop request は既に loop 実行許可なので private phase 中に承認を追加要求しない。
 5. Executor の場合は current request の `request-inspect` 出力から role/context/head/worktree/adopted IDs と Spec path/hash を確認し、全て controller 指示と一致する場合だけ作業する。作業場所は request-inspect の `worktree`（controller の指示に示す owned worktree の絶対パスと同じ）だけとし、change_targets はこの worktree からの相対パスとして扱う。cwd や `repository_root` を基準に編集しない。worktree 内のファイルは読み取り・編集ツールで扱い、helper 以外のコマンド（テスト、git、パッケージ管理など）は実行しない。関連検証は controller が行う。採用済み finding の対象だけを編集する。結果 JSON は `{"schema_version":1,"result":{"status":"completed","adopted_finding_ids":["..."],"changed_files":["path/to/file"],"detail":"..."}}` 形式にする。controller が提示した request-bound `input-write` command に single-quoted here-string で渡し、incoming path へ直接 Write/Edit しない。保存後、提示された `implementation-complete --result-json ...` を実行する。この結果は pre-commit handoff にすぎない。
-6. どの worker も Git commit、push、force push、rebase、merge、PR comment、別 PR 作成をしない。review artifact、Spec、verification を controller 指定外へ書かない。検証・commit・push・comment・再レビュー・停止理由と後片付けは controller の責務である。
+6. どの worker も Git commit、push、force push、rebase、merge、PR comment、別 PR 作成をしない。Issue comment・Issue state 更新・finalization/recovery をしない。review artifact、Spec、verification を controller 指定外へ書かない。検証・commit・push・comment・再レビュー・停止理由と後片付けは controller の責務である。
 
 ### Private input の安全な書き込み
 
