@@ -135,7 +135,8 @@ pi_superagents_exec() {
         --die-with-parent
         --bind "${launcher_dir}" "${shared_dir}"
         --
-        pi "$@"
+        # Pi 1.0.0 の fullscreen 既定を避け、Herdr の通常のスクロール履歴を残す。
+        pi --tui-mode regular "$@"
     )
 
     if [[ "${PI_SUPERAGENTS_LAUNCHER_DRY_RUN:-}" == "1" ]]; then
