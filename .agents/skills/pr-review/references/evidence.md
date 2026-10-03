@@ -22,7 +22,7 @@
 - `git -C "$WT" archive HEAD | tar -x -C "$SCRATCH/tree"` で一時ディレクトリへ展開し、そこで実行する。新しい作業環境（仮想環境の無いディレクトリなど）を作るときもこの形にする。
 - 既存のテストは、`$WT` を cwd にして読み取りだけで実行できるもの（キャッシュを書かない指定を含む）に限る。例: `python -m pytest -p no:cacheprovider tests/test_x.py -q`。
 
-一時ファイルは、規約の追加スクラッチ（`tmp/agents/pr-review-scratch-<PR番号>.*`）に置く。証跡はレビュー本文の `再現` に転記し、スクラッチだけに残さない。一時ホームが要る場合は `env HOME="$tmpdir" …` のワンショットだけを使う。
+一時ファイルは、SKILL.md の規約どおり `uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" mkdir "pr-review-scratch-${PR_NUMBER}"` で作る追加スクラッチ（親の main worktree の `tmp/agents/pr-review-scratch-<PR番号>.*`）に置く。証跡はレビュー本文の `再現` に転記し、スクラッチだけに残さない。一時ホームが要る場合は `env HOME="$tmpdir" …` のワンショットだけを使う。
 
 ### 1.3 どう書くか
 
