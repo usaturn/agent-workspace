@@ -32,6 +32,7 @@ from tools.herdr_pr_review.loop_store import LoopRunRecord, LoopStore
 from tools.herdr_pr_review.loop_worker import WorkerRequest
 from tools.test_support.repos import ParentRepo, SubmoduleState, create_parent_repo
 from tools.test_support.texts import FINDING_CONTENT, FINDING_REASON
+from tools.test_support.uv import offline_uv_env
 
 PARENT_REPOSITORY = "usaturn/maatlog-poc"
 PUBLIC_REPOSITORY = "usaturn/maatlog"
@@ -497,5 +498,38 @@ def test_no_sync_verification_argv_is_rejected_at_plan_time_before_any_owned_wor
     assert "unsupported verification command" in run.script.failures[0]
     assert not run.script.executor_worktrees
     assert not any(event.kind is LoopEventKind.WORKTREE_ALLOCATED for event in run.record.events)
+    assert run.github.head(case.repository, case.number) == case.base_sha
+    assert not run.github.comments
+
+
+def test_allowed_uv_verification_runs_in_the_venvless_owned_worktree_and_reports_its_offline_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # PATH と VIRTUAL_ENV は controller の実際の形（テストを動かす devenv の venv を含む）のまま残す。
+    # `--no-sync` ではこの PATH から controller の pytest が黙って使われる（C-M1）。許可された形は
+    # worktree の環境を同期しようとし、オフラインかつ空の cache では依存を取得できずに失敗する。
+    offline = offline_uv_env(cache_dir=tmp_path / "uv-cache")
+    for name in ("UV_OFFLINE", "UV_CACHE_DIR", "UV_PYTHON"):
+        monkeypatch.setenv(name, offline[name])
+    fixture = build_fixture(tmp_path / "fixture")
+    case = fixture.pulls[PARENT_REPOSITORY]
+    allowed = ["uv", "run", "--project", "tools/devenv", "--locked", "pytest", "-q", "tests/test_module.py"]
+    run = run_loop_cli(tmp_path, monkeypatch, capsys, fixture, case, [allowed])
+
+    assert run.code == cli.EXIT_LOOP_FAILED, run.stdout + run.stderr
+    assert run.summary.status is LoopStatus.FAILED
+    assert run.summary.stop_reason == "verification_failed"
+    assert run.summary.implementation_starts == 1
+    (worktree,) = run.script.executor_worktrees
+    (verification,) = run.summary.rounds[0].verification_results
+    assert verification.argv == tuple(allowed)
+    assert verification.returncode not in (0, None)
+    assert "Failed to download" in verification.stderr
+    # uv は owned worktree の中に環境を作った（controller の環境には頼っていない）。
+    assert (worktree / "tools" / "devenv" / ".venv").is_dir()
+    assert verification.stderr_log is not None
+    assert verification.stderr_log.read_text(encoding="utf-8") == verification.stderr
+    assert str(verification.stderr_log) in run.stdout
+    assert worktree in run.summary.retained_worktrees
     assert run.github.head(case.repository, case.number) == case.base_sha
     assert not run.github.comments
