@@ -723,11 +723,12 @@ Command Code のキーは TUI の `/settings` → Command Code から設定す�
 
 provider と既定モデルの設定は home レベルの patch 層
 `~/.dsh/cordis.patch.yml` の managed block に定義する。home レベルの patch 層は
-全 profile に効く。block の範囲は次の 2 つのマーカーで示す。マーカーの内側は
-手で編集しない。
+全 profile に効く。block は初回だけコピーまたは追記され、編集の有無によらず
+以後のリビルドでは更新されない。block の範囲は次の 2 つのマーカーで示す。
+変更する場合はバックアップを取り、マーカーを残して必要な設定だけを編集する。
 
 ```text
-# BEGIN maatlog managed provider config — do not edit inside this block.
+# BEGIN maatlog managed provider config — rebuilds do not update this block.
 # END maatlog managed provider config
 ```
 
@@ -762,9 +763,11 @@ patch 層で行う。`install_beforehand.bash` は `dsh --profile web --dump-con
 `opencode-go/deepseek-v4.1-flash` と `commandcode/deepseek/deepseek-v4.1-flash` が
 出る。起動直後の既定は `agent-default-model` の OpenCode Go 経路である。
 一覧に出る `deepseek-official` は公式 DeepSeek API 用の未設定の既定カタログであり、本 Issue の対象外である。
-グローバルな既定を変える場合は `~/.dsh/cordis.patch.yml` を編集する（TUI の
-settings form からは上書きできない）。managed block の内側を変えた場合は、
-将来のリビルドで雛形の更新が自動反映されなくなるため、差分を覚えておくこと。
+グローバルな既定を変える場合は `~/.dsh/cordis.patch.yml` のバックアップを取り、
+managed block 内の `agent-default-model` を編集する（TUI の settings form からは
+上書きできない）。編集後もリビルドでは内容が変わらないため、雛形との差分を記録しておく。
+雛形の更新を取り込むときは、バックアップと差分確認の後にマーカー間を手動で
+差し替える。block の外にある利用者設定と inventory 無効化 entry は残す。
 
 ### 実効設定の確認
 
@@ -796,14 +799,34 @@ dsh --profile pi-tui --dump-config | grep -A4 'plugin-package-inventory-deepseek
 3. `~/.dsh/cordis.patch.yml` に managed block が無ければ、リビルド時に自動追記
    される。リビルドしない場合は手動で追記する。
 
-手動適用はバックアップを取ってから行い、適用後に確認する。
+次の手順は block が未追加のときだけ適用し、既存ファイルは先にバックアップする。
+既存 block の更新には使わない。空ファイルや `[]` / `null` / `{}` 等の空表記は
+雛形で初期化し、コメントのみの場合はコメントを残す。適用後に構成を確認する。
 
 ```bash
-cp ~/.dsh/cordis.patch.yml ~/.dsh/cordis.patch.yml.bak
-{ printf '\n'; awk '/# BEGIN maatlog managed provider config/,/# END maatlog managed provider config/' \
-  .devcontainer/dsh-cordis.patch.yml; } >> ~/.dsh/cordis.patch.yml
-grep -c '# BEGIN maatlog managed provider config' ~/.dsh/cordis.patch.yml  # 1 と表示される
-dsh --profile pi-tui --dump-config | grep -F 'llm-pi-ai'
+(
+  set -euo pipefail
+  target="$HOME/.dsh/cordis.patch.yml"
+  template=".devcontainer/dsh-cordis.patch.yml"
+  if [ ! -f "$target" ]; then
+    mkdir -p "$HOME/.dsh"
+    cp "$template" "$target"
+  elif ! grep -qF '# BEGIN maatlog managed provider config' "$target"; then
+    cp "$target" "$target.bak"
+    remaining="$(grep -vE '^[[:space:]]*(#|$)' "$target" || true)"
+    if [ -z "$remaining" ] && grep -qE '^[[:space:]]*#' "$target"; then
+      { printf '\n'; cat "$template"; } >> "$target"
+    elif [ -z "$remaining" ] || ! printf '%s\n' "$remaining" | \
+      grep -qvE '^[[:space:]]*(\[[[:space:]]*\]|\{[[:space:]]*\}|[Nn][Uu][Ll][Ll]|~)[[:space:]]*(#.*)?$'; then
+      cp "$template" "$target"
+    else
+      { printf '\n'; awk '/# BEGIN maatlog managed provider config/,/# END maatlog managed provider config/' \
+        "$template"; } >> "$target"
+    fi
+  fi
+  grep -c '# BEGIN maatlog managed provider config' ~/.dsh/cordis.patch.yml  # 1 と表示される
+  dsh --profile pi-tui --dump-config | grep -F 'llm-pi-ai'
+)
 ```
 
 ### 更新と復旧
@@ -871,7 +894,15 @@ env HOME="$TMP_DSH/home" DSH_HOME="$TMP_DSH/home/.dsh" PATH="$TMP_DSH/prefix/bin
 cp .devcontainer/dsh-cordis.patch.yml "$TMP_DSH/home/.dsh/cordis.patch.yml"
 env HOME="$TMP_DSH/home" DSH_HOME="$TMP_DSH/home/.dsh" PATH="$TMP_DSH/prefix/bin:$PATH" \
   dsh --profile pi-tui --dump-config > "$TMP_DSH/dump.yml"
-grep -E "id: llm-pi-ai|opencode-go|id: llm-commandcode|apiBase: https://api.commandcode.ai|provider: opencode-go|enabled: false" "$TMP_DSH/dump.yml"
+(
+  for needle in 'id: llm-pi-ai' 'opencode-go' 'id: llm-commandcode' \
+    'apiBase: https://api.commandcode.ai' 'provider: opencode-go' 'enabled: false'; do
+    if ! grep -qF -- "$needle" "$TMP_DSH/dump.yml"; then
+      printf 'Missing config entry: %s\n' "$needle" >&2
+      exit 1
+    fi
+  done
+)
 ```
 
 Dev Container を使わないローカル環境では、`pnpm` を用意したうえで次の順に

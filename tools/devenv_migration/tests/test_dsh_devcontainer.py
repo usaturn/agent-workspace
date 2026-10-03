@@ -1,16 +1,18 @@
-"""Issue #282 の仕様テスト: Dev Container に DeepSeek Harness（dsh）を追加する。
+"""Issue #282 / #516 の仕様テスト: Dev Container に dsh と対話用 pi-tui を追加する。
 
 `.devcontainer/` の次の仕様を固定する。
 
-- `.devcontainer/dsh-settings.yaml` が OpenCode Go と Command Code の設定を持ち、
-  API key の値ではなく環境変数名だけを参照する
+- `.devcontainer/dsh-cordis.patch.yml` の managed block が OpenCode Go と Command Code の
+  接続設定と既定モデルを持ち、API key の値ではなく環境変数名だけを参照する
 - `.devcontainer/dsh-cordis.patch.yml` が `plugin-package-inventory-deepseek` を
   無効化する。この plugin は settings の section を登録しないため、`settings.yaml`
   ではなく cordis の patch 層で無効化しなければ効かない
 - `devcontainer.json` が `~/.dsh` を bind mount し、Web UI の port 3080 を forward する
 - `initialize.bash` がホスト側の `~/.dsh` を作る
-- `install_beforehand.bash` が dsh と Command Code plugin を Issue 指定の版に固定し、
-  初回だけ settings.yaml を配置する
+- `install_beforehand.bash` が dsh / pi-tui / Command Code plugin を指定版に固定し、
+  web / pi-tui の解決後の provider 設定と terminal bundle を検証する
+- 既存 patch の利用者 entry とコメントを保持し、managed block は一度だけ追加する
+- 旧 settings.yaml は警告だけを出して保持し、削除済みの設定雛形は配置しない
 - 既存の pi / pigo / pigod / pigou / piccg / piccd / piga / pigs / pigl / pixg の導線を壊さない
 
 `install_deepseek_harness()` は fake の npm / dsh を PATH に置いて挙動も検証する。
@@ -155,7 +157,7 @@ def test_install_function_replaces_empty_patch_spellings_with_the_template(tmp_p
     # "[]" 以外の空の表記（空白・inline comment・null・~）も追記ではなく雛形で置換する。
     # 追記すると root node の後に block sequence が続く壊れた YAML になり、
     # marker 検出で次回以降 short-circuit して修復不能になる。
-    for index, existing in enumerate(("[] # empty\n", "[ ]\n", "null\n", "~\n")):
+    for index, existing in enumerate(("[] # empty\n", "[ ]\n", "null\n", "~\n", "{}\n", "{ }\n")):
         case_dir = tmp_path / f"case-{index}"
         case_dir.mkdir()
         result, home, _ = _run_install_function(case_dir, existing_cordis_patch=existing)
@@ -163,6 +165,23 @@ def test_install_function_replaces_empty_patch_spellings_with_the_template(tmp_p
         assert (home / ".dsh/cordis.patch.yml").read_text() == DSH_CORDIS_PATCH.read_text(), (
             f"{existing!r} must be replaced by the template, not appended to"
         )
+
+
+def test_install_function_keeps_comments_when_initializing_an_empty_patch(tmp_path: Path) -> None:
+    for index, existing in enumerate(("# my notes\n# keep me\n", "# keep me", "\n# keep me\n\n")):
+        case_dir = tmp_path / f"case-{index}"
+        case_dir.mkdir()
+        result, home, _ = _run_install_function(case_dir, existing_cordis_patch=existing)
+        assert result.returncode == 0, result.stderr
+        text = (home / ".dsh/cordis.patch.yml").read_text()
+        assert text == existing + "\n" + DSH_CORDIS_PATCH.read_text()
+        assert text.count("# BEGIN maatlog managed provider config") == 1
+        assert "- id: plugin-package-inventory-deepseek\n  config:\n    enabled: false" in text
+        rebuild_dir = case_dir / "rebuild"
+        rebuild_dir.mkdir()
+        result, rebuilt_home, _ = _run_install_function(rebuild_dir, existing_cordis_patch=text)
+        assert result.returncode == 0, result.stderr
+        assert (rebuilt_home / ".dsh/cordis.patch.yml").read_text() == text
 
 
 def test_install_script_verifies_the_provider_entries() -> None:
@@ -605,6 +624,124 @@ def test_install_function_fails_loudly_when_the_opencode_go_route_is_missing(tmp
 # --- README ------------------------------------------------------------------
 
 
+def _readme_bash_block(section: str, needle: str) -> str:
+    text = README.read_text().split(f"### {section}\n", 1)[1].split("\n### ", 1)[0]
+    blocks = [
+        block for block in re.findall(r"^```bash\n(.*?)\n```$", text, re.MULTILINE | re.DOTALL) if needle in block
+    ]
+    assert len(blocks) == 1, f"expected one {section!r} block containing {needle!r}"
+    return blocks[0]
+
+
+def _run_readme_migration(home: Path, bin_dir: Path) -> subprocess.CompletedProcess[str]:
+    script = _readme_bash_block("旧 settings.yaml からの移行", "# BEGIN maatlog managed provider config")
+    return subprocess.run(
+        ["bash", "-eu", "-c", script],
+        cwd=DEVCONTAINER_DIR.parent,
+        env={**os.environ, "HOME": str(home), "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_readme_migration_initializes_empty_patch_spellings(tmp_path: Path) -> None:
+    cases = ("[]\n", "[ ]\n", "null\n", "~\n", "{}\n", "{ }\n", "[] # empty\n", "", " \n", None)
+    for index, existing in enumerate(cases):
+        case_dir = tmp_path / f"case-{index}"
+        case_dir.mkdir()
+        bin_dir = case_dir / "bin"
+        bin_dir.mkdir()
+        _write_executable(bin_dir / "dsh", "#!/bin/bash\nprintf '%s\\n' '- id: llm-pi-ai'\n")
+        home = case_dir / "home"
+        target = home / ".dsh/cordis.patch.yml"
+        target.parent.mkdir(parents=True)
+        if existing is not None:
+            target.write_text(existing)
+        result = _run_readme_migration(home, bin_dir)
+        assert result.returncode == 0, result.stderr
+        text = target.read_text()
+        assert text == DSH_CORDIS_PATCH.read_text(), f"invalid initialization for {existing!r}"
+        backup = target.with_suffix(".yml.bak")
+        assert backup.exists() == (existing is not None)
+        if existing is not None:
+            assert backup.read_text() == existing
+        result = _run_readme_migration(home, bin_dir)
+        assert result.returncode == 0, result.stderr
+        assert target.read_text() == text
+        assert backup.exists() == (existing is not None)
+        if existing is not None:
+            assert backup.read_text() == existing
+
+
+def test_readme_migration_keeps_existing_content_on_repeated_application(tmp_path: Path) -> None:
+    managed = "# BEGIN maatlog managed provider config\n- id: llm-commandcode\n# END maatlog managed provider config\n"
+    for index, existing in enumerate(("- id: user-entry\n  config: {}\n", managed, "# keep me\n", "# keep me")):
+        case_dir = tmp_path / f"case-{index}"
+        case_dir.mkdir()
+        bin_dir = case_dir / "bin"
+        bin_dir.mkdir()
+        _write_executable(bin_dir / "dsh", "#!/bin/bash\nprintf '%s\\n' '- id: llm-pi-ai'\n")
+        home = case_dir / "home"
+        target = home / ".dsh/cordis.patch.yml"
+        target.parent.mkdir(parents=True)
+        target.write_text(existing)
+        result = _run_readme_migration(home, bin_dir)
+        assert result.returncode == 0, result.stderr
+        text = target.read_text()
+        assert text.startswith(existing)
+        assert text.count("# BEGIN maatlog managed provider config") == 1
+        if existing.startswith("# keep me"):
+            assert text == existing + "\n" + DSH_CORDIS_PATCH.read_text()
+        if existing == managed:
+            assert text == existing
+        backup = target.with_suffix(".yml.bak")
+        assert backup.exists() == (existing != managed)
+        result = _run_readme_migration(home, bin_dir)
+        assert result.returncode == 0, result.stderr
+        assert target.read_text() == text
+        assert backup.exists() == (existing != managed)
+        if existing != managed:
+            assert backup.read_text() == existing
+
+
+def _run_readme_dump_check(tmp_path: Path, dump_config: str) -> subprocess.CompletedProcess[str]:
+    block = _readme_bash_block("検証", 'TMP_DSH="$(mktemp')
+    script = block.split('dsh --profile pi-tui --dump-config > "$TMP_DSH/dump.yml"\n', 1)[1]
+    (tmp_path / "dump.yml").write_text(dump_config)
+    return subprocess.run(
+        ["bash", "-c", script],
+        env={**os.environ, "TMP_DSH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_readme_dump_check_accepts_complete_config(tmp_path: Path) -> None:
+    result = _run_readme_dump_check(tmp_path, PROVIDER_DUMP_CONFIG_PI_TUI)
+    assert result.returncode == 0, result.stderr
+
+
+def test_readme_dump_check_rejects_incomplete_config(tmp_path: Path) -> None:
+    needles = (
+        "id: llm-pi-ai",
+        "opencode-go",
+        "id: llm-commandcode",
+        "apiBase: https://api.commandcode.ai",
+        "provider: opencode-go",
+        "enabled: false",
+    )
+    cases = ["", "opencode-go\n"]
+    cases.extend(
+        "\n".join(line for line in PROVIDER_DUMP_CONFIG_PI_TUI.splitlines() if needle not in line) + "\n"
+        for needle in needles
+    )
+    for index, dump_config in enumerate(cases):
+        case_dir = tmp_path / f"case-{index}"
+        case_dir.mkdir()
+        result = _run_readme_dump_check(case_dir, dump_config)
+        assert result.returncode != 0, f"incomplete dump was accepted: {dump_config!r}"
+
+
 def test_readme_documents_the_dsh_setup() -> None:
     text = README.read_text()
     for needle in (
@@ -626,5 +763,8 @@ def test_readme_documents_the_dsh_setup() -> None:
         "mktemp -d",
         "--allow-scripts=",
         "deepseek-official",
+        "編集の有無によらず",
+        "以後のリビルドでは更新されない",
+        "既存 block の更新には使わない",
     ):
         assert needle in text, f"{needle} missing from .devcontainer/README.md"

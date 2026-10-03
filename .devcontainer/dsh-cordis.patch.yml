@@ -9,7 +9,7 @@
   config:
     enabled: false
 
-# BEGIN maatlog managed provider config — do not edit inside this block.
+# BEGIN maatlog managed provider config — rebuilds do not update this block.
 # OpenCode Go は pi-ai catalog の opencode-go route を使う。provider-level の
 # baseURL を書くと catalog の endpoint を上書きして 404 になるため書かない。
 - id: llm-pi-ai
