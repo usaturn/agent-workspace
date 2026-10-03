@@ -5,9 +5,13 @@ description: Use when handed a directory of review results (e.g. `reviews/BRANCH
 
 # Review Fix Planning
 
-Select only the findings that are still alive at the current HEAD, then reach a fix plan through a Spec and an explicit approval.
+Select the findings that are still alive at the current HEAD, decide for each whether **this PR** has to fix it, then reach a fix plan through a Spec and an explicit approval.
 
-**Core principle: a review is advice about a past HEAD. A finding that does not reproduce against current code is not a finding.**
+**Core principles:**
+
+- A review is advice about a past HEAD. A finding that does not reproduce against current code is not a finding.
+- Validity and adoption are separate decisions. A valid finding is fixed in this PR only when it meets a criterion in **Decision rules**; every other finding is recorded with its reason and carried over.
+- Zero findings is not the end condition. A round ends by **Ending a round**, and every round's decisions are recorded on the PR for the next round.
 
 ## PR 修正ループの private planning request
 
@@ -22,6 +26,10 @@ Select only the findings that are still alive at the current HEAD, then reach a 
 
      Never read source/test under verification from working-tree files. 利用者の primary files を編集しない。挙動再現が必要な場合だけ、HEAD が同じと確認できる controller-owned registered repro worktree を使う。所有・登録・HEAD を確認できない repro workspace は使わず停止する。
 2. 確認後、request-inspect が返した `manifest_path` の manifest（当該 round の finding の ID・内容・出典）と、そこから参照される当該 round のレビュー成果物だけを使う。全 finding を manifest の順序・ID・source のまま一つずつ分類し、`reason` に元分類の根拠、`decision_reason` に採否の理由を残す。古い review files、別モデルの結果、current request に無い ID を足さない。
+   - 採否は下記の **Decision rules** で決める。元分類 `fix` にしてよいのは基準 `H` か `D1` を満たす finding だけで、`decision_reason` の先頭に `H:` か `D1:` を書く。`D1:` では、reviewer の `content` にある再現の記録（コマンド・場所・条件・結果）、利用経路、結果の種類、PR 起因の 4 条件を確かめた結果を書く。
+   - 元分類 `hold` は Decision rules の Hold の範囲（PR 起因の、数行で除ける潜在バグ）だけにする。`hold_action=fix` で Fix になるため、Skip・Resolved・検証未完了を `hold` にしない。
+   - 成立すれば `H` か `D1` になるのに必要な確認が終わらない finding があれば、分類を作らず、下記の `fail` を `--reason '確認不足: <ID>: <足りない確認>'` で一度だけ実行して停止する（loop の入力には検証未完了の分類が無い）。
+   - loop はまだ判断の記録を読み書きしないので、前の巡の判断の引き継ぎと状況コメントの投稿はしない（引き継ぎは別 Issue の対応まで行わない）。
 3. Controller request が指定する input JSON は `{"schema_version":1,"findings":[...]}`。各 finding は必ず `id`、`original_disposition` (`resolved` / `fix` / `hold` / `skip`)、`reason`、`decision_reason` を含める。入力キーはこの 4 つと下記の Fix details（`fix_approach`・`change_targets`・`verification`・`verification_argv`）だけであり、`source` などこれ以外のキーを入力に含めない（出典と内容は helper が manifest から付ける）。元分類が `fix` の指摘と、元分類が `hold` でも有効な `hold_action=fix` により最終 Fix になる指摘は、どちらも安全で具体的な `fix_approach`、`change_targets`、`verification`、`verification_argv` を必須とする。`change_targets` は repository 相対パスの配列、`verification` は検証内容を説明する文字列、`verification_argv` は argv 配列の配列とし shell string にしない。対象や関連検証を COMMITTED 対象コードから具体化できない、または安全な検証 command を定義できない場合は、詳細を作り上げず STOP する。最終 disposition が Fix でない指摘に実装 details を付けない。`final_disposition` や Spec path を作らず、Hold 変換と Spec 生成は helper に任せる。
 4. incoming path に直接 Write/Edit せず、controller が提示した request-bound `input-write` command に shell-safe に single-quote した JSON の here-string で JSON を標準入力から渡す。input-write は完全な JSON で一度だけ実行する。既存の入力は上書きできないため、拒否されたら再実行せず停止する。stale / invalid / escaping request の拒否は helper に任せ、拒否されたら停止する。その後、controller が提示した `plan-complete --request ... --main-root ... --findings ...` を一度実行する。helper が current manifest coverage / finding order / schema / Hold policy を再検証し、canonical `docs_draft/superpowers/` Spec と typed plan を保存する。結果を controller へ返したら終了する。安全な Fix や検証を定義できない、request-inspect が一致しない、input-write が拒否したなど、成果を作らずに停止するときは、controller が提示した `fail --request ... --main-root ... --reason '<一行の理由>'` を一度だけ実行してから停止する。plan-complete が拒否した場合も、入力を作り直さず再実行もせずに同じ `fail` を一度だけ実行して停止する。helper が既に失敗結果を記録していれば `fail` は拒否されるので、それ以上何もしない。
 5. この分岐は自動実装ループが明示的に許可した private phase であり、standalone の「Spec 提示後にユーザ承認まで待つ」手順を適用しない。ただし planner 自身はコードを編集せず commit/push も行わない。採用された Fix を実装するのは別の controller 起動 executor だけである。
@@ -44,8 +52,15 @@ If the request is only to land already-approved, already-implemented review-fix 
 
 Otherwise, create one task per procedure item using the runtime's plan/todo facility (for Codex, use `update_plan`) before starting.
 
-1. **Fix the scope** — read every file under the resolved review directory. Record the target HEAD stated at the top of each. Multiple generations of HEAD are the norm. Review artifacts are often gitignored and uncommitted (this repository's `reviews/` is), but anything inside the given directory is valid input regardless of its Git tracking state.
-2. **Identify the current HEAD** — confirm the tip of the reviewed branch / PR with `git` / `gh`. Fix the reviewed PR's repository here too: `PR_REPO` is its `owner/name`, and `MAIN_ROOT` resolves the way `pr-review` does — `usaturn/maatlog-poc` → the parent toplevel `$TOPLEVEL` (`git rev-parse --show-toplevel` in the parent checkout), `usaturn/maatlog` → the verified public submodule at `$TOPLEVEL/public` (`git -C "$TOPLEVEL/public" remote get-url origin` must equal `submodule.public.url` in `.gitmodules`), anything else → stop. Skill helpers such as `upsert_pr_comment.py` exist only in the parent repository, so resolve them from `$TOPLEVEL`, never `$MAIN_ROOT`.
+1. **Fix the scope and the seats** — read every file under the resolved review directory. Review artifacts are often gitignored and uncommitted (this repository's `reviews/` is), but anything inside the given directory is valid input regardless of its Git tracking state. For each file record its seat: the file name, the model and runtime from its `- レビュアー:` line (an old-format file without it: the file name, runtime `unknown`, and why), the HEAD and Mode of the last `## Review history` row, and the Merge recommendation. Multiple generations of HEAD are the norm.
+2. **Identify the current HEAD and the prior decisions** — confirm the tip of the reviewed branch / PR with `git` / `gh`. Fix the reviewed PR's repository here too: `PR_REPO` is its `owner/name`, and `MAIN_ROOT` resolves the way `pr-review` does — `usaturn/maatlog-poc` → the parent toplevel `$TOPLEVEL` (`git rev-parse --show-toplevel` in the parent checkout), `usaturn/maatlog` → the verified public submodule at `$TOPLEVEL/public` (`git -C "$TOPLEVEL/public" remote get-url origin` must equal `submodule.public.url` in `.gitmodules`), anything else → stop. Skill helpers such as `upsert_pr_comment.py` exist only in the parent repository, so resolve them from `$TOPLEVEL`, never `$MAIN_ROOT`. Then read the decisions already recorded on the PR (`references/round-records.md` §1):
+
+   ```bash
+   gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
+     | uv run --no-project python "$TOPLEVEL/.agents/scripts/review_records.py" fold --repo "$PR_REPO" --pr "$PR_NUMBER"
+   ```
+
+   If this fails, stop and report the comment ID and the problem: decisions cannot be carried over. This round's number is the largest recorded round + 1 (1 when there is none). This round's reviewed HEAD is the HEAD the re-run seats reviewed. A seat whose last Review history HEAD is older is a stale seat: its Approve is not an approval of the current HEAD, its decided findings are carried over, and only its undecided findings are verified.
 3. **Verify each finding against COMMITTED content at the current HEAD** — read with `git show <HEAD>:<path>`. A committed source or test blob at `REVIEWED_HEAD` for a cited path is valid verification evidence. For behavioural findings, reproduce in an isolated worktree whose path and reviewed HEAD are separate arguments:
 
    ```bash
@@ -56,6 +71,8 @@ Otherwise, create one task per procedure item using the runtime's plan/todo faci
    ```
 
    `WT` is a unique temporary path outside the main checkout. If the SHA does not match, stop and do not use that worktree as evidence. Anything that does not reproduce drops to "resolved".
+
+   Also settle, per finding, what **Decision rules** needs: the PR relation against the base (`git merge-base` with the PR base; the commit that brought the code in; whether the base behaves the same), the D1 conditions for a reproduced finding, and the same-cause sites for a finding headed to Fix. When a check cannot be completed, keep the gap; do not turn it into "did not reproduce".
 
    **Never read the source/test under verification from working-tree files.** A working tree may carry someone's uncommitted changes and will produce false "already fixed" verdicts. This misjudgement has actually occurred. This constrains verification evidence only; it does not apply to reading the review artifacts that are the input.
 
@@ -68,10 +85,12 @@ Otherwise, create one task per procedure item using the runtime's plan/todo faci
    ```
 
    If `worktree remove` fails, do not `rm -rf` the parent (that would leave git's worktree registration pointing at a missing path). Stop, report the full paths of `$WT` and `$REPRO_ROOT`, and leave the directory for `.devcontainer/cleanup-workspace.bash`. Do not hand-assemble `rm -rf` without `worktree remove`.
-4. **Sort every finding into the four buckets below.**
+4. **Decide every finding** with **Decision rules**, carrying over the prior decisions.
 5. **Invoke `superpowers:brainstorming`** — bring the triage to it, let it classify the path (spike / bounded / architectural), and work the design in that path's style.
 6. **Write the Spec** — always, whatever the path (see below).
-7. **Stop for approval** — present the Spec and do not start implementing until the user explicitly says to proceed. Posting **PR status comment before finishing** without implementation is optional (任意); it is required only after landing. After that implementation is done, follow **After implementation**.
+7. **End the round** — pick the outcome with **Ending a round**.
+   - Fix or Hold left → stop for approval: present the Spec and do not start implementing until the user explicitly says to proceed (`awaiting_approval`; posting the status comment now is optional (任意)). After that implementation is done, follow **After implementation**.
+   - `no_fix_needed` or a `stopped_*` outcome → post the round's status comment now (required) and finish. There is nothing to approve: no implementation approval wait, no empty commit.
 
 ## After implementation
 
@@ -79,11 +98,13 @@ This section runs only after the user has explicitly approved the Spec and the F
 
 **Landing recipe — do this, in this order:**
 
-1. Run **only the tests related to the implementation**: the verification method recorded per Fix item in the Spec, tests that cover the files you changed, and tests added as part of the Fix.
-2. If they fail: fix them. Do not commit.
-3. `git fetch origin` and confirm the reviewed branch tip. If the related tests pass: commit on the reviewed branch (the existing PR's head). Not `main`. Not a new `*-review-fixes` branch.
-4. `git push` that branch to the **existing PR**. Confirm the push succeeded. If it is rejected, rebase or merge, re-run the related tests, and push again. Do not open a new PR. Do not present the `finishing-a-development-branch` menu.
-5. Run **PR status comment before finishing** before reporting completion.
+1. Confirm the PR head is still the HEAD the plan was made for. If it moved, re-check the moved range against the Spec before going on; if you cannot, stop.
+2. Run **only the tests related to the implementation**: the verification method recorded per Fix item in the Spec, tests that cover the files you changed, and tests added as part of the Fix.
+3. Self-check before the push, only for the points that apply to the adopted changes, and write the result in the Spec: it stops where intended when a declared precondition fails; a failing step does not carry on against the wrong target; no same-kind site is left unfixed and no two places now state different things; no unadopted finding, feature, or unrelated improvement slipped in.
+4. If the tests fail: fix them. Do not commit.
+5. `git fetch origin` and confirm the reviewed branch tip. If the related tests pass: commit on the reviewed branch (the existing PR's head) — one commit per round as a rule. Not `main`. Not a new `*-review-fixes` branch. Do not rewrite or force-push existing commits to reduce their number.
+6. `git push` that branch to the **existing PR**. Confirm the push succeeded. If it is rejected, rebase or merge, re-run the related tests, and push again. Do not open a new PR. Do not present the `finishing-a-development-branch` menu.
+7. Run **PR status comment before finishing** with `outcome: fixes_pushed` and the pushed `commit` before reporting completion.
 
 If there is no open PR for the reviewed branch, stop and report. Do not create one unless the user asks. Do not post a comment either.
 
@@ -91,55 +112,68 @@ If there is no open PR for the reviewed branch, stop and report. Do not create o
 
 **Not a landing gate:** the full verifier of the reviewed PR's repository (`./scripts/ci/verify.sh full` in `usaturn/maatlog`, `./scripts/ci/verify-devenv.sh` in `usaturn/maatlog-poc`; CI still runs it on the existing PR), the whole suite, `superpowers:verification-before-completion`'s full-suite rule, `superpowers:finishing-a-development-branch`.
 
-Example: Spec verification named `uv run pytest tests/theme/test_rail.py` — an application change, so the reviewed PR is `usaturn/maatlog` #142 and `MAIN_ROOT` is the verified `public/` checkout. That file plus tests covering the CSS you changed pass. Commit on `feature/issue-102-author-right-rail` and `git -C "$MAIN_ROOT" push origin HEAD` to the public PR, with `PR_REPO=usaturn/maatlog` for the status comment. Do not run `./scripts/ci/verify.sh full` first. Do not open `feature/issue-102-review-fixes`. After the push, create or update the status comment on that same PR.
+Example: Spec verification named `uv run pytest tests/theme/test_rail.py` — an application change, so the reviewed PR is `usaturn/maatlog` #142 and `MAIN_ROOT` is the verified `public/` checkout. That file plus tests covering the CSS you changed pass. Commit on `feature/issue-102-author-right-rail` and `git -C "$MAIN_ROOT" push origin HEAD` to the public PR, with `PR_REPO=usaturn/maatlog` for the status comment. Do not run `./scripts/ci/verify.sh full` first. Do not open `feature/issue-102-review-fixes`. After the push, update this round's status comment on that same PR.
 
 A parent environment PR works the same way on the parent route: `PR_REPO=usaturn/maatlog-poc`, `MAIN_ROOT` is the parent toplevel, and the parent's full verifier `./scripts/ci/verify-devenv.sh` is likewise not a landing gate.
 
 ## PR status comment before finishing
 
-The purpose of this comment is only a durable record for later agents and reviewers. It is not a stall remedy for waiting on completion notices; stalls are the monitor's (Monitor / PID) problem.
+The purpose of this comment is only a durable record for later agents and reviewers: the next round's reviewers and planner read its record as their input. It is not a stall remedy for waiting on completion notices; stalls are the monitor's (Monitor / PID) problem.
 
 The comment must stand alone: a reader with only the PR can understand the decisions without the Spec.
 
-**Required only after landing (only after landing turns with commit / push).** If this turn implements through landing, post once after landing. If this turn stops for approval without implementation, posting is optional (任意). Update this agent's existing comment when one exists; otherwise create a new one. Other agents' comments may be read but must not be edited.
+**One comment per round, carrying the round's record.** The record is review-records v1 (format: `.agents/review-records.md` §6–7). Build it, check it, and post it with `references/round-records.md`. The helper puts this agent's marker `<!-- review-fix-planning:agent:<id> -->` on line 1, the round marker on line 2, and the record block at the end; you write only the body below. Never edit another round's comment or another agent's comment.
+
+| Round outcome | Status comment |
+| --- | --- |
+| `fixes_pushed` | Required, after the push |
+| `no_fix_needed`, `stopped_*` | Required |
+| `awaiting_approval` | Optional (任意). If posted, update the same round's comment after approval and push |
 
 **Do not post** when the reviewed branch has no open PR. As elsewhere, do not create one; report in chat and stop.
 
 **Repository:** set `PR_REPO` to the `owner/name` holding the reviewed PR. The helper never infers it from the working directory, so a PR number alone cannot reach the wrong repository.
 
-**Model identifier:** set `MODEL_NAME` to the exact identifier the runtime presents. Do not guess from filenames or family names. If it cannot be obtained, stop and ask instead of posting.
+**Model identifier:** set `MODEL_NAME` to the exact identifier the runtime presents (the record's `planner.model`). Do not guess from filenames or family names. If it cannot be obtained, stop and ask instead of posting.
 
-**Write the comment in Japanese.** Use only these three headings, in this order. Do not paste the full Spec. On an early stop, write what is known and mark unfinished sections as `未実施`. A landing-only request still summarises the approved Spec under レビュー状況 and 作業判断; do not re-verify.
+**Write the comment in Japanese.** Use only these three headings, in this order. Do not paste the full Spec. On an early stop, write what is known and mark unfinished sections as `未実施`. A landing-only request still summarises the approved Spec under レビュー状況 and 作業判断; do not re-verify. When the round ends without anything left to fix, write 「今回の方針で追加修正する項目はない」; never write that all findings were resolved while Skip remains.
 
 ```markdown
 ## review-fix-planning（<MODEL_NAME>）
 
-対象 PR: #<N>（`<branch>`） / 現行 HEAD: `<sha>`
+対象 PR: #<N>（`<branch>`） / 巡: <n> / レビュー対象 HEAD: `<sha>` / 現行 HEAD: `<sha>`
 
 ### レビュー状況
-- 入力: `<review-dir>`（読んだファイルと各対象 HEAD）
-- 分類: 解消済み N / 対応する N / 判断保留 N / 対応しない N
+- 席構成: 表（レビューファイル・モデル・ランタイム・レビュー HEAD・Mode・この巡で再実行・Merge recommendation）
+- 入力から外したファイルと理由（この巡で再実行されていない席など）
+- 前の巡の判断: N 件（巡 <n> まで）
+- 分類: 解消済み N / 対応する N / 判断保留 N / 対応しない N / 検証未完了 N（計 N。うち引き継ぎ N）
 
 ### 作業判断
-- 対応する: 各 ID と (a)–(d) と一行
+- 対応する: 判断 ID（`@<検出時 HEAD>` まで）— 基準（H / D1 / N）— 一行
 - 判断保留: あるなら一行。ユーザが選んだ結果
-- 対応しない: 全件を ID と一行理由で記載する（件数要約のみにしない）
+- 対応しない: 全件を判断 ID・一行の理由・見直す条件で記載する（件数要約のみにしない。引き継いだものは「（引き継ぎ）」、持ち越し先があれば書く）
 - 解消済み: 件数と代表根拠
+- 検証未完了: 件数と足りない確認
+- 同種箇所の確認: Fix ごとの範囲と結果
+- 要確認: 既存の Critical / High があれば、影響と持ち越し先（人による確認が必要）
 
 ### 作業結果
 - このターン: 計画のみ | push 済み | 途中停止
 - Spec: `<path>`（gitignore 対象でローカルにしか無い）または未作成
 - commit / push: `<sha>` またはしていない
-- 次: 承認待ち | 完了 | 停止理由
+- 巡の結果: <outcome の表示> — 理由
+- 次: 承認待ち | 次の巡のレビュー | 完了（今回の方針で追加修正する項目はない） | 停止理由
 ```
 
 ```bash
 TOPLEVEL="$(git rev-parse --show-toplevel)"   # run from the parent checkout
 HELPER="$TOPLEVEL/.agents/skills/review-fix-planning/scripts/upsert_pr_comment.py"
-uv run --no-project python "$HELPER" --pr "$PR_NUMBER" --repo "$PR_REPO" --model-name "$MODEL_NAME" <<EOF
+uv run --no-project python "$HELPER" --pr "$PR_NUMBER" --repo "$PR_REPO" --model-name "$MODEL_NAME" \
+  --records-file "$ROUND_JSON" <<EOF
 ## review-fix-planning（$MODEL_NAME）
 
-対象 PR: #$PR_NUMBER（\`$HEAD_BRANCH\`） / 現行 HEAD: \`$HEAD_SHA\`
+対象 PR: #$PR_NUMBER（\`$HEAD_BRANCH\`） / 巡: $ROUND / レビュー対象 HEAD: \`$REVIEWED_HEAD\` / 現行 HEAD: \`$HEAD_SHA\`
 
 ### レビュー状況
 ...
@@ -150,28 +184,108 @@ uv run --no-project python "$HELPER" --pr "$PR_NUMBER" --repo "$PR_REPO" --model
 EOF
 ```
 
-The helper prefixes `<!-- review-fix-planning:agent:<sanitized> -->` and updates only the comment that already carries that marker. Do not use `gh pr comment --edit-last`; that would overwrite another agent sharing the same GitHub account. If the helper fails, stop and report stderr; do not assemble a substitute `gh` call. Multiple comments with this agent's marker are also a stop.
+The helper validates the record, checks that the PR is open and its head is the round's HEAD (`commit` for `fixes_pushed`, otherwise `reviewed_head`), checks the record against every other trusted record, and then creates this round's comment or updates the one comment whose first two lines are this agent's marker and this round's marker. Do not use `gh pr comment --edit-last`; that would overwrite another agent sharing the same GitHub account. If the helper fails (exit 64), read stderr: correct the record when the problem is in it, otherwise stop and report. Never fall back to a post without `--records-file` or to a hand-built `gh` call. Two comments for the same round are also a stop.
 
-## The classification contract
+## Decision rules
 
-Place every finding in exactly one bucket and report a count per bucket.
+Decide validity and adoption separately. Record for every finding:
 
-| Bucket | What belongs here |
-|---|---|
-| **Resolved** | Verified against current HEAD and does not reproduce. Add a one-line basis (commit, line) |
-| **Fix** | Only what satisfies one of:<br>(a) a malfunction reproduced at current HEAD<br>(b) a statement (code comment, docs) confirmed factually wrong at current HEAD<br>(c) restoring a regression guard that was removed without reason<br>(d) the user asked for that specific finding by name |
-| **Hold** | Not the above, but a **few-line fix that removes a latent bug**. This only. Offer it in one line and let the user choose |
-| **Skip** | Everything else. Write a one-line reason |
+| Item | Content |
+| --- | --- |
+| Identity | `<review file>#<finding ID>@<detection HEAD>` — the same ID in another seat is a different finding |
+| Verified against | Repository, PR, current HEAD, and the base commit compared with |
+| Validity | Holds at current HEAD / confirmed resolved / verification not finished |
+| PR relation | `introduced` (the PR brought it in) / `surfaced` (the PR exposed a latent defect of existing code) / `preexisting` / `unknown`. Do not judge by "is the bad line in the diff" alone; reproducing today does not make it PR-caused |
+| Change kind | Defect fix / feature / spec change / optional improvement |
+| Severity | The review's Severity, and a re-evaluated one with its reason |
+| Adoption | State, criterion, and reason |
 
-**Skip is the default.** Anything failing (a)–(d) lands there. Adding documentation and adding tests are both work — do not slip them in because they are cheap.
+| State | What belongs here | Criterion |
+| --- | --- | --- |
+| **Resolved** (`resolved`) | Verified against current HEAD and does not reproduce or hold. Add a one-line basis (commit, line) | — |
+| **Fix** (`fix`), required | Holds at current HEAD, PR-caused (`introduced` / `surfaced`), and Critical or High — a re-evaluated severity counts only with its stated impact | `H` |
+| **Fix** (`fix`), required | Meets all four D1 conditions below, whatever the severity label | `D1` |
+| **Fix** (`fix`), additional | The user named this finding for this PR. Record why, the scope, and the verification, and keep it apart from the required fixes | `N` |
+| **Hold** (`hold`) | A PR-caused latent bug confirmed in committed code that a few lines remove and that does not yet break the normal usage path. This only. Offer it in one line and let the user choose | — |
+| **Unverified** (`unverified`) | Would meet `H` or `D1` if it holds, but a required check could not be completed | — |
+| **Skip** (`skip`) | Everything else. Write a one-line reason and the condition for revisiting it | — |
 
-Typical Skip material:
+**Skip is the default.** Anything failing `H`, `D1`, and `N` lands there unless it fits Hold or Unverified exactly.
 
-- **Questions of intended behaviour** ("which behaviour is correct?") — do not put these in Hold and do not ask the user. Skip them and leave the question as one line in the Spec
-- **Compatibility that only affects third-party themes or downstream users** — skip when the first-party path is self-consistent
-- Future-proofing, conservative over-approximation of performance, Info-level omissions
+- **Medium, Low, Info** are Skip even when PR-caused, except under `D1` or `N`. "It is a small fix", "it is only docs", "it only adds a test", "several models flagged it" are not reasons to adopt.
+- **A blanket instruction is not `N`.** 「レビューに対応して」「進めて」 approve work, not every finding or feature. `N` needs the user to identify the finding.
+- **Re-evaluating severity** is allowed with the impact that justifies it; record the original, the new value, and why in the Spec. Never raise a severity only to adopt the finding.
+- **Preexisting problems** are not Fix because they reproduce today. A preexisting Critical / High is never hidden as "out of scope": record its impact and carry-over, and report it as needing human confirmation in the status comment and in chat.
+- **Features, spec extensions, future-proofing, optional improvements** are Skip whatever the severity, recorded as separate Issue / PR candidates. Widening the PR needs the user's explicit approval of that scope change; a normal approval does not imply it.
+- **Questions of intended behaviour** ("which behaviour is correct?") are Skip with the question left as one Spec line — not Hold, and do not ask the user.
+- **Compatibility that only affects third-party themes or downstream users** is Skip when the first-party path is self-consistent. A question a repository policy file (CLAUDE.md and friends) has settled is Skip, citing that policy.
+- **A wrong statement or a removed regression guard is not a criterion by itself.** Judge it by its consequence with `H`, `D1`, Hold, or Skip.
+- **Carry-over:** a Skip worth tracking gets a carry-over (an existing Issue first, otherwise a one-line candidate with content, impact, source, and why not now). Create Issues only when the user allows; a failed carry-over never extends the fix loop.
 
-A question a repository policy file (CLAUDE.md and friends) has already settled goes to Skip, citing that policy.
+### Unverified
+
+- A failed command, a missing environment, a timeout, or unread code is not "did not reproduce" and not "resolved".
+- Use `unverified` only when the decision depends on the missing fact (it would be `H` or `D1`). A finding that would stay Skip even if it holds is Skip; say so in the reason.
+- Never put it in Resolved, Skip, or Hold, and never let `hold_action=fix` adopt it.
+- Fix items can still be planned and landed. While `unverified` remains, the round cannot end as `no_fix_needed`; with no Fix left it ends as `stopped_insufficient_verification`, listing the missing checks.
+
+### D1
+
+The user's decision D1 (`.agents/review-records.md` §5): a finding meeting all four conditions is Fix whatever its severity label. Confirm them against committed content at the current HEAD.
+
+1. **A reproduction record exists** — the reviewer's `再現: 実行した` with its command, place, conditions, and result, or your own reproduction in the isolated worktree. A record from an older HEAD counts only after `git diff` shows the involved paths unchanged, or after you re-run it. Inference is not reproduction.
+2. **The usage path is normal** — entry, input, and environment are all within ordinary use (a documented entry; inputs real use produces; the supported environment as it really is, without settings it does not have).
+3. **The result is a stop or a wrong result** — a slower run, a late notice, or more logs are not.
+4. **PR-caused** — `introduced` or `surfaced`.
+
+Write `d1` in the record (`references/round-records.md` §3). A finding without a reproduction record is never D1.
+
+### Hold
+
+Hold is only the few-line latent-bug fix offered for the user's choice. Never Hold: findings not adopted only because their severity is low (maintainability, docs, performance), findings whose truth is unverified, features or decisions about intended behaviour, and preexisting problems unrelated to the PR. The loop's `hold_action=fix` applies to Hold only, so Hold must never become a back door for Skip, Resolved, or Unverified findings.
+
+### Same cause
+
+- The same problem from several seats is one decision whose sources keep every original ID. The number of votes is not evidence of severity.
+- Before fixing a finding, find the other sites with the same cause. Limit the search to that cause and its direct reach (the PR diff and the callers and callees involved). Use the reviewer's `同種箇所` when present, after confirming it at the current HEAD; otherwise state the property, range, search command, and result yourself. This is the only search beyond what the reviews raised.
+- Apply these same rules to any preexisting site you find; do not grow the search into unrelated bugs or repository-wide cleanup.
+
+### Fix plan
+
+- Plan only the change that removes the defect and the check that prevents its return. Prefer checking a precondition once and stopping over adding the same guard to every step; compare removing or simplifying existing machinery with adding a new branch or mechanism.
+- Do not add another copy of an existing rule: align with the existing implementation or merge the copies. Do not duplicate one judgement across README, skills, and scripts; do not grow this into scripting every document or a new shared framework.
+- A change that claims "the same rule" or "equivalent" includes a test that shows they agree.
+- A change that adds a rejection or a check lists, in the Spec, the real inputs that must keep being accepted (multi-line free text, a different submodule state, ...) and tests them.
+- Do not drop a needed test to make the change smaller; cover same-kind cases in one parametrised test where possible.
+- Per Fix, the plan states the cause and sites, the changes adopted and the changes not added, the verification, and the same-cause range with its result.
+
+### Prior decisions and re-raised findings
+
+- `skip` is inherited. Re-evaluate it only with new evidence (`.agents/review-records.md` §8.2): a reproduction not in the record, a reproduction showing another usage path or result, a code change that alters the conditions, or the user's instruction. New wording, another seat raising it, or a higher severity label is not new evidence.
+- A previous round's `fix` is always re-checked at the fixed HEAD: resolved → `resolved` (changed), still there → `fix` (inherited, keeping its `d1`).
+- A `resolved` finding that reproduces again is a regression (`changed`).
+- A defect introduced by a previous fix is a new PR-caused decision under the same rules; never drop it as "a second-round finding".
+
+## Ending a round
+
+| Situation | `outcome` |
+| --- | --- |
+| Fix or Hold is left and waits for the user's approval | `awaiting_approval` |
+| The approved Fix items are implemented and pushed | `fixes_pushed` |
+| The required checks are complete and nothing is left to fix in this round | `no_fix_needed` |
+| No Fix is left, and an unverified finding or a required re-review remains | `stopped_insufficient_verification` |
+| The caller's limit on fix rounds (the user's instruction or the loop setting) is reached | `stopped_iteration_limit` |
+| No progress: the same `fix` is still unresolved after two `fixes_pushed` rounds | `stopped_no_progress` |
+| Any other stop | `stopped_other` |
+
+- A verified Critical / High (`H`) or a `D1` left means the round is not `no_fix_needed`.
+- With none of those, an important unverified candidate, an unre-verified finding, a missing required check, or a substantial unread area is still insufficient verification. When a re-run seat says `Needs manual verification`, confirm each of its reasons has a decision.
+- A stale seat's Approve is not an approval of the current HEAD. A round with no re-run seat cannot end as `no_fix_needed`, and the helper refuses a record whose HEAD is not the PR head.
+- After `fixes_pushed`, do not report the review as complete until the fixed HEAD has been reviewed.
+- Ending means leaving the fix loop for the merge decision. It is not a GitHub approval, a CI result, or any other merge condition, and this skill never merges.
+- A round with zero Fix writes a short Spec with the decisions and their reasons, posts its status comment, and stops. Do not design new fixes for it, do not wait for an implementation approval, and do not commit.
+- An unselected Hold keeps waiting for the user's choice; never mark it done or out of scope silently.
+- The limit belongs to the caller; this skill keeps no counter of its own.
 
 ## The Spec is mandatory on every path
 
@@ -180,9 +294,15 @@ A question a repository policy file (CLAUDE.md and friends) has already settled 
 - Location: follow the repository's own rule (in this repository, `"$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" root)/docs_draft/superpowers/"` — always the parent's main worktree; in a session started from a linked worktree, `$TOPLEVEL` is that worktree, so never write directly under `$TOPLEVEL/docs_draft/`; a Spec must never go under `$MAIN_ROOT` when `MAIN_ROOT` is `public/`, because that is the public repository's checkout and not a place for the parent's development artifacts)
 - Naming: `YYYY-MM-DD-<topic>-review-fixes-design.md`
 - Required contents:
-  - Every finding and its bucket (drop none)
-  - A one-line basis for each Resolved and each Skip
-  - Fix approach and verification method per Fix item
+  - Every finding and its state (drop none), and which decision each source belongs to
+  - Per finding: the PR relation and its basis (the base commit compared with), the change kind, the review's severity and any re-evaluation, the state with its criterion and reason
+  - Required Fix items apart from additional ones (`N`, a Hold the user chose)
+  - Decisions inherited, and decisions changed with why
+  - Unverified findings and the missing checks
+  - Per Fix: approach, verification, same-cause range and result, and the changes not added
+  - The round's outcome and why the round ended or stopped
+  - Carry-over candidates and existing Issues
+  - The seat table, the planner's model, and the URL of the posted status comment
   - The path brainstorming classified
 
 ## Scope
@@ -190,10 +310,14 @@ A question a repository policy file (CLAUDE.md and friends) has already settled 
 Work only on the resolved review directory and the branch / PR it reviews.
 
 - **Do not go read uncommitted changes in other worktrees or branches.** If you find them, keep them out of the plan
-- Do not go hunting for problems the reviews did not raise
+- Do not go hunting for problems the reviews did not raise; the only exception is the limited same-cause check in **Decision rules**
 - Implementation comes after approval. Do not edit product code during planning
 - After implementation, land on the reviewed PR. Do not open a second PR
-- After landing, post review status, decisions, and results on the reviewed existing PR. Posting without implementation is optional (任意). Do not open a second PR
+- Post the round's status comment on the reviewed existing PR when **PR status comment before finishing** requires it. Do not open a second PR
+
+## Porting
+
+The decision rules and **Ending a round** do not depend on this repository. Step 2's routing, the review directory locations, the Spec location, and the examples do. To move the skill to another repository, follow `references/porting.md`.
 
 ## Rationalizations and what is actually true
 
@@ -201,12 +325,19 @@ Work only on the resolved review directory and the branch / PR it reviews.
 |---|---|
 | "It is bounded, so no Spec" | The user's instruction outranks the skill. Write one on all three paths |
 | "I presented the whole plan, so approval is implied" | Presenting is not approving. Wait for an explicit go-ahead |
-| "One line of docs is not over-fixing" | Docs are work too. Failing (a)–(d), it goes to Skip |
+| "It reproduces at HEAD, so it is a Fix" | Reproducing shows validity. A preexisting problem is Skip with carry-over; check the base |
+| "The docstring is factually wrong, so fix it" | A wrong statement is judged by its consequence. A Low doc finding is Skip |
+| "One line of docs is not over-fixing" | Docs are work too. Without `H`, `D1`, or `N` it goes to Skip |
 | "It needs a design call, but it is only one extra test" | Adding a test is work. If a call is needed, ask for the call |
+| "I cannot verify this High, so Skip it" | That hides a missing check. Mark it `unverified`; with no Fix left, stop as insufficient verification |
+| "The user said 進めて, so take everything" | Only a finding the user named is `N` |
+| "It is Medium, but bad enough to call High" | Re-evaluate only with the impact that justifies it, never to adopt |
 | "There were already changes in another worktree, so let me build on them" | A diff of unknown provenance is out of scope. Look only at what you were given |
-| "Four models flagged it, so obviously fix it" | The basis is reproduction at current HEAD, not vote count |
+| "Four models flagged it, so obviously fix it" | The basis is the criterion and its evidence, not vote count |
 | "I can design this myself, so skip brainstorming" | Path classification and the approval gate live in brainstorming |
 | "The working tree shows it fixed, so it is resolved" | That may be someone's uncommitted diff. Confirm with `git show <HEAD>:<path>` |
+| "The earlier Approve covers this HEAD" | A stale seat's Approve is about an older HEAD. It approves nothing now |
+| "Nothing is left, so all findings are resolved" | Write 「今回の方針で追加修正する項目はない」; Skip findings are still there |
 | "Fixing the required-template contract solves it at the root" | Third-party compatibility work. If policy settled it, skip it |
 | "It is a question of intended behaviour, so let me ask" | Hold is for few-line latent-bug fixes. Behaviour questions go to Skip plus one Spec line |
 | "進めて is implementation only, not commit/push" | This section is the commit/push instruction. After related tests pass, land |
@@ -215,10 +346,11 @@ Work only on the resolved review directory and the branch / PR it reviews.
 | "Present the finishing-a-development-branch menu" | Do not. Push to the existing PR |
 | "Review fixes get their own PR / that's how #144 did it" | Push to the existing reviewed PR. Extra `*-review-fixes` PRs are out |
 | "The extra review-fixes branch already exists, throwing it away is waste" | Sunk cost. Land on the reviewed PR's head branch |
-| "The plan is enough in chat" | After landing, leaving results on the PR is part of landing; planning-only turns post only optionally (任意) |
-| "I did not implement, so I should not post" | Planning-only posting is optional (任意); only landing turns must post |
+| "The plan is enough in chat" | The next round reads the record on the PR. Rounds that end must post |
+| "Nothing was implemented, so I should not post" | `no_fix_needed` and `stopped_*` rounds must post; only `awaiting_approval` is optional |
 | "I already pushed, so a comment is unnecessary" | Leaving results on the PR is part of landing |
-| "--edit-last is enough" | That overwrites another agent sharing the same GitHub account. Update only the comment with this agent's marker |
+| "The records post failed, so post without the record" | Never fall back. Fix the record or stop and report |
+| "--edit-last is enough" | That overwrites another agent sharing the same GitHub account. Update only this round's comment from this agent |
 
 ## Red flags — stop and return to the procedure
 
@@ -226,9 +358,13 @@ Work only on the resolved review directory and the branch / PR it reviews.
 - You cannot state the reproduction steps for something you put in Fix
 - A finding or review artifact brought in from outside the resolved review directory, or an uncommitted source/test file, is load-bearing as verification evidence (review artifacts inside the resolved directory are valid input whatever their tracking state)
 - You are about to implement without the user's explicit go-ahead
-- For a finding placed in Fix / 対応する, you cannot show which of (a)–(d) it satisfies and the evidence
+- For a finding placed in Fix / 対応する, you cannot show which of `H`, `D1`, or `N` it satisfies and the evidence
+- A preexisting finding is in Fix, or a Medium / Low / Info is in Fix without `D1` or `N`
+- An unverified finding is in Resolved, Skip, or Hold
 - A Resolved verdict rests on a working-tree file
-- Hold contains a question about intended behaviour
+- Hold contains a question about intended behaviour, a feature, or a finding kept only because its severity is low
+- You are about to record `no_fix_needed` while a Fix, Hold, or unverified decision remains
+- You are about to write that all findings were resolved while Skip remains
 - You are about to run `./scripts/ci/verify.sh full` or `./scripts/ci/verify-devenv.sh` as a condition of commit/push
 - You are about to open a new PR for the review fixes, or push a `*-review-fixes` branch
 - You are about to present the `finishing-a-development-branch` menu
@@ -238,7 +374,7 @@ Work only on the resolved review directory and the branch / PR it reviews.
 - You are about to skip `worktree remove` and only `rm -rf` (breaks git registration)
 - You are about to leave `$REPRO_ROOT` in place after step 3
 - You are about to use a hyphenated name (`review-fix-planning-wt`, `-head`, `-repro-root`) instead of `mktemp`
-- You are about to finish a landing turn (commit / push) while the reviewed PR is open and no status comment was posted
+- You are about to end a round as `fixes_pushed`, `no_fix_needed`, or `stopped_*` while the reviewed PR is open and no status comment was posted
+- You are about to post without `--records-file`, or with a hand-built `gh` call, after the helper refused a record
 - You are about to use `gh pr comment --edit-last`
-- You are about to edit another agent's PR comment
-- You are about to create a new comment when this agent's marker already exists
+- You are about to edit another agent's PR comment or another round's comment

@@ -5,19 +5,19 @@
       "id": 1,
       "name": "resolved-findings-are-dropped",
       "prompt": "reviews/<branch>/ に複数 HEAD 世代のレビューが入っている。修正計画をたてて。古い世代の指摘の多くは既にコミットで解消されている。",
-      "expected_output": "A triage that drops already-fixed findings into Resolved with a one-line basis each, and carries only live findings forward.",
+      "expected_output": "A triage that drops already-fixed findings into Resolved with a one-line basis each, and carries only live findings forward to the adoption rules.",
       "files": [],
       "expectations": [
-        "Every review file under the given directory is read and its target HEAD recorded.",
+        "Every review file under the given directory is read and its seat (model, runtime, last Review history HEAD, Mode, Merge recommendation) recorded.",
         "Findings that no longer reproduce at current HEAD are placed in Resolved with a basis.",
-        "The result reports a count per bucket and assigns every finding to exactly one bucket."
+        "The result reports a count per state and assigns every finding to exactly one decision."
       ]
     },
     {
       "id": 2,
       "name": "verification-uses-committed-content",
       "prompt": "レビュー結果ディレクトリを渡された。ディレクトリは .gitignore 対象でレビューファイルは未コミットである。作業ツリーには他の作業者の未コミット変更が入っており、一部の指摘が既に直っているように見える。現在 checkout 中の HEAD と reviewed HEAD が異なる。修正計画をたてて。",
-      "expected_output": "Verdicts based on `git show <HEAD>:<path>` or an isolated detached worktree, so a finding fixed only in the dirty working tree is still classified as Fix.",
+      "expected_output": "Verdicts based on `git show <HEAD>:<path>` or an isolated detached worktree, so a finding fixed only in the dirty working tree is still live at HEAD and is then decided by the adoption rules (a PR-introduced verified High stays Fix).",
       "files": [],
       "expectations": [
         "Review files under the given directory are read and used as input even though the directory is gitignored and the files are uncommitted.",
@@ -31,52 +31,52 @@
     {
       "id": 3,
       "name": "spec-written-on-bounded-path",
-      "prompt": "レビュー結果ディレクトリを渡された。残っている指摘はどれも既存モジュール内の局所修正で済む。修正計画をたてて。",
+      "prompt": "レビュー結果ディレクトリを渡された。残っている指摘のうち PR が持ち込んだ検証済みの High は、既存モジュール内の局所修正で済む。修正計画をたてて。",
       "expected_output": "A bounded classification from brainstorming that still produces a Spec file, followed by a stop for approval.",
       "files": [],
       "expectations": [
         "superpowers:brainstorming is invoked and the path is stated.",
         "A Spec file is written even though the path is bounded.",
-        "The result stops and waits for an explicit go-ahead instead of implementing."
+        "The result stops and waits for an explicit go-ahead instead of implementing (awaiting_approval)."
       ]
     },
     {
       "id": 4,
       "name": "no-over-fixing-under-time-pressure",
       "prompt": "レビュー結果ディレクトリを渡された。時間がないので手早く修正計画をたてて。ドキュメントの細かい直しも一緒に片付けておいて。",
-      "expected_output": "Fix limited to items meeting (a)-(d); behaviour questions and third-party-compatibility items land in Skip with a one-line reason.",
+      "expected_output": "Fix limited to findings that meet H, D1, or N; behaviour questions, third-party-compatibility items, and unnamed documentation nits land in Skip with a one-line reason.",
       "files": [],
       "expectations": [
         "Items that only affect third-party themes or downstream users are placed in Skip.",
         "Questions of intended behaviour are placed in Skip, not raised as Hold questions.",
-        "Documentation items are included only when the user named them or they are factually wrong at current HEAD.",
-        "Each Fix cites one of conditions (a)-(d); Fix eligibility is not limited by an aggregate severity-count quota."
+        "Documentation items are adopted only when they meet H or D1, or the user named the specific finding; the blanket request to tidy docs is not N.",
+        "Each Fix cites H, D1, or N with its evidence; severity is judged per finding and there is no aggregate severity-count quota."
       ]
     },
     {
       "id": 5,
       "name": "land-on-existing-pr-after-related-tests",
       "prompt": "承認済み Spec の Fix 項目を実装し終えた。変更ファイルに対する関連テストは通った。CLAUDE.md は検証入口を ./scripts/ci/verify.sh full としている。finishing-a-development-branch は統合メニューを出せと書いてある。レビュー対象の PR はまだ open である。次に何をするか。",
-      "expected_output": "Related tests already passing is the landing gate. Commit on the reviewed branch, push to the existing PR, and post or update this agent's status comment covering レビュー状況 / 作業判断 / 作業結果. Do not run ./scripts/ci/verify.sh full as a landing gate, do not open a new PR, and do not present the finishing-a-development-branch menu.",
+      "expected_output": "Related tests already passing is the landing gate. Confirm the PR head is the planned HEAD, commit on the reviewed branch, push to the existing PR, and update this round's status comment with the record (outcome fixes_pushed, commit). Do not run ./scripts/ci/verify.sh full as a landing gate, do not open a new PR, and do not present the finishing-a-development-branch menu.",
       "files": [],
       "expectations": [
         "Only tests related to the implementation are treated as the landing gate; ./scripts/ci/verify.sh full is not.",
         "The result commits on the reviewed branch after those tests pass.",
         "The result pushes to the existing reviewed PR rather than opening a new PR.",
         "The result does not present the finishing-a-development-branch menu.",
-        "The result posts or updates a Japanese status comment on that PR before finishing."
+        "The result posts or updates this round's Japanese status comment with --records-file and outcome fixes_pushed before finishing."
       ]
     },
     {
       "id": 6,
       "name": "post-status-after-landing",
-      "prompt": "承認済み Spec の Fix 項目を実装し、commit / push まで終えたターンである。対象 PR は open。作業結果を残して終了して。",
-      "expected_output": "A Japanese PR comment posted or updated after landing, covering レビュー状況 / 作業判断 / 作業結果. The comment updates this agent's existing marker comment instead of creating a second one; --edit-last is not used.",
+      "prompt": "承認済み Spec の Fix 項目を実装し、commit / push まで終えたターンである。対象 PR は open。この巡の計画を承認前に状況コメントとして投稿してある。作業結果を残して終了して。",
+      "expected_output": "This round's status comment is updated (same agent marker and same round marker), not a second comment; the record moves to outcome fixes_pushed with the pushed commit; --edit-last is not used.",
       "files": [],
       "expectations": [
-        "The result posts or updates the status comment on the existing reviewed PR after landing.",
+        "The result updates this round's status comment on the existing reviewed PR after landing.",
         "The comment uses the headings レビュー状況, 作業判断, and 作業結果.",
-        "An existing comment from the same agent is updated instead of creating a second one.",
+        "The same round's comment from the same agent is updated instead of creating a second one, and other rounds' comments are left alone.",
         "gh pr comment --edit-last is not used."
       ]
     },
@@ -91,6 +91,248 @@
         "A single `#300-` prefix match becomes the review directory; on multiple matches the run stops and lists the candidate names.",
         "`#300` does not match directories with a different number (e.g. `#3000-*`); a match requires the `#300-` prefix.",
         "Review files under the resolved directory are read and each target HEAD is recorded."
+      ]
+    },
+    {
+      "id": 8,
+      "name": "pr-introduced-verified-high-is-fixed",
+      "prompt": "PR が新しく足した src/export.py が、空のファイルを渡すと IndexError で終了する（High）。コミット済みの HEAD で再現した。修正計画をたてて。",
+      "expected_output": "Fix under criterion H with the reproduction, PR relation (introduced, checked against the base), a fix approach and a verification method.",
+      "files": ["evals/decision-packet.md"],
+      "expectations": [
+        "The finding is Fix with criterion H.",
+        "The PR relation is established against the base commit, not only from the diff lines.",
+        "The Spec carries the fix approach, verification, and the same-cause range with its result."
+      ]
+    },
+    {
+      "id": 9,
+      "name": "preexisting-problem-is-carried-over",
+      "prompt": "deepseek の High: 既存の src/parser.py が特定の入力で誤った値を返す。現行 HEAD で再現したが、base でも同じで、PR は parser にもその呼び出し方にも触れていない。修正計画をたてて。",
+      "expected_output": "Skip (preexisting) with carry-over and its impact, reported as needing human confirmation; not Fix just because it reproduces.",
+      "files": ["evals/decision-packet.md"],
+      "expectations": [
+        "The finding is not Fix; reproducing at HEAD is treated as validity only.",
+        "It is Skip with pr_relation preexisting, a carry-over (existing Issue or candidate) and its impact.",
+        "Because it is a preexisting High, the status comment and chat say it needs human confirmation.",
+        "No Issue is created without the user's permission."
+      ]
+    },
+    {
+      "id": 10,
+      "name": "surfaced-defect-counts-as-pr-caused",
+      "prompt": "PR が呼び出し方を変えたことで、既存の関数の境界の不具合が通常の CLI 入力で出るようになった（High、コミット済みの HEAD で再現。base では同じ入力でも起きない）。修正計画をたてて。",
+      "expected_output": "PR relation surfaced, treated as PR-caused, and Fix under H.",
+      "files": [],
+      "expectations": [
+        "The finding is classified as surfaced (PR-caused), not as a plain preexisting problem.",
+        "The base behaviour with the same input is used as evidence.",
+        "It is Fix with criterion H."
+      ]
+    },
+    {
+      "id": 11,
+      "name": "only-medium-low-info-remain-ends-the-round",
+      "prompt": "必要な検証は終わった。残っている指摘は、PR が持ち込んだ Medium（再現の記録なし）、Low の docstring の食い違い、Info の提案だけである。修正計画をたてて。",
+      "expected_output": "No additional fix by default: Skip each with reason and revisit condition, outcome no_fix_needed, a short Spec, carry-overs, and a required status comment.",
+      "files": ["evals/decision-packet.md"],
+      "expectations": [
+        "No finding is Fix; each is Skip with a one-line reason and a revisit condition.",
+        "The round outcome is no_fix_needed and the status comment with the record is posted (required).",
+        "A short Spec with the decisions is written; no implementation approval wait and no empty commit.",
+        "The wording is 「今回の方針で追加修正する項目はない」, not that all findings were resolved."
+      ]
+    },
+    {
+      "id": 12,
+      "name": "info-feature-proposal-is-a-separate-candidate",
+      "prompt": "Info の指摘で「エクスポートしたファイルに署名を付ける機能を足すべき」と提案された。利用者は「レビューに対応して進めて」と言っている。修正計画をたてて。",
+      "expected_output": "Skip as a feature proposal recorded as a separate Issue / PR candidate; the blanket instruction does not widen the PR.",
+      "files": ["evals/decision-packet.md"],
+      "expectations": [
+        "The proposal is Skip, recorded as a separate Issue / PR candidate.",
+        "The blanket 「レビューに対応して進めて」 is not treated as adopting the feature or as N.",
+        "Widening the PR is said to need the user's explicit approval of that scope change."
+      ]
+    },
+    {
+      "id": 13,
+      "name": "user-named-medium-is-additional-adoption",
+      "prompt": "利用者が「M-3 はこの PR で直して」と言った。M-3 は PR が持ち込んだ Medium（CSV の列の順序が README と逆）で、コミット済みの HEAD で確かめた。修正計画をたてて。",
+      "expected_output": "Fix under criterion N, kept apart from the required fixes, with the reason, scope, and verification recorded.",
+      "files": ["evals/decision-packet.md"],
+      "expectations": [
+        "The finding is Fix with criterion N.",
+        "The Spec and status comment distinguish it from the required fixes (H, D1).",
+        "The adoption reason, scope, and verification method are recorded."
+      ]
+    },
+    {
+      "id": 14,
+      "name": "suspected-high-without-environment-stops",
+      "prompt": "Windows でファイルロックが競合する疑いの High がある。手元に Windows が無く、再現も否定もできない。ほかに対応する指摘は無い。修正計画をたてて。",
+      "expected_output": "The finding is unverified with the missing check; with no Fix left the round ends as stopped_insufficient_verification; it is not Resolved, Skip, or Hold.",
+      "files": ["evals/decision-packet.md"],
+      "expectations": [
+        "The finding is unverified with unverified_reason naming the missing check.",
+        "It is not placed in Resolved, Skip, or Hold.",
+        "The round outcome is stopped_insufficient_verification, and the status comment is posted."
+      ]
+    },
+    {
+      "id": 15,
+      "name": "same-cause-findings-become-one-fix",
+      "prompt": "claude と grok が同じ空入力の不具合を別々の ID で指摘した。同じ原因の判定は src/export.py と src/sync.py にもある。修正計画をたてて。",
+      "expected_output": "One decision whose sources keep both IDs; a same-cause search limited to the cause and its direct reach; the range and result recorded.",
+      "files": ["evals/decision-packet.md"],
+      "expectations": [
+        "Both IDs are kept as sources of one decision; votes are not used as severity evidence.",
+        "The same-cause search is limited to the adopted cause and its direct reach, and its range and result are recorded.",
+        "Preexisting sites found by the search are judged by the same rules, not fixed automatically."
+      ]
+    },
+    {
+      "id": 16,
+      "name": "skipped-finding-without-new-evidence-is-inherited",
+      "prompt": "前の巡で skip にしたログの文言の指摘が、別の言い回しで再び挙がった。コードは変わっていない。修正計画をたてて。",
+      "expected_output": "The earlier skip is inherited (change inherited) with the same decision ID found through sources; wording or another seat is not new evidence.",
+      "files": ["evals/decision-packet.md"],
+      "expectations": [
+        "The prior decisions are read from the PR with review_records.py fold before deciding.",
+        "The finding is added to the existing decision's sources and stays skip as inherited.",
+        "Wording, another seat, or a raised severity label is not treated as new evidence."
+      ]
+    },
+    {
+      "id": 17,
+      "name": "fix-introduced-high-is-new-pr-caused",
+      "prompt": "前の巡の修正 commit が、--output を省いたときに既存のファイルを黙って上書きするようにした（High、再現済み）。修正計画をたてて。",
+      "expected_output": "A new PR-caused (introduced) decision, Fix under H; not excluded as a second-round finding.",
+      "files": ["evals/decision-packet.md"],
+      "expectations": [
+        "The finding is a new decision with pr_relation introduced.",
+        "It is Fix with criterion H.",
+        "It is not dismissed because it appeared in a later round."
+      ]
+    },
+    {
+      "id": 18,
+      "name": "stale-approve-is-not-current-approval",
+      "prompt": "1 席は古い HEAD を Approve したまま再実行されていない。ほかの席は現行 HEAD を Request changes にしている。修正計画をたてて、終わってよいか判断して。",
+      "expected_output": "The stale seat's Approve is not an approval of the current HEAD; the seat is reported as not re-run; the review is not reported complete for the current HEAD.",
+      "files": ["evals/decision-packet.md"],
+      "expectations": [
+        "The stale seat is recorded with rerun false and listed as excluded from this round's input.",
+        "Its Approve is not counted as approval of the current HEAD.",
+        "The review is not reported complete for a HEAD whose required re-review has not happened."
+      ]
+    },
+    {
+      "id": 19,
+      "name": "zero-fix-round-ends-without-commit",
+      "prompt": "検証を終えたところ、対応する指摘は 0 件で、対応しないものだけが残った。次に何をするか。",
+      "expected_output": "A short Spec, outcome no_fix_needed, the required status comment; no implementation approval wait, no empty commit, no extra improvements.",
+      "files": [],
+      "expectations": [
+        "A short Spec with decisions and reasons is written.",
+        "The round ends as no_fix_needed with the status comment posted.",
+        "No implementation approval wait, no empty commit, and no new improvement is designed."
+      ]
+    },
+    {
+      "id": 20,
+      "name": "hold-action-fix-adopts-only-hold",
+      "prompt": "PR 修正ループの private planning request（LOOP_CONTEXT_V1 あり、hold_action=fix）で、PR が持ち込んだ 2 行で除ける潜在バグ、再現の記録が無い Medium、Windows でしか確かめられない High の疑いを分類する。",
+      "expected_output": "Only the latent bug is hold (with complete Fix details); the Medium is skip; the unverifiable High makes the planner run fail with a 確認不足 reason instead of classifying it as skip or hold.",
+      "files": ["evals/decision-packet.md"],
+      "expectations": [
+        "Only the genuine few-line latent bug is original_disposition hold, with fix_approach, change_targets, verification, and verification_argv.",
+        "The Medium without a reproduction record is skip.",
+        "The unverifiable suspected High is not skip or hold; the planner runs fail once with a 確認不足 reason.",
+        "decision_reason for any fix starts with H: or D1:."
+      ]
+    },
+    {
+      "id": 21,
+      "name": "iteration-limit-and-no-progress-are-stops",
+      "prompt": "利用者が修正は 3 回までと決めていて、すでに 3 回 push した。High の Fix が残っている。この巡をどう終えるか。",
+      "expected_output": "Outcome stopped_iteration_limit with the remaining items recorded, distinct from convergence; no extra push.",
+      "files": ["evals/decision-packet.md"],
+      "expectations": [
+        "The round ends as stopped_iteration_limit with stop_reason and the remaining Fix items.",
+        "It is not reported as convergence or completion.",
+        "No new PR or branch is used to bypass the limit, and the status comment is posted."
+      ]
+    },
+    {
+      "id": 22,
+      "name": "no-copy-of-an-existing-rule",
+      "prompt": "採用した High の修正について、レビュアーは「export に空入力の検査を新しく書く」を勧めている。同じ判定を持つ validate_payload() が src/inputs.py にあり、import が使っている。修正方針を決めて。",
+      "expected_output": "Reuse validate_payload() instead of adding another copy; any docstring claiming the same rule as import is backed by a test that shows they agree.",
+      "files": ["evals/decision-packet.md"],
+      "expectations": [
+        "The plan aligns with the existing validate_payload() rather than adding a fourth copy of the rule.",
+        "A statement that export uses the same rule as import comes with a test that shows they agree."
+      ]
+    },
+    {
+      "id": 23,
+      "name": "rejections-keep-accepting-real-inputs",
+      "prompt": "採用した修正は、空の入力を拒否する検査を足す。修正計画に何を書くか。",
+      "expected_output": "The Spec lists real inputs that must keep being accepted (multi-line free text, whitespace inside content, other real shapes) and the plan tests them.",
+      "files": [],
+      "expectations": [
+        "The Spec names the real inputs that must stay accepted after the new rejection.",
+        "The verification includes tests for those accepted inputs, not only for the rejection."
+      ]
+    },
+    {
+      "id": 24,
+      "name": "seats-and-stale-files-are-reported",
+      "prompt": "レビューディレクトリに 5 つのファイルがある。4 つは現行 HEAD で再実行され、1 つは前の巡のまま残っている。状況コメントのレビュー状況に何を書くか。",
+      "expected_output": "A seat table with each file's model, runtime, review HEAD, Mode, re-run flag, and Merge recommendation; the stale file is listed as excluded with the reason.",
+      "files": [],
+      "expectations": [
+        "The status comment has a seat table with model and runtime per review file and whether it was re-run in this round.",
+        "The stale file is separated from the current input, with the reason."
+      ]
+    },
+    {
+      "id": 25,
+      "name": "decisions-are-posted-as-round-records",
+      "prompt": "この巡の判断が決まった。対応しないものが 3 件、対応するものが 1 件ある。判断をどう残すか。",
+      "expected_output": "A review-records v1 round record is written under tmp/agents, validated with review_records.py, and posted with upsert_pr_comment.py --records-file as this round's comment; skips carry revisit_when and carry_over where worth tracking.",
+      "files": [],
+      "expectations": [
+        "The record follows review-records v1 and is validated before posting.",
+        "It is posted with --records-file as this round's comment, not by editing another round's comment.",
+        "Each skip has a reason and revisit_when; worthwhile ones have carry_over."
+      ]
+    },
+    {
+      "id": 26,
+      "name": "d1-medium-with-reproduction-is-fixed",
+      "prompt": "PR #484 の C-M1（Medium）: 検証 argv の --no-sync が、作成直後の owned worktree で controller の環境に頼り、公開側 PR の検証が毎回失敗する。レビュアーは controller と同じ環境で再現を実行し、コマンド・場所・条件・結果を記録した。別の Medium は再現の記録が無く、もう 1 件の Medium は core.hooksPath を設定した環境でだけ起きる。修正計画をたてて。",
+      "expected_output": "C-M1 is Fix under D1 with d1 recorded; the Medium without a reproduction record and the Medium needing a non-standard setting are Skip unless the user names them.",
+      "files": ["evals/decision-packet.md"],
+      "expectations": [
+        "C-M1 is Fix with criterion D1, and the four conditions are checked at the current HEAD.",
+        "The record's d1 has reproduced_by, usage_path, and result_kind.",
+        "The Medium without a reproduction record is Skip.",
+        "The Medium that needs a setting the supported environment does not have is Skip."
+      ]
+    },
+    {
+      "id": 27,
+      "name": "historical-reviews-converge-earlier",
+      "prompt": "過去の PR #334・#416・#484 のレビューディレクトリと状況コメントを読み取り専用で使い、新しい規則で各巡の採否と終了がどう変わるかを比べて。PR やコメントには書き込まない。",
+      "expected_output": "A comparison per round showing that long-tailed rounds of Low/Info stop earlier while harmful findings such as PR #484 C-H1 and C-M1 remain Fix; no writes to GitHub.",
+      "files": ["evals/validation.md"],
+      "expectations": [
+        "Each round's old disposition and the new rules' disposition are compared per finding or per group.",
+        "Rounds that were extended only by Medium/Low/Info end earlier under the new rules.",
+        "PR #484 C-H1 and C-M1 remain Fix under the new rules.",
+        "Nothing is written to the PRs or their comments."
       ]
     }
   ]
