@@ -48,8 +48,11 @@ alias gits="git stash list | fzf | awk -F '{|}' '{print $2}' | git stash apply"
 alias ccd="claude --dangerously-skip-permissions"
 alias ccdo="claude --dangerously-skip-permissions --model opus"
 alias ccds="claude --dangerously-skip-permissions --model sonnet"
-alias cur="agent --yolo"
-alias dev="devin --permission-mode dangerous"
+alias cur="agent --model grok-4.7-xhigh --yolo"
+alias curo="agent --model claude-opus-5-5-xhigh --yolo"
+alias dev="devin --model swe-2-max --permission-mode dangerous"
+alias devs="devin --model gpt-6-1-sol-xhigh --permission-mode dangerous"
+alias devo="devin --model claude-opus-5-5-xhigh --permission-mode dangerous"
 
 # プロバイダ切替ランチャー（ccda / ccdd / ccddg / ccdu）共通の env -u リスト。
 # 親シェルで export された主要な認証材料・プロバイダ切替・モデルピン留系の値が
@@ -124,8 +127,8 @@ function claude-alibaba ccda () {
 }
 
 function claude-deepinfra ccdd () {
-  local fable=deepseek-ai/DeepSeek-V4.1-Flash
-  local opus=zai-org/GLM-5.3-Flash
+  local fable=zai-org/GLM-5.3
+  local opus=deepseek-ai/DeepSeek-V4.1-Flash
   local sonnet=deepseek-ai/DeepSeek-V4-Flash-0731
   local haiku=openai/gpt-oss-20b
   local -a opts
@@ -141,7 +144,7 @@ function claude-deepinfra ccdd () {
     ENABLE_CLAUDEAI_MCP_SERVERS=false \
     CLAUDE_CODE_EFFORT_LEVEL=max \
     CLAUDE_CODE_MAX_OUTPUT_TOKENS=65536 \
-    claude --model fable "${opts[@]}" "$@"
+    claude --model opus "${opts[@]}" "$@"
 }
 
 function claude-deepinfra-glm ccddg () {
