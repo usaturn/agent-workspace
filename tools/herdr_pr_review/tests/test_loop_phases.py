@@ -82,12 +82,14 @@ def _store(root: Path) -> LoopStore:
         ),
     ],
 )
+@pytest.mark.parametrize("repository", [Repository.PARENT, Repository.PUBLIC])
 def test_reviewers_use_grid_layout_and_row_major_launch_order(
-    tmp_path: Path, count: int, splits: list[tuple[int, str]], panes: list[int]
+    tmp_path: Path, count: int, splits: list[tuple[int, str]], panes: list[int], repository: Repository
 ) -> None:
     root = tmp_path / "main root"
     store = _store(root)
-    target = PullRequestTarget(repository=Repository.PARENT, number=482)
+    (root / "public").mkdir()
+    target = PullRequestTarget(repository=repository, number=482)
     context = LoopContext(
         run_id="run-grid",
         round_number=0,
@@ -116,8 +118,11 @@ def test_reviewers_use_grid_layout_and_row_major_launch_order(
         manifest = phases.review(context)
 
     assert manifest.status is ReviewStatus.FAILED
+    assert [call.args for call in fake.calls if call.method == "create_tab"] == [
+        (f"{'pr' if repository is Repository.PARENT else 'pub'}#482-loop-r0-review", str(root))
+    ]
     assert [call.args for call in fake.calls if call.method == "split_pane"] == [
-        (f"w1:p{parent}", direction, str(tmp_path)) for parent, direction in splits
+        (f"w1:p{parent}", direction, str(root)) for parent, direction in splits
     ]
     expected_panes = [f"w1:p{pane}" for pane in panes]
     assert [call.args for call in fake.calls if call.method == "run_in_pane"] == list(
@@ -129,6 +134,15 @@ def test_reviewers_use_grid_layout_and_row_major_launch_order(
     ]
     assert len(state["creation_attempts"]) == count
     assert all(attempt["status"] == "created" for attempt in state["creation_attempts"])
+    assert all(attempt["cwd"] == str(root) for attempt in state["creation_attempts"])
+    requests = [
+        WorkerRequest.model_validate_json(path.read_text(encoding="utf-8"))
+        for path in (store.session_dir / "requests").glob("*.json")
+    ]
+    assert len(requests) == count
+    repository_root = root if repository is Repository.PARENT else root / "public"
+    assert all(request.repository_root == repository_root for request in requests)
+    assert all(request.source_root == tmp_path and request.main_root == root for request in requests)
 
 
 @pytest.mark.parametrize("fail_at", [1, 2, 3])
@@ -275,12 +289,18 @@ def test_review_receipt_at_or_after_original_phase_deadline_is_rejected(tmp_path
     assert not any(call.method in {"close_pane", "close_tab"} for call in fake.calls)
 
 
-def test_idle_or_done_without_current_typed_receipt_is_not_a_completed_phase(tmp_path: Path) -> None:
+@pytest.mark.parametrize("stalled", [False, True])
+def test_idle_or_done_without_current_typed_receipt_is_not_a_completed_phase(tmp_path: Path, stalled: bool) -> None:
     root = tmp_path / "main root"
     store = _store(root)
     target = PullRequestTarget(repository=Repository.PARENT, number=482)
     clock = FakeClock()
-    fake = FakeHerdr(clock, {"reviewer-a": [AgentScript(kind="claude")]})
+    script = (
+        AgentScript(kind="cursor", after_prompt=(StatusStep(after_s=1.0, status=AgentStatus.DONE),))
+        if stalled
+        else AgentScript(kind="claude")
+    )
+    fake = FakeHerdr(clock, {"reviewer-a": [script]})
     context = LoopContext(
         run_id="run-current",
         round_number=0,
@@ -304,8 +324,8 @@ def test_idle_or_done_without_current_typed_receipt_is_not_a_completed_phase(tmp
             code_root=tmp_path,
             main_root=root,
             store=store,
-            detect_timeout_seconds=2,
-            phase_timeout_seconds=2,
+            detect_timeout_seconds=5 if stalled else 2,
+            phase_timeout_seconds=16 if stalled else 2,
         )
 
         manifest = phases.review(context)
@@ -315,6 +335,11 @@ def test_idle_or_done_without_current_typed_receipt_is_not_a_completed_phase(tmp
     assert manifest.status is ReviewStatus.FAILED
     assert manifest.reviews == ()
     assert manifest.failure_detail.startswith("reviewer-1: ")
+    if stalled:
+        assert "agent_prompt_stalled" in manifest.failure_detail
+        assert "not resent" in manifest.failure_detail
+        assert len(fake.prompts) == 1
+        assert clock.monotonic() == 16.0
     assert not any(call.method in {"close_pane", "close_tab"} for call in fake.calls)
 
 
@@ -339,6 +364,8 @@ class TabCloseFailureFake(FakeHerdr):
         "close-fails",
         "tab-close-fails",
         "result-before-settled",
+        "stalled-delayed",
+        "stalled-unobserved",
         "blocked-after-result",
         "replacement-after-result",
     ],
@@ -380,16 +407,21 @@ def test_completed_review_closes_only_controller_owned_pane_and_tab(tmp_path: Pa
         if change == "result-before-settled"
         else FakeHerdr
     )
+    stalled = change.startswith("stalled-")
+    after_prompt = (
+        (StatusStep(after_s=6.0, status=AgentStatus.WORKING), StatusStep(after_s=7.0, status=AgentStatus.DONE))
+        if change == "stalled-delayed"
+        else (StatusStep(after_s=1.0, status=AgentStatus.DONE),)
+        if change == "stalled-unobserved"
+        else (StatusStep(after_s=0.5, status=AgentStatus.WORKING), StatusStep(after_s=1.0, status=AgentStatus.DONE))
+    )
     fake = fake_type(
         clock,
         {
             "reviewer-a": [
                 AgentScript(
-                    kind="claude",
-                    after_prompt=(
-                        StatusStep(after_s=0.5, status=AgentStatus.WORKING),
-                        StatusStep(after_s=1.0, status=AgentStatus.DONE),
-                    ),
+                    kind="cursor" if stalled else "claude",
+                    after_prompt=after_prompt,
                 )
             ]
         },
@@ -437,7 +469,7 @@ def test_completed_review_closes_only_controller_owned_pane_and_tab(tmp_path: Pa
         )
         save_result(result, request.result_path, root=session)
 
-    clock.schedule(4.5, write_current_result)
+    clock.schedule(12.5 if stalled else 4.5, write_current_result)
     with store.acquire(target):
         store.begin_run(context.run_id, target)
         phases = HerdrLoopPhases(
@@ -449,7 +481,7 @@ def test_completed_review_closes_only_controller_owned_pane_and_tab(tmp_path: Pa
             main_root=root,
             store=store,
             detect_timeout_seconds=5,
-            phase_timeout_seconds=8,
+            phase_timeout_seconds=16 if stalled else 8,
         )
         manifest = phases.review(context)
         if change in {"blocked-after-result", "replacement-after-result"}:
@@ -484,10 +516,10 @@ def test_completed_review_closes_only_controller_owned_pane_and_tab(tmp_path: Pa
     assert state["tab"]["tab_id"]
     methods = [call.method for call in fake.calls]
     assert methods.count("close_pane") == (0 if change in {"moved", "close-fails"} else 1)
-    should_close_tab = change in {"none", "extra-tab", "tab-close-fails", "result-before-settled"}
+    should_close_tab = stalled or change in {"none", "extra-tab", "tab-close-fails", "result-before-settled"}
     assert methods.count("close_tab") == (1 if should_close_tab else 0)
     remaining = {pane.pane_id for pane in fake.list_panes()}
-    if change == "none":
+    if change == "none" or stalled:
         assert remaining == set()
     elif change in {"extra", "extra-tab"}:
         assert foreign_pane is not None
@@ -509,6 +541,10 @@ def test_completed_review_closes_only_controller_owned_pane_and_tab(tmp_path: Pa
         assert fake.race_polls == 2
     if change == "extra":
         assert any("foreign pane" in reason for reason in state["retained_foreign_resources"])
+    if stalled:
+        assert len(fake.prompts) == 1
+        assert manifest.failure_detail == ""
+        assert 12.5 <= clock.monotonic() < 16.0
     prompt = fake.prompts[0][1]
     assert "LOOP_CONTEXT_V1=" in prompt
     assert "review-prepare" in prompt and "review-complete" in prompt
@@ -708,15 +744,18 @@ def test_resource_creation_attempt_and_unknown_effect_are_persisted(tmp_path: Pa
 
 
 @pytest.mark.parametrize("late_phase", [None, "plan", "implement"])
+@pytest.mark.parametrize("repository", [Repository.PARENT, Repository.PUBLIC])
 def test_planner_and_executor_use_durable_phase_bound_requests(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, late_phase: str | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, late_phase: str | None, repository: Repository
 ) -> None:
     from tools.herdr_pr_review import loop_artifacts
 
     root = tmp_path / "main root"
     monkeypatch.setattr(loop_artifacts, "_source_primary_worktree", lambda: root)
     store = _store(root)
-    target = PullRequestTarget(repository=Repository.PARENT, number=482)
+    (root / "public").mkdir()
+    repository_root = root if repository is Repository.PARENT else root / "public"
+    target = PullRequestTarget(repository=repository, number=482)
     clock = ScheduledClock()
 
     class SettlingAfterResultFake(FakeHerdr):
@@ -764,7 +803,7 @@ def test_planner_and_executor_use_durable_phase_bound_requests(
         pr_number=target.number,
         head_sha="a" * 40,
     )
-    review_path = root / "reviews" / "reviewer.md"
+    review_path = repository_root / "reviews" / "reviewer.md"
     review_path.parent.mkdir()
     review_path.write_text("review input", encoding="utf-8")
     receipt = ReviewReceipt(
@@ -896,6 +935,7 @@ def test_planner_and_executor_use_durable_phase_bound_requests(
     assert fake.prompts[1][1].startswith("/skill:pr-review-fix-loop")
     assert "request-inspect" in fake.prompts[1][1]
     for prompt in (fake.prompts[0][1], fake.prompts[1][1]):
+        assert f"--directory {shlex.quote(str(tmp_path))} --project" in prompt
         assert "input-write" in prompt and "完全な JSON で一度だけ実行する" in prompt
         assert "loop_worker fail --request" in prompt and "--reason" in prompt
     planner_prompt, executor_prompt = fake.prompts[0][1], fake.prompts[1][1]
@@ -909,6 +949,24 @@ def test_planner_and_executor_use_durable_phase_bound_requests(
         ).read_text(encoding="utf-8")
     )
     assert planner_request.manifest_reference is not None
+    executor_request = WorkerRequest.model_validate_json(
+        next(
+            path
+            for path in (store.session_dir / "requests").glob("*.json")
+            if json.loads(path.read_text(encoding="utf-8"))["role"] == "executor"
+        ).read_text(encoding="utf-8")
+    )
+    for request in (planner_request, executor_request):
+        assert request.source_root == tmp_path
+        assert request.main_root == root
+        assert request.repository_root == repository_root
+    assert executor_request.worktree == worktree
+    assert [call.args[1] for call in fake.calls if call.method == "create_tab"] == [str(root), str(root)]
+    for phase in ("plan", "implement"):
+        state = json.loads(
+            (store.session_dir / f"resources/run-plan-impl/round-0/{phase}.json").read_text(encoding="utf-8")
+        )
+        assert all(attempt["cwd"] == str(root) for attempt in state["creation_attempts"])
     manifest_file_sha = planner_request.manifest_reference.sha256
     assert manifest_file_sha != manifest.manifest_sha256
     assert f"manifest_sha256 はこのファイルの sha256（{manifest_file_sha}）を返す" in planner_prompt

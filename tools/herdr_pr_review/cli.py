@@ -372,7 +372,7 @@ def _positive_integer(value: str) -> int:
 
 
 def _resolve_source_root() -> Path:
-    """Bind private worker code and skill discovery to this trusted source checkout."""
+    """Bind private worker helper code to this trusted source checkout, not the agent launch cwd."""
     root = Path(__file__).resolve().parents[2]
     actual = _git(root, "rev-parse", "--show-toplevel")
     origin = _git(root, "remote", "get-url", "origin")

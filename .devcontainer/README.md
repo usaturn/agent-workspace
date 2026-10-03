@@ -132,6 +132,7 @@ herdr-pr-review 470 --loop
 herdr-pr-review 470 --loop --max-iterations 2 --hold-action fix
 ```
 
+- loop の reviewer・planner・executor のペインも、実行元 checkout にかかわらず親の main checkout で起動する。新しい feature checkout を agent の起動 cwd にしないことで、初回の workspace 初期化とプロンプト送信が重なるリスクを減らすための緩和策であり、main checkout 自体の初期化完了を保証するものではない。helper は信頼済みの実行元 checkout のコードで動かし、対象 repository は親または `public/`、executor の編集先は request が指定する専用 worktree のままとする。
 - `--max-iterations` は実装を開始する回数の上限で、厳格な正の整数。既定は 3。上限到達後も最後の push に対する review・plan・Hold policy 適用を実行し、Fix がまだ残る場合に停止する。N 回の修正には N+1 回の review/plan 実行があり、最後の round 番号は N（0 始まり）となる。
 - `--hold-action skip|fix` は Hold 指摘の既定扱いを選び、既定は `skip`。分類と元の根拠を残し、共通 helper と controller が Hold 変換を検証する。
 - 値の優先順位は CLI 引数、個人設定の `[loop]`、組み込み既定値。開始・終了 summary に有効値と指定元を表示する。`--max-iterations` / `--hold-action` は `--loop` なしでは拒否される。
