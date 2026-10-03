@@ -27,7 +27,7 @@ import tools.herdr_pr_review.loop_worker as loop_worker
 from tools.herdr_pr_review.fake_herdr import AgentScript, FakeClock, FakeHerdr
 from tools.herdr_pr_review.herdr import AgentInfo, HerdrClient
 from tools.herdr_pr_review.loop_git import GitPrAdapter, run_command
-from tools.herdr_pr_review.loop_models import LoopPlan, LoopStatus, LoopSummary, ReviewManifest
+from tools.herdr_pr_review.loop_models import LoopEventKind, LoopPlan, LoopStatus, LoopSummary, ReviewManifest
 from tools.herdr_pr_review.loop_store import LoopRunRecord, LoopStore
 from tools.herdr_pr_review.loop_worker import WorkerRequest
 from tools.test_support.repos import ParentRepo, SubmoduleState, create_parent_repo
@@ -480,3 +480,22 @@ def test_loop_round_completes_from_the_cli_with_multiline_findings_and_a_real_ve
     assert _git(root, "ls-files", "-s", "public").split()[1] == fixture.parent.gitlink_sha
     owners = root / ".git" / "herdr-pr-review" / "locks"
     assert not tuple(owners.glob("*.owner.json"))
+
+
+def test_no_sync_verification_argv_is_rejected_at_plan_time_before_any_owned_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fixture = build_fixture(tmp_path / "fixture")
+    case = fixture.pulls[PARENT_REPOSITORY]
+    no_sync = ["uv", "run", "--no-sync", "pytest", "tests/test_module.py"]
+    run = run_loop_cli(tmp_path, monkeypatch, capsys, fixture, case, [no_sync])
+
+    assert run.code == cli.EXIT_LOOP_FAILED, run.stdout + run.stderr
+    assert run.summary.status is LoopStatus.FAILED
+    assert run.summary.implementation_starts == 0
+    assert ("planner", "plan-complete", 2) in run.script.calls
+    assert "unsupported verification command" in run.script.failures[0]
+    assert not run.script.executor_worktrees
+    assert not any(event.kind is LoopEventKind.WORKTREE_ALLOCATED for event in run.record.events)
+    assert run.github.head(case.repository, case.number) == case.base_sha
+    assert not run.github.comments
