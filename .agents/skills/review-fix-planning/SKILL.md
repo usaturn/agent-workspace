@@ -89,7 +89,7 @@ Otherwise, create one task per procedure item using the runtime's plan/todo faci
 5. **Invoke `superpowers:brainstorming`** — bring the triage to it, let it classify the path (spike / bounded / architectural), and work the design in that path's style.
 6. **Write the Spec** — always, whatever the path (see below).
 7. **End the round** — pick the outcome with **Ending a round**.
-   - Fix or Hold left → stop for approval: present the Spec and do not start implementing until the user explicitly says to proceed (`awaiting_approval`; posting the status comment now is optional (任意)). After that implementation is done, follow **After implementation**.
+   - Fix or Hold left → **Stop for approval**: present the Spec and do not start implementing until the user explicitly says to proceed (`awaiting_approval`; posting the status comment now is optional (任意)). After that implementation is done, follow **After implementation**.
    - `no_fix_needed` or a `stopped_*` outcome → post the round's status comment now (required) and finish. There is nothing to approve: no implementation approval wait, no empty commit.
 
 ## After implementation
