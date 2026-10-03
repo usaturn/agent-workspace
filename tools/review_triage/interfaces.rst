@@ -238,6 +238,8 @@ Jev の回答は助言であり、指摘の成立を示す検証証拠ではな�
 ``## Unverified candidates`` の ``### U-<n>: <疑い>`` と
 ``## Decided findings`` の ``### M-2: <判断済みの指摘>`` なども ``ReviewBatch.findings`` に保持する。
 節の外や未知の節にある指摘の見出し、既知の節にある不正な見出し・空のタイトルは、従来どおり ``unparsed`` に残す。
+``Unverified candidates`` ・ ``Decided findings`` では、見出しに属さない説明文（「なし」に理由を添えた記述など）は読み飛ばす。
+既存の active ・ resolved ・ pending の見出しに属さない本文の検出は変えない。
 
 - ``unverified`` の重大度はコードの英字にかかわらず ``unknown`` とする。
   ``decided`` は ``resolved`` ・ ``pending`` と同じくコードの英字から重大度を読む。

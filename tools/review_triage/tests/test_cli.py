@@ -747,6 +747,29 @@ def test_review_records_v1_are_excluded_from_request_states(ws: Workspace) -> No
     assert report.model_dump(mode="json")["unverified_count"] == 1
 
 
+@pytest.mark.parametrize("section", ["Unverified candidates", "Decided findings"])
+@pytest.mark.parametrize(
+    "preamble", ["なし。理由を添える。", "- なし", "なし。\n候補は検証済み。", "該当なし（`skip` がない）"]
+)
+def test_recorded_section_preambles_do_not_add_cli_warnings(
+    ws: Workspace, section: str, preamble: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (ws.reviews / "recorded.md").write_text(
+        f"- 対象: PR #9001 / head `{ws.head[:12]}` / 2026-10-03\n\n## {section}\n\n{preamble}\n",
+        encoding="utf-8",
+    )
+    assert _run(_args(ws, "out"), transport=RefusingTransport()) == EXIT_OK
+    out = ws.tmp / "out"
+    assert _run_record(out).counts.unparsed == 0
+    report = _report(out)
+    assert report.unparsed_count == 0
+    assert tuple(d.finding_id for d in report.decisions) == FINDING_IDS
+    assert len(_records(out)) == 9
+    assert {fid for record in _records(out) for fid in record.finding_ids} == set(ACTIVE_IDS)
+    assert "解釈できなかったブロック" not in (out / "report.md").read_text(encoding="utf-8")
+    assert "unparsed block(s) were not triaged" not in capsys.readouterr().err
+
+
 def test_dry_run_states_list_every_candidate(ws: Workspace) -> None:
     assert _run(_args(ws, "out")) == EXIT_OK
     out = ws.tmp / "out"

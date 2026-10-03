@@ -855,6 +855,46 @@ def test_recorded_sections_do_not_require_active_evidence_fields(
 
 
 @pytest.mark.parametrize("section", ["Unverified candidates", "Decided findings"])
+@pytest.mark.parametrize(
+    "preamble",
+    [
+        "なし",
+        "なし（候補はすべて検証済み）",
+        "なし。今回の候補はすべて検証して指摘にしたか、反証した。",
+        "- なし",
+        "なし。\n候補はすべて検証済み。",
+        "該当なし（`skip` の判断が無い）",
+    ],
+)
+def test_recorded_sections_ignore_preambles_and_preserve_following_records(
+    tmp_path: Path, section: str, preamble: str
+) -> None:
+    prefix = f"{HEADER_LINE}\n\n## {section}\n\n{preamble}\n\n"
+    directory = _review_dir(tmp_path, {"m.md": prefix})
+    empty = _load(directory)
+    assert empty.findings == ()
+    assert empty.unparsed == ()
+    code = "U-1" if section == "Unverified candidates" else "M-2"
+    body = f"### {code}: 記録\n\n- 位置: `a.py:1`\n- 検出時 HEAD: `aaaaaaaaaaaa`\n- 固有の欄: 複数行\n  の本文。"
+    (directory / "m.md").write_text(prefix + body + "\n", encoding="utf-8")
+    batch = _load(directory)
+    assert batch.unparsed == ()
+    assert len(batch.findings) == 1
+    record = batch.findings[0]
+    assert record.body == body
+    assert (record.location, record.detected_head, record.missing) == ("`a.py:1`", "aaaaaaaaaaaa", ())
+    assert record.status.value == ("unverified" if section == "Unverified candidates" else "decided")
+
+
+@pytest.mark.parametrize("section", ["Low", "Resolved findings", "Pending previous findings"])
+def test_existing_finding_sections_still_flag_text_without_headings(tmp_path: Path, section: str) -> None:
+    text = f"{HEADER_LINE}\n\n## {section}\n\n見出しのない指摘の本文。\n"
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    assert batch.findings == ()
+    assert [block.reason for block in batch.unparsed] == ["text outside a finding heading"]
+
+
+@pytest.mark.parametrize("section", ["Unverified candidates", "Decided findings"])
 def test_recorded_sections_keep_malformed_headings_unparsed(tmp_path: Path, section: str) -> None:
     text = f"{HEADER_LINE}\n\n## {section}\n\n### U-1:\n\n### bad heading\n"
     batch = _load(_review_dir(tmp_path, {"m.md": text}))

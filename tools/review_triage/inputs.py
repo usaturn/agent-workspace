@@ -411,7 +411,7 @@ def _walk(context: _Context) -> list[ReviewHistoryRow]:
                 continue
             # Review history 節の境界は # と ## だけなので、### の小見出しの後も表の行を読み続ける
             table_row = 0
-        elif section.status is not None:
+        elif section.status in (FindingStatus.ACTIVE, FindingStatus.RESOLVED, FindingStatus.PENDING):
             if line.strip():
                 paragraph.append(index)
             else:
