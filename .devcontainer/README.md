@@ -801,7 +801,8 @@ dsh --profile pi-tui --dump-config | grep -A4 'plugin-package-inventory-deepseek
 
 次の手順は block が未追加のときだけ適用し、既存ファイルは先にバックアップする。
 既存 block の更新には使わない。空ファイルや `[]` / `null` / `{}` 等の空表記は
-雛形で初期化し、コメントのみの場合はコメントを残す。適用後に構成を確認する。
+雛形で初期化し、コメントのみ、または空表記とコメントが混在する場合も行全体の
+コメントを残す。適用後に構成を確認する。
 
 ```bash
 (
@@ -818,7 +819,20 @@ dsh --profile pi-tui --dump-config | grep -A4 'plugin-package-inventory-deepseek
       { printf '\n'; cat "$template"; } >> "$target"
     elif [ -z "$remaining" ] || ! printf '%s\n' "$remaining" | \
       grep -qvE '^[[:space:]]*(\[[[:space:]]*\]|\{[[:space:]]*\}|[Nn][Uu][Ll][Ll]|~)[[:space:]]*(#.*)?$'; then
-      cp "$template" "$target"
+      if grep -qE '^[[:space:]]*#' "$target"; then
+        if ! initialized="$(mktemp "$target.XXXXXX")"; then
+          echo "Failed to prepare the commented dsh cordis.patch.yml." >&2
+          exit 1
+        fi
+        if ! { grep -E '^[[:space:]]*#' "$target" && cat "$template"; } > "$initialized" ||
+          ! mv "$initialized" "$target"; then
+          rm -f "$initialized"
+          echo "Failed to initialize the commented empty dsh cordis.patch.yml." >&2
+          exit 1
+        fi
+      else
+        cp "$template" "$target"
+      fi
     else
       { printf '\n'; awk '/# BEGIN maatlog managed provider config/,/# END maatlog managed provider config/' \
         "$template"; } >> "$target"

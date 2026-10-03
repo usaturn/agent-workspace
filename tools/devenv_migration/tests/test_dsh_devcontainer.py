@@ -756,6 +756,65 @@ def test_readme_migration_initializes_empty_patch_spellings(tmp_path: Path) -> N
             assert backup.read_text() == existing
 
 
+@pytest.mark.parametrize("empty_root", ("[]", "[ ]", "null", "~", "{}", "{ }"))
+@pytest.mark.parametrize("trailing_newline", ("", "\n"), ids=("no-final-newline", "final-newline"))
+def test_readme_migration_preserves_comments_with_empty_patch_spellings(
+    tmp_path: Path, empty_root: str, trailing_newline: str
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_executable(bin_dir / "dsh", "#!/bin/bash\nprintf '%s\\n' '- id: llm-pi-ai'\n")
+    home = tmp_path / "home"
+    target = home / ".dsh/cordis.patch.yml"
+    target.parent.mkdir(parents=True)
+    existing = f"# first note\n{empty_root}\n  # last note{trailing_newline}"
+    target.write_text(existing)
+
+    result = _run_readme_migration(home, bin_dir)
+    assert result.returncode == 0, result.stderr
+    text = target.read_text()
+    assert text == "# first note\n  # last note\n" + DSH_CORDIS_PATCH.read_text()
+    assert text.count("# BEGIN maatlog managed provider config") == 1
+    backup = target.with_suffix(".yml.bak")
+    assert backup.read_text() == existing
+    assert sorted(path.name for path in target.parent.iterdir()) == ["cordis.patch.yml", "cordis.patch.yml.bak"]
+
+    result = _run_readme_migration(home, bin_dir)
+    assert result.returncode == 0, result.stderr
+    assert target.read_text() == text
+    assert backup.read_text() == existing
+
+
+@pytest.mark.parametrize("patch_command_failure", ("mktemp", "cat", "mv"))
+def test_readme_migration_keeps_original_patch_when_comment_initialization_fails(
+    tmp_path: Path, patch_command_failure: str
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_executable(bin_dir / "dsh", "#!/bin/bash\nprintf '%s\\n' '- id: llm-pi-ai'\n")
+    _write_executable(
+        bin_dir / patch_command_failure,
+        f"""#!/bin/bash
+if [[ "$*" == *cordis.patch.yml* ]]; then
+    exit 1
+fi
+exec /usr/bin/{patch_command_failure} "$@"
+""",
+    )
+    home = tmp_path / "home"
+    target = home / ".dsh/cordis.patch.yml"
+    target.parent.mkdir(parents=True)
+    existing = "# keep me\n[]\n"
+    target.write_text(existing)
+
+    result = _run_readme_migration(home, bin_dir)
+    assert result.returncode != 0
+    assert "Failed to" in result.stderr
+    assert target.read_text() == existing
+    assert target.with_suffix(".yml.bak").read_text() == existing
+    assert sorted(path.name for path in target.parent.iterdir()) == ["cordis.patch.yml", "cordis.patch.yml.bak"]
+
+
 def test_readme_migration_keeps_existing_content_on_repeated_application(tmp_path: Path) -> None:
     managed = "# BEGIN maatlog managed provider config\n- id: llm-commandcode\n# END maatlog managed provider config\n"
     for index, existing in enumerate(("- id: user-entry\n  config: {}\n", managed, "# keep me\n", "# keep me")):
