@@ -544,6 +544,45 @@ def test_non_active_findings_are_kept_but_not_triaged(status: FindingStatus, cod
     assert decision.answers == {}
 
 
+@pytest.mark.parametrize("status", ["unverified", "decided"])
+def test_recorded_findings_do_not_affect_active_advice(status: str) -> None:
+    active = _finding("active")
+    recorded = _finding("recorded", status=FindingStatus(status), severity=Severity.UNKNOWN)
+    outcomes = [
+        _finding_outcome(active),
+        _finding_outcome(recorded, model_requested="other-model"),
+        _pair_outcome(active, recorded, 1.0),
+        _failed((recorded.finding_id,), ErrorKind.CONNECTION),
+    ]
+    report = _run(_batch(active, recorded), outcomes)
+    decision = _decision(report, active)
+    assert report.status is ReportStatus.ADVISORY
+    assert report.model_id_requested == MODEL
+    assert decision.proposal is Proposal.FIX_NOW
+    assert decision.duplicate_candidates == ()
+    assert decision.severity_summary.by_model == {active.finding_id: Severity.LOW}
+    assert report.reason == "advisory: 1 of 1 active finding(s) have an advisory proposal"
+    data = report.model_dump(mode="json")
+    assert data["unverified_count"] == (1 if status == "unverified" else 0)
+    assert data["decided_count"] == (1 if status == "decided" else 0)
+    if status == "unverified":
+        candidate = _decision(report, recorded)
+        assert candidate.proposal is Proposal.HUMAN_REVIEW
+        assert candidate.escalation_reasons == ("status_unverified",)
+        assert candidate.answers == {}
+    else:
+        assert [d.finding_id for d in report.decisions] == [active.finding_id]
+
+
+def test_only_decided_findings_produce_counts_without_new_decisions() -> None:
+    findings = [_finding("alpha", status=FindingStatus("decided")), _finding("beta", status=FindingStatus("decided"))]
+    report = _run(_batch(*findings), [])
+    assert report.status is ReportStatus.ADVISORY
+    assert report.decisions == ()
+    assert report.model_dump(mode="json")["decided_count"] == 2
+    assert report.reason == "advisory: 0 of 0 active finding(s) have an advisory proposal"
+
+
 # --- severity 保護 --------------------------------------------------------------
 
 
@@ -598,8 +637,8 @@ def test_generated_at_defaults_to_the_utc_clock() -> None:
 def test_escalation_codes_are_unique_strings() -> None:
     values = [code.value for code in EscalationCode]
     assert len(values) == len(set(values))
-    assert len(EscalationCode.__members__) == 24
-    assert len({code.value for code in EscalationCode}) == 24
+    assert len(EscalationCode.__members__) == 25
+    assert len({code.value for code in EscalationCode}) == 25
     assert all(re.fullmatch(r"[a-z_]+", value) for value in values)
 
 

@@ -164,6 +164,36 @@ def test_empty_report_says_there_are_no_findings() -> None:
     assert "| `human_review` | 0 |" in markdown.splitlines()
 
 
+def test_recorded_counts_are_serialized_and_rendered() -> None:
+    data = _report().model_dump()
+    data.update(decided_count=2, unverified_count=1)
+    report = TriageReport.model_validate(data)
+    markdown = render_report(report)
+    assert report.model_dump(mode="json")["decided_count"] == 2
+    assert report.model_dump(mode="json")["unverified_count"] == 1
+    assert "| decided_count | `2` |" in markdown.splitlines()
+    assert "| unverified_count | `1` |" in markdown.splitlines()
+    assert "判断済みの 2 件は件数のみを記録し、助言対象から除外した。" in markdown
+    assert "確認未完了の候補 1 件は Jev に送信せず、人間確認に回した。" in markdown
+
+
+def test_old_v1_report_defaults_recorded_counts_to_zero() -> None:
+    data = _rich_report().model_dump(mode="json")
+    data.pop("decided_count", None)
+    data.pop("unverified_count", None)
+    report = TriageReport.model_validate(data)
+    assert report.model_dump(mode="json")["decided_count"] == 0
+    assert report.model_dump(mode="json")["unverified_count"] == 0
+
+
+@pytest.mark.parametrize("field", ["decided_count", "unverified_count"])
+def test_recorded_counts_cannot_be_negative(field: str) -> None:
+    data = _report().model_dump()
+    data[field] = -1
+    with pytest.raises(ValueError, match=field):
+        TriageReport.model_validate(data)
+
+
 def test_json_and_markdown_carry_the_same_meaning() -> None:
     report = _rich_report()
     markdown = render_report(report)
