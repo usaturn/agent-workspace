@@ -85,6 +85,8 @@ def _overview(report: TriageReport) -> list[str]:
         ("question_set_version", _code(report.question_set_version)),
         ("thresholds", _code(threshold_text)),
         ("unparsed_count", _code(report.unparsed_count)),
+        ("decided_count", _code(report.decided_count)),
+        ("unverified_count", _code(report.unverified_count)),
         ("generated_at", _code(report.generated_at)),
     ]
     return ["## 概要", "", "| 項目 | 値 |", "| --- | --- |"] + [
@@ -138,6 +140,10 @@ def render_report(report: TriageReport) -> str:
             "これらはトリアージしていないため、元レビューを review-fix-planning 手順で確認する。",
             "",
         ]
+    if report.decided_count:
+        lines += [f"> 判断済みの {report.decided_count} 件は件数のみを記録し、助言対象から除外した。", ""]
+    if report.unverified_count:
+        lines += [f"> 確認未完了の候補 {report.unverified_count} 件は Jev に送信せず、人間確認に回した。", ""]
     counts = {proposal: 0 for proposal in _PROPOSAL_ORDER}
     for decision in report.decisions:
         counts[decision.proposal] += 1

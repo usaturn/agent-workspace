@@ -730,6 +730,23 @@ def test_dry_run_writes_outputs_without_network(
     )
 
 
+def test_review_records_v1_are_excluded_from_request_states(ws: Workspace) -> None:
+    fixture = FIXTURES.parent / "input" / "pr-903-review-records-v1" / "model.md"
+    text = fixture.read_text(encoding="utf-8").replace("aaaaaaaaaaaa", ws.head[:12])
+    (ws.reviews / "recorded.md").write_text(text, encoding="utf-8")
+    assert _run(_args(ws, "out"), transport=RefusingTransport()) == EXIT_OK
+    out = ws.tmp / "out"
+    run = _run_record(out)
+    assert (run.counts.findings, run.counts.active_findings, run.counts.unparsed) == (11, 8, 0)
+    records = _records(out)
+    assert len(records) == 9
+    assert {fid for record in records for fid in record.finding_ids} == set(ACTIVE_IDS)
+    report = _report(out)
+    assert [d.finding_id for d in report.decisions] == [*FINDING_IDS, "recorded/unverified/U-1"]
+    assert report.model_dump(mode="json")["decided_count"] == 1
+    assert report.model_dump(mode="json")["unverified_count"] == 1
+
+
 def test_dry_run_states_list_every_candidate(ws: Workspace) -> None:
     assert _run(_args(ws, "out")) == EXIT_OK
     out = ws.tmp / "out"

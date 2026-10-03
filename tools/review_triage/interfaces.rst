@@ -90,8 +90,8 @@ Jev の回答は助言であり、指摘の成立を示す検証証拠ではな�
      - ``critical`` ・ ``high`` ・ ``medium`` ・ ``low`` ・ ``info`` ・ ``unknown``
      - 元レビューの severity。判別できない場合は ``unknown``
    * - ``FindingStatus``
-     - ``active`` ・ ``resolved`` ・ ``pending``
-     - Critical〜Info 節、 ``## Resolved findings`` 節、 ``## Pending previous findings`` 節に対応する
+     - ``active`` ・ ``resolved`` ・ ``pending`` ・ ``unverified`` ・ ``decided``
+     - Critical〜Info 節、 ``## Resolved findings`` 節、 ``## Pending previous findings`` 節、 ``## Unverified candidates`` 節、 ``## Decided findings`` 節に順に対応する
    * - ``Marker``
      - ``verified`` ・ ``design_judgment`` ・ ``confirm_recommended`` ・ ``none``
      - 見出しの【検証済み】・【要設計判断】・【確認推奨】・マーカなしに対応する
@@ -215,8 +215,8 @@ Jev の回答は助言であり、指摘の成立を示す検証証拠ではな�
      - ``advisory`` は常に ``True`` 。 ``proposal=human_review`` なら ``escalation_reasons`` は空でない。 ``escalation_reasons`` の各要素の形式は :ref:`エスカレーション理由 <interfaces_escalation>` で定める
    * - ``TriageReport``
      - ``_Strict``
-     - ``version`` 、 ``repository: Repository`` 、 ``review_dir: str`` 、 ``reviewed_head: str`` 、 ``model_id_requested: str`` 、 ``model_id_responded: str | None`` 、 ``question_set_version: str`` 、 ``thresholds: Thresholds`` 、 ``status: ReportStatus`` 、 ``reason: str`` 、 ``decisions: tuple[TriageDecision, ...]`` 、 ``unparsed_count: int`` 、 ``generated_at: str``
-     - ``decisions`` の ``finding_id`` は一意。 ``status`` が ``advisory`` 以外なら全 decision が ``human_review``
+     - ``version`` 、 ``repository: Repository`` 、 ``review_dir: str`` 、 ``reviewed_head: str`` 、 ``model_id_requested: str`` 、 ``model_id_responded: str | None`` 、 ``question_set_version: str`` 、 ``thresholds: Thresholds`` 、 ``status: ReportStatus`` 、 ``reason: str`` 、 ``decisions: tuple[TriageDecision, ...]`` 、 ``unparsed_count: int`` 、 ``decided_count: int`` 、 ``unverified_count: int`` 、 ``generated_at: str``
+     - ``decisions`` の ``finding_id`` は一意。 ``status`` が ``advisory`` 以外なら全 decision が ``human_review`` 。 ``decided_count`` と ``unverified_count`` は 0 以上で、旧 v1 JSON に無い場合は 0 とする
    * - ``HttpRequest``
      - ``_Strict``
      - ``method: Literal["POST"]`` 、 ``url: str`` 、 ``headers: dict[str, str]`` 、 ``body: bytes`` 、 ``timeout_s: float`` （0 より大きい）
@@ -229,6 +229,28 @@ Jev の回答は助言であり、指摘の成立を示す検証証拠ではな�
      - ``typing.Protocol``
      - ``send(self, request: HttpRequest) -> HttpResponse``
      - client が標準ライブラリによる実装と fake を用意して差し替える
+
+レビューの節と記録の扱い
+------------------------
+
+``load_reviews`` は ``## `` に続く節名をそのまま照合する（末尾の空白だけ除く）。
+``FindingStatus`` の表にある節名（Critical〜Info は各重大度の節）を指摘・記録の節として読む。
+``## Unverified candidates`` の ``### U-<n>: <疑い>`` と
+``## Decided findings`` の ``### M-2: <判断済みの指摘>`` なども ``ReviewBatch.findings`` に保持する。
+節の外や未知の節にある指摘の見出し、既知の節にある不正な見出し・空のタイトルは、従来どおり ``unparsed`` に残す。
+
+- ``unverified`` の重大度はコードの英字にかかわらず ``unknown`` とする。
+  ``decided`` は ``resolved`` ・ ``pending`` と同じくコードの英字から重大度を読む。
+- ``unverified`` ・ ``decided`` の ``missing`` は「位置」「検出時 HEAD」だけを対象とする。
+  active の「内容」「根拠」「推奨対応」は要求せず、候補の「具体的な疑い」「確認済みの根拠」などと
+  判断済み記録の「判断」「新しい根拠」は ``body`` に保つ。
+- Jev への指摘・重複候補の送信と評価用の対象抽出は ``active_findings()`` が返す active だけを対象にする。
+  ``unverified`` ・ ``decided`` は送信しない。これらを参照する outcome が ``triage`` に直接渡されても、助言・重複判定・レポートの状態には使わない。
+- ``decided`` は判断済みなので ``decisions`` には含めず、``decided_count`` の件数だけをレポートに出す。
+  ``unverified`` は ``unverified_count`` に数え、``status_unverified`` を理由とする ``human_review`` の decision を残す。
+  ``resolved`` ・ ``pending`` の扱いは変えない。フォールバック時も ``decided`` を再判断の対象には戻さない。
+- Markdown と JSON の両方に 2 つの件数を出す。旧 v1 JSON の読み込みは維持するが、
+  新しい件数フィールドを受け付けない旧 reader に新しい JSON を渡す場合は reader の更新が必要である。
 
 .. _interfaces_signatures:
 
@@ -465,7 +487,7 @@ policy は ``invalid_request`` 以外の失敗を障害として扱い、 ``Repo
 ====================
 
 ``TriageDecision.escalation_reasons`` の各要素は ``<code>`` または ``<code>: <detail>`` の文字列である。
-``<code>`` は ``policy.EscalationCode`` （ ``enum.StrEnum`` ）の24値のいずれかであり、集計は先頭のコードで行う。
+``<code>`` は ``policy.EscalationCode`` （ ``enum.StrEnum`` ）の25値のいずれかであり、集計は先頭のコードで行う。
 ``<detail>`` は finding id・質問 ID・値などの補足であり、レビュー本文や state 本文を含めない
 
 .. list-table:: EscalationCode
@@ -482,6 +504,8 @@ policy は ``invalid_request`` 以外の失敗を障害として扱い、 ``Repo
      - 指摘が resolved。以降の検査をしない
    * - ``status_pending``
      - 指摘が pending。以降の検査をしない
+   * - ``status_unverified``
+     - 候補が unverified。Jev の助言を使わず人間確認に回し、以降の検査をしない
    * - ``head_unknown``
      - ``reviewed_head`` も ``detected_head`` も無い
    * - ``head_mismatch``

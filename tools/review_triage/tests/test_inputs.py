@@ -822,6 +822,57 @@ def test_parses_active_resolved_and_pending_findings() -> None:
     )
 
 
+def test_review_records_v1_sections_are_kept_without_unparsed_blocks() -> None:
+    batch = _load(FIXTURES / "pr-903-review-records-v1")
+    assert [(f.finding_id, f.status.value, f.severity) for f in batch.findings] == [
+        ("model/unverified/U-1", "unverified", Severity.UNKNOWN),
+        ("model/decided/M-2", "decided", Severity.MEDIUM),
+    ]
+    assert batch.active_findings() == ()
+    assert batch.unparsed == ()
+    assert batch.anomalies == ()
+    assert all(f.missing == () for f in batch.findings)
+    candidate, decided = batch.findings
+    assert "- 不足している根拠: 通常の利用経路での再現。" in candidate.body
+    assert candidate.detected_head == "aaaaaaaaaaaa"
+    assert "- 判断: `Grok-4.7#M-2@25e76f6c513f`" in decided.body
+    assert decided.detected_head == "25e76f6c513f"
+
+
+@pytest.mark.parametrize(
+    ("section", "code", "severity"),
+    [("Unverified candidates", "H-1", Severity.UNKNOWN), ("Decided findings", "M-2", Severity.MEDIUM)],
+)
+def test_recorded_sections_do_not_require_active_evidence_fields(
+    tmp_path: Path, section: str, code: str, severity: Severity
+) -> None:
+    text = f"{HEADER_LINE}\n\n## {section}\n\n### {code}: 記録\n"
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    assert len(batch.findings) == 1
+    assert batch.findings[0].severity is severity
+    assert batch.findings[0].missing == ("位置", "検出時 HEAD")
+    assert batch.unparsed == ()
+
+
+@pytest.mark.parametrize("section", ["Unverified candidates", "Decided findings"])
+def test_recorded_sections_keep_malformed_headings_unparsed(tmp_path: Path, section: str) -> None:
+    text = f"{HEADER_LINE}\n\n## {section}\n\n### U-1:\n\n### bad heading\n"
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    assert batch.findings == ()
+    assert [block.reason for block in batch.unparsed] == [
+        "finding heading without title",
+        "unrecognized finding heading",
+    ]
+
+
+@pytest.mark.parametrize("prefix", ["", "## Unknown\n", "## Unverified candidates extra\n", "# Decided findings\n"])
+def test_recorded_heading_outside_exact_known_sections_stays_unparsed(tmp_path: Path, prefix: str) -> None:
+    text = f"{HEADER_LINE}\n\n{prefix}\n### U-1: 候補\n\n### M-2: 判断済み\n"
+    batch = _load(_review_dir(tmp_path, {"m.md": text}))
+    assert batch.findings == ()
+    assert [block.reason for block in batch.unparsed] == ["finding heading outside a finding section"] * 2
+
+
 def test_severity_comes_from_the_section_or_the_code_letter(tmp_path: Path) -> None:
     text = "\n".join(
         [
