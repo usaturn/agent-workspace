@@ -57,6 +57,8 @@ class FindingStatus(enum.StrEnum):
     ACTIVE = "active"
     RESOLVED = "resolved"
     PENDING = "pending"
+    UNVERIFIED = "unverified"
+    DECIDED = "decided"
 
 
 class Marker(enum.StrEnum):
@@ -522,6 +524,8 @@ class TriageReport(_Strict):
     reason: str = Field(min_length=1)
     decisions: tuple[TriageDecision, ...] = ()
     unparsed_count: int = Field(ge=0)
+    decided_count: int = Field(default=0, ge=0)
+    unverified_count: int = Field(default=0, ge=0)
     generated_at: str = Field(min_length=1)
 
     @model_validator(mode="after")

@@ -16,6 +16,8 @@
 | question_set_version | `1` |
 | thresholds | `model_id=jev-latest choice>=0.9 score>=0.9 noul_yes>=0.95 noul_no<=0.05` |
 | unparsed_count | `1` |
+| decided_count | `0` |
+| unverified_count | `0` |
 | generated_at | `2026-09-26T00:00:00Z` |
 
 > 解釈できなかったブロックが 1 件ある。これらはトリアージしていないため、元レビューを review-fix-planning 手順で確認する。

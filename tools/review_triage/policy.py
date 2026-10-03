@@ -44,6 +44,7 @@ class EscalationCode(enum.StrEnum):
     REPORT_UNCALIBRATED = "report_uncalibrated"
     STATUS_RESOLVED = "status_resolved"
     STATUS_PENDING = "status_pending"
+    STATUS_UNVERIFIED = "status_unverified"
     HEAD_UNKNOWN = "head_unknown"
     HEAD_MISMATCH = "head_mismatch"
     INSUFFICIENT_EVIDENCE = "insufficient_evidence"
@@ -96,12 +97,20 @@ def triage(
     thresholds: Thresholds,
     generated_at: str | None = None,
 ) -> TriageReport:
-    """batch の全指摘に 1 件ずつ助言の decision を作る。指摘を減らす経路はない。
+    """判断済みの指摘は件数だけを記録し、それ以外は 1 件ずつ decision を残す。
 
     ``generated_at`` を省略したときだけ UTC の現在時刻を読む。決定論が要る呼び出し側は値を渡す。
     """
-    order = {finding.finding_id: index for index, finding in enumerate(batch.findings)}
-    assessments = {finding.finding_id: _Assessment(finding) for finding in batch.findings}
+    report_findings = tuple(finding for finding in batch.findings if finding.status is not FindingStatus.DECIDED)
+    excluded_ids = {
+        finding.finding_id
+        for finding in batch.findings
+        if finding.status in (FindingStatus.UNVERIFIED, FindingStatus.DECIDED)
+    }
+    # CLI は active だけを送る。直接渡された対象外の回答も、助言や重複判定に使わない
+    outcomes = tuple(outcome for outcome in outcomes if not excluded_ids.intersection(outcome.finding_ids))
+    order = {finding.finding_id: index for index, finding in enumerate(report_findings)}
+    assessments = {finding.finding_id: _Assessment(finding) for finding in report_findings}
     active_count = len(batch.active_findings())
 
     unknown = sorted({fid for outcome in outcomes for fid in outcome.finding_ids if fid not in order})
@@ -166,7 +175,7 @@ def triage(
         for assessment in assessments.values():
             assessment.reasons.insert(0, _reason(code))
 
-    decisions = tuple(_decision(assessments[finding.finding_id], assessments, order) for finding in batch.findings)
+    decisions = tuple(_decision(assessments[finding.finding_id], assessments, order) for finding in report_findings)
     advisory_count = sum(1 for decision in decisions if decision.proposal is not Proposal.HUMAN_REVIEW)
     if status is ReportStatus.ADVISORY:
         notes = [f"{advisory_count} of {active_count} active finding(s) have an advisory proposal"]
@@ -189,6 +198,8 @@ def triage(
         reason=f"{status.value}: " + "; ".join(notes),
         decisions=decisions,
         unparsed_count=len(batch.unparsed),
+        decided_count=sum(finding.status is FindingStatus.DECIDED for finding in batch.findings),
+        unverified_count=sum(finding.status is FindingStatus.UNVERIFIED for finding in batch.findings),
         generated_at=generated_at if generated_at is not None else _utc_now(),
     )
 
@@ -210,11 +221,13 @@ def _same_commit(head: str, target: str) -> bool:
 
 
 def _structural_reasons(finding: ReviewFinding, target_head: str) -> list[str]:
-    """モデルの回答を使わない検査。resolved / pending はそれだけを理由にする。"""
+    """モデルの回答を使わない検査。resolved / pending / unverified は状態だけを理由にする。"""
     if finding.status is FindingStatus.RESOLVED:
         return [_reason(EscalationCode.STATUS_RESOLVED)]
     if finding.status is FindingStatus.PENDING:
         return [_reason(EscalationCode.STATUS_PENDING)]
+    if finding.status is FindingStatus.UNVERIFIED:
+        return [_reason(EscalationCode.STATUS_UNVERIFIED)]
     reasons: list[str] = []
     head = finding.reviewed_head or finding.detected_head
     if head is None:

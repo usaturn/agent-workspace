@@ -55,6 +55,8 @@ _ACTIVE_SECTIONS: dict[str, Severity] = {
 _CARRIED_SECTIONS: dict[str, FindingStatus] = {
     "Resolved findings": FindingStatus.RESOLVED,
     "Pending previous findings": FindingStatus.PENDING,
+    "Unverified candidates": FindingStatus.UNVERIFIED,
+    "Decided findings": FindingStatus.DECIDED,
 }
 _CODE_SEVERITY: dict[str, Severity] = {
     "C": Severity.CRITICAL,
@@ -71,6 +73,8 @@ _MARKERS: dict[str, Marker] = {
 # missing の判定に使う期待箇条（期待順）。_EXPECTED_ACTIVE は active と pending の両方に使う
 _EXPECTED_ACTIVE = ("位置", "検出時 HEAD", "内容", "根拠", "推奨対応")
 _EXPECTED_RESOLVED = ("検出時 HEAD", "解消確認時 HEAD", "確認根拠")
+# 候補・判断済み記録は active の根拠欄を要求せず、固有の欄を body に保つ
+_EXPECTED_RECORDED = ("位置", "検出時 HEAD")
 # 値を使う箇条名（フィールドと missing の判定）。これ以外の名前は body に残るだけで、重複しても記録しない
 _KNOWN_FIELDS = frozenset(_EXPECTED_ACTIVE + _EXPECTED_RESOLVED)
 # 「指摘なし」とみなす 1 行の記述の定型。行全体で照合するので、既定語を含むだけの散文や、箇条・見出し・引用・表の行は
@@ -407,7 +411,7 @@ def _walk(context: _Context) -> list[ReviewHistoryRow]:
                 continue
             # Review history 節の境界は # と ## だけなので、### の小見出しの後も表の行を読み続ける
             table_row = 0
-        elif section.status is not None:
+        elif section.status in (FindingStatus.ACTIVE, FindingStatus.RESOLVED, FindingStatus.PENDING):
             if line.strip():
                 paragraph.append(index)
             else:
@@ -552,13 +556,20 @@ def _make_finding(
         severity = section.severity
         if letter_severity is not severity:
             context.note(heading_line, f"code {code} does not match section {section.name}")
+    elif status is FindingStatus.UNVERIFIED:
+        severity = Severity.UNKNOWN
     else:
         severity = letter_severity or Severity.UNKNOWN
     last = _last_content(context.lines, start, end)
     fields = _parse_fields(context, start + 1, last + 1)
     detected_head = _detected_head(context, heading_line, fields.get("検出時 HEAD"))
     finding_id = _unique_finding_id(context, heading_line, f"{context.model_name}/{status.value}/{code}")
-    expected = _EXPECTED_RESOLVED if status is FindingStatus.RESOLVED else _EXPECTED_ACTIVE
+    if status is FindingStatus.RESOLVED:
+        expected = _EXPECTED_RESOLVED
+    elif status in (FindingStatus.UNVERIFIED, FindingStatus.DECIDED):
+        expected = _EXPECTED_RECORDED
+    else:
+        expected = _EXPECTED_ACTIVE
     return ReviewFinding(
         finding_id=finding_id,
         finding_key=finding_key(context.repository, context.review_dir, finding_id),
