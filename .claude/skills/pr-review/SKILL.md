@@ -179,7 +179,7 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
      ```
 
    - 出力の `decisions`（`sources`・`state`・`history`）と、`rounds` の最後の巡の `reviewed_head`・`outcome`・`commit` を把握する。扱いは[指摘の根拠と判断の記録の規約](../../../.agents/skills/pr-review/references/evidence.md)の 7 章に従う。記録が無いことは異常ではない。`gh` の失敗や終了コード 0 以外のときは記録なしで続け、理由を Review coverage に書く。記録を新しい指摘の候補を探す情報源にしない。
-   - 前回の修正の範囲を求める。起点は、判断の記録に巡があれば最後の巡の `reviewed_head`、無ければ `$PREVIOUS_REVIEW` の Review history の最後の行の HEAD とし、`git -C "$WT" log --first-parent --no-merges --format='%h %s' "<起点>..$PR_HEAD"` の commit を範囲とする。起点を解決できないときの扱いと、`前回の修正との関係` の欄を書く条件は、規約の 6 章に従う。
+   - 前回の修正の範囲を求める。起点は、判断の記録に巡があれば最後の巡の `reviewed_head`、無ければ `$PREVIOUS_REVIEW` の Review history の最後の行の HEAD とし、`git -C "$WT" log --first-parent --no-merges --format='%h %s' "<起点>..$PR_HEAD"` の commit を範囲とする。起点を解決できない、または現在の HEAD の祖先でないときの扱いと、`前回の修正との関係` の欄を書く条件は、規約の 6 章に従う。
    - `$PREVIOUS_REVIEW` が空でない場合だけ、その snapshot ファイルを読む。ライブ `$DESTINATION`、他モデルのレビュー本文、ディレクトリ一覧から自モデルを推測して読むことはしない。この読解はメインエージェントのみが行い、サブエージェントに委譲しない。既存 review 本文を委譲 prompt に含めない。
    - snapshot から active findings、Pending previous findings、Decided findings、既存の Review history、Resolved findings を把握する。旧形式で過去 HEAD が無い場合は推測せず、今回の Review history から開始し、旧形式 active 指摘の検出時 HEAD は `不明（旧形式）` とする。
    - 旧形式の active 指摘を安全に解釈できない場合は既存成果物を上書きせず停止する。

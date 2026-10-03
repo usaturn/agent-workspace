@@ -780,6 +780,7 @@ def test_decision_records_are_folded_after_the_repository_is_resolved(skill: Pat
     assert "--first-parent --no-merges" in step3
     assert "Review history の最後の行の HEAD" in step3
     assert "記録が無いことは異常ではない" in step3
+    assert "現在の HEAD の祖先でないとき" in step3
     assert '"$MAIN_ROOT/.agents/scripts/review_records.py"' not in content
 
 
@@ -889,6 +890,7 @@ def test_evidence_reference_defines_the_reviewer_procedures() -> None:
         "force push",
         "不明",
         "記録が 1 件も無いこと",
+        "merge-base --is-ancestor",
         "実際に実行したコマンドを書く",
     ):
         assert required in content, required
@@ -917,6 +919,21 @@ def test_evidence_reference_examples_do_not_reveal_eval_fixtures() -> None:
     content = read(EVIDENCE_REFERENCE)
     for fixture_word in ("notes_tool", "confkit", "syncer", "_is_inside", "eval-reviewer", 'split("="'):
         assert fixture_word not in content
+
+
+def test_evidence_reference_examples_run_without_a_bare_python() -> None:
+    content = read(EVIDENCE_REFERENCE)
+    bare_python = re.compile(r"(?<![\w/.-])python(?![\w.])")
+    for line in content.splitlines():
+        if "$WT" in line or "$SCRATCH" in line:
+            for match in bare_python.finditer(line):
+                assert "uv run" in line[: match.start()], line
+
+
+def test_time_budget_keeps_decision_records_out_of_delegation() -> None:
+    content = read(BUDGET_REFERENCE)
+    rule = next(line for line in content.splitlines() if "は渡さない" in line and "PREVIOUS_REVIEW" in line)
+    assert "判断の記録（手順 3 の集約の結果）" in rule
 
 
 def test_time_budget_keeps_decided_findings_out_of_the_counts() -> None:

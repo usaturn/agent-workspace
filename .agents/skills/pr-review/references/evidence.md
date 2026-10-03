@@ -18,9 +18,9 @@
 
 `$WT` の中にファイルを作らない。再現は次のどれかで行う。
 
-- `$WT` のコードを一時ディレクトリから読み込む（例: `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$WT" python "$SCRATCH/repro.py"`、`cd "$SCRATCH" && PYTHONDONTWRITEBYTECODE=1 python -c '…'`）。`PYTHONDONTWRITEBYTECODE=1` が無いと、import したモジュールのバイトコードが `$WT` の `__pycache__/` に書かれる。
+- `$WT` のコードを一時ディレクトリから読み込む（例: `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$WT" python3 "$SCRATCH/repro.py"`、`cd "$SCRATCH" && PYTHONDONTWRITEBYTECODE=1 python3 -c '…'`）。`PYTHONDONTWRITEBYTECODE=1` が無いと、import したモジュールのバイトコードが `$WT` の `__pycache__/` に書かれる。
 - `mkdir -p "$SCRATCH/tree" && git -C "$WT" archive HEAD | tar -x -C "$SCRATCH/tree"` で一時ディレクトリへ展開し、そこで実行する。新しい作業環境（仮想環境の無いディレクトリなど）を作るときもこの形にする。
-- 既存のテストは、`$WT` を cwd にして読み取りだけで実行できるものに限り、キャッシュを書かない指定を付ける。`-p no:cacheprovider` が止めるのは `.pytest_cache` だけなので、`__pycache__/` を止める `PYTHONDONTWRITEBYTECODE=1` と併用する。例: `PYTHONDONTWRITEBYTECODE=1 python -m pytest -p no:cacheprovider tests/test_x.py -q`。
+- 既存のテストは、`$WT` を cwd にして読み取りだけで実行できるものに限り、キャッシュを書かない指定を付ける。`-p no:cacheprovider` が止めるのは `.pytest_cache` だけなので、`__pycache__/` を止める `PYTHONDONTWRITEBYTECODE=1` と併用する。テストの実行方法はリポジトリの規約に従う（素の `python3` には pytest が無いことがある）。親リポジトリでの例: `PYTHONDONTWRITEBYTECODE=1 uv run --project "$TOPLEVEL/tools/devenv" --no-sync pytest -c tools/devenv/pyproject.toml -p no:cacheprovider <テストのパス> -q`（cwd は `$WT`）。
 
 一時ファイルは、SKILL.md の規約どおり `uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" mkdir "pr-review-scratch-${PR_NUMBER}"` で作る追加スクラッチ（親の main worktree の `tmp/agents/pr-review-scratch-<PR番号>.*`）に置く。証跡はレビュー本文の `再現` に転記し、スクラッチだけに残さない。一時ホームが要る場合は `env HOME="$tmpdir" …` のワンショットだけを使う。
 
@@ -30,7 +30,7 @@
 
 ```markdown
 - 再現: 実行した
-  - コマンド: `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$WT" python -m tasks.cli import "$SCRATCH/bom.csv"`
+  - コマンド: `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$WT" python3 -m tasks.cli import "$SCRATCH/bom.csv"`
   - 場所: 追加スクラッチ（表計算ソフトが書き出す形の、BOM 付きの UTF-8 の CSV `bom.csv` を置いた）。コードは PR head の `$WT`
   - 条件: README の手順どおりに、表計算ソフトで書き出した CSV を取り込む
   - 結果: 終了コード 1、`KeyError: 'title'`（最初の列名が `\ufefftitle` として読まれる）。1 件も取り込まれない
@@ -107,13 +107,14 @@ Review coverage の「実行した確認」に、入口ごとに 1 行で書く�
 | どちらも無い | 範囲なし（初回） | 書かない |
 
 ```bash
+git -C "$WT" merge-base --is-ancestor "<起点>" "$PR_HEAD"
 git -C "$WT" log --first-parent --no-merges --format='%h %s' "<起点>..$PR_HEAD"
 git -C "$WT" show --stat <範囲の各 commit>
 ```
 
 - 範囲は、起点から現在の HEAD までの first-parent の merge でない commit である。巡の間に base を取り込んだ merge commit の変更は含めない。
 - 判断の記録の最後の巡の `outcome` が `fixes_pushed` なら、その `commit` が範囲にあることも確かめる。
-- 起点を解決できない（force push・shallow fetch など）ときは、`前回の修正との関係: 不明` とし、理由を Review coverage に書く。
+- 起点を解決できない（shallow fetch で object が無いなど）とき、または `merge-base --is-ancestor` が失敗して起点が現在の HEAD の祖先でない（巡の間に rebase して force push した場合など）ときは、範囲を求めず `前回の修正との関係: 不明` とし、理由を Review coverage に書く。force push の後も前回の HEAD の object は残って解決できることが多く、祖先でない起点からの `<起点>..$PR_HEAD` は PR 全体や base の commit まで含んでしまう。
 - 範囲は、重点的に確かめる箇所を決めるためにだけ使う。指摘の対象は PR 全体差分のままで、範囲の外の欠陥も従来どおり報告する。範囲の commit の差分だけを読んで、PR 全体を読んだことにしない。
 
 ### 6.2 重点的に確かめること
