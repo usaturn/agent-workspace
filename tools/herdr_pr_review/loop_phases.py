@@ -1137,12 +1137,17 @@ class HerdrLoopPhases(LoopPhaseDriver):
             "plan-complete",
             ("--findings", str(self.store.session_dir / request.input_path)),
         )
+        manifest_reference = request.manifest_reference
+        if manifest_reference is None:
+            raise LoopError("planner request lost its current manifest reference")
         input_example = input_write + " <<< " + shlex.quote('{"schema_version":1,"findings":[]}')
         return (
             f"{self._context_text(context, request)}; current request を検証して scope を確認する: {inspect}; "
             "返却された role/context/head が指示と一致しなければ停止する。"
-            f"今回の manifest は {manifest.manifest_sha256}（ファイル: {self._manifest_file(request)}。"
-            "request-inspect の manifest_path と同じ）; "
+            f"今回の manifest ファイルは {self.store.session_dir / manifest_reference.path}"
+            "（request-inspect の manifest_path と同じ）。request-inspect の manifest_sha256 は"
+            f"このファイルの sha256（{manifest_reference.sha256}）を返す。ファイル内の manifest_sha256"
+            f" フィールド（{manifest.manifest_sha256}）は manifest 内容の hash であり、別の値; "
             f"有効 Hold 方針は {settings.hold_action}（指定元: {settings.hold_action_provenance.value}）; "
             "すべての元指摘 ID を順序どおり分類し、original_disposition と reason を保持し、"
             "採否の理由を decision_reason に書く。 "
@@ -1196,11 +1201,6 @@ class HerdrLoopPhases(LoopPhaseDriver):
 
     def _stop_command(self, request: WorkerRequest) -> str:
         return self._worker_command(request, "fail", ("--reason", "<一行の停止理由>"))
-
-    def _manifest_file(self, request: WorkerRequest) -> Path:
-        if request.manifest_reference is None:
-            raise LoopError("planner request lost its current manifest reference")
-        return self.store.session_dir / request.manifest_reference.path
 
     def _context_text(self, context: LoopContext, request: WorkerRequest) -> str:
         payload = {

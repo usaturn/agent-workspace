@@ -771,6 +771,19 @@ def test_planner_and_executor_use_durable_phase_bound_requests(
     planner_prompt, executor_prompt = fake.prompts[0][1], fake.prompts[1][1]
     assert str(store.session_dir / "inputs") in planner_prompt or "manifest_path" in planner_prompt
     assert "decision_reason" in planner_prompt
+    planner_request = WorkerRequest.model_validate_json(
+        next(
+            path
+            for path in (store.session_dir / "requests").glob("*.json")
+            if json.loads(path.read_text(encoding="utf-8"))["role"] == "planner"
+        ).read_text(encoding="utf-8")
+    )
+    assert planner_request.manifest_reference is not None
+    manifest_file_sha = planner_request.manifest_reference.sha256
+    assert manifest_file_sha != manifest.manifest_sha256
+    assert f"manifest_sha256 はこのファイルの sha256（{manifest_file_sha}）を返す" in planner_prompt
+    assert f"manifest_sha256 フィールド（{manifest.manifest_sha256}）は manifest 内容の hash" in planner_prompt
+    assert f"manifest は {manifest.manifest_sha256}" not in planner_prompt
     assert f"作業場所（owned worktree）: {worktree}" in executor_prompt
     assert "change_targets はこの worktree からの相対パス" in executor_prompt
     assert "CUSTOM" not in fake.prompts[1][1]
