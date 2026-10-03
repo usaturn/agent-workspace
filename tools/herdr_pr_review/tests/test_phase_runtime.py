@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from tools.herdr_pr_review.fake_herdr import AgentScript, FakeClock, FakeHerdr, StatusStep
-from tools.herdr_pr_review.herdr import AgentStatus, CommandResult, SplitDirection
+from tools.herdr_pr_review.herdr import AgentStatus, CommandResult, HerdrErrorCode, SplitDirection
 from tools.herdr_pr_review.herdr_cli import CliHerdrClient
 from tools.herdr_pr_review.phase_runtime import StartupOutcome, StartupRequest, launch_and_wait
 
@@ -148,6 +148,7 @@ def test_claude_startup_waits_for_the_real_prompt_box_after_fallback_idle() -> N
 
     assert outcome.ready
     assert clock.monotonic() == 2
+    assert outcome.last_error is None
 
 
 def test_claude_fallback_idle_times_out_without_becoming_input_ready() -> None:
@@ -158,6 +159,103 @@ def test_claude_fallback_idle_times_out_without_becoming_input_ready() -> None:
     assert clock.monotonic() == 1.25
     assert outcome.last_error is not None
     assert "default_known_agent_idle_fallback" in outcome.last_error.message
+
+
+@pytest.mark.parametrize(
+    ("timeout_s", "ready_at", "last_action"),
+    [
+        pytest.param(1.0, None, "get", id="get-timeout"),
+        pytest.param(1.25, None, "explain", id="explain-timeout"),
+        pytest.param(1.4, 1.2, "get", id="identity-recheck-timeout"),
+    ],
+)
+def test_deadline_limited_observations_preserve_the_last_detection_reason(
+    timeout_s: float, ready_at: float | None, last_action: str
+) -> None:
+    clock = FakeClock()
+    runner = StartupRunner(clock, ready_at=ready_at, observation_delay=0.2)
+    outcome = _startup(runner, timeout_s=timeout_s)
+
+    assert not outcome.ready
+    assert clock.monotonic() == pytest.approx(timeout_s)
+    assert runner.calls[-1][0][1:3] == ("agent", last_action)
+    assert outcome.last_error is not None
+    assert outcome.last_error.code == "agent_not_ready"
+    assert "default_known_agent_idle_fallback" in outcome.last_error.message
+
+
+@pytest.mark.parametrize("finishing_action", ["get", "explain"])
+def test_deadline_expiring_between_observations_preserves_the_last_detection_reason(finishing_action: str) -> None:
+    clock = FakeClock()
+    deadline = 1.4
+
+    class FinishingAtDeadlineRunner(StartupRunner):
+        def __call__(self, argv: Sequence[str], *, timeout_s: float | None) -> CommandResult:
+            result = super().__call__(argv, timeout_s=timeout_s)
+            if tuple(argv[1:3]) == ("agent", finishing_action) and self.clock.monotonic() > 1:
+                self.clock.advance(deadline - self.clock.monotonic())
+            return result
+
+    runner = FinishingAtDeadlineRunner(clock, ready_at=1.2, observation_delay=0.2)
+    outcome = _startup(runner, timeout_s=deadline)
+
+    assert not outcome.ready
+    assert clock.monotonic() == deadline
+    assert runner.calls[-1][0][1:3] == ("agent", finishing_action)
+    assert outcome.last_error is not None
+    assert outcome.last_error.code == "agent_not_ready"
+    assert "default_known_agent_idle_fallback" in outcome.last_error.message
+
+
+@pytest.mark.parametrize(
+    ("error_code", "at_deadline"),
+    [
+        pytest.param("timeout", False, id="timeout-before-deadline"),
+        pytest.param("invalid_response", False, id="other-error-before-deadline"),
+        pytest.param("invalid_response", True, id="other-error-at-deadline"),
+    ],
+)
+def test_new_observation_errors_are_not_hidden_by_previous_detection_evidence(
+    error_code: str, at_deadline: bool
+) -> None:
+    clock = FakeClock()
+    deadline = 1.0
+
+    class FailingSecondObservationRunner(StartupRunner):
+        def __call__(self, argv: Sequence[str], *, timeout_s: float | None) -> CommandResult:
+            result = super().__call__(argv, timeout_s=timeout_s)
+            if tuple(argv[1:3]) != ("agent", "get") or self.get_calls != 2:
+                return result
+            if at_deadline:
+                self.clock.advance(deadline - self.clock.monotonic())
+            if error_code == "timeout":
+                assert timeout_s is not None
+                raise subprocess.TimeoutExpired(argv, timeout_s)
+            return CommandResult(
+                argv=tuple(argv),
+                exit_code=1,
+                stdout="",
+                stderr=json.dumps({"error": {"code": error_code, "message": "latest observation failed"}}),
+            )
+
+    runner = FailingSecondObservationRunner(clock, ready_at=None)
+    outcome = _startup(runner, timeout_s=deadline)
+
+    assert not outcome.ready
+    assert clock.monotonic() == deadline
+    assert runner.calls[-1][1] < deadline
+    assert outcome.last_error is not None
+    assert outcome.last_error.code == error_code
+    assert "default_known_agent_idle_fallback" not in outcome.last_error.message
+
+
+def test_prompt_box_confirmed_before_the_deadline_clears_previous_detection_evidence() -> None:
+    clock = FakeClock()
+    outcome = _startup(StartupRunner(clock, ready_at=1.2, observation_delay=0.2), timeout_s=1.6)
+
+    assert outcome.ready
+    assert clock.monotonic() == pytest.approx(1.5)
+    assert outcome.last_error is None
 
 
 @pytest.mark.parametrize(
@@ -210,13 +308,16 @@ def test_readiness_at_the_startup_deadline_is_not_accepted() -> None:
     assert clock.monotonic() == 1
 
 
-def test_startup_observations_use_only_the_remaining_deadline_budget() -> None:
+@pytest.mark.parametrize("observation_delay", [0.6, 1.0])
+def test_startup_observations_use_only_the_remaining_deadline_budget(observation_delay: float) -> None:
     clock = FakeClock()
-    runner = StartupRunner(clock, observation_delay=0.6)
+    runner = StartupRunner(clock, observation_delay=observation_delay)
     outcome = _startup(runner, timeout_s=1)
 
     assert not outcome.ready
     assert clock.monotonic() == 1
+    assert outcome.last_error is not None
+    assert outcome.last_error.code == HerdrErrorCode.TIMEOUT
     observations = [(started, limit) for argv, started, limit in runner.calls if argv[1] == "agent"]
     assert observations
     assert all(limit is not None and 0 < limit <= 1 - started for started, limit in observations)
