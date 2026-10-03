@@ -275,14 +275,13 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 6. `mkdir -p ~/.pi/agent && cp .devcontainer/pi-models.json ~/.pi/agent/models.json`
 7. `mkdir -p ~/.local/bin && install -m 0755 .devcontainer/pigo ~/.local/bin/pigo`
 8. `install -m 0755 .devcontainer/pigod ~/.local/bin/pigod`
-9. `install -m 0755 .devcontainer/pigou ~/.local/bin/pigou`
-10. `install -m 0755 .devcontainer/piccg ~/.local/bin/piccg`
-11. `install -m 0755 .devcontainer/piccd ~/.local/bin/piccd`
-12. `install -m 0755 .devcontainer/piga ~/.local/bin/piga`
-13. `install -m 0755 .devcontainer/pigs ~/.local/bin/pigs`
-14. `install -m 0755 .devcontainer/pigl ~/.local/bin/pigl`
-15. `install -m 0755 .devcontainer/pixg ~/.local/bin/pixg`
-16. `zsh scripts/setup_pi_superagents.zsh`
+9. `install -m 0755 .devcontainer/piccg ~/.local/bin/piccg`
+10. `install -m 0755 .devcontainer/piccd ~/.local/bin/piccd`
+11. `install -m 0755 .devcontainer/piga ~/.local/bin/piga`
+12. `install -m 0755 .devcontainer/pigs ~/.local/bin/pigs`
+13. `install -m 0755 .devcontainer/pigl ~/.local/bin/pigl`
+14. `install -m 0755 .devcontainer/pixg ~/.local/bin/pixg`
+15. `zsh scripts/setup_pi_superagents.zsh`
 
 `--with-deps` は sudo を使うため、エージェントではなく人間が実行する。
 OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
@@ -308,7 +307,6 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 - `.devcontainer/pigo` → `~/.local/bin/pigo`。`~/.local/bin` は bind mount の
   対象外でリビルドのたびに失われるため、毎回上書きで配置する
 - `.devcontainer/pigod` → `~/.local/bin/pigod`。pigo と同じ理由で毎回上書き
-- `.devcontainer/pigou` → `~/.local/bin/pigou`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piccg` → `~/.local/bin/piccg`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piccd` → `~/.local/bin/piccd`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piga`・`pigs`・`pigl` → `~/.local/bin/`。同様に毎回上書き
@@ -373,26 +371,6 @@ ID と表示名が一致しないモデルなので注意する。カタログ�
 `minimal` / `low` / `medium` / `high` / `xhigh` / `max` の文字列だけで、数値は
 受け付けない（`50` や `100` を送ると 400 になる）。許容値は不正値を送ったときに
 エンドポイント自身が返す検証エラーで確認できる。
-
-`pigou` は同じ `opencode-go` プロバイダを、既定モデル `union-alpha`（表示名
-`Union Alpha Free`）で起動するラッパーである。Union Alpha Free は OpenCode が
-期間限定で無料提供するステルスモデルで、context window は 262,144、
-max output は 131,072、画像入力に対応する。
-
-`union-alpha` は pi のモデルカタログに無いため、`pigo` と同じく定義は
-`pi-models.json` 側にある。ただし api が異なり、このモデルは
-`openai-completions` / `openai-responses` では 500 を返し、Anthropic 互換の
-`https://opencode.ai/zen/go/v1/messages` だけで応答する。そのため定義の
-`api` は `anthropic-messages` で、`baseUrl` は `/v1` を付けない
-`https://opencode.ai/zen/go` である（Anthropic SDK が `/v1/messages` を補う）。
-また Go エンドポイントは `x-opencode-session` ヘッダを必須とするが、pi は
-provider が `opencode-go` のモデルへ `x-opencode-session` と
-`x-opencode-client` を自動で付与するため、ランチャー側での対応は不要である。
-
-`union-alpha` は `thinking` パラメータを受理するが reasoning ブロックを
-返さないため `reasoning: false` としている。`--thinking max` は他ランチャーとの
-統一のため残しており、実装上は送られない。無料枠の提供は期間限定なので、
-提供終了後は `pi-models.json` の定義とこのランチャーを外す。
 
 `piccg` は Muse Spark 1.3 を Command Code GOAT 経由
 （`commandcode` プロバイダ、既定モデル `meta/muse-spark-1.3`）で
@@ -543,8 +521,8 @@ pi remove npm:pi-distill
   （`install_beforehand.bash` は既存ファイルを上書きしないため）
 
 いずれも冪等で、`providers` のうち対象プロバイダのエントリだけを置き換える。
-`setup_pi_opencode_go.zsh` は `.devcontainer/pigo`・`.devcontainer/pigod`・
-`.devcontainer/pigou` を、`setup_pi_commandcode_goat.zsh` は
+`setup_pi_opencode_go.zsh` は `.devcontainer/pigo` と `.devcontainer/pigod` を、
+`setup_pi_commandcode_goat.zsh` は
 `.devcontainer/piccg` と `.devcontainer/piccd` をそのまま配置するため、
 実行してもランチャの内容は `install_beforehand.bash` の配置結果と一致する。
 
@@ -558,7 +536,7 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 `OPENCODE_API_KEY`、`DEEPINFRA_TOKEN`、`COMMANDCODE_API_KEY`、`TYPESAFE_API_KEY` は
 永続化せず、必要なときに手動で export する。
 
-- `OPENCODE_API_KEY` は `pigo`・`pigod`・`pigou` の実行には不要である。bind mount した
+- `OPENCODE_API_KEY` は `pigo`・`pigod` の実行には不要である。bind mount した
   `auth.json` に資格情報が残るため、pi はそこから読む
   （`pi auth check --provider opencode-go` が `ready` を返す）。
   `setup_pi_opencode_go.zsh` でキーを更新するときだけ必要になる
@@ -582,7 +560,7 @@ Pi 1.0.0 から、対話 TUI の既定モードは `fullscreen` になった。�
 代替画面を使って会話履歴を Pi 内で管理するため、Herdr の通常のスクロール履歴に
 過去の出力が残らず、コピーモードでさかのぼれない。
 
-このリポジトリが管理する `pigo`・`pigod`・`pigou`・`piccg`・`piccd`・`piga`・
+このリポジトリが管理する `pigo`・`pigod`・`piccg`・`piccd`・`piga`・
 `pigs`・`pigl`・`pixg` は、共通ヘルパ `pi-superagents-exec.zsh` から
 `pi --tui-mode regular` を起動する。regular は通常画面と端末のスクロール履歴を
 使うため、画面高を超えた出力も Herdr のコピーモードで読める。
@@ -622,7 +600,6 @@ zsh scripts/setup_pi_superagents.zsh --if-absent
 |---|---|---|---|
 | `pigo` | `opencode-go/muse-spark-1.3-contributor` | `opencode-go/muse-spark-1.3-contributor` | `opencode-go/deepseek-v4.1-flash` |
 | `pigod` | `opencode-go/muse-spark-1.3-contributor` | `opencode-go/deepseek-v4.1-flash` | `opencode-go/deepseek-v4.1-flash` |
-| `pigou` | `opencode-go/union-alpha` | `opencode-go/union-alpha` | `opencode-go/union-alpha` |
 | `piccg` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/deepseek/deepseek-v4.1-flash` |
 | `piccd` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/deepseek/deepseek-v4.1-flash` | `commandcode/deepseek/deepseek-v4.1-flash` |
 | `piga` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6-astra` |
@@ -708,7 +685,7 @@ bash .devcontainer/test-pi-openai-codex.bash
 `install_beforehand.bash` は [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 （`dsh`）を `@deepseek-ai/dsh@0.2.0-rc.2` に固定して導入し、直後の `dsh --version` が
 指定版を返さなければ postCreate を失敗させる。既存の `pigo` / `pigod` /
-`pigou` / `piccg` / `piccd` と `~/.pi` の設定には影響しない。
+`piccg` / `piccd` と `~/.pi` の設定には影響しない。
 
 対話起動は terminal profile の `pi-tui` が担う。`pi-tui` profile には
 `@xmoon76/dsh-pi-tui@0.5.0` と `@mars-sea/dsh-commandcode-provider@0.12.2` を

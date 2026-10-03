@@ -66,7 +66,7 @@ STEP_LABELS = (
     "Removing npm:pi-distill (distillation retired)",
     "Installing the pi extensions",
     "Placing ~/.pi/agent/models.json",
-    "Placing the launchers (pigo / pigod / pigou / piccg / piccd / piga / pigs / pigl / pixg)",
+    "Placing the launchers (pigo / pigod / piccg / piccd / piga / pigs / pigl / pixg)",
     "Writing the pi-superagents launcher configs",
     "Installing DeepSeek Harness",
     "Installing the shared skills (herdr / find-skills)",

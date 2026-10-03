@@ -13,7 +13,7 @@
   web / pi-tui の解決後の provider 設定と terminal bundle を検証する
 - 既存 patch の利用者 entry とコメントを保持し、managed block は一度だけ追加する
 - 旧 settings.yaml は警告だけを出して保持し、削除済みの設定雛形は配置しない
-- 既存の pi / pigo / pigod / pigou / piccg / piccd / piga / pigs / pigl / pixg の導線を壊さない
+- 既存の pi / pigo / pigod / piccg / piccd / piga / pigs / pigl / pixg の導線を壊さない
 
 `install_deepseek_harness()` は fake の npm / dsh を PATH に置いて挙動も検証する。
 """
@@ -357,7 +357,7 @@ def test_install_script_verifies_the_package_inventory_is_disabled() -> None:
 
 def test_install_script_keeps_the_existing_pi_workflow() -> None:
     text = _install_text()
-    for launcher in ("pigo", "pigod", "pigou", "piccg", "piccd", "piga", "pigs", "pigl", "pixg"):
+    for launcher in ("pigo", "pigod", "piccg", "piccd", "piga", "pigs", "pigl", "pixg"):
         assert f"install -m 0755 .devcontainer/{launcher}" in text
     assert "install_pi_extensions" in text
     assert "zsh scripts/setup_pi_superagents.zsh --if-absent" in text
