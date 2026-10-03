@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -420,6 +421,8 @@ def run_loop_cli(
     def make_client(_workspace_id: str) -> HerdrClient:
         return WorkerHerdr(clock, script)
 
+    # fake reviewer の明示モデルと、呼び出し元の Codex セッションのモデルを混同しない。
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     code = cli.run(
         [case.cli_target, "--loop"],
         env={"HERDR_ENV": "1", "HERDR_WORKSPACE_ID": "w-e2e"},
@@ -484,6 +487,35 @@ def test_loop_round_completes_from_the_cli_with_multiline_findings_and_a_real_ve
     assert _git(root, "ls-files", "-s", "public").split()[1] == fixture.parent.gitlink_sha
     owners = root / ".git" / "herdr-pr-review" / "locks"
     assert not tuple(owners.glob("*.owner.json"))
+
+
+def test_loop_round_isolates_the_fake_reviewer_from_the_callers_codex_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    codex_home = tmp_path / "codex-home"
+    sessions = codex_home / "sessions"
+    sessions.mkdir(parents=True)
+    thread_id = "1d7e7e6f-0b19-4b85-b83f-5a7f1a12a367"
+    (sessions / f"rollout-{thread_id}.jsonl").write_text(
+        json.dumps({"type": "turn_context", "payload": {"model": "test-runtime-model"}}) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("CODEX_THREAD_ID", thread_id)
+    fixture = build_fixture(tmp_path / "fixture")
+    case = fixture.pulls[PARENT_REPOSITORY]
+
+    with monkeypatch.context() as loop_patch:
+        run = run_loop_cli(tmp_path, loop_patch, capsys, fixture, case, [case.script_argv])
+        assert "CODEX_THREAD_ID" not in os.environ
+
+    assert os.environ["CODEX_THREAD_ID"] == thread_id
+    assert os.environ["CODEX_HOME"] == str(codex_home)
+    assert run.code == cli.EXIT_LOOP_NO_ACTIONABLE, run.stdout + run.stderr
+    assert run.summary.status is LoopStatus.COMPLETED
+    assert run.summary.stop_reason == "no_actionable_fixes"
+    assert run.summary.implementation_starts == 1
+    assert run.script.failures == []
 
 
 def test_no_sync_verification_argv_is_rejected_at_plan_time_before_any_owned_worktree(
