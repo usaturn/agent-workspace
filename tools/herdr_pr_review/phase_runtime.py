@@ -81,7 +81,17 @@ def _confirm_input_ready(herdr: HerdrClient, clock: Clock, agent: AgentInfo, *, 
             f"visible_idle={explanation.visible_idle}, skipped={explanation.screen_detection_skipped}, "
             f"skip_state_update={explanation.skip_state_update}",
         )
-    current = herdr.get_agent(agent.pane_id, timeout_s=_remaining(clock, deadline))
+    try:
+        current = herdr.get_agent(agent.pane_id, timeout_s=_remaining(clock, deadline))
+    except HerdrError as error:
+        if error.code == HerdrErrorCode.TIMEOUT and clock.monotonic() >= deadline:
+            raise HerdrError(
+                "agent_not_ready",
+                "Claude input box confirmed, but agent identity recheck did not finish before the startup deadline",
+                argv=error.argv,
+                exit_code=error.exit_code,
+            ) from error
+        raise
     if _agent_identity(current) != _agent_identity(agent):
         raise HerdrError("agent_not_ready", "agent identity changed during Claude input box observation")
     return current.agent_status in INPUT_READY_STATUSES

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from tools.herdr_pr_review.fake_herdr import AgentScript, FakeClock, FakeHerdr, StatusStep
-from tools.herdr_pr_review.herdr import AgentStatus, CommandResult, HerdrErrorCode, SplitDirection
+from tools.herdr_pr_review.herdr import AgentStatus, CommandResult, HerdrError, HerdrErrorCode, SplitDirection
 from tools.herdr_pr_review.herdr_cli import CliHerdrClient
 from tools.herdr_pr_review.phase_runtime import StartupOutcome, StartupRequest, launch_and_wait
 
@@ -181,7 +181,18 @@ def test_deadline_limited_observations_preserve_the_last_detection_reason(
     assert runner.calls[-1][0][1:3] == ("agent", last_action)
     assert outcome.last_error is not None
     assert outcome.last_error.code == "agent_not_ready"
-    assert "default_known_agent_idle_fallback" in outcome.last_error.message
+    if ready_at is None:
+        assert "default_known_agent_idle_fallback" in outcome.last_error.message
+    else:
+        assert "default_known_agent_idle_fallback" not in outcome.last_error.message
+        assert outcome.last_error.message == (
+            "Claude input box confirmed, but agent identity recheck did not finish before the startup deadline"
+        )
+        cause = outcome.last_error.__cause__
+        assert isinstance(cause, HerdrError)
+        assert cause.code == HerdrErrorCode.TIMEOUT
+        assert outcome.last_error.argv == cause.argv == ("herdr", "agent", "get", "w1:p1")
+        assert outcome.last_error.exit_code is cause.exit_code is None
 
 
 @pytest.mark.parametrize("finishing_action", ["get", "explain"])
@@ -204,7 +215,61 @@ def test_deadline_expiring_between_observations_preserves_the_last_detection_rea
     assert runner.calls[-1][0][1:3] == ("agent", finishing_action)
     assert outcome.last_error is not None
     assert outcome.last_error.code == "agent_not_ready"
-    assert "default_known_agent_idle_fallback" in outcome.last_error.message
+    if finishing_action == "get":
+        assert "default_known_agent_idle_fallback" in outcome.last_error.message
+    else:
+        assert "default_known_agent_idle_fallback" not in outcome.last_error.message
+        assert outcome.last_error.message == (
+            "Claude input box confirmed, but agent identity recheck did not finish before the startup deadline"
+        )
+        cause = outcome.last_error.__cause__
+        assert isinstance(cause, HerdrError)
+        assert cause.code == HerdrErrorCode.TIMEOUT
+        assert outcome.last_error.argv == cause.argv == ()
+        assert outcome.last_error.exit_code is cause.exit_code is None
+
+
+@pytest.mark.parametrize(
+    ("error_code", "at_deadline"),
+    [
+        pytest.param("timeout", False, id="timeout-before-deadline"),
+        pytest.param("timeout", True, id="timeout-at-deadline"),
+        pytest.param("invalid_response", False, id="other-error-before-deadline"),
+        pytest.param("invalid_response", True, id="other-error-at-deadline"),
+    ],
+)
+def test_identity_recheck_errors_preserve_original_information(error_code: str, at_deadline: bool) -> None:
+    clock = FakeClock()
+    deadline = 1.0
+    recheck_errors: list[HerdrError] = []
+
+    class FailingIdentityRecheckRunner(StartupRunner):
+        def __call__(self, argv: Sequence[str], *, timeout_s: float | None) -> CommandResult:
+            result = super().__call__(argv, timeout_s=timeout_s)
+            if tuple(argv[1:3]) != ("agent", "get") or self.get_calls % 2 != 0:
+                return result
+            if at_deadline:
+                self.clock.advance(deadline - self.clock.monotonic())
+            error = HerdrError(error_code, "identity recheck failed", argv=argv, exit_code=1)
+            recheck_errors.append(error)
+            raise error
+
+    outcome = _startup(FailingIdentityRecheckRunner(clock), timeout_s=deadline)
+
+    assert not outcome.ready
+    assert clock.monotonic() == deadline
+    assert outcome.last_error is not None
+    assert outcome.last_error.argv == ("herdr", "agent", "get", "w1:p1")
+    assert outcome.last_error.exit_code == 1
+    assert "default_known_agent_idle_fallback" not in outcome.last_error.message
+    if error_code == HerdrErrorCode.TIMEOUT and at_deadline:
+        assert outcome.last_error.code == "agent_not_ready"
+        assert outcome.last_error.message == (
+            "Claude input box confirmed, but agent identity recheck did not finish before the startup deadline"
+        )
+        assert outcome.last_error.__cause__ is recheck_errors[-1]
+    else:
+        assert outcome.last_error is recheck_errors[-1]
 
 
 @pytest.mark.parametrize(
