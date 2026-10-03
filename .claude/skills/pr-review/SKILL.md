@@ -1,7 +1,7 @@
 ---
 name: pr-review
 description: GitHub の指定した PR をレビューする。PRのメタデータ、説明、差分（diff）を gh CLI で取得し、使い捨て git worktree 上で検証した指摘を Severity・位置・根拠付きで reviews/#PR-branch/model.md に作成または更新する。PR番号・URLを指定したコードレビュー依頼で使用する
-allowed-tools: Read, Grep, Glob, Bash(gh *), Bash(git *), Bash(date *), Bash(mktemp *), Bash(uv run --no-project python *pr_review_workspace.py *), Bash(uv run *loop_worker request-inspect *), Bash(uv run *loop_worker input-write *), Bash(uv run *loop_worker review-prepare *), Bash(uv run *loop_worker review-complete *), Bash(uv run *loop_worker fail *), Bash(uv run --no-project python *agent_tmp.py *), Edit(//tmp/pr-review-*/review-backup/**), Write(//tmp/pr-review-*/review-backup/**), Edit(tmp/agents/pr-review-scratch-*/**), Write(tmp/agents/pr-review-scratch-*/**), Agent
+allowed-tools: Read, Grep, Glob, Bash(gh *), Bash(git *), Bash(date *), Bash(mktemp *), Bash(uv run --no-project python *pr_review_workspace.py *), Bash(uv run *loop_worker request-inspect *), Bash(uv run *loop_worker input-write *), Bash(uv run *loop_worker review-prepare *), Bash(uv run *loop_worker review-complete *), Bash(uv run *loop_worker fail *), Bash(uv run --no-project python *agent_tmp.py *), Bash(uv run --no-project python *review_records.py *), Edit(//tmp/pr-review-*/review-backup/**), Write(//tmp/pr-review-*/review-backup/**), Edit(tmp/agents/pr-review-scratch-*/**), Write(tmp/agents/pr-review-scratch-*/**), Agent
 ---
 
 # GitHub PR レビュー（Claude Code 版）
@@ -13,6 +13,7 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 ## 規約
 
 - [時間予算と委譲規約](../../../.agents/skills/pr-review/references/time-budget.md)を最初の PR API 呼び出しより前に全文を読む。開始時刻・期限・委譲可否・打ち切りはその規約に従う
+- [指摘の根拠と判断の記録の規約](../../../.agents/skills/pr-review/references/evidence.md)も、最初の PR API 呼び出しより前に全文を読む。レビューファイルに書く欄・値と判断の記録の意味は、形式の定義元 [review-records](../../../.agents/review-records.md) に従う（根拠の欄は 4 章、D1 の材料は 5 章、判断の記録の読み方は 8.1〜8.3 節）
 - レビュー出力は助言として扱われる
 - プロダクトコード・テストを編集しない
 - レビュー中に `./scripts/ci/verify.sh` を実行しない。実装時に確認済みであり、レビューで再実行すると時間がかかり冗長だからである。関連する pytest、REPL、最小再現スクリプトなど、verify.sh 以外の検証は実行してよい。helper の `verify`（destination フィンガープリント確認）は `./scripts/ci/verify.sh` ではない。この禁止は `CLAUDE.md` の検証プロファイル規定より優先する
@@ -29,15 +30,15 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 - Claude Code ランタイムが提示する正確なモデル識別子を `MODEL_NAME` として記録し、`create --model-name "$MODEL_NAME"` に一度だけ渡す。モデル系列の説明、設定ファイル、既存レビューのファイル名から推測・短縮・一般化しない（`/`・空白を含む形式もそのまま渡してよい。ヘルパーがファイル名用に `/`・空白類を `-` へ置換する）
 - 正確なモデル識別子を取得できない場合、または置換後も安全なファイル名にならない場合は、代替名・ファイル名からの推測で続行せず停止してユーザに確認する
 - draft と destination は `create` が返した値をそのまま使用する。`save` では model、draft、destination を再指定しない
-- 初回・更新とも `gh pr diff "$PR_URL"` が返す現在の PR 全体差分をレビューする
-- PR 内の各 commit と親 commit の差分、前回 HEAD と現在 HEAD のローカル diff はレビュー対象にしない
+- 初回・更新とも `gh pr diff "$PR_URL"` が返す現在の PR 全体差分をレビューする。更新時も、前回からの増分だけを読んで PR 全体を読んだことにしない
+- PR 内の各 commit と親 commit の差分、前回 HEAD と現在 HEAD のローカル diff はレビュー対象にしない。指摘の対象は PR 全体差分のままとし、前回の修正の範囲（手順 3）は重点的に確かめる箇所を決めるためにだけ使う
 - 更新時は既存 active 指摘と前回の Pending previous findings を現在の差分と `$WT` のコードで再検証する。次回更新で Pending previous findings も再検証する
 - 継続指摘は ID・タイトル・検出時 HEAD を維持し、位置と根拠を現在値へ更新する
 - 解消済み指摘は active Severity セクションから `Resolved findings` へ移す。未再検証の指摘を Resolved にしない。再検証できなかった前回 active 指摘は Pending previous findings に元 ID・検出時 HEAD・前回内容と根拠を保持して移す
 - 旧形式に存在しない過去 HEAD を推測しない
 - 旧形式の active 指摘を安全に解釈できない場合は既存成果物を上書きせず停止する
 - rebase または force-push 後も commit 単位の review range は計算せず、現在の `gh pr diff` 全体をレビューする
-- サブエージェントは `$WT` 上のコードと PR 差分（`gh pr diff` の結果）のみ調査する。`reviews/` 全体と `$PREVIOUS_REVIEW` の読解はメインエージェントだけが行う
+- サブエージェントは `$WT` 上のコードと PR 差分（`gh pr diff` の結果）のみ調査する。`reviews/` 全体と `$PREVIOUS_REVIEW` の読解はメインエージェントだけが行う。判断の記録（手順 3 の集約の結果）もメインエージェントだけが読み、委譲 prompt に含めない
 - 委譲時は `reviews/` を調査範囲から明示的に除外する。既存 review 本文・その要約・そこから抽出した観点を委譲 prompt に含めない。他モデルのレビュー本文・その要約・そこから抽出した観点をサブエージェント経由で受け取らない
 - 実際のコードパスと周辺ファイルを読んで指摘を検証する
 - 指摘は報告前に反証を試みる（「この指摘が誤りだとしたらどこか」を自問し、反証に成功した候補は報告しない）
@@ -52,8 +53,8 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 - レビュー結果は常に `create` が返した `$DESTINATION` に作成する。`$DESTINATION` はヘルパーが `reviews/#<PR番号>-<変換後ブランチ名>/<model>.md` へ配置する。ブランチ名とモデル識別子に含まれる `/`・空白類およびディレクトリ名に使えない記号はヘルパーが使える記号へ変換する（例: PR 160・ブランチ `feature/issue-148-fail-fast` は `#160-feature-issue-148-fail-fast` 配下、モデル `opencode/deepseek-v4-flash-free` は `opencode-deepseek-v4-flash-free.md`、モデル `Cursor Grok 4.6` は `Cursor-Grok-4.6.md`）。`create` が返す `model_name` もこの変換後の値であり、エージェントが手で組み立てない
 - 同じ PR を同じモデルで再レビューする場合は、同一ファイルの内容全体を上書きし、別名ファイルを作らない。別モデルの結果は同じ PR ディレクトリ内の別ファイルへ保存する
 - PR 上で既に指摘済みの問題は重複報告しない（触れる場合は「既出」と明記する）
-- 件数表は active findings のみから計算する。重大度判定は active findings、確認不足判定は coverage と pending も参照する。Resolved findings は件数・重大度判定に含めない
-- 新規 ID は active / pending / resolved 全体で ID の衝突を避ける。pending と resolved の ID を再利用しない
+- 件数表は active findings のみから計算する。重大度判定は active findings、確認不足判定は coverage と pending も参照する。Resolved findings は件数・重大度判定に含めない。Decided findings と Unverified candidates も件数・重大度判定に含めない
+- 新規 ID は active / pending / resolved 全体で ID の衝突を避ける。pending と resolved の ID を再利用しない。Unverified candidates（`U-<n>`）と Decided findings の ID とも衝突させない
 - 補助委譲の省略・中断だけで本体が必要範囲を確認済みなら判定を悪化させない
 - 確認不足・時間切れを理由に既存の保存拒否条件（HEAD 不一致・API 失敗・destination 変更・既存レビューの解釈不能）を飛ばさない。拒否時は上書きせず、エラーと保存前 draft の場所を報告する
 - 停止確認不能なら cleanup を省略する。停止確認不能のときだけ cleanup を省略する限定条件であり、helper が失敗した場合の既存停止規則（削除を手で代行せず停止してパスを報告する）は保持する
@@ -67,6 +68,7 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 - 最初に controller が提示した `python -m tools.herdr_pr_review.loop_worker request-inspect --request "$REQUEST" --main-root "$MAIN_ROOT"` を含む完全な `uv run ...` command を実行する。成功 JSON の role=`reviewer` と run/round/phase/repository/PR/HEAD が marker・依頼と完全一致することを確認する。これは現在の request hash と owner token を検証する private helper であり、エージェントの署名認証ではない。失敗・古さ・不一致なら成果を書かずに停止し、再送もしない（停止理由は末尾の `fail` 手順で記録する）。
 - controller が示す `review-prepare` command の `--model-name` placeholder だけを、実行ランタイムが提示する正確な model ID へ置き換えて一度実行する。返された pinned HEAD の fresh `worktree`、`draft`、`state_file`、destination、`previous_review` 以外を探したり再構成したりしない。`previous_review` がある場合も `## Review history` の履歴行だけを参照し、過去の指摘を今回の入力・finding・receiptとして扱わない。今回の finding sidecar は現在の pinned HEAD を独立にレビューして作る。通常のレビュー手順のうち PR/head の再解決、worktree/helper の手動作成、ライブ destination の読取、save/cleanup、PR comment、時間予算・委譲は行わない。
 - その fresh worktree の現在 PR 全体差分とコードを review し、本文を返却された draft に保存する。
+- 判断の記録は読み書きしない（loop はまだ判断の記録を使わない）。[指摘の根拠と判断の記録の規約](../../../.agents/skills/pr-review/references/evidence.md)を読み、「実行による確認と判断の記録」の規則のうち判断済みの指摘を除くものを同じく適用する。前回の修正の範囲は、`previous_review` の Review history の最後の行の HEAD を起点に求め、`前回の修正との関係` の欄は書かない（規約の 6.1 節）。sidecar の `content` には、指摘の本文と同じ根拠の欄（`再現` から `同種箇所` まで）を複数行で入れ、`id` は Markdown の指摘 ID と同じ値にする。JSON のキーは足さない。
 - GitHub の差分 API を使う場合も PR と repository を明示し、取得前後の `headRefOid` が controller request の固定 SHA と一致することを確認する。不一致・確認不能なら成功扱いにせず停止する。live HEAD が進んだ状態の diff を固定 HEAD のレビューに混ぜない。finding ID は一意な安全な ID、content は現在のレビュー指摘の根拠を含む本文とする。controller が提示した `input-write` command に、shell-safe に single-quote した version-1 JSON を here-string で標準入力から渡す。incoming path へ直接 Write/Edit したり、別 path を選んだりしない。input-write は完全な JSON で一度だけ実行する。既存の入力は上書きできないため、拒否されたら再実行せず停止する。`previous_review` から過去の finding を今回の sidecar に移さない。
 
   ```bash
@@ -119,6 +121,7 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
      fi
      ```
 
+   - 振り分けで求めた `pr_repository`（PR が存在するリポジトリの `owner/name`）を `PR_REPO="$pr_repository"` として記録する。手順 3 の判断の記録の集約に使う。
    - `HELPER="$TOPLEVEL/.claude/skills/pr-review/scripts/pr_review_workspace.py"` を記録する。スキルは親リポジトリにのみ存在するため、`MAIN_ROOT` が `public/` を指す場合でも `$TOPLEVEL` から解決する。以降、メインリポジトリに対する Git コマンドには必ず `git -C "$MAIN_ROOT"` を使い、カレントディレクトリへ暗黙に作用させない。
    - Claude Code ランタイムが提示する正確なモデル識別子を `MODEL_NAME` に設定する（`/`・空白を含む形式もそのまま渡してよい。ヘルパーがファイル名用に `/`・空白類を `-` へ置換する）。取得できない場合は既存 filename や系列名から推測せず停止してユーザに確認する。
    - PR head は PR 番号ごとの専用 ref `PR_REF=refs/pr-review/<PR_NUMBER>` に固定する。`git -C "$MAIN_ROOT" fetch origin "+pull/<PR_NUMBER>/head:$PR_REF"` の後、次で検証対象 SHA `PR_HEAD` を確定する。先行セッションの `cleanup` が ref を削除した可能性があるため、ref の解決に失敗した場合に限り一度だけ再 fetch する。再 fetch または再解決も失敗した場合は、その失敗を報告して保存せず停止する。共有の擬似参照 `FETCH_HEAD` は使わない。create・save 後に手順 9 の `cleanup` がこの ref を削除する。ただし後続セッションが別 SHA に pin し直していれば残す。create 前に停止した場合は ref が残り、repo-cleanup-after-merge の手順 9 で残存 ref を確認する。
@@ -167,9 +170,18 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
    - `$SHORT_HEAD` は固定した `$PR_HEAD` の 12 文字短縮 hash である。`git rev-parse` は `$WT` または `$MAIN_ROOT` など、当該 object を参照できるリポジトリ上で実行する。
    - `$PREVIOUS_REVIEW` が空なら Mode は `Initial`、helper が返した通常ファイル snapshot なら Mode は `Update` とする。ライブ `$DESTINATION` と他モデル files は読まない。
    - 以降のファイル読解・テスト実行は `$WT` を対象に行う。ただし `./scripts/ci/verify.sh` は実行しない。レビュー成果物は `create` が返した `$DESTINATION`（メインリポジトリの `reviews/` 配下）に書き、`$WT` 内には書かない。
-3. **既存レビューの読解（更新時）**:
+3. **既存レビューと判断の記録の読解**:
+   - 初回・更新とも、PR のコメントにある判断の記録を集約する。シェル変数が残っていない場合は、`TOPLEVEL`・`PR_REPO`・`PR_NUMBER` を手順 1・2 で確定した値で設定し直してから実行する。
+
+     ```bash
+     gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
+       | uv run --no-project python "$TOPLEVEL/.agents/scripts/review_records.py" fold --repo "$PR_REPO" --pr "$PR_NUMBER"
+     ```
+
+   - 出力の `decisions`（`sources`・`state`・`history`）と、`rounds` の最後の巡の `reviewed_head`・`outcome`・`commit` を把握する。扱いは[指摘の根拠と判断の記録の規約](../../../.agents/skills/pr-review/references/evidence.md)の 7 章に従う。記録が無いことは異常ではない。`gh` の失敗や終了コード 0 以外のときは記録なしで続け、理由を Review coverage に書く。記録を新しい指摘の候補を探す情報源にしない。
+   - 前回の修正の範囲を求める。起点は、判断の記録に巡があれば最後の巡の `reviewed_head`、無ければ `$PREVIOUS_REVIEW` の Review history の最後の行の HEAD とし、`git -C "$WT" log --first-parent --no-merges --format='%h %s' "<起点>..$PR_HEAD"` の commit を範囲とする。起点を解決できないときの扱いと、`前回の修正との関係` の欄を書く条件は、規約の 6 章に従う。
    - `$PREVIOUS_REVIEW` が空でない場合だけ、その snapshot ファイルを読む。ライブ `$DESTINATION`、他モデルのレビュー本文、ディレクトリ一覧から自モデルを推測して読むことはしない。この読解はメインエージェントのみが行い、サブエージェントに委譲しない。既存 review 本文を委譲 prompt に含めない。
-   - snapshot から active findings、Pending previous findings、既存の Review history、Resolved findings を把握する。旧形式で過去 HEAD が無い場合は推測せず、今回の Review history から開始し、旧形式 active 指摘の検出時 HEAD は `不明（旧形式）` とする。
+   - snapshot から active findings、Pending previous findings、Decided findings、既存の Review history、Resolved findings を把握する。旧形式で過去 HEAD が無い場合は推測せず、今回の Review history から開始し、旧形式 active 指摘の検出時 HEAD は `不明（旧形式）` とする。
    - 旧形式の active 指摘を安全に解釈できない場合は既存成果物を上書きせず停止する。
 4. **差分収集**:
    - 次で PR 全体の差分を取得する。PR 内の各 commit 差分や前回 HEAD とのローカル diff は使わない。
@@ -193,14 +205,15 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
    - 変更箇所の呼び出し元・呼び出し先の調査、依存関係ファイル（pyproject.toml / package.json / lock ファイル等）の確認、変更に対応する既存テストの探索は、[時間予算と委譲規約](../../../.agents/skills/pr-review/references/time-budget.md)の「委譲」の起動条件をすべて満たす場合だけ、読み取り専用の補助委譲として最大 1 件を本体精読と並行して起動してよい。委譲先の調査範囲は `$WT` 上のコードと PR 差分のみとする。`reviews/` と既存 review 本文は委譲範囲・prompt から除外する。残り調査枠 10 分未満、停止手段なし、追加委譲・再委譲はしない。prompt の必須欄（対象・期限・制約・中間出力・終了）は具体値で埋める。
 6. **プロジェクト固有観点の取り込み**: CLAUDE.md とプロジェクト内の規約・設計ドキュメントがあれば読み、そのプロジェクトの重点観点（例: XSS 多層防御、並列・増分ビルド互換性）を優先順位のチェックリストに加える。メインリポジトリ側と `$WT` 側の `reviews/` にある他モデルのレビューは情報源にしない（サブエージェントに委譲する場合も調査範囲から除外する）。
 7. **候補洗い出し → 検証 → 報告**:
-   - 優先順位に沿って候補指摘を洗い出し、検証プロトコルを通過したものだけを指摘フォーマットで報告する。
+   - 優先順位に沿って候補指摘を洗い出し、検証プロトコルと「実行による確認と判断の記録」を通過したものだけを指摘フォーマットで報告する。
    - 調査期限・委譲期限を確認し、期限超過後は新規調査を止めて取得済み根拠で保存へ進む（[時間予算と委譲規約](../../../.agents/skills/pr-review/references/time-budget.md)の「打ち切り」）。
    - 更新時は既存 active 指摘と前回の Pending previous findings を現在の差分と `$WT` のコードで再検証し、active・resolved・pending に分類する。未再検証の指摘を Resolved にせず、再検証できなかった前回 active 指摘は Pending previous findings へ移す。未読箇所を解消としない。再検証の最終判定と `$PREVIOUS_REVIEW` の解釈はメインエージェントが行う。
    - 継続指摘は ID・タイトル・検出時 HEAD を維持し、位置と根拠を現在値へ更新する。
    - 解消済み指摘は active Severity セクションから `Resolved findings` へ移し、解消確認時 HEAD に今回の `$SHORT_HEAD` と確認根拠を記録する。
    - Pending previous findings へ移す指摘は過去 ID・タイトル・元 Severity・検出時 HEAD・前回内容と根拠・今回未確認の理由を記録する。
    - 新規指摘には検出時 HEAD として今回の `$SHORT_HEAD` を設定する。
-   - 新規 ID は active / pending / resolved 全体で ID の衝突を避ける。既存の Review history と Resolved findings は順序ごと維持する。
+   - 判断の記録で `skip` の問題は、新しい根拠が無ければ Decided findings に書く（前回 active だった自分の指摘は ID・タイトル・検出時 HEAD を保って移す）。新しい根拠があれば active にして `見直しの根拠` を書く。
+   - 新規 ID は active / pending / resolved / Unverified candidates / Decided findings 全体で ID の衝突を避ける。既存の Review history と Resolved findings は順序ごと維持する。
 8. **レビュー結果の保存**:
    - draft 完成時の時刻を次で取得する。
 
@@ -241,16 +254,30 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 
 1. **精読**: 指摘に関わる実コードパスを最後まで読む（途中の早期 return・ガード・呼び出し規約を見落とさない）
 2. **反証試行**: 「この指摘が誤りだとしたらどこか」を明示的に検討する（既存のガード、テストによる固定、ドキュメント化された意図的トレードオフ等）。反証に成功したら報告しない
-3. **実行検証**: 挙動が不確かな場合、可能なら worktree 側で実行して確かめる（関連する pytest、REPL、最小再現スクリプト）。`./scripts/ci/verify.sh` は実行しない。テストコマンドが不明な場合は無理に実行しない。一時ホームが必要な場合は `env HOME="$tmpdir" ...` のワンショットだけを使い、永続シェルへ `export HOME=...` してはならない（後続の `gh` が別ホームを見て未認証になる）
-4. **期限確認**: phase 境界・呼び出し復帰時・委譲開始前・新規候補や実行検証の開始前に現在時刻を確認し、調査期限と委譲期限（絶対期限・実質無進捗 5 分）を再評価する。期限超過後は新規調査を増やさず保存へ進む
+3. **実行検証**: 実行時の挙動についての Critical・High・Medium の候補は、worktree 側のコードで最小再現を実行して確かめる（関連する pytest、REPL、最小再現スクリプト）。それ以外も、挙動が不確かなら実行する。`$WT` の中にファイルを作らず、一時ファイルは追加スクラッチに置く。テストの実行方法が分からなくても、最小再現スクリプトで確かめる。`./scripts/ci/verify.sh` は実行しない。外部からの入力・新しい作業環境を扱うコードでは、入力・環境の変化も試す（「実行による確認と判断の記録」）。一時ホームが必要な場合は `env HOME="$tmpdir" ...` のワンショットだけを使い、永続シェルへ `export HOME=...` してはならない（後続の `gh` が別ホームを見て未認証になる）
+4. **同種箇所**: 欠陥を確かめたら、同じパターンを PR の差分の全ファイルで検索し、該当箇所を 1 件の指摘にまとめる
+5. **期限確認**: phase 境界・呼び出し復帰時・委譲開始前・新規候補や実行検証の開始前に現在時刻を確認し、調査期限と委譲期限（絶対期限・実質無進捗 5 分）を再評価する。期限超過後は新規調査を増やさず保存へ進む
 
 反証試行のための追加委譲はしない。手順 5 で起動した 1 件の割当範囲内で得た報告は利用してよいが、確度ラベルの最終判定は、メインコンテキストが根拠（コードパス・実行結果）を直接確認した上で行う。サブエージェントの報告のみを根拠に【検証済み】を付けない。
 
 検証結果に応じて、各指摘に確度ラベルを付ける:
 
-- **【検証済み】**: コード精読または実行検証で裏付けがある
-- **【確認推奨】**: もっともらしいが裏付けが不完全
+- **【検証済み】**: コード精読または実行検証で裏付けがある。ただし実行時の挙動についての Critical・High・Medium は、実行した再現があるものに限る（コードを読んだだけなら【確認推奨】）
+- **【確認推奨】**: もっともらしいが裏付けが不完全（実行時の挙動についての Critical・High・Medium で、再現を実行できなかったものを含む。足りない根拠を書く）
 - **【要設計判断】**: 挙動は確認済みだが、修正すべきか仕様とすべきかはユーザの判断が必要
+
+## 実行による確認と判断の記録
+
+挙動についての判断は、実行した結果で示す。手順と記入例は[指摘の根拠と判断の記録の規約](../../../.agents/skills/pr-review/references/evidence.md)、欄の定義は形式の定義元 [review-records](../../../.agents/review-records.md) の 4 章にある。
+
+- **実行した再現**: 実行時の挙動についての Critical・High・Medium は、最小再現を実行し、`再現` にコマンド・場所・条件・結果を書く。実行できなかった、または再現しなかった指摘は【確認推奨】にし、`再現: 実行しなかった（<理由>）` と足りない根拠を書く
+- **入力・環境の変化**: PR が外部からの入力（エージェントの出力、利用者の文章、ファイル、環境変数）を受け付けるコードや、新しい作業環境（新しい worktree、サブプロセス、一時ディレクトリ）で動くコードを含むときは、少なくとも 1 つの入力・環境の変化を試す（例: 複数行・空・非 ASCII の文章、区切り文字を含む値、仮想環境の無い作業ディレクトリ、submodule の状態の違い、空白を含むパス）。試せないときは、Review coverage の未実施の検証に理由を書く
+- **「安全か」と「動くか」**: 拒否・停止を確かめたことを、通常の利用経路で目的の操作が完了する根拠にしない。「失敗時は安全側（停止側）に倒れる」だけを理由に、実環境で確かめていない挙動を問題なしとしない。Review coverage の「実行した確認」に、入口ごとに「<条件> → 動く／止まる」を書く
+- **同種箇所**: 欠陥を 1 つ確かめたら、守るべき性質を 1 文にし、PR の差分の全ファイルで同じパターンを検索する。該当箇所はすべて同じ 1 件の指摘の `同種箇所` にまとめ、検索のコマンドを書く。別の指摘に分けない
+- **前回の修正の重点確認**: 前回の修正の範囲（手順 3）がある場合は、その変更が新しく足した仕組み・拒否条件・規則の写しと、「同じ規則」「同等」などの主張を重点的に確かめる。規則の写しは写し元と同じ入力で比べ、主張は実行して確かめる
+- **判断済みの指摘**: 判断の記録で `skip`（対応しない）の判断と同じ問題は、新しい根拠（形式の定義元 8.2 節）が無ければ active にせず、`## Decided findings` に書く。新しい根拠があれば active にして `見直しの根拠` を書く。表現の違い、別の席が同じ指摘を出したこと、重大度の表記だけの引き上げは、新しい根拠に当たらない
+- **D1 の材料**: 実行時の挙動についての全指摘に `利用経路` と `結果の種類` を、全指摘に `PR 起因` を書く。採否（Fix・Skip）は決めない
+- **未読範囲**: 更新時も PR 全体差分を読む。読めなかった範囲が残るときは、Merge recommendation を Approve にしない
 
 ## Severity 判定基準
 
@@ -275,10 +302,22 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 - 検出時 HEAD: `<12文字のshort-sha>` または `不明（旧形式）`
 - 内容: 何が・どの条件（入力・状態・操作列）で起きるか
 - 根拠: 読んだコードパス、実行した検証とその結果
+- 再現: 実行した | 実行しなかった（<理由>） | 該当なし
+  - コマンド: `<実行したコマンド>`
+  - 場所: <PR head の隔離 worktree か一時ディレクトリと、そこに置いたもの>
+  - 条件: <入力・環境>
+  - 結果: <終了コードと出力の要点>
+- 利用経路: 通常 | 限定的 | 不明 | 該当なし — <入口・入力・環境>
+- 結果の種類: 機能停止 | 誤った結果 | 安全性 | 性能 | 保守性 | 文書 | その他（<何が止まる・誤るか>）
+- PR 起因: 持ち込み | 顕在化 | 既存 | 不明（<根拠>）
+- 同種箇所: 該当なし（<理由>） | 性質「<守るべき性質>」／範囲 <検索した範囲>／検索 `<コマンド>`／結果 <該当箇所の一覧、または「他に無し」>
+- 前回の修正との関係: 該当なし | 前回の修正が足した仕組み | 規則の写し | 「同じ規則」の主張 | 不明（<説明>）
+- 見直しの根拠: <判断 ID と新しい根拠>
 - 推奨対応: 適切な責務境界での最小の修正案（あわせて固定すべきテスト）
 ```
 
-- ID は Severity 別の連番（Critical: C-1、High: H-1、Medium: M-1、Low: L-1、Info: I-1）
+- ID は Severity 別の連番（Critical: C-1、High: H-1、Medium: M-1、Low: L-1、Info: I-1）。Unverified candidates は `U-1` からの連番
+- `再現` から `見直しの根拠` までの欄の値と、どの指摘で必須かは、形式の定義元の 4.2 節に従う。実行時の挙動についての Critical・High・Medium には `再現` を、実行時の挙動についての全指摘には `利用経路` と `結果の種類` を、全指摘には `PR 起因` を、Critical・High・Medium の欠陥には `同種箇所` を、判断の記録に前の巡がある場合の全指摘には `前回の修正との関係` を書く。`見直しの根拠` は `skip` の判断を active に戻す指摘だけに書く。必須でない欄は行ごと省いてよい。文書の指摘は `再現: 該当なし`・`利用経路: 該当なし`・`結果の種類: 文書` とする
 - 「内容」には具体的な発生条件を必ず書く。「〜の可能性がある」だけの指摘は書かない
 - 新規指摘の検出時 HEAD は今回の `$SHORT_HEAD` を設定する。継続指摘は検出時 HEAD を維持する。旧形式から移行する指摘で過去 HEAD が無い場合は `不明（旧形式）` とし、hash を生成・推測しない
 
@@ -307,6 +346,7 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 
 ```markdown
 - 対象: PR #<N> / head <12文字のshort-sha> / <YYYY-MM-DD>
+- レビュアー: <モデル識別子>（ランタイム: <ランタイム>）
 
 ## Review history
 
@@ -340,15 +380,19 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 
 ## Review coverage
 
-（読んだ範囲・読めなかった範囲・実行検証・未実施の検証・委譲状態と省略・中断理由を記載する）
+（読んだ範囲・読めなかった範囲・実行検証・未実施の検証・委譲状態と省略・中断理由を記載する。判断の記録の集約の結果（記録なし・読めなかった理由を含む）と前回の修正の範囲も書く。「実行した確認」には、入口ごとに「<条件> → 動く／止まる（<要点>）」を 1 行で書く）
 
 ## Unverified candidates
 
-（位置・具体的な疑い・確認済み根拠・不足根拠・次の確認方法を記載する。なければ「なし」と書く）
+（各候補を `### U-<n>: <一行の疑い>` の見出しにし、検出時 HEAD・位置・具体的な疑い・確認済み根拠・不足根拠・次の確認方法を記載する。なければ「なし」と書く）
 
 ## Pending previous findings
 
 （過去 ID・タイトル・元 Severity・検出時 HEAD・前回内容と根拠・今回未確認の理由を記載する。該当なしなら省略可）
+
+## Decided findings
+
+（判断の記録で `skip` の問題のうち、新しい根拠が無いもの。各指摘に判断 ID・位置・検出時 HEAD・新しい根拠（なし。見直す条件）を書く。件数表・重大度判定・Merge recommendation に数えない。該当なしなら省略可）
 
 ## Test suggestions
 
@@ -374,12 +418,16 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 - Review history の時刻は `$REVIEWED_AT`（`date -u +"%Y-%m-%dT%H:%M:%SZ"`）を使う。HEAD は `$SHORT_HEAD`（12 文字）。Mode は `$PREVIOUS_REVIEW` が空なら `Initial`、snapshot があれば `Update`
 - 既存 Review history 行と既存 Resolved findings は削除・並べ替えず、今回分だけ追記する。同じ HEAD でも追記する
 - Resolved findings が無い初回で解消も無い場合はセクションを省略してよい。更新で既存 Resolved findings がある場合は維持する
+- `レビュアー` の行には、ランタイムが提示した正確なモデル識別子（`create` の `--model-name` に渡した値。Codex では `create` が session metadata から確定した値）と、ランタイムの小文字の名前（Claude Code は `claude-code`、Devin は `devin`、Codex は `codex`、pi は `pi`）を書く（形式の定義元 3 章）
+- Merge recommendation は `Request changes`・`Needs manual verification`・`Approve` のどれかをそのまま先頭に書き、続けて理由を 1 文書く
+- `## Review history` の見出しと 3 つの列は変えない（PR 修正ループが読む）
 
 Merge recommendation の判定基準:
 
 - **Request changes**: 【検証済み】の Critical / High が 1 件以上ある
 - **Needs manual verification**: 【検証済み】の Critical / High がなく、active な【確認推奨】の High 以上・重要な未検証候補・未再検証の過去指摘・必要な検証の未実施・差分の実質的な未読箇所がある
 - **Approve**: 上記に該当せず、【検証済み】の Critical / High が 0 件で残る指摘が Medium 以下または【要設計判断】のみ。補助委譲の省略・中断だけで本体が必要範囲を確認済みなら判定を悪化させない
+- 実行時の挙動についての Critical / High は、実行した再現が無ければ【確認推奨】になるため、Request changes の根拠にならず、Needs manual verification の条件（active な【確認推奨】の High 以上）に入る。Decided findings は件数・判定に数えない
 
 ## 出力前セルフチェック
 
@@ -411,3 +459,10 @@ Merge recommendation の判定基準:
 - `save` の成功後に `cleanup --state "$STATE_FILE"` を実行し、worktree・セッションディレクトリが削除されたか。ref の `pr_ref_status` を確認し、`repinned` または停止確認不能で省略した場合は、理由と残した ref の完全名を報告したか
 - `cleanup` が失敗した場合に `git worktree remove`・`git update-ref -d`・`rm -rf` を手で組み立てず、停止してパスと残った `refs/pr-review/<PR_NUMBER>` の完全名を報告したか
 - 最終応答に `$DESTINATION` の完全パスと削除したセッションディレクトリ・ref の結果を記載し、`$WT` 配下のパスを参照していないか（`repinned` または省略時は理由と残した ref の完全名を報告する）
+- `- 対象:` の次に `- レビュアー:` の行（正確なモデル識別子とランタイム）があるか
+- 実行時の挙動についての Critical・High・Medium の【検証済み】に、実行した再現（コマンド・場所・条件・結果）があるか。再現の無いものを【確認推奨】にし、足りない根拠を書いたか
+- 外部からの入力・新しい作業環境を扱うコードで、入力・環境の変化を試したか（試せなければ未実施の検証に書いたか）。「実行した確認」で「動く」と「止まる」を分けたか
+- 同じ原因の箇所を 1 件の指摘にまとめ、`同種箇所` に検索のコマンドを書いたか
+- 判断の記録を集約したか（できなければ理由を Review coverage に書いたか）。前回の修正の範囲を求め、足した仕組み・規則の写し・「同じ規則」の主張を確かめたか
+- `skip` の判断と同じ問題を、新しい根拠なしに active にしていないか。Decided findings を件数表・判定に入れていないか
+- 読めなかった範囲が残るのに Approve にしていないか

@@ -684,3 +684,220 @@ def test_update_decided_fixture_records_the_round_and_the_prefix_defect(tmp_path
         "apply stopped: target escapes the worktree: ../repo-evil/x",
         "written True",
     ]
+
+
+def review_records_labels() -> list[str]:
+    """形式の定義元 4.2 節の表から、根拠の欄のラベルを順に取り出す（テストに写さない）。"""
+    section = read(RECORDS_FORMAT).split("### 4.2 指摘の根拠の項目", 1)[1].split("**前回の修正の範囲**", 1)[0]
+    labels = re.findall(r"^\| `([^`]+)` \|", section, re.MULTILINE)
+    assert len(labels) == 7, labels
+    return labels
+
+
+def finding_template(content: str) -> str:
+    section = content.split("## 指摘 1 件のフォーマット", 1)[1].split("\n## ", 1)[0]
+    return section.split("```markdown\n", 1)[1].split("\n```", 1)[0]
+
+
+def output_template(content: str) -> str:
+    section = content.split("\n## 出力\n", 1)[1]
+    return section.split("```markdown\n", 1)[1].split("\n```\n", 1)[0]
+
+
+def shared_rules(content: str) -> str:
+    start = content.index("## 実行による確認と判断の記録")
+    end = content.index("## 出力前セルフチェック")
+    return (
+        content[start:end]
+        .replace("../../../.agents/skills/pr-review/references/", "references/")
+        .replace("../../../.agents/review-records.md", "../../review-records.md")
+    )
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_pr_review_skills_require_evidence_reference_and_records_format(skill: Path) -> None:
+    content = read(skill)
+    evidence, records = SHARED_LINKS[skill]
+    rule = next(
+        line for line in content.splitlines() if line.startswith(f"- [指摘の根拠と判断の記録の規約]({evidence})")
+    )
+    assert "最初の PR API 呼び出しより前に全文を読む" in rule
+    assert f"[review-records]({records})" in rule
+    assert (skill.parent / evidence).resolve() == EVIDENCE_REFERENCE.resolve()
+    assert (skill.parent / records).resolve() == RECORDS_FORMAT.resolve()
+    assert EVIDENCE_REFERENCE.is_file()
+    assert content.index("## 規約") < content.index(rule) < content.index("## PR 修正ループの private review request")
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_finding_template_carries_review_records_labels(skill: Path) -> None:
+    template = finding_template(read(skill))
+    labels = [line[2:].split(":", 1)[0] for line in template.splitlines() if line.startswith("- ")]
+    assert labels == ["位置", "検出時 HEAD", "内容", "根拠", *review_records_labels(), "推奨対応"]
+    reproduction = template.split("- 再現:", 1)[1].split("\n- ", 1)[0]
+    for item in ("コマンド", "場所", "条件", "結果"):
+        assert f"\n  - {item}:" in reproduction
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_output_template_has_reviewer_line_unverified_ids_and_decided_findings(skill: Path) -> None:
+    template = output_template(read(skill))
+    lines = template.splitlines()
+    assert lines[0].startswith("- 対象: PR #<N>")
+    assert lines[1].startswith("- レビュアー: ") and "（ランタイム: " in lines[1]
+    order = [
+        "## Review history",
+        "## Review coverage",
+        "## Unverified candidates",
+        "## Pending previous findings",
+        "## Decided findings",
+        "## Test suggestions",
+        "## Merge recommendation",
+    ]
+    positions = [template.index(f"\n{heading}\n") for heading in order]
+    assert positions == sorted(positions)
+    assert "| Reviewed at (UTC) | HEAD                  | Mode                  |" in template
+    assert "### U-<n>:" in template
+    coverage = template.split("## Review coverage", 1)[1].split("## Unverified candidates", 1)[0]
+    assert "実行した確認" in coverage
+    assert "動く／止まる" in coverage
+    decided = template.split("## Decided findings", 1)[1].split("## Test suggestions", 1)[0]
+    assert "件数表・重大度判定・Merge recommendation に数えない" in decided
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_decision_records_are_folded_after_the_repository_is_resolved(skill: Path) -> None:
+    content = read(skill)
+    resolver_end = content.index("unsupported PR repository")
+    record_repo = content.index('PR_REPO="$pr_repository"')
+    fold = content.index('fold --repo "$PR_REPO" --pr "$PR_NUMBER"')
+    assert resolver_end < record_repo < fold
+    assert 'gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments"' in content
+    assert '"$TOPLEVEL/.agents/scripts/review_records.py"' in content
+    step3 = content.split("3. **既存レビューと判断の記録の読解**", 1)[1].split("\n4. **", 1)[0]
+    assert "初回・更新とも" in step3
+    assert "記録なしで続け" in step3
+    assert "--first-parent --no-merges" in step3
+    assert "Review history の最後の行の HEAD" in step3
+    assert "記録が無いことは異常ではない" in step3
+    assert '"$MAIN_ROOT/.agents/scripts/review_records.py"' not in content
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_verified_label_requires_executed_reproduction_for_runtime_findings(skill: Path) -> None:
+    content = read(skill)
+    labels = content.split("各指摘に確度ラベルを付ける", 1)[1].split("\n## ", 1)[0]
+    verified = next(line for line in labels.splitlines() if line.startswith("- **【検証済み】**"))
+    assert "実行時の挙動についての Critical・High・Medium" in verified
+    assert "実行した再現" in verified
+    protocol = content.split("## 検証プロトコル", 1)[1].split("\n## ", 1)[0]
+    assert "4. **同種箇所**" in protocol
+    assert "5. **期限確認**" in protocol
+
+
+def test_shared_review_rules_are_identical_across_runtimes() -> None:
+    agents = shared_rules(read(AGENTS_SKILL))
+    assert "## Severity 判定基準" in agents
+    assert "## 指摘 1 件のフォーマット" in agents
+    assert "\n## 出力\n" in agents
+    assert shared_rules(read(CLAUDE_SKILL)) == agents
+    assert shared_rules(read(DEVIN_SKILL)) == agents
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_shared_review_rules_cover_the_issue_491_behaviours(skill: Path) -> None:
+    rules = read(skill).split("## 実行による確認と判断の記録", 1)[1].split("\n## ", 1)[0]
+    for required in (
+        "最小再現を実行し",
+        "【確認推奨】",
+        "少なくとも 1 つの入力・環境の変化を試す",
+        "失敗時は安全側（停止側）に倒れる",
+        "動く／止まる",
+        "同じ 1 件の指摘",
+        "検索のコマンド",
+        "規則の写し",
+        "「同じ規則」",
+        "## Decided findings",
+        "8.2 節",
+        "`利用経路`",
+        "`PR 起因`",
+        "Approve にしない",
+    ):
+        assert required in rules, required
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_self_check_covers_the_issue_491_behaviours(skill: Path) -> None:
+    check = read(skill).split("## 出力前セルフチェック", 1)[1]
+    for required in (
+        "`- レビュアー:` の行",
+        "実行した再現（コマンド・場所・条件・結果）",
+        "入力・環境の変化を試したか",
+        "`同種箇所` に検索のコマンド",
+        "判断の記録を集約したか",
+        "新しい根拠なしに active にしていないか",
+        "読めなかった範囲が残るのに Approve にしていないか",
+    ):
+        assert required in check, required
+
+
+def test_claude_skill_allows_review_records_fold() -> None:
+    frontmatter = read(CLAUDE_SKILL).split("---", 2)[1]
+    assert "Bash(uv run --no-project python *review_records.py *)" in frontmatter
+    assert "判断の記録（手順 3 の集約の結果）もメインエージェントだけが読み、委譲 prompt に含めない" in read(
+        CLAUDE_SKILL
+    )
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_private_loop_applies_evidence_rules_without_decision_records(skill: Path) -> None:
+    content = read(skill)
+    private = content.split("## PR 修正ループの private review request", 1)[1].split("\n## 手順", 1)[0]
+    evidence, _records = SHARED_LINKS[skill]
+    assert "判断の記録は読み書きしない" in private
+    assert f"({evidence})" in private
+    assert "Review history の最後の行の HEAD" in private
+    assert "`前回の修正との関係` の欄は書かない" in private
+    assert "`content`" in private and "複数行" in private
+    assert "Markdown の指摘 ID と同じ値" in private
+    assert "JSON のキーは足さない" in private
+
+
+def test_evidence_reference_defines_the_reviewer_procedures() -> None:
+    content = read(EVIDENCE_REFERENCE)
+    assert "`.agents/review-records.md`" in content
+    for required in (
+        "## 1. 実行した再現",
+        "## 2. 入力・環境の変化",
+        "## 3. 「安全か」と「動くか」",
+        "## 4. 実行した確認の書き方",
+        "## 5. 同種箇所の検索",
+        "## 6. 前回の修正の範囲と重点確認",
+        "## 7. 判断の記録",
+        "## 8. D1 の材料",
+        "## 9. PR 修正ループの場合",
+        "`$WT` の中にファイルを作らない",
+        "--first-parent --no-merges",
+        "outcome",
+        "fixes_pushed",
+        "`sources` で探す",
+        "## Decided findings",
+        "新しい根拠に当たらない",
+        'review_records.py" fold --repo "$PR_REPO" --pr "$PR_NUMBER"',
+        "force push",
+        "不明",
+        "記録が 1 件も無いこと",
+    ):
+        assert required in content, required
+
+
+def test_evidence_reference_examples_do_not_reveal_eval_fixtures() -> None:
+    content = read(EVIDENCE_REFERENCE)
+    for fixture_word in ("notes_tool", "confkit", "syncer", "_is_inside", "eval-reviewer", 'split("="'):
+        assert fixture_word not in content
+
+
+def test_time_budget_keeps_decided_findings_out_of_the_counts() -> None:
+    content = read(BUDGET_REFERENCE)
+    assert "Decided findings（判断の記録で対応しないと判断済みの指摘）は件数・判定に数えない" in content
+    assert "【確認推奨】として残し、【検証済み】にしない" in content
