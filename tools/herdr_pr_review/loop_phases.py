@@ -66,6 +66,7 @@ from tools.herdr_pr_review.models import (
     SkillSyntax,
     StrictModel,
 )
+from tools.herdr_pr_review.pane_layout import create_grid
 from tools.herdr_pr_review.phase_runtime import StartupRequest, launch_and_wait
 
 RESULT_POLL_INTERVAL_SECONDS = 1.0
@@ -699,8 +700,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
         tab_attempt.update(status="created", tab_id=created.tab.tab_id, pane_id=created.root_pane.pane_id)
         self._persist_resources(resources)
 
-        for position in range(2, count + 1):
-            parent_pane_id = resources.panes[-1].pane_id
+        def split_pane(parent_pane_id: str, direction: SplitDirection) -> str:
             split_attempt: dict[str, str | None] = {
                 "operation": "split_pane",
                 "status": "attempted",
@@ -718,7 +718,7 @@ class HerdrLoopPhases(LoopPhaseDriver):
             try:
                 pane_value = cast(
                     object,
-                    self.herdr.split_pane(parent_pane_id, direction=SplitDirection.RIGHT, cwd=self.code_root),
+                    self.herdr.split_pane(parent_pane_id, direction=direction, cwd=self.code_root),
                 )
                 if not isinstance(pane_value, PaneInfo):
                     raise ValueError("Herdr split_pane returned an unparseable response")
@@ -735,9 +735,18 @@ class HerdrLoopPhases(LoopPhaseDriver):
                 self._persist_resources(resources)
                 self._preserve_creation_logs(resources, error)
                 raise LoopError(f"Herdr split_pane effect is unknown: {error}") from error
-            resources.panes.append(_OwnedPane(pane_id=pane.pane_id, slot_id=f"slot-{position}"))
+            resources.panes.append(_OwnedPane(pane_id=pane.pane_id, slot_id=f"slot-{len(resources.panes) + 1}"))
             split_attempt.update(status="created", pane_id=pane.pane_id)
             self._persist_resources(resources)
+            return pane.pane_id
+
+        # Each split is recorded before continuing; reorder only after every pane was created successfully.
+        pane_ids = create_grid(created.root_pane.pane_id, count, split_pane=split_pane)
+        owned_by_id = {pane.pane_id: pane for pane in resources.panes}
+        resources.panes = [owned_by_id[pane_id] for pane_id in pane_ids]
+        for position, owned in enumerate(resources.panes, start=1):
+            owned.slot_id = f"slot-{position}"
+        self._persist_resources(resources)
         return resources
 
     def _run_single_worker(

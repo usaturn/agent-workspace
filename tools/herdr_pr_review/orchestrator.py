@@ -16,7 +16,6 @@
 
 import contextlib
 import enum
-import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import partial
@@ -63,6 +62,8 @@ from tools.herdr_pr_review.models import (
     SlotRole,
     SlotStatus,
 )
+from tools.herdr_pr_review.pane_layout import create_grid
+from tools.herdr_pr_review.pane_layout import grid_shape as grid_shape
 from tools.herdr_pr_review.phase_runtime import StartupRequest, launch_and_wait
 
 REVIEW_POLL_INTERVAL_SECONDS = 5.0
@@ -75,14 +76,6 @@ _STALLED_MESSAGE = (
     "指示を送った後 5 秒以内に turn の開始を確認できませんでした。二重送信を避けるため再送しません。"
     "ペインを確認し、入力欄に指示が残っていれば Enter で送信してください"
 )
-
-
-def grid_shape(count: int) -> tuple[int, int]:
-    """count 件のペインを並べる格子の (行数, 列数)。列数は ceil(sqrt(count))。"""
-    if count < 1:
-        raise ValueError(f"count must be 1 or greater: {count}")
-    columns = math.isqrt(count - 1) + 1
-    return -(-count // columns), columns
 
 
 class _Delivery(enum.Enum):
@@ -245,19 +238,12 @@ def _check_conflicts(herdr: HerdrClient, target: PullRequestTarget) -> None:
 
 
 def _create_grid(herdr: HerdrClient, root_pane: str, count: int, *, cwd: Path) -> list[str]:
-    """行優先（左上から右へ、次の行へ）の並び順でペイン ID を返す。最後の行は左の列から埋める。"""
-    rows, columns = grid_shape(count)
-    last_row = count - (rows - 1) * columns
-    tops = [root_pane]
-    for _ in range(1, columns):
-        tops.append(herdr.split_pane(tops[-1], direction=SplitDirection.RIGHT, cwd=cwd).pane_id)
-    grid: list[list[str]] = []
-    for column, top in enumerate(tops):
-        cells = [top]
-        for _ in range(1, rows if column < last_row else rows - 1):
-            cells.append(herdr.split_pane(cells[-1], direction=SplitDirection.DOWN, cwd=cwd).pane_id)
-        grid.append(cells)
-    return [grid[column][row] for row in range(rows) for column in range(columns) if row < len(grid[column])]
+    """通常レビューの分割操作を共通の格子配置に渡す。"""
+
+    def split_pane(pane_id: str, direction: SplitDirection) -> str:
+        return herdr.split_pane(pane_id, direction=direction, cwd=cwd).pane_id
+
+    return create_grid(root_pane, count, split_pane=split_pane)
 
 
 def _fail(slot: _Slot, status: SlotStatus, detail: str, notifier: _Notifier) -> None:

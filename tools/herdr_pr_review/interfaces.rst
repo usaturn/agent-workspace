@@ -800,7 +800,7 @@ orchestrator の公開名
 
 integration（#451）が import するものと、利用者の目に触れるものだけを載せる。
 待機の定数（ ``STARTUP_POLL_INTERVAL_SECONDS`` など）、 ``grid_shape`` 、 ``artifacts.py`` の補助関数とモジュール定数は、内部の調整値と実装である。
-これらは ``orchestrator.py`` ・ ``artifacts.py`` のコードと docstring を定義元とし、変更のたびに `変更手順`_ を経なくてよいように、この文書には載せない
+これらは ``orchestrator.py`` ・ ``pane_layout.py`` ・ ``artifacts.py`` のコードと docstring を定義元とし、変更のたびに `変更手順`_ を経なくてよいように、この文書には載せない
 
 .. _herdr_pr_review_interfaces_run_review_errors:
 
