@@ -1108,16 +1108,24 @@ def resume_finalization(
     with store.acquire_recovery(target, run_id) as lease:
         # Validate before creating a run or any external writes. MERGED is allowed only
         # with the exact prior reviewed repository/ref/SHA and verification evidence.
-        remote = github.readiness(target)
-        snapshot = remote.snapshot
-        expected = request.reviewed_snapshot
-        if (snapshot.target, snapshot.head_repository, snapshot.head_branch, snapshot.head_sha) != (
-            target,
-            expected.head_repository,
-            expected.head_branch,
-            expected.head_sha,
-        ) or snapshot.state not in {"OPEN", "MERGED"}:
-            raise LoopError("saved finalization does not match the current target/reviewed HEAD")
+        try:
+            remote = github.readiness(target)
+            snapshot = remote.snapshot
+            expected = request.reviewed_snapshot
+            if (snapshot.target, snapshot.head_repository, snapshot.head_branch, snapshot.head_sha) != (
+                target,
+                expected.head_repository,
+                expected.head_branch,
+                expected.head_sha,
+            ) or snapshot.state not in {"OPEN", "MERGED"}:
+                raise LoopError("saved finalization does not match the current target/reviewed HEAD")
+        except BaseException:
+            # The new run and its resources do not exist yet. Release this fresh
+            # owner token rather than leave an empty session blocking valid retry.
+            release = getattr(lease, "release", None)
+            if release is not None:
+                release()
+            raise
         new_id = uuid.uuid4().hex
         context = _context(
             new_id, target, evidence.record.events[-1].context.round_number, expected.head_sha, LoopPhase.REVIEW

@@ -253,6 +253,11 @@ def test_recovery_rejects_an_unreviewed_head_or_wrong_target_before_writes(
     with pytest.raises(LoopError):
         resume_finalization(run_id=prior.context.run_id, target=target, git=git, github=changed, store=store)
     assert not github.merge_writes and not changed.merge_writes
+    owner_root = store.common_dir / "herdr-pr-review" / "locks"
+    assert not tuple(owner_root.glob("*.owner.json"))  # no new run or resource existed to retain
+    github.merged[target] = "e" * 40
+    valid = resume_finalization(run_id=prior.context.run_id, target=target, git=git, github=github, store=store)
+    assert valid.status is LoopStatus.COMPLETED
 
 
 def test_confirmed_recovery_does_not_rewrite_a_successful_final_comment(tmp_path: Path) -> None:
