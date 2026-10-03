@@ -301,15 +301,17 @@ def finalize_loop(
         except Exception as error:
             if isinstance(error, _JournalError):
                 raise
-            # An uncertain response can have committed remotely. Reconcile without replay.
-            try:
-                confirmed = github.readiness(request.target)
-                _identity(request, confirmed)
-            except Exception:
-                confirmed = None
+            # Only the adapter's uncertain write outcome can grant reconciliation
+            # authority. Calling merge() can fail its preflight before any write.
+            confirmed = None
+            if attempted_merge and isinstance(error, GitHubFinalizationError) and error.status is Step.UNKNOWN:
+                try:
+                    confirmed = github.readiness(request.target)
+                    _identity(request, confirmed)
+                except Exception:
+                    confirmed = None
             if (
-                attempted_merge
-                and confirmed is not None
+                confirmed is not None
                 and confirmed.snapshot.state == "MERGED"
                 and confirmed.merge_commit_sha is not None
             ):

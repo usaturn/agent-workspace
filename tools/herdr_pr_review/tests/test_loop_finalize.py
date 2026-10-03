@@ -1066,3 +1066,174 @@ def test_issue_comment_success_remains_visible_when_subsequent_closure_is_denied
     assert result.issues[0].comment_status is FinalizationStepStatus.SUCCEEDED
     assert result.issues[0].close_status is FinalizationStepStatus.FAILED
     assert runner.issue_payload["state"] == "open" and len(runner.comments) == 1
+
+
+@pytest.mark.parametrize(
+    ("read_error", "expected_status"),
+    [(False, FinalizationStepStatus.DEFERRED), (True, FinalizationStepStatus.FAILED)],
+)
+def test_external_merge_during_adapter_preflight_does_not_authorize_issue_updates(
+    tmp_path: Path, read_error: bool, expected_status: FinalizationStepStatus
+) -> None:
+    # Calling merge is not a write receipt: its own readiness read can reject first.
+    from tools.herdr_pr_review.loop_github import GitHubFinalizationAdapter
+    from tools.herdr_pr_review.tests.test_loop_github import ISSUE, MERGE, FakeGitHub
+
+    class ExternalMerge(FakeGitHub):
+        pr_reads = 0
+
+        def __call__(
+            self,
+            argv: Sequence[str],
+            *,
+            cwd: Path | None = None,
+            check: bool = True,
+            shell: bool = False,
+            timeout: float | None = None,
+            env: Mapping[str, str] | None = None,
+        ) -> subprocess.CompletedProcess[str]:
+            if argv[2] == f"repos/{TARGET.repository.value}/pulls/{TARGET.number}":
+                self.pr_reads += 1
+                if self.pr_reads == 3:  # controller reads OPEN twice; adapter's preflight sees MERGED
+                    self.pr.update(state="closed", merged=True, merge_commit_sha=MERGE)
+            result = super().__call__(argv, cwd=cwd, check=check, shell=shell, timeout=timeout, env=env)
+            if self.pr_reads == 3 and read_error:
+                raise subprocess.CalledProcessError(1, argv)
+            return result
+
+    git = FakeGit(tmp_path)
+    runner = ExternalMerge(TARGET)
+    runner.pr["head"] = {"sha": git.head, "ref": "feature/issue-482", "repo": {"full_name": TARGET.repository.value}}
+    runner.closing_pages = [
+        {
+            "nodes": [
+                {
+                    "__typename": "Issue",
+                    "number": 7,
+                    "url": ISSUE.url,
+                    "repository": {"nameWithOwner": ISSUE.repository},
+                }
+            ],
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+        }
+    ]
+    summary = run_loop(
+        target=TARGET,
+        settings=resolve_loop_settings(LoopSettings()),
+        phases=FakePhases(fixes_before_resolved=0),
+        git=git,
+        github=GitHubFinalizationAdapter(tmp_path, runner=runner),
+        store=FakeStore(tmp_path),
+    )
+    assert summary.status is LoopStatus.FAILED
+    assert summary.finalization is not None and summary.finalization.merge_status is expected_status
+    assert summary.finalization.merge_sha is None
+    assert summary.finalization.issues[0].comment_status is FinalizationStepStatus.NOT_STARTED
+    assert runner.pr["merged"] is True  # external outcome exists, but does not grant controller authority
+    assert runner.writes == []
+    assert runner.comments == [] and runner.issue_payload["state"] == "open"
+
+
+@pytest.mark.parametrize("corruption", ["reference", "state", "body", "open_children", "removed"])
+def test_recovery_of_recovery_rejects_changed_premerge_issue_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, corruption: str
+) -> None:
+    # Locally consistent checkpoints cannot change the preceding run's explicit link/snapshot authority.
+    import json
+
+    from tools.herdr_pr_review.loop import resume_finalization
+    from tools.herdr_pr_review.loop_models import LoopError, LoopEventKind
+    from tools.herdr_pr_review.tests.test_loop_e2e import IsolatedGit, run_scenario
+    from tools.herdr_pr_review.tests.test_loop_store import create_store
+
+    reference = IssueReference(repository="other/project", number=7, url="https://github.com/other/project/issues/7")
+    snapshot = IssueSnapshot(reference=reference, state="OPEN", body="- [x] Acceptance", open_child_count=0)
+    remotes: list[FakeFinalizationGitHub] = []
+
+    def remote(git: IsolatedGit) -> FakeFinalizationGitHub:
+        github = FakeFinalizationGitHub(git.snapshot)
+        github.issues[reference] = snapshot
+        github.fail_issue = reference
+        remotes.append(github)
+        return github
+
+    _status, prior, scenario, git, old_store, target = run_scenario(
+        tmp_path, monkeypatch, mode="repair", github_factory=remote
+    )
+    assert prior.status is LoopStatus.FAILED
+    github = remotes[0]
+    ancestor_bytes = old_store.ledger_path(prior.context.run_id).read_bytes()
+    (owner_path,) = tuple((old_store.common_dir / "herdr-pr-review" / "locks").glob("*.owner.json"))
+
+    def stopped_owner() -> None:
+        owner = json.loads(owner_path.read_text())
+        owner["pid"] = 1_073_741_823  # isolated fake lease only, never a real controller
+        owner_path.write_text(json.dumps(owner))
+
+    class Interrupted(BaseException):
+        pass
+
+    recovery_store = create_store(old_store.main_root)
+    append = recovery_store.append_event
+
+    def interrupt_after_start(run_id: str, event: LoopEvent) -> None:
+        if event.kind is LoopEventKind.FINALIZATION_CHECKPOINT:
+            raise Interrupted
+        append(run_id, event)
+
+    stopped_owner()
+    with monkeypatch.context() as fault:
+        fault.setattr(recovery_store, "append_event", interrupt_after_start)
+        with pytest.raises(Interrupted):
+            resume_finalization(
+                run_id=prior.context.run_id, target=target, git=git, github=github, store=recovery_store
+            )
+    (ledger,) = tuple(recovery_store.session_dir.glob("*.json"))
+    interrupted = recovery_store.load_run(ledger.stem)
+    assert interrupted.state == "running" and interrupted.summary is None
+    checkpoints = tuple(event for event in interrupted.events if event.finalization is not None)
+    assert len(checkpoints) == 1 and checkpoints[0].previous_run_id == prior.context.run_id
+    next_store = create_store(old_store.main_root)
+    assert next_store.load_finalization(interrupted.run_id, target).previous.issues[0].snapshot == snapshot
+    interrupted_bytes = ledger.read_bytes()
+
+    payload = json.loads(interrupted_bytes)
+    event = next(event for event in payload["events"] if event["finalization"] is not None)
+    item = event["finalization"]["issues"][0]
+    if corruption == "reference":
+        unrelated = IssueReference(
+            repository="unrelated/project", number=100, url="https://github.com/unrelated/project/issues/100"
+        )
+        item["reference"] = unrelated.model_dump(mode="json")
+        item["snapshot"]["reference"] = unrelated.model_dump(mode="json")
+        github.issues[unrelated] = snapshot.model_copy(update={"reference": unrelated})
+    elif corruption == "state":
+        item["previous_state"] = item["snapshot"]["state"] = "CLOSED"
+    elif corruption == "body":
+        item["snapshot"]["body"] = "- [x] Unrelated acceptance"
+    elif corruption == "open_children":
+        item["snapshot"]["open_child_count"] = 1
+    else:
+        event["finalization"]["issues"] = []
+    ledger.write_text(json.dumps(payload))
+    corrupt_bytes = ledger.read_bytes()
+    stopped_owner()
+    comments, pushes, workers = len(git.comments), len(git.pushes), tuple(scenario.worker_calls)
+    with pytest.raises(LoopError, match="Issue"):
+        resume_finalization(run_id=interrupted.run_id, target=target, git=git, github=github, store=next_store)
+    assert not github.issue_writes
+    assert len(git.comments) == comments and len(git.pushes) == pushes
+    assert tuple(scenario.worker_calls) == workers and github.merge_writes == 1
+    assert ledger.read_bytes() == corrupt_bytes
+    assert old_store.ledger_path(prior.context.run_id).read_bytes() == ancestor_bytes
+
+    # Valid lineage still completes pending work, without new review/push/merge or changing prior bytes.
+    ledger.write_bytes(interrupted_bytes)
+    github.fail_issue = None
+    recovered = resume_finalization(run_id=interrupted.run_id, target=target, git=git, github=github, store=next_store)
+    assert recovered.status is LoopStatus.COMPLETED and recovered.previous_run_id == interrupted.run_id
+    assert recovered.finalization is not None and recovered.finalization.issues[0].snapshot == snapshot
+    assert github.issue_writes == [reference] and github.issues[reference].state == "CLOSED"
+    assert github.merge_writes == 1 and len(git.pushes) == pushes and tuple(scenario.worker_calls) == workers
+    assert ledger.read_bytes() == interrupted_bytes
+    assert old_store.ledger_path(prior.context.run_id).read_bytes() == ancestor_bytes

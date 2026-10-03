@@ -446,6 +446,16 @@ class LoopStore:
             original = self.load_finalization(start.previous_run_id, target, _seen=_seen | {run_id})
             if original.request != request:
                 raise LoopStoreError("recovery evidence differs from prior reviewed request")
+            if original.previous.links_status.value == "succeeded":
+                linked_issues = tuple((issue.reference, issue.snapshot) for issue in original.previous.issues)
+                for checkpoint in checkpoints:
+                    result = checkpoint.finalization
+                    assert result is not None
+                    if (
+                        result.links_status.value != "succeeded"
+                        or tuple((issue.reference, issue.snapshot) for issue in result.issues) != linked_issues
+                    ):
+                        raise LoopStoreError("recovery Issue snapshots differ from prior explicit link evidence")
             return FinalizationRecoveryEvidence(
                 record=record, request=request, previous=previous, settings=original.settings
             )
