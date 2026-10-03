@@ -551,3 +551,13 @@ def test_overindented_fence_delimiter_does_not_expose_example_checkboxes(closing
     body = f"```markdown\n{closing_indent}```\n- [x] Example only"
     snapshot = IssueSnapshot(reference=ISSUE, state="OPEN", body=body, open_child_count=0)
     assert assess_issue_completion(snapshot).close_eligible is False
+
+
+def test_guarded_merge_rejects_same_sha_but_changed_head_identity(tmp_path: Path) -> None:
+    runner = FakeGitHub()
+    adapter = GitHubFinalizationAdapter(tmp_path, runner=runner)
+    snapshot = adapter.readiness(TARGET).snapshot
+    runner.pr["head"]["ref"] = "another-branch"
+    with pytest.raises(GitHubFinalizationError, match="identity"):
+        adapter.merge(TARGET, expected_head_sha=HEAD, expected_snapshot=snapshot)
+    assert not runner.writes

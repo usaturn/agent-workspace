@@ -41,8 +41,9 @@ from tools.herdr_pr_review.herdr import (
 )
 from tools.herdr_pr_review.herdr_cli import CliHerdrClient
 from tools.herdr_pr_review.instructions import TargetError, parse_target, tab_label
-from tools.herdr_pr_review.loop import run_loop
+from tools.herdr_pr_review.loop import resume_finalization, run_loop
 from tools.herdr_pr_review.loop_git import GitPrAdapter
+from tools.herdr_pr_review.loop_github import GitHubFinalizationAdapter
 from tools.herdr_pr_review.loop_models import (
     Disposition,
     EffectiveLoopSettings,
@@ -299,12 +300,26 @@ def run(
     parser.add_argument("--loop", action="store_true", help="レビューから修正・検証・PR 反映までを反復する")
     parser.add_argument("--max-iterations", type=_positive_integer, help="実装開始回数の上限（--loop が必要）")
     parser.add_argument("--hold-action", choices=("skip", "fix"), help="Hold 指摘の扱い（--loop が必要）")
+    parser.add_argument(
+        "--resume-finalization",
+        metavar="RUN_ID",
+        help="保存済み run のマージ・Issue 更新だけを復旧する（--loop が必要）",
+    )
     try:
         args = parser.parse_args(list(argv))
     except SystemExit as stop:  # --help は 0、引数の誤りは 2
         return stop.code if isinstance(stop.code, int) else EXIT_USAGE
     if not args.loop and (args.max_iterations is not None or args.hold_action is not None):
         return _error("--max-iterations と --hold-action は --loop と一緒に指定してください", EXIT_USAGE)
+    if args.resume_finalization is not None:
+        if not args.loop:
+            return _error("--resume-finalization は --loop と一緒に指定してください", EXIT_USAGE)
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", args.resume_finalization) is None:
+            return _error("RUN_ID が不正です", EXIT_USAGE)
+        if args.max_iterations is not None or args.hold_action is not None:
+            return _error(
+                "復旧では保存済み設定を使います。--max-iterations / --hold-action は指定できません", EXIT_USAGE
+            )
     try:
         target = parse_target(args.pr)
     except TargetError as error:
@@ -345,6 +360,20 @@ def run(
             loop_setup = (settings, source_root, target_root)
         except (RepoRootError, ValueError) as error:
             return _error(str(error), EXIT_USAGE)
+    if loop_setup is not None and args.resume_finalization is not None:
+        settings, source_root, target_root = loop_setup
+        return _run_loop(
+            target,
+            config,
+            syntax,
+            None,
+            settings=settings,
+            source_root=source_root,
+            main_root=repo_root,
+            target_root=target_root,
+            clock=clock,
+            resume_run_id=args.resume_finalization,
+        )
     try:
         herdr = _TrackingClient(make_client(workspace_id))
     except ValueError as error:
@@ -424,13 +453,14 @@ def _run_loop(
     target: PullRequestTarget,
     config: ReviewConfig,
     syntax: SkillSyntax,
-    herdr: _TrackingClient,
+    herdr: _TrackingClient | None,
     *,
     settings: EffectiveLoopSettings,
     source_root: Path,
     main_root: Path,
     target_root: Path,
     clock: Clock,
+    resume_run_id: str | None = None,
 ) -> int:
     """Run the opt-in state machine; its Git adapter owns all PR publication."""
     print(
@@ -450,16 +480,24 @@ def _run_loop(
             verification_timeout_seconds=config.review_timeout_seconds,
             log_directory=log_directory,
         )
-        phases = HerdrLoopPhases(
-            herdr=herdr,
-            clock=clock,
-            config=config,
-            syntax=syntax,
-            code_root=source_root,
-            main_root=main_root,
-            store=store,
-        )
-        summary = run_loop(target=target, settings=settings, phases=phases, git=git, store=store, clock=clock)
+        github = GitHubFinalizationAdapter(target_root)
+        if resume_run_id is not None:
+            summary = resume_finalization(run_id=resume_run_id, target=target, git=git, github=github, store=store)
+        else:
+            assert herdr is not None
+            phases = HerdrLoopPhases(
+                herdr=herdr,
+                clock=clock,
+                config=config,
+                syntax=syntax,
+                code_root=source_root,
+                main_root=main_root,
+                store=store,
+            )
+            summary = run_loop(
+                target=target, settings=settings, phases=phases, git=git, store=store, github=github, clock=clock
+            )
+
     except KeyboardInterrupt:
         session = "" if store is None else f" セッション: {store.session_dir}"
         return _error(f"PR 修正ループを中断しました。記録と所有資源を確認してください。{session}", EXIT_INTERRUPTED)
@@ -501,6 +539,36 @@ def format_loop_summary(summary: LoopSummary, *, store: LoopStore, target: PullR
         f"実際の最終 HEAD: {summary.final_head_sha or '未確認'}",
         f"最終レビュー完了: {'yes' if summary.final_review_completed else 'no'}",
     ]
+    if summary.previous_run_id is not None:
+        lines.append(f"最終処理だけの復旧: prior run={summary.previous_run_id}; new run={summary.context.run_id}")
+    finalization = summary.finalization
+    if finalization is not None:
+        lines.append(
+            f"最終処理: comment={finalization.comment_status.value}"
+            f"; verification={finalization.verification_status.value}"
+            f"; merge={finalization.merge_status.value}"
+            f"; linked-Issues={finalization.links_status.value}"
+            f"; final_comment={finalization.final_comment_status.value}"
+        )
+        lines.append(f"マージ commit: {finalization.merge_sha or '未確認'}")
+        if finalization.links_status.value == "succeeded" and not finalization.issues:
+            lines.append("明示的に関連付けられた Issue: なし")
+        for issue in finalization.issues:
+            lines.append(
+                f"- Issue {issue.reference.url}: state={issue.previous_state or 'unknown'}→{issue.state or 'unknown'}"
+                f"; comment={issue.comment_status.value}"
+                f"; close={issue.close_status.value}; {one_line_detail(issue.detail)}"
+            )
+        lines.append(
+            f"復旧コマンド: herdr-pr-review {target.repository.value}#{target.number}"
+            f" --loop --resume-finalization {summary.context.run_id}"
+        )
+        for result in finalization.verification_results:
+            lines.append(
+                f"最終検証: {result.argv!r} -> returncode={result.returncode}"
+                f"; stdout_log={result.stdout_log}"
+                f"; stderr_log={result.stderr_log}"
+            )
     totals = {item.disposition: item.count for item in summary.disposition_counts}
     cumulative_counts = (
         ", ".join(

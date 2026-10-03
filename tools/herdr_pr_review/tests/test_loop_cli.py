@@ -525,3 +525,77 @@ def test_unplanned_final_round_also_lists_the_previous_rounds_pushed_but_unrevie
 
     assert "最終round 1 の未対応Fix IDs: 不明（計画未完了）" in rendered
     assert "round 0 の push 済み・未再レビューの Fix IDs: F1" in rendered
+
+
+def test_resume_finalization_is_rejected_without_loop_before_any_resources(
+    runtime: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, home = runtime
+
+    def forbidden(_workspace: str) -> HerdrClient:
+        raise AssertionError("ordinary mode must not create resources")
+
+    code = _run(["482", "--resume-finalization", "saved-run"], root=root, home=home, make_client=forbidden)
+    assert code == cli.EXIT_USAGE
+    assert "--loop" in capsys.readouterr().err
+
+
+def test_resume_cli_invokes_only_recovery_not_herdr_or_review_phases(
+    runtime: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, home = runtime
+    from tools.herdr_pr_review.loop_finalize_models import FinalizationResult, FinalizationStepStatus
+
+    session = root / "session"
+    session.mkdir()
+
+    class Store:
+        def __init__(self, _root: Path) -> None:
+            self.session_dir = session
+            self.common_dir = root / ".git"
+
+        def ledger_path(self, run_id: str) -> Path:
+            return session / f"{run_id}.json"
+
+    def recovery(**kwargs: object) -> LoopSummary:
+        assert kwargs["run_id"] == "saved-run"
+        target = cast(PullRequestTarget, kwargs["target"])
+        assert target == PullRequestTarget(repository=Repository.PARENT, number=482)
+        return LoopSummary(
+            context=LoopContext(
+                run_id="recovered",
+                round_number=0,
+                phase=LoopPhase.REVIEW,
+                repository=Repository.PARENT,
+                pr_number=482,
+                head_sha="a" * 40,
+            ),
+            status=LoopStatus.FAILED,
+            rounds_completed=1,
+            final_head_sha="a" * 40,
+            finalization=FinalizationResult(
+                target=target,
+                reviewed_head_sha="a" * 40,
+                merge_status=FinalizationStepStatus.SUCCEEDED,
+                merge_sha="e" * 40,
+                final_comment_status=FinalizationStepStatus.UNKNOWN,
+            ),
+            previous_run_id="saved-run",
+        )
+
+    def forbidden(*_args: object, **_kwargs: object):  # noqa: ANN202
+        raise AssertionError("finalization-only recovery must not launch Herdr/review phases")
+
+    def resolve(_cwd: Path) -> Path:
+        return root
+
+    monkeypatch.setattr(cli, "resolve_repo_root", resolve)
+    monkeypatch.setattr(cli, "_resolve_source_root", lambda: root)
+    monkeypatch.setattr(cli, "LoopStore", Store)
+    monkeypatch.setattr(cli, "HerdrLoopPhases", forbidden)
+    monkeypatch.setattr(cli, "resume_finalization", recovery, raising=False)
+    code = _run(["482", "--loop", "--resume-finalization", "saved-run"], root=root, home=home, make_client=forbidden)
+    assert code == cli.EXIT_LOOP_FAILED
+    output = capsys.readouterr().out
+    assert "merge=succeeded" in output and "final_comment=unknown" in output
+    assert "saved-run" in output

@@ -473,6 +473,7 @@ def test_comment_reuses_the_controller_marker_through_existing_upsert_helper(
     target = PullRequestTarget(repository=Repository.PARENT, number=482)
     adapter.comment(target, body="nativeFix: finding-a")
     adapter.comment(target, body="holdFix: finding-b")
+    adapter.comment(target, body="holdFix: finding-b")  # reconcile an interrupted identical write
 
     assert len([call for call in calls if "--method" in call and "POST" in call]) == 1
     assert len([call for call in calls if "--method" in call and "PATCH" in call]) == 1
@@ -1197,3 +1198,77 @@ def test_source_fingerprint_does_not_write_to_shared_git_object_database(tmp_pat
 
     after = {path.relative_to(object_directory) for path in object_directory.rglob("*") if path.is_file()}
     assert after == before
+
+
+@pytest.mark.parametrize(
+    ("paths", "profile"),
+    [
+        (("docs/guide.rst",), "static"),
+        (("src/module.py",), "quick"),
+        (("docs/guide.rst", "src/maatlog/themes/base.html"), "full"),
+        (("tests/acceptance/test_a.py",), "full"),
+        (("uv.lock",), "full"),
+        (("docs/conf.py",), "quick"),
+        (("tests/fixtures/data.txt",), "quick"),
+    ],
+)
+def test_finalization_profile_uses_all_pr_paths_not_only_the_loop_fix(
+    tmp_path: Path, paths: tuple[str, ...], profile: str
+) -> None:
+    root, head = _repo(tmp_path)
+    _git(root, "remote", "set-url", "origin", "https://github.com/usaturn/maatlog.git")
+
+    class FilesRunner(FakeRunner):
+        def __call__(
+            self,
+            argv: Sequence[str],
+            *,
+            cwd: Path | None = None,
+            check: bool = True,
+            shell: bool = False,
+            timeout: float | None = None,
+            env: Mapping[str, str] | None = None,
+        ) -> subprocess.CompletedProcess[str]:
+            if list(argv[:3]) == ["gh", "pr", "view"]:
+                return subprocess.CompletedProcess(
+                    argv,
+                    0,
+                    json.dumps(
+                        {
+                            "number": 482,
+                            "state": "OPEN",
+                            "headRefOid": head,
+                            "headRefName": "feature/issue-482",
+                            "headRepository": {"nameWithOwner": "contributor/maatlog-poc"},
+                            "changedFiles": len(paths),
+                        }
+                    ),
+                    "",
+                )
+            if list(argv[:2]) == ["gh", "api"]:
+                self.calls.append(tuple(argv))
+                return subprocess.CompletedProcess(argv, 0, json.dumps([[{"filename": path} for path in paths]]), "")
+            return super().__call__(argv, cwd=cwd, check=check, shell=shell, timeout=timeout, env=env)
+
+    runner = FilesRunner(head)
+    snapshot = _snapshot(head).model_copy(
+        update={"target": PullRequestTarget(repository=Repository.PUBLIC, number=482)}
+    )
+    adapter = GitPrAdapter(root, runner=runner)
+    assert adapter.finalization_commands(snapshot) == (("./scripts/ci/verify.sh", profile),)
+    assert any(
+        "repos/usaturn/maatlog/pulls/482/files?per_page=100" in call and "--paginate" in call for call in runner.calls
+    )
+
+
+def test_finalization_rejects_detached_worktree_head_change_even_with_identical_source(tmp_path: Path) -> None:
+    root, head = _repo(tmp_path)
+    adapter = GitPrAdapter(root, runner=FakeRunner(head), temp_root=tmp_path)
+    snapshot = _snapshot(head)
+    worktree = adapter.create_worktree(snapshot)
+    try:
+        _git(worktree, "commit", "--allow-empty", "-qm", "unreviewed identical tree")
+        with pytest.raises(GitAdapterError, match="HEAD"):
+            adapter.assert_verification_head(worktree, snapshot)
+    finally:
+        adapter.remove_worktree(worktree)

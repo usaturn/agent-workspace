@@ -18,12 +18,16 @@ from typing import BinaryIO, Callable, Literal, Self, cast
 from pydantic import ValidationError, model_validator
 
 from tools.herdr_pr_review.loop_artifacts import validate_manifest_inputs, validate_plan_artifacts
+from tools.herdr_pr_review.loop_finalize_models import FinalizationFixRecord, FinalizationRequest, FinalizationResult
 from tools.herdr_pr_review.loop_models import (
+    Disposition,
     DispositionCount,
     EffectiveLoopSettings,
+    FindingClassification,
     LoopContext,
     LoopError,
     LoopEvent,
+    LoopEventKind,
     LoopPhase,
     LoopPlan,
     LoopRoundSummary,
@@ -115,6 +119,13 @@ class LoopRunRecord(StrictModel):
         ):
             raise ValueError("terminal ledger summary does not match its state")
         return self
+
+
+class FinalizationRecoveryEvidence(StrictModel):
+    record: LoopRunRecord
+    request: FinalizationRequest
+    previous: FinalizationResult
+    settings: EffectiveLoopSettings
 
 
 class LoopLease:
@@ -262,6 +273,14 @@ class LoopStore:
 
     def acquire(self, target: PullRequestTarget) -> LoopLease:
         """Acquire one non-blocking lock per common Git directory/repository/PR."""
+        return self._acquire(target)
+
+    def acquire_recovery(self, target: PullRequestTarget, run_id: str) -> LoopLease:
+        """Only finalization evidence permits replacing a provably stopped prior owner."""
+        evidence = self.load_finalization(run_id, target)
+        return self._acquire(target, prior=evidence.record)
+
+    def _acquire(self, target: PullRequestTarget, *, prior: LoopRunRecord | None = None) -> LoopLease:
         lock_path, owner_path = self._lock_paths(target)
         lock_file: BinaryIO | None = None
         try:
@@ -276,7 +295,7 @@ class LoopStore:
                 lock_file.close()
             raise LoopStoreError("PR lock could not be acquired") from error
         assert lock_file is not None
-        if owner_path.exists():
+        if owner_path.exists() and not self._recoverable_owner(owner_path, prior):
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
             lock_file.close()
             raise LoopLockError(
@@ -313,6 +332,193 @@ class LoopStore:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
         return LoopLease(lock_file, owner_path, token)
+
+    @staticmethod
+    def _recoverable_owner(owner_path: Path, prior: LoopRunRecord | None) -> bool:
+        if prior is None:
+            return False
+        try:
+            raw: object = json.loads(owner_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return False
+            owner = cast(dict[str, object], raw)
+            pid = owner.get("pid")
+            if (
+                type(pid) is not int
+                or pid <= 0
+                or owner.get("repository") != prior.target.repository.value
+                or owner.get("pr_number") != prior.target.number
+                or owner.get("session_dir") != str(prior.path.parent)
+                or not owner.get("token")
+            ):
+                return False
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except OSError, ValueError:
+            return False
+        return False
+
+    def load_saved_run(self, run_id: str) -> LoopRunRecord:
+        """Find a unique immutable prior ledger across canonical agent sessions."""
+        self._validate_run_id(run_id)
+        candidates: list[Path] = []
+        base = self.main_root / "tmp" / "agents"
+        if base.is_symlink():
+            raise LoopStoreError("saved ledger root is unsafe")
+        for directory in base.iterdir():
+            if directory.is_symlink() or not directory.is_dir():
+                continue
+            path = directory / f"{run_id}.json"
+            if path.is_symlink():
+                raise LoopStoreError("saved ledger path is unsafe")
+            if path.is_file():
+                candidates.append(path)
+        if len(candidates) != 1:
+            raise LoopStoreError("saved run is missing or ambiguous")
+        path = candidates[0]
+        reader = LoopStore(self.main_root, session_dir_factory=lambda _root, _topic: path.parent)
+        return reader.load_run(run_id)
+
+    def load_finalization(
+        self, run_id: str, target: PullRequestTarget, *, _seen: frozenset[str] = frozenset()
+    ) -> FinalizationRecoveryEvidence:
+        """Bind recovery to actual validated review/plan artifacts and durable checkpoints.
+
+        Schema-v1 summaries without this evidence remain readable but cannot grant
+        recovery authority. Neither a Boolean nor an arbitrary saved result suffices.
+        """
+        if run_id in _seen:
+            raise LoopStoreError("saved finalization lineage contains a cycle")
+        record = self.load_saved_run(run_id)
+        if record.target != target:
+            raise LoopStoreError("saved finalization target differs from requested target")
+        checkpoints = [
+            event
+            for event in record.events
+            if event.finalization_request is not None and event.finalization is not None
+        ]
+        if not checkpoints or checkpoints[0].kind is not LoopEventKind.FINALIZATION_STARTED:
+            raise LoopStoreError("saved run has no supported finalization checkpoint")
+        start, latest = checkpoints[0], checkpoints[-1]
+        request, previous = latest.finalization_request, latest.finalization
+        assert request is not None and previous is not None
+        if any(event.finalization_request != request for event in checkpoints):
+            raise LoopStoreError("saved finalization evidence changed")
+        if (
+            request.target != target
+            or not request.review_completed
+            or previous.target != target
+            or previous.reviewed_head_sha != request.reviewed_snapshot.head_sha
+            or not start.context.same_iteration(latest.context)
+        ):
+            raise LoopStoreError("saved finalization identity/evidence is invalid")
+        linked_references = None
+        for checkpoint in checkpoints:
+            result = checkpoint.finalization
+            assert result is not None
+            if (
+                result.target != target
+                or result.reviewed_head_sha != request.reviewed_snapshot.head_sha
+                or not checkpoint.context.same_iteration(start.context)
+            ):
+                raise LoopStoreError("saved finalization checkpoint identity changed")
+            if result.links_status.value == "succeeded":
+                references = tuple(issue.reference for issue in result.issues)
+                if linked_references is not None and linked_references != references:
+                    raise LoopStoreError("saved Issue results differ from the premerge explicit link snapshot")
+                linked_references = references
+                if any(
+                    issue.snapshot is None
+                    or issue.snapshot.reference != issue.reference
+                    or issue.previous_state != issue.snapshot.state
+                    for issue in result.issues
+                ):
+                    raise LoopStoreError("saved premerge Issue snapshots are missing or inconsistent")
+        if previous.merge_status.value == "succeeded" and (
+            previous.links_status.value != "succeeded"
+            or previous.verification_status.value != "succeeded"
+            or previous.comment_status.value != "succeeded"
+        ):
+            raise LoopStoreError("confirmed merge lacks durable comment/link/verification gates")
+        # Recovery runs link to the original evidence instead of fabricating another review.
+        if start.previous_run_id is not None:
+            original = self.load_finalization(start.previous_run_id, target, _seen=_seen | {run_id})
+            if original.request != request:
+                raise LoopStoreError("recovery evidence differs from prior reviewed request")
+            return FinalizationRecoveryEvidence(
+                record=record, request=request, previous=previous, settings=original.settings
+            )
+        reviews = [
+            event
+            for event in record.events[: start.sequence - 1]
+            if event.kind is LoopEventKind.REVIEW_COMPLETED and event.context.same_iteration(start.context)
+        ]
+        plans = [
+            event
+            for event in record.events[: start.sequence - 1]
+            if event.kind is LoopEventKind.PLAN_COMPLETED and event.context.same_iteration(start.context)
+        ]
+        settings = next(
+            (event.effective_settings for event in record.events if event.kind is LoopEventKind.RUN_STARTED), None
+        )
+        if (
+            len(reviews) != 1
+            or len(plans) != 1
+            or reviews[0].review_manifest is None
+            or plans[0].validated_plan is None
+            or settings is None
+        ):
+            raise LoopStoreError("completed durable review/validated plan evidence is missing")
+        manifest, plan = reviews[0].review_manifest, plans[0].validated_plan
+        self.validate_manifest(manifest)
+        plan = self.validate_plan(plan, context=plans[0].context, settings=settings, manifest=manifest)
+        classifications = tuple(
+            FindingClassification(
+                finding_id=f.id,
+                original_disposition=f.original_disposition,
+                original_reason=f.reason,
+                final_disposition=f.final_disposition,
+                decision_reason=f.decision_reason,
+            )
+            for f in plan.findings
+        )
+        if (
+            classifications != request.final_classifications
+            or any(f.final_disposition in {Disposition.FIX, Disposition.HOLD} for f in classifications)
+            or manifest.context.head_sha != request.reviewed_snapshot.head_sha
+            or request.fixes_made
+            != any(event.kind is LoopEventKind.PUSH_COMPLETED for event in record.events[: start.sequence - 1])
+        ):
+            raise LoopStoreError("saved review/plan does not prove zero effective Fix at this HEAD")
+        pushes = tuple(
+            event for event in record.events[: start.sequence - 1] if event.kind is LoopEventKind.PUSH_COMPLETED
+        )
+        history: list[FinalizationFixRecord] = []
+        for push in pushes:
+            implementation = next(
+                (
+                    event
+                    for event in record.events
+                    if event.kind is LoopEventKind.IMPLEMENTATION_STARTED
+                    and event.context.same_iteration(push.context)
+                ),
+                None,
+            )
+            if push.commit_sha is None or implementation is None:
+                raise LoopStoreError("successful push history is missing")
+            ids = tuple(f for f in implementation.classifications if f.final_disposition is Disposition.FIX)
+            history.append(
+                FinalizationFixRecord(
+                    round_number=push.context.round_number,
+                    commit_sha=push.commit_sha,
+                    native_fix_ids=tuple(f.finding_id for f in ids if f.original_disposition is Disposition.FIX),
+                    hold_fix_ids=tuple(f.finding_id for f in ids if f.original_disposition is Disposition.HOLD),
+                )
+            )
+        if request.fix_history != tuple(history):
+            raise LoopStoreError("saved finalization fix/push history differs from the durable ledger")
+        return FinalizationRecoveryEvidence(record=record, request=request, previous=previous, settings=settings)
 
     @staticmethod
     def _validate_run_id(run_id: str) -> str:

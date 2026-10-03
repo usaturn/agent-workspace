@@ -31,9 +31,11 @@ from tools.herdr_pr_review.loop_models import (
     ReviewReceipt,
     ReviewStatus,
     SettingProvenance,
+    VerificationCommandResult,
     VerificationResult,
 )
 from tools.herdr_pr_review.models import Clock, PullRequestTarget, Repository
+from tools.herdr_pr_review.tests.finalization_fakes import FakeFinalizationGitHub
 
 HEAD = "a" * 40
 
@@ -207,7 +209,7 @@ class FakeGit:
         path = self.tmp_path / f"worktree-{len(self._paths) + 1}"
         if on_allocated is not None:
             on_allocated(path)
-        path.mkdir()
+        path.mkdir(parents=True)
         self._paths[path] = self.default_paths
         self._fingerprints[path] = "d" * 64 if self.repeat_tree else format(len(self._paths) + 13, "064x")
         assert snapshot.head_sha == self.head
@@ -235,6 +237,7 @@ class FakeGit:
         context: LoopContext,
         commands: tuple[tuple[str, ...], ...],
     ) -> VerificationResult:
+        before = self.fingerprint(worktree, base_sha=context.head_sha)
         if self.mutate_during_verify:
             self._fingerprints[worktree] = "f" * 64
         return VerificationResult(
@@ -243,6 +246,10 @@ class FakeGit:
             checked_head_sha=context.head_sha,
             commands=tuple(" ".join(command) for command in commands),
             detail="focused checks passed",
+            tree_fingerprint=before,
+            command_results=tuple(
+                VerificationCommandResult(argv=argv, returncode=0, stdout="", stderr="") for argv in commands
+            ),
         )
 
     def commit(
@@ -273,6 +280,13 @@ class FakeGit:
 
     def remove_worktree(self, worktree: Path) -> None:
         self.removed.append(worktree)
+
+    def finalization_commands(self, snapshot: PullRequestSnapshot) -> tuple[tuple[str, ...], ...]:
+        assert snapshot.head_sha == self.head
+        return (("./scripts/ci/verify-devenv.sh",),)
+
+    def assert_verification_head(self, worktree: Path, snapshot: PullRequestSnapshot) -> None:
+        assert worktree in self._paths and snapshot.head_sha == self.head
 
 
 class LaggyHeadGit(FakeGit):
@@ -380,6 +394,7 @@ def _run(
         settings=settings,
         phases=cast(LoopPhaseDriver, phases),
         git=cast(GitPrPort, fake_git),
+        github=FakeFinalizationGitHub(fake_git.snapshot),
         store=cast(LoopStorePort, store),
         clock=clock,
     )
@@ -683,7 +698,7 @@ def test_partial_worktree_allocation_is_durable_when_creation_fails(tmp_path: Pa
         ) -> Path:
             del snapshot
             path = self.tmp_path / "partial-worktree"
-            path.mkdir()
+            path.mkdir(parents=True)
             if on_allocated is not None:
                 on_allocated(path)
             raise RuntimeError("git worktree add failed after allocation")
@@ -763,11 +778,11 @@ def test_worktree_cleanup_failure_keeps_the_result_and_preserves_the_owner(tmp_p
 
     assert summary.status is LoopStatus.COMPLETED
     assert summary.stop_reason == "no_actionable_fixes"
-    assert summary.retained_worktrees == (tmp_path / "worktree-1",)
+    assert summary.retained_worktrees == (tmp_path / "worktree-1", tmp_path / "worktree-2")
     assert "worktree cleanup failed" in summary.detail
     assert store.lease is not None and store.lease.owner_preserved is True
     cleanup_failures = [event for event in store.events if event.kind.value == "worktree_cleanup_failed"]
-    assert len(cleanup_failures) == 1
+    assert len(cleanup_failures) == 2
     assert "worktree still dirty" in cleanup_failures[0].detail
     assert not any(event.kind.value == "failed" for event in store.events)
 
@@ -783,10 +798,10 @@ def test_worktree_cleanup_failure_is_isolated_per_worktree(tmp_path: Path) -> No
     summary, _phases, git, store = _run(tmp_path, FakePhases(fixes_before_resolved=2), git=git)
 
     assert summary.status is LoopStatus.COMPLETED
-    assert git.removed == [tmp_path / "worktree-2"]
+    assert git.removed == [tmp_path / "worktree-2", tmp_path / "worktree-3"]
     assert summary.retained_worktrees == (tmp_path / "worktree-1",)
     assert sum(event.kind.value == "worktree_cleanup_failed" for event in store.events) == 1
-    assert sum(event.kind.value == "worktree_cleaned" for event in store.events) == 1
+    assert sum(event.kind.value == "worktree_cleaned" for event in store.events) == 2
 
 
 def _settings(hold_action: str = "skip") -> EffectiveLoopSettings:
@@ -824,6 +839,7 @@ def test_failure_before_the_run_ledger_releases_the_owner_instead_of_preserving_
             settings=_settings(),
             phases=cast(LoopPhaseDriver, FakePhases()),
             git=cast(GitPrPort, UnavailableGit(tmp_path)),
+            github=FakeFinalizationGitHub(UnavailableGit(tmp_path).snapshot),
             store=cast(LoopStorePort, store),
         )
 

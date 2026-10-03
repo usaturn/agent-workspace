@@ -38,9 +38,16 @@ _NODE_FIELDS = (
 class GitHubFinalizationError(LoopError):
     """A failed/deferred operation or an unconfirmed remote write outcome."""
 
-    def __init__(self, detail: str, *, status: FinalizationStepStatus = FinalizationStepStatus.FAILED) -> None:
+    def __init__(
+        self,
+        detail: str,
+        *,
+        status: FinalizationStepStatus = FinalizationStepStatus.FAILED,
+        comment_confirmed: bool = False,
+    ) -> None:
         super().__init__(detail)
         self.status = status
+        self.comment_confirmed = comment_confirmed
 
 
 def issue_progress_marker(target: PullRequestTarget) -> str:
@@ -272,7 +279,13 @@ class GitHubFinalizationAdapter:
         except (KeyError, TypeError, ValueError) as error:
             raise GitHubFinalizationError("missing or malformed merge readiness") from error
 
-    def merge(self, target: PullRequestTarget, *, expected_head_sha: str) -> str:
+    def merge(
+        self,
+        target: PullRequestTarget,
+        *,
+        expected_head_sha: str,
+        expected_snapshot: PullRequestSnapshot | None = None,
+    ) -> str:
         """Guard the normal REST merge by reviewed SHA and confirm the remote result.
 
         Even a lost/invalid write response is reconciled once by reading the PR;
@@ -281,7 +294,9 @@ class GitHubFinalizationAdapter:
         readiness = self.readiness(target)
         snapshot = readiness.snapshot
         reason: str | None = None
-        if snapshot.head_sha != expected_head_sha:
+        if expected_snapshot is not None and snapshot != expected_snapshot:
+            reason = "live PR identity differs from reviewed snapshot"
+        elif snapshot.head_sha != expected_head_sha:
             reason = "live head differs from reviewed HEAD"
         elif snapshot.state != "OPEN":
             reason = "pull request is not open"
@@ -318,8 +333,10 @@ class GitHubFinalizationAdapter:
             write_error = error
         try:
             confirmed, payload = self._read_pr(target)
-            if confirmed.head_sha != expected_head_sha:
-                raise ValueError("head changed during merge")
+            if confirmed.head_sha != expected_head_sha or (
+                expected_snapshot is not None and confirmed.model_copy(update={"state": "OPEN"}) != expected_snapshot
+            ):
+                raise ValueError("head identity changed during merge")
             if confirmed.state != "MERGED":
                 raise ValueError("remote PR is not confirmed merged")
             # Use model validation for the full hash, never the write's accepted response.
@@ -485,6 +502,7 @@ class GitHubFinalizationAdapter:
             if not assessment.close_eligible:
                 raise GitHubFinalizationError(f"Issue closure is unproven: {assessment.reason}")
         prefix = f"repos/{reference.repository}/issues/{reference.number}"
+        comment_confirmed = False
         try:
             viewer = _object(self._api("user"))
             viewer_id, viewer_login = _integer(viewer["id"]), _string(viewer["login"])
@@ -534,6 +552,7 @@ class GitHubFinalizationAdapter:
                     raise GitHubFinalizationError(
                         "Issue comment write is not confirmed", status=FinalizationStepStatus.UNKNOWN
                     ) from error
+            comment_confirmed = True
             if close and snapshot.state == "OPEN":
                 # Re-read immediately before mutation; acceptance/state may have changed during the upsert.
                 current = self.issue(reference)
@@ -550,5 +569,10 @@ class GitHubFinalizationAdapter:
                         raise GitHubFinalizationError(
                             "Issue closure is not confirmed", status=FinalizationStepStatus.UNKNOWN
                         ) from error
+        except GitHubFinalizationError as error:
+            error.comment_confirmed = comment_confirmed
+            raise
         except (KeyError, TypeError, ValueError) as error:
-            raise GitHubFinalizationError("missing or malformed Issue progress upsert evidence") from error
+            raise GitHubFinalizationError(
+                "missing or malformed Issue progress upsert evidence", comment_confirmed=comment_confirmed
+            ) from error

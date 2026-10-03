@@ -18,7 +18,7 @@ from tools.herdr_pr_review.loop_store import LoopLockError, LoopStore, LoopStore
 from tools.herdr_pr_review.models import PullRequestTarget, Repository
 
 
-def _repo(tmp_path: Path) -> Path:
+def create_repo(tmp_path: Path) -> Path:
     root = tmp_path / "parent"
     root.mkdir()
     subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True)
@@ -27,7 +27,7 @@ def _repo(tmp_path: Path) -> Path:
     return root
 
 
-def _store(root: Path) -> LoopStore:
+def create_store(root: Path) -> LoopStore:
     def create_session_dir(main_root: Path, topic: str) -> Path:
         base = main_root / "tmp" / "agents"
         base.mkdir(parents=True, exist_ok=True)
@@ -59,9 +59,9 @@ def _event(sequence: int = 1) -> LoopEvent:
 
 
 def test_same_pr_in_the_shared_git_common_dir_is_exclusively_locked(tmp_path: Path) -> None:
-    root = _repo(tmp_path)
-    first = _store(root)
-    second = _store(root)
+    root = create_repo(tmp_path)
+    first = create_store(root)
+    second = create_store(root)
 
     with first.acquire(_target()):
         with pytest.raises(LoopLockError, match="already active"):
@@ -72,8 +72,8 @@ def test_same_pr_in_the_shared_git_common_dir_is_exclusively_locked(tmp_path: Pa
 
 
 def test_same_number_in_another_repository_has_a_distinct_lock(tmp_path: Path) -> None:
-    root = _repo(tmp_path)
-    store = _store(root)
+    root = create_repo(tmp_path)
+    store = create_store(root)
 
     with store.acquire(_target(Repository.PARENT, 482)):
         with store.acquire(_target(Repository.PUBLIC, 482)):
@@ -82,8 +82,8 @@ def test_same_number_in_another_repository_has_a_distinct_lock(tmp_path: Path) -
 
 
 def test_release_does_not_delete_an_owner_record_replaced_by_a_new_token(tmp_path: Path) -> None:
-    root = _repo(tmp_path)
-    store = _store(root)
+    root = create_repo(tmp_path)
+    store = create_store(root)
     lease = store.acquire(_target())
     lease.__enter__()
     owner_path = lease.owner_path
@@ -97,8 +97,8 @@ def test_release_does_not_delete_an_owner_record_replaced_by_a_new_token(tmp_pat
 
 
 def test_stale_owner_record_is_not_overwritten_after_process_lock_is_released(tmp_path: Path) -> None:
-    root = _repo(tmp_path)
-    store = _store(root)
+    root = create_repo(tmp_path)
+    store = create_store(root)
     lease = store.acquire(_target())
     owner_path = lease.owner_path
     owner_path.write_text(
@@ -114,7 +114,7 @@ def test_stale_owner_record_is_not_overwritten_after_process_lock_is_released(tm
 
 
 def test_interruption_preserves_owner_record_for_uncertain_workers(tmp_path: Path) -> None:
-    store = _store(_repo(tmp_path))
+    store = create_store(create_repo(tmp_path))
     owner_path: Path | None = None
 
     with pytest.raises(KeyboardInterrupt):
@@ -128,8 +128,8 @@ def test_interruption_preserves_owner_record_for_uncertain_workers(tmp_path: Pat
 
 
 def test_run_events_and_terminal_summary_are_durable(tmp_path: Path) -> None:
-    root = _repo(tmp_path)
-    store = _store(root)
+    root = create_repo(tmp_path)
+    store = create_store(root)
     target = _target()
     store.begin_run("run-1", target)
     store.append_event("run-1", _event())
@@ -151,8 +151,8 @@ def test_run_events_and_terminal_summary_are_durable(tmp_path: Path) -> None:
 
 
 def test_terminal_summary_includes_durable_phase_logs(tmp_path: Path) -> None:
-    root = _repo(tmp_path)
-    store = _store(root)
+    root = create_repo(tmp_path)
+    store = create_store(root)
     target = _target()
     context = _event().context
     store.begin_run(context.run_id, target)
@@ -176,7 +176,7 @@ def test_terminal_summary_includes_durable_phase_logs(tmp_path: Path) -> None:
 
 
 def test_corrupt_durable_ledger_fails_closed(tmp_path: Path) -> None:
-    store = _store(_repo(tmp_path))
+    store = create_store(create_repo(tmp_path))
     store.begin_run("run-1", _target())
     path = store.ledger_path("run-1")
     path.write_text("not json", encoding="utf-8")
@@ -213,8 +213,8 @@ def test_agent_tmp_root_is_checked_before_a_unique_session_is_created(
 
 
 def test_current_worker_request_is_hash_and_owner_bound_in_the_durable_ledger(tmp_path: Path) -> None:
-    root = _repo(tmp_path)
-    store = _store(root)
+    root = create_repo(tmp_path)
+    store = create_store(root)
     target = _target()
     context = LoopContext(
         run_id="run-worker",
@@ -250,8 +250,8 @@ def test_current_worker_request_is_hash_and_owner_bound_in_the_durable_ledger(tm
 
 
 def test_current_worker_request_registration_rejects_wrong_run_or_changed_request_file(tmp_path: Path) -> None:
-    root = _repo(tmp_path)
-    store = _store(root)
+    root = create_repo(tmp_path)
+    store = create_store(root)
     target = _target()
     context = LoopContext(
         run_id="run-worker",
@@ -278,8 +278,8 @@ def test_current_worker_request_registration_rejects_wrong_run_or_changed_reques
 
 
 def test_current_worker_request_rejects_symlinked_session_parent(tmp_path: Path) -> None:
-    root = _repo(tmp_path)
-    store = _store(root)
+    root = create_repo(tmp_path)
+    store = create_store(root)
     target = _target()
     context = LoopContext(
         run_id="run-worker",
@@ -307,7 +307,7 @@ def test_current_worker_request_rejects_symlinked_session_parent(tmp_path: Path)
 
 
 def test_owner_record_names_its_session_and_lock_error_names_the_owner_path(tmp_path: Path) -> None:
-    store = _store(_repo(tmp_path))
+    store = create_store(create_repo(tmp_path))
     owner_path: Path | None = None
 
     with pytest.raises(KeyboardInterrupt):
@@ -319,5 +319,5 @@ def test_owner_record_names_its_session_and_lock_error_names_the_owner_path(tmp_
     owner = json.loads(owner_path.read_text(encoding="utf-8"))
     assert owner["session_dir"] == str(store.session_dir)
     with pytest.raises(LoopLockError) as rejected:
-        _store(store.main_root).acquire(_target())
+        create_store(store.main_root).acquire(_target())
     assert str(owner_path) in str(rejected.value)
