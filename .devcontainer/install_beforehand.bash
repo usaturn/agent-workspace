@@ -18,7 +18,7 @@ readonly DSH_MANAGED_BLOCK_END="# END maatlog managed provider config"
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
 # （workspace cleanup）だけを明示的に続行させるため、スクリプト全体には set -e を
 # 付けない。
-readonly STEP_TOTAL=29
+readonly STEP_TOTAL=30
 STEP_NUMBER=0
 
 step() {
@@ -766,6 +766,31 @@ install_deepseek_harness() {
     fi
 }
 install_deepseek_harness
+
+# 起動時だけ既定モデルを選ぶ。共有 ~/.dsh の patch / profile は書き換えない。
+install_dsh_launchers() {
+    local asset
+    if ! mkdir -p "${HOME}/.local/bin"; then
+        echo "Failed to create ~/.local/bin for the DSH launchers." >&2
+        return 1
+    fi
+    for asset in dshccd dshgo dsh-launcher.bash; do
+        if ! install -m 0755 ".devcontainer/${asset}" "${HOME}/.local/bin/${asset}"; then
+            echo "Failed to place ${asset}." >&2
+            return 1
+        fi
+    done
+    for asset in dshccd.patch.yml dshgo.patch.yml; do
+        if ! install -m 0644 ".devcontainer/${asset}" "${HOME}/.local/bin/${asset}"; then
+            echo "Failed to place ${asset}." >&2
+            return 1
+        fi
+    done
+}
+step "Placing the DSH launchers (dshccd / dshgo)"
+if ! install_dsh_launchers; then
+    fail "Failed to place the DSH launchers."
+fi
 
 step "Installing the shared skills (herdr / find-skills)"
 if ! npx -y skills add herdrdev/herdr --skill herdr -g -y -a claude-code -a pi -a grok; then

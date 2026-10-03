@@ -69,6 +69,7 @@ STEP_LABELS = (
     "Placing the launchers (pigo / pigod / piccg / piccd / piga / pigs / pigl / pixg)",
     "Writing the pi-superagents launcher configs",
     "Installing DeepSeek Harness",
+    "Placing the DSH launchers (dshccd / dshgo)",
     "Installing the shared skills (herdr / find-skills)",
     "Installing uv",
     "Installing Starship",
@@ -460,6 +461,9 @@ def test_run_announces_every_step_and_completes(tmp_path: Path) -> None:
     ]
     assert [label for _, _, label in announced] == list(STEP_LABELS)
     assert "ERROR:" not in result.stderr
+    # 関数単体だけでなく postCreate の完走でも runtime assets が配置されること。
+    for name in ("dshccd", "dshgo", "dsh-launcher.bash", "dshccd.patch.yml", "dshgo.patch.yml"):
+        assert (tmp_path / "home/.local/bin" / name).read_bytes() == (DEVCONTAINER_DIR / name).read_bytes()
 
 
 def test_run_isolates_pi_agent_dir_from_the_caller_environment(

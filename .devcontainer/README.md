@@ -712,6 +712,84 @@ dsh --profile pi-tui
 dsh --profile pi-tui --session <session-id>
 ```
 
+### 接続先別の TUI ランチャー（#524）
+
+PATH 上の `dshccd` / `dshgo` は pi の alias ではなく、DeepSeek Harness の
+`dsh --profile pi-tui` を起動する。新規セッションの既定は次のとおり。
+
+| コマンド | provider | model | reasoningEffort | 必要な環境変数 |
+| --- | --- | --- | --- | --- |
+| `dshccd` | `commandcode` | `deepseek/deepseek-v4.1-flash` | `max` | `COMMANDCODE_API_KEY` |
+| `dshgo` | `opencode-go` | `deepseek-v4.1-flash` | `max` | `OPENCODE_API_KEY` |
+
+使うシェルで対象のキーを export してから起動する。キー未設定・空文字の対話起動は
+必要な環境変数名を表示して終了し、別 provider へ切り替えない。キーの値は
+ランチャー、patch、ログへ保存・出力しない。キーを扱うシェルで `set -x` を使わない。
+
+```bash
+dshccd
+dshgo
+```
+
+DSH の対応引数はそのまま転送する。値に空白がある場合は引用する。
+DSH 本体の `--patch` / `--dump-config` などは、pi-tui の `--session` / `--preset`
+より前に置く（DSH は最初の app 引数以降を pi-tui へ渡す）。
+作業ディレクトリ、シェルの環境変数、終了コードも引き継ぐ。
+
+```bash
+dshccd --preset minimal
+dshgo --session '<session-id>'
+dshccd --help                     # キー不要
+dshgo --version                   # キー不要
+```
+
+`--session` で再開したセッションは保存済みのモデル選択・reasoning effort を優先する。
+コマンド名は新規セッションの既定を選ぶだけで、保存済みの別 provider へ強制移行しない。
+保存済み選択が無いセッションでは、ランチャーの既定が使われる。
+再開時もランチャーに対応するキーの確認は行う。保存された provider が異なる場合は、
+その provider のキーも必要になる。セッション中の選択確認・変更は `/model` を使う。
+
+`~/.local/bin` に配置したコマンドは、隣の `dsh-launcher.bash` とコマンド別の
+`dshccd.patch.yml` / `dshgo.patch.yml` を使う。patch は `agent-default-model`
+だけを上書きし、provider の接続設定は既存の managed block を再利用する。
+`~/.dsh/cordis.patch.yml` や profile の保存設定を書き換えず、交互・同時起動でも
+接続先選択が干渉しない。追加の `--patch` を指定した場合は、その追加指定が優先される。
+Web UI、既存の pi ランチャー・認証・設定には影響しない。
+
+コンテナ作成・リビルドでは 5 ファイルを毎回配置する。リビルドしない既存環境では、
+更新済みの親リポジトリのルートで次を実行する。DSH と pi-tui / Command Code plugin
+が未導入なら、先にこの節の「更新と復旧」の pin 指定手順で導入する。
+`~/.local/bin` は `zshrc.txt` で PATH に追加済みである。
+
+```bash
+(
+  set -euo pipefail
+  mkdir -p "$HOME/.local/bin"
+  for asset in dshccd dshgo dsh-launcher.bash; do
+    install -m 0755 ".devcontainer/$asset" "$HOME/.local/bin/$asset"
+  done
+  for asset in dshccd.patch.yml dshgo.patch.yml; do
+    install -m 0644 ".devcontainer/$asset" "$HOME/.local/bin/$asset"
+  done
+)
+```
+
+実効設定はキー不要で確認できる。次は選択の 3 項目だけを表示し、既存設定に
+保存された認証情報を含む可能性のある dump 全体を表示・保存しない。
+`--dump-default-config` は bundle 雛形だけを見るため、ランチャーの patch は適用しない。
+`--dump-config-schema` もキー不要で利用できる。
+
+```bash
+for launcher in dshccd dshgo; do
+  printf '%s\n' "$launcher"
+  env -u COMMANDCODE_API_KEY -u OPENCODE_API_KEY "$launcher" --dump-config | awk '
+    /^- id: agent-default-model$/ { inside = 1; next }
+    inside && /^- / { inside = 0 }
+    inside && /^    (provider|model|reasoningEffort): / { print }
+  '
+done
+```
+
 ### API トークン
 
 API key はリポジトリにも `~/.dsh/` 配下にも保存しない。使うシェルで export して
@@ -881,7 +959,7 @@ dsh plugin --profile pi-tui -- add "@mars-sea/dsh-commandcode-provider@0.12.2"
 dsh 関連だけを先に確認するときは次を実行する。
 
 ```bash
-uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml tools/devenv_migration/tests/test_dsh_devcontainer.py -v
+uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml tools/devenv_migration/tests/test_dsh_devcontainer.py tools/devenv_migration/tests/test_dsh_launchers.py -v
 ```
 
 現在の環境での読み取り専用確認は次の block を使う。設定を変更せず、API key は
@@ -945,6 +1023,15 @@ dsh plugin --profile pi-tui -- add @xmoon76/dsh-pi-tui@0.5.0
 dsh plugin --profile pi-tui -- add @mars-sea/dsh-commandcode-provider@0.12.2
 ```
 
+### ランチャーの起動確認
+
+#524 の実装時に、既存の pin 済み plugin を読み取り専用で再利用し、一時 HOME / DSH_HOME
+に配置した両ランチャーを疑似端末（PTY）から起動した。`dshccd` は
+`commandcode/deepseek/deepseek-v4.1-flash @max`、`dshgo` は
+`opencode-go/deepseek-v4.1-flash @max` のフッター表示と正常終了を確認済み。
+非実用のダミーキーを使い、プロンプトは送信していない。実 API の認証・応答を
+確認したものではなく、既存の `~/.dsh` / `~/.pi` は変更していない。
+
 ### 実 API キーが必要な手動確認（未確認）
 
 次の項目は実 API キーと手元の確認が要るため、自動テストでは検証しない。
@@ -953,6 +1040,9 @@ dsh plugin --profile pi-tui -- add @mars-sea/dsh-commandcode-provider@0.12.2
 
 - [未確認] `dsh --profile pi-tui` の起動直後にフッターへ
   `[opencode-go/deepseek-v4.1-flash @max]` と表示されること
+- [未確認] `dshccd` / `dshgo` から実 API キーで対話し、表のモデルで応答が返ること。
+  キー不要の stub 検証と隔離 profile の実 `--dump-config` は自動テストで確認する。
+  実際の API 認証・応答、実セッションの再開、Dev Container の実 rebuild は別途手動確認する
 - [未確認] TUI の `/model` の一覧に Command Code のモデル群（62 models）と
   opencode-go が並ぶこと
 - [未確認] `dsh web --no-open` が port 3080 で待ち受けること。確認後は Ctrl-C で
