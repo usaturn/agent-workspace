@@ -822,6 +822,8 @@ def test_shared_review_rules_cover_the_issue_491_behaviours(skill: Path) -> None
         "`利用経路`",
         "`PR 起因`",
         "Approve にしない",
+        "実際に実行した検索のコマンド",
+        "`## Test suggestions` の前",
     ):
         assert required in rules, required
 
@@ -833,7 +835,7 @@ def test_self_check_covers_the_issue_491_behaviours(skill: Path) -> None:
         "`- レビュアー:` の行",
         "実行した再現（コマンド・場所・条件・結果）",
         "入力・環境の変化を試したか",
-        "`同種箇所` に検索のコマンド",
+        "`同種箇所` に実際に実行した検索のコマンド",
         "判断の記録を集約したか",
         "新しい根拠なしに active にしていないか",
         "読めなかった範囲が残るのに Approve にしていないか",
@@ -887,6 +889,7 @@ def test_evidence_reference_defines_the_reviewer_procedures() -> None:
         "force push",
         "不明",
         "記録が 1 件も無いこと",
+        "実際に実行したコマンドを書く",
     ):
         assert required in content, required
 
