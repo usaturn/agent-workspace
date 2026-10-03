@@ -894,6 +894,14 @@ def test_evidence_reference_defines_the_reviewer_procedures() -> None:
         assert required in content, required
 
 
+def test_evidence_reference_examples_do_not_write_bytecode_into_the_worktree() -> None:
+    content = read(EVIDENCE_REFERENCE)
+    worktree_runs = [line for line in content.splitlines() if 'PYTHONPATH="$WT"' in line or "no:cacheprovider" in line]
+    assert worktree_runs
+    for line in worktree_runs:
+        assert "PYTHONDONTWRITEBYTECODE=1" in line, line
+
+
 def test_evidence_reference_examples_do_not_reveal_eval_fixtures() -> None:
     content = read(EVIDENCE_REFERENCE)
     for fixture_word in ("notes_tool", "confkit", "syncer", "_is_inside", "eval-reviewer", 'split("="'):
