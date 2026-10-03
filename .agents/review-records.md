@@ -99,7 +99,7 @@
 | `前回の修正との関係` | `該当なし`・`前回の修正が足した仕組み`・`規則の写し`・`「同じ規則」の主張`・`不明` | 前回の修正の範囲（下記）にある変更かどうかを書く。規則の写しなら写し元と一致の確かめ方を、主張なら主張の位置と確かめた結果を書く。範囲を決められないときは `不明` とし、理由を Review coverage に書く |
 | `見直しの根拠` | 自由記述 | 判断の記録で `skip` の問題を active に戻すときだけ書く。判断 ID と、新しい根拠（8.2 節）を書く |
 
-**前回の修正の範囲**: 判断の記録の最後の巡の `reviewed_head` から現在の HEAD までの、first-parent の merge でない commit（`git log --first-parent --no-merges <reviewed_head>..HEAD`）の変更である。巡の間に base を取り込んだ merge commit の変更は含めない。その巡の `outcome` が `fixes_pushed` なら、範囲に `commit` が含まれることも確かめる。`reviewed_head` を解決できないとき（force push、shallow fetch など）は `不明` とする。
+**前回の修正の範囲**: 判断の記録の最後の巡の `reviewed_head` から現在の HEAD までの、first-parent の merge でない commit（`git log --first-parent --no-merges <reviewed_head>..HEAD`）の変更である。範囲を求める前に、`git merge-base --is-ancestor <reviewed_head> HEAD` が成功することを確かめる。`reviewed_head` を解決できない（shallow fetch で object が無いなど）とき、または現在の HEAD の祖先でない（巡の間に rebase して force push した場合など）ときは、範囲を求めず `不明` とし、理由を Review coverage に書く。force push の後も前回の HEAD の object が残って解決できる場合があるため、解決できることだけで範囲を求めない。巡の間に base を取り込んだ merge commit の変更は含めない。その巡の `outcome` が `fixes_pushed` なら、範囲に `commit` が含まれることも確かめる。
 
 どの指摘で書くかは、次のとおり。
 
@@ -858,6 +858,6 @@ PR 修正ループは、判断の記録をまだ読み書きしない。loop の
 
 ## 10. 形式を変えるとき
 
-- 形式を変える必要に気づいたら、#493 へ報告する。#494 の Spec を改訂してから、この文書と `review_records.py` を変える。
+- 形式を変える必要に気づいたら、変更を扱う Issue を起票し、関連に #493・#494 を書く。その Issue で #494 の Spec を改訂し、改訂版を remote から参照・復元できる形で公開してから、この文書と、必要な場合は `review_records.py` を変える。
 - 互換の無い変更は、`review-records/v2` にする。`review_records.py` は、知らない版の記録を拒否する。
 - 記入例を変えたら、`.agents/scripts/tests/test_review_records.py` を実行する。
