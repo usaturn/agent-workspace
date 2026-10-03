@@ -500,3 +500,54 @@ def test_explicit_link_event_validates_its_pr_repository(tmp_path: Path) -> None
     with pytest.raises(GitHubFinalizationError):
         GitHubFinalizationAdapter(tmp_path, runner=runner).linked_issues(TARGET)
     assert runner.writes == []
+
+
+@pytest.mark.parametrize(
+    "unsupported", ["> - [ ] Acceptance", "> > - [ ] Acceptance", "- [x] Task > - [ ] Acceptance"]
+)
+def test_issue_completion_rejects_unsupported_checklist_syntax(unsupported: str) -> None:
+    # Ignoring a task-shaped declaration outside supported list syntax must not prove completion.
+    snapshot = IssueSnapshot(reference=ISSUE, state="OPEN", body="- [x] Task\n" + unsupported, open_child_count=0)
+    assessment = assess_issue_completion(snapshot)
+    assert assessment.close_eligible is False
+    assert "ambiguous" in assessment.reason.lower() or "unsupported" in assessment.reason.lower()
+
+
+@pytest.mark.parametrize("delimiter", ["```", "~~~"])
+def test_fence_delimiter_with_trailing_text_does_not_expose_example_checkboxes(delimiter: str) -> None:
+    # A text-bearing delimiter cannot close the example block; its checklist remains code.
+    body = f"{delimiter}markdown\n{delimiter}not-a-closure\n- [x] Example only"
+    snapshot = IssueSnapshot(reference=ISSUE, state="OPEN", body=body, open_child_count=0)
+    assessment = assess_issue_completion(snapshot)
+    assert assessment.close_eligible is False
+    assert "checkbox" in assessment.reason.lower()
+
+
+@pytest.mark.parametrize("repository", [Repository.PARENT, Repository.PUBLIC])
+def test_readiness_rejects_check_runs_from_another_sha(tmp_path: Path, repository: Repository) -> None:
+    # Decoding must reject foreign-head evidence before repository-specific result waivers apply.
+    target = PullRequestTarget(repository=repository, number=533)
+    runner = FakeGitHub(target)
+    runner.runs[0]["head_sha"] = "c" * 40
+    with pytest.raises(GitHubFinalizationError, match="check evidence"):
+        GitHubFinalizationAdapter(tmp_path, runner=runner).readiness(target)
+    assert runner.writes == []
+
+
+def test_parent_waiver_rejects_stale_check_evidence_before_merge(tmp_path: Path) -> None:
+    # The billing waiver permits failed results, not a check identity from an unreviewed head.
+    target = PullRequestTarget(repository=Repository.PARENT, number=533)
+    runner = FakeGitHub(target)
+    runner.pr["mergeable_state"] = "unstable"
+    runner.runs[0].update(head_sha="c" * 40, conclusion="failure")
+    with pytest.raises(GitHubFinalizationError, match="check evidence"):
+        GitHubFinalizationAdapter(tmp_path, runner=runner).merge(target, expected_head_sha=HEAD)
+    assert runner.writes == []
+
+
+@pytest.mark.parametrize("closing_indent", ["    ", "\t"])
+def test_overindented_fence_delimiter_does_not_expose_example_checkboxes(closing_indent: str) -> None:
+    # Closing fences allow up to three spaces, not an indented-code-block prefix.
+    body = f"```markdown\n{closing_indent}```\n- [x] Example only"
+    snapshot = IssueSnapshot(reference=ISSUE, state="OPEN", body=body, open_child_count=0)
+    assert assess_issue_completion(snapshot).close_eligible is False

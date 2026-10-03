@@ -23,6 +23,7 @@ from tools.herdr_pr_review.models import PullRequestTarget, Repository
 _MARKER = re.compile(r"<!-- maatlog-pr-review-loop:finalization:(usaturn/maatlog(?:-poc)?)#([1-9][0-9]*) -->")
 _ISSUE_URL = re.compile(r"https://github\.com/([^/]+/[^/]+)/issues/([1-9][0-9]*)")
 _CHECKBOX = re.compile(r"^[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+\[([^\]\n]*)\]([^\n]*)$", re.MULTILINE)
+_CHECKBOX_CANDIDATE = re.compile(r"(?:[-*+]|[0-9]+[.)])[ \t]+\[[^\]\n]*\]|\[[ xX?]?\]")
 _REMAINING = re.compile(
     r"\b(?:remaining|todo|tbd|pending|incomplete|unfinished)\b|not[ -]complete|follow[ -]?up|残作業|未完|未対応",
     re.IGNORECASE,
@@ -59,12 +60,12 @@ def assess_issue_completion(snapshot: IssueSnapshot) -> IssueCompletionAssessmen
     lines: list[str] = []
     fence: str | None = None
     for line in body.splitlines():
-        match = re.match(r"^\s*(`{3,}|~{3,})", line)
+        match = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
         if match:
             delimiter = match.group(1)
             if fence is None:
                 fence = delimiter
-            elif delimiter[0] == fence[0] and len(delimiter) >= len(fence):
+            elif delimiter[0] == fence[0] and len(delimiter) >= len(fence) and not match.group(2).strip(" \t"):
                 fence = None
             continue
         if fence is None:
@@ -76,6 +77,12 @@ def assess_issue_completion(snapshot: IssueSnapshot) -> IssueCompletionAssessmen
         reason = f"{snapshot.open_child_count} open child Issue(s) remain"
     elif not boxes:
         reason = "no declared acceptance/task checkboxes; completion is unproven"
+    elif any(
+        _CHECKBOX_CANDIDATE.search(line)
+        and (_CHECKBOX.fullmatch(line) is None or len(_CHECKBOX_CANDIDATE.findall(line)) != 1)
+        for line in lines
+    ):
+        reason = "unsupported or ambiguous checklist syntax; completion is unproven"
     elif " " in boxes:
         reason = f"{boxes.count(' ')} unchecked requirement(s) remain"
     elif any(state not in {"x", "X"} or not text.strip() for state, text in declarations):
@@ -211,6 +218,8 @@ class GitHubFinalizationAdapter:
                 run_totals.add(_integer(page["total_count"]))
                 for raw in _array(page["check_runs"]):
                     run = _object(raw)
+                    if _string(run["head_sha"]) != sha:
+                        raise ValueError("check-run SHA does not match requested head")
                     checks.append(
                         CheckEvidence(
                             name=run["name"],
