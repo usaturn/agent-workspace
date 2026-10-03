@@ -6,10 +6,10 @@
 # 同じ起動コマンドを2回書くと、読み込みで拒否される（同じモデルのレビューは同じファイルに保存されるため）。
 # 特定のレビュアーだけ別の指示を送るときは、文字列の代わりに table で書く。
 #   { command = "cur", instruction = "/{skill} {args}" }
-reviewers = ["ccds", "dev", "piccd", "pigo", "curo"]
+reviewers = ["ccds", "dev", "piccd", "pigo", "pigs"]
 
 # review-fix-planning を動かすエージェントの起動コマンド。レビュアーと同じでよい。
-planner = "devs"
+planner = "pigs"
 
 # 起動からエージェントが入力を受け付けるまでの上限（秒、1〜3600）。
 # detect_timeout_seconds = 120
