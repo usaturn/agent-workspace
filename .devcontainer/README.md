@@ -576,6 +576,34 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
   client は通信せずに `no_key` を返す。キーの取得（waitlist・early access）は人間が行う。
   取得手順と疎通確認は `tools/review_triage/access.rst` に書いてある
 
+### pi の TUI モードと Herdr のスクロール履歴
+
+Pi 1.0.0 から、対話 TUI の既定モードは `fullscreen` になった。このモードは
+代替画面を使って会話履歴を Pi 内で管理するため、Herdr の通常のスクロール履歴に
+過去の出力が残らず、コピーモードでさかのぼれない。
+
+このリポジトリが管理する `pigo`・`pigod`・`pigou`・`piccg`・`piccd`・`piga`・
+`pigs`・`pigl`・`pixg` は、共通ヘルパ `pi-superagents-exec.zsh` から
+`pi --tui-mode regular` を起動する。regular は通常画面と端末のスクロール履歴を
+使うため、画面高を超えた出力も Herdr のコピーモードで読める。
+ユーザー／プロジェクトの `settings.json` は書き換えず、起動引数で指定する。
+provider・model・thinking・認証確認・ランチャー別設定の分離は従来どおりで、
+`--resume`・`--session`・メッセージなどの追加引数もそのまま転送する。
+
+Dev Container の初期化／リビルドでは `install_beforehand.bash` が全ラッパーを
+配置し、`setup_pi_superagents.zsh --if-absent` が共通ヘルパを更新する。
+リビルドしない既存環境では、更新済みの親リポジトリのルートで次を実行し、
+ラッパーを起動し直す。
+
+```bash
+zsh scripts/setup_pi_superagents.zsh --if-absent
+```
+
+`--if-absent` は既存のランチャー別 tier 設定を保持するが、共通ヘルパは毎回
+更新する。各 provider の setup スクリプトが配置するラッパーも同じヘルパを使う。
+この指定はラッパーの既定値なので、追加引数に `--tui-mode fullscreen` を指定した
+場合はその指定が優先される。素の `pi` の既定モードには影響しない。
+
 ### pi-superagents のランチャー別 model tier
 
 `@teelicht/pi-superagents` は Superpowers の Plan を Pi 自身の子プロセスで実行する拡張で、子 Pi のモデルを `cheap` / `balanced` / `max` の 3 tier で選ぶ。tier の定義は拡張が `~/.pi/agent/extensions/subagent/config.json` から読むが、このパスは拡張のソースに直接書かれており、環境変数による切り替えができない。
