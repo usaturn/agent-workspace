@@ -398,9 +398,12 @@ def run_loop_cli(
     # module のソース checkout と fixture の親は別の repository である（既存 E2E と同じ）。
     monkeypatch.setattr(loop_worker, "_canonical_main_root", lambda: root)
     monkeypatch.setattr(loop_artifacts, "_source_primary_worktree", lambda: root)
+    # owned worktree・レビュー用セッション・子プロセスの一時ファイル（uv は venv ごとに uv-<hash>.lock を作る）を
+    # /tmp 直下に残さない。
     temporary = tmp_path / "system-tmp"
     temporary.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(temporary))
+    monkeypatch.setenv("TMPDIR", str(temporary))
 
     home = tmp_path / "home"
     config = home / ".config" / "herdr-pr-review" / "config.toml"
