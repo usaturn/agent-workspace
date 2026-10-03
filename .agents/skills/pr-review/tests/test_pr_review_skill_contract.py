@@ -902,6 +902,17 @@ def test_evidence_reference_examples_do_not_write_bytecode_into_the_worktree() -
         assert "PYTHONDONTWRITEBYTECODE=1" in line, line
 
 
+def test_evidence_reference_examples_create_the_tar_destination_before_extracting() -> None:
+    content = read(EVIDENCE_REFERENCE)
+    extract_lines = [line for line in content.splitlines() if "tar -x -C" in line]
+    assert extract_lines
+    for line in extract_lines:
+        destination = re.search(r'tar -x -C ("[^"]+")', line)
+        assert destination, line
+        mkdir = line.find(f"mkdir -p {destination.group(1)}")
+        assert 0 <= mkdir < destination.start(), line
+
+
 def test_evidence_reference_examples_do_not_reveal_eval_fixtures() -> None:
     content = read(EVIDENCE_REFERENCE)
     for fixture_word in ("notes_tool", "confkit", "syncer", "_is_inside", "eval-reviewer", 'split("="'):
