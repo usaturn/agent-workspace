@@ -678,86 +678,278 @@ bash .devcontainer/test-pi-openai-codex.bash
 ## DeepSeek Harness（dsh）（#282）
 
 `install_beforehand.bash` は [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
-（`dsh`）を `@deepseek-ai/dsh@0.1.5-rc.1` に固定して導入し、直後の `dsh --version` が
+（`dsh`）を `@deepseek-ai/dsh@0.2.0-rc.2` に固定して導入し、直後の `dsh --version` が
 指定版を返さなければ postCreate を失敗させる。既存の `pigo` / `pigod` /
 `pigou` / `piccg` / `piccd` と `~/.pi` の設定には影響しない。
 
+対話起動は terminal profile の `pi-tui` が担う。`pi-tui` profile には
+`@xmoon76/dsh-pi-tui@0.5.0` と `@mars-sea/dsh-commandcode-provider@0.12.2` を
+導入する。web profile は従来どおり Command Code provider（同じ `@0.12.2`）だけを
+導入する。3 つの pin は `install_beforehand.bash` 先頭の `DSH_VERSION` /
+`DSH_PI_TUI_VERSION` / `DSH_COMMANDCODE_PROVIDER_VERSION` が単一の情報源である。
+
 `dsh` の plugin 管理は PATH 上の `pnpm` を直接 spawn する。`pnpmVersion: "none"` は
-pnpm を導入しない指定のため、Node feature で plugin 0.10.6 との組み合わせを
-隔離検証した `12.4.1` を明示導入している。
+pnpm を導入しない指定のため、Node feature で `12.4.1` を明示導入している。
 
 `~/.dsh` は `devcontainer.json` で bind mount している。設定、plugin、credentials は
-ホスト側に残るため、リビルド後も `dsh web` の設定と Command Code plugin を
-そのまま使える。Web UI は `forwardPorts` の `3080`（dsh web の既定ポート）で
-ホストから開ける。
+ホスト側に残るため、リビルド後も両 profile の設定と plugin をそのまま使える。
+Web UI は `forwardPorts` の `3080`（dsh web の既定ポート）でホストから開ける。
 
-### 初期設定
-
-設定ファイルは 2 つある。それぞれ存在しないときだけ `.devcontainer/` の雛形を
-コピーする。既に設定がある環境では上書きしないため、リポジトリ側の雛形を更新しても
-リビルドでは反映されない。反映する場合はバックアップしてから手動でコピーする。
-
-- `~/.dsh/settings.yaml` ← `.devcontainer/dsh-settings.yaml`。provider の設定
-- `~/.dsh/cordis.patch.yml` ← `.devcontainer/dsh-cordis.patch.yml`。plugin の
-  有効・無効。home レベルの patch 層は全 profile に効く
+### 起動とセッション
 
 ```bash
-cp ~/.dsh/settings.yaml ~/.dsh/settings.yaml.bak
-cp .devcontainer/dsh-settings.yaml ~/.dsh/settings.yaml
-cp ~/.dsh/cordis.patch.yml ~/.dsh/cordis.patch.yml.bak
-cp .devcontainer/dsh-cordis.patch.yml ~/.dsh/cordis.patch.yml
+dsh --profile pi-tui
 ```
 
-設定は 2 つの provider を有効にする。
+終了は `Ctrl+C` を 2 回押す。セッションの再開は ID を指定する。
 
-- `deepseek-official/deepseek-v4.1-flash`。`llm-deepseek` を OpenCode Go の
-  OpenAI-compatible endpoint `https://opencode.ai/zen/go/v1` へ向けて使う
-- `commandcode/deepseek/deepseek-v4.1-flash`。Command Code plugin
-  `@mars-sea/dsh-commandcode-provider@0.10.6` を web profile に導入して使う
-
-reasoning effort `max` をリポジトリ設定で固定するのは OpenCode Go 経路だけである。
-`agent-default-model` の既定の選択（`deepseek-official/deepseek-v4.1-flash`）と
-`llm-deepseek` に `reasoningEffort: max` を書いている。Command Code plugin には
-effort の設定項目が無く、リクエストに渡された値だけを使うため、Command Code の
-モデルを選んだセッションの effort は UI 側の選択で決まる。
-
-Command Code plugin の Web Search は `webSearch: false` で無効化する。
-
-DeepSeek 独自の `dsh_plugin_packages` は `plugin-package-inventory-deepseek` を
-無効化して送らないようにしている。この plugin は settings の section を登録せず、
-`settings.yaml` に書いても無視されるため、無効化は `~/.dsh/cordis.patch.yml` の
-patch 層で行う。`install_beforehand.bash` は `dsh --profile web --dump-config` で
-実際に `enabled: false` になっていることを確認し、なっていなければ postCreate を
-失敗させる。
+```bash
+dsh --profile pi-tui --session <session-id>
+```
 
 ### API トークン
 
-API key はリポジトリにも `~/.dsh/settings.yaml` にも保存しない。設定は
-環境変数名（`OPENCODE_API_KEY` / `COMMANDCODE_API_KEY`）だけを参照する。
-`dsh web` を使うシェルで export しておく（`pigo` / `piccd` と同じ値を使う）。
+API key はリポジトリにも `~/.dsh/` 配下にも保存しない。使うシェルで export して
+から `dsh` を起動する（`pigo` / `piccd` と同じ値を使う）。
+
+```bash
+export OPENCODE_API_KEY='...'
+export COMMANDCODE_API_KEY='...'
+```
+
+Command Code のキーは TUI の `/settings` → Command Code から設定することもできる。
+
+### 接続設定（managed block）
+
+provider と既定モデルの設定は home レベルの patch 層
+`~/.dsh/cordis.patch.yml` の managed block に定義する。home レベルの patch 層は
+全 profile に効く。block は初回だけコピーまたは追記され、編集の有無によらず
+以後のリビルドでは更新されない。block の範囲は次の 2 つのマーカーで示す。
+変更する場合はバックアップを取り、マーカーを残して必要な設定だけを編集する。
+
+```text
+# BEGIN maatlog managed provider config — rebuilds do not update this block.
+# END maatlog managed provider config
+```
+
+block の中身は次の 3 entry である。
+
+- `- id: llm-pi-ai`。OpenCode Go 経路の `opencode-go` provider を
+  `apiKeyEnv: OPENCODE_API_KEY` と `models: [{id: deepseek-v4.1-flash}]` で定義する。
+  provider レベルの `baseURL` は書かない。エンドポイント
+  （`https://opencode.ai/zen/go/v1`）は pi-ai catalog が持っており、`baseURL` を
+  書くと catalog の解決を上書きして 404 になる。
+- `- id: llm-commandcode`。Command Code GOAT を
+  `apiKeyEnv: COMMANDCODE_API_KEY` と `apiBase: https://api.commandcode.ai`、
+  `webSearch: false` で定義する。`apiBase` には API root を書き、
+  `/provider/v1` は書かない。provider がリクエスト時に `/provider/v1/...` を
+  付加するため、書くと二重付加になる。
+- `- id: agent-default-model`。全体の既定として `provider: opencode-go` /
+  `model: deepseek-v4.1-flash` / `reasoningEffort: max` を選ぶ。Command Code
+  plugin には effort の設定項目が無く、リクエストに渡された値だけを使うため、
+  Command Code のモデルを選んだセッションの effort は UI 側の選択で決まる。
+
+DeepSeek 独自の `dsh_plugin_packages` を止める
+`- id: plugin-package-inventory-deepseek`（`enabled: false`）の無効化 entry は
+managed block の外に置く。この plugin は settings の section を登録せず、
+`settings.yaml` に書いても無視されるため、無効化は `~/.dsh/cordis.patch.yml` の
+patch 層で行う。`install_beforehand.bash` は `dsh --profile web --dump-config` と
+`dsh --profile pi-tui --dump-config` で解決後の構成を確認し、無効化や provider
+設定が無ければ postCreate を失敗させる。
+
+### モデルの切替
+
+セッション中の切替は TUI の `/model` で行う。一覧には
+`opencode-go/deepseek-v4.1-flash` と `commandcode/deepseek/deepseek-v4.1-flash` が
+出る。起動直後の既定は `agent-default-model` の OpenCode Go 経路である。
+一覧に出る `deepseek-official` は公式 DeepSeek API 用の未設定の既定カタログであり、本 Issue の対象外である。
+グローバルな既定を変える場合は `~/.dsh/cordis.patch.yml` のバックアップを取り、
+managed block 内の `agent-default-model` を編集する（TUI の settings form からは
+上書きできない）。編集後もリビルドでは内容が変わらないため、雛形との差分を記録しておく。
+雛形の更新を取り込むときは、バックアップと差分確認の後にマーカー間を手動で
+差し替える。block の外にある利用者設定と inventory 無効化 entry は残す。
+
+### 実効設定の確認
+
+解決後の構成は `--dump-config` で確認する。次の entry が見えること。
+
+```bash
+dsh --profile pi-tui --dump-config   # llm-pi-ai / llm-commandcode / agent-default-model が見える
+dsh --profile pi-tui --dump-config | grep -A4 'plugin-package-inventory-deepseek'
+                                     # config の enabled: false が見える
+```
+
+### 旧 settings.yaml からの移行
+
+0.2.0 の初回起動は、旧 `~/.dsh/settings.yaml` をアクティブな profile の
+`cordis.patch.yml` に一度だけ取り込み、旧ファイルを `settings.yaml.imported` に
+改名する。`install_beforehand.bash` は旧ファイルがある環境では警告を出すだけで、
+編集も削除もしない。警告が出たら次の順で移行する。
+
+1. `~/.dsh/settings.yaml.imported` ができていることを確認する。まだ無ければ
+   `dsh` を一度起動してから終了する（取り込みは初回起動時に起きる）。
+2. 取り込み先の patch から、旧 `llm-deepseek`（OpenCode Go 向け）の entry を
+   削除する。protocol が合わないためで、OpenCode Go へは `llm-pi-ai` 経由で
+   接続する。取り込み先は次で探す。
+
+   ```bash
+   grep -rl 'id: llm-deepseek' ~/.dsh --include='*.yml'
+   ```
+
+3. `~/.dsh/cordis.patch.yml` に managed block が無ければ、リビルド時に自動追記
+   される。リビルドしない場合は手動で追記する。
+
+次の手順は block が未追加のときだけ適用し、既存ファイルは先にバックアップする。
+既存 block の更新には使わない。空ファイルや `[]` / `null` / `{}` 等の空表記は
+雛形で初期化し、コメントのみ、または空表記とコメントが混在する場合も行全体の
+コメントを残す。適用後に構成を確認する。
+
+```bash
+(
+  set -euo pipefail
+  target="$HOME/.dsh/cordis.patch.yml"
+  template=".devcontainer/dsh-cordis.patch.yml"
+  if [ ! -f "$target" ]; then
+    mkdir -p "$HOME/.dsh"
+    cp "$template" "$target"
+  elif ! grep -qF '# BEGIN maatlog managed provider config' "$target"; then
+    cp "$target" "$target.bak"
+    remaining="$(grep -vE '^[[:space:]]*(#|$)' "$target" || true)"
+    if [ -z "$remaining" ] && grep -qE '^[[:space:]]*#' "$target"; then
+      { printf '\n'; cat "$template"; } >> "$target"
+    elif [ -z "$remaining" ] || ! printf '%s\n' "$remaining" | \
+      grep -qvE '^[[:space:]]*(\[[[:space:]]*\]|\{[[:space:]]*\}|[Nn][Uu][Ll][Ll]|~)[[:space:]]*(#.*)?$'; then
+      if grep -qE '^[[:space:]]*#' "$target"; then
+        if ! initialized="$(mktemp "$target.XXXXXX")"; then
+          echo "Failed to prepare the commented dsh cordis.patch.yml." >&2
+          exit 1
+        fi
+        if ! { grep -E '^[[:space:]]*#' "$target" && cat "$template"; } > "$initialized" ||
+          ! mv "$initialized" "$target"; then
+          rm -f "$initialized"
+          echo "Failed to initialize the commented empty dsh cordis.patch.yml." >&2
+          exit 1
+        fi
+      else
+        cp "$template" "$target"
+      fi
+    else
+      { printf '\n'; awk '/# BEGIN maatlog managed provider config/,/# END maatlog managed provider config/' \
+        "$template"; } >> "$target"
+    fi
+  fi
+  grep -c '# BEGIN maatlog managed provider config' ~/.dsh/cordis.patch.yml  # 1 と表示される
+  dsh --profile pi-tui --dump-config | grep -F 'llm-pi-ai'
+)
+```
+
+### 更新と復旧
+
+dsh 本体と 2 つの plugin の版を変える場合は、3 つの pin
+（`DSH_VERSION` / `DSH_PI_TUI_VERSION` / `DSH_COMMANDCODE_PROVIDER_VERSION`）を
+同時に更新し、Dev Containers: Rebuild Container で反映する。
+`dsh plugin --profile pi-tui -- update` は使わない。install script は dsh 本体の版だけを確認し、plugin は pin 指定の `plugin add` を実行し直す。手動 update は pin と実導入版をずらすため使わない。
+
+`~/.dsh` を壊したときに戻せるよう、変更前には複製を残す。
+
+```bash
+cp -r ~/.dsh ~/.dsh.bak
+```
+
+plugin を消してしまった場合は、pin 指定で入れ直す。
+
+```bash
+npm install -g --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty "@deepseek-ai/dsh@0.2.0-rc.2"
+dsh plugin --profile web add "@mars-sea/dsh-commandcode-provider@0.12.2"
+dsh plugin --profile pi-tui -- add "@xmoon76/dsh-pi-tui@0.5.0"
+dsh plugin --profile pi-tui -- add "@mars-sea/dsh-commandcode-provider@0.12.2"
+```
+
+### 検証
+
+自動テストは親 worktree の root で実行する。API key は要らない。
+
+```bash
+./scripts/ci/verify-devenv.sh
+```
+
+dsh 関連だけを先に確認するときは次を実行する。
+
+```bash
+uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml tools/devenv_migration/tests/test_dsh_devcontainer.py -v
+```
+
+現在の環境での読み取り専用確認は次の block を使う。設定を変更せず、API key は
+要らず、実セッションも開始しない。
+
+```bash
+dsh --version                     # 0.2.0-rc.2 と表示される
+dsh --profile pi-tui --dump-config
+                                  # llm-pi-ai / llm-commandcode / agent-default-model が見える
+dsh --profile web --dump-config | grep -A4 'plugin-package-inventory-deepseek'
+                                  # config の enabled: false が見える
+```
+
+隔離環境の統合確認は次の block を使う。一時ディレクトリに dsh 本体と 2 つの
+plugin を入れ、home patch の雛形を置いて解決後の構成を確認する。現在の
+`~/.dsh/` には触れず、API key は要らず、実セッションも開始しない。
+
+```bash
+TMP_DSH="$(mktemp -d /tmp/dsh-verify-XXXXXX)"
+npm install -g --prefix "$TMP_DSH/prefix" --no-audit --no-fund \
+  --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty \
+  @deepseek-ai/dsh@0.2.0-rc.2
+"$TMP_DSH/prefix/bin/dsh" --version   # 0.2.0-rc.2
+mkdir -p "$TMP_DSH/home"
+env HOME="$TMP_DSH/home" DSH_HOME="$TMP_DSH/home/.dsh" PATH="$TMP_DSH/prefix/bin:$PATH" \
+  dsh plugin --profile pi-tui -- add @xmoon76/dsh-pi-tui@0.5.0
+env HOME="$TMP_DSH/home" DSH_HOME="$TMP_DSH/home/.dsh" PATH="$TMP_DSH/prefix/bin:$PATH" \
+  dsh plugin --profile pi-tui -- add @mars-sea/dsh-commandcode-provider@0.12.2
+cp .devcontainer/dsh-cordis.patch.yml "$TMP_DSH/home/.dsh/cordis.patch.yml"
+env HOME="$TMP_DSH/home" DSH_HOME="$TMP_DSH/home/.dsh" PATH="$TMP_DSH/prefix/bin:$PATH" \
+  dsh --profile pi-tui --dump-config > "$TMP_DSH/dump.yml"
+(
+  for needle in 'id: llm-pi-ai' 'opencode-go' 'id: llm-commandcode' \
+    'apiBase: https://api.commandcode.ai' 'provider: opencode-go'; do
+    if ! grep -qF -- "$needle" "$TMP_DSH/dump.yml"; then
+      printf 'Missing config entry: %s\n' "$needle" >&2
+      exit 1
+    fi
+  done
+  if ! awk '
+    /^- id: plugin-package-inventory-deepseek$/ { inside = 1; next }
+    inside && /^- / { inside = 0 }
+    inside && /^[[:space:]]+enabled: false$/ { found = 1 }
+    END { exit found ? 0 : 1 }
+  ' "$TMP_DSH/dump.yml"; then
+    printf 'Missing disabled config for plugin-package-inventory-deepseek\n' >&2
+    exit 1
+  fi
+)
+```
 
 Dev Container を使わないローカル環境では、`pnpm` を用意したうえで次の順に
 手動で導入する。既に `~/.dsh/` 側にファイルがある場合はコピーしない。
 
 ```bash
-npm install -g @deepseek-ai/dsh@0.1.5-rc.1
+npm install -g --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty @deepseek-ai/dsh@0.2.0-rc.2
 mkdir -p ~/.dsh
-[ -f ~/.dsh/settings.yaml ] || cp .devcontainer/dsh-settings.yaml ~/.dsh/settings.yaml
 [ -f ~/.dsh/cordis.patch.yml ] || cp .devcontainer/dsh-cordis.patch.yml ~/.dsh/cordis.patch.yml
-dsh plugin --profile web add @mars-sea/dsh-commandcode-provider@0.10.6
+dsh plugin --profile web add @mars-sea/dsh-commandcode-provider@0.12.2
+dsh plugin --profile pi-tui -- add @xmoon76/dsh-pi-tui@0.5.0
+dsh plugin --profile pi-tui -- add @mars-sea/dsh-commandcode-provider@0.12.2
 ```
 
-### 検証
+### 実 API キーが必要な手動確認（未確認）
 
-Dev Containers: Rebuild Container の後に次を実行する。
+次の項目は実 API キーと手元の確認が要るため、自動テストでは検証しない。
+未確認の項目はこの節に残し、確認が済んだら「未確認」を日付・実施者付きの
+「確認済み」に書き換えてコミットする。
 
-```bash
-dsh --version                     # 0.1.5-rc.1 と表示される
-dsh --profile web --dump-config   # llm-deepseek と llm-commandcode が見える
-dsh --profile web --dump-config | grep -A4 'plugin-package-inventory-deepseek'
-                                  # config の enabled: false が見える
-dsh web --no-open                 # Web UI が port 3080 で待ち受ける
-```
+- [未確認] `dsh --profile pi-tui` の起動直後にフッターへ
+  `[opencode-go/deepseek-v4.1-flash @max]` と表示されること
+- [未確認] TUI の `/model` の一覧に Command Code のモデル群（62 models）と
+  opencode-go が並ぶこと
+- [未確認] `dsh web --no-open` が port 3080 で待ち受けること。確認後は Ctrl-C で
+  止め、API key を含むログを残さないこと
 
-`dsh web --no-open` は終了しないため、確認後は Ctrl-C で止める。API key を
-含むログを残さないこと。

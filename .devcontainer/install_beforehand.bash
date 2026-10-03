@@ -5,8 +5,13 @@ set -u
 readonly GITLEAKS_VERSION="8.30.1"
 readonly GITLEAKS_ARCHIVE_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
 # DeepSeek Harness は Developer Preview のため、Issue #282 指定の版に固定する。
-readonly DSH_VERSION="0.1.5-rc.1"
-readonly DSH_COMMANDCODE_PROVIDER_VERSION="0.10.6"
+readonly DSH_VERSION="0.2.0-rc.2"
+readonly DSH_PI_TUI_VERSION="0.5.0"
+readonly DSH_COMMANDCODE_PROVIDER_VERSION="0.12.2"
+readonly DSH_NATIVE_SCRIPT_ALLOWLIST="@deepseek-ai/dsh-subprocess-local,koffi,node-pty"
+readonly DSH_TERMINAL_PROFILE="pi-tui"
+readonly DSH_MANAGED_BLOCK_BEGIN="# BEGIN maatlog managed provider config"
+readonly DSH_MANAGED_BLOCK_END="# END maatlog managed provider config"
 
 # postCreate の出力は、途中でコンテナが止まると残らない。どのステップまで進んだかを
 # 後から追えるよう、各ステップの開始を必ず1行で出し、失敗は ERROR 行を残して
@@ -82,6 +87,97 @@ ensure_user_writable_dir() {
         sudo chown "$(id -u):$(id -g)" "$dir" || return 1
     fi
     [ -w "$dir" ]
+}
+
+# pi-tui profile の dump-config に TUI bundle と Command Code provider が
+# 解決されていることを確認する。$1: profile 名, $2: dump-config 出力。
+assert_dsh_terminal_profile_entries() {
+    local profile="$1"
+    local config="$2"
+    local needle
+    for needle in "@xmoon76/dsh-pi-tui" "@mars-sea/dsh-commandcode-provider"; do
+        if ! printf '%s\n' "${config}" | grep -qF "${needle}"; then
+            echo "dsh --profile ${profile} is missing ${needle}; check the profile plugin list." >&2
+            return 1
+        fi
+    done
+}
+
+# ~/.dsh/cordis.patch.yml を用意する。無ければ雛形をコピーし、既存ファイルには
+# managed block が無いときだけ追記する。既存の利用者編集は書き換えない。
+ensure_dsh_cordis_patch() {
+    local target="${HOME}/.dsh/cordis.patch.yml"
+    local template=".devcontainer/dsh-cordis.patch.yml"
+    local remaining block initialized
+    if [ ! -f "${target}" ]; then
+        if ! cp "${template}" "${target}"; then
+            echo "Failed to place dsh cordis.patch.yml." >&2
+            return 1
+        fi
+        return 0
+    fi
+    if grep -qF "${DSH_MANAGED_BLOCK_BEGIN}" "${target}"; then
+        return 0
+    fi
+    remaining="$(grep -vE '^[[:space:]]*(#|$)' "${target}" || true)"
+    if [ -z "${remaining}" ] && grep -qE '^[[:space:]]*#' "${target}"; then
+        if ! { printf '\n' && cat "${template}"; } >> "${target}"; then
+            echo "Failed to initialize the commented dsh cordis.patch.yml." >&2
+            return 1
+        fi
+        return 0
+    fi
+    # 空の表記揺れ（`[ ]`・`[] # comment`・`null`・`~`）も雛形で置換する。
+    # 完全一致の `[]` だけを見ると、残りは追記経路へ落ちて root node の後に
+    # block sequence が続く壊れた YAML になる。marker が入ると次回以降
+    # short-circuit して修復不能になるため、ここで正規化して判定する。
+    if [ -z "${remaining}" ] || ! printf '%s\n' "${remaining}" | grep -qvE '^[[:space:]]*(\[[[:space:]]*\]|\{[[:space:]]*\}|[Nn][Uu][Ll][Ll]|~)[[:space:]]*(#.*)?$'; then
+        if grep -qE '^[[:space:]]*#' "${target}"; then
+            # 空 root は除去し、行全体のコメントは雛形の前に残す。
+            # 組み立てに失敗しても元ファイルを失わないよう、同じディレクトリで準備する。
+            if ! initialized="$(mktemp "${target}.XXXXXX")"; then
+                echo "Failed to prepare the commented dsh cordis.patch.yml." >&2
+                return 1
+            fi
+            if ! { grep -E '^[[:space:]]*#' "${target}" && cat "${template}"; } > "${initialized}" ||
+                ! mv "${initialized}" "${target}"; then
+                rm -f "${initialized}"
+                echo "Failed to initialize the commented empty dsh cordis.patch.yml." >&2
+                return 1
+            fi
+        elif ! cp "${template}" "${target}"; then
+            echo "Failed to replace the empty dsh cordis.patch.yml." >&2
+            return 1
+        fi
+        return 0
+    fi
+    if ! block="$(awk -v begin="${DSH_MANAGED_BLOCK_BEGIN}" -v end="${DSH_MANAGED_BLOCK_END}" '
+        index($0, begin) == 1 { inside = 1 }
+        inside { print }
+        $0 == end { inside = 0 }
+    ' "${template}")" || [ -z "${block}" ]; then
+        echo "Failed to extract the managed provider block from ${template}." >&2
+        return 1
+    fi
+    if ! printf '\n%s\n' "${block}" >> "${target}"; then
+        echo "Failed to append the managed provider block to ${target}." >&2
+        return 1
+    fi
+}
+
+# home patch の provider 設定が解決後の構成に現れていることを確認する。
+# $1: profile 名, $2: dump-config 出力。
+assert_dsh_provider_entries() {
+    local profile="$1"
+    local config="$2"
+    local needle
+    # 既定モデルと API root は利用者が変更できるため、雛形の値ではなく entry の存在を見る。
+    for needle in "- id: llm-pi-ai" "opencode-go" "- id: llm-commandcode" "- id: agent-default-model"; do
+        if ! printf '%s\n' "${config}" | grep -qF -- "${needle}"; then
+            echo "dsh --profile ${profile} is missing provider config entry: ${needle}." >&2
+            return 1
+        fi
+    done
 }
 
 install_pinned_gitleaks() {
@@ -593,7 +689,7 @@ step "Installing DeepSeek Harness"
 # している（pnpmVersion "none" は導入省略）。
 install_deepseek_harness() {
     echo "Installing DeepSeek Harness ${DSH_VERSION}..."
-    if ! npm install -g "@deepseek-ai/dsh@${DSH_VERSION}"; then
+    if ! npm install -g --allow-scripts="${DSH_NATIVE_SCRIPT_ALLOWLIST}" "@deepseek-ai/dsh@${DSH_VERSION}"; then
         echo "DeepSeek Harness installation failed." >&2
         exit 1
     fi
@@ -616,27 +712,28 @@ install_deepseek_harness() {
         echo "Failed to prepare writable directory: ${HOME}/.dsh." >&2
         exit 1
     }
-    # settings.yaml は bind mount 側を正とし、無い場合のみ雛形を配置する。
-    # 毎回上書きすると、Web UI や利用者が更新した設定がリビルドで失われる。
-    if [ ! -f "${HOME}/.dsh/settings.yaml" ]; then
-        if ! cp .devcontainer/dsh-settings.yaml "${HOME}/.dsh/settings.yaml"; then
-            echo "Failed to place dsh settings.yaml." >&2
-            exit 1
-        fi
+    if [ -f "${HOME}/.dsh/settings.yaml" ]; then
+        echo "Warning: ${HOME}/.dsh/settings.yaml is a legacy settings file." >&2
+        echo "DeepSeek Harness 0.2.0 imports it into the active profile on first boot." >&2
+        echo "See .devcontainer/README.md for migration steps." >&2
     fi
-    # cordis.patch.yml も settings.yaml と同じく無い場合のみ配置する。plugin の
-    # 無効化を settings.yaml に書いても効かないため、この patch 層に置く（理由は
-    # dsh-cordis.patch.yml のコメントを参照）。
-    if [ ! -f "${HOME}/.dsh/cordis.patch.yml" ]; then
-        if ! cp .devcontainer/dsh-cordis.patch.yml "${HOME}/.dsh/cordis.patch.yml"; then
-            echo "Failed to place dsh cordis.patch.yml." >&2
-            exit 1
-        fi
+    if ! ensure_dsh_cordis_patch; then
+        exit 1
     fi
-    # Command Code plugin は web profile にだけ導入する。plugin add は導入済みなら
+    # Command Code provider は web と "${DSH_TERMINAL_PROFILE}" の両 profile に導入する。plugin add は導入済みなら
     # lockfile 一致で成功する（冪等）ため、rebuild のたびに実行して欠落を検出する。
     if ! dsh plugin --profile web add "@mars-sea/dsh-commandcode-provider@${DSH_COMMANDCODE_PROVIDER_VERSION}"; then
         echo "Failed to add the Command Code provider to the dsh web profile." >&2
+        exit 1
+    fi
+    # terminal profile は plugin 一覧が独立しているため、TUI と Command Code
+    # provider を明示的に追加する。導入済みなら lockfile 一致で成功する（冪等）。
+    if ! dsh plugin --profile "${DSH_TERMINAL_PROFILE}" -- add "@xmoon76/dsh-pi-tui@${DSH_PI_TUI_VERSION}"; then
+        echo "Failed to add the pi-tui bundle to the dsh ${DSH_TERMINAL_PROFILE} profile." >&2
+        exit 1
+    fi
+    if ! dsh plugin --profile "${DSH_TERMINAL_PROFILE}" -- add "@mars-sea/dsh-commandcode-provider@${DSH_COMMANDCODE_PROVIDER_VERSION}"; then
+        echo "Failed to add the Command Code provider to the dsh ${DSH_TERMINAL_PROFILE} profile." >&2
         exit 1
     fi
     # 既に別内容の cordis.patch.yml を持つ環境では無効化が入らない。効いていない
@@ -655,6 +752,19 @@ install_deepseek_harness() {
         END { exit found ? 0 : 1 }
     '; then
         echo "dsh still enables plugin-package-inventory-deepseek; check ${HOME}/.dsh/cordis.patch.yml." >&2
+        exit 1
+    fi
+    if ! assert_dsh_provider_entries web "${dsh_config}"; then
+        exit 1
+    fi
+    if ! dsh_terminal_config="$(dsh --profile "${DSH_TERMINAL_PROFILE}" --dump-config)"; then
+        echo "dsh --profile ${DSH_TERMINAL_PROFILE} --dump-config failed." >&2
+        exit 1
+    fi
+    if ! assert_dsh_terminal_profile_entries "${DSH_TERMINAL_PROFILE}" "${dsh_terminal_config}"; then
+        exit 1
+    fi
+    if ! assert_dsh_provider_entries "${DSH_TERMINAL_PROFILE}" "${dsh_terminal_config}"; then
         exit 1
     fi
 }
