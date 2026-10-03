@@ -12,7 +12,6 @@ set -euo pipefail
 #   ~/.pi/agent/models.json   OpenCode Go model definition
 #   ~/.local/bin/pigo         Pi launcher
 #   ~/.local/bin/pigod        Pi launcher
-#   ~/.local/bin/pigou        Pi launcher
 #
 # Uses Pi's BUILT-IN opencode-go provider for authentication and
 # endpoint resolution. The model definition itself comes from
@@ -43,11 +42,11 @@ readonly MODELS_SOURCE="${0:A:h}/../.devcontainer/pi-models.json"
 # copied verbatim from .devcontainer/<name> and uses the model listed at
 # the same index as its default.
 #
-# pigod / pigou share the opencode-go provider and auth.json with pigo and
-# differ only in their default model, so they are installed here as well.
+# pigod shares the opencode-go provider and auth.json with pigo and
+# differs only in its default model, so it is installed here as well.
 #
-readonly LAUNCHER_NAMES=(pigo pigod pigou)
-readonly LAUNCHER_MODELS=("${MODEL}" "deepseek-v4.1-flash" "union-alpha")
+readonly LAUNCHER_NAMES=(pigo pigod)
+readonly LAUNCHER_MODELS=("${MODEL}" "deepseek-v4.1-flash")
 readonly LAUNCHER_DIR="${0:A:h}/../.devcontainer"
 
 readonly BIN_DIR="${HOME}/.local/bin"
@@ -385,8 +384,8 @@ fi
 # ----------------------------------------------------------------------
 # 6. Validate provider/model availability
 #
-# All launchers' models are checked here. pigo's and pigou's come from
-# models.json, so this is the step that catches a stale definition. pigod's
+# Both launchers' models are checked here. pigo's comes from models.json,
+# so this is the step that catches a stale definition. pigod's
 # comes from the model catalog, which pi.dev can rename: a launcher left on a
 # retired ID still starts, but pi then substitutes another model's definition
 # and only prints a warning, so the stale ID has to fail loudly here.

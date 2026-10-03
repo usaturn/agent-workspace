@@ -135,7 +135,7 @@ test_install_places_all_launchers_with_regular_mode() {
     cmp -s "${REPO_ROOT}/.devcontainer/pi-superagents-exec.zsh" "${home}/.local/bin/pi-superagents-exec.zsh" \
         || fail "install must place the current helper"
 
-    for launcher in pigo pigod pigou piccg piccd piga pigs pigl pixg; do
+    for launcher in pigo pigod piccg piccd piga pigs pigl pixg; do
         [ -x "${home}/.local/bin/${launcher}" ] || fail "install did not place executable ${launcher}"
         cmp -s "${REPO_ROOT}/.devcontainer/${launcher}" "${home}/.local/bin/${launcher}" \
             || fail "installed ${launcher} differs from the source"
