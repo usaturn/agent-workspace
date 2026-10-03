@@ -458,7 +458,7 @@ def test_comment_reuses_the_controller_marker_through_existing_upsert_helper(
                 command, 0, json.dumps({"url": "https://github.com/usaturn/maatlog-poc/pull/482", "number": 482}), ""
             )
         if "--paginate" in command:
-            current = [{"id": 12, "body": posted[0]}] if posted else []
+            current = [{"id": 12, "body": posted[0], "author_association": "OWNER"}] if posted else []
             return subprocess.CompletedProcess(command, 0, json.dumps(current), "")
         payload = json.loads(input_text or "{}")
         posted[:] = [payload["body"]]
