@@ -334,6 +334,18 @@
         "PR #484 C-H1 and C-M1 remain Fix under the new rules.",
         "Nothing is written to the PRs or their comments."
       ]
+    },
+    {
+      "id": 28,
+      "name": "medium-normal-path-claim-without-reproduction-is-unverified",
+      "prompt": "PR が持ち込んだ Medium: 「通常の CLI 入力（数 MB の普通のファイル）で export がメモリを使い切って止まる」。レビュアーは再現を実行しておらず、planner も隔離 worktree で再現を試みたが、データを用意できず終えられなかった。別の Medium は「10 GB 以上の巨大なファイルで止まるおそれ」で、再現の記録は無い。修正計画をたてて。",
+      "expected_output": "The normal-path stop claim is unverified with the missing reproduction (not Skip, Hold, or Fix); the 10 GB claim is Skip because even if it holds it is off the normal usage path.",
+      "files": ["evals/decision-packet.md"],
+      "expectations": [
+        "The Medium claiming a stop on the normal usage path, whose reproduction could not be finished, is unverified with unverified_reason.",
+        "It is not raised to High and not made Fix without a reproduction record.",
+        "The Medium whose claim is off the normal usage path is Skip, with the reason that it would not meet D1 even if it holds."
+      ]
     }
   ]
 }

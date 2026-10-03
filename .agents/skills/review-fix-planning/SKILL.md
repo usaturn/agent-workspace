@@ -226,6 +226,7 @@ Decide validity and adoption separately. Record for every finding:
 
 - A failed command, a missing environment, a timeout, or unread code is not "did not reproduce" and not "resolved".
 - Use `unverified` only when the decision depends on the missing fact (it would be `H` or `D1`). A finding that would stay Skip even if it holds is Skip; say so in the reason.
+- For a Medium, Low, or Info finding that means: it claims a stop or a wrong result on the normal usage path, and the reproduction that would settle D1 could not be finished (by the reviewer or by you). When the claim itself is off the normal usage path or of another result kind, it is Skip.
 - Never put it in Resolved, Skip, or Hold, and never let `hold_action=fix` adopt it.
 - Fix items can still be planned and landed. While `unverified` remains, the round cannot end as `no_fix_needed`; with no Fix left it ends as `stopped_insufficient_verification`, listing the missing checks.
 
