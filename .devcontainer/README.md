@@ -896,12 +896,21 @@ env HOME="$TMP_DSH/home" DSH_HOME="$TMP_DSH/home/.dsh" PATH="$TMP_DSH/prefix/bin
   dsh --profile pi-tui --dump-config > "$TMP_DSH/dump.yml"
 (
   for needle in 'id: llm-pi-ai' 'opencode-go' 'id: llm-commandcode' \
-    'apiBase: https://api.commandcode.ai' 'provider: opencode-go' 'enabled: false'; do
+    'apiBase: https://api.commandcode.ai' 'provider: opencode-go'; do
     if ! grep -qF -- "$needle" "$TMP_DSH/dump.yml"; then
       printf 'Missing config entry: %s\n' "$needle" >&2
       exit 1
     fi
   done
+  if ! awk '
+    /^- id: plugin-package-inventory-deepseek$/ { inside = 1; next }
+    inside && /^- / { inside = 0 }
+    inside && /^[[:space:]]+enabled: false$/ { found = 1 }
+    END { exit found ? 0 : 1 }
+  ' "$TMP_DSH/dump.yml"; then
+    printf 'Missing disabled config for plugin-package-inventory-deepseek\n' >&2
+    exit 1
+  fi
 )
 ```
 

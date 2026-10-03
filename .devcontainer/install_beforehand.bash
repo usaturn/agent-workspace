@@ -108,7 +108,7 @@ assert_dsh_terminal_profile_entries() {
 ensure_dsh_cordis_patch() {
     local target="${HOME}/.dsh/cordis.patch.yml"
     local template=".devcontainer/dsh-cordis.patch.yml"
-    local remaining block
+    local remaining block initialized
     if [ ! -f "${target}" ]; then
         if ! cp "${template}" "${target}"; then
             echo "Failed to place dsh cordis.patch.yml." >&2
@@ -132,7 +132,20 @@ ensure_dsh_cordis_patch() {
     # block sequence が続く壊れた YAML になる。marker が入ると次回以降
     # short-circuit して修復不能になるため、ここで正規化して判定する。
     if [ -z "${remaining}" ] || ! printf '%s\n' "${remaining}" | grep -qvE '^[[:space:]]*(\[[[:space:]]*\]|\{[[:space:]]*\}|[Nn][Uu][Ll][Ll]|~)[[:space:]]*(#.*)?$'; then
-        if ! cp "${template}" "${target}"; then
+        if grep -qE '^[[:space:]]*#' "${target}"; then
+            # 空 root は除去し、行全体のコメントは雛形の前に残す。
+            # 組み立てに失敗しても元ファイルを失わないよう、同じディレクトリで準備する。
+            if ! initialized="$(mktemp "${target}.XXXXXX")"; then
+                echo "Failed to prepare the commented dsh cordis.patch.yml." >&2
+                return 1
+            fi
+            if ! { grep -E '^[[:space:]]*#' "${target}" && cat "${template}"; } > "${initialized}" ||
+                ! mv "${initialized}" "${target}"; then
+                rm -f "${initialized}"
+                echo "Failed to initialize the commented empty dsh cordis.patch.yml." >&2
+                return 1
+            fi
+        elif ! cp "${template}" "${target}"; then
             echo "Failed to replace the empty dsh cordis.patch.yml." >&2
             return 1
         fi
@@ -158,7 +171,8 @@ assert_dsh_provider_entries() {
     local profile="$1"
     local config="$2"
     local needle
-    for needle in "- id: llm-pi-ai" "opencode-go" "- id: llm-commandcode" "apiBase: https://api.commandcode.ai" "provider: opencode-go"; do
+    # 既定モデルと API root は利用者が変更できるため、雛形の値ではなく entry の存在を見る。
+    for needle in "- id: llm-pi-ai" "opencode-go" "- id: llm-commandcode" "- id: agent-default-model"; do
         if ! printf '%s\n' "${config}" | grep -qF -- "${needle}"; then
             echo "dsh --profile ${profile} is missing provider config entry: ${needle}." >&2
             return 1

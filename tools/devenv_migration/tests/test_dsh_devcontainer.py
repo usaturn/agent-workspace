@@ -25,6 +25,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 DEVCONTAINER_DIR = Path(__file__).resolve().parents[3] / ".devcontainer"
 DEVCONTAINER_JSON = DEVCONTAINER_DIR / "devcontainer.json"
 INITIALIZE_SCRIPT = DEVCONTAINER_DIR / "initialize.bash"
@@ -182,6 +184,34 @@ def test_install_function_keeps_comments_when_initializing_an_empty_patch(tmp_pa
         result, rebuilt_home, _ = _run_install_function(rebuild_dir, existing_cordis_patch=text)
         assert result.returncode == 0, result.stderr
         assert (rebuilt_home / ".dsh/cordis.patch.yml").read_text() == text
+
+
+@pytest.mark.parametrize("empty_root", ("[]", "[ ]", "null", "~", "{}", "{ }"))
+def test_install_function_preserves_comments_with_empty_patch_spellings(tmp_path: Path, empty_root: str) -> None:
+    existing = f"# first note\n{empty_root}\n  # last note"
+    result, home, _ = _run_install_function(tmp_path, existing_cordis_patch=existing)
+    assert result.returncode == 0, result.stderr
+    text = (home / ".dsh/cordis.patch.yml").read_text()
+    assert text == "# first note\n  # last note\n" + DSH_CORDIS_PATCH.read_text()
+    assert text.count("# BEGIN maatlog managed provider config") == 1
+    rebuild_dir = tmp_path / "rebuild"
+    rebuild_dir.mkdir()
+    result, rebuilt_home, _ = _run_install_function(rebuild_dir, existing_cordis_patch=text)
+    assert result.returncode == 0, result.stderr
+    assert (rebuilt_home / ".dsh/cordis.patch.yml").read_text() == text
+
+
+@pytest.mark.parametrize("patch_command_failure", ("mktemp", "cat", "mv"))
+def test_install_function_keeps_original_patch_when_comment_initialization_fails(
+    tmp_path: Path, patch_command_failure: str
+) -> None:
+    existing = "# keep me\n[]\n"
+    result, home, _ = _run_install_function(
+        tmp_path, existing_cordis_patch=existing, patch_command_failure=patch_command_failure
+    )
+    assert result.returncode != 0
+    assert (home / ".dsh/cordis.patch.yml").read_text() == existing
+    assert sorted(path.name for path in (home / ".dsh").iterdir()) == ["cordis.patch.yml"]
 
 
 def test_install_script_verifies_the_provider_entries() -> None:
@@ -450,6 +480,7 @@ def _run_install_function(
     dump_config_exit: int = 0,
     existing_settings: str | None = None,
     existing_cordis_patch: str | None = None,
+    patch_command_failure: str | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -503,6 +534,17 @@ done
 exit {plugin_exit}
 """,
     )
+    if patch_command_failure is not None:
+        assert patch_command_failure in {"mktemp", "cat", "mv"}
+        _write_executable(
+            bin_dir / patch_command_failure,
+            f"""#!/bin/bash
+if [[ "$*" == *cordis.patch.yml* ]]; then
+    exit 1
+fi
+exec /usr/bin/{patch_command_failure} "$@"
+""",
+        )
     fragment = tmp_path / "fragment.bash"
     constants = [
         line
@@ -613,6 +655,47 @@ def test_install_function_fails_loudly_when_the_plugin_add_fails(tmp_path: Path)
     result, _, _ = _run_install_function(tmp_path, plugin_exit=1)
     assert result.returncode != 0
     assert "Command Code" in result.stderr
+
+
+@pytest.mark.parametrize("profile", ("web", "pi-tui"))
+def test_install_function_accepts_a_custom_default_model(tmp_path: Path, profile: str) -> None:
+    web = PROVIDER_DUMP_CONFIG_WEB
+    terminal = PROVIDER_DUMP_CONFIG_PI_TUI
+    if profile == "web":
+        web = web.replace("provider: opencode-go", "provider: commandcode").replace(
+            "model: deepseek-v4.1-flash", "model: deepseek/deepseek-v4.1-flash"
+        )
+    else:
+        terminal = terminal.replace("provider: opencode-go", "provider: commandcode").replace(
+            "model: deepseek-v4.1-flash", "model: deepseek/deepseek-v4.1-flash"
+        )
+    result, _, _ = _run_install_function(tmp_path, dump_config_web=web, dump_config_pi_tui=terminal)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("profile", ("web", "pi-tui"))
+def test_install_function_accepts_a_custom_commandcode_api_base(tmp_path: Path, profile: str) -> None:
+    web = PROVIDER_DUMP_CONFIG_WEB
+    terminal = PROVIDER_DUMP_CONFIG_PI_TUI
+    if profile == "web":
+        web = web.replace("apiBase: https://api.commandcode.ai", "apiBase: https://proxy.example.invalid")
+    else:
+        terminal = terminal.replace("apiBase: https://api.commandcode.ai", "apiBase: https://proxy.example.invalid")
+    result, _, _ = _run_install_function(tmp_path, dump_config_web=web, dump_config_pi_tui=terminal)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("profile", ("web", "pi-tui"))
+def test_install_function_rejects_a_missing_default_model_entry(tmp_path: Path, profile: str) -> None:
+    web = PROVIDER_DUMP_CONFIG_WEB
+    terminal = PROVIDER_DUMP_CONFIG_PI_TUI
+    if profile == "web":
+        web = web.replace("- id: agent-default-model\n", "- id: unrelated-entry\n")
+    else:
+        terminal = terminal.replace("- id: agent-default-model\n", "- id: unrelated-entry\n")
+    result, _, _ = _run_install_function(tmp_path, dump_config_web=web, dump_config_pi_tui=terminal)
+    assert result.returncode != 0
+    assert "agent-default-model" in result.stderr
 
 
 def test_install_function_fails_loudly_when_the_opencode_go_route_is_missing(tmp_path: Path) -> None:
@@ -740,6 +823,26 @@ def test_readme_dump_check_rejects_incomplete_config(tmp_path: Path) -> None:
         case_dir.mkdir()
         result = _run_readme_dump_check(case_dir, dump_config)
         assert result.returncode != 0, f"incomplete dump was accepted: {dump_config!r}"
+
+
+@pytest.mark.parametrize(
+    "inventory_entry",
+    (
+        "- id: plugin-package-inventory-deepseek\n  config:\n    enabled: true\n",
+        "- id: plugin-package-inventory-deepseek\n  config: {}\n",
+        "- id: plugin-package-inventory-deepseek\n",
+        "",
+    ),
+    ids=("enabled", "no-enabled-setting", "no-config", "missing-entry"),
+)
+def test_readme_dump_check_rejects_inventory_disabled_only_in_another_entry(
+    tmp_path: Path, inventory_entry: str
+) -> None:
+    terminal_entries = PROVIDER_DUMP_CONFIG_PI_TUI.split("# == @xmoon76/dsh-pi-tui\n", 1)[1]
+    dump_config = inventory_entry + terminal_entries + "- id: some-other-plugin\n  config:\n    enabled: false\n"
+    result = _run_readme_dump_check(tmp_path, dump_config)
+    assert result.returncode != 0
+    assert "plugin-package-inventory-deepseek" in result.stderr
 
 
 def test_readme_documents_the_dsh_setup() -> None:
