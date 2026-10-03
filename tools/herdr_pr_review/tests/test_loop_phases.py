@@ -61,6 +61,136 @@ def _store(root: Path) -> LoopStore:
     return LoopStore(root, session_dir_factory=lambda _root, _topic: session)
 
 
+@pytest.mark.parametrize(
+    ("count", "splits", "panes"),
+    [
+        (1, [], [1]),
+        (2, [(1, "right")], [1, 2]),
+        (3, [(1, "right"), (1, "down")], [1, 2, 3]),
+        (4, [(1, "right"), (1, "down"), (2, "down")], [1, 2, 3, 4]),
+        (5, [(1, "right"), (2, "right"), (1, "down"), (2, "down")], [1, 2, 3, 4, 5]),
+        (6, [(1, "right"), (2, "right"), (1, "down"), (2, "down"), (3, "down")], [1, 2, 3, 4, 5, 6]),
+        (
+            7,
+            [(1, "right"), (2, "right"), (1, "down"), (4, "down"), (2, "down"), (3, "down")],
+            [1, 2, 3, 4, 6, 7, 5],
+        ),
+        (
+            8,
+            [(1, "right"), (2, "right"), (1, "down"), (4, "down"), (2, "down"), (6, "down"), (3, "down")],
+            [1, 2, 3, 4, 6, 8, 5, 7],
+        ),
+    ],
+)
+def test_reviewers_use_grid_layout_and_row_major_launch_order(
+    tmp_path: Path, count: int, splits: list[tuple[int, str]], panes: list[int]
+) -> None:
+    root = tmp_path / "main root"
+    store = _store(root)
+    target = PullRequestTarget(repository=Repository.PARENT, number=482)
+    context = LoopContext(
+        run_id="run-grid",
+        round_number=0,
+        phase=LoopPhase.REVIEW,
+        repository=target.repository,
+        pr_number=target.number,
+        head_sha="a" * 40,
+    )
+    clock = FakeClock()
+    commands = [f"reviewer-{position}" for position in range(1, count + 1)]
+    fake = FakeHerdr(clock, {command: [LaunchFailure(output="")] for command in commands})
+    config = ReviewConfig.model_validate({"reviewers": commands, "planner": "planner"})
+    with store.acquire(target):
+        store.begin_run(context.run_id, target)
+        phases = HerdrLoopPhases(
+            herdr=fake,
+            clock=clock,
+            config=config,
+            syntax=load_skill_syntax(),
+            code_root=tmp_path,
+            main_root=root,
+            store=store,
+            detect_timeout_seconds=1,
+            phase_timeout_seconds=1,
+        )
+        manifest = phases.review(context)
+
+    assert manifest.status is ReviewStatus.FAILED
+    assert [call.args for call in fake.calls if call.method == "split_pane"] == [
+        (f"w1:p{parent}", direction, str(tmp_path)) for parent, direction in splits
+    ]
+    expected_panes = [f"w1:p{pane}" for pane in panes]
+    assert [call.args for call in fake.calls if call.method == "run_in_pane"] == list(
+        zip(expected_panes, commands, strict=True)
+    )
+    state = json.loads((store.session_dir / "resources/run-grid/round-0/review.json").read_text(encoding="utf-8"))
+    assert [(pane["pane_id"], pane["slot_id"]) for pane in state["panes"]] == [
+        (pane_id, f"reviewer-{position}") for position, pane_id in enumerate(expected_panes, start=1)
+    ]
+    assert len(state["creation_attempts"]) == count
+    assert all(attempt["status"] == "created" for attempt in state["creation_attempts"])
+
+
+@pytest.mark.parametrize("fail_at", [1, 2, 3])
+def test_grid_split_failure_preserves_created_panes_and_unknown_attempt(tmp_path: Path, fail_at: int) -> None:
+    class LostSplitResponseFake(FakeHerdr):
+        def split_pane(self, pane_id: str, *, direction: SplitDirection, cwd: Path) -> PaneInfo:
+            pane = super().split_pane(pane_id, direction=direction, cwd=cwd)
+            split_count = sum(call.method == "split_pane" for call in self.calls)
+            if split_count == fail_at:
+                raise HerdrError("execution_failed", "split response was lost")
+            return pane
+
+    root = tmp_path / "main root"
+    store = _store(root)
+    target = PullRequestTarget(repository=Repository.PARENT, number=482)
+    context = LoopContext(
+        run_id="run-grid-failure",
+        round_number=0,
+        phase=LoopPhase.REVIEW,
+        repository=target.repository,
+        pr_number=target.number,
+        head_sha="a" * 40,
+    )
+    clock = FakeClock()
+    fake = LostSplitResponseFake(clock, {})
+    config = ReviewConfig.model_validate(
+        {
+            "reviewers": ["reviewer-a", "reviewer-b", "reviewer-c", "reviewer-d"],
+            "planner": "planner",
+        }
+    )
+    with store.acquire(target):
+        store.begin_run(context.run_id, target)
+        phases = HerdrLoopPhases(
+            herdr=fake,
+            clock=clock,
+            config=config,
+            syntax=load_skill_syntax(),
+            code_root=tmp_path,
+            main_root=root,
+            store=store,
+        )
+        with pytest.raises(LoopError, match="split response was lost"):
+            phases.review(context)
+        with pytest.raises(LoopError, match="creation"):
+            phases.close_phase(context, LoopPhase.REVIEW)
+
+    state = json.loads(
+        (store.session_dir / "resources/run-grid-failure/round-0/review.json").read_text(encoding="utf-8")
+    )
+    expected_splits = [("w1:p1", "right"), ("w1:p1", "down"), ("w1:p2", "down")][:fail_at]
+    assert [call.args[:2] for call in fake.calls if call.method == "split_pane"] == expected_splits
+    assert [pane["pane_id"] for pane in state["panes"]] == [f"w1:p{position}" for position in range(1, fail_at + 1)]
+    attempts = state["creation_attempts"]
+    assert [attempt["status"] for attempt in attempts] == ["created"] * fail_at + ["unknown"]
+    assert attempts[-1]["parent_pane_id"] == expected_splits[-1][0]
+    assert attempts[-1]["pane_id"] is None
+    assert "split response was lost" in attempts[-1]["reason"]
+    assert state["close_reasons"]
+    assert not any(call.method in {"run_in_pane", "close_pane", "close_tab"} for call in fake.calls)
+
+
 @pytest.mark.parametrize("result_at", [5.0, 5.5])
 def test_review_receipt_at_or_after_original_phase_deadline_is_rejected(tmp_path: Path, result_at: float) -> None:
     root = tmp_path / "main root"
