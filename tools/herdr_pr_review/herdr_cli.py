@@ -15,6 +15,7 @@ CliHerdrClient は常に有限の値を渡す。agent wait・agent prompt は ti
 """
 
 import json
+import math
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -24,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from tools.herdr_pr_review.herdr import (
     SETTLED_STATUSES,
+    AgentExplanation,
     AgentInfo,
     AgentStatus,
     CommandResult,
@@ -164,6 +166,14 @@ def _check_positive(value: int, what: str) -> str:
     return str(value)
 
 
+def _observation_timeout_s(timeout_s: float | None) -> float:
+    if timeout_s is None:
+        return DEFAULT_COMMAND_TIMEOUT_S
+    if not math.isfinite(timeout_s) or timeout_s <= 0:
+        raise ValueError("timeout_s must be finite and positive")
+    return min(DEFAULT_COMMAND_TIMEOUT_S, timeout_s)
+
+
 def _wait_timeout_s(timeout_ms: int) -> float:
     return timeout_ms / 1000 + WAIT_GRACE_S
 
@@ -284,8 +294,24 @@ class CliHerdrClient:
     def list_agents(self) -> tuple[AgentInfo, ...]:
         return self._query(self._argv("agent", "list"), _AgentList).agents
 
-    def get_agent(self, target: str) -> AgentInfo:
-        return self._query(self._argv("agent", "get", _check_value(target, "target")), _AgentFound).agent
+    def get_agent(self, target: str, *, timeout_s: float | None = None) -> AgentInfo:
+        return self._query(
+            self._argv("agent", "get", _check_value(target, "target")),
+            _AgentFound,
+            timeout_s=_observation_timeout_s(timeout_s),
+        ).agent
+
+    def explain_agent(self, target: str, *, timeout_s: float | None = None) -> AgentExplanation:
+        argv = self._argv("agent", "explain", _check_value(target, "target"), "--json")
+        stdout = self._execute(argv, timeout_s=_observation_timeout_s(timeout_s)).stdout
+        try:
+            payload = json.loads(stdout, parse_constant=_reject_constant)
+        except ValueError:
+            raise _invalid(argv, "stdout を JSON として解釈できません") from None
+        try:
+            return AgentExplanation.model_validate(payload)
+        except ValidationError as error:
+            raise _invalid(argv, f"応答が想定した型に合いません: {_describe(error)}") from None
 
     def wait_agent(self, target: str, *, timeout_ms: int, until: AgentStatus | None = None) -> AgentInfo:
         condition = () if until is None else ("--until", until.value)

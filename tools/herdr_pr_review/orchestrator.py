@@ -317,7 +317,8 @@ def _launch(herdr: HerdrClient, clock: Clock, slots: Sequence[_Slot], *, timeout
 
 def _last_observation(slot: _Slot) -> str:
     if slot.last_status is not None:
-        return f"最後の状態: {slot.last_status}"
+        error = "" if slot.last_error is None else f"。最後の入力準備の確認: {slot.last_error}"
+        return f"最後の状態: {slot.last_status}{error}"
     return f"最後の観測では状態を取得できませんでした。最後の herdr の応答: {slot.last_error}"
 
 
@@ -331,8 +332,8 @@ def _fail_startup(herdr: HerdrClient, slot: _Slot, timeout_s: int, notifier: _No
     else:
         status, reason = (
             SlotStatus.LAUNCH_FAILED,
-            f"エージェント（種別 {slot.kind}）を検出しましたが、{limit}までに入力を受け付ける状態（idle・done）に"
-            f"なりませんでした（{_last_observation(slot)}）",
+            f"エージェント（種別 {slot.kind}）を検出しましたが、{limit}までに入力可能と確認できませんでした"
+            f"（{_last_observation(slot)}）",
         )
     _fail(slot, status, f"{reason}\n{_pane_tail(herdr, slot.pane_id)}", notifier)
 

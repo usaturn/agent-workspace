@@ -1,8 +1,14 @@
+import json
+import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 
+import pytest
+
 from tools.herdr_pr_review.fake_herdr import AgentScript, FakeClock, FakeHerdr, StatusStep
-from tools.herdr_pr_review.herdr import AgentStatus, SplitDirection
-from tools.herdr_pr_review.phase_runtime import StartupRequest, launch_and_wait
+from tools.herdr_pr_review.herdr import AgentStatus, CommandResult, SplitDirection
+from tools.herdr_pr_review.herdr_cli import CliHerdrClient
+from tools.herdr_pr_review.phase_runtime import StartupOutcome, StartupRequest, launch_and_wait
 
 
 def test_shared_startup_launches_all_workers_before_waiting_and_returns_ready_agents() -> None:
@@ -50,3 +56,178 @@ def test_shared_startup_timeout_preserves_last_agent_identity_and_status() -> No
     assert outcome.agent is not None and outcome.agent.agent == "claude"
     assert outcome.last_status is AgentStatus.WORKING
     assert outcome.launch_error is None
+
+
+class StartupRunner:
+    def __init__(
+        self,
+        clock: FakeClock,
+        *,
+        kind: str = "claude",
+        ready_at: float | None = 0,
+        explanation_changes: dict[str, object] | None = None,
+        explanation_error: bool = False,
+        changing_identity: bool = False,
+        observation_delay: float = 0,
+    ) -> None:
+        self.clock = clock
+        self.kind = kind
+        self.ready_at = ready_at
+        self.explanation_changes = explanation_changes or {}
+        self.explanation_error = explanation_error
+        self.changing_identity = changing_identity
+        self.observation_delay = observation_delay
+        self.get_calls = 0
+        self.calls: list[tuple[tuple[str, ...], float, float | None]] = []
+
+    def __call__(self, argv: Sequence[str], *, timeout_s: float | None) -> CommandResult:
+        self.calls.append((tuple(argv), self.clock.monotonic(), timeout_s))
+        action = argv[1:3]
+        if tuple(action) == ("pane", "run"):
+            return CommandResult(argv=tuple(argv), exit_code=0, stdout="", stderr="")
+        self.clock.advance(min(self.observation_delay, timeout_s or self.observation_delay))
+        if timeout_s is not None and self.observation_delay >= timeout_s:
+            raise subprocess.TimeoutExpired(argv, timeout_s)
+        if tuple(action) == ("agent", "get"):
+            self.get_calls += 1
+            agent = {
+                "agent": self.kind,
+                "agent_status": "idle",
+                "pane_id": "w1:p1",
+                "tab_id": "w1:t1",
+                "workspace_id": "w1",
+                "name": None,
+                "cwd": "/tmp",
+                "terminal_id": "terminal-1",
+                "agent_session": f"session-{self.get_calls}" if self.changing_identity else "session-1",
+            }
+            stdout = json.dumps({"result": {"type": "agent_info", "agent": agent}})
+            return CommandResult(argv=tuple(argv), exit_code=0, stdout=stdout, stderr="")
+        assert tuple(argv[1:]) == ("agent", "explain", "w1:p1", "--json")
+        if self.explanation_error:
+            return CommandResult(
+                argv=tuple(argv),
+                exit_code=1,
+                stdout="",
+                stderr='{"error":{"code":"agent_explain_unavailable","message":"no screen evidence"}}',
+            )
+        ready = self.ready_at is not None and self.clock.monotonic() >= self.ready_at
+        explanation: dict[str, object] = {
+            "agent": self.kind,
+            "state": "idle",
+            "matched_rule": (
+                {"id": "live_prompt_box", "state": "idle", "region": "prompt_box_body", "priority": 950}
+                if ready
+                else None
+            ),
+            "visible_idle": ready,
+            "visible_blocker": False,
+            "visible_working": False,
+            "screen_detection_skipped": False,
+            "skip_state_update": False,
+            "fallback_reason": None if ready else "default_known_agent_idle_fallback",
+            "manifest_version": "2026.09.11.1",
+            "evaluated_rules": [],
+        }
+        explanation.update(self.explanation_changes)
+        return CommandResult(argv=tuple(argv), exit_code=0, stdout=json.dumps(explanation), stderr="")
+
+
+def _startup(runner: StartupRunner, timeout_s: float = 3) -> StartupOutcome:
+    return launch_and_wait(
+        CliHerdrClient(workspace_id="w1", runner=runner),
+        runner.clock,
+        (StartupRequest("w1:p1", "ccdo"),),
+        timeout_s=timeout_s,
+    )[0]
+
+
+def test_claude_startup_waits_for_the_real_prompt_box_after_fallback_idle() -> None:
+    clock = FakeClock()
+    outcome = _startup(StartupRunner(clock, ready_at=2))
+
+    assert outcome.ready
+    assert clock.monotonic() == 2
+
+
+def test_claude_fallback_idle_times_out_without_becoming_input_ready() -> None:
+    clock = FakeClock()
+    outcome = _startup(StartupRunner(clock, ready_at=None), timeout_s=1.25)
+
+    assert not outcome.ready
+    assert clock.monotonic() == 1.25
+    assert outcome.last_error is not None
+    assert "default_known_agent_idle_fallback" in outcome.last_error.message
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"matched_rule": {"id": "osc_title_idle", "state": "idle", "region": "osc_title"}},
+        {"matched_rule": {"id": "live_prompt_box", "state": "idle", "region": "whole_recent"}},
+        {"matched_rule": {"id": "live_prompt_box", "state": "working", "region": "prompt_box_body"}},
+        {"matched_rule": None},
+        {"visible_idle": False},
+        {"visible_idle": "true"},
+        {"screen_detection_skipped": True},
+        {"skip_state_update": True},
+        {"fallback_reason": "default_known_agent_idle_fallback"},
+        {"state": "blocked", "visible_blocker": True},
+        {"agent": "pi"},
+    ],
+)
+def test_claude_startup_rejects_evidence_that_does_not_confirm_its_input_box(changes: dict[str, object]) -> None:
+    clock = FakeClock()
+    outcome = _startup(StartupRunner(clock, explanation_changes=changes), timeout_s=1)
+
+    assert not outcome.ready
+    assert clock.monotonic() == 1
+
+
+def test_claude_startup_does_not_accept_failed_explanation_as_readiness() -> None:
+    clock = FakeClock()
+    outcome = _startup(StartupRunner(clock, explanation_error=True), timeout_s=1)
+
+    assert not outcome.ready
+    assert outcome.last_error is not None
+    assert outcome.last_error.code == "agent_explain_unavailable"
+
+
+def test_claude_startup_rechecks_identity_around_the_prompt_box_observation() -> None:
+    clock = FakeClock()
+    outcome = _startup(StartupRunner(clock, changing_identity=True), timeout_s=1)
+
+    assert not outcome.ready
+    assert outcome.last_error is not None
+    assert "identity" in outcome.last_error.message
+
+
+def test_readiness_at_the_startup_deadline_is_not_accepted() -> None:
+    clock = FakeClock()
+    outcome = _startup(StartupRunner(clock, ready_at=1), timeout_s=1)
+
+    assert not outcome.ready
+    assert clock.monotonic() == 1
+
+
+def test_startup_observations_use_only_the_remaining_deadline_budget() -> None:
+    clock = FakeClock()
+    runner = StartupRunner(clock, observation_delay=0.6)
+    outcome = _startup(runner, timeout_s=1)
+
+    assert not outcome.ready
+    assert clock.monotonic() == 1
+    observations = [(started, limit) for argv, started, limit in runner.calls if argv[1] == "agent"]
+    assert observations
+    assert all(limit is not None and 0 < limit <= 1 - started for started, limit in observations)
+
+
+@pytest.mark.parametrize("kind", ["pi", "cursor", "devin"])
+def test_non_claude_startup_keeps_its_existing_idle_readiness(kind: str) -> None:
+    clock = FakeClock()
+    runner = StartupRunner(clock, kind=kind, ready_at=None)
+    outcome = _startup(runner)
+
+    assert outcome.ready
+    assert clock.monotonic() == 0
+    assert not any(argv[2] == "explain" for argv, _, _ in runner.calls)

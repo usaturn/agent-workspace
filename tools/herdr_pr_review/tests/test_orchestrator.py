@@ -384,6 +384,47 @@ def test_detected_agent_that_never_becomes_ready_is_a_launch_failure(tmp_path: P
     assert "最後の状態: unknown" in slot.detail
 
 
+def test_claude_without_a_prompt_box_fails_without_sending_and_keeps_the_detection_reason(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccdo": [AgentScript(kind="claude", input_ready_after_s=100)]})
+
+    result = _run(fake, clock, _config("ccdo", detect=6), tmp_path)
+
+    slot = result.reviewers[0]
+    assert slot.status is SlotStatus.LAUNCH_FAILED
+    assert "default_known_agent_idle_fallback" in slot.detail
+    assert fake.prompts == ()
+    assert clock.monotonic() == 6
+
+
+def test_five_reviewers_do_not_receive_any_prompt_before_slow_claude_has_an_input_box(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    commands = ("ccdo", "dev", "piccd", "pigo", "pigs")
+    fake = FakeHerdr(
+        clock,
+        {
+            "ccdo": [AgentScript(kind="claude", input_ready_after_s=10)],
+            "dev": [AgentScript(kind="devin")],
+            "piccd": [AgentScript(kind="pi")],
+            "pigo": [AgentScript(kind="pi")],
+            "pigs": [AgentScript(kind="pi")],
+        },
+    )
+
+    def before_input_box() -> None:
+        assert fake.prompts == ()
+
+    clock.schedule(9.5, before_input_box)
+    result = _run(fake, clock, _config(*commands, detect=20, review=120), tmp_path)
+
+    assert result.status is RunStatus.REVIEW_FAILED
+    assert [args[1] for args in _args(fake, "run_in_pane")] == list(commands)
+    assert len(fake.prompts) == 5
+    methods = [call.method for call in fake.calls]
+    assert max(index for index, method in enumerate(methods) if method == "run_in_pane") < methods.index("get_agent")
+    assert len({target for target, _ in fake.prompts}) == 5
+
+
 @pytest.mark.parametrize("kind", ["unknown", "codex"])
 def test_unresolved_kind_is_not_prompted(tmp_path: Path, kind: str) -> None:
     clock = ScheduledClock()
@@ -634,10 +675,10 @@ class _VanishingHerdr(FakeHerdr):
         self._now = clock.monotonic
         self._vanish_after = vanish_after
 
-    def get_agent(self, target: str) -> AgentInfo:
+    def get_agent(self, target: str, *, timeout_s: float | None = None) -> AgentInfo:
         if self._now() >= self._vanish_after:
             raise HerdrError(HerdrErrorCode.AGENT_NOT_FOUND, f"agent target {target} not found")
-        return super().get_agent(target)
+        return super().get_agent(target, timeout_s=timeout_s)
 
 
 def test_vanished_agent_is_notified_once_and_times_out(tmp_path: Path) -> None:
@@ -938,10 +979,10 @@ class _FlakyHerdr(FakeHerdr):
         self._now = clock.monotonic
         self._window = (fail_from, fail_until)
 
-    def get_agent(self, target: str) -> AgentInfo:
+    def get_agent(self, target: str, *, timeout_s: float | None = None) -> AgentInfo:
         if self._window[0] <= self._now() < self._window[1]:
             raise HerdrError(HerdrErrorCode.EXECUTION_FAILED, "herdr did not answer")
-        return super().get_agent(target)
+        return super().get_agent(target, timeout_s=timeout_s)
 
 
 def test_write_during_failed_observations_still_counts_for_its_writer(tmp_path: Path) -> None:
