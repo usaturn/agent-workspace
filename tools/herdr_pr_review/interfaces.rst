@@ -1006,7 +1006,9 @@ Controller は target lease を保持したまま次を行う。
     # LoopStore
     load_saved_run(run_id: str) -> LoopRunRecord
     load_finalization(run_id: str, target: PullRequestTarget) -> FinalizationRecoveryEvidence
-    acquire_recovery(target: PullRequestTarget, run_id: str) -> LoopLease
+    acquire_recovery(target: PullRequestTarget, run_id: str) -> RecoveryLoopLease
+    # RecoveryLoopLease: 有効な新 checkpoint の保存後だけ owner を切り替える
+    activate(run_id: str) -> None
 
 ``github`` は ``run_loop`` の必須 port である。
 ``FinalizationRecoveryEvidence`` は ``record``、検証済み lineage の元 workflow を示す ``workflow_record``、``request``、``previous``、``settings`` を持つ。
@@ -1041,8 +1043,11 @@ merge を成功と照合できるのは、同一 target/HEAD/base branch と dur
 復旧 lineage の各 checkpoint は、検証済みの元の premerge Issue reference/snapshot 集合を維持する。
 中断された復旧を再度復旧しても、元 workflow の summary または phase events から round・実装開始数・分類集計・修正履歴を復元する。
 
-既存 owner は有効な prior evidence、同一 target/session、確実に停止した PID が揃うときだけ controller が新 token に置き換えられる。適合する owner を事前に手動削除する必要はない。
-PID 再利用・権限不足・稼働中・不一致は拒否する。確認不能な lease を奪わない。
+復旧 lease の取得では同じ PR の process lock を保持し、有効な prior evidence、同一 target/session、確実に停止した PID を照合する。bootstrap 中は既存 owner を変更せず、旧 owner が無い場合も新 owner をまだ作らない。
+lock 内で remote identity を確認し、新 ledger、``finalization_recovery``、元 request/result と ``previous_run_id`` を持つ初回 ``finalization_started`` を順に永続化する。
+``load_finalization`` が検証できる新 checkpoint を確立した後だけ ``activate(run_id)`` で元 owner の内容を再照合し、新 token/PID/session へ一括で切り替える。remote 副作用はその後に実行する。
+切替前の保存失敗・中断・強制終了では旧 run、切替後では新 run を復旧に使える。新 owner が旧資源の保護を引き継ぐため、適合する旧 owner を事前に手動削除する必要はない。
+PID 再利用・権限不足・稼働中・token/session 不一致は拒否する。確認不能な lease を奪わず、準備中の lease の解放で旧 owner を削除しない。
 旧 run の retained worktree は自動採用/削除せず、remote 復旧成功後も summary に残る。
 旧・新 session の資源記録と現在の所有を照合し、未反映変更を保全して所有 worktree/pane/tab だけ手動回収する。
 新 owner を旧 token で削除せず、record を消す前に新 PID/session/token でも確認する。lock file と旧 ledger/summary は削除/変更しない。

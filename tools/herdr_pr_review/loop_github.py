@@ -23,8 +23,8 @@ from tools.herdr_pr_review.models import PullRequestTarget, Repository
 
 _MARKER = re.compile(r"<!-- maatlog-pr-review-loop:finalization:(usaturn/maatlog(?:-poc)?)#([1-9][0-9]*) -->")
 _ISSUE_URL = re.compile(r"https://github\.com/([^/]+/[^/]+)/issues/([1-9][0-9]*)")
-_CHECKBOX = re.compile(r"^[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+\[([^\]\n]*)\]([^\n]*)$", re.MULTILINE)
-_CHECKBOX_CANDIDATE = re.compile(r"(?:[-*+]|[0-9]+[.)])[ \t]+\[[^\]\n]*\]|\[[ xX?]?\]")
+_CHECKBOX = re.compile(r"^[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+\[([^\]\n]*)\](?!\()([^\n]*)$", re.MULTILINE)
+_CHECKBOX_CANDIDATE = re.compile(r"(?:[-*+]|[0-9]+[.)])[ \t]+\[[^\]\n]*\](?!\()|\[[ xX?]?\](?!\()")
 _REMAINING = re.compile(
     r"\b(?:remaining|todo|tbd|pending|incomplete|unfinished)\b|not[ -]complete|follow[ -]?up|残作業|未完|未対応",
     re.IGNORECASE,

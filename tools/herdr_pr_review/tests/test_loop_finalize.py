@@ -1,5 +1,8 @@
 """Finalization ordering and durable partial outcomes, with external effects isolated."""
 
+import json
+import os
+import signal
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -752,55 +755,83 @@ def test_interrupted_issue_comment_reconciles_owned_marker_without_duplicate_pos
     assert sum(call[2] == "repos/other/project/issues/7/comments" and "POST" in call for call in runner.writes) == 1
 
 
+@pytest.mark.parametrize(
+    ("persistent_failure", "saved_merge_status"),
+    [
+        pytest.param(False, FinalizationStepStatus.SUCCEEDED, id="transient-checkpoint-loss"),
+        pytest.param(True, FinalizationStepStatus.PENDING, id="persistent-checkpoint-loss"),
+    ],
+)
 def test_recovery_after_confirmed_remote_merge_but_lost_checkpoint_never_remerges(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    persistent_failure: bool,
+    saved_merge_status: FinalizationStepStatus,
 ) -> None:
-    import json
-
     from tools.herdr_pr_review.loop import resume_finalization
+    from tools.herdr_pr_review.loop_models import LoopError
     from tools.herdr_pr_review.loop_store import LoopStore
     from tools.herdr_pr_review.tests.test_loop_e2e import IsolatedGit, run_scenario
     from tools.herdr_pr_review.tests.test_loop_store import create_store
 
     remotes: list[FakeFinalizationGitHub] = []
+    repositories: list[IsolatedGit] = []
 
     def remote(git: IsolatedGit) -> FakeFinalizationGitHub:
         github = FakeFinalizationGitHub(git.snapshot)
         remotes.append(github)
+        repositories.append(git)
         return github
 
     original = LoopStore.append_event
-    failed = False
+    checkpoint_attempts: list[tuple[LoopStore, str]] = []
 
     def append(store: LoopStore, run_id: str, event: LoopEvent) -> None:
-        nonlocal failed
-        if (
-            not failed
-            and event.finalization is not None
-            and event.finalization.merge_status is FinalizationStepStatus.SUCCEEDED
-        ):
-            failed = True
-            raise RuntimeError("lost merge checkpoint")
+        if event.finalization is not None and event.finalization.merge_status is FinalizationStepStatus.SUCCEEDED:
+            checkpoint_attempts.append((store, run_id))
+            # Cleanup can save another checkpoint after the merge checkpoint failed.
+            # Persistent loss must also reject that write to leave PENDING durable.
+            if persistent_failure or len(checkpoint_attempts) == 1:
+                raise RuntimeError("lost merge checkpoint")
         original(store, run_id, event)
 
-    monkeypatch.setattr(LoopStore, "append_event", append)
-    _status, prior, scenario, git, old_store, target = run_scenario(
-        tmp_path, monkeypatch, mode="repair", github_factory=remote
-    )
-    assert prior.status is LoopStatus.FAILED
+    with monkeypatch.context() as fault:
+        fault.setattr(LoopStore, "append_event", append)
+        if persistent_failure:
+            with pytest.raises(LoopError, match="finalization cleanup checkpoint could not be saved"):
+                run_scenario(tmp_path, monkeypatch, mode="repair", github_factory=remote)
+        else:
+            status, prior, _scenario, _git, _store, _target = run_scenario(
+                tmp_path, monkeypatch, mode="repair", github_factory=remote
+            )
+            assert status is prior.status is LoopStatus.FAILED
+
+    assert len(checkpoint_attempts) >= 2
+    old_store, run_id = checkpoint_attempts[0]
+    record = old_store.load_run(run_id)
+    assert record.state == ("running" if persistent_failure else "failed")
+    saved = next(event.finalization for event in reversed(record.events) if event.finalization is not None)
+    assert saved is not None and saved.merge_status is saved_merge_status
+    git = repositories[0]
+    effects = (len(git.pushes), len(git.verifications))
+    worker_requests = tuple(sorted(old_store.main_root.glob("tmp/agents/**/requests/*.json")))
+    assert worker_requests
+    ancestor = old_store.ledger_path(run_id).read_bytes()
     (owner_path,) = tuple((old_store.common_dir / "herdr-pr-review" / "locks").glob("*.owner.json"))
     owner = json.loads(owner_path.read_text())
     owner["pid"] = 1_073_741_823
     owner_path.write_text(json.dumps(owner))
-    record = old_store.load_run(prior.context.run_id)
-    saved = next(event.finalization for event in reversed(record.events) if event.finalization is not None)
-    assert saved is not None and saved.merge_status is FinalizationStepStatus.PENDING
-    worker_calls = tuple(scenario.worker_calls)
     recovered = resume_finalization(
-        run_id=prior.context.run_id, target=target, git=git, github=remotes[0], store=create_store(old_store.main_root)
+        run_id=run_id, target=record.target, git=git, github=remotes[0], store=create_store(old_store.main_root)
     )
     assert recovered.status is LoopStatus.COMPLETED
-    assert remotes[0].merge_writes == 1 and tuple(scenario.worker_calls) == worker_calls
+    assert (
+        recovered.finalization is not None and recovered.finalization.merge_status is FinalizationStepStatus.SUCCEEDED
+    )
+    assert remotes[0].merge_writes == 1
+    assert (len(git.pushes), len(git.verifications)) == effects
+    assert tuple(sorted(old_store.main_root.glob("tmp/agents/**/requests/*.json"))) == worker_requests
+    assert old_store.ledger_path(run_id).read_bytes() == ancestor
 
 
 def test_wrong_repository_verification_entrypoint_fails_before_execution_and_merge(tmp_path: Path) -> None:
@@ -937,6 +968,8 @@ def test_recovery_of_interrupted_running_ledger_preserves_historical_review_and_
     assert recovered.rounds_completed == 2 and recovered.implementation_starts == 1
     assert recovered.rounds[0].native_fix_result == "applied"
     assert recovered.rounds[-1].classifications == ()
+    assert recovered.finalization is not None
+    assert not recovered.retained_worktrees and not recovered.finalization.retained_worktrees
     assert ledger.read_bytes() == before
 
 
@@ -1254,3 +1287,269 @@ def test_recovery_of_recovery_rejects_changed_premerge_issue_evidence(
     assert github.merge_writes == 1 and len(git.pushes) == pushes and tuple(scenario.worker_calls) == workers
     assert ledger.read_bytes() == interrupted_bytes
     assert old_store.ledger_path(prior.context.run_id).read_bytes() == ancestor_bytes
+
+
+@pytest.mark.parametrize("has_owner", [False, True])
+@pytest.mark.parametrize("boundary", ["begin", "recovery", "start", "activate"])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_recovery_bootstrap_failures_leave_a_valid_retry_and_release_the_process_lock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    has_owner: bool,
+    boundary: str,
+    interrupted: bool,
+) -> None:
+    from tools.herdr_pr_review.loop import resume_finalization
+    from tools.herdr_pr_review.loop_models import LoopEventKind
+    from tools.herdr_pr_review.loop_store import RecoveryLoopLease
+    from tools.herdr_pr_review.tests.test_loop_e2e import run_scenario
+    from tools.herdr_pr_review.tests.test_loop_store import create_store, prepare_stopped_owner
+
+    _status, prior, scenario, git, old_store, target = run_scenario(tmp_path, monkeypatch, mode="repair")
+    owner_path = (
+        prepare_stopped_owner(old_store, target)
+        if has_owner
+        else next((old_store.common_dir / "herdr-pr-review" / "locks").glob("*.lock")).with_suffix(".owner.json")
+    )
+    before_owner = owner_path.read_bytes() if has_owner else None
+    ancestor = old_store.ledger_path(prior.context.run_id).read_bytes()
+    store = create_store(old_store.main_root)
+    github = FakeFinalizationGitHub(git.snapshot)
+    github.merged[target] = "e" * 40
+    effects = (len(git.comments), len(git.pushes), tuple(scenario.worker_calls))
+    error_type = KeyboardInterrupt if interrupted else OSError
+    begin, append = store.begin_run, store.append_event
+
+    def fail_begin(run_id: str, target: PullRequestTarget) -> None:
+        if boundary == "begin":
+            raise error_type("bootstrap interrupted")
+        begin(run_id, target)
+
+    def fail_append(run_id: str, event: LoopEvent) -> None:
+        if (boundary == "recovery" and event.kind is LoopEventKind.FINALIZATION_RECOVERY) or (
+            boundary == "start" and event.kind is LoopEventKind.FINALIZATION_STARTED
+        ):
+            raise error_type("bootstrap interrupted")
+        append(run_id, event)
+
+    def fail_activate(_lease: RecoveryLoopLease, _run_id: str) -> None:
+        raise error_type("bootstrap interrupted")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(store, "begin_run", fail_begin)
+        fault.setattr(store, "append_event", fail_append)
+        if boundary == "activate":
+            fault.setattr(RecoveryLoopLease, "activate", fail_activate)
+        with pytest.raises(error_type):
+            resume_finalization(run_id=prior.context.run_id, target=target, git=git, github=github, store=store)
+    assert (owner_path.read_bytes() if owner_path.exists() else None) == before_owner
+    assert (len(git.comments), len(git.pushes), tuple(scenario.worker_calls)) == effects
+    assert not github.merge_writes and not github.issue_writes
+    retry = resume_finalization(
+        run_id=prior.context.run_id, target=target, git=git, github=github, store=create_store(old_store.main_root)
+    )
+    assert retry.status is LoopStatus.COMPLETED
+    assert old_store.ledger_path(prior.context.run_id).read_bytes() == ancestor
+    assert not tuple(owner_path.parent.glob("*.owner.json"))
+
+
+@pytest.mark.parametrize("has_owner", [False, True])
+@pytest.mark.parametrize("boundary", ["before-start", "before-activate", "after-activate"])
+def test_hard_killed_recovery_bootstrap_always_has_a_supported_owner_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_owner: bool, boundary: str
+) -> None:
+    from tools.herdr_pr_review.loop import resume_finalization
+    from tools.herdr_pr_review.loop_models import LoopEventKind
+    from tools.herdr_pr_review.loop_store import RecoveryLoopLease
+    from tools.herdr_pr_review.tests.test_loop_e2e import run_scenario
+    from tools.herdr_pr_review.tests.test_loop_store import create_store, prepare_stopped_owner
+
+    _status, prior, _scenario, git, old_store, target = run_scenario(tmp_path, monkeypatch, mode="repair")
+    owner_path = (
+        prepare_stopped_owner(old_store, target)
+        if has_owner
+        else next((old_store.common_dir / "herdr-pr-review" / "locks").glob("*.lock")).with_suffix(".owner.json")
+    )
+    before_owner = owner_path.read_bytes() if has_owner else None
+    ancestor = old_store.ledger_path(prior.context.run_id).read_bytes()
+    store = create_store(old_store.main_root)
+    github = FakeFinalizationGitHub(git.snapshot)
+    github.merged[target] = "e" * 40
+    append, activate = store.append_event, RecoveryLoopLease.activate
+    pid = os.fork()
+    if pid == 0:
+        signal.alarm(20)
+
+        def stop() -> None:
+            os.kill(os.getpid(), signal.SIGKILL)
+
+        def kill_before_start(run_id: str, event: LoopEvent) -> None:
+            if boundary == "before-start" and event.kind is LoopEventKind.FINALIZATION_STARTED:
+                stop()
+            append(run_id, event)
+
+        def kill_at_activation(lease: RecoveryLoopLease, run_id: str) -> None:
+            if boundary == "before-activate":
+                stop()
+            activate(lease, run_id)
+            if boundary == "after-activate":
+                stop()
+
+        try:
+            monkeypatch.setattr(store, "append_event", kill_before_start)
+            monkeypatch.setattr(RecoveryLoopLease, "activate", kill_at_activation)
+            resume_finalization(run_id=prior.context.run_id, target=target, git=git, github=github, store=store)
+        except BaseException:
+            os._exit(98)
+        os._exit(99)
+    waited, status = os.waitpid(pid, 0)
+    assert waited == pid and os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
+    retry_id = prior.context.run_id
+    if boundary == "after-activate":
+        owner = json.loads(owner_path.read_text())
+        assert owner["session_dir"] == str(store.session_dir) and owner["pid"] == pid
+        (ledger,) = tuple(store.session_dir.glob("*.json"))
+        retry_id = ledger.stem
+        assert store.load_finalization(retry_id, target).record.state == "running"
+    else:
+        assert (owner_path.read_bytes() if owner_path.exists() else None) == before_owner
+    recovered = resume_finalization(
+        run_id=retry_id, target=target, git=git, github=github, store=create_store(old_store.main_root)
+    )
+    assert recovered.status is LoopStatus.COMPLETED
+    assert not github.merge_writes and not github.issue_writes
+    assert old_store.ledger_path(prior.context.run_id).read_bytes() == ancestor
+    assert not owner_path.exists()
+
+
+@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize("summary_missing", [False, True])
+def test_recovery_carries_implementation_leftovers_through_checkpoints_and_repeated_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, partial: bool, summary_missing: bool
+) -> None:
+    from tools.herdr_pr_review.loop import resume_finalization
+    from tools.herdr_pr_review.tests.test_loop_e2e import IsolatedGit, run_scenario
+    from tools.herdr_pr_review.tests.test_loop_store import create_store
+
+    remotes: list[FakeFinalizationGitHub] = []
+    reference = IssueReference(repository="other/project", number=1, url="https://github.com/other/project/issues/1")
+
+    def remote(git: IsolatedGit) -> FakeFinalizationGitHub:
+        github = FakeFinalizationGitHub(git.snapshot)
+        github.issues[reference] = IssueSnapshot(
+            reference=reference, state="OPEN", body="- [x] Acceptance", open_child_count=0
+        )
+        github.fail_issue = reference if partial else None
+        remotes.append(github)
+        return github
+
+    remove = IsolatedGit.remove_worktree
+    failed = False
+
+    def fail_implementation_cleanup(git: IsolatedGit, worktree: Path) -> None:
+        nonlocal failed
+        if not failed and worktree == git.created[0]:
+            failed = True
+            raise OSError("implementation cleanup temporarily unavailable")
+        remove(git, worktree)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(IsolatedGit, "remove_worktree", fail_implementation_cleanup)
+        _status, prior, scenario, git, old_store, target = run_scenario(
+            tmp_path, monkeypatch, mode="repair", github_factory=remote
+        )
+    assert prior.finalization is not None and failed
+    expected = prior.retained_worktrees
+    assert git.created[0] in expected
+    assert prior.finalization.retained_worktrees == expected
+    ledger = old_store.ledger_path(prior.context.run_id)
+    # Older schema-v1 checkpoints lack implementation leftovers; summary/events
+    # must supply them without changing the old ledger during recovery.
+    payload = json.loads(ledger.read_text())
+    for event in payload["events"]:
+        if event["finalization"] is not None:
+            event["finalization"]["retained_worktrees"] = [
+                path for path in event["finalization"]["retained_worktrees"] if path != str(git.created[0])
+            ]
+    if summary_missing:
+        payload.update(state="running", summary=None)
+    else:
+        payload["summary"]["retained_worktrees"].append(str(git.created[0]))
+    ledger.write_text(json.dumps(payload))
+    ancestor = ledger.read_bytes()
+    github = remotes[0]
+    github.fail_issue = None
+    effects = (len(git.pushes), tuple(scenario.worker_calls), tuple(git.removed))
+    (owner_path,) = tuple((old_store.common_dir / "herdr-pr-review" / "locks").glob("*.owner.json"))
+    previous_id = prior.context.run_id
+    previous_ledgers: list[tuple[Path, bytes]] = [(ledger, ancestor)]
+    for _ in range(2):
+        owner = json.loads(owner_path.read_text())
+        owner["pid"] = 1_073_741_823
+        owner_path.write_text(json.dumps(owner))
+        store = create_store(old_store.main_root)
+        recovered = resume_finalization(run_id=previous_id, target=target, git=git, github=github, store=store)
+        assert recovered.status is LoopStatus.COMPLETED and recovered.finalization is not None
+        assert recovered.retained_worktrees == recovered.finalization.retained_worktrees == expected
+        record = store.load_run(recovered.context.run_id)
+        checkpoints = tuple(event for event in record.events if event.finalization is not None)
+        assert sum(event.kind.value == "finalization_started" for event in checkpoints) == 1
+        assert all(
+            event.finalization is not None and event.finalization.retained_worktrees == expected
+            for event in checkpoints
+        )
+        assert owner_path.exists() and all(path.exists() for path in expected)
+        assert recovered.implementation_starts == prior.implementation_starts
+        assert recovered.rounds_completed == prior.rounds_completed
+        assert recovered.rounds == prior.rounds
+        assert recovered.disposition_counts == prior.disposition_counts
+        assert (len(git.pushes), tuple(scenario.worker_calls), tuple(git.removed)) == effects
+        assert github.merge_writes == 1 and github.issue_writes == [reference]
+        assert all(path.read_bytes() == saved for path, saved in previous_ledgers)
+        previous_id = recovered.context.run_id
+        saved_path = store.ledger_path(previous_id)
+        previous_ledgers.append((saved_path, saved_path.read_bytes()))
+
+
+def test_recovery_newly_allocated_verification_worktree_is_cleaned_without_adopting_the_old_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.herdr_pr_review.loop import resume_finalization
+    from tools.herdr_pr_review.loop_models import ExecutionStatus
+    from tools.herdr_pr_review.tests.test_loop_e2e import IsolatedGit, run_scenario
+    from tools.herdr_pr_review.tests.test_loop_store import create_store
+
+    verify = IsolatedGit.verify
+    remotes: list[FakeFinalizationGitHub] = []
+
+    def fail_final_verification(
+        git: IsolatedGit, worktree: Path, *, context: LoopContext, commands: tuple[tuple[str, ...], ...]
+    ) -> VerificationResult:
+        result = verify(git, worktree, context=context, commands=commands)
+        if len(git.verifications) == 2:
+            return result.model_copy(update={"status": ExecutionStatus.FAILED})
+        return result
+
+    def remote(git: IsolatedGit) -> FakeFinalizationGitHub:
+        github = FakeFinalizationGitHub(git.snapshot)
+        remotes.append(github)
+        return github
+
+    with monkeypatch.context() as fault:
+        fault.setattr(IsolatedGit, "verify", fail_final_verification)
+        _status, prior, _scenario, git, old_store, target = run_scenario(
+            tmp_path, monkeypatch, mode="repair", github_factory=remote
+        )
+    assert prior.status is LoopStatus.FAILED and prior.retained_worktrees
+    (owner_path,) = tuple((old_store.common_dir / "herdr-pr-review" / "locks").glob("*.owner.json"))
+    owner = json.loads(owner_path.read_text())
+    owner["pid"] = 1_073_741_823
+    owner_path.write_text(json.dumps(owner))
+    store = create_store(old_store.main_root)
+    recovered = resume_finalization(
+        run_id=prior.context.run_id, target=target, git=git, github=remotes[0], store=store
+    )
+    assert recovered.status is LoopStatus.COMPLETED and recovered.finalization is not None
+    assert recovered.retained_worktrees == recovered.finalization.retained_worktrees == prior.retained_worktrees
+    assert git.created[-1] in git.removed and git.created[-1] not in recovered.retained_worktrees
+    assert all(path.exists() and path not in git.removed for path in prior.retained_worktrees)

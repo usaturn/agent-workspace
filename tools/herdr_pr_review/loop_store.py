@@ -129,6 +129,31 @@ class FinalizationRecoveryEvidence(StrictModel):
     settings: EffectiveLoopSettings
 
 
+def _write_owner(owner_path: Path, payload: bytes, *, sync_directory: bool = False) -> None:
+    """Replace ownership only after its complete contents have been persisted."""
+    temporary: Path | None = None
+    try:
+        descriptor, name = tempfile.mkstemp(prefix=".owner.", suffix=".tmp", dir=owner_path.parent)
+        temporary = Path(name)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, owner_path)
+        temporary = None
+        if sync_directory:
+            directory_fd = os.open(owner_path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+    except OSError as error:
+        raise LoopStoreError("PR lock owner could not be recorded") from error
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 class LoopLease:
     """An advisory lock lease whose owner record is released only by matching token."""
 
@@ -166,6 +191,48 @@ class LoopLease:
             fcntl.flock(self._lock_file.fileno(), fcntl.LOCK_UN)
             self._lock_file.close()
             self._released = True
+
+
+class RecoveryLoopLease(LoopLease):
+    """Hold the PR lock without replacing prior ownership during recovery bootstrap."""
+
+    def __init__(
+        self,
+        lock_file: BinaryIO,
+        owner_path: Path,
+        token: str,
+        *,
+        payload: bytes,
+        previous_owner: bytes | None,
+        store: LoopStore,
+        prior: LoopRunRecord,
+    ) -> None:
+        super().__init__(lock_file, owner_path, token)
+        self._payload = payload
+        self._previous_owner = previous_owner
+        self._store = store
+        self._prior = prior
+        self._activated = False
+
+    def __enter__(self) -> RecoveryLoopLease:
+        return self
+
+    def activate(self, run_id: str) -> None:
+        """Bind new ownership only to a validated, durable recovery checkpoint."""
+        if self._released or self._activated:
+            raise LoopLockError("recovery lease is released or already activated")
+        try:
+            current = self.owner_path.read_bytes() if self.owner_path.exists() else None
+        except OSError as error:
+            raise LoopLockError("prior recovery owner could not be rechecked") from error
+        if current != self._previous_owner:
+            raise LoopLockError("prior recovery owner changed before activation")
+        evidence = self._store.load_finalization(run_id, self._prior.target)
+        start = next(event for event in evidence.record.events if event.kind is LoopEventKind.FINALIZATION_STARTED)
+        if evidence.record.path.parent != self._store.session_dir or start.previous_run_id != self._prior.run_id:
+            raise LoopStoreError("recovery checkpoint does not match this lease/session")
+        _write_owner(self.owner_path, self._payload, sync_directory=True)
+        self._activated = True
 
 
 class LoopStore:
@@ -276,10 +343,10 @@ class LoopStore:
         """Acquire one non-blocking lock per common Git directory/repository/PR."""
         return self._acquire(target)
 
-    def acquire_recovery(self, target: PullRequestTarget, run_id: str) -> LoopLease:
-        """Only finalization evidence permits replacing a provably stopped prior owner."""
+    def acquire_recovery(self, target: PullRequestTarget, run_id: str) -> RecoveryLoopLease:
+        """Keep prior ownership until an explicitly activated recovery checkpoint exists."""
         evidence = self.load_finalization(run_id, target)
-        return self._acquire(target, prior=evidence.record)
+        return cast(RecoveryLoopLease, self._acquire(target, prior=evidence.record))
 
     def _acquire(self, target: PullRequestTarget, *, prior: LoopRunRecord | None = None) -> LoopLease:
         lock_path, owner_path = self._lock_paths(target)
@@ -296,7 +363,13 @@ class LoopStore:
                 lock_file.close()
             raise LoopStoreError("PR lock could not be acquired") from error
         assert lock_file is not None
-        if owner_path.exists() and not self._recoverable_owner(owner_path, prior):
+        try:
+            previous_owner = owner_path.read_bytes() if owner_path.exists() else None
+        except OSError as error:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            lock_file.close()
+            raise LoopStoreError("PR lock owner could not be read") from error
+        if previous_owner is not None and not self._recoverable_owner(owner_path, prior):
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
             lock_file.close()
             raise LoopLockError(
@@ -315,23 +388,22 @@ class LoopStore:
             },
             sort_keys=True,
         ).encode("utf-8")
-        temporary: Path | None = None
+        if prior is not None:
+            return RecoveryLoopLease(
+                lock_file,
+                owner_path,
+                token,
+                payload=payload,
+                previous_owner=previous_owner,
+                store=self,
+                prior=prior,
+            )
         try:
-            descriptor, name = tempfile.mkstemp(prefix=".owner.", suffix=".tmp", dir=owner_path.parent)
-            temporary = Path(name)
-            with os.fdopen(descriptor, "wb") as stream:
-                stream.write(payload)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, owner_path)
-            temporary = None
-        except OSError as error:
+            _write_owner(owner_path, payload)
+        except BaseException:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
             lock_file.close()
-            raise LoopStoreError("PR lock owner could not be recorded") from error
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+            raise
         return LoopLease(lock_file, owner_path, token)
 
     @staticmethod

@@ -133,9 +133,17 @@ class LoopStorePort(Protocol):
     ) -> LoopPlan: ...
 
 
+class FinalizationRecoveryLeasePort(Protocol):
+    def activate(self, run_id: str) -> None: ...
+    def preserve_owner(self) -> None: ...
+    def release(self) -> None: ...
+
+
 class FinalizationRecoveryStorePort(LoopStorePort, Protocol):
     def load_finalization(self, run_id: str, target: PullRequestTarget) -> FinalizationRecoveryEvidence: ...
-    def acquire_recovery(self, target: PullRequestTarget, run_id: str) -> AbstractContextManager[object]: ...
+    def acquire_recovery(
+        self, target: PullRequestTarget, run_id: str
+    ) -> AbstractContextManager[FinalizationRecoveryLeasePort]: ...
 
 
 class _LoopFailure(Exception):
@@ -349,21 +357,41 @@ def _append_round(state: _RunState, round_state: _RoundState, settings: Effectiv
     )
 
 
+def _retained_worktrees(state: _RunState) -> tuple[Path, ...]:
+    """Use one ordered outstanding-resource list for checkpoints and summaries."""
+    paths = (*state.allocated_worktrees, *(state.finalization.retained_worktrees if state.finalization else ()))
+    return tuple(
+        path
+        for path in dict.fromkeys(paths)
+        if path not in state.removed_worktrees and (path.exists() or path.parent.exists())
+    )
+
+
+def _recovery_retained_worktrees(evidence: FinalizationRecoveryEvidence) -> tuple[Path, ...]:
+    """Report validated prior resources without adopting them for this run's cleanup."""
+    paths: list[Path] = []
+    cleaned: set[Path] = set()
+    for record in (evidence.workflow_record, evidence.record):
+        cleaned.update(Path(event.detail) for event in record.events if event.kind is LoopEventKind.WORKTREE_CLEANED)
+        if record.summary is not None:
+            paths.extend(record.summary.retained_worktrees)
+        else:
+            paths.extend(
+                Path(event.detail) for event in record.events if event.kind is LoopEventKind.WORKTREE_ALLOCATED
+            )
+    paths.extend(evidence.previous.retained_worktrees)
+    return tuple(
+        path for path in dict.fromkeys(paths) if path not in cleaned and (path.exists() or path.parent.exists())
+    )
+
+
 def _summary(state: _RunState, settings: EffectiveLoopSettings) -> LoopSummary:
     counts = tuple(
         DispositionCount(disposition=disposition, count=state.disposition_totals[disposition])
         for disposition in Disposition
         if state.disposition_totals[disposition]
     )
-    retained = (
-        tuple(
-            path
-            for path in state.allocated_worktrees
-            if path not in state.removed_worktrees and (path.exists() or path.parent.exists())
-        )
-        if state.status is LoopStatus.FAILED or state.cleanup_failed
-        else ()
-    )
+    retained = _retained_worktrees(state)
     return LoopSummary(
         context=state.context,
         status=state.status,
@@ -437,11 +465,12 @@ def _run_finalization(
     request: FinalizationRequest,
     previous: FinalizationResult | None = None,
 ) -> None:
-    started = False
+    started = state.finalization_request is not None
 
     def checkpoint(request: FinalizationRequest, result: FinalizationResult) -> None:
         nonlocal started
         state.finalization = result
+        state.finalization = result.model_copy(update={"retained_worktrees": _retained_worktrees(state)})
         state.finalization_request = request
         _record_event(
             state,
@@ -449,7 +478,7 @@ def _run_finalization(
             LoopEventKind.FINALIZATION_CHECKPOINT if started else LoopEventKind.FINALIZATION_STARTED,
             state.context,
             finalization_request=request,
-            finalization=result,
+            finalization=state.finalization,
             previous_run_id=state.previous_run_id,
         )
         started = True
@@ -479,7 +508,7 @@ def _run_finalization(
 def _finalization_cleanup_checkpoint(state: _RunState, store: LoopStorePort) -> None:
     if state.finalization is None or state.finalization_request is None:
         return
-    retained = tuple(path for path in state.finalization.retained_worktrees if path not in state.removed_worktrees)
+    retained = _retained_worktrees(state)
     if retained == state.finalization.retained_worktrees:
         return
     state.finalization = state.finalization.model_copy(update={"retained_worktrees": retained})
@@ -1136,11 +1165,9 @@ def resume_finalization(
             ):
                 raise LoopError("saved finalization does not match the current target/reviewed HEAD")
         except BaseException:
-            # The new run and its resources do not exist yet. Release this fresh
-            # owner token rather than leave an empty session blocking valid retry.
-            release = getattr(lease, "release", None)
-            if release is not None:
-                release()
+            # Bootstrap has not replaced ownership. Release only the process lock;
+            # the validated prior owner remains available for a later retry.
+            lease.release()
             raise
         new_id = uuid.uuid4().hex
         context = _context(
@@ -1160,9 +1187,7 @@ def resume_finalization(
             stop_reason="no_actionable_fixes",
             previous_run_id=run_id,
         )
-        state.allocated_worktrees.extend(
-            path for path in evidence.previous.retained_worktrees if path.exists() or path.parent.exists()
-        )
+        state.allocated_worktrees.extend(_recovery_retained_worktrees(evidence))
         state.cleanup_failed = bool(state.allocated_worktrees)
         if prior_summary is not None:
             state.round_records.extend(prior_summary.rounds)
@@ -1231,6 +1256,13 @@ def resume_finalization(
                 state.disposition_totals.update(item.final_disposition for item in event.classifications)
                 if event.spec_path is not None:
                     state.spec_paths.append(event.spec_path)
+        state.finalization_request = request
+        state.finalization = evidence.previous.model_copy(
+            update={"retained_worktrees": tuple(state.allocated_worktrees)}
+        )
+        # Publish a supported recovery checkpoint before changing owner identity.
+        # A hard stop before activation leaves the old run usable; after activation
+        # the new owner points at evidence load_finalization can already validate.
         store.begin_run(new_id, target)
         _record_event(
             state,
@@ -1240,15 +1272,18 @@ def resume_finalization(
             previous_run_id=run_id,
             detail="finalization-only recovery; no review, implementation or push",
         )
+        _record_event(
+            state,
+            store,
+            LoopEventKind.FINALIZATION_STARTED,
+            context,
+            finalization_request=request,
+            finalization=state.finalization,
+            previous_run_id=run_id,
+        )
+        lease.activate(new_id)
         try:
-            _run_finalization(
-                state,
-                store,
-                git,
-                github,
-                request,
-                previous=evidence.previous.model_copy(update={"retained_worktrees": tuple(state.allocated_worktrees)}),
-            )
+            _run_finalization(state, store, git, github, request, previous=state.finalization)
         except Exception as error:
             state.status = LoopStatus.FAILED
             state.stop_reason = "finalization_persistence_failed"

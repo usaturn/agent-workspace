@@ -464,6 +464,23 @@ def test_issue_completion_requires_checked_requirements_and_no_open_children(
     assert reason in assessment.reason.lower()
 
 
+@pytest.mark.parametrize("prefix", ["-", "*", "+", "1.", "1)", "> -", "    -"])
+@pytest.mark.parametrize("label", ["#491", "`herdr.py:29`", "x", "X", " ", "?", ""])
+def test_link_labels_are_not_requirement_checkboxes(prefix: str, label: str) -> None:
+    link = f"[{label}](https://github.com/other/project/issues/491)"
+    snapshot = IssueSnapshot(
+        reference=ISSUE,
+        state="OPEN",
+        body=f"{prefix} {link}\n- [x] Implemented {link}\n- [X] Tested",
+        open_child_count=0,
+    )
+    assessment = assess_issue_completion(snapshot)
+    assert assessment.close_eligible is True
+    assert assessment.reason.startswith("all 2 declared requirements")
+    # Links alone are not evidence of completed requirements, even with label x.
+    assert not assess_issue_completion(snapshot.model_copy(update={"body": f"{prefix} {link}"})).close_eligible
+
+
 def test_issue_reads_paginated_children_and_rejects_unreadable_children(tmp_path: Path) -> None:
     runner = FakeGitHub()
     runner.children = [
@@ -563,6 +580,9 @@ def test_finalization_records_bind_target_and_confirmed_merge() -> None:
     [
         "- [x] Implemented\n- [ ]",
         "- [x] Implemented\n- [?] Acceptance undecided",
+        "- [x] Implemented\n- [xx] Invalid state",
+        "- [x] Implemented\n- [] Empty state",
+        "- [x] Implemented\n- [x]",
         "- [x] Implemented\nIntegration is still pending",
         "- [x] Implemented\n未完の受け入れ条件あり",
     ],

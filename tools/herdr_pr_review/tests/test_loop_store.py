@@ -38,6 +38,36 @@ def create_store(root: Path) -> LoopStore:
     return LoopStore(root, session_dir_factory=create_session_dir)
 
 
+def prepare_stopped_owner(store: LoopStore, target: PullRequestTarget) -> Path:
+    """Create a valid retained owner for a stopped controller in an isolated fixture."""
+    with store.acquire(target) as lease:
+        lease.preserve_owner()
+        owner_path = lease.owner_path
+    owner = json.loads(owner_path.read_text(encoding="utf-8"))
+    owner["pid"] = 1_073_741_823  # impossible Linux PID; never a real controller
+    owner_path.write_text(json.dumps(owner), encoding="utf-8")
+    return owner_path
+
+
+def prepare_recovery_checkpoint(store: LoopStore, prior_run_id: str, new_run_id: str) -> None:
+    """Persist an actual prior request/result, keeping its validated lineage intact."""
+    prior = store.load_saved_run(prior_run_id)
+    evidence = store.load_finalization(prior_run_id, prior.target)
+    context = prior.events[-1].context.model_copy(update={"run_id": new_run_id})
+    store.begin_run(new_run_id, prior.target)
+    store.append_event(
+        new_run_id,
+        LoopEvent(
+            sequence=1,
+            kind=LoopEventKind.FINALIZATION_STARTED,
+            context=context,
+            finalization_request=evidence.request,
+            finalization=evidence.previous,
+            previous_run_id=prior_run_id,
+        ),
+    )
+
+
 def _target(repository: Repository = Repository.PARENT, number: int = 482) -> PullRequestTarget:
     return PullRequestTarget(repository=repository, number=number)
 
@@ -321,3 +351,144 @@ def test_owner_record_names_its_session_and_lock_error_names_the_owner_path(tmp_
     with pytest.raises(LoopLockError) as rejected:
         create_store(store.main_root).acquire(_target())
     assert str(owner_path) in str(rejected.value)
+
+
+@pytest.mark.parametrize("has_owner", [False, True])
+def test_recovery_preparation_keeps_prior_ownership_and_holds_the_shared_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_owner: bool
+) -> None:
+    from tools.herdr_pr_review import launch
+    from tools.herdr_pr_review.tests.test_loop_e2e import run_scenario
+
+    _status, prior, _scenario, _git, old_store, target = run_scenario(tmp_path, monkeypatch, mode="repair")
+    owner_path = (
+        prepare_stopped_owner(old_store, target)
+        if has_owner
+        else next((old_store.common_dir / "herdr-pr-review" / "locks").glob("*.lock")).with_suffix(".owner.json")
+    )
+    before = owner_path.read_bytes() if has_owner else None
+    store = create_store(old_store.main_root)
+    contender = create_store(old_store.main_root)
+    with store.acquire_recovery(target, prior.context.run_id) as lease:
+        assert (owner_path.read_bytes() if owner_path.exists() else None) == before
+        with pytest.raises(LoopLockError, match="already active"):
+            contender.acquire(target)
+        assert launch._check_lock(old_store.main_root, target).level == "ng"  # pyright: ignore[reportPrivateUsage]
+        with pytest.raises(LoopStoreError, match="missing"):
+            lease.activate("missing-checkpoint")
+        assert (owner_path.read_bytes() if owner_path.exists() else None) == before
+    assert (owner_path.read_bytes() if owner_path.exists() else None) == before
+    assert launch._check_lock(old_store.main_root, target).level == "ok"  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize("has_owner", [False, True])
+def test_recovery_activation_requires_its_own_supported_checkpoint_and_survives_write_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_owner: bool
+) -> None:
+    from tools.herdr_pr_review import loop_store
+    from tools.herdr_pr_review.tests.test_loop_e2e import run_scenario
+
+    _status, prior, _scenario, _git, old_store, target = run_scenario(tmp_path, monkeypatch, mode="repair")
+    owner_path = (
+        prepare_stopped_owner(old_store, target)
+        if has_owner
+        else next((old_store.common_dir / "herdr-pr-review" / "locks").glob("*.lock")).with_suffix(".owner.json")
+    )
+    before = owner_path.read_bytes() if has_owner else None
+    ancestor = old_store.ledger_path(prior.context.run_id).read_bytes()
+    store = create_store(old_store.main_root)
+    with store.acquire_recovery(target, prior.context.run_id) as lease:
+        with pytest.raises(LoopStoreError, match="lease/session"):
+            lease.activate(prior.context.run_id)
+        store.begin_run("no-checkpoint", target)
+        with pytest.raises(LoopStoreError, match="checkpoint"):
+            lease.activate("no-checkpoint")
+        prepare_recovery_checkpoint(store, prior.context.run_id, "supported-recovery")
+        replace = loop_store.os.replace
+
+        def fail_owner_replace(source: str | Path, destination: str | Path) -> None:
+            if Path(destination) == owner_path:
+                raise OSError("owner replacement unavailable")
+            replace(source, destination)
+
+        with monkeypatch.context() as fault:
+            fault.setattr(loop_store.os, "replace", fail_owner_replace)
+            with pytest.raises(LoopStoreError, match="owner"):
+                lease.activate("supported-recovery")
+        assert (owner_path.read_bytes() if owner_path.exists() else None) == before
+        lease.activate("supported-recovery")
+        owner = json.loads(owner_path.read_text())
+        assert owner["token"] == lease.owner_token
+        assert owner["session_dir"] == str(store.session_dir)
+        assert store.load_finalization("supported-recovery", target).record.run_id == "supported-recovery"
+        lease.preserve_owner()
+    assert old_store.ledger_path(prior.context.run_id).read_bytes() == ancestor
+    owner["pid"] = 1_073_741_823
+    owner_path.write_text(json.dumps(owner))
+    with create_store(old_store.main_root).acquire_recovery(target, "supported-recovery"):
+        pass
+
+
+@pytest.mark.parametrize("field", ["token", "session_dir", "repository", "pr_number"])
+def test_recovery_activation_refuses_a_replaced_prior_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    from tools.herdr_pr_review.tests.test_loop_e2e import run_scenario
+
+    _status, prior, _scenario, _git, old_store, target = run_scenario(tmp_path, monkeypatch, mode="repair")
+    owner_path = prepare_stopped_owner(old_store, target)
+    store = create_store(old_store.main_root)
+    with store.acquire_recovery(target, prior.context.run_id) as lease:
+        owner = json.loads(owner_path.read_text())
+        owner[field] = 999 if field == "pr_number" else "changed-owner"
+        owner_path.write_text(json.dumps(owner))
+        before = owner_path.read_bytes()
+        with pytest.raises(LoopLockError, match="changed"):
+            lease.activate("not-authorized")
+    assert owner_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("has_owner", [False, True])
+def test_owner_write_failure_after_replacement_still_names_a_supported_recovery_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_owner: bool
+) -> None:
+    import stat
+
+    from tools.herdr_pr_review import loop_store
+    from tools.herdr_pr_review.loop import resume_finalization
+    from tools.herdr_pr_review.tests.finalization_fakes import FakeFinalizationGitHub
+    from tools.herdr_pr_review.tests.test_loop_e2e import run_scenario
+
+    _status, prior, _scenario, git, old_store, target = run_scenario(tmp_path, monkeypatch, mode="repair")
+    owner_path = (
+        prepare_stopped_owner(old_store, target)
+        if has_owner
+        else next((old_store.common_dir / "herdr-pr-review" / "locks").glob("*.lock")).with_suffix(".owner.json")
+    )
+    ancestor = old_store.ledger_path(prior.context.run_id).read_bytes()
+    store = create_store(old_store.main_root)
+    fsync = loop_store.os.fsync
+
+    def fail_directory_sync(descriptor: int) -> None:
+        if stat.S_ISDIR(loop_store.os.fstat(descriptor).st_mode):
+            raise OSError("owner directory sync failed after replacement")
+        fsync(descriptor)
+
+    with pytest.raises(LoopStoreError, match="owner"):
+        with store.acquire_recovery(target, prior.context.run_id) as lease:
+            prepare_recovery_checkpoint(store, prior.context.run_id, "durable-before-owner")
+            with monkeypatch.context() as fault:
+                fault.setattr(loop_store.os, "fsync", fail_directory_sync)
+                lease.activate("durable-before-owner")
+    owner = json.loads(owner_path.read_text())
+    assert owner["session_dir"] == str(store.session_dir)
+    assert store.load_finalization("durable-before-owner", target).record.run_id == "durable-before-owner"
+    owner["pid"] = 1_073_741_823
+    owner_path.write_text(json.dumps(owner))
+    github = FakeFinalizationGitHub(git.snapshot)
+    github.merged[target] = "e" * 40
+    recovered = resume_finalization(
+        run_id="durable-before-owner", target=target, git=git, github=github, store=create_store(old_store.main_root)
+    )
+    assert recovered.status is LoopStatus.COMPLETED and not owner_path.exists()
+    assert old_store.ledger_path(prior.context.run_id).read_bytes() == ancestor
