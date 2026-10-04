@@ -330,3 +330,15 @@ def test_manual_cleanup_documents_empty_dedicated_parent_removal_before_recovery
     assert "専用親ディレクトリ" in step and "exact path" in step
     assert "空であること" in step and "空でない場合" in step
     assert "rm -rf" in step and "削除しない" in step and "glob" in step
+
+
+@pytest.mark.parametrize("path", (AGENTS_LOOP, CLAUDE_LOOP, README))
+def test_recovery_after_rejected_merge_documents_condition_and_procedure(path: Path) -> None:
+    # Unconditional "recover after MERGED" wording sends operators into a manual-merge dead end
+    # (exit 6, Issue not updated, owner retained) after deferred/failed/not_started merges.
+    content = read(path)
+    assert "succeeded・pending・unknown" in content
+    assert "deferred・failed・not_started の後に外部で merge された PR は merge 成功とみなさず" in content
+    assert "merge が deferred・failed・not_started で終わった PR も手動 merge しない" in content
+    assert "最新の summary に表示された復旧コマンド" in content
+    assert "その `session_dir` にある ledger の run ID" in content

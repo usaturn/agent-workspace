@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -127,6 +127,79 @@ def test_persisted_recovery_preserves_external_preflight_rejection(
     assert remotes[0].merge_writes == 0 and remotes[0].issue_writes == []
     assert remotes[0].issues[ISSUE].state == "OPEN"
     assert old_store.ledger_path(prior.context.run_id).read_bytes() == before
+
+
+class RecoverableMerge(FakeFinalizationGitHub):
+    """Rejects the first merge for a documented cause that the operator can resolve."""
+
+    def __init__(self, snapshot: Callable[[PullRequestTarget], PullRequestSnapshot], *, status: Step) -> None:
+        super().__init__(snapshot)
+        self.status = status
+        self.cause_resolved = False
+
+    def merge(self, target: PullRequestTarget, **kwargs: object) -> str:
+        if not self.cause_resolved:
+            raise GitHubFinalizationError("merge precondition is not met", status=self.status)
+        return super().merge(target, **kwargs)  # type: ignore[arg-type]
+
+
+def _recover_after_rejected_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rejection: Step
+) -> tuple[LoopSummary, RecoverableMerge, IsolatedGit, PullRequestTarget, Path, str]:
+    remotes: list[RecoverableMerge] = []
+
+    def remote(git: IsolatedGit) -> FakeFinalizationGitHub:
+        github = RecoverableMerge(git.snapshot, status=rejection)
+        github.issues[ISSUE] = IssueSnapshot(reference=ISSUE, state="OPEN", body="- [x] Done", open_child_count=0)
+        remotes.append(github)
+        return github
+
+    _, prior, _, git, store, target = run_scenario(tmp_path, monkeypatch, mode="repair", github_factory=remote)
+    assert prior.status is LoopStatus.FAILED and prior.finalization is not None
+    assert prior.finalization.merge_status is rejection
+    assert remotes[0].merge_writes == 0 and remotes[0].issue_writes == []
+    return prior, remotes[0], git, target, store.main_root, prior.context.run_id
+
+
+def _recover(
+    main_root: Path, run_id: str, target: PullRequestTarget, git: IsolatedGit, github: FakeFinalizationGitHub
+) -> LoopSummary:
+    store = create_store(main_root)
+    (owner_path,) = tuple((store.common_dir / "herdr-pr-review" / "locks").glob("*.owner.json"))
+    owner = json.loads(owner_path.read_text())
+    owner["pid"] = 1_073_741_823  # This owner belongs to the isolated fixture, never a real lease.
+    owner_path.write_text(json.dumps(owner))
+    return resume_finalization(run_id=run_id, target=target, git=git, github=github, store=store)
+
+
+def test_recovery_after_deferred_merge_completes_once_the_cause_is_resolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Documented procedure: do not merge by hand; rerun the latest summary's recovery command after the cause clears.
+    _, github, git, target, main_root, run_id = _recover_after_rejected_merge(tmp_path, monkeypatch, Step.DEFERRED)
+    early = _recover(main_root, run_id, target, git, github)  # CI is still pending
+    assert early.status is LoopStatus.FAILED and early.finalization is not None
+    assert early.finalization.merge_status is Step.DEFERRED
+    assert github.merge_writes == 0 and github.issue_writes == []
+    github.cause_resolved = True
+    recovered = _recover(main_root, early.context.run_id, target, git, github)  # the run the early recovery created
+    assert recovered.status is LoopStatus.COMPLETED and recovered.finalization is not None
+    assert recovered.finalization.merge_status is Step.SUCCEEDED
+    assert github.merge_writes == 1 and github.issue_writes == [ISSUE]
+    assert github.issues[ISSUE].state == "CLOSED"
+    assert "merge=succeeded" in git.comments[-1]
+
+
+def test_recovery_after_failed_merge_completes_once_the_cause_is_resolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, github, git, target, main_root, run_id = _recover_after_rejected_merge(tmp_path, monkeypatch, Step.FAILED)
+    github.cause_resolved = True
+    recovered = _recover(main_root, run_id, target, git, github)
+    assert recovered.status is LoopStatus.COMPLETED and recovered.finalization is not None
+    assert recovered.finalization.merge_status is Step.SUCCEEDED
+    assert github.merge_writes == 1 and github.issue_writes == [ISSUE]
+    assert github.issues[ISSUE].state == "CLOSED"
 
 
 def issue_state_scenario(

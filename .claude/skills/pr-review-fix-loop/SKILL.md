@@ -36,13 +36,13 @@ owner/resource の確認を finalization-only recovery より先に行う（次�
 herdr-pr-review OWNER/REPO#PR --loop --resume-finalization RUN_ID
 ```
 
-- `OWNER/REPO` は保存した `usaturn/maatlog-poc` または `usaturn/maatlog`、`PR` はその PR 番号。RUN_ID は保存済み run ID（直前の recovery run ID も可）で、path ではない。CLI の Herdr 環境・個人設定・source/target checkout 検証は必要だが、新しい worker は起動しない。
+- `OWNER/REPO` は保存した `usaturn/maatlog-poc` または `usaturn/maatlog`、`PR` はその PR 番号。RUN_ID は保存済み run ID で、path ではない。owner record が残る場合は、その `session_dir` にある ledger の run ID を使う（通常は最新の summary の復旧コマンドに表示される ID）。CLI の Herdr 環境・個人設定・source/target checkout 検証は必要だが、新しい worker は起動しない。
 - 同じ PR lease の下で hash-bound review/plan、zero-Fix 分類、target/HEAD/base branch、過去の verification と Issue snapshot/lineage を再検証する。対象不一致・変更 HEAD・証跡不足は拒否し、保存済み設定を `--max-iterations / --hold-action` で上書きしない。旧 ledger/summary は変更せず、`previous_run_id` で関連付けた新 run を作る。中断された復旧の再復旧でも、検証済み lineage の元 workflow から round・実装開始数・分類集計・修正履歴を復元する。
-- MERGED 後も対応する。remote state と所有コメント marker を照合して未完了段階だけを実行し、確定済み merge・完了済み Issue 更新や review・implementation・push を繰り返さない。一般的な workflow resume ではない。旧 run の retained worktree は自動で引き継がず削除しない。remote 復旧が完了しても残存資源を確認し、旧・新 session の資源記録を使って手動回収する。
+- MERGED 後も、保存済みの merge 状態が succeeded・pending・unknown なら remote の merge と照合して対応する。deferred・failed・not_started の後に外部で merge された PR は merge 成功とみなさず、復旧しても関連 Issue を更新しないまま終了コード 6 で終わる。remote state と所有コメント marker を照合して未完了段階だけを実行し、確定済み merge・完了済み Issue 更新や review・implementation・push を繰り返さない。一般的な workflow resume ではない。旧 run の retained worktree は自動で引き継がず削除しない。remote 復旧が完了しても残存資源を確認し、旧・新 session の資源記録を使って手動回収する。
 
 ## 失敗・中断時の後処理
 
-ループや起動が失敗・中断したときは次の順で確認する。owner record が残っている間は通常 loop/launcher を再起動しない。lock/owner file や worktree を推測で削除しない。remote の不明結果を手動 merge・Issue 更新で埋め合わせない。
+ループや起動が失敗・中断したときは次の順で確認する。owner record が残っている間は通常 loop/launcher を再起動しない。lock/owner file や worktree を推測で削除しない。remote の不明結果を手動 merge・Issue 更新で埋め合わせない。merge が deferred・failed・not_started で終わった PR も手動 merge しない。公開 CI の pending など summary に表示された原因が解消してから、最新の summary に表示された復旧コマンドを実行すると、controller が merge と関連 Issue の更新を行う。原因が解消する前に復旧すると、何も書き込まずに再び deferred・終了コード 6 で終わるので、解消後に新しく表示された復旧コマンドで再実行する。手動 merge 済みの PR に対する復旧は何度実行しても Issue を更新しないので繰り返さず、関連 Issue と owner record の扱いを利用者に確認する。
 
 1. 表示された owner record（`<main_root>/.git/herdr-pr-review/locks/<sha256>.owner.json`）の repository、PR、token、`pid`、`session_dir` を控え、対象と一致することを確認する。`kill -0` と process identity で controller の停止を確認する。PID 再利用・権限不足・稼働中・不一致など停止や所有を確定できない場合は回収しない。
 2. 記録の `session_dir` の ledger と `resources/` を現在の Herdr 一覧と照合し、worker の停止と所有を確認した pane/tab だけ閉じる。名前だけで所有を判断せず、追加・移動された pane は触らない。旧 ledger/summary の内容は編集しない。
