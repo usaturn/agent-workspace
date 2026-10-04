@@ -2,9 +2,11 @@
 
 import json
 import os
+import re
 import signal
 import subprocess
-from collections.abc import Mapping, Sequence
+import tempfile
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -1553,3 +1555,117 @@ def test_recovery_newly_allocated_verification_worktree_is_cleaned_without_adopt
     assert recovered.retained_worktrees == recovered.finalization.retained_worktrees == prior.retained_worktrees
     assert git.created[-1] in git.removed and git.created[-1] not in recovered.retained_worktrees
     assert all(path.exists() and path not in git.removed for path in prior.retained_worktrees)
+
+
+@pytest.mark.parametrize("cleanup", ["remove-prune-only", "empty-parent", "nonempty-parent"])
+def test_documented_manual_cleanup_releases_recovery_owner_only_when_dedicated_parent_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cleanup: str
+) -> None:
+    # Omitting rmdir strands an empty allocation; dropping parent.exists() hides real leftovers.
+    from tools.herdr_pr_review.loop import resume_finalization
+    from tools.herdr_pr_review.tests.test_loop_e2e import IsolatedGit, run_scenario
+    from tools.herdr_pr_review.tests.test_loop_store import create_store
+
+    def git_command(root: Path, *args: str) -> str:
+        result = subprocess.run(
+            ["git", "-C", str(root), *args], check=True, capture_output=True, text=True, shell=False
+        )
+        return result.stdout.strip()
+
+    def allocate(
+        git: IsolatedGit, snapshot: PullRequestSnapshot, *, on_allocated: Callable[[Path], None] | None = None
+    ) -> Path:
+        # Production allocates a distinct parent per worktree, unlike the shared E2E default.
+        git.worktrees.mkdir(parents=True, exist_ok=True)
+        parent = Path(tempfile.mkdtemp(prefix="maatlog-pr-loop-", dir=git.worktrees))
+        worktree = parent / "worktree"
+        if on_allocated is not None:
+            on_allocated(worktree)
+        git_command(git.repo_root, "worktree", "add", "--detach", str(worktree), snapshot.head_sha)
+        git.created.append(worktree)
+        return worktree
+
+    remove = IsolatedGit.remove_worktree
+
+    def automatic_remove(git: IsolatedGit, worktree: Path) -> None:
+        remove(git, worktree)
+        worktree.parent.rmdir()
+
+    remotes: list[FakeFinalizationGitHub] = []
+    references = tuple(
+        IssueReference(repository="other/project", number=n, url=f"https://github.com/other/project/issues/{n}")
+        for n in (1, 2)
+    )
+
+    def remote(git: IsolatedGit) -> FakeFinalizationGitHub:
+        github = FakeFinalizationGitHub(git.snapshot)
+        for reference in references:
+            github.issues[reference] = IssueSnapshot(
+                reference=reference, state="OPEN", body="- [x] Acceptance", open_child_count=0
+            )
+        github.fail_issue = references[1]
+        remotes.append(github)
+        return github
+
+    monkeypatch.setattr(IsolatedGit, "create_worktree", allocate)
+    monkeypatch.setattr(IsolatedGit, "remove_worktree", automatic_remove)
+    _status, prior, scenario, git, old_store, target = run_scenario(
+        tmp_path, monkeypatch, mode="repair", github_factory=remote
+    )
+    assert prior.status is LoopStatus.FAILED and prior.finalization is not None
+    assert prior.finalization.merge_status is FinalizationStepStatus.SUCCEEDED
+    (worktree,) = prior.retained_worktrees
+    assert worktree == git.created[-1] and worktree.exists()
+    assert len({path.parent for path in git.created}) == len(git.created) == 2
+    ledger = old_store.ledger_path(prior.context.run_id)
+    ancestor = ledger.read_bytes()
+    (owner_path,) = tuple((old_store.common_dir / "herdr-pr-review" / "locks").glob("*.owner.json"))
+    owner = json.loads(owner_path.read_text())
+    owner["pid"] = 1_073_741_823  # only this isolated fixture's controller is declared stopped
+    owner_path.write_text(json.dumps(owner))
+
+    # Follow manual instructions, not the automatic adapter (which already removes the parent).
+    assert str(worktree) in git_command(git.repo_root, "worktree", "list", "--porcelain")
+    git_command(git.repo_root, "worktree", "remove", "--force", str(worktree))
+    git_command(git.repo_root, "worktree", "prune")
+    assert str(worktree) not in git_command(git.repo_root, "worktree", "list", "--porcelain")
+    assert not worktree.exists() and worktree.parent.is_dir()
+    assert not tuple(worktree.parent.iterdir())  # remove/prune alone reproduces the empty-parent bug
+    protected = worktree.parent / "unowned-evidence.txt"
+    if cleanup == "nonempty-parent":
+        protected.write_bytes(b"preserve this unrelated evidence\n")
+
+    if cleanup != "remove-prune-only":
+        readme = Path(__file__).resolve().parents[3] / ".devcontainer/README.md"
+        section = readme.read_text().split("### owner record の復旧", 1)[1]
+        step = section.split("\n3.", 1)[1].split("\n4.", 1)[0]
+        commands = re.findall(r"`(rmdir [^`]+)`", step)
+        if commands:
+            assert commands == ["rmdir <owned-parent>"]
+            result = subprocess.run(
+                ["rmdir", str(worktree.parent)], check=False, capture_output=True, text=True, shell=False
+            )
+            assert result.returncode == (1 if cleanup == "nonempty-parent" else 0)
+        # With the old docs there is no parent cleanup command; let real recovery expose the bug.
+
+    github = remotes[0]
+    assert github.issue_writes == [references[0]]
+    github.fail_issue = None
+    effects = (len(git.pushes), len(git.verifications), tuple(scenario.worker_calls), tuple(git.removed))
+    expected = () if cleanup == "empty-parent" else (worktree,)
+    store = create_store(old_store.main_root)
+    recovered = resume_finalization(run_id=prior.context.run_id, target=target, git=git, github=github, store=store)
+    assert recovered.status is LoopStatus.COMPLETED and recovered.finalization is not None
+    assert recovered.previous_run_id == prior.context.run_id
+    assert recovered.retained_worktrees == recovered.finalization.retained_worktrees == expected
+    record = store.load_run(recovered.context.run_id)
+    assert record.summary == recovered
+    checkpoints = tuple(event.finalization for event in record.events if event.finalization is not None)
+    assert checkpoints and all(result.retained_worktrees == expected for result in checkpoints)
+    assert owner_path.exists() is bool(expected)
+    assert not worktree.exists() and worktree.parent.exists() is bool(expected)
+    if cleanup == "nonempty-parent":
+        assert protected.read_bytes() == b"preserve this unrelated evidence\n"
+    assert github.merge_writes == 1 and github.issue_writes == list(references)
+    assert effects == (len(git.pushes), len(git.verifications), tuple(scenario.worker_calls), tuple(git.removed))
+    assert ledger.read_bytes() == ancestor

@@ -466,8 +466,10 @@ def test_issue_completion_requires_checked_requirements_and_no_open_children(
 
 @pytest.mark.parametrize("prefix", ["-", "*", "+", "1.", "1)", "> -", "    -"])
 @pytest.mark.parametrize("label", ["#491", "`herdr.py:29`", "x", "X", " ", "?", ""])
-def test_link_labels_are_not_requirement_checkboxes(prefix: str, label: str) -> None:
-    link = f"[{label}](https://github.com/other/project/issues/491)"
+@pytest.mark.parametrize("suffix", ["(https://example.invalid/docs)", "[ref]", "[]", "[x]", "[X]", "[ ]", "[?]"])
+def test_link_labels_are_not_requirement_checkboxes(prefix: str, label: str, suffix: str) -> None:
+    # Counting a reference continuation or its second label rejects genuine completed tasks.
+    link = f"[{label}]{suffix}"
     snapshot = IssueSnapshot(
         reference=ISSUE,
         state="OPEN",
@@ -479,6 +481,56 @@ def test_link_labels_are_not_requirement_checkboxes(prefix: str, label: str) -> 
     assert assessment.reason.startswith("all 2 declared requirements")
     # Links alone are not evidence of completed requirements, even with label x.
     assert not assess_issue_completion(snapshot.model_copy(update={"body": f"{prefix} {link}"})).close_eligible
+
+
+@pytest.mark.parametrize("prefix", ["", "- ", "* ", "+ ", "1. ", "1) ", "> - ", "    "])
+@pytest.mark.parametrize("label", ["#491", "`herdr.py:29`", "x", "X", "?", " ref "])
+def test_reference_definitions_are_not_requirement_checkboxes(prefix: str, label: str) -> None:
+    # A nonblank link definition cannot block real tasks or prove completion on its own.
+    definition = f"{prefix}[{label}]: https://example.invalid/docs"
+    snapshot = IssueSnapshot(
+        reference=ISSUE, state="OPEN", body=f"- [x] Implemented\n{definition}", open_child_count=0
+    )
+    assessment = assess_issue_completion(snapshot)
+    assert assessment.close_eligible is True
+    assert assessment.reason.startswith("all 1 declared requirements")
+    assert not assess_issue_completion(snapshot.model_copy(update={"body": definition})).close_eligible
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    ["- [ ]Done", "- [xx]bad", "- [x]Done", "- [ ]: Acceptance", "- []: Acceptance", "- [\t]: Acceptance"],
+)
+def test_adjacent_text_and_blank_definitions_cannot_hide_incomplete_requirements(malformed: str) -> None:
+    # A strict declaration boundary must not make broad candidate detection ignore malformed tasks.
+    snapshot = IssueSnapshot(reference=ISSUE, state="OPEN", body=f"- [x] Implemented\n{malformed}", open_child_count=0)
+    assert assess_issue_completion(snapshot).close_eligible is False
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["- [x][ref]", "- [x][]", "- [x]: https://example.invalid/docs", "- [x]Done"],
+)
+def test_link_or_adjacent_checked_label_alone_cannot_authorize_issue_close(tmp_path: Path, body: str) -> None:
+    # Treating these labels as declarations used to permit an actual Issue state PATCH.
+    runner = FakeGitHub()
+    runner.issue_payload["body"] = body
+    with pytest.raises(GitHubFinalizationError, match="closure is unproven"):
+        GitHubFinalizationAdapter(tmp_path, runner=runner).update_issue(ISSUE, body=MARKER + "\ncomplete", close=True)
+    assert runner.writes == []
+    assert runner.issue_payload["state"] == "open"
+
+
+@pytest.mark.parametrize("link", ["[x][ref]", "[ ][ref]", "[docs][]", "[docs][x]", "[docs][ ]", "[docs][?]"])
+def test_checked_task_with_reference_links_can_close_issue(tmp_path: Path, link: str) -> None:
+    runner = FakeGitHub()
+    runner.issue_payload["body"] = f"- [x] Implemented {link}\n[x]: https://example.invalid/docs"
+    receipt = GitHubFinalizationAdapter(tmp_path, runner=runner).update_issue(
+        ISSUE, body=MARKER + "\ncomplete", close=True
+    )
+    assert receipt.state == "CLOSED"
+    assert runner.issue_payload["state"] == "closed"
+    assert len(runner.writes) == 2  # one owned progress comment and one Issue close
 
 
 def test_issue_reads_paginated_children_and_rejects_unreadable_children(tmp_path: Path) -> None:

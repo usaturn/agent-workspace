@@ -185,7 +185,7 @@ hold_action = "skip"
 
 1. 表示された `<main_root>/.git/herdr-pr-review/locks/<sha256>.owner.json` の repository、PR、token、`pid`、`session_dir` を控える。`kill -0` と process identity で停止を確認する。稼働中、PID 再利用、権限不足、対象/所有不一致など停止を確定できない場合は回収しない。
 2. `session_dir` の ledger と `resources/<run>/round-<n>/<phase>.json` を現在の Herdr 一覧と照合する。worker の停止と所有を確認した pane/tab だけ閉じる。名前だけで判断せず、追加/移動された pane を閉じない。
-3. 記録された `/tmp/maatlog-pr-loop-*/worktree` の exact path と対象 repository の `git worktree list` を照合する。未反映の変更を確認・保全し、所有と不要であることを確認した worktree だけ対象 repository から `git worktree remove --force <owned-path>` と `git worktree prune` で回収する。初期化済み submodule があるため `--force` が必要だが、glob で一括削除しない。
+3. 記録された `/tmp/maatlog-pr-loop-*/worktree` の exact path と対象 repository の `git worktree list` を照合する。未反映の変更を確認・保全し、所有と不要であることを確認した worktree だけ対象 repository から `git worktree remove --force <owned-path>` と `git worktree prune` で回収する。初期化済み submodule があるため `--force` が必要となる。続いて、記録された worktree の直上にある専用親ディレクトリ `/tmp/maatlog-pr-loop-XXXX/` の所有と exact path を確認し、空であることを確認した場合だけ `rmdir <owned-parent>` で削除する。`<owned-parent>` はその確認済み exact path に置き換える。空でない場合は削除しない。中身を確認・保全する。glob・`rm -rf` や空でないディレクトリを削除する代替手順は使わない。
 4. 有効な prior finalization evidence があり、owner が同一 target/session と確実に停止した PID を示す場合、復旧 controller が検証後に新 token へ置き換えられる。事前の手動 owner 削除は不要。証跡が無い場合の手動削除は、すべて確認できた場合に限り record の内容（token を含む）を安全な別の場所へ退避し、同一 token の owner だけを削除する。lock file 自体は削除しない。不一致/確認不能な owner は復旧でも拒否される。
 
 #### Finalization-only recovery

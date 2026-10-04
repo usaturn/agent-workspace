@@ -317,3 +317,16 @@ def test_operational_docs_have_recovery_cli_and_no_obsolete_blanket_no_merge_pol
     assert "force push、rebase、merge、新 PR 作成は行わない" not in content
     assert "自動マージしない" not in content and "no auto-merge" not in content.lower()
     assert "herdr-pr-review OWNER/REPO#PR --loop --resume-finalization RUN_ID" in content
+
+
+@pytest.mark.parametrize("path", (AGENTS_LOOP, CLAUDE_LOOP, README))
+def test_manual_cleanup_documents_empty_dedicated_parent_removal_before_recovery(path: Path) -> None:
+    # Missing this instruction leaves a removed worktree reported and its owner retained.
+    heading = "### owner record の復旧" if path == README else "## 失敗・中断時の後処理"
+    cleanup = read(path).split(heading, 1)[1].split("\n4.", 1)[0]
+    step = cleanup.split("\n3.", 1)[1]
+    assert "rmdir <owned-parent>" in step, "manual removal must also remove its confirmed empty dedicated parent"
+    assert step.index("git worktree remove") < step.index("git worktree prune") < step.index("rmdir <owned-parent>")
+    assert "専用親ディレクトリ" in step and "exact path" in step
+    assert "空であること" in step and "空でない場合" in step
+    assert "rm -rf" in step and "削除しない" in step and "glob" in step

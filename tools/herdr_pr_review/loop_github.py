@@ -23,8 +23,21 @@ from tools.herdr_pr_review.models import PullRequestTarget, Repository
 
 _MARKER = re.compile(r"<!-- maatlog-pr-review-loop:finalization:(usaturn/maatlog(?:-poc)?)#([1-9][0-9]*) -->")
 _ISSUE_URL = re.compile(r"https://github\.com/([^/]+/[^/]+)/issues/([1-9][0-9]*)")
-_CHECKBOX = re.compile(r"^[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+\[([^\]\n]*)\](?!\()([^\n]*)$", re.MULTILINE)
-_CHECKBOX_CANDIDATE = re.compile(r"(?:[-*+]|[0-9]+[.)])[ \t]+\[[^\]\n]*\](?!\()|\[[ xX?]?\](?!\()")
+# Blank labels are not reference definitions: malformed unchecked tasks must stay visible.
+_NOT_REFERENCE_DEFINITION = r"(?!\[[ \t]*[^ \t\]\n][^\]\n]*\]:)"
+_CHECKBOX = re.compile(
+    r"^[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+" + _NOT_REFERENCE_DEFINITION + r"\[([^\]\n]*)\](?=[ \t]|$)([^\n]*)$",
+    re.MULTILINE,
+)
+# Candidates deliberately allow malformed adjacency, but not inline/full/collapsed
+# links or their second bracket pair (which immediately follows a closing bracket).
+_CHECKBOX_CANDIDATE = re.compile(
+    r"(?:[-*+]|[0-9]+[.)])[ \t]+"
+    + _NOT_REFERENCE_DEFINITION
+    + r"\[[^\]\n]*\](?![\[(])|(?<!\])"
+    + _NOT_REFERENCE_DEFINITION
+    + r"\[[ xX?]?\](?![\[(])"
+)
 _REMAINING = re.compile(
     r"\b(?:remaining|todo|tbd|pending|incomplete|unfinished)\b|not[ -]complete|follow[ -]?up|残作業|未完|未対応",
     re.IGNORECASE,
