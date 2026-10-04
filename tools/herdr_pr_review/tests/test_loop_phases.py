@@ -745,8 +745,9 @@ def test_resource_creation_attempt_and_unknown_effect_are_persisted(tmp_path: Pa
 
 @pytest.mark.parametrize("late_phase", [None, "plan", "implement"])
 @pytest.mark.parametrize("repository", [Repository.PARENT, Repository.PUBLIC])
+@pytest.mark.parametrize("agent_kind", ["pi", "claude"])
 def test_planner_and_executor_use_durable_phase_bound_requests(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, late_phase: str | None, repository: Repository
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, late_phase: str | None, repository: Repository, agent_kind: str
 ) -> None:
     from tools.herdr_pr_review import loop_artifacts
 
@@ -779,14 +780,16 @@ def test_planner_and_executor_use_durable_phase_bound_requests(
         {
             "planner-cmd": [
                 AgentScript(
-                    kind="pi",
+                    kind=agent_kind,
+                    input_ready_after_s=4.5,
                     after_prompt=(
                         StatusStep(after_s=0.5, status=AgentStatus.WORKING),
                         StatusStep(after_s=1.0, status=AgentStatus.DONE),
                     ),
                 ),
                 AgentScript(
-                    kind="pi",
+                    kind=agent_kind,
+                    input_ready_after_s=4.5,
                     after_prompt=(
                         StatusStep(after_s=0.5, status=AgentStatus.WORKING),
                         StatusStep(after_s=1.0, status=AgentStatus.DONE),
@@ -850,6 +853,8 @@ def test_planner_and_executor_use_durable_phase_bound_requests(
     plan_context = review_context.model_copy(update={"phase": LoopPhase.PLAN})
 
     def write_plan_result() -> None:
+        if agent_kind == "claude" and late_phase != "plan":
+            assert not fake.prompts
         request_path = next((store.session_dir / "requests").glob("*.json"))
         request = WorkerRequest.model_validate_json(request_path.read_text(encoding="utf-8"))
         plan = LoopPlan(
@@ -898,6 +903,8 @@ def test_planner_and_executor_use_durable_phase_bound_requests(
         worktree.mkdir()
 
         def write_implementation_result() -> None:
+            if agent_kind == "claude" and late_phase != "implement":
+                assert len(fake.prompts) == 1
             request_path = next(
                 path
                 for path in (store.session_dir / "requests").glob("*.json")
@@ -932,7 +939,8 @@ def test_planner_and_executor_use_durable_phase_bound_requests(
     assert implementation.adopted_finding_ids == ("reviewer-1:f1",)
     assert fake.prompts[0][1].startswith("CUSTOM review-fix-planning")
     assert "request-inspect" in fake.prompts[0][1]
-    assert fake.prompts[1][1].startswith("/skill:pr-review-fix-loop")
+    executor_prefix = "/pr-review-fix-loop" if agent_kind == "claude" else "/skill:pr-review-fix-loop"
+    assert fake.prompts[1][1].startswith(executor_prefix)
     assert "request-inspect" in fake.prompts[1][1]
     for prompt in (fake.prompts[0][1], fake.prompts[1][1]):
         assert f"--directory {shlex.quote(str(tmp_path))} --project" in prompt
@@ -1021,6 +1029,42 @@ def test_startup_failure_is_logged_and_never_closed_as_a_successful_phase(tmp_pa
     assert any(
         path.is_file() for path in (store.session_dir / "logs/run-startup-failure/round-0/review").glob("*.log")
     )
+
+
+def test_claude_prompt_box_timeout_fails_review_before_the_phase_deadline_and_keeps_the_reason(tmp_path: Path) -> None:
+    root = tmp_path / "main root"
+    store = _store(root)
+    target = PullRequestTarget(repository=Repository.PARENT, number=482)
+    clock = FakeClock()
+    fake = FakeHerdr(clock, {"ccdo": [AgentScript(kind="claude", input_ready_after_s=100)]})
+    context = LoopContext(
+        run_id="run-claude-startup",
+        round_number=0,
+        phase=LoopPhase.REVIEW,
+        repository=target.repository,
+        pr_number=target.number,
+        head_sha="a" * 40,
+    )
+    config = ReviewConfig.model_validate({"reviewers": ["ccdo"], "planner": "planner"})
+    with store.acquire(target):
+        store.begin_run(context.run_id, target)
+        phases = HerdrLoopPhases(
+            herdr=fake,
+            clock=clock,
+            config=config,
+            syntax=load_skill_syntax(),
+            code_root=tmp_path,
+            main_root=root,
+            store=store,
+            detect_timeout_seconds=6,
+            phase_timeout_seconds=600,
+        )
+        manifest = phases.review(context)
+
+    assert manifest.status is ReviewStatus.FAILED
+    assert "default_known_agent_idle_fallback" in manifest.failure_detail
+    assert fake.prompts == ()
+    assert clock.monotonic() == 6
 
 
 def test_review_instruction_build_failure_fails_the_slot_without_waiting_for_the_phase_timeout(

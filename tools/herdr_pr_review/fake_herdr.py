@@ -6,6 +6,7 @@ wait_agent と prompt_agent は、待つべき時刻まで FakeClock を進め�
 編集の規則は interfaces.rst の「変更手順」に従う。
 """
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
@@ -17,6 +18,7 @@ from pydantic import Field, model_validator
 from tools.herdr_pr_review.herdr import (
     AGENT_NAME_PATTERN,
     SETTLED_STATUSES,
+    AgentExplanation,
     AgentInfo,
     AgentStatus,
     CreatedTab,
@@ -121,6 +123,7 @@ class AgentScript(StrictModel):
         StatusStep(after_s=30.0, status=AgentStatus.DONE),
     )
     output: str = ""
+    input_ready_after_s: float = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def _check_steps(self) -> Self:
@@ -278,12 +281,41 @@ class FakeHerdr:
         self._record("list_agents")
         return self._live_agents()
 
-    def get_agent(self, target: str) -> AgentInfo:
+    def get_agent(self, target: str, *, timeout_s: float | None = None) -> AgentInfo:
+        if timeout_s is not None and (not math.isfinite(timeout_s) or timeout_s <= 0):
+            raise ValueError("timeout_s must be finite and positive")
         self._record("get_agent", target)
         for agent in self._existing_agents:
             if target in (agent.pane_id, agent.name):
                 return agent
         return self._info(self._resolve(target))
+
+    def explain_agent(self, target: str, *, timeout_s: float | None = None) -> AgentExplanation:
+        if timeout_s is not None and (not math.isfinite(timeout_s) or timeout_s <= 0):
+            raise ValueError("timeout_s must be finite and positive")
+        self._record("explain_agent", target)
+        pane = self._resolve(target)
+        agent = self._info(pane)
+        script = pane.script
+        assert isinstance(script, AgentScript) and pane.launched_at is not None
+        visible_idle = (
+            agent.agent == "claude"
+            and agent.agent_status in {AgentStatus.IDLE, AgentStatus.DONE}
+            and self._clock.monotonic() - pane.launched_at >= script.input_ready_after_s
+        )
+        return AgentExplanation.model_validate(
+            {
+                "agent": agent.agent,
+                "state": "idle" if agent.agent_status is AgentStatus.DONE else agent.agent_status,
+                "matched_rule": (
+                    {"id": "live_prompt_box", "state": "idle", "region": "prompt_box_body"} if visible_idle else None
+                ),
+                "visible_idle": visible_idle,
+                "screen_detection_skipped": False,
+                "skip_state_update": False,
+                "fallback_reason": None if visible_idle else "default_known_agent_idle_fallback",
+            }
+        )
 
     def wait_agent(self, target: str, *, timeout_ms: int, until: AgentStatus | None = None) -> AgentInfo:
         self._record("wait_agent", target, str(timeout_ms), "" if until is None else until.value)

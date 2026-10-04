@@ -205,6 +205,65 @@ def test_get_agent_replays_each_kind(kind: str) -> None:
     assert runner.calls[0][1] == DEFAULT_COMMAND_TIMEOUT_S
 
 
+def test_explain_agent_parses_flat_json_and_keeps_the_call_bounded() -> None:
+    argv = ("herdr", "agent", "explain", "w1:p1", "--json")
+    payload = {
+        "agent": "claude",
+        "state": "idle",
+        "matched_rule": {"id": "live_prompt_box", "state": "idle", "region": "prompt_box_body", "priority": 950},
+        "visible_idle": True,
+        "screen_detection_skipped": False,
+        "skip_state_update": False,
+        "fallback_reason": None,
+        "manifest_version": "2026.09.11.1",
+    }
+    runner = ReplayRunner(CommandResult(argv=argv, exit_code=0, stdout=json.dumps(payload), stderr=""))
+    client = CliHerdrClient(workspace_id="w1", runner=runner)
+
+    explanation = client.explain_agent("w1:p1", timeout_s=0.25)
+
+    assert explanation.agent == "claude"
+    assert explanation.state is AgentStatus.IDLE
+    assert explanation.matched_rule is not None and explanation.matched_rule.id == "live_prompt_box"
+    assert explanation.model_extra is not None and explanation.model_extra["manifest_version"] == "2026.09.11.1"
+    assert runner.calls == [(argv, 0.25)]
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "not-json",
+        "null",
+        "{}",
+        "NaN",
+        '{"agent":"claude","state":"idle","matched_rule":null,"visible_idle":true,'
+        '"screen_detection_skipped":false,"skip_state_update":false}',
+    ],
+)
+def test_explain_agent_rejects_malformed_or_incomplete_evidence(stdout: str) -> None:
+    argv = ("herdr", "agent", "explain", "w1:p1", "--json")
+    runner = ReplayRunner(CommandResult(argv=argv, exit_code=0, stdout=stdout, stderr=""))
+    client = CliHerdrClient(workspace_id="w1", runner=runner)
+
+    with pytest.raises(HerdrError) as caught:
+        client.explain_agent("w1:p1", timeout_s=1)
+
+    assert caught.value.code == HerdrErrorCode.INVALID_RESPONSE
+    assert caught.value.argv == argv
+
+
+@pytest.mark.parametrize("timeout_s", [0, -1, math.inf, math.nan])
+def test_startup_observation_rejects_nonfinite_or_nonpositive_timeout(timeout_s: float) -> None:
+    runner = ReplayRunner()
+    client = CliHerdrClient(workspace_id="w1", runner=runner)
+
+    with pytest.raises(ValueError):
+        client.get_agent("w1:p1", timeout_s=timeout_s)
+    with pytest.raises(ValueError):
+        client.explain_agent("w1:p1", timeout_s=timeout_s)
+    assert runner.calls == []
+
+
 def test_list_agents_replays_named_and_empty_lists() -> None:
     client, runner = _replay("agent_list.json", "agent_list_after_launch_failure.json")
     agents = client.list_agents()

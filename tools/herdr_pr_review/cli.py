@@ -29,6 +29,7 @@ from tools.herdr_pr_review.config import (
     resolve_config_path,
 )
 from tools.herdr_pr_review.herdr import (
+    AgentExplanation,
     AgentInfo,
     AgentStatus,
     CreatedTab,
@@ -238,8 +239,11 @@ class _TrackingClient:
     def list_agents(self) -> tuple[AgentInfo, ...]:
         return self._inner.list_agents()
 
-    def get_agent(self, target: str) -> AgentInfo:
-        return self._inner.get_agent(target)
+    def get_agent(self, target: str, *, timeout_s: float | None = None) -> AgentInfo:
+        return self._inner.get_agent(target, timeout_s=timeout_s)
+
+    def explain_agent(self, target: str, *, timeout_s: float | None = None) -> AgentExplanation:
+        return self._inner.explain_agent(target, timeout_s=timeout_s)
 
     def wait_agent(self, target: str, *, timeout_ms: int, until: AgentStatus | None = None) -> AgentInfo:
         return self._inner.wait_agent(target, timeout_ms=timeout_ms, until=until)

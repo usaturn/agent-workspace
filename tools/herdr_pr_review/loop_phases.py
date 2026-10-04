@@ -197,7 +197,10 @@ class HerdrLoopPhases(LoopPhaseDriver):
                 failures[request.slot_id] = f"launch failed: {outcome.launch_error}"
                 continue
             if not outcome.ready or outcome.agent is None:
-                failures[request.slot_id] = "agent did not become input-ready before the startup timeout"
+                failures[request.slot_id] = (
+                    f"agent did not become input-ready before the startup timeout: "
+                    f"status={outcome.last_status}, evidence={outcome.last_error}"
+                )
                 continue
             name = _agent_name(target, context, position, outcome.agent.agent)
             try:
@@ -772,7 +775,10 @@ class HerdrLoopPhases(LoopPhaseDriver):
             timeout_s=self.detect_timeout_seconds,
         )
         if outcome.launch_error is not None or not outcome.ready or outcome.agent is None:
-            raise LoopError(f"{request.role} worker failed to become input-ready")
+            raise LoopError(
+                f"{request.role} worker failed to become input-ready: "
+                f"status={outcome.last_status}, evidence={outcome.launch_error or outcome.last_error}"
+            )
         pane.agent_kind = outcome.agent.agent
         pane.agent_name = _agent_name(request.context.target, request.context, 1, outcome.agent.agent)
         try:
