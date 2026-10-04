@@ -260,7 +260,9 @@ def test_linked_issue_updates_are_explicit_owned_and_conservatively_closed_after
     assert "認証済み author + target 固有 marker" in content and "他人のコメント" in content
     assert "全 task/acceptance checkbox が checked" in content
     assert "残作業・post-merge audit がなく open child/sub-Issue がない" in content
-    assert "曖昧・空の要件は OPEN" in content and "既に CLOSED" in content
+    assert "曖昧・空の要件では自分から close せず" in content and "既に CLOSED" in content
+    assert "GitHub 側の自動 close" in content and "更新後に観測した state" in content
+    assert "確認済みコメント" in content and "state を unknown" in content
     assert "複数・関連 Issue なし" in content and "cross-repository" in content
 
 

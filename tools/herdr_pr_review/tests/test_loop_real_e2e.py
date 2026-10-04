@@ -32,6 +32,7 @@ from tools.herdr_pr_review.loop_github import GitHubFinalizationAdapter
 from tools.herdr_pr_review.loop_models import LoopEventKind, LoopPlan, LoopStatus, LoopSummary, ReviewManifest
 from tools.herdr_pr_review.loop_store import LoopRunRecord, LoopStore
 from tools.herdr_pr_review.loop_worker import WorkerRequest
+from tools.herdr_pr_review.tests.test_loop_github import validate_relation_query
 from tools.test_support.repos import ParentRepo, SubmoduleState, create_parent_repo
 from tools.test_support.texts import FINDING_CONTENT, FINDING_REASON
 from tools.test_support.uv import offline_uv_env
@@ -216,7 +217,7 @@ class FakeGitHub:
             name = next(value.removeprefix("name=") for value in argv if value.startswith("name="))
             number = int(next(value.removeprefix("number=") for value in argv if value.startswith("number=")))
             query = next(value.removeprefix("query=") for value in argv if value.startswith("query="))
-            relation = "closingIssuesReferences" if "closingIssuesReferences" in query else "timelineItems"
+            relation = validate_relation_query(query)
             return self._result(
                 argv,
                 {

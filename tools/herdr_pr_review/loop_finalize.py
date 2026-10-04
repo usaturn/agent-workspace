@@ -12,6 +12,7 @@ from tools.herdr_pr_review.loop_finalize_models import (
     IssueFinalizationResult,
     IssueReference,
     IssueSnapshot,
+    IssueUpdateReceipt,
     MergeReadiness,
     PullRequestSnapshot,
     valid_finalization_commands,
@@ -45,7 +46,7 @@ class FinalizationGitHubPort(Protocol):
         expected_head_sha: str,
         expected_snapshot: PullRequestSnapshot | None = None,
     ) -> str: ...
-    def update_issue(self, reference: IssueReference, *, body: str, close: bool) -> None: ...
+    def update_issue(self, reference: IssueReference, *, body: str, close: bool) -> IssueUpdateReceipt: ...
 
 
 class _JournalError(LoopError):
@@ -61,7 +62,9 @@ def finalization_succeeded(result: FinalizationResult) -> bool:
         and result.merge_status is Step.SUCCEEDED
         and result.final_comment_status is Step.SUCCEEDED
         and all(
-            issue.comment_status is Step.SUCCEEDED and issue.close_status in {Step.SUCCEEDED, Step.DEFERRED}
+            issue.comment_status is Step.SUCCEEDED
+            and issue.close_status in {Step.SUCCEEDED, Step.DEFERRED}
+            and issue.state is not None
             for issue in result.issues
         )
     )
@@ -94,9 +97,9 @@ def _display_text(value: str) -> str:
     return value
 
 
-def _status_body(request: FinalizationRequest, result: FinalizationResult) -> str:
-    merge = Step.PENDING if result.merge_status is Step.NOT_STARTED else result.merge_status
-    links = Step.PENDING if result.links_status is Step.NOT_STARTED else result.links_status
+def _status_body(request: FinalizationRequest, result: FinalizationResult, *, initial: bool = False) -> str:
+    merge = Step.PENDING if initial and result.merge_status is Step.NOT_STARTED else result.merge_status
+    links = Step.PENDING if initial and result.links_status is Step.NOT_STARTED else result.links_status
     lines = [
         f"PR review fix loop: actionable=0; reviewed HEAD `{result.reviewed_head_sha}`.",
         f"Fixes made: {'yes' if request.fixes_made else 'no'}.",
@@ -182,6 +185,7 @@ def finalize_loop(
         if remote.snapshot.state == "MERGED":
             if (
                 previous is None
+                or result.merge_status not in {Step.SUCCEEDED, Step.PENDING, Step.UNKNOWN}
                 or result.verification_status is not Step.SUCCEEDED
                 or remote.merge_commit_sha is None
                 or (result.merge_sha is not None and result.merge_sha != remote.merge_commit_sha)
@@ -202,7 +206,7 @@ def finalize_loop(
     if result.comment_status is not Step.SUCCEEDED:
         save(comment_status=Step.PENDING)
         try:
-            git.comment(request.target, body=_status_body(request, result))
+            git.comment(request.target, body=_status_body(request, result, initial=True))
         except Exception as error:
             if isinstance(error, _JournalError):
                 raise
@@ -338,7 +342,11 @@ def finalize_loop(
 
     if result.merge_status is Step.SUCCEEDED:
         for index, prior in enumerate(result.issues):
-            if prior.comment_status is Step.SUCCEEDED and prior.close_status in {Step.SUCCEEDED, Step.DEFERRED}:
+            if (
+                prior.comment_status is Step.SUCCEEDED
+                and prior.close_status in {Step.SUCCEEDED, Step.DEFERRED}
+                and prior.state is not None
+            ):
                 continue
 
             def issue_save(item: IssueFinalizationResult, index: int = index) -> None:
@@ -373,13 +381,21 @@ def finalize_loop(
                 f"{issue_progress_marker(request.target)}\nPR https://github.com/{request.target.repository.value}"
                 f"/pull/{request.target.number} merged."
                 f"\nReviewed HEAD: `{context.head_sha}`; merged range: `{context.head_sha}..{result.merge_sha}`."
-                f"\nIssue state: {snapshot.state}; assessment / remaining work: {assessment.reason}."
+                f"\nIssue state observed before progress update: {snapshot.state}; "
+                f"assessment / remaining work: {assessment.reason}."
             )
             try:
-                github.update_issue(item.reference, body=body, close=close)
-                # This port returns only after confirming the owned comment and any
-                # requested closure. Save that receipt before any further operation.
-                updated_state = "CLOSED" if close else snapshot.state
+                receipt = IssueUpdateReceipt.model_validate(
+                    github.update_issue(item.reference, body=body, close=close).model_dump()
+                )
+                if receipt.reference != item.reference or (close and receipt.state != "CLOSED"):
+                    raise GitHubFinalizationError(
+                        "Issue update receipt does not confirm the requested identity/state",
+                        status=Step.UNKNOWN,
+                        comment_confirmed=receipt.reference == item.reference,
+                    )
+                # Save the confirmed comment and observed state before any further operation.
+                updated_state = receipt.state
             except Exception as error:
                 if isinstance(error, _JournalError):
                     raise
@@ -389,8 +405,10 @@ def finalize_loop(
                             "comment_status": Step.SUCCEEDED
                             if isinstance(error, GitHubFinalizationError) and error.comment_confirmed
                             else failure(error),
-                            "close_status": failure(error) if close else Step.DEFERRED,
-                            "state": None if close else snapshot.state,
+                            "close_status": failure(error)
+                            if close or (isinstance(error, GitHubFinalizationError) and error.comment_confirmed)
+                            else Step.DEFERRED,
+                            "state": None,
                             "detail": str(error),
                         }
                     )

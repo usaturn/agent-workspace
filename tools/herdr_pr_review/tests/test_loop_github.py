@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -51,6 +52,21 @@ def _pr(target: PullRequestTarget = TARGET, **changes: Any) -> dict[str, Any]:
     return payload
 
 
+def public_workflow_runs(head_sha: str) -> list[dict[str, Any]]:
+    """PR and PR-target workflows: three matrix successes, scan success, two skips."""
+    return [
+        {"name": name, "head_sha": head_sha, "status": "completed", "conclusion": conclusion}
+        for name, conclusion in (
+            ("verify (full)", "success"),
+            ("verify (minimum)", "success"),
+            ("verify (latest)", "success"),
+            ("secret-scan", "skipped"),
+            ("verify", "skipped"),
+            ("secret-scan", "success"),
+        )
+    ]
+
+
 def _node(repository: str, number: int, kind: str = "Issue") -> dict[str, Any]:
     return {
         "__typename": kind,
@@ -62,6 +78,42 @@ def _node(repository: str, number: int, kind: str = "Issue") -> dict[str, Any]:
 
 def _page(nodes: list[dict[str, Any]], cursor: str | None = None) -> dict[str, Any]:
     return {"nodes": nodes, "pageInfo": {"hasNextPage": cursor is not None, "endCursor": cursor}}
+
+
+def _query_selections(query: str, field: str) -> list[str]:
+    """Read nested selections at the emitted GraphQL boundary, without a live API."""
+    selections: list[str] = []
+    for match in re.finditer(rf"\b{field}\b(?:\([^)]*\))?\s*\{{", query):
+        depth = 1
+        end = match.end()
+        while depth and end < len(query):
+            depth += (query[end] == "{") - (query[end] == "}")
+            end += 1
+        assert depth == 0, "unterminated GraphQL selection"
+        selections.append(query[match.end() : end - 1])
+    return selections
+
+
+def validate_relation_query(query: str) -> str:
+    """Reject the invalid Issue/PullRequest fragment spread accepted by old fakes."""
+    relation = "closingIssuesReferences" if "closingIssuesReferences" in query else "timelineItems"
+    if relation == "closingIssuesReferences":
+        (nodes,) = _query_selections(query, "nodes")
+        assert not re.search(r"\.\.\.\s+on\s+PullRequest\b", nodes), "PullRequest fragment cannot spread inside Issue"
+        selections: list[str] = [nodes]
+    else:
+        selections = []
+        for field in ("source", "subject"):
+            unions = _query_selections(query, field)
+            assert len(unions) == 2, f"both timeline event types must select {field}"
+            for union in unions:
+                for kind in ("Issue", "PullRequest"):
+                    assert re.search(rf"\.\.\.\s+on\s+{kind}\b", union), f"missing {kind} union fragment"
+                    (fields,) = _query_selections(union, kind)
+                    selections.append(fields)
+    for selection in selections:
+        assert all(re.search(rf"\b{field}\b", selection) for field in ("number", "url", "repository", "nameWithOwner"))
+    return relation
 
 
 class FakeGitHub:
@@ -118,7 +170,7 @@ class FakeGitHub:
             return subprocess.CompletedProcess(command, 0, self.raw_endpoint[1], "")
         fields = dict(argument.split("=", 1) for argument in command if "=" in argument)
         if endpoint == "graphql":
-            relation = "closingIssuesReferences" if "closingIssuesReferences" in fields["query"] else "timelineItems"
+            relation = validate_relation_query(fields["query"])
             pages = self.closing_pages if relation == "closingIssuesReferences" else self.timeline_pages
             index = 0 if "cursor" not in fields else int(fields["cursor"])
             pr = {"number": self.target.number, "url": self.pr["html_url"], relation: pages[index]}
@@ -174,7 +226,56 @@ def test_merge_uses_explicit_repository_and_expected_sha(tmp_path: Path) -> None
     assert all(cwd == tmp_path for cwd in runner.cwds)
 
 
-@pytest.mark.parametrize("case", ["missing", "stale", "pending", "failed", "unknown", "neutral", "status-failed"])
+@pytest.mark.parametrize("case", ["workflow", "skipped", "neutral", "legacy-with-skipped", "legacy-only"])
+def test_public_merges_terminal_nonfailure_checks_with_positive_success(tmp_path: Path, case: str) -> None:
+    # Requiring every conclusion to be success incorrectly blocks normal public workflows.
+    runner = FakeGitHub()
+    if case == "workflow":
+        runner.runs = public_workflow_runs(HEAD)
+    elif case == "legacy-only":
+        runner.runs = []
+    else:
+        runner.runs.append(
+            {
+                "name": "optional",
+                "head_sha": HEAD,
+                "status": "completed",
+                "conclusion": "neutral" if case == "neutral" else "skipped",
+            }
+        )
+        if case == "legacy-with-skipped":
+            runner.runs.pop(0)
+    if case.startswith("legacy"):
+        runner.status_pages = [
+            {"sha": HEAD, "total_count": 1, "statuses": [{"context": "external", "state": "success"}]}
+        ]
+    assert GitHubFinalizationAdapter(tmp_path, runner=runner).merge(TARGET, expected_head_sha=HEAD) == MERGE
+    assert len(runner.writes) == 1
+    assert runner.writes[0][2] == "repos/usaturn/maatlog/pulls/533/merge"
+    assert "PUT" in runner.writes[0] and f"sha={HEAD}" in runner.writes[0]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing",
+        "stale",
+        "pending",
+        "failed",
+        "null",
+        "unknown",
+        "neutral",
+        "skipped",
+        "skipped-neutral",
+        "cancelled",
+        "timed_out",
+        "action_required",
+        "startup_failure",
+        "status-failed",
+        "status-pending",
+        "status-stale",
+    ],
+)
 def test_public_requires_current_green_checks(tmp_path: Path, case: str) -> None:
     # Treating absent/non-green/other-SHA evidence as successful would permit a write.
     runner = FakeGitHub()
@@ -184,12 +285,46 @@ def test_public_requires_current_green_checks(tmp_path: Path, case: str) -> None
         runner.runs[0]["head_sha"] = "c" * 40
     elif case == "pending":
         runner.runs[0].update(status="in_progress", conclusion=None)
-    elif case == "status-failed":
+    elif case.startswith("status-"):
         runner.status_pages = [
-            {"sha": HEAD, "total_count": 1, "statuses": [{"context": "external", "state": "failure"}]}
+            {
+                "sha": "c" * 40 if case == "status-stale" else HEAD,
+                "total_count": 1,
+                "statuses": [{"context": "external", "state": "pending" if case == "status-pending" else "failure"}],
+            }
         ]
+    elif case == "skipped-neutral":
+        runner.runs[0]["conclusion"] = "skipped"
+        runner.runs.append({"name": "optional", "head_sha": HEAD, "status": "completed", "conclusion": "neutral"})
     else:
-        runner.runs[0]["conclusion"] = {"failed": "failure", "unknown": None, "neutral": "neutral"}[case]
+        runner.runs[0]["conclusion"] = {"failed": "failure", "null": None}.get(case, case)
+    with pytest.raises(GitHubFinalizationError):
+        GitHubFinalizationAdapter(tmp_path, runner=runner).merge(TARGET, expected_head_sha=HEAD)
+    assert runner.writes == []
+
+
+@pytest.mark.parametrize("bad_first", [False, True])
+@pytest.mark.parametrize(
+    ("status", "conclusion"),
+    [("completed", "failure"), ("in_progress", None), ("queued", None)],
+)
+def test_public_same_name_success_does_not_hide_failure_or_pending(
+    tmp_path: Path, bad_first: bool, status: str, conclusion: str | None
+) -> None:
+    # Deduplicating by name instead of checking all evidence must not hide a bad run.
+    runner = FakeGitHub()
+    runner.runs.insert(
+        0 if bad_first else 1, {"name": "CI", "head_sha": HEAD, "status": status, "conclusion": conclusion}
+    )
+    with pytest.raises(GitHubFinalizationError):
+        GitHubFinalizationAdapter(tmp_path, runner=runner).merge(TARGET, expected_head_sha=HEAD)
+    assert runner.writes == []
+
+
+@pytest.mark.parametrize("state", ["failure", "pending"])
+def test_public_legacy_same_name_failure_or_pending_cannot_be_hidden(tmp_path: Path, state: str) -> None:
+    runner = FakeGitHub()
+    runner.status_pages = [{"sha": HEAD, "total_count": 1, "statuses": [{"context": "CI", "state": state}]}]
     with pytest.raises(GitHubFinalizationError):
         GitHubFinalizationAdapter(tmp_path, runner=runner).merge(TARGET, expected_head_sha=HEAD)
     assert runner.writes == []
@@ -249,6 +384,19 @@ def test_merge_rejects_stale_identity_and_reconciles_uncertain_responses(tmp_pat
         assert len(runner.writes) == (1 if case == "accepted-only" else 0)
 
 
+@pytest.mark.parametrize("has_closing_issue", [False, True])
+def test_linked_issues_use_schema_valid_selections_even_when_closing_is_empty(
+    tmp_path: Path, has_closing_issue: bool
+) -> None:
+    # An invalid PullRequest fragment in Issue-only nodes fails even with zero linked Issues.
+    runner = FakeGitHub()
+    if has_closing_issue:
+        runner.closing_pages = [_page([_node("other/project", 7)])]
+    refs = GitHubFinalizationAdapter(tmp_path, runner=runner).linked_issues(TARGET)
+    assert refs == ((ISSUE,) if has_closing_issue else ())
+    assert runner.writes == []
+
+
 def test_linked_issues_validate_identity_and_paginate(tmp_path: Path) -> None:
     # Losing a page, parsing incidental mentions, or dropping owner/repo breaks the result.
     runner = FakeGitHub()
@@ -271,7 +419,7 @@ def test_linked_issues_validate_identity_and_paginate(tmp_path: Path) -> None:
     assert all("owner=usaturn" in call and "name=maatlog" in call and "number=533" in call for call in runner.calls)
 
 
-@pytest.mark.parametrize("case", ["url", "number", "pr", "missing", "pagination"])
+@pytest.mark.parametrize("case", ["url", "number", "pr", "missing", "graphql-error", "pagination"])
 def test_linked_issues_fail_closed_on_malformed_relations(tmp_path: Path, case: str) -> None:
     runner = FakeGitHub()
     node = _node("other/project", 7)
@@ -283,6 +431,8 @@ def test_linked_issues_fail_closed_on_malformed_relations(tmp_path: Path, case: 
         node = _node("other/project", 7, "PullRequest")
     elif case == "missing":
         runner.fail_endpoint = "graphql"
+    elif case == "graphql-error":
+        runner.raw_endpoint = ("graphql", json.dumps({"errors": [{"message": "cannotSpreadFragment"}]}))
     runner.closing_pages = [_page([node])]
     if case == "pagination":
         runner.closing_pages[0]["pageInfo"] = {"hasNextPage": True, "endCursor": None}

@@ -14,6 +14,7 @@ from tools.herdr_pr_review.loop_finalize_models import (
     IssueCompletionAssessment,
     IssueReference,
     IssueSnapshot,
+    IssueUpdateReceipt,
     MergeReadiness,
 )
 from tools.herdr_pr_review.loop_git import CommandRunner, PullRequestSnapshot, run_command
@@ -29,10 +30,8 @@ _REMAINING = re.compile(
     re.IGNORECASE,
 )
 _AUDIT = re.compile(r"post[ -]merge|after[ -]merge|\baudit\b|マージ後|事後監査", re.IGNORECASE)
-_NODE_FIELDS = (
-    "__typename ... on Issue { number url repository { nameWithOwner } } "
-    "... on PullRequest { number url repository { nameWithOwner } }"
-)
+_ISSUE_NODE_FIELDS = "__typename ... on Issue { number url repository { nameWithOwner } }"
+_NODE_FIELDS = _ISSUE_NODE_FIELDS + " ... on PullRequest { number url repository { nameWithOwner } }"
 
 
 class GitHubFinalizationError(LoopError):
@@ -313,9 +312,11 @@ class GitHubFinalizationAdapter:
         ):
             reason = f"merge restrictions are not satisfied: {readiness.merge_state_status}"
         elif target.repository is Repository.PUBLIC and (
-            not readiness.checks
+            not any(check.conclusion == "success" for check in readiness.checks)
             or any(
-                check.head_sha != expected_head_sha or check.status != "completed" or check.conclusion != "success"
+                check.head_sha != expected_head_sha
+                or check.status != "completed"
+                or check.conclusion not in {"success", "skipped", "neutral"}
                 for check in readiness.checks
             )
         ):
@@ -361,7 +362,7 @@ class GitHubFinalizationAdapter:
     def _relation_nodes(self, target: PullRequestTarget, relation: str) -> list[dict[str, Any]]:
         owner, name = target.repository.value.split("/")
         if relation == "closingIssuesReferences":
-            selection = f"closingIssuesReferences(first:100, after:$cursor) {{ nodes {{ {_NODE_FIELDS} }}"
+            selection = f"closingIssuesReferences(first:100, after:$cursor) {{ nodes {{ {_ISSUE_NODE_FIELDS} }}"
         else:
             selection = (
                 "timelineItems(first:100, after:$cursor, itemTypes:[CONNECTED_EVENT,DISCONNECTED_EVENT]) { nodes { "
@@ -489,7 +490,7 @@ class GitHubFinalizationAdapter:
         except (KeyError, TypeError, ValueError) as error:
             raise GitHubFinalizationError("missing or malformed Issue/child evidence") from error
 
-    def update_issue(self, reference: IssueReference, *, body: str, close: bool) -> None:
+    def update_issue(self, reference: IssueReference, *, body: str, close: bool) -> IssueUpdateReceipt:
         """Author-aware idempotent progress upsert; never reopen or blindly close.
 
         Body must begin with one stable PR-specific marker. Even when requested,
@@ -555,9 +556,15 @@ class GitHubFinalizationAdapter:
                         "Issue comment write is not confirmed", status=FinalizationStepStatus.UNKNOWN
                     ) from error
             comment_confirmed = True
-            if close and snapshot.state == "OPEN":
-                # Re-read immediately before mutation; acceptance/state may have changed during the upsert.
+            # Always observe after the upsert, including non-closing progress updates.
+            # An automatic/external closure must not be replaced by an earlier OPEN read.
+            try:
                 current = self.issue(reference)
+            except GitHubFinalizationError as error:
+                raise GitHubFinalizationError(
+                    "Issue state after progress update is unconfirmed", status=FinalizationStepStatus.UNKNOWN
+                ) from error
+            if close:
                 if current.state == "OPEN":
                     assessment = assess_issue_completion(current)
                     if not assessment.close_eligible:
@@ -571,6 +578,8 @@ class GitHubFinalizationAdapter:
                         raise GitHubFinalizationError(
                             "Issue closure is not confirmed", status=FinalizationStepStatus.UNKNOWN
                         ) from error
+                    return IssueUpdateReceipt(reference=actual, state=state)
+            return IssueUpdateReceipt(reference=current.reference, state=current.state)
         except GitHubFinalizationError as error:
             error.comment_confirmed = comment_confirmed
             raise

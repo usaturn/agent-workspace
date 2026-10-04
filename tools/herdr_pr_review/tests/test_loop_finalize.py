@@ -12,6 +12,7 @@ from tools.herdr_pr_review.loop_finalize_models import (
     FinalizationStepStatus,
     IssueReference,
     IssueSnapshot,
+    IssueUpdateReceipt,
     MergeReadiness,
 )
 from tools.herdr_pr_review.loop_git import PullRequestSnapshot
@@ -487,12 +488,12 @@ def test_durable_intents_and_step_results_precede_every_remote_effect_under_leas
             trace.append("merge")
             return super().merge(target, expected_head_sha=expected_head_sha, expected_snapshot=expected_snapshot)
 
-        def update_issue(self, reference: IssueReference, *, body: str, close: bool) -> None:
+        def update_issue(self, reference: IssueReference, *, body: str, close: bool) -> IssueUpdateReceipt:
             stage = latest()
             assert stage is not None and stage.merge_status is FinalizationStepStatus.SUCCEEDED
             assert stage.issues[0].comment_status is FinalizationStepStatus.PENDING
             trace.append("issue")
-            super().update_issue(reference, body=body, close=close)
+            return super().update_issue(reference, body=body, close=close)
 
     git = OrderedGit(tmp_path)
     github = OrderedRemote(git.snapshot)
@@ -826,18 +827,24 @@ def test_wrong_repository_verification_entrypoint_fails_before_execution_and_mer
 
 
 @pytest.mark.parametrize(
-    ("repository", "check_status", "merge_state", "merged"),
+    ("repository", "ci_case", "merge_state", "merged"),
     [
         (Repository.PUBLIC, "pending", "clean", False),
+        (Repository.PUBLIC, "workflow", "clean", True),
+        (Repository.PUBLIC, "neutral", "clean", True),
+        (Repository.PUBLIC, "legacy", "clean", True),
+        (Repository.PUBLIC, "workflow", "blocked", False),
+        (Repository.PUBLIC, "workflow", "unstable", False),
         (Repository.PARENT, "pending", "unstable", True),
         (Repository.PARENT, "pending", "blocked", False),
     ],
 )
 def test_controller_reports_current_ci_and_protection_policy_from_real_github_adapter(
-    tmp_path: Path, repository: Repository, check_status: str, merge_state: str, merged: bool
+    tmp_path: Path, repository: Repository, ci_case: str, merge_state: str, merged: bool
 ) -> None:
+    # The real gate must accept normal public skips/neutral, without weakening CLEAN or the parent waiver.
     from tools.herdr_pr_review.loop_github import GitHubFinalizationAdapter
-    from tools.herdr_pr_review.tests.test_loop_github import FakeGitHub
+    from tools.herdr_pr_review.tests.test_loop_github import FakeGitHub, public_workflow_runs
 
     target = PullRequestTarget(repository=repository, number=482)
 
@@ -853,7 +860,17 @@ def test_controller_reports_current_ci_and_protection_policy_from_real_github_ad
     runner = FakeGitHub(target)
     runner.pr["head"] = {"sha": git.head, "ref": "feature/issue-482", "repo": {"full_name": repository.value}}
     runner.pr["mergeable_state"] = merge_state
-    runner.runs[0].update(status=check_status, conclusion=None)
+    if ci_case == "workflow":
+        runner.runs = public_workflow_runs(git.head)
+    elif ci_case in {"neutral", "legacy"}:
+        runner.runs.append({"name": "optional", "head_sha": git.head, "status": "completed", "conclusion": "neutral"})
+        if ci_case == "legacy":
+            runner.runs.pop(0)
+            runner.status_pages = [
+                {"sha": git.head, "total_count": 1, "statuses": [{"context": "external", "state": "success"}]}
+            ]
+    else:
+        runner.runs[0].update(status="pending", conclusion=None)
     summary = run_loop(
         target=target,
         settings=resolve_loop_settings(LoopSettings()),

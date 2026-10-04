@@ -6,6 +6,7 @@ from tools.herdr_pr_review.loop_finalize_models import (
     CheckEvidence,
     IssueReference,
     IssueSnapshot,
+    IssueUpdateReceipt,
     MergeReadiness,
 )
 from tools.herdr_pr_review.loop_git import PullRequestSnapshot
@@ -64,7 +65,7 @@ class FakeFinalizationGitHub:
         self.merged[target] = "e" * 40
         return "e" * 40
 
-    def update_issue(self, reference: IssueReference, *, body: str, close: bool) -> None:
+    def update_issue(self, reference: IssueReference, *, body: str, close: bool) -> IssueUpdateReceipt:
         assert self.merged, "Issue updates must follow confirmed merge"
         self.effects.append(f"issue-{reference.number}")
         if reference == self.fail_issue:
@@ -73,3 +74,4 @@ class FakeFinalizationGitHub:
         self.comments[reference] = body
         if close:
             self.issues[reference] = self.issues[reference].model_copy(update={"state": "CLOSED"})
+        return IssueUpdateReceipt(reference=reference, state=self.issues[reference].state)

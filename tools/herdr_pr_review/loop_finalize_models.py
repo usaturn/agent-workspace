@@ -60,6 +60,16 @@ class IssueSnapshot(StrictModel):
     open_child_count: int = Field(ge=0, strict=True)
 
 
+class IssueUpdateReceipt(StrictModel):
+    """A confirmed owned progress comment and the last observed Issue state.
+
+    CLOSED is an observation, not proof that acceptance requirements were met.
+    """
+
+    reference: IssueReference
+    state: Literal["OPEN", "CLOSED"]
+
+
 class IssueCompletionAssessment(StrictModel):
     close_eligible: StrictBool
     reason: str = Field(min_length=1)
