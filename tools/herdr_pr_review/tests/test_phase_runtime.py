@@ -365,11 +365,61 @@ def test_claude_startup_does_not_accept_failed_explanation_as_readiness() -> Non
 
 def test_claude_startup_rechecks_identity_around_the_prompt_box_observation() -> None:
     clock = FakeClock()
-    outcome = _startup(StartupRunner(clock, changing_identity=True), timeout_s=1)
+    runner = StartupRunner(clock, changing_identity=True)
+    outcome = _startup(runner, timeout_s=1)
 
     assert not outcome.ready
     assert outcome.last_error is not None
     assert "identity" in outcome.last_error.message
+    assert outcome.agent is not None
+    assert outcome.agent.model_extra is not None
+    assert outcome.agent.model_extra["agent_session"] == f"session-{runner.get_calls - 1}"
+
+
+@pytest.mark.parametrize("status", [AgentStatus.IDLE, AgentStatus.DONE, AgentStatus.BLOCKED, AgentStatus.WORKING])
+@pytest.mark.parametrize("timeout_s", [1, 120])
+def test_claude_startup_records_the_identity_checked_observation_before_the_deadline(
+    status: AgentStatus, timeout_s: int
+) -> None:
+    clock = FakeClock()
+    state_changes_at = 119.5 if timeout_s == 120 else 0.7
+    ready_at = 119.2 if timeout_s == 120 else 0.5
+    notifications: list[tuple[str, AgentStatus | None]] = []
+
+    class ChangingStatusRunner(StartupRunner):
+        last_agent: AgentInfo | None = None
+
+        def __call__(self, argv: Sequence[str], *, timeout_s: float | None) -> CommandResult:
+            result = super().__call__(argv, timeout_s=timeout_s)
+            if tuple(argv[1:3]) != ("agent", "get"):
+                return result
+            agent: dict[str, object] = json.loads(result.stdout)["result"]["agent"]
+            agent["agent_session"] = {"agent": "claude", "kind": "id", "value": "日本語 session = 1"}
+            agent["revision"] = self.get_calls
+            if clock.monotonic() >= state_changes_at:
+                agent["agent_status"] = status
+            self.last_agent = AgentInfo.model_validate(agent)
+            return result.model_copy(update={"stdout": json.dumps({"result": {"type": "agent_info", "agent": agent}})})
+
+    runner = ChangingStatusRunner(clock, ready_at=ready_at, observation_delay=0.3)
+    (outcome,) = launch_and_wait(
+        CliHerdrClient(workspace_id="w1", runner=runner),
+        clock,
+        (StartupRequest("w1:p1", "ccdo"),),
+        timeout_s=timeout_s,
+        on_status=lambda pane_id, observed: notifications.append((pane_id, observed)),
+    )
+
+    assert outcome.last_status is status
+    assert outcome.agent == runner.last_agent
+    assert notifications[-1] == ("w1:p1", status)
+    assert outcome.last_error is None
+    assert outcome.launch_error is None
+    expected_ready = status in {AgentStatus.IDLE, AgentStatus.DONE}
+    assert outcome.ready is expected_ready
+    rechecked_at = 119.7 if timeout_s == 120 else 0.9
+    assert clock.monotonic() == pytest.approx(rechecked_at if expected_ready else timeout_s)
+    assert not any(argv[1:3] == ("agent", "prompt") for argv, _, _ in runner.calls)
 
 
 def test_readiness_at_the_startup_deadline_is_not_accepted() -> None:

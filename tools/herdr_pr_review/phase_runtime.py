@@ -55,11 +55,13 @@ def _agent_identity(agent: AgentInfo) -> tuple[object, ...]:
     )
 
 
-def _confirm_input_ready(herdr: HerdrClient, clock: Clock, agent: AgentInfo, *, deadline: float) -> bool:
+def _confirm_input_ready(
+    herdr: HerdrClient, clock: Clock, agent: AgentInfo, *, deadline: float
+) -> tuple[bool, AgentInfo]:
     if agent.agent_status not in INPUT_READY_STATUSES:
-        return False
+        return False, agent
     if agent.agent != "claude":
-        return True
+        return True, agent
     explanation = herdr.explain_agent(agent.pane_id, timeout_s=_remaining(clock, deadline))
     rule = explanation.matched_rule
     if not (
@@ -94,7 +96,7 @@ def _confirm_input_ready(herdr: HerdrClient, clock: Clock, agent: AgentInfo, *, 
         raise
     if _agent_identity(current) != _agent_identity(agent):
         raise HerdrError("agent_not_ready", "agent identity changed during Claude input box observation")
-    return current.agent_status in INPUT_READY_STATUSES
+    return current.agent_status in INPUT_READY_STATUSES, current
 
 
 def launch_and_wait(
@@ -136,7 +138,9 @@ def launch_and_wait(
                 observed = agent.agent_status
                 if agent.pane_id != pane_id:
                     raise HerdrError(HerdrErrorCode.INVALID_RESPONSE, "startup agent pane identity does not match")
-                input_ready = _confirm_input_ready(herdr, clock, agent, deadline=deadline)
+                input_ready, current = _confirm_input_ready(herdr, clock, agent, deadline=deadline)
+                agents[pane_id] = current
+                observed = current.agent_status
             except HerdrError as error:
                 if (
                     error.code == HerdrErrorCode.TIMEOUT

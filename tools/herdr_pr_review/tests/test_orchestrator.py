@@ -14,6 +14,7 @@ from tools.herdr_pr_review.fake_herdr import (
     StatusStep,
 )
 from tools.herdr_pr_review.herdr import (
+    AgentExplanation,
     AgentInfo,
     AgentStatus,
     CreatedTab,
@@ -424,6 +425,63 @@ def test_final_startup_get_timeout_preserves_the_last_observed_failure(
         assert "timeout" not in slot.detail
         if status is WORKING:
             assert "最後の状態: working" in slot.detail
+    assert fake.prompts == ()
+    assert _args(fake, "rename_agent") == []
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_slot_status"),
+    [(BLOCKED, SlotStatus.BLOCKED), (WORKING, SlotStatus.LAUNCH_FAILED)],
+)
+@pytest.mark.parametrize("detect", [1, 120])
+def test_identity_recheck_at_the_detect_limit_reports_the_latest_state(
+    tmp_path: Path, status: AgentStatus, expected_slot_status: SlotStatus, detect: int
+) -> None:
+    clock = ScheduledClock()
+    observations: list[tuple[float, AgentStatus]] = []
+
+    class SlowRecheckHerdr(FakeHerdr):
+        def _observe_delay(self, timeout_s: float | None) -> None:
+            if timeout_s is not None and timeout_s <= 0.3:
+                clock.advance(timeout_s)
+                raise HerdrError(HerdrErrorCode.TIMEOUT, "startup observation timed out")
+            clock.advance(0.3)
+
+        def get_agent(self, target: str, *, timeout_s: float | None = None) -> AgentInfo:
+            self._observe_delay(timeout_s)
+            agent = super().get_agent(target, timeout_s=timeout_s)
+            observations.append((clock.monotonic(), agent.agent_status))
+            return agent
+
+        def explain_agent(self, target: str, *, timeout_s: float | None = None) -> AgentExplanation:
+            self._observe_delay(timeout_s)
+            return super().explain_agent(target, timeout_s=timeout_s)
+
+    state_changes_at = 119.5 if detect == 120 else 0.7
+    ready_at = 119.2 if detect == 120 else 0.5
+    startup = (StatusStep(after_s=0, status=IDLE), StatusStep(after_s=state_changes_at, status=status))
+    fake = SlowRecheckHerdr(
+        clock, {"ccdo": [AgentScript(kind="claude", startup=startup, input_ready_after_s=ready_at)]}
+    )
+
+    result = _run(fake, clock, _config("ccdo", detect=detect), tmp_path)
+
+    assert observations[-1][0] < detect
+    assert observations[-1][1] is status
+    assert clock.monotonic() == pytest.approx(detect)
+    assert result.status is RunStatus.REVIEW_FAILED
+    assert result.planner is None
+    slot = result.reviewers[0]
+    assert slot.status is expected_slot_status
+    assert "最後の状態: idle" not in slot.detail
+    bodies = [body for _, body in fake.notifications]
+    blocked_notices = [body for body in bodies if "承認・質問の画面で止まっています" in body]
+    if status is BLOCKED:
+        assert "承認・質問の画面で止まったまま" in slot.detail
+        assert len(blocked_notices) == 1
+    else:
+        assert "最後の状態: working" in slot.detail
+        assert blocked_notices == []
     assert fake.prompts == ()
     assert _args(fake, "rename_agent") == []
 
