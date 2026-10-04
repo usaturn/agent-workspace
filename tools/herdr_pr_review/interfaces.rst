@@ -1031,7 +1031,7 @@ launcher ではなく direct CLI を使う::
     herdr-pr-review OWNER/REPO#PR --loop --resume-finalization RUN_ID
 
 ``OWNER/REPO`` は保存した ``usaturn/maatlog-poc`` または ``usaturn/maatlog``、``PR`` はその PR 番号。
-``RUN_ID`` は保存済み original/previous recovery run ID であり path ではない。
+``RUN_ID`` は保存済み run ID であり path ではない。owner record が残る場合は、その ``session_dir`` にある ledger の run ID を使う。
 ``--loop`` なし、invalid RUN_ID、``--max-iterations`` / ``--hold-action`` の併用は使用誤り 2。
 既存の Herdr 環境・個人設定・source/target checkout 検証は維持するが、Herdr client/phase driver/worker resource は作らない。
 

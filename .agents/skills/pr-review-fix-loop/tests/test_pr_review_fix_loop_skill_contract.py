@@ -342,3 +342,6 @@ def test_recovery_after_rejected_merge_documents_condition_and_procedure(path: P
     assert "merge が deferred・failed・not_started で終わった PR も手動 merge しない" in content
     assert "最新の summary に表示された復旧コマンド" in content
     assert "その `session_dir` にある ledger の run ID" in content
+    assert "PR の HEAD と base branch を変えずに解消できる原因" in content
+    assert "saved finalization does not match the current target/reviewed HEAD" in content
+    assert "再び deferred" not in content
