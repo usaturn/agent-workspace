@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from tools.herdr_pr_review.models import HerdrPrReviewError, StrictModel
 
@@ -76,6 +76,22 @@ class AgentInfo(_FromHerdr):
     workspace_id: str
     name: str | None = None
     cwd: str | None = None
+
+
+class MatchedRule(_FromHerdr):
+    id: str
+    state: AgentStatus
+    region: str
+
+
+class AgentExplanation(_FromHerdr):
+    agent: str
+    state: AgentStatus
+    matched_rule: MatchedRule | None
+    visible_idle: bool = Field(strict=True)
+    screen_detection_skipped: bool = Field(strict=True)
+    skip_state_update: bool = Field(strict=True)
+    fallback_reason: str | None
 
 
 class TabInfo(_FromHerdr):
@@ -149,9 +165,11 @@ class HerdrClient(Protocol):
         """稼働中の全エージェント。"""
         ...
 
-    def get_agent(self, target: str) -> AgentInfo:
+    def get_agent(self, target: str, *, timeout_s: float | None = None) -> AgentInfo:
         """pane ID または名前でエージェントを取得する。判定前・起動失敗・不在はどれも agent_not_found。"""
         ...
+
+    def explain_agent(self, target: str, *, timeout_s: float | None = None) -> AgentExplanation: ...
 
     def wait_agent(self, target: str, *, timeout_ms: int, until: AgentStatus | None = None) -> AgentInfo:
         """until（省略時は SETTLED_STATUSES のどれか）になるまで待つ。上限を超えたら timeout。"""

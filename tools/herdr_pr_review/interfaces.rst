@@ -272,7 +272,10 @@ PR の指定の型
      - ``skip``
      - ``--loop`` での Hold 指摘の扱い
 
-``[loop]`` が無い場合も既定値が使われる。``herdr-pr-review <PR> --loop`` だけが自動修正を有効にし、``--max-iterations`` / ``--hold-action`` は loop 専用である。設定優先順位は CLI 引数、個人設定、組み込み値。通常モードと単独 review/planning の挙動・承認規則は変えない。
+``[loop]`` が無い場合も既定値が使われる。
+``herdr-pr-review <PR> --loop`` だけが自動修正を有効にし、 ``--max-iterations`` / ``--hold-action`` は loop 専用である。
+設定優先順位は CLI 引数、個人設定、組み込み値。
+通常モードと単独 review/planning の挙動・承認規則は変えない
 
 配列の要素は ``AgentEntry(command: str, instruction: str | None = None)`` になる。
 次の規則で検証する
@@ -479,6 +482,12 @@ herdr の型
    * - ``AgentInfo``
      - ``agent: str`` 、 ``agent_status: AgentStatus`` 、 ``pane_id: str`` 、 ``tab_id: str`` 、 ``workspace_id: str`` 、 ``name: str | None = None`` 、 ``cwd: str | None = None``
      - ``agent get`` ・ ``agent wait`` ・ ``agent rename`` ・ ``agent prompt`` の ``result.agent`` 、 ``agent list`` の ``result.agents[]``
+   * - ``AgentExplanation``
+     - ``agent: str`` 、 ``state: AgentStatus`` 、 ``matched_rule: MatchedRule | None`` 、 ``visible_idle: bool`` 、 ``screen_detection_skipped: bool`` 、 ``skip_state_update: bool`` 、 ``fallback_reason: str | None``
+     - ``agent explain --json`` の出力。成功時は ``result`` で包まれていない JSON を返す。3つの真偽値は型の変換を許さず、宣言したキーが欠けた応答も拒否する
+   * - ``MatchedRule``
+     - ``id: str`` 、 ``state: AgentStatus`` 、 ``region: str``
+     - ``AgentExplanation.matched_rule`` 。検出規則のその他のキーは保持する
    * - ``TabInfo``
      - ``tab_id: str`` 、 ``workspace_id: str`` 、 ``label: str | None = None``
      - ``tab create`` の ``result.tab`` 、 ``tab list`` の ``result.tabs[]``
@@ -579,7 +588,8 @@ herdr のエラー
     HerdrClient.run_in_pane(pane_id: str, command: str) -> None
     HerdrClient.read_pane(pane_id: str, *, lines: int) -> str
     HerdrClient.list_agents() -> tuple[AgentInfo, ...]
-    HerdrClient.get_agent(target: str) -> AgentInfo
+    HerdrClient.get_agent(target: str, *, timeout_s: float | None = None) -> AgentInfo
+    HerdrClient.explain_agent(target: str, *, timeout_s: float | None = None) -> AgentExplanation
     HerdrClient.wait_agent(target: str, *, timeout_ms: int, until: AgentStatus | None = None) -> AgentInfo
     HerdrClient.rename_agent(target: str, name: str) -> AgentInfo
     HerdrClient.prompt_agent(target: str, text: str, *, timeout_ms: int) -> AgentInfo
@@ -613,6 +623,9 @@ herdr のエラー
    * - ``get_agent``
      - ``agent get <target>``
      - ``target`` は pane ID または名前。判定前・起動失敗・不在はどれも ``agent_not_found``
+   * - ``explain_agent``
+     - ``agent explain <target> --json``
+     - 画面の検出規則と代わりの判定の理由を返す。取得失敗や不正な応答を入力可能の根拠にしない
    * - ``wait_agent``
      - ``agent wait <target> --timeout <ms> [--until <status>]``
      - ``until`` が無ければ ``SETTLED_STATUSES`` のどれかになるまで待つ。すでにその状態なら待たずに返る。判定前は待たずに ``agent_not_found`` 、上限を超えたら ``timeout``
@@ -629,8 +642,34 @@ herdr のエラー
 すべてのメソッドは、呼び出し側の誤りを ``ValueError`` で、それ以外の失敗を ``HerdrError`` で表し、ほかの例外を送出しない。
 herdr-cli は、 ``body`` 以外の値が空・空白だけ・制御文字を含む場合と、 ``-`` で始まる ID・名前・label・title、相対パスの ``cwd`` 、1 未満の ``timeout_ms`` ・ ``lines`` を ``ValueError`` にする。
 ``body`` は空の値と改行などの制御文字を受け付け、argv に渡せない NUL を含む場合だけ ``ValueError`` にする。
-``FakeHerdr`` が検査するのは ``timeout_ms`` ・ ``lines`` だけである。
+``FakeHerdr`` が検査するのは ``timeout_ms`` ・ ``lines`` ・ ``timeout_s`` だけである。
 herdr-cli は subprocess・JSON・pydantic の例外を ``execution_failed`` ・ ``invalid_response`` などへ変換する
+
+``get_agent`` と ``explain_agent`` の ``timeout_s`` は、省略時には実クライアントの既定の上限を使う。
+指定時は正の有限値だけを受け付け、既定の上限と指定値の小さい方を呼び出しの上限にする。
+起動待ちの各呼び出しには残り時間を渡し、期限と同時または期限後に返った準備完了を受理しない
+
+.. _herdr_pr_review_interfaces_startup_readiness:
+
+起動時の入力欄確認
+------------------
+
+通常レビューと loop の reviewer・planner・executor は、 ``phase_runtime.py`` の共通起動処理を使う。
+Claude では ``idle`` ・ ``done`` だけでは入力可能と判断せず、次の条件をすべて確認する
+
+- ``agent explain`` の種別が ``claude`` 、状態が ``idle`` である
+- ``matched_rule`` は ``live_prompt_box`` で、規則の状態が ``idle`` 、対象領域が ``prompt_box_body`` である
+- ``visible_idle`` が真、 ``screen_detection_skipped`` と ``skip_state_update`` が偽、 ``fallback_reason`` が ``None`` である
+- 画面の観測前後で、種別・ペイン・タブ・workspace・名前が一致する。
+  応答に含まれる ``terminal_id`` と ``agent_session`` も一致し、観測後の状態が ``idle`` ・ ``done`` である
+
+端末タイトルだけの idle、代わりの idle、画面検出の省略、不正な応答は入力欄の確認として扱わない。
+既存の ``detect_timeout_seconds`` まで確認できなければ、指示を送らず起動失敗にする。
+失敗理由に最後の状態と入力欄を確認できなかった理由を残し、既存の画面保存も維持する。
+Pi・Cursor・Devin など、Claude 以外の入力準備判定は変更しない
+
+この確認は最初の送信の前に行うものであり、送信が stalled になった後の再送を許可しない。
+期限内に遅れて届いた current receipt を受理する既存の方針も変更しない
 
 .. _herdr_pr_review_interfaces_prompt:
 
@@ -698,10 +737,12 @@ ScheduledClock
 :``StatusStep``:
     ``StatusStep(after_s: float, status: AgentStatus)`` は、基準時刻から ``after_s`` 秒後（0以上）に ``status`` になることを表す
 :``AgentScript``:
-    ``AgentScript(kind: str, startup=..., after_prompt=..., output: str = "")`` は、起動に成功するエージェントの筋書きである。
+    ``AgentScript(kind: str, startup=..., after_prompt=..., output: str = "", input_ready_after_s: float = 0)`` は、起動に成功するエージェントの筋書きである。
     ``startup`` は起動からの経過、 ``after_prompt`` は最後の送信からの経過を表し、各 tuple の ``after_s`` は昇順である。
     ``startup`` の既定は ``(1.0, unknown)`` ・ ``(4.0, idle)`` で、probe の判定まで最大 1.1 秒・idle まで最大 4.2 秒に合わせた。
-    ``after_prompt`` の既定は ``(0.5, working)`` ・ ``(30.0, done)`` であり、 ``startup`` は1件以上必要である
+    ``after_prompt`` の既定は ``(0.5, working)`` ・ ``(30.0, done)`` であり、 ``startup`` は1件以上必要である。
+    ``input_ready_after_s`` は起動から入力欄が見えるまでの経過秒数（0以上）である。
+    Claude が ``idle`` ・ ``done`` で、この秒数を過ぎたときだけ ``explain_agent`` が ``live_prompt_box`` を返す
 :``LaunchFailure``:
     ``LaunchFailure(output: str)`` は、起動に失敗してエージェントとして検出されない筋書きである。
     ``output`` は ``read_pane`` が返す端末の出力になる
@@ -847,19 +888,47 @@ PR 修正ループ CLI
 
     herdr-pr-review <PR> --loop [--max-iterations N] [--hold-action skip|fix]
 
-``--max-iterations`` は厳格な正の整数で、review round ではなく実装開始回数を数える。最後の push 後も review と plan を行い、Fix が残れば上限で停止する。上限に達していても Fix が無い検証済み plan は finalization に進む。必須 finalization が完了して初めて正常終了する。``--loop`` が無い状態で loop 専用引数を指定した場合は Herdr 作成前に拒否する。``--loop`` を省いた既存経路とその終了コードは変えない。
+``--max-iterations`` は厳格な正の整数で、review round ではなく実装開始回数を数える。
+最後の push 後も review と plan を行い、Fix が残れば上限で停止する。
+上限に達していても Fix が無い検証済み plan は finalization に進む。
+必須 finalization が完了して初めて正常終了する。
+``--loop`` が無い状態で loop 専用引数を指定した場合は Herdr 作成前に拒否する。
+``--loop`` を省いた既存経路とその終了コードは変えない
 
-CLI は ``ReviewConfig`` と skill syntax を各 phase の起動に再利用し、親の canonical main checkout を使う ``LoopStore``、検証済みの対象 repository を root とする ``GitPrAdapter``、信頼済み CLI source checkout を使う ``HerdrLoopPhases`` を構築する。``GitPrAdapter`` には ``review_timeout_seconds`` を検証 timeout として、CLI が作成する ``LoopStore.session_dir`` 配下の ``logs/`` を永続ログ directory として渡す。``LoopStore.finish()`` は summary のログをこの ``logs/`` の下だけから探す。executor 起動には planner 固有の instruction override を流用しない。
+CLI は ``ReviewConfig`` と skill syntax を各 phase の起動に再利用し、親の canonical main checkout を使う ``LoopStore``、検証済みの対象 repository を root とする ``GitPrAdapter``、信頼済み CLI source checkout を使う ``HerdrLoopPhases`` を構築する。
+``GitPrAdapter`` には ``review_timeout_seconds`` を検証 timeout として、CLI が作成する ``LoopStore.session_dir`` 配下の ``logs/`` を永続ログ directory として渡す。
+``LoopStore.finish()`` は summary のログをこの ``logs/`` の下だけから探す。
+executor 起動には planner 固有の instruction override を流用しない
 
-loop の全 worker のタブ・ペインは、通常 review と同じ親の canonical main checkout を cwd として作成し、その cwd を資源作成の記録にも保存する。公開側 PR でも起動 cwd は親の main checkout とする。信頼済み CLI source checkout は helper command の ``--directory`` / ``--project`` と worker request の ``source_root`` にだけ使い、agent の起動 cwd には使わない。対象 repository は ``main_root`` または ``main_root/public``、executor の編集先は request の ``worktree`` として分離する。
+loop の全 worker のタブ・ペインは、通常 review と同じ親の canonical main checkout を cwd として作成し、その cwd を資源作成の記録にも保存する。
+公開側 PR でも起動 cwd は親の main checkout とする。
+信頼済み CLI source checkout は helper command の ``--directory`` / ``--project`` と worker request の ``source_root`` にだけ使い、agent の起動 cwd には使わない。
+対象 repository は ``main_root`` または ``main_root/public``、executor の編集先は request の ``worktree`` として分離する
 
-``agent_prompt_stalled`` は配達失敗の確証ではないため、プロンプトは再送しない。遅れて始まる worker や活動状態の観測を逃した worker でも、元の phase deadline までに有効な current receipt と入力可能状態を確認できれば成功する。receipt が無ければ、従来どおりその deadline で失敗する。
+``agent_prompt_stalled`` は配達失敗の確証ではないため、プロンプトは再送しない。
+遅れて始まる worker や活動状態の観測を逃した worker でも、元の phase deadline までに有効な current receipt と入力可能状態を確認できれば成功する。
+receipt が無ければ、従来どおりその deadline で失敗する
 
-終了 summary は有効設定と指定元、停止理由、実装開始数と round 数、最後の round に残る finding ID・元分類から最終分類・理由（nativeFix / HoldFix / HoldSkip / Skip の区別）、累積分類数、最後にレビューした HEAD と実際に観測した HEAD、検証 command/result/log、Spec/session/ledger/lock path、残存資源、finalization 各段階と per-Issue 結果、確定 merge SHA、previous run ID と復旧コマンドを表示する。終了値は有効 Fix が 0 で必須 finalization も完了した場合が 0、最後の review 後に上限到達が 5、loop failure が 6、中断が 130。通常 CLI の既存終了値は変わらない。
+終了 summary は有効設定と指定元、停止理由、実装開始数と round 数、最後の round に残る finding ID・元分類から最終分類・理由（nativeFix / HoldFix / HoldSkip / Skip の区別）、累積分類数、最後にレビューした HEAD と実際に観測した HEAD、検証 command/result/log、Spec/session/ledger/lock path、残存資源、finalization 各段階と per-Issue 結果、確定 merge SHA、previous run ID と復旧コマンドを表示する。
+終了値は有効 Fix が 0 で必須 finalization も完了した場合が 0、最後の review 後に上限到達が 5、loop failure が 6、中断が 130。
+通常 CLI の既存終了値は変わらない
 
-Private loop worker は ``LOOP_CONTEXT_V1`` と owner-bound controller request を受け取る。``python -m tools.herdr_pr_review.loop_worker request-inspect`` は worker が作業する前に current ledger request と owner token を検証する。reviewer/planner/executor は version-1 JSON を stdin で ``input-write`` に一度だけ渡し、helper が書き込み先を request の incoming path のみに限定する。既存の入力は上書きしない。reviewer/planner/executor の成果はそれぞれ ``review-complete`` / ``plan-complete`` / ``implementation-complete`` で保存し、executor は pre-commit 結果だけを渡す。成果を作らずに停止する worker は ``fail --reason`` で request に紐づく ``WorkerFailure`` を記録する。controller はその枠を期限を待たずに失敗扱いにし、planner・executor のフェーズは直ちに停止し、review フェーズはほかの reviewer の完了か期限を待ってから停止する。planner 向けの ``request-inspect`` は当該 round の ``manifest_path`` を返す。関連検証、Git/PR/Issue の公開操作と finalization/recovery は controller だけが行う。worker は commit/push/merge、PR/Issue comment、Issue state 更新や復旧を行わない。通常 review/planning も merge・Issue 更新の権限を持たない。
+Private loop worker は ``LOOP_CONTEXT_V1`` と owner-bound controller request を受け取る。
+``python -m tools.herdr_pr_review.loop_worker request-inspect`` は worker が作業する前に current ledger request と owner token を検証する。
+reviewer/planner/executor は version-1 JSON を stdin で ``input-write`` に一度だけ渡し、helper が書き込み先を request の incoming path のみに限定する。
+既存の入力は上書きしない。
+reviewer/planner/executor の成果はそれぞれ ``review-complete`` / ``plan-complete`` / ``implementation-complete`` で保存し、executor は pre-commit 結果だけを渡す。
+成果を作らずに停止する worker は ``fail --reason`` で request に紐づく ``WorkerFailure`` を記録する。
+controller はその枠を期限を待たずに失敗扱いにし、planner・executor のフェーズは直ちに停止し、review フェーズはほかの reviewer の完了か期限を待ってから停止する。
+planner 向けの ``request-inspect`` は当該 round の ``manifest_path`` を返す。
+関連検証、Git/PR/Issue の公開操作と finalization/recovery は controller だけが行う。
+worker は commit/push/merge、PR/Issue comment、Issue state 更新や復旧を行わない。
+通常 review/planning も merge・Issue 更新の権限を持たない
 
-ledger の最初のイベント ``run_started`` には有効設定と指定元を記録する。review フェーズが失敗すると、manifest の ``failure_detail`` （slot ごとの理由を 1 行にまとめたもの。入力一覧の hash には含めない）を付けて ``review_failed`` で停止する。ledger のイベント detail は制御文字を含まない 1 行に正規化する。owner record には controller の ``pid`` と ``session_dir`` を記録し、ledger 作成前の事前確認で失敗した場合は owner record を残さない。
+ledger の最初のイベント ``run_started`` には有効設定と指定元を記録する。
+review フェーズが失敗すると、manifest の ``failure_detail`` （slot ごとの理由を 1 行にまとめたもの。入力一覧の hash には含めない）を付けて ``review_failed`` で停止する。
+ledger のイベント detail は制御文字を含まない 1 行に正規化する。
+owner record には controller の ``pid`` と ``session_dir`` を記録し、ledger 作成前の事前確認で失敗した場合は owner record を残さない
 
 .. _herdr_pr_review_interfaces_finalization:
 

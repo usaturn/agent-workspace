@@ -141,6 +141,21 @@ def _args(fake: FakeHerdr, method: str) -> list[tuple[str, ...]]:
     return [call.args for call in fake.calls if call.method == method]
 
 
+def test_cli_claude_prompt_box_timeout_is_a_launch_failure_without_any_prompt(
+    repo: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_config(home, "ccdo", review=600)
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccdo": [AgentScript(kind="claude", input_ready_after_s=200)]})
+
+    code = _run_cli(["445"], repo=repo, home=home, fake=fake, clock=clock)
+
+    assert code == EXIT_RUN_FAILED
+    assert fake.prompts == ()
+    assert clock.monotonic() == 120
+    assert "default_known_agent_idle_fallback" in capsys.readouterr().out
+
+
 class _ListTabsFails(FakeHerdr):
     def list_tabs(self) -> tuple[TabInfo, ...]:
         raise HerdrError(HerdrErrorCode.EXECUTION_FAILED, "herdr is not running")

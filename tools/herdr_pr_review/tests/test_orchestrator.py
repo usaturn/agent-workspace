@@ -14,6 +14,7 @@ from tools.herdr_pr_review.fake_herdr import (
     StatusStep,
 )
 from tools.herdr_pr_review.herdr import (
+    AgentExplanation,
     AgentInfo,
     AgentStatus,
     CreatedTab,
@@ -370,6 +371,121 @@ def test_blocked_until_the_detect_limit_is_reported_as_blocked(tmp_path: Path) -
     assert fake.prompts == ()
 
 
+@pytest.mark.parametrize(
+    ("kind", "status", "expected_slot_status"),
+    [
+        pytest.param("pi", BLOCKED, SlotStatus.BLOCKED, id="blocked"),
+        pytest.param("claude", WORKING, SlotStatus.LAUNCH_FAILED, id="working"),
+    ],
+)
+def test_final_startup_get_timeout_preserves_the_last_observed_failure(
+    tmp_path: Path, kind: str, status: AgentStatus, expected_slot_status: SlotStatus
+) -> None:
+    clock = ScheduledClock()
+    timed_out_panes: list[str] = []
+
+    class SlowObservationHerdr(FakeHerdr):
+        def run_in_pane(self, pane_id: str, command: str) -> None:
+            clock.advance(0.003)
+            super().run_in_pane(pane_id, command)
+
+        def get_agent(self, target: str, *, timeout_s: float | None = None) -> AgentInfo:
+            delay = 0.004
+            if timeout_s is not None and delay >= timeout_s:
+                clock.advance(timeout_s)
+                timed_out_panes.append(target)
+                raise HerdrError(
+                    HerdrErrorCode.TIMEOUT,
+                    "startup agent observation timed out",
+                    argv=("herdr", "agent", "get", target),
+                )
+            clock.advance(delay)
+            return super().get_agent(target, timeout_s=timeout_s)
+
+    startup = (StatusStep(after_s=0, status=status),)
+    fake = SlowObservationHerdr(
+        clock,
+        {
+            "review-a": [AgentScript(kind=kind, startup=startup)],
+            "review-b": [AgentScript(kind=kind, startup=startup)],
+        },
+    )
+
+    result = _run(fake, clock, _config("review-a", "review-b"), tmp_path)
+
+    assert timed_out_panes == ["w1:p2"]
+    assert clock.monotonic() == pytest.approx(120.006)
+    assert result.status is RunStatus.REVIEW_FAILED
+    assert result.planner is None
+    assert len(result.reviewers) == 2
+    for slot in result.reviewers:
+        assert slot.status is expected_slot_status
+        assert slot.kind == kind
+        assert "最後の観測では状態を取得できませんでした" not in slot.detail
+        assert "timeout" not in slot.detail
+        if status is WORKING:
+            assert "最後の状態: working" in slot.detail
+    assert fake.prompts == ()
+    assert _args(fake, "rename_agent") == []
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_slot_status"),
+    [(BLOCKED, SlotStatus.BLOCKED), (WORKING, SlotStatus.LAUNCH_FAILED)],
+)
+@pytest.mark.parametrize("detect", [1, 120])
+def test_identity_recheck_at_the_detect_limit_reports_the_latest_state(
+    tmp_path: Path, status: AgentStatus, expected_slot_status: SlotStatus, detect: int
+) -> None:
+    clock = ScheduledClock()
+    observations: list[tuple[float, AgentStatus]] = []
+
+    class SlowRecheckHerdr(FakeHerdr):
+        def _observe_delay(self, timeout_s: float | None) -> None:
+            if timeout_s is not None and timeout_s <= 0.3:
+                clock.advance(timeout_s)
+                raise HerdrError(HerdrErrorCode.TIMEOUT, "startup observation timed out")
+            clock.advance(0.3)
+
+        def get_agent(self, target: str, *, timeout_s: float | None = None) -> AgentInfo:
+            self._observe_delay(timeout_s)
+            agent = super().get_agent(target, timeout_s=timeout_s)
+            observations.append((clock.monotonic(), agent.agent_status))
+            return agent
+
+        def explain_agent(self, target: str, *, timeout_s: float | None = None) -> AgentExplanation:
+            self._observe_delay(timeout_s)
+            return super().explain_agent(target, timeout_s=timeout_s)
+
+    state_changes_at = 119.5 if detect == 120 else 0.7
+    ready_at = 119.2 if detect == 120 else 0.5
+    startup = (StatusStep(after_s=0, status=IDLE), StatusStep(after_s=state_changes_at, status=status))
+    fake = SlowRecheckHerdr(
+        clock, {"ccdo": [AgentScript(kind="claude", startup=startup, input_ready_after_s=ready_at)]}
+    )
+
+    result = _run(fake, clock, _config("ccdo", detect=detect), tmp_path)
+
+    assert observations[-1][0] < detect
+    assert observations[-1][1] is status
+    assert clock.monotonic() == pytest.approx(detect)
+    assert result.status is RunStatus.REVIEW_FAILED
+    assert result.planner is None
+    slot = result.reviewers[0]
+    assert slot.status is expected_slot_status
+    assert "最後の状態: idle" not in slot.detail
+    bodies = [body for _, body in fake.notifications]
+    blocked_notices = [body for body in bodies if "承認・質問の画面で止まっています" in body]
+    if status is BLOCKED:
+        assert "承認・質問の画面で止まったまま" in slot.detail
+        assert len(blocked_notices) == 1
+    else:
+        assert "最後の状態: working" in slot.detail
+        assert blocked_notices == []
+    assert fake.prompts == ()
+    assert _args(fake, "rename_agent") == []
+
+
 def test_detected_agent_that_never_becomes_ready_is_a_launch_failure(tmp_path: Path) -> None:
     clock = ScheduledClock()
     startup = (StatusStep(after_s=1.0, status=UNKNOWN),)
@@ -382,6 +498,47 @@ def test_detected_agent_that_never_becomes_ready_is_a_launch_failure(tmp_path: P
     assert slot.kind == "claude"
     assert "種別 claude" in slot.detail
     assert "最後の状態: unknown" in slot.detail
+
+
+def test_claude_without_a_prompt_box_fails_without_sending_and_keeps_the_detection_reason(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    fake = FakeHerdr(clock, {"ccdo": [AgentScript(kind="claude", input_ready_after_s=100)]})
+
+    result = _run(fake, clock, _config("ccdo", detect=6), tmp_path)
+
+    slot = result.reviewers[0]
+    assert slot.status is SlotStatus.LAUNCH_FAILED
+    assert "default_known_agent_idle_fallback" in slot.detail
+    assert fake.prompts == ()
+    assert clock.monotonic() == 6
+
+
+def test_five_reviewers_do_not_receive_any_prompt_before_slow_claude_has_an_input_box(tmp_path: Path) -> None:
+    clock = ScheduledClock()
+    commands = ("ccdo", "dev", "piccd", "pigo", "pigs")
+    fake = FakeHerdr(
+        clock,
+        {
+            "ccdo": [AgentScript(kind="claude", input_ready_after_s=10)],
+            "dev": [AgentScript(kind="devin")],
+            "piccd": [AgentScript(kind="pi")],
+            "pigo": [AgentScript(kind="pi")],
+            "pigs": [AgentScript(kind="pi")],
+        },
+    )
+
+    def before_input_box() -> None:
+        assert fake.prompts == ()
+
+    clock.schedule(9.5, before_input_box)
+    result = _run(fake, clock, _config(*commands, detect=20, review=120), tmp_path)
+
+    assert result.status is RunStatus.REVIEW_FAILED
+    assert [args[1] for args in _args(fake, "run_in_pane")] == list(commands)
+    assert len(fake.prompts) == 5
+    methods = [call.method for call in fake.calls]
+    assert max(index for index, method in enumerate(methods) if method == "run_in_pane") < methods.index("get_agent")
+    assert len({target for target, _ in fake.prompts}) == 5
 
 
 @pytest.mark.parametrize("kind", ["unknown", "codex"])
@@ -634,10 +791,10 @@ class _VanishingHerdr(FakeHerdr):
         self._now = clock.monotonic
         self._vanish_after = vanish_after
 
-    def get_agent(self, target: str) -> AgentInfo:
+    def get_agent(self, target: str, *, timeout_s: float | None = None) -> AgentInfo:
         if self._now() >= self._vanish_after:
             raise HerdrError(HerdrErrorCode.AGENT_NOT_FOUND, f"agent target {target} not found")
-        return super().get_agent(target)
+        return super().get_agent(target, timeout_s=timeout_s)
 
 
 def test_vanished_agent_is_notified_once_and_times_out(tmp_path: Path) -> None:
@@ -938,10 +1095,10 @@ class _FlakyHerdr(FakeHerdr):
         self._now = clock.monotonic
         self._window = (fail_from, fail_until)
 
-    def get_agent(self, target: str) -> AgentInfo:
+    def get_agent(self, target: str, *, timeout_s: float | None = None) -> AgentInfo:
         if self._window[0] <= self._now() < self._window[1]:
             raise HerdrError(HerdrErrorCode.EXECUTION_FAILED, "herdr did not answer")
-        return super().get_agent(target)
+        return super().get_agent(target, timeout_s=timeout_s)
 
 
 def test_write_during_failed_observations_still_counts_for_its_writer(tmp_path: Path) -> None:
