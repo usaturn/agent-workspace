@@ -6,7 +6,14 @@ from pathlib import Path
 import pytest
 
 from tools.herdr_pr_review.fake_herdr import AgentScript, FakeClock, FakeHerdr, StatusStep
-from tools.herdr_pr_review.herdr import AgentStatus, CommandResult, HerdrError, HerdrErrorCode, SplitDirection
+from tools.herdr_pr_review.herdr import (
+    AgentInfo,
+    AgentStatus,
+    CommandResult,
+    HerdrError,
+    HerdrErrorCode,
+    SplitDirection,
+)
 from tools.herdr_pr_review.herdr_cli import CliHerdrClient
 from tools.herdr_pr_review.phase_runtime import StartupOutcome, StartupRequest, launch_and_wait
 
@@ -386,6 +393,70 @@ def test_startup_observations_use_only_the_remaining_deadline_budget(observation
     observations = [(started, limit) for argv, started, limit in runner.calls if argv[1] == "agent"]
     assert observations
     assert all(limit is not None and 0 < limit <= 1 - started for started, limit in observations)
+
+
+@pytest.mark.parametrize("status", [AgentStatus.BLOCKED, AgentStatus.WORKING])
+@pytest.mark.parametrize(
+    ("pane_count", "run_delay", "get_delay", "timeout_s"),
+    [
+        pytest.param(2, 0.003, 0.004, 120.0, id="two-panes"),
+        pytest.param(1, 0.0, 0.2, 0.8, id="one-pane"),
+    ],
+)
+def test_deadline_timeout_without_a_new_agent_preserves_the_last_observation(
+    status: AgentStatus, pane_count: int, run_delay: float, get_delay: float, timeout_s: float
+) -> None:
+    clock = FakeClock()
+    kind = "pi" if status is AgentStatus.BLOCKED else "claude"
+    last_agents: dict[str, AgentInfo] = {}
+    successful_observations: list[tuple[str, AgentStatus | None]] = []
+    timed_out_panes: list[str] = []
+    notifications: list[tuple[str, AgentStatus | None]] = []
+
+    def runner(argv: Sequence[str], *, timeout_s: float | None) -> CommandResult:
+        if tuple(argv[1:3]) == ("pane", "run"):
+            clock.advance(run_delay)
+            return CommandResult(argv=tuple(argv), exit_code=0, stdout="", stderr="")
+        assert tuple(argv[1:3]) == ("agent", "get")
+        assert timeout_s is not None
+        pane_id = argv[3]
+        clock.advance(min(get_delay, timeout_s))
+        if get_delay >= timeout_s:
+            timed_out_panes.append(pane_id)
+            raise subprocess.TimeoutExpired(argv, timeout_s)
+        agent = AgentInfo.model_validate(
+            {
+                "agent": kind,
+                "agent_status": status,
+                "pane_id": pane_id,
+                "tab_id": "w1:t1",
+                "workspace_id": "w1",
+                "agent_session": f"session-{len(successful_observations)}",
+            }
+        )
+        last_agents[pane_id] = agent
+        successful_observations.append((pane_id, status))
+        stdout = json.dumps({"result": {"type": "agent_info", "agent": agent.model_dump(mode="json")}})
+        return CommandResult(argv=tuple(argv), exit_code=0, stdout=stdout, stderr="")
+
+    pane_ids = tuple(f"w1:p{number}" for number in range(1, pane_count + 1))
+    outcomes = launch_and_wait(
+        CliHerdrClient(workspace_id="w1", runner=runner),
+        clock,
+        tuple(StartupRequest(pane_id, "review") for pane_id in pane_ids),
+        timeout_s=timeout_s,
+        on_status=lambda pane_id, observed: notifications.append((pane_id, observed)),
+    )
+
+    assert timed_out_panes == [pane_ids[-1]]
+    assert clock.monotonic() == pytest.approx(run_delay * pane_count + timeout_s)
+    assert notifications == successful_observations
+    for outcome in outcomes:
+        assert not outcome.ready
+        assert outcome.agent == last_agents[outcome.pane_id]
+        assert outcome.last_status is status
+        assert outcome.last_error is None
+        assert outcome.launch_error is None
 
 
 @pytest.mark.parametrize("kind", ["pi", "cursor", "devin"])

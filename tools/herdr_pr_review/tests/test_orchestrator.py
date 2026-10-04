@@ -370,6 +370,64 @@ def test_blocked_until_the_detect_limit_is_reported_as_blocked(tmp_path: Path) -
     assert fake.prompts == ()
 
 
+@pytest.mark.parametrize(
+    ("kind", "status", "expected_slot_status"),
+    [
+        pytest.param("pi", BLOCKED, SlotStatus.BLOCKED, id="blocked"),
+        pytest.param("claude", WORKING, SlotStatus.LAUNCH_FAILED, id="working"),
+    ],
+)
+def test_final_startup_get_timeout_preserves_the_last_observed_failure(
+    tmp_path: Path, kind: str, status: AgentStatus, expected_slot_status: SlotStatus
+) -> None:
+    clock = ScheduledClock()
+    timed_out_panes: list[str] = []
+
+    class SlowObservationHerdr(FakeHerdr):
+        def run_in_pane(self, pane_id: str, command: str) -> None:
+            clock.advance(0.003)
+            super().run_in_pane(pane_id, command)
+
+        def get_agent(self, target: str, *, timeout_s: float | None = None) -> AgentInfo:
+            delay = 0.004
+            if timeout_s is not None and delay >= timeout_s:
+                clock.advance(timeout_s)
+                timed_out_panes.append(target)
+                raise HerdrError(
+                    HerdrErrorCode.TIMEOUT,
+                    "startup agent observation timed out",
+                    argv=("herdr", "agent", "get", target),
+                )
+            clock.advance(delay)
+            return super().get_agent(target, timeout_s=timeout_s)
+
+    startup = (StatusStep(after_s=0, status=status),)
+    fake = SlowObservationHerdr(
+        clock,
+        {
+            "review-a": [AgentScript(kind=kind, startup=startup)],
+            "review-b": [AgentScript(kind=kind, startup=startup)],
+        },
+    )
+
+    result = _run(fake, clock, _config("review-a", "review-b"), tmp_path)
+
+    assert timed_out_panes == ["w1:p2"]
+    assert clock.monotonic() == pytest.approx(120.006)
+    assert result.status is RunStatus.REVIEW_FAILED
+    assert result.planner is None
+    assert len(result.reviewers) == 2
+    for slot in result.reviewers:
+        assert slot.status is expected_slot_status
+        assert slot.kind == kind
+        assert "最後の観測では状態を取得できませんでした" not in slot.detail
+        assert "timeout" not in slot.detail
+        if status is WORKING:
+            assert "最後の状態: working" in slot.detail
+    assert fake.prompts == ()
+    assert _args(fake, "rename_agent") == []
+
+
 def test_detected_agent_that_never_becomes_ready_is_a_launch_failure(tmp_path: Path) -> None:
     clock = ScheduledClock()
     startup = (StatusStep(after_s=1.0, status=UNKNOWN),)

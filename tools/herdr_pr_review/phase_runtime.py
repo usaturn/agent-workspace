@@ -138,6 +138,14 @@ def launch_and_wait(
                     raise HerdrError(HerdrErrorCode.INVALID_RESPONSE, "startup agent pane identity does not match")
                 input_ready = _confirm_input_ready(herdr, clock, agent, deadline=deadline)
             except HerdrError as error:
+                if (
+                    error.code == HerdrErrorCode.TIMEOUT
+                    and clock.monotonic() >= deadline
+                    and observed is None
+                    and pane_id in statuses
+                ):
+                    pending.pop(pane_id)
+                    continue
                 # A deadline-limited query must not erase the preceding readiness evidence.
                 if not (
                     error.code == HerdrErrorCode.TIMEOUT
