@@ -73,6 +73,7 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 - 最初に controller が提示した `python -m tools.herdr_pr_review.loop_worker request-inspect --request "$REQUEST" --main-root "$MAIN_ROOT"` を含む完全な `uv run ...` command を実行する。成功 JSON の role=`reviewer` と run/round/phase/repository/PR/HEAD が marker・依頼と完全一致することを確認する。これは現在の request hash と owner token を検証する private helper であり、エージェントの署名認証ではない。失敗・古さ・不一致なら成果を書かずに停止し、再送もしない（停止理由は末尾の `fail` 手順で記録する）。
 - controller が示す `review-prepare` command の `--model-name` placeholder だけを、実行ランタイムが提示する正確な model ID へ置き換えて一度実行する。返された pinned HEAD の fresh `worktree`、`draft`、`state_file`、destination、`previous_review` 以外を探したり再構成したりしない。`previous_review` がある場合も `## Review history` の履歴行だけを参照し、過去の指摘を今回の入力・finding・receiptとして扱わない。今回の finding sidecar は現在の pinned HEAD を独立にレビューして作る。通常のレビュー手順のうち PR/head の再解決、worktree/helper の手動作成、ライブ destination の読取、save/cleanup、PR comment、時間予算・委譲は行わない。
 - その fresh worktree の現在 PR 全体差分とコードを review し、本文を返却された draft に保存する。
+- 候補一覧の JSON（review-findings）は作らない。`findings_draft` を使わず、`--findings` も付けない（loop への組み込みは別の Issue で扱う）。
 - 判断の記録は読み書きしない（loop はまだ判断の記録を使わない）。[指摘の根拠と判断の記録の規約](../../../.agents/skills/pr-review/references/evidence.md)を読み、「実行による確認と判断の記録」の規則のうち判断済みの指摘を除くものを同じく適用する。前回の修正の範囲は、`previous_review` の Review history の最後の行の HEAD を起点に求め、`前回の修正との関係` の欄は書かない（規約の 6.1 節）。sidecar の `content` には、指摘の本文と同じ根拠の欄（`再現` から `同種箇所` まで）を複数行で入れ、`id` は Markdown の指摘 ID と同じ値にする。JSON のキーは足さない。
 - GitHub の差分 API を使う場合も PR と repository を明示し、取得前後の `headRefOid` が controller request の固定 SHA と一致することを確認する。不一致・確認不能なら成功扱いにせず停止する。live HEAD が進んだ状態の diff を固定 HEAD のレビューに混ぜない。finding ID は一意な安全な ID、content は現在のレビュー指摘の根拠を含む本文とする。controller が提示した `input-write` command に、shell-safe に single-quote した version-1 JSON を here-string で標準入力から渡す。incoming path へ直接 Write/Edit したり、別 path を選んだりしない。input-write は完全な JSON で一度だけ実行する。既存の入力は上書きできないため、拒否されたら再実行せず停止する。`previous_review` から過去の finding を今回の sidecar に移さない。
 
@@ -165,6 +166,7 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
      WT=$(printf '%s' "$SESSION_JSON" | jq -r .worktree)
      STATE_FILE=$(printf '%s' "$SESSION_JSON" | jq -r .state_file)
      DRAFT=$(printf '%s' "$SESSION_JSON" | jq -r .draft)
+     FINDINGS_DRAFT=$(printf '%s' "$SESSION_JSON" | jq -r .findings_draft)
      DESTINATION=$(printf '%s' "$SESSION_JSON" | jq -r .destination)
      MODEL_NAME=$(printf '%s' "$SESSION_JSON" | jq -r .model_name)
      MODEL_SOURCE=$(printf '%s' "$SESSION_JSON" | jq -r .model_source)
@@ -236,7 +238,7 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 
    - 完成したレビュー本文を `create` が返した `$DRAFT` へ書く。`$DRAFT` はメインリポジトリと `$WT` の外部にあり、保存するまではレビュー本文がここにしか無い。保存後は手順 9 の `cleanup` がセッションディレクトリごと削除する。あとで見返す必要がある内容は `$DRAFT` の本文に含め、セッションディレクトリにしか無いファイルを残さない。保存先と draft は `create` が確定して返した `$DESTINATION`・`$DRAFT` のみを使い、パスを自分で組み立てない。
    - 時間切れでも HEAD チェックやフィンガープリント検証を飛ばさない。保存拒否時は上書きせず、エラーと保存前 draft の場所を報告する。
-   - 保存は `uv run --no-project python "$HELPER" save --state "$STATE_FILE"` だけを実行する。`save` は共有ロック（Git 共通ディレクトリの `flock`）で最終検証とアトミックなコピーを直列化し、保存直前の検証として、確定した `$DESTINATION` が create 時フィンガープリントと一致することを確認してからアトミックに保存する。`reviews/` 配下の無関係な他モデルのファイルも、`reviews/` 外のメインリポジトリの変更（tracked ファイルの編集、untracked ファイルの追加、HEAD・branch の移動）も `save` を妨げない。ただし確定した `$DESTINATION` はこのセッションが保存するまで不変でなければならない。resolved path は `reviews/` 外への脱出検証だけに使い、fingerprint とアトミックな置換は lexical destination entry を対象にする。同じ PR・モデルの再レビューでは内容全体を上書きし、別名ファイルは作らない。
+   - 保存は `uv run --no-project python "$HELPER" save --state "$STATE_FILE" --findings` だけを実行する（候補一覧の JSON を直せないときだけ `--findings` を外す。「候補一覧の JSON」の節）。`--findings` では、レビューファイルを保存する前に、候補一覧の下書き `$FINDINGS_DRAFT` を検査してレビューファイルと突き合わせる。`save` は共有ロック（Git 共通ディレクトリの `flock`）で最終検証とアトミックなコピーを直列化し、保存直前の検証として、確定した `$DESTINATION` が create 時フィンガープリントと一致することを確認してからアトミックに保存する。`reviews/` 配下の無関係な他モデルのファイルも、`reviews/` 外のメインリポジトリの変更（tracked ファイルの編集、untracked ファイルの追加、HEAD・branch の移動）も `save` を妨げない。ただし確定した `$DESTINATION` はこのセッションが保存するまで不変でなければならない。resolved path は `reviews/` 外への脱出検証だけに使い、fingerprint とアトミックな置換は lexical destination entry を対象にする。同じ PR・モデルの再レビューでは内容全体を上書きし、別名ファイルは作らない。
    - 途中確認用の `uv run --no-project python "$HELPER" verify --state "$STATE_FILE"` は残してよいが、`verify` も同じ共有ロックと上記の destination フィンガープリント検証を行う。ただし保存の安全性はその事前実行に依存しない。
    - 別モデルのレビュー結果は、`create` が返した `$DESTINATION` に従って同じ PR ディレクトリ内の別ファイルへ保存する。レビュー成果物を `$WT` 内には書かない。
 9. **後片付けと報告**:
@@ -277,6 +279,10 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 - **入力・環境の変化**: PR が外部からの入力（エージェントの出力、利用者の文章、ファイル、環境変数）を受け付けるコードや、新しい作業環境（新しい worktree、サブプロセス、一時ディレクトリ）で動くコードを含むときは、少なくとも 1 つの入力・環境の変化を試す（例: 複数行・空・非 ASCII の文章、区切り文字を含む値、仮想環境の無い作業ディレクトリ、submodule の状態の違い、空白を含むパス）。試せないときは、Review coverage の未実施の検証に理由を書く
 - **「安全か」と「動くか」**: 拒否・停止を確かめたことを、通常の利用経路で目的の操作が完了する根拠にしない。「失敗時は安全側（停止側）に倒れる」だけを理由に、実環境で確かめていない挙動を問題なしとしない。Review coverage の「実行した確認」に、入口ごとに「<条件> → 動く／止まる」を書く
 - **同種箇所**: 欠陥を 1 つ確かめたら、守るべき性質を 1 文にし、PR の差分の全ファイルで同じパターンを検索する。該当箇所はすべて同じ 1 件の指摘の `同種箇所` にまとめ、実際に実行した検索のコマンドを書く（実行していないコマンドを書かない）。別の指摘に分けない
+- **同じ種類の別の入力**: 欠陥を確かめた性質ごとに、同じ性質に反しうる別の入力（同じ文法の別の書き方、同じ状態の別の値、境界の値）を挙げて実行する。報告された入力の形（例: inline link の `[text](url)`）だけで性質を書かない。結果は候補一覧の `variants` に、確かめなかった入力も理由を付けて書く（[規約](../../../.agents/skills/pr-review/references/evidence.md)の 2 章）
+- **条件を述べる文書との照合**: PR が、受け付ける・拒否する状態や、動く・止まる条件を変えたときは、その条件を述べている README・スキル・`interfaces.rst`・ヘルプを検索し、両方向から照合する（文書が述べる条件を実装が満たすか、実装の新しい条件を文書が正しく述べているか）。結果は候補一覧の `statement_sites` に書き、食い違いは指摘にする
+- **安全性の経路**: 資格情報・秘密情報が想定していない相手へ渡る、意図した範囲の外を書き換える・削除する、権限の確認や書き込み前の検査を迂回できる、のどれかに当たる指摘は、経路（入口・入力・環境と、渡る先・書き換える先、または迂回される検査）を `内容` と候補一覧の `failure_scenario` に書く。重大度を引き上げるかどうかは決めない（review-fix-planning の安全性の再評価だけで判断する）
+- **判断しなかったもの**: 読まなかった範囲、確かめなかった観点・入力は、Review coverage と候補一覧の `coverage.declined` に、対象と理由を書く。無ければ「無し」と書く
 - **前回の修正の重点確認**: 前回の修正の範囲（手順 3）がある場合は、その変更が新しく足した仕組み・拒否条件・規則の写しと、「同じ規則」「同等」などの主張を重点的に確かめる。規則の写しは写し元と同じ入力で比べ、主張は実行して確かめる
 - **判断済みの指摘**: 判断の記録で `skip`（対応しない）の判断と同じ問題は、新しい根拠（形式の定義元 8.2 節）が無ければ active にせず、`## Decided findings`（テンプレートどおり `## Pending previous findings` の後、`## Test suggestions` の前）に書く。新しい根拠があれば active にして `見直しの根拠` を書く。表現の違い、別の席が同じ指摘を出したこと、重大度の表記だけの引き上げは、新しい根拠に当たらない
 - **D1 の材料**: 実行時の挙動についての全指摘に `利用経路` と `結果の種類` を、全指摘に `PR 起因` を書く。採否（Fix・Skip）は決めない
@@ -432,6 +438,18 @@ Merge recommendation の判定基準:
 - **Approve**: 上記に該当せず、【検証済み】の Critical / High が 0 件で残る指摘が Medium 以下または【要設計判断】のみ。補助委譲の省略・中断だけで本体が必要範囲を確認済みなら判定を悪化させない
 - 実行時の挙動についての Critical / High は、実行した再現が無ければ【確認推奨】になるため、Request changes の根拠にならず、Needs manual verification の条件（active な【確認推奨】の High 以上）に入る。Decided findings は件数・判定に数えない
 
+## 候補一覧の JSON
+
+レビューファイルの指摘を、機械で読める候補一覧（[review-findings](../../../.agents/review-findings.md) の `kind: "candidates"`、`source: "reviewer"`）にも書く。review-verify がこれを読み、全レビュアーの候補を確かめてまとめる。
+
+- 書く場所は `create` が返した `$FINDINGS_DRAFT` だけにする。保存は手順 8 の `save --state "$STATE_FILE" --findings` で行う。helper が候補一覧を検査してレビューファイルと突き合わせてから、レビューファイルと一緒に `findings/<model>-<HEAD 先頭 12 文字>.json` に保存する。どちらかの検査に通らなければ、どちらも保存しない
+- `findings` はレビューファイルの active な指摘（Critical〜Info）と同じ ID・重大度・位置にし、`unverified_candidates` は Unverified candidates と同じ ID にする。Decided・Pending・Resolved は入れない
+- 指摘ごとに、レビューファイルの欄（再現・利用経路・結果の種類・PR 起因・同種箇所・前回の修正との関係）の値に加えて、`failure_scenario`（入口・入力・環境・操作の順番・期待する結果・実際の結果）、`property`（守るべき性質）、`variants`、`statement_sites` を書く。`suggested_fix` には推奨対応を書くが、仮説として書き、確かめていないことを確かめたと書かない
+- `reviewed_head` と `base` は固定した `$PR_HEAD` と merge-base の 40 文字、`skill` は読んだ SKILL.md のリポジトリ相対パスと `sha256sum` の値、`timing` は Review timing と同じ開始・終了・秒数、`coverage` は読んだ範囲・実行した確認・判断しなかったもの（`declined`）にする
+- 保存の前に、`uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" validate "$FINDINGS_DRAFT"` と `uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" check-pair "$DRAFT" "$FINDINGS_DRAFT"` で確かめる（`save` も同じ検査をする）
+- 検査に通らず、予約枠の中で直せないときは、`save --state "$STATE_FILE"`（`--findings` なし）でレビューファイルだけを保存し、Review coverage に「候補一覧の JSON なし（<理由>）」と書く。review-verify はそのレビューファイルを自由記述として読む
+- 秘密の値を書かない
+
 ## 出力前セルフチェック
 
 - 冒頭の `対象 PR` 行から引数を読み取り、未指定判定（空欄・プレースホルダ残存）を正しく行ったか
@@ -453,7 +471,8 @@ Merge recommendation の判定基準:
 - `MAIN_ROOT` は PR URL の `owner/repository` と `origin` の照合で確定したか（親=toplevel、`usaturn/maatlog`=検証済み `public/`、その他は停止）。`merge-base HEAD "$PR_HEAD"` の成功を確認したか
 - `create` が返した `model_name`、`draft`、`destination`、`previous_review` を変更・再構築せず使用したか
 - 正確な `$MODEL_NAME`（システムプロンプトの `You are powered by <MODEL>`）を `--model-name "$MODEL_NAME"` で渡し、filename から推測していないか
-- `save` を `--state "$STATE_FILE"` だけで実行し、caller-selected path を渡していないか
+- `save` を `--state "$STATE_FILE"` と `--findings` だけで実行し、caller-selected path を渡していないか
+- 候補一覧の JSON をレビューファイルと同じ指摘（ID・重大度・位置）で書き、`variants`・`statement_sites`・`coverage.declined` を埋めて `--findings` で保存したか。保存できなかったときは、Review coverage に「候補一覧の JSON なし」と理由を書いたか
 - `save` の返却した destination が存在し、最終応答にその完全パスを記載したか
 - 同じ PR・モデルの再レビューで既存ファイルの内容全体を上書きし、別名ファイルを作っていないか
 - レビュー成果物が `create` が返した `$DESTINATION` に書かれ、`$WT` 配下に無いか

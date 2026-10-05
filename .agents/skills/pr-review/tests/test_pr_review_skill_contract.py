@@ -711,6 +711,7 @@ def shared_rules(content: str) -> str:
         content[start:end]
         .replace("../../../.agents/skills/pr-review/references/", "references/")
         .replace("../../../.agents/review-records.md", "../../review-records.md")
+        .replace("../../../.agents/review-findings.md", "../../review-findings.md")
     )
 
 
@@ -940,3 +941,84 @@ def test_time_budget_keeps_decided_findings_out_of_the_counts() -> None:
     content = read(BUDGET_REFERENCE)
     assert "Decided findings（判断の記録で対応しないと判断済みの指摘）は件数・判定に数えない" in content
     assert "【確認推奨】として残し、【検証済み】にしない" in content
+
+
+# Issue #547: 探す工程の観点と、候補一覧の JSON（review-findings v1）。
+
+FINDINGS_LINKS = {
+    AGENTS_SKILL: "../../review-findings.md",
+    CLAUDE_SKILL: "../../../.agents/review-findings.md",
+    DEVIN_SKILL: "../../../.agents/review-findings.md",
+}
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_shared_review_rules_cover_the_issue_547_perspectives(skill: Path) -> None:
+    rules = read(skill).split("## 実行による確認と判断の記録", 1)[1].split("\n## ", 1)[0]
+    for required in (
+        "**同じ種類の別の入力**",
+        "`variants`",
+        "**条件を述べる文書との照合**",
+        "両方向",
+        "`statement_sites`",
+        "**安全性の経路**",
+        "重大度を引き上げるかどうかは決めない",
+        "**判断しなかったもの**",
+        "`coverage.declined`",
+    ):
+        assert required in rules, required
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_candidates_json_section_defines_writing_and_saving(skill: Path) -> None:
+    content = read(skill)
+    assert content.index("## 候補一覧の JSON") < content.index("## 出力前セルフチェック")
+    section = content.split("## 候補一覧の JSON", 1)[1].split("\n## ", 1)[0]
+    for required in (
+        f"[review-findings]({FINDINGS_LINKS[skill]})",
+        "`$FINDINGS_DRAFT`",
+        'save --state "$STATE_FILE" --findings',
+        "findings/<model>-<HEAD 先頭 12 文字>.json",
+        "`failure_scenario`",
+        "`property`",
+        "`suggested_fix`",
+        "仮説",
+        'review_findings.py" validate',
+        "check-pair",
+        "候補一覧の JSON なし",
+    ):
+        assert required in section, required
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_procedure_pins_and_saves_the_findings_draft(skill: Path) -> None:
+    content = read(skill)
+    procedure = content.split("## 手順", 1)[1].split("\n## ", 1)[0]
+    assert "FINDINGS_DRAFT=$(printf '%s' \"$SESSION_JSON\" | jq -r .findings_draft)" in procedure
+    assert 'save --state "$STATE_FILE" --findings' in procedure
+    check = content.split("## 出力前セルフチェック", 1)[1]
+    assert "候補一覧の JSON" in check
+    assert "`--findings`" in check
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_private_loop_does_not_write_the_candidates_json(skill: Path) -> None:
+    private = read(skill).split("## PR 修正ループの private review request", 1)[1].split("\n## 手順", 1)[0]
+    assert "候補一覧の JSON（review-findings）は作らない" in private
+
+
+def test_claude_skill_allows_review_findings_commands() -> None:
+    frontmatter = read(CLAUDE_SKILL).split("---", 2)[1]
+    assert "Bash(uv run --no-project python *review_findings.py *)" in frontmatter
+    assert "Bash(sha256sum *)" in frontmatter
+
+
+def test_evidence_reference_covers_variants_statement_sites_and_the_json() -> None:
+    content = read(EVIDENCE_REFERENCE)
+    inputs = content.split("## 2. 入力・環境の変化", 1)[1].split("\n## ", 1)[0]
+    assert "### 同じ種類の別の入力" in inputs and "`variants`" in inputs
+    same = content.split("## 5. 同種箇所の検索", 1)[1].split("\n## ", 1)[0]
+    assert "`variants`" in same
+    focus = content.split("### 6.2 重点的に確かめること", 1)[1].split("\n### ", 1)[0]
+    assert "**条件の変更**" in focus and "`statement_sites`" in focus
+    assert "## 10. 候補一覧の JSON" in content
