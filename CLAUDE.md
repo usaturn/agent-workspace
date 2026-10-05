@@ -77,6 +77,14 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 - 永続シェルで `export HOME=...` しない。一時ホームが必要な検証は `env HOME="$tmpdir" ...` のワンショットに限る
 - Gitleaks は `.devcontainer/install_beforehand.bash` と同じ approved pin を使う。Dev Container では再導入しない
 
+## 一時ファイル・ディレクトリの削除
+
+rm / rmdir の削除対象にシェル変数を使う場合は、各変数に ${VAR:?} 形式の空値ガードを付け、パス全体を引用すること。
+
+例: rm -rf -- "${T:?}/${n:?}"
+
+この規則はサブエージェントが実行するコマンドにも適用すること。
+
 ### 検証前のルート確認
 
 - Agent は親リポジトリから起動し、`repository-ownership` で変更対象を決める。選んだ repository の作業対象 root へ移って検証する。変更用 worktree は、その repository の `origin/main` から作成する
