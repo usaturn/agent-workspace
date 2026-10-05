@@ -188,7 +188,7 @@ def test_statement_sites_are_searched_by_old_wording_and_state_names(skill: Path
     for part in (cycle, fix_check):
         assert "状態・操作・コマンドの名前" in part
     assert "書き換える前の記述の語" in fix_check
-    assert "git -C \"$MAIN_ROOT\" diff <from>..<to> --" in fix_check
+    assert 'git -C "$MAIN_ROOT" diff <from>..<to> --' in fix_check
 
 
 @pytest.mark.parametrize("skill", SKILLS)
