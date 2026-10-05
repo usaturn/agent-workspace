@@ -364,8 +364,8 @@ The decision rules and **Ending a round** do not depend on this repository. Step
 | Excuse | Reality |
 |---|---|
 | "It is bounded, so no Spec" | The user's instruction outranks the skill. Write one on all three paths |
-| "The reviewer's suggested fix makes the reported input pass, so adopt it" | A suggested fix is a hypothesis. Check it against every variant the verified list marks `violates` (PR #542: the suggested regex left reference links) |
-| "The fix is small; the fix check is overhead" | A fix that adds a condition leaves the documents stating the old one (PR #542). The fix check costs minutes; a missed one costs another round |
+| "The reviewer's suggested fix makes the reported input pass, so adopt it" | A suggested fix is a hypothesis. Check it against every variant the verified list marks `violates` |
+| "The fix is small; the fix check is overhead" | A fix that adds a condition can leave documents stating the old one. The fix check costs minutes; a missed one costs another round |
 | "I presented the whole plan, so approval is implied" | Presenting is not approving. Wait for an explicit go-ahead |
 | "It reproduces at HEAD, so it is a Fix" | Reproducing shows validity. A preexisting problem is Skip with carry-over; check the base |
 | "The docstring is factually wrong, so fix it" | A wrong statement is judged by its consequence. A Low doc finding is Skip |

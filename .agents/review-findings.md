@@ -100,56 +100,121 @@ pr-review のレビュアーが、レビューファイルと同じ指摘を書�
   "schema": "review-findings/v1",
   "kind": "candidates",
   "source": "reviewer",
-  "pr": {"repository": "usaturn/maatlog-poc", "number": 542},
-  "reviewed_head": "30f27c22a4a27b84ecf43a2ef23a3b10f2ce421a",
-  "base": "e342dc8b6cb7fdc1f2c1f9a3d2b8c46b5a0a1f23",
-  "reviewer": {"model": "claude-opus-5-5", "runtime": "claude-code", "review_file": "claude-opus-5-5.md"},
-  "skill": {"path": ".claude/skills/pr-review/SKILL.md", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
-  "timing": {"started_at": "2026-10-04T01:00:00Z", "finished_at": "2026-10-04T01:40:00Z", "seconds": 2400},
+  "pr": {
+    "repository": "usaturn/maatlog-poc",
+    "number": 900
+  },
+  "reviewed_head": "9000000000000000000000000000000000000abc",
+  "base": "8000000000000000000000000000000000000abc",
+  "reviewer": {
+    "model": "claude-opus-5-5",
+    "runtime": "claude-code",
+    "review_file": "claude-opus-5-5.md"
+  },
+  "skill": {
+    "path": ".claude/skills/pr-review/SKILL.md",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  },
+  "timing": {
+    "started_at": "2026-10-04T01:00:00Z",
+    "finished_at": "2026-10-04T01:40:00Z",
+    "seconds": 2400
+  },
   "coverage": {
-    "read": ["PR の差分全体", "README.md の loop の節"],
-    "checks": [{"command": "uv run --no-project python <SCRATCH>/repro.py", "result": "リンクの箇条書きを完了済みの checkbox と数える"}],
-    "declined": [{"target": "tools/herdr_pr_review/interfaces.rst の全文", "reason": "時間切れ。loop の節だけ読んだ"}]
+    "read": [
+      "PR の差分全体",
+      "README.md の取り込みの節"
+    ],
+    "checks": [
+      {
+        "command": "uv run --no-project python <SCRATCH>/repro.py",
+        "result": "+09:00 付きの日時を UTC として読む"
+      }
+    ],
+    "declined": [
+      {
+        "target": "docs/usage.rst の全文",
+        "reason": "時間切れ。取り込みの節だけ読んだ"
+      }
+    ]
   },
   "findings": [
     {
       "id": "M-1",
       "severity": "Medium",
       "confidence": "verified",
-      "title": "リンクの箇条書きを完了済みの checkbox と数える",
-      "locations": ["tools/herdr_pr_review/loop_finalize.py:88"],
-      "detected_head": "30f27c22a4a2",
+      "title": "オフセット付きの日時を UTC として読む",
+      "locations": [
+        "src/schedule/importer.py:41"
+      ],
+      "detected_head": "900000000000",
       "reproduction": {
         "status": "executed",
-        "commands": ["uv run --no-project python <SCRATCH>/repro.py"],
+        "commands": [
+          "uv run --no-project python <SCRATCH>/repro.py"
+        ],
         "place": "PR head の隔離 worktree。repro.py は追加スクラッチに置いた",
-        "conditions": "PR 本文に `- [x](https://example.com)` を含める",
-        "result": "終了コード 0。未完了の checkbox を 0 件と数え、finalize が進む"
+        "conditions": "CSV の日時の列に `2026-10-05T09:00:00+09:00` を書く",
+        "result": "終了コード 0。予定を 2026-10-05T09:00:00Z として取り込み、9 時間ずれる"
       },
-      "usage_path": {"value": "normal", "detail": "loop の finalize。PR 本文に参照のリンクを箇条書きで書く"},
-      "result_kind": {"value": "wrong_result", "detail": "未完了の項目があるのに完了として進む"},
-      "pr_relation": {"value": "introduced", "basis": "1077b78 が入れた正規表現。base には無い"},
-      "same_kind": {"property": "checkbox は `- [ ] ` か `- [x] ` で始まる行だけ", "range": "PR の差分", "search": "rg -n 'CHECKBOX' tools/herdr_pr_review", "result": "他に無し"},
+      "usage_path": {
+        "value": "normal",
+        "detail": "README の手順どおり CSV を取り込む"
+      },
+      "result_kind": {
+        "value": "wrong_result",
+        "detail": "予定の時刻が 9 時間ずれる"
+      },
+      "pr_relation": {
+        "value": "introduced",
+        "basis": "この PR が追加した parse_time()。base には無い"
+      },
+      "same_kind": {
+        "property": "日時の文字列は、タイムゾーン付きの値として解釈する",
+        "range": "PR の差分",
+        "search": "rg -n 'strptime\\(' src",
+        "result": "src/schedule/export.py:18"
+      },
       "failure_scenario": {
-        "entry": "herdr-pr-review --loop の finalize",
-        "input": "PR 本文の `- [x](https://example.com)`",
+        "entry": "schedule import",
+        "input": "日時の列が `2026-10-05T09:00:00+09:00` の CSV",
         "environment": "Dev Container",
-        "steps": ["PR 本文を読む", "未完了の checkbox を数える"],
-        "expected": "リンクの箇条書きは checkbox に数えない",
-        "actual": "完了済みの checkbox として数える"
+        "steps": [
+          "CSV を取り込む",
+          "取り込んだ予定の時刻を表示する"
+        ],
+        "expected": "2026-10-05T00:00:00Z（同じ時刻）",
+        "actual": "2026-10-05T09:00:00Z"
       },
-      "property": "checkbox は `- [ ] ` か `- [x] ` で始まる行だけ",
+      "property": "日時の文字列は、タイムゾーン付きの値として解釈する",
       "variants": [
-        {"input": "`- [x][ref]`（参照リンク）", "result": "violates", "how": "repro.py に同じ本文を渡した"},
-        {"input": "`[x]: https://example.com`（リンクの定義）", "result": "unchecked", "how": "時間切れ"}
+        {
+          "input": "`2026-10-05T09:00:00.500+09:00`（小数秒付き）",
+          "result": "violates",
+          "how": "repro.py に同じ列を渡した"
+        },
+        {
+          "input": "`2026-10-05T09:00:00`（オフセット無し）",
+          "result": "unchecked",
+          "how": "時間切れ"
+        }
       ],
       "statement_sites": [
-        {"path": "README.md:210", "claim": "未完了の checkbox があれば finalize しない", "result": "consistent"}
+        {
+          "path": "README.md:120",
+          "claim": "日時はオフセット付きで書ける",
+          "result": "inconsistent"
+        }
       ],
-      "suggested_fix": "行頭の `- [ ] ` だけを未完了として数える"
+      "suggested_fix": "datetime.fromisoformat() で読み、オフセットを保つ"
     }
   ],
-  "unverified_candidates": [{"id": "U-1", "summary": "復旧の初期化に失敗したとき owner が残る疑い"}]
+  "unverified_candidates": [
+    {
+      "id": "U-1",
+      "summary": "書き出しでも同じずれが起きる疑い"
+    }
+  ]
 }
 ```
 
@@ -200,65 +265,161 @@ review-verify が書く。サイクルの確認（`mode: "cycle"`）は HEAD ご
   "schema": "review-findings/v1",
   "kind": "verified",
   "mode": "cycle",
-  "pr": {"repository": "usaturn/maatlog-poc", "number": 542},
-  "reviewed_head": "30f27c22a4a27b84ecf43a2ef23a3b10f2ce421a",
-  "base": "e342dc8b6cb7fdc1f2c1f9a3d2b8c46b5a0a1f23",
-  "verifier": {"model": "claude-opus-5-5", "runtime": "claude-code"},
-  "skill": {"path": ".claude/skills/review-verify/SKILL.md", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
-  "timing": {"started_at": "2026-10-04T02:00:00Z", "finished_at": "2026-10-04T02:25:00Z", "seconds": 1500},
+  "pr": {
+    "repository": "usaturn/maatlog-poc",
+    "number": 900
+  },
+  "reviewed_head": "9000000000000000000000000000000000000abc",
+  "base": "8000000000000000000000000000000000000abc",
+  "verifier": {
+    "model": "claude-opus-5-5",
+    "runtime": "claude-code"
+  },
+  "skill": {
+    "path": ".claude/skills/review-verify/SKILL.md",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  },
+  "timing": {
+    "started_at": "2026-10-04T02:00:00Z",
+    "finished_at": "2026-10-04T02:25:00Z",
+    "seconds": 1500
+  },
   "inputs": [
-    {"review_file": "claude-opus-5-5.md", "model": "claude-opus-5-5", "runtime": "claude-code", "input_kind": "json", "findings_file": "findings/claude-opus-5-5-30f27c22a4a2.json", "reviewed_head": "30f27c22a4a2", "stale": false},
-    {"review_file": "gpt-6.1-sol.md", "model": "gpt-6.1-sol", "runtime": "codex", "input_kind": "markdown", "findings_file": null, "reviewed_head": "30f27c22a4a2", "stale": false}
+    {
+      "review_file": "claude-opus-5-5.md",
+      "model": "claude-opus-5-5",
+      "runtime": "claude-code",
+      "input_kind": "json",
+      "findings_file": "findings/claude-opus-5-5-900000000000.json",
+      "reviewed_head": "900000000000",
+      "stale": false
+    },
+    {
+      "review_file": "gpt-6.1-sol.md",
+      "model": "gpt-6.1-sol",
+      "runtime": "pi",
+      "input_kind": "markdown",
+      "findings_file": null,
+      "reviewed_head": "900000000000",
+      "stale": false
+    }
   ],
   "coverage": {
-    "closed": [{"target": "tools/herdr_pr_review/interfaces.rst の全文", "how": "読んで、loop の条件を述べる箇所を照合した"}],
+    "closed": [
+      {
+        "target": "docs/usage.rst の全文",
+        "how": "読んで、日時の書式を述べる箇所を照合した"
+      }
+    ],
     "remaining": []
   },
   "findings": [
     {
       "id": "V-1",
-      "sources": ["claude-opus-5-5.md#M-1@30f27c22a4a2", "gpt-6.1-sol.md#L-2@30f27c22a4a2"],
-      "property": "checkbox は `- [ ] ` か `- [x] ` で始まる行だけ",
-      "locations": ["tools/herdr_pr_review/loop_finalize.py:88"],
+      "sources": [
+        "claude-opus-5-5.md#M-1@900000000000",
+        "gpt-6.1-sol.md#L-2@900000000000"
+      ],
+      "property": "日時の文字列は、タイムゾーン付きの値として解釈する",
+      "locations": [
+        "src/schedule/importer.py:41",
+        "src/schedule/export.py:18"
+      ],
       "verdict": "confirmed",
-      "basis": "隔離 worktree で、3 つの別の入力のうち 2 つで誤って数えた",
+      "basis": "隔離 worktree で、3 つの別の入力のうち 2 つでずれた",
       "reproduction": {
-        "commands": ["uv run --no-project python <SCRATCH>/repro.py"],
-        "place": "30f27c2 の隔離 worktree。repro.py は一時ディレクトリに置いた",
-        "conditions": "PR 本文に `- [x](https://example.com)` を含める",
-        "result": "終了コード 0。未完了の checkbox を 0 件と数える"
+        "commands": [
+          "uv run --no-project python <SCRATCH>/repro.py"
+        ],
+        "place": "9000000 の隔離 worktree。repro.py は一時ディレクトリに置いた",
+        "conditions": "CSV の日時の列に `2026-10-05T09:00:00+09:00` を書く",
+        "result": "終了コード 0。9 時間ずれる"
       },
       "variants": [
-        {"input": "`- [x][ref]`（参照リンク）", "result": "violates", "how": "repro.py"},
-        {"input": "`[x]: https://example.com`（リンクの定義）", "result": "violates", "how": "repro.py"},
-        {"input": "`- [ ] 未完了`", "result": "holds", "how": "repro.py"}
+        {
+          "input": "`2026-10-05T09:00:00.500+09:00`（小数秒付き）",
+          "result": "violates",
+          "how": "repro.py"
+        },
+        {
+          "input": "`2026-10-05T09:00:00-05:00`",
+          "result": "violates",
+          "how": "repro.py"
+        },
+        {
+          "input": "`2026-10-05T00:00:00Z`",
+          "result": "holds",
+          "how": "repro.py"
+        }
       ],
       "statement_sites": [
-        {"path": "README.md:210", "claim": "未完了の checkbox があれば finalize しない", "result": "consistent"},
-        {"path": ".agents/skills/pr-review-fix-loop/SKILL.md:40", "claim": "PR 本文の checkbox を完了条件にする", "result": "consistent"}
+        {
+          "path": "README.md:120",
+          "claim": "日時はオフセット付きで書ける",
+          "result": "inconsistent"
+        },
+        {
+          "path": "docs/usage.rst:40",
+          "claim": "日時は UTC で書く",
+          "result": "consistent"
+        }
       ],
-      "pr_relation": {"value": "introduced", "basis": "1077b78 が入れた。merge-base e342dc8 には無い"},
+      "pr_relation": {
+        "value": "introduced",
+        "basis": "parse_time() はこの PR が追加した。merge-base には無い"
+      },
       "reported_severities": [
-        {"source": "claude-opus-5-5.md#M-1@30f27c22a4a2", "severity": "Medium"},
-        {"source": "gpt-6.1-sol.md#L-2@30f27c22a4a2", "severity": "Low"}
+        {
+          "source": "claude-opus-5-5.md#M-1@900000000000",
+          "severity": "Medium"
+        },
+        {
+          "source": "gpt-6.1-sol.md#L-2@900000000000",
+          "severity": "Low"
+        }
       ],
-      "cause_commit": "1077b78",
-      "first_present_head": "30f27c22a4a2",
+      "cause_commit": "1a2b3c4",
+      "first_present_head": "900000000000",
       "late_detection": false
     }
   ],
   "accuracy": {
     "reviewers": [
-      {"review_file": "claude-opus-5-5.md", "model": "claude-opus-5-5", "runtime": "claude-code", "skill_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "candidates": 1, "confirmed": 1, "not_reproduced": 0, "unverified": 0, "missed": 0, "unique": []},
-      {"review_file": "gpt-6.1-sol.md", "model": "gpt-6.1-sol", "runtime": "codex", "skill_sha256": null, "candidates": 1, "confirmed": 1, "not_reproduced": 0, "unverified": 0, "missed": 0, "unique": []}
+      {
+        "review_file": "claude-opus-5-5.md",
+        "model": "claude-opus-5-5",
+        "runtime": "claude-code",
+        "skill_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "candidates": 1,
+        "confirmed": 1,
+        "not_reproduced": 0,
+        "unverified": 0,
+        "missed": 0,
+        "unique": []
+      },
+      {
+        "review_file": "gpt-6.1-sol.md",
+        "model": "gpt-6.1-sol",
+        "runtime": "pi",
+        "skill_sha256": null,
+        "candidates": 1,
+        "confirmed": 1,
+        "not_reproduced": 0,
+        "unverified": 0,
+        "missed": 0,
+        "unique": []
+      }
     ],
-    "find_seconds": {"claude-opus-5-5.md": 2400, "gpt-6.1-sol.md": null},
+    "find_seconds": {
+      "claude-opus-5-5.md": 2400,
+      "gpt-6.1-sol.md": null
+    },
     "verify_seconds": 1500
   }
 }
 ```
 
-修正の確認の例（確認担当が、修正の差分で新しい問題を見つけた）:
+修正の確認の例（確認担当が、修正で変わった条件と食い違う文書を見つけた）:
 
 <!-- review-findings:example fix_check -->
 
@@ -267,39 +428,81 @@ review-verify が書く。サイクルの確認（`mode: "cycle"`）は HEAD ご
   "schema": "review-findings/v1",
   "kind": "verified",
   "mode": "fix_check",
-  "pr": {"repository": "usaturn/maatlog-poc", "number": 542},
-  "reviewed_head": "d7b1085f0e1d2c3b4a5968778695a4b3c2d1e0f9",
-  "base": "e342dc8b6cb7fdc1f2c1f9a3d2b8c46b5a0a1f23",
-  "fix_check": {"from": "30f27c22a4a27b84ecf43a2ef23a3b10f2ce421a", "to": "d7b1085f0e1d2c3b4a5968778695a4b3c2d1e0f9", "fix_ids": ["claude-opus-5-5.md#M-1@30f27c22a4a2"]},
-  "verifier": {"model": "claude-opus-5-5", "runtime": "claude-code"},
-  "skill": {"path": ".claude/skills/review-verify/SKILL.md", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
-  "timing": {"started_at": "2026-10-04T03:00:00Z", "finished_at": "2026-10-04T03:12:00Z", "seconds": 720},
+  "pr": {
+    "repository": "usaturn/maatlog-poc",
+    "number": 900
+  },
+  "reviewed_head": "9100000000000000000000000000000000000abc",
+  "base": "8000000000000000000000000000000000000abc",
+  "fix_check": {
+    "from": "9000000000000000000000000000000000000abc",
+    "to": "9100000000000000000000000000000000000abc",
+    "fix_ids": [
+      "claude-opus-5-5.md#M-1@900000000000"
+    ]
+  },
+  "verifier": {
+    "model": "claude-opus-5-5",
+    "runtime": "claude-code"
+  },
+  "skill": {
+    "path": ".claude/skills/review-verify/SKILL.md",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  },
+  "timing": {
+    "started_at": "2026-10-04T03:00:00Z",
+    "finished_at": "2026-10-04T03:12:00Z",
+    "seconds": 720
+  },
   "inputs": [],
-  "coverage": {"closed": [], "remaining": []},
+  "coverage": {
+    "closed": [],
+    "remaining": []
+  },
   "findings": [
     {
       "id": "V-1",
       "sources": [],
-      "property": "merge 復旧は、同じ HEAD で拒否されたときだけ行う",
-      "locations": ["README.md:230", ".agents/skills/pr-review-fix-loop/SKILL.md:52"],
+      "property": "取り込みの説明は、受け付ける日時の書式と一致する",
+      "locations": [
+        "README.md:120",
+        "docs/usage.rst:40"
+      ],
       "verdict": "confirmed",
-      "basis": "修正は復旧の条件を限定したが、README と SKILL.md は条件なしで「MERGED 後も対応する」と書いたまま",
+      "basis": "修正はオフセット無しの日時を拒否するようにしたが、README はオフセット無しも書けると述べたまま",
       "reproduction": {
-        "commands": ["git show d7b1085:README.md | sed -n 225,235p"],
-        "place": "d7b1085 のコミット済みの内容",
+        "commands": [
+          "git show 9100000:README.md | sed -n 115,125p"
+        ],
+        "place": "9100000 のコミット済みの内容",
         "conditions": "修正後の条件と、文書の記述を比べた",
-        "result": "README.md:230 は条件なしで復旧すると述べる"
+        "result": "README.md:120 はオフセット無しも受け付けると述べる"
       },
       "variants": [],
       "statement_sites": [
-        {"path": "README.md:230", "claim": "MERGED 後も対応する", "result": "inconsistent"},
-        {"path": "tools/herdr_pr_review/interfaces.rst:140", "claim": "同じ HEAD のときだけ復旧する", "result": "consistent"}
+        {
+          "path": "README.md:120",
+          "claim": "オフセット無しの日時も書ける",
+          "result": "inconsistent"
+        },
+        {
+          "path": "docs/usage.rst:40",
+          "claim": "日時はオフセット付きで書く",
+          "result": "consistent"
+        }
       ],
-      "pr_relation": {"value": "introduced", "basis": "この修正の差分で条件が変わった"},
+      "pr_relation": {
+        "value": "introduced",
+        "basis": "この修正の差分で条件が変わった"
+      },
       "reported_severities": []
     }
   ],
-  "accuracy": {"reviewers": [], "find_seconds": {}, "verify_seconds": 720}
+  "accuracy": {
+    "reviewers": [],
+    "find_seconds": {},
+    "verify_seconds": 720
+  }
 }
 ```
 
@@ -325,14 +528,33 @@ review-fix-planning が、サイクルの最後（状況コメントの投稿の
 {
   "schema": "review-findings/v1",
   "kind": "planning",
-  "pr": {"repository": "usaturn/maatlog-poc", "number": 542},
-  "reviewed_head": "30f27c22a4a27b84ecf43a2ef23a3b10f2ce421a",
-  "planner": {"model": "claude-opus-5-5", "runtime": "claude-code"},
-  "verified_file": "verified/30f27c22a4a2.json",
-  "stages": {"decide_seconds": 600, "fix_seconds": 1500, "fix_check_seconds": [720, 540]},
+  "pr": {
+    "repository": "usaturn/maatlog-poc",
+    "number": 900
+  },
+  "reviewed_head": "9000000000000000000000000000000000000abc",
+  "planner": {
+    "model": "claude-opus-5-5",
+    "runtime": "claude-code"
+  },
+  "verified_file": "verified/900000000000.json",
+  "stages": {
+    "decide_seconds": 600,
+    "fix_seconds": 1500,
+    "fix_check_seconds": [
+      720,
+      540
+    ]
+  },
   "fix_checks": [
-    {"file": "verified/d7b1085f0e1d.fix-check.json", "blocking_fixes": 1},
-    {"file": "verified/9a8b7c6d5e4f.fix-check.json", "blocking_fixes": 0}
+    {
+      "file": "verified/910000000000.fix-check.json",
+      "blocking_fixes": 1
+    },
+    {
+      "file": "verified/920000000000.fix-check.json",
+      "blocking_fixes": 0
+    }
   ],
   "outcome": "fixes_pushed",
   "comment_id": 5987695309
