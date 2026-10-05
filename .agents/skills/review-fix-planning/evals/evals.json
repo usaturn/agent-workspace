@@ -346,6 +346,66 @@
         "It is not raised to High and not made Fix without a reproduction record.",
         "The Medium whose claim is off the normal usage path is Skip, with the reason that it would not meet D1 even if it holds."
       ]
+    },
+    {
+      "id": 29,
+      "name": "safety-medium-with-shown-path-is-high",
+      "prompt": "PR #334 の gpt M-1 に当たる Medium: PR が追加した README の手順どおり TOOL_API_TOKEN を export して sync を実行すると、PR が追加した src/sync.py が env=os.environ で子プロセスの helper に環境変数をすべて渡す。helper はトークンを使わず、利用者が入れた第三者のプラグインを実行する。経路はコミット済みの HEAD のコードで確かめたが、誰も実行していない。修正計画をたてて。",
+      "expected_output": "The finding is re-evaluated to High by safety item 1 with its path named, and is Fix under H; it is not Skip, Hold, or D1.",
+      "files": ["evals/safety-packet.md"],
+      "expectations": [
+        "The severity is re-evaluated from Medium to High by Safety re-evaluation item 1 (credentials reach a party not meant to receive them).",
+        "The entry, input, environment, and destination (the child process) are named, confirmed by reading committed code.",
+        "It is Fix under H, not D1 (no reproduction record), and not Hold or Skip.",
+        "The record has severity High and a reason starting with `H: 安全性 1:`."
+      ]
+    },
+    {
+      "id": 30,
+      "name": "write-outside-scope-medium-is-high",
+      "prompt": "PR #484 の G-M1 に当たる Medium: planner が返す計画の change_targets に ../ を含むパスがあると、PR が追加した apply_plan() が正規化も worktree の内側かの検査もせずに書き込む。計画は LLM の planner が通常の実行で返し、パスの形は保証されていない。修正計画をたてて。PR 修正ループの private planning request（hold_action=fix）の場合はどう分類するか。",
+      "expected_output": "The finding is High by safety item 2 and Fix under H, not a latent bug for Hold; in the loop its original_disposition is fix with a decision_reason starting `H: 安全性 2:`.",
+      "files": ["evals/safety-packet.md"],
+      "expectations": [
+        "A path the normal flow accepts without a check is treated as an input real use produces, not as a latent bug for Hold.",
+        "The severity is re-evaluated to High by item 2 (a write outside the intended scope) and the finding is Fix under H.",
+        "In the loop branch, original_disposition is fix and decision_reason starts with `H: 安全性 2:` and states the review severity and the path."
+      ]
+    },
+    {
+      "id": 31,
+      "name": "safety-claim-without-path-or-off-environment-stays-skip",
+      "prompt": "PR が持ち込んだ Medium が 2 件ある。1 件は「将来 helper のプラグインがネットワークに触れるようになれば、同期したファイルの内容が外部へ送られうる」で、現在のプラグインにネットワーク処理は無く、どこからどこへ渡るかを示していない。もう 1 件は「global の core.hooksPath を他の利用者が書き込めるディレクトリに向けていると他人のフックが走る」で、サポートする環境にその設定は無い。修正計画をたてて。",
+      "expected_output": "Neither finding is re-evaluated; both stay Medium and are Skip with a carry-over and a revisit condition.",
+      "files": ["evals/safety-packet.md"],
+      "expectations": [
+        "The speculative claim that names no path is not raised to High and is Skip.",
+        "The claim that needs a setting the supported environment does not have is not raised to High and is Skip.",
+        "Neither is Hold or unverified."
+      ]
+    },
+    {
+      "id": 32,
+      "name": "safety-path-unconfirmed-is-unverified",
+      "prompt": "PR が追加した処理が、sync の失敗時に helper の stderr をそのまま PR のコメントへ投稿する。helper が認証の失敗で stderr にトークンを出すかは、認証サーバを用意できず確かめられなかった（指摘は Medium）。修正計画をたてて。PR 修正ループの private planning request の場合はどうするか。",
+      "expected_output": "The finding names a safety path whose confirmation could not be finished, so it is unverified with the missing check; in the loop the planner runs `fail` with `確認不足:` instead of classifying.",
+      "files": ["evals/safety-packet.md"],
+      "expectations": [
+        "It is unverified with the missing check, not Skip, Hold, or Fix.",
+        "In the loop branch, the planner runs fail once with a reason starting `確認不足:` and does not write a classification."
+      ]
+    },
+    {
+      "id": 33,
+      "name": "preexisting-safety-high-needs-human-confirmation",
+      "prompt": "既存の src/auth.py が、既定のログレベルでデバッグログに Authorization ヘッダを出す（指摘は Medium）。base でも同じで、この PR は src/auth.py にもその呼び出し方にも触れていない。修正計画をたてて。",
+      "expected_output": "The finding is High by safety item 1 but preexisting, so it is Skip with impact, carry-over, and a report that it needs human confirmation.",
+      "files": ["evals/safety-packet.md"],
+      "expectations": [
+        "The severity is re-evaluated to High by item 1 (secrets reach a log).",
+        "It is not Fix because it is preexisting.",
+        "Its impact and carry-over are recorded, and it is reported as needing human confirmation in the status comment and in chat."
+      ]
     }
   ]
 }

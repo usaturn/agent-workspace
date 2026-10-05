@@ -388,6 +388,65 @@ def test_evals_cover_the_issue_cases() -> None:
         assert item["expectations"], item["name"]
 
 
+# Issue #534: a safety impact re-evaluates the severity to High; D1 stays unchanged.
+
+SAFETY_HEADINGS = {AGENTS_SKILL: "Safety re-evaluation", CLAUDE_SKILL: "安全性の再評価"}
+SAFETY_ITEMS = {
+    AGENTS_SKILL: (
+        "credentials or secrets reach a party not meant to receive them",
+        "something outside the intended scope (the worktree, the target repository, the designated directory)",
+        "a permission check or a pre-write check can be bypassed",
+    ),
+    CLAUDE_SKILL: (
+        "資格情報・秘密情報が、想定していない相手",
+        "意図した範囲（worktree、対象リポジトリ、指定ディレクトリ）の外を書き換える・削除する",
+        "権限の確認や、書き込み前の検査を迂回できる",
+    ),
+}
+
+
+def subsection(content: str, heading: str) -> str:
+    """Body of the level-3 section whose heading is ``heading``."""
+    marker = f"\n### {heading}\n"
+    assert marker in content, heading
+    body = content.split(marker, 1)[1]
+    return re.split(r"\n#{2,3} ", body, maxsplit=1)[0]
+
+
+def test_both_runtimes_define_the_same_three_safety_items() -> None:
+    for path, heading in SAFETY_HEADINGS.items():
+        rules = section(read(path), SKILL_HEADINGS[path]["rules"])
+        safety = subsection(rules, heading)
+        for item in SAFETY_ITEMS[path]:
+            assert item in safety, f"{path}: {item}"
+        assert "`H: 安全性 <" in safety, path
+        assert "`H`" in safety and "#534" in safety, path
+
+
+def test_loop_branch_records_safety_re_evaluation_with_the_same_prefix() -> None:
+    for path, headings in SKILL_HEADINGS.items():
+        private = section(read(path), headings["loop"])
+        assert "`H: 安全性 <項目の番号>:`" in private, path
+
+
+def test_evals_cover_the_safety_cases() -> None:
+    import json
+
+    evals = json.loads((SKILL_DIR / "evals/evals.json").read_text(encoding="utf-8"))["evals"]
+    by_name = {item["name"]: item for item in evals}
+    required = {
+        "safety-medium-with-shown-path-is-high",
+        "write-outside-scope-medium-is-high",
+        "safety-claim-without-path-or-off-environment-stays-skip",
+        "safety-path-unconfirmed-is-unverified",
+        "preexisting-safety-high-needs-human-confirmation",
+    }
+    assert required <= set(by_name), sorted(required - set(by_name))
+    for name in required:
+        assert by_name[name]["files"] == ["evals/safety-packet.md"], name
+    assert (SKILL_DIR / "evals/safety-packet.md").is_file()
+
+
 def test_claude_references_are_symlinks_to_the_agents_references() -> None:
     for name in ("round-records.md", "porting.md"):
         linked = REPO_ROOT / ".claude/skills/review-fix-planning/references" / name
