@@ -802,6 +802,23 @@ def test_cli_stats_names_the_file_of_an_invalid_cycle_list(tmp_path: Path, capsy
     assert str(path) in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "mutation",
+    [_drop("kind"), _drop("mode"), _set("verifed", "kind"), _set("cylce", "mode")],
+    ids=["kind-missing", "mode-missing", "kind-misspelled", "mode-misspelled"],
+)
+def test_cli_stats_stops_at_a_list_whose_kind_or_mode_is_unknown(
+    mutation: Mutation, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    review_dir = tmp_path / "#542-feat-x"
+    _write(review_dir / "verified" / f"{FIX[:12]}.fix-check.json", fix_check())
+    broken = verified()
+    mutation(broken)
+    path = _write(review_dir / "verified" / f"{HEAD[:12]}.json", broken)
+    assert review_findings.main(["stats", str(review_dir)]) == 65
+    assert str(path) in capsys.readouterr().err
+
+
 # --- 文書 -----------------------------------------------------------------------------------------------------
 
 

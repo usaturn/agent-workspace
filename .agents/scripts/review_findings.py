@@ -10,7 +10,7 @@ JSON の検査・Markdown からの読み取り・突き合わせ・集計を、
 - ``check-pair MARKDOWN JSON``: レビューファイルと候補一覧の指摘が一致するかを確かめる
 - ``statement-candidates``: 修正の差分の語で、条件を述べている文書の候補を列挙する
 - ``stats DIR...``: レビューディレクトリの ``mode: cycle`` の確認済みの一覧から、レビュアーごとの精度を集計する
-  （ほかの一覧は集計も検査もしない）
+  （集計しないと分かっている一覧は検査もしない。``kind``・``mode`` が無い・知らない値の一覧は検査で止める）
 """
 
 from __future__ import annotations
@@ -1477,18 +1477,27 @@ def _read_json(path: Path) -> object:
     return _load_json(path.read_text(encoding="utf-8"), str(path))
 
 
-def _verified_documents(directories: Sequence[Path]) -> list[dict[str, Any]]:
-    """``verified/`` から、集計の対象（``kind: verified``・``mode: cycle``）だけを検査して返す。
+def _not_aggregated(document: Mapping[str, object]) -> bool:
+    """``stats`` が集計しないと分かっている文書（修正の確認・工程の記録・文書の候補・候補一覧）か。"""
+    kind = document.get("kind")
+    return kind in ("candidates", "planning", "statement_candidates") or (
+        kind == "verified" and document.get("mode") == "fix_check"
+    )
 
-    修正の確認・工程の記録・候補一覧は集計しないので、検査もしない。
-    段階 2 までに作った一覧が、後から足した必須の節を持たなくても止まらないようにする。
+
+def _verified_documents(directories: Sequence[Path]) -> list[dict[str, Any]]:
+    """``verified/`` の一覧を検査して返す。
+
+    集計しないと分かっている文書は、検査せずに読み飛ばす。段階 2 までに作った修正の確認の一覧が、
+    後から足した必須の節を持たなくても止まらないようにする。``kind``・``mode`` が無い・知らない値の文書は
+    サイクルの確認の一覧の書き損じかもしれないので、読み飛ばさずに検査で止める。
     """
     documents: list[dict[str, Any]] = []
     for directory in directories:
         for path in sorted((directory / "verified").glob("*.json")):
             value = _read_json(path)
             document = _mapping(value)
-            if document is not None and not (document.get("kind") == "verified" and document.get("mode") == "cycle"):
+            if document is not None and _not_aggregated(document):
                 continue
             try:
                 documents.append(validate_document(value))
