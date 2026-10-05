@@ -82,9 +82,11 @@ def test_isolated_worktree_and_teardown_are_defined(skill: Path) -> None:
     for token in (
         'REPRO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-fix-planning.XXXXXX")"',
         "`review-fix-planning.XXXXXX`",
-        'git -C "$MAIN_ROOT" worktree add --detach "$WT" "$VERIFY_HEAD"',
-        'test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$MAIN_ROOT" rev-parse "$VERIFY_HEAD^{commit}")"',
-        'git -C "$MAIN_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_ROOT:?}"',
+        'git -C "$TARGET_REPO_ROOT" worktree add --detach "$WT" "$VERIFY_HEAD"',
+        'test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$TARGET_REPO_ROOT" rev-parse "$VERIFY_HEAD^{commit}")"',
+        'git -C "$TARGET_REPO_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_ROOT:?}"',
+        # Issue #483: a usaturn repository without a checkout in the parent is cloned inside $REPRO_ROOT
+        'review_target.py" clone --target "$TARGET_JSON" --dest "$REPRO_ROOT/repo"',
         "`worktree remove` が失敗したら",
     ):
         assert token in isolation, token
@@ -152,6 +154,8 @@ def test_outputs_and_accuracy_record_are_defined(skill: Path) -> None:
 def test_claude_skill_allows_only_the_needed_writes() -> None:
     meta = frontmatter(read(CLAUDE_SKILL))
     for token in (
+        "Write(reviews/*/*/*/verified/**)",
+        "Edit(reviews/*/*/*/verified/**)",
         "Write(reviews/*/verified/**)",
         "Write(public/reviews/*/verified/**)",
         "Bash(uv run --no-project python *review_findings.py *)",
@@ -188,7 +192,9 @@ def test_statement_sites_are_searched_by_old_wording_and_state_names(skill: Path
     for part in (cycle, fix_check):
         assert "状態・操作・コマンドの名前" in part
     assert "書き換える前の記述の語" in fix_check
-    assert 'git -C "$MAIN_ROOT" diff <from>..<to> --' in fix_check
+    assert 'git -C "$TARGET_REPO_ROOT" diff <from>..<to> --' in fix_check
+    assert 'statement-candidates --root "$TARGET_REPO_ROOT"' in fix_check
+    assert "$MAIN_ROOT" not in read(skill)
 
 
 @pytest.mark.parametrize("skill", SKILLS)
@@ -206,3 +212,23 @@ def test_final_review_inputs_are_checked_before_they_are_trusted(skill: Path) ->
     assert "Markdown を直接読む" in cycle
     assert "黙って落とさない" in cycle
     assert "挙動を実行した再現" in cycle
+
+
+@pytest.mark.parametrize("skill", SKILLS)
+def test_entrance_resolves_the_review_directory_with_review_target(skill: Path) -> None:
+    # Issue #483: number, URL, or path; the owner rule stops other owners before reading reviews
+    entrance = section(read(skill), "入口")
+    for token in (
+        'review_target.py" review-dir',
+        "--for-planning",
+        "reviews/<owner>/<repo>/",
+        "usaturn",
+        "対象外",
+        "保存済みレビューも読まず",
+        "候補の完全パス",
+        "TARGET_REPO_ROOT",
+        "旧配置",
+    ):
+        assert token in entrance, token
+    cycle = section(read(skill), "サイクルの確認（`mode: cycle`）")
+    assert 'gh pr view "$PR_URL" --json headRefOid,baseRefName' in cycle

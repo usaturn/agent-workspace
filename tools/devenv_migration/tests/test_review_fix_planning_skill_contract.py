@@ -19,9 +19,9 @@ def _read(path: Path) -> str:
 def test_review_fix_planning_skills_tear_down_repro_worktree(skill: Path) -> None:
     content = _read(skill)
     assert 'REPRO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-fix-planning.XXXXXX")"' in content
-    assert 'git -C "$MAIN_ROOT" worktree remove --force "$WT"' in content
+    assert 'git -C "$TARGET_REPO_ROOT" worktree remove --force "$WT"' in content
     assert 'rm -rf -- "$REPRO_ROOT"' in content
-    assert 'git -C "$MAIN_ROOT" worktree remove --force "$WT" && rm -rf -- "$REPRO_ROOT"' in content
+    assert 'git -C "$TARGET_REPO_ROOT" worktree remove --force "$WT" && rm -rf -- "$REPRO_ROOT"' in content
     assert "review-fix-planning-wt" in content
 
 

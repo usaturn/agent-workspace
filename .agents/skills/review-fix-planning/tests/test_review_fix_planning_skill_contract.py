@@ -88,28 +88,38 @@ def assert_japanese_landing_contract(content: str) -> None:
 
 
 def assert_english_number_argument_contract(content: str) -> None:
-    """`#<number>` resolves to the single reviews/ top-level dir starting with it."""
-    assert "#<number>" in content
-    assert "reviews/" in content
-    assert "directly under" in content.lower()
-    assert "starts with" in content.lower()
-    assert "exactly one" in content.lower()
-    assert "multiple" in content.lower()
-    # The match must require a hyphen after the number; assert on the body so
-    # the description's `reviews/#<number>-*` cannot satisfy it.
+    """Issue #483: a number, a URL, or a path resolves through review_target.py review-dir."""
     body = content.split("---", 2)[2]
-    assert "`#<number>-`" in body
+    resolving = body.split("## Resolving the review directory", 1)[1].split("\n## ", 1)[0]
+    assert 'review_target.py" review-dir "$ARG" --for-planning' in resolving
+    assert "#<number>" in resolving
+    assert "PR URL" in resolving
+    assert "reviews/<owner>/<repo>/" in resolving
+    assert "directly under" in resolving.lower()
+    assert "`#<number>-`" in resolving
+    assert "exactly one" in resolving.lower()
+    assert "full paths" in resolving
+    assert "never crosses into another repository" in resolving
+    assert "`usaturn`" in resolving and "without reading the saved reviews" in resolving
+    assert "Do not start a new review" in resolving
+    assert "public/reviews/#<number>-*" in resolving
 
 
 def assert_japanese_number_argument_contract(content: str) -> None:
-    assert "#<番号>" in content
-    assert "reviews/" in content
-    assert "直下" in content
-    assert "開始" in content
     body = content.split("---", 2)[2]
-    assert "`#<番号>-`" in body
-    assert "1 件" in content
-    assert "複数" in content
+    resolving = body.split("## 第1引数の解決", 1)[1].split("\n## ", 1)[0]
+    assert 'review_target.py" review-dir "$ARG" --for-planning' in resolving
+    assert "#<番号>" in resolving
+    assert "PR の URL" in resolving
+    assert "reviews/<owner>/<repo>/" in resolving
+    assert "直下" in resolving
+    assert "`#<番号>-`" in resolving
+    assert "1 件" in resolving
+    assert "完全パス" in resolving
+    assert "別のリポジトリのディレクトリを横断しない" in resolving
+    assert "`usaturn`" in resolving and "保存済みレビューも読まず" in resolving
+    assert "新規レビューや修正を始めない" in resolving
+    assert "public/reviews/#<番号>-*" in resolving
 
 
 def test_agents_skill_resolves_number_argument_to_reviews_dir() -> None:
@@ -215,12 +225,22 @@ def test_review_fix_examples_distinguish_public_and_parent_prs() -> None:
         assert env_lines, f"{path}: expected a parent-PR example"
 
 
-def test_number_argument_searches_public_reviews_too() -> None:
-    """Issue #377 review: public-PR review directories live under
-    public/reviews/, so #<number> resolution must look there as well."""
+def test_old_public_reviews_are_read_only_by_explicit_path() -> None:
+    """Issue #483: public/reviews/ is the old layout; it stays readable only when its path is passed."""
     for path in (AGENTS_SKILL, CLAUDE_SKILL):
         content = read(path)
         assert "public/reviews/" in content, path
+        assert "$MAIN_ROOT" not in content.split("## Resolving the review directory", 1)[-1].split("## 第1引数の解決", 1)[-1]
+
+
+def test_other_usaturn_repositories_land_from_a_temporary_clone() -> None:
+    """Issue #483: a usaturn repository without a parent checkout is fixed in a clone made after approval."""
+    for path in (AGENTS_SKILL, CLAUDE_SKILL):
+        content = read(path)
+        assert 'LAND_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-fix-planning.XXXXXX")"' in content, path
+        assert 'clone --target "$TARGET_JSON" --dest "$LAND_ROOT/clone" --checkout-branch' in content, path
+        assert 'rm -rf -- "${LAND_ROOT:?}"' in content, path
+        assert 'clone --target "$TARGET_JSON" --dest "$REPRO_ROOT/repo"' in content, path
 
 
 def test_spec_location_stays_in_parent_docs_draft() -> None:
