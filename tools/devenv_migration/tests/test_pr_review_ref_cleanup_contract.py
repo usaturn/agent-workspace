@@ -31,10 +31,10 @@ def _read(path: Path) -> str:
 @pytest.mark.parametrize("skill", [AGENTS_PR_REVIEW, CLAUDE_PR_REVIEW, DEVIN_PR_REVIEW])
 def test_pr_review_skills_make_cleanup_own_the_pinned_ref(skill: Path) -> None:
     content = _read(skill)
-    # The ref is created by the agent's fetch step; its deletion must be owned
-    # by the helper cleanup, not by an extra manual command the agent can skip.
+    # The ref is created by the helper's fetch inside create (Issue #483); its deletion must be
+    # owned by the helper cleanup, not by an extra manual command the agent can skip.
     assert "create・save 後に手順 9 の `cleanup` がこの ref を削除する" in content
-    assert "create 前に停止した場合は ref が残り" in content
+    assert "create が fetch の後に失敗した場合は ref が残り" in content
     assert "worktree・セッションディレクトリ・`refs/pr-review/<PR_NUMBER>` を削除する" in content
 
 
