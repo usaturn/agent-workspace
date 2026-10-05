@@ -1351,13 +1351,13 @@ def test_document_d1_examples_follow_the_criterion() -> None:
     first, second, _comment_text = document_rounds()
     first_decisions = {entry["id"]: entry for entry in first["decisions"]}
     second_decisions = {entry["id"]: entry for entry in second["decisions"]}
-    c_m1 = second_decisions["claude-opus-5-5#M-1@a78ab78d6b32"]
-    assert (c_m1["state"], c_m1["severity"], c_m1["d1"]["result_kind"]) == ("fix", "Medium", "stop")
-    assert c_m1["d1"]["reproduced_by"] == "claude-opus-5-5#M-1@a78ab78d6b32"
+    met = second_decisions["claude-opus-5-5#M-1@2222bbbb3333"]
+    assert (met["state"], met["severity"], met["d1"]["result_kind"]) == ("fix", "Medium", "stop")
+    assert met["d1"]["reproduced_by"] == "claude-opus-5-5#M-1@2222bbbb3333"
     not_met = (
-        first_decisions["Grok-4.7#L-1@25e76f6c513f/b"],
-        first_decisions["SWE-2-Max#planner-2@25e76f6c513f"],
-        second_decisions["claude-opus-5-5#U-1@a78ab78d6b32"],
+        first_decisions["Grok-4.7#L-1@1111aaaa2222/b"],
+        first_decisions["SWE-2-Max#planner-1@1111aaaa2222"],
+        second_decisions["claude-opus-5-5#U-1@2222bbbb3333"],
     )
     for entry in not_met:
         assert entry["state"] == "skip"
