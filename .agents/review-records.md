@@ -41,6 +41,7 @@
 
 - レビュアーは、継続する指摘の ID と検出時 HEAD を維持する。そのため、Update をまたいでも参照は変わらない。ファイルを作り直して同じ ID を使った場合も、検出時 HEAD が違うので区別できる。
 - **指摘 ID の無いレビューファイル**（pr-review の様式に従っていないもの）は、planner が `planner-<n>`（1 から数える）の ID を付け、検出時 HEAD にはそのファイルの対象 HEAD を使う。席の `note` に、ID を付けたことを書く。後でレビュアーが同じ指摘に ID を付けたら、その参照を同じ判断の `sources` に足す。
+- **修正の確認で見つかった問題**（review-verify の `mode: fix_check` が新たに見つけ、`sources` が空のもの）は、`fix-check#V-<n>@<確かめたローカルの HEAD の先頭 12 桁>` と書く。`V-<n>` は修正の確認の一覧（`verified/<HEAD 12>.fix-check.json`）の指摘 ID。
 
 ### 2.2 判断 ID
 

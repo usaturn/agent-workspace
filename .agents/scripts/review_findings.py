@@ -1392,8 +1392,17 @@ def _write_atomically(path: Path, value: object) -> None:
 _COUNTS = ("candidates", "confirmed", "not_reproduced", "unverified", "missed")
 
 
+def reference_key(ref: str) -> str:
+    """指摘の参照を、判断の記録（review-records 2.1 節）の書き方にそろえる。
+
+    レビューファイル名の ``.md`` を除く。段階2 で作った一覧の ``.md`` 付きの参照も、同じ指摘として扱うため。
+    """
+    name, separator, rest = ref.partition("#")
+    return f"{name.removesuffix('.md')}{separator}{rest}"
+
+
 def _review_file_of(ref: str) -> str:
-    return ref.split("#", 1)[0]
+    return f"{reference_key(ref).split('#', 1)[0]}.md"
 
 
 def stats(verified: Sequence[Mapping[str, Any]], records: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -1404,7 +1413,7 @@ def stats(verified: Sequence[Mapping[str, Any]], records: Mapping[str, Any] | No
     decided: dict[str, str] = {}
     for decision in cast(list[dict[str, Any]], (records or {}).get("decisions") or []):
         for source in cast(list[str], decision.get("sources") or []):
-            decided[source] = cast(str, decision.get("severity"))
+            decided[reference_key(source)] = cast(str, decision.get("severity"))
     totals: dict[tuple[str, str, str | None], dict[str, Any]] = {}
     drift: list[dict[str, str]] = []
     documents = 0
@@ -1437,7 +1446,7 @@ def stats(verified: Sequence[Mapping[str, Any]], records: Mapping[str, Any] | No
                         totals[key]["late_detections"] += 1
             for reported in cast(list[dict[str, str]], finding["reported_severities"]):
                 source = reported["source"]
-                decision = decided.get(source)
+                decision = decided.get(reference_key(source))
                 if decision is None or decision == reported["severity"]:
                     continue
                 drift.append({"source": source, "reported": reported["severity"], "decided": decision})

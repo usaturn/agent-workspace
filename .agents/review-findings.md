@@ -47,7 +47,7 @@ reviews/#<PR>-<ブランチ>/
 | `kind` | `"candidates"`・`"verified"`・`"planning"` |
 | `pr` | `{"repository": "owner/name", "number": 1}` |
 | HEAD | 40 文字（SHA-256 のリポジトリでは 64 文字）の小文字の hex。短い形は 12 文字か `unknown` |
-| 指摘の参照 | `<レビューファイル>#<指摘 ID>@<検出 HEAD の 12 文字か unknown>`。判断の記録の `sources` と同じ書き方 |
+| 指摘の参照 | `<レビューファイル名から .md を除いたもの>#<指摘 ID>@<検出 HEAD の 12 文字か unknown>`。判断の記録（review-records 2.1 節）の `sources` と同じ書き方。段階2 の一覧にある `.md` 付きの参照も、`stats` は同じ指摘として数える |
 | 時刻 | UTC の `YYYY-MM-DDTHH:MM:SSZ` |
 | 文字列 | 空でなく、タブと改行以外の制御文字を含まない |
 
@@ -242,7 +242,7 @@ review-verify が書く。サイクルの確認（`mode: "cycle"`）は HEAD ご
 | キー | 必須 | 内容 |
 | --- | --- | --- |
 | `id` | ○ | `V-1` からの連番 |
-| `sources` | ○ | 元の指摘の参照すべて。`cycle` では 1 件以上。`fix_check` で確認担当が新たに見つけたものは空の配列 |
+| `sources` | ○ | 元の指摘の参照すべて。`cycle` では 1 件以上。`fix_check` で確認担当が新たに見つけたものは空の配列。判断の記録でこの問題を参照するときは `fix-check#V-<n>@<to 先頭 12 文字>` と書く（review-records 2.1 節） |
 | `property`・`locations`・`basis` | ○ | 守るべき性質、位置、判定の根拠 |
 | `verdict` | ○ | `confirmed`（再現した）・`not_reproduced`（再現しなかった・反証した）・`unverified`（確認できていない）。コマンドの失敗・環境の不足・時間切れ・未読は `not_reproduced` にしない |
 | `reproduction` | `confirmed` で ○、それ以外では書かない | 確認担当の再現 `{"commands", "place", "conditions", "result"}` |
@@ -342,8 +342,8 @@ review-verify が書く。サイクルの確認（`mode: "cycle"`）は HEAD ご
     {
       "id": "V-1",
       "sources": [
-        "claude-opus-5-5.md#M-1@900000000000",
-        "gpt-6.1-sol.md#L-2@900000000000"
+        "claude-opus-5-5#M-1@900000000000",
+        "gpt-6.1-sol#L-2@900000000000"
       ],
       "property": "日時の文字列は、タイムゾーン付きの値として解釈する",
       "locations": [
@@ -395,11 +395,11 @@ review-verify が書く。サイクルの確認（`mode: "cycle"`）は HEAD ご
       },
       "reported_severities": [
         {
-          "source": "claude-opus-5-5.md#M-1@900000000000",
+          "source": "claude-opus-5-5#M-1@900000000000",
           "severity": "Medium"
         },
         {
-          "source": "gpt-6.1-sol.md#L-2@900000000000",
+          "source": "gpt-6.1-sol#L-2@900000000000",
           "severity": "Low"
         }
       ],
@@ -463,7 +463,7 @@ review-verify が書く。サイクルの確認（`mode: "cycle"`）は HEAD ご
     "from": "9000000000000000000000000000000000000abc",
     "to": "9100000000000000000000000000000000000abc",
     "fix_ids": [
-      "claude-opus-5-5.md#M-1@900000000000"
+      "claude-opus-5-5#M-1@900000000000"
     ]
   },
   "verifier": {

@@ -100,7 +100,7 @@ def candidates() -> dict[str, Any]:
 def verified_finding(finding_id: str = "V-1", verdict: str = "confirmed") -> dict[str, Any]:
     value: dict[str, Any] = {
         "id": finding_id,
-        "sources": [f"claude-opus-5-5.md#H-1@{HEAD[:12]}", f"gpt-6.1-sol.md#M-2@{HEAD[:12]}"],
+        "sources": [f"claude-opus-5-5#H-1@{HEAD[:12]}", f"gpt-6.1-sol#M-2@{HEAD[:12]}"],
         "property": "checkbox は `- [ ]` か `- [x]` の後に空白が続く行だけ",
         "locations": ["tools/example.py:41"],
         "verdict": verdict,
@@ -109,8 +109,8 @@ def verified_finding(finding_id: str = "V-1", verdict: str = "confirmed") -> dic
         "statement_sites": [{"path": "README.md:120", "claim": "未完了なら止まる", "result": "inconsistent"}],
         "pr_relation": {"value": "introduced", "basis": "base には無い"},
         "reported_severities": [
-            {"source": f"claude-opus-5-5.md#H-1@{HEAD[:12]}", "severity": "High"},
-            {"source": f"gpt-6.1-sol.md#M-2@{HEAD[:12]}", "severity": "Medium"},
+            {"source": f"claude-opus-5-5#H-1@{HEAD[:12]}", "severity": "High"},
+            {"source": f"gpt-6.1-sol#M-2@{HEAD[:12]}", "severity": "Medium"},
         ],
     }
     if verdict == "confirmed":
@@ -635,8 +635,8 @@ def test_stats_reports_false_positives_misses_late_detections_and_severity_drift
     first = verified()
     first["findings"][0]["late_detection"] = True
     rejected = verified_finding("V-2", "not_reproduced")
-    rejected["sources"] = [f"gpt-6.1-sol.md#L-1@{HEAD[:12]}"]
-    rejected["reported_severities"] = [{"source": f"gpt-6.1-sol.md#L-1@{HEAD[:12]}", "severity": "Low"}]
+    rejected["sources"] = [f"gpt-6.1-sol#L-1@{HEAD[:12]}"]
+    rejected["reported_severities"] = [{"source": f"gpt-6.1-sol#L-1@{HEAD[:12]}", "severity": "Low"}]
     first["findings"].append(rejected)
     reviewers = first["accuracy"]["reviewers"]
     reviewers[1].update(candidates=2, not_reproduced=1)
@@ -644,8 +644,8 @@ def test_stats_reports_false_positives_misses_late_detections_and_severity_drift
     second = verified()
     second["reviewed_head"] = FIX
     only = verified_finding("V-1")
-    only["sources"] = [f"claude-opus-5-5.md#M-1@{FIX[:12]}"]
-    only["reported_severities"] = [{"source": f"claude-opus-5-5.md#M-1@{FIX[:12]}", "severity": "Medium"}]
+    only["sources"] = [f"claude-opus-5-5#M-1@{FIX[:12]}"]
+    only["reported_severities"] = [{"source": f"claude-opus-5-5#M-1@{FIX[:12]}", "severity": "Medium"}]
     second["findings"] = [only]
     second_reviewers = second["accuracy"]["reviewers"]
     second_reviewers[0].update(unique=["V-1"])
@@ -654,8 +654,8 @@ def test_stats_reports_false_positives_misses_late_detections_and_severity_drift
     records = {
         "decisions": [
             {
-                "id": f"claude-opus-5-5.md#H-1@{HEAD[:12]}",
-                "sources": [f"claude-opus-5-5.md#H-1@{HEAD[:12]}", f"gpt-6.1-sol.md#M-2@{HEAD[:12]}"],
+                "id": f"claude-opus-5-5#H-1@{HEAD[:12]}",
+                "sources": [f"claude-opus-5-5#H-1@{HEAD[:12]}", f"gpt-6.1-sol#M-2@{HEAD[:12]}"],
                 "severity": "High",
                 "state": "fix",
             },
@@ -675,8 +675,37 @@ def test_stats_reports_false_positives_misses_late_detections_and_severity_drift
     assert gpt["severity_drift"] == 1
     assert result["documents"] == 2
     assert result["severity_drift"] == [
-        {"source": f"gpt-6.1-sol.md#M-2@{HEAD[:12]}", "reported": "Medium", "decided": "High"}
+        {"source": f"gpt-6.1-sol#M-2@{HEAD[:12]}", "reported": "Medium", "decided": "High"}
     ]
+
+
+def test_reference_key_drops_the_markdown_suffix() -> None:
+    assert review_findings.reference_key(f"gpt-6.1-sol.md#M-2@{HEAD[:12]}") == f"gpt-6.1-sol#M-2@{HEAD[:12]}"
+    assert review_findings.reference_key(f"gpt-6.1-sol#M-2@{HEAD[:12]}") == f"gpt-6.1-sol#M-2@{HEAD[:12]}"
+
+
+@pytest.mark.parametrize("suffix", ["", ".md"])
+def test_stats_counts_severity_drift_with_either_reference_style(suffix: str) -> None:
+    document = verified()
+    finding = document["findings"][0]
+    finding["sources"] = [f"gpt-6.1-sol{suffix}#M-2@{HEAD[:12]}"]
+    finding["reported_severities"] = [{"source": f"gpt-6.1-sol{suffix}#M-2@{HEAD[:12]}", "severity": "Medium"}]
+    records = {
+        "decisions": [
+            {
+                "id": f"gpt-6.1-sol#M-2@{HEAD[:12]}",
+                "sources": [f"gpt-6.1-sol#M-2@{HEAD[:12]}"],
+                "severity": "High",
+                "state": "fix",
+            }
+        ]
+    }
+
+    result = review_findings.stats([document], records)
+
+    by_model = {item["model"]: item for item in result["reviewers"]}
+    assert by_model["gpt-6.1-sol"]["severity_drift"] == 1
+    assert len(result["severity_drift"]) == 1
 
 
 def test_stats_without_any_cycle_document_reports_nothing() -> None:
