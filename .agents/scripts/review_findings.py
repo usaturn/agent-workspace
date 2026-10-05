@@ -1515,7 +1515,12 @@ def _parser() -> argparse.ArgumentParser:
     candidates_command = commands.add_parser(
         "statement-candidates", help="修正の差分の語で、条件を述べている文書の候補を列挙する"
     )
-    candidates_command.add_argument("--root", type=Path, required=True, help="リポジトリのルート（MAIN_ROOT）")
+    candidates_command.add_argument(
+        "--root",
+        type=Path,
+        required=True,
+        help="対象の PR のリポジトリの checkout（TARGET_REPO_ROOT。from と to の commit があること）",
+    )
     candidates_command.add_argument("--from", dest="from_rev", required=True, help="push 済みの PR head")
     candidates_command.add_argument("--to", dest="to_rev", required=True, help="確かめるローカルの HEAD")
     candidates_command.add_argument("--output", type=Path, required=True)

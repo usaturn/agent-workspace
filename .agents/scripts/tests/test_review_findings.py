@@ -839,7 +839,8 @@ def test_format_document_names_the_places_and_commands() -> None:
 
 
 def test_loop_artifact_watch_ignores_findings_and_verified(tmp_path: Path) -> None:
-    review_dir = tmp_path / "reviews" / "#542-feat-x"
+    # Issue #483: 一括起動は親の main worktree の reviews/<owner>/<repo>/ を見る
+    review_dir = tmp_path / "reviews" / "usaturn" / "maatlog-poc" / "#542-feat-x"
     (review_dir / "findings").mkdir(parents=True)
     (review_dir / "verified").mkdir()
     (review_dir / "claude-opus-5-5.md").write_text("review", encoding="utf-8")

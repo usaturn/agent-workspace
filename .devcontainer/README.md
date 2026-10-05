@@ -121,7 +121,7 @@ herdr-pr-review usaturn/maatlog#12                         # 同じ
 
 各ペインは、実行した場所にかかわらず親リポジトリのメインの作業ツリー（Dev Container では `/workspaces/maatlog`）で動く。
 `public/` や `.claude/worktrees/` の中から実行しても同じである。
-pr-review はペインの toplevel に成果物を保存するため、成果物は `reviews/`（公開側の PR は `public/reviews/`）に集まる。
+pr-review は親の main worktree の `reviews/<owner>/<repo>/` に成果物を保存するため、成果物は `reviews/usaturn/maatlog-poc/`（公開側の PR は `reviews/usaturn/maatlog/`）に集まる。
 
 ### オプトイン PR 修正ループ
 
@@ -282,9 +282,10 @@ pr-review は同じモデルのレビューを同じ `<モデル名>.md` に保�
 どちらの場合も、始める手順は次のとおり。
 
 1. 同じタブの残っているペインを分割し、planner の起動コマンド（例 `ccd`）を実行する
-2. エージェントが入力を受け付けたら、`/review-fix-planning #<番号>` を送る。
-   書式は種別ごとに `skill_syntax.toml` に従う（pi なら `/skill:review-fix-planning #<番号>`）。
-   `reviews/` と `public/reviews/` の両方に `#<番号>-` で始まるディレクトリがある場合は、番号の代わりにレビュー結果のディレクトリのパス（例 `public/reviews/#12-feat-x`）を渡す
+2. エージェントが入力を受け付けたら、`/review-fix-planning <PR の URL>`（例 `/review-fix-planning https://github.com/usaturn/maatlog/pull/12`）を送る。
+   書式は種別ごとに `skill_syntax.toml` に従う（pi なら `/skill:review-fix-planning <PR の URL>`）。
+   番号だけを渡すと親リポジトリの PR として解決されるので、公開側の PR では URL を渡す。
+   対象のリポジトリの `reviews/<owner>/<repo>/` に `#<番号>-` で始まるディレクトリが複数ある場合は、URL の代わりにレビュー結果のディレクトリのパス（例 `reviews/usaturn/maatlog/#12-feat-x`）を渡す
 
 再実行する前に、前回のタブ（`pr#<番号>` など）と、`pr<番号>-` などで始まる名前のエージェントを閉じる。
 残っていると、何も作らずに停止する。

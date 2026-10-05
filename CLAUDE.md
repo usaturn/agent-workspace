@@ -62,7 +62,7 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 | セッション後も参照し得るスクラッチ・検証ログ・下書き | `tmp/agents/<topic>.XXXXXX/`（`uv run --no-project python .agents/scripts/agent_tmp.py mkdir <topic>` で作る） |
 | エージェント間の引き継ぎ | `tmp/docs_draft/claude_handoffs/` |
 | Superpowers の Spec / Plan | `docs_draft/superpowers/` |
-| PR レビュー結果 | `reviews/#<PR>-<branch>/`（公開 PR は `public/reviews/`。保存先は pr-review helper が決める） |
+| PR レビュー結果 | `reviews/<owner>/<repo>/#<PR>-<branch>/`（どのリポジトリの PR も親の main worktree に置く。保存先は pr-review helper が決める。旧配置の `reviews/#<PR>-<branch>/`・`public/reviews/` は移さずに残し、明示したパスでだけ読む。PR 修正ループは当面、旧配置に保存する） |
 | 使い捨ての git worktree とその作業領域 | `/tmp`（pr-review helper のセッション、review-fix-planning の `mktemp -d`、PR 修正ループの所有 worktree `maatlog-pr-loop-*`） |
 | 消えても困らない中間出力 | `/tmp`、Claude Code の scratchpad |
 
