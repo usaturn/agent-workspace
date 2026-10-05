@@ -11,6 +11,7 @@
 | 候補一覧（`kind: "candidates"`） | pr-review（レビュアーごと） | review-verify |
 | 確認済みの一覧（`kind: "verified"`） | review-verify | review-fix-planning、`stats` |
 | 工程の記録（`kind: "planning"`） | review-fix-planning | `stats`、精度の改善の分析 |
+| 文書の候補（`kind: "statement_candidates"`） | review-verify（fix_check が `statement-candidates` で書く） | review-verify（判定の突き合わせ）、`validate` |
 
 - 指摘の欄（再現・利用経路・結果の種類・PR 起因・同種箇所・前回の修正との関係・見直しの根拠）の意味と値の決め方は、[review-records](review-records.md) 4.2 節に従う。この文書は、それを JSON で書くときの値の対応だけを定める。
 - 採否（Fix・Skip など）と重大度の再評価は、どのファイルにも書かない。採否は review-fix-planning が判断の記録（review-records）に書く。
@@ -30,10 +31,11 @@ reviews/#<PR>-<ブランチ>/
     ├── <HEAD 先頭 12 文字>.md                    # その要約
     ├── <修正後 HEAD 先頭 12 文字>.fix-check.json  # 確認済みの一覧（修正の確認）
     ├── <修正後 HEAD 先頭 12 文字>.fix-check.md
+    ├── <修正後 HEAD 先頭 12 文字>.statement-candidates.json  # 文書の候補（修正の確認）
     └── <HEAD 先頭 12 文字>.planning.json         # 工程の記録
 ```
 
-- 保存先のパスは、短く書くとき `findings/<model>-<HEAD 先頭 12 文字>.json`、`verified/<HEAD 先頭 12 文字>.json`、`verified/<修正後 HEAD 先頭 12 文字>.fix-check.json`、`verified/<HEAD 先頭 12 文字>.planning.json` と書く。
+- 保存先のパスは、短く書くとき `findings/<model>-<HEAD 先頭 12 文字>.json`、`verified/<HEAD 先頭 12 文字>.json`、`verified/<修正後 HEAD 先頭 12 文字>.fix-check.json`、`verified/<修正後 HEAD 先頭 12 文字>.statement-candidates.json`、`verified/<HEAD 先頭 12 文字>.planning.json` と書く。
 - 直下には `<model>.md` 以外のファイルを置かない。PR 修正ループの成果物の監視（`tools/herdr_pr_review/artifacts.py`）と `tools/review_triage` は直下の `*.md` だけを読むので、`findings/`・`verified/` は loop の動きを変えない（`review_triage` は 2 つのディレクトリを読み飛ばした項目として数える）。
 - 候補一覧はサイクルごとに別のファイルになる（HEAD が名前に入る）。レビューファイルは今までどおり上書きする。
 
@@ -42,10 +44,10 @@ reviews/#<PR>-<ブランチ>/
 | キー | 値 |
 | --- | --- |
 | `schema` | `"review-findings/v1"`。知らない版は拒否する |
-| `kind` | `"candidates"`・`"verified"`・`"planning"` |
+| `kind` | `"candidates"`・`"verified"`・`"planning"`・`"statement_candidates"` |
 | `pr` | `{"repository": "owner/name", "number": 1}` |
 | HEAD | 40 文字（SHA-256 のリポジトリでは 64 文字）の小文字の hex。短い形は 12 文字か `unknown` |
-| 指摘の参照 | `<レビューファイル>#<指摘 ID>@<検出 HEAD の 12 文字か unknown>`。判断の記録の `sources` と同じ書き方 |
+| 指摘の参照 | `<レビューファイル名から .md を除いたもの>#<指摘 ID>@<検出 HEAD の 12 文字か unknown>`。判断の記録（review-records 2.1 節）の `sources` と同じ書き方。段階2 の一覧にある `.md` 付きの参照も、`stats` は同じ指摘として数える |
 | 時刻 | UTC の `YYYY-MM-DDTHH:MM:SSZ` |
 | 文字列 | 空でなく、タブと改行以外の制御文字を含まない |
 
@@ -227,6 +229,7 @@ review-verify が書く。サイクルの確認（`mode: "cycle"`）は HEAD ご
 | `mode` | ○ | `"cycle"` か `"fix_check"` |
 | `pr`・`reviewed_head`・`base` | ○ | `fix_check` では `reviewed_head` は確かめたローカルの HEAD |
 | `fix_check` | `fix_check` で ○ | `{"from": push 済みの PR head, "to": reviewed_head と同じ, "fix_ids": [確かめる Fix]}` |
+| `statement_candidates` | `fix_check` で ○、`cycle` では書かない | 文書の候補への判定（下） |
 | `verifier` | ○ | `{"model", "runtime"}` |
 | `skill`・`timing` | ○ | 4 章と同じ |
 | `inputs` | ○ | 入力にしたレビュアー。`[{"review_file", "model", "runtime", "input_kind": "json"|"markdown", "findings_file": パスか null, "reviewed_head": 12 文字か unknown, "stale": 真偽}]`。`input_kind` が `json` なら `findings_file` が必須。`stale` は対象と違う HEAD をレビューした古いレビュアー |
@@ -239,7 +242,7 @@ review-verify が書く。サイクルの確認（`mode: "cycle"`）は HEAD ご
 | キー | 必須 | 内容 |
 | --- | --- | --- |
 | `id` | ○ | `V-1` からの連番 |
-| `sources` | ○ | 元の指摘の参照すべて。`cycle` では 1 件以上。`fix_check` で確認担当が新たに見つけたものは空の配列 |
+| `sources` | ○ | 元の指摘の参照すべて。`cycle` では 1 件以上。`fix_check` で確認担当が新たに見つけたものは空の配列。判断の記録でこの問題を参照するときは `fix-check#V-<n>@<to 先頭 12 文字>` と書く（review-records 2.1 節） |
 | `property`・`locations`・`basis` | ○ | 守るべき性質、位置、判定の根拠 |
 | `verdict` | ○ | `confirmed`（再現した）・`not_reproduced`（再現しなかった・反証した）・`unverified`（確認できていない）。コマンドの失敗・環境の不足・時間切れ・未読は `not_reproduced` にしない |
 | `reproduction` | `confirmed` で ○、それ以外では書かない | 確認担当の再現 `{"commands", "place", "conditions", "result"}` |
@@ -249,6 +252,28 @@ review-verify が書く。サイクルの確認（`mode: "cycle"`）は HEAD ご
 | `reported_severities` | ○ | `[{"source": 参照, "severity"}]`。元の指摘の重大度。再評価はしない |
 | `safety_path` | 任意 | 安全性の 3 項目に当たると主張する指摘だけ。`{"item": 1|2|3, "entry", "input", "environment", "destination", "confirmed": 真偽}` |
 | `cause_commit`・`first_present_head`・`late_detection` | 任意 | 原因が入った commit、その欠陥が存在していた最初のサイクルの HEAD、前のサイクルの HEAD にすでにあったのに後で見つかったか |
+
+条件を述べる文書の候補への判定（`statement_candidates`）:
+
+| キー | 必須 | 内容 |
+| --- | --- | --- |
+| `file` | ○ | 判定した候補ファイルの名前。`<reviewed_head 先頭 12 文字>.statement-candidates.json`（5.1 節）で、同じ `verified/` ディレクトリにある |
+| `judgments` | ○ | `[{"ids": ["S-1", ...], "result", "basis"}]`。`ids` は 1 件以上、`basis` は判定の根拠 |
+
+`result` の値は次の 4 つである。
+
+| 値 | 意味 |
+| --- | --- |
+| `consistent` | 修正後の条件と合っている |
+| `inconsistent` | 修正後の条件と食い違っている |
+| `unrelated` | 修正した条件とは関係がない（同名の別の値など） |
+| `unchecked` | 確かめられなかった |
+
+`validate <fix-check.json>` は、同じディレクトリの候補ファイルを読んで次を突き合わせる。候補ファイルが無ければ終了コード 66 で終わる。
+
+- 候補ファイルの全候補が、いずれかの `judgments[].ids` に 1 回ずつ現れる（判定漏れ・重複・存在しない ID を問題にする）。
+- 候補ファイルの `to` が `fix_check.to` と一致する。
+- `inconsistent` と判定した候補の `path` は、いずれかの指摘の `statement_sites` に `inconsistent` で載っている。
 
 精度の改善に使う記録（`accuracy`）:
 
@@ -317,8 +342,8 @@ review-verify が書く。サイクルの確認（`mode: "cycle"`）は HEAD ご
     {
       "id": "V-1",
       "sources": [
-        "claude-opus-5-5.md#M-1@900000000000",
-        "gpt-6.1-sol.md#L-2@900000000000"
+        "claude-opus-5-5#M-1@900000000000",
+        "gpt-6.1-sol#L-2@900000000000"
       ],
       "property": "日時の文字列は、タイムゾーン付きの値として解釈する",
       "locations": [
@@ -370,11 +395,11 @@ review-verify が書く。サイクルの確認（`mode: "cycle"`）は HEAD ご
       },
       "reported_severities": [
         {
-          "source": "claude-opus-5-5.md#M-1@900000000000",
+          "source": "claude-opus-5-5#M-1@900000000000",
           "severity": "Medium"
         },
         {
-          "source": "gpt-6.1-sol.md#L-2@900000000000",
+          "source": "gpt-6.1-sol#L-2@900000000000",
           "severity": "Low"
         }
       ],
@@ -438,7 +463,7 @@ review-verify が書く。サイクルの確認（`mode: "cycle"`）は HEAD ご
     "from": "9000000000000000000000000000000000000abc",
     "to": "9100000000000000000000000000000000000abc",
     "fix_ids": [
-      "claude-opus-5-5.md#M-1@900000000000"
+      "claude-opus-5-5#M-1@900000000000"
     ]
   },
   "verifier": {
@@ -498,11 +523,91 @@ review-verify が書く。サイクルの確認（`mode: "cycle"`）は HEAD ご
       "reported_severities": []
     }
   ],
+  "statement_candidates": {
+    "file": "910000000000.statement-candidates.json",
+    "judgments": [
+      {
+        "ids": [
+          "S-1"
+        ],
+        "result": "inconsistent",
+        "basis": "修正後の条件（オフセット必須）を書いていない"
+      },
+      {
+        "ids": [
+          "S-2"
+        ],
+        "result": "consistent",
+        "basis": "オフセット付きで書く、と述べている"
+      }
+    ]
+  },
   "accuracy": {
     "reviewers": [],
     "find_seconds": {},
     "verify_seconds": 720
   }
+}
+```
+
+### 5.1 条件を述べる文書の候補（`kind: "statement_candidates"`）
+
+review-verify の修正の確認（`fix_check`）が、`statement-candidates` コマンド（7 章）で書く。修正の差分で変わった条件の語を、修正後の文書から探して並べたものである。確認担当は、どの候補も読んで 5 章の `statement_candidates` に判定を書く。語の取り出しと検索は機械的に行い、文書が条件と合っているかの判断はしない。
+
+| キー | 必須 | 内容 |
+| --- | --- | --- |
+| `schema`・`kind` | ○ | 3 章と同じ。`kind` は `"statement_candidates"` |
+| `from`・`to` | ○ | 差分の両端のコミット（完全なハッシュ）。`to` は修正後の HEAD |
+| `generated_at` | ○ | 書いた時刻（UTC、`YYYY-MM-DDTHH:MM:SSZ`） |
+| `terms` | ○ | 差分から取り出した語 `[{"term", "origins": ["<path>:<line>", ...]}]` |
+| `common_terms` | ○ | ヒットが多すぎて候補にしなかった語 `[{"term", "count"}]` |
+| `candidates` | ○ | 文書の行の候補 `[{"id": "S-1", "path": "<path>:<line>", "terms": [...], "text"}]`。`id` は `S-1` からの連番。同じ行に複数の語が当たったときは 1 つにまとめる。`text` は行の本文（長いときは切り詰める） |
+
+- 語の取り出し: `git diff -U3` の差分から取り出す。コードのファイル（テスト・評価・fixture のディレクトリを除く）では、変更行と前後の文脈行から状態名（大文字の識別子）・識別子の形の文字列リテラル・CLI オプションを、変更行だけから識別子らしい語（`_` を含む語、`camelCase` など大文字小文字の混じる語。`.` を含む語は、文字列リテラルとコードスパンから取る場合だけ）を取り出す。文書のファイル（`.md`・`.rst`）では、削除行のコードスパンを取り出す。
+- 検索の範囲: 修正後の HEAD の `.md`・`.rst` を、語の単語一致で `git grep` する。テスト・評価・fixture のディレクトリの文書は除く。
+- `common_terms`: 1 つの語のヒット行が `COMMON_TERM_LIMIT`（30）を超える語は、どこにでも出る語とみなして候補にせず、語と件数だけを `common_terms` に残す。候補が膨らんで判定が雑になるのを避けるための上限である。
+
+<!-- review-findings:example statement_candidates -->
+
+```json
+{
+  "schema": "review-findings/v1",
+  "kind": "statement_candidates",
+  "from": "9000000000000000000000000000000000000abc",
+  "to": "9100000000000000000000000000000000000abc",
+  "generated_at": "2026-10-05T00:00:00Z",
+  "terms": [
+    {
+      "term": "TIMESTAMP_OFFSET",
+      "origins": [
+        "src/parser.py:42"
+      ]
+    }
+  ],
+  "common_terms": [
+    {
+      "term": "HEAD",
+      "count": 40
+    }
+  ],
+  "candidates": [
+    {
+      "id": "S-1",
+      "path": "README.md:120",
+      "terms": [
+        "TIMESTAMP_OFFSET"
+      ],
+      "text": "TIMESTAMP_OFFSET を省くとオフセット無しの日時も書ける"
+    },
+    {
+      "id": "S-2",
+      "path": "docs/usage.rst:40",
+      "terms": [
+        "TIMESTAMP_OFFSET"
+      ],
+      "text": "TIMESTAMP_OFFSET を指定し、日時はオフセット付きで書く"
+    }
+  ]
 }
 ```
 
@@ -573,11 +678,14 @@ uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" from-m
   --review-file <model>.md --repo <owner/name> --pr <番号> --model <モデル> --runtime <ランタイム>
 # レビューファイルと候補一覧の指摘（ID・重大度・位置・未確認の候補）が一致するか
 uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" check-pair <model>.md <候補一覧>
+# 修正の確認用に、修正の差分の語で文書の候補を書く（出力先は verified/<修正後 HEAD 先頭 12 文字>.statement-candidates.json）
+uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" statement-candidates \
+  --root <worktree> --from <PR head> --to <修正後 HEAD> --output <出力ファイル>
 # PR をまたいだ集計（--records は review_records.py fold の出力）
 uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" stats <レビューディレクトリ>... [--records <ファイル>]
 ```
 
-- `review_findings.py validate` は形式（キー・値・条件付きの必須）だけを確かめる。どの指摘で `再現` などを書くかの規則（4.2 節）は写さない。
+- `review_findings.py validate` は形式（キー・値・条件付きの必須）を確かめる。修正の確認の一覧（`fix-check.json`）だけは、同じディレクトリの候補ファイルとの突き合わせ（5 章）も行う。どの指摘で `再現` などを書くかの規則（4.2 節）は写さない。
 - `review_findings.py check-pair` は、レビューファイルの Critical〜Info の節の指摘と、Unverified candidates の ID を比べる。JSON の `locations` の各値が、レビューファイルの `位置` の行に含まれることを確かめる。
 - `review_findings.py stats` は、各ディレクトリの `verified/*.json` を検査してから、`mode: cycle` の一覧だけを集計する。誤った指摘の割合（再現しなかった数 ÷（再現した数＋再現しなかった数））、見逃しの数、遅れた発見の数（`late_detection` が真の確認済みの指摘を報告した数）、重大度のずれ（レビュアーの重大度と判断に使った重大度が違う件数）を、モデル・ランタイム・スキルの版ごとに出す。
 

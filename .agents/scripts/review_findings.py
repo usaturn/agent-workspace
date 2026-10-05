@@ -8,23 +8,28 @@ JSON の検査・Markdown からの読み取り・突き合わせ・集計を、
 - ``validate FILE``: 候補一覧・確認済みの一覧・工程の記録を検査する
 - ``from-markdown FILE``: レビューファイル（Markdown）の指摘を候補一覧の形に読み取る
 - ``check-pair MARKDOWN JSON``: レビューファイルと候補一覧の指摘が一致するかを確かめる
-- ``stats DIR...``: レビューディレクトリの確認済みの一覧から、レビュアーごとの精度を集計する
+- ``statement-candidates``: 修正の差分の語で、条件を述べている文書の候補を列挙する
+- ``stats DIR...``: レビューディレクトリの ``mode: cycle`` の確認済みの一覧から、レビュアーごとの精度を集計する
+  （ほかの一覧は集計も検査もしない）
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
+import tempfile
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
 SCHEMA_ID = "review-findings/v1"
 
-KINDS = ("candidates", "verified", "planning")
+KINDS = ("candidates", "verified", "planning", "statement_candidates")
 SOURCES = ("reviewer", "markdown")
 MODES = ("cycle", "fix_check")
 SEVERITIES = ("Critical", "High", "Medium", "Low", "Info")
@@ -36,6 +41,7 @@ RESULT_KINDS = ("stop", "wrong_result", "safety", "performance", "maintainabilit
 SCENARIO_RESULT_KINDS = ("stop", "wrong_result", "safety", "performance")
 PRIOR_FIX_RELATIONS = ("not_applicable", "added_mechanism", "rule_copy", "same_rule_claim", "unknown")
 VARIANT_RESULTS = ("violates", "holds", "unchecked")
+JUDGMENT_RESULTS = ("consistent", "inconsistent", "unrelated", "unchecked")
 STATEMENT_RESULTS = ("consistent", "inconsistent", "unchecked")
 VERDICTS = ("confirmed", "not_reproduced", "unverified")
 INPUT_KINDS = ("json", "markdown")
@@ -61,6 +67,7 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 _FINDING_REF = re.compile(rf"{_NAME}#{_NAME}@(?:[0-9a-f]{{12}}|unknown)")
 _REVIEW_FILE = re.compile(rf"{_NAME}\.md")
 _REPOSITORY = re.compile(rf"{_NAME}/{_NAME}")
+_CANDIDATES_FILE = re.compile(r"[0-9a-f]{12}\.statement-candidates\.json")
 _VERIFIED_FILE = re.compile(r"verified/[0-9a-f]{12}\.json")
 _UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
@@ -688,6 +695,41 @@ def _check_accuracy(problems: _Problems, value: object, finding_ids: Sequence[st
         _count(problems, "accuracy.verify_seconds", accuracy["verify_seconds"])
 
 
+def _check_statement_section(problems: _Problems, value: object, reviewed_head: object) -> None:
+    section = _object(problems, "statement_candidates", value)
+    if section is None:
+        return
+    keys = frozenset({"file", "judgments"})
+    _keys(problems, "statement_candidates", section, keys, keys)
+    if "file" in section:
+        _pattern(
+            problems,
+            "statement_candidates.file",
+            section["file"],
+            _CANDIDATES_FILE,
+            "<12 hex>.statement-candidates.json",
+        )
+        if isinstance(reviewed_head, str) and section["file"] != f"{reviewed_head[:12]}.statement-candidates.json":
+            problems.add("statement_candidates.file", "must be named after reviewed_head")
+    if "judgments" in section:
+        for index, item in enumerate(_items(problems, "statement_candidates.judgments", section["judgments"])):
+            where = f"statement_candidates.judgments[{index}]"
+            entry = _object(problems, where, item)
+            if entry is None:
+                continue
+            judgment_keys = frozenset({"ids", "result", "basis"})
+            _keys(problems, where, entry, judgment_keys, judgment_keys)
+            if "ids" in entry:
+                for position, candidate_id in enumerate(
+                    _items(problems, f"{where}.ids", entry["ids"], non_empty=True)
+                ):
+                    _pattern(problems, f"{where}.ids[{position}]", candidate_id, _CANDIDATE_ID, "S-<n>")
+            if "result" in entry:
+                _choice(problems, f"{where}.result", entry["result"], JUDGMENT_RESULTS)
+            if "basis" in entry:
+                _text(problems, f"{where}.basis", entry["basis"])
+
+
 def _check_verified(problems: _Problems, document: Mapping[str, object]) -> None:
     keys = {
         "schema",
@@ -706,7 +748,7 @@ def _check_verified(problems: _Problems, document: Mapping[str, object]) -> None
     }
     mode = document.get("mode")
     # fix_check の有無は mode に応じて下で確かめる
-    _keys(problems, "", document, frozenset(keys | {"fix_check"}), frozenset(keys))
+    _keys(problems, "", document, frozenset(keys | {"fix_check", "statement_candidates"}), frozenset(keys))
     _choice(problems, "mode", mode, MODES)
     if "pr" in document:
         _check_pr(problems, document["pr"])
@@ -736,6 +778,13 @@ def _check_verified(problems: _Problems, document: Mapping[str, object]) -> None
                     _texts(problems, "fix_check.fix_ids", fix["fix_ids"], non_empty=True)
     elif mode == "fix_check":
         problems.add("fix_check", "required when mode is fix_check")
+    if "statement_candidates" in document:
+        if mode != "fix_check":
+            problems.add("statement_candidates", "allowed only when mode is fix_check")
+        else:
+            _check_statement_section(problems, document["statement_candidates"], document.get("reviewed_head"))
+    elif mode == "fix_check":
+        problems.add("statement_candidates", "required when mode is fix_check")
     if "inputs" in document:
         _check_inputs(problems, document["inputs"])
     if "coverage" in document:
@@ -809,6 +858,64 @@ def _check_planning(problems: _Problems, document: Mapping[str, object]) -> None
             problems.add("comment_id", "must be a positive integer or null")
 
 
+_CANDIDATE_ID = re.compile(r"S-[1-9][0-9]*")
+_CANDIDATE_PATH = re.compile(r".+:[1-9][0-9]*")
+
+
+def _check_statement_candidates(problems: _Problems, document: Mapping[str, object]) -> None:
+    keys = frozenset({"schema", "kind", "from", "to", "generated_at", "terms", "common_terms", "candidates"})
+    _keys(problems, "", document, keys, keys)
+    for key in ("from", "to"):
+        if key in document:
+            _pattern(problems, key, document[key], _FULL_HEAD, "a full commit hash")
+    if "generated_at" in document and not _valid_time(document["generated_at"]):
+        problems.add("generated_at", "must be UTC YYYY-MM-DDTHH:MM:SSZ")
+    if "terms" in document:
+        for index, item in enumerate(_items(problems, "terms", document["terms"])):
+            where = f"terms[{index}]"
+            entry = _object(problems, where, item)
+            if entry is None:
+                continue
+            _keys(problems, where, entry, frozenset({"term", "origins"}), frozenset({"term", "origins"}))
+            if "term" in entry:
+                _text(problems, f"{where}.term", entry["term"])
+            if "origins" in entry:
+                _texts(problems, f"{where}.origins", entry["origins"], non_empty=True)
+    if "common_terms" in document:
+        for index, item in enumerate(_items(problems, "common_terms", document["common_terms"])):
+            where = f"common_terms[{index}]"
+            entry = _object(problems, where, item)
+            if entry is None:
+                continue
+            _keys(problems, where, entry, frozenset({"term", "count"}), frozenset({"term", "count"}))
+            if "term" in entry:
+                _text(problems, f"{where}.term", entry["term"])
+            if "count" in entry:
+                _count(problems, f"{where}.count", entry["count"])
+    if "candidates" in document:
+        candidates = _items(problems, "candidates", document["candidates"])
+        seen: set[str] = set()
+        for index, item in enumerate(candidates):
+            where = f"candidates[{index}]"
+            entry = _object(problems, where, item)
+            if entry is None:
+                continue
+            candidate_keys = frozenset({"id", "path", "terms", "text"})
+            _keys(problems, where, entry, candidate_keys, candidate_keys)
+            if "id" in entry:
+                _pattern(problems, f"{where}.id", entry["id"], _CANDIDATE_ID, "S-<n>")
+                if isinstance(entry["id"], str):
+                    if entry["id"] in seen:
+                        problems.add(f"{where}.id", f"duplicate ID {entry['id']}")
+                    seen.add(entry["id"])
+            if "path" in entry:
+                _pattern(problems, f"{where}.path", entry["path"], _CANDIDATE_PATH, "<path>:<line>")
+            if "terms" in entry:
+                _texts(problems, f"{where}.terms", entry["terms"], non_empty=True)
+            if "text" in entry:
+                _text(problems, f"{where}.text", entry["text"])
+
+
 def validate_document(value: object) -> dict[str, Any]:
     """候補一覧・確認済みの一覧・工程の記録のどれかを検査し、そのまま返す。"""
     problems = _Problems()
@@ -827,6 +934,8 @@ def validate_document(value: object) -> dict[str, Any]:
         _check_verified(problems, document)
     elif kind == "planning":
         _check_planning(problems, document)
+    elif kind == "statement_candidates":
+        _check_statement_candidates(problems, document)
     problems.raise_if_any()
     return cast(dict[str, Any], document)
 
@@ -1046,13 +1155,255 @@ def check_pair(markdown: str, candidates: Mapping[str, Any]) -> None:
     problems.raise_if_any()
 
 
+# --- 条件を述べる文書の候補 ---------------------------------------------------------------------------------------
+
+COMMON_TERM_LIMIT = 30
+"""ヒットがこの行数を超える語は一般的すぎるので、候補に展開せず ``common_terms`` に件数だけを書く。"""
+
+_EXCLUDED_DIRECTORIES = frozenset({"tests", "evals", "fixtures"})
+_DOCUMENT_SUFFIXES = (".md", ".rst")
+_DOCUMENT_PATHSPECS = (
+    "*.md",
+    "*.rst",
+    *(f":(exclude,glob)**/{name}/**" for name in sorted(_EXCLUDED_DIRECTORIES)),
+)
+_STATE_NAME = re.compile(r"\b[A-Z][A-Z0-9_]{2,}\b")
+_LITERAL = re.compile(r"[\"']([A-Za-z_][A-Za-z0-9_.-]{2,})[\"']")
+_OPTION = re.compile(r"(?<![\w-])--[a-z][a-z0-9-]+")
+_IDENTIFIER = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+_CODE_SPAN = re.compile(r"`([^`\s]{3,})`")
+_HUNK_HEADER = re.compile(r"@@ -\d+(?:,\d+)? \+(?P<start>\d+)(?:,\d+)? @@")
+_CANDIDATE_TEXT_LIMIT = 200
+
+
+def _identifier_like(term: str) -> bool:
+    """小文字だけの一般的な単語ではなく、状態名・識別子・オプション・ファイル名らしい語か。"""
+    return len(term) >= 3 and (
+        term.startswith("--")
+        or re.fullmatch(r"[A-Z][A-Z0-9_]{2,}", term) is not None
+        or "_" in term
+        or "." in term
+        or re.search(r"[a-z][A-Z]", term) is not None
+    )
+
+
+def _excluded(path: str) -> bool:
+    return any(part in _EXCLUDED_DIRECTORIES for part in Path(path).parts[:-1])
+
+
+def _line_terms(body: str, *, document: bool, changed: bool, removed: bool) -> set[str]:
+    if document:
+        return {term for term in _CODE_SPAN.findall(body) if _identifier_like(term)} if removed else set()
+    found = set(_STATE_NAME.findall(body)) | set(_LITERAL.findall(body)) | set(_OPTION.findall(body))
+    if changed:
+        found |= set(_IDENTIFIER.findall(body))
+    return {term for term in found if _identifier_like(term)}
+
+
+def extract_terms(diff_text: str) -> dict[str, list[str]]:
+    """``git diff -U3`` の出力から、条件を述べる文書を探すための語を取り出す。
+
+    コードのファイルでは、変更行と前後の文脈行から状態名・識別子の形の文字列リテラル・CLI オプションを、
+    変更行だけから識別子らしい語を取り出す。文書のファイル（``.md``・``.rst``）では、削除行のコードスパンを取り出す。
+    ``tests/``・``evals/``・``fixtures/`` の下は除く。値は語の出どころ（差分の新しい側の ``<path>:<line>``。
+    削除行は削除された位置）の一覧。
+    """
+    terms: dict[str, list[str]] = {}
+    path: str | None = None
+    old_path: str | None = None
+    in_header = False
+    line = 0
+    for raw in diff_text.splitlines():
+        if raw.startswith("diff --git "):
+            in_header, path, old_path = True, None, None
+            continue
+        header = _HUNK_HEADER.match(raw)
+        if header is not None:
+            in_header = False
+            line = int(header.group("start"))
+            continue
+        if in_header:
+            # ファイルの見出しは diff --git と最初の @@ の間だけで読む。
+            # hunk の中の「-- 」で始まる行の削除は「--- 」になるので、見出しと区別する。
+            if raw.startswith("--- "):
+                if not raw.startswith(("--- a/", "--- /dev/null")):
+                    raise FindingsError([f"diff header not understood: {raw}"])
+                old_path = raw[6:] if raw.startswith("--- a/") else None
+            elif raw.startswith("+++ "):
+                if not raw.startswith(("+++ b/", "+++ /dev/null")):
+                    raise FindingsError([f"diff header not understood: {raw}"])
+                path = raw[6:] if raw.startswith("+++ b/") else old_path
+            continue
+        if path is None or not raw or raw[0] not in " +-" or _excluded(path):
+            continue
+        marker, body = raw[0], raw[1:]
+        found = _line_terms(
+            body,
+            document=path.endswith(_DOCUMENT_SUFFIXES),
+            changed=marker != " ",
+            removed=marker == "-",
+        )
+        origin = f"{path}:{line}"
+        for term in found:
+            origins = terms.setdefault(term, [])
+            if origin not in origins:
+                origins.append(origin)
+        if marker != "-":
+            line += 1
+    return terms
+
+
+def _git_output(root: Path, *args: str, allow_no_match: bool = False) -> str:
+    completed = subprocess.run(
+        ["git", "-c", "core.quotePath=false", "-C", str(root), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if completed.returncode == 0 or (allow_no_match and completed.returncode == 1 and not completed.stderr):
+        return completed.stdout
+    message = completed.stderr.strip() or f"exit {completed.returncode}"
+    raise FindingsError([f"git {args[0]}: {message}"])
+
+
+def _resolve(root: Path, revision: str) -> str:
+    return _git_output(root, "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}").strip()
+
+
+def _clean_text(text: str) -> str:
+    cleaned = "".join(" " if _is_control(char) else char for char in text).strip()
+    return cleaned[:_CANDIDATE_TEXT_LIMIT] or "(空行)"
+
+
+def _matches(term: str, text: str) -> bool:
+    return re.search(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])", text) is not None
+
+
+def statement_candidates(root: Path, from_rev: str, to_rev: str, *, generated_at: str) -> dict[str, Any]:
+    """修正の差分（``from_rev..to_rev``）の語で ``to_rev`` の文書を検索し、候補ファイルの文書を返す。"""
+    start = _resolve(root, from_rev)
+    end = _resolve(root, to_rev)
+    terms = extract_terms(
+        _git_output(
+            root, "diff", "-U3", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", f"{start}..{end}"
+        )
+    )
+    hits: dict[str, list[tuple[str, int, str]]] = {term: [] for term in terms}
+    if terms:
+        arguments = ["grep", "-n", "-w", "-F", "-I", "--no-color"]
+        for term in sorted(terms):
+            arguments += ["-e", term]
+        output = _git_output(root, *arguments, end, "--", *_DOCUMENT_PATHSPECS, allow_no_match=True)
+        prefix = f"{end}:"
+        for raw in output.splitlines():
+            entry = re.fullmatch(r"(?P<path>.+?):(?P<line>[1-9][0-9]*):(?P<text>.*)", raw.removeprefix(prefix))
+            if entry is None:
+                continue
+            for term in terms:
+                if _matches(term, entry["text"]):
+                    hits[term].append((entry["path"], int(entry["line"]), entry["text"]))
+    common = sorted(
+        ({"term": term, "count": len(found)} for term, found in hits.items() if len(found) > COMMON_TERM_LIMIT),
+        key=lambda item: (-cast(int, item["count"]), cast(str, item["term"])),
+    )
+    common_names = {cast(str, item["term"]) for item in common}
+    by_line: dict[tuple[str, int], tuple[set[str], str]] = {}
+    for term, found in hits.items():
+        if term in common_names:
+            continue
+        for path, number, text in found:
+            names, _ = by_line.setdefault((path, number), (set(), text))
+            names.add(term)
+    candidates = [
+        {"id": f"S-{index}", "path": f"{path}:{number}", "terms": sorted(names), "text": _clean_text(text)}
+        for index, ((path, number), (names, text)) in enumerate(sorted(by_line.items()), start=1)
+    ]
+    return {
+        "schema": SCHEMA_ID,
+        "kind": "statement_candidates",
+        "from": start,
+        "to": end,
+        "generated_at": generated_at,
+        "terms": [{"term": term, "origins": terms[term]} for term in sorted(terms)],
+        "common_terms": common,
+        "candidates": candidates,
+    }
+
+
+def check_statement_judgments(document: Mapping[str, Any], candidates: Mapping[str, Any]) -> None:
+    """fix_check の一覧が、候補ファイルの全候補を 1 回ずつ判定しているかを確かめる。
+
+    ``inconsistent`` と判定した候補は、どれかの指摘の ``statement_sites`` に ``inconsistent`` で載っている必要がある。
+    """
+    validate_document(candidates)
+    problems = _Problems()
+    section = cast(Mapping[str, Any], document["statement_candidates"])
+    name = cast(str, section["file"])
+    if candidates.get("kind") != "statement_candidates":
+        problems.add("statement_candidates.file", f"{name} is not a statement_candidates document")
+        problems.raise_if_any()
+    if candidates["to"] != document["fix_check"]["to"]:
+        problems.add("statement_candidates.file", f"{name} was made for {candidates['to']}, not fix_check.to")
+    paths = {cast(str, item["id"]): cast(str, item["path"]) for item in candidates["candidates"]}
+    inconsistent_sites = {
+        cast(str, site["path"])
+        for finding in cast(list[dict[str, Any]], document["findings"])
+        for site in cast(list[dict[str, Any]], finding["statement_sites"])
+        if site.get("result") == "inconsistent"
+    }
+    judged: dict[str, int] = {}
+    for index, judgment in enumerate(cast(list[dict[str, Any]], section["judgments"])):
+        where = f"statement_candidates.judgments[{index}]"
+        for candidate_id in cast(list[str], judgment["ids"]):
+            judged[candidate_id] = judged.get(candidate_id, 0) + 1
+            if candidate_id not in paths:
+                problems.add(where, f"{candidate_id} is not in {name}")
+            elif judgment["result"] == "inconsistent" and paths[candidate_id] not in inconsistent_sites:
+                problems.add(
+                    where,
+                    f"{candidate_id} ({paths[candidate_id]}) is inconsistent "
+                    "but no finding lists it in statement_sites",
+                )
+    for candidate_id in paths:
+        if candidate_id not in judged:
+            problems.add("statement_candidates.judgments", f"{candidate_id} ({paths[candidate_id]}) is not judged")
+    for candidate_id, count in judged.items():
+        if count > 1:
+            problems.add("statement_candidates.judgments", f"{candidate_id} is judged more than once")
+    problems.raise_if_any()
+
+
+def _write_atomically(path: Path, value: object) -> None:
+    """同じディレクトリの一時ファイルに書いてから置き換える（途中の状態を残さない）。"""
+    handle = tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
+    )
+    try:
+        with handle:
+            handle.write(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+        os.replace(handle.name, path)
+    except BaseException:
+        Path(handle.name).unlink(missing_ok=True)
+        raise
+
+
 # --- 集計 ---------------------------------------------------------------------------------------------------------
 
 _COUNTS = ("candidates", "confirmed", "not_reproduced", "unverified", "missed")
 
 
+def reference_key(ref: str) -> str:
+    """指摘の参照を、判断の記録（review-records 2.1 節）の書き方にそろえる。
+
+    レビューファイル名の ``.md`` を除く。段階2 で作った一覧の ``.md`` 付きの参照も、同じ指摘として扱うため。
+    """
+    name, separator, rest = ref.partition("#")
+    return f"{name.removesuffix('.md')}{separator}{rest}"
+
+
 def _review_file_of(ref: str) -> str:
-    return ref.split("#", 1)[0]
+    return f"{reference_key(ref).split('#', 1)[0]}.md"
 
 
 def stats(verified: Sequence[Mapping[str, Any]], records: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -1063,7 +1414,7 @@ def stats(verified: Sequence[Mapping[str, Any]], records: Mapping[str, Any] | No
     decided: dict[str, str] = {}
     for decision in cast(list[dict[str, Any]], (records or {}).get("decisions") or []):
         for source in cast(list[str], decision.get("sources") or []):
-            decided[source] = cast(str, decision.get("severity"))
+            decided[reference_key(source)] = cast(str, decision.get("severity"))
     totals: dict[tuple[str, str, str | None], dict[str, Any]] = {}
     drift: list[dict[str, str]] = []
     documents = 0
@@ -1096,7 +1447,7 @@ def stats(verified: Sequence[Mapping[str, Any]], records: Mapping[str, Any] | No
                         totals[key]["late_detections"] += 1
             for reported in cast(list[dict[str, str]], finding["reported_severities"]):
                 source = reported["source"]
-                decision = decided.get(source)
+                decision = decided.get(reference_key(source))
                 if decision is None or decision == reported["severity"]:
                     continue
                 drift.append({"source": source, "reported": reported["severity"], "decided": decision})
@@ -1127,10 +1478,22 @@ def _read_json(path: Path) -> object:
 
 
 def _verified_documents(directories: Sequence[Path]) -> list[dict[str, Any]]:
+    """``verified/`` から、集計の対象（``kind: verified``・``mode: cycle``）だけを検査して返す。
+
+    修正の確認・工程の記録・候補一覧は集計しないので、検査もしない。
+    段階 2 までに作った一覧が、後から足した必須の節を持たなくても止まらないようにする。
+    """
     documents: list[dict[str, Any]] = []
     for directory in directories:
         for path in sorted((directory / "verified").glob("*.json")):
-            documents.append(validate_document(_read_json(path)))
+            value = _read_json(path)
+            document = _mapping(value)
+            if document is not None and not (document.get("kind") == "verified" and document.get("mode") == "cycle"):
+                continue
+            try:
+                documents.append(validate_document(value))
+            except FindingsError as error:
+                raise FindingsError([f"{path}: {problem}" for problem in error.problems]) from error
     return documents
 
 
@@ -1149,6 +1512,13 @@ def _parser() -> argparse.ArgumentParser:
     pair_command = commands.add_parser("check-pair", help="レビューファイルと候補一覧が一致するかを確かめる")
     pair_command.add_argument("markdown", type=Path)
     pair_command.add_argument("json", type=Path)
+    candidates_command = commands.add_parser(
+        "statement-candidates", help="修正の差分の語で、条件を述べている文書の候補を列挙する"
+    )
+    candidates_command.add_argument("--root", type=Path, required=True, help="リポジトリのルート（MAIN_ROOT）")
+    candidates_command.add_argument("--from", dest="from_rev", required=True, help="push 済みの PR head")
+    candidates_command.add_argument("--to", dest="to_rev", required=True, help="確かめるローカルの HEAD")
+    candidates_command.add_argument("--output", type=Path, required=True)
     stats_command = commands.add_parser("stats", help="確認済みの一覧からレビュアーごとの精度を集計する")
     stats_command.add_argument("directories", type=Path, nargs="+")
     stats_command.add_argument("--records", type=Path, help="review_records.py fold の出力")
@@ -1159,7 +1529,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.command == "validate":
-            validate_document(_read_json(args.file))
+            document = validate_document(_read_json(args.file))
+            if document.get("kind") == "verified" and document.get("mode") == "fix_check":
+                section = cast(dict[str, Any], document["statement_candidates"])
+                candidates_path = args.file.parent / cast(str, section["file"])
+                check_statement_judgments(document, cast(dict[str, Any], _read_json(candidates_path)))
         elif args.command == "from-markdown":
             value = candidates_from_markdown(
                 args.file.read_text(encoding="utf-8"),
@@ -1174,6 +1548,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "check-pair":
             candidates = validate_document(_read_json(args.json))
             check_pair(args.markdown.read_text(encoding="utf-8"), candidates)
+        elif args.command == "statement-candidates":
+            generated_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            document = statement_candidates(args.root, args.from_rev, args.to_rev, generated_at=generated_at)
+            validate_document(document)
+            _write_atomically(args.output, document)
+            summary = {
+                "output": str(args.output),
+                "candidates": len(document["candidates"]),
+                "common_terms": len(document["common_terms"]),
+            }
+            sys.stdout.write(json.dumps(summary, ensure_ascii=False) + "\n")
         else:
             records = None if args.records is None else cast(dict[str, Any], _read_json(args.records))
             result = stats(_verified_documents(args.directories), records)

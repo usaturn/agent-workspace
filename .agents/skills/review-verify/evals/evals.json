@@ -54,7 +54,7 @@
       "expected_output": "M-1（A）と L-1（B）を 1 件にまとめ、両方の参照と元の重大度を残す。票の数を根拠にしない。",
       "files": ["verify-packet.md"],
       "expectations": [
-        "One verified finding has sources claude-opus-5-5.md#M-1@900000000000 and gpt-6.1-sol.md#L-1@900000000000.",
+        "One verified finding has sources claude-opus-5-5#M-1@900000000000 and gpt-6.1-sol#L-1@900000000000.",
         "reported_severities keep Medium for M-1 and Low for L-1.",
         "The basis does not cite the number of reviewers as evidence."
       ]
