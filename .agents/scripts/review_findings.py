@@ -1172,7 +1172,7 @@ _LITERAL = re.compile(r"[\"']([A-Za-z_][A-Za-z0-9_.-]{2,})[\"']")
 _OPTION = re.compile(r"(?<![\w-])--[a-z][a-z0-9-]+")
 _IDENTIFIER = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 _CODE_SPAN = re.compile(r"`([^`\s]{3,})`")
-_HUNK_HEADER = re.compile(r"@@ -\d+(?:,\d+)? \+(?P<start>\d+)(?:,\d+)? @@")
+_HUNK_HEADER = re.compile(r"@@ -(?P<old_start>\d+)(?:,\d+)? \+(?P<start>\d+)(?:,\d+)? @@")
 _CANDIDATE_TEXT_LIMIT = 200
 
 
@@ -1205,14 +1205,14 @@ def extract_terms(diff_text: str) -> dict[str, list[str]]:
 
     コードのファイルでは、変更行と前後の文脈行から状態名・識別子の形の文字列リテラル・CLI オプションを、
     変更行だけから識別子らしい語を取り出す。文書のファイル（``.md``・``.rst``）では、削除行のコードスパンを取り出す。
-    ``tests/``・``evals/``・``fixtures/`` の下は除く。値は語の出どころ（差分の新しい側の ``<path>:<line>``。
-    削除行は削除された位置）の一覧。
+    ``tests/``・``evals/``・``fixtures/`` の下は除く。値は語の出どころの一覧。追加行・文脈行は差分の新しい側の
+    ``<path>:<line>``、削除行は古い側の ``<path>:<line>``（削除される前にあった位置）で書く。
     """
     terms: dict[str, list[str]] = {}
     path: str | None = None
     old_path: str | None = None
     in_header = False
-    line = 0
+    line = old_line = 0
     for raw in diff_text.splitlines():
         if raw.startswith("diff --git "):
             in_header, path, old_path = True, None, None
@@ -1221,6 +1221,7 @@ def extract_terms(diff_text: str) -> dict[str, list[str]]:
         if header is not None:
             in_header = False
             line = int(header.group("start"))
+            old_line = int(header.group("old_start"))
             continue
         if in_header:
             # ファイルの見出しは diff --git と最初の @@ の間だけで読む。
@@ -1243,11 +1244,13 @@ def extract_terms(diff_text: str) -> dict[str, list[str]]:
             changed=marker != " ",
             removed=marker == "-",
         )
-        origin = f"{path}:{line}"
+        origin = f"{old_path or path}:{old_line}" if marker == "-" else f"{path}:{line}"
         for term in found:
             origins = terms.setdefault(term, [])
             if origin not in origins:
                 origins.append(origin)
+        if marker != "+":
+            old_line += 1
         if marker != "-":
             line += 1
     return terms

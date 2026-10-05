@@ -1133,6 +1133,42 @@ diff --git a/query.sql b/query.sql
     assert terms["ORDERS_TABLE"] == ["query.sql:1"]
 
 
+def test_extract_terms_places_lines_of_a_deleted_file_where_they_were() -> None:
+    diff = """\
+diff --git a/legacy.py b/legacy.py
+deleted file mode 100644
+index 1111111..0000000
+--- a/legacy.py
++++ /dev/null
+@@ -1,2 +0,0 @@
+-import os
+-MODE = "LEGACY_MODE"
+"""
+    assert review_findings.extract_terms(diff)["LEGACY_MODE"] == ["legacy.py:2"]
+
+
+def test_extract_terms_places_removed_lines_in_the_old_file() -> None:
+    diff = """\
+diff --git a/old_tool.py b/new_tool.py
+similarity index 80%
+rename from old_tool.py
+rename to new_tool.py
+--- a/old_tool.py
++++ b/new_tool.py
+@@ -10,4 +10,3 @@
+ KEEP_BEFORE = 0
+-REMOVED_ONE = 1
+-REMOVED_TWO = 2
++ADDED_ONE = 1
+ KEEP_AFTER = 3
+"""
+    terms = review_findings.extract_terms(diff)
+    assert terms["REMOVED_ONE"] == ["old_tool.py:11"]
+    assert terms["REMOVED_TWO"] == ["old_tool.py:12"]
+    assert terms["ADDED_ONE"] == ["new_tool.py:11"]
+    assert terms["KEEP_AFTER"] == ["new_tool.py:12"]
+
+
 def test_statement_candidates_ignores_user_diff_prefix_settings(tmp_path: Path) -> None:
     root = _repo(tmp_path, {"tool.py": "a = 1\n", "README.md": "LIMIT_VALUE を守る\n"})
     _git(root, "config", "diff.noprefix", "true")

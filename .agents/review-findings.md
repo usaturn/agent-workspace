@@ -559,7 +559,7 @@ review-verify の修正の確認（`fix_check`）が、`statement-candidates` �
 | `schema`・`kind` | ○ | 3 章と同じ。`kind` は `"statement_candidates"` |
 | `from`・`to` | ○ | 差分の両端のコミット（完全なハッシュ）。`to` は修正後の HEAD |
 | `generated_at` | ○ | 書いた時刻（UTC、`YYYY-MM-DDTHH:MM:SSZ`） |
-| `terms` | ○ | 差分から取り出した語 `[{"term", "origins": ["<path>:<line>", ...]}]` |
+| `terms` | ○ | 差分から取り出した語 `[{"term", "origins": ["<path>:<line>", ...]}]`。`origins` は語の出どころで、追加行・文脈行は `to` の位置、削除行は `from` の位置（削除される前にあった行）を書く |
 | `common_terms` | ○ | ヒットが多すぎて候補にしなかった語 `[{"term", "count"}]` |
 | `candidates` | ○ | 文書の行の候補 `[{"id": "S-1", "path": "<path>:<line>", "terms": [...], "text"}]`。`id` は `S-1` からの連番。同じ行に複数の語が当たったときは 1 つにまとめる。`text` は行の本文（長いときは切り詰める） |
 
