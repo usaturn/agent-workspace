@@ -26,7 +26,7 @@ Select the findings that are still alive at the current HEAD, decide for each wh
 
      Never read source/test under verification from working-tree files. 利用者の primary files を編集しない。挙動再現が必要な場合だけ、HEAD が同じと確認できる controller-owned registered repro worktree を使う。所有・登録・HEAD を確認できない repro workspace は使わず停止する。
 2. 確認後、request-inspect が返した `manifest_path` の manifest（当該 round の finding の ID・内容・出典）と、そこから参照される当該 round のレビュー成果物だけを使う。全 finding を manifest の順序・ID・source のまま一つずつ分類し、`reason` に元分類の根拠、`decision_reason` に採否の理由を残す。古い review files、別モデルの結果、current request に無い ID を足さない。
-   - 採否は下記の **Decision rules** で決める。元分類 `fix` にしてよいのは基準 `H` か `D1` を満たす finding だけで、`decision_reason` の先頭に `H:` か `D1:` を書く。`D1:` では、reviewer の `content` にある再現の記録（コマンド・場所・条件・結果）、利用経路、結果の種類、PR 起因の 4 条件を確かめた結果を書く。
+   - 採否は下記の **Decision rules** で決める。元分類 `fix` にしてよいのは基準 `H` か `D1` を満たす finding だけで、`decision_reason` の先頭に `H:` か `D1:` を書く。`D1:` では、reviewer の `content` にある再現の記録（コマンド・場所・条件・結果）、利用経路、結果の種類、PR 起因の 4 条件を確かめた結果を書く。**Safety re-evaluation** で High にした finding は `H: 安全性 <項目の番号>:` で始め、レビューの重大度と、示した経路（入口・入力・環境・渡る先や書き換える先）を書く。
    - 元分類 `hold` は Decision rules の Hold の範囲（PR 起因の、数行で除ける潜在バグ）だけにする。`hold_action=fix` で Fix になるため、Skip・Resolved・検証未完了を `hold` にしない。
    - 成立すれば `H` か `D1` になるのに必要な確認が終わらない finding があれば、分類を作らず、下記の `fail` を `--reason '確認不足: <ID>: <足りない確認>'` で一度だけ実行して停止する（loop の入力には検証未完了の分類が無い）。
    - loop はまだ判断の記録を読み書きしないので、前の巡の判断の引き継ぎと状況コメントの投稿はしない（引き継ぎは別 Issue の対応まで行わない）。
@@ -212,9 +212,9 @@ Decide validity and adoption separately. Record for every finding:
 
 **Skip is the default.** Anything failing `H`, `D1`, and `N` lands there unless it fits Hold or Unverified exactly.
 
-- **Medium, Low, Info** are Skip even when PR-caused, except under `D1` or `N`. "It is a small fix", "it is only docs", "it only adds a test", "several models flagged it" are not reasons to adopt.
+- **Medium, Low, Info** are Skip even when PR-caused, except under `D1`, `N`, or a raise to High by **Safety re-evaluation** below. "It is a small fix", "it is only docs", "it only adds a test", "several models flagged it" are not reasons to adopt.
 - **A blanket instruction is not `N`.** 「レビューに対応して」「進めて」 approve work, not every finding or feature. `N` needs the user to identify the finding.
-- **Re-evaluating severity** is allowed with the impact that justifies it; record the original, the new value, and why in the Spec. Never raise a severity only to adopt the finding.
+- **Re-evaluating severity** is allowed with the impact that justifies it; record the original, the new value, and why in the Spec. Never raise a severity only to adopt the finding. Re-evaluate a safety impact by the criteria in **Safety re-evaluation**, not finding by finding.
 - **Preexisting problems** are not Fix because they reproduce today. A preexisting Critical / High is never hidden as "out of scope": record its impact and carry-over, and report it as needing human confirmation in the status comment and in chat.
 - **Features, spec extensions, future-proofing, optional improvements** are Skip whatever the severity, recorded as separate Issue / PR candidates. Widening the PR needs the user's explicit approval of that scope change; a normal approval does not imply it.
 - **Questions of intended behaviour** ("which behaviour is correct?") are Skip with the question left as one Spec line — not Hold, and do not ask the user.
@@ -226,7 +226,11 @@ Decide validity and adoption separately. Record for every finding:
 
 - A failed command, a missing environment, a timeout, or unread code is not "did not reproduce" and not "resolved".
 - Use `unverified` only when the decision depends on the missing fact (it would be `H` or `D1`). A finding that would stay Skip even if it holds is Skip; say so in the reason.
-- For a Medium, Low, or Info finding that means: it claims a stop or a wrong result on the normal usage path, and the reproduction that would settle D1 could not be finished (by the reviewer or by you). When the claim itself is off the normal usage path or of another result kind, it is Skip.
+- For a Medium, Low, or Info finding that means only these two:
+  - it claims a stop or a wrong result on the normal usage path, and the reproduction that would settle D1 could not be finished (by the reviewer or by you);
+  - it names a path under **Safety re-evaluation**, and confirming that path could not be finished.
+
+  When the claim itself is off the normal usage path, or of a result kind that fits neither, it is Skip.
 - Never put it in Resolved, Skip, or Hold, and never let `hold_action=fix` adopt it.
 - Fix items can still be planned and landed. While `unverified` remains, the round cannot end as `no_fix_needed`; with no Fix left it ends as `stopped_insufficient_verification`, listing the missing checks.
 
@@ -241,9 +245,27 @@ The user's decision D1 (`.agents/review-records.md` §5): a finding meeting all 
 
 Write `d1` in the record (`references/round-records.md` §3). A finding without a reproduction record is never D1.
 
+### Safety re-evaluation
+
+The user's decision on #534 (option C): D1 stays as it is; a safety impact is handled by re-evaluating the severity.
+
+Re-evaluate a finding to High, whatever the review's severity, when committed content at the current HEAD shows that on the normal usage path:
+
+1. credentials or secrets reach a party not meant to receive them (a child process, a log, an external service, a PR comment, ...);
+2. something outside the intended scope (the worktree, the target repository, the designated directory) is rewritten or deleted;
+3. a permission check or a pre-write check can be bypassed.
+
+"Shows" means you name the entry, the input, the environment, and where the secret goes or what gets written (for 3, the check that is bypassed), and you confirm that path by reading the committed code or by running it. Running a reproduction is not required. Speculation that names no path does not count. For these three items, an input the normal path accepts without a check (a path from a plan or a review, an environment variable the README has you set, ...) counts as an input real use produces.
+
+- In the Spec, write the review's severity, `High`, the item, and the path. In the record, `severity` is `High` and `reason` carries `安全性 <item number>:` and the path. Only a decision that is Fix under `H` starts its `reason` with `H: 安全性 <item number>:` (the same prefix in every runtime).
+- A re-evaluated High follows the same rules as any High: PR-caused → Fix under `H`; preexisting → Skip with its impact, carry-over, and the report that it needs human confirmation.
+- A claim that names no path (speculation, a future change) or needs settings the supported environment does not have is not re-evaluated; judge it at its original severity.
+- A claim that names such a path but whose confirmation could not be finished is `unverified`, with the missing check. Re-evaluate only after the check, so its `severity` stays the review's value.
+- A finding that also meets all four D1 conditions may be Fix under either criterion; record the one you used.
+
 ### Hold
 
-Hold is only the few-line latent-bug fix offered for the user's choice. Never Hold: findings not adopted only because their severity is low (maintainability, docs, performance), findings whose truth is unverified, features or decisions about intended behaviour, and preexisting problems unrelated to the PR. The loop's `hold_action=fix` applies to Hold only, so Hold must never become a back door for Skip, Resolved, or Unverified findings.
+Hold is only the few-line latent-bug fix offered for the user's choice. Never Hold: findings not adopted only because their severity is low (maintainability, docs, performance), findings whose truth is unverified, features or decisions about intended behaviour, preexisting problems unrelated to the PR, and findings that meet **Safety re-evaluation** (judge them as High). The loop's `hold_action=fix` applies to Hold only, so Hold must never become a back door for Skip, Resolved, or Unverified findings.
 
 ### Same cause
 
@@ -333,6 +355,9 @@ The decision rules and **Ending a round** do not depend on this repository. Step
 | "I cannot verify this High, so Skip it" | That hides a missing check. Mark it `unverified`; with no Fix left, stop as insufficient verification |
 | "The user said 進めて, so take everything" | Only a finding the user named is `N` |
 | "It is Medium, but bad enough to call High" | Re-evaluate only with the impact that justifies it, never to adopt |
+| "Safety is not a D1 result kind, so this Medium stays Skip" | If it fits one of the three items of Safety re-evaluation and you can show the path, it is High; decide it under `H` |
+| "Secrets might leak, so call it High" | Without the entry, input, environment, and destination it is not re-evaluated; judge it at its original severity |
+| "It only happens when `../` comes in, so it is a latent bug for Hold" | An input the normal path accepts without a check is an input real use produces. A write outside the scope is High by item 2 |
 | "There were already changes in another worktree, so let me build on them" | A diff of unknown provenance is out of scope. Look only at what you were given |
 | "Four models flagged it, so obviously fix it" | The basis is the criterion and its evidence, not vote count |
 | "I can design this myself, so skip brainstorming" | Path classification and the approval gate live in brainstorming |
@@ -360,7 +385,8 @@ The decision rules and **Ending a round** do not depend on this repository. Step
 - A finding or review artifact brought in from outside the resolved review directory, or an uncommitted source/test file, is load-bearing as verification evidence (review artifacts inside the resolved directory are valid input whatever their tracking state)
 - You are about to implement without the user's explicit go-ahead
 - For a finding placed in Fix / 対応する, you cannot show which of `H`, `D1`, or `N` it satisfies and the evidence
-- A preexisting finding is in Fix, or a Medium / Low / Info is in Fix without `D1` or `N`
+- A preexisting finding is in Fix, or a Medium / Low / Info is in Fix without `D1`, `N`, or a safety re-evaluation
+- A finding raised to High for safety, and you cannot name its item and path (entry, input, environment, destination)
 - An unverified finding is in Resolved, Skip, or Hold
 - A Resolved verdict rests on a working-tree file
 - Hold contains a question about intended behaviour, a feature, or a finding kept only because its severity is low
