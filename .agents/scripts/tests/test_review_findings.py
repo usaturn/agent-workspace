@@ -1,0 +1,683 @@
+"""Issue #547: review-findings v1（候補一覧・確認済みの一覧・工程の記録）の検査・読み取り・突き合わせ・集計。"""
+
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+import re
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tools.herdr_pr_review.artifacts import snapshot_artifacts
+from tools.herdr_pr_review.models import PullRequestTarget, Repository
+
+SCRIPT = Path(__file__).resolve().parents[1] / "review_findings.py"
+SPEC = importlib.util.spec_from_file_location("review_findings", SCRIPT)
+assert SPEC is not None and SPEC.loader is not None
+review_findings = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(review_findings)
+
+FORMAT_DOC = Path(__file__).resolve().parents[2] / "review-findings.md"
+
+HEAD = "30f27c22a4a27b84ecf43a2ef23a3b10f2ce421a"
+BASE = "e342dc8b6cb7fdc1f2c1f9a3d2b8c46b5a0a1f23"
+FIX = "d7b1085f0e1d2c3b4a5968778695a4b3c2d1e0f9"
+SHA = "0123456789abcdef" * 4
+
+Mutation = Callable[[dict[str, Any]], None]
+
+
+def candidate_finding(finding_id: str = "H-1", severity: str = "High") -> dict[str, Any]:
+    return {
+        "id": finding_id,
+        "severity": severity,
+        "confidence": "verified",
+        "title": "リンクの箇条書きを checkbox と誤認する",
+        "locations": ["tools/example.py:41"],
+        "detected_head": HEAD[:12],
+        "reproduction": {
+            "status": "executed",
+            "commands": ["uv run --no-project python repro.py"],
+            "place": "PR head の隔離 worktree",
+            "conditions": "`- [x](url)` を含む本文",
+            "result": "終了コード 0、checkbox として 1 件数える",
+        },
+        "usage_path": {"value": "normal", "detail": "スキルの手順が呼ぶ CLI"},
+        "result_kind": {"value": "wrong_result", "detail": "完了していない項目を完了と数える"},
+        "pr_relation": {"value": "introduced", "basis": "1077b78 が入れた正規表現"},
+        "same_kind": {
+            "property": "checkbox は `- [ ]` か `- [x]` の後に空白が続く行だけ",
+            "range": "PR の差分",
+            "search": "rg -n 'CHECKBOX' tools",
+            "result": "他に無し",
+        },
+        "failure_scenario": {
+            "entry": "loop の finalize",
+            "input": "PR 本文の `- [x](https://example.com)`",
+            "environment": "通常の Dev Container",
+            "steps": ["PR 本文を読む", "未完了の checkbox を数える"],
+            "expected": "リンクは checkbox に数えない",
+            "actual": "完了済みの checkbox として数える",
+        },
+        "property": "checkbox は `- [ ]` か `- [x]` の後に空白が続く行だけ",
+        "variants": [
+            {"input": "`- [x][ref]`（参照リンク）", "result": "violates", "how": "repro.py に同じ本文を渡した"},
+            {"input": "`- [ ] 項目`", "result": "holds", "how": "repro.py"},
+        ],
+        "statement_sites": [
+            {"path": "README.md:120", "claim": "未完了の checkbox があれば止まる", "result": "consistent"},
+        ],
+        "suggested_fix": "`\\](?!\\()` ではなく、行頭の `- [ ] ` だけを数える",
+    }
+
+
+def candidates() -> dict[str, Any]:
+    return {
+        "schema": "review-findings/v1",
+        "kind": "candidates",
+        "source": "reviewer",
+        "pr": {"repository": "usaturn/maatlog-poc", "number": 542},
+        "reviewed_head": HEAD,
+        "base": BASE,
+        "reviewer": {"model": "claude-opus-5-5", "runtime": "claude-code", "review_file": "claude-opus-5-5.md"},
+        "skill": {"path": ".claude/skills/pr-review/SKILL.md", "sha256": SHA},
+        "timing": {"started_at": "2026-10-04T01:00:00Z", "finished_at": "2026-10-04T01:40:00Z", "seconds": 2400},
+        "coverage": {
+            "read": ["PR の差分全体", "README.md"],
+            "checks": [{"command": "uv run --no-project python repro.py", "result": "誤認を再現"}],
+            "declined": [{"target": "interfaces.rst の全文", "reason": "時間切れ"}],
+        },
+        "findings": [candidate_finding()],
+        "unverified_candidates": [{"id": "U-1", "summary": "復旧の初期化に失敗したとき owner が残る疑い"}],
+    }
+
+
+def verified_finding(finding_id: str = "V-1", verdict: str = "confirmed") -> dict[str, Any]:
+    value: dict[str, Any] = {
+        "id": finding_id,
+        "sources": [f"claude-opus-5-5.md#H-1@{HEAD[:12]}", f"gpt-6.1-sol.md#M-2@{HEAD[:12]}"],
+        "property": "checkbox は `- [ ]` か `- [x]` の後に空白が続く行だけ",
+        "locations": ["tools/example.py:41"],
+        "verdict": verdict,
+        "basis": "隔離 worktree で再現した",
+        "variants": [{"input": "`- [x][ref]`", "result": "violates", "how": "repro.py"}],
+        "statement_sites": [{"path": "README.md:120", "claim": "未完了なら止まる", "result": "inconsistent"}],
+        "pr_relation": {"value": "introduced", "basis": "base には無い"},
+        "reported_severities": [
+            {"source": f"claude-opus-5-5.md#H-1@{HEAD[:12]}", "severity": "High"},
+            {"source": f"gpt-6.1-sol.md#M-2@{HEAD[:12]}", "severity": "Medium"},
+        ],
+    }
+    if verdict == "confirmed":
+        value["reproduction"] = {
+            "commands": ["uv run --no-project python repro.py"],
+            "place": "隔離 worktree",
+            "conditions": "参照リンクを含む本文",
+            "result": "終了コード 0、誤って数える",
+        }
+    if verdict == "unverified":
+        value["missing_checks"] = "Windows の環境が無い"
+    return value
+
+
+def verified() -> dict[str, Any]:
+    return {
+        "schema": "review-findings/v1",
+        "kind": "verified",
+        "mode": "cycle",
+        "pr": {"repository": "usaturn/maatlog-poc", "number": 542},
+        "reviewed_head": HEAD,
+        "base": BASE,
+        "verifier": {"model": "claude-opus-5-5", "runtime": "claude-code"},
+        "skill": {"path": ".claude/skills/review-verify/SKILL.md", "sha256": SHA},
+        "timing": {"started_at": "2026-10-04T02:00:00Z", "finished_at": "2026-10-04T02:25:00Z", "seconds": 1500},
+        "inputs": [
+            {
+                "review_file": "claude-opus-5-5.md",
+                "model": "claude-opus-5-5",
+                "runtime": "claude-code",
+                "input_kind": "json",
+                "findings_file": f"findings/claude-opus-5-5-{HEAD[:12]}.json",
+                "reviewed_head": HEAD[:12],
+                "stale": False,
+            },
+            {
+                "review_file": "gpt-6.1-sol.md",
+                "model": "gpt-6.1-sol",
+                "runtime": "codex",
+                "input_kind": "markdown",
+                "findings_file": None,
+                "reviewed_head": HEAD[:12],
+                "stale": False,
+            },
+        ],
+        "coverage": {
+            "closed": [{"target": "interfaces.rst の全文", "how": "読んで条件の記述を照合した"}],
+            "remaining": [],
+        },
+        "findings": [verified_finding()],
+        "accuracy": {
+            "reviewers": [
+                {
+                    "review_file": "claude-opus-5-5.md",
+                    "model": "claude-opus-5-5",
+                    "runtime": "claude-code",
+                    "skill_sha256": SHA,
+                    "candidates": 1,
+                    "confirmed": 1,
+                    "not_reproduced": 0,
+                    "unverified": 0,
+                    "missed": 0,
+                    "unique": [],
+                },
+                {
+                    "review_file": "gpt-6.1-sol.md",
+                    "model": "gpt-6.1-sol",
+                    "runtime": "codex",
+                    "skill_sha256": None,
+                    "candidates": 1,
+                    "confirmed": 1,
+                    "not_reproduced": 0,
+                    "unverified": 0,
+                    "missed": 0,
+                    "unique": [],
+                },
+            ],
+            "find_seconds": {"claude-opus-5-5.md": 2400, "gpt-6.1-sol.md": None},
+            "verify_seconds": 1500,
+        },
+    }
+
+
+def fix_check() -> dict[str, Any]:
+    value = verified()
+    value["mode"] = "fix_check"
+    value["reviewed_head"] = FIX
+    value["fix_check"] = {"from": HEAD, "to": FIX, "fix_ids": [f"claude-opus-5-5.md#H-1@{HEAD[:12]}"]}
+    finding = verified_finding()
+    finding["sources"] = []
+    finding["reported_severities"] = []
+    value["findings"] = [finding]
+    return value
+
+
+def planning() -> dict[str, Any]:
+    return {
+        "schema": "review-findings/v1",
+        "kind": "planning",
+        "pr": {"repository": "usaturn/maatlog-poc", "number": 542},
+        "reviewed_head": HEAD,
+        "planner": {"model": "claude-opus-5-5", "runtime": "claude-code"},
+        "verified_file": f"verified/{HEAD[:12]}.json",
+        "stages": {"decide_seconds": 600, "fix_seconds": 1200, "fix_check_seconds": [700]},
+        "fix_checks": [{"file": f"verified/{FIX[:12]}.fix-check.json", "blocking_fixes": 0}],
+        "outcome": "fixes_pushed",
+        "comment_id": 5987695309,
+    }
+
+
+def problems_of(value: object) -> list[str]:
+    with pytest.raises(review_findings.FindingsError) as caught:
+        review_findings.validate_document(value)
+    return list(caught.value.problems)
+
+
+# --- validate ---------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("factory", [candidates, verified, fix_check, planning])
+def test_valid_documents_pass(factory: Callable[[], dict[str, Any]]) -> None:
+    value = factory()
+    assert review_findings.validate_document(copy.deepcopy(value)) == value
+
+
+def _drop(*path: str | int) -> Mutation:
+    def mutate(value: dict[str, Any]) -> None:
+        target: Any = value
+        for key in path[:-1]:
+            target = target[key]
+        del target[path[-1]]
+
+    return mutate
+
+
+def _set(value_to_set: object, *path: str | int) -> Mutation:
+    def mutate(value: dict[str, Any]) -> None:
+        target: Any = value
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = value_to_set
+
+    return mutate
+
+
+@pytest.mark.parametrize(
+    ("factory", "mutation", "expected"),
+    [
+        (candidates, _set("review-findings/v2", "schema"), "schema: must be"),
+        (candidates, _set("notes", "kind"), "kind: must be one of"),
+        (candidates, _set("model", "source"), "source: must be one of"),
+        (candidates, _drop("findings", 0, "property"), "findings[0].property: required"),
+        (candidates, _drop("findings", 0, "variants"), "findings[0].variants: required"),
+        (candidates, _drop("findings", 0, "statement_sites"), "findings[0].statement_sites: required"),
+        (candidates, _drop("findings", 0, "failure_scenario"), "findings[0].failure_scenario: required"),
+        (candidates, _drop("coverage", "declined"), "coverage.declined: required"),
+        (candidates, _set("Severe", "findings", 0, "severity"), "findings[0].severity: must be one of"),
+        (candidates, _set([], "findings", 0, "locations"), "findings[0].locations: must be a non-empty array"),
+        (candidates, _set("maybe", "findings", 0, "variants", 0, "result"), "findings[0].variants[0].result"),
+        (candidates, _set("abc", "reviewed_head"), "reviewed_head: must be"),
+        (candidates, _set("x", "findings", 0, "extra"), "findings[0].extra: unknown key"),
+        (candidates, _drop("findings", 0, "reproduction", "commands"), "findings[0].reproduction.commands: required"),
+        (candidates, _set("", "skill", "sha256"), "skill.sha256: must be"),
+        (verified, _drop("findings", 0, "reproduction"), "findings[0].reproduction: required when verdict is"),
+        (verified, _set("not_reproduced", "findings", 0, "verdict"), "findings[0].reproduction: allowed only when"),
+        (verified, _set([], "findings", 0, "sources"), "findings[0].sources: must be a non-empty array"),
+        (verified, _set("H-1", "findings", 0, "id"), "findings[0].id: must be"),
+        (verified, _set("pdf", "inputs", 0, "input_kind"), "inputs[0].input_kind: must be one of"),
+        (verified, _set(None, "inputs", 0, "findings_file"), "inputs[0].findings_file: required when input_kind"),
+        (verified, _set(["V-9"], "accuracy", "reviewers", 0, "unique"), "accuracy.reviewers[0].unique[0]"),
+        (verified, _set(-1, "accuracy", "verify_seconds"), "accuracy.verify_seconds: must be"),
+        (verified, _set({"from": HEAD, "to": FIX, "fix_ids": ["x"]}, "fix_check"), "fix_check: allowed only when"),
+        (fix_check, _drop("fix_check"), "fix_check: required when mode is fix_check"),
+        (fix_check, _set(HEAD, "fix_check", "to"), "fix_check.to: must equal reviewed_head"),
+        (planning, _set("done", "outcome"), "outcome: must be one of"),
+        (planning, _set("verified/x.json", "verified_file"), "verified_file: must be"),
+        (planning, _set(["x"], "stages", "fix_check_seconds"), "stages.fix_check_seconds[0]: must be"),
+    ],
+)
+def test_invalid_documents_name_the_problem(
+    factory: Callable[[], dict[str, Any]], mutation: Mutation, expected: str
+) -> None:
+    value = factory()
+    mutation(value)
+    problems = problems_of(value)
+    assert any(problem.startswith(expected) for problem in problems), problems
+
+
+def test_unverified_verdict_requires_missing_checks() -> None:
+    value = verified()
+    value["findings"] = [verified_finding(verdict="unverified")]
+    review_findings.validate_document(value)
+    del value["findings"][0]["missing_checks"]
+    assert "findings[0].missing_checks: required when verdict is unverified" in problems_of(value)
+
+
+def test_missing_checks_only_for_unverified() -> None:
+    value = verified()
+    value["findings"][0]["missing_checks"] = "x"
+    assert "findings[0].missing_checks: allowed only when verdict is unverified" in problems_of(value)
+
+
+def test_failure_scenario_is_optional_for_documentation_findings() -> None:
+    value = candidates()
+    finding = value["findings"][0]
+    finding["result_kind"] = {"value": "documentation", "detail": "README の説明が古い"}
+    del finding["failure_scenario"]
+    review_findings.validate_document(value)
+
+
+def test_duplicate_ids_are_rejected() -> None:
+    value = candidates()
+    value["findings"].append(candidate_finding())
+    assert "findings[1].id: duplicates findings[0].id" in problems_of(value)
+
+
+def test_markdown_source_relaxes_reviewer_only_fields() -> None:
+    value: dict[str, Any] = {
+        "schema": "review-findings/v1",
+        "kind": "candidates",
+        "source": "markdown",
+        "pr": {"repository": "usaturn/maatlog-poc", "number": 542},
+        "reviewed_head": "unknown",
+        "reviewer": {"model": "gpt-6.1-sol", "runtime": "unknown", "review_file": "gpt-6.1-sol.md"},
+        "findings": [
+            {
+                "id": "M-1",
+                "severity": "Medium",
+                "title": "古い形式",
+                "locations": ["不明"],
+                "detected_head": "unknown",
+                "raw": "- 内容: 何か",
+            }
+        ],
+        "unverified_candidates": [],
+    }
+    review_findings.validate_document(value)
+
+
+def test_not_a_json_object_is_rejected() -> None:
+    assert problems_of([]) == ["document: must be an object"]
+
+
+def test_control_characters_are_rejected_in_text() -> None:
+    value = candidates()
+    value["findings"][0]["title"] = "bad\x07title"
+    assert any(problem.startswith("findings[0].title: must not contain control") for problem in problems_of(value))
+
+
+# --- Markdown -------------------------------------------------------------------------------------------------
+
+REVIEW_MD = f"""- 対象: PR #542 / head {HEAD[:12]} / 2026-10-04
+- レビュアー: claude-opus-5-5（ランタイム: claude-code）
+
+## Review history
+
+| Reviewed at (UTC) | HEAD | Mode |
+| --- | --- | --- |
+| 2026-10-04T01:40:00Z | `{HEAD[:12]}` | Initial |
+
+## Summary
+
+総評。
+
+## High
+
+### H-1: リンクの箇条書きを checkbox と誤認する【検証済み】
+
+- 位置: `tools/example.py:41`、`tools/example.py:77`
+- 検出時 HEAD: `{HEAD[:12]}`
+- 内容: 条件。
+
+```markdown
+### X-9: コードブロックの中の見出しは指摘ではない
+```
+
+## Medium
+
+## Low
+
+### L-2: ラベルの無い旧形式の指摘
+
+- 位置: tools/other.py:3
+- 検出時 HEAD: 不明（旧形式）
+
+## Review coverage
+
+- 読んだ範囲: 全体
+
+## Unverified candidates
+
+### U-1: 復旧の初期化に失敗したとき owner が残る疑い
+
+- 位置: tools/recover.py:10
+
+## Decided findings
+
+### M-9: 判断済みの指摘は数えない
+
+## Resolved findings
+
+### H-0: 解消済みの指摘は数えない
+"""
+
+
+def test_parse_review_markdown_reads_active_findings_and_unverified_candidates() -> None:
+    parsed = review_findings.parse_review_markdown(REVIEW_MD)
+    assert [(item.id, item.severity) for item in parsed.findings] == [("H-1", "High"), ("L-2", "Low")]
+    first, second = parsed.findings
+    assert first.title == "リンクの箇条書きを checkbox と誤認する"
+    assert first.confidence == "verified"
+    assert first.locations_text == "`tools/example.py:41`、`tools/example.py:77`"
+    assert first.detected_head == HEAD[:12]
+    assert "X-9" in first.body
+    assert second.confidence is None
+    assert second.detected_head == "unknown"
+    assert parsed.unverified == ["U-1"]
+    assert parsed.reviewed_head == HEAD[:12]
+
+
+def test_parse_review_markdown_tolerates_empty_and_missing_sections() -> None:
+    parsed = review_findings.parse_review_markdown("## Summary\n\n指摘なし。\n")
+    assert parsed.findings == []
+    assert parsed.unverified == []
+    assert parsed.reviewed_head == "unknown"
+
+
+def test_candidates_from_markdown_is_a_valid_markdown_source_document() -> None:
+    value = review_findings.candidates_from_markdown(
+        REVIEW_MD,
+        review_file="claude-opus-5-5.md",
+        repository="usaturn/maatlog-poc",
+        number=542,
+        model="claude-opus-5-5",
+        runtime="claude-code",
+    )
+    review_findings.validate_document(value)
+    assert value["source"] == "markdown"
+    assert value["reviewed_head"] == HEAD[:12]
+    assert [item["id"] for item in value["findings"]] == ["H-1", "L-2"]
+    assert value["findings"][0]["confidence"] == "verified"
+    assert "confidence" not in value["findings"][1]
+    assert value["unverified_candidates"] == [{"id": "U-1", "summary": "復旧の初期化に失敗したとき owner が残る疑い"}]
+
+
+# --- check_pair -----------------------------------------------------------------------------------------------
+
+
+def paired() -> dict[str, Any]:
+    value = candidates()
+    value["findings"][0]["locations"] = ["tools/example.py:41", "tools/example.py:77"]
+    low = candidate_finding("L-2", "Low")
+    low["locations"] = ["tools/other.py:3"]
+    value["findings"].append(low)
+    return value
+
+
+def test_check_pair_accepts_a_matching_pair() -> None:
+    review_findings.check_pair(REVIEW_MD, paired())
+
+
+def _drop_last_finding(value: dict[str, Any]) -> None:
+    value["findings"].pop()
+
+
+def _add_unknown_finding(value: dict[str, Any]) -> None:
+    value["findings"].append(candidate_finding("M-5", "Medium"))
+
+
+def _change_severity(value: dict[str, Any]) -> None:
+    value["findings"][0]["severity"] = "Medium"
+
+
+def _move_location(value: dict[str, Any]) -> None:
+    value["findings"][1]["locations"] = ["tools/missing.py:1"]
+
+
+def _drop_unverified(value: dict[str, Any]) -> None:
+    value["unverified_candidates"] = []
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected"),
+    [
+        (_drop_last_finding, "findings: L-2 is in the Markdown but not in the JSON"),
+        (_add_unknown_finding, "findings: M-5 is in the JSON but not in the Markdown"),
+        (_change_severity, "findings[0].severity: the Markdown says High"),
+        (_move_location, "findings[1].locations[0]: not in the Markdown"),
+        (_drop_unverified, "unverified_candidates: U-1 is in the Markdown"),
+    ],
+)
+def test_check_pair_names_each_mismatch(mutation: Mutation, expected: str) -> None:
+    value = paired()
+    mutation(value)
+    with pytest.raises(review_findings.FindingsError) as caught:
+        review_findings.check_pair(REVIEW_MD, value)
+    assert any(problem.startswith(expected) for problem in caught.value.problems), caught.value.problems
+
+
+# --- stats ----------------------------------------------------------------------------------------------------
+
+
+def test_stats_reports_false_positives_misses_late_detections_and_severity_drift() -> None:
+    first = verified()
+    first["findings"][0]["late_detection"] = True
+    rejected = verified_finding("V-2", "not_reproduced")
+    rejected["sources"] = [f"gpt-6.1-sol.md#L-1@{HEAD[:12]}"]
+    rejected["reported_severities"] = [{"source": f"gpt-6.1-sol.md#L-1@{HEAD[:12]}", "severity": "Low"}]
+    first["findings"].append(rejected)
+    reviewers = first["accuracy"]["reviewers"]
+    reviewers[1].update(candidates=2, not_reproduced=1)
+    reviewers[0].update(missed=0)
+    second = verified()
+    second["reviewed_head"] = FIX
+    only = verified_finding("V-1")
+    only["sources"] = [f"claude-opus-5-5.md#M-1@{FIX[:12]}"]
+    only["reported_severities"] = [{"source": f"claude-opus-5-5.md#M-1@{FIX[:12]}", "severity": "Medium"}]
+    second["findings"] = [only]
+    second_reviewers = second["accuracy"]["reviewers"]
+    second_reviewers[0].update(unique=["V-1"])
+    second_reviewers[1].update(confirmed=0, candidates=0, missed=1)
+    ignored = fix_check()
+    records = {
+        "decisions": [
+            {
+                "id": f"claude-opus-5-5.md#H-1@{HEAD[:12]}",
+                "sources": [f"claude-opus-5-5.md#H-1@{HEAD[:12]}", f"gpt-6.1-sol.md#M-2@{HEAD[:12]}"],
+                "severity": "High",
+                "state": "fix",
+            },
+        ]
+    }
+
+    result = review_findings.stats([first, second, ignored], records)
+
+    by_model = {item["model"]: item for item in result["reviewers"]}
+    claude = by_model["claude-opus-5-5"]
+    gpt = by_model["gpt-6.1-sol"]
+    assert (claude["candidates"], claude["confirmed"], claude["not_reproduced"], claude["missed"]) == (2, 2, 0, 0)
+    assert claude["false_positive_rate"] == 0.0
+    assert claude["late_detections"] == 1
+    assert (gpt["candidates"], gpt["confirmed"], gpt["not_reproduced"], gpt["missed"]) == (2, 1, 1, 1)
+    assert gpt["false_positive_rate"] == 0.5
+    assert gpt["severity_drift"] == 1
+    assert result["documents"] == 2
+    assert result["severity_drift"] == [
+        {"source": f"gpt-6.1-sol.md#M-2@{HEAD[:12]}", "reported": "Medium", "decided": "High"}
+    ]
+
+
+def test_stats_without_any_cycle_document_reports_nothing() -> None:
+    assert review_findings.stats([fix_check()], None) == {"documents": 0, "reviewers": [], "severity_drift": []}
+
+
+# --- CLI ------------------------------------------------------------------------------------------------------
+
+
+def _write(path: Path, value: object) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def test_cli_validate_reports_problems_on_stderr(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    good = _write(tmp_path / "good.json", candidates())
+    assert review_findings.main(["validate", str(good)]) == 0
+    bad_value = candidates()
+    del bad_value["findings"][0]["property"]
+    bad = _write(tmp_path / "bad.json", bad_value)
+    assert review_findings.main(["validate", str(bad)]) == 65
+    assert "findings[0].property: required" in capsys.readouterr().err
+
+
+def test_cli_validate_reports_unreadable_files(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert review_findings.main(["validate", str(tmp_path / "missing.json")]) == 66
+    broken = tmp_path / "broken.json"
+    broken.write_text("{", encoding="utf-8")
+    assert review_findings.main(["validate", str(broken)]) == 65
+    assert "invalid JSON" in capsys.readouterr().err
+
+
+def test_cli_from_markdown_and_check_pair(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    markdown = tmp_path / "claude-opus-5-5.md"
+    markdown.write_text(REVIEW_MD, encoding="utf-8")
+    assert (
+        review_findings.main(
+            [
+                "from-markdown",
+                str(markdown),
+                "--review-file",
+                "claude-opus-5-5.md",
+                "--repo",
+                "usaturn/maatlog-poc",
+                "--pr",
+                "542",
+                "--model",
+                "claude-opus-5-5",
+                "--runtime",
+                "claude-code",
+            ]
+        )
+        == 0
+    )
+    converted = json.loads(capsys.readouterr().out)
+    assert converted["source"] == "markdown"
+    pair = _write(tmp_path / "pair.json", paired())
+    assert review_findings.main(["check-pair", str(markdown), str(pair)]) == 0
+    mismatched = paired()
+    mismatched["findings"].pop()
+    other = _write(tmp_path / "other.json", mismatched)
+    assert review_findings.main(["check-pair", str(markdown), str(other)]) == 65
+
+
+def test_cli_stats_reads_cycle_documents_under_verified(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    review_dir = tmp_path / "#542-feat-x"
+    _write(review_dir / "verified" / f"{HEAD[:12]}.json", verified())
+    _write(review_dir / "verified" / f"{FIX[:12]}.fix-check.json", fix_check())
+    _write(review_dir / "verified" / f"{HEAD[:12]}.planning.json", planning())
+    assert review_findings.main(["stats", str(review_dir)]) == 0
+    assert json.loads(capsys.readouterr().out)["documents"] == 1
+
+
+# --- 文書 -----------------------------------------------------------------------------------------------------
+
+
+def _examples() -> dict[str, object]:
+    text = FORMAT_DOC.read_text(encoding="utf-8")
+    found = re.findall(r"<!-- review-findings:example (\w+) -->\n+```json\n(.*?)\n```", text, re.DOTALL)
+    return {kind: json.loads(body) for kind, body in found}
+
+
+def test_format_document_examples_are_valid() -> None:
+    examples = _examples()
+    assert set(examples) == {"candidates", "verified", "fix_check", "planning"}
+    for example in examples.values():
+        review_findings.validate_document(example)
+
+
+def test_format_document_names_the_places_and_commands() -> None:
+    text = FORMAT_DOC.read_text(encoding="utf-8")
+    for token in (
+        "findings/<model>-<HEAD 先頭 12 文字>.json",
+        "verified/<HEAD 先頭 12 文字>.json",
+        "verified/<修正後 HEAD 先頭 12 文字>.fix-check.json",
+        "verified/<HEAD 先頭 12 文字>.planning.json",
+        "review_findings.py validate",
+        "review_findings.py from-markdown",
+        "review_findings.py check-pair",
+        "review_findings.py stats",
+        "review-records.md",
+        "4.2 節",
+    ):
+        assert token in text, token
+
+
+# --- loop との互換 ----------------------------------------------------------------------------------------------
+
+
+def test_loop_artifact_watch_ignores_findings_and_verified(tmp_path: Path) -> None:
+    review_dir = tmp_path / "reviews" / "#542-feat-x"
+    (review_dir / "findings").mkdir(parents=True)
+    (review_dir / "verified").mkdir()
+    (review_dir / "claude-opus-5-5.md").write_text("review", encoding="utf-8")
+    (review_dir / "findings" / f"claude-opus-5-5-{HEAD[:12]}.json").write_text("{}", encoding="utf-8")
+    (review_dir / "verified" / f"{HEAD[:12]}.json").write_text("{}", encoding="utf-8")
+    (review_dir / "verified" / f"{HEAD[:12]}.md").write_text("summary", encoding="utf-8")
+
+    target = PullRequestTarget(repository=Repository.PARENT, number=542)
+    watched = snapshot_artifacts(target, tmp_path)
+
+    assert list(watched) == [review_dir / "claude-opus-5-5.md"]
