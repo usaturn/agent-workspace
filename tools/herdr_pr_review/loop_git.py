@@ -16,8 +16,6 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Protocol, cast
 from urllib.parse import urlparse
 
-from pydantic import field_validator
-
 from tools.herdr_pr_review.loop_models import (
     ExecutionStatus,
     LoopContext,
@@ -27,7 +25,8 @@ from tools.herdr_pr_review.loop_models import (
     VerificationResult,
     check_repository_path,
 )
-from tools.herdr_pr_review.models import PullRequestTarget, Repository, StrictModel
+from tools.herdr_pr_review.loop_records import PullRequestSnapshot as PullRequestSnapshot
+from tools.herdr_pr_review.models import PullRequestTarget, Repository
 
 _SHA_PATTERN = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 _REPOSITORY_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -35,45 +34,6 @@ _REPOSITORY_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 class GitAdapterError(LoopError):
     """GitHub または Git の操作が安全に完了しなかった。"""
-
-
-class PullRequestSnapshot(StrictModel):
-    """明示した PR と、現在の head repository/ref/SHA/state。"""
-
-    target: PullRequestTarget
-    head_repository: str
-    head_branch: str
-    head_sha: str
-    state: str
-
-    @field_validator("head_repository")
-    @classmethod
-    def _check_repository(cls, value: str) -> str:
-        if not _REPOSITORY_PATTERN.fullmatch(value):
-            raise ValueError("head repository must be owner/repository")
-        return value
-
-    @field_validator("head_branch")
-    @classmethod
-    def _check_branch(cls, value: str) -> str:
-        if not value or value.startswith("-") or any(ord(char) < 32 for char in value):
-            raise ValueError("head branch is invalid")
-        return value
-
-    @field_validator("head_sha")
-    @classmethod
-    def _check_sha(cls, value: str) -> str:
-        if not _SHA_PATTERN.fullmatch(value):
-            raise ValueError("head SHA must be a full lowercase Git hash")
-        return value
-
-    @field_validator("state")
-    @classmethod
-    def _check_state(cls, value: str) -> str:
-        normalized = value.upper()
-        if normalized not in {"OPEN", "CLOSED", "MERGED"}:
-            raise ValueError("unknown pull request state")
-        return normalized
 
 
 class CommandRunner(Protocol):
@@ -297,7 +257,7 @@ class GitPrAdapter:
                 "--repo",
                 target.repository.value,
                 "--json",
-                "number,state,headRefName,headRefOid,headRepository",
+                "number,state,headRefName,headRefOid,headRepository,baseRefName",
             ),
             cwd=self.repo_root,
         )
@@ -312,10 +272,122 @@ class GitPrAdapter:
                 head_branch=payload["headRefName"],
                 head_sha=payload["headRefOid"],
                 state=payload["state"],
+                base_branch=payload["baseRefName"],
             )
+            if snapshot.base_branch is None:
+                raise ValueError("base branch identity is missing")
         except (KeyError, TypeError, ValueError) as error:
             raise GitAdapterError("gh returned a missing or malformed pull request snapshot") from error
         return snapshot
+
+    def finalization_commands(self, snapshot: PullRequestSnapshot) -> tuple[tuple[str, ...], ...]:
+        """Select the required entrypoint from the entire pinned PR, not this round's diff.
+
+        Python/type/comment-only changes conservatively use quick: paths alone cannot
+        prove static-only Python edits. Rename source paths also count toward full.
+        Pagination/count/identity failures never turn into an empty/static diff.
+        """
+        self._validate_repository(snapshot.target)
+        self.assert_snapshot_unchanged(snapshot, self.snapshot(snapshot.target))
+        if snapshot.target.repository is Repository.PARENT:
+            return (("./scripts/ci/verify-devenv.sh",),)
+        view = self._run(
+            (
+                "gh",
+                "pr",
+                "view",
+                str(snapshot.target.number),
+                "--repo",
+                snapshot.target.repository.value,
+                "--json",
+                "number,headRefOid,changedFiles",
+            ),
+            cwd=self.repo_root,
+        )
+        files = self._run(
+            (
+                "gh",
+                "api",
+                f"repos/{snapshot.target.repository.value}/pulls/{snapshot.target.number}/files?per_page=100",
+                "--hostname",
+                "github.com",
+                "--paginate",
+                "--slurp",
+            ),
+            cwd=self.repo_root,
+        )
+        try:
+            metadata = cast(dict[str, object], json.loads(view.stdout))
+            if (
+                metadata["number"] != snapshot.target.number
+                or metadata["headRefOid"] != snapshot.head_sha
+                or type(metadata["changedFiles"]) is not int
+            ):
+                raise ValueError("PR diff identity/count mismatch")
+            pages: object = json.loads(files.stdout)
+            if not isinstance(pages, list) or not pages:
+                raise ValueError("missing diff pages")
+            paths: list[str] = []
+            filenames: set[str] = set()
+            for page in cast(list[object], pages):
+                if not isinstance(page, list):
+                    raise ValueError("invalid diff page")
+                for raw in cast(list[object], page):
+                    if not isinstance(raw, dict):
+                        raise ValueError("invalid changed file")
+                    item = cast(dict[str, object], raw)
+                    filename = item["filename"]
+                    if not isinstance(filename, str) or filename in filenames:
+                        raise ValueError("missing/duplicate diff path")
+                    check_repository_path(filename)
+                    filenames.add(filename)
+                    paths.append(filename)
+                    old = item.get("previous_filename")
+                    if old is not None:
+                        if not isinstance(old, str):
+                            raise ValueError("invalid rename path")
+                        paths.append(check_repository_path(old))
+            if len(filenames) != metadata["changedFiles"]:
+                raise ValueError("incomplete whole-PR diff")
+        except (KeyError, TypeError, ValueError) as error:
+            raise GitAdapterError("whole-PR diff is missing or invalid") from error
+        self.assert_snapshot_unchanged(snapshot, self.snapshot(snapshot.target))
+        full_names = {
+            "pyproject.toml",
+            "uv.lock",
+            "package.json",
+            "package-lock.json",
+            "scripts/ci/verify.sh",
+            ".nvmrc",
+            ".prettierignore",
+            "eslint.config.mjs",
+            "prettier.config.mjs",
+            "stylelint.config.mjs",
+            "tsconfig.json",
+        }
+        if not paths or any(
+            path in full_names or path.startswith(("MANIFEST", "src/maatlog/themes/", "tests/acceptance/"))
+            for path in paths
+        ):
+            profile = "full"
+        elif all(
+            Path(path).suffix in {".md", ".rst"}
+            or (path.startswith("docs/") and Path(path).suffix == ".txt")
+            or path in {"LICENSE", "LICENSE.txt", "README"}
+            for path in paths
+        ):
+            profile = "static"
+        else:
+            profile = "quick"
+        return (("./scripts/ci/verify.sh", profile),)
+
+    def assert_verification_head(self, worktree: Path, snapshot: PullRequestSnapshot) -> None:
+        """Bind final verification to the exact detached reviewed commit, even for identical trees."""
+        resolved = self._validate_worktree(worktree, snapshot)
+        actual = self._git("-C", str(resolved), "rev-parse", "HEAD").stdout.strip()
+        branch = self._git("-C", str(resolved), "branch", "--show-current").stdout.strip()
+        if actual != snapshot.head_sha or branch:
+            raise GitAdapterError("verification worktree HEAD is not the exact detached reviewed HEAD")
 
     def prepare_snapshot_head(self, snapshot: PullRequestSnapshot, *, expected_sha: str) -> None:
         """Fetch one validated PR head into the local object database without creating shared refs."""
@@ -375,6 +447,8 @@ class GitPrAdapter:
             raise GitAdapterError("pull request target changed")
         if actual.state != "OPEN":
             raise GitAdapterError(f"pull request is no longer open: {actual.state.lower()}")
+        if expected.base_branch is None or actual.base_branch != expected.base_branch:
+            raise GitAdapterError("pull request base branch is missing or changed")
         if (
             actual.head_repository != expected.head_repository
             or actual.head_branch != expected.head_branch
@@ -853,6 +927,17 @@ class GitPrAdapter:
             return self.comment_runner(args, input_text=input_text, cwd=self.repo_root)
 
         try:
+            # Reconcile a lost response by the existing owned marker before replay.
+            # Identical content already observed remotely needs no PATCH at all.
+            helper = cast(Any, module)
+            helper.resolve_pr(target.number, target.repository.value, scoped_comment_runner)
+            comments = helper.list_comments(target.repository.value, target.number, scoped_comment_runner)
+            existing = helper.find_own_comment_id(comments, "maatlog-pr-review-loop")
+            expected_body = helper.compose_body("maatlog-pr-review-loop", body)
+            if existing is not None and any(
+                comment["id"] == existing and comment["body"] == expected_body for comment in comments
+            ):
+                return
             cast(Any, upsert)(
                 target.number,
                 target.repository.value,

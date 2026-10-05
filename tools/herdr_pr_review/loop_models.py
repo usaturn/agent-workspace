@@ -9,6 +9,16 @@ from typing import Literal, Self
 
 from pydantic import Field, StrictBool, field_validator, model_validator
 
+from tools.herdr_pr_review.loop_finalize_models import FinalizationRequest, FinalizationResult
+from tools.herdr_pr_review.loop_records import (
+    Disposition as Disposition,
+)
+from tools.herdr_pr_review.loop_records import (
+    FindingClassification as FindingClassification,
+)
+from tools.herdr_pr_review.loop_records import (
+    VerificationCommandResult as VerificationCommandResult,
+)
 from tools.herdr_pr_review.models import (
     HerdrPrReviewError,
     LoopSettings,
@@ -115,13 +125,6 @@ class LoopPhase(enum.StrEnum):
     CLEANUP = "cleanup"
 
 
-class Disposition(enum.StrEnum):
-    RESOLVED = "resolved"
-    FIX = "fix"
-    HOLD = "hold"
-    SKIP = "skip"
-
-
 class ReviewStatus(enum.StrEnum):
     COMPLETED = "completed"
     FAILED = "failed"
@@ -169,6 +172,9 @@ class LoopEventKind(enum.StrEnum):
     WORKTREE_CLEANUP_FAILED = "worktree_cleanup_failed"
     STOPPED = "stopped"
     FAILED = "failed"
+    FINALIZATION_STARTED = "finalization_started"
+    FINALIZATION_CHECKPOINT = "finalization_checkpoint"
+    FINALIZATION_RECOVERY = "finalization_recovery"
 
 
 class LoopContext(StrictModel):
@@ -532,24 +538,6 @@ class ImplementationResult(StrictModel):
         return self
 
 
-class VerificationCommandResult(StrictModel):
-    """検証コマンド1件の終了状態、出力、永続ログの参照。"""
-
-    argv: tuple[str, ...]
-    returncode: int | None = Field(strict=True)
-    stdout: str
-    stderr: str
-    stdout_log: Path | None = None
-    stderr_log: Path | None = None
-
-    @field_validator("argv")
-    @classmethod
-    def _check_argv(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        if not value or any(not argument.strip() for argument in value):
-            raise ValueError("verification command argv must be non-empty")
-        return value
-
-
 class VerificationResult(StrictModel):
     """検証フェーズの結果、完全な head SHA、ツリー識別子とコマンドログ。"""
 
@@ -605,31 +593,13 @@ class LoopSummary(StrictModel):
     retained_worktrees: tuple[Path, ...] = ()
     rounds: tuple[LoopRoundSummary, ...] = ()
     disposition_counts: tuple[DispositionCount, ...] = ()
+    finalization: FinalizationResult | None = None
+    previous_run_id: str | None = None
 
     @field_validator("final_head_sha", "last_reviewed_head_sha")
     @classmethod
     def _check_final_head(cls, value: str | None) -> str | None:
         return None if value is None else _check_git_sha(value)
-
-
-class FindingClassification(StrictModel):
-    """1 件のレビュー指摘について、元分類・理由と採否を記録する。"""
-
-    finding_id: str = Field(min_length=1)
-    original_disposition: Disposition
-    original_reason: str = Field(min_length=1)
-    final_disposition: Disposition
-    decision_reason: str = Field(min_length=1)
-
-    @field_validator("finding_id")
-    @classmethod
-    def _check_text(cls, value: str) -> str:
-        return _nonblank(value)
-
-    @field_validator("original_reason", "decision_reason")
-    @classmethod
-    def _check_reason(cls, value: str) -> str:
-        return _free_text(value)
 
 
 class LoopEvent(StrictModel):
@@ -649,6 +619,12 @@ class LoopEvent(StrictModel):
     spec_path: Path | None = None
     commit_sha: str | None = None
     push_succeeded: bool | None = None
+    review_manifest: ReviewManifest | None = None
+    validated_plan: LoopPlan | None = None
+    finalization_request: FinalizationRequest | None = None
+    finalization: FinalizationResult | None = None
+    previous_run_id: str | None = None
+    effective_settings: EffectiveLoopSettings | None = None
 
     @field_validator("detail")
     @classmethod

@@ -890,7 +890,8 @@ PR 修正ループ CLI
 
 ``--max-iterations`` は厳格な正の整数で、review round ではなく実装開始回数を数える。
 最後の push 後も review と plan を行い、Fix が残れば上限で停止する。
-上限に達していても Fix が無い plan は正常終了する。
+上限に達していても Fix が無い検証済み plan は finalization に進む。
+必須 finalization が完了して初めて正常終了する。
 ``--loop`` が無い状態で loop 専用引数を指定した場合は Herdr 作成前に拒否する。
 ``--loop`` を省いた既存経路とその終了コードは変えない
 
@@ -908,8 +909,8 @@ loop の全 worker のタブ・ペインは、通常 review と同じ親の cano
 遅れて始まる worker や活動状態の観測を逃した worker でも、元の phase deadline までに有効な current receipt と入力可能状態を確認できれば成功する。
 receipt が無ければ、従来どおりその deadline で失敗する
 
-終了 summary は有効設定と指定元、停止理由、実装開始数と round 数、最後の round に残る finding ID・元分類から最終分類・理由（nativeFix / HoldFix / HoldSkip / Skip の区別）、累積分類数、最後にレビューした HEAD と実際に観測した HEAD、検証 command/result/log、Spec/session/ledger/lock path、残存資源を表示する。
-終了値は対応 Fix が残らない完了が 0、最後の review 後に上限到達が 5、loop failure が 6、中断が 130。
+終了 summary は有効設定と指定元、停止理由、実装開始数と round 数、最後の round に残る finding ID・元分類から最終分類・理由（nativeFix / HoldFix / HoldSkip / Skip の区別）、累積分類数、最後にレビューした HEAD と実際に観測した HEAD、検証 command/result/log、Spec/session/ledger/lock path、残存資源、finalization 各段階と per-Issue 結果、確定 merge SHA、previous run ID と復旧コマンドを表示する。
+終了値は有効 Fix が 0 で必須 finalization も完了した場合が 0、最後の review 後に上限到達が 5、loop failure が 6、中断が 130。
 通常 CLI の既存終了値は変わらない
 
 Private loop worker は ``LOOP_CONTEXT_V1`` と owner-bound controller request を受け取る。
@@ -920,12 +921,136 @@ reviewer/planner/executor の成果はそれぞれ ``review-complete`` / ``plan-
 成果を作らずに停止する worker は ``fail --reason`` で request に紐づく ``WorkerFailure`` を記録する。
 controller はその枠を期限を待たずに失敗扱いにし、planner・executor のフェーズは直ちに停止し、review フェーズはほかの reviewer の完了か期限を待ってから停止する。
 planner 向けの ``request-inspect`` は当該 round の ``manifest_path`` を返す。
-関連検証、Git/PR の公開操作は controller だけが行う
+関連検証、Git/PR/Issue の公開操作と finalization/recovery は controller だけが行う。
+worker は commit/push/merge、PR/Issue comment、Issue state 更新や復旧を行わない。
+通常 review/planning も merge・Issue 更新の権限を持たない
 
 ledger の最初のイベント ``run_started`` には有効設定と指定元を記録する。
 review フェーズが失敗すると、manifest の ``failure_detail`` （slot ごとの理由を 1 行にまとめたもの。入力一覧の hash には含めない）を付けて ``review_failed`` で停止する。
 ledger のイベント detail は制御文字を含まない 1 行に正規化する。
 owner record には controller の ``pid`` と ``session_dir`` を記録し、ledger 作成前の事前確認で失敗した場合は owner record を残さない
+
+.. _herdr_pr_review_interfaces_finalization:
+
+Loop finalization と復旧
+-------------------------
+
+明示起動した ``--loop`` のみ、完了した最終 review と検証済み plan、Hold policy 適用後の有効 Fix が 0、変更されていない要求先 PR を条件に自動 finalization を行う。
+初回から修正不要の場合と修正後の最終レビューで共通である。
+review 失敗、不正 plan、残る Hold-as-Fix、上限停止、中断、stale HEAD では finalization を行わない。
+通常モード、単独 planning、private worker に merge・Issue 更新の権限を追加しない。
+
+Controller は target lease を保持したまま次を行う。
+
+#. target、レビュー済み HEAD、最終分類/理由、成功した修正/push 履歴と hash-bound review/plan 証跡を durable checkpoint に保存する。
+   理由の原文は checkpoint に保持し、helper 予約 marker の引用はコメント表示時だけエスケープする。所有 marker の検証は緩めない。
+   既存の controller 所有 PR コメントに ``actionable=0``、レビュー済み SHA、修正の有無、スキップした指摘の元分類・元の理由・policy 理由と pending の merge/Issue 更新を示す。初回コメント失敗なら merge しない
+#. GitHub の明示的な closing/link 関係と premerge Issue snapshot を取得・保存する。
+   pagination と repository/番号/URL を検証し、cross-repository の明示リンクも個別の identity で扱う。単なる ``#N`` 言及は採用せず、リンク取得失敗を「関連なし」にしない
+#. 修正しなかった場合も exact reviewed HEAD の隔離 worktree で必須検証を行う。
+   親は ``./scripts/ci/verify-devenv.sh``、公開側は PR 全差分から選ぶ ``./scripts/ci/verify.sh <profile>``。HEAD/fingerprint は検証前後と merge 直前に照合する。
+   path だけで static-only を証明できない公開側 Python 変更は保守的に quick を使う
+#. merge 直前に repository/PR、head repository/branch、レビュー済み SHA と base branch、OPEN・non-draft・既知の mergeability・保護条件を再確認する。
+   公開 CI は同じ SHA の check が存在し green が必須。全 check が completed で conclusion が success/skipped/neutral のいずれか、かつ success が少なくとも1件必要である。pending/missing/failing、別 SHA、success がない結果は deferred。
+   親の課金都合の CI waiver は親の check 結果だけで、公開 CI、ローカル検証、他の merge 制限を免除しない。
+   base branch はレビュー開始時・merge 直前・merge 確認後・復旧時に同一であることを要求する。base commit の通常の前進は拒否しない。
+   expected head SHA で保護した通常 merge commit を使い、admin/bypass/force は使わない。受付だけで成功とせず、remote の MERGED と merge SHA を確認して保存する
+#. merge 確認後だけ各関連 Issue の進捗を upsert する。
+   PR URL、レビュー済み HEAD、merged range、残作業の評価を記載し、認証済み author + target 固有 marker で所有を確認する。他人のコメントを変更しない。
+   全 task/acceptance checkbox が checked、残作業/post-merge audit がなく open child/sub-Issue がない場合だけ close する。
+   closing 関係だけでは完了の証明にならず、空・曖昧な要件は自分から close しない。既に CLOSED の Issue はそのままにし、残作業があれば完了と断言しない。複数・関連 Issue なしも結果を持つ。
+   GitHub 側の自動 close は妨げず、更新後に観測した state を要件完了の評価と分けて保存する。確認済みコメントの後で state 取得が失敗した場合は comment=succeeded、state/close=unknown を保存し、復旧で照合する
+#. 最終 PR コメントと summary/append-only ledger に実際の結果を記録する。
+   merge 後のコメント/Issue 更新失敗は部分完了である。応答不明は remote state/所有 marker で照合し、blind retry はしない。
+   必須段階が未完了・保留・不明なら merge 済みでも終了値 6。要件不足で Issue を OPEN に保つ評価は正常結果であり、必須段階の失敗と区別する
+
+型・公開署名
+~~~~~~~~~~~~
+
+``loop_finalize_models.py`` は frozen/strict な ``IssueReference``、``IssueSnapshot``、``IssueUpdateReceipt``、``IssueCompletionAssessment``、``MergeReadiness``、``FinalizationFixRecord``、``FinalizationRequest``、``IssueFinalizationResult``、``FinalizationResult`` を持つ。
+``FinalizationStepStatus`` は ``not_started`` / ``pending`` / ``succeeded`` / ``deferred`` / ``failed`` / ``unknown``。
+``FinalizationResult`` は initial comment、verification、readiness、links、merge、final comment と各 Issue の comment/close の結果を分け、確認済み merge SHA、exact verification argv/results/fingerprint、retained worktrees を保持する。
+``FinalizationRequest.fix_history`` は成功した round/commit/nativeFix/HoldFix の履歴である。
+
+.. code-block:: python
+
+    # loop_finalize.py: controller が lease 内で checkpoint callback を渡す
+    finalize_loop(
+        request: FinalizationRequest,
+        *,
+        github: FinalizationGitHubPort,
+        git: GitPrPort,
+        checkpoint: Callable[[FinalizationRequest, FinalizationResult], None],
+        context: LoopContext,
+        previous: FinalizationResult | None = None,
+        on_allocated: Callable[[Path], None] | None = None,
+    ) -> FinalizationResult
+    finalization_succeeded(result: FinalizationResult) -> bool
+
+    # loop.py
+    run_loop(*, target, settings, phases, git, store, github, clock=None) -> LoopSummary
+    resume_finalization(*, run_id: str, target: PullRequestTarget,
+                        git: GitPrPort, github: FinalizationGitHubPort,
+                        store: FinalizationRecoveryStorePort) -> LoopSummary
+
+    # GitPrPort / GitPrAdapter
+    finalization_commands(snapshot: PullRequestSnapshot) -> tuple[tuple[str, ...], ...]
+    assert_verification_head(worktree: Path, snapshot: PullRequestSnapshot) -> None
+
+    # GitHubFinalizationAdapter: controller は SHA と完全な snapshot の両方を渡す
+    merge(target, *, expected_head_sha: str,
+          expected_snapshot: PullRequestSnapshot | None = None) -> str
+    update_issue(reference: IssueReference, *, body: str, close: bool) -> IssueUpdateReceipt
+    GitHubFinalizationError(detail, *, status=FAILED, comment_confirmed: bool = False)
+
+    # LoopStore
+    load_saved_run(run_id: str) -> LoopRunRecord
+    load_finalization(run_id: str, target: PullRequestTarget) -> FinalizationRecoveryEvidence
+    acquire_recovery(target: PullRequestTarget, run_id: str) -> RecoveryLoopLease
+    # RecoveryLoopLease: 有効な新 checkpoint の保存後だけ owner を切り替える
+    activate(run_id: str) -> None
+
+``github`` は ``run_loop`` の必須 port である。
+``FinalizationRecoveryEvidence`` は ``record``、検証済み lineage の元 workflow を示す ``workflow_record``、``request``、``previous``、``settings`` を持つ。
+``GitHubFinalizationError.status=UNKNOWN`` の不確定 write だけが inline merge reconciliation を許可し、DEFERRED/FAILED の preflight 拒否を外部 merge で成功に読み替えない。
+``IssueUpdateReceipt`` は所有コメントの確認と Issue identity、更新後の観測 state を返す。close 要求時は closure 応答を検証し、close しない場合もコメント upsert 後に Issue を読み直す。CLOSED は観測結果であって全要件完了の宣言ではない。
+``comment_confirmed`` は Issue comment 成功後の close/state 取得失敗でも確認済み進捗を残す。
+checkpoint の永続化失敗後は次の remote effect を行わない。
+
+schema version は 1 のまま、``LoopSummary.finalization`` と ``previous_run_id`` を optional/default 付きで追加する。
+``LoopEvent`` は review manifest/validated plan/effective settings、finalization request/result、previous run ID を保存し、``finalization_started`` / ``finalization_checkpoint`` / ``finalization_recovery`` を追加する。
+``PullRequestSnapshot.base_branch`` は GitHub の明示値を保存する。旧 schema-v1 読み取り用の既定値は ``None`` で、欠落値を ``main`` と推測せず、merge・復旧の許可には使わない。
+旧 schema-v1 ledger は読み取れても、新しい durable finalization 証跡が無ければ復旧の許可にはならない。
+
+Finalization-only recovery CLI
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+owner/resource の確認を復旧より先に行う（``.devcontainer/README.md`` の「owner record の復旧」）。
+launcher ではなく direct CLI を使う::
+
+    herdr-pr-review OWNER/REPO#PR --loop --resume-finalization RUN_ID
+
+``OWNER/REPO`` は保存した ``usaturn/maatlog-poc`` または ``usaturn/maatlog``、``PR`` はその PR 番号。
+``RUN_ID`` は保存済み run ID であり path ではない。owner record が残る場合は、その ``session_dir`` にある ledger の run ID を使う。
+``--loop`` なし、invalid RUN_ID、``--max-iterations`` / ``--hold-action`` の併用は使用誤り 2。
+既存の Herdr 環境・個人設定・source/target checkout 検証は維持するが、Herdr client/phase driver/worker resource は作らない。
+
+同じ PR lease の下で actual hash-bound review/plan、zero-Fix 分類、target/HEAD/base branch、verification receipt と premerge Issue snapshot/lineage を検証する。
+対象不一致・変更 HEAD・不足/未対応証跡は拒否する。旧 terminal ledger/summary は変更せず、``previous_run_id`` で関連付けた新 run に独自の ledger/summary を作る。
+MERGED 後も remote merge/Issue state と所有 marker を照合して未完了段階だけを実行する。
+merge を成功と照合できるのは、同一 target/HEAD/base branch と durable verification に加え、保存済み merge 状態が succeeded/pending/unknown の場合だけである。not_started/failed/deferred は外部 merge を見ても成功へ読み替えず、Issue 更新の権限にしない。
+確定済み merge・完了済み Issue 更新・review・implementation・push は繰り返さない。一般的な workflow resume ではない。
+復旧 lineage の各 checkpoint は、検証済みの元の premerge Issue reference/snapshot 集合を維持する。
+中断された復旧を再度復旧しても、元 workflow の summary または phase events から round・実装開始数・分類集計・修正履歴を復元する。
+
+復旧 lease の取得では同じ PR の process lock を保持し、有効な prior evidence、同一 target/session、確実に停止した PID を照合する。bootstrap 中は既存 owner を変更せず、旧 owner が無い場合も新 owner をまだ作らない。
+lock 内で remote identity を確認し、新 ledger、``finalization_recovery``、元 request/result と ``previous_run_id`` を持つ初回 ``finalization_started`` を順に永続化する。
+``load_finalization`` が検証できる新 checkpoint を確立した後だけ ``activate(run_id)`` で元 owner の内容を再照合し、新 token/PID/session へ一括で切り替える。remote 副作用はその後に実行する。
+切替前の保存失敗・中断・強制終了では旧 run、切替後では新 run を復旧に使える。新 owner が旧資源の保護を引き継ぐため、適合する旧 owner を事前に手動削除する必要はない。
+PID 再利用・権限不足・稼働中・token/session 不一致は拒否する。確認不能な lease を奪わず、準備中の lease の解放で旧 owner を削除しない。
+旧 run の retained worktree は自動採用/削除せず、remote 復旧成功後も summary に残る。
+旧・新 session の資源記録と現在の所有を照合し、未反映変更を保全して所有 worktree/pane/tab だけ手動回収する。
+新 owner を旧 token で削除せず、record を消す前に新 PID/session/token でも確認する。lock file と旧 ledger/summary は削除/変更しない。
 
 .. _herdr_pr_review_interfaces_artifact_error:
 

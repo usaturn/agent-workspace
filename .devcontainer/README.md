@@ -125,7 +125,7 @@ pr-review はペインの toplevel に成果物を保存するため、成果物
 
 ### オプトイン PR 修正ループ
 
-レビューから修正・関連検証・commit/push・PR コメント更新・次のレビューまでを自動反復する場合だけ、明示的に `--loop` を付ける。通常の `herdr-pr-review <PR>` は従来どおりレビューと planning を起動し、単独の `pr-review` / `review-fix-planning` も自動実装を許可しない。
+レビューから修正・関連検証・commit/push・次のレビューまでを自動反復し、成功時の最終コメント・merge・関連 Issue 更新まで任せる場合だけ、明示的に `--loop` を付ける。通常の `herdr-pr-review <PR>` は従来どおりレビューと planning を起動し、単独の `pr-review` / `review-fix-planning` も自動実装を許可しない。
 
 ```bash
 herdr-pr-review 470 --loop
@@ -136,7 +136,20 @@ herdr-pr-review 470 --loop --max-iterations 2 --hold-action fix
 - `--max-iterations` は実装を開始する回数の上限で、厳格な正の整数。既定は 3。上限到達後も最後の push に対する review・plan・Hold policy 適用を実行し、Fix がまだ残る場合に停止する。N 回の修正には N+1 回の review/plan 実行があり、最後の round 番号は N（0 始まり）となる。
 - `--hold-action skip|fix` は Hold 指摘の既定扱いを選び、既定は `skip`。分類と元の根拠を残し、共通 helper と controller が Hold 変換を検証する。
 - 値の優先順位は CLI 引数、個人設定の `[loop]`、組み込み既定値。開始・終了 summary に有効値と指定元を表示する。`--max-iterations` / `--hold-action` は `--loop` なしでは拒否される。
-- 終了コード: `0` は対応する Fix が残らず終了、`5` は上限後の最終 review/plan で Fix が残った、`6` は loop 失敗、`130` は中断。既存通常モードの終了コードは変わらない。summary には実装開始数、最終 round の各 finding ID・元分類→最終分類・判断理由（nativeFix / HoldFix / HoldSkip を区別）、累積分類数と最終未対応 Fix IDs、レビュー済みと実際の最終 HEAD、検証結果とログ、Spec、ledger/session、残存 worktree/Herdr resource を表示する。
+- 終了コード: `0` は有効 Fix が 0 で必須 finalization も完了、`5` は上限後の最終 review/plan で Fix が残った、`6` は loop 失敗、`130` は中断。既存通常モードの終了コードは変わらない。summary には実装開始数、最終 round の各 finding ID・元分類→最終分類・判断理由（nativeFix / HoldFix / HoldSkip を区別）、累積分類数と最終未対応 Fix IDs、レビュー済みと実際の最終 HEAD、検証結果とログ、Spec、ledger/session、残存 worktree/Herdr resource、finalization の各段階と Issue ごとの結果、確定 merge SHA、復旧元 run ID と復旧コマンドを表示する。
+
+#### 成功時の自動 finalization
+
+完了した最終 review と検証済み plan、Hold policy 適用後の有効 Fix が 0、変更されていない要求先 PR が条件となる。初回から修正不要の場合と修正後の最終レビューで共通であり、失敗・不正 plan・残る Hold-as-Fix・上限停止・中断・stale HEAD は対象外。通常モードや単独 planning では merge しない。公開操作は controller だけが PR lease を保持したまま行い、private worker に権限は渡さない。
+
+1. durable checkpoint に target、レビュー済み HEAD、分類と理由、修正/push 履歴、review/plan 証跡を保存する。既存の controller 所有 PR コメントで `actionable=0`、修正の有無、スキップした指摘の元分類・元の理由・policy 理由を示し、merge/Issue 更新はまだ pending とする。初回コメント失敗なら merge しない。
+2. GitHub の明示的な closing/link 関係と Issue snapshot を merge 前に保存する。単なる `#N` 言及は採用せず、リンク取得失敗も「関連なし」にしない。cross-repository の明示リンクは owner/repo・番号・URL を検証して扱う。
+3. 修正なしの場合もレビュー済み HEAD の隔離 worktree で必須検証を行う。親は `./scripts/ci/verify-devenv.sh`、公開側は PR 全差分から選ぶ `./scripts/ci/verify.sh <profile>`。HEAD/fingerprint は検証前後と merge 直前に照合する。公開側の Python 変更は path だけでは static-only を証明できないため保守的に quick を使う。
+4. merge 直前に repository/PR、head repository/branch、レビュー済み SHA、OPEN・non-draft・既知の mergeability・保護条件を確認する。公開 CI は同じ SHA の check が存在し green でなければ deferred（pending/missing/failing を含む）。親の課金都合の CI waiver は親の check 結果だけで、公開 CI、ローカル検証、他の merge 制限は免除しない。expected head SHA で保護した通常 merge commit を行い、admin/bypass/force は使わない。remote の MERGED と merge SHA の確認・保存後だけ Issue へ進む。
+5. 明示的に関連する各 Issue に、PR URL・レビュー済み HEAD・merged range・残作業評価を進捗コメントとして upsert する。PR は既存 controller 所有コメント、Issue は認証済み author + target 固有 marker を使い、他人のコメントを変更しない。全 task/acceptance checkbox が checked、残作業/post-merge audit がなく open child/sub-Issue がない場合だけ close する。空・曖昧な要件では自分から close せず理由を記録する。closing 関係だけでは全要件完了の証明にならない。既に CLOSED の Issue はそのままにし、残作業があっても完了と断言しない。GitHub 側の自動 close は妨げず、更新後に観測した state を要件完了の評価と分けて保存する。state 取得失敗時も確認済みコメントは保存し、state を unknown として復旧で照合する。複数・関連 Issue なしも明示する。
+6. 最終 PR コメントと summary/ledger には実際の結果を出す。段階ごとの `not_started` / `pending` / `succeeded` / `deferred` / `failed` / `unknown` と per-Issue 結果を確認する。merge 後のコメント/Issue 更新失敗は部分完了である。応答不明は remote state/所有 marker と照合し、blind retry はしない。必須段階が未完了・保留・不明なら merge 済みでも終了値 6。要件不足で Issue を OPEN に保つ判断自体は正常な結果となる。
+
+通常 loop の起動・監視は次の launcher を使う。finalization-only recovery のコマンドは後述の direct CLI であり、launcher は復旧引数を受け付けない。
 
 エージェントからの起動や、起動前チェック・監視までを同じ手順で再現したい場合は `herdr-pr-review-launch <PR>` を使う（#510）。`herdr-pr-review <PR> --loop` と同じオプション（`--max-iterations` / `--hold-action`）を受け付ける。
 
@@ -151,9 +164,9 @@ herdr-pr-review-launch 470 --wait    # 起動後に終了まで待ち、ルー�
 - 監視の終了条件はログ末尾の `EXIT=<code>` 行または PID の停止。ループ本体のログは完了まで静かなため、stall はログとループの session dir（`tmp/agents/pr-review-loop.*`）の更新が 10 分間隔の確認で 2 回連続不変で判定し、プロセスは止めない。ランタイム別の監視手順は `.agents/monitoring-runtimes.md`
 - `--wait` は bounded polling（既定: 10 秒間隔、総上限 4 時間、ログと `tmp/agents/` が 600 秒不変で stall 警告を 1 回）を前景で行い、ログの `EXIT=<code>` を読んでループの終了コードをそのまま返す。完了通知を持たないランタイム（pi など）でも起動から監視までを 1 コマンドで再現できる
 - 起動ラッパーの終了コード: `0`（チェック合格・起動済み・ループが 0）、`2`（入力の誤り）、`3`（herdr 外）、`4`（チェック不合格・起動失敗）、`6`（起動したプロセスが `EXIT=` を残さず消えた）、`7`（--wait のタイムアウト）、`130`（中断）
-- 失敗・中断時は session、ledger、owner record、ログ、worktree、確認できない Herdr pane/tab を保持する場合がある。summary の session path から ledger と `resources/<run>/round-<n>/<phase>.json` を開き、記録された pane/tab ID・所有状態と現在の Herdr resource を照合する。名前だけで所有者を判断せず、追加・移動された pane は閉じない。owner record が残る間は再実行せず、lock/owner file や worktree を推測で削除しない。force push、rebase、merge、新 PR 作成は行わない。ledger 作成前の事前確認（PR 情報の取得など）で失敗した場合は、worker や資源がまだ無いため owner record を残さない。
-- owner record の復旧: 起動が `an owner record already exists for ... (<path>)` で拒否された場合は、表示された owner record（JSON）の `pid` の controller が終了していること、`session_dir` の ledger と `resources/` に記録された pane/tab が残っていないこと（残っていれば上記の手順で所有を確認して閉じる）、記録された worktree に未反映の変更が無いことを確認する。すべて確認できた場合に限り、その owner record を手動で削除して再実行する。確認できないものは削除しない。
-- エージェントからのスキル起動も明示操作に限る: Pi は `/skill:pr-review-fix-loop <PR>`、Claude Code は `/pr-review-fix-loop <PR>`。スキルは CLI をバックグラウンドで起動して監視する。private worker request は current run/round/HEAD/owner を検証し、worker は controller 指定の pre-commit 結果だけを返す。commit/push/コメント・検証・cleanup は controller が行う。成果を作らずに止まる worker は `fail --reason` で理由を記録する。止まった worker の枠は期限を待たずに失敗扱いになり、planner・executor のフェーズはすぐに停止し、review フェーズはほかの reviewer の完了か期限を待ってから停止する。
+- 失敗・中断時は session、ledger、owner record、ログ、worktree、確認できない Herdr pane/tab を保持する場合がある。summary の session path から ledger と `resources/<run>/round-<n>/<phase>.json` を開き、記録された pane/tab ID・所有状態と現在の Herdr resource を照合する。名前だけで所有者を判断せず、追加・移動された pane は閉じない。owner record が残る間は通常 loop/launcher を再実行せず、lock/owner file や worktree を推測で削除しない。force push、rebase、新 PR 作成や、推測に基づく手動 merge/Issue 更新、merge が deferred・failed・not_started で終わった PR の手動 merge は行わない（後述の finalization-only recovery を使う）。ledger 作成前の事前確認（PR 情報の取得など）で失敗した場合は、worker や資源がまだ無いため owner record を残さない。
+- owner record の復旧と finalization-only recovery は、後述の確認手順を先に行う。
+- エージェントからのスキル起動も明示操作に限る: Pi は `/skill:pr-review-fix-loop <PR>`、Claude Code は `/pr-review-fix-loop <PR>`。スキルは CLI をバックグラウンドで起動して監視する。private worker request は current run/round/HEAD/owner を検証し、worker は controller 指定の pre-commit 結果だけを返す。commit/push/コメント・検証・merge・Issue 更新・cleanup は controller が行う。worker は merge、PR/Issue comment、Issue state 更新、finalization/recovery を行わない。成果を作らずに止まる worker は `fail --reason` で理由を記録する。止まった worker の枠は期限を待たずに失敗扱いになり、planner・executor のフェーズはすぐに停止し、review フェーズはほかの reviewer の完了か期限を待ってから停止する。
 - worker の許可画面には自動応答しない。許可画面が出た worker は blocked と判定され、loop はその場で失敗として停止する。reviewer は Claude Code・pi・Devin の `pr-review`、planner（executor を兼ねる）は private 分岐を持つ Claude Code か pi を指定する。Claude Code の executor には、読み取りと `/tmp/maatlog-pr-loop-*/worktree` 配下の編集、loop の helper だけを事前許可している。`TMPDIR` を変えて起動すると作業場所がこの許可から外れる。
 
 個人設定例（任意）:
@@ -165,6 +178,31 @@ hold_action = "skip"
 ```
 
 この table が無い場合も組み込み値が適用される。テンプレートは個人設定が存在しない場合だけコピーされ、既存設定を更新しない。
+
+### owner record の復旧
+
+通常 loop/launcher が `an owner record already exists for ... (<path>)` で拒否した場合や、finalization-only recovery を始める前に、次を確認する。lock/owner file は推測で消さず、ledger/summary は変更しない。
+
+1. 表示された `<main_root>/.git/herdr-pr-review/locks/<sha256>.owner.json` の repository、PR、token、`pid`、`session_dir` を控える。`kill -0` と process identity で停止を確認する。稼働中、PID 再利用、権限不足、対象/所有不一致など停止を確定できない場合は回収しない。
+2. `session_dir` の ledger と `resources/<run>/round-<n>/<phase>.json` を現在の Herdr 一覧と照合する。worker の停止と所有を確認した pane/tab だけ閉じる。名前だけで判断せず、追加/移動された pane を閉じない。
+3. 記録された `/tmp/maatlog-pr-loop-*/worktree` の exact path と対象 repository の `git worktree list` を照合する。未反映の変更を確認・保全し、所有と不要であることを確認した worktree だけ対象 repository から `git worktree remove --force <owned-path>` と `git worktree prune` で回収する。初期化済み submodule があるため `--force` が必要となる。続いて、記録された worktree の直上にある専用親ディレクトリ `/tmp/maatlog-pr-loop-XXXX/` の所有と exact path を確認し、空であることを確認した場合だけ `rmdir <owned-parent>` で削除する。`<owned-parent>` はその確認済み exact path に置き換える。空でない場合は削除しない。中身を確認・保全する。glob・`rm -rf` や空でないディレクトリを削除する代替手順は使わない。
+4. 有効な prior finalization evidence があり、owner が同一 target/session と確実に停止した PID を示す場合、復旧 controller が検証後に新 token へ置き換えられる。事前の手動 owner 削除は不要。証跡が無い場合の手動削除は、すべて確認できた場合に限り record の内容（token を含む）を安全な別の場所へ退避し、同一 token の owner だけを削除する。lock file 自体は削除しない。不一致/確認不能な owner は復旧でも拒否される。
+
+#### Finalization-only recovery
+
+owner/resource の確認を先に終えた後、launcher ではなく共通 CLI を直接使う。
+
+```bash
+herdr-pr-review OWNER/REPO#PR --loop --resume-finalization RUN_ID
+```
+
+`OWNER/REPO` は保存した `usaturn/maatlog-poc` または `usaturn/maatlog`、`PR` はその PR 番号、`RUN_ID` は保存済み run ID（path ではない）。owner record が残る場合は、その `session_dir` にある ledger の run ID を使う（通常は最新の summary の復旧コマンドに表示される ID）。CLI の Herdr 環境・個人設定・source/target checkout 検証は必要だが、Herdr resource/worker は作らない。`--loop` なしは usage error 2。保存済み設定を使うため `--max-iterations` / `--hold-action` は併用できない。
+
+同じ PR lease の下で保存された hash-bound zero-Fix review/plan と target/HEAD、verification receipt、premerge Issue snapshot と復旧 lineage を検証する。不一致・変更 HEAD・未対応の旧/不足証跡は拒否する。旧 terminal ledger/summary は変更せず、`previous_run_id` で関連付けた新 run と独自の summary/ledger を作る。MERGED 後も、保存済みの merge 状態が succeeded・pending・unknown なら remote merge/Issue state と所有コメント marker を照合して未完了段階だけを実行し、確定済み merge・完了済み Issue 更新・review・implementation・push は繰り返さない。一般的な loop resume ではない。deferred・failed・not_started の後に外部で merge された PR は merge 成功とみなさず、復旧しても関連 Issue を更新しないまま終了コード 6 で終わる。
+
+merge が deferred・failed・not_started で終わった PR も手動 merge しない。公開 CI の pending、保護ルールの承認待ち、GitHub の一時的な読み取り失敗など、PR の HEAD と base branch を変えずに解消できる原因なら、解消してから最新の summary に表示された復旧コマンドを実行すると、controller が merge と関連 Issue の更新を行う。原因が解消する前に復旧しても merge と Issue への書き込みは行われず、終了コード 6 で終わる。summary の各段階は前回と同じ状態のままで、復旧が開始前に拒否された場合は新しい summary も復旧コマンドも表示されない。解消後は owner record の `session_dir` にある ledger の run ID で再実行する。公開 CI や最終検証の失敗をコードの修正で解消する場合のように新しい commit が必要なときや、HEAD・base branch が変わったときは、復旧は `saved finalization does not match the current target/reviewed HEAD` で拒否され、何度実行しても完了しない。この場合と手動 merge 済みの PR に対する復旧は繰り返さず、関連 Issue と owner record の扱いを利用者に確認する。
+
+旧 run の retained worktree は自動採用も削除もされない。remote の復旧が成功しても、残存 worktree/owner は summary と旧・新 session の資源記録を使って手動回収する。新 owner を旧 token で削除せず、新 token・PID・session に対して上記を再確認する。復旧は全必須段階が完了すれば 0、部分完了・保留・不明は 6 とし、merge 成功だけで全成功とはしない。
 
 ### 個人設定
 

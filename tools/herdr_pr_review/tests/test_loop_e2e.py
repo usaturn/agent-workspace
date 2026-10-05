@@ -35,6 +35,7 @@ from tools.herdr_pr_review.loop_worker import (
     prepare_review,
 )
 from tools.herdr_pr_review.models import PullRequestTarget, Repository, ReviewConfig
+from tools.herdr_pr_review.tests.finalization_fakes import FakeFinalizationGitHub
 
 
 def _git(root: Path, *args: str) -> str:
@@ -105,6 +106,7 @@ class IsolatedGit:
         snapshot = PullRequestSnapshot(
             target=target,
             head_repository=target.repository.value,
+            base_branch="main",
             head_branch="feature/loop",
             head_sha=head,
             state="OPEN",
@@ -226,6 +228,13 @@ class IsolatedGit:
         if self.failure == "comment":
             raise RuntimeError("fake PR comment service failed")
         self.comments.append(body)
+
+    def finalization_commands(self, snapshot: PullRequestSnapshot) -> tuple[tuple[str, ...], ...]:
+        assert snapshot == self.snapshot(snapshot.target)
+        return (("./scripts/ci/verify-devenv.sh",),)
+
+    def assert_verification_head(self, worktree: Path, snapshot: PullRequestSnapshot) -> None:
+        assert _git(worktree, "rev-parse", "HEAD") == snapshot.head_sha
 
     def remove_worktree(self, worktree: Path) -> None:
         _git(self.repo_root, "worktree", "remove", "--force", str(worktree))
@@ -395,7 +404,7 @@ class Scenario:
         return round_number > 0
 
 
-def _run_scenario(
+def run_scenario(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -403,6 +412,7 @@ def _run_scenario(
     dispositions: tuple[str, ...] = ("fix",),
     hold_action: Literal["skip", "fix"] = "skip",
     max_iterations: int = 3,
+    github_factory: Callable[[IsolatedGit], FakeFinalizationGitHub] | None = None,
 ) -> tuple[LoopStatus, LoopSummary, Scenario, IsolatedGit, LoopStore, PullRequestTarget]:
     root = tmp_path / "parent"
     remote = tmp_path / "github-fake.git"
@@ -464,23 +474,31 @@ def _run_scenario(
     settings = resolve_loop_settings(
         LoopSettings(max_iterations=max_iterations, hold_action=hold_action),
     )
-    summary = run_loop(target=target, settings=settings, phases=phases, git=git, store=store)
+    summary = run_loop(
+        target=target,
+        settings=settings,
+        phases=phases,
+        git=git,
+        store=store,
+        github=FakeFinalizationGitHub(git.snapshot) if github_factory is None else github_factory(git),
+    )
     return summary.status, summary, scenario, git, store, target
 
 
 def test_fake_herdr_real_phases_workers_and_isolated_git_repair_then_final_no_actionable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    status, summary, scenario, git, store, _target = _run_scenario(tmp_path, monkeypatch, mode="repair")
+    status, summary, scenario, git, store, _target = run_scenario(tmp_path, monkeypatch, mode="repair")
 
     assert status is LoopStatus.COMPLETED, summary.model_dump_json(indent=2)
     assert summary.stop_reason == "no_actionable_fixes"
     assert summary.implementation_starts == 1
     assert summary.final_review_completed
     assert summary.last_reviewed_head_sha == summary.final_head_sha
-    assert len(git.verifications) == 1
+    assert len(git.verifications) == 2
+    assert summary.finalization is not None and summary.finalization.merge_sha == "e" * 40
     assert len(git.pushes) == 1
-    assert git.comment_attempts == 1
+    assert git.comment_attempts == 3
     assert len(scenario.inspected_executor_requests) == 1
     assert scenario.reviewed_rounds == [0, 1]
     assert scenario.current_review_ids == [("reviewer-1:F1",), ()]
@@ -518,7 +536,7 @@ def test_hold_policy_and_iteration_limit_use_the_complete_review_plan_protocol(
     dispositions = ("fix",) if mode == "limit" else ("hold",)
     actual_mode = "repair" if mode == "fix-hold" else mode
     max_iterations = 1 if mode == "limit" else 3
-    status, summary, scenario, git, _store, _target = _run_scenario(
+    status, summary, scenario, git, _store, _target = run_scenario(
         tmp_path,
         monkeypatch,
         mode=actual_mode,
@@ -544,7 +562,7 @@ def test_hold_policy_and_iteration_limit_use_the_complete_review_plan_protocol(
 
 
 def test_no_actionable_final_plan_precedes_iteration_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    status, summary, scenario, git, _store, _target = _run_scenario(
+    status, summary, scenario, git, _store, _target = run_scenario(
         tmp_path,
         monkeypatch,
         mode="repair",
@@ -573,7 +591,7 @@ def test_failed_verification_push_or_comment_stops_without_repeating_publication
     expected_pushes: int,
     expected_comments: int,
 ) -> None:
-    status, summary, _scenario, git, store, _target = _run_scenario(tmp_path, monkeypatch, mode=mode)
+    status, summary, _scenario, git, store, _target = run_scenario(tmp_path, monkeypatch, mode=mode)
     assert status is LoopStatus.FAILED
     assert len(git.verifications) == 1
     assert len(git.push_attempts) == (0 if mode == "verification" else 1)
@@ -592,7 +610,7 @@ def test_malformed_and_stale_phase_outputs_fail_closed_without_starting_executor
     for mode in ("malformed-plan", "stale-phase"):
         isolated = tmp_path / mode
         isolated.mkdir()
-        status, summary, scenario, git, store, _target = _run_scenario(isolated, monkeypatch, mode=mode)
+        status, summary, scenario, git, store, _target = run_scenario(isolated, monkeypatch, mode=mode)
         assert status is LoopStatus.FAILED
         assert summary.implementation_starts == 0
         assert not git.push_attempts

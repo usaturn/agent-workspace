@@ -28,9 +28,11 @@ import tools.herdr_pr_review.loop_worker as loop_worker
 from tools.herdr_pr_review.fake_herdr import AgentScript, FakeClock, FakeHerdr
 from tools.herdr_pr_review.herdr import AgentInfo, HerdrClient
 from tools.herdr_pr_review.loop_git import GitPrAdapter, run_command
+from tools.herdr_pr_review.loop_github import GitHubFinalizationAdapter
 from tools.herdr_pr_review.loop_models import LoopEventKind, LoopPlan, LoopStatus, LoopSummary, ReviewManifest
 from tools.herdr_pr_review.loop_store import LoopRunRecord, LoopStore
 from tools.herdr_pr_review.loop_worker import WorkerRequest
+from tools.herdr_pr_review.tests.test_loop_github import validate_relation_query
 from tools.test_support.repos import ParentRepo, SubmoduleState, create_parent_repo
 from tools.test_support.texts import FINDING_CONTENT, FINDING_REASON
 from tools.test_support.uv import offline_uv_env
@@ -153,6 +155,7 @@ class FakeGitHub:
         self.comments: dict[tuple[str, int], list[dict[str, object]]] = {}
         self.redirected: list[tuple[str, ...]] = []
         self._next_id = 9000
+        self.merged: dict[tuple[str, int], str] = {}
 
     def head(self, repository: str, number: int) -> str:
         return _bare(self.remotes[repository], "rev-parse", f"refs/heads/{self.pulls[(repository, number)]}")
@@ -167,11 +170,13 @@ class FakeGitHub:
         name = repository.split("/")[1]
         payload: dict[str, object] = {
             "number": number,
-            "state": "OPEN",
+            "state": "MERGED" if (repository, number) in self.merged else "OPEN",
             "headRefName": self.pulls[(repository, number)],
+            "baseRefName": "main",
             "headRefOid": self.head(repository, number),
             "headRepository": {"id": f"R_{name}", "name": name, "nameWithOwner": repository},
             "url": f"https://github.com/{repository}/pull/{number}",
+            "changedFiles": len(self._files(repository, number)),
         }
         fields = argv[list(argv).index("--json") + 1].split(",")
         return self._result(argv, {field: payload[field] for field in fields})
@@ -188,12 +193,113 @@ class FakeGitHub:
     ) -> subprocess.CompletedProcess[str]:
         if list(argv[:3]) == ["gh", "pr", "view"]:
             return self._pull_request(argv)
+        if list(argv[:2]) == ["gh", "api"]:
+            return self._finalization_api(argv)
         if argv[0] == "gh":
             raise AssertionError(f"unexpected GitHub API call: {argv}")
         translated = [self.urls.get(argument, argument) for argument in argv]
         if translated != list(argv):
             self.redirected.append(tuple(argv))
         return run_command(translated, cwd=cwd, check=check, shell=shell, timeout=timeout, env=env)
+
+    def _files(self, repository: str, number: int) -> list[dict[str, str]]:
+        remote = self.remotes[repository]
+        # Keep the base before merge for this controlled fixture's complete PR diff.
+        head = self.head(repository, number)
+        base = _bare(remote, "merge-base", "refs/heads/main", head)
+        return [{"filename": path} for path in _bare(remote, "diff", "--name-only", base, head).splitlines()]
+
+    def _finalization_api(self, argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        endpoint = argv[2]
+        if endpoint == "graphql":
+            repository = next(value.removeprefix("owner=") for value in argv if value.startswith("owner="))
+            assert repository == "usaturn"
+            name = next(value.removeprefix("name=") for value in argv if value.startswith("name="))
+            number = int(next(value.removeprefix("number=") for value in argv if value.startswith("number=")))
+            query = next(value.removeprefix("query=") for value in argv if value.startswith("query="))
+            relation = validate_relation_query(query)
+            return self._result(
+                argv,
+                {
+                    "data": {
+                        "repository": {
+                            "pullRequest": {
+                                "number": number,
+                                "url": f"https://github.com/usaturn/{name}/pull/{number}",
+                                relation: {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}},
+                            }
+                        }
+                    }
+                },
+            )
+        parts = endpoint.split("/")
+        assert parts[:1] == ["repos"]
+        repository = f"{parts[1]}/{parts[2]}"
+        remote = self.remotes[repository]
+        if parts[3] == "commits":
+            sha = parts[4]
+            if parts[5].startswith("check-runs"):
+                return self._result(
+                    argv,
+                    [
+                        {
+                            "total_count": 1,
+                            "check_runs": [
+                                {"name": "CI", "head_sha": sha, "status": "completed", "conclusion": "success"}
+                            ],
+                        }
+                    ],
+                )
+            status_payload: list[dict[str, object]] = [{"sha": sha, "total_count": 0, "statuses": []}]
+            return self._result(argv, status_payload)
+        assert parts[3] == "pulls"
+        number = int(parts[4])
+        head = self.head(repository, number)
+        if len(parts) > 5 and parts[5].startswith("files"):
+            return self._result(argv, [self._files(repository, number)])
+        if len(parts) > 5 and parts[5] == "merge":
+            assert "sha=" + head in argv and "merge_method=merge" in argv
+            assert (repository, number) not in self.merged
+            tree = _bare(remote, "rev-parse", f"{head}^{{tree}}")
+            base = _bare(remote, "rev-parse", "refs/heads/main")
+            completed = subprocess.run(
+                [
+                    "git",
+                    *_IDENTITY,
+                    "--git-dir",
+                    str(remote),
+                    "commit-tree",
+                    tree,
+                    "-p",
+                    base,
+                    "-p",
+                    head,
+                    "-m",
+                    "Fake GitHub normal merge",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            merge = completed.stdout.strip()
+            _bare(remote, "update-ref", "refs/heads/main", merge, base)
+            self.merged[(repository, number)] = merge
+            return self._result(argv, {"merged": True, "sha": merge})
+        return self._result(
+            argv,
+            {
+                "number": number,
+                "html_url": f"https://github.com/{repository}/pull/{number}",
+                "base": {"ref": "main", "sha": "c" * 40},
+                "head": {"repo": {"full_name": repository}, "ref": self.pulls[(repository, number)], "sha": head},
+                "merged": (repository, number) in self.merged,
+                "state": "closed" if (repository, number) in self.merged else "open",
+                "draft": False,
+                "mergeable": True,
+                "mergeable_state": "clean",
+                "merge_commit_sha": self.merged.get((repository, number)),
+            },
+        )
 
     def comment_runner(
         self, args: Sequence[str], *, input_text: str | None = None, cwd: Path | None = None
@@ -214,6 +320,7 @@ class FakeGitHub:
             self._next_id += 1
             comment: dict[str, object] = {
                 "id": self._next_id,
+                "author_association": "OWNER",
                 "body": body,
                 "html_url": f"https://github.com/{key[0]}/pull/{key[1]}#issuecomment-{self._next_id}",
             }
@@ -382,6 +489,7 @@ def run_loop_cli(
     github = FakeGitHub(
         fixture.remotes, {(pull.repository, pull.number): pull.branch for pull in fixture.pulls.values()}
     )
+    monkeypatch.setattr(cli, "GitHubFinalizationAdapter", partial(GitHubFinalizationAdapter, runner=github.runner))
     for module in (cli, loop_worker):
         monkeypatch.setattr(
             module, "GitPrAdapter", partial(GitPrAdapter, runner=github.runner, comment_runner=github.comment_runner)
@@ -451,6 +559,8 @@ def test_loop_round_completes_from_the_cli_with_multiline_findings_and_a_real_ve
     assert run.code == cli.EXIT_LOOP_NO_ACTIONABLE, run.stdout + run.stderr
     assert run.summary.status is LoopStatus.COMPLETED
     assert run.summary.stop_reason == "no_actionable_fixes"
+    assert run.summary.finalization is not None and run.summary.finalization.merge_sha is not None
+    assert run.github.merged[(case.repository, case.number)] == run.summary.finalization.merge_sha
     assert run.summary.implementation_starts == 1
     assert [item.round_number for item in run.summary.rounds] == [0, 1]
     assert run.script.failures == []
