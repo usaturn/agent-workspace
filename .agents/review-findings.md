@@ -272,7 +272,7 @@ review-verify が書く。サイクルの確認（`mode: "cycle"`）は HEAD ご
 `validate <fix-check.json>` は、同じディレクトリの候補ファイルを読んで次を突き合わせる。候補ファイルが無ければ終了コード 66 で終わる。
 
 - 候補ファイルの全候補が、いずれかの `judgments[].ids` に 1 回ずつ現れる（判定漏れ・重複・存在しない ID を問題にする）。
-- 候補ファイルの `to` が `fix_check.to` と一致する。
+- 候補ファイルの `from`・`to` が、`fix_check.from`・`fix_check.to` と一致する。
 - `inconsistent` と判定した候補の `path` は、いずれかの指摘の `statement_sites` に `inconsistent` で載っている。
 
 精度の改善に使う記録（`accuracy`）:

@@ -1334,6 +1334,7 @@ def statement_candidates(root: Path, from_rev: str, to_rev: str, *, generated_at
 def check_statement_judgments(document: Mapping[str, Any], candidates: Mapping[str, Any]) -> None:
     """fix_check の一覧が、候補ファイルの全候補を 1 回ずつ判定しているかを確かめる。
 
+    候補ファイルの ``from``・``to`` は、``fix_check`` の両端と一致する必要がある。
     ``inconsistent`` と判定した候補は、どれかの指摘の ``statement_sites`` に ``inconsistent`` で載っている必要がある。
     """
     validate_document(candidates)
@@ -1343,6 +1344,8 @@ def check_statement_judgments(document: Mapping[str, Any], candidates: Mapping[s
     if candidates.get("kind") != "statement_candidates":
         problems.add("statement_candidates.file", f"{name} is not a statement_candidates document")
         problems.raise_if_any()
+    if candidates["from"] != document["fix_check"]["from"]:
+        problems.add("statement_candidates.file", f"{name} was made from {candidates['from']}, not fix_check.from")
     if candidates["to"] != document["fix_check"]["to"]:
         problems.add("statement_candidates.file", f"{name} was made for {candidates['to']}, not fix_check.to")
     paths = {cast(str, item["id"]): cast(str, item["path"]) for item in candidates["candidates"]}

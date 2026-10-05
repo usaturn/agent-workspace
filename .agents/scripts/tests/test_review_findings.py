@@ -345,6 +345,12 @@ def test_check_statement_judgments_reports_a_different_to() -> None:
     assert any("to" in problem for problem in _judgment_problems(document, candidates_value))
 
 
+def test_check_statement_judgments_reports_a_different_from() -> None:
+    document, candidates_value = judged_pair()
+    candidates_value["from"] = BASE
+    assert any("fix_check.from" in problem for problem in _judgment_problems(document, candidates_value))
+
+
 def test_check_statement_judgments_requires_inconsistent_sites_in_findings() -> None:
     document, candidates_value = judged_pair()
     document["findings"][0]["statement_sites"] = []
