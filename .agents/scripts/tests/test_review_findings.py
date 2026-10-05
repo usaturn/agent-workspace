@@ -6,7 +6,8 @@ import copy
 import importlib.util
 import json
 import re
-from collections.abc import Callable
+import subprocess
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -220,6 +221,19 @@ def planning() -> dict[str, Any]:
     }
 
 
+def statement_candidates_document() -> dict[str, Any]:
+    return {
+        "schema": "review-findings/v1",
+        "kind": "statement_candidates",
+        "from": HEAD,
+        "to": FIX,
+        "generated_at": "2026-10-05T00:00:00Z",
+        "terms": [{"term": "LIMIT_VALUE", "origins": ["tool.py:1"]}],
+        "common_terms": [{"term": "HEAD", "count": 40}],
+        "candidates": [{"id": "S-1", "path": "README.md:120", "terms": ["LIMIT_VALUE"], "text": "LIMIT_VALUE を守る"}],
+    }
+
+
 def problems_of(value: object) -> list[str]:
     with pytest.raises(review_findings.FindingsError) as caught:
         review_findings.validate_document(value)
@@ -229,7 +243,7 @@ def problems_of(value: object) -> list[str]:
 # --- validate ---------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("factory", [candidates, verified, fix_check, planning])
+@pytest.mark.parametrize("factory", [candidates, verified, fix_check, planning, statement_candidates_document])
 def test_valid_documents_pass(factory: Callable[[], dict[str, Any]]) -> None:
     value = factory()
     assert review_findings.validate_document(copy.deepcopy(value)) == value
@@ -716,3 +730,249 @@ def test_from_markdown_still_reads_coverage_subsections_and_matching_summaries()
         markdown, review_file="m.md", repository="usaturn/maatlog-poc", number=1, model="m", runtime="r"
     )
     assert [item["id"] for item in value["findings"]] == ["H-1"]
+
+
+# --- 条件を述べる文書の候補 -------------------------------------------------------------------------------------
+
+
+def _git(root: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _repo(tmp_path: Path, files: Mapping[str, str | None]) -> Path:
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.email", "test@example.com")
+    _git(root, "config", "user.name", "test")
+    _commit(root, files, "base")
+    return root
+
+
+def _commit(root: Path, files: Mapping[str, str | None], message: str) -> str:
+    for name, text in files.items():
+        path = root / name
+        if text is None:
+            path.unlink()
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", message)
+    return _git(root, "rev-parse", "HEAD")
+
+
+IMPORTER_BEFORE = """\
+def accept(record):
+    if record.status == "ARCHIVED":
+        if (
+            record.owner is None
+        ):
+            return False
+    return True
+"""
+
+IMPORTER_AFTER = """\
+def accept(record):
+    if record.status == "ARCHIVED":
+        if (
+            record.owner is None
+            or record.retention_days < 30
+        ):
+            return False
+    return True
+"""
+
+
+def test_statement_candidates_lists_documents_naming_the_enclosing_state(tmp_path: Path) -> None:
+    root = _repo(
+        tmp_path,
+        {
+            "importer.py": IMPORTER_BEFORE,
+            "README.md": "# Importer\n\nARCHIVED のレコードも常に取り込む。\n\n別の話題。\n",
+            "docs/usage.rst": "retention_days は保持日数。\n",
+        },
+    )
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"importer.py": IMPORTER_AFTER}, "narrow")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    review_findings.validate_document(document)
+    assert document["from"] == base and document["to"] == head
+    paths = [candidate["path"] for candidate in document["candidates"]]
+    assert paths == ["README.md:3", "docs/usage.rst:1"]
+    assert document["candidates"][0]["terms"] == ["ARCHIVED"]
+    assert document["candidates"][0]["id"] == "S-1"
+    assert "retention_days" in {term["term"] for term in document["terms"]}
+
+
+def test_extract_terms_skips_plain_words_and_excluded_directories() -> None:
+    diff = """\
+diff --git a/tool.py b/tool.py
+--- a/tool.py
++++ b/tool.py
+@@ -1,2 +1,2 @@
+-result = "success"
++result = compute_total(value, mode="FAST")
+diff --git a/tests/test_tool.py b/tests/test_tool.py
+--- a/tests/test_tool.py
++++ b/tests/test_tool.py
+@@ -1 +1 @@
+-assert ONLY_IN_TESTS
++assert ONLY_IN_TESTS_TOO
+"""
+    terms = review_findings.extract_terms(diff)
+    assert "compute_total" in terms
+    assert "FAST" in terms
+    assert "success" not in terms
+    assert "result" not in terms
+    assert "value" not in terms
+    assert not any(term.startswith("ONLY_IN_TESTS") for term in terms)
+    assert terms["compute_total"] == ["tool.py:1"]
+
+
+def test_statement_candidates_reads_code_spans_removed_from_documents(tmp_path: Path) -> None:
+    root = _repo(
+        tmp_path,
+        {
+            "guide.md": "設定は `--fast-mode` で切り替える。\n",
+            "README.md": "`--fast-mode` を付けると速くなる。\n",
+        },
+    )
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"guide.md": "設定は自動で切り替わる。\n"}, "rewrite")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    assert [candidate["path"] for candidate in document["candidates"]] == ["README.md:1"]
+
+
+def test_statement_candidates_puts_frequent_terms_in_common_terms(tmp_path: Path) -> None:
+    lines = "".join(f"MODE_FLAG の説明 {index}\n" for index in range(review_findings.COMMON_TERM_LIMIT + 1))
+    root = _repo(tmp_path, {"tool.py": "x = 1\n", "notes.md": lines, "README.md": "MODE_FLAG を見る\n"})
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"tool.py": "x = MODE_FLAG\n"}, "use flag")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    assert document["common_terms"] == [{"term": "MODE_FLAG", "count": review_findings.COMMON_TERM_LIMIT + 2}]
+    assert document["candidates"] == []
+
+
+def test_statement_candidates_merges_terms_on_the_same_line(tmp_path: Path) -> None:
+    root = _repo(tmp_path, {"tool.py": "a = 1\n", "README.md": "LEFT_SIDE と RIGHT_SIDE を比べる\n"})
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"tool.py": "a = LEFT_SIDE < RIGHT_SIDE\n"}, "compare")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    assert len(document["candidates"]) == 1
+    assert document["candidates"][0]["terms"] == ["LEFT_SIDE", "RIGHT_SIDE"]
+
+
+def test_statement_candidates_ignores_documents_under_excluded_directories(tmp_path: Path) -> None:
+    root = _repo(
+        tmp_path,
+        {"tool.py": "a = 1\n", "evals/packet.md": "LIMIT_VALUE\n", "README.md": "LIMIT_VALUE を守る\n"},
+    )
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"tool.py": "a = LIMIT_VALUE\n"}, "limit")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    assert [candidate["path"] for candidate in document["candidates"]] == ["README.md:1"]
+
+
+def test_statement_candidates_with_only_excluded_changes_writes_an_empty_list(tmp_path: Path) -> None:
+    root = _repo(tmp_path, {"tests/test_tool.py": "X = 1\n", "README.md": "SOME_FLAG\n"})
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"tests/test_tool.py": "X = SOME_FLAG\n"}, "test only")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    review_findings.validate_document(document)
+    assert document["terms"] == [] and document["candidates"] == [] and document["common_terms"] == []
+
+
+def test_statement_candidates_handles_deleted_files(tmp_path: Path) -> None:
+    root = _repo(tmp_path, {"legacy.py": "MODE = 'LEGACY_MODE'\n", "README.md": "LEGACY_MODE は廃止予定\n"})
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"legacy.py": None}, "remove")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    assert [candidate["path"] for candidate in document["candidates"]] == ["README.md:1"]
+
+
+def test_cli_statement_candidates_writes_the_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = _repo(tmp_path, {"tool.py": "a = 1\n", "README.md": "LIMIT_VALUE を守る\n"})
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"tool.py": "a = LIMIT_VALUE\n"}, "limit")
+    output = tmp_path / "verified" / f"{head[:12]}.statement-candidates.json"
+    output.parent.mkdir()
+
+    code = review_findings.main(
+        ["statement-candidates", "--root", str(root), "--from", base, "--to", head, "--output", str(output)]
+    )
+
+    assert code == 0
+    written = json.loads(output.read_text(encoding="utf-8"))
+    assert written["kind"] == "statement_candidates"
+    assert json.loads(capsys.readouterr().out) == {"output": str(output), "candidates": 1, "common_terms": 0}
+    assert sorted(path.name for path in output.parent.iterdir()) == [output.name]
+
+
+def test_cli_statement_candidates_rejects_an_unknown_revision(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _repo(tmp_path, {"README.md": "x\n"})
+    head = _git(root, "rev-parse", "HEAD")
+    output = tmp_path / "out.json"
+    output.write_text("previous", encoding="utf-8")
+
+    code = review_findings.main(
+        ["statement-candidates", "--root", str(root), "--from", "0" * 40, "--to", head, "--output", str(output)]
+    )
+
+    assert code == 65
+    assert output.read_text(encoding="utf-8") == "previous"
+    assert "git" in capsys.readouterr().err
+
+
+def test_extract_terms_does_not_mistake_removed_dash_lines_for_headers() -> None:
+    diff = """\
+diff --git a/query.sql b/query.sql
+--- a/query.sql
++++ b/query.sql
+@@ -1,2 +1,1 @@
+--- old note about LEGACY_TABLE
+ SELECT * FROM ORDERS_TABLE;
+"""
+    terms = review_findings.extract_terms(diff)
+    assert terms["LEGACY_TABLE"] == ["query.sql:1"]
+    assert terms["ORDERS_TABLE"] == ["query.sql:1"]
+
+
+def _duplicate_first_candidate(value: dict[str, Any]) -> None:
+    value["candidates"].append(dict(value["candidates"][0]))
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected"),
+    [
+        (_set("X-1", "candidates", 0, "id"), "candidates[0].id"),
+        (_set("README.md", "candidates", 0, "path"), "candidates[0].path"),
+        (_set([], "candidates", 0, "terms"), "candidates[0].terms"),
+        (_duplicate_first_candidate, "duplicate"),
+        (_set("abc", "to"), "to"),
+        (_set(-1, "common_terms", 0, "count"), "common_terms[0].count"),
+        (_set([], "terms", 0, "origins"), "terms[0].origins"),
+    ],
+)
+def test_invalid_statement_candidates_name_the_problem(
+    mutation: Callable[[dict[str, Any]], None], expected: str
+) -> None:
+    value = statement_candidates_document()
+    mutation(value)
+    assert any(expected in problem for problem in problems_of(value))
