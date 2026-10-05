@@ -230,7 +230,8 @@ def test_old_public_reviews_are_read_only_by_explicit_path() -> None:
     for path in (AGENTS_SKILL, CLAUDE_SKILL):
         content = read(path)
         assert "public/reviews/" in content, path
-        assert "$MAIN_ROOT" not in content.split("## Resolving the review directory", 1)[-1].split("## 第1引数の解決", 1)[-1]
+        standalone = content.split("## Resolving the review directory", 1)[-1].split("## 第1引数の解決", 1)[-1]
+        assert "$MAIN_ROOT" not in standalone
 
 
 def test_other_usaturn_repositories_land_from_a_temporary_clone() -> None:
