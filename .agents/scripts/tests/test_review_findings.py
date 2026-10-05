@@ -198,11 +198,15 @@ def fix_check() -> dict[str, Any]:
     value = verified()
     value["mode"] = "fix_check"
     value["reviewed_head"] = FIX
-    value["fix_check"] = {"from": HEAD, "to": FIX, "fix_ids": [f"claude-opus-5-5.md#H-1@{HEAD[:12]}"]}
+    value["fix_check"] = {"from": HEAD, "to": FIX, "fix_ids": [f"claude-opus-5-5#H-1@{HEAD[:12]}"]}
     finding = verified_finding()
     finding["sources"] = []
     finding["reported_severities"] = []
     value["findings"] = [finding]
+    value["statement_candidates"] = {
+        "file": f"{FIX[:12]}.statement-candidates.json",
+        "judgments": [{"ids": ["S-1"], "result": "inconsistent", "basis": "修正後の条件を書いていない"}],
+    }
     return value
 
 
@@ -267,6 +271,107 @@ def _set(value_to_set: object, *path: str | int) -> Mutation:
         target[path[-1]] = value_to_set
 
     return mutate
+
+
+def test_statement_candidates_section_is_required_only_for_fix_check() -> None:
+    missing = fix_check()
+    del missing["statement_candidates"]
+    assert "statement_candidates: required when mode is fix_check" in problems_of(missing)
+    cycle = verified()
+    cycle["statement_candidates"] = fix_check()["statement_candidates"]
+    assert "statement_candidates: allowed only when mode is fix_check" in problems_of(cycle)
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected"),
+    [
+        (_set("other.json", "statement_candidates", "file"), "statement_candidates.file"),
+        (_set([], "statement_candidates", "judgments", 0, "ids"), "judgments[0].ids"),
+        (_set(["V-1"], "statement_candidates", "judgments", 0, "ids"), "judgments[0].ids[0]"),
+        (_set("maybe", "statement_candidates", "judgments", 0, "result"), "judgments[0].result"),
+        (_drop("statement_candidates", "judgments", 0, "basis"), "judgments[0].basis"),
+    ],
+)
+def test_invalid_statement_judgments_name_the_problem(
+    mutation: Callable[[dict[str, Any]], None], expected: str
+) -> None:
+    value = fix_check()
+    mutation(value)
+    assert any(expected in problem for problem in problems_of(value))
+
+
+def judged_pair() -> tuple[dict[str, Any], dict[str, Any]]:
+    candidates_value = statement_candidates_document()
+    candidates_value["candidates"].append(
+        {"id": "S-2", "path": "docs/usage.rst:3", "terms": ["LIMIT_VALUE"], "text": "LIMIT_VALUE の別の説明"}
+    )
+    document = fix_check()
+    document["statement_candidates"]["judgments"].append(
+        {"ids": ["S-2"], "result": "unrelated", "basis": "別のコマンドの同名の値"}
+    )
+    return document, candidates_value
+
+
+def test_check_statement_judgments_accepts_a_complete_judgment() -> None:
+    document, candidates_value = judged_pair()
+    review_findings.check_statement_judgments(document, candidates_value)
+
+
+def _judgment_problems(document: dict[str, Any], candidates_value: dict[str, Any]) -> list[str]:
+    with pytest.raises(review_findings.FindingsError) as caught:
+        review_findings.check_statement_judgments(document, candidates_value)
+    return list(caught.value.problems)
+
+
+def test_check_statement_judgments_reports_an_unjudged_candidate() -> None:
+    document, candidates_value = judged_pair()
+    document["statement_candidates"]["judgments"].pop()
+    assert any(
+        "S-2" in problem and "not judged" in problem for problem in _judgment_problems(document, candidates_value)
+    )
+
+
+def test_check_statement_judgments_reports_unknown_and_repeated_ids() -> None:
+    document, candidates_value = judged_pair()
+    document["statement_candidates"]["judgments"].append({"ids": ["S-9", "S-1"], "result": "unrelated", "basis": "x"})
+    problems = _judgment_problems(document, candidates_value)
+    assert any("S-9" in problem and "not in" in problem for problem in problems)
+    assert any("S-1" in problem and "more than once" in problem for problem in problems)
+
+
+def test_check_statement_judgments_reports_a_different_to() -> None:
+    document, candidates_value = judged_pair()
+    candidates_value["to"] = HEAD
+    assert any("to" in problem for problem in _judgment_problems(document, candidates_value))
+
+
+def test_check_statement_judgments_requires_inconsistent_sites_in_findings() -> None:
+    document, candidates_value = judged_pair()
+    document["findings"][0]["statement_sites"] = []
+    problems = _judgment_problems(document, candidates_value)
+    assert any("S-1" in problem and "statement_sites" in problem for problem in problems)
+
+
+def test_cli_validate_checks_the_fix_check_against_its_candidates(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    document, candidates_value = judged_pair()
+    verified_dir = tmp_path / "verified"
+    _write(verified_dir / f"{FIX[:12]}.statement-candidates.json", candidates_value)
+    good = _write(verified_dir / f"{FIX[:12]}.fix-check.json", document)
+    assert review_findings.main(["validate", str(good)]) == 0
+    document["statement_candidates"]["judgments"].pop()
+    bad = _write(verified_dir / f"{FIX[:12]}.fix-check.json", document)
+    assert review_findings.main(["validate", str(bad)]) == 65
+    assert "not judged" in capsys.readouterr().err
+
+
+def test_cli_validate_fix_check_without_candidates_file_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lone = _write(tmp_path / "verified" / f"{FIX[:12]}.fix-check.json", fix_check())
+    assert review_findings.main(["validate", str(lone)]) == 66
+    assert f"{FIX[:12]}.statement-candidates.json" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -657,7 +762,7 @@ def _examples() -> dict[str, object]:
 
 def test_format_document_examples_are_valid() -> None:
     examples = _examples()
-    assert set(examples) == {"candidates", "verified", "fix_check", "planning"}
+    assert set(examples) == {"candidates", "verified", "fix_check", "planning", "statement_candidates"}
     for example in examples.values():
         review_findings.validate_document(example)
 

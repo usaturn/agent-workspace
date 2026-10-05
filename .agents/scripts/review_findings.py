@@ -40,6 +40,7 @@ RESULT_KINDS = ("stop", "wrong_result", "safety", "performance", "maintainabilit
 SCENARIO_RESULT_KINDS = ("stop", "wrong_result", "safety", "performance")
 PRIOR_FIX_RELATIONS = ("not_applicable", "added_mechanism", "rule_copy", "same_rule_claim", "unknown")
 VARIANT_RESULTS = ("violates", "holds", "unchecked")
+JUDGMENT_RESULTS = ("consistent", "inconsistent", "unrelated", "unchecked")
 STATEMENT_RESULTS = ("consistent", "inconsistent", "unchecked")
 VERDICTS = ("confirmed", "not_reproduced", "unverified")
 INPUT_KINDS = ("json", "markdown")
@@ -65,6 +66,7 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 _FINDING_REF = re.compile(rf"{_NAME}#{_NAME}@(?:[0-9a-f]{{12}}|unknown)")
 _REVIEW_FILE = re.compile(rf"{_NAME}\.md")
 _REPOSITORY = re.compile(rf"{_NAME}/{_NAME}")
+_CANDIDATES_FILE = re.compile(r"[0-9a-f]{12}\.statement-candidates\.json")
 _VERIFIED_FILE = re.compile(r"verified/[0-9a-f]{12}\.json")
 _UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
@@ -692,6 +694,41 @@ def _check_accuracy(problems: _Problems, value: object, finding_ids: Sequence[st
         _count(problems, "accuracy.verify_seconds", accuracy["verify_seconds"])
 
 
+def _check_statement_section(problems: _Problems, value: object, reviewed_head: object) -> None:
+    section = _object(problems, "statement_candidates", value)
+    if section is None:
+        return
+    keys = frozenset({"file", "judgments"})
+    _keys(problems, "statement_candidates", section, keys, keys)
+    if "file" in section:
+        _pattern(
+            problems,
+            "statement_candidates.file",
+            section["file"],
+            _CANDIDATES_FILE,
+            "<12 hex>.statement-candidates.json",
+        )
+        if isinstance(reviewed_head, str) and section["file"] != f"{reviewed_head[:12]}.statement-candidates.json":
+            problems.add("statement_candidates.file", "must be named after reviewed_head")
+    if "judgments" in section:
+        for index, item in enumerate(_items(problems, "statement_candidates.judgments", section["judgments"])):
+            where = f"statement_candidates.judgments[{index}]"
+            entry = _object(problems, where, item)
+            if entry is None:
+                continue
+            judgment_keys = frozenset({"ids", "result", "basis"})
+            _keys(problems, where, entry, judgment_keys, judgment_keys)
+            if "ids" in entry:
+                for position, candidate_id in enumerate(
+                    _items(problems, f"{where}.ids", entry["ids"], non_empty=True)
+                ):
+                    _pattern(problems, f"{where}.ids[{position}]", candidate_id, _CANDIDATE_ID, "S-<n>")
+            if "result" in entry:
+                _choice(problems, f"{where}.result", entry["result"], JUDGMENT_RESULTS)
+            if "basis" in entry:
+                _text(problems, f"{where}.basis", entry["basis"])
+
+
 def _check_verified(problems: _Problems, document: Mapping[str, object]) -> None:
     keys = {
         "schema",
@@ -710,7 +747,7 @@ def _check_verified(problems: _Problems, document: Mapping[str, object]) -> None
     }
     mode = document.get("mode")
     # fix_check の有無は mode に応じて下で確かめる
-    _keys(problems, "", document, frozenset(keys | {"fix_check"}), frozenset(keys))
+    _keys(problems, "", document, frozenset(keys | {"fix_check", "statement_candidates"}), frozenset(keys))
     _choice(problems, "mode", mode, MODES)
     if "pr" in document:
         _check_pr(problems, document["pr"])
@@ -740,6 +777,13 @@ def _check_verified(problems: _Problems, document: Mapping[str, object]) -> None
                     _texts(problems, "fix_check.fix_ids", fix["fix_ids"], non_empty=True)
     elif mode == "fix_check":
         problems.add("fix_check", "required when mode is fix_check")
+    if "statement_candidates" in document:
+        if mode != "fix_check":
+            problems.add("statement_candidates", "allowed only when mode is fix_check")
+        else:
+            _check_statement_section(problems, document["statement_candidates"], document.get("reviewed_head"))
+    elif mode == "fix_check":
+        problems.add("statement_candidates", "required when mode is fix_check")
     if "inputs" in document:
         _check_inputs(problems, document["inputs"])
     if "coverage" in document:
@@ -1286,6 +1330,49 @@ def statement_candidates(root: Path, from_rev: str, to_rev: str, *, generated_at
     }
 
 
+def check_statement_judgments(document: Mapping[str, Any], candidates: Mapping[str, Any]) -> None:
+    """fix_check の一覧が、候補ファイルの全候補を 1 回ずつ判定しているかを確かめる。
+
+    ``inconsistent`` と判定した候補は、どれかの指摘の ``statement_sites`` に ``inconsistent`` で載っている必要がある。
+    """
+    validate_document(candidates)
+    problems = _Problems()
+    section = cast(Mapping[str, Any], document["statement_candidates"])
+    name = cast(str, section["file"])
+    if candidates.get("kind") != "statement_candidates":
+        problems.add("statement_candidates.file", f"{name} is not a statement_candidates document")
+        problems.raise_if_any()
+    if candidates["to"] != document["fix_check"]["to"]:
+        problems.add("statement_candidates.file", f"{name} was made for {candidates['to']}, not fix_check.to")
+    paths = {cast(str, item["id"]): cast(str, item["path"]) for item in candidates["candidates"]}
+    inconsistent_sites = {
+        cast(str, site["path"])
+        for finding in cast(list[dict[str, Any]], document["findings"])
+        for site in cast(list[dict[str, Any]], finding["statement_sites"])
+        if site.get("result") == "inconsistent"
+    }
+    judged: dict[str, int] = {}
+    for index, judgment in enumerate(cast(list[dict[str, Any]], section["judgments"])):
+        where = f"statement_candidates.judgments[{index}]"
+        for candidate_id in cast(list[str], judgment["ids"]):
+            judged[candidate_id] = judged.get(candidate_id, 0) + 1
+            if candidate_id not in paths:
+                problems.add(where, f"{candidate_id} is not in {name}")
+            elif judgment["result"] == "inconsistent" and paths[candidate_id] not in inconsistent_sites:
+                problems.add(
+                    where,
+                    f"{candidate_id} ({paths[candidate_id]}) is inconsistent "
+                    "but no finding lists it in statement_sites",
+                )
+    for candidate_id in paths:
+        if candidate_id not in judged:
+            problems.add("statement_candidates.judgments", f"{candidate_id} ({paths[candidate_id]}) is not judged")
+    for candidate_id, count in judged.items():
+        if count > 1:
+            problems.add("statement_candidates.judgments", f"{candidate_id} is judged more than once")
+    problems.raise_if_any()
+
+
 def _write_atomically(path: Path, value: object) -> None:
     """同じディレクトリの一時ファイルに書いてから置き換える（途中の状態を残さない）。"""
     handle = tempfile.NamedTemporaryFile(
@@ -1420,7 +1507,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.command == "validate":
-            validate_document(_read_json(args.file))
+            document = validate_document(_read_json(args.file))
+            if document.get("kind") == "verified" and document.get("mode") == "fix_check":
+                section = cast(dict[str, Any], document["statement_candidates"])
+                candidates_path = args.file.parent / cast(str, section["file"])
+                check_statement_judgments(document, cast(dict[str, Any], _read_json(candidates_path)))
         elif args.command == "from-markdown":
             value = candidates_from_markdown(
                 args.file.read_text(encoding="utf-8"),
