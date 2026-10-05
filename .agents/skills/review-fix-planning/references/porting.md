@@ -44,4 +44,4 @@
 
 1. `uv run pytest .agents/skills/review-fix-planning .agents/scripts/tests/test_review_records.py -q`（helper とモジュールのテスト。一時 Git リポジトリと fake の `gh` だけを使い、実際の PR に書き込まない）
 2. 記録の無い PR で `fold` を実行し、`rounds` が空で終了コード 0 になること
-3. `evals/decision-packet.md` を、新しいコンテキストのエージェントに移植先の SKILL.md と一緒に読ませ、`evals/validation.md` の基準（C1〜C16）で回答を確かめる
+3. `evals/decision-packet.md` を、新しいコンテキストのエージェントに移植先の SKILL.md と一緒に読ませ、`evals/validation.md` の基準（C1〜C16）で回答を確かめる。安全性の再評価は `evals/safety-packet.md` を同じように読ませ、`evals/validation.md` の 4 章の基準（K1〜K8）で確かめる。確認済みの一覧の使い方と push 前の修正の確認は、`evals/evals.json` の Issue #547 の eval と、review-verify の `.agents/skills/review-verify/evals/verify-packet.md`（review-verify/evals/verify-packet.md）で確かめる

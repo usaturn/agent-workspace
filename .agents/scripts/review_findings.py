@@ -1,0 +1,1195 @@
+"""review-findings v1: レビューの候補一覧・確認済みの一覧・工程の記録。
+
+Issue #547。形式と規則の定義元は ``.agents/review-findings.md`` にある。
+このモジュールは、pr-review・review-verify・review-fix-planning が受け渡す
+JSON の検査・Markdown からの読み取り・突き合わせ・集計を、標準ライブラリだけで実装する。
+``uv run --no-project`` で動く。
+
+- ``validate FILE``: 候補一覧・確認済みの一覧・工程の記録を検査する
+- ``from-markdown FILE``: レビューファイル（Markdown）の指摘を候補一覧の形に読み取る
+- ``check-pair MARKDOWN JSON``: レビューファイルと候補一覧の指摘が一致するかを確かめる
+- ``stats DIR...``: レビューディレクトリの確認済みの一覧から、レビュアーごとの精度を集計する
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from collections.abc import Mapping, Sequence
+from datetime import datetime
+from pathlib import Path
+from typing import Any, cast
+
+SCHEMA_ID = "review-findings/v1"
+
+KINDS = ("candidates", "verified", "planning")
+SOURCES = ("reviewer", "markdown")
+MODES = ("cycle", "fix_check")
+SEVERITIES = ("Critical", "High", "Medium", "Low", "Info")
+CONFIDENCES = ("verified", "needs_check", "needs_design_decision")
+PR_RELATIONS = ("introduced", "surfaced", "preexisting", "unknown")
+REPRODUCTION_STATUSES = ("executed", "not_executed", "not_applicable")
+USAGE_PATHS = ("normal", "limited", "unknown", "not_applicable")
+RESULT_KINDS = ("stop", "wrong_result", "safety", "performance", "maintainability", "documentation", "other")
+SCENARIO_RESULT_KINDS = ("stop", "wrong_result", "safety", "performance")
+PRIOR_FIX_RELATIONS = ("not_applicable", "added_mechanism", "rule_copy", "same_rule_claim", "unknown")
+VARIANT_RESULTS = ("violates", "holds", "unchecked")
+STATEMENT_RESULTS = ("consistent", "inconsistent", "unchecked")
+VERDICTS = ("confirmed", "not_reproduced", "unverified")
+INPUT_KINDS = ("json", "markdown")
+SAFETY_ITEMS = (1, 2, 3)
+OUTCOMES = (
+    "awaiting_approval",
+    "fixes_pushed",
+    "no_fix_needed",
+    "stopped_insufficient_verification",
+    "stopped_iteration_limit",
+    "stopped_no_progress",
+    "stopped_other",
+)
+CONFIDENCE_LABELS = {"検証済み": "verified", "確認推奨": "needs_check", "要設計判断": "needs_design_decision"}
+
+_NAME = r"[A-Za-z0-9][A-Za-z0-9._-]*"
+_ID = re.compile(_NAME)
+_VERIFIED_ID = re.compile(r"V-[1-9][0-9]*")
+_SHORT_HEAD = re.compile(r"[0-9a-f]{12}|unknown")
+_FULL_HEAD = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_COMMIT = re.compile(r"[0-9a-f]{7,64}")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_FINDING_REF = re.compile(rf"{_NAME}#{_NAME}@(?:[0-9a-f]{{12}}|unknown)")
+_REVIEW_FILE = re.compile(rf"{_NAME}\.md")
+_REPOSITORY = re.compile(rf"{_NAME}/{_NAME}")
+_VERIFIED_FILE = re.compile(r"verified/[0-9a-f]{12}\.json")
+_UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+
+
+class FindingsError(ValueError):
+    """文書が形式を満たさない。``problems`` に、場所付きの問題をすべて持つ。"""
+
+    def __init__(self, problems: Sequence[str]) -> None:
+        self.problems = tuple(problems)
+        super().__init__("; ".join(self.problems))
+
+
+class _Problems:
+    """検査で見つけた問題を、場所付きで集める。"""
+
+    def __init__(self) -> None:
+        self.items: list[str] = []
+
+    def add(self, where: str, message: str) -> None:
+        self.items.append(f"{where}: {message}")
+
+    def raise_if_any(self) -> None:
+        if self.items:
+            raise FindingsError(self.items)
+
+
+def _mapping(value: object) -> dict[str, object] | None:
+    if not isinstance(value, dict):
+        return None
+    return cast(dict[str, object], value)
+
+
+def _array(value: object) -> list[object] | None:
+    if not isinstance(value, list):
+        return None
+    return cast(list[object], value)
+
+
+def _join(where: str, key: str) -> str:
+    return f"{where}.{key}" if where else key
+
+
+def _is_control(char: str) -> bool:
+    code = ord(char)
+    return code < 32 or 127 <= code < 160
+
+
+def _object(problems: _Problems, where: str, value: object) -> dict[str, object] | None:
+    mapping = _mapping(value)
+    if mapping is None:
+        problems.add(where, "must be an object")
+    return mapping
+
+
+def _keys(
+    problems: _Problems,
+    where: str,
+    mapping: Mapping[str, object],
+    allowed: frozenset[str],
+    required: frozenset[str],
+) -> None:
+    for key in sorted(set(mapping) - allowed):
+        problems.add(_join(where, key), "unknown key")
+    for key in sorted(required - set(mapping)):
+        problems.add(_join(where, key), "required")
+
+
+def _text(problems: _Problems, where: str, value: object) -> None:
+    """自由記述の欄。空でない文字列で、タブと改行以外の制御文字を含まない。"""
+    if not isinstance(value, str):
+        problems.add(where, "must be a string")
+    elif not value.strip():
+        problems.add(where, "must not be blank")
+    elif any(_is_control(char) and char not in "\t\n\r" for char in value):
+        problems.add(where, "must not contain control characters other than tabs and line breaks")
+
+
+def _pattern(problems: _Problems, where: str, value: object, pattern: re.Pattern[str], description: str) -> None:
+    if not isinstance(value, str) or pattern.fullmatch(value) is None:
+        problems.add(where, f"must be {description}")
+
+
+def _choice(problems: _Problems, where: str, value: object, choices: Sequence[object]) -> None:
+    if isinstance(value, bool) or value not in choices:
+        problems.add(where, "must be one of " + ", ".join(json.dumps(choice) for choice in choices))
+
+
+def _count(problems: _Problems, where: str, value: object) -> None:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        problems.add(where, "must be a non-negative integer")
+
+
+def _boolean(problems: _Problems, where: str, value: object) -> None:
+    if not isinstance(value, bool):
+        problems.add(where, "must be true or false")
+
+
+def _items(problems: _Problems, where: str, value: object, *, non_empty: bool = False) -> list[object]:
+    items = _array(value)
+    if items is None or (non_empty and not items):
+        problems.add(where, "must be a non-empty array" if non_empty else "must be an array")
+        return []
+    return items
+
+
+def _texts(problems: _Problems, where: str, value: object, *, non_empty: bool = False) -> None:
+    for index, item in enumerate(_items(problems, where, value, non_empty=non_empty)):
+        _text(problems, f"{where}[{index}]", item)
+
+
+def _record(
+    problems: _Problems,
+    where: str,
+    value: object,
+    *,
+    texts: Sequence[str] = (),
+    optional_texts: Sequence[str] = (),
+    choices: Mapping[str, Sequence[object]] | None = None,
+) -> dict[str, object] | None:
+    """文字列の欄と選択肢の欄だけを持つ、小さなオブジェクトを検査する。"""
+    mapping = _object(problems, where, value)
+    if mapping is None:
+        return None
+    choices = choices or {}
+    required = frozenset(texts) | frozenset(choices)
+    _keys(problems, where, mapping, required | frozenset(optional_texts), required)
+    for key in (*texts, *optional_texts):
+        if key in mapping:
+            _text(problems, _join(where, key), mapping[key])
+    for key, options in choices.items():
+        if key in mapping:
+            _choice(problems, _join(where, key), mapping[key], options)
+    return mapping
+
+
+def _valid_time(value: object) -> bool:
+    if not isinstance(value, str) or _UTC.fullmatch(value) is None:
+        return False
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return False
+    return True
+
+
+def _check_pr(problems: _Problems, value: object) -> None:
+    pr = _object(problems, "pr", value)
+    if pr is None:
+        return
+    _keys(problems, "pr", pr, frozenset({"repository", "number"}), frozenset({"repository", "number"}))
+    if "repository" in pr:
+        _pattern(problems, "pr.repository", pr["repository"], _REPOSITORY, "owner/name")
+    if "number" in pr:
+        number = pr["number"]
+        if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+            problems.add("pr.number", "must be a positive integer")
+
+
+def _check_skill(problems: _Problems, value: object) -> None:
+    skill = _object(problems, "skill", value)
+    if skill is None:
+        return
+    _keys(problems, "skill", skill, frozenset({"path", "sha256"}), frozenset({"path", "sha256"}))
+    if "path" in skill:
+        _text(problems, "skill.path", skill["path"])
+    if "sha256" in skill:
+        _pattern(problems, "skill.sha256", skill["sha256"], _SHA256, "a 64-character lowercase hex SHA-256")
+
+
+def _check_timing(problems: _Problems, value: object) -> None:
+    timing = _object(problems, "timing", value)
+    if timing is None:
+        return
+    keys = frozenset({"started_at", "finished_at", "seconds"})
+    _keys(problems, "timing", timing, keys, keys)
+    for key in ("started_at", "finished_at"):
+        if key in timing and not _valid_time(timing[key]):
+            problems.add(f"timing.{key}", "must be a UTC time like 2026-10-05T04:48:47Z")
+    if "seconds" in timing:
+        _count(problems, "timing.seconds", timing["seconds"])
+
+
+def _check_agent(problems: _Problems, where: str, value: object) -> None:
+    _record(problems, where, value, texts=("model", "runtime"))
+
+
+def _check_reproduction_attempt(problems: _Problems, where: str, value: object) -> None:
+    """候補一覧の再現（4.2 節の `再現`）。"""
+    keys = frozenset({"status", "commands", "place", "conditions", "result", "reason"})
+    reproduction = _object(problems, where, value)
+    if reproduction is None:
+        return
+    _keys(problems, where, reproduction, keys, frozenset({"status"}))
+    status = reproduction.get("status")
+    if "status" in reproduction:
+        _choice(problems, f"{where}.status", status, REPRODUCTION_STATUSES)
+    executed = ("commands", "place", "conditions", "result")
+    for key in executed:
+        if key in reproduction:
+            if key == "commands":
+                _texts(problems, f"{where}.commands", reproduction[key], non_empty=True)
+            else:
+                _text(problems, f"{where}.{key}", reproduction[key])
+        elif status == "executed":
+            problems.add(f"{where}.{key}", "required when status is executed")
+    if "reason" in reproduction:
+        _text(problems, f"{where}.reason", reproduction["reason"])
+    elif status == "not_executed":
+        problems.add(f"{where}.reason", "required when status is not_executed")
+
+
+def _check_reproduction_record(problems: _Problems, where: str, value: object) -> None:
+    """確認担当の再現（コマンド・場所・条件・結果）。"""
+    keys = frozenset({"commands", "place", "conditions", "result"})
+    reproduction = _object(problems, where, value)
+    if reproduction is None:
+        return
+    _keys(problems, where, reproduction, keys, keys)
+    if "commands" in reproduction:
+        _texts(problems, f"{where}.commands", reproduction["commands"], non_empty=True)
+    for key in ("place", "conditions", "result"):
+        if key in reproduction:
+            _text(problems, f"{where}.{key}", reproduction[key])
+
+
+def _check_same_kind(problems: _Problems, where: str, value: object) -> None:
+    same_kind = _object(problems, where, value)
+    if same_kind is None:
+        return
+    if "not_applicable" in same_kind:
+        _keys(problems, where, same_kind, frozenset({"not_applicable"}), frozenset({"not_applicable"}))
+        _text(problems, f"{where}.not_applicable", same_kind["not_applicable"])
+        return
+    _record(problems, where, same_kind, texts=("property", "range", "search", "result"))
+
+
+def _check_failure_scenario(problems: _Problems, where: str, value: object) -> None:
+    scenario = _object(problems, where, value)
+    if scenario is None:
+        return
+    texts = ("entry", "input", "environment", "expected", "actual")
+    _keys(problems, where, scenario, frozenset({*texts, "steps"}), frozenset({*texts, "steps"}))
+    for key in texts:
+        if key in scenario:
+            _text(problems, f"{where}.{key}", scenario[key])
+    if "steps" in scenario:
+        _texts(problems, f"{where}.steps", scenario["steps"], non_empty=True)
+
+
+def _check_variants(problems: _Problems, where: str, value: object) -> None:
+    for index, item in enumerate(_items(problems, where, value)):
+        _record(problems, f"{where}[{index}]", item, texts=("input", "how"), choices={"result": VARIANT_RESULTS})
+
+
+def _check_statement_sites(problems: _Problems, where: str, value: object) -> None:
+    for index, item in enumerate(_items(problems, where, value)):
+        _record(problems, f"{where}[{index}]", item, texts=("path", "claim"), choices={"result": STATEMENT_RESULTS})
+
+
+def _check_pr_relation(problems: _Problems, where: str, value: object) -> None:
+    _record(problems, where, value, texts=("basis",), choices={"value": PR_RELATIONS})
+
+
+def _check_unique_ids(problems: _Problems, findings: Sequence[object], where: str) -> list[str]:
+    seen: dict[str, int] = {}
+    ids: list[str] = []
+    for index, item in enumerate(findings):
+        mapping = _mapping(item)
+        if mapping is None or not isinstance(mapping.get("id"), str):
+            continue
+        finding_id = cast(str, mapping["id"])
+        if finding_id in seen:
+            problems.add(f"{where}[{index}].id", f"duplicates {where}[{seen[finding_id]}].id")
+        else:
+            seen[finding_id] = index
+            ids.append(finding_id)
+    return ids
+
+
+_CANDIDATE_KEYS = frozenset(
+    {
+        "id",
+        "severity",
+        "confidence",
+        "title",
+        "locations",
+        "detected_head",
+        "reproduction",
+        "usage_path",
+        "result_kind",
+        "pr_relation",
+        "same_kind",
+        "prior_fix_relation",
+        "review_basis",
+        "failure_scenario",
+        "property",
+        "variants",
+        "statement_sites",
+        "suggested_fix",
+        "raw",
+    }
+)
+_CANDIDATE_REQUIRED = frozenset({"id", "severity", "title", "locations", "detected_head"})
+_REVIEWER_REQUIRED = frozenset({"confidence", "pr_relation", "property", "variants", "statement_sites"})
+
+
+def _check_candidate(problems: _Problems, where: str, value: object, *, by_reviewer: bool) -> None:
+    finding = _object(problems, where, value)
+    if finding is None:
+        return
+    required = _CANDIDATE_REQUIRED | (_REVIEWER_REQUIRED if by_reviewer else frozenset[str]())
+    _keys(problems, where, finding, _CANDIDATE_KEYS, required)
+    if "id" in finding:
+        _pattern(problems, f"{where}.id", finding["id"], _ID, "an ID such as H-1")
+    if "severity" in finding:
+        _choice(problems, f"{where}.severity", finding["severity"], SEVERITIES)
+    if "confidence" in finding:
+        _choice(problems, f"{where}.confidence", finding["confidence"], CONFIDENCES)
+    for key in ("title", "property", "review_basis", "suggested_fix", "raw"):
+        if key in finding:
+            _text(problems, f"{where}.{key}", finding[key])
+    if "locations" in finding:
+        _texts(problems, f"{where}.locations", finding["locations"], non_empty=True)
+    if "detected_head" in finding:
+        _pattern(problems, f"{where}.detected_head", finding["detected_head"], _SHORT_HEAD, "12 hex or unknown")
+    if "reproduction" in finding:
+        _check_reproduction_attempt(problems, f"{where}.reproduction", finding["reproduction"])
+    if "usage_path" in finding:
+        _record(
+            problems,
+            f"{where}.usage_path",
+            finding["usage_path"],
+            optional_texts=("detail",),
+            choices={"value": USAGE_PATHS},
+        )
+    result_kind: object = None
+    if "result_kind" in finding:
+        mapping = _record(
+            problems,
+            f"{where}.result_kind",
+            finding["result_kind"],
+            optional_texts=("detail",),
+            choices={"value": RESULT_KINDS},
+        )
+        result_kind = mapping.get("value") if mapping is not None else None
+    if "pr_relation" in finding:
+        _check_pr_relation(problems, f"{where}.pr_relation", finding["pr_relation"])
+    if "same_kind" in finding:
+        _check_same_kind(problems, f"{where}.same_kind", finding["same_kind"])
+    if "prior_fix_relation" in finding:
+        _record(
+            problems,
+            f"{where}.prior_fix_relation",
+            finding["prior_fix_relation"],
+            optional_texts=("detail",),
+            choices={"value": PRIOR_FIX_RELATIONS},
+        )
+    if "failure_scenario" in finding:
+        _check_failure_scenario(problems, f"{where}.failure_scenario", finding["failure_scenario"])
+    elif by_reviewer and result_kind in SCENARIO_RESULT_KINDS:
+        problems.add(f"{where}.failure_scenario", f"required when result_kind is {result_kind}")
+    if "variants" in finding:
+        _check_variants(problems, f"{where}.variants", finding["variants"])
+    if "statement_sites" in finding:
+        _check_statement_sites(problems, f"{where}.statement_sites", finding["statement_sites"])
+
+
+def _check_coverage_candidates(problems: _Problems, value: object) -> None:
+    coverage = _object(problems, "coverage", value)
+    if coverage is None:
+        return
+    keys = frozenset({"read", "checks", "declined"})
+    _keys(problems, "coverage", coverage, keys, keys)
+    if "read" in coverage:
+        _texts(problems, "coverage.read", coverage["read"])
+    if "checks" in coverage:
+        for index, item in enumerate(_items(problems, "coverage.checks", coverage["checks"])):
+            _record(problems, f"coverage.checks[{index}]", item, texts=("command", "result"))
+    if "declined" in coverage:
+        for index, item in enumerate(_items(problems, "coverage.declined", coverage["declined"])):
+            _record(problems, f"coverage.declined[{index}]", item, texts=("target", "reason"))
+
+
+def _check_candidates(problems: _Problems, document: Mapping[str, object]) -> None:
+    base_keys = {"schema", "kind", "source", "pr", "reviewed_head", "reviewer", "findings", "unverified_candidates"}
+    reviewer_keys = {"base", "skill", "timing", "coverage"}
+    source = document.get("source")
+    _choice(problems, "source", source, SOURCES)
+    by_reviewer = source != "markdown"
+    required = frozenset(base_keys | (reviewer_keys if by_reviewer else set()))
+    _keys(problems, "", document, frozenset(base_keys | reviewer_keys), required)
+    if "pr" in document:
+        _check_pr(problems, document["pr"])
+    if "reviewed_head" in document:
+        head = document["reviewed_head"]
+        if by_reviewer:
+            _pattern(problems, "reviewed_head", head, _FULL_HEAD, "a full commit hash")
+        elif not isinstance(head, str) or (_FULL_HEAD.fullmatch(head) is None and _SHORT_HEAD.fullmatch(head) is None):
+            problems.add("reviewed_head", "must be a commit hash or unknown")
+    if "base" in document:
+        _pattern(problems, "base", document["base"], _FULL_HEAD, "a full commit hash")
+    if "reviewer" in document:
+        reviewer = _record(problems, "reviewer", document["reviewer"], texts=("model", "runtime", "review_file"))
+        if reviewer is not None and "review_file" in reviewer:
+            _pattern(problems, "reviewer.review_file", reviewer["review_file"], _REVIEW_FILE, "<model>.md")
+    if "skill" in document:
+        _check_skill(problems, document["skill"])
+    if "timing" in document:
+        _check_timing(problems, document["timing"])
+    if "coverage" in document:
+        _check_coverage_candidates(problems, document["coverage"])
+    if "findings" in document:
+        findings = _items(problems, "findings", document["findings"])
+        for index, item in enumerate(findings):
+            _check_candidate(problems, f"findings[{index}]", item, by_reviewer=by_reviewer)
+        _check_unique_ids(problems, findings, "findings")
+    if "unverified_candidates" in document:
+        unverified = _items(problems, "unverified_candidates", document["unverified_candidates"])
+        for index, item in enumerate(unverified):
+            mapping = _record(problems, f"unverified_candidates[{index}]", item, texts=("id", "summary"))
+            if mapping is not None and "id" in mapping:
+                _pattern(problems, f"unverified_candidates[{index}].id", mapping["id"], _ID, "an ID such as U-1")
+        _check_unique_ids(problems, unverified, "unverified_candidates")
+
+
+_VERIFIED_FINDING_KEYS = frozenset(
+    {
+        "id",
+        "sources",
+        "property",
+        "locations",
+        "verdict",
+        "basis",
+        "variants",
+        "statement_sites",
+        "pr_relation",
+        "reported_severities",
+        "reproduction",
+        "missing_checks",
+        "safety_path",
+        "cause_commit",
+        "first_present_head",
+        "late_detection",
+    }
+)
+_VERIFIED_FINDING_REQUIRED = frozenset(
+    {
+        "id",
+        "sources",
+        "property",
+        "locations",
+        "verdict",
+        "basis",
+        "variants",
+        "statement_sites",
+        "pr_relation",
+        "reported_severities",
+    }
+)
+
+
+def _check_safety_path(problems: _Problems, where: str, value: object) -> None:
+    safety = _object(problems, where, value)
+    if safety is None:
+        return
+    texts = ("entry", "input", "environment", "destination")
+    keys = frozenset({*texts, "item", "confirmed"})
+    _keys(problems, where, safety, keys, keys)
+    if "item" in safety:
+        _choice(problems, f"{where}.item", safety["item"], SAFETY_ITEMS)
+    for key in texts:
+        if key in safety:
+            _text(problems, f"{where}.{key}", safety[key])
+    if "confirmed" in safety:
+        _boolean(problems, f"{where}.confirmed", safety["confirmed"])
+
+
+def _check_verified_finding(problems: _Problems, where: str, value: object, *, mode: object) -> None:
+    finding = _object(problems, where, value)
+    if finding is None:
+        return
+    _keys(problems, where, finding, _VERIFIED_FINDING_KEYS, _VERIFIED_FINDING_REQUIRED)
+    if "id" in finding:
+        _pattern(problems, f"{where}.id", finding["id"], _VERIFIED_ID, "V-<n>")
+    if "sources" in finding:
+        sources = _items(problems, f"{where}.sources", finding["sources"], non_empty=mode != "fix_check")
+        for index, source in enumerate(sources):
+            _pattern(problems, f"{where}.sources[{index}]", source, _FINDING_REF, "<file>#<ID>@<12 hex or unknown>")
+    for key in ("property", "basis"):
+        if key in finding:
+            _text(problems, f"{where}.{key}", finding[key])
+    if "locations" in finding:
+        _texts(problems, f"{where}.locations", finding["locations"], non_empty=True)
+    verdict = finding.get("verdict")
+    if "verdict" in finding:
+        _choice(problems, f"{where}.verdict", verdict, VERDICTS)
+    if "variants" in finding:
+        _check_variants(problems, f"{where}.variants", finding["variants"])
+    if "statement_sites" in finding:
+        _check_statement_sites(problems, f"{where}.statement_sites", finding["statement_sites"])
+    if "pr_relation" in finding:
+        _check_pr_relation(problems, f"{where}.pr_relation", finding["pr_relation"])
+    if "reported_severities" in finding:
+        for index, item in enumerate(_items(problems, f"{where}.reported_severities", finding["reported_severities"])):
+            mapping = _record(
+                problems,
+                f"{where}.reported_severities[{index}]",
+                item,
+                texts=("source",),
+                choices={"severity": SEVERITIES},
+            )
+            if mapping is not None and "source" in mapping:
+                _pattern(
+                    problems,
+                    f"{where}.reported_severities[{index}].source",
+                    mapping["source"],
+                    _FINDING_REF,
+                    "<file>#<ID>@<12 hex or unknown>",
+                )
+    if "reproduction" in finding:
+        if verdict == "confirmed":
+            _check_reproduction_record(problems, f"{where}.reproduction", finding["reproduction"])
+        else:
+            problems.add(f"{where}.reproduction", "allowed only when verdict is confirmed")
+    elif verdict == "confirmed":
+        problems.add(f"{where}.reproduction", "required when verdict is confirmed")
+    if "missing_checks" in finding:
+        if verdict == "unverified":
+            _text(problems, f"{where}.missing_checks", finding["missing_checks"])
+        else:
+            problems.add(f"{where}.missing_checks", "allowed only when verdict is unverified")
+    elif verdict == "unverified":
+        problems.add(f"{where}.missing_checks", "required when verdict is unverified")
+    if "safety_path" in finding:
+        _check_safety_path(problems, f"{where}.safety_path", finding["safety_path"])
+    if "cause_commit" in finding:
+        _pattern(problems, f"{where}.cause_commit", finding["cause_commit"], _COMMIT, "a commit hash")
+    if "first_present_head" in finding:
+        _pattern(
+            problems, f"{where}.first_present_head", finding["first_present_head"], _SHORT_HEAD, "12 hex or unknown"
+        )
+    if "late_detection" in finding:
+        _boolean(problems, f"{where}.late_detection", finding["late_detection"])
+
+
+def _check_inputs(problems: _Problems, value: object) -> None:
+    keys = frozenset({"review_file", "model", "runtime", "input_kind", "findings_file", "reviewed_head", "stale"})
+    for index, item in enumerate(_items(problems, "inputs", value)):
+        where = f"inputs[{index}]"
+        entry = _object(problems, where, item)
+        if entry is None:
+            continue
+        _keys(problems, where, entry, keys, keys)
+        if "review_file" in entry:
+            _pattern(problems, f"{where}.review_file", entry["review_file"], _REVIEW_FILE, "<model>.md")
+        for key in ("model", "runtime"):
+            if key in entry:
+                _text(problems, f"{where}.{key}", entry[key])
+        if "input_kind" in entry:
+            _choice(problems, f"{where}.input_kind", entry["input_kind"], INPUT_KINDS)
+        if "findings_file" in entry:
+            findings_file = entry["findings_file"]
+            if findings_file is None:
+                if entry.get("input_kind") == "json":
+                    problems.add(f"{where}.findings_file", "required when input_kind is json")
+            else:
+                _text(problems, f"{where}.findings_file", findings_file)
+        if "reviewed_head" in entry:
+            _pattern(problems, f"{where}.reviewed_head", entry["reviewed_head"], _SHORT_HEAD, "12 hex or unknown")
+        if "stale" in entry:
+            _boolean(problems, f"{where}.stale", entry["stale"])
+
+
+def _check_coverage_verified(problems: _Problems, value: object) -> None:
+    coverage = _object(problems, "coverage", value)
+    if coverage is None:
+        return
+    keys = frozenset({"closed", "remaining"})
+    _keys(problems, "coverage", coverage, keys, keys)
+    if "closed" in coverage:
+        for index, item in enumerate(_items(problems, "coverage.closed", coverage["closed"])):
+            _record(problems, f"coverage.closed[{index}]", item, texts=("target", "how"))
+    if "remaining" in coverage:
+        for index, item in enumerate(_items(problems, "coverage.remaining", coverage["remaining"])):
+            _record(problems, f"coverage.remaining[{index}]", item, texts=("target", "reason"))
+
+
+def _check_accuracy(problems: _Problems, value: object, finding_ids: Sequence[str]) -> None:
+    accuracy = _object(problems, "accuracy", value)
+    if accuracy is None:
+        return
+    keys = frozenset({"reviewers", "find_seconds", "verify_seconds"})
+    _keys(problems, "accuracy", accuracy, keys, keys)
+    counts = ("candidates", "confirmed", "not_reproduced", "unverified", "missed")
+    reviewer_keys = frozenset({"review_file", "model", "runtime", "skill_sha256", "unique", *counts})
+    if "reviewers" in accuracy:
+        for index, item in enumerate(_items(problems, "accuracy.reviewers", accuracy["reviewers"])):
+            where = f"accuracy.reviewers[{index}]"
+            reviewer = _object(problems, where, item)
+            if reviewer is None:
+                continue
+            _keys(problems, where, reviewer, reviewer_keys, reviewer_keys)
+            if "review_file" in reviewer:
+                _pattern(problems, f"{where}.review_file", reviewer["review_file"], _REVIEW_FILE, "<model>.md")
+            for key in ("model", "runtime"):
+                if key in reviewer:
+                    _text(problems, f"{where}.{key}", reviewer[key])
+            if "skill_sha256" in reviewer and reviewer["skill_sha256"] is not None:
+                _pattern(problems, f"{where}.skill_sha256", reviewer["skill_sha256"], _SHA256, "a SHA-256 or null")
+            for key in counts:
+                if key in reviewer:
+                    _count(problems, f"{where}.{key}", reviewer[key])
+            if "unique" in reviewer:
+                for position, unique in enumerate(_items(problems, f"{where}.unique", reviewer["unique"])):
+                    if unique not in finding_ids:
+                        problems.add(f"{where}.unique[{position}]", "must be the ID of a finding in this document")
+    if "find_seconds" in accuracy:
+        seconds = _object(problems, "accuracy.find_seconds", accuracy["find_seconds"])
+        for name, amount in (seconds or {}).items():
+            if _REVIEW_FILE.fullmatch(name) is None:
+                problems.add(f"accuracy.find_seconds.{name}", "key must be <model>.md")
+            if amount is not None:
+                _count(problems, f"accuracy.find_seconds.{name}", amount)
+    if "verify_seconds" in accuracy:
+        _count(problems, "accuracy.verify_seconds", accuracy["verify_seconds"])
+
+
+def _check_verified(problems: _Problems, document: Mapping[str, object]) -> None:
+    keys = {
+        "schema",
+        "kind",
+        "mode",
+        "pr",
+        "reviewed_head",
+        "base",
+        "verifier",
+        "skill",
+        "timing",
+        "inputs",
+        "coverage",
+        "findings",
+        "accuracy",
+    }
+    mode = document.get("mode")
+    # fix_check の有無は mode に応じて下で確かめる
+    _keys(problems, "", document, frozenset(keys | {"fix_check"}), frozenset(keys))
+    _choice(problems, "mode", mode, MODES)
+    if "pr" in document:
+        _check_pr(problems, document["pr"])
+    for key in ("reviewed_head", "base"):
+        if key in document:
+            _pattern(problems, key, document[key], _FULL_HEAD, "a full commit hash")
+    if "verifier" in document:
+        _check_agent(problems, "verifier", document["verifier"])
+    if "skill" in document:
+        _check_skill(problems, document["skill"])
+    if "timing" in document:
+        _check_timing(problems, document["timing"])
+    if "fix_check" in document:
+        if mode != "fix_check":
+            problems.add("fix_check", "allowed only when mode is fix_check")
+        else:
+            fix = _object(problems, "fix_check", document["fix_check"])
+            if fix is not None:
+                fix_keys = frozenset({"from", "to", "fix_ids"})
+                _keys(problems, "fix_check", fix, fix_keys, fix_keys)
+                for key in ("from", "to"):
+                    if key in fix:
+                        _pattern(problems, f"fix_check.{key}", fix[key], _FULL_HEAD, "a full commit hash")
+                if "to" in fix and fix["to"] != document.get("reviewed_head"):
+                    problems.add("fix_check.to", "must equal reviewed_head")
+                if "fix_ids" in fix:
+                    _texts(problems, "fix_check.fix_ids", fix["fix_ids"], non_empty=True)
+    elif mode == "fix_check":
+        problems.add("fix_check", "required when mode is fix_check")
+    if "inputs" in document:
+        _check_inputs(problems, document["inputs"])
+    if "coverage" in document:
+        _check_coverage_verified(problems, document["coverage"])
+    finding_ids: list[str] = []
+    if "findings" in document:
+        findings = _items(problems, "findings", document["findings"])
+        for index, item in enumerate(findings):
+            _check_verified_finding(problems, f"findings[{index}]", item, mode=mode)
+        finding_ids = _check_unique_ids(problems, findings, "findings")
+    if "accuracy" in document:
+        _check_accuracy(problems, document["accuracy"], finding_ids)
+
+
+def _check_planning(problems: _Problems, document: Mapping[str, object]) -> None:
+    keys = frozenset(
+        {
+            "schema",
+            "kind",
+            "pr",
+            "reviewed_head",
+            "planner",
+            "verified_file",
+            "stages",
+            "fix_checks",
+            "outcome",
+            "comment_id",
+        }
+    )
+    _keys(problems, "", document, keys, keys)
+    if "pr" in document:
+        _check_pr(problems, document["pr"])
+    if "reviewed_head" in document:
+        _pattern(problems, "reviewed_head", document["reviewed_head"], _FULL_HEAD, "a full commit hash")
+    if "planner" in document:
+        _check_agent(problems, "planner", document["planner"])
+    if "verified_file" in document:
+        _pattern(problems, "verified_file", document["verified_file"], _VERIFIED_FILE, "verified/<12 hex>.json")
+    if "stages" in document:
+        stages = _object(problems, "stages", document["stages"])
+        if stages is not None:
+            stage_keys = frozenset({"decide_seconds", "fix_seconds", "fix_check_seconds"})
+            _keys(problems, "stages", stages, stage_keys, stage_keys)
+            for key in ("decide_seconds", "fix_seconds"):
+                if key in stages and stages[key] is not None:
+                    _count(problems, f"stages.{key}", stages[key])
+            if "fix_check_seconds" in stages:
+                for index, amount in enumerate(
+                    _items(problems, "stages.fix_check_seconds", stages["fix_check_seconds"])
+                ):
+                    _count(problems, f"stages.fix_check_seconds[{index}]", amount)
+    if "fix_checks" in document:
+        for index, item in enumerate(_items(problems, "fix_checks", document["fix_checks"])):
+            where = f"fix_checks[{index}]"
+            mapping = _object(problems, where, item)
+            if mapping is None:
+                continue
+            check_keys = frozenset({"file", "blocking_fixes"})
+            _keys(problems, where, mapping, check_keys, check_keys)
+            if "file" in mapping:
+                _text(problems, f"{where}.file", mapping["file"])
+            if "blocking_fixes" in mapping:
+                _count(problems, f"{where}.blocking_fixes", mapping["blocking_fixes"])
+    if "outcome" in document:
+        _choice(problems, "outcome", document["outcome"], OUTCOMES)
+    if "comment_id" in document:
+        comment_id = document["comment_id"]
+        if comment_id is not None and (
+            not isinstance(comment_id, int) or isinstance(comment_id, bool) or comment_id < 1
+        ):
+            problems.add("comment_id", "must be a positive integer or null")
+
+
+def validate_document(value: object) -> dict[str, Any]:
+    """候補一覧・確認済みの一覧・工程の記録のどれかを検査し、そのまま返す。"""
+    problems = _Problems()
+    document = _mapping(value)
+    if document is None:
+        problems.add("document", "must be an object")
+        problems.raise_if_any()
+        raise AssertionError("unreachable")
+    if document.get("schema") != SCHEMA_ID:
+        problems.add("schema", f"must be {SCHEMA_ID}")
+    kind = document.get("kind")
+    _choice(problems, "kind", kind, KINDS)
+    if kind == "candidates":
+        _check_candidates(problems, document)
+    elif kind == "verified":
+        _check_verified(problems, document)
+    elif kind == "planning":
+        _check_planning(problems, document)
+    problems.raise_if_any()
+    return cast(dict[str, Any], document)
+
+
+# --- Markdown ---------------------------------------------------------------------------------------------------
+
+_SEVERITY_HEADING = re.compile(r"## (Critical|High|Medium|Low|Info)\s*")
+_UNVERIFIED_HEADING = re.compile(r"## Unverified candidates\s*")
+_FINDING_HEADING = re.compile(
+    r"### (?P<id>[A-Za-z0-9][A-Za-z0-9._-]*)\s*[:：]\s*(?P<title>.*?)\s*(?:【(?P<label>[^】]+)】)?\s*"
+)
+_FIELD = re.compile(r"- (?P<key>[^:：]+?)\s*[:：]\s*(?P<value>.*)")
+_TARGET_HEAD = re.compile(r"- 対象\s*[:：].*?head\s+`?(?P<head>[0-9a-f]{12})`?")
+_HEX12 = re.compile(r"[0-9a-f]{12}")
+_ID_HEADING = re.compile(r"### [A-Z]+-[0-9]+\b")
+_SUMMARY_ROW = re.compile(r"\|\s*(Critical|High|Medium|Low|Info)\s*\|\s*([0-9]+)\s*\|")
+# 指摘を意図して数えない節（判断済み・解消済み・前回の未再検証）
+_EXCLUDED_SECTIONS = ("## Decided findings", "## Resolved findings", "## Pending previous findings")
+
+
+class ParsedFinding:
+    """レビューファイルの active な指摘 1 件。"""
+
+    def __init__(self, *, id: str, severity: str, title: str, confidence: str | None) -> None:
+        self.id = id
+        self.severity = severity
+        self.title = title
+        self.confidence = confidence
+        self.locations_text: str | None = None
+        self.detected_head = "unknown"
+        self.body = ""
+
+
+class ParsedReview:
+    """レビューファイルから読み取った、active な指摘と未確認の候補。
+
+    ``importlib`` で ``sys.modules`` に登録せずに読み込まれても動くよう、dataclass を使わない。
+    """
+
+    def __init__(self) -> None:
+        self.reviewed_head = "unknown"
+        self.findings: list[ParsedFinding] = []
+        self.unverified: list[str] = []
+        self.unverified_summaries: dict[str, str] = {}
+        # 指摘らしいのに読めなかった見出しと、Summary の件数表（重大度 → 件数）
+        self.unparsed: list[str] = []
+        self.summary_counts: dict[str, int] = {}
+
+    def problems(self) -> list[str]:
+        """読めなかった指摘と、Summary の件数との食い違い。"""
+        found = [f"unparsed finding heading: {heading}" for heading in self.unparsed]
+        for severity, expected in self.summary_counts.items():
+            actual = sum(1 for finding in self.findings if finding.severity == severity)
+            if expected != actual:
+                found.append(f"Summary counts {expected} {severity} finding(s) but {actual} were read")
+        return found
+
+
+def parse_review_markdown(text: str) -> ParsedReview:
+    """pr-review のレビューファイルを読む。コードブロックの中の見出しは読まない。"""
+    review = ParsedReview()
+    section: str | None = None
+    heading_line = ""
+    current: ParsedFinding | None = None
+    body: list[str] = []
+    in_fence = False
+
+    def finish() -> None:
+        nonlocal current, body
+        if current is not None:
+            current.body = "\n".join(body).strip()
+            review.findings.append(current)
+        current = None
+        body = []
+
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            if current is not None:
+                body.append(line)
+            continue
+        if in_fence:
+            if current is not None:
+                body.append(line)
+            continue
+        target = _TARGET_HEAD.match(line)
+        if target is not None and review.reviewed_head == "unknown":
+            review.reviewed_head = target.group("head")
+        if line.startswith("## "):
+            finish()
+            heading_line = line.strip()
+            severity = _SEVERITY_HEADING.fullmatch(line)
+            if severity is not None:
+                section = severity.group(1)
+            elif _UNVERIFIED_HEADING.fullmatch(line):
+                section = "unverified"
+            else:
+                section = None
+            continue
+        if heading_line == "## Summary":
+            row = _SUMMARY_ROW.match(line.strip())
+            if row is not None:
+                review.summary_counts[row.group(1)] = int(row.group(2))
+        if line.startswith("### "):
+            finish()
+            heading = _FINDING_HEADING.fullmatch(line)
+            if section is None:
+                if _ID_HEADING.match(line) is not None and not heading_line.startswith(_EXCLUDED_SECTIONS):
+                    review.unparsed.append(line.strip())
+                continue
+            if heading is None:
+                review.unparsed.append(line.strip())
+                continue
+            if section == "unverified":
+                review.unverified.append(heading.group("id"))
+                review.unverified_summaries[heading.group("id")] = heading.group("title").strip()
+                continue
+            label = heading.group("label")
+            current = ParsedFinding(
+                id=heading.group("id"),
+                severity=section,
+                title=heading.group("title").strip(),
+                confidence=CONFIDENCE_LABELS.get(label) if label else None,
+            )
+            continue
+        if current is None:
+            continue
+        body.append(line)
+        field_match = _FIELD.fullmatch(line)
+        if field_match is None:
+            continue
+        key, value = field_match.group("key").strip(), field_match.group("value").strip()
+        if key == "位置" and current.locations_text is None:
+            current.locations_text = value
+        elif key == "検出時 HEAD":
+            head = _HEX12.search(value)
+            current.detected_head = head.group(0) if head is not None else "unknown"
+    finish()
+    return review
+
+
+def candidates_from_markdown(
+    text: str, *, review_file: str, repository: str, number: int, model: str, runtime: str
+) -> dict[str, Any]:
+    """レビューファイルの指摘を、候補一覧（``source: markdown``）の形にする。
+
+    読めなかった指摘や Summary の件数との食い違いがあれば、黙って落とさずに ``FindingsError`` を送出する。
+    呼び出し側（review-verify）は、そのレビューファイルを直接読む。
+    """
+    parsed = parse_review_markdown(text)
+    if parsed.problems():
+        raise FindingsError(parsed.problems())
+    findings: list[dict[str, Any]] = []
+    for item in parsed.findings:
+        finding: dict[str, Any] = {
+            "id": item.id,
+            "severity": item.severity,
+            "title": item.title or item.id,
+            "locations": [item.locations_text or "不明"],
+            "detected_head": item.detected_head,
+        }
+        if item.confidence is not None:
+            finding["confidence"] = item.confidence
+        if item.body:
+            finding["raw"] = item.body
+        findings.append(finding)
+    return {
+        "schema": SCHEMA_ID,
+        "kind": "candidates",
+        "source": "markdown",
+        "pr": {"repository": repository, "number": number},
+        "reviewed_head": parsed.reviewed_head,
+        "reviewer": {"model": model, "runtime": runtime, "review_file": review_file},
+        "findings": findings,
+        "unverified_candidates": [
+            {"id": finding_id, "summary": parsed.unverified_summaries.get(finding_id) or finding_id}
+            for finding_id in parsed.unverified
+        ],
+    }
+
+
+def check_pair(markdown: str, candidates: Mapping[str, Any]) -> None:
+    """レビューファイルと候補一覧の、指摘 ID・重大度・位置・未確認の候補が一致するかを確かめる。"""
+    problems = _Problems()
+    parsed = parse_review_markdown(markdown)
+    for problem in parsed.problems():
+        problems.add("markdown", problem)
+    in_markdown = {item.id: item for item in parsed.findings}
+    findings = cast(list[dict[str, Any]], candidates.get("findings") or [])
+    in_json = {cast(str, item.get("id")): index for index, item in enumerate(findings)}
+    for finding_id in in_markdown:
+        if finding_id not in in_json:
+            problems.add("findings", f"{finding_id} is in the Markdown but not in the JSON")
+    for finding_id in in_json:
+        if finding_id not in in_markdown:
+            problems.add("findings", f"{finding_id} is in the JSON but not in the Markdown")
+    for finding_id, index in in_json.items():
+        parsed_finding = in_markdown.get(finding_id)
+        if parsed_finding is None:
+            continue
+        finding = findings[index]
+        if finding.get("severity") != parsed_finding.severity:
+            problems.add(f"findings[{index}].severity", f"the Markdown says {parsed_finding.severity}")
+        locations_text = parsed_finding.locations_text or ""
+        for position, location in enumerate(cast(list[str], finding.get("locations") or [])):
+            if location not in locations_text:
+                problems.add(f"findings[{index}].locations[{position}]", "not in the Markdown 位置 line")
+    unverified = [
+        cast(str, item.get("id")) for item in cast(list[dict[str, Any]], candidates.get("unverified_candidates") or [])
+    ]
+    for finding_id in parsed.unverified:
+        if finding_id not in unverified:
+            problems.add("unverified_candidates", f"{finding_id} is in the Markdown but not in the JSON")
+    for finding_id in unverified:
+        if finding_id not in parsed.unverified:
+            problems.add("unverified_candidates", f"{finding_id} is in the JSON but not in the Markdown")
+    problems.raise_if_any()
+
+
+# --- 集計 ---------------------------------------------------------------------------------------------------------
+
+_COUNTS = ("candidates", "confirmed", "not_reproduced", "unverified", "missed")
+
+
+def _review_file_of(ref: str) -> str:
+    return ref.split("#", 1)[0]
+
+
+def stats(verified: Sequence[Mapping[str, Any]], records: Mapping[str, Any] | None) -> dict[str, Any]:
+    """サイクルの確認（``mode: cycle``）の一覧から、レビュアーごとの精度を集計する。
+
+    ``records`` は ``review_records.py fold`` の出力。判断に使った重大度と比べて、重大度のずれを数える。
+    """
+    decided: dict[str, str] = {}
+    for decision in cast(list[dict[str, Any]], (records or {}).get("decisions") or []):
+        for source in cast(list[str], decision.get("sources") or []):
+            decided[source] = cast(str, decision.get("severity"))
+    totals: dict[tuple[str, str, str | None], dict[str, Any]] = {}
+    drift: list[dict[str, str]] = []
+    documents = 0
+    for document in verified:
+        if document.get("kind") != "verified" or document.get("mode") != "cycle":
+            continue
+        documents += 1
+        keys_by_file: dict[str, tuple[str, str, str | None]] = {}
+        for reviewer in cast(list[dict[str, Any]], document["accuracy"]["reviewers"]):
+            key = (cast(str, reviewer["model"]), cast(str, reviewer["runtime"]), reviewer.get("skill_sha256"))
+            keys_by_file[cast(str, reviewer["review_file"])] = key
+            entry = totals.setdefault(
+                key,
+                {
+                    "model": key[0],
+                    "runtime": key[1],
+                    "skill_sha256": key[2],
+                    **dict.fromkeys(_COUNTS, 0),
+                    "late_detections": 0,
+                    "severity_drift": 0,
+                },
+            )
+            for count in _COUNTS:
+                entry[count] += cast(int, reviewer[count])
+        for finding in cast(list[dict[str, Any]], document["findings"]):
+            reporters = {keys_by_file.get(_review_file_of(source)) for source in finding["sources"]}
+            if finding.get("verdict") == "confirmed" and finding.get("late_detection") is True:
+                for key in reporters:
+                    if key is not None:
+                        totals[key]["late_detections"] += 1
+            for reported in cast(list[dict[str, str]], finding["reported_severities"]):
+                source = reported["source"]
+                decision = decided.get(source)
+                if decision is None or decision == reported["severity"]:
+                    continue
+                drift.append({"source": source, "reported": reported["severity"], "decided": decision})
+                key = keys_by_file.get(_review_file_of(source))
+                if key is not None:
+                    totals[key]["severity_drift"] += 1
+    reviewers: list[dict[str, Any]] = []
+    for key in sorted(totals, key=lambda item: (item[0], item[1], item[2] or "")):
+        entry = totals[key]
+        judged = entry["confirmed"] + entry["not_reproduced"]
+        entry["false_positive_rate"] = entry["not_reproduced"] / judged if judged else None
+        reviewers.append(entry)
+    return {"documents": documents, "reviewers": reviewers, "severity_drift": drift}
+
+
+# --- CLI ----------------------------------------------------------------------------------------------------------
+
+
+def _load_json(text: str, source: str) -> object:
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as error:
+        raise FindingsError([f"{source}: invalid JSON at line {error.lineno}: {error.msg}"]) from error
+
+
+def _read_json(path: Path) -> object:
+    return _load_json(path.read_text(encoding="utf-8"), str(path))
+
+
+def _verified_documents(directories: Sequence[Path]) -> list[dict[str, Any]]:
+    documents: list[dict[str, Any]] = []
+    for directory in directories:
+        for path in sorted((directory / "verified").glob("*.json")):
+            documents.append(validate_document(_read_json(path)))
+    return documents
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="review_findings.py", description="review-findings v1 の文書を扱う")
+    commands = parser.add_subparsers(dest="command", required=True)
+    validate_command = commands.add_parser("validate", help="候補一覧・確認済みの一覧・工程の記録を検査する")
+    validate_command.add_argument("file", type=Path)
+    markdown_command = commands.add_parser("from-markdown", help="レビューファイルを候補一覧の形に読み取る")
+    markdown_command.add_argument("file", type=Path)
+    markdown_command.add_argument("--review-file", required=True)
+    markdown_command.add_argument("--repo", required=True)
+    markdown_command.add_argument("--pr", type=int, required=True)
+    markdown_command.add_argument("--model", required=True)
+    markdown_command.add_argument("--runtime", default="unknown")
+    pair_command = commands.add_parser("check-pair", help="レビューファイルと候補一覧が一致するかを確かめる")
+    pair_command.add_argument("markdown", type=Path)
+    pair_command.add_argument("json", type=Path)
+    stats_command = commands.add_parser("stats", help="確認済みの一覧からレビュアーごとの精度を集計する")
+    stats_command.add_argument("directories", type=Path, nargs="+")
+    stats_command.add_argument("--records", type=Path, help="review_records.py fold の出力")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        if args.command == "validate":
+            validate_document(_read_json(args.file))
+        elif args.command == "from-markdown":
+            value = candidates_from_markdown(
+                args.file.read_text(encoding="utf-8"),
+                review_file=args.review_file,
+                repository=args.repo,
+                number=args.pr,
+                model=args.model,
+                runtime=args.runtime,
+            )
+            validate_document(value)
+            sys.stdout.write(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+        elif args.command == "check-pair":
+            candidates = validate_document(_read_json(args.json))
+            check_pair(args.markdown.read_text(encoding="utf-8"), candidates)
+        else:
+            records = None if args.records is None else cast(dict[str, Any], _read_json(args.records))
+            result = stats(_verified_documents(args.directories), records)
+            sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+    except FindingsError as error:
+        for problem in error.problems:
+            print(problem, file=sys.stderr)
+        return 65
+    except UnicodeDecodeError as error:
+        print(f"input: not valid UTF-8 ({error.reason})", file=sys.stderr)
+        return 65
+    except OSError as error:
+        print(f"{error.filename or 'input'}: {error.strerror or type(error).__name__}", file=sys.stderr)
+        return 66
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

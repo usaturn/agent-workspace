@@ -7,6 +7,7 @@ import argparse
 import base64
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import uuid
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
+from types import ModuleType
 from typing import Any, cast
 
 
@@ -33,6 +35,8 @@ UNSAFE_DIRECTORY_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 MODEL_SOURCE_CODEX = "codex-rollout"
 MODEL_SOURCE_EXPLICIT = "explicit"
 MODEL_SOURCES = {MODEL_SOURCE_CODEX, MODEL_SOURCE_EXPLICIT}
+# 候補一覧（review-findings v1）の検査。親リポジトリの .agents/scripts にある（Issue #547）
+REVIEW_FINDINGS_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "review_findings.py"
 
 
 def _json_object(value: object) -> dict[str, object] | None:
@@ -136,6 +140,21 @@ def review_artifact_paths(
     directory = review_directory_name(pr_number, head_branch)
     filename = f"{model_name}.md"
     return backup_dir / filename, f"reviews/{directory}/{filename}"
+
+
+def findings_artifact_paths(
+    backup_dir: Path,
+    head_branch: str,
+    model_name: str,
+    *,
+    pr_number: int,
+    commit: str,
+) -> tuple[Path, str]:
+    """候補一覧の下書きと保存先。保存先は HEAD ごとに別のファイルにする。"""
+    if MODEL_FILENAME.fullmatch(model_name) is None:
+        raise WorkspaceError("model identifier is not a safe filename")
+    directory = review_directory_name(pr_number, head_branch)
+    return backup_dir / f"{model_name}.findings.json", f"reviews/{directory}/findings/{model_name}-{commit[:12]}.json"
 
 
 def git(repo: Path, *args: str, binary: bool = False) -> str | bytes:
@@ -332,6 +351,13 @@ def create(args: argparse.Namespace) -> dict[str, str | None]:
     )
     destination_path = safe_destination(repo, destination)
     require_destination_parent(destination_path)
+    findings_draft, _findings_destination = findings_artifact_paths(
+        backup_dir,
+        args.head_branch,
+        model_name,
+        pr_number=args.pr_number,
+        commit=commit,
+    )
 
     before = snapshot(repo)
     git(repo, "worktree", "add", "--detach", str(worktree), commit)
@@ -372,6 +398,7 @@ def create(args: argparse.Namespace) -> dict[str, str | None]:
         "backup_dir": state["backup_dir"],
         "destination": state["destination"],
         "draft": state["draft"],
+        "findings_draft": str(findings_draft.resolve(strict=False)),
         "model_name": state["model_name"],
         "model_source": state["model_source"],
         "previous_review": state["previous_review"],
@@ -458,6 +485,55 @@ def safe_destination(repo: Path, destination_value: str) -> Path:
     return destination
 
 
+def safe_findings_destination(repo: Path, destination_value: str) -> Path:
+    """候補一覧の保存先。reviews/<directory>/findings/<name>.json だけを許す。"""
+    relative = PurePosixPath(destination_value)
+    if relative.is_absolute() or len(relative.parts) != 4:
+        raise WorkspaceError("findings destination must be reviews/<directory>/findings/<name>.json")
+    if relative.parts[0] != "reviews" or relative.parts[2] != "findings":
+        raise WorkspaceError("findings destination must be reviews/<directory>/findings/<name>.json")
+    if any(part in {"", ".", ".."} for part in relative.parts) or relative.suffix != ".json":
+        raise WorkspaceError("findings destination must be a normalized .json path below reviews/")
+    destination = repo / Path(*relative.parts)
+    if not is_within(destination.resolve(strict=False), repo / "reviews"):
+        raise WorkspaceError("findings destination escapes the main repository reviews/ directory")
+    return destination
+
+
+def load_review_findings() -> ModuleType:
+    """review_findings.py を読み込む。sys.modules には登録しない。"""
+    spec = importlib.util.spec_from_file_location("review_findings", REVIEW_FINDINGS_SCRIPT)
+    if spec is None or spec.loader is None:
+        raise WorkspaceError(f"cannot load {REVIEW_FINDINGS_SCRIPT}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def check_findings_draft(findings_draft: Path, draft: Path, state: Mapping[str, Any], model_name: str) -> None:
+    """候補一覧の下書きを検査し、レビューの下書きと突き合わせる。問題があれば何も保存させない。"""
+    if not findings_draft.is_file():
+        raise WorkspaceError(
+            f"findings draft is missing: {findings_draft}; write it, or save without --findings and say so"
+        )
+    review_findings = load_review_findings()
+    try:
+        value = review_findings.validate_document(json.loads(findings_draft.read_text(encoding="utf-8")))
+        if value["kind"] != "candidates" or value["source"] != "reviewer":
+            raise WorkspaceError("findings draft must be a candidates document written by the reviewer")
+        if value["reviewed_head"] != state["commit"]:
+            raise WorkspaceError("findings draft reviewed_head does not match the pinned commit")
+        if value["pr"]["number"] != state["pr_number"]:
+            raise WorkspaceError("findings draft PR number does not match the pinned review")
+        if value["reviewer"]["review_file"] != f"{model_name}.md":
+            raise WorkspaceError("findings draft review_file does not match the pinned review file")
+        review_findings.check_pair(draft.read_text(encoding="utf-8"), value)
+    except json.JSONDecodeError as error:
+        raise WorkspaceError(f"findings draft is not valid JSON: {error.msg}") from error
+    except review_findings.FindingsError as error:
+        raise WorkspaceError("findings draft is invalid: " + "; ".join(error.problems)) from error
+
+
 def atomic_copy(source: Path, destination: Path) -> None:
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -503,8 +579,43 @@ def save(args: argparse.Namespace) -> dict[str, str]:
             raise WorkspaceError("pinned draft must be a regular file inside the session backup directory")
         destination = safe_destination(repo, expected_destination)
         verify_state(state, destination)
-        atomic_copy(draft, destination)
-    return {"backup": str(draft), "destination": str(destination)}
+        findings_draft, findings_value = findings_artifact_paths(
+            backup_dir,
+            state["head_branch"],
+            runtime_model,
+            pr_number=state["pr_number"],
+            commit=state["commit"],
+        )
+        findings_destination = safe_findings_destination(repo, findings_value)
+        if not getattr(args, "findings", False):
+            atomic_copy(draft, destination)
+            saved = {"backup": str(draft), "destination": str(destination)}
+            # 同じ HEAD の古い候補一覧は、新しいレビューファイルと食い違うので残さない（review-verify に読ませない）
+            if destination_fingerprint(findings_destination)["kind"] == "file":
+                findings_destination.unlink()
+                saved["removed_stale_findings"] = str(findings_destination)
+            return saved
+
+        check_findings_draft(findings_draft, draft, state, runtime_model)
+        previous = destination_fingerprint(findings_destination)
+        if previous["kind"] not in {"missing", "file"}:
+            raise WorkspaceError("findings destination must be a regular file")
+        previous_bytes = findings_destination.read_bytes() if previous["kind"] == "file" else None
+        atomic_copy(findings_draft, findings_destination)
+        try:
+            atomic_copy(draft, destination)
+        except BaseException:
+            # レビューを保存できなければ、候補一覧も保存前の状態に戻す（片方だけ新しい状態を残さない）
+            if previous_bytes is None:
+                findings_destination.unlink(missing_ok=True)
+            else:
+                findings_destination.write_bytes(previous_bytes)
+            raise
+    return {
+        "backup": str(draft),
+        "destination": str(destination),
+        "findings_destination": str(findings_destination),
+    }
 
 
 def require_session_worktree(worktree: Path, repo: Path) -> None:
@@ -623,6 +734,13 @@ def _validate_reapable_session(state_value: str) -> tuple[Path, dict[str, Any]]:
         allowed_backup = {expected_draft.name}
         if state["previous_review"]:
             allowed_backup.add("previous-review.md")
+        # 候補一覧の下書きは、保存しなかった場合（--findings なしの保存）も捨ててよい
+        findings_draft, _findings_destination = findings_artifact_paths(
+            backup_dir, state["head_branch"], state["model_name"], pr_number=pr_number, commit=state["commit"]
+        )
+        if findings_draft.name in {entry.name for entry in backup_dir.iterdir()}:
+            _require_regular_file(findings_draft, "findings draft")
+            allowed_backup.add(findings_draft.name)
         if {entry.name for entry in backup_dir.iterdir()} != allowed_backup:
             raise WorkspaceError("review backup contains unaccounted-for files")
         _require_regular_file(expected_draft, "review draft")
@@ -800,6 +918,11 @@ def parser() -> argparse.ArgumentParser:
 
     save_parser = commands.add_parser("save", help="atomically save the pinned review draft")
     save_parser.add_argument("--state", required=True)
+    save_parser.add_argument(
+        "--findings",
+        action="store_true",
+        help="also validate and save the pinned candidates draft (review-findings v1)",
+    )
     save_parser.set_defaults(handler=save)
 
     reap_check_parser = commands.add_parser("reap-check", help="check whether a saved session is safe to reap")
