@@ -1,7 +1,8 @@
 """レビュー成果物の書き込みの検出と、レビュアーへの帰属。
 
 pr-review は成果物を <root>/#<番号>-<ブランチ>/<モデル名>.md に、一時ファイルからの os.replace で保存する。
-root は親の PR が reviews/、公開側の PR が public/reviews/（いずれも親リポジトリの toplevel から）。
+root は親の main worktree の reviews/<owner>/<repo>（PR が存在するリポジトリ。Issue #483）。
+PR 修正ループ（loop）は今の配置（--repo の checkout の reviews/）のままで、ここでは扱わない。
 ここでは送信前の状態と比べた作成・更新を「書き込み」として検出し、書き込みをレビュアーへ1件ずつ帰属させる。
 herdr の状態から帰属の候補を決めるのは orchestrator.py の責務である。規則の定義元は #450 の Spec。
 """
@@ -11,12 +12,10 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from tools.herdr_pr_review.models import HerdrPrReviewError, PullRequestTarget, Repository, StrictModel
+from tools.herdr_pr_review.models import HerdrPrReviewError, PullRequestTarget, StrictModel
 
-PARENT_REVIEWS_DIR = PurePosixPath("reviews")
-PUBLIC_REVIEWS_DIR = PurePosixPath("public/reviews")
+REVIEWS_DIR = PurePosixPath("reviews")
 ARTIFACT_SUFFIX = ".md"
-_ROOTS = {Repository.PARENT: PARENT_REVIEWS_DIR, Repository.PUBLIC: PUBLIC_REVIEWS_DIR}
 
 
 class ArtifactError(HerdrPrReviewError):
@@ -49,8 +48,9 @@ def review_dir_prefix(target: PullRequestTarget) -> str:
 
 
 def artifact_root(target: PullRequestTarget, repo_root: Path) -> Path:
-    """対象の PR の成果物を置く root。親の PR は reviews/、公開側の PR は public/reviews/。"""
-    return repo_root / _ROOTS[target.repository]
+    """対象の PR の成果物を置く root（reviews/<owner>/<repo>）。.agents/scripts/review_target.py と同じ規則。"""
+    owner, name = target.repository.value.split("/")
+    return repo_root / REVIEWS_DIR / owner / name
 
 
 def _unreadable(path: Path, error: OSError) -> ArtifactError:
@@ -82,10 +82,11 @@ def _review_dirs(root: Path, prefix: str) -> list[Path]:
 
 
 def review_dirs_for_number(target: PullRequestTarget, repo_root: Path) -> tuple[Path, ...]:
-    """reviews/ と public/reviews/ の直下で #<番号>- で始まるディレクトリ（review-fix-planning の解決範囲）。"""
-    prefix = review_dir_prefix(target)
-    roots = (PARENT_REVIEWS_DIR, PUBLIC_REVIEWS_DIR)
-    return tuple(directory for root in roots for directory in _review_dirs(repo_root / root, prefix))
+    """対象の root の直下で #<番号>- で始まるディレクトリ。
+
+    review-fix-planning の解決範囲と同じで、別のリポジトリのディレクトリは見ない。
+    """
+    return tuple(_review_dirs(artifact_root(target, repo_root), review_dir_prefix(target)))
 
 
 def snapshot_artifacts(target: PullRequestTarget, repo_root: Path) -> dict[Path, ArtifactState]:
@@ -181,7 +182,7 @@ class EvidenceLedger:
 def planning_review_dir(target: PullRequestTarget, repo_root: Path, artifacts: Sequence[Path]) -> PurePosixPath | None:
     """review-fix-planning に渡すディレクトリ。
 
-    #<番号>- のディレクトリが reviews/ と public/reviews/ を合わせて2件以上あり（#<番号> では一意に解決できない）、
+    対象の root に #<番号>- のディレクトリが2件以上あり（PR の URL では一意に解決できない）、
     成果物が1つのディレクトリにまとまる場合だけ、そのディレクトリの repo_root からの相対パスを返す。
     """
     directories = {artifact.parent for artifact in artifacts}

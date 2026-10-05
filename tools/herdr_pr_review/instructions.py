@@ -98,10 +98,17 @@ def pr_review_args(target: PullRequestTarget) -> str:
     return f"#{target.number}"
 
 
+def pull_request_url(target: PullRequestTarget) -> str:
+    return f"https://github.com/{target.repository.value}/pull/{target.number}"
+
+
 def review_fix_planning_args(target: PullRequestTarget, *, review_dir: PurePosixPath | None = None) -> str:
-    """通常は #番号。両リポジトリに同じ番号の成果物がある場合は、検出したディレクトリの相対パスを渡す。"""
+    """通常は PR の URL（番号だけだと親の origin の PR になる。Issue #483）。
+
+    対象のリポジトリに同じ番号のディレクトリが2件以上ある場合は、検出したディレクトリの相対パスを渡す。
+    """
     if review_dir is None:
-        return f"#{target.number}"
+        return pull_request_url(target)
     text = str(review_dir)
     unsafe = any(char.isspace() for char in text) or contains_control_character(text)
     if review_dir.is_absolute() or ".." in review_dir.parts or text == "." or unsafe:

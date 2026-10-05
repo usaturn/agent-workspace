@@ -1,6 +1,6 @@
 """run_review: herdr のタブにレビュアーを起動し、全員の完了後に review-fix-planning を起動する。
 
-1. 同じ PR のタブ・エージェントがあれば RunConflictError を、成果物の場所（reviews/ と public/reviews/）を
+1. 同じ PR のタブ・エージェントがあれば RunConflictError を、成果物の場所（reviews/<owner>/<repo>/）を
    読めなければ ArtifactError を、何も作らずに送出する
 2. タブを作り、レビュアーの数のペインを格子状に分割する
 3. 全ペインで起動コマンドを実行し、検出と入力可能（idle・done）を待つ
