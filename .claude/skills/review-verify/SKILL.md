@@ -1,7 +1,7 @@
 ---
 name: review-verify
 description: レビューディレクトリ（`reviews/#<PR>-<ブランチ>/` か `#<PR>`）にある全レビュアーの候補（`findings/` の候補一覧、無ければ `<model>.md`）を、現在の HEAD のコミット済みの内容と隔離した worktree で確かめてまとめ、確認済みの一覧（`verified/<HEAD>.json`）を作るときに使う。review-fix-planning が計画の前に呼ぶほか、「レビュー結果が本当か確かめて」「指摘を再現して確認済みの一覧を作って」で使う。push 前の修正の確認（`mode: fix_check`）にも使う。採否は決めない
-allowed-tools: Read, Grep, Glob, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(rm *), Bash(test *), Bash(mv *), Bash(sha256sum *), Bash(uv run --no-project python *review_findings.py *), Bash(uv run *), Write(reviews/*/verified/**), Edit(reviews/*/verified/**), Write(public/reviews/*/verified/**), Edit(public/reviews/*/verified/**), Write(//tmp/review-verify.*/**), Edit(//tmp/review-verify.*/**)
+allowed-tools: Read, Grep, Glob, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(rm *), Bash(test *), Bash(mv *), Bash(sha256sum *), Bash(uv run --no-project python *review_findings.py *), Bash(uv run *), Write(reviews/*/verified/**), Edit(reviews/*/verified/**), Write(public/reviews/*/verified/**), Edit(public/reviews/*/verified/**), Write(//tmp/review-fix-planning.*/**), Edit(//tmp/review-fix-planning.*/**)
 ---
 
 # レビュー候補の確認（review-verify）
@@ -41,13 +41,14 @@ allowed-tools: Read, Grep, Glob, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(r
 挙動についての主張は、確かめる HEAD（`cycle` では PR の head、`fix_check` では `to`）の隔離した worktree で再現する。worktree のパスと HEAD は別の引数にする。
 
 ```bash
-REPRO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-verify.XXXXXX")"
+REPRO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-fix-planning.XXXXXX")"
 WT="$REPRO_ROOT/worktree"
 git -C "$MAIN_ROOT" worktree add --detach "$WT" "$VERIFY_HEAD"
 test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$MAIN_ROOT" rev-parse "$VERIFY_HEAD^{commit}")"
 ```
 
 - SHA が一致しなければ止まり、その worktree を根拠に使わない。
+- 作業領域の名前は、review-fix-planning と同じ `review-fix-planning.XXXXXX` にする。このスキルは review-fix-planning の検証の工程を引き継いだもので、CLAUDE.md の「コミットしないファイルの置き場所」と `.devcontainer/cleanup-workspace.bash` の片付けは、この名前の作業領域だけを対象にしている。
 - 再現に使う一時ファイル（スクリプト、ログ、出力）はすべて `$REPRO_ROOT` の下に置く。`$WT` の中にファイルを作らない（`__pycache__` を作らないよう、Python は `-B` か `PYTHONDONTWRITEBYTECODE=1` で動かす）。`${TMPDIR:-/tmp}` の直下に固定名で作らない。
 - 後片付けは、worktree を使う確認がすべて終わった時点で行う。書き出しまで待たない。
 

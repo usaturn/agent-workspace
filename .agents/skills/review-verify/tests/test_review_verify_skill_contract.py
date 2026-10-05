@@ -80,7 +80,8 @@ def test_isolated_worktree_and_teardown_are_defined(skill: Path) -> None:
     content = read(skill)
     isolation = section(content, "隔離した worktree での再現")
     for token in (
-        'REPRO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-verify.XXXXXX")"',
+        'REPRO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-fix-planning.XXXXXX")"',
+        "`review-fix-planning.XXXXXX`",
         'git -C "$MAIN_ROOT" worktree add --detach "$WT" "$VERIFY_HEAD"',
         'test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$MAIN_ROOT" rev-parse "$VERIFY_HEAD^{commit}")"',
         'git -C "$MAIN_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_ROOT:?}"',
