@@ -1912,3 +1912,330 @@ def test_save_without_findings_removes_the_stale_candidates_of_the_same_head(
     assert not stale.exists()
     assert other.exists()
     assert saved["removed_stale_findings"] == str(stale)
+
+
+# Issue #483: 保存先を親の reviews/<owner>/<repo>/ にする呼び方（create --target、state version 7）
+
+TARGET_REPOSITORY = "usaturn/wabun-rst-ulint"
+TARGET_MODEL = "gpt-5.6-sol"
+
+
+def make_parent(path: Path, *, ignore_reviews: bool = True) -> Path:
+    path.mkdir()
+    subprocess.run(["git", "init", "-b", "main", str(path)], check=True, capture_output=True)
+    git(path, "config", "user.name", "Test User")
+    git(path, "config", "user.email", "test@example.com")
+    (path / ".gitignore").write_text("/reviews/\n" if ignore_reviews else "/build/\n", encoding="utf-8")
+    git(path, "add", ".gitignore")
+    git(path, "commit", "-m", "parent")
+    git(path, "remote", "add", "origin", "https://github.com/usaturn/maatlog-poc.git")
+    return path.resolve()
+
+
+def make_remote(
+    tmp_path: Path, *, name: str = "remote", number: int = 3, branch: str = "hogehoge"
+) -> tuple[Path, str]:
+    """bare remote に main と head ブランチを置き、refs/pull/<number>/head を head に向ける。"""
+    work = tmp_path / f"{name}-work"
+    work.mkdir()
+    subprocess.run(["git", "init", "-b", "main", str(work)], check=True, capture_output=True)
+    git(work, "config", "user.name", "Test User")
+    git(work, "config", "user.email", "test@example.com")
+    (work / "README.md").write_text(f"{name}\n", encoding="utf-8")
+    git(work, "add", "README.md")
+    git(work, "commit", "-m", "base")
+    git(work, "switch", "-c", branch)
+    (work / "change.txt").write_text("change\n", encoding="utf-8")
+    git(work, "add", "change.txt")
+    git(work, "commit", "-m", "change")
+    remote = tmp_path / f"{name}.git"
+    subprocess.run(["git", "init", "--bare", "-b", "main", str(remote)], check=True, capture_output=True)
+    git(work, "push", "-q", str(remote), "main", branch, f"{branch}:refs/pull/{number}/head")
+    return remote.resolve(), git(work, "rev-parse", "HEAD")
+
+
+def redirect(monkeypatch: pytest.MonkeyPatch, remote: Path, repository: str) -> None:
+    """GitHub の URL の fetch・clone をローカルの bare remote へ向ける（URL の文字列は変えない）。"""
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{remote.as_uri()}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", f"https://github.com/{repository}.git")
+
+
+def target_json(
+    parent: Path,
+    head_sha: str,
+    *,
+    repository: str = TARGET_REPOSITORY,
+    number: int = 3,
+    head_ref: str = "hogehoge",
+    target_root: Path | None = None,
+) -> str:
+    return json.dumps(
+        {
+            "parent_root": str(parent),
+            "repository": repository,
+            "number": number,
+            "url": f"https://github.com/{repository}/pull/{number}",
+            "head_ref": head_ref,
+            "head_sha": head_sha,
+            "head_repository": repository,
+            "base_ref": "main",
+            "state": "open",
+            "clone_url": f"https://github.com/{repository}.git",
+            "review_dir": str(parent / "reviews" / repository / f"#{number}-{head_ref}"),
+            "target_root": str(target_root) if target_root is not None else None,
+        }
+    )
+
+
+def create_target_session(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    repository: str = TARGET_REPOSITORY,
+    remote_name: str = "remote",
+    target_root: Path | None = None,
+    head_sha: str | None = None,
+) -> dict[str, Any]:
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    parent = tmp_path / "parent"
+    if not parent.exists():
+        make_parent(parent)
+    remote = tmp_path / f"{remote_name}.git"
+    if remote.exists():
+        head = git(remote, "rev-parse", "refs/pull/3/head")
+    else:
+        remote, head = make_remote(tmp_path, name=remote_name)
+    redirect(monkeypatch, remote, repository)
+    result = workspace.create(
+        argparse.Namespace(
+            target=target_json(parent.resolve(), head_sha or head, repository=repository, target_root=target_root),
+            model_name=TARGET_MODEL,
+            temp_root=str(tmp_path / "sessions"),
+        )
+    )
+    return {"result": result, "parent": parent.resolve(), "head": head, "remote": remote}
+
+
+def test_target_create_saves_below_owner_and_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    session = create_target_session(tmp_path, monkeypatch)
+    result = session["result"]
+    Path(result["draft"]).write_text("review\n", encoding="utf-8")
+
+    saved = workspace.save(argparse.Namespace(state=result["state_file"]))
+
+    assert result["destination"] == f"reviews/{TARGET_REPOSITORY}/#3-hogehoge/{TARGET_MODEL}.md"
+    expected = session["parent"] / "reviews" / "usaturn" / "wabun-rst-ulint" / "#3-hogehoge" / f"{TARGET_MODEL}.md"
+    assert saved["destination"] == str(expected)
+    assert expected.read_text(encoding="utf-8") == "review\n"
+    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    assert state["version"] == 7
+    assert state["target_kind"] == "clone"
+    assert state["target_root"] == str(Path(result["state_file"]).parent / "repo")
+    assert "main_root" not in state
+    assert git(Path(result["worktree"]), "rev-parse", "HEAD") == session["head"]
+
+
+def test_target_create_uses_existing_checkout_without_changing_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    remote, _head = make_remote(tmp_path)
+    checkout = tmp_path / "checkout"
+    subprocess.run(["git", "clone", "-q", str(remote), str(checkout)], check=True, capture_output=True)
+    git(checkout, "config", "remote.origin.url", f"https://github.com/{TARGET_REPOSITORY}.git")
+    (checkout / "scratch.txt").write_text("uncommitted\n", encoding="utf-8")
+    before = (
+        git(checkout, "branch", "--show-current"),
+        git(checkout, "rev-parse", "HEAD"),
+        git(checkout, "status", "--porcelain"),
+    )
+
+    session = create_target_session(tmp_path, monkeypatch, target_root=checkout.resolve())
+
+    result = session["result"]
+    worktree = Path(result["worktree"])
+    assert (
+        Path(git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")) == (checkout / ".git").resolve()
+    )
+    assert git(checkout, "rev-parse", "refs/pr-review/3") == session["head"]
+    after = (
+        git(checkout, "branch", "--show-current"),
+        git(checkout, "rev-parse", "HEAD"),
+        git(checkout, "status", "--porcelain"),
+    )
+    assert after == before
+    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    assert state["target_kind"] == "checkout"
+    assert state["target_root"] == str(checkout.resolve())
+
+
+def test_target_create_keeps_repositories_apart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = create_target_session(tmp_path, monkeypatch, repository="usaturn/a", remote_name="a")
+    Path(first["result"]["draft"]).write_text("a\n", encoding="utf-8")
+    first_saved = workspace.save(argparse.Namespace(state=first["result"]["state_file"]))
+    second = create_target_session(tmp_path, monkeypatch, repository="usaturn/b", remote_name="b")
+    Path(second["result"]["draft"]).write_text("b\n", encoding="utf-8")
+    second_saved = workspace.save(argparse.Namespace(state=second["result"]["state_file"]))
+
+    assert second["result"]["previous_review"] is None
+    assert Path(first_saved["destination"]).read_text(encoding="utf-8") == "a\n"
+    assert Path(second_saved["destination"]).read_text(encoding="utf-8") == "b\n"
+    assert "/reviews/usaturn/a/#3-hogehoge/" in first_saved["destination"]
+    assert "/reviews/usaturn/b/#3-hogehoge/" in second_saved["destination"]
+
+
+def test_target_create_rejects_symlinked_repository_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    parent = make_parent(tmp_path / "parent")
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "wabun-rst-ulint").mkdir(parents=True)
+    (parent / "reviews").mkdir()
+    (parent / "reviews" / "usaturn").symlink_to(elsewhere)
+
+    with pytest.raises(workspace.WorkspaceError, match="symlink"):
+        create_target_session(tmp_path, monkeypatch)
+
+
+def test_target_create_stops_when_pull_head_moved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    make_parent(tmp_path / "parent")
+    _remote, head = make_remote(tmp_path)
+    moved = git(tmp_path / "remote-work", "rev-parse", "main")
+    assert moved != head
+
+    with pytest.raises(workspace.WorkspaceError, match="変わりました"):
+        create_target_session(tmp_path, monkeypatch, head_sha=moved)
+
+
+def test_target_create_rejects_mixed_arguments(tmp_path: Path) -> None:
+    with pytest.raises(workspace.WorkspaceError, match="--target"):
+        workspace.create(
+            argparse.Namespace(
+                target="{}",
+                repo=str(tmp_path),
+                pr_number=None,
+                commit=None,
+                head_branch=None,
+                model_name=TARGET_MODEL,
+                temp_root=str(tmp_path / "sessions"),
+            )
+        )
+    assert not (tmp_path / "sessions").exists()
+
+
+def test_create_without_target_requires_legacy_arguments(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    with pytest.raises(workspace.WorkspaceError, match="--repo"):
+        workspace.create(
+            argparse.Namespace(
+                repo=None,
+                pr_number=4,
+                commit="deadbeef",
+                head_branch="x",
+                model_name=TARGET_MODEL,
+                temp_root=str(tmp_path / "sessions"),
+            )
+        )
+
+
+def test_target_create_rejects_checkout_of_another_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    remote, _head = make_remote(tmp_path)
+    checkout = tmp_path / "checkout"
+    subprocess.run(["git", "clone", "-q", str(remote), str(checkout)], check=True, capture_output=True)
+    git(checkout, "config", "remote.origin.url", "https://github.com/usaturn/other.git")
+
+    with pytest.raises(workspace.WorkspaceError, match="origin"):
+        create_target_session(tmp_path, monkeypatch, target_root=checkout.resolve())
+
+
+def test_target_create_rejects_parent_without_ignored_reviews(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    make_parent(tmp_path / "parent", ignore_reviews=False)
+
+    with pytest.raises(workspace.WorkspaceError, match="無視されていません"):
+        create_target_session(tmp_path, monkeypatch)
+
+
+def test_target_update_reads_previous_review_and_cleanup_removes_clone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = create_target_session(tmp_path, monkeypatch)
+    Path(first["result"]["draft"]).write_text("first\n", encoding="utf-8")
+    saved = workspace.save(argparse.Namespace(state=first["result"]["state_file"]))
+    first_session = Path(first["result"]["state_file"]).parent
+    cleaned = workspace.cleanup(argparse.Namespace(state=first["result"]["state_file"]))
+
+    assert cleaned["pr_ref_status"] == "deleted"
+    assert not first_session.exists()
+    assert Path(saved["destination"]).read_text(encoding="utf-8") == "first\n"
+
+    second = create_target_session(tmp_path, monkeypatch)
+    previous = second["result"]["previous_review"]
+    assert previous is not None
+    assert Path(previous).read_text(encoding="utf-8") == "first\n"
+
+
+def test_target_cleanup_waits_for_parent_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    session = create_target_session(tmp_path, monkeypatch)
+    result = session["result"]
+    session_dir = Path(result["state_file"]).parent
+    Path(result["draft"]).write_text("review\n", encoding="utf-8")
+    workspace.save(argparse.Namespace(state=result["state_file"]))
+
+    with workspace.review_save_lock(session["parent"]):
+        process = subprocess.Popen(
+            [sys.executable, str(SCRIPT), "cleanup", "--state", result["state_file"]],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=os.environ.copy(),
+        )
+        with pytest.raises(subprocess.TimeoutExpired):
+            process.wait(timeout=1)
+        assert session_dir.is_dir()
+
+    stdout, stderr = process.communicate(timeout=10)
+    assert process.returncode == 0, stderr
+    assert json.loads(stdout)["session_dir"] == str(session_dir)
+    assert not session_dir.exists()
+
+
+def test_target_reap_check_accepts_saved_clone_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    session = create_target_session(tmp_path, monkeypatch)
+    result = session["result"]
+    Path(result["draft"]).write_text("review\n", encoding="utf-8")
+    workspace.save(argparse.Namespace(state=result["state_file"]))
+
+    assert workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"])) == {"status": "eligible"}
+    workspace.cleanup(argparse.Namespace(state=result["state_file"], strict_reap=True))
+    assert not Path(result["state_file"]).parent.exists()
+
+
+def test_target_reap_check_rejects_extra_files_in_clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    session = create_target_session(tmp_path, monkeypatch)
+    result = session["result"]
+    Path(result["draft"]).write_text("review\n", encoding="utf-8")
+    workspace.save(argparse.Namespace(state=result["state_file"]))
+    (Path(result["state_file"]).parent / "repo" / "notes.txt").write_text("keep\n", encoding="utf-8")
+
+    with pytest.raises(workspace.WorkspaceError, match="clone"):
+        workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"]))
+
+
+def test_target_save_with_findings_uses_owner_and_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    session = create_target_session(tmp_path, monkeypatch)
+    result = session["result"]
+    head = session["head"]
+    Path(result["draft"]).write_text(FINDINGS_MARKDOWN.format(head12=head[:12]), encoding="utf-8")
+    document = findings_document(head, pr={"repository": TARGET_REPOSITORY, "number": 3})
+    Path(result["findings_draft"]).write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+
+    saved = workspace.save(argparse.Namespace(state=result["state_file"], findings=True))
+
+    expected = session["parent"] / f"reviews/{TARGET_REPOSITORY}/#3-hogehoge/findings/{TARGET_MODEL}-{head[:12]}.json"
+    assert saved["findings_destination"] == str(expected)
+    assert expected.is_file()
+
+
+def test_parser_accepts_target_without_legacy_arguments() -> None:
+    args = workspace.parser().parse_args(["create", "--target", "{}", "--model-name", TARGET_MODEL])
+
+    assert args.target == "{}"
+    assert args.repo is None

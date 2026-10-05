@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import base64
 import fcntl
+import functools
 import hashlib
 import importlib.util
 import json
@@ -29,14 +30,49 @@ class WorkspaceError(RuntimeError):
 
 
 MODEL_FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-# Path separators, Windows-illegal name chars, and C0 controls.
-UNSAFE_DIRECTORY_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 MODEL_SOURCE_CODEX = "codex-rollout"
 MODEL_SOURCE_EXPLICIT = "explicit"
 MODEL_SOURCES = {MODEL_SOURCE_CODEX, MODEL_SOURCE_EXPLICIT}
 # 候補一覧（review-findings v1）の検査。親リポジトリの .agents/scripts にある（Issue #547）
 REVIEW_FINDINGS_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "review_findings.py"
+# PR の解決と保存先の名前の規則。親リポジトリの .agents/scripts にある（Issue #483）
+REVIEW_TARGET_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "review_target.py"
+STATE_VERSION_REPOSITORY = 6
+STATE_VERSION_TARGET = 7
+TARGET_KINDS = {"checkout", "clone"}
+
+
+def _load_script(name: str, path: Path) -> ModuleType:
+    """.agents/scripts のスクリプトを読み込む。sys.modules には登録しない。"""
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise WorkspaceError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@functools.cache
+def load_review_target() -> ModuleType:
+    """review_target.py を一度だけ読み込む（TargetError の型を呼び出しの間で同じにする）。"""
+    return _load_script("review_target", REVIEW_TARGET_SCRIPT)
+
+
+@contextmanager
+def target_errors() -> Generator[ModuleType]:
+    """review_target を渡し、その TargetError を WorkspaceError にする。"""
+    module = load_review_target()
+    try:
+        yield module
+    except module.TargetError as error:
+        raise WorkspaceError(str(error)) from error
+
+
+def _target_call(function: str, *args: Any, **kwargs: Any) -> Any:
+    """review_target の関数を呼び、TargetError を WorkspaceError にする。"""
+    with target_errors() as module:
+        return getattr(module, function)(*args, **kwargs)
 
 
 def _json_object(value: object) -> dict[str, object] | None:
@@ -52,13 +88,8 @@ def validate_model_name(value: str) -> str:
     # map each whitespace run to `-` so the agent proposal is deterministic.
     # Edge whitespace would survive as a leading/trailing `-` and silently
     # move the artifact path, so reject it before the substitution runs.
-    if value != value.strip():
-        raise WorkspaceError("model identifier is not a safe filename")
-    sanitized = value.replace("/", "-")
-    sanitized = re.sub(r"\s+", "-", sanitized)
-    if MODEL_FILENAME.fullmatch(sanitized) is None:
-        raise WorkspaceError("model identifier is not a safe filename")
-    return sanitized
+    # The rule lives in review_target.py so every reader of reviews/ shares it.
+    return cast(str, _target_call("validate_model_name", value))
 
 
 def resolve_codex_model_name(environ: Mapping[str, str] | None = None) -> str:
@@ -114,18 +145,18 @@ def resolve_runtime_model_name(
 
 
 def normalize_head_branch(value: str) -> str:
-    if not value or value.startswith("/") or value.endswith("/") or value in {".", ".."}:
-        raise WorkspaceError("head branch cannot produce a safe review directory")
-    normalized = UNSAFE_DIRECTORY_CHARS.sub("-", value).rstrip(" .")
-    if not normalized or normalized in {".", ".."}:
-        raise WorkspaceError("head branch cannot produce a safe review directory")
-    return normalized
+    return cast(str, _target_call("normalize_head_branch", value))
 
 
 def review_directory_name(pr_number: int, head_branch: str) -> str:
-    if type(pr_number) is not int or pr_number < 1:
-        raise WorkspaceError("PR number cannot produce a safe review directory")
-    return f"#{pr_number}-{normalize_head_branch(head_branch)}"
+    return cast(str, _target_call("review_directory_name", pr_number, head_branch))
+
+
+def reviews_prefix(repository: str | None) -> str:
+    """保存先の先頭。今の呼び方（loop）は reviews/、--target は reviews/<owner>/<repo>/（Issue #483）。"""
+    if repository is None:
+        return "reviews"
+    return f"reviews/{_target_call('validate_repository', repository)}"
 
 
 def review_artifact_paths(
@@ -134,12 +165,13 @@ def review_artifact_paths(
     model_name: str,
     *,
     pr_number: int,
+    repository: str | None = None,
 ) -> tuple[Path, str]:
     if MODEL_FILENAME.fullmatch(model_name) is None:
         raise WorkspaceError("Codex model identifier is not a safe filename")
     directory = review_directory_name(pr_number, head_branch)
     filename = f"{model_name}.md"
-    return backup_dir / filename, f"reviews/{directory}/{filename}"
+    return backup_dir / filename, f"{reviews_prefix(repository)}/{directory}/{filename}"
 
 
 def findings_artifact_paths(
@@ -149,12 +181,14 @@ def findings_artifact_paths(
     *,
     pr_number: int,
     commit: str,
+    repository: str | None = None,
 ) -> tuple[Path, str]:
     """候補一覧の下書きと保存先。保存先は HEAD ごとに別のファイルにする。"""
     if MODEL_FILENAME.fullmatch(model_name) is None:
         raise WorkspaceError("model identifier is not a safe filename")
     directory = review_directory_name(pr_number, head_branch)
-    return backup_dir / f"{model_name}.findings.json", f"reviews/{directory}/findings/{model_name}-{commit[:12]}.json"
+    findings = f"{reviews_prefix(repository)}/{directory}/findings/{model_name}-{commit[:12]}.json"
+    return backup_dir / f"{model_name}.findings.json", findings
 
 
 def git(repo: Path, *args: str, binary: bool = False) -> str | bytes:
@@ -320,26 +354,174 @@ def write_json(path: Path, value: dict[str, Any]) -> None:
         raise
 
 
+LEGACY_CREATE_ARGUMENTS = ("repo", "pr_number", "commit", "head_branch")
+
+
 def create(args: argparse.Namespace) -> dict[str, str | None]:
+    """--target（pr-review。親の reviews/<owner>/<repo>/ に保存）か、今の呼び方（loop。--repo の reviews/）。"""
+    target_value = getattr(args, "target", None)
+    legacy = {name: getattr(args, name, None) for name in LEGACY_CREATE_ARGUMENTS}
+    if target_value is not None:
+        if any(value is not None for value in legacy.values()):
+            raise WorkspaceError("--target cannot be combined with --repo, --pr-number, --commit, or --head-branch")
+        return create_from_target(args, str(target_value))
+    missing = [f"--{name.replace('_', '-')}" for name, value in legacy.items() if value is None]
+    if missing:
+        raise WorkspaceError(f"{', '.join(missing)} required without --target")
+    return create_from_repository(args)
+
+
+def new_session_dir(args: argparse.Namespace, pr_number: int) -> Path:
+    temp_root_value = getattr(args, "temp_root", None)
+    temp_root = Path(temp_root_value).resolve() if temp_root_value else Path(tempfile.gettempdir()).resolve()
+    temp_root.mkdir(parents=True, exist_ok=True)
+    session_dir_value = getattr(args, "session_dir", None)
+    if session_dir_value is None:
+        return Path(tempfile.mkdtemp(prefix=f"pr-review-{pr_number}-", dir=temp_root))
+    session_dir = Path(session_dir_value).absolute()
+    if (
+        session_dir.parent.resolve(strict=True) != temp_root
+        or re.fullmatch(rf"pr-review-{pr_number}-[a-z0-9_]{{8}}", session_dir.name) is None
+        or session_dir.exists()
+        or session_dir.is_symlink()
+    ):
+        raise WorkspaceError("requested session directory is not a fresh direct child of the temp root")
+    session_dir.mkdir(mode=0o700)
+    return session_dir
+
+
+def require_created_worktree(worktree: Path, commit: str) -> None:
+    actual_top = Path(str(git(worktree, "rev-parse", "--show-toplevel"))).resolve(strict=True)
+    if actual_top != worktree.resolve(strict=True):
+        raise WorkspaceError("created worktree root does not match the requested unique path")
+    if git_path(worktree, "--git-dir") == git_path(worktree, "--git-common-dir"):
+        raise WorkspaceError("created review directory is not a linked worktree")
+    if git(worktree, "branch", "--show-current"):
+        raise WorkspaceError("created review worktree is not detached")
+    if git(worktree, "rev-parse", "HEAD") != commit:
+        raise WorkspaceError("created review worktree does not point at the requested commit")
+
+
+def session_output(state: Mapping[str, Any], findings_draft: Path, state_file: Path) -> dict[str, str | None]:
+    return {
+        "backup_dir": state["backup_dir"],
+        "destination": state["destination"],
+        "draft": state["draft"],
+        "findings_draft": str(findings_draft.resolve(strict=False)),
+        "model_name": state["model_name"],
+        "model_source": state["model_source"],
+        "previous_review": state["previous_review"],
+        "state_file": str(state_file.resolve(strict=True)),
+        "worktree": state["worktree"],
+    }
+
+
+def require_target_checkout(path: Path, repository: str) -> Path:
+    """既存の checkout を Git 操作の対象にするとき、その origin の設定値が PR のリポジトリであること。"""
+    checkout = require_main_checkout(str(path))
+    with target_errors() as review_target:
+        actual = review_target.origin_repository(checkout)
+        if not review_target.same_repository(actual, repository):
+            raise WorkspaceError(
+                f"target checkout origin {actual or 'unknown'} does not match {repository}: {checkout}"
+            )
+    return checkout
+
+
+def parse_target(value: str) -> dict[str, Any]:
+    try:
+        parsed: object = json.loads(value)
+    except json.JSONDecodeError as error:
+        raise WorkspaceError(f"--target is not JSON: {error.msg}") from error
+    target = _json_object(parsed)
+    if target is None:
+        raise WorkspaceError("--target must be the JSON object printed by review_target.py resolve")
+    target_root = target.get("target_root")
+    if not isinstance(target.get("parent_root"), str) or (
+        target_root is not None and not isinstance(target_root, str)
+    ):
+        raise WorkspaceError("--target needs parent_root and target_root (null for a temporary clone)")
+    return target
+
+
+def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str, str | None]:
+    """親の reviews/<owner>/<repo>/ に保存するセッションを作る（Issue #483）。
+
+    Git 操作の対象は、target_root の既存の checkout か、セッションディレクトリの repo/ に作る一時 clone。
+    """
+    model_name, model_source = resolve_runtime_model_name(getattr(args, "model_name", None))
+    target = parse_target(target_value)
+    with target_errors() as review_target:
+        clone = review_target.CloneTarget.from_json(target)
+        parent = cast(Path, review_target.require_parent_root(Path(str(target["parent_root"]))))
+    repository = str(clone.repository)
+    number = int(clone.number)
+    head_branch = str(clone.head_ref)
+    commit = str(clone.head_sha)
+    review_directory_name(number, head_branch)
+    checkout = require_target_checkout(Path(str(target["target_root"])), repository) if target["target_root"] else None
+    session_dir = new_session_dir(args, number)
+    try:
+        worktree = session_dir / "worktree"
+        backup_dir = session_dir / "review-backup"
+        backup_dir.mkdir()
+        draft, destination = review_artifact_paths(
+            backup_dir, head_branch, model_name, pr_number=number, repository=repository
+        )
+        destination_path = safe_destination(parent, destination, repository=repository)
+        require_destination_parent(destination_path)
+        findings_draft, _findings_destination = findings_artifact_paths(
+            backup_dir, head_branch, model_name, pr_number=number, commit=commit, repository=repository
+        )
+        if checkout is None:
+            source = session_dir / "repo"
+            with target_errors() as review_target:
+                review_target.clone_repository(clone, source, checkout_branch=False)
+            git(source, "worktree", "add", "--detach", str(worktree), commit)
+        else:
+            source = checkout
+            before = snapshot(source)
+            with target_errors() as review_target:
+                review_target.fetch_pull_head(source, number, commit)
+            git(source, "worktree", "add", "--detach", str(worktree), commit)
+            if snapshot(source) != before:
+                raise WorkspaceError("creating the review worktree changed the target checkout")
+        require_created_worktree(worktree, commit)
+        state_file = session_dir / "session.json"
+        with review_save_lock(parent):
+            fingerprint, previous = snapshot_existing_review(destination_path, backup_dir)
+            state: dict[str, Any] = {
+                "version": STATE_VERSION_TARGET,
+                "parent_root": str(parent),
+                "target_root": str(source.resolve(strict=True)),
+                "target_kind": "clone" if checkout is None else "checkout",
+                "pr_repo": repository,
+                "worktree": str(worktree.resolve(strict=True)),
+                "backup_dir": str(backup_dir.resolve(strict=True)),
+                "commit": commit,
+                "head_branch": head_branch,
+                "pr_number": number,
+                "model_name": model_name,
+                "model_source": model_source,
+                "preserve_unowned_ref": False,
+                "draft": str(draft.resolve(strict=False)),
+                "previous_review": (str(previous.resolve(strict=True)) if previous is not None else None),
+                "destination": destination,
+                "destination_fingerprint": fingerprint,
+            }
+            write_json(state_file, state)
+    except WorkspaceError as error:
+        raise WorkspaceError(f"{error} (session kept for inspection: {session_dir})") from error
+    return session_output(state, findings_draft, state_file)
+
+
+def create_from_repository(args: argparse.Namespace) -> dict[str, str | None]:
+    """今の呼び方（PR 修正ループ）。--repo の checkout の reviews/ に保存する。"""
     model_name, model_source = resolve_runtime_model_name(args.model_name)
     review_directory_name(args.pr_number, args.head_branch)
     repo = require_main_checkout(args.repo)
     commit = str(git(repo, "rev-parse", "--verify", f"{args.commit}^{{commit}}"))
-    temp_root = Path(args.temp_root).resolve() if args.temp_root else Path(tempfile.gettempdir()).resolve()
-    temp_root.mkdir(parents=True, exist_ok=True)
-    session_dir_value = getattr(args, "session_dir", None)
-    if session_dir_value is None:
-        session_dir = Path(tempfile.mkdtemp(prefix=f"pr-review-{args.pr_number}-", dir=temp_root))
-    else:
-        session_dir = Path(session_dir_value).absolute()
-        if (
-            session_dir.parent.resolve(strict=True) != temp_root
-            or re.fullmatch(rf"pr-review-{args.pr_number}-[a-z0-9_]{{8}}", session_dir.name) is None
-            or session_dir.exists()
-            or session_dir.is_symlink()
-        ):
-            raise WorkspaceError("requested session directory is not a fresh direct child of the temp root")
-        session_dir.mkdir(mode=0o700)
+    session_dir = new_session_dir(args, args.pr_number)
     worktree = session_dir / "worktree"
     backup_dir = session_dir / "review-backup"
     backup_dir.mkdir()
@@ -362,15 +544,7 @@ def create(args: argparse.Namespace) -> dict[str, str | None]:
     before = snapshot(repo)
     git(repo, "worktree", "add", "--detach", str(worktree), commit)
 
-    actual_top = Path(str(git(worktree, "rev-parse", "--show-toplevel"))).resolve(strict=True)
-    if actual_top != worktree.resolve(strict=True):
-        raise WorkspaceError("created worktree root does not match the requested unique path")
-    if git_path(worktree, "--git-dir") == git_path(worktree, "--git-common-dir"):
-        raise WorkspaceError("created review directory is not a linked worktree")
-    if git(worktree, "branch", "--show-current"):
-        raise WorkspaceError("created review worktree is not detached")
-    if git(worktree, "rev-parse", "HEAD") != commit:
-        raise WorkspaceError("created review worktree does not point at the requested commit")
+    require_created_worktree(worktree, commit)
     if snapshot(repo) != before:
         raise WorkspaceError("creating the review worktree changed the main working tree")
 
@@ -378,7 +552,7 @@ def create(args: argparse.Namespace) -> dict[str, str | None]:
     with review_save_lock(repo):
         fingerprint, previous = snapshot_existing_review(destination_path, backup_dir)
         state: dict[str, Any] = {
-            "version": 6,
+            "version": STATE_VERSION_REPOSITORY,
             "main_root": str(repo),
             "worktree": str(worktree.resolve(strict=True)),
             "backup_dir": str(backup_dir.resolve(strict=True)),
@@ -394,17 +568,7 @@ def create(args: argparse.Namespace) -> dict[str, str | None]:
             "destination_fingerprint": fingerprint,
         }
         write_json(state_file, state)
-    return {
-        "backup_dir": state["backup_dir"],
-        "destination": state["destination"],
-        "draft": state["draft"],
-        "findings_draft": str(findings_draft.resolve(strict=False)),
-        "model_name": state["model_name"],
-        "model_source": state["model_source"],
-        "previous_review": state["previous_review"],
-        "state_file": str(state_file.resolve(strict=True)),
-        "worktree": state["worktree"],
-    }
+    return session_output(state, findings_draft, state_file)
 
 
 def load_state(state_value: str) -> tuple[Path, dict[str, Any]]:
@@ -419,13 +583,19 @@ def load_state(state_value: str) -> tuple[Path, dict[str, Any]]:
         "draft",
         "head_branch",
         "pr_number",
-        "main_root",
         "model_name",
         "model_source",
         "previous_review",
         "worktree",
     }
-    if state.get("version") != 6 or not required.issubset(state) or state.get("model_source") not in MODEL_SOURCES:
+    version = state.get("version")
+    if version == STATE_VERSION_REPOSITORY:
+        required |= {"main_root"}
+    elif version == STATE_VERSION_TARGET:
+        required |= {"parent_root", "target_root", "target_kind", "pr_repo"}
+    else:
+        raise WorkspaceError("invalid PR-review session state")
+    if not required.issubset(state) or state.get("model_source") not in MODEL_SOURCES:
         raise WorkspaceError("invalid PR-review session state")
     if state_file.name != "session.json":
         raise WorkspaceError("invalid PR-review session state")
@@ -433,7 +603,12 @@ def load_state(state_value: str) -> tuple[Path, dict[str, Any]]:
     if not session_dir.name.startswith("pr-review-"):
         raise WorkspaceError("session state is outside a PR-review session directory")
 
-    repo = require_main_checkout(str(state.get("main_root", "")))
+    if version == STATE_VERSION_REPOSITORY:
+        repo = require_main_checkout(str(state.get("main_root", "")))
+    else:
+        with target_errors() as review_target:
+            repo = cast(Path, review_target.require_parent_root(Path(str(state["parent_root"]))))
+        require_session_target(state, session_dir)
     backup_dir = Path(str(state.get("backup_dir", ""))).resolve(strict=True)
     worktree = Path(str(state.get("worktree", ""))).resolve(strict=True)
     if backup_dir != (session_dir / "review-backup").resolve(strict=True):
@@ -452,9 +627,34 @@ def load_state(state_value: str) -> tuple[Path, dict[str, Any]]:
     return repo, state
 
 
+def require_session_target(state: Mapping[str, Any], session_dir: Path) -> None:
+    """version 7 の Git 操作の対象。clone はセッションの repo/、checkout は PR のリポジトリの checkout。"""
+    kind = state["target_kind"]
+    target = Path(str(state["target_root"]))
+    if kind == "clone":
+        if target.resolve(strict=True) != (session_dir / "repo").resolve(strict=True):
+            raise WorkspaceError("session clone does not match its state file")
+        require_main_checkout(str(target))
+    elif kind == "checkout":
+        require_target_checkout(target, str(state["pr_repo"]))
+    else:
+        raise WorkspaceError("invalid PR-review session state")
+
+
+def session_target(state: Mapping[str, Any]) -> Path:
+    """worktree と pinned ref を持つリポジトリ（version 6 は main_root、7 は target_root）。"""
+    value = state["main_root"] if state["version"] == STATE_VERSION_REPOSITORY else state["target_root"]
+    return Path(str(value)).resolve(strict=True)
+
+
+def session_repository(state: Mapping[str, Any]) -> str | None:
+    """保存先の reviews/<owner>/<repo>/ の owner/repo（version 6 は None）。"""
+    return str(state["pr_repo"]) if state["version"] == STATE_VERSION_TARGET else None
+
+
 def verify(args: argparse.Namespace) -> dict[str, str]:
     repo, state = load_state(args.state)
-    destination = safe_destination(repo, state["destination"])
+    destination = safe_destination(repo, state["destination"], repository=session_repository(state))
     with review_save_lock(repo):
         verify_state(state, destination)
     return {"main_root": str(repo), "status": "unchanged"}
@@ -468,7 +668,21 @@ def is_within(path: Path, directory: Path) -> bool:
     return True
 
 
-def safe_destination(repo: Path, destination_value: str) -> Path:
+def require_repository_layout(repo: Path, relative: PurePosixPath, repository: str, *, length: int) -> None:
+    """--target の保存先は reviews/<owner>/<repo>/#<PR>-<branch>/... に限る。
+
+    reviews から下の既存の階層が symlink なら、別のリポジトリの保存先と混ざりうるので拒否する。
+    """
+    expected = PurePosixPath(reviews_prefix(repository)).parts
+    if len(relative.parts) != length or relative.parts[:3] != expected or not relative.parts[3].startswith("#"):
+        raise WorkspaceError(f"destination must be below {'/'.join(expected)}/#<PR>-<branch>/")
+    for index in range(1, len(relative.parts)):
+        component = repo.joinpath(*relative.parts[:index])
+        if component.is_symlink():
+            raise WorkspaceError(f"review destination component is a symlink: {component}")
+
+
+def safe_destination(repo: Path, destination_value: str, *, repository: str | None = None) -> Path:
     relative = PurePosixPath(destination_value)
     if relative.is_absolute() or len(relative.parts) < 3:
         raise WorkspaceError("destination must be below reviews/<directory>/")
@@ -476,6 +690,8 @@ def safe_destination(repo: Path, destination_value: str) -> Path:
         raise WorkspaceError("destination must be a normalized path below reviews/")
     if relative.suffix != ".md":
         raise WorkspaceError("review destination must end in .md")
+    if repository is not None:
+        require_repository_layout(repo, relative, repository, length=5)
 
     destination = repo / Path(*relative.parts)
     resolved_destination = destination.resolve(strict=False)
@@ -485,15 +701,21 @@ def safe_destination(repo: Path, destination_value: str) -> Path:
     return destination
 
 
-def safe_findings_destination(repo: Path, destination_value: str) -> Path:
-    """候補一覧の保存先。reviews/<directory>/findings/<name>.json だけを許す。"""
+def safe_findings_destination(repo: Path, destination_value: str, *, repository: str | None = None) -> Path:
+    """候補一覧の保存先。reviews/<directory>/findings/<name>.json だけを許す。
+
+    --target のセッションでは reviews/<owner>/<repo>/<directory>/findings/<name>.json だけを許す。
+    """
     relative = PurePosixPath(destination_value)
-    if relative.is_absolute() or len(relative.parts) != 4:
+    offset = 0 if repository is None else 2
+    if relative.is_absolute() or len(relative.parts) != 4 + offset:
         raise WorkspaceError("findings destination must be reviews/<directory>/findings/<name>.json")
-    if relative.parts[0] != "reviews" or relative.parts[2] != "findings":
+    if relative.parts[0] != "reviews" or relative.parts[2 + offset] != "findings":
         raise WorkspaceError("findings destination must be reviews/<directory>/findings/<name>.json")
     if any(part in {"", ".", ".."} for part in relative.parts) or relative.suffix != ".json":
         raise WorkspaceError("findings destination must be a normalized .json path below reviews/")
+    if repository is not None:
+        require_repository_layout(repo, relative, repository, length=6)
     destination = repo / Path(*relative.parts)
     if not is_within(destination.resolve(strict=False), repo / "reviews"):
         raise WorkspaceError("findings destination escapes the main repository reviews/ directory")
@@ -502,12 +724,7 @@ def safe_findings_destination(repo: Path, destination_value: str) -> Path:
 
 def load_review_findings() -> ModuleType:
     """review_findings.py を読み込む。sys.modules には登録しない。"""
-    spec = importlib.util.spec_from_file_location("review_findings", REVIEW_FINDINGS_SCRIPT)
-    if spec is None or spec.loader is None:
-        raise WorkspaceError(f"cannot load {REVIEW_FINDINGS_SCRIPT}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return _load_script("review_findings", REVIEW_FINDINGS_SCRIPT)
 
 
 def check_findings_draft(findings_draft: Path, draft: Path, state: Mapping[str, Any], model_name: str) -> None:
@@ -563,11 +780,13 @@ def save(args: argparse.Namespace) -> dict[str, str]:
             runtime_model = state["model_name"]
 
         backup_dir = Path(state["backup_dir"]).resolve(strict=True)
+        repository = session_repository(state)
         expected_draft, expected_destination = review_artifact_paths(
             backup_dir,
             state["head_branch"],
             runtime_model,
             pr_number=state["pr_number"],
+            repository=repository,
         )
         if str(expected_draft) != state["draft"]:
             raise WorkspaceError("draft does not match the pinned review path")
@@ -577,7 +796,7 @@ def save(args: argparse.Namespace) -> dict[str, str]:
         draft = expected_draft.resolve(strict=False)
         if not draft.is_file() or not is_within(draft, backup_dir):
             raise WorkspaceError("pinned draft must be a regular file inside the session backup directory")
-        destination = safe_destination(repo, expected_destination)
+        destination = safe_destination(repo, expected_destination, repository=repository)
         verify_state(state, destination)
         findings_draft, findings_value = findings_artifact_paths(
             backup_dir,
@@ -585,8 +804,9 @@ def save(args: argparse.Namespace) -> dict[str, str]:
             runtime_model,
             pr_number=state["pr_number"],
             commit=state["commit"],
+            repository=repository,
         )
-        findings_destination = safe_findings_destination(repo, findings_value)
+        findings_destination = safe_findings_destination(repo, findings_value, repository=repository)
         if not getattr(args, "findings", False):
             atomic_copy(draft, destination)
             saved = {"backup": str(draft), "destination": str(destination)}
@@ -717,7 +937,15 @@ def _validate_reapable_session(state_value: str) -> tuple[Path, dict[str, Any]]:
         _require_directory(worktree, "session worktree")
         if state["backup_dir"] != str(backup_dir) or state["worktree"] != str(worktree):
             raise WorkspaceError("session paths do not match the pinned state")
-        if {entry.name for entry in session_dir.iterdir()} != {"session.json", "review-backup", "worktree"}:
+        repository = session_repository(state)
+        expected_entries = {"session.json", "review-backup", "worktree"}
+        if state["version"] == STATE_VERSION_TARGET and state["target_kind"] == "clone":
+            expected_entries.add("repo")
+            clone_dir = session_dir / "repo"
+            _require_directory(clone_dir, "session clone")
+            if {entry.name for entry in clone_dir.iterdir()} != {".git"}:
+                raise WorkspaceError("session clone contains files other than .git")
+        if {entry.name for entry in session_dir.iterdir()} != expected_entries:
             raise WorkspaceError("session contains unaccounted-for files")
 
         expected_draft, expected_destination = review_artifact_paths(
@@ -725,6 +953,7 @@ def _validate_reapable_session(state_value: str) -> tuple[Path, dict[str, Any]]:
             state["head_branch"],
             state["model_name"],
             pr_number=pr_number,
+            repository=repository,
         )
         if state["draft"] != str(expected_draft) or state["destination"] != expected_destination:
             raise WorkspaceError("session artifact paths do not match the pinned review")
@@ -736,7 +965,12 @@ def _validate_reapable_session(state_value: str) -> tuple[Path, dict[str, Any]]:
             allowed_backup.add("previous-review.md")
         # 候補一覧の下書きは、保存しなかった場合（--findings なしの保存）も捨ててよい
         findings_draft, _findings_destination = findings_artifact_paths(
-            backup_dir, state["head_branch"], state["model_name"], pr_number=pr_number, commit=state["commit"]
+            backup_dir,
+            state["head_branch"],
+            state["model_name"],
+            pr_number=pr_number,
+            commit=state["commit"],
+            repository=repository,
         )
         if findings_draft.name in {entry.name for entry in backup_dir.iterdir()}:
             _require_regular_file(findings_draft, "findings draft")
@@ -755,9 +989,9 @@ def _validate_reapable_session(state_value: str) -> tuple[Path, dict[str, Any]]:
             ):
                 raise WorkspaceError("previous review snapshot does not match its pinned contents")
 
-        destination = safe_destination(repo, state["destination"])
+        destination = safe_destination(repo, state["destination"], repository=repository)
         require_saved_review(expected_draft, destination)
-        require_session_worktree(worktree, repo)
+        require_session_worktree(worktree, session_target(state))
         if read_only_git(worktree, "rev-parse", "HEAD").strip() != state["commit"]:
             raise WorkspaceError("session worktree does not match the pinned commit")
         if read_only_git(worktree, "branch", "--show-current").strip():
@@ -853,7 +1087,7 @@ def cleanup(args: argparse.Namespace) -> dict[str, str]:
         session_dir = Path(args.state).resolve(strict=True).parent
         worktree = Path(state["worktree"]).resolve(strict=True)
         draft = Path(state["draft"]).resolve(strict=False)
-        destination = safe_destination(repo, state["destination"])
+        destination = safe_destination(repo, state["destination"], repository=session_repository(state))
     except (OSError, ValueError, TypeError, AttributeError, KeyError) as error:
         if not strict_reap:
             raise
@@ -867,17 +1101,18 @@ def cleanup(args: argparse.Namespace) -> dict[str, str]:
             session_dir = Path(args.state).resolve(strict=True).parent
             worktree = Path(state["worktree"]).resolve(strict=True)
             draft = Path(state["draft"]).resolve(strict=False)
-            destination = safe_destination(repo, state["destination"])
+            destination = safe_destination(repo, state["destination"], repository=session_repository(state))
         require_saved_review(draft, destination)
-        require_session_worktree(worktree, repo)
+        target = session_target(state)
+        require_session_worktree(worktree, target)
         pr_ref = pinned_review_ref(state["pr_number"])
         preserve_unowned_ref = bool(state.get("preserve_unowned_ref", False)) or bool(
             getattr(args, "preserve_unowned_ref", False)
         )
         pr_ref_status = (
-            "preserved-unowned" if preserve_unowned_ref else delete_pinned_ref(repo, pr_ref, state["commit"])
+            "preserved-unowned" if preserve_unowned_ref else delete_pinned_ref(target, pr_ref, state["commit"])
         )
-        git(repo, "worktree", "remove", "--force", str(worktree))
+        git(target, "worktree", "remove", "--force", str(worktree))
         if worktree.exists():
             raise WorkspaceError(f"git did not remove the review worktree: {worktree}")
         shutil.rmtree(session_dir)
@@ -902,10 +1137,14 @@ def parser() -> argparse.ArgumentParser:
     commands = root.add_subparsers(dest="command", required=True)
 
     create_parser = commands.add_parser("create", help="create a unique detached review worktree")
-    create_parser.add_argument("--repo", required=True)
-    create_parser.add_argument("--pr-number", required=True, type=positive_integer)
-    create_parser.add_argument("--commit", required=True)
-    create_parser.add_argument("--head-branch", required=True)
+    create_parser.add_argument(
+        "--target",
+        help="JSON printed by .agents/scripts/review_target.py resolve (saves below reviews/<owner>/<repo>/)",
+    )
+    create_parser.add_argument("--repo", help="without --target: the checkout whose reviews/ receives the review")
+    create_parser.add_argument("--pr-number", type=positive_integer)
+    create_parser.add_argument("--commit")
+    create_parser.add_argument("--head-branch")
     create_parser.add_argument("--model-name")
     create_parser.add_argument("--temp-root")
     create_parser.add_argument("--session-dir", help="use this preclaimed, fresh session directory")
