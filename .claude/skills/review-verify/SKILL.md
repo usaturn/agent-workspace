@@ -68,6 +68,7 @@ git -C "$MAIN_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_ROOT:?}"
 | `cycle` | 30 分 | 予約枠 5 分 | 読み取り専用の補助委譲を最大 1 件（例: 別の入力の実行を並行させる）。指摘の判定の根拠となる精読は委譲しない |
 | `fix_check` | 15 分 | 予約枠 3 分 | 使わない。再委譲しない |
 
+- `fix_check` では、文書の候補の判定も 15 分に含める。
 - 時間切れで確かめられなかった候補は `unverified` にし、足りない確認を書く。期限を過ぎたら新しい確認を始めず、書き出しへ進む。
 - 開始・終了の時刻と秒数を `timing` に、確かめるのにかかった秒数を `accuracy.verify_seconds` に書く。
 
@@ -79,7 +80,7 @@ git -C "$MAIN_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_ROOT:?}"
    - `findings/<model>-<VERIFY_HEAD 先頭 12 文字>.json` があれば、それを `uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" validate <ファイル>` で検査し、`uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" check-pair <model>.md <ファイル>` でレビューファイルと一致することを確かめてから読む（`input_kind: json`）。一致しなければ、その候補一覧は使わず、レビューファイルを読む。無いレビュアーは、`uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" from-markdown <model>.md --review-file <model>.md --repo "$PR_REPO" --pr <PR> --model <モデル> --runtime <ランタイム>` で読み取る（`input_kind: markdown`。新しい項目は空なので、このスキルが補う）。`from-markdown` が読めなかった見出しや Summary の件数との食い違いを報告して止まったときは、そのレビューファイルの Markdown を直接読む: 指摘を 1 件ずつ拾い、読めなかった理由を `coverage` に書く。指摘を黙って落とさない。
    - レビュアーが Unverified candidates に挙げた候補も、確かめる対象に入れる。
 2. **まとめる**
-   - 守るべき性質と位置が同じ候補を 1 件にまとめる。元の指摘の参照（`<レビューファイル>#<ID>@<検出 HEAD>`）をすべて `sources` に残し、元の重大度を `reported_severities` に残す。
+   - 守るべき性質と位置が同じ候補を 1 件にまとめる。元の指摘の参照（`<レビューファイル名から .md を除いたもの>#<ID>@<検出 HEAD>`。判断の記録と同じ書き方）をすべて `sources` に残し、元の重大度を `reported_severities` に残す。
    - レビュアーの数は根拠にしない。似ていても性質が違う候補はまとめない。
 3. **確かめる**
    - 各候補を `VERIFY_HEAD` のコミット済みの内容で読み、挙動についての主張は隔離した worktree で再現する（上の節）。判定は `confirmed`（再現した。`reproduction` に、コマンド・場所・条件・結果。挙動についての主張は、挙動を実行した再現があるときだけ `confirmed` にする。コードや文書を読んだだけの確認は、文書・静的な主張にだけ使い、そのことを `place` に書く）、`not_reproduced`（再現しなかった・反証した。`basis` に根拠）、`unverified`（確認できていない。`missing_checks` に足りない確認）のどれかにする。
@@ -103,13 +104,30 @@ git -C "$MAIN_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_ROOT:?}"
 review-fix-planning が修正を実装し、関連テストを通し、ローカルで commit した後、push する前に行う。修正を書いたエージェントの思い込み（推奨の修正をそのまま採用した、指定の文言と一致したことを正しさの根拠にした）を持ち込まないため、新しいコンテキストの読み取り専用サブエージェントが行う。サブエージェントを起動・停止できないランタイムでは planner 自身が行い、そのことを `basis` と要約に書く。
 
 - 確かめる対象は、push していないローカルの commit（`to`）のコミット済みの内容。作業ツリーは根拠にしない。
+
+確認を始めたら、条件を述べている文書の候補を、道具で列挙してから照合する。
+
+1. 条件を述べている文書の候補を列挙する。
+
+   ```bash
+   uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" statement-candidates --root "$MAIN_ROOT" --from <from> --to <to> --output "<レビューディレクトリ>/verified/<to 先頭 12 文字>.statement-candidates.json"
+   ```
+
+   修正の差分の変更行と前後の行から、状態名・識別子・CLI オプションと、文書から消えた語を取り出し、`to` のコミット済みの README・SKILL.md・`*.rst` などを検索した結果である。ヒットが多すぎる語は `common_terms` に件数だけが入る。
+2. 候補を 1 件ずつ、修正で変わった条件と照合して判定する。`consistent`（一致）・`inconsistent`（不一致）・`unrelated`（修正した条件と関係ない）・`unchecked`（時間切れなどで判定できない。`coverage.remaining` に残す）のどれかにする。同じ理由で判定できる候補はまとめてよいが、理由（`basis`）を書く。**ヒットしたのに判定しない候補を残さない。** 言い換えて書かれた記述（同じ状態や操作を、条件を付けずに述べているもの）は、語が一致した行を読んで判断する。
+3. `inconsistent` の候補は、指摘（`findings[]`）の `statement_sites` に `inconsistent` で書く（同じ `path`）。
+4. 判定を一覧の `statement_candidates`（`file` と `judgments`）に書く。`common_terms` の語は、修正した条件に関わるものだけ、自分で絞って検索する。
+5. `validate` は、全候補が 1 回ずつ判定され、不一致の候補が指摘に載っていることを確かめる。通らなければ直す。
+
+道具の候補は最低限のもので、検索の上限ではない。次の範囲のうち、条件を述べている箇所の照合では、候補に無い箇所も自分で探す。
+
 - 範囲:
   - 修正の差分（`git -C "$MAIN_ROOT" diff <from>..<to>`）が、意図した性質を満たすか
   - 修正した性質についての同じ種類の別の入力（確認済みの一覧の `variants` と、新たに挙げたもの）で、修正が効くか
   - 修正が変えた条件を述べている箇所（README・3 つのランタイムの SKILL.md・`interfaces.rst`・ヘルプ）が、新しい条件と一致するか。修正の差分で文書の記述を書き換えたなら、`git -C "$MAIN_ROOT" diff <from>..<to> --` で書き換える前の記述の語を取り出し、その語でほかの文書を検索する（直し忘れた文書は古い記述のまま残っている）。あわせて、変えた振る舞いに関わる状態・操作・コマンドの名前でも検索する。修正が条件を狭めた（受け付ける・続ける・成功とする場合を減らした）ときは、その振る舞いを条件なしで述べている箇所（「〜後も対応する」「〜でも動く」「必ず〜する」など）を探す。狭めた条件がその箇所に書かれていなければ `inconsistent` にする
   - 修正で書き足した説明（docstring・コメント・README・スキルの文言）が主張していることが、事実か
 - **PR 全体の再レビューはしない**（push 後の次のサイクルで行う）。
-- 出力は `verified/<修正後 HEAD 先頭 12 文字>.fix-check.json` と `.fix-check.md`。試すたびに別のファイルになる。新しく見つけた問題は、サイクルの確認と同じ形で書く（判定と根拠。採否は書かない）。確認担当が見つけた問題の `sources` は空の配列にする。
+- 出力は `verified/<修正後 HEAD 先頭 12 文字>.fix-check.json` と `.fix-check.md`。試すたびに別のファイルになる。新しく見つけた問題は、サイクルの確認と同じ形で書く（判定と根拠。採否は書かない）。確認担当が見つけた問題の `sources` は空の配列にし、参照は `fix-check#V-<n>@<to 先頭 12 文字>` と書く。
 - 呼び出し側（review-fix-planning）は、結果の問題を自分の決め方で判断する。このスキルは push を止める・進めるを決めない。
 
 ## 書き出すもの
@@ -121,6 +139,7 @@ review-fix-planning が修正を実装し、関連テストを通し、ローカ
 | `verified/<HEAD 先頭 12 文字>.json` | サイクルの確認の一覧（`kind: "verified"`、`mode: "cycle"`）。同じ HEAD でやり直したときは置き換える |
 | `verified/<HEAD 先頭 12 文字>.md` | その要約 |
 | `verified/<修正後 HEAD 先頭 12 文字>.fix-check.json`・`.fix-check.md` | 修正の確認 |
+| `verified/<修正後 HEAD 先頭 12 文字>.statement-candidates.json` | 修正の確認の文書の候補（`statement-candidates` が書く） |
 
 - 一覧は、まず同じディレクトリの一時ファイル（`.` で始まる名前）に書き、`validate` に通ってから `mv` で置き換える（途中の状態を残さない）。通らなければ置き換えず、問題を報告する。
 - `inputs` には入力にしたレビュアーとファイル、`coverage` には閉じた未確認範囲と残った未確認範囲を書く。
