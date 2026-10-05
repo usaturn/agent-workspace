@@ -68,7 +68,7 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 - 対象リポジトリ（上記の分担を参照）の `origin/main` 向けの変更は、最新の `origin/main` から feature branch の worktree を作り、PR で取り込む。`main` へ commit しない
 - ユーザの指示なしに commit しない。ただし `.claude/worktrees/` または `/tmp/` 配下の worktree branch では commit と PR 作成を許可する
 - `superpowers:executing-plans` または `superpowers:subagent-driven-development` で更新するときは、worktree で commit し、PR まで作成する
-- `usaturn/maatlog-poc` の PR は、課金の都合で CI が失敗するため CI の完了を待たなくてよい。この免除は親リポジトリの PR に限る。`usaturn/maatlog` 側の PR は公開 CI の green を省略しない（`version-export` の CI green ゲートを含む）
+- `usaturn/maatlog-poc` は料金の問題で CI は使わず停止しているため、CI の確認は不要。この免除は親リポジトリの PR に限る。`usaturn/maatlog` 側の PR は公開 CI の green を省略しない（`version-export` の CI green ゲートを含む）
 - デプロイとプロビジョニングは人間が行う。例外として、`version-export` による MaatLog のリリースでは、`usaturn/maatlog-poc` と `usaturn/maatlog` に限り、PR マージ、公開リポジトリへの push、`v*` タグ push、GitHub Release 作成を許可する
 
 ## 開発と検証
