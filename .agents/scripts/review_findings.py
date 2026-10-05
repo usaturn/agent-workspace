@@ -1181,8 +1181,12 @@ def extract_terms(diff_text: str) -> dict[str, list[str]]:
             # ファイルの見出しは diff --git と最初の @@ の間だけで読む。
             # hunk の中の「-- 」で始まる行の削除は「--- 」になるので、見出しと区別する。
             if raw.startswith("--- "):
+                if not raw.startswith(("--- a/", "--- /dev/null")):
+                    raise FindingsError([f"diff header not understood: {raw}"])
                 old_path = raw[6:] if raw.startswith("--- a/") else None
             elif raw.startswith("+++ "):
+                if not raw.startswith(("+++ b/", "+++ /dev/null")):
+                    raise FindingsError([f"diff header not understood: {raw}"])
                 path = raw[6:] if raw.startswith("+++ b/") else old_path
             continue
         if path is None or not raw or raw[0] not in " +-" or _excluded(path):
@@ -1206,7 +1210,11 @@ def extract_terms(diff_text: str) -> dict[str, list[str]]:
 
 def _git_output(root: Path, *args: str, allow_no_match: bool = False) -> str:
     completed = subprocess.run(
-        ["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8", errors="replace"
+        ["git", "-c", "core.quotePath=false", "-C", str(root), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     if completed.returncode == 0 or (allow_no_match and completed.returncode == 1 and not completed.stderr):
         return completed.stdout
@@ -1231,7 +1239,11 @@ def statement_candidates(root: Path, from_rev: str, to_rev: str, *, generated_at
     """修正の差分（``from_rev..to_rev``）の語で ``to_rev`` の文書を検索し、候補ファイルの文書を返す。"""
     start = _resolve(root, from_rev)
     end = _resolve(root, to_rev)
-    terms = extract_terms(_git_output(root, "diff", "-U3", "--no-color", "--no-ext-diff", f"{start}..{end}"))
+    terms = extract_terms(
+        _git_output(
+            root, "diff", "-U3", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", f"{start}..{end}"
+        )
+    )
     hits: dict[str, list[tuple[str, int, str]]] = {term: [] for term in terms}
     if terms:
         arguments = ["grep", "-n", "-w", "-F", "-I", "--no-color"]

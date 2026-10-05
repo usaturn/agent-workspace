@@ -954,6 +954,43 @@ diff --git a/query.sql b/query.sql
     assert terms["ORDERS_TABLE"] == ["query.sql:1"]
 
 
+def test_statement_candidates_ignores_user_diff_prefix_settings(tmp_path: Path) -> None:
+    root = _repo(tmp_path, {"tool.py": "a = 1\n", "README.md": "LIMIT_VALUE を守る\n"})
+    _git(root, "config", "diff.noprefix", "true")
+    _git(root, "config", "diff.mnemonicPrefix", "true")
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"tool.py": "a = LIMIT_VALUE\n"}, "limit")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    assert [candidate["path"] for candidate in document["candidates"]] == ["README.md:1"]
+
+
+def test_statement_candidates_handles_non_ascii_paths(tmp_path: Path) -> None:
+    root = _repo(tmp_path, {"ツール.py": "a = 1\n", "docs/説明.md": "LIMIT_VALUE を守る\n"})
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"ツール.py": "a = LIMIT_VALUE\n"}, "limit")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    assert [candidate["path"] for candidate in document["candidates"]] == ["docs/説明.md:1"]
+    assert document["terms"][0]["origins"] == ["ツール.py:1"]
+
+
+def test_extract_terms_rejects_headers_it_cannot_read() -> None:
+    diff = """\
+diff --git "a/x.py" "b/x.py"
+--- "a/x.py"
++++ "b/x.py"
+@@ -1 +1 @@
+-a = 1
++a = LIMIT_VALUE
+"""
+    with pytest.raises(review_findings.FindingsError) as caught:
+        review_findings.extract_terms(diff)
+    assert "diff header not understood" in caught.value.problems[0]
+
+
 def _duplicate_first_candidate(value: dict[str, Any]) -> None:
     value["candidates"].append(dict(value["candidates"][0]))
 
