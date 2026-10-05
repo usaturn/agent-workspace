@@ -35,7 +35,7 @@ reviews/#<PR>-<ブランチ>/
     └── <HEAD 先頭 12 文字>.planning.json         # 工程の記録
 ```
 
-- 保存先のパスは、短く書くとき `findings/<model>-<HEAD 先頭 12 文字>.json`、`verified/<HEAD 先頭 12 文字>.json`、`verified/<修正後 HEAD 先頭 12 文字>.fix-check.json`、`verified/<HEAD 先頭 12 文字>.planning.json` と書く。
+- 保存先のパスは、短く書くとき `findings/<model>-<HEAD 先頭 12 文字>.json`、`verified/<HEAD 先頭 12 文字>.json`、`verified/<修正後 HEAD 先頭 12 文字>.fix-check.json`、`verified/<修正後 HEAD 先頭 12 文字>.statement-candidates.json`、`verified/<HEAD 先頭 12 文字>.planning.json` と書く。
 - 直下には `<model>.md` 以外のファイルを置かない。PR 修正ループの成果物の監視（`tools/herdr_pr_review/artifacts.py`）と `tools/review_triage` は直下の `*.md` だけを読むので、`findings/`・`verified/` は loop の動きを変えない（`review_triage` は 2 つのディレクトリを読み飛ばした項目として数える）。
 - 候補一覧はサイクルごとに別のファイルになる（HEAD が名前に入る）。レビューファイルは今までどおり上書きする。
 
@@ -44,7 +44,7 @@ reviews/#<PR>-<ブランチ>/
 | キー | 値 |
 | --- | --- |
 | `schema` | `"review-findings/v1"`。知らない版は拒否する |
-| `kind` | `"candidates"`・`"verified"`・`"planning"` |
+| `kind` | `"candidates"`・`"verified"`・`"planning"`・`"statement_candidates"` |
 | `pr` | `{"repository": "owner/name", "number": 1}` |
 | HEAD | 40 文字（SHA-256 のリポジトリでは 64 文字）の小文字の hex。短い形は 12 文字か `unknown` |
 | 指摘の参照 | `<レビューファイル名から .md を除いたもの>#<指摘 ID>@<検出 HEAD の 12 文字か unknown>`。判断の記録（review-records 2.1 節）の `sources` と同じ書き方。段階2 の一覧にある `.md` 付きの参照も、`stats` は同じ指摘として数える |
@@ -563,7 +563,7 @@ review-verify の修正の確認（`fix_check`）が、`statement-candidates` �
 | `common_terms` | ○ | ヒットが多すぎて候補にしなかった語 `[{"term", "count"}]` |
 | `candidates` | ○ | 文書の行の候補 `[{"id": "S-1", "path": "<path>:<line>", "terms": [...], "text"}]`。`id` は `S-1` からの連番。同じ行に複数の語が当たったときは 1 つにまとめる。`text` は行の本文（長いときは切り詰める） |
 
-- 語の取り出し: `git diff -U3` の差分から取り出す。コードのファイル（テスト・評価・fixture のディレクトリを除く）では、変更行と前後の文脈行から状態名（大文字の識別子）・識別子の形の文字列リテラル・CLI オプションを、変更行だけから識別子らしい語（`_` や `.` を含む語、`camelCase` など）を取り出す。文書のファイル（`.md`・`.rst`）では、削除行のコードスパンを取り出す。
+- 語の取り出し: `git diff -U3` の差分から取り出す。コードのファイル（テスト・評価・fixture のディレクトリを除く）では、変更行と前後の文脈行から状態名（大文字の識別子）・識別子の形の文字列リテラル・CLI オプションを、変更行だけから識別子らしい語（`_` を含む語、`camelCase` など大文字小文字の混じる語。`.` を含む語は、文字列リテラルとコードスパンから取る場合だけ）を取り出す。文書のファイル（`.md`・`.rst`）では、削除行のコードスパンを取り出す。
 - 検索の範囲: 修正後の HEAD の `.md`・`.rst` を、語の単語一致で `git grep` する。テスト・評価・fixture のディレクトリの文書は除く。
 - `common_terms`: 1 つの語のヒット行が `COMMON_TERM_LIMIT`（30）を超える語は、どこにでも出る語とみなして候補にせず、語と件数だけを `common_terms` に残す。候補が膨らんで判定が雑になるのを避けるための上限である。
 
