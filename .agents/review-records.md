@@ -64,7 +64,7 @@
 | 判断の記録 | `planner` の `model`・`runtime`・`agent_id`、`seats[]` の `review_file`・`model`・`runtime` |
 | 状況コメント | 見出し `## review-fix-planning（<モデル識別子>）` と、席構成の表のモデル・ランタイムの列 |
 | 集約の結果（8.1 節） | 判断の履歴の 1 件ごとの `planner_model` |
-| D1 の再現（5 章） | `d1.reproduced_by`（再現した席の指摘の参照、または `planner`） |
+| D1 の再現（5 章） | `d1.reproduced_by`（再現した席の指摘の参照、`planner`、または review-verify の確認担当 `verifier`） |
 
 - モデル識別子は、ランタイムが提示する正確な値を使う。推測・短縮・一般化しない。
 - `planner.agent_id` は、`planner.model` の `/` と半角空白を `-` にし、連続する `-` を 1 つにまとめた値である（`review_records.py` の `agent_id_for`）。状況コメントのマーカーもこの値を使う。
@@ -179,7 +179,7 @@ loop のレビュアーは、同じ根拠の行を sidecar の `content` に入�
 
 利用者が 2026-10-01 に決めた D1（案 B。[#493 のコメント](https://github.com/usaturn/maatlog-poc/issues/493#issuecomment-5926373389)）を、次の 4 つの条件で判定する。4 つすべてを満たす指摘は、重大度の表記にかかわらず Fix にする。満たすかどうかは、planner がコミット済みの現行 HEAD で確かめる。
 
-1. **再現の記録がある。** PR のコミット済みの head で実行した再現について、コマンド・場所・条件・結果が残っている。記録は、レビュアーのもの（レビューファイルの `再現`）でも、planner のもの（判断の記録の `d1.reproduction`）でもよい。推論を再現として書かない。
+1. **再現の記録がある。** PR のコミット済みの head で実行した再現について、コマンド・場所・条件・結果が残っている。記録は、レビュアーのもの（レビューファイルの `再現`）でも、planner のもの（判断の記録の `d1.reproduction`）でも、review-verify の確認担当のもの（確認済みの一覧の再現を、判断の記録の `d1.reproduction` に写したもの）でもよい。推論を再現として書かない。
 2. **利用経路が通常である。** 入口・入力・環境のすべてが、普段の利用で起きる範囲にある。
    - 入口: 文書化された操作（CLI、スキルの手順、またはそれらから呼ばれる関数）。入口からは渡せない値で内部の関数を直接呼ぶ再現は含めない。
    - 入力: 普段の利用で生じる入力。例: レビュアーが書く複数行の指摘本文、サポートしているリポジトリの PR。
@@ -259,7 +259,7 @@ Decided findings にある指摘は、この巡の入力に含めない（判断
 | `reason` | 自由記述 | 必須 | 判断の理由。Fix は採用の基準を書く |
 | `revisit_when` | 自由記述 | `state` が `skip` のとき必須。それ以外では書かない | 見直す条件 |
 | `unverified_reason` | 自由記述 | `state` が `unverified` のとき必須。それ以外では書かない | 足りない確認 |
-| `d1` | オブジェクト | 任意（`state` が `fix` で、`pr_relation` が `introduced` か `surfaced` のときだけ） | `reproduced_by`（この判断の `sources` にある参照か `planner`）・`usage_path`（入口・入力・環境）・`result_kind`（`stop` か `wrong_result`）。`reproduced_by` が `planner` なら、`reproduction`（`commands`（1 件以上）・`place`・`conditions`・`result`）が必須 |
+| `d1` | オブジェクト | 任意（`state` が `fix` で、`pr_relation` が `introduced` か `surfaced` のときだけ） | `reproduced_by`（この判断の `sources` にある参照、`planner`、または `verifier`）・`usage_path`（入口・入力・環境）・`result_kind`（`stop` か `wrong_result`）。`reproduced_by` が `planner` か `verifier` なら、`reproduction`（`commands`（1 件以上）・`place`・`conditions`・`result`）が必須。`verifier` は review-verify の確認担当で、`reproduction` には確認済みの一覧（[review-findings](review-findings.md)）の再現を写す。判断の記録にはローカルのパスを含めないので、一覧のファイルは参照しない |
 | `carry_over` | オブジェクト | 任意（`state` が `skip` のときだけ） | `issue`（`#<番号>` か Issue の URL）か、`candidate`（別 Issue の候補の一行）のどちらか一方 |
 
 v1 の記録に無い項目（#485 が Spec に残す「変更の種類」「比較に使った base 側のコミット」など）は、planner の Spec に書き、必要なら `reason` にも書く。
@@ -845,7 +845,7 @@ gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
 
 | 対象 | 保つこと |
 | --- | --- |
-| `tools/herdr_pr_review/artifacts.py` | レビューディレクトリに新しいファイルを置かない。レビューファイル名は `<model>.md` のまま |
+| `tools/herdr_pr_review/artifacts.py` | レビューディレクトリの直下には `<model>.md` 以外のファイルを置かない。機械向けの記録は `findings/`・`verified/` の下に置く（形式は [review-findings](review-findings.md)）。レビューファイル名は `<model>.md` のまま |
 | PR 修正ループの `_preserve_review_history` | `## Review history` の見出しと 3 つの列を変えない。足す行と節（レビュアーの行、根拠の項目、Decided findings、`U-<n>` の ID）は、表の外に置く |
 | PR 修正ループのレビュアー・planner の入力 | JSON のキーを足さない。根拠は `content` の本文に、判断の理由は `reason`・`decision_reason` の本文に書く |
 | PR 修正ループの進捗コメント | 記録なしの投稿の規則を保ち、`upsert()` の呼び出し方を変えない |

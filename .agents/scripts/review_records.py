@@ -91,6 +91,8 @@ _DECISION_KEYS = _DECISION_REQUIRED | {
 _D1_REQUIRED = frozenset({"reproduced_by", "usage_path", "result_kind"})
 _D1_KEYS = _D1_REQUIRED | {"reproduction"}
 _REPRODUCTION_KEYS = frozenset({"commands", "place", "conditions", "result"})
+# 判断の記録に再現を写して書く再現者（planner 自身と、review-verify の確認担当）
+_OWN_REPRODUCERS = ("planner", "verifier")
 _CARRY_OVER_KEYS = frozenset({"issue", "candidate"})
 
 
@@ -372,17 +374,17 @@ def _check_d1(problems: _Problems, where: str, value: object, refs: Sequence[str
         return
     _keys(problems, where, d1, _D1_KEYS, _D1_REQUIRED)
     reproduced_by = d1.get("reproduced_by")
-    if "reproduced_by" in d1 and reproduced_by != "planner":
+    if "reproduced_by" in d1 and reproduced_by not in _OWN_REPRODUCERS:
         if not isinstance(reproduced_by, str) or FINDING_REF.fullmatch(reproduced_by) is None:
-            problems.add(f"{where}.reproduced_by", "must be a finding reference or planner")
+            problems.add(f"{where}.reproduced_by", "must be a finding reference, planner, or verifier")
         elif reproduced_by not in refs:
-            problems.add(f"{where}.reproduced_by", "must be one of the decision's sources or planner")
+            problems.add(f"{where}.reproduced_by", "must be one of the decision's sources, planner, or verifier")
     if "usage_path" in d1:
         _text(problems, f"{where}.usage_path", d1["usage_path"], free=True)
     if "result_kind" in d1:
         _choice(problems, f"{where}.result_kind", d1["result_kind"], RESULT_KINDS)
-    if reproduced_by == "planner" and "reproduction" not in d1:
-        problems.add(f"{where}.reproduction", "required when reproduced_by is planner")
+    if reproduced_by in _OWN_REPRODUCERS and "reproduction" not in d1:
+        problems.add(f"{where}.reproduction", "required when reproduced_by is planner or verifier")
     if "reproduction" in d1:
         _check_reproduction(problems, f"{where}.reproduction", d1["reproduction"])
 

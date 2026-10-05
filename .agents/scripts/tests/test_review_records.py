@@ -166,6 +166,8 @@ REPRODUCTION: dict[str, Any] = {
     "result": "ModuleNotFoundError: No module named 'sphinx'（終了コード 4）",
 }
 PLANNER_REPRODUCTION: dict[str, Any] = {**PLANNER_D1, "reproduction": REPRODUCTION}
+VERIFIER_D1: dict[str, Any] = {**PLANNER_D1, "reproduced_by": "verifier"}
+VERIFIER_REPRODUCTION: dict[str, Any] = {**VERIFIER_D1, "reproduction": REPRODUCTION}
 OUTCOME_CHOICES = (
     '"awaiting_approval", "fixes_pushed", "no_fix_needed", "stopped_insufficient_verification", '
     '"stopped_iteration_limit", "stopped_no_progress", "stopped_other"'
@@ -423,8 +425,13 @@ INVALID_RECORDS = [
     ),
     pytest.param(
         set_value("decisions", 0, "d1", value=PLANNER_D1),
-        "decisions[0].d1.reproduction: required when reproduced_by is planner",
+        "decisions[0].d1.reproduction: required when reproduced_by is planner or verifier",
         id="planner-d1-without-reproduction",
+    ),
+    pytest.param(
+        set_value("decisions", 0, "d1", value=VERIFIER_D1),
+        "decisions[0].d1.reproduction: required when reproduced_by is planner or verifier",
+        id="verifier-d1-without-reproduction",
     ),
     pytest.param(
         set_value(
@@ -433,7 +440,7 @@ INVALID_RECORDS = [
             "d1",
             value={**PLANNER_D1, "reproduced_by": "Grok-4.7#M-2@25e76f6c513f"},
         ),
-        "decisions[0].d1.reproduced_by: must be one of the decision's sources or planner",
+        "decisions[0].d1.reproduced_by: must be one of the decision's sources, planner, or verifier",
         id="d1-reproduced-by-another-finding",
     ),
     pytest.param(
@@ -579,6 +586,7 @@ VALID_VARIANTS = [
         id="legacy-seat-with-unknown-runtime",
     ),
     pytest.param(set_value("decisions", 0, "d1", value=PLANNER_REPRODUCTION), id="planner-reproduction-for-d1"),
+    pytest.param(set_value("decisions", 0, "d1", value=VERIFIER_REPRODUCTION), id="verifier-reproduction-for-d1"),
     pytest.param(
         set_value(
             "decisions",
