@@ -780,6 +780,28 @@ def test_cli_stats_reads_cycle_documents_under_verified(tmp_path: Path, capsys: 
     assert json.loads(capsys.readouterr().out)["documents"] == 1
 
 
+def test_cli_stats_skips_lists_other_than_cycle_even_if_they_lack_newer_sections(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    review_dir = tmp_path / "#542-feat-x"
+    _write(review_dir / "verified" / f"{HEAD[:12]}.json", verified())
+    stage2 = fix_check()
+    del stage2["statement_candidates"]
+    _write(review_dir / "verified" / f"{FIX[:12]}.fix-check.json", stage2)
+    _write(review_dir / "verified" / f"{FIX[:12]}.statement-candidates.json", statement_candidates_document())
+    assert review_findings.main(["stats", str(review_dir)]) == 0
+    assert json.loads(capsys.readouterr().out)["documents"] == 1
+
+
+def test_cli_stats_names_the_file_of_an_invalid_cycle_list(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    review_dir = tmp_path / "#542-feat-x"
+    broken = verified()
+    del broken["reviewed_head"]
+    path = _write(review_dir / "verified" / f"{HEAD[:12]}.json", broken)
+    assert review_findings.main(["stats", str(review_dir)]) == 65
+    assert str(path) in capsys.readouterr().err
+
+
 # --- 文書 -----------------------------------------------------------------------------------------------------
 
 

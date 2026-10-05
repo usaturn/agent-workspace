@@ -9,7 +9,8 @@ JSON の検査・Markdown からの読み取り・突き合わせ・集計を、
 - ``from-markdown FILE``: レビューファイル（Markdown）の指摘を候補一覧の形に読み取る
 - ``check-pair MARKDOWN JSON``: レビューファイルと候補一覧の指摘が一致するかを確かめる
 - ``statement-candidates``: 修正の差分の語で、条件を述べている文書の候補を列挙する
-- ``stats DIR...``: レビューディレクトリの確認済みの一覧から、レビュアーごとの精度を集計する
+- ``stats DIR...``: レビューディレクトリの ``mode: cycle`` の確認済みの一覧から、レビュアーごとの精度を集計する
+  （ほかの一覧は集計も検査もしない）
 """
 
 from __future__ import annotations
@@ -1477,10 +1478,22 @@ def _read_json(path: Path) -> object:
 
 
 def _verified_documents(directories: Sequence[Path]) -> list[dict[str, Any]]:
+    """``verified/`` から、集計の対象（``kind: verified``・``mode: cycle``）だけを検査して返す。
+
+    修正の確認・工程の記録・候補一覧は集計しないので、検査もしない。
+    段階 2 までに作った一覧が、後から足した必須の節を持たなくても止まらないようにする。
+    """
     documents: list[dict[str, Any]] = []
     for directory in directories:
         for path in sorted((directory / "verified").glob("*.json")):
-            documents.append(validate_document(_read_json(path)))
+            value = _read_json(path)
+            document = _mapping(value)
+            if document is not None and not (document.get("kind") == "verified" and document.get("mode") == "cycle"):
+                continue
+            try:
+                documents.append(validate_document(value))
+            except FindingsError as error:
+                raise FindingsError([f"{path}: {problem}" for problem in error.problems]) from error
     return documents
 
 
