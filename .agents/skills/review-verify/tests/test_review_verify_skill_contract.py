@@ -189,3 +189,10 @@ def test_statement_sites_are_searched_by_old_wording_and_state_names(skill: Path
         assert "状態・操作・コマンドの名前" in part
     assert "書き換える前の記述の語" in fix_check
     assert "git -C \"$MAIN_ROOT\" diff <from>..<to> --" in fix_check
+
+
+@pytest.mark.parametrize("skill", SKILLS)
+def test_narrowed_conditions_flag_unconditional_statements(skill: Path) -> None:
+    fix_check = section(read(skill), "修正の確認（`mode: fix_check`）")
+    assert "条件を狭めた" in fix_check
+    assert "条件なしで述べている箇所" in fix_check
