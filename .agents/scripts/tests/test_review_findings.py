@@ -345,6 +345,12 @@ def test_check_statement_judgments_reports_a_different_to() -> None:
     assert any("to" in problem for problem in _judgment_problems(document, candidates_value))
 
 
+def test_check_statement_judgments_reports_a_different_from() -> None:
+    document, candidates_value = judged_pair()
+    candidates_value["from"] = BASE
+    assert any("fix_check.from" in problem for problem in _judgment_problems(document, candidates_value))
+
+
 def test_check_statement_judgments_requires_inconsistent_sites_in_findings() -> None:
     document, candidates_value = judged_pair()
     document["findings"][0]["statement_sites"] = []
@@ -802,6 +808,23 @@ def test_cli_stats_names_the_file_of_an_invalid_cycle_list(tmp_path: Path, capsy
     assert str(path) in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "mutation",
+    [_drop("kind"), _drop("mode"), _set("verifed", "kind"), _set("cylce", "mode")],
+    ids=["kind-missing", "mode-missing", "kind-misspelled", "mode-misspelled"],
+)
+def test_cli_stats_stops_at_a_list_whose_kind_or_mode_is_unknown(
+    mutation: Mutation, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    review_dir = tmp_path / "#542-feat-x"
+    _write(review_dir / "verified" / f"{FIX[:12]}.fix-check.json", fix_check())
+    broken = verified()
+    mutation(broken)
+    path = _write(review_dir / "verified" / f"{HEAD[:12]}.json", broken)
+    assert review_findings.main(["stats", str(review_dir)]) == 65
+    assert str(path) in capsys.readouterr().err
+
+
 # --- 文書 -----------------------------------------------------------------------------------------------------
 
 
@@ -1027,6 +1050,38 @@ def test_statement_candidates_merges_terms_on_the_same_line(tmp_path: Path) -> N
     assert document["candidates"][0]["terms"] == ["LEFT_SIDE", "RIGHT_SIDE"]
 
 
+def test_statement_candidates_does_not_count_a_term_inside_a_longer_word(tmp_path: Path) -> None:
+    root = _repo(tmp_path, {"tool.py": "a = 1\n", "README.md": "LIMIT_VALUE を守る\n\nLIMIT は上限\n"})
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"tool.py": "a = LIMIT_VALUE + LIMIT\n"}, "limit")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    assert [(candidate["path"], candidate["terms"]) for candidate in document["candidates"]] == [
+        ("README.md:1", ["LIMIT_VALUE"]),
+        ("README.md:3", ["LIMIT"]),
+    ]
+
+
+def test_statement_candidates_finds_terms_containing_regex_characters(tmp_path: Path) -> None:
+    spans = ["load_all()", "cfg[key_name]", "^ANCHOR_X$", "a_b+c*d?", "x_y{2}|z", "path\\to_file", "conf.d_x"]
+    root = _repo(
+        tmp_path,
+        {
+            "guide.md": "".join(f"`{span}` を使う。\n" for span in spans),
+            "README.md": "".join(f"{span} の形\n\n" for span in spans),
+        },
+    )
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"guide.md": "使わない。\n"}, "rewrite")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    assert [(candidate["path"], candidate["terms"]) for candidate in document["candidates"]] == [
+        (f"README.md:{2 * index + 1}", [span]) for index, span in enumerate(spans)
+    ]
+
+
 def test_statement_candidates_ignores_documents_under_excluded_directories(tmp_path: Path) -> None:
     root = _repo(
         tmp_path,
@@ -1108,6 +1163,42 @@ diff --git a/query.sql b/query.sql
     terms = review_findings.extract_terms(diff)
     assert terms["LEGACY_TABLE"] == ["query.sql:1"]
     assert terms["ORDERS_TABLE"] == ["query.sql:1"]
+
+
+def test_extract_terms_places_lines_of_a_deleted_file_where_they_were() -> None:
+    diff = """\
+diff --git a/legacy.py b/legacy.py
+deleted file mode 100644
+index 1111111..0000000
+--- a/legacy.py
++++ /dev/null
+@@ -1,2 +0,0 @@
+-import os
+-MODE = "LEGACY_MODE"
+"""
+    assert review_findings.extract_terms(diff)["LEGACY_MODE"] == ["legacy.py:2"]
+
+
+def test_extract_terms_places_removed_lines_in_the_old_file() -> None:
+    diff = """\
+diff --git a/old_tool.py b/new_tool.py
+similarity index 80%
+rename from old_tool.py
+rename to new_tool.py
+--- a/old_tool.py
++++ b/new_tool.py
+@@ -10,4 +10,3 @@
+ KEEP_BEFORE = 0
+-REMOVED_ONE = 1
+-REMOVED_TWO = 2
++ADDED_ONE = 1
+ KEEP_AFTER = 3
+"""
+    terms = review_findings.extract_terms(diff)
+    assert terms["REMOVED_ONE"] == ["old_tool.py:11"]
+    assert terms["REMOVED_TWO"] == ["old_tool.py:12"]
+    assert terms["ADDED_ONE"] == ["new_tool.py:11"]
+    assert terms["KEEP_AFTER"] == ["new_tool.py:12"]
 
 
 def test_statement_candidates_ignores_user_diff_prefix_settings(tmp_path: Path) -> None:

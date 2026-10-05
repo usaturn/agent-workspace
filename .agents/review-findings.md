@@ -9,8 +9,8 @@
 | ファイル | 書く | 読む |
 | --- | --- | --- |
 | 候補一覧（`kind: "candidates"`） | pr-review（レビュアーごと） | review-verify |
-| 確認済みの一覧（`kind: "verified"`） | review-verify | review-fix-planning、`stats` |
-| 工程の記録（`kind: "planning"`） | review-fix-planning | `stats`、精度の改善の分析 |
+| 確認済みの一覧（`kind: "verified"`） | review-verify | review-fix-planning、`stats`（サイクルの確認だけ） |
+| 工程の記録（`kind: "planning"`） | review-fix-planning | 精度の改善の分析 |
 | 文書の候補（`kind: "statement_candidates"`） | review-verify（fix_check が `statement-candidates` で書く） | review-verify（判定の突き合わせ）、`validate` |
 
 - 指摘の欄（再現・利用経路・結果の種類・PR 起因・同種箇所・前回の修正との関係・見直しの根拠）の意味と値の決め方は、[review-records](review-records.md) 4.2 節に従う。この文書は、それを JSON で書くときの値の対応だけを定める。
@@ -272,7 +272,7 @@ review-verify が書く。サイクルの確認（`mode: "cycle"`）は HEAD ご
 `validate <fix-check.json>` は、同じディレクトリの候補ファイルを読んで次を突き合わせる。候補ファイルが無ければ終了コード 66 で終わる。
 
 - 候補ファイルの全候補が、いずれかの `judgments[].ids` に 1 回ずつ現れる（判定漏れ・重複・存在しない ID を問題にする）。
-- 候補ファイルの `to` が `fix_check.to` と一致する。
+- 候補ファイルの `from`・`to` が、`fix_check.from`・`fix_check.to` と一致する。
 - `inconsistent` と判定した候補の `path` は、いずれかの指摘の `statement_sites` に `inconsistent` で載っている。
 
 精度の改善に使う記録（`accuracy`）:
@@ -559,12 +559,12 @@ review-verify の修正の確認（`fix_check`）が、`statement-candidates` �
 | `schema`・`kind` | ○ | 3 章と同じ。`kind` は `"statement_candidates"` |
 | `from`・`to` | ○ | 差分の両端のコミット（完全なハッシュ）。`to` は修正後の HEAD |
 | `generated_at` | ○ | 書いた時刻（UTC、`YYYY-MM-DDTHH:MM:SSZ`） |
-| `terms` | ○ | 差分から取り出した語 `[{"term", "origins": ["<path>:<line>", ...]}]` |
+| `terms` | ○ | 差分から取り出した語 `[{"term", "origins": ["<path>:<line>", ...]}]`。`origins` は語の出どころで、追加行・文脈行は `to` の位置、削除行は `from` の位置（削除される前にあった行）を書く |
 | `common_terms` | ○ | ヒットが多すぎて候補にしなかった語 `[{"term", "count"}]` |
 | `candidates` | ○ | 文書の行の候補 `[{"id": "S-1", "path": "<path>:<line>", "terms": [...], "text"}]`。`id` は `S-1` からの連番。同じ行に複数の語が当たったときは 1 つにまとめる。`text` は行の本文（長いときは切り詰める） |
 
 - 語の取り出し: `git diff -U3` の差分から取り出す。コードのファイル（テスト・評価・fixture のディレクトリを除く）では、変更行と前後の文脈行から状態名（大文字の識別子）・識別子の形の文字列リテラル・CLI オプションを、変更行だけから識別子らしい語（`_` を含む語、`camelCase` など大文字小文字の混じる語。`.` を含む語は、文字列リテラルとコードスパンから取る場合だけ）を取り出す。文書のファイル（`.md`・`.rst`）では、削除行のコードスパンを取り出す。
-- 検索の範囲: 修正後の HEAD の `.md`・`.rst` を、語の単語一致で `git grep` する。テスト・評価・fixture のディレクトリの文書は除く。
+- 検索の範囲: 修正後の HEAD の `.md`・`.rst` から、語が単語として現れる行（語の前後が英数字・`_` でない）を探す。テスト・評価・fixture のディレクトリの文書は除く。
 - `common_terms`: 1 つの語のヒット行が `COMMON_TERM_LIMIT`（30）を超える語は、どこにでも出る語とみなして候補にせず、語と件数だけを `common_terms` に残す。候補が膨らんで判定が雑になるのを避けるための上限である。
 
 <!-- review-findings:example statement_candidates -->
@@ -687,7 +687,7 @@ uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" stats 
 
 - `review_findings.py validate` は形式（キー・値・条件付きの必須）を確かめる。修正の確認の一覧（`fix-check.json`）だけは、同じディレクトリの候補ファイルとの突き合わせ（5 章）も行う。どの指摘で `再現` などを書くかの規則（4.2 節）は写さない。
 - `review_findings.py check-pair` は、レビューファイルの Critical〜Info の節の指摘と、Unverified candidates の ID を比べる。JSON の `locations` の各値が、レビューファイルの `位置` の行に含まれることを確かめる。
-- `review_findings.py stats` は、各ディレクトリの `verified/*.json` を検査してから、`mode: cycle` の一覧だけを集計する。誤った指摘の割合（再現しなかった数 ÷（再現した数＋再現しなかった数））、見逃しの数、遅れた発見の数（`late_detection` が真の確認済みの指摘を報告した数）、重大度のずれ（レビュアーの重大度と判断に使った重大度が違う件数）を、モデル・ランタイム・スキルの版ごとに出す。
+- `review_findings.py stats` は、各ディレクトリの `verified/*.json` のうち `mode: cycle` の一覧だけを検査して集計し、誤った指摘の割合（再現しなかった数 ÷（再現した数＋再現しなかった数））、見逃しの数、遅れた発見の数（`late_detection` が真の確認済みの指摘を報告した数）、重大度のずれ（レビュアーの重大度と判断に使った重大度が違う件数）を、モデル・ランタイム・スキルの版ごとに出す。集計しない一覧（修正の確認・工程の記録・文書の候補・候補一覧）は、検査せずに読み飛ばす。`kind`・`mode` が無い一覧や知らない値の一覧は、サイクルの確認の一覧の書き損じとみなして検査し、終了コード 65 で止まる。
 
 ## 8. 互換と、形式を変えるとき
 

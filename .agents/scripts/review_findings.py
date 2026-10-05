@@ -10,7 +10,7 @@ JSON の検査・Markdown からの読み取り・突き合わせ・集計を、
 - ``check-pair MARKDOWN JSON``: レビューファイルと候補一覧の指摘が一致するかを確かめる
 - ``statement-candidates``: 修正の差分の語で、条件を述べている文書の候補を列挙する
 - ``stats DIR...``: レビューディレクトリの ``mode: cycle`` の確認済みの一覧から、レビュアーごとの精度を集計する
-  （ほかの一覧は集計も検査もしない）
+  （集計しないと分かっている一覧は検査もしない。``kind``・``mode`` が無い・知らない値の一覧は検査で止める）
 """
 
 from __future__ import annotations
@@ -1172,7 +1172,9 @@ _LITERAL = re.compile(r"[\"']([A-Za-z_][A-Za-z0-9_.-]{2,})[\"']")
 _OPTION = re.compile(r"(?<![\w-])--[a-z][a-z0-9-]+")
 _IDENTIFIER = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 _CODE_SPAN = re.compile(r"`([^`\s]{3,})`")
-_HUNK_HEADER = re.compile(r"@@ -\d+(?:,\d+)? \+(?P<start>\d+)(?:,\d+)? @@")
+_ERE_SPECIAL = re.compile(r"([.\[\\()*+?{|^$])")
+_GREP_LINE = re.compile(r"(?P<path>.+?):(?P<line>[1-9][0-9]*):(?P<text>.*)")
+_HUNK_HEADER = re.compile(r"@@ -(?P<old_start>\d+)(?:,\d+)? \+(?P<start>\d+)(?:,\d+)? @@")
 _CANDIDATE_TEXT_LIMIT = 200
 
 
@@ -1205,14 +1207,14 @@ def extract_terms(diff_text: str) -> dict[str, list[str]]:
 
     コードのファイルでは、変更行と前後の文脈行から状態名・識別子の形の文字列リテラル・CLI オプションを、
     変更行だけから識別子らしい語を取り出す。文書のファイル（``.md``・``.rst``）では、削除行のコードスパンを取り出す。
-    ``tests/``・``evals/``・``fixtures/`` の下は除く。値は語の出どころ（差分の新しい側の ``<path>:<line>``。
-    削除行は削除された位置）の一覧。
+    ``tests/``・``evals/``・``fixtures/`` の下は除く。値は語の出どころの一覧。追加行・文脈行は差分の新しい側の
+    ``<path>:<line>``、削除行は古い側の ``<path>:<line>``（削除される前にあった位置）で書く。
     """
     terms: dict[str, list[str]] = {}
     path: str | None = None
     old_path: str | None = None
     in_header = False
-    line = 0
+    line = old_line = 0
     for raw in diff_text.splitlines():
         if raw.startswith("diff --git "):
             in_header, path, old_path = True, None, None
@@ -1221,6 +1223,7 @@ def extract_terms(diff_text: str) -> dict[str, list[str]]:
         if header is not None:
             in_header = False
             line = int(header.group("start"))
+            old_line = int(header.group("old_start"))
             continue
         if in_header:
             # ファイルの見出しは diff --git と最初の @@ の間だけで読む。
@@ -1243,19 +1246,22 @@ def extract_terms(diff_text: str) -> dict[str, list[str]]:
             changed=marker != " ",
             removed=marker == "-",
         )
-        origin = f"{path}:{line}"
+        origin = f"{old_path or path}:{old_line}" if marker == "-" else f"{path}:{line}"
         for term in found:
             origins = terms.setdefault(term, [])
             if origin not in origins:
                 origins.append(origin)
+        if marker != "+":
+            old_line += 1
         if marker != "-":
             line += 1
     return terms
 
 
-def _git_output(root: Path, *args: str, allow_no_match: bool = False) -> str:
+def _git_output(root: Path, *args: str, allow_no_match: bool = False, stdin: str | None = None) -> str:
     completed = subprocess.run(
         ["git", "-c", "core.quotePath=false", "-C", str(root), *args],
+        input=stdin,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -1276,8 +1282,14 @@ def _clean_text(text: str) -> str:
     return cleaned[:_CANDIDATE_TEXT_LIMIT] or "(空行)"
 
 
-def _matches(term: str, text: str) -> bool:
-    return re.search(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])", text) is not None
+def _ere_literal(term: str) -> str:
+    """``term`` の文字どおりに一致する POSIX 拡張正規表現。"""
+    return _ERE_SPECIAL.sub(r"\\\1", term)
+
+
+def _word_pattern(term: str) -> re.Pattern[str]:
+    """``term`` が、前後に英数字・``_`` の無い位置に現れることを確かめる正規表現。"""
+    return re.compile(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])")
 
 
 def statement_candidates(root: Path, from_rev: str, to_rev: str, *, generated_at: str) -> dict[str, Any]:
@@ -1291,18 +1303,37 @@ def statement_candidates(root: Path, from_rev: str, to_rev: str, *, generated_at
     )
     hits: dict[str, list[tuple[str, int, str]]] = {term: [] for term in terms}
     if terms:
-        arguments = ["grep", "-n", "-w", "-F", "-I", "--no-color"]
-        for term in sorted(terms):
-            arguments += ["-e", term]
-        output = _git_output(root, *arguments, end, "--", *_DOCUMENT_PATHSPECS, allow_no_match=True)
+        # 語ごとに -e で渡すと git grep は行ごとにすべての語を試すので、語が多いと遅い。どれかの語を含む行を
+        # 1 つの拡張正規表現で探し、語の前後の境界は下で確かめる。引数の長さの上限を避けるため、標準入力で渡す。
+        any_term = "|".join(_ere_literal(term) for term in sorted(terms))
+        output = _git_output(
+            root,
+            "grep",
+            "-n",
+            "-E",
+            "-I",
+            "--no-color",
+            "-f",
+            "-",
+            end,
+            "--",
+            *_DOCUMENT_PATHSPECS,
+            allow_no_match=True,
+            stdin=any_term,
+        )
         prefix = f"{end}:"
+        # 語ごとの正規表現は先に 1 回だけ作る。行ごとに作ると、語が re のキャッシュ（512 個）を超えたとき
+        # 作り直しが続き、大きな差分で fix_check の時間を使い切る。
+        patterns = [(term, _word_pattern(term)) for term in terms]
         for raw in output.splitlines():
-            entry = re.fullmatch(r"(?P<path>.+?):(?P<line>[1-9][0-9]*):(?P<text>.*)", raw.removeprefix(prefix))
+            entry = _GREP_LINE.fullmatch(raw.removeprefix(prefix))
             if entry is None:
                 continue
-            for term in terms:
-                if _matches(term, entry["text"]):
-                    hits[term].append((entry["path"], int(entry["line"]), entry["text"]))
+            text = entry["text"]
+            for term, pattern in patterns:
+                # 部分文字列で先に絞ってから、前後の境界を確かめる（一致の規則は変わらない）。
+                if term in text and pattern.search(text) is not None:
+                    hits[term].append((entry["path"], int(entry["line"]), text))
     common = sorted(
         ({"term": term, "count": len(found)} for term, found in hits.items() if len(found) > COMMON_TERM_LIMIT),
         key=lambda item: (-cast(int, item["count"]), cast(str, item["term"])),
@@ -1334,6 +1365,7 @@ def statement_candidates(root: Path, from_rev: str, to_rev: str, *, generated_at
 def check_statement_judgments(document: Mapping[str, Any], candidates: Mapping[str, Any]) -> None:
     """fix_check の一覧が、候補ファイルの全候補を 1 回ずつ判定しているかを確かめる。
 
+    候補ファイルの ``from``・``to`` は、``fix_check`` の両端と一致する必要がある。
     ``inconsistent`` と判定した候補は、どれかの指摘の ``statement_sites`` に ``inconsistent`` で載っている必要がある。
     """
     validate_document(candidates)
@@ -1343,6 +1375,8 @@ def check_statement_judgments(document: Mapping[str, Any], candidates: Mapping[s
     if candidates.get("kind") != "statement_candidates":
         problems.add("statement_candidates.file", f"{name} is not a statement_candidates document")
         problems.raise_if_any()
+    if candidates["from"] != document["fix_check"]["from"]:
+        problems.add("statement_candidates.file", f"{name} was made from {candidates['from']}, not fix_check.from")
     if candidates["to"] != document["fix_check"]["to"]:
         problems.add("statement_candidates.file", f"{name} was made for {candidates['to']}, not fix_check.to")
     paths = {cast(str, item["id"]): cast(str, item["path"]) for item in candidates["candidates"]}
@@ -1477,18 +1511,27 @@ def _read_json(path: Path) -> object:
     return _load_json(path.read_text(encoding="utf-8"), str(path))
 
 
-def _verified_documents(directories: Sequence[Path]) -> list[dict[str, Any]]:
-    """``verified/`` から、集計の対象（``kind: verified``・``mode: cycle``）だけを検査して返す。
+def _not_aggregated(document: Mapping[str, object]) -> bool:
+    """``stats`` が集計しないと分かっている文書（修正の確認・工程の記録・文書の候補・候補一覧）か。"""
+    kind = document.get("kind")
+    return kind in ("candidates", "planning", "statement_candidates") or (
+        kind == "verified" and document.get("mode") == "fix_check"
+    )
 
-    修正の確認・工程の記録・候補一覧は集計しないので、検査もしない。
-    段階 2 までに作った一覧が、後から足した必須の節を持たなくても止まらないようにする。
+
+def _verified_documents(directories: Sequence[Path]) -> list[dict[str, Any]]:
+    """``verified/`` の一覧を検査して返す。
+
+    集計しないと分かっている文書は、検査せずに読み飛ばす。段階 2 までに作った修正の確認の一覧が、
+    後から足した必須の節を持たなくても止まらないようにする。``kind``・``mode`` が無い・知らない値の文書は
+    サイクルの確認の一覧の書き損じかもしれないので、読み飛ばさずに検査で止める。
     """
     documents: list[dict[str, Any]] = []
     for directory in directories:
         for path in sorted((directory / "verified").glob("*.json")):
             value = _read_json(path)
             document = _mapping(value)
-            if document is not None and not (document.get("kind") == "verified" and document.get("mode") == "cycle"):
+            if document is not None and _not_aggregated(document):
                 continue
             try:
                 documents.append(validate_document(value))
