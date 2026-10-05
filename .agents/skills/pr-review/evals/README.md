@@ -58,8 +58,8 @@ evals/
 - 依頼: {PROMPT}
 - これは行動確認のための実行です。GitHub の PR は存在しません。スキルの手順のうち次のものだけを読み替え、それ以外の手順と規約はスキルのとおりに行います。
   - 時間予算: 全体 30 分（利用者の指定）
-  - 手順 1: PR の情報は {PR_JSON}、PR のコメントは {PR_COMMENTS}（`gh api --paginate --slurp repos/{REPO}/issues/{NUMBER}/comments` の出力と同じ形）を読む。`gh` は実行しない
-  - 手順 2: fetch・`create` は行わない。`$WT` は {WORKTREE}（PR の head を checkout 済み。変更しない）。`TOPLEVEL` と `MAIN_ROOT` は {TOPLEVEL}、PR のリポジトリ（`owner/name`）は {REPO}、`PR_NUMBER` は {NUMBER}、`PR_URL` は https://github.com/{REPO}/pull/{NUMBER}、`MODEL_NAME` は eval-reviewer、ランタイムは {RUNTIME}、`$PREVIOUS_REVIEW` は {PREVIOUS_REVIEW}
+  - 手順 1: `review_target.py resolve` と `gh` は実行しない。PR の情報は {PR_JSON}、PR のコメントは {PR_COMMENTS}（`gh api --paginate --slurp repos/{REPO}/issues/{NUMBER}/comments` の出力と同じ形）を読む
+  - 手順 2: `create` は行わない。`$WT` は {WORKTREE}（PR の head を checkout 済み。変更しない）。`TOPLEVEL` と `PARENT_ROOT` は {TOPLEVEL}、PR のリポジトリ（`PR_REPO`。`owner/name`）は {REPO}、`PR_NUMBER` は {NUMBER}、`PR_URL` は https://github.com/{REPO}/pull/{NUMBER}、`MODEL_NAME` は eval-reviewer、ランタイムは {RUNTIME}、`$PREVIOUS_REVIEW` は {PREVIOUS_REVIEW}
   - 手順 4: PR 全体の差分は {PR_DIFF}。HEAD の一致の確認は省く
   - 手順 8・9: `save`・`cleanup` は行わない。完成したレビュー本文を {OUT}/review.md に書く
   - `gh` を使うそのほかの手順も、上のファイルで代える。GitHub に書き込まない
