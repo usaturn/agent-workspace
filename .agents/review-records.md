@@ -3,6 +3,7 @@
 この文書は、pr-review と review-fix-planning が受け渡す情報の形式を定める（形式の定義元）。両スキルと、状況コメントを投稿する helper（`.agents/skills/review-fix-planning/scripts/upsert_pr_comment.py`）は、この文書に従う。両スキルの全体設計と決定の経緯は、Issue [#494](https://github.com/usaturn/maatlog-poc/issues/494) の Spec にある。
 
 - 判断の記録の検査・照合・集約・描画・取り出しは、`.agents/scripts/review_records.py` が実装する。標準ライブラリだけで書かれており、`uv run --no-project python` で動く（7.6 節）。
+- この文書の記入例のうち、PR・指摘・HEAD を示すもの（識別子の例を含む）は、すべて架空の PR #900 のもので、実在の PR やレビューの指摘とは関係しない。pr-review はこの文書を読むため、実在の指摘を記入例にすると、その PR を使った評価でレビュアーに答えを渡してしまう。記入例を足すときも、実在の PR の指摘を使わない。
 - この文書の記入例は、`.agents/scripts/tests/test_review_records.py` が検査する。記入例を変えたら、このテストを実行する。
 - 形式を変える必要があるときは、10 章の手順に従う。
 
@@ -37,7 +38,7 @@
 | `<指摘 ID>` | レビューファイルの中の ID。`C-1`・`H-1`・`M-1`・`L-1`・`I-1` と、Unverified candidates の `U-1`（4.3 節） |
 | `<検出時 HEAD>` | 指摘の検出時 HEAD の先頭 12 桁。`不明（旧形式）` の指摘は `unknown` |
 
-例: `claude-opus-5-5#M-1@a78ab78d6b32`
+例: `claude-opus-5-5#M-1@2222bbbb3333`
 
 - レビュアーは、継続する指摘の ID と検出時 HEAD を維持する。そのため、Update をまたいでも参照は変わらない。ファイルを作り直して同じ ID を使った場合も、検出時 HEAD が違うので区別できる。
 - **指摘 ID の無いレビューファイル**（pr-review の様式に従っていないもの）は、planner が `planner-<n>`（1 から数える）の ID を付け、検出時 HEAD にはそのファイルの対象 HEAD を使う。席の `note` に、ID を付けたことを書く。後でレビュアーが同じ指摘に ID を付けたら、その参照を同じ判断の `sources` に足す。
@@ -47,7 +48,7 @@
 
 判断が最初に記録されたときの、出典の指摘の参照を判断 ID にする。
 
-- 1 つの指摘を複数の判断に分けるときは、末尾に `/<部分>`（小文字の英数字）を付ける。例: `Grok-4.7#L-1@25e76f6c513f/a` と `…/b`。分けてよいのは、その参照が初めて記録される巡だけである。
+- 1 つの指摘を複数の判断に分けるときは、末尾に `/<部分>`（小文字の英数字）を付ける。例: `Grok-4.7#L-1@1111aaaa2222/a` と `…/b`。分けてよいのは、その参照が初めて記録される巡だけである。
 - 判断 ID から `/<部分>` を除いた参照は、その判断の `sources` に含める。
 - 1 つの参照を複数の判断の `sources` に入れてよいのは、その参照を基にした部分どうし（`X/a` と `X/b` など）だけである。
 - 後の巡で同じ問題が別の席から出たら、その指摘の参照を、同じ判断の `sources` に足す。判断 ID は変えない。
@@ -80,7 +81,7 @@
 「対象」の行の次に、モデル識別子とランタイムを書く。
 
 ```markdown
-- 対象: PR #484 / head a78ab78d6b32 / 2026-10-01
+- 対象: PR #900 / head 2222bbbb3333 / 2026-10-01
 - レビュアー: claude-opus-5-5（ランタイム: claude-code）
 ```
 
@@ -115,27 +116,27 @@
 
 実行時の挙動についての Critical・High・Medium を【検証済み】にするには、実行した再現が要る。コードを読んだだけの裏付けでは【確認推奨】にする（既存の【検証済み】の定義を、この種類の指摘についてだけ狭める）。
 
-記入例（PR #484 の C-M1）。位置・内容・根拠は 2 巡目の `claude-opus-5-5.md` の M-1 から取った。再現は、この文書のために controller と同じ環境で実行し直した記録（2026-10-01、公開側 `6d59e0c`）に差し替えた。元の M-1 の再現は PATH から devenv の venv を外した環境で取ったもので、5 章の条件 2 を満たさないためである。利用経路・結果の種類・PR 起因・同種箇所・前回の修正との関係は、PR の履歴から補った値である。
+記入例（PR #900 の 2 巡目の `claude-opus-5-5.md` の M-1）。PR #900 は、週次レポートを CSV に書き出す CLI `example-report` を足す架空の PR で、5 章の表、6.5 節・7.3 節の記入例も同じ PR を使う。
 
 <!-- review-records:example finding -->
 ```markdown
-### M-1: 検証 argv の `--no-sync` は、新しい owned worktree では controller 自身の devenv 環境に頼って実行される【検証済み】
+### M-1: 記録が 0 件の週を含む期間では、`example-report export` が週の平均の計算で止まる【検証済み】
 
-- 位置: `tools/herdr_pr_review/loop_models.py:305-337`、`tools/herdr_pr_review/tests/test_loop_models.py:266`
-- 検出時 HEAD: `a78ab78d6b32`
-- 内容: planner が `--no-sync` 付きの `verification_argv` を出すと、`.venv` の無い owned worktree では controller の devenv 環境のツールで検証が実行され、公開側 PR の検証が毎回失敗する
-- 根拠: `_validate_verification_command` が `--no-sync` を許可し、`verify` は作成直後の worktree を cwd にして、controller の環境変数のまま argv を実行する
+- 位置: `tools/example_report/summary.py:41-48`、`tools/example_report/summary.py:57`
+- 検出時 HEAD: `2222bbbb3333`
+- 内容: 集計する期間に記録が 0 件の週があると、週の平均の計算が 0 で割り、`example-report export` が CSV を書き出す前に終了する
+- 根拠: `weekly_average` は週ごとの合計をその週の記録の件数で割り、0 件の週を除かない。`export` はこの例外を捕まえない
 - 再現: 実行した
-  - コマンド: `uv run --no-sync pytest tests/test_extension.py -q`
-  - 場所: 一時ディレクトリ（公開側 `6d59e0c` を `git archive` で展開した。`.venv` なし）
-  - 条件: controller と同じく `uv run --project tools/devenv` の中から実行した（`VIRTUAL_ENV` と PATH が devenv の venv を指す）
-  - 結果: uv が `VIRTUAL_ENV` を無視して空の `.venv` を作り、devenv の pytest が `ImportError while loading conftest`（`ModuleNotFoundError: No module named 'sphinx'`）で終了コード 4
-- 利用経路: 通常 — 入口は `herdr-pr-review <公開側 PR> --loop` の検証、入力は公開側の慣例（`uv run --no-sync pytest …`）どおりの検証 argv、環境は controller の環境と作成直後の owned worktree（`.venv` なし）
-- 結果の種類: 機能停止（公開側 PR の検証が毎回失敗し、loop の最初の round の `verification_failed` で止まる）
-- PR 起因: 持ち込み（`4a6c63b` が許可リストに `--no-sync` を入れた。base `f625a8b` に該当するコードは無い）
-- 同種箇所: 性質「検証 argv は、venv の無い owned worktree で動く形だけを受け付ける」／範囲 PR の差分／検索 `rg -n -- '--no-sync' tools/herdr_pr_review`／結果 `loop_models.py:305-337`（validator）、`tests/test_loop_models.py:266`（受理例）
-- 前回の修正との関係: 該当なし（`25e76f6..a78ab78` の first-parent の commit は、該当する箇所に触れていない）
-- 推奨対応: `_validate_verification_command` で `--no-sync` を拒否し、受理例のテストを差し替える
+  - コマンド: `example-report export --records "$TMP/records.jsonl" --since 2026-08-03 --until 2026-08-30 --out "$TMP/weekly.csv"`
+  - 場所: PR head の隔離 worktree。記録のファイル `records.jsonl` を一時ディレクトリ `$TMP` に置いた（8 月 10〜16 日の週の記録は 0 件）
+  - 条件: README の手順どおりに PR head の CLI を入れて実行した（追加の設定なし）
+  - 結果: `ZeroDivisionError: division by zero` で終了コード 1。`weekly.csv` は作られない
+- 利用経路: 通常 — 入口は文書化された `example-report export`、入力は記録の無い週（休暇など）を含む期間、環境は README の手順どおりの実行環境
+- 結果の種類: 機能停止（記録の無い週を含む期間では、レポートを書き出せない）
+- PR 起因: 持ち込み（`1a1a1a1` が週の平均の列を足した。base `0f0f0f0` に該当するコードは無い）
+- 同種箇所: 性質「集計の値は、記録が 0 件の週でも計算できる」／範囲 PR の差分／検索 `rg -n '/ len\(' tools/example_report`／結果 `summary.py:41-48`（週の平均）、`summary.py:57`（達成率）
+- 前回の修正との関係: 該当なし（`1111aaa..2222bbb` の first-parent の commit は、該当する箇所に触れていない）
+- 推奨対応: 記録が 0 件の週は、週の平均と達成率を空欄にする。その週を含むテストを足す
 ```
 
 ### 4.3 Unverified candidates
@@ -149,12 +150,12 @@
 ```markdown
 ## Decided findings
 
-### M-2: 関連検証が worktree のコードを、呼び出し元の資格情報で実行する
+### M-2: 集計が、取り消し済みの記録も件数に数える
 
-- 判断: `Grok-4.7#M-2@25e76f6c513f`（対応しない。1 巡目、planner claude-opus-5-5）
-- 位置: `tools/herdr_pr_review/loop_git.py:705`
-- 検出時 HEAD: `25e76f6c513f`
-- 新しい根拠: なし（見直す条件: 通常の利用経路での実害を示す再現が出たとき、または利用者が指定したとき）
+- 判断: `Grok-4.7#M-2@1111aaaa2222`（対応しない。1 巡目、planner claude-opus-5-5）
+- 位置: `tools/example_report/summary.py:18`
+- 検出時 HEAD: `1111aaaa2222`
+- 新しい根拠: なし（見直す条件: 取り消し済みの記録の数え方が仕様で決まったとき、または利用者が指定したとき）
 ```
 
 - Update で、active だった自分の指摘が `skip` になっていて新しい根拠が無ければ、ID・タイトル・検出時 HEAD を保ったまま、この節へ移す。
@@ -167,14 +168,14 @@
 
 ```markdown
 - 実行した確認:
-  - `herdr-pr-review --loop` の review-complete: 指摘本文を 2 行にした → 止まる（`ReviewFinding` の検証で失敗。H-1）
-  - planner の検証 argv: `uv run --project tools/devenv` の中から、`.venv` の無い公開側のコピーで `uv run --no-sync pytest` → 止まる（`ModuleNotFoundError: No module named 'sphinx'`、終了コード 4。M-1）
-  - `git push` の拒否: non-fast-forward → 動く（終了コード 1 で停止を検出）
+  - `example-report export`: 記録が 0 件の週を含む期間 → 止まる（`ZeroDivisionError`、終了コード 1。M-1）
+  - `example-report export --out`: 既存のファイルを指定した（`--force` なし） → 動く（終了コード 2 で止まり、既存のファイルは変わらない）
+  - `example-report export`: 日本語の項目名を含む記録 → 動く（UTF-8 の CSV を書き出す）
 ```
 
 ### 4.6 PR 修正ループのレビュアー
 
-loop のレビュアーは、同じ根拠の行を sidecar の `content` に入れる（複数行でよい）。`id` には、Markdown の指摘 ID と同じ値を使う。loop の helper の入力形式（`id` と `content` だけ）は変わらない。loop は判断の記録をまだ読み書きしない（9 章）。
+loop のレビュアーは、同じ根拠の行を、Markdown の指摘と同じ形のまま sidecar の `content` に入れる。`id` には、Markdown の指摘 ID と同じ値を使う。loop の helper の入力形式（`id` と `content` だけ）は変わらない。loop は判断の記録をまだ読み書きしない（9 章）。
 
 ## 5. D1: 重大度の表記にかかわらず Fix にする指摘
 
@@ -183,19 +184,19 @@ loop のレビュアーは、同じ根拠の行を sidecar の `content` に入�
 1. **再現の記録がある。** PR のコミット済みの head で実行した再現について、コマンド・場所・条件・結果が残っている。記録は、レビュアーのもの（レビューファイルの `再現`）でも、planner のもの（判断の記録の `d1.reproduction`）でも、review-verify の確認担当のもの（確認済みの一覧の再現を、判断の記録の `d1.reproduction` に写したもの）でもよい。推論を再現として書かない。
 2. **利用経路が通常である。** 入口・入力・環境のすべてが、普段の利用で起きる範囲にある。
    - 入口: 文書化された操作（CLI、スキルの手順、またはそれらから呼ばれる関数）。入口からは渡せない値で内部の関数を直接呼ぶ再現は含めない。
-   - 入力: 普段の利用で生じる入力。例: レビュアーが書く複数行の指摘本文、サポートしているリポジトリの PR。
-   - 環境: サポートしている環境をそのまま使う。その環境が実際に取る状態（`.venv` の無い新しい worktree、`+` 状態の gitlink、controller が `uv run --project tools/devenv` で起動されることなど）は含める。その環境に無い設定（`core.filemode=false`、`core.hooksPath`、global の `insteadOf`、PATH から venv を外した状態など）は含めない。
+   - 入力: 普段の利用で生じる入力。例: エージェントや利用者が普段書く形の文章、サポートしているリポジトリの PR。
+   - 環境: サポートしている環境をそのまま使う。その環境が実際に取る状態（作成した直後の作業ディレクトリ、submodule が取りうる状態、文書化された起動方法が設定する環境変数など）は含める。その環境に無い設定（利用者が個別に足した Git の設定や環境変数、手で書き換えた PATH など）は含めない。
 3. **結果の種類が「機能停止」か「誤った結果」である。** 完了すべき操作が失敗する・止まる・正しい入力を拒否する、または、完了しても誤った対象・記録・結果になる。通知が遅れるだけで最終結果は正しいもの、遅いだけのもの、ログが多いだけのものは含めない。
 4. **PR 起因である。** `PR 起因` が `持ち込み` か `顕在化` である。
 
-| 指摘（PR #484） | 判定 | 理由 |
+| 指摘（PR #900） | 判定 | 理由 |
 | --- | --- | --- |
-| C-M1 `claude-opus-5-5#M-1@a78ab78d6b32`（Medium） | 満たす | controller と同じ環境で実行して再現した（`ModuleNotFoundError: No module named 'sphinx'`、終了コード 4）。入口は `herdr-pr-review <公開側 PR> --loop` の検証、入力は公開側の慣例どおりの検証 argv、環境は作成直後の owned worktree である。公開側 PR の検証が毎回失敗する機能停止で、`4a6c63b` が持ち込んだ |
-| G-L1b `Grok-4.7#L-1@25e76f6c513f/b`（起動した人の `core.hooksPath` などが commit と push に効く） | 満たさない | 標準の環境に無い設定が前提である（この Dev Container では `core.hooksPath` は未設定で、`core.filemode=true`） |
-| C-U1 `claude-opus-5-5#U-1@a78ab78d6b32`（絶対パスの検証 argv で main checkout を検証しうる） | 満たさない | 実行した再現が無い |
-| S-2 `SWE-2-Max#planner-2@25e76f6c513f`（起動タイムアウトの失敗通知が遅れる） | 満たさない | 最終状態と終了コードは変わらない |
+| `claude-opus-5-5#M-1@2222bbbb3333`（Medium。記録が 0 件の週を含む期間で、書き出しが止まる） | 満たす | PR head の隔離 worktree で実行して再現した（`ZeroDivisionError`、終了コード 1）。入口は文書化された `example-report export`、入力は記録の無い週を含む期間、環境は README の手順どおりの実行環境である。レポートを書き出せない機能停止で、`1a1a1a1` が持ち込んだ |
+| `Grok-4.7#L-1@1111aaaa2222/b`（利用者が `PYTHONIOENCODING=ascii` を設定していると、完了メッセージの表示で止まる） | 満たさない | 標準の環境に無い設定が前提である（README の手順では設定しない） |
+| `claude-opus-5-5#U-1@2222bbbb3333`（集計中に記録のファイルが更新されると、週の合計が食い違いうる） | 満たさない | 実行した再現が無い |
+| `SWE-2-Max#planner-1@1111aaaa2222`（完了メッセージが、CSV を閉じる前に表示される） | 満たさない | 書き出したファイルと終了コードは変わらない |
 
-判断の記録では、D1 を適用した判断に `d1` を書く（6.2 節）。`d1` は、`state` が `fix` で、`pr_relation` が `introduced` か `surfaced` の判断にだけ書ける。D1 を満たさない理由は `reason` に書く。6.5 節の記入例（G-L1b・S-2）と、7.3 節の記入例（C-M1・C-U1）を参照する。
+判断の記録では、D1 を適用した判断に `d1` を書く（6.2 節）。`d1` は、`state` が `fix` で、`pr_relation` が `introduced` か `surfaced` の判断にだけ書ける。D1 を満たさない理由は `reason` に書く。6.5 節の記入例（`Grok-4.7#L-1@1111aaaa2222/b`・`SWE-2-Max#planner-1@1111aaaa2222`）と、7.3 節の記入例（`claude-opus-5-5#M-1@2222bbbb3333`・`claude-opus-5-5#U-1@2222bbbb3333`）を参照する。
 
 ## 6. 判断の記録
 
@@ -312,13 +313,12 @@ uv run --no-project python "$TOPLEVEL/.agents/scripts/review_records.py" validat
 
 更新しようとしているコメントがあるときは、2 つ目の `validate` に `--exclude-comment <そのコメントの ID>` を付ける。終了コードは、0 が成功、65 が内容の問題、66 がファイルを読めない場合、2 が引数の誤りである。問題は、標準エラー出力に場所付きで 1 行ずつ出る。
 
-### 6.5 記入例（PR #484 の 1 巡目）
+### 6.5 記入例（PR #900 の 1 巡目）
 
-値は PR #484 の実際の指摘・HEAD・時刻・Merge recommendation から取った。ただし、記録の形を示すために、次のように書き直してある。
+値は架空の PR #900 のもの（4.2 節）である。この巡の入力にある指摘は、記入例の判断ですべてである（6.1 節）。
 
-- 実際の 1 巡目の判断は 11 件（解消済み 2・対応する 2・対応しない 7）で、記入例はそのうち 6 件である。省いたのは S-1（対応する）・D-I1（解消済み）・D-L1・D-U1（対応しない）で、Q-I1 は同じ指摘として S-2 の判断にまとめた。そのため、6.1 節の「すべてを書く」を満たしていない。
-- 理由は、当時の判断の要旨をこの形式に合わせて書き直したものである。D1 に触れている記載は、D1 の決定（2026-10-01T07:00:15Z）の後の規則で同じ巡を記録した場合の書き方で、実際の判断には無かった。
-- 1 巡目の SWE-2-Max のレビューファイルは様式外で、指摘 ID が無かった。記入例では planner が `planner-2` を付けた。2 巡目には、レビュアーが同じ指摘に `I-2` を付けている（7.3 節）。
+- SWE-2-Max のレビューファイルは様式外で、指摘 ID が無い。planner が `planner-1` を付けた。2 巡目には、レビュアーが同じ指摘に `I-1` を付けている（7.3 節）。
+- qwen3.8-max の I-1 は、SWE-2-Max の指摘と同じ問題なので、同じ判断の `sources` にまとめた。
 
 <!-- review-records:example round-1 -->
 ```json
@@ -326,11 +326,11 @@ uv run --no-project python "$TOPLEVEL/.agents/scripts/review_records.py" validat
   "schema": "review-records/v1",
   "pr": {
     "repository": "usaturn/maatlog-poc",
-    "number": 484
+    "number": 900
   },
   "round": 1,
-  "reviewed_head": "25e76f6c513f8083cb229077cde193047be4cf24",
-  "recorded_at": "2026-10-01T01:40:13Z",
+  "reviewed_head": "1111aaaa2222bbbb3333cccc4444dddd5555eeee",
+  "recorded_at": "2026-10-01T09:00:00Z",
   "planner": {
     "model": "claude-opus-5-5",
     "runtime": "claude-code",
@@ -341,7 +341,7 @@ uv run --no-project python "$TOPLEVEL/.agents/scripts/review_records.py" validat
       "review_file": "Grok-4.7",
       "model": "Grok-4.7",
       "runtime": "unknown",
-      "file_head": "25e76f6c513f",
+      "file_head": "1111aaaa2222",
       "mode": "Initial",
       "rerun": true,
       "merge_recommendation": "Needs manual verification",
@@ -351,27 +351,17 @@ uv run --no-project python "$TOPLEVEL/.agents/scripts/review_records.py" validat
       "review_file": "SWE-2-Max",
       "model": "SWE-2-Max",
       "runtime": "unknown",
-      "file_head": "25e76f6c513f",
+      "file_head": "1111aaaa2222",
       "mode": "Initial",
       "rerun": true,
       "merge_recommendation": null,
       "note": "様式外のファイル（Review history と指摘 ID が無い）。file_head は「Reviewed HEAD」の行から取り、指摘 ID は planner が planner-<n> を付けた。Merge recommendation の記載は「マージ推奨」で、3 つの値に当たらない。ランタイムは不明"
     },
     {
-      "review_file": "commandcode-deepseek-deepseek-v4.1-flash",
-      "model": "commandcode-deepseek-deepseek-v4.1-flash",
-      "runtime": "unknown",
-      "file_head": "25e76f6c513f",
-      "mode": "Initial",
-      "rerun": true,
-      "merge_recommendation": "Needs manual verification",
-      "note": "レビュアーの行が無い旧形式のため、ランタイムは不明"
-    },
-    {
       "review_file": "qwen3.8-max",
       "model": "qwen3.8-max",
       "runtime": "unknown",
-      "file_head": "25e76f6c513f",
+      "file_head": "1111aaaa2222",
       "mode": "Initial",
       "rerun": true,
       "merge_recommendation": "Approve",
@@ -380,108 +370,105 @@ uv run --no-project python "$TOPLEVEL/.agents/scripts/review_records.py" validat
   ],
   "decisions": [
     {
-      "id": "Grok-4.7#M-1@25e76f6c513f",
+      "id": "Grok-4.7#H-1@1111aaaa2222",
       "sources": [
-        "Grok-4.7#M-1@25e76f6c513f"
+        "Grok-4.7#H-1@1111aaaa2222"
       ],
-      "summary": "計画の change_targets が worktree の外を指せる",
+      "summary": "--out に既存のファイルを渡すと、確認なしに上書きして前のレポートを失う",
       "locations": [
-        "tools/herdr_pr_review/loop_models.py:348",
-        "tools/herdr_pr_review/loop.py:576"
+        "tools/example_report/export.py:22",
+        "tools/example_report/cli.py:61"
       ],
       "state": "fix",
       "change": "new",
-      "severity": "Medium",
+      "severity": "High",
       "pr_relation": "introduced",
-      "reason": "現行 HEAD で再現した誤動作として採用した（当時の review-fix-planning の基準 (a)）。worktree の外を指すパスを、計画の段階で拒否する"
+      "reason": "H: PR が持ち込んだ High で、現行 HEAD で既存の weekly.csv が確認なしに上書きされることを再現した。既存のファイルがあるときは、--force が無ければ書き出す前に止める"
     },
     {
-      "id": "Grok-4.7#M-2@25e76f6c513f",
+      "id": "Grok-4.7#M-2@1111aaaa2222",
       "sources": [
-        "Grok-4.7#M-2@25e76f6c513f"
+        "Grok-4.7#M-2@1111aaaa2222"
       ],
-      "summary": "関連検証が worktree のコードを、呼び出し元の資格情報で実行する",
+      "summary": "集計が、取り消し済み（status が cancelled）の記録も件数に数える",
       "locations": [
-        "tools/herdr_pr_review/loop_models.py:288",
-        "tools/herdr_pr_review/loop.py:595",
-        "tools/herdr_pr_review/loop_git.py:677"
+        "tools/example_report/summary.py:18"
       ],
       "state": "skip",
       "change": "new",
       "severity": "Medium",
       "pr_relation": "introduced",
-      "reason": "検証は起動した人の資格情報で PR のコードを実行する。資格情報を外すかは設計判断で、この PR の欠陥ではない",
-      "revisit_when": "通常の利用経路での実害を示す再現が出たとき、または利用者が指定したとき"
+      "reason": "取り消し済みの記録を数えるかは仕様に定めが無く、設計判断が要る。この PR の欠陥ではない",
+      "revisit_when": "取り消し済みの記録の数え方が仕様で決まったとき、または利用者が指定したとき"
     },
     {
-      "id": "Grok-4.7#L-1@25e76f6c513f/a",
+      "id": "Grok-4.7#L-1@1111aaaa2222/a",
       "sources": [
-        "Grok-4.7#L-1@25e76f6c513f"
+        "Grok-4.7#L-1@1111aaaa2222"
       ],
-      "summary": "環境変数で設定した alias が commit と push を置き換える",
+      "summary": "環境変数 TZ が未設定だと、週の境界がずれる",
       "locations": [
-        "tools/herdr_pr_review/loop_git.py:104"
+        "tools/example_report/summary.py:9"
       ],
       "state": "resolved",
       "change": "new",
       "severity": "Low",
       "pr_relation": "introduced",
-      "reason": "alias.push と alias.commit を設定しても、Git は組み込みコマンドを隠す alias を無視した（git 2.55.0 の一時リポジトリで確認）"
+      "reason": "TZ を外した環境で実行しても、週の境界は設定ファイルのタイムゾーンで決まった（PR head の隔離 worktree で確認）"
     },
     {
-      "id": "Grok-4.7#L-1@25e76f6c513f/b",
+      "id": "Grok-4.7#L-1@1111aaaa2222/b",
       "sources": [
-        "Grok-4.7#L-1@25e76f6c513f"
+        "Grok-4.7#L-1@1111aaaa2222"
       ],
-      "summary": "起動した人の core.hooksPath などの Git 設定が、commit と push に効く",
+      "summary": "利用者が PYTHONIOENCODING=ascii を設定していると、完了メッセージの表示で止まる",
       "locations": [
-        "tools/herdr_pr_review/loop_git.py:789",
-        "tools/herdr_pr_review/loop_git.py:839"
+        "tools/example_report/cli.py:90"
       ],
       "state": "skip",
       "change": "new",
       "severity": "Low",
       "pr_relation": "introduced",
-      "reason": "起動した人自身の設定が前提で、標準の環境に無い設定なので D1 の対象外。親の public gitlink の変更は _validate_scope が拒否する",
+      "reason": "利用者自身の設定が前提で、標準の環境に無い設定なので D1 の対象外。CSV は UTF-8 を指定して書き出しており、影響は完了メッセージの表示だけである",
       "revisit_when": "標準の環境で同じ問題が起きる再現が出たとき、または利用者が指定したとき"
     },
     {
-      "id": "SWE-2-Max#planner-2@25e76f6c513f",
+      "id": "SWE-2-Max#planner-1@1111aaaa2222",
       "sources": [
-        "SWE-2-Max#planner-2@25e76f6c513f",
-        "qwen3.8-max#I-1@25e76f6c513f"
+        "SWE-2-Max#planner-1@1111aaaa2222",
+        "qwen3.8-max#I-1@1111aaaa2222"
       ],
-      "summary": "起動タイムアウトしたペインの失敗の確定が、ほかのペインの検出完了まで遅れる",
+      "summary": "完了メッセージが、CSV を閉じる前に表示される",
       "locations": [
-        "tools/herdr_pr_review/phase_runtime.py:62-95",
-        "tools/herdr_pr_review/orchestrator.py:304-329"
+        "tools/example_report/cli.py:88-96",
+        "tools/example_report/export.py:40-52"
       ],
       "state": "skip",
       "change": "new",
       "severity": "Info",
       "pr_relation": "introduced",
-      "reason": "通知が遅れるだけで、最終状態と終了コードは変わらない。結果の種類が機能停止・誤った結果に当たらないので D1 の対象外。qwen3.8-max の I-1 は同じ指摘",
-      "revisit_when": "最終状態か終了コードが変わる再現が出たとき、または利用者が指定したとき"
+      "reason": "表示の順が前後するだけで、書き出したファイルと終了コードは変わらない。結果の種類が機能停止・誤った結果に当たらないので D1 の対象外。qwen3.8-max の I-1 は同じ指摘",
+      "revisit_when": "書き出したファイルか終了コードが変わる再現が出たとき、または利用者が指定したとき"
     },
     {
-      "id": "qwen3.8-max#L-1@25e76f6c513f",
+      "id": "qwen3.8-max#L-1@1111aaaa2222",
       "sources": [
-        "qwen3.8-max#L-1@25e76f6c513f"
+        "qwen3.8-max#L-1@1111aaaa2222"
       ],
-      "summary": "同じ round の中で重複した検証コマンドが、まとめられずに複数回実行される",
+      "summary": "期間の各週を 2 回集計していて、書き出しが遅い",
       "locations": [
-        "tools/herdr_pr_review/loop.py:595"
+        "tools/example_report/summary.py:30"
       ],
       "state": "skip",
       "change": "new",
       "severity": "Low",
       "pr_relation": "introduced",
-      "reason": "検証の時間が増えるだけで、結果の正しさは変わらない（効率の問題）",
-      "revisit_when": "重複した実行が結果を変える再現が出たとき、または利用者が指定したとき"
+      "reason": "書き出しの時間が増えるだけで、結果の正しさは変わらない（効率の問題）",
+      "revisit_when": "重複した集計が結果を変える再現が出たとき、または利用者が指定したとき"
     }
   ],
   "outcome": "fixes_pushed",
-  "commit": "a78ab78d6b329b647864d4c850dc03e612a0f057"
+  "commit": "2222bbbb3333cccc4444dddd5555eeee6666ffff"
 }
 ```
 
@@ -510,17 +497,17 @@ planner は、巡ごとに新しい状況コメントを作る。前の巡のコ
 
 判断 ID は、`@<検出時 HEAD>` まで含めて全体を書く。
 
-### 7.3 記入例（PR #484 の 2 巡目）
+### 7.3 記入例（PR #900 の 2 巡目）
 
-6.5 節の 1 巡目に続く巡である。値の取り方は 6.5 節と同じである。実際の 2 巡目の判断は 17 件（解消済み 4・対応する 3・対応しない 10）で、記入例はそのうち 5 件である。省いたのは C-H1・C-L1a（対応する）、G-L1a・D-I1・S-1（解消済み）、C-L1b・C-U2・G-L1b・D-L1・D-U1・Q-L1（対応しない）で、Q-I1 は同じ指摘として S-2 の判断にまとめた。そのため、6.1 節の「すべてを書く」を満たしていない。
+6.5 節の 1 巡目に続く巡である。この巡の入力にある指摘は、記入例の判断ですべてである（6.1 節）。旧形式の Grok-4.7 は Decided findings（4.4 節）を使わず、1 巡目に対応しないとした M-2 を active のまま挙げている。そのため、M-2 はこの巡の入力に含まれ、引き継ぎとして記録した。
 
 <!-- review-records:example status-comment-round-2 -->
 ````markdown
 <!-- review-fix-planning:agent:claude-opus-5-5 -->
-<!-- review-fix-planning:round:2:a78ab78d6b329b647864d4c850dc03e612a0f057 -->
+<!-- review-fix-planning:round:2:2222bbbb3333cccc4444dddd5555eeee6666ffff -->
 ## review-fix-planning（claude-opus-5-5）
 
-対象 PR: #484（`feat/issue-482-pr-review-fix-loop`） / 巡: 2 / レビュー対象 HEAD: `a78ab78d6b32` / 現行 HEAD: `63c4d79d5298`
+対象 PR: #900（`feat/weekly-report-export`） / 巡: 2 / レビュー対象 HEAD: `2222bbbb3333` / 現行 HEAD: `3333cccc4444`
 
 ### レビュー状況
 
@@ -528,11 +515,10 @@ planner は、巡ごとに新しい状況コメントを作る。前の巡のコ
 
 | レビューファイル | モデル | ランタイム | レビュー HEAD | Mode | この巡で再実行 | Merge recommendation |
 | --- | --- | --- | --- | --- | --- | --- |
-| `claude-opus-5-5.md` | claude-opus-5-5 | claude-code | `a78ab78d6b32` | Initial | はい | Request changes |
-| `Grok-4.7.md` | Grok-4.7 | unknown（旧形式） | `a78ab78d6b32` | Update | はい | Approve |
-| `SWE-2-Max.md` | SWE-2-Max | unknown（旧形式） | `a78ab78d6b32` | Update | はい | Approve |
-| `commandcode-deepseek-deepseek-v4.1-flash.md` | commandcode-deepseek-deepseek-v4.1-flash | unknown（旧形式） | `a78ab78d6b32` | Update | はい | Approve |
-| `qwen3.8-max.md` | qwen3.8-max | unknown（旧形式） | `25e76f6c513f` | Initial | いいえ | Approve |
+| `claude-opus-5-5.md` | claude-opus-5-5 | claude-code | `2222bbbb3333` | Initial | はい | Request changes |
+| `Grok-4.7.md` | Grok-4.7 | unknown（旧形式） | `2222bbbb3333` | Update | はい | Approve |
+| `SWE-2-Max.md` | SWE-2-Max | unknown（旧形式） | `2222bbbb3333` | Update | はい | Approve |
+| `qwen3.8-max.md` | qwen3.8-max | unknown（旧形式） | `1111aaaa2222` | Initial | いいえ | Approve |
 
 - 入力から外したファイル: `qwen3.8-max.md`（この巡で再実行されていない。指摘 2 件は 1 巡目の判断で扱い済み）
 - 前の巡の判断: 6 件（1 巡目）
@@ -541,21 +527,21 @@ planner は、巡ごとに新しい状況コメントを作る。前の巡のコ
 ### 作業判断
 
 - 対応する:
-  - `claude-opus-5-5#M-1@a78ab78d6b32` — D1 — 検証 argv の `--no-sync` が、新しい owned worktree で controller の devenv 環境に頼り、公開側 PR の検証が毎回失敗する。validator で `--no-sync` を拒否し、planner への指示に実行条件を書く
+  - `claude-opus-5-5#M-1@2222bbbb3333` — D1 — 記録が 0 件の週を含む期間で、週の平均の計算が 0 で割り、書き出しが止まる。記録が 0 件の週は週の平均と達成率を空欄にし、その週を含むテストを足す
 - 判断保留: なし
 - 対応しない:
-  - `Grok-4.7#M-2@25e76f6c513f`（引き継ぎ） — 資格情報を外すかは設計判断。見直す条件: 通常の利用経路での実害を示す再現が出たとき、または利用者が指定したとき
-  - `SWE-2-Max#planner-2@25e76f6c513f`（引き継ぎ。SWE-2-Max の I-2 と qwen3.8-max の I-1 も同じ指摘） — 通知が遅れるだけで、最終状態と終了コードは変わらない。見直す条件: 最終状態か終了コードが変わる再現が出たとき、または利用者が指定したとき
-  - `claude-opus-5-5#U-1@a78ab78d6b32` — 未再現で、設計判断が要る。見直す条件: planner が絶対パスの検証 argv を出す再現が示されたとき、または利用者が指定したとき
-- 解消済み: 1 件（`Grok-4.7#M-1@25e76f6c513f` は、a78ab78 の `_check_change_target` で解消した）
+  - `Grok-4.7#M-2@1111aaaa2222`（引き継ぎ） — 取り消し済みの記録を数えるかは設計判断。見直す条件: 取り消し済みの記録の数え方が仕様で決まったとき、または利用者が指定したとき
+  - `SWE-2-Max#planner-1@1111aaaa2222`（引き継ぎ。SWE-2-Max の I-1 と qwen3.8-max の I-1 も同じ指摘） — 表示の順が前後するだけで、書き出したファイルと終了コードは変わらない。見直す条件: 書き出したファイルか終了コードが変わる再現が出たとき、または利用者が指定したとき
+  - `claude-opus-5-5#U-1@2222bbbb3333` — 未再現で、設計判断が要る。見直す条件: 集計中の更新で週の合計が食い違う再現が示されたとき、または利用者が指定したとき
+- 解消済み: 1 件（`Grok-4.7#H-1@1111aaaa2222` は、2222bbb の `_open_output` で解消した）
 - 検証未完了: なし
-- 同種箇所の確認: `claude-opus-5-5#M-1@a78ab78d6b32` — 範囲は PR の差分。`rg -n -- '--no-sync' tools/herdr_pr_review` で、validator と受理例のテストの 2 か所を確かめた。ほかには無い
+- 同種箇所の確認: `claude-opus-5-5#M-1@2222bbbb3333` — 範囲は PR の差分。`rg -n '/ len\(' tools/example_report` で、週の平均と達成率の 2 か所を確かめた。ほかには無い
 
 ### 作業結果
 
 - このターン: push 済み
-- Spec: `docs_draft/superpowers/2026-10-01-pr-484-loop-round2-review-fixes-design.md`（gitignore 対象で、ローカルにしか無い）
-- commit / push: `63c4d79`
+- Spec: `docs_draft/superpowers/2026-10-01-pr-900-round2-review-fixes-design.md`（gitignore 対象で、ローカルにしか無い）
+- commit / push: `3333ccc`
 - 巡の結果: 修正を push（次の巡のレビューで確かめる）
 - 次: 次の巡のレビュー
 
@@ -567,11 +553,11 @@ planner は、巡ごとに新しい状況コメントを作る。前の巡のコ
   "schema": "review-records/v1",
   "pr": {
     "repository": "usaturn/maatlog-poc",
-    "number": 484
+    "number": 900
   },
   "round": 2,
-  "reviewed_head": "a78ab78d6b329b647864d4c850dc03e612a0f057",
-  "recorded_at": "2026-10-01T02:25:26Z",
+  "reviewed_head": "2222bbbb3333cccc4444dddd5555eeee6666ffff",
+  "recorded_at": "2026-10-01T11:30:00Z",
   "planner": {
     "model": "claude-opus-5-5",
     "runtime": "claude-code",
@@ -582,7 +568,7 @@ planner は、巡ごとに新しい状況コメントを作る。前の巡のコ
       "review_file": "claude-opus-5-5",
       "model": "claude-opus-5-5",
       "runtime": "claude-code",
-      "file_head": "a78ab78d6b32",
+      "file_head": "2222bbbb3333",
       "mode": "Initial",
       "rerun": true,
       "merge_recommendation": "Request changes"
@@ -591,7 +577,7 @@ planner は、巡ごとに新しい状況コメントを作る。前の巡のコ
       "review_file": "Grok-4.7",
       "model": "Grok-4.7",
       "runtime": "unknown",
-      "file_head": "a78ab78d6b32",
+      "file_head": "2222bbbb3333",
       "mode": "Update",
       "rerun": true,
       "merge_recommendation": "Approve",
@@ -601,17 +587,7 @@ planner は、巡ごとに新しい状況コメントを作る。前の巡のコ
       "review_file": "SWE-2-Max",
       "model": "SWE-2-Max",
       "runtime": "unknown",
-      "file_head": "a78ab78d6b32",
-      "mode": "Update",
-      "rerun": true,
-      "merge_recommendation": "Approve",
-      "note": "レビュアーの行が無い旧形式のため、ランタイムは不明"
-    },
-    {
-      "review_file": "commandcode-deepseek-deepseek-v4.1-flash",
-      "model": "commandcode-deepseek-deepseek-v4.1-flash",
-      "runtime": "unknown",
-      "file_head": "a78ab78d6b32",
+      "file_head": "2222bbbb3333",
       "mode": "Update",
       "rerun": true,
       "merge_recommendation": "Approve",
@@ -621,7 +597,7 @@ planner は、巡ごとに新しい状況コメントを作る。前の巡のコ
       "review_file": "qwen3.8-max",
       "model": "qwen3.8-max",
       "runtime": "unknown",
-      "file_head": "25e76f6c513f",
+      "file_head": "1111aaaa2222",
       "mode": "Initial",
       "rerun": false,
       "merge_recommendation": "Approve",
@@ -630,100 +606,97 @@ planner は、巡ごとに新しい状況コメントを作る。前の巡のコ
   ],
   "decisions": [
     {
-      "id": "claude-opus-5-5#M-1@a78ab78d6b32",
+      "id": "claude-opus-5-5#M-1@2222bbbb3333",
       "sources": [
-        "claude-opus-5-5#M-1@a78ab78d6b32"
+        "claude-opus-5-5#M-1@2222bbbb3333"
       ],
-      "summary": "検証 argv の --no-sync が、新しい owned worktree で controller の devenv 環境に頼って実行される",
+      "summary": "記録が 0 件の週を含む期間では、example-report export が週の平均の計算で止まる",
       "locations": [
-        "tools/herdr_pr_review/loop_models.py:305-337",
-        "tools/herdr_pr_review/tests/test_loop_models.py:266"
+        "tools/example_report/summary.py:41-48",
+        "tools/example_report/summary.py:57"
       ],
       "state": "fix",
       "change": "new",
       "severity": "Medium",
       "pr_relation": "introduced",
-      "reason": "D1: 通常の利用経路で、公開側 PR の検証が毎回失敗することを再現で確かめた。validator で --no-sync を拒否し、planner への指示に実行条件を書く",
+      "reason": "D1: 通常の利用経路で、記録の無い週を含む期間のレポートを書き出せないことを再現で確かめた。記録が 0 件の週は、週の平均と達成率を空欄にする",
       "d1": {
-        "reproduced_by": "claude-opus-5-5#M-1@a78ab78d6b32",
-        "usage_path": "herdr-pr-review <公開側 PR> --loop の検証。controller と同じ環境（uv run --project tools/devenv の中）で、作成直後の owned worktree（.venv なし）に、公開側の慣例どおりの uv run --no-sync pytest を実行する",
+        "reproduced_by": "claude-opus-5-5#M-1@2222bbbb3333",
+        "usage_path": "文書化された example-report export の書き出し。README の手順どおりの環境で、記録の無い週（休暇など）を含む期間を指定する",
         "result_kind": "stop"
       }
     },
     {
-      "id": "Grok-4.7#M-1@25e76f6c513f",
+      "id": "Grok-4.7#H-1@1111aaaa2222",
       "sources": [
-        "Grok-4.7#M-1@25e76f6c513f"
+        "Grok-4.7#H-1@1111aaaa2222"
       ],
-      "summary": "計画の change_targets が worktree の外を指せる",
+      "summary": "--out に既存のファイルを渡すと、確認なしに上書きして前のレポートを失う",
       "locations": [
-        "tools/herdr_pr_review/loop_models.py:57-71"
+        "tools/example_report/export.py:22-31"
       ],
       "state": "resolved",
       "change": "changed",
       "previous_state": "fix",
-      "severity": "Medium",
+      "severity": "High",
       "pr_relation": "introduced",
-      "reason": "a78ab78 の _check_change_target が、worktree の外を指すパスを拒否することを確かめた"
+      "reason": "2222bbb の _open_output が、既存のファイルがあると --force なしでは終了コード 2 で止まり、ファイルを変えないことを確かめた"
     },
     {
-      "id": "Grok-4.7#M-2@25e76f6c513f",
+      "id": "Grok-4.7#M-2@1111aaaa2222",
       "sources": [
-        "Grok-4.7#M-2@25e76f6c513f"
+        "Grok-4.7#M-2@1111aaaa2222"
       ],
-      "summary": "関連検証が worktree のコードを、呼び出し元の資格情報で実行する",
+      "summary": "集計が、取り消し済み（status が cancelled）の記録も件数に数える",
       "locations": [
-        "tools/herdr_pr_review/loop_models.py:312",
-        "tools/herdr_pr_review/loop.py:600",
-        "tools/herdr_pr_review/loop_git.py:107",
-        "tools/herdr_pr_review/loop_git.py:705"
+        "tools/example_report/summary.py:18"
       ],
       "state": "skip",
       "change": "inherited",
       "severity": "Medium",
       "pr_relation": "introduced",
-      "reason": "検証は起動した人の資格情報で PR のコードを実行する。資格情報を外すかは設計判断で、この PR の欠陥ではない",
-      "revisit_when": "通常の利用経路での実害を示す再現が出たとき、または利用者が指定したとき"
+      "reason": "取り消し済みの記録を数えるかは仕様に定めが無く、設計判断が要る。この PR の欠陥ではない",
+      "revisit_when": "取り消し済みの記録の数え方が仕様で決まったとき、または利用者が指定したとき"
     },
     {
-      "id": "SWE-2-Max#planner-2@25e76f6c513f",
+      "id": "SWE-2-Max#planner-1@1111aaaa2222",
       "sources": [
-        "SWE-2-Max#planner-2@25e76f6c513f",
-        "qwen3.8-max#I-1@25e76f6c513f",
-        "SWE-2-Max#I-2@25e76f6c513f"
+        "SWE-2-Max#planner-1@1111aaaa2222",
+        "qwen3.8-max#I-1@1111aaaa2222",
+        "SWE-2-Max#I-1@1111aaaa2222"
       ],
-      "summary": "起動タイムアウトしたペインの失敗の確定が、ほかのペインの検出完了まで遅れる",
+      "summary": "完了メッセージが、CSV を閉じる前に表示される",
       "locations": [
-        "tools/herdr_pr_review/phase_runtime.py:62-95",
-        "tools/herdr_pr_review/orchestrator.py:304-329"
+        "tools/example_report/cli.py:88-96",
+        "tools/example_report/export.py:40-52"
       ],
       "state": "skip",
       "change": "inherited",
       "severity": "Info",
       "pr_relation": "introduced",
-      "reason": "通知が遅れるだけで、最終状態と終了コードは変わらない。結果の種類が機能停止・誤った結果に当たらないので D1 の対象外。qwen3.8-max の I-1 は同じ指摘",
-      "revisit_when": "最終状態か終了コードが変わる再現が出たとき、または利用者が指定したとき"
+      "reason": "表示の順が前後するだけで、書き出したファイルと終了コードは変わらない。結果の種類が機能停止・誤った結果に当たらないので D1 の対象外。qwen3.8-max の I-1 は同じ指摘",
+      "revisit_when": "書き出したファイルか終了コードが変わる再現が出たとき、または利用者が指定したとき"
     },
     {
-      "id": "claude-opus-5-5#U-1@a78ab78d6b32",
+      "id": "claude-opus-5-5#U-1@2222bbbb3333",
       "sources": [
-        "claude-opus-5-5#U-1@a78ab78d6b32"
+        "claude-opus-5-5#U-1@2222bbbb3333"
       ],
-      "summary": "検証 argv の絶対パスで、owned worktree ではなく main checkout を検証しうる",
+      "summary": "集計中に記録のファイルが更新されると、週の合計が食い違いうる",
       "locations": [
-        "tools/herdr_pr_review/loop_models.py:305-337",
-        "tools/herdr_pr_review/loop_git.py:677-706"
+        "tools/example_report/export.py:20-38",
+        "tools/example_report/summary.py:12-30"
       ],
       "state": "skip",
       "change": "new",
       "severity": null,
       "pr_relation": "introduced",
-      "reason": "未再現。検証 argv を repository 相対に限る仕様は現行に無く、設計判断が要る。実行した再現が無いので D1 の対象外",
-      "revisit_when": "planner が絶対パスの検証 argv を出す再現が示されたとき、または利用者が指定したとき"
+      "reason": "未再現。集計中の更新を扱う仕様は現行に無く、設計判断が要る。実行した再現が無いので D1 の対象外",
+      "revisit_when": "集計中の更新で週の合計が食い違う再現が示されたとき、または利用者が指定したとき"
     }
   ],
   "outcome": "fixes_pushed",
-  "commit": "63c4d79d5298e2d709d6b76b78189f012914612d"
+  "commit": "3333cccc4444dddd5555eeee6666ffff77770000"
 }
 ```
 <!-- review-records:v1:end -->
