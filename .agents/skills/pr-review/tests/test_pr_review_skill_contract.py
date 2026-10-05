@@ -1022,3 +1022,10 @@ def test_evidence_reference_covers_variants_statement_sites_and_the_json() -> No
     focus = content.split("### 6.2 重点的に確かめること", 1)[1].split("\n### ", 1)[0]
     assert "**条件の変更**" in focus and "`statement_sites`" in focus
     assert "## 10. 候補一覧の JSON" in content
+
+
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_markdown_only_save_drops_the_stale_candidates(skill: Path) -> None:
+    # 最終レビュー I-2
+    section = read(skill).split("## 候補一覧の JSON", 1)[1].split("\n## ", 1)[0]
+    assert "同じ HEAD の古い候補一覧を消す" in section

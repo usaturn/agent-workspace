@@ -196,3 +196,13 @@ def test_narrowed_conditions_flag_unconditional_statements(skill: Path) -> None:
     fix_check = section(read(skill), "修正の確認（`mode: fix_check`）")
     assert "条件を狭めた" in fix_check
     assert "条件なしで述べている箇所" in fix_check
+
+
+@pytest.mark.parametrize("skill", SKILLS)
+def test_final_review_inputs_are_checked_before_they_are_trusted(skill: Path) -> None:
+    # 最終レビュー I-1・I-2・M-1
+    cycle = section(read(skill), "サイクルの確認（`mode: cycle`）")
+    assert "check-pair" in cycle
+    assert "Markdown を直接読む" in cycle
+    assert "黙って落とさない" in cycle
+    assert "挙動を実行した再現" in cycle

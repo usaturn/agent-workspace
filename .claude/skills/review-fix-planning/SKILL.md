@@ -62,9 +62,9 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
    ```
 
    失敗したら、判断を引き継げないので停止し、コメント ID と問題を報告する。この巡の番号は、記録済みの巡の最大の番号 + 1（記録が無ければ 1）。この巡のレビュー対象 HEAD は、この巡で再実行した席がレビューした HEAD である。Review history の最後の HEAD が古い席は古い席として扱う: その Approve は現行 HEAD の承認ではなく、判断済みの指摘は引き継ぎ、未判断の指摘だけを検証する。
-3. **各指摘を現行 HEAD の「コミット済み」内容で、確認済みの一覧を通して検証する** — 全席の候補は `review-verify` スキルが確かめ、`verified/<HEAD 先頭 12 文字>.json`（`mode: cycle`。形式は `.agents/review-findings.md`）に書く。次のどれかに当たるときは、このセッションで planner 自身が review-verify を実行する（直列のサブエージェントを増やさない）: 現行 HEAD の `verified/<HEAD 先頭 12 文字>.json` が無い／`uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" validate` に通らない／一覧の `inputs` が、この巡で再実行した席のレビューファイルと一致しない（一覧を作った後にレビューが追加・更新された）。実行し直した一覧は古い一覧と置き換える。そのうえで判定を読む:
+3. **各指摘を現行 HEAD の「コミット済み」内容で、確認済みの一覧を通して検証する** — 全席の候補は `review-verify` スキルが確かめ、`verified/<HEAD 先頭 12 文字>.json`（`mode: cycle`。形式は `.agents/review-findings.md`）に書く。次のどれかに当たるときは、このセッションで planner 自身が review-verify を実行する（直列のサブエージェントを増やさない）: 現行 HEAD の `verified/<HEAD 先頭 12 文字>.json` が無い／`uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" validate` に通らない／一覧の `inputs` が、この巡で再実行した席のレビューファイルと一致しない／一覧のファイルが、現行 HEAD のレビューファイルより古い（一覧を作った後にレビューが追加・更新された）。実行し直した一覧は古い一覧と置き換える。そのうえで判定を読む:
 
-   - `confirmed` → 「判断の規則」に進める。再現は確認担当のもので、D1 の記録では `reproduced_by: verifier` とし、その再現を `d1.reproduction` に写す。
+   - `confirmed` → 「判断の規則」に進める。再現は確認担当のもので、D1 の記録では `reproduced_by: verifier` とし、その再現を `d1.reproduction` に写す。D1 の条件 1 に使えるのは、確認担当が挙動を実行した再現だけである（コードや文書を読んだだけの記録は再現ではない）。
    - `not_reproduced` → 解消済み（根拠は一覧から引用する）。
    - `unverified` → 採否がその確認で変わるなら検証未完了、成立しても「対応しない」なら「対応しない」（「検証未完了」の節）。
 

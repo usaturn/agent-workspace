@@ -579,10 +579,6 @@ def save(args: argparse.Namespace) -> dict[str, str]:
             raise WorkspaceError("pinned draft must be a regular file inside the session backup directory")
         destination = safe_destination(repo, expected_destination)
         verify_state(state, destination)
-        if not getattr(args, "findings", False):
-            atomic_copy(draft, destination)
-            return {"backup": str(draft), "destination": str(destination)}
-
         findings_draft, findings_value = findings_artifact_paths(
             backup_dir,
             state["head_branch"],
@@ -591,6 +587,15 @@ def save(args: argparse.Namespace) -> dict[str, str]:
             commit=state["commit"],
         )
         findings_destination = safe_findings_destination(repo, findings_value)
+        if not getattr(args, "findings", False):
+            atomic_copy(draft, destination)
+            saved = {"backup": str(draft), "destination": str(destination)}
+            # 同じ HEAD の古い候補一覧は、新しいレビューファイルと食い違うので残さない（review-verify に読ませない）
+            if destination_fingerprint(findings_destination)["kind"] == "file":
+                findings_destination.unlink()
+                saved["removed_stale_findings"] = str(findings_destination)
+            return saved
+
         check_findings_draft(findings_draft, draft, state, runtime_model)
         previous = destination_fingerprint(findings_destination)
         if previous["kind"] not in {"missing", "file"}:

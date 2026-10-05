@@ -644,3 +644,11 @@ def test_issue_547_evals_cover_the_new_behaviours() -> None:
         assert name in by_name, name
     carry = by_name["safety-claim-without-path-or-off-environment-stays-skip"]["expectations"]
     assert any("carry-over" in item for item in carry)
+
+
+def test_final_review_rerun_on_newer_reviews_and_d1_needs_an_executed_reproduction() -> None:
+    # 最終レビュー I-2・M-1
+    agents = section(read(AGENTS_SKILL), "Procedure").split("\n3. ", 1)[1].split("\n4. ", 1)[0]
+    claude = section(read(CLAUDE_SKILL), "手順").split("\n3. ", 1)[1].split("\n4. ", 1)[0]
+    assert "older than" in agents and "executed the behaviour" in agents
+    assert "より古い" in claude and "挙動を実行した再現" in claude

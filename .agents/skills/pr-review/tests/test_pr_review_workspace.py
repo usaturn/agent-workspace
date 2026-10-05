@@ -1892,3 +1892,23 @@ def test_save_parser_takes_findings_as_a_flag_without_a_path() -> None:
 def test_findings_destination_must_stay_under_the_review_findings_directory(tmp_path: Path, value: str) -> None:
     with pytest.raises(workspace.WorkspaceError):
         workspace.safe_findings_destination(tmp_path, value)
+
+
+def test_save_without_findings_removes_the_stale_candidates_of_the_same_head(
+    created_session: dict[str, Any],
+) -> None:
+    # 最終レビュー I-2: 同じ HEAD を Markdown だけで保存し直したとき、古い候補一覧を review-verify に読ませない
+    result = created_session["result"]
+    stale = findings_destination(created_session)
+    stale.parent.mkdir(parents=True)
+    stale.write_text('{"old": true}\n', encoding="utf-8")
+    other = stale.with_name("other-model-000000000000.json")
+    other.write_text("{}\n", encoding="utf-8")
+    Path(result["draft"]).write_text("review\n", encoding="utf-8")
+
+    saved = workspace.save(argparse.Namespace(state=result["state_file"]))
+
+    assert Path(saved["destination"]).read_text(encoding="utf-8") == "review\n"
+    assert not stale.exists()
+    assert other.exists()
+    assert saved["removed_stale_findings"] == str(stale)

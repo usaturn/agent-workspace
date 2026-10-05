@@ -444,7 +444,7 @@ Merge recommendation の判定基準:
 - 指摘ごとに、レビューファイルの欄（再現・利用経路・結果の種類・PR 起因・同種箇所・前回の修正との関係）の値に加えて、`failure_scenario`（入口・入力・環境・操作の順番・期待する結果・実際の結果）、`property`（守るべき性質）、`variants`、`statement_sites` を書く。`suggested_fix` には推奨対応を書くが、仮説として書き、確かめていないことを確かめたと書かない
 - `reviewed_head` と `base` は固定した `$PR_HEAD` と merge-base の 40 文字、`skill` は読んだ SKILL.md のリポジトリ相対パスと `sha256sum` の値、`timing` は Review timing と同じ開始・終了・秒数、`coverage` は読んだ範囲・実行した確認・判断しなかったもの（`declined`）にする
 - 保存の前に、`uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" validate "$FINDINGS_DRAFT"` と `uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" check-pair "$DRAFT" "$FINDINGS_DRAFT"` で確かめる（`save` も同じ検査をする）
-- 検査に通らず、予約枠の中で直せないときは、`save --state "$STATE_FILE"`（`--findings` なし）でレビューファイルだけを保存し、Review coverage に「候補一覧の JSON なし（<理由>）」と書く。review-verify はそのレビューファイルを自由記述として読む
+- 検査に通らず、予約枠の中で直せないときは、`save --state "$STATE_FILE"`（`--findings` なし）でレビューファイルだけを保存し、Review coverage に「候補一覧の JSON なし（<理由>）」と書く。review-verify はそのレビューファイルを自由記述として読む。`--findings` なしの `save` は、同じ HEAD の古い候補一覧を消す（新しいレビューファイルと食い違う一覧を残さない）
 - 秘密の値を書かない
 
 ## 出力前セルフチェック

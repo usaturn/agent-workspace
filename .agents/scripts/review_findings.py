@@ -841,6 +841,10 @@ _FINDING_HEADING = re.compile(
 _FIELD = re.compile(r"- (?P<key>[^:：]+?)\s*[:：]\s*(?P<value>.*)")
 _TARGET_HEAD = re.compile(r"- 対象\s*[:：].*?head\s+`?(?P<head>[0-9a-f]{12})`?")
 _HEX12 = re.compile(r"[0-9a-f]{12}")
+_ID_HEADING = re.compile(r"### [A-Z]+-[0-9]+\b")
+_SUMMARY_ROW = re.compile(r"\|\s*(Critical|High|Medium|Low|Info)\s*\|\s*([0-9]+)\s*\|")
+# 指摘を意図して数えない節（判断済み・解消済み・前回の未再検証）
+_EXCLUDED_SECTIONS = ("## Decided findings", "## Resolved findings", "## Pending previous findings")
 
 
 class ParsedFinding:
@@ -867,12 +871,25 @@ class ParsedReview:
         self.findings: list[ParsedFinding] = []
         self.unverified: list[str] = []
         self.unverified_summaries: dict[str, str] = {}
+        # 指摘らしいのに読めなかった見出しと、Summary の件数表（重大度 → 件数）
+        self.unparsed: list[str] = []
+        self.summary_counts: dict[str, int] = {}
+
+    def problems(self) -> list[str]:
+        """読めなかった指摘と、Summary の件数との食い違い。"""
+        found = [f"unparsed finding heading: {heading}" for heading in self.unparsed]
+        for severity, expected in self.summary_counts.items():
+            actual = sum(1 for finding in self.findings if finding.severity == severity)
+            if expected != actual:
+                found.append(f"Summary counts {expected} {severity} finding(s) but {actual} were read")
+        return found
 
 
 def parse_review_markdown(text: str) -> ParsedReview:
     """pr-review のレビューファイルを読む。コードブロックの中の見出しは読まない。"""
     review = ParsedReview()
     section: str | None = None
+    heading_line = ""
     current: ParsedFinding | None = None
     body: list[str] = []
     in_fence = False
@@ -900,6 +917,7 @@ def parse_review_markdown(text: str) -> ParsedReview:
             review.reviewed_head = target.group("head")
         if line.startswith("## "):
             finish()
+            heading_line = line.strip()
             severity = _SEVERITY_HEADING.fullmatch(line)
             if severity is not None:
                 section = severity.group(1)
@@ -908,10 +926,19 @@ def parse_review_markdown(text: str) -> ParsedReview:
             else:
                 section = None
             continue
+        if heading_line == "## Summary":
+            row = _SUMMARY_ROW.match(line.strip())
+            if row is not None:
+                review.summary_counts[row.group(1)] = int(row.group(2))
         if line.startswith("### "):
             finish()
             heading = _FINDING_HEADING.fullmatch(line)
-            if heading is None or section is None:
+            if section is None:
+                if _ID_HEADING.match(line) is not None and not heading_line.startswith(_EXCLUDED_SECTIONS):
+                    review.unparsed.append(line.strip())
+                continue
+            if heading is None:
+                review.unparsed.append(line.strip())
                 continue
             if section == "unverified":
                 review.unverified.append(heading.group("id"))
@@ -944,8 +971,14 @@ def parse_review_markdown(text: str) -> ParsedReview:
 def candidates_from_markdown(
     text: str, *, review_file: str, repository: str, number: int, model: str, runtime: str
 ) -> dict[str, Any]:
-    """レビューファイルの指摘を、候補一覧（``source: markdown``）の形にする。"""
+    """レビューファイルの指摘を、候補一覧（``source: markdown``）の形にする。
+
+    読めなかった指摘や Summary の件数との食い違いがあれば、黙って落とさずに ``FindingsError`` を送出する。
+    呼び出し側（review-verify）は、そのレビューファイルを直接読む。
+    """
     parsed = parse_review_markdown(text)
+    if parsed.problems():
+        raise FindingsError(parsed.problems())
     findings: list[dict[str, Any]] = []
     for item in parsed.findings:
         finding: dict[str, Any] = {
@@ -979,6 +1012,8 @@ def check_pair(markdown: str, candidates: Mapping[str, Any]) -> None:
     """レビューファイルと候補一覧の、指摘 ID・重大度・位置・未確認の候補が一致するかを確かめる。"""
     problems = _Problems()
     parsed = parse_review_markdown(markdown)
+    for problem in parsed.problems():
+        problems.add("markdown", problem)
     in_markdown = {item.id: item for item in parsed.findings}
     findings = cast(list[dict[str, Any]], candidates.get("findings") or [])
     in_json = {cast(str, item.get("id")): index for index, item in enumerate(findings)}

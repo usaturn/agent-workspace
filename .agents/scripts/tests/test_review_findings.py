@@ -681,3 +681,38 @@ def test_loop_artifact_watch_ignores_findings_and_verified(tmp_path: Path) -> No
     watched = snapshot_artifacts(target, tmp_path)
 
     assert list(watched) == [review_dir / "claude-opus-5-5.md"]
+
+
+# --- 最終レビュー I-1: 型どおりでない指摘を黙って落とさない ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        ("## High\n\n### GraphQL の型エラー\n\n- 位置: a.py:1\n", "### GraphQL の型エラー"),
+        ("## Active findings\n\n### H-1: 例【検証済み】\n\n- Severity: High\n", "### H-1: 例【検証済み】"),
+        (
+            "## Summary\n\n| Severity | 件数 |\n| --- | --- |\n| High | 2 |\n\n"
+            "## High\n\n### H-1: 例【検証済み】\n\n- 位置: a.py:1\n",
+            "Summary counts 2 High finding(s) but 1 were read",
+        ),
+    ],
+)
+def test_from_markdown_refuses_findings_it_cannot_read(markdown: str, expected: str) -> None:
+    with pytest.raises(review_findings.FindingsError) as caught:
+        review_findings.candidates_from_markdown(
+            markdown, review_file="m.md", repository="usaturn/maatlog-poc", number=1, model="m", runtime="r"
+        )
+    assert any(expected in problem for problem in caught.value.problems), caught.value.problems
+
+
+def test_from_markdown_still_reads_coverage_subsections_and_matching_summaries() -> None:
+    markdown = (
+        "## Summary\n\n| Severity | 件数 |\n| --- | --- |\n| High | 1 |\n| Low | 0 |\n\n"
+        "## High\n\n### H-1: 例【検証済み】\n\n- 位置: a.py:1\n\n"
+        "## Review coverage\n\n### 実行した確認\n\n- 何か\n"
+    )
+    value = review_findings.candidates_from_markdown(
+        markdown, review_file="m.md", repository="usaturn/maatlog-poc", number=1, model="m", runtime="r"
+    )
+    assert [item["id"] for item in value["findings"]] == ["H-1"]
