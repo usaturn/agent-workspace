@@ -178,3 +178,14 @@ def test_evals_cover_the_issue_547_behaviours() -> None:
         assert item["expectations"], item["name"]
         for name in item["files"]:
             assert (EVALS / name).is_file(), name
+
+
+@pytest.mark.parametrize("skill", SKILLS)
+def test_statement_sites_are_searched_by_old_wording_and_state_names(skill: Path) -> None:
+    content = read(skill)
+    cycle = section(content, "サイクルの確認（`mode: cycle`）")
+    fix_check = section(content, "修正の確認（`mode: fix_check`）")
+    for part in (cycle, fix_check):
+        assert "状態・操作・コマンドの名前" in part
+    assert "書き換える前の記述の語" in fix_check
+    assert "git -C \"$MAIN_ROOT\" diff <from>..<to> --" in fix_check

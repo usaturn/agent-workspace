@@ -89,6 +89,7 @@ git -C "$MAIN_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_ROOT:?}"
    - 入力ごとに `variants` へ、反する（`violates`）・反しない（`holds`）・未確認（`unchecked`）と、確かめた方法を書く。反する入力が見つかれば、指摘の範囲がその分広いことを `basis` に書く。
 5. **条件を述べている箇所と照合する**
    - その性質や条件を述べている README・スキル（3 つのランタイムの SKILL.md）・`interfaces.rst`・ヘルプ・docstring を検索し（例: `git -C "$MAIN_ROOT" grep -n '<条件を表す語>' "$VERIFY_HEAD" -- README.md .agents .claude .devin tools`）、実装と一致するかを `statement_sites` に書く（`consistent`・`inconsistent`・`unchecked`）。実行した検索のコマンドを `basis` に書く。
+   - 検索の語は、条件の文言だけにしない。その振る舞いに関わる状態・操作・コマンドの名前（例: 状態名、サブコマンド名、設定のキー）でも探す。同じ条件を別の言い回しで述べた文書は、文言では見つからない。
 6. **未確認の範囲を閉じる**
    - レビュアーが判断しなかったもの（候補一覧の `coverage.declined`、レビューファイルの Review coverage の読めなかった範囲・未実施の検証、`Needs manual verification` の理由）は、このサイクルのうちに読むか確かめ、`coverage.closed` に書く。読めないものだけを、理由を付けて `coverage.remaining` に残す。次のサイクルに回さない。
 7. **PR 起因を確かめる**
@@ -105,7 +106,7 @@ review-fix-planning が修正を実装し、関連テストを通し、ローカ
 - 範囲:
   - 修正の差分（`git -C "$MAIN_ROOT" diff <from>..<to>`）が、意図した性質を満たすか
   - 修正した性質についての同じ種類の別の入力（確認済みの一覧の `variants` と、新たに挙げたもの）で、修正が効くか
-  - 修正が変えた条件を述べている箇所（README・3 つのランタイムの SKILL.md・`interfaces.rst`・ヘルプ）が、新しい条件と一致するか
+  - 修正が変えた条件を述べている箇所（README・3 つのランタイムの SKILL.md・`interfaces.rst`・ヘルプ）が、新しい条件と一致するか。修正の差分で文書の記述を書き換えたなら、`git -C "$MAIN_ROOT" diff <from>..<to> --` で書き換える前の記述の語を取り出し、その語でほかの文書を検索する（直し忘れた文書は古い記述のまま残っている）。あわせて、変えた振る舞いに関わる状態・操作・コマンドの名前でも検索する
   - 修正で書き足した説明（docstring・コメント・README・スキルの文言）が主張していることが、事実か
 - **PR 全体の再レビューはしない**（push 後の次のサイクルで行う）。
 - 出力は `verified/<修正後 HEAD 先頭 12 文字>.fix-check.json` と `.fix-check.md`。試すたびに別のファイルになる。新しく見つけた問題は、サイクルの確認と同じ形で書く（判定と根拠。採否は書かない）。確認担当が見つけた問題の `sources` は空の配列にする。
