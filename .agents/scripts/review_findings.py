@@ -1172,6 +1172,8 @@ _LITERAL = re.compile(r"[\"']([A-Za-z_][A-Za-z0-9_.-]{2,})[\"']")
 _OPTION = re.compile(r"(?<![\w-])--[a-z][a-z0-9-]+")
 _IDENTIFIER = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 _CODE_SPAN = re.compile(r"`([^`\s]{3,})`")
+_ERE_SPECIAL = re.compile(r"([.\[\\()*+?{|^$])")
+_GREP_LINE = re.compile(r"(?P<path>.+?):(?P<line>[1-9][0-9]*):(?P<text>.*)")
 _HUNK_HEADER = re.compile(r"@@ -(?P<old_start>\d+)(?:,\d+)? \+(?P<start>\d+)(?:,\d+)? @@")
 _CANDIDATE_TEXT_LIMIT = 200
 
@@ -1256,9 +1258,10 @@ def extract_terms(diff_text: str) -> dict[str, list[str]]:
     return terms
 
 
-def _git_output(root: Path, *args: str, allow_no_match: bool = False) -> str:
+def _git_output(root: Path, *args: str, allow_no_match: bool = False, stdin: str | None = None) -> str:
     completed = subprocess.run(
         ["git", "-c", "core.quotePath=false", "-C", str(root), *args],
+        input=stdin,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -1279,8 +1282,14 @@ def _clean_text(text: str) -> str:
     return cleaned[:_CANDIDATE_TEXT_LIMIT] or "(空行)"
 
 
-def _matches(term: str, text: str) -> bool:
-    return re.search(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])", text) is not None
+def _ere_literal(term: str) -> str:
+    """``term`` の文字どおりに一致する POSIX 拡張正規表現。"""
+    return _ERE_SPECIAL.sub(r"\\\1", term)
+
+
+def _word_pattern(term: str) -> re.Pattern[str]:
+    """``term`` が、前後に英数字・``_`` の無い位置に現れることを確かめる正規表現。"""
+    return re.compile(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])")
 
 
 def statement_candidates(root: Path, from_rev: str, to_rev: str, *, generated_at: str) -> dict[str, Any]:
@@ -1294,18 +1303,37 @@ def statement_candidates(root: Path, from_rev: str, to_rev: str, *, generated_at
     )
     hits: dict[str, list[tuple[str, int, str]]] = {term: [] for term in terms}
     if terms:
-        arguments = ["grep", "-n", "-w", "-F", "-I", "--no-color"]
-        for term in sorted(terms):
-            arguments += ["-e", term]
-        output = _git_output(root, *arguments, end, "--", *_DOCUMENT_PATHSPECS, allow_no_match=True)
+        # 語ごとに -e で渡すと git grep は行ごとにすべての語を試すので、語が多いと遅い。どれかの語を含む行を
+        # 1 つの拡張正規表現で探し、語の前後の境界は下で確かめる。引数の長さの上限を避けるため、標準入力で渡す。
+        any_term = "|".join(_ere_literal(term) for term in sorted(terms))
+        output = _git_output(
+            root,
+            "grep",
+            "-n",
+            "-E",
+            "-I",
+            "--no-color",
+            "-f",
+            "-",
+            end,
+            "--",
+            *_DOCUMENT_PATHSPECS,
+            allow_no_match=True,
+            stdin=any_term,
+        )
         prefix = f"{end}:"
+        # 語ごとの正規表現は先に 1 回だけ作る。行ごとに作ると、語が re のキャッシュ（512 個）を超えたとき
+        # 作り直しが続き、大きな差分で fix_check の時間を使い切る。
+        patterns = [(term, _word_pattern(term)) for term in terms]
         for raw in output.splitlines():
-            entry = re.fullmatch(r"(?P<path>.+?):(?P<line>[1-9][0-9]*):(?P<text>.*)", raw.removeprefix(prefix))
+            entry = _GREP_LINE.fullmatch(raw.removeprefix(prefix))
             if entry is None:
                 continue
-            for term in terms:
-                if _matches(term, entry["text"]):
-                    hits[term].append((entry["path"], int(entry["line"]), entry["text"]))
+            text = entry["text"]
+            for term, pattern in patterns:
+                # 部分文字列で先に絞ってから、前後の境界を確かめる（一致の規則は変わらない）。
+                if term in text and pattern.search(text) is not None:
+                    hits[term].append((entry["path"], int(entry["line"]), text))
     common = sorted(
         ({"term": term, "count": len(found)} for term, found in hits.items() if len(found) > COMMON_TERM_LIMIT),
         key=lambda item: (-cast(int, item["count"]), cast(str, item["term"])),

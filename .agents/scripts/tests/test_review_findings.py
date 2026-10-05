@@ -1050,6 +1050,38 @@ def test_statement_candidates_merges_terms_on_the_same_line(tmp_path: Path) -> N
     assert document["candidates"][0]["terms"] == ["LEFT_SIDE", "RIGHT_SIDE"]
 
 
+def test_statement_candidates_does_not_count_a_term_inside_a_longer_word(tmp_path: Path) -> None:
+    root = _repo(tmp_path, {"tool.py": "a = 1\n", "README.md": "LIMIT_VALUE を守る\n\nLIMIT は上限\n"})
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"tool.py": "a = LIMIT_VALUE + LIMIT\n"}, "limit")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    assert [(candidate["path"], candidate["terms"]) for candidate in document["candidates"]] == [
+        ("README.md:1", ["LIMIT_VALUE"]),
+        ("README.md:3", ["LIMIT"]),
+    ]
+
+
+def test_statement_candidates_finds_terms_containing_regex_characters(tmp_path: Path) -> None:
+    spans = ["load_all()", "cfg[key_name]", "^ANCHOR_X$", "a_b+c*d?", "x_y{2}|z", "path\\to_file", "conf.d_x"]
+    root = _repo(
+        tmp_path,
+        {
+            "guide.md": "".join(f"`{span}` を使う。\n" for span in spans),
+            "README.md": "".join(f"{span} の形\n\n" for span in spans),
+        },
+    )
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"guide.md": "使わない。\n"}, "rewrite")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    assert [(candidate["path"], candidate["terms"]) for candidate in document["candidates"]] == [
+        (f"README.md:{2 * index + 1}", [span]) for index, span in enumerate(spans)
+    ]
+
+
 def test_statement_candidates_ignores_documents_under_excluded_directories(tmp_path: Path) -> None:
     root = _repo(
         tmp_path,
