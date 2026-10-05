@@ -1,7 +1,7 @@
 ---
 name: review-fix-planning
-description: レビュー結果が格納されたディレクトリ（例 `reviews/ブランチ名/`、`docs/reviews/main/`、`reviews/#<PR番号>-<ブランチ>/` を指す `#番号`）を渡されて、修正計画・対応方針・指摘の取捨選択を求められたときに使う。「レビュー結果を確認して修正計画をたてて」「妥当な指摘だけ拾って直したい」「指摘のどれに対応するか決めたい」「複数モデルのレビューをまとめて」などの依頼が該当する。承認済みの review-fix 作業を実装する／対象ブランチへ反映させる依頼も該当する
-allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(rm *), Bash(test *), Bash(uv run *), Bash(./scripts/ci/*), Write(docs_draft/superpowers/**), Edit(docs_draft/superpowers/**), Write(tmp/agents/**), Edit(tmp/agents/**), Write(reviews/*/verified/**), Edit(reviews/*/verified/**), Write(public/reviews/*/verified/**), Edit(public/reviews/*/verified/**), Bash(mv *), Bash(sha256sum *), Agent
+description: レビュー結果が格納されたディレクトリ（例 `reviews/<owner>/<repo>/#<PR番号>-<ブランチ>/`、親リポジトリの PR 番号 `#番号`、PR の URL）を渡されて、修正計画・対応方針・指摘の取捨選択を求められたときに使う。「レビュー結果を確認して修正計画をたてて」「妥当な指摘だけ拾って直したい」「指摘のどれに対応するか決めたい」「複数モデルのレビューをまとめて」などの依頼が該当する。承認済みの review-fix 作業を実装する／対象ブランチへ反映させる依頼も該当する
+allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(rm *), Bash(test *), Bash(uv run *), Bash(./scripts/ci/*), Write(docs_draft/superpowers/**), Edit(docs_draft/superpowers/**), Write(tmp/agents/**), Edit(tmp/agents/**), Write(reviews/*/*/*/verified/**), Edit(reviews/*/*/*/verified/**), Write(reviews/*/verified/**), Edit(reviews/*/verified/**), Write(public/reviews/*/verified/**), Edit(public/reviews/*/verified/**), Bash(mv *), Bash(sha256sum *), Agent
 ---
 
 # レビュー指摘の選別と修正計画
@@ -37,15 +37,21 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 
 ## 第1引数の解決
 
-第1引数が `#<番号>`（例 `#300`）のとき、手順に入る前にレビューディレクトリへ解決する:
+第1引数は、レビューディレクトリのパス、PR 番号（`#<番号>` か `<番号>`。親リポジトリの `origin` の PR）、PR の URL（そのリポジトリの PR）のどれか。手順に入る前に、第1引数（前後の空白を除く）を `ARG` に入れ、親の checkout から次で解決する:
 
-- 親リポジトリルートの `reviews/` 直下と、`public/reviews/`（`usaturn/maatlog` の PR レビューが置かれる場所）の直下にあるディレクトリだけを見る。再帰せず、その階層のファイルは候補にしない。
-- ディレクトリ名が `#<番号>-` で開始されるものを一致とする（`#<番号>` の直後にハイフンが続くもの。例 `reviews/#300-fix-issue-299-pr-review-budget/`）。
+```bash
+TOPLEVEL="$(git rev-parse --show-toplevel)"
+TARGET_JSON=$(uv run --no-project python "$TOPLEVEL/.agents/scripts/review_target.py" review-dir "$ARG" --for-planning)
+```
+
+- **オーナー:** 扱うのは `usaturn` 配下のリポジトリの PR だけである。それ以外のオーナーでは、helper が GitHub に照会する前に終了コード 10 で止まる。対象外と報告して止まり、保存済みレビューも読まず、リポジトリにも触れない。
+- 番号・PR の URL では、PR のリポジトリの `<親の main worktree>/reviews/<owner>/<repo>/` の直下にあるディレクトリのうち、名前が `#<番号>-` で開始されるもの（`#<番号>` の直後にハイフンが続くもの。例 `reviews/usaturn/maatlog-poc/#300-fix-issue-299-pr-review-budget/`）だけを見る。別のリポジトリのディレクトリを横断しない。
 - 1 件だけ一致したら、そのディレクトリをレビューディレクトリとする。
-- 0 件なら、`reviews/` と `public/reviews/` の直下に一致するディレクトリが無い旨を報告して停止する。
-- 複数一致したら、候補のディレクトリ名を列挙して停止し、フルパスでの指定を求める。
-
-`#<番号>` 以外の第1引数は従来どおりレビューディレクトリのパスとして扱う。
+- 0 件なら、PR は存在するが保存済みレビューが無いと報告して停止する（終了コード 8）。同じ PR の旧配置のディレクトリ（親は `reviews/#<番号>-*`、`usaturn/maatlog` は `public/reviews/#<番号>-*`）があれば、メッセージにそのパスが出る。使うのはユーザがそのパスを渡したときだけにする。保存済みレビューが無いことを理由に、新規レビューや修正を始めない。
+- 複数一致したら、候補の完全パスを列挙して停止し、パスでの指定を求める（終了コード 9）。
+- パスは従来どおりレビューディレクトリとして扱う。helper はパスの形（`reviews/<owner>/<repo>/#<番号>-*`、旧配置の `reviews/#<番号>-*`・`public/reviews/#<番号>-*`）か `findings/*.json` の `pr` から PR を決め、ディレクトリ名を PR の head ブランチと照合する。PR を安全に決められなければ停止する（終了コード 11）。
+- 終了コード 3〜7（PR が無い、リポジトリが無いかアクセス権が無い、認証、API の失敗、親の checkout を使えない）は、標準エラーを報告して停止する。照会の失敗を「PR が存在しない」と扱わない。
+- JSON から `REVIEW_DIR`（`.review_dir`）、`PR_REPO`（`.repository`）、`PR_NUMBER`（`.number`）、`PR_URL`（`.url`）、`TARGET_REPO_ROOT`（`.target_root`）を取り出す。ディレクトリ名からリポジトリを自分で推測しない。`TARGET_REPO_ROOT` は、`usaturn/maatlog-poc` なら親の toplevel、`usaturn/maatlog` なら検証済みの `public/` checkout、それ以外の `usaturn` のリポジトリなら `null`（手順 3 と「実装後」で一時 clone を作る）。
 
 ## 手順
 
@@ -54,7 +60,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 それ以外は、各項目を TodoWrite のタスクにしてから開始する。
 
 1. **範囲と席を固定する** — 解決したレビューディレクトリの直下にあるレビューファイル（`<model>.md`）をすべて読む。サブディレクトリの `findings/`（候補一覧）と `verified/`（確認済みの一覧）は席として数えない（形式は `.agents/review-findings.md`）。レビュー成果物は gitignore 対象で未コミットのことがある（本リポジトリの `reviews/` がそうである）が、指定ディレクトリ内であれば Git の追跡状態にかかわらず正規の入力である。レビューファイルごとに席を記録する: ファイル名、`- レビュアー:` の行のモデルとランタイム（行の無い旧形式はファイル名・ランタイム `unknown`・その理由）、`## Review history` の最後の行の HEAD と Mode、Merge recommendation。複数世代の HEAD が混在するのが普通である。
-2. **現行 HEAD と前の判断を特定する** — レビュー対象のブランチ／PR の現在の先端を `git` / `gh` で確認する。対象 PR のリポジトリもここで確定する: `PR_REPO` にその `owner/name` を設定し、`MAIN_ROOT` を `pr-review` と同じ規則で解決する — `usaturn/maatlog-poc` なら親の toplevel `$TOPLEVEL`（親 checkout で `git rev-parse --show-toplevel`）、`usaturn/maatlog` なら検証済み public submodule の `$TOPLEVEL/public`（`git -C "$TOPLEVEL/public" remote get-url origin` が `.gitmodules` の `submodule.public.url` と一致すること）、それ以外は推測せず停止する。`upsert_pr_comment.py` などのスキル helper は親リポジトリにだけ存在するため、`$MAIN_ROOT` ではなく `$TOPLEVEL` から解決する。続けて、PR に記録済みの判断を読む（`references/round-records.md` の 1 節）:
+2. **現行 HEAD と前の判断を特定する** — レビュー対象のブランチ／PR の現在の先端を `git` / `gh` で確認する。対象 PR のリポジトリは「第1引数の解決」で決まっている: `PR_REPO` はその `owner/name`、`PR_URL` で `gh` の呼び出しをその PR に固定し、Git の操作は `TARGET_REPO_ROOT` で行う。`upsert_pr_comment.py` などのスキル helper は親リポジトリにだけ存在するため、`$TARGET_REPO_ROOT` ではなく `$TOPLEVEL` から解決する。続けて、PR に記録済みの判断を読む（`references/round-records.md` の 1 節）:
 
    ```bash
    gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
@@ -70,11 +76,18 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 
    一覧には、規則に必要な事実（base と比べた PR との関係、別の入力、条件を述べる箇所、安全性の経路）がある。D1 の条件 2・3、重大度、採否は planner が決める。一覧に無い確認が判断に要るときは、planner が同じ方法で確かめる: `git show <HEAD>:<path>` で読む。指摘された path の `REVIEWED_HEAD` にある committed source/test blob は検証根拠として許可する。挙動の確認は、path と reviewed HEAD を別引数にした隔離 worktree で再現する:
 
+   `TARGET_REPO_ROOT` が `null` のときは、`$REPRO_ROOT` を作った直後（`worktree add` の前）に一時 clone を作って使う。後片付けで `$REPRO_ROOT` と一緒に消える:
+
+   ```bash
+   uv run --no-project python "$TOPLEVEL/.agents/scripts/review_target.py" clone --target "$TARGET_JSON" --dest "$REPRO_ROOT/repo"
+   TARGET_REPO_ROOT="$REPRO_ROOT/repo"
+   ```
+
    ```bash
    REPRO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-fix-planning.XXXXXX")"
    WT="$REPRO_ROOT/worktree"
-   git -C "$MAIN_ROOT" worktree add --detach "$WT" "$REVIEWED_HEAD"
-   test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$MAIN_ROOT" rev-parse "$REVIEWED_HEAD^{commit}")"
+   git -C "$TARGET_REPO_ROOT" worktree add --detach "$WT" "$REVIEWED_HEAD"
+   test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$TARGET_REPO_ROOT" rev-parse "$REVIEWED_HEAD^{commit}")"
    ```
 
    `WT` はメイン checkout 外の一意な一時 path とする。SHA が一致しなければその worktree を根拠に使わず停止する。再現しないものは「解消済み」に落とす。
@@ -88,7 +101,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
    **teardown（手順 3 の終わり）:** `$WT` を使う検証がすべて終わったら、このセッションの worktree を外し、続けて親ディレクトリを消す。Spec 作成や承認待ちまで残さない。あとで再検証が必要なら新しい `mktemp` を作る。消したディレクトリは再利用しない。
 
    ```bash
-   git -C "$MAIN_ROOT" worktree remove --force "$WT" && rm -rf -- "$REPRO_ROOT"
+   git -C "$TARGET_REPO_ROOT" worktree remove --force "$WT" && rm -rf -- "$REPRO_ROOT"
    ```
 
    `worktree remove` が失敗したら親を `rm -rf` しない（git の worktree 登録が欠けたパスを指す）。停止し、`$WT` と `$REPRO_ROOT` の完全パスを報告する。残りは `.devcontainer/cleanup-workspace.bash` に委ねる。`worktree remove` 無しで `rm -rf` だけを組み立てない。
@@ -110,9 +123,18 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 3. push の前に、採用した変更に関係する観点だけを自己チェックし、結果を Spec に書く: 宣言した前提を満たさないときに意図した位置で止まるか／途中の手順が失敗したときに誤った対象へ続けないか／同じ種類の修正漏れや、複数箇所の記載の食い違いが無いか／採用していない指摘・機能追加・無関係な改善が混ざっていないか。
 4. 失敗したら直す。commit しない。
 5. `git fetch origin` し、レビュー対象ブランチの先端を確認する。関連テストが通ったら、レビュー対象ブランチ（既存 PR の head）へ commit する。1 巡の修正は原則 1 commit にする（修正の確認で見つかった問題を直す commit は別に足してよい）。`main` ではない。新しい `*-review-fixes` ブランチでもない。既存の commit を書き換えたり force push したりして commit 数を減らさない。
-6. **push 前の修正の確認** — 新しいコンテキストの読み取り専用サブエージェント 1 件に、ローカルの commit に対して `review-verify` を `mode: fix_check` で実行させる。`from` は push 済みの PR head、`to` はローカルの HEAD で、作業ディレクトリ（`MAIN_ROOT`）・レビューディレクトリ・Fix の ID・確認済みの一覧を渡す。報告された問題は「判断の規則」で判断する。確認担当が新たに見つけた問題（`sources` が空）は、判断の記録で `fix-check#V-<n>@<to 先頭 12 文字>` と参照する（review-records 2.1 節）。push を止めるのは「対応する」になるものだけである。あれば、この巡のうちに直し、関連テストを通し、新しい commit を足して（push 前の commit を書き換えない）、修正の確認をやり直す。2 回目の修正の確認でも「対応する」が残れば push しない: 止まって、残った問題とローカルの commit の場所を報告し、この巡の状況コメントを `outcome: stopped_other`（`stop_reason` に理由）で投稿する。サブエージェントを起動・停止できないランタイムでは planner 自身が修正の確認を行い、そのことを Spec に書く。
+6. **push 前の修正の確認** — 新しいコンテキストの読み取り専用サブエージェント 1 件に、ローカルの commit に対して `review-verify` を `mode: fix_check` で実行させる。`from` は push 済みの PR head、`to` はローカルの HEAD で、作業ディレクトリ（`TARGET_REPO_ROOT`。下の一時 clone ではその clone）・レビューディレクトリ・Fix の ID・確認済みの一覧を渡す。報告された問題は「判断の規則」で判断する。確認担当が新たに見つけた問題（`sources` が空）は、判断の記録で `fix-check#V-<n>@<to 先頭 12 文字>` と参照する（review-records 2.1 節）。push を止めるのは「対応する」になるものだけである。あれば、この巡のうちに直し、関連テストを通し、新しい commit を足して（push 前の commit を書き換えない）、修正の確認をやり直す。2 回目の修正の確認でも「対応する」が残れば push しない: 止まって、残った問題とローカルの commit の場所を報告し、この巡の状況コメントを `outcome: stopped_other`（`stop_reason` に理由）で投稿する。サブエージェントを起動・停止できないランタイムでは planner 自身が修正の確認を行い、そのことを Spec に書く。
 7. そのブランチを **既存 PR** へ `git push` する。push の成功を確認する。reject されたら rebase または merge し、関連テストを再走してから再度 push する。新しい PR を開かない。`finishing-a-development-branch` のメニューを出さない。
 8. 完了報告の前に、`outcome: fixes_pushed` と push した `commit` で **作業終了前の PR 投稿** を実行する。続けて `verified/<HEAD 先頭 12 文字>.planning.json`（`kind: "planning"`）に、決める・直す・各修正の確認にかかった秒数、修正の確認のファイル、巡の結果、コメント ID を書く。
+
+**親に checkout の無い `usaturn` のリポジトリ**（`TARGET_REPO_ROOT` が `null`）: 承認の後に PR の head ブランチの一時 clone を作り、上の手順をそこで行う。承認の前には作らず、承認を待つ間 clone を持たない。シェル変数は承認待ちをまたいで残らないので、「第1引数の解決」のコマンドをレビューディレクトリのパスで実行し直して `TARGET_JSON` を設定し直す。
+
+```bash
+LAND_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-fix-planning.XXXXXX")"
+uv run --no-project python "$TOPLEVEL/.agents/scripts/review_target.py" clone --target "$TARGET_JSON" --dest "$LAND_ROOT/clone" --checkout-branch
+```
+
+`$LAND_ROOT/clone` で commit し、修正の確認には作業ディレクトリとしてそれを渡し、`git -C "$LAND_ROOT/clone" push origin HEAD` で push する。fork からの PR では clone が止まる（終了コード 12）ので、報告して止まる。push とこの巡の状況コメントが成功したら `rm -rf -- "${LAND_ROOT:?}"` で消す。途中で失敗したら消さずに、その完全パスを報告する。
 
 レビュー対象ブランチに open な PR が無いなら、作らず停止して報告する。ユーザが作れと言うまで作らない。コメントの投稿もしない。
 
@@ -122,9 +144,9 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 
 **commit / push の条件にしないもの:** レビュー対象リポジトリの full verifier（`usaturn/maatlog` では `./scripts/ci/verify.sh full`、`usaturn/maatlog-poc` では `./scripts/ci/verify-devenv.sh`。既存 PR の CI がまだ走る）、スイート全体、`superpowers:verification-before-completion` のフルスイート、`superpowers:finishing-a-development-branch`。
 
-例: Spec の検証が `uv run pytest tests/theme/test_rail.py` —— アプリケーションの変更なので、レビュー対象 PR は `usaturn/maatlog` の #142 で、`MAIN_ROOT` は検証済み `public/` checkout。そのファイルと、変更した CSS をカバーするテストが通る。`feature/issue-102-author-right-rail` に commit し、`git -C "$MAIN_ROOT" push origin HEAD` で公開 PR へ反映する。status comment の `PR_REPO` は `usaturn/maatlog`。先に `./scripts/ci/verify.sh full` は走らせない。`feature/issue-102-review-fixes` は開かない。push 後、同じ PR のこの巡の状況コメントを更新する。
+例: Spec の検証が `uv run pytest tests/theme/test_rail.py` —— アプリケーションの変更なので、レビュー対象 PR は `usaturn/maatlog` の #142 で、`TARGET_REPO_ROOT` は検証済み `public/` checkout。そのファイルと、変更した CSS をカバーするテストが通る。`feature/issue-102-author-right-rail` に commit し、`git -C "$TARGET_REPO_ROOT" push origin HEAD` で公開 PR へ反映する。status comment の `PR_REPO` は `usaturn/maatlog`。先に `./scripts/ci/verify.sh full` は走らせない。`feature/issue-102-review-fixes` は開かない。push 後、同じ PR のこの巡の状況コメントを更新する。
 
-親の開発環境 PR も同じ規則が親経路で成立する: `PR_REPO=usaturn/maatlog-poc`、`MAIN_ROOT` は親の toplevel で、親の full verifier は `./scripts/ci/verify-devenv.sh` であり、これも反映の条件にしない。
+親の開発環境 PR も同じ規則が親経路で成立する: `PR_REPO=usaturn/maatlog-poc`、`TARGET_REPO_ROOT` は親の toplevel で、親の full verifier は `./scripts/ci/verify-devenv.sh` であり、これも反映の条件にしない。
 
 ## 作業終了前の PR 投稿
 
@@ -329,7 +351,7 @@ EOF
 
 `superpowers:brainstorming` は bounded / spike 経路では Spec 不要と書いているが、**このスキルではユーザ指示が優先し、3 経路すべてで Spec を書く。**
 
-- 配置: CLAUDE.md の規定に従う（本リポジトリでは `"$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" root)/docs_draft/superpowers/"` — 常に親の main worktree。linked worktree から起動したセッションでは `$TOPLEVEL` がその worktree を指すため、`$TOPLEVEL/docs_draft/` へ直接置かない。`MAIN_ROOT` が `public/` のときも `$MAIN_ROOT` 配下へ置いてはならない。`public/` は公開リポジトリの checkout であり、親の開発成果物を置く場所ではない）
+- 配置: CLAUDE.md の規定に従う（本リポジトリでは `"$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" root)/docs_draft/superpowers/"` — 常に親の main worktree。linked worktree から起動したセッションでは `$TOPLEVEL` がその worktree を指すため、`$TOPLEVEL/docs_draft/` へ直接置かない。`$TARGET_REPO_ROOT` 配下へも置いてはならない。`usaturn/maatlog` では `public/`（公開リポジトリの checkout）、ほかのリポジトリでは一時 clone であり、親の開発成果物を置く場所ではない）
 - 命名: `YYYY-MM-DD-<topic>-review-fixes-design.md`
 - 必須の中身:
   - 全指摘の一覧と状態（1 件も落とさない）、各出典がどの判断に属するか

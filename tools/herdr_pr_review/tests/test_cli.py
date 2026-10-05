@@ -58,7 +58,7 @@ def repo(tmp_path: Path) -> Path:
 
 
 READY_AT = 4.0  # AgentScript の既定の startup で idle になる時刻
-REVIEW_DIR = Path("reviews") / "#445-feat-x"
+REVIEW_DIR = Path("reviews") / "usaturn" / "maatlog-poc" / "#445-feat-x"  # Issue #483
 
 
 @pytest.fixture
@@ -281,8 +281,9 @@ def test_success_starts_planning_and_prints_each_slot_without_commands(
         "結果: planning_started（全レビュアーが完了し、review-fix-planning を起動しました）",
         "タブ: pr#445（w1:t1）",
         "- r1: completed（種別 claude、エージェント pr445-r1-claude、ペイン w1:p1）"
-        " 成果物 reviews/#445-feat-x/claude.md",
-        "- r2: completed（種別 devin、エージェント pr445-r2-devin、ペイン w1:p2） 成果物 reviews/#445-feat-x/devin.md",
+        " 成果物 reviews/usaturn/maatlog-poc/#445-feat-x/claude.md",
+        "- r2: completed（種別 devin、エージェント pr445-r2-devin、ペイン w1:p2）"
+        " 成果物 reviews/usaturn/maatlog-poc/#445-feat-x/devin.md",
         "- planner: completed（種別 claude、エージェント pr445-plan-claude、ペイン w1:p3）",
     ]
     assert "launch-" not in captured.out

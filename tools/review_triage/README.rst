@@ -50,7 +50,7 @@ dry-run で送信候補を確かめる
 
 #. 出力先に、存在しないディレクトリを指定して dry-run を実行する ::
 
-       uv run --project tools/devenv --no-sync python -m tools.review_triage --review-dir 'reviews/#123-feat-example' --repository usaturn/maatlog-poc --reviewed-head 0123abc --output-dir tmp/triage-123-dry
+       uv run --project tools/devenv --no-sync python -m tools.review_triage --review-dir 'reviews/usaturn/maatlog-poc/#123-feat-example' --repository usaturn/maatlog-poc --reviewed-head 0123abc --output-dir tmp/triage-123-dry
 
 #. 標準エラーの要約で、state の件数（ ``sendable`` ・ ``awaiting_approval`` ・ ``blocked`` ・ ``withheld`` ）を確かめる
 
@@ -74,7 +74,7 @@ dry-run で送信候補を確かめる
 
 #. キーを export したシェルで、 ``--live`` と許可ファイルを付けて実行する ::
 
-       uv run --project tools/devenv --no-sync python -m tools.review_triage --review-dir 'reviews/#123-feat-example' --repository usaturn/maatlog-poc --reviewed-head 0123abc --output-dir tmp/triage-123-live --live --allow-file tmp/triage-123-allow.txt
+       uv run --project tools/devenv --no-sync python -m tools.review_triage --review-dir 'reviews/usaturn/maatlog-poc/#123-feat-example' --repository usaturn/maatlog-poc --reviewed-head 0123abc --output-dir tmp/triage-123-live --live --allow-file tmp/triage-123-allow.txt
 
 #. 送る request の数が ``--max-calls`` （既定 50）を超えるときは、何も送らずに終了コード 2 で止まる
 
@@ -86,7 +86,7 @@ dry-run で送信候補を確かめる
 #. live の ``outcomes.json`` と同じ許可ファイルを渡して再生する。
    通信とキーは使わない ::
 
-       uv run --project tools/devenv --no-sync python -m tools.review_triage --review-dir 'reviews/#123-feat-example' --repository usaturn/maatlog-poc --reviewed-head 0123abc --output-dir tmp/triage-123-replay --response-file tmp/triage-123-live/outcomes.json --allow-file tmp/triage-123-allow.txt
+       uv run --project tools/devenv --no-sync python -m tools.review_triage --review-dir 'reviews/usaturn/maatlog-poc/#123-feat-example' --repository usaturn/maatlog-poc --reviewed-head 0123abc --output-dir tmp/triage-123-replay --response-file tmp/triage-123-live/outcomes.json --allow-file tmp/triage-123-allow.txt
 
 #. 今回の request と ``request_sha256`` が一致しない outcome は使わない。
    件数は標準エラーの ``unmatched`` と ``run.json`` に出る

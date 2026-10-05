@@ -1,6 +1,6 @@
 ---
 name: review-fix-planning
-description: Use when handed a directory of review results (e.g. `reviews/BRANCH/`, `docs/reviews/main/`, or `#<number>` for `reviews/#<number>-*`) and asked for a fix plan, a disposition for the findings, or which findings to act on — including requests like "read the reviews and plan the fixes", "only pick up the valid findings", or "consolidate these multi-model reviews" — or when implementing or landing already-approved review-fix work for a reviewed branch or PR
+description: Use when handed a directory of review results (e.g. `reviews/<owner>/<repo>/#<number>-<branch>/`, a PR number `#<number>` of the parent repository, or a PR URL) and asked for a fix plan, a disposition for the findings, or which findings to act on — including requests like "read the reviews and plan the fixes", "only pick up the valid findings", or "consolidate these multi-model reviews" — or when implementing or landing already-approved review-fix work for a reviewed branch or PR
 ---
 
 # Review Fix Planning
@@ -36,15 +36,21 @@ Select the findings that are still alive at the current HEAD, decide for each wh
 
 ## Resolving the review directory
 
-When the first argument is `#<number>` (e.g. `#300`), resolve it to a review directory before starting the procedure:
+The first argument is a review directory path, a PR number (`#<number>` or `<number>`: a PR of the parent repository's `origin`), or a PR URL (a PR of that repository). Put the first argument (trimmed) in `ARG` and resolve it before starting the procedure, from the parent checkout:
 
-- Look only at directories directly under `reviews/` at the parent repository root and under `public/reviews/` (where `usaturn/maatlog` PR reviews land). Do not recurse; files at those levels are not candidates.
-- A directory matches when its name starts with the given `#<number>-` (i.e. the number followed by a hyphen, e.g. `reviews/#300-fix-issue-299-pr-review-budget/`).
+```bash
+TOPLEVEL="$(git rev-parse --show-toplevel)"
+TARGET_JSON=$(uv run --no-project python "$TOPLEVEL/.agents/scripts/review_target.py" review-dir "$ARG" --for-planning)
+```
+
+- **Owner:** only PRs of `usaturn` repositories are handled. For any other owner the helper stops with exit 10 before it queries GitHub; report that the PR is out of scope and stop, without reading the saved reviews or touching the repository.
+- A number or a PR URL looks only at directories directly under `<parent main worktree>/reviews/<owner>/<repo>/` of the PR's repository whose name starts with `#<number>-` (the number followed by a hyphen, e.g. `reviews/usaturn/maatlog-poc/#300-fix-issue-299-pr-review-budget/`). The search never crosses into another repository's directory.
 - Exactly one match → that directory is the review directory.
-- No match → stop and report that nothing under `reviews/` or `public/reviews/` starts with the argument.
-- Multiple matches → stop, list the candidate directory names, and ask the user to pass the full path.
-
-A first argument that is not `#<number>` keeps its existing meaning: the path to the review directory.
+- No match → stop and report that the PR exists but has no saved review (exit 8). When the PR's old-layout directory exists (`reviews/#<number>-*` for the parent, `public/reviews/#<number>-*` for `usaturn/maatlog`), the message names it; use it only when the user passes that path. Do not start a new review or a fix because no review is saved.
+- Multiple matches → stop, list the candidates' full paths, and ask the user to pass the path (exit 9).
+- A path keeps its meaning: the review directory. The helper identifies the PR from the path (`reviews/<owner>/<repo>/#<number>-*`, or the old layouts `reviews/#<number>-*` and `public/reviews/#<number>-*`) or from the `pr` of `findings/*.json`, and checks the directory name against the PR's head branch. If it cannot identify the PR safely, stop (exit 11).
+- Exits 3–7 (no such PR, no such repository or no access, authentication, API failure, unusable parent checkout): report stderr and stop. A failed lookup is never "the PR does not exist".
+- Take `REVIEW_DIR` (`.review_dir`), `PR_REPO` (`.repository`), `PR_NUMBER` (`.number`), `PR_URL` (`.url`), and `TARGET_REPO_ROOT` (`.target_root`) from the JSON; never infer the repository from a directory name yourself. `TARGET_REPO_ROOT` is the parent toplevel for `usaturn/maatlog-poc`, the verified `public/` checkout for `usaturn/maatlog`, and `null` for any other `usaturn` repository (step 3 and **After implementation** make temporary clones).
 
 ## Procedure
 
@@ -53,7 +59,7 @@ If the request is only to land already-approved, already-implemented review-fix 
 Otherwise, create one task per procedure item using the runtime's plan/todo facility (for Codex, use `update_plan`) before starting.
 
 1. **Fix the scope and the seats** — read every review file (`<model>.md`) directly under the resolved review directory. The `findings/` and `verified/` subdirectories hold the candidates and the verified lists (`.agents/review-findings.md`); they are not seats. Review artifacts are often gitignored and uncommitted (this repository's `reviews/` is), but anything inside the given directory is valid input regardless of its Git tracking state. For each review file record its seat: the file name, the model and runtime from its `- レビュアー:` line (an old-format file without it: the file name, runtime `unknown`, and why), the HEAD and Mode of the last `## Review history` row, and the Merge recommendation. Multiple generations of HEAD are the norm.
-2. **Identify the current HEAD and the prior decisions** — confirm the tip of the reviewed branch / PR with `git` / `gh`. Fix the reviewed PR's repository here too: `PR_REPO` is its `owner/name`, and `MAIN_ROOT` resolves the way `pr-review` does — `usaturn/maatlog-poc` → the parent toplevel `$TOPLEVEL` (`git rev-parse --show-toplevel` in the parent checkout), `usaturn/maatlog` → the verified public submodule at `$TOPLEVEL/public` (`git -C "$TOPLEVEL/public" remote get-url origin` must equal `submodule.public.url` in `.gitmodules`), anything else → stop. Skill helpers such as `upsert_pr_comment.py` exist only in the parent repository, so resolve them from `$TOPLEVEL`, never `$MAIN_ROOT`. Then read the decisions already recorded on the PR (`references/round-records.md` §1):
+2. **Identify the current HEAD and the prior decisions** — confirm the tip of the reviewed branch / PR with `git` / `gh`. The reviewed PR's repository comes from **Resolving the review directory**: `PR_REPO` is its `owner/name`, `PR_URL` pins every `gh` call to it, and `TARGET_REPO_ROOT` is where Git operations run. Skill helpers such as `upsert_pr_comment.py` exist only in the parent repository, so resolve them from `$TOPLEVEL`, never `$TARGET_REPO_ROOT`. Then read the decisions already recorded on the PR (`references/round-records.md` §1):
 
    ```bash
    gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
@@ -69,11 +75,18 @@ Otherwise, create one task per procedure item using the runtime's plan/todo faci
 
    The list carries the facts the rules need (PR relation against the base, variants, statement sites, safety paths). You still decide D1 conditions 2–3, severity, and adoption. When a decision needs a check the list does not hold, check it yourself the same way: read with `git show <HEAD>:<path>`. A committed source or test blob at `REVIEWED_HEAD` for a cited path is valid verification evidence. For a behavioural check, reproduce in an isolated worktree whose path and reviewed HEAD are separate arguments:
 
+   When `TARGET_REPO_ROOT` is `null`, clone right after creating `$REPRO_ROOT` (before `worktree add`) and use the clone; the teardown removes it with `$REPRO_ROOT`:
+
+   ```bash
+   uv run --no-project python "$TOPLEVEL/.agents/scripts/review_target.py" clone --target "$TARGET_JSON" --dest "$REPRO_ROOT/repo"
+   TARGET_REPO_ROOT="$REPRO_ROOT/repo"
+   ```
+
    ```bash
    REPRO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-fix-planning.XXXXXX")"
    WT="$REPRO_ROOT/worktree"
-   git -C "$MAIN_ROOT" worktree add --detach "$WT" "$REVIEWED_HEAD"
-   test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$MAIN_ROOT" rev-parse "$REVIEWED_HEAD^{commit}")"
+   git -C "$TARGET_REPO_ROOT" worktree add --detach "$WT" "$REVIEWED_HEAD"
+   test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$TARGET_REPO_ROOT" rev-parse "$REVIEWED_HEAD^{commit}")"
    ```
 
    `WT` is a unique temporary path outside the main checkout. If the SHA does not match, stop and do not use that worktree as evidence. Anything that does not reproduce drops to "resolved".
@@ -87,7 +100,7 @@ Otherwise, create one task per procedure item using the runtime's plan/todo faci
    **Teardown (end of step 3):** After every finding that needed `$WT` has been verified, remove this session's worktree and then the parent directory. Do not wait until spec writing or approval. If you need to re-verify later, create a new `mktemp` directory; do not reuse a removed one.
 
    ```bash
-   git -C "$MAIN_ROOT" worktree remove --force "$WT" && rm -rf -- "$REPRO_ROOT"
+   git -C "$TARGET_REPO_ROOT" worktree remove --force "$WT" && rm -rf -- "$REPRO_ROOT"
    ```
 
    If `worktree remove` fails, do not `rm -rf` the parent (that would leave git's worktree registration pointing at a missing path). Stop, report the full paths of `$WT` and `$REPRO_ROOT`, and leave the directory for `.devcontainer/cleanup-workspace.bash`. Do not hand-assemble `rm -rf` without `worktree remove`.
@@ -109,9 +122,18 @@ This section runs only after the user has explicitly approved the Spec and the F
 3. Self-check before the push, only for the points that apply to the adopted changes, and write the result in the Spec: it stops where intended when a declared precondition fails; a failing step does not carry on against the wrong target; no same-kind site is left unfixed and no two places now state different things; no unadopted finding, feature, or unrelated improvement slipped in.
 4. If the tests fail: fix them. Do not commit.
 5. `git fetch origin` and confirm the reviewed branch tip. If the related tests pass: commit on the reviewed branch (the existing PR's head) — one commit per round as a rule, plus the commits that fix what the fix check finds. Not `main`. Not a new `*-review-fixes` branch. Do not rewrite or force-push existing commits to reduce their number.
-6. **Fix check before the push** — ask one fresh-context, read-only subagent to run `review-verify` in `mode: fix_check` on the local commit: `from` is the pushed PR head, `to` is the local HEAD; pass the working directory (`MAIN_ROOT`), the review directory, the Fix IDs, and the verified list. Decide what it reports with **Decision rules**; refer to a problem the fix check found itself (empty `sources`) as `fix-check#V-<n>@<first 12 of to>` in the decision records (review-records section 2.1); only a Fix blocks the push. If one does, fix it in this round, run the related tests, add a new commit (do not rewrite the unpushed commits), and run the fix check again. If a second fix check still leaves a Fix, do not push: stop, report the remaining Fix and where the local commits are, and post this round's status comment with `outcome: stopped_other` and the reason in `stop_reason`. A runtime that cannot start and stop a subagent runs the fix check itself and says so in the Spec.
+6. **Fix check before the push** — ask one fresh-context, read-only subagent to run `review-verify` in `mode: fix_check` on the local commit: `from` is the pushed PR head, `to` is the local HEAD; pass the working directory (`TARGET_REPO_ROOT`, or the temporary clone below), the review directory, the Fix IDs, and the verified list. Decide what it reports with **Decision rules**; refer to a problem the fix check found itself (empty `sources`) as `fix-check#V-<n>@<first 12 of to>` in the decision records (review-records section 2.1); only a Fix blocks the push. If one does, fix it in this round, run the related tests, add a new commit (do not rewrite the unpushed commits), and run the fix check again. If a second fix check still leaves a Fix, do not push: stop, report the remaining Fix and where the local commits are, and post this round's status comment with `outcome: stopped_other` and the reason in `stop_reason`. A runtime that cannot start and stop a subagent runs the fix check itself and says so in the Spec.
 7. `git push` that branch to the **existing PR**. Confirm the push succeeded. If it is rejected, rebase or merge, re-run the related tests, and push again. Do not open a new PR. Do not present the `finishing-a-development-branch` menu.
 8. Run **PR status comment before finishing** with `outcome: fixes_pushed` and the pushed `commit` before reporting completion. Then write `verified/<HEAD 12>.planning.json` (`kind: "planning"`): the seconds spent deciding, fixing, and on each fix check, the fix-check files, the outcome, and the comment ID.
+
+**A `usaturn` repository without a checkout in the parent** (`TARGET_REPO_ROOT` is `null`): after the approval, make a temporary clone of the PR's head branch and run this recipe there. Do not make it before the approval, and do not keep a clone while waiting for it. Shell variables do not survive the approval wait: set `TARGET_JSON` again by running the **Resolving the review directory** command with the review directory's path.
+
+```bash
+LAND_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-fix-planning.XXXXXX")"
+uv run --no-project python "$TOPLEVEL/.agents/scripts/review_target.py" clone --target "$TARGET_JSON" --dest "$LAND_ROOT/clone" --checkout-branch
+```
+
+Commit in `$LAND_ROOT/clone`, give it to the fix check as the working directory, and push with `git -C "$LAND_ROOT/clone" push origin HEAD`. A PR from a fork stops the clone (exit 12): report it and stop. After the push and this round's status comment succeed, remove it with `rm -rf -- "${LAND_ROOT:?}"`; if a step fails, keep it and report its full path.
 
 If there is no open PR for the reviewed branch, stop and report. Do not create one unless the user asks. Do not post a comment either.
 
@@ -121,9 +143,9 @@ If there is no open PR for the reviewed branch, stop and report. Do not create o
 
 **Not a landing gate:** the full verifier of the reviewed PR's repository (`./scripts/ci/verify.sh full` in `usaturn/maatlog`, `./scripts/ci/verify-devenv.sh` in `usaturn/maatlog-poc`; CI still runs it on the existing PR), the whole suite, `superpowers:verification-before-completion`'s full-suite rule, `superpowers:finishing-a-development-branch`.
 
-Example: Spec verification named `uv run pytest tests/theme/test_rail.py` — an application change, so the reviewed PR is `usaturn/maatlog` #142 and `MAIN_ROOT` is the verified `public/` checkout. That file plus tests covering the CSS you changed pass. Commit on `feature/issue-102-author-right-rail` and `git -C "$MAIN_ROOT" push origin HEAD` to the public PR, with `PR_REPO=usaturn/maatlog` for the status comment. Do not run `./scripts/ci/verify.sh full` first. Do not open `feature/issue-102-review-fixes`. After the push, update this round's status comment on that same PR.
+Example: Spec verification named `uv run pytest tests/theme/test_rail.py` — an application change, so the reviewed PR is `usaturn/maatlog` #142 and `TARGET_REPO_ROOT` is the verified `public/` checkout. That file plus tests covering the CSS you changed pass. Commit on `feature/issue-102-author-right-rail` and `git -C "$TARGET_REPO_ROOT" push origin HEAD` to the public PR, with `PR_REPO=usaturn/maatlog` for the status comment. Do not run `./scripts/ci/verify.sh full` first. Do not open `feature/issue-102-review-fixes`. After the push, update this round's status comment on that same PR.
 
-A parent environment PR works the same way on the parent route: `PR_REPO=usaturn/maatlog-poc`, `MAIN_ROOT` is the parent toplevel, and the parent's full verifier `./scripts/ci/verify-devenv.sh` is likewise not a landing gate.
+A parent environment PR works the same way on the parent route: `PR_REPO=usaturn/maatlog-poc`, `TARGET_REPO_ROOT` is the parent toplevel, and the parent's full verifier `./scripts/ci/verify-devenv.sh` is likewise not a landing gate.
 
 ## PR status comment before finishing
 
@@ -328,7 +350,7 @@ Hold is only the few-line latent-bug fix offered for the user's choice. Never Ho
 
 `superpowers:brainstorming` says bounded and spike paths need no Spec. **Here the user's instruction wins: write a Spec on all three paths.**
 
-- Location: follow the repository's own rule (in this repository, `"$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" root)/docs_draft/superpowers/"` — always the parent's main worktree; in a session started from a linked worktree, `$TOPLEVEL` is that worktree, so never write directly under `$TOPLEVEL/docs_draft/`; a Spec must never go under `$MAIN_ROOT` when `MAIN_ROOT` is `public/`, because that is the public repository's checkout and not a place for the parent's development artifacts)
+- Location: follow the repository's own rule (in this repository, `"$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" root)/docs_draft/superpowers/"` — always the parent's main worktree; in a session started from a linked worktree, `$TOPLEVEL` is that worktree, so never write directly under `$TOPLEVEL/docs_draft/`; a Spec must never go under `$TARGET_REPO_ROOT` (for `usaturn/maatlog` it is `public/`; for another repository it is a temporary clone), because that is the public repository's checkout and not a place for the parent's development artifacts)
 - Naming: `YYYY-MM-DD-<topic>-review-fixes-design.md`
 - Required contents:
   - Every finding and its state (drop none), and which decision each source belongs to

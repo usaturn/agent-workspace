@@ -19,10 +19,10 @@
 
 ## 2. 置き場所
 
-レビューディレクトリ（親の PR は親の main worktree の `reviews/#<PR>-<ブランチ>/`、公開側の PR は `public/reviews/#<PR>-<ブランチ>/`）の中に置く。どれもコミットしない。
+レビューディレクトリ（親の main worktree の `reviews/<owner>/<repo>/#<PR>-<ブランチ>/`。`<owner>/<repo>` は PR が存在するリポジトリで、親・公開側・それ以外のどの PR も同じ規則。Issue #483）の中に置く。どれもコミットしない。保存先とその探し方は `.agents/scripts/review_target.py` が決める。
 
 ```text
-reviews/#<PR>-<ブランチ>/
+reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 ├── <model>.md                                  # レビューファイル（今までと同じ）
 ├── findings/
 │   └── <model>-<HEAD 先頭 12 文字>.json          # 候補一覧
@@ -38,6 +38,7 @@ reviews/#<PR>-<ブランチ>/
 - 保存先のパスは、短く書くとき `findings/<model>-<HEAD 先頭 12 文字>.json`、`verified/<HEAD 先頭 12 文字>.json`、`verified/<修正後 HEAD 先頭 12 文字>.fix-check.json`、`verified/<修正後 HEAD 先頭 12 文字>.statement-candidates.json`、`verified/<HEAD 先頭 12 文字>.planning.json` と書く。
 - 直下には `<model>.md` 以外のファイルを置かない。PR 修正ループの成果物の監視（`tools/herdr_pr_review/artifacts.py`）と `tools/review_triage` は直下の `*.md` だけを読むので、`findings/`・`verified/` は loop の動きを変えない（`review_triage` は 2 つのディレクトリを読み飛ばした項目として数える）。
 - 候補一覧はサイクルごとに別のファイルになる（HEAD が名前に入る）。レビューファイルは今までどおり上書きする。
+- 旧配置（親の PR は `reviews/#<PR>-<ブランチ>/`、公開側の PR は `public/reviews/#<PR>-<ブランチ>/`）は移さずに残す。中の `findings/`・`verified/` の形は同じで、明示したパスでだけ読む。PR 修正ループは当面、旧配置（`--repo` の checkout の `reviews/#<PR>-<ブランチ>/`）に保存する。
 
 ## 3. 共通の項目と値
 

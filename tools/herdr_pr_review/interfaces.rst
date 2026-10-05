@@ -139,7 +139,7 @@ integration の CLI はこの基底でまとめて捕捉できる
      - ``tab_label: str | None`` ・ ``agent_names: tuple[str, ...]``
    * - ``ArtifactError``
      - ``artifacts.py``
-     - レビュー成果物の場所（ ``reviews/`` ・ ``public/reviews/`` ）のディレクトリ・ファイルを読めない。 ``run_review`` が送出する時点は `ArtifactError`_ を参照
+     - レビュー成果物の場所（親の main worktree の ``reviews/<owner>/<repo>/`` ）のディレクトリ・ファイルを読めない。 ``run_review`` が送出する時点は `ArtifactError`_ を参照
      - ``path: Path``
 
 ``RunConflictError`` は ``tab_label`` と ``agent_names`` の両方が空なら ``ValueError`` を送出する。
@@ -365,6 +365,7 @@ PR の指定・命名・指示の組み立て
     reviewer_agent_name(target: PullRequestTarget, position: int, kind: str) -> str
     planner_agent_name(target: PullRequestTarget, kind: str) -> str
     pr_review_args(target: PullRequestTarget) -> str
+    pull_request_url(target: PullRequestTarget) -> str
     review_fix_planning_args(target: PullRequestTarget, *, review_dir: PurePosixPath | None = None) -> str
     build_instruction(entry: AgentEntry, *, kind: str, skill: str, args: str, syntax: SkillSyntax) -> str
 
@@ -430,11 +431,13 @@ PR の指定
 -------------
 
 - ``pr_review_args`` は、親の PR なら ``#<番号>`` 、公開側の PR なら ``https://github.com/usaturn/maatlog/pull/<番号>`` を返す
-- ``review_fix_planning_args`` は通常 ``#<番号>`` を返す。
+- ``pull_request_url`` は ``https://github.com/<owner>/<repo>/pull/<番号>`` を返す
+- ``review_fix_planning_args`` は通常 ``pull_request_url`` を返す（Issue #483。番号だけだと review-fix-planning は親の ``origin`` の PR として解決する）。
   ``review_dir`` を渡した場合は、その文字列（親の toplevel からの相対パス）を返す
 - ``review_dir`` は相対パスで、 ``..`` を含まず、 ``.`` だけでなく、空白と制御文字を含まないこと。
   違反は orchestrator の誤りであり、利用者の入力の誤りではないため ``ValueError`` になる
-- 親の ``reviews/`` と ``public/reviews/`` の両方に ``#<番号>-`` のディレクトリがあるかの判定は orchestrator（ ``artifacts.py`` ）が行う
+- 対象のリポジトリの ``reviews/<owner>/<repo>/`` に ``#<番号>-`` のディレクトリが2件以上あるかの判定は orchestrator（ ``artifacts.py`` ）が行う。
+  別のリポジトリの同じ番号のディレクトリは数えない
 
 .. _herdr_pr_review_interfaces_build_instruction:
 
@@ -864,7 +867,7 @@ run_review の例外
      - 同じ名前のタブまたはエージェントがすでにある
      - なし
    * - ``ArtifactError``
-     - 事前確認で ``reviews/`` か ``public/reviews/`` を読めない
+     - 事前確認で ``reviews/<owner>/<repo>/`` を読めない
      - なし
    * - ``HerdrError``
      - 事前確認の ``list_tabs`` ・ ``list_agents`` の失敗
@@ -1061,7 +1064,7 @@ ArtifactError
 ``path`` 属性に、読めなかったディレクトリまたはファイルを持つ。
 存在しないディレクトリは空として扱い、送出しない
 
-- 事前確認では、対象の root（親の PR は ``reviews/`` 、公開側の PR は ``public/reviews/`` ）の ``#<番号>-`` のディレクトリと、両方の root の直下を読む。
+- 事前確認では、対象の root（親の main worktree の ``reviews/<owner>/<repo>/`` 。 ``<owner>/<repo>`` は PR のリポジトリ）の直下と ``#<番号>-`` のディレクトリを読む。
   後の段階が読む範囲と同じである
 - 完了待ちで読めない間は、書き込みの記録を止めて待機を続ける。
   読めるようになった後に読めない間の書き込みを検出し、読めない間に帰属の候補になったレビュアーも候補に含める。

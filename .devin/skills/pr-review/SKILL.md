@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: GitHub の指定した PR をレビューする。PRのメタデータ、説明、差分（diff）を gh CLI で取得し、使い捨て git worktree 上で検証した指摘を Severity・位置・根拠付きで reviews/#PR-branch/model.md に作成または更新する。PR番号・URLを指定したコードレビュー依頼で使用する
+description: GitHub の指定した PR をレビューする。PRのメタデータ、説明、差分（diff）を gh CLI で取得し、使い捨て git worktree 上で検証した指摘を Severity・位置・根拠付きで 親の main worktree の reviews/<owner>/<repo>/#PR-branch/model.md に作成または更新する。PR番号（親リポジトリの PR）・PR の URL（任意のリポジトリの PR）を指定したコードレビュー依頼で使用する
 argument-hint: "<PR番号またはURL>"
 ---
 
@@ -30,8 +30,8 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 - レビュー中に生成した検証ログ・スクリーンショット・一時スクリプト等の証跡を `$WT` に残さない。あとで見返す必要がある内容はレビュー本文の「根拠」に転記し、`$DESTINATION` だけで完結させる
 - 最終応答で `$WT` 配下のパスを参照しない（`cleanup` 成功後は `$WT` が存在しないため）。`cleanup` の失敗または停止確認不能による省略時は、残った `$WT`・セッション・`refs/pr-review/<PR_NUMBER>` の完全パスを報告する
 - `pr-review-<PR_NUMBER>-*` は `pr_review_workspace.py` が作成・管理するセッション専用名前空間であり、ログ・進捗記録・検証成果物などの追加スクラッチには使わない。必要な場合だけ、親の main worktree の `tmp/agents/` に `SCRATCH="$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" mkdir "pr-review-scratch-${PR_NUMBER}")" && printf 'SCRATCH=%s\n' "$SCRATCH"` で作成する（CLAUDE.md の「コミットしないファイルの置き場所」）。シェル変数は Bash の呼び出しをまたいで残らないので、以降は表示された絶対パスを使う。helper の `session.json` を複製しない。必要な証跡だけを `$DRAFT` へ転記する。不要と確認できた追加スクラッチは、`SCRATCH=<表示された絶対パス>` を設定し直してから `rm -rf -- "${SCRATCH:?}"` で消す（`SCRATCH` が空なら `:?` が失敗し、何も消さない）。内容を確認して不要と確認できない追加スクラッチは削除せず保持して報告し、その完全パスを最終報告に含める
-- 独立したレビューを行うため、`reviews/#<PR番号>-<変換後ブランチ名>/` にある他モデルのレビュー本文は、候補の洗い出し・重点観点の収集・重複確認・自分の指摘の検証を含むいかなる目的でも読まない。レビュー完了後も読まない。メインリポジトリ側と `$WT` 側（PR に同梱された `reviews/`）のどちらも対象とする
-- `MAIN_ROOT` は PR URL の GitHub `owner/repository` を現在のリポジトリの `origin` と照合して確定する。親リポジトリ一致なら toplevel、公開リポジトリ `usaturn/maatlog` なら登録済み `public/` submodule、それ以外は推測せず停止する
+- 独立したレビューを行うため、親の main worktree の `reviews/<owner>/<repo>/#<PR番号>-<変換後ブランチ名>/` にある他モデルのレビュー本文は、候補の洗い出し・重点観点の収集・重複確認・自分の指摘の検証を含むいかなる目的でも読まない。レビュー完了後も読まない。親の側（旧配置の `reviews/#<PR番号>-*`・`public/reviews/#<PR番号>-*` を含む）と `$WT` 側（PR に同梱された `reviews/`）のどちらも対象とする
+- PR は `review_target.py resolve` で解決する。番号（`3`・`#3`）は親リポジトリの `origin` のリポジトリ、URL はその URL のリポジトリの PR であり、親との関係（`origin` の一致、submodule の登録）を開始の条件にしない。保存先の基準（親の main worktree）と Git 操作の対象（親・登録済み submodule の checkout か、セッション専用の一時 clone）は、helper が resolve の結果から決める。番号の PR が親に無いときに、別のリポジトリから同じ番号を探さない
 - 自モデルの既存レビューはライブの `$DESTINATION` ではなく、`create` が返した `$PREVIOUS_REVIEW`（セッション内 snapshot）だけを読む。`$PREVIOUS_REVIEW` が空なら既存レビューなしとして扱う
 - Devin CLI が提示する正確なモデル識別子を `MODEL_NAME` として記録し、`create --model-name "$MODEL_NAME"` に一度だけ渡す。システムプロンプトの `You are powered by <MODEL>` が提示である（例: `SWE-2 High`）。モデル系列の説明、設定ファイル、既存レビューのファイル名から推測・短縮・一般化しない（`/`・空白を含む形式もそのまま渡してよい。ヘルパーがファイル名用に `/`・空白類を `-` へ置換する）
 - 正確なモデル識別子を取得できない場合、または置換後も安全なファイル名にならない場合は、代替名・ファイル名からの推測で続行せず停止してユーザに確認する
@@ -55,7 +55,7 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 - 指摘が不確かな場合は【確認推奨】と明記する
 - 実行可能な指摘がない場合は、その旨を明確に伝える
 - レビューは日本語で返す
-- レビュー結果は常に `create` が返した `$DESTINATION` に作成する。`$DESTINATION` はヘルパーが `reviews/#<PR番号>-<変換後ブランチ名>/<model>.md` へ配置する。ブランチ名とモデル識別子に含まれる `/`・空白類およびディレクトリ名に使えない記号はヘルパーが使える記号へ変換する（例: PR 160・ブランチ `feature/issue-148-fail-fast` は `#160-feature-issue-148-fail-fast` 配下、モデル `opencode/deepseek-v4-flash-free` は `opencode-deepseek-v4-flash-free.md`、モデル `SWE-2 High` は `SWE-2-High.md`）。`create` が返す `model_name` もこの変換後の値であり、エージェントが手で組み立てない
+- レビュー結果は常に `create` が返した `$DESTINATION` に作成する。`$DESTINATION` はヘルパーが親の main worktree の `reviews/<owner>/<repo>/#<PR番号>-<変換後ブランチ名>/<model>.md` へ配置する（`<owner>/<repo>` は PR が存在するリポジトリ。fork の head 側ではない）。ブランチ名とモデル識別子に含まれる `/`・空白類およびディレクトリ名に使えない記号はヘルパーが使える記号へ変換する（例: `usaturn/maatlog-poc` の PR 160・ブランチ `feature/issue-148-fail-fast` は `reviews/usaturn/maatlog-poc/#160-feature-issue-148-fail-fast/` 配下、モデル `opencode/deepseek-v4-flash-free` は `opencode-deepseek-v4-flash-free.md`、モデル `SWE-2 High` は `SWE-2-High.md`）。`create` が返す `model_name` もこの変換後の値であり、エージェントが手で組み立てない
 - 同じ PR を同じモデルで再レビューする場合は、同一ファイルの内容全体を上書きし、別名ファイルを作らない。別モデルの結果は同じ PR ディレクトリ内の別ファイルへ保存する
 - PR 上で既に指摘済みの問題は重複報告しない（触れる場合は「既出」と明記する）
 - 件数表は active findings のみから計算する。重大度判定は active findings、確認不足判定は coverage と pending も参照する。Resolved findings は件数・重大度判定に含めない。Decided findings と Unverified candidates も件数・重大度判定に含めない
@@ -88,79 +88,63 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
 
 0. **時間予算の開始**:
    - [時間予算と委譲規約](../../../.agents/skills/pr-review/references/time-budget.md)に従い、最初の PR API 呼び出しより前に開始時刻（UTC と epoch 秒）と予算（全体・調査期限・予約枠）を確定し、値をセッションの進捗記録に保持する。ユーザー指定の予算がある場合は開始時に値を確定する。
-1. **PR情報の取得**:
-   - 対象 PR は冒頭の `対象 PR` 行に Devin が補間した値から読み取り、前後空白を除去して `PR_ARG` に入れる。番号・`#` 始まり・GitHub URL はいずれも `gh pr view` がそのまま解釈できるため番号へ正規化しない。URL の owner/repository を失うと別リポジトリの同名番号 PR を取得する。行が空欄または `$` で始まるプレースホルダ表記のまま残っている場合は未指定とする。
-   - `PR_ARG` が確定している場合、`PR_JSON=$(gh pr view "$PR_ARG" --json number,title,body,baseRefName,headRefName,headRefOid,url,additions,deletions,changedFiles)` を実行し、PRのタイトル、説明、ベースブランチ、ヘッドブランチなどのメタ情報を取得してコンテキストを把握する。PR 番号・ヘッドブランチ・正規 URL は機械的に `PR_NUMBER=$(printf '%s' "$PR_JSON" | jq -r .number)`・`HEAD_BRANCH=$(printf '%s' "$PR_JSON" | jq -r .headRefName)`・`PR_URL=$(printf '%s' "$PR_JSON" | jq -r .url)` で確定する。以降 `gh pr view`・`gh pr diff` には `"$PR_URL"` を使い、カレントリポジトリへの暗黙解決に依存しない。
-   - 未指定の場合、`PR_JSON=$(gh pr view --json number,title,body,baseRefName,headRefName,headRefOid,url,additions,deletions,changedFiles)` を実行して現在のブランチに関連付けられたPRの情報を取得し、同じく `PR_NUMBER`・`HEAD_BRANCH`・`PR_URL` を確定する。関連付けられたPRがない場合はユーザにPR番号の指定を促す。
+1. **PR の解決と情報の取得**:
+   - 対象 PR は冒頭の `対象 PR` 行に Devin が補間した値から読み取り、前後空白を除去して `PR_ARG` に入れる。行が空欄または `$` で始まるプレースホルダ表記のまま残っている場合は未指定とし、`PR_ARG=$(gh pr view --json url --jq .url)` で現在のブランチに関連付けられた PR の URL を `PR_ARG` にする。関連付けられた PR が無い場合はユーザに PR 番号か URL の指定を促す。
+   - `PR_ARG` を次で解決する。番号（`3`・`#3`）は親リポジトリの `origin` が示すリポジトリの PR、GitHub の PR URL はその URL のリポジトリの PR として、リポジトリを明示して GitHub に照会する。URL の PR では、親リポジトリとの関係（`origin` の一致、submodule の登録）を開始の条件にしない。番号へ正規化しない（URL の owner/repository を失うと、別リポジトリの同じ番号の PR を取得する）。
+
+     ```bash
+     TOPLEVEL=$(git rev-parse --show-toplevel)
+     TARGET_JSON=$(uv run --no-project python "$TOPLEVEL/.agents/scripts/review_target.py" resolve "$PR_ARG")
+     ```
+
+   - 終了コードが 0 以外なら、標準エラーの理由をそのまま報告して止まる。PR が無いことと、確認できなかったことを混同しない。親に無い番号を、submodule・別の remote・保存済みレビューから探して代用しない。
+
+     | 終了コード | 状態 | 対応 |
+     | --- | --- | --- |
+     | 2 | 指定を解釈できない | 番号・`#番号`・PR の URL での指定を求める |
+     | 3 | PR が存在しない（リポジトリは存在する） | 「`<owner/repo>` に PR #<番号> は存在しません」と報告する。別リポジトリの PR なら URL での指定を求める |
+     | 4 | リポジトリが存在しないか、アクセス権が無い | そのまま報告する |
+     | 5 | 認証・権限の問題 | `gh auth login`・`gh auth status` を案内する |
+     | 6 | 通信・API の失敗 | PR が無いとは判定せず、そのまま報告する |
+     | 7 | 親の main worktree・`origin`・submodule を使えない | 番号の指定で親の `origin` を解決できないときは、PR URL での指定を求める |
+
+   - 解決した値を一度だけ取り出す。以後、値を推測・再構築しない。`PR_REPO` は PR が存在するリポジトリ（base 側）の正式名であり、fork からの PR でも head 側のリポジトリは使わない。
+
+     ```bash
+     PR_REPO=$(printf '%s' "$TARGET_JSON" | jq -r .repository)
+     PR_NUMBER=$(printf '%s' "$TARGET_JSON" | jq -r .number)
+     PR_URL=$(printf '%s' "$TARGET_JSON" | jq -r .url)
+     HEAD_BRANCH=$(printf '%s' "$TARGET_JSON" | jq -r .head_ref)
+     PR_HEAD=$(printf '%s' "$TARGET_JSON" | jq -r .head_sha)
+     PARENT_ROOT=$(printf '%s' "$TARGET_JSON" | jq -r .parent_root)
+     ```
+
+   - `PR_JSON=$(gh pr view "$PR_URL" --json number,title,body,baseRefName,headRefName,headRefOid,url,additions,deletions,changedFiles)` を実行し、PR のタイトル、説明、ベースブランチ、規模などのメタ情報を取得してコンテキストを把握する。以降 `gh pr view`・`gh pr diff` には `"$PR_URL"` を使い、カレントリポジトリへの暗黙解決に依存しない。
    - `gh pr view "$PR_URL" --comments` で既存のレビューコメント・議論を取得し、既出の指摘を把握する。
    - gh が未認証・API エラーの場合はエラー内容をそのまま報告し、`gh auth login` を案内する。
 2. **worktree への展開**:
    - ユーザの作業ブランチ・working tree に触れないため、`gh pr checkout` は使わない。
-   - `MAIN_ROOT` は、手順 1 で取得した `$PR_JSON` の `url` から GitHub `owner/repository` を抽出し、現在の toplevel の `origin` URL が示すリポジトリと照合して確定する。親と一致すれば toplevel、公開リポジトリ `usaturn/maatlog` なら登録済み `public/` submodule（`.gitmodules` URL・submodule status・checkout の `origin` を検証）、それ以外は推測せず停止する。
+   - `HELPER="$TOPLEVEL/.devin/skills/pr-review/scripts/pr_review_workspace.py"` を記録する。スキルとヘルパーは親リポジトリにだけあるので、PR が公開リポジトリや外部リポジトリのものでも `$TOPLEVEL` から解決する。Git コマンドはカレントディレクトリへ暗黙に作用させず、`git -C` で対象を明示する。
+   - `create` は `TARGET_JSON` から次を行う。値を手で渡し直したり、fetch・worktree の操作を自分で組み立てたりしない。
+     - 保存先の基準 `PARENT_ROOT` が親の main worktree であり、`reviews/` が git に無視されていることを確かめる。保存先は `PARENT_ROOT` の `reviews/<owner>/<repo>/#<PR番号>-<変換後ブランチ名>/` であり、PR のリポジトリの checkout や一時 clone の下には置かない。
+     - Git 操作の対象を決める。`target_root`（親か、親に登録された submodule の checkout）があれば、その `origin` の設定値が `PR_REPO` と一致することを確かめて使う。無ければセッションディレクトリの `repo/` に一時 clone を作る。親や既存 checkout の作業ブランチ・index・未コミット変更・remote 設定は変えない。
+     - PR head を PR 番号ごとの専用 ref `refs/pr-review/<PR_NUMBER>` に fetch し、それが `PR_HEAD` と一致することを確かめる。先行セッションの `cleanup` が ref を削除していた場合だけ一度 fetch し直す。一致しない（resolve の後に PR が更新された）ときは止まるので、手順 1 からやり直す。共有の擬似参照 `FETCH_HEAD` は書き換えない。create・save 後に手順 9 の `cleanup` がこの ref を削除する（後続セッションが別 SHA に pin し直していれば残す）。create が fetch の後に失敗した場合は ref が残り、既存 checkout なら repo-cleanup-after-merge の手順 9 で残存 ref を確認する（一時 clone の ref はセッションディレクトリの中にある）。
+     - 親リポジトリとレビュー対象の PR に共通の履歴は求めない。
+   - `create` を一度だけ実行する。ヘルパーは `/tmp/pr-review-<PR_NUMBER>-<ランダム値>/worktree` に新しい detached worktree を作り（`--temp-root /tmp` で固定する）、保存先 `$DESTINATION` の create 時フィンガープリント（存在有無、通常ファイル・directory・symlink・その他の種別、通常ファイルの内容 SHA-256 または symlink target text の SHA-256）を `session.json` に保存する。既存パスは再利用しない。destination が通常ファイルの場合はセッション backup へ snapshot し、そのパスを `previous_review` として返す。destination が directory・symlink・特殊 entry の場合は fail-closed で停止する。
 
      ```bash
-     PR_URL=$(printf '%s' "$PR_JSON" | jq -r .url)
-     TOPLEVEL=$(git rev-parse --show-toplevel)
-     github_repository() {
-       sed -nE \
-         -e 's#^https://github[.]com/([^/]+/[^/#?]+)(/.*)?$#\1#p' \
-         -e 's#^git@github[.]com:([^/]+/[^/#?]+)([.]git)?$#\1#p' | \
-         sed 's/[.]git$//'
-     }
-     pr_repository="$(printf '%s\n' "$PR_URL" | github_repository)"
-     origin_repository="$(printf '%s\n' \
-       "$(git -C "$TOPLEVEL" remote get-url origin)" | github_repository)"
-     test -n "$pr_repository"
-     test -n "$origin_repository"
-     if [[ "$pr_repository" == "$origin_repository" ]]; then
-       MAIN_ROOT="$TOPLEVEL"
-     elif [[ "$pr_repository" == "usaturn/maatlog" ]]; then
-       test "$(git config -f "$TOPLEVEL/.gitmodules" \
-         --get submodule.public.url)" = \
-         "https://github.com/usaturn/maatlog.git"
-       git -C "$TOPLEVEL" submodule status -- public
-       test "$(git -C "$TOPLEVEL/public" remote get-url origin)" = \
-         "https://github.com/usaturn/maatlog.git"
-       MAIN_ROOT="$TOPLEVEL/public"
-     else
-       printf 'unsupported PR repository: %s\n' "$pr_repository" >&2
-       exit 64
-     fi
+     SESSION_JSON=$(uv run --no-project python "$HELPER" create --target "$TARGET_JSON" --model-name "$MODEL_NAME" --temp-root /tmp)
      ```
 
-   - 振り分けで求めた `pr_repository`（PR が存在するリポジトリの `owner/name`）を `PR_REPO="$pr_repository"` として記録する。手順 3 の判断の記録の集約に使う。
-   - `HELPER="$TOPLEVEL/.devin/skills/pr-review/scripts/pr_review_workspace.py"` を記録する。スキルは親リポジトリにのみ存在するため、`MAIN_ROOT` が `public/` を指す場合でも `$TOPLEVEL` から解決する。以降、メインリポジトリに対する Git コマンドには必ず `git -C "$MAIN_ROOT"` を使い、カレントディレクトリへ暗黙に作用させない。
-   - PR head は PR 番号ごとの専用 ref `PR_REF=refs/pr-review/<PR_NUMBER>` に固定する。`git -C "$MAIN_ROOT" fetch origin "+pull/<PR_NUMBER>/head:$PR_REF"` の後、次で検証対象 SHA `PR_HEAD` を確定する。先行セッションの `cleanup` が ref を削除した可能性があるため、ref の解決に失敗した場合に限り一度だけ再 fetch する。再 fetch または再解決も失敗した場合は、その失敗を報告して保存せず停止する。共有の擬似参照 `FETCH_HEAD` は使わない。create・save 後に手順 9 の `cleanup` がこの ref を削除する。ただし後続セッションが別 SHA に pin し直していれば残す。create 前に停止した場合は ref が残り、repo-cleanup-after-merge の手順 9 で残存 ref を確認する。
-
-     ```bash
-     PR_HEAD=$(git -C "$MAIN_ROOT" rev-parse --verify "$PR_REF^{commit}") || {
-       git -C "$MAIN_ROOT" fetch origin "+pull/$PR_NUMBER/head:$PR_REF" || {
-         printf 'pinned PR ref refetch failed: %s\n' "$PR_REF" >&2
-         exit 1
-       }
-       PR_HEAD=$(git -C "$MAIN_ROOT" rev-parse --verify "$PR_REF^{commit}") || {
-         printf 'pinned PR ref missing after refetch: %s\n' "$PR_REF" >&2
-         exit 1
-       }
-     }
-     ```
-
-   - fetch 後に `git -C "$MAIN_ROOT" merge-base HEAD "$PR_HEAD"` が成功することを確認する。失敗した場合は履歴の不一致等を確認し、`MAIN_ROOT` の選定ミスと断定せず、保存を行わず停止して報告する。
-   - dedicated ref fetch 後、次で GitHub の head と `PR_HEAD` の一致を確認する（HEAD consistency check 1/3）。不一致、空値、`gh` failure の場合は履歴を追記せず保存しない。
+   - `--model-name` を省略した場合、helper は worktree 作成前に停止する。モデル識別子に含まれる `/`・空白類はヘルパーが `-` に置換してファイル名に使う（例: `SWE-2 High` → `SWE-2-High.md`）。`..` など置換後も安全なファイル名にならない識別子は fail-closed で拒否する。
+   - `create` の後、次で GitHub の head と `PR_HEAD` の一致を確認する（HEAD consistency check 1/3）。不一致、空値、`gh` failure の場合は履歴を追記せず保存しない。
 
      ```bash
      CURRENT_PR_HEAD=$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid)
      test "$CURRENT_PR_HEAD" = "$PR_HEAD"
      ```
 
-   - `create` を一度だけ実行する。ヘルパーは `/tmp/pr-review-<PR_NUMBER>-<ランダム値>/worktree` に新しい detached worktree を作り（`--temp-root /tmp` で固定する）、保存先 `$DESTINATION` の create 時フィンガープリント（存在有無、通常ファイル・directory・symlink・その他の種別、通常ファイルの内容 SHA-256 または symlink target text の SHA-256）を `session.json` に保存する。既存パスは再利用しない。destination が通常ファイルの場合はセッション backup へ snapshot し、そのパスを `previous_review` として返す。destination が directory・symlink・特殊 entry の場合は fail-closed で停止する。
-
-     ```bash
-     SESSION_JSON=$(uv run --no-project python "$HELPER" create --repo "$MAIN_ROOT" --pr-number "$PR_NUMBER" --commit "$PR_HEAD" --head-branch "$HEAD_BRANCH" --model-name "$MODEL_NAME" --temp-root /tmp)
-     ```
-
-   - `--model-name` を省略した場合、helper は worktree 作成前に停止する。モデル識別子に含まれる `/`・空白類はヘルパーが `-` に置換してファイル名に使う（例: `SWE-2 High` → `SWE-2-High.md`）。`..` など置換後も安全なファイル名にならない識別子は fail-closed で拒否する。
-   - `SESSION_JSON` の JSON から以下を一度だけ取得する。値を推測・再構築しない。ヘルパーが失敗した場合は、手動で代替 Git コマンドを実行せず停止してエラーを報告する。
+   - `SESSION_JSON` の JSON から以下を一度だけ取得する。値を推測・再構築しない。ヘルパーが失敗した場合は、手動で代替 Git コマンドを実行せず停止してエラーを報告する（エラーにセッションディレクトリのパスがあれば、その完全パスも報告する）。
 
      ```bash
      WT=$(printf '%s' "$SESSION_JSON" | jq -r .worktree)
@@ -171,12 +155,12 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
      MODEL_NAME=$(printf '%s' "$SESSION_JSON" | jq -r .model_name)
      MODEL_SOURCE=$(printf '%s' "$SESSION_JSON" | jq -r .model_source)
      PREVIOUS_REVIEW=$(printf '%s' "$SESSION_JSON" | jq -r '.previous_review // empty')
-     SHORT_HEAD=$(git rev-parse --short=12 "$PR_HEAD")
+     SHORT_HEAD=$(git -C "$WT" rev-parse --short=12 "$PR_HEAD")
      ```
 
-   - `$SHORT_HEAD` は固定した `$PR_HEAD` の 12 文字短縮 hash である。`git rev-parse` は `$WT` または `$MAIN_ROOT` など、当該 object を参照できるリポジトリ上で実行する。
+   - `$SHORT_HEAD` は固定した `$PR_HEAD` の 12 文字短縮 hash である。一時 clone の場合は親リポジトリに当該 object が無いので、`$WT` で実行する。
    - `$PREVIOUS_REVIEW` が空なら Mode は `Initial`、helper が返した通常ファイル snapshot なら Mode は `Update` とする。ライブ `$DESTINATION` と他モデル files は読まない。
-   - 以降のファイル読解・テスト実行は `$WT` を対象に行う。ただし `./scripts/ci/verify.sh` は実行しない。レビュー成果物は `create` が返した `$DESTINATION`（メインリポジトリの `reviews/` 配下）に書き、`$WT` 内には書かない。
+   - 以降のファイル読解・テスト実行は `$WT` を対象に行う。ただし `./scripts/ci/verify.sh` は実行しない。レビュー成果物は `create` が返した `$DESTINATION`（親の main worktree の `reviews/<owner>/<repo>/` 配下）に書き、`$WT` 内には書かない。
 3. **既存レビューと判断の記録の読解**:
    - 初回・更新とも、PR のコメントにある判断の記録を集約する。シェル変数が残っていない場合は、`TOPLEVEL`・`PR_REPO`・`PR_NUMBER` を手順 1・2 で確定した値で設定し直してから実行する。
 
@@ -236,13 +220,13 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
      test "$CURRENT_PR_HEAD" = "$PR_HEAD"
      ```
 
-   - 完成したレビュー本文を `create` が返した `$DRAFT` へ書く。`$DRAFT` はメインリポジトリと `$WT` の外部にあり、保存するまではレビュー本文がここにしか無い。保存後は手順 9 の `cleanup` がセッションディレクトリごと削除する。あとで見返す必要がある内容は `$DRAFT` の本文に含め、セッションディレクトリにしか無いファイルを残さない。保存先と draft は `create` が確定して返した `$DESTINATION`・`$DRAFT` のみを使い、パスを自分で組み立てない。
+   - 完成したレビュー本文を `create` が返した `$DRAFT` へ書く。`$DRAFT` は親リポジトリ・Git 操作の対象・`$WT` の外部にあり、保存するまではレビュー本文がここにしか無い。保存後は手順 9 の `cleanup` がセッションディレクトリごと削除する。あとで見返す必要がある内容は `$DRAFT` の本文に含め、セッションディレクトリにしか無いファイルを残さない。保存先と draft は `create` が確定して返した `$DESTINATION`・`$DRAFT` のみを使い、パスを自分で組み立てない。
    - 時間切れでも HEAD チェックやフィンガープリント検証を飛ばさない。保存拒否時は上書きせず、エラーと保存前 draft の場所を報告する。
-   - 保存は `uv run --no-project python "$HELPER" save --state "$STATE_FILE" --findings` だけを実行する（候補一覧の JSON を直せないときだけ `--findings` を外す。「候補一覧の JSON」の節）。`--findings` では、レビューファイルを保存する前に、候補一覧の下書き `$FINDINGS_DRAFT` を検査してレビューファイルと突き合わせる。`save` は共有ロック（Git 共通ディレクトリの `flock`）で最終検証とアトミックなコピーを直列化し、保存直前の検証として、確定した `$DESTINATION` が create 時フィンガープリントと一致することを確認してからアトミックに保存する。`reviews/` 配下の無関係な他モデルのファイルも、`reviews/` 外のメインリポジトリの変更（tracked ファイルの編集、untracked ファイルの追加、HEAD・branch の移動）も `save` を妨げない。ただし確定した `$DESTINATION` はこのセッションが保存するまで不変でなければならない。resolved path は `reviews/` 外への脱出検証だけに使い、fingerprint とアトミックな置換は lexical destination entry を対象にする。同じ PR・モデルの再レビューでは内容全体を上書きし、別名ファイルは作らない。
+   - 保存は `uv run --no-project python "$HELPER" save --state "$STATE_FILE" --findings` だけを実行する（候補一覧の JSON を直せないときだけ `--findings` を外す。「候補一覧の JSON」の節）。`--findings` では、レビューファイルを保存する前に、候補一覧の下書き `$FINDINGS_DRAFT` を検査してレビューファイルと突き合わせる。`save` は共有ロック（親リポジトリの Git 共通ディレクトリの `flock`。別々の一時 clone から保存しても同じロックを使う）で最終検証とアトミックなコピーを直列化し、保存直前の検証として、確定した `$DESTINATION` が create 時フィンガープリントと一致することを確認してからアトミックに保存する。親の `reviews/` 配下の無関係な他モデル・他リポジトリのファイルも、`reviews/` 外の親リポジトリや Git 操作の対象の変更（tracked ファイルの編集、untracked ファイルの追加、HEAD・branch の移動）も `save` を妨げない。ただし確定した `$DESTINATION` はこのセッションが保存するまで不変でなければならない。resolved path は `reviews/` 外への脱出検証だけに使い、fingerprint とアトミックな置換は lexical destination entry を対象にする。同じ PR・モデルの再レビューでは内容全体を上書きし、別名ファイルは作らない。
    - 途中確認用の `uv run --no-project python "$HELPER" verify --state "$STATE_FILE"` は残してよいが、`verify` も同じ共有ロックと上記の destination フィンガープリント検証を行う。ただし保存の安全性はその事前実行に依存しない。
    - 別モデルのレビュー結果は、`create` が返した `$DESTINATION` に従って同じ PR ディレクトリ内の別ファイルへ保存する。レビュー成果物を `$WT` 内には書かない。
 9. **後片付けと報告**:
-   - `save` が成功したら、続けて次を実行し、このセッションの worktree・セッションディレクトリ（`$DRAFT`・`previous-review.md`・`session.json` を含む）を削除する。pinned ref `refs/pr-review/<PR_NUMBER>` は自セッションの commit を指す場合だけ削除する。
+   - `save` が成功したら、続けて次を実行し、このセッションの worktree・セッションディレクトリ（`$DRAFT`・`previous-review.md`・`session.json`、一時 clone を作った場合は `repo/` を含む）を削除する。保存したレビューは親の `reviews/` に残る。pinned ref `refs/pr-review/<PR_NUMBER>` は自セッションの commit を指す場合だけ削除する。
 
      ```bash
      uv run --no-project python "$HELPER" cleanup --state "$STATE_FILE"
@@ -251,7 +235,7 @@ GitHub 上の指定された Pull Request（PR）に対して高品質なコー�
    - `cleanup` は共有ロック下で、`$DESTINATION` が通常ファイルとして存在し内容が `$DRAFT` と一致すること（= 保存成功）と、削除対象が state file に固定された自セッションの linked worktree であることを確認してから、worktree・セッションディレクトリ・`refs/pr-review/<PR_NUMBER>` を削除する。ただし ref は state file の commit と一致する場合だけ条件付きで削除し、別 SHA を指す場合は残す。どちらかを満たさない場合は何も削除せず失敗する。
    - `cleanup` の JSON 出力で `pr_ref_status` が `repinned` なら、後続セッションの ref を残した理由と `refs/pr-review/<PR_NUMBER>` の完全名を報告する。`deleted` は削除済み、`missing` は元から不在を示す。
    - `cleanup` が失敗した場合は削除を手で代行せず停止し、`$WT`・セッションディレクトリ・`$DESTINATION` の完全パスと失敗理由を報告し、`refs/pr-review/<PR_NUMBER>` が残っている場合はその完全名も報告してユーザの判断に委ねる。
-   - `cleanup` は他の worktree、`$MAIN_ROOT` の working tree、`reviews/` 配下の他ファイル、当該 PR 以外の `refs/pr-review/*` を変更しない。
+   - `cleanup` は他の worktree、Git 操作の対象の checkout の working tree、親の `reviews/` 配下の他ファイル、当該 PR 以外の `refs/pr-review/*` を変更しない。
    - 停止確認不能なら cleanup を省略する。停止確認不能のときだけ cleanup を省略する限定条件であり、helper が失敗した場合の既存停止規則は保持する。省略時は残った委譲 ID・停止状態・WT とセッションの完全パス・`refs/pr-review/<PR_NUMBER>` の完全名を報告し、このターンを終了する。
    - 最終応答では save/cleanup の結果、`$DESTINATION` の完全パス、削除したセッションディレクトリのパスと `refs/pr-review/<PR_NUMBER>`（`repinned`・省略・失敗時は残した完全名と理由）、開始からの経過と全体実時間を報告する。保存済みレビューを後から直接書き換えない。`cleanup` 成功後は `$WT` 配下のパスは既に存在しないため案内に含めない。
 
@@ -445,7 +429,7 @@ Merge recommendation の判定基準:
 - 書く場所は `create` が返した `$FINDINGS_DRAFT` だけにする。保存は手順 8 の `save --state "$STATE_FILE" --findings` で行う。helper が候補一覧を検査してレビューファイルと突き合わせてから、レビューファイルと一緒に `findings/<model>-<HEAD 先頭 12 文字>.json` に保存する。どちらかの検査に通らなければ、どちらも保存しない
 - `findings` はレビューファイルの active な指摘（Critical〜Info）と同じ ID・重大度・位置にし、`unverified_candidates` は Unverified candidates と同じ ID にする。Decided・Pending・Resolved は入れない
 - 指摘ごとに、レビューファイルの欄（再現・利用経路・結果の種類・PR 起因・同種箇所・前回の修正との関係）の値に加えて、`failure_scenario`（入口・入力・環境・操作の順番・期待する結果・実際の結果）、`property`（守るべき性質）、`variants`、`statement_sites` を書く。`suggested_fix` には推奨対応を書くが、仮説として書き、確かめていないことを確かめたと書かない
-- `reviewed_head` と `base` は固定した `$PR_HEAD` と merge-base の 40 文字、`skill` は読んだ SKILL.md のリポジトリ相対パスと `sha256sum` の値、`timing` は Review timing と同じ開始・終了・秒数、`coverage` は読んだ範囲・実行した確認・判断しなかったもの（`declined`）にする
+- `reviewed_head` と `base` は固定した `$PR_HEAD` と merge-base（`$WT` で `origin/<baseRefName>` との merge-base を求める。一時 clone でも `origin/<baseRefName>` がある）の 40 文字、`skill` は読んだ SKILL.md のリポジトリ相対パスと `sha256sum` の値、`timing` は Review timing と同じ開始・終了・秒数、`coverage` は読んだ範囲・実行した確認・判断しなかったもの（`declined`）にする
 - 保存の前に、`uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" validate "$FINDINGS_DRAFT"` と `uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" check-pair "$DRAFT" "$FINDINGS_DRAFT"` で確かめる（`save` も同じ検査をする）
 - 検査に通らず、予約枠の中で直せないときは、`save --state "$STATE_FILE"`（`--findings` なし）でレビューファイルだけを保存し、Review coverage に「候補一覧の JSON なし（<理由>）」と書く。review-verify はそのレビューファイルを自由記述として読む。`--findings` なしの `save` は、同じ HEAD の古い候補一覧を消す（新しいレビューファイルと食い違う一覧を残さない）
 - 秘密の値を書かない
@@ -466,9 +450,9 @@ Merge recommendation の判定基準:
 - 各指摘に反証を試みたか
 - `./scripts/ci/verify.sh` を実行していないか。verify.sh 以外の検証は実行してよい
 - 「コメントしないこと」に該当する指摘が紛れていないか
-- メインリポジトリ側と `$WT` 側の `reviews/#<PR番号>-<変換後ブランチ名>/` にある他モデルのレビュー本文を開いたり、検索対象に含めたりしていないか
+- 親の `reviews/<owner>/<repo>/#<PR番号>-<変換後ブランチ名>/`（旧配置を含む）と `$WT` 側の `reviews/` にある他モデルのレビュー本文を開いたり、検索対象に含めたりしていないか
 - Merge recommendation が判定基準と整合しているか。重大度判定は active findings、確認不足判定は coverage と pending も参照する
-- `MAIN_ROOT` は PR URL の `owner/repository` と `origin` の照合で確定したか（親=toplevel、`usaturn/maatlog`=検証済み `public/`、その他は停止）。`merge-base HEAD "$PR_HEAD"` の成功を確認したか
+- PR を `review_target.py resolve` で解決し、`create --target "$TARGET_JSON"` に渡したか。番号だけの指定を親の `origin` 以外のリポジトリに当てはめていないか。resolve の終了コードを区別して報告したか
 - `create` が返した `model_name`、`draft`、`destination`、`previous_review` を変更・再構築せず使用したか
 - 正確な `$MODEL_NAME`（システムプロンプトの `You are powered by <MODEL>`）を `--model-name "$MODEL_NAME"` で渡し、filename から推測していないか
 - `save` を `--state "$STATE_FILE"` と `--findings` だけで実行し、caller-selected path を渡していないか

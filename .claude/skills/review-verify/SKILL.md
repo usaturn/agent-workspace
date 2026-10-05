@@ -1,7 +1,7 @@
 ---
 name: review-verify
-description: レビューディレクトリ（`reviews/#<PR>-<ブランチ>/` か `#<PR>`）にある全レビュアーの候補（`findings/` の候補一覧、無ければ `<model>.md`）を、現在の HEAD のコミット済みの内容と隔離した worktree で確かめてまとめ、確認済みの一覧（`verified/<HEAD>.json`）を作るときに使う。review-fix-planning が計画の前に呼ぶほか、「レビュー結果が本当か確かめて」「指摘を再現して確認済みの一覧を作って」で使う。push 前の修正の確認（`mode: fix_check`）にも使う。採否は決めない
-allowed-tools: Read, Grep, Glob, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(rm *), Bash(test *), Bash(mv *), Bash(sha256sum *), Bash(uv run --no-project python *review_findings.py *), Bash(uv run *), Write(reviews/*/verified/**), Edit(reviews/*/verified/**), Write(public/reviews/*/verified/**), Edit(public/reviews/*/verified/**), Write(//tmp/review-fix-planning.*/**), Edit(//tmp/review-fix-planning.*/**)
+description: レビューディレクトリ（親の `reviews/<owner>/<repo>/#<PR>-<ブランチ>/`。パス・PR 番号・PR の URL で指定）にある全レビュアーの候補（`findings/` の候補一覧、無ければ `<model>.md`）を、現在の HEAD のコミット済みの内容と隔離した worktree で確かめてまとめ、確認済みの一覧（`verified/<HEAD>.json`）を作るときに使う。review-fix-planning が計画の前に呼ぶほか、「レビュー結果が本当か確かめて」「指摘を再現して確認済みの一覧を作って」で使う。push 前の修正の確認（`mode: fix_check`）にも使う。採否は決めない
+allowed-tools: Read, Grep, Glob, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(rm *), Bash(test *), Bash(mv *), Bash(sha256sum *), Bash(uv run --no-project python *review_findings.py *), Bash(uv run *), Write(reviews/*/*/*/verified/**), Edit(reviews/*/*/*/verified/**), Write(reviews/*/verified/**), Edit(reviews/*/verified/**), Write(public/reviews/*/verified/**), Edit(public/reviews/*/verified/**), Write(//tmp/review-fix-planning.*/**), Edit(//tmp/review-fix-planning.*/**)
 ---
 
 # レビュー候補の確認（review-verify）
@@ -20,11 +20,20 @@ allowed-tools: Read, Grep, Glob, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(r
 
 ## 入口
 
-- 引数はレビューディレクトリのパスか `#<PR>`。`#<PR>` は [review-fix-planning](../../../.agents/skills/review-fix-planning/SKILL.md) の「Resolving the review directory」と同じ規則でディレクトリに解決する（親の `reviews/` と `public/reviews/` の直下だけを見て、1 件に決まらなければ止まる）。
+- 引数はレビューディレクトリのパス、PR 番号（`#<PR>`。親リポジトリの `origin` の PR）、PR の URL のどれか。[review-fix-planning](../../../.agents/skills/review-fix-planning/SKILL.md) の「Resolving the review directory」と同じ規則で、親の checkout から次で決める。
+
+  ```bash
+  TOPLEVEL="$(git rev-parse --show-toplevel)"
+  TARGET_JSON=$(uv run --no-project python "$TOPLEVEL/.agents/scripts/review_target.py" review-dir "<引数>" --for-planning)
+  ```
+
+  - 番号・URL は、PR のリポジトリの `<親の main worktree>/reviews/<owner>/<repo>/` の直下で `#<PR>-` で始まるディレクトリだけを見る。別のリポジトリのディレクトリを横断しない。旧配置（`reviews/#<PR>-*`・`public/reviews/#<PR>-*`）は、明示したパスでだけ使う。
+  - 終了コードが 0 以外なら、理由を報告して止まる。usaturn 以外のオーナーの PR（終了コード 10）は、保存済みレビューも読まずに「対象外」と報告して止まる。保存済みレビューが無い（8）、候補が複数（9。候補の完全パスを示してパス指定を求める）、パスから PR を決められない（11）、PR が無い・確認できない（3〜7）を区別して報告する。
+  - JSON から `REVIEW_DIR`（`.review_dir`）、`PR_REPO`（`.repository`）、`PR_NUMBER`（`.number`）、`PR_URL`（`.url`）、Git 操作の対象 `TARGET_REPO_ROOT`（`.target_root`）を取り出す。`target_root` が `null`（親・登録済み submodule の checkout が無い usaturn のリポジトリ）なら、再現の節で一時 clone を作って `TARGET_REPO_ROOT` にする。ディレクトリ名からリポジトリを自分で推測しない。
 - モードは 2 つ。
   - `cycle`（既定）: サイクルの確認。PR の現在の head をレビューした全レビュアーの候補を確かめる。review-fix-planning が計画の前に呼ぶ。単独でも使える。
-  - `fix_check`: 修正の確認。review-fix-planning が修正をローカルで commit した後、push する前に、新しいコンテキストのサブエージェントとして呼ぶ。呼び出し側が、push 済みの PR head（`from`）、確かめるローカルの HEAD（`to`）、作業ディレクトリ、確かめる Fix の参照を渡す。
-- PR のリポジトリ（`PR_REPO`）と `MAIN_ROOT` は review-fix-planning の手順 2 と同じ規則で決める（`usaturn/maatlog-poc` は親の toplevel、`usaturn/maatlog` は検証済みの `public/`、それ以外は止まる）。スキルの補助スクリプトは親の toplevel（`$TOPLEVEL`）から使う。
+  - `fix_check`: 修正の確認。review-fix-planning が修正をローカルで commit した後、push する前に、新しいコンテキストのサブエージェントとして呼ぶ。呼び出し側が、push 済みの PR head（`from`）、確かめるローカルの HEAD（`to`）、作業ディレクトリ、確かめる Fix の参照を渡す。`to` はその作業ディレクトリにだけあるので、作業ディレクトリを `TARGET_REPO_ROOT` にする。
+- スキルの補助スクリプトは親の toplevel（`$TOPLEVEL`）から使い、`$TARGET_REPO_ROOT` からは使わない。
 
 ## 守ること
 
@@ -40,11 +49,18 @@ allowed-tools: Read, Grep, Glob, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(r
 
 挙動についての主張は、確かめる HEAD（`cycle` では PR の head、`fix_check` では `to`）の隔離した worktree で再現する。worktree のパスと HEAD は別の引数にする。
 
+- `TARGET_REPO_ROOT` が `null` のときは、下の `REPRO_ROOT=...` の行の直後（`worktree add` の前）に一時 clone を作り、それを `TARGET_REPO_ROOT` にする（PR の head は `refs/pr-review/<PR>` に固定され、`origin/<baseRefName>` もある）。後片付けの `rm -rf` で一緒に消える。
+
+  ```bash
+  uv run --no-project python "$TOPLEVEL/.agents/scripts/review_target.py" clone --target "$TARGET_JSON" --dest "$REPRO_ROOT/repo"
+  TARGET_REPO_ROOT="$REPRO_ROOT/repo"
+  ```
+
 ```bash
 REPRO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-fix-planning.XXXXXX")"
 WT="$REPRO_ROOT/worktree"
-git -C "$MAIN_ROOT" worktree add --detach "$WT" "$VERIFY_HEAD"
-test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$MAIN_ROOT" rev-parse "$VERIFY_HEAD^{commit}")"
+git -C "$TARGET_REPO_ROOT" worktree add --detach "$WT" "$VERIFY_HEAD"
+test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$TARGET_REPO_ROOT" rev-parse "$VERIFY_HEAD^{commit}")"
 ```
 
 - SHA が一致しなければ止まり、その worktree を根拠に使わない。
@@ -53,7 +69,7 @@ test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$MAIN_ROOT" rev-parse "$VERIF
 - 後片付けは、worktree を使う確認がすべて終わった時点で行う。書き出しまで待たない。
 
 ```bash
-git -C "$MAIN_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_ROOT:?}"
+git -C "$TARGET_REPO_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_ROOT:?}"
 ```
 
 - `worktree remove` が失敗したら、親ディレクトリを `rm -rf` しない（git の登録が消えたパスを指したまま残る）。止まって、`$WT` と `$REPRO_ROOT` の完全パスを報告し、`.devcontainer/cleanup-workspace.bash` に任せる。
@@ -75,7 +91,7 @@ git -C "$MAIN_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_ROOT:?}"
 ## サイクルの確認（`mode: cycle`）
 
 1. **集める**
-   - `gh pr view <PR> --json headRefOid,baseRefName` で PR の現在の head を確かめ、`VERIFY_HEAD` にする。base は `git -C "$MAIN_ROOT" merge-base "origin/<baseRefName>" "$VERIFY_HEAD"`。
+   - `gh pr view "$PR_URL" --json headRefOid,baseRefName` で PR の現在の head を確かめ、`VERIFY_HEAD` にする。base は `git -C "$TARGET_REPO_ROOT" merge-base "origin/<baseRefName>" "$VERIFY_HEAD"`。
    - レビュアーはレビューディレクトリの直下の `<model>.md` だけで数える（`findings/` と `verified/` はレビュアーではない）。各レビューファイルの `## Review history` の最後の行の HEAD が `VERIFY_HEAD` と違うレビュアーは「古いレビュアー」として区別し（`inputs[].stale`）、その候補は確かめるが、見逃しの集計には入れない。
    - `findings/<model>-<VERIFY_HEAD 先頭 12 文字>.json` があれば、それを `uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" validate <ファイル>` で検査し、`uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" check-pair <model>.md <ファイル>` でレビューファイルと一致することを確かめてから読む（`input_kind: json`）。一致しなければ、その候補一覧は使わず、レビューファイルを読む。無いレビュアーは、`uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" from-markdown <model>.md --review-file <model>.md --repo "$PR_REPO" --pr <PR> --model <モデル> --runtime <ランタイム>` で読み取る（`input_kind: markdown`。新しい項目は空なので、このスキルが補う）。`from-markdown` が読めなかった見出しや Summary の件数との食い違いを報告して止まったときは、そのレビューファイルの Markdown を直接読む: 指摘を 1 件ずつ拾い、読めなかった理由を `coverage` に書く。指摘を黙って落とさない。
    - レビュアーが Unverified candidates に挙げた候補も、確かめる対象に入れる。
@@ -89,7 +105,7 @@ git -C "$MAIN_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_ROOT:?}"
    - 確かめた性質ごとに、同じ性質に反しうる別の入力を挙げて実行する。レビュアーの `variants` に加えて、同じ文法の別の書き方、同じ状態の別の値、境界の値を自分で挙げる。報告された入力の形だけで性質を書かない（例: `Z` 付きの日時だけでなく、`+09:00` 付き・オフセット無し・小数秒付き）。
    - 入力ごとに `variants` へ、反する（`violates`）・反しない（`holds`）・未確認（`unchecked`）と、確かめた方法を書く。反する入力が見つかれば、指摘の範囲がその分広いことを `basis` に書く。
 5. **条件を述べている箇所と照合する**
-   - その性質や条件を述べている README・スキル（3 つのランタイムの SKILL.md）・`interfaces.rst`・ヘルプ・docstring を検索し（例: `git -C "$MAIN_ROOT" grep -n '<条件を表す語>' "$VERIFY_HEAD" -- README.md .agents .claude .devin tools`）、実装と一致するかを `statement_sites` に書く（`consistent`・`inconsistent`・`unchecked`）。実行した検索のコマンドを `basis` に書く。
+   - その性質や条件を述べている README・スキル（3 つのランタイムの SKILL.md）・`interfaces.rst`・ヘルプ・docstring を検索し（例: `git -C "$TARGET_REPO_ROOT" grep -n '<条件を表す語>' "$VERIFY_HEAD" -- README.md .agents .claude .devin tools`）、実装と一致するかを `statement_sites` に書く（`consistent`・`inconsistent`・`unchecked`）。実行した検索のコマンドを `basis` に書く。
    - 検索の語は、条件の文言だけにしない。その振る舞いに関わる状態・操作・コマンドの名前（例: 状態名、サブコマンド名、設定のキー）でも探す。同じ条件を別の言い回しで述べた文書は、文言では見つからない。
 6. **未確認の範囲を閉じる**
    - レビュアーが判断しなかったもの（候補一覧の `coverage.declined`、レビューファイルの Review coverage の読めなかった範囲・未実施の検証、`Needs manual verification` の理由）は、このサイクルのうちに読むか確かめ、`coverage.closed` に書く。読めないものだけを、理由を付けて `coverage.remaining` に残す。次のサイクルに回さない。
@@ -110,7 +126,7 @@ review-fix-planning が修正を実装し、関連テストを通し、ローカ
 1. 条件を述べている文書の候補を列挙する。
 
    ```bash
-   uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" statement-candidates --root "$MAIN_ROOT" --from <from> --to <to> --output "<レビューディレクトリ>/verified/<to 先頭 12 文字>.statement-candidates.json"
+   uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" statement-candidates --root "$TARGET_REPO_ROOT" --from <from> --to <to> --output "<レビューディレクトリ>/verified/<to 先頭 12 文字>.statement-candidates.json"
    ```
 
    修正の差分の変更行と前後の行から、状態名・識別子・CLI オプションと、文書から消えた語を取り出し、`to` のコミット済みの README・SKILL.md・`*.rst` などを検索した結果である。ヒットが多すぎる語は `common_terms` に件数だけが入る。
@@ -122,9 +138,9 @@ review-fix-planning が修正を実装し、関連テストを通し、ローカ
 道具の候補は最低限のもので、検索の上限ではない。次の範囲のうち、条件を述べている箇所の照合では、候補に無い箇所も自分で探す。
 
 - 範囲:
-  - 修正の差分（`git -C "$MAIN_ROOT" diff <from>..<to>`）が、意図した性質を満たすか
+  - 修正の差分（`git -C "$TARGET_REPO_ROOT" diff <from>..<to>`）が、意図した性質を満たすか
   - 修正した性質についての同じ種類の別の入力（確認済みの一覧の `variants` と、新たに挙げたもの）で、修正が効くか
-  - 修正が変えた条件を述べている箇所（README・3 つのランタイムの SKILL.md・`interfaces.rst`・ヘルプ）が、新しい条件と一致するか。修正の差分で文書の記述を書き換えたなら、`git -C "$MAIN_ROOT" diff <from>..<to> --` で書き換える前の記述の語を取り出し、その語でほかの文書を検索する（直し忘れた文書は古い記述のまま残っている）。あわせて、変えた振る舞いに関わる状態・操作・コマンドの名前でも検索する。修正が条件を狭めた（受け付ける・続ける・成功とする場合を減らした）ときは、その振る舞いを条件なしで述べている箇所（「〜後も対応する」「〜でも動く」「必ず〜する」など）を探す。狭めた条件がその箇所に書かれていなければ `inconsistent` にする
+  - 修正が変えた条件を述べている箇所（README・3 つのランタイムの SKILL.md・`interfaces.rst`・ヘルプ）が、新しい条件と一致するか。修正の差分で文書の記述を書き換えたなら、`git -C "$TARGET_REPO_ROOT" diff <from>..<to> --` で書き換える前の記述の語を取り出し、その語でほかの文書を検索する（直し忘れた文書は古い記述のまま残っている）。あわせて、変えた振る舞いに関わる状態・操作・コマンドの名前でも検索する。修正が条件を狭めた（受け付ける・続ける・成功とする場合を減らした）ときは、その振る舞いを条件なしで述べている箇所（「〜後も対応する」「〜でも動く」「必ず〜する」など）を探す。狭めた条件がその箇所に書かれていなければ `inconsistent` にする
   - 修正で書き足した説明（docstring・コメント・README・スキルの文言）が主張していることが、事実か
 - **PR 全体の再レビューはしない**（push 後の次のサイクルで行う）。
 - 出力は `verified/<修正後 HEAD 先頭 12 文字>.fix-check.json` と `.fix-check.md`。試すたびに別のファイルになる。新しく見つけた問題は、サイクルの確認と同じ形で書く（判定と根拠。採否は書かない）。確認担当が見つけた問題の `sources` は空の配列にし、参照は `fix-check#V-<n>@<to 先頭 12 文字>` と書く。

@@ -113,11 +113,12 @@ def test_agent_name_rule_violation(target: PullRequestTarget, kind: str) -> None
 def test_skill_args() -> None:
     assert pr_review_args(PARENT_445) == "#445"
     assert pr_review_args(PUBLIC_12) == "https://github.com/usaturn/maatlog/pull/12"
-    assert review_fix_planning_args(PARENT_445) == "#445"
-    assert review_fix_planning_args(PUBLIC_12) == "#12"
+    # Issue #483: a bare number would resolve against the parent's origin, so both repositories get the URL
+    assert review_fix_planning_args(PARENT_445) == "https://github.com/usaturn/maatlog-poc/pull/445"
+    assert review_fix_planning_args(PUBLIC_12) == "https://github.com/usaturn/maatlog/pull/12"
     assert (
-        review_fix_planning_args(PUBLIC_12, review_dir=PurePosixPath("public/reviews/#12-feat-x"))
-        == "public/reviews/#12-feat-x"
+        review_fix_planning_args(PUBLIC_12, review_dir=PurePosixPath("reviews/usaturn/maatlog/#12-feat-x"))
+        == "reviews/usaturn/maatlog/#12-feat-x"
     )
 
 
@@ -150,7 +151,7 @@ def test_build_instruction_for_public_pr_and_planning() -> None:
     planning = build_instruction(
         entry, kind="pi", skill=REVIEW_FIX_PLANNING_SKILL, args=review_fix_planning_args(PUBLIC_12), syntax=SYNTAX
     )
-    assert planning == "/skill:review-fix-planning #12"
+    assert planning == "/skill:review-fix-planning https://github.com/usaturn/maatlog/pull/12"
 
 
 def test_override_instruction_replaces_skill_syntax() -> None:

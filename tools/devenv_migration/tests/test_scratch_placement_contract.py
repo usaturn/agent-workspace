@@ -26,6 +26,8 @@ def test_claude_md_defines_placement_table() -> None:
         "`tmp/agents/<topic>.XXXXXX/`",
         "`tmp/docs_draft/claude_handoffs/`",
         "`docs_draft/superpowers/`",
+        # Issue #483: every PR's reviews live in the parent main worktree; the old layouts stay in place
+        "`reviews/<owner>/<repo>/#<PR>-<branch>/`",
         "`reviews/#<PR>-<branch>/`",
         "`public/reviews/`",
         "Claude Code の scratchpad",

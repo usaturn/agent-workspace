@@ -558,7 +558,12 @@ def _parser() -> argparse.ArgumentParser:
         ),
         color=False,
     )
-    parser.add_argument("--review-dir", type=Path, required=True, help="review directory such as reviews/#123-branch")
+    parser.add_argument(
+        "--review-dir",
+        type=Path,
+        required=True,
+        help="review directory such as reviews/usaturn/maatlog-poc/#123-branch",
+    )
     parser.add_argument(
         "--repository",
         required=True,

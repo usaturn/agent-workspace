@@ -29,15 +29,15 @@
 
 判断の規則（SKILL.md の Decision rules／判断の規則、巡の終え方）は、リポジトリの名前・構成・テストのコマンド・作業ディレクトリ・herdr に依存しない。リポジトリに依存するのは次の部分で、移植先で書き換える。
 
-- 手順 2 の `PR_REPO` から `MAIN_ROOT` への対応（このリポジトリでは親 `usaturn/maatlog-poc` と公開 `usaturn/maatlog` の submodule `public/`）と、それ以外のリポジトリで停止する規則
-- レビューディレクトリの場所と `#<番号>` の解決（このリポジトリでは `reviews/` と `public/reviews/`）
+- PR の解決とレビューディレクトリの場所（`.agents/scripts/review_target.py`。このリポジトリでは親の main worktree の `reviews/<owner>/<repo>/#<番号>-<ブランチ>/`、番号は親の `origin` の PR）と、Git 操作の対象（親と、親に登録された submodule の checkout。それ以外は一時 clone）
+- 扱うオーナーの規則（`review_target.py` の `PLANNING_OWNERS`。このリポジトリでは `usaturn` だけ。それ以外のオーナーの PR では、このスキルと review-verify は止まる）と、旧配置（`reviews/#<番号>-*`・`public/reviews/#<番号>-*`）の扱い
 - Spec の置き場所（このリポジトリでは親の main worktree の `docs_draft/superpowers/`）とファイル名の規則
 - 関連テストと full verifier のコマンド（「実装後」の例）、所有リポジトリの規則（CLAUDE.md）
 - PR 修正ループの private 分岐（`LOOP_CONTEXT_V1`。`tools/herdr_pr_review` が無いリポジトリでは使われない）
 
 ## 5. 先行する変更
 
-- #483（レビューの保存先と対象リポジトリの解決）: 保存先を `reviews/<owner>-<repo>/` に統一し、任意の PR URL に対応する。移植先で PR の識別と保存先を分けるには、#483 の成果を使う。記録は PR を `owner/name` と番号で識別するので、保存先が変わっても同じ記録を使える。
+- #483（レビューの保存先と対象リポジトリの解決）: 保存先を親の `reviews/<owner>/<repo>/` に統一し、任意の PR URL に対応した。PR の識別・保存先・Git 操作の対象は `.agents/scripts/review_target.py` が決める。記録は PR を `owner/name` と番号で識別するので、保存先が変わっても同じ記録を使える。
 - #491（pr-review の根拠の項目）: レビューファイルの `再現`・`利用経路`・`結果の種類`・`PR 起因`・`同種箇所` は D1 の判定の材料になる。pr-review が対応する前のレビューファイルでも、planner が確かめた事実で判断できる（記録の席は旧形式として扱われる）。
 
 ## 6. 移植後の確認
