@@ -1,7 +1,7 @@
 ---
 name: review-fix-planning
 description: レビュー結果が格納されたディレクトリ（例 `reviews/ブランチ名/`、`docs/reviews/main/`、`reviews/#<PR番号>-<ブランチ>/` を指す `#番号`）を渡されて、修正計画・対応方針・指摘の取捨選択を求められたときに使う。「レビュー結果を確認して修正計画をたてて」「妥当な指摘だけ拾って直したい」「指摘のどれに対応するか決めたい」「複数モデルのレビューをまとめて」などの依頼が該当する。承認済みの review-fix 作業を実装する／対象ブランチへ反映させる依頼も該当する
-allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(rm *), Bash(test *), Bash(uv run *), Bash(./scripts/ci/*), Write(docs_draft/superpowers/**), Edit(docs_draft/superpowers/**), Write(tmp/agents/**), Edit(tmp/agents/**)
+allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(rm *), Bash(test *), Bash(uv run *), Bash(./scripts/ci/*), Write(docs_draft/superpowers/**), Edit(docs_draft/superpowers/**), Write(tmp/agents/**), Edit(tmp/agents/**), Write(reviews/*/verified/**), Edit(reviews/*/verified/**), Write(public/reviews/*/verified/**), Edit(public/reviews/*/verified/**), Bash(mv *), Bash(sha256sum *), Agent
 ---
 
 # レビュー指摘の選別と修正計画
@@ -16,7 +16,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 
 ## PR 修正ループの private planning request
 
-`LOOP_CONTEXT_V1=` と controller request / canonical parent main root の両方を含む指示だけがこの private 分岐に入る。marker が無い standalone planning は以下の承認ゲートを含む従来手順をそのまま使う。
+`LOOP_CONTEXT_V1=` と controller request / canonical parent main root の両方を含む指示だけがこの private 分岐に入る。この分岐は今の経路のまま: manifest とレビュー成果物を読み、`findings/`・`verified/` は読まず、review-verify も修正の確認も実行しない（Issue #547。loop への組み込みは別の Issue で扱う）。marker が無い standalone planning は以下の承認ゲートを含む従来手順をそのまま使う。
 
 1. controller が提示した `python -m tools.herdr_pr_review.loop_worker request-inspect --request "$REQUEST" --main-root "$MAIN_ROOT"` を含む完全な `uv run ...` command を最初に実行する。成功 JSON の role=`planner` と run/round/phase/repository/PR/HEAD を marker・依頼と照合する。不一致、stale、所有者検証失敗なら停止し、レビューdirectoryの探索や user approval で代替しない。
    - 成功 JSON の `repository_root` と `context.head_sha` を使い、指摘の根拠となる各 source/test を COMMITTED（コミット済み）対象コードから読む。各対象 path ごとに、値を埋めた次の 1 行の command で読む。変数代入や複数行の command にしない。reviewer の助言だけで採否を決めない:
@@ -27,7 +27,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 
      Never read source/test under verification from working-tree files. 利用者の primary files を編集しない。挙動再現が必要な場合だけ、HEAD が同じと確認できる controller-owned registered repro worktree を使う。所有・登録・HEAD を確認できない repro workspace は使わず停止する。
 2. 確認後、request-inspect が返した `manifest_path` の manifest（当該 round の finding の ID・内容・出典）と、そこから参照される当該 round のレビュー成果物だけを使う。全 finding を manifest の順序・ID・source のまま一つずつ分類し、`reason` に元分類の根拠、`decision_reason` に採否の理由を残す。古い review files、別モデルの結果、current request に無い ID を足さない。
-   - 採否は下記の「判断の規則」で決める。元分類 `fix` にしてよいのは基準 `H` か `D1` を満たす finding だけで、`decision_reason` の先頭に `H:` か `D1:` を書く。`D1:` では、reviewer の `content` にある再現の記録（コマンド・場所・条件・結果）、利用経路、結果の種類、PR 起因の 4 条件を確かめた結果を書く。「安全性の再評価」で High にした finding は `H: 安全性 <項目の番号>:` で始め、レビューの重大度と、示した経路（入口・入力・環境・渡る先や書き換える先）を書く。
+   - 採否は下記の「判断の規則」で決める。元分類 `fix` にしてよいのは基準 `H` か `D1` を満たす finding だけで、`decision_reason` の先頭に `H:` か `D1:` を書く。`D1:` では、reviewer の `content` にある再現の記録（コマンド・場所・条件・結果）、利用経路、結果の種類、PR 起因の 4 条件を確かめた結果を書く。「安全性の再評価」で High にした finding は、`H` で「対応する」にした finding だけ（元分類 `fix`）`H: 安全性 <項目の番号>:` で始め、レビューの重大度と、示した経路（入口・入力・環境・渡る先や書き換える先）を書く。既存の問題として `skip` にするものは `H:` で始めない。
    - 元分類 `hold` は「判断の規則」の判断保留の範囲（PR 起因の、数行で除ける潜在バグ）だけにする。`hold_action=fix` で Fix になるため、対応しない・解消済み・検証未完了を `hold` にしない。
    - 成立すれば `H` か `D1` になるのに必要な確認が終わらない finding があれば、分類を作らず、下記の `fail` を `--reason '確認不足: <ID>: <足りない確認>'` で一度だけ実行して停止する（loop の入力には検証未完了の分類が無い）。
    - loop はまだ判断の記録を読み書きしないので、前の巡の判断の引き継ぎと状況コメントの投稿はしない（引き継ぎは別 Issue の対応まで行わない）。
@@ -53,7 +53,7 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 
 それ以外は、各項目を TodoWrite のタスクにしてから開始する。
 
-1. **範囲と席を固定する** — 解決したレビューディレクトリ配下の全ファイルを読む。レビュー成果物は gitignore 対象で未コミットのことがある（本リポジトリの `reviews/` がそうである）が、指定ディレクトリ内であれば Git の追跡状態にかかわらず正規の入力である。ファイルごとに席を記録する: ファイル名、`- レビュアー:` の行のモデルとランタイム（行の無い旧形式はファイル名・ランタイム `unknown`・その理由）、`## Review history` の最後の行の HEAD と Mode、Merge recommendation。複数世代の HEAD が混在するのが普通である。
+1. **範囲と席を固定する** — 解決したレビューディレクトリの直下にあるレビューファイル（`<model>.md`）をすべて読む。サブディレクトリの `findings/`（候補一覧）と `verified/`（確認済みの一覧）は席として数えない（形式は `.agents/review-findings.md`）。レビュー成果物は gitignore 対象で未コミットのことがある（本リポジトリの `reviews/` がそうである）が、指定ディレクトリ内であれば Git の追跡状態にかかわらず正規の入力である。レビューファイルごとに席を記録する: ファイル名、`- レビュアー:` の行のモデルとランタイム（行の無い旧形式はファイル名・ランタイム `unknown`・その理由）、`## Review history` の最後の行の HEAD と Mode、Merge recommendation。複数世代の HEAD が混在するのが普通である。
 2. **現行 HEAD と前の判断を特定する** — レビュー対象のブランチ／PR の現在の先端を `git` / `gh` で確認する。対象 PR のリポジトリもここで確定する: `PR_REPO` にその `owner/name` を設定し、`MAIN_ROOT` を `pr-review` と同じ規則で解決する — `usaturn/maatlog-poc` なら親の toplevel `$TOPLEVEL`（親 checkout で `git rev-parse --show-toplevel`）、`usaturn/maatlog` なら検証済み public submodule の `$TOPLEVEL/public`（`git -C "$TOPLEVEL/public" remote get-url origin` が `.gitmodules` の `submodule.public.url` と一致すること）、それ以外は推測せず停止する。`upsert_pr_comment.py` などのスキル helper は親リポジトリにだけ存在するため、`$MAIN_ROOT` ではなく `$TOPLEVEL` から解決する。続けて、PR に記録済みの判断を読む（`references/round-records.md` の 1 節）:
 
    ```bash
@@ -62,7 +62,13 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
    ```
 
    失敗したら、判断を引き継げないので停止し、コメント ID と問題を報告する。この巡の番号は、記録済みの巡の最大の番号 + 1（記録が無ければ 1）。この巡のレビュー対象 HEAD は、この巡で再実行した席がレビューした HEAD である。Review history の最後の HEAD が古い席は古い席として扱う: その Approve は現行 HEAD の承認ではなく、判断済みの指摘は引き継ぎ、未判断の指摘だけを検証する。
-3. **各指摘を現行 HEAD の「コミット済み」内容で検証する** — `git show <HEAD>:<path>` で読む。指摘された path の `REVIEWED_HEAD` にある committed source/test blob は検証根拠として許可する。挙動の指摘は、path と reviewed HEAD を別引数にした隔離 worktree で再現する:
+3. **各指摘を現行 HEAD の「コミット済み」内容で、確認済みの一覧を通して検証する** — 全席の候補は `review-verify` スキルが確かめ、`verified/<HEAD 先頭 12 文字>.json`（`mode: cycle`。形式は `.agents/review-findings.md`）に書く。次のどれかに当たるときは、このセッションで planner 自身が review-verify を実行する（直列のサブエージェントを増やさない）: 現行 HEAD の `verified/<HEAD 先頭 12 文字>.json` が無い／`uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" validate` に通らない／一覧の `inputs` が、この巡で再実行した席のレビューファイルと一致しない（一覧を作った後にレビューが追加・更新された）。実行し直した一覧は古い一覧と置き換える。そのうえで判定を読む:
+
+   - `confirmed` → 「判断の規則」に進める。再現は確認担当のもので、D1 の記録では `reproduced_by: verifier` とし、その再現を `d1.reproduction` に写す。
+   - `not_reproduced` → 解消済み（根拠は一覧から引用する）。
+   - `unverified` → 採否がその確認で変わるなら検証未完了、成立しても「対応しない」なら「対応しない」（「検証未完了」の節）。
+
+   一覧には、規則に必要な事実（base と比べた PR との関係、別の入力、条件を述べる箇所、安全性の経路）がある。D1 の条件 2・3、重大度、採否は planner が決める。一覧に無い確認が判断に要るときは、planner が同じ方法で確かめる: `git show <HEAD>:<path>` で読む。指摘された path の `REVIEWED_HEAD` にある committed source/test blob は検証根拠として許可する。挙動の確認は、path と reviewed HEAD を別引数にした隔離 worktree で再現する:
 
    ```bash
    REPRO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-fix-planning.XXXXXX")"
@@ -103,11 +109,14 @@ allowed-tools: Read, Grep, Glob, Skill, Bash(git *), Bash(gh *), Bash(mktemp *),
 2. **実装に関連したテスト** だけを走らせる。Spec の各「対応する」項目に書いた検証方法、変更ファイルをカバーするテスト、今回の Fix で追加したテスト。
 3. push の前に、採用した変更に関係する観点だけを自己チェックし、結果を Spec に書く: 宣言した前提を満たさないときに意図した位置で止まるか／途中の手順が失敗したときに誤った対象へ続けないか／同じ種類の修正漏れや、複数箇所の記載の食い違いが無いか／採用していない指摘・機能追加・無関係な改善が混ざっていないか。
 4. 失敗したら直す。commit しない。
-5. `git fetch origin` し、レビュー対象ブランチの先端を確認する。関連テストが通ったら、レビュー対象ブランチ（既存 PR の head）へ commit する。1 巡の修正は原則 1 commit にする。`main` ではない。新しい `*-review-fixes` ブランチでもない。既存の commit を書き換えたり force push したりして commit 数を減らさない。
-6. そのブランチを **既存 PR** へ `git push` する。push の成功を確認する。reject されたら rebase または merge し、関連テストを再走してから再度 push する。新しい PR を開かない。`finishing-a-development-branch` のメニューを出さない。
-7. 完了報告の前に、`outcome: fixes_pushed` と push した `commit` で **作業終了前の PR 投稿** を実行する。
+5. `git fetch origin` し、レビュー対象ブランチの先端を確認する。関連テストが通ったら、レビュー対象ブランチ（既存 PR の head）へ commit する。1 巡の修正は原則 1 commit にする（修正の確認で見つかった問題を直す commit は別に足してよい）。`main` ではない。新しい `*-review-fixes` ブランチでもない。既存の commit を書き換えたり force push したりして commit 数を減らさない。
+6. **push 前の修正の確認** — 新しいコンテキストの読み取り専用サブエージェント 1 件に、ローカルの commit に対して `review-verify` を `mode: fix_check` で実行させる。`from` は push 済みの PR head、`to` はローカルの HEAD で、レビューディレクトリ・Fix の ID・確認済みの一覧を渡す。報告された問題は「判断の規則」で判断する。push を止めるのは「対応する」になるものだけである。あれば、この巡のうちに直し、関連テストを通し、新しい commit を足して（push 前の commit を書き換えない）、修正の確認をやり直す。2 回目の修正の確認でも「対応する」が残れば push しない: 止まって、残った問題とローカルの commit の場所を報告し、この巡の状況コメントを `outcome: stopped_other`（`stop_reason` に理由）で投稿する。サブエージェントを起動・停止できないランタイムでは planner 自身が修正の確認を行い、そのことを Spec に書く。
+7. そのブランチを **既存 PR** へ `git push` する。push の成功を確認する。reject されたら rebase または merge し、関連テストを再走してから再度 push する。新しい PR を開かない。`finishing-a-development-branch` のメニューを出さない。
+8. 完了報告の前に、`outcome: fixes_pushed` と push した `commit` で **作業終了前の PR 投稿** を実行する。続けて `verified/<HEAD 先頭 12 文字>.planning.json`（`kind: "planning"`）に、決める・直す・各修正の確認にかかった秒数、修正の確認のファイル、巡の結果、コメント ID を書く。
 
 レビュー対象ブランチに open な PR が無いなら、作らず停止して報告する。ユーザが作れと言うまで作らない。コメントの投稿もしない。
+
+**時間:** 調査 → デバッグ → 実装 → レビューを、別々のサブエージェントへ直列に渡さない。サブエージェントに任せるのは、修正の確認（独立性のため）と、互いに独立した「対応する」項目の並行実装だけにする。
 
 **この節が commit / push の常設指示である。** 二度目の「commit」「push」を待たない。「進めて」は実装の承認であり、この手順が PR への反映である。
 
@@ -229,7 +238,7 @@ EOF
 - `unverified` にするのは、採否がその確認で変わる（成立すれば `H` か `D1` になる）ものだけである。成立しても「対応しない」のままの指摘は「対応しない」にし、その旨を理由に書く。
 - Medium・Low・Info の指摘で `unverified` になるのは、次の 2 つだけである。
   - 通常の利用経路で機能停止か誤った結果になると主張していて、D1 を決める再現を（レビュアーも planner も）終えられなかったもの
-  - 「安全性の再評価」の経路を挙げていて、その経路の確認を終えられなかったもの
+  - PR 起因の指摘が「安全性の再評価」の経路を挙げていて、その経路の確認を終えられなかったもの
 
   主張そのものが通常の利用経路の外にあるもの、どちらにも当たらない結果の種類のものは「対応しない」にする。
 - 解消済み・対応しない・判断保留にしない。`hold_action=fix` の採用対象にもしない。
@@ -250,7 +259,7 @@ EOF
 
 利用者が決めた #534 の案 C: D1 は変えず、安全性の影響は重大度の再評価で扱う。
 
-現行 HEAD のコミット済みの内容で、通常の利用経路で次のどれかが起きると示せる指摘は、レビューの重大度にかかわらず High と再評価する。
+レビューの重大度が High 未満の指摘は、現行 HEAD のコミット済みの内容で、通常の利用経路で次のどれかが起きると示せるとき、High に引き上げる（Critical は Critical のまま）。
 
 1. 資格情報・秘密情報が、想定していない相手（子プロセス、ログ、外部サービス、PR のコメントなど）へ渡る
 2. 意図した範囲（worktree、対象リポジトリ、指定ディレクトリ）の外を書き換える・削除する
@@ -261,7 +270,8 @@ EOF
 - Spec には、レビューの重大度・`High`・当たる項目・示した経路を書く。判断の記録では `severity` を `High` にし、`reason` に `安全性 <項目の番号>:` と経路を書く。`H` で「対応する」にした判断だけ、`reason` を `H: 安全性 <項目の番号>:` で始める。
 - 再評価した High には、ほかの High と同じ規則を当てる。PR 起因なら `H` で「対応する」にする。既存の問題なら「対応しない」にし、影響・持ち越し先と「人による確認が必要」を残す。
 - 経路を挙げない主張（推測、将来の変更が前提のもの）と、サポートする環境に無い設定が前提の主張は、再評価せず、元の重大度のまま判断する。
-- 経路を挙げているが、その確認を終えられなかった主張は「検証未完了」にし、足りない確認を書く。再評価は確認が済んでから行うので、`severity` はレビューの値のままにする。
+- PR 起因の主張（確かめれば `H` で「対応する」になるもの）で、経路を挙げているが、その確認を終えられなかったものは「検証未完了」にし、足りない確認を書く。再評価は確認が済んでから行うので、`severity` はレビューの値のままにする。
+- 既存の主張で経路の確認を終えられなかったものは、レビューの重大度のまま「対応しない」にし、足りない確認と、「確かめられれば既存の High として人による確認が必要」を残す。
 - D1 の 4 条件も満たす指摘は、どちらの基準で「対応する」にしてもよい。使った基準を 1 つ記録する。
 
 ### 判断保留
@@ -282,6 +292,10 @@ EOF
 - 拒否や検査を足す変更では、受け付け続けるべき実際の入力（改行を含む自由記述、submodule の状態の違いなど）を Spec に書き、テストで確かめる。
 - 必要なテストまで省いて変更を小さくしない。同じ種類のケースは、できればパラメータ化して 1 つのテストで確かめる。
 - Fix ごとに、原因と対象箇所、採用する変更と今回追加しない変更、検証、同じ原因の箇所の範囲と結果を計画に書く。
+- 計画の前に指摘をすべて読み、症状ごとではなく守るべき性質ごと（確認済みの一覧がまとめた単位）に計画する。
+- 推奨の修正やレビュアーが指定した文言は仮説として扱う。採用する前に、一覧で `violates` の別の入力すべてで効き、`holds` の入力を壊さないことを確かめる。
+- 一覧で `violates` の別の入力と、`inconsistent` の条件を述べる箇所は、すべて Fix の変更対象と受け入れ条件に入れる。`unchecked` のまま残すものは、理由を Spec に書く。
+- Fix ごとに、変更の前にテストが失敗し、変更の後に通ることを確かめる（RED → GREEN）。
 
 ### 前の判断と再指摘
 
@@ -328,6 +342,9 @@ EOF
   - 別 Issue の候補と既存の Issue
   - 席構成の表、planner のモデル、投稿した状況コメントの URL
   - brainstorming が判定した経路名
+  - 入力にした確認済みの一覧のファイル名と、判定ごとの件数
+  - Fix ごとの、別の入力と条件を述べる箇所の扱い
+  - 修正の確認の回数、そのファイル、それぞれが見つけたもの
 
 ## スコープ
 
@@ -348,6 +365,8 @@ EOF
 | 言い訳 | 実態 |
 |---|---|
 | 「bounded だから Spec は要らない」 | ユーザ指示がスキルに優先する。3 経路すべてで書く |
+| 「レビュアーの推奨の修正で、報告された入力は通るので採用する」 | 推奨の修正は仮説である。確認済みの一覧で `violates` の別の入力すべてで確かめる（PR #542 では、推奨の正規表現が参照リンクを残した） |
+| 「小さな修正なので、修正の確認は手間なだけ」 | 条件を足す修正は、古い条件を述べる文書を残す（PR #542）。修正の確認は数分で、見落とせばもう 1 巡かかる |
 | 「計画を全文提示したので承認は不要」 | 提示は承認ではない。明示的な「進めて」を待つ |
 | 「現行 HEAD で再現するので対応する」 | 再現は妥当性を示すだけ。既存の問題は持ち越し付きで「対応しない」。base で確かめる |
 | 「docstring が事実と違うので直す」 | 誤った記述は結果の重さで判断する。Low の文書の指摘は「対応しない」 |
@@ -381,6 +400,8 @@ EOF
 
 ## Red flags — 止まって手順に戻る
 
+- 修正の確認をせずに、または 2 回目の修正の確認でも「対応する」が残るのに push しようとしている
+- 確認済みの一覧が扱う指摘について、一覧の判定ではなくレビューの記述だけで判断している
 - Spec ファイルのパスを言えない
 - 「対応する」に入れた項目の再現手順を言えない
 - 解決した review directory 外から持ち込んだ finding / review artifact、または未コミットの source/test ファイルが検証根拠になっている（解決した review directory 内のレビュー成果物は追跡状態にかかわらず正規の入力である）

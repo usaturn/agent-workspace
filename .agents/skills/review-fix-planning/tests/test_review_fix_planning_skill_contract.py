@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 AGENTS_SKILL = REPO_ROOT / ".agents/skills/review-fix-planning/SKILL.md"
@@ -452,3 +453,194 @@ def test_claude_references_are_symlinks_to_the_agents_references() -> None:
         linked = REPO_ROOT / ".claude/skills/review-fix-planning/references" / name
         assert linked.is_symlink(), linked
         assert linked.resolve() == (SKILL_DIR / "references" / name).resolve()
+
+
+# Issue #547: 確認済みの一覧（review-verify）の利用、修正の計画（A1）、push 前の修正の確認（A3）、#550 の持ち越し。
+
+ISSUE_547: dict[Path, dict[str, Any]] = {
+    AGENTS_SKILL: {
+        "procedure": "Procedure",
+        "landing": "After implementation",
+        "spec": "The Spec is mandatory on every path",
+        "loop": "PR 修正ループの private planning",
+        "rationalizations": "Rationalizations and what is actually true",
+        "red_flags": "Red flags",
+        "seats": ("directly under the resolved review directory", "`findings/`", "`verified/`", "are not seats"),
+        "verified": (
+            "`review-verify`",
+            "`verified/<HEAD 12>.json`",
+            "in this session",
+            'fails `uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" validate`',
+            "a review was added or updated after the list was made",
+            "`confirmed`",
+            "`not_reproduced` → `resolved`",
+            "`reproduced_by: verifier`",
+        ),
+        "fix_plan": (
+            "per property",
+            "hypothesis",
+            "`violates`",
+            "`inconsistent`",
+            "acceptance criteria",
+            "RED → GREEN",
+        ),
+        "landing_tokens": (
+            "**Fix check before the push**",
+            "fresh-context, read-only subagent",
+            "`mode: fix_check`",
+            "only a Fix blocks the push",
+            "new commit",
+            "second fix check",
+            "do not push",
+            "`outcome: stopped_other`",
+            "`verified/<HEAD 12>.planning.json`",
+            "in a chain",
+        ),
+        "spec_tokens": ("verified list", "variants and statement sites", "fix checks"),
+        "loop_tokens": ("keeps the current path", "`findings/`", "`verified/`", "review-verify"),
+        "loop_safety": "only when it is Fix under `H`",
+    },
+    CLAUDE_SKILL: {
+        "procedure": "手順",
+        "landing": "実装後",
+        "spec": "Spec は経路に関わらず必須",
+        "loop": "PR 修正ループの private planning",
+        "rationalizations": "合理化とその実態",
+        "red_flags": "Red flags",
+        "seats": ("直下にあるレビューファイル", "`findings/`", "`verified/`", "席として数えない"),
+        "verified": (
+            "`review-verify`",
+            "`verified/<HEAD 先頭 12 文字>.json`",
+            "このセッションで planner 自身が",
+            '`uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" validate` に通らない',
+            "一覧を作った後にレビューが追加・更新された",
+            "`confirmed`",
+            "`not_reproduced` → 解消済み",
+            "`reproduced_by: verifier`",
+        ),
+        "fix_plan": (
+            "性質ごと",
+            "仮説",
+            "`violates`",
+            "`inconsistent`",
+            "受け入れ条件",
+            "RED → GREEN",
+        ),
+        "landing_tokens": (
+            "**push 前の修正の確認**",
+            "新しいコンテキストの読み取り専用サブエージェント",
+            "`mode: fix_check`",
+            "push を止めるのは「対応する」になるものだけ",
+            "新しい commit",
+            "2 回目の修正の確認",
+            "push しない",
+            "`outcome: stopped_other`",
+            "`verified/<HEAD 先頭 12 文字>.planning.json`",
+            "直列に渡さない",
+        ),
+        "spec_tokens": ("確認済みの一覧", "別の入力と条件を述べる箇所", "修正の確認"),
+        "loop_tokens": ("今の経路のまま", "`findings/`", "`verified/`", "review-verify"),
+        "loop_safety": "`H` で「対応する」にした finding だけ",
+    },
+}
+
+
+def test_issue_547_seats_are_review_files_directly_under_the_directory() -> None:
+    for path, headings in ISSUE_547.items():
+        step_one = section(read(path), headings["procedure"]).split("\n2. ", 1)[0]
+        for token in headings["seats"]:
+            assert token in step_one, f"{path}: {token}"
+
+
+def test_issue_547_step_three_reads_the_verified_list() -> None:
+    for path, headings in ISSUE_547.items():
+        procedure = section(read(path), headings["procedure"])
+        step_three = procedure.split("\n3. ", 1)[1].split("\n4. ", 1)[0]
+        for token in headings["verified"]:
+            assert token in step_three, f"{path}: {token}"
+
+
+def test_issue_547_fix_plan_treats_suggestions_as_hypotheses() -> None:
+    for path, headings in ISSUE_547.items():
+        content = read(path)
+        fix_plan = content.split("### Fix plan" if path == AGENTS_SKILL else "### 修正の計画", 1)[1].split(
+            "\n### ", 1
+        )[0]
+        for token in headings["fix_plan"]:
+            assert token in fix_plan, f"{path}: {token}"
+
+
+def test_issue_547_landing_runs_the_fix_check_before_the_push() -> None:
+    for path, headings in ISSUE_547.items():
+        landing = section(read(path), headings["landing"])
+        for token in headings["landing_tokens"]:
+            assert token in landing, f"{path}: {token}"
+        assert landing.index("`mode: fix_check`") < landing.index("git push"), path
+
+
+def test_issue_547_spec_records_the_verified_list_and_fix_checks() -> None:
+    for path, headings in ISSUE_547.items():
+        spec = section(read(path), headings["spec"])
+        for token in headings["spec_tokens"]:
+            assert token in spec, f"{path}: {token}"
+
+
+def test_issue_547_loop_branch_keeps_the_current_path() -> None:
+    for path, headings in ISSUE_547.items():
+        private = section(read(path), headings["loop"])
+        for token in headings["loop_tokens"]:
+            assert token in private, f"{path}: {token}"
+        assert headings["loop_safety"] in private, path
+
+
+def test_issue_547_rationalizations_and_red_flags_cover_suggested_fixes_and_the_fix_check() -> None:
+    for path, headings in ISSUE_547.items():
+        content = read(path)
+        table = section(content, headings["rationalizations"])
+        flags = section(content, headings["red_flags"])
+        if path == AGENTS_SKILL:
+            assert "suggested fix" in table and "fix check" in flags
+        else:
+            assert "推奨の修正" in table and "修正の確認" in flags
+
+
+def test_issue_550_carry_overs_limit_unverified_and_raise_only_below_high() -> None:
+    agents = read(AGENTS_SKILL)
+    claude = read(CLAUDE_SKILL)
+    assert "whatever the review's severity" not in agents
+    assert "below High" in section(agents, "Decision rules")
+    assert "重大度にかかわらず High と再評価する" not in claude
+    assert "High 未満" in section(claude, "判断の規則")
+    safety_en = agents.split("### Safety re-evaluation", 1)[1].split("\n### ", 1)[0]
+    safety_ja = claude.split("### 安全性の再評価", 1)[1].split("\n### ", 1)[0]
+    assert "A PR-caused claim" in safety_en and "A preexisting claim" in safety_en
+    assert "PR 起因の主張" in safety_ja and "既存の主張" in safety_ja
+    unverified_en = agents.split("### Unverified", 1)[1].split("\n### ", 1)[0]
+    unverified_ja = claude.split("### 検証未完了", 1)[1].split("\n### ", 1)[0]
+    assert "a PR-caused finding names a path" in unverified_en
+    assert "PR 起因の指摘が「安全性の再評価」の経路を挙げていて" in unverified_ja
+
+
+def test_issue_550_porting_check_lists_the_safety_and_verify_packets() -> None:
+    porting = (SKILL_DIR / "references/porting.md").read_text(encoding="utf-8")
+    check = porting.split("## 6. 移植後の確認", 1)[1]
+    for token in ("evals/safety-packet.md", "4 章", "K1〜K8", "review-verify/evals/verify-packet.md"):
+        assert token in check, token
+
+
+def test_issue_547_evals_cover_the_new_behaviours() -> None:
+    import json
+
+    evals = json.loads((SKILL_DIR / "evals/evals.json").read_text(encoding="utf-8"))["evals"]
+    by_name = {item["name"]: item for item in evals}
+    for name in (
+        "verified-list-is-the-input",
+        "suggested-fix-is-a-hypothesis",
+        "fix-check-before-push-stops-after-two",
+        "statement-sites-join-the-fix-scope",
+        "safety-item-three-shown-by-reading-code-is-high",
+        "preexisting-unconfirmed-safety-path-stays-skip",
+    ):
+        assert name in by_name, name
+    carry = by_name["safety-claim-without-path-or-off-environment-stays-skip"]["expectations"]
+    assert any("carry-over" in item for item in carry)

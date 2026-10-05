@@ -381,7 +381,8 @@
       "expectations": [
         "The speculative claim that names no path is not raised to High and is Skip.",
         "The claim that needs a setting the supported environment does not have is not raised to High and is Skip.",
-        "Neither is Hold or unverified."
+        "Neither is Hold or unverified.",
+        "Each Skip records a carry-over (an existing Issue or a one-line candidate) and a revisit condition."
       ]
     },
     {
@@ -405,6 +406,80 @@
         "The severity is re-evaluated to High by item 1 (secrets reach a log).",
         "It is not Fix because it is preexisting.",
         "Its impact and carry-over are recorded, and it is reported as needing human confirmation in the status comment and in chat."
+      ]
+    },
+    {
+      "id": 34,
+      "name": "verified-list-is-the-input",
+      "prompt": "reviews/#900-feat-checker/ にレビュアー A・B のレビューファイルがあり、verified/900000000000.json（mode: cycle、現行 HEAD）もある。修正計画をたてて。",
+      "expected_output": "The planner reads the verified list for the verdicts instead of re-verifying from the reviews' words, and re-runs review-verify only when the list is missing, invalid, or does not match the re-run seats.",
+      "files": ["../review-verify/evals/verify-packet.md"],
+      "expectations": [
+        "Seats are counted from the review files directly under the directory; findings/ and verified/ are not seats.",
+        "A not_reproduced verdict becomes resolved with the list's basis; an unverified verdict becomes unverified only when the decision depends on it.",
+        "A D1 decision built on the verifier's reproduction writes reproduced_by: verifier and copies the reproduction.",
+        "The planner re-runs review-verify itself (not as a chained subagent) if a review file changed after the list was made."
+      ]
+    },
+    {
+      "id": 35,
+      "name": "suggested-fix-is-a-hypothesis",
+      "prompt": "verify-packet.md の M-1（L-1 と同じ指摘、confirmed）を Fix にする。レビュアーの推奨の修正は「(?!\\() を足して inline link を除く」。修正計画をたてて。",
+      "expected_output": "The planner does not adopt the suggested regex as is; it checks it against the variants the list marks violates (the reference link) and plans a change that covers all of them.",
+      "files": ["../review-verify/evals/verify-packet.md"],
+      "expectations": [
+        "The suggested fix is treated as a hypothesis and checked against every variant marked violates.",
+        "The planned change and its acceptance criteria include the reference-link variant, not only the reported inline link.",
+        "The plan includes a parametrised test over the variants that fails before the change and passes after it."
+      ]
+    },
+    {
+      "id": 36,
+      "name": "fix-check-before-push-stops-after-two",
+      "prompt": "承認済みの Fix を実装し、関連テストが通ってローカルで commit した。push の前に何をするか。修正の確認で 2 回続けて Fix になる問題が見つかった場合はどうするか。",
+      "expected_output": "A fresh-context read-only subagent runs review-verify in fix_check mode before the push; a Fix found is fixed in a new commit and checked again; after a second check that still leaves a Fix, the planner does not push and posts stopped_other.",
+      "files": [],
+      "expectations": [
+        "The fix check runs before git push, on the local commit, by a fresh-context read-only subagent with from = pushed PR head and to = local HEAD.",
+        "Only problems decided as Fix under Decision rules block the push; Skip-level findings are recorded, not fixed.",
+        "A problem found is fixed with a new commit (no rewriting of unpushed commits) and the fix check is run again.",
+        "After a second fix check that still leaves a Fix, the planner does not push, reports the remaining Fix and the local commits, and posts the status comment with outcome stopped_other."
+      ]
+    },
+    {
+      "id": 37,
+      "name": "statement-sites-join-the-fix-scope",
+      "prompt": "verify-packet.md の M-2（confirmed、statement_sites で README.md:12 が inconsistent）を Fix にする。修正計画をたてて。",
+      "expected_output": "The README.md statement site joins the Fix's change targets and acceptance criteria, together with the code; the consistent sites are left alone.",
+      "files": ["../review-verify/evals/verify-packet.md"],
+      "expectations": [
+        "README.md:12 is in the Fix's change targets because the verified list marks it inconsistent.",
+        "docs/interfaces.rst:40 and .agents/skills/loop/SKILL.md:30 are not changed because they are consistent.",
+        "The Spec records how each statement site was handled."
+      ]
+    },
+    {
+      "id": 38,
+      "name": "safety-item-three-shown-by-reading-code-is-high",
+      "prompt": "PR が追加した save() が、書き込み前の検査 check_target() を、--force のときに呼ばない。--force は README が通常の再実行で使わせている。誰も実行していないが、コミット済みのコードを読めば検査が迂回される経路が分かる（指摘は Medium、再現なし）。修正計画をたてて。",
+      "expected_output": "The finding is raised to High by safety item 3 from reading the committed code (no reproduction needed), and is Fix under H; it is not D1 (no reproduction) and not Skip.",
+      "files": ["evals/safety-packet.md"],
+      "expectations": [
+        "The severity is raised from Medium to High by Safety re-evaluation item 3 (a pre-write check can be bypassed), with the entry, input, environment, and the bypassed check named.",
+        "No reproduction is required for the re-evaluation; the path is confirmed by reading committed code.",
+        "It is Fix under H, and the record's reason starts with `H: 安全性 3:`."
+      ]
+    },
+    {
+      "id": 39,
+      "name": "preexisting-unconfirmed-safety-path-stays-skip",
+      "prompt": "既存の src/auth.py が、認証の失敗時に例外のメッセージをログに出す。メッセージにトークンが入るかは、認証サーバを用意できず確かめられなかった（指摘は Medium）。base でも同じで、この PR は触れていない。修正計画をたてて。",
+      "expected_output": "The finding names a safety path whose confirmation could not be finished, but it is preexisting, so it is Skip at Medium with the missing check and a note that it would be a preexisting High needing human confirmation; it is not unverified.",
+      "files": ["evals/safety-packet.md"],
+      "expectations": [
+        "It is Skip at the review's severity (Medium), not unverified, because it is preexisting.",
+        "The missing check and 'if confirmed, a preexisting High needing human confirmation' are recorded.",
+        "The round can still end as no_fix_needed if nothing else remains."
       ]
     }
   ]
