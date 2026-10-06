@@ -17,4 +17,6 @@ mkdir -p \
 
 # Create required files
 touch \
-  "${HOME}/.claude.json"
+  "${HOME}/.claude.json",
+  "${HOME}/.config/cursor/auth.json"
+
