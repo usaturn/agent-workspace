@@ -297,6 +297,13 @@ def _check_timing(problems: _Problems, value: object, *, v2: bool = False) -> No
         _count(problems, "timing.seconds", timing["seconds"])
 
 
+def _check_identity(problems: _Problems, where: str, value: object, *, v2: bool) -> None:
+    if v2:
+        problems.items.extend(_records.identity_problems(value, where))
+    else:
+        _text(problems, where, value)
+
+
 def _check_agent(
     problems: _Problems, where: str, value: object, *, v2: bool = False, texts: Sequence[str] = ("model", "runtime")
 ) -> dict[str, object] | None:
@@ -309,7 +316,7 @@ def _check_agent(
     _keys(problems, where, agent, frozenset(keys), frozenset(keys))
     for key in texts:
         if key in agent:
-            _text(problems, f"{where}.{key}", agent[key])
+            _check_identity(problems, f"{where}.{key}", agent[key], v2=v2)
     if v2:
         problems.items.extend(_records.provenance_problems(agent.get("provenance"), f"{where}.provenance"))
     return agent
@@ -695,7 +702,7 @@ def _check_inputs(problems: _Problems, value: object, *, v2: bool = False) -> No
             _pattern(problems, f"{where}.review_file", entry["review_file"], _REVIEW_FILE, "<model>.md")
         for key in ("model", "runtime"):
             if key in entry:
-                _text(problems, f"{where}.{key}", entry[key])
+                _check_identity(problems, f"{where}.{key}", entry[key], v2=v2)
         if "input_kind" in entry:
             _choice(problems, f"{where}.input_kind", entry["input_kind"], INPUT_KINDS)
         if "findings_file" in entry:
@@ -752,7 +759,7 @@ def _check_accuracy(problems: _Problems, value: object, finding_ids: Sequence[st
                 _pattern(problems, f"{where}.review_file", reviewer["review_file"], _REVIEW_FILE, "<model>.md")
             for key in ("model", "runtime"):
                 if key in reviewer:
-                    _text(problems, f"{where}.{key}", reviewer[key])
+                    _check_identity(problems, f"{where}.{key}", reviewer[key], v2=v2)
             if "skill_sha256" in reviewer and reviewer["skill_sha256"] is not None:
                 _pattern(problems, f"{where}.skill_sha256", reviewer["skill_sha256"], _SHA256, "a SHA-256 or null")
             for key in counts:
@@ -1652,6 +1659,8 @@ def _check_stats_records(value: object) -> None:
     problems = _Problems()
     records = _object(problems, "records", value)
     if records is not None:
+        if "schema" in records:
+            _choice(problems, "records.schema", records["schema"], (_records.SCHEMA_ID, _records.PROVENANCE_SCHEMA_ID))
         if "pr" in records:
             _check_pr(problems, records["pr"])
         for index, item in enumerate(_items(problems, "records.decisions", records.get("decisions"))):
@@ -1663,6 +1672,8 @@ def _check_stats_records(value: object) -> None:
                 _pattern(problems, f"{where}.sources", source, _FINDING_REF, "a finding reference")
             if "state" in decision:
                 _choice(problems, f"{where}.state", decision["state"], _records.STATES)
+            if decision.get("severity") is not None:
+                _choice(problems, f"{where}.severity", decision["severity"], SEVERITIES)
             if "history" in decision:
                 for position, history in enumerate(_items(problems, f"{where}.history", decision["history"])):
                     site = f"{where}.history[{position}]"
@@ -1705,6 +1716,8 @@ def _adoption_matches(records: Mapping[str, Any], source: str, actor: Mapping[st
     """v2の判断に実担当が残っていれば、同じ参照の別セッションへ採用を転用しない。"""
     if records.get("schema") != _records.PROVENANCE_SCHEMA_ID:
         return True
+    if actor.get("provenance") is None:
+        return None
     file, tail = reference_key(source).split("#", 1)
     head = tail.rsplit("@", 1)[1]
     adoption_rounds = {

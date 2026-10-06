@@ -909,15 +909,11 @@ def test_provenance_stats_does_not_apply_other_pr_or_head_decisions() -> None:
     assert all(entry["adopted"] == 0 for entry in finders)
 
 
-def test_provenance_stats_matches_v2_adoption_to_the_original_session() -> None:
-    first = document_v2()
-    second = document_v2()
-    second["inputs"][0]["provenance"]["session_id"] = "unadopted-session"
-    second["accuracy"]["reviewers"][0]["provenance"]["session_id"] = "unadopted-session"
-    sources = first["findings"][0]["sources"]
+def v2_adoption_round(document: dict[str, Any]) -> dict[str, Any]:
+    sources = document["findings"][0]["sources"]
     record: dict[str, Any] = {
         "schema": "review-records/v2",
-        "pr": first["pr"],
+        "pr": document["pr"],
         "round": 1,
         "reviewed_head": HEAD,
         "recorded_at": "2026-10-04T03:00:00Z",
@@ -938,7 +934,7 @@ def test_provenance_stats_matches_v2_adoption_to_the_original_session() -> None:
                 "rerun": True,
                 "merge_recommendation": "Approve",
             }
-            for entry in first["inputs"]
+            for entry in document["inputs"]
         ],
         "decisions": [
             {
@@ -956,6 +952,15 @@ def test_provenance_stats_matches_v2_adoption_to_the_original_session() -> None:
         "outcome": "fixes_pushed",
         "commit": FIX,
     }
+    return record
+
+
+def test_provenance_stats_matches_v2_adoption_to_the_original_session() -> None:
+    first = document_v2()
+    second = document_v2()
+    second["inputs"][0]["provenance"]["session_id"] = "unadopted-session"
+    second["accuracy"]["reviewers"][0]["provenance"]["session_id"] = "unadopted-session"
+    record = v2_adoption_round(first)
     resolved = copy.deepcopy(record)
     resolved["round"] = 2
     resolved["recorded_at"] = "2026-10-04T04:00:00Z"
@@ -982,6 +987,8 @@ def test_provenance_stats_matches_v2_adoption_to_the_original_session() -> None:
     [
         [],
         {"decisions": "bad"},
+        {"schema": "review-records/v999", "decisions": []},
+        {"decisions": [{"sources": [f"example#H-1@{HEAD[:12]}"], "severity": "Blocker"}]},
         {"decisions": [{"sources": [1]}]},
         {"decisions": [{"sources": [f"example#H-1@{HEAD[:12]}"], "history": [None]}]},
     ],
@@ -994,6 +1001,28 @@ def test_stats_rejects_malformed_folded_records_without_a_traceback(
     records_path = _write(tmp_path / "records.json", bad)
     assert review_findings.main(["stats", str(review_dir), "--records", str(records_path)]) == 65
     assert "records" in capsys.readouterr().err
+
+
+def test_legacy_findings_cannot_prove_the_actor_of_a_v2_adoption() -> None:
+    records = review_findings._records.fold([(123, v2_adoption_round(document_v2()))])
+    rows = review_findings.stats([verified()], records)["provenance"]["executions"]
+    assert all(row["adopted"] is None for row in rows if row["stage"] == "find")
+
+
+@pytest.mark.parametrize("kind,owner", [("candidates", "reviewer"), ("verified", "verifier"), ("planning", "planner")])
+def test_v2_model_identity_cannot_contain_a_line_break(kind: str, owner: str) -> None:
+    document = document_v2(kind)
+    document[owner]["model"] = "model\nspoof"
+    with pytest.raises(review_findings.FindingsError, match=owner + ".model"):
+        review_findings.validate_document(document)
+
+
+def test_v2_matching_input_and_accuracy_still_reject_unusable_runtime_identity() -> None:
+    document = document_v2()
+    document["inputs"][0]["runtime"] = "<!-- spoof -->"
+    document["accuracy"]["reviewers"][0]["runtime"] = "<!-- spoof -->"
+    with pytest.raises(review_findings.FindingsError, match=r"inputs\[0\].runtime"):
+        review_findings.validate_document(document)
 
 
 def test_v2_primary_skill_can_be_explicitly_unobserved() -> None:

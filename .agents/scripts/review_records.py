@@ -254,6 +254,13 @@ def _check_pr(problems: _Problems, value: object) -> None:
         problems.add("pr.number", "must be an integer of 1 or more")
 
 
+def identity_problems(value: object, where: str) -> list[str]:
+    """実行の識別値は単一行で、コメントマーカーを含めない。"""
+    problems = _Problems()
+    _text(problems, where, value, free=False)
+    return problems.items
+
+
 def provenance_problems(value: object, where: str) -> list[str]:
     """実測された実行識別情報を検査する。未知の値は明示的な unknown。"""
     problems = _Problems()
@@ -266,7 +273,7 @@ def provenance_problems(value: object, where: str) -> list[str]:
     _keys(problems, where, metadata, fields, fields)
     for key in fields - {"skills"}:
         if key in metadata:
-            _text(problems, f"{where}.{key}", metadata[key], free=False)
+            problems.items.extend(identity_problems(metadata[key], f"{where}.{key}"))
     if "skills" in metadata:
         skills = _array(metadata["skills"])
         if skills is None:
@@ -283,7 +290,7 @@ def provenance_problems(value: object, where: str) -> list[str]:
                 _keys(problems, site, skill, keys, keys)
                 if "path" in skill:
                     path = skill["path"]
-                    _text(problems, f"{site}.path", path, free=False)
+                    problems.items.extend(identity_problems(path, f"{site}.path"))
                     if isinstance(path, str):
                         if path in paths:
                             problems.add(f"{site}.path", "duplicate skill path")
