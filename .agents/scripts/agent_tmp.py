@@ -1,6 +1,6 @@
 """コミットしないファイルの置き場所（親の main worktree）を解決する helper。
 
-Issue #333。CLAUDE.md の「コミットしないファイルの置き場所」の規則を実装する。
+Issue #333。AGENTS.md の「コミットしないファイルの置き場所」の規則を実装する。
 
 - ``root``: 親リポジトリの main worktree の絶対パスを出力する
 - ``mkdir <topic>``: ``<main worktree>/tmp/agents/<topic>.XXXXXX`` を作り、その絶対パスを出力する
