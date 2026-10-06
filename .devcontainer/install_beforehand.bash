@@ -202,6 +202,21 @@ WORKSPACE_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)" || fa
 readonly WORKSPACE_ROOT
 cd -- "$WORKSPACE_ROOT" || fail "Cannot enter workspace root."
 
+# 汎用の非対話実行器。既存設定（壊れた symlink も含む）は上書きしない。
+# AGENT_RUNNER_CONFIG は個別実行の指定なので、導入時の保存先には使わない。
+place_agent_runner_config() {
+    local config_home="${XDG_CONFIG_HOME:-}"
+    case "$config_home" in
+    /*) ;;
+    *) config_home="${HOME}/.config" ;;
+    esac
+    local config="${config_home}/agent-runner/config.toml"
+    if [ -e "$config" ] || [ -L "$config" ]; then
+        return 0
+    fi
+    mkdir -p "${config_home}/agent-runner" || return 1
+    cp .devcontainer/agent-runner.toml "$config" || return 1
+}
 step "Ensuring user-writable directories under ~"
 # bind mount target の中間ディレクトリ（~/.local/share 等）と target 自体は、
 # Docker が root 所有で作る・ホスト側に root 所有のまま残ることがある。
@@ -228,6 +243,10 @@ for dir in \
         fail "Failed to prepare writable directory: ${dir}"
     fi
 done
+
+if ! place_agent_runner_config; then
+    fail "Failed to place the agent-runner config."
+fi
 
 step "Preparing the public application checkout"
 # 親にはアプリ用 project を置かないため、Playwright の導入に使う public/ の

@@ -1,0 +1,372 @@
+"""Machine CLI behavior without invoking any installed agent runtime."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from types import ModuleType
+from typing import cast
+
+import pytest
+
+from tools.agent_runner import cli
+from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
+from tools.agent_runner.models import BatchResult, BatchState, Config, Result
+
+_TEMPLATE = """schema_version = 1
+[agents.a]
+runtime = "pi"
+command = ["never-invoke-this-command"]
+model = "model-a"
+[agents.b]
+runtime = "codex"
+command = ["never-invoke-this-command"]
+model = "model-b"
+[roles.inspect]
+writes = false
+deadline_seconds = 5
+result_shape = "json"
+[workflows.audit.assignments.inspect]
+agents = ["a"]
+fallback = ["b"]
+"""
+
+
+@pytest.fixture
+def template(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.delenv("AGENT_RUNNER_DEPTH", raising=False)
+    monkeypatch.setenv("AGENT_RUNNER_CONFIG", str(tmp_path / "absent-personal.toml"))
+    path = tmp_path / "template.toml"
+    path.write_text(_TEMPLATE)
+    return path
+
+
+def command(template: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    env.pop("AGENT_RUNNER_DEPTH", None)
+    return subprocess.run(
+        [sys.executable, "-m", "tools.agent_runner", "--template", str(template), *args],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+def document(output: str) -> dict[str, object]:
+    return cast(dict[str, object], json.loads(output))
+
+
+@pytest.mark.parametrize("subcommand", ["check", "list"])
+def test_check_list_report_unsupported_without_configuration_values(template: Path, subcommand: str) -> None:
+    process = command(template, subcommand)
+    assert process.returncode == 0
+    data = document(process.stdout)
+    runtimes = cast(list[dict[str, object]], data["runtimes"])
+    assert {item["runtime"] for item in runtimes} == {"pi", "codex", "claude-code", "devin", "cursor", "grok-build"}
+    assert all(item["supported"] is False for item in runtimes)
+    assert "never-invoke-this-command" not in process.stdout
+    assert "model-a" not in process.stdout
+    assert process.stderr == ""
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["invalid-secret-command"],
+        ["run", "--concurrency", "secret-value"],
+        ["run", "--unknown-secret-flag"],
+        ["run"],
+        ["run", "--workflow", "audit", "--assign", "bad-secret-assignment"],
+    ],
+)
+def test_invalid_arguments_are_sanitized(template: Path, args: list[str]) -> None:
+    process = command(template, *args)
+    assert process.returncode == 2
+    assert "secret" not in process.stdout + process.stderr
+    assert document(process.stdout)["error"] == "invalid_input"
+
+
+def test_invalid_config_never_prints_raw_values(template: Path) -> None:
+    template.write_text('schema_version = 1\nsecret_key = "secret-value"')
+    process = command(template, "check")
+    assert process.returncode == 2
+    assert document(process.stdout)["error"] == "unknown_key"
+    assert "secret" not in process.stdout + process.stderr
+
+
+def test_explicit_missing_and_auto_broken_personal_are_errors(
+    template: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["--template", str(template), "--config", str(tmp_path / "missing"), "check"]) == 2
+    assert document(capsys.readouterr().out)["error"] == "config_io"
+    broken = tmp_path / "broken"
+    broken.symlink_to(tmp_path / "missing")
+    monkeypatch.setenv("AGENT_RUNNER_CONFIG", str(broken))
+    assert cli.main(["--template", str(template), "list"]) == 2
+    assert document(capsys.readouterr().out)["error"] == "config_io"
+
+
+@pytest.mark.parametrize(("state", "status"), [("success", 0), ("self", 0), ("partial_success", 1), ("failed", 1)])
+def test_run_exit_codes_and_atomic_result(
+    template: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    state: BatchState,
+    status: int,
+) -> None:
+    prompt = tmp_path / "prompt.txt"
+    prompt.write_text('line 1\n"line 2"\n')
+    artifact = tmp_path / "new-run"
+
+    def fake_run(config: Config, workflow: str, text: str, repository: Path, **kwargs: object) -> BatchResult:
+        assert text == 'line 1\n"line 2"\n'
+        assert workflow == "audit" and repository == tmp_path
+        assert kwargs["revision"] == "HEAD" and kwargs["concurrency"] == 3
+        assert kwargs["output_dir"] == artifact
+        artifact.mkdir()
+        return BatchResult(
+            run_id="test-run",
+            state=state,
+            assignments={"inspect": ["a"]},
+            results=[],
+            outside_changes=[],
+            elapsed_seconds=0.0,
+            artifact_dir=artifact,
+        )
+
+    monkeypatch.setattr(cli, "run_workflow", fake_run)
+    code = cli.main(
+        [
+            "--template",
+            str(template),
+            "run",
+            "--workflow",
+            "audit",
+            "--repository",
+            str(tmp_path),
+            "--prompt-file",
+            str(prompt),
+            "--concurrency",
+            "3",
+            "--output-dir",
+            str(artifact),
+        ]
+    )
+    assert code == status
+    summary = document(capsys.readouterr().out)
+    saved = document((artifact / "result.json").read_text())
+    assert saved["state"] == state and summary["state"] == state
+    assert summary["result_path"] == str(artifact / "result.json")
+    assert not list(artifact.glob("*.tmp"))
+    assert "line 1" not in json.dumps(summary) + json.dumps(saved)
+
+
+def test_cli_overlay_assignment_priority_preserves_fallback(
+    template: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    personal = tmp_path / "personal.toml"
+    personal.write_text('[workflows.audit.assignments.inspect]\nagents = ["b"]\nfallback = ["a"]\n')
+    prompt = tmp_path / "prompt"
+    prompt.write_text("task")
+    seen: list[list[str]] = []
+
+    def fake_run(config: Config, workflow: str, text: str, repository: Path, **kwargs: object) -> BatchResult:
+        assignment = config.workflows[workflow].assignments["inspect"]
+        seen.append(assignment.agents)
+        assert assignment.fallback == ["a"]
+        artifact = tmp_path / f"run-{len(seen)}"
+        artifact.mkdir()
+        return BatchResult(
+            run_id=f"run-{len(seen)}",
+            state="self",
+            assignments={"inspect": assignment.agents},
+            results=[],
+            outside_changes=[],
+            elapsed_seconds=0.0,
+            artifact_dir=artifact,
+        )
+
+    monkeypatch.setattr(cli, "run_workflow", fake_run)
+    base = [
+        "--template",
+        str(template),
+        "--config",
+        str(personal),
+        "run",
+        "--workflow",
+        "audit",
+        "--repository",
+        str(tmp_path),
+        "--prompt-file",
+        str(prompt),
+    ]
+    assert cli.main(base) == 0
+    assert cli.main([*base, "--assign", "inspect=self"]) == 0
+    assert seen == [["b"], ["self"]]
+    assert len(capsys.readouterr().out.splitlines()) == 2
+
+
+def test_sigint_saves_interrupted_batch_and_restores_handler(
+    template: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    prompt = tmp_path / "prompt"
+    prompt.write_text("task")
+    previous = signal.getsignal(signal.SIGINT)
+    artifact = tmp_path / "interrupted"
+
+    def fake_run(config: Config, workflow: str, text: str, repository: Path, **kwargs: object) -> BatchResult:
+        event = cast(threading.Event, kwargs["cancel"])
+        handler = signal.getsignal(signal.SIGINT)
+        assert callable(handler)
+        handler(signal.SIGINT, None)
+        assert event.is_set()
+        artifact.mkdir()
+        return BatchResult(
+            run_id="interrupt-run",
+            state="failed",
+            assignments={"inspect": ["a"]},
+            results=[
+                Result(
+                    request_id="request",
+                    role="inspect",
+                    requested_agent="a",
+                    actual_agent="a",
+                    state="interrupted",
+                    attempts=[],
+                )
+            ],
+            outside_changes=[],
+            elapsed_seconds=0.0,
+            artifact_dir=artifact,
+        )
+
+    monkeypatch.setattr(cli, "run_workflow", fake_run)
+    assert (
+        cli.main(
+            [
+                "--template",
+                str(template),
+                "run",
+                "--workflow",
+                "audit",
+                "--repository",
+                str(tmp_path),
+                "--prompt-file",
+                str(prompt),
+            ]
+        )
+        == 130
+    )
+    assert signal.getsignal(signal.SIGINT) == previous
+    saved = document((artifact / "result.json").read_text())
+    assert cast(list[dict[str, object]], saved["results"])[0]["state"] == "interrupted"
+    assert document(capsys.readouterr().out)["state"] == "failed"
+
+
+def test_unsupported_run_subprocess_persists_result(template: Path, tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "fixture",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    prompt = tmp_path / "prompt"
+    prompt.write_text("task")
+    output = tmp_path / "unsupported"
+    process = command(
+        template,
+        "run",
+        "--workflow",
+        "audit",
+        "--repository",
+        str(repo),
+        "--prompt-file",
+        str(prompt),
+        "--output-dir",
+        str(output),
+    )
+    assert process.returncode == 1 and process.stderr == ""
+    saved = document((output / "result.json").read_text())
+    result = cast(list[dict[str, object]], saved["results"])[0]
+    assert result["state"] == "unsupported"
+    assert len(cast(list[object], result["attempts"])) == 2
+
+
+def test_default_template_resolves_relative_to_module_not_cwd(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Characterize the path used by the real configuration reader, not a mocked loader.
+    module = tmp_path / "installed" / "tools" / "agent_runner" / "cli.py"
+    default = module.parents[2] / ".devcontainer" / "agent-runner.toml"
+    default.parent.mkdir(parents=True)
+    default.write_text(_TEMPLATE)
+    monkeypatch.setattr(cli, "__file__", str(module))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AGENT_RUNNER_CONFIG", str(tmp_path / "absent"))
+    assert cli.main(["check"]) == 0
+    assert "runtimes" in document(capsys.readouterr().out)
+
+
+class ListingAdapter:
+    def __init__(self, capabilities: Capabilities) -> None:
+        self.capabilities = capabilities
+
+    def prepare(self, context: AdapterContext) -> LaunchSpec:
+        return LaunchSpec((), b"")
+
+    def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+        return AdapterOutcome()
+
+
+@pytest.mark.parametrize(
+    ("capabilities", "supported"),
+    [
+        (Capabilities(), True),
+        (Capabilities(stdin=False), False),
+        (Capabilities(noninteractive=cast(bool, "truthy-but-not-guaranteed")), False),
+    ],
+)
+def test_list_requires_installed_guaranteed_capabilities(
+    template: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    capabilities: Capabilities,
+    supported: bool,
+) -> None:
+    module = ModuleType("tools.agent_runner.adapters.pi")
+    module.__dict__["ADAPTER"] = ListingAdapter(capabilities)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    assert cli.main(["--template", str(template), "list"]) == 0
+    inventory = document(capsys.readouterr().out)
+    pi = next(item for item in cast(list[dict[str, object]], inventory["runtimes"]) if item["runtime"] == "pi")
+    assert pi["supported"] is supported

@@ -32,6 +32,39 @@ done
 | pi | 単発サブエージェントは `async: false` の同期起動のみ（`.pi/APPEND_SYSTEM.md`）。バックグラウンド起動と停止ができない | 起動条件を満たせず常時省略 |
 | Cursor | TBD | TBD |
 
+## agent-runner の同期実行と停止確認
+
+`uv run --project tools/devenv python -m tools.agent_runner run ...` は、
+司令塔のランタイムによらず foreground の同期コマンドで待てる。
+完了・生存・進捗を分ける原則は `monitoring-long-tasks` のまま適用する。
+Herdr の pane・idle 判定や別ランタイムへの暗黙の切り替えは使わない。
+
+- 完了: コマンドの終了コードと、summary が示した `result.json` を確認する。
+  成功/self=0、失敗/部分成功=1、設定/入力=2、SIGINT=130。
+  result の state・識別情報・各 attempt の `stop_confirmed` も確認し、
+  ログの更新や receipt ファイルの存在だけで成功と扱わない
+- 生存: 既知の runner PID の `kill -0` とコマンド/cwd の同一性を確認する。
+  プロセスを自分で background 化できない pi では bash ツールの同期呼び出しを保持する
+- 進捗: 指定した一意の `--output-dir`、または完了 summary の実際の artifact_dir の
+  担当別 stdout.log / stderr.log を必要な範囲だけ読む。
+  十分な時間がかかる仕事は起動時に新規の output-dir を明示し、既存領域を再利用しない
+- 中断: runner 自体へ SIGINT を送り、終了まで待つ。runner は共有 cancel と
+  process group/観測済み子孫の TERM→KILL により停止を試み、確認結果を保存する。
+  runner をいきなり SIGKILL すると、この終了処理と結果保存は保証できない
+- 停止未確認: `stop_confirmed=false` と保存された work_dir/log の実際のパスを報告し、
+  依存する仕事・fallback を開始しない。使用中の領域は消さない。
+  sensitive_paths に報告された receipt は秘密が残る可能性があるため、その内容を転載しない
+
+role の期限は実行枠を得た時点から準備・明示 fallback を含めて数え、
+停止確認の猶予で超過することがある。既存 checkout の外部変更は
+outside_changes として報告されるが、他セッションの変更との因果は断定しない。
+ランタイムの adapter はローカルの準備・出力解析だけを短時間で行う。
+
+ログ・worktree は成功時も保持する。停止を確認して成果を保存した後に、
+対象 repository の `git worktree remove <work_dir>` で登録を外してから、
+その run が所有する領域だけを回収する。停止未確認・変更が残る worktree を
+勝手に削除したり、他の run の領域を掃除したりしない。
+
 ## 注記
 
 - スキル step 1 が禁じる foreground sleep ループとは、エージェント本体のターンを `sleep` で占有することを指す。上の `sleep 30` のように監視スクリプト内に閉じた `sleep` は該当しない。待機はバックグラウンドへ置き、ターンは通知で戻す

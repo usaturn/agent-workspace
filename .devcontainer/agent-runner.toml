@@ -1,0 +1,32 @@
+# 汎用の非対話エージェント実行器。資格情報の値は書かない。
+schema_version = 1
+
+# agent の実体は #565（claude-code/devin/pi）、#566（codex/cursor/grok-build）で追加する。
+[agents]
+
+[roles.inspect]
+skills = []
+writes = false
+deadline_seconds = 600
+result_shape = "json"
+
+[roles.implement]
+skills = []
+writes = true
+deadline_seconds = 1800
+result_shape = "json"
+
+[roles.self-review]
+skills = []
+writes = false
+deadline_seconds = 600
+result_shape = "json"
+
+[roles.fix-check]
+skills = []
+writes = false
+deadline_seconds = 600
+result_shape = "json"
+
+# workflow の割り当て既定値は #565 の担当。ここでは空の枠だけ定義する。
+[workflows]
