@@ -476,8 +476,15 @@ def test_unknown_fields_are_rejected_by_all_wire_models(model: type[BaseModel]) 
 
 
 # Arbitrary import paths or leaking import errors would defeat the adapter boundary.
+# Modules without ADAPTER stand in for absent/unusable adapters so the test
+# stays valid once every fixed runtime ships an implementation.
 @pytest.mark.parametrize("runtime", ["claude-code", "devin", "pi", "codex", "cursor", "grok-build", "unknown"])
-def test_absent_adapters_are_unsupported_without_import_error_leaks(runtime: str) -> None:
+def test_absent_adapters_are_unsupported_without_import_error_leaks(
+    runtime: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if runtime != "unknown":
+        name = module_name(runtime)
+        monkeypatch.setitem(sys.modules, name, ModuleType(name))
     assert not runtime_supported(runtime)
     with pytest.raises(UnsupportedRuntime) as raised:
         load_adapter(runtime)
