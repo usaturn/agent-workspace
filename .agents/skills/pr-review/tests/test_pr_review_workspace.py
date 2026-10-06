@@ -19,6 +19,8 @@ workspace = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(workspace)
 
 THREAD_ID = "019fd23a-4723-7e02-83d9-58f32849f5ab"
+# Allow Python startup and Git operations under full-suite load after releasing the lock.
+POST_LOCK_TIMEOUT = 60
 
 
 def write_rollout(codex_home: Path, models: list[str], thread_id: str = THREAD_ID) -> Path:
@@ -927,7 +929,7 @@ def test_save_waits_for_repository_review_lock(
             process.wait(timeout=1)
         assert not destination.exists()
 
-    stdout, stderr = process.communicate(timeout=5)
+    stdout, stderr = process.communicate(timeout=POST_LOCK_TIMEOUT)
     assert process.returncode == 0, stderr
     assert json.loads(stdout)["destination"] == str(destination)
     assert destination.read_text(encoding="utf-8") == "review\n"
@@ -1103,7 +1105,7 @@ def test_cleanup_waits_for_repository_review_lock(
             process.wait(timeout=1)
         assert session_dir.is_dir()
 
-    stdout, stderr = process.communicate(timeout=10)
+    stdout, stderr = process.communicate(timeout=POST_LOCK_TIMEOUT)
     assert process.returncode == 0, stderr
     assert json.loads(stdout)["session_dir"] == str(session_dir)
     assert not session_dir.exists()
@@ -2191,7 +2193,7 @@ def test_target_cleanup_waits_for_parent_lock(tmp_path: Path, monkeypatch: pytes
             process.wait(timeout=1)
         assert session_dir.is_dir()
 
-    stdout, stderr = process.communicate(timeout=10)
+    stdout, stderr = process.communicate(timeout=POST_LOCK_TIMEOUT)
     assert process.returncode == 0, stderr
     assert json.loads(stdout)["session_dir"] == str(session_dir)
     assert not session_dir.exists()
