@@ -15,7 +15,7 @@ from typing import cast
 
 import pytest
 
-from tools.agent_runner import runner, workspace
+from tools.agent_runner import environ, runner, workspace
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
 from tools.agent_runner.config import ConfigError
 from tools.agent_runner.models import Agent, Assignment, Config, Identity, Receipt, Role, State, Workflow
@@ -392,8 +392,8 @@ def test_workflow_preserves_literal_environment(
                 )
             )
 
-    monkeypatch.setenv("LC_CTYPE", "C")
-    monkeypatch.setenv("LANG", "POSIX")
+    # The exec environment, not os.environ, is what commands may inherit.
+    monkeypatch.setattr(environ, "_literal", environ.literal_environ() | {"LC_CTYPE": "C", "LANG": "POSIX"})
     config = configuration()
     additions = {"LC_CTYPE": "C", "EMPTY": "", "TEXT": "日本語\nkey=value"} if locale_source == "adapter" else {}
     if locale_source == "allowlist":
@@ -505,6 +505,13 @@ def test_only_allowlisted_environment_and_redacted_results(
     monkeypatch.setenv("SERVICE_TOKEN", "token-value")
     monkeypatch.setenv("UNCONFIGURED_SECRET", "ambient-value")
     monkeypatch.setenv("GIT_DIR", "/bogus-ambient-git")
+    # The same ambient values are the exec environment commands inherit from.
+    monkeypatch.setattr(
+        environ,
+        "_literal",
+        environ.literal_environ()
+        | {"SERVICE_TOKEN": "token-value", "UNCONFIGURED_SECRET": "ambient-value", "GIT_DIR": "/bogus-ambient-git"},
+    )
     cfg = configuration()
     cfg.agents["a"].env = ["SERVICE_TOKEN", "GIT_DIR"]
     fake = FakeAdapter(
@@ -673,6 +680,17 @@ def test_checkout_preparation_is_supervised(
     monkeypatch.setenv("SERVICE_TOKEN", "prep-token-value")
     monkeypatch.setenv("UNCONFIGURED_SECRET", "ambient-prep-value")
     monkeypatch.setenv("GIT_DIR", "/bogus-ambient-git")
+    # Preparation helpers run under the exec environment, not os.environ.
+    monkeypatch.setattr(
+        environ,
+        "_literal",
+        environ.literal_environ()
+        | {
+            "SERVICE_TOKEN": "prep-token-value",
+            "UNCONFIGURED_SECRET": "ambient-prep-value",
+            "GIT_DIR": "/bogus-ambient-git",
+        },
+    )
     cancel = threading.Event()
     timer = threading.Timer(0.2 if interruption == "cancel" else 0.4, cancel.set)
     if interruption != "none":

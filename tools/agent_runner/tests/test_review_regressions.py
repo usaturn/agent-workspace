@@ -4,13 +4,14 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tools.agent_runner import process
+from tools.agent_runner import environ, process
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, LaunchSpec
 from tools.agent_runner.runner import run_workflow
 from tools.agent_runner.tests.test_process import alive
@@ -110,6 +111,8 @@ def test_success_receipt_survives_cli_immediate_exit_with_child(
 ) -> None:
     secret = "immediate-exit-private-token"
     monkeypatch.setenv("SERVICE_TOKEN", secret)
+    # The exec environment, not os.environ, is what commands may inherit.
+    monkeypatch.setattr(environ, "_literal", environ.literal_environ() | {"SERVICE_TOKEN": secret})
     cfg = configuration(deadline=1)
     cfg.agents["a"].env = ["SERVICE_TOKEN"]
     adapter = ImmediateExitAdapter(closed_pipes)
@@ -213,3 +216,92 @@ def test_oversized_receipt_rejected_before_unbounded_collection(repo: Path) -> N
     batch = run_workflow(configuration(), "audit", "inspect", repo, adapter_loader=lambda _: adapter)
     assert batch.results[0].state == "invalid_result"
     assert not adapter.collected
+
+
+# Runs run_workflow in a fresh interpreter whose startup locale coercion cannot
+# be reproduced by monkeypatch.setenv inside this already-running process.
+_LITERAL_ENV_PROBE = """
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+
+from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
+from tools.agent_runner.models import Agent, Assignment, Config, Receipt, Role, Workflow
+from tools.agent_runner.runner import run_workflow
+
+
+class EnvAdapter:
+    capabilities = Capabilities()
+
+    def prepare(self, context: AdapterContext) -> LaunchSpec:
+        return LaunchSpec(("/usr/bin/env", "-0"), b"")
+
+    def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+        env = {
+            name.decode("utf-8", "replace"): value.decode("utf-8", "replace")
+            for entry in stdout_path.read_bytes().split(b"\\0")
+            if entry
+            for name, value in [entry.split(b"=", 1)]
+        }
+        return AdapterOutcome(
+            Receipt(
+                run_id=context.request.run_id,
+                request_id=context.request.request_id,
+                agent_id=context.request.agent_id,
+                role=context.request.role,
+                status="success",
+                payload={"env": env},
+            )
+        )
+
+
+config = Config(
+    agents={"a": Agent(runtime="pi", command=["/usr/bin/env"], model="a", env=["LC_CTYPE"])},
+    roles={"inspect": Role(writes=False, deadline_seconds=30, result_shape="json")},
+    workflows={"audit": Workflow(assignments={"inspect": Assignment(agents=["a"])})},
+)
+batch = run_workflow(
+    config, "audit", "prompt", Path(sys.argv[2]), output_dir=Path(sys.argv[3]), adapter_loader=lambda _: EnvAdapter()
+)
+assert batch.state == "success", batch.model_dump_json()
+attempt = batch.results[0].attempts[0]
+assert attempt.payload is not None, batch.model_dump_json()
+print(json.dumps(attempt.payload["env"]))
+"""
+
+
+# An allowlisted variable is inherited from the environment the runner was
+# started with; interpreter startup coercion must not rewrite or inject it.
+@pytest.mark.parametrize(
+    ("exec_env", "expected"),
+    [
+        ({"LC_CTYPE": "C"}, "C"),
+        ({"LC_CTYPE": "POSIX"}, "POSIX"),
+        ({"LANG": "C"}, None),
+        ({"LC_ALL": "C", "LANG": "C"}, None),
+    ],
+)
+def test_allowlisted_environment_is_the_literal_exec_environment(
+    repo: Path, tmp_path: Path, exec_env: dict[str, str], expected: str | None
+) -> None:
+    probe = tmp_path / "literal_env_probe.py"
+    probe.write_text(_LITERAL_ENV_PROBE)
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(probe),
+            str(Path(__file__).resolve().parents[3]),
+            str(repo),
+            str(tmp_path / "run"),
+        ],
+        env={"PATH": os.defpath, "HOME": str(tmp_path / "home"), **exec_env},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert completed.returncode == 0, completed.stderr
+    env = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert env.get("LC_CTYPE") == expected

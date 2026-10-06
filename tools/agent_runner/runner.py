@@ -18,6 +18,7 @@ from typing import TypedDict, cast
 
 from tools.agent_runner.adapters import Adapter, AdapterContext, LaunchSpec, load_adapter
 from tools.agent_runner.config import check_depth, validate_config
+from tools.agent_runner.environ import literal_environ
 from tools.agent_runner.models import Attempt, BatchResult, Config, Identity, Payload, Receipt, Request, Result, State
 from tools.agent_runner.process import execute, redact_file
 from tools.agent_runner.receipts import read_receipt
@@ -251,9 +252,8 @@ def run_workflow(
             if not spec.argv or any(argument == prompt or request.prompt in argument for argument in spec.argv):
                 return finished("launch_failed")
             env = {"PATH": os.defpath}
-            env.update(
-                {name: os.environ[name] for name in agent.env if name in os.environ and not name.startswith("GIT_")}
-            )
+            ambient = literal_environ()
+            env.update({name: ambient[name] for name in agent.env if name in ambient and not name.startswith("GIT_")})
             env.update({name: value for name, value in spec.env.items() if not name.startswith("GIT_")})
             secrets.update(_secret_values(spec.env))
             env["AGENT_RUNNER_DEPTH"] = "1"

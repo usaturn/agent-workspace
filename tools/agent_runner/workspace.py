@@ -15,6 +15,7 @@ import threading
 from pathlib import Path
 
 from tools.agent_runner.adapters import LaunchSpec
+from tools.agent_runner.environ import literal_environ
 from tools.agent_runner.process import ProcessResult, execute
 
 
@@ -34,7 +35,7 @@ def _git(repository: Path, *arguments: str) -> bytes:
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             # Ambient Git routing must not redirect the requested repository.
-            env={key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+            env={key: value for key, value in literal_environ().items() if not key.startswith("GIT_")},
         ).stdout
     except OSError, ValueError, subprocess.SubprocessError:
         raise WorkspaceError() from None
@@ -98,7 +99,7 @@ async def prepare_worktree(
             b"",
         ),
         cwd=repository.absolute(),
-        env={key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+        env={key: value for key, value in literal_environ().items() if not key.startswith("GIT_")},
         deadline_seconds=deadline_seconds,
         cancel=cancel,
         stdout_path=stdout_path,

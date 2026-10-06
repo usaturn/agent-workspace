@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.agent_runner import process, workspace
+from tools.agent_runner import environ, process, workspace
 from tools.agent_runner.workspace import (
     WorkspaceError,
     _git,  # pyright: ignore[reportPrivateUsage] - exercise the bounded helper directly
@@ -262,7 +262,8 @@ def test_git_helper_timeout_has_safe_diagnostics(tmp_path: Path, monkeypatch: py
     fake_git = tmp_path / "git"
     fake_git.write_text(f"#!{sys.executable}\nimport time; time.sleep(0.3); print('SECRET')\n")
     fake_git.chmod(0o755)
-    monkeypatch.setenv("PATH", str(tmp_path))
+    # Git helpers run under the exec environment, not os.environ.
+    monkeypatch.setattr(environ, "_literal", {"PATH": str(tmp_path)})
     real_run = subprocess.run
 
     def shortened(
@@ -294,6 +295,8 @@ def test_async_preparation_uses_pinned_commit_and_safe_environment(
 ) -> None:
     commit = resolve_revision(repository)
     monkeypatch.setenv("GIT_DIR", "/bogus-ambient-git")
+    # Ambient Git routing in the exec environment must not reach the helpers.
+    monkeypatch.setattr(environ, "_literal", environ.literal_environ() | {"GIT_DIR": "/bogus-ambient-git"})
 
     def forbidden(*_: object) -> bytes:
         raise AssertionError("synchronous Git in async preparation")
