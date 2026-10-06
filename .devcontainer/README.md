@@ -428,7 +428,9 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 12. `install -m 0755 .devcontainer/pigs ~/.local/bin/pigs`
 13. `install -m 0755 .devcontainer/pigl ~/.local/bin/pigl`
 14. `install -m 0755 .devcontainer/pixg ~/.local/bin/pixg`
-15. `zsh scripts/setup_pi_superagents.zsh`
+15. `install -m 0755 .devcontainer/pigemf ~/.local/bin/pigemf`
+16. `install -m 0755 .devcontainer/pigemp ~/.local/bin/pigemp`
+17. `zsh scripts/setup_pi_superagents.zsh`
 
 `--with-deps` は sudo を使うため、エージェントではなく人間が実行する。
 OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
@@ -458,6 +460,7 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 - `.devcontainer/piccd` → `~/.local/bin/piccd`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piga`・`pigs`・`pigl` → `~/.local/bin/`。同様に毎回上書き
 - `.devcontainer/pixg` → `~/.local/bin/pixg`。同様に毎回上書き
+- `.devcontainer/pigemf`・`pigemp` → `~/.local/bin/`。同様に毎回上書き
 - `.devcontainer/pi-superagents/<launcher>.json` → `~/.pi/agent/extensions/subagent.d/<launcher>/config.json`、
   `.devcontainer/pi-superagents-exec.zsh` → `~/.local/bin/pi-superagents-exec.zsh`。
   `install_beforehand.bash` は `setup_pi_superagents.zsh` を呼んでこの 2 種を配置する
@@ -470,8 +473,9 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 独自のモデル定義は `.devcontainer/pi-models.json` を単一の情報源とする。
 `install_beforehand.bash` も 3 つの setup スクリプトも、定義を埋め込まずこの
 ファイルから読む。定義を変更するときはこのファイルを編集してコミットする。
-`openai-codex` の GPT-6 モデルと `xai` の Grok 4.7 は Pi の組み込みカタログを
-使うため、このファイルには追加しない。
+`openai-codex` の GPT-6 モデル、`xai` の Grok 4.7、`google-vertex` の
+Gemini 3.8 Flash / Gemini 3.1 Pro Preview は Pi の組み込みカタログを使うため、
+このファイルには追加しない。
 
 `pigo` は pi を `opencode-go` プロバイダの `muse-spark-1.3-contributor` で
 起動するラッパーである。このモデルは pi の組み込みカタログ
@@ -491,8 +495,9 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 できる。
 
 カタログは pi.dev 側で更新されるため、モデル ID が改名されることがある。
-ID は表示名と一致しないので、ランチャーの ID は必ず `pi --list-models` で
-確認する。2026-09-11 に `deepseek-flash` が `deepseek-v4.1-flash` へ改名され、
+ID は表示名と一致しないので、OpenCode Go ランチャーの ID は `pi --list-models` で
+確認する。Vertex ランチャーは認証を調べない bundled catalog の確認を使う（後述）。
+2026-09-11 に `deepseek-flash` が `deepseek-v4.1-flash` へ改名され、
 旧 ID を残していた `pigod` は次の警告を出したうえで `opencode-go` の既定モデル
 （`kimi-k2.6`）の定義を複製したモデルで起動していた:
 
@@ -634,6 +639,101 @@ Grok 4.7 の thinking level は `low` / `medium` / `high` / `xhigh` で、
 `opencode-go/deepseek-v4.1-flash` の `max`、`max` が `xai/grok-4.7` の
 `xhigh` を使う。未認証時に別モデルへ自動フォールバックはしない。
 
+### Vertex AI の Gemini ランチャー（#578）
+
+| launcher | Provider / Model | thinking |
+|---|---|---|
+| `pigemf` | `google-vertex/gemini-3.8-flash` | `high` |
+| `pigemp` | `google-vertex/gemini-3.1-pro-preview` | `high` |
+
+両ランチャーは Pi の native Google Vertex AI adapter と Application Default
+Credentials（ADC）を使う。Gemini API 用の `google` provider ではない。
+両モデルはインストール済みの Pi 1.0.4 の bundled catalog にあり、独自のモデル
+定義は追加しない。Google の公式
+[Flex PayGo 対応モデル一覧](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/flex-paygo)
+では、両 ID が `global` endpoint の対象である。location を変更する場合は、
+利用するモデルの対応先を確認する。
+
+起動時の環境変数は次の順で決める（空文字も未設定として扱う）。
+
+- project: `GOOGLE_CLOUD_PROJECT` → `GCLOUD_PROJECT` → `hobby-372711`
+- location: `GOOGLE_CLOUD_LOCATION` → `global`
+- ADC パス: 非空の `GOOGLE_APPLICATION_CREDENTIALS` →
+  `auth.json` の `google-vertex.env.GOOGLE_APPLICATION_CREDENTIALS`。
+  どちらも無ければ Pi に通常の ADC 解決を任せる。他の環境変数はそのまま引き継ぐ
+- `GOOGLE_CLOUD_API_KEY` だけをランチャーのプロセスツリーから外す。
+  呼び出し元のシェル、素の `pi`、他のランチャーには影響しない
+
+ADC は利用者が事前に用意する。ランチャーは credential ファイルの存在・有効性を
+確認せず、ログイン、gcloud の実行、トークンの取得・保存を行わない。
+ADC が無い状態でも Pi まで起動し、認証の解決とエラー表示は Pi に任せる。
+Pi の `/login google-vertex` で保存したサービスアカウントの ADC パスも利用する。
+保存済みパスは同じ snapshot から取り出して、このプロセスツリーの環境へ渡す。
+パスをコマンドとして実行したり、資格情報ファイルを調べたりはしない。
+必要なら使うシェルで project / location や別の ADC パスを指定する。
+明示した非空の ADC パスが優先され、保存済み project / location は引き継がない。
+
+```bash
+export GOOGLE_CLOUD_PROJECT=your-project
+export GOOGLE_CLOUD_LOCATION=global
+# サービスアカウントの ADC ファイルを使う場合だけ指定する:
+export GOOGLE_APPLICATION_CREDENTIALS=/path/to/credentials.json
+pigemf
+pigemp --session 'session with spaces.jsonl'
+```
+
+環境変数の API key を外すだけでは、Pi が優先する `auth.json` の保存済み key や
+`models.json` の `apiKey` が使われ得る。そのため、この 2 ランチャーだけは、
+起動時に `auth.json` を設定として解析し、全 provider の `type: "oauth"` の entry を
+除外する。他 provider の非 OAuth entry は保持し、`google-vertex` を
+`{type: "api_key", key: "gcp-vertex-credentials"}` に置き換えた読み取り専用の overlay を、
+既存の bwrap namespace 内へ重ねる。保存済み Vertex env から残すのは ADC パスだけで、
+marker entry の `env` に保持する。この文字列は key / token ではなく、Pi native adapter が
+API key として送信せず ADC を使うための marker である。marker の key 分岐では saved env が
+SDK に渡らないため、ADC パスは前述の実効環境へも渡す。
+`!command` などの保存済み Vertex key は実行しない。
+既存の `auth.json` を上書きせず、内容や overlay をログ・argv・namespace 外のディスクへ
+出さない。`auth.json` が未作成の場合だけ、mount 先として空の JSON オブジェクト `{}` を
+mode `0600` で作る。同時起動時も既存ファイルは置き換えず、資格情報は書き込まない。
+解析に失敗した場合は秘密を含まない案内で起動を止める。
+
+子 Pi も同じ namespace と overlay を継承する。auth の重ね先は
+`PI_CODING_AGENT_DIR`（`~/` と相対パスも対応）に従い、子の cwd が変わっても
+同じ場所を読むようプロセス内で絶対パスにする。tier config の重ね先は、
+拡張の読み先である HOME 基準の共有パスのままである。
+
+**読み取り専用 overlay の注意:** Pi は起動時やモデル切替時にも OAuth を更新する。
+読み取り専用の snapshot では更新後の token を保存できず、refresh token が差し替わると
+元の認証が使えなくなる可能性があるため、期限内の OAuth entry も含めて除外する。
+この 2 ランチャー内では保存済み OAuth credential を使えない。それを使う provider は
+素の `pi` または既存の対応ランチャーで利用する。`auth.json` は全 provider で読み取り専用
+なので、`/login`・`/logout` も素の `pi` で行う。
+重ねるのは `auth.json` だけで、settings・sessions とそれらの lock は通常の保存先を使う。
+初回の設定・会話も永続化し、素の `pi` や別ランチャーとの
+設定更新は同じ lock を使う。これは認証先の既定を選ぶ仕組みであり、sandbox ではない。
+追加引数はそのまま渡す
+ため、明示的な `--api-key`・provider 変更や拡張による認証の変更までは禁止しない。
+
+起動前には npm でインストールした Pi の実体にある bundled catalog を、
+**メタデータだけ**読んで必要な exact ID を確認する。`pi --list-models` や
+availability API は認証を確認するため、このガードでは使わない。古い Pi、catalog の
+配置変更、必要な ID の欠落では起動を止め、fuzzy match や別モデルのメタデータを
+複製するフォールバックを防ぐ。catalog の cache や独自定義で欠落を補わず、Pi 本体を
+更新する。dry-run は argv だけを表示し、auth の読み取りや作成を行わない。
+
+コンテナ作成／リビルド時は実行ファイルを毎回配置する。リビルドしない既存環境では、
+更新済みの親リポジトリのルートで次を実行する。認証設定やモデル定義は変更しない。
+
+```bash
+mkdir -p ~/.local/bin
+install -m 0755 .devcontainer/pigemf ~/.local/bin/pigemf
+install -m 0755 .devcontainer/pigemp ~/.local/bin/pigemp
+zsh scripts/setup_pi_superagents.zsh --if-absent
+```
+
+`--if-absent` は共有 config と既存ランチャーの tier を保持し、新規 tier を配置する。
+新規ランチャーの tier を後からリポジトリの定義に揃えたい場合は、下の更新手順を使う。
+
 ### pi-distill の撤去（#508）
 
 pi-distill（ツール出力の Distillation）は廃止した。インストール対象から外す
@@ -708,7 +808,7 @@ Pi 1.0.0 から、対話 TUI の既定モードは `fullscreen` になった。�
 過去の出力が残らず、コピーモードでさかのぼれない。
 
 このリポジトリが管理する `pigo`・`pigod`・`piccg`・`piccd`・`piga`・
-`pigs`・`pigl`・`pixg` は、共通ヘルパ `pi-superagents-exec.zsh` から
+`pigs`・`pigl`・`pixg`・`pigemf`・`pigemp` は、共通ヘルパ `pi-superagents-exec.zsh` から
 `pi --tui-mode regular` を起動する。regular は通常画面と端末のスクロール履歴を
 使うため、画面高を超えた出力も Herdr のコピーモードで読める。
 ユーザー／プロジェクトの `settings.json` は書き換えず、起動引数で指定する。
@@ -753,11 +853,14 @@ zsh scripts/setup_pi_superagents.zsh --if-absent
 | `pigs` | `opencode-go/deepseek-v4.1-flash` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6.1-sol` |
 | `pigl` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6.1-sol` |
 | `pixg` | `opencode-go/deepseek-v4.1-flash` | `opencode-go/deepseek-v4.1-flash` | `xai/grok-4.7` |
+| `pigemf` | `google-vertex/gemini-3.8-flash` | `google-vertex/gemini-3.8-flash` | `google-vertex/gemini-3.8-flash` |
+| `pigemp` | `google-vertex/gemini-3.8-flash` | `google-vertex/gemini-3.1-pro-preview` | `google-vertex/gemini-3.1-pro-preview` |
 
 `piga` の子 Pi は `cheap` / `balanced` が `xhigh`、`max` が `max`。
 `pigs` の子 Pi は `cheap` が `max`、`balanced` が `xhigh`、`max` が `max`。
 `pigl` の子 Pi は全 tier が `xhigh`。`pixg` の子 Pi は DeepSeek の
 `cheap` / `balanced` が `max`、Grok の `max` が `xhigh`。
+`pigemf`・`pigemp` は全 tier が `high`。
 tier を変更するときは、リポジトリの `.devcontainer/pi-superagents/<launcher>.json` を編集してから次を実行する。`install_beforehand.bash` は既存の設定を保持するため、rebuild だけでは反映されない。
 
 ```bash
