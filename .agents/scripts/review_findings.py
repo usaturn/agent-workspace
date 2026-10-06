@@ -239,7 +239,7 @@ def _check_pr(problems: _Problems, value: object) -> None:
             problems.add("pr.number", "must be a positive integer")
 
 
-def _check_skill(problems: _Problems, value: object) -> None:
+def _check_skill(problems: _Problems, value: object, *, v2: bool = False) -> None:
     skill = _object(problems, "skill", value)
     if skill is None:
         return
@@ -247,7 +247,14 @@ def _check_skill(problems: _Problems, value: object) -> None:
     if "path" in skill:
         _text(problems, "skill.path", skill["path"])
     if "sha256" in skill:
-        _pattern(problems, "skill.sha256", skill["sha256"], _SHA256, "a 64-character lowercase hex SHA-256")
+        pattern = re.compile(r"[0-9a-f]{64}|unknown") if v2 else _SHA256
+        _pattern(
+            problems,
+            "skill.sha256",
+            skill["sha256"],
+            pattern,
+            "a SHA-256 or unknown" if v2 else "a 64-character lowercase hex SHA-256",
+        )
 
 
 def _check_seconds(problems: _Problems, where: str, value: object) -> None:
@@ -534,7 +541,7 @@ def _check_candidates(problems: _Problems, document: Mapping[str, object]) -> No
         if reviewer is not None and "review_file" in reviewer:
             _pattern(problems, "reviewer.review_file", reviewer["review_file"], _REVIEW_FILE, "<model>.md")
     if "skill" in document:
-        _check_skill(problems, document["skill"])
+        _check_skill(problems, document["skill"], v2=document.get("schema") == PROVENANCE_SCHEMA_ID)
     if "timing" in document:
         _check_timing(problems, document["timing"], v2=document.get("schema") == PROVENANCE_SCHEMA_ID)
     if "coverage" in document:
@@ -834,7 +841,7 @@ def _check_verified(problems: _Problems, document: Mapping[str, object]) -> None
     if "verifier" in document:
         _check_agent(problems, "verifier", document["verifier"], v2=document.get("schema") == PROVENANCE_SCHEMA_ID)
     if "skill" in document:
-        _check_skill(problems, document["skill"])
+        _check_skill(problems, document["skill"], v2=document.get("schema") == PROVENANCE_SCHEMA_ID)
     if "timing" in document:
         _check_timing(problems, document["timing"], v2=document.get("schema") == PROVENANCE_SCHEMA_ID)
     if "fix_check" in document:
@@ -1611,11 +1618,253 @@ def _review_file_of(ref: str) -> str:
     return f"{reference_key(ref).split('#', 1)[0]}.md"
 
 
+_METRICS = (
+    *_COUNTS,
+    "adopted",
+    "late_detections",
+    "rework",
+    "seconds",
+    "waiting_seconds",
+    "timed_activities",
+    "unknown_activities",
+    "unknown_waiting_activities",
+)
+
+
+def _actor_identity(actor: Mapping[str, Any], role: str) -> dict[str, Any]:
+    observed = actor.get("provenance")
+    if observed is None:
+        metadata: dict[str, Any] = dict.fromkeys(
+            ("agent_id", "provider", "effort", "session_id", "cli_version", "run_id", "request_id"), "unknown"
+        )
+        metadata["role"] = role
+        skill = actor.get("skill") or {"path": "unknown", "sha256": actor.get("skill_sha256") or "unknown"}
+        metadata["skills"] = [skill]
+    else:
+        metadata = dict(observed)
+    metadata["skills"] = sorted(
+        (dict(skill) for skill in metadata["skills"]), key=lambda skill: (skill["path"], skill["sha256"])
+    )
+    return {"model": actor["model"], "runtime": actor["runtime"], "provenance": metadata}
+
+
+def _check_stats_records(value: object) -> None:
+    problems = _Problems()
+    records = _object(problems, "records", value)
+    if records is not None:
+        if "pr" in records:
+            _check_pr(problems, records["pr"])
+        for index, item in enumerate(_items(problems, "records.decisions", records.get("decisions"))):
+            where = f"records.decisions[{index}]"
+            decision = _object(problems, where, item)
+            if decision is None:
+                continue
+            for source in _items(problems, f"{where}.sources", decision.get("sources")):
+                _pattern(problems, f"{where}.sources", source, _FINDING_REF, "a finding reference")
+            if "state" in decision:
+                _choice(problems, f"{where}.state", decision["state"], _records.STATES)
+            if "history" in decision:
+                for position, history in enumerate(_items(problems, f"{where}.history", decision["history"])):
+                    site = f"{where}.history[{position}]"
+                    event = _object(problems, site, history)
+                    if event is not None:
+                        _choice(problems, f"{site}.state", event.get("state"), _records.STATES)
+                        if records.get("schema") == _records.PROVENANCE_SCHEMA_ID:
+                            _count(problems, f"{site}.round", event.get("round"))
+        if records.get("schema") == _records.PROVENANCE_SCHEMA_ID:
+            for index, item in enumerate(_items(problems, "records.rounds", records.get("rounds"))):
+                where = f"records.rounds[{index}]"
+                round_entry = _object(problems, where, item)
+                if round_entry is None:
+                    continue
+                _count(problems, f"{where}.round", round_entry.get("round"))
+                for seat in _items(problems, f"{where}.seats", round_entry.get("seats")):
+                    agent = _object(problems, f"{where}.seats", seat)
+                    if agent is not None:
+                        _pattern(
+                            problems, f"{where}.seats.review_file", agent.get("review_file"), _ID, "a review file"
+                        )
+                        _pattern(
+                            problems,
+                            f"{where}.seats.file_head",
+                            agent.get("file_head"),
+                            _SHORT_HEAD,
+                            "12 hex or unknown",
+                        )
+                        if "provenance" in agent:
+                            _check_agent(
+                                problems,
+                                f"{where}.seats.identity",
+                                {key: agent.get(key) for key in ("model", "runtime", "provenance")},
+                                v2=True,
+                            )
+    problems.raise_if_any()
+
+
+def _adoption_matches(records: Mapping[str, Any], source: str, actor: Mapping[str, Any]) -> bool | None:
+    """v2の判断に実担当が残っていれば、同じ参照の別セッションへ採用を転用しない。"""
+    if records.get("schema") != _records.PROVENANCE_SCHEMA_ID:
+        return True
+    file, tail = reference_key(source).split("#", 1)
+    head = tail.rsplit("@", 1)[1]
+    adoption_rounds = {
+        event.get("round")
+        for decision in records["decisions"]
+        if reference_key(source) in {reference_key(ref) for ref in decision["sources"]}
+        for event in decision.get("history", [])
+        if event.get("state") == "fix" and event.get("change") != "inherited"
+    }
+    identities = [
+        _actor_identity(seat, "find")
+        for round_entry in records["rounds"]
+        if round_entry.get("round") in adoption_rounds
+        for seat in round_entry["seats"]
+        if seat.get("review_file") == file and seat.get("file_head") == head and "provenance" in seat
+    ]
+    return _actor_identity(actor, "find") in identities if identities else None
+
+
+def _provenance_stats(documents: Sequence[Mapping[str, Any]], records: Mapping[str, Any] | None) -> dict[str, Any]:
+    """発見の採用実績と、実担当に帰属する時間・手戻りを集計する。"""
+    entries: dict[str, dict[str, Any]] = {}
+    adopted_refs: set[str] = set()
+    for decision in (records or {}).get("decisions", []):
+        if decision.get("state") == "fix" or any(item.get("state") == "fix" for item in decision.get("history", [])):
+            adopted_refs.update(reference_key(source) for source in decision.get("sources", []))
+    counted_adoptions: set[tuple[str, str, str]] = set()
+    counted_rework: set[tuple[str, str, str]] = set()
+
+    def entry_for(actor: Mapping[str, Any], role: str) -> tuple[str, dict[str, Any]]:
+        identity = {"stage": role, **_actor_identity(actor, role)}
+        key = json.dumps(identity, sort_keys=True, ensure_ascii=False)
+        if key not in entries:
+            entries[key] = {**identity, **dict.fromkeys(_METRICS, 0)}
+        return key, entries[key]
+
+    def add_time(entry: dict[str, Any], seconds: Any, waiting: Any) -> None:
+        if seconds is None:
+            entry["unknown_activities"] += 1
+        else:
+            entry["seconds"] += seconds
+            entry["timed_activities"] += 1
+        if waiting is None:
+            entry["unknown_waiting_activities"] += 1
+        else:
+            entry["waiting_seconds"] += waiting
+
+    explicit_times: set[tuple[str, str, str]] = set()
+    for document in documents:
+        if document.get("kind") == "planning" and document.get("schema") == PROVENANCE_SCHEMA_ID:
+            for activity in document["activities"]:
+                key, _ = entry_for(activity["actor"], activity["stage"])
+                explicit_times.add((json.dumps(document["pr"], sort_keys=True), document["reviewed_head"], key))
+    for document in documents:
+        pr_key = json.dumps(document.get("pr"), sort_keys=True)
+        if document.get("kind") == "planning" and document.get("schema") == PROVENANCE_SCHEMA_ID:
+            for activity in document["activities"]:
+                _, entry = entry_for(activity["actor"], activity["stage"])
+                add_time(entry, activity["seconds"], activity["waiting_seconds"])
+            for link in document["rework"]:
+                key, entry = entry_for(link["implementation"], "implement")
+                token = (key, pr_key, reference_key(link["source"]))
+                if token not in counted_rework:
+                    counted_rework.add(token)
+                    entry["rework"] += 1
+            continue
+        if document.get("kind") != "verified" or document.get("mode") != "cycle":
+            continue
+        inputs = {item["review_file"]: item for item in document["inputs"]}
+        by_file: dict[str, tuple[str, dict[str, Any]]] = {}
+        for reviewer in document["accuracy"]["reviewers"]:
+            name = reviewer["review_file"]
+            key, entry = entry_for(reviewer, "find")
+            by_file[name] = (key, entry)
+            for metric in _COUNTS:
+                entry[metric] += reviewer[metric]
+            if (pr_key, document["reviewed_head"], key) not in explicit_times:
+                add_time(
+                    entry, document["accuracy"]["find_seconds"].get(name), inputs.get(name, {}).get("waiting_seconds")
+                )
+            if records is None or records.get("pr") != document["pr"]:
+                entry["adopted"] = None
+        for finding in document["findings"]:
+            late_keys: set[str] = set()
+            for source in finding["sources"]:
+                reporter = by_file.get(_review_file_of(source))
+                if reporter is None:
+                    continue
+                key, entry = reporter
+                token = (key, pr_key, reference_key(source))
+                if (
+                    entry["adopted"] is not None
+                    and reference_key(source) in adopted_refs
+                    and token not in counted_adoptions
+                ):
+                    original = inputs.get(_review_file_of(source), {})
+                    matched = _adoption_matches(cast(Mapping[str, Any], records), source, original)
+                    if matched is None:
+                        entry["adopted"] = None
+                    elif matched:
+                        counted_adoptions.add(token)
+                        entry["adopted"] += 1
+                if (
+                    finding.get("verdict") == "confirmed"
+                    and finding.get("late_detection") is True
+                    and key not in late_keys
+                ):
+                    late_keys.add(key)
+                    entry["late_detections"] += 1
+        verifier = {**document["verifier"], "skill": document["skill"]}
+        key, entry = entry_for(verifier, "verify")
+        timing = document["timing"]
+        if (pr_key, document["reviewed_head"], key) not in explicit_times:
+            add_time(entry, timing["seconds"], timing.get("waiting_seconds"))
+    rows = [entries[key] for key in sorted(entries)]
+    if records is None:
+        for entry in rows:
+            entry["adopted"] = None
+    axes: dict[str, dict[str, dict[str, Any]]] = {}
+    for entry in rows:
+        metadata = entry["provenance"]
+        values = {name: [entry[name]] for name in ("model", "runtime", "stage")}
+        values.update(
+            {
+                name: [metadata[name]]
+                for name in (
+                    "role",
+                    "effort",
+                    "agent_id",
+                    "cli_version",
+                    "provider",
+                    "session_id",
+                    "run_id",
+                    "request_id",
+                )
+            }
+        )
+        values["skill"] = [skill["path"] + "@" + skill["sha256"] for skill in metadata["skills"]]
+        for axis, labels in values.items():
+            groups = axes.setdefault(axis, {})
+            for label in labels:
+                total = groups.setdefault(label, {"value": label, **dict.fromkeys(_METRICS, 0)})
+                for metric in _METRICS:
+                    if total[metric] is None or entry[metric] is None:
+                        total[metric] = None
+                    else:
+                        total[metric] += entry[metric]
+    return {
+        "executions": rows,
+        "by_dimension": {axis: [groups[label] for label in sorted(groups)] for axis, groups in sorted(axes.items())},
+    }
+
+
 def stats(verified: Sequence[Mapping[str, Any]], records: Mapping[str, Any] | None) -> dict[str, Any]:
     """サイクルの確認（``mode: cycle``）の一覧から、レビュアーごとの精度を集計する。
 
     ``records`` は ``review_records.py fold`` の出力。判断に使った重大度と比べて、重大度のずれを数える。
     """
+    if records is not None:
+        _check_stats_records(records)
     decided: dict[str, str] = {}
     for decision in cast(list[dict[str, Any]], (records or {}).get("decisions") or []):
         for source in cast(list[str], decision.get("sources") or []):
@@ -1653,6 +1902,8 @@ def stats(verified: Sequence[Mapping[str, Any]], records: Mapping[str, Any] | No
             for reported in cast(list[dict[str, str]], finding["reported_severities"]):
                 source = reported["source"]
                 decision = decided.get(reference_key(source))
+                if records is not None and records.get("pr") is not None and records["pr"] != document["pr"]:
+                    decision = None
                 if decision is None or decision == reported["severity"]:
                     continue
                 drift.append({"source": source, "reported": reported["severity"], "decided": decision})
@@ -1665,7 +1916,12 @@ def stats(verified: Sequence[Mapping[str, Any]], records: Mapping[str, Any] | No
         judged = entry["confirmed"] + entry["not_reproduced"]
         entry["false_positive_rate"] = entry["not_reproduced"] / judged if judged else None
         reviewers.append(entry)
-    return {"documents": documents, "reviewers": reviewers, "severity_drift": drift}
+    return {
+        "documents": documents,
+        "reviewers": reviewers,
+        "severity_drift": drift,
+        "provenance": _provenance_stats(verified, records),
+    }
 
 
 # --- CLI ----------------------------------------------------------------------------------------------------------
@@ -1683,10 +1939,12 @@ def _read_json(path: Path) -> object:
 
 
 def _not_aggregated(document: Mapping[str, object]) -> bool:
-    """``stats`` が集計しないと分かっている文書（修正の確認・工程の記録・文書の候補・候補一覧）か。"""
+    """修正の確認・v1工程記録・機械的候補を従来どおり読み飛ばす。v2工程記録は集計する。"""
     kind = document.get("kind")
-    return kind in ("candidates", "planning", "statement_candidates") or (
-        kind == "verified" and document.get("mode") == "fix_check"
+    return (
+        kind in ("candidates", "statement_candidates")
+        or (kind == "planning" and document.get("schema") == SCHEMA_ID)
+        or (kind == "verified" and document.get("mode") == "fix_check")
     )
 
 
@@ -1712,7 +1970,7 @@ def _verified_documents(directories: Sequence[Path]) -> list[dict[str, Any]]:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="review_findings.py", description="review-findings v1 の文書を扱う")
+    parser = argparse.ArgumentParser(prog="review_findings.py", description="review-findings v1 / v2 の文書を扱う")
     commands = parser.add_subparsers(dest="command", required=True)
     validate_command = commands.add_parser("validate", help="候補一覧・確認済みの一覧・工程の記録を検査する")
     validate_command.add_argument("file", type=Path)

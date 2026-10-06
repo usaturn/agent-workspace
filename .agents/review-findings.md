@@ -64,7 +64,7 @@ v2 は `reviewer`・`verifier`・`planner`・`inputs[]`・`accuracy.reviewers[]`
 | `run_id`・`request_id` | runner の BatchResult / Result の値。非 runner 実行で取れなければ `unknown` |
 | `skills` | 実際に読んだスキルの `[{"path", "sha256"}]`。同じ path の重複禁止。hash は64桁の小文字hexか `unknown` |
 
-識別文字列は空白のみ・制御文字・HTMLコメントのマーカーを含めない。スキル無しは `[]`、読み込みを観測できない場合は `[{"path":"unknown","sha256":"unknown"}]`。主要 `skill` は実担当の `provenance.skills` に含める。
+識別文字列は空白のみ・制御文字・HTMLコメントのマーカーを含めない。スキル無しは `[]`、読み込みを観測できない場合は `[{"path":"unknown","sha256":"unknown"}]`。主要 `skill` は実担当の `provenance.skills` に含める。v2 では主要 skill の path / sha256 も、未観測なら `unknown` を使える。
 
 runner の Identity の null を `unknown`、skill_versions map を skills 配列に対応付ける（定義元: `tools/agent_runner/interfaces.rst`）。要求した設定を実測値として写さない。fallback は requested_agent ではなく actual_agent と実際の Attempt の identity を使う。非 runner 実行も推測せず未観測を明示する。
 
@@ -270,7 +270,9 @@ review-verify が書く。サイクルの確認（`mode: "cycle"`）は HEAD ご
 | `inputs` | ○ | 入力にしたレビュアー。`[{"review_file", "model", "runtime", "input_kind": "json"|"markdown", "findings_file": パスか null, "reviewed_head": 12 文字か unknown, "stale": 真偽}]`。`input_kind` が `json` なら `findings_file` が必須。`stale` は対象と違う HEAD をレビューした古いレビュアー |
 | `coverage` | ○ | `{"closed": [{"target", "how"}], "remaining": [{"target", "reason"}]}`。レビュアーが判断しなかった範囲を閉じたか、残ったか |
 | `findings` | ○ | まとめた後の指摘（下） |
-| `accuracy` | ○ | 精度の改善に使う記録（下） |
+| `accuracy` | ○ | 精度の改善に使う記録（下）。v2 の reviewers に provenance を必須追加し、同じ review_file の inputs の model/runtime/provenance と一致させる。入力ファイルは重複させない。find_seconds は入力の全ファイルを過不足なく含める |
+
+v2 の inputs[] は provenance と waiting_seconds も必須。waiting_seconds は発見の待ち時間で、有限非負数か null、既知なら対応する accuracy.find_seconds 以下。v2 の cycle の sources は inputs にある review_file と reviewed_head に一致させる。v2 の find_seconds/verify_seconds は有限非負数か null。
 
 指摘（`findings[]`）:
 
@@ -667,6 +669,46 @@ v2 は `activities` と `rework` も必須にする。既存 `stages` は互換�
 
 採否は判断の記録の sources と確認済みの一覧の sources で照合する。判断の記録にも v2 の識別情報を保存する（review-records 6.2節）。
 
+v2 の独立した架空の例（未観測値を明示し、実装工程の測定値だけを保存）:
+
+<!-- review-provenance:example planning_v2 -->
+```json
+{
+  "schema": "review-findings/v2",
+  "kind": "planning",
+  "pr": {"repository": "example/review-demo", "number": 900},
+  "reviewed_head": "9000000000000000000000000000000000000abc",
+  "planner": {
+    "model": "example-model", "runtime": "pi",
+    "provenance": {
+      "agent_id": "self", "role": "decide", "provider": "unknown",
+      "effort": "unknown", "session_id": "example-session", "cli_version": "unknown",
+      "run_id": "unknown", "request_id": "unknown", "skills": []
+    }
+  },
+  "verified_file": "verified/900000000000.json",
+  "stages": {"decide_seconds": null, "fix_seconds": 12, "fix_check_seconds": []},
+  "fix_checks": [],
+  "outcome": "fixes_pushed",
+  "comment_id": null,
+  "activities": [{
+    "stage": "implement",
+    "actor": {
+      "model": "example-model", "runtime": "pi",
+      "provenance": {
+        "agent_id": "self", "role": "implement", "provider": "unknown",
+        "effort": "unknown", "session_id": "example-session", "cli_version": "unknown",
+        "run_id": "unknown", "request_id": "unknown", "skills": []
+      }
+    },
+    "seconds": 12, "waiting_seconds": 2
+  }],
+  "rework": []
+}
+```
+
+既存 v1 の例:
+
 <!-- review-findings:example planning -->
 
 ```json
@@ -727,7 +769,25 @@ uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" stats 
 
 - `review_findings.py validate` は形式（キー・値・条件付きの必須）を確かめる。修正の確認の一覧（`fix-check.json`）だけは、同じディレクトリの候補ファイルとの突き合わせ（5 章）も行う。どの指摘で `再現` などを書くかの規則（4.2 節）は写さない。
 - `review_findings.py check-pair` は、レビューファイルの Critical〜Info の節の指摘と、Unverified candidates の ID を比べる。JSON の `locations` の各値が、レビューファイルの `位置` の行に含まれることを確かめる。
-- `review_findings.py stats` は、各ディレクトリの `verified/*.json` のうち `mode: cycle` の一覧だけを検査して集計し、誤った指摘の割合（再現しなかった数 ÷（再現した数＋再現しなかった数））、見逃しの数、遅れた発見の数（`late_detection` が真の確認済みの指摘を報告した数）、重大度のずれ（レビュアーの重大度と判断に使った重大度が違う件数）を、モデル・ランタイム・スキルの版ごとに出す。集計しない一覧（修正の確認・工程の記録・文書の候補・候補一覧）は、検査せずに読み飛ばす。`kind`・`mode` が無い一覧や知らない値の一覧は、サイクルの確認の一覧の書き損じとみなして検査し、終了コード 65 で止まる。
+- `review_findings.py stats` は各ディレクトリの `verified/*.json` の cycle と v2 planning を検査・集計する。従来の documents / reviewers / severity_drift（誤った指摘の割合、見逃し、遅れた発見、重大度のずれ）は維持し、provenance を追加する。修正の確認・v1 planning・文書の候補・候補一覧は従来どおり検査せず読み飛ばす。`kind`・`mode` が無い・知らない値の一覧は検査で止まる。形式不正は終了コード 65。
+
+### 7.1 識別情報による集計（`provenance`）
+
+- `executions`: stage と model / runtime / provenance の全値で区別した行。スキル配列の順序では分けない。
+- `by_dimension`: stage / role / model / effort / agent_id / runtime / cli_version / provider / skill / session_id / run_id / request_id ごとの行。各行は value と以下の指標。skill の value は `path@sha256`。複数スキルの実行は各版へ帰属するため、軸をまたいだ合計を全体時間としない。
+
+| 指標 | 意味 |
+| --- | --- |
+| candidates / confirmed / not_reproduced / unverified / missed | accuracy にある発見の件数 |
+| adopted | 判断の現在の状態または history に Fix がある source の採用実績。source を複数の判断に分割しても一度。resolved 後も残す |
+| late_detections | late_detection が真の確認済みの指摘を発見した数 |
+| rework | 実装担当へ明示して帰属させた source の数。同じ担当・PR・source の重複は一度 |
+| seconds / waiting_seconds | 実測された時間の合計。seconds は待ち込み、waiting_seconds はその内数 |
+| timed_activities / unknown_activities / unknown_waiting_activities | 経過時間を測った件数、不明の件数、待ち時間が不明の件数。既知の0秒と不明を区別 |
+
+発見の時間は accuracy.find_seconds と inputs.waiting_seconds、確認の時間は verifier の timing、工程の時間は planning.activities を使う。同じ PR・reviewed_head・実担当・stage の planning があるときは、その明示時間を優先し、確認済みの一覧の時間を二重加算しない。activities の再試行は全て加算する。既存 stages は集計しない。集計の時間は担当別の経過時間であり、並行実行の実時間とは異なる。
+
+採否は records.pr が一致する資料だけに適用し、source のファイルと検出 HEAD も照合する。v2 records では、実際に Fix を決めた履歴のサイクルの seats の識別情報まで一致させ、後の resolved や inherited のセッションへ採用を移さない。records が無い、別PRしか無い、または必要な識別情報が欠ける行・その集計では adopted は null（未評価）とする。候補の参照だけを持つ既存 v1 records は PR と参照で照合する。v1 文書の追加識別情報は unknown として出力し、入力を推測で書き換えない。records の不正な構造も終了コード65で報告する。
 
 ## 8. 互換と、形式を変えるとき
 
