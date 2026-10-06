@@ -1015,7 +1015,10 @@ managed block 内の `agent-default-model` を編集する（TUI の settings fo
 
 pi の bash ツールは `PI_PROVIDER` / `PI_MODEL` を注入するが、DSH の pi-tui は DSH の
 bash ツールと shell 環境レジストリ（`@deepseek-ai/dsh-shell-env`）を使うため、その
-変数は入らない。`dshccd` / `dshgo` は起動 patch で `dsh-model-env` プラグイン
+変数を注入しない。`dshccd` / `dshgo` の共通起動処理は、親から継承した pi の
+モデル・セッション・reasoning のメタデータを除去してから DSH を起動する。
+外側の pi の値を DSH の現在値として扱わず、DSH の事実が無いときもその値で代用しない。
+`dshccd` / `dshgo` は起動 patch で `dsh-model-env` プラグイン
 （`~/.local/share/maatlog/dsh-model-env.mjs`）を挿入し、モデル向けシェルへ次の事実を
 渡す。
 

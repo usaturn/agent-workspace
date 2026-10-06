@@ -31,6 +31,10 @@ if ! command -v dsh >/dev/null 2>&1; then
     exit 127
 fi
 
+# 外側の pi のモデル情報を DSH の現在値として扱わない。両方の起動出口で
+# 共通の前処理にし、DSH の事実が無いときも親の pi の値へ落とさない。
+unset PI_PROVIDER PI_MODEL PI_SESSION_ID PI_SESSION_FILE PI_SUBAGENT_SESSION PI_REASONING_LEVEL
+
 # --dump-default-config は upstream が --patch との併用を拒否する。
 # bundle 雛形だけの確認なのでランチャーの patch は付けない。
 if [[ "$bundle_defaults" == true ]]; then

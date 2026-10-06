@@ -53,6 +53,8 @@ grep -o '"modelId":"[^"]*"' ~/.pi/agent/sessions/--*/ *.jsonl | tail -1
 
 pi の変数が揃っているときは pi を優先する。DSH のシェルから pi を起動した場合は、近い方のランタイムが提示する値を採る。
 
+`dshccd` / `dshgo` の共通起動処理は、親から継承した pi のモデル・セッション・reasoning のメタデータを除去してから DSH を起動する。外側の pi の値を DSH の現在値として扱わないためである。DSH のシェルから新たに pi を起動し、そのツールが注入した `PI_*` は上の優先規則の対象になる。
+
 ## DSH の runtime 事実
 
 `DSH_PROVIDER` / `DSH_MODEL` は、`dshccd` / `dshgo` の起動 patch が挿入する `dsh-model-env` プラグイン（`.devcontainer/dsh-model-env.mjs`）が、シェル呼び出しごとに呼び出し元エージェントの現在の経路から解決して渡す。`/model` の切替、セッション再開、subagent のいずれでも、そのシェル呼び出しの経路が返る。

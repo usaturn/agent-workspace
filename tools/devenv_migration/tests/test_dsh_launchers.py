@@ -22,6 +22,15 @@ DEVCONTAINER = Path(__file__).resolve().parents[3] / ".devcontainer"
 LAUNCHERS = ("dshccd", "dshgo")
 ASSETS = (*LAUNCHERS, "dsh-launcher.bash", "dshccd.patch.yml", "dshgo.patch.yml")
 KEYS = {"dshccd": "COMMANDCODE_API_KEY", "dshgo": "OPENCODE_API_KEY"}
+PI_METADATA = (
+    "PI_PROVIDER",
+    "PI_MODEL",
+    "PI_SESSION_ID",
+    "PI_SESSION_FILE",
+    "PI_SUBAGENT_SESSION",
+    "PI_REASONING_LEVEL",
+)
+MODEL_SCRIPT = DEVCONTAINER.parent / ".agents/skills/pi-model-name/scripts/print-pi-model.sh"
 # 実行中 provider / model をシェルへ渡すプラグイン（#577）。patch は配置時に
 # プレースホルダを実際の配置先へ置換するため、資産そのものは byte 比較できない。
 MODEL_ENV_PLUGIN = ".local/share/maatlog/dsh-model-env.mjs"
@@ -71,6 +80,8 @@ def installed(tmp_path: Path) -> tuple[Path, Path, Path]:
         "patches = [Path(args[index + 1]).read_text() for index, arg in enumerate(args) if arg == '--patch']\n"
         "print(json.dumps({'args': args, 'cwd': os.getcwd(), 'home': os.environ['HOME'],\n"
         "'patches': patches,\n"
+        f"'pi_metadata_present': {{key: key in os.environ for key in {PI_METADATA!r}}},\n"
+        "'custom_pi_setting_inherited': os.environ.get('PI_CUSTOM_SETTING') == 'keep',\n"
         "'commandcode_key_inherited': os.environ.get('COMMANDCODE_API_KEY') == 'test-key',\n"
         "'opencode_key_inherited': os.environ.get('OPENCODE_API_KEY') == 'test-key'}))\n"
         "sys.exit(int(os.environ.get('TEST_DSH_EXIT', '0')))\n"
@@ -88,12 +99,15 @@ def _run(
     *,
     key: bool = True,
     exit_code: int = 0,
+    env_extra: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     home, bin_dir, cwd = installed
     env = _environment(home, bin_dir)
     if key:
         env[KEYS[launcher]] = "test-key"
     env["TEST_DSH_EXIT"] = str(exit_code)
+    if env_extra:
+        env.update(env_extra)
     return subprocess.run([launcher, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=15)
 
 
@@ -140,6 +154,58 @@ def test_installed_launcher_preserves_arguments_environment_cwd_and_exit(
     assert payload["commandcode_key_inherited"] == (launcher == "dshccd")
     assert payload["opencode_key_inherited"] == (launcher == "dshgo")
     assert "test-key" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("launcher", LAUNCHERS)
+@pytest.mark.parametrize("args", ((), ("--help",), ("--dump-default-config",)))
+def test_launchers_drop_parent_pi_metadata_at_every_exit(
+    installed: tuple[Path, Path, Path], launcher: str, args: tuple[str, ...]
+) -> None:
+    inherited = {name: "outer-pi-metadata" for name in PI_METADATA}
+    result = _run(installed, launcher, args, key=not args, env_extra={**inherited, "PI_CUSTOM_SETTING": "keep"})
+    assert result.returncode == 0, result.stderr
+    payload = _payload(result)
+    present = cast(dict[str, bool], payload["pi_metadata_present"])
+    assert not any(present.values()), present
+    assert payload["custom_pi_setting_inherited"] is True
+
+
+@pytest.mark.parametrize("launcher", LAUNCHERS)
+@pytest.mark.parametrize("pi_state", ("none", "partial", "complete"))
+@pytest.mark.parametrize("has_dsh_facts", (False, True))
+def test_launcher_boundary_keeps_model_identity_scoped_to_dsh(
+    installed: tuple[Path, Path, Path], launcher: str, pi_state: str, has_dsh_facts: bool
+) -> None:
+    _, bin_dir, _ = installed
+    # Replace only the TUI/network boundary. The installed launcher and helper
+    # remain real; the stub injects the request-scoped facts DSH would provide.
+    facts = {"DSH_SHELL": "1"}
+    if has_dsh_facts:
+        facts.update({"DSH_PROVIDER": "calling-dsh-provider", "DSH_MODEL": 'calling-model/"日本語"'})
+    (bin_dir / "dsh").write_text(
+        f"#!{sys.executable}\n"
+        "import os\n"
+        "for key in tuple(os.environ):\n"
+        "    if key.startswith('DSH_'):\n"
+        "        del os.environ[key]\n"
+        f"os.environ.update({facts!r})\n"
+        f"os.execv({str(MODEL_SCRIPT)!r}, [{str(MODEL_SCRIPT)!r}, '--json'])\n"
+    )
+    inherited = {name: "outer-pi-metadata" for name in PI_METADATA}
+    if pi_state != "complete":
+        inherited["PI_MODEL"] = ""
+    if pi_state == "none":
+        inherited["PI_PROVIDER"] = ""
+    result = _run(installed, launcher, env_extra=inherited)
+    if has_dsh_facts:
+        assert result.returncode == 0, result.stderr
+        payload = _payload(result)
+        assert payload["provenance"] == "dsh-runtime"
+        assert (payload["provider"], payload["model"]) == ("calling-dsh-provider", 'calling-model/"日本語"')
+    else:
+        assert result.returncode == 2
+        assert result.stdout == ""
+        assert "DSH_PROVIDER/DSH_MODEL" in result.stderr
 
 
 @pytest.mark.parametrize("launcher", LAUNCHERS)
