@@ -11,14 +11,14 @@ package = false
 dev = ["pytest", "ruff", "pyright"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "../devenv_migration/tests", "../../.agents", "../review_triage/tests", "../herdr_pr_review/tests", "../test_support/tests"]
+testpaths = ["tests", "../devenv_migration/tests", "../../.agents", "../review_triage/tests", "../herdr_pr_review/tests", "../agent_runner/tests", "../test_support/tests"]
 addopts = ["--import-mode=importlib"]
 pythonpath = ["../.."]
 
 [tool.pyright]
 pythonVersion = "3.14"
 typeCheckingMode = "strict"
-include = [".", "../devenv_migration", "../../.agents", "../review_triage", "../herdr_pr_review", "../test_support"]
+include = [".", "../devenv_migration", "../../.agents", "../review_triage", "../herdr_pr_review", "../agent_runner", "../test_support"]
 extraPaths = ["../.."]
 exclude = ["**/.venv", "**/__pycache__", "**/.git", "**/.pytest_cache", "**/.ruff_cache"]
 

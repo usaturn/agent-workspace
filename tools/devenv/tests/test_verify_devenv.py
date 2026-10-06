@@ -24,6 +24,7 @@ def make_minimal_parent_fixture(tmp_path: Path, failure: str | None = None) -> t
         "tools/devenv_migration/tests",
         "tools/review_triage/tests",
         "tools/herdr_pr_review/tests",
+        "tools/agent_runner/tests",
         "tools/test_support/tests",
         ".agents",
     ):
@@ -81,6 +82,11 @@ def test_runner_only_uses_devenv_and_propagates_failure(tmp_path: Path, failure:
     assert all(call["cwd"] == str(root) for call in calls)
     assert not any("public" in " ".join(call["argv"]) for call in calls)
     assert not any(str(root / "tests") in call["argv"] for call in calls)
+    for call in calls:
+        if call["stage"] in {"ruff-check", "ruff-format"}:
+            assert "tools/agent_runner" in call["argv"]
+        elif call["stage"] == "pytest":
+            assert "tools/agent_runner/tests" in call["argv"]
 
 
 def test_runner_rejects_argument_and_missing_lock(tmp_path: Path) -> None:

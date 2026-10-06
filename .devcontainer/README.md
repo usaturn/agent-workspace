@@ -203,6 +203,69 @@ herdr server reload-config
 各エージェントは PATH 上の `herdr-agent-task` でタスク名を投稿する。
 使い方は `.agents/skills/herdr-agent-task/SKILL.md` を参照する。
 
+## 汎用の非対話エージェント実行器（agent-runner）
+
+端末 UI を操作せず、agent（起動方法）・role（仕事）・workflow（割り当て）の
+3 層設定から CLI を起動し、同期で結果を回収する。
+共通仕様は [tools/agent_runner/interfaces.rst](../tools/agent_runner/interfaces.rst) に定義する。
+#560 は基盤だけを提供し、六ランタイムの具体的な adapter と agent 定義は
+#565 / #566、PR レビューの接続は #568 が追加する。基盤だけの状態では
+六ランタイムは「未対応」と表示される。別モデルや Herdr への暗黙の代替はしない。
+
+### 設定と確認
+
+個人設定は `AGENT_RUNNER_CONFIG`、絶対パスの
+`XDG_CONFIG_HOME/agent-runner/config.toml`、`~/.config/agent-runner/config.toml` の順。
+導入処理は後二者の場所に設定が無いときだけ
+`.devcontainer/agent-runner.toml` をコピーする。既存設定は更新しない。
+雛形には共通の役割と空の agents/workflows だけを置く。
+
+設定は雛形 < 個人設定 < `--assign role=agent1,agent2` の順で上書きする。
+table は統合、配列は置換。割り当てに `self` だけを指定すると外部起動しない。
+同じ役割のモデル重複、未知キー・版、不正な参照を拒否する。
+fallback は設定に列挙した場合だけ試し、役割内で一つの候補を複数の担当に重複使用しない。
+候補切れは fallback_exhausted と元の失敗を返す。権限設定は非対話実行だけに限定する。
+資格情報の値は書かず、`env` に変数の名前を指定する。
+
+親リポジトリの作業対象 root で実行する。
+
+```bash
+uv run --project tools/devenv python -m tools.agent_runner check
+uv run --project tools/devenv python -m tools.agent_runner list
+uv run --project tools/devenv python -m tools.agent_runner \
+  --config /path/to/personal.toml run --workflow audit \
+  --repository /path/to/repository --revision HEAD \
+  --prompt-file /path/to/prompt.txt --concurrency 2 --assign inspect=agent-a
+```
+
+`--template` / `--config` はサブコマンドの前に置く。
+未対応でも妥当な設定なら check/list は成功するが、run は unsupported で返す。
+プロンプトはファイルから読み、adapter が stdin または依頼ファイルで渡す。
+コマンド引数へ本文を埋め込まない。
+
+### 完了・停止・保持
+
+run は各担当の独立した detached worktree を確定済み commit から作り、
+同時実行数を制限して終了まで待つ。書き込み制限の sandbox は設けず、
+worktree 内で作業する指示と、既存 checkout の内容の前後比較を行う。
+外部の変更は警告として返し、止めない。ignored 資源や Git 外の任意のパスは監査範囲外。
+
+結果は `result.json`、stdout/stderr は担当別ログに保存する。
+標準出力は run ID・状態・実際の保存先の JSON summary。
+終了コードは成功/self=0、失敗/部分成功=1、設定/引数=2、SIGINT=130。
+終了コードだけでなく、現在の依頼の識別子と receipt の payload を検証する。
+
+期限切れ・中断・異常終了では所有する process group と観測済み子孫を止めて確認する。
+`stop_confirmed=false` なら成功にせず、fallback も起動しない。
+停止確認後は receipt ファイルも秘密値を redact する。
+停止未確認・書き換え失敗で秘密が残る可能性のあるファイルは sensitive_paths に報告する。
+その内容は転載せず、停止確認と安全な回収を優先する。
+ログと worktree は成功時を含め自動で削除しない。
+停止確認と成果保存の後、対象 repository の `git worktree remove <work_dir>` で
+登録を外し、自分が所有する成果物領域だけを回収する。変更が残る worktree や
+停止未確認の領域を勝手に force で消さない。
+待ち方は [.agents/monitoring-runtimes.md](../.agents/monitoring-runtimes.md) を参照する。
+
 ## PR レビューの一括起動（herdr-pr-review）
 
 `herdr-pr-review <PR>` は、herdr の新しいタブに pr-review のエージェント群を起動し、
