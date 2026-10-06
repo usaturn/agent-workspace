@@ -305,3 +305,20 @@ def test_allowlisted_environment_is_the_literal_exec_environment(
     assert completed.returncode == 0, completed.stderr
     env = json.loads(completed.stdout.strip().splitlines()[-1])
     assert env.get("LC_CTYPE") == expected
+
+
+# A secret-named value that exists only in the exec environment can still be
+# allowlisted into a command; it must be scrubbed from retained output even
+# though os.environ never held it.
+def test_exec_only_secrets_are_scrubbed_from_command_output(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    secret = "exec-env-only-credential-4f2a9c"
+    monkeypatch.delenv("SERVICE_TOKEN", raising=False)
+    monkeypatch.setattr(environ, "_literal", environ.literal_environ() | {"SERVICE_TOKEN": secret})
+    cfg = configuration()
+    cfg.agents["a"].env = ["SERVICE_TOKEN"]
+    batch = run_workflow(cfg, "audit", "inspect", repo, adapter_loader=lambda _: FakeAdapter())
+    assert batch.state == "success" and batch.results[0].state == "success"
+    attempt = batch.results[0].attempts[0]
+    assert attempt.stdout_path is not None
+    stdout = attempt.stdout_path.read_text()
+    assert secret not in stdout and "[REDACTED]" in stdout

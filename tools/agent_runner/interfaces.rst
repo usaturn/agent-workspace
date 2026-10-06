@@ -211,6 +211,8 @@ Gitignored 資源、symlink の参照先、Git 外の任意のディレクトリ
 外部セッションによる変更と委譲先による変更の因果までは断定しない。
 
 環境変数は agent.env の名前だけ引き継ぎ、PATH が無ければ os.defpath を使う。
+引き継ぐ値は runner プロセスの起動時環境から読み、
+起動後に os.environ へ加えた変更は渡さない。
 SECRET / TOKEN / CREDENTIAL / PASSWORD / API_KEY を含む名前の環境値を
 stdout/stderr・返す payload/identity から redact する。
 チャンク境界をまたぐ値も対象。停止確認後に retained receipt も JSON の成否によらず

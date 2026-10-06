@@ -26,7 +26,7 @@ def literal_environ() -> dict[str, str]:
             _literal = {
                 os.fsdecode(name): os.fsdecode(value)
                 for entry in entries
-                if entry
+                if entry and b"=" in entry
                 for name, value in [entry.split(b"=", 1)]
             }
     return dict(_literal)

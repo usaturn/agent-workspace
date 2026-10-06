@@ -25,7 +25,7 @@ def _start_command(argv: list[str]) -> Callable[[], int]:
     env = {
         os.fsdecode(name): os.fsdecode(value)
         for entry in Path("/proc/self/environ").read_bytes().split(b"\0")
-        if entry
+        if entry and b"=" in entry
         for name, value in [entry.split(b"=", 1)]
     }
     if hasattr(os, "POSIX_SPAWN_CLOSEFROM"):

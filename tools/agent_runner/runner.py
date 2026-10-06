@@ -168,8 +168,9 @@ def run_workflow(
     event = cancel if cancel is not None else threading.Event()
     selected = config.workflows[workflow]
     # Checkout helpers inherit the safe Git environment, not the agent's
-    # allowlist. Redact ambient credentials from preparation artifacts too.
-    secrets = _secret_values(dict(os.environ))
+    # allowlist. Children inherit the literal exec environment; ambient
+    # credentials from either source are scrubbed from retained artifacts.
+    secrets = _secret_values(dict(os.environ)) | _secret_values(literal_environ())
 
     async def attempt(role_name: str, agent_id: str, request_id: str, number: int, until: float) -> Attempt:
         attempt_started = time.monotonic()
