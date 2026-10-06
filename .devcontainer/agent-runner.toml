@@ -7,7 +7,7 @@ schema_version = 1
 # codex exec --json。実測既定モデルは gpt-6.1-sol（openai）。
 [agents.codex]
 runtime = "codex"
-command = ["codex"]
+command = ["codex", "exec"]
 model = "gpt-6.1-sol"
 provider = "openai"
 approval = "noninteractive"
