@@ -23,7 +23,10 @@
     // zsh -l（非対話）は ~/.zshrc を読まないため、この経路を断てる。
     "userEnvProbe": "loginShell",
     "containerEnv": {
-        "SHELL": "/usr/bin/zsh"
+        "SHELL": "/usr/bin/zsh",
+        // #561: cwd に依存せず system Python を優先し、旧版の暗黙 download を止める。
+        "UV_PYTHON_PREFERENCE": "system",
+        "UV_PYTHON_DOWNLOADS": "manual"
     },
 	"initializeCommand": "/bin/bash .devcontainer/initialize.bash",
 	// Or use a Dockerfile or Docker Compose file. More info: https://containers.dev/guide/dockerfile

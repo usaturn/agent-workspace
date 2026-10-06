@@ -12,6 +12,113 @@
 `.devcontainer/` を変更した場合は Dev Containers: Rebuild Container を実行する。
 Herdr の復元手順は `.devcontainer/docs/herdr-session-cwd-restore.md` を参照する。
 
+## uv の Python 実行環境（#561）
+
+通常の開発・検証では、uv で使う・入れる Python を **3.14 以上**に揃える。
+`public/pyproject.toml` と `tools/devenv/pyproject.toml` の要件も
+`requires-python = ">=3.14"` である。PR レビュー helper は Python 3.14 の
+構文を使うため、旧版で起動すると処理を始める前に SyntaxError になる。
+
+uv は既定では uv 管理の Python をシステムの Python より優先する。
+旧版を一度導入すると、上位に `.venv` が無い `/tmp` の worktree などで
+`uv run --no-project python` が旧版を選ぶことがある。これを防ぐため、
+`devcontainer.json` の `containerEnv` に次を設定している。
+
+```json
+{
+  "UV_PYTHON_PREFERENCE": "system",
+  "UV_PYTHON_DOWNLOADS": "manual"
+}
+```
+
+- `system`: uv 管理の旧版があっても、通常の探索ではシステムの Python を優先する。
+  このコンテナの `/usr/bin/python3` は 3.14 以上であることが前提。
+- `manual`: 必要な版が見つからないとき、`uv run` などが自動で Python を
+  ダウンロードしない。明示的な `uv python install` は許可する。
+
+`containerEnv` を使うので、cwd に関係なく、Herdr のペインや各エージェントを含む
+コンテナ内のプロセスに同じ設定が渡る。ユーザー別の `uv.toml` や
+プロジェクトの設定、`install_beforehand.bash` に同じ設定を重複して置かない。
+Dev Container 外の環境や CI の Python 選択は変えない。
+
+これは版番号の強制フィルターではない。`--python` / `UV_PYTHON` による明示指定、
+有効な仮想環境や探索された `.venv`、システム側の別の Python は別途確認する。
+既に 3.12 が入っていれば `--python 3.12` は使えるため、通常環境では
+旧版を使う・入れる操作をしない。設定だけでは既存の旧版 venv も更新されない。
+uv の仕様は [Python versions](https://docs.astral.sh/uv/concepts/python-versions/) を参照する。
+
+### 既存コンテナの移行
+
+1. `uv python list --only-installed` と、利用中の venv の `pyvenv.cfg` にある
+   `home` / `version_info` を確認する。旧版に依存する処理を終了し、
+   旧版を参照するプロジェクトの venv があれば、要件に合う Python で作り直してから削除する。
+   他の作業者が利用中の interpreter は削除しない。
+2. 不要な uv 管理の 3.12 とキャッシュを整理する。
+
+   ```bash
+   uv python uninstall 3.12
+   uv cache prune
+   ```
+
+   他の 3.14 未満の版があれば、同じ確認をしてから個別に uninstall する。
+3. **人間が Dev Containers: Rebuild Container を実行する。**
+   `containerEnv` はコンテナ作成時に反映される。設定ファイルの保存、
+   installer の再実行、エージェントの再起動だけでは既存コンテナ全体に反映されない。
+   Rebuild 後に Herdr とエージェントを起動し直す。
+4. Herdr のペインで起動したエージェントのシェルでも、次を実行する。
+   上位に venv が無い一時ディレクトリで、通常実行は 3.14 以上、
+   未導入の 3.12 の明示指定は `No interpreter found` と
+   download が `manual` である旨を表示して失敗することを確認する。
+
+   ```bash
+   (
+       set -eu
+       CHECK_DIR="$(mktemp -d)"
+       trap 'rm -rf -- "${CHECK_DIR:?}"' EXIT
+       cd -- "$CHECK_DIR"
+       printf 'preference=%s downloads=%s\n' "${UV_PYTHON_PREFERENCE-}" "${UV_PYTHON_DOWNLOADS-}"
+       uv run --no-project python -c 'import sys; print(sys.version); assert sys.version_info >= (3, 14)'
+       if uv run --no-project --python 3.12 python -c 'import sys; print(sys.version)'; then
+           printf 'Unexpected: Python 3.12 is still available\n' >&2
+           exit 1
+       fi
+   )
+   ```
+
+   通常実行が旧版なら `UV_PYTHON`、`VIRTUAL_ENV`、PATH と venv の参照先を確認する。
+   3.12 の明示指定が成功するなら、まだ探索先に 3.12 がある。
+   なお、同じ環境変数を渡した子シェルでの検証は、実際の Rebuild と新しい
+   Herdr ペインでの確認の代わりにはならない。
+
+### 3.14 未満で互換性を確認する場合
+
+必要な場合に限り、一意な一時ディレクトリへ interpreter とキャッシュを隔離する。
+次は 3.12 の確認例。`--no-bin` により通常の `~/.local/bin` に executable を残さず、
+終了時（失敗時を含む）に一時領域を削除する。必要なパッケージを `--with` で
+追加する場合も、同じ `UV_CACHE_DIR` を使う。
+
+```bash
+(
+    set -eu
+    PYTHON_CHECK_DIR="$(mktemp -d)"
+    trap 'rm -rf -- "${PYTHON_CHECK_DIR:?}"' EXIT
+    cd -- "$PYTHON_CHECK_DIR"
+    env -u UV_PYTHON -u VIRTUAL_ENV \
+        UV_PYTHON_INSTALL_DIR="$PYTHON_CHECK_DIR/python" \
+        UV_CACHE_DIR="$PYTHON_CHECK_DIR/cache" \
+        UV_PYTHON_DOWNLOADS=manual \
+        uv python install --no-bin 3.12
+    env -u UV_PYTHON -u VIRTUAL_ENV \
+        UV_PYTHON_INSTALL_DIR="$PYTHON_CHECK_DIR/python" \
+        UV_CACHE_DIR="$PYTHON_CHECK_DIR/cache" \
+        UV_PYTHON_DOWNLOADS=manual \
+        uv run --no-project --python 3.12 python -c 'import sys; print(sys.version)'
+)
+```
+
+これらの変数を通常のシェルへ export しない。互換性確認に使う旧版で
+リポジトリの helper を実行せず、確認が済んだら通常の 3.14 以上へ戻る。
+
 ## `public/` checkout の検査と復旧
 
 `install_beforehand.bash` は初期化の早い段階で `public/` submodule を検査する。
