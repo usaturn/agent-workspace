@@ -192,8 +192,11 @@ worktree.stderr.log とし、不完全な worktree も保持する。
 trusted adapter の prepare/collect は同期処理なので、短いローカル処理だけに限定する。
 SIGINT は共有 cancel event をセットし、所有するプロセスを停止して結果を保存する。
 
-Linux の独立 process group と /proc の PID/starttime により、
-通常の子孫と観測済みの setsid 子孫を TERM → KILL で止め、停止を確認する。
+試行ごとの監督プロセスが Linux の独立 process group を保持し、元の CLI の
+終了状態を標準出力とは別の制御 channel で返す。終了コードは監督プロセスではなく
+元の CLI の実測値である。監督プロセスは子孫の停止処理が終わるまで残る。
+/proc の PID/starttime により、通常の子孫と観測済みの setsid 子孫を
+TERM → KILL で止め、停止を確認する。
 数値の PGID だけで所有とみなさず、元の leader / 観測済み group member の
 PID/starttime が一致する場合だけ追加の group member を観測する。
 所有を確定できないときは無関係な PID へ signal を送らず、停止未確認とする。

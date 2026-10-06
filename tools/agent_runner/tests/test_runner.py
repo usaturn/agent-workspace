@@ -122,6 +122,29 @@ def configuration(
     )
 
 
+def test_unavailable_registered_checkout_does_not_prevent_cli_run(repository: Path, tmp_path: Path) -> None:
+    external = workspace.create_worktree(repository, "HEAD", tmp_path / "unavailable")
+    gitfile = external / ".git"
+    original = gitfile.read_bytes()
+    gitfile.write_text(f"gitdir: {tmp_path / 'missing-gitdir'}\n")
+    try:
+        batch = run_workflow(
+            configuration(),
+            "audit",
+            "literal prompt",
+            repository,
+            output_dir=tmp_path / "run",
+            adapter_loader=lambda _: FakeAdapter(),
+        )
+        assert batch.state == "success"
+        attempt = batch.results[0].attempts[0]
+        assert attempt.exit_code == 0 and attempt.stop_confirmed
+        assert "literal prompt" in str(attempt.payload)
+        assert batch.outside_changes == [str(external)]
+    finally:
+        gitfile.write_bytes(original)
+
+
 def test_success_has_verified_receipt_paths_and_observed_identity(repository: Path, tmp_path: Path) -> None:
     prompt = 'a quote " and a backtick `\nsecond line\n'
     batch = run_workflow(

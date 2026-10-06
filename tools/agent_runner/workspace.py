@@ -161,10 +161,10 @@ def _fingerprint(checkout: Path) -> str:
     return digest.hexdigest()
 
 
-def snapshot_checkouts(repository: Path) -> dict[str, str]:
-    """Fingerprint registered, pre-existing checkouts without raw diffs/logs."""
+def snapshot_checkouts(repository: Path) -> dict[str, str | None]:
+    """Fingerprint registered checkouts; None records a checkout-local audit failure."""
     records = _git(repository, "worktree", "list", "--porcelain", "-z").split(b"\x00\x00")
-    result: dict[str, str] = {}
+    result: dict[str, str | None] = {}
     for record in records:
         fields = record.split(b"\x00")
         if b"bare" in fields:
@@ -172,14 +172,20 @@ def snapshot_checkouts(repository: Path) -> dict[str, str]:
         for field in fields:
             if field.startswith(b"worktree "):
                 path = os.fsdecode(field[len(b"worktree ") :])
-                result[path] = _fingerprint(Path(path))
+                try:
+                    result[path] = _fingerprint(Path(path))
+                except WorkspaceError:
+                    result[path] = None
     return result
 
 
-def changed_checkouts(before: dict[str, str]) -> list[str]:
-    """Recheck only captured paths, conservatively reporting unreadable ones."""
+def changed_checkouts(before: dict[str, str | None]) -> list[str]:
+    """Recheck captured paths, warning if either snapshot is unavailable."""
     changed: list[str] = []
     for path, fingerprint in before.items():
+        if fingerprint is None:
+            changed.append(path)
+            continue
         try:
             current = _fingerprint(Path(path))
         except WorkspaceError:

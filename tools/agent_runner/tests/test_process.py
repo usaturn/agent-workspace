@@ -3,6 +3,7 @@
 import asyncio
 import os
 import signal
+import socket
 import sys
 import threading
 import tracemalloc
@@ -14,9 +15,12 @@ import pytest
 
 from tools.agent_runner import process
 from tools.agent_runner.adapters import LaunchSpec
+from tools.agent_runner.models import State
 from tools.agent_runner.process import (
     ProcessResult,
+    _command_outcome,  # pyright: ignore[reportPrivateUsage] - private control-channel boundary
     _Proc,  # pyright: ignore[reportPrivateUsage] - deterministic process-identity regression
+    _read_proc,  # pyright: ignore[reportPrivateUsage] - identity-safe regression cleanup
     _stop_confirmed,  # pyright: ignore[reportPrivateUsage]
     _Tree,  # pyright: ignore[reportPrivateUsage]
     execute,
@@ -72,9 +76,10 @@ def test_stdin_quotes_multiline_cwd_and_environment_are_literal(tmp_path: Path) 
 
 # Failing to start an independent session risks signaling the controller's process group.
 def test_process_has_independent_session(tmp_path: Path) -> None:
-    result = run(tmp_path, launch("import os; print(os.getpid(), os.getpgrp(), os.getsid(0))"))
-    pid, group, session = map(int, (tmp_path / "stdout").read_text().split())
-    assert pid == group == session
+    result = run(tmp_path, launch("import os; print(os.getpid(), os.getppid(), os.getpgrp(), os.getsid(0))"))
+    pid, parent, group, session = map(int, (tmp_path / "stdout").read_text().split())
+    assert parent == group == session
+    assert pid != parent
     assert group != os.getpgrp()
     assert result.stop_confirmed
 
@@ -144,6 +149,91 @@ def test_launch_oserror_is_safe_result(tmp_path: Path) -> None:
     assert (tmp_path / "stderr").read_bytes() == b""
 
 
+@pytest.mark.parametrize("frame", [b"", b"SECRET-invalid\n", b"exit bad\n", b"exit 0\nextra", b"x" * 64])
+def test_invalid_control_outcome_is_safe_failure(frame: bytes) -> None:
+    async def exercise() -> None:
+        reader, writer = socket.socketpair()
+        with reader, writer:
+            reader.setblocking(False)
+            writer.sendall(frame)
+            writer.shutdown(socket.SHUT_WR)
+            with pytest.raises(ValueError) as caught:
+                await _command_outcome(reader)
+            assert "SECRET" not in str(caught.value)
+
+    asyncio.run(exercise())
+
+
+def test_control_eof_never_uses_successful_helper_exit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real_launch = asyncio.create_subprocess_exec
+
+    async def helper_without_report(*_: str, **kwargs: Any) -> asyncio.subprocess.Process:
+        return await real_launch(sys.executable, "-c", "pass", **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", helper_without_report)
+    result = run(tmp_path, launch("print('must not execute')"))
+    assert result.state == "response_failed"
+    assert result.exit_code is None
+    assert result.stop_confirmed
+    assert (tmp_path / "stdout").read_bytes() == b""
+
+
+def test_buffered_original_exit_survives_anchor_reap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real_outcome = _command_outcome
+    real_stop = process._stop  # pyright: ignore[reportPrivateUsage] - deterministic cleanup boundary
+    anchor_stopped = asyncio.Event()
+
+    async def held_outcome(control: socket.socket) -> tuple[State | None, int | None]:
+        await anchor_stopped.wait()
+        return await real_outcome(control)
+
+    async def release_after_stop(tree: _Tree, grace: float, *, preserve: int | None = None) -> None:
+        await real_stop(tree, grace, preserve=preserve)
+        if preserve is None:
+            anchor_stopped.set()
+
+    monkeypatch.setattr(process, "_command_outcome", held_outcome)
+    monkeypatch.setattr(process, "_stop", release_after_stop)
+    result = run(tmp_path, launch("raise SystemExit(7)"), deadline=0.2)
+    assert result.state == "timed_out"
+    assert result.exit_code == 7
+    assert result.stop_confirmed
+
+
+def test_supervisor_fallback_without_closefrom(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real_launch = asyncio.create_subprocess_exec
+
+    async def portable_helper(*args: str, **kwargs: Any) -> asyncio.subprocess.Process:
+        code = (
+            "import os,runpy; os.__dict__.pop('POSIX_SPAWN_CLOSEFROM',None); "
+            f"runpy.run_path({args[3]!r},run_name='__main__')"
+        )
+        return await real_launch(args[0], "-I", "-S", "-c", code, *args[4:], **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", portable_helper)
+    result = run(
+        tmp_path, launch("import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()); sys.exit(7)", b"literal")
+    )
+    assert result.state == "response_failed" and result.exit_code == 7
+    assert result.stop_confirmed
+    assert (tmp_path / "stdout").read_bytes() == b"literal"
+
+
+def test_command_does_not_inherit_private_control_socket(tmp_path: Path) -> None:
+    code = """import os
+for fd in os.listdir('/proc/self/fd'):
+    try:
+        target = os.readlink('/proc/self/fd/' + fd)
+    except FileNotFoundError:
+        continue
+    if target.startswith('socket:'):
+        print(target)
+"""
+    result = run(tmp_path, launch(code))
+    assert result.state is None and result.stop_confirmed
+    assert (tmp_path / "stdout").read_bytes() == b""
+
+
 # A pre-set event must not spawn even a short-lived process with side effects.
 def test_already_cancelled_does_not_spawn(tmp_path: Path) -> None:
     cancel = threading.Event()
@@ -178,6 +268,57 @@ async def wait_for(path: Path) -> None:
     async with asyncio.timeout(5):
         while not path.exists() or not path.read_text():
             await asyncio.sleep(0.01)
+
+
+@pytest.mark.parametrize("runtime", ["python", "shell"])
+@pytest.mark.parametrize("closed_pipes", [False, True])
+@pytest.mark.parametrize("exit_code", [0, 7])
+def test_immediate_exit_before_ownership_observation_stops_children(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime: str, closed_pipes: bool, exit_code: int
+) -> None:
+    real_launch = asyncio.create_subprocess_exec
+    children: list[_Proc] = []
+
+    async def after_original_exit(*args: str, **kwargs: Any) -> asyncio.subprocess.Process:
+        proc = await real_launch(*args, **kwargs)
+        await wait_for(tmp_path / "leader.pid")
+        leader = int((tmp_path / "leader.pid").read_text())
+        # Hold delivery, not the command: the original CLI must be reaped before
+        # execute constructs its ownership tree. The supervisor must still live.
+        async with asyncio.timeout(2):
+            while _read_proc(leader) is not None:
+                await asyncio.sleep(0.001)
+        child = _read_proc(int((tmp_path / "child.pid").read_text()))
+        assert child is not None
+        children.append(child)
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", after_original_exit)
+    if runtime == "shell":
+        redirects = " >/dev/null 2>&1" if closed_pipes else ""
+        spec = LaunchSpec(
+            ("/bin/sh", "-c", f"echo $$ > leader.pid; sleep 60{redirects} & echo $! > child.pid; exit {exit_code}"),
+            b"",
+        )
+    else:
+        pipes = ", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL" if closed_pipes else ""
+        spec = launch(
+            "import os,subprocess,sys; open('leader.pid','w').write(str(os.getpid())); "
+            f"child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']{pipes}); "
+            f"open('child.pid','w').write(str(child.pid)); sys.exit({exit_code})"
+        )
+    try:
+        result = run(tmp_path, spec, deadline=3)
+        assert result.stop_confirmed
+        assert result.exit_code == exit_code
+        assert result.state == (None if exit_code == 0 else "response_failed")
+        assert result.elapsed_seconds < 2
+        assert all(not alive(child.pid) for child in children)
+    finally:
+        for child in children:
+            current = _read_proc(child.pid)
+            if current is not None and current.starttime == child.starttime and alive(child.pid):
+                os.kill(child.pid, signal.SIGKILL)
 
 
 # A normal leader exit is not completion when live children still hold the log pipes.

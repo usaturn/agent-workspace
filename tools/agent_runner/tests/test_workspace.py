@@ -2,6 +2,9 @@
 
 import asyncio
 import os
+import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -10,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.agent_runner import workspace
+from tools.agent_runner import process, workspace
 from tools.agent_runner.workspace import (
     WorkspaceError,
     _git,  # pyright: ignore[reportPrivateUsage] - exercise the bounded helper directly
@@ -111,7 +114,7 @@ def test_audit_detects_existing_dirty_content_edits(repository: Path, tmp_path: 
     else:
         path.write_text("dirty after!\n")
     assert changed_checkouts(before) == [str(external)]
-    assert all("dirty" not in value for value in before.values())
+    assert all(value is not None and "dirty" not in value for value in before.values())
 
 
 @pytest.mark.parametrize("mutation", ["delete", "add", "chmod", "index", "head"])
@@ -196,6 +199,64 @@ def test_audit_detects_submodule_dirty_content(repository: Path, tmp_path: Path)
     assert changed_checkouts(before) == [str(repository)]
 
 
+@pytest.mark.parametrize("kind", ["prunable", "locked", "broken_gitdir", "regular_file", "unreadable"])
+def test_unavailable_registered_checkout_is_a_warning(repository: Path, tmp_path: Path, kind: str) -> None:
+    external = create_worktree(repository, "HEAD", tmp_path / "unavailable")
+    if kind == "locked":
+        git(repository, "worktree", "lock", str(external))
+    if kind in ("prunable", "locked", "regular_file"):
+        shutil.rmtree(external)
+        if kind == "regular_file":
+            external.write_text("not a checkout")
+    elif kind == "broken_gitdir":
+        (external / ".git").write_text(f"gitdir: {tmp_path / 'missing-gitdir'}\n")
+    else:
+        external.chmod(0)
+    try:
+        before = snapshot_checkouts(repository)
+        assert before[str(external)] is None
+        assert before[str(repository)] is not None
+        assert changed_checkouts(before) == [str(external)]
+    finally:
+        if kind == "unreadable":
+            external.chmod(0o755)
+
+
+def test_checkout_recovered_after_snapshot_still_warns(repository: Path, tmp_path: Path) -> None:
+    external = create_worktree(repository, "HEAD", tmp_path / "recovered")
+    gitfile = external / ".git"
+    original = gitfile.read_bytes()
+    gitfile.write_text(f"gitdir: {tmp_path / 'missing-gitdir'}\n")
+    try:
+        before = snapshot_checkouts(repository)
+    finally:
+        gitfile.write_bytes(original)
+    assert changed_checkouts(before) == [str(external)]
+
+
+def test_unavailable_fingerprint_is_attempted_once(repository: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+
+    def unavailable(_: Path) -> str:
+        nonlocal calls
+        calls += 1
+        raise WorkspaceError()
+
+    monkeypatch.setattr(workspace, "_fingerprint", unavailable)
+    before = snapshot_checkouts(repository)
+    assert changed_checkouts(before) == [str(repository)]
+    assert calls == 1
+
+
+def test_registration_list_failure_still_stops_snapshot(repository: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def unavailable(*_: object) -> bytes:
+        raise WorkspaceError()
+
+    monkeypatch.setattr(workspace, "_git", unavailable)
+    with pytest.raises(WorkspaceError):
+        snapshot_checkouts(repository)
+
+
 # Missing subprocess timeouts allow repository helpers to hang even preflight.
 def test_git_helper_timeout_has_safe_diagnostics(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake_git = tmp_path / "git"
@@ -256,3 +317,40 @@ def test_async_preparation_uses_pinned_commit_and_safe_environment(
     monkeypatch.delenv("GIT_DIR")
     assert git(destination, "rev-parse", "HEAD") == commit
     assert subprocess.run(["git", "-C", str(destination), "symbolic-ref", "-q", "HEAD"]).returncode != 0
+
+
+def test_git_preparation_stops_term_resistant_child_of_exited_hook(repository: Path, tmp_path: Path) -> None:
+    identity = tmp_path / "hook-child.identity"
+    code = (
+        "import os,pathlib,signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); "
+        "pid=os.getpid(); start=pathlib.Path(f'/proc/{pid}/stat').read_bytes().rsplit(b')',1)[1].split()[19]; "
+        f"pathlib.Path({str(identity)!r}).write_text(str(pid)+' '+start.decode()); time.sleep(60)"
+    )
+    hook = repository / ".git" / "hooks" / "post-checkout"
+    hook.write_text(
+        f"#!/bin/sh\n{shlex.quote(sys.executable)} -c {shlex.quote(code)} &\n"
+        f"while [ ! -s {shlex.quote(str(identity))} ]; do sleep 0.01; done\n"
+    )
+    hook.chmod(0o755)
+    try:
+        result = asyncio.run(
+            workspace.prepare_worktree(
+                repository,
+                resolve_revision(repository),
+                tmp_path / "hook-worktree",
+                deadline_seconds=3,
+                cancel=threading.Event(),
+                stdout_path=tmp_path / "worktree.stdout.log",
+                stderr_path=tmp_path / "worktree.stderr.log",
+            )
+        )
+        assert result.state is None and result.exit_code == 0 and result.stop_confirmed
+        pid = int(identity.read_text().split()[0])
+        current = process._read_proc(pid)  # pyright: ignore[reportPrivateUsage] - real hook child evidence
+        assert current is None or current.state in ("Z", "X")
+    finally:
+        if identity.exists():
+            pid, start = map(int, identity.read_text().split())
+            current = process._read_proc(pid)  # pyright: ignore[reportPrivateUsage] - identity-safe fixture cleanup
+            if current is not None and current.starttime == start and current.state not in ("Z", "X"):
+                os.kill(pid, signal.SIGKILL)
