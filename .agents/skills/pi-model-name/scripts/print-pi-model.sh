@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Print the pi runtime-presented model identity.
+# Print the model identity the running agent runtime presents to this shell.
+# pi は PI_PROVIDER / PI_MODEL、DSH（dshccd / dshgo の pi-tui）は
+# DSH_PROVIDER / DSH_MODEL を提示する。
 # Strict by default: never falls back to session history for MODEL_NAME.
 set -euo pipefail
 
@@ -8,19 +10,24 @@ usage() {
 usage: print-pi-model.sh [--model|--provider|--json|--session] [--session-file PATH] [--allow-session-history]
 
   No flags:            print "provider/model" (e.g. "opencode-go/muse-spark-1.3-contributor")
-  --model:             print PI_MODEL only
-  --provider:          print PI_PROVIDER only
-  --json:              print {"provider":..., "model":..., "provenance":"runtime"}
-  --session:           print PI_SESSION_ID, PI_SESSION_FILE, PI_REASONING_LEVEL
-  --session-file PATH: cross-check this explicitly identified session JSONL
+  --model:             print the model id only (PI_MODEL or DSH_MODEL)
+  --provider:          print the provider only (PI_PROVIDER or DSH_PROVIDER)
+  --json:              print {"provider":..., "model":..., "provenance":"runtime"|"dsh-runtime"}
+  --session:           print the session id, session file, and reasoning level
+  --session-file PATH: pi only: cross-check this explicitly identified session JSONL
   --allow-session-history:
-                       informational only: when runtime vars are missing but
+                       pi only, informational: when runtime vars are missing but
                        a session file exists, print the last model_change
                        modelId as a reference value with a stderr warning.
                        File priority: --session-file, PI_SESSION_FILE,
                        PI_SUBAGENT_SESSION.
                        Never use this output as formal MODEL_NAME.
 USAGE
+}
+
+# provider / model の値を JSON 文字列として出力する。
+json_string() {
+  printf '%s' "$1" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))'
 }
 
 mode="full"
@@ -72,13 +79,41 @@ if [[ -n "$provider" && -n "$model" ]]; then
     model) printf '%s\n' "$model" ;;
     provider) printf '%s\n' "$provider" ;;
     json) printf '{"provider":%s,"model":%s,"provenance":"runtime","ok":true,"session_file":null,"selected":null,"observed":null,"conflicts":[],"warnings":[]}\n' \
-      "$(printf '%s' "$provider" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')" \
-      "$(printf '%s' "$model" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')" ;;
+      "$(json_string "$provider")" "$(json_string "$model")" ;;
     session)
       printf 'provider=%s\nmodel=%s\nsession_id=%s\nsession_file=%s\nreasoning=%s\n' \
         "$provider" "$model" "${PI_SESSION_ID:-}" "${PI_SESSION_FILE:-}" "${PI_REASONING_LEVEL:-}" ;;
   esac
   exit 0
+fi
+
+# DSH の pi-tui セッション（dshccd / dshgo）は、実行ごとの provider / model を
+# dsh-model-env プラグインが DSH_PROVIDER / DSH_MODEL として提示する。pi と同じく
+# ランタイムが提示した値だけを正式値とし、履歴・既定値・プロファイル設定へは
+# 落とさない。
+if [[ "${DSH_SHELL:-}" == "1" ]]; then
+  dsh_provider="${DSH_PROVIDER:-}"
+  dsh_model="${DSH_MODEL:-}"
+  if [[ -n "$dsh_provider" && -n "$dsh_model" ]]; then
+    if [[ -n "$explicit_session_file" ]]; then
+      cat >&2 <<'MSG'
+--session-file applies to pi sessions only. A DSH session presents its model
+identity for each shell call, so there is no pi session JSONL to cross-check.
+MSG
+      exit 2
+    fi
+    case "$mode" in
+      full) printf '%s/%s\n' "$dsh_provider" "$dsh_model" ;;
+      model) printf '%s\n' "$dsh_model" ;;
+      provider) printf '%s\n' "$dsh_provider" ;;
+      json) printf '{"provider":%s,"model":%s,"provenance":"dsh-runtime","ok":true,"session_file":null,"selected":null,"observed":null,"conflicts":[],"warnings":[]}\n' \
+        "$(json_string "$dsh_provider")" "$(json_string "$dsh_model")" ;;
+      session)
+        printf 'provider=%s\nmodel=%s\nsession_id=%s\nsession_file=\nreasoning=%s\n' \
+          "$dsh_provider" "$dsh_model" "${DSH_SESSION_ID:-}" "${DSH_REASONING_EFFORT:-}" ;;
+    esac
+    exit 0
+  fi
 fi
 
 session_file="${explicit_session_file:-${PI_SESSION_FILE:-${PI_SUBAGENT_SESSION:-}}}"
@@ -125,14 +160,24 @@ PY
       model) printf '%s\n' "$hist_model" ;;
       provider) printf '%s\n' "${hist_provider:-unknown}" ;;
       json) printf '{"provider":%s,"model":%s,"provenance":"session-history"}\n' \
-        "$(printf '%s' "${hist_provider:-unknown}" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')" \
-        "$(printf '%s' "$hist_model" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')" ;;
+        "$(json_string "${hist_provider:-unknown}")" "$(json_string "$hist_model")" ;;
       session)
         printf 'provider=%s\nmodel=%s\nsession_id=%s\nsession_file=%s\nreasoning=%s\nprovenance=session-history\n' \
           "${hist_provider:-unknown}" "$hist_model" "${PI_SESSION_ID:-}" "$session_file" "${PI_REASONING_LEVEL:-}" ;;
     esac
     exit 0
   fi
+fi
+
+if [[ "${DSH_SHELL:-}" == "1" ]]; then
+  cat >&2 <<'MSG'
+The DSH runtime presented no model facts (DSH_PROVIDER/DSH_MODEL) for this shell.
+This happens when the shell call has no calling agent, or when dsh-model-env is not
+mounted (for example the persistent bash of the pi-tui minimal preset).
+Stop and ask the user for the exact model identifier.
+Do not fall back to the launcher name, the profile configuration, or session history.
+MSG
+  exit 2
 fi
 
 cat >&2 <<'MSG'
