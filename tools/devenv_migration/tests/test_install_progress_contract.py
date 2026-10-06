@@ -66,7 +66,7 @@ STEP_LABELS = (
     "Removing npm:pi-distill (distillation retired)",
     "Installing the pi extensions",
     "Placing ~/.pi/agent/models.json",
-    "Placing the launchers (pigo / pigod / piccg / piccd / piga / pigs / pigl / pixg)",
+    "Placing the launchers (pigo / pigod / piccg / piccd / piga / pigs / pigl / pixg / pigemf / pigemp)",
     "Writing the pi-superagents launcher configs",
     "Installing DeepSeek Harness",
     "Placing the DSH launchers (dshccd / dshgo)",
@@ -462,7 +462,7 @@ def test_run_announces_every_step_and_completes(tmp_path: Path) -> None:
     assert [label for _, _, label in announced] == list(STEP_LABELS)
     assert "ERROR:" not in result.stderr
     # 関数単体だけでなく postCreate の完走でも runtime assets が配置されること。
-    for name in ("dshccd", "dshgo", "dsh-launcher.bash", "dshccd.patch.yml", "dshgo.patch.yml"):
+    for name in ("dshccd", "dshgo", "dsh-launcher.bash", "dshccd.patch.yml", "dshgo.patch.yml", "pigemf", "pigemp"):
         assert (tmp_path / "home/.local/bin" / name).read_bytes() == (DEVCONTAINER_DIR / name).read_bytes()
 
 
