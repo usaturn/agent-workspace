@@ -13,10 +13,9 @@ mkdir -p \
   "${HOME}/.config/gcloud" \
   "${HOME}/.local/share/devin" \
   "${HOME}/.config/devin" \
+  "${HOME}/.config/cursor" \
   "${HOME}/.local/share/cursor-agent"
 
 # Create required files
 touch \
-  "${HOME}/.claude.json",
-  "${HOME}/.config/cursor/auth.json"
-
+  "${HOME}/.claude.json"
