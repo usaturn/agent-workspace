@@ -1,0 +1,150 @@
+"""Cursor CLI (`agent -p`) adapter: stream-json events for identity and results."""
+
+import hashlib
+import json
+import re
+from pathlib import Path
+from typing import cast
+
+from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
+from tools.agent_runner.models import Identity, Receipt, State
+
+_AUTHENTICATION = re.compile(
+    r"(?i)(not logged in|login required|please log in|unauthorized|invalid api key|"
+    r"authentication (?:required|failed)|token expired)"
+)
+_APPROVAL = re.compile(r"(?i)(workspace trust required|trust the contents|approval required)")
+_SKILL_FILE = re.compile(r"(/[^\s\"'\\]+/skills/[^\s\"'\\]+/SKILL\.md)")
+
+
+def _prompt(context: AdapterContext) -> str:
+    parts = [context.request.prompt]
+    if context.request.result_shape == "json":
+        parts.append("Answer with a single JSON object as your final message.")
+    if context.role.skills:
+        names = ", ".join(context.role.skills)
+        parts.append(f"Use the following skills: {names}.")
+    return "\n\n".join(parts)
+
+
+def _event(line: str) -> dict[str, object] | None:
+    try:
+        value: object = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    return cast(dict[str, object], value) if isinstance(value, dict) else None
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _json_object(text: str) -> dict[str, object] | None:
+    stripped = text.strip()
+    try:
+        whole: object = json.loads(stripped)
+    except json.JSONDecodeError:
+        pass
+    else:
+        if isinstance(whole, dict) and whole:
+            return cast(dict[str, object], whole)
+    decoder = json.JSONDecoder()
+    found: dict[str, object] | None = None
+    for index, character in enumerate(text):
+        if character != "{":
+            continue
+        try:
+            value, _end = decoder.raw_decode(text[index:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict) and value:
+            found = cast(dict[str, object], value)
+    return found
+
+
+def _skill_versions(text: str) -> dict[str, str]:
+    versions: dict[str, str] = {}
+    for match in _SKILL_FILE.finditer(text):
+        path = Path(match.group(1))
+        if not path.is_file():
+            continue
+        try:
+            versions.setdefault(path.parent.name, hashlib.sha256(path.read_bytes()).hexdigest())
+        except OSError:
+            continue
+    return versions
+
+
+class _CursorAdapter:
+    capabilities = Capabilities()
+
+    def prepare(self, context: AdapterContext) -> LaunchSpec:
+        agent = context.agent
+        model = agent.model if agent.effort is None else f"{agent.model}[effort={agent.effort}]"
+        argv = [*agent.command, "-p", "--output-format", "stream-json", "--trust"]
+        argv += ["-f"] if context.role.writes else ["--mode", "ask"]
+        argv += ["--model", model, *agent.args]
+        return LaunchSpec(tuple(argv), _prompt(context).encode("utf-8"))
+
+    def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+        stdout = _read(stdout_path)
+        stderr = _read(stderr_path)
+        events = [e for e in (_event(line) for line in stdout.splitlines()) if e is not None]
+
+        session_id: str | None = None
+        model: str | None = None
+        for event in events:
+            if event.get("type") == "system" and event.get("subtype") == "init":
+                sid = event.get("session_id")
+                if isinstance(sid, str):
+                    session_id = sid
+                observed = event.get("model")
+                if isinstance(observed, str):
+                    model = observed
+                break
+        identity = Identity(model=model, session_id=session_id, skill_versions=_skill_versions(stdout))
+
+        def failed(state: State) -> AdapterOutcome:
+            return AdapterOutcome(identity=identity, state=state)
+
+        if _AUTHENTICATION.search(stdout) or _AUTHENTICATION.search(stderr):
+            return failed("awaiting_authentication")
+        if _APPROVAL.search(stdout) or _APPROVAL.search(stderr):
+            return failed("awaiting_approval")
+
+        result: str | None = None
+        errored = False
+        for event in events:
+            if event.get("type") != "result":
+                continue
+            if event.get("is_error") is True:
+                errored = True
+            candidate = event.get("result")
+            if isinstance(candidate, str):
+                result = candidate
+        if errored or result is None:
+            return failed("response_failed")
+        if context.request.result_shape == "json":
+            payload = _json_object(result)
+            if payload is None:
+                return failed("response_failed")
+        else:
+            if not result.strip():
+                return failed("response_failed")
+            payload = result
+        request = context.request
+        receipt = Receipt(
+            run_id=request.run_id,
+            request_id=request.request_id,
+            agent_id=request.agent_id,
+            role=request.role,
+            status="success",
+            payload=payload,
+        )
+        return AdapterOutcome(receipt=receipt, identity=identity)
+
+
+ADAPTER = _CursorAdapter()
