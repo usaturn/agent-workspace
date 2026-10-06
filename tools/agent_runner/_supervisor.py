@@ -10,6 +10,7 @@ import signal
 import socket
 import sys
 from collections.abc import Callable
+from pathlib import Path
 from types import FrameType
 
 
@@ -20,11 +21,18 @@ def _hold_anchor(_signal: int, _frame: FrameType | None) -> None:
 
 
 def _start_command(argv: list[str]) -> Callable[[], int]:
+    # Python may coerce LC_CTYPE at startup; /proc retains the original exec bytes.
+    env = {
+        os.fsdecode(name): os.fsdecode(value)
+        for entry in Path("/proc/self/environ").read_bytes().split(b"\0")
+        if entry
+        for name, value in [entry.split(b"=", 1)]
+    }
     if hasattr(os, "POSIX_SPAWN_CLOSEFROM"):
         pid = os.posix_spawnp(
             argv[0],
             argv,
-            os.environ,
+            env,
             file_actions=((os.POSIX_SPAWN_CLOSEFROM, 3),),
             setsigdef=(signal.SIGINT, signal.SIGTERM, signal.SIGPIPE, signal.SIGXFSZ),
         )
@@ -38,7 +46,7 @@ def _start_command(argv: list[str]) -> Callable[[], int]:
     # deadline, including Git preparation and fallback attempts.
     import subprocess
 
-    return subprocess.Popen(argv, close_fds=True).wait
+    return subprocess.Popen(argv, env=env, close_fds=True).wait
 
 
 def main() -> int:

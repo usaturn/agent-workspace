@@ -8,7 +8,9 @@ import subprocess
 import sys
 import threading
 import warnings
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
@@ -284,17 +286,132 @@ def test_unsupported_and_launch_failed_are_safe(repository: Path) -> None:
     assert "secret prompt" not in failed.model_dump_json()
 
 
-def test_role_deadline_covers_fallback_attempts(repository: Path) -> None:
+@pytest.mark.parametrize("deadline", [4.0, 8.0])
+def test_role_deadline_covers_fallback_attempts(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deadline: float
+) -> None:
+    now = 0.0
+    budgets: list[tuple[str, float]] = []
+
+    # Replace only runner's clock: asyncio and real process teardown keep real time.
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: now))
+
+    async def prepare(
+        repository: Path,
+        commit: str,
+        destination: Path,
+        *,
+        deadline_seconds: float,
+        cancel: threading.Event,
+        stdout_path: Path,
+        stderr_path: Path,
+        secrets: tuple[str, ...] = (),
+    ) -> ProcessResult:
+        nonlocal now
+        budgets.append(("prepare", deadline_seconds))
+        destination.mkdir()
+        stdout_path.write_bytes(b"")
+        stderr_path.write_bytes(b"")
+        now += deadline / 8
+        return ProcessResult(None, 0, True, deadline / 8)
+
+    async def execute(
+        spec: LaunchSpec,
+        *,
+        cwd: Path,
+        env: dict[str, str],
+        deadline_seconds: float,
+        stdout_path: Path,
+        stderr_path: Path,
+        cancel: threading.Event,
+        secrets: tuple[str, ...] = (),
+    ) -> ProcessResult:
+        nonlocal now
+        agent = json.loads(spec.stdin)["request"]["agent_id"]
+        budgets.append((agent, deadline_seconds))
+        stdout_path.write_bytes(b"")
+        stderr_path.write_bytes(b"")
+        # a exits without a receipt; b consumes the remaining shared budget.
+        elapsed = deadline / 4 if agent == "a" else deadline_seconds
+        now += elapsed
+        return ProcessResult(None if agent == "a" else "timed_out", 0, True, elapsed)
+
+    monkeypatch.setattr(runner, "prepare_worktree", prepare)
+    monkeypatch.setattr(runner, "execute", execute)
     batch = run_workflow(
-        configuration(fallback=["b", "c"], deadline=0.24),
+        configuration(fallback=["b", "c"], deadline=deadline),
         "audit",
         "prompt",
         repository,
-        adapter_loader=lambda _: FakeAdapter({"a": {"sleep": 0.14, "missing": True}, "b": {"sleep": 1}}),
+        output_dir=tmp_path / "artifacts",
+        adapter_loader=lambda _: FakeAdapter({"a": {"missing": True}}),
     )
-    assert batch.results[0].state == "timed_out"
-    assert [attempt.agent_id for attempt in batch.results[0].attempts] == ["a", "b"]
-    assert batch.elapsed_seconds < 1
+    result = batch.results[0]
+    assert result.state == "timed_out"
+    assert [(attempt.agent_id, attempt.state) for attempt in result.attempts] == [
+        ("a", "missing_result"),
+        ("b", "timed_out"),
+    ]
+    assert budgets == [
+        ("prepare", deadline),
+        ("a", deadline * 7 / 8),
+        ("prepare", deadline * 5 / 8),
+        ("b", deadline / 2),
+    ]
+    assert batch.elapsed_seconds == deadline
+
+
+@pytest.mark.parametrize("locale_source", ["default", "allowlist", "adapter"])
+def test_workflow_preserves_literal_environment(
+    repository: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    supervisor_bootstrap: Callable[[str], None],
+    locale_source: str,
+) -> None:
+    class EnvironmentAdapter(FakeAdapter):
+        def prepare(self, context: AdapterContext) -> LaunchSpec:
+            return LaunchSpec(("/usr/bin/env", "-0"), b"", env=self.env)
+
+        def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+            payload: dict[str, object] = {
+                os.fsdecode(name): os.fsdecode(value)
+                for entry in stdout_path.read_bytes().split(b"\0")
+                if entry
+                for name, value in [entry.split(b"=", 1)]
+            }
+            return AdapterOutcome(
+                Receipt(
+                    schema_version=context.request.schema_version,
+                    run_id=context.request.run_id,
+                    request_id=context.request.request_id,
+                    agent_id=context.request.agent_id,
+                    role=context.request.role,
+                    status="success",
+                    payload=payload,
+                )
+            )
+
+    monkeypatch.setenv("LC_CTYPE", "C")
+    monkeypatch.setenv("LANG", "POSIX")
+    config = configuration()
+    additions = {"LC_CTYPE": "C", "EMPTY": "", "TEXT": "日本語\nkey=value"} if locale_source == "adapter" else {}
+    if locale_source == "allowlist":
+        config.agents["a"].env = ["LC_CTYPE"]
+    batch = run_workflow(
+        config,
+        "audit",
+        "prompt",
+        repository,
+        output_dir=tmp_path / "artifacts",
+        adapter_loader=lambda _: EnvironmentAdapter(env=additions),
+    )
+    expected = {"PATH": os.defpath, "AGENT_RUNNER_DEPTH": "1"}
+    if locale_source == "allowlist":
+        expected["LC_CTYPE"] = "C"
+    expected.update(additions)
+    assert batch.state == "success" and batch.results[0].state == "success"
+    assert batch.results[0].attempts[-1].payload == expected
 
 
 def test_cancel_during_run_prevents_fallback(repository: Path) -> None:

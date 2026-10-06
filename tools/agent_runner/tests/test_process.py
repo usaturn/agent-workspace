@@ -7,7 +7,7 @@ import socket
 import sys
 import threading
 import tracemalloc
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -200,17 +200,75 @@ def test_buffered_original_exit_survives_anchor_reap(tmp_path: Path, monkeypatch
     assert result.stop_confirmed
 
 
-def test_supervisor_fallback_without_closefrom(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    real_launch = asyncio.create_subprocess_exec
-
-    async def portable_helper(*args: str, **kwargs: Any) -> asyncio.subprocess.Process:
-        code = (
-            "import os,runpy; os.__dict__.pop('POSIX_SPAWN_CLOSEFROM',None); "
-            f"runpy.run_path({args[3]!r},run_name='__main__')"
+@pytest.mark.parametrize(
+    "locale",
+    [
+        {},
+        {"LANG": "C"},
+        {"LANG": "POSIX"},
+        {"LC_CTYPE": "C"},
+        {"LC_ALL": "C"},
+        {"LANG": "C.UTF-8"},
+        {"LC_CTYPE": "C.UTF-8"},
+        {"LC_ALL": "C.UTF-8"},
+    ],
+)
+def test_supervisor_preserves_literal_environment(
+    tmp_path: Path, supervisor_bootstrap: Callable[[str], None], locale: dict[str, str]
+) -> None:
+    env = {
+        "PATH": os.defpath,
+        "OVERRIDE": "original",
+        "EMPTY": "",
+        "TEXT": "日本語\nkey=value",
+        "OPAQUE": os.fsdecode(b"\xff"),
+        **locale,
+    }
+    additions = {"OVERRIDE": "adapter=日本語", "ADAPTER_ONLY": "line\nwith=value"}
+    result = asyncio.run(
+        execute(
+            LaunchSpec(("/usr/bin/env", "-0"), b"", env=additions),
+            cwd=tmp_path,
+            env=env,
+            deadline_seconds=5,
+            stdout_path=tmp_path / "stdout",
+            stderr_path=tmp_path / "stderr",
+            cancel=threading.Event(),
         )
-        return await real_launch(args[0], "-I", "-S", "-c", code, *args[4:], **kwargs)
+    )
+    actual = {
+        os.fsdecode(name): os.fsdecode(value)
+        for entry in (tmp_path / "stdout").read_bytes().split(b"\0")
+        if entry
+        for name, value in [entry.split(b"=", 1)]
+    }
+    assert result.state is None and result.exit_code == 0 and result.stop_confirmed
+    assert actual == {**env, **additions}
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", portable_helper)
+
+def test_supervisor_rejects_unreadable_original_environment(
+    tmp_path: Path, supervisor_bootstrap: Callable[[str], None]
+) -> None:
+    supervisor_bootstrap(
+        "\nimport io\n"
+        "real_open = io.open\n"
+        "def checked_open(path, *args, **kwargs):\n"
+        "    if os.fspath(path) == '/proc/self/environ':\n"
+        "        raise OSError('PRIVATE_ENV_ERROR')\n"
+        "    return real_open(path, *args, **kwargs)\n"
+        "io.open = checked_open\n"
+    )
+    marker = tmp_path / "started"
+    result = run(tmp_path, LaunchSpec(("/usr/bin/touch", str(marker)), b""))
+    assert result.state == "launch_failed" and result.stop_confirmed
+    assert not marker.exists()
+    assert (tmp_path / "stdout").read_bytes() == b""
+    assert (tmp_path / "stderr").read_bytes() == b""
+
+
+def test_supervisor_launch_paths_preserve_stdin_and_exit(
+    tmp_path: Path, supervisor_bootstrap: Callable[[str], None]
+) -> None:
     result = run(
         tmp_path, launch("import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()); sys.exit(7)", b"literal")
     )
