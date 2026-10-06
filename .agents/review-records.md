@@ -213,11 +213,15 @@ Decided findings にある指摘は、この巡の入力に含めない（判断
 
 ### 6.2 フィールド
 
+v2 は `planner.provenance` と全 `seats[].provenance` を必須とする。agent_id / role / provider / effort / session_id / cli_version / run_id / request_id / skills の全キー、unknown の扱い、スキルの path / SHA-256 は [review-findings 3.1節](review-findings.md#31-v2-の実行識別情報provenance) と同じ。planner の既存 agent_id はモデルから作るコメントマーカーであり、provenance.agent_id（runner の実担当または self）とは別物。model/runtime と既存の採否・停止の意味は変えない。
+
+v2 の識別情報は render → extract → fold の間で保持する。fold の rounds に元の planner / seats を残す。v1/v2 混在の集約は v2 を返す。輸送用の HTML ブロックの v1 マーカーは維持し、中の JSON の schema で版を区別する。既存の記入例は架空の v1 として残す。
+
 最上位:
 
 | キー | 型 | 必須 | 内容 |
 | --- | --- | --- | --- |
-| `schema` | `"review-records/v1"` | 必須 | 形式の版 |
+| `schema` | 新規 `"review-records/v2"`、既存 `"review-records/v1"` | 必須 | 形式の版。v1 の読取り・検査を維持し、知らない版は拒否する |
 | `pr` | `{"repository": "owner/name", "number": 整数}` | 必須 | PR が存在するリポジトリと、PR の番号（1 以上） |
 | `round` | 整数（1 以上） | 必須 | 巡の番号。記録を持つ巡の通し番号で、前の巡の最大の番号 + 1 |
 | `reviewed_head` | 40 桁か 64 桁の 16 進 | 必須 | この巡でレビューと判断の対象にした HEAD |

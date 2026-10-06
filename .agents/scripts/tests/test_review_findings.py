@@ -225,6 +225,106 @@ def planning() -> dict[str, Any]:
     }
 
 
+def provenance(agent: str = "self", role: str = "verify", effort: str = "high") -> dict[str, Any]:
+    return {
+        "agent_id": agent,
+        "role": role,
+        "provider": "example-provider",
+        "effort": effort,
+        "session_id": "example-session",
+        "cli_version": "1.2.3",
+        "run_id": "example-run",
+        "request_id": "example-request",
+        "skills": [{"path": ".agents/skills/example/SKILL.md", "sha256": SHA}],
+    }
+
+
+def actor(agent: str = "self", role: str = "implement") -> dict[str, Any]:
+    return {"model": "example-model", "runtime": "pi", "provenance": provenance(agent, role)}
+
+
+def document_v2(kind: str = "verified") -> dict[str, Any]:
+    value = {"candidates": candidates, "verified": verified, "planning": planning}[kind]()
+    value["schema"] = "review-findings/v2"
+    owner = {"candidates": "reviewer", "verified": "verifier", "planning": "planner"}[kind]
+    value[owner]["provenance"] = provenance(
+        role={"candidates": "find", "verified": "verify", "planning": "decide"}[kind]
+    )
+    if kind != "planning":
+        value["timing"]["waiting_seconds"] = 12
+        value[owner]["provenance"]["skills"] = [copy.deepcopy(value["skill"])]
+    if kind == "verified":
+        for entry in value["inputs"]:
+            entry["provenance"] = provenance(entry["model"], "find")
+            entry["waiting_seconds"] = 10
+        for entry, original in zip(value["accuracy"]["reviewers"], value["inputs"], strict=True):
+            entry["provenance"] = copy.deepcopy(original["provenance"])
+        value["inputs"][1]["waiting_seconds"] = None
+    if kind == "planning":
+        value["activities"] = [{"stage": "implement", "actor": actor(), "seconds": 50.5, "waiting_seconds": 10}]
+        value["rework"] = []
+    return value
+
+
+@pytest.mark.parametrize("kind", ["candidates", "verified", "planning"])
+def test_v2_document_accepts_observed_identity_and_real_activities(kind: str) -> None:
+    value = document_v2(kind)
+    assert review_findings.validate_document(value) == value
+
+
+@pytest.mark.parametrize("kind,owner", [("candidates", "reviewer"), ("verified", "verifier"), ("planning", "planner")])
+def test_v2_document_requires_owner_provenance(kind: str, owner: str) -> None:
+    value = document_v2(kind)
+    del value[owner]["provenance"]
+    with pytest.raises(review_findings.FindingsError, match=owner + ".provenance"):
+        review_findings.validate_document(value)
+
+
+@pytest.mark.parametrize("bad", [-1, True, float("inf"), float("nan"), "5"])
+def test_v2_activity_rejects_invalid_duration(bad: object) -> None:
+    value = document_v2("planning")
+    value["activities"][0]["seconds"] = bad
+    with pytest.raises(review_findings.FindingsError, match="activities.*seconds"):
+        review_findings.validate_document(value)
+
+
+def test_v2_timing_distinguishes_unknown_zero_and_waiting_overrun() -> None:
+    value = document_v2("candidates")
+    value["timing"].update(seconds=None, waiting_seconds=None)
+    review_findings.validate_document(value)
+    value["timing"].update(seconds=0, waiting_seconds=0)
+    review_findings.validate_document(value)
+    value["timing"]["waiting_seconds"] = 1
+    with pytest.raises(review_findings.FindingsError, match="waiting_seconds"):
+        review_findings.validate_document(value)
+
+
+def test_v2_input_and_accuracy_cannot_claim_different_sessions() -> None:
+    value = document_v2()
+    value["accuracy"]["reviewers"][0]["provenance"]["session_id"] = "other-session"
+    with pytest.raises(review_findings.FindingsError, match="provenance"):
+        review_findings.validate_document(value)
+
+
+def test_v2_source_must_resolve_to_the_input_head() -> None:
+    value = document_v2()
+    value["findings"][0]["sources"][0] = "claude-opus-5-5#H-1@000000000000"
+    with pytest.raises(review_findings.FindingsError, match="sources"):
+        review_findings.validate_document(value)
+
+
+def test_v2_rework_links_require_a_real_implementation_actor() -> None:
+    value = document_v2("planning")
+    implementation = actor()
+    value["rework"] = [
+        {"source": f"example-model#H-1@{HEAD[:12]}", "implementation": implementation, "detected_stage": "self_review"}
+    ]
+    review_findings.validate_document(value)
+    del implementation["provenance"]["session_id"]
+    with pytest.raises(review_findings.FindingsError, match="session_id"):
+        review_findings.validate_document(value)
+
+
 def statement_candidates_document() -> dict[str, Any]:
     return {
         "schema": "review-findings/v1",
@@ -383,7 +483,7 @@ def test_cli_validate_fix_check_without_candidates_file_fails(
 @pytest.mark.parametrize(
     ("factory", "mutation", "expected"),
     [
-        (candidates, _set("review-findings/v2", "schema"), "schema: must be"),
+        (candidates, _set("review-findings/v999", "schema"), "schema: must be"),
         (candidates, _set("notes", "kind"), "kind: must be one of"),
         (candidates, _set("model", "source"), "source: must be one of"),
         (candidates, _drop("findings", 0, "property"), "findings[0].property: required"),

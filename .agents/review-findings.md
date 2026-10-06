@@ -1,4 +1,4 @@
-# review-findings v1: レビューの候補一覧・確認済みの一覧・工程の記録
+# review-findings v1 / v2: レビューの候補一覧・確認済みの一覧・工程の記録
 
 レビューを「探す（pr-review）」「確かめてまとめる（review-verify）」「決めて直す（review-fix-planning）」の 3 つの工程に分けたときに、工程の間で受け渡す JSON の形式である（Issue #547）。形式の定義はこの文書にだけ書く。検査は `.agents/scripts/review_findings.py` が行う。
 
@@ -44,13 +44,47 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 
 | キー | 値 |
 | --- | --- |
-| `schema` | `"review-findings/v1"`。知らない版は拒否する |
+| `schema` | 新規記録は `"review-findings/v2"`。既存の `"review-findings/v1"` も読む。文書の機械的候補は v1 のまま。知らない版は拒否する |
 | `kind` | `"candidates"`・`"verified"`・`"planning"`・`"statement_candidates"` |
 | `pr` | `{"repository": "owner/name", "number": 1}` |
 | HEAD | 40 文字（SHA-256 のリポジトリでは 64 文字）の小文字の hex。短い形は 12 文字か `unknown` |
 | 指摘の参照 | `<レビューファイル名から .md を除いたもの>#<指摘 ID>@<検出 HEAD の 12 文字か unknown>`。判断の記録（review-records 2.1 節）の `sources` と同じ書き方。段階2 の一覧にある `.md` 付きの参照も、`stats` は同じ指摘として数える |
 | 時刻 | UTC の `YYYY-MM-DDTHH:MM:SSZ` |
 | 文字列 | 空でなく、タブと改行以外の制御文字を含まない |
+
+### 3.1 v2 の実行識別情報（`provenance`）
+
+v2 は `reviewer`・`verifier`・`planner`・`inputs[]`・`accuracy.reviewers[]` に `provenance` を必須とする。既存の `model`・`runtime` は残す。以下のキーは全て必須、未知キーは禁止。
+
+| キー | 値 |
+| --- | --- |
+| `agent_id` | 実担当の runner agent_id、司令塔自身なら `self`、未観測なら `unknown` |
+| `role` | 実際に割り当てた役割名。runner の汎用 role 名をそのまま書ける |
+| `provider`・`effort`・`session_id`・`cli_version` | 実測値。取れなければ `unknown` |
+| `run_id`・`request_id` | runner の BatchResult / Result の値。非 runner 実行で取れなければ `unknown` |
+| `skills` | 実際に読んだスキルの `[{"path", "sha256"}]`。同じ path の重複禁止。hash は64桁の小文字hexか `unknown` |
+
+識別文字列は空白のみ・制御文字・HTMLコメントのマーカーを含めない。スキル無しは `[]`、読み込みを観測できない場合は `[{"path":"unknown","sha256":"unknown"}]`。主要 `skill` は実担当の `provenance.skills` に含める。
+
+runner の Identity の null を `unknown`、skill_versions map を skills 配列に対応付ける（定義元: `tools/agent_runner/interfaces.rst`）。要求した設定を実測値として写さない。fallback は requested_agent ではなく actual_agent と実際の Attempt の identity を使う。非 runner 実行も推測せず未観測を明示する。
+
+架空の実担当の例（これを各 agent 欄の `provenance` に置く）:
+
+```json
+{
+  "agent_id": "self",
+  "role": "decide",
+  "provider": "example-provider",
+  "effort": "high",
+  "session_id": "example-session",
+  "cli_version": "1.2.3",
+  "run_id": "unknown",
+  "request_id": "unknown",
+  "skills": [{"path": ".agents/skills/example/SKILL.md", "sha256": "unknown"}]
+}
+```
+
+v2 の `timing` は `started_at`・`finished_at`・`seconds`・`waiting_seconds`。秒数は有限の非負数か null（不明）。seconds は待ちを含む経過時間、waiting_seconds はその内数で既知なら seconds 以下。終了時刻は開始より前にしない。0秒は実測ゼロであり不明ではない。v1 の整数による秒数は従来どおり。
 
 review-records 4.2 節のラベルとの対応:
 
@@ -74,7 +108,7 @@ pr-review のレビュアーが、レビューファイルと同じ指摘を書�
 | `source` | ○ | `"reviewer"` か `"markdown"` |
 | `pr`・`reviewed_head` | ○ | 対象の PR と HEAD（`reviewer` では 40 文字） |
 | `base` | reviewer で ○ | merge-base |
-| `reviewer` | ○ | `{"model", "runtime", "review_file"}`。`review_file` は `<model>.md` |
+| `reviewer` | ○ | `{"model", "runtime", "review_file"}`。v2 は `provenance`（3.1節）も必須。`review_file` は `<model>.md` |
 | `skill` | reviewer で ○ | その実行で読んだ SKILL.md の `{"path"（リポジトリ相対）, "sha256"}`。レビュアーが自分で求める |
 | `timing` | reviewer で ○ | `{"started_at", "finished_at", "seconds"}`。レビューファイルの `Review timing` と同じ値 |
 | `coverage` | reviewer で ○ | `{"read": [読んだ範囲], "checks": [{"command", "result"}], "declined": [{"target", "reason"}]}`。`declined` は判断しなかったもの（読まなかった・確かめなかった範囲）で、無ければ空の配列（「無し」と明示したことになる） |
@@ -619,14 +653,19 @@ review-fix-planning が、サイクルの最後（状況コメントの投稿の
 | キー | 内容 |
 | --- | --- |
 | `pr`・`reviewed_head` | 対象の PR と、計画に使った HEAD |
-| `planner` | `{"model", "runtime"}` |
+| `planner` | `{"model", "runtime"}`。v2 は `provenance`（3.1節）も必須 |
 | `verified_file` | 入力にした確認済みの一覧（`verified/<12 文字>.json`） |
 | `stages` | `{"decide_seconds", "fix_seconds", "fix_check_seconds": [試すたびの秒数]}`。行っていない工程は null か空の配列 |
 | `fix_checks` | `[{"file": 修正の確認の一覧, "blocking_fixes": push を止めた Fix の数}]` |
 | `outcome` | 判断の記録と同じ値（`awaiting_approval`・`fixes_pushed`・`no_fix_needed`・`stopped_*`） |
 | `comment_id` | 投稿した状況コメントの ID。投稿していなければ null |
 
-採否と確認済みの一覧は、判断の記録の `sources` と確認済みの一覧の `sources`（同じ指摘の参照）で突き合わせる。判断の記録の形式に項目は足さない。
+v2 は `activities` と `rework` も必須にする。既存 `stages` は互換の要約として残すが、v2 の集計は activities だけを使う。
+
+- `activities[]`: `{"stage", "actor", "seconds", "waiting_seconds"}`。stage は find / verify / decide / implement / self_review / fix_check / pre_push_review。actor は `{"model", "runtime", "provenance"}`。実際に行った工程を担当ごと・試行ごとに書く。行っていない工程は省く。self は agent_id に書く。時間は3.1節と同じ。
+- `rework[]`: `{"source", "implementation", "detected_stage"}`。source は指摘の参照、implementation は実装担当の `{"model", "runtime", "provenance"}`。detected_stage は self_review / fix_check / pre_push_review / next_cycle。因果を確認できたものだけを書く。不明な担当を推測しない。
+
+採否は判断の記録の sources と確認済みの一覧の sources で照合する。判断の記録にも v2 の識別情報を保存する（review-records 6.2節）。
 
 <!-- review-findings:example planning -->
 
@@ -694,5 +733,5 @@ uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" stats 
 
 - 候補一覧の無いレビュアー（旧形式、PR 修正ループ、JSON を保存できなかったとき）は、review-verify が `from-markdown` で読み、`inputs[].input_kind` を `markdown` にする。
 - PR 修正ループ（`LOOP_CONTEXT_V1=`）は、このファイルを作らず、読まない。loop への組み込みは別の Issue で扱う。
-- 互換の無い変更は `review-findings/v2` にする。`review_findings.py` は知らない版を拒否する。
+- 新規の candidates / verified / planning は v2 にし、3.1節の識別情報を必須にする。既存 v1 は無変換で読み、検査条件も維持する。`from-markdown` は旧資料の読み取りなので v1、`statement-candidates` の出力も v1 のまま。スキルが新規項目を書く変更は #562 / #568 / #569 が担当する。知らない版は拒否する。
 - 記入例を変えたら `.agents/scripts/tests/test_review_findings.py` を実行する。

@@ -16,7 +16,9 @@ JSON の検査・Markdown からの読み取り・突き合わせ・集計を、
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import math
 import os
 import re
 import subprocess
@@ -28,6 +30,17 @@ from pathlib import Path
 from typing import Any, cast
 
 SCHEMA_ID = "review-findings/v1"
+PROVENANCE_SCHEMA_ID = "review-findings/v2"
+
+# standalone CLI と importlib を使う利用者の両方から同じ検査を読む。
+_records_spec = importlib.util.spec_from_file_location(
+    "_review_provenance_records", Path(__file__).with_name("review_records.py")
+)
+assert _records_spec is not None and _records_spec.loader is not None
+_records = importlib.util.module_from_spec(_records_spec)
+_records_spec.loader.exec_module(_records)
+
+STAGES = ("find", "verify", "decide", "implement", "self_review", "fix_check", "pre_push_review")
 
 KINDS = ("candidates", "verified", "planning", "statement_candidates")
 SOURCES = ("reviewer", "markdown")
@@ -237,21 +250,62 @@ def _check_skill(problems: _Problems, value: object) -> None:
         _pattern(problems, "skill.sha256", skill["sha256"], _SHA256, "a 64-character lowercase hex SHA-256")
 
 
-def _check_timing(problems: _Problems, value: object) -> None:
+def _check_seconds(problems: _Problems, where: str, value: object) -> None:
+    if value is not None and (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or (isinstance(value, float) and not math.isfinite(value))
+        or value < 0
+    ):
+        problems.add(where, "must be finite non-negative seconds or null")
+
+
+def _check_duration(problems: _Problems, where: str, value: Mapping[str, object]) -> None:
+    for key in ("seconds", "waiting_seconds"):
+        if key in value:
+            _check_seconds(problems, f"{where}.{key}", value[key])
+    elapsed, waiting = value.get("seconds"), value.get("waiting_seconds")
+    if isinstance(elapsed, (int, float)) and isinstance(waiting, (int, float)) and waiting > elapsed:
+        problems.add(f"{where}.waiting_seconds", "must not exceed seconds")
+
+
+def _check_timing(problems: _Problems, value: object, *, v2: bool = False) -> None:
     timing = _object(problems, "timing", value)
     if timing is None:
         return
-    keys = frozenset({"started_at", "finished_at", "seconds"})
+    keys = frozenset({"started_at", "finished_at", "seconds"} | ({"waiting_seconds"} if v2 else set()))
     _keys(problems, "timing", timing, keys, keys)
     for key in ("started_at", "finished_at"):
         if key in timing and not _valid_time(timing[key]):
             problems.add(f"timing.{key}", "must be a UTC time like 2026-10-05T04:48:47Z")
-    if "seconds" in timing:
+    if v2:
+        _check_duration(problems, "timing", timing)
+        if (
+            _valid_time(timing.get("started_at"))
+            and _valid_time(timing.get("finished_at"))
+            and cast(str, timing["finished_at"]) < cast(str, timing["started_at"])
+        ):
+            problems.add("timing.finished_at", "must not precede started_at")
+    elif "seconds" in timing:
         _count(problems, "timing.seconds", timing["seconds"])
 
 
-def _check_agent(problems: _Problems, where: str, value: object) -> None:
-    _record(problems, where, value, texts=("model", "runtime"))
+def _check_agent(
+    problems: _Problems, where: str, value: object, *, v2: bool = False, texts: Sequence[str] = ("model", "runtime")
+) -> dict[str, object] | None:
+    agent = _object(problems, where, value)
+    if agent is None:
+        return None
+    keys = frozenset(texts)
+    if v2:
+        keys = keys | {"provenance"}
+    _keys(problems, where, agent, frozenset(keys), frozenset(keys))
+    for key in texts:
+        if key in agent:
+            _text(problems, f"{where}.{key}", agent[key])
+    if v2:
+        problems.items.extend(_records.provenance_problems(agent.get("provenance"), f"{where}.provenance"))
+    return agent
 
 
 def _check_reproduction_attempt(problems: _Problems, where: str, value: object) -> None:
@@ -470,13 +524,19 @@ def _check_candidates(problems: _Problems, document: Mapping[str, object]) -> No
     if "base" in document:
         _pattern(problems, "base", document["base"], _FULL_HEAD, "a full commit hash")
     if "reviewer" in document:
-        reviewer = _record(problems, "reviewer", document["reviewer"], texts=("model", "runtime", "review_file"))
+        reviewer = _check_agent(
+            problems,
+            "reviewer",
+            document["reviewer"],
+            v2=document.get("schema") == PROVENANCE_SCHEMA_ID,
+            texts=("model", "runtime", "review_file"),
+        )
         if reviewer is not None and "review_file" in reviewer:
             _pattern(problems, "reviewer.review_file", reviewer["review_file"], _REVIEW_FILE, "<model>.md")
     if "skill" in document:
         _check_skill(problems, document["skill"])
     if "timing" in document:
-        _check_timing(problems, document["timing"])
+        _check_timing(problems, document["timing"], v2=document.get("schema") == PROVENANCE_SCHEMA_ID)
     if "coverage" in document:
         _check_coverage_candidates(problems, document["coverage"])
     if "findings" in document:
@@ -613,8 +673,11 @@ def _check_verified_finding(problems: _Problems, where: str, value: object, *, m
         _boolean(problems, f"{where}.late_detection", finding["late_detection"])
 
 
-def _check_inputs(problems: _Problems, value: object) -> None:
-    keys = frozenset({"review_file", "model", "runtime", "input_kind", "findings_file", "reviewed_head", "stale"})
+def _check_inputs(problems: _Problems, value: object, *, v2: bool = False) -> None:
+    keys = frozenset(
+        {"review_file", "model", "runtime", "input_kind", "findings_file", "reviewed_head", "stale"}
+        | ({"provenance", "waiting_seconds"} if v2 else set())
+    )
     for index, item in enumerate(_items(problems, "inputs", value)):
         where = f"inputs[{index}]"
         entry = _object(problems, where, item)
@@ -639,6 +702,10 @@ def _check_inputs(problems: _Problems, value: object) -> None:
             _pattern(problems, f"{where}.reviewed_head", entry["reviewed_head"], _SHORT_HEAD, "12 hex or unknown")
         if "stale" in entry:
             _boolean(problems, f"{where}.stale", entry["stale"])
+        if v2:
+            problems.items.extend(_records.provenance_problems(entry.get("provenance"), f"{where}.provenance"))
+            if "waiting_seconds" in entry:
+                _check_seconds(problems, f"{where}.waiting_seconds", entry["waiting_seconds"])
 
 
 def _check_coverage_verified(problems: _Problems, value: object) -> None:
@@ -655,14 +722,16 @@ def _check_coverage_verified(problems: _Problems, value: object) -> None:
             _record(problems, f"coverage.remaining[{index}]", item, texts=("target", "reason"))
 
 
-def _check_accuracy(problems: _Problems, value: object, finding_ids: Sequence[str]) -> None:
+def _check_accuracy(problems: _Problems, value: object, finding_ids: Sequence[str], *, v2: bool = False) -> None:
     accuracy = _object(problems, "accuracy", value)
     if accuracy is None:
         return
     keys = frozenset({"reviewers", "find_seconds", "verify_seconds"})
     _keys(problems, "accuracy", accuracy, keys, keys)
     counts = ("candidates", "confirmed", "not_reproduced", "unverified", "missed")
-    reviewer_keys = frozenset({"review_file", "model", "runtime", "skill_sha256", "unique", *counts})
+    reviewer_keys = frozenset(
+        {"review_file", "model", "runtime", "skill_sha256", "unique", *counts} | ({"provenance"} if v2 else set())
+    )
     if "reviewers" in accuracy:
         for index, item in enumerate(_items(problems, "accuracy.reviewers", accuracy["reviewers"])):
             where = f"accuracy.reviewers[{index}]"
@@ -670,6 +739,8 @@ def _check_accuracy(problems: _Problems, value: object, finding_ids: Sequence[st
             if reviewer is None:
                 continue
             _keys(problems, where, reviewer, reviewer_keys, reviewer_keys)
+            if v2:
+                problems.items.extend(_records.provenance_problems(reviewer.get("provenance"), f"{where}.provenance"))
             if "review_file" in reviewer:
                 _pattern(problems, f"{where}.review_file", reviewer["review_file"], _REVIEW_FILE, "<model>.md")
             for key in ("model", "runtime"):
@@ -689,10 +760,15 @@ def _check_accuracy(problems: _Problems, value: object, finding_ids: Sequence[st
         for name, amount in (seconds or {}).items():
             if _REVIEW_FILE.fullmatch(name) is None:
                 problems.add(f"accuracy.find_seconds.{name}", "key must be <model>.md")
-            if amount is not None:
+            if v2:
+                _check_seconds(problems, f"accuracy.find_seconds.{name}", amount)
+            elif amount is not None:
                 _count(problems, f"accuracy.find_seconds.{name}", amount)
     if "verify_seconds" in accuracy:
-        _count(problems, "accuracy.verify_seconds", accuracy["verify_seconds"])
+        if v2:
+            _check_seconds(problems, "accuracy.verify_seconds", accuracy["verify_seconds"])
+        else:
+            _count(problems, "accuracy.verify_seconds", accuracy["verify_seconds"])
 
 
 def _check_statement_section(problems: _Problems, value: object, reviewed_head: object) -> None:
@@ -756,11 +832,11 @@ def _check_verified(problems: _Problems, document: Mapping[str, object]) -> None
         if key in document:
             _pattern(problems, key, document[key], _FULL_HEAD, "a full commit hash")
     if "verifier" in document:
-        _check_agent(problems, "verifier", document["verifier"])
+        _check_agent(problems, "verifier", document["verifier"], v2=document.get("schema") == PROVENANCE_SCHEMA_ID)
     if "skill" in document:
         _check_skill(problems, document["skill"])
     if "timing" in document:
-        _check_timing(problems, document["timing"])
+        _check_timing(problems, document["timing"], v2=document.get("schema") == PROVENANCE_SCHEMA_ID)
     if "fix_check" in document:
         if mode != "fix_check":
             problems.add("fix_check", "allowed only when mode is fix_check")
@@ -786,7 +862,7 @@ def _check_verified(problems: _Problems, document: Mapping[str, object]) -> None
     elif mode == "fix_check":
         problems.add("statement_candidates", "required when mode is fix_check")
     if "inputs" in document:
-        _check_inputs(problems, document["inputs"])
+        _check_inputs(problems, document["inputs"], v2=document.get("schema") == PROVENANCE_SCHEMA_ID)
     if "coverage" in document:
         _check_coverage_verified(problems, document["coverage"])
     finding_ids: list[str] = []
@@ -796,7 +872,7 @@ def _check_verified(problems: _Problems, document: Mapping[str, object]) -> None
             _check_verified_finding(problems, f"findings[{index}]", item, mode=mode)
         finding_ids = _check_unique_ids(problems, findings, "findings")
     if "accuracy" in document:
-        _check_accuracy(problems, document["accuracy"], finding_ids)
+        _check_accuracy(problems, document["accuracy"], finding_ids, v2=document.get("schema") == PROVENANCE_SCHEMA_ID)
 
 
 def _check_planning(problems: _Problems, document: Mapping[str, object]) -> None:
@@ -814,13 +890,16 @@ def _check_planning(problems: _Problems, document: Mapping[str, object]) -> None
             "comment_id",
         }
     )
+    if document.get("schema") == PROVENANCE_SCHEMA_ID:
+        keys = keys | {"activities", "rework"}
+        _check_activities(problems, document)
     _keys(problems, "", document, keys, keys)
     if "pr" in document:
         _check_pr(problems, document["pr"])
     if "reviewed_head" in document:
         _pattern(problems, "reviewed_head", document["reviewed_head"], _FULL_HEAD, "a full commit hash")
     if "planner" in document:
-        _check_agent(problems, "planner", document["planner"])
+        _check_agent(problems, "planner", document["planner"], v2=document.get("schema") == PROVENANCE_SCHEMA_ID)
     if "verified_file" in document:
         _pattern(problems, "verified_file", document["verified_file"], _VERIFIED_FILE, "verified/<12 hex>.json")
     if "stages" in document:
@@ -856,6 +935,94 @@ def _check_planning(problems: _Problems, document: Mapping[str, object]) -> None
             not isinstance(comment_id, int) or isinstance(comment_id, bool) or comment_id < 1
         ):
             problems.add("comment_id", "must be a positive integer or null")
+
+
+def _check_activities(problems: _Problems, document: Mapping[str, object]) -> None:
+    for index, item in enumerate(_items(problems, "activities", document.get("activities"))):
+        where = f"activities[{index}]"
+        activity = _object(problems, where, item)
+        if activity is None:
+            continue
+        keys = frozenset({"stage", "actor", "seconds", "waiting_seconds"})
+        _keys(problems, where, activity, keys, keys)
+        _choice(problems, f"{where}.stage", activity.get("stage"), STAGES)
+        _check_agent(problems, f"{where}.actor", activity.get("actor"), v2=True)
+        _check_duration(problems, where, activity)
+    for index, item in enumerate(_items(problems, "rework", document.get("rework"))):
+        where = f"rework[{index}]"
+        link = _object(problems, where, item)
+        if link is None:
+            continue
+        keys = frozenset({"source", "implementation", "detected_stage"})
+        _keys(problems, where, link, keys, keys)
+        _pattern(problems, f"{where}.source", link.get("source"), _FINDING_REF, "a finding reference")
+        _check_agent(problems, f"{where}.implementation", link.get("implementation"), v2=True)
+        _choice(
+            problems,
+            f"{where}.detected_stage",
+            link.get("detected_stage"),
+            ("self_review", "fix_check", "pre_push_review", "next_cycle"),
+        )
+
+
+def _check_provenance_links(problems: _Problems, document: Mapping[str, object]) -> None:
+    """同じ記録の中で識別情報の写しと出典を照合する。v1は変更しない。"""
+    owner = _mapping(document.get("reviewer") if document.get("kind") == "candidates" else document.get("verifier"))
+    skill = _mapping(document.get("skill"))
+    metadata = _mapping((owner or {}).get("provenance"))
+    read_skills = _array((metadata or {}).get("skills"))
+    if skill is not None and read_skills is not None and skill not in read_skills:
+        problems.add("skill", "must occur in owner provenance.skills")
+    if document.get("kind") != "verified":
+        return
+    inputs: dict[str, dict[str, object]] = {}
+    for index, item in enumerate(_array(document.get("inputs")) or []):
+        entry = _mapping(item)
+        name = (entry or {}).get("review_file")
+        if entry is None or not isinstance(name, str):
+            continue
+        if name in inputs:
+            problems.add(f"inputs[{index}].review_file", "duplicate input file")
+        inputs[name] = entry
+    accuracy = _mapping(document.get("accuracy")) or {}
+    seen: set[str] = set()
+    find_seconds = _mapping(accuracy.get("find_seconds")) or {}
+    for index, item in enumerate(_array(accuracy.get("reviewers")) or []):
+        reviewer = _mapping(item)
+        name = (reviewer or {}).get("review_file")
+        if reviewer is None or not isinstance(name, str):
+            continue
+        where = f"accuracy.reviewers[{index}]"
+        if name in seen:
+            problems.add(f"{where}.review_file", "duplicate reviewer file")
+        seen.add(name)
+        original = inputs.get(name)
+        if original is None:
+            problems.add(f"{where}.review_file", "must occur in inputs")
+            continue
+        for key in ("model", "runtime", "provenance"):
+            if reviewer.get(key) != original.get(key):
+                problems.add(f"{where}.{key}", "must equal the input identity")
+        _check_duration(
+            problems,
+            f"inputs[{name}]",
+            {"seconds": find_seconds.get(name), "waiting_seconds": original.get("waiting_seconds")},
+        )
+    if seen != set(inputs):
+        problems.add("accuracy.reviewers", "must cover every input")
+    if set(find_seconds) != set(inputs):
+        problems.add("accuracy.find_seconds", "must cover exactly the input files")
+    if document.get("mode") == "cycle":
+        for index, item in enumerate(_array(document.get("findings")) or []):
+            finding = _mapping(item) or {}
+            for source in _array(finding.get("sources")) or []:
+                if not isinstance(source, str) or _FINDING_REF.fullmatch(source) is None:
+                    continue
+                file, tail = source.split("#", 1)
+                head = tail.rsplit("@", 1)[1]
+                original = inputs.get(file.removesuffix(".md") + ".md")
+                if original is None or original.get("reviewed_head") != head:
+                    problems.add(f"findings[{index}].sources", "must resolve to the input file and head")
 
 
 _CANDIDATE_ID = re.compile(r"S-[1-9][0-9]*")
@@ -924,8 +1091,8 @@ def validate_document(value: object) -> dict[str, Any]:
         problems.add("document", "must be an object")
         problems.raise_if_any()
         raise AssertionError("unreachable")
-    if document.get("schema") != SCHEMA_ID:
-        problems.add("schema", f"must be {SCHEMA_ID}")
+    if document.get("schema") not in (SCHEMA_ID, PROVENANCE_SCHEMA_ID):
+        problems.add("schema", f"must be {SCHEMA_ID} or {PROVENANCE_SCHEMA_ID}")
     kind = document.get("kind")
     _choice(problems, "kind", kind, KINDS)
     if kind == "candidates":
@@ -936,6 +1103,10 @@ def validate_document(value: object) -> dict[str, Any]:
         _check_planning(problems, document)
     elif kind == "statement_candidates":
         _check_statement_candidates(problems, document)
+        if document.get("schema") != SCHEMA_ID:
+            problems.add("schema", "statement_candidates remains v1")
+    if document.get("schema") == PROVENANCE_SCHEMA_ID:
+        _check_provenance_links(problems, document)
     problems.raise_if_any()
     return cast(dict[str, Any], document)
 

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, cast
 
 SCHEMA_ID = "review-records/v1"
+PROVENANCE_SCHEMA_ID = "review-records/v2"
 
 BLOCK_START = "<!-- review-records:v1:start -->"
 BLOCK_END = "<!-- review-records:v1:end -->"
@@ -253,12 +254,62 @@ def _check_pr(problems: _Problems, value: object) -> None:
         problems.add("pr.number", "must be an integer of 1 or more")
 
 
-def _check_planner(problems: _Problems, value: object) -> None:
+def provenance_problems(value: object, where: str) -> list[str]:
+    """実測された実行識別情報を検査する。未知の値は明示的な unknown。"""
+    problems = _Problems()
+    metadata = _mapping(value)
+    if metadata is None:
+        return [f"{where}: must be an object"]
+    fields = frozenset(
+        {"agent_id", "role", "provider", "effort", "session_id", "cli_version", "run_id", "request_id", "skills"}
+    )
+    _keys(problems, where, metadata, fields, fields)
+    for key in fields - {"skills"}:
+        if key in metadata:
+            _text(problems, f"{where}.{key}", metadata[key], free=False)
+    if "skills" in metadata:
+        skills = _array(metadata["skills"])
+        if skills is None:
+            problems.add(f"{where}.skills", "must be an array")
+        else:
+            paths: set[str] = set()
+            for index, item in enumerate(skills):
+                site = f"{where}.skills[{index}]"
+                skill = _mapping(item)
+                if skill is None:
+                    problems.add(site, "must be an object")
+                    continue
+                keys = frozenset({"path", "sha256"})
+                _keys(problems, site, skill, keys, keys)
+                if "path" in skill:
+                    path = skill["path"]
+                    _text(problems, f"{site}.path", path, free=False)
+                    if isinstance(path, str):
+                        if path in paths:
+                            problems.add(f"{site}.path", "duplicate skill path")
+                        paths.add(path)
+                if "sha256" in skill:
+                    _pattern(
+                        problems,
+                        f"{site}.sha256",
+                        skill["sha256"],
+                        re.compile(r"[0-9a-f]{64}|unknown"),
+                        "SHA-256 or unknown",
+                    )
+    return problems.items
+
+
+def _check_planner(problems: _Problems, value: object, *, v2: bool = False) -> None:
     planner = _mapping(value)
     if planner is None:
         problems.add("planner", "must be an object")
         return
-    _keys(problems, "planner", planner, _PLANNER_KEYS, _PLANNER_KEYS)
+    keys = _PLANNER_KEYS
+    if v2:
+        keys = keys | {"provenance"}
+    _keys(problems, "planner", planner, frozenset(keys), frozenset(keys))
+    if v2:
+        problems.items.extend(provenance_problems(planner.get("provenance"), "planner.provenance"))
     model = planner.get("model")
     agent_id = planner.get("agent_id")
     if "model" in planner:
@@ -279,12 +330,17 @@ def _check_planner(problems: _Problems, value: object) -> None:
                 problems.add("planner.agent_id", f"must be {expected} (agent_id_for(planner.model))")
 
 
-def _check_seat(problems: _Problems, where: str, value: object, reviewed_head: object) -> dict[str, object] | None:
+def _check_seat(
+    problems: _Problems, where: str, value: object, reviewed_head: object, *, v2: bool = False
+) -> dict[str, object] | None:
     seat = _mapping(value)
     if seat is None:
         problems.add(where, "must be an object")
         return None
-    _keys(problems, where, seat, _SEAT_KEYS, _SEAT_REQUIRED)
+    extra: set[str] = {"provenance"} if v2 else set()
+    _keys(problems, where, seat, frozenset(_SEAT_KEYS | extra), frozenset(_SEAT_REQUIRED | extra))
+    if v2:
+        problems.items.extend(provenance_problems(seat.get("provenance"), f"{where}.provenance"))
     if "review_file" in seat:
         name = seat["review_file"]
         _pattern(problems, f"{where}.review_file", name, _FILE_NAME, "a review file name")
@@ -325,7 +381,7 @@ def _check_seat(problems: _Problems, where: str, value: object, reviewed_head: o
 
 
 def _check_seats(
-    problems: _Problems, value: object, reviewed_head: object, *, stopped: bool
+    problems: _Problems, value: object, reviewed_head: object, *, stopped: bool, v2: bool = False
 ) -> list[dict[str, object]]:
     values = _array(value)
     if values is None:
@@ -337,7 +393,7 @@ def _check_seats(
     seats: list[dict[str, object]] = []
     names: list[str] = []
     for index, item in enumerate(values):
-        seat = _check_seat(problems, f"seats[{index}]", item, reviewed_head)
+        seat = _check_seat(problems, f"seats[{index}]", item, reviewed_head, v2=v2)
         if seat is None:
             continue
         seats.append(seat)
@@ -565,8 +621,9 @@ def validate_record(value: object) -> dict[str, Any]:
         raise RecordError(["record: must be a JSON object"])
     problems = _Problems()
     _keys(problems, "", record, _TOP_KEYS, _TOP_REQUIRED)
-    if "schema" in record and record["schema"] != SCHEMA_ID:
-        problems.add("schema", f"must be {SCHEMA_ID}")
+    v2 = record.get("schema") == PROVENANCE_SCHEMA_ID
+    if "schema" in record and record["schema"] not in (SCHEMA_ID, PROVENANCE_SCHEMA_ID):
+        problems.add("schema", f"must be {SCHEMA_ID} or {PROVENANCE_SCHEMA_ID}")
     if "pr" in record:
         _check_pr(problems, record["pr"])
     if "round" in record and not _positive_integer(record["round"]):
@@ -577,10 +634,10 @@ def validate_record(value: object) -> dict[str, Any]:
     if "recorded_at" in record and not _valid_time(record["recorded_at"]):
         problems.add("recorded_at", "must be a UTC time YYYY-MM-DDTHH:MM:SSZ")
     if "planner" in record:
-        _check_planner(problems, record["planner"])
+        _check_planner(problems, record["planner"], v2=v2)
     outcome = record.get("outcome")
     stopped = isinstance(outcome, str) and outcome.startswith("stopped_")
-    seats = _check_seats(problems, record["seats"], reviewed_head, stopped=stopped) if "seats" in record else []
+    seats = _check_seats(problems, record["seats"], reviewed_head, stopped=stopped, v2=v2) if "seats" in record else []
     decisions = _check_decisions(problems, record["decisions"]) if "decisions" in record else []
     _check_outcome(problems, record, seats, decisions)
     problems.raise_if_any()
@@ -726,7 +783,9 @@ def fold(
             decisions[decision_id] = latest
     problems.raise_if_any()
     return {
-        "schema": SCHEMA_ID,
+        "schema": PROVENANCE_SCHEMA_ID
+        if any(record.get("schema") == PROVENANCE_SCHEMA_ID for _, record in ordered)
+        else SCHEMA_ID,
         "pr": copy.deepcopy(pr),
         "rounds": rounds,
         "decisions": list(decisions.values()),

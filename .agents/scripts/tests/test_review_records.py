@@ -28,6 +28,76 @@ UNSYNCED = "000000000000"
 Mutation = Callable[[dict[str, Any]], None]
 
 
+def provenance(agent: str = "self", role: str = "decide") -> dict[str, Any]:
+    return {
+        "agent_id": agent,
+        "role": role,
+        "provider": "example-provider",
+        "effort": "high",
+        "session_id": "example-session",
+        "cli_version": "1.2.3",
+        "run_id": "example-run",
+        "request_id": "example-request",
+        "skills": [{"path": ".agents/skills/example/SKILL.md", "sha256": SHA256_HEAD}],
+    }
+
+
+def round_v2() -> dict[str, Any]:
+    value = round_one()
+    value["schema"] = "review-records/v2"
+    value["planner"]["provenance"] = provenance()
+    for entry in value["seats"]:
+        entry["provenance"] = provenance(entry["model"], "find")
+    return value
+
+
+def test_v2_record_keeps_session_through_render_extract_and_fold() -> None:
+    value = round_v2()
+    block = review_records.render_block(value)
+    restored = review_records.extract_record(block)
+    assert restored == value
+    state = review_records.fold([(123, restored)])
+    assert state["rounds"][0]["planner"]["provenance"]["session_id"] == "example-session"
+    assert state["rounds"][0]["seats"][0]["provenance"]["role"] == "find"
+
+
+@pytest.mark.parametrize(
+    "key", ["agent_id", "role", "provider", "effort", "session_id", "cli_version", "run_id", "request_id", "skills"]
+)
+def test_v2_record_rejects_missing_identity_field(key: str) -> None:
+    value = round_v2()
+    del value["planner"]["provenance"][key]
+    with pytest.raises(review_records.RecordError, match=rf"planner.provenance.{key}"):
+        review_records.validate_record(value)
+
+
+@pytest.mark.parametrize("bad", [None, "", "a\nline", "<!-- broken -->", 123])
+def test_v2_record_rejects_unusable_session_identity(bad: object) -> None:
+    value = round_v2()
+    value["seats"][0]["provenance"]["session_id"] = bad
+    with pytest.raises(review_records.RecordError, match="session_id"):
+        review_records.validate_record(value)
+
+
+def test_v2_record_accepts_explicit_unknown_but_not_bad_skill_hash() -> None:
+    value = round_v2()
+    metadata = value["planner"]["provenance"]
+    for key in metadata:
+        metadata[key] = [{"path": "unknown", "sha256": "unknown"}] if key == "skills" else "unknown"
+    review_records.validate_record(value)
+    metadata["skills"][0]["sha256"] = "not-a-hash"
+    with pytest.raises(review_records.RecordError, match="sha256"):
+        review_records.validate_record(value)
+
+
+def test_v2_record_rejects_duplicate_skill_paths() -> None:
+    value = round_v2()
+    metadata = value["planner"]["provenance"]
+    metadata["skills"].append(copy.deepcopy(metadata["skills"][0]))
+    with pytest.raises(review_records.RecordError, match="duplicate"):
+        review_records.validate_record(value)
+
+
 def seat(name: str, file_head: str, *, rerun: bool = True) -> dict[str, Any]:
     return {
         "review_file": name,
@@ -177,7 +247,9 @@ INVALID_RECORDS = [
     pytest.param(set_value("extra", value=1), "extra: unknown key", id="unknown-top-level-key"),
     pytest.param(delete("planner"), "planner: required", id="missing-planner"),
     pytest.param(
-        set_value("schema", value="review-records/v2"), "schema: must be review-records/v1", id="other-schema"
+        set_value("schema", value="review-records/v999"),
+        "schema: must be review-records/v1 or review-records/v2",
+        id="other-schema",
     ),
     pytest.param(set_value("pr", value="usaturn/maatlog-poc#484"), "pr: must be an object", id="pr-as-text"),
     pytest.param(
