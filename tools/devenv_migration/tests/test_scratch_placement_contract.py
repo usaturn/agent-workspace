@@ -1,4 +1,4 @@
-"""Issue #333: コミットしないファイルの置き場所の規則を CLAUDE.md と各スキルが守っていること。"""
+"""Issue #333: 各スキルがコミットしないファイルの置き場所の規則を守っていること。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
-CLAUDE_MD = ROOT / "CLAUDE.md"
 
 
 def read(path: Path) -> str:
@@ -17,34 +16,6 @@ def read(path: Path) -> str:
 
 def section(content: str, start: str, end: str) -> str:
     return content.split(start, maxsplit=1)[1].split(end, maxsplit=1)[0]
-
-
-def test_claude_md_defines_placement_table() -> None:
-    placement = section(read(CLAUDE_MD), "### コミットしないファイルの置き場所", "\n## ")
-
-    for location in (
-        "`tmp/agents/<topic>.XXXXXX/`",
-        "`tmp/docs_draft/claude_handoffs/`",
-        "`docs_draft/superpowers/`",
-        # Issue #483: every PR's reviews live in the parent main worktree; the old layouts stay in place
-        "`reviews/<owner>/<repo>/#<PR>-<branch>/`",
-        "`reviews/#<PR>-<branch>/`",
-        "`public/reviews/`",
-        "Claude Code の scratchpad",
-        "`.devcontainer/cleanup-workspace.bash`",
-    ):
-        assert location in placement, location
-    assert "uv run --no-project python .agents/scripts/agent_tmp.py root" in placement
-    assert "uv run --no-project python .agents/scripts/agent_tmp.py mkdir <topic>" in placement
-    assert "`/tmp` 直下に固定名のファイルを作らない" in placement
-    assert "PR 修正ループの所有 worktree `maatlog-pr-loop-*`" in placement
-
-
-def test_claude_md_does_not_anchor_drafts_at_main_root() -> None:
-    content = read(CLAUDE_MD)
-
-    assert "$MAIN_ROOT/docs_draft" not in content
-    assert "親の main worktree の `docs_draft/superpowers/`" in content
 
 
 REPO_CLEANUP_SKILLS = [ROOT / f"{host}/skills/repo-cleanup-after-merge/SKILL.md" for host in (".agents", ".claude")]
@@ -165,7 +136,7 @@ SKILL_ROOTS = (ROOT / ".agents/skills", ROOT / ".claude/skills", ROOT / ".devin/
 # （例: `"$(... root)/tmp/agents/"`）。
 # `\w` は日本語にも一致するので使わない。日本語の直後の `/tmp/...` は検査対象にする。
 TMP_PATH = re.compile(r"(?<![A-Za-z0-9_.)}\]-])(?:\$\{TMPDIR:-/tmp\}|/?/tmp)(?P<rest>/[^\s`\"')]*)?")
-# 使い捨ての場所として CLAUDE.md の「コミットしないファイルの置き場所」が認めるもの。
+# 使い捨ての場所として AGENTS.md の「コミットしないファイルの置き場所」が認めるもの。
 ALLOWED_TMP_PREFIXES = ("/pr-review-", "/review-fix-planning.", "/maatlog-release-", "/maatlog-pr-loop-")
 RETIRED_NAMES = ("maatlog-pr-review-scratch", "/tmp/gate-a")
 

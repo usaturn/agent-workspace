@@ -1,0 +1,177 @@
+# AGENTS.md
+
+## リポジトリ概要
+
+MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡張。
+
+## リポジトリの分担
+
+- アプリケーション（`src/`・`tests/`・`docs/`・`pyproject.toml`・`uv.lock` 等の公開内容）の Issue・worktree・検証・PR はすべて公開リポジトリ `usaturn/maatlog` が操作先。親では `public/` submodule として checkout し、worktree は公開側の `origin/main` から作る
+- 開発環境（`.agents/`・`.claude/`・`.devin/`・`.codex/`・`.pi/`・`.cursor/`・`tools/`・`scripts/`・`.devcontainer/` 等）の同じ操作は親 `usaturn/maatlog-poc`（このリポジトリ）が操作先。worktree は親の `origin/main` から作る
+- 操作前に、親の `git remote get-url origin` が `usaturn/maatlog-poc` を指すことと、`git -C public remote get-url origin` が `.gitmodules` の `submodule.public.url`（`usaturn/maatlog`）と一致することを確認する。手順と誤ルーティングの症状は `.agents/skills/repository-ownership/SKILL.md`（Claude は `.claude/skills/repository-ownership`）に定義する
+- 親での通常 commit に `public` の gitlink を stage しない。gitlink の更新は明示された checkpoint commit だけが明示パス指定で行う
+
+## 基本方針
+
+- ユーザの指示が曖昧な場合は AskUserQuestion を使う
+- 実装速度よりコード品質、保守性、テスト容易性を優先する
+- 計画や設計が必要な変更は、方針を決めてから実装する
+- Theme API は開発安定まで後方互換を保証しない。既知の利用者がいない前提で破壊的変更を許容する
+- Python では pydantic、pytest、Pyright、uv build を使用する
+- スキル superpowers の TDD で進める場合、固定値を確認するテストは作成しないこと。テストコードは **必要ではない場合がある** ことを理解する。必要がない場合は意味のないテストを作成せずに、テストなしで進める
+
+## 日本語表現
+
+コードレビューや説明、PR や Issue への起票では、不自然な直訳表現を避け、日本人エンジニアに一般的な表現を使うこと。
+
+- `contract` を「契約」と訳さず、文脈に応じて「仕様」「API仕様」「インターフェース仕様」「既存の挙動」などと表現する。
+- `atomic` / `atomically` を「原子的」「原子的に」と訳さず、文脈に応じて「アトミック」「一括で」「途中状態を残さず」「不可分な操作として」などと表現する。
+- 単なる言い換えではなく、可能な限り具体的に何が保証されるか、何が問題になるかを説明する。
+- `product` / `production` を機械的に「製品」と訳さない。「製品」「製品実装」は原則として使用せず、文脈に応じて自然な日本語に言い換えること。
+
+  - 「製品」→「システム」「アプリケーション」「機能」「実装」「対象」など
+  - 「製品実装」→「実装作業」「本実装」「機能実装」など
+
+- 作業終了を表す際に「着地」「着地完了」は使用しない。
+
+  - 文脈に応じて「完了」「作業完了」「対応完了」「実装完了」「修正完了」を使用する。
+
+- 「正本」は使用しない。「採用条件は `page-types.md` にのみ定義する」のようにファイル名と関係を具体的に書く。
+   抽象語が必要な場合は、仕様・ルールを定義するファイルを文脈に応じて「定義元」「正式版」「基準となる文書・設定」「正式な保存先」「一元管理する場所」「〜を基準とする」など、日本人エンジニアに自然で分かりやすい表現に言い換えること。
+   単純な置換ではなく、何を基準にするのかが伝わる文章にする。
+
+- レビュー修正ループの `round` を「巡」、`seat` を「席」と訳さない。説明・レビュー・PR・Issue・引き継ぎ書では、次のように書く。
+
+  - 「巡」→ 繰り返しの単位は「サイクル」、順番は「1 回目」「2 回目」、数は「サイクル数」「レビュー修正の回数」など
+  - 「席」→ レビューを担当するモデル・エージェントは「レビュアー」、その組み合わせは「レビュアーの構成」など
+  - 既存のスキル・`.agents/review-records.md` の形式・テストに残る「巡」「席」（JSON のキー `round`・`seats` を含む）は、引用するときだけ原文のまま書く。
+    用語そのものを置き換えるときは、形式の定義と、文言を検査するテストを含めて別の変更として行う。
+
+## ファイルとドラフト
+
+- `docs_draft/` は、タスクで指定された場合だけ読む
+- Superpowers の Spec と Plan は Markdown で、親の main worktree の `docs_draft/superpowers/` に置く。gitignored のまま commit せず、`docs/superpowers/` は使わない
+- ユーザから作成を依頼された文書は、`source/` ではなく `docs_draft/` に reStructuredText で作成する
+
+### コミットしないファイルの置き場所
+
+コミット予定のないファイルは、用途ごとに次の場所へ置く。表の相対パスは、すべて親の main worktree（親 checkout で `uv run --no-project python .agents/scripts/agent_tmp.py root` が出力するディレクトリ）が基準である。feature worktree やレビュー用 worktree の中には作らない。
+
+| 用途 | 置き場所 |
+|---|---|
+| セッション後も参照し得るスクラッチ・検証ログ・下書き | `tmp/agents/<topic>.XXXXXX/`（`uv run --no-project python .agents/scripts/agent_tmp.py mkdir <topic>` で作る） |
+| エージェント間の引き継ぎ | `tmp/docs_draft/claude_handoffs/` |
+| Superpowers の Spec / Plan | `docs_draft/superpowers/` |
+| PR レビュー結果 | `reviews/<owner>/<repo>/#<PR>-<branch>/`（どのリポジトリの PR も親の main worktree に置く。保存先は pr-review helper が決める。旧配置の `reviews/#<PR>-<branch>/`・`public/reviews/` は移さずに残し、明示したパスでだけ読む。PR 修正ループは当面、旧配置に保存する） |
+| 使い捨ての git worktree とその作業領域 | `/tmp`（pr-review helper のセッション、review-fix-planning の `mktemp -d`、PR 修正ループの所有 worktree `maatlog-pr-loop-*`） |
+| 消えても困らない中間出力 | `/tmp`、Claude Code の scratchpad |
+
+- `/tmp` 直下に固定名のファイルを作らない。`/tmp` を使う場合も `mktemp -d` などで一意のディレクトリを作り、その中に置く
+- `tmp/agents/` のセッションディレクトリは、不要と確認できた時点で作成したスキル自身が消す。消せなかったものは最終報告に完全パスを書く。`tmp/agents/` 以外の `tmp/` 直下（人の置いたファイルを含む）には触らない
+- `/tmp` の既存残骸は `.devcontainer/cleanup-workspace.bash` が安全条件付きで片付ける
+
+## Git・PR・リリース
+
+- ローカルに `main` を作らず、`origin/main` を正とする
+- 対象リポジトリ（上記の分担を参照）の `origin/main` 向けの変更は、最新の `origin/main` から feature branch の worktree を作り、PR で取り込む。`main` へ commit しない
+- ユーザの指示なしに commit しない。ただし `.claude/worktrees/` または `/tmp/` 配下の worktree branch では commit と PR 作成を許可する
+- `superpowers:executing-plans` または `superpowers:subagent-driven-development` で更新するときは、worktree で commit し、PR まで作成する
+- `usaturn/maatlog-poc` は料金の問題で CI は使わず停止しているため、CI の確認は不要。この免除は親リポジトリの PR に限る。`usaturn/maatlog` 側の PR は公開 CI の green を省略しない（`version-export` の CI green ゲートを含む）
+- デプロイとプロビジョニングは人間が行う。例外として、`version-export` による MaatLog のリリースでは、`usaturn/maatlog-poc` と `usaturn/maatlog` に限り、PR マージ、公開リポジトリへの push、`v*` タグ push、GitHub Release 作成を許可する
+
+## 開発と検証
+
+- リポジトリ内の Python ツールは `uv` で実行する
+- uv で使う・入れる Python は 3.14 以上にする。3.14 未満で互換性を確かめる必要がある場合だけ、`.devcontainer/README.md` の「3.14 未満で互換性を確認する場合」に従い、`UV_PYTHON_INSTALL_DIR` と `UV_CACHE_DIR` を一時ディレクトリに隔離してワンショットで実行し、確認後に削除する。通常環境に旧版を残さず、旧版でリポジトリの helper を起動しない
+- 永続シェルで `export HOME=...` しない。一時ホームが必要な検証は `env HOME="$tmpdir" ...` のワンショットに限る
+- Gitleaks は `.devcontainer/install_beforehand.bash` と同じ approved pin を使う。Dev Container では再導入しない
+
+## 一時ファイル・ディレクトリの削除
+
+rm / rmdir の削除対象にシェル変数を使う場合は、各変数に ${VAR:?} 形式の空値ガードを付け、パス全体を引用すること。
+
+例: rm -rf -- "${T:?}/${n:?}"
+
+この規則はサブエージェントが実行するコマンドにも適用すること。
+
+### 検証前のルート確認
+
+- Agent は親リポジトリから起動し、`repository-ownership` で変更対象を決める。選んだ repository の作業対象 root へ移って検証する。変更用 worktree は、その repository の `origin/main` から作成する
+- working root で `git rev-parse --show-toplevel` と `git remote get-url origin` を確認する。変更対象 repository と一致しない場合、または route が未確定の場合は検証を開始せず、正しい root を確認する
+
+| 変更対象 | target repository | worktree の基準 | 検証入口 |
+|---|---|---|---|
+| 開発環境 | `usaturn/maatlog-poc` | 親の `origin/main` | `./scripts/ci/verify-devenv.sh` |
+| アプリ | `usaturn/maatlog` | 公開側の `origin/main` | `./scripts/ci/verify.sh <profile>` |
+
+### 環境側の検証
+
+- 親 worktree root で `./scripts/ci/verify-devenv.sh` を引数なしで実行する。`tools/devenv` project を使い、`tools/devenv`・`tools/devenv_migration`・`tools/review_triage`・`tools/herdr_pr_review`・`.agents` の lint・型検査・テストを実行する
+- 収集対象や件数の確認には、同じ親 worktree root で次を使う。件数は固定しない。この収集コマンドは検証入口の代わりにはならない
+
+```bash
+uv sync --project tools/devenv --locked
+uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml tools/devenv/tests tools/devenv_migration/tests tools/review_triage/tests tools/herdr_pr_review/tests .agents --collect-only -q
+```
+
+### アプリ側の検証プロファイル
+
+- 公開リポジトリの作業対象 checkout（公開側 worktree、`public/` submodule、または単独 clone）の root で `./scripts/ci/verify.sh <profile>` を実行する。以下のパスと収集対象はすべて公開側 root からの相対パスとする
+- 差分全体に次の基準を適用し、該当する最も重いプロファイルを選ぶ。優先順位は `full`、`quick`、`static` の順とする
+- `full` — `pyproject.toml`、`uv.lock`、`package.json`、`package-lock.json`、`MANIFEST*`、`scripts/ci/verify.sh`、`src/maatlog/themes/`、`tests/acceptance/`、frontend ツールのルート設定(`.nvmrc`、`.prettierignore`、`eslint.config.mjs`、`prettier.config.mjs`、`stylelint.config.mjs`、`tsconfig.json`)の変更、またはリリース前の `version-export`
+- `quick` — `full` と `static` のいずれにも該当しない変更。Python ロジック、`browser` マーカーのないテストの変更を含む
+- `static` — 型注釈、docstring、コメント、フォーマット、文書だけの変更。pytest は実行しない
+- `quick` は `browser` マーカー付きのテスト（アクセシビリティを含むブラウザ受け入れテスト）を実行しない。Python の静的検査（ruff / pyright。npm 系は `full` / `static` だけ）のあと、`-n auto --dist loadgroup -m 'not browser'` の1回の並列実行で検査する。distribution テストもこの実行に含まれ、`xdist_group` で単一 worker に固定される
+- `full` は静的検査、非browser・非distribution、browser・非distribution、配布物のbuildとdistributionの順に実行する。browserは `--dist loadscope`、既定2 workers。`VERIFY_BROWSER_WORKERS` で1〜4を指定できる
+- 収集対象や件数の確認には、同じ公開側 root で次を使う。各実行区分は `-m 'not browser and not distribution'`、`-m 'browser and not distribution'`、`-m distribution` を付けて確認できる。件数は固定しない
+
+```bash
+uv sync --locked --all-groups
+uv run --no-sync pytest tests --collect-only -q
+```
+
+## 編集前の確認（必須）
+- `git status --porcelain` と `git worktree list` を確認する
+- `/workspaces/maatlog` 直下（detached HEAD の origin/main チェックアウト）では編集しない。アプリの編集は `public/` または公開側の worktree で行う
+- 修正は必ず対象リポジトリの `origin/main` 最新から superpowers:using-git-worktrees で worktree を作り、PRまで行う(ユーザの指示なしに commit しないの **例外** である)
+
+### 静的 lint の自動修正
+
+以下は、公開リポジトリ側の `verify.sh` プロファイルに適用する。
+
+- 選択した `verify.sh` プロファイルの静的 lint が失敗し、対象が1〜2ファイルの機械的かつ挙動を変えない修正である場合だけ、その場で autofix する。適用前後の diff を確認する
+- F401 は、Sphinx の `setup()` やプラグイン登録などの副作用 import を消していないと確認できた場合だけ autofix する
+- 意味を変える修正、Pyright の型エラー、pytest の失敗は autofix せず停止して報告する
+- 再開時は、その時点で選択した `verify.sh` プロファイルの実際のステップ順に従い、未実行のステップを省略しない
+- 合格済みステップを再利用できるのは、同一 SHA・同一入力で、autofix 対象以外に差分がないと示せる場合だけ。後段で失敗しても、この条件を満たしていれば合格済みの pytest は再実行しない
+
+## エージェント運用
+
+- 長時間コマンド、検証、バックグラウンド処理、サブエージェントの完了・生存・進捗を監視するときは `monitoring-long-tasks` を使う。監視手順はこのスキルの SKILL.md に定義する。各ランタイムでどのツールを使うかは `.agents/monitoring-runtimes.md` を参照する
+
+### SDD 実行運用
+
+- Plan に contingency 節を設ける。最初の RED で実環境の出力形式や API 挙動が前提と異なる場合は、仕様の意味を保つ最小限の修正を ledger に記録して継続する。仕様の意味を変える場合だけ Ruling を求める
+- 開発中は変更に関連するテストと静的チェック（ruff / pyright）を実行する。最終 Task では、環境変更は親 worktree の `./scripts/ci/verify-devenv.sh`、アプリ変更は公開側 worktree の `./scripts/ci/verify.sh <profile>` を1回実行する。アプリの profile は上記の差分基準で選ぶ
+- 実装サブエージェントはテスト、lint、回帰を同期実行し、完了を待ってからターンを終える。`monitoring-long-tasks` の監視ルールは controller が長時間タスクを監視するためのものであり、実装サブエージェント内部の待ちをバックグラウンド化する根拠にしない
+- controller は `monitoring-long-tasks` の終了条件が成立するまでターンを保持し、stall ポーリングを担当する。完了通知は harness の終了コード付きプロセス終了通知を指し、成果物やサブエージェントの結果通知とは区別する。これは対象停止の判定材料であり、対象の実行中にターンを終える根拠にしない。ただし事前宣言した読み取り専用の PR レビュー委譲の期限・無進捗打ち切りに限り、停止確認不能のときは委譲対象・停止状態・残存パスを報告してターンを終えてよい。`TaskOutput(block=true)` の raw dump は読まず、途中経過は出力ファイルを必要な範囲だけ読む
+- 各担当は着手から成果提出までの所要時間と主要 Task 別の内訳を作業報告に記録する
+
+## テーマ開発
+
+テーマ開発はアプリケーション側の作業であり、`public/`（`usaturn/maatlog`）の checkout で行う。
+
+- HTML/CSS の設計には `frontend-design`、実ブラウザ検証には `webapp-testing` と Python Playwright、品質監査には `web-quality-skills` を使う
+- `example-skills`、`web-quality-skills`、`ripgrep`、Playwright chromium は Dev Container に導入済みのため再導入しない。詳細は `.devcontainer/install_beforehand.bash` と `.devcontainer/README.md` を参照する
+- MaatLog テーマは `tests/acceptance/project` を `uv run sphinx-autobuild tests/acceptance/project tests/acceptance/project/_build/html` で配信して検証する。リファレンスドキュメント用の `docs/Makefile` の `serve` は使わない
+
+## 環境
+
+Windows 11 の WSL2（Gentoo Linux）上で Docker を動かし、Ubuntu 26.04 LTS の Dev Container を使用する。
+
+## 最新ドキュメントの取得
+
+- ライブラリ、フレームワーク、SDK、API、CLI、クラウドサービスの仕様は Context7 で確認する。リファクタリング、ビジネスロジック、コードレビューには使わない
+- ユーザが `/org/project` 形式の ID を示していない場合は、`npx ctx7@latest library <name> "<query>"` で ID を解決してから、`npx ctx7@latest docs <id> "<query>"` を実行する
+- ユーザの質問を具体的な query にし、機密情報を含めない。1件につき3回までとし、指定バージョンがある場合は返された version ID を使う
+- quota error の場合はその旨を伝え、`npx ctx7@latest login` または `CONTEXT7_API_KEY` を案内する。黙って別情報へ切り替えない
