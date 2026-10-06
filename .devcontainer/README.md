@@ -882,6 +882,8 @@ DSH の対応引数はそのまま転送する。値に空白がある場合は�
 DSH 本体の `--patch` / `--dump-config` などは、pi-tui の `--session` / `--preset`
 より前に置く（DSH は最初の app 引数以降を pi-tui へ渡す）。
 作業ディレクトリ、シェルの環境変数、終了コードも引き継ぐ。
+ただし、外側の pi のメタデータ（`PI_PROVIDER` / `PI_MODEL` / `PI_SESSION_ID` /
+`PI_SESSION_FILE` / `PI_SUBAGENT_SESSION` / `PI_REASONING_LEVEL`）は起動時に除去する。
 
 ```bash
 dshccd --preset minimal
@@ -897,13 +899,14 @@ dshgo --version                   # キー不要
 その provider のキーも必要になる。セッション中の選択確認・変更は `/model` を使う。
 
 `~/.local/bin` に配置したコマンドは、隣の `dsh-launcher.bash` とコマンド別の
-`dshccd.patch.yml` / `dshgo.patch.yml` を使う。patch は `agent-default-model`
-だけを上書きし、provider の接続設定は既存の managed block を再利用する。
-`~/.dsh/cordis.patch.yml` や profile の保存設定を書き換えず、交互・同時起動でも
-接続先選択が干渉しない。追加の `--patch` を指定した場合は、その追加指定が優先される。
-Web UI、既存の pi ランチャー・認証・設定には影響しない。
+`dshccd.patch.yml` / `dshgo.patch.yml`、共通の `dsh-model-env.patch.yml` を使う。
+patch は `agent-default-model` だけを上書きし、provider の接続設定は既存の
+managed block を再利用する。`~/.dsh/cordis.patch.yml` や profile の保存設定を
+書き換えず、交互・同時起動でも接続先選択が干渉しない。追加の `--patch` を指定した
+場合は、その追加指定が優先される。Web UI、既存の pi ランチャー・認証・設定には
+影響しない。
 
-コンテナ作成・リビルドでは 5 ファイルを毎回配置する。リビルドしない既存環境では、
+コンテナ作成・リビルドでは 7 ファイルを毎回配置する。リビルドしない既存環境では、
 更新済みの親リポジトリのルートで次を実行する。DSH と pi-tui / Command Code plugin
 が未導入なら、先にこの節の「更新と復旧」の pin 指定手順で導入する。
 `~/.local/bin` は `zshrc.txt` で PATH に追加済みである。
@@ -911,13 +914,17 @@ Web UI、既存の pi ランチャー・認証・設定には影響しない。
 ```bash
 (
   set -euo pipefail
-  mkdir -p "$HOME/.local/bin"
+  mkdir -p "$HOME/.local/bin" "$HOME/.local/share/maatlog"
   for asset in dshccd dshgo dsh-launcher.bash; do
     install -m 0755 ".devcontainer/$asset" "$HOME/.local/bin/$asset"
   done
   for asset in dshccd.patch.yml dshgo.patch.yml; do
     install -m 0644 ".devcontainer/$asset" "$HOME/.local/bin/$asset"
   done
+  install -m 0644 .devcontainer/dsh-model-env.mjs "$HOME/.local/share/maatlog/dsh-model-env.mjs"
+  sed "s|__PLUGIN_PATH__|$HOME/.local/share/maatlog/dsh-model-env.mjs|" \
+    .devcontainer/dsh-model-env.patch.yml > "$HOME/.local/bin/dsh-model-env.patch.yml"
+  chmod 0644 "$HOME/.local/bin/dsh-model-env.patch.yml"
 )
 ```
 
@@ -935,6 +942,13 @@ for launcher in dshccd dshgo; do
     inside && /^    (provider|model|reasoningEffort): / { print }
   '
 done
+```
+
+モデル事実を渡すプラグインの行も同じ dump に出る。`name` が配置済みの
+`~/.local/share/maatlog/dsh-model-env.mjs` を指していることを確認する。
+
+```bash
+dshccd --dump-config | grep -A2 '^- id: maatlog-dsh-model-env'
 ```
 
 ### API トークン
@@ -998,6 +1012,48 @@ managed block 内の `agent-default-model` を編集する（TUI の settings fo
 上書きできない）。編集後もリビルドでは内容が変わらないため、雛形との差分を記録しておく。
 雛形の更新を取り込むときは、バックアップと差分確認の後にマーカー間を手動で
 差し替える。block の外にある利用者設定と inventory 無効化 entry は残す。
+
+### 実行中モデルの取得（pi-model-name）（#577）
+
+pi の bash ツールは `PI_PROVIDER` / `PI_MODEL` を注入するが、DSH の pi-tui は DSH の
+bash ツールと shell 環境レジストリ（`@deepseek-ai/dsh-shell-env`）を使うため、その
+変数を注入しない。`dshccd` / `dshgo` の共通起動処理は、親から継承した pi の
+モデル・セッション・reasoning のメタデータを除去してから DSH を起動する。
+外側の pi の値を DSH の現在値として扱わず、DSH の事実が無いときもその値で代用しない。
+`dshccd` / `dshgo` は起動 patch で `dsh-model-env` プラグイン
+（`~/.local/share/maatlog/dsh-model-env.mjs`）を挿入し、モデル向けシェルへ次の事実を
+渡す。
+
+| 変数 | 意味 |
+| --- | --- |
+| `DSH_PROVIDER` | そのシェル呼び出しの provider |
+| `DSH_MODEL` | そのシェル呼び出しの model id |
+| `DSH_REASONING_EFFORT` | 経路が effort を宣言している場合だけ入る |
+
+値は呼び出し元エージェントのセッションが持つ現在のリクエストヘッダ
+（`agent.session.requestHeader()`）からシェル呼び出しごとに解決する。固定値・保存
+設定・セッション履歴は使わないため、`/model` の切替、`--session` での再開、subagent の
+いずれでも、そのシェル呼び出しの経路が返る。`~/.dsh` 配下の patch・profile は
+書き換えず、この層はランチャー経由の起動にだけ効く。
+
+TUI の bash ツール内で確認する。
+
+```bash
+printf '%s/%s\n' "$DSH_PROVIDER" "$DSH_MODEL"
+"$(git rev-parse --show-toplevel)/.agents/skills/pi-model-name/scripts/print-pi-model.sh"
+```
+
+`pi-model-name` スキルは、`PI_*` が無く `DSH_SHELL=1` のとき `DSH_*` をランタイムが
+提示した事実として読む（`--json` の `provenance` は `dsh-runtime`）。事実が無ければ
+推測せず exit 2 で停止する。次は事実が入らない。
+
+- agent を持たないシェル実行
+- pi-tui の `minimal` プリセット（永続 bash ツールは `DSH_*` を注入しない）
+- ランチャー経由ではない起動（`dsh --profile pi-tui` を直接起動し、同等の patch を
+  重ねていない場合）
+
+既存コンテナでは「接続先別の TUI ランチャー」の手順で 7 ファイルを配置し直し、
+新しい `dshccd` / `dshgo` を起動して確認する。起動済みセッションには遡って効かない。
 
 ### 実効設定の確認
 
@@ -1106,8 +1162,12 @@ dsh plugin --profile pi-tui -- add "@mars-sea/dsh-commandcode-provider@0.12.2"
 dsh 関連だけを先に確認するときは次を実行する。
 
 ```bash
-uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml tools/devenv_migration/tests/test_dsh_devcontainer.py tools/devenv_migration/tests/test_dsh_launchers.py -v
+uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml tools/devenv_migration/tests/test_dsh_devcontainer.py tools/devenv_migration/tests/test_dsh_launchers.py tools/devenv_migration/tests/test_dsh_model_env.py -v
 ```
+
+`test_dsh_model_env.py` は導入済みの実 dsh と実 `@deepseek-ai/dsh-shell-env` を、
+依存を持たない一時 profile で起動し、`DSH_PROVIDER` / `DSH_MODEL` の登録と解決を
+確認する。モデルの API 呼び出しは不要で、既存の `~/.dsh` は使わない。
 
 現在の環境での読み取り専用確認は次の block を使う。設定を変更せず、API key は
 要らず、実セッションも開始しない。
@@ -1187,6 +1247,10 @@ dsh plugin --profile pi-tui -- add @mars-sea/dsh-commandcode-provider@0.12.2
 
 - [未確認] `dsh --profile pi-tui` の起動直後にフッターへ
   `[opencode-go/deepseek-v4.1-flash @max]` と表示されること
+- [未確認] `dshccd` / `dshgo` の TUI の bash ツールで `DSH_PROVIDER` / `DSH_MODEL` が
+  入り、`.agents/skills/pi-model-name/scripts/print-pi-model.sh` が provider/model を
+  返すこと。`/model` で切り替えた後に値が追随すること。plugin の登録・解決と
+  agent 不在時の取りこぼしは `test_dsh_model_env.py` で確認する
 - [未確認] `dshccd` / `dshgo` から実 API キーで対話し、表のモデルで応答が返ること。
   キー不要の stub 検証と隔離 profile の実 `--dump-config` は自動テストで確認する。
   実際の API 認証・応答、実セッションの再開、Dev Container の実 rebuild は別途手動確認する
