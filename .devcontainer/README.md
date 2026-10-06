@@ -882,6 +882,8 @@ DSH の対応引数はそのまま転送する。値に空白がある場合は�
 DSH 本体の `--patch` / `--dump-config` などは、pi-tui の `--session` / `--preset`
 より前に置く（DSH は最初の app 引数以降を pi-tui へ渡す）。
 作業ディレクトリ、シェルの環境変数、終了コードも引き継ぐ。
+ただし、外側の pi のメタデータ（`PI_PROVIDER` / `PI_MODEL` / `PI_SESSION_ID` /
+`PI_SESSION_FILE` / `PI_SUBAGENT_SESSION` / `PI_REASONING_LEVEL`）は起動時に除去する。
 
 ```bash
 dshccd --preset minimal
