@@ -4,6 +4,34 @@ schema_version = 1
 # agent の実体は #565（claude-code/devin/pi）、#566（codex/cursor/grok-build）で追加する。
 [agents]
 
+# codex exec --json。実測既定モデルは gpt-6.1-sol（openai）。
+[agents.codex]
+runtime = "codex"
+command = ["codex"]
+model = "gpt-6.1-sol"
+provider = "openai"
+approval = "noninteractive"
+skill_sources = [".agents/skills", ".codex/skills"]
+env = ["HOME", "PATH"]
+
+# Cursor Agent（cursor-agent コマンド）。model は slug、auto は実測の既定。
+[agents.cursor]
+runtime = "cursor"
+command = ["cursor-agent"]
+model = "auto"
+approval = "noninteractive"
+skill_sources = [".cursor/skills", ".claude/skills", ".agents/skills", ".codex/skills"]
+env = ["HOME", "PATH"]
+
+# Grok Build（grok コマンド）。実測既定モデルは grok-4.7。
+[agents.grok-build]
+runtime = "grok-build"
+command = ["grok"]
+model = "grok-4.7"
+approval = "noninteractive"
+skill_sources = [".grok/skills", ".claude/skills", ".agents/skills", ".cursor/skills"]
+env = ["HOME", "PATH"]
+
 [roles.inspect]
 skills = []
 writes = false
