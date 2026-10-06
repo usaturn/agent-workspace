@@ -1,4 +1,4 @@
-"""#524: DSH launcher boundaries, installation, and boot-free patch composition.
+"""#524 / #577: DSH launcher boundaries, installation, and boot-free patch composition.
 
 The DSH stub replaces the interactive/network boundary only. Real dsh composition
 is also exercised when dsh is installed, using an isolated, dependency-free profile.
@@ -22,6 +22,17 @@ DEVCONTAINER = Path(__file__).resolve().parents[3] / ".devcontainer"
 LAUNCHERS = ("dshccd", "dshgo")
 ASSETS = (*LAUNCHERS, "dsh-launcher.bash", "dshccd.patch.yml", "dshgo.patch.yml")
 KEYS = {"dshccd": "COMMANDCODE_API_KEY", "dshgo": "OPENCODE_API_KEY"}
+# 実行中 provider / model をシェルへ渡すプラグイン（#577）。patch は配置時に
+# プレースホルダを実際の配置先へ置換するため、資産そのものは byte 比較できない。
+MODEL_ENV_PLUGIN = ".local/share/maatlog/dsh-model-env.mjs"
+MODEL_ENV_PATCH = "dsh-model-env.patch.yml"
+MODEL_ENV_PLACEHOLDER = "__PLUGIN_PATH__"
+
+
+def model_env_patch_text(home: Path) -> str:
+    template = (DEVCONTAINER / MODEL_ENV_PATCH).read_text()
+    assert MODEL_ENV_PLACEHOLDER in template, "the launcher patch template must keep its placeholder"
+    return template.replace(MODEL_ENV_PLACEHOLDER, str(home / MODEL_ENV_PLUGIN))
 
 
 def _environment(home: Path, bin_dir: Path) -> dict[str, str]:
@@ -57,9 +68,9 @@ def installed(tmp_path: Path) -> tuple[Path, Path, Path]:
         "import json, os, sys\n"
         "from pathlib import Path\n"
         "args = sys.argv[1:]\n"
-        "patch = Path(args[args.index('--patch') + 1]) if '--patch' in args else None\n"
+        "patches = [Path(args[index + 1]).read_text() for index, arg in enumerate(args) if arg == '--patch']\n"
         "print(json.dumps({'args': args, 'cwd': os.getcwd(), 'home': os.environ['HOME'],\n"
-        "'patch': patch.read_text() if patch else None,\n"
+        "'patches': patches,\n"
         "'commandcode_key_inherited': os.environ.get('COMMANDCODE_API_KEY') == 'test-key',\n"
         "'opencode_key_inherited': os.environ.get('OPENCODE_API_KEY') == 'test-key'}))\n"
         "sys.exit(int(os.environ.get('TEST_DSH_EXIT', '0')))\n"
@@ -90,6 +101,20 @@ def _payload(result: subprocess.CompletedProcess[str]) -> dict[str, object]:
     return cast(dict[str, object], json.loads(result.stdout))
 
 
+def _patches(result: subprocess.CompletedProcess[str]) -> list[str]:
+    patches = _payload(result)["patches"]
+    assert isinstance(patches, list)
+    return cast(list[str], patches)
+
+
+def _model_env_patch(result: subprocess.CompletedProcess[str]) -> str:
+    return _patches(result)[0]
+
+
+def _launcher_patch(result: subprocess.CompletedProcess[str]) -> str:
+    return _patches(result)[1]
+
+
 @pytest.mark.parametrize("launcher", LAUNCHERS)
 def test_installed_launcher_preserves_arguments_environment_cwd_and_exit(
     installed: tuple[Path, Path, Path], launcher: str
@@ -99,7 +124,17 @@ def test_installed_launcher_preserves_arguments_environment_cwd_and_exit(
     result = _run(installed, launcher, args, exit_code=37)
     assert result.returncode == 37, result.stderr
     payload = _payload(result)
-    assert payload["args"] == ["--profile", "pi-tui", "--patch", str(bin_dir / f"{launcher}.patch.yml"), *args]
+    assert payload["args"] == [
+        "--profile",
+        "pi-tui",
+        "--patch",
+        str(bin_dir / MODEL_ENV_PATCH),
+        "--patch",
+        str(bin_dir / f"{launcher}.patch.yml"),
+        *args,
+    ]
+    assert _model_env_patch(result) == model_env_patch_text(home)
+    assert str(home / MODEL_ENV_PLUGIN) in _model_env_patch(result)
     assert payload["cwd"] == str(cwd)
     assert payload["home"] == str(home)
     assert payload["commandcode_key_inherited"] == (launcher == "dshccd")
@@ -147,9 +182,10 @@ def test_option_values_and_delimited_app_args_do_not_bypass_authentication(
 
 
 @pytest.mark.parametrize("launcher", LAUNCHERS)
-def test_missing_patch_fails_before_dsh(installed: tuple[Path, Path, Path], launcher: str) -> None:
+@pytest.mark.parametrize("patch", ("{launcher}.patch.yml", MODEL_ENV_PATCH))
+def test_missing_patch_fails_before_dsh(installed: tuple[Path, Path, Path], launcher: str, patch: str) -> None:
     _, bin_dir, _ = installed
-    (bin_dir / f"{launcher}.patch.yml").unlink()
+    (bin_dir / patch.format(launcher=launcher)).unlink()
     result = _run(installed, launcher)
     assert result.returncode != 0
     assert "patch" in result.stderr
@@ -196,6 +232,14 @@ def test_installation_is_repeatable_and_does_not_touch_dsh_or_pi_state(tmp_path:
             installed = home / ".local/bin" / asset
             assert installed.read_bytes() == (DEVCONTAINER / asset).read_bytes()
             assert bool(installed.stat().st_mode & 0o111) == (not asset.endswith(".yml"))
+        # 生成物は 2 つだけ byte 比較できない。patch は配置先の絶対パスへ置換され、
+        # plugin は ~/.local/share 側に置かれる。
+        generated = home / ".local/bin" / MODEL_ENV_PATCH
+        assert generated.read_text() == model_env_patch_text(home)
+        assert bool(generated.stat().st_mode & 0o111) is False
+        plugin = home / MODEL_ENV_PLUGIN
+        assert plugin.read_bytes() == (DEVCONTAINER / "dsh-model-env.mjs").read_bytes()
+        assert bool(plugin.stat().st_mode & 0o111) is False
         for name, content in sentinels.items():
             assert (home / name).read_text() == content
 
@@ -207,7 +251,8 @@ def test_concurrent_and_alternating_launches_use_immutable_separate_patches(
     state = home / ".dsh/cordis.patch.yml"
     state.parent.mkdir()
     state.write_text("# existing selection remains unchanged\n")
-    before = {path: path.read_bytes() for path in (state, *(bin_dir / asset for asset in ASSETS))}
+    watched = (state, *(bin_dir / asset for asset in ASSETS), bin_dir / MODEL_ENV_PATCH, home / MODEL_ENV_PLUGIN)
+    before = {path: path.read_bytes() for path in watched}
 
     def launch(name: str) -> subprocess.CompletedProcess[str]:
         return _run(installed, name)
@@ -216,8 +261,7 @@ def test_concurrent_and_alternating_launches_use_immutable_separate_patches(
         results = list(pool.map(launch, ("dshccd", "dshgo", "dshgo", "dshccd")))
     for name, result in zip(("dshccd", "dshgo", "dshgo", "dshccd"), results, strict=True):
         assert result.returncode == 0, result.stderr
-        patch = _payload(result)["patch"]
-        assert isinstance(patch, str)
+        patch = _launcher_patch(result)
         assert "reasoningEffort: max" in patch
         if name == "dshccd":
             assert "provider: commandcode" in patch
@@ -226,6 +270,7 @@ def test_concurrent_and_alternating_launches_use_immutable_separate_patches(
             assert "provider: opencode-go" in patch
             assert "model: deepseek-v4.1-flash" in patch
         assert "apiKey" not in patch and "apiBase" not in patch and "baseURL" not in patch
+        assert _model_env_patch(result) == model_env_patch_text(home)
     assert {path: path.read_bytes() for path in before} == before
 
 
@@ -266,6 +311,10 @@ def test_real_dsh_dump_composes_the_overlay_without_changing_saved_defaults(tmp_
         else "provider: opencode-go\n    model: deepseek-v4.1-flash\n    reasoningEffort: max"
     )
     assert expected in match.group(0)
+    # #577: モデル事実を渡すプラグインの行も、ランチャーの patch から合成される。
+    plugin_row = re.search(r"(?m)^- id: maatlog-dsh-model-env\n(?:(?!^- ).*\n)*", result.stdout)
+    assert plugin_row is not None
+    assert (home / MODEL_ENV_PLUGIN).as_uri() in plugin_row.group(0)
     assert "apiKeyEnv: COMMANDCODE_API_KEY" in result.stdout
     assert "apiKeyEnv: OPENCODE_API_KEY" in result.stdout
     assert "apiBase: https://api.commandcode.ai" in result.stdout

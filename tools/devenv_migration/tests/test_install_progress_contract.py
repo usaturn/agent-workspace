@@ -464,6 +464,13 @@ def test_run_announces_every_step_and_completes(tmp_path: Path) -> None:
     # 関数単体だけでなく postCreate の完走でも runtime assets が配置されること。
     for name in ("dshccd", "dshgo", "dsh-launcher.bash", "dshccd.patch.yml", "dshgo.patch.yml"):
         assert (tmp_path / "home/.local/bin" / name).read_bytes() == (DEVCONTAINER_DIR / name).read_bytes()
+    # #577: モデル事実を渡すプラグインと、その配置先を指す patch も配置される。
+    plugin = tmp_path / "home/.local/share/maatlog/dsh-model-env.mjs"
+    assert plugin.read_bytes() == (DEVCONTAINER_DIR / "dsh-model-env.mjs").read_bytes()
+    model_env_patch = tmp_path / "home/.local/bin/dsh-model-env.patch.yml"
+    assert model_env_patch.read_text() == (DEVCONTAINER_DIR / "dsh-model-env.patch.yml").read_text().replace(
+        "__PLUGIN_PATH__", str(plugin)
+    )
 
 
 def test_run_isolates_pi_agent_dir_from_the_caller_environment(

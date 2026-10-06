@@ -768,10 +768,14 @@ install_deepseek_harness() {
 install_deepseek_harness
 
 # 起動時だけ既定モデルを選ぶ。共有 ~/.dsh の patch / profile は書き換えない。
+# dsh-model-env.mjs は実行中 provider / model を DSH_* としてシェルへ渡すプラグイン
+# （#577）。ランチャーの patch から絶対パスで読み込むため、~/.local/share へ置く。
 install_dsh_launchers() {
-    local asset
-    if ! mkdir -p "${HOME}/.local/bin"; then
-        echo "Failed to create ~/.local/bin for the DSH launchers." >&2
+    local asset generated
+    local dsh_model_env_dir="${HOME}/.local/share/maatlog"
+    local dsh_model_env_plugin="${dsh_model_env_dir}/dsh-model-env.mjs"
+    if ! mkdir -p "${HOME}/.local/bin" "${dsh_model_env_dir}"; then
+        echo "Failed to create the DSH launcher directories." >&2
         return 1
     fi
     for asset in dshccd dshgo dsh-launcher.bash; do
@@ -786,6 +790,23 @@ install_dsh_launchers() {
             return 1
         fi
     done
+    if ! install -m 0644 ".devcontainer/dsh-model-env.mjs" "${dsh_model_env_plugin}"; then
+        echo "Failed to place dsh-model-env.mjs." >&2
+        return 1
+    fi
+    # patch 中の __PLUGIN_PATH__ を実際の配置先へ置換する。途中で切れた patch を
+    # 残さないよう、同じディレクトリで組み立ててから置き換える。
+    if ! generated="$(mktemp "${HOME}/.local/bin/dsh-model-env.patch.yml.XXXXXX")"; then
+        echo "Failed to prepare dsh-model-env.patch.yml." >&2
+        return 1
+    fi
+    if ! sed "s|__PLUGIN_PATH__|${dsh_model_env_plugin}|" ".devcontainer/dsh-model-env.patch.yml" > "${generated}" ||
+        ! chmod 0644 "${generated}" ||
+        ! mv "${generated}" "${HOME}/.local/bin/dsh-model-env.patch.yml"; then
+        rm -f "${generated}"
+        echo "Failed to place dsh-model-env.patch.yml." >&2
+        return 1
+    fi
 }
 step "Placing the DSH launchers (dshccd / dshgo)"
 if ! install_dsh_launchers; then

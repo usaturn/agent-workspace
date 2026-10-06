@@ -37,9 +37,16 @@ if [[ "$bundle_defaults" == true ]]; then
     exec dsh --profile pi-tui "$@"
 fi
 script="$(readlink -f -- "${BASH_SOURCE[0]}")"
-patch="$(dirname -- "$script")/${launcher}.patch.yml"
-if [[ ! -r "$patch" ]]; then
-    printf '%s: launcher patch is missing or unreadable; reinstall the DSH launcher assets.\n' "$launcher" >&2
-    exit 1
-fi
-exec dsh --profile pi-tui --patch "$patch" "$@"
+bin_dir="$(dirname -- "$script")"
+patch="${bin_dir}/${launcher}.patch.yml"
+# dsh-model-env.patch.yml は実行中の provider / model を DSH_* としてシェルへ渡す
+# patch（#577）。先に重ね、接続先を選ぶ launcher patch を最後に置く。
+model_env_patch="${bin_dir}/dsh-model-env.patch.yml"
+for required in "$model_env_patch" "$patch"; do
+    if [[ ! -r "$required" ]]; then
+        printf '%s: launcher patch is missing or unreadable (%s); reinstall the DSH launcher assets.\n' \
+            "$launcher" "$required" >&2
+        exit 1
+    fi
+done
+exec dsh --profile pi-tui --patch "$model_env_patch" --patch "$patch" "$@"
