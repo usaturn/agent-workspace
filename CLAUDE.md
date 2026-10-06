@@ -82,6 +82,7 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 ## 開発と検証
 
 - リポジトリ内の Python ツールは `uv` で実行する
+- uv で使う・入れる Python は 3.14 以上にする。3.14 未満で互換性を確かめる必要がある場合だけ、`.devcontainer/README.md` の「3.14 未満で互換性を確認する場合」に従い、`UV_PYTHON_INSTALL_DIR` と `UV_CACHE_DIR` を一時ディレクトリに隔離してワンショットで実行し、確認後に削除する。通常環境に旧版を残さず、旧版でリポジトリの helper を起動しない
 - 永続シェルで `export HOME=...` しない。一時ホームが必要な検証は `env HOME="$tmpdir" ...` のワンショットに限る
 - Gitleaks は `.devcontainer/install_beforehand.bash` と同じ approved pin を使う。Dev Container では再導入しない
 
