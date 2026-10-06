@@ -11,14 +11,20 @@ import warnings
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import cast, get_args
 
 import pytest
 
 from tools.agent_runner import environ, runner, workspace
-from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
+from tools.agent_runner.adapters import (
+    AdapterContext,
+    AdapterOutcome,
+    Capabilities,
+    LaunchSpec,
+    runtime_supported,
+)
 from tools.agent_runner.config import ConfigError
-from tools.agent_runner.models import Agent, Assignment, Config, Identity, Receipt, Role, State, Workflow
+from tools.agent_runner.models import Agent, Assignment, Config, Identity, Receipt, Role, Runtime, State, Workflow
 from tools.agent_runner.process import ProcessResult
 from tools.agent_runner.runner import RunnerError, run_workflow
 
@@ -277,8 +283,13 @@ def test_self_has_no_process_or_worktree(repository: Path) -> None:
 
 
 def test_unsupported_and_launch_failed_are_safe(repository: Path) -> None:
-    batch = run_workflow(configuration(), "audit", "prompt", repository)
-    assert batch.results[0].state == "unsupported"
+    # An agent whose runtime lacks an installed adapter module is unsupported.
+    absent = next((runtime for runtime in get_args(Runtime) if not runtime_supported(runtime)), None)
+    if absent is not None:
+        unsupported = configuration()
+        unsupported.agents["a"].runtime = absent
+        batch = run_workflow(unsupported, "audit", "prompt", repository)
+        assert batch.results[0].state == "unsupported"
     cfg = configuration()
     cfg.agents["a"].command = ["/does/not/exist"]
     failed = run_workflow(cfg, "audit", "secret prompt", repository, adapter_loader=lambda _: FakeAdapter())

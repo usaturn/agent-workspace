@@ -1,8 +1,34 @@
 # 汎用の非対話エージェント実行器。資格情報の値は書かない。
 schema_version = 1
 
-# agent の実体は #565（claude-code/devin/pi）、#566（codex/cursor/grok-build）で追加する。
-[agents]
+# codex / cursor / grok-build の agent は #566 が追加する。
+[agents.claude-opus]
+runtime = "claude-code"
+command = ["claude"]
+model = "opus"
+env = ["HOME", "PATH"]
+
+[agents.devin-swe]
+runtime = "devin"
+command = ["devin"]
+model = "swe-2-max"
+env = ["HOME", "PATH"]
+
+[agents.pi-deepseek]
+runtime = "pi"
+command = ["piccd"]
+model = "deepseek/deepseek-v4.1-flash"
+provider = "commandcode"
+effort = "max"
+env = ["HOME", "PATH", "COMMANDCODE_API_KEY"]
+
+[agents.pi-gpt]
+runtime = "pi"
+command = ["pigs"]
+model = "gpt-6.1-sol"
+provider = "openai-codex"
+effort = "xhigh"
+env = ["HOME", "PATH", "OPENCODE_GO_API_KEY"]
 
 [roles.inspect]
 skills = []
@@ -28,5 +54,15 @@ writes = false
 deadline_seconds = 600
 result_shape = "json"
 
-# workflow の割り当て既定値は #565 の担当。ここでは空の枠だけ定義する。
-[workflows]
+# workflow の割り当て既定値（#565）。review の inspect は #572 が更新する。
+[workflows.review.assignments.inspect]
+agents = ["claude-opus", "devin-swe", "pi-deepseek", "pi-gpt"]
+
+[workflows.fix.assignments.implement]
+agents = ["claude-opus"]
+
+[workflows.fix.assignments.self-review]
+agents = ["self"]
+
+[workflows.fix.assignments.fix-check]
+agents = ["self"]

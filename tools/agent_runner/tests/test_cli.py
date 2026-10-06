@@ -1,5 +1,6 @@
 """Machine CLI behavior without invoking any installed agent runtime."""
 
+import importlib.util
 import json
 import os
 import signal
@@ -13,8 +14,23 @@ from typing import cast
 import pytest
 
 from tools.agent_runner import cli
-from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
+from tools.agent_runner.adapters import (
+    AdapterContext,
+    AdapterOutcome,
+    Capabilities,
+    LaunchSpec,
+    UnsupportedRuntime,
+    module_name,
+)
 from tools.agent_runner.models import BatchResult, BatchState, Config, Result
+
+
+def _module_present(runtime: str) -> bool:
+    try:
+        return importlib.util.find_spec(module_name(runtime)) is not None
+    except UnsupportedRuntime:
+        return False
+
 
 _TEMPLATE = """schema_version = 1
 [agents.a]
@@ -67,7 +83,9 @@ def test_check_list_report_unsupported_without_configuration_values(template: Pa
     data = document(process.stdout)
     runtimes = cast(list[dict[str, object]], data["runtimes"])
     assert {item["runtime"] for item in runtimes} == {"pi", "codex", "claude-code", "devin", "cursor", "grok-build"}
-    assert all(item["supported"] is False for item in runtimes)
+    # Only runtimes with an installed adapter module report supported.
+    for item in runtimes:
+        assert item["supported"] is _module_present(cast(str, item["runtime"]))
     assert "never-invoke-this-command" not in process.stdout
     assert "model-a" not in process.stdout
     assert process.stderr == ""
