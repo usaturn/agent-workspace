@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -247,7 +248,7 @@ def _real_namespace_probe(sandbox: tuple[Path, Path, Path]) -> None:
 
 
 # Break caught: mounting the HOME auth path instead of the actual agent dir,
-# losing other providers, retaining stored Vertex env/key, writable overlay,
+# losing non-OAuth providers, retaining Vertex keys/unneeded saved env, writable overlay,
 # or overwriting saved auth while preparing a missing mount target.
 @pytest.mark.parametrize("launcher", LAUNCHERS)
 @pytest.mark.parametrize("agent_dir", (None, "~/.custom agent", "relative agent", "absolute", "~"))
@@ -417,6 +418,225 @@ def test_missing_exact_bundled_model_stops_before_pi_and_auth_reads(
     assert result.returncode != 0
     assert "catalog" in result.stderr.lower()
     assert not result.stdout
+
+
+def _native_namespace_probe(sandbox: tuple[Path, Path, Path], body: str) -> None:
+    """Exercise native auth consumers in both processes; replace only network boundaries."""
+    bwrap = shutil.which("bwrap")
+    real_pi = shutil.which("pi")
+    assert bwrap is not None and real_pi is not None
+    (sandbox[1] / "bwrap").unlink()
+    (sandbox[1] / "bwrap").symlink_to(bwrap)
+    package = Path(real_pi).resolve().parents[2]
+    probe = sandbox[2].parent / "native-request-probe.mjs"
+    probe.write_text(
+        """
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+const [packageDir] = process.argv.slice(2);
+// Never consult real ambient credentials. The probe is online only through fake fetch.
+const allowed = new Set(['HOME', 'PATH', 'PI_CODING_AGENT_DIR',
+    'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT',
+    'GCLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION']);
+for (const name of Object.keys(process.env)) {
+    if (!allowed.has(name)) delete process.env[name];
+}
+const load = file => import(pathToFileURL(join(packageDir, file)).href);
+const authFile = join(process.env.PI_CODING_AGENT_DIR, 'auth.json');
+const { AuthStorage } = await load('dist/core/auth-storage.js');
+const storage = AuthStorage.create(authFile);
+"""
+        + body
+        + """
+if (!process.argv.includes('--test-child')) {
+    observation.child = JSON.parse(execFileSync(process.execPath,
+        [fileURLToPath(import.meta.url), packageDir, ...process.argv.slice(3), '--test-child'],
+        {cwd: '/', env: process.env, encoding: 'utf8', timeout: 10000}));
+}
+console.log(JSON.stringify(observation));
+"""
+    )
+    cli = (sandbox[1] / "pi").resolve()
+    cli.write_text("#!/bin/sh\nexec " + shlex.join(["node", str(probe), str(package)]) + ' "$@"\n')
+
+
+# Break caught: retaining OAuth in a readonly snapshot lets native startup/request
+# auth rotate tokens whose replacements cannot be saved, including in child Pi.
+@pytest.mark.parametrize("launcher", LAUNCHERS)
+@pytest.mark.parametrize("expired", (True, False))
+def test_native_oauth_refresh_and_request_do_not_consume_saved_tokens(
+    sandbox: tuple[Path, Path, Path], launcher: str, expired: bool
+) -> None:
+    auth = sandbox[0] / ".pi/agent/auth.json"
+    oauth = {
+        "type": "oauth",
+        "access": "synthetic-old-access",
+        "refresh": "synthetic-old-refresh",
+        "expires": 1000 if expired else 4102444800000,
+    }
+    auth.write_text(
+        json.dumps(
+            {
+                "xai": oauth,
+                "openai-codex": oauth,
+                "custom-oauth": oauth,
+                "other-provider": {"type": "api_key", "key": "synthetic-other-secret"},
+            }
+        )
+    )
+    before = auth.read_bytes()
+    _native_namespace_probe(
+        sandbox,
+        """
+let refreshCalls = 0;
+globalThis.fetch = async input => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (['https://auth.x.ai/oauth2/token', 'https://auth.openai.com/oauth/token'].includes(url)) {
+        refreshCalls++;
+        const access = 'synthetic.' + Buffer.from(JSON.stringify({
+            'https://api.openai.com/auth': {chatgpt_account_id: 'synthetic-account'}
+        })).toString('base64') + '.synthetic';
+        return new Response(JSON.stringify({access_token: access,
+            refresh_token: 'synthetic-new-refresh', expires_in: 3600}),
+            {status: 200, headers: {'content-type': 'application/json'}});
+    }
+    return new Response('{}', {status: 404});
+};
+const { ModelRuntime } = await load('dist/core/model-runtime.js');
+const runtime = await ModelRuntime.create({allowModelNetwork: false, refreshOnCreate: false});
+const refreshed = await runtime.refresh({signal: AbortSignal.timeout(5000)});
+const providers = ['xai', 'openai-codex'];
+let requestAuthAvailable = false;
+let requestAuthFailed = false;
+for (const provider of providers) {
+    const model = runtime.models.getModels().find(model => model.provider === provider);
+    if (!model) throw new Error('native OAuth model missing');
+    try {
+        const resolved = await runtime.models.getAuth(model);
+        requestAuthAvailable = requestAuthAvailable || !!resolved;
+    } catch {
+        requestAuthFailed = true;
+    }
+}
+const observation = {
+    refreshCalls, requestAuthAvailable, requestAuthFailed,
+    refreshErrors: providers.filter(provider => refreshed.errors.has(provider)),
+    oauthVisible: (await storage.list()).some(entry => entry.type === 'oauth'),
+    otherKeyPreserved: (await storage.read('other-provider'))?.key === 'synthetic-other-secret'
+};
+""",
+    )
+    result = _run(sandbox, launcher)
+    assert result.returncode == 0, result.stderr
+    payload = _payload(result)
+    for observed in (payload, payload["child"]):
+        assert isinstance(observed, dict)
+        assert observed["refreshCalls"] == 0
+        assert observed["refreshErrors"] == []
+        assert observed["requestAuthAvailable"] is False
+        assert observed["requestAuthFailed"] is False
+        assert observed["oauthVisible"] is False
+        assert observed["otherKeyPreserved"] is True
+    assert auth.read_bytes() == before
+    assert "synthetic-old" not in result.stdout + result.stderr
+    assert "synthetic-new" not in result.stdout + result.stderr
+    assert "synthetic-other-secret" not in result.stdout + result.stderr
+
+
+# Break caught: discarding a saved ADC path, leaving it only in marker.env (which
+# native resolution does not forward), or overriding an explicit process path.
+@pytest.mark.parametrize("launcher", LAUNCHERS)
+@pytest.mark.parametrize("stored_key", (True, False))
+@pytest.mark.parametrize("supplied", (None, "", "explicit"))
+@pytest.mark.parametrize("saved_name", (None, "saved ADC with spaces.json", "saved 'quoted'\nADC.json\n"))
+def test_native_vertex_sdk_receives_saved_or_explicit_adc_path(
+    sandbox: tuple[Path, Path, Path], launcher: str, stored_key: bool, supplied: str | None, saved_name: str | None
+) -> None:
+    directory = sandbox[0] / ".pi/agent"
+    saved_path = str(sandbox[2] / saved_name) if saved_name is not None else None
+    explicit_path = str(sandbox[2] / "different explicit ADC.json")
+    credential: dict[str, object] = {
+        "type": "api_key",
+        "env": {
+            "GOOGLE_CLOUD_API_KEY": "synthetic-saved-env-secret",
+            "GOOGLE_CLOUD_PROJECT": "saved-project-must-not-win",
+            "GOOGLE_CLOUD_LOCATION": "saved-location-must-not-win",
+            **({"GOOGLE_APPLICATION_CREDENTIALS": saved_path} if saved_path is not None else {}),
+        },
+    }
+    if stored_key:
+        credential["key"] = "synthetic-saved-key-secret"
+    auth = directory / "auth.json"
+    auth.write_text(json.dumps({"google-vertex": credential}))
+    (directory / "models.json").write_text('{"providers":{"google-vertex":{"apiKey":"synthetic-model-secret"}}}')
+    before = auth.read_bytes()
+    _native_namespace_probe(
+        sandbox,
+        """
+const { registerHooks } = await import('node:module');
+const sdkUrl = pathToFileURL(join(packageDir, 'node_modules/@google/genai/dist/node/index.mjs')).href;
+const wrapper = `export * from ${JSON.stringify(sdkUrl)};
+import { GoogleGenAI as RealClient } from ${JSON.stringify(sdkUrl)};
+export class GoogleGenAI extends RealClient {
+    constructor(options) {
+        super(options);
+        globalThis.sdkOptions = {
+            keyFilename: options.googleAuthOptions?.keyFilename ?? null,
+            apiKeyPresent: !!options.apiKey, project: options.project, location: options.location
+        };
+        this.models.generateContentStream = async () => (async function* () {
+            yield {candidates: [{content: {parts: [{text: 'synthetic reply'}]}, finishReason: 'STOP'}],
+                usageMetadata: {promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2}};
+        })();
+    }
+}`;
+registerHooks({resolve(specifier, context, next) {
+    if (specifier === '@google/genai') {
+        return {url: 'data:text/javascript,' + encodeURIComponent(wrapper), shortCircuit: true};
+    }
+    return next(specifier, context);
+}});
+globalThis.fetch = async () => {throw new Error('external network forbidden');};
+const { ModelConfig } = await load('dist/core/model-config.js');
+const { composeModelProvider } = await load('dist/core/provider-composer.js');
+const { createModels } = await load('node_modules/@earendil-works/pi-ai/dist/models.js');
+const { googleVertexProvider } = await load('node_modules/@earendil-works/pi-ai/dist/providers/google-vertex.js');
+const config = await ModelConfig.load(join(process.env.PI_CODING_AGENT_DIR, 'models.json'));
+const provider = composeModelProvider('google-vertex', googleVertexProvider(), config);
+const models = createModels({credentials: storage, authContext: {
+    env: async name => process.env[name],
+    fileExists: async () => {throw new Error('launcher must not probe ADC');}
+}});
+models.setProvider(provider);
+const modelId = process.argv[process.argv.indexOf('--model') + 1];
+const model = provider.getModels().find(model => model.id === modelId);
+if (!model) throw new Error('native Vertex model missing');
+const resolution = await models.getAuth(model);
+const response = await provider.streamSimple(model,
+    {messages: [{role: 'user', content: 'synthetic probe', timestamp: 0}]},
+    {...resolution.auth, env: resolution.env, reasoning: 'high'}).result();
+const observation = {sdk: globalThis.sdkOptions, stopReason: response.stopReason};
+""",
+    )
+    extra = {"GOOGLE_CLOUD_API_KEY": "synthetic-env-secret"}
+    if supplied is not None:
+        extra["GOOGLE_APPLICATION_CREDENTIALS"] = explicit_path if supplied == "explicit" else supplied
+    result = _run(sandbox, launcher, extra=extra)
+    assert result.returncode == 0, result.stderr
+    payload = _payload(result)
+    expected_path = explicit_path if supplied == "explicit" else saved_path
+    for observed in (payload, payload["child"]):
+        assert isinstance(observed, dict)
+        assert observed["stopReason"] == "stop"
+        assert observed["sdk"] == {
+            "keyFilename": expected_path,
+            "apiKeyPresent": False,
+            "project": "hobby-372711",
+            "location": "global",
+        }
+    assert auth.read_bytes() == before
+    assert "secret" not in result.stdout + result.stderr
 
 
 def _install(sandbox: tuple[Path, Path, Path]) -> subprocess.CompletedProcess[str]:

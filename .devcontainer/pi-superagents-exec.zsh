@@ -169,8 +169,17 @@ try {
         auth = JSON.parse(fs.readFileSync(process.argv[1], "utf8").replace(/^\uFEFF/, ""));
     }
     if (!auth || typeof auth !== "object" || Array.isArray(auth)) throw new Error();
+    const adcPath = auth["google-vertex"]?.env?.GOOGLE_APPLICATION_CREDENTIALS;
+    // Pi は起動時やモデル切替時にも OAuth を更新する。readonly の snapshot では
+    // 更新後の token を保存できないため、期限にかかわらず OAuth entry を外す。
+    for (const [provider, credential] of Object.entries(auth)) {
+        if (credential?.type === "oauth") delete auth[provider];
+    }
     // Pi native google-vertex API はこの marker を API key ではなく ADC と扱う。
     auth["google-vertex"] = { type: "api_key", key: "gcp-vertex-credentials" };
+    if (typeof adcPath === "string" && adcPath.length > 0) {
+        auth["google-vertex"].env = { GOOGLE_APPLICATION_CREDENTIALS: adcPath };
+    }
     process.stdout.write(JSON.stringify(auth));
 } catch {
     // JSON parser の例外には秘密が含まれる可能性があるので表示しない。
@@ -251,6 +260,25 @@ pi_superagents_exec() {
         pi_google_vertex_require_models "${launcher}" || return 1
         local auth_overlay
         auth_overlay="$(pi_google_vertex_auth_overlay "${auth_file}")" || return 1
+        if [[ -z "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]]; then
+            local saved_adc
+            # marker の key 分岐は saved env を SDK に渡さないため実効環境へ移す。
+            # 同じ snapshot を stdin で読み、末尾の改行も失わないよう点を付ける。
+            saved_adc="$(printf '%s' "${auth_overlay}" | node -e '
+const fs = require("node:fs");
+try {
+    const auth = JSON.parse(fs.readFileSync(0, "utf8"));
+    process.stdout.write((auth["google-vertex"].env?.GOOGLE_APPLICATION_CREDENTIALS ?? "") + ".");
+} catch {
+    process.stderr.write("ERROR: ADC パスの設定を読み取れません。起動を中止します。\n");
+    process.exit(1);
+}
+')" || return 1
+            saved_adc="${saved_adc%.}"
+            if [[ -n "${saved_adc}" ]]; then
+                export GOOGLE_APPLICATION_CREDENTIALS="${saved_adc}"
+            fi
+        fi
         # <(...) は pipe。here-string / 一時ファイルや argv に秘密を置かず、
         # Pi の TUI 用 stdin は元の端末のままにする。FD 3 は bwrap が消費する。
         exec 3< <(printf '%s' "${auth_overlay}")
