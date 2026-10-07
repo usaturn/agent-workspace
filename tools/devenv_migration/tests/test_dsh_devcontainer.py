@@ -57,8 +57,8 @@ def _home_bind_mount_sources() -> list[str]:
 
 # docker run --mount は source が無いと失敗するため、initializeCommand の initialize.bash が
 # ホスト側に作る。mount の一覧はテストに写さず、devcontainer.json から読む。
-# ~/.config/glab-cli は initialize.bash が作っていない（既存の不足）。initialize.bash か
-# devcontainer.json を直すと strict の xfail が失敗するので、そのときこの印を外す。
+# ~/.config/glab-cli は initialize.bash が作っていない（既存の不足）。initialize.bash が作るように
+# 直すと strict の xfail が失敗するので、そのときこの印を外す。
 @pytest.mark.parametrize(
     "source",
     [
@@ -283,20 +283,6 @@ ENABLED_DUMP_CONFIG = """\
     enabled: false
 - id: llm-deepseek
   name: '@deepseek-ai/dsh-llm-deepseek'
-"""
-
-
-TERMINAL_DUMP_CONFIG = """\
-- id: plugin-package-inventory-deepseek
-  name: '@deepseek-ai/dsh-plugin-package-inventory-deepseek'
-  config:
-    enabled: false
-# == @xmoon76/dsh-pi-tui
-- id: tui-app
-  name: '@xmoon76/dsh-pi-tui'
-# == @mars-sea/dsh-commandcode-provider
-- id: llm-commandcode
-  name: '@mars-sea/dsh-commandcode-provider'
 """
 
 

@@ -147,6 +147,8 @@ exit 0
 
 NPX = "#!/bin/bash\n" + FAIL_HOOK + "exit 0\n"
 
+ZSH = "#!/bin/bash\n" + FAIL_HOOK + "exit 0\n"
+
 CAT = "#!/bin/bash\n" + FAIL_HOOK + 'exec /bin/cat "$@"\n'
 
 PI = (
@@ -247,11 +249,13 @@ CP = "#!/bin/bash\n" + FAIL_HOOK + 'exec /bin/cp "$@"\n'
 
 
 def _stub(tool: str) -> str:
-    return f"""\
-mkdir -p "${{HOME}}/.local/bin"
-printf '#!/bin/bash\\nexit 0\\n' > "${{HOME}}/.local/bin/{tool}"
-chmod +x "${{HOME}}/.local/bin/{tool}"
-"""
+    # インストーラが置く CLI にも失敗注入を付ける（例: `claude plugin install`）。
+    return (
+        'mkdir -p "${HOME}/.local/bin"\n'
+        f"cat > \"${{HOME}}/.local/bin/{tool}\" <<'STUB'\n"
+        "#!/bin/bash\n" + FAIL_HOOK + "exit 0\nSTUB\n"
+        f'chmod +x "${{HOME}}/.local/bin/{tool}"\n'
+    )
 
 
 def _run_installer(
@@ -281,7 +285,7 @@ def _run_installer(
         ("npx", NPX),
         ("cat", CAT),
         ("uv", UV),
-        ("zsh", NOOP),
+        ("zsh", ZSH),
         ("claude", NOOP),
         ("npm", NPM),
         ("pi", PI),
@@ -425,11 +429,15 @@ FAIL_LOUD_INJECTIONS = (
     "sudo apt install",
     "sudo locale-gen",
     "https://claude.ai/",
+    "claude plugin marketplace add",
+    "claude plugin install",
     "npm install -g @openai/codex",
     "https://x.ai/",
     "https://cursor.com/",
     "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
     "pi install --approve git:",
+    # 引数まで含めて照合し、--if-absent（利用者が編集した tier 設定を上書きしない）も確かめる。
+    "zsh scripts/setup_pi_superagents.zsh --if-absent",
     "herdrdev/herdr",
     "vercel-labs/skills@find-skills",
     "https://astral.sh/",
@@ -437,6 +445,7 @@ FAIL_LOUD_INJECTIONS = (
     "cp .devcontainer/starship.toml",
     "cp .devcontainer/herdr-git-status.bash",
     "cat .devcontainer/zshrc.txt",
+    "cp .devcontainer/herdr.toml",
     "playwright install",
 )
 
@@ -553,8 +562,7 @@ exit 0
 def test_remove_pi_distill_expands_tilde_agent_dir(tmp_path: Path) -> None:
     # pi は PI_CODING_AGENT_DIR の先頭の ~ をホームへ展開する。installer が展開せずに
     # マニフェストを探すと、マニフェストにだけ残った pi-distill を見落として
-    # `pi update --extensions` での復活を許す。関数だけを取り出して検証する
-    # （.devcontainer/test-*.bash は CI で実行されないため、CI 側にもガードを置く）。
+    # `pi update --extensions` での復活を許す。関数だけを取り出して検証する。
     # test-pi-superagents.bash の awk と同じく、定義行から最初の行頭 } までを取り出す。
     definition = re.search(r"(?ms)^remove_pi_distill\(\) \{$.*?^\}", _install_text())
     assert definition is not None, "remove_pi_distill() must be defined in install_beforehand.bash"

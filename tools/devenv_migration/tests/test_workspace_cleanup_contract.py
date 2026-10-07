@@ -26,8 +26,6 @@ assert HELPER_SPEC is not None and HELPER_SPEC.loader is not None
 pr_review_workspace = importlib.util.module_from_spec(HELPER_SPEC)
 HELPER_SPEC.loader.exec_module(pr_review_workspace)
 
-TWO_DAYS_SECONDS = 2 * 24 * 60 * 60
-
 
 def _make_old(path: Path, days: float = 2) -> None:
     old = time.time() - days * 24 * 60 * 60
