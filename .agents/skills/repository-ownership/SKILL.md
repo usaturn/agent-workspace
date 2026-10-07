@@ -1,27 +1,20 @@
 ---
 name: repository-ownership
-description: Use when starting any work in this repository — decides whether a change belongs to the public application repository (usaturn/maatlog, checked out at public/) or the parent development-environment repository (usaturn/maatlog-poc), before creating issues, worktrees, verification runs, or PRs. Load before routing any edit, test run, or PR to a repository.
+description: このリポジトリでどんな作業を始めるときにも使う。Issue・worktree・PR を作る前や検証を実行する前に、変更が公開アプリケーションリポジトリ（usaturn/maatlog。public/ に checkout する）と親の開発環境リポジトリ（usaturn/maatlog-poc）のどちらに属するかを決める。編集・テストの実行・PR をリポジトリに振り分ける前に読み込む。
 ---
 
-# Repository Ownership
+# リポジトリの分担
 
-MaatLog work is split across two repositories. Routing work to the wrong one
-either loses it (an application change committed only to the parent, whose
-application tree is removed at cutover) or corrupts the public mirror (a
-parent commit that drags the `public/` gitlink along).
+MaatLog の作業は 2 つのリポジトリに分かれている。作業を誤ったリポジトリに振り分けると、作業が失われる（アプリケーションの変更を親にだけ commit した場合。親のアプリケーションのツリーは cutover で削除される）か、公開ミラーが壊れる（親の commit が `public/` の gitlink を一緒に動かした場合）。
 
-| Concern | Repository | Checkout | Default base |
+| 対象 | リポジトリ | checkout 先 | 既定の base |
 |---|---|---|---|
-| Application: `src/`, `tests/`, `docs/`, `pyproject.toml`, `uv.lock`, README, distribution | `usaturn/maatlog` (public) | the `public/` submodule, or a standalone clone | public `origin/main` |
-| Environment: `.agents/`, `.claude/`, `.devin/`, `.codex/`, `.pi/`, `.cursor/`, `tools/`, `scripts/ci/verify-devenv.sh`, `.devcontainer/` | `usaturn/maatlog-poc` (this parent) | this checkout | parent `origin/main` |
+| アプリケーション: `src/`、`tests/`、`docs/`、`pyproject.toml`、`uv.lock`、README、配布物 | `usaturn/maatlog`（公開） | `public/` submodule、または単独の clone | 公開側の `origin/main` |
+| 開発環境: `.agents/`、`.claude/`、`.devin/`、`.codex/`、`.pi/`、`.cursor/`、`tools/`、`scripts/ci/verify-devenv.sh`、`.devcontainer/` | `usaturn/maatlog-poc`（この親） | この checkout | 親の `origin/main` |
 
-## Decide the route before acting
+## 作業の前に振り分け先を決める
 
-Inside the parent checkout, run this route check before creating a branch,
-worktree, Issue, or PR. It confirms the parent `origin` and that
-`git -C public remote get-url origin` equals the `.gitmodules` URL — a value
-that disagrees with `.gitmodules` means the submodule points somewhere else
-and must be fixed before any application work.
+親の checkout の中で、branch・worktree・Issue・PR を作る前にこの route check を実行する。route check は、親の `origin` と、`git -C public remote get-url origin` が `.gitmodules` の URL と一致することを確かめる。値が `.gitmodules` と一致しない場合は submodule が別の場所を指しているので、アプリケーションの作業をする前に必ず直す。
 
 ```bash
 # repository-ownership route check
@@ -56,20 +49,13 @@ assert_no_gitlink_staged() {
 }
 ```
 
-If `app_root` fails, stop — do not guess a fallback root. A missing `public/`
-checkout is repaired with `git submodule update --init public`; a mismatched
-`origin` is repaired on the submodule remote. Never retarget application work
-to the parent because the public checkout looks wrong.
+`app_root` が失敗したら停止する。代わりの root を推測しない。`public/` の checkout が無い場合は `git submodule update --init public` で直す。`origin` が一致しない場合は submodule の remote を直す。公開側の checkout がおかしく見えるという理由で、アプリケーションの作業を親に振り替えてはならない。
 
-## Application route (public)
+## アプリケーションの振り分け先（公開側）
 
-Everything that ships to users lives in `usaturn/maatlog`.
+利用者に届くものはすべて `usaturn/maatlog` に置く。
 
-- **Worktree base:** public `origin/main`, fetched inside the submodule. The
-  worktree path must live **outside** the public checkout — a worktree created
-  under `public/` shows up as `modified: public (untracked content)` in the
-  parent and can be swept into the public repo by a blanket `git add` there.
-  Put it under the parent's ignored `.claude/worktrees/` instead:
+- **worktree の base:** submodule の中で fetch した公開側の `origin/main`。worktree のパスは公開側の checkout の**外**に置く。`public/` の下に作った worktree は、親では `modified: public (untracked content)` として表示され、公開側で一括の `git add` を実行すると公開リポジトリに取り込まれるおそれがある。代わりに、親で ignore されている `.claude/worktrees/` の下に置く。
 
   ```bash
   # repository-ownership app worktree
@@ -78,54 +64,42 @@ Everything that ships to users lives in `usaturn/maatlog`.
   git -C "$APP_ROOT" worktree add "$TOPLEVEL/.claude/worktrees/<name>" -b <branch> origin/main
   ```
 
-  Never cut an application branch from the parent's `origin/main`: it lacks
-  the application tree after cutover and diverges from public history today.
+  アプリケーションの branch を親の `origin/main` から切らない。親の `origin/main` には cutover 後にアプリケーションのツリーが無く、現時点でも公開側の履歴から分岐している。
 
-- **Issues and PRs:** `gh --repo usaturn/maatlog ...`. A bare `gh pr` call in
-  a parent checkout resolves against the parent's `origin` and silently
-  targets the wrong repository; pin `--repo` every time.
+- **Issue と PR:** `gh --repo usaturn/maatlog ...`。親の checkout で `--repo` を付けずに `gh pr` を呼ぶと、親の `origin` に対して解決され、警告なしに誤ったリポジトリを操作する。毎回 `--repo` を指定する。
 
-- **Verification:** `./scripts/ci/verify.sh <profile>` inside the public
-  checkout. The `full`/`quick`/`static` profiles are that verifier's
-  contract (see `CLAUDE.md`). The parent's CI waiver never applies here.
+- **検証:** 公開側の checkout の中で `./scripts/ci/verify.sh <profile>` を実行する。`full`/`quick`/`static` の各プロファイルはこの検証スクリプトの仕様である（`AGENTS.md` を参照）。親の CI 免除は、ここには一切適用されない。
 
-## Environment route (parent)
+## 開発環境の振り分け先（親）
 
-Development-environment work stays in `usaturn/maatlog-poc`.
+開発環境の作業は `usaturn/maatlog-poc` で行う。
 
-- **Worktree base:** parent `origin/main`:
+- **worktree の base:** 親の `origin/main`。
 
   ```bash
   git fetch origin main
   git worktree add .claude/worktrees/<name> -b <branch> origin/main
   ```
 
-  When a parent Issue names an integration branch, merge it into the feature
-  branch before testing and target the PR at that branch, not at `main`.
+  親の Issue が統合用の branch を指定している場合は、テストの前にその branch を feature branch に merge し、PR の向き先を `main` ではなくその branch にする。
 
-- **Issues and PRs:** `gh --repo usaturn/maatlog-poc ...`, after
-  `git remote get-url origin` confirms this checkout is the parent.
+- **Issue と PR:** `git remote get-url origin` でこの checkout が親であることを確かめてから、`gh --repo usaturn/maatlog-poc ...` を使う。
 
-- **Verification:** `./scripts/ci/verify-devenv.sh` at the parent root.
+- **検証:** 親の root で `./scripts/ci/verify-devenv.sh` を実行する。
 
-## The public gitlink is a checkpoint, not a diff
+## public の gitlink は checkpoint であり、差分ではない
 
-The parent's `public/` entry is a gitlink — a pinned pointer to a public
-commit. Routine environment commits must never move it:
+親の `public/` のエントリは gitlink（公開側の commit を固定して指すポインタ）である。通常の開発環境の commit で gitlink を動かしてはならない。
 
-- Stage parent changes by explicit path. Blanket staging is prohibited in
-  the parent.
-- Before every parent commit, run `assert_no_gitlink_staged` from the route
-  check. If it fails, unstage `public` and split the commit.
-- Only an intentional checkpoint commit — a release/compatibility pin that a
-  task explicitly requests — may stage the `public` gitlink by its explicit
-  path, in a commit of its own.
+- 親の変更はパスを明示して stage する。親では一括の stage を禁止する。
+- 親で commit する前には毎回、route check の `assert_no_gitlink_staged` を実行する。失敗したら `public` を unstage し、commit を分ける。
+- `public` の gitlink を stage してよいのは、意図した checkpoint commit（タスクが明示的に求めるリリース・互換性のための固定）だけである。その場合もパスを明示して stage し、ほかの変更と混ぜずに単独の commit にする。
 
-## Wrong-route symptoms
+## 振り分けを誤ったときの症状
 
-| Symptom | Cause |
+| 症状 | 原因 |
 |---|---|
-| App PR opened against `usaturn/maatlog-poc` | `gh` ran without `--repo usaturn/maatlog` in a parent checkout |
-| App worktree missing `src/` | branched from parent `origin/main` instead of public |
-| `modified: public` after an env commit | gitlink swept up by blanket staging; unstage and re-commit |
-| Public CI skipped as "waived" | the CI waiver covers parent PRs only; public PRs keep the public CI green gate |
+| アプリケーションの PR が `usaturn/maatlog-poc` に作られた | 親の checkout で `--repo usaturn/maatlog` を付けずに `gh` を実行した |
+| アプリケーションの worktree に `src/` が無い | 公開側ではなく親の `origin/main` から branch を切った |
+| 開発環境の commit の後に `modified: public` が出る | 一括の stage で gitlink が巻き込まれた。unstage して commit し直す |
+| 公開側の CI を「免除」として省いた | CI の免除は親の PR だけが対象である。公開側の PR には公開 CI の green ゲートがそのまま適用される |
