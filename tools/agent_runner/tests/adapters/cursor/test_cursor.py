@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.agent_runner.adapters import AdapterContext, runtime_supported
+from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, runtime_supported
 from tools.agent_runner.adapters.cursor import ADAPTER
 from tools.agent_runner.models import Agent, Request, Role
 
@@ -18,6 +18,7 @@ def _context(
     effort: str | None = None,
     args: tuple[str, ...] = (),
     skills: tuple[str, ...] = (),
+    sources: tuple[str, ...] = (),
     result_shape: str = "json",
     prompt: str = "PROMPT-UNIQUE-TEXT",
 ) -> AdapterContext:
@@ -37,6 +38,7 @@ def _context(
         model="auto",
         effort=effort,
         args=list(args),
+        skill_sources=list(sources),
     )
     role = Role(skills=list(skills), writes=writes, deadline_seconds=60.0, result_shape=result_shape)  # type: ignore[arg-type]
     attempt = base / "attempt"
@@ -373,3 +375,184 @@ def test_collect_reading_skill_backup_does_not_record_unread_skill(tmp_path: Pat
     outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
     assert outcome.receipt is not None
     assert outcome.identity.skill_versions == {}
+
+
+def _read_success(path: Path, **overrides: object) -> dict[str, object]:
+    success: dict[str, object] = {
+        "content": "actual skill",
+        "isEmpty": False,
+        "exceededLimit": False,
+        "totalLines": 1,
+        "fileSize": 12,
+        "path": str(path),
+        "readRange": {"startLine": 1, "endLine": 1},
+        "relatedCursorRulePaths": [],
+        "relatedCursorRules": [],
+    }
+    drop = overrides.pop("drop", ())
+    success.update(overrides)
+    for key in drop:  # type: ignore[union-attr]
+        success.pop(key, None)  # type: ignore[union-attr]
+    return {
+        "type": "tool_call",
+        "subtype": "completed",
+        "tool_call": {"readToolCall": {"args": {"path": str(path)}, "result": {"success": success}}},
+    }
+
+
+def _collect_with_read(tmp_path: Path, read: dict[str, object]) -> AdapterOutcome:
+    stdout = _stdout_events(
+        tmp_path,
+        {"type": "system", "subtype": "init", "session_id": "s1"},
+        read,
+        {"type": "result", "subtype": "success", "is_error": False, "result": '{"ok": true}'},
+    )
+    return ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+
+
+def test_collect_skill_version_stays_unknown_when_returned_content_differs(tmp_path: Path) -> None:
+    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"present body")
+    outcome = _collect_with_read(tmp_path, _read_success(skill, content="returned body"))
+    assert outcome.receipt is not None
+    assert outcome.identity.skill_versions == {}
+
+
+def test_collect_skill_version_stays_unknown_when_read_range_is_partial(tmp_path: Path) -> None:
+    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"line1\nline2\nline3\n")
+    outcome = _collect_with_read(
+        tmp_path,
+        _read_success(skill, readRange={"startLine": 1, "endLine": 2}, totalLines=3),
+    )
+    assert outcome.receipt is not None
+    assert outcome.identity.skill_versions == {}
+
+
+def test_collect_skill_version_stays_unknown_when_read_limit_is_exceeded(tmp_path: Path) -> None:
+    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"actual skill")
+    outcome = _collect_with_read(tmp_path, _read_success(skill, exceededLimit=True))
+    assert outcome.receipt is not None
+    assert outcome.identity.skill_versions == {}
+
+
+def test_collect_skill_version_stays_unknown_when_content_is_missing(tmp_path: Path) -> None:
+    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"actual skill")
+    outcome = _collect_with_read(tmp_path, _read_success(skill, drop=("content",)))
+    assert outcome.receipt is not None
+    assert outcome.identity.skill_versions == {}
+
+
+def test_collect_skill_version_stays_unknown_when_range_evidence_is_missing(tmp_path: Path) -> None:
+    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"actual skill")
+    outcome = _collect_with_read(tmp_path, _read_success(skill, drop=("readRange",)))
+    assert outcome.receipt is not None
+    assert outcome.identity.skill_versions == {}
+
+
+def test_collect_skill_version_stays_unknown_when_file_deleted_after_read(tmp_path: Path) -> None:
+    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"skill body")
+    read = _read_success(skill, content="skill body")
+    skill.unlink()
+    outcome = _collect_with_read(tmp_path, read)
+    assert outcome.receipt is not None
+    assert outcome.identity.skill_versions == {}
+
+
+def test_collect_skill_version_stays_unknown_when_file_has_no_utf8_content(tmp_path: Path) -> None:
+    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"caf\xe9")
+    outcome = _collect_with_read(tmp_path, _read_success(skill, content="caf\u00e9"))
+    assert outcome.receipt is not None
+    assert outcome.identity.skill_versions == {}
+
+
+def test_collect_skill_versions_hash_present_raw_utf8_bytes_with_newlines_and_nonascii(
+    tmp_path: Path,
+) -> None:
+    observed = "スキル本文\r\n本文の続き\n"
+    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(observed.encode("utf-8"))
+    outcome = _collect_with_read(tmp_path, _read_success(skill, content=observed))
+    expected = hashlib.sha256(observed.encode("utf-8")).hexdigest()
+    assert outcome.identity.skill_versions == {"alpha": expected}
+
+
+def test_prepare_tells_model_to_read_configured_skill_source_paths(tmp_path: Path) -> None:
+    skill = tmp_path / "worktree" / "skill-src" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("configured body", encoding="utf-8")
+    spec = ADAPTER.prepare(_context(tmp_path, skills=("alpha",), sources=("skill-src",)))
+    text = spec.stdin.decode()
+    assert f'Read the configured source of skill "alpha" before using it: {skill}' in text
+    assert f"{skill}. This absolute path takes priority over native discovery." in text
+    assert "alpha" in text
+    assert all(str(skill) not in argument for argument in spec.argv)
+
+
+def test_prepare_prefers_first_existing_source_in_order(tmp_path: Path) -> None:
+    first = tmp_path / "worktree" / "primary" / "alpha" / "SKILL.md"
+    first.parent.mkdir(parents=True)
+    first.write_text("first body", encoding="utf-8")
+    second = tmp_path / "worktree" / "secondary" / "alpha" / "SKILL.md"
+    second.parent.mkdir(parents=True)
+    second.write_text("second body", encoding="utf-8")
+    spec = ADAPTER.prepare(_context(tmp_path, skills=("alpha",), sources=("secondary", "primary")))
+    text = spec.stdin.decode()
+    assert str(second) in text
+    assert str(first) not in text
+
+
+def test_prepare_absolute_source_directory_is_used(tmp_path: Path) -> None:
+    skill = tmp_path / "abs-source" / "delta" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("abs body", encoding="utf-8")
+    spec = ADAPTER.prepare(_context(tmp_path, skills=("delta",), sources=(str(tmp_path / "abs-source"),)))
+    assert str(skill) in spec.stdin.decode()
+
+
+def test_prepare_keeps_native_fallback_when_no_configured_source_exists(tmp_path: Path) -> None:
+    source = tmp_path / "worktree" / "empty-src"
+    source.mkdir(parents=True)
+    spec = ADAPTER.prepare(_context(tmp_path, skills=("alpha",), sources=("empty-src",)))
+    text = spec.stdin.decode()
+    assert "Use the following skills: alpha." in text
+    assert str(source / "alpha" / "SKILL.md") not in text
+
+
+@pytest.mark.parametrize("name", ["/etc/passwd", "../outside", "alpha/../outside"])
+def test_prepare_absolute_or_parent_components_do_not_resolve_configured_sources(tmp_path: Path, name: str) -> None:
+    source = tmp_path / "worktree" / "skill-src"
+    existing = source / "alpha" / "SKILL.md"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("configured body", encoding="utf-8")
+    spec = ADAPTER.prepare(_context(tmp_path, skills=(name,), sources=("skill-src",)))
+    text = spec.stdin.decode()
+    assert "Use the following skills:" in text
+    assert str(source) not in text and str(existing) not in text
+
+
+def test_prepare_symlink_resolving_outside_source_is_not_adopted(tmp_path: Path) -> None:
+    source_dir = tmp_path / "worktree" / "skill-src"
+    external = tmp_path / "external-home" / "alpha" / "SKILL.md"
+    external.parent.mkdir(parents=True)
+    external.write_text("external body", encoding="utf-8")
+    source_dir.mkdir(parents=True)
+    (source_dir / "alpha").mkdir()
+    (source_dir / "alpha" / "SKILL.md").symlink_to(external)
+    spec = ADAPTER.prepare(_context(tmp_path, skills=("alpha",), sources=("skill-src",)))
+    text = spec.stdin.decode()
+    assert "Use the following skills: alpha." in text
+    assert str(source_dir) not in text and str(external) not in text

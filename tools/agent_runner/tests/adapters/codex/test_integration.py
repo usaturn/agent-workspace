@@ -1,12 +1,12 @@
 """End-to-end `run_workflow` with the real codex adapter and a fake `codex` CLI."""
 
-import json
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from tools.agent_runner import environ
 from tools.agent_runner.models import Agent, Assignment, Config, Role, Workflow
 from tools.agent_runner.runner import run_workflow
 from tools.agent_runner.tests.adapters.codex.fake_cli import SESSION
@@ -38,7 +38,7 @@ def _config(args: list[str] | None = None) -> Config:
                 command=[sys.executable, _FAKE],
                 model="gpt-6.1-sol",
                 args=args or [],
-                env=["PATH", "HOME"],
+                env=["PATH", "HOME", "CODEX_HOME"],
             )
         },
         roles={"inspect": Role(skills=[], writes=False, deadline_seconds=30.0, result_shape="json")},
@@ -46,26 +46,11 @@ def _config(args: list[str] | None = None) -> Config:
     )
 
 
-def _rollout(codex_home: Path) -> None:
-    directory = codex_home / "sessions" / "2026" / "10" / "07"
-    directory.mkdir(parents=True)
-    record = {
-        "type": "turn_context",
-        "payload": {
-            "cli_version": "0.160.1",
-            "model_provider": "openai",
-            "model": "gpt-6.1-sol",
-            "effort": "xhigh",
-        },
-    }
-    (directory / f"rollout-2026-10-07T00-00-00-{SESSION}.jsonl").write_text(json.dumps(record) + "\n")
-
-
 def test_success_with_real_adapter_and_fake_cli(
     repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     codex_home = tmp_path / "codex-home"
-    _rollout(codex_home)
+    monkeypatch.setattr(environ, "_literal", environ.literal_environ() | {"CODEX_HOME": str(codex_home)})
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     batch = run_workflow(_config(), "audit", "summarize", repository, output_dir=tmp_path / "run")
     assert batch.state == "success"
@@ -73,6 +58,9 @@ def test_success_with_real_adapter_and_fake_cli(
     assert attempt.exit_code == 0 and attempt.stop_confirmed
     assert attempt.payload == {"answer": 42}
     assert attempt.identity.session_id == SESSION
+    # The fake CLI wrote its own session rollout into the runtime home it inherited.
+    rollouts = list((codex_home / "sessions").rglob(f"rollout-*-{SESSION}.jsonl"))
+    assert len(rollouts) == 1 and rollouts[0].is_file()
     assert attempt.identity.model == "gpt-6.1-sol"
     assert attempt.identity.provider == "openai"
     assert attempt.identity.effort == "xhigh"

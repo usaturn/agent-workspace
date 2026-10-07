@@ -23,6 +23,15 @@ prompt は stdin から渡し、argv には含めない。
 - ``--model`` … slug 指定。``--list-models`` で確認した実在値のみ使う
   （``auto``、``grok-4.7-xhigh`` など）。``model[effort=high]`` のブラケット指定も受理される。
 
+``role.skills`` があるときは prompt に ``Use the following skills: <name>.`` 行を加える。
+``agent.skill_sources`` を設定した場合は、設定順で最初に実在する
+``<source>/<スキル名>/SKILL.md``（source は work_dir 相対または絶対）を解決し、
+その絶対パスで読み込むよう明示する行を加える。この設定パスを native discovery より優先させる。
+絶対パスのスキル名、``..`` を含む名前、解決後に source ディレクトリの外へ出る symlink は
+設定解決に採用せず、ネイティブ探索への依頼にフォールバックする。
+実在しない source はそのまま native discovery に依頼し、バージョンを推測しない。
+ファイルの複製・導入は行わない。
+
 出力形式
 --------
 
@@ -38,11 +47,16 @@ identity
 - ``session_id`` / ``model`` … ``system.init`` イベントの値。
 - ``provider`` / ``effort`` / ``cli_version`` … イベントに出ないため常に null。
   CLI 版は ``agent --version`` でしか取れず、adapter は推測しない。
-- ``skill_versions`` … ``tool_call`` の ``subtype: completed`` にある
-  ``readToolCall.result.success.path`` を読み込み成功の観測として使う。
-  返されたパス全体が ``**/skills/**/SKILL.md`` に一致し、実在すれば SHA-256 を記録する。
-  開始イベント、``args.path`` だけの呼び出し、失敗結果、メッセージ本文・
-  prompt echo の構造化フィールド・shell コマンドへの言及では記録しない。
+- ``skill_versions`` … ``tool_call`` の ``subtype: completed`` が返した
+  ``readToolCall.result.success`` を読み込み成功の観測として使う。記録には
+  ``content``・``exceededLimit: false``・``isEmpty`` 無しという完了結果、
+  ``startLine: 1`` かつ ``endLine`` が ``totalLines`` に一致する ``readRange``
+  （部分範囲や上限超過は不明のまま）、結果が返した ``path`` 全体の
+  ``**/skills/**/SKILL.md`` 一致、そして ``content`` が実在ファイルの生バイトを
+  UTF-8 として厳密にデコードした内容との完全一致を要する。満たす場合だけ
+  SHA-256 を記録する。開始イベント、``args.path`` だけの呼び出し、失敗結果、
+  削除・内容変更・内容欠落、本文や prompt echo の構造化フィールド・shell
+  コマンドへの言及では版を不明のままにする。
   対応する読み込み成功が観測できなければ空 map。
 
 認証と失敗

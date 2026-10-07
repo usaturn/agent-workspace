@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import cast
 
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
+from tools.agent_runner.adapters.skills import prompt_lines
 from tools.agent_runner.models import Identity, Receipt, State
 
 _AUTHENTICATION = re.compile(
@@ -19,9 +20,7 @@ def _prompt(context: AdapterContext) -> str:
     parts = [context.request.prompt]
     if context.request.result_shape == "json":
         parts.append("Answer with a single JSON object as your final message.")
-    if context.role.skills:
-        names = ", ".join(context.role.skills)
-        parts.append(f"Use the following skills: {names}.")
+    parts.extend(prompt_lines(context.work_dir, context.agent.skill_sources, context.role.skills))
     return "\n\n".join(parts)
 
 

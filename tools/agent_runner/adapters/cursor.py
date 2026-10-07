@@ -1,12 +1,12 @@
 """Cursor CLI (`agent -p`) adapter: stream-json events for identity and results."""
 
-import hashlib
 import json
 import re
 from pathlib import Path
 from typing import cast
 
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
+from tools.agent_runner.adapters.skills import prompt_lines, verified_versions
 from tools.agent_runner.models import Identity, Receipt, State
 
 _AUTHENTICATION = re.compile(
@@ -21,9 +21,7 @@ def _prompt(context: AdapterContext) -> str:
     parts = [context.request.prompt]
     if context.request.result_shape == "json":
         parts.append("Answer with a single JSON object as your final message.")
-    if context.role.skills:
-        names = ", ".join(context.role.skills)
-        parts.append(f"Use the following skills: {names}.")
+    parts.extend(prompt_lines(context.work_dir, context.agent.skill_sources, context.role.skills))
     return "\n\n".join(parts)
 
 
@@ -64,8 +62,13 @@ def _json_object(text: str) -> dict[str, object] | None:
     return None
 
 
-def _successful_read_paths(event: dict[str, object]) -> list[str]:
-    """Use the returned path of an observed successful readToolCall completion."""
+def _read_evidence(event: dict[str, object]) -> list[tuple[str, str]]:
+    """Complete untruncated readToolCall completions with their returned content.
+
+    Evidence must come from the result (returned path and content), never from
+    the call arguments. Partial ranges, exceeded limits, and missing content
+    stay unknown.
+    """
     if event.get("type") != "tool_call" or event.get("subtype") != "completed":
         return []
     tool_call = event.get("tool_call")
@@ -81,27 +84,39 @@ def _successful_read_paths(event: dict[str, object]) -> list[str]:
     success = read_result.get("success")
     if "error" in read_result or not isinstance(success, dict):
         return []
-    path = cast(dict[str, object], success).get("path")
-    return [path] if isinstance(path, str) else []
+    read_success = cast(dict[str, object], success)
+    path = read_success.get("path")
+    content = read_success.get("content")
+    if not isinstance(path, str) or not isinstance(content, str):
+        return []
+    if read_success.get("exceededLimit") is not False or read_success.get("isEmpty") is True:
+        return []
+    read_range = read_success.get("readRange")
+    if not isinstance(read_range, dict):
+        return []
+    read_range = cast(dict[str, object], read_range)
+    start = read_range.get("startLine")
+    end = read_range.get("endLine")
+    total = read_success.get("totalLines")
+    if type(start) is not int or type(end) is not int or type(total) is not int:
+        return []
+    if start != 1 or end != total:
+        return []
+    return [(path, content)]
 
 
 def _skill_versions(text: str) -> dict[str, str]:
-    versions: dict[str, str] = {}
+    """Version map from completed reads whose returned content still equals the present bytes."""
+    evidence: list[tuple[str, str]] = []
     for line in text.splitlines():
         event = _event(line)
         if event is None:
             continue
-        for string in _successful_read_paths(event):
-            if not _SKILL_FILE.fullmatch(string):
+        for item in _read_evidence(event):
+            if not _SKILL_FILE.fullmatch(item[0]):
                 continue
-            path = Path(string)
-            if not path.is_file():
-                continue
-            try:
-                versions.setdefault(path.parent.name, hashlib.sha256(path.read_bytes()).hexdigest())
-            except OSError:
-                continue
-    return versions
+            evidence.append(item)
+    return verified_versions(evidence)
 
 
 def _diagnostics(stdout: str, stderr: str) -> str:

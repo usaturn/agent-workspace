@@ -13,6 +13,15 @@ argv は ``grok --prompt-file <path> --output-format json --permission-mode <mod
 prompt は ``--prompt-file`` が指す prompt.txt に書き出し、argv と stdin の双方に
 直接は載せない。
 
+``role.skills`` があるときは prompt.txt に ``Use the following skills: <name>.`` 行を加える。
+``agent.skill_sources`` を設定した場合は、設定順で最初に実在する
+``<source>/<スキル名>/SKILL.md``（source は work_dir 相対または絶対）を解決し、
+その絶対パスで読み込むよう明示する行を加える。この設定パスを native discovery より優先させる。
+絶対パスのスキル名、``..`` を含む名前、解決後に source ディレクトリの外へ出る symlink は
+設定解決に採用せず、ネイティブ探索への依頼にフォールバックする。
+実在しない source はそのまま native discovery に依頼し、バージョンを推測しない。
+ファイルの複製・導入は行わない。
+
 - ``--prompt-file`` … 必須。``-p`` はプロンプト文字列を引数に取り、
   stdin の ``-`` はリテラル文字として扱われ読み取られない（実機で確認）。
 - ``--output-format json`` … 終了時に単一の JSON object を stdout に出す。

@@ -1,6 +1,5 @@
 """Codex (`codex exec`) adapter: JSONL events plus session rollout identity."""
 
-import hashlib
 import json
 import os
 import re
@@ -9,6 +8,7 @@ from pathlib import Path
 from typing import cast
 
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
+from tools.agent_runner.adapters.skills import prompt_lines, verified_versions
 from tools.agent_runner.models import Identity, Receipt, State
 
 _AUTHENTICATION = re.compile(
@@ -22,9 +22,7 @@ def _prompt(context: AdapterContext) -> str:
     parts = [context.request.prompt]
     if context.request.result_shape == "json":
         parts.append("Answer with a single JSON object as your final message.")
-    if context.role.skills:
-        names = ", ".join(f"${name}" for name in context.role.skills)
-        parts.append(f"Use the following skills: {names}.")
+    parts.extend(prompt_lines(context.work_dir, context.agent.skill_sources, context.role.skills, prefix="$"))
     return "\n\n".join(parts)
 
 
@@ -65,8 +63,8 @@ def _json_object(text: str) -> dict[str, object] | None:
     return None
 
 
-def _successful_read_paths(event: dict[str, object]) -> list[str]:
-    """Recognize successful simple cat commands, including the observed bash wrapper."""
+def _read_evidence(event: dict[str, object]) -> list[tuple[str, str]]:
+    """Successful simple cat commands with their observed output, as (path, content)."""
     if event.get("type") != "item.completed":
         return []
     item = event.get("item")
@@ -89,26 +87,22 @@ def _successful_read_paths(event: dict[str, object]) -> list[str]:
         return []
     if any(character in words[1] for character in "$`*?[]{}~;|&()<>"):
         return []
-    return [words[1]]
+    output = entry.get("aggregated_output")
+    if not isinstance(output, str):
+        return []
+    return [(words[1], output)]
 
 
 def _skill_versions(*texts: str) -> dict[str, str]:
-    versions: dict[str, str] = {}
+    """Version map from reads whose observed output still equals the present bytes."""
+    evidence: list[tuple[str, str]] = []
     for text in texts:
         for line in text.splitlines():
             event = _event(line)
             if event is None:
                 continue
-            for string in _successful_read_paths(event):
-                for match in _SKILL_FILE.finditer(string):
-                    path = Path(match.group(1))
-                    if not path.is_file():
-                        continue
-                    try:
-                        versions.setdefault(path.parent.name, hashlib.sha256(path.read_bytes()).hexdigest())
-                    except OSError:
-                        continue
-    return versions
+            evidence.extend(_read_evidence(event))
+    return verified_versions(evidence)
 
 
 def _diagnostics(stdout: str, stderr: str) -> str:

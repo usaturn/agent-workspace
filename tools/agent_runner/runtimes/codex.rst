@@ -12,6 +12,15 @@ codex ランタイムの観測記録
 argv は ``codex exec --json -s <sandbox> -m <model> [-c model_reasoning_effort=<effort>] [args...] -``。
 prompt は末尾の ``-`` 引数と組み合わせて stdin から渡し、argv には一切含めない。
 
+``role.skills`` があるときは prompt に ``Use the following skills: $<name>.`` 行を加える。
+``agent.skill_sources`` を設定した場合は、設定順で最初に実在する
+``<source>/<スキル名>/SKILL.md``（source は work_dir 相対または絶対）を解決し、
+その絶対パスで読み込むよう明示する行を加える。この設定パスを native discovery より優先させる。
+絶対パスのスキル名、``..`` を含む名前、解決後に source ディレクトリの外へ出る symlink は
+設定解決に採用せず、ネイティブ探索への依頼にフォールバックする。
+実在しない source はそのまま native discovery に依頼し、バージョンを推測しない。
+ファイルの複製・導入は行わない。
+
 - ``exec`` … 非対話実行サブコマンド。TOML では ``command = ["codex", "exec"]`` とする。
 - ``--json`` … JSONL イベントを stdout に出す。
 - ``-s read-only`` … 書き込み不可ロール用。書き込みロールは ``workspace-write``。
@@ -41,9 +50,12 @@ identity
 - ``skill_versions`` … ``item.completed`` の ``command_execution`` が
   ``status: completed``・``exit_code: 0`` で終了した読み込みだけを記録する。
   対象は単一の絶対パスを読む ``cat <path>`` と、実機で観測した
-  ``/bin/bash -lc 'cat <path>'``。``**/skills/**/SKILL.md`` が実在すれば
-  SHA-256 を記録する。開始イベント、失敗、本文や ``echo`` による言及、
-  rollout のツール呼び出し引数・``parsed_cmd`` だけでは読み込み成功と判断しない。
+  ``/bin/bash -lc 'cat <path>'``。``aggregated_output`` が実在するファイルの
+  生バイトを UTF-8 として厳密にデコードした内容と完全一致する場合だけ
+  SHA-256 を記録する。``aggregated_output`` の欠落、部分観測、読み込み後の
+  内容変更・削除、非 UTF-8 のバイトは版を不明のままにする。開始イベント、
+  失敗、本文や ``echo`` による言及、rollout のツール呼び出し引数・
+  ``parsed_cmd`` だけでは読み込み成功と判断しない。
 
 認証と失敗
 ----------
@@ -72,8 +84,9 @@ identity
 
 - rollout ファイルが見つからない環境（別 HOME、後片付け済み等）では
   model/provider/effort/cli_version は null になる。推測で埋めない。
-- ``skill_versions`` は対応する単純な ``cat`` の成功が観測できた SKILL.md のみ。
-  複合コマンド、オプション、シェル展開や成功不明の呼び出しは解析せず、版を記録しない。
-  読み込み成功を観測できなければ空 map。
+- ``skill_versions`` は対応する単純な ``cat`` の成功が観測でき、観測内容が
+  現在のバイトと一致する SKILL.md のみ。複合コマンド、オプション、シェル展開や
+  成功不明の呼び出しは解析せず、版を記録しない。読み込み成功と内容一致の両方を
+  観測できなければ空 map。
 - ``-c model_reasoning_effort=...`` の受理は rollout の ``effort`` でしか確認できない。
 

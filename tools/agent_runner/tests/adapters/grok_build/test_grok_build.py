@@ -17,6 +17,7 @@ def _context(
     effort: str | None = None,
     args: tuple[str, ...] = (),
     skills: tuple[str, ...] = (),
+    sources: tuple[str, ...] = (),
     result_shape: str = "json",
     prompt: str = "PROMPT-UNIQUE-TEXT",
 ) -> AdapterContext:
@@ -36,6 +37,7 @@ def _context(
         model="grok-4.7",
         effort=effort,
         args=list(args),
+        skill_sources=list(sources),
     )
     role = Role(skills=list(skills), writes=writes, deadline_seconds=60.0, result_shape=result_shape)  # type: ignore[arg-type]
     attempt = base / "attempt"
@@ -209,3 +211,76 @@ def test_collect_result_keys_cannot_manufacture_read_evidence(tmp_path: Path, fi
     outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
     assert outcome.receipt is not None
     assert outcome.identity.skill_versions == {}
+
+
+def test_prepare_tells_model_to_read_configured_skill_source_paths(tmp_path: Path) -> None:
+    skill = tmp_path / "worktree" / "skill-src" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("configured body", encoding="utf-8")
+    context = _context(tmp_path, skills=("alpha",), sources=("skill-src",))
+    ADAPTER.prepare(context)
+    text = (context.receipt_path.parent / "prompt.txt").read_text(encoding="utf-8")
+    assert f'Read the configured source of skill "alpha" before using it: {skill}' in text
+    assert f"{skill}. This absolute path takes priority over native discovery." in text
+    assert "alpha" in text
+
+
+def test_prepare_prefers_first_existing_source_in_order(tmp_path: Path) -> None:
+    first = tmp_path / "worktree" / "primary" / "alpha" / "SKILL.md"
+    first.parent.mkdir(parents=True)
+    first.write_text("first body", encoding="utf-8")
+    second = tmp_path / "worktree" / "secondary" / "alpha" / "SKILL.md"
+    second.parent.mkdir(parents=True)
+    second.write_text("second body", encoding="utf-8")
+    context = _context(tmp_path, skills=("alpha",), sources=("secondary", "primary"))
+    ADAPTER.prepare(context)
+    text = (context.receipt_path.parent / "prompt.txt").read_text(encoding="utf-8")
+    assert str(second) in text
+    assert str(first) not in text
+
+
+def test_prepare_absolute_source_directory_is_used(tmp_path: Path) -> None:
+    skill = tmp_path / "abs-source" / "delta" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("abs body", encoding="utf-8")
+    context = _context(tmp_path, skills=("delta",), sources=(str(tmp_path / "abs-source"),))
+    ADAPTER.prepare(context)
+    assert str(skill) in (context.receipt_path.parent / "prompt.txt").read_text(encoding="utf-8")
+
+
+def test_prepare_keeps_native_fallback_when_no_configured_source_exists(tmp_path: Path) -> None:
+    source = tmp_path / "worktree" / "empty-src"
+    source.mkdir(parents=True)
+    context = _context(tmp_path, skills=("alpha",), sources=("empty-src",))
+    ADAPTER.prepare(context)
+    text = (context.receipt_path.parent / "prompt.txt").read_text(encoding="utf-8")
+    assert "Use the following skills: alpha." in text
+    assert str(source / "alpha" / "SKILL.md") not in text
+
+
+@pytest.mark.parametrize("name", ["/etc/passwd", "../outside", "alpha/../outside"])
+def test_prepare_absolute_or_parent_components_do_not_resolve_configured_sources(tmp_path: Path, name: str) -> None:
+    source = tmp_path / "worktree" / "skill-src"
+    existing = source / "alpha" / "SKILL.md"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("configured body", encoding="utf-8")
+    context = _context(tmp_path, skills=(name,), sources=("skill-src",))
+    ADAPTER.prepare(context)
+    text = (context.receipt_path.parent / "prompt.txt").read_text(encoding="utf-8")
+    assert "Use the following skills:" in text
+    assert str(source) not in text and str(existing) not in text
+
+
+def test_prepare_symlink_resolving_outside_source_is_not_adopted(tmp_path: Path) -> None:
+    source_dir = tmp_path / "worktree" / "skill-src"
+    external = tmp_path / "external-home" / "alpha" / "SKILL.md"
+    external.parent.mkdir(parents=True)
+    external.write_text("external body", encoding="utf-8")
+    source_dir.mkdir(parents=True)
+    (source_dir / "alpha").mkdir()
+    (source_dir / "alpha" / "SKILL.md").symlink_to(external)
+    context = _context(tmp_path, skills=("alpha",), sources=("skill-src",))
+    ADAPTER.prepare(context)
+    text = (context.receipt_path.parent / "prompt.txt").read_text(encoding="utf-8")
+    assert "Use the following skills: alpha." in text
+    assert str(source_dir) not in text and str(external) not in text
