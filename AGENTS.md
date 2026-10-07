@@ -182,7 +182,7 @@ Windows 11 の WSL2（Gentoo Linux）上で Docker を動かし、Ubuntu 26.04 L
 - `.claude/skills/<name>` は `../../.agents/skills/<name>` への相対シンボリックリンクにする。Claude Code は `.claude/skills/` しか読まない
 - `.devin/skills` などランタイム専用の置き場所に写しを置かない。Pi・Codex・Devin は `.agents/skills` を読む。Devin・Cursor CLI・Grok Build は `.claude/skills` も読むが、リンクなので同じ実体である。Devin はリンクを 1 件にまとめ、`/agents:<name>` のような接頭辞を付けない
 - `.pi/settings.json` の `skills` に、このリポジトリのスキルを足さない
-- ランタイムによって違う部分は、同じ `SKILL.md` の中で「ランタイムごとの違い」節に分けて書く。frontmatter はランタイム固有のキー（Claude Code の `allowed-tools`、Devin の `subagent` など）を併記し、その意味を同じ節に書く
+- ランタイムによって違う部分は、同じ `SKILL.md` の中で「ランタイムごとの違い」節に分けて書く。frontmatter はランタイム固有のキー（Devin の `subagent` など）を併記し、その意味を同じ節に書く。`allowed-tools` は Claude Code と Devin が読むが、どちらも一覧のツールを許可の確認なしで実行するだけで、使えるツールを制限しない
 - スキルのテストは `.agents/skills/<name>/` の実体のパスだけを読む。`.claude` 版と `.agents` 版を並べて同じ検査にかけるテストや、版同士のバイト一致の検査は書かない。置き場所は `.agents/tests/test_skill_layout.py` がすべてのスキルについて検査する。一本化していないスキルは同ファイルの `PENDING` に載っており、一本化する変更で外す
 - 文言を固定値で検査するテストは増やさない。日本語化で消える英語の文言の検査は、日本語の固定値に書き換えずに削除する。コードブロックの実行、参照するパスの実在、JSON や frontmatter の構造を確かめるテストは残す
-- eval 用の架空のプロジェクトは `evals/fixtures/` に置く。pyright の対象から外してある
+- eval 用の架空のプロジェクトは `evals/fixtures/` に置く。外してあるのは pyright の対象からだけで、ruff と pytest の収集の対象には残るため、`test_*.py` や ruff を通らない Python を置かない

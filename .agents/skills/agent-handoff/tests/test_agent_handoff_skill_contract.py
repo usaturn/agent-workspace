@@ -79,7 +79,7 @@ def test_skill_states_the_handoff_contract() -> None:
 
 
 def test_skill_declares_allowed_tools() -> None:
-    """Claude Code versions in this repository gate their own tool surface."""
+    """allowed-tools only skips permission prompts; it does not restrict tools."""
     assert "allowed-tools:" in read(SKILL)
 
 

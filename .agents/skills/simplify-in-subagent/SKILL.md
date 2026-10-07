@@ -31,14 +31,15 @@ allowed-tools:
 - Claude Code も、本文の `＄ARGUMENTS`（Devin の項目と同じ理由で全角で表記している）を呼び出しの引数で置き換える。冒頭の `対象指定` の行が空、またはプレースホルダのままなら、Pi・Codex と同じく、呼び出し元の依頼文が示す対象を使い、無ければ `HEAD` を使う。
 - Claude Code は `subagent` のキーを使わず、このスキルを呼び出したセッションの中でそのまま実行する。メインセッションでは、このスキルではなく組み込みの `/simplify` を使う。
 
-### Pi・Codex
+### 対象指定の行がプレースホルダのまま残るランタイム
 
-- 引数を補間しない。冒頭の `対象指定` の行がプレースホルダのままなら、呼び出し元の依頼文が示す対象を使い、無ければ `HEAD` を使う。呼び出し元は、対象を依頼文に書く。
+- Pi と Codex は引数を補間しないので、冒頭の `対象指定` の行はプレースホルダのまま残る。Cursor CLI と Grok Build で置き換わるかは確認していない。上の節（Devin・Claude Code）に書いていないランタイムで、この行がプレースホルダのまま残っている場合は、呼び出し元の依頼文が示す対象を使い、無ければ `HEAD` を使う。呼び出し元は、対象を依頼文に書く。
 
 ### frontmatter の `allowed-tools`
 
 - 一覧の read・edit・grep・glob・exec は Devin のツール名で、Claude Code のツール名（`Read`・`Edit` など）とは異なる。
 - Devin はこの一覧を読む（`devin skills show simplify-in-subagent` の `Allowed tools` に read・edit・grep・glob・exec と出る）。Devin 3000.11.3 の同梱ドキュメント `creating-skills.mdx` によると、`allowed-tools` は、スキルをインラインで実行するときに許可の確認を省くツールの一覧で、使えるツールを制限しない。スキルをサブエージェントとして実行するとき（`subagent: true`）には適用されず、ツールはサブエージェントのプロファイルで決まる。このスキルは `subagent: true` なので、サブエージェントとして実行するときは Devin でもこの一覧は効かない。
+- Claude Code も `allowed-tools` のキーを読む（Claude Code 2.1.292 は値として文字列とリストのどちらも受け付ける）。ただし、Devin の小文字のツール名を Claude Code がどう扱うかは確認していない。ほかのランタイムでの扱いも確認していない。
 
 ## 入力
 
