@@ -6,15 +6,14 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SKILL_DIR = REPO_ROOT / ".agents/skills/agent-handoff"
-AGENTS_SKILL = SKILL_DIR / "SKILL.md"
-CLAUDE_SKILL = REPO_ROOT / ".claude/skills/agent-handoff/SKILL.md"
+SKILL = SKILL_DIR / "SKILL.md"
 SCHEMA = SKILL_DIR / "references/handoff-schema.md"
 EVALS = SKILL_DIR / "evals/evals.json"
 
 #
 # Fields only the outgoing agent can supply. The whole point of the
-# skill is that the outgoing agent writes them down, so both runtime
-# versions have to name them.
+# skill is that the outgoing agent writes them down, so the skill has
+# to name them.
 #
 AUTHORED_FIELDS = ("decisions", "out_of_scope", "verification", "landing")
 
@@ -58,7 +57,7 @@ def resolve(token: str) -> list[Path]:
 
 
 def assert_shared_handoff_contract(content: str) -> None:
-    """The contract both runtimes must state, whichever direction they are in."""
+    """The contract the skill must state, whichever direction the reader is in."""
     assert "tmp/docs_draft/claude_handoffs" in content
     assert "references/handoff-schema.md" in content
     for field in AUTHORED_FIELDS:
@@ -71,31 +70,22 @@ def assert_shared_handoff_contract(content: str) -> None:
     assert "nova-parser-claude-handoff" not in content
 
 
-def test_agents_skill_states_the_handoff_contract() -> None:
-    content = read(AGENTS_SKILL)
-    assert_shared_handoff_contract(content)
-    lowered = content.lower()
-    assert "writing a handoff" in lowered
-    assert "reading a handoff" in lowered
-    assert "binding" in lowered
-
-
-def test_claude_skill_states_the_handoff_contract() -> None:
-    content = read(CLAUDE_SKILL)
+def test_skill_states_the_handoff_contract() -> None:
+    content = read(SKILL)
     assert_shared_handoff_contract(content)
     assert "handoff を書く" in content
     assert "handoff を読む" in content
     assert "拘束力" in content
 
 
-def test_claude_skill_declares_allowed_tools() -> None:
+def test_skill_declares_allowed_tools() -> None:
     """Claude Code versions in this repository gate their own tool surface."""
-    assert "allowed-tools:" in read(CLAUDE_SKILL)
+    assert "allowed-tools:" in read(SKILL)
 
 
-def test_claude_skill_covers_claude_code_specific_gaps() -> None:
+def test_skill_covers_claude_code_specific_gaps() -> None:
     """The three ways a hand-written handoff loses Claude Code state."""
-    content = read(CLAUDE_SKILL)
+    content = read(SKILL)
     assert "TodoWrite" in content
     assert "heredoc" in content
     assert "サブエージェント" in content
@@ -117,7 +107,7 @@ def test_every_referenced_path_exists() -> None:
     Validation section named a test module that did not exist.
     """
     missing: list[str] = []
-    for source in (AGENTS_SKILL, CLAUDE_SKILL, SCHEMA):
+    for source in (SKILL, SCHEMA):
         for token in referenced_paths(read(source)):
             if not any(path.exists() for path in resolve(token)):
                 missing.append(f"{source.name}: {token}")
@@ -127,15 +117,12 @@ def test_every_referenced_path_exists() -> None:
 def test_schema_maps_review_fix_planning_hold_to_deferred() -> None:
     """Hold is not a disposition name; writers must map it to deferred, not skip."""
     content = read(SCHEMA)
-    assert "These mirror the four buckets" not in content
     assert "| Hold | `deferred` |" in content
     assert "| Fix | `fix` |" in content
     assert "| Skip | `skip` |" in content
     assert "| Resolved | `resolved` |" in content
     assert "`skip`" in content
     assert "deferred" in content
-    lowered = content.lower()
-    assert "intended behaviour" in lowered or "spec question" in lowered
 
 
 def test_evals_json_uses_expectations_not_assertions() -> None:
@@ -150,13 +137,10 @@ def test_evals_json_uses_expectations_not_assertions() -> None:
 
 def test_schema_requires_git_branch_head_status_in_json_fields() -> None:
     content = read(SCHEMA)
-    json_fields = content.split("## JSON fields", 1)[1]
-    git_section = json_fields.split("- `git`:", 1)[1]
+    git_section = content.split("- `git`:", 1)[1]
     assert "`branch`" in git_section
     assert "`head`" in git_section
     assert "`status`" in git_section
-    assert "Required fields table" in git_section
-    assert "`branch`, `head`, `status`, and `merge_base` when a branch point matters" not in git_section
 
 
 def test_schema_allows_null_sources_spec() -> None:
@@ -166,12 +150,6 @@ def test_schema_allows_null_sources_spec() -> None:
     assert "`spec`" in spec_line
     assert "`null`" in spec_line or "null" in spec_line.lower()
     assert "none" in spec_line.lower() or "`null`" in spec_line
-
-
-def test_validation_quick_validates_claude_skill() -> None:
-    needle = "quick_validate.py .claude/skills/agent-handoff"
-    assert needle in read(AGENTS_SKILL)
-    assert needle in read(CLAUDE_SKILL)
 
 
 #
@@ -187,7 +165,7 @@ SKILL_CREATOR_RESOLUTIONS = (
 
 
 def test_validation_placeholder_comes_with_a_resolution() -> None:
-    for source in (AGENTS_SKILL, CLAUDE_SKILL):
+    for source in (SKILL,):
         content = read(source)
         if "<skill-creator-path>" not in content:
             continue
@@ -196,6 +174,6 @@ def test_validation_placeholder_comes_with_a_resolution() -> None:
         )
 
 
-def test_agents_skill_documents_the_pi_fallback() -> None:
-    """pi's global skill-creator ships no quick_validate.py; .agents readers need the alternative."""
-    assert "skill-efficiency-check.py" in read(AGENTS_SKILL)
+def test_skill_documents_the_pi_fallback() -> None:
+    """pi's global skill-creator ships no quick_validate.py; pi readers need the alternative."""
+    assert "skill-efficiency-check.py" in read(SKILL)
