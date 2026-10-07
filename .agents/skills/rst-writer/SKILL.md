@@ -1,6 +1,6 @@
 ---
 name: rst-writer
-description: Use when creating or editing a single reStructuredText (.rst) document, including a procedure, explanation, or short operational guide. 文書群全体の構成ではなく、単一の RST ページの作成・追記・修正が対象。
+description: 単一の reStructuredText（.rst）文書を作成・編集するときに使う。手順書・解説・短い運用ガイドも対象に含む。文書群全体の構成ではなく、単一の RST ページの作成・追記・修正が対象。
 ---
 
 # RST の作成・編集

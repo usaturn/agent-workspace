@@ -3,10 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[4]
-SKILLS = [ROOT / f"{host}/skills/repo-cleanup-after-merge/SKILL.md" for host in (".agents", ".claude")]
+SKILL = ROOT / ".agents/skills/repo-cleanup-after-merge/SKILL.md"
 CONFLICT_BYPASS = "`--force` / `--merge` / `git stash` / `git reset`"
 EVALS = ROOT / ".agents/skills/repo-cleanup-after-merge/evals/evals.json"
 
@@ -15,9 +13,8 @@ def _section(content: str, start: str, end: str) -> str:
     return content.split(start, maxsplit=1)[1].split(end, maxsplit=1)[0]
 
 
-@pytest.mark.parametrize("skill", SKILLS)
-def test_missing_or_invalid_helper_evidence_is_reported_and_nonblocking(skill: Path) -> None:
-    content = skill.read_text(encoding="utf-8")
+def test_missing_or_invalid_helper_evidence_is_reported_and_nonblocking() -> None:
+    content = SKILL.read_text(encoding="utf-8")
     cleanup_step = content.split("### 6.", maxsplit=1)[1].split("### 7.", maxsplit=1)[0]
 
     assert "review-backup/ 欠落" in cleanup_step
@@ -32,11 +29,8 @@ def test_missing_or_invalid_helper_evidence_is_reported_and_nonblocking(skill: P
     assert cleanup_step.index("対象外・保留") < cleanup_step.index("diff -rq")
 
 
-@pytest.mark.parametrize("skill", SKILLS)
-def test_cleanup_requires_only_known_helper_entries_and_retains_unknown_ones(
-    skill: Path,
-) -> None:
-    content = skill.read_text(encoding="utf-8")
+def test_cleanup_requires_only_known_helper_entries_and_retains_unknown_ones() -> None:
+    content = SKILL.read_text(encoding="utf-8")
     cleanup_step = content.split("### 6.", maxsplit=1)[1].split("### 7.", maxsplit=1)[0]
 
     assert "worktree/` が残っている候補は手順 4・5 の worktree 安全確認に委ね" in cleanup_step
@@ -48,9 +42,8 @@ def test_cleanup_requires_only_known_helper_entries_and_retains_unknown_ones(
     assert "候補を削除しない" in cleanup_step
 
 
-@pytest.mark.parametrize("skill", SKILLS)
-def test_valid_helper_debris_keeps_diff_rq_gate(skill: Path) -> None:
-    content = skill.read_text(encoding="utf-8")
+def test_valid_helper_debris_keeps_diff_rq_gate() -> None:
+    content = SKILL.read_text(encoding="utf-8")
     cleanup_step = content.split("### 6.", maxsplit=1)[1].split("### 7.", maxsplit=1)[0]
 
     assert "diff -rq" in cleanup_step
@@ -59,9 +52,8 @@ def test_valid_helper_debris_keeps_diff_rq_gate(skill: Path) -> None:
     assert "previous-review.md" in cleanup_step
 
 
-@pytest.mark.parametrize("skill", SKILLS)
-def test_step7_gates_on_checkout_result_not_dirty_tree(skill: Path) -> None:
-    step7 = _section(skill.read_text(encoding="utf-8"), "### 7.", "### 8.")
+def test_step7_gates_on_checkout_result_not_dirty_tree() -> None:
+    step7 = _section(SKILL.read_text(encoding="utf-8"), "### 7.", "### 8.")
 
     assert "`git status --short` が空であることを確認する" not in step7
     assert "git checkout --no-recurse-submodules --detach origin/main" in step7
@@ -71,9 +63,8 @@ def test_step7_gates_on_checkout_result_not_dirty_tree(skill: Path) -> None:
     assert CONFLICT_BYPASS in step7
 
 
-@pytest.mark.parametrize("skill", SKILLS)
-def test_step7_keeps_public_off_gitlink(skill: Path) -> None:
-    content = skill.read_text(encoding="utf-8")
+def test_step7_keeps_public_off_gitlink() -> None:
+    content = SKILL.read_text(encoding="utf-8")
     step7 = _section(content, "### 7.", "### 8.")
     ownership = _section(content, "## 対象リポジトリの確定", "\n## ")
 
@@ -92,9 +83,8 @@ def test_step7_keeps_public_off_gitlink(skill: Path) -> None:
     assert "親経路の手順 7" in ownership
 
 
-@pytest.mark.parametrize("skill", SKILLS)
-def test_step7_records_carried_changes_after_submodule_branch(skill: Path) -> None:
-    step7 = _section(skill.read_text(encoding="utf-8"), "### 7.", "### 8.")
+def test_step7_records_carried_changes_after_submodule_branch() -> None:
+    step7 = _section(SKILL.read_text(encoding="utf-8"), "### 7.", "### 8.")
 
     assert step7.count("引き継いだ未コミット変更") == 1
     assert step7.index("引き継いだ未コミット変更") > step7.index(
@@ -103,9 +93,8 @@ def test_step7_records_carried_changes_after_submodule_branch(skill: Path) -> No
     assert "checkout の直後には記録しない" in step7
 
 
-@pytest.mark.parametrize("skill", SKILLS)
-def test_step8_branch_deletion_does_not_depend_on_dirty_tree(skill: Path) -> None:
-    step8 = _section(skill.read_text(encoding="utf-8"), "### 8.", "### 9.")
+def test_step8_branch_deletion_does_not_depend_on_dirty_tree() -> None:
+    step8 = _section(SKILL.read_text(encoding="utf-8"), "### 8.", "### 9.")
 
     assert "dirty なだけでは止めない" in step8
     assert "手順 7 が衝突で停止した場合" in step8
@@ -117,9 +106,8 @@ def test_step8_branch_deletion_does_not_depend_on_dirty_tree(skill: Path) -> Non
     assert step8.index("git log --oneline origin/main..<branch>") < step8.index("手順 3 の判定が誤っている")
 
 
-@pytest.mark.parametrize("skill", SKILLS)
-def test_step11_reports_carried_changes_and_skipped_update(skill: Path) -> None:
-    step11 = _section(skill.read_text(encoding="utf-8"), "### 11.", "\n## ")
+def test_step11_reports_carried_changes_and_skipped_update() -> None:
+    step11 = _section(SKILL.read_text(encoding="utf-8"), "### 11.", "\n## ")
 
     assert "手順 7 で引き継いだ未コミット変更" in step11
     assert "`git submodule update` を省略した" in step11
@@ -127,12 +115,8 @@ def test_step11_reports_carried_changes_and_skipped_update(skill: Path) -> None:
     assert "submodule の分岐を終えた後の `git status --short`" in step11
 
 
-@pytest.mark.parametrize(
-    ("skill", "heading"),
-    [(SKILLS[0], "## ガードレール"), (SKILLS[1], "## やらないこと")],
-)
-def test_guardrails_forbid_bypassing_checkout_conflicts(skill: Path, heading: str) -> None:
-    prohibitions = _section(skill.read_text(encoding="utf-8"), heading, "## 関連スキル")
+def test_guardrails_forbid_bypassing_checkout_conflicts() -> None:
+    prohibitions = _section(SKILL.read_text(encoding="utf-8"), "## ガードレール", "## 関連スキル")
 
     assert CONFLICT_BYPASS in prohibitions
     assert "gitlink と別の commit を指している public" in prohibitions

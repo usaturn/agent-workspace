@@ -3,7 +3,7 @@
   "description": "統合評価: 小・中・大規模の架空 OSS Sphinx 拡張に対し、python-extension-docs の有無（baseline / with-skill）と rst-writer の有無（writer-absent）で headless Claude Code を同条件実行し、生成物・コマンド記録・最終報告から判定する。基底 fixture（small・medium・large）は docs/conf.py を持ち本文 RST を持たない（writer は conf.py を作らない）。myst・edit・ci・medium-broken は既存ページを持つ派生 fixture（fixtures の各項目を参照）。外部 URL は置かない（#452 で追加した medium-links を除く）。実測記録は evals/validation.md。",
   "harness": {
     "runner": "claude -p <prompt> --output-format stream-json --verbose --setting-sources project --strict-mcp-config --permission-mode bypassPermissions",
-    "cwd": "fixture をコピーした worktree 外の隔離ディレクトリ（親 checkout の CLAUDE.md・.claude/ を読み込ませない）",
+    "cwd": "fixture をコピーした worktree 外の隔離ディレクトリ（親 checkout の AGENTS.md・CLAUDE.md・.claude/ を読み込ませない）",
     "conditions": {
       "baseline": ".claude/skills/ に rst-writer だけを置く（python-extension-docs の寄与だけを分離する）（skill のコピーから evals/ を除く）",
       "with-skill": ".claude/skills/ に python-extension-docs と rst-writer を置く（skill のコピーから evals/ を除く）",

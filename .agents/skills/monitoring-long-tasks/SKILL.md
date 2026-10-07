@@ -1,49 +1,49 @@
 ---
 name: monitoring-long-tasks
-description: Use when waiting for or supervising a long-running command, verification job, background process, or sub-agent where completion, liveness, progress, or stall detection matters.
+description: 長時間かかるコマンド・検証ジョブ・バックグラウンドプロセス・サブエージェントを待つとき、または監視するときに使う。完了・生存・進捗・stall の検出が重要になる場面が対象。
 ---
-# Monitoring Long Tasks
+# 長時間タスクの監視
 
-Completion (artifact or notification arrived), liveness (target process still exists), and progress (log output advancing) are separate signals; never infer one from another.
+完了（成果物または通知が届いた）、生存（対象プロセスがまだ存在する）、進捗（ログ出力が進んでいる）は別々のシグナルである。どれか 1 つから別のものを推測しない。
 
-## Workflow
+## 手順
 
-1. Wait for `report exists OR worker is not alive`; never wait on the report alone. The controller owns this wait and stall polling and keeps its turn until `report exists OR worker is not alive` resolves. A completion notification means a runtime process-exit notification carrying an exit status, not a report, artifact, or sub-agent result. It can satisfy the `worker is not alive` branch, but it is not permission to end the controller's turn while the worker is alive. Use runtime wait or notification facilities, never a foreground sleep loop. The only stop exception is a predeclared read-only PR review delegation past its deadline or progress cutoff (see `Predeclared PR review delegation deadlines`).
-2. Treat exit without the expected report as abnormal: recheck the report once after observed death, then handle as failure and confirm the terminal `EXIT=<code>` in the log.
-3. Prefer a known PID with `kill -0` for liveness. For `verify.sh`, take the numeric suffix from the printed log basename (`verify-<profile>-<timestamp>-<pid>.log`) and validate it against `^[0-9]+$`. After `kill -0` succeeds on a `verify.sh` target, verify the PID's identity: `ps -p <pid> -o args=` contains `scripts/ci/verify.sh`, and `readlink -f /proc/<pid>/cwd` equals the target worktree. If either identity check fails, treat the target worker as not alive; do not fall back to `pgrep` for that PID. For any other target, `kill -0` plus the intended command line and target cwd is enough; do not require `scripts/ci/verify.sh` in args. After either wait condition ends for `verify.sh`, confirm the terminal `EXIT=<code>` in its log.
-4. Use `pgrep -f` only when no PID is available. Match the target command line, and keep the pattern in a script file or use a path-qualified bracket form such as `[s]cripts/ci/verify\.sh` so the pattern text itself cannot match. A bare target path elsewhere in the monitor command can still self-match. Inspect the matches, discard the monitor PID and every ancestor PID. When the target is `verify.sh`, apply step 3's `verify.sh` command/cwd identity to each remaining PID. When it is not, keep PIDs whose command line matches the intended target command and whose cwd is the target worktree. If none remains, the target worker is not alive. Never use the log path as the process marker or match a profile such as `full` alone.
-5. Monitor the log path printed by `verify.sh`; do not require a fixed manual redirect.
-6. Check log mtime, size, or last line about every ten minutes. Two consecutive unchanged checks mean report a stall; a live stalled task is never permission to kill it, except for a predeclared read-only PR review delegation handled under `Predeclared PR review delegation deadlines`.
-7. Report before dispatching dependent work. Every status report carries task identity, actual log path, known or unknown exit status, and last progress.
+1. `report exists OR worker is not alive` を待つ。レポートだけを待たない。この待機と stall のポーリングは controller が担当し、`report exists OR worker is not alive` が成立するまでターンを保持する。完了通知とは、ランタイムが出す終了コード付きのプロセス終了通知を指し、レポート・成果物・サブエージェントの結果は完了通知ではない。完了通知は `worker is not alive` の側を満たしうるが、worker が生存している間に controller のターンを終えてよいという許可ではない。待機にはランタイムの待機機能か通知機能を使い、フォアグラウンドの sleep ループは使わない。停止の例外は、期限または無進捗の打ち切りを過ぎた、事前宣言した読み取り専用の PR レビュー委譲だけである（「事前宣言した PR レビュー委譲の期限」の節を参照）。
+2. 期待したレポートが無いままの終了は異常として扱う。対象の終了を観測した後にレポートを 1 回再確認し、その後は失敗として扱い、ログ末尾の `EXIT=<code>` を確認する。
+3. 生存の確認には、既知の PID に対する `kill -0` を優先する。`verify.sh` の場合は、印字されたログのベース名（`verify-<profile>-<timestamp>-<pid>.log`）から末尾の数字を取り出し、`^[0-9]+$` に一致することを確かめる。`verify.sh` が対象で `kill -0` が成功したら、その PID の同一性を確かめる。`ps -p <pid> -o args=` が `scripts/ci/verify.sh` を含み、かつ `readlink -f /proc/<pid>/cwd` が対象の worktree と一致すること。どちらかの同一性確認に失敗したら、対象の worker は生存していないものとして扱う。その PID について `pgrep` にフォールバックしない。それ以外の対象では、`kill -0` に加えて意図したコマンドラインと対象の cwd を確かめれば足りる。args に `scripts/ci/verify.sh` を含むことを求めない。`verify.sh` では、待機条件のどちらで待機が終わった場合も、そのログ末尾の `EXIT=<code>` を確認する。
+4. `pgrep -f` は PID が得られないときだけ使う。対象のコマンドラインに一致させ、パターンの文字列自体が一致しないように、パターンをスクリプトファイルに置くか、`[s]cripts/ci/verify\.sh` のようなパス付きのブラケット形式を使う。ただし、監視コマンドの別の箇所に対象のパスをそのまま書くと、それが監視コマンド自身に一致することがある。一致した結果を確かめ、監視プロセスの PID とその祖先のすべての PID を除く。対象が `verify.sh` のときは、残った各 PID に手順 3 の `verify.sh` 用のコマンドライン・cwd の同一性確認を適用する。対象が `verify.sh` でないときは、コマンドラインが意図した対象のコマンドに一致し、かつ cwd が対象の worktree である PID を残す。1 つも残らなければ、対象の worker は生存していない。ログのパスをプロセスの目印に使わない。`full` などのプロファイル名だけで一致させない。
+5. `verify.sh` が印字したログのパスを監視する。固定先への手動のリダイレクトを必須にしない。
+6. 約 10 分ごとに、ログの mtime、サイズ、または最終行を確認する。2 回続けて変化が無ければ stall として報告する。生存中で stall したタスクがあっても、それを kill してよい許可には決してならない。例外は、「事前宣言した PR レビュー委譲の期限」の節で扱う、事前宣言した読み取り専用の PR レビュー委譲だけである。
+7. 依存する作業を起動する前に報告する。状況報告には毎回、タスクの識別情報、実際のログのパス、終了コード（判明しているか不明か）、最後の進捗を含める。
 
-## Predeclared PR review delegation deadlines
+## 事前宣言した PR レビュー委譲の期限
 
-This is a narrow, predeclared exception to the never-stop-a-live-worker rule. It covers only a read-only PR review delegation whose target identity, absolute deadline, no-progress cutoff, and cancellation means are recorded before dispatch. The parent sets the delegation deadline to the earlier of dispatch time + 10 minutes and the review research deadline, and stops the worker at the deadline or after 5 minutes without substantive progress. Whether progress is substantive follows the time-budget reference: heartbeat, repeated identical state, and log-mtime-only updates do not reset the no-progress clock.
+これは、生存中の worker を停止しないというルールに対する、範囲を絞った事前宣言の例外である。対象は、委譲対象の識別情報・絶対期限・無進捗の打ち切り・キャンセルの手段を起動前に記録した、読み取り専用の PR レビュー委譲だけである。親は委譲の期限を「起動時刻 + 10 分」とレビューの調査期限のうち早いほうに設定し、その期限に達した時点、または実質的な進捗が無いまま 5 分たった時点で worker を停止する。進捗が実質的かどうかは time-budget の参照文書に従う。heartbeat、同じ状態の繰り返し、ログの mtime だけの更新では、無進捗の時計をリセットしない。
 
-- Stop the worker at its deadline; do not extend it for progress and do not re-dispatch it.
-- Confirm the stop once (about one attempt, capped near 30 seconds). On unconfirmed cancellation, report the delegation target, its unconfirmed state, and every path it may still use, then end the turn. Do not start dependent work, and do not remove its worktree.
-- This exception does not apply to verification commands or implementation workers, and must never be reused to stop a generic task. Liveness, progress, and completion stay separate signals, and PID identity checks still apply.
+- worker は期限で停止する。進捗を理由に期限を延ばさず、worker を再び起動しない。
+- 停止を 1 回確認する（試行は 1 回程度、上限は 30 秒前後）。キャンセルを確認できない場合は、委譲対象、停止を確認できていない状態、委譲対象がまだ使う可能性のあるすべてのパスを報告してから、ターンを終える。依存する作業を開始せず、委譲対象の worktree を削除しない。
+- この例外は検証コマンドや実装 worker には適用せず、一般のタスクを停止するために流用してはならない。生存・進捗・完了は引き続き別々のシグナルであり、PID の同一性確認もそのまま適用する。
 
-## Quick reference
+## 早見表
 
-| State | Action |
+| 状態 | 対応 |
 | --- | --- |
-| `completed` | Report arrived; consume it and continue. |
-| `exited without report` | Abnormal; recheck report, report failure, confirm `EXIT=<code>`. |
-| `alive and progressing` | Keep waiting; record latest log position. |
-| `alive but stalled` | Report stall with all four fields; keep the task alive and hold dependents. |
-| `predeclared PR review delegation past deadline` | Stop at its deadline or progress cutoff; confirm once; on unconfirmed stop, report and end the turn without dependents. |
+| `completed` | レポートが届いた。レポートを読み取って先へ進む。 |
+| `exited without report` | 異常。レポートを再確認し、失敗を報告し、`EXIT=<code>` を確認する。 |
+| `alive and progressing` | 待機を続ける。最新のログ位置を記録する。 |
+| `alive but stalled` | 4 項目すべてを付けて stall を報告する。タスクは停止せずに残し、依存する作業を保留する。 |
+| `predeclared PR review delegation past deadline` | 期限または無進捗の打ち切りで停止する。停止を 1 回確認する。停止を確認できなければ報告し、依存する作業を始めずにターンを終える。 |
 
-## Common mistakes
+## よくある誤り
 
-| Mistake | Fix |
+| 誤り | 直し方 |
 | --- | --- |
-| Wait on report existence only | Wait for `report exists OR worker is not alive`. |
-| Inline `pgrep -f` that matches the monitor | Use a script file or bracket pattern; inspect matches. |
-| Use the log path as the `pgrep` marker | Match the command line; keep log path for progress only. |
-| Require a fixed manual log redirect | Use the printed log path for each run. |
-| Kill a live stalled task to meet a deadline | Report the stall and request a decision, unless it is a predeclared read-only PR review delegation past its deadline or progress cutoff (see `Predeclared PR review delegation deadlines`). |
-| Stop a live worker outside the predeclared exception | Only a predeclared read-only PR review delegation may be stopped, and only at its deadline or progress cutoff. |
-| Start dependent work before reporting | Report first, including all four status fields. |
+| レポートの存在だけを待つ | `report exists OR worker is not alive` を待つ。 |
+| 監視プロセスに一致してしまうインラインの `pgrep -f` | スクリプトファイルかブラケット形式のパターンを使い、一致した結果を確かめる。 |
+| ログのパスを `pgrep` の目印に使う | コマンドラインに一致させる。ログのパスは進捗の確認だけに使う。 |
+| 固定先への手動のログリダイレクトを必須にする | 実行ごとに印字されたログのパスを使う。 |
+| 期限に間に合わせるために、生存中で stall したタスクを kill する | stall を報告して判断を求める。ただし、期限または無進捗の打ち切りを過ぎた、事前宣言した読み取り専用の PR レビュー委譲は除く（「事前宣言した PR レビュー委譲の期限」の節を参照）。 |
+| 事前宣言の例外に当たらない生存中の worker を停止する | 停止してよいのは事前宣言した読み取り専用の PR レビュー委譲だけであり、それも期限または無進捗の打ち切りのときだけである。 |
+| 報告する前に依存する作業を始める | 先に報告し、状況の 4 項目をすべて含める。 |
 
-Do not use this skill for short synchronous commands that already return their result.
+結果をそのまま返す短い同期コマンドには、このスキルを使わない。

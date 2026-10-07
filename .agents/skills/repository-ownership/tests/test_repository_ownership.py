@@ -8,8 +8,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
-AGENTS_SKILL = REPO_ROOT / ".agents/skills/repository-ownership/SKILL.md"
-CLAUDE_SKILL = REPO_ROOT / ".claude/skills/repository-ownership/SKILL.md"
+SKILL = REPO_ROOT / ".agents/skills/repository-ownership/SKILL.md"
 
 PUBLIC_REPO = "usaturn/maatlog"
 PARENT_REPO = "usaturn/maatlog-poc"
@@ -119,7 +118,7 @@ def ownership_fixture(tmp_path: Path) -> Path:
 
 
 def test_app_route_uses_public_origin(ownership_fixture: Path, tmp_path: Path) -> None:
-    snippet = extract_route_check(read(AGENTS_SKILL))
+    snippet = extract_route_check(read(SKILL))
     app = run_snippet(ownership_fixture, snippet, "app_root")
     assert app.returncode == 0, app.stderr
     assert Path(app.stdout.strip().splitlines()[-1]) == ownership_fixture / "public"
@@ -155,7 +154,7 @@ def test_app_worktree_path_stays_outside_public(ownership_fixture: Path) -> None
     """The documented app worktree must not land inside the public checkout:
     that leaves `modified: public (untracked content)` in the parent and risks
     an embedded gitlink if anything blanket-stages the public repo."""
-    content = read(AGENTS_SKILL)
+    content = read(SKILL)
     assert '"$APP_ROOT/.claude/worktrees' not in content
     snippet = extract_route_check(content)
     block = extract_block(content, "# repository-ownership app worktree")
@@ -186,7 +185,7 @@ def test_wrong_public_origin_stops(ownership_fixture: Path) -> None:
         "origin",
         "https://github.com/example/unrelated.git",
     )
-    snippet = extract_route_check(read(AGENTS_SKILL))
+    snippet = extract_route_check(read(SKILL))
     result = run_snippet(ownership_fixture, snippet, "app_root")
     assert result.returncode != 0
     assert "does not match" in result.stderr
@@ -198,14 +197,14 @@ def test_missing_public_checkout_stops(ownership_fixture: Path) -> None:
         shutil.rmtree(dotgit)
     else:
         dotgit.unlink()
-    snippet = extract_route_check(read(AGENTS_SKILL))
+    snippet = extract_route_check(read(SKILL))
     result = run_snippet(ownership_fixture, snippet, "app_root")
     assert result.returncode != 0
     assert "public" in result.stderr
 
 
 def test_parent_staging_guard_rejects_gitlink(ownership_fixture: Path) -> None:
-    snippet = extract_route_check(read(AGENTS_SKILL))
+    snippet = extract_route_check(read(SKILL))
 
     # A staged gitlink must trip the guard even alongside a legitimate file.
     # Advance the submodule HEAD first so `git add public` moves the gitlink.
@@ -226,13 +225,13 @@ def test_parent_staging_guard_rejects_gitlink(ownership_fixture: Path) -> None:
 
 
 def test_skill_never_blanket_stages_parent() -> None:
-    content = read(AGENTS_SKILL)
+    content = read(SKILL)
     for forbidden in ("git add -A", "git add .", "git add -u", "git commit -a", "git add public"):
         assert forbidden not in content
 
 
 def test_skill_documents_both_routes() -> None:
-    content = read(AGENTS_SKILL)
+    content = read(SKILL)
     assert PUBLIC_REPO in content
     assert PARENT_REPO in content
     assert "git -C public remote get-url origin" in content
@@ -241,11 +240,3 @@ def test_skill_documents_both_routes() -> None:
     assert "verify-devenv.sh" in content
     assert "scripts/ci/verify.sh" in content
     assert "origin/main" in content
-
-
-def test_claude_skill_is_symlink_to_agents_skill() -> None:
-    claude_dir = CLAUDE_SKILL.parent
-    assert AGENTS_SKILL.is_file()
-    assert claude_dir.is_symlink()
-    assert claude_dir.resolve() == AGENTS_SKILL.parent.resolve()
-    assert CLAUDE_SKILL.is_file()
