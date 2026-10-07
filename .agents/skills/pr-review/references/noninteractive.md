@@ -41,7 +41,7 @@ Codexはmodel-nameを省き、Piも現在envから読むときは省く。通常
 - 本体・参照の変数はprepareの値に対応する。WT=worktree、BASE=base、REVIEWED_HEAD=reviewed_head、PR_HEAD=pr_head、PREVIOUS_REVIEW=previous_review（nullなら空）。呼び出しを跨いでシェル変数が残るとは仮定しない。
 - `diff_command` は `git -C <WT> diff --find-renames <base>..<reviewed_head>`。全体を読み、変更ファイルは全文を読む。指定commitにliveのgh pr diffを混ぜない。
 - 通常headの `review_file` は従来stem、指定commitは `<model>-commit-<fullSHA>.md`。同じcommitをPR headとして読む場合と明示commitとして読む場合も別保存になる。
-- そのsave先のsnapshotが無ければInitial、有ればUpdate。指定commitはhistoryのModeを `Initial (commit)` / `Update (commit)` とし、列とheadの12桁は維持する。
+- そのsave先のsnapshotが無ければ `Initial`、有れば `Update`。指定commitでもhistoryのModeはこの2値のみとし、列とheadの12桁は維持する。指定commitは保存名、候補JSONの `reviewed_head`、Review timing の `pr_head` / `review_kind`、Review coverage で区別し、判断の記録が受け付けないModeを追加しない。
 - `records.decisions` のsources/state/history、最後のroundsのreviewed_head/outcome/commitを読み、本体の判断済み指摘と前回修正の重点確認へ使う。記録の取得失敗は「記録なし」と推測せずfailed。無い記録は空の状態として正常。
 - scaffoldのschema/kind/source/pr/reviewed_head/base/reviewer/skillは固定。変更できるのはcoverage/findings/unverified_candidates。coverage.readを実際の精読範囲で埋める。空scaffoldを指摘0として完了させない。
 - 本文は出力templateに従い、同じ指摘・ID・位置を書く。draftが無い・JSONが無い・不整合なら保存成功にならない。

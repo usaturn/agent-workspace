@@ -10,6 +10,11 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import pytest
+
+from tools.review_triage.inputs import load_reviews
+from tools.review_triage.models import Repository
+
 REPO_ROOT = Path(__file__).resolve().parents[4]
 AGENTS_SKILL = REPO_ROOT / ".agents/skills/pr-review/SKILL.md"
 EVIDENCE_REFERENCE = REPO_ROOT / ".agents/skills/pr-review/references/evidence.md"
@@ -249,6 +254,53 @@ def test_output_template_keeps_the_parts_that_code_reads() -> None:
     assert history_rows
     assert [cell.strip() for cell in history_rows[0].strip("|").split("|")] == ["Reviewed at (UTC)", "HEAD", "Mode"]
     assert "### U-<n>:" in template
+
+
+@pytest.mark.parametrize("mode_index", [0, 1])
+def test_output_history_modes_can_be_recorded_for_commit_reviews(tmp_path: Path, mode_index: int) -> None:
+    # テンプレートの選択肢を実際の読解・判断記録へ渡す。文言の一致ではなく後続処理の互換性を守る。
+    template = output_template(read(AGENTS_SKILL))
+    history = template.split("\n## Review history\n", 1)[1].split("\n## Summary\n", 1)[0]
+    row = [line for line in history.splitlines() if line.startswith("|")][-1]
+    modes = row.strip("|").split("|")[-1].split("/")
+    mode = modes[mode_index].strip()
+    head = "a" * 40
+    rendered = template.split("\n## Summary\n", 1)[0].replace(row, row.rsplit("|", 2)[0] + f"| {mode} |")
+    for placeholder, value in {
+        "<N>": "593",
+        "<12文字のshort-sha>": head[:12],
+        "<YYYY-MM-DD>": "2026-10-07",
+        "<RFC3339 UTC>": "2026-10-07T00:00:00Z",
+    }.items():
+        rendered = rendered.replace(placeholder, value)
+    review_file = f"test-reviewer-commit-{head}"
+    (tmp_path / f"{review_file}.md").write_text(rendered, encoding="utf-8")
+    batch = load_reviews(tmp_path, repository=Repository.PARENT, reviewed_head=head)
+    assert not batch.anomalies
+    latest = batch.files[0].history[-1]
+    records = _load_module("review_records_for_history", REVIEW_RECORDS_SCRIPT)
+    record = {
+        "schema": records.SCHEMA_ID,
+        "pr": {"repository": "usaturn/maatlog-poc", "number": 593},
+        "round": 1,
+        "reviewed_head": head,
+        "recorded_at": latest.reviewed_at,
+        "planner": {"model": "test-planner", "runtime": "pi", "agent_id": "test-planner"},
+        "seats": [
+            {
+                "review_file": review_file,
+                "model": "test-reviewer",
+                "runtime": "pi",
+                "file_head": latest.head,
+                "mode": latest.mode,
+                "rerun": True,
+                "merge_recommendation": "Approve",
+            }
+        ],
+        "decisions": [],
+        "outcome": "no_fix_needed",
+    }
+    assert records.validate_record(record) == record
 
 
 def test_evidence_reference_examples_do_not_write_bytecode_into_the_worktree() -> None:

@@ -46,7 +46,7 @@ PR 全体の差分を隔離 worktree で読み、検証した指摘を助言と�
 1. **開始・prepare**: 時刻と短縮できない保存枠を最初に決める。非対話は実 request の期限も上限にする。[入口](references/noninteractive.md)の prepare を1回呼び、request binding・対象・隔離 WT・draft・候補 draft・base・records を受け取る。PR 未指定、識別不能、API失敗は質問せず failed。普段の対話でPR指定が無い場合だけ指定を求めてよい。
 2. **全体差分・精読**: prepare の `diff_command` をそのまま実行し、変更ファイルは全文、関連コード・依存・テストも WT で読む。規模は固定 diff の `git diff --numstat <base>..<reviewed_head>` と変更ファイル数で判断し、binary / 不明を0にしない。停止手段が使えない runtime は委譲を省略する。
 3. **既存指摘・判断・前回修正**: snapshot があれば active/Pending/Decided/history/Resolvedを読む。prepare の records（`--records-comments` でも渡せる）に skip があれば新しい根拠が無い同じ問題を Decided に置く。recordsは新候補を探す情報源にはしない。前回の修正の起点は最後のサイクルの reviewed_head、無ければsnapshotの最終history HEAD。現在の reviewed commitの祖先なら `git -C "$WT" log --first-parent --no-merges <起点>..<reviewed_head>` の範囲を重点確認する。起点不明・祖先でない場合はcoverageへ理由を書き、範囲を推測しない。対象の `AGENTS.md`・設計文書と「テストの採用基準」もレビュー観点にする。
-4. **候補・draft**: 以下の検証プロトコルで反証・実行・分類を行う。本文のhistoryへ今回の時刻・reviewed commitの12桁・Modeを1行追記する。指定commitならModeに `(commit)` を付記する。coverage / 未検証 / pendingを誤魔化さない。prepareが作った候補JSONの固定項目は触らず、coverage・findings・unverified_candidatesへ同じ内容を書く。
+4. **候補・draft**: 以下の検証プロトコルで反証・実行・分類を行う。本文のhistoryへ今回の時刻・reviewed commitの12桁・Modeを1行追記する。Modeは指定commitでも `Initial` / `Update` のみとし、指定commitは保存名・候補JSON・coverageで区別する。coverage / 未検証 / pendingを誤魔化さない。prepareが作った候補JSONの固定項目は触らず、coverage・findings・unverified_candidatesへ同じ内容を書く。
 5. **complete・結果**: [入口](references/noninteractive.md)の complete を1回呼ぶ。同じv2 provenance / timingを本文と候補へ記録し、既存helperでpair検査・lock内のHEAD/fingerprint検査・両成果保存・cleanupを行う。候補JSONを保存できなければ、Markdownのみへfallbackせずfailedにする。status=successと両成果・cleanup成功を確認してJSON結果をそのまま返す。失敗なら理由と保存前state/draft/WTを報告し、手動保存・削除をしない。保存後の本文を直接追記しない。
 
 ## 検証プロトコル
@@ -155,7 +155,7 @@ PR 全体の差分を隔離 worktree で読み、検証した指摘を助言と�
 
 | Reviewed at (UTC) | HEAD                  | Mode                  |
 | ----------------- | --------------------- | --------------------- |
-| <RFC3339 UTC>     | `<12文字のshort-sha>` | Initial / Update（commit 指定は (commit) を付記） |
+| <RFC3339 UTC>     | `<12文字のshort-sha>` | Initial / Update |
 
 ## Summary
 
@@ -216,7 +216,7 @@ PR 全体の差分を隔離 worktree で読み、検証した指摘を助言と�
 - 確認根拠: <現在のコードパスまたは実行検証による根拠>
 ```
 
-- Review history の時刻は `$REVIEWED_AT`（`date -u +"%Y-%m-%dT%H:%M:%SZ"`）を使う。HEAD は `$SHORT_HEAD`（12 文字）。Mode は `$PREVIOUS_REVIEW` が空なら `Initial`、snapshot があれば `Update`。明示 commit は `Initial (commit)` / `Update (commit)` とする
+- Review history の時刻は `$REVIEWED_AT`（`date -u +"%Y-%m-%dT%H:%M:%SZ"`）を使う。HEAD は `$SHORT_HEAD`（12 文字）。Mode は `$PREVIOUS_REVIEW` が空なら `Initial`、snapshot があれば `Update`。明示 commit でも同じ値を使い、指定内容は保存名、候補JSONの `reviewed_head`、Review timing の `pr_head` / `review_kind`、Review coverage に残す
 - 既存 Review history 行と既存 Resolved findings は削除・並べ替えず、今回分だけ追記する。同じ HEAD でも追記する
 - Resolved findings が無い初回で解消も無い場合はセクションを省略してよい。更新で既存 Resolved findings がある場合は維持する
 - `レビュアー` の行には、ランタイムが提示した正確なモデル識別子（`prepare` に渡した実測値。Codex では現在の session metadata から確定した値）と、ランタイムの小文字の名前（Claude Code は `claude-code`、Devin は `devin`、Codex は `codex`、pi は `pi`）を書く（形式の定義元 3 章）
@@ -239,7 +239,7 @@ Merge recommendation の判定基準:
 ## 出力前セルフチェック
 
 - prepareの固定対象と全体diffを読んだか。PR headとreviewed commitを混同していないか。
-- 自モデルsnapshot以外のreviewを読んでいないか。既存history/Resolvedを保持し、指定commitをModeで区別したか。
+- 自モデルsnapshot以外のreviewを読んでいないか。既存history/Resolvedを保持し、Modeを `Initial` / `Update` のみに保ち、指定commitを保存名・候補JSON・coverageで区別したか。
 - 継続ID/検出HEAD、active/Resolved/Pending/Decidedの分類と件数、skipの新根拠を照合したか。
 - 本文と候補のID/位置/coverage/未検証が同じか。未読があるのにApproveにしていないか。
 - AGENTS.mdのテスト基準に沿い、文面や運用値の写しを要求するテストを提案していないか。
