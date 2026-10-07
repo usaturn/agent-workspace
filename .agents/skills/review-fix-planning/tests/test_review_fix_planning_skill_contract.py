@@ -41,7 +41,7 @@ def test_referenced_paths_exist(skill: Path) -> None:
 
 
 def posting_snippet(content: str) -> str:
-    """巡の状況コメントを投稿する bash のブロック（upsert_pr_comment.py に heredoc で本文を渡す）。"""
+    """サイクルの状況コメントを投稿する bash のブロック（upsert_pr_comment.py に heredoc で本文を渡す）。"""
     blocks = [
         block for block in re.findall(r"```bash\n(.*?)\n```", content, re.DOTALL) if "upsert_pr_comment.py" in block
     ]

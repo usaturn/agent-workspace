@@ -14,8 +14,8 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 RECORDS_MODULE = REPO_ROOT / ".agents/scripts/review_records.py"
 
 
-def load_helper(path: Path = HELPER, name: str = "upsert_pr_comment") -> Any:
-    spec = importlib.util.spec_from_file_location(name, path)
+def load_helper() -> Any:
+    spec = importlib.util.spec_from_file_location("upsert_pr_comment", HELPER)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)

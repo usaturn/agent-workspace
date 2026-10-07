@@ -233,9 +233,11 @@ def output_template(content: str) -> str:
 
 
 # レビューファイルを読むコード（tools/review_triage/inputs.py・.agents/scripts/review_findings.py）と PR 修正ループは、
-# この先頭行・見出し・Review history の列で対象と節を見分ける。変えるときは、読む側とこのテストを合わせて更新する。
+# この先頭行・見出し・Review history の列で対象と節を見分ける（review_findings は Summary の件数表を、読めた指摘の数と
+# 照合する）。変えるときは、読む側とこのテストを合わせて更新する。
 PARSED_HEADINGS = (
     "## Review history",
+    "## Summary",
     "## Critical",
     "## High",
     "## Medium",
