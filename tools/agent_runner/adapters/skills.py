@@ -1,6 +1,8 @@
 """Configured skill-source resolution shared by the adapter launch prompts."""
 
 import hashlib
+import os
+import stat
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -72,7 +74,12 @@ def verified_versions(evidence: Iterable[tuple[str, str]]) -> dict[str, str]:
     for path_text, observed in evidence:
         path = Path(path_text)
         try:
-            raw = path.read_bytes()
+            # A read-then-edit task may replace SKILL.md with a FIFO. Open without
+            # blocking, then check the opened file rather than racing a path stat.
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    continue
+                raw = stream.read()
             content = raw.decode("utf-8")
         except OSError, UnicodeDecodeError:
             continue
