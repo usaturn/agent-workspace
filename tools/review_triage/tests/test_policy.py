@@ -1,7 +1,12 @@
-import ast
+import builtins
+import io
 import json
+import os
 import re
+import socket
+import subprocess
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 from pydantic import ValidationError
@@ -26,13 +31,14 @@ from tools.review_triage.models import (
     UnparsedBlock,
     finding_key,
 )
-from tools.review_triage.policy import SEVERE_SEVERITIES, EscalationCode, triage
+from tools.review_triage.policy import EscalationCode, triage
 from tools.review_triage.questions import (
     QUESTION_SET_VERSION,
     applies_question_id,
     proposal_question_id,
     same_question_id,
 )
+from tools.review_triage.report import render_report
 
 TARGET = "fdfc294f57fb773d9024d041d834e7ede1c7cd78"
 OTHER_HEAD = "4f5ac57f0b22"
@@ -586,10 +592,6 @@ def test_only_decided_findings_produce_counts_without_new_decisions() -> None:
 # --- severity 保護 --------------------------------------------------------------
 
 
-def test_severe_severities_cover_p0_p1_and_unknown() -> None:
-    assert SEVERE_SEVERITIES == {Severity.CRITICAL, Severity.HIGH, Severity.UNKNOWN}
-
-
 @pytest.mark.parametrize(
     ("severity", "applies", "proposal", "expected", "codes"),
     [
@@ -634,12 +636,9 @@ def test_generated_at_defaults_to_the_utc_clock() -> None:
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", report.generated_at)
 
 
-def test_escalation_codes_are_unique_strings() -> None:
-    values = [code.value for code in EscalationCode]
-    assert len(values) == len(set(values))
-    assert len(EscalationCode.__members__) == 25
-    assert len({code.value for code in EscalationCode}) == 25
-    assert all(re.fullmatch(r"[a-z_]+", value) for value in values)
+def test_escalation_codes_can_be_split_from_the_detail() -> None:
+    # 理由は `<code>: <detail>` の形で、集計は先頭のコードで行う。値の一意性は @enum.unique が保証する
+    assert all(re.fullmatch(r"[a-z_]+", code.value) for code in EscalationCode)
 
 
 # --- 重複候補と横断検査 -------------------------------------------------------
@@ -844,62 +843,24 @@ def test_golden_report_json() -> None:
 
 # --- 禁止事項 -------------------------------------------------------------------
 
-_ALLOWED_IMPORTS = {"collections", "dataclasses", "datetime", "enum", "re", "typing", "tools"}
-_ALLOWED_TOOLS_MODULES = {"tools.review_triage.models", "tools.review_triage.questions"}
+
+def _refuse(*args: object, **kwargs: object) -> NoReturn:
+    raise AssertionError("policy and report must not open files, use the network or start processes")
 
 
-def _disallowed_imports(tree: ast.Module) -> set[str]:
-    """許可外の import を返す。
-
-    先頭の名前が `_ALLOWED_IMPORTS` に無いもの、tools 配下で `_ALLOWED_TOOLS_MODULES` と完全一致しないもの、
-    相対 import を許可外とする。
-    """
-    found: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            if node.level > 0 or node.module is None:
-                found.add("." * node.level + (node.module or ""))
-                continue
-            names = [node.module]
-        else:
-            continue
-        for name in names:
-            top = name.split(".")[0]
-            if top not in _ALLOWED_IMPORTS or (top == "tools" and name not in _ALLOWED_TOOLS_MODULES):
-                found.add(name)
-    return found
-
-
-def test_import_check_rejects_other_tools_modules_and_relative_imports() -> None:
-    source = "\n".join(
-        [
-            "import re",
-            "from collections.abc import Sequence",
-            "from tools.review_triage.models import Proposal",
-            "import tools.review_triage.questions",
-            "import socket",
-            "from tools.review_triage import client",
-            "import tools.devenv.cli",
-            "from . import client",
-            "from ..review_triage.models import Proposal",
-        ]
-    )
-    assert _disallowed_imports(ast.parse(source)) == {
-        "socket",
-        "tools.review_triage",
-        "tools.devenv.cli",
-        ".",
-        "..review_triage.models",
-    }
-
-
-@pytest.mark.parametrize("module", ["policy.py", "report.py"])
-def test_policy_and_report_do_no_io(module: str) -> None:
-    tree = ast.parse((Path(__file__).parents[1] / module).read_text(encoding="utf-8"))
-    assert _disallowed_imports(tree) == set()
-    called = {
-        node.func.id for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-    }
-    assert not called & {"open", "exec", "eval", "__import__", "print"}
+def test_policy_and_report_do_no_io(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    batch, outcomes = _mixed_case()
+    for owner, name in (
+        (builtins, "open"),
+        (io, "open"),
+        (os, "open"),
+        (socket.socket, "connect"),
+        (socket, "create_connection"),
+        (subprocess, "Popen"),
+    ):
+        monkeypatch.setattr(owner, name, _refuse)
+    report = _run(batch, outcomes)
+    markdown = render_report(report)
+    monkeypatch.undo()
+    assert report.decisions and markdown
+    assert capsys.readouterr() == ("", "")

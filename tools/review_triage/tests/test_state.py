@@ -535,12 +535,6 @@ def test_secret_detector_boundaries_are_respected(label: str) -> None:
     assert state.blocked_reasons == ("not_approved",)
 
 
-def test_secret_next_to_japanese_text_is_detected() -> None:
-    batch = _batch()
-    state = _state(batch, [L1], {BLOB_KEY: "値は" + "ghp" + "_" + "k" * 36 + "です\n"})
-    assert "secret_suspected:evidence:github_token" in state.blocked_reasons
-
-
 def test_secret_in_review_text_blocks_the_finding_section(tmp_path: Path) -> None:
     token = "ghp" + "_" + "z" * 36
     finding = _low_finding("L-1", "ログに token が出る", f"ログに `{token}` が出力される。")

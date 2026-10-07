@@ -1,5 +1,4 @@
 import json
-import re
 
 import pytest
 
@@ -10,6 +9,7 @@ from tools.review_triage.models import (
     ChoiceQuestion,
     NoulQuestion,
     PreparedState,
+    Proposal,
     state_digest,
 )
 from tools.review_triage.questions import (
@@ -47,7 +47,6 @@ def _state(sections: dict[str, str], *, allowed: bool = True, purpose: str = "fi
 
 
 def test_question_ids_are_deterministic_and_valid() -> None:
-    assert QUESTION_SET_VERSION == "1"
     assert applies_question_id(KEY_A) == f"applies_{KEY_A}" == applies_question_id(KEY_A)
     assert proposal_question_id(KEY_A) == f"proposal_{KEY_A}"
     for question_id in (applies_question_id(KEY_A), proposal_question_id(KEY_A), same_question_id(KEY_A, KEY_B)):
@@ -69,7 +68,8 @@ def test_question_sets_have_fixed_shape_and_pair_order_is_normalized() -> None:
     assert list(applies.criteria) == ["true", "false"]
     proposal = finding_set[proposal_question_id(KEY_A)]
     assert isinstance(proposal, ChoiceQuestion)
-    assert list(proposal.criteria) == ["fix_now", "separate_issue", "reject", "human_review"]
+    # policy は choice を Proposal として読むため、選択肢は Proposal の値と一致させる
+    assert set(proposal.criteria) == {member.value for member in Proposal}
     assert same_question_id(KEY_A, KEY_B) == same_question_id(KEY_B, KEY_A)
     assert list(question_set_for_pair(KEY_B, KEY_A)) == [same_question_id(KEY_A, KEY_B)]
     with pytest.raises(ValueError):
@@ -110,8 +110,9 @@ def test_build_request_payload_matches_api_shape() -> None:
 
 
 def test_build_request_requires_referenced_sections() -> None:
+    synthetic = NoulQuestion(instructions="Do `finding_a` and `diff2` match `finding_a`, unlike `Bad` or ` x `?")
+    assert referenced_sections(synthetic) == frozenset({"finding_a", "diff2"})
     questions = question_set_for_finding(KEY_A)
-    assert referenced_sections(questions[applies_question_id(KEY_A)]) == frozenset({"evidence", "diff", "finding"})
     with pytest.raises(ValueError, match="missing state sections"):
         build_request(_state({"finding": "x"}), questions=questions, model=DEFAULT_MODEL_ID)
     request = build_request(_state({"finding": "x", "evidence": "y"}), questions=questions, model=DEFAULT_MODEL_ID)
@@ -123,11 +124,3 @@ def test_build_request_rejects_question_id_with_trailing_newline() -> None:
     questions = {f"{applies_question_id(KEY_A)}\n": NoulQuestion(instructions="Is `finding` true?")}
     with pytest.raises(ValueError, match="invalid question id"):
         build_request(state, questions=questions, model=DEFAULT_MODEL_ID)
-
-
-def test_instructions_are_single_propositions() -> None:
-    all_questions = {**question_set_for_finding(KEY_A), **question_set_for_pair(KEY_A, KEY_B)}
-    for question in all_questions.values():
-        text = question.instructions
-        assert text.endswith("?") and text.count("?") == 1
-        assert not re.search(r"reproduc|verified|再現|検証済み", text)

@@ -11,7 +11,7 @@ from typing import NamedTuple, NoReturn
 import pytest
 
 from tools.review_triage import inputs
-from tools.review_triage.inputs import REVIEW_FILE_BYTE_LIMIT, ReviewInputError, load_reviews
+from tools.review_triage.inputs import ReviewInputError, load_reviews
 from tools.review_triage.models import (
     FindingStatus,
     Marker,
@@ -87,10 +87,6 @@ def _history(batch: ReviewBatch) -> list[tuple[str, str, str]]:
 
 def _unparsed_spans(batch: ReviewBatch) -> list[tuple[int, int, str]]:
     return [(block.line_start, block.line_end, block.reason) for block in batch.unparsed]
-
-
-def test_default_file_limit_is_one_megabyte() -> None:
-    assert REVIEW_FILE_BYTE_LIMIT == 1_000_000
 
 
 def test_rejects_bad_reviewed_head_repository_and_review_dir(tmp_path: Path) -> None:

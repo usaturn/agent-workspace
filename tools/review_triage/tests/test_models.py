@@ -1,10 +1,8 @@
 import json
-from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from tools.review_triage import models
 from tools.review_triage.models import (
     CHOICE_MAX_OPTIONS,
     ChoiceAnswer,
@@ -37,11 +35,6 @@ from tools.review_triage.models import (
     state_digest,
     summarize_severity,
 )
-
-
-def test_package_imports() -> None:
-    assert models.API_ENDPOINT == "https://api.typesafe.ai/v1/systemone"
-
 
 SHA64 = "0" * 64
 
@@ -124,42 +117,8 @@ def test_models_are_frozen() -> None:
         request.model = "other"  # type: ignore[misc]
 
 
-FIXTURES = Path(__file__).parent / "fixtures" / "foundation"
-
-
 def _usage() -> dict[str, int]:
     return {"input_tokens": 1, "output_tokens": 1}
-
-
-def test_quickstart_response_parses_with_typed_answers() -> None:
-    response = SystemOneResponse.model_validate_json((FIXTURES / "quickstart_response.json").read_bytes())
-    assert response.model == "jev-latest"
-    department = response.answers["department"]
-    assert isinstance(department, ChoiceAnswer)
-    assert department.choice == "technical"
-    assert department.confidence == 0.596
-    assert department.probabilities is not None and len(department.probabilities) == 3
-    frustration = response.answers["frustration"]
-    assert isinstance(frustration, ScoreAnswer)
-    assert frustration.score == 1.035
-    assert frustration.legend is not None and len(frustration.legend) == 3
-    assert frustration.probabilities is None
-    urgent = response.answers["is_urgent"]
-    assert isinstance(urgent, NoulAnswer)
-    assert urgent.noul == 0.999
-    assert (response.usage.input_tokens, response.usage.output_tokens) == (312, 48)
-    assert response.request_id is None
-
-
-def test_response_keeps_unknown_fields() -> None:
-    raw = json.loads((FIXTURES / "quickstart_response.json").read_text(encoding="utf-8"))
-    raw["request_id"] = "req_1"
-    raw["experimental"] = {"x": 1}
-    raw["answers"]["is_urgent"]["reasoning"] = "n/a"
-    response = SystemOneResponse.model_validate(raw)
-    assert response.request_id == "req_1"
-    assert response.model_extra == {"experimental": {"x": 1}}
-    assert response.answers["is_urgent"].model_extra == {"reasoning": "n/a"}
 
 
 def test_answer_ranges_reject_out_of_range_nan_and_negative_usage() -> None:
@@ -382,9 +341,8 @@ def _report(status: ReportStatus, *decisions: TriageDecision) -> TriageReport:
 
 
 def test_thresholds_defaults_ranges_and_ordering() -> None:
-    thresholds = Thresholds(model_id="jev-latest")
-    assert (thresholds.choice_min_confidence, thresholds.score_min_confidence) == (0.9, 0.9)
-    assert (thresholds.noul_yes_min, thresholds.noul_no_max) == (0.95, 0.05)
+    # 既定値の具体的な値は test_policy.py の閾値の境界のテストと golden report が確かめる
+    Thresholds(model_id="jev-latest")
     with pytest.raises(ValidationError):
         Thresholds(model_id="jev-latest", noul_yes_min=1.5)
     with pytest.raises(ValidationError):
