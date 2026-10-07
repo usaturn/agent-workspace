@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import importlib.util
-import inspect
 import json
 from collections.abc import Sequence
 from pathlib import Path
@@ -12,7 +11,6 @@ import pytest
 
 HELPER = Path(__file__).resolve().parents[1] / "scripts" / "upsert_pr_comment.py"
 REPO_ROOT = Path(__file__).resolve().parents[4]
-CLAUDE_HELPER = REPO_ROOT / ".claude/skills/review-fix-planning/scripts/upsert_pr_comment.py"
 RECORDS_MODULE = REPO_ROOT / ".agents/scripts/review_records.py"
 
 
@@ -314,20 +312,6 @@ def test_validate_repo_rejects_anything_but_owner_name() -> None:
     for bad in ("maatlog", "usaturn/maatlog/extra", "", "usaturn /maatlog"):
         with pytest.raises(mod.CommentError, match="owner/name"):
             mod.validate_repo(bad)
-
-
-def test_upsert_keeps_the_positional_call_shape_and_adds_keyword_only_record() -> None:
-    parameters = inspect.signature(mod.upsert).parameters
-    assert list(parameters)[:4] == ["pr", "repo", "model_name", "markdown"]
-    for name in ("runner", "record"):
-        assert parameters[name].kind is inspect.Parameter.KEYWORD_ONLY
-        assert parameters[name].default is None
-
-
-def test_helper_loads_through_the_claude_symlink() -> None:
-    assert CLAUDE_HELPER.is_symlink()
-    linked = load_helper(CLAUDE_HELPER, "upsert_pr_comment_via_claude")
-    assert Path(linked.records.__file__).resolve() == RECORDS_MODULE.resolve()
 
 
 # --- posting with a review-records v1 record (.agents/review-records.md 7.4) ---

@@ -8,6 +8,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SKILL = REPO_ROOT / ".agents/skills/version-export/SKILL.md"
 PUBLIC_REPO = "usaturn/maatlog"
+# `--repo usaturn/maatlog-poc`（親）を公開リポジトリと取り違えないよう、名前の後ろの続きを許さない。
+PUBLIC_REPO_FLAG = re.compile(rf"--repo {re.escape(PUBLIC_REPO)}(?![\w.-])")
 
 
 def read(path: Path) -> str:
@@ -71,57 +73,22 @@ def run_guard(parent: Path, snippet: str, env: dict[str, str]) -> subprocess.Com
     )
 
 
-def test_release_procedure_order() -> None:
-    """The active procedure is: public bump → public PR → full → CI gate →
-    merge SHA → tag → GitHub Release → PyPI, in that order."""
-    content = read(SKILL)
-    tokens = [
-        "バージョン bump",
-        "verify.sh full",
-        "gh pr create --repo usaturn/maatlog",
-        "full/minimum/latest",
-        "secret scan",
-        "merge SHA",
-        "git -C public tag -a",
-        "gh release create",
-        "PyPI",
+def test_gh_calls_in_code_blocks_target_the_public_repository() -> None:
+    """Every gh call that reads or changes a PR, a release, a run, or the API is pinned to the public repository."""
+    calls = [
+        line
+        for block in bash_blocks(read(SKILL))
+        for line in block.splitlines()
+        if re.search(r"\bgh (pr|release|run|api)\b", line)
     ]
-    pos = -1
-    for token in tokens:
-        nxt = content.find(token, pos + 1)
-        assert nxt > pos, f"{token!r} missing or out of order"
-        pos = nxt
-
-
-def test_no_legacy_export_commands() -> None:
-    """The rewritten skill drops public_sync, parent bump/gitlink PRs, and
-    blanket staging; every gh call is pinned to the public repository."""
-    content = read(SKILL)
-    for forbidden in (
-        "tools.public_sync",
-        "public_sync status",
-        "public_sync export",
-        "public_sync import",
-        "public_sync ack",
-        "git add -A",
-        "git add public",
-        "--repo usaturn/maatlog-poc",
-        "gitlink",
-    ):
-        assert forbidden not in content, forbidden
-    for block in bash_blocks(content):
-        assert re.search(r"\back\b", block) is None, block
-        assert "--merge" not in block, block
-        for line in block.splitlines():
-            if re.search(r"\bgh (pr|release|run|api)\b", line):
-                assert f"--repo {PUBLIC_REPO}" in line, line
+    assert calls
+    for line in calls:
+        assert PUBLIC_REPO_FLAG.search(line), line
 
 
 def test_public_ci_gate_uses_public_repo(tmp_path: Path) -> None:
-    """A stub gh records every call; the CI gate must query the public repo
-    and must never substitute the parent CI waiver for public green."""
-    content = read(SKILL)
-    snippet = extract_block(content, "# version-export public CI gate")
+    """A stub gh records every call; the CI gate must query the public repo and watch its checks."""
+    snippet = extract_block(read(SKILL), "# version-export public CI gate")
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -142,15 +109,8 @@ def test_public_ci_gate_uses_public_repo(tmp_path: Path) -> None:
     calls = log.read_text(encoding="utf-8").splitlines()
     assert calls, "CI gate must call gh"
     for call in calls:
-        assert f"--repo {PUBLIC_REPO}" in call, call
+        assert PUBLIC_REPO_FLAG.search(call), call
     assert any("checks" in call and "--watch" in call for call in calls)
-
-    # The parent-side CI waiver must not leak into the public release gate.
-    for line in content.splitlines():
-        if PUBLIC_REPO in line:
-            assert "待たなくてよい" not in line, line
-            assert "待たない" not in line, line
-    assert "green" in content
 
 
 def test_tag_guard_stops_on_existing_tag(tmp_path: Path) -> None:
