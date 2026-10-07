@@ -119,34 +119,35 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         )
     )
     state_file = Path(session["state_file"])
-    _parent, state = workspace.load_state(str(state_file))
-    skill = {"path": SKILL_PATH, "sha256": hashlib.sha256((ROOT / SKILL_PATH).read_bytes()).hexdigest()}
-    provenance = {
-        **binding,
-        "provider": provider,
-        "effort": "unknown",
-        "session_id": "unknown",
-        "cli_version": "unknown",
-        "skills": [skill],
-    }
-    reviewer = {
-        "model": model or session["model_name"],
-        "runtime": args.runtime,
-        "review_file": session["review_file"],
-        "provenance": provenance,
-    }
-    context = {
-        "binding": binding,
-        "request_path": str(Path(args.request).resolve(strict=True)) if args.request else None,
-        "request_sha256": workspace.file_digest(Path(args.request)) if args.request else None,
-        "started_at": started_at,
-        "started_monotonic": started_monotonic,
-        "reviewer": reviewer,
-        "skill": skill,
-    }
-    state["run_context"] = context
-    workspace.write_json(state_file, state)
+    state: dict[str, Any] = {}
     try:
+        _parent, state = workspace.load_state(str(state_file))
+        skill = {"path": SKILL_PATH, "sha256": hashlib.sha256((ROOT / SKILL_PATH).read_bytes()).hexdigest()}
+        provenance = {
+            **binding,
+            "provider": provider,
+            "effort": "unknown",
+            "session_id": "unknown",
+            "cli_version": "unknown",
+            "skills": [skill],
+        }
+        reviewer = {
+            "model": model or session["model_name"],
+            "runtime": args.runtime,
+            "review_file": session["review_file"],
+            "provenance": provenance,
+        }
+        context = {
+            "binding": binding,
+            "request_path": str(Path(args.request).resolve(strict=True)) if args.request else None,
+            "request_sha256": workspace.file_digest(Path(args.request)) if args.request else None,
+            "started_at": started_at,
+            "started_monotonic": started_monotonic,
+            "reviewer": reviewer,
+            "skill": skill,
+        }
+        state["run_context"] = context
+        workspace.write_json(state_file, state)
         base_ref = target["base_ref"]
         ref = f"refs/remotes/origin/{base_ref}"
         workspace.git(
@@ -188,9 +189,18 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         workspace.write_json(state_file, state)
         workspace.write_json(Path(session["findings_draft"]), document)
     except (OSError, ValueError, RuntimeError) as error:
-        raise workspace.WorkspaceError(
-            f"{error}; session_state={state_file}; draft={session['draft']}; worktree={session['worktree']}"
-        ) from error
+        return {
+            **result_fields(state),
+            **binding,
+            "status": "failed",
+            "reason": str(error),
+            "repository": target["repository"],
+            "pr_number": target["number"],
+            "pr_head": session["pr_head"],
+            "reviewed_head": session["reviewed_head"],
+            "state_file": str(state_file),
+            "retained_paths": retained_paths({**session, "pr_number": target["number"]}),
+        }
     return {
         **session,
         **binding,
@@ -265,7 +275,8 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
     document = cast(dict[str, Any], document_value)
     if any(document.get(key) != value for key, value in context["immutable"].items()):
         raise workspace.WorkspaceError("candidates do not match the prepared target or reviewer")
-    if not document.get("coverage", {}).get("read"):
+    coverage = document.get("coverage")
+    if not isinstance(coverage, dict) or not cast(dict[str, Any], coverage).get("read"):
         raise workspace.WorkspaceError("review coverage is missing; an unreviewed scaffold is not zero findings")
     timing = {
         "started_at": context["started_at"],

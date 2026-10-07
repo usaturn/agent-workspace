@@ -179,7 +179,7 @@ def test_complete_saves_zero_findings_with_provenance(prepared: dict[str, Any]) 
 
 
 @pytest.mark.parametrize(
-    "failure", ["missing", "invalid", "binding", "reviewer", "coverage", "destination", "head", "api"]
+    "failure", ["missing", "invalid", "binding", "reviewer", "coverage", "coverage_kind", "destination", "head", "api"]
 )
 def test_complete_preserves_failure_as_failed_result(
     prepared: dict[str, Any],
@@ -197,11 +197,13 @@ def test_complete_preserves_failure_as_failed_result(
         request = json.loads(prepared["request_path"].read_text(encoding="utf-8"))
         request["request_id"] = "another-request"
         prepared["request_path"].write_text(json.dumps(request), encoding="utf-8")
-    elif failure in {"reviewer", "coverage"}:
+    elif failure in {"reviewer", "coverage", "coverage_kind"}:
         findings = Path(result["findings_draft"])
         document = json.loads(findings.read_text(encoding="utf-8"))
         if failure == "reviewer":
             document["reviewer"]["provenance"]["agent_id"] = "another-agent"
+        elif failure == "coverage_kind":
+            document["coverage"] = ["README.md"]
         else:
             document["coverage"]["read"] = []
         findings.write_text(json.dumps(document), encoding="utf-8")
@@ -265,6 +267,28 @@ def test_complete_reports_saved_but_uncleaned_result_as_failure(
     assert Path(completed["review_file"]).is_file()
     assert Path(completed["findings_file"]).is_file()
     assert Path(result["state_file"]).exists()
+
+
+def test_prepare_base_fetch_failure_returns_correlated_retained_paths(
+    prepared: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    original = review_run.workspace.git
+
+    def fail_base_fetch(root: Path, *args: str, **kwargs: Any) -> Any:
+        if args[:2] == ("fetch", "--quiet") and "--no-write-fetch-head" in args:
+            raise review_run.workspace.WorkspaceError("base fetch failed")
+        return original(root, *args, **kwargs)
+
+    monkeypatch.setattr(review_run.workspace, "git", fail_base_fetch)
+    assert review_run.main(prepared["argv"]) == 1
+    failed = json.loads(capsys.readouterr().out)
+    assert failed["status"] == "failed" and failed["request_id"] == "request-7"
+    assert failed["repository"] == REPOSITORY and failed["pr_head"] == prepared["head"]
+    assert failed["active_findings"] is None and failed["reason"] == "base fetch failed"
+    assert Path(failed["state_file"]).is_file()
+    assert Path(failed["retained_paths"]["worktree"]).is_dir()
 
 
 def test_prepare_fails_without_observed_model(prepared: dict[str, Any]) -> None:
