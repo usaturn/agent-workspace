@@ -172,7 +172,8 @@ Result
 Attempt
   agent_id / state / identity / exit_code / elapsed_seconds / stop_confirmed /
   work_dir / stdout_path / stderr_path / request_path / sensitive_paths / payload。
-  sensitive_paths は、停止未確認または安全な redact ができず、秘密が残る可能性のある receipt のパス。
+  sensitive_paths は、停止未確認または安全な redact ができず、秘密が残る可能性のある
+  receipt やランタイムの既知保持物（Devin の ``export.json`` など）のパス。
   プロセス作成前の unsupported などでは path が null の場合がある。
 
 Attempt / Result の state は success / self / unsupported / launch_failed /
@@ -216,8 +217,11 @@ Gitignored 資源、symlink の参照先、Git 外の任意のディレクトリ
 SECRET / TOKEN / CREDENTIAL / PASSWORD / API_KEY を含む名前の環境値を
 stdout/stderr・返す payload/identity から redact する。
 チャンク境界をまたぐ値も対象。停止確認後に retained receipt も JSON の成否によらず
-ストリーミングで redact して置き換える。安全に置き換えられない場合は sensitive_paths に
-残し、成功として返さない。そのパスの内容をログやレビュー資料へ転載しない。
+ストリーミングで redact して置き換える。同様に、receipt と同じ attempt 領域に
+ランタイムが書く既知の保持物（例: Devin の ``export.json``）も、収集の前に
+同じ redact 経路で置き換える。安全に置き換えられない場合、または停止未確認の
+あいだはそのファイルを読み書きせず sensitive_paths に残し、成功として返さない。
+そのパスの内容をログやレビュー資料へ転載しない。
 意図的に保存する prompt は資格情報を含めないこと。
 値の変形・エンコード、名前から秘密と判別できない値までは自動で検出できない。
 
