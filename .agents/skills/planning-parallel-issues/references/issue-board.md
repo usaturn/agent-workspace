@@ -1,69 +1,69 @@
-# Building an executable Issue board
+# 実行できる Issue ボードを作る
 
-## Inspect before splitting
+## 分割の前に調べる
 
-Read repository instructions, the task, relevant code/tests, existing parent/child Issues and every page of their comments, and linked PRs. Identify the actual target repository and default branch. Reuse an existing board for the same goal; preserve its decisions and unrelated content. Record the source URLs and relevant base SHA.
+リポジトリの規則、タスク、関係するコードとテスト、既存の親と子の Issue とそれらのコメントの全ページ、リンクされた PR を読む。実際の対象リポジトリと default branch を特定する。同じ目的の既存のボードがあれば再利用し、その決定事項と無関係な内容を残す。情報源の URL と、関係する base SHA を記録する。
 
-Find shared interfaces, fixtures, configuration, generated files, and validation resources. Extract shared changes into a foundation child; give subsequent children disjoint file ownership or precise nonoverlapping sections. Specify how integration happens without both branches editing the registry. Do not remove real dependencies merely to make the graph look parallel.
+共有インターフェース、fixture、設定、生成ファイル、検証用のリソースを洗い出す。共有する変更は基盤（foundation）の子にまとめ、後続の子には、重ならないファイルの担当か、重ならないことを正確に示した節を割り当てる。両方の branch が registry を編集せずに統合する方法を明記する。グラフを並行に見せるためだけに、実際の依存関係を外さない。
 
-Each child must be independently reviewable and small enough for one implementation session. Use as many children as the work requires. Separate final integration/measurement when it consumes multiple branches. A dependency means a concrete input: name that input and how its availability will be verified.
+各子は単独でレビューでき、1 回の実装セッションに収まる大きさでなければならない。子は作業に必要な数だけ作る。最後の統合や計測が複数の branch を使う場合は、別の子に分ける。依存関係とは具体的な入力のことである。その入力の名前と、それが利用できることをどう確かめるかを書く。
 
-Create one canonical list of direct predecessor IDs for each child. Generate the parent table, child blocker lists, diagram, edge count, and native API writes from that same list. Describe transitive inputs separately from direct blockers: a CLI consuming two exporters also uses their shared interface, but that does not add another native edge when the interface already precedes both exporters.
+子ごとに、直接の先行 Issue の ID を 1 つの基準一覧にまとめる。親の表、子の blocker の一覧、図、辺の数、native の API への書き込みは、すべてこの同じ一覧から作る。推移的な入力は、直接の blocker と分けて書く。たとえば 2 つの exporter を使う CLI は、それらの共有インターフェースも使う。しかし、そのインターフェースがすでに両方の exporter に先行しているなら、native の辺をもう 1 本足すことにはならない。
 
-## Required parent body, in this order
+## 親の本文に必要な項目（この順に書く）
 
-1. **Outcome and boundaries:** measurable completion criteria, exclusions, source Issues, current base branch/SHA.
-2. **Execution map:** child links, purpose, owned files, predecessors, required input, completion evidence, planning state, implementation state. State when the snapshot was checked. Keep claim/state authority in fresh child data.
-3. **Publication ledger:** a managed parent-body section containing a stable board key and, for each child, its stable child key, Issue `number`, database `id`, `node_id`, `html_url`, and canonical parent. Record managed dependency endpoints with their stable keys and database IDs. While a reparent is pending, retain the verified superseded parent's `number`, database `id`, and operation state until exact refetch confirms the move. This published section is the durable authority for later sessions; a local ledger is only a staged copy.
-4. **Dependency DAG and parallel waves:** foundation, independent lanes, integration; native `blocked_by` must match the diagram. Describe any verification resources that cannot run concurrently, including the shared lock location and owner.
-5. **Shared interface and ownership:** frozen signatures/artifacts, owning child, consumers, forbidden cross-child edits, and integration owner. If two children edit one file, identify nonoverlapping sections or move that edit to one owner.
-6. **Operating rules:** readiness, claim namespace, required access and verified repository constraints, release, artifact storage/recovery, and distinction between planning-ready and implemented. The coordinator maintains the parent snapshot; child sessions publish status to their own child, avoiding concurrent full-body rewrites of the parent.
-7. **Start instruction:** paste the complete block below, replacing repository-specific choices with actual values. The reader should need no earlier conversation or installed copy of this skill to identify and take a child.
+1. **成果と境界:** 測定できる完了基準、対象外、情報源の Issue、現在の base branch と SHA。
+2. **実行マップ:** 子へのリンク、目的、担当ファイル、先行 Issue、必要な入力、完了の証拠、planning の状態、実装の状態。snapshot を確認した時点を書く。claim と状態の判断の根拠は、取得し直した子のデータに置く。
+3. **Publication ledger:** 親の本文の中の管理対象の節。固定のボードキーと、子ごとに、固定の子キー、Issue の `number`、データベースの `id`、`node_id`、`html_url`、所属すべき親を書く。管理対象の依存関係の両端を、固定のキーとデータベースの ID で記録する。付け替え（reparent）が終わっていない間は、正確な再取得で移動を確かめるまで、確認済みの置き換え前の親の `number`、データベースの `id`、操作の状態を残す。後のセッションが基準とするのは、この公開された節である。ローカルの ledger は、公開前の写しにすぎない。
+4. **依存関係の DAG と並行の wave:** 基盤、独立したレーン、統合。native の `blocked_by` は図と一致させる。同時に実行できない検証用のリソースがあれば、共有のロックの場所と担当者を含めて書く。
+5. **共有インターフェースと担当:** 凍結したシグネチャと成果物、担当の子、利用する側、子をまたいで禁止する編集、統合の担当者。2 つの子が 1 つのファイルを編集する場合は、重ならない節を示すか、その編集を 1 つの担当にまとめる。
+6. **運用規則:** 着手の条件、claim の名前空間、必要なアクセス権と確認済みのリポジトリの制約、解放、成果物の保存と復元、planning-ready と実装済みの区別。親の snapshot は coordinator が更新する。子のセッションは自分の子に状態を公開し、親の本文全体を同時に書き換えることを避ける。
+7. **開始指示:** 下のブロックを省略せずに貼り、リポジトリ固有の選択を実際の値に置き換える。読む側が、それまでの会話も、このスキルのインストール済みの写しも無しに、子を特定して引き受けられるようにする。
 
-### Start instruction to embed in the parent
+### 親に入れる開始指示
 
-Adapt the language to the user. Resolve the repository, default branch, artifact roots, verification commands, and skill locations from this repository; leave no unresolved placeholders in the published body.
+言語は利用者に合わせる。リポジトリ、default branch、成果物の置き場所、検証のコマンド、スキルの場所は、このリポジトリから決める。公開する本文に、未解決のプレースホルダーを残さない。
 
-> Start one child from this parent and finish its planning handoff in this session.
+> この親から子を 1 つ始め、このセッションでその子の planning の handoff まで終える。
 >
-> 1. Read repository instructions, this parent including its Publication ledger, every page of native Sub Issues, each candidate's latest body, every page of each candidate's comments and `blocked_by` relations, required PRs, and `refs/heads/agent-claims/issue-N`. Do not treat the first response for any paginated collection as complete evidence: follow pagination before state selection, using `gh api --paginate` when using GitHub CLI. The table is a snapshot. Choose one open child only when each required predecessor is closed with `state_reason=completed`, required PRs are merged into the target branch, and needed interfaces/artifacts are available. `not_planned` and `duplicate` do not satisfy a dependency; replace a duplicate predecessor with its canonical Issue in the board and evaluate that Issue before selection. Artifact-only predecessors need their stated verified deliverables. If this board defines a separate earlier planning gate, verify its named evidence; implementation dependencies still apply. Existing claims, including old claims, exclude a child. Skip a child with an already valid planning handoff unless explicitly resuming it. If none qualifies, list blockers and finish without a claim.
-> 2. Claim only that child. Verify current Issue-write and repository-content permissions, applicable ref rulesets, and workflow branch filters: this session must be able to create, read, and conditionally delete the claim ref under the board's recorded constraints. When an endpoint explicitly says that rulesets or branch protection are unavailable for the repository's plan, record the endpoint and response as evidence that this mechanism imposes no applicable restriction, then continue the other permission, workflow, and claim-capability checks. A permission-denied or otherwise ambiguous `403`/`404` remains unverified and blocks acquisition. If the protocol is unavailable, report the concrete blocker without acquiring a claim. Create a unique empty Git commit using the latest target-branch tree and parent, with Issue number, session UUID, and UTC time in its message. Persist the resulting SHA. Atomically POST a new Git ref `refs/heads/agent-claims/issue-N` pointing to that SHA. A normal push to the shared base SHA, assignment, or a comment is insufficient. On failure or uncertain response, GET the ref; only your persisted SHA proves ownership. A different SHA is another owner, even after two idle days. Never force-update or age-steal the ref. Record owner, session, ref, SHA, and purpose in the child.
-> 3. Recheck the ref and readiness after claim and before external writes. Use an isolated worktree for any tracked work. Recover existing Spec/Plan/handoff artifacts from their published contents and verify SHA-256 before reuse. Read `agent-handoff` when inheriting previous work. Rebase local artifact paths to this host and record their source hashes.
-> 4. Use `superpowers:brainstorming` to create or validate the Spec, `superpowers:writing-plans` to finish the Plan, and `agent-handoff` to write both `.handoff.md` and schema-version-2 `.handoff.json`. The user's requirement for written artifacts overrides brainstorming's bounded-task no-Spec/no-Plan shortcut: use the written-spec path even for a small change, scaling detail to its size. Follow repository artifact-path rules. Apply recommended defaults for ordinary ambiguity, record reasons/alternatives as agent decisions, and continue without routine confirmation or execution-mode pauses. Never invent human approval. Genuine missing authorization, unavailable required input, or an unresolved decision that changes scope must be recorded as a blocker, preserving completed work.
-> 5. The handoff pair must agree on decisions/dispositions, exclusions, exact verification commands and isolation, landing branch/PR/prohibited actions, actual worktree/branch/HEAD/status, Spec/Plan sources, and next action. Validate required fields and existing non-null paths against the installed `agent-handoff` schema. Do not run the implementation or report its tests as passed during this planning task.
-> 6. Publish Spec, Plan, and both handoff files as exact recoverable contents in the child or an authorized repository location. Publish a manifest listing artifact role, portable path, SHA-256, byte count, source URL/comment ID, encoding/chunk order, revision/base SHA, and planning state. For size limits split at UTF-8-safe boundaries or store base64 chunks; references or summaries alone are insufficient. Fetch only the remote copy into a fresh directory, reconstruct bytes, verify every hash, parse the JSON, and check Spec/Plan/handoff consistency. If permission or retrieval fails, planning remains incomplete; preserve local results and the exact recovery error.
-> 7. Publish `planning: ready`, `implementation: not-started`, manifest URL, and the next action in the child; leave an implementation Issue open. Release the immutable claim only if it still equals your SHA, using `git push --force-with-lease=refs/heads/agent-claims/issue-N:CLAIM_SHA origin :refs/heads/agent-claims/issue-N`. Confirm the ref is absent. If the SHA differs, do not delete it; report ownership loss. If blocked, publish partial progress and a recovery action before releasing your own claim. Do not hold a claim while waiting for the next agent. Report actual artifacts and remaining work; let the coordinator refresh the parent snapshot.
+> 1. リポジトリの規則、Publication ledger を含むこの親、native の Sub Issue の全ページ、各候補の最新の本文、各候補のコメントと `blocked_by` の関係の全ページ、必須の PR、`refs/heads/agent-claims/issue-N` を読む。ページ分割されるどの集合についても、最初の応答を完全な証拠として扱わない。状態で選ぶ前にページ送りをたどり、GitHub CLI を使う場合は `gh api --paginate` を使う。表は snapshot である。open の子を 1 つ選んでよいのは、必須の先行 Issue がそれぞれ `state_reason=completed` で close され、必須の PR が対象 branch にマージされ、必要なインターフェースと成果物が利用できる場合だけである。`not_planned` と `duplicate` は依存関係を満たさない。duplicate の先行 Issue はボード上で重複先の Issue に置き換え、選択の前にその Issue を評価する。成果物だけが入力になる先行 Issue には、記載された成果物が確認済みであることを求める。このボードが早い段階の planning のゲートを別に定めている場合は、そこで名指しされた証拠を確かめる。その場合も実装の依存関係は適用される。既存の claim があれば、古いものも含めて、その子を除外する。有効な planning の handoff がすでにある子は、明示的にそれを再開する場合でない限り飛ばす。条件を満たす子が無ければ、blocker を列挙し、claim せずに終える。
+> 2. その子だけを claim する。現在の Issue の書き込み権限と repository contents の書き込み権限、適用される ref の rulesets、workflow の branch の filter を確かめる。このセッションが、ボードに記録された制約の下で、claim ref を作成・読み取り・条件付きで削除できなければならない。エンドポイントが、rulesets や branch protection はリポジトリのプランでは利用できないと明示している場合は、そのエンドポイントと応答を、この仕組みによる制限が適用されないことの証拠として記録し、ほかの権限・workflow・claim の操作の確認を続ける。権限の拒否による、またはそれ以外の理由で判断できない `403`/`404` は、未確認のままとして扱い、claim の取得を止める。このプロトコルが使えない場合は、claim を取得せずに具体的な blocker を報告する。対象 branch の最新の tree と parent を使い、message に Issue 番号、session UUID、UTC 時刻を含めた一意の空の Git commit を作る。得られた SHA を保存する。その SHA を指す新しい Git ref `refs/heads/agent-claims/issue-N` を、アトミックに POST する。共有の base SHA への通常の push、assign、コメントでは足りない。失敗したとき、または応答が不確かなときは、ref を GET する。所有を証明するのは、自分が保存した SHA だけである。別の SHA なら別の所有者であり、2 日間動きが無くてもそれは変わらない。ref を force-update したり、古さを理由に横取りしたりは決してしない。所有者、セッション、ref、SHA、目的を子に記録する。
+> 3. claim の後と外部への書き込みの前に、ref と着手の条件を確かめ直す。tracked な作業には、隔離した worktree を使う。既存の Spec・Plan・handoff の成果物は、公開された内容から復元し、再利用の前に SHA-256 を確かめる。前の作業を引き継ぐときは `agent-handoff` を読む。成果物のローカルのパスをこのホストのものに読み替え、元の hash を記録する。
+> 4. Spec の作成または検証に `superpowers:brainstorming`、Plan の仕上げに `superpowers:writing-plans`、`.handoff.md` と schema version 2 の `.handoff.json` の両方の作成に `agent-handoff` を使う。利用者が文書の成果物を求めていることは、範囲の限られたタスクでは Spec も Plan も作らないという brainstorming の近道より優先する。小さな変更でも Spec を書く経路を使い、詳しさはその大きさに合わせる。成果物のパスはリポジトリの規則に従う。通常の曖昧さには推奨の既定値を当て、理由と代替案を agent の判断として記録し、ルーチンの確認や実行方式の選択で止まらずに続ける。人間の承認を決して作り上げない。本当に足りない認可、利用できない必須の入力、範囲を変える未解決の決定は、blocker として記録し、完了した作業を残す。
+> 5. handoff の 2 ファイルで、決定と処置（decisions/dispositions）、対象外、正確な検証のコマンドと隔離、反映先の branch・PR・禁止する操作、実際の worktree・branch・HEAD・status、Spec と Plan の出典、次の操作を一致させる。必須のフィールドと、null でないパスが実在することを、インストール済みの `agent-handoff` のスキーマに照らして確かめる。この planning のタスクの間は、実装を実行せず、そのテストが合格したと報告しない。
+> 6. Spec、Plan、handoff の 2 ファイルを、正確に復元できる内容として、子の中か、認可されたリポジトリ上の場所に公開する。成果物の役割、portable なパス、SHA-256、バイト数、出典の URL・コメント ID、エンコーディングと chunk の順序、revision・base SHA、planning の状態を列挙した manifest を公開する。サイズの上限に対しては、UTF-8 として安全な境界で分割するか、base64 の chunk で保存する。参照や要約だけでは足りない。remote の写しだけを新しいディレクトリに取得し、バイト列を組み立て直し、すべての hash を確かめ、JSON を parse し、Spec・Plan・handoff の整合を確かめる。権限や取得に失敗した場合、planning は未完了のままである。ローカルの結果と、復元の正確なエラーを残す。
+> 7. 子に `planning: ready`、`implementation: not-started`、manifest の URL、次の操作を公開する。実装の Issue は open のままにする。変更しない（immutable な）claim を解放するのは、それがまだ自分の SHA と一致する場合だけで、`git push --force-with-lease=refs/heads/agent-claims/issue-N:CLAIM_SHA origin :refs/heads/agent-claims/issue-N` を使う。ref が無くなったことを確かめる。SHA が違う場合は削除せず、所有権を失ったことを報告する。止まった場合は、自分の claim を解放する前に、途中の進捗と復旧の操作を公開する。次のエージェントを待つ間、claim を保持しない。実際の成果物と残りの作業を報告し、親の snapshot の更新は coordinator に任せる。
 
-## Required child body
+## 子の本文に必要な項目
 
-| Slot | Concrete content |
+| 項目 | 具体的な内容 |
 |---|---|
-| Parent and objective | Parent link; one observable result |
-| Scope and exclusions | Separate lists of allowed edits and forbidden edits, with no path in both; owned files match the parent table |
-| Dependencies | Predecessor links, exact input/evidence, default completion gate; any earlier planning gate must be explicit |
-| Interface | Inputs/outputs, errors, frozen signatures and owner |
-| Acceptance | Observable behavior and regression/detection constraints |
-| Verification | Exact commands, working directory, required services/data, isolation/locks |
-| Deliverables | Spec, Plan, handoff pair, recovery manifest; eventual implementation PR if required |
-| State and landing | Separate planning/implementation states, claim protocol inherited from parent, target branch, PR reuse/creation policy |
+| 親と目的 | 親へのリンク。観察できる結果 1 つ |
+| 範囲と対象外 | 許可する編集と禁止する編集を別々の一覧にし、どのパスも両方には入れない。担当ファイルは親の表と一致させる |
+| 依存関係 | 先行 Issue へのリンク、正確な入力と証拠、既定の完了条件。早い段階の planning のゲートがあれば、明示する |
+| インターフェース | 入力と出力、エラー、凍結したシグネチャとその担当 |
+| 受け入れ | 観察できる振る舞いと、回帰・検出に関する制約 |
+| 検証 | 正確なコマンド、作業ディレクトリ、必要なサービスとデータ、隔離とロック |
+| 成果物 | Spec、Plan、handoff の対、復元の manifest。必要なら最終的な実装の PR |
+| 状態と反映 | planning と実装を分けた状態、親から引き継ぐ claim のプロトコル、対象 branch、PR の再利用・作成の方針 |
 
-## One worked split
+## 分割の例
 
-For CSV/JSON export, use this graph:
+CSV/JSON の export では、次のグラフにする。
 
 ```text
 Interface and registry ─┬─ CSV exporter ──┬─ CLI integration
                         └─ JSON exporter ─┘
 ```
 
-The canonical direct predecessors are `interface: []`, `csv: [interface]`, `json: [interface]`, `cli: [csv, json]`: exactly four edges. The CLI's transitive interface input is documented as an input, not a fifth `blocked_by` edge.
+基準となる直接の先行 Issue は `interface: []`、`csv: [interface]`、`json: [interface]`、`cli: [csv, json]` で、辺はちょうど 4 本である。CLI が推移的に使うインターフェースは入力として書き、5 本目の `blocked_by` の辺にはしない。
 
-The foundation owns `app/export_registry.py` and `tests/test_export_registry.py`: the request/result interface and a registration mechanism requiring no later edits by exporter owners. CSV owns `app/csv_export.py` and its tests; JSON owns `app/json_export.py` and its tests. Integration owns `app/cli.py` and `tests/test_cli_export.py`, imports the exporters, and registers them through the frozen API. Exporter children never both edit the registry. Verification commands come from the actual project. Dependency completion requires the frozen interface to be available on the target branch, not just a checkbox ticked in the parent.
+基盤は `app/export_registry.py` と `tests/test_export_registry.py` を担当する。中身は request/result のインターフェースと、exporter の担当者が後から編集しなくてよい登録の仕組みである。CSV は `app/csv_export.py` とそのテストを、JSON は `app/json_export.py` とそのテストを担当する。統合は `app/cli.py` と `tests/test_cli_export.py` を担当し、exporter を import して、凍結した API で登録する。exporter の 2 つの子が両方とも registry を編集することは、決してしない。検証のコマンドは実際のプロジェクトから取る。依存関係の完了には、親のチェックボックスに印が付いていることではなく、凍結したインターフェースが対象 branch で利用できることが必要である。
 
-## Publish and verify
+## 公開と確認
 
-Before publication, compare every child's allowed and forbidden file lists with the parent ownership table. Each planned edit, including tests and registration, needs an owner; no child may forbid its own assigned files or silently edit a sibling's files. Correct contradictions across sections before writing to GitHub.
+公開の前に、すべての子の許可・禁止のファイル一覧を、親の担当の表と照らし合わせる。テストや登録を含め、予定する編集にはそれぞれ担当が必要である。どの子も、自分に割り当てられたファイルを禁止したり、兄弟の子のファイルを断りなく編集したりしてはならない。節をまたぐ矛盾は、GitHub に書き込む前に直す。
 
-Use [github-operations.md](github-operations.md). After each Issue write, save returned IDs and URLs in the parent-body Publication ledger and read it back before depending on those values across sessions. Populate actual child links and reconcile native Sub Issue and dependency relations against the canonical predecessor list, not a separately handwritten count. Add, remove, or reparent only relations proven managed by the published ledger and current Issue bodies. Immediately before using `replace_parent: true`, read the child's native parent and require its database ID to match the verified superseded parent of the same board. If the readable child instead returns 404 `No parent issue found`, add it to the canonical parent without `replace_parent`. Preserve an unreadable or unknown current-parent relation and leave the board incomplete. After an uncertain reparent or add, refetch the child's parent plus every page of the relevant old and new parents' child collections before retrying or declaring success. Refetch every relation page after mutation and compare the managed edge sets with the canonical graph. Compare ownership lists, ledger, and bodies too. Check for cycles and duplicate children. The published start instruction and all linked inputs must be accessible to the intended agents.
+[github-operations.md](github-operations.md) を使う。Issue への書き込みのたびに、返った ID と URL を親の本文の Publication ledger に保存し、セッションをまたいでそれらの値に頼る前に読み戻す。子への実際のリンクを書き入れ、native の Sub Issue と依存関係を、別に手で数えた数ではなく、先行 Issue の基準一覧と突き合わせる。追加・削除・付け替えをするのは、公開された ledger と現在の Issue の本文によって管理対象と証明された関係だけである。`replace_parent: true` を使う直前に、子の native の親を読み、そのデータベースの ID が、同じボードの確認済みの置き換え前の親と一致することを使う条件とする。読み取れる子が代わりに 404 `No parent issue found` を返した場合は、`replace_parent` を付けずに所属すべき親へ追加する。読み取れない、または不明な現在の親との関係はそのまま残し、ボードを未完成のままにする。付け替えや追加の結果が不確かな場合は、再試行や成功の宣言の前に、子の親と、関係する旧親・新親の子の一覧の全ページを取得し直す。変更の後は関係の全ページを取得し直し、管理対象の辺の集合を基準のグラフと比べる。担当の一覧、ledger、本文も比べる。循環と子の重複を確かめる。公開した開始指示とリンク先のすべての入力は、想定するエージェントが参照できなければならない。
 
-An API error leaves a partially prepared board: report precisely which relationships or fields are missing and resume from saved IDs. Do not advertise it as ready or silently downgrade native dependencies to prose. Updating an existing board is a scoped edit of managed sections after rereading the current bodies and every comment page; never overwrite another author's unrelated changes.
+API のエラーが起きると、ボードは途中まで準備された状態で残る。どの関係やフィールドが欠けているかを正確に報告し、保存した ID から再開する。そのボードを ready として告知したり、native の依存関係を断りなく文章による記述に格下げしたりしない。既存のボードの更新は、現在の本文とコメントの全ページを読み直したうえで、管理対象の節に範囲を絞って行う編集である。別の作成者による無関係な変更を決して上書きしない。
