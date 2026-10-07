@@ -19,15 +19,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 CLEANUP_SCRIPT = ROOT / ".devcontainer/cleanup-workspace.bash"
-INSTALL_SCRIPT = ROOT / ".devcontainer/install_beforehand.bash"
 ZSHRC = ROOT / ".devcontainer/zshrc.txt"
 HELPER_SCRIPT = ROOT / ".agents/skills/pr-review/scripts/pr_review_workspace.py"
 HELPER_SPEC = importlib.util.spec_from_file_location("pr_review_workspace", HELPER_SCRIPT)
 assert HELPER_SPEC is not None and HELPER_SPEC.loader is not None
 pr_review_workspace = importlib.util.module_from_spec(HELPER_SPEC)
 HELPER_SPEC.loader.exec_module(pr_review_workspace)
-
-TWO_DAYS_SECONDS = 2 * 24 * 60 * 60
 
 
 def _make_old(path: Path, days: float = 2) -> None:
@@ -46,41 +43,6 @@ def _run_cleanup(env_overrides: dict[str, str], cwd: Path | None = None) -> subp
         capture_output=True,
         cwd=cwd,
     )
-
-
-def test_cleanup_script_exists_and_is_executable() -> None:
-    assert CLEANUP_SCRIPT.is_file()
-    assert CLEANUP_SCRIPT.stat().st_mode & 0o111
-
-
-def test_cleanup_script_has_valid_bash_syntax() -> None:
-    completed = subprocess.run(
-        ["bash", "-n", str(CLEANUP_SCRIPT)],
-        check=False,
-        text=True,
-        capture_output=True,
-    )
-    assert completed.returncode == 0, completed.stderr
-
-
-def test_install_beforehand_invokes_cleanup_script() -> None:
-    text = INSTALL_SCRIPT.read_text()
-    assert "cleanup-workspace.bash" in text
-
-
-def test_installer_uses_absolute_workspace_cleanup_symlink() -> None:
-    text = INSTALL_SCRIPT.read_text()
-    assert 'ln -sfnT -- "${WORKSPACE_ROOT}/.devcontainer/cleanup-workspace.bash"' in text
-    assert '"${HOME}/bin/cleanup-workspace.bash"' in text
-    assert "cp .devcontainer/cleanup-workspace.bash" not in text
-
-
-def test_zshrc_invokes_cleanup_periodically_without_manual_action() -> None:
-    text = ZSHRC.read_text()
-    assert "cleanup-workspace" in text
-    # 毎回起動せず間引く（手動での定期実行を要求しない）ことの根拠として、
-    # 24 時間 (86400 秒) 相当の間引きロジックが存在することを確認する。
-    assert "86400" in text
 
 
 def _periodic_cleanup_function() -> str:
@@ -109,6 +71,24 @@ def _run_periodic_cleanup(state_dir: Path, bin_dir: Path) -> subprocess.Complete
         ]
     )
     return subprocess.run(["zsh", "-c", script], check=False, text=True, capture_output=True)
+
+
+def test_periodic_cleanup_skips_while_the_stamp_is_fresh(tmp_path: Path) -> None:
+    """前回の実行から 24 時間たっていなければ、シェルを開いても掃除を起動しない。"""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / "cleanup-workspace.stamp").write_text("")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    dummy = bin_dir / "cleanup-workspace.bash"
+    dummy.write_text('#!/bin/bash\necho invoked > "${MAATLOG_CLEANUP_STATE_DIR}/invoked"\n')
+    dummy.chmod(0o755)
+
+    result = _run_periodic_cleanup(state_dir, bin_dir)
+
+    assert result.returncode == 0, result.stderr
+    assert not (state_dir / "invoked").exists()
 
 
 def test_periodic_cleanup_recovers_stale_lock_and_runs(tmp_path: Path) -> None:
@@ -726,18 +706,6 @@ def test_all_matching_loose_files_are_protected_independent_of_pr_number(isolate
     assert patch_791.read_text() == "diff-791\n"
     assert str(patch_790) in result.stdout
     assert str(patch_791) in result.stdout
-
-
-def test_keeps_fresh_loose_session_files_without_any_directory(isolated_root: Path, tmp_path: Path) -> None:
-    """ディレクトリが無くても、MIN_AGE_DAYS 未満の loose ファイルは残す。"""
-    patch_file = isolated_root / "pr-review-781-diff.patch"
-    patch_file.write_text("fresh\n")
-
-    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
-
-    assert result.returncode == 0, result.stderr
-    assert patch_file.exists()
-    assert str(patch_file) in result.stdout
 
 
 def test_dry_run_reports_protected_loose_files_without_deleting(isolated_root: Path, tmp_path: Path) -> None:

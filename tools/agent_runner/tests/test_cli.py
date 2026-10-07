@@ -8,7 +8,7 @@ import sys
 import threading
 from pathlib import Path
 from types import ModuleType
-from typing import cast
+from typing import cast, get_args
 
 import pytest
 
@@ -20,7 +20,7 @@ from tools.agent_runner.adapters import (
     LaunchSpec,
     runtime_supported,
 )
-from tools.agent_runner.models import BatchResult, BatchState, Config, Result
+from tools.agent_runner.models import BatchResult, BatchState, Config, Result, Runtime
 
 _TEMPLATE = """schema_version = 1
 [agents.a]
@@ -72,7 +72,8 @@ def test_check_list_report_support_state_without_configuration_values(template: 
     assert process.returncode == 0
     data = document(process.stdout)
     runtimes = cast(list[dict[str, object]], data["runtimes"])
-    assert {item["runtime"] for item in runtimes} == {"pi", "codex", "claude-code", "devin", "cursor", "grok-build"}
+    # Every runtime the configuration model accepts is reported exactly once.
+    assert sorted(cast(str, item["runtime"]) for item in runtimes) == sorted(get_args(Runtime))
     assert all(item["supported"] == runtime_supported(cast(str, item["runtime"])) for item in runtimes)
     assert "never-invoke-this-command" not in process.stdout
     assert "model-a" not in process.stdout
@@ -337,6 +338,19 @@ def test_unsupported_run_persists_result(
     result = cast(list[dict[str, object]], saved["results"])[0]
     assert result["state"] == "unsupported"
     assert len(cast(list[object], result["attempts"])) == 2
+
+
+# The shipped template is the base of every installed configuration. Loading it
+# checks its TOML shape and references (defined agents and roles, distinct
+# models per role); each agent it defines must name a runtime with an adapter.
+def test_shipped_template_passes_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("AGENT_RUNNER_DEPTH", raising=False)
+    monkeypatch.setenv("AGENT_RUNNER_CONFIG", str(tmp_path / "absent-personal.toml"))
+    assert cli.main(["check"]) == 0
+    agents = cast(list[dict[str, object]], document(capsys.readouterr().out)["agents"])
+    assert agents and all(agent["supported"] is True for agent in agents)
 
 
 def test_default_template_resolves_relative_to_module_not_cwd(

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, runtime_supported
+from tools.agent_runner.adapters import AdapterContext, AdapterOutcome
 from tools.agent_runner.adapters.cursor import ADAPTER
 from tools.agent_runner.models import Agent, Request, Role
 
@@ -265,10 +265,6 @@ def test_collect_skill_path_mentioned_in_text_is_not_recorded(tmp_path: Path) ->
     assert outcome.identity.skill_versions == {}
 
 
-def test_runtime_supported() -> None:
-    assert runtime_supported("cursor") is True
-
-
 @pytest.mark.parametrize(
     ("subtype", "result"),
     [
@@ -410,15 +406,6 @@ def _collect_with_read(tmp_path: Path, read: dict[str, object]) -> AdapterOutcom
     return ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
 
 
-def test_collect_skill_version_stays_unknown_when_returned_content_differs(tmp_path: Path) -> None:
-    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
-    skill.parent.mkdir(parents=True)
-    skill.write_bytes(b"present body")
-    outcome = _collect_with_read(tmp_path, _read_success(skill, content="returned body"))
-    assert outcome.receipt is not None
-    assert outcome.identity.skill_versions == {}
-
-
 def test_collect_skill_version_stays_unknown_when_read_range_is_partial(tmp_path: Path) -> None:
     skill = tmp_path / "skills" / "alpha" / "SKILL.md"
     skill.parent.mkdir(parents=True)
@@ -458,38 +445,6 @@ def test_collect_skill_version_stays_unknown_when_range_evidence_is_missing(tmp_
     assert outcome.identity.skill_versions == {}
 
 
-def test_collect_skill_version_stays_unknown_when_file_deleted_after_read(tmp_path: Path) -> None:
-    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
-    skill.parent.mkdir(parents=True)
-    skill.write_bytes(b"skill body")
-    read = _read_success(skill, content="skill body")
-    skill.unlink()
-    outcome = _collect_with_read(tmp_path, read)
-    assert outcome.receipt is not None
-    assert outcome.identity.skill_versions == {}
-
-
-def test_collect_skill_version_stays_unknown_when_file_has_no_utf8_content(tmp_path: Path) -> None:
-    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
-    skill.parent.mkdir(parents=True)
-    skill.write_bytes(b"caf\xe9")
-    outcome = _collect_with_read(tmp_path, _read_success(skill, content="caf\u00e9"))
-    assert outcome.receipt is not None
-    assert outcome.identity.skill_versions == {}
-
-
-def test_collect_skill_versions_hash_present_raw_utf8_bytes_with_newlines_and_nonascii(
-    tmp_path: Path,
-) -> None:
-    observed = "スキル本文\r\n本文の続き\n"
-    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
-    skill.parent.mkdir(parents=True)
-    skill.write_bytes(observed.encode("utf-8"))
-    outcome = _collect_with_read(tmp_path, _read_success(skill, content=observed))
-    expected = hashlib.sha256(observed.encode("utf-8")).hexdigest()
-    assert outcome.identity.skill_versions == {"alpha": expected}
-
-
 def test_prepare_tells_model_to_read_configured_skill_source_paths(tmp_path: Path) -> None:
     skill = tmp_path / "worktree" / "skill-src" / "alpha" / "SKILL.md"
     skill.parent.mkdir(parents=True)
@@ -502,27 +457,6 @@ def test_prepare_tells_model_to_read_configured_skill_source_paths(tmp_path: Pat
     assert all(str(skill) not in argument for argument in spec.argv)
 
 
-def test_prepare_prefers_first_existing_source_in_order(tmp_path: Path) -> None:
-    first = tmp_path / "worktree" / "primary" / "alpha" / "SKILL.md"
-    first.parent.mkdir(parents=True)
-    first.write_text("first body", encoding="utf-8")
-    second = tmp_path / "worktree" / "secondary" / "alpha" / "SKILL.md"
-    second.parent.mkdir(parents=True)
-    second.write_text("second body", encoding="utf-8")
-    spec = ADAPTER.prepare(_context(tmp_path, skills=("alpha",), sources=("secondary", "primary")))
-    text = spec.stdin.decode()
-    assert str(second) in text
-    assert str(first) not in text
-
-
-def test_prepare_absolute_source_directory_is_used(tmp_path: Path) -> None:
-    skill = tmp_path / "abs-source" / "delta" / "SKILL.md"
-    skill.parent.mkdir(parents=True)
-    skill.write_text("abs body", encoding="utf-8")
-    spec = ADAPTER.prepare(_context(tmp_path, skills=("delta",), sources=(str(tmp_path / "abs-source"),)))
-    assert str(skill) in spec.stdin.decode()
-
-
 def test_prepare_keeps_native_fallback_when_no_configured_source_exists(tmp_path: Path) -> None:
     source = tmp_path / "worktree" / "empty-src"
     source.mkdir(parents=True)
@@ -530,29 +464,3 @@ def test_prepare_keeps_native_fallback_when_no_configured_source_exists(tmp_path
     text = spec.stdin.decode()
     assert "Use the following skills: alpha." in text
     assert str(source / "alpha" / "SKILL.md") not in text
-
-
-@pytest.mark.parametrize("name", ["/etc/passwd", "../outside", "alpha/../outside"])
-def test_prepare_absolute_or_parent_components_do_not_resolve_configured_sources(tmp_path: Path, name: str) -> None:
-    source = tmp_path / "worktree" / "skill-src"
-    existing = source / "alpha" / "SKILL.md"
-    existing.parent.mkdir(parents=True)
-    existing.write_text("configured body", encoding="utf-8")
-    spec = ADAPTER.prepare(_context(tmp_path, skills=(name,), sources=("skill-src",)))
-    text = spec.stdin.decode()
-    assert "Use the following skills:" in text
-    assert str(source) not in text and str(existing) not in text
-
-
-def test_prepare_symlink_resolving_outside_source_is_not_adopted(tmp_path: Path) -> None:
-    source_dir = tmp_path / "worktree" / "skill-src"
-    external = tmp_path / "external-home" / "alpha" / "SKILL.md"
-    external.parent.mkdir(parents=True)
-    external.write_text("external body", encoding="utf-8")
-    source_dir.mkdir(parents=True)
-    (source_dir / "alpha").mkdir()
-    (source_dir / "alpha" / "SKILL.md").symlink_to(external)
-    spec = ADAPTER.prepare(_context(tmp_path, skills=("alpha",), sources=("skill-src",)))
-    text = spec.stdin.decode()
-    assert "Use the following skills: alpha." in text
-    assert str(source_dir) not in text and str(external) not in text

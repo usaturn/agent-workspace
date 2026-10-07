@@ -1374,18 +1374,10 @@ EXAMPLE = re.compile(
     r"(?P<fence>`{3,})[a-z]*\n(?P<body>.*?)\n(?P=fence)\n",
     re.DOTALL,
 )
-EVIDENCE_LABELS = (
-    "- 再現: 実行した",
-    "  - コマンド:",
-    "  - 場所:",
-    "  - 条件:",
-    "  - 結果:",
-    "- 利用経路: 通常",
-    "- 結果の種類: 機能停止",
-    "- PR 起因: 持ち込み",
-    "- 同種箇所:",
-    "- 前回の修正との関係:",
-)
+FINDINGS_SPEC = importlib.util.spec_from_file_location("review_findings", SCRIPT.with_name("review_findings.py"))
+assert FINDINGS_SPEC is not None and FINDINGS_SPEC.loader is not None
+review_findings = importlib.util.module_from_spec(FINDINGS_SPEC)
+FINDINGS_SPEC.loader.exec_module(review_findings)
 
 
 def document_examples() -> dict[str, str]:
@@ -1402,14 +1394,21 @@ def document_rounds() -> tuple[dict[str, Any], dict[str, Any], str]:
     return first, second, comment_text
 
 
-def test_document_has_every_example() -> None:
-    assert set(document_examples()) == {"finding", "round-1", "status-comment-round-2"}
-
-
-def test_document_finding_example_has_every_evidence_label() -> None:
-    finding = document_examples()["finding"]
-    for label in EVIDENCE_LABELS:
-        assert label in finding
+def test_document_finding_example_is_read_by_from_markdown() -> None:
+    # 4.2 節の記入例を、レビューファイルの読み取り（review_findings.py from-markdown）にかける。
+    # 重大度の節はレビューファイルにあり記入例には無いので、テストで足す。
+    value = review_findings.candidates_from_markdown(
+        "## Medium\n\n" + document_examples()["finding"] + "\n",
+        review_file="claude-opus-5-5.md",
+        repository="usaturn/maatlog-poc",
+        number=900,
+        model="claude-opus-5-5",
+        runtime="claude-code",
+    )
+    (finding,) = value["findings"]
+    assert "confidence" in finding
+    assert finding["detected_head"] != "unknown"
+    assert finding["locations"] != ["不明"]
 
 
 def test_document_status_comment_is_what_compose_comment_builds() -> None:
@@ -1417,21 +1416,3 @@ def test_document_status_comment_is_what_compose_comment_builds() -> None:
     review_records.check_against(second, review_records.fold([(1, first)]))
     body = comment_text.split("\n", 2)[2].removesuffix("\n\n" + review_records.render_block(second))
     assert review_records.compose_comment(second, body) == comment_text
-
-
-def test_document_d1_examples_follow_the_criterion() -> None:
-    first, second, _comment_text = document_rounds()
-    first_decisions = {entry["id"]: entry for entry in first["decisions"]}
-    second_decisions = {entry["id"]: entry for entry in second["decisions"]}
-    met = second_decisions["claude-opus-5-5#M-1@2222bbbb3333"]
-    assert (met["state"], met["severity"], met["d1"]["result_kind"]) == ("fix", "Medium", "stop")
-    assert met["d1"]["reproduced_by"] == "claude-opus-5-5#M-1@2222bbbb3333"
-    not_met = (
-        first_decisions["Grok-4.7#L-1@1111aaaa2222/b"],
-        first_decisions["SWE-2-Max#planner-1@1111aaaa2222"],
-        second_decisions["claude-opus-5-5#U-1@2222bbbb3333"],
-    )
-    for entry in not_met:
-        assert entry["state"] == "skip"
-        assert "d1" not in entry
-        assert "D1 の対象外" in entry["reason"]

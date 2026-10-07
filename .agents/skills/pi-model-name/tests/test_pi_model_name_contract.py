@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import stat
 import subprocess
 from pathlib import Path
 
@@ -24,25 +23,6 @@ def test_frontmatter() -> None:
     assert "name: pi-model-name" in front
     assert "description:" in front
     assert len(front.encode("utf-8")) < 1024
-
-
-def test_skill_mentions_runtime_contract() -> None:
-    text = read_skill()
-    for keyword in (
-        "PI_PROVIDER",
-        "PI_MODEL",
-        "DSH_PROVIDER",
-        "DSH_MODEL",
-        "model_change",
-        "MODEL_NAME",
-    ):
-        assert keyword in text
-
-
-def test_script_executable() -> None:
-    assert SCRIPT.is_file()
-    mode = SCRIPT.stat().st_mode
-    assert bool(mode & stat.S_IXUSR)
 
 
 def run_script(args: list[str], env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:

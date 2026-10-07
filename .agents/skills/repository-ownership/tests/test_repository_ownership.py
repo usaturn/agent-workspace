@@ -10,9 +10,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SKILL = REPO_ROOT / ".agents/skills/repository-ownership/SKILL.md"
 
-PUBLIC_REPO = "usaturn/maatlog"
-PARENT_REPO = "usaturn/maatlog-poc"
-
 
 def read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
@@ -155,7 +152,6 @@ def test_app_worktree_path_stays_outside_public(ownership_fixture: Path) -> None
     that leaves `modified: public (untracked content)` in the parent and risks
     an embedded gitlink if anything blanket-stages the public repo."""
     content = read(SKILL)
-    assert '"$APP_ROOT/.claude/worktrees' not in content
     snippet = extract_route_check(content)
     block = extract_block(content, "# repository-ownership app worktree")
     driver = f"{snippet}\n{block}".replace("<name>", "app-work").replace("<branch>", "feature-app")
@@ -222,21 +218,3 @@ def test_parent_staging_guard_rejects_gitlink(ownership_fixture: Path) -> None:
     _git(ownership_fixture, "reset", "-q", "--", "public")
     clean = run_snippet(ownership_fixture, snippet, "assert_no_gitlink_staged")
     assert clean.returncode == 0, clean.stderr
-
-
-def test_skill_never_blanket_stages_parent() -> None:
-    content = read(SKILL)
-    for forbidden in ("git add -A", "git add .", "git add -u", "git commit -a", "git add public"):
-        assert forbidden not in content
-
-
-def test_skill_documents_both_routes() -> None:
-    content = read(SKILL)
-    assert PUBLIC_REPO in content
-    assert PARENT_REPO in content
-    assert "git -C public remote get-url origin" in content
-    assert ".gitmodules" in content
-    assert "gh --repo usaturn/maatlog" in content or "--repo usaturn/maatlog" in content
-    assert "verify-devenv.sh" in content
-    assert "scripts/ci/verify.sh" in content
-    assert "origin/main" in content

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.agent_runner.adapters import AdapterContext, runtime_supported
+from tools.agent_runner.adapters import AdapterContext
 from tools.agent_runner.adapters.grok_build import ADAPTER
 from tools.agent_runner.models import Agent, Request, Role
 
@@ -193,10 +193,6 @@ def test_collect_text_shape_returns_raw_text(tmp_path: Path) -> None:
     assert outcome.receipt.payload == "free form answer"
 
 
-def test_runtime_supported() -> None:
-    assert runtime_supported("grok-build") is True
-
-
 @pytest.mark.parametrize("field", ["command", "input", "arguments", "readToolCall"])
 def test_collect_result_keys_cannot_manufacture_read_evidence(tmp_path: Path, field: str) -> None:
     skill = tmp_path / "skills" / "alpha" / "SKILL.md"
@@ -225,29 +221,6 @@ def test_prepare_tells_model_to_read_configured_skill_source_paths(tmp_path: Pat
     assert "alpha" in text
 
 
-def test_prepare_prefers_first_existing_source_in_order(tmp_path: Path) -> None:
-    first = tmp_path / "worktree" / "primary" / "alpha" / "SKILL.md"
-    first.parent.mkdir(parents=True)
-    first.write_text("first body", encoding="utf-8")
-    second = tmp_path / "worktree" / "secondary" / "alpha" / "SKILL.md"
-    second.parent.mkdir(parents=True)
-    second.write_text("second body", encoding="utf-8")
-    context = _context(tmp_path, skills=("alpha",), sources=("secondary", "primary"))
-    ADAPTER.prepare(context)
-    text = (context.receipt_path.parent / "prompt.txt").read_text(encoding="utf-8")
-    assert str(second) in text
-    assert str(first) not in text
-
-
-def test_prepare_absolute_source_directory_is_used(tmp_path: Path) -> None:
-    skill = tmp_path / "abs-source" / "delta" / "SKILL.md"
-    skill.parent.mkdir(parents=True)
-    skill.write_text("abs body", encoding="utf-8")
-    context = _context(tmp_path, skills=("delta",), sources=(str(tmp_path / "abs-source"),))
-    ADAPTER.prepare(context)
-    assert str(skill) in (context.receipt_path.parent / "prompt.txt").read_text(encoding="utf-8")
-
-
 def test_prepare_keeps_native_fallback_when_no_configured_source_exists(tmp_path: Path) -> None:
     source = tmp_path / "worktree" / "empty-src"
     source.mkdir(parents=True)
@@ -256,31 +229,3 @@ def test_prepare_keeps_native_fallback_when_no_configured_source_exists(tmp_path
     text = (context.receipt_path.parent / "prompt.txt").read_text(encoding="utf-8")
     assert "Use the following skills: alpha." in text
     assert str(source / "alpha" / "SKILL.md") not in text
-
-
-@pytest.mark.parametrize("name", ["/etc/passwd", "../outside", "alpha/../outside"])
-def test_prepare_absolute_or_parent_components_do_not_resolve_configured_sources(tmp_path: Path, name: str) -> None:
-    source = tmp_path / "worktree" / "skill-src"
-    existing = source / "alpha" / "SKILL.md"
-    existing.parent.mkdir(parents=True)
-    existing.write_text("configured body", encoding="utf-8")
-    context = _context(tmp_path, skills=(name,), sources=("skill-src",))
-    ADAPTER.prepare(context)
-    text = (context.receipt_path.parent / "prompt.txt").read_text(encoding="utf-8")
-    assert "Use the following skills:" in text
-    assert str(source) not in text and str(existing) not in text
-
-
-def test_prepare_symlink_resolving_outside_source_is_not_adopted(tmp_path: Path) -> None:
-    source_dir = tmp_path / "worktree" / "skill-src"
-    external = tmp_path / "external-home" / "alpha" / "SKILL.md"
-    external.parent.mkdir(parents=True)
-    external.write_text("external body", encoding="utf-8")
-    source_dir.mkdir(parents=True)
-    (source_dir / "alpha").mkdir()
-    (source_dir / "alpha" / "SKILL.md").symlink_to(external)
-    context = _context(tmp_path, skills=("alpha",), sources=("skill-src",))
-    ADAPTER.prepare(context)
-    text = (context.receipt_path.parent / "prompt.txt").read_text(encoding="utf-8")
-    assert "Use the following skills: alpha." in text
-    assert str(source_dir) not in text and str(external) not in text

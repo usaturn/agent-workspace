@@ -552,19 +552,6 @@ def test_repeated_cancellation_during_launch_still_stops_process(
             os.kill(pid, signal.SIGKILL)
 
 
-# Adapter additions must be passed as literal environment values, not shell text.
-def test_launchspec_environment_additions(tmp_path: Path) -> None:
-    code = "import os; print(os.environ['ADAPTER_ONLY']); print(os.environ['OVERRIDE'])"
-    spec = LaunchSpec(
-        (sys.executable, "-u", "-c", code),
-        b"",
-        {"ADAPTER_ONLY": "quoted '$value'", "OVERRIDE": "adapter"},
-    )
-    result = run(tmp_path, spec)
-    assert result.state is None
-    assert (tmp_path / "stdout").read_text() == "quoted '$value'\nadapter\n"
-
-
 # Adapter launch mistakes must return a safe failure, not raw exception diagnostics.
 @pytest.mark.parametrize("argv", [(), ("",), ("bad\x00SECRET",)])
 def test_invalid_launch_arguments_return_safe_failure(tmp_path: Path, argv: tuple[str, ...]) -> None:

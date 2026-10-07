@@ -4,8 +4,14 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ZSHRC_TEMPLATE="${REPO_ROOT}/.devcontainer/zshrc.txt"
 HERDR_CONFIG="${REPO_ROOT}/.devcontainer/herdr.toml"
+INSTALLER="${REPO_ROOT}/.devcontainer/install_beforehand.bash"
 TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf "${TEST_ROOT}"' EXIT
+# herdrstart が選ぶワークスペースのルート。実在の /workspaces の中身に左右されないよう、
+# 子ディレクトリが 1 つだけのルートを使う（複数あると fzf の選択待ちになる）。
+LAUNCH_WORKSPACE_ROOT="${TEST_ROOT}/launch-workspaces"
+LAUNCH_WORKSPACE_DIR="${LAUNCH_WORKSPACE_ROOT}/repo"
+mkdir -p "$LAUNCH_WORKSPACE_DIR"
 
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 assert_contains() {
@@ -13,19 +19,6 @@ assert_contains() {
 }
 assert_absent() {
     ! rg -q -i -- "$2" "$1" || fail "$1 must not contain $2"
-}
-assert_before() {
-    local file="$1"
-    local earlier_pattern="$2"
-    local later_pattern="$3"
-    local earlier_line
-    local later_line
-    earlier_line="$(rg -n -m1 -- "$earlier_pattern" "$file" | cut -d: -f1)" \
-        || fail "$file does not contain $earlier_pattern"
-    later_line="$(rg -n -m1 -- "$later_pattern" "$file" | cut -d: -f1)" \
-        || fail "$file does not contain $later_pattern"
-    [ "$earlier_line" -lt "$later_line" ] \
-        || fail "$earlier_pattern must appear before $later_pattern in $file"
 }
 extract_cc_launcher_unsets() {
     sed -n '/^typeset -a cc_launcher_unsets=(/,/^)/p' "$1" \
@@ -60,10 +53,12 @@ run_zshrc_tty() {
         PATH="$test_home/bin:/usr/bin:/bin" \
         HERDR_TEST_LOG="$test_home/herdr.log" \
         HERDR_TEST_STDERR="$test_home/stderr.log" \
+        HERDR_WORKSPACE_ROOT="$LAUNCH_WORKSPACE_ROOT" \
         ZSHRC_TEMPLATE="$ZSHRC_TEMPLATE" \
         "$@" script -qec "$zsh_command" /dev/null
 }
 # herdr / herdr-status-updater / starship のスタブと空ログを用意する。
+# herdr のスタブは、起動された時点の session.json を herdr.log.session へ写す。
 make_stub_home() {
     local dir="$1"
     mkdir -p "$dir/bin"
@@ -74,6 +69,7 @@ make_stub_home() {
         '    exit "${HERDR_TEST_STATUS_RC:-0}"' \
         'fi' \
         'printf "called TZ=%s PWD=%s\\n" "${TZ:-}" "$PWD" >> "$HERDR_TEST_LOG"' \
+        'cp "$HOME/.config/herdr/session.json" "$HERDR_TEST_LOG.session" 2>/dev/null || :' \
         > "$dir/bin/herdr"
     printf '%s\n' '#!/bin/sh' \
         'printf "updater %s\\n" "$*" >> "$HERDR_TEST_LOG.upd"' \
@@ -162,44 +158,17 @@ run_session_repair() {
         "$@"
 }
 
-test_config_and_syntax() {
-    zsh -n "$ZSHRC_TEMPLATE"
-    assert_contains "$HERDR_CONFIG" '^prefix = "ctrl\+k"$'
-    assert_contains "$HERDR_CONFIG" '\$clock'
-    assert_contains "${REPO_ROOT}/.devcontainer/devcontainer.json" \
-        '"userEnvProbe": "loginShell"'
-    assert_contains "$ZSHRC_TEMPLATE" '^function herdrstart\(\)\{$'
-    assert_contains "$ZSHRC_TEMPLATE" 'herdr-status-updater'
-    assert_contains "$ZSHRC_TEMPLATE" '^function herdr_select_workspace\(\)\{$'
-    assert_contains "$ZSHRC_TEMPLATE" '^function herdr_repair_session_cwd\(\)\{$'
-    assert_contains "$ZSHRC_TEMPLATE" 'workspace_dir="\$\(herdr_select_workspace\)"'
-    assert_contains "$ZSHRC_TEMPLATE" 'cd -- "\$workspace_dir"'
-    assert_before "$ZSHRC_TEMPLATE" \
-        'herdr_repair_session_cwd "\$workspace_dir"' '^    herdr$'
-
-    # herdrstart が herdr セッション内で no-op になるガード
-    assert_contains "$ZSHRC_TEMPLATE" 'HERDR_ENV'
-
-    # tmux 撤去後の再混入防止（#305）。assert_absent は -i 付きのため TMUX も検出する
-    assert_absent "$ZSHRC_TEMPLATE" 'tmux'
-    local removed
-    for removed in tmux.conf tmux-git-status.bash tmux-url-copy.zsh; do
-        [ ! -e "${REPO_ROOT}/.devcontainer/${removed}" ] \
-            || fail "${removed} must not exist"
-    done
-}
-
 # ここで検証するのは herdrstart 経路のみ。
 # herdr-status-updater の起動経路は現在 herdrstart 内の 1 本だけである
-# （precmd フックは production から削除済み）。
+# （precmd フックは削除済み）。
 test_launch_and_guards() {
     local test_home="${TEST_ROOT}/home"
     make_stub_home "$test_home"
 
-    # 起動元 cwd が HOME でも herdr プロセスは /workspaces/<repo> で起動すること
+    # 起動元 cwd が HOME でも herdr プロセスはワークスペースルート直下の repo で起動すること
     run_zshrc_tty "$test_home"
     [ "$(wc -l < "$test_home/herdr.log")" -eq 1 ] || fail 'TTY herdr call count'
-    assert_contains "$test_home/herdr.log" '^called TZ=Asia/Tokyo PWD=/workspaces/'
+    assert_contains "$test_home/herdr.log" "^called TZ=Asia/Tokyo PWD=${LAUNCH_WORKSPACE_DIR}\$"
     assert_contains "$test_home/herdr.log.upd" '^updater --daemon$'
     [ "$(wc -l < "$test_home/herdr.log.upd")" -eq 1 ] || fail 'TTY herdrstart updater call count'
 
@@ -230,7 +199,29 @@ test_launch_and_guards() {
     [ ! -s "$test_home/herdr.log.upd" ] || fail 'herdrstart updater skipped when herdr missing'
 }
 
-# セッション cwd 修復は guard 済みで、precmd 経路は存在しない（production で削除済み）。
+# herdrstart は session.json の cwd を修復してから herdr を起動する。herdr は起動時に
+# 読んだ session.json で復元するため、起動後に修復しても効かない。
+test_launch_repairs_session_before_herdr() {
+    local test_home="${TEST_ROOT}/home-launch-repair"
+    make_stub_home "$test_home"
+    write_session_fixture "${test_home}/.config/herdr/session.json" \
+        "$LAUNCH_WORKSPACE_ROOT" "$LAUNCH_WORKSPACE_DIR" "${LAUNCH_WORKSPACE_DIR}/.worktrees/feature"
+
+    run_zshrc_tty "$test_home"
+    [ "$(wc -l < "$test_home/herdr.log")" -eq 1 ] || fail 'herdr must be launched once'
+    [ -f "$test_home/herdr.log.session" ] || fail 'herdr stub must see the session file'
+    python3 - "$test_home/herdr.log.session" "$LAUNCH_WORKSPACE_DIR" <<'PY' \
+        || fail 'session cwd must be repaired before herdr starts'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    data = json.load(handle)
+assert data["workspaces"][0]["identity_cwd"] == sys.argv[2]
+PY
+}
+
+# セッション cwd 修復は guard 済みで、precmd 経路は存在しない（削除済み）。
 
 test_session_cwd_repair() {
     local test_home="${TEST_ROOT}/home-repair"
@@ -466,47 +457,122 @@ assert other["tabs"][0]["panes"]["0"]["cwd"] != workspace_dir
 PY
 }
 
-test_installer_wiring() {
-    local installer="${REPO_ROOT}/.devcontainer/install_beforehand.bash"
-    bash -n "$installer"
+# install_beforehand.bash から、指定したラベルの step 1 つ分（次の step の手前まで）を
+# 取り出し、一時 HOME で実行する。
+run_installer_step() {
+    local home="$1" label="$2"
+    shift 2
+    local fragment="${home}/installer-step.bash"
+    mkdir -p "$home"
+    {
+        printf '%s\n' 'step() { :; }' 'fail() { printf "%s\n" "$1" >&2; exit 1; }'
+        awk -v start="step \"${label}\"" \
+            '$0 == start { copy = 1; next } copy && /^step "/ { exit } copy' "$INSTALLER"
+    } > "$fragment"
+    [ "$(wc -l < "$fragment")" -gt 2 ] || fail "installer step not found: ${label}"
+    (
+        cd "$REPO_ROOT"
+        env HOME="$home" XDG_CONFIG_HOME="${home}/.config" WORKSPACE_ROOT="$REPO_ROOT" \
+            PATH="${home}/stub-bin:${home}/.local/bin:/usr/bin:/bin" \
+            "$@" bash "$fragment"
+    )
+}
 
-    assert_before "$installer" 'https://astral\.sh/uv/install\.sh' 'https://herdr\.dev/install\.sh'
-    assert_before "$installer" 'Installing Starship' 'https://herdr\.dev/install\.sh'
-    assert_absent "$installer" 'bun\.com'
-    assert_before "$installer" 'if ! install_pinned_gitleaks; then' \
-        'cat \.devcontainer/zshrc\.txt >>\$\{HOME\}/\.zshrc'
-    assert_absent "$installer" 'headroom'
-    assert_before "$installer" 'cat \.devcontainer/zshrc\.txt >>\$\{HOME\}/\.zshrc' \
-        'Installing Herdr'
+# Herdr の導入（curl | sh）を、~/.local/bin に herdr のスタブを置く処理に差し替える。
+make_herdr_installer_stub() {
+    local home="$1"
+    mkdir -p "${home}/stub-bin"
+    printf '%s\n' '#!/bin/sh' 'cat "$FAKE_HERDR_INSTALLER"' > "${home}/stub-bin/curl"
+    chmod +x "${home}/stub-bin/curl"
+    printf '%s\n' \
+        'mkdir -p "$HOME/.local/bin"' \
+        "printf '%s\\n' '#!/bin/sh' 'echo herdr-test' > \"\$HOME/.local/bin/herdr\"" \
+        'chmod +x "$HOME/.local/bin/herdr"' \
+        > "${home}/herdr-install.sh"
+    : > "${home}/herdr-install-noop.sh"
+}
 
-    assert_contains "$installer" 'if \[ ! -f "\$\{HOME\}/\.config/herdr/config\.toml" \]'
-    assert_contains "$installer" 'if ! mkdir -p "\$\{HOME\}/\.config/herdr"; then'
-    assert_contains "$installer" 'if ! cp \.devcontainer/herdr\.toml "\$\{HOME\}/\.config/herdr/config\.toml"; then'
-    assert_contains "$installer" 'command -v herdr'
-    assert_contains "$installer" 'herdr --version'
+# install_beforehand.bash の step のうち、ラベルが <label> のものの位置（0 始まり）を出す。
+installer_step_index() {
+    local label="$1" i
+    local -a labels
+    mapfile -t labels < <(sed -n 's/^step "\(.*\)"$/\1/p' "$INSTALLER")
+    for i in "${!labels[@]}"; do
+        if [ "${labels[$i]}" = "$label" ]; then
+            printf '%s\n' "$i"
+            return 0
+        fi
+    done
+    return 1
+}
+assert_step_before() {
+    local earlier later
+    earlier="$(installer_step_index "$1")" || fail "installer step not found: $1"
+    later="$(installer_step_index "$2")" || fail "installer step not found: $2"
+    [ "$earlier" -lt "$later" ] || fail "installer step '$1' must run before '$2'"
+}
 
-    assert_contains "$installer" 'curl -fsSL https://claude\.ai/install\.sh \| bash'
-    assert_contains "$installer" 'command -v claude'
-    assert_contains "$installer" 'if ! claude plugin marketplace add dashed/claude-marketplace; then'
-    assert_contains "$installer" 'if ! claude plugin install "\$plugin"; then'
-    assert_before "$installer" 'curl -fsSL https://claude\.ai/install\.sh \| bash' \
-        'if ! claude plugin marketplace add dashed/claude-marketplace; then'
+# step の順序のうち、意図して固定している部分のトリップワイヤー。Herdr の導入は失敗すると
+# そこで exit するため、失敗しても使えるべき uv・Starship・Gitleaks・シェル設定（~/.zshrc への
+# 追記）はそれより前に置く。Claude Code の plugin は本体を入れてから入れる。
+# これらの step の順序やラベルを変えるときは、この並びも合わせて更新する。
+test_installer_step_order() {
+    assert_step_before 'Installing uv' 'Installing Herdr'
+    assert_step_before 'Installing Starship' 'Installing Herdr'
+    assert_step_before 'Installing the pinned Gitleaks' 'Appending the shell setup to ~/.zshrc'
+    assert_step_before 'Appending the shell setup to ~/.zshrc' 'Installing Herdr'
+    assert_step_before 'Installing Claude Code' 'Installing the Claude Code plugins'
+}
 
-    assert_contains "$installer" 'herdr-git-status\.bash'
-    assert_contains "$installer" 'herdr-status-updater\.bash'
-    assert_contains "$installer" 'herdr-agent-task\.bash'
-    assert_contains "$installer" 'cp \.devcontainer/herdr-agent-task\.bash "\$\{HOME\}/bin/herdr-agent-task"'
+test_installer_places_herdr_config_and_helpers() {
+    local home config
+    # config が無ければ雛形を置き、既存の config は上書きしない
+    home="${TEST_ROOT}/installer-herdr"
+    config="${home}/.config/herdr/config.toml"
+    make_herdr_installer_stub "$home"
+    run_installer_step "$home" 'Installing Herdr' \
+        FAKE_HERDR_INSTALLER="${home}/herdr-install.sh" >/dev/null \
+        || fail 'Installing Herdr must succeed with a working installer'
+    cmp -s "$HERDR_CONFIG" "$config" || fail 'installer must place herdr.toml when no config exists'
+    printf '%s\n' '# user config' > "$config"
+    run_installer_step "$home" 'Installing Herdr' \
+        FAKE_HERDR_INSTALLER="${home}/herdr-install.sh" >/dev/null \
+        || fail 'Installing Herdr must succeed with an existing config'
+    [ "$(cat "$config")" = '# user config' ] || fail 'installer must keep an existing herdr config'
 
-    # tmux 撤去後の再混入防止（#305）: apt 行・cp・コメントを含め全体で検査
-    assert_absent "$installer" 'tmux'
+    # 導入後に herdr が PATH に無ければ失敗で止まる
+    home="${TEST_ROOT}/installer-herdr-missing"
+    make_herdr_installer_stub "$home"
+    if run_installer_step "$home" 'Installing Herdr' \
+        FAKE_HERDR_INSTALLER="${home}/herdr-install-noop.sh" >/dev/null 2>"${home}/stderr.log"; then
+        fail 'Installing Herdr must fail when herdr is not on PATH afterwards'
+    fi
+    # 別の理由（fragment の破損など）で失敗しても通らないよう、止まった理由を見る。
+    assert_contains "${home}/stderr.log" 'without placing herdr on PATH'
+
+    # herdrstart と各エージェントが PATH 上で呼ぶ helper を ~/bin に置く。
+    # herdr-status-updater は同じディレクトリの herdr-git-status.bash を使う。
+    home="${TEST_ROOT}/installer-helpers"
+    run_installer_step "$home" 'Placing the Herdr helper scripts in ~/bin' >/dev/null \
+        || fail 'placing the Herdr helpers must succeed'
+    local entry placed src
+    for entry in herdr-status-updater:herdr-status-updater.bash \
+        herdr-git-status.bash:herdr-git-status.bash \
+        herdr-agent-task:herdr-agent-task.bash; do
+        placed="${home}/bin/${entry%%:*}"
+        src="${REPO_ROOT}/.devcontainer/${entry#*:}"
+        [ -x "$placed" ] || fail "${placed} must be executable"
+        cmp -s "$src" "$placed" || fail "${placed} must match ${src}"
+    done
 }
 
 # ccdd / ccddg の env -u 共有リストが、親シェルで export された
 # 主要な認証材料・プロバイダ切替・モデルピン留系の値を子 claude へ漏らさない
 # ことを検査する。対象範囲の基準は下の expected_unsets とする。
-# 共有配列ブロックから抽出した unset_vars は下の expected_unsets と集合比較する。
-# 配列への追加・削除のどちらでも expected_unsets の更新が必要になる（下限検査では
-# リストからの削除を検出できない）。配列外の env -u は比較対象にしない。
+# expected_unsets は、unset する環境変数の範囲を意図的に固定するトリップワイヤーである。
+# zshrc.txt の cc_launcher_unsets を追加・削除するときは、expected_unsets も合わせて更新する
+# （下限検査ではリストからの削除を検出できないため、集合が一致することを確かめる）。
+# 配列外の env -u は比較対象にしない。
 test_cc_launcher_env_unsets() {
     local test_home="${TEST_ROOT}/home-cc-launcher"
     make_stub_home "$test_home"
@@ -520,8 +586,6 @@ test_cc_launcher_env_unsets() {
     chmod +x "$test_home/bin/claude"
 
     assert_contains "$ZSHRC_TEMPLATE" 'typeset -a cc_launcher_unsets'
-    [ "$(rg -c -- 'env "\$\{cc_launcher_unsets\[@\]\}"' "$ZSHRC_TEMPLATE")" -eq 2 ] \
-        || fail 'cc_launcher_unsets must be shared by all 2 launcher functions'
 
     local -a expected_unsets=(
         ANTHROPIC_API_KEY
@@ -623,9 +687,10 @@ test_cc_launcher_env_unsets() {
     assert_contains "${dump_dir}/ccddg.log" '^ANTHROPIC_AUTH_TOKEN=fake-di$'
 }
 
-test_config_and_syntax
-test_installer_wiring
+test_installer_step_order
+test_installer_places_herdr_config_and_helpers
 test_launch_and_guards
+test_launch_repairs_session_before_herdr
 test_session_cwd_repair
 test_session_cwd_repair_multi_workspace
 test_cc_launcher_env_unsets

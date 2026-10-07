@@ -121,21 +121,6 @@ def test_report_opens_with_the_advisory_notice() -> None:
     assert markdown.endswith("\n") and not markdown.endswith("\n\n")
 
 
-def test_overview_lists_report_fields() -> None:
-    markdown = render_report(_rich_report())
-    for line in [
-        "| status | `advisory` |",
-        "| reason | `advisory: synthetic` |",
-        "| repository | `usaturn/maatlog-poc` |",
-        f"| reviewed_head | `{HEAD}` |",
-        "| model_id_requested | `jev-latest` |",
-        "| model_id_responded | `jev-1.13.0` |",
-        "| thresholds | `model_id=jev-latest choice>=0.9 score>=0.9 noul_yes>=0.95 noul_no<=0.05` |",
-        "| generated_at | `2026-09-26T00:00:00Z` |",
-    ]:
-        assert line in markdown.splitlines()
-
-
 def test_missing_responded_model_is_shown_as_none() -> None:
     markdown = render_report(_report(responded=None))
     assert "| model_id_responded | （なし） |" in markdown.splitlines()

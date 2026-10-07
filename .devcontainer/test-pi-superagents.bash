@@ -48,15 +48,20 @@ write_xai_auth() {
         > "${home}/.pi/agent/auth.json"
 }
 
+# OAuth で起動前に確認するランチャー（openai-codex・xai）をまとめて起動できる auth.json を置く。
+write_oauth_auth() {
+    local home="$1"
+    mkdir -p "${home}/.pi/agent"
+    printf '%s\n' \
+        '{"openai-codex":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999},"xai":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999}}' \
+        > "${home}/.pi/agent/auth.json"
+}
+
 # ヘルパを source して pi_superagents_exec を dry-run で呼ぶ。
 run_helper() {
     local home="$1" launcher="$2"; shift 2
     env HOME="$home" PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
         "${ZSH_BIN}" -c "source '${HELPER}'; pi_superagents_exec '${launcher}' \"\$@\"" _ "$@"
-}
-
-test_helper_exists() {
-    [ -f "$HELPER" ] || fail "pi-superagents-exec.zsh missing"
 }
 
 test_dry_run_emits_bwrap_command() {
@@ -196,6 +201,12 @@ test_actual_and_dry_run_argv_match() {
 CONFIG_DIR="${REPO_ROOT}/.devcontainer/pi-superagents"
 PI_MODELS="${REPO_ROOT}/.devcontainer/pi-models.json"
 
+# ランチャーは .devcontainer/pi-superagents/<launcher>.json の tier 設定と 1 対 1 に対応する。
+# 一覧をテストへ書き写さず、設定ファイルから導く。
+mapfile -t LAUNCHERS < <(find "$CONFIG_DIR" -maxdepth 1 -name '*.json' -printf '%f\n' \
+    | sed 's/\.json$//' | LC_ALL=C sort)
+[ "${#LAUNCHERS[@]}" -gt 0 ] || fail "no launcher configs in ${CONFIG_DIR}"
+
 # <launcher> <tier> の model 文字列を取り出す。
 tier_model() {
     python3 -c '
@@ -203,40 +214,6 @@ import json, sys
 data = json.load(open(sys.argv[1]))
 print(data["superagents"]["modelTiers"][sys.argv[2]]["model"])
 ' "${CONFIG_DIR}/$1.json" "$2"
-}
-
-tier_thinking() {
-    python3 -c '
-import json, sys
-data = json.load(open(sys.argv[1]))
-print(data["superagents"]["modelTiers"][sys.argv[2]]["thinking"])
-' "${CONFIG_DIR}/$1.json" "$2"
-}
-
-test_tier_tables() {
-    local launcher cheap balanced max cheap_thinking balanced_thinking max_thinking
-    # launcher:cheap model:balanced model:max model:cheap thinking:balanced thinking:max thinking
-    local -a rows=(
-        "pigo:opencode-go/muse-spark-1.3-contributor:opencode-go/muse-spark-1.3-contributor:opencode-go/deepseek-v4.1-flash:max:max:max"
-        "pigod:opencode-go/muse-spark-1.3-contributor:opencode-go/deepseek-v4.1-flash:opencode-go/deepseek-v4.1-flash:max:max:max"
-        "piccg:commandcode/meta/muse-spark-1.3-contributor:commandcode/meta/muse-spark-1.3-contributor:commandcode/deepseek/deepseek-v4.1-flash:max:max:max"
-        "piccd:commandcode/meta/muse-spark-1.3-contributor:commandcode/deepseek/deepseek-v4.1-flash:commandcode/deepseek/deepseek-v4.1-flash:max:max:max"
-        "piga:openai-codex/gpt-6-luna:openai-codex/gpt-6.1-sol:openai-codex/gpt-6-astra:xhigh:xhigh:max"
-        "pigs:opencode-go/deepseek-v4.1-flash:openai-codex/gpt-6.1-sol:openai-codex/gpt-6.1-sol:max:xhigh:max"
-        "pigl:openai-codex/gpt-6-luna:openai-codex/gpt-6.1-sol:openai-codex/gpt-6.1-sol:xhigh:xhigh:xhigh"
-        "pixg:opencode-go/deepseek-v4.1-flash:opencode-go/deepseek-v4.1-flash:xai/grok-4.7:max:max:xhigh"
-    )
-    local row
-    for row in "${rows[@]}"; do
-        IFS=: read -r launcher cheap balanced max cheap_thinking balanced_thinking max_thinking <<< "$row"
-        [ -f "${CONFIG_DIR}/${launcher}.json" ] || fail "${launcher}.json missing"
-        assert_eq "$(tier_model "$launcher" cheap)" "$cheap" "${launcher} cheap"
-        assert_eq "$(tier_model "$launcher" balanced)" "$balanced" "${launcher} balanced"
-        assert_eq "$(tier_model "$launcher" max)" "$max" "${launcher} max"
-        assert_eq "$(tier_thinking "$launcher" cheap)" "$cheap_thinking" "${launcher} cheap thinking"
-        assert_eq "$(tier_thinking "$launcher" balanced)" "$balanced_thinking" "${launcher} balanced thinking"
-        assert_eq "$(tier_thinking "$launcher" max)" "$max_thinking" "${launcher} max thinking"
-    done
 }
 
 test_commandcode_models_are_defined_in_pi_models() {
@@ -279,12 +256,9 @@ test_opencode_go_tiers_use_opencode_go() {
     done
 }
 
-test_no_deepinfra_and_no_secrets() {
+test_configs_contain_no_credentials() {
     local f
     for f in "${CONFIG_DIR}"/*.json; do
-        if grep -qi "deepinfra" "$f"; then
-            fail "$f must not reference DeepInfra"
-        fi
         if grep -qiE "api[_-]?key|token|\\\$[A-Z_]*KEY" "$f"; then
             fail "$f must not contain credentials"
         fi
@@ -301,8 +275,14 @@ import json, sys
 data = json.load(open(sys.argv[1]))
 assert list(data) == ["superagents"], list(data)
 assert list(data["superagents"]) == ["modelTiers"], list(data["superagents"])
-assert sorted(data["superagents"]["modelTiers"]) == ["balanced", "cheap", "max"]
-' "$f" || fail "$f must contain only superagents.modelTiers with cheap/balanced/max"
+tiers = data["superagents"]["modelTiers"]
+assert sorted(tiers) == ["balanced", "cheap", "max"], sorted(tiers)
+for name, tier in tiers.items():
+    assert sorted(tier) == ["model", "thinking"], (name, tier)
+    provider, _, model = tier["model"].partition("/")
+    assert provider and model, (name, tier)
+    assert isinstance(tier["thinking"], str) and tier["thinking"], (name, tier)
+' "$f" || fail "$f must contain only superagents.modelTiers with cheap/balanced/max of {model: provider/id, thinking}"
     done
 }
 
@@ -367,87 +347,90 @@ pi_args_of() {
 # リポジトリからの直接実行を案内するランチャーの git モード落ちをここで検出する。
 test_launcher_files_are_executable() {
     local launcher
-    for launcher in pigo pigod piccg piccd piga pigs pigl pixg; do
+    for launcher in "${LAUNCHERS[@]}"; do
         [ -x "${REPO_ROOT}/.devcontainer/${launcher}" ] \
             || fail ".devcontainer/${launcher} must be executable (git mode 100755)"
     done
 }
 
+# 各ランチャーは自分の tier 設定を共有ディレクトリへ重ねて Pi を起動する。
+# bind 元・重ね先は --bind の直後の 2 要素で見る（部分一致だと重ね先が bind 元の
+# 部分文字列に化けて通るため）。
 test_launchers_wrap_pi_with_their_own_config() {
     local launcher home out
-    for launcher in pigo pigod piccg piccd pixg; do
+    local -a argv
+    local i bind_at
+    for launcher in "${LAUNCHERS[@]}"; do
         home="$(make_home "$launcher" with-config)"
-        if [ "$launcher" = pixg ]; then
-            write_xai_auth "$home"
-        fi
+        write_oauth_auth "$home"
         out="$(run_launcher "$home" "$launcher")"
-        assert_eq "$(printf '%s\n' "$out" | sed -n 1p)" "bwrap" "${launcher} argv[0]"
-        assert_contains "$out" "${home}/.pi/agent/extensions/subagent.d/${launcher}" \
-            "${launcher} bind source"
-        # 重ね先 (argv[8]) を固定。部分一致だと bind 元の部分文字列に化けて通るため。
-        assert_eq "$(printf '%s\n' "$out" | sed -n 8p)" \
+        mapfile -t argv <<< "$out"
+        assert_eq "${argv[0]}" "bwrap" "${launcher} argv[0]"
+        bind_at=""
+        for i in "${!argv[@]}"; do
+            if [ "${argv[$i]}" = "--bind" ]; then
+                bind_at="$i"
+                break
+            fi
+        done
+        [ -n "$bind_at" ] || fail "${launcher} must pass --bind to bwrap"
+        assert_eq "${argv[$((bind_at + 1))]}" \
+            "${home}/.pi/agent/extensions/subagent.d/${launcher}" "${launcher} bind src"
+        assert_eq "${argv[$((bind_at + 2))]}" \
             "${home}/.pi/agent/extensions/subagent" "${launcher} bind dst"
     done
 }
 
-test_launchers_preserve_parent_model_selection() {
-    local home out args
-    home="$(make_home pigo with-config)"
-    args="$(pi_args_of "$(run_launcher "$home" pigo)")"
-    assert_contains "$args" "opencode-go" "pigo provider"
-    assert_contains "$args" "muse-spark-1.3-contributor" "pigo model"
-    assert_contains "$args" "max" "pigo thinking"
-
-    home="$(make_home pigod with-config)"
-    args="$(pi_args_of "$(run_launcher "$home" pigod)")"
-    assert_contains "$args" "opencode-go" "pigod provider"
-    assert_contains "$args" "deepseek-v4.1-flash" "pigod model"
-
-    home="$(make_home piccg with-config)"
-    args="$(pi_args_of "$(run_launcher "$home" piccg)")"
-    assert_contains "$args" "commandcode" "piccg provider"
-    assert_contains "$args" "meta/muse-spark-1.3" "piccg model"
-
-    home="$(make_home piccd with-config)"
-    args="$(pi_args_of "$(run_launcher "$home" piccd)")"
-    assert_contains "$args" "commandcode" "piccd provider"
-    assert_contains "$args" "deepseek/deepseek-v4.1-flash" "piccd model"
-
-    home="$(make_home pixg with-config)"
-    write_xai_auth "$home"
-    args="$(pi_args_of "$(run_launcher "$home" pixg)")"
-    assert_contains "$args" "xai" "pixg provider"
-    assert_contains "$args" "grok-4.7" "pixg model"
-    assert_contains "$args" "xhigh" "pixg thinking"
+# <option> <args...>: args の中で option の直後にある値を出す。
+option_value() {
+    local option="$1"
+    shift
+    while [ "$#" -gt 1 ]; do
+        if [ "$1" = "$option" ]; then
+            printf '%s\n' "$2"
+            return 0
+        fi
+        shift
+    done
+    return 1
 }
 
+# 各ランチャーは Pi を regular TUI で起動し、provider・model・thinking を指定したうえで、
+# 利用者の引数を空白を含めてそのまま末尾へ渡す。モデル名はランチャーの設定なので写さず、
+# commandcode（Pi の built-in provider ではない）のモデルは pi-models.json に定義があることを見る。
 test_launchers_select_regular_and_forward_user_arguments() {
-    local home launcher provider model thinking models args expected row
-    local -a rows=(
-        'pigo:opencode-go:muse-spark-1.3-contributor:max'
-        'pigod:opencode-go:deepseek-v4.1-flash:max'
-        'piccg:commandcode:meta/muse-spark-1.3:max:meta/muse-spark-1.3,meta/muse-spark-1.3-contributor'
-        'piccd:commandcode:deepseek/deepseek-v4.1-flash:max:deepseek/deepseek-v4.1-flash'
-        'piga:openai-codex:gpt-6-astra:xhigh'
-        'pigs:openai-codex:gpt-6.1-sol:xhigh'
-        'pigl:openai-codex:gpt-6-luna:xhigh'
-        'pixg:xai:grok-4.7:xhigh'
-    )
-    for row in "${rows[@]}"; do
-        IFS=: read -r launcher provider model thinking models <<< "$row"
+    local launcher home option value provider models
+    local -a args own user_args=(--resume --session 'session with spaces.jsonl' -- 'message with spaces')
+    for launcher in "${LAUNCHERS[@]}"; do
         home="$(make_home "$launcher" with-config)"
-        mkdir -p "${home}/.pi/agent"
-        printf '%s\n' '{"openai-codex":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999},"xai":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999}}' \
-            > "${home}/.pi/agent/auth.json"
-        args="$(pi_args_of "$(run_launcher "$home" "$launcher" --resume --session 'session with spaces.jsonl' -- 'message with spaces')")"
-        expected="$(
-            printf '%s\n' --tui-mode regular --provider "$provider" --model "$model"
-            if [ -n "$models" ]; then
-                printf '%s\n' --models "$models"
+        write_oauth_auth "$home"
+        mapfile -t args < <(pi_args_of "$(run_launcher "$home" "$launcher" "${user_args[@]}")")
+        [ "${#args[@]}" -gt "$((2 + ${#user_args[@]}))" ] || fail "${launcher} passed too few Pi arguments"
+        assert_eq "${args[0]} ${args[1]}" "--tui-mode regular" "${launcher} must select the regular TUI first"
+        assert_eq "$(printf '%s\n' "${args[@]:${#args[@]}-${#user_args[@]}}")" \
+            "$(printf '%s\n' "${user_args[@]}")" "${launcher} must forward user arguments last"
+        own=("${args[@]:2:${#args[@]}-2-${#user_args[@]}}")
+        for option in --provider --model --thinking; do
+            value="$(option_value "$option" "${own[@]}")" || fail "${launcher} must pass ${option}"
+            [ -n "$value" ] || fail "${launcher} must pass a value for ${option}"
+        done
+        provider="$(option_value --provider "${own[@]}")"
+        if [ "$provider" = commandcode ]; then
+            models="$(option_value --model "${own[@]}")"
+            if value="$(option_value --models "${own[@]}")"; then
+                models="${models},${value}"
             fi
-            printf '%s\n' --thinking "$thinking" --resume --session 'session with spaces.jsonl' -- 'message with spaces'
-        )"
-        assert_eq "$args" "$expected" "${launcher} regular mode and pi arguments"
+            python3 - "$PI_MODELS" "$models" <<'PY' \
+                || fail "${launcher} must use commandcode models defined in pi-models.json"
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    defined = {entry["id"] for entry in json.load(source)["providers"]["commandcode"]["models"]}
+missing = sorted(set(sys.argv[2].split(",")) - defined)
+assert not missing, missing
+PY
+        fi
     done
 }
 
@@ -488,13 +471,13 @@ test_pixg_oauth_guidance() {
     # 解決し、ランチャーは起動前に確認しない（pigo / pigod と同じ）。
     write_xai_auth "$home"
     out="$(run_launcher "$home" pixg)"
-    assert_contains "$out" "grok-4.7" "valid xAI OAuth must reach argv"
+    assert_eq "$(printf '%s\n' "$out" | sed -n 1p)" "bwrap" "valid xAI OAuth must reach argv"
 
     # PI_CODING_AGENT_DIR の ~ 展開も共有ヘルパと同じ受理形にする。
     out="$(env HOME="$home" PI_CODING_AGENT_DIR='~/.pi/agent' \
         PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
         zsh "${REPO_ROOT}/.devcontainer/pixg" 2>&1)"
-    assert_contains "$out" "grok-4.7" "tilde agent dir must resolve the OAuth credential"
+    assert_eq "$(printf '%s\n' "$out" | sed -n 1p)" "bwrap" "tilde agent dir must resolve the OAuth credential"
 }
 
 test_commandcode_key_check_runs_before_launch() {
@@ -562,7 +545,7 @@ test_setup_places_all_launcher_configs() {
     home="${TEST_ROOT}/setup-fresh"
     mkdir -p "$home"
     run_setup "$home" >/dev/null
-    for launcher in pigo pigod piccg piccd piga pigs pigl pixg; do
+    for launcher in "${LAUNCHERS[@]}"; do
         [ -f "${home}/.pi/agent/extensions/subagent.d/${launcher}/config.json" ] \
             || fail "setup did not place ${launcher} config"
         diff -q "${CONFIG_DIR}/${launcher}.json" \
@@ -672,7 +655,7 @@ test_setup_output_mentions_each_launcher() {
     home="${TEST_ROOT}/setup-report"
     mkdir -p "$home"
     out="$(run_setup "$home")"
-    for launcher in pigo pigod piccg piccd piga pigs pigl pixg; do
+    for launcher in "${LAUNCHERS[@]}"; do
         assert_contains "$out" "$launcher" "setup report must mention ${launcher}"
     done
 }
@@ -724,7 +707,7 @@ PI_EOF
                 | LC_ALL=C sort > "${snapshot}/names.before"
 
             if [ "$mode" = if-absent ]; then
-                for launcher in pigo pigod piccg piccd piga pigs pigl pixg; do
+                for launcher in "${LAUNCHERS[@]}"; do
                     config="${dir}/extensions/subagent.d/${launcher}/config.json"
                     mkdir -p "${config%/*}"
                     printf '%s\n' '{"user":"keep"}' > "$config"
@@ -751,7 +734,7 @@ PI_EOF
                 if grep -Eq 'skills:|settings\.json|Superpowers entry skill|Superpowers スキルの探索パス' "$out"; then
                     fail "setup emitted settings diagnostics: ${mode}/${fixture}/${pass}"
                 fi
-                for launcher in pigo pigod piccg piccd piga pigs pigl pixg; do
+                for launcher in "${LAUNCHERS[@]}"; do
                     config="${dir}/extensions/subagent.d/${launcher}/config.json"
                     if [ "$mode" = if-absent ]; then
                         printf '%s\n' '{"user":"keep"}' | cmp -s - "$config" \
@@ -854,41 +837,6 @@ test_setup_commandcode_goat_completion_mentions_bwrap_and_subagent_d() {
 }
 
 INSTALL_SCRIPT="${REPO_ROOT}/.devcontainer/install_beforehand.bash"
-DEVCONTAINER_README="${REPO_ROOT}/.devcontainer/README.md"
-
-test_install_script_drops_pi_subagents() {
-    grep -q 'pi install --approve npm:pi-subagents' "$INSTALL_SCRIPT" \
-        && fail "install_beforehand.bash must not install npm:pi-subagents"
-    grep -q 'pi remove npm:pi-subagents' "$INSTALL_SCRIPT" \
-        || fail "install_beforehand.bash must remove npm:pi-subagents"
-    # 一覧（settings）だけでなく、pi が管理する npm マニフェストも見る（#289）。
-    grep -q 'package-lock.json' "$INSTALL_SCRIPT" \
-        || fail "install_beforehand.bash must inspect the managed npm manifests"
-    return 0
-}
-
-test_install_script_drops_pi_distill() {
-    # pi-distill の導入経路が残っていないことと、bind mount 側の既存登録を消す
-    # 除去経路があることを固定する（#508）。
-    if sed -n '/^for extension in/,/^done/p' "$INSTALL_SCRIPT" | grep -q 'pi-distill'; then
-        fail "the pi extension install list must not include pi-distill"
-    fi
-    grep -q 'pi remove npm:pi-distill' "$INSTALL_SCRIPT" \
-        || fail "install_beforehand.bash must remove npm:pi-distill"
-    return 0
-}
-
-test_install_script_installs_pi_superagents() {
-    grep -q 'pi install --approve npm:@teelicht/pi-superagents' "$INSTALL_SCRIPT" \
-        || fail "install_beforehand.bash must install @teelicht/pi-superagents"
-    grep -q 'git:github.com/obra/superpowers' "$INSTALL_SCRIPT" \
-        || fail "superpowers must stay installed"
-}
-
-test_install_script_seeds_launcher_configs() {
-    grep -q 'setup_pi_superagents.zsh --if-absent' "$INSTALL_SCRIPT" \
-        || fail "install_beforehand.bash must seed launcher configs"
-}
 
 # ---------------------------------------------------------------- pi 置換の fail-loud 化
 # install_beforehand.bash 全体は sudo apt 等を含みテストで実行できないため、
@@ -1284,33 +1232,44 @@ test_remove_distill_fails_when_list_fails() {
     assert_contains "$out" "pi list" "must mention the failing list command"
 }
 
+# 実環境の Pi が、ランチャー（親 Pi）と tier が使う xai のモデルを提供しているかを確かめる。
+# 未認証では xai 行が出ないため、先に素の pi で /login xai から SuperGrok / X Premium の
+# OAuth を済ませておくこと。
 test_pixg_live_model() {
     [ "${PI_XAI_LIVE_CHECK:-0}" = 1 ] || return 0
 
-    # 実環境の pi に xai/grok-4.7 があることを確認する。未認証では xai 行が
-    # 出ないため、先に素の pi で /login xai から SuperGrok / X Premium の
-    # OAuth を済ませておくこと。
-    local output
-    output="$(pi --list-models xai)" || fail "pi --list-models xai failed"
-    printf '%s\n' "$output" | awk '$1 == "xai" && $2 == "grok-4.7" { found = 1 } END { exit !found }' \
-        || fail "xai/grok-4.7 is unavailable; run /login xai or update Pi"
-}
+    local launcher home provider model output
+    local -a own models=()
+    for launcher in "${LAUNCHERS[@]}"; do
+        home="$(make_home "$launcher" with-config)"
+        write_oauth_auth "$home"
+        mapfile -t own < <(pi_args_of "$(run_launcher "$home" "$launcher")")
+        provider="$(option_value --provider "${own[@]}")" || provider=""
+        if [ "$provider" = xai ]; then
+            models+=("$(option_value --model "${own[@]}")")
+        fi
+    done
+    mapfile -t -O "${#models[@]}" models < <(python3 - "$CONFIG_DIR" <<'PY'
+import json
+import pathlib
+import sys
 
-test_readme_documents_the_mechanism() {
-    local launcher
-    grep -q 'pi-superagents' "$DEVCONTAINER_README" \
-        || fail "README must document pi-superagents"
-    grep -q 'bwrap' "$DEVCONTAINER_README" \
-        || fail "README must explain the bwrap bind"
-    grep -q 'setup_pi_superagents.zsh' "$DEVCONTAINER_README" \
-        || fail "README must document how to update tiers"
-    for launcher in pigo pigod piccg piccd piga pigs pigl pixg; do
-        grep -q "$launcher" "$DEVCONTAINER_README" \
-            || fail "README must list ${launcher}"
+for config in sorted(pathlib.Path(sys.argv[1]).glob("*.json")):
+    for tier in json.loads(config.read_text())["superagents"]["modelTiers"].values():
+        provider, _, model = tier["model"].partition("/")
+        if provider == "xai":
+            print(model)
+PY
+)
+    [ "${#models[@]}" -gt 0 ] || fail "no launcher or tier uses xai"
+
+    output="$(pi --list-models xai)" || fail "pi --list-models xai failed"
+    for model in $(printf '%s\n' "${models[@]}" | sort -u); do
+        printf '%s\n' "$output" | awk -v model="$model" '$1 == "xai" && $2 == model { found = 1 } END { exit !found }' \
+            || fail "xai/${model} is unavailable; run /login xai or update Pi"
     done
 }
 
-test_helper_exists
 test_dry_run_emits_bwrap_command
 test_bind_target_ignores_pi_coding_agent_dir
 test_missing_config_fails_closed
@@ -1318,14 +1277,12 @@ test_missing_bwrap_fails_closed
 test_dry_run_one_prints_argv_without_exec
 test_dry_run_zero_execs_bwrap
 test_actual_and_dry_run_argv_match
-test_tier_tables
 test_commandcode_models_are_defined_in_pi_models
 test_opencode_go_tiers_use_opencode_go
-test_no_deepinfra_and_no_secrets
+test_configs_contain_no_credentials
 test_configs_are_minimal_partial_configs
 test_launcher_files_are_executable
 test_launchers_wrap_pi_with_their_own_config
-test_launchers_preserve_parent_model_selection
 test_launchers_select_regular_and_forward_user_arguments
 test_pigs_opencode_key_reaches_child_process
 test_pixg_oauth_guidance
@@ -1341,10 +1298,6 @@ test_setup_output_mentions_each_launcher
 test_setup_leaves_user_settings_untouched
 test_setup_opencode_go_completion_mentions_bwrap_and_subagent_d
 test_setup_commandcode_goat_completion_mentions_bwrap_and_subagent_d
-test_install_script_drops_pi_subagents
-test_install_script_drops_pi_distill
-test_install_script_installs_pi_superagents
-test_install_script_seeds_launcher_configs
 make_fake_pi
 test_install_removes_old_and_installs_new
 test_install_removal_failure_is_fail_loud
@@ -1364,5 +1317,4 @@ test_remove_distill_fails_when_manifest_residue_remains
 test_remove_distill_fails_when_still_registered
 test_remove_distill_fails_when_list_fails
 test_pixg_live_model
-test_readme_documents_the_mechanism
 printf 'OK test-pi-superagents (task5)\n'

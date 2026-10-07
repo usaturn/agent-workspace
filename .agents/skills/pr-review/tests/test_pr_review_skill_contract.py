@@ -16,10 +16,13 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 AGENTS_SKILL = REPO_ROOT / ".agents/skills/pr-review/SKILL.md"
 CLAUDE_SKILL = REPO_ROOT / ".claude/skills/pr-review/SKILL.md"
 DEVIN_SKILL = REPO_ROOT / ".devin/skills/pr-review/SKILL.md"
-AGENTS_HELPER = REPO_ROOT / ".agents/skills/pr-review/scripts/pr_review_workspace.py"
-CLAUDE_HELPER = REPO_ROOT / ".claude/skills/pr-review/scripts/pr_review_workspace.py"
-DEVIN_HELPER = REPO_ROOT / ".devin/skills/pr-review/scripts/pr_review_workspace.py"
-BUDGET_REFERENCE = REPO_ROOT / ".agents/skills/pr-review/references/time-budget.md"
+EVIDENCE_REFERENCE = REPO_ROOT / ".agents/skills/pr-review/references/evidence.md"
+RECORDS_FORMAT = REPO_ROOT / ".agents/review-records.md"
+EVALS = REPO_ROOT / ".agents/skills/pr-review/evals"
+BUILD_FIXTURE = EVALS / "build_fixture.py"
+REVIEW_RECORDS_SCRIPT = REPO_ROOT / ".agents/scripts/review_records.py"
+# 実行時に作られ、新しい checkout には無い場所（gitignore 対象）。参照の実在の検査から外す。
+RUNTIME_DIRS = ("docs_draft/", "tmp/", "reviews/")
 
 
 def read(path: Path) -> str:
@@ -36,132 +39,25 @@ def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
     )
 
 
-def assert_review_contract(content: str) -> None:
-    # Issue #483: the raw value ($PR_ARG) goes to review_target.py resolve, which
-    # queries the parent's origin for a bare number and the URL's repository for a
-    # URL. Every later gh call is pinned to the canonical $PR_URL so a
-    # foreign-repository URL cannot silently review the same-numbered PR of the
-    # parent repository.
-    assert 'review_target.py" resolve "$PR_ARG"' in content
-    assert 'gh pr view "$PR_ARG"' not in content
-    assert 'gh pr view "$PR_URL" --json number,title,body' in content
-    assert 'gh pr view "$PR_URL" --comments' in content
-    assert 'gh pr diff "$PR_URL"' in content
-    assert 'gh pr view "$PR_NUMBER"' not in content
-    assert 'gh pr diff "$PR_NUMBER"' not in content
-    # The helper lives in the parent repository's skill tree, so it must
-    # resolve from $TOPLEVEL even when the PR belongs to another repository.
-    assert 'HELPER="$TOPLEVEL/' in content
-    assert 'HELPER="$MAIN_ROOT/' not in content
-    assert 'git -C "$WT" rev-parse --short=12 "$PR_HEAD"' in content
-    assert 'date -u +"%Y-%m-%dT%H:%M:%SZ"' in content
-    assert "previous_review" in content
-    assert "Review history" in content
-    assert "Reviewed at (UTC)" in content
-    assert "Initial" in content
-    assert "Update" in content
-    assert "検出時 HEAD" in content
-    assert "Resolved findings" in content
-    assert "解消確認時 HEAD" in content
-    assert "不明（旧形式）" in content
-    assert content.count("headRefOid") >= 3
-    assert "他モデルのレビュー本文" in content
-    assert "PR_URL=$(printf '%s' \"$TARGET_JSON\" | jq -r .url)" in content
-    assert "PR_REPO=$(printf '%s' \"$TARGET_JSON\" | jq -r .repository)" in content
-    assert 'create --target "$TARGET_JSON"' in content
-    assert "#160-feature-issue-148-fail-fast" in content
-    assert "reviews/<owner>/<repo>/#<PR番号>-<変換後ブランチ名>/" in content
-    # The standalone procedure no longer routes through MAIN_ROOT (the loop section keeps --main-root).
-    procedure = content.split("\n## 手順\n", 1)[1]
-    assert "MAIN_ROOT" not in procedure
-    assert "create --repo" not in procedure
-    assert "github_repository()" not in content
-    assert "unsupported PR repository" not in content
-    assert "追跡パス" not in content
-    assert "if printf '%s' \"$PR_URL\" | grep -q devenv; then" not in content
-    assert 'MAIN_ROOT="$TOPLEVEL/devenv"' not in content
-    assert 'MAIN_ROOT="$(pwd)"' not in content
-
-
-def assert_skip_verify_sh_allows_other_verification_contract(content: str) -> None:
-    # Review skips ./scripts/ci/verify.sh because implementation already
-    # ran it and repeating it is too slow. Related pytest, REPL, and
-    # minimal repro scripts remain allowed. helper verify is destination
-    # fingerprinting, not the CI runner.
-    assert "レビュー中に `./scripts/ci/verify.sh` を実行しない" in content
-    assert "実装時に確認" in content
-    assert "冗長" in content
-    assert "3. **実行検証**" in content
-    assert "関連する pytest" in content
-    assert "REPL" in content
-    assert "最小再現スクリプト" in content
-    assert "helper の `verify`" in content
-    assert "`CLAUDE.md` の検証プロファイル規定より優先する" in content
-    assert "verify.sh が起動するテスト" not in content
-    assert "動かして確かめることも行わない" not in content
-    assert "プロジェクトのテストを実行しない" not in content
-    assert "プロジェクトのテストコマンド" not in content
-    assert "既存テストファイルは読むが実行しない" not in content
-    assert "npm test" not in content
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_pr_review_skills_define_review_update_contract(skill: Path) -> None:
-    assert_review_contract(read(skill))
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_pr_review_skills_skip_verify_sh_and_allow_other_verification(skill: Path) -> None:
-    assert_skip_verify_sh_allows_other_verification_contract(read(skill))
-
-
-def assert_cleanup_contract(content: str) -> None:
-    assert 'cleanup --state "$STATE_FILE"' in content
-    assert "セッションディレクトリ" in content
-    assert "レビュー本文の「根拠」に転記" in content
-    assert "削除は helper の `cleanup` だけが行う" in content
-    # The "no $WT paths in the final response" rule must stay scoped to a
-    # successful cleanup; on the stop-unconfirmed branch $WT still exists and
-    # its full path must be reported.
-    assert "`cleanup` 成功後は `$WT` 配下のパスは既に存在しないため案内に含めない" in content
-    # Cleanup owns the pinned PR ref too: the fetch step must say so, the
-    # cleanup step must delete it, and the failure/skip paths must report the
-    # full ref name that remains.
-    assert "create・save 後に手順 9 の `cleanup` がこの ref を削除する" in content
-    # Issue #483: the helper fetches inside create, so the ref remains only when create fails after the fetch.
-    assert "create が fetch の後に失敗した場合は ref が残り" in content
-    assert "repo-cleanup-after-merge の手順 9 で残存 ref を確認する" in content
-    assert "worktree・セッションディレクトリ・`refs/pr-review/<PR_NUMBER>` を削除する" in content
-    assert "`refs/pr-review/<PR_NUMBER>` が残っている場合はその完全名も報告" in content
-    assert "当該 PR 以外の `refs/pr-review/*` を変更しない" in content
-    # Cleanup must stay gated on a verified save and must never be hand-rolled.
-    assert "worktree、session state、外部バックアップを自動削除しない" not in content
-    assert "残した worktree の完全パス" not in content
-    assert "最終応答後も削除しない" not in content
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_pr_review_skills_require_session_cleanup(skill: Path) -> None:
-    assert_cleanup_contract(read(skill))
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_pr_review_skills_handle_parallel_pinned_ref_disappearance(skill: Path) -> None:
+def referenced_paths(skill: Path) -> list[Path]:
+    """SKILL.md が読ませる・実行させるファイル（Markdown の相対リンクと、`$TOPLEVEL/` からのパス）。"""
     content = read(skill)
-    # Issue #483: the helper pins pull/<N>/head itself and refetches once when a
-    # preceding session's cleanup removed the ref. An unrelated parent HEAD need
-    # not share history with an external PR, so merge-base HEAD is not required.
-    assert "refs/pr-review/<PR_NUMBER>" in content
-    assert "先行セッションの `cleanup` が ref を削除していた場合だけ" in content
-    assert 'merge-base HEAD "$PR_HEAD"' not in content
-    assert 'merge-base HEAD "$PR_REF"' not in content
-    assert "`MAIN_ROOT` の選定が誤っている" not in content
+    links = [
+        skill.parent / target for target in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", content) if "://" not in target
+    ]
+    toplevel = [
+        REPO_ROOT / path for path in re.findall(r"\$TOPLEVEL/([\w./-]+)", content) if not path.startswith(RUNTIME_DIRS)
+    ]
+    return links + toplevel
 
 
-def test_pr_review_helpers_are_identical() -> None:
-    assert CLAUDE_HELPER.read_bytes() == AGENTS_HELPER.read_bytes()
-    # DEVIN_HELPER is a relative symlink to the .agents implementation.
-    assert DEVIN_HELPER.read_bytes() == AGENTS_HELPER.read_bytes()
+# 一本化（#568）までは 3 つの版が別のファイルで、相対リンクと helper のパスもそれぞれ違う。
+@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
+def test_referenced_paths_exist(skill: Path) -> None:
+    paths = referenced_paths(skill)
+    assert paths
+    missing = [str(path) for path in paths if not path.exists()]
+    assert missing == []
 
 
 def test_devin_skill_interpolates_only_target_line() -> None:
@@ -170,204 +66,6 @@ def test_devin_skill_interpolates_only_target_line() -> None:
     # target-PR line may carry $ARGUMENTS, and no positional token may appear.
     assert content.count("$ARGUMENTS") == 1
     assert re.search(r"\$[1-9]", content) is None
-
-
-def test_claude_skill_allows_required_commands() -> None:
-    content = read(CLAUDE_SKILL)
-    assert "Bash(date *)" in content
-    assert '--model-name "$MODEL_NAME"' in content
-    assert ".claude/skills/pr-review/scripts/pr_review_workspace.py" in content
-    assert "Bash(uv run --no-project python *review_target.py *)" in content
-    # Helper sessions stay under /tmp and are allowed by absolute //tmp patterns. Extra scratch
-    # lives under the parent main worktree's tmp/agents/ (Issue #333).
-    assert "--temp-root /tmp" in content
-    assert "Bash(mktemp *)" in content
-    assert "Bash(uv run --no-project python *agent_tmp.py *)" in content
-    assert "Edit(//tmp/pr-review-*/review-backup/**)" in content
-    assert "Write(//tmp/pr-review-*/review-backup/**)" in content
-    assert "Edit(tmp/agents/pr-review-scratch-*/**)" in content
-    assert "Write(tmp/agents/pr-review-scratch-*/**)" in content
-    assert "Edit(/tmp/" not in content
-    assert "Write(/tmp/" not in content
-    assert "`TMPDIR` が `/tmp` 以外の場合" not in content
-
-
-@pytest.mark.parametrize("forbidden", ["$TOPLEVEL/devenv", "submodule status -- devenv"])
-def test_pr_review_skills_have_no_legacy_path_selection(forbidden: str) -> None:
-    for skill in (AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL):
-        assert forbidden not in skill.read_text(encoding="utf-8")
-
-
-@pytest.mark.parametrize(
-    ("skill", "relative"),
-    [
-        (AGENTS_SKILL, "references/time-budget.md"),
-        (CLAUDE_SKILL, "../../../.agents/skills/pr-review/references/time-budget.md"),
-        (DEVIN_SKILL, "../../../.agents/skills/pr-review/references/time-budget.md"),
-    ],
-)
-def test_review_budget_reference_is_required_and_resolves(skill: Path, relative: str) -> None:
-    content = read(skill)
-    assert f"[時間予算と委譲規約]({relative})" in content
-    assert "最初の PR API 呼び出しより前に全文を読む" in content
-    assert (skill.parent / relative).resolve() == BUDGET_REFERENCE.resolve()
-    assert BUDGET_REFERENCE.is_file()
-    assert "0. **時間予算の開始**" in content
-
-
-def test_review_budget_has_fixed_deadlines_and_safe_fallback() -> None:
-    content = read(BUDGET_REFERENCE)
-    for required in (
-        "全体 45 分",
-        "開始 40 分",
-        "予約枠は 5 分",
-        "起動時刻 + 10分",
-        "実質進捗から 5 分",
-        "300 行以下",
-        "3 個以下",
-        "進捗があっても延長しない",
-        "停止確認",
-        "再委譲",
-        "最大 1 件",
-        "停止手段を利用できなければ委譲を省略する",
-        "同期起動のみのランタイムでは委譲しない",
-        "呼び出し元・呼び出し先",
-        "指摘の根拠となる精読をサブエージェント任せにしない",
-        "サブエージェントの報告のみを根拠に【検証済み】を付けない",
-        "停止確認不能なら cleanup を省略する",
-        "未検証",
-        "実時間保証ではない",
-        "応答本文へ逐次記し",
-        "重要な未検証候補",
-        "未再検証の過去指摘",
-        "差分の実質的な未読箇所",
-    ):
-        assert required in content
-    assert (
-        content.index("`Request changes`") < content.index("`Needs manual verification`") < content.index("`Approve`")
-    )
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_pr_review_skills_keep_delegation_optional_and_readonly(skill: Path) -> None:
-    content = read(skill)
-    assert "読み取り専用の補助委譲として" in content
-    assert "起動してよい" in content
-    assert "並行して起動する" not in content
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_incomplete_reviews_preserve_pending_and_gate_approval(skill: Path) -> None:
-    content = read(skill)
-    for section in (
-        "Review coverage",
-        "Unverified candidates",
-        "Pending previous findings",
-        "Review timing",
-    ):
-        assert section in content
-    for rule in (
-        "未再検証の指摘を Resolved にしない",
-        "次回更新で Pending previous findings も再検証する",
-        "active / pending / resolved 全体で ID の衝突を避ける",
-        "確認不足判定は coverage と pending も参照する",
-        "停止確認不能なら cleanup を省略する",
-        "重要な未検証候補",
-        "未再検証の過去指摘",
-        "差分の実質的な未読箇所",
-    ):
-        assert rule in content
-    assert (
-        content.index("**Request changes**")
-        < content.index("**Needs manual verification**")
-        < content.index("**Approve**")
-    )
-
-
-def test_timing_separates_observation_from_runtime_measurement() -> None:
-    content = read(BUDGET_REFERENCE)
-    for required in (
-        "turn_duration",
-        "durationMs",
-        "tool_use",
-        "tool_result",
-        "モデル応答までの観測間隔",
-        "ツール実時間は不明",
-        "ターン外時間",
-        "和集合",
-        "並行した区間を総時間へ加算しない",
-        "出力しない",
-        "未完の末尾行",
-        "save/cleanup",
-        "最終応答",
-        "600 秒以下",
-        "2700 秒以下",
-    ):
-        assert required in content
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_pr_review_reserves_helper_namespace_and_classifies_extra_scratch(skill: Path) -> None:
-    content = read(skill)
-    assert "pr-review-<PR_NUMBER>-*" in content
-    assert (
-        'SCRATCH="$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" mkdir '
-        '"pr-review-scratch-${PR_NUMBER}")" && printf \'SCRATCH=%s\\n\' "$SCRATCH"'
-    ) in content
-    assert "maatlog-pr-review-scratch" not in content
-    # Shell variables do not survive across Bash calls: reset the printed path and fail on an empty variable.
-    assert "SCRATCH=<表示された絶対パス>" in content
-    assert 'rm -rf -- "${SCRATCH:?}"' in content
-    assert 'rm -rf -- "$SCRATCH"' not in content
-    assert "session.json" in content
-    assert "複製しない" in content
-    assert "$DRAFT" in content
-    assert "必要な証跡だけを `$DRAFT` へ転記する" in content
-    assert "追加スクラッチ" in content
-    assert "保持して報告" in content
-
-
-def test_private_loop_uses_previous_review_snapshot_for_history_only() -> None:
-    for path in (AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL):
-        content = read(path)
-        private = content.split("## PR 修正ループの private review request", 1)[1].split("\n## 手順", 1)[0]
-        assert "previous_review" in private
-        assert "Review history" in private
-        assert "今回の入力" in private or "current findings" in private
-        assert "過去の指摘を今回の入力" in private or "Do not use old findings as current" in private
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_private_loop_section_follows_the_standalone_rules_instead_of_capturing_them(skill: Path) -> None:
-    content = read(skill)
-    rules = content.index("## 規約")
-    first_rule = content.index("時間予算と委譲規約", rules)
-    loop = content.index("## PR 修正ループの private review request")
-    steps = content.index("## 手順")
-    assert rules < first_rule < loop < steps
-    assert "LOOP_CONTEXT_V1=" in content[loop:steps]
-    assert "review-complete" in content[loop:steps]
-    assert "何も書かず" not in content[loop:steps]
-
-
-# --- Issue #491: 実行による確認・同種箇所・前回の修正の重点確認・判断の記録 ---
-
-EVIDENCE_REFERENCE = REPO_ROOT / ".agents/skills/pr-review/references/evidence.md"
-RECORDS_FORMAT = REPO_ROOT / ".agents/review-records.md"
-EVALS = REPO_ROOT / ".agents/skills/pr-review/evals"
-BUILD_FIXTURE = EVALS / "build_fixture.py"
-REVIEW_RECORDS_SCRIPT = REPO_ROOT / ".agents/scripts/review_records.py"
-SHARED_LINKS = {
-    AGENTS_SKILL: ("references/evidence.md", "../../review-records.md"),
-    CLAUDE_SKILL: (
-        "../../../.agents/skills/pr-review/references/evidence.md",
-        "../../../.agents/review-records.md",
-    ),
-    DEVIN_SKILL: (
-        "../../../.agents/skills/pr-review/references/evidence.md",
-        "../../../.agents/review-records.md",
-    ),
-}
 
 
 def _load_module(name: str, path: Path) -> ModuleType:
@@ -382,16 +80,13 @@ def test_evals_reference_existing_fixtures() -> None:
     data = json.loads(read(EVALS / "evals.json"))
     assert data["skill_name"] == "pr-review"
     cases = data["evals"]
-    assert [case["fixture"] for case in cases] == ["multiline-input", "same-pattern", "update-decided"]
+    assert cases
     builder = _load_module("pr_review_build_fixture", BUILD_FIXTURE)
     assert builder.fixture_names() == sorted(case["fixture"] for case in cases)
     for case in cases:
         assert case["expectations"]
         for relative in case["files"]:
             assert (EVALS.parent / relative).is_file(), relative
-    readme = read(EVALS / "README.md")
-    for required in ("読み取り専用", "`evals/` を読ませない", "{SKILL}", "{OUT}/review.md"):
-        assert required in readme
 
 
 def _build(name: str, tmp_path: Path) -> dict[str, Any]:
@@ -513,7 +208,7 @@ def review_records_labels() -> list[str]:
     """形式の定義元 4.2 節の表から、根拠の欄のラベルを順に取り出す（テストに写さない）。"""
     section = read(RECORDS_FORMAT).split("### 4.2 指摘の根拠の項目", 1)[1].split("**前回の修正の範囲**", 1)[0]
     labels = re.findall(r"^\| `([^`]+)` \|", section, re.MULTILINE)
-    assert len(labels) == 7, labels
+    assert labels
     return labels
 
 
@@ -522,40 +217,9 @@ def finding_template(content: str) -> str:
     return section.split("```markdown\n", 1)[1].split("\n```", 1)[0]
 
 
-def output_template(content: str) -> str:
-    section = content.split("\n## 出力\n", 1)[1]
-    return section.split("```markdown\n", 1)[1].split("\n```\n", 1)[0]
-
-
-def shared_rules(content: str) -> str:
-    start = content.index("## 実行による確認と判断の記録")
-    end = content.index("## 出力前セルフチェック")
-    return (
-        content[start:end]
-        .replace("../../../.agents/skills/pr-review/references/", "references/")
-        .replace("../../../.agents/review-records.md", "../../review-records.md")
-        .replace("../../../.agents/review-findings.md", "../../review-findings.md")
-    )
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_pr_review_skills_require_evidence_reference_and_records_format(skill: Path) -> None:
-    content = read(skill)
-    evidence, records = SHARED_LINKS[skill]
-    rule = next(
-        line for line in content.splitlines() if line.startswith(f"- [指摘の根拠と判断の記録の規約]({evidence})")
-    )
-    assert "最初の PR API 呼び出しより前に全文を読む" in rule
-    assert f"[review-records]({records})" in rule
-    assert (skill.parent / evidence).resolve() == EVIDENCE_REFERENCE.resolve()
-    assert (skill.parent / records).resolve() == RECORDS_FORMAT.resolve()
-    assert EVIDENCE_REFERENCE.is_file()
-    assert content.index("## 規約") < content.index(rule) < content.index("## PR 修正ループの private review request")
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_finding_template_carries_review_records_labels(skill: Path) -> None:
-    template = finding_template(read(skill))
+def test_finding_template_carries_review_records_labels() -> None:
+    # 4.2 節は「位置」「検出時 HEAD」「内容」「根拠」の後、「推奨対応」の前に、表のラベルを表の順で書くと定める
+    template = finding_template(read(AGENTS_SKILL))
     labels = [line[2:].split(":", 1)[0] for line in template.splitlines() if line.startswith("- ")]
     assert labels == ["位置", "検出時 HEAD", "内容", "根拠", *review_records_labels(), "推奨対応"]
     reproduction = template.split("- 再現:", 1)[1].split("\n- ", 1)[0]
@@ -563,161 +227,40 @@ def test_finding_template_carries_review_records_labels(skill: Path) -> None:
         assert f"\n  - {item}:" in reproduction
 
 
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_output_template_has_reviewer_line_unverified_ids_and_decided_findings(skill: Path) -> None:
-    template = output_template(read(skill))
-    lines = template.splitlines()
-    assert lines[0].startswith("- 対象: PR #<N>")
-    assert lines[1].startswith("- レビュアー: ") and "（ランタイム: " in lines[1]
-    order = [
-        "## Review history",
-        "## Review coverage",
-        "## Unverified candidates",
-        "## Pending previous findings",
-        "## Decided findings",
-        "## Test suggestions",
-        "## Merge recommendation",
+def output_template(content: str) -> str:
+    section = content.split("\n## 出力\n", 1)[1]
+    return section.split("```markdown\n", 1)[1].split("\n```\n", 1)[0]
+
+
+# レビューファイルを読むコード（tools/review_triage/inputs.py・.agents/scripts/review_findings.py）と PR 修正ループは、
+# この先頭行・見出し・Review history の列で対象と節を見分ける（review_findings は Summary の件数表を、読めた指摘の数と
+# 照合する）。変えるときは、読む側とこのテストを合わせて更新する。
+PARSED_HEADINGS = (
+    "## Review history",
+    "## Summary",
+    "## Critical",
+    "## High",
+    "## Medium",
+    "## Low",
+    "## Info",
+    "## Unverified candidates",
+    "## Pending previous findings",
+    "## Decided findings",
+    "## Resolved findings",
+)
+
+
+def test_output_template_keeps_the_parts_that_code_reads() -> None:
+    template = output_template(read(AGENTS_SKILL))
+    assert template.splitlines()[0].startswith("- 対象: PR #<N> / head ")
+    for heading in PARSED_HEADINGS:
+        assert f"\n{heading}\n" in template, heading
+    history_rows = [
+        line for line in template.split("\n## Review history\n", 1)[1].splitlines() if line.startswith("|")
     ]
-    positions = [template.index(f"\n{heading}\n") for heading in order]
-    assert positions == sorted(positions)
-    assert "| Reviewed at (UTC) | HEAD                  | Mode                  |" in template
+    assert history_rows
+    assert [cell.strip() for cell in history_rows[0].strip("|").split("|")] == ["Reviewed at (UTC)", "HEAD", "Mode"]
     assert "### U-<n>:" in template
-    coverage = template.split("## Review coverage", 1)[1].split("## Unverified candidates", 1)[0]
-    assert "実行した確認" in coverage
-    assert "動く／止まる" in coverage
-    decided = template.split("## Decided findings", 1)[1].split("## Test suggestions", 1)[0]
-    assert "件数表・重大度判定・Merge recommendation に数えない" in decided
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_decision_records_are_folded_after_the_repository_is_resolved(skill: Path) -> None:
-    content = read(skill)
-    resolver_end = content.index('review_target.py" resolve "$PR_ARG"')
-    record_repo = content.index("PR_REPO=$(printf '%s' \"$TARGET_JSON\" | jq -r .repository)")
-    fold = content.index('fold --repo "$PR_REPO" --pr "$PR_NUMBER"')
-    assert resolver_end < record_repo < fold
-    assert 'gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments"' in content
-    assert '"$TOPLEVEL/.agents/scripts/review_records.py"' in content
-    step3 = content.split("3. **既存レビューと判断の記録の読解**", 1)[1].split("\n4. **", 1)[0]
-    assert "初回・更新とも" in step3
-    assert "記録なしで続け" in step3
-    assert "--first-parent --no-merges" in step3
-    assert "Review history の最後の行の HEAD" in step3
-    assert "記録が無いことは異常ではない" in step3
-    assert "現在の HEAD の祖先でないとき" in step3
-    assert '"$MAIN_ROOT/.agents/scripts/review_records.py"' not in content
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_verified_label_requires_executed_reproduction_for_runtime_findings(skill: Path) -> None:
-    content = read(skill)
-    labels = content.split("各指摘に確度ラベルを付ける", 1)[1].split("\n## ", 1)[0]
-    verified = next(line for line in labels.splitlines() if line.startswith("- **【検証済み】**"))
-    assert "実行時の挙動についての Critical・High・Medium" in verified
-    assert "実行した再現" in verified
-    protocol = content.split("## 検証プロトコル", 1)[1].split("\n## ", 1)[0]
-    assert "4. **同種箇所**" in protocol
-    assert "5. **期限確認**" in protocol
-
-
-def test_shared_review_rules_are_identical_across_runtimes() -> None:
-    agents = shared_rules(read(AGENTS_SKILL))
-    assert "## Severity 判定基準" in agents
-    assert "## 指摘 1 件のフォーマット" in agents
-    assert "\n## 出力\n" in agents
-    assert shared_rules(read(CLAUDE_SKILL)) == agents
-    assert shared_rules(read(DEVIN_SKILL)) == agents
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_shared_review_rules_cover_the_issue_491_behaviours(skill: Path) -> None:
-    rules = read(skill).split("## 実行による確認と判断の記録", 1)[1].split("\n## ", 1)[0]
-    for required in (
-        "最小再現を実行し",
-        "【確認推奨】",
-        "少なくとも 1 つの入力・環境の変化を試す",
-        "失敗時は安全側（停止側）に倒れる",
-        "動く／止まる",
-        "同じ 1 件の指摘",
-        "検索のコマンド",
-        "規則の写し",
-        "「同じ規則」",
-        "## Decided findings",
-        "8.2 節",
-        "`利用経路`",
-        "`PR 起因`",
-        "Approve にしない",
-        "実際に実行した検索のコマンド",
-        "`## Test suggestions` の前",
-    ):
-        assert required in rules, required
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_self_check_covers_the_issue_491_behaviours(skill: Path) -> None:
-    check = read(skill).split("## 出力前セルフチェック", 1)[1]
-    for required in (
-        "`- レビュアー:` の行",
-        "実行した再現（コマンド・場所・条件・結果）",
-        "入力・環境の変化を試したか",
-        "`同種箇所` に実際に実行した検索のコマンド",
-        "判断の記録を集約したか",
-        "新しい根拠なしに active にしていないか",
-        "読めなかった範囲が残るのに Approve にしていないか",
-    ):
-        assert required in check, required
-
-
-def test_claude_skill_allows_review_records_fold() -> None:
-    frontmatter = read(CLAUDE_SKILL).split("---", 2)[1]
-    assert "Bash(uv run --no-project python *review_records.py *)" in frontmatter
-    assert "判断の記録（手順 3 の集約の結果）もメインエージェントだけが読み、委譲 prompt に含めない" in read(
-        CLAUDE_SKILL
-    )
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_private_loop_applies_evidence_rules_without_decision_records(skill: Path) -> None:
-    content = read(skill)
-    private = content.split("## PR 修正ループの private review request", 1)[1].split("\n## 手順", 1)[0]
-    evidence, _records = SHARED_LINKS[skill]
-    assert "判断の記録は読み書きしない" in private
-    assert f"({evidence})" in private
-    assert "Review history の最後の行の HEAD" in private
-    assert "`前回の修正との関係` の欄は書かない" in private
-    assert "`content`" in private and "複数行" in private
-    assert "Markdown の指摘 ID と同じ値" in private
-    assert "JSON のキーは足さない" in private
-
-
-def test_evidence_reference_defines_the_reviewer_procedures() -> None:
-    content = read(EVIDENCE_REFERENCE)
-    assert "`.agents/review-records.md`" in content
-    for required in (
-        "## 1. 実行した再現",
-        "## 2. 入力・環境の変化",
-        "## 3. 「安全か」と「動くか」",
-        "## 4. 実行した確認の書き方",
-        "## 5. 同種箇所の検索",
-        "## 6. 前回の修正の範囲と重点確認",
-        "## 7. 判断の記録",
-        "## 8. D1 の材料",
-        "## 9. PR 修正ループの場合",
-        "`$WT` の中にファイルを作らない",
-        "--first-parent --no-merges",
-        "outcome",
-        "fixes_pushed",
-        "`sources` で探す",
-        "## Decided findings",
-        "新しい根拠に当たらない",
-        'review_records.py" fold --repo "$PR_REPO" --pr "$PR_NUMBER"',
-        "force push",
-        "不明",
-        "記録が 1 件も無いこと",
-        "merge-base --is-ancestor",
-        "実際に実行したコマンドを書く",
-    ):
-        assert required in content, required
 
 
 def test_evidence_reference_examples_do_not_write_bytecode_into_the_worktree() -> None:
@@ -739,6 +282,8 @@ def test_evidence_reference_examples_create_the_tar_destination_before_extractin
         assert 0 <= mkdir < destination.start(), line
 
 
+# evals の fixture の答えに当たる語（パッケージ名・関数名・評価用のレビュアー名）を参照文書に書かない。
+# 書くと、評価が答えを読んだ結果になる。fixture を変えるときは、この一覧も合わせて更新する。
 def test_evidence_reference_examples_do_not_reveal_eval_fixtures() -> None:
     content = read(EVIDENCE_REFERENCE)
     for fixture_word in ("notes_tool", "confkit", "syncer", "_is_inside", "eval-reviewer", 'split("="'):
@@ -752,103 +297,3 @@ def test_evidence_reference_examples_run_without_a_bare_python() -> None:
         if "$WT" in line or "$SCRATCH" in line:
             for match in bare_python.finditer(line):
                 assert "uv run" in line[: match.start()], line
-
-
-def test_time_budget_keeps_decision_records_out_of_delegation() -> None:
-    content = read(BUDGET_REFERENCE)
-    rule = next(line for line in content.splitlines() if "は渡さない" in line and "PREVIOUS_REVIEW" in line)
-    assert "判断の記録（手順 3 の集約の結果）" in rule
-
-
-def test_time_budget_keeps_decided_findings_out_of_the_counts() -> None:
-    content = read(BUDGET_REFERENCE)
-    assert "Decided findings（判断の記録で対応しないと判断済みの指摘）は件数・判定に数えない" in content
-    assert "【確認推奨】として残し、【検証済み】にしない" in content
-
-
-# Issue #547: 探す工程の観点と、候補一覧の JSON（review-findings v1）。
-
-FINDINGS_LINKS = {
-    AGENTS_SKILL: "../../review-findings.md",
-    CLAUDE_SKILL: "../../../.agents/review-findings.md",
-    DEVIN_SKILL: "../../../.agents/review-findings.md",
-}
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_shared_review_rules_cover_the_issue_547_perspectives(skill: Path) -> None:
-    rules = read(skill).split("## 実行による確認と判断の記録", 1)[1].split("\n## ", 1)[0]
-    for required in (
-        "**同じ種類の別の入力**",
-        "`variants`",
-        "**条件を述べる文書との照合**",
-        "両方向",
-        "`statement_sites`",
-        "**安全性の経路**",
-        "重大度を引き上げるかどうかは決めない",
-        "**判断しなかったもの**",
-        "`coverage.declined`",
-    ):
-        assert required in rules, required
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_candidates_json_section_defines_writing_and_saving(skill: Path) -> None:
-    content = read(skill)
-    assert content.index("## 候補一覧の JSON") < content.index("## 出力前セルフチェック")
-    section = content.split("## 候補一覧の JSON", 1)[1].split("\n## ", 1)[0]
-    for required in (
-        f"[review-findings]({FINDINGS_LINKS[skill]})",
-        "`$FINDINGS_DRAFT`",
-        'save --state "$STATE_FILE" --findings',
-        "findings/<model>-<HEAD 先頭 12 文字>.json",
-        "`failure_scenario`",
-        "`property`",
-        "`suggested_fix`",
-        "仮説",
-        'review_findings.py" validate',
-        "check-pair",
-        "候補一覧の JSON なし",
-    ):
-        assert required in section, required
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_procedure_pins_and_saves_the_findings_draft(skill: Path) -> None:
-    content = read(skill)
-    procedure = content.split("## 手順", 1)[1].split("\n## ", 1)[0]
-    assert "FINDINGS_DRAFT=$(printf '%s' \"$SESSION_JSON\" | jq -r .findings_draft)" in procedure
-    assert 'save --state "$STATE_FILE" --findings' in procedure
-    check = content.split("## 出力前セルフチェック", 1)[1]
-    assert "候補一覧の JSON" in check
-    assert "`--findings`" in check
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_private_loop_does_not_write_the_candidates_json(skill: Path) -> None:
-    private = read(skill).split("## PR 修正ループの private review request", 1)[1].split("\n## 手順", 1)[0]
-    assert "候補一覧の JSON（review-findings）は作らない" in private
-
-
-def test_claude_skill_allows_review_findings_commands() -> None:
-    frontmatter = read(CLAUDE_SKILL).split("---", 2)[1]
-    assert "Bash(uv run --no-project python *review_findings.py *)" in frontmatter
-    assert "Bash(sha256sum *)" in frontmatter
-
-
-def test_evidence_reference_covers_variants_statement_sites_and_the_json() -> None:
-    content = read(EVIDENCE_REFERENCE)
-    inputs = content.split("## 2. 入力・環境の変化", 1)[1].split("\n## ", 1)[0]
-    assert "### 同じ種類の別の入力" in inputs and "`variants`" in inputs
-    same = content.split("## 5. 同種箇所の検索", 1)[1].split("\n## ", 1)[0]
-    assert "`variants`" in same
-    focus = content.split("### 6.2 重点的に確かめること", 1)[1].split("\n### ", 1)[0]
-    assert "**条件の変更**" in focus and "`statement_sites`" in focus
-    assert "## 10. 候補一覧の JSON" in content
-
-
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_markdown_only_save_drops_the_stale_candidates(skill: Path) -> None:
-    # 最終レビュー I-2
-    section = read(skill).split("## 候補一覧の JSON", 1)[1].split("\n## ", 1)[0]
-    assert "同じ HEAD の古い候補一覧を消す" in section

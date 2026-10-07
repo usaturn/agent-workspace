@@ -47,105 +47,25 @@ def _load_application_checkout() -> ModuleType:
 
 make_submodule_fixture: Callable[[Path], tuple[Path, Path]] = _load_application_checkout().make_submodule_fixture
 
-# 進捗ログの仕様。順序も含めて固定する。
-STEP_LABELS = (
-    "Ensuring user-writable directories under ~",
-    "Preparing the public application checkout",
-    "Rewriting the apt sources to HTTPS and updating the package index",
-    "Installing the base packages",
-    "Generating the Japanese locale",
-    "Installing Claude Code",
-    "Installing the Claude Code plugins",
-    "Installing the Codex CLI",
-    "Installing Grok Build",
-    "Installing the Cursor CLI",
-    "Installing the Devin CLI",
-    "Installing pi",
-    "Replacing npm:pi-subagents with @teelicht/pi-superagents",
-    "Removing npm:pi-mcp-adapter (superseded by built-in MCP)",
-    "Removing npm:pi-distill (distillation retired)",
-    "Installing the pi extensions",
-    "Placing ~/.pi/agent/models.json",
-    "Placing the launchers (pigo / pigod / piccg / piccd / piga / pigs / pigl / pixg / pigemf / pigemp)",
-    "Writing the pi-superagents launcher configs",
-    "Installing DeepSeek Harness",
-    "Placing the DSH launchers (dshccd / dshgo)",
-    "Installing the shared skills (herdr / find-skills)",
-    "Installing uv",
-    "Installing Starship",
-    "Placing the Herdr helper scripts in ~/bin",
-    "Cleaning up stale workspace debris",
-    "Installing the pinned Gitleaks",
-    "Appending the shell setup to ~/.zshrc",
-    "Installing Herdr",
-    "Installing the Playwright browsers",
-)
-STEP_TOTAL = len(STEP_LABELS)
-
-# 以前は戻り値を見ていなかった外部コマンド。fail-loud の内側にあることを固定する。
-FAIL_LOUD_COMMANDS = (
-    "sudo apt install -y vim tig ripgrep fzf bubblewrap libglib2.0-0t64",
-    "sudo locale-gen",
-    "https://claude.ai/install.sh",
-    "npm install -g @openai/codex@latest",
-    "https://x.ai/cli/install.sh",
-    "https://cursor.com/install",
-    "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
-    'pi install --approve "${extension}"',
-    "npx -y skills add herdrdev/herdr --skill herdr -g -y -a claude-code -a pi -a grok",
-    "npx -y skills add vercel-labs/skills@find-skills -g -y -a claude-code -a pi -a grok",
-    "https://astral.sh/uv/install.sh",
-    "https://starship.rs/install.sh",
-    'cp .devcontainer/starship.toml "${HOME}/.config/starship.toml"',
-    "cat .devcontainer/zshrc.txt >>${HOME}/.zshrc",
-)
-
 
 def _install_text() -> str:
     return INSTALL_SCRIPT.read_text()
 
 
-# --- スクリプトの構造 ---------------------------------------------------------
-
-
-def test_step_total_matches_the_number_of_step_calls() -> None:
-    text = _install_text()
-    declared = re.search(r"(?m)^readonly STEP_TOTAL=(\d+)$", text)
-    assert declared is not None, "STEP_TOTAL must be declared in install_beforehand.bash"
-    calls = re.findall(r"(?m)^step ", text)
-    assert int(declared.group(1)) == len(calls), (
-        f"STEP_TOTAL={declared.group(1)} does not match the {len(calls)} step calls; "
-        "update the constant when adding or removing a step"
-    )
-
-
-def test_step_labels_match_the_documented_order() -> None:
+def _declared_step_labels() -> list[str]:
+    """スクリプトの `step "..."` 呼び出しの順に並んだ手順名（手順名と総数はテストに写さない）。"""
     labels = re.findall(r'(?m)^step "([^"]+)"$', _install_text())
-    assert labels == list(STEP_LABELS)
+    assert labels, "install_beforehand.bash must announce its steps with step"
+    return labels
 
 
-def test_devcontainer_files_contain_no_tmux_references() -> None:
-    # tmux 撤去（#305）の再混入防止。.devcontainer/test-*.bash は CI で実行
-    # されないため、CI で強制される側のガードをここに置く。
-    assert "tmux" not in _install_text().lower()
-    zshrc = DEVCONTAINER_DIR / "zshrc.txt"
-    assert "tmux" not in zshrc.read_text().lower()
-
-
-def _guard_covering(text: str, needle: str) -> None:
-    """needle の実行が fail-loud な `if ! ...` ブロックの内側にあることを確認する。"""
-    index = text.index(needle)
-    guard = text.rindex("if ! ", 0, index)
-    closers = [text.find(marker, guard) for marker in ("\nfi\n", "); then")]
-    closers = [closer for closer in closers if closer != -1]
-    assert closers, f"no closing marker after the guard that contains {needle!r}"
-    assert index < min(closers), f"{needle!r} must run inside a fail-loud guard"
-
-
-def test_every_external_command_runs_inside_a_fail_loud_guard() -> None:
-    text = _install_text()
-    for needle in FAIL_LOUD_COMMANDS:
-        _guard_covering(text, needle)
+def _launchers() -> list[Path]:
+    """`.devcontainer/` にある拡張子の無い実行ファイル（pi / DSH のランチャー）。"""
+    launchers = sorted(
+        path for path in DEVCONTAINER_DIR.iterdir() if path.is_file() and not path.suffix and os.access(path, os.X_OK)
+    )
+    assert launchers, "no launcher found in .devcontainer"
+    return launchers
 
 
 # --- 実行の検証（fake ツール + 一時 HOME） ------------------------------------
@@ -189,8 +109,18 @@ DUMP_CONFIG_DISABLED = """\
     reasoningEffort: max
 """
 
-SUDO = """\
-#!/bin/bash
+# FAKE_FAIL_ON に「コマンド名 引数」の一部を指定すると、一致した呼び出しだけを失敗させる。
+FAIL_HOOK = """\
+if [ -n "${FAKE_FAIL_ON:-}" ] && [[ "${0##*/} $*" == *"${FAKE_FAIL_ON}"* ]]; then
+    printf 'injected failure: %s %s\\n' "${0##*/}" "$*" >&2
+    exit 1
+fi
+"""
+
+SUDO = (
+    "#!/bin/bash\n"
+    + FAIL_HOOK
+    + """\
 printf 'sudo %s\\n' "$*" >> "${FAKE_CALLS}"
 if [ "${1:-}" = "chown" ] && [ -n "${FAKE_SUDO_FIX_CHOWN:-}" ]; then
     # 実権限の代わりに、chown 成功がもたらす「書き込み可能」状態を再現する。
@@ -199,42 +129,49 @@ if [ "${1:-}" = "chown" ] && [ -n "${FAKE_SUDO_FIX_CHOWN:-}" ]; then
 fi
 exec "$@"
 """
+)
 
 NOOP = """\
 #!/bin/bash
 exit 0
 """
 
-NPM = """\
-#!/bin/bash
+NPM = (
+    "#!/bin/bash\n"
+    + FAIL_HOOK
+    + """\
 printf 'npm %s\\n' "$*" >> "${FAKE_CALLS}"
-if [ -n "${FAKE_NPM_FAIL_ON:-}" ] && [[ " $* " == *" ${FAKE_NPM_FAIL_ON} "* ]]; then
-    printf 'injected npm failure: %s\\n' "$*" >&2
-    exit 1
-fi
 exit 0
 """
+)
 
-PI = """\
-#!/bin/bash
+NPX = "#!/bin/bash\n" + FAIL_HOOK + "exit 0\n"
+
+ZSH = "#!/bin/bash\n" + FAIL_HOOK + "exit 0\n"
+
+CAT = "#!/bin/bash\n" + FAIL_HOOK + 'exec /bin/cat "$@"\n'
+
+PI = (
+    "#!/bin/bash\n"
+    + FAIL_HOOK
+    + """\
 printf 'pi %s\\n' "$*" >> "${FAKE_CALLS}"
 if [ "${1:-}" = "list" ]; then
     printf 'npm:@teelicht/pi-superagents\\n'
 fi
 exit 0
 """
+)
 
-# Playwright 導入は public/ の locked 環境で行う仕様のため、uv の呼び出し cwd と
-# 引数を記録し、FAKE_UV_FAIL で失敗を注入できるようにする。
-UV = """\
-#!/bin/bash
+# Playwright 導入は public/ の locked 環境で行う仕様のため、uv の呼び出し cwd と引数を記録する。
+UV = (
+    "#!/bin/bash\n"
+    + FAIL_HOOK
+    + """\
 printf 'uv cwd=%s args=%s\\n' "$PWD" "$*" >> "${FAKE_CALLS}"
-if [ -n "${FAKE_UV_FAIL:-}" ]; then
-    printf 'injected uv failure: %s\\n' "$*" >&2
-    exit 1
-fi
 exit 0
 """
+)
 
 DSH = """\
 #!/bin/bash
@@ -256,8 +193,10 @@ exit 0
 
 # curl はインストーラ本体を stdout へ流す。実インストーラの代わりに、必要な
 # 実行ファイルだけを作るスタブを流す。
-CURL = """\
-#!/bin/bash
+CURL = (
+    "#!/bin/bash\n"
+    + FAIL_HOOK
+    + """\
 output=""
 url=""
 while [ "$#" -gt 0 ]; do
@@ -286,6 +225,7 @@ case "${url}" in
 esac
 exit 0
 """
+)
 
 # gitleaks の tarball 展開だけは本物の tar を通せないので、中身の代わりに
 # `gitleaks version` が成功するスクリプトを置く。
@@ -305,28 +245,17 @@ printf '#!/bin/bash\\nprintf "0.0.0\\\\n"\\n' > "${directory}/gitleaks"
 exit 0
 """
 
-# 指定したコピー先だけ失敗させ、ヘルパ配置の途中失敗が成功扱いにならないことを固定する。
-CP = """\
-#!/bin/bash
-dst="${@: -1}"
-if [ -n "${FAKE_CP_FAIL_ON:-}" ]; then
-    case "${dst}" in
-    *"${FAKE_CP_FAIL_ON}")
-        printf 'injected cp failure: %s\\n' "${dst}" >&2
-        exit 1
-        ;;
-    esac
-fi
-exec /bin/cp "$@"
-"""
+CP = "#!/bin/bash\n" + FAIL_HOOK + 'exec /bin/cp "$@"\n'
 
 
 def _stub(tool: str) -> str:
-    return f"""\
-mkdir -p "${{HOME}}/.local/bin"
-printf '#!/bin/bash\\nexit 0\\n' > "${{HOME}}/.local/bin/{tool}"
-chmod +x "${{HOME}}/.local/bin/{tool}"
-"""
+    # インストーラが置く CLI にも失敗注入を付ける（例: `claude plugin install`）。
+    return (
+        'mkdir -p "${HOME}/.local/bin"\n'
+        f"cat > \"${{HOME}}/.local/bin/{tool}\" <<'STUB'\n"
+        "#!/bin/bash\n" + FAIL_HOOK + "exit 0\nSTUB\n"
+        f'chmod +x "${{HOME}}/.local/bin/{tool}"\n'
+    )
 
 
 def _run_installer(
@@ -334,10 +263,9 @@ def _run_installer(
     *,
     install_script: Path = INSTALL_SCRIPT,
     cwd: Path | None = None,
-    uv_fail: bool = False,
-    npm_fail_on: str | None = None,
-    cp_fail_on: str | None = None,
+    fail_on: str | None = None,
     sudo_fix_chown: bool = False,
+    merge_output: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -354,9 +282,10 @@ def _run_installer(
         ("curl", CURL),
         ("tar", TAR),
         ("sha256sum", NOOP),
-        ("npx", NOOP),
+        ("npx", NPX),
+        ("cat", CAT),
         ("uv", UV),
-        ("zsh", NOOP),
+        ("zsh", ZSH),
         ("claude", NOOP),
         ("npm", NPM),
         ("pi", PI),
@@ -394,19 +323,17 @@ def _run_installer(
         "MAATLOG_CLEANUP_MIN_AGE_DAYS": "0",
         "MAATLOG_CLEANUP_DRY_RUN": "1",
     }
-    if uv_fail:
-        env["FAKE_UV_FAIL"] = "1"
-    if npm_fail_on is not None:
-        env["FAKE_NPM_FAIL_ON"] = npm_fail_on
-    if cp_fail_on is not None:
-        env["FAKE_CP_FAIL_ON"] = cp_fail_on
+    if fail_on is not None:
+        env["FAKE_FAIL_ON"] = fail_on
     if sudo_fix_chown:
         env["FAKE_SUDO_FIX_CHOWN"] = "1"
+    # merge_output では stderr を stdout へ合流させ、手順の開始行と失敗の出力の前後関係を残す。
     return subprocess.run(
         ["bash", str(install_script)],
         cwd=str(cwd) if cwd is not None else install_script.parent.parent,
         env=env,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT if merge_output else subprocess.PIPE,
         text=True,
     )
 
@@ -425,13 +352,6 @@ def test_run_from_other_cwd_uses_public_locked_environment(tmp_path: Path) -> No
     assert (
         f"uv cwd={DEVCONTAINER_DIR.parent / 'public'} args=run --locked playwright install --with-deps chromium"
     ) in calls
-
-
-def test_playwright_failure_stops_with_error(tmp_path: Path) -> None:
-    result = _run_installer(tmp_path, uv_fail=True)
-    assert result.returncode != 0
-    assert "ERROR: Playwright chromium install failed." in result.stderr
-    assert _announced_steps(result.stdout)[-1][2] == "Installing the Playwright browsers"
 
 
 def test_root_without_app_project_completes(tmp_path: Path) -> None:
@@ -453,24 +373,30 @@ def test_root_without_app_project_completes(tmp_path: Path) -> None:
 
 
 def test_run_announces_every_step_and_completes(tmp_path: Path) -> None:
+    # リビルド前の古いランチャーを置いておき、毎回上書きで配置されることも確かめる。
+    local_bin = tmp_path / "home/.local/bin"
+    local_bin.mkdir(parents=True)
+    for launcher in _launchers():
+        (local_bin / launcher.name).write_text("# stale launcher\n")
+
     result = _run_installer(tmp_path)
+
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-    announced = _announced_steps(result.stdout)
-    assert [(index, total) for index, total, _ in announced] == [
-        (index, STEP_TOTAL) for index in range(1, STEP_TOTAL + 1)
+    labels = _declared_step_labels()
+    assert _announced_steps(result.stdout) == [
+        (index, len(labels), label) for index, label in enumerate(labels, start=1)
     ]
-    assert [label for _, _, label in announced] == list(STEP_LABELS)
     assert "ERROR:" not in result.stderr
-    # 関数単体だけでなく postCreate の完走でも runtime assets が配置されること。
-    for name in ("dshccd", "dshgo", "dsh-launcher.bash", "dshccd.patch.yml", "dshgo.patch.yml", "pigemf", "pigemp"):
-        assert (tmp_path / "home/.local/bin" / name).read_bytes() == (DEVCONTAINER_DIR / name).read_bytes()
-    # #577: モデル事実を渡すプラグインと、その配置先を指す patch も配置される。
-    plugin = tmp_path / "home/.local/share/maatlog/dsh-model-env.mjs"
-    assert plugin.read_bytes() == (DEVCONTAINER_DIR / "dsh-model-env.mjs").read_bytes()
-    model_env_patch = tmp_path / "home/.local/bin/dsh-model-env.patch.yml"
-    assert model_env_patch.read_text() == (DEVCONTAINER_DIR / "dsh-model-env.patch.yml").read_text().replace(
-        "__PLUGIN_PATH__", str(plugin)
-    )
+    # 拡張子の無い実行ファイルをランチャーとみなし、すべてが同じ内容で配置される（一覧は写さない）。
+    for launcher in _launchers():
+        placed = local_bin / launcher.name
+        assert placed.read_bytes() == launcher.read_bytes(), launcher.name
+        assert os.access(placed, os.X_OK), launcher.name
+    # 掃除は checkout のスクリプトへの symlink から、指定した root に対して実行される。
+    cleanup = tmp_path / "home/bin/cleanup-workspace.bash"
+    assert cleanup.is_symlink()
+    assert cleanup.resolve() == (DEVCONTAINER_DIR / "cleanup-workspace.bash").resolve()
+    assert f"(root={tmp_path / 'cleanup'})" in result.stdout
 
 
 def test_run_isolates_pi_agent_dir_from_the_caller_environment(
@@ -496,35 +422,45 @@ def test_run_isolates_pi_agent_dir_from_the_caller_environment(
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     assert caller_settings.read_text() == original
     assert json.loads(isolated_settings.read_text()) == {"extensions": []}
-    # pi-distill / pi-tool-display の撤去後は、installer が拡張の override 設定を
-    # 作らないこともこのテストで固定する。
-    assert not (isolated_agent_dir / "extensions/pi-distill").exists()
-    assert not (isolated_agent_dir / "extensions/pi-tool-display").exists()
 
 
-def test_run_stops_at_the_failing_step(tmp_path: Path) -> None:
-    # pi 本体の導入で npm を失敗させる。後続ステップが走らないことを見る。
-    failing_step = STEP_LABELS.index("Installing pi") + 1
-    result = _run_installer(tmp_path, npm_fail_on="@earendil-works/pi-coding-agent")
-    assert result.returncode != 0
-    announced = _announced_steps(result.stdout)
-    assert [index for index, _, _ in announced] == list(range(1, failing_step + 1))
-    assert f"{STEP_LABELS[failing_step - 1]}" in announced[-1][2]
-    assert "ERROR:" in result.stderr
-    assert "pi installation failed." in result.stderr
+# 外部コマンドの呼び出しごとに 1 か所ずつ失敗を注入する。値は fake が受け取る「コマンド名 引数」の一部。
+FAIL_LOUD_INJECTIONS = (
+    "sudo apt install",
+    "sudo locale-gen",
+    "https://claude.ai/",
+    "claude plugin marketplace add",
+    "claude plugin install",
+    "npm install -g @openai/codex",
+    "https://x.ai/",
+    "https://cursor.com/",
+    "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+    "pi install --approve git:",
+    # 引数まで含めて照合し、--if-absent（利用者が編集した tier 設定を上書きしない）も確かめる。
+    "zsh scripts/setup_pi_superagents.zsh --if-absent",
+    "herdrdev/herdr",
+    "vercel-labs/skills@find-skills",
+    "https://astral.sh/",
+    "https://starship.rs/",
+    "cp .devcontainer/starship.toml",
+    "cp .devcontainer/herdr-git-status.bash",
+    "cat .devcontainer/zshrc.txt",
+    "cp .devcontainer/herdr.toml",
+    "playwright install",
+)
 
 
-def test_run_stops_when_a_herdr_helper_copy_fails(tmp_path: Path) -> None:
-    # 配置するファイルの 1 つだけ cp を失敗させる。最後の chmod が成功しても
-    # そのステップを成功扱いにせず、ERROR 行で打ち切ることを見る。
-    failing_step = STEP_LABELS.index("Placing the Herdr helper scripts in ~/bin") + 1
-    result = _run_installer(tmp_path, cp_fail_on="herdr-git-status.bash")
-    assert result.returncode != 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-    announced = _announced_steps(result.stdout)
-    assert [index for index, _, _ in announced] == list(range(1, failing_step + 1))
-    assert STEP_LABELS[failing_step - 1] in announced[-1][2]
-    assert "ERROR:" in result.stderr
-    assert "Failed to place the Herdr helper scripts in ~/bin." in result.stderr
+@pytest.mark.parametrize("fail_on", FAIL_LOUD_INJECTIONS)
+def test_run_stops_at_the_step_whose_command_fails(tmp_path: Path, fail_on: str) -> None:
+    # 失敗を成功扱いにせず、ERROR 行を残して打ち切り、後続の手順を始めない。
+    result = _run_installer(tmp_path, fail_on=fail_on, merge_output=True)
+    lines = result.stdout.splitlines()
+    injected = next((index for index, line in enumerate(lines) if line.startswith("injected failure: ")), None)
+    assert injected is not None, f"no call matched {fail_on!r}:\n{result.stdout}"
+    assert result.returncode != 0, result.stdout
+    after = "\n".join(lines[injected + 1 :])
+    assert _announced_steps(after) == [], result.stdout
+    assert "[install_beforehand] ERROR: " in after, result.stdout
 
 
 @pytest.mark.skipif(
@@ -540,7 +476,7 @@ def test_run_stops_when_local_share_is_not_writable(tmp_path: Path) -> None:
         assert result.returncode != 0
         announced = _announced_steps(result.stdout)
         assert [index for index, _, _ in announced] == [1]
-        assert announced[0][2] == STEP_LABELS[0]
+        assert announced[0][2] == _declared_step_labels()[0]
         assert "ERROR:" in result.stderr
         assert str(share) in result.stderr
     finally:
@@ -559,8 +495,9 @@ def test_run_recovers_a_non_writable_local_share(tmp_path: Path) -> None:
         result = _run_installer(tmp_path, sudo_fix_chown=True)
         assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         announced = _announced_steps(result.stdout)
-        assert [(index, total) for index, total, _ in announced] == [
-            (index, STEP_TOTAL) for index in range(1, STEP_TOTAL + 1)
+        total = len(_declared_step_labels())
+        assert [(index, step_total) for index, step_total, _ in announced] == [
+            (index, total) for index in range(1, total + 1)
         ]
         calls = (tmp_path / "calls.log").read_text().splitlines()
         chown_calls = [line for line in calls if line.startswith("sudo chown")]
@@ -589,8 +526,9 @@ def test_run_recovers_non_writable_mount_targets(tmp_path: Path) -> None:
         result = _run_installer(tmp_path, sudo_fix_chown=True)
         assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         announced = _announced_steps(result.stdout)
-        assert [(index, total) for index, total, _ in announced] == [
-            (index, STEP_TOTAL) for index in range(1, STEP_TOTAL + 1)
+        total = len(_declared_step_labels())
+        assert [(index, step_total) for index, step_total, _ in announced] == [
+            (index, total) for index in range(1, total + 1)
         ]
         calls = (tmp_path / "calls.log").read_text().splitlines()
         chown_calls = [line for line in calls if line.startswith("sudo chown")]
@@ -624,8 +562,7 @@ exit 0
 def test_remove_pi_distill_expands_tilde_agent_dir(tmp_path: Path) -> None:
     # pi は PI_CODING_AGENT_DIR の先頭の ~ をホームへ展開する。installer が展開せずに
     # マニフェストを探すと、マニフェストにだけ残った pi-distill を見落として
-    # `pi update --extensions` での復活を許す。関数だけを取り出して検証する
-    # （.devcontainer/test-*.bash は CI で実行されないため、CI 側にもガードを置く）。
+    # `pi update --extensions` での復活を許す。関数だけを取り出して検証する。
     # test-pi-superagents.bash の awk と同じく、定義行から最初の行頭 } までを取り出す。
     definition = re.search(r"(?ms)^remove_pi_distill\(\) \{$.*?^\}", _install_text())
     assert definition is not None, "remove_pi_distill() must be defined in install_beforehand.bash"

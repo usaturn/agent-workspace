@@ -218,7 +218,7 @@ herdr server reload-config
 `XDG_CONFIG_HOME/agent-runner/config.toml`、`~/.config/agent-runner/config.toml` の順。
 導入処理は後二者の場所に設定が無いときだけ
 `.devcontainer/agent-runner.toml` をコピーする。既存設定は更新しない。
-雛形には共通の役割と空の agents/workflows だけを置く。
+雛形に定義された agent・role・workflow は、雛形のファイルで確認する。
 
 設定は雛形 < 個人設定 < `--assign role=agent1,agent2` の順で上書きする。
 table は統合、配列は置換。割り当てに `self` だけを指定すると外部起動しない。
@@ -661,8 +661,8 @@ pi --list-models gpt-6-luna
 表示されない。3 ランチャーは `--thinking xhigh` で起動する。子 Pi の
 `cheap` / `balanced` / `max` tier はランチャーごとに GPT-6 Luna / GPT-6.1
 Sol / GPT-6 Astra を割り当てる（`pigs` の `cheap` だけは OpenCode Go の
-`deepseek-v4.1-flash`。下表を参照）。ログイン済みの環境では、次のテストでも Pi の版と
-3 モデルを検証できる。
+`deepseek-v4.1-flash`。下表を参照）。ログイン済みの環境では、次のテストでも、ランチャーと
+tier が使う `openai-codex` のモデルが Pi の一覧にあることを確認できる。
 
 ```bash
 PI_CODEX_LIVE_CHECK=1 bash .devcontainer/test-pi-openai-codex.bash
@@ -989,7 +989,9 @@ pi-superagents 1.14.3 / Pi loader 0.85.1 / Superpowers 6.4.1 について、
 `subagent-driven-development`、`executing-plans` の解決と探索パスの重複排除を確認した。
 これは探索 API の検証であり、実 trust 設定の変更や対話 Pi の `/sp-*` 実行確認ではない。
 
-セットアップの設定非変更・ランチャー配置などの回帰テストは、リポジトリのルートで実行する。
+セットアップの設定非変更・ランチャー配置などの回帰テスト（`.devcontainer/test-*.bash`）は、
+`./scripts/ci/verify-devenv.sh` が `tools/devenv_migration/tests/test_devcontainer_bash_suites.py` から実行する。
+単独で実行する場合は、リポジトリのルートで次を実行する。
 
 ```bash
 bash .devcontainer/test-pi-superagents.bash

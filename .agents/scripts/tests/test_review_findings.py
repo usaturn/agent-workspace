@@ -6,6 +6,7 @@ import copy
 import importlib.util
 import json
 import re
+import shlex
 import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -1463,21 +1464,24 @@ def test_format_document_examples_are_valid() -> None:
         review_findings.validate_document(example)
 
 
-def test_format_document_names_the_places_and_commands() -> None:
+def test_format_document_commands_are_accepted_by_the_cli() -> None:
+    # 文書の bash ブロックにある review_findings.py の呼び出しを、CLI の引数解析にかける。
+    # <...> は値の例に置き換え、[...] の省略できる引数も付けて確かめる。
     text = FORMAT_DOC.read_text(encoding="utf-8")
-    for token in (
-        "findings/<model>-<HEAD 先頭 12 文字>.json",
-        "verified/<HEAD 先頭 12 文字>.json",
-        "verified/<修正後 HEAD 先頭 12 文字>.fix-check.json",
-        "verified/<HEAD 先頭 12 文字>.planning.json",
-        "review_findings.py validate",
-        "review_findings.py from-markdown",
-        "review_findings.py check-pair",
-        "review_findings.py stats",
-        "review-records.md",
-        "4.2 節",
-    ):
-        assert token in text, token
+    lines = [
+        line
+        for block in re.findall(r"```bash\n(.*?)\n```", text, re.DOTALL)
+        for line in block.replace("\\\n", " ").splitlines()
+    ]
+    invocations = [line.split('review_findings.py"', 1)[1] for line in lines if 'review_findings.py"' in line]
+    assert invocations
+    for invocation in invocations:
+        filled = re.sub(r"\[([^\]]*)\]", r"\1", re.sub(r"<[^>]+>", "1", invocation)).replace("...", "")
+        argv = shlex.split(filled)
+        try:
+            review_findings._parser().parse_args(argv)
+        except SystemExit:
+            pytest.fail(f"review-findings.md のコマンドを CLI が受け付けない: {argv}")
 
 
 # --- loop との互換 ----------------------------------------------------------------------------------------------

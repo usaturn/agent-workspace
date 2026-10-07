@@ -26,10 +26,6 @@ make_repo() {
     git -C "$dir" commit -q -m init
 }
 
-test_git_core_missing_script_is_defined() {
-    [ -x "$GIT_CORE" ] || fail "herdr-git-status.bash missing or not executable"
-}
-
 test_git_core_states() {
     local repo="${TEST_ROOT}/repo"
     make_repo "$repo"
@@ -251,25 +247,36 @@ EOF
     printf '%s\n' "$out" | rg -q $'w5\tclear_token\tgit_dirty' || fail "fallback missing clear dirty"
 }
 
-test_herdr_toml() {
-    assert_contains() { rg -q -- "$2" "$1" || fail "$1 missing $2"; }
-    assert_contains "$HERDR_CONFIG" 'prefix = "ctrl\+k"'
-    assert_contains "$HERDR_CONFIG" '\[ui\.sidebar\.spaces\]'
-    assert_contains "$HERDR_CONFIG" '\$git_clean'
-    assert_contains "$HERDR_CONFIG" '\$git_staged'
-    assert_contains "$HERDR_CONFIG" '\$git_dirty'
-    assert_contains "$HERDR_CONFIG" '\$git_name'
-    assert_contains "$HERDR_CONFIG" '\$clock'
-    assert_contains "$HERDR_CONFIG" '#50FA7B'
-    assert_contains "$HERDR_CONFIG" '#E5A700'
-    assert_contains "$HERDR_CONFIG" '#FF5555'
-    assert_contains "$HERDR_CONFIG" '#8BE9FD'
-    # 組み込み git を載せない
-    ! rg -q '"branch"' "$HERDR_CONFIG" || fail "must not use built-in branch token"
-    ! rg -q '"git_status"' "$HERDR_CONFIG" || fail "must not use built-in git_status token"
+# Spaces 行のカスタム token（$ で始まるもの）と、updater が投稿・消去する token が一致する。
+# 片方だけ名前を変えると、サイドバーに時刻や git の状態が出なくなる。
+test_herdr_toml_spaces_show_the_updater_tokens() {
+    local repo="${TEST_ROOT}/upd-tokens"
+    make_repo "$repo"
+    local snap="${TEST_ROOT}/snapshot-tokens.json"
+    write_focused_snap "$snap" "w7" "$repo"
+    local managed shown
+    managed="$(run_updater_dry "$snap" \
+        | awk -F'\t' '$2 == "clear_token" { print $3; next } { print $2 }' | sort -u)"
+    [ -n "$managed" ] || fail "herdr-status-updater must post or clear tokens"
+    shown="$(spaces_custom_tokens | sort -u)"
+    assert_eq "$shown" "$managed" "[ui.sidebar.spaces] custom tokens must match the updater tokens"
 }
 
-test_git_core_missing_script_is_defined
+spaces_custom_tokens() {
+    python3 - "$HERDR_CONFIG" <<'PY'
+import sys
+import tomllib
+
+with open(sys.argv[1], "rb") as handle:
+    rows = tomllib.load(handle)["ui"]["sidebar"]["spaces"]["rows"]
+for row in rows:
+    for cell in row:
+        token = cell["token"] if isinstance(cell, dict) else cell
+        if token.startswith("$"):
+            print(token[1:])
+PY
+}
+
 test_git_core_states
 test_git_core_ahead_indicator
 test_updater_dry_run
@@ -278,5 +285,5 @@ test_updater_dry_run_staged
 test_updater_dry_run_dirty
 test_shorten_branch_label
 test_updater_dry_run_cwd_fallback
-test_herdr_toml
+test_herdr_toml_spaces_show_the_updater_tokens
 printf 'OK test-herdr-status (task1+2+3+4+shorten)\n'
