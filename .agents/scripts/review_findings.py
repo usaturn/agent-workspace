@@ -820,6 +820,62 @@ def _check_statement_section(problems: _Problems, value: object, reviewed_head: 
                 _text(problems, f"{where}.basis", entry["basis"])
 
 
+def _check_fix_evidence(problems: _Problems, document: Mapping[str, object]) -> None:
+    section = _object(problems, "fix_evidence", document["fix_evidence"])
+    if section is None:
+        return
+    keys = frozenset({"claims", "files"})
+    _keys(problems, "fix_evidence", section, keys, keys)
+    for group, identifier, results in (
+        ("claims", "id", ("holds", "violates", "unchecked")),
+        ("files", "path", ("passed", "failed", "not_applicable", "unchecked")),
+    ):
+        for index, value in enumerate(_items(problems, f"fix_evidence.{group}", section.get(group))):
+            where = f"fix_evidence.{group}[{index}]"
+            entry = _object(problems, where, value)
+            if entry is None:
+                continue
+            required = frozenset({identifier, "result", "basis", "checks", "findings"})
+            if group == "files":
+                required |= {"rule"}
+            _keys(problems, where, entry, required, required)
+            for key in (identifier, "basis", *(("rule",) if group == "files" else ())):
+                if key in entry:
+                    _text(problems, f"{where}.{key}", entry[key])
+            if group == "claims" and "id" in entry:
+                _pattern(problems, f"{where}.id", entry["id"], re.compile(r"C-[1-9][0-9]*"), "C-<n>")
+            _choice(problems, f"{where}.result", entry.get("result"), results)
+            _texts(problems, f"{where}.findings", entry.get("findings"))
+            checks = _items(problems, f"{where}.checks", entry.get("checks"))
+            for position, check in enumerate(checks):
+                place = f"{where}.checks[{position}]"
+                record = _object(problems, place, check)
+                if record is None:
+                    continue
+                fields = frozenset({"command", "head", "mode", "exit_code", "result", "artifact"})
+                _keys(problems, place, record, fields, fields)
+                for key in ("command", "result"):
+                    if key in record:
+                        _text(problems, f"{place}.{key}", record[key])
+                if record.get("head") != document.get("reviewed_head"):
+                    problems.add(f"{place}.head", "must equal reviewed_head")
+                _choice(problems, f"{place}.mode", record.get("mode"), ("executed", "static"))
+                code = record.get("exit_code")
+                if code is not None and type(code) is not int:
+                    problems.add(f"{place}.exit_code", "must be an integer or null")
+                if record.get("artifact") is not None:
+                    _text(problems, f"{place}.artifact", record["artifact"])
+            check_maps = [_mapping(check) for check in checks]
+            if entry.get("result") == "passed" and not any(
+                check is not None
+                and check.get("mode") == "executed"
+                and type(check.get("exit_code")) is int
+                and check["exit_code"] == 0
+                for check in check_maps
+            ):
+                problems.add(where, "passed requires executed evidence at reviewed_head")
+
+
 def _check_verified(problems: _Problems, document: Mapping[str, object]) -> None:
     keys = {
         "schema",
@@ -838,7 +894,20 @@ def _check_verified(problems: _Problems, document: Mapping[str, object]) -> None
     }
     mode = document.get("mode")
     # fix_check の有無は mode に応じて下で確かめる
-    _keys(problems, "", document, frozenset(keys | {"fix_check", "statement_candidates"}), frozenset(keys))
+    _keys(
+        problems,
+        "",
+        document,
+        frozenset(keys | {"fix_check", "statement_candidates", "fix_evidence"}),
+        frozenset(keys),
+    )
+    if "fix_evidence" in document:
+        if mode != "fix_check":
+            problems.add("fix_evidence", "allowed only when mode is fix_check")
+        else:
+            _check_fix_evidence(problems, document)
+    elif mode == "fix_check" and document.get("schema") == PROVENANCE_SCHEMA_ID:
+        problems.add("fix_evidence", "required for v2 fix_check")
     _choice(problems, "mode", mode, MODES)
     if "pr" in document:
         _check_pr(problems, document["pr"])
@@ -1041,9 +1110,50 @@ _CANDIDATE_ID = re.compile(r"S-[1-9][0-9]*")
 _CANDIDATE_PATH = re.compile(r".+:[1-9][0-9]*")
 
 
+def _check_claim_inventory(problems: _Problems, document: Mapping[str, object]) -> None:
+    fix_ids = _items(problems, "fix_ids", document.get("fix_ids"), non_empty=True)
+    _texts(problems, "fix_ids", fix_ids, non_empty=True)
+    claims = _items(problems, "claims", document.get("claims"), non_empty=True)
+    seen: set[str] = set()
+    covered: set[str] = set()
+    for index, value in enumerate(claims):
+        where = f"claims[{index}]"
+        entry = _record(
+            problems,
+            where,
+            value,
+            texts=("id", "fix_id", "claim", "source"),
+            choices={"kind": ("artifact", "behavior", "static")},
+        )
+        if entry is None:
+            continue
+        claim_id = entry.get("id")
+        _pattern(problems, f"{where}.id", claim_id, re.compile(r"C-[1-9][0-9]*"), "C-<n>")
+        if isinstance(claim_id, str):
+            if claim_id in seen:
+                problems.add(where, f"duplicate claim {claim_id}")
+            seen.add(claim_id)
+        fix_id = entry.get("fix_id")
+        if fix_id not in fix_ids:
+            problems.add(where, "claim fix_id is not in fix_ids")
+        if isinstance(fix_id, str):
+            covered.add(fix_id)
+    for fix_id in fix_ids:
+        if isinstance(fix_id, str) and fix_id not in covered:
+            problems.add("claims", f"{fix_id} has no claim")
+    files = _items(problems, "changed_files", document.get("changed_files"))
+    _texts(problems, "changed_files", files)
+    for key, values in (("fix_ids", fix_ids), ("changed_files", files)):
+        strings = [value for value in values if isinstance(value, str)]
+        if len(strings) != len(set(strings)):
+            problems.add(key, "duplicate entries")
+
+
 def _check_statement_candidates(problems: _Problems, document: Mapping[str, object]) -> None:
     keys = frozenset({"schema", "kind", "from", "to", "generated_at", "terms", "common_terms", "candidates"})
-    _keys(problems, "", document, keys, keys)
+    _keys(problems, "", document, keys | {"fix_ids", "claims", "changed_files"}, keys)
+    if any(key in document for key in ("fix_ids", "claims", "changed_files")):
+        _check_claim_inventory(problems, document)
     for key in ("from", "to"):
         if key in document:
             _pattern(problems, key, document[key], _FULL_HEAD, "a full commit hash")
@@ -1475,7 +1585,9 @@ def _word_pattern(term: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])")
 
 
-def statement_candidates(root: Path, from_rev: str, to_rev: str, *, generated_at: str) -> dict[str, Any]:
+def statement_candidates(
+    root: Path, from_rev: str, to_rev: str, *, generated_at: str, claims: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
     """修正の差分（``from_rev..to_rev``）の語で ``to_rev`` の文書を検索し、候補ファイルの文書を返す。"""
     start = _resolve(root, from_rev)
     end = _resolve(root, to_rev)
@@ -1533,7 +1645,7 @@ def statement_candidates(root: Path, from_rev: str, to_rev: str, *, generated_at
         {"id": f"S-{index}", "path": f"{path}:{number}", "terms": sorted(names), "text": _clean_text(text)}
         for index, ((path, number), (names, text)) in enumerate(sorted(by_line.items()), start=1)
     ]
-    return {
+    document: dict[str, Any] = {
         "schema": SCHEMA_ID,
         "kind": "statement_candidates",
         "from": start,
@@ -1543,6 +1655,18 @@ def statement_candidates(root: Path, from_rev: str, to_rev: str, *, generated_at
         "common_terms": common,
         "candidates": candidates,
     }
+    if claims is not None:
+        problems = _Problems()
+        _keys(problems, "claims input", claims, frozenset({"fix_ids", "claims"}), frozenset({"fix_ids", "claims"}))
+        paths = _git_output(root, "diff", "--no-renames", "--name-only", "-z", start, end, "--").split("\0")
+        document.update(
+            fix_ids=claims.get("fix_ids"),
+            claims=claims.get("claims"),
+            changed_files=sorted(path for path in paths if path),
+        )
+        _check_claim_inventory(problems, document)
+        problems.raise_if_any()
+    return document
 
 
 def check_statement_judgments(document: Mapping[str, Any], candidates: Mapping[str, Any]) -> None:
@@ -1588,7 +1712,63 @@ def check_statement_judgments(document: Mapping[str, Any], candidates: Mapping[s
     for candidate_id, count in judged.items():
         if count > 1:
             problems.add("statement_candidates.judgments", f"{candidate_id} is judged more than once")
+    if "fix_evidence" in document:
+        _check_evidence_judgments(problems, document, candidates)
     problems.raise_if_any()
+
+
+def _check_evidence_judgments(problems: _Problems, document: Mapping[str, Any], candidates: Mapping[str, Any]) -> None:
+    if not all(key in candidates for key in ("fix_ids", "claims", "changed_files")):
+        problems.add("fix_evidence", "candidate inventory requires fix_ids, claims and changed_files")
+        return
+    if set(candidates["fix_ids"]) != set(document["fix_check"]["fix_ids"]):
+        problems.add("fix_evidence", "inventory fix_ids must equal fix_check.fix_ids")
+    confirmed = {finding["id"] for finding in document["findings"] if finding["verdict"] == "confirmed"}
+    remaining = {item["target"] for item in document["coverage"]["remaining"]}
+    claims = {claim["id"]: claim for claim in candidates["claims"]}
+    for group, identifier, expected, prefix in (
+        ("claims", "id", set(claims), "claim"),
+        ("files", "path", set(candidates["changed_files"]), "file"),
+    ):
+        judged: dict[str, int] = {}
+        for index, entry in enumerate(document["fix_evidence"][group]):
+            where = f"fix_evidence.{group}[{index}]"
+            key = entry[identifier]
+            judged[key] = judged.get(key, 0) + 1
+            if key not in expected:
+                problems.add(where, f"{key} is not in inventory")
+            if any(finding not in confirmed for finding in entry["findings"]):
+                problems.add(where, "findings must reference a confirmed finding")
+            if entry["result"] in ("violates", "failed") and not entry["findings"]:
+                problems.add(where, "requires a confirmed finding")
+            if entry["result"] == "unchecked" and f"{prefix}:{key}" not in remaining:
+                problems.add(where, f"{prefix}:{key} must be in coverage.remaining")
+            if entry["result"] in ("holds", "passed"):
+                checks = entry["checks"]
+                if not checks or any(check["exit_code"] != 0 for check in checks):
+                    problems.add(where, "success requires executed evidence or static checks with exit_code 0")
+                claim = claims.get(key) if group == "claims" else None
+                if (
+                    claim is not None
+                    and claim["kind"] != "static"
+                    and not any(
+                        check["mode"] == "executed"
+                        and check["exit_code"] == 0
+                        and (claim["kind"] != "artifact" or check["artifact"] is not None)
+                        for check in checks
+                    )
+                ):
+                    problems.add(
+                        where,
+                        "artifact/behavior success requires executed evidence; "
+                        "artifacts need a generated result and predicate",
+                    )
+        for key in expected:
+            if key not in judged:
+                problems.add(f"fix_evidence.{group}", f"{key} is not judged")
+        for key, count in judged.items():
+            if count > 1:
+                problems.add(f"fix_evidence.{group}", f"{key} is judged more than once")
 
 
 def _write_atomically(path: Path, value: object) -> None:
@@ -2024,6 +2204,9 @@ def _parser() -> argparse.ArgumentParser:
     candidates_command.add_argument("--from", dest="from_rev", required=True, help="push 済みの PR head")
     candidates_command.add_argument("--to", dest="to_rev", required=True, help="確かめるローカルの HEAD")
     candidates_command.add_argument("--output", type=Path, required=True)
+    candidates_command.add_argument(
+        "--claims", type=Path, help="fix_ids と列挙済みclaimsのJSON。全変更ファイルも列挙する"
+    )
     stats_command = commands.add_parser("stats", help="確認済みの一覧からレビュアーごとの精度を集計する")
     stats_command.add_argument("directories", type=Path, nargs="+")
     stats_command.add_argument("--records", type=Path, help="review_records.py fold の出力")
@@ -2055,7 +2238,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             check_pair(args.markdown.read_text(encoding="utf-8"), candidates)
         elif args.command == "statement-candidates":
             generated_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-            document = statement_candidates(args.root, args.from_rev, args.to_rev, generated_at=generated_at)
+            claims = None
+            if args.claims is not None:
+                raw = _read_json(args.claims)
+                if not isinstance(raw, dict):
+                    raise FindingsError(["claims input: must be an object"])
+                claims = cast(dict[str, Any], raw)
+            document = statement_candidates(
+                args.root, args.from_rev, args.to_rev, generated_at=generated_at, claims=claims
+            )
             validate_document(document)
             _write_atomically(args.output, document)
             summary = {
