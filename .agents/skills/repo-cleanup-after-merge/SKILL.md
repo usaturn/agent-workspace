@@ -328,4 +328,4 @@ ls -la --time-style=long-iso "$(uv run --no-project python .agents/scripts/agent
 ## ランタイムごとの違い
 
 - Claude Code では、ユーザー確認（手順 6 の上書きの確認、手順 10 のゲート B、手順 11 の `tmp/agents/` の削除）に `AskUserQuestion` を使う
-- frontmatter の `allowed-tools` は Claude Code が読む許可の一覧であり、ほかのランタイムは読まない
+- frontmatter の `allowed-tools` の値は Claude Code の許可の一覧の書式で書いている。Claude Code は、ここに挙げたツールを許可の確認なしで実行する。Devin も同じ値を読み、自分のツール名と一致する名前だけを自動で承認する（このスキルでは read・grep・glob。`devin skills show repo-cleanup-after-merge` で確かめた）。どちらのランタイムも、一覧に無いツールを使えなくするわけではない。ほかのランタイムでの扱いは確認していない

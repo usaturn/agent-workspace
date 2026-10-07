@@ -96,7 +96,10 @@ handoff はエージェント間で作業を移す。引き継ぎ先のエージ
   - **Bash の heredoc で書いたファイルは file-history に載らない。** `Write` / `Edit` を経ていないファイルはスナップショットに現れず `sources.plan_files` に出てこない。Spec をシェル経由で作ったなら手で `sources.spec` に書く。
   - **サブエージェント（Agent ツール）に委譲した作業の根拠は、このセッションのログにしか無い。** サブエージェントの最終レポートはユーザにも次のエージェントにも見えない。使った判断は `decisions` と `verification.evidence` に転記する。
   - **`git` は `project_dir` を見る。** 親チェックアウトが `origin/main` の detached HEAD であれば、実作業ブランチではなくそれが記録される。手で直す。
-- frontmatter の `allowed-tools` は Claude Code が読む許可の一覧であり、ほかのランタイムは読まない。
+
+### frontmatter の `allowed-tools`
+
+`allowed-tools` の値は Claude Code の許可の一覧の書式で書いている。Claude Code は、ここに挙げたツールを許可の確認なしで実行する。Devin も同じ値を読み、自分のツール名と一致する名前だけを自動で承認する（このスキルでは read・grep・glob。`devin skills show agent-handoff` で確かめた）。どちらのランタイムも、一覧に無いツールを使えなくするわけではない。ほかのランタイムでの扱いは確認していない。
 
 ### ほかのランタイム
 
