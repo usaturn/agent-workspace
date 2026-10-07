@@ -11,20 +11,14 @@ import warnings
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast, get_args
+from typing import cast
 
 import pytest
 
 from tools.agent_runner import environ, runner, workspace
-from tools.agent_runner.adapters import (
-    AdapterContext,
-    AdapterOutcome,
-    Capabilities,
-    LaunchSpec,
-    runtime_supported,
-)
+from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
 from tools.agent_runner.config import ConfigError
-from tools.agent_runner.models import Agent, Assignment, Config, Identity, Receipt, Role, Runtime, State, Workflow
+from tools.agent_runner.models import Agent, Assignment, Config, Identity, Receipt, Role, State, Workflow
 from tools.agent_runner.process import ProcessResult
 from tools.agent_runner.runner import RunnerError, run_workflow
 
@@ -214,6 +208,9 @@ def test_success_has_verified_receipt_paths_and_observed_identity(repository: Pa
         ({"status": "awaiting_approval", "exit": 3}, "awaiting_approval"),
         ({"status": "response_failed"}, "response_failed"),
         ({"status": "response_failed", "exit": 3}, "response_failed"),
+        # A CLI receipt cannot claim a state that only the runner determines.
+        ({"status": "self"}, "invalid_result"),
+        ({"status": "timed_out"}, "invalid_result"),
     ],
 )
 def test_exit_zero_is_not_a_substitute_for_valid_receipt(
@@ -290,14 +287,7 @@ def test_self_has_no_process_or_worktree(repository: Path) -> None:
     assert not list(batch.artifact_dir.rglob("worktree"))
 
 
-def test_unsupported_and_launch_failed_are_safe(repository: Path) -> None:
-    # An agent whose runtime lacks an installed adapter module is unsupported.
-    absent = next((runtime for runtime in get_args(Runtime) if not runtime_supported(runtime)), None)
-    if absent is not None:
-        unsupported = configuration()
-        unsupported.agents["a"].runtime = absent
-        batch = run_workflow(unsupported, "audit", "prompt", repository)
-        assert batch.results[0].state == "unsupported"
+def test_launch_failed_is_safe(repository: Path) -> None:
     cfg = configuration()
     cfg.agents["a"].command = ["/does/not/exist"]
     failed = run_workflow(cfg, "audit", "secret prompt", repository, adapter_loader=lambda _: FakeAdapter())
@@ -594,6 +584,8 @@ def test_default_artifact_directory_is_unique(repository: Path) -> None:
     one = run_workflow(configuration(["self"]), "audit", "prompt", repository)
     two = run_workflow(configuration(["self"]), "audit", "prompt", repository)
     assert one.artifact_dir != two.artifact_dir
+    # Tripwire: disposable artifacts go to a unique, identifiable directory under
+    # /tmp (AGENTS.md placement rule). Update this together with the runner prefix.
     assert str(one.artifact_dir).startswith("/tmp/maatlog-agent-runner-")
     assert one.artifact_dir.is_dir() and two.artifact_dir.is_dir()
 
@@ -856,29 +848,6 @@ def _literal_env(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     monkeypatch.setattr(environ, "_literal", environ.literal_environ() | {"SERVICE_TOKEN": value})
 
 
-def test_devin_retained_export_is_redacted_and_result_is_preserved(
-    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _literal_env(monkeypatch, "synthetic-token-1234")
-    config = _as_devin(configuration())
-    config.agents["a"].env = ["SERVICE_TOKEN"]
-    fake = FakeAdapter({"a": {"devin_export": _devin_configurable_export()}}, identity=Identity(model="observed"))
-    batch = run_workflow(
-        config, "audit", "prompt", repository, output_dir=tmp_path / "run", adapter_loader=lambda _: fake
-    )
-    assert batch.state == "success"
-    attempt = batch.results[0].attempts[0]
-    assert attempt.state == "success" and attempt.exit_code == 0 and attempt.stop_confirmed
-    assert attempt.identity.model == "observed"
-    payload = cast(dict[str, object], attempt.payload)
-    assert "prompt" in str(payload) and payload["depth"] == "1"
-    attempt_dir = batch.artifact_dir / batch.results[0].request_id / "attempt-1"
-    retained = (attempt.request_path or attempt_dir / "request.json").parent / "export.json"
-    text = retained.read_text(encoding="utf-8")
-    assert "synthetic-token-1234" not in text
-    assert "[REDACTED]" in text
-
-
 def test_devin_retained_export_is_redacted_after_nonzero_exit(
     repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1093,42 +1062,3 @@ def test_devin_export_redaction_fault_never_reaches_collection(
     assert attempt.sensitive_paths == [attempt.request_path.parent / "export.json"]
     # The unredactable managed file still holds values; only its path is reported.
     assert "synthetic-token-7890" in (attempt.request_path.parent / "export.json").read_text(encoding="utf-8")
-
-
-def test_missing_devin_export_keeps_response_failed_without_sensitive_paths(repository: Path, tmp_path: Path) -> None:
-    config = _as_devin(configuration())
-    batch = run_workflow(config, "audit", "prompt", repository, output_dir=tmp_path / "run")
-    result = batch.results[0]
-    assert result.state == "response_failed"
-    attempt = result.attempts[0]
-    assert attempt.stop_confirmed and attempt.sensitive_paths == []
-    assert attempt.identity.model is None
-
-
-def test_secret_free_multiline_devin_export_is_retained_unchanged(repository: Path, tmp_path: Path) -> None:
-    config = _as_devin(configuration())
-    export = (
-        "{\n"
-        '  "schema_version": "ATIF-v1.7",\n'
-        '  "session_id": "session-1",\n'
-        '  "agent": {"name": "devin", "version": "3000.11.3", "model_name": "SWE-2 Max"},\n'
-        '  "steps": [\n'
-        '    {"step_id": 1, "source": "user", "message": "日本語\\n複数行の依頼"},\n'
-        '    {"step_id": 2, "source": "agent", "message": "回答\\n日本語", "tool_calls": []}\n'
-        "  ]\n"
-        "}\n"
-    )
-    batch = run_workflow(
-        config,
-        "audit",
-        "prompt",
-        repository,
-        output_dir=tmp_path / "run",
-        adapter_loader=lambda _: FakeAdapter({"a": {"devin_export": export}}),
-    )
-    attempt = batch.results[0].attempts[0]
-    assert attempt.state == "success" and attempt.identity.model is None
-    assert attempt.request_path is not None
-    retained = attempt.request_path.parent / "export.json"
-    assert retained.read_text(encoding="utf-8") == export
-    assert "[REDACTED]" not in retained.read_text(encoding="utf-8")

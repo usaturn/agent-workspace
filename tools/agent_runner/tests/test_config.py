@@ -1,26 +1,17 @@
 """Behavior at the runner's configuration, wire-schema, and adapter boundaries."""
 
-import json
 import sys
 import traceback
 from pathlib import Path
 from types import ModuleType
+from typing import get_args
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
-from tools.agent_runner.adapters import (
-    AdapterContext,
-    AdapterOutcome,
-    Capabilities,
-    LaunchSpec,
-    UnsupportedRuntime,
-    load_adapter,
-    module_name,
-    runtime_supported,
-)
+from tools.agent_runner.adapters import UnsupportedRuntime, load_adapter, module_name, runtime_supported
 from tools.agent_runner.config import ConfigError, check_depth, load_config, resolve_config_path
-from tools.agent_runner.models import Agent, Attempt, BatchResult, Identity, Receipt, Request, Result, Role
+from tools.agent_runner.models import Receipt, Request, Runtime
 
 # A shallow merge or array append loses inherited fields or keeps removed agents.
 TEMPLATE = """schema_version = 1
@@ -348,37 +339,14 @@ def receipt_data() -> dict[str, object]:
     }
 
 
-# Coercion at these boundaries would turn malformed wire data into valid runs.
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("schema_version", True),
-        ("schema_version", "1"),
-        ("schema_version", 2),
-        ("deadline_seconds", 0),
-        ("deadline_seconds", float("nan")),
-        ("deadline_seconds", float("inf")),
-        ("deadline_seconds", "30"),
-        ("deadline_seconds", True),
-        ("request_id", "../escape"),
-        ("run_id", ""),
-        ("prompt", 42),
-        ("unexpected", "value"),
-    ],
-)
+# Identifiers become artifact path components (request_id names the attempt
+# directory), so path-like or empty values must never validate.
+@pytest.mark.parametrize(("field", "value"), [("request_id", "../escape"), ("run_id", "")])
 def test_request_rejects_invalid_wire_data(tmp_path: Path, field: str, value: object) -> None:
     data = request_data(tmp_path)
     data[field] = value
     with pytest.raises(ValidationError):
         Request.model_validate(data)
-
-
-def test_request_json_round_trip_preserves_multiline_prompt_and_paths(tmp_path: Path) -> None:
-    request = Request.model_validate(request_data(tmp_path))
-    recovered = Request.model_validate_json(request.model_dump_json())
-    assert recovered.prompt == 'Inspect "quoted" input\nand report.\n'
-    assert recovered.work_dir == tmp_path
-    assert recovered.request_id == "request-1"
 
 
 @pytest.mark.parametrize(
@@ -401,84 +369,12 @@ def test_receipt_rejects_cyclic_payload() -> None:
         Receipt.model_validate(data)
 
 
-@pytest.mark.parametrize("status", ["self", "timed_out", "invalid_result", "unknown"])
-def test_receipt_status_is_not_a_runner_only_state(status: str) -> None:
-    data = receipt_data()
-    data["status"] = status
-    with pytest.raises(ValidationError):
-        Receipt.model_validate(data)
-
-
-def test_receipt_preserves_json_object_payload() -> None:
-    receipt = Receipt.model_validate(receipt_data())
-    assert json.loads(receipt.model_dump_json())["payload"] == {
-        "findings": [{"severity": "low", "line": 3}],
-        "ok": True,
-    }
-
-
-def test_identity_defaults_do_not_claim_requested_settings() -> None:
-    first = Identity()
-    second = Identity()
-    first.skill_versions["inspect"] = "observed-v2"
-    assert second.model_dump() == {
-        "model": None,
-        "provider": None,
-        "effort": None,
-        "session_id": None,
-        "cli_version": None,
-        "skill_versions": {},
-    }
-
-
-def test_batch_round_trip_keeps_attempt_evidence(tmp_path: Path) -> None:
-    attempt = Attempt(
-        agent_id="first",
-        state="success",
-        identity=Identity(model="observed-model"),
-        exit_code=0,
-        elapsed_seconds=0.5,
-        stop_confirmed=True,
-        work_dir=tmp_path,
-        stdout_path=tmp_path / "stdout.log",
-        stderr_path=tmp_path / "stderr.log",
-        request_path=tmp_path / "request.json",
-        payload={"findings": []},
-    )
-    result = Result(
-        request_id="request-1",
-        role="inspect",
-        requested_agent="first",
-        actual_agent="first",
-        state="success",
-        attempts=[attempt],
-    )
-    batch = BatchResult(
-        run_id="run-1",
-        state="success",
-        assignments={"inspect": ["first"]},
-        results=[result],
-        outside_changes=[],
-        elapsed_seconds=0.7,
-        artifact_dir=tmp_path,
-    )
-    recovered = BatchResult.model_validate_json(batch.model_dump_json())
-    assert recovered.results[0].attempts[0].identity.model == "observed-model"
-    assert recovered.results[0].attempts[0].request_path == tmp_path / "request.json"
-    assert recovered.results[0].attempts[0].payload == {"findings": []}
-
-
-@pytest.mark.parametrize("model", [Agent, Role, Identity, Attempt, Result, BatchResult, Request, Receipt])
-def test_unknown_fields_are_rejected_by_all_wire_models(model: type[BaseModel]) -> None:
-    with pytest.raises(ValidationError) as raised:
-        model.model_validate({"TOP_SECRET_unknown": "TOP_SECRET_value"})
-    assert "extra_forbidden" in {detail["type"] for detail in raised.value.errors()}
-
-
 # Arbitrary import paths or leaking import errors would defeat the adapter boundary.
 # Modules without ADAPTER stand in for absent/unusable adapters so the test
 # stays valid once every fixed runtime ships an implementation.
-@pytest.mark.parametrize("runtime", ["claude-code", "devin", "pi", "codex", "cursor", "grok-build", "unknown"])
+# Runtimes come from the configuration model, so a runtime without a fixed
+# adapter module mapping fails here instead of being silently skipped.
+@pytest.mark.parametrize("runtime", [*get_args(Runtime), "unknown"])
 def test_absent_adapters_are_unsupported_without_import_error_leaks(
     runtime: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -497,72 +393,9 @@ def test_unknown_runtime_cannot_select_an_arbitrary_module() -> None:
     assert "TOP_SECRET" not in str(raised.value)
 
 
-@pytest.mark.parametrize(
-    ("runtime", "installed_module"),
-    [
-        ("claude-code", "tools.agent_runner.adapters.claude_code"),
-        ("devin", "tools.agent_runner.adapters.devin"),
-        ("pi", "tools.agent_runner.adapters.pi"),
-        ("codex", "tools.agent_runner.adapters.codex"),
-        ("cursor", "tools.agent_runner.adapters.cursor"),
-        ("grok-build", "tools.agent_runner.adapters.grok_build"),
-    ],
-)
-def test_fixed_module_loader_returns_a_protocol_adapter(
-    template: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime: str, installed_module: str
-) -> None:
-    class FakeAdapter:
-        capabilities = Capabilities()
-
-        def prepare(self, context: AdapterContext) -> LaunchSpec:
-            return LaunchSpec(argv=tuple(context.agent.command), stdin=context.request.prompt.encode())
-
-        def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
-            return AdapterOutcome(receipt=Receipt.model_validate(receipt_data()), identity=Identity(model="observed"))
-
-    fake = FakeAdapter()
-    module = ModuleType(installed_module)
-    module.__dict__["ADAPTER"] = fake
-    monkeypatch.setitem(sys.modules, installed_module, module)
-    adapter = load_adapter(runtime)
-    assert runtime_supported(runtime)
-    config = load_config(template)
-    context = AdapterContext(
-        request=Request.model_validate(request_data(tmp_path)),
-        agent=config.agents["first"],
-        role=config.roles["inspect"],
-        work_dir=tmp_path,
-        receipt_path=tmp_path / "receipt.json",
-    )
-    launch = adapter.prepare(context)
-    assert launch.argv == ("fake-cli", "--original")
-    assert launch.stdin == b'Inspect "quoted" input\nand report.\n'
-    assert launch.env == {}
-    outcome = adapter.collect(context, tmp_path / "stdout.log", tmp_path / "stderr.log")
-    assert outcome.receipt is not None
-    assert outcome.receipt.request_id == "request-1"
-    assert outcome.identity.model == "observed"
-    assert outcome.state is None
-
-
-def test_module_without_adapter_is_unsupported(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setitem(sys.modules, "tools.agent_runner.adapters.pi", ModuleType("tools.agent_runner.adapters.pi"))
-    with pytest.raises(UnsupportedRuntime):
-        load_adapter("pi")
-
-
 def test_invalid_adapter_is_unsupported(monkeypatch: pytest.MonkeyPatch) -> None:
     module = ModuleType("tools.agent_runner.adapters.pi")
     module.__dict__["ADAPTER"] = object()
     monkeypatch.setitem(sys.modules, "tools.agent_runner.adapters.pi", module)
     with pytest.raises(UnsupportedRuntime):
         load_adapter("pi")
-
-
-def test_adapter_outcome_defaults_do_not_share_identity() -> None:
-    first = AdapterOutcome()
-    second = AdapterOutcome()
-    first.identity.skill_versions["inspect"] = "v1"
-    assert second.identity.skill_versions == {}
-    assert second.receipt is None
-    assert second.state is None

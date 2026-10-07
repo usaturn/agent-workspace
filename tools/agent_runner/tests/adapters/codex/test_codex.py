@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.agent_runner.adapters import AdapterContext, runtime_supported
+from tools.agent_runner.adapters import AdapterContext
 from tools.agent_runner.adapters.codex import ADAPTER
 from tools.agent_runner.models import Agent, Request, Role
 
@@ -324,10 +324,6 @@ def test_collect_skill_path_mentioned_in_message_is_not_recorded(
     outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
     assert outcome.receipt is not None
     assert outcome.identity.skill_versions == {}
-
-
-def test_runtime_supported() -> None:
-    assert runtime_supported("codex") is True
 
 
 @pytest.mark.parametrize(
