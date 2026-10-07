@@ -38,14 +38,21 @@ identity
   ``sessions/**/rollout-*<session_id>.jsonl`` を探し、レコードの
   ``payload.cli_version`` / ``model_provider`` / ``model`` / ``effort`` の
   実測値を使う。ファイルが無ければ null のまま。
-- ``skill_versions`` … stdout と rollout 本文中の ``**/skills/**/SKILL.md``
-  パスを拾い、実在ファイルの SHA-256 を記録する。
+- ``skill_versions`` … ``item.completed`` の ``command_execution`` が
+  ``status: completed``・``exit_code: 0`` で終了した読み込みだけを記録する。
+  対象は単一の絶対パスを読む ``cat <path>`` と、実機で観測した
+  ``/bin/bash -lc 'cat <path>'``。``**/skills/**/SKILL.md`` が実在すれば
+  SHA-256 を記録する。開始イベント、失敗、本文や ``echo`` による言及、
+  rollout のツール呼び出し引数・``parsed_cmd`` だけでは読み込み成功と判断しない。
 
 認証と失敗
 ----------
 
 - 未ログイン時は ``not logged in`` / ``login`` 系の文言が stderr に出て
   非零終了 → ``awaiting_authentication``。
+- 認証・承認系の文言判定は、stderr・JSON を解釈できない stdout 行・
+  ``error``/``turn.failed`` イベントにだけ適用する。イベントとして解釈できた
+  応答本文やツール出力の文言では失敗扱いしない。
 - 承認待ちは ``-s read-only`` の限り発生しない。approval フラグは使わない。
 
 実機 run（実行器経由、読み取り専用）
@@ -65,7 +72,8 @@ identity
 
 - rollout ファイルが見つからない環境（別 HOME、後片付け済み等）では
   model/provider/effort/cli_version は null になる。推測で埋めない。
-- ``skill_versions`` は出力にパスが現れた SKILL.md のみ。
-  出力に現れなければ空 map。
+- ``skill_versions`` は対応する単純な ``cat`` の成功が観測できた SKILL.md のみ。
+  複合コマンド、オプション、シェル展開や成功不明の呼び出しは解析せず、版を記録しない。
+  読み込み成功を観測できなければ空 map。
 - ``-c model_reasoning_effort=...`` の受理は rollout の ``effort`` でしか確認できない。
 

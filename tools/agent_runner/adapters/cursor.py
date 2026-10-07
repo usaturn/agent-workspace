@@ -52,7 +52,6 @@ def _json_object(text: str) -> dict[str, object] | None:
         if isinstance(whole, dict) and whole:
             return cast(dict[str, object], whole)
     decoder = json.JSONDecoder()
-    found: dict[str, object] | None = None
     for index, character in enumerate(text):
         if character != "{":
             continue
@@ -61,21 +60,64 @@ def _json_object(text: str) -> dict[str, object] | None:
         except json.JSONDecodeError:
             continue
         if isinstance(value, dict) and value:
-            found = cast(dict[str, object], value)
-    return found
+            return cast(dict[str, object], value)
+    return None
+
+
+def _successful_read_paths(event: dict[str, object]) -> list[str]:
+    """Use the returned path of an observed successful readToolCall completion."""
+    if event.get("type") != "tool_call" or event.get("subtype") != "completed":
+        return []
+    tool_call = event.get("tool_call")
+    if not isinstance(tool_call, dict):
+        return []
+    read = cast(dict[str, object], tool_call).get("readToolCall")
+    if not isinstance(read, dict):
+        return []
+    result = cast(dict[str, object], read).get("result")
+    if not isinstance(result, dict):
+        return []
+    read_result = cast(dict[str, object], result)
+    success = read_result.get("success")
+    if "error" in read_result or not isinstance(success, dict):
+        return []
+    path = cast(dict[str, object], success).get("path")
+    return [path] if isinstance(path, str) else []
 
 
 def _skill_versions(text: str) -> dict[str, str]:
     versions: dict[str, str] = {}
-    for match in _SKILL_FILE.finditer(text):
-        path = Path(match.group(1))
-        if not path.is_file():
+    for line in text.splitlines():
+        event = _event(line)
+        if event is None:
             continue
-        try:
-            versions.setdefault(path.parent.name, hashlib.sha256(path.read_bytes()).hexdigest())
-        except OSError:
-            continue
+        for string in _successful_read_paths(event):
+            if not _SKILL_FILE.fullmatch(string):
+                continue
+            path = Path(string)
+            if not path.is_file():
+                continue
+            try:
+                versions.setdefault(path.parent.name, hashlib.sha256(path.read_bytes()).hexdigest())
+            except OSError:
+                continue
     return versions
+
+
+def _diagnostics(stdout: str, stderr: str) -> str:
+    """CLI-emitted diagnostics: stderr, non-JSON stdout lines, and failure events."""
+    parts = [stderr]
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        event = _event(line)
+        if (
+            event is None
+            or event.get("type") == "error"
+            or (event.get("type") == "result" and event.get("is_error") is True)
+        ):
+            parts.append(line)
+    return "\n".join(parts)
 
 
 class _CursorAdapter:
@@ -110,9 +152,10 @@ class _CursorAdapter:
         def failed(state: State) -> AdapterOutcome:
             return AdapterOutcome(identity=identity, state=state)
 
-        if _AUTHENTICATION.search(stdout) or _AUTHENTICATION.search(stderr):
+        diagnostics = _diagnostics(stdout, stderr)
+        if _AUTHENTICATION.search(diagnostics):
             return failed("awaiting_authentication")
-        if _APPROVAL.search(stdout) or _APPROVAL.search(stderr):
+        if _APPROVAL.search(diagnostics):
             return failed("awaiting_approval")
 
         result: str | None = None

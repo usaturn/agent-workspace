@@ -38,14 +38,21 @@ identity
 - ``session_id`` / ``model`` … ``system.init`` イベントの値。
 - ``provider`` / ``effort`` / ``cli_version`` … イベントに出ないため常に null。
   CLI 版は ``agent --version`` でしか取れず、adapter は推測しない。
-- ``skill_versions`` … stdout の ``**/skills/**/SKILL.md`` パスを拾い、
-  実在ファイルの SHA-256 を記録する。
+- ``skill_versions`` … ``tool_call`` の ``subtype: completed`` にある
+  ``readToolCall.result.success.path`` を読み込み成功の観測として使う。
+  返されたパス全体が ``**/skills/**/SKILL.md`` に一致し、実在すれば SHA-256 を記録する。
+  開始イベント、``args.path`` だけの呼び出し、失敗結果、メッセージ本文・
+  prompt echo の構造化フィールド・shell コマンドへの言及では記録しない。
+  対応する読み込み成功が観測できなければ空 map。
 
 認証と失敗
 ----------
 
 - 未ログインは ``not logged in`` / login 系文言 → ``awaiting_authentication``。
 - ``Workspace Trust Required`` / trust 要求 → ``awaiting_approval``。
+- 文言判定は、stderr・JSON を解釈できない stdout 行・``error`` イベント・
+  ``is_error`` の ``result`` イベントにだけ適用する。イベントとして解釈できた
+  応答本文や prompt の echo の文言では失敗扱いしない。
 - モデル側の拒否（``is_error: false`` だが拒否文を返す）は成功扱いせず、
   result が要求 JSON 形状を満たさなければ response_failed。
 

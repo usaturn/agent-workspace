@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 from pathlib import Path
 from typing import cast
 
@@ -52,7 +53,6 @@ def _json_object(text: str) -> dict[str, object] | None:
         if isinstance(whole, dict) and whole:
             return cast(dict[str, object], whole)
     decoder = json.JSONDecoder()
-    found: dict[str, object] | None = None
     for index, character in enumerate(text):
         if character != "{":
             continue
@@ -61,22 +61,66 @@ def _json_object(text: str) -> dict[str, object] | None:
         except json.JSONDecodeError:
             continue
         if isinstance(value, dict) and value:
-            found = cast(dict[str, object], value)
-    return found
+            return cast(dict[str, object], value)
+    return None
+
+
+def _successful_read_paths(event: dict[str, object]) -> list[str]:
+    """Recognize successful simple cat commands, including the observed bash wrapper."""
+    if event.get("type") != "item.completed":
+        return []
+    item = event.get("item")
+    if not isinstance(item, dict):
+        return []
+    entry = cast(dict[str, object], item)
+    if entry.get("type") != "command_execution" or entry.get("status") != "completed" or entry.get("exit_code") != 0:
+        return []
+    command = entry.get("command")
+    if not isinstance(command, str):
+        return []
+    try:
+        words = shlex.split(command)
+        if len(words) == 3 and words[:2] == ["/bin/bash", "-lc"]:
+            words = shlex.split(words[2])
+    except ValueError:
+        return []
+    # Deliberately do not interpret compound commands, options or shell expansions.
+    if len(words) != 2 or words[0] != "cat" or not _SKILL_FILE.fullmatch(words[1]):
+        return []
+    if any(character in words[1] for character in "$`*?[]{}~;|&()<>"):
+        return []
+    return [words[1]]
 
 
 def _skill_versions(*texts: str) -> dict[str, str]:
     versions: dict[str, str] = {}
     for text in texts:
-        for match in _SKILL_FILE.finditer(text):
-            path = Path(match.group(1))
-            if not path.is_file():
+        for line in text.splitlines():
+            event = _event(line)
+            if event is None:
                 continue
-            try:
-                versions.setdefault(path.parent.name, hashlib.sha256(path.read_bytes()).hexdigest())
-            except OSError:
-                continue
+            for string in _successful_read_paths(event):
+                for match in _SKILL_FILE.finditer(string):
+                    path = Path(match.group(1))
+                    if not path.is_file():
+                        continue
+                    try:
+                        versions.setdefault(path.parent.name, hashlib.sha256(path.read_bytes()).hexdigest())
+                    except OSError:
+                        continue
     return versions
+
+
+def _diagnostics(stdout: str, stderr: str) -> str:
+    """CLI-emitted diagnostics: stderr, non-JSON stdout lines, and failure events."""
+    parts = [stderr]
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        event = _event(line)
+        if event is None or event.get("type") in {"error", "turn.failed"}:
+            parts.append(line)
+    return "\n".join(parts)
 
 
 def _rollout(session_id: str | None) -> str:
@@ -150,7 +194,7 @@ class _CodexAdapter:
         def failed(state: State) -> AdapterOutcome:
             return AdapterOutcome(identity=identity, state=state)
 
-        if _AUTHENTICATION.search(stdout) or _AUTHENTICATION.search(stderr):
+        if _AUTHENTICATION.search(_diagnostics(stdout, stderr)):
             return failed("awaiting_authentication")
         if any(e.get("type") in {"error", "turn.failed"} for e in events):
             return failed("response_failed")

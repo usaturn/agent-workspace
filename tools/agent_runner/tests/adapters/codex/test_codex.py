@@ -203,6 +203,41 @@ def test_collect_embedded_json_object_is_extracted(tmp_path: Path, monkeypatch: 
     assert outcome.receipt.payload == {"k": "v", "n": 2}
 
 
+def test_collect_nested_json_object_returns_outer_object(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "missing"))
+    text = 'Here is the result:\n```json\n{"findings": [{"id": "F1"}], "count": 1}\n```\nDone.'
+    stdout = _stdout_events(
+        tmp_path,
+        {"type": "item.completed", "item": {"type": "agent_message", "text": text}},
+    )
+    outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+    assert outcome.receipt is not None
+    assert outcome.receipt.payload == {"findings": [{"id": "F1"}], "count": 1}
+
+
+def test_collect_authentication_words_in_output_do_not_fail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "missing"))
+    stdout = _stdout_events(
+        tmp_path,
+        {
+            "type": "item.completed",
+            "item": {
+                "type": "command_execution",
+                "command": "curl -sI https://api.example.com/",
+                "aggregated_output": "HTTP/1.1 401 Unauthorized\nlogin required\n",
+            },
+        },
+        {
+            "type": "item.completed",
+            "item": {"type": "agent_message", "text": '{"finding": "API returns 401 Unauthorized without token"}'},
+        },
+    )
+    outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+    assert outcome.state is None
+    assert outcome.receipt is not None
+    assert outcome.receipt.payload == {"finding": "API returns 401 Unauthorized without token"}
+
+
 def test_collect_identity_fields_stay_null_without_rollout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "missing"))
     monkeypatch.delenv("HOME", raising=False)
@@ -218,18 +253,26 @@ def test_collect_identity_fields_stay_null_without_rollout(tmp_path: Path, monke
     assert outcome.identity.cli_version is None
 
 
-def test_collect_skill_versions_hash_read_skill_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_collect_skill_versions_hash_successfully_read_skill_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     skill = tmp_path / "skills" / "pr-review"
     skill.mkdir(parents=True)
     skill_md = skill / "SKILL.md"
     skill_md.write_text("skill body", encoding="utf-8")
     thread_id = "t-skill"
     home = tmp_path / "codex-home"
+    mentioned = tmp_path / "skills" / "mentioned-only"
+    mentioned.mkdir(parents=True)
+    (mentioned / "SKILL.md").write_text("mentioned body", encoding="utf-8")
     _rollout(
         home,
         thread_id,
         [
-            {"type": "response_item", "payload": {"type": "message", "content": [{"text": f"read {skill_md}"}]}},
+            {
+                "type": "response_item",
+                "payload": {"type": "message", "content": [{"text": f"see {mentioned / 'SKILL.md'}"}]},
+            },
             {"type": "turn_context", "payload": {"model": "m1"}},
         ],
     )
@@ -237,6 +280,16 @@ def test_collect_skill_versions_hash_read_skill_files(tmp_path: Path, monkeypatc
     stdout = _stdout_events(
         tmp_path,
         {"type": "thread.started", "thread_id": thread_id},
+        {
+            "type": "item.completed",
+            "item": {
+                "type": "command_execution",
+                "command": f"/bin/bash -lc 'cat {skill_md}'",
+                "aggregated_output": "skill body",
+                "exit_code": 0,
+                "status": "completed",
+            },
+        },
         {"type": "item.completed", "item": {"type": "agent_message", "text": '{"a": 1}'}},
     )
     outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
@@ -244,5 +297,129 @@ def test_collect_skill_versions_hash_read_skill_files(tmp_path: Path, monkeypatc
     assert outcome.identity.skill_versions == {"pr-review": expected}
 
 
+def test_collect_skill_path_mentioned_in_message_is_not_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    skill = tmp_path / "skills" / "pr-review"
+    skill.mkdir(parents=True)
+    skill_md = skill / "SKILL.md"
+    skill_md.write_text("skill body", encoding="utf-8")
+    thread_id = "t-mention"
+    home = tmp_path / "codex-home"
+    _rollout(
+        home,
+        thread_id,
+        [
+            {"type": "response_item", "payload": {"type": "message", "content": [{"text": f"read {skill_md}"}]}},
+        ],
+    )
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    stdout = _stdout_events(
+        tmp_path,
+        {"type": "thread.started", "thread_id": thread_id},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": f'{{"used": "{skill_md}"}}'}},
+    )
+    outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+    assert outcome.receipt is not None
+    assert outcome.identity.skill_versions == {}
+
+
 def test_runtime_supported() -> None:
     assert runtime_supported("codex") is True
+
+
+@pytest.mark.parametrize(
+    ("event_type", "status", "exit_code"),
+    [
+        ("item.started", "in_progress", None),
+        ("item.completed", "failed", 1),
+        ("item.completed", "completed", None),
+        ("item.completed", "failed", 0),
+    ],
+    ids=["started-only", "failed", "unknown-exit", "failed-status"],
+)
+def test_collect_unproven_cat_reads_are_not_recorded(
+    tmp_path: Path, event_type: str, status: str, exit_code: int | None
+) -> None:
+    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"actual skill")
+    stdout = _stdout_events(
+        tmp_path,
+        {
+            "type": event_type,
+            "item": {
+                "type": "command_execution",
+                "command": f"cat {skill}",
+                "aggregated_output": "",
+                "status": status,
+                "exit_code": exit_code,
+            },
+        },
+        {"type": "item.completed", "item": {"type": "agent_message", "text": '{"ok": true}'}},
+    )
+    outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+    assert outcome.receipt is not None
+    assert outcome.identity.skill_versions == {}
+
+
+@pytest.mark.parametrize("command", ["echo {path}", "cat {path} && echo done"], ids=["echo", "compound-command"])
+def test_collect_commands_without_unambiguous_read_evidence_are_not_recorded(tmp_path: Path, command: str) -> None:
+    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"actual skill")
+    stdout = _stdout_events(
+        tmp_path,
+        {
+            "type": "item.completed",
+            "item": {
+                "type": "command_execution",
+                "command": command.format(path=skill),
+                "aggregated_output": str(skill),
+                "status": "completed",
+                "exit_code": 0,
+            },
+        },
+        {"type": "item.completed", "item": {"type": "agent_message", "text": '{"ok": true}'}},
+    )
+    outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+    assert outcome.receipt is not None
+    assert outcome.identity.skill_versions == {}
+
+
+@pytest.mark.parametrize("kind", ["prompt-echo", "tool-invocation", "parsed-command"])
+def test_collect_rollout_without_successful_execution_is_not_read_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"actual skill")
+    payloads = {
+        "prompt-echo": {
+            "type": "message",
+            "role": "user",
+            "content": [
+                {"command": f"cat {skill}", "arguments": {"path": str(skill), "input": f"cat {skill}"}},
+            ],
+        },
+        "tool-invocation": {
+            "type": "custom_tool_call",
+            "name": "shell",
+            "input": f"cat {skill}",
+            "status": "completed",
+            "call_id": "read1",
+        },
+        "parsed-command": {"type": "exec_command_begin", "parsed_cmd": [{"type": "read", "path": str(skill)}]},
+    }
+    home = tmp_path / "codex-home"
+    _rollout(home, "synthetic-read", [{"type": "response_item", "payload": payloads[kind]}])
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.delenv("HOME", raising=False)
+    stdout = _stdout_events(
+        tmp_path,
+        {"type": "thread.started", "thread_id": "synthetic-read"},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": '{"ok": true}'}},
+    )
+    outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+    assert outcome.receipt is not None
+    assert outcome.identity.skill_versions == {}

@@ -4,6 +4,8 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
+
 from tools.agent_runner.adapters import AdapterContext, runtime_supported
 from tools.agent_runner.adapters.cursor import ADAPTER
 from tools.agent_runner.models import Agent, Request, Role
@@ -135,6 +137,44 @@ def test_collect_authentication_is_awaiting_authentication(tmp_path: Path) -> No
     assert outcome.state == "awaiting_authentication"
 
 
+def test_collect_auth_words_in_prompt_echo_and_result_do_not_fail(tmp_path: Path) -> None:
+    stdout = _stdout_events(
+        tmp_path,
+        {
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [{"type": "text", "text": "Check the login flow; report if approval required"}],
+            },
+        },
+        {
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "result": '{"note": "token expired causes 401 Unauthorized"}',
+        },
+    )
+    outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+    assert outcome.state is None
+    assert outcome.receipt is not None
+    assert outcome.receipt.payload == {"note": "token expired causes 401 Unauthorized"}
+
+
+def test_collect_nested_json_result_returns_outer_object(tmp_path: Path) -> None:
+    stdout = _stdout_events(
+        tmp_path,
+        {
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "result": 'Result:\n{"findings": [{"id": "F1"}], "count": 1}\nDone.',
+        },
+    )
+    outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+    assert outcome.receipt is not None
+    assert outcome.receipt.payload == {"findings": [{"id": "F1"}], "count": 1}
+
+
 def test_collect_missing_result_event_is_response_failed(tmp_path: Path) -> None:
     stdout = _stdout_events(
         tmp_path,
@@ -164,7 +204,7 @@ def test_collect_text_shape_returns_raw_text(tmp_path: Path) -> None:
     assert outcome.receipt.payload == "free form"
 
 
-def test_collect_skill_versions_from_tool_events(tmp_path: Path) -> None:
+def test_collect_skill_versions_from_successful_read_completion(tmp_path: Path) -> None:
     skill_dir = tmp_path / "skills" / "pr-review"
     skill_dir.mkdir(parents=True)
     skill_md = skill_dir / "SKILL.md"
@@ -174,8 +214,25 @@ def test_collect_skill_versions_from_tool_events(tmp_path: Path) -> None:
         {"type": "system", "subtype": "init", "session_id": "s1"},
         {
             "type": "tool_call",
-            "subtype": "started",
-            "tool_call": {"readToolCall": {"args": {"path": str(skill_md)}}},
+            "subtype": "completed",
+            "tool_call": {
+                "readToolCall": {
+                    "args": {"path": str(skill_md)},
+                    "result": {
+                        "success": {
+                            "content": "skill body",
+                            "isEmpty": False,
+                            "exceededLimit": False,
+                            "totalLines": 1,
+                            "fileSize": 10,
+                            "path": str(skill_md),
+                            "readRange": {"startLine": 1, "endLine": 1},
+                            "relatedCursorRulePaths": [],
+                            "relatedCursorRules": [],
+                        }
+                    },
+                }
+            },
         },
         {"type": "result", "subtype": "success", "is_error": False, "result": '{"a": 1}'},
     )
@@ -184,5 +241,135 @@ def test_collect_skill_versions_from_tool_events(tmp_path: Path) -> None:
     assert outcome.identity.skill_versions == {"pr-review": expected}
 
 
+def test_collect_skill_path_mentioned_in_text_is_not_recorded(tmp_path: Path) -> None:
+    skill_dir = tmp_path / "skills" / "pr-review"
+    skill_dir.mkdir(parents=True)
+    skill_md = skill_dir / "SKILL.md"
+    skill_md.write_text("skill body", encoding="utf-8")
+    stdout = _stdout_events(
+        tmp_path,
+        {
+            "type": "user",
+            "message": {"role": "user", "content": [{"type": "text", "text": f"read {skill_md}"}]},
+        },
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": f"using {skill_md}"}]},
+        },
+        {"type": "result", "subtype": "success", "is_error": False, "result": '{"a": 1}'},
+    )
+    outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+    assert outcome.receipt is not None
+    assert outcome.identity.skill_versions == {}
+
+
 def test_runtime_supported() -> None:
     assert runtime_supported("cursor") is True
+
+
+@pytest.mark.parametrize(
+    ("subtype", "result"),
+    [
+        ("started", None),
+        ("completed", {"error": {"message": "read failed"}}),
+        ("completed", None),
+        ("completed", {"success": None}),
+    ],
+    ids=["started-only", "failed", "no-result", "unknown-success"],
+)
+def test_collect_incomplete_or_failed_reads_are_not_recorded(
+    tmp_path: Path, subtype: str, result: dict[str, object] | None
+) -> None:
+    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"actual skill")
+    read: dict[str, object] = {"args": {"path": str(skill)}}
+    if result is not None:
+        read["result"] = result
+    stdout = _stdout_events(
+        tmp_path,
+        {"type": "tool_call", "subtype": subtype, "tool_call": {"readToolCall": read}},
+        {"type": "result", "subtype": "success", "is_error": False, "result": '{"ok": true}'},
+    )
+    outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+    assert outcome.receipt is not None
+    assert outcome.identity.skill_versions == {}
+
+
+def test_collect_shell_path_mention_is_not_recorded(tmp_path: Path) -> None:
+    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"actual skill")
+    stdout = _stdout_events(
+        tmp_path,
+        {
+            "type": "tool_call",
+            "subtype": "completed",
+            "tool_call": {
+                "shellToolCall": {"args": {"command": f"echo {skill}"}, "result": {"success": {"output": str(skill)}}},
+            },
+        },
+        {"type": "result", "subtype": "success", "is_error": False, "result": '{"ok": true}'},
+    )
+    outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+    assert outcome.receipt is not None
+    assert outcome.identity.skill_versions == {}
+
+
+def test_collect_structured_prompt_echo_is_not_read_evidence(tmp_path: Path) -> None:
+    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"actual skill")
+    stdout = _stdout_events(
+        tmp_path,
+        {
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [
+                    {"command": f"cat {skill}", "arguments": {"input": f"cat {skill}", "path": str(skill)}},
+                ],
+            },
+        },
+        {"type": "result", "subtype": "success", "is_error": False, "result": '{"ok": true}'},
+    )
+    outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+    assert outcome.receipt is not None
+    assert outcome.identity.skill_versions == {}
+
+
+def test_collect_reading_skill_backup_does_not_record_unread_skill(tmp_path: Path) -> None:
+    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"unread current skill")
+    backup = skill.with_suffix(".md.bak")
+    backup.write_bytes(b"read backup")
+    stdout = _stdout_events(
+        tmp_path,
+        {
+            "type": "tool_call",
+            "subtype": "completed",
+            "tool_call": {
+                "readToolCall": {
+                    "args": {"path": str(backup)},
+                    "result": {
+                        "success": {
+                            "content": "read backup",
+                            "isEmpty": False,
+                            "exceededLimit": False,
+                            "totalLines": 1,
+                            "fileSize": 11,
+                            "path": str(backup),
+                            "readRange": {"startLine": 1, "endLine": 1},
+                            "relatedCursorRulePaths": [],
+                            "relatedCursorRules": [],
+                        }
+                    },
+                }
+            },
+        },
+        {"type": "result", "subtype": "success", "is_error": False, "result": '{"ok": true}'},
+    )
+    outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+    assert outcome.receipt is not None
+    assert outcome.identity.skill_versions == {}

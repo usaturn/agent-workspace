@@ -1,6 +1,5 @@
 """Grok Build (`grok`) adapter: --prompt-file launch and single-JSON collection."""
 
-import hashlib
 import json
 import re
 from pathlib import Path
@@ -14,7 +13,6 @@ _AUTHENTICATION = re.compile(
     r"authentication (?:required|failed)|token expired)"
 )
 _APPROVAL = re.compile(r"(?i)(approval required|permission (?:required|denied)|awaiting approval)")
-_SKILL_FILE = re.compile(r"(/[^\s\"'\\]+/skills/[^\s\"'\\]+/SKILL\.md)")
 
 
 def _prompt(context: AdapterContext) -> str:
@@ -34,7 +32,8 @@ def _read(path: Path) -> str:
         return ""
 
 
-def _json_object(text: str) -> dict[str, object] | None:
+def _locate(text: str) -> tuple[dict[str, object] | None, int, int]:
+    """Return the first decodable outer object and its [start, end) span."""
     stripped = text.strip()
     try:
         whole: object = json.loads(stripped)
@@ -42,32 +41,34 @@ def _json_object(text: str) -> dict[str, object] | None:
         pass
     else:
         if isinstance(whole, dict) and whole:
-            return cast(dict[str, object], whole)
+            start = text.index("{")
+            return cast(dict[str, object], whole), start, start + len(stripped)
     decoder = json.JSONDecoder()
-    found: dict[str, object] | None = None
     for index, character in enumerate(text):
         if character != "{":
             continue
         try:
-            value, _end = decoder.raw_decode(text[index:])
+            value, end = decoder.raw_decode(text[index:])
         except json.JSONDecodeError:
             continue
         if isinstance(value, dict) and value:
-            found = cast(dict[str, object], value)
-    return found
+            return cast(dict[str, object], value), index, index + end
+    return None, -1, -1
 
 
-def _skill_versions(text: str) -> dict[str, str]:
-    versions: dict[str, str] = {}
-    for match in _SKILL_FILE.finditer(text):
-        path = Path(match.group(1))
-        if not path.is_file():
-            continue
-        try:
-            versions.setdefault(path.parent.name, hashlib.sha256(path.read_bytes()).hexdigest())
-        except OSError:
-            continue
-    return versions
+def _json_object(text: str) -> dict[str, object] | None:
+    value, _start, _end = _locate(text)
+    return value
+
+
+def _diagnostics(stdout: str, stderr: str, result: dict[str, object] | None, start: int, end: int) -> str:
+    """CLI-emitted diagnostics: stderr and output outside the result document."""
+    if result is None:
+        return f"{stderr}\n{stdout}"
+    parts = [stderr, stdout[:start], stdout[end:]]
+    if "text" not in result:
+        parts.append(json.dumps(result, ensure_ascii=False))
+    return "\n".join(parts)
 
 
 class _GrokBuildAdapter:
@@ -98,7 +99,7 @@ class _GrokBuildAdapter:
         stdout = _read(stdout_path)
         stderr = _read(stderr_path)
 
-        result = _json_object(stdout)
+        result, start, end = _locate(stdout)
         session_id: str | None = None
         model: str | None = None
         text: str | None = None
@@ -116,14 +117,16 @@ class _GrokBuildAdapter:
             if isinstance(final_text, str):
                 text = final_text
             stop_reason = result.get("stopReason")
-        identity = Identity(model=model, session_id=session_id, skill_versions=_skill_versions(stdout))
+        # The single result document has no tool execution/read trace.
+        identity = Identity(model=model, session_id=session_id)
 
         def failed(state: State) -> AdapterOutcome:
             return AdapterOutcome(identity=identity, state=state)
 
-        if _AUTHENTICATION.search(stdout) or _AUTHENTICATION.search(stderr):
+        diagnostics = _diagnostics(stdout, stderr, result, start, end)
+        if _AUTHENTICATION.search(diagnostics):
             return failed("awaiting_authentication")
-        if _APPROVAL.search(stdout) or _APPROVAL.search(stderr):
+        if _APPROVAL.search(diagnostics):
             return failed("awaiting_approval")
         if result is None or text is None or stop_reason != "end_turn":
             return failed("response_failed")

@@ -42,14 +42,18 @@ identity
 - ``model`` … ``modelUsage`` の唯一キー。
 - ``provider`` / ``effort`` / ``cli_version`` … 出力に出ないため常に null。
   CLI 版は ``grok --version`` 系でしか取れず、adapter は推測しない。
-- ``skill_versions`` … ``text`` など stdout 中の ``**/skills/**/SKILL.md``
-  パスを拾い、実在ファイルの SHA-256 を記録する。
-  単一 JSON には tool trace が無く、通常は空 map になる。
+- ``skill_versions`` … 単一 JSON の結果 document には読み込み成功を
+  確認できる tool trace が無いため常に空 map。``text`` や、任意の
+  ``command`` / ``input`` / ``arguments`` / ``readToolCall`` キーに
+  スキルのパスがあっても、読み込みの観測として扱わない。
 
 認証と失敗
 ----------
 
 - 未ログインは ``not logged in`` / login 系文言 → ``awaiting_authentication``。
+- 文言判定は、stderr・結果 document の前後の非 JSON 部分・結果 document が
+  取れない場合の stdout 全体・``text`` を持たない失敗形状の document にだけ
+  適用する。結果 document の ``text`` の文言では失敗扱いしない。
 - 承認待ちは ``--permission-mode plan`` の限り発生しない（実機で確認）。
   plan モードでも読み取り系の質問には直接応答し ``end_turn`` で終了した。
 

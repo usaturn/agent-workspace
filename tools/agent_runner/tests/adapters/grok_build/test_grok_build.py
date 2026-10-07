@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from tools.agent_runner.adapters import AdapterContext, runtime_supported
 from tools.agent_runner.adapters.grok_build import ADAPTER
 from tools.agent_runner.models import Agent, Request, Role
@@ -127,6 +129,47 @@ def test_collect_authentication_is_awaiting_authentication(tmp_path: Path) -> No
     assert outcome.state == "awaiting_authentication"
 
 
+def test_collect_auth_words_in_result_text_do_not_fail(tmp_path: Path) -> None:
+    stdout = _result(tmp_path, text='{"note": "unauthorized; permission denied; approval required"}')
+    outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+    assert outcome.state is None
+    assert outcome.receipt is not None
+    assert outcome.receipt.payload == {"note": "unauthorized; permission denied; approval required"}
+
+
+def test_collect_leading_non_json_line_keeps_result(tmp_path: Path) -> None:
+    body: dict[str, object] = {
+        "text": '{"a": 1}',
+        "stopReason": "end_turn",
+        "sessionId": "s1",
+        "modelUsage": {"grok-4.7-build": {"inputTokens": 1}},
+    }
+    stdout = _write(tmp_path / "stdout.log", "Update available: 1.0.47\n" + json.dumps(body) + "\n")
+    outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+    assert outcome.state is None
+    assert outcome.receipt is not None
+    assert outcome.receipt.payload == {"a": 1}
+    assert outcome.identity.model == "grok-4.7-build"
+
+
+def test_collect_nested_json_result_returns_outer_object(tmp_path: Path) -> None:
+    stdout = _result(tmp_path, text='Result:\n{"findings": [{"id": "F1"}], "count": 1}\nDone.')
+    outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+    assert outcome.receipt is not None
+    assert outcome.receipt.payload == {"findings": [{"id": "F1"}], "count": 1}
+
+
+def test_collect_skill_path_mentioned_in_text_is_not_recorded(tmp_path: Path) -> None:
+    skill_dir = tmp_path / "skills" / "pr-review"
+    skill_dir.mkdir(parents=True)
+    skill_md = skill_dir / "SKILL.md"
+    skill_md.write_text("skill body", encoding="utf-8")
+    stdout = _result(tmp_path, text=f'{{"used": "{skill_md}"}}')
+    outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+    assert outcome.receipt is not None
+    assert outcome.identity.skill_versions == {}
+
+
 def test_collect_multiple_model_usage_keys_leaves_model_null(tmp_path: Path) -> None:
     stdout = _result(tmp_path, modelUsage={"grok-4.7-build": {}, "grok-4.6": {}})
     outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
@@ -150,3 +193,19 @@ def test_collect_text_shape_returns_raw_text(tmp_path: Path) -> None:
 
 def test_runtime_supported() -> None:
     assert runtime_supported("grok-build") is True
+
+
+@pytest.mark.parametrize("field", ["command", "input", "arguments", "readToolCall"])
+def test_collect_result_keys_cannot_manufacture_read_evidence(tmp_path: Path, field: str) -> None:
+    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"actual skill")
+    value: object = f"cat {skill}"
+    if field == "arguments":
+        value = {"command": f"cat {skill}"}
+    elif field == "readToolCall":
+        value = {"args": {"path": str(skill)}, "result": {"success": {"path": str(skill)}}}
+    stdout = _result(tmp_path, **{field: value})
+    outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+    assert outcome.receipt is not None
+    assert outcome.identity.skill_versions == {}
