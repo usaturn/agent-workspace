@@ -1,7 +1,7 @@
 # 共通ワークフロー: 調査 → ページ一覧 → 執筆依頼 → 検証結果
 
 `python-extension-docs` が対象プロジェクトの調査からページ一覧・執筆依頼・検証結果へ進める手順と、ページ記録・委譲要求のフォーマットを定義する。
-単一ページが受け付ける入力・文書種別・書き方は rst-writer（`.claude/skills/rst-writer/`）の `references/profile-interface.md` と `references/document-types.md` に定義されている。文書群の選択と委譲の流れは本ファイルが所有する。
+単一ページが受け付ける入力・文書種別・書き方は rst-writer（`.agents/skills/rst-writer/`）の `references/profile-interface.md` と `references/document-types.md` に定義されている。文書群の選択と委譲の流れは本ファイルが所有する。
 
 ## Phase 0: 起動と振り分け
 

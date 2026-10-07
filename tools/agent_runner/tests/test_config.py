@@ -1,12 +1,10 @@
 """Behavior at the runner's configuration, wire-schema, and adapter boundaries."""
 
-import importlib.util
 import json
 import sys
 import traceback
 from pathlib import Path
 from types import ModuleType
-from typing import get_args
 
 import pytest
 from pydantic import BaseModel, ValidationError
@@ -22,7 +20,7 @@ from tools.agent_runner.adapters import (
     runtime_supported,
 )
 from tools.agent_runner.config import ConfigError, check_depth, load_config, resolve_config_path
-from tools.agent_runner.models import Agent, Attempt, BatchResult, Identity, Receipt, Request, Result, Role, Runtime
+from tools.agent_runner.models import Agent, Attempt, BatchResult, Identity, Receipt, Request, Result, Role
 
 # A shallow merge or array append loses inherited fields or keeps removed agents.
 TEMPLATE = """schema_version = 1
@@ -478,22 +476,15 @@ def test_unknown_fields_are_rejected_by_all_wire_models(model: type[BaseModel]) 
 
 
 # Arbitrary import paths or leaking import errors would defeat the adapter boundary.
-# Runtimes without an installed adapter module report unsupported; implemented
-# runtimes land their own adapter tests under tests/adapters/.
-def _absent_runtimes() -> list[str]:
-    absent: list[str] = []
-    for runtime in (*get_args(Runtime), "unknown"):
-        try:
-            present = importlib.util.find_spec(module_name(runtime)) is not None
-        except UnsupportedRuntime:
-            present = False
-        if not present:
-            absent.append(runtime)
-    return absent
-
-
-@pytest.mark.parametrize("runtime", _absent_runtimes())
-def test_absent_adapters_are_unsupported_without_import_error_leaks(runtime: str) -> None:
+# Modules without ADAPTER stand in for absent/unusable adapters so the test
+# stays valid once every fixed runtime ships an implementation.
+@pytest.mark.parametrize("runtime", ["claude-code", "devin", "pi", "codex", "cursor", "grok-build", "unknown"])
+def test_absent_adapters_are_unsupported_without_import_error_leaks(
+    runtime: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if runtime != "unknown":
+        name = module_name(runtime)
+        monkeypatch.setitem(sys.modules, name, ModuleType(name))
     assert not runtime_supported(runtime)
     with pytest.raises(UnsupportedRuntime) as raised:
         load_adapter(runtime)

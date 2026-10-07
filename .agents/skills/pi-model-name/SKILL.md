@@ -1,26 +1,26 @@
 ---
 name: pi-model-name
-description: Use when asking which AI model or provider is currently running in pi or DeepSeek Harness (DSH), displaying the current model name, or recording MODEL_NAME for reviews and artifacts.
+description: pi または DeepSeek Harness（DSH）で現在動いている AI のモデルや provider を尋ねられたとき、現在のモデル名を表示するとき、レビューや成果物に MODEL_NAME を記録するときに使う。
 ---
 
-# Pi Model Name
+# Pi のモデル名
 
 実行中の provider / model は、ランタイムが bash ツールへ注入する変数で確認する。pi は `PI_PROVIDER` / `PI_MODEL`、DeepSeek Harness（`dshccd` / `dshgo` の pi-tui）は `DSH_PROVIDER` / `DSH_MODEL` を提示する。システムプロンプトの推測、保存設定、ランチャー名、セッション履歴の `model_change` / `modelId` を根拠にしない。
 
-## When to Use
+## 使う場面
 
 - 「今のモデル名を表示して」と聞かれた
 - レビューや成果物へ `MODEL_NAME` を記録する
 - `PI_MODEL` / `DSH_MODEL` が空のとき
 - provider / reasoning / session を合わせて確認したい
 
-When NOT to use:
+使わない場面:
 
 - pi / DSH 以外のランタイム（Codex / Claude / Cursor / Grok）のモデル確認
 - モデルカタログの一覧や切替操作（`pi --list-models`、`--model` 起動引数、`/model` の話）
 - 料金・性能比較などのモデル選定相談
 
-## Core Pattern
+## 基本のパターン
 
 ```bash
 # ✅ GOOD: ランタイム提示をそのまま読む（bash ツール内で実行）
@@ -34,7 +34,7 @@ grep -o '"modelId":"[^"]*"' ~/.pi/agent/sessions/--*/ *.jsonl | tail -1
 
 正式な `MODEL_NAME` に履歴・保存設定・ランチャー名を使わない。どちらのランタイムの変数も無ければ履歴へフォールバックせず、停止してユーザに確認する。これは `pr-review` と同じ規則である。
 
-## Quick Reference
+## 早見表
 
 | 変数 | ランタイム | 意味 | 備考 |
 | --- | --- | --- | --- |
@@ -65,7 +65,7 @@ pi の変数が揃っているときは pi を優先する。DSH のシェルか
 - pi-tui の `minimal` プリセット（永続 bash は `DSH_*` を注入しない）
 - ランチャー経由ではない起動（`dsh --profile pi-tui` を直接起動し、同等の patch を重ねていない場合）
 
-## Implementation
+## 実装
 
 同梱スクリプトが strict 既定で表示する。pi はランタイム変数が揃い、現在のセッションファイルがある場合に、選択値と直近の応答記録を照合する。DSH はシェル呼び出しごとの事実なので照合対象が無く、`--session-file` / `--allow-session-history` は pi 専用である（DSH セッションで `--session-file` を明示すると exit 2）。履歴読みは情報表示の明示指定だけに使う。
 
@@ -102,7 +102,7 @@ cd public
 
 `--json` の `provenance` は pi が `runtime`、DSH が `dsh-runtime` で、どちらも `provider` / `model` が正式値を示す。キー集合は両経路で同じ（`provider` / `model` / `provenance` / `ok` / `session_file` / `selected` / `observed` / `conflicts` / `warnings`）。`ok` は終了コード 0 と対応する。`session_file` は照合ファイルが無い場合に `null` になる。`selected` / `observed` はセッション内の証拠、`conflicts` は矛盾、`warnings` は切替前の応答や照合不可の理由を示す。
 
-## Common Mistakes
+## よくある間違い
 
 - ホストのターミナル（`!` / `!!` / 素の shell）で `env` を見て「空だから履歴で代用する」。注入対象は LLM-callable な bash / powershell だけだ。まずツール内で `printf` する。
 - `~/.pi/agent/sessions` の最後の `model_change` を正式値として記録する。並行セッションや古い切替が混ざる。情報表示の参考値に留め、正式値が無ければユーザ確認で止める。

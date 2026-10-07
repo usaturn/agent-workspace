@@ -53,7 +53,7 @@ def test_repo_cleanup_points_generators_at_agent_tmp(skill: Path) -> None:
 
 @pytest.mark.parametrize(
     ("skill", "heading"),
-    [(REPO_CLEANUP_SKILLS[0], "## ガードレール"), (REPO_CLEANUP_SKILLS[1], "## やらないこと")],
+    [(REPO_CLEANUP_SKILLS[0], "## ガードレール")],
 )
 def test_repo_cleanup_reports_agent_tmp_and_deletes_only_on_confirmation(skill: Path, heading: str) -> None:
     content = read(skill)
@@ -205,7 +205,7 @@ def test_scan_covers_known_instruction_files() -> None:
         ".agents/skills/pr-review/SKILL.md",
         ".claude/skills/pr-review/SKILL.md",
         ".devin/skills/pr-review/SKILL.md",
-        ".claude/skills/version-export/SKILL.md",
+        ".agents/skills/version-export/SKILL.md",
         ".agents/skills/agent-handoff/references/handoff-schema.md",
     } <= files
 

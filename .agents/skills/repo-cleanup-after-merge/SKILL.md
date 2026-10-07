@@ -1,6 +1,7 @@
 ---
 name: repo-cleanup-after-merge
-description: Use when ユーザーが、PR がマージされた後のローカルリポジトリの片付けを依頼する場合。マージ済み branch の削除、使い終わった worktree の整理、レビュー用の使い捨て worktree の残骸の掃除、作業ツリーの origin/main への追従が対象。未マージの作業のリベース、コンフリクト解消、リリース作業には使用しない。
+description: PR がマージされた後にローカルリポジトリを片付けるときに使う。「PR が全て Merge されたことを確認して branch, worktree を整理してローカルを更新して」「マージ済みのブランチを消して」「worktree を掃除して」「origin/main に追従して」「リポジトリを整理して」といった依頼、および `git worktree list` に使い終わった作業ツリーが溜まっている、ローカルの `origin/main` が古い、レビュー用の使い捨て worktree の残骸が残っている、といった場面でトリガーする。未マージの作業のリベース、コンフリクト解消、リリース作業には使用しない。
+allowed-tools: Read, Grep, Glob, AskUserQuestion, Bash(git *), Bash(gh *), Bash(ls *), Bash(diff *), Bash(cmp *), Bash(find *), Bash(rm *), Bash(uv run --no-project python *agent_tmp.py *)
 ---
 
 # マージ後のリポジトリ整理
@@ -323,3 +324,8 @@ ls -la --time-style=long-iso "$(uv run --no-project python .agents/scripts/agent
 
 - `pr-review` — `/tmp/pr-review-*/` の使い捨て worktree、`review-backup/`、`refs/pr-review/<PR番号>` の pinned ref を作る側。手順 6 の残骸と手順 9 の ref はこのスキルの生成物である
 - `version-export` — リリース手順。一時生成物を worktree の外（親の main worktree の `tmp/agents/`）へ出す原則を共有する
+
+## ランタイムごとの違い
+
+- Claude Code では、ユーザー確認（手順 6 の上書きの確認、手順 10 のゲート B、手順 11 の `tmp/agents/` の削除）に `AskUserQuestion` を使う
+- frontmatter の `allowed-tools` の値は Claude Code の許可の一覧の書式で書いている。Claude Code は、ここに挙げたツールを許可の確認なしで実行する。Devin も同じ値を読み、自分のツール名と一致する名前だけを自動で承認する（このスキルでは read・grep・glob。`devin skills show repo-cleanup-after-merge` で確かめた）。どちらのランタイムも、一覧に無いツールを使えなくするわけではない。ほかのランタイムでの扱いは確認していない

@@ -1,6 +1,6 @@
 ---
 name: herdr-agent-task
-description: Use when 作業しているタスクが変わったとき、またはタスクを完了したときに、Herdr 左サイドバーの Agents 一覧へ現在のタスク名と状態を反映する場合。Herdr の pane 制御や他エージェントの操作を求められた場合には使用しない。
+description: 作業しているタスクが変わったとき、またはタスクを完了したときに、Herdr 左サイドバーの Agents 一覧へ現在のタスク名と状態を反映する場合に使う。Herdr の pane 制御や他エージェントの操作を求められた場合には使用しない。
 ---
 
 # Herdr Agent Task

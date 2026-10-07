@@ -1,71 +1,62 @@
-# Agent Handoff Schema
+# エージェント引き継ぎのスキーマ
 
-**`schema_version` 2.** Readers must still accept version 1 artifacts; see
-[Reading a version 1 artifact](#reading-a-version-1-artifact).
+**`schema_version` 2。** 読む側は version 1 のアーティファクトも引き続き受け付けなければならない。[version 1 のアーティファクトを読む](#version-1-のアーティファクトを読む)を参照する。
 
-A handoff is a pair of files under `tmp/docs_draft/claude_handoffs/` in the parent repository's main worktree (the directory `uv run --no-project python .agents/scripts/agent_tmp.py root` prints):
+handoff は、親リポジトリの main worktree（`uv run --no-project python .agents/scripts/agent_tmp.py root` が出力するディレクトリ）の `tmp/docs_draft/claude_handoffs/` に置く 2 ファイルの対である。
 
-- `<timestamp>-<session>.handoff.md` — what a person reads
-- `<timestamp>-<session>.handoff.json` — what a program reads
+- `<timestamp>-<session>.handoff.md` — 人が読む
+- `<timestamp>-<session>.handoff.json` — プログラムが読む
 
-The two carry the same facts. Write both.
+2 つは同じ事実を持つ。両方を書く。
 
-## Contents
+## 目次
 
-- [How a handoff gets written](#how-a-handoff-gets-written)
-- [Required fields](#required-fields)
-- [JSON fields](#json-fields)
-- [Markdown sections](#markdown-sections)
-- [Reading a version 1 artifact](#reading-a-version-1-artifact)
-- [Safety](#safety)
+- [handoff の書き方](#handoff-の書き方)
+- [必須フィールド](#必須フィールド)
+- [JSON のフィールド](#json-のフィールド)
+- [Markdown の節](#markdown-の節)
+- [version 1 のアーティファクトを読む](#version-1-のアーティファクトを読む)
+- [安全性](#安全性)
 
-## How a handoff gets written
+## handoff の書き方
 
-Write the pair by hand against this schema.
+対の 2 ファイルをこのスキーマに従って手書きする。
 
-**Why these fields matter.** Only the outgoing agent knows what was _decided_ and what the
-next agent is _forbidden_ to touch. `decisions`, `out_of_scope`, `verification`, and
-`landing` come from the outgoing agent, every time. A draft with those fields empty is
-a draft, not a handoff.
+**これらのフィールドが重要な理由。** 何が*決まった*か、次のエージェントが何に*触ってはいけない*かを知っているのは、作業を渡す側のエージェントだけである。`decisions`、`out_of_scope`、`verification`、`landing` は、毎回、渡す側のエージェントが書く。これらのフィールドが空の下書きは下書きであって、handoff ではない。
 
-## Required fields
+## 必須フィールド
 
-A handoff is complete when all of these are present. Empty is allowed only when it is
-true and stated (`"decisions": []` means "nothing was decided", not "not filled in yet").
+次のフィールドがすべてそろったとき、handoff は完成する。空にしてよいのは、空であることが事実で、そう明記した場合だけである（`"decisions": []` は「何も決めていない」を意味し、「まだ書いていない」を意味しない）。
 
-| Field | Why it is required |
+| フィールド | 必須である理由 |
 |---|---|
-| `schema_version`, `generated_at`, `project_dir` | Identify the artifact |
-| `session.id`, `session.stop_reason` | Where it came from and why it stopped |
-| `decisions` | Without dispositions the receiver re-litigates settled calls |
-| `out_of_scope` | Without it the receiver "helpfully" does the work you deliberately excluded |
-| `verification.commands`, `verification.isolation` | Without it the receiver invents a check, or runs a destructive one |
-| `landing.branch`, `landing.pr`, `landing.prohibited` | Without it the receiver opens a second PR |
-| `git.worktree`, `git.branch`, `git.head`, `git.status` | The parent checkout is often not where the work is |
-| `sources.spec` | Long-form rationale lives in the spec when there is one. `null` / `none` when there is not, with a reason |
+| `schema_version`, `generated_at`, `project_dir` | アーティファクトを識別する |
+| `session.id`, `session.stop_reason` | どこから来て、なぜ止まったか |
+| `decisions` | 裁定が無いと、受け手は決着済みの判断を蒸し返す |
+| `out_of_scope` | 無いと、受け手は意図的に除外した作業を「親切に」やってしまう |
+| `verification.commands`, `verification.isolation` | 無いと、受け手は独自の検証を発明するか、破壊的な検証を走らせる |
+| `landing.branch`, `landing.pr`, `landing.prohibited` | 無いと、受け手は二本目の PR を開く |
+| `git.worktree`, `git.branch`, `git.head`, `git.status` | 親チェックアウトが作業のある場所ではないことが多い |
+| `sources.spec` | 長い理由付けは、Spec があれば Spec に置く。無いときは `null` / `none` にし、理由を書く |
 
-Everything else — `skills`, `tasks`, `reports`, `next_work`, `sources.plan`,
-`sources.ledger`, `sources.session_jsonl`, `sources.plan_files`, `git.merge_base` — is
-optional and worth including when it is true.
+それ以外のフィールド — `skills`、`tasks`、`reports`、`next_work`、`sources.plan`、`sources.ledger`、`sources.session_jsonl`、`sources.plan_files`、`git.merge_base` — は任意で、事実であるときは入れる価値がある。
 
-## JSON fields
+## JSON のフィールド
 
-- `schema_version`: `"2"`.
-- `generated_at`: UTC timestamp.
-- `project_dir`: repo path the handoff describes.
+- `schema_version`: `"2"`。
+- `generated_at`: UTC のタイムスタンプ。
+- `project_dir`: handoff が対象とするリポジトリのパス。
 - `session`:
   - `id`, `path`, `ai_title`, `agent_name`, `permission_mode`, `last_prompt`
-  - `stop_reason`: the breakpoint in one line — what is finished, what is not started.
-- `skills`: skill names in play (detected `attributionSkill` values, or what you invoked).
-- `tasks`: `id`, `subject`, `status`. From the runtime's todo/plan facility when one was
-  used. An agent that never opened a todo list has no tasks; say so rather than inventing them.
-- `reports`: redacted report snippets with `timestamp`, `skill`, `text`.
-- `decisions`: one entry per call already made. Do not restate the reasoning here — one
-  line, and point at `sources.spec` for the argument.
-  - `id`: stable label used in the spec (`"F-1"`, `"M-2"`).
-  - `disposition`: `"fix"` (act on it) | `"skip"` (deliberately not acting) |
-    `"deferred"` (waiting on a human decision) | `"resolved"` (already true at current HEAD).
-    When the call came from `review-fix-planning`, map buckets as follows:
+  - `stop_reason`: 区切りを 1 行で書く。何が終わっていて、何に着手していないか。
+- `skills`: 使っているスキルの名前（検出した `attributionSkill` の値、または自分が呼び出したもの）。
+- `tasks`: `id`, `subject`, `status`。ランタイムの todo / plan の機能を使ったときは、そこから取る。todo リストを一度も開かなかったエージェントには `tasks` が無い。作り話をせず、無いと書く。
+- `reports`: 秘密を伏せたレポートの抜粋。`timestamp`, `skill`, `text` を持つ。
+- `decisions`: 決着済みの判断ごとに 1 エントリ。ここで理由付けを繰り返さない。1 行にし、論証は `sources.spec` で指す。
+  - `id`: Spec で使う安定したラベル（`"F-1"`, `"M-2"`）。
+  - `disposition`: `"fix"`（対応する）| `"skip"`（意図的に対応しない）|
+    `"deferred"`（人の判断待ち）| `"resolved"`（現在の HEAD で既に満たされている）。
+    判断が `review-fix-planning` から来たときは、区分を次のように対応させる。
 
     | review-fix-planning | disposition |
     |---|---|
@@ -74,50 +65,37 @@ optional and worth including when it is true.
     | Skip | `skip` |
     | Resolved | `resolved` |
 
-    Questions of intended behaviour stay Skip and therefore `skip`; do not raise them
-    to `deferred`.
+    意図した挙動を問う論点は Skip のままであり、したがって `skip` にする。`deferred` に上げない。
 
-  - `subject`: what it is about.
-  - `rationale`: one line. Why this disposition.
-  - `source`: where it came from (review file and finding id, issue number, user message).
-  - `status`: `"pending"` | `"in_progress"` | `"done"` — only for `fix` entries.
-- `out_of_scope`: things the receiver must not do, as plain sentences. This is binding,
-  not advisory. Include the near-misses that look helpful: adjacent files, "while I'm here"
-  refactors, the findings marked `skip`.
+  - `subject`: 何についての判断か。
+  - `rationale`: 1 行。なぜこの disposition にしたか。
+  - `source`: どこから来たか（レビューファイルと指摘の id、Issue 番号、ユーザのメッセージ）。
+  - `status`: `"pending"` | `"in_progress"` | `"done"` — `fix` のエントリだけに付ける。
+- `out_of_scope`: 受け手がしてはいけないことを、普通の文で書く。助言ではなく拘束力を持つ。役に立ちそうに見える紛らわしいもの（隣のファイル、「ついでに」のリファクタ、`skip` にした指摘）も入れる。
 - `verification`:
-  - `commands`: exact commands the receiver runs to confirm the work.
-  - `isolation`: how to keep those commands from touching real state — temp dirs,
-    env overrides, which real paths must not be written. Omit this and a receiver
-    reproducing a config bug will do it against the user's live config.
-  - `evidence`: what has already been verified and does not need redoing.
+  - `commands`: 作業を確かめるために受け手が実行するコマンドそのもの。
+  - `isolation`: それらのコマンドが実環境に触れないようにする方法 — 一時ディレクトリ、環境変数の上書き、書き込んではいけない実際のパス。これを省くと、設定まわりのバグを再現しようとした受け手が、ユーザの実際の設定に対して再現してしまう。
+  - `evidence`: 既に確かめていて、やり直す必要の無いもの。
 - `landing`:
-  - `branch`: the branch the work lands on.
-  - `pr`: the existing PR, `owner/repo#N` or `#N`. `null` when there is none — then say
-    in `prohibited` whether opening one is allowed.
-  - `prohibited`: what must not happen at landing time (new PRs, side branches, gates
-    that do not apply).
-  - `commit_trailers`: trailers the repository requires on commits, verbatim.
-- `next_work`: ordered next steps, most immediate first.
+  - `branch`: 作業を反映するブランチ。
+  - `pr`: 既存の PR。`owner/repo#N` または `#N`。無いときは `null` にし、新しく開いてよいかを `prohibited` に書く。
+  - `prohibited`: 反映の時点で起きてはいけないこと（新しい PR、別のブランチ、ここでは適用しないゲート）。
+  - `commit_trailers`: リポジトリが commit に求める trailer。原文のまま書く。
+- `next_work`: 次の手順を順に並べる。最も差し迫ったものを先頭に置く。
 - `sources`:
-  - `spec` (required): path to the design/spec that holds the reasoning, or `null` /
-    `none` when there is no spec — then say why, the same way `landing.pr` does.
-  - `plan`, `ledger`, `sdd_workspace`, `session_jsonl`, `plan_files`: when they exist.
-  - Files written through a shell heredoc rather than an editor tool are easy to forget. List them explicitly.
+  - `spec`（必須）: 理由付けを持つ設計・Spec へのパス。Spec が無いときは `null` / `none` にし、`landing.pr` と同じように理由を書く。
+  - `plan`, `ledger`, `sdd_workspace`, `session_jsonl`, `plan_files`: 存在するときに書く。
+  - エディタのツールではなくシェルの heredoc で書いたファイルは書き忘れやすい。明示的に列挙する。
 - `git`:
-  - `worktree` (required): the checkout the work actually lives in. When the parent
-    checkout differs (detached, on another branch), record it too — a receiver that
-    reads `branch` and runs it against the parent checkout edits the wrong tree.
-  - `branch`, `head`, `status` (required): record them in the same terms as the
-    Required fields table.
-  - `merge_base`: add when a branch point matters.
+  - `worktree`（必須）: 作業が実際にあるチェックアウト。親チェックアウトがそれと違う（detached、別のブランチ）ときは、親も書く — `branch` を読んで親チェックアウトで実行した受け手は、別のツリーを編集する。
+  - `branch`, `head`, `status`（必須）: 「必須フィールド」の表と同じ扱いで書く。
+  - `merge_base`: 分岐点が重要なときに書く。
 
-## Markdown sections
+## Markdown の節
 
-Same facts, readable order. `Session`, `Detected Skills`, `Current Phase / Gate`,
-`Task State`, `Decisions`, `Out of Scope`, `Verification`, `Landing`,
-`Next Recommended Work`, `Sources`, `Git`.
+JSON と同じ事実を、読みやすい順に並べる。`Session`、`Detected Skills`、`Current Phase / Gate`、`Task State`、`Decisions`、`Out of Scope`、`Verification`、`Landing`、`Next Recommended Work`、`Sources`、`Git`。
 
-`Decisions` reads well as a table:
+`Decisions` は表にすると読みやすい。
 
 ```markdown
 ## Decisions
@@ -128,21 +106,12 @@ Same facts, readable order. `Session`, `Detected Skills`, `Current Phase / Gate`
 | S-4 | skip | setup:287 に同じガードを足す | ステップ 2 が先に落ちるため到達不能 |
 ```
 
-`Out of Scope` and `Landing` read well as lists. Keep `Landing`'s prohibitions as
-imperatives — "do not open a new PR" survives skimming in a way that "the existing PR is
-preferred" does not.
+`Out of Scope` と `Landing` はリストにすると読みやすい。`Landing` の禁止事項は命令の形のまま書く — 「新しい PR を開かない」は流し読みしても伝わるが、「既存の PR を使うのが望ましい」は伝わらない。
 
-## Reading a version 1 artifact
+## version 1 のアーティファクトを読む
 
-Version 1 has no `decisions`, `out_of_scope`, `verification`, or `landing`, and its `git`
-section may describe the parent checkout rather than the worktree. Treat those as
-**unknown, not empty**. Ask the user for the missing dispositions and landing target
-before acting; do not infer them from the transcript or from the fact that a file was
-edited.
+version 1 には `decisions`、`out_of_scope`、`verification`、`landing` が無く、その `git` の節は worktree ではなく親チェックアウトを記述していることがある。これらは **「空」ではなく「不明」** として扱う。動く前に、欠けている disposition と反映先をユーザに確認する。会話の記録や、ファイルが編集されたという事実から推測しない。
 
-## Safety
+## 安全性
 
-Redact assignment-like secret names containing `SECRET`, `TOKEN`, `CREDENTIAL`,
-`PASSWORD`, or `API_KEY`. `verification.commands` is the place this leaks most easily —
-an env var name is fine, a value is not. Review a handoff before sharing it outside the
-local development environment.
+`SECRET`、`TOKEN`、`CREDENTIAL`、`PASSWORD`、`API_KEY` を名前に含む、代入の形をした秘密は伏せる。最も漏れやすいのは `verification.commands` である — 環境変数の名前は書いてよいが、値は書かない。ローカルの開発環境の外へ共有する前に、handoff を見直す。

@@ -20,7 +20,7 @@ pythonVersion = "3.14"
 typeCheckingMode = "strict"
 include = [".", "../devenv_migration", "../../.agents", "../review_triage", "../herdr_pr_review", "../agent_runner", "../test_support"]
 extraPaths = ["../.."]
-exclude = ["**/.venv", "**/__pycache__", "**/.git", "**/.pytest_cache", "**/.ruff_cache"]
+exclude = ["**/.venv", "../../.agents/skills/*/evals/fixtures", "**/__pycache__", "**/.git", "**/.pytest_cache", "**/.ruff_cache"]
 
 [tool.ruff]
 target-version = "py314"

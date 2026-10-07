@@ -1,45 +1,45 @@
-# Taking one child through planning handoff
+# 子を 1 つ planning の handoff まで進める
 
-## Select from live evidence
+## 最新の証拠から選ぶ
 
-Read the parent as the entry point, then fetch native children, current bodies, every page of comments, dependencies, PR states, and claim refs. Do not treat the first comments response as complete evidence: follow pagination before state selection, using `gh api --paginate` when using GitHub CLI. Verify target-branch inclusion for required changes, not just a closed Issue. Default eligibility requires each predecessor to be closed with `state_reason=completed` and its necessary PRs merged. `not_planned` and `duplicate` are unsatisfied; replace a duplicate predecessor with its canonical Issue in the board and evaluate that Issue before selection. For artifact-only predecessors, require their explicit completion evidence. An earlier planning gate is usable only if the board names it and its required inputs are verified.
+入口として親を読み、次に native の子、現在の本文、コメントの全ページ、依存関係、PR の状態、claim ref を取得する。コメントの最初の応答を完全な証拠として扱わない。状態で選ぶ前にページ送りをたどり、GitHub CLI を使う場合は `gh api --paginate` を使う。Issue が close されていることだけでなく、必須の変更が対象 branch に含まれていることを確かめる。既定の選択条件では、各先行 Issue が `state_reason=completed` で close され、必要な PR がマージされている必要がある。`not_planned` と `duplicate` は条件を満たさない。duplicate の先行 Issue はボード上で重複先の Issue に置き換え、選択の前にその Issue を評価する。成果物だけが入力になる先行 Issue には、明示された完了の証拠を求める。早い段階の planning のゲートを使えるのは、ボードがそれを名指ししていて、その必須の入力が確認済みの場合だけである。
 
-Skip claimed children and already planning-ready children with valid recoverable artifacts. Select one eligible child, using the board's priority or the smallest number as a stable tie-breaker. If resuming a named planning-ready child, validate/recover its artifacts and report that endpoint instead of generating duplicates. If nothing is eligible, report each blocker and finish without polling indefinitely or accumulating claims.
+claim 済みの子と、有効で復元できる成果物をすでに持つ planning-ready の子は飛ばす。条件を満たす子を 1 つ選ぶ。選ぶときは、ボードの優先順位を使うか、安定した決め手として最も小さい番号を使う。名指しされた planning-ready の子を再開する場合は、その成果物を検証・復元し、重複を作る代わりに、その到達点を報告する。条件を満たす子が無ければ、blocker をそれぞれ報告し、際限なくポーリングしたり claim をため込んだりせずに終える。
 
-Acquire and validate ownership with [github-operations.md](github-operations.md). Check readiness again after acquisition. If it changed, release your own claim and reevaluate. Track elapsed time and major task durations when repository policy requires it.
+[github-operations.md](github-operations.md) に従って所有権を取得し、確かめる。取得の後に、着手の条件を再び確かめる。変わっていたら、自分の claim を解放して評価し直す。リポジトリの方針が求める場合は、経過時間と主な作業の所要時間を記録する。
 
-## Continue without routine approval pauses
+## ルーチンの承認で止まらずに続ける
 
-The requested endpoint is **Spec → Plan → agent-handoff**, using recommended choices. Read and apply those installed skills in sequence; do not merely imitate their headings. This workflow carries the user's authorization to complete routine planning steps. Record recommended choices and their rationale as agent decisions, never as human approval. Do not stop at a design presentation, after the Spec, or at writing-plans' execution-mode choice.
+求められている到達点は、推奨案を使った **Spec → Plan → agent-handoff** である。インストール済みのこれらのスキルを順に読んで適用する。見出しをまねるだけで済ませない。この手順には、ルーチンの planning の手順を完了させるための利用者の認可が含まれている。推奨案とその根拠は agent の判断として記録し、決して人間の承認として記録しない。設計の提示の時点、Spec の後、writing-plans の実行方式の選択のところで止まらない。
 
-The user explicitly requires written artifacts for every child. This takes precedence over brainstorming's bounded-task shortcut that omits Spec and Plan. Use its written-spec path even for a small existing-code change; scale document detail to the task, then continue to writing-plans and handoff. Do not reclassify a simple change as complex merely to justify the requested documents.
+利用者は、すべての子について文書の成果物を明示的に求めている。これは、Spec と Plan を省く、範囲の限られたタスク向けの brainstorming の近道より優先する。既存のコードへの小さな変更でも、brainstorming の Spec を書く経路を使う。文書の詳しさはタスクに合わせ、その後 writing-plans と handoff に進む。求められた文書を正当化するためだけに、単純な変更を複雑なものと分類し直さない。
 
-| Observable condition | Action |
+| 観察できる状態 | 対応 |
 |---|---|
-| Existing full-text Spec/Plan with hash | Restore exact bytes, verify, inspect fit with current Issue/base, reuse valid portions |
-| Ordinary ambiguity with a compatible default | Choose the recommendation, record alternatives/reason, continue |
-| Spec changes while planning | Update Spec and its hash, then reconcile Plan and handoff |
-| Valid completed planning handoff | Recover and verify; do not restart brainstorming merely to recreate files |
-| Missing required input/authorization or scope-changing unresolved decision | Preserve partial artifacts, record blocker and specific recovery action; release your claim after recording progress |
-| Required skill missing | Search installed skills; report exact missing dependency if unavailable, preserve partial work; never label a substitute as having run that skill |
+| hash 付きの、全文がある既存の Spec・Plan | 正確なバイト列を復元して確かめ、現在の Issue と base に合うかを調べ、有効な部分を再利用する |
+| 両立する既定値がある、通常の曖昧さ | 推奨案を選び、代替案と理由を記録して続ける |
+| planning の途中で Spec が変わる | Spec とその hash を更新し、その後 Plan と handoff を整合させる |
+| 有効な、完了済みの planning の handoff | 復元して確かめる。ファイルを作り直すためだけに brainstorming をやり直さない |
+| 必須の入力・認可の不足、または範囲を変える未解決の決定 | 途中の成果物を残し、blocker と具体的な復旧の操作を記録する。進捗を記録した後に、自分の claim を解放する |
+| 必須のスキルが無い | インストール済みのスキルを探す。使えなければ、足りない依存を正確に報告し、途中の作業を残す。代わりのものを、そのスキルを実行したと決して表示しない |
 
-An existing artifact's hash establishes byte identity, not design validity. Read its decisions and check current interfaces before accepting it. If inheriting another agent's artifacts, apply `agent-handoff` on the reading side too.
+既存の成果物の hash が示すのはバイト列が同一であることで、設計が妥当であることではない。受け入れる前に、その決定事項を読み、現在のインターフェースを確かめる。別のエージェントの成果物を引き継ぐ場合は、読む側でも `agent-handoff` を適用する。
 
-## Required artifact set
+## 必須の成果物
 
-Determine paths from repository instructions. Superpowers defaults apply only when the repository does not override them. Ignored draft files still need remote recovery; do not force-add ignored artifacts merely to make links work.
+パスはリポジトリの規則から決める。Superpowers の既定値は、リポジトリが上書きしていない場合だけ適用する。ignore された下書きのファイルも、remote からの復元が必要である。リンクを機能させるためだけに、ignore された成果物を force-add しない。
 
-1. **Spec:** goal, scope/exclusions, constraints, proposed design, alternatives with recommended choice, interfaces, acceptance criteria, dependency evidence, and decided ambiguities. Use `superpowers:brainstorming`, including its review steps. Mark the continuation authority accurately.
-2. **Plan:** use `superpowers:writing-plans`, including review. Link the real Spec; specify exact files, task sequence, interface details, meaningful verification with expected results, and landing constraints. Preserve child ownership and prerequisite gates. Implementation/test commands are future instructions, not claims of execution. Follow repository contingency requirements.
-3. **Handoff pair:** use `agent-handoff` and its installed schema. Write `tmp/docs_draft/claude_handoffs/<timestamp>-<session>.handoff.md` and matching `.handoff.json` under the parent main worktree (the directory `uv run --no-project python .agents/scripts/agent_tmp.py root` prints), with the same facts. Schema v2 requires `schema_version`, `generated_at`, `project_dir`, `session.id/stop_reason`, `decisions`, `out_of_scope`, `verification.commands/isolation`, `landing.branch/pr/prohibited`, `git.worktree/branch/head/status`, and `sources.spec`. Also include `sources.plan` and the next action. Populate actual Git facts, not the parent checkout by accident; verify every non-null source path exists. A not-yet-created PR is null, with its permitted creation/reuse policy stated.
-4. **Recovery manifest:** store one entry per file with role, portable path, SHA-256, byte count, remote URL/comment ID, encoding/chunk order, artifact revision and base SHA. Retain original host paths only as provenance; explain how a receiver maps them to the new checkout and regenerates host-specific handoff facts. Link all entries from a final child status comment.
+1. **Spec:** 目的、範囲と対象外、制約、提案する設計、推奨案を示した代替案、インターフェース、受け入れ基準、依存関係の証拠、決定した曖昧な点。`superpowers:brainstorming` を、そのレビューの手順も含めて使う。続行の根拠となる権限を正確に記す。
+2. **Plan:** `superpowers:writing-plans` を、そのレビューも含めて使う。実際の Spec にリンクし、正確なファイル、タスクの順序、インターフェースの詳細、期待する結果を伴う意味のある検証、反映の制約を書く。子の担当範囲と前提のゲートを保つ。実装とテストのコマンドは将来の指示であり、実行したという主張ではない。リポジトリの contingency の要件に従う。
+3. **handoff の対:** `agent-handoff` とそのインストール済みのスキーマを使う。親の main worktree（`uv run --no-project python .agents/scripts/agent_tmp.py root` が出力するディレクトリ）の下に、`tmp/docs_draft/claude_handoffs/<timestamp>-<session>.handoff.md` と、対になる `.handoff.json` を、同じ事実で書く。Schema v2 で必須なのは、`schema_version`、`generated_at`、`project_dir`、`session.id/stop_reason`、`decisions`、`out_of_scope`、`verification.commands/isolation`、`landing.branch/pr/prohibited`、`git.worktree/branch/head/status`、`sources.spec` である。`sources.plan` と次の操作も含める。誤って親の checkout の情報を書くのではなく、実際の Git の事実を書き入れる。null でないすべての出典のパスが存在することを確かめる。まだ作っていない PR は null とし、許される作成・再利用の方針を書く。
+4. **復元の manifest:** ファイルごとに 1 項目を、役割、portable なパス、SHA-256、バイト数、remote の URL・コメント ID、エンコーディングと chunk の順序、成果物の revision、base SHA とともに保存する。元のホストのパスは、来歴としてだけ残す。受け手がそれを新しい checkout にどう対応付け、ホスト固有の handoff の事実をどう作り直すかを説明する。子に投稿する最後の状況コメントから、すべての項目にリンクする。
 
-## Publish, recover, then release
+## 公開し、復元してから解放する
 
-Before each external write, confirm the claim still equals the saved SHA. Publish through authorized Issue comments or a repository location. Preserve exact bytes. Small files can use fenced full text; for reliable arbitrary content use base64 chunks with ordering and decoded byte hashes. Never publish credentials or private runtime logs. Include the full Spec, Plan, and both handoff files; a local path, summary, SHA alone, or unpushed commit is not recovery.
+外部への書き込みのたびに、その前に、claim がまだ保存した SHA と一致することを確かめる。認可された Issue のコメントか、リポジトリ上の場所を通して公開する。バイト列をそのまま保つ。小さなファイルは、コードフェンスで全文を載せてよい。任意の内容を確実に扱うには、順序と decode 後のバイト列の hash を付けた base64 の chunk を使う。認証情報や非公開の実行ログを決して公開しない。Spec、Plan、handoff の 2 ファイルを全文で含める。ローカルのパス、要約、SHA だけ、push していない commit は、復元の手段にならない。
 
-Fetch the published contents into a new empty directory without copying local originals. Decode/reconstruct all four files and verify manifest hashes and byte counts. Parse the handoff JSON, check required fields, compare its facts with Markdown, and resolve portable source paths in the reconstructed bundle. Check Spec/Plan consistency. Only after this round trip publish `planning: ready`, `implementation: not-started`, the manifest link and an actionable next step. Keep implementation Issues open; planning completion does not satisfy downstream implementation dependencies.
+ローカルの元のファイルを写さずに、公開した内容を新しい空のディレクトリに取得する。4 つのファイルすべてを decode・再構成し、manifest の hash とバイト数を確かめる。handoff の JSON を parse し、必須のフィールドを確かめ、その事実を Markdown と比べ、portable な出典のパスを再構成した一式の中で解決する。Spec と Plan の整合を確かめる。この往復の後でだけ、`planning: ready`、`implementation: not-started`、manifest へのリンク、実行できる次の手順を公開する。実装の Issue は open のままにする。planning の完了は、後続の実装の依存関係を満たさない。
 
-Release using the exact-SHA lease and confirm absence. A failed upload/round trip yields `planning: incomplete`, partial-result pointers, and a recovery action; release only your own claim after publishing progress. If GitHub is unavailable, save the recovery record locally and report an unreleased claim explicitly. A foreign SHA means ownership lost: stop writes and do not delete it. Never finish with an unexplained held claim waiting for the receiver.
+正確な SHA による lease で解放し、ref が無いことを確かめる。アップロードや往復に失敗した場合は、`planning: incomplete` とし、途中の結果への参照と復旧の操作を残す。進捗を公開した後に、自分の claim だけを解放する。GitHub が使えない場合は、復旧の記録をローカルに保存し、未解放の claim があることを明示して報告する。他者の SHA は、所有権を失ったことを意味する。書き込みを止め、その ref を削除しない。説明の無いまま claim を保持して受け手を待つ状態で、決して終えない。
 
-Final response: child URL, actual four artifact paths/remote manifest, checks actually performed, planning/implementation state, claim-release result, and next action. Do not offer to create the Plan or handoff later; they are part of this task.
+最終の回答には、子の URL、4 つの成果物の実際のパスと remote の manifest、実際に行った確認、planning と実装の状態、claim の解放の結果、次の操作を含める。Plan や handoff を後で作ると申し出ない。それらはこのタスクの一部である。

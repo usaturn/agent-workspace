@@ -6,9 +6,7 @@ import subprocess
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
-CLAUDE_SKILL = REPO_ROOT / ".claude/skills/version-export/SKILL.md"
-AGENTS_SKILL_DIR = REPO_ROOT / ".agents/skills/version-export"
-PI_SETTINGS = REPO_ROOT / ".pi/settings.json"
+SKILL = REPO_ROOT / ".agents/skills/version-export/SKILL.md"
 PUBLIC_REPO = "usaturn/maatlog"
 
 
@@ -76,7 +74,7 @@ def run_guard(parent: Path, snippet: str, env: dict[str, str]) -> subprocess.Com
 def test_release_procedure_order() -> None:
     """The active procedure is: public bump → public PR → full → CI gate →
     merge SHA → tag → GitHub Release → PyPI, in that order."""
-    content = read(CLAUDE_SKILL)
+    content = read(SKILL)
     tokens = [
         "バージョン bump",
         "verify.sh full",
@@ -98,7 +96,7 @@ def test_release_procedure_order() -> None:
 def test_no_legacy_export_commands() -> None:
     """The rewritten skill drops public_sync, parent bump/gitlink PRs, and
     blanket staging; every gh call is pinned to the public repository."""
-    content = read(CLAUDE_SKILL)
+    content = read(SKILL)
     for forbidden in (
         "tools.public_sync",
         "public_sync status",
@@ -122,7 +120,7 @@ def test_no_legacy_export_commands() -> None:
 def test_public_ci_gate_uses_public_repo(tmp_path: Path) -> None:
     """A stub gh records every call; the CI gate must query the public repo
     and must never substitute the parent CI waiver for public green."""
-    content = read(CLAUDE_SKILL)
+    content = read(SKILL)
     snippet = extract_block(content, "# version-export public CI gate")
 
     bin_dir = tmp_path / "bin"
@@ -156,7 +154,7 @@ def test_public_ci_gate_uses_public_repo(tmp_path: Path) -> None:
 
 
 def test_tag_guard_stops_on_existing_tag(tmp_path: Path) -> None:
-    content = read(CLAUDE_SKILL)
+    content = read(SKILL)
     snippet = extract_block(content, "# version-export tag guard")
     parent = build_public_clone(tmp_path)
     sha = _git(parent / "public", "rev-parse", "origin/main").stdout.strip()
@@ -172,7 +170,7 @@ def test_tag_guard_stops_on_existing_tag(tmp_path: Path) -> None:
 
 
 def test_tag_guard_stops_when_main_moved(tmp_path: Path) -> None:
-    content = read(CLAUDE_SKILL)
+    content = read(SKILL)
     snippet = extract_block(content, "# version-export tag guard")
     parent = build_public_clone(tmp_path)
     sha = _git(parent / "public", "rev-parse", "origin/main").stdout.strip()
@@ -187,15 +185,3 @@ def test_tag_guard_stops_when_main_moved(tmp_path: Path) -> None:
     blocked = run_guard(parent, snippet, {"VERSION": "9.9.9", "RELEASE_SHA": sha})
     assert blocked.returncode != 0
     assert "moved" in blocked.stderr
-
-
-def test_agents_version_export_is_symlink_to_claude_skill() -> None:
-    assert CLAUDE_SKILL.is_file()
-    assert AGENTS_SKILL_DIR.is_symlink()
-    assert AGENTS_SKILL_DIR.resolve() == CLAUDE_SKILL.parent.resolve()
-
-
-def test_pi_settings_still_resolve_version_export() -> None:
-    content = read(PI_SETTINGS)
-    assert ".claude/skills/version-export" in content
-    assert CLAUDE_SKILL.is_file()
