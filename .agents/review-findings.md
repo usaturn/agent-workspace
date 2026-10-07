@@ -615,7 +615,7 @@ review-verify の修正の確認（`fix_check`）が、`statement-candidates` �
 | `generated_at` | ○ | 書いた時刻（UTC、`YYYY-MM-DDTHH:MM:SSZ`） |
 | `terms` | ○ | 差分から取り出した語 `[{"term", "origins": ["<path>:<line>", ...]}]`。`origins` は語の出どころで、追加行・文脈行は `to` の位置、削除行は `from` の位置（削除される前にあった行）を書く |
 | `common_terms` | ○ | ヒットが多すぎて候補にしなかった語 `[{"term", "count"}]` |
-| `candidates` | ○ | 文書の行の候補 `[{"id": "S-1", "path": "<path>:<line>", "terms": [...], "text"}]`。`id` は `S-1` からの連番。同じ行に複数の語が当たったときは 1 つにまとめる。`text` は行の本文（長いときは切り詰める） |
+| `candidates` | ○ | 文書の行の候補 `[{"id": "S-1", "path": "<path>:<line>", "terms": [...], "text"}]`。`id` は `S-1` からの連番。同じ行に複数の語が当たったときは 1 つにまとめる。`text` は行の本文。200 文字（制御文字を空白にして前後の空白を除いた後）を超える行は、その候補の `terms` の語ごとに最初に一致した位置の前後 80 文字を切り出し、重なる範囲をまとめて行内の順に ` … ` でつなぐ（先頭・末尾が行の端でなければ `… `・` …` を付ける）ので、どの語も `text` に現れる |
 
 `--claims FILE` を付けると、次の3項目も必須の一組として書く。claims入力JSONは `{"fix_ids": [...], "claims": [...]}` のみ。確認担当は Spec の Fix 節（採用する変更・検証）、from..to の commit message、書き足した説明を読み、独立した主張を1件ずつ列挙してこの入力に保存してから判定する。
 

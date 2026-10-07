@@ -85,6 +85,8 @@ git -C "$TARGET_REPO_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_R
 | `fix_check` | 30 分 | 予約枠 5 分 | 使わない。再委譲しない |
 
 - `fix_check` では、主張の列挙・生成物・全変更ファイルの検査・文書候補の判定をこの予算に含める。実行器の設定期限が短ければ短い方を守る。
+- `fix_check` では、dispatch が渡す `time_limits`（`started_at`・`stop_new_checks_at`・`deadline_at`）に従う。確認の区切りごとに `date -u` で時刻を確かめ、`stop_new_checks_at` を過ぎたら新しい確認を始めず、残りを `unchecked` と `coverage.remaining` にして書き出し、`deadline_at` より前に返す。
+- `fix_check` の確認の順序は、一覧の固定（主張・変更ファイル・文書候補）→ 文書候補の判定 → 主張の確認 → 変更ファイルの検査。同じ段階の中では時間のかからない確認から行い、テストスイート全体のような長い実行は時間が残っているときに行う。
 - 時間切れで確かめられなかった候補は `unverified` にし、足りない確認を書く。期限を過ぎたら新しい確認を始めず、書き出しへ進む。
 - 開始・終了の時刻と秒数を `timing` に、確かめるのにかかった秒数を `accuracy.verify_seconds` に書く。
 
@@ -130,7 +132,7 @@ uv run --project "$TOPLEVEL/tools/devenv" python "$SKILL_DIR/scripts/dispatch.py
 
 `SKILL_DIR` はこのスキル本体の絶対パス。requestは入口の7項目を持つJSON、NEW_RUN_DIRは既存でない一意の保存先（親main rootのagent_tmp.pyで作ったセッション領域の子）。template/configは既存実行器と同じ優先順位、必要なら `--template`/`--config`、担当だけ上書きする場合は `--assign <agent_id|self>`。書き込み役・複数一次担当・不完全入力は拒否する。
 
-- `self`: 外部を起動しない。`dispatch.json` の完全入力とpromptに従い司令塔が下の確認を実行する。未実施の確認を合格としない。
+- `self`: 外部を起動しない。`dispatch.json` の完全入力とpromptに従い司令塔が下の確認を実行する。未実施の確認を合格としない。司令塔が自分で実行したことは、一覧の該当する `basis` と要約に書く。
 - 外部: 同期終了・stop_confirmed・終了コード・実ログを確かめる。失敗を暗黙にselfへ置き換えない。runnerのsuccessは応答の回収成功だけ。payloadの `verified` と `inventory` を同じ一時ディレクトリへ書き、下のvalidateに通してから保存する。外部担当は呼び出し側の保存先に書かない。
 - 外部の `verifier` は `dispatch.json` の同名フィールド（実担当のmodel/runtime/provenance）で全体を置き換える。helperがrunnerのidentityのnullをunknown、skill_versionsをskills(path/sha256)へ変換し、run_id/request_id/actual_agentはBatchResult/Resultから、runtimeはactual_agentの設定から得る。requested model/provider/effortをactualにコピーしない。実測skill_versionsの `sha256:` 接頭辞は除去し、skill名だけのキーからパスを推測せずunknownにする。不明パスに異なるhashが複数ある場合は1つを選ばず、v2のunknown行にまとめる。元の名前と値はBatchResultに全件保持する。inlineで渡したこのスキルの内容はinputのskill(path/sha256)で特定し、ネイティブのdiscoveryを観測したとは書かない。selfは司令塔の実観測値を使い、未観測はunknown。timingには開始/終了/秒数とwaiting_seconds（未計測はnull）、accuracy.verify_secondsには実測値を記録する。入力レビュアーのprovenanceはinputsとaccuracyで同じ観測値を使う。
 
@@ -157,7 +159,7 @@ uv run --project "$TOPLEVEL/tools/devenv" python "$SKILL_DIR/scripts/dispatch.py
    ```
 
    修正の差分の変更行と前後の行から、状態名・識別子・CLI オプションと、文書から消えた語を取り出し、`to` のコミット済みの README・SKILL.md・`*.rst` などを検索した結果である。ヒットが多すぎる語は `common_terms` に件数だけが入る。
-2. 候補ごとに `ids` が1件だけの判定行を作る。名前を含む前後の段落も読み、全Fixのどの主張/変化に関係するかを確認する。同名の1条件だけを見て、他のFixや別の属性・値・場所・経路の変化を見落とさない。basisには比較した具体的な変更前→変更後の事実と、文書が述べる条件を書く。「禁止を明記していない」「同じ工程の説明」はconsistentの証拠ではない。関係がある候補は実装/実行の具体的な値と文書の値が合うか確かめる。`unrelated` は同名の別物など事実として関係が無い場合だけ。「通常の利用ではない」「利用者はそう使わない」は採否なので、この値の根拠にしない。条件を狭めた修正では、**fromでは満たせてtoでは外れる場面**を先に列挙し、そこで文書の手順を実行して両者を比較する。境界を越える値・設定の継承や伝播を変えたなら、直接の入口だけでなく、その後段で同じ文書手順を実行する組み合わせも試す。**from/toで同じ入力と前処理を保つ。** 値は入口の前で1回だけ用意し、その値を使う後段の手順を実行する。境界通過後に不足した値を再設定してからの成功は、失われた伝播を確かめた証拠にならない。from成功→to失敗の事実を回避策や追加条件で消さない。文書に範囲の限定が無いのに特定の境界だけ無関係と推測しない。fakeの値/コマンドで確かめ、通常の利用と認めるかは判定しない。実行できなければuncheckedで残す。`consistent`（一致）・`inconsistent`（不一致）・`unrelated`（修正した条件と関係ない）・`unchecked`（時間切れなどで判定できない。`coverage.remaining` に残す）のどれかにする。同じ理由で判定できる候補はまとめてよいが、理由（`basis`）を書く。**ヒットしたのに判定しない候補を残さない。** 言い換えて書かれた記述（同じ状態や操作を、条件を付けずに述べているもの）は、語が一致した行を読んで判断する。
+2. `consistent`・`inconsistent` は候補ごとの判定行（`ids` が1件）にする。`unrelated`・`unchecked` は、理由が同じ候補を語ごとにまとめてよい。名前を含む前後の段落も読み、全Fixのどの主張/変化に関係するかを確認する。同名の1条件だけを見て、他のFixや別の属性・値・場所・経路の変化を見落とさない。basisには比較した具体的な変更前→変更後の値と、文書の記述を書く。`unrelated`・`unchecked` をまとめた行の `basis` には、その語がそこで何を指すか（`unchecked` なら足りない確認）を書く。候補の `text` は長い行では一致した語の前後の抜粋なので、`consistent`・`inconsistent` にする前に `git show <to>:<path>` でその行と前後の段落を読む。「禁止を明記していない」「同じ工程の説明」はconsistentの証拠ではない。関係がある候補は実装/実行の具体的な値と文書の値が合うか確かめる。`unrelated` は同名の別物など事実として関係が無い場合だけ。「通常の利用ではない」「利用者はそう使わない」は採否なので、この値の根拠にしない。条件を狭めた修正では、**fromでは満たせてtoでは外れる場面**を先に列挙し、そこで文書の手順を実行して両者を比較する。境界を越える値・設定の継承や伝播を変えたなら、直接の入口だけでなく、その後段で同じ文書手順を実行する組み合わせも試す。**from/toで同じ入力と前処理を保つ。** 値は入口の前で1回だけ用意し、その値を使う後段の手順を実行する。境界通過後に不足した値を再設定してからの成功は、失われた伝播を確かめた証拠にならない。from成功→to失敗の事実を回避策や追加条件で消さない。文書に範囲の限定が無いのに特定の境界だけ無関係と推測しない。fakeの値/コマンドで確かめ、通常の利用と認めるかは判定しない。実行できなければuncheckedで残す。`consistent`（一致）・`inconsistent`（不一致）・`unrelated`（修正した条件と関係ない）・`unchecked`（時間切れなどで判定できない。`coverage.remaining` に残す）のどれかにする。**ヒットしたのに判定しない候補を残さない。** 言い換えて書かれた記述（同じ状態や操作を、条件を付けずに述べているもの）は、語が一致した行を読んで判断する。
 3. `inconsistent` の候補は、指摘（`findings[]`）の `statement_sites` に `inconsistent` で書く（同じ `path`）。
 4. 判定を一覧の `statement_candidates`（`file` と `judgments`）に書く。`common_terms` の語は、修正した条件に関わるものだけ、自分で絞って検索する。
 5. 列挙した主張を `fix_evidence.claims` に、各変更ファイルを `fix_evidence.files` に全件判定する。形は [review-findingsの5章](../../review-findings.md#修正の主張と変更ファイルの検査fix_evidence)。主張はholds/violates/unchecked、ファイルはpassed/failed/not_applicable/unchecked。checksにcommand/head/mode/exit_code/result/artifact、問題はconfirmedのfindings参照を残す。uncheckedはcoverage.remainingのclaim:C-ID/file:PATHにも残す。判定後に都合よく一覧を減らさない。

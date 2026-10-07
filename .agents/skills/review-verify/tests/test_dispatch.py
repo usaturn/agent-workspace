@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -63,12 +66,12 @@ def verification_input(tmp_path: Path) -> dict[str, Any]:
     }
 
 
-def config(agent: str = "self") -> Config:
+def config(agent: str = "self", deadline_seconds: int = 30) -> Config:
     return Config.model_validate(
         {
             "agents": {"probe": {"runtime": "pi", "command": [sys.executable], "model": "requested-not-actual"}},
             "roles": {
-                "fix-check": {"writes": False, "deadline_seconds": 30, "result_shape": "json"},
+                "fix-check": {"writes": False, "deadline_seconds": deadline_seconds, "result_shape": "json"},
                 "implement": {"writes": True, "deadline_seconds": 30, "result_shape": "json"},
             },
             "workflows": {
@@ -220,3 +223,88 @@ def test_incomplete_or_unresolvable_request_is_rejected_before_output(
     with pytest.raises(ValueError):
         dispatch.dispatch(config(), verification_input, tmp_path / "run")
     assert not (tmp_path / "run").exists()
+
+
+STARTED = datetime(2026, 10, 8, 1, 2, 3, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    "deadline,stop_new_checks_at,deadline_at,reserve",
+    [
+        (1800, "2026-10-08T01:27:03Z", "2026-10-08T01:32:03Z", 300),
+        (3600, "2026-10-08T01:27:03Z", "2026-10-08T01:32:03Z", 300),
+        (600, "2026-10-08T01:07:03Z", "2026-10-08T01:12:03Z", 300),
+        (400, "2026-10-08T01:05:23Z", "2026-10-08T01:08:43Z", 200),
+    ],
+)
+def test_time_limits_follow_the_projected_deadline(
+    dispatch: Any,
+    verification_input: dict[str, Any],
+    tmp_path: Path,
+    deadline: int,
+    stop_new_checks_at: str,
+    deadline_at: str,
+    reserve: int,
+) -> None:
+    result = dispatch.dispatch(
+        config(deadline_seconds=deadline), verification_input, tmp_path / "run", clock=lambda: STARTED
+    )
+    projected = min(deadline, 1800)
+    assert result["time_limits"] == {
+        "started_at": "2026-10-08T01:02:03Z",
+        "stop_new_checks_at": stop_new_checks_at,
+        "deadline_at": deadline_at,
+        "deadline_seconds": projected,
+        "reserve_seconds": reserve,
+    }
+    saved = json.loads(Path(result["batch"]["artifact_dir"], "dispatch.json").read_text(encoding="utf-8"))
+    assert saved["time_limits"] == result["time_limits"]
+
+
+def test_self_prompt_embeds_the_same_time_limits(
+    dispatch: Any, verification_input: dict[str, Any], tmp_path: Path
+) -> None:
+    result = dispatch.dispatch(config(), verification_input, tmp_path / "run", clock=lambda: STARTED)
+    head, _, _ = result["prompt"].partition("\n\nApplied skill:\n")
+    embedded = json.loads(head[head.index("{") :])
+    assert embedded["time_limits"] == result["time_limits"]
+
+
+def test_dispatcher_skill_digest_is_the_hash_of_the_file_bytes(
+    dispatch: Any, verification_input: dict[str, Any], tmp_path: Path
+) -> None:
+    result = dispatch.dispatch(config(), verification_input, tmp_path / "run")
+    assert result["skill"]["sha256"] == hashlib.sha256(dispatch.SKILL.read_bytes()).hexdigest()
+
+
+def test_observed_hash_conflicting_with_the_dispatched_skill_is_unknown(
+    dispatch: Any, verification_input: dict[str, Any], tmp_path: Path
+) -> None:
+    path = ".agents/skills/review-verify/SKILL.md"
+
+    class ConflictingAdapter(ReceiptAdapter):
+        def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+            return AdapterOutcome(identity=Identity(skill_versions={path: "sha256:" + "c" * 64}))
+
+    def adapter_loader(runtime: str) -> ConflictingAdapter:
+        return ConflictingAdapter()
+
+    result = dispatch.dispatch(config("probe"), verification_input, tmp_path / "run", adapter_loader=adapter_loader)
+    assert result["verifier"]["provenance"]["skills"] == [{"path": path, "sha256": "unknown"}]
+
+
+def test_observed_hash_matching_the_dispatched_skill_is_kept(
+    dispatch: Any, verification_input: dict[str, Any], tmp_path: Path
+) -> None:
+    path = ".agents/skills/review-verify/SKILL.md"
+    digest = hashlib.sha256(dispatch.SKILL.read_bytes()).hexdigest()
+
+    class MatchingAdapter(ReceiptAdapter):
+        def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+            return AdapterOutcome(identity=Identity(skill_versions={path: "sha256:" + digest}))
+
+    def adapter_loader(runtime: str) -> MatchingAdapter:
+        return MatchingAdapter()
+
+    result = dispatch.dispatch(config("probe"), verification_input, tmp_path / "run", adapter_loader=adapter_loader)
+    assert result["verifier"]["provenance"]["skills"] == [{"path": path, "sha256": digest}]

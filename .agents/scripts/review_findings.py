@@ -24,7 +24,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -1469,6 +1469,7 @@ _ERE_SPECIAL = re.compile(r"([.\[\\()*+?{|^$])")
 _GREP_LINE = re.compile(r"(?P<path>.+?):(?P<line>[1-9][0-9]*):(?P<text>.*)")
 _HUNK_HEADER = re.compile(r"@@ -(?P<old_start>\d+)(?:,\d+)? \+(?P<start>\d+)(?:,\d+)? @@")
 _CANDIDATE_TEXT_LIMIT = 200
+_CANDIDATE_TEXT_CONTEXT = 80
 
 
 def _identifier_like(term: str) -> bool:
@@ -1570,9 +1571,32 @@ def _resolve(root: Path, revision: str) -> str:
     return _git_output(root, "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}").strip()
 
 
-def _clean_text(text: str) -> str:
+def _clean_text(text: str, terms: Iterable[str] = ()) -> str:
+    """候補の本文。長い行は、候補の語ごとに最初に一致した位置の前後を抜粋する（どの語も本文に現れる）。"""
     cleaned = "".join(" " if _is_control(char) else char for char in text).strip()
-    return cleaned[:_CANDIDATE_TEXT_LIMIT] or "(空行)"
+    if len(cleaned) <= _CANDIDATE_TEXT_LIMIT:
+        return cleaned or "(空行)"
+    spans: list[list[int]] = []
+    for term in sorted(terms):
+        match = _word_pattern(term).search(cleaned)
+        if match is not None:
+            spans.append(
+                [
+                    max(0, match.start() - _CANDIDATE_TEXT_CONTEXT),
+                    min(len(cleaned), match.end() + _CANDIDATE_TEXT_CONTEXT),
+                ]
+            )
+    if not spans:
+        return cleaned[:_CANDIDATE_TEXT_LIMIT]
+    spans.sort()
+    merged = [spans[0]]
+    for start, end in spans[1:]:
+        if start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    excerpt = " … ".join(cleaned[start:end] for start, end in merged)
+    return ("… " if merged[0][0] > 0 else "") + excerpt + (" …" if merged[-1][1] < len(cleaned) else "")
 
 
 def _ere_literal(term: str) -> str:
@@ -1642,7 +1666,7 @@ def statement_candidates(
             names, _ = by_line.setdefault((path, number), (set(), text))
             names.add(term)
     candidates = [
-        {"id": f"S-{index}", "path": f"{path}:{number}", "terms": sorted(names), "text": _clean_text(text)}
+        {"id": f"S-{index}", "path": f"{path}:{number}", "terms": sorted(names), "text": _clean_text(text, names)}
         for index, ((path, number), (names, text)) in enumerate(sorted(by_line.items()), start=1)
     ]
     document: dict[str, Any] = {

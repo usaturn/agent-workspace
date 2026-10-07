@@ -1677,6 +1677,62 @@ def test_statement_candidates_merges_terms_on_the_same_line(tmp_path: Path) -> N
     assert document["candidates"][0]["terms"] == ["LEFT_SIDE", "RIGHT_SIDE"]
 
 
+def test_statement_candidates_keeps_the_excerpt_around_a_term_far_into_a_long_line(tmp_path: Path) -> None:
+    long_line = "前置き" * 100 + " deep_marker_alpha " + "後書き" * 100
+    root = _repo(tmp_path, {"tool.py": "a = 1\n", "README.md": f"{long_line}\n"})
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"tool.py": "a = deep_marker_alpha\n"}, "marker")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    review_findings.validate_document(document)
+    text = document["candidates"][0]["text"]
+    assert "deep_marker_alpha" in text
+    assert text.startswith("… ") and text.endswith(" …")
+    assert len(text) < len(long_line)
+
+
+def test_statement_candidates_keeps_a_short_line_as_it_is(tmp_path: Path) -> None:
+    line = "x" * 100 + " short_marker_beta " + "y" * 81
+    assert len(line) == 200
+    root = _repo(tmp_path, {"tool.py": "a = 1\n", "README.md": f"  {line}  \n"})
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"tool.py": "a = short_marker_beta\n"}, "marker")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    assert document["candidates"][0]["text"] == line
+
+
+def test_statement_candidates_joins_excerpts_of_distant_terms_in_one_long_line(tmp_path: Path) -> None:
+    long_line = "頭" * 40 + " first_marker_gamma " + "中" * 400 + " second_marker_delta " + "尾" * 40 + "終" * 200
+    root = _repo(tmp_path, {"tool.py": "a = 1\n", "README.md": f"{long_line}\n"})
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"tool.py": "a = (first_marker_gamma, second_marker_delta)\n"}, "markers")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    text = document["candidates"][0]["text"]
+    assert document["candidates"][0]["terms"] == ["first_marker_gamma", "second_marker_delta"]
+    assert text.startswith("頭") and text.endswith(" …")
+    first, second = text.split(" … ")[:2], text.split(" … ")[1]
+    assert "first_marker_gamma" in first[0] and "second_marker_delta" in second
+    assert "first_marker_gamma" not in second
+
+
+def test_statement_candidates_merges_overlapping_excerpts(tmp_path: Path) -> None:
+    long_line = "前" * 150 + " near_marker_eps " + "あ" * 30 + " near_marker_zeta " + "後" * 150
+    root = _repo(tmp_path, {"tool.py": "a = 1\n", "README.md": f"{long_line}\n"})
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"tool.py": "a = (near_marker_eps, near_marker_zeta)\n"}, "markers")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    text = document["candidates"][0]["text"]
+    assert text.count(" … ") == 0
+    assert "near_marker_eps" in text and "near_marker_zeta" in text
+
+
 def test_statement_candidates_does_not_count_a_term_inside_a_longer_word(tmp_path: Path) -> None:
     root = _repo(tmp_path, {"tool.py": "a = 1\n", "README.md": "LIMIT_VALUE を守る\n\nLIMIT は上限\n"})
     base = _git(root, "rev-parse", "HEAD")

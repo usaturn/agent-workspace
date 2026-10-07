@@ -12,6 +12,7 @@ import json
 import re
 import sys
 from collections.abc import Callable, Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -113,7 +114,9 @@ def observed_verifier(batch: BatchResult, config: Config, skill: Mapping[str, st
         # 元の名前/hashはbatch内のidentityに全件保持している。
         by_path[path] = digest if path not in by_path or by_path[path] == digest else "unknown"
     # これはdispatcher自身が読んでpromptに渡したbytes。native discoveryとは区別する。
-    by_path[skill["path"]] = skill["sha256"]
+    # 実測が別のhashを報告していたら、どちらかを選ばずunknownにする。
+    observed = by_path.get(skill["path"], skill["sha256"])
+    by_path[skill["path"]] = skill["sha256"] if observed == skill["sha256"] else "unknown"
     skills = [{"path": path, "sha256": digest} for path, digest in by_path.items()]
     return {
         "model": identity.model or "unknown",
@@ -132,14 +135,32 @@ def observed_verifier(batch: BatchResult, config: Config, skill: Mapping[str, st
     }
 
 
+def time_limits(started: datetime, deadline_seconds: int) -> dict[str, Any]:
+    """評価担当が新しい確認を始めてよい時刻と、結果を返す期限を求める。"""
+    reserve = min(300, deadline_seconds // 2)
+
+    def stamp(seconds: int) -> str:
+        return (started + timedelta(seconds=seconds)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    return {
+        "started_at": stamp(0),
+        "stop_new_checks_at": stamp(deadline_seconds - reserve),
+        "deadline_at": stamp(deadline_seconds),
+        "deadline_seconds": deadline_seconds,
+        "reserve_seconds": reserve,
+    }
+
+
 def dispatch(
     config: Config,
     request: Mapping[str, Any],
     output_dir: Path,
     *,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> dict[str, Any]:
     config = select_fix_check(config)
+    limits = time_limits(clock(), int(config.roles["fix-check"].deadline_seconds))
     data = FixInput.model_validate(request)
     repository = Path(data.repository)
     try:
@@ -155,8 +176,10 @@ def dispatch(
     verified = cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
     if verified.get("kind") != "verified":
         raise ValueError("verified_file must contain a verified document")
-    body = SKILL.read_text(encoding="utf-8")
-    skill = {"path": ".agents/skills/review-verify/SKILL.md", "sha256": hashlib.sha256(body.encode()).hexdigest()}
+    # sha256sumと一致するよう、ファイルのバイト列からhashを求め、promptにはそのバイト列を読んだ本文を入れる。
+    raw_skill = SKILL.read_bytes()
+    body = raw_skill.decode("utf-8")
+    skill = {"path": ".agents/skills/review-verify/SKILL.md", "sha256": hashlib.sha256(raw_skill).hexdigest()}
     prompt = (
         "Use review-verify in mode fix_check under the following complete input. "
         "For external execution the caller attaches observed verifier metadata after the response; "
@@ -170,6 +193,8 @@ def dispatch(
         "Use Python 3.14 or later for uv; never install an older interpreter. "
         "Credential/environment examples may run only with fake commands and one-shot temporary HOME. "
         "No GitHub writes, network probes, push, commit, or repairs. "
+        "Check time_limits with `date -u` between checks; once stop_new_checks_at has passed, start no new check, "
+        "record the remaining ones as unchecked and in coverage.remaining, and return before deadline_at. "
         "Return one JSON object with keys verified (fix_check document) and inventory (candidate sidecar). "
         "tool_root and skill_dir identify the exact current helper/rule definitions; read only those from there. "
         "Do not read target implementation, evaluation records or other task data from tool_root. "
@@ -182,6 +207,7 @@ def dispatch(
                 "request": data.model_dump(by_alias=True),
                 "verified": verified,
                 "skill": skill,
+                "time_limits": limits,
                 "tool_root": str(ROOT),
                 "skill_dir": str(SKILL.parent),
             },
@@ -205,6 +231,7 @@ def dispatch(
         "request": data.model_dump(by_alias=True),
         "verified": verified,
         "skill": skill,
+        "time_limits": limits,
         "verifier": observed_verifier(batch, config, skill),
     }
     # selfにも実際の作業指示を渡す。検証結果や実測identityを捏造しない。
