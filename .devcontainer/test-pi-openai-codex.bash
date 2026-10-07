@@ -43,6 +43,7 @@ option_value() {
 # 一覧と、そのうち OpenAI Codex の OAuth を起動前に確かめるランチャーを、テストへ書き写さずに導く。
 mapfile -t LAUNCHERS < <(find "$CONFIG_DIR" -maxdepth 1 -name '*.json' -printf '%f\n' \
     | sed 's/\.json$//' | LC_ALL=C sort)
+[ "${#LAUNCHERS[@]}" -gt 0 ] || fail "no launcher configs in ${CONFIG_DIR}"
 CODEX_LAUNCHERS=()
 for launcher in "${LAUNCHERS[@]}"; do
     if grep -q '^pi_openai_codex_require_oauth' "${REPO_ROOT}/.devcontainer/${launcher}"; then

@@ -544,9 +544,11 @@ test_installer_places_herdr_config_and_helpers() {
     home="${TEST_ROOT}/installer-herdr-missing"
     make_herdr_installer_stub "$home"
     if run_installer_step "$home" 'Installing Herdr' \
-        FAKE_HERDR_INSTALLER="${home}/herdr-install-noop.sh" >/dev/null 2>&1; then
+        FAKE_HERDR_INSTALLER="${home}/herdr-install-noop.sh" >/dev/null 2>"${home}/stderr.log"; then
         fail 'Installing Herdr must fail when herdr is not on PATH afterwards'
     fi
+    # 別の理由（fragment の破損など）で失敗しても通らないよう、止まった理由を見る。
+    assert_contains "${home}/stderr.log" 'without placing herdr on PATH'
 
     # herdrstart と各エージェントが PATH 上で呼ぶ helper を ~/bin に置く。
     # herdr-status-updater は同じディレクトリの herdr-git-status.bash を使う。

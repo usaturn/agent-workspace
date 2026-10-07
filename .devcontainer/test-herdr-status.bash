@@ -257,6 +257,7 @@ test_herdr_toml_spaces_show_the_updater_tokens() {
     local managed shown
     managed="$(run_updater_dry "$snap" \
         | awk -F'\t' '$2 == "clear_token" { print $3; next } { print $2 }' | sort -u)"
+    [ -n "$managed" ] || fail "herdr-status-updater must post or clear tokens"
     shown="$(spaces_custom_tokens | sort -u)"
     assert_eq "$shown" "$managed" "[ui.sidebar.spaces] custom tokens must match the updater tokens"
 }
