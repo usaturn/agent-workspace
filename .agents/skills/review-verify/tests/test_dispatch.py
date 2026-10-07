@@ -160,6 +160,40 @@ def test_invalid_fix_check_assignment_is_rejected_before_launch(
     assert not (tmp_path / "run").exists()
 
 
+def test_prefixed_named_skill_digest_is_not_recorded_as_a_fake_path(
+    dispatch: Any, verification_input: dict[str, Any], tmp_path: Path
+) -> None:
+    class NamedSkillsAdapter(ReceiptAdapter):
+        def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+            return AdapterOutcome(identity=Identity(skill_versions={"not-a-file": "sha256:" + "a" * 64}))
+
+    def adapter_loader(runtime: str) -> NamedSkillsAdapter:
+        return NamedSkillsAdapter()
+
+    result = dispatch.dispatch(config("probe"), verification_input, tmp_path / "run", adapter_loader=adapter_loader)
+    assert result["verifier"]["provenance"]["skills"][0] == {"path": "unknown", "sha256": "a" * 64}
+    assert result["batch"]["results"][0]["attempts"][0]["identity"]["skill_versions"] == {
+        "not-a-file": "sha256:" + "a" * 64
+    }
+
+
+def test_multiple_unlocated_skills_keep_raw_observations_without_duplicate_paths(
+    dispatch: Any, verification_input: dict[str, Any], tmp_path: Path
+) -> None:
+    versions = {"first": "sha256:" + "a" * 64, "second": "sha256:" + "b" * 64}
+
+    class NamedSkillsAdapter(ReceiptAdapter):
+        def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+            return AdapterOutcome(identity=Identity(skill_versions=versions))
+
+    def adapter_loader(runtime: str) -> NamedSkillsAdapter:
+        return NamedSkillsAdapter()
+
+    result = dispatch.dispatch(config("probe"), verification_input, tmp_path / "run", adapter_loader=adapter_loader)
+    assert result["verifier"]["provenance"]["skills"][0] == {"path": "unknown", "sha256": "unknown"}
+    assert result["batch"]["results"][0]["attempts"][0]["identity"]["skill_versions"] == versions
+
+
 def test_unobserved_identity_is_unknown_not_requested(
     dispatch: Any, verification_input: dict[str, Any], tmp_path: Path
 ) -> None:

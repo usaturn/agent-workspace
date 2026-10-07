@@ -132,7 +132,11 @@ uv run --project "$TOPLEVEL/tools/devenv" python "$SKILL_DIR/scripts/dispatch.py
 
 - `self`: 外部を起動しない。`dispatch.json` の完全入力とpromptに従い司令塔が下の確認を実行する。未実施の確認を合格としない。
 - 外部: 同期終了・stop_confirmed・終了コード・実ログを確かめる。失敗を暗黙にselfへ置き換えない。runnerのsuccessは応答の回収成功だけ。payloadの `verified` と `inventory` を同じ一時ディレクトリへ書き、下のvalidateに通してから保存する。外部担当は呼び出し側の保存先に書かない。
-- 外部の `verifier` は `dispatch.json` の同名フィールド（実担当のmodel/runtime/provenance）で全体を置き換える。helperがrunnerのidentityのnullをunknown、skill_versionsをskills(path/sha256)へ変換し、run_id/request_id/actual_agentはBatchResult/Resultから、runtimeはactual_agentの設定から得る。requested model/provider/effortをactualにコピーしない。inlineで渡したこのスキルの内容はinputのskill(path/sha256)で特定し、ネイティブのdiscoveryを観測したとは書かない。selfは司令塔の実観測値を使い、未観測はunknown。timingには開始/終了/秒数とwaiting_seconds（未計測はnull）、accuracy.verify_secondsには実測値を記録する。入力レビュアーのprovenanceはinputsとaccuracyで同じ観測値を使う。
+- 外部の `verifier` は `dispatch.json` の同名フィールド（実担当のmodel/runtime/provenance）で全体を置き換える。helperがrunnerのidentityのnullをunknown、skill_versionsをskills(path/sha256)へ変換し、run_id/request_id/actual_agentはBatchResult/Resultから、runtimeはactual_agentの設定から得る。requested model/provider/effortをactualにコピーしない。実測skill_versionsの `sha256:` 接頭辞は除去し、skill名だけのキーからパスを推測せずunknownにする。不明パスに異なるhashが複数ある場合は1つを選ばず、v2のunknown行にまとめる。元の名前と値はBatchResultに全件保持する。inlineで渡したこのスキルの内容はinputのskill(path/sha256)で特定し、ネイティブのdiscoveryを観測したとは書かない。selfは司令塔の実観測値を使い、未観測はunknown。timingには開始/終了/秒数とwaiting_seconds（未計測はnull）、accuracy.verify_secondsには実測値を記録する。入力レビュアーのprovenanceはinputsとaccuracyで同じ観測値を使う。
+
+### 読み取り専用の対象
+
+`writes=false` は呼び出し側checkoutと提供worktreeの変更を禁止する。**担当が作る一意の一時ディレクトリでの生成物・検査用ファイル・候補JSON・validateログの作成は禁止しない。** from/toのコミット済み内容をそこへ展開し、そこでビルド・lint・テストを実行する。生成物を要することを未実施の理由にしない。資格情報や環境変数の例はfake CLIと `env HOME="$TMP_HOME" ...` のワンショットだけで試す。実環境の資格情報や実サービスを使わない。uvはPython 3.14以上で実行する。元checkoutの修正・commit・pushや他者の作業領域への書き込みはしない。
 
 ### 主張と変更ファイルの一覧
 
@@ -142,7 +146,7 @@ uv run --project "$TOPLEVEL/tools/devenv" python "$SKILL_DIR/scripts/dispatch.py
 - behavior: 別の入力・境界・失敗状態も実行する。
 - static: コミット済みの記述を読む。実行が必要な主張をstaticへ読み替えない。
 
-変更ファイルは道具が全パスを列挙する。各ファイルに適用する lint・型検査・ビルドの規則を定義元から読む。たとえばRSTは [rst-core-style-guide](../rst-writer/references/rst-core-style-guide.md) と対象プロフィール、リポジトリの検証はAGENTS.md。規則をここに写さない。削除/rename/テストも検査欄から落とさない。コマンドを `to` の隔離worktreeで実行し、規則の定義元、コマンド、HEAD、終了コード、結果を `fix_evidence.files` に残す。削除や適用する検査が無い場合だけ理由付きnot_applicable。環境不足・時間切れはuncheckedとcoverage.remaining。
+変更ファイルは道具が全パスを列挙する。各ファイルに適用する lint・型検査・ビルドの規則を定義元から読む。たとえばRSTは [rst-core-style-guide](../rst-writer/references/rst-core-style-guide.md) と対象プロフィール、リポジトリの検証はAGENTS.md。規則をここに写さない。削除/rename/テストも検査欄から落とさない。コマンドを `to` の隔離worktreeで実行し、規則の定義元、コマンド、HEAD、終了コード、結果を `fix_evidence.files` に残す。削除や適用する検査が無い場合だけ理由付きnot_applicable。環境不足・時間切れはuncheckedとcoverage.remaining。lint規則が `--fix` を使う場合は隔離コピーでだけ実行し、実行前後のhash/diffも保存する。終了0でも修正が発生したらコミット済みの原文は規則違反なのでfailedの指摘にする。自動修正後のコピーを元のコミットの合格証拠にしない。
 
 確認を始めたら、文書候補と主張と変更ファイルを道具で列挙してから照合する。
 
@@ -153,7 +157,7 @@ uv run --project "$TOPLEVEL/tools/devenv" python "$SKILL_DIR/scripts/dispatch.py
    ```
 
    修正の差分の変更行と前後の行から、状態名・識別子・CLI オプションと、文書から消えた語を取り出し、`to` のコミット済みの README・SKILL.md・`*.rst` などを検索した結果である。ヒットが多すぎる語は `common_terms` に件数だけが入る。
-2. 候補を1件ずつ、修正で変わった条件と照合する。`unrelated` は同名の別物など事実として関係が無い場合だけ。「通常の利用ではない」「利用者はそう使わない」は採否なので、この値の根拠にしない。条件を狭めた修正では狭めた後に外れる場面を挙げ、その場面で文書の手順を実行して確かめる。実行できなければuncheckedで残す。`consistent`（一致）・`inconsistent`（不一致）・`unrelated`（修正した条件と関係ない）・`unchecked`（時間切れなどで判定できない。`coverage.remaining` に残す）のどれかにする。同じ理由で判定できる候補はまとめてよいが、理由（`basis`）を書く。**ヒットしたのに判定しない候補を残さない。** 言い換えて書かれた記述（同じ状態や操作を、条件を付けずに述べているもの）は、語が一致した行を読んで判断する。
+2. 候補ごとに `ids` が1件だけの判定行を作る。名前を含む前後の段落も読み、全Fixのどの主張/変化に関係するかを確認する。同名の1条件だけを見て、他のFixや別の属性・値・場所・経路の変化を見落とさない。basisには比較した具体的な変更前→変更後の事実と、文書が述べる条件を書く。「禁止を明記していない」「同じ工程の説明」はconsistentの証拠ではない。関係がある候補は実装/実行の具体的な値と文書の値が合うか確かめる。`unrelated` は同名の別物など事実として関係が無い場合だけ。「通常の利用ではない」「利用者はそう使わない」は採否なので、この値の根拠にしない。条件を狭めた修正では、**fromでは満たせてtoでは外れる場面**を先に列挙し、そこで文書の手順を実行して両者を比較する。境界を越える値・設定の継承や伝播を変えたなら、直接の入口だけでなく、その後段で同じ文書手順を実行する組み合わせも試す。**from/toで同じ入力と前処理を保つ。** 値は入口の前で1回だけ用意し、その値を使う後段の手順を実行する。境界通過後に不足した値を再設定してからの成功は、失われた伝播を確かめた証拠にならない。from成功→to失敗の事実を回避策や追加条件で消さない。文書に範囲の限定が無いのに特定の境界だけ無関係と推測しない。fakeの値/コマンドで確かめ、通常の利用と認めるかは判定しない。実行できなければuncheckedで残す。`consistent`（一致）・`inconsistent`（不一致）・`unrelated`（修正した条件と関係ない）・`unchecked`（時間切れなどで判定できない。`coverage.remaining` に残す）のどれかにする。同じ理由で判定できる候補はまとめてよいが、理由（`basis`）を書く。**ヒットしたのに判定しない候補を残さない。** 言い換えて書かれた記述（同じ状態や操作を、条件を付けずに述べているもの）は、語が一致した行を読んで判断する。
 3. `inconsistent` の候補は、指摘（`findings[]`）の `statement_sites` に `inconsistent` で書く（同じ `path`）。
 4. 判定を一覧の `statement_candidates`（`file` と `judgments`）に書く。`common_terms` の語は、修正した条件に関わるものだけ、自分で絞って検索する。
 5. 列挙した主張を `fix_evidence.claims` に、各変更ファイルを `fix_evidence.files` に全件判定する。形は [review-findingsの5章](../../review-findings.md#修正の主張と変更ファイルの検査fix_evidence)。主張はholds/violates/unchecked、ファイルはpassed/failed/not_applicable/unchecked。checksにcommand/head/mode/exit_code/result/artifact、問題はconfirmedのfindings参照を残す。uncheckedはcoverage.remainingのclaim:C-ID/file:PATHにも残す。判定後に都合よく一覧を減らさない。

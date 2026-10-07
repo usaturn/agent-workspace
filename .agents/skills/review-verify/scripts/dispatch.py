@@ -99,11 +99,22 @@ def observed_verifier(batch: BatchResult, config: Config, skill: Mapping[str, st
     result = batch.results[0]
     attempt = result.attempts[-1]
     identity = attempt.identity
-    skills = [{"path": path, "sha256": digest} for path, digest in identity.skill_versions.items()]
+    by_path: dict[str, str] = {}
+    for name, version in identity.skill_versions.items():
+        digest = version.removeprefix("sha256:")
+        # Piはskill名→sha256:<digest>を返す。名前だけから保存パスを推測しない。
+        path = (
+            name
+            if name.endswith("/SKILL.md") and not Path(name).is_absolute() and ".." not in Path(name).parts
+            else "unknown"
+        )
+        digest = digest if re.fullmatch(r"[0-9a-f]{64}", digest) else "unknown"
+        # v2はパスを一意にする。不明パスに複数のhashがあるときは1つを選ばない。
+        # 元の名前/hashはbatch内のidentityに全件保持している。
+        by_path[path] = digest if path not in by_path or by_path[path] == digest else "unknown"
     # これはdispatcher自身が読んでpromptに渡したbytes。native discoveryとは区別する。
-    delivered = dict(skill)
-    if delivered not in skills:
-        skills.append(delivered)
+    by_path[skill["path"]] = skill["sha256"]
+    skills = [{"path": path, "sha256": digest} for path, digest in by_path.items()]
     return {
         "model": identity.model or "unknown",
         "runtime": config.agents[result.actual_agent].runtime,
@@ -152,6 +163,12 @@ def dispatch(
         "leave unobservable identity unknown rather than pretending this is self. "
         "For self the caller executes these instructions. The provenance role is fix_check, not fix-check. "
         "Do not invoke another agent. Use only committed from/to and isolated execution. "
+        "writes=False prohibits modifying the provided checkout, NOT your own temporary probes. "
+        "You are explicitly authorized to create unique /tmp directories, extract committed archives there, "
+        "build/test/lint them and save generated artifacts, candidate JSON and validation logs there. "
+        "Do not downgrade executable checks to unchecked merely because they need temporary output. "
+        "Use Python 3.14 or later for uv; never install an older interpreter. "
+        "Credential/environment examples may run only with fake commands and one-shot temporary HOME. "
         "No GitHub writes, network probes, push, commit, or repairs. "
         "Return one JSON object with keys verified (fix_check document) and inventory (candidate sidecar). "
         "tool_root and skill_dir identify the exact current helper/rule definitions; read only those from there. "
