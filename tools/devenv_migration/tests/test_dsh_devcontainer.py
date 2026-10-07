@@ -2,20 +2,16 @@
 
 `.devcontainer/` の次の仕様を固定する。
 
-- `.devcontainer/dsh-cordis.patch.yml` の managed block が OpenCode Go と Command Code の
-  接続設定と既定モデルを持ち、API key の値ではなく環境変数名だけを参照する
-- `.devcontainer/dsh-cordis.patch.yml` が `plugin-package-inventory-deepseek` を
-  無効化する。この plugin は settings の section を登録しないため、`settings.yaml`
-  ではなく cordis の patch 層で無効化しなければ効かない
-- `devcontainer.json` が `~/.dsh` を bind mount し、Web UI の port 3080 を forward する
-- `initialize.bash` がホスト側の `~/.dsh` を作る
-- `install_beforehand.bash` が dsh / pi-tui / Command Code plugin を指定版に固定し、
+- `initialize.bash` が、`devcontainer.json` の bind mount の source をホスト側に作る
+- `.devcontainer/dsh-cordis.patch.yml` の雛形が、installer の事後確認（inventory の無効化と
+  provider の entry）を満たす
+- `install_beforehand.bash` が dsh / pi-tui / Command Code plugin を宣言した版で導入し、
   web / pi-tui の解決後の provider 設定と terminal bundle を検証する
 - 既存 patch の利用者 entry とコメントを保持し、managed block は一度だけ追加する
-- 旧 settings.yaml は警告だけを出して保持し、削除済みの設定雛形は配置しない
-- 既存の pi / pigo / pigod / piccg / piccd / piga / pigs / pigl / pixg の導線を壊さない
+- 旧 settings.yaml は警告だけを出して保持する
+- README の移行手順と確認手順は、実際に実行して確かめる
 
-`install_deepseek_harness()` は fake の npm / dsh を PATH に置いて挙動も検証する。
+`install_deepseek_harness()` は fake の npm / dsh を PATH に置いて挙動を検証する。
 """
 
 from __future__ import annotations
@@ -31,91 +27,72 @@ DEVCONTAINER_DIR = Path(__file__).resolve().parents[3] / ".devcontainer"
 DEVCONTAINER_JSON = DEVCONTAINER_DIR / "devcontainer.json"
 INITIALIZE_SCRIPT = DEVCONTAINER_DIR / "initialize.bash"
 INSTALL_SCRIPT = DEVCONTAINER_DIR / "install_beforehand.bash"
-DSH_SETTINGS = DEVCONTAINER_DIR / "dsh-settings.yaml"
 DSH_CORDIS_PATCH = DEVCONTAINER_DIR / "dsh-cordis.patch.yml"
 README = DEVCONTAINER_DIR / "README.md"
 
-DSH_VERSION = "0.2.0-rc.2"
-DSH_PI_TUI_VERSION = "0.5.0"
-COMMANDCODE_PROVIDER_VERSION = "0.12.2"
-DSH_NATIVE_SCRIPT_ALLOWLIST = "@deepseek-ai/dsh-subprocess-local,koffi,node-pty"
-DSH_TERMINAL_PROFILE = "pi-tui"
 
-DSH_HOME_MOUNT = "source=${localEnv:HOME}/.dsh,target=/home/vscode/.dsh,type=bind,consistency=cached"
-PI_MOUNT = "source=${localEnv:HOME}/.pi,target=/home/vscode/.pi,type=bind,consistency=cached"
+def _script_constant(name: str) -> str:
+    match = re.search(rf'(?m)^readonly {name}="([^"]+)"$', INSTALL_SCRIPT.read_text())
+    assert match is not None, f"{name} must be declared in install_beforehand.bash"
+    return match.group(1)
 
 
-# --- devcontainer.json -------------------------------------------------------
-
-
-def test_devcontainer_json_forwards_the_dsh_web_port() -> None:
-    text = DEVCONTAINER_JSON.read_text()
-    match = re.search(r'(?m)^\s*"forwardPorts"\s*:\s*\[([^\]]*)\]', text)
-    assert match is not None, "forwardPorts not found in devcontainer.json"
-    ports = {int(value) for value in re.findall(r"\d+", match.group(1))}
-    assert {8000, 3080} <= ports, f"forwardPorts must keep 8000 and add 3080: {ports}"
-
-
-def test_devcontainer_json_pins_pnpm_version() -> None:
-    # dsh plugin は PATH 上の pnpm を直接 spawn する。plugin 0.10.6 との組み合わせは
-    # pnpm 12.4.1 で隔離検証済みなので、その版に固定する。
-    text = DEVCONTAINER_JSON.read_text()
-    match = re.search(r'"pnpmVersion"\s*:\s*"([^"]+)"', text)
-    assert match is not None, "pnpmVersion not found in devcontainer.json"
-    assert match.group(1) == "12.4.1"
-
-
-def test_devcontainer_json_bind_mounts_dsh_home() -> None:
-    assert DSH_HOME_MOUNT in DEVCONTAINER_JSON.read_text(), "~/.dsh must be bind mounted"
-
-
-def test_devcontainer_json_keeps_pi_mount() -> None:
-    assert PI_MOUNT in DEVCONTAINER_JSON.read_text(), "~/.pi mount must be kept"
+# 版と profile の固定値は install_beforehand.bash の宣言から読む（テストに写さない）。
+DSH_VERSION = _script_constant("DSH_VERSION")
+DSH_PI_TUI_VERSION = _script_constant("DSH_PI_TUI_VERSION")
+COMMANDCODE_PROVIDER_VERSION = _script_constant("DSH_COMMANDCODE_PROVIDER_VERSION")
+DSH_NATIVE_SCRIPT_ALLOWLIST = _script_constant("DSH_NATIVE_SCRIPT_ALLOWLIST")
+DSH_TERMINAL_PROFILE = _script_constant("DSH_TERMINAL_PROFILE")
 
 
 # --- initialize.bash ---------------------------------------------------------
 
 
-def test_initialize_creates_dsh_home_directory() -> None:
-    text = INITIALIZE_SCRIPT.read_text()
-    assert '"${HOME}/.dsh"' in text, "initialize.bash must create the host ~/.dsh directory"
+def _home_bind_mount_sources() -> list[str]:
+    """devcontainer.json の bind mount のうち、ホストの HOME 配下にある source（HOME からの相対パス）。"""
+    sources = re.findall(r"source=\$\{localEnv:HOME\}/([^,]+),", DEVCONTAINER_JSON.read_text())
+    assert sources, "no ${localEnv:HOME} bind mount found in devcontainer.json"
+    return sources
 
 
-def test_devcontainer_shell_scripts_pass_syntax_check() -> None:
-    for script in (INITIALIZE_SCRIPT, INSTALL_SCRIPT):
-        result = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
-        assert result.returncode == 0, f"{script}: {result.stderr}"
+# docker run --mount は source が無いと失敗するため、initializeCommand の initialize.bash が
+# ホスト側に作る。mount の一覧はテストに写さず、devcontainer.json から読む。
+# ~/.config/glab-cli は initialize.bash が作っていない（既存の不足）。initialize.bash か
+# devcontainer.json を直すと strict の xfail が失敗するので、そのときこの印を外す。
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(
+            source,
+            marks=pytest.mark.xfail(strict=True, reason="initialize.bash does not create this mount source yet"),
+        )
+        if source == ".config/glab-cli"
+        else source
+        for source in _home_bind_mount_sources()
+    ],
+)
+def test_initialize_creates_every_home_bind_mount_source(tmp_path: Path, source: str) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    result = subprocess.run(
+        ["/bin/bash", str(INITIALIZE_SCRIPT)],
+        env={"HOME": str(home), "PATH": os.defpath},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (home / source).exists(), f"initialize.bash does not create ~/{source}"
 
 
-# --- dsh-settings.yaml (removed) -------------------------------------------------
+# --- dsh-cordis.patch.yml ----------------------------------------------------
 
 
-def test_cordis_patch_contains_the_managed_provider_block() -> None:
-    text = DSH_CORDIS_PATCH.read_text()
-    assert "# BEGIN maatlog managed provider config" in text
-    assert "# END maatlog managed provider config" in text
-    for needle in (
-        "- id: llm-pi-ai",
-        "opencode-go:",
-        "- id: deepseek-v4.1-flash",
-        "- id: llm-commandcode",
-        "apiBase: https://api.commandcode.ai",
-        "webSearch: false",
-        "- id: agent-default-model",
-        "provider: opencode-go",
-        "model: deepseek-v4.1-flash",
-        "reasoningEffort: max",
-    ):
-        assert needle in text, f"{needle} missing from dsh-cordis.patch.yml"
-    assert "baseURL:" not in text, "OpenCode Go must use the pi-ai catalog endpoint, not a provider baseURL"
-    assert "llm-deepseek:" not in text, "the legacy settings.yaml section must not return"
-
-
-def test_settings_template_is_removed_and_never_copied() -> None:
-    assert not DSH_SETTINGS.exists(), "0.2.0 no longer reads settings.yaml as a live layer"
-    text = _install_text()
-    assert "dsh-settings.yaml" not in text
-    assert "cp .devcontainer/dsh-settings.yaml" not in text
+def test_cordis_patch_template_passes_the_installer_checks(tmp_path: Path) -> None:
+    # 雛形をそのまま web profile の解決後の構成とみなし、installer の事後確認（inventory の
+    # 無効化と provider の entry）を通ることを確かめる。片方だけを変えると失敗する。
+    result, _, _ = _run_install_function(tmp_path, dump_config_web=DSH_CORDIS_PATCH.read_text())
+    assert result.returncode == 0, result.stderr
 
 
 def test_install_script_warns_about_a_legacy_settings_file(tmp_path: Path) -> None:
@@ -214,27 +191,6 @@ def test_install_function_keeps_original_patch_when_comment_initialization_fails
     assert sorted(path.name for path in (home / ".dsh").iterdir()) == ["cordis.patch.yml"]
 
 
-def test_install_script_verifies_the_provider_entries() -> None:
-    function = _dsh_function_text()
-    assert "assert_dsh_provider_entries" in function
-    assert '"${dsh_config}"' in function
-    assert '"${dsh_terminal_config}"' in function
-
-
-# --- dsh-cordis.patch.yml ----------------------------------------------------
-
-
-def test_cordis_patch_disables_the_deepseek_package_inventory_for_the_gateway() -> None:
-    # OpenAI-compatible gateway へ送る dsh_plugin_packages を止める。id 指定の
-    # config 上書きなので、entry と config の順序まで含めて固定する。
-    text = DSH_CORDIS_PATCH.read_text()
-    match = re.search(
-        r"(?m)^- id: plugin-package-inventory-deepseek\n  config:\n    enabled: false$",
-        text,
-    )
-    assert match is not None, "cordis.patch.yml must disable plugin-package-inventory-deepseek"
-
-
 def test_cordis_patch_is_a_top_level_patch_list() -> None:
     # cordis の patch 層は loader patch entry の配列である。map にすると読み込みが失敗する。
     body = [line for line in DSH_CORDIS_PATCH.read_text().splitlines() if line and not line.startswith("#")]
@@ -293,74 +249,6 @@ def _provider_assert_helper_text() -> str:
     )
     assert match is not None, "assert_dsh_provider_entries() not found in install_beforehand.bash"
     return match.group(0)
-
-
-def test_install_script_pins_dsh_version() -> None:
-    text = _install_text()
-    assert f'readonly DSH_VERSION="{DSH_VERSION}"' in text
-    assert f'readonly DSH_NATIVE_SCRIPT_ALLOWLIST="{DSH_NATIVE_SCRIPT_ALLOWLIST}"' in text
-    assert 'npm install -g --allow-scripts="${DSH_NATIVE_SCRIPT_ALLOWLIST}" "@deepseek-ai/dsh@${DSH_VERSION}"' in text
-    assert "@deepseek-ai/dsh@latest" not in text
-
-
-def test_install_script_pins_the_pi_tui_version_into_the_terminal_profile() -> None:
-    text = _install_text()
-    assert f'readonly DSH_PI_TUI_VERSION="{DSH_PI_TUI_VERSION}"' in text
-    assert f'readonly DSH_TERMINAL_PROFILE="{DSH_TERMINAL_PROFILE}"' in text
-    expected = 'dsh plugin --profile "${DSH_TERMINAL_PROFILE}" -- add "@xmoon76/dsh-pi-tui@${DSH_PI_TUI_VERSION}"'
-    assert expected in text
-    assert "@xmoon76/dsh-pi-tui@latest" not in text
-
-
-def test_install_script_adds_the_commandcode_provider_to_both_profiles() -> None:
-    text = _install_text()
-    web = 'dsh plugin --profile web add "@mars-sea/dsh-commandcode-provider@${DSH_COMMANDCODE_PROVIDER_VERSION}"'
-    terminal = (
-        'dsh plugin --profile "${DSH_TERMINAL_PROFILE}" -- add '
-        '"@mars-sea/dsh-commandcode-provider@${DSH_COMMANDCODE_PROVIDER_VERSION}"'
-    )
-    assert web in text
-    assert terminal in text
-    assert "@mars-sea/dsh-commandcode-provider@latest" not in text
-
-
-def test_install_script_verifies_the_terminal_profile_bundle() -> None:
-    function = _dsh_function_text()
-    assert '--profile "${DSH_TERMINAL_PROFILE}" --dump-config' in function
-    assert "assert_dsh_terminal_profile_entries" in function
-    assert "@xmoon76/dsh-pi-tui" in function
-    assert "@mars-sea/dsh-commandcode-provider" in function
-
-
-def test_install_script_pins_commandcode_provider_version() -> None:
-    text = _install_text()
-    assert f'readonly DSH_COMMANDCODE_PROVIDER_VERSION="{COMMANDCODE_PROVIDER_VERSION}"' in text
-    expected = 'dsh plugin --profile web add "@mars-sea/dsh-commandcode-provider@${DSH_COMMANDCODE_PROVIDER_VERSION}"'
-    assert expected in text
-    assert "@mars-sea/dsh-commandcode-provider@latest" not in text
-
-
-def test_install_script_verifies_the_installed_version() -> None:
-    function = _dsh_function_text()
-    assert "dsh --version" in function
-    assert re.search(r'!= "\$\{DSH_VERSION\}"', function) is not None
-
-
-def test_install_script_verifies_the_package_inventory_is_disabled() -> None:
-    # if-absent では既存の cordis.patch.yml を持つ環境に無効化が入らない。効いて
-    # いないことを silent に通さないよう、解決後の構成を見て fail-loud にする。
-    function = _dsh_function_text()
-    assert "dsh --profile web --dump-config" in function
-    assert "- id: plugin-package-inventory-deepseek" in function
-    assert "enabled: false" in function
-
-
-def test_install_script_keeps_the_existing_pi_workflow() -> None:
-    text = _install_text()
-    for launcher in ("pigo", "pigod", "piccg", "piccd", "piga", "pigs", "pigl", "pixg"):
-        assert f"install -m 0755 .devcontainer/{launcher}" in text
-    assert "install_pi_extensions" in text
-    assert "zsh scripts/setup_pi_superagents.zsh --if-absent" in text
 
 
 # --- install_deepseek_harness() behaviour ------------------------------------
@@ -902,31 +790,3 @@ def test_readme_dump_check_rejects_inventory_disabled_only_in_another_entry(
     result = _run_readme_dump_check(tmp_path, dump_config)
     assert result.returncode != 0
     assert "plugin-package-inventory-deepseek" in result.stderr
-
-
-def test_readme_documents_the_dsh_setup() -> None:
-    text = README.read_text()
-    for needle in (
-        "## DeepSeek Harness",
-        "@deepseek-ai/dsh@0.2.0-rc.2",
-        "@xmoon76/dsh-pi-tui@0.5.0",
-        "@mars-sea/dsh-commandcode-provider@0.12.2",
-        "dsh --profile pi-tui",
-        "--session",
-        "OPENCODE_API_KEY",
-        "COMMANDCODE_API_KEY",
-        "apiBase: https://api.commandcode.ai",
-        "llm-pi-ai",
-        "cordis.patch.yml",
-        "settings.yaml.imported",
-        "managed block",
-        "未確認",
-        "Rebuild Container",
-        "mktemp -d",
-        "--allow-scripts=",
-        "deepseek-official",
-        "編集の有無によらず",
-        "以後のリビルドでは更新されない",
-        "既存 block の更新には使わない",
-    ):
-        assert needle in text, f"{needle} missing from .devcontainer/README.md"

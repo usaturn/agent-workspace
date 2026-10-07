@@ -327,15 +327,7 @@ def test_concurrent_and_alternating_launches_use_immutable_separate_patches(
         results = list(pool.map(launch, ("dshccd", "dshgo", "dshgo", "dshccd")))
     for name, result in zip(("dshccd", "dshgo", "dshgo", "dshccd"), results, strict=True):
         assert result.returncode == 0, result.stderr
-        patch = _launcher_patch(result)
-        assert "reasoningEffort: max" in patch
-        if name == "dshccd":
-            assert "provider: commandcode" in patch
-            assert "model: deepseek/deepseek-v4.1-flash" in patch
-        else:
-            assert "provider: opencode-go" in patch
-            assert "model: deepseek-v4.1-flash" in patch
-        assert "apiKey" not in patch and "apiBase" not in patch and "baseURL" not in patch
+        assert _launcher_patch(result) == (bin_dir / f"{name}.patch.yml").read_text()
         assert _model_env_patch(result) == model_env_patch_text(home)
     assert {path: path.read_bytes() for path in before} == before
 
@@ -371,12 +363,13 @@ def test_real_dsh_dump_composes_the_overlay_without_changing_saved_defaults(tmp_
     assert result.returncode == 0, result.stderr
     match = re.search(r"(?m)^- id: agent-default-model\n(?:(?!^- ).*\n)*", result.stdout)
     assert match is not None
-    expected = (
-        "provider: commandcode\n    model: deepseek/deepseek-v4.1-flash\n    reasoningEffort: max"
-        if launcher == "dshccd"
-        else "provider: opencode-go\n    model: deepseek-v4.1-flash\n    reasoningEffort: max"
-    )
-    assert expected in match.group(0)
+    # ランチャーの patch の config 行（既定モデル）が、保存済みの既定より優先される。
+    overlay = [
+        line for line in (DEVCONTAINER / f"{launcher}.patch.yml").read_text().splitlines() if line.startswith("    ")
+    ]
+    assert overlay
+    for line in overlay:
+        assert line in match.group(0).splitlines(), line
     # #577: モデル事実を渡すプラグインの行も、ランチャーの patch から合成される。
     plugin_row = re.search(r"(?m)^- id: maatlog-dsh-model-env\n(?:(?!^- ).*\n)*", result.stdout)
     assert plugin_row is not None

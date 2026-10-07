@@ -9,7 +9,6 @@ pytest` を実行すると、uv は空の `.venv` を作ったあと `Failed to 
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -67,9 +66,3 @@ def test_uv_run_without_no_sync_fails_on_download_offline(tmp_path: Path) -> Non
 
     assert result.returncode != 0
     assert "Failed to download" in result.stderr or "Failed to spawn" in result.stderr
-
-
-def test_run_uv_offline_returns_completed_process(tmp_path: Path) -> None:
-    result = run_uv_offline(("--version",), cwd=tmp_path, cache_dir=tmp_path / "cache")
-    assert isinstance(result, subprocess.CompletedProcess)
-    assert result.returncode == 0

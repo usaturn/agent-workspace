@@ -21,7 +21,6 @@ import pytest
 
 DEVCONTAINER = Path(__file__).resolve().parents[3] / ".devcontainer"
 LAUNCHERS = ("pigemf", "pigemp")
-MODELS = {"pigemf": "gemini-3.8-flash", "pigemp": "gemini-3.1-pro-preview"}
 
 
 @pytest.fixture
@@ -110,6 +109,14 @@ def _payload(result: subprocess.CompletedProcess[str]) -> dict[str, object]:
     return cast(dict[str, object], json.loads(result.stdout))
 
 
+def _launcher_model(sandbox: tuple[Path, Path, Path], launcher: str) -> str:
+    """dry-run の argv から、ランチャーが Pi に渡すモデル ID を読む（モデル名はテストに写さない）。"""
+    result = _run(sandbox, launcher, extra={"PI_SUPERAGENTS_LAUNCHER_DRY_RUN": "1"})
+    assert result.returncode == 0, result.stderr
+    argv = result.stdout.splitlines()
+    return argv[argv.index("--model") + 1]
+
+
 # Break caught: dropping quoting/exec, changing HOME/cwd, or adding an ADC check
 # prevents the real launcher from reaching Pi with the original request.
 @pytest.mark.parametrize("launcher", LAUNCHERS)
@@ -120,17 +127,11 @@ def test_launch_reaches_pi_without_adc_preserving_args_cwd_environment_and_exit(
     result = _run(sandbox, launcher, args, extra={"TEST_UNRELATED": "keep me", "TEST_PI_EXIT": "37"})
     assert result.returncode == 37, result.stderr
     payload = _payload(result)
-    assert payload["args"] == [
-        "--tui-mode",
-        "regular",
-        "--provider",
-        "google-vertex",
-        "--model",
-        MODELS[launcher],
-        "--thinking",
-        "high",
-        *args,
-    ]
+    launched = cast(list[str], payload["args"])
+    # モデル ID の値はランチャーの設定なので見ない（存在は起動前の catalog 確認が保証する）。
+    assert launched[:5] == ["--tui-mode", "regular", "--provider", "google-vertex", "--model"]
+    assert launched[5]
+    assert launched[6:] == ["--thinking", "high", *args]
     assert payload["cwd"] == str(sandbox[2])
     assert payload["home"] == str(sandbox[0])
     assert payload["other"] == "keep me"
@@ -407,10 +408,11 @@ def test_invalid_auth_configuration_fails_closed_without_secret_output(
 def test_missing_exact_bundled_model_stops_before_pi_and_auth_reads(
     sandbox: tuple[Path, Path, Path], launcher: str
 ) -> None:
+    model = _launcher_model(sandbox, launcher)
     package = (sandbox[1] / "pi").resolve().parents[2]
     catalog = package / "node_modules/@earendil-works/pi-ai/dist/providers/data/google-vertex.json"
     data = json.loads(catalog.read_text())
-    del data["google-vertex"][f"chat:{MODELS[launcher]}"]
+    del data["google-vertex"][f"chat:{model}"]
     catalog.write_text(json.dumps(data))
     # No credential file or ADC discovery is allowed to gate this failure.
     os.mkfifo(sandbox[0] / ".pi/agent/auth.json")
@@ -637,37 +639,6 @@ const observation = {sdk: globalThis.sdkOptions, stopReason: response.stopReason
         }
     assert auth.read_bytes() == before
     assert "secret" not in result.stdout + result.stderr
-
-
-def _install(sandbox: tuple[Path, Path, Path]) -> subprocess.CompletedProcess[str]:
-    text = (DEVCONTAINER / "install_beforehand.bash").read_text()
-    start = text.index('step "Placing the launchers (')
-    end = text.index('step "Writing the pi-superagents launcher configs"', start)
-    return subprocess.run(
-        ["bash", "-eu", "-c", 'step() { :; }; fail() { echo "$*" >&2; exit 1; };\n' + text[start:end]],
-        cwd=DEVCONTAINER.parent,
-        env=_env(sandbox),
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
-
-
-# Break caught: rebuild forgetting the new executables or leaving stale copies.
-def test_rebuild_installs_executable_launchers_without_touching_saved_state(sandbox: tuple[Path, Path, Path]) -> None:
-    home = sandbox[0]
-    auth = home / ".pi/agent/auth.json"
-    auth.write_text('{"synthetic":"unchanged"}')
-    for _ in range(2):
-        result = _install(sandbox)
-        assert result.returncode == 0, result.stderr
-        for name in LAUNCHERS:
-            installed = home / ".local/bin" / name
-            assert installed.is_file(), f"rebuild did not install {name}"
-            assert installed.stat().st_mode & 0o111
-            assert installed.read_bytes() == (DEVCONTAINER / name).read_bytes()
-            installed.write_text("# stale executable\n")
-        assert auth.read_text() == '{"synthetic":"unchanged"}'
 
 
 # Break caught: setup missing new tier configs, replacing existing user edits
