@@ -272,7 +272,7 @@ review-verify が書く。サイクルの確認（`mode: "cycle"`）は HEAD ご
 | `findings` | ○ | まとめた後の指摘（下） |
 | `accuracy` | ○ | 精度の改善に使う記録（下）。v2 の reviewers に provenance を必須追加し、同じ review_file の inputs の model/runtime/provenance と一致させる。入力ファイルは重複させない。find_seconds は入力の全ファイルを過不足なく含める |
 
-v2 の inputs[] は provenance と waiting_seconds も必須。waiting_seconds は発見の待ち時間で、有限非負数か null、既知なら対応する accuracy.find_seconds 以下。v2 の cycle の sources は inputs にある review_file と reviewed_head に一致させる。v2 の find_seconds/verify_seconds は有限非負数か null。
+v2 の inputs[] は provenance と waiting_seconds も必須。waiting_seconds は発見の待ち時間で、有限非負数か null、既知なら対応する accuracy.find_seconds 以下。v2 の cycle の sources は inputs にある review_file に解決されることだけを要求する。@<head> は指摘の検出時 HEAD であり、inputs の reviewed_head（その回のレビュー HEAD）とは独立して維持する。v2 の find_seconds/verify_seconds は有限非負数か null。
 
 指摘（`findings[]`）:
 

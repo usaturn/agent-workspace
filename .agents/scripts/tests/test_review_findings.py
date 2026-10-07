@@ -306,11 +306,26 @@ def test_v2_input_and_accuracy_cannot_claim_different_sessions() -> None:
         review_findings.validate_document(value)
 
 
-def test_v2_source_must_resolve_to_the_input_head() -> None:
+def test_v2_source_must_resolve_to_an_input_file() -> None:
     value = document_v2()
-    value["findings"][0]["sources"][0] = "claude-opus-5-5#H-1@000000000000"
+    value["findings"][0]["sources"][0] = "other-model#H-1@000000000000"
     with pytest.raises(review_findings.FindingsError, match="sources"):
         review_findings.validate_document(value)
+
+
+@pytest.mark.parametrize("suffix", ["", ".md"])
+@pytest.mark.parametrize("detected", [HEAD[:12], "aaaa55556666", "unknown"])
+def test_v2_cycle_sources_keep_the_detection_head_across_updates(detected: str, suffix: str) -> None:
+    """継続指摘の検出時 HEAD（sources の @<head>）は Update 後の reviewed_head とは比較しない。"""
+    value = document_v2()
+    value["reviewed_head"] = FIX
+    for item in value["inputs"]:
+        item["reviewed_head"] = FIX[:12]
+    value["findings"][0]["sources"] = [
+        f"claude-opus-5-5{suffix}#H-1@{detected}",
+        f"gpt-6.1-sol#M-2@{detected}",
+    ]
+    review_findings.validate_document(value)
 
 
 def test_v2_rework_links_require_a_real_implementation_actor() -> None:
@@ -955,6 +970,55 @@ def v2_adoption_round(document: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
+def test_provenance_stats_adopts_a_finding_fixed_in_a_later_round() -> None:
+    """継続指摘を後の巡で初めて Fix にしても、同一実担当なら採用が残る。"""
+    document = document_v2()
+    first = v2_adoption_round(document)
+    held = copy.deepcopy(first)
+    held.update(outcome="stopped_insufficient_verification", stop_reason="No reproduction yet")
+    del held["commit"]
+    held["decisions"][0].update(state="unverified", unverified_reason="No reproduction yet")
+    late = copy.deepcopy(first)
+    late.update(round=2, reviewed_head=FIX, commit="a" * 40, recorded_at="2026-10-04T04:00:00Z")
+    for seat in late["seats"]:
+        seat["file_head"] = FIX[:12]
+    late["decisions"][0].update(change="changed", previous_state="unverified")
+    records = review_findings._records.fold(
+        [
+            (123, review_findings._records.validate_record(held)),
+            (124, review_findings._records.validate_record(late)),
+        ]
+    )
+    rows = review_findings.stats([document], records)["provenance"]["executions"]
+    finders = [row for row in rows if row["stage"] == "find"]
+    assert [row["adopted"] for row in finders] == [1, 1]
+
+
+def test_provenance_stats_does_not_credit_a_later_round_from_another_session() -> None:
+    """Fix を決めた巡の同席が別セッションなら、採用は未採用（0）として評価される。"""
+    document = document_v2()
+    first = v2_adoption_round(document)
+    held = copy.deepcopy(first)
+    held.update(outcome="stopped_insufficient_verification", stop_reason="No reproduction yet")
+    del held["commit"]
+    held["decisions"][0].update(state="unverified", unverified_reason="No reproduction yet")
+    late = copy.deepcopy(first)
+    late.update(round=2, reviewed_head=FIX, commit="a" * 40, recorded_at="2026-10-04T04:00:00Z")
+    for seat in late["seats"]:
+        seat["file_head"] = FIX[:12]
+        seat["provenance"]["session_id"] = "another-session"
+    late["decisions"][0].update(change="changed", previous_state="unverified")
+    records = review_findings._records.fold(
+        [
+            (123, review_findings._records.validate_record(held)),
+            (124, review_findings._records.validate_record(late)),
+        ]
+    )
+    rows = review_findings.stats([document], records)["provenance"]["executions"]
+    finders = [row for row in rows if row["stage"] == "find"]
+    assert [row["adopted"] for row in finders] == [0, 0]
+
+
 def test_provenance_stats_matches_v2_adoption_to_the_original_session() -> None:
     first = document_v2()
     second = document_v2()
@@ -1001,6 +1065,25 @@ def test_stats_rejects_malformed_folded_records_without_a_traceback(
     records_path = _write(tmp_path / "records.json", bad)
     assert review_findings.main(["stats", str(review_dir), "--records", str(records_path)]) == 65
     assert "records" in capsys.readouterr().err
+
+
+def test_stats_accepts_the_empty_fold_state_without_a_pr(tmp_path: Path) -> None:
+    """--repo/--pr なしで記録の無い PR を fold した正式な出力（pr: null）を受理する。"""
+    review_dir = tmp_path / "review"
+    _write(review_dir / "verified" / f"{HEAD[:12]}.json", document_v2())
+    records_path = _write(
+        tmp_path / "records.json",
+        {"schema": "review-records/v1", "pr": None, "rounds": [], "decisions": [], "ignored_comments": []},
+    )
+    assert review_findings.main(["stats", str(review_dir), "--records", str(records_path)]) == 0
+
+
+def test_stats_names_records_pr_for_a_malformed_pr(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    review_dir = tmp_path / "review"
+    _write(review_dir / "verified" / f"{HEAD[:12]}.json", document_v2())
+    records_path = _write(tmp_path / "records.json", {"pr": "not-a-pr", "decisions": []})
+    assert review_findings.main(["stats", str(review_dir), "--records", str(records_path)]) == 65
+    assert "records.pr" in capsys.readouterr().err
 
 
 def test_legacy_findings_cannot_prove_the_actor_of_a_v2_adoption() -> None:

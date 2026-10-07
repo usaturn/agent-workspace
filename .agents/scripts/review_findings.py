@@ -226,17 +226,17 @@ def _valid_time(value: object) -> bool:
     return True
 
 
-def _check_pr(problems: _Problems, value: object) -> None:
-    pr = _object(problems, "pr", value)
+def _check_pr(problems: _Problems, value: object, *, where: str = "pr") -> None:
+    pr = _object(problems, where, value)
     if pr is None:
         return
-    _keys(problems, "pr", pr, frozenset({"repository", "number"}), frozenset({"repository", "number"}))
+    _keys(problems, where, pr, frozenset({"repository", "number"}), frozenset({"repository", "number"}))
     if "repository" in pr:
-        _pattern(problems, "pr.repository", pr["repository"], _REPOSITORY, "owner/name")
+        _pattern(problems, f"{where}.repository", pr["repository"], _REPOSITORY, "owner/name")
     if "number" in pr:
         number = pr["number"]
         if not isinstance(number, int) or isinstance(number, bool) or number < 1:
-            problems.add("pr.number", "must be a positive integer")
+            problems.add(f"{where}.number", "must be a positive integer")
 
 
 def _check_skill(problems: _Problems, value: object, *, v2: bool = False) -> None:
@@ -1032,11 +1032,9 @@ def _check_provenance_links(problems: _Problems, document: Mapping[str, object])
             for source in _array(finding.get("sources")) or []:
                 if not isinstance(source, str) or _FINDING_REF.fullmatch(source) is None:
                     continue
-                file, tail = source.split("#", 1)
-                head = tail.rsplit("@", 1)[1]
-                original = inputs.get(file.removesuffix(".md") + ".md")
-                if original is None or original.get("reviewed_head") != head:
-                    problems.add(f"findings[{index}].sources", "must resolve to the input file and head")
+                file = source.split("#", 1)[0]
+                if file.removesuffix(".md") + ".md" not in inputs:
+                    problems.add(f"findings[{index}].sources", "must resolve to an input file")
 
 
 _CANDIDATE_ID = re.compile(r"S-[1-9][0-9]*")
@@ -1661,8 +1659,8 @@ def _check_stats_records(value: object) -> None:
     if records is not None:
         if "schema" in records:
             _choice(problems, "records.schema", records["schema"], (_records.SCHEMA_ID, _records.PROVENANCE_SCHEMA_ID))
-        if "pr" in records:
-            _check_pr(problems, records["pr"])
+        if records.get("pr") is not None:
+            _check_pr(problems, records["pr"], where="records.pr")
         for index, item in enumerate(_items(problems, "records.decisions", records.get("decisions"))):
             where = f"records.decisions[{index}]"
             decision = _object(problems, where, item)
@@ -1718,8 +1716,7 @@ def _adoption_matches(records: Mapping[str, Any], source: str, actor: Mapping[st
         return True
     if actor.get("provenance") is None:
         return None
-    file, tail = reference_key(source).split("#", 1)
-    head = tail.rsplit("@", 1)[1]
+    file = reference_key(source).split("#", 1)[0]
     adoption_rounds = {
         event.get("round")
         for decision in records["decisions"]
@@ -1732,7 +1729,7 @@ def _adoption_matches(records: Mapping[str, Any], source: str, actor: Mapping[st
         for round_entry in records["rounds"]
         if round_entry.get("round") in adoption_rounds
         for seat in round_entry["seats"]
-        if seat.get("review_file") == file and seat.get("file_head") == head and "provenance" in seat
+        if seat.get("review_file") == file and "provenance" in seat
     ]
     return _actor_identity(actor, "find") in identities if identities else None
 
