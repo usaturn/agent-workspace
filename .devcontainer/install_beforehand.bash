@@ -231,7 +231,6 @@ for dir in \
     "${HOME}/.config" \
     "${HOME}/.config/devin" \
     "${HOME}/.config/gh" \
-    "${HOME}/.config/glab-cli" \
     "${HOME}/.config/gcloud" \
     "${HOME}/.claude" \
     "${HOME}/.codex" \

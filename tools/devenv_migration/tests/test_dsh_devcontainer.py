@@ -57,20 +57,7 @@ def _home_bind_mount_sources() -> list[str]:
 
 # docker run --mount は source が無いと失敗するため、initializeCommand の initialize.bash が
 # ホスト側に作る。mount の一覧はテストに写さず、devcontainer.json から読む。
-# ~/.config/glab-cli は initialize.bash が作っていない（既存の不足）。initialize.bash が作るように
-# 直すと strict の xfail が失敗するので、そのときこの印を外す。
-@pytest.mark.parametrize(
-    "source",
-    [
-        pytest.param(
-            source,
-            marks=pytest.mark.xfail(strict=True, reason="initialize.bash does not create this mount source yet"),
-        )
-        if source == ".config/glab-cli"
-        else source
-        for source in _home_bind_mount_sources()
-    ],
-)
+@pytest.mark.parametrize("source", _home_bind_mount_sources())
 def test_initialize_creates_every_home_bind_mount_source(tmp_path: Path, source: str) -> None:
     home = tmp_path / "home"
     home.mkdir()
