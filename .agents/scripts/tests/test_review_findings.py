@@ -225,6 +225,121 @@ def planning() -> dict[str, Any]:
     }
 
 
+def provenance(agent: str = "self", role: str = "verify", effort: str = "high") -> dict[str, Any]:
+    return {
+        "agent_id": agent,
+        "role": role,
+        "provider": "example-provider",
+        "effort": effort,
+        "session_id": "example-session",
+        "cli_version": "1.2.3",
+        "run_id": "example-run",
+        "request_id": "example-request",
+        "skills": [{"path": ".agents/skills/example/SKILL.md", "sha256": SHA}],
+    }
+
+
+def actor(agent: str = "self", role: str = "implement") -> dict[str, Any]:
+    return {"model": "example-model", "runtime": "pi", "provenance": provenance(agent, role)}
+
+
+def document_v2(kind: str = "verified") -> dict[str, Any]:
+    value = {"candidates": candidates, "verified": verified, "planning": planning}[kind]()
+    value["schema"] = "review-findings/v2"
+    owner = {"candidates": "reviewer", "verified": "verifier", "planning": "planner"}[kind]
+    value[owner]["provenance"] = provenance(
+        role={"candidates": "find", "verified": "verify", "planning": "decide"}[kind]
+    )
+    if kind != "planning":
+        value["timing"]["waiting_seconds"] = 12
+        value[owner]["provenance"]["skills"] = [copy.deepcopy(value["skill"])]
+    if kind == "verified":
+        for entry in value["inputs"]:
+            entry["provenance"] = provenance(entry["model"], "find")
+            entry["waiting_seconds"] = 10
+        for entry, original in zip(value["accuracy"]["reviewers"], value["inputs"], strict=True):
+            entry["provenance"] = copy.deepcopy(original["provenance"])
+        value["inputs"][1]["waiting_seconds"] = None
+    if kind == "planning":
+        value["activities"] = [{"stage": "implement", "actor": actor(), "seconds": 50.5, "waiting_seconds": 10}]
+        value["rework"] = []
+    return value
+
+
+@pytest.mark.parametrize("kind", ["candidates", "verified", "planning"])
+def test_v2_document_accepts_observed_identity_and_real_activities(kind: str) -> None:
+    value = document_v2(kind)
+    assert review_findings.validate_document(value) == value
+
+
+@pytest.mark.parametrize("kind,owner", [("candidates", "reviewer"), ("verified", "verifier"), ("planning", "planner")])
+def test_v2_document_requires_owner_provenance(kind: str, owner: str) -> None:
+    value = document_v2(kind)
+    del value[owner]["provenance"]
+    with pytest.raises(review_findings.FindingsError, match=owner + ".provenance"):
+        review_findings.validate_document(value)
+
+
+@pytest.mark.parametrize("bad", [-1, True, float("inf"), float("nan"), "5"])
+def test_v2_activity_rejects_invalid_duration(bad: object) -> None:
+    value = document_v2("planning")
+    value["activities"][0]["seconds"] = bad
+    with pytest.raises(review_findings.FindingsError, match="activities.*seconds"):
+        review_findings.validate_document(value)
+
+
+def test_v2_timing_distinguishes_unknown_zero_and_waiting_overrun() -> None:
+    value = document_v2("candidates")
+    value["timing"].update(seconds=None, waiting_seconds=None)
+    review_findings.validate_document(value)
+    value["timing"].update(seconds=0, waiting_seconds=0)
+    review_findings.validate_document(value)
+    value["timing"]["waiting_seconds"] = 1
+    with pytest.raises(review_findings.FindingsError, match="waiting_seconds"):
+        review_findings.validate_document(value)
+
+
+def test_v2_input_and_accuracy_cannot_claim_different_sessions() -> None:
+    value = document_v2()
+    value["accuracy"]["reviewers"][0]["provenance"]["session_id"] = "other-session"
+    with pytest.raises(review_findings.FindingsError, match="provenance"):
+        review_findings.validate_document(value)
+
+
+def test_v2_source_must_resolve_to_an_input_file() -> None:
+    value = document_v2()
+    value["findings"][0]["sources"][0] = "other-model#H-1@000000000000"
+    with pytest.raises(review_findings.FindingsError, match="sources"):
+        review_findings.validate_document(value)
+
+
+@pytest.mark.parametrize("suffix", ["", ".md"])
+@pytest.mark.parametrize("detected", [HEAD[:12], "aaaa55556666", "unknown"])
+def test_v2_cycle_sources_keep_the_detection_head_across_updates(detected: str, suffix: str) -> None:
+    """継続指摘の検出時 HEAD（sources の @<head>）は Update 後の reviewed_head とは比較しない。"""
+    value = document_v2()
+    value["reviewed_head"] = FIX
+    for item in value["inputs"]:
+        item["reviewed_head"] = FIX[:12]
+    value["findings"][0]["sources"] = [
+        f"claude-opus-5-5{suffix}#H-1@{detected}",
+        f"gpt-6.1-sol#M-2@{detected}",
+    ]
+    review_findings.validate_document(value)
+
+
+def test_v2_rework_links_require_a_real_implementation_actor() -> None:
+    value = document_v2("planning")
+    implementation = actor()
+    value["rework"] = [
+        {"source": f"example-model#H-1@{HEAD[:12]}", "implementation": implementation, "detected_stage": "self_review"}
+    ]
+    review_findings.validate_document(value)
+    del implementation["provenance"]["session_id"]
+    with pytest.raises(review_findings.FindingsError, match="session_id"):
+        review_findings.validate_document(value)
+
+
 def statement_candidates_document() -> dict[str, Any]:
     return {
         "schema": "review-findings/v1",
@@ -383,7 +498,7 @@ def test_cli_validate_fix_check_without_candidates_file_fails(
 @pytest.mark.parametrize(
     ("factory", "mutation", "expected"),
     [
-        (candidates, _set("review-findings/v2", "schema"), "schema: must be"),
+        (candidates, _set("review-findings/v999", "schema"), "schema: must be"),
         (candidates, _set("notes", "kind"), "kind: must be one of"),
         (candidates, _set("model", "source"), "source: must be one of"),
         (candidates, _drop("findings", 0, "property"), "findings[0].property: required"),
@@ -715,7 +830,502 @@ def test_stats_counts_severity_drift_with_either_reference_style(suffix: str) ->
 
 
 def test_stats_without_any_cycle_document_reports_nothing() -> None:
-    assert review_findings.stats([fix_check()], None) == {"documents": 0, "reviewers": [], "severity_drift": []}
+    result = review_findings.stats([fix_check()], None)
+    assert result["documents"] == 0
+    assert result["reviewers"] == []
+    assert result["severity_drift"] == []
+
+
+def adoption_records(document: dict[str, Any]) -> dict[str, Any]:
+    sources = document["findings"][0]["sources"]
+    return {
+        "pr": document["pr"],
+        "decisions": [
+            {
+                "id": sources[0] + "/a",
+                "sources": sources,
+                "state": "resolved",
+                "severity": "High",
+                "history": [{"state": "fix"}, {"state": "resolved"}],
+            },
+            {"id": sources[0] + "/b", "sources": sources, "state": "skip", "severity": "High", "history": []},
+        ],
+    }
+
+
+def test_provenance_stats_retains_adoption_after_resolution_without_counting_split_sources_twice() -> None:
+    document = document_v2()
+    result = review_findings.stats([document], adoption_records(document))["provenance"]
+    finders = [entry for entry in result["executions"] if entry["provenance"]["role"] == "find"]
+    assert [entry["adopted"] for entry in finders] == [1, 1]
+    assert [entry["confirmed"] for entry in finders] == [1, 1]
+    assert result["by_dimension"]["effort"][0]["adopted"] == 2
+
+
+@pytest.mark.parametrize(
+    "axis,new_value",
+    [
+        ("effort", "low"),
+        ("agent_id", "other-agent"),
+        ("session_id", "other-session"),
+        ("cli_version", "2.0"),
+        ("provider", "other-provider"),
+        ("run_id", "other-run"),
+        ("request_id", "other-request"),
+    ],
+)
+def test_provenance_stats_separates_same_model_with_different_observations(axis: str, new_value: str) -> None:
+    first = document_v2()
+    second = document_v2()
+    second["inputs"][0]["provenance"][axis] = new_value
+    second["accuracy"]["reviewers"][0]["provenance"][axis] = new_value
+    result = review_findings.stats([first, second], None)["provenance"]
+    finders = [
+        entry
+        for entry in result["executions"]
+        if entry["model"] == "claude-opus-5-5" and entry["provenance"]["role"] == "find"
+    ]
+    assert len(finders) == 2
+    assert {entry["provenance"][axis] for entry in finders} == {first["inputs"][0]["provenance"][axis], new_value}
+    assert sum(entry["candidates"] for entry in finders) == 2
+
+
+def test_provenance_stats_separates_skill_revisions() -> None:
+    first = document_v2()
+    second = document_v2()
+    for entry in (second["inputs"][0], second["accuracy"]["reviewers"][0]):
+        entry["provenance"]["skills"][0]["sha256"] = "f" * 64
+    result = review_findings.stats([first, second], None)["provenance"]
+    finders = [
+        entry
+        for entry in result["executions"]
+        if entry["model"] == "claude-opus-5-5" and entry["provenance"]["role"] == "find"
+    ]
+    assert len(finders) == 2
+    assert len(result["by_dimension"]["skill"]) == 3  # two discovery revisions and the verifier skill
+
+
+def test_provenance_stats_does_not_apply_other_pr_or_head_decisions() -> None:
+    document = document_v2()
+    records = adoption_records(document)
+    records["pr"] = {"repository": "other/repo", "number": document["pr"]["number"]}
+    result = review_findings.stats([document], records)
+    assert result["severity_drift"] == []
+    finders = [entry for entry in result["provenance"]["executions"] if entry["provenance"]["role"] == "find"]
+    assert all(entry["adopted"] is None for entry in finders)
+    records = adoption_records(document)
+    for decision in records["decisions"]:
+        decision["sources"] = [source.replace(HEAD[:12], "000000000000") for source in decision["sources"]]
+    finders = [
+        entry
+        for entry in review_findings.stats([document], records)["provenance"]["executions"]
+        if entry["provenance"]["role"] == "find"
+    ]
+    assert all(entry["adopted"] == 0 for entry in finders)
+
+
+def v2_adoption_round(document: dict[str, Any]) -> dict[str, Any]:
+    sources = document["findings"][0]["sources"]
+    record: dict[str, Any] = {
+        "schema": "review-records/v2",
+        "pr": document["pr"],
+        "round": 1,
+        "reviewed_head": HEAD,
+        "recorded_at": "2026-10-04T03:00:00Z",
+        "planner": {
+            "model": "example-model",
+            "runtime": "pi",
+            "agent_id": "example-model",
+            "provenance": provenance(),
+        },
+        "seats": [
+            {
+                "review_file": entry["review_file"].removesuffix(".md"),
+                "model": entry["model"],
+                "runtime": entry["runtime"],
+                "provenance": copy.deepcopy(entry["provenance"]),
+                "file_head": HEAD[:12],
+                "mode": "Initial",
+                "rerun": True,
+                "merge_recommendation": "Approve",
+            }
+            for entry in document["inputs"]
+        ],
+        "decisions": [
+            {
+                "id": sources[0],
+                "sources": sources,
+                "summary": "Fictional defect",
+                "locations": ["example.py:1"],
+                "state": "fix",
+                "change": "new",
+                "severity": "High",
+                "pr_relation": "introduced",
+                "reason": "Fictional reproduction",
+            }
+        ],
+        "outcome": "fixes_pushed",
+        "commit": FIX,
+    }
+    return record
+
+
+def test_provenance_stats_adopts_a_finding_fixed_in_a_later_round() -> None:
+    """継続指摘を後の巡で初めて Fix にしても、同一実担当なら採用が残る。"""
+    document = document_v2()
+    first = v2_adoption_round(document)
+    held = copy.deepcopy(first)
+    held.update(outcome="stopped_insufficient_verification", stop_reason="No reproduction yet")
+    del held["commit"]
+    held["decisions"][0].update(state="unverified", unverified_reason="No reproduction yet")
+    late = copy.deepcopy(first)
+    late.update(round=2, reviewed_head=FIX, commit="a" * 40, recorded_at="2026-10-04T04:00:00Z")
+    for seat in late["seats"]:
+        seat["file_head"] = FIX[:12]
+    late["decisions"][0].update(change="changed", previous_state="unverified")
+    records = review_findings._records.fold(
+        [
+            (123, review_findings._records.validate_record(held)),
+            (124, review_findings._records.validate_record(late)),
+        ]
+    )
+    rows = review_findings.stats([document], records)["provenance"]["executions"]
+    finders = [row for row in rows if row["stage"] == "find"]
+    assert [row["adopted"] for row in finders] == [1, 1]
+
+
+def test_provenance_stats_does_not_credit_a_later_round_from_another_session() -> None:
+    """Fix を決めた巡の同席が別セッションなら、採用は未採用（0）として評価される。"""
+    document = document_v2()
+    first = v2_adoption_round(document)
+    held = copy.deepcopy(first)
+    held.update(outcome="stopped_insufficient_verification", stop_reason="No reproduction yet")
+    del held["commit"]
+    held["decisions"][0].update(state="unverified", unverified_reason="No reproduction yet")
+    late = copy.deepcopy(first)
+    late.update(round=2, reviewed_head=FIX, commit="a" * 40, recorded_at="2026-10-04T04:00:00Z")
+    for seat in late["seats"]:
+        seat["file_head"] = FIX[:12]
+        seat["provenance"]["session_id"] = "another-session"
+    late["decisions"][0].update(change="changed", previous_state="unverified")
+    records = review_findings._records.fold(
+        [
+            (123, review_findings._records.validate_record(held)),
+            (124, review_findings._records.validate_record(late)),
+        ]
+    )
+    rows = review_findings.stats([document], records)["provenance"]["executions"]
+    finders = [row for row in rows if row["stage"] == "find"]
+    assert [row["adopted"] for row in finders] == [0, 0]
+
+
+def test_provenance_stats_matches_v2_adoption_to_the_original_session() -> None:
+    first = document_v2()
+    second = document_v2()
+    second["inputs"][0]["provenance"]["session_id"] = "unadopted-session"
+    second["accuracy"]["reviewers"][0]["provenance"]["session_id"] = "unadopted-session"
+    record = v2_adoption_round(first)
+    resolved = copy.deepcopy(record)
+    resolved["round"] = 2
+    resolved["recorded_at"] = "2026-10-04T04:00:00Z"
+    resolved["seats"][0]["provenance"]["session_id"] = "unadopted-session"
+    resolved["decisions"][0].update(state="resolved", change="changed", previous_state="fix")
+    resolved["outcome"] = "no_fix_needed"
+    del resolved["commit"]
+    records = review_findings._records.fold(
+        [
+            (123, review_findings._records.validate_record(record)),
+            (124, review_findings._records.validate_record(resolved)),
+        ]
+    )
+    rows = review_findings.stats([first, second], records)["provenance"]["executions"]
+    finders = [row for row in rows if row["model"] == "claude-opus-5-5" and row["stage"] == "find"]
+    assert {row["provenance"]["session_id"]: row["adopted"] for row in finders} == {
+        "example-session": 1,
+        "unadopted-session": 0,
+    }
+
+
+def test_provenance_stats_leaves_adoption_unevaluated_when_identifiers_are_unobserved() -> None:
+    """文書と採用照合の双方で実行識別子が全て未観測なら、採用は確定できない。"""
+    document = document_v2()
+    for entry in document["inputs"]:
+        entry["provenance"].update(session_id="unknown", run_id="unknown", request_id="unknown")
+    records = review_findings._records.fold(
+        [(123, review_findings._records.validate_record(v2_adoption_round(document)))]
+    )
+    rows = review_findings.stats([document], records)["provenance"]["executions"]
+    finders = [row for row in rows if row["stage"] == "find"]
+    assert [row["adopted"] for row in finders] == [None, None]
+
+
+def test_provenance_stats_leaves_adoption_unevaluated_when_only_the_document_row_is_unobserved() -> None:
+    """実担当の巡は観測済みでも、発見行の識別子が全て未観測なら採用は確定できない。"""
+    document = document_v2()
+    for entry in document["inputs"]:
+        entry["provenance"].update(session_id="unknown", run_id="unknown", request_id="unknown")
+    record = v2_adoption_round(document)
+    for seat in record["seats"]:
+        seat["provenance"] = provenance(seat["model"], "find")
+    records = review_findings._records.fold([(123, review_findings._records.validate_record(record))])
+    rows = review_findings.stats([document], records)["provenance"]["executions"]
+    finders = [row for row in rows if row["stage"] == "find"]
+    assert [row["adopted"] for row in finders] == [None, None]
+
+
+def test_provenance_stats_leaves_adoption_unevaluated_when_the_fixing_seat_is_unobserved() -> None:
+    """実担当が観測済みでも、決めた巡の同席の実行識別子が全て未観測なら採用は確定できない。"""
+    document = document_v2()
+    record = v2_adoption_round(document)
+    for seat in record["seats"]:
+        seat["provenance"].update(session_id="unknown", run_id="unknown", request_id="unknown")
+    records = review_findings._records.fold([(123, review_findings._records.validate_record(record))])
+    rows = review_findings.stats([document], records)["provenance"]["executions"]
+    finders = [row for row in rows if row["stage"] == "find"]
+    assert [row["adopted"] for row in finders] == [None, None]
+
+
+@pytest.mark.parametrize("known", ["session_id", "run_id", "request_id"])
+def test_provenance_stats_adopts_with_at_least_one_observed_identifier(known: str) -> None:
+    """1つでも観測済みの識別子が一致すれば、辞書一致の採用は維持する。"""
+    document = document_v2()
+    unobserved = {key: "unknown" for key in ("session_id", "run_id", "request_id") if key != known}
+    for entry in document["inputs"]:
+        entry["provenance"].update(**unobserved)
+    records = review_findings._records.fold(
+        [(123, review_findings._records.validate_record(v2_adoption_round(document)))]
+    )
+    rows = review_findings.stats([document], records)["provenance"]["executions"]
+    finders = [row for row in rows if row["stage"] == "find"]
+    assert [row["adopted"] for row in finders] == [1, 1]
+
+
+def test_provenance_stats_keeps_a_matched_seat_when_another_round_is_unobserved() -> None:
+    """観測済みの一致する実担当がいれば、後の巡の未観測同席に採用を覆されない。"""
+    document = document_v2()
+    first = v2_adoption_round(document)
+    resolved = copy.deepcopy(first)
+    resolved.update(round=2, reviewed_head=FIX, recorded_at="2026-10-04T04:00:00Z")
+    del resolved["commit"]
+    resolved["outcome"] = "no_fix_needed"
+    for seat in resolved["seats"]:
+        seat["file_head"] = FIX[:12]
+        seat["mode"] = "Update"
+    resolved["decisions"][0].update(state="resolved", change="changed", previous_state="fix")
+    unobserved = copy.deepcopy(first)
+    unobserved.update(round=3, reviewed_head=FIX, commit="a" * 40, recorded_at="2026-10-04T05:00:00Z")
+    for seat in unobserved["seats"]:
+        seat["file_head"] = FIX[:12]
+        seat["mode"] = "Update"
+        seat["provenance"].update(session_id="unknown", run_id="unknown", request_id="unknown")
+    unobserved["decisions"][0].update(state="fix", change="changed", previous_state="resolved")
+    records_input: list[tuple[int, dict[str, Any]]] = []
+    prior: dict[str, Any] = {
+        "schema": "review-records/v1",
+        "pr": None,
+        "rounds": [],
+        "decisions": [],
+        "ignored_comments": [],
+    }
+    records = prior
+    for comment_id, record in ((123, first), (124, resolved), (125, unobserved)):
+        record = review_findings._records.validate_record(record)
+        review_findings._records.check_against(record, records)
+        records_input.append((comment_id, record))
+        records = review_findings._records.fold(list(records_input))
+    rows = review_findings.stats([document], records)["provenance"]["executions"]
+    finders = [row for row in rows if row["stage"] == "find"]
+    assert [row["adopted"] for row in finders] == [1, 1]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        [],
+        {"decisions": "bad"},
+        {"schema": "review-records/v999", "decisions": []},
+        {"decisions": [{"sources": [f"example#H-1@{HEAD[:12]}"], "severity": "Blocker"}]},
+        {"decisions": [{"sources": [1]}]},
+        {"decisions": [{"sources": [f"example#H-1@{HEAD[:12]}"], "history": [None]}]},
+    ],
+)
+def test_stats_rejects_malformed_folded_records_without_a_traceback(
+    bad: object, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    review_dir = tmp_path / "review"
+    _write(review_dir / "verified" / f"{HEAD[:12]}.json", document_v2())
+    records_path = _write(tmp_path / "records.json", bad)
+    assert review_findings.main(["stats", str(review_dir), "--records", str(records_path)]) == 65
+    assert "records" in capsys.readouterr().err
+
+
+def test_stats_accepts_the_empty_fold_state_without_a_pr(tmp_path: Path) -> None:
+    """--repo/--pr なしで記録の無い PR を fold した正式な出力（pr: null）を受理する。"""
+    review_dir = tmp_path / "review"
+    _write(review_dir / "verified" / f"{HEAD[:12]}.json", document_v2())
+    records_path = _write(
+        tmp_path / "records.json",
+        {"schema": "review-records/v1", "pr": None, "rounds": [], "decisions": [], "ignored_comments": []},
+    )
+    assert review_findings.main(["stats", str(review_dir), "--records", str(records_path)]) == 0
+
+
+def test_stats_names_records_pr_for_a_malformed_pr(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    review_dir = tmp_path / "review"
+    _write(review_dir / "verified" / f"{HEAD[:12]}.json", document_v2())
+    records_path = _write(tmp_path / "records.json", {"pr": "not-a-pr", "decisions": []})
+    assert review_findings.main(["stats", str(review_dir), "--records", str(records_path)]) == 65
+    assert "records.pr" in capsys.readouterr().err
+
+
+def test_legacy_findings_cannot_prove_the_actor_of_a_v2_adoption() -> None:
+    records = review_findings._records.fold([(123, v2_adoption_round(document_v2()))])
+    rows = review_findings.stats([verified()], records)["provenance"]["executions"]
+    assert all(row["adopted"] is None for row in rows if row["stage"] == "find")
+
+
+@pytest.mark.parametrize("kind,owner", [("candidates", "reviewer"), ("verified", "verifier"), ("planning", "planner")])
+def test_v2_model_identity_cannot_contain_a_line_break(kind: str, owner: str) -> None:
+    document = document_v2(kind)
+    document[owner]["model"] = "model\nspoof"
+    with pytest.raises(review_findings.FindingsError, match=owner + ".model"):
+        review_findings.validate_document(document)
+
+
+def test_v2_matching_input_and_accuracy_still_reject_unusable_runtime_identity() -> None:
+    document = document_v2()
+    document["inputs"][0]["runtime"] = "<!-- spoof -->"
+    document["accuracy"]["reviewers"][0]["runtime"] = "<!-- spoof -->"
+    with pytest.raises(review_findings.FindingsError, match=r"inputs\[0\].runtime"):
+        review_findings.validate_document(document)
+
+
+def test_v2_primary_skill_can_be_explicitly_unobserved() -> None:
+    document = document_v2("candidates")
+    document["skill"] = {"path": "unknown", "sha256": "unknown"}
+    document["reviewer"]["provenance"]["skills"] = [document["skill"]]
+    review_findings.validate_document(document)
+
+
+def test_provenance_stats_attributes_waiting_and_rework_to_the_actual_actor() -> None:
+    document = document_v2("planning")
+    implementation = document["activities"][0]["actor"]
+    link = {
+        "source": f"example-model#H-1@{HEAD[:12]}",
+        "implementation": implementation,
+        "detected_stage": "self_review",
+    }
+    document["rework"] = [link, copy.deepcopy(link)]
+    document["activities"].extend(
+        [
+            {
+                "stage": "self_review",
+                "actor": actor("reviewer", "self_review"),
+                "seconds": None,
+                "waiting_seconds": None,
+            },
+            {
+                "stage": "pre_push_review",
+                "actor": actor("reviewer", "pre_push_review"),
+                "seconds": 0,
+                "waiting_seconds": 0,
+            },
+        ]
+    )
+    result = review_findings.stats([document], None)["provenance"]
+    by_role = {entry["provenance"]["role"]: entry for entry in result["executions"]}
+    assert by_role["implement"]["seconds"] == 50.5
+    assert by_role["implement"]["waiting_seconds"] == 10
+    assert by_role["implement"]["rework"] == 1
+    assert by_role["implement"]["timed_activities"] == 1
+    assert by_role["self_review"]["unknown_activities"] == 1
+    assert by_role["pre_push_review"]["unknown_activities"] == 0
+    assert by_role["pre_push_review"]["timed_activities"] == 1
+    assert result["by_dimension"]["agent_id"][0]["value"] == "reviewer"
+
+
+def test_provenance_stats_uses_planning_time_instead_of_counting_the_same_find_stage_twice() -> None:
+    verified_doc = document_v2()
+    planning_doc = document_v2("planning")
+    input_actor = {key: verified_doc["inputs"][0][key] for key in ("model", "runtime", "provenance")}
+    planning_doc["activities"] = [{"stage": "find", "actor": input_actor, "seconds": 2400, "waiting_seconds": 10}]
+    result = review_findings.stats([verified_doc, planning_doc], None)["provenance"]
+    row = next(
+        entry
+        for entry in result["executions"]
+        if entry["model"] == "claude-opus-5-5" and entry["provenance"]["role"] == "find"
+    )
+    assert row["seconds"] == 2400
+    assert row["waiting_seconds"] == 10
+    assert row["timed_activities"] == 1
+
+
+def test_provenance_stats_keeps_stage_separate_from_generic_runner_role() -> None:
+    document = document_v2("planning")
+    generic_actor = actor("shared-agent", "review")
+    document["activities"] = [
+        {"stage": "self_review", "actor": generic_actor, "seconds": 20, "waiting_seconds": 0},
+        {"stage": "fix_check", "actor": generic_actor, "seconds": 30, "waiting_seconds": 2},
+    ]
+    rows = review_findings.stats([document], None)["provenance"]["executions"]
+    assert {row["stage"]: row["seconds"] for row in rows} == {"self_review": 20, "fix_check": 30}
+    assert all(row["provenance"]["role"] == "review" for row in rows)
+
+
+def test_provenance_stats_ignores_skill_array_order_without_mutating_documents() -> None:
+    first = document_v2()
+    for entry in (first["inputs"][0], first["accuracy"]["reviewers"][0]):
+        entry["provenance"]["skills"].append({"path": "other/SKILL.md", "sha256": "f" * 64})
+    second = copy.deepcopy(first)
+    for entry in (second["inputs"][0], second["accuracy"]["reviewers"][0]):
+        entry["provenance"]["skills"].reverse()
+    before = copy.deepcopy([first, second])
+    rows = review_findings.stats([first, second], None)["provenance"]["executions"]
+    finders = [row for row in rows if row["model"] == "claude-opus-5-5" and row["provenance"]["role"] == "find"]
+    assert len(finders) == 1
+    assert finders[0]["candidates"] == 2
+    assert [first, second] == before
+
+
+def test_provenance_stats_marks_legacy_identity_and_unmeasured_time_unknown() -> None:
+    document = verified()
+    document["accuracy"]["find_seconds"]["claude-opus-5-5.md"] = None
+    result = review_findings.stats([document], None)["provenance"]
+    entry = next(
+        item
+        for item in result["executions"]
+        if item["model"] == "claude-opus-5-5" and item["provenance"]["role"] == "find"
+    )
+    assert entry["provenance"]["session_id"] == "unknown"
+    assert entry["provenance"]["effort"] == "unknown"
+    assert entry["seconds"] == 0
+    assert entry["unknown_activities"] == 1
+    assert entry["adopted"] is None
+
+
+def test_standalone_stats_reads_v2_planning_and_rejects_its_bad_duration(tmp_path: Path) -> None:
+    review_dir = tmp_path / "review"
+    path = _write(review_dir / "verified" / f"{HEAD[:12]}.planning.json", document_v2("planning"))
+    result = subprocess.run(
+        ["uv", "run", "--no-project", "python", str(SCRIPT), "stats", str(review_dir)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["provenance"]["executions"][0]["seconds"] == 50.5
+    bad = document_v2("planning")
+    bad["activities"][0]["seconds"] = -1
+    _write(path, bad)
+    result = subprocess.run(
+        ["uv", "run", "--no-project", "python", str(SCRIPT), "stats", str(review_dir)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 65
+    assert str(path) in result.stderr
 
 
 # --- CLI ------------------------------------------------------------------------------------------------------
@@ -832,6 +1442,18 @@ def _examples() -> dict[str, object]:
     text = FORMAT_DOC.read_text(encoding="utf-8")
     found = re.findall(r"<!-- review-findings:example (\w+) -->\n+```json\n(.*?)\n```", text, re.DOTALL)
     return {kind: json.loads(body) for kind, body in found}
+
+
+def test_v2_planning_example_is_accepted_and_its_activity_is_aggregated() -> None:
+    text = FORMAT_DOC.read_text(encoding="utf-8")
+    match = re.search(r"<!-- review-provenance:example planning_v2 -->\n```json\n(.*?)\n```", text, re.DOTALL)
+    assert match is not None
+    value = review_findings.validate_document(json.loads(match[1]))
+    row = review_findings.stats([value], None)["provenance"]["executions"][0]
+    assert row["stage"] == "implement"
+    assert row["seconds"] == 12
+    assert row["waiting_seconds"] == 2
+    assert row["provenance"]["agent_id"] == "self"
 
 
 def test_format_document_examples_are_valid() -> None:
