@@ -79,6 +79,21 @@ identity
   ``~/.codex/plugins/cache/openai-curated-remote/superpowers/6.4.2/skills/using-superpowers/SKILL.md``。
   リポジトリの ``.agents/skills`` ではなくプラグインキャッシュ側だった）。
 
+追加の実機確認（指定スキル・書き込み）
+--------------------------------------
+
+2026-10-07 UTC、adapter の修正 commit ``78b6201`` を隔離した checkout で実行した。
+一時リポジトリの ``.agents/skills/audit-native`` と、ネイティブ探索外の
+``agent.skill_sources`` の ``audit-external`` を ``role.skills`` に指定した。
+
+- ``$audit-native`` / ``$audit-external`` を含む prompt で、両 SKILL.md の読み込み成功と
+  本文にだけ記した2つのマーカーを含む最終 JSON を観測した。所要22.7秒、exit 0。
+- CLI は複数ファイルをまとめた ``cat`` を使ったため、対応する単一ファイル読み込みの
+  条件には該当せず、この run の ``skill_versions`` は空 map。読み込み自体の成功と
+  adapter が版を記録できるかは区別する。
+- 書き込みロールでは ``RESULT.txt`` の期待した生バイトと ``written: true`` を確認。
+  所要31.0秒、exit 0。全 run で終了確認済み、他 checkout の変更なし。
+
 制約・既知の限界
 ----------------
 

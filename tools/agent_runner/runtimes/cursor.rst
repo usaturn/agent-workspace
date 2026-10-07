@@ -82,6 +82,20 @@ identity
   session_id ``33373a4b-95a0-40c6-8293-18ee64d191b6``。
 - 両 run でスキル読み込みは観測されず、skill_versions は空 map。
 
+追加の実機確認（指定スキル・書き込み）
+--------------------------------------
+
+2026-10-07 UTC、adapter の修正 commit ``78b6201`` を隔離した checkout で実行した。
+一時リポジトリの ``.agents/skills/audit-native`` と、ネイティブ探索外の
+``agent.skill_sources`` の ``audit-external`` を ``role.skills`` に指定した。
+
+- 両 SKILL.md の完全な成功 read イベントと、本文にだけ記した2つのマーカーを含む
+  最終 JSON を観測。``skill_versions`` は両ファイルの SHA-256 と一致した。
+  所要21.4秒、exit 0、実測 model ``Auto``。
+- 書き込みロールでは ``RESULT.txt`` の期待した生バイトと ``written: true`` を確認。
+  CLI がネイティブスキルも自動適用したため、最終 JSON にはマーカーも含まれた。
+  所要28.1秒、exit 0。全 run で終了確認済み、他 checkout の変更なし。
+
 制約・既知の限界
 ----------------
 
