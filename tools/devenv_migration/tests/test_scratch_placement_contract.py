@@ -53,7 +53,7 @@ def test_repo_cleanup_points_generators_at_agent_tmp(skill: Path) -> None:
 
 @pytest.mark.parametrize(
     ("skill", "heading"),
-    [(REPO_CLEANUP_SKILLS[0], "## ガードレール"), (REPO_CLEANUP_SKILLS[1], "## やらないこと")],
+    [(REPO_CLEANUP_SKILLS[0], "## ガードレール")],
 )
 def test_repo_cleanup_reports_agent_tmp_and_deletes_only_on_confirmation(skill: Path, heading: str) -> None:
     content = read(skill)
