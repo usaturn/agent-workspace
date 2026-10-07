@@ -592,6 +592,36 @@ def test_clone_for_review_fetches_pull_head(tmp_path: Path, monkeypatch: pytest.
     assert git(root, "rev-parse", "origin/main")
 
 
+@pytest.mark.parametrize("head_moved", [False, True])
+def test_fetch_pull_head_preserves_tracking_refs_tags_and_fetch_head(tmp_path: Path, head_moved: bool) -> None:
+    remote, head = make_remote(tmp_path)
+    checkout = tmp_path / "source"
+    subprocess.run(
+        ["git", "clone", "--quiet", "--no-checkout", "--no-tags", str(remote), str(checkout)],
+        check=True,
+        capture_output=True,
+    )
+    git(checkout, "config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/remotes/origin/pr-*")
+    git(checkout, "config", "remote.origin.tagOpt", "--tags")
+    git(remote, "update-ref", "refs/tags/published-after-clone", head)
+    fetch_head = checkout / ".git" / "FETCH_HEAD"
+    fetch_head.write_text("preserve caller fetch result\n", encoding="utf-8")
+    before = git(
+        checkout, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes", "refs/tags"
+    )
+    if head_moved:
+        with pytest.raises(target.TargetError):
+            target.fetch_pull_head(checkout, 3, "b" * 40)
+    else:
+        ref = target.fetch_pull_head(checkout, 3, head)
+        assert git(checkout, "rev-parse", ref) == head
+    assert (
+        git(checkout, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes", "refs/tags")
+        == before
+    )
+    assert fetch_head.read_text(encoding="utf-8") == "preserve caller fetch result\n"
+
+
 def test_fetch_pull_head_stops_when_head_moved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     remote, _head = make_remote(tmp_path)
     redirect(monkeypatch, remote, "https://github.com/usaturn/wabun-rst-ulint.git")

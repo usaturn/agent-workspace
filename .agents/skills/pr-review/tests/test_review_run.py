@@ -106,6 +106,7 @@ def prepared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "argv": argv,
         "parent": parent,
         "source": source,
+        "remote": remote,
         "head": head,
         "request_path": request_path,
         "comments": comments,
@@ -142,6 +143,152 @@ def test_prepare_binds_request_and_local_records(prepared: dict[str, Any]) -> No
     assert result["records"]["decisions"] == []
     assert result["base"] == git(prepared["source"], "rev-parse", "main")
     assert result["diff_command"][-1] == f"{result['base']}..{prepared['head']}"
+
+
+def configure_base_fetch(
+    prepared: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    relation: str,
+    route: str,
+    local_commit: bool,
+) -> tuple[Path, str, str]:
+    source, remote = prepared["source"], prepared["remote"]
+    base = git(source, "rev-parse", "main")
+    if relation != "ahead":
+        git(source, "switch", "-c", "remote-base", "main")
+        (source / "base.txt").write_text("remote base advanced\n", encoding="utf-8")
+        git(source, "add", "base.txt")
+        git(source, "commit", "-m", "advance remote base")
+        git(source, "push", str(remote), "HEAD:main")
+        git(source, "tag", "remote-base-only")
+        git(source, "push", str(remote), "refs/tags/remote-base-only")
+        git(source, "tag", "-d", "remote-base-only")
+        git(source, "switch", "feature")
+    remote_base = git(remote, "rev-parse", "refs/heads/main")
+    if relation != "missing":
+        tracked = {"ahead": prepared["head"], "behind": base, "diverged": prepared["head"], "equal": remote_base}
+        git(source, "update-ref", "refs/remotes/origin/main", tracked[relation])
+    if local_commit:
+        (source / "local.txt").write_text("not pushed\n", encoding="utf-8")
+        git(source, "add", "local.txt")
+        git(source, "commit", "-m", "local review target")
+        prepared["args"].review_commit = git(source, "rev-parse", "HEAD")
+        absent = subprocess.run(
+            ["git", "-C", str(remote), "cat-file", "-e", prepared["args"].review_commit], capture_output=True
+        )
+        assert absent.returncode != 0
+    if route == "registered":
+        target = review_run.workspace.load_review_target()
+        original = target.resolve
+
+        def resolve(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {**original(*args, **kwargs), "target_root": str(source)}
+
+        monkeypatch.setattr(target, "resolve", resolve)
+        prepared["args"].source_root = None
+    sibling = tmp_path / "sibling worktree"
+    git(source, "worktree", "add", "--detach", str(sibling), prepared["head"])
+    git(source, "update-ref", "refs/worktree/pr-review-base", prepared["head"])
+    git(sibling, "update-ref", "refs/worktree/pr-review-base", prepared["head"])
+    return sibling, base, remote_base
+
+
+def shared_refs(root: Path) -> str:
+    return git(root, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes", "refs/tags")
+
+
+@pytest.mark.parametrize("relation", ["ahead", "behind", "diverged", "equal", "missing"])
+@pytest.mark.parametrize("route", ["explicit", "registered"])
+@pytest.mark.parametrize("local_commit", [False, True], ids=["pr-head", "unpushed-commit"])
+def test_prepare_preserves_shared_refs_and_other_worktree_base_refs(
+    prepared: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    relation: str,
+    route: str,
+    local_commit: bool,
+) -> None:
+    sibling, base, remote_base = configure_base_fetch(
+        prepared, tmp_path, monkeypatch, relation=relation, route=route, local_commit=local_commit
+    )
+    source = prepared["source"]
+    before = shared_refs(source)
+    snapshot = review_run.workspace.snapshot(source)
+    result = review_run.prepare(prepared["args"])
+    assert result["status"] == "prepared"
+    assert shared_refs(source) == shared_refs(sibling) == before
+    assert review_run.workspace.snapshot(source) == snapshot
+    assert result["base"] == base
+    assert git(Path(result["worktree"]), "rev-parse", "refs/worktree/pr-review-base") == remote_base
+    for checkout in (source, sibling):
+        assert git(checkout, "rev-parse", "refs/worktree/pr-review-base") == prepared["head"]
+    expected = {"README.md", "local.txt"} if local_commit else {"README.md"}
+    assert (
+        set(git(Path(result["worktree"]), "diff", "--name-only", f"{base}..{result['reviewed_head']}").splitlines())
+        == expected
+    )
+    mark_reviewed(result)
+    completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
+    assert completed["status"] == "success" and completed["cleanup"] == "success"
+    assert shared_refs(source) == shared_refs(sibling) == before
+    assert not Path(result["state_file"]).parent.exists()
+
+
+@pytest.mark.parametrize("route", ["explicit", "registered"])
+def test_prepare_failure_after_base_fetch_keeps_shared_refs_unchanged(
+    prepared: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+) -> None:
+    sibling, _base, _remote_base = configure_base_fetch(
+        prepared, tmp_path, monkeypatch, relation="diverged", route=route, local_commit=True
+    )
+    before = shared_refs(prepared["source"])
+    original = review_run.workspace.git
+
+    def fail_merge_base(root: Path, *args: str, **kwargs: Any) -> Any:
+        if args[0] == "merge-base":
+            raise review_run.workspace.WorkspaceError("merge-base refused")
+        return original(root, *args, **kwargs)
+
+    monkeypatch.setattr(review_run.workspace, "git", fail_merge_base)
+    result = review_run.prepare(prepared["args"])
+    assert result["status"] == "failed" and result["reason"] == "merge-base refused"
+    assert shared_refs(prepared["source"]) == shared_refs(sibling) == before
+    assert Path(result["state_file"]).is_file()
+
+
+def test_prepare_clone_keeps_base_ref_private_and_completes(prepared: dict[str, Any]) -> None:
+    prepared["args"].source_root = None
+    result = review_run.prepare(prepared["args"])
+    assert result["status"] == "prepared"
+    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    assert state["target_kind"] == "clone"
+    worktree, clone = Path(result["worktree"]), Path(state["target_root"])
+    assert git(worktree, "rev-parse", "refs/worktree/pr-review-base") == result["base"]
+    assert git(clone, "for-each-ref", "refs/worktree/pr-review-base") == ""
+    mark_reviewed(result)
+    completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
+    assert completed["status"] == "success" and completed["cleanup"] == "success"
+    assert not clone.exists()
+
+
+def test_prepare_parallel_sessions_pin_their_own_base(prepared: dict[str, Any]) -> None:
+    first = review_run.prepare(prepared["args"])
+    source, remote = prepared["source"], prepared["remote"]
+    git(source, "push", str(remote), "feature:main")
+    second = review_run.prepare(prepared["args"])
+    assert first["status"] == second["status"] == "prepared"
+    assert first["base"] != second["base"]
+    assert git(Path(first["worktree"]), "rev-parse", "refs/worktree/pr-review-base") == first["base"]
+    assert git(Path(second["worktree"]), "rev-parse", "refs/worktree/pr-review-base") == second["base"]
+    mark_reviewed(first)
+    assert review_run.complete(argparse.Namespace(state=first["state_file"]))["cleanup"] == "success"
+    assert Path(second["state_file"]).exists()
+    assert git(Path(second["worktree"]), "rev-parse", "refs/worktree/pr-review-base") == second["base"]
 
 
 def test_prepare_returns_skip_decisions_through_ordinary_comments(prepared: dict[str, Any], tmp_path: Path) -> None:

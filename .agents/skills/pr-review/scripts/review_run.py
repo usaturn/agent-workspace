@@ -149,16 +149,20 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         state["run_context"] = context
         workspace.write_json(state_file, state)
         base_ref = target["base_ref"]
-        ref = f"refs/remotes/origin/{base_ref}"
+        # Keep the base private to this owned worktree, including during concurrent reviews.
+        worktree = Path(session["worktree"])
+        ref = "refs/worktree/pr-review-base"
         workspace.git(
-            Path(state["target_root"]),
+            worktree,
             "fetch",
             "--quiet",
             "--no-write-fetch-head",
+            "--no-tags",
+            "--refmap=",
             "origin",
             f"+refs/heads/{base_ref}:{ref}",
         )
-        base = workspace.git(Path(session["worktree"]), "merge-base", ref, state["commit"])
+        base = workspace.git(worktree, "merge-base", ref, state["commit"])
         document: dict[str, Any] = {
             "schema": "review-findings/v2",
             "kind": "candidates",
