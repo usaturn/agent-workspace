@@ -323,6 +323,8 @@ v2 の inputs[] は provenance と waiting_seconds も必須。waiting_seconds �
 
 生成物 (`artifact`) と挙動 (`behavior`) の主張の `holds` には、終了コード0の `executed` 証拠が必要。生成物では `artifact` も必要で、読解やビルド成功だけで生成物の意味を満たしたことにしない。静的な主張 (`static`) はコミット済みの内容の読解で確かめられる。`holds`/`passed` の checks は空にせず、全件の終了コードを0にする。ファイルの `passed` にも実行証拠が必要。
 
+`holds`/`passed` の `checks` は全件の終了コードが0なので、「不正な入力を0以外の終了コードで拒否する」ような主張は、期待どおりなら0で終わる検査（述語）のコマンドに包んで記録する。`head` は `to` なので、`from` 側での実行は `checks` ではなく `basis` に書く。
+
 `rule` は適用する lint・型検査・ビルドの定義元を示す（ファイル名と節）。規則の本文を写さない。削除されたファイルや適用する検査が無い場合だけ `not_applicable` にし、何を読んでその判断をしたか `basis` に書く。検査コマンドの環境失敗、時間切れ、未読は `unchecked` とし、成功や規則違反に読み替えない。
 
 `validate` は、固定した claims と changed_files が各1回判定され、Fix集合も一致することを検査する。未知ID/パス、重複、判定漏れ、違うHEAD、不十分な実行証拠を拒否する。`violates`/`failed` は `confirmed` の指摘に結び付け、`unchecked` は `coverage.remaining` の `claim:C-1` / `file:<path>` に残す。自然言語の主張をすべて抽出したか、証拠が意味的に十分かは確認担当が確かめる。validate の成功だけでその十分性を証明したことにしない。

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import importlib.util
 import json
 import subprocess
 import sys
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -308,3 +311,443 @@ def test_observed_hash_matching_the_dispatched_skill_is_kept(
 
     result = dispatch.dispatch(config("probe"), verification_input, tmp_path / "run", adapter_loader=adapter_loader)
     assert result["verifier"]["provenance"]["skills"] == [{"path": path, "sha256": digest}]
+
+
+# --- 外部担当の結果を受け取る accept と、失敗の分類 -----------------------------------------------------------------
+
+FINDINGS_TESTS = Path(__file__).resolve().parents[3] / "scripts/tests/test_review_findings.py"
+
+
+@pytest.fixture(scope="module")
+def findings_helpers() -> Any:
+    """有効な v2 fix_check の文書を組み立てる既存テストの helper を流用する。"""
+    spec = importlib.util.spec_from_file_location("review_findings_test_helpers", FINDINGS_TESTS)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def commit_all(root: Path, files: dict[str, str], message: str) -> str:
+    for name, text in files.items():
+        (root / name).write_text(text, encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", message)
+    return git(root, "rev-parse", "HEAD")
+
+
+@dataclass
+class Scenario:
+    root: Path
+    review_dir: Path
+    base: str
+    fix: str
+    request: dict[str, Any]
+    inventory: dict[str, Any]
+    document: dict[str, Any]
+
+    def payload(self) -> dict[str, Any]:
+        return {"verified": copy.deepcopy(self.document), "inventory": copy.deepcopy(self.inventory)}
+
+
+@pytest.fixture
+def scenario(tmp_path: Path, findings_helpers: Any) -> Scenario:
+    """道具が候補を 1 件出す、実際の Git repository と、それを判定し終えた有効な v2 fix_check。"""
+    root = tmp_path / "repo"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    base = commit_all(root, {"tool.py": "a = 1\n", "README.md": "LIMIT_VALUE を守る\n"}, "base")
+    fix = commit_all(root, {"tool.py": "a = LIMIT_VALUE\n"}, "fix")
+    review_dir = tmp_path / "review"
+    review_dir.mkdir()
+    verified = tmp_path / "verified.json"
+    verified.write_text('{"kind": "verified", "findings": []}')
+    h = findings_helpers
+    fix_id = f"claude-opus-5-5#H-1@{base[:12]}"
+    claims = {
+        "fix_ids": [fix_id],
+        "claims": [
+            {"id": "C-1", "fix_id": fix_id, "claim": "LIMIT_VALUE を使う", "source": "Spec Fix F1", "kind": "static"}
+        ],
+    }
+    inventory = h.review_findings.statement_candidates(
+        root, base, fix, generated_at="2026-10-08T00:00:00Z", claims=claims
+    )
+    assert [c["path"] for c in inventory["candidates"]] == ["README.md:1"]
+
+    document = h.document_v2("verified")
+    shape = h.fix_check()
+    for key in ("mode", "reviewed_head", "fix_check", "findings", "statement_candidates"):
+        document[key] = shape[key]
+    # 既存 helper の固定値を、実際の repository の値へ置き換える。
+    text = json.dumps(document)
+    for old, new in ((h.HEAD, base), (h.FIX, fix)):
+        text = text.replace(old, new)
+    document = json.loads(text)
+    document["fix_check"]["fix_ids"] = [fix_id]
+    document["statement_candidates"] = {
+        "file": f"{fix[:12]}.statement-candidates.json",
+        "judgments": [{"ids": ["S-1"], "result": "unrelated", "basis": "別の説明"}],
+    }
+    document["findings"][0]["statement_sites"] = []
+    check = {
+        "command": "git show HEAD:tool.py",
+        "head": fix,
+        "mode": "executed",
+        "exit_code": 0,
+        "result": "LIMIT_VALUE を使う",
+        "artifact": "tool.py",
+    }
+    document["fix_evidence"] = {
+        "claims": [{"id": "C-1", "result": "holds", "basis": "読んだ", "checks": [check], "findings": []}],
+        "files": [
+            {
+                "path": "tool.py",
+                "result": "passed",
+                "rule": "AGENTS.md: lint",
+                "basis": "lint 実行",
+                "checks": [check],
+                "findings": [],
+            }
+        ],
+    }
+    h.review_findings.validate_document(document)
+    h.review_findings.check_statement_judgments(document, inventory)
+    request = {
+        "repository": str(root),
+        "from": base,
+        "to": fix,
+        "fix_ids": [fix_id],
+        "fix_sections": "F1: LIMIT_VALUE を使う。",
+        "verified_file": str(verified),
+        "review_dir": str(review_dir),
+    }
+    return Scenario(root, review_dir, base, fix, request, inventory, document)
+
+
+class PayloadAdapter(ReceiptAdapter):
+    def __init__(self, payload: Any, exit_code: int = 0, touch: Path | None = None) -> None:
+        super().__init__(exit_code)
+        self.payload = payload
+        self.touch = touch
+
+    def prepare(self, context: AdapterContext) -> LaunchSpec:
+        code = (
+            "import json,pathlib,sys; r=json.load(sys.stdin); "
+            "receipt={k:r[k] for k in ('schema_version','run_id','request_id','agent_id','role')}; "
+            f"receipt.update(status='success',payload=json.loads({json.dumps(json.dumps(self.payload))})); "
+            f"touch={str(self.touch)!r}; touch and pathlib.Path(touch).write_text('x'); "
+            f"pathlib.Path(sys.argv[1]).write_text(json.dumps(receipt)); sys.exit({self.exit_code})"
+        )
+        return LaunchSpec(
+            (sys.executable, "-c", code, str(context.receipt_path)), context.request.model_dump_json().encode()
+        )
+
+
+def run_external(dispatch: Any, scenario: Scenario, tmp_path: Path, payload: Any, **adapter_args: Any) -> Path:
+    """偽の adapter で実際に dispatch し、dispatch.json のある保存先を返す。"""
+    if isinstance(payload.get("verified"), dict):
+        # 担当は渡された skill をそのまま一覧に書く。
+        digest = hashlib.sha256(dispatch.SKILL.read_bytes()).hexdigest()
+        payload["verified"]["skill"] = {"path": ".agents/skills/review-verify/SKILL.md", "sha256": digest}
+    result = dispatch.dispatch(
+        config("probe"),
+        scenario.request,
+        tmp_path / "run",
+        adapter_loader=loader_for(PayloadAdapter(payload, **adapter_args)),
+    )
+    return Path(result["batch"]["artifact_dir"])
+
+
+def loader_for(adapter: ReceiptAdapter) -> Callable[[str], ReceiptAdapter]:
+    def load(runtime: str) -> ReceiptAdapter:
+        return adapter
+
+    return load
+
+
+def written(review_dir: Path) -> list[str]:
+    return sorted(str(path.relative_to(review_dir)) for path in review_dir.rglob("*") if path.is_file())
+
+
+def accept(dispatch: Any, run_dir: Path) -> int:
+    return int(dispatch.main(["accept", "--run-dir", str(run_dir)]))
+
+
+def test_accept_saves_the_tool_output_unchanged_with_the_observed_verifier(
+    dispatch: Any, scenario: Scenario, tmp_path: Path, findings_helpers: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_dir = run_external(dispatch, scenario, tmp_path, scenario.payload())
+    capsys.readouterr()
+    assert accept(dispatch, run_dir) == 0
+    out = json.loads(capsys.readouterr().out)
+    stem = scenario.fix[:12]
+    verified_dir = scenario.review_dir / "verified"
+    assert written(scenario.review_dir) == [
+        f"verified/{stem}.fix-check.json",
+        f"verified/{stem}.statement-candidates.json",
+    ]
+    assert sorted(out.values()) == sorted(str(path) for path in verified_dir.iterdir())
+    saved = json.loads((verified_dir / f"{stem}.fix-check.json").read_text(encoding="utf-8"))
+    observed = json.loads((run_dir / "dispatch.json").read_text(encoding="utf-8"))["verifier"]
+    assert saved["verifier"] == observed
+    assert saved["verifier"] != scenario.document["verifier"]
+    assert saved["findings"] == scenario.document["findings"]
+    sidecar = json.loads((verified_dir / f"{stem}.statement-candidates.json").read_text(encoding="utf-8"))
+    assert sidecar == scenario.inventory
+    assert findings_helpers.review_findings.main(["validate", str(verified_dir / f"{stem}.fix-check.json")]) == 0
+    assert not [path for path in verified_dir.iterdir() if path.name.startswith(".")]
+
+
+def drop_changed_file(payload: dict[str, Any]) -> None:
+    payload["inventory"]["changed_files"].pop()
+
+
+def rewrite_tool_candidate(payload: dict[str, Any]) -> None:
+    payload["inventory"]["candidates"][0]["text"] = "別の本文"
+
+
+def drop_tool_candidate(payload: dict[str, Any]) -> None:
+    payload["inventory"]["candidates"].clear()
+    payload["verified"]["statement_candidates"]["judgments"].clear()
+
+
+def drop_tool_term(payload: dict[str, Any]) -> None:
+    payload["inventory"]["terms"].clear()
+
+
+def drop_claim(payload: dict[str, Any]) -> None:
+    payload["inventory"]["claims"].pop()
+
+
+def different_fix_ids(payload: dict[str, Any]) -> None:
+    payload["inventory"]["fix_ids"].append("other#H-1@abcdef012345")
+    payload["verified"]["fix_check"]["fix_ids"].append("other#H-1@abcdef012345")
+
+
+def missing_key(payload: dict[str, Any]) -> None:
+    del payload["inventory"]
+
+
+def extra_key(payload: dict[str, Any]) -> None:
+    payload["notes"] = "余分"
+
+
+def unjudged_candidate(payload: dict[str, Any]) -> None:
+    payload["verified"]["statement_candidates"]["judgments"].clear()
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        drop_changed_file,
+        rewrite_tool_candidate,
+        drop_tool_candidate,
+        drop_tool_term,
+        drop_claim,
+        different_fix_ids,
+        missing_key,
+        extra_key,
+        unjudged_candidate,
+    ],
+)
+def test_accept_rejects_a_payload_that_differs_from_the_tool_output(
+    dispatch: Any,
+    scenario: Scenario,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    mutation: Callable[[dict[str, Any]], None],
+) -> None:
+    payload = scenario.payload()
+    mutation(payload)
+    run_dir = run_external(dispatch, scenario, tmp_path, payload)
+    capsys.readouterr()
+    assert accept(dispatch, run_dir) == 1
+    assert written(scenario.review_dir) == []
+    assert len(capsys.readouterr().err.strip().splitlines()) == 1
+
+
+def test_accept_allows_candidates_and_terms_the_verifier_appended(
+    dispatch: Any, scenario: Scenario, tmp_path: Path
+) -> None:
+    payload = scenario.payload()
+    inventory = payload["inventory"]
+    inventory["terms"].append({"term": "EXTRA_TERM", "origins": ["docs/extra.rst:1"]})
+    inventory["candidates"].append(
+        {"id": "S-2", "path": "docs/extra.rst:1", "terms": ["EXTRA_TERM"], "text": "EXTRA_TERM"}
+    )
+    payload["verified"]["statement_candidates"]["judgments"].append(
+        {"ids": ["S-2"], "result": "unrelated", "basis": "同名の別物"}
+    )
+    run_dir = run_external(dispatch, scenario, tmp_path, payload)
+    assert accept(dispatch, run_dir) == 0
+    sidecar = scenario.review_dir / "verified" / f"{scenario.fix[:12]}.statement-candidates.json"
+    assert [c["id"] for c in json.loads(sidecar.read_text(encoding="utf-8"))["candidates"]] == ["S-1", "S-2"]
+
+
+def test_accept_rejects_a_verifier_candidate_inserted_before_the_tool_candidates(
+    dispatch: Any, scenario: Scenario, tmp_path: Path
+) -> None:
+    payload = scenario.payload()
+    inventory = payload["inventory"]
+    inventory["candidates"].insert(
+        0, {"id": "S-1", "path": "docs/extra.rst:1", "terms": ["LIMIT_VALUE"], "text": "先頭に足した候補"}
+    )
+    inventory["candidates"][1]["id"] = "S-2"
+    run_dir = run_external(dispatch, scenario, tmp_path, payload)
+    assert accept(dispatch, run_dir) == 1
+    assert written(scenario.review_dir) == []
+
+
+def test_accept_rejects_outside_changes_and_dispatch_exits_1_for_them(
+    dispatch: Any, scenario: Scenario, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 開始前から登録されていた checkout（呼び出し元の repository）へ外部担当が書き込む。
+    run_dir = run_external(dispatch, scenario, tmp_path, scenario.payload(), touch=scenario.root / "stray")
+    saved = json.loads((run_dir / "dispatch.json").read_text(encoding="utf-8"))
+    assert saved["batch"]["state"] == "success"
+    assert saved["batch"]["outside_changes"]
+    capsys.readouterr()
+    assert accept(dispatch, run_dir) == 1
+    assert written(scenario.review_dir) == []
+
+
+def test_dispatch_main_exits_1_and_names_outside_changes(
+    dispatch: Any, scenario: Scenario, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = main_argv(tmp_path, scenario.request, "probe")
+    code = dispatch.main(
+        argv, adapter_loader=loader_for(PayloadAdapter(scenario.payload(), touch=scenario.root / "stray"))
+    )
+    line = json.loads(capsys.readouterr().out)
+    assert code == 1
+    assert line["state"] == "success"
+    assert line["outside_changes"]
+
+
+def test_accept_rejects_an_unconfirmed_stop(dispatch: Any, scenario: Scenario, tmp_path: Path) -> None:
+    run_dir = run_external(dispatch, scenario, tmp_path, scenario.payload())
+    saved = json.loads((run_dir / "dispatch.json").read_text(encoding="utf-8"))
+    saved["batch"]["results"][0]["attempts"][-1]["stop_confirmed"] = False
+    (run_dir / "dispatch.json").write_text(json.dumps(saved), encoding="utf-8")
+    assert accept(dispatch, run_dir) == 1
+    assert written(scenario.review_dir) == []
+
+
+def test_accept_rejects_a_failed_run(dispatch: Any, scenario: Scenario, tmp_path: Path) -> None:
+    run_dir = run_external(dispatch, scenario, tmp_path, scenario.payload(), exit_code=1)
+    assert accept(dispatch, run_dir) == 1
+    assert written(scenario.review_dir) == []
+
+
+def test_accept_rejects_self(dispatch: Any, scenario: Scenario, tmp_path: Path) -> None:
+    result = dispatch.dispatch(config("self"), scenario.request, tmp_path / "run")
+    assert accept(dispatch, Path(result["batch"]["artifact_dir"])) == 1
+    assert written(scenario.review_dir) == []
+
+
+def test_accept_exits_2_when_the_review_directory_is_missing(
+    dispatch: Any, scenario: Scenario, tmp_path: Path
+) -> None:
+    run_dir = run_external(dispatch, scenario, tmp_path, scenario.payload())
+    scenario.review_dir.rmdir()
+    assert accept(dispatch, run_dir) == 2
+    assert not scenario.review_dir.exists()
+
+
+def test_accept_exits_2_without_dispatch_json(dispatch: Any, tmp_path: Path) -> None:
+    assert accept(dispatch, tmp_path) == 2
+
+
+def toml_config(path: Path) -> Path:
+    path.write_text(
+        """
+[agents.probe]
+runtime = "pi"
+command = ["python"]
+model = "requested-not-actual"
+
+[roles.fix-check]
+writes = false
+deadline_seconds = 30
+result_shape = "json"
+
+[roles.implement]
+writes = true
+deadline_seconds = 30
+result_shape = "json"
+
+[workflows.fix.assignments.fix-check]
+agents = ["self"]
+
+[workflows.fix.assignments.implement]
+agents = ["probe"]
+""",
+        encoding="utf-8",
+    )
+    return path
+
+
+def main_argv(tmp_path: Path, request: dict[str, Any], assign: str | None = None) -> list[str]:
+    request_file = tmp_path / "request.json"
+    request_file.write_text(json.dumps(request), encoding="utf-8")
+    personal = tmp_path / "personal.toml"
+    personal.write_text("", encoding="utf-8")
+    argv = [
+        "--template",
+        str(toml_config(tmp_path / "template.toml")),
+        "--config",
+        str(personal),
+        "--request",
+        str(request_file),
+        "--output-dir",
+        str(tmp_path / "main-run"),
+    ]
+    return argv + ["--assign", assign] if assign else argv
+
+
+def test_main_exits_0_for_self(
+    dispatch: Any, verification_input: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert dispatch.main(main_argv(tmp_path, verification_input)) == 0
+    assert json.loads(capsys.readouterr().out)["state"] == "self"
+
+
+def test_main_exits_1_for_a_failed_run(
+    dispatch: Any, verification_input: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = dispatch.main(
+        main_argv(tmp_path, verification_input, "probe"), adapter_loader=loader_for(ReceiptAdapter(1))
+    )
+    assert code == 1
+    assert json.loads(capsys.readouterr().out)["state"] == "failed"
+
+
+def test_main_names_the_invalid_request_field_without_its_value(
+    dispatch: Any, verification_input: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    verification_input["to"] = "HEAD-secret-value"
+    assert dispatch.main(main_argv(tmp_path, verification_input)) == 2
+    err = capsys.readouterr().err
+    assert "to" in err
+    assert "secret-value" not in err
+
+
+def test_main_names_a_config_error_category(
+    dispatch: Any, verification_input: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert dispatch.main(main_argv(tmp_path, verification_input, "no-such-agent")) == 2
+    assert "invalid_reference" in capsys.readouterr().err
+
+
+def test_main_names_an_unresolvable_revision(
+    dispatch: Any, verification_input: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    verification_input["from"] = "0" * 40
+    assert dispatch.main(main_argv(tmp_path, verification_input)) == 2
+    assert "repository/from/to cannot be resolved" in capsys.readouterr().err

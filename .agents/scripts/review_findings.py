@@ -1698,6 +1698,9 @@ def check_statement_judgments(document: Mapping[str, Any], candidates: Mapping[s
 
     候補ファイルの ``from``・``to`` は、``fix_check`` の両端と一致する必要がある。
     ``inconsistent`` と判定した候補は、どれかの指摘の ``statement_sites`` に ``inconsistent`` で載っている必要がある。
+
+    ``document`` が ``validate_document`` を通った後であることを前提にする（欠けたキーや型の誤りは検査しない）。
+    ``candidates`` はこの関数の中で検査する。
     """
     validate_document(candidates)
     problems = _Problems()

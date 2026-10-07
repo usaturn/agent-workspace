@@ -8,15 +8,19 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
+import os
 import re
+import shutil
 import sys
+import tempfile
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT))
@@ -36,6 +40,7 @@ from tools.agent_runner.models import BatchResult  # noqa: E402
 from tools.agent_runner.workspace import WorkspaceError, resolve_revision  # noqa: E402
 
 SKILL = Path(__file__).resolve().parents[1] / "SKILL.md"
+REVIEW_FINDINGS = ROOT / ".agents/scripts/review_findings.py"
 
 
 class FixInput(BaseModel):
@@ -196,6 +201,11 @@ def dispatch(
         "Check time_limits with `date -u` between checks; once stop_new_checks_at has passed, start no new check, "
         "record the remaining ones as unchecked and in coverage.remaining, and return before deadline_at. "
         "Return one JSON object with keys verified (fix_check document) and inventory (candidate sidecar). "
+        "Write the candidate sidecar with the statement-candidates tool into your own unique /tmp directory "
+        "and return its content unchanged as inventory; the caller saves it. "
+        "Do not remove or rewrite the tool's candidates, changed_files, claims or terms: "
+        "only append terms and candidates you found yourself after the tool's. "
+        "Set statement_candidates.file in verified to <first 12 characters of to>.statement-candidates.json. "
         "tool_root and skill_dir identify the exact current helper/rule definitions; read only those from there. "
         "Do not read target implementation, evaluation records or other task data from tool_root. "
         "Use the runner worktree as TARGET_REPO_ROOT. Use /tmp unique directories for probes and output; "
@@ -243,14 +253,161 @@ def dispatch(
     return result
 
 
-def main(argv: list[str] | None = None) -> int:
+REQUEST_ERRORS = frozenset(
+    {
+        "revision is not a commit",
+        "repository/from/to cannot be resolved",
+        "verified_file is not valid JSON",
+        "verified_file must contain a verified document",
+    }
+)
+
+
+def failure_category(error: Exception) -> str:
+    """失敗の分類だけを返す。値・パス・内部の詳細は含めない。"""
+    if isinstance(error, ConfigError | RunnerError):
+        return f"{type(error).__name__}: {error.category}"
+    if isinstance(error, ValidationError):
+        fields = sorted({".".join(str(part) for part in item["loc"]) or "request" for item in error.errors()})
+        return f"invalid request fields: {', '.join(fields)}"
+    if isinstance(error, ValueError) and str(error) in REQUEST_ERRORS:
+        return str(error)
+    return type(error).__name__
+
+
+class AcceptError(Exception):
+    """受け取らない理由（秘密を含まない 1 行）と終了コード。"""
+
+    def __init__(self, reason: str, code: int = 1) -> None:
+        super().__init__(reason)
+        self.code = code
+
+
+def load_review_findings() -> Any:
+    spec = importlib.util.spec_from_file_location("review_findings", REVIEW_FINDINGS)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault(spec.name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+def read_dispatch(run_dir: Path) -> dict[str, Any]:
+    try:
+        raw: object = json.loads((run_dir / "dispatch.json").read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        raise AcceptError("dispatch.json cannot be read", 2) from None
+    if not isinstance(raw, dict):
+        raise AcceptError("dispatch.json is not an object", 2)
+    return cast(dict[str, Any], raw)
+
+
+def final_payload(batch: Mapping[str, Any]) -> dict[str, Any]:
+    """外部担当の結果が受け取れる状態か（成功・停止確認・checkout 無変更）を確かめ、最後の payload を返す。"""
+    if batch.get("state") != "success":
+        raise AcceptError(f"batch state is {batch.get('state')}, not success")
+    attempts = [attempt for result in batch["results"] for attempt in result["attempts"]]
+    if not attempts or not all(attempt.get("stop_confirmed") is True for attempt in attempts):
+        raise AcceptError("an attempt did not confirm its stop")
+    if batch.get("outside_changes"):
+        raise AcceptError("a checkout registered before the run was changed")
+    payload: object = batch["results"][0]["attempts"][-1].get("payload")
+    if not isinstance(payload, dict):
+        raise AcceptError("payload must be an object with exactly verified and inventory objects")
+    members = cast(dict[str, object], payload)
+    if set(members) != {"verified", "inventory"} or not all(isinstance(value, dict) for value in members.values()):
+        raise AcceptError("payload must be an object with exactly verified and inventory objects")
+    return cast(dict[str, Any], members)
+
+
+def check_inventory(findings: Any, data: FixInput, inventory: Mapping[str, Any]) -> None:
+    """担当の inventory が、道具の出力を消さず書き換えず、後ろに足しただけであることを確かめる。"""
+    try:
+        expected = findings.statement_candidates(
+            Path(data.repository),
+            data.from_,
+            data.to,
+            generated_at=inventory["generated_at"],
+            claims={"fix_ids": inventory["fix_ids"], "claims": inventory["claims"]},
+        )
+    except KeyError, TypeError:
+        raise AcceptError("inventory lacks generated_at, fix_ids or claims") from None
+    except findings.FindingsError as error:
+        raise AcceptError(f"inventory cannot be regenerated: {error.problems[0]}") from None
+    for key in ("schema", "kind", "from", "to", "fix_ids", "claims", "changed_files", "common_terms"):
+        if inventory.get(key) != expected[key]:
+            raise AcceptError(f"inventory {key} differs from the tool output")
+    terms = inventory.get("terms")
+    if not isinstance(terms, list) or any(term not in terms for term in expected["terms"]):
+        raise AcceptError("inventory terms do not include the tool terms")
+    found = inventory.get("candidates")
+    if not isinstance(found, list) or found[: len(expected["candidates"])] != expected["candidates"]:
+        raise AcceptError("inventory candidates do not start with the tool candidates")
+    if set(inventory["fix_ids"]) != set(data.fix_ids):
+        raise AcceptError("inventory fix_ids differ from the request fix_ids")
+
+
+def accept(run_dir: Path) -> dict[str, str]:
+    """外部担当の結果を検査し、通ったものだけ ``<review_dir>/verified/`` へ保存する。"""
+    saved = read_dispatch(run_dir)
+    try:
+        batch = cast(Mapping[str, Any], saved["batch"])
+        data = FixInput.model_validate(saved["request"])
+        observed = saved["verifier"]
+    except KeyError, ValidationError:
+        raise AcceptError("dispatch.json lacks batch, request or verifier", 2) from None
+    payload = final_payload(batch)
+    review_dir = Path(data.review_dir)
+    if not review_dir.is_dir():
+        raise AcceptError("review_dir does not exist", 2)
+    findings = load_review_findings()
+    inventory = cast(dict[str, Any], payload["inventory"])
+    check_inventory(findings, data, inventory)
+    document = cast(dict[str, Any], payload["verified"])
+    document["verifier"] = observed
+    stem = data.to[:12]
+    verified_dir = review_dir / "verified"
+    verified_dir.mkdir(exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=".accept-", dir=verified_dir))
+    try:
+        sidecar = work / f"{stem}.statement-candidates.json"
+        target = work / f"{stem}.fix-check.json"
+        sidecar.write_text(json.dumps(inventory, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        target.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        try:
+            checked = findings.validate_document(document)
+            if checked.get("mode") != "fix_check":
+                raise AcceptError("verified is not a fix_check document")
+            findings.check_statement_judgments(checked, cast(dict[str, Any], json.loads(sidecar.read_text("utf-8"))))
+        except findings.FindingsError as error:
+            raise AcceptError(f"validate failed: {error.problems[0]} (+{len(error.problems) - 1} more)") from None
+        # sidecar を先に置き、fix-check が候補ファイルを欠いた状態で見えないようにする。
+        os.replace(sidecar, verified_dir / sidecar.name)
+        os.replace(target, verified_dir / target.name)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return {"statement_candidates": str(verified_dir / sidecar.name), "fix_check": str(verified_dir / target.name)}
+
+
+def main(argv: list[str] | None = None, *, adapter_loader: Callable[[str], Adapter] = load_adapter) -> int:
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments[:1] == ["accept"]:
+        accepting = argparse.ArgumentParser(prog="dispatch.py accept", description=accept.__doc__)
+        accepting.add_argument("--run-dir", required=True, type=Path)
+        try:
+            saved = accept(accepting.parse_args(arguments[1:]).run_dir)
+        except AcceptError as error:
+            print(f"fix-check accept: not accepted: {error}", file=sys.stderr)
+            return error.code
+        print(json.dumps(saved, ensure_ascii=False))
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--template", type=Path, default=ROOT / ".devcontainer/agent-runner.toml")
     parser.add_argument("--config", type=Path)
     parser.add_argument("--request", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--assign", help="fix-checkの担当agent_idかself。fallbackは設定のまま")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(arguments)
     personal = args.config
     if personal is None:
         candidate = resolve_config_path()
@@ -260,13 +417,18 @@ def main(argv: list[str] | None = None) -> int:
             args.template, personal, assignments={"fix-check": [args.assign]} if args.assign else None, workflow="fix"
         )
         request = json.loads(args.request.read_text(encoding="utf-8"))
-        result = dispatch(config, request, args.output_dir)
-    except ConfigError, RunnerError, OSError, ValueError:
-        print("fix-check: configuration/input/run failed; no verification success is implied", file=sys.stderr)
+        result = dispatch(config, request, args.output_dir, adapter_loader=adapter_loader)
+    except (ConfigError, RunnerError, OSError, ValueError) as error:
+        print(
+            f"fix-check: configuration/input/run failed ({failure_category(error)}); "
+            "no verification success is implied",
+            file=sys.stderr,
+        )
         return 2
     batch = result["batch"]
-    print(json.dumps({"state": batch["state"], "artifact_dir": batch["artifact_dir"]}))
-    return 0 if batch["state"] in ("self", "success") else 1
+    outside = batch["outside_changes"]
+    print(json.dumps({"state": batch["state"], "artifact_dir": batch["artifact_dir"], "outside_changes": outside}))
+    return 0 if batch["state"] in ("self", "success") and not outside else 1
 
 
 if __name__ == "__main__":

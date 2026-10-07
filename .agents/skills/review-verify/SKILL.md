@@ -1,7 +1,7 @@
 ---
 name: review-verify
 description: レビューディレクトリ（親の `reviews/<owner>/<repo>/#<PR>-<ブランチ>/`。パス・PR 番号・PR の URL で指定）にある全レビュアーの候補（`findings/` の候補一覧、無ければ `<model>.md`）を、現在の HEAD のコミット済みの内容と隔離した worktree で確かめてまとめ、確認済みの一覧（`verified/<HEAD>.json`）を作るときに使う。review-fix-planning が計画の前に呼ぶほか、「レビュー結果が本当か確かめて」「指摘を再現して確認済みの一覧を作って」で使う。push 前の修正の確認（`mode: fix_check`）にも使う。採否は決めない
-allowed-tools: Read, Grep, Glob, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(rm *), Bash(test *), Bash(mv *), Bash(sha256sum *), Bash(uv run --no-project python *review_findings.py *), Bash(uv run *), Write(reviews/*/*/*/verified/**), Edit(reviews/*/*/*/verified/**), Write(reviews/*/verified/**), Edit(reviews/*/verified/**), Write(public/reviews/*/verified/**), Edit(public/reviews/*/verified/**), Write(//tmp/review-fix-planning.*/**), Edit(//tmp/review-fix-planning.*/**)
+allowed-tools: Read, Grep, Glob, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(rm *), Bash(test *), Bash(mv *), Bash(sha256sum *), Bash(date *), Bash(tar *), Bash(uv run --no-project python *review_findings.py *), Bash(uv run *), Write(reviews/*/*/*/verified/**), Edit(reviews/*/*/*/verified/**), Write(reviews/*/verified/**), Edit(reviews/*/verified/**), Write(public/reviews/*/verified/**), Edit(public/reviews/*/verified/**), Write(//tmp/review-fix-planning.*/**), Edit(//tmp/review-fix-planning.*/**)
 ---
 
 # レビュー候補の確認（review-verify）
@@ -119,36 +119,54 @@ git -C "$TARGET_REPO_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_R
 
 ## 修正の確認（`mode: fix_check`）
 
-関連テストを通しローカルで commit した修正を、実装時の思い込みではなく主張ごとの証拠で確かめる。確かめるのは `to` のコミット済み内容と隔離worktreeでの実行だけ。
+関連テストを通しローカルで commit した修正を、実装時の思い込みではなく主張ごとの証拠で確かめる。確かめるのは `to` のコミット済み内容と隔離 worktree での実行だけ。
 
 ### 担当の割り当て
 
-固定仕様は [agent_runnerのインターフェース](../../../tools/agent_runner/interfaces.rst)。工程名 `fix_check` に対応する設定の役割名は **`fix-check`**。`workflows.fix.assignments.fix-check` の一次担当1件と明示fallbackを使う。他の役割を一緒に起動しない。
+固定仕様は [agent_runner のインターフェース](../../../tools/agent_runner/interfaces.rst)。工程名 `fix_check` に対応する設定の役割名は **`fix-check`**。`workflows.fix.assignments.fix-check` の一次担当 1 件と明示 fallback を使う。他の役割を一緒に起動しない。
 
 ```bash
 uv run --project "$TOPLEVEL/tools/devenv" python "$SKILL_DIR/scripts/dispatch.py" \
   --request "$FIX_INPUT" --output-dir "$NEW_RUN_DIR"
 ```
 
-`SKILL_DIR` はこのスキル本体の絶対パス。requestは入口の7項目を持つJSON、NEW_RUN_DIRは既存でない一意の保存先（親main rootのagent_tmp.pyで作ったセッション領域の子）。template/configは既存実行器と同じ優先順位、必要なら `--template`/`--config`、担当だけ上書きする場合は `--assign <agent_id|self>`。書き込み役・複数一次担当・不完全入力は拒否する。
+`SKILL_DIR` はこのスキル本体の絶対パス。request は入口の 7 項目を持つ JSON、NEW_RUN_DIR は既存でない一意の保存先（親 main root の agent_tmp.py で作ったセッション領域の子）。template/config は既存実行器と同じ優先順位、必要なら `--template`/`--config`、担当だけ上書きする場合は `--assign <agent_id|self>`。書き込み役・複数一次担当・不完全入力は拒否する。
 
-- `self`: 外部を起動しない。`dispatch.json` の完全入力とpromptに従い司令塔が下の確認を実行する。未実施の確認を合格としない。司令塔が自分で実行したことは、一覧の該当する `basis` と要約に書く。
-- 外部: 同期終了・stop_confirmed・終了コード・実ログを確かめる。失敗を暗黙にselfへ置き換えない。runnerのsuccessは応答の回収成功だけ。payloadの `verified` と `inventory` を同じ一時ディレクトリへ書き、下のvalidateに通してから保存する。外部担当は呼び出し側の保存先に書かない。
-- 外部の `verifier` は `dispatch.json` の同名フィールド（実担当のmodel/runtime/provenance）で全体を置き換える。helperがrunnerのidentityのnullをunknown、skill_versionsをskills(path/sha256)へ変換し、run_id/request_id/actual_agentはBatchResult/Resultから、runtimeはactual_agentの設定から得る。requested model/provider/effortをactualにコピーしない。実測skill_versionsの `sha256:` 接頭辞は除去し、skill名だけのキーからパスを推測せずunknownにする。不明パスに異なるhashが複数ある場合は1つを選ばず、v2のunknown行にまとめる。元の名前と値はBatchResultに全件保持する。inlineで渡したこのスキルの内容はinputのskill(path/sha256)で特定し、ネイティブのdiscoveryを観測したとは書かない。selfは司令塔の実観測値を使い、未観測はunknown。timingには開始/終了/秒数とwaiting_seconds（未計測はnull）、accuracy.verify_secondsには実測値を記録する。入力レビュアーのprovenanceはinputsとaccuracyで同じ観測値を使う。
+dispatch の終了コードは次のとおり。出力の JSON 行は `state`・`artifact_dir`・`outside_changes`。
+
+- 0: `self`、または `success` で `outside_changes` が空。
+- 1: 失敗・停止未確認、または `outside_changes` がある（`success` でも 1）。
+- 2: 設定・入力の誤り。stderr に、秘密を含まない分類（設定・runner のカテゴリ、request の誤った欄名、入力の誤りの種類）を出す。
+
+`dispatch.json` の欄は、`batch`（runner の結果）・`request`（検証済みの入口）・`verified`（入力の確認済みの一覧）・`skill`（`path` と `sha256`）・`verifier`（`success` のときの実測値、ほかは null）・`time_limits`・`prompt`（`self` のときだけ）。
+
+- `self`: 外部を起動しない。`dispatch.json` の完全入力と prompt に従い司令塔が下の確認を実行する。未実施の確認を合格としない。司令塔が自分で実行したことは、一覧の該当する `basis` と要約に書く。
+- 外部: 同期終了した結果を、次の helper で検査して保存する。`$RUN_DIR` は dispatch が出力した JSON 行の `artifact_dir`（`dispatch.json` のあるディレクトリ）。失敗を暗黙に self へ置き換えない。runner の success は応答の回収成功だけで、payload の中身の正しさは保証しない。外部担当は呼び出し側の保存先に書かない。
+
+  ```bash
+  uv run --project "$TOPLEVEL/tools/devenv" python "$SKILL_DIR/scripts/dispatch.py" accept --run-dir "$RUN_DIR"
+  ```
+
+  - 終了コード 0: 受け取った。保存した 2 つのパス（`statement_candidates` と `fix_check`）を JSON で 1 行出力する。要約の `.fix-check.md` は helper が書かないので、呼び出し側が受け取った一覧から書く。
+  - 終了コード 1: 受け取らない。`<レビューディレクトリ>/verified/` には何も書かず、理由を stderr に 1 行出す。
+  - 終了コード 2: `dispatch.json` が読めない、またはレビューディレクトリが無い。
+  - 受け取らない条件: 結果が `success` でない（`self` を含む。self は司令塔が自分で確認して validate する）、どれかの attempt の `stop_confirmed` が真でない、開始前から登録されていた checkout に変更がある（`outside_changes`）、最後の payload が `verified` と `inventory` の 2 つの object だけでない、`inventory` が道具の出力と合わない、`inventory.fix_ids` が request の `fix_ids` と違う、validate に通らない。
+  - `inventory` は、道具（`statement-candidates`）の出力をそのまま含み、担当が見つけた語・候補を後ろに足しただけのものだけを受け取る。道具の候補・変更ファイル・主張を消したり書き換えたりしたものは受け取らない。
+- 外部の `verifier` は `dispatch.json` の同名フィールド（実担当の model/runtime/provenance）で全体を置き換える。helper が runner の identity の null を unknown、skill_versions を skills(path/sha256)へ変換し、run_id/request_id/actual_agent は BatchResult/Result から、runtime は actual_agent の設定から得る。requested model/provider/effort を actual にコピーしない。実測 skill_versions の `sha256:` 接頭辞は除去し、skill 名だけのキーからパスを推測せず unknown にする。不明パスに異なる hash が複数ある場合は 1 つを選ばず、v2 の unknown 行にまとめる。元の名前と値は BatchResult に全件保持する。inline で渡したこのスキルの内容は input の skill(path/sha256)で特定し、ネイティブの discovery を観測したとは書かない。self は司令塔の実観測値を使い、未観測は unknown。timing には開始/終了/秒数と waiting_seconds（未計測は null）、accuracy.verify_seconds には実測値を記録する。入力レビュアーの provenance は inputs と accuracy で同じ観測値を使う。
 
 ### 読み取り専用の対象
 
-`writes=false` は呼び出し側checkoutと提供worktreeの変更を禁止する。**担当が作る一意の一時ディレクトリでの生成物・検査用ファイル・候補JSON・validateログの作成は禁止しない。** from/toのコミット済み内容をそこへ展開し、そこでビルド・lint・テストを実行する。生成物を要することを未実施の理由にしない。資格情報や環境変数の例はfake CLIと `env HOME="$TMP_HOME" ...` のワンショットだけで試す。実環境の資格情報や実サービスを使わない。uvはPython 3.14以上で実行する。元checkoutの修正・commit・pushや他者の作業領域への書き込みはしない。
+`writes=false` は呼び出し側 checkout と提供 worktree の変更を禁止する。**担当が作る一意の一時ディレクトリでの生成物・検査用ファイル・候補 JSON・validate ログの作成は禁止しない。** from/to のコミット済み内容をそこへ展開し、そこでビルド・lint・テストを実行する。生成物を要することを未実施の理由にしない。資格情報や環境変数の例は fake CLI と `env HOME="$TMP_HOME" ...` のワンショットだけで試す。実環境の資格情報や実サービスを使わない。uv は Python 3.14 以上で実行する。元 checkout の修正・commit・push や他者の作業領域への書き込みはしない。
 
 ### 主張と変更ファイルの一覧
 
-**判定より先に一覧を固定する。** SpecのFix節の採用変更・検証、from..toのcommit message、書き足した説明を読み、独立した主張を1件ずつ列挙する。1つの説明が複数の性質を主張するなら分ける。`claims.json` は `{"fix_ids": [...], "claims": [{"id": "C-1", "fix_id", "claim", "source", "kind": "artifact"|"behavior"|"static"}]}`。各Fixに1件以上。出典を記録し、確認しづらい主張を一覧から消さない。
+**判定より先に一覧を固定する。** Spec の Fix 節の採用変更・検証、from..to の commit message、書き足した説明を読み、独立した主張を 1 件ずつ列挙する。1 つの説明が複数の性質を主張するなら分ける。`claims.json` は `{"fix_ids": [...], "claims": [{"id": "C-1", "fix_id", "claim", "source", "kind": "artifact"|"behavior"|"static"}]}`。各 Fix に 1 件以上。出典を記録し、確認しづらい主張を一覧から消さない。
 
-- artifact: 生成して、その主張が現れる全データ/ノード/出力と意味を検査する。ビルド成功や構造の一部分だけで、他の属性・関連・名前まで満たすと判断しない。検査述語と観測値をartifact欄に残す。
+- artifact: 生成して、その主張が現れる全データ/ノード/出力と意味を検査する。ビルド成功や構造の一部分だけで、他の属性・関連・名前まで満たすと判断しない。検査述語と観測値を artifact 欄に残す。
 - behavior: 別の入力・境界・失敗状態も実行する。
-- static: コミット済みの記述を読む。実行が必要な主張をstaticへ読み替えない。
+- static: コミット済みの記述を読む。実行が必要な主張を static へ読み替えない。
 
-変更ファイルは道具が全パスを列挙する。各ファイルに適用する lint・型検査・ビルドの規則を定義元から読む。たとえばRSTは [rst-core-style-guide](../rst-writer/references/rst-core-style-guide.md) と対象プロフィール、リポジトリの検証はAGENTS.md。規則をここに写さない。削除/rename/テストも検査欄から落とさない。コマンドを `to` の隔離worktreeで実行し、規則の定義元、コマンド、HEAD、終了コード、結果を `fix_evidence.files` に残す。削除や適用する検査が無い場合だけ理由付きnot_applicable。環境不足・時間切れはuncheckedとcoverage.remaining。lint規則が `--fix` を使う場合は隔離コピーでだけ実行し、実行前後のhash/diffも保存する。終了0でも修正が発生したらコミット済みの原文は規則違反なのでfailedの指摘にする。自動修正後のコピーを元のコミットの合格証拠にしない。
+変更ファイルは道具が全パスを列挙する。各ファイルに適用する lint・型検査・ビルドの規則を定義元から読む。たとえば RST は [rst-core-style-guide](../rst-writer/references/rst-core-style-guide.md) と対象プロフィール、リポジトリの検証は AGENTS.md。規則をここに写さない。削除/rename/テストも検査欄から落とさない。コマンドを `to` の隔離 worktree で実行し、規則の定義元、コマンド、HEAD、終了コード、結果を `fix_evidence.files` に残す。削除や適用する検査が無い場合だけ理由付き not_applicable。環境不足・時間切れは unchecked と coverage.remaining。lint 規則が `--fix` を使う場合は隔離コピーでだけ実行し、実行前後の hash/diff も保存する。終了 0 でも修正が発生したらコミット済みの原文は規則違反なので failed の指摘にする。自動修正後のコピーを元のコミットの合格証拠にしない。
 
 確認を始めたら、文書候補と主張と変更ファイルを道具で列挙してから照合する。
 
@@ -158,12 +176,28 @@ uv run --project "$TOPLEVEL/tools/devenv" python "$SKILL_DIR/scripts/dispatch.py
    uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" statement-candidates --root "$TARGET_REPO_ROOT" --from <from> --to <to> --claims "$CLAIMS_JSON" --output "<レビューディレクトリ>/verified/<to 先頭 12 文字>.statement-candidates.json"
    ```
 
+   外部担当は、この出力先を自分の一時ディレクトリにして書き、内容を `inventory` として返す。保存は呼び出し側の `accept` が行う。
    修正の差分の変更行と前後の行から、状態名・識別子・CLI オプションと、文書から消えた語を取り出し、`to` のコミット済みの README・SKILL.md・`*.rst` などを検索した結果である。ヒットが多すぎる語は `common_terms` に件数だけが入る。
-2. `consistent`・`inconsistent` は候補ごとの判定行（`ids` が1件）にする。`unrelated`・`unchecked` は、理由が同じ候補を語ごとにまとめてよい。名前を含む前後の段落も読み、全Fixのどの主張/変化に関係するかを確認する。同名の1条件だけを見て、他のFixや別の属性・値・場所・経路の変化を見落とさない。basisには比較した具体的な変更前→変更後の値と、文書の記述を書く。`unrelated`・`unchecked` をまとめた行の `basis` には、その語がそこで何を指すか（`unchecked` なら足りない確認）を書く。候補の `text` は長い行では一致した語の前後の抜粋なので、`consistent`・`inconsistent` にする前に `git show <to>:<path>` でその行と前後の段落を読む。「禁止を明記していない」「同じ工程の説明」はconsistentの証拠ではない。関係がある候補は実装/実行の具体的な値と文書の値が合うか確かめる。`unrelated` は同名の別物など事実として関係が無い場合だけ。「通常の利用ではない」「利用者はそう使わない」は採否なので、この値の根拠にしない。条件を狭めた修正では、**fromでは満たせてtoでは外れる場面**を先に列挙し、そこで文書の手順を実行して両者を比較する。境界を越える値・設定の継承や伝播を変えたなら、直接の入口だけでなく、その後段で同じ文書手順を実行する組み合わせも試す。**from/toで同じ入力と前処理を保つ。** 値は入口の前で1回だけ用意し、その値を使う後段の手順を実行する。境界通過後に不足した値を再設定してからの成功は、失われた伝播を確かめた証拠にならない。from成功→to失敗の事実を回避策や追加条件で消さない。文書に範囲の限定が無いのに特定の境界だけ無関係と推測しない。fakeの値/コマンドで確かめ、通常の利用と認めるかは判定しない。実行できなければuncheckedで残す。`consistent`（一致）・`inconsistent`（不一致）・`unrelated`（修正した条件と関係ない）・`unchecked`（時間切れなどで判定できない。`coverage.remaining` に残す）のどれかにする。**ヒットしたのに判定しない候補を残さない。** 言い換えて書かれた記述（同じ状態や操作を、条件を付けずに述べているもの）は、語が一致した行を読んで判断する。
+2. 候補を判定する。
+   - 判定の単位: `consistent`・`inconsistent` は候補ごとの判定行（`ids` が 1 件）にする。`unrelated`・`unchecked` は、理由が同じ候補を語ごとにまとめてよい。
+   - 読む範囲: 名前を含む前後の段落も読み、全 Fix のどの主張/変化に関係するかを確認する。同名の 1 条件だけを見て、他の Fix や別の属性・値・場所・経路の変化を見落とさない。
+   - `basis`: basis には比較した具体的な変更前→変更後の値と、文書の記述を書く。`unrelated`・`unchecked` をまとめた行の `basis` には、その語がそこで何を指すか（`unchecked` なら足りない確認）を書く。
+   - 候補の `text`: 長い行では一致した語の前後の抜粋なので、`consistent`・`inconsistent` にする前に `git show <to>:<path>` でその行と前後の段落を読む。
+   - 関係の判断:
+     - 「禁止を明記していない」「同じ工程の説明」は consistent の証拠ではない。関係がある候補は実装/実行の具体的な値と文書の値が合うか確かめる。
+     - `unrelated` は同名の別物など事実として関係が無い場合だけ。「通常の利用ではない」「利用者はそう使わない」は採否なので、この値の根拠にしない。
+   - 条件を狭めた修正:
+     - **from では満たせて to では外れる場面**を先に列挙し、そこで文書の手順を実行して両者を比較する。
+     - 境界を越える値・設定の継承や伝播を変えたなら、直接の入口だけでなく、その後段で同じ文書手順を実行する組み合わせも試す。
+     - **from/to で同じ入力と前処理を保つ。** 値は入口の前で 1 回だけ用意し、その値を使う後段の手順を実行する。境界通過後に不足した値を再設定してからの成功は、失われた伝播を確かめた証拠にならない。
+     - from 成功→to 失敗の事実を回避策や追加条件で消さない。文書に範囲の限定が無いのに特定の境界だけ無関係と推測しない。
+     - fake の値/コマンドで確かめ、通常の利用と認めるかは判定しない。実行できなければ unchecked で残す。
+   - 判定の種類: `consistent`（一致）・`inconsistent`（不一致）・`unrelated`（修正した条件と関係ない）・`unchecked`（時間切れなどで判定できない。`coverage.remaining` に残す）のどれかにする。
+   - **ヒットしたのに判定しない候補を残さない。** 言い換えて書かれた記述（同じ状態や操作を、条件を付けずに述べているもの）は、語が一致した行を読んで判断する。
 3. `inconsistent` の候補は、指摘（`findings[]`）の `statement_sites` に `inconsistent` で書く（同じ `path`）。
 4. 判定を一覧の `statement_candidates`（`file` と `judgments`）に書く。`common_terms` の語は、修正した条件に関わるものだけ、自分で絞って検索する。
-5. 列挙した主張を `fix_evidence.claims` に、各変更ファイルを `fix_evidence.files` に全件判定する。形は [review-findingsの5章](../../review-findings.md#修正の主張と変更ファイルの検査fix_evidence)。主張はholds/violates/unchecked、ファイルはpassed/failed/not_applicable/unchecked。checksにcommand/head/mode/exit_code/result/artifact、問題はconfirmedのfindings参照を残す。uncheckedはcoverage.remainingのclaim:C-ID/file:PATHにも残す。判定後に都合よく一覧を減らさない。
-6. `validate` は文書候補・主張・変更ファイルの全件判定、出典HEAD、実行証拠と問題の指摘参照を突き合わせる。候補のsidecarも同じディレクトリに置く。通らなければ保存せず、原因を調べて直す。自然言語の主張の完全な抽出や証拠の意味まで道具が証明するわけではない。
+5. 列挙した主張を `fix_evidence.claims` に、各変更ファイルを `fix_evidence.files` に全件判定する。形は [review-findings の 5 章](../../review-findings.md#修正の主張と変更ファイルの検査fix_evidence)。主張は holds/violates/unchecked、ファイルは passed/failed/not_applicable/unchecked。checks に command/head/mode/exit_code/result/artifact、問題は confirmed の findings 参照を残す。unchecked は coverage.remaining の claim:C-ID/file:PATH にも残す。判定後に都合よく一覧を減らさない。
+6. `validate` は文書候補・主張・変更ファイルの全件判定、出典 HEAD、実行証拠と問題の指摘参照を突き合わせる。候補の sidecar も同じディレクトリに置く。通らなければ保存せず、原因を調べて直す。自然言語の主張の完全な抽出や証拠の意味まで道具が証明するわけではない。
 
 道具の候補は最低限のもので、検索の上限ではない。次の範囲のうち、条件を述べている箇所の照合では、候補に無い箇所も自分で探す。
 
