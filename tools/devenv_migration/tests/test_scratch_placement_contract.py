@@ -205,7 +205,7 @@ def test_scan_covers_known_instruction_files() -> None:
         ".agents/skills/pr-review/SKILL.md",
         ".claude/skills/pr-review/SKILL.md",
         ".devin/skills/pr-review/SKILL.md",
-        ".claude/skills/version-export/SKILL.md",
+        ".agents/skills/version-export/SKILL.md",
         ".agents/skills/agent-handoff/references/handoff-schema.md",
     } <= files
 
