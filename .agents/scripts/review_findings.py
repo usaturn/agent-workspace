@@ -1711,10 +1711,18 @@ def _check_stats_records(value: object) -> None:
 
 
 def _adoption_matches(records: Mapping[str, Any], source: str, actor: Mapping[str, Any]) -> bool | None:
-    """v2の判断に実担当が残っていれば、同じ参照の別セッションへ採用を転用しない。"""
+    """v2の判断に実担当が残っていれば、同じ参照の別セッションへ採用を転用しない。
+
+    actor 自身の実行識別子がすべて未観測（unknown）なら、実担当を同一実行と確認できないため None とする。
+    同席が actor と同じ実行識別子で観測されていれば一致し、その判断を後の巡に採用する。
+    一致する同席がなく、あとに未観測の同席が残る場合だけ、実担当の特定を保留して None とする。
+    """
     if records.get("schema") != _records.PROVENANCE_SCHEMA_ID:
         return True
-    if actor.get("provenance") is None:
+    provenance = actor.get("provenance")
+    if provenance is None:
+        return None
+    if all(provenance.get(key) == "unknown" for key in ("session_id", "run_id", "request_id")):
         return None
     file = reference_key(source).split("#", 1)[0]
     adoption_rounds = {
@@ -1724,14 +1732,24 @@ def _adoption_matches(records: Mapping[str, Any], source: str, actor: Mapping[st
         for event in decision.get("history", [])
         if event.get("state") == "fix" and event.get("change") != "inherited"
     }
-    identities = [
+    candidates = [
         _actor_identity(seat, "find")
         for round_entry in records["rounds"]
         if round_entry.get("round") in adoption_rounds
         for seat in round_entry["seats"]
         if seat.get("review_file") == file and "provenance" in seat
     ]
-    return _actor_identity(actor, "find") in identities if identities else None
+    if not candidates:
+        return None
+    identity = _actor_identity(actor, "find")
+    if identity in candidates:
+        return True
+    if any(
+        all(candidate["provenance"].get(key) == "unknown" for key in ("session_id", "run_id", "request_id"))
+        for candidate in candidates
+    ):
+        return None
+    return False
 
 
 def _provenance_stats(documents: Sequence[Mapping[str, Any]], records: Mapping[str, Any] | None) -> dict[str, Any]:

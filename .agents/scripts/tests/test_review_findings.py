@@ -943,7 +943,7 @@ def v2_adoption_round(document: dict[str, Any]) -> dict[str, Any]:
                 "review_file": entry["review_file"].removesuffix(".md"),
                 "model": entry["model"],
                 "runtime": entry["runtime"],
-                "provenance": entry["provenance"],
+                "provenance": copy.deepcopy(entry["provenance"]),
                 "file_head": HEAD[:12],
                 "mode": "Initial",
                 "rerun": True,
@@ -1044,6 +1044,98 @@ def test_provenance_stats_matches_v2_adoption_to_the_original_session() -> None:
         "example-session": 1,
         "unadopted-session": 0,
     }
+
+
+def test_provenance_stats_leaves_adoption_unevaluated_when_identifiers_are_unobserved() -> None:
+    """文書と採用照合の双方で実行識別子が全て未観測なら、採用は確定できない。"""
+    document = document_v2()
+    for entry in document["inputs"]:
+        entry["provenance"].update(session_id="unknown", run_id="unknown", request_id="unknown")
+    records = review_findings._records.fold(
+        [(123, review_findings._records.validate_record(v2_adoption_round(document)))]
+    )
+    rows = review_findings.stats([document], records)["provenance"]["executions"]
+    finders = [row for row in rows if row["stage"] == "find"]
+    assert [row["adopted"] for row in finders] == [None, None]
+
+
+def test_provenance_stats_leaves_adoption_unevaluated_when_only_the_document_row_is_unobserved() -> None:
+    """実担当の巡は観測済みでも、発見行の識別子が全て未観測なら採用は確定できない。"""
+    document = document_v2()
+    for entry in document["inputs"]:
+        entry["provenance"].update(session_id="unknown", run_id="unknown", request_id="unknown")
+    record = v2_adoption_round(document)
+    for seat in record["seats"]:
+        seat["provenance"] = provenance(seat["model"], "find")
+    records = review_findings._records.fold([(123, review_findings._records.validate_record(record))])
+    rows = review_findings.stats([document], records)["provenance"]["executions"]
+    finders = [row for row in rows if row["stage"] == "find"]
+    assert [row["adopted"] for row in finders] == [None, None]
+
+
+def test_provenance_stats_leaves_adoption_unevaluated_when_the_fixing_seat_is_unobserved() -> None:
+    """実担当が観測済みでも、決めた巡の同席の実行識別子が全て未観測なら採用は確定できない。"""
+    document = document_v2()
+    record = v2_adoption_round(document)
+    for seat in record["seats"]:
+        seat["provenance"].update(session_id="unknown", run_id="unknown", request_id="unknown")
+    records = review_findings._records.fold([(123, review_findings._records.validate_record(record))])
+    rows = review_findings.stats([document], records)["provenance"]["executions"]
+    finders = [row for row in rows if row["stage"] == "find"]
+    assert [row["adopted"] for row in finders] == [None, None]
+
+
+@pytest.mark.parametrize("known", ["session_id", "run_id", "request_id"])
+def test_provenance_stats_adopts_with_at_least_one_observed_identifier(known: str) -> None:
+    """1つでも観測済みの識別子が一致すれば、辞書一致の採用は維持する。"""
+    document = document_v2()
+    unobserved = {key: "unknown" for key in ("session_id", "run_id", "request_id") if key != known}
+    for entry in document["inputs"]:
+        entry["provenance"].update(**unobserved)
+    records = review_findings._records.fold(
+        [(123, review_findings._records.validate_record(v2_adoption_round(document)))]
+    )
+    rows = review_findings.stats([document], records)["provenance"]["executions"]
+    finders = [row for row in rows if row["stage"] == "find"]
+    assert [row["adopted"] for row in finders] == [1, 1]
+
+
+def test_provenance_stats_keeps_a_matched_seat_when_another_round_is_unobserved() -> None:
+    """観測済みの一致する実担当がいれば、後の巡の未観測同席に採用を覆されない。"""
+    document = document_v2()
+    first = v2_adoption_round(document)
+    resolved = copy.deepcopy(first)
+    resolved.update(round=2, reviewed_head=FIX, recorded_at="2026-10-04T04:00:00Z")
+    del resolved["commit"]
+    resolved["outcome"] = "no_fix_needed"
+    for seat in resolved["seats"]:
+        seat["file_head"] = FIX[:12]
+        seat["mode"] = "Update"
+    resolved["decisions"][0].update(state="resolved", change="changed", previous_state="fix")
+    unobserved = copy.deepcopy(first)
+    unobserved.update(round=3, reviewed_head=FIX, commit="a" * 40, recorded_at="2026-10-04T05:00:00Z")
+    for seat in unobserved["seats"]:
+        seat["file_head"] = FIX[:12]
+        seat["mode"] = "Update"
+        seat["provenance"].update(session_id="unknown", run_id="unknown", request_id="unknown")
+    unobserved["decisions"][0].update(state="fix", change="changed", previous_state="resolved")
+    records_input: list[tuple[int, dict[str, Any]]] = []
+    prior: dict[str, Any] = {
+        "schema": "review-records/v1",
+        "pr": None,
+        "rounds": [],
+        "decisions": [],
+        "ignored_comments": [],
+    }
+    records = prior
+    for comment_id, record in ((123, first), (124, resolved), (125, unobserved)):
+        record = review_findings._records.validate_record(record)
+        review_findings._records.check_against(record, records)
+        records_input.append((comment_id, record))
+        records = review_findings._records.fold(list(records_input))
+    rows = review_findings.stats([document], records)["provenance"]["executions"]
+    finders = [row for row in rows if row["stage"] == "find"]
+    assert [row["adopted"] for row in finders] == [1, 1]
 
 
 @pytest.mark.parametrize(
