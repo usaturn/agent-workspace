@@ -24,8 +24,6 @@ def test_frontmatter() -> None:
     assert "name: pi-model-name" in front
     assert "description:" in front
     assert len(front.encode("utf-8")) < 1024
-    desc_line = next(line for line in front.splitlines() if "description:" in line)
-    assert "Use when" in desc_line
 
 
 def test_skill_mentions_runtime_contract() -> None:

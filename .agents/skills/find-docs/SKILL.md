@@ -1,41 +1,27 @@
 ---
 name: find-docs
-description: >-
-  Retrieves up-to-date documentation, API references, and code examples for any
-  developer technology. Use this skill whenever the user asks about a specific
-  library, framework, SDK, CLI tool, or cloud service -- even for well-known ones
-  like React, Next.js, Prisma, Express, Tailwind, Django, or Spring Boot. Your
-  training data may not reflect recent API changes or version updates.
-
-  Always use for: API syntax questions, configuration options, version migration
-  issues, "how do I" questions mentioning a library name, debugging that involves
-  library-specific behavior, setup instructions, and CLI tool usage.
-
-  Use even when you think you know the answer -- do not rely on training data
-  for API details, signatures, or configuration options as they are frequently
-  outdated. Always verify against current docs. Prefer this over web search for
-  library documentation and API details.
+description: 開発者向けのあらゆる技術について、最新のドキュメント・API リファレンス・コード例を取得する。ユーザが特定のライブラリ・フレームワーク・SDK・CLI ツール・クラウドサービスについて尋ねたときは、React・Next.js・Prisma・Express・Tailwind・Django・Spring Boot のようなよく知られたものでも、必ずこのスキルを使う。学習データは最近の API の変更やバージョンの更新を反映していないことがある。API の構文の質問、設定オプション、バージョン移行の問題、ライブラリ名を挙げた「〜するにはどうすればよいか」（how do I）という質問、ライブラリ固有の挙動が関わるデバッグ、セットアップ手順、CLI ツールの使い方には常に使う。答えを知っていると思うときでも使う。API の詳細・シグネチャ・設定オプションは古くなっていることが多いので、学習データに頼らない。常に最新のドキュメントで確かめる。ライブラリのドキュメントと API の詳細については、Web 検索よりこのスキルを優先する。
 ---
 
-# Documentation Lookup
+# ドキュメントの検索
 
-Retrieve current documentation and code examples for any library using the Context7 CLI.
+Context7 CLI を使って、任意のライブラリの最新のドキュメントとコード例を取得する。
 
-Make sure the CLI is up to date before running commands:
+コマンドを実行する前に、CLI が最新であることを確かめる。
 
 ```bash
 npm install -g ctx7@latest
 ```
 
-Or run directly without installing:
+または、インストールせずに直接実行する。
 
 ```bash
 npx ctx7@latest <command>
 ```
 
-## Workflow
+## 進め方
 
-Two-step process: resolve the library name to an ID, then query docs with that ID.
+2 段階で進める。ライブラリ名を ID に解決し、その ID でドキュメントを問い合わせる。
 
 ```bash
 # Step 1: Resolve library ID
@@ -45,13 +31,13 @@ ctx7 library <name> <query>
 ctx7 docs <libraryId> <query>
 ```
 
-You MUST call `ctx7 library` first to obtain a valid library ID UNLESS the user explicitly provides a library ID in the format `/org/project` or `/org/project/version`.
+ユーザが `/org/project` または `/org/project/version` の形式でライブラリ ID を明示した場合を除き、必ず最初に `ctx7 library` を呼んで有効なライブラリ ID を得る。
 
-IMPORTANT: Do not run these commands more than 3 times per question. If you cannot find what you need after 3 attempts, use the best result you have.
+重要: 1 つの質問につき、これらのコマンドを 3 回より多く実行しない。3 回試しても必要な情報が見つからなければ、手元にある最も良い結果を使う。
 
-## Step 1: Resolve a Library
+## 手順 1: ライブラリを解決する
 
-Resolves a package/product name to a Context7-compatible library ID and returns matching libraries.
+パッケージ名・プロダクト名を Context7 互換のライブラリ ID に解決し、一致するライブラリを返す。
 
 ```bash
 ctx7 library react "How to clean up useEffect with async operations"
@@ -59,36 +45,36 @@ ctx7 library nextjs "How to set up app router with middleware"
 ctx7 library prisma "How to define one-to-many relations with cascade delete"
 ```
 
-Always pass a `query` argument — it is required and directly affects result ranking. Use the user's intent to form the query, which helps disambiguate when multiple libraries share a similar name. Do not include any sensitive or confidential information such as API keys, passwords, credentials, personal data, or proprietary code in your query.
+`query` 引数は必ず渡す。必須の引数であり、結果の順位に直接影響する。クエリはユーザの意図から組み立てる。似た名前のライブラリが複数あるときの区別に役立つ。API キー、パスワード、認証情報、個人データ、非公開の独自コードなど、機密情報や秘匿すべき情報をクエリに含めない。
 
-### Result fields
+### 結果の項目
 
-Each result includes:
+各結果には次の項目がある。
 
-- **Library ID** — Context7-compatible identifier (format: `/org/project`)
-- **Name** — Library or package name
-- **Description** — Short summary
-- **Code Snippets** — Number of available code examples
-- **Source Reputation** — Authority indicator (High, Medium, Low, or Unknown)
-- **Benchmark Score** — Quality indicator (100 is the highest score)
-- **Versions** — List of versions if available. Use one of those versions if the user provides a version in their query. The format is `/org/project/version`.
+- **Library ID** — Context7 互換の識別子（形式は `/org/project`）
+- **Name** — ライブラリ名またはパッケージ名
+- **Description** — 短い要約
+- **Code Snippets** — 利用できるコード例の数
+- **Source Reputation** — 情報源の信頼性の指標（High、Medium、Low、Unknown のいずれか）
+- **Benchmark Score** — 品質の指標（100 が最高）
+- **Versions** — バージョンの一覧（ある場合）。ユーザがクエリでバージョンを示した場合は、この一覧のバージョンのどれかを使う。形式は `/org/project/version`。
 
-### Selection process
+### 選び方
 
-1. Analyze the query to understand what library/package the user is looking for
-2. Select the most relevant match based on:
-   - Name similarity to the query (exact matches prioritized)
-   - Description relevance to the query's intent
-   - Documentation coverage (prioritize libraries with higher Code Snippet counts)
-   - Source reputation (consider libraries with High or Medium reputation more authoritative)
-   - Benchmark score (higher is better, 100 is the maximum)
-3. If multiple good matches exist, acknowledge this but proceed with the most relevant one
-4. If no good matches exist, clearly state this and suggest query refinements
-5. For ambiguous queries, request clarification before proceeding with a best-guess match
+1. クエリを分析し、ユーザが探しているライブラリ・パッケージを把握する
+2. 次の基準で、最も関連の高い候補を選ぶ
+   - クエリとの名前の近さ（完全一致を優先する）
+   - Description がクエリの意図に合っているか
+   - ドキュメントの充実度（Code Snippet の数が多いライブラリを優先する）
+   - 情報源の信頼性（Reputation が High または Medium のライブラリを、より信頼できるとみなす）
+   - Benchmark Score（高いほど良い。最大は 100）
+3. 良い候補が複数ある場合は、そのことに触れたうえで、最も関連の高い候補で進める
+4. 良い候補が無い場合は、そのことをはっきり伝え、クエリの改善案を示す
+5. あいまいなクエリでは、最も確からしい候補で進める前に、意図の確認を求める
 
-### Version-specific IDs
+### バージョンを含む ID
 
-If the user mentions a specific version, use a version-specific library ID:
+ユーザが特定のバージョンに触れた場合は、バージョンを含むライブラリ ID を使う。
 
 ```bash
 # General (latest indexed)
@@ -98,11 +84,11 @@ ctx7 docs /vercel/next.js "How to set up app router"
 ctx7 docs /vercel/next.js/v14.3.0-canary.87 "How to set up app router"
 ```
 
-The available versions are listed in the `ctx7 library` output. Use the closest match to what the user specified.
+利用できるバージョンは `ctx7 library` の出力に載っている。ユーザが指定したものに最も近いバージョンを使う。
 
-## Step 2: Query Documentation
+## 手順 2: ドキュメントを問い合わせる
 
-Retrieves up-to-date documentation and code examples for the resolved library.
+解決したライブラリの、最新のドキュメントとコード例を取得する。
 
 ```bash
 ctx7 docs /facebook/react "How to clean up useEffect with async operations"
@@ -110,24 +96,24 @@ ctx7 docs /vercel/next.js "How to add authentication middleware to app router"
 ctx7 docs /prisma/prisma "How to define one-to-many relations with cascade delete"
 ```
 
-### Writing good queries
+### 良いクエリの書き方
 
-The query directly affects the quality of results. Be specific and include relevant details. Do not include any sensitive or confidential information such as API keys, passwords, credentials, personal data, or proprietary code in your query.
+クエリは結果の質に直接影響する。具体的に書き、関係する詳細を含める。API キー、パスワード、認証情報、個人データ、非公開の独自コードなど、機密情報や秘匿すべき情報をクエリに含めない。
 
-| Quality | Example |
+| 質 | 例 |
 |---------|---------|
-| Good | `"How to set up authentication with JWT in Express.js"` |
-| Good | `"React useEffect cleanup function with async operations"` |
-| Bad | `"auth"` |
-| Bad | `"hooks"` |
+| 良い | `"How to set up authentication with JWT in Express.js"` |
+| 良い | `"React useEffect cleanup function with async operations"` |
+| 悪い | `"auth"` |
+| 悪い | `"hooks"` |
 
-Use the user's full question as the query when possible, vague one-word queries return generic results.
+できるだけユーザの質問全体をクエリにする。1 語だけのあいまいなクエリでは、一般的な結果しか返らない。
 
-The output contains two types of content: **code snippets** (titled, with language-tagged blocks) and **info snippets** (prose explanations with breadcrumb context).
+出力には 2 種類の内容がある。**code snippets**（タイトルが付き、言語タグの付いたコードブロックを含む）と、**info snippets**（パンくずの文脈が付いた、文章による説明）である。
 
-## Authentication
+## 認証
 
-Works without authentication. For higher rate limits:
+認証なしでも使える。レート制限の上限を上げるには、次のようにする。
 
 ```bash
 # Option A: environment variable
@@ -137,18 +123,19 @@ export CONTEXT7_API_KEY=your_key
 ctx7 login
 ```
 
-## Error Handling
+## エラーの扱い
 
-If a command fails with a quota error ("Monthly quota reached" or "quota exceeded"):
-1. Inform the user their Context7 quota is exhausted
-2. Suggest they authenticate for higher limits: `ctx7 login`
-3. If they cannot or choose not to authenticate, answer from training knowledge and clearly note it may be outdated
+コマンドが quota のエラー（"Monthly quota reached" または "quota exceeded"）で失敗した場合は、次のようにする。
 
-Do not silently fall back to training data — always tell the user why Context7 was not used.
+1. Context7 の quota を使い切ったことをユーザに伝える
+2. 上限を上げるための認証として `ctx7 login` を勧める
+3. ユーザが認証できない、または認証しないことを選んだ場合は、学習した知識から回答し、古い可能性があることをはっきり書き添える
 
-## Common Mistakes
+黙って学習データに切り替えない。Context7 を使わなかった理由を必ずユーザに伝える。
 
-- Library IDs require a `/` prefix — `/facebook/react` not `facebook/react`
-- Always run `ctx7 library` first — `ctx7 docs react "hooks"` will fail without a valid ID
-- Use descriptive queries, not single words — `"React useEffect cleanup function"` not `"hooks"`
-- Do not include sensitive information (API keys, passwords, credentials) in queries
+## よくある間違い
+
+- ライブラリ ID には先頭の `/` が必要である。`facebook/react` ではなく `/facebook/react` と書く
+- 必ず先に `ctx7 library` を実行する。有効な ID が無いと、`ctx7 docs react "hooks"` は失敗する
+- 1 語ではなく、内容がわかるクエリを使う。`"hooks"` ではなく `"React useEffect cleanup function"` と書く
+- クエリに機密情報（API キー、パスワード、認証情報）を含めない
