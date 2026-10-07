@@ -13,7 +13,13 @@ from typing import cast
 import pytest
 
 from tools.agent_runner import cli
-from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
+from tools.agent_runner.adapters import (
+    AdapterContext,
+    AdapterOutcome,
+    Capabilities,
+    LaunchSpec,
+    runtime_supported,
+)
 from tools.agent_runner.models import BatchResult, BatchState, Config, Result
 
 _TEMPLATE = """schema_version = 1
@@ -61,13 +67,13 @@ def document(output: str) -> dict[str, object]:
 
 
 @pytest.mark.parametrize("subcommand", ["check", "list"])
-def test_check_list_report_unsupported_without_configuration_values(template: Path, subcommand: str) -> None:
+def test_check_list_report_support_state_without_configuration_values(template: Path, subcommand: str) -> None:
     process = command(template, subcommand)
     assert process.returncode == 0
     data = document(process.stdout)
     runtimes = cast(list[dict[str, object]], data["runtimes"])
     assert {item["runtime"] for item in runtimes} == {"pi", "codex", "claude-code", "devin", "cursor", "grok-build"}
-    assert all(item["supported"] is False for item in runtimes)
+    assert all(item["supported"] == runtime_supported(cast(str, item["runtime"])) for item in runtimes)
     assert "never-invoke-this-command" not in process.stdout
     assert "model-a" not in process.stdout
     assert process.stderr == ""
@@ -277,7 +283,14 @@ def test_sigint_saves_interrupted_batch_and_restores_handler(
     assert document(capsys.readouterr().out)["state"] == "failed"
 
 
-def test_unsupported_run_subprocess_persists_result(template: Path, tmp_path: Path) -> None:
+def test_unsupported_run_persists_result(
+    template: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Stand-in modules without ADAPTER keep "unsupported" reachable in-process
+    # even after every fixed runtime ships an implementation.
+    for module in ("pi", "codex"):
+        name = f"tools.agent_runner.adapters.{module}"
+        monkeypatch.setitem(sys.modules, name, ModuleType(name))
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
@@ -301,19 +314,25 @@ def test_unsupported_run_subprocess_persists_result(template: Path, tmp_path: Pa
     prompt = tmp_path / "prompt"
     prompt.write_text("task")
     output = tmp_path / "unsupported"
-    process = command(
-        template,
-        "run",
-        "--workflow",
-        "audit",
-        "--repository",
-        str(repo),
-        "--prompt-file",
-        str(prompt),
-        "--output-dir",
-        str(output),
+    assert (
+        cli.main(
+            [
+                "--template",
+                str(template),
+                "run",
+                "--workflow",
+                "audit",
+                "--repository",
+                str(repo),
+                "--prompt-file",
+                str(prompt),
+                "--output-dir",
+                str(output),
+            ]
+        )
+        == 1
     )
-    assert process.returncode == 1 and process.stderr == ""
+    assert capsys.readouterr().err == ""
     saved = document((output / "result.json").read_text())
     result = cast(list[dict[str, object]], saved["results"])[0]
     assert result["state"] == "unsupported"
