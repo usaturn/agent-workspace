@@ -278,8 +278,20 @@ def run_workflow(
             secrets=tuple(secrets),
         )
         sensitive_paths: list[Path] = []
+        export_path = context.receipt_path.parent / "export.json" if agent.runtime == "devin" else None
+        export_unsafe = False
         if process.stop_confirmed:
-            state, identity, payload = _collect(adapter, context, stdout_path, stderr_path)
+            # Devin leaves an ATIF export next to the receipt; inherited values can
+            # be repeated in the final answer, history, and tool arguments. Redact
+            # it like the receipt, before any collection reads it.
+            if export_path is not None:
+                export_unsafe = not redact_file(export_path, tuple(secrets))
+            if export_path is not None and export_unsafe:
+                # Only a provably redacted managed file may reach a collector.
+                sensitive_paths.append(export_path)
+                state, identity, payload = "response_failed", Identity(), None
+            else:
+                state, identity, payload = _collect(adapter, context, stdout_path, stderr_path)
             if not redact_file(context.receipt_path, tuple(secrets)):
                 sensitive_paths.append(context.receipt_path)
         else:
@@ -287,6 +299,8 @@ def run_workflow(
             # rewrite its files before independent stop evidence is available.
             state, identity, payload = "response_failed", Identity(), None
             sensitive_paths.append(context.receipt_path)
+            if export_path is not None:
+                sensitive_paths.append(export_path)
         if process.state in {"timed_out", "launch_failed"}:
             state = process.state
         elif event.is_set() or process.state == "interrupted":

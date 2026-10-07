@@ -39,6 +39,14 @@ if options.get('outside'):
     pathlib.Path(options['outside']).write_text('changed again')
 if options.get('marker'):
     pathlib.Path(options['marker']).write_text(str(time.monotonic()))
+token = os.environ.get('SERVICE_TOKEN', 'no-token')
+_export_file = pathlib.Path(sys.argv[1]).parent.joinpath('export.json')
+if options.get('export_link'):
+    _export_file.symlink_to(options['export_link'])
+elif options.get('export_fifo'):
+    os.mkfifo(_export_file)
+elif options.get('devin_export') is not None:
+    _export_file.write_text(options['devin_export'].replace('$TOKEN', token), encoding='utf-8')
 time.sleep(options.get('sleep', 0))
 print(os.environ.get('SERVICE_TOKEN', 'no-token'))
 print(os.environ.get('Extra_Password', 'no-password'), file=sys.stderr)
@@ -805,3 +813,322 @@ def test_cancel_at_preparation_completion_retains_log_paths(
     assert attempt.stderr_path is not None and attempt.stderr_path.is_file()
     assert attempt.stdout_path.name == "worktree.stdout.log"
     assert attempt.stderr_path.name == "worktree.stderr.log"
+
+
+# Devin leaves an ATIF export next to the receipt. Its transcript can repeat
+# inherited secret values in the final answer, history, and tool arguments,
+# so the runner must redact the managed export like the receipt.
+def _devin_configurable_export() -> str:
+    return json.dumps(
+        {
+            "schema_version": "ATIF-v1.7",
+            "session_id": "session-1",
+            "agent": {"name": "devin", "version": "3000.11.3", "model_name": "SWE-2 Max"},
+            "steps": [
+                {"step_id": 1, "source": "user", "message": "run with $TOKEN"},
+                {
+                    "step_id": 2,
+                    "source": "agent",
+                    "message": "answer using $TOKEN",
+                    "tool_calls": [
+                        {
+                            "type": "function",
+                            "function": {
+                                "name": "run",
+                                "arguments": json.dumps({"command": "curl -H 'Authorization: Bearer $TOKEN'"}),
+                            },
+                        }
+                    ],
+                },
+            ],
+        }
+    )
+
+
+def _as_devin(config: Config) -> Config:
+    for agent in config.agents.values():
+        agent.runtime = "devin"
+    return config
+
+
+def _literal_env(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("SERVICE_TOKEN", value)
+    monkeypatch.setattr(environ, "_literal", environ.literal_environ() | {"SERVICE_TOKEN": value})
+
+
+def test_devin_retained_export_is_redacted_and_result_is_preserved(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _literal_env(monkeypatch, "synthetic-token-1234")
+    config = _as_devin(configuration())
+    config.agents["a"].env = ["SERVICE_TOKEN"]
+    fake = FakeAdapter({"a": {"devin_export": _devin_configurable_export()}}, identity=Identity(model="observed"))
+    batch = run_workflow(
+        config, "audit", "prompt", repository, output_dir=tmp_path / "run", adapter_loader=lambda _: fake
+    )
+    assert batch.state == "success"
+    attempt = batch.results[0].attempts[0]
+    assert attempt.state == "success" and attempt.exit_code == 0 and attempt.stop_confirmed
+    assert attempt.identity.model == "observed"
+    payload = cast(dict[str, object], attempt.payload)
+    assert "prompt" in str(payload) and payload["depth"] == "1"
+    attempt_dir = batch.artifact_dir / batch.results[0].request_id / "attempt-1"
+    retained = (attempt.request_path or attempt_dir / "request.json").parent / "export.json"
+    text = retained.read_text(encoding="utf-8")
+    assert "synthetic-token-1234" not in text
+    assert "[REDACTED]" in text
+
+
+def test_devin_retained_export_is_redacted_after_nonzero_exit(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _literal_env(monkeypatch, "synthetic-token-2345")
+    config = _as_devin(configuration())
+    config.agents["a"].env = ["SERVICE_TOKEN"]
+    batch = run_workflow(
+        config,
+        "audit",
+        "prompt",
+        repository,
+        output_dir=tmp_path / "run",
+        adapter_loader=lambda _: FakeAdapter({"a": {"exit": 4, "devin_export": _devin_configurable_export()}}),
+    )
+    attempt = batch.results[0].attempts[0]
+    assert attempt.state == "response_failed" and attempt.exit_code == 4 and attempt.stop_confirmed
+    retained = (attempt.request_path or batch.artifact_dir / "x" / "request.json").parent / "export.json"
+    text = retained.read_text(encoding="utf-8")
+    assert "synthetic-token-2345" not in text
+    assert "[REDACTED]" in text
+
+
+def test_devin_retained_export_is_redacted_after_timeout(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _literal_env(monkeypatch, "synthetic-token-3456")
+    config = _as_devin(configuration(deadline=1.0))
+    config.agents["a"].env = ["SERVICE_TOKEN"]
+    batch = run_workflow(
+        config,
+        "audit",
+        "prompt",
+        repository,
+        output_dir=tmp_path / "run",
+        adapter_loader=lambda _: FakeAdapter({"a": {"sleep": 3, "devin_export": _devin_configurable_export()}}),
+    )
+    attempt = batch.results[0].attempts[0]
+    assert attempt.state == "timed_out" and attempt.stop_confirmed
+    assert attempt.request_path is not None
+    retained = attempt.request_path.parent / "export.json"
+    text = retained.read_text(encoding="utf-8")
+    assert "synthetic-token-3456" not in text
+    assert "[REDACTED]" in text
+
+
+def test_devin_retained_export_is_redacted_after_interruption(
+    repository: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _literal_env(monkeypatch, "synthetic-token-4567")
+
+    async def quick_prepare(
+        repository: Path,
+        commit: str,
+        destination: Path,
+        *,
+        deadline_seconds: float,
+        cancel: threading.Event,
+        stdout_path: Path,
+        stderr_path: Path,
+        secrets: tuple[str, ...] = (),
+    ) -> ProcessResult:
+        destination.mkdir(parents=True)
+        stdout_path.write_bytes(b"")
+        stderr_path.write_bytes(b"")
+        return ProcessResult(None, 0, True, deadline_seconds / 8)
+
+    monkeypatch.setattr(runner, "prepare_worktree", quick_prepare)
+    config = _as_devin(configuration(deadline=6.0))
+    config.agents["a"].env = ["SERVICE_TOKEN"]
+    cancel = threading.Event()
+    timer = threading.Timer(0.3, cancel.set)
+    timer.start()
+    try:
+        batch = run_workflow(
+            config,
+            "audit",
+            "prompt",
+            repository,
+            output_dir=tmp_path / "run",
+            cancel=cancel,
+            adapter_loader=lambda _: FakeAdapter({"a": {"sleep": 2, "devin_export": _devin_configurable_export()}}),
+        )
+    finally:
+        timer.join()
+    attempt = batch.results[0].attempts[0]
+    assert attempt.state == "interrupted" and attempt.stop_confirmed
+    assert attempt.request_path is not None
+    retained = attempt.request_path.parent / "export.json"
+    text = retained.read_text(encoding="utf-8")
+    assert "synthetic-token-4567" not in text
+    assert "[REDACTED]" in text
+
+
+def test_unconfirmed_stop_never_reads_or_rewrites_devin_export(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _literal_env(monkeypatch, "synthetic-token-5678")
+
+    async def quick_prepare(
+        repository: Path,
+        commit: str,
+        destination: Path,
+        *,
+        deadline_seconds: float,
+        cancel: threading.Event,
+        stdout_path: Path,
+        stderr_path: Path,
+        secrets: tuple[str, ...] = (),
+    ) -> ProcessResult:
+        # Only agent execution observes unconfirmed stop evidence below.
+        destination.mkdir(parents=True)
+        stdout_path.write_bytes(b"")
+        stderr_path.write_bytes(b"")
+        return ProcessResult(None, 0, True, deadline_seconds / 8)
+
+    monkeypatch.setattr(runner, "prepare_worktree", quick_prepare)
+
+    def no_stop(_: object) -> bool:
+        return False
+
+    monkeypatch.setattr("tools.agent_runner.process._stop_confirmed", no_stop)
+    config = _as_devin(configuration(fallback=["b"]))
+    config.agents["a"].env = ["SERVICE_TOKEN"]
+    batch = run_workflow(
+        config,
+        "audit",
+        "prompt",
+        repository,
+        output_dir=tmp_path / "run",
+        adapter_loader=lambda _: FakeAdapter(
+            {"a": {"devin_export": _devin_configurable_export(), "payload": {"secret": "synthetic-token-5678"}}}
+        ),
+    )
+    result = batch.results[0]
+    assert result.state == "response_failed"
+    attempt = result.attempts[0]
+    assert not attempt.stop_confirmed and attempt.state == "response_failed"
+    assert attempt.payload is None
+    assert len(result.attempts) == 1 and attempt.agent_id == "a"
+    assert attempt.request_path is not None
+    export = attempt.request_path.parent / "export.json"
+    assert attempt.sensitive_paths == [attempt.request_path.parent / "receipt.json", export]
+    receipt = attempt.request_path.parent / "receipt.json"
+    assert "synthetic-token-5678" in receipt.read_text(encoding="utf-8")
+    text = export.read_text(encoding="utf-8")
+    # Neither the receipt nor the export was read or rewritten for a live writer.
+    assert "synthetic-token-5678" in text
+    assert json.loads(text) == json.loads(_devin_configurable_export().replace("$TOKEN", "synthetic-token-5678"))
+
+
+@pytest.mark.parametrize("unsafe", ["symlink", "fifo"])
+def test_unsafe_devin_export_is_retained_reported_and_never_collected(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unsafe: str
+) -> None:
+    _literal_env(monkeypatch, "synthetic-token-6789")
+    sentinel = tmp_path / "sentinel.txt"
+    sentinel.write_text("synthetic-token-6789", encoding="utf-8")
+    options: dict[str, object] = {"devin_export": _devin_configurable_export()}
+    if unsafe == "symlink":
+        options["export_link"] = str(sentinel)
+    else:
+        options["export_fifo"] = True
+    config = _as_devin(configuration())
+    config.agents["a"].env = ["SERVICE_TOKEN"]
+    batch = run_workflow(
+        config,
+        "audit",
+        "prompt",
+        repository,
+        output_dir=tmp_path / "run",
+        adapter_loader=lambda _: FakeAdapter({"a": options}),
+    )
+    attempt = batch.results[0].attempts[0]
+    assert attempt.state == "response_failed" and attempt.stop_confirmed
+    assert attempt.payload is None
+    assert attempt.request_path is not None
+    assert attempt.sensitive_paths == [attempt.request_path.parent / "export.json"]
+    if unsafe == "symlink":
+        # The external sentinel was never opened or rewritten.
+        assert sentinel.read_text(encoding="utf-8") == "synthetic-token-6789"
+    else:
+        assert (attempt.request_path.parent / "export.json").exists()
+
+
+def test_devin_export_redaction_fault_never_reaches_collection(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _literal_env(monkeypatch, "synthetic-token-7890")
+    original = runner.redact_file
+
+    def faulty(path: Path, secrets: tuple[str, ...]) -> bool:
+        return False if Path(path).name == "export.json" else original(path, secrets)
+
+    monkeypatch.setattr(runner, "redact_file", faulty)
+    config = _as_devin(configuration())
+    config.agents["a"].env = ["SERVICE_TOKEN"]
+    batch = run_workflow(
+        config,
+        "audit",
+        "prompt",
+        repository,
+        output_dir=tmp_path / "run",
+        adapter_loader=lambda _: FakeAdapter({"a": {"devin_export": _devin_configurable_export()}}),
+    )
+    attempt = batch.results[0].attempts[0]
+    assert batch.state == "failed"
+    assert attempt.state == "response_failed" and attempt.stop_confirmed
+    assert attempt.payload is None and attempt.identity.model is None
+    assert attempt.request_path is not None
+    assert attempt.sensitive_paths == [attempt.request_path.parent / "export.json"]
+    # The unredactable managed file still holds values; only its path is reported.
+    assert "synthetic-token-7890" in (attempt.request_path.parent / "export.json").read_text(encoding="utf-8")
+
+
+def test_missing_devin_export_keeps_response_failed_without_sensitive_paths(repository: Path, tmp_path: Path) -> None:
+    config = _as_devin(configuration())
+    batch = run_workflow(config, "audit", "prompt", repository, output_dir=tmp_path / "run")
+    result = batch.results[0]
+    assert result.state == "response_failed"
+    attempt = result.attempts[0]
+    assert attempt.stop_confirmed and attempt.sensitive_paths == []
+    assert attempt.identity.model is None
+
+
+def test_secret_free_multiline_devin_export_is_retained_unchanged(repository: Path, tmp_path: Path) -> None:
+    config = _as_devin(configuration())
+    export = (
+        "{\n"
+        '  "schema_version": "ATIF-v1.7",\n'
+        '  "session_id": "session-1",\n'
+        '  "agent": {"name": "devin", "version": "3000.11.3", "model_name": "SWE-2 Max"},\n'
+        '  "steps": [\n'
+        '    {"step_id": 1, "source": "user", "message": "日本語\\n複数行の依頼"},\n'
+        '    {"step_id": 2, "source": "agent", "message": "回答\\n日本語", "tool_calls": []}\n'
+        "  ]\n"
+        "}\n"
+    )
+    batch = run_workflow(
+        config,
+        "audit",
+        "prompt",
+        repository,
+        output_dir=tmp_path / "run",
+        adapter_loader=lambda _: FakeAdapter({"a": {"devin_export": export}}),
+    )
+    attempt = batch.results[0].attempts[0]
+    assert attempt.state == "success" and attempt.identity.model is None
+    assert attempt.request_path is not None
+    retained = attempt.request_path.parent / "export.json"
+    assert retained.read_text(encoding="utf-8") == export
+    assert "[REDACTED]" not in retained.read_text(encoding="utf-8")

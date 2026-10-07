@@ -44,6 +44,25 @@ stdout
   ``awaiting_authentication`` / ``awaiting_approval`` を優先する。
 - export が無い・壊れている場合も同じ経路で失敗に分類する。
 
+export.json の保持と redact
+---------------------------
+
+- ``<attempt>/export.json`` を receipt と同じ管理対象の保持物として扱う。
+  ``Attempt`` に専用の path 項目は設けず、receipt_path と同じ attempt 領域の
+  固定パスから導く。
+- 停止確認後は receipt と同様に ``redact_file`` で、SECRET / TOKEN /
+  CREDENTIAL / PASSWORD / API_KEY を含む名前の環境値（runner が観測したもの）
+  を ``[REDACTED]`` に置き換えてから ``collect`` に読ませる。
+- export ファイルが存在しない場合は redact 失敗とみなさず、
+  ``response_failed`` など既定の収集判定にそのまま従う。
+- symlink・特殊ファイル・置き換え失敗など安全に redact できない場合は
+  ``export.json`` を ``sensitive_paths`` に報告し、その export を収集せず、
+  成功に分類しない。
+- 停止未確認の場合は export を読み書きせず、receipt とともに
+  ``sensitive_paths`` に報告する。fallback も開始しない。
+- 通常の動作は変えない: 秘密を含まない export は内容がそのまま残り、
+  実測 identity の解析も従来どおり行う。
+
 identity の取り出し
 -------------------
 

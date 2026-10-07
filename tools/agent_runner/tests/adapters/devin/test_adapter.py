@@ -4,6 +4,9 @@ import hashlib
 import json
 import sys
 from pathlib import Path
+from typing import cast
+
+import pytest
 
 from tools.agent_runner.adapters import AdapterContext
 from tools.agent_runner.adapters.devin import ADAPTER
@@ -184,3 +187,118 @@ def test_end_to_end_launch_and_collection(repository: Path, tmp_path: Path) -> N
     assert all("PROMPT" not in arg for arg in recorded["argv"])
     assert "--prompt-file" in recorded["argv"]
     assert attempt.payload == {"ok": True}
+
+
+# The runner keeps <attempt>/export.json as a managed retained artifact and
+# must redact inherited secret values from it before collection sees it.
+def _devin_config(agent: Agent) -> Config:
+    return Config(
+        agents={"a": agent},
+        roles={"inspect": Role(writes=False, deadline_seconds=60.0, result_shape="json")},
+        workflows={"audit": Workflow(assignments={"inspect": Assignment(agents=["a"])})},
+    )
+
+
+def _runtime_agent(tmp_path: Path, *extra_args: str) -> Agent:
+    return Agent(
+        runtime="devin",
+        command=[
+            sys.executable,
+            str(Path(__file__).with_name("fake_cli.py")),
+            *extra_args,
+        ],
+        model="swe-2-max",
+    )
+
+
+def test_retained_export_with_secrets_is_redacted_before_collection(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = "synthetic-cli-token-98765"
+    monkeypatch.setenv("SERVICE_TOKEN", secret)
+    fixture = tmp_path / "export.json"
+    export = _export(message="answer " + secret)
+    extra: dict[str, object] = {
+        "step_id": 4,
+        "source": "agent",
+        "message": "still " + secret,
+        "tool_calls": [
+            {
+                "type": "function",
+                "function": {"name": "run", "arguments": json.dumps({"shell": "token=" + secret})},
+            }
+        ],
+    }
+    cast(list[object], export["steps"]).append(extra)
+    fixture.write_text(json.dumps(export), encoding="utf-8")
+    out = tmp_path / "out.txt"
+    out.write_text('{"ok": true}\n')
+    config = _devin_config(
+        _runtime_agent(
+            tmp_path,
+            "--fake-capture",
+            str(tmp_path / "capture.json"),
+            "--fake-export",
+            str(fixture),
+            "--fake-stdout",
+            str(out),
+        )
+    )
+    config.agents["a"].env = ["SERVICE_TOKEN"]
+    batch = run_workflow(config, "audit", "PROMPT", repository, output_dir=tmp_path / "run")
+    assert batch.state == "success"
+    attempt = batch.results[0].attempts[0]
+    assert attempt.state == "success"
+    assert attempt.payload == {"ok": True}
+    # Observed identity survives redaction of the transcript itself.
+    assert attempt.identity.model == "SWE-2 Max"
+    assert attempt.identity.session_id == "session-1"
+    assert attempt.request_path is not None
+    retained = attempt.request_path.parent / "export.json"
+    text = retained.read_text(encoding="utf-8")
+    assert secret not in text
+    assert "[REDACTED]" in text
+
+
+def test_missing_retained_export_keeps_response_failed(repository: Path, tmp_path: Path) -> None:
+    out = tmp_path / "out.txt"
+    out.write_text('{"ok": true}\n')
+    config = _devin_config(
+        _runtime_agent(tmp_path, "--fake-capture", str(tmp_path / "capture.json"), "--fake-stdout", str(out))
+    )
+    batch = run_workflow(config, "audit", "PROMPT", repository, output_dir=tmp_path / "run")
+    result = batch.results[0]
+    assert result.state == "response_failed"
+    attempt = result.attempts[0]
+    assert attempt.stop_confirmed and attempt.sensitive_paths == []
+    assert not (attempt.request_path or tmp_path).parent.joinpath("export.json").exists()
+    assert attempt.identity.model is None
+
+
+def test_secret_free_multiline_export_is_retained_unchanged(repository: Path, tmp_path: Path) -> None:
+    export = json.dumps(
+        {
+            "schema_version": "ATIF-v1.7",
+            "session_id": "session-1",
+            "agent": {"name": "devin", "version": "3000.11.3", "model_name": "SWE-2 Max"},
+            "steps": [
+                {"step_id": 1, "source": "user", "message": "日本語\n複数行の依頼"},
+                {"step_id": 2, "source": "agent", "message": "回答\n日本語", "tool_calls": []},
+            ],
+        },
+        ensure_ascii=False,
+    )
+    fixture = tmp_path / "export.json"
+    fixture.write_text(export, encoding="utf-8")
+    out = tmp_path / "out.txt"
+    out.write_text('{"ok": true}\n')
+    config = _devin_config(_runtime_agent(tmp_path, "--fake-export", str(fixture), "--fake-stdout", str(out)))
+    batch = run_workflow(config, "audit", "PROMPT", repository, output_dir=tmp_path / "run")
+    attempt = batch.results[0].attempts[0]
+    assert attempt.state == "success"
+    assert attempt.payload == {"ok": True}
+    assert attempt.identity.model == "SWE-2 Max"
+    assert attempt.request_path is not None
+    retained = attempt.request_path.parent / "export.json"
+    assert retained.read_text(encoding="utf-8") == export
+    assert "[REDACTED]" not in retained.read_text(encoding="utf-8")
