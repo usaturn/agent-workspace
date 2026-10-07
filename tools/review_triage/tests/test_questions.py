@@ -124,3 +124,10 @@ def test_build_request_rejects_question_id_with_trailing_newline() -> None:
     questions = {f"{applies_question_id(KEY_A)}\n": NoulQuestion(instructions="Is `finding` true?")}
     with pytest.raises(ValueError, match="invalid question id"):
         build_request(state, questions=questions, model=DEFAULT_MODEL_ID)
+
+
+def test_instructions_are_single_propositions() -> None:
+    # 「1 質問 1 命題」は設計上の規則（interfaces.rst・questions.py）。全質問の文が ? をちょうど 1 つ持つことを確かめる
+    all_questions = {**question_set_for_finding(KEY_A), **question_set_for_pair(KEY_A, KEY_B)}
+    for question in all_questions.values():
+        assert question.instructions.count("?") == 1

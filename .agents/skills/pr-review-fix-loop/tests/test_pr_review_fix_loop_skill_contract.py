@@ -29,6 +29,7 @@ def allowed_tools(skill: Path) -> list[str]:
 
 # 修正ループは commit・push・merge まで進むので、通常のレビューや計画の依頼からモデルが自分で起動しないよう、
 # 利用者が明示的に起動したときだけ使う設定にしている。値を変えるときは、このテストも合わせて更新する。
+# 一本化（#570）までは `.claude` 版が別のファイルなので、版ごとに検査する。
 @pytest.mark.parametrize("skill", [AGENTS_LOOP, CLAUDE_LOOP])
 def test_loop_skill_runs_only_when_explicitly_invoked(skill: Path) -> None:
     assert "disable-model-invocation: true" in frontmatter_lines(skill)

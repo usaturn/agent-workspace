@@ -40,18 +40,34 @@ option_value() {
 }
 
 # ランチャーは .devcontainer/pi-superagents/<launcher>.json と 1 対 1 に対応する。
-# 一覧と、そのうち OpenAI Codex の OAuth を起動前に確かめるランチャーを、テストへ書き写さずに導く。
+# 一覧と、そのうち親 Pi が openai-codex を使うランチャーを、テストへ書き写さずに導く。
+# OAuth の確認が本文にあるかではなく、OAuth のある HOME で実際に渡す --provider で選ぶ。
+# 確認を外したランチャーが検査対象から黙って抜けないようにするためである。
 mapfile -t LAUNCHERS < <(find "$CONFIG_DIR" -maxdepth 1 -name '*.json' -printf '%f\n' \
     | sed 's/\.json$//' | LC_ALL=C sort)
 [ "${#LAUNCHERS[@]}" -gt 0 ] || fail "no launcher configs in ${CONFIG_DIR}"
 CODEX_LAUNCHERS=()
-for launcher in "${LAUNCHERS[@]}"; do
-    if grep -q '^pi_openai_codex_require_oauth' "${REPO_ROOT}/.devcontainer/${launcher}"; then
-        CODEX_LAUNCHERS+=("$launcher")
-    fi
-done
-unset launcher
-[ "${#CODEX_LAUNCHERS[@]}" -gt 0 ] || fail "no launcher requires OpenAI Codex OAuth"
+collect_codex_launchers() {
+    local home="${TEST_ROOT}/discover" launcher output provider
+    local -a own
+    mkdir -p "${home}/.pi/agent"
+    write_oauth_auth "${home}/.pi/agent/auth.json"
+    setup_for_home "$home"
+    for launcher in "${LAUNCHERS[@]}"; do
+        output="$(env HOME="$home" PI_CODING_AGENT_DIR="${home}/.pi/agent" \
+            COMMANDCODE_API_KEY=dummy-for-dry-run OPENCODE_API_KEY=dummy-for-dry-run \
+            PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
+            zsh "${REPO_ROOT}/.devcontainer/${launcher}" 2>&1)" \
+            || fail "${launcher} dry-run failed: ${output}"
+        mapfile -t own < <(pi_args_of "$output")
+        provider="$(option_value --provider "${own[@]}")" || provider=""
+        if [ "$provider" = openai-codex ]; then
+            CODEX_LAUNCHERS+=("$launcher")
+        fi
+    done
+}
+collect_codex_launchers
+[ "${#CODEX_LAUNCHERS[@]}" -gt 0 ] || fail "no launcher uses openai-codex"
 
 # PI_CODING_AGENT_DIR の ~ 形式は、絶対パスで指定したときと同じ引数で起動する。
 test_launchers_accept_tilde_agent_dir() {
