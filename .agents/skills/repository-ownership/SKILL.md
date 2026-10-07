@@ -14,7 +14,7 @@ MaatLog の作業は 2 つのリポジトリに分かれている。作業を誤
 
 ## 作業の前に振り分け先を決める
 
-親の checkout の中で、branch・worktree・Issue・PR を作る前にこの route check を実行する。route check は、親の `origin` と、`git -C public remote get-url origin` が `.gitmodules` の URL と一致することを確かめる。値が `.gitmodules` と一致しない場合は submodule が別の場所を指しているので、アプリケーションの作業をする前に必ず直す。
+親の checkout の中で、branch・worktree・Issue・PR を作る前にこの route check を実行する。route check は親の `origin` を確かめ、さらに `git -C public remote get-url origin` が `.gitmodules` の URL と一致することを確かめる。値が `.gitmodules` と一致しない場合は submodule が別の場所を指しているので、アプリケーションの作業をする前に必ず直す。
 
 ```bash
 # repository-ownership route check
@@ -93,7 +93,7 @@ assert_no_gitlink_staged() {
 
 - 親の変更はパスを明示して stage する。親では一括の stage を禁止する。
 - 親で commit する前には毎回、route check の `assert_no_gitlink_staged` を実行する。失敗したら `public` を unstage し、commit を分ける。
-- `public` の gitlink を stage してよいのは、意図した checkpoint commit（タスクが明示的に求めるリリース・互換性のための固定）だけである。その場合もパスを明示して stage し、ほかの変更と混ぜずに単独の commit にする。
+- `public` の gitlink を stage してよいのは、意図した checkpoint commit（タスクが明示的に求めるリリース・互換性のための固定）だけである。その場合もパスを明示して stage し、checkpoint 専用の commit にする。
 
 ## 振り分けを誤ったときの症状
 
