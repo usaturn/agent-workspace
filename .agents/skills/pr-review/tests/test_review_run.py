@@ -163,6 +163,7 @@ def test_complete_saves_zero_findings_with_provenance(prepared: dict[str, Any]) 
     assert completed["active_findings"] == 0
     assert completed["request_id"] == "request-7"
     assert completed["cleanup"] == "success"
+    assert completed["cleanup_details"]["pr_ref_status"] == "deleted"
     document = json.loads(Path(completed["findings_file"]).read_text(encoding="utf-8"))
     assert document["schema"] == "review-findings/v2"
     assert document["reviewer"]["provenance"]["agent_id"] == "fixture-reviewer"
@@ -222,6 +223,8 @@ def test_complete_preserves_failure_as_failed_result(
     assert failed["request_id"] == "request-7"
     assert failed["active_findings"] is None
     assert failed["reason"]
+    assert failed["retained_paths"]["worktree"] == result["worktree"]
+    assert failed["retained_paths"]["draft"] == result["draft"]
     assert Path(result["state_file"]).exists()
 
 
@@ -258,6 +261,7 @@ def test_complete_reports_saved_but_uncleaned_result_as_failure(
     assert completed["status"] == "failed"
     assert completed["cleanup"] == "failed"
     assert completed["reason"] == "cleanup refused"
+    assert completed["retained_paths"]["worktree"] == result["worktree"]
     assert Path(completed["review_file"]).is_file()
     assert Path(completed["findings_file"]).is_file()
     assert Path(result["state_file"]).exists()

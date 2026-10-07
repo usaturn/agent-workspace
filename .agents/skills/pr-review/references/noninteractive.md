@@ -1,0 +1,94 @@
+# 非対話レビューの入口と結果
+
+## 入力
+
+対話・非対話とも `scripts/review_run.py prepare` → 固定された全体差分のレビュー → `complete` の順を使う。loop用の文字列やprivate commandで手順を切り替えない。実行器の外側の Request / Receipt / Result は [agent-runner](../../../../tools/agent_runner/interfaces.rst) のまま。この文書の結果は Receipt.payload に入るJSON objectであり、Receiptやresult.jsonをworkerが自作するものではない。
+
+| 引数 | 意味 |
+|---|---|
+| `--pr` | 必須。番号・`#番号`は親origin、URLはそのrepo。非対話で欠けたらfailed。別repoの同じ番号を探さない |
+| `--runtime` | 必須。claude-code / devin / pi / codex / cursor / grok-build |
+| `--model-name` | 現runtimeが提示した正確なモデルだけ。Codexは省略。Piは省略すれば実PI_MODELを使うがPI_PROVIDERも必須。指定値の不一致は拒否 |
+| `--request` | runnerが渡した実Request JSON。run_id/request_id/agent_id/roleを使用し、work_dir=cwd、result_shape=jsonを照合。非runnerなら省略し未観測をunknownにする |
+| `--review-commit` | 任意の40桁SHA。省略はresolve時のPR head。明示指定はPR全体の対象commitであり、commit単体diffの指定ではない |
+| `--source-root` | 対象commitを持つmain checkout。origin設定がPR base repoと一致すること。linked worktreeのunpushed objectはmain checkoutで共有される。省略は登録checkoutか一時clone |
+| `--records-comments` | 任意。PRコメントの全ページJSON（`gh api --paginate --slurp`の結果）。ローカル判断の記録も渡せる。共有parserで対象PRを照合・集約。省略なら同じPRのコメントを全ページ取得する |
+| `--temp-root` | 任意のセッション親領域。セッション自体はhelperが一意に作り再利用しない |
+
+runnerのrequestはそのattemptに渡されたものだけを読む。callerがpathを示せばそれを使う。既存runnerでは起動cwdの親の `request.json` がそれに当たる。別attemptのrequestを探索しない。completeも起動時と同じcwdで呼ぶ。レビュー用WTは別の隔離領域であり、そこへcdしたままrequest検査を実行しない。
+
+helperの実行にはpydanticを持つ既存の `tools/devenv` projectを使用する。`TOPLEVEL` は**読んだskillのsource checkoutのroot**、`RUN_HELPER`も同じ版。レビュー対象repoや今のcwdからhelperの置き場所を推測しない。例えばcallerがfeature版skillを指定したときは、そのfeature版のhelperを使う。uvのPythonは3.14以上、lockを変更しない。
+
+## prepare
+
+読み込んだskillのsource root・PR・runtime・正確なmodelを具体値へ設定して呼ぶ。非対話の例（不要な任意引数は行ごと省く。空の文字列を渡さない）:
+
+```bash
+RUN_HELPER="$TOPLEVEL/.agents/skills/pr-review/scripts/review_run.py"
+uv run --project "$TOPLEVEL/tools/devenv" --locked python "$RUN_HELPER" prepare \
+  --pr "$PR_ARG" --runtime "$RUNTIME" --model-name "$MODEL_NAME" \
+  --request "$REQUEST" \
+  --review-commit "$REVIEW_COMMIT" --source-root "$SOURCE_ROOT" \
+  --records-comments "$COMMENTS_JSON"
+```
+
+Codexはmodel-nameを省き、Piも現在envから読むときは省く。通常headならreview-commitを省く。非runnerならrequestを省く。source-rootやrecords-commentsも省略できる。既存の `pr_review_workspace.py create --target` / legacy呼び方は他callerの互換のため残すが、このskillの別手順にはしない。
+
+成功はexit0・`status: prepared`。返されたstate_file / worktree / draft / findings_draft / previous_review / destination / reviewer / reviewed_head / pr_head / base / records / diff_commandをそのまま使う。モデル名・パス・対象を作り直さない。prepareはresolve、origin/commit object照合、PR head fetch、API head照合、fresh detached worktree、destination snapshot、merge-base、v2候補scaffoldを作る。
+
+- 本体・参照の変数はprepareの値に対応する。WT=worktree、BASE=base、REVIEWED_HEAD=reviewed_head、PR_HEAD=pr_head、PREVIOUS_REVIEW=previous_review（nullなら空）。呼び出しを跨いでシェル変数が残るとは仮定しない。
+- `diff_command` は `git -C <WT> diff --find-renames <base>..<reviewed_head>`。全体を読み、変更ファイルは全文を読む。指定commitにliveのgh pr diffを混ぜない。
+- 通常headの `review_file` は従来stem、指定commitは `<model>-commit-<fullSHA>.md`。同じcommitをPR headとして読む場合と明示commitとして読む場合も別保存になる。
+- そのsave先のsnapshotが無ければInitial、有ればUpdate。指定commitはhistoryのModeを `Initial (commit)` / `Update (commit)` とし、列とheadの12桁は維持する。
+- `records.decisions` のsources/state/history、最後のroundsのreviewed_head/outcome/commitを読み、本体の判断済み指摘と前回修正の重点確認へ使う。記録の取得失敗は「記録なし」と推測せずfailed。無い記録は空の状態として正常。
+- scaffoldのschema/kind/source/pr/reviewed_head/base/reviewer/skillは固定。変更できるのはcoverage/findings/unverified_candidates。coverage.readを実際の精読範囲で埋める。空scaffoldを指摘0として完了させない。
+- 本文は出力templateに従い、同じ指摘・ID・位置を書く。draftが無い・JSONが無い・不整合なら保存成功にならない。
+
+## complete
+
+```bash
+uv run --project "$TOPLEVEL/tools/devenv" --locked python "$RUN_HELPER" complete --state "$STATE_FILE"
+```
+
+completeはrequestのbytes/hashとbinding、読んだ主要skillのhash、候補の固定項目とcoverageを検査する。同じv2 reviewer/provenance/timingを候補と本文の自動生成 `Review timing` に記録してから、既存helperのsave --findingsを呼ぶ。lock内でworktree commit、現在のPR head、destination fingerprint、候補schema/pairを検査し、両ファイルを保存する。候補コピー後に本文保存が失敗すれば既存のrollbackを使う。成功後だけhelperのcleanupを呼ぶ。
+
+本文のReview timingを二重に手書きしない。全体予算・調査期限・phase内訳・委譲状態/省略理由・超過理由はReview coverageへ書き、自動生成の実測と区別する。timingはprepare開始からdraft確定までの実測UTC/経過秒数、waiting_secondsは未計測ならnull。save_seconds / cleanup_seconds / total_secondsは最終payloadの別計測であり、本文を保存後に追記しない。
+
+成功payloadの必須項目:
+
+| キー | 内容 |
+|---|---|
+| schema_version | 1 |
+| status | success。fail/検査拒否/cleanup失敗はfailed |
+| run_id/request_id/agent_id/role | 実Requestの値。非runnerで取得不能ならunknown |
+| repository/pr_number | PR base側repoと番号 |
+| pr_head/reviewed_head | resolve時のPR headと実レビュー対象のfullSHA。指定commitなら違うことがある |
+| review_file/findings_file | 保存された成果2件の完全パス。helperが決定しpair検査済み |
+| active_findings | active件数。successかつ0で初めて「検査済み成果の指摘0」と扱う |
+| cleanup | success。削除拒否はfailed、未実施はnot_attempted |
+| cleanup_details | helperの削除結果。pr_ref_status=repinnedなら後続セッションのrefを残した理由と完全名を報告。deleted/missingも区別する |
+| retained_paths | failedで残るworktree/draft/session/pr_ref。成功ならnull。削除済みWTを成果参照にしない |
+| reason | successはnull、failedは具体的理由 |
+| reviewer/timing | 保存成果と同じ実行情報・時刻 |
+| save_seconds/cleanup_seconds/total_seconds | 実測。未実施を実測0にしない |
+
+失敗payloadはstatus=failed・非ゼロ終了・reasonを返す。成果が無いときのactive_findingsとartifact pathはnull。保存済みでcleanupだけ失敗したときは保存した成果と件数、cleanup=failed、残るstate_fileを返す。完全パスのstate/draft/WT/refを添えて停止し、保存や削除を手で代行しない。補助worker停止未確認ならcomplete自体を呼ばない。
+
+prepare前やレビュー途中に終了するときは、同じ通常入口でfailed objectを作る:
+
+```bash
+uv run --project "$TOPLEVEL/tools/devenv" --locked python "$RUN_HELPER" fail \
+  --request "$REQUEST" --reason "$REASON"
+```
+
+stateがある場合は `--state "$STATE_FILE"` を追加する。非runnerならrequestを省く。理由は観測した不足/失敗を具体的に書く。失敗後に通常headへfallbackしたり、別modelで保存したりしない。
+
+## callerが結果を回収するとき
+
+1. runnerの外側state、exit_code、stop_confirmedを確認する。missing_result/invalid_result/timed_out/停止未確認を空レビューにしない。
+2. payload.statusも確認する。外側がsuccessでもpayload.failedならレビュー成功ではない。prepared objectはレビュー完了ではない。
+3. payloadのrun/request/agent/roleを実Request/実担当Resultへ照合し、repo/PR/対象commitも依頼と一致することを確かめる。要求した担当とfallback後の実担当を混同しない。
+4. successだけ成果2件とschema/pairを回収する。active件数だけでは完了の根拠にならない。保存済み成果を後から直接書き換えない。
+5. provider/effort/session/CLIの未観測を設定で補わない。runnerが事後に観測したIdentityは外側結果として別に保持し、workerが観測できなかった欄を実測済みと扱わない。主要skillのpath/hashとprovenance.skillsは同じ値。
+
+停止条件: API/認証失敗、model未観測、wrong repo、commit object無し、moving PR head、worktree commit変更、request変更、skill変更、destination変更、成果欠落/不整合、cleanup拒否。いずれも利用者への確認待ちにせずfailedで終了する。

@@ -199,8 +199,19 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         "pr_number": target["number"],
         "pr_url": target["url"],
         "base": base,
+        "started_at": started_at,
+        "reviewer": reviewer,
         "records": decision_state,
         "diff_command": ["git", "-C", session["worktree"], "diff", "--find-renames", f"{base}..{state['commit']}"],
+    }
+
+
+def retained_paths(state: dict[str, Any]) -> dict[str, str]:
+    return {
+        "worktree": state["worktree"],
+        "draft": state["draft"],
+        "session_dir": str(Path(state["worktree"]).parent),
+        "pr_ref": workspace.pinned_review_ref(state["pr_number"]),
     }
 
 
@@ -217,6 +228,8 @@ def result_fields(state: dict[str, Any] | None = None) -> dict[str, Any]:
         "findings_file": None,
         "active_findings": None,
         "cleanup": "not_attempted",
+        "cleanup_details": None,
+        "retained_paths": None,
         "reason": None,
     }
 
@@ -273,7 +286,10 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
     markdown += "```json\n" + json.dumps(execution, ensure_ascii=False, indent=2) + "\n```\n"
     workspace.write_json(findings, document)
     draft.write_text(markdown, encoding="utf-8")
+    save_started = time.monotonic()
     saved = workspace.save(argparse.Namespace(state=args.state, findings=True))
+    save_seconds = time.monotonic() - save_started
+    cleanup_started = time.monotonic()
     result = {
         **result_fields(state),
         "status": "success",
@@ -281,11 +297,22 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
         "findings_file": saved["findings_destination"],
         "active_findings": len(document["findings"]),
         "cleanup": "success",
+        "reviewer": context["reviewer"],
+        "timing": timing,
+        "save_seconds": save_seconds,
     }
     try:
-        workspace.cleanup(argparse.Namespace(state=args.state))
+        result["cleanup_details"] = workspace.cleanup(argparse.Namespace(state=args.state))
     except (OSError, ValueError, RuntimeError) as error:
-        return {**result, "status": "failed", "cleanup": "failed", "reason": str(error), "state_file": args.state}
+        result.update(
+            status="failed",
+            cleanup="failed",
+            reason=str(error),
+            state_file=args.state,
+            retained_paths=retained_paths(state),
+        )
+    result["cleanup_seconds"] = time.monotonic() - cleanup_started
+    result["total_seconds"] = time.monotonic() - context["started_monotonic"]
     return result
 
 
@@ -335,6 +362,8 @@ def main(argv: list[str] | None = None) -> int:
                 pass
         if getattr(args, "state", None):
             result["state_file"] = args.state
+    if result["status"] == "failed" and state is not None:
+        result["retained_paths"] = retained_paths(state)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 1 if result["status"] == "failed" else 0
 

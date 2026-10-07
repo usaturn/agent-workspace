@@ -1,6 +1,6 @@
 # 指摘の根拠と判断の記録の規約
 
-この文書は、レビュアーが指摘の根拠をどう集めて書くか、判断の記録をどう読んで扱うかの手順である。欄のラベル・値・必須の条件と、判断の記録の意味は、形式の定義元 `.agents/review-records.md`（review-records v1）が定める。この文書と形式の定義元が食い違う場合は、形式の定義元に従う。
+この文書は、レビュアーが指摘の根拠をどう集めて書くか、判断の記録をどう読んで扱うかの手順である。欄のラベル・値・必須の条件と、判断の記録の意味は、形式の定義元 `.agents/review-records.md`（review-records v1/v2）が定める。この文書と形式の定義元が食い違う場合は、形式の定義元に従う。
 
 - 欄の定義: 形式の定義元 4 章（とくに 4.2 節の表）
 - D1 の判定に使う材料: 5 章
@@ -18,7 +18,7 @@
 
 `$WT` の中にファイルを作らない。再現は次のどれかで行う。
 
-- `$WT` のコードを一時ディレクトリから読み込む（例: `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$WT" python3 "$SCRATCH/repro.py"`、`cd "$SCRATCH" && PYTHONDONTWRITEBYTECODE=1 python3 -c '…'`）。`PYTHONDONTWRITEBYTECODE=1` が無いと、import したモジュールのバイトコードが `$WT` の `__pycache__/` に書かれる。
+- `$WT` のコードを一時ディレクトリから読み込む（例: `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$WT" uv run --no-project python "$SCRATCH/repro.py"`、`cd "$SCRATCH" && PYTHONDONTWRITEBYTECODE=1 uv run --no-project python -c '…'`）。`PYTHONDONTWRITEBYTECODE=1` が無いと、import したモジュールのバイトコードが `$WT` の `__pycache__/` に書かれる。
 - `mkdir -p "$SCRATCH/tree" && git -C "$WT" archive HEAD | tar -x -C "$SCRATCH/tree"` で一時ディレクトリへ展開し、そこで実行する。新しい作業環境（仮想環境の無いディレクトリなど）を作るときもこの形にする。
 - 既存のテストは、`$WT` を cwd にして読み取りだけで実行できるものに限り、キャッシュを書かない指定を付ける。`-p no:cacheprovider` が止めるのは `.pytest_cache` だけなので、`__pycache__/` を止める `PYTHONDONTWRITEBYTECODE=1` と併用する。テストの実行方法はリポジトリの規約に従う（素の `python3` には pytest が無いことがある）。親リポジトリでの例: `PYTHONDONTWRITEBYTECODE=1 uv run --project "$TOPLEVEL/tools/devenv" --no-sync pytest -c tools/devenv/pyproject.toml -p no:cacheprovider <テストのパス> -q`（cwd は `$WT`）。
 
@@ -30,7 +30,7 @@
 
 ```markdown
 - 再現: 実行した
-  - コマンド: `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$WT" python3 -m tasks.cli import "$SCRATCH/bom.csv"`
+  - コマンド: `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$WT" uv run --no-project python -m tasks.cli import "$SCRATCH/bom.csv"`
   - 場所: 追加スクラッチ（表計算ソフトが書き出す形の、BOM 付きの UTF-8 の CSV `bom.csv` を置いた）。コードは PR head の `$WT`
   - 条件: README の手順どおりに、表計算ソフトで書き出した CSV を取り込む
   - 結果: 終了コード 1、`KeyError: 'title'`（最初の列名が `\ufefftitle` として読まれる）。1 件も取り込まれない
@@ -93,8 +93,8 @@ Review coverage の「実行した確認」に、入口ごとに 1 行で書く�
 欠陥を 1 つ確かめたら、同じ原因の箇所を探して 1 件の指摘にまとめる。
 
 1. 守るべき性質を 1 文にする。例: 「日時の文字列は、タイムゾーン付きの値として解釈する」。
-2. 範囲を決める。既定は PR の差分の全ファイル（`gh pr diff "$PR_URL" --name-only`）。
-3. 欠陥の形から検索のパターンを作り、検索する。例: `git -C "$WT" grep -n 'fromisoformat(' -- $(gh pr diff "$PR_URL" --name-only)`、`rg -n 'fromisoformat\(' "$WT/src"`。呼び出し名・定数・正規表現など、原因の形で探す。
+2. 範囲を決める。prepare の固定baseからreviewed_headまでの全ファイル（`git -C "$WT" diff --name-only "$BASE..$REVIEWED_HEAD"`）。live PRやcommit単体diffを混ぜない。
+3. 欠陥の形から検索のパターンを作り、検索する。例: `git -C "$WT" grep -n 'fromisoformat(' -- src tests`、`rg -n 'fromisoformat\(' "$WT/src"`。呼び出し名・定数・正規表現など、原因の形で探す。
    `検索` には実際に実行したコマンドを書く。実行できなかったときは、そのことと理由を書き、実行していないコマンドを書かない。
 4. 見つかった箇所を 1 つずつ確かめ、同じ欠陥のものだけを `同種箇所` の `結果` に並べる。同じ形でも正しいもの（例: 直後に `.replace(tzinfo=UTC)` で補っている箇所）は含めない。
 5. base に既にある同じパターンは、PR がその経路を初めて使う（顕在化させる）場合だけ含め、そのことを書く。
@@ -113,19 +113,19 @@ Review coverage の「実行した確認」に、入口ごとに 1 行で書く�
 
 | 状況 | 起点 | `前回の修正との関係` の欄 |
 | --- | --- | --- |
-| 判断の記録に前の巡がある | 最後の巡の `reviewed_head` | 全指摘に書く |
-| 判断の記録が無い・読めない（PR 修正ループを含む）で、`$PREVIOUS_REVIEW` がある | `$PREVIOUS_REVIEW` の Review history の最後の行の HEAD | 書かない。確かめた結果は根拠と Review coverage に書く |
+| 判断の記録に前のサイクルがある | 最後のサイクルの `reviewed_head` | 全指摘に書く |
+| 判断の記録が無く、`$PREVIOUS_REVIEW` がある | `$PREVIOUS_REVIEW` の Review history の最後の行の HEAD | 書かない。確かめた結果は根拠と Review coverage に書く |
 | どちらも無い | 範囲なし（初回） | 書かない |
 
 ```bash
-git -C "$WT" merge-base --is-ancestor "<起点>" "$PR_HEAD"
-git -C "$WT" log --first-parent --no-merges --format='%h %s' "<起点>..$PR_HEAD"
+git -C "$WT" merge-base --is-ancestor "<起点>" "$REVIEWED_HEAD"
+git -C "$WT" log --first-parent --no-merges --format='%h %s' "<起点>..$REVIEWED_HEAD"
 git -C "$WT" show --stat <範囲の各 commit>
 ```
 
-- 範囲は、起点から現在の HEAD までの first-parent の merge でない commit である。巡の間に base を取り込んだ merge commit の変更は含めない。
-- 判断の記録の最後の巡の `outcome` が `fixes_pushed` なら、その `commit` が範囲にあることも確かめる。
-- 起点を解決できない（shallow fetch で object が無いなど）とき、または `merge-base --is-ancestor` が失敗して起点が現在の HEAD の祖先でない（巡の間に rebase して force push した場合など）ときは、範囲を求めず `前回の修正との関係: 不明` とし、理由を Review coverage に書く。force push の後も前回の HEAD の object は残って解決できることが多く、祖先でない起点からの `<起点>..$PR_HEAD` は PR 全体や base の commit まで含んでしまう。
+- 範囲は、起点から現在のreviewed commitまでのfirst-parentのmergeでないcommit。サイクル間にbaseを取り込んだmergeの変更は含めない。
+- 最後のサイクルの `outcome` が `fixes_pushed` なら、その `commit` が範囲にあることも確かめる。
+- 起点のobjectが無い、またはreviewed commitの祖先でない場合は範囲を求めず、`前回の修正との関係: 不明` と理由をcoverageへ書く。rebase/force-push後にobjectだけ残っていても、祖先でない起点からの範囲はPR全体やbaseのcommitを含みうるため代用しない。
 - 範囲は、重点的に確かめる箇所を決めるためにだけ使う。指摘の対象は PR 全体差分のままで、範囲の外の欠陥も従来どおり報告する。範囲の commit の差分だけを読んで、PR 全体を読んだことにしない。
 
 ### 6.2 重点的に確かめること
@@ -135,7 +135,7 @@ git -C "$WT" show --stat <範囲の各 commit>
 - **仕組み**: 新しい検査・キャッシュ・一時ファイル・ロック・許可リスト・拒否条件。その仕組みが正しい入力を拒否しないか（動くか）、拒否すべき入力を通さないか（安全か）を、両方の入力で実行して確かめる。
 - **規則の写し**: 既存の判定を別の場所へ写したもの。写し元と写し先に同じ入力（境界の値を含む）を与えて、結果が一致するかを比べる。
 - **「同じ規則」「同等」「同じ判定」の主張**: docstring・コメント・PR の説明・commit message にある主張。主張の位置を書き、実行して確かめた結果を書く。
-- **条件の変更**: 範囲の変更が、受け付ける・拒否する状態や、動く・止まる条件を変えたとき、その条件を述べている README・スキル（3 つのランタイムの SKILL.md）・`interfaces.rst`・ヘルプを検索し（例: `rg -n '<条件を表す語>' README.md .agents .claude .devin tools`）、新しい条件と一致するかを確かめる。条件を変えた修正が 1 つの文書だけを直し、ほかの文書が古い条件のまま残る食い違いを見落とさない。検索の語は新しい条件の文言だけにせず、範囲の変更が書き換える前の記述の語と、変えた振る舞いに関わる状態・操作・コマンドの名前も使う（同じ条件を別の言い回しで述べた文書は、文言では見つからない）。結果は候補一覧の `statement_sites` に書き、食い違い（`inconsistent`）は指摘にする。
+- **条件の変更**: 範囲の変更が、受け付ける・拒否する状態や、動く・止まる条件を変えたとき、その条件を述べている README・一本化したSKILL.mdとruntime固有の説明・`interfaces.rst`・ヘルプを検索し（例: `rg -n '<条件を表す語>' README.md .agents .claude .devin tools`）、新しい条件と一致するかを確かめる。条件を変えた修正が 1 つの文書だけを直し、ほかの文書が古い条件のまま残る食い違いを見落とさない。検索の語は新しい条件の文言だけにせず、範囲の変更が書き換える前の記述の語と、変えた振る舞いに関わる状態・操作・コマンドの名前も使う（同じ条件を別の言い回しで述べた文書は、文言では見つからない）。結果は候補一覧の `statement_sites` に書き、食い違い（`inconsistent`）は指摘にする。
 
 ### 6.3 欄の値
 
@@ -151,16 +151,10 @@ git -C "$WT" show --stat <範囲の各 commit>
 
 ### 7.1 集約
 
-手順 2 で PR のリポジトリ（`PR_REPO`）と番号が決まった後に、初回・更新とも次を実行する。
+初回・更新・指定commit・非対話ともprepareが返したrecordsを使う。prepareは同じPRのコメントを全ページ取得して共有parserで集約する。callerは `--records-comments` に同じ形式のローカルcomments JSONも渡せる。別の手順へ分岐せず、同じ判断を適用する。
 
-```bash
-gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
-  | uv run --no-project python "$TOPLEVEL/.agents/scripts/review_records.py" fold --repo "$PR_REPO" --pr "$PR_NUMBER"
-```
-
-- 出力の `decisions` は判断の現在の状態で、`sources`（判断にまとめた指摘の参照）・`state`・`history` を持つ。`rounds` の最後の巡の `reviewed_head`・`outcome`・`commit` は、6 章の範囲に使う。
-- 記録が 1 件も無いこと（`decisions` が空）は異常ではない。初回と同じに扱う。
-- `gh` の失敗、終了コードが 0 以外（壊れた記録・ほかの PR の記録）のときは、記録なしで続け、理由（終了コードと標準エラー出力の要点）を Review coverage に書く。
+- `decisions` はsources/state/historyを持つ。`rounds` の最後のサイクルのreviewed_head/outcome/commitは6章の範囲へ使う。
+- `decisions` が空なら記録なしとして正常。API失敗・壊れた記録・別PRの記録は記録なしと推測せずfailed。
 - `ignored_comments` に挙がったコメントは記録として扱わない。
 - 記録は、新しい指摘の候補を探す情報源にしない。他モデルのレビューファイルを読まない規則は変わらない。
 
@@ -184,7 +178,7 @@ gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
 
 ### L-2: 取り込みの一時ファイルを、失敗したときに消さない
 
-- 判断: `claude-opus-5-5#L-2@0123456789ab`（対応しない。1 巡目、planner claude-opus-5-5）
+- 判断: `claude-opus-5-5#L-2@0123456789ab`（対応しない。1回目、planner claude-opus-5-5）
 - 位置: `src/tasks/importer.py:58`
 - 検出時 HEAD: `0123456789ab`
 - 新しい根拠: なし（見直す条件: 一時ファイルが残ることで次の取り込みの結果が変わる再現が出たとき、または利用者が指定したとき）
@@ -199,7 +193,7 @@ gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
 - 指摘の対象のコードが、発生条件を変える形で変わった
 - 利用者の指定
 
-表現の違い、別の席が同じ指摘を出したこと（票の数）、重大度の表記だけの引き上げは、新しい根拠に当たらない。
+表現の違い、別のレビュアーが同じ指摘を出したこと（票の数）、重大度の表記だけの引き上げは、新しい根拠に当たらない。
 
 ## 8. D1 の材料
 
@@ -209,15 +203,9 @@ gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
 - `結果の種類`: 完了すべき操作が失敗する・止まる・正しい入力を拒否するなら `機能停止`、完了しても誤った対象・記録・結果になるなら `誤った結果`。遅いだけ・通知が遅れるだけ・ログが多いだけなら、それ以外の値。
 - `PR 起因`: 問題のコードを入れた commit を `git -C "$WT" log -S '<特徴的な文字列>' --oneline` などで探し、base 側の状態を merge-base の `git show <merge-base>:<path>` で確かめる。PR が入れたなら `持ち込み`、base にあったコードを PR が初めて通常の経路で使うなら `顕在化`、PR と無関係に base にあるなら `既存`。
 
-## 9. PR 修正ループの場合
+## 9. 候補一覧の JSON
 
-- 判断の記録は読み書きしない（loop はまだ判断の記録を使わない。形式の定義元 9 章）。そのため Decided findings と `見直しの根拠` は書かない。
-- 1〜6 章と 8 章は同じく適用する。前回の修正の範囲は 6.1 節の「判断の記録が無い」行で求める。
-- sidecar の `content` には、指摘の本文と同じ根拠の欄（`再現` から `同種箇所` まで）を複数行で入れる。`id` は Markdown の指摘 ID と同じ値にする。JSON のキーは足さない。
-
-## 10. 候補一覧の JSON
-
-レビューファイルと同じ指摘を、候補一覧の JSON にも書く（SKILL.md の「候補一覧の JSON」の節）。項目と値は [review-findings](../../../review-findings.md) の 4 章にあり、レビューファイルの欄との対応は 3 章にある。
+レビューファイルと同じ指摘を、候補一覧の JSON にも書く（SKILL.md の「候補一覧と実行情報」の節）。項目と値は [review-findings](../../../review-findings.md) の 4 章にあり、レビューファイルの欄との対応は 3 章にある。
 
 | レビューファイル | 候補一覧 |
 | --- | --- |

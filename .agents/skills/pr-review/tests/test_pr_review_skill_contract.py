@@ -10,12 +10,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-import pytest
-
 REPO_ROOT = Path(__file__).resolve().parents[4]
 AGENTS_SKILL = REPO_ROOT / ".agents/skills/pr-review/SKILL.md"
-CLAUDE_SKILL = REPO_ROOT / ".claude/skills/pr-review/SKILL.md"
-DEVIN_SKILL = REPO_ROOT / ".devin/skills/pr-review/SKILL.md"
 EVIDENCE_REFERENCE = REPO_ROOT / ".agents/skills/pr-review/references/evidence.md"
 RECORDS_FORMAT = REPO_ROOT / ".agents/review-records.md"
 EVALS = REPO_ROOT / ".agents/skills/pr-review/evals"
@@ -51,21 +47,13 @@ def referenced_paths(skill: Path) -> list[Path]:
     return links + toplevel
 
 
-# 一本化（#568）までは 3 つの版が別のファイルで、相対リンクと helper のパスもそれぞれ違う。
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_referenced_paths_exist(skill: Path) -> None:
-    paths = referenced_paths(skill)
+def test_referenced_paths_exist() -> None:
+    # 配置・リンクは共通layout検査で保証する。ここでは実体と参照文書の入口だけを確かめる。
+    documents = [AGENTS_SKILL, *sorted((AGENTS_SKILL.parent / "references").glob("*.md"))]
+    paths = [path for document in documents for path in referenced_paths(document)]
     assert paths
     missing = [str(path) for path in paths if not path.exists()]
     assert missing == []
-
-
-def test_devin_skill_interpolates_only_target_line() -> None:
-    content = read(DEVIN_SKILL)
-    # Devin CLI interpolates $ARGUMENTS and $1-$9 in the skill body. Only the
-    # target-PR line may carry $ARGUMENTS, and no positional token may appear.
-    assert content.count("$ARGUMENTS") == 1
-    assert re.search(r"\$[1-9]", content) is None
 
 
 def _load_module(name: str, path: Path) -> ModuleType:
