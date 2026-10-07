@@ -24,7 +24,7 @@ description: タスクに GitHub の親 Issue と並行して進める Sub Issue
 - **ボード:** 具体的な受け入れ基準、依存関係の DAG、ファイルの担当、共有インターフェースの担当者、検証、native の Sub Issue と `blocked_by`、親の中の自己完結した開始指示。参照文書が定める必須の出力項目に従う。
 - **選択:** 判断の前に、子、コメントの全ページ、依存先の結果、PR、claim ref を取得し直す。コメントの 1 回分の応答だけでは証拠として不完全である。GitHub CLI では `gh api --paginate` を使う。親にある Ready の表示は snapshot である。既定の完了条件を満たすのは、`state_reason=completed` で close された先行 Issue だけである。`not_planned` と `duplicate` は条件を満たさない。duplicate の先行 Issue はボード上で重複先の Issue に置き換え、選択の前にその Issue を確かめる。マージされていない必須の PR や、別のセッションの claim も、その子の選択を妨げる。
 - **所有権:** 一意の空の claim commit を作り、固定の remote ref を 1 つアトミックに新規作成する。ref を作る前に、その commit の SHA を保存する。書き込みの前に所有権を確かめ直す。解放は expected-SHA の lease で行う。コメントと assignee は状況を見せるためのもので、ロックではない。
-- **planning:** 必須のサブスキルは、`superpowers:brainstorming`、次に `superpowers:writing-plans`、次に `agent-handoff` である。利用者が成果物を求めているので、範囲の限られた子でも Spec を書く経路を使う。推奨案を使い、3 つすべてを続けて進める。記録するのは agent の判断であり、作り上げた人間の承認ではない。利用者の認可は、ルーチンの承認待ちや「どの実行方式にするか」の確認による中断より優先する。
+- **planning:** 必須のサブスキルは、`superpowers:brainstorming`、次に `superpowers:writing-plans`、次に `agent-handoff` である。利用者が成果物を求めているので、範囲の限られた子でも Spec を書く経路を使う。推奨案を使い、3 つすべてを続けて進める。agent の判断を記録する。実際には無い人間の承認を作り上げて記録しない。利用者の認可は、ルーチンの承認待ちや「どの実行方式にするか」の確認による中断より優先する。
 - **復元:** 準備ができたと告知する前に、成果物の正確な内容を hash とともに公開し、新しいディレクトリへ復元する。一度も公開していないローカルのパスや commit では足りない。
 - **境界:** 実装の子は、`planning: ready`、`implementation: not-started` で open のままにする。コード、実装のテスト、マージ、デプロイには、それ専用の認可された実行タスクが要る。条件を満たす子が無ければ、blocker を報告し、claim を保持せずに終える。
 
