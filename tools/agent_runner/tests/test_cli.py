@@ -503,3 +503,17 @@ def test_after_run_is_not_started_after_an_interrupted_run(tmp_path: Path) -> No
         cancel=cancel,
     )
     assert reports[0]["state"] == "interrupted" and not marker.exists()
+
+
+def test_after_run_internal_error_is_reported_without_changing_the_exit_code(
+    template: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def broken(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("supervisor unavailable")
+
+    monkeypatch.setattr(hooks, "execute", broken)
+    add_after_run(template, ["never-invoke-this-command"])
+    code, _artifact = run_audit(template, tmp_path, monkeypatch)
+    assert code == 0
+    report = cast(list[dict[str, object]], document(capsys.readouterr().out)["after_run"])[0]
+    assert (report["state"], report["exit_code"], report["stop_confirmed"]) == ("response_failed", None, False)

@@ -439,9 +439,16 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
             **record_fields(record_path, record_error or located),
         }
     save_seconds = time.monotonic() - save_started
-    outputs = record.outputs_document(
-        review_path=Path(saved["destination"]), findings_path=Path(saved["findings_destination"]), document=document
-    )
+    # 保存は済んでいる。記録の参照を作れなくても、レビューの結果と後片付けは変えない
+    outputs: dict[str, Any] | None = None
+    try:
+        outputs = record.outputs_document(
+            review_path=Path(saved["destination"]),
+            findings_path=Path(saved["findings_destination"]),
+            document=document,
+        )
+    except FAILURES as error:
+        located = located or f"run record not updated: {error}"
     cleanup_started = time.monotonic()
     result = {
         **result_fields(state),
@@ -472,6 +479,9 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
         "cleanup_seconds": result["cleanup_seconds"],
         "total_seconds": result["total_seconds"],
     }
+    if outputs is None:
+        result.update(record_fields(record_path, located))
+        return result
     finished_at = utc_now()
     change = (
         record.mark_success(outputs, finished_at=finished_at, seconds=seconds)
@@ -564,6 +574,7 @@ def main(argv: list[str] | None = None) -> int:
             result.update(record_fields(*locate_record(parent, state)))
     if result["status"] == "failed" and state is not None:
         result["retained_paths"] = retained_paths(state)
+    result.setdefault("run_record", None)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 1 if result["status"] == "failed" else 0
 

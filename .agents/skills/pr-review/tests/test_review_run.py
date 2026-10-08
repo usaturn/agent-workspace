@@ -830,3 +830,31 @@ def test_shipped_runner_template_calls_attach_runner() -> None:
         assert (ROOT / argv[argv.index("--project") + 1] / "pyproject.toml").is_file()
         rest = [argument.replace("{result}", "/tmp/result.json") for argument in argv[script + 1 :]]
         assert review_run.parser().parse_args(rest).command == "attach-runner"
+
+
+def test_record_outputs_failure_after_save_keeps_the_review_result(
+    prepared: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = review_run.prepare(prepared["args"])
+    mark_reviewed(result)
+
+    def broken(**_kwargs: Any) -> dict[str, Any]:
+        raise OSError("saved file vanished")
+
+    monkeypatch.setattr(review_run.record, "outputs_document", broken)
+    completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
+    assert completed["status"] == "success" and completed["cleanup"] == "success"
+    assert "saved file vanished" in completed["run_record_error"]
+    assert only_record(prepared["parent"])["status"] == "started"
+
+
+def test_payloads_without_a_record_still_name_the_run_record_key(
+    prepared: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert review_run.main(["fail", "--reason", "PR が分からない"]) == 1
+    assert json.loads(capsys.readouterr().out)["run_record"] is None
+    argv = [argument for argument in prepared["argv"] if argument not in {"--model-name", "observed-model"}]
+    assert review_run.main(argv) == 1
+    failed = json.loads(capsys.readouterr().out)
+    assert failed["status"] == "failed" and failed["run_record"] is None
