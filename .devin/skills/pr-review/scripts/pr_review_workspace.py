@@ -1,1 +1,0 @@
-../../../../.agents/skills/pr-review/scripts/pr_review_workspace.py

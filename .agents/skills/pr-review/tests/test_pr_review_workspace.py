@@ -1962,6 +1962,11 @@ def redirect(monkeypatch: pytest.MonkeyPatch, remote: Path, repository: str) -> 
     monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{remote.as_uri()}.insteadOf")
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", f"https://github.com/{repository}.git")
 
+    def live_head(_repository: str, number: int) -> str:
+        return git(remote, "rev-parse", f"refs/pull/{number}/head")
+
+    monkeypatch.setattr(workspace, "current_pr_head", live_head, raising=False)
+
 
 def target_json(
     parent: Path,
@@ -2241,3 +2246,124 @@ def test_parser_accepts_target_without_legacy_arguments() -> None:
 
     assert args.target == "{}"
     assert args.repo is None
+
+
+def local_commit_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, Any], Path, str]:
+    parent = make_parent(tmp_path / "parent")
+    remote, head = make_remote(tmp_path)
+    redirect(monkeypatch, remote, TARGET_REPOSITORY)
+    source = tmp_path / "remote-work"
+    git(source, "remote", "add", "origin", f"https://github.com/{TARGET_REPOSITORY}.git")
+    (source / "local.txt").write_text("not pushed\n", encoding="utf-8")
+    git(source, "add", "local.txt")
+    git(source, "commit", "-m", "local-only change")
+    commit = git(source, "rev-parse", "HEAD")
+    absent = subprocess.run(["git", "-C", str(remote), "cat-file", "-e", commit], capture_output=True)
+    assert absent.returncode != 0
+    args = argparse.Namespace(
+        target=target_json(parent, head),
+        model_name=TARGET_MODEL,
+        temp_root=str(tmp_path / "sessions"),
+        review_commit=commit,
+        source_root=str(source),
+    )
+    return {"args": args, "parent": parent, "head": head, "remote": remote}, source, commit
+
+
+def test_target_local_commit_uses_full_diff_and_separate_artifacts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, source, commit = local_commit_target(tmp_path, monkeypatch)
+    before = workspace.snapshot(source)
+    result = workspace.create(session["args"])
+    worktree = Path(result["worktree"])
+    assert git(worktree, "rev-parse", "HEAD") == commit
+    base = git(worktree, "merge-base", "main", commit)
+    assert set(git(worktree, "diff", "--name-only", f"{base}..{commit}").splitlines()) == {"change.txt", "local.txt"}
+    assert result["destination"].endswith(f"/{TARGET_MODEL}-commit-{commit}.md")
+    assert result["pr_head"] == session["head"]
+    assert result["reviewed_head"] == commit
+    assert workspace.snapshot(source) == before
+
+
+@pytest.mark.parametrize("commit", ["HEAD", "abc123", "f" * 40])
+def test_target_explicit_commit_rejects_invalid_sha(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    commit: str,
+) -> None:
+    session, _source, _commit = local_commit_target(tmp_path, monkeypatch)
+    session["args"].review_commit = commit
+    with pytest.raises(workspace.WorkspaceError, match="commit"):
+        workspace.create(session["args"])
+
+
+def test_target_explicit_commit_rejects_wrong_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    session, source, _commit = local_commit_target(tmp_path, monkeypatch)
+    git(source, "config", "remote.origin.url", "https://github.com/usaturn/other.git")
+    with pytest.raises(workspace.WorkspaceError, match="origin"):
+        workspace.create(session["args"])
+    assert not (tmp_path / "sessions").exists()
+
+
+@pytest.mark.parametrize("failure", ["moved", "api"])
+def test_target_save_refuses_moved_live_head(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    session = create_target_session(tmp_path, monkeypatch)
+    result = session["result"]
+    Path(result["draft"]).write_text("review\n", encoding="utf-8")
+
+    def live_head(_repository: str, _number: int) -> str:
+        if failure == "api":
+            raise workspace.WorkspaceError("API unavailable")
+        return "f" * 40
+
+    monkeypatch.setattr(workspace, "current_pr_head", live_head, raising=False)
+    with pytest.raises(workspace.WorkspaceError, match="PR head changed|API unavailable"):
+        workspace.save(argparse.Namespace(state=result["state_file"]))
+    assert not (session["parent"] / result["destination"]).exists()
+    assert Path(result["state_file"]).exists()
+
+
+def test_target_commit_save_and_cleanup_keep_head_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    session, source, commit = local_commit_target(tmp_path, monkeypatch)
+    directory = session["parent"] / f"reviews/{TARGET_REPOSITORY}/#3-hogehoge"
+    directory.mkdir(parents=True)
+    head_review = directory / f"{TARGET_MODEL}.md"
+    head_review.write_text("live head review\n", encoding="utf-8")
+    result = workspace.create(session["args"])
+    document = findings_document(commit, pr={"repository": TARGET_REPOSITORY, "number": 3})
+    document["reviewer"]["review_file"] = f"{TARGET_MODEL}-commit-{commit}.md"
+    Path(result["draft"]).write_text(FINDINGS_MARKDOWN.format(head12=commit[:12]), encoding="utf-8")
+    Path(result["findings_draft"]).write_text(json.dumps(document), encoding="utf-8")
+    saved = workspace.save(argparse.Namespace(state=result["state_file"], findings=True))
+    assert Path(saved["destination"]).name == document["reviewer"]["review_file"]
+    assert Path(saved["findings_destination"]).name == f"{TARGET_MODEL}-commit-{commit}-{commit[:12]}.json"
+    assert workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"])) == {"status": "eligible"}
+    cleaned = workspace.cleanup(argparse.Namespace(state=result["state_file"], strict_reap=True))
+    assert cleaned["pr_ref_status"] == "deleted"
+    assert head_review.read_text(encoding="utf-8") == "live head review\n"
+    assert not Path(result["state_file"]).parent.exists()
+    assert git(source, "rev-parse", "HEAD") == commit
+
+
+def test_parser_accepts_pinned_commit_and_source_root() -> None:
+    args = workspace.parser().parse_args(
+        [
+            "create",
+            "--target",
+            "{}",
+            "--model-name",
+            TARGET_MODEL,
+            "--review-commit",
+            "a" * 40,
+            "--source-root",
+            "/example/source",
+        ]
+    )
+    assert args.review_commit == "a" * 40
+    assert args.source_root == "/example/source"

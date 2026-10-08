@@ -616,7 +616,16 @@ def fetch_pull_head(checkout: Path, number: int, head_sha: str) -> str:
     ref = f"refs/pr-review/{number}"
     current: subprocess.CompletedProcess[str] | None = None
     for _attempt in range(2):
-        fetched = _git(checkout, "fetch", "--quiet", "--no-write-fetch-head", "origin", f"+pull/{number}/head:{ref}")
+        fetched = _git(
+            checkout,
+            "fetch",
+            "--quiet",
+            "--no-write-fetch-head",
+            "--no-tags",
+            "--refmap=",
+            "origin",
+            f"+pull/{number}/head:{ref}",
+        )
         if fetched.returncode:
             raise TargetError(
                 EXIT_CLONE, f"PR #{number} の head を fetch できません（{checkout}）: {fetched.stderr.strip()}"
