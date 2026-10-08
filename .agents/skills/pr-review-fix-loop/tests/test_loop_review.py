@@ -465,3 +465,62 @@ def test_resume_after_review_continues_from_status(loop: Any, env: Any, kit: Any
     )
     assert loop.cycle_end(run_dir, github=env.github)["outcome"] == "stopped"
     assert loop.status(run_dir=run_dir)["next"][-3:] == ["finish", "--run", str(run_dir)]
+
+
+def test_cycle_end_reads_the_roles_json_that_run_roles_writes(loop: Any, env: Any, kit: Any, tmp_path: Path) -> None:
+    # run_roles.py は roles.json の batch を BatchResult.model_dump(mode="json") で書く（パスは文字列になる）。
+    # 実機の確認で、strict な runner のモデルを Python モードで検証して読めなかった不具合の再現。
+    started = env.start()
+    run_dir = Path(started["run_dir"])
+    head = env.gh.head()
+    env.place_review(head)
+    loop.cycle_begin(run_dir, github=env.github)
+    attempt = Attempt(
+        agent_id="alpha",
+        state="success",
+        identity=Identity(model="alpha-model", session_id="s-1"),
+        exit_code=0,
+        elapsed_seconds=3.0,
+        stop_confirmed=True,
+        work_dir=tmp_path / "implement/worktree",
+        stdout_path=tmp_path / "implement/stdout.log",
+        stderr_path=tmp_path / "implement/stderr.log",
+        request_path=tmp_path / "implement/request.json",
+        payload={"status": "completed"},
+    )
+    batch = BatchResult(
+        run_id="run-implement",
+        state="success",
+        assignments={"implement": ["alpha"]},
+        results=[
+            Result(
+                request_id="r-1",
+                role="implement",
+                requested_agent="alpha",
+                actual_agent="alpha",
+                state="success",
+                attempts=[attempt],
+            )
+        ],
+        outside_changes=[],
+        elapsed_seconds=3.0,
+        artifact_dir=tmp_path / "implement",
+    )
+    role_run = tmp_path / "implement"
+    role_run.mkdir()
+    (role_run / "roles.json").write_text(
+        json.dumps(
+            {"request": {}, "batch": batch.model_dump(mode="json"), "self_prompts": {}, "review_changes": None}
+        ),
+        encoding="utf-8",
+    )
+    pushed = env.push("修正")
+    ref = f"alpha#H-1@{head[:12]}"
+    env.gh.post_record(kit.round_record(1, head, "fixes_pushed", [kit.decision(ref, "fix", "new")], commit=pushed))
+
+    loop.cycle_end(run_dir, github=env.github, role_runs=[role_run])
+
+    recorded = read(run_dir / "cycle-1.json")["planning"]["role_runs"]
+    assert recorded[0]["assignments"] == {"implement": ["alpha"]}
+    assert recorded[0]["results"][0]["actual_agent"] == "alpha"
+    assert recorded[0]["results"][0]["identity"]["session_id"] == "s-1"

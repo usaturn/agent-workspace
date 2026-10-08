@@ -1003,7 +1003,8 @@ def _read_finalize(path: Path) -> dict[str, Any]:
 def _read_role_run(path: Path) -> RoleRun:
     roles = read_json(path / "roles.json")
     try:
-        batch = BatchResult.model_validate(cast(dict[str, Any], roles)["batch"])
+        # roles.json は JSON なので、strict な runner のモデルも JSON として検証する（パスは文字列で入っている）
+        batch = BatchResult.model_validate_json(json.dumps(cast(dict[str, Any], roles)["batch"]))
     except (KeyError, TypeError, ValidationError) as error:
         raise LoopError(2, "arguments", f"{path}/roles.json は run_roles.py の出力ではない") from error
     results = [
