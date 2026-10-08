@@ -12,7 +12,7 @@ import json
 import os
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -33,10 +33,20 @@ FIELDS = (
     "statusCheckRollup",
     "closingIssuesReferences",
 )
+GREEN_CONCLUSIONS = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
+PENDING_STATUSES = frozenset({"PENDING", "EXPECTED"})
 
 
 class Stop(Exception):
-    """秘密を含まない、具体的な障害。"""
+    """秘密を含まない、具体的な障害。
+
+    wait_for は、待てば解消する状態（ci: 公開CIの実行中・待機中、mergeable: GitHubがマージ可否を計算中）。
+    司令塔が待ってから同じ記録で再実行する。
+    """
+
+    def __init__(self, reason: str, *, wait_for: str | None = None) -> None:
+        super().__init__(reason)
+        self.wait_for = wait_for
 
 
 def check_evidence(checks: Mapping[str, Any], head: str) -> None:
@@ -72,19 +82,27 @@ def check_ci(view: Mapping[str, Any], repo: str) -> None:
     checks = view.get("statusCheckRollup")
     if not isinstance(checks, list) or not checks:
         raise Stop("external: 公開PRのCI結果が無い")
-    passed = False
+    passed = pending = False
     for check in cast(list[Any], checks):
         if not isinstance(check, dict):
             raise Stop("external: CI結果の形式が不明")
         check = cast(dict[str, Any], check)
-        if check.get("__typename") == "CheckRun":
-            if check.get("status") != "COMPLETED" or check.get("conclusion") not in {"SUCCESS", "NEUTRAL", "SKIPPED"}:
-                raise Stop("external: 公開PRのCIが完了・greenになっていない")
+        kind = check.get("__typename")
+        if kind == "CheckRun" and check.get("status") != "COMPLETED":
+            pending = True
+        elif kind == "CheckRun":
+            if check.get("conclusion") not in GREEN_CONCLUSIONS:
+                raise Stop("external: 公開PRのCIに失敗した検査がある")
             passed |= check.get("conclusion") == "SUCCESS"
-        elif check.get("__typename") == "StatusContext" and check.get("state") == "SUCCESS":
+        elif kind == "StatusContext" and check.get("state") in PENDING_STATUSES:
+            pending = True
+        elif kind == "StatusContext" and check.get("state") == "SUCCESS":
             passed = True
         else:
             raise Stop("external: 公開PRのCI状態が成功ではない")
+    # 失敗はすぐ止める。未完了は、全件に失敗が無いときだけ待てば進む停止にする。
+    if pending:
+        raise Stop("external: 公開PRのCIが完了していない（実行中・待機中）", wait_for="ci")
     if not passed:
         raise Stop("external: 公開PRのCIに成功した検査が無い")
 
@@ -96,8 +114,13 @@ def check_view(view: Mapping[str, Any], head: str, *, allow_merged: bool = False
         return
     if view.get("state") != "OPEN":
         raise Stop("external: PRがOPENではない")
-    if view.get("isDraft") is not False or view.get("mergeable") != "MERGEABLE":
-        raise Stop("external: PRがdraftか、マージ可能と確認できない")
+    if view.get("isDraft") is not False:
+        raise Stop("external: PRがdraftになっている")
+    if view.get("mergeable") == "UNKNOWN":
+        # GitHubはbaseが動くとmergeableを非同期に計算し直し、計算前の問い合わせにはUNKNOWNを返す。
+        raise Stop("external: GitHubがマージ可否を計算中（mergeable=UNKNOWN）", wait_for="mergeable")
+    if view.get("mergeable") != "MERGEABLE":
+        raise Stop("external: PRがマージ可能ではない")
 
 
 def closing_issues(view: Mapping[str, Any], repo: str) -> list[int]:
@@ -116,6 +139,30 @@ def closing_issues(view: Mapping[str, Any], repo: str) -> list[int]:
         if number not in numbers:
             numbers.append(number)
     return numbers
+
+
+def round_target(checked: Mapping[str, Any], comments: Sequence[Mapping[str, Any]]) -> int | None:
+    """このサイクルの自分のコメントIDを返す。過去の記録と照合できなければ記録の問題として止める。
+
+    問題の文にはマーカーや '<!--' が入りうる。stopped の記録に写せるよう、判断IDだけを添える。
+    """
+    try:
+        return cast(int | None, poster._round_target(checked, comments))
+    except poster.CommentError as error:
+        ids = sorted({match.group(0) for match in poster.records.DECISION_ID.finditer(str(error))})
+        detail = f"（判断: {', '.join(ids)}）" if ids else ""
+        raise Stop(f"environment: PR上の過去の記録と照合できない{detail}") from None
+
+
+def posted_record(comments: Sequence[Mapping[str, Any]], comment_id: int | None) -> dict[str, Any] | None:
+    """このサイクルの自分の状況コメントに載っている記録。無い・取り出せないならNone。"""
+    for comment in comments:
+        if comment["id"] == comment_id:
+            try:
+                return cast(dict[str, Any], poster.records.extract_record(comment["body"]))
+            except poster.records.RecordError:
+                return None
+    return None
 
 
 def view_issue(runner: Any, repo: str, number: int) -> dict[str, Any]:
@@ -140,7 +187,10 @@ def finalize(
     result: dict[str, Any] = {"outcome": "stopped", "merged": False, "issues": []}
     try:
         checked = poster.records.validate_record(dict(record))
-        checked, _ = poster._checked_record(checked, checked["planner"]["model"], markdown)
+        try:
+            checked, _ = poster._checked_record(checked, checked["planner"]["model"], markdown)
+        except poster.CommentError:
+            raise Stop("environment: 状況本文が投稿の条件を満たさない（空・マーカー・上限超過など）") from None
         if checked["outcome"] != "no_fix_needed":
             raise Stop("permission: Fix/Hold/Unverifiedの無いno_fix_needed記録だけを最終化できる")
         head = checked["reviewed_head"]
@@ -152,8 +202,13 @@ def finalize(
         merged = view["state"] == "MERGED"
         closing_issues(view, repo)
         step = "round history"
-        poster._round_target(checked, poster.list_comments(repo, pr, active))
-        if view["state"] != "MERGED":
+        comments = poster.list_comments(repo, pr, active)
+        existing = round_target(checked, comments)
+        if view["state"] == "MERGED":
+            # マージ後は投稿helperが拒否し、記録を足せない。PR上の記録と食い違う結果を返さない。
+            if posted_record(comments, existing) != checked:
+                raise Stop("external: PR上の記録が渡したno_fix_needed記録と一致しない（無いを含む）ままマージされた")
+        else:
             check_ci(view, repo)
             step = "status posting"
             result["comment"] = poster.upsert(
@@ -189,6 +244,8 @@ def finalize(
         result["outcome"] = "no_fix_needed"
     except Stop as error:
         result["stop_reason"] = str(error)
+        if error.wait_for is not None:
+            result["wait_for"] = error.wait_for
     except poster.records.RecordError:
         result["stop_reason"] = "environment: 状況記録が不正で最終化を開始できない"
     except poster.CommentError:
