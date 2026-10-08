@@ -243,6 +243,25 @@ uv run --project tools/devenv python -m tools.agent_runner \
 プロンプトはファイルから読み、adapter が stdin または依頼ファイルで渡す。
 コマンド引数へ本文を埋め込まない。
 
+### レビュアーの選び方
+
+PR レビュー（workflow `review` の role `inspect`）のレビュアーは固定しない。
+雛形の `[workflows.review.assignments.inspect]` は、指定が無いときの既定値であり、
+性能を評価して決めた順位ではない。
+
+- 依頼ごとに選ぶ: `run --workflow review` に `--assign inspect=claude-opus,codex` を付ける
+- いつも使う構成を変える: 個人設定の同じ節の `agents` を書き換える。
+  個人設定を新しく書く場合は、この節だけ書けば雛形に重なる（配列は置換）
+
+```toml
+[workflows.review.assignments.inspect]
+agents = ["claude-opus", "codex"]
+```
+
+同じ役割に、同じ `model` の agent は並べられない（例: `codex` と `pi-gpt` はどちらも `gpt-6.1-sol`）。
+雛形に無い agent は、個人設定の `[agents.<name>]` に定義してから指定する。
+雛形の既定値を変えても、既存の個人設定には反映されない。
+
 ### 完了・停止・保持
 
 run は各担当の独立した detached worktree を確定済み commit から作り、
