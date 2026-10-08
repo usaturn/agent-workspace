@@ -51,6 +51,18 @@ def checks() -> dict[str, Any]:
     return {"head": HEAD, "commands": [{"argv": ["./scripts/ci/verify-devenv.sh"], "exit_code": 0}]}
 
 
+PUBLIC = "usaturn/maatlog"
+GREEN = {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"}
+FAILED = {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "FAILURE"}
+RUNNING = {"__typename": "CheckRun", "status": "IN_PROGRESS", "conclusion": None}
+
+
+def public_record() -> dict[str, Any]:
+    value = record()
+    value["pr"]["repository"] = PUBLIC
+    return value
+
+
 class FakeGh:
     def __init__(self, *, state: str = "OPEN", repo: str = REPO) -> None:
         self.repo = repo
@@ -70,7 +82,7 @@ class FakeGh:
         self.issue_state = "OPEN"
         self.post_fails = False
         self.issue_fails = False
-        self.move_after_post = False
+        self.after_post: dict[str, Any] = {}
         self.merge_stays_open = False
         self.list_fails = False
 
@@ -92,8 +104,8 @@ class FakeGh:
                 body = json.loads(input_text)["body"]
                 self.comments = [{"id": 99, "body": body, "author_association": "OWNER", "user": {"login": "usaturn"}}]
                 value = {"id": 99, "html_url": self.view["url"] + "#issuecomment-99"}
-                if self.move_after_post:
-                    self.view["headRefOid"] = "2" * 40
+                self.view.update(self.after_post)
+                self.after_post = {}
         elif argv[1:3] == ("pr", "merge"):
             if not self.merge_stays_open:
                 self.view.update(state="MERGED", mergedAt="2026-10-08T06:05:00Z")
@@ -154,29 +166,80 @@ def test_invalid_pr_state_does_not_post_or_merge(condition: str) -> None:
     key, value = {
         "draft": ("isDraft", True),
         "moving": ("headRefOid", "2" * 40),
-        "mergeable": ("mergeable", "UNKNOWN"),
+        "mergeable": ("mergeable", "CONFLICTING"),
         "state": ("state", "CLOSED"),
     }[condition]
     gh.view[key] = value
-    assert mod.finalize(record(), "状況", checks(), runner=gh)["outcome"] == "stopped"
+    result = mod.finalize(record(), "状況", checks(), runner=gh)
+    assert result["outcome"] == "stopped" and "wait_for" not in result
     assert gh.writes() == []
 
 
 @pytest.mark.parametrize(
     "rollup",
     [
-        [],
-        [{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "FAILURE"}],
-        [{"__typename": "CheckRun", "status": "IN_PROGRESS", "conclusion": None}],
+        [RUNNING],
+        [{"__typename": "CheckRun", "status": "QUEUED", "conclusion": None}],
+        [{"__typename": "StatusContext", "state": "PENDING"}],
+        [{"__typename": "StatusContext", "state": "EXPECTED"}],
+        [GREEN, RUNNING],
     ],
 )
-def test_public_repository_ci_must_be_green(rollup: list[Any]) -> None:
-    gh = FakeGh(repo="usaturn/maatlog")
+def test_public_ci_still_running_waits_and_the_rerun_finalizes(rollup: list[Any]) -> None:
+    gh = FakeGh(repo=PUBLIC)
     gh.view["statusCheckRollup"] = rollup
-    value = record()
-    value["pr"]["repository"] = gh.repo
-    assert mod.finalize(value, "状況", checks(), runner=gh)["outcome"] == "stopped"
+    first = mod.finalize(public_record(), "状況", checks(), runner=gh)
+    assert first["outcome"] == "stopped" and first["wait_for"] == "ci"
+    assert first["stop_reason"].startswith("external:") and gh.writes() == []
+    gh.view["statusCheckRollup"] = [GREEN]
+    second = mod.finalize(public_record(), "状況", checks(), runner=gh)
+    assert second["outcome"] == "no_fix_needed" and "wait_for" not in second
+    assert [call[1:3] for call in gh.writes()] == [("api", "--method"), ("pr", "merge"), ("issue", "close")]
+
+
+@pytest.mark.parametrize(
+    "rollup",
+    [
+        [],
+        [FAILED],
+        [RUNNING, FAILED],
+        [FAILED, RUNNING],
+        [{"__typename": "StatusContext", "state": "ERROR"}],
+    ],
+)
+def test_public_ci_failure_or_absence_stops_without_waiting(rollup: list[Any]) -> None:
+    gh = FakeGh(repo=PUBLIC)
+    gh.view["statusCheckRollup"] = rollup
+    result = mod.finalize(public_record(), "状況", checks(), runner=gh)
+    assert result["outcome"] == "stopped" and "wait_for" not in result
     assert gh.writes() == []
+
+
+def test_unknown_mergeable_waits_and_the_rerun_finalizes() -> None:
+    gh = FakeGh()
+    gh.view["mergeable"] = "UNKNOWN"
+    first = mod.finalize(record(), "状況", checks(), runner=gh)
+    assert first["outcome"] == "stopped" and first["wait_for"] == "mergeable" and gh.writes() == []
+    gh.view["mergeable"] = "MERGEABLE"
+    second = mod.finalize(record(), "状況", checks(), runner=gh)
+    assert second["outcome"] == "no_fix_needed" and second["issues"] == [901]
+
+
+def test_wait_after_post_reruns_by_updating_the_same_comment() -> None:
+    gh = FakeGh()
+    gh.after_post = {"mergeable": "UNKNOWN"}
+    first = mod.finalize(record(), "状況", checks(), runner=gh)
+    assert first["outcome"] == "stopped" and first["wait_for"] == "mergeable"
+    assert [call[3] for call in gh.writes()] == ["POST"]
+    gh.view["mergeable"] = "MERGEABLE"
+    second = mod.finalize(record(), "状況", checks(), runner=gh)
+    assert second["outcome"] == "no_fix_needed" and second["comment"]["action"] == "updated"
+    assert [call[3] if call[1] == "api" else call[1:3] for call in gh.writes()] == [
+        "POST",
+        "PATCH",
+        ("pr", "merge"),
+        ("issue", "close"),
+    ]
 
 
 def test_parent_ci_is_not_required_but_actual_verification_is() -> None:
@@ -195,7 +258,7 @@ def test_comment_rejection_cannot_be_bypassed_with_manual_post() -> None:
 
 def test_moving_head_after_post_is_not_merged() -> None:
     gh = FakeGh()
-    gh.move_after_post = True
+    gh.after_post = {"headRefOid": "2" * 40}
     assert mod.finalize(record(), "状況", checks(), runner=gh)["outcome"] == "stopped"
     assert len(gh.writes()) == 1 and "POST" in gh.writes()[0]
 

@@ -33,10 +33,20 @@ FIELDS = (
     "statusCheckRollup",
     "closingIssuesReferences",
 )
+GREEN_CONCLUSIONS = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
+PENDING_STATUSES = frozenset({"PENDING", "EXPECTED"})
 
 
 class Stop(Exception):
-    """秘密を含まない、具体的な障害。"""
+    """秘密を含まない、具体的な障害。
+
+    wait_for は、待てば解消する状態（ci: 公開CIの実行中・待機中、mergeable: GitHubがマージ可否を計算中）。
+    司令塔が待ってから同じ記録で再実行する。
+    """
+
+    def __init__(self, reason: str, *, wait_for: str | None = None) -> None:
+        super().__init__(reason)
+        self.wait_for = wait_for
 
 
 def check_evidence(checks: Mapping[str, Any], head: str) -> None:
@@ -72,19 +82,27 @@ def check_ci(view: Mapping[str, Any], repo: str) -> None:
     checks = view.get("statusCheckRollup")
     if not isinstance(checks, list) or not checks:
         raise Stop("external: 公開PRのCI結果が無い")
-    passed = False
+    passed = pending = False
     for check in cast(list[Any], checks):
         if not isinstance(check, dict):
             raise Stop("external: CI結果の形式が不明")
         check = cast(dict[str, Any], check)
-        if check.get("__typename") == "CheckRun":
-            if check.get("status") != "COMPLETED" or check.get("conclusion") not in {"SUCCESS", "NEUTRAL", "SKIPPED"}:
-                raise Stop("external: 公開PRのCIが完了・greenになっていない")
+        kind = check.get("__typename")
+        if kind == "CheckRun" and check.get("status") != "COMPLETED":
+            pending = True
+        elif kind == "CheckRun":
+            if check.get("conclusion") not in GREEN_CONCLUSIONS:
+                raise Stop("external: 公開PRのCIに失敗した検査がある")
             passed |= check.get("conclusion") == "SUCCESS"
-        elif check.get("__typename") == "StatusContext" and check.get("state") == "SUCCESS":
+        elif kind == "StatusContext" and check.get("state") in PENDING_STATUSES:
+            pending = True
+        elif kind == "StatusContext" and check.get("state") == "SUCCESS":
             passed = True
         else:
             raise Stop("external: 公開PRのCI状態が成功ではない")
+    # 失敗はすぐ止める。未完了は、全件に失敗が無いときだけ待てば進む停止にする。
+    if pending:
+        raise Stop("external: 公開PRのCIが完了していない（実行中・待機中）", wait_for="ci")
     if not passed:
         raise Stop("external: 公開PRのCIに成功した検査が無い")
 
@@ -96,8 +114,13 @@ def check_view(view: Mapping[str, Any], head: str, *, allow_merged: bool = False
         return
     if view.get("state") != "OPEN":
         raise Stop("external: PRがOPENではない")
-    if view.get("isDraft") is not False or view.get("mergeable") != "MERGEABLE":
-        raise Stop("external: PRがdraftか、マージ可能と確認できない")
+    if view.get("isDraft") is not False:
+        raise Stop("external: PRがdraftになっている")
+    if view.get("mergeable") == "UNKNOWN":
+        # GitHubはbaseが動くとmergeableを非同期に計算し直し、計算前の問い合わせにはUNKNOWNを返す。
+        raise Stop("external: GitHubがマージ可否を計算中（mergeable=UNKNOWN）", wait_for="mergeable")
+    if view.get("mergeable") != "MERGEABLE":
+        raise Stop("external: PRがマージ可能ではない")
 
 
 def closing_issues(view: Mapping[str, Any], repo: str) -> list[int]:
@@ -189,6 +212,8 @@ def finalize(
         result["outcome"] = "no_fix_needed"
     except Stop as error:
         result["stop_reason"] = str(error)
+        if error.wait_for is not None:
+            result["wait_for"] = error.wait_for
     except poster.records.RecordError:
         result["stop_reason"] = "environment: 状況記録が不正で最終化を開始できない"
     except poster.CommentError:
