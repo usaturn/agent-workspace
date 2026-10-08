@@ -6,9 +6,9 @@
 ## 時間予算
 
 - 規定値は全体 45 分、調査終了は開始 40 分、確定・保存・後片付けの予約枠は 5 分である。
-- 調査の絶対期限は `research_deadline = 開始時刻 + 全体予算 − 予約枠` とする。ユーザーが明示的に別の予算を指定した場合だけ開始時に置き換え、途中で自動延長しない。
+- 調査の絶対期限は `research_deadline = 開始時刻 + 全体予算 − 予約枠`。非対話では実requestの残り期限を全体予算の上限にも使う。ユーザーまたはcallerが明示した予算は開始時に確定し、途中で延長しない。
 - 5 分以下の指定では新規調査を開始せず、限定結果または開始不能理由を返す。
-- 開始時刻は最初の PR API 呼び出しより前に UTC と epoch 秒で取得し、シェルの変数が次回呼び出しにも残ると仮定せず、取得した値をセッションの進捗記録に保持する。進捗記録は当該レビューを実行するセッションの応答本文へ逐次記し、save 時に draft の `Review timing` へ転記する。
+- 開始時刻は最初の PR API 呼び出しより前に UTC と epoch 秒で取得し、シェルの変数が次回呼び出しにも残ると仮定せず、取得した値をセッションの進捗記録に保持する。予算・調査期限・phase・委譲状態は進捗とdraftのReview coverageへ記す。開始UTCと経過のv2実測はprepare/completeが同じ値でReview timingと候補へ記録する。非対話の最終応答はJSONだけにする。
 
 ```bash
 REVIEW_STARTED_EPOCH=$(date -u +%s)
@@ -32,9 +32,9 @@ RESEARCH_DEADLINE_EPOCH=$((REVIEW_DEADLINE_EPOCH - REVIEW_FINALIZE_SECONDS))
 
 ## 規模判定
 
-- 規模は最初の `PR_JSON` の取得項目へ `additions,deletions,changedFiles` を追加して得る。取得済み情報を利用し、規模だけのための API 往復を増やさない。
-- `additions + deletions` と `changedFiles` を使う。diff の表示行数（ヘッダー、コンテキストを含む）とは区別する。
-- 差分取得直後の HEAD 確認で同じ HEAD と対応付ける。空値や取得失敗、不一致は 0 にせず、小規模とみなさない。
+- prepareが固定したbaseからreviewed_headまでの `git diff --numstat` と `--name-only` を使う。指定commitの規模にlive PR APIの現在headの規模を混ぜない。規模だけのAPI往復を増やさない。
+- 追加行数+削除行数と変更ファイル数を使う。diffのヘッダーやcontext行と区別する。
+- 不明・取得失敗・binaryの数値でない表示は0にせず、小規模とみなさない。PR headとworktree commitの整合はprepare/completeが検査する。
 - 変更量 300 行以下、変更ファイル 3 個以下の両方を満たせば既定は本体のみとする。片方を超えても自動委譲しない。
 - バイナリ差分、規模不明、セキュリティ・データ破壊・互換性に関わる変更は行数だけで軽量判定しない。それでも委譲は必須ではない。
 
@@ -71,7 +71,7 @@ RESEARCH_DEADLINE_EPOCH=$((REVIEW_DEADLINE_EPOCH - REVIEW_FINALIZE_SECONDS))
 - 順序は新規調査終了 → 特定した委譲への停止要求 → 停止確認 → 結果の確定 → save → cleanup とする。期限超過後にユーザーへ継続判断を求めず、取得済み根拠で保存へ進む。遅れて届いた結果を理由に調査を再開しない。
 - 残った候補は未検証として整理し、取得済み根拠の範囲で保存へ進む。
 - 停止要求を送っただけで停止完了とは扱わない。実行中の委譲が WT を使っている場合は削除しない。
-- 停止確認は最大 30 秒を目安に 1 回行い、確認不能なら打ち切る。停止確認不能なら cleanup を省略する。既存の保存条件を満たす限定結果の保存は妨げない。残った委譲 ID、停止状態、WT とセッションの完全パスを報告し、このターンを終了する。後続の dependent work を起動しない。無期限に待つことも手動の強制削除もしない。
+- 停止確認は最大30秒を目安に1回。確認不能なら打ち切り、WTを使うworkerのためcomplete/cleanupを呼ばずfailで残存ID・停止状態・WT/セッション/draftの完全パスを返す。既に保存した限定結果は残すが、停止未確認をcleanup成功にしない。後続の依存作業を起動せず、無期限待機や手動の強制削除もしない。
 - 既存の保存拒否条件（HEAD 不一致、destination 変更など）は予算より優先する。拒否時は上書きせず、エラーと保存前 draft の場所を報告する。
 - 停止機能が実際には使えなかった場合は例外終了として記録し、時間制御成功とは扱わない。
 
@@ -89,7 +89,7 @@ RESEARCH_DEADLINE_EPOCH=$((REVIEW_DEADLINE_EPOCH - REVIEW_FINALIZE_SECONDS))
 - `Review coverage` は読んだ範囲、読めなかった範囲、実行検証、未実施の検証、委譲状態と省略・中断理由を持つ。読めなかった範囲・未実施の検証がなければそれぞれ「なし」と書く。省略しない。
 - `Unverified candidates` は位置、具体的な疑い、確認済み根拠、不足根拠、次の確認方法を持つ。なければ「なし」と書く。省略しない。
 - `Pending previous findings` は過去 ID、タイトル、元 Severity、検出時 HEAD、前回内容と根拠、今回未確認の理由を持つ。該当なしなら省略可。
-- `Review timing` は開始 UTC、全体予算、調査期限、draft 時点経過、phase 内訳、委譲時刻・状態、超過理由を持つ。委譲しなければ委譲時刻・状態は「委譲なし」、超過がなければ超過理由は「超過なし」と書く。省略しない。save/cleanup は本文確定後のため、その実測と全体時間は最終応答で報告する。
+- `Review timing` はcompleteが候補と同じv2開始/終了UTC・経過秒・waiting_secondsとprovenanceを自動生成する。未観測の待ちはnull。全体予算・調査期限・phase内訳・委譲状態・超過理由はcoverageに残す（委譲なし・超過なしも明示）。save/cleanupは本文確定後のため、payloadのsave_seconds/cleanup_seconds/total_secondsで別に報告する。
 
 Merge recommendation の判定順は次に固定する。
 
@@ -99,7 +99,7 @@ Merge recommendation の判定順は次に固定する。
 
 補助委譲を省略・中断しただけで、本体が必要範囲を確認済みなら判定を悪化させない。件数表は引き続き active findings のみで計算する。Decided findings（判断の記録で対応しないと判断済みの指摘）は件数・判定に数えない。
 
-時間切れでも HEAD チェックやフィンガープリント検証を飛ばさない。停止確認不能のときだけ cleanup を省略する限定条件であり、helper が失敗した場合の既存停止規則は保持する。最終応答には save/cleanup の結果と経過・全体実時間を載せ、保存済みレビューを後から直接書き換えない。
+時間切れでもHEAD/fingerprint検査を飛ばさない。停止確認不能でworkerがWTを使う場合はcomplete/cleanupを呼ばず、通常入口のfailで停止状態・残存パスを返す。helperの拒否も手で代行しない。最終JSONへsave/cleanup結果と実測を載せ、保存済みレビューを後から直接書き換えない。
 
 ## 計測
 

@@ -12,10 +12,11 @@ from typing import Any
 
 import pytest
 
+from tools.review_triage.inputs import load_reviews
+from tools.review_triage.models import Repository
+
 REPO_ROOT = Path(__file__).resolve().parents[4]
 AGENTS_SKILL = REPO_ROOT / ".agents/skills/pr-review/SKILL.md"
-CLAUDE_SKILL = REPO_ROOT / ".claude/skills/pr-review/SKILL.md"
-DEVIN_SKILL = REPO_ROOT / ".devin/skills/pr-review/SKILL.md"
 EVIDENCE_REFERENCE = REPO_ROOT / ".agents/skills/pr-review/references/evidence.md"
 RECORDS_FORMAT = REPO_ROOT / ".agents/review-records.md"
 EVALS = REPO_ROOT / ".agents/skills/pr-review/evals"
@@ -51,21 +52,13 @@ def referenced_paths(skill: Path) -> list[Path]:
     return links + toplevel
 
 
-# 一本化（#568）までは 3 つの版が別のファイルで、相対リンクと helper のパスもそれぞれ違う。
-@pytest.mark.parametrize("skill", [AGENTS_SKILL, CLAUDE_SKILL, DEVIN_SKILL])
-def test_referenced_paths_exist(skill: Path) -> None:
-    paths = referenced_paths(skill)
+def test_referenced_paths_exist() -> None:
+    # 配置・リンクは共通layout検査で保証する。ここでは実体と参照文書の入口だけを確かめる。
+    documents = [AGENTS_SKILL, *sorted((AGENTS_SKILL.parent / "references").glob("*.md"))]
+    paths = [path for document in documents for path in referenced_paths(document)]
     assert paths
     missing = [str(path) for path in paths if not path.exists()]
     assert missing == []
-
-
-def test_devin_skill_interpolates_only_target_line() -> None:
-    content = read(DEVIN_SKILL)
-    # Devin CLI interpolates $ARGUMENTS and $1-$9 in the skill body. Only the
-    # target-PR line may carry $ARGUMENTS, and no positional token may appear.
-    assert content.count("$ARGUMENTS") == 1
-    assert re.search(r"\$[1-9]", content) is None
 
 
 def _load_module(name: str, path: Path) -> ModuleType:
@@ -261,6 +254,53 @@ def test_output_template_keeps_the_parts_that_code_reads() -> None:
     assert history_rows
     assert [cell.strip() for cell in history_rows[0].strip("|").split("|")] == ["Reviewed at (UTC)", "HEAD", "Mode"]
     assert "### U-<n>:" in template
+
+
+@pytest.mark.parametrize("mode_index", [0, 1])
+def test_output_history_modes_can_be_recorded_for_commit_reviews(tmp_path: Path, mode_index: int) -> None:
+    # テンプレートの選択肢を実際の読解・判断記録へ渡す。文言の一致ではなく後続処理の互換性を守る。
+    template = output_template(read(AGENTS_SKILL))
+    history = template.split("\n## Review history\n", 1)[1].split("\n## Summary\n", 1)[0]
+    row = [line for line in history.splitlines() if line.startswith("|")][-1]
+    modes = row.strip("|").split("|")[-1].split("/")
+    mode = modes[mode_index].strip()
+    head = "a" * 40
+    rendered = template.split("\n## Summary\n", 1)[0].replace(row, row.rsplit("|", 2)[0] + f"| {mode} |")
+    for placeholder, value in {
+        "<N>": "593",
+        "<12文字のshort-sha>": head[:12],
+        "<YYYY-MM-DD>": "2026-10-07",
+        "<RFC3339 UTC>": "2026-10-07T00:00:00Z",
+    }.items():
+        rendered = rendered.replace(placeholder, value)
+    review_file = f"test-reviewer-commit-{head}"
+    (tmp_path / f"{review_file}.md").write_text(rendered, encoding="utf-8")
+    batch = load_reviews(tmp_path, repository=Repository.PARENT, reviewed_head=head)
+    assert not batch.anomalies
+    latest = batch.files[0].history[-1]
+    records = _load_module("review_records_for_history", REVIEW_RECORDS_SCRIPT)
+    record = {
+        "schema": records.SCHEMA_ID,
+        "pr": {"repository": "usaturn/maatlog-poc", "number": 593},
+        "round": 1,
+        "reviewed_head": head,
+        "recorded_at": latest.reviewed_at,
+        "planner": {"model": "test-planner", "runtime": "pi", "agent_id": "test-planner"},
+        "seats": [
+            {
+                "review_file": review_file,
+                "model": "test-reviewer",
+                "runtime": "pi",
+                "file_head": latest.head,
+                "mode": latest.mode,
+                "rerun": True,
+                "merge_recommendation": "Approve",
+            }
+        ],
+        "decisions": [],
+        "outcome": "no_fix_needed",
+    }
+    assert records.validate_record(record) == record
 
 
 def test_evidence_reference_examples_do_not_write_bytecode_into_the_worktree() -> None:
