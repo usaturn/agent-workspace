@@ -36,9 +36,9 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 ```
 
 - 保存先のパスは、短く書くとき `findings/<model>-<HEAD 先頭 12 文字>.json`、`verified/<HEAD 先頭 12 文字>.json`、`verified/<修正後 HEAD 先頭 12 文字>.fix-check.json`、`verified/<修正後 HEAD 先頭 12 文字>.statement-candidates.json`、`verified/<HEAD 先頭 12 文字>.planning.json` と書く。
-- 直下には `<model>.md` 以外のファイルを置かない。PR 修正ループの成果物の監視（`tools/herdr_pr_review/artifacts.py`）と `tools/review_triage` は直下の `*.md` だけを読むので、`findings/`・`verified/` は loop の動きを変えない（`review_triage` は 2 つのディレクトリを読み飛ばした項目として数える）。
+- 直下には `<model>.md` 以外のファイルを置かない。旧 PR 修正ループの成果物の監視（`tools/herdr_pr_review/artifacts.py`。#571 で削除）と `tools/review_triage` は直下の `*.md` だけを読むので、`findings/`・`verified/` はその動きを変えない（`review_triage` はディレクトリを読み飛ばした項目として数える）。新しい PR 修正ループは、自分の記録（ロック・run・サイクル）を `loop/` の下に置く（形式は `.agents/skills/pr-review-fix-loop/references/records.md`）。
 - 候補一覧はサイクルごとに別のファイルになる（HEAD が名前に入る）。レビューファイルは今までどおり上書きする。
-- 旧配置（親の PR は `reviews/#<PR>-<ブランチ>/`、公開側の PR は `public/reviews/#<PR>-<ブランチ>/`）は移さずに残す。中の `findings/`・`verified/` の形は同じで、明示したパスでだけ読む。PR 修正ループは当面、旧配置（`--repo` の checkout の `reviews/#<PR>-<ブランチ>/`）に保存する。
+- 旧配置（親の PR は `reviews/#<PR>-<ブランチ>/`、公開側の PR は `public/reviews/#<PR>-<ブランチ>/`）は移さずに残す。中の `findings/`・`verified/` の形は同じで、明示したパスでだけ読む。旧 PR 修正ループ（#571 で削除）は旧配置（`--repo` の checkout の `reviews/#<PR>-<ブランチ>/`）に保存していた。新しい PR 修正ループは、通常の pr-review と同じ `reviews/<owner>/<repo>/#<PR>-<ブランチ>/` を使う。
 
 ## 3. 共通の項目と値
 
@@ -820,7 +820,7 @@ uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" stats 
 
 ## 8. 互換と、形式を変えるとき
 
-- 候補一覧の無いレビュアー（旧形式、PR 修正ループ、JSON を保存できなかったとき）は、review-verify が `from-markdown` で読み、`inputs[].input_kind` を `markdown` にする。
-- PR 修正ループ（`LOOP_CONTEXT_V1=`）は、このファイルを作らず、読まない。loop への組み込みは別の Issue で扱う。
+- 候補一覧の無いレビュアー（旧形式、旧 PR 修正ループ、JSON を保存できなかったとき）は、review-verify が `from-markdown` で読み、`inputs[].input_kind` を `markdown` にする。
+- 旧 PR 修正ループ（`LOOP_CONTEXT_V1=`。#571 で削除）は、この文書の形式のファイルを作らず、読まなかった。新しい PR 修正ループ（#570）のレビュアーは通常の pr-review で候補一覧を作り、各サイクルの計画は review-fix-planning が確認済みの一覧と工程の記録を作る。
 - 新規の candidates / verified / planning は v2 にし、3.1節の識別情報を必須にする。既存 v1 は無変換で読み、検査条件も維持する。`from-markdown` は旧資料の読み取りなので v1、`statement-candidates` の出力も v1 のまま。スキルが新規項目を書く変更は #562 / #568 / #569 が担当する。知らない版は拒否する。
 - 記入例を変えたら `.agents/scripts/tests/test_review_findings.py` を実行する。
