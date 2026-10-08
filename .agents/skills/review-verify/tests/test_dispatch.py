@@ -6,6 +6,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Callable
@@ -751,3 +752,185 @@ def test_main_names_an_unresolvable_revision(
     verification_input["from"] = "0" * 40
     assert dispatch.main(main_argv(tmp_path, verification_input)) == 2
     assert "repository/from/to cannot be resolved" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("location", ["ignored", "outside"])
+@pytest.mark.parametrize("mutation", ["create", "overwrite", "delete", "rename", "chmod", "symlink"])
+@pytest.mark.parametrize("valid_payload", [True, False])
+def test_review_directory_changes_are_rejected_before_publishing(
+    dispatch: Any,
+    scenario: Scenario,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    location: str,
+    mutation: str,
+    valid_payload: bool,
+) -> None:
+    if location == "ignored":
+        scenario.review_dir = scenario.root / "reviews/probe"
+        scenario.review_dir.mkdir(parents=True)
+        (scenario.root / ".git/info/exclude").write_text("/reviews/\n")
+        scenario.request["review_dir"] = str(scenario.review_dir)
+    target = scenario.review_dir / "previous\nresult.json"
+    if mutation != "create":
+        target.write_text("previous accepted contents")
+    payload = scenario.payload() if valid_payload else {"invalid": True}
+    actions = {
+        "create": "p.write_text('unvalidated contents')",
+        "overwrite": "p.write_text('unvalidated contents')",
+        "delete": "p.unlink()",
+        "rename": "p.rename(p.with_name('moved.json'))",
+        "chmod": "p.chmod(0o700)",
+        "symlink": "p.unlink(); p.symlink_to('missing')",
+    }
+
+    class MutatingAdapter(PayloadAdapter):
+        def prepare(self, context: AdapterContext) -> LaunchSpec:
+            spec = super().prepare(context)
+            argv = list(spec.argv)
+            argv[2] = argv[2].replace("receipt={", f"p=pathlib.Path({str(target)!r}); {actions[mutation]}; receipt={{")
+            return LaunchSpec(tuple(argv), spec.stdin, spec.env)
+
+    code = dispatch.main(
+        main_argv(tmp_path, scenario.request, "probe"), adapter_loader=loader_for(MutatingAdapter(payload))
+    )
+    output = json.loads(capsys.readouterr().out)
+    assert code == 1
+    assert output["state"] == "success"
+    assert output["outside_changes"] == []
+    assert "previous\nresult.json" in output["review_changes"]
+    run_dir = Path(output["artifact_dir"])
+    assert accept(dispatch, run_dir) == 1
+    error = capsys.readouterr().err
+    assert len(error.strip().splitlines()) == 1
+    assert "previous\\nresult.json" in error
+    assert not (scenario.review_dir / "verified").exists()
+    # 観測だけで書込み元を断定しない。他セッションの更新を自動削除・復元しない。
+    if mutation in {"create", "overwrite"}:
+        assert target.read_text() == "unvalidated contents"
+
+
+def test_accept_checks_changes_since_dispatch_even_with_an_invalid_payload(
+    dispatch: Any, scenario: Scenario, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_dir = run_external(dispatch, scenario, tmp_path, {"invalid": True})
+    path = scenario.review_dir / "late.json"
+    path.write_text("late change")
+    assert accept(dispatch, run_dir) == 1
+    assert "late.json" in capsys.readouterr().err
+    assert not (scenario.review_dir / "verified").exists()
+    assert path.read_text() == "late change"
+
+
+def test_unchanged_existing_results_and_temporary_probe_outputs_are_allowed(
+    dispatch: Any, scenario: Scenario, tmp_path: Path
+) -> None:
+    previous = scenario.review_dir / "verified/previous.json"
+    previous.parent.mkdir()
+    previous.write_text("previous accepted contents")
+    probe = tmp_path / "generated.txt"
+    run_dir = run_external(dispatch, scenario, tmp_path, scenario.payload(), touch=probe)
+    saved = json.loads((run_dir / "dispatch.json").read_text())
+    assert saved["review_changes"] == []
+    assert accept(dispatch, run_dir) == 0
+    assert previous.read_text() == "previous accepted contents"
+    assert probe.read_text() == "x"
+
+
+@pytest.mark.parametrize("entry", ["review_dir", "verified"])
+def test_symlink_publication_directories_are_rejected_without_writing_referents(
+    dispatch: Any, scenario: Scenario, tmp_path: Path, entry: str
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if entry == "review_dir":
+        scenario.review_dir.rmdir()
+        scenario.review_dir.symlink_to(outside, target_is_directory=True)
+    else:
+        (scenario.review_dir / "verified").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError):
+        dispatch.dispatch(config("probe"), scenario.request, tmp_path / "run")
+    assert list(outside.iterdir()) == []
+    assert not (tmp_path / "run").exists()
+
+
+def test_accept_rejects_a_late_verified_directory_symlink(dispatch: Any, scenario: Scenario, tmp_path: Path) -> None:
+    run_dir = run_external(dispatch, scenario, tmp_path, scenario.payload())
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (scenario.review_dir / "verified").symlink_to(outside, target_is_directory=True)
+    assert accept(dispatch, run_dir) == 1
+    assert list(outside.iterdir()) == []
+
+
+def test_dispatch_does_not_read_the_review_directory_without_stop_confirmation(
+    dispatch: Any, scenario: Scenario, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot = dispatch.snapshot_review
+    workflow = dispatch.run_workflow
+    calls = 0
+
+    def count_snapshot(root: Path) -> dict[str, str]:
+        nonlocal calls
+        calls += 1
+        return snapshot(root)
+
+    def unconfirmed(*args: Any, **kwargs: Any) -> Any:
+        batch = workflow(*args, **kwargs)
+        batch.results[0].attempts[-1].stop_confirmed = False
+        batch.state = "failed"
+        return batch
+
+    monkeypatch.setattr(dispatch, "snapshot_review", count_snapshot)
+    monkeypatch.setattr(dispatch, "run_workflow", unconfirmed)
+    result = dispatch.dispatch(
+        config("probe"),
+        scenario.request,
+        tmp_path / "run",
+        adapter_loader=loader_for(PayloadAdapter(scenario.payload())),
+    )
+    assert calls == 1
+    assert result["review_changes"] is None
+    assert accept(dispatch, Path(result["batch"]["artifact_dir"])) == 1
+    assert calls == 1
+
+
+def test_unavailable_review_audit_never_means_unchanged(
+    dispatch: Any,
+    scenario: Scenario,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    snapshot = dispatch.snapshot_review
+    calls = 0
+
+    def unavailable_after_launch(root: Path) -> dict[str, str]:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise OSError("private contents must not reach stderr")
+        return snapshot(root)
+
+    monkeypatch.setattr(dispatch, "snapshot_review", unavailable_after_launch)
+    code = dispatch.main(main_argv(tmp_path, scenario.request, "probe"), adapter_loader=loader_for(ReceiptAdapter()))
+    output = json.loads(capsys.readouterr().out)
+    assert code == 1
+    assert output["review_changes"]
+    assert accept(dispatch, Path(output["artifact_dir"])) == 1
+    error = capsys.readouterr().err
+    assert "private contents" not in error
+    assert not (scenario.review_dir / "verified").exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read directories regardless of their permissions")
+def test_initial_snapshot_cannot_silently_skip_an_unreadable_subdirectory(dispatch: Any, scenario: Scenario) -> None:
+    hidden = scenario.review_dir / "hidden"
+    hidden.mkdir()
+    (hidden / "previous.json").write_text("previous accepted contents")
+    hidden.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            dispatch.snapshot_review(scenario.review_dir)
+    finally:
+        hidden.chmod(0o700)

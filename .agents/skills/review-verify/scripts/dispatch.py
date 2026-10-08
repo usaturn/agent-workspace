@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 from collections.abc import Callable, Mapping
@@ -156,6 +157,62 @@ def time_limits(started: datetime, deadline_seconds: int) -> dict[str, Any]:
     }
 
 
+def check_review_directories(root: Path) -> None:
+    """保存入口そのもののリンクは、呼び出し側の保存先外へ書くので拒否する。"""
+    if root.is_symlink() or (root / "verified").is_symlink():
+        raise ValueError("review_dir and verified must not be symlinks")
+
+
+def snapshot_review(root: Path) -> dict[str, str]:
+    """Gitignore や repository の境界によらず保存先を観測する。内容とリンク参照先は保存しない。"""
+
+    def inaccessible(error: OSError) -> None:
+        raise error
+
+    try:
+        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return {}
+    entries: dict[str, str] = {}
+    try:
+        for directory, dirs, files, directory_fd in os.fwalk(
+            ".", dir_fd=root_fd, follow_symlinks=False, onerror=inaccessible
+        ):
+            relative = Path(directory)
+            entries[str(relative)] = str(os.fstat(directory_fd).st_mode)
+            for name in dirs + files:
+                info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                value = ""
+                if stat.S_ISLNK(info.st_mode):
+                    value = hashlib.sha256(os.fsencode(os.readlink(name, dir_fd=directory_fd))).hexdigest()
+                elif stat.S_ISREG(info.st_mode):
+                    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+                    with os.fdopen(fd, "rb") as stream:
+                        current = os.fstat(stream.fileno())
+                        if not stat.S_ISREG(current.st_mode) or (current.st_dev, current.st_ino) != (
+                            info.st_dev,
+                            info.st_ino,
+                        ):
+                            raise OSError("review entry changed during snapshot")
+                        digest = hashlib.sha256()
+                        while chunk := stream.read(65536):
+                            digest.update(chunk)
+                        value = digest.hexdigest()
+                entries[str(relative / name)] = f"{info.st_mode}:{value}"
+    finally:
+        os.close(root_fd)
+    return entries
+
+
+def review_changes(root: Path, before: dict[str, str]) -> list[str]:
+    """監査不能も無変更とはしない。観測値から書込み元を断定せず、後片付けもしない。"""
+    try:
+        after = snapshot_review(root)
+    except OSError:
+        return ["<review snapshot unavailable>"]
+    return sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+
+
 def dispatch(
     config: Config,
     request: Mapping[str, Any],
@@ -181,6 +238,9 @@ def dispatch(
     verified = cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
     if verified.get("kind") != "verified":
         raise ValueError("verified_file must contain a verified document")
+    review_dir = Path(data.review_dir)
+    check_review_directories(review_dir)
+    review_snapshot = snapshot_review(review_dir)
     # sha256sumと一致するよう、ファイルのバイト列からhashを求め、promptにはそのバイト列を読んだ本文を入れる。
     raw_skill = SKILL.read_bytes()
     body = raw_skill.decode("utf-8")
@@ -243,6 +303,12 @@ def dispatch(
         "skill": skill,
         "time_limits": limits,
         "verifier": observed_verifier(batch, config, skill),
+        "review_snapshot": review_snapshot,
+        "review_changes": (
+            review_changes(review_dir, review_snapshot)
+            if all(attempt.stop_confirmed for result in batch.results for attempt in result.attempts)
+            else None
+        ),
     }
     # selfにも実際の作業指示を渡す。検証結果や実測identityを捏造しない。
     if batch.state == "self":
@@ -302,8 +368,8 @@ def read_dispatch(run_dir: Path) -> dict[str, Any]:
     return cast(dict[str, Any], raw)
 
 
-def final_payload(batch: Mapping[str, Any]) -> dict[str, Any]:
-    """外部担当の結果が受け取れる状態か（成功・停止確認・checkout 無変更）を確かめ、最後の payload を返す。"""
+def check_batch(batch: Mapping[str, Any]) -> None:
+    """停止確認前には保存先も読み直さない。"""
     if batch.get("state") != "success":
         raise AcceptError(f"batch state is {batch.get('state')}, not success")
     attempts = [attempt for result in batch["results"] for attempt in result["attempts"]]
@@ -311,6 +377,10 @@ def final_payload(batch: Mapping[str, Any]) -> dict[str, Any]:
         raise AcceptError("an attempt did not confirm its stop")
     if batch.get("outside_changes"):
         raise AcceptError("a checkout registered before the run was changed")
+
+
+def final_payload(batch: Mapping[str, Any]) -> dict[str, Any]:
+    """検査済み batch の最後の payload の形式を確かめる。"""
     payload: object = batch["results"][0]["attempts"][-1].get("payload")
     if not isinstance(payload, dict):
         raise AcceptError("payload must be an object with exactly verified and inventory objects")
@@ -354,12 +424,29 @@ def accept(run_dir: Path) -> dict[str, str]:
         batch = cast(Mapping[str, Any], saved["batch"])
         data = FixInput.model_validate(saved["request"])
         observed = saved["verifier"]
+        before = saved["review_snapshot"]
     except KeyError, ValidationError:
-        raise AcceptError("dispatch.json lacks batch, request or verifier", 2) from None
-    payload = final_payload(batch)
+        raise AcceptError("dispatch.json lacks batch, request, verifier or review_snapshot", 2) from None
+    check_batch(batch)
     review_dir = Path(data.review_dir)
     if not review_dir.is_dir():
         raise AcceptError("review_dir does not exist", 2)
+    if not isinstance(before, dict) or any(
+        not isinstance(key, str) or not isinstance(value, str)
+        for key, value in cast(dict[object, object], before).items()
+    ):
+        raise AcceptError("dispatch.json has an invalid review_snapshot", 2)
+    changes = review_changes(review_dir, cast(dict[str, str], before))
+    if changes:
+        raise AcceptError(
+            "review_dir changed; do not treat these paths as previously accepted results: "
+            + json.dumps(changes, ensure_ascii=True)
+        )
+    try:
+        check_review_directories(review_dir)
+    except ValueError:
+        raise AcceptError("review_dir and verified must not be symlinks") from None
+    payload = final_payload(batch)
     findings = load_review_findings()
     inventory = cast(dict[str, Any], payload["inventory"])
     check_inventory(findings, data, inventory)
@@ -427,8 +514,18 @@ def main(argv: list[str] | None = None, *, adapter_loader: Callable[[str], Adapt
         return 2
     batch = result["batch"]
     outside = batch["outside_changes"]
-    print(json.dumps({"state": batch["state"], "artifact_dir": batch["artifact_dir"], "outside_changes": outside}))
-    return 0 if batch["state"] in ("self", "success") and not outside else 1
+    changes = result["review_changes"]
+    print(
+        json.dumps(
+            {
+                "state": batch["state"],
+                "artifact_dir": batch["artifact_dir"],
+                "outside_changes": outside,
+                "review_changes": changes,
+            }
+        )
+    )
+    return 0 if batch["state"] in ("self", "success") and not outside and changes == [] else 1
 
 
 if __name__ == "__main__":
