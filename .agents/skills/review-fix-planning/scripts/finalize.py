@@ -166,8 +166,9 @@ def finalize(
             if view["state"] != "MERGED":
                 check_ci(view, repo)
                 step = "merge"
+                # loopの最終化と同じmerge commit。squashは祖先関係によるマージ済みの判定で未取り込みに見える。
                 poster.run_gh(
-                    ["pr", "merge", str(pr), "--repo", repo, "--squash", "--match-head-commit", head], runner=active
+                    ["pr", "merge", str(pr), "--repo", repo, "--merge", "--match-head-commit", head], runner=active
                 )
         step = "post-merge confirmation"
         view = poster.view_pr(pr, repo, active, FIELDS)

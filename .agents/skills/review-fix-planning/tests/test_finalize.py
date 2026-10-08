@@ -116,13 +116,19 @@ class FakeGh:
         ]
 
 
-def test_no_fix_result_requires_post_merge_confirmation_and_issue_update() -> None:
-    gh = FakeGh()
-    result = mod.finalize(record(), "## マージ前の状況\n検証済み。追加修正なし。最終化を開始。", checks(), runner=gh)
+@pytest.mark.parametrize("repo", [REPO, "usaturn/maatlog"])
+def test_no_fix_result_requires_post_merge_confirmation_and_issue_update(repo: str) -> None:
+    gh = FakeGh(repo=repo)
+    value = record()
+    value["pr"]["repository"] = repo
+    result = mod.finalize(value, "## マージ前の状況\n検証済み。追加修正なし。最終化を開始。", checks(), runner=gh)
     assert result["outcome"] == "no_fix_needed" and result["issues"] == [901]
     post, merge, issue = gh.writes()
     assert "POST" in post
     assert merge[merge.index("--match-head-commit") + 1] == HEAD
+    # merge commitに固定する。repo-cleanup-after-mergeは祖先関係でマージ済みを判定し、
+    # loopの最終化もmerge commitを使う。方式を変えるときはこのテストも合わせて更新する。
+    assert "--merge" in merge and not {"--squash", "--rebase"} & set(merge)
     assert not {"--admin", "--auto", "--delete-branch"} & set(merge)
     assert issue[1:3] == ("issue", "close")
     assert gh.calls[-1][1:3] == ("issue", "view")
