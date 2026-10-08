@@ -688,7 +688,7 @@ review-fix-planning が、サイクルの最後（状況コメントの投稿の
 | `verified_file` | 入力にした確認済みの一覧（`verified/<12 文字>.json`） |
 | `stages` | `{"decide_seconds", "fix_seconds", "fix_check_seconds": [試すたびの秒数]}`。行っていない工程は null か空の配列 |
 | `fix_checks` | `[{"file": 修正の確認の一覧, "blocking_fixes": push を止めた Fix の数}]` |
-| `outcome` | 判断の記録と同じ値（`awaiting_approval`・`fixes_pushed`・`no_fix_needed`・`stopped_*`） |
+| `outcome` | 新しいplannerは `fixes_pushed`・`no_fix_needed`・`stopped`。旧 `awaiting_approval`・`stopped_*` も判断の記録と同じ整合条件で読む。停止の具体的理由は判断の記録の `stop_reason` に置く |
 | `comment_id` | 投稿した状況コメントの ID。投稿していなければ null |
 
 v2 は `activities` と `rework` も必須にする。既存 `stages` は互換の要約として残すが、v2 の集計は activities だけを使う。

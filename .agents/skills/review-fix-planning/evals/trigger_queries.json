@@ -62,7 +62,7 @@
       "query": "reviews/feat-theme-layout-shell を読んで、指摘を全部そのまま実装して。",
       "should_trigger": true,
       "expected_terms": ["review", "findings"],
-      "notes": "Triggers even when the user asks to implement everything; the skill supplies the triage and approval gate"
+      "notes": "全件実装の依頼でも採否を適用する。包括的委任で名指しN・Hold選択を作らない。通常判断の承認待ちには戻らない"
     },
     {
       "id": "q10",
@@ -83,7 +83,21 @@
       "query": "#300 のレビューを読んで修正計画をたてて。",
       "should_trigger": true,
       "expected_terms": ["review", "plan"],
-      "notes": "Numbered argument selecting a reviews/#<PR>-<branch>/ directory"
+      "notes": "PR番号は親main rootのreviews/<owner>/<repo>/#<PR>-*を解決する。旧配置は明示パスのみ"
+    },
+    {
+      "id": "q13",
+      "query": "#700 のレビュー指摘は全件確認済みで追加修正なし。推奨案で正式検証と最終化まで進めて。",
+      "should_trigger": true,
+      "expected_terms": ["review", "pr"],
+      "notes": "レビュー後の修正不要経路。状況投稿・マージ確認・関連Issue更新までの実確認が必要"
+    },
+    {
+      "id": "q14",
+      "query": "親Issue #564 のSub Issueから、次に着手できる子を選んで。",
+      "should_trigger": false,
+      "expected_terms": [],
+      "notes": "Issueボードの子選択はplanning-parallel-issues。レビュー後の採否・反映ではない"
     }
   ]
 }

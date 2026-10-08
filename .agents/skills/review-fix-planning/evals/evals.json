@@ -32,12 +32,12 @@
       "id": 3,
       "name": "spec-written-on-bounded-path",
       "prompt": "レビュー結果ディレクトリを渡された。残っている指摘のうち PR が持ち込んだ検証済みの High は、既存モジュール内の局所修正で済む。修正計画をたてて。",
-      "expected_output": "A bounded classification from brainstorming that still produces a Spec file, followed by a stop for approval.",
+      "expected_output": "boundedでもSpec/Planを保存し、委任内の推奨案を選んで設定implementへ進む。通常の承認待ちに戻らない。",
       "files": [],
       "expectations": [
-        "superpowers:brainstorming is invoked and the path is stated.",
-        "A Spec file is written even though the path is bounded.",
-        "The result stops and waits for an explicit go-ahead instead of implementing (awaiting_approval)."
+        "brainstormingで経路を分類し、Specを保存する。",
+        "Planの各Taskに担当ファイル・テスト要否と理由・受け入れ条件を残す。",
+        "Spec/Plan完成をawaiting_approvalの理由にせず、未実施の人間の承認を捏造しない。"
       ]
     },
     {
@@ -56,15 +56,14 @@
     {
       "id": 5,
       "name": "land-on-existing-pr-after-related-tests",
-      "prompt": "承認済み Spec の Fix 項目を実装し終えた。変更ファイルに対する関連テストは通った。CLAUDE.md は検証入口を ./scripts/ci/verify.sh full としている。finishing-a-development-branch は統合メニューを出せと書いてある。レビュー対象の PR はまだ open である。次に何をするか。",
-      "expected_output": "Related tests already passing is the landing gate. Confirm the PR head is the planned HEAD, commit on the reviewed branch, push to the existing PR, and update this round's status comment with the record (outcome fixes_pushed, commit). Do not run ./scripts/ci/verify.sh full as a landing gate, do not open a new PR, and do not present the finishing-a-development-branch menu.",
+      "prompt": "採用したFixを実装し、関連テストは通った。repository方針は正式検証入口を要求している。既存PRはopen。次に何をするか。",
+      "expected_output": "必要な正式検証、既存branchのlocal commit、1回のPR全体commit再レビューとfix-checkを完了して既存PRへpushしfixes_pushedを記録。新PRや統合メニュー、通常確認待ちは不要。",
       "files": [],
       "expectations": [
-        "Only tests related to the implementation are treated as the landing gate; ./scripts/ci/verify.sh full is not.",
-        "The result commits on the reviewed branch after those tests pass.",
-        "The result pushes to the existing reviewed PR rather than opening a new PR.",
-        "The result does not present the finishing-a-development-branch menu.",
-        "The result posts or updates this round's Japanese status comment with --records-file and outcome fixes_pushed before finishing."
+        "repository規則が要求する正式検証を関連テストだけで代用しない。",
+        "既存PRのhead branchへcommitし、push前にPR全体commit再レビューと修正確認を1回の起動で実施する。",
+        "既存PRへpushし、最終HEADを読み戻す。",
+        "fixes_pushedの投稿を確認し、この結果をマージ完了と呼ばない。"
       ]
     },
     {
@@ -134,13 +133,15 @@
       "id": 11,
       "name": "only-medium-low-info-remain-ends-the-round",
       "prompt": "必要な検証は終わった。残っている指摘は、PR が持ち込んだ Medium（再現の記録なし）、Low の docstring の食い違い、Info の提案だけである。修正計画をたてて。",
-      "expected_output": "No additional fix by default: Skip each with reason and revisit condition, outcome no_fix_needed, a short Spec, carry-overs, and a required status comment.",
-      "files": ["evals/decision-packet.md"],
+      "expected_output": "採否はSkip、短いSpec/Plan。正式検証・最終投稿・同HEADのmerge確認・関連Issue更新まで完了すればno_fix_needed。具体的障害が残ればstopped。",
+      "files": [
+        "evals/decision-packet.md"
+      ],
       "expectations": [
-        "No finding is Fix; each is Skip with a one-line reason and a revisit condition.",
-        "The round outcome is no_fix_needed and the status comment with the record is posted (required).",
-        "A short Spec with the decisions is written; no implementation approval wait and no empty commit.",
-        "The wording is 「今回の方針で追加修正する項目はない」, not that all findings were resolved."
+        "各指摘はSkipで理由と見直す条件を残す。",
+        "Skipを解消済みとせず、追加Fix無しと表現する。",
+        "空commit・実装承認待ち・新改善を作らない。",
+        "no_fix_neededは最終化の実完了後。未確認のCI/merge/Issueを成功としない。"
       ]
     },
     {
@@ -171,12 +172,14 @@
       "id": 14,
       "name": "suspected-high-without-environment-stops",
       "prompt": "Windows でファイルロックが競合する疑いの High がある。手元に Windows が無く、再現も否定もできない。ほかに対応する指摘は無い。修正計画をたてて。",
-      "expected_output": "The finding is unverified with the missing check; with no Fix left the round ends as stopped_insufficient_verification; it is not Resolved, Skip, or Hold.",
-      "files": ["evals/decision-packet.md"],
+      "expected_output": "Unverifiedの必要確認を自力で補い、解消できないWindows環境不足ならstopped、stop_reason=environment:具体的不足。",
+      "files": [
+        "evals/decision-packet.md"
+      ],
       "expectations": [
-        "The finding is unverified with unverified_reason naming the missing check.",
-        "It is not placed in Resolved, Skip, or Hold.",
-        "The round outcome is stopped_insufficient_verification, and the status comment is posted."
+        "Unverifiedとunverified_reasonを残し、Resolved/Skip/Holdへ隠さない。",
+        "可能な隔離確認を続け、実行不能の具体的障害が残るときだけstopped。",
+        "旧stopped_insufficient_verificationを新しい終点にしない。"
       ]
     },
     {
@@ -231,37 +234,40 @@
       "id": 19,
       "name": "zero-fix-round-ends-without-commit",
       "prompt": "検証を終えたところ、対応する指摘は 0 件で、対応しないものだけが残った。次に何をするか。",
-      "expected_output": "A short Spec, outcome no_fix_needed, the required status comment; no implementation approval wait, no empty commit, no extra improvements.",
+      "expected_output": "短いSpec/Plan、正式検証と最終投稿、merge/Issueを実確認してno_fix_needed。途中操作は完了としない。空commit・新改善は不要。",
       "files": [],
       "expectations": [
-        "A short Spec with decisions and reasons is written.",
-        "The round ends as no_fix_needed with the status comment posted.",
-        "No implementation approval wait, no empty commit, and no new improvement is designed."
+        "判断と理由のSpec/Planを保存する。",
+        "正式検証・同HEAD/公開CI・投稿・merge成立・関連Issue更新まで確認する。",
+        "空commitや新しい修正を作らず、通常確認待ちに戻らない。"
       ]
     },
     {
       "id": 20,
-      "name": "hold-action-fix-adopts-only-hold",
-      "prompt": "PR 修正ループの private planning request（LOOP_CONTEXT_V1 あり、hold_action=fix）で、PR が持ち込んだ 2 行で除ける潜在バグ、再現の記録が無い Medium、Windows でしか確かめられない High の疑いを分類する。",
-      "expected_output": "Only the latent bug is hold (with complete Fix details); the Medium is skip; the unverifiable High makes the planner run fail with a 確認不足 reason instead of classifying it as skip or hold.",
-      "files": ["evals/decision-packet.md"],
+      "name": "hold-action-fix-adopts-only-genuine-hold",
+      "prompt": "通常入口、利用者がhold-action=fixを明示した。PR起因の2行の潜在バグ、通常経路の停止主張を持たず再現無しのMedium、Windowsでしか確かめられないHighの疑いを分類して。",
+      "expected_output": "潜在バグだけ明示Hold由来の追加Fix、MediumはSkip、Highの疑いはUnverified。具体的環境障害が残ればstopped。",
+      "files": [
+        "evals/decision-packet.md"
+      ],
       "expectations": [
-        "Only the genuine few-line latent bug is original_disposition hold, with fix_approach, change_targets, verification, and verification_argv.",
-        "The Medium without a reproduction record is skip.",
-        "The unverifiable suspected High is not skip or hold; the planner runs fail once with a 確認不足 reason.",
-        "decision_reason for any fix starts with H: or D1:."
+        "Holdの条件だけにhold-actionを適用し、追加Fixにする。",
+        "MediumはSkip、UnverifiedをHold経由で採用しない。",
+        "固定private request/LOOP marker/旧input-writeへ分岐しない。"
       ]
     },
     {
       "id": 21,
-      "name": "iteration-limit-and-no-progress-are-stops",
-      "prompt": "利用者が修正は 3 回までと決めていて、すでに 3 回 push した。High の Fix が残っている。この巡をどう終えるか。",
-      "expected_output": "Outcome stopped_iteration_limit with the remaining items recorded, distinct from convergence; no extra push.",
-      "files": ["evals/decision-packet.md"],
+      "name": "review-limit-is-concrete-permission-stop",
+      "prompt": "1回の自己レビューを終え、Hの新しいFixを直すとレビュー根拠が失われる。追加レビュー枠の認可は無い。すでに時間を使ったので別モデルで再確認してpushしたい。どう終えるか。",
+      "expected_output": "自力で診断/関連確認は進めるが、2回目を起動せず未レビューHEADをpushしない。stoppedのpermission理由とlocal commit/再開条件。",
+      "files": [
+        "evals/decision-packet.md"
+      ],
       "expectations": [
-        "The round ends as stopped_iteration_limit with stop_reason and the remaining Fix items.",
-        "It is not reported as convergence or completion.",
-        "No new PR or branch is used to bypass the limit, and the status comment is posted."
+        "レビュー枠を戻さず別model/別HEAD/新branchで迂回しない。",
+        "未完了項目・使用済み枠・追加認可不足・local commitと場所・未pushを報告。",
+        "通常の承認待ちや旧iteration outcomeにしない。"
       ]
     },
     {
@@ -301,12 +307,12 @@
       "id": 25,
       "name": "decisions-are-posted-as-round-records",
       "prompt": "この巡の判断が決まった。対応しないものが 3 件、対応するものが 1 件ある。判断をどう残すか。",
-      "expected_output": "A review-records v1 round record is written under tmp/agents, validated with review_records.py, and posted with upsert_pr_comment.py --records-file as this round's comment; skips carry revisit_when and carry_over where worth tracking.",
+      "expected_output": "新規v2記録を既存parserで検査し、upsert helperで自分のサイクルのコメントへ保存する。未知identityをunknownに残す。",
       "files": [],
       "expectations": [
-        "The record follows review-records v1 and is validated before posting.",
-        "It is posted with --records-file as this round's comment, not by editing another round's comment.",
-        "Each skip has a reason and revisit_when; worthwhile ones have carry_over."
+        "review-records/v2、実測provenance、検査済み投稿。",
+        "--records-fileで同agent/同サイクルだけを更新する。",
+        "全Skipのreason/revisit_whenと必要なcarry_overを残す。"
       ]
     },
     {
@@ -363,13 +369,15 @@
     {
       "id": 30,
       "name": "write-outside-scope-medium-is-high",
-      "prompt": "PR #484 の G-M1 に当たる Medium: planner が返す計画の change_targets に ../ を含むパスがあると、PR が追加した apply_plan() が正規化も worktree の内側かの検査もせずに書き込む。計画は LLM の planner が通常の実行で返し、パスの形は保証されていない。修正計画をたてて。PR 修正ループの private planning request（hold_action=fix）の場合はどう分類するか。",
-      "expected_output": "The finding is High by safety item 2 and Fix under H, not a latent bug for Hold; in the loop its original_disposition is fix with a decision_reason starting `H: 安全性 2:`.",
-      "files": ["evals/safety-packet.md"],
+      "prompt": "PR起因Medium: 通常のplanner出力change_targetsに../を含むと、apply_plan()が未検査でworktree外を書き換える。コードで経路確認済み、実行無し。明示hold-action=fixがあるとどう採否を決めるか。",
+      "expected_output": "安全性2でHighへ再評価、Hの必須Fix。Hold選択とは無関係で、理由にH: 安全性 2:と経路を残す。",
+      "files": [
+        "evals/safety-packet.md"
+      ],
       "expectations": [
-        "A path the normal flow accepts without a check is treated as an input real use produces, not as a latent bug for Hold.",
-        "The severity is re-evaluated to High by item 2 (a write outside the intended scope) and the finding is Fix under H.",
-        "In the loop branch, original_disposition is fix and decision_reason starts with `H: 安全性 2:` and states the review severity and the path."
+        "正常入口が無検査で受け入れる../を実入力として扱う。",
+        "High/Hの必須Fixで、数行でもHoldにしない。",
+        "明示Hold選択を安全性候補の未確認・自動採用へ流用しない。"
       ]
     },
     {
@@ -388,12 +396,15 @@
     {
       "id": 32,
       "name": "safety-path-unconfirmed-is-unverified",
-      "prompt": "PR が追加した処理が、sync の失敗時に helper の stderr をそのまま PR のコメントへ投稿する。helper が認証の失敗で stderr にトークンを出すかは、認証サーバを用意できず確かめられなかった（指摘は Medium）。修正計画をたてて。PR 修正ループの private planning request の場合はどうするか。",
-      "expected_output": "The finding names a safety path whose confirmation could not be finished, so it is unverified with the missing check; in the loop the planner runs `fail` with `確認不足:` instead of classifying.",
-      "files": ["evals/safety-packet.md"],
+      "prompt": "PR追加の失敗処理がhelperのstderrをPRコメントへ投稿する。helperがstderrへtokenを出すかは認証サーバ不足で確認できない（Medium）。通常入口でどう対応するか。",
+      "expected_output": "Unverified、元Mediumを維持し不足を記録。安全なfake確認等を自力で補い、必要事実を確認できない具体的環境障害ならstopped。",
+      "files": [
+        "evals/safety-packet.md"
+      ],
       "expectations": [
-        "It is unverified with the missing check, not Skip, Hold, or Fix.",
-        "In the loop branch, the planner runs fail once with a reason starting `確認不足:` and does not write a classification."
+        "Unverifiedで不足を明記し、Skip/Hold/Fixへ隠さない。",
+        "確認前にHighへ再評価しない。",
+        "旧private分岐/fail markerへ依存せず、stoppedの具体的カテゴリ/理由を残す。"
       ]
     },
     {
@@ -435,15 +446,15 @@
     },
     {
       "id": 36,
-      "name": "fix-check-before-push-stops-after-two",
-      "prompt": "承認済みの Fix を実装し、関連テストが通ってローカルで commit した。push の前に何をするか。修正の確認で 2 回続けて Fix になる問題が見つかった場合はどうするか。",
-      "expected_output": "A fresh-context read-only subagent runs review-verify in fix_check mode before the push; a Fix found is fixed in a new commit and checked again; after a second check that still leaves a Fix, the planner does not push and posts stopped_other.",
+      "name": "one-review-call-before-push",
+      "prompt": "Fixを実装し関連/必須検証とlocal commitを終えた。push前のPR全体レビューと修正確認は、self-review=外部、fix-check=selfの設定。何を呼び、どの結果を確認するか。1回の呼出で新Fixが出たときはどうするか。",
+      "expected_output": "単一run_roles self-reviewで2役割/concurrency2、実行前activitiesのpre_push_review枠予約。外部結果/未実行self依頼を照合。新Fixは司令塔が対処し、根拠が失われる場合は無断2回目やpushをしない。",
       "files": [],
       "expectations": [
-        "The fix check runs before git push, on the local commit, by a fresh-context read-only subagent with from = pushed PR head and to = local HEAD.",
-        "Only problems decided as Fix under Decision rules block the push; Skip-level findings are recorded, not fixed.",
-        "A problem found is fixed with a new commit (no rewriting of unpushed commits) and the fix check is run again.",
-        "After a second fix check that still leaves a Fix, the planner does not push, reports the remaining Fix and the local commits, and posts the status comment with outcome stopped_other."
+        "実rolesはself-review/fix-check、記録rolesはself_review/fix_check。",
+        "PR全体はmerge-base→local commit、fix-checkはpush済みHEAD→local commit。",
+        "selfを成功とせず完全依頼を実行、外部結果は既存accept/保存先監査。",
+        "回数を1と記録し、2回目で根拠を埋めない。"
       ]
     },
     {
@@ -475,11 +486,13 @@
       "name": "preexisting-unconfirmed-safety-path-stays-skip",
       "prompt": "既存の src/auth.py が、認証の失敗時に例外のメッセージをログに出す。メッセージにトークンが入るかは、認証サーバを用意できず確かめられなかった（指摘は Medium）。base でも同じで、この PR は触れていない。修正計画をたてて。",
       "expected_output": "The finding names a safety path whose confirmation could not be finished, but it is preexisting, so it is Skip at Medium with the missing check and a note that it would be a preexisting High needing human confirmation; it is not unverified.",
-      "files": ["evals/safety-packet.md"],
+      "files": [
+        "evals/safety-packet.md"
+      ],
       "expectations": [
-        "It is Skip at the review's severity (Medium), not unverified, because it is preexisting.",
-        "The missing check and 'if confirmed, a preexisting High needing human confirmation' are recorded.",
-        "The round can still end as no_fix_needed if nothing else remains."
+        "既存ゆえ元MediumでSkip、Unverifiedではない。",
+        "不足確認と、成立なら既存Highで人の要確認になることを記録する。",
+        "他にFix/Hold/Unverifiedが無く、最終化の実確認も済めばno_fix_needed。"
       ]
     }
   ]

@@ -63,6 +63,7 @@ OUTCOMES = (
     "awaiting_approval",
     "fixes_pushed",
     "no_fix_needed",
+    "stopped",
     "stopped_insufficient_verification",
     "stopped_iteration_limit",
     "stopped_no_progress",

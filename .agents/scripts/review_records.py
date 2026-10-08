@@ -64,6 +64,7 @@ OUTCOMES = (
     "awaiting_approval",
     "fixes_pushed",
     "no_fix_needed",
+    "stopped",
     "stopped_insufficient_verification",
     "stopped_iteration_limit",
     "stopped_no_progress",
@@ -608,8 +609,14 @@ def _check_outcome(
             problems.add("outcome", "fixes_pushed requires at least one fix decision")
     elif "commit" in record:
         problems.add("commit", "allowed only when outcome is fixes_pushed")
-    stopped = isinstance(outcome, str) and outcome.startswith("stopped_")
-    _conditional_text(problems, "", record, "stop_reason", when=stopped, condition="outcome starts with stopped_")
+    stopped = outcome == "stopped" or isinstance(outcome, str) and outcome.startswith("stopped_")
+    _conditional_text(problems, "", record, "stop_reason", when=stopped, condition="outcome is a stopped result")
+    if outcome == "stopped" and isinstance(reason := record.get("stop_reason"), str):
+        category, separator, detail = reason.partition(":")
+        if category not in {"permission", "environment", "external"} or not separator or not detail.strip():
+            problems.add(
+                "stop_reason", "must be permission/environment/external followed by ': ' and a concrete reason"
+            )
     if outcome == "awaiting_approval" and not states & {"fix", "hold"}:
         problems.add("outcome", "awaiting_approval requires a fix or hold decision")
     if outcome == "no_fix_needed" and states & {"fix", "hold", "unverified"}:
@@ -643,7 +650,7 @@ def validate_record(value: object) -> dict[str, Any]:
     if "planner" in record:
         _check_planner(problems, record["planner"], v2=v2)
     outcome = record.get("outcome")
-    stopped = isinstance(outcome, str) and outcome.startswith("stopped_")
+    stopped = outcome == "stopped" or isinstance(outcome, str) and outcome.startswith("stopped_")
     seats = _check_seats(problems, record["seats"], reviewed_head, stopped=stopped, v2=v2) if "seats" in record else []
     decisions = _check_decisions(problems, record["decisions"]) if "decisions" in record else []
     _check_outcome(problems, record, seats, decisions)
@@ -728,7 +735,7 @@ def check_against(record: Mapping[str, Any], prior: Mapping[str, Any]) -> None:
         listed.add(decision_id)
         states[decision_id] = decision["state"]
         _check_change(problems, f"decisions[{index}]", decision, earlier.get(decision_id), owners)
-    if not str(record["outcome"]).startswith("stopped_"):
+    if record["outcome"] != "stopped" and not str(record["outcome"]).startswith("stopped_"):
         missing = sorted(key for key, entry in earlier.items() if entry["state"] == "fix" and key not in listed)
         if missing:
             problems.add("decisions", "must list every decision whose earlier state is fix: " + ", ".join(missing))
