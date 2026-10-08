@@ -91,7 +91,10 @@ writes = false
 deadline_seconds = 600
 result_shape = "json"
 
-# workflow の割り当て既定値（#565）。review の inspect は #572 が更新する。
+# workflow の割り当て既定値（#565）。
+# review の inspect（レビュアー）は固定しない。依頼ごとに --assign inspect=agent-a,agent-b で選ぶ。
+# いつも使う構成は、個人設定のこの節の agents を書き換える。
+# 下の 4 人は指定が無いときの既定値で、#568・#572 の実機で完走した agent から選んだ。性能の順位ではない。
 [workflows.review.assignments.inspect]
 agents = ["claude-opus", "devin-swe", "pi-deepseek", "pi-gpt"]
 
