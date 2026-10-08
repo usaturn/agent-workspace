@@ -265,6 +265,7 @@ review-verify が書く。サイクルの確認（`mode: "cycle"`）は HEAD ご
 | `pr`・`reviewed_head`・`base` | ○ | `fix_check` では `reviewed_head` は確かめたローカルの HEAD |
 | `fix_check` | `fix_check` で ○ | `{"from": push 済みの PR head, "to": reviewed_head と同じ, "fix_ids": [確かめる Fix]}` |
 | `statement_candidates` | `fix_check` で ○、`cycle` では書かない | 文書の候補への判定（下） |
+| `fix_evidence` | v2 の `fix_check` で ○、v1 は任意、`cycle` では書かない | 列挙した修正の主張と、全変更ファイルの検査への判定（下） |
 | `verifier` | ○ | `{"model", "runtime"}` |
 | `skill`・`timing` | ○ | 4 章と同じ |
 | `inputs` | ○ | 入力にしたレビュアー。`[{"review_file", "model", "runtime", "input_kind": "json"|"markdown", "findings_file": パスか null, "reviewed_head": 12 文字か unknown, "stale": 真偽}]`。`input_kind` が `json` なら `findings_file` が必須。`stale` は対象と違う HEAD をレビューした古いレビュアー |
@@ -303,7 +304,7 @@ v2 の inputs[] は provenance と waiting_seconds も必須。waiting_seconds �
 | --- | --- |
 | `consistent` | 修正後の条件と合っている |
 | `inconsistent` | 修正後の条件と食い違っている |
-| `unrelated` | 修正した条件とは関係がない（同名の別の値など） |
+| `unrelated` | 事実として修正した条件と関係がない（同名の別物など）。「通常の利用ではない」は採否の判断なので、この値の根拠にしない |
 | `unchecked` | 確かめられなかった |
 
 `validate <fix-check.json>` は、同じディレクトリの候補ファイルを読んで次を突き合わせる。候補ファイルが無ければ終了コード 66 で終わる。
@@ -311,6 +312,24 @@ v2 の inputs[] は provenance と waiting_seconds も必須。waiting_seconds �
 - 候補ファイルの全候補が、いずれかの `judgments[].ids` に 1 回ずつ現れる（判定漏れ・重複・存在しない ID を問題にする）。
 - 候補ファイルの `from`・`to` が、`fix_check.from`・`fix_check.to` と一致する。
 - `inconsistent` と判定した候補の `path` は、いずれかの指摘の `statement_sites` に `inconsistent` で載っている。
+
+### 修正の主張と変更ファイルの検査（`fix_evidence`）
+
+`statement-candidates --claims FILE` で固定した主張・変更ファイルを、次の形で全件判定する。新規の writer は v2 を使う。歴史的な v1 に新規欄が無いことは受理するが、主張・ファイル検査が済んだ証拠にはしない。
+
+- `claims`: `[{"id": "C-1", "result": "holds"|"violates"|"unchecked", "basis", "checks": [...], "findings": ["V-1", ...]}]`。
+- `files`: `[{"path", "result": "passed"|"failed"|"not_applicable"|"unchecked", "rule", "basis", "checks": [...], "findings": [...]}]`。
+- `checks` の各行: `{"command", "head": to と同じ完全SHA, "mode": "executed"|"static", "exit_code": 整数かnull, "result", "artifact": 文字列かnull}`。`artifact` は生成したデータ/出力と、確かめた性質・検査述語を特定する。実行コマンドと出力を保存し、実行していない結果を補わない。
+
+生成物 (`artifact`) と挙動 (`behavior`) の主張の `holds` には、終了コード0の `executed` 証拠が必要。生成物では `artifact` も必要で、読解やビルド成功だけで生成物の意味を満たしたことにしない。静的な主張 (`static`) はコミット済みの内容の読解で確かめられる。`holds`/`passed` の checks は空にせず、全件の終了コードを0にする。ファイルの `passed` にも実行証拠が必要。
+
+`holds`/`passed` の `checks` は全件の終了コードが0なので、「不正な入力を0以外の終了コードで拒否する」ような主張は、期待どおりなら0で終わる検査（述語）のコマンドに包んで記録する。`head` は `to` なので、`from` 側での実行は `checks` ではなく `basis` に書く。
+
+`rule` は適用する lint・型検査・ビルドの定義元を示す（ファイル名と節）。規則の本文を写さない。削除されたファイルや適用する検査が無い場合だけ `not_applicable` にし、何を読んでその判断をしたか `basis` に書く。検査コマンドの環境失敗、時間切れ、未読は `unchecked` とし、成功や規則違反に読み替えない。
+
+`validate` は、固定した claims と changed_files が各1回判定され、Fix集合も一致することを検査する。未知ID/パス、重複、判定漏れ、違うHEAD、不十分な実行証拠を拒否する。`violates`/`failed` は `confirmed` の指摘に結び付け、`unchecked` は `coverage.remaining` の `claim:C-1` / `file:<path>` に残す。自然言語の主張をすべて抽出したか、証拠が意味的に十分かは確認担当が確かめる。validate の成功だけでその十分性を証明したことにしない。
+
+条件を狭めた修正は、狭めた後に外れる場面を挙げ、文書の手順をその場面で実行して照合する。実行できなければ文書候補を `unchecked` とし残す。通常の利用か・対応するかは planner が決める。
 
 精度の改善に使う記録（`accuracy`）:
 
@@ -598,7 +617,17 @@ review-verify の修正の確認（`fix_check`）が、`statement-candidates` �
 | `generated_at` | ○ | 書いた時刻（UTC、`YYYY-MM-DDTHH:MM:SSZ`） |
 | `terms` | ○ | 差分から取り出した語 `[{"term", "origins": ["<path>:<line>", ...]}]`。`origins` は語の出どころで、追加行・文脈行は `to` の位置、削除行は `from` の位置（削除される前にあった行）を書く |
 | `common_terms` | ○ | ヒットが多すぎて候補にしなかった語 `[{"term", "count"}]` |
-| `candidates` | ○ | 文書の行の候補 `[{"id": "S-1", "path": "<path>:<line>", "terms": [...], "text"}]`。`id` は `S-1` からの連番。同じ行に複数の語が当たったときは 1 つにまとめる。`text` は行の本文（長いときは切り詰める） |
+| `candidates` | ○ | 文書の行の候補 `[{"id": "S-1", "path": "<path>:<line>", "terms": [...], "text"}]`。`id` は `S-1` からの連番。同じ行に複数の語が当たったときは 1 つにまとめる。`text` は行の本文。200 文字（制御文字を空白にして前後の空白を除いた後）を超える行は、その候補の `terms` の語ごとに最初に一致した位置の前後 80 文字を切り出し、重なる範囲をまとめて行内の順に ` … ` でつなぐ（先頭・末尾が行の端でなければ `… `・` …` を付ける）ので、どの語も `text` に現れる |
+
+`--claims FILE` を付けると、次の3項目も必須の一組として書く。claims入力JSONは `{"fix_ids": [...], "claims": [...]}` のみ。確認担当は Spec の Fix 節（採用する変更・検証）、from..to の commit message、書き足した説明を読み、独立した主張を1件ずつ列挙してこの入力に保存してから判定する。
+
+| キー | 内容 |
+| --- | --- |
+| `fix_ids` | 確かめるFix参照。結果の `fix_check.fix_ids` と集合が一致すること |
+| `claims` | `[{"id": "C-1", "fix_id", "claim", "source", "kind": "artifact"|"behavior"|"static"}]`。IDは重複させず、各Fixに1件以上。sourceはSpec節・commit・追加説明の出典 |
+| `changed_files` | Gitのfrom..toに含まれる全変更パス。削除・renameの旧新パス・テストも含む。`--no-renames --name-only -z` で列挙し、作業ツリーを読まない |
+
+`--claims` が無い既存呼び出しは従来の候補だけを出す。新規v2 fix_checkはこの3項目を持つ候補ファイルでないと検査に通らない。文書・テンプレートの差分から語を増やす拡張は別途扱い、この変更では既存の語の抽出規則を変えない。
 
 - 語の取り出し: `git diff -U3` の差分から取り出す。コードのファイル（テスト・評価・fixture のディレクトリを除く）では、変更行と前後の文脈行から状態名（大文字の識別子）・識別子の形の文字列リテラル・CLI オプションを、変更行だけから識別子らしい語（`_` を含む語、`camelCase` など大文字小文字の混じる語。`.` を含む語は、文字列リテラルとコードスパンから取る場合だけ）を取り出す。文書のファイル（`.md`・`.rst`）では、削除行のコードスパンを取り出す。
 - 検索の範囲: 修正後の HEAD の `.md`・`.rst` から、語が単語として現れる行（語の前後が英数字・`_` でない）を探す。テスト・評価・fixture のディレクトリの文書は除く。

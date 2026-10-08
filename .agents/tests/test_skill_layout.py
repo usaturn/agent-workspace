@@ -15,7 +15,7 @@ RUNTIME_SKILL_DIRS = tuple(
     REPO_ROOT / runtime / "skills" for runtime in (".devin", ".cognition", ".codex", ".cursor", ".grok", ".pi")
 )
 # まだ一本化していないスキル（親 #564 の各子が担当する）。一本化する変更で、ここから外す。
-PENDING = frozenset({"pr-review-fix-loop", "review-fix-planning", "review-verify"})
+PENDING = frozenset({"pr-review-fix-loop", "review-fix-planning"})
 
 
 def skill_names() -> list[str]:

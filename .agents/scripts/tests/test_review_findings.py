@@ -1677,6 +1677,62 @@ def test_statement_candidates_merges_terms_on_the_same_line(tmp_path: Path) -> N
     assert document["candidates"][0]["terms"] == ["LEFT_SIDE", "RIGHT_SIDE"]
 
 
+def test_statement_candidates_keeps_the_excerpt_around_a_term_far_into_a_long_line(tmp_path: Path) -> None:
+    long_line = "前置き" * 100 + " deep_marker_alpha " + "後書き" * 100
+    root = _repo(tmp_path, {"tool.py": "a = 1\n", "README.md": f"{long_line}\n"})
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"tool.py": "a = deep_marker_alpha\n"}, "marker")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    review_findings.validate_document(document)
+    text = document["candidates"][0]["text"]
+    assert "deep_marker_alpha" in text
+    assert text.startswith("… ") and text.endswith(" …")
+    assert len(text) < len(long_line)
+
+
+def test_statement_candidates_keeps_a_short_line_as_it_is(tmp_path: Path) -> None:
+    line = "x" * 100 + " short_marker_beta " + "y" * 81
+    assert len(line) == 200
+    root = _repo(tmp_path, {"tool.py": "a = 1\n", "README.md": f"  {line}  \n"})
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"tool.py": "a = short_marker_beta\n"}, "marker")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    assert document["candidates"][0]["text"] == line
+
+
+def test_statement_candidates_joins_excerpts_of_distant_terms_in_one_long_line(tmp_path: Path) -> None:
+    long_line = "頭" * 40 + " first_marker_gamma " + "中" * 400 + " second_marker_delta " + "尾" * 40 + "終" * 200
+    root = _repo(tmp_path, {"tool.py": "a = 1\n", "README.md": f"{long_line}\n"})
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"tool.py": "a = (first_marker_gamma, second_marker_delta)\n"}, "markers")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    text = document["candidates"][0]["text"]
+    assert document["candidates"][0]["terms"] == ["first_marker_gamma", "second_marker_delta"]
+    assert text.startswith("頭") and text.endswith(" …")
+    first, second = text.split(" … ")[:2], text.split(" … ")[1]
+    assert "first_marker_gamma" in first[0] and "second_marker_delta" in second
+    assert "first_marker_gamma" not in second
+
+
+def test_statement_candidates_merges_overlapping_excerpts(tmp_path: Path) -> None:
+    long_line = "前" * 150 + " near_marker_eps " + "あ" * 30 + " near_marker_zeta " + "後" * 150
+    root = _repo(tmp_path, {"tool.py": "a = 1\n", "README.md": f"{long_line}\n"})
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"tool.py": "a = (near_marker_eps, near_marker_zeta)\n"}, "markers")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    text = document["candidates"][0]["text"]
+    assert text.count(" … ") == 0
+    assert "near_marker_eps" in text and "near_marker_zeta" in text
+
+
 def test_statement_candidates_does_not_count_a_term_inside_a_longer_word(tmp_path: Path) -> None:
     root = _repo(tmp_path, {"tool.py": "a = 1\n", "README.md": "LIMIT_VALUE を守る\n\nLIMIT は上限\n"})
     base = _git(root, "rev-parse", "HEAD")
@@ -1887,3 +1943,193 @@ def test_invalid_statement_candidates_name_the_problem(
     value = statement_candidates_document()
     mutation(value)
     assert any(expected in problem for problem in problems_of(value))
+
+
+# 修正主張と変更ファイルの判定漏れ・実行証拠の取り違えを防ぐ。
+def evidence_check() -> dict[str, Any]:
+    return {
+        "command": "uv run python probe.py",
+        "head": FIX,
+        "mode": "executed",
+        "exit_code": 0,
+        "result": "生成した全行のキーと値を比較した",
+        "artifact": "export.json: rows[*].key/value",
+    }
+
+
+def evidence_pair() -> tuple[dict[str, Any], dict[str, Any]]:
+    document, inventory = judged_pair()
+    fix_id = document["fix_check"]["fix_ids"][0]
+    inventory.update(
+        fix_ids=[fix_id],
+        claims=[
+            {
+                "id": "C-1",
+                "fix_id": fix_id,
+                "claim": "全行のキーと値を保つ",
+                "source": "Spec Fix F1 検証",
+                "kind": "artifact",
+            }
+        ],
+        changed_files=["exporter.py", "old name.rst"],
+    )
+    document["fix_evidence"] = {
+        "claims": [
+            {"id": "C-1", "result": "holds", "basis": "全行を比較", "checks": [evidence_check()], "findings": []}
+        ],
+        "files": [
+            {
+                "path": "exporter.py",
+                "result": "passed",
+                "rule": "AGENTS.md: lint",
+                "basis": "lint実行",
+                "checks": [evidence_check()],
+                "findings": [],
+            },
+            {
+                "path": "old name.rst",
+                "result": "not_applicable",
+                "rule": "削除ファイル",
+                "basis": "toには無く検査対象の本文が無い",
+                "checks": [],
+                "findings": [],
+            },
+        ],
+    }
+    return document, inventory
+
+
+def validate_evidence(document: dict[str, Any], inventory: dict[str, Any]) -> None:
+    review_findings.validate_document(document)
+    review_findings.check_statement_judgments(document, inventory)
+
+
+def test_fix_evidence_accepts_executed_artifact_and_deleted_file() -> None:
+    validate_evidence(*evidence_pair())
+
+
+@pytest.mark.parametrize("section", ["claims", "files"])
+def test_fix_evidence_requires_every_claim_and_changed_file(section: str) -> None:
+    document, inventory = evidence_pair()
+    document["fix_evidence"][section].pop()
+    with pytest.raises(review_findings.FindingsError, match="not judged"):
+        validate_evidence(document, inventory)
+
+
+@pytest.mark.parametrize("section", ["claims", "files"])
+def test_fix_evidence_rejects_duplicate_judgments(section: str) -> None:
+    document, inventory = evidence_pair()
+    document["fix_evidence"][section].append(copy.deepcopy(document["fix_evidence"][section][0]))
+    with pytest.raises(review_findings.FindingsError, match="more than once"):
+        validate_evidence(document, inventory)
+
+
+@pytest.mark.parametrize("field,bad", [("head", HEAD), ("exit_code", True), ("mode", "assumed"), ("command", "")])
+def test_fix_evidence_rejects_malformed_execution(field: str, bad: object) -> None:
+    document, inventory = evidence_pair()
+    document["fix_evidence"]["claims"][0]["checks"][0][field] = bad
+    with pytest.raises(review_findings.FindingsError, match=field):
+        validate_evidence(document, inventory)
+
+
+@pytest.mark.parametrize("change", [{"mode": "static"}, {"exit_code": 1}, {"artifact": None}])
+def test_artifact_claim_requires_executed_generated_evidence(change: dict[str, Any]) -> None:
+    document, inventory = evidence_pair()
+    document["fix_evidence"]["claims"][0]["checks"][0].update(change)
+    with pytest.raises(review_findings.FindingsError, match="executed evidence"):
+        validate_evidence(document, inventory)
+
+
+@pytest.mark.parametrize("section,target", [("claims", "claim:C-1"), ("files", "file:exporter.py")])
+def test_unchecked_evidence_requires_remaining_coverage(section: str, target: str) -> None:
+    document, inventory = evidence_pair()
+    document["fix_evidence"][section][0].update(result="unchecked", checks=[])
+    with pytest.raises(review_findings.FindingsError, match="coverage.remaining"):
+        validate_evidence(document, inventory)
+    document["coverage"]["remaining"].append({"target": target, "reason": "環境がない"})
+    validate_evidence(document, inventory)
+
+
+@pytest.mark.parametrize("section,result", [("claims", "violates"), ("files", "failed")])
+def test_failed_evidence_requires_confirmed_finding(section: str, result: str) -> None:
+    document, inventory = evidence_pair()
+    document["fix_evidence"][section][0]["result"] = result
+    with pytest.raises(review_findings.FindingsError, match="confirmed finding"):
+        validate_evidence(document, inventory)
+    document["fix_evidence"][section][0]["findings"] = ["V-1"]
+    validate_evidence(document, inventory)
+
+
+def test_evidence_inventory_cannot_omit_a_fix_or_reuse_a_claim_id() -> None:
+    document, inventory = evidence_pair()
+    inventory["fix_ids"].append("F2")
+    with pytest.raises(review_findings.FindingsError, match="claim"):
+        validate_evidence(document, inventory)
+    document, inventory = evidence_pair()
+    inventory["claims"].append(copy.deepcopy(inventory["claims"][0]))
+    with pytest.raises(review_findings.FindingsError, match="duplicate"):
+        validate_evidence(document, inventory)
+
+
+def test_v2_fix_check_requires_evidence_without_breaking_legacy() -> None:
+    value = fix_check()
+    review_findings.validate_document(value)
+    value["schema"] = "review-findings/v2"
+    value["verifier"]["provenance"] = provenance(role="fix_check")
+    value["verifier"]["provenance"]["skills"] = [copy.deepcopy(value["skill"])]
+    value["timing"]["waiting_seconds"] = None
+    value["inputs"] = []
+    value["accuracy"]["reviewers"] = []
+    value["accuracy"]["find_seconds"] = {}
+    with pytest.raises(review_findings.FindingsError, match="fix_evidence"):
+        review_findings.validate_document(value)
+    value["fix_evidence"] = evidence_pair()[0]["fix_evidence"]
+    review_findings.validate_document(value)
+
+
+def test_cli_evidence_validation_reports_missing_inventory(tmp_path: Path) -> None:
+    document, inventory = evidence_pair()
+    path = _write(tmp_path / f"{FIX[:12]}.fix-check.json", document)
+    sidecar = _write(tmp_path / f"{FIX[:12]}.statement-candidates.json", inventory)
+    assert review_findings.main(["validate", str(path)]) == 0
+    del inventory["claims"]
+    _write(sidecar, inventory)
+    assert review_findings.main(["validate", str(path)]) == 65
+
+
+def test_claim_inventory_lists_all_changed_paths_including_rename_and_deletion(tmp_path: Path) -> None:
+    root = _repo(tmp_path, {"old name.rst": "unchanged body\n", "削除.rst": "deleted\n"})
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(
+        root, {"old name.rst": None, "new name.rst": "unchanged body\n", "削除.rst": None}, "rename and delete"
+    )
+    claims = {
+        "fix_ids": ["F1"],
+        "claims": [
+            {"id": "C-1", "fix_id": "F1", "claim": "名称を変更する", "source": "Spec Fix F1", "kind": "static"}
+        ],
+    }
+    claim_path = _write(tmp_path / "claims.json", claims)
+    path = tmp_path / "inventory.json"
+    assert (
+        review_findings.main(
+            [
+                "statement-candidates",
+                "--root",
+                str(root),
+                "--from",
+                base,
+                "--to",
+                head,
+                "--claims",
+                str(claim_path),
+                "--output",
+                str(path),
+            ]
+        )
+        == 0
+    )
+    inventory = json.loads(path.read_text())
+    assert inventory["changed_files"] == ["new name.rst", "old name.rst", "削除.rst"]
+    assert inventory["claims"] == claims["claims"]
+    assert inventory["fix_ids"] == ["F1"]
