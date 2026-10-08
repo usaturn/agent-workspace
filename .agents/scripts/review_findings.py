@@ -10,7 +10,8 @@ JSON の検査・Markdown からの読み取り・突き合わせ・集計を、
 - ``check-pair MARKDOWN JSON``: レビューファイルと候補一覧の指摘が一致するかを確かめる
 - ``statement-candidates``: 修正の差分の語で、条件を述べている文書の候補を列挙する
 - ``stats DIR...``: レビューディレクトリの ``mode: cycle`` の確認済みの一覧から、レビュアーごとの精度を集計する
-  （集計しないと分かっている一覧は検査もしない。``kind``・``mode`` が無い・知らない値の一覧は検査で止める）
+  （集計しないと分かっている一覧は検査もしない。``kind``・``mode`` が無い・知らない値の一覧は検査で止める）。
+  ``runs/`` の実行記録も検査し、完走率・失敗した工程・工程ごとの時間を ``runs`` に集計する
 """
 
 from __future__ import annotations
@@ -2339,10 +2340,104 @@ def _provenance_stats(documents: Sequence[Mapping[str, Any]], records: Mapping[s
     }
 
 
-def stats(verified: Sequence[Mapping[str, Any]], records: Mapping[str, Any] | None) -> dict[str, Any]:
+_RUN_PROVENANCE_AXES = ("role", "effort", "agent_id", "cli_version", "provider", "session_id", "run_id", "request_id")
+_RUN_STAGES = ("prepare", "review", "save", "cleanup", "total")
+
+
+def _run_totals() -> dict[str, Any]:
+    return {
+        "runs": 0,
+        "success": 0,
+        "failed": 0,
+        "incomplete": 0,
+        "timed_out": 0,
+        "completion_rate": None,
+        "failed_at": dict.fromkeys(RUN_FAILED_AT, 0),
+        "seconds": {stage: {"total": 0, "measured": 0} for stage in _RUN_STAGES},
+        "changed_lines": 0,
+        "review_seconds_per_changed_line": None,
+        "_line_seconds": 0,
+    }
+
+
+def _add_run(totals: dict[str, Any], document: Mapping[str, Any]) -> None:
+    totals["runs"] += 1
+    runner = document["runner"]
+    if document["status"] != "started":
+        totals[document["status"]] += 1
+    elif runner is not None and runner["attempt"]["state"] == "timed_out":
+        totals["timed_out"] += 1
+    else:
+        totals["incomplete"] += 1
+    if document["failed_at"] is not None:
+        totals["failed_at"][document["failed_at"]] += 1
+    timing = document["timing"]
+    for stage in _RUN_STAGES:
+        seconds = timing[f"{stage}_seconds"]
+        if seconds is not None:
+            totals["seconds"][stage]["total"] += seconds
+            totals["seconds"][stage]["measured"] += 1
+    inputs = cast(Mapping[str, Any] | None, document["inputs"])
+    diff = inputs["diff"] if inputs is not None else None
+    if diff is not None and timing["review_seconds"] is not None:
+        totals["changed_lines"] += diff["added"] + diff["deleted"]
+        totals["_line_seconds"] += timing["review_seconds"]
+
+
+def _finish_run_totals(totals: dict[str, Any]) -> dict[str, Any]:
+    line_seconds = totals.pop("_line_seconds")
+    runs, lines = totals["runs"], totals["changed_lines"]
+    totals["completion_rate"] = totals["success"] / runs if runs else None
+    totals["review_seconds_per_changed_line"] = line_seconds / lines if lines else None
+    return totals
+
+
+def _run_labels(document: Mapping[str, Any]) -> dict[str, list[str]]:
+    """7.1 節の軸と、ランナーが観測した値の軸（runner_*）。runner 欄が無い記録は unattached。"""
+    reviewer = document["reviewer"]
+    metadata = reviewer["provenance"]
+    runner = document["runner"]
+    labels = {"model": [reviewer["model"]], "runtime": [reviewer["runtime"]]}
+    labels.update({name: [metadata[name]] for name in _RUN_PROVENANCE_AXES})
+    labels["skill"] = [skill["path"] + "@" + skill["sha256"] for skill in metadata["skills"]]
+    for key in RUNNER_IDENTITY_KEYS:
+        labels[f"runner_{key}"] = [runner["identity"][key] if runner is not None else "unattached"]
+    labels["runner_state"] = [runner["attempt"]["state"] if runner is not None else "unattached"]
+    return labels
+
+
+def run_stats(documents: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """実行記録（``runs/``）から、軸ごとの完走率・失敗した工程・工程ごとの時間を集計する（7.2 節）。
+
+    status が started の記録は、ランナーが timed_out と観測していればタイムアウト、それ以外は未完了に数える。
+    """
+    totals = _run_totals()
+    axes: dict[str, dict[str, dict[str, Any]]] = {}
+    for document in documents:
+        _add_run(totals, document)
+        for axis, values in _run_labels(document).items():
+            groups = axes.setdefault(axis, {})
+            for value in values:
+                _add_run(groups.setdefault(value, {"value": value, **_run_totals()}), document)
+    return {
+        "documents": len(documents),
+        "total": _finish_run_totals(totals),
+        "by_dimension": {
+            axis: [_finish_run_totals(groups[label]) for label in sorted(groups)]
+            for axis, groups in sorted(axes.items())
+        },
+    }
+
+
+def stats(
+    verified: Sequence[Mapping[str, Any]],
+    records: Mapping[str, Any] | None,
+    runs: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, Any]:
     """サイクルの確認（``mode: cycle``）の一覧から、レビュアーごとの精度を集計する。
 
     ``records`` は ``review_records.py fold`` の出力。判断に使った重大度と比べて、重大度のずれを数える。
+    ``runs`` は検査済みの実行記録で、``runs`` キーに集計する。既存のキーの値には影響しない。
     """
     if records is not None:
         _check_stats_records(records)
@@ -2402,6 +2497,7 @@ def stats(verified: Sequence[Mapping[str, Any]], records: Mapping[str, Any] | No
         "reviewers": reviewers,
         "severity_drift": drift,
         "provenance": _provenance_stats(verified, records),
+        "runs": run_stats(runs),
     }
 
 
@@ -2450,6 +2546,21 @@ def _verified_documents(directories: Sequence[Path]) -> list[dict[str, Any]]:
     return documents
 
 
+def _run_documents(directories: Sequence[Path]) -> list[dict[str, Any]]:
+    """各ディレクトリの ``runs/*.json`` を検査して返す。実行記録以外のファイルは置き場所の書き損じとして止める。"""
+    documents: list[dict[str, Any]] = []
+    for directory in directories:
+        for path in sorted((directory / "runs").glob("*.json")):
+            try:
+                document = validate_document(_read_json(path))
+                if document["kind"] != "review_run":
+                    raise FindingsError(["kind: runs/ holds only review_run documents"])
+            except FindingsError as error:
+                raise FindingsError([f"{path}: {problem}" for problem in error.problems]) from error
+            documents.append(document)
+    return documents
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="review_findings.py", description="review-findings v1 / v2 の文書を扱う")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -2480,7 +2591,9 @@ def _parser() -> argparse.ArgumentParser:
     candidates_command.add_argument(
         "--claims", type=Path, help="fix_ids と列挙済みclaimsのJSON。全変更ファイルも列挙する"
     )
-    stats_command = commands.add_parser("stats", help="確認済みの一覧からレビュアーごとの精度を集計する")
+    stats_command = commands.add_parser(
+        "stats", help="確認済みの一覧からレビュアーごとの精度を、実行記録から完走率と工程ごとの時間を集計する"
+    )
     stats_command.add_argument("directories", type=Path, nargs="+")
     stats_command.add_argument("--records", type=Path, help="review_records.py fold の出力")
     return parser
@@ -2530,7 +2643,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stdout.write(json.dumps(summary, ensure_ascii=False) + "\n")
         else:
             records = None if args.records is None else cast(dict[str, Any], _read_json(args.records))
-            result = stats(_verified_documents(args.directories), records)
+            result = stats(_verified_documents(args.directories), records, _run_documents(args.directories))
             sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     except FindingsError as error:
         for problem in error.problems:

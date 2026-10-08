@@ -1520,6 +1520,68 @@ def test_review_run_rejects_inconsistent_fields(changes: list[tuple[str, object]
     assert any(where in problem for problem in caught.value.problems), caught.value.problems
 
 
+def test_run_stats_counts_completion_failures_timeouts_and_time_per_line() -> None:
+    success = run_document()
+    failed = run_document("failed", "review")
+    timed_out = run_document("started")
+    timed_out["runner"] = copy.deepcopy(success["runner"])
+    timed_out["runner"]["attempt"]["state"] = "timed_out"
+    incomplete = run_document("started")
+    result = review_findings.stats([], None, [success, failed, timed_out, incomplete])["runs"]
+    total = result["total"]
+    assert result["documents"] == 4
+    assert (total["runs"], total["success"], total["failed"], total["timed_out"], total["incomplete"]) == (
+        4,
+        1,
+        1,
+        1,
+        1,
+    )
+    assert total["completion_rate"] == 0.25
+    assert total["failed_at"] == {"prepare": 0, "review": 1, "complete": 0, "save": 0, "cleanup": 0}
+    assert total["seconds"]["prepare"] == {"total": pytest.approx(8.1 * 4), "measured": 4}
+    assert total["seconds"]["save"]["measured"] == 2
+    assert total["seconds"]["total"]["measured"] == 2
+    # review_seconds と diff のそろった success・failed の 2 件（各 120 + 30 行、540.2 秒）
+    assert total["changed_lines"] == 300
+    assert total["review_seconds_per_changed_line"] == pytest.approx(540.2 * 2 / 300)
+    by_dimension = result["by_dimension"]
+    assert {row["value"]: row["runs"] for row in by_dimension["runner_state"]} == {
+        "success": 2,
+        "timed_out": 1,
+        "unattached": 1,
+    }
+    assert {row["value"] for row in by_dimension["runner_effort"]} == {"high", "unattached"}
+    assert by_dimension["effort"][0]["value"] == "unknown"
+    assert by_dimension["model"][0]["completion_rate"] == 0.25
+    skill = by_dimension["skill"][0]
+    assert skill["value"].startswith(".agents/skills/pr-review/SKILL.md@") and skill["runs"] == 4
+
+
+def test_runs_do_not_change_the_existing_stats_keys() -> None:
+    plain = review_findings.stats([verified()], None)
+    with_runs = review_findings.stats([verified()], None, [run_document()])
+    assert {key: plain[key] for key in plain if key != "runs"} == {
+        key: with_runs[key] for key in plain if key != "runs"
+    }
+    assert plain["runs"] == {"documents": 0, "total": plain["runs"]["total"], "by_dimension": {}}
+    assert plain["runs"]["total"]["completion_rate"] is None
+    assert plain["runs"]["total"]["review_seconds_per_changed_line"] is None
+
+
+def test_stats_cli_reads_runs_and_rejects_bad_ones(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    review_dir = tmp_path / "review"
+    path = _write(review_dir / "runs" / "20261008T000000Z-example-model-0123abcd.json", run_document())
+    assert review_findings.main(["stats", str(review_dir)]) == 0
+    assert json.loads(capsys.readouterr().out)["runs"]["documents"] == 1
+    _write(path, {**run_document(), "status": "unknown"})
+    assert review_findings.main(["stats", str(review_dir)]) == 65
+    assert str(path) in capsys.readouterr().err
+    _write(path, document_v2("planning"))
+    assert review_findings.main(["stats", str(review_dir)]) == 65
+    assert "runs/ holds only review_run documents" in capsys.readouterr().err
+
+
 # --- 文書 -----------------------------------------------------------------------------------------------------
 
 

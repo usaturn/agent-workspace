@@ -912,7 +912,7 @@ uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" stats 
 
 - `review_findings.py validate` は形式（キー・値・条件付きの必須）を確かめる。修正の確認の一覧（`fix-check.json`）だけは、同じディレクトリの候補ファイルとの突き合わせ（5 章）も行う。どの指摘で `再現` などを書くかの規則（4.2 節）は写さない。
 - `review_findings.py check-pair` は、レビューファイルの Critical〜Info の節の指摘と、Unverified candidates の ID を比べる。JSON の `locations` の各値が、レビューファイルの `位置` の行に含まれることを確かめる。
-- `review_findings.py stats` は各ディレクトリの `verified/*.json` の cycle と v2 planning を検査・集計する。従来の documents / reviewers / severity_drift（誤った指摘の割合、見逃し、遅れた発見、重大度のずれ）は維持し、provenance を追加する。修正の確認・v1 planning・文書の候補・候補一覧は従来どおり検査せず読み飛ばす。`kind`・`mode` が無い・知らない値の一覧は検査で止まる。形式不正は終了コード 65。
+- `review_findings.py stats` は各ディレクトリの `verified/*.json` の cycle と v2 planning を検査・集計する。`runs/*.json` の実行記録も検査し、`runs` キーに集計する（7.2 節。`runs/` に実行記録以外のファイルがあれば形式不正）。従来の documents / reviewers / severity_drift（誤った指摘の割合、見逃し、遅れた発見、重大度のずれ）は維持し、provenance を追加する。修正の確認・v1 planning・文書の候補・候補一覧は従来どおり検査せず読み飛ばす。`kind`・`mode` が無い・知らない値の一覧は検査で止まる。形式不正は終了コード 65。
 
 ### 7.1 識別情報による集計（`provenance`）
 
@@ -931,6 +931,26 @@ uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" stats 
 発見の時間は accuracy.find_seconds と inputs.waiting_seconds、確認の時間は verifier の timing、工程の時間は planning.activities を使う。同じ PR・reviewed_head・実担当・stage の planning があるときは、その明示時間を優先し、確認済みの一覧の時間を二重加算しない。activities の再試行は全て加算する。既存 stages は集計しない。集計の時間は担当別の経過時間であり、並行実行の実時間とは異なる。
 
 採否は records.pr が一致する資料だけに適用し、source のファイルと検出 HEAD も照合する。v2 records では、実際に Fix を決めた履歴のサイクルの seats の識別情報まで一致させ、後の resolved や inherited のセッションへ採用を移さない。records が無い、別PRしか無い、または必要な識別情報が欠ける行・その集計では adopted は null（未評価）とする。候補の参照だけを持つ既存 v1 records は PR と参照で照合する。v1 文書の追加識別情報は unknown として出力し、入力を推測で書き換えない。records の不正な構造も終了コード65で報告する。
+
+### 7.2 実行記録の集計（`runs`）
+
+`stats` は、指定したディレクトリの `runs/*.json`（4.1 節）を読み、出力の `runs` に `documents`（記録の数）・`total`（全体）・`by_dimension`（軸ごとの行の配列）を書く。既存のキー（`documents`・`reviewers`・`severity_drift`・`provenance`）の値は、記録の有無で変わらない。
+
+- 軸: 7.1 節の `model`・`runtime`・`role`・`effort`・`agent_id`・`cli_version`・`provider`・`skill`・`session_id`・`run_id`・`request_id`（発見だけなので `stage` は無い）と、ランナーが観測した値の `runner_model`・`runner_provider`・`runner_effort`・`runner_session_id`・`runner_cli_version`・`runner_state`。`runner` 欄の無い記録のランナーの軸は `unattached`。`provenance` の `effort` などの `unknown` と、ランナーの観測値は別の軸として並ぶ
+- 各行は `value` と次の指標を持つ
+
+| 指標 | 意味 |
+| --- | --- |
+| `runs` | 記録の数 |
+| `success`・`failed` | status ごとの数 |
+| `timed_out` | status が `started` で、ランナーが `timed_out` と観測した数 |
+| `incomplete` | status が `started` で、`timed_out` でない数。集計の時点で実行中の記録も含む |
+| `completion_rate` | `success / runs`。記録が無ければ null |
+| `failed_at` | `prepare`・`review`・`complete`・`save`・`cleanup` ごとの数 |
+| `seconds` | 工程（`prepare`・`review`・`save`・`cleanup`・`total`）ごとの `{"total", "measured"}`。null（未計測）の秒数は `measured` に数えない |
+| `changed_lines`・`review_seconds_per_changed_line` | `inputs.diff` と `review_seconds` がそろった記録の、追加行と削除行の合計と、その 1 行あたりの `review_seconds`。合計が 0 なら null |
+
+秒数は実行ごとの経過時間の合計であり、並行したレビュアーの実時間とは異なる。
 
 ## 8. 互換と、形式を変えるとき
 
