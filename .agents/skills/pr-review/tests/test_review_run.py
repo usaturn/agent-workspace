@@ -10,9 +10,11 @@ from typing import Any
 
 import pytest
 
-from tools.agent_runner.models import Request
+from tools.agent_runner.config import load_config
+from tools.agent_runner.models import Attempt, BatchResult, Identity, Request, Result
 
 SCRIPT = Path(__file__).parents[1] / "scripts" / "review_run.py"
+ROOT = Path(__file__).resolve().parents[4]
 SPEC = importlib.util.spec_from_file_location("review_run", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 review_run = importlib.util.module_from_spec(SPEC)
@@ -664,3 +666,167 @@ def test_symlinked_review_directory_refuses_to_start(prepared: dict[str, Any], t
         review_run.prepare(prepared["args"])
     assert list(elsewhere.iterdir()) == []
     assert not (tmp_path / "sessions").exists() or list((tmp_path / "sessions").iterdir()) == []
+
+
+# --- ランナーの観測値（attach-runner） ------------------------------------------------------------------------------
+
+
+def batch_result(
+    path: Path,
+    *,
+    agent_id: str = "fixture-reviewer",
+    request_id: str = "request-7",
+    state: Any = "success",
+    effort: str | None = "high",
+) -> Path:
+    attempt = Attempt(
+        agent_id=agent_id,
+        state=state,
+        identity=Identity(model="observed-model", effort=effort, session_id="session-1", cli_version="9.9.9"),
+        exit_code=0,
+        elapsed_seconds=12.5,
+        stop_confirmed=True,
+    )
+    batch = BatchResult(
+        run_id="run-568",
+        state="success",
+        assignments={"inspect": [agent_id]},
+        results=[
+            Result(
+                request_id=request_id,
+                role="inspect",
+                requested_agent=agent_id,
+                actual_agent=agent_id,
+                state=state,
+                attempts=[attempt],
+            )
+        ],
+        outside_changes=[],
+        elapsed_seconds=13.0,
+        artifact_dir=path.parent,
+    )
+    path.write_text(batch.model_dump_json(), encoding="utf-8")
+    return path
+
+
+def attach(source: Path, capsys: pytest.CaptureFixture[str]) -> tuple[int, dict[str, Any]]:
+    code = review_run.main(["attach-runner", "--result", str(source)])
+    return code, json.loads(capsys.readouterr().out)
+
+
+def completed_review(prepared: dict[str, Any]) -> dict[str, Any]:
+    result = review_run.prepare(prepared["args"])
+    mark_reviewed(result)
+    assert review_run.complete(argparse.Namespace(state=result["state_file"]))["status"] == "success"
+    return result
+
+
+def test_attach_runner_writes_the_runner_block_once_and_keeps_provenance(
+    prepared: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    result = completed_review(prepared)
+    before = only_record(prepared["parent"])
+    source = batch_result(tmp_path / "result.json", effort=None)
+    code, first = attach(source, capsys)
+    assert code == 0 and first["status"] == "success"
+    assert first["attached"] == [result["run_record"]] and first["unmatched_count"] == 0
+    after = only_record(prepared["parent"])
+    assert after["runner"] == {
+        "identity": {
+            "model": "observed-model",
+            "provider": "unknown",
+            "effort": "unknown",
+            "session_id": "session-1",
+            "cli_version": "9.9.9",
+        },
+        "attempt": {"state": "success", "exit_code": 0, "elapsed_seconds": 12.5, "stop_confirmed": True},
+    }
+    assert after["reviewer"] == before["reviewer"]
+    assert {key: value for key, value in after.items() if key != "runner"} == {
+        key: value for key, value in before.items() if key != "runner"
+    }
+    code, second = attach(source, capsys)
+    assert code == 0 and second["attached"] == [] and second["unchanged"] == [result["run_record"]]
+
+
+def test_attach_runner_rejects_conflicting_values_without_writing(
+    prepared: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    completed_review(prepared)
+    assert attach(batch_result(tmp_path / "first.json", effort=None), capsys)[0] == 0
+    written = only_record(prepared["parent"])
+    code, payload = attach(batch_result(tmp_path / "second.json", effort="high"), capsys)
+    assert code == 1 and payload["status"] == "failed" and payload["conflicts"] and payload["reason"]
+    assert payload["attached"] == []
+    assert only_record(prepared["parent"]) == written
+
+
+def test_attach_runner_reports_attempts_without_a_record(
+    prepared: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    completed_review(prepared)
+    before = only_record(prepared["parent"])
+    code, payload = attach(batch_result(tmp_path / "result.json", agent_id="other-reviewer"), capsys)
+    assert code == 0 and payload["attached"] == [] and payload["unmatched_count"] == 1
+    assert payload["unmatched"] == [
+        {
+            "run_id": "run-568",
+            "request_id": "request-7",
+            "agent_id": "other-reviewer",
+            "role": "inspect",
+            "state": "success",
+        }
+    ]
+    assert only_record(prepared["parent"]) == before
+
+
+def test_attach_runner_marks_a_timed_out_attempt_on_the_started_record(
+    prepared: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    review_run.prepare(prepared["args"])
+    code, payload = attach(batch_result(tmp_path / "result.json", state="timed_out"), capsys)
+    assert code == 0 and len(payload["attached"]) == 1
+    record = only_record(prepared["parent"])
+    assert record["status"] == "started" and record["runner"]["attempt"]["state"] == "timed_out"
+
+
+def test_attach_runner_skips_files_outside_the_record_layout(
+    prepared: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    completed_review(prepared)
+    original = run_records(prepared["parent"])[0]
+    content = original.read_bytes()
+    original.unlink()
+    # symlink の階層の下・形式の違う JSON・ディレクトリと PR 番号の合わない記録は、どれも書き先にしない
+    linked = prepared["parent"] / "reviews" / "example" / "linked"
+    linked.mkdir(parents=True)
+    (linked / original.parent.parent.name).symlink_to(original.parent.parent, target_is_directory=True)
+    (original.parent / "notes.json").write_text(json.dumps({"kind": "planning"}), encoding="utf-8")
+    other_runs = linked.parent / "syncer" / "#8-other" / "runs"
+    other_runs.mkdir(parents=True)
+    (other_runs / original.name).write_bytes(content)
+    code, payload = attach(batch_result(tmp_path / "result.json"), capsys)
+    assert code == 0 and payload["attached"] == [] and payload["skipped"] == 3
+    assert json.loads((other_runs / original.name).read_text(encoding="utf-8"))["runner"] is None
+
+
+def test_attach_runner_rejects_an_invalid_result_file(
+    prepared: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "result.json"
+    source.write_text(json.dumps({"unknown": 1}), encoding="utf-8")
+    code, payload = attach(source, capsys)
+    assert code == 1 and payload["status"] == "failed" and payload["reason"]
+    assert payload["result_file"] == str(source)
+
+
+def test_shipped_runner_template_calls_attach_runner() -> None:
+    config = load_config(ROOT / ".devcontainer/agent-runner.toml")
+    commands = config.workflows["review"].after_run
+    assert commands
+    for argv in commands:
+        script = next(index for index, argument in enumerate(argv) if argument.endswith("review_run.py"))
+        assert (ROOT / argv[script]).resolve() == SCRIPT.resolve()
+        assert (ROOT / argv[argv.index("--project") + 1] / "pyproject.toml").is_file()
+        rest = [argument.replace("{result}", "/tmp/result.json") for argument in argv[script + 1 :]]
+        assert review_run.parser().parse_args(rest).command == "attach-runner"

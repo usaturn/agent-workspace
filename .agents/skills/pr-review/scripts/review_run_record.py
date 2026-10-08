@@ -24,6 +24,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from tools.agent_runner.models import Attempt, BatchResult  # noqa: E402
 
 Change = Callable[[dict[str, Any]], dict[str, Any] | None]
 
@@ -39,6 +40,7 @@ def _load(name: str, path: Path) -> ModuleType:
 
 workspace = _load("review_run_record_workspace", Path(__file__).with_name("pr_review_workspace.py"))
 findings = workspace.load_review_findings()
+BINDING_KEYS = ("run_id", "request_id", "agent_id", "role")
 # complete の拒否（failed_at: complete）の後に complete を呼び直したときだけ、終わった失敗を書き換えてよい
 FINISHABLE_AFTER_REFUSAL = ("complete", "save", "cleanup")
 
@@ -213,4 +215,89 @@ def outputs_document(*, review_path: Path, findings_path: Path, document: Mappin
         "active_findings": len(document["findings"]),
         "by_severity": by_severity,
         "unverified": len(document["unverified_candidates"]),
+    }
+
+
+def runner_block(attempt: Attempt) -> dict[str, Any]:
+    """ランナーが観測した値。Identity の null は 3.1 節の規則どおり unknown にする。"""
+    return {
+        "identity": {key: getattr(attempt.identity, key) or "unknown" for key in findings.RUNNER_IDENTITY_KEYS},
+        "attempt": {
+            "state": attempt.state,
+            "exit_code": attempt.exit_code,
+            "elapsed_seconds": attempt.elapsed_seconds,
+            "stop_confirmed": attempt.stop_confirmed,
+        },
+    }
+
+
+def _indexed_records(parent: Path) -> tuple[dict[tuple[str, ...], list[tuple[Path, dict[str, Any]]]], int]:
+    """親の reviews/ にある実行記録を、request binding の 4 つの値で引けるようにする。
+
+    形式を満たさないファイル、途中の階層が symlink のファイル、置き場所と PR が合わないファイルは書き先にしない。
+    """
+    index: dict[tuple[str, ...], list[tuple[Path, dict[str, Any]]]] = {}
+    skipped = 0
+    for path in sorted((parent / "reviews").glob("*/*/#*/runs/*.json")):
+        try:
+            parts = path.relative_to(parent).parts
+            repository = f"{parts[1]}/{parts[2]}"
+            safe = safe_record_path(parent, "/".join(parts), repository)
+            document = read(safe)
+            pr = document["pr"]
+            if pr["repository"] != repository or not parts[3].startswith(f"#{pr['number']}-"):
+                raise workspace.WorkspaceError("run record does not match its directory")
+        except OSError, ValueError, RuntimeError:
+            skipped += 1
+            continue
+        key = tuple(str(document["reviewer"]["provenance"][name]) for name in BINDING_KEYS)
+        index.setdefault(key, []).append((safe, document))
+    return index, skipped
+
+
+def attach_runner(result_path: Path, parent: Path) -> dict[str, Any]:
+    """ランナーの result.json の各試行を実行記録と突き合わせ、runner 欄だけを書く（4.1 節）。
+
+    同じ値なら書かない。違う値が既にあれば、どのファイルにも書かずに失敗を返す。
+    """
+    batch = BatchResult.model_validate_json(result_path.read_text(encoding="utf-8"))
+    attached: list[str] = []
+    unchanged: list[str] = []
+    conflicts: list[str] = []
+    unmatched: list[dict[str, str]] = []
+    planned: list[tuple[Path, dict[str, Any]]] = []
+    with workspace.review_save_lock(parent):
+        index, skipped = _indexed_records(parent)
+        for result in batch.results:
+            for attempt in result.attempts:
+                key = (batch.run_id, result.request_id, attempt.agent_id, result.role)
+                matches = index.get(key, [])
+                if not matches:
+                    unmatched.append({**dict(zip(BINDING_KEYS, key, strict=True)), "state": attempt.state})
+                block = runner_block(attempt)
+                for path, document in matches:
+                    if document["runner"] == block:
+                        unchanged.append(str(path))
+                    elif document["runner"] is not None:
+                        conflicts.append(str(path))
+                    else:
+                        changed = {**document, "runner": block}
+                        findings.validate_document(changed)
+                        planned.append((path, changed))
+        if not conflicts:
+            for path, document in planned:
+                workspace.write_json(path, document)
+                attached.append(str(path))
+    return {
+        "schema_version": 1,
+        "status": "failed" if conflicts else "success",
+        "result_file": str(result_path),
+        "run_id": batch.run_id,
+        "attached": attached,
+        "unchanged": unchanged,
+        "unmatched": unmatched,
+        "unmatched_count": len(unmatched),
+        "skipped": skipped,
+        "conflicts": conflicts,
+        "reason": "runner values differ from existing run records; nothing was written" if conflicts else None,
     }
