@@ -91,6 +91,14 @@ writes = false
 deadline_seconds = 600
 result_shape = "json"
 
+# PR レビューの後処理（#601）。各レビュアーの実行記録へ、ランナーが観測した Identity と試行の結果を書く。
+# 止めるときは個人設定に [workflows.review] after_run = [] と書く。
+[workflows.review]
+after_run = [[
+  "uv", "run", "--project", "tools/devenv", "--locked", "python",
+  ".agents/skills/pr-review/scripts/review_run.py", "attach-runner", "--result", "{result}",
+]]
+
 # workflow の割り当て既定値（#565）。
 # review の inspect（レビュアー）は固定しない。依頼ごとに --assign inspect=agent-a,agent-b で選ぶ。
 # いつも使う構成は、個人設定のこの節の agents を書き換える。

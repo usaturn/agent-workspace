@@ -272,6 +272,28 @@ def test_diversity_constraint_accepts_disjoint_candidates(template: Path, tmp_pa
     assert config.workflows["audit"].assignments["inspect"].fallback == ["third"]
 
 
+def test_after_run_is_empty_unless_configured(template: Path) -> None:
+    assert load_config(template).workflows["audit"].after_run == []
+
+
+@pytest.mark.parametrize(
+    ("value", "category"),
+    [("[[]]", "invalid_value"), ('[[" "]]', "invalid_value"), ('["not-a-list"]', "invalid_type")],
+)
+def test_after_run_requires_nonempty_argv_lists(template: Path, tmp_path: Path, value: str, category: str) -> None:
+    personal = personal_config(tmp_path, f"[workflows.audit]\nafter_run = {value}\n")
+    with pytest.raises(ConfigError) as caught:
+        load_config(template, personal)
+    assert caught.value.category == category
+
+
+def test_personal_config_replaces_after_run(template: Path, tmp_path: Path) -> None:
+    template.write_text(TEMPLATE + '[workflows.audit]\nafter_run = [["hook", "{result}"]]\n')
+    assert load_config(template).workflows["audit"].after_run == [["hook", "{result}"]]
+    personal = personal_config(tmp_path, "[workflows.audit]\nafter_run = []\n")
+    assert load_config(template, personal).workflows["audit"].after_run == []
+
+
 @pytest.mark.parametrize(
     ("explicit", "xdg", "relative"),
     [

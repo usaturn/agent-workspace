@@ -234,6 +234,8 @@ Merge recommendation の判定基準:
 
 新規JSONは `review-findings/v2`。prepare が主要skillのpath/hash、request のrun/request/agent/role、実測model/runtime/providerを固定する。未知の識別値はunknown、待ち時間はnull。completeが同じ reviewer/provenance/timingを候補と本文の `Review timing` に書く。保存・cleanupと全体の実測は返却payloadで別に報告する。
 
+実行記録（レビューディレクトリの `runs/`）は helper が書き、手で直さない。
+
 候補のfindingには本文の同じID・severity・confidence・位置・検出時HEADと、property / variants / statement_sites / 必要ならfailure_scenarioを記録する。再現・利用経路・結果の種類・PR起因・同種箇所・前回修正・見直しの欄は共有形式へ対応付ける。提案した修正を実行済みの根拠にしない。秘密値を記録しない。
 
 ## 出力前セルフチェック

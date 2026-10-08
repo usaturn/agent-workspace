@@ -12,7 +12,7 @@ from typing import cast, get_args
 
 import pytest
 
-from tools.agent_runner import cli
+from tools.agent_runner import cli, hooks
 from tools.agent_runner.adapters import (
     AdapterContext,
     AdapterOutcome,
@@ -403,3 +403,117 @@ def test_list_requires_installed_guaranteed_capabilities(
     inventory = document(capsys.readouterr().out)
     pi = next(item for item in cast(list[dict[str, object]], inventory["runtimes"]) if item["runtime"] == "pi")
     assert pi["supported"] is supported
+
+
+# --- after_run（Issue #601） ---------------------------------------------------------------------------------------
+
+_HOOK = (
+    "import json, os, sys; "
+    "json.dump({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'depth': os.environ.get('AGENT_RUNNER_DEPTH')}, "
+    "open(sys.argv[2], 'w')); sys.exit(int(sys.argv[3]))"
+)
+
+
+def add_after_run(template: Path, *commands: list[str]) -> None:
+    template.write_text(template.read_text() + "[workflows.audit]\nafter_run = " + json.dumps(list(commands)) + "\n")
+
+
+def run_audit(template: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[int, Path]:
+    prompt = tmp_path / "prompt.txt"
+    prompt.write_text("task")
+    artifact = tmp_path / "new-run"
+
+    def fake_run(config: Config, workflow: str, text: str, repository: Path, **kwargs: object) -> BatchResult:
+        artifact.mkdir()
+        return BatchResult(
+            run_id="test-run",
+            state="success",
+            assignments={"inspect": ["a"]},
+            results=[],
+            outside_changes=[],
+            elapsed_seconds=0.0,
+            artifact_dir=artifact,
+        )
+
+    monkeypatch.setattr(cli, "run_workflow", fake_run)
+    argv = ["--template", str(template), "run", "--workflow", "audit", "--repository", str(tmp_path)]
+    code = cli.main([*argv, "--prompt-file", str(prompt), "--output-dir", str(artifact)])
+    return code, artifact
+
+
+@pytest.mark.parametrize(("hook_exit", "state"), [(0, "success"), (3, "failed")])
+def test_after_run_gets_the_result_path_and_never_changes_the_exit_code(
+    template: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    hook_exit: int,
+    state: str,
+) -> None:
+    marker = tmp_path / "hook.json"
+    add_after_run(template, [sys.executable, "-c", _HOOK, "{result}", str(marker), str(hook_exit)])
+    code, artifact = run_audit(template, tmp_path, monkeypatch)
+    assert code == 0
+    summary = document(capsys.readouterr().out)
+    seen = json.loads(marker.read_text())
+    assert seen["argv"][0] == summary["result_path"] == str(artifact / "result.json")
+    assert seen["depth"] == "1"
+    assert Path(seen["cwd"]) == Path(cli.__file__).resolve().parents[2]
+    reports = cast(list[dict[str, object]], summary["after_run"])
+    assert reports == [
+        {
+            "index": 0,
+            "state": state,
+            "exit_code": hook_exit,
+            "stop_confirmed": True,
+            "stdout_path": str(artifact / "after-run-0.stdout.log"),
+            "stderr_path": str(artifact / "after-run-0.stderr.log"),
+        }
+    ]
+    assert _HOOK not in json.dumps(summary)
+    assert document((artifact / "result.json").read_text())["state"] == "success"
+
+
+def test_after_run_timeout_is_reported_without_changing_the_exit_code(
+    template: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(hooks, "AFTER_RUN_DEADLINE_SECONDS", 0.5)
+    add_after_run(template, [sys.executable, "-c", "import time; time.sleep(30)"])
+    code, _artifact = run_audit(template, tmp_path, monkeypatch)
+    assert code == 0
+    report = cast(list[dict[str, object]], document(capsys.readouterr().out)["after_run"])[0]
+    assert report["state"] == "timed_out" and report["stop_confirmed"] is True
+
+
+def test_summary_lists_no_after_run_when_unset(
+    template: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run_audit(template, tmp_path, monkeypatch)[0] == 0
+    assert document(capsys.readouterr().out)["after_run"] == []
+
+
+def test_after_run_is_not_started_after_an_interrupted_run(tmp_path: Path) -> None:
+    cancel = threading.Event()
+    cancel.set()
+    marker = tmp_path / "hook.json"
+    reports = hooks.run_after_run(
+        [[sys.executable, "-c", _HOOK, "{result}", str(marker), "0"]],
+        result_path=tmp_path / "result.json",
+        cwd=tmp_path,
+        cancel=cancel,
+    )
+    assert reports[0]["state"] == "interrupted" and not marker.exists()
+
+
+def test_after_run_internal_error_is_reported_without_changing_the_exit_code(
+    template: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def broken(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("supervisor unavailable")
+
+    monkeypatch.setattr(hooks, "execute", broken)
+    add_after_run(template, ["never-invoke-this-command"])
+    code, _artifact = run_audit(template, tmp_path, monkeypatch)
+    assert code == 0
+    report = cast(list[dict[str, object]], document(capsys.readouterr().out)["after_run"])[0]
+    assert (report["state"], report["exit_code"], report["stop_confirmed"]) == ("response_failed", None, False)

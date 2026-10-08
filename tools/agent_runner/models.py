@@ -49,6 +49,7 @@ Identifier = Annotated[str, BeforeValidator(_identifier)]
 Nonblank = Annotated[str, BeforeValidator(_nonblank)]
 Argument = Annotated[str, BeforeValidator(_argument)]
 PositiveSeconds = Annotated[float, Field(gt=0)]
+Command = Annotated[list[Argument], Field(min_length=1)]
 ElapsedSeconds = Annotated[float, Field(ge=0)]
 
 
@@ -151,6 +152,15 @@ class Assignment(StrictModel):
 class Workflow(StrictModel):
     assignments: dict[Identifier, Assignment] = Field(min_length=1)
     exclude_same_model_as: dict[Identifier, Identifier] = Field(default_factory=dict)
+    # CLI が result.json を保存した後に順に起動する argv（hooks.py）。結果の状態は変えない
+    after_run: list[Command] = Field(default_factory=list[list[str]])
+
+    @field_validator("after_run")
+    @classmethod
+    def _executables(cls, value: list[list[str]]) -> list[list[str]]:
+        for command in value:
+            _nonblank(command[0])
+        return value
 
 
 class Config(StrictModel):

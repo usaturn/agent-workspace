@@ -12,8 +12,12 @@ from typing import NoReturn, cast, get_args
 
 from tools.agent_runner.adapters import load_adapter
 from tools.agent_runner.config import ConfigError, check_depth, load_config, resolve_config_path
+from tools.agent_runner.hooks import run_after_run
 from tools.agent_runner.models import BatchResult, Config, Runtime
 from tools.agent_runner.runner import RunnerError, run_workflow
+
+# The checkout holding the runner: the default template and the cwd of after_run commands.
+_ROOT = Path(__file__).resolve().parents[2]
 
 
 class _Parser(argparse.ArgumentParser):
@@ -133,6 +137,9 @@ def _run(arguments: _Arguments, config: Config) -> int:
             cancel=cancel,
         )
         result_path = _save(batch)
+        after_run = run_after_run(
+            config.workflows[arguments.workflow].after_run, result_path=result_path, cwd=_ROOT, cancel=cancel
+        )
         print(
             json.dumps(
                 {
@@ -140,6 +147,7 @@ def _run(arguments: _Arguments, config: Config) -> int:
                     "state": batch.state,
                     "artifact_dir": str(batch.artifact_dir),
                     "result_path": str(result_path),
+                    "after_run": after_run,
                 }
             )
         )
@@ -155,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         arguments = _parse(argv)
         check_depth()
-        template = arguments.template or Path(__file__).resolve().parents[2] / ".devcontainer/agent-runner.toml"
+        template = arguments.template or _ROOT / ".devcontainer/agent-runner.toml"
         personal = arguments.config
         if personal is None:
             candidate = resolve_config_path()
