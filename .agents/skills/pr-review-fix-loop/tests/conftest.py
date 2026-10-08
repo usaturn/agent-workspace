@@ -223,6 +223,34 @@ class LoopEnv:
     ) -> tuple[Path, Path]:
         return write_pair(self.review_dir, model, head, self.base(), commit=commit, findings=findings)
 
+    @property
+    def template(self) -> Path:
+        return self.root / "agent-runner.toml"
+
+    def reviewers(self, behaviors: dict[str, str], *, findings: int = 0) -> ReviewerAdapter:
+        """現在の HEAD を対象にした偽のレビュアー（agent_id → success か failed）。"""
+        head = self.gh.head()
+        agents: dict[str, Any] = {}
+        for agent, behavior in behaviors.items():
+            model = f"{agent}-model"
+            review = self.review_dir / f"{model}.md"
+            agents[agent] = {
+                "behavior": behavior,
+                "review_file": str(review),
+                "findings_file": str(self.review_dir / "findings" / f"{model}-{head[:12]}.json"),
+                "document": candidates_document(head, self.base(), model, review.name, findings=findings),
+                "markdown": review_markdown(head, model, findings=findings),
+            }
+        scenario = self.root / f"scenario-{head[:12]}.json"
+        scenario.write_text(
+            json.dumps(
+                {"repository": REPOSITORY, "number": NUMBER, "copies": str(self.root / "copies"), "agents": agents},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        return ReviewerAdapter(scenario)
+
     def start(self, **options: Any) -> dict[str, Any]:
         result: dict[str, Any] = LOOP.start(
             f"#{NUMBER}",
@@ -231,7 +259,7 @@ class LoopEnv:
             github=self.github,
             parent_root=self.parent,
             tool_root=self.parent,
-            **options,
+            **{"template": self.template, **options},
         )
         self.run_dirs.append(Path(result["run_dir"]))
         return result
@@ -306,6 +334,123 @@ def finalize_result(path: Path, outcome: str, *, merged: bool, stop_reason: str 
         value["stop_reason"] = stop_reason
     path.write_text(json.dumps(value), encoding="utf-8")
     return path
+
+
+# 偽のレビュアー。runner が起動する実行ファイルで、scenario の指示どおりに pr-review の complete と同じ形の
+# payload と成果 2 件（または失敗の payload）を書く。依頼文の JSON ブロックから records_comments を読み、写しを残す。
+REVIEWER_PROGRAM = r"""
+import json, pathlib, re, shutil, sys
+request = json.load(sys.stdin)
+receipt_path, scenario_path = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+scenario = json.loads(scenario_path.read_text(encoding="utf-8"))
+agent = request["agent_id"]
+block = re.search(r"```json\n(.*?)\n```", request["prompt"], re.DOTALL)
+parameters = json.loads(block.group(1))
+copies = pathlib.Path(scenario["copies"])
+copies.mkdir(exist_ok=True)
+shutil.copyfile(parameters["records_comments"], copies / f"{agent}.json")
+spec = scenario["agents"][agent]
+payload = {key: request[key] for key in ("run_id", "request_id", "agent_id", "role")}
+payload.update(schema_version=1, repository=scenario["repository"], pr_number=scenario["number"],
+               pr_head=parameters["pr_head"], reviewed_head=parameters["pr_head"])
+if spec["behavior"] == "success":
+    review = pathlib.Path(spec["review_file"])
+    candidates = pathlib.Path(spec["findings_file"])
+    candidates.parent.mkdir(parents=True, exist_ok=True)
+    review.write_text(spec["markdown"], encoding="utf-8")
+    candidates.write_text(json.dumps(spec["document"], ensure_ascii=False), encoding="utf-8")
+    payload.update(status="success", review_file=str(review), findings_file=str(candidates),
+                   active_findings=len(spec["document"]["findings"]), cleanup="success", cleanup_details={},
+                   retained_paths=None, reason=None, reviewer=spec["document"]["reviewer"],
+                   timing=spec["document"]["timing"], save_seconds=0.1, cleanup_seconds=0.1, total_seconds=60.2)
+else:
+    payload.update(status="failed", review_file=None, findings_file=None, active_findings=None,
+                   cleanup="not_attempted", cleanup_details={}, retained_paths=None,
+                   reason="テスト: 依頼の途中で止まった", reviewer=None, timing=None,
+                   save_seconds=None, cleanup_seconds=None, total_seconds=None)
+receipt = {key: request[key] for key in ("schema_version", "run_id", "request_id", "agent_id", "role")}
+receipt.update(status="success", payload=payload)
+receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+"""
+
+
+class ReviewerAdapter:
+    """tools.agent_runner の Adapter。REVIEWER_PROGRAM を起動する。"""
+
+    def __init__(self, scenario: Path) -> None:
+        from tools.agent_runner.adapters import Capabilities
+
+        self.capabilities = Capabilities()
+        self.scenario = scenario
+        self.launched: list[str] = []
+
+    def __call__(self, runtime: str) -> ReviewerAdapter:
+        return self
+
+    def prepare(self, context: Any) -> Any:
+        from tools.agent_runner.adapters import LaunchSpec
+
+        self.launched.append(context.request.agent_id)
+        return LaunchSpec(
+            argv=(sys.executable, "-c", REVIEWER_PROGRAM, str(context.receipt_path), str(self.scenario)),
+            stdin=context.request.model_dump_json().encode(),
+        )
+
+    def collect(self, context: Any, stdout_path: Path, stderr_path: Path) -> Any:
+        from tools.agent_runner.adapters import AdapterOutcome
+        from tools.agent_runner.models import Identity, Receipt
+
+        return AdapterOutcome(
+            Receipt.model_validate_json(context.receipt_path.read_bytes()),
+            Identity(model=context.agent.model, session_id=f"fake-{context.request.agent_id}"),
+        )
+
+
+TEST_TEMPLATE = """
+schema_version = 1
+
+[agents.alpha]
+runtime = "pi"
+command = ["fake-alpha"]
+model = "alpha-model"
+
+[agents.beta]
+runtime = "claude-code"
+command = ["fake-beta"]
+model = "beta-model"
+
+[roles.inspect]
+writes = false
+deadline_seconds = 60
+result_shape = "json"
+
+[roles.implement]
+writes = true
+deadline_seconds = 60
+result_shape = "json"
+
+[roles.self-review]
+writes = false
+deadline_seconds = 60
+result_shape = "json"
+
+[roles.fix-check]
+writes = false
+deadline_seconds = 60
+result_shape = "json"
+
+[workflows.review.assignments.inspect]
+agents = ["alpha", "beta"]
+
+[workflows.fix.assignments.implement]
+agents = ["alpha"]
+
+[workflows.fix.assignments.self-review]
+agents = ["self"]
+
+[workflows.fix.assignments.fix-check]
+agents = ["self"]
+"""
 
 
 @dataclass(frozen=True)
@@ -388,4 +533,5 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoopEnv:
         gh=gh,
     )
     environment.push("PR の変更")
+    (tmp_path / "agent-runner.toml").write_text(TEST_TEMPLATE, encoding="utf-8")
     return environment

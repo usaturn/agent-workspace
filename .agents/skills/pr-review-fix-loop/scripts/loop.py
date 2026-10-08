@@ -17,6 +17,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,7 +33,18 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT))
 
-from tools.agent_runner import ConfigError, load_config, resolve_config_path  # noqa: E402
+from tools.agent_runner import (  # noqa: E402
+    BatchResult,
+    Config,
+    ConfigError,
+    Request,
+    Result,
+    RunnerError,
+    load_config,
+    resolve_config_path,
+    run_workflow,
+)
+from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
 
 SCHEMA = "pr-review-fix-loop/v1"
 HELPER = Path(__file__).resolve()
@@ -43,6 +55,8 @@ ROLES = ("inspect", *FIX_ROLES)
 OUTCOMES = ("fixes_pushed", "no_fix_needed", "stopped")
 STOP_REASON = re.compile(r"(?:permission|environment|external): \S.*", re.DOTALL)
 MAX_CYCLES_LIMIT = 10
+# 使い捨ての runner の出力を置く /tmp のディレクトリ名（AGENTS.md の「PR 修正ループの所有 worktree」と同じ接頭辞）
+TMP_PREFIX = "maatlog-pr-loop-"
 _HISTORY_ROW = re.compile(
     r"^\|[^|\n]*\|\s*`?(?P<head>[0-9a-f]{12})`?\s*\|\s*(?:Initial|Update)\s*\|\s*$", re.MULTILINE
 )
@@ -491,14 +505,28 @@ def parse_assign(entries: Sequence[str]) -> dict[str, list[str]]:
     return result
 
 
+def personal_config(config: Path | None) -> Path | None:
+    """明示した設定、無ければ既存の個人設定（無ければ雛形だけ）。"""
+    if config is not None:
+        return config
+    candidate = resolve_config_path()
+    return candidate if candidate.exists() else None
+
+
+def load_review_config(run: RunRecord) -> Config:
+    inspect = {"inspect": run.options.assign["inspect"]} if "inspect" in run.options.assign else None
+    config = Path(run.options.config) if run.options.config is not None else None
+    try:
+        return load_config(Path(run.options.template), personal_config(config), assignments=inspect, workflow="review")
+    except ConfigError as error:
+        raise LoopError(2, "config", f"agent-runner の設定を使えない（{error.category}）") from error
+
+
 def load_assignments(
     template: Path, config: Path | None, assign: Mapping[str, list[str]]
 ) -> dict[str, dict[str, Any]]:
     """雛形 < 個人設定 < --assign で読み込み、review の inspect と fix の各役割の有効な割り当てを返す。"""
-    personal = config
-    if personal is None:
-        candidate = resolve_config_path()
-        personal = candidate if candidate.exists() else None
+    personal = personal_config(config)
     inspect = {role: agents for role, agents in assign.items() if role == "inspect"}
     fix = {role: agents for role, agents in assign.items() if role in FIX_ROLES}
     try:
@@ -613,14 +641,216 @@ def find_reusable(review_dir: Path, pr: PrRef, head: str) -> list[ReusedReview]:
     return found
 
 
+# --- レビュアー ---------------------------------------------------------------------------------------------------
+
+
+def reviewer_prompt(*, tool_root: Path, pr: PrRef, head: str, comments_file: Path, runtimes: Mapping[str, str]) -> str:
+    """全レビュアーに同じものを渡す依頼文。値は末尾の JSON ブロックに置く。"""
+    parameters = {
+        "pr_url": pr.url,
+        "pr_head": head,
+        "records_comments": str(comments_file),
+        "tool_root": str(tool_root),
+        "skill": str(tool_root / ".agents/skills/pr-review/SKILL.md"),
+        "helper": str(tool_root / ".agents/skills/pr-review/scripts/review_run.py"),
+        "runtimes": dict(sorted(runtimes.items())),
+    }
+    return (
+        "あなたは PR 修正ループのレビュアーとして、pr-review を非対話で 1 回だけ実行する。"
+        "値は末尾の JSON ブロックを使う。\n\n"
+        "1. 最初に `skill`（pr-review の SKILL.md）と、その参照文書（references/time-budget.md・evidence.md・"
+        "noninteractive.md）を全文読み、その手順に従う。別の checkout のスキルや helper を使わない。"
+        "helper は `helper` を `uv run --project <tool_root>/tools/devenv --locked python` で実行する。\n"
+        "2. prepare には `--pr <pr_url>`、`--runtime <runtimes の、自分の Request.agent_id の値>`、"
+        "`--request <起動した cwd の親にある request.json>`、`--records-comments <records_comments>` を渡す。"
+        "モデル名は pr-review のランタイムごとの規則に従う（Codex は省略、Pi は PI_PROVIDER と PI_MODEL を確かめる）。"
+        "`--review-commit` は付けない。complete も起動した cwd から呼ぶ。\n"
+        "3. prepare が返した reviewed_head が pr_head と違うときは、レビューせずに fail で終える"
+        "（PR の HEAD が動いた）。\n"
+        "4. してはいけないこと: 別のエージェントの起動・再委譲、追跡ファイルの変更、commit・push、"
+        "GitHub への書き込み（コメントを含む）、他のレビュアーの成果を読むこと、"
+        "`./scripts/ci/verify.sh`・`./scripts/ci/verify-devenv.sh` の実行。\n"
+        "5. 最後に complete か fail の JSON を 1 回だけ返す。途中に説明文を出さない。"
+        "ランタイムが devin のときだけ、その JSON を 1 つの json コードフェンスで囲む。\n\n"
+        "```json\n" + json.dumps(parameters, ensure_ascii=False, indent=2) + "\n```\n"
+    )
+
+
+def _artifact(review_dir: Path, value: object) -> Path | None:
+    """レビューディレクトリの中の通常のファイル（symlink でない絶対パス）だけを受け付ける。"""
+    if not isinstance(value, str) or not value:
+        return None
+    path = Path(value)
+    if not path.is_absolute() or path.is_symlink():
+        return None
+    resolved = path.resolve()
+    if not resolved.is_relative_to(review_dir.resolve()) or not resolved.is_file():
+        return None
+    return path
+
+
+def verify_reviewer(result: Result, *, pr: PrRef, head: str, review_dir: Path) -> ReviewerEntry:
+    """runner の外側の結果と pr-review の payload・成果 2 件を照合する。失敗を指摘 0 件にしない。"""
+    attempt = result.attempts[-1] if result.attempts else None
+    entry = ReviewerEntry(
+        requested_agent=result.requested_agent,
+        actual_agent=result.actual_agent,
+        runner_state=result.state,
+        verdict="rejected",
+        identity=attempt.identity.model_dump(mode="json") if attempt is not None else {},
+    )
+
+    def reject(reason: str) -> ReviewerEntry:
+        entry.reason = reason
+        return entry
+
+    if attempt is None or not all(item.stop_confirmed for item in result.attempts):
+        return reject("runner が試行の停止を確認できていない")
+    if result.state != "success" or attempt.state != "success" or attempt.exit_code != 0:
+        return reject(f"runner の結果が success ではない（{result.state}、終了コード {attempt.exit_code}）")
+    if not isinstance(attempt.payload, dict):
+        return reject("payload が JSON object ではない")
+    payload = attempt.payload
+    cleanup = payload.get("cleanup")
+    entry.cleanup = cleanup if isinstance(cleanup, str) else None
+    if payload.get("status") != "success":
+        return reject(f"pr-review の結果が success ではない（{payload.get('status')}: {payload.get('reason')}）")
+    if attempt.request_path is None:
+        return reject("試行の request.json が無い")
+    try:
+        request = Request.model_validate_json(attempt.request_path.read_text(encoding="utf-8"))
+    except OSError, ValidationError:
+        return reject("試行の request.json を読めない")
+    for key in ("run_id", "request_id", "agent_id", "role"):
+        if payload.get(key) != getattr(request, key):
+            return reject(f"payload の {key} が依頼と一致しない")
+    if payload.get("agent_id") != result.actual_agent:
+        return reject("payload の agent_id が実際の担当と一致しない")
+    if payload.get("repository") != pr.repository or payload.get("pr_number") != pr.number:
+        return reject("payload が別の PR を指す")
+    if payload.get("pr_head") != head or payload.get("reviewed_head") != head:
+        return reject("レビューした HEAD がサイクルの HEAD と一致しない")
+    review = _artifact(review_dir, payload.get("review_file"))
+    candidates = _artifact(review_dir, payload.get("findings_file"))
+    if review is None or candidates is None:
+        return reject("成果のパスが、レビューディレクトリの中の通常のファイルではない")
+    if (
+        review.resolve().parent != review_dir.resolve()
+        or candidates.resolve().parent != (review_dir / "findings").resolve()
+        or candidates.name != f"{review.stem}-{head[:12]}.json"
+    ):
+        return reject("成果 2 件の置き場所・名前が pr-review の保存の規則と合わない")
+    try:
+        document = cast(dict[str, Any], findings.validate_document(json.loads(candidates.read_text(encoding="utf-8"))))
+        markdown = review.read_text(encoding="utf-8")
+        if document["kind"] != "candidates" or document["reviewed_head"] != head or document["pr"] != pr.key():
+            return reject("候補一覧が別の対象を指す")
+        findings.check_pair(markdown, document)
+    except (OSError, ValueError) as error:
+        return reject(f"成果 2 件の検査に失敗した: {str(error)[:200]}")
+    active = len(cast(list[Any], document["findings"]))
+    if payload.get("active_findings") != active:
+        return reject("payload の active_findings が候補一覧と一致しない")
+    reviewer = payload.get("reviewer")
+    timing = payload.get("timing")
+    entry.verdict = "accepted"
+    entry.reason = None
+    entry.reviewer = cast(dict[str, Any], reviewer) if isinstance(reviewer, dict) else None
+    entry.timing = cast(dict[str, Any], timing) if isinstance(timing, dict) else None
+    entry.review_file = str(review)
+    entry.review_sha256 = sha256_file(review)
+    entry.findings_file = str(candidates)
+    entry.findings_sha256 = sha256_file(candidates)
+    entry.active_findings = active
+    if entry.cleanup != "success":
+        entry.warnings.append(f"pr-review の後片付けが {entry.cleanup}。残ったパスを確かめる")
+        retained = payload.get("retained_paths")
+        if isinstance(retained, list):
+            entry.retained_paths = [str(item) for item in cast(list[object], retained)]
+    return entry
+
+
 # --- 資源 ---------------------------------------------------------------------------------------------------------
 
 
+def _output_dir(resource: Resource) -> Path:
+    return Path(resource.path) / f"cycle-{resource.cycle}-review"
+
+
+def _read_batch(path: Path) -> BatchResult | None:
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        return BatchResult.model_validate_json(path.read_text(encoding="utf-8"))
+    except OSError, ValidationError:
+        return None
+
+
+def _stopped(batch: BatchResult) -> bool:
+    return all(attempt.stop_confirmed for result in batch.results for attempt in result.attempts)
+
+
+def _registered_worktrees(root: Path) -> list[Path]:
+    listing = git_output(root, "worktree", "list", "--porcelain")
+    return [Path(line.removeprefix("worktree ")) for line in listing.splitlines() if line.startswith("worktree ")]
+
+
+def cleanup_output(
+    tool_root: Path, resource: Resource, batch: BatchResult | None, *, force: bool = False, reason: str | None = None
+) -> list[str]:
+    """記録した出力ディレクトリの資源だけを回収する。残したパスを返し、resource.state を更新する。
+
+    停止を確認できない（force でない）ときは何も消さない。worktree は対象の checkout から外す
+    （force のときだけ --force）。秘密が残りうる sensitive_paths は消さずに残して報告する。
+    """
+    parent = Path(resource.path)
+    if not parent.exists():
+        resource.state = "removed"
+        return []
+    if not parent.name.startswith(TMP_PREFIX) or parent.is_symlink():
+        resource.state = "retained"
+        resource.reason = "記録した出力ディレクトリの名前・種類が想定と違うので消さない"
+        return [str(parent)]
+    if not force and (batch is None or not _stopped(batch)):
+        return [str(parent)]
+    retained: list[str] = []
+    owned = parent.resolve()
+    for worktree in _registered_worktrees(tool_root):
+        if not worktree.resolve().is_relative_to(owned):
+            continue
+        try:
+            git_output(tool_root, "worktree", "remove", *(["--force"] if force else []), str(worktree))
+        except LoopError:
+            retained.append(str(worktree))
+    if batch is not None:
+        retained += [
+            str(path) for item in batch.results for attempt in item.attempts for path in attempt.sensitive_paths
+        ]
+    if retained:
+        resource.state = "retained"
+        resource.reason = reason or "外せない worktree か、秘密が残りうるファイルがある"
+        return retained
+    shutil.rmtree(parent)
+    resource.state = "removed"
+    resource.reason = reason
+    return []
+
+
 def audit_resources(run: RunRecord) -> list[str]:
-    """停止を確認できない資源の完全パス。"""
-    return [
-        resource.path for resource in run.resources if resource.state == "created" and Path(resource.path).exists()
-    ]
+    """停止を確認できない資源の完全パス。停止を確認できた資源は、ここで回収し直す。"""
+    unconfirmed: list[str] = []
+    for resource in run.resources:
+        if resource.state != "created":
+            continue
+        if not Path(resource.path).exists():
+            resource.state = "removed"
+            continue
+        batch = _read_batch(_output_dir(resource) / "result.json")
+        if batch is None or not _stopped(batch):
+            unconfirmed.append(resource.path)
+            continue
+        cleanup_output(Path(run.tool_root), resource, batch)
+    return unconfirmed
 
 
 # --- サブコマンド -------------------------------------------------------------------------------------------------
@@ -771,8 +1001,6 @@ def _read_finalize(path: Path) -> dict[str, Any]:
 
 
 def _read_role_run(path: Path) -> RoleRun:
-    from tools.agent_runner.models import BatchResult
-
     roles = read_json(path / "roles.json")
     try:
         batch = BatchResult.model_validate(cast(dict[str, Any], roles)["batch"])
@@ -937,6 +1165,174 @@ def cycle_end(
         "merged": merged,
         "stop_reason": cycle.planning.stop_reason,
         "next": next_command,
+    }
+
+
+def _reviewer_summary(entry: ReviewerEntry) -> dict[str, Any]:
+    return {
+        "agent": entry.actual_agent,
+        "requested": entry.requested_agent,
+        "verdict": entry.verdict,
+        "reason": entry.reason,
+        "model": entry.identity.get("model"),
+        "active_findings": entry.active_findings,
+        "review_file": entry.review_file,
+        "warnings": entry.warnings,
+    }
+
+
+def review(
+    run_dir: Path,
+    *,
+    github: GitHub | None = None,
+    adapter_loader: Callable[[str], Adapter] = load_adapter,
+    tmp_root: Path | None = None,
+) -> dict[str, Any]:
+    run = load_run(run_dir)
+    require_owner(run)
+    existing = load_cycles(run_dir)
+    if not existing or existing[-1].state != "reviewing" or run.result is not None:
+        raise LoopError(3, "state", "レビューの段階のサイクルが無い（reuse のサイクルではレビュアーを起動しない）")
+    cycle = existing[-1]
+    review_dir = Path(run.review_dir)
+    if cycle.review.output_dir is not None:
+        output_dir = Path(cycle.review.output_dir)
+        batch = _read_batch(output_dir / "result.json")
+        if batch is None:
+            raise LoopError(
+                3,
+                "interrupted_review",
+                f"前回のレビューの出力 {output_dir} に結果が無い（中断の跡）。レビュアーを起動し直さない。"
+                "runner とレビュアーのプロセスが残っていないことを確かめてから recover で回収する",
+                next_command=command("recover", "--run", str(run_dir)),
+            )
+    else:
+        github = github or GitHub()
+        pull = github.pull(run.pr.repository, run.pr.number)
+        if not pull.open:
+            raise LoopError(4, "pr_not_open", f"PR は open ではない（state={pull.state}、merged={pull.merged}）")
+        if pull.head_sha != cycle.head:
+            raise LoopError(
+                4,
+                "head_moved",
+                f"cycle-begin の後に PR の HEAD が {cycle.head[:12]} から {pull.head_sha[:12]} に動いた。"
+                "この run を止め、新しい run で始め直す",
+                next_command=command(
+                    "finish", "--run", str(run_dir), "--abort=external: レビュー前に PR の HEAD が動いた"
+                ),
+            )
+        config = load_review_config(run)
+        inspect = config.workflows["review"].assignments["inspect"]
+        runtimes = {name: config.agents[name].runtime for name in [*inspect.agents, *inspect.fallback]}
+        work = cycle_dir(run_dir, cycle.cycle)
+        work.mkdir(exist_ok=True)
+        comments_file = work / "comments.json"
+        write_json(comments_file, cast(Sequence[Any], github.comments(run.pr.repository, run.pr.number)))
+        parent = Path(tempfile.mkdtemp(prefix=TMP_PREFIX, dir=tmp_root))
+        resource = Resource(path=str(parent), cycle=cycle.cycle, state="created")
+        output_dir = _output_dir(resource)
+        run.resources.append(resource)
+        save_run(run_dir, run)
+        cycle.review.output_dir = str(output_dir)
+        cycle.review.comments_file = str(comments_file)
+        cycle.review.started_at = now()
+        save_cycle(run_dir, cycle)
+        prompt = reviewer_prompt(
+            tool_root=Path(run.tool_root), pr=run.pr, head=cycle.head, comments_file=comments_file, runtimes=runtimes
+        )
+        try:
+            batch = run_workflow(
+                config,
+                "review",
+                prompt,
+                Path(run.tool_root),
+                revision=run.tool_commit,
+                concurrency=len(inspect.agents),
+                output_dir=output_dir,
+                adapter_loader=adapter_loader,
+            )
+        except (ConfigError, RunnerError) as error:
+            raise LoopError(5, "runner", f"runner でレビュアーを起動できない（{type(error).__name__}）") from error
+        write_json(output_dir / "result.json", batch)
+    entries = [verify_reviewer(item, pr=run.pr, head=cycle.head, review_dir=review_dir) for item in batch.results]
+    result_copy = cycle_dir(run_dir, cycle.cycle) / "review-result.json"
+    write_json(result_copy, batch)
+    resource = next((item for item in run.resources if _output_dir(item) == output_dir), None)
+    retained = cleanup_output(Path(run.tool_root), resource, batch) if resource is not None else [str(output_dir)]
+    accepted = [entry for entry in entries if entry.verdict == "accepted"]
+    cycle.review.reviewers = entries
+    cycle.review.batch = BatchInfo(
+        run_id=batch.run_id,
+        state=batch.state,
+        assignments=batch.assignments,
+        result_file=str(result_copy),
+        outside_changes=batch.outside_changes,
+    )
+    cycle.review.ended_at = now()
+    cycle.review.seconds = batch.elapsed_seconds
+    cycle.review.cleanup = CleanupInfo(
+        state="removed" if resource is not None and resource.state == "removed" else "retained", retained=retained
+    )
+    if accepted:
+        cycle.state = "planning"
+    save_cycle(run_dir, cycle)
+    save_run(run_dir, run)
+    if not accepted:
+        reasons = "; ".join(f"{entry.actual_agent}: {entry.reason}" for entry in entries) or "担当が無い"
+        raise LoopError(
+            6,
+            "review",
+            f"全レビュアーの結果を受け付けられなかった（{reasons}）。指摘 0 件としては扱わない",
+            next_command=command(
+                "finish", "--run", str(run_dir), "--abort=external: <レビュアーが失敗した具体的な理由>"
+            ),
+        )
+    return {
+        "status": "ok",
+        "cycle": cycle.cycle,
+        "head": cycle.head,
+        "accepted": [_reviewer_summary(entry) for entry in accepted],
+        "rejected": [_reviewer_summary(entry) for entry in entries if entry.verdict == "rejected"],
+        "outside_changes": batch.outside_changes,
+        "retained": retained,
+        "planning": planning_guidance(run),
+        "next": command("cycle-end", "--run", str(run_dir)),
+    }
+
+
+def recover(run_dir: Path, *, operator_confirmed_stopped: str | None = None) -> dict[str, Any]:
+    """中断・保持した run の、記録した資源だけを回収してロックを解放する。"""
+    run = load_run(run_dir)
+    require_owner(run)
+    if run.state in ("ended", "abandoned"):
+        raise LoopError(3, "state", f"run {run.run_id} は {run.state}")
+    unconfirmed = audit_resources(run)
+    if unconfirmed:
+        confirmation = (operator_confirmed_stopped or "").strip()
+        if not confirmation:
+            save_run(run_dir, run)
+            raise LoopError(
+                7,
+                "resources",
+                "停止を確認できない資源がある: " + ", ".join(unconfirmed) + "。runner とレビュアーのプロセスが"
+                "残っていないことを確かめ、その事実を --operator-confirmed-stopped で渡す",
+                next_command=command("recover", "--run", str(run_dir), "--operator-confirmed-stopped=<確かめた事実>"),
+            )
+        for resource in run.resources:
+            if resource.path in unconfirmed:
+                cleanup_output(Path(run.tool_root), resource, None, force=True, reason=f"operator: {confirmation}")
+        run.notes.append(f"{now()} recover: {confirmation}")
+    run.state = "ended" if run.result is not None else "abandoned"
+    run.ended_at = now()
+    save_run(run_dir, run)
+    released = release_lock(Path(run.review_dir), run.run_id)
+    return {
+        "status": "ok",
+        "run_id": run.run_id,
+        "state": run.state,
+        "result": run.result.model_dump(mode="json") if run.result else None,
+        "lock_released": released,
+        "retained": [resource.path for resource in run.resources if resource.state != "removed"],
     }
 
 
@@ -1111,6 +1507,10 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
         return finish(args.run.resolve(), abort=args.abort)
     if name == "status":
         return status(args.run.resolve() if args.run else None, argument=args.pr)
+    if name == "review":
+        return review(args.run.resolve())
+    if name == "recover":
+        return recover(args.run.resolve(), operator_confirmed_stopped=args.operator_confirmed_stopped)
     raise LoopError(2, "arguments", f"未対応のサブコマンド: {name}")
 
 

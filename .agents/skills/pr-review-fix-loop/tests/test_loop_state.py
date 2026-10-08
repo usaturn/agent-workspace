@@ -55,14 +55,14 @@ def test_start_rejects_an_unknown_role_and_inspect_self(loop: Any, env: Any) -> 
 
 
 def test_start_records_options_and_effective_assignments(loop: Any, env: Any, kit: Any) -> None:
-    started = env.start(assign=["inspect=claude-opus,codex", "implement=codex"], hold_action="skip", max_cycles=2)
+    started = env.start(assign=["inspect=beta,alpha", "implement=beta"], hold_action="skip", max_cycles=2)
 
     run = json.loads((Path(started["run_dir"]) / "run.json").read_text(encoding="utf-8"))
     assert run["schema"] == "pr-review-fix-loop/v1"
     assert run["options"]["max_cycles"] == 2
     assert run["options"]["hold_action"] == "skip"
-    assert run["assignments"]["review"]["inspect"]["agents"] == ["claude-opus", "codex"]
-    assert run["assignments"]["fix"]["implement"]["agents"] == ["codex"]
+    assert run["assignments"]["review"]["inspect"]["agents"] == ["beta", "alpha"]
+    assert run["assignments"]["fix"]["implement"]["agents"] == ["beta"]
     assert run["tool_commit"] == kit.git(env.parent, "rev-parse", "HEAD")
     assert started["next"][-3:] == ["cycle-begin", "--run", started["run_dir"]]
 
