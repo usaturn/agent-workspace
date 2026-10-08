@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import cast
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AGENTS_SKILLS = REPO_ROOT / ".agents/skills"
@@ -26,10 +28,17 @@ def unified_names() -> list[str]:
     return [name for name in skill_names() if name not in PENDING]
 
 
-def frontmatter(skill_md: Path) -> list[str]:
+def frontmatter(skill_md: Path) -> dict[str, object]:
+    # pi などのランタイムは frontmatter を YAML として読み、解析できないスキルを登録しない。
+    # 行の照合では引用符の無い値に含まれる `: ` などの構文エラーを見逃すため、YAML として読む。
     lines = skill_md.read_text(encoding="utf-8").splitlines()
     assert lines[0] == "---", f"{skill_md}: frontmatter が無い"
-    return lines[1 : lines.index("---", 1)]
+    try:
+        meta = yaml.safe_load("\n".join(lines[1 : lines.index("---", 1)]))
+    except yaml.YAMLError as error:
+        pytest.fail(f"{skill_md}: frontmatter を YAML として解析できない: {error}")
+    assert isinstance(meta, dict), f"{skill_md}: frontmatter がマッピングではない"
+    return cast(dict[str, object], meta)
 
 
 @pytest.mark.parametrize("name", skill_names())
@@ -37,8 +46,9 @@ def test_body_is_a_real_skill_directory(name: str) -> None:
     body = AGENTS_SKILLS / name
     assert not body.is_symlink(), f"{name}: 本体は .agents/skills に実体で置く"
     meta = frontmatter(body / "SKILL.md")
-    assert f"name: {name}" in meta
-    assert any(line.startswith("description:") for line in meta)
+    assert meta.get("name") == name
+    description = meta.get("description")
+    assert isinstance(description, str) and description.strip(), f"{name}: description は空でない文字列にする"
 
 
 @pytest.mark.parametrize("name", unified_names())
