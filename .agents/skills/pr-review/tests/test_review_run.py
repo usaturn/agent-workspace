@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import subprocess
@@ -453,3 +454,213 @@ def test_prepare_pi_requires_both_current_environment_identifiers(
     monkeypatch.delenv("PI_PROVIDER", raising=False)
     with pytest.raises(review_run.workspace.WorkspaceError, match="PI_PROVIDER"):
         review_run.prepare(prepared["args"])
+
+
+# --- 実行記録（Issue #601） ---------------------------------------------------------------------------------------
+
+
+def run_records(parent: Path) -> list[Path]:
+    return sorted((parent / "reviews").glob("*/*/#*/runs/*.json"))
+
+
+def only_record(parent: Path) -> dict[str, Any]:
+    paths = run_records(parent)
+    assert len(paths) == 1, paths
+    return review_run.record.findings.validate_document(json.loads(paths[0].read_text(encoding="utf-8")))
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_success_record_matches_saved_outputs_and_candidates(prepared: dict[str, Any]) -> None:
+    result = review_run.prepare(prepared["args"])
+    assert Path(result["run_record"]) == run_records(prepared["parent"])[0]
+    assert only_record(prepared["parent"])["status"] == "started"
+    mark_reviewed(result)
+    completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
+    assert completed["status"] == "success" and completed["run_record"] == result["run_record"]
+    record = only_record(prepared["parent"])
+    candidates = json.loads(Path(completed["findings_file"]).read_text(encoding="utf-8"))
+    assert record["status"] == "success" and record["mode"] == "Initial" and record["review_kind"] == "pr_head"
+    assert record["reviewer"] == {key: candidates["reviewer"][key] for key in ("model", "runtime", "provenance")}
+    assert record["timing"]["started_at"] == candidates["timing"]["started_at"]
+    assert record["base"] == candidates["base"] and record["reviewed_head"] == candidates["reviewed_head"]
+    assert record["outputs"] == {
+        "review_file": Path(completed["review_file"]).name,
+        "review_sha256": sha256(Path(completed["review_file"])),
+        "findings_file": "findings/" + Path(completed["findings_file"]).name,
+        "findings_sha256": sha256(Path(completed["findings_file"])),
+        "active_findings": 0,
+        "by_severity": {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0},
+        "unverified": 0,
+    }
+    assert record["inputs"]["request"] == {"sha256": sha256(prepared["request_path"]), "deadline_seconds": 600.0}
+    assert record["inputs"]["previous_review"] is None
+    assert record["inputs"]["records"]["decisions"] == {}
+    assert record["inputs"]["diff"] == {"files": 1, "added": 1, "deleted": 0, "binary": 0}
+    assert all(record["timing"][key] is not None for key in review_run.record.findings.RUN_STAGE_SECONDS)
+    suffix = Path(result["state_file"]).parent.name.rsplit("-", 1)[1]
+    assert Path(result["run_record"]).name.endswith(f"-observed-model-{suffix}.json")
+
+
+def test_second_review_records_update_mode_and_previous_digest(prepared: dict[str, Any]) -> None:
+    first = review_run.prepare(prepared["args"])
+    mark_reviewed(first)
+    saved = review_run.complete(argparse.Namespace(state=first["state_file"]))
+    second = review_run.prepare(prepared["args"])
+    document = json.loads(Path(second["run_record"]).read_text(encoding="utf-8"))
+    assert document["mode"] == "Update"
+    assert document["inputs"]["previous_review"] == {"sha256": sha256(Path(saved["review_file"]))}
+    assert len(run_records(prepared["parent"])) == 2
+
+
+def test_prepare_without_request_records_null_request(prepared: dict[str, Any]) -> None:
+    prepared["args"].request = None
+    result = review_run.prepare(prepared["args"])
+    document = json.loads(Path(result["run_record"]).read_text(encoding="utf-8"))
+    assert document["inputs"]["request"] is None
+    assert document["reviewer"]["provenance"]["run_id"] == "unknown"
+
+
+def test_prepare_alone_leaves_started_record_like_a_killed_run(prepared: dict[str, Any]) -> None:
+    review_run.prepare(prepared["args"])
+    record = only_record(prepared["parent"])
+    assert record["status"] == "started" and record["inputs"] is not None
+    assert record["timing"]["prepare_seconds"] is not None
+    assert record["timing"]["finished_at"] is None and record["timing"]["total_seconds"] is None
+
+
+def test_prepare_failure_before_resolve_writes_no_record(prepared: dict[str, Any]) -> None:
+    prepared["args"].model_name = None
+    with pytest.raises(review_run.workspace.WorkspaceError, match="model"):
+        review_run.prepare(prepared["args"])
+    assert run_records(prepared["parent"]) == []
+
+
+def test_prepare_failure_after_resolve_records_prepare(
+    prepared: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def unavailable(_target: dict[str, Any], _comments: str | None) -> dict[str, Any]:
+        raise review_run.workspace.WorkspaceError("comments unavailable")
+
+    monkeypatch.setattr(review_run, "read_records", unavailable)
+    assert review_run.main(prepared["argv"]) == 1
+    failed = json.loads(capsys.readouterr().out)
+    assert failed["status"] == "failed" and failed["reason"] == "comments unavailable"
+    assert failed["repository"] == REPOSITORY and failed["request_id"] == "request-7"
+    record = only_record(prepared["parent"])
+    assert failed["run_record"] == str(run_records(prepared["parent"])[0])
+    assert (record["status"], record["failed_at"], record["reason"]) == ("failed", "prepare", "comments unavailable")
+    assert record["inputs"] is None and record["timing"]["prepare_seconds"] is not None
+
+
+def test_prepare_failure_is_kept_when_the_model_later_calls_fail(
+    prepared: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    original = review_run.workspace.git
+
+    def fail_base_fetch(root: Path, *args: str, **kwargs: Any) -> Any:
+        if args[:2] == ("fetch", "--quiet") and "--no-write-fetch-head" in args:
+            raise review_run.workspace.WorkspaceError("base fetch failed")
+        return original(root, *args, **kwargs)
+
+    monkeypatch.setattr(review_run.workspace, "git", fail_base_fetch)
+    assert review_run.main(prepared["argv"]) == 1
+    failed = json.loads(capsys.readouterr().out)
+    assert failed["run_record"] == str(run_records(prepared["parent"])[0])
+    assert review_run.main(["fail", "--state", failed["state_file"], "--reason", "止めた"]) == 1
+    capsys.readouterr()
+    record = only_record(prepared["parent"])
+    assert (record["status"], record["failed_at"], record["reason"]) == ("failed", "prepare", "base fetch failed")
+
+
+def test_model_fail_records_review(prepared: dict[str, Any], capsys: pytest.CaptureFixture[str]) -> None:
+    result = review_run.prepare(prepared["args"])
+    assert review_run.main(["fail", "--state", result["state_file"], "--reason", "レビューを続けられない"]) == 1
+    failed = json.loads(capsys.readouterr().out)
+    assert failed["run_record"] == result["run_record"]
+    record = only_record(prepared["parent"])
+    assert (record["status"], record["failed_at"], record["reason"]) == ("failed", "review", "レビューを続けられない")
+    assert record["outputs"] is None
+    assert record["timing"]["review_seconds"] is not None and record["timing"]["total_seconds"] is not None
+
+
+def test_refused_complete_records_complete_and_a_retry_succeeds(prepared: dict[str, Any]) -> None:
+    result = review_run.prepare(prepared["args"])
+    mark_reviewed(result)
+    findings = Path(result["findings_draft"])
+    document = json.loads(findings.read_text(encoding="utf-8"))
+    document["coverage"]["read"] = []
+    findings.write_text(json.dumps(document), encoding="utf-8")
+    refused = review_run.complete(argparse.Namespace(state=result["state_file"]))
+    assert refused["status"] == "failed" and refused["run_record"] == result["run_record"]
+    record = only_record(prepared["parent"])
+    assert (record["status"], record["failed_at"]) == ("failed", "complete")
+    mark_reviewed(result)
+    assert review_run.complete(argparse.Namespace(state=result["state_file"]))["status"] == "success"
+    record = only_record(prepared["parent"])
+    assert (record["status"], record["failed_at"], record["reason"]) == ("success", None, None)
+
+
+def test_save_failure_records_save(prepared: dict[str, Any], capsys: pytest.CaptureFixture[str]) -> None:
+    result = review_run.prepare(prepared["args"])
+    mark_reviewed(result)
+    destination = prepared["parent"] / result["destination"]
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text("another review", encoding="utf-8")
+    assert review_run.main(["complete", "--state", result["state_file"]]) == 1
+    failed = json.loads(capsys.readouterr().out)
+    assert failed["run_record"] == result["run_record"]
+    record = only_record(prepared["parent"])
+    assert (record["status"], record["failed_at"]) == ("failed", "save")
+    assert record["outputs"] is None and record["timing"]["save_seconds"] is not None
+
+
+def test_cleanup_failure_records_cleanup_with_saved_outputs(
+    prepared: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = review_run.prepare(prepared["args"])
+    mark_reviewed(result)
+
+    def cleanup_failure(_args: argparse.Namespace) -> None:
+        raise review_run.workspace.WorkspaceError("cleanup refused")
+
+    monkeypatch.setattr(review_run.workspace, "cleanup", cleanup_failure)
+    completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
+    record = only_record(prepared["parent"])
+    assert (record["status"], record["failed_at"], record["reason"]) == ("failed", "cleanup", "cleanup refused")
+    assert record["outputs"]["review_sha256"] == sha256(Path(completed["review_file"]))
+
+
+def test_record_update_failure_does_not_change_the_review_result(
+    prepared: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = review_run.prepare(prepared["args"])
+    mark_reviewed(result)
+
+    def broken(*_args: Any, **_kwargs: Any) -> bool:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(review_run.record, "update", broken)
+    completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
+    assert completed["status"] == "success" and "disk full" in completed["run_record_error"]
+    assert only_record(prepared["parent"])["status"] == "started"
+
+
+def test_symlinked_review_directory_refuses_to_start(prepared: dict[str, Any], tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    reviews = prepared["parent"] / "reviews" / "example" / "syncer"
+    reviews.mkdir(parents=True)
+    (reviews / "#7-feature").symlink_to(elsewhere, target_is_directory=True)
+    with pytest.raises(review_run.workspace.WorkspaceError, match="run record"):
+        review_run.prepare(prepared["args"])
+    assert list(elsewhere.iterdir()) == []
+    assert not (tmp_path / "sessions").exists() or list((tmp_path / "sessions").iterdir()) == []
