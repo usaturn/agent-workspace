@@ -39,6 +39,10 @@ TOML の ``schema_version = 1`` と以下の三層を使う。
   両役割で同じモデルを使わない制約を明示する。
   指定しなければ役割間で同じモデルを使ってよい。
 
+``workflows.<workflow>.after_run``
+  CLI が result.json を保存した後に順に起動する argv の配列（既定は空）。
+  各要素は空でない argv の配列で、先頭は空白だけでない文字列。詳細は「後処理」の節。
+
 同じ役割の agents と fallback の全候補で ``model`` 値が重複すると拒否する。
 command や provider が違っても同じモデル値なら重複とする。
 比較はモデル文字列の完全一致。別名が同じモデルを指すかまでは解決しない。
@@ -53,6 +57,8 @@ table は再帰的に統合、配列は置換する。``--assign role=a,b`` は 
 ``~/.config/agent-runner/config.toml`` の順。
 CLI は既存の個人設定を雛形に重ねる。明示された ``--config`` が読めなければエラー。
 雛形をコピーした後も、既存個人設定を導入処理で更新しない。
+
+``after_run`` も配列なので、個人設定の ``after_run = []`` で雛形の後処理を止められる。
 
 Python の ``load_config(template, personal=None, assignments=None, workflow=None)``
 は、personal=None のとき個人設定を自動では読まない。
@@ -158,6 +164,9 @@ adapter が読む前に拒否する。停止未確認なら収集・書き換え
 ----
 
 Python API は BatchResult を返す。CLI は result.json と短い JSON summary を保存・表示する。
+summary は run_id / state / artifact_dir / result_path / after_run。
+after_run は後処理ごとの index / state / exit_code / stop_confirmed / stdout_path / stderr_path の配列で、
+後処理が無ければ空。引数の値は出さない。
 
 BatchResult
   schema_version / run_id / state / assignments / results / outside_changes /
@@ -224,6 +233,25 @@ stdout/stderr・返す payload/identity から redact する。
 そのパスの内容をログやレビュー資料へ転載しない。
 意図的に保存する prompt は資格情報を含めないこと。
 値の変形・エンコード、名前から秘密と判別できない値までは自動で検出できない。
+
+後処理
+------
+
+``after_run`` は、CLI の run が result.json を保存した後に、設定の順に起動する。
+Python API の run_workflow は起動しない（result.json の保存が CLI の責務のため）。
+
+- 各引数の中の ``{result}`` を result.json の絶対パスに置き換える。ほかの文字は置き換えない
+- シェルを介さず、試行と同じ監督プロセス（独立 process group、期限、停止確認、ログの redact）で動かす。
+  期限は 1 件 60 秒（``tools.agent_runner.hooks.AFTER_RUN_DEADLINE_SECONDS``）
+- cwd は runner のある checkout の root（既定の雛形と同じ基準）
+- 環境変数は runner の起動時の環境から ``GIT_*`` を除いたもの。``AGENT_RUNNER_DEPTH=1`` を付け、
+  後処理から runner を入れ子に起動させない
+- ログは artifact_dir の ``after-run-<番号>.stdout.log`` / ``after-run-<番号>.stderr.log``
+- 失敗・期限切れでも、CLI の終了コードと result.json の state は変えない。結果は summary の after_run にだけ出す。
+  state は success / failed / timed_out / interrupted / launch_failed / response_failed
+- SIGINT で中断した run では起動せず、interrupted と報告する
+- runner は後処理の中身（例えば pr-review の実行記録の形式）を知らない。
+  雛形の workflow ``review`` は pr-review の ``review_run.py attach-runner --result {result}`` を呼ぶ
 
 CLI と API
 ----------

@@ -18,7 +18,7 @@ from typing import TypedDict, cast
 
 from tools.agent_runner.adapters import Adapter, AdapterContext, LaunchSpec, load_adapter
 from tools.agent_runner.config import check_depth, validate_config
-from tools.agent_runner.environ import literal_environ
+from tools.agent_runner.environ import literal_environ, secret_values
 from tools.agent_runner.models import Attempt, BatchResult, Config, Identity, Payload, Receipt, Request, Result, State
 from tools.agent_runner.process import execute, redact_file
 from tools.agent_runner.receipts import read_receipt
@@ -46,14 +46,6 @@ class RunnerError(Exception):
             category if category in {"invalid_input", "output_io", "workspace", "runner_failed"} else "runner_failed"
         )
         super().__init__(f"agent-runner error: {self.category}")
-
-
-def _secret_values(env: dict[str, str]) -> set[str]:
-    return {
-        value
-        for name, value in env.items()
-        if value and re.search(r"SECRET|TOKEN|CREDENTIAL|PASSWORD|API_KEY", name, re.IGNORECASE)
-    }
 
 
 def _scrub(value: object, secrets: set[str]) -> object:
@@ -170,7 +162,7 @@ def run_workflow(
     # Checkout helpers inherit the safe Git environment, not the agent's
     # allowlist. Children inherit the literal exec environment; ambient
     # credentials from either source are scrubbed from retained artifacts.
-    secrets = _secret_values(dict(os.environ)) | _secret_values(literal_environ())
+    secrets = secret_values(dict(os.environ)) | secret_values(literal_environ())
 
     async def attempt(role_name: str, agent_id: str, request_id: str, number: int, until: float) -> Attempt:
         attempt_started = time.monotonic()
@@ -256,7 +248,7 @@ def run_workflow(
             ambient = literal_environ()
             env.update({name: ambient[name] for name in agent.env if name in ambient and not name.startswith("GIT_")})
             env.update({name: value for name, value in spec.env.items() if not name.startswith("GIT_")})
-            secrets.update(_secret_values(spec.env))
+            secrets.update(secret_values(spec.env))
             env["AGENT_RUNNER_DEPTH"] = "1"
             # execute merges spec.env last; consume additions here to forbid a depth override.
             safe_spec = LaunchSpec(spec.argv, spec.stdin)

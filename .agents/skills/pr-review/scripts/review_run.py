@@ -10,9 +10,11 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
+from collections.abc import Mapping
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import ModuleType
 from typing import Any, cast
 
@@ -38,6 +40,8 @@ def _workspace() -> ModuleType:
 
 workspace = _workspace()
 records = workspace._load_script("review_records", ROOT / ".agents/scripts/review_records.py")
+record = workspace._load_script("review_run_record", Path(__file__).with_name("review_run_record.py"))
+FAILURES = (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError)
 
 
 def read_json(path: Path) -> Any:
@@ -63,6 +67,10 @@ def request_binding(path: str | None) -> dict[str, str]:
     if request.result_shape != "json":
         raise workspace.WorkspaceError("noninteractive review requires request result_shape=json")
     return {key: str(getattr(request, key)) for key in BINDING_KEYS}
+
+
+def request_deadline(path: str) -> float:
+    return Request.model_validate_json(Path(path).read_text(encoding="utf-8")).deadline_seconds
 
 
 def observed_model(runtime: Runtime, supplied: str | None) -> tuple[str | None, str]:
@@ -102,41 +110,117 @@ def utc_now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def run_record_path(parent: Path, state: Mapping[str, Any] | None) -> Path | None:
+    """state に書いた実行記録のパス。記録を持たない state（この変更より前のセッション）なら None。"""
+    context = cast(dict[str, Any], (state or {}).get("run_context") or {})
+    relative = context.get("run_record")
+    if not relative or state is None:
+        return None
+    return record.safe_record_path(parent, str(relative), str(state["pr_repo"]))
+
+
+def locate_record(parent: Path, state: Mapping[str, Any]) -> tuple[Path | None, str | None]:
+    """run_record_path の失敗も、レビューの結果を変えない記録の失敗として返す。"""
+    try:
+        return run_record_path(parent, state), None
+    except FAILURES as error:
+        return None, f"run record not updated: {error}"
+
+
+def record_update(parent: Path, path: Path | None, change: Any) -> str | None:
+    """実行記録を更新する。失敗してもレビューの結果は変えず、理由を返す（4.1 節）。"""
+    if path is None:
+        return None
+    try:
+        record.update(parent, path, change)
+    except FAILURES as error:
+        return f"run record not updated: {error}"
+    return None
+
+
+def record_fields(path: Path | None, error: str | None) -> dict[str, Any]:
+    fields: dict[str, Any] = {"run_record": str(path) if path is not None else None}
+    if error is not None:
+        fields["run_record_error"] = error
+    return fields
+
+
 def prepare(args: argparse.Namespace) -> dict[str, Any]:
     started_at, started_monotonic = utc_now(), time.monotonic()
     binding = request_binding(args.request)
     model, provider = observed_model(args.runtime, args.model_name)
+    model_name, _source = workspace.resolve_runtime_model_name(model)
     parent = workspace._target_call("default_parent_root")
     target = workspace._target_call("resolve", args.pr, parent_root=parent)
-    decision_state = read_records(target, args.records_comments)
-    session = workspace.create(
-        argparse.Namespace(
-            target=json.dumps(target),
-            model_name=model,
-            review_commit=args.review_commit,
-            source_root=args.source_root,
-            temp_root=args.temp_root,
+    skill = {"path": SKILL_PATH, "sha256": hashlib.sha256((ROOT / SKILL_PATH).read_bytes()).hexdigest()}
+    provenance = {
+        **binding,
+        "provider": provider,
+        "effort": "unknown",
+        "session_id": "unknown",
+        "cli_version": "unknown",
+        "skills": [skill],
+    }
+    identity = {"model": model or model_name, "runtime": args.runtime, "provenance": provenance}
+    review_kind = "commit" if args.review_commit else "pr_head"
+    # 記録の reviewed_head は完全なハッシュなので、create と同じ検査を記録より先に行う
+    workspace.artifact_model(model_name, args.review_commit)
+    # 記録の名前にセッションの接尾辞を使うので、セッションの名前を先に決めて create に渡す
+    session_name, suffix = record.new_session_name(int(target["number"]))
+    temp_root = Path(args.temp_root).resolve() if args.temp_root else Path(tempfile.gettempdir()).resolve()
+    try:
+        record_path = record.safe_record_path(
+            parent, record.record_relative(target, started_at, model_name, suffix), str(target["repository"])
         )
-    )
+        record.create(
+            parent,
+            record_path,
+            record.started_document(
+                target=target,
+                review_kind=review_kind,
+                reviewed_head=args.review_commit or target["head_sha"],
+                reviewer=identity,
+                started_at=started_at,
+            ),
+        )
+    except FAILURES as error:
+        raise workspace.WorkspaceError(f"cannot write run record: {error}") from error
+
+    def failed_prepare(reason: str) -> dict[str, Any]:
+        elapsed = time.monotonic() - started_monotonic
+        seconds = {"prepare_seconds": elapsed, "total_seconds": elapsed}
+        error = record_update(
+            parent, record_path, record.mark_failed("prepare", reason, finished_at=utc_now(), seconds=seconds)
+        )
+        return record_fields(record_path, error)
+
+    try:
+        decision_state = read_records(target, args.records_comments)
+        session = workspace.create(
+            argparse.Namespace(
+                target=json.dumps(target),
+                model_name=model,
+                review_commit=args.review_commit,
+                source_root=args.source_root,
+                temp_root=args.temp_root,
+                session_dir=str(temp_root / session_name),
+            )
+        )
+    except FAILURES as error:
+        return {
+            **result_fields(None),
+            **binding,
+            "status": "failed",
+            "reason": str(error),
+            "repository": target["repository"],
+            "pr_number": target["number"],
+            **failed_prepare(str(error)),
+        }
     state_file = Path(session["state_file"])
     state: dict[str, Any] = {}
     try:
         _parent, state = workspace.load_state(str(state_file))
-        skill = {"path": SKILL_PATH, "sha256": hashlib.sha256((ROOT / SKILL_PATH).read_bytes()).hexdigest()}
-        provenance = {
-            **binding,
-            "provider": provider,
-            "effort": "unknown",
-            "session_id": "unknown",
-            "cli_version": "unknown",
-            "skills": [skill],
-        }
-        reviewer = {
-            "model": model or session["model_name"],
-            "runtime": args.runtime,
-            "review_file": session["review_file"],
-            "provenance": provenance,
-        }
+        reviewer = {**identity, "review_file": session["review_file"]}
         context = {
             "binding": binding,
             "request_path": str(Path(args.request).resolve(strict=True)) if args.request else None,
@@ -145,6 +229,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
             "started_monotonic": started_monotonic,
             "reviewer": reviewer,
             "skill": skill,
+            "run_record": PurePosixPath(record_path.relative_to(parent)).as_posix(),
         }
         state["run_context"] = context
         workspace.write_json(state_file, state)
@@ -190,6 +275,18 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
                 "skill",
             )
         }
+        fingerprint = state["destination_fingerprint"]
+        inputs = {
+            "request": (
+                {"sha256": context["request_sha256"], "deadline_seconds": request_deadline(args.request)}
+                if args.request
+                else None
+            ),
+            "previous_review": {"sha256": fingerprint["sha256"]} if fingerprint["kind"] == "file" else None,
+            "records": record.records_input(decision_state),
+            "diff": record.diff_input(worktree, str(base), state["commit"]),
+        }
+        context["prepared_monotonic"] = time.monotonic()
         workspace.write_json(state_file, state)
         workspace.write_json(Path(session["findings_draft"]), document)
     except (OSError, ValueError, RuntimeError) as error:
@@ -204,7 +301,18 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
             "reviewed_head": session["reviewed_head"],
             "state_file": str(state_file),
             "retained_paths": retained_paths({**session, "pr_number": target["number"]}),
+            **failed_prepare(str(error)),
         }
+    record_error = record_update(
+        parent,
+        record_path,
+        record.mark_prepared(
+            mode="Update" if state["previous_review"] is not None else "Initial",
+            base=str(base),
+            inputs=inputs,
+            prepare_seconds=context["prepared_monotonic"] - started_monotonic,
+        ),
+    )
     return {
         **session,
         **binding,
@@ -217,6 +325,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         "reviewer": reviewer,
         "records": decision_state,
         "diff_command": ["git", "-C", session["worktree"], "diff", "--find-renames", f"{base}..{state['commit']}"],
+        **record_fields(record_path, record_error),
     }
 
 
@@ -249,61 +358,97 @@ def result_fields(state: dict[str, Any] | None = None) -> dict[str, Any]:
 
 
 def complete(args: argparse.Namespace) -> dict[str, Any]:
-    _parent, state = workspace.load_state(args.state)
+    parent, state = workspace.load_state(args.state)
     context_value = state.get("run_context")
     if not isinstance(context_value, dict) or "immutable" not in context_value:
         raise workspace.WorkspaceError("state is missing the prepared request context")
     context = cast(dict[str, Any], context_value)
-    request_path = context["request_path"]
-    if request_path is not None and (
-        workspace.file_digest(Path(request_path)) != context["request_sha256"]
-        or request_binding(request_path) != context["binding"]
-    ):
-        raise workspace.WorkspaceError("request binding changed during review")
-    if hashlib.sha256((ROOT / SKILL_PATH).read_bytes()).hexdigest() != context["skill"]["sha256"]:
-        raise workspace.WorkspaceError("loaded review skill changed during review")
-    draft = Path(state["draft"])
-    markdown = draft.read_text(encoding="utf-8")
-    findings, _destination = workspace.findings_artifact_paths(
-        Path(state["backup_dir"]),
-        state["head_branch"],
-        state["model_name"],
-        pr_number=state["pr_number"],
-        commit=state["commit"],
-        repository=state["pr_repo"],
-        review_commit=state.get("review_commit"),
-    )
-    document_value = read_json(findings)
-    if not isinstance(document_value, dict):
-        raise workspace.WorkspaceError("candidates must be a JSON object")
-    document = cast(dict[str, Any], document_value)
-    if any(document.get(key) != value for key, value in context["immutable"].items()):
-        raise workspace.WorkspaceError("candidates do not match the prepared target or reviewer")
-    coverage = document.get("coverage")
-    if not isinstance(coverage, dict) or not cast(dict[str, Any], coverage).get("read"):
-        raise workspace.WorkspaceError("review coverage is missing; an unreviewed scaffold is not zero findings")
-    timing = {
-        "started_at": context["started_at"],
-        "finished_at": utc_now(),
-        "seconds": round(time.monotonic() - context["started_monotonic"], 6),
-        "waiting_seconds": None,
-    }
-    document["timing"] = timing
-    execution = {
-        "reviewer": context["reviewer"],
-        "timing": timing,
-        "pr_head": state["pr_head"],
-        "reviewed_head": state["commit"],
-        "review_kind": "commit" if state.get("review_commit") else "pr_head",
-    }
-    # Repeating a refused completion must not accumulate misleading timing blocks.
-    markdown = markdown.split(EXECUTION_SECTION, 1)[0].rstrip() + EXECUTION_SECTION
-    markdown += "```json\n" + json.dumps(execution, ensure_ascii=False, indent=2) + "\n```\n"
-    workspace.write_json(findings, document)
-    draft.write_text(markdown, encoding="utf-8")
-    save_started = time.monotonic()
-    saved = workspace.save(argparse.Namespace(state=args.state, findings=True))
+    record_path, located = locate_record(parent, state)
+    complete_started = time.monotonic()
+    prepared = context.get("prepared_monotonic")
+    review_seconds = complete_started - prepared if isinstance(prepared, (int, float)) else None
+    stage = "complete"
+    save_started: float | None = None
+    try:
+        request_path = context["request_path"]
+        if request_path is not None and (
+            workspace.file_digest(Path(request_path)) != context["request_sha256"]
+            or request_binding(request_path) != context["binding"]
+        ):
+            raise workspace.WorkspaceError("request binding changed during review")
+        if hashlib.sha256((ROOT / SKILL_PATH).read_bytes()).hexdigest() != context["skill"]["sha256"]:
+            raise workspace.WorkspaceError("loaded review skill changed during review")
+        draft = Path(state["draft"])
+        markdown = draft.read_text(encoding="utf-8")
+        findings, _destination = workspace.findings_artifact_paths(
+            Path(state["backup_dir"]),
+            state["head_branch"],
+            state["model_name"],
+            pr_number=state["pr_number"],
+            commit=state["commit"],
+            repository=state["pr_repo"],
+            review_commit=state.get("review_commit"),
+        )
+        document_value = read_json(findings)
+        if not isinstance(document_value, dict):
+            raise workspace.WorkspaceError("candidates must be a JSON object")
+        document = cast(dict[str, Any], document_value)
+        if any(document.get(key) != value for key, value in context["immutable"].items()):
+            raise workspace.WorkspaceError("candidates do not match the prepared target or reviewer")
+        coverage = document.get("coverage")
+        if not isinstance(coverage, dict) or not cast(dict[str, Any], coverage).get("read"):
+            raise workspace.WorkspaceError("review coverage is missing; an unreviewed scaffold is not zero findings")
+        timing = {
+            "started_at": context["started_at"],
+            "finished_at": utc_now(),
+            "seconds": round(time.monotonic() - context["started_monotonic"], 6),
+            "waiting_seconds": None,
+        }
+        document["timing"] = timing
+        execution = {
+            "reviewer": context["reviewer"],
+            "timing": timing,
+            "pr_head": state["pr_head"],
+            "reviewed_head": state["commit"],
+            "review_kind": "commit" if state.get("review_commit") else "pr_head",
+        }
+        # Repeating a refused completion must not accumulate misleading timing blocks.
+        markdown = markdown.split(EXECUTION_SECTION, 1)[0].rstrip() + EXECUTION_SECTION
+        markdown += "```json\n" + json.dumps(execution, ensure_ascii=False, indent=2) + "\n```\n"
+        workspace.write_json(findings, document)
+        draft.write_text(markdown, encoding="utf-8")
+        stage = "save"
+        save_started = time.monotonic()
+        saved = workspace.save(argparse.Namespace(state=args.state, findings=True))
+    except FAILURES as error:
+        now = time.monotonic()
+        seconds = {
+            "review_seconds": review_seconds,
+            "save_seconds": now - save_started if save_started is not None else None,
+            "total_seconds": now - context["started_monotonic"],
+        }
+        record_error = record_update(
+            parent, record_path, record.mark_failed(stage, str(error), finished_at=utc_now(), seconds=seconds)
+        )
+        return {
+            **result_fields(state),
+            "status": "failed",
+            "reason": str(error),
+            "state_file": args.state,
+            "retained_paths": retained_paths(state),
+            **record_fields(record_path, record_error or located),
+        }
     save_seconds = time.monotonic() - save_started
+    # 保存は済んでいる。記録の参照を作れなくても、レビューの結果と後片付けは変えない
+    outputs: dict[str, Any] | None = None
+    try:
+        outputs = record.outputs_document(
+            review_path=Path(saved["destination"]),
+            findings_path=Path(saved["findings_destination"]),
+            document=document,
+        )
+    except FAILURES as error:
+        located = located or f"run record not updated: {error}"
     cleanup_started = time.monotonic()
     result = {
         **result_fields(state),
@@ -328,6 +473,22 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
         )
     result["cleanup_seconds"] = time.monotonic() - cleanup_started
     result["total_seconds"] = time.monotonic() - context["started_monotonic"]
+    seconds = {
+        "review_seconds": review_seconds,
+        "save_seconds": save_seconds,
+        "cleanup_seconds": result["cleanup_seconds"],
+        "total_seconds": result["total_seconds"],
+    }
+    if outputs is None:
+        result.update(record_fields(record_path, located))
+        return result
+    finished_at = utc_now()
+    change = (
+        record.mark_success(outputs, finished_at=finished_at, seconds=seconds)
+        if result["status"] == "success"
+        else record.mark_failed("cleanup", result["reason"], finished_at=finished_at, seconds=seconds, outputs=outputs)
+    )
+    result.update(record_fields(record_path, record_update(parent, record_path, change) or located))
     return result
 
 
@@ -353,22 +514,54 @@ def parser() -> argparse.ArgumentParser:
     failure.add_argument("--state")
     failure.add_argument("--request")
     failure.add_argument("--reason", required=True)
+    runner = commands.add_parser("attach-runner", help="ランナーの result.json の観測値を実行記録に結び付ける")
+    runner.add_argument("--result", required=True, type=Path)
     return root
+
+
+def fail_review(parent: Path, state: Mapping[str, Any], reason: str) -> dict[str, Any]:
+    """モデルが prepare の後に止めた（failed_at: review）。終わった記録は書き換えない。"""
+    path, located = locate_record(parent, state)
+    context = cast(dict[str, Any], state.get("run_context") or {})
+    now = time.monotonic()
+    prepared, started = context.get("prepared_monotonic"), context.get("started_monotonic")
+    seconds = {
+        "review_seconds": now - prepared if isinstance(prepared, (int, float)) else None,
+        "total_seconds": now - started if isinstance(started, (int, float)) else None,
+    }
+    error = record_update(parent, path, record.mark_failed("review", reason, finished_at=utc_now(), seconds=seconds))
+    return record_fields(path, error or located)
+
+
+def attach_runner(result_path: Path) -> dict[str, Any]:
+    """書き先は親の main worktree の reviews/ の実行記録だけ。worker が返したパスは使わない。"""
+    try:
+        parent = workspace._target_call("default_parent_root")
+        return record.attach_runner(result_path, parent)
+    except FAILURES as error:
+        return {"schema_version": 1, "status": "failed", "result_file": str(result_path), "reason": str(error)}
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    if args.command == "attach-runner":
+        result = attach_runner(args.result)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 1 if result["status"] == "failed" else 0
+    parent: Path | None = None
     state: dict[str, Any] | None = None
     try:
         if getattr(args, "state", None):
-            _parent, state = workspace.load_state(args.state)
+            parent, state = workspace.load_state(args.state)
         if args.command == "fail":
             result = {**result_fields(state), "status": "failed", "reason": args.reason}
             if args.request:
                 result.update(request_binding(args.request))
+            if parent is not None and state is not None:
+                result.update(fail_review(parent, state, args.reason))
         else:
             result = args.handler(args)
-    except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError) as error:
+    except FAILURES as error:
         result = {**result_fields(state), "status": "failed", "reason": str(error)}
         if getattr(args, "request", None):
             try:
@@ -377,8 +570,11 @@ def main(argv: list[str] | None = None) -> int:
                 pass
         if getattr(args, "state", None):
             result["state_file"] = args.state
+        if parent is not None and state is not None:
+            result.update(record_fields(*locate_record(parent, state)))
     if result["status"] == "failed" and state is not None:
         result["retained_paths"] = retained_paths(state)
+    result.setdefault("run_record", None)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 1 if result["status"] == "failed" else 0
 

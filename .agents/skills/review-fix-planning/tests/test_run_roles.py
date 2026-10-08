@@ -261,6 +261,45 @@ def test_existing_lock_does_not_start_or_erase_another_call(inputs: Any, tmp_pat
     assert json.loads(inputs[1].read_text())["activities"] == []
 
 
+@pytest.mark.parametrize("wrong", ["reserved", "missing_planning", "incomplete_planning", "verified_head"])
+def test_cli_reports_the_cause_of_an_input_error(
+    inputs: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], wrong: str
+) -> None:
+    """分類名だけでは、どの入力を直せばよいか分からない（手で予約を書き足した読み違えにも気づけない）。"""
+    request, planning, fix_input = inputs
+    value = json.loads(planning.read_text())
+    if wrong == "reserved":
+        value["activities"].append(
+            {"stage": "pre_push_review", "actor": value["planner"], "seconds": None, "waiting_seconds": None}
+        )
+    elif wrong == "incomplete_planning":
+        del value["outcome"]
+    elif wrong == "verified_head":
+        verified = Path(fix_input["verified_file"])
+        verified.write_text(verified.read_text().replace(request["source_head"], "f" * 40))
+    planning.write_text(json.dumps(value))
+    if wrong == "missing_planning":
+        planning.unlink()
+    before = planning.read_text() if planning.exists() else None
+    with pytest.raises(mod.RoleInputError) as raised:
+        mod.run(config(), "self-review", request, tmp_path / "run", planning_file=planning, fix_input=fix_input)
+
+    def fixture_config(*args: object, **kwargs: object) -> Config:
+        return config()
+
+    monkeypatch.setattr(mod, "load_config", fixture_config)
+    request_file, fix_file = tmp_path / "request.json", tmp_path / "fix-input.json"
+    request_file.write_text(json.dumps(request))
+    fix_file.write_text(json.dumps(fix_input))
+    arguments = ["--phase", "self-review", "--request", str(request_file), "--output-dir", str(tmp_path / "run")]
+    arguments += ["--planning-file", str(planning), "--fix-input", str(fix_file)]
+    assert mod.main([*arguments, "--config", str(tmp_path / "personal.toml")]) == 2
+    assert str(raised.value) in capsys.readouterr().err
+    assert not (tmp_path / "run").exists()
+    assert (planning.read_text() if planning.exists() else None) == before
+    assert not planning.with_suffix(".json.review-lock").exists()
+
+
 @pytest.mark.parametrize("wrong", ["source_head", "revision", "pr"])
 def test_binding_mismatch_is_rejected_before_reservation(inputs: Any, tmp_path: Path, wrong: str) -> None:
     if wrong == "pr":

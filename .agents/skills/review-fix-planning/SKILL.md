@@ -111,7 +111,7 @@ Spec: `YYYY-MM-DD-<topic>-review-fixes-design.md`。全指摘と出典→判断�
 2. 採用したFixだけを実装。挙動を守るテストはRED→GREEN、文面変更は代替確認。問題は原因を調べて最小修正し、関連検証とrepository規則の正式入口を実行する。落ちたままcommit/pushしない。
 3. fetchして対象branchの先端を照合し、既存PRのhead branchにローカルcommit。基本は1サイクル1commit。自己確認で必要な追加commitは許容するが、commitの書換え・force pushで減らさない。
 4. `run_roles.py --phase self-review` **1回**でPR全体のローカルcommit再レビュー（pr-reviewの通常指定commit入口）と修正確認（review-verifyのfix_check）をconcurrency=2で動かす。再レビューは初回検出base→local HEAD、修正確認はpush済みHEAD→local HEADで、範囲が異なる。全入力/全変更ファイル全文/関連コード/関連テストを確認する。設定がself/混合なら未実行の依頼を司令塔が実行する。
-5. 起動前にv2 `verified/<source HEAD12>.planning.json` の `activities` へ `stage=pre_push_review` の呼出枠を1件予約する。この件数を回数として記録する。失敗/中断でも消さず、別モデル・別HEAD・別phase名で2回目を起動しない。
+5. 起動前に司令塔がv2 planningの仮の版を `REVIEW_DIR/verified/<source HEAD12>.planning.json` に作る。必須キーを全部入れ、`outcome` は仮に `stopped`、`comment_id` はnull、`activities` は実施済みの工程だけ（`pre_push_review` は入れない）。`stage=pre_push_review` の呼出枠1件は `run_roles.py` が起動前に予約する。手で書き足さない（予約済みとして拒否され、その枠は消せない）。この件数を回数として記録する。失敗/中断でも消さず、別モデル・別HEAD・別phase名で2回目を起動しない。サイクルの最後に同じファイルを更新し、予約を消さない。fix-checkの `review_dir` は `references/execution.md` の独立staging（REVIEW_DIRではない）。
 6. receiptを読み、実測identity/role/from/to、stop_confirmed、outside_changes、保存先監査、JSON/pair、全残件を確認する。runnerのsuccessは修正合格ではない。fix-checkの既存acceptを通し、selfの結果も正式validatorで確認する。未停止を成功とせず、他担当の変更を削除しない。
 7. 指摘を同じ採否規則で判定。H/D1必須Fixは必ず対処し、名指しN/明示Holdも維持する。Skipまで直すループにしない。問題は司令塔が自力で診断・関連検証まで進める。修正でレビューの根拠が失われて最終HEADを確認できなくなる場合は、2回目で埋めず `permission: 1回枠を消費済みで追加レビューの認可が無い` と未完了にする。
 8. 全条件が同じ最終HEADで揃ったら、通常pushで既存PRへ反映しremote HEADを読み戻す。拒否は原因を調べる。rebase/mergeがレビューHEADを変えるなら無条件再pushしない。open PRが無ければPRを増やさず、状況投稿もせず障害を報告する。
@@ -126,7 +126,7 @@ Spec: `YYYY-MM-DD-<topic>-review-fixes-design.md`。全指摘と出典→判断�
 | `no_fix_needed` | Fix/Hold/Unverified無し、全件精読/関連確認/正式検証、最終状況投稿、同HEADのマージ確認、関連Issue更新まで完了 |
 | `stopped` | 自力で解消できないpermission/environment/externalの具体的障害。未完了項目・現在HEAD・local commit・未push/マージ状況・再開条件を報告 |
 
-修正不要なら短いSpec/Planを保存し、空commit・新機能・新レビューを作らない。正式検証のhead付き実行記録を作り `scripts/finalize.py` を使う。PRの全コメントに照合した状況投稿後、公開側CI green・draft/mergeable/HEADを再確認し、match-head-commitでマージ、MERGED/head読戻し、同repoのclosingIssueを更新してCLOSEDを確認する。admin/auto mergeやbranch削除はしない。すでに同HEADで手動マージ済みなら二重マージせずIssue更新を復旧する。操作要求/CLI exit0だけでは終了しない。マージ後のIssue更新失敗も `stopped`（マージ済みであることは別に報告）。
+修正不要なら短いSpec/Planを保存し、空commit・新機能・新レビューを作らない。正式検証のhead付き実行記録を作り `scripts/finalize.py` を使う。PRの全コメントに照合した状況投稿後、公開側CI green・draft/mergeable/HEADを再確認し、match-head-commitでマージ、MERGED/head読戻し、同repoのclosingIssueを更新してCLOSEDを確認する。admin/auto mergeやbranch削除はしない。すでに同HEADでマージ済みなら、このサイクルの自分のno_fix_needed記録が投稿済みのときだけ二重マージせずIssue更新を復旧する。記録が無い・食い違うまま手動マージされた場合はIssueを更新せず `merged: true` の `stopped`（マージ後は投稿できない。PR上の記録が無い・stoppedなら再実行でも解消しない）。結果が `wait_for`（`ci`: 公開CIの実行中・待機中、`mergeable`: GitHubがマージ可否を計算中）付きの `stopped` なら、`monitoring-long-tasks` で期限を決めて待ち、同じ記録・本文・実証ファイルで再実行する。期限を過ぎても解消しなければ `stopped` として報告する。操作要求/CLI exit0だけでは終了しない。マージ後のIssue更新失敗も `stopped`（マージ済みであることは別に報告）。
 
 新しい記録の停止は `stop_reason: "permission|environment|external: <具体的障害>"`。権限不足/明示認可不足、実行環境/正式検証不能、認証/通信/API/競合状態等を区別する。単なる通常判断・時間を使ったこと・計画完成は障害ではない。古いawaiting_approval/stopped_*記録はparserで読み、履歴を変換しないが、新実行の終点として書かない。
 

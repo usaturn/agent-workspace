@@ -58,7 +58,7 @@ Requestはそのattemptの実request.json、source_rootはcommitを持ちorigin�
 
 ### 修正確認の固定入力
 
-`FIX_INPUT` は #562 の7項目だけ。repositoryはtoを持つcheckout、from=source_head、to=local revision、fix_idsは採用した元ID、fix_sectionsは採用変更/検証を含むSpec Fix節の全文。verified_fileは確認済み一覧の絶対パス、review_dirは専用保存先の絶対パス。既存parserでv1/v2を検査し、一覧のpr/source HEADをrequestと照合してから1回枠を予約する。取り違え・不正な入力では起動も枠の消費もしない。
+`FIX_INPUT` は #562 の7項目だけ。repositoryはtoを持つcheckout、from=source_head、to=local revision、fix_idsは採用した元ID、fix_sectionsは採用変更/検証を含むSpec Fix節の全文。verified_fileは確認済み一覧の絶対パス、review_dirは専用保存先の絶対パス。既存parserでv1/v2を検査し、一覧のpr/source HEADをrequestと照合してから1回枠を予約する。request・fix_input・確認済み一覧・planningの取り違えや不正では、起動も枠の消費もしない。review_dirの状態、`--output-dir` の親、入れ子の起動は予約前に確かめないので、下の独立stagingの手順に従い、出力先は既存の作業ディレクトリの中に新しく作る。
 
 PR再レビューの保存とfix-check監査が混ざらないよう、司令塔が自分の一意なscratch内に **独立したfix-check stagingレビュー領域**を作る。必要な確認済み入力だけをコピーし、input/保存先のsymlinkを使わない。stagingはreview_dirとして渡す正式な保存先で、外部担当はそこへ直接書かない。変更が観測されたら消去せず、acceptedに見せない。accept/validator後に、司令塔が成果2件を同じ内容でREVIEW_DIR/verifiedへ取り込み、要約mdを作る。既存成果と同名で異なる内容なら無断上書きせず止める。
 
@@ -73,8 +73,9 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
 
 ### 回数と受け取り
 
-- PLANNING_JSONはv2 planning、pr/source_headを照合。起動前に排他lockと一括置換で `activities.stage=pre_push_review` を1枠予約する。**この件数が自己レビュー呼出数**。同時/2回目は拒否。失敗/中断でも枠を戻さず、時間は未計測nullから始める。
-- roles.json: request、実batch、self_prompts、review_changes。stdoutはstate/artifact_dir/pending_self/outside_changes/review_changes。exit 0は依頼の回収（selfを含む）、1は失敗/未停止/領域変更、2は入力/設定/起動失敗。exit 0はレビュー合格でない。
+- PLANNING_JSONは司令塔が起動前に作る仮のv2 planning（SKILL.md 5節の手順5）。形は `.agents/review-findings.md` 6章のv2例と同じで、`outcome` は仮の `stopped`、`comment_id` はnull、`activities` に `pre_push_review` を入れない。共有定義の「サイクルの最後に書く」は、最後に同じファイルを更新することで満たす（共有定義は変えない）。
+- run_roles.pyがpr/source_headを照合し、起動前に排他lockと一括置換で `activities.stage=pre_push_review` を1枠予約する。司令塔は手で予約しない。**この件数が自己レビュー呼出数**。同時/2回目は拒否。失敗/中断でも枠を戻さず、時間は未計測nullから始める。最後の更新でも予約の行を消さない。
+- roles.json: request、実batch、self_prompts、review_changes。stdoutはstate/artifact_dir/pending_self/outside_changes/review_changes。exit 0は依頼の回収（selfを含む）、1は失敗/未停止/領域変更、2は入力/設定/起動失敗（run_roles自身の入力の誤りはstderrに理由を出す）。exit 0はレビュー合格でない。
 - all-self/混合のself_promptsは司令塔が実行。実行していないものを完了にしない。レビューと修正確認の両方を回収する。
 - `fix-check-receipt/dispatch.json` は既存dispatcherの固定request/verified/skill/time_limits/snapshot/verifierと、同じbatchからfix-checkだけを抽出した実結果。誰かが停止未確認ならaccept可能なsuccessを作らない。外部結果は次で受け取る。
 
@@ -105,9 +106,9 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
   --result-file "$FINAL_RESULT"
 ```
 
-helperの順序: 全コメントの照合→既存投稿helper→HEAD/draft/mergeable/CI再確認→match-head-commit付きの通常のmerge commit（`--merge`。squash/rebaseは使わない）→MERGED/mergedAt/head確認→同repoのclosingIssuesReferencesだけclose/読戻し。親maatlog-pocだけCI免除、公開maatlogや他repoはCI成功が必須。admin/auto/delete-branchは使わない。対象が同headで既にMERGEDなら投稿/mergeを重複せずIssue更新の復旧だけ。
+helperの順序: 全コメントの照合→既存投稿helper→HEAD/draft/mergeable/CI再確認→match-head-commit付きの通常のmerge commit（`--merge`。squash/rebaseは使わない）→MERGED/mergedAt/head確認→同repoのclosingIssuesReferencesだけclose/読戻し。親maatlog-pocだけCI免除、公開maatlogや他repoはCI成功が必須。admin/auto/delete-branchは使わない。対象が同headで既にMERGEDなら、このサイクルの自分のコメントの記録が渡したno_fix_needed記録と一致するときだけ、投稿/mergeを重複せずIssue更新の復旧だけを行う。コメントが無い・記録が食い違う（stoppedに置き換えた等）ならIssueを更新せず `merged: true` のstopped。
 
-外部操作前に結果の一時保存先を確保し、結果ファイルのdirectory/symlinkは拒否する。既存の通常ファイルへの結果更新は一括置換する。result_fileのoutcomeがno_fix_needed、exit0で初めて最終化完了。exit1はstopped/stop_reason、mergedフラグと更新済みissuesも残す。exit2は入力/結果ファイルの障害。副作用後の保存失敗はstdoutのstoppedにも実際のmerged/issuesを残すので、exit2だけから未操作と推測しない。同HEADのMERGEDを観測済みなら後続エラーでもその事実を維持する。Issue更新失敗時はマージ済みを隠さず未完了と報告し、同HEADの同記録で復旧する。moving HEAD、投稿拒否、CI不足、未停止/欠損成果、保存/cleanup失敗を「指摘なし」にしない。別repo/URL不一致のIssueを閉じない。
+外部操作前に結果の一時保存先を確保し、結果ファイルのdirectory/symlinkは拒否する。既存の通常ファイルへの結果更新は一括置換する。result_fileのoutcomeがno_fix_needed、exit0で初めて最終化完了。exit1はstopped/stop_reason、mergedフラグと更新済みissuesも残す。待てば進む停止はstop_reasonがexternalのまま `wait_for` を持つ。`ci`（公開CIのCheckRunが未完了、StatusContextがPENDING/EXPECTED。失敗が混ざればwait_for無しですぐ止まる）は `gh pr checks <PR> --repo <repo> --watch` を `monitoring-long-tasks` で監視して待ち、`mergeable`（UNKNOWN）は少し間を置き、どちらも同じ記録・本文・実証ファイルで再実行する。投稿後に止まった場合も、再実行は同じサイクルのコメントを更新して続きから進む。期限内に解消しなければstoppedとして報告する。状況本文の不備やPR上の過去の記録との照合失敗は `environment:`（照合失敗は判断IDを添える）、gh/APIの失敗は `external:`。exit2は入力/結果ファイルの障害。副作用後の保存失敗はstdoutのstoppedにも実際のmerged/issuesを残すので、exit2だけから未操作と推測しない。同HEADのMERGEDを観測済みなら後続エラーでもその事実を維持する。Issue更新失敗時はマージ済みを隠さず未完了と報告し、同HEADの同記録で復旧する。moving HEAD、投稿拒否、CI不足、未停止/欠損成果、保存/cleanup失敗を「指摘なし」にしない。別repo/URL不一致のIssueを閉じない。
 
 ## 4. 既存PRだけに反映・後片付け
 

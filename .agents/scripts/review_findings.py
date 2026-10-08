@@ -5,12 +5,13 @@ Issue #547。形式と規則の定義元は ``.agents/review-findings.md`` に�
 JSON の検査・Markdown からの読み取り・突き合わせ・集計を、標準ライブラリだけで実装する。
 ``uv run --no-project`` で動く。
 
-- ``validate FILE``: 候補一覧・確認済みの一覧・工程の記録を検査する
+- ``validate FILE``: 候補一覧・確認済みの一覧・工程の記録・実行記録を検査する
 - ``from-markdown FILE``: レビューファイル（Markdown）の指摘を候補一覧の形に読み取る
 - ``check-pair MARKDOWN JSON``: レビューファイルと候補一覧の指摘が一致するかを確かめる
 - ``statement-candidates``: 修正の差分の語で、条件を述べている文書の候補を列挙する
 - ``stats DIR...``: レビューディレクトリの ``mode: cycle`` の確認済みの一覧から、レビュアーごとの精度を集計する
-  （集計しないと分かっている一覧は検査もしない。``kind``・``mode`` が無い・知らない値の一覧は検査で止める）
+  （集計しないと分かっている一覧は検査もしない。``kind``・``mode`` が無い・知らない値の一覧は検査で止める）。
+  ``runs/`` の実行記録も検査し、完走率・失敗した工程・工程ごとの時間を ``runs`` に集計する
 """
 
 from __future__ import annotations
@@ -42,7 +43,28 @@ _records_spec.loader.exec_module(_records)
 
 STAGES = ("find", "verify", "decide", "implement", "self_review", "fix_check", "pre_push_review")
 
-KINDS = ("candidates", "verified", "planning", "statement_candidates")
+KINDS = ("candidates", "verified", "planning", "statement_candidates", "review_run")
+RUN_STATUSES = ("started", "success", "failed")
+RUN_FAILED_AT = ("prepare", "review", "complete", "save", "cleanup")
+RUN_REVIEW_KINDS = ("pr_head", "commit")
+RUN_MODES = ("Initial", "Update")
+RUN_SEVERITY_KEYS = ("critical", "high", "medium", "low", "info")
+RUN_STAGE_SECONDS = ("prepare_seconds", "review_seconds", "save_seconds", "cleanup_seconds", "total_seconds")
+RUNNER_IDENTITY_KEYS = ("model", "provider", "effort", "session_id", "cli_version")
+# tools/agent_runner/models.py の State と同じ値。標準ライブラリだけで動かすために写している。State を変えたら合わせる
+RUNNER_STATES = (
+    "success",
+    "self",
+    "unsupported",
+    "launch_failed",
+    "awaiting_authentication",
+    "awaiting_approval",
+    "response_failed",
+    "missing_result",
+    "invalid_result",
+    "timed_out",
+    "interrupted",
+)
 SOURCES = ("reviewer", "markdown")
 MODES = ("cycle", "fix_check")
 SEVERITIES = ("Critical", "High", "Medium", "Low", "Info")
@@ -83,6 +105,7 @@ _REVIEW_FILE = re.compile(rf"{_NAME}\.md")
 _REPOSITORY = re.compile(rf"{_NAME}/{_NAME}")
 _CANDIDATES_FILE = re.compile(r"[0-9a-f]{12}\.statement-candidates\.json")
 _VERIFIED_FILE = re.compile(r"verified/[0-9a-f]{12}\.json")
+_RUN_FINDINGS_FILE = re.compile(rf"findings/{_NAME}\.json")
 _UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
 
@@ -1049,6 +1072,227 @@ def _check_activities(problems: _Problems, document: Mapping[str, object]) -> No
         )
 
 
+_RUN_KEYS = frozenset(
+    {
+        "schema",
+        "kind",
+        "pr",
+        "review_kind",
+        "mode",
+        "pr_head",
+        "reviewed_head",
+        "base",
+        "reviewer",
+        "inputs",
+        "status",
+        "failed_at",
+        "reason",
+        "outputs",
+        "timing",
+        "runner",
+    }
+)
+
+
+def _check_review_run(problems: _Problems, document: Mapping[str, object]) -> None:
+    """実行記録（4.1 節）。キーは常にすべて持ち、まだ分からない値は null。"""
+    _keys(problems, "", document, _RUN_KEYS, _RUN_KEYS)
+    if document.get("schema") != PROVENANCE_SCHEMA_ID:
+        problems.add("schema", "review_run requires review-findings/v2")
+    if "pr" in document:
+        _check_pr(problems, document["pr"])
+    _choice(problems, "review_kind", document.get("review_kind"), RUN_REVIEW_KINDS)
+    if document.get("mode") is not None:
+        _choice(problems, "mode", document["mode"], RUN_MODES)
+    for key in ("pr_head", "reviewed_head"):
+        _pattern(problems, key, document.get(key), _FULL_HEAD, "a full commit hash")
+    if document.get("base") is not None:
+        _pattern(problems, "base", document["base"], _FULL_HEAD, "a full commit hash or null")
+    if "reviewer" in document:
+        _check_agent(problems, "reviewer", document["reviewer"], v2=True)
+    if document.get("inputs") is not None:
+        _check_run_inputs(problems, document["inputs"])
+    _choice(problems, "status", document.get("status"), RUN_STATUSES)
+    if document.get("failed_at") is not None:
+        _choice(problems, "failed_at", document["failed_at"], RUN_FAILED_AT)
+    if document.get("reason") is not None:
+        _text(problems, "reason", document["reason"])
+    if document.get("outputs") is not None:
+        _check_run_outputs(problems, document["outputs"])
+    timing = _check_run_timing(problems, document.get("timing"))
+    if document.get("runner") is not None:
+        _check_runner(problems, document["runner"])
+    _check_run_status(problems, document, timing or {})
+
+
+def _check_run_status(problems: _Problems, document: Mapping[str, object], timing: Mapping[str, object]) -> None:
+    """状態ごとに、値を持つべき欄と null であるべき欄（4.1 節の表）。"""
+    status = document.get("status")
+    failed_at = document.get("failed_at")
+    present: list[str] = []
+    absent: list[str] = []
+    if status == "started":
+        absent = ["failed_at", "reason", "outputs", "timing.finished_at", "timing.total_seconds"]
+    elif status == "success":
+        absent = ["failed_at", "reason"]
+        present = ["mode", "base", "inputs", "outputs", "timing.finished_at"]
+        present += [f"timing.{key}" for key in RUN_STAGE_SECONDS]
+    elif status == "failed":
+        present = ["failed_at", "reason", "timing.finished_at", "timing.total_seconds"]
+        if failed_at not in (None, "prepare"):
+            present += ["mode", "base", "inputs"]
+        (present if failed_at == "cleanup" else absent).append("outputs")
+    for where in present + absent:
+        section, _, key = where.rpartition(".")
+        value = (timing if section else document).get(key)
+        if where in present and value is None:
+            problems.add(where, f"required when status is {status}")
+        elif where in absent and value is not None:
+            problems.add(where, f"must be null when status is {status}")
+
+
+def _check_run_inputs(problems: _Problems, value: object) -> None:
+    inputs = _object(problems, "inputs", value)
+    if inputs is None:
+        return
+    keys = frozenset({"request", "previous_review", "records", "diff"})
+    _keys(problems, "inputs", inputs, keys, keys)
+    request = inputs.get("request")
+    if request is not None and (mapping := _object(problems, "inputs.request", request)) is not None:
+        request_keys = frozenset({"sha256", "deadline_seconds"})
+        _keys(problems, "inputs.request", mapping, request_keys, request_keys)
+        _pattern(
+            problems, "inputs.request.sha256", mapping.get("sha256"), _SHA256, "a 64-character lowercase hex SHA-256"
+        )
+        deadline = mapping.get("deadline_seconds")
+        if (
+            isinstance(deadline, bool)
+            or not isinstance(deadline, (int, float))
+            or not math.isfinite(deadline)
+            or deadline <= 0
+        ):
+            problems.add("inputs.request.deadline_seconds", "must be finite positive seconds")
+    previous = inputs.get("previous_review")
+    if previous is not None and (mapping := _object(problems, "inputs.previous_review", previous)) is not None:
+        _keys(problems, "inputs.previous_review", mapping, frozenset({"sha256"}), frozenset({"sha256"}))
+        _pattern(
+            problems,
+            "inputs.previous_review.sha256",
+            mapping.get("sha256"),
+            _SHA256,
+            "a 64-character lowercase hex SHA-256",
+        )
+    if "records" in inputs and (records := _object(problems, "inputs.records", inputs["records"])) is not None:
+        record_keys = frozenset({"sha256", "decisions"})
+        _keys(problems, "inputs.records", records, record_keys, record_keys)
+        _pattern(
+            problems, "inputs.records.sha256", records.get("sha256"), _SHA256, "a 64-character lowercase hex SHA-256"
+        )
+        decisions = (
+            _object(problems, "inputs.records.decisions", records["decisions"]) if "decisions" in records else None
+        )
+        if decisions is not None:
+            for state, count in decisions.items():
+                where = f"inputs.records.decisions.{state}"
+                _choice(problems, where, state, _records.STATES)
+                _count(problems, where, count)
+    if "diff" in inputs and (diff := _object(problems, "inputs.diff", inputs["diff"])) is not None:
+        diff_keys = frozenset({"files", "added", "deleted", "binary"})
+        _keys(problems, "inputs.diff", diff, diff_keys, diff_keys)
+        for key in sorted(diff_keys & set(diff)):
+            _count(problems, f"inputs.diff.{key}", diff[key])
+        files, binary = diff.get("files"), diff.get("binary")
+        if isinstance(files, int) and isinstance(binary, int) and binary > files:
+            problems.add("inputs.diff.binary", "must not exceed files")
+
+
+def _check_run_outputs(problems: _Problems, value: object) -> None:
+    outputs = _object(problems, "outputs", value)
+    if outputs is None:
+        return
+    keys = frozenset(
+        {
+            "review_file",
+            "review_sha256",
+            "findings_file",
+            "findings_sha256",
+            "active_findings",
+            "by_severity",
+            "unverified",
+        }
+    )
+    _keys(problems, "outputs", outputs, keys, keys)
+    _pattern(problems, "outputs.review_file", outputs.get("review_file"), _REVIEW_FILE, "<model>.md")
+    _pattern(
+        problems, "outputs.findings_file", outputs.get("findings_file"), _RUN_FINDINGS_FILE, "findings/<name>.json"
+    )
+    for key in ("review_sha256", "findings_sha256"):
+        _pattern(problems, f"outputs.{key}", outputs.get(key), _SHA256, "a 64-character lowercase hex SHA-256")
+    for key in ("active_findings", "unverified"):
+        _count(problems, f"outputs.{key}", outputs.get(key))
+    severity = _object(problems, "outputs.by_severity", outputs.get("by_severity"))
+    if severity is None:
+        return
+    severity_keys = frozenset(RUN_SEVERITY_KEYS)
+    _keys(problems, "outputs.by_severity", severity, severity_keys, severity_keys)
+    counts = [severity.get(key) for key in RUN_SEVERITY_KEYS]
+    for key, count in zip(RUN_SEVERITY_KEYS, counts, strict=True):
+        _count(problems, f"outputs.by_severity.{key}", count)
+    active = outputs.get("active_findings")
+    if all(type(count) is int for count in counts) and type(active) is int and sum(cast(list[int], counts)) != active:
+        problems.add("outputs.by_severity", "must add up to active_findings")
+
+
+def _check_run_timing(problems: _Problems, value: object) -> dict[str, object] | None:
+    timing = _object(problems, "timing", value)
+    if timing is None:
+        return None
+    keys = frozenset({"started_at", "finished_at", *RUN_STAGE_SECONDS})
+    _keys(problems, "timing", timing, keys, keys)
+    if not _valid_time(timing.get("started_at")):
+        problems.add("timing.started_at", "must be a UTC time like 2026-10-05T04:48:47Z")
+    finished = timing.get("finished_at")
+    if finished is not None and not _valid_time(finished):
+        problems.add("timing.finished_at", "must be a UTC time like 2026-10-05T04:48:47Z or null")
+    elif (
+        _valid_time(finished)
+        and _valid_time(timing.get("started_at"))
+        and cast(str, finished) < cast(str, timing["started_at"])
+    ):
+        problems.add("timing.finished_at", "must not precede started_at")
+    for key in RUN_STAGE_SECONDS:
+        if key in timing:
+            _check_seconds(problems, f"timing.{key}", timing[key])
+    return timing
+
+
+def _check_runner(problems: _Problems, value: object) -> None:
+    """ランナーが観測した値（attach-runner が書く）。"""
+    runner = _object(problems, "runner", value)
+    if runner is None:
+        return
+    _keys(problems, "runner", runner, frozenset({"identity", "attempt"}), frozenset({"identity", "attempt"}))
+    if "identity" in runner and (identity := _object(problems, "runner.identity", runner["identity"])) is not None:
+        identity_keys = frozenset(RUNNER_IDENTITY_KEYS)
+        _keys(problems, "runner.identity", identity, identity_keys, identity_keys)
+        for key in RUNNER_IDENTITY_KEYS:
+            if key in identity:
+                problems.items.extend(_records.identity_problems(identity[key], f"runner.identity.{key}"))
+    if "attempt" in runner and (attempt := _object(problems, "runner.attempt", runner["attempt"])) is not None:
+        attempt_keys = frozenset({"state", "exit_code", "elapsed_seconds", "stop_confirmed"})
+        _keys(problems, "runner.attempt", attempt, attempt_keys, attempt_keys)
+        _choice(problems, "runner.attempt.state", attempt.get("state"), RUNNER_STATES)
+        exit_code = attempt.get("exit_code")
+        if exit_code is not None and type(exit_code) is not int:
+            problems.add("runner.attempt.exit_code", "must be an integer or null")
+        elapsed = attempt.get("elapsed_seconds")
+        if elapsed is None:
+            problems.add("runner.attempt.elapsed_seconds", "must be finite non-negative seconds")
+        else:
+            _check_seconds(problems, "runner.attempt.elapsed_seconds", elapsed)
+        _boolean(problems, "runner.attempt.stop_confirmed", attempt.get("stop_confirmed"))
+
+
 def _check_provenance_links(problems: _Problems, document: Mapping[str, object]) -> None:
     """同じ記録の中で識別情報の写しと出典を照合する。v1は変更しない。"""
     owner = _mapping(document.get("reviewer") if document.get("kind") == "candidates" else document.get("verifier"))
@@ -1207,7 +1451,7 @@ def _check_statement_candidates(problems: _Problems, document: Mapping[str, obje
 
 
 def validate_document(value: object) -> dict[str, Any]:
-    """候補一覧・確認済みの一覧・工程の記録のどれかを検査し、そのまま返す。"""
+    """候補一覧・確認済みの一覧・工程の記録・実行記録のどれかを検査し、そのまま返す。"""
     problems = _Problems()
     document = _mapping(value)
     if document is None:
@@ -1224,6 +1468,8 @@ def validate_document(value: object) -> dict[str, Any]:
         _check_verified(problems, document)
     elif kind == "planning":
         _check_planning(problems, document)
+    elif kind == "review_run":
+        _check_review_run(problems, document)
     elif kind == "statement_candidates":
         _check_statement_candidates(problems, document)
         if document.get("schema") != SCHEMA_ID:
@@ -2094,10 +2340,104 @@ def _provenance_stats(documents: Sequence[Mapping[str, Any]], records: Mapping[s
     }
 
 
-def stats(verified: Sequence[Mapping[str, Any]], records: Mapping[str, Any] | None) -> dict[str, Any]:
+_RUN_PROVENANCE_AXES = ("role", "effort", "agent_id", "cli_version", "provider", "session_id", "run_id", "request_id")
+_RUN_STAGES = ("prepare", "review", "save", "cleanup", "total")
+
+
+def _run_totals() -> dict[str, Any]:
+    return {
+        "runs": 0,
+        "success": 0,
+        "failed": 0,
+        "incomplete": 0,
+        "timed_out": 0,
+        "completion_rate": None,
+        "failed_at": dict.fromkeys(RUN_FAILED_AT, 0),
+        "seconds": {stage: {"total": 0, "measured": 0} for stage in _RUN_STAGES},
+        "changed_lines": 0,
+        "review_seconds_per_changed_line": None,
+        "_line_seconds": 0,
+    }
+
+
+def _add_run(totals: dict[str, Any], document: Mapping[str, Any]) -> None:
+    totals["runs"] += 1
+    runner = document["runner"]
+    if document["status"] != "started":
+        totals[document["status"]] += 1
+    elif runner is not None and runner["attempt"]["state"] == "timed_out":
+        totals["timed_out"] += 1
+    else:
+        totals["incomplete"] += 1
+    if document["failed_at"] is not None:
+        totals["failed_at"][document["failed_at"]] += 1
+    timing = document["timing"]
+    for stage in _RUN_STAGES:
+        seconds = timing[f"{stage}_seconds"]
+        if seconds is not None:
+            totals["seconds"][stage]["total"] += seconds
+            totals["seconds"][stage]["measured"] += 1
+    inputs = cast(Mapping[str, Any] | None, document["inputs"])
+    diff = inputs["diff"] if inputs is not None else None
+    if diff is not None and timing["review_seconds"] is not None:
+        totals["changed_lines"] += diff["added"] + diff["deleted"]
+        totals["_line_seconds"] += timing["review_seconds"]
+
+
+def _finish_run_totals(totals: dict[str, Any]) -> dict[str, Any]:
+    line_seconds = totals.pop("_line_seconds")
+    runs, lines = totals["runs"], totals["changed_lines"]
+    totals["completion_rate"] = totals["success"] / runs if runs else None
+    totals["review_seconds_per_changed_line"] = line_seconds / lines if lines else None
+    return totals
+
+
+def _run_labels(document: Mapping[str, Any]) -> dict[str, list[str]]:
+    """7.1 節の軸と、ランナーが観測した値の軸（runner_*）。runner 欄が無い記録は unattached。"""
+    reviewer = document["reviewer"]
+    metadata = reviewer["provenance"]
+    runner = document["runner"]
+    labels = {"model": [reviewer["model"]], "runtime": [reviewer["runtime"]]}
+    labels.update({name: [metadata[name]] for name in _RUN_PROVENANCE_AXES})
+    labels["skill"] = [skill["path"] + "@" + skill["sha256"] for skill in metadata["skills"]]
+    for key in RUNNER_IDENTITY_KEYS:
+        labels[f"runner_{key}"] = [runner["identity"][key] if runner is not None else "unattached"]
+    labels["runner_state"] = [runner["attempt"]["state"] if runner is not None else "unattached"]
+    return labels
+
+
+def run_stats(documents: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """実行記録（``runs/``）から、軸ごとの完走率・失敗した工程・工程ごとの時間を集計する（7.2 節）。
+
+    status が started の記録は、ランナーが timed_out と観測していればタイムアウト、それ以外は未完了に数える。
+    """
+    totals = _run_totals()
+    axes: dict[str, dict[str, dict[str, Any]]] = {}
+    for document in documents:
+        _add_run(totals, document)
+        for axis, values in _run_labels(document).items():
+            groups = axes.setdefault(axis, {})
+            for value in values:
+                _add_run(groups.setdefault(value, {"value": value, **_run_totals()}), document)
+    return {
+        "documents": len(documents),
+        "total": _finish_run_totals(totals),
+        "by_dimension": {
+            axis: [_finish_run_totals(groups[label]) for label in sorted(groups)]
+            for axis, groups in sorted(axes.items())
+        },
+    }
+
+
+def stats(
+    verified: Sequence[Mapping[str, Any]],
+    records: Mapping[str, Any] | None,
+    runs: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, Any]:
     """サイクルの確認（``mode: cycle``）の一覧から、レビュアーごとの精度を集計する。
 
     ``records`` は ``review_records.py fold`` の出力。判断に使った重大度と比べて、重大度のずれを数える。
+    ``runs`` は検査済みの実行記録で、``runs`` キーに集計する。既存のキーの値には影響しない。
     """
     if records is not None:
         _check_stats_records(records)
@@ -2157,6 +2497,7 @@ def stats(verified: Sequence[Mapping[str, Any]], records: Mapping[str, Any] | No
         "reviewers": reviewers,
         "severity_drift": drift,
         "provenance": _provenance_stats(verified, records),
+        "runs": run_stats(runs),
     }
 
 
@@ -2205,6 +2546,21 @@ def _verified_documents(directories: Sequence[Path]) -> list[dict[str, Any]]:
     return documents
 
 
+def _run_documents(directories: Sequence[Path]) -> list[dict[str, Any]]:
+    """各ディレクトリの ``runs/*.json`` を検査して返す。実行記録以外のファイルは置き場所の書き損じとして止める。"""
+    documents: list[dict[str, Any]] = []
+    for directory in directories:
+        for path in sorted((directory / "runs").glob("*.json")):
+            try:
+                document = validate_document(_read_json(path))
+                if document["kind"] != "review_run":
+                    raise FindingsError(["kind: runs/ holds only review_run documents"])
+            except FindingsError as error:
+                raise FindingsError([f"{path}: {problem}" for problem in error.problems]) from error
+            documents.append(document)
+    return documents
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="review_findings.py", description="review-findings v1 / v2 の文書を扱う")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -2235,7 +2591,9 @@ def _parser() -> argparse.ArgumentParser:
     candidates_command.add_argument(
         "--claims", type=Path, help="fix_ids と列挙済みclaimsのJSON。全変更ファイルも列挙する"
     )
-    stats_command = commands.add_parser("stats", help="確認済みの一覧からレビュアーごとの精度を集計する")
+    stats_command = commands.add_parser(
+        "stats", help="確認済みの一覧からレビュアーごとの精度を、実行記録から完走率と工程ごとの時間を集計する"
+    )
     stats_command.add_argument("directories", type=Path, nargs="+")
     stats_command.add_argument("--records", type=Path, help="review_records.py fold の出力")
     return parser
@@ -2285,7 +2643,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stdout.write(json.dumps(summary, ensure_ascii=False) + "\n")
         else:
             records = None if args.records is None else cast(dict[str, Any], _read_json(args.records))
-            result = stats(_verified_documents(args.directories), records)
+            result = stats(_verified_documents(args.directories), records, _run_documents(args.directories))
             sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     except FindingsError as error:
         for problem in error.problems:

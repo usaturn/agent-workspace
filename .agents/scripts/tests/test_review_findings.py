@@ -10,7 +10,7 @@ import shlex
 import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -1443,6 +1443,145 @@ def test_cli_stats_stops_at_a_list_whose_kind_or_mode_is_unknown(
     assert str(path) in capsys.readouterr().err
 
 
+# --- 実行記録（kind: review_run） --------------------------------------------------------------------------------
+
+
+def run_document(status: str = "success", failed_at: str | None = None) -> dict[str, Any]:
+    """記入例（success）を元に、指定した状態の実行記録を作る。"""
+    document = cast(dict[str, Any], copy.deepcopy(_examples()["review_run"]))
+    timing = document["timing"]
+    if status == "started":
+        document.update(status="started", failed_at=None, reason=None, outputs=None, runner=None)
+        timing.update(
+            finished_at=None, review_seconds=None, save_seconds=None, cleanup_seconds=None, total_seconds=None
+        )
+    elif status == "failed":
+        document.update(status="failed", failed_at=failed_at, reason="レビューの途中で止めた")
+        if failed_at != "cleanup":
+            document["outputs"] = None
+    return document
+
+
+@pytest.mark.parametrize(
+    ("status", "failed_at"),
+    [("started", None), ("success", None), ("failed", "prepare"), ("failed", "review"), ("failed", "cleanup")],
+)
+def test_review_run_accepts_each_status(status: str, failed_at: str | None) -> None:
+    review_findings.validate_document(run_document(status, failed_at))
+
+
+def test_review_run_started_before_prepare_finishes_may_lack_inputs() -> None:
+    document = run_document("started")
+    document.update(mode=None, base=None, inputs=None)
+    document["timing"]["prepare_seconds"] = None
+    review_findings.validate_document(document)
+
+
+def test_review_run_failed_in_prepare_may_lack_inputs() -> None:
+    document = run_document("failed", "prepare")
+    document.update(mode=None, base=None, inputs=None)
+    review_findings.validate_document(document)
+
+
+def _assign(document: dict[str, Any], dotted: str, value: object) -> None:
+    *parents, key = dotted.split(".")
+    target = document
+    for name in parents:
+        target = target[name]
+    target[key] = value
+
+
+@pytest.mark.parametrize(
+    ("changes", "where"),
+    [
+        ([("outputs", None)], "outputs: required when status is success"),
+        ([("status", "started")], "timing.finished_at: must be null when status is started"),
+        ([("status", "failed"), ("reason", "x")], "failed_at: required when status is failed"),
+        ([("status", "failed"), ("failed_at", "review"), ("reason", "x")], "outputs: must be null"),
+        (
+            [("status", "failed"), ("failed_at", "complete"), ("reason", "x"), ("outputs", None), ("inputs", None)],
+            "inputs: required when status is failed",
+        ),
+        ([("outputs.by_severity.high", 5)], "outputs.by_severity: must add up to active_findings"),
+        ([("schema", "review-findings/v1")], "schema: review_run requires review-findings/v2"),
+        ([("runner.attempt.state", "finished")], "runner.attempt.state"),
+        ([("timing.finished_at", "2026-10-07T00:00:00Z")], "timing.finished_at: must not precede"),
+        ([("inputs.records.decisions.adopt", 1)], "inputs.records.decisions.adopt"),
+        ([("inputs.request.deadline_seconds", 0)], "inputs.request.deadline_seconds"),
+        ([("outputs.findings_file", "other/x.json")], "outputs.findings_file"),
+    ],
+)
+def test_review_run_rejects_inconsistent_fields(changes: list[tuple[str, object]], where: str) -> None:
+    document = run_document()
+    for dotted, value in changes:
+        _assign(document, dotted, value)
+    with pytest.raises(review_findings.FindingsError) as caught:
+        review_findings.validate_document(document)
+    assert any(where in problem for problem in caught.value.problems), caught.value.problems
+
+
+def test_run_stats_counts_completion_failures_timeouts_and_time_per_line() -> None:
+    success = run_document()
+    failed = run_document("failed", "review")
+    timed_out = run_document("started")
+    timed_out["runner"] = copy.deepcopy(success["runner"])
+    timed_out["runner"]["attempt"]["state"] = "timed_out"
+    incomplete = run_document("started")
+    result = review_findings.stats([], None, [success, failed, timed_out, incomplete])["runs"]
+    total = result["total"]
+    assert result["documents"] == 4
+    assert (total["runs"], total["success"], total["failed"], total["timed_out"], total["incomplete"]) == (
+        4,
+        1,
+        1,
+        1,
+        1,
+    )
+    assert total["completion_rate"] == 0.25
+    assert total["failed_at"] == {"prepare": 0, "review": 1, "complete": 0, "save": 0, "cleanup": 0}
+    assert total["seconds"]["prepare"] == {"total": pytest.approx(8.1 * 4), "measured": 4}
+    assert total["seconds"]["save"]["measured"] == 2
+    assert total["seconds"]["total"]["measured"] == 2
+    # review_seconds と diff のそろった success・failed の 2 件（各 120 + 30 行、540.2 秒）
+    assert total["changed_lines"] == 300
+    assert total["review_seconds_per_changed_line"] == pytest.approx(540.2 * 2 / 300)
+    by_dimension = result["by_dimension"]
+    assert {row["value"]: row["runs"] for row in by_dimension["runner_state"]} == {
+        "success": 2,
+        "timed_out": 1,
+        "unattached": 1,
+    }
+    assert {row["value"] for row in by_dimension["runner_effort"]} == {"high", "unattached"}
+    assert by_dimension["effort"][0]["value"] == "unknown"
+    assert by_dimension["model"][0]["completion_rate"] == 0.25
+    skill = by_dimension["skill"][0]
+    assert skill["value"].startswith(".agents/skills/pr-review/SKILL.md@") and skill["runs"] == 4
+
+
+def test_runs_do_not_change_the_existing_stats_keys() -> None:
+    plain = review_findings.stats([verified()], None)
+    with_runs = review_findings.stats([verified()], None, [run_document()])
+    assert {key: plain[key] for key in plain if key != "runs"} == {
+        key: with_runs[key] for key in plain if key != "runs"
+    }
+    assert plain["runs"] == {"documents": 0, "total": plain["runs"]["total"], "by_dimension": {}}
+    assert plain["runs"]["total"]["completion_rate"] is None
+    assert plain["runs"]["total"]["review_seconds_per_changed_line"] is None
+
+
+def test_stats_cli_reads_runs_and_rejects_bad_ones(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    review_dir = tmp_path / "review"
+    path = _write(review_dir / "runs" / "20261008T000000Z-example-model-0123abcd.json", run_document())
+    assert review_findings.main(["stats", str(review_dir)]) == 0
+    assert json.loads(capsys.readouterr().out)["runs"]["documents"] == 1
+    _write(path, {**run_document(), "status": "unknown"})
+    assert review_findings.main(["stats", str(review_dir)]) == 65
+    assert str(path) in capsys.readouterr().err
+    _write(path, document_v2("planning"))
+    assert review_findings.main(["stats", str(review_dir)]) == 65
+    assert "runs/ holds only review_run documents" in capsys.readouterr().err
+
+
 # --- 文書 -----------------------------------------------------------------------------------------------------
 
 
@@ -1466,7 +1605,7 @@ def test_v2_planning_example_is_accepted_and_its_activity_is_aggregated() -> Non
 
 def test_format_document_examples_are_valid() -> None:
     examples = _examples()
-    assert set(examples) == {"candidates", "verified", "fix_check", "planning", "statement_candidates"}
+    assert set(examples) == {"candidates", "verified", "fix_check", "planning", "statement_candidates", "review_run"}
     for example in examples.values():
         review_findings.validate_document(example)
 

@@ -1,6 +1,7 @@
 """The environment the runner process itself was started with."""
 
 import os
+import re
 from pathlib import Path
 
 _literal: dict[str, str] | None = None
@@ -30,3 +31,12 @@ def literal_environ() -> dict[str, str]:
                 for name, value in [entry.split(b"=", 1)]
             }
     return dict(_literal)
+
+
+def secret_values(env: dict[str, str]) -> set[str]:
+    """Values of variables whose names mark them as credentials; they are redacted from retained output."""
+    return {
+        value
+        for name, value in env.items()
+        if value and re.search(r"SECRET|TOKEN|CREDENTIAL|PASSWORD|API_KEY", name, re.IGNORECASE)
+    }

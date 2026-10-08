@@ -262,6 +262,21 @@ agents = ["claude-opus", "codex"]
 雛形に無い agent は、個人設定の `[agents.<name>]` に定義してから指定する。
 雛形の既定値を変えても、既存の個人設定には反映されない。
 
+### レビューの後処理
+
+雛形の workflow `review` は、run の終了後に後処理（`after_run`）として
+pr-review の `review_run.py attach-runner --result <result.json>` を呼ぶ。
+各レビュアーの実行記録（`reviews/<owner>/<repo>/#<PR>-<branch>/runs/`）に、
+ランナーが観測した model・effort・session・CLI の版と試行の結果を書く（#601）。
+後処理が失敗・期限切れになっても run の終了コードと `result.json` は変わらず、
+標準出力の JSON summary の `after_run` に結果とログのパスが出る。
+止めるときは個人設定に次を書き、必要なら run の後に同じコマンドを手で呼ぶ。
+
+```toml
+[workflows.review]
+after_run = []
+```
+
 ### 完了・停止・保持
 
 run は各担当の独立した detached worktree を確定済み commit から作り、
