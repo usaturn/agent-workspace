@@ -283,13 +283,18 @@ def test_already_merged_with_this_record_posted_only_resumes_issue_updates() -> 
     assert gh.writes() == [("gh", "issue", "close", "901", "--repo", REPO)]
 
 
-@pytest.mark.parametrize("posted", ["none", "stopped"])
+@pytest.mark.parametrize("posted", ["none", "stopped", "different"])
 def test_merged_without_this_no_fix_record_is_stopped_but_merged(posted: str) -> None:
     gh = FakeGh(state="MERGED")
     if posted == "stopped":
         stopped = record()
         stopped.update(outcome="stopped", stop_reason="external: PRがdraftになっている")
         gh.comments = [status_comment(stopped)]
+    elif posted == "different":
+        # 記録ファイルを作り直した等で、PR上のno_fix_needed記録と内容が違う。
+        other = record()
+        other["recorded_at"] = "2026-10-08T05:59:00Z"
+        gh.comments = [status_comment(other)]
     result = mod.finalize(record(), "状況", checks(), runner=gh)
     assert result["outcome"] == "stopped" and result["merged"] is True and result["issues"] == []
     assert result["stop_reason"].startswith("external:") and "wait_for" not in result

@@ -207,7 +207,7 @@ def finalize(
         if view["state"] == "MERGED":
             # マージ後は投稿helperが拒否し、記録を足せない。PR上の記録と食い違う結果を返さない。
             if posted_record(comments, existing) != checked:
-                raise Stop("external: このサイクルのno_fix_needed記録がPRに無いままマージされた")
+                raise Stop("external: PR上の記録が渡したno_fix_needed記録と一致しない（無いを含む）ままマージされた")
         else:
             check_ci(view, repo)
             step = "status posting"
