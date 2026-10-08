@@ -12,6 +12,7 @@
 | 確認済みの一覧（`kind: "verified"`） | review-verify | review-fix-planning、`stats`（サイクルの確認だけ） |
 | 工程の記録（`kind: "planning"`） | review-fix-planning | 精度の改善の分析 |
 | 文書の候補（`kind: "statement_candidates"`） | review-verify（fix_check が `statement-candidates` で書く） | review-verify（判定の突き合わせ）、`validate` |
+| 実行記録（`kind: "review_run"`） | pr-review の helper（`review_run.py`。`runner` 欄だけは `attach-runner`） | `stats` |
 
 - 指摘の欄（再現・利用経路・結果の種類・PR 起因・同種箇所・前回の修正との関係・見直しの根拠）の意味と値の決め方は、[review-records](review-records.md) 4.2 節に従う。この文書は、それを JSON で書くときの値の対応だけを定める。
 - 採否（Fix・Skip など）と重大度の再評価は、どのファイルにも書かない。採否は review-fix-planning が判断の記録（review-records）に書く。
@@ -26,6 +27,8 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 ├── <model>.md                                  # レビューファイル（今までと同じ）
 ├── findings/
 │   └── <model>-<HEAD 先頭 12 文字>.json          # 候補一覧
+├── runs/
+│   └── <開始時刻>-<model>-<接尾辞>.json         # 実行記録（1 実行 1 ファイル。4.1 節）
 └── verified/
     ├── <HEAD 先頭 12 文字>.json                  # 確認済みの一覧（サイクルの確認）
     ├── <HEAD 先頭 12 文字>.md                    # その要約
@@ -36,7 +39,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 ```
 
 - 保存先のパスは、短く書くとき `findings/<model>-<HEAD 先頭 12 文字>.json`、`verified/<HEAD 先頭 12 文字>.json`、`verified/<修正後 HEAD 先頭 12 文字>.fix-check.json`、`verified/<修正後 HEAD 先頭 12 文字>.statement-candidates.json`、`verified/<HEAD 先頭 12 文字>.planning.json` と書く。
-- 直下には `<model>.md` 以外のファイルを置かない。PR 修正ループの成果物の監視（`tools/herdr_pr_review/artifacts.py`）と `tools/review_triage` は直下の `*.md` だけを読むので、`findings/`・`verified/` は loop の動きを変えない（`review_triage` は 2 つのディレクトリを読み飛ばした項目として数える）。
+- 直下には `<model>.md` 以外のファイルを置かない。PR 修正ループの成果物の監視（`tools/herdr_pr_review/artifacts.py`）と `tools/review_triage` は直下の `*.md` だけを読むので、`findings/`・`verified/`・`runs/` は loop の動きを変えない（`review_triage` は 3 つのディレクトリを読み飛ばした項目として数える）。保存前の検査（`<model>.md` の fingerprint）もファイル単位なので、`runs/` が増えても保存先の変化とはみなさない。
 - 候補一覧はサイクルごとに別のファイルになる（HEAD が名前に入る）。レビューファイルは今までどおり上書きする。
 - 旧配置（親の PR は `reviews/#<PR>-<ブランチ>/`、公開側の PR は `public/reviews/#<PR>-<ブランチ>/`）は移さずに残す。中の `findings/`・`verified/` の形は同じで、明示したパスでだけ読む。PR 修正ループは当面、旧配置（`--repo` の checkout の `reviews/#<PR>-<ブランチ>/`）に保存する。
 
@@ -45,7 +48,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | キー | 値 |
 | --- | --- |
 | `schema` | 新規記録は `"review-findings/v2"`。既存の `"review-findings/v1"` も読む。文書の機械的候補は v1 のまま。知らない版は拒否する |
-| `kind` | `"candidates"`・`"verified"`・`"planning"`・`"statement_candidates"` |
+| `kind` | `"candidates"`・`"verified"`・`"planning"`・`"statement_candidates"`・`"review_run"`（v2 だけ） |
 | `pr` | `{"repository": "owner/name", "number": 1}` |
 | HEAD | 40 文字（SHA-256 のリポジトリでは 64 文字）の小文字の hex。短い形は 12 文字か `unknown` |
 | 指摘の参照 | `<レビューファイル名から .md を除いたもの>#<指摘 ID>@<検出 HEAD の 12 文字か unknown>`。判断の記録（review-records 2.1 節）の `sources` と同じ書き方。段階2 の一覧にある `.md` 付きの参照も、`stats` は同じ指摘として数える |
@@ -252,6 +255,117 @@ pr-review のレビュアーが、レビューファイルと同じ指摘を書�
       "summary": "書き出しでも同じずれが起きる疑い"
     }
   ]
+}
+```
+
+### 4.1 実行記録（`kind: "review_run"`）
+
+pr-review の helper（`.agents/skills/pr-review/scripts/review_run.py`）が、resolve の後の実行ごとに 1 つ書く（Issue #601）。成功した実行だけでなく、helper の拒否・モデルの `fail`・強制終了も残し、後から完走率・入力の条件・所要時間で評価するための記録である。書くのは helper だけで、モデルは書かず、手で直さない。指摘の中身は写さず、レビューファイルと候補一覧をパスと sha256 で参照する。v2 だけで、v1 は拒否する。
+
+置き場所は `runs/<開始時刻>-<model>-<接尾辞>.json`（2 章）。開始時刻は prepare 開始の UTC を `20261008T123456Z` の形にしたもの、`<model>` はファイル名に使えるモデル名（指定 commit のレビューでも同じで、`review_kind` で区別する）、`<接尾辞>` は helper のセッションディレクトリ `pr-review-<PR>-<8 文字>` の 8 文字。
+
+キーは常にすべて持つ。まだ分からない値と、起動の種類によって無い値は null にする。
+
+| キー | 内容 |
+| --- | --- |
+| `pr`・`review_kind` | 対象の PR と、`"pr_head"`（resolve 時の PR head）か `"commit"`（指定 commit） |
+| `mode` | `"Initial"`・`"Update"`。prepare が終わるまでは null |
+| `pr_head`・`reviewed_head` | resolve 時の PR head と、実際にレビューした commit（完全なハッシュ） |
+| `base` | merge-base。prepare が終わるまでは null |
+| `reviewer` | `{"model", "runtime", "provenance"}`。候補一覧の `reviewer` から `review_file` を除いたものと同じ値 |
+| `inputs` | `{"request", "previous_review", "records", "diff"}`。prepare が終わるまでは null |
+| `inputs.request` | ランナー経由なら `{"sha256"（Request ファイルの値）, "deadline_seconds"（Request の残り時間）}`、それ以外は null |
+| `inputs.previous_review` | 保存先に前回のレビューがあれば `{"sha256"}`、初回は null |
+| `inputs.records` | `{"sha256", "decisions"}`。sha256 は prepare が読んだ判断の記録の状態を、キーの順をそろえた JSON にしたものの値。`decisions` は state（review-records の `fix`・`hold`・`skip`・`resolved`・`unverified`）ごとの件数 |
+| `inputs.diff` | `{"files", "added", "deleted", "binary"}`。`git diff --numstat --find-renames <base>..<reviewed_head>` の件数 |
+| `status` | `"started"`・`"success"`・`"failed"` |
+| `failed_at` | 失敗した工程。`"prepare"`・`"review"`（モデルが `fail` で止めた）・`"complete"`（complete の検査が拒否した）・`"save"`・`"cleanup"`。失敗の種類は固定の値で分けず、`reason` に書く |
+| `reason` | 失敗の理由 |
+| `outputs` | `{"review_file", "review_sha256", "findings_file", "findings_sha256", "active_findings", "by_severity", "unverified"}`。パスはレビューディレクトリからの相対（`<model>.md`、`findings/<model>-<HEAD 先頭 12 文字>.json`）。`by_severity` は `critical`・`high`・`medium`・`low`・`info` の件数で、合計は `active_findings` |
+| `timing` | `{"started_at", "finished_at", "prepare_seconds", "review_seconds", "save_seconds", "cleanup_seconds", "total_seconds"}`。秒数は有限の非負数か null（未計測） |
+| `runner` | ランナーが観測した値。`attach-runner` が書くまでは null（下の「ランナーの観測値」） |
+
+時間の意味: `prepare_seconds` は prepare の開始から終了まで、`review_seconds` は prepare の終了から complete（または `fail`）の開始まで、`save_seconds`・`cleanup_seconds` は complete の保存・後片付け、`total_seconds` は prepare の開始から記録を最後に書いた helper の処理の終わりまで。`started_at` は候補一覧の `timing.started_at` と同じ値。
+
+状態ごとの条件（`validate` が検査する）:
+
+| status | 条件 |
+| --- | --- |
+| `started` | `failed_at`・`reason`・`outputs`・`timing.finished_at`・`timing.total_seconds` は null |
+| `success` | `failed_at`・`reason` は null。`mode`・`base`・`inputs`・`outputs`・`timing.finished_at` と 5 つの秒数は値を持つ |
+| `failed` | `failed_at`・`reason`・`timing.finished_at`・`timing.total_seconds` は値を持つ。`failed_at` が `prepare` 以外なら `mode`・`base`・`inputs` も値を持つ。`outputs` は `failed_at` が `cleanup`（保存は済んだ）のときだけ値を持つ |
+
+書く時点と状態の移り方:
+
+| 時点 | 書く内容 |
+| --- | --- |
+| prepare の resolve の直後 | `started` で新しく作る。作れなければ prepare を失敗にする（何も残らない実行を作らない） |
+| prepare の完了 | `mode`・`base`・`inputs`・`prepare_seconds` を書き足す |
+| resolve の後の prepare の失敗 | `failed`（`prepare`） |
+| complete | `success`、または `failed`（`complete`・`save`・`cleanup`） |
+| `fail --state` | `failed`（`review`） |
+| 強制終了・タイムアウト | 何も来ないので `started` のまま。集計では未完了に数える |
+
+- `started` からはどの状態にも移れる。`failed`（`complete`）からは、complete を呼び直したときの `success`・`failed`（`complete`・`save`・`cleanup`）だけに移れる。ほかの `failed` と `success` は書き換えない（例: prepare の失敗の後の `fail --state` は `failed_at: prepare` を残す）
+- 読み書きは保存と同じロック（親の git common dir の `pr-review-save.lock`）の中で行う
+- 作成の後の更新に失敗しても、レビューの結果は変えない。helper の返却 JSON の `run_record_error` に理由を書く
+- resolve の前の失敗（PR やモデルが決まらない）は、置き場所が決まらないので記録しない
+
+ランナーの観測値: `review_run.py attach-runner --result <result.json>` が、ランナーの `result.json` の各試行を、`run_id`・`request_id`・`agent_id`・`role` が `reviewer.provenance` と一致する記録と突き合わせ、`runner` に `{"identity": {"model", "provider", "effort", "session_id", "cli_version"}, "attempt": {"state", "exit_code", "elapsed_seconds", "stop_confirmed"}}` を書く。Identity の null は 3.1 節と同じく `unknown` にする。`reviewer.provenance` は書き換えない（観測元ごとに別に持つ）。書き先は親の main worktree の `reviews/<owner>/<repo>/#<PR>-<ブランチ>/runs/*.json` のうち、この形式を満たす記録だけ。同じ値が既にあれば何もせず、違う値が既にあればどのファイルにも書かずに失敗する。一致する記録が無い試行（PR が決まる前の失敗など）は件数と ID を出すだけにする。タイムアウトした試行には `started` のままの記録が対応するので、集計でほかの未完了と区別できる。ランナーは、workflow `review` の後処理（`tools/agent_runner/interfaces.rst` の `after_run`）でこのコマンドを呼ぶ。
+
+架空の記入例（成功した実行に、ランナーの観測値を結び付けた後）:
+
+<!-- review-findings:example review_run -->
+
+```json
+{
+  "schema": "review-findings/v2",
+  "kind": "review_run",
+  "pr": {"repository": "example/review-demo", "number": 900},
+  "review_kind": "pr_head",
+  "mode": "Update",
+  "pr_head": "9000000000000000000000000000000000000abc",
+  "reviewed_head": "9000000000000000000000000000000000000abc",
+  "base": "8000000000000000000000000000000000000abc",
+  "reviewer": {
+    "model": "example-model", "runtime": "pi",
+    "provenance": {
+      "agent_id": "example-agent", "role": "inspect", "provider": "example-provider",
+      "effort": "unknown", "session_id": "unknown", "cli_version": "unknown",
+      "run_id": "example-run", "request_id": "example-request",
+      "skills": [{"path": ".agents/skills/pr-review/SKILL.md", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"}]
+    }
+  },
+  "inputs": {
+    "request": {"sha256": "2222222222222222222222222222222222222222222222222222222222222222", "deadline_seconds": 600},
+    "previous_review": {"sha256": "3333333333333333333333333333333333333333333333333333333333333333"},
+    "records": {"sha256": "4444444444444444444444444444444444444444444444444444444444444444", "decisions": {"fix": 2, "skip": 1}},
+    "diff": {"files": 5, "added": 120, "deleted": 30, "binary": 0}
+  },
+  "status": "success",
+  "failed_at": null,
+  "reason": null,
+  "outputs": {
+    "review_file": "example-model.md",
+    "review_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+    "findings_file": "findings/example-model-900000000000.json",
+    "findings_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+    "active_findings": 3,
+    "by_severity": {"critical": 0, "high": 1, "medium": 1, "low": 1, "info": 0},
+    "unverified": 1
+  },
+  "timing": {
+    "started_at": "2026-10-08T00:00:00Z", "finished_at": "2026-10-08T00:09:10Z",
+    "prepare_seconds": 8.1, "review_seconds": 540.2, "save_seconds": 0.4,
+    "cleanup_seconds": 1.2, "total_seconds": 549.9
+  },
+  "runner": {
+    "identity": {
+      "model": "example-model", "provider": "example-provider", "effort": "high",
+      "session_id": "example-session", "cli_version": "1.2.3"
+    },
+    "attempt": {"state": "success", "exit_code": 0, "elapsed_seconds": 555.0, "stop_confirmed": true}
+  }
 }
 ```
 
@@ -823,4 +937,5 @@ uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" stats 
 - 候補一覧の無いレビュアー（旧形式、PR 修正ループ、JSON を保存できなかったとき）は、review-verify が `from-markdown` で読み、`inputs[].input_kind` を `markdown` にする。
 - PR 修正ループ（`LOOP_CONTEXT_V1=`）は、このファイルを作らず、読まない。loop への組み込みは別の Issue で扱う。
 - 新規の candidates / verified / planning は v2 にし、3.1節の識別情報を必須にする。既存 v1 は無変換で読み、検査条件も維持する。`from-markdown` は旧資料の読み取りなので v1、`statement-candidates` の出力も v1 のまま。スキルが新規項目を書く変更は #562 / #568 / #569 が担当する。知らない版は拒否する。
+- 実行記録（`review_run`）は v2 だけで、v1 の形は無い。`runs/` の無い既存のレビューディレクトリも、そのまま読める。
 - 記入例を変えたら `.agents/scripts/tests/test_review_findings.py` を実行する。

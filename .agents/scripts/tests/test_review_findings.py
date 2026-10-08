@@ -10,7 +10,7 @@ import shlex
 import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -1443,6 +1443,83 @@ def test_cli_stats_stops_at_a_list_whose_kind_or_mode_is_unknown(
     assert str(path) in capsys.readouterr().err
 
 
+# --- 実行記録（kind: review_run） --------------------------------------------------------------------------------
+
+
+def run_document(status: str = "success", failed_at: str | None = None) -> dict[str, Any]:
+    """記入例（success）を元に、指定した状態の実行記録を作る。"""
+    document = cast(dict[str, Any], copy.deepcopy(_examples()["review_run"]))
+    timing = document["timing"]
+    if status == "started":
+        document.update(status="started", failed_at=None, reason=None, outputs=None, runner=None)
+        timing.update(
+            finished_at=None, review_seconds=None, save_seconds=None, cleanup_seconds=None, total_seconds=None
+        )
+    elif status == "failed":
+        document.update(status="failed", failed_at=failed_at, reason="レビューの途中で止めた")
+        if failed_at != "cleanup":
+            document["outputs"] = None
+    return document
+
+
+@pytest.mark.parametrize(
+    ("status", "failed_at"),
+    [("started", None), ("success", None), ("failed", "prepare"), ("failed", "review"), ("failed", "cleanup")],
+)
+def test_review_run_accepts_each_status(status: str, failed_at: str | None) -> None:
+    review_findings.validate_document(run_document(status, failed_at))
+
+
+def test_review_run_started_before_prepare_finishes_may_lack_inputs() -> None:
+    document = run_document("started")
+    document.update(mode=None, base=None, inputs=None)
+    document["timing"]["prepare_seconds"] = None
+    review_findings.validate_document(document)
+
+
+def test_review_run_failed_in_prepare_may_lack_inputs() -> None:
+    document = run_document("failed", "prepare")
+    document.update(mode=None, base=None, inputs=None)
+    review_findings.validate_document(document)
+
+
+def _assign(document: dict[str, Any], dotted: str, value: object) -> None:
+    *parents, key = dotted.split(".")
+    target = document
+    for name in parents:
+        target = target[name]
+    target[key] = value
+
+
+@pytest.mark.parametrize(
+    ("changes", "where"),
+    [
+        ([("outputs", None)], "outputs: required when status is success"),
+        ([("status", "started")], "timing.finished_at: must be null when status is started"),
+        ([("status", "failed"), ("reason", "x")], "failed_at: required when status is failed"),
+        ([("status", "failed"), ("failed_at", "review"), ("reason", "x")], "outputs: must be null"),
+        (
+            [("status", "failed"), ("failed_at", "complete"), ("reason", "x"), ("outputs", None), ("inputs", None)],
+            "inputs: required when status is failed",
+        ),
+        ([("outputs.by_severity.high", 5)], "outputs.by_severity: must add up to active_findings"),
+        ([("schema", "review-findings/v1")], "schema: review_run requires review-findings/v2"),
+        ([("runner.attempt.state", "finished")], "runner.attempt.state"),
+        ([("timing.finished_at", "2026-10-07T00:00:00Z")], "timing.finished_at: must not precede"),
+        ([("inputs.records.decisions.adopt", 1)], "inputs.records.decisions.adopt"),
+        ([("inputs.request.deadline_seconds", 0)], "inputs.request.deadline_seconds"),
+        ([("outputs.findings_file", "other/x.json")], "outputs.findings_file"),
+    ],
+)
+def test_review_run_rejects_inconsistent_fields(changes: list[tuple[str, object]], where: str) -> None:
+    document = run_document()
+    for dotted, value in changes:
+        _assign(document, dotted, value)
+    with pytest.raises(review_findings.FindingsError) as caught:
+        review_findings.validate_document(document)
+    assert any(where in problem for problem in caught.value.problems), caught.value.problems
+
+
 # --- 文書 -----------------------------------------------------------------------------------------------------
 
 
@@ -1466,7 +1543,7 @@ def test_v2_planning_example_is_accepted_and_its_activity_is_aggregated() -> Non
 
 def test_format_document_examples_are_valid() -> None:
     examples = _examples()
-    assert set(examples) == {"candidates", "verified", "fix_check", "planning", "statement_candidates"}
+    assert set(examples) == {"candidates", "verified", "fix_check", "planning", "statement_candidates", "review_run"}
     for example in examples.values():
         review_findings.validate_document(example)
 
