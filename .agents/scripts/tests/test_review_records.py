@@ -238,10 +238,7 @@ REPRODUCTION: dict[str, Any] = {
 PLANNER_REPRODUCTION: dict[str, Any] = {**PLANNER_D1, "reproduction": REPRODUCTION}
 VERIFIER_D1: dict[str, Any] = {**PLANNER_D1, "reproduced_by": "verifier"}
 VERIFIER_REPRODUCTION: dict[str, Any] = {**VERIFIER_D1, "reproduction": REPRODUCTION}
-OUTCOME_CHOICES = (
-    '"awaiting_approval", "fixes_pushed", "no_fix_needed", "stopped_insufficient_verification", '
-    '"stopped_iteration_limit", "stopped_no_progress", "stopped_other"'
-)
+OUTCOME_CHOICES = ", ".join(f'"{value}"' for value in review_records.OUTCOMES)
 
 INVALID_RECORDS = [
     pytest.param(set_value("extra", value=1), "extra: unknown key", id="unknown-top-level-key"),
@@ -587,12 +584,12 @@ INVALID_RECORDS = [
     ),
     pytest.param(
         apply(set_value("outcome", value="stopped_other"), delete("commit")),
-        "stop_reason: required when outcome starts with stopped_",
+        "stop_reason: required when outcome is a stopped result",
         id="stopped-without-reason",
     ),
     pytest.param(
         set_value("stop_reason", value="理由"),
-        "stop_reason: allowed only when outcome starts with stopped_",
+        "stop_reason: allowed only when outcome is a stopped result",
         id="stop-reason-on-a-pushed-round",
     ),
     pytest.param(
@@ -1001,13 +998,42 @@ def test_check_against_lets_parts_keep_their_references(part: str, sources: list
     review_records.check_against(review_records.validate_record(record), prior_with_a_part_holding_another_finding())
 
 
-def test_check_against_lets_a_stopped_round_omit_earlier_fixes() -> None:
+@pytest.mark.parametrize(
+    ("outcome", "reason"),
+    [
+        ("stopped_insufficient_verification", "公開側 PR の検証環境を用意できなかった"),
+        ("stopped", "environment: 公開側 PR の検証環境を用意できなかった"),
+    ],
+)
+def test_check_against_lets_a_stopped_round_omit_earlier_fixes(outcome: str, reason: str) -> None:
     record = round_two()
     del record["decisions"][1]
     del record["commit"]
-    record["outcome"] = "stopped_insufficient_verification"
-    record["stop_reason"] = "公開側 PR の検証環境を用意できなかった"
+    record["outcome"] = outcome
+    record["stop_reason"] = reason
     review_records.check_against(review_records.validate_record(record), prior_after_round_one())
+
+
+@pytest.mark.parametrize("category", ["permission", "environment", "external"])
+def test_stopped_round_preserves_category_and_pending_decisions(category: str) -> None:
+    record = round_one()
+    del record["commit"]
+    record.update(outcome="stopped", stop_reason=f"{category}: 認証を更新できず push を完了できない")
+    record["seats"] = []
+    checked = review_records.validate_record(record)
+    extracted = review_records.extract_record(review_records.render_block(checked))
+    assert extracted == checked
+    assert review_records.fold([(1, checked)])["rounds"][0]["stop_reason"] == checked["stop_reason"]
+
+
+@pytest.mark.parametrize("reason", [None, "", "permission:", "external:   ", "iteration_limit: 1", "確認待ち"])
+def test_stopped_round_requires_a_concrete_allowed_category(reason: object) -> None:
+    record = round_one()
+    del record["commit"]
+    record["outcome"] = "stopped"
+    if reason is not None:
+        record["stop_reason"] = reason
+    assert any("stop_reason" in problem for problem in problems_of(lambda: review_records.validate_record(record)))
 
 
 HUMAN_PART = "\n".join(["## review-fix-planning（claude-opus-5-5）", "", "### レビュー状況", "", "- 分類: 例"])

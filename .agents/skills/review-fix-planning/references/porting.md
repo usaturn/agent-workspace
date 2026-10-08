@@ -1,47 +1,52 @@
-# 移植メモ（review-fix-planning）
+# 移植メモ
 
-このスキルを別のリポジトリ（例: `usaturn/wabun-rst-ulint-poc`）へ移すときに必要なものをまとめる。`SKILL.md` だけをコピーしても動かない。一方、移植のための設定基盤やインストーラーは用意していない。
+本体の日本語手順は `.agents/skills/review-fix-planning/` 1件。Claudeは同じdirectoryへの相対リンクにし、runtime専用コピーを作らない。SKILL.mdだけのコピーでは実行できない。移植専用の設定framework/installerは追加しない。
 
-## 1. コピーまたは参照するファイル
+## 依存ファイル
 
 | ファイル | 役割 |
 | --- | --- |
-| `.agents/skills/review-fix-planning/SKILL.md`（英語）と、ランタイムごとの版（例 `.claude/skills/review-fix-planning/SKILL.md`、日本語） | 手順と判断の規則 |
-| `.agents/skills/review-fix-planning/references/round-records.md` | 巡の記録の作り方と投稿の手順 |
-| `.agents/skills/review-fix-planning/scripts/upsert_pr_comment.py` | 状況コメントの作成・更新（`.claude` 側は symlink） |
-| `.agents/skills/review-fix-planning/tests/`、`evals/` | helper のテスト、スキルの契約テスト、eval と行動確認の記録 |
-| `.agents/review-records.md` | 共有形式 review-records v1 の定義元（pr-review と共有） |
-| `.agents/scripts/review_records.py` とテスト `.agents/scripts/tests/test_review_records.py` | 記録の検査・照合・集約・描画（標準ライブラリだけ） |
+| SKILL.md、references/decisions.md・execution.md・round-records.md | 採否、通常役割実行、結果と記録 |
+| scripts/upsert_pr_comment.py・run_roles.py・finalize.py | 安全な投稿、設定役割と1回枠、修正不要の最終化 |
+| tests/・evals/ | fake CLI/adapterと実Gitの挙動、構造、fresh行動評価 |
+| .agents/review-records.md、.agents/scripts/review_records.py・tests | v1/v2記録の検査・照合・集約・描画 |
+| .agents/review-findings.md、.agents/scripts/review_findings.py・tests | 候補/確認済み一覧/v2 planningの検査 |
+| .agents/skills/review-verify/ | cycleと固定7入力のfix_check、保存監査/accept |
+| .agents/skills/pr-review/ | ローカルcommitを含むPR全体prepare→complete |
+| tools/agent_runner/、.devcontainer/agent-runner.toml | 通常Request/Receipt/Result、役割割当/fallback |
+| .agents/scripts/review_target.py・agent_tmp.py | 対象route/clone、親main rootのscratch/Spec保存 |
 
-## 2. スキルの外のヘルパーへの依存
+helperは位置をresolveして `parents[4]` から共通module/runnerを読む。相対構成を保つ。upsert/parserは標準library中心だがrun_roles/pr-review/review-verifyはpydantic等を使うので、既存tools/devenv projectからuvで実行する。
 
-- `upsert_pr_comment.py` は、自分の位置から `parents[4] / ".agents/scripts/review_records.py"` を読む。リポジトリの root から見た `.agents/skills/review-fix-planning/scripts/` と `.agents/scripts/` の相対位置を保つ。
-- `.agents/scripts/agent_tmp.py`: コミットしないファイルの置き場所（`root`・`mkdir`）を決める。巡の記録の JSON と Spec の置き場所に使う。移植先に同じ役割のものが無ければ、置き場所の規則と一緒に用意する。
+## 必要環境・認可
 
-## 3. 実行に必要なもの
+- Superpowersのbrainstorming/writing-plans/実装workflow。通常判断は自力で選ぶが、名指しN/明示Hold/編集境界の認可を捏造しない。
+- Git、gh、uv/Python 3.14+。PRコメント/branch push/merge/Issue更新の権限を操作ごとに確認する。
+- review-recordsの読取はOWNER/MEMBER/COLLABORATORの記録だけ。壊れた記録・別agentのコメントを手で迂回しない。
+- agent-runnerの既存非対話adapter/認証と明示割当。self/外部/混合で同じ入力・成果・回数を守る。
 
-- Superpowers（`superpowers:brainstorming`。経路の判定と承認のゲート）
-- Git（`git show <HEAD>:<path>`、`git worktree`、`git merge-base`）
-- GitHub CLI `gh`（`gh pr view`、`gh api --paginate --slurp`）と、PR のリポジトリへの書き込み権限（状況コメントの作成・更新。記録は `OWNER`・`MEMBER`・`COLLABORATOR` のコメントだけが読まれる）
-- Python 3 と `uv`（`uv run --no-project python ...`。helper とモジュールは標準ライブラリだけ）
+## リポジトリに合わせる部分
 
-## 4. リポジトリ側で決めて確かめること
+採否（H/D1/N/Hold/Unverified/Skip・安全性3項目）、3結果、1回レビューの上限、同原因・継承の規則は共通。変えるのは以下だけ:
 
-判断の規則（SKILL.md の Decision rules／判断の規則、巡の終え方）は、リポジトリの名前・構成・テストのコマンド・作業ディレクトリ・herdr に依存しない。リポジトリに依存するのは次の部分で、移植先で書き換える。
+- 対象PR/レビューdirectory/cloneの解決。MaatLogではparent main rootのreviews/<owner>/<repo>、番号は親origin、他usaturn repoはtemporary clone。
+- owner範囲（review_target.PLANNING_OWNERSはusaturnのみ）、fork拒否、旧レビュー配置は明示パスだけ。
+- Spec/Planとscratch保存、所有repository、既存PR head branchへの反映、正式検証入口/必要CI。**親maatlog-pocのCI免除を他repositoryへ広げない。**
+- root取得helperとPython project、runtimeモデル/Requestの測定。変更対象とhelper source rootを分ける。
 
-- PR の解決とレビューディレクトリの場所（`.agents/scripts/review_target.py`。このリポジトリでは親の main worktree の `reviews/<owner>/<repo>/#<番号>-<ブランチ>/`、番号は親の `origin` の PR）と、Git 操作の対象（親と、親に登録された submodule の checkout。それ以外は一時 clone）
-- 扱うオーナーの規則（`review_target.py` の `PLANNING_OWNERS`。このリポジトリでは `usaturn` だけ。それ以外のオーナーの PR では、このスキルと review-verify は止まる）と、旧配置（`reviews/#<番号>-*`・`public/reviews/#<番号>-*`）の扱い
-- Spec の置き場所（このリポジトリでは親の main worktree の `docs_draft/superpowers/`）とファイル名の規則
-- 関連テストと full verifier のコマンド（「実装後」の例）、所有リポジトリの規則（CLAUDE.md）
-- PR 修正ループの private 分岐（`LOOP_CONTEXT_V1`。`tools/herdr_pr_review` が無いリポジトリでは使われない）
+旧loop callerの移行は #570 の作業。private文字列でこのスキルを別手順へ戻さない。共通Request/Receipt/Resultと識別情報の形式を移植のために勝手に変えない。
 
-## 5. 先行する変更
+## 固定された先行インターフェース
 
-- #483（レビューの保存先と対象リポジトリの解決）: 保存先を親の `reviews/<owner>/<repo>/` に統一し、任意の PR URL に対応した。PR の識別・保存先・Git 操作の対象は `.agents/scripts/review_target.py` が決める。記録は PR を `owner/name` と番号で識別するので、保存先が変わっても同じ記録を使える。
-- #491（pr-review の根拠の項目）: レビューファイルの `再現`・`利用経路`・`結果の種類`・`PR 起因`・`同種箇所` は D1 の判定の材料になる。pr-review が対応する前のレビューファイルでも、planner が確かめた事実で判断できる（記録の席は旧形式として扱われる）。
+- #483: review_targetによるowner/repo別の対象解決と保存先。記録はrepository/PR番号で識別するので配置変更で別判断にしない。
+- #491: reviewerの再現/利用経路/結果種類/PR起因/同種箇所。旧形式でもplannerの現行確認で判断できる。
+- #562: fix_checkの7入力、成果2件、保存先監査、道具inventoryを保ったaccept。詳細はreview-verifyとexecution.md。
+- #568: pr-reviewの通常prepare→全体差分→complete、未push review-commit、固定保存/cleanupとbinding。独自レビュー入口を足さない。
 
-## 6. 移植後の確認
+## 移植後の確認
 
-1. `uv run pytest .agents/skills/review-fix-planning .agents/scripts/tests/test_review_records.py -q`（helper とモジュールのテスト。一時 Git リポジトリと fake の `gh` だけを使い、実際の PR に書き込まない）
-2. 記録の無い PR で `fold` を実行し、`rounds` が空で終了コード 0 になること
-3. `evals/decision-packet.md` を、新しいコンテキストのエージェントに移植先の SKILL.md と一緒に読ませ、`evals/validation.md` の基準（C1〜C16）で回答を確かめる。安全性の再評価は `evals/safety-packet.md` を同じように読ませ、`evals/validation.md` の 4 章の基準（K1〜K8）で確かめる。確認済みの一覧の使い方と push 前の修正の確認は、`evals/evals.json` の Issue #547 の eval と、review-verify の `.agents/skills/review-verify/evals/verify-packet.md`（review-verify/evals/verify-packet.md）で確かめる
+1. 実体のtests、共通parser testsとlayoutを対象repositoryのPython projectで実行する。fake gh/adapterと一時Gitだけで、実PRをmergeするテストにしない。
+2. 記録無しPRのfoldはrounds空/exit0。旧awaiting_approval/stopped_*と新stoppedの読取、理由不足の拒否を確認する。
+3. evals/decision-packet.md・safety-packet.mdとpressureの無スキル/旧版/新版本文のfresh応答を目視採点する。過去validation.mdは履歴、新3結果の採点はevals/2026-10-08-rework.md。fixed wordingを通常pytestで照合しない。
+4. role実行でself/外部/混合、2回目拒否、成果欠落/停止未確認/保存先変更を確認する。finalizerでmoving HEAD、公開CI不足、手動MERGED、Issue更新失敗が誤完了にならないことをfake ghで確かめる。
+5. スキルの参照実在・frontmatter/JSON・実行可能なコードblockを検査し、repositoryの正式入口を実行する。

@@ -227,11 +227,11 @@ v2 の識別情報は render → extract → fold の間で保持する。fold �
 | `reviewed_head` | 40 桁か 64 桁の 16 進 | 必須 | この巡でレビューと判断の対象にした HEAD |
 | `recorded_at` | `YYYY-MM-DDTHH:MM:SSZ` | 必須 | 記録した UTC 時刻 |
 | `planner` | オブジェクト | 必須 | `model`（モデル識別子）・`runtime`（`unknown` は使えない）・`agent_id`（3 章の規則で `model` から作った値） |
-| `seats` | 配列 | 必須 | 席構成。`outcome` が `stopped_` で始まる巡を除き、1 件以上 |
+| `seats` | 配列 | 必須 | 席構成。`outcome` が `stopped` または `stopped_` で始まる巡を除き、1 件以上 |
 | `decisions` | 配列 | 必須 | 判断（6.1 節）。指摘が 1 件も無い巡では空 |
 | `outcome` | 列挙 | 必須 | 巡の結果 |
 | `commit` | 40 桁か 64 桁の 16 進 | `outcome` が `fixes_pushed` のとき必須（`reviewed_head` と違う値）。それ以外では書かない | push した commit |
-| `stop_reason` | 自由記述 | `outcome` が `stopped_` で始まるとき必須。それ以外では書かない | 停止の理由 |
+| `stop_reason` | 自由記述 | `outcome` が `stopped` または `stopped_` で始まるとき必須。それ以外では書かない | `stopped` は `permission: <具体的障害>`・`environment: <具体的障害>`・`external: <具体的障害>`。旧 `stopped_*` は従来の自由記述 |
 
 `seats[]`:
 
@@ -246,7 +246,7 @@ v2 の識別情報は render → extract → fold の間で保持する。fold �
 | `merge_recommendation` | `Request changes`・`Needs manual verification`・`Approve`・`null` | 必須 | レビューファイルの Merge recommendation。無いとき、または 3 つの値のどれでもないときは `null` にし、原文を `note` に書く（意味で読み替えない） |
 | `note` | 自由記述 | 任意（`runtime` が `unknown` なら必須） | 備考 |
 
-`outcome` が `stopped_` で始まる巡を除き、`rerun` が `true` の席が 1 つ以上必要である。
+`outcome` が `stopped` または `stopped_` で始まる巡を除き、`rerun` が `true` の席が 1 つ以上必要である。
 
 `decisions[]`:
 
@@ -270,13 +270,14 @@ v2 の識別情報は render → extract → fold の間で保持する。fold �
 
 v1 の記録に無い項目（#485 が Spec に残す「変更の種類」「比較に使った base 側のコミット」など）は、planner の Spec に書き、必要なら `reason` にも書く。
 
-`outcome`:
+`outcome`: 新しい review-fix-planning の終点は `fixes_pushed`・`no_fix_needed`・`stopped`。旧 `awaiting_approval`・`stopped_*` の記録は従来の整合条件で読み、変換しない。マージ・Issue更新等の実行完了はスキルの最終化結果で確認し、この記録の採否だけで実施済みと判断しない。
 
 | 値 | 表示 | 整合の規則 |
 | --- | --- | --- |
 | `awaiting_approval` | 承認待ち | `fix` か `hold` が 1 件以上 |
 | `fixes_pushed` | 修正を push | `commit` が必須で、`fix` が 1 件以上 |
 | `no_fix_needed` | 追加修正なしで終了 | この巡の判断に `fix`・`hold`・`unverified` が無い。前の巡の判断を重ねても残らない（6.4 節） |
+| `stopped` | 具体的な障害による未完了 | `stop_reason` が必須。`permission`・`environment`・`external` の直後に `:`、空でない具体的な理由を書く |
 | `stopped_insufficient_verification` | 確認不足で停止 | `stop_reason` が必須 |
 | `stopped_iteration_limit` | 上限で停止 | `stop_reason` が必須 |
 | `stopped_no_progress` | 進捗なしで停止 | `stop_reason` が必須 |
@@ -303,7 +304,7 @@ v1 の記録に無い項目（#485 が Spec に残す「変更の種類」「比
 - `inherited` の判断は、前の状態にあり、`state` が同じで、前の状態に `d1` があれば同じ `d1` を持つこと。
 - `changed` の判断は、前の状態にあり、前の `state` が `previous_state` と同じであること。
 - この巡の判断の `sources` にある参照が、前の状態で別の判断（同じ参照を基にした部分を除く）に属していないこと。
-- 前の状態で `state` が `fix` の判断が、すべてこの巡の `decisions` にあること（`outcome` が `stopped_` で始まる巡を除く）。
+- 前の状態で `state` が `fix` の判断が、すべてこの巡の `decisions` にあること（`outcome` が `stopped` または `stopped_` で始まる巡を除く）。
 - `outcome` が `no_fix_needed` のとき、前の状態にこの巡の判断を重ねた結果に、`fix`・`hold`・`unverified` が残っていないこと。
 
 手で確かめるときは、次のように実行する。一時ファイルの置き場所は、各スキルの規則に従う。
@@ -738,7 +739,7 @@ planner は、巡ごとに新しい状況コメントを作る。前の巡のコ
 | 巡の結果 | 状況コメントの投稿 |
 | --- | --- |
 | `fixes_pushed` | 必須（push の後） |
-| `no_fix_needed`・`stopped_` で始まるもの | 必須。判断を次の巡の入力として残すため |
+| `no_fix_needed`・`stopped`・`stopped_` で始まるもの | 必須。判断を次の巡の入力として残すため |
 | `awaiting_approval` | 任意。投稿した場合は、承認・push の後に、同じ巡のコメントを更新する |
 
 - レビュー対象の PR が open でない場合は投稿しない。

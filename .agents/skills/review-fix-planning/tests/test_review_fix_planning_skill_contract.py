@@ -11,9 +11,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SKILL_DIR = REPO_ROOT / ".agents/skills/review-fix-planning"
 AGENTS_SKILL = SKILL_DIR / "SKILL.md"
-CLAUDE_SKILL = REPO_ROOT / ".claude/skills/review-fix-planning/SKILL.md"
-# 一本化（#569）までは 2 つの版が別のファイル（英語と日本語）で、それぞれのコードブロックと参照を持つ。
-SKILLS = (AGENTS_SKILL, CLAUDE_SKILL)
+SKILLS = (AGENTS_SKILL,)  # 配置/Claudeリンクは共通test_skill_layoutが検査する
 # 実行時に作られ、新しい checkout には無い場所（gitignore 対象）。参照の実在の検査から外す。
 RUNTIME_DIRS = ("docs_draft/", "tmp/", "reviews/")
 

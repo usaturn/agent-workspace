@@ -1,6 +1,6 @@
 interface:
   display_name: "Review Fix Planning"
-  short_description: "レビュー結果ディレクトリの指摘を現行 HEAD で検証し、PR 起因と重要度で採否を決め、Spec・承認・巡の記録を経て修正計画にする"
-  default_prompt: "$review-fix-planning を使い、指定したレビュー結果ディレクトリの指摘を現行 HEAD で検証し、PR 起因と重要度で採否を決めて Spec を書き、巡の結果に従って承認を待つか状況コメントを投稿してください。"
+  short_description: "全レビューの採否を決め、Spec/Plan・設定役割・1回のレビューを経て、修正push・修正不要の最終化・具体的障害の3結果まで進める"
+  default_prompt: "$review-fix-planning を使い、全指摘・全変更ファイル・関連処理とテストを確認し、既存の採否と安全性を保って推奨案でSpec/Plan、設定役割の実装、1回のPR全体レビュー/修正確認、既存PRへの反映まで進めてください。修正不要なら正式検証・最終投稿・マージ確認・関連Issue更新、具体的障害なら未完了を記録してください。"
 policy:
   allow_implicit_invocation: true

@@ -226,6 +226,13 @@ def planning() -> dict[str, Any]:
     }
 
 
+@pytest.mark.parametrize("outcome", ["stopped", "stopped_insufficient_verification", "awaiting_approval"])
+def test_planning_accepts_new_and_legacy_outcomes(outcome: str) -> None:
+    document = planning()
+    document["outcome"] = outcome
+    assert review_findings.validate_document(document)["outcome"] == outcome
+
+
 def provenance(agent: str = "self", role: str = "verify", effort: str = "high") -> dict[str, Any]:
     return {
         "agent_id": agent,

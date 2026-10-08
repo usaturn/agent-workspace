@@ -1,8 +1,8 @@
-# 巡の記録の作り方と投稿
+# サイクルの判断の記録と投稿
 
-review-fix-planning の planner が、巡ごとの判断の記録（review-records v1）を作り、状況コメントとして投稿する手順である。形式・検査の規則は `.agents/review-records.md` が定義元で、この文書はそれを planner の作業の順に並べたものである。規則の内容が食い違って見えるときは、`.agents/review-records.md` に従う。
+review-fix-planning の planner が、新規は review-records/v2 で判断を記録し、状況コメントとして投稿する。旧 v1 と旧結果は読み取り互換を保つ。形式・検査の規則は `.agents/review-records.md` が定義元で、この文書はそれを planner の作業の順に並べたものである。規則の内容が食い違って見えるときは、`.agents/review-records.md` に従う。
 
-変数は SKILL.md の手順 2 で決めたもの（`TOPLEVEL`・`PR_REPO`・`PR_NUMBER`・`MODEL_NAME`）を使う。`TOPLEVEL` は親リポジトリの checkout（helper とモジュールがある場所）である。
+変数は SKILL.md の通常入口と投稿手順で決めたもの（`TOPLEVEL`・`PR_REPO`・`PR_NUMBER`・`MODEL_NAME`）を使う。`TOPLEVEL` は親リポジトリの checkout（helper とモジュールがある場所）である。
 
 ## 1. 前の状態を読む（手順 2）
 
@@ -29,7 +29,7 @@ gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
 | `rerun` | `file_head` が `reviewed_head` の先頭 12 桁と同じときだけ `true` |
 | `merge_recommendation` | `Request changes`・`Needs manual verification`・`Approve` のどれかをそのまま。無い・ほかの文言なら `null` にし、原文を `note` に書く |
 
-- `reviewed_head` は、この巡で再実行した席がレビューした HEAD（全 40 桁）である。`rerun` が `true` の席が 1 つも無い巡は、`stopped_` で始まる結果にしか記録できない。
+- `reviewed_head` は、この巡で再実行した席がレビューした HEAD（全 40 桁）である。`rerun` が `true` のレビュアーが無い場合、新しい結果は `stopped` だけ。旧 `stopped_*` はそのまま読む。
 - `rerun` が `false` の席（古い席）は、状況コメントの「入力から外したファイル」に理由とともに書く。古い席の判断済みの指摘は引き継ぎで済ませ、未判断の指摘だけを通常どおり検証する。
 - 指摘 ID の無いレビューファイルは、planner が `planner-<n>` を付け、その席の `note` に書く。
 
@@ -56,19 +56,21 @@ gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
 - 記録済みの参照を別の判断に移さない。同じ問題だと後で分かった 2 つの判断は、一方を `skip` にし、`reason` と `revisit_when` に他方の判断 ID を書く。
 - 変更の種類・比較に使った base 側のコミットは v1 の記録に無い。Spec に書き、必要なら `reason` にも書く。
 
-## 4. 巡の結果（`outcome`）
+## 4. 結果（`outcome`）
 
 | 状態 | `outcome` | 追加のキー |
 | --- | --- | --- |
-| Fix か Hold が残り、承認を待つ | `awaiting_approval` | ― |
-| 承認後に実装して push した | `fixes_pushed` | `commit`（push した commit の全桁） |
-| 必要な確認が終わり、この巡で追加修正する項目が無い | `no_fix_needed` | ― |
-| Fix が無く、検証未完了が残る／必要な再レビューが無い | `stopped_insufficient_verification` | `stop_reason` |
-| 呼び出し元の修正回数の上限に達した | `stopped_iteration_limit` | `stop_reason` |
-| 同じ `fix` が 2 回の `fixes_pushed` の後も解消しない | `stopped_no_progress` | `stop_reason` |
-| それ以外の停止 | `stopped_other` | `stop_reason` |
+| 採用修正・検証・1回の自己レビュー/修正確認を完了し既存PRへpush | `fixes_pushed` | `commit`（pushした完全SHA） |
+| 必要確認を終え、追加Fix/Hold/Unverified無し | `no_fix_needed` | ―（最終化の実完了はfinalize結果で別に確認） |
+| 具体的障害により続行できない | `stopped` | `stop_reason`: `permission: ...` / `environment: ...` / `external: ...` |
+
+旧 `awaiting_approval`・`stopped_*` を新しい終点として書かない。前の記録は変換せず読む。通常判断やSpec/Plan完成を停止理由にしない。
 
 `no_fix_needed` は、前の状態にこの巡の判断を重ねた結果に `fix`・`hold`・`unverified` が残らないときだけ通る。前の巡の Hold・検証未完了は、この巡で判断し直してから終える。
+
+v2のplanner/各seatsに、共有形式のprovenance（agent/role/provider/effort/session/CLI/run/request/skills）を残す。既存runner/helperの実測を使い、unknown/nullを設定値や別attemptの成功で埋めない。hyphenの実Request役割と、共有形式のself_review/fix_checkを混同しない。識別情報の共通形式そのものは変えない。
+
+planning.jsonはreview-findings/v2。自己レビュー呼出はactivitiesのstage=pre_push_review枠を起動前に1件予約し、失敗でも残す。この件数と、自己レビュー/修正確認/待機の実時間は別に記録する。未実施を実測0にしない。
 
 ## 5. ファイルを作り、検査する
 
@@ -92,14 +94,14 @@ uv run --no-project python "$TOPLEVEL/.agents/scripts/review_records.py" validat
 
 ## 6. 投稿する
 
-SKILL.md の「PR status comment before finishing」／「作業終了前の PR 投稿」の雛形で、`--records-file "$ROUND_JSON"` を付けて helper を実行する。
+SKILL.md の「作業終了前のPR投稿」の雛形で、`--records-file "$ROUND_JSON"` を付けて helper を実行する。
 
 - helper は、マーカー 2 行と記録のブロックを付け、記録単体の検査、`--model-name` と `planner.model` の一致、PR が open で `pr` と一致すること、PR の head（`fixes_pushed` なら `commit`、それ以外は `reviewed_head`）、前の状態との照合を確かめてから、同じ巡の自分のコメントを更新するか、無ければ作る。
 - 終了コード 64 は拒否である。標準エラー出力の問題が記録の内容なら直して投稿し直す。それ以外（`gh` の失敗、ほかのエージェントが同じ巡を記録した、番号の大きい巡がある、同じ巡のコメントが 2 件以上）は停止して報告する。記録なしの投稿や `gh` の直接の呼び出しに切り替えない。
 - 本文が 65,536 文字を超えると拒否される。作業判断の「対応しない」を判断 ID と一行の理由だけにして投稿し直す。それでも超えるなら、投稿できない停止としてチャットで報告する。
-- 承認・push の後は、同じ巡の記録の `outcome` を `fixes_pushed`、`commit` を push した commit、`recorded_at` を更新時刻にして、同じ手順で投稿し直す（同じ巡のコメントが更新される）。
+- push後は `outcome=fixes_pushed`、commitはpushしたSHA、recorded_atは更新時刻。既に同サイクルの自分のコメントがあれば、同じhelperで更新する。no_fix_neededの本文はマージ前の採否/検証状況を示し、MERGED/Issue更新を先に実施済みと書かない。finalizeの実結果もSpec/planning/最終報告へ残す。
 - 投稿できなかった記録は、次の巡の前に同じ内容で投稿し直す。次の巡が先に記録された後は前の巡を更新できないので、報告し、次の巡の planner が前の巡の `fix` を修正後の HEAD で確かめる。
 
 ## 7. 後片付け
 
-`$ROUND_DIR` は、その巡の最後の投稿（`fixes_pushed`・`no_fix_needed`・`stopped_`）が成功したら `rm -rf -- "$ROUND_DIR"` で消す。`awaiting_approval` で止まる間は、承認後の更新に使うので残し、最終報告に完全パスを書く。Spec には、席構成の表・planner のモデル・投稿したコメントの URL を写しておく（`$ROUND_DIR` を消しても判断を追えるようにする）。
+`ROUND_DIR` は最終投稿/最終化が成功し、Specへレビュアー表・plannerモデル・コメントURL・役割/回数/実時間を写した後だけ `rm -rf -- "${ROUND_DIR:?}"` で消す。失敗・復旧用の記録は残し、完全パスを最終報告へ書く。自己レビューの予約を持つplanning.jsonは回数の根拠なので、別ファイルで上限をリセットしない。
