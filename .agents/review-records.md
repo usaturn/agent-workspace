@@ -13,7 +13,7 @@
 - **席**: 1 つの巡でレビューしたレビュアーと、そのレビューファイルの組。
 - **planner**: review-fix-planning を実行するエージェント。指摘を判断し、判断の記録を書く。
 - **巡（round）**: レビューと判断の対象にした 1 つの HEAD に対する、レビューと計画のひとまとまり。1 から数える。
-- **PR 修正ループ（loop）**: `herdr-pr-review <PR> --loop`。loop が独自に数える round（0 から始まる）は、この文書の巡とは別のものである。
+- **PR 修正ループ（loop）**: `.agents/skills/pr-review-fix-loop`（利用者が明示的に起動する）。レビュアーは通常の pr-review を実行し、各サイクルの計画は review-fix-planning が行うので、この文書の形式をそのまま読み書きする。loop が run の中で数えるサイクルの番号は、この文書の巡とは別のものである（対応は loop の記録の `planning.round` にある）。旧 loop（`herdr-pr-review <PR> --loop`。#571 で削除）が独自に数えた round（0 から始まる）も、巡とは別のものである。
 
 | 情報 | 書く | 読む | 置き場所 |
 | --- | --- | --- | --- |
@@ -175,7 +175,7 @@
 
 ### 4.6 PR 修正ループのレビュアー
 
-loop のレビュアーは、同じ根拠の行を、Markdown の指摘と同じ形のまま sidecar の `content` に入れる。`id` には、Markdown の指摘 ID と同じ値を使う。loop の helper の入力形式（`id` と `content` だけ）は変わらない。loop は判断の記録をまだ読み書きしない（9 章）。
+loop のレビュアーは、通常の pr-review（非対話の prepare → complete）を実行し、この章の項目をほかのレビュアーと同じ形で書く。loop 専用の入力形式は無い。旧 loop（herdr-pr-review の `--loop`。#571 で削除）のレビュアーは、根拠の行を Markdown の指摘と同じ形のまま sidecar の `content` に入れ、`id` に Markdown の指摘 ID と同じ値を使っていた。
 
 ## 5. D1: 重大度の表記にかかわらず Fix にする指摘
 
@@ -723,7 +723,7 @@ planner は、巡ごとに新しい状況コメントを作る。前の巡のコ
 6. ほかの巡のコメント、ほかのエージェントのコメント、巡のマーカーを持たない旧形式のコメントは編集しない。
 7. 記録付きの投稿が失敗しても、記録なしの投稿に切り替えない。
 
-**記録なしの投稿**（`--records-file` を付けない場合と、PR 修正ループの controller の呼び出し）:
+**記録なしの投稿**（`--records-file` を付けない場合と、旧 PR 修正ループ（herdr-pr-review の `--loop`。#571 で削除）の controller の呼び出し。新しい PR 修正ループは記録なしの投稿をしない）:
 
 - 本文に巡のマーカーか記録のブロックの目印が含まれていれば拒否する。
 - 更新の対象は、1 行目が自分のエージェントのマーカーで、2 行目が巡のマーカーでないコメントである。0 件なら作成し、1 件なら更新し、2 件以上なら停止する（従来どおり）。
@@ -776,7 +776,7 @@ gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
 
 - 記録を読むのは、書き込み権限のある投稿者のコメントのうち、1 行目がエージェントのマーカー、2 行目が巡のマーカーのものだけである。マーカーと記録の `agent_id`・`round`・`reviewed_head` が食い違えば、壊れた記録として扱う。
 - マーカーを持つが読まなかったコメントは、出力の `ignored_comments` に、コメント ID・投稿者・理由とともに挙がる。信頼しない投稿者のコメントと、巡の状況コメントの形でないのに記録のブロックを持つコメントである。人のコメントが記録のマーカーを引用していても、集約は失敗しない。
-- 記録のブロックを持たないコメント（PR 修正ループの進捗コメント、旧形式の状況コメントなど）は無視する。`body` が null のコメントは、空の本文として扱う。
+- 記録のブロックを持たないコメント（旧 PR 修正ループの進捗コメント、旧形式の状況コメントなど）は無視する。`body` が null のコメントは、空の本文として扱う。
 - 記録を、巡の番号・記録時刻・コメント ID の順に並べ、判断 ID ごとに最後の記載を現在の状態とする。`sources` は全巡の分をまとめる。
 - 出力は `{"schema", "pr", "rounds", "decisions", "ignored_comments"}` の JSON である。`rounds` は各巡の番号・`reviewed_head`・記録時刻・`planner`・`seats`・`outcome`・`commit`・`stop_reason`・コメント ID を持つ。`decisions` は判断の現在の状態で、`history`（巡・HEAD・判断した planner のモデル・状態・変化・巡の結果・コメント ID）を持つ。
 - `--repo`・`--pr` と違う PR の記録があれば、そのコメント ID を示して失敗する。読むべきコメントの記録が壊れていれば、そのコメント ID を示して失敗する（終了コード 65）。記録が 1 件も無いこと（最初の巡）は、異常ではない。
@@ -824,16 +824,16 @@ gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
 
 | 対象 | 保つこと |
 | --- | --- |
-| `tools/herdr_pr_review/artifacts.py` | レビューディレクトリの直下には `<model>.md` 以外のファイルを置かない。機械向けの記録は `findings/`・`verified/` の下に置く（形式は [review-findings](review-findings.md)）。レビューファイル名は `<model>.md` のまま |
-| PR 修正ループの `_preserve_review_history` | `## Review history` の見出しと 3 つの列を変えない。足す行と節（レビュアーの行、根拠の項目、Decided findings、`U-<n>` の ID）は、表の外に置く |
-| PR 修正ループのレビュアー・planner の入力 | JSON のキーを足さない。根拠は `content` の本文に、判断の理由は `reason`・`decision_reason` の本文に書く |
-| PR 修正ループの進捗コメント | 記録なしの投稿の規則を保ち、`upsert()` の呼び出し方を変えない |
+| `tools/herdr_pr_review/artifacts.py`（#571 で削除） | レビューディレクトリの直下には `<model>.md` 以外のファイルを置かない。機械向けの記録は `findings/`・`verified/` の下に置く（形式は [review-findings](review-findings.md)）。新しい PR 修正ループの記録は `loop/` の下に置く。レビューファイル名は `<model>.md` のまま |
+| 旧 PR 修正ループ（#571 で削除）の `_preserve_review_history` | `## Review history` の見出しと 3 つの列を変えない。足す行と節（レビュアーの行、根拠の項目、Decided findings、`U-<n>` の ID）は、表の外に置く |
+| 旧 PR 修正ループ（#571 で削除）のレビュアー・planner の入力 | JSON のキーを足さない。根拠は `content` の本文に、判断の理由は `reason`・`decision_reason` の本文に書く |
+| 旧 PR 修正ループ（#571 で削除）の進捗コメント | 記録なしの投稿の規則を保ち、`upsert()` の呼び出し方を変えない |
 | `tools/review_triage` | `### U-<n>:` と `## Decided findings` の中の見出しは、「finding heading outside a finding section」として unparsed に数えられる。誤った判断にはならないが、unparsed の件数が増える。対応は別 Issue で扱う |
 | #483 の保存先 | 記録は、PR を `owner/name` と番号で、レビューをファイル名で識別し、ローカルのパスを含めない。`reviews/#<N>-…` と `reviews/<owner>-<repo>/#<N>-…` のどちらでも、同じ記録を使える |
 | 旧形式のコメント | 記録付きの投稿は、巡のマーカーを持たないコメントを編集しない。記録なしの投稿は、従来どおり自分のコメントを更新する。読む側は、記録の無いコメントとして扱う |
 | 移植 | `review_records.py` は標準ライブラリだけで書かれている。`agent_tmp.py` と同じく、スキルの外にある依存として扱う |
 
-PR 修正ループは、判断の記録をまだ読み書きしない。loop の planner は前の判断を引き継げないので、巡をまたぐと `skip` の指摘が再び分類される。対応は別の Issue で扱う。
+新しい PR 修正ループ（#570）は、レビュアーに PR の全コメントを渡し（8.3 節）、各サイクルの計画を review-fix-planning で行う（8.4 節）。loop の helper は、各サイクルの記録を前の状態と照合（`check_against`。6.4 節）してから次へ進むので、巡をまたいでも `skip` の判断を引き継ぐ。旧 loop（#571 で削除）は判断の記録を読み書きしなかった。
 
 ## 10. 形式を変えるとき
 
