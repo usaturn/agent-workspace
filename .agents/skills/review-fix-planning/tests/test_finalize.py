@@ -63,6 +63,12 @@ def public_record() -> dict[str, Any]:
     return value
 
 
+def status_comment(value: dict[str, Any]) -> dict[str, Any]:
+    """helperが投稿するのと同じ形の、このサイクルの状況コメント。"""
+    body = mod.poster.records.compose_comment(value, "状況")
+    return {"id": 99, "body": body, "author_association": "OWNER", "user": {"login": "usaturn"}}
+
+
 class FakeGh:
     def __init__(self, *, state: str = "OPEN", repo: str = REPO) -> None:
         self.repo = repo
@@ -270,10 +276,42 @@ def test_merge_command_success_without_merged_state_is_not_completion() -> None:
     assert all(call[1:3] != ("issue", "close") for call in gh.calls)
 
 
-def test_already_merged_same_head_only_resumes_issue_updates() -> None:
+def test_already_merged_with_this_record_posted_only_resumes_issue_updates() -> None:
     gh = FakeGh(state="MERGED")
+    gh.comments = [status_comment(record())]
     assert mod.finalize(record(), "状況", checks(), runner=gh)["outcome"] == "no_fix_needed"
     assert gh.writes() == [("gh", "issue", "close", "901", "--repo", REPO)]
+
+
+@pytest.mark.parametrize("posted", ["none", "stopped"])
+def test_merged_without_this_no_fix_record_is_stopped_but_merged(posted: str) -> None:
+    gh = FakeGh(state="MERGED")
+    if posted == "stopped":
+        stopped = record()
+        stopped.update(outcome="stopped", stop_reason="external: PRがdraftになっている")
+        gh.comments = [status_comment(stopped)]
+    result = mod.finalize(record(), "状況", checks(), runner=gh)
+    assert result["outcome"] == "stopped" and result["merged"] is True and result["issues"] == []
+    assert result["stop_reason"].startswith("external:") and "wait_for" not in result
+    assert gh.writes() == []
+
+
+@pytest.mark.parametrize("first_stop", ["mergeable", "draft", "public_ci"])
+def test_manual_merge_after_a_stop_before_posting_is_not_no_fix_needed(first_stop: str) -> None:
+    """#597 指摘2の再現: 投稿前に止まり、その間に同じHEADで手動マージされた。"""
+    gh = FakeGh(repo=PUBLIC if first_stop == "public_ci" else REPO)
+    value = public_record() if first_stop == "public_ci" else record()
+    key, state = {
+        "mergeable": ("mergeable", "UNKNOWN"),
+        "draft": ("isDraft", True),
+        "public_ci": ("statusCheckRollup", [RUNNING]),
+    }[first_stop]
+    gh.view[key] = state
+    assert mod.finalize(value, "状況", checks(), runner=gh)["outcome"] == "stopped"
+    gh.view.update(state="MERGED", mergedAt="2026-10-08T06:05:00Z")
+    result = mod.finalize(value, "状況", checks(), runner=gh)
+    assert result["outcome"] == "stopped" and result["merged"] is True and result["issues"] == []
+    assert gh.writes() == []
 
 
 def test_issue_update_failure_is_reported_after_real_merge() -> None:

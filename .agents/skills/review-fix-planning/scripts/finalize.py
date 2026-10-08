@@ -12,7 +12,7 @@ import json
 import os
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -141,6 +141,17 @@ def closing_issues(view: Mapping[str, Any], repo: str) -> list[int]:
     return numbers
 
 
+def posted_record(comments: Sequence[Mapping[str, Any]], comment_id: int | None) -> dict[str, Any] | None:
+    """このサイクルの自分の状況コメントに載っている記録。無い・取り出せないならNone。"""
+    for comment in comments:
+        if comment["id"] == comment_id:
+            try:
+                return cast(dict[str, Any], poster.records.extract_record(comment["body"]))
+            except poster.records.RecordError:
+                return None
+    return None
+
+
 def view_issue(runner: Any, repo: str, number: int) -> dict[str, Any]:
     value = poster.load_json(
         poster.run_gh(["issue", "view", str(number), "--repo", repo, "--json", "url,number,state"], runner=runner),
@@ -175,8 +186,13 @@ def finalize(
         merged = view["state"] == "MERGED"
         closing_issues(view, repo)
         step = "round history"
-        poster._round_target(checked, poster.list_comments(repo, pr, active))
-        if view["state"] != "MERGED":
+        comments = poster.list_comments(repo, pr, active)
+        existing = poster._round_target(checked, comments)
+        if view["state"] == "MERGED":
+            # マージ後は投稿helperが拒否し、記録を足せない。PR上の記録と食い違う結果を返さない。
+            if posted_record(comments, existing) != checked:
+                raise Stop("external: このサイクルのno_fix_needed記録がPRに無いままマージされた")
+        else:
             check_ci(view, repo)
             step = "status posting"
             result["comment"] = poster.upsert(
