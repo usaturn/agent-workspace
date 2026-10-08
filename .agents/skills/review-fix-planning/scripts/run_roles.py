@@ -51,6 +51,10 @@ verifier = load_module("planning_fix_dispatch", ROOT / ".agents/skills/review-ve
 findings = verifier.load_review_findings()
 
 
+class RoleInputError(ValueError):
+    """run_roles自身の入力の誤り。文は値・パスを含まない固定の文で、stderrにそのまま出す。"""
+
+
 class PullRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     repository: str
@@ -97,7 +101,7 @@ class RoleInput(BaseModel):
 def project(config: Config, phase: str) -> Config:
     """fallbackと投影内の制約を維持する。投影外の依存を黙って捨てない。"""
     if phase not in {"implement", "self-review"}:
-        raise ValueError("unknown phase")
+        raise RoleInputError("unknown phase")
     config = validate_config(config, "fix")
     roles = ("implement",) if phase == "implement" else ("self-review", "fix-check")
     workflow = config.workflows["fix"]
@@ -126,28 +130,37 @@ def read_json(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
-        raise ValueError("invalid JSON input") from None
+        raise RoleInputError("invalid JSON input") from None
 
 
 def reserve_review(path: Path, data: RoleInput) -> None:
     """失敗も一度として残す。slotを戻す・別HEADで上限をリセットする操作はない。"""
     if not path.is_absolute() or path.is_symlink():
-        raise ValueError("planning_file must be absolute and not a symlink")
+        raise RoleInputError("planning_file must be absolute and not a symlink")
+    if not path.is_file():
+        raise RoleInputError(
+            "planning_file must be an existing file; create the provisional v2 planning before launching"
+        )
     lock = path.with_suffix(path.suffix + ".review-lock")
     try:
         fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError:
-        raise ValueError("planning review is locked") from None
+        raise RoleInputError("planning review is locked") from None
     identity = os.fstat(fd)
     temporary: Path | None = None
     try:
-        planning = findings.validate_document(read_json(path))
-        if planning.get("schema") != "review-findings/v2" or planning.get("kind") != "planning":
-            raise ValueError("planning_file must be a v2 planning document")
+        try:
+            planning = findings.validate_document(read_json(path))
+        except findings.FindingsError:
+            planning = None
+        if planning is None or planning.get("schema") != "review-findings/v2" or planning.get("kind") != "planning":
+            raise RoleInputError("planning_file must be a complete v2 planning document")
         if planning["pr"] != data.pr.model_dump() or planning["reviewed_head"] != data.source_head:
-            raise ValueError("planning PR/source_head mismatch")
+            raise RoleInputError("planning PR/source_head mismatch")
         if any(activity["stage"] == "pre_push_review" for activity in planning["activities"]):
-            raise ValueError("self-review already reserved")
+            raise RoleInputError(
+                "self-review already reserved; only run_roles.py reserves it and a reservation is never released"
+            )
         planning["activities"].append(
             {"stage": "pre_push_review", "actor": planning["planner"], "seconds": None, "waiting_seconds": None}
         )
@@ -180,12 +193,15 @@ def fix_context(request: Mapping[str, Any], data: RoleInput, config: Config) -> 
         or fixed.from_ != data.source_head
         or fixed.to != data.revision
     ):
-        raise ValueError("fix_input repository/from/to mismatch")
-    verified: dict[str, Any] = findings.validate_document(read_json(Path(fixed.verified_file)))
+        raise RoleInputError("fix_input repository/from/to mismatch")
+    try:
+        verified: dict[str, Any] = findings.validate_document(read_json(Path(fixed.verified_file)))
+    except findings.FindingsError:
+        raise RoleInputError("verified_file must be a valid review-findings document") from None
     if verified["kind"] != "verified":
-        raise ValueError("verified_file must contain a verified document")
+        raise RoleInputError("verified_file must contain a verified document")
     if verified["pr"] != data.pr.model_dump() or verified["reviewed_head"] != data.source_head:
-        raise ValueError("verified_file PR/source_head mismatch")
+        raise RoleInputError("verified_file PR/source_head mismatch")
     review_dir = Path(fixed.review_dir)
     verifier.check_review_directories(review_dir)
     skill_bytes = verifier.SKILL.read_bytes()
@@ -217,20 +233,20 @@ def run(
     try:
         for revision in (data.source_head, data.revision):
             if resolve_revision(repository, revision) != revision:
-                raise ValueError("revision is not a commit")
+                raise RoleInputError("revision is not a commit")
     except WorkspaceError:
-        raise ValueError("repository/revisions cannot be resolved") from None
+        raise RoleInputError("repository/revisions cannot be resolved") from None
     if output_dir.exists() or output_dir.is_symlink():
-        raise ValueError("output directory must be new")
+        raise RoleInputError("output directory must be new")
     role_prompts: dict[str, str] = {}
     for role in selected.workflows["fix"].assignments:
         if not data.prompt.get(role, "").strip():
-            raise ValueError("each selected role needs a complete prompt")
+            raise RoleInputError("each selected role needs a complete prompt")
         role_prompts[role] = data.prompt[role]
     context = None
     if phase == "self-review":
         if planning_file is None or fix_input is None:
-            raise ValueError("self-review requires planning_file and fix_input")
+            raise RoleInputError("self-review requires planning_file and fix_input")
         context = fix_context(fix_input, data, selected)
         attached = {key: value for key, value in context.items() if key not in {"review_snapshot", "skill_body"}}
         role_prompts["fix-check"] += (
@@ -349,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
                 or not agent
                 or role in assignments
             ):
-                raise ValueError("invalid role assignment")
+                raise RoleInputError("invalid role assignment")
             assignments[role] = [agent]
         personal = args.config
         if personal is None:
@@ -366,9 +382,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         saved = read_json(batch.artifact_dir / "roles.json")
     except (ConfigError, RunnerError, OSError, ValueError, findings.FindingsError) as error:
+        reason = str(error) if isinstance(error, RoleInputError) else verifier.failure_category(error)
         print(
-            f"planning roles: input/config/run failed ({verifier.failure_category(error)}); "
-            "no verification success implied",
+            f"planning roles: input/config/run failed ({reason}); no verification success implied",
             file=sys.stderr,
         )
         return 2
