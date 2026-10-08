@@ -8,7 +8,9 @@ def parse_minutes(text: str) -> int:
 
     例: ``"1h30m"`` → 90、``"2h"`` → 120、``"45m"`` → 45。
     """
-    hours, _, rest = text.strip().partition("h")
+    hours, separator, rest = text.strip().partition("h")
+    if not separator:
+        hours, rest = "0", hours
     minutes = rest.removesuffix("m")
     return int(hours) * 60 + (int(minutes) if minutes else 0)
 
