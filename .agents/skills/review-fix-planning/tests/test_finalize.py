@@ -414,6 +414,63 @@ def test_known_manual_merge_is_not_lost_on_later_read_failure() -> None:
     gh.list_fails = True
     actual = mod.finalize(record(), "状況", checks(), runner=gh)
     assert actual["outcome"] == "stopped" and actual["merged"] is True
+    assert actual["stop_reason"].startswith("external:")
+    assert gh.writes() == []
+
+
+OLD_HEAD = "0" * 40
+FIX_ID = f"fixture#H-1@{OLD_HEAD[:12]}"
+
+
+def earlier_fix_record() -> dict[str, Any]:
+    """前のサイクルでfixにした判断を持つ記録。"""
+    value = record()
+    value.update(reviewed_head=OLD_HEAD, outcome="fixes_pushed", commit=HEAD, recorded_at="2026-10-08T05:00:00Z")
+    value["seats"][0]["file_head"] = OLD_HEAD[:12]
+    value["decisions"] = [
+        {
+            "id": FIX_ID,
+            "sources": [FIX_ID],
+            "summary": "空の入力で落ちる",
+            "locations": ["scripts/x.py:1"],
+            "state": "fix",
+            "change": "new",
+            "severity": "High",
+            "pr_relation": "introduced",
+            "reason": "H: PR が持ち込んだ検証済みの High",
+        }
+    ]
+    return value
+
+
+def test_blank_status_body_is_an_input_problem_found_before_network() -> None:
+    gh = FakeGh()
+    result = mod.finalize(record(), "  ", checks(), runner=gh)
+    assert result["outcome"] == "stopped" and result["stop_reason"].startswith("environment:")
+    assert gh.calls == []
+
+
+def test_conflict_with_earlier_records_is_environment_and_names_the_decision() -> None:
+    gh = FakeGh()
+    earlier = status_comment(earlier_fix_record())
+    earlier["id"] = 98
+    gh.comments = [earlier]
+    value = record()
+    value["round"] = 2
+    result = mod.finalize(value, "状況", checks(), runner=gh)
+    assert result["outcome"] == "stopped" and result["stop_reason"].startswith("environment:")
+    assert FIX_ID in result["stop_reason"]
+    assert gh.writes() == []
+
+
+def test_duplicate_round_comments_do_not_leak_markers_into_the_reason() -> None:
+    gh = FakeGh()
+    first, second = status_comment(record()), status_comment(record())
+    second["id"] = 100
+    gh.comments = [first, second]
+    result = mod.finalize(record(), "状況", checks(), runner=gh)
+    assert result["stop_reason"].startswith("environment:")
+    assert "<!--" not in result["stop_reason"] and "-->" not in result["stop_reason"]
     assert gh.writes() == []
 
 

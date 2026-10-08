@@ -141,6 +141,19 @@ def closing_issues(view: Mapping[str, Any], repo: str) -> list[int]:
     return numbers
 
 
+def round_target(checked: Mapping[str, Any], comments: Sequence[Mapping[str, Any]]) -> int | None:
+    """このサイクルの自分のコメントIDを返す。過去の記録と照合できなければ記録の問題として止める。
+
+    問題の文にはマーカーや '<!--' が入りうる。stopped の記録に写せるよう、判断IDだけを添える。
+    """
+    try:
+        return cast(int | None, poster._round_target(checked, comments))
+    except poster.CommentError as error:
+        ids = sorted({match.group(0) for match in poster.records.DECISION_ID.finditer(str(error))})
+        detail = f"（判断: {', '.join(ids)}）" if ids else ""
+        raise Stop(f"environment: PR上の過去の記録と照合できない{detail}") from None
+
+
 def posted_record(comments: Sequence[Mapping[str, Any]], comment_id: int | None) -> dict[str, Any] | None:
     """このサイクルの自分の状況コメントに載っている記録。無い・取り出せないならNone。"""
     for comment in comments:
@@ -174,7 +187,10 @@ def finalize(
     result: dict[str, Any] = {"outcome": "stopped", "merged": False, "issues": []}
     try:
         checked = poster.records.validate_record(dict(record))
-        checked, _ = poster._checked_record(checked, checked["planner"]["model"], markdown)
+        try:
+            checked, _ = poster._checked_record(checked, checked["planner"]["model"], markdown)
+        except poster.CommentError:
+            raise Stop("environment: 状況本文が投稿の条件を満たさない（空・マーカー・上限超過など）") from None
         if checked["outcome"] != "no_fix_needed":
             raise Stop("permission: Fix/Hold/Unverifiedの無いno_fix_needed記録だけを最終化できる")
         head = checked["reviewed_head"]
@@ -187,7 +203,7 @@ def finalize(
         closing_issues(view, repo)
         step = "round history"
         comments = poster.list_comments(repo, pr, active)
-        existing = poster._round_target(checked, comments)
+        existing = round_target(checked, comments)
         if view["state"] == "MERGED":
             # マージ後は投稿helperが拒否し、記録を足せない。PR上の記録と食い違う結果を返さない。
             if posted_record(comments, existing) != checked:
