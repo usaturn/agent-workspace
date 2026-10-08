@@ -18,7 +18,7 @@ argument-hint: "<PR番号またはURL> [--max-cycles N] [--hold-action skip|fix]
 ## 守ること
 
 - 利用者が明示的に起動したときだけ使う。PR の URL や、通常のレビュー・修正の依頼から自動で始めない。
-- helper は、成功・失敗とも標準出力に JSON を 1 つ書く。`next` は次に実行する完全なコマンドである。コマンドを自分で組み立て直さない。`status` が `error` なら、`stage` と `reason` を読んで「止まったとき」に従う。
+- helper は、成功・失敗とも標準出力に JSON を 1 つ書く（引数の書式の誤りだけは、終了コード 2 と標準エラー出力の usage）。`next` は次に実行する完全なコマンドである。コマンドを自分で組み立て直さない。`requires_input` があるときは、そこに書かれたオプションに、自分で確かめた事実を書き足してから実行する（`<...>` のような書きかけの値は拒否される）。`status` が `error` なら、`stage` と `reason` を読んで「止まったとき」に従う。
 - ロックと記録（`<review_dir>/loop/`）を手で作成・編集・削除しない。
 - `rejected` のレビュアーを「指摘なし」として扱わない。
 - loop 自身は PR にコメントしない。PR への書き込みは、review-fix-planning の状況コメントと最終化だけである。
@@ -44,14 +44,14 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 - `--fresh-review`: 現在の HEAD のレビューの成果があっても、レビュアーを起動する。
 - 対象は `usaturn` 配下の open な PR だけ（review-fix-planning と同じ）。
 - 終了コード 3（`lock_held`）は、別の run がこの PR を使っていることを示す。`next`（`status`）で持ち主を確かめ、利用者に報告して止まる。古く見えても消さない。
-- `warnings` に未 commit の変更があるときは、レビュアーが commit 済みのスキルを読むことを利用者に伝える。
+- `warnings` に未 commit の変更があるときは、レビュアーが作業ツリーのスキルと helper（未 commit の変更を含む）を読むことを利用者に伝える。
 
 ## サイクル
 
 1. **`cycle-begin`**: 返った `review.mode` を見る。
    - `run`: `next`（`review`）を実行する。
    - `reuse`: 現在の HEAD のレビューの成果が、すでにレビューディレクトリにある（前のサイクルの push 前の PR 全体レビューなど）。レビュアーを起動せずに 3 へ進む。
-2. **`review`**: 全レビュアーが終わるまで同期で待つ（「監視」）。`accepted` と `rejected` を確かめる。`rejected` は失敗したレビュアーで、指摘 0 件ではない。計画の状況コメントで、そのレビュアーを入力から外した理由を書く。終了コード 6 は全員の失敗である（「止まったとき」）。
+2. **`review`**: 全レビュアーが終わるまで同期で待つ（「監視」）。`accepted` と `rejected` を確かめる。`rejected` は失敗したレビュアーで、指摘 0 件ではない。保存の後に失敗した（後片付けの失敗、期限切れなど）レビュアーの成果は、このサイクルの HEAD のままレビューディレクトリに残ることがあり、review-fix-planning はそれも読む。状況コメントには、loop の判定（`rejected` と理由）と、そのレビュアーの成果を計画の入力にしたかを書く。`retained` のパスは最終報告に書く。終了コード 6 は全員の失敗である（「終わり方」）。
 3. **計画**: review-fix-planning の SKILL.md を読み、`planning.review_dir`（レビューディレクトリの完全パス）を第 1 引数にして、その手順を最後まで行う。
    - `planning.hold_action` が null でなければ、それを利用者の hold-action の明示選択として扱う。
    - `run_roles.py` の呼び出しには、`planning.run_roles_options` をそのまま足す。
@@ -93,6 +93,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 - **`review` の終了コード 3（`interrupted_review`）**: 前のレビューが結果を残さずに止まった。レビュアーを起動し直さない。runner とレビュアーのプロセスが残っていないことを `ps` などで確かめ、その事実を `recover --run <run_dir> --operator-confirmed-stopped "<確かめた事実>"` に渡す。記録した資源だけを回収し、run は `abandoned` になる。続けるときは `start` からやり直す。
 - **終了コード 7（`resources`）**: 同じく、停止を確かめてから `recover` に事実を渡す。確かめられないときは、ロックと資源を残したまま、完全パスを利用者に報告して止まる。
 - **`review` の終了コード 4（`head_moved`）**: `cycle-begin` の後に PR の HEAD が動いた。`next` のとおり `finish --abort` で止め、新しい run を始める。
+- **`review` の終了コード 5（`runner`）**: runner がレビュアーを起動できなかった。何も起動していなければ `next` は `review` で、原因（agent-runner の設定、入れ子の起動など）を直してからやり直す。出力が残っているときは `status` で状態を確かめる。
 - **最終化の停止**: finalize.py が `stopped`（CI の完了待ち、mergeable の計算中、一時的な API の失敗など）で終わり、同じ HEAD のまま原因が解消したら、`cycle-end` に渡した `--round-dir` の記録・本文・検証記録で finalize.py を再実行する（`.agents/skills/review-fix-planning/references/execution.md` の 3 章。手動マージ済みでも Issue の更新だけを行う）。新しい commit が push されたら、新しい run を `start` から始める。
 - 他の run のロック・資源・worktree を消さない。glob や `rm -rf` で推測して消さない。
 

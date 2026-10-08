@@ -57,6 +57,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | --- | --- |
 | `cycle`・`head` | サイクルの番号（run の中で 1 から）と、対象の PR HEAD |
 | `state` | `reviewing`・`planning`・`ended` |
+| `prior_round` | `cycle-begin` の時点で PR にあった判断の記録の最大の `round`。`cycle-end` はこれより後の記録だけをこのサイクルの記録として受け付ける（前の run の同じ HEAD の記録を拾わない） |
 | `review.mode` | `run`（レビュアーを起動した）・`reuse`（現在の HEAD の成果を使った） |
 | `review.reviewers[]` | `requested_agent`・`actual_agent`、runner の state、`verdict`（`accepted`・`rejected`）と `reason`、runner が観測した `identity`、payload の `reviewer`・`timing`、成果 2 件のパスと SHA-256、`active_findings`、pr-review の `cleanup`・`warnings`・`retained_paths` |
 | `review.reused[]` | 再利用した成果 2 件のパスと SHA-256、`model`・`runtime`・`reviewed_head`・`active_findings` |
@@ -79,10 +80,11 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | 6 | 全レビュアーの結果を受け付けられなかった | `review` |
 | 7 | 資源の停止を確認できない（ロックを保持） | `resources` |
 
-失敗の出力は `{"status": "error", "stage", "reason", "run_dir", "next"}`。失敗しても、それまでに保存した記録と runner の結果は書き換えない。
+失敗の出力は `{"status": "error", "stage", "reason", "run_dir", "next", "requires_input"}`。`requires_input` は、`next` に足すオプションと、そこに書く事実の説明（`recover` の `--operator-confirmed-stopped` など）。書きかけの値を実行させないよう、`next` にはそのオプションを含めない。失敗しても、それまでに保存した記録と runner の結果は書き換えない。引数の書式の誤り（argparse が拒否するもの）だけは、標準エラー出力の usage と終了コード 2 で、JSON を書かない。
 
 ## 6. 読む側の注意
 
 - サイクルの番号は run の中の通し番号で、判断の記録の `round`（PR 全体の通し番号）とは別である。対応は `planning.round` にある。
 - `review.reviewers[].identity` は runner の事後の観測、`reviewer` は pr-review が成果に記録した値で、同じとは限らない。未観測の値を設定から補わない。
 - `merged` は、finalize の結果と PR の実際の状態の両方で確かめた値である。
+- `recover` は、停止を確かめた事実を受け取った資源でも、秘密が残りうるファイル（runner の `sensitive_paths`。runner の結果が無いときはディレクトリ全体）を消さずに残し、`retained` に完全パスを書く。

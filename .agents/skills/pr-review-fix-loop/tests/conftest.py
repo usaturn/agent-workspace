@@ -177,7 +177,8 @@ class FakeGitHub:
         self.calls.append(args)
         pulls = f"repos/{REPOSITORY}/pulls/{NUMBER}"
         comments = f"repos/{REPOSITORY}/issues/{NUMBER}/comments"
-        if args[:2] == ["gh", "api"] and args[-1] == pulls and len(args) == 3:
+        # GitHub の API はリポジトリ名の大文字小文字を区別せず、応答には正式な名前を返す
+        if args[:2] == ["gh", "api"] and args[-1].lower() == pulls.lower() and len(args) == 3:
             body = {
                 "number": NUMBER,
                 "html_url": PR_URL,
@@ -187,7 +188,12 @@ class FakeGitHub:
                 "base": {"ref": "main", "repo": {"full_name": REPOSITORY}},
             }
             return subprocess.CompletedProcess(args, 0, json.dumps(body), "")
-        if args[:2] == ["gh", "api"] and args[-1] == comments and "--paginate" in args and "--slurp" in args:
+        if (
+            args[:2] == ["gh", "api"]
+            and args[-1].lower() == comments.lower()
+            and "--paginate" in args
+            and "--slurp" in args
+        ):
             return subprocess.CompletedProcess(args, 0, json.dumps([self.comments]), "")
         return subprocess.CompletedProcess(args, 2, "", f"fake gh does not support {args}")
 

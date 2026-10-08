@@ -291,3 +291,60 @@ def test_status_returns_the_next_command_after_a_restart(loop: Any, env: Any, ki
     assert by_run["next"][-3:] == ["cycle-end", "--run", str(run_dir)]
     assert by_pr["run_id"] == started["run_id"]
     assert by_pr["next"] == by_run["next"]
+
+
+def test_record_from_an_earlier_run_for_the_same_head_is_not_taken(loop: Any, env: Any, kit: Any) -> None:
+    # 前の run が同じ HEAD で stopped を投稿した後、同じ HEAD で新しい run を始めた場合
+    # （例: --hold-action を付けて再実行）
+    first = env.start()
+    head = env.gh.head()
+    reuse_or_run(loop, env)
+    env.gh.post_record(
+        kit.round_record(1, head, "stopped", [], stop_reason="permission: hold-action の選択が無い", seats=[])
+    )
+    loop.cycle_end(Path(first["run_dir"]), github=env.github)
+    loop.finish(Path(first["run_dir"]))
+
+    second = env.start(hold_action="fix")
+    run_dir = Path(second["run_dir"])
+    assert loop.cycle_begin(run_dir, github=env.github)["review"]["mode"] == "reuse"
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.cycle_end(run_dir, github=env.github)
+    assert (error.value.code, error.value.stage) == (4, "record_missing")
+
+    env.gh.post_record(kit.round_record(2, head, "stopped", [], stop_reason="external: 二回目の計画の停止", seats=[]))
+    ended = loop.cycle_end(run_dir, github=env.github)
+    assert (ended["round"], ended["stop_reason"]) == (2, "external: 二回目の計画の停止")
+
+
+def test_a_differently_cased_pr_url_shares_the_lock(loop: Any, env: Any, kit: Any) -> None:
+    first = env.start()
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.start(
+            "https://github.com/Usaturn/Maatlog-POC/pull/900",
+            controller_model="m",
+            controller_runtime="claude-code",
+            github=env.github,
+            parent_root=env.parent,
+            tool_root=env.parent,
+            template=env.template,
+        )
+
+    assert (error.value.code, error.value.stage) == (3, "lock_held")
+    assert first["run_id"] in error.value.reason
+
+
+def test_a_failed_lock_write_leaves_no_lock(loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*args: Any, **kwargs: Any) -> str:
+        raise OSError("disk full")
+
+    real = loop.LockRecord.model_dump_json
+    monkeypatch.setattr(loop.LockRecord, "model_dump_json", broken)
+    with pytest.raises(OSError):
+        env.start()
+    monkeypatch.setattr(loop.LockRecord, "model_dump_json", real)
+
+    assert not (env.review_dir / "loop/lock.json").exists()
+    assert env.start()["status"] == "ok"

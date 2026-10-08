@@ -433,10 +433,11 @@ def test_interrupted_review_without_result_is_not_rerun(loop: Any, env: Any, mon
         Path(kwargs["output_dir"]).mkdir()
         raise KeyboardInterrupt
 
+    real = loop.run_workflow
     monkeypatch.setattr(loop, "run_workflow", interrupted)
     with pytest.raises(KeyboardInterrupt):
         loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
-    monkeypatch.undo()
+    monkeypatch.setattr(loop, "run_workflow", real)
 
     with pytest.raises(loop.LoopError) as again:
         loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
@@ -447,8 +448,13 @@ def test_interrupted_review_without_result_is_not_rerun(loop: Any, env: Any, mon
 
     recovered = loop.recover(run_dir, operator_confirmed_stopped="中断した helper のプロセスが無いことを確かめた")
     assert recovered["lock_released"] is True
-    assert read(run_dir / "run.json")["state"] == "abandoned"
-    assert not Path(read(run_dir / "run.json")["resources"][0]["path"]).exists()
+    run = read(run_dir / "run.json")
+    assert run["state"] == "abandoned"
+    # runner の結果が無いと秘密が残りうるファイルを判別できないので、ディレクトリは残して報告する
+    resource = run["resources"][0]
+    assert resource["state"] == "retained" and Path(resource["path"]).exists()
+    assert resource["path"] in recovered["retained"]
+    assert registered_worktrees(env.parent) == [str(env.parent)]
 
 
 def test_resume_after_review_continues_from_status(loop: Any, env: Any, kit: Any) -> None:
@@ -524,3 +530,174 @@ def test_cycle_end_reads_the_roles_json_that_run_roles_writes(loop: Any, env: An
     assert recorded[0]["assignments"] == {"implement": ["alpha"]}
     assert recorded[0]["results"][0]["actual_agent"] == "alpha"
     assert recorded[0]["results"][0]["identity"]["session_id"] == "s-1"
+
+
+# --- 最終レビューの指摘の再現 ---------------------------------------------------------------------------------------
+
+
+def unconfirmed_batch(loop: Any, monkeypatch: pytest.MonkeyPatch, sensitive: Path | None = None) -> None:
+    """runner が停止を確認できなかった結果の形（stop_confirmed=false と、秘密が残りうる receipt）を返させる。"""
+    real = loop.run_workflow
+
+    def unconfirmed(*args: Any, **kwargs: Any) -> BatchResult:
+        batch: BatchResult = real(*args, **kwargs)
+        results: list[Result] = []
+        for item in batch.results:
+            attempts: list[Attempt] = []
+            for attempt in item.attempts:
+                paths: list[Path] = (
+                    [attempt.request_path.parent / "receipt.json"] if attempt.request_path is not None else []
+                )
+                if sensitive is not None:
+                    paths.append(sensitive)
+                for path in paths:
+                    path.write_text("{}", encoding="utf-8")
+                attempts.append(attempt.model_copy(update={"stop_confirmed": False, "sensitive_paths": paths}))
+            results.append(item.model_copy(update={"attempts": attempts}))
+        return batch.model_copy(update={"results": results})
+
+    monkeypatch.setattr(loop, "run_workflow", unconfirmed)
+
+
+def has_placeholder(argv: list[str] | None) -> bool:
+    return argv is not None and any("<" in item and ">" in item for item in argv)
+
+
+def test_next_commands_never_carry_placeholders_and_recover_rejects_them(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = env.start()
+    run_dir = Path(started["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    unconfirmed_batch(loop, monkeypatch)
+    with pytest.raises(loop.LoopError) as failed:
+        loop.review(
+            run_dir, github=env.github, adapter_loader=env.reviewers({"alpha": "success"}), tmp_root=env.tmp_root
+        )
+    assert failed.value.code == 6
+    assert not has_placeholder(failed.value.next_command)
+    with pytest.raises(loop.LoopError) as held:
+        loop.finish(run_dir, abort="environment: レビュアーの停止を確認できない")
+    with pytest.raises(loop.LoopError) as refused:
+        loop.recover(run_dir)
+    assert not has_placeholder(held.value.next_command)
+    assert not has_placeholder(refused.value.next_command)
+
+    with pytest.raises(loop.LoopError) as placeholder:
+        loop.recover(run_dir, operator_confirmed_stopped="<確かめた事実>")
+    assert placeholder.value.code == 2
+    with pytest.raises(loop.LoopError):
+        loop.finish(run_dir, abort="external: <理由>")
+    assert (env.review_dir / "loop/lock.json").exists()
+
+
+def test_recover_keeps_files_that_may_hold_secrets(loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    started = env.start()
+    run_dir = Path(started["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    unconfirmed_batch(loop, monkeypatch)
+    with pytest.raises(loop.LoopError):
+        loop.review(
+            run_dir, github=env.github, adapter_loader=env.reviewers({"alpha": "success"}), tmp_root=env.tmp_root
+        )
+    receipts = list(Path(read(run_dir / "run.json")["resources"][0]["path"]).rglob("receipt.json"))
+    assert receipts
+    with pytest.raises(loop.LoopError):
+        loop.finish(run_dir, abort="environment: レビュアーの停止を確認できない")
+
+    recovered = loop.recover(run_dir, operator_confirmed_stopped="ps で runner の子プロセスが無いことを確かめた")
+
+    assert all(path.exists() for path in receipts)
+    assert set(map(str, receipts)) <= set(recovered["retained"])
+    assert registered_worktrees(env.parent) == [str(env.parent)]
+    assert recovered["lock_released"] is True
+
+
+def test_failed_cleanup_paths_are_reported(loop: Any, env: Any, tmp_path: Path) -> None:
+    result, head = accepted_result(env, tmp_path)
+    attempt = result.attempts[-1]
+    payload: dict[str, Any] = dict(cast(dict[str, Any], attempt.payload))
+    payload.update(
+        status="failed",
+        cleanup="failed",
+        reason="cleanup refused",
+        retained_paths={"worktree": "/tmp/pr-review-900-x/worktree", "session_dir": "/tmp/pr-review-900-x"},
+    )
+    failed = result.model_copy(update={"attempts": [attempt.model_copy(update={"payload": payload})]})
+    pr = loop.PrRef(
+        repository="usaturn/maatlog-poc", number=900, url="https://github.com/usaturn/maatlog-poc/pull/900"
+    )
+
+    entry = loop.verify_reviewer(failed, pr=pr, head=head, review_dir=env.review_dir)
+
+    assert entry.verdict == "rejected"
+    assert sorted(entry.retained_paths) == ["/tmp/pr-review-900-x", "/tmp/pr-review-900-x/worktree"]
+
+
+def test_status_after_every_reviewer_failed_points_to_abort(loop: Any, env: Any) -> None:
+    started = env.start()
+    run_dir = Path(started["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    adapter = env.reviewers({"alpha": "failed", "beta": "failed"})
+    with pytest.raises(loop.LoopError):
+        loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+
+    next_command = loop.status(run_dir=run_dir)["next"]
+    assert "finish" in next_command and any(item.startswith("--abort=external: ") for item in next_command)
+    assert not has_placeholder(next_command)
+    with pytest.raises(loop.LoopError) as again:
+        loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert (again.value.code, again.value.stage) == (6, "review")
+    assert sorted(adapter.launched) == ["alpha", "beta"]
+
+
+def test_runner_refusing_before_launch_can_be_retried(loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    started = env.start()
+    run_dir = Path(started["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+
+    def refused(*args: Any, **kwargs: Any) -> BatchResult:
+        raise loop.RunnerError()
+
+    real = loop.run_workflow
+    monkeypatch.setattr(loop, "run_workflow", refused)
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(
+            run_dir, github=env.github, adapter_loader=env.reviewers({"alpha": "success"}), tmp_root=env.tmp_root
+        )
+    monkeypatch.setattr(loop, "run_workflow", real)
+    assert (error.value.code, error.value.stage) == (5, "runner")
+    assert error.value.next_command[-3:] == ["review", "--run", str(run_dir)]
+    assert [resource["state"] for resource in read(run_dir / "run.json")["resources"]] == ["removed"]
+
+    reviewed = loop.review(
+        run_dir, github=env.github, adapter_loader=env.reviewers({"alpha": "success"}), tmp_root=env.tmp_root
+    )
+    assert [item["agent"] for item in reviewed["accepted"]] == ["alpha"]
+
+
+@pytest.mark.parametrize("case", ["other_pr_document", "symlink_inside_dir", "stale_body"])
+def test_verify_reviewer_rejects_artifacts_that_do_not_belong_to_this_head(
+    loop: Any, env: Any, kit: Any, tmp_path: Path, case: str
+) -> None:
+    result, head = accepted_result(env, tmp_path)
+    attempt = result.attempts[-1]
+    payload: dict[str, Any] = dict(cast(dict[str, Any], attempt.payload))
+    review, candidates = Path(payload["review_file"]), Path(payload["findings_file"])
+    if case == "other_pr_document":
+        document = read(candidates)
+        document["pr"] = {"repository": "usaturn/maatlog-poc", "number": 901}
+        candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+    elif case == "symlink_inside_dir":
+        target = env.review_dir / "real.md"
+        review.rename(target)
+        review.symlink_to(target)
+    else:
+        review.write_text(review.read_text(encoding="utf-8").replace(head[:12], "1" * 12), encoding="utf-8")
+    pr = loop.PrRef(
+        repository="usaturn/maatlog-poc", number=900, url="https://github.com/usaturn/maatlog-poc/pull/900"
+    )
+
+    entry = loop.verify_reviewer(result, pr=pr, head=head, review_dir=env.review_dir)
+
+    assert entry.verdict == "rejected", case

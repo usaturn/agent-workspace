@@ -79,12 +79,40 @@ findings = _load("pr_review_fix_loop_review_findings", ROOT / ".agents/scripts/r
 class LoopError(Exception):
     """利用者・司令塔に返す失敗。``code`` は終了コード、``stage`` は拒否した段階。"""
 
-    def __init__(self, code: int, stage: str, reason: str, *, next_command: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        code: int,
+        stage: str,
+        reason: str,
+        *,
+        next_command: list[str] | None = None,
+        requires_input: dict[str, str] | None = None,
+    ) -> None:
         super().__init__(reason)
         self.code = code
         self.stage = stage
         self.reason = reason
         self.next_command = next_command
+        # next_command に足す引数のうち、司令塔が事実を確かめて書く値（{オプション: 書く内容}）。
+        # 書きかけの値を実行させないよう、next_command には含めない
+        self.requires_input = requires_input
+
+
+_PLACEHOLDER = re.compile(r"<[^<>]*>")
+# recover が求める確認の事実（LoopError.requires_input）
+CONFIRM_STOPPED = {
+    "--operator-confirmed-stopped": (
+        "runner とレビュアーのプロセスが残っていないことを確かめた事実（例: 確かめたコマンドと結果）"
+    )
+}
+
+
+def require_fact(option: str, value: str) -> str:
+    """司令塔が書く値を検査する。空や、<...> のような書きかけの値を受け付けない。"""
+    text = value.strip()
+    if not text or _PLACEHOLDER.search(text):
+        raise LoopError(2, "arguments", f"{option} には確かめた事実を具体的に書く（空や <...> の形は受け付けない）")
+    return text
 
 
 # --- 記録のモデル -------------------------------------------------------------------------------------------------
@@ -258,6 +286,8 @@ class CycleRecord(StrictModel):
     started_at: str
     ended_at: str | None = None
     state: Literal["reviewing", "planning", "ended"]
+    # cycle-begin の時点で PR にあった判断の記録の最大の round。cycle-end はこれより後の記録だけを受け付ける
+    prior_round: int = 0
     review: ReviewPart
     planning: PlanningPart | None = None
 
@@ -384,8 +414,12 @@ def acquire_lock(review_dir: Path, lock: LockRecord) -> None:
     """PR ごとのロックを新規作成で取る。既にあれば、古くても上書きしない。"""
     path = lock_path(review_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
+    # 中身を書いた一時ファイルを link で置く（新規作成だけで、空や書きかけのロックを残さない）
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".lock.", suffix=".tmp")
     try:
-        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(lock.model_dump_json(indent=2) + "\n")
+        os.link(temporary, path)
     except FileExistsError:
         try:
             holder = read_lock(review_dir)
@@ -399,8 +433,8 @@ def acquire_lock(review_dir: Path, lock: LockRecord) -> None:
             f"この PR は run {holder.run_id}（{holder.run_dir}、{holder.created_at} 開始）が使用中",
             next_command=command("status", "--run", holder.run_dir),
         ) from None
-    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-        stream.write(json.dumps(lock.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n")
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def release_lock(review_dir: Path, run_id: str) -> bool:
@@ -463,8 +497,10 @@ class GitHub:
         try:
             value = cast(dict[str, Any], data)
             head = cast(dict[str, Any], value["head"])
+            # 正式な名前（base 側の full_name）を使う。大文字小文字の違う指定で、ロックや保存先が分かれないようにする
+            canonical = cast(str, cast(dict[str, Any], cast(dict[str, Any], value["base"])["repo"])["full_name"])
             state = PullState(
-                repository=repository,
+                repository=canonical,
                 number=value["number"],
                 url=value["html_url"],
                 state=value["state"],
@@ -474,7 +510,11 @@ class GitHub:
             )
         except (KeyError, TypeError, ValidationError) as error:
             raise LoopError(5, "github", f"{repository}#{number} の PR の応答を読めない") from error
-        if state.number != number or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", state.head_sha) is None:
+        if (
+            state.number != number
+            or state.repository.lower() != repository.lower()
+            or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", state.head_sha) is None
+        ):
             raise LoopError(5, "github", f"{repository}#{number} の PR の応答が依頼と食い違う")
         return state
 
@@ -713,6 +753,12 @@ def verify_reviewer(result: Result, *, pr: PrRef, head: str, review_dir: Path) -
     payload = attempt.payload
     cleanup = payload.get("cleanup")
     entry.cleanup = cleanup if isinstance(cleanup, str) else None
+    # 失敗した結果でも、pr-review が残したパス（worktree・draft・session など）は報告する
+    retained = payload.get("retained_paths")
+    if isinstance(retained, dict):
+        retained = list(cast(dict[str, object], retained).values())
+    if isinstance(retained, list):
+        entry.retained_paths = sorted({str(item) for item in cast(list[object], retained) if isinstance(item, str)})
     if payload.get("status") != "success":
         return reject(f"pr-review の結果が success ではない（{payload.get('status')}: {payload.get('reason')}）")
     if attempt.request_path is None:
@@ -745,6 +791,8 @@ def verify_reviewer(result: Result, *, pr: PrRef, head: str, review_dir: Path) -
         markdown = review.read_text(encoding="utf-8")
         if document["kind"] != "candidates" or document["reviewed_head"] != head or document["pr"] != pr.key():
             return reject("候補一覧が別の対象を指す")
+        if last_history_head(markdown) != head[:12]:
+            return reject("レビューファイルの最後の Review history の HEAD がサイクルの HEAD と違う")
         findings.check_pair(markdown, document)
     except (OSError, ValueError) as error:
         return reject(f"成果 2 件の検査に失敗した: {str(error)[:200]}")
@@ -764,9 +812,6 @@ def verify_reviewer(result: Result, *, pr: PrRef, head: str, review_dir: Path) -
     entry.active_findings = active
     if entry.cleanup != "success":
         entry.warnings.append(f"pr-review の後片付けが {entry.cleanup}。残ったパスを確かめる")
-        retained = payload.get("retained_paths")
-        if isinstance(retained, list):
-            entry.retained_paths = [str(item) for item in cast(list[object], retained)]
     return entry
 
 
@@ -826,6 +871,10 @@ def cleanup_output(
         retained += [
             str(path) for item in batch.results for attempt in item.attempts for path in attempt.sensitive_paths
         ]
+    else:
+        # runner の結果が無いと、秘密が残りうるファイル（receipt など）を判別できないので、ディレクトリごと残す
+        retained.append(str(parent))
+        reason = reason or "runner の結果が無く、秘密が残りうるファイルを判別できない"
     if retained:
         resource.state = "retained"
         resource.reason = reason or "外せない worktree か、秘密が残りうるファイルがある"
@@ -892,7 +941,10 @@ def start(
     tool_commit = git_output(tool_root, "rev-parse", "HEAD")
     warnings: list[str] = []
     if git_output(tool_root, "status", "--porcelain", "--untracked-files=no"):
-        warnings.append(f"{tool_root} に未 commit の変更がある。レビュアーは commit {tool_commit[:12]} のスキルを読む")
+        warnings.append(
+            f"{tool_root} に未 commit の変更がある。レビュアーは commit {tool_commit[:12]} の worktree で動くが、"
+            f"スキルと helper は {tool_root} の作業ツリーのもの（未 commit の変更を含む）を読む"
+        )
     run_id = uuid.uuid4().hex
     run_dir = loop_dir(review_dir) / run_id
     pr = PrRef(repository=pull.repository, number=pull.number, url=pull.url)
@@ -954,12 +1006,14 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
     if existing and existing[-1].planning is not None and existing[-1].planning.commit not in (None, pull.head_sha):
         notes.append(f"PR の HEAD が前のサイクルで push した commit {existing[-1].planning.commit} から動いている")
     reused = [] if run.options.fresh_review else find_reusable(Path(run.review_dir), run.pr, pull.head_sha)
+    prior = _read_records(github, run)[1]
     cycle = CycleRecord(
         run_id=run.run_id,
         cycle=number,
         head=pull.head_sha,
         started_at=now(),
         state="planning" if reused else "reviewing",
+        prior_round=max((cast(int, entry["round"]) for entry in prior["rounds"]), default=0),
         review=ReviewPart(mode="reuse" if reused else "run", reused=reused),
     )
     cycle_dir(run_dir, number).mkdir(exist_ok=True)
@@ -977,6 +1031,18 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
     else:
         output["next"] = command("review", "--run", str(run_dir))
     return output
+
+
+def _read_records(github: GitHub, run: RunRecord) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """PR の全コメントと、判断の記録の現在の状態。壊れた記録は終了コード 4。"""
+    try:
+        comments = cast(
+            list[dict[str, Any]], records.comments_from_api(github.comments(run.pr.repository, run.pr.number))
+        )
+        state = cast(dict[str, Any], records.read_state(comments, expected_pr=run.pr.key()))
+    except records.RecordError as error:
+        raise LoopError(4, "record_inconsistent", "; ".join(error.problems)[:600]) from error
+    return comments, state
 
 
 def _decision_counts(record: Mapping[str, Any]) -> dict[str, dict[str, int]]:
@@ -1044,14 +1110,14 @@ def cycle_end(
     cycle = existing[-1]
     github = github or GitHub()
     pr_key = run.pr.key()
-    try:
-        comments = cast(
-            list[dict[str, Any]], records.comments_from_api(github.comments(run.pr.repository, run.pr.number))
-        )
-        state = cast(dict[str, Any], records.read_state(comments, expected_pr=pr_key))
-    except records.RecordError as error:
-        raise LoopError(4, "record_inconsistent", "; ".join(error.problems)[:600]) from error
-    matching = [entry for entry in cast(list[dict[str, Any]], state["rounds"]) if entry["reviewed_head"] == cycle.head]
+    comments, state = _read_records(github, run)
+    # このサイクルの記録は、cycle-begin の後に投稿された（round が増えた）ものだけ。
+    # 前の run の同じ HEAD の記録を拾わない
+    matching = [
+        entry
+        for entry in cast(list[dict[str, Any]], state["rounds"])
+        if entry["reviewed_head"] == cycle.head and entry["round"] > cycle.prior_round
+    ]
     comment_id: int | None = None
     if matching:
         latest = max(matching, key=lambda entry: (entry["round"], entry["comment_id"]))
@@ -1064,8 +1130,10 @@ def cycle_end(
             record = cast(dict[str, Any], records.validate_record(read_json(record_file)))
         except records.RecordError as error:
             raise LoopError(4, "record_inconsistent", "; ".join(error.problems)[:600]) from error
-        if record["reviewed_head"] != cycle.head or record["pr"] != pr_key:
-            raise LoopError(4, "record_inconsistent", "--record-file の記録は、このサイクルの PR・HEAD のものではない")
+        if record["reviewed_head"] != cycle.head or record["pr"] != pr_key or record["round"] <= cycle.prior_round:
+            raise LoopError(
+                4, "record_inconsistent", "--record-file の記録は、このサイクルの PR・HEAD・round のものではない"
+            )
         prior = state
     else:
         raise LoopError(
@@ -1182,6 +1250,24 @@ def _reviewer_summary(entry: ReviewerEntry) -> dict[str, Any]:
     }
 
 
+def _failed_review_reason(entries: Sequence[ReviewerEntry]) -> str:
+    reasons = "; ".join(f"{entry.actual_agent}: {entry.reason}" for entry in entries) or "担当が無い"
+    # 書きかけの値（<...>）と取り違えないよう、理由の中の山括弧を全角にする
+    reasons = reasons.replace("<", "＜").replace(">", "＞")[:400]
+    return f"external: 全レビュアーの結果を受け付けられなかった（{reasons}）"
+
+
+def _all_failed(run_dir: Path, entries: Sequence[ReviewerEntry]) -> LoopError:
+    reason = _failed_review_reason(entries)
+    return LoopError(
+        6,
+        "review",
+        reason.removeprefix("external: ") + "。指摘 0 件としては扱わない。"
+        "停止の理由が外部ではなく環境・権限なら、--abort の分類を書き換える",
+        next_command=command("finish", "--run", str(run_dir), f"--abort={reason}"),
+    )
+
+
 def review(
     run_dir: Path,
     *,
@@ -1196,6 +1282,9 @@ def review(
         raise LoopError(3, "state", "レビューの段階のサイクルが無い（reuse のサイクルではレビュアーを起動しない）")
     cycle = existing[-1]
     review_dir = Path(run.review_dir)
+    if cycle.review.batch is not None:
+        # 前の review が全レビュアーの失敗で終わった。レビュアーを起動し直さず、同じ結果を返す
+        raise _all_failed(run_dir, cycle.review.reviewers)
     if cycle.review.output_dir is not None:
         output_dir = Path(cycle.review.output_dir)
         batch = _read_batch(output_dir / "result.json")
@@ -1206,6 +1295,7 @@ def review(
                 f"前回のレビューの出力 {output_dir} に結果が無い（中断の跡）。レビュアーを起動し直さない。"
                 "runner とレビュアーのプロセスが残っていないことを確かめてから recover で回収する",
                 next_command=command("recover", "--run", str(run_dir)),
+                requires_input=CONFIRM_STOPPED,
             )
     else:
         github = github or GitHub()
@@ -1253,7 +1343,28 @@ def review(
                 adapter_loader=adapter_loader,
             )
         except (ConfigError, RunnerError) as error:
-            raise LoopError(5, "runner", f"runner でレビュアーを起動できない（{type(error).__name__}）") from error
+            if output_dir.exists():
+                raise LoopError(
+                    5,
+                    "runner",
+                    f"runner でレビュアーを起動できない（{type(error).__name__}）。出力 {output_dir} が残っている",
+                    next_command=command("status", "--run", str(run_dir)),
+                ) from error
+            # runner が何も作らずに拒否した（設定・入れ子の起動など）。何も起動していないので、やり直せる状態に戻す
+            parent.rmdir()
+            resource.state = "removed"
+            resource.reason = f"runner が起動の前に拒否した（{type(error).__name__}）"
+            cycle.review.output_dir = None
+            cycle.review.started_at = None
+            save_run(run_dir, run)
+            save_cycle(run_dir, cycle)
+            raise LoopError(
+                5,
+                "runner",
+                f"runner でレビュアーを起動できない（{type(error).__name__}）。何も起動していない。"
+                "原因（設定・入れ子の起動など）を直してから review をやり直す",
+                next_command=command("review", "--run", str(run_dir)),
+            ) from error
         write_json(output_dir / "result.json", batch)
     entries = [verify_reviewer(item, pr=run.pr, head=cycle.head, review_dir=review_dir) for item in batch.results]
     result_copy = cycle_dir(run_dir, cycle.cycle) / "review-result.json"
@@ -1279,15 +1390,8 @@ def review(
     save_cycle(run_dir, cycle)
     save_run(run_dir, run)
     if not accepted:
-        reasons = "; ".join(f"{entry.actual_agent}: {entry.reason}" for entry in entries) or "担当が無い"
-        raise LoopError(
-            6,
-            "review",
-            f"全レビュアーの結果を受け付けられなかった（{reasons}）。指摘 0 件としては扱わない",
-            next_command=command(
-                "finish", "--run", str(run_dir), "--abort=external: <レビュアーが失敗した具体的な理由>"
-            ),
-        )
+        raise _all_failed(run_dir, entries)
+    reviewer_retained = [path for entry in entries for path in entry.retained_paths]
     return {
         "status": "ok",
         "cycle": cycle.cycle,
@@ -1295,7 +1399,7 @@ def review(
         "accepted": [_reviewer_summary(entry) for entry in accepted],
         "rejected": [_reviewer_summary(entry) for entry in entries if entry.verdict == "rejected"],
         "outside_changes": batch.outside_changes,
-        "retained": retained,
+        "retained": retained + reviewer_retained,
         "planning": planning_guidance(run),
         "next": command("cycle-end", "--run", str(run_dir)),
     }
@@ -1307,21 +1411,30 @@ def recover(run_dir: Path, *, operator_confirmed_stopped: str | None = None) -> 
     require_owner(run)
     if run.state in ("ended", "abandoned"):
         raise LoopError(3, "state", f"run {run.run_id} は {run.state}")
+    confirmation = (
+        require_fact("--operator-confirmed-stopped", operator_confirmed_stopped)
+        if operator_confirmed_stopped is not None
+        else None
+    )
     unconfirmed = audit_resources(run)
+    retained: list[str] = []
     if unconfirmed:
-        confirmation = (operator_confirmed_stopped or "").strip()
-        if not confirmation:
+        if confirmation is None:
             save_run(run_dir, run)
             raise LoopError(
                 7,
                 "resources",
                 "停止を確認できない資源がある: " + ", ".join(unconfirmed) + "。runner とレビュアーのプロセスが"
                 "残っていないことを確かめ、その事実を --operator-confirmed-stopped で渡す",
-                next_command=command("recover", "--run", str(run_dir), "--operator-confirmed-stopped=<確かめた事実>"),
+                next_command=command("recover", "--run", str(run_dir)),
+                requires_input=CONFIRM_STOPPED,
             )
         for resource in run.resources:
             if resource.path in unconfirmed:
-                cleanup_output(Path(run.tool_root), resource, None, force=True, reason=f"operator: {confirmation}")
+                batch = _read_batch(_output_dir(resource) / "result.json")
+                retained += cleanup_output(
+                    Path(run.tool_root), resource, batch, force=True, reason=f"operator: {confirmation}"
+                )
         run.notes.append(f"{now()} recover: {confirmation}")
     run.state = "ended" if run.result is not None else "abandoned"
     run.ended_at = now()
@@ -1333,7 +1446,7 @@ def recover(run_dir: Path, *, operator_confirmed_stopped: str | None = None) -> 
         "state": run.state,
         "result": run.result.model_dump(mode="json") if run.result else None,
         "lock_released": released,
-        "retained": [resource.path for resource in run.resources if resource.state != "removed"],
+        "retained": sorted({*retained, *(resource.path for resource in run.resources if resource.state != "removed")}),
     }
 
 
@@ -1360,8 +1473,8 @@ def finish(run_dir: Path, *, abort: str | None = None) -> dict[str, Any]:
         raise LoopError(3, "state", f"run {run.run_id} は {run.state}")
     existing = load_cycles(run_dir)
     if abort is not None:
-        if STOP_REASON.fullmatch(abort) is None:
-            raise LoopError(2, "arguments", "--abort は「permission|environment|external: <具体的な障害>」の形で書く")
+        if STOP_REASON.fullmatch(abort) is None or _PLACEHOLDER.search(abort):
+            raise LoopError(2, "arguments", "--abort は「permission|environment|external: 具体的な障害」の形で書く")
         if run.result is not None:
             raise LoopError(3, "state", "run は既に結果が決まっている。--abort なしで finish する")
         run.result = RunResult(
@@ -1378,6 +1491,7 @@ def finish(run_dir: Path, *, abort: str | None = None) -> dict[str, Any]:
             "resources",
             "停止を確認できない資源があるので、ロックを保持する: " + ", ".join(unconfirmed),
             next_command=command("recover", "--run", str(run_dir)),
+            requires_input=CONFIRM_STOPPED,
         )
     run.state = "ended"
     run.ended_at = now()
@@ -1404,6 +1518,11 @@ def _next_step(run: RunRecord, existing: Sequence[CycleRecord], run_dir: Path) -
     if not existing or existing[-1].state == "ended":
         return command("cycle-begin", "--run", str(run_dir))
     if existing[-1].state == "reviewing":
+        if existing[-1].review.batch is not None:
+            # 全レビュアーが失敗したサイクル。review をやり直さずに止める
+            return command(
+                "finish", "--run", str(run_dir), f"--abort={_failed_review_reason(existing[-1].review.reviewers)}"
+            )
         return command("review", "--run", str(run_dir))
     return command("cycle-end", "--run", str(run_dir))
 
@@ -1529,6 +1648,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "reason": error.reason,
                     "run_dir": str(run) if run is not None else None,
                     "next": error.next_command,
+                    "requires_input": error.requires_input,
                 },
                 ensure_ascii=False,
             )
