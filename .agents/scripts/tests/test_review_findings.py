@@ -1884,9 +1884,12 @@ def test_statement_candidates_finds_terms_containing_regex_characters(tmp_path: 
 
     document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
 
-    assert [(candidate["path"], candidate["terms"]) for candidate in document["candidates"]] == [
-        (f"README.md:{2 * index + 1}", [span]) for index, span in enumerate(spans)
-    ]
+    # コードスパンの中の識別子（load_all() の load_all など）も語になるので、
+    # スパン全体の語が正しい行に当たることだけを見る。
+    candidates = document["candidates"]
+    expected_paths = [f"README.md:{2 * index + 1}" for index in range(len(spans))]
+    assert [candidate["path"] for candidate in candidates] == expected_paths
+    assert all(span in candidate["terms"] for span, candidate in zip(spans, candidates, strict=True))
 
 
 def test_statement_candidates_ignores_documents_under_excluded_directories(tmp_path: Path) -> None:
@@ -2043,6 +2046,113 @@ diff --git "a/x.py" "b/x.py"
     with pytest.raises(review_findings.FindingsError) as caught:
         review_findings.extract_terms(diff)
     assert "diff header not understood" in caught.value.problems[0]
+
+
+def test_extract_terms_reads_changed_lines_of_documents() -> None:
+    diff = """\
+diff --git a/guide.rst b/guide.rst
+--- a/guide.rst
++++ b/guide.rst
+@@ -1,3 +1,5 @@
+ context_only_name は文脈行にある。
+-旧い説明: MERGED後も `old_flag_name` で対応する。
++   .. versionadded:: <CONFIRMED_VERSION>
++version-info の範囲に置き、rst:directive:option の body に書く。:py:func:`load` と `--dry-run` を使う。
++設定は conf.py に書き、`setup.cfg` も読む。指摘 C-1 は直した。
+ 末尾の文脈行。
+"""
+    terms = review_findings.extract_terms(diff)
+    assert terms["MERGED"] == ["guide.rst:2"]
+    assert terms["old_flag_name"] == ["guide.rst:2"]
+    assert terms["versionadded"] == ["guide.rst:2"]
+    assert terms["CONFIRMED_VERSION"] == ["guide.rst:2"]
+    assert terms["version-info"] == ["guide.rst:3"]
+    assert terms["rst:directive:option"] == ["guide.rst:3"]
+    assert terms["py:func"] == ["guide.rst:3"]
+    assert terms["--dry-run"] == ["guide.rst:3"]
+    assert terms["setup.cfg"] == ["guide.rst:4"]
+    for skipped in ("context_only_name", "body", "load", "conf.py", "conf", "C-1", "dry-run"):
+        assert skipped not in terms
+
+
+TEMPLATE_BEFORE = """\
+.. authoring: directive-reference 用。
+   版情報が確認できない場合は versionadded を含む行を残さない。
+
+.. optional-start: version-info
+
+.. versionadded:: <CONFIRMED_VERSION>
+
+.. optional-end: version-info
+
+.. rst:directive:: <DIRECTIVE_NAME>
+
+   <DESCRIPTION>
+"""
+
+TEMPLATE_AFTER = """\
+.. authoring: directive-reference 用。
+   版情報は対象の定義ブロック内の version-info 範囲に置く。
+   版情報が確認できない場合は versionadded を含む行を残さない。
+
+.. rst:directive:: <DIRECTIVE_NAME>
+
+   <DESCRIPTION>
+
+   .. optional-start: version-info
+
+   .. versionadded:: <CONFIRMED_VERSION>
+
+   .. optional-end: version-info
+"""
+
+
+def test_statement_candidates_lists_documents_for_a_template_only_change(tmp_path: Path) -> None:
+    # テンプレートだけの修正は、語がほとんど取れず候補が 0 件になっていた（Issue #620）。
+    root = _repo(
+        tmp_path,
+        {
+            "assets/template-directive-reference.rst": TEMPLATE_BEFORE,
+            "references/markup.md": "- `versionadded` は対象 object を定義する directive の body 内に置く。\n",
+        },
+    )
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"assets/template-directive-reference.rst": TEMPLATE_AFTER}, "move version info")
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    review_findings.validate_document(document)
+    paths = {candidate["path"] for candidate in document["candidates"]}
+    assert {
+        "references/markup.md:1",
+        "assets/template-directive-reference.rst:2",
+        "assets/template-directive-reference.rst:11",
+    } <= paths
+
+
+def test_statement_candidates_reads_kebab_case_names(tmp_path: Path) -> None:
+    # #555 の 33: kebab-case の文字列リテラルと、文書から消えた kebab-case のコードスパン。
+    root = _repo(
+        tmp_path,
+        {
+            "worker.py": 'COMMANDS = ("input-read",)\n',
+            "guide.md": "完了は `review-complete` で知らせる。\n",
+            "README.md": "input-write で書き込む。\n\nreview-complete を待つ。\n",
+        },
+    )
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(
+        root,
+        {"worker.py": 'COMMANDS = ("input-read", "input-write")\n', "guide.md": "完了は終了コードで知らせる。\n"},
+        "rename",
+    )
+
+    document = review_findings.statement_candidates(root, base, head, generated_at="2026-10-05T00:00:00Z")
+
+    assert [(candidate["path"], candidate["terms"]) for candidate in document["candidates"]] == [
+        ("README.md:1", ["input-write"]),
+        ("README.md:3", ["review-complete"]),
+    ]
 
 
 def _duplicate_first_candidate(value: dict[str, Any]) -> None:
