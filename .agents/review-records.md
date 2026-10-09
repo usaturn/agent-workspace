@@ -169,7 +169,7 @@
 ```markdown
 - 実行した確認:
   - `example-report export`: 記録が 0 件の週を含む期間 → 止まる（`ZeroDivisionError`、終了コード 1。M-1）
-  - `example-report export --out`: 既存のファイルを指定した（`--force` なし） → 動く（終了コード 2 で止まり、既存のファイルは変わらない）
+  - `example-report export --out`: 既存のファイルを指定した（`--force` なし） → 止まる（終了コード 2。既存のファイルは変わらない。意図どおりの拒否）
   - `example-report export`: 日本語の項目名を含む記録 → 動く（UTF-8 の CSV を書き出す）
 ```
 
@@ -520,7 +520,7 @@ planner は、巡ごとに新しい状況コメントを作る。前の巡のコ
 
 | レビューファイル | モデル | ランタイム | レビュー HEAD | Mode | この巡で再実行 | Merge recommendation |
 | --- | --- | --- | --- | --- | --- | --- |
-| `claude-opus-5-5.md` | claude-opus-5-5 | claude-code | `2222bbbb3333` | Initial | はい | Request changes |
+| `claude-opus-5-5.md` | claude-opus-5-5 | claude-code | `2222bbbb3333` | Initial | はい | Needs manual verification |
 | `Grok-4.7.md` | Grok-4.7 | unknown（旧形式） | `2222bbbb3333` | Update | はい | Approve |
 | `SWE-2-Max.md` | SWE-2-Max | unknown（旧形式） | `2222bbbb3333` | Update | はい | Approve |
 | `qwen3.8-max.md` | qwen3.8-max | unknown（旧形式） | `1111aaaa2222` | Initial | いいえ | Approve |
@@ -576,7 +576,7 @@ planner は、巡ごとに新しい状況コメントを作る。前の巡のコ
       "file_head": "2222bbbb3333",
       "mode": "Initial",
       "rerun": true,
-      "merge_recommendation": "Request changes"
+      "merge_recommendation": "Needs manual verification"
     },
     {
       "review_file": "Grok-4.7",
