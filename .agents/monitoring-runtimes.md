@@ -11,7 +11,7 @@
 | --- | --- | --- | --- | --- |
 | Claude Code | Bash `run_in_background: true` の完了通知（終了コードを含む）。サブエージェントは `Agent` の完了通知 | 既知の PID を `kill -0` | 完了通知やツール結果が返す出力ファイル path を `Read`。`verify.sh` は印字されたログ path を使い、固定パスを仮定しない | 下の参考実装を `run_in_background: true` に渡す。進捗を都度イベントとして受け取るときだけ `Monitor` を使う |
 | Devin | バックグラウンド `exec`（`timeout: 0`、または既定の自動バックグラウンド化）で起動した対象を `get_output` で待つ。`get_output` は対象プロセスの終了で即復帰し、終了コードは出力末尾の `Exit code: <n>` で確認する。1 回の待機上限は約 280 秒のため、タイムアウトしたら呼び直す。非同期の完了通知が届くのは `run_subagent` のサブエージェント（`<subagent_completion_notification>`）だけであり、シェルプロセスの終了は push されない | 既知の PID を `kill -0`（`exec` 経由）。`verify.sh` の PID 同一性確認はスキル step 3 のまま適用する | `verify.sh` が印字したログ path を `read` で読む。mtime / サイズが必要なら `exec` で `stat` を使う | 下の参考実装をそのままバックグラウンド `exec`（`timeout: 0`）で動かし、その監視シェルを `get_output` で待つ。ループの脱出がそのまま `report exists OR worker is not alive` の解消になる |
-| pi | 完了通知もバックグラウンド実行も無い（`.pi/APPEND_SYSTEM.md`）。`herdr-pr-review-launch <PR> --wait` が印字したログの末尾 `EXIT=<code>` を bash ツールの foreground 実行で確認する。終了コードは `--wait` の終了コードそのもの | 既知の PID を `kill -0`（bash ツール） | ログ path を読む。mtime / サイズは bash ツールの `stat`。bounded polling は `--wait` 自身が行う | `herdr-pr-review-launch <PR> --wait` を foreground で実行する（上限 `--wait-timeout`、間隔 `--poll-interval`、stall 判定 `--stall-after`）。ターンを占有できない事情があるときは `--wait` を付けずに起動し、下の参考実装を上限回数付きにして bash ツールで回し、ログの `EXIT=` 行か PID 停止で脱出する |
+| pi | 完了通知もバックグラウンド実行も無い（`.pi/APPEND_SYSTEM.md`）。PR 修正ループの `loop.py review` は同期で戻るので、bash ツールの foreground で実行し、標準出力の JSON と終了コードを確認する。期限は runner が守る | 生存は runner の監督が保持する。既知の PID は `kill -0`（bash ツール） | `cycle-<n>.json` の `review.output_dir` の下のログを読む。mtime / サイズは bash ツールの `stat`。10 分間隔で 2 回 mtime が変わらなければ stall を報告する | `loop.py review` を foreground で実行する。ターンを占有できない事情があるときは、バックグラウンドに置かず、中断・保持の回収に `loop.py status` と `recover --operator-confirmed-stopped "<確かめた事実>"`（`pr-review-fix-loop` の「止まったとき」）を使う |
 | Cursor | TBD | TBD | TBD | TBD |
 
 ```bash
@@ -70,4 +70,4 @@ outside_changes として報告されるが、他セッションの変更との�
 - スキル step 1 が禁じる foreground sleep ループとは、エージェント本体のターンを `sleep` で占有することを指す。上の `sleep 30` のように監視スクリプト内に閉じた `sleep` は該当しない。待機はバックグラウンドへ置き、ターンは通知で戻す
 - `BashOutput` と `TaskOutput` は使わない
 - Devin にはシェルプロセス終了を届ける非同期通知が無く、`Monitor` 相当のツールも無い。controller は `get_output` のブロッキング呼び出しを繰り返してターンを保持し、stall ポーリングはその合間にログを読んで行う
-- TBD のセルは埋めない。ツール名をリポジトリまたは公式文書で確認できたときだけ書く。Cursor / Codex / Grok は CLI が導入済みでも、監視ツール名が確認できるまで行を追加しない。pi の行は `herdr-pr-review-launch --wait` と bash ツールという、このリポジトリで確認済みの仕組みだけを書く
+- TBD のセルは埋めない。ツール名をリポジトリまたは公式文書で確認できたときだけ書く。Cursor / Codex / Grok は CLI が導入済みでも、監視ツール名が確認できるまで行を追加しない。pi の行は `loop.py review` の同期実行と bash ツールという、このリポジトリで確認済みの仕組みだけを書く

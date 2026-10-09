@@ -83,8 +83,8 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 | セッション後も参照し得るスクラッチ・検証ログ・下書き | `tmp/agents/<topic>.XXXXXX/`（`uv run --no-project python .agents/scripts/agent_tmp.py mkdir <topic>` で作る） |
 | エージェント間の引き継ぎ | `tmp/docs_draft/claude_handoffs/` |
 | Superpowers の Spec / Plan | `docs_draft/superpowers/` |
-| PR レビュー結果 | `reviews/<owner>/<repo>/#<PR>-<branch>/`（どのリポジトリの PR も親の main worktree に置く。保存先は pr-review helper が決める。旧配置の `reviews/#<PR>-<branch>/`・`public/reviews/` は移さずに残し、明示したパスでだけ読む。PR 修正ループは当面、旧配置に保存する） |
-| 使い捨ての git worktree とその作業領域 | `/tmp`（pr-review helper のセッション、review-fix-planning の `mktemp -d`、PR 修正ループの所有 worktree `maatlog-pr-loop-*`） |
+| PR レビュー結果 | `reviews/<owner>/<repo>/#<PR>-<branch>/`（どのリポジトリの PR も親の main worktree に置く。保存先は pr-review helper が決める。旧配置の `reviews/#<PR>-<branch>/`・`public/reviews/` は移さずに残し、明示したパスでだけ読む。PR 修正ループも同じ場所に保存し、ループ自身の記録は `loop/` に置く） |
+| 使い捨ての git worktree とその作業領域 | `/tmp`（pr-review helper のセッション、review-fix-planning の `mktemp -d`、PR 修正ループの runner の出力と所有 worktree `${TMPDIR:-/tmp}/maatlog-pr-loop-XXXXXX/`） |
 | 消えても困らない中間出力 | `/tmp`、Claude Code の scratchpad |
 
 - `/tmp` 直下に固定名のファイルを作らない。`/tmp` を使う場合も `mktemp -d` などで一意のディレクトリを作り、その中に置く
@@ -127,12 +127,12 @@ rm / rmdir の削除対象にシェル変数を使う場合は、各変数に ${
 
 ### 環境側の検証
 
-- 親 worktree root で `./scripts/ci/verify-devenv.sh` を引数なしで実行する。`tools/devenv` project を使い、`tools/devenv`・`tools/devenv_migration`・`tools/review_triage`・`tools/herdr_pr_review`・`.agents` の lint・型検査・テストを実行する
+- 親 worktree root で `./scripts/ci/verify-devenv.sh` を引数なしで実行する。`tools/devenv` project を使い、`tools/devenv`・`tools/devenv_migration`・`tools/review_triage`・`tools/agent_runner`・`tools/test_support`・`.agents` の lint・型検査・テストを実行する
 - 収集対象や件数の確認には、同じ親 worktree root で次を使う。件数は固定しない。この収集コマンドは検証入口の代わりにはならない
 
 ```bash
 uv sync --project tools/devenv --locked
-uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml tools/devenv/tests tools/devenv_migration/tests tools/review_triage/tests tools/herdr_pr_review/tests .agents --collect-only -q
+uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml tools/devenv/tests tools/devenv_migration/tests tools/review_triage/tests tools/agent_runner/tests tools/test_support/tests .agents --collect-only -q
 ```
 
 ### アプリ側の検証プロファイル

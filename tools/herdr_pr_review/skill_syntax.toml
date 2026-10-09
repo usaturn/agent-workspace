@@ -1,8 +1,0 @@
-# herdr が判定したエージェントの種別ごとの、スキルを呼び出す指示の書式。
-# {skill} にスキル名、{args} に引数が入る。種別の値は herdr_behavior.rst の観測（herdr 0.9.1）による。
-# 種別を追加するときは、herdr が実際に判定する値をキーにする。
-[skill_syntax]
-claude = "/{skill} {args}"
-devin = "/devin:{skill} {args}"
-pi = "/skill:{skill} {args}"
-cursor = "/{skill} {args}"

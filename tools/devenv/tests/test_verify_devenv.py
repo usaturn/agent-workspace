@@ -23,7 +23,6 @@ def make_minimal_parent_fixture(tmp_path: Path, failure: str | None = None) -> t
         "tools/devenv/tests",
         "tools/devenv_migration/tests",
         "tools/review_triage/tests",
-        "tools/herdr_pr_review/tests",
         "tools/agent_runner/tests",
         "tools/test_support/tests",
         ".agents",

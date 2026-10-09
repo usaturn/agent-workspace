@@ -303,209 +303,39 @@ worktree 内で作業する指示と、既存 checkout の内容の前後比較�
 停止未確認の領域を勝手に force で消さない。
 待ち方は [.agents/monitoring-runtimes.md](../.agents/monitoring-runtimes.md) を参照する。
 
-## PR レビューの一括起動（herdr-pr-review）
+## herdr-pr-review からの移行（#571）
 
-`herdr-pr-review <PR>` は、herdr の新しいタブに pr-review のエージェント群を起動し、
-全員の完了を確認してから、同じタブの新しいペインで review-fix-planning を起動する（#446）。
-PR の作成を検知した自動起動は行わない。
+旧 `herdr-pr-review`（Herdr のタブとペインを操作して PR レビューを起動する仕組み）は撤去した。
+`tools/herdr_pr_review/`、`herdr-pr-review` と `herdr-pr-review-launch` のラッパー、個人設定の雛形 `herdr-pr-review.toml` は、リポジトリにも導入処理にも無い。
+PR レビューは agent-runner と `pr-review`、修正ループは `pr-review-fix-loop` に移った。
+使い方は「汎用の非対話エージェント実行器（agent-runner）」の節と各スキルを参照する。ここには写さない。
 
-### 使い方
+### 設定の対応
 
-herdr のペインの中で、親リポジトリの checkout から実行する。
+旧個人設定 `~/.config/herdr-pr-review/config.toml` の値は、次のように新しい設定へ移す。
+値の自動変換はしない。旧設定の起動コマンドはペインのシェルに入力する文字列で、新しい agent 定義（`runtime`・`command`・`model`）と 1 対 1 に対応しないためである。
 
-```bash
-herdr-pr-review 470                                        # 親リポジトリ usaturn/maatlog-poc の PR
-herdr-pr-review '#470'                                     # 同じ。zsh では行頭の # がコメントになるため引用する
-herdr-pr-review https://github.com/usaturn/maatlog/pull/12 # 公開リポジトリ usaturn/maatlog の PR
-herdr-pr-review usaturn/maatlog#12                         # 同じ
-```
+| 旧個人設定 | 新しい設定 |
+|---|---|
+| `reviewers = [...]` | 個人設定 `~/.config/agent-runner/config.toml` の `[workflows.review.assignments.inspect]` の `agents`。実行ごとに変えるときは `--assign inspect=agent-a,agent-b` |
+| `planner = "..."` | `[workflows.fix.assignments.implement]` の `agents` |
+| `detect_timeout_seconds` / `review_timeout_seconds` | `[roles.<role>]` の `deadline_seconds` |
+| `[loop]` の `max_iterations` / `hold_action` | `pr-review-fix-loop` のオプション `--max-cycles` / `--hold-action` |
+| 起動コマンド（`ccdo`・`dev`・`piccd`・`pigs` など） | `[agents.<id>]`。雛形に `claude-opus`・`devin-swe`・`pi-deepseek`・`pi-gpt` などが定義済み |
 
-- タブ名は親の PR が `pr#<番号>`、公開側の PR が `pub#<番号>` である。タブはフォーカスを移さずに作る
-- レビュアーはタブの中に格子状に並ぶ。各ペインで個人設定の起動コマンドを実行し、herdr が判定した種別（claude・devin・pi・cursor）の書式で `pr-review` の指示を送る。書式は `tools/herdr_pr_review/skill_syntax.toml` にある
-- コマンドは終わるまで戻らない（レビュー待ちの上限は既定で 3600 秒）。進行と失敗は herdr の通知で知らせる。待つ間に作業するときは、別のペインで実行する
-- Ctrl-C で中断できる。作ったタブ・ペイン・エージェントは、成功・失敗・中断のどの場合も閉じない。出力を確かめてから手で閉じる
-- コマンドが終わるまで、タブのペインを閉じない。planner のペインは最後のレビュアーのペインを分割して作るため、そのペインを閉じると planning を起動できない
+### 移行の手順
 
-各ペインは、実行した場所にかかわらず親リポジトリのメインの作業ツリー（Dev Container では `/workspaces/maatlog`）で動く。
-`public/` や `.claude/worktrees/` の中から実行しても同じである。
-pr-review は親の main worktree の `reviews/<owner>/<repo>/` に成果物を保存するため、成果物は `reviews/usaturn/maatlog-poc/`（公開側の PR は `reviews/usaturn/maatlog/`）に集まる。
+1. 新しい個人設定を用意する。`install_beforehand.bash` は `~/.config/agent-runner/config.toml` が無いときだけ、雛形 `.devcontainer/agent-runner.toml` をコピーする。既にあれば更新しない。既定の構成のままでよければ、書くものは無い。
+2. 旧個人設定のレビュアーの構成を引き継ぎたいときは、上の表に従って新しい個人設定の該当する節を書く。同じ役割には同じ `model` の agent を並べられない。詳しくは「レビュアーの選び方」を参照する。
+3. 新しい設定で足りることを確かめる。`uv run --project tools/devenv python -m tools.agent_runner check` が成功し、`list` で使う agent が見える。
+4. 旧個人設定のディレクトリ `~/.config/herdr-pr-review/` は、導入処理も移行手順も上書きも削除もしない。不要になったら自分で消す。
+5. 旧ラッパーの symlink は、導入処理が作らなくなっただけで、既存のものは消えない。リンク先が無くなっているので、不要なら次で消す。
 
-### オプトイン PR 修正ループ
+   ```bash
+   rm -- ~/bin/herdr-pr-review ~/bin/herdr-pr-review-launch
+   ```
 
-レビューから修正・関連検証・commit/push・次のレビューまでを自動反復し、成功時の最終コメント・merge・関連 Issue 更新まで任せる場合だけ、明示的に `--loop` を付ける。通常の `herdr-pr-review <PR>` は従来どおりレビューと planning を起動し、単独の `pr-review` / `review-fix-planning` も自動実装を許可しない。
-
-```bash
-herdr-pr-review 470 --loop
-herdr-pr-review 470 --loop --max-iterations 2 --hold-action fix
-```
-
-- loop の reviewer・planner・executor のペインも、実行元 checkout にかかわらず親の main checkout で起動する。新しい feature checkout を agent の起動 cwd にしないことで、初回の workspace 初期化とプロンプト送信が重なるリスクを減らすための緩和策であり、main checkout 自体の初期化完了を保証するものではない。helper は信頼済みの実行元 checkout のコードで動かし、対象 repository は親または `public/`、executor の編集先は request が指定する専用 worktree のままとする。
-- `--max-iterations` は実装を開始する回数の上限で、厳格な正の整数。既定は 3。上限到達後も最後の push に対する review・plan・Hold policy 適用を実行し、Fix がまだ残る場合に停止する。N 回の修正には N+1 回の review/plan 実行があり、最後の round 番号は N（0 始まり）となる。
-- `--hold-action skip|fix` は Hold 指摘の既定扱いを選び、既定は `skip`。分類と元の根拠を残し、共通 helper と controller が Hold 変換を検証する。
-- 値の優先順位は CLI 引数、個人設定の `[loop]`、組み込み既定値。開始・終了 summary に有効値と指定元を表示する。`--max-iterations` / `--hold-action` は `--loop` なしでは拒否される。
-- 終了コード: `0` は有効 Fix が 0 で必須 finalization も完了、`5` は上限後の最終 review/plan で Fix が残った、`6` は loop 失敗、`130` は中断。既存通常モードの終了コードは変わらない。summary には実装開始数、最終 round の各 finding ID・元分類→最終分類・判断理由（nativeFix / HoldFix / HoldSkip を区別）、累積分類数と最終未対応 Fix IDs、レビュー済みと実際の最終 HEAD、検証結果とログ、Spec、ledger/session、残存 worktree/Herdr resource、finalization の各段階と Issue ごとの結果、確定 merge SHA、復旧元 run ID と復旧コマンドを表示する。
-
-#### 成功時の自動 finalization
-
-完了した最終 review と検証済み plan、Hold policy 適用後の有効 Fix が 0、変更されていない要求先 PR が条件となる。初回から修正不要の場合と修正後の最終レビューで共通であり、失敗・不正 plan・残る Hold-as-Fix・上限停止・中断・stale HEAD は対象外。通常モードや単独 planning では merge しない。公開操作は controller だけが PR lease を保持したまま行い、private worker に権限は渡さない。
-
-1. durable checkpoint に target、レビュー済み HEAD、分類と理由、修正/push 履歴、review/plan 証跡を保存する。既存の controller 所有 PR コメントで `actionable=0`、修正の有無、スキップした指摘の元分類・元の理由・policy 理由を示し、merge/Issue 更新はまだ pending とする。初回コメント失敗なら merge しない。
-2. GitHub の明示的な closing/link 関係と Issue snapshot を merge 前に保存する。単なる `#N` 言及は採用せず、リンク取得失敗も「関連なし」にしない。cross-repository の明示リンクは owner/repo・番号・URL を検証して扱う。
-3. 修正なしの場合もレビュー済み HEAD の隔離 worktree で必須検証を行う。親は `./scripts/ci/verify-devenv.sh`、公開側は PR 全差分から選ぶ `./scripts/ci/verify.sh <profile>`。HEAD/fingerprint は検証前後と merge 直前に照合する。公開側の Python 変更は path だけでは static-only を証明できないため保守的に quick を使う。
-4. merge 直前に repository/PR、head repository/branch、レビュー済み SHA、OPEN・non-draft・既知の mergeability・保護条件を確認する。公開 CI は同じ SHA の check が存在し green でなければ deferred（pending/missing/failing を含む）。親の課金都合の CI waiver は親の check 結果だけで、公開 CI、ローカル検証、他の merge 制限は免除しない。expected head SHA で保護した通常 merge commit を行い、admin/bypass/force は使わない。remote の MERGED と merge SHA の確認・保存後だけ Issue へ進む。
-5. 明示的に関連する各 Issue に、PR URL・レビュー済み HEAD・merged range・残作業評価を進捗コメントとして upsert する。PR は既存 controller 所有コメント、Issue は認証済み author + target 固有 marker を使い、他人のコメントを変更しない。全 task/acceptance checkbox が checked、残作業/post-merge audit がなく open child/sub-Issue がない場合だけ close する。空・曖昧な要件では自分から close せず理由を記録する。closing 関係だけでは全要件完了の証明にならない。既に CLOSED の Issue はそのままにし、残作業があっても完了と断言しない。GitHub 側の自動 close は妨げず、更新後に観測した state を要件完了の評価と分けて保存する。state 取得失敗時も確認済みコメントは保存し、state を unknown として復旧で照合する。複数・関連 Issue なしも明示する。
-6. 最終 PR コメントと summary/ledger には実際の結果を出す。段階ごとの `not_started` / `pending` / `succeeded` / `deferred` / `failed` / `unknown` と per-Issue 結果を確認する。merge 後のコメント/Issue 更新失敗は部分完了である。応答不明は remote state/所有 marker と照合し、blind retry はしない。必須段階が未完了・保留・不明なら merge 済みでも終了値 6。要件不足で Issue を OPEN に保つ判断自体は正常な結果となる。
-
-通常 loop の起動・監視は次の launcher を使う。finalization-only recovery のコマンドは後述の direct CLI であり、launcher は復旧引数を受け付けない。
-
-エージェントからの起動や、起動前チェック・監視までを同じ手順で再現したい場合は `herdr-pr-review-launch <PR>` を使う（#510）。`herdr-pr-review <PR> --loop` と同じオプション（`--max-iterations` / `--hold-action`）を受け付ける。
-
-```bash
-herdr-pr-review-launch 470 --check   # 起動前チェックだけ（何も作らない）
-herdr-pr-review-launch 470           # チェック後に setsid+nohup で切り離して起動
-herdr-pr-review-launch 470 --wait    # 起動後に終了まで待ち、ループの終了コードを返す
-```
-
-- 起動前チェックは herdr 環境、親リポジトリのメイン checkout、実行元ラッパー、対象 checkout（公開側 PR は登録済み public/ submodule）、個人設定、有効なループ設定と指定元、PR の状態と head、owner record・排他ロック、残存ループプロセス、Herdr の残存タブ・エージェント、対象ブランチの既存 worktree を検査する。見つかった問題ごとに次に取るべき操作を 1 行で示す
-- 起動時に `tmp/agents/herdr-pr-review-<N>.XXXXXX/` を作り、`run-loop.sh`・`herdr-pr-review-loop.pid`・`herdr-pr-review-loop.log`・`launch.json` を残す。実行されるループはこのランチャーの checkout の `.devcontainer/herdr-pr-review.bash` で、PATH に依存しない
-- 監視の終了条件はログ末尾の `EXIT=<code>` 行または PID の停止。ループ本体のログは完了まで静かなため、stall はログとループの session dir（`tmp/agents/pr-review-loop.*`）の更新が 10 分間隔の確認で 2 回連続不変で判定し、プロセスは止めない。ランタイム別の監視手順は `.agents/monitoring-runtimes.md`
-- `--wait` は bounded polling（既定: 10 秒間隔、総上限 4 時間、ログと `tmp/agents/` が 600 秒不変で stall 警告を 1 回）を前景で行い、ログの `EXIT=<code>` を読んでループの終了コードをそのまま返す。完了通知を持たないランタイム（pi など）でも起動から監視までを 1 コマンドで再現できる
-- 起動ラッパーの終了コード: `0`（チェック合格・起動済み・ループが 0）、`2`（入力の誤り）、`3`（herdr 外）、`4`（チェック不合格・起動失敗）、`6`（起動したプロセスが `EXIT=` を残さず消えた）、`7`（--wait のタイムアウト）、`130`（中断）
-- 失敗・中断時は session、ledger、owner record、ログ、worktree、確認できない Herdr pane/tab を保持する場合がある。summary の session path から ledger と `resources/<run>/round-<n>/<phase>.json` を開き、記録された pane/tab ID・所有状態と現在の Herdr resource を照合する。名前だけで所有者を判断せず、追加・移動された pane は閉じない。owner record が残る間は通常 loop/launcher を再実行せず、lock/owner file や worktree を推測で削除しない。force push、rebase、新 PR 作成や、推測に基づく手動 merge/Issue 更新、merge が deferred・failed・not_started で終わった PR の手動 merge は行わない（後述の finalization-only recovery を使う）。ledger 作成前の事前確認（PR 情報の取得など）で失敗した場合は、worker や資源がまだ無いため owner record を残さない。
-- owner record の復旧と finalization-only recovery は、後述の確認手順を先に行う。
-- エージェントからのスキル起動も明示操作に限る: Pi は `/skill:pr-review-fix-loop <PR>`、Claude Code は `/pr-review-fix-loop <PR>`。スキルは CLI をバックグラウンドで起動して監視する。private worker request は current run/round/HEAD/owner を検証し、worker は controller 指定の pre-commit 結果だけを返す。commit/push/コメント・検証・merge・Issue 更新・cleanup は controller が行う。worker は merge、PR/Issue comment、Issue state 更新、finalization/recovery を行わない。成果を作らずに止まる worker は `fail --reason` で理由を記録する。止まった worker の枠は期限を待たずに失敗扱いになり、planner・executor のフェーズはすぐに停止し、review フェーズはほかの reviewer の完了か期限を待ってから停止する。
-- worker の許可画面には自動応答しない。許可画面が出た worker は blocked と判定され、loop はその場で失敗として停止する。reviewer は Claude Code・pi・Devin の `pr-review`、planner（executor を兼ねる）は private 分岐を持つ Claude Code か pi を指定する。Claude Code の executor には、読み取りと `/tmp/maatlog-pr-loop-*/worktree` 配下の編集、loop の helper だけを事前許可している。`TMPDIR` を変えて起動すると作業場所がこの許可から外れる。
-
-個人設定例（任意）:
-
-```toml
-[loop]
-max_iterations = 3
-hold_action = "skip"
-```
-
-この table が無い場合も組み込み値が適用される。テンプレートは個人設定が存在しない場合だけコピーされ、既存設定を更新しない。
-
-### owner record の復旧
-
-通常 loop/launcher が `an owner record already exists for ... (<path>)` で拒否した場合や、finalization-only recovery を始める前に、次を確認する。lock/owner file は推測で消さず、ledger/summary は変更しない。
-
-1. 表示された `<main_root>/.git/herdr-pr-review/locks/<sha256>.owner.json` の repository、PR、token、`pid`、`session_dir` を控える。`kill -0` と process identity で停止を確認する。稼働中、PID 再利用、権限不足、対象/所有不一致など停止を確定できない場合は回収しない。
-2. `session_dir` の ledger と `resources/<run>/round-<n>/<phase>.json` を現在の Herdr 一覧と照合する。worker の停止と所有を確認した pane/tab だけ閉じる。名前だけで判断せず、追加/移動された pane を閉じない。
-3. 記録された `/tmp/maatlog-pr-loop-*/worktree` の exact path と対象 repository の `git worktree list` を照合する。未反映の変更を確認・保全し、所有と不要であることを確認した worktree だけ対象 repository から `git worktree remove --force <owned-path>` と `git worktree prune` で回収する。初期化済み submodule があるため `--force` が必要となる。続いて、記録された worktree の直上にある専用親ディレクトリ `/tmp/maatlog-pr-loop-XXXX/` の所有と exact path を確認し、空であることを確認した場合だけ `rmdir <owned-parent>` で削除する。`<owned-parent>` はその確認済み exact path に置き換える。空でない場合は削除しない。中身を確認・保全する。glob・`rm -rf` や空でないディレクトリを削除する代替手順は使わない。
-4. 有効な prior finalization evidence があり、owner が同一 target/session と確実に停止した PID を示す場合、復旧 controller が検証後に新 token へ置き換えられる。事前の手動 owner 削除は不要。証跡が無い場合の手動削除は、すべて確認できた場合に限り record の内容（token を含む）を安全な別の場所へ退避し、同一 token の owner だけを削除する。lock file 自体は削除しない。不一致/確認不能な owner は復旧でも拒否される。
-
-#### Finalization-only recovery
-
-owner/resource の確認を先に終えた後、launcher ではなく共通 CLI を直接使う。
-
-```bash
-herdr-pr-review OWNER/REPO#PR --loop --resume-finalization RUN_ID
-```
-
-`OWNER/REPO` は保存した `usaturn/maatlog-poc` または `usaturn/maatlog`、`PR` はその PR 番号、`RUN_ID` は保存済み run ID（path ではない）。owner record が残る場合は、その `session_dir` にある ledger の run ID を使う（通常は最新の summary の復旧コマンドに表示される ID）。CLI の Herdr 環境・個人設定・source/target checkout 検証は必要だが、Herdr resource/worker は作らない。`--loop` なしは usage error 2。保存済み設定を使うため `--max-iterations` / `--hold-action` は併用できない。
-
-同じ PR lease の下で保存された hash-bound zero-Fix review/plan と target/HEAD、verification receipt、premerge Issue snapshot と復旧 lineage を検証する。不一致・変更 HEAD・未対応の旧/不足証跡は拒否する。旧 terminal ledger/summary は変更せず、`previous_run_id` で関連付けた新 run と独自の summary/ledger を作る。MERGED 後も、保存済みの merge 状態が succeeded・pending・unknown なら remote merge/Issue state と所有コメント marker を照合して未完了段階だけを実行し、確定済み merge・完了済み Issue 更新・review・implementation・push は繰り返さない。一般的な loop resume ではない。deferred・failed・not_started の後に外部で merge された PR は merge 成功とみなさず、復旧しても関連 Issue を更新しないまま終了コード 6 で終わる。
-
-merge が deferred・failed・not_started で終わった PR も手動 merge しない。公開 CI の pending、保護ルールの承認待ち、GitHub の一時的な読み取り失敗など、PR の HEAD と base branch を変えずに解消できる原因なら、解消してから最新の summary に表示された復旧コマンドを実行すると、controller が merge と関連 Issue の更新を行う。原因が解消する前に復旧しても merge と Issue への書き込みは行われず、終了コード 6 で終わる。summary の各段階は前回と同じ状態のままで、復旧が開始前に拒否された場合は新しい summary も復旧コマンドも表示されない。解消後は owner record の `session_dir` にある ledger の run ID で再実行する。公開 CI や最終検証の失敗をコードの修正で解消する場合のように新しい commit が必要なときや、HEAD・base branch が変わったときは、復旧は `saved finalization does not match the current target/reviewed HEAD` で拒否され、何度実行しても完了しない。この場合と手動 merge 済みの PR に対する復旧は繰り返さず、関連 Issue と owner record の扱いを利用者に確認する。
-
-旧 run の retained worktree は自動採用も削除もされない。remote の復旧が成功しても、残存 worktree/owner は summary と旧・新 session の資源記録を使って手動回収する。新 owner を旧 token で削除せず、新 token・PID・session に対して上記を再確認する。復旧は全必須段階が完了すれば 0、部分完了・保留・不明は 6 とし、merge 成功だけで全成功とはしない。
-
-### 個人設定
-
-起動コマンドは個人設定だけに書く。場所は次の順に決まる。
-
-1. 環境変数 `HERDR_PR_REVIEW_CONFIG`（`~/` で始まる値はホームディレクトリに置き換える。相対パスは実行した場所が基準）
-2. `XDG_CONFIG_HOME` が絶対パスなら `$XDG_CONFIG_HOME/herdr-pr-review/config.toml`
-3. `~/.config/herdr-pr-review/config.toml`
-
-`install_beforehand.bash` は、2・3 の場所に個人設定が無いときだけ雛形 `.devcontainer/herdr-pr-review.toml` をコピーする。
-既存の個人設定は上書きしない。
-`HERDR_PR_REVIEW_CONFIG` で場所を変えた場合と、Dev Container を使わない環境では、自分でコピーする。
-
-```bash
-mkdir -p ~/.config/herdr-pr-review
-cp .devcontainer/herdr-pr-review.toml ~/.config/herdr-pr-review/config.toml
-```
-
-個人設定が無いまま実行すると、何も起動せずに、場所と雛形からの作り方を示して停止する。
-
-```toml
-reviewers = ["ccd", "dev", "piccd", "cur"]
-planner = "ccd"
-detect_timeout_seconds = 120    # 省略可。起動からエージェントが入力を受け付けるまでの上限（1〜3600 秒）
-review_timeout_seconds = 3600   # 省略可。レビューの指示を送ってから完了までの上限（1〜86400 秒）
-[loop]
-max_iterations = 3
-hold_action = "skip"
-```
-
-- `reviewers` はレビュアーの起動コマンドの並び（1〜8件）である。並び順がペインの並び順と、エージェント名の `r1`・`r2` などになる
-- `planner` は review-fix-planning を動かすエージェントの起動コマンドである。レビュアーと同じ起動コマンドでよい
-- 起動コマンドはペインのシェルにそのまま入力されるため、alias（`ccd` など）とランチャー（`piccd` など）を使える
-- 起動コマンドとレビュアーの数は、この2つのキーを書き換えるだけで変えられる。例えば Devin を外して3人にするには `reviewers = ["ccd", "piccd", "cur"]` とする
-
-#### 上書き欄
-
-特定のレビュアーだけ別の指示を送るときは、文字列の代わりに table で書く。
-
-```toml
-reviewers = ["ccd", "dev", "piccd", { command = "cur", instruction = "/{skill} {args}" }]
-```
-
-- `{args}` は必須、`{skill}` は任意である。ほかの波括弧は書けない
-- herdr が種別を判定できないペイン（`unknown`）には、上書き欄があっても指示を送らない
-
-#### 同じモデルのレビュアーを並べない
-
-pr-review は同じモデルのレビューを同じ `<モデル名>.md` に保存する。
-同じモデルのレビュアーが2人いると、後から保存する側が拒否され、レビュー待ちの上限の後に失敗する。
-
-- 同じ起動コマンドのレビュアーは、個人設定の読み込みで拒否される（#463）。前後と連続する空白の違いは同じとみなす
-- 起動コマンドが違っても同じモデルになる組み合わせは検出しない。
-  環境変数の前置だけが違う組み合わせ（`A=1 ccd` と `ccd`）、大文字小文字だけが違う組み合わせ、別名のコマンドなどである。
-  このようなレビュアーを並べない
-
-### 結果と終了コード
-
-終了時に、レビュアーごとの状態、判定された種別、エージェント名、ペイン、成果物を表示する。
-状態は `completed`・`launch_failed`・`kind_unresolved`・`prompt_failed`・`blocked`・`timed_out` のどれかである。
-起動コマンドは表示しない。`r1` などの番号で個人設定と対応させる。
-
-| 終了コード | 意味 |
-| --- | --- |
-| 0 | 全レビュアーが完了し、review-fix-planning を起動した |
-| 1 | 完了しなかったレビュアーがある（planning は起動していない）、または planning を起動できなかった |
-| 2 | 引数・PR の指定・個人設定・実行した場所の誤り。何も作っていない |
-| 3 | herdr の外で実行した（`HERDR_ENV=1` でない、`HERDR_WORKSPACE_ID` が無い）。何も作っていない |
-| 4 | 同じ名前のタブ・エージェントがある、成果物の場所を読めない、herdr の操作に失敗した。作成済みのタブ・ペインがあれば表示する |
-| 130 | Ctrl-C で中断した。作成済みのタブ・ペインがあれば表示する |
-
-### 失敗したとき
-
-完了しなかったレビュアーがあると（`review_failed`）、review-fix-planning は自動では起動しない。
-完了したレビューだけで planning を始めるかは、結果を見て判断する。
-全レビュアーが完了しても planner を起動できなかった場合（`planning_failed`）も、planning は手で始める。
-どちらの場合も、始める手順は次のとおり。
-
-1. 同じタブの残っているペインを分割し、planner の起動コマンド（例 `ccd`）を実行する
-2. エージェントが入力を受け付けたら、`/review-fix-planning <PR の URL>`（例 `/review-fix-planning https://github.com/usaturn/maatlog/pull/12`）を送る。
-   書式は種別ごとに `skill_syntax.toml` に従う（pi なら `/skill:review-fix-planning <PR の URL>`）。
-   番号だけを渡すと親リポジトリの PR として解決されるので、公開側の PR では URL を渡す。
-   対象のリポジトリの `reviews/<owner>/<repo>/` に `#<番号>-` で始まるディレクトリが複数ある場合は、URL の代わりにレビュー結果のディレクトリのパス（例 `reviews/usaturn/maatlog/#12-feat-x`）を渡す
-
-再実行する前に、前回のタブ（`pr#<番号>` など）と、`pr<番号>-` などで始まる名前のエージェントを閉じる。
-残っていると、何も作らずに停止する。
-
-### 仕組み
-
-`~/bin/herdr-pr-review` と `~/bin/herdr-pr-review-launch` は、`install_beforehand.bash` が置く `.devcontainer/herdr-pr-review.bash` と `.devcontainer/herdr-pr-review-launch.bash` への symlink である。
-ラッパーは symlink の実体がある checkout の `tools/herdr_pr_review` を、`tools/devenv` の uv 環境で実行する（`python -m tools.herdr_pr_review` / `python -m tools.herdr_pr_review.launch`）。
-マージ前のコードを試すときは、worktree のラッパーを直接実行する。
-
-```bash
-.claude/worktrees/<名前>/.devcontainer/herdr-pr-review.bash 470
-```
+6. 旧ループの実行中の残り（`<親の main worktree>/.git/herdr-pr-review/locks/`、`tmp/agents/herdr-pr-review-*`、`/tmp/maatlog-pr-loop-*` のうち旧 run のもの）は自動では消えない。実行中の旧 run が無いことを確かめてから、中身を確認して手で片付ける。
 
 ## エージェント向けツールの導入
 
