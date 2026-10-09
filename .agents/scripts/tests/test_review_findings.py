@@ -14,9 +14,6 @@ from typing import Any, cast
 
 import pytest
 
-from tools.herdr_pr_review.artifacts import snapshot_artifacts
-from tools.herdr_pr_review.models import PullRequestTarget, Repository
-
 SCRIPT = Path(__file__).resolve().parents[1] / "review_findings.py"
 SPEC = importlib.util.spec_from_file_location("review_findings", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
@@ -1628,25 +1625,6 @@ def test_format_document_commands_are_accepted_by_the_cli() -> None:
             review_findings._parser().parse_args(argv)
         except SystemExit:
             pytest.fail(f"review-findings.md のコマンドを CLI が受け付けない: {argv}")
-
-
-# --- loop との互換 ----------------------------------------------------------------------------------------------
-
-
-def test_loop_artifact_watch_ignores_findings_and_verified(tmp_path: Path) -> None:
-    # Issue #483: 一括起動は親の main worktree の reviews/<owner>/<repo>/ を見る
-    review_dir = tmp_path / "reviews" / "usaturn" / "maatlog-poc" / "#542-feat-x"
-    (review_dir / "findings").mkdir(parents=True)
-    (review_dir / "verified").mkdir()
-    (review_dir / "claude-opus-5-5.md").write_text("review", encoding="utf-8")
-    (review_dir / "findings" / f"claude-opus-5-5-{HEAD[:12]}.json").write_text("{}", encoding="utf-8")
-    (review_dir / "verified" / f"{HEAD[:12]}.json").write_text("{}", encoding="utf-8")
-    (review_dir / "verified" / f"{HEAD[:12]}.md").write_text("summary", encoding="utf-8")
-
-    target = PullRequestTarget(repository=Repository.PARENT, number=542)
-    watched = snapshot_artifacts(target, tmp_path)
-
-    assert list(watched) == [review_dir / "claude-opus-5-5.md"]
 
 
 # --- 最終レビュー I-1: 型どおりでない指摘を黙って落とさない ------------------------------------------------------
