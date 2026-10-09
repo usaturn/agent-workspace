@@ -1,9 +1,10 @@
 """実環境の形をした親 repository と owned worktree の factory。
 
 親 repository はローカルの bare remote 経由の clone として作り、`public`
-submodule の gitlink（mode 160000）を持つ。submodule の状態は
-`git submodule status` の先頭記号（`+` / ` ` / `-`）で選べる。いずれも
-ネットワークを使わない。
+submodule の gitlink（mode 160000）を持つ。HEAD は実 checkout と同じく
+`origin/main` の detached HEAD で、ローカルの `main` ブランチは無い。
+submodule の状態は `git submodule status` の先頭記号（`+` / ` ` / `-`）で
+選べる。いずれもネットワークを使わない。
 """
 
 from __future__ import annotations
@@ -25,6 +26,10 @@ _GIT_FLAGS = (
     "user.email=test@example.invalid",
     "-c",
     "commit.gpgsign=false",
+    # global の clone.defaultRemoteName に左右されず、親と submodule の clone の remote 名を
+    # 実 checkout と同じ origin にする。コマンドラインの -c は submodule update が起動する clone にも伝わる。
+    "-c",
+    "clone.defaultRemoteName=origin",
 )
 
 
@@ -101,7 +106,9 @@ def create_parent_repo(base_dir: Path, *, submodule_state: SubmoduleState) -> Pa
     親は `public` gitlink と実物をコピーした `tools/devenv/pyproject.toml`・
     `tools/devenv/uv.lock` を tracked に持ち、clone の repo config には
     `user.name`/`user.email`/`protocol.file.allow=always`/`commit.gpgsign=false`
-    を設定済みとする。
+    を設定済みとする。clone は実 checkout と同じく `origin/main` の detached
+    HEAD で、ローカルの `main` ブランチを持たない（`origin/HEAD` は
+    `origin/main` を指す）。ブランチが必要な利用者は自分で作る。
     """
     if base_dir.exists() and any(base_dir.iterdir()):
         raise TestSupportError(f"base_dir is not empty: {base_dir}")
@@ -145,6 +152,10 @@ def create_parent_repo(base_dir: Path, *, submodule_state: SubmoduleState) -> Pa
         ("commit.gpgsign", "false"),
     ):
         _git(root, "config", key, value)
+    # 実 checkout と同じく origin/main の detached HEAD にし、ローカルの main（と branch.main.* の設定）を消す。
+    # global の submodule.recurse=true でも submodule に触れないよう --no-recurse-submodules を付ける。
+    _git(root, "checkout", "-q", "--no-recurse-submodules", "--detach", "origin/main")
+    _git(root, "branch", "-q", "-D", "main")
 
     if submodule_state is not SubmoduleState.UNINITIALIZED:
         _git(root, "submodule", "update", "--init", "-q")

@@ -20,6 +20,8 @@ test_support: 実環境の形をした共有 fixture
 
 ``tools.test_support.repos``
     ``create_parent_repo`` は、 ``public`` submodule（ ``git ls-files -s public`` が mode ``160000`` の gitlink）を持つ親 repository をローカルの bare remote 経由の clone として作る。
+    親 checkout は実 checkout と同じく ``origin/main`` の detached HEAD で、ローカルの ``main`` ブランチを持たない（ ``refs/remotes/origin/HEAD`` は ``origin/main`` を指す）。
+    ブランチが必要なテストは ``git -C <root> switch -c <branch> origin/main`` で自分で作る。
     submodule の状態は ``SubmoduleState.DIVERGED`` （ ``git submodule status`` が ``+`` ）、 ``PINNED`` （空白）、 ``UNINITIALIZED`` （ ``-`` ）から選ぶ。
     ``create_owned_worktree`` は ``git worktree add --detach`` で ``.venv`` を持たない worktree を作る。
 
