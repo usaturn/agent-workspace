@@ -311,7 +311,7 @@ def _run_installer(
         **os.environ,
         "HOME": str(home),
         "PI_CODING_AGENT_DIR": str(home / ".pi" / "agent"),
-        # herdr-pr-review の雛形の配置先を一時 HOME に固定する（呼び出し元の XDG_CONFIG_HOME へ書かない）。
+        # agent-runner の雛形の配置先を一時 HOME に固定する（呼び出し元の XDG_CONFIG_HOME へ書かない）。
         "XDG_CONFIG_HOME": str(home / ".config"),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_CALLS": str(tmp_path / "calls.log"),
