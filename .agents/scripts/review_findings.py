@@ -1715,7 +1715,8 @@ _CODE_SPAN = re.compile(r"`([^`\s]{3,})`")
 _KEBAB_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]+(?:-[A-Za-z0-9]+)+")
 _RST_DIRECTIVE = re.compile(r"^\s*\.\.\s+([A-Za-z][A-Za-z0-9_:+-]*)::")
 _RST_ROLE = re.compile(r"(?<![A-Za-z0-9_`]):([A-Za-z][A-Za-z0-9_+-]*(?::[A-Za-z][A-Za-z0-9_+-]*)*):(?=`)")
-# 地の文の語。前後の境界は ASCII で判定する（日本語に直接続く「MERGED後も」も取る）。`.` を含む名前は取らない。
+# 文書の行の中の語（コードスパンの中を含む）。前後の境界は ASCII で判定する（日本語に直接続く「MERGED後も」も取る）。
+# `.` を含む名前は取らない（コードスパン全体としてだけ取る）。
 _DOCUMENT_WORD = re.compile(
     r"(?<![A-Za-z0-9_./:-])[A-Za-z_][A-Za-z0-9_]*(?:[-:][A-Za-z0-9_]+)*(?![A-Za-z0-9_/]|[.:-][A-Za-z0-9_])"
 )
@@ -1744,7 +1745,7 @@ def _excluded(path: str) -> bool:
 
 def _document_line_terms(body: str) -> set[str]:
     """文書の変更行の語。識別子らしいコードスパン、RST の directive 名と role 名、CLI オプション、
-    地の文の識別子らしい語と ``:`` でつないだ名前（``rst:directive``）。小文字だけの語は directive・role 名だけ取る。
+    行の中の識別子らしい語と ``:`` でつないだ名前（``rst:directive``）。小文字だけの語は directive・role 名だけ取る。
     """
     found = {term for term in _CODE_SPAN.findall(body) if _identifier_like(term)}
     found |= set(_RST_DIRECTIVE.findall(body)) | set(_RST_ROLE.findall(body)) | set(_OPTION.findall(body))
@@ -1767,7 +1768,8 @@ def extract_terms(diff_text: str) -> dict[str, list[str]]:
     コードのファイルでは、変更行と前後の文脈行から状態名・識別子の形の文字列リテラル・CLI オプションを、
     変更行だけから識別子らしい語を取り出す。kebab-case の名前も識別子らしい語に含める。文書のファイル
     （``.md``・``.rst``）では、変更行（追加行と削除行）だけから、識別子らしいコードスパン・RST の directive 名と
-    role 名・CLI オプション・地の文の識別子らしい語を取り出す。地の文の小文字だけの語と ``.`` を含む名前は取らない。
+    role 名・CLI オプション・行の中の識別子らしい語を取り出す。小文字だけの語と、コードスパンでない ``.`` を含む名前は
+    取らない。
     ``tests/``・``evals/``・``fixtures/`` の下は除く。値は語の出どころの一覧。追加行・文脈行は差分の新しい側の
     ``<path>:<line>``、削除行は古い側の ``<path>:<line>``（削除される前にあった位置）で書く。
     """
