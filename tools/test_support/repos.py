@@ -26,6 +26,10 @@ _GIT_FLAGS = (
     "user.email=test@example.invalid",
     "-c",
     "commit.gpgsign=false",
+    # global の clone.defaultRemoteName に左右されず、親と submodule の clone の remote 名を
+    # 実 checkout と同じ origin にする。コマンドラインの -c は submodule update が起動する clone にも伝わる。
+    "-c",
+    "clone.defaultRemoteName=origin",
 )
 
 

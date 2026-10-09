@@ -128,6 +128,25 @@ def test_parent_repo_builds_and_commits_when_global_config_requires_signing(
     _git(parent.root, "commit", "-q", "--allow-empty", "-m", "consumer commit")
 
 
+def test_parent_repo_keeps_origin_remotes_when_global_config_renames_default_remote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """global の `clone.defaultRemoteName` があっても、親と `public` submodule の remote は `origin` になる。
+
+    実 checkout と同じ remote 名にそろえる。submodule を clone する DIVERGED で、親の clone と
+    submodule の clone の両方を確かめる。
+    """
+    global_config = tmp_path / "gitconfig"
+    global_config.write_text("[clone]\n\tdefaultRemoteName = upstream\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+
+    parent = create_parent_repo(tmp_path / "case", submodule_state=SubmoduleState.DIVERGED)
+
+    assert _git(parent.root, "remote") == "origin"
+    assert _git(parent.root / "public", "remote") == "origin"
+    assert _git(parent.root, "branch", "--show-current") == ""
+
+
 def test_owned_worktree_is_detached_and_has_no_venv(tmp_path: Path) -> None:
     parent = create_parent_repo(tmp_path / "case", submodule_state=SubmoduleState.PINNED)
     head = _git(parent.root, "rev-parse", "HEAD")
