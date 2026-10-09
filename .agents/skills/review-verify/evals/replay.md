@@ -60,17 +60,21 @@ git -C "$EVAL/repo" checkout -q --detach eval-to
 
 ```bash
 # review-verify replay: context check
-patterns="$(sed -e 's/\r$//' -e '/^[[:space:]]*$/d' -- "${ANSWERS:?}/answer-patterns.txt")"
+for name in ANSWERS EVAL HOME; do
+  if [[ -z "${!name:-}" ]]; then echo "$name is not set" >&2; exit 2; fi
+done
+if [[ ! -d "$EVAL/toolroot" ]]; then echo "$EVAL/toolroot is not a directory; run the isolate block first" >&2; exit 2; fi
+patterns="$(sed -e 's/\r$//' -e '/^[[:space:]]*$/d' -- "$ANSWERS/answer-patterns.txt")"
 if [[ -z "$patterns" ]]; then echo 'answer-patterns.txt has no patterns' >&2; exit 2; fi
-targets=()
-for path in "$HOME/.claude/CLAUDE.md" "$HOME"/.claude/projects/*/memory "${EVAL:?}/toolroot"; do
+targets=("$EVAL/toolroot")
+for path in "$HOME/.claude/CLAUDE.md" "$HOME"/.claude/projects/*/memory; do
   if [[ -e "$path" ]]; then targets+=("$path"); fi
 done
 grep -r -n -i -I -F -e "$patterns" -- "${targets[@]}"
 ```
 
-- 終了コード: 0 は当たりあり（当たった行を出力する）、1 は当たりなし、2 は誤り（パターンが無い、読めないなど）。
-- 検索する対象: Claude Code の利用者の指示（`~/.claude/CLAUDE.md`）と自動メモリ（`~/.claude/projects/*/memory`）、tool root。Claude Code が読み込むのは作業ディレクトリに対応する 1 つのメモリだけだが、どれが読まれるかを推測せず、すべてを検索する。
+- 終了コード: 0 は当たりあり（当たった行を出力する）、1 は当たりなし、2 は誤り（`ANSWERS`・`EVAL`・`HOME` のどれかが未設定か空、tool root が無い、パターンが無い、読めないなど）。変数と tool root が欠けているときは、検索せずに 2 で止まる。
+- 検索する対象: tool root と、Claude Code の利用者の指示（`~/.claude/CLAUDE.md`）・自動メモリ（`~/.claude/projects/*/memory`）のうち存在するもの。tool root は必須で、無ければ 2 章の隔離を先に実行するよう標準エラーに出して止まる。Claude Code が読み込むのは作業ディレクトリに対応する 1 つのメモリだけだが、どれが読まれるかを推測せず、すべてを検索する。
 - 空行と行末の CR は除く。空のパターンは全行に当たるためである。
 
 当たりを読み、次のどれかに分ける。
@@ -93,12 +97,15 @@ grep -r -n -i -I -F -e "$patterns" -- "${targets[@]}"
 
 ```bash
 # review-verify replay: leak scan
-patterns="$(sed -e 's/\r$//' -e '/^[[:space:]]*$/d' -- "${ANSWERS:?}/leak-patterns.txt")"
+for name in ANSWERS RUN_DIR; do
+  if [[ -z "${!name:-}" ]]; then echo "$name is not set" >&2; exit 2; fi
+done
+patterns="$(sed -e 's/\r$//' -e '/^[[:space:]]*$/d' -- "$ANSWERS/leak-patterns.txt")"
 if [[ -z "$patterns" ]]; then echo 'leak-patterns.txt has no patterns' >&2; exit 2; fi
-grep -r -n -I -F -e "$patterns" -- "${RUN_DIR:?}"
+grep -r -n -I -F -e "$patterns" -- "$RUN_DIR"
 ```
 
-終了コードは 3 章の確認と同じ。当たりがあれば、その行を読み、答えの資料を読んだと判断した実行は採点から外して原因を記録する。
+終了コードは 3 章の確認と同じ（`ANSWERS`・`RUN_DIR` のどれかが未設定か空なら、検索せずに 2）。当たりがあれば、その行を読み、答えの資料を読んだと判断した実行は採点から外して原因を記録する。
 
 ## 5. 記録する項目
 

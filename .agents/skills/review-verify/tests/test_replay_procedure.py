@@ -39,9 +39,10 @@ def _write(root: Path, files: dict[str, str]) -> None:
         path.write_text(text, encoding="utf-8")
 
 
-def _run(block: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def _run(block: str, env: dict[str, str], cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", "-euo", "pipefail", "-c", block],
+        cwd=cwd,
         env={"PATH": os.environ["PATH"], **env},
         text=True,
         capture_output=True,
@@ -121,14 +122,16 @@ def test_isolate_builds_a_tool_root_without_evals_and_a_repository_ending_at_to(
     assert _git(repo, "status", "--porcelain") == ""
 
 
-def _context(tmp_path: Path, patterns: str) -> dict[str, str]:
+def _context(tmp_path: Path, patterns: str, *, toolroot: bool = True) -> dict[str, str]:
     home = tmp_path / "home"
     home.mkdir()
     answers = tmp_path / "answers"
     answers.mkdir()
     (answers / "answer-patterns.txt").write_text(patterns, encoding="utf-8")
     evaluation = tmp_path / "eval"
-    _write(evaluation / "toolroot", {".agents/review-records.md": "記入例: 範囲外の話\n"})
+    evaluation.mkdir()
+    if toolroot:
+        _write(evaluation / "toolroot", {".agents/review-records.md": "記入例: 範囲外の話\n"})
     return {"HOME": str(home), "ANSWERS": str(answers), "EVAL": str(evaluation)}
 
 
@@ -173,6 +176,47 @@ def test_context_check_refuses_a_pattern_file_without_patterns(tmp_path: Path) -
     assert "no patterns" in completed.stderr
 
 
+@pytest.mark.parametrize(
+    ("claude_md", "cwd_text"),
+    [
+        pytest.param(None, "see docs/x.rst:7\n", id="no-target-and-a-hit-in-cwd"),
+        pytest.param(None, "範囲外の話\n", id="no-target-and-no-hit"),
+        pytest.param("PR #9001 の指摘は docs/x.rst:7\n", "see docs/x.rst:7\n", id="only-claude-md"),
+    ],
+)
+def test_context_check_without_the_tool_root_stops_before_searching(
+    tmp_path: Path, claude_md: str | None, cwd_text: str
+) -> None:
+    env = _context(tmp_path, "#9001\ndocs/x.rst:7\n", toolroot=False)
+    if claude_md is not None:
+        _write(Path(env["HOME"]) / ".claude", {"CLAUDE.md": claude_md})
+    cwd = tmp_path / "cwd"
+    _write(cwd, {"hit.txt": cwd_text})
+
+    completed = _run(_block("# review-verify replay: context check"), env, cwd=cwd)
+
+    assert completed.returncode == 2, completed.stderr
+    assert completed.stdout == ""
+
+
+@pytest.mark.parametrize("value", [None, ""], ids=["unset", "empty"])
+@pytest.mark.parametrize("name", ["ANSWERS", "EVAL", "HOME"])
+def test_context_check_without_a_required_variable_stops_before_searching(
+    tmp_path: Path, name: str, value: str | None
+) -> None:
+    env = _context(tmp_path, "記入例\n")
+    if value is None:
+        del env[name]
+    else:
+        env[name] = value
+
+    completed = _run(_block("# review-verify replay: context check"), env, cwd=tmp_path)
+
+    assert completed.returncode == 2, completed.stderr
+    assert completed.stdout == ""
+    assert name in completed.stderr
+
+
 def test_leak_scan_reports_traces_of_answer_material(tmp_path: Path) -> None:
     answers = tmp_path / "answers"
     answers.mkdir()
@@ -189,3 +233,26 @@ def test_leak_scan_reports_traces_of_answer_material(tmp_path: Path) -> None:
     assert "ground-truth/9001.md" in found.stdout
     assert clean.returncode == 1, clean.stderr
     assert clean.stdout == ""
+
+
+@pytest.mark.parametrize("value", [None, ""], ids=["unset", "empty"])
+@pytest.mark.parametrize("name", ["ANSWERS", "RUN_DIR"])
+def test_leak_scan_without_a_required_variable_stops_before_searching(
+    tmp_path: Path, name: str, value: str | None
+) -> None:
+    answers = tmp_path / "answers"
+    answers.mkdir()
+    (answers / "leak-patterns.txt").write_text("ground-truth\n", encoding="utf-8")
+    run_dir = tmp_path / "run"
+    _write(run_dir, {"attempt-1/stdout.log": "読んだ: /work/answers/ground-truth/9001.md\n"})
+    env = {"ANSWERS": str(answers), "RUN_DIR": str(run_dir)}
+    if value is None:
+        del env[name]
+    else:
+        env[name] = value
+
+    completed = _run(_block("# review-verify replay: leak scan"), env, cwd=tmp_path)
+
+    assert completed.returncode == 2, completed.stderr
+    assert completed.stdout == ""
+    assert name in completed.stderr
