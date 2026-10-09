@@ -2108,7 +2108,7 @@ TEMPLATE_AFTER = """\
 
 
 def test_statement_candidates_lists_documents_for_a_template_only_change(tmp_path: Path) -> None:
-    # #416 の組（rst-writer のテンプレートだけの修正）は、語 3・候補 0 件だった。
+    # テンプレートだけの修正は、語がほとんど取れず候補が 0 件になっていた（Issue #620）。
     root = _repo(
         tmp_path,
         {
