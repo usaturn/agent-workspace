@@ -99,7 +99,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 
 ## 監視
 
-`review` は、全レビュアーの終了と停止の確認まで戻らない（役割の期限に停止の猶予を足した時間。雛形の `inspect` は 600 秒）。`monitoring-long-tasks` に従う。
+`review` は、全レビュアーの終了と停止の確認まで戻らない（役割の期限に停止の猶予を足した時間。雛形の `inspect` は 2700 秒（45 分））。`monitoring-long-tasks` に従う。
 
 - 完了通知のあるランタイム（Claude Code の `run_in_background` など）は、`review` をバックグラウンドで実行し、終了コード付きの通知を待つ。
 - 完了通知の無いランタイム（Pi など）は、前景で実行する。期限は runner が守る。
