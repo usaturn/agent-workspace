@@ -1,8 +1,9 @@
 """`tools.test_support.repos` の factory が実環境の形を再現することを固定する。
 
 実親 checkout の `public` gitlink（mode 160000）・`git submodule status` の
-先頭記号（`+` / ` ` / `-`）・venv の無い owned worktree を、ローカルの
-bare remote だけで作る fixture の特性テスト。
+先頭記号（`+` / ` ` / `-`）・`origin/main` の detached HEAD（ローカル `main`
+無し）・venv の無い owned worktree を、ローカルの bare remote だけで作る
+fixture の特性テスト。
 """
 
 from __future__ import annotations
@@ -74,6 +75,17 @@ def test_parent_repo_has_local_origin_and_devenv_project_files(tmp_path: Path) -
     assert "tools/devenv/pyproject.toml" in tracked
     assert "tools/devenv/uv.lock" in tracked
     assert ".gitmodules" in tracked
+
+
+@pytest.mark.parametrize("state", list(SubmoduleState))
+def test_parent_repo_head_is_detached_at_origin_main_without_local_main(tmp_path: Path, state: SubmoduleState) -> None:
+    """親 checkout は実 checkout と同じく `origin/main` の detached HEAD で、ローカルの `main` を持たない。"""
+    parent = create_parent_repo(tmp_path / "case", submodule_state=state)
+
+    assert _git(parent.root, "branch", "--show-current") == ""
+    assert _git(parent.root, "rev-parse", "HEAD") == _git(parent.root, "rev-parse", "refs/remotes/origin/main")
+    assert _git(parent.root, "for-each-ref", "refs/heads/main") == ""
+    assert _git(parent.root, "symbolic-ref", "refs/remotes/origin/HEAD") == "refs/remotes/origin/main"
 
 
 def test_pinned_head_matches_gitlink_and_diverged_differs(tmp_path: Path) -> None:
