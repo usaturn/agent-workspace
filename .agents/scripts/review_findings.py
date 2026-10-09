@@ -1712,6 +1712,13 @@ _LITERAL = re.compile(r"[\"']([A-Za-z_][A-Za-z0-9_.-]{2,})[\"']")
 _OPTION = re.compile(r"(?<![\w-])--[a-z][a-z0-9-]+")
 _IDENTIFIER = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 _CODE_SPAN = re.compile(r"`([^`\s]{3,})`")
+_KEBAB_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]+(?:-[A-Za-z0-9]+)+")
+_RST_DIRECTIVE = re.compile(r"^\s*\.\.\s+([A-Za-z][A-Za-z0-9_:+-]*)::")
+_RST_ROLE = re.compile(r"(?<![A-Za-z0-9_`]):([A-Za-z][A-Za-z0-9_+-]*(?::[A-Za-z][A-Za-z0-9_+-]*)*):(?=`)")
+# 地の文の語。前後の境界は ASCII で判定する（日本語に直接続く「MERGED後も」も取る）。`.` を含む名前は取らない。
+_DOCUMENT_WORD = re.compile(
+    r"(?<![A-Za-z0-9_./:-])[A-Za-z_][A-Za-z0-9_]*(?:[-:][A-Za-z0-9_]+)*(?![A-Za-z0-9_/]|[.:-][A-Za-z0-9_])"
+)
 _ERE_SPECIAL = re.compile(r"([.\[\\()*+?{|^$])")
 _GREP_LINE = re.compile(r"(?P<path>.+?):(?P<line>[1-9][0-9]*):(?P<text>.*)")
 _HUNK_HEADER = re.compile(r"@@ -(?P<old_start>\d+)(?:,\d+)? \+(?P<start>\d+)(?:,\d+)? @@")
@@ -1720,13 +1727,14 @@ _CANDIDATE_TEXT_CONTEXT = 80
 
 
 def _identifier_like(term: str) -> bool:
-    """小文字だけの一般的な単語ではなく、状態名・識別子・オプション・ファイル名らしい語か。"""
+    """小文字だけの一般的な単語ではなく、状態名・識別子・オプション・ファイル名・kebab-case の名前らしい語か。"""
     return len(term) >= 3 and (
         term.startswith("--")
         or re.fullmatch(r"[A-Z][A-Z0-9_]{2,}", term) is not None
         or "_" in term
         or "." in term
         or re.search(r"[a-z][A-Z]", term) is not None
+        or _KEBAB_NAME.fullmatch(term) is not None
     )
 
 
@@ -1734,9 +1742,19 @@ def _excluded(path: str) -> bool:
     return any(part in _EXCLUDED_DIRECTORIES for part in Path(path).parts[:-1])
 
 
-def _line_terms(body: str, *, document: bool, changed: bool, removed: bool) -> set[str]:
+def _document_line_terms(body: str) -> set[str]:
+    """文書の変更行の語。識別子らしいコードスパン、RST の directive 名と role 名、CLI オプション、
+    地の文の識別子らしい語と ``:`` でつないだ名前（``rst:directive``）。小文字だけの語は directive・role 名だけ取る。
+    """
+    found = {term for term in _CODE_SPAN.findall(body) if _identifier_like(term)}
+    found |= set(_RST_DIRECTIVE.findall(body)) | set(_RST_ROLE.findall(body)) | set(_OPTION.findall(body))
+    found |= {term for term in _DOCUMENT_WORD.findall(body) if _identifier_like(term) or ":" in term}
+    return {term for term in found if len(term) >= 3}
+
+
+def _line_terms(body: str, *, document: bool, changed: bool) -> set[str]:
     if document:
-        return {term for term in _CODE_SPAN.findall(body) if _identifier_like(term)} if removed else set()
+        return _document_line_terms(body) if changed else set()
     found = set(_STATE_NAME.findall(body)) | set(_LITERAL.findall(body)) | set(_OPTION.findall(body))
     if changed:
         found |= set(_IDENTIFIER.findall(body))
@@ -1747,7 +1765,9 @@ def extract_terms(diff_text: str) -> dict[str, list[str]]:
     """``git diff -U3`` の出力から、条件を述べる文書を探すための語を取り出す。
 
     コードのファイルでは、変更行と前後の文脈行から状態名・識別子の形の文字列リテラル・CLI オプションを、
-    変更行だけから識別子らしい語を取り出す。文書のファイル（``.md``・``.rst``）では、削除行のコードスパンを取り出す。
+    変更行だけから識別子らしい語を取り出す。kebab-case の名前も識別子らしい語に含める。文書のファイル
+    （``.md``・``.rst``）では、変更行（追加行と削除行）だけから、識別子らしいコードスパン・RST の directive 名と
+    role 名・CLI オプション・地の文の識別子らしい語を取り出す。地の文の小文字だけの語と ``.`` を含む名前は取らない。
     ``tests/``・``evals/``・``fixtures/`` の下は除く。値は語の出どころの一覧。追加行・文脈行は差分の新しい側の
     ``<path>:<line>``、削除行は古い側の ``<path>:<line>``（削除される前にあった位置）で書く。
     """
@@ -1785,7 +1805,6 @@ def extract_terms(diff_text: str) -> dict[str, list[str]]:
             body,
             document=path.endswith(_DOCUMENT_SUFFIXES),
             changed=marker != " ",
-            removed=marker == "-",
         )
         origin = f"{old_path or path}:{old_line}" if marker == "-" else f"{path}:{line}"
         for term in found:
