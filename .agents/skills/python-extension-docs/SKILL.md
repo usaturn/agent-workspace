@@ -11,6 +11,7 @@ OSS の Python 拡張・プラグイン向けに、対象調査 → ページ構
 ## 使う場面 / 使わない場面
 
 - Sphinx 文書群の新規作成・再構成: 本スキル。
+- 既存の Sphinx 文書群の検証、または検証の CI への組み込みだけの依頼: 本スキル。ページ構成と執筆委譲（Phase 2・3）は行わない。扱いの定義元は [workflow.md](references/workflow.md)「Phase 0」。
 - 単一 `.rst` ページの作成・編集: OSS 対象なら `profile: oss-python-extension` を明示して rst-writer へ案内し、本スキルのワークフローは実行しない。
 - MyST（`.md`）ページの作成・編集は対象外。既存 MyST ページは変換せず保持する。
 
@@ -20,7 +21,7 @@ Phase 0〜4 を順に進め、各 Phase で右列の reference を読んでか�
 
 | Phase | やること | 読む reference |
 |---|---|---|
-| 0 起動と振り分け | 文書群か単一ページかを判定し、明示値を記録する | [workflow.md](references/workflow.md)「Phase 0」 |
+| 0 起動と振り分け | 作成・再構成か、検証・CI だけか、単一ページかを判定し、明示値を記録する | [workflow.md](references/workflow.md)「Phase 0」 |
 | 1 対象調査 | 公開インターフェース・環境・Sphinx 条件・読者を確認し、事実と不足情報を分ける | [workflow.md](references/workflow.md)「Phase 1」、[sphinx.md](references/sphinx.md)「公開インターフェースの棚卸し」「記法と最小対応 Sphinx」 |
 | 2 ページ構成と検証計画 | 規模判定 → 候補列挙 → ページ記録（`decision` と理由）、検証計画 | [structure.md](references/structure.md)、[page-types.md](references/page-types.md)、[workflow.md](references/workflow.md)「Phase 2」、[validation.md](references/validation.md)「3つの検査の分離」 |
 | 3 執筆委譲 | `adopt` ページごとに rst-writer へ委譲する | [workflow.md](references/workflow.md)「Phase 3」、[page-types.md](references/page-types.md)「委譲時に添える文脈」、[sphinx.md](references/sphinx.md)「Sphinx 機能・拡張の選択」「サンプルコードの管理」「RST と MyST の境界」 |
@@ -31,7 +32,7 @@ Phase 0〜4 を順に進め、各 Phase で右列の reference を読んでか�
 必須: `profile: oss-python-extension`、`document_type`、`target_path`、`language`。
 任意（確認済みの場合だけ渡す）: `audience`、`package_name`。
 確認できた Sphinx 下限と根拠は、委譲入力を増やさず委譲本文に自然言語で添える。
-委譲は、rst-writer を1回以上読み込み、最初のページを書く前に `adopt` ページごとの委譲要求を含む構成提案を保存し（ページごとに rst-writer を呼び出す場合は各呼び出しの入力でもよい）、ページごとに rst-writer の手順を適用したときに成立する。Skill の呼び出しはページごとでなくてよい。成立条件の定義元は [workflow.md](references/workflow.md)「Phase 3」である。
+委譲は、rst-writer を1回以上読み込み（Skill の呼び出しでも `SKILL.md` の読み取りでもよい）、最初のページを書く前に構成提案（調査結果・ページ記録と `adopt` ページごとの委譲要求）を保存して保存先を最終報告に書き、ページごとに rst-writer の手順を適用したときに成立する。ページごとに rst-writer を呼び出す場合は各呼び出しの入力を委譲要求の記録としてよいが、構成提案の保存は省略できない。保存できず報告だけにした場合は成立しない。Skill の呼び出しはページごとでなくてよい。成立条件の定義元は [workflow.md](references/workflow.md)「Phase 3」である。
 
 `document_type` の取り得る値と委譲入力の定義元は rst-writer の `references/profile-interface.md`・`references/document-types.md` である。単一ページの書き方は rst-writer が所有し、本スキルは複製しない。独自の文書種別・入力名・runtime API/CLI は追加しない。
 
