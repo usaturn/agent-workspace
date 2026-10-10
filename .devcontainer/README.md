@@ -1007,8 +1007,8 @@ provider と既定モデルの設定は home レベルの patch 層
 変更する場合はバックアップを取り、マーカーを残して必要な設定だけを編集する。
 
 ```text
-# BEGIN maatlog managed provider config — rebuilds do not update this block.
-# END maatlog managed provider config
+# BEGIN agent-workspace managed provider config — rebuilds do not update this block.
+# END agent-workspace managed provider config
 ```
 
 block の中身は次の 3 entry である。
@@ -1133,7 +1133,7 @@ dsh --profile pi-tui --dump-config | grep -A4 'plugin-package-inventory-deepseek
   if [ ! -f "$target" ]; then
     mkdir -p "$HOME/.dsh"
     cp "$template" "$target"
-  elif ! grep -qF '# BEGIN maatlog managed provider config' "$target"; then
+  elif ! grep -qF '# BEGIN agent-workspace managed provider config' "$target"; then
     cp "$target" "$target.bak"
     remaining="$(grep -vE '^[[:space:]]*(#|$)' "$target" || true)"
     if [ -z "$remaining" ] && grep -qE '^[[:space:]]*#' "$target"; then
@@ -1155,11 +1155,11 @@ dsh --profile pi-tui --dump-config | grep -A4 'plugin-package-inventory-deepseek
         cp "$template" "$target"
       fi
     else
-      { printf '\n'; awk '/# BEGIN maatlog managed provider config/,/# END maatlog managed provider config/' \
+      { printf '\n'; awk '/# BEGIN agent-workspace managed provider config/,/# END agent-workspace managed provider config/' \
         "$template"; } >> "$target"
     fi
   fi
-  grep -c '# BEGIN maatlog managed provider config' ~/.dsh/cordis.patch.yml  # 1 と表示される
+  grep -c '# BEGIN agent-workspace managed provider config' ~/.dsh/cordis.patch.yml  # 1 と表示される
   dsh --profile pi-tui --dump-config | grep -F 'llm-pi-ai'
 )
 ```

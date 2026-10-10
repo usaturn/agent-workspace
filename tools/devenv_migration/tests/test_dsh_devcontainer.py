@@ -97,20 +97,42 @@ def test_install_function_appends_the_managed_block_to_an_existing_patch(tmp_pat
     assert result.returncode == 0, result.stderr
     text = (home / ".dsh/cordis.patch.yml").read_text()
     assert text.startswith(existing)
-    assert text.count("# BEGIN maatlog managed provider config") == 1
+    assert text.count("# BEGIN agent-workspace managed provider config") == 1
     assert "- id: llm-commandcode" in text
 
 
 def test_install_function_does_not_append_the_managed_block_twice(tmp_path: Path) -> None:
     existing = (
-        "# BEGIN maatlog managed provider config\n- id: llm-commandcode\n  config:\n"
-        "    apiKeyEnv: COMMANDCODE_API_KEY\n# END maatlog managed provider config\n"
+        "# BEGIN agent-workspace managed provider config\n- id: llm-commandcode\n  config:\n"
+        "    apiKeyEnv: COMMANDCODE_API_KEY\n# END agent-workspace managed provider config\n"
     )
     result, home, _ = _run_install_function(tmp_path, existing_cordis_patch=existing)
     assert result.returncode == 0, result.stderr
     text = (home / ".dsh/cordis.patch.yml").read_text()
-    assert text.count("# BEGIN maatlog managed provider config") == 1
+    assert text.count("# BEGIN agent-workspace managed provider config") == 1
     assert text == existing
+
+
+def test_install_function_renames_legacy_markers_without_touching_the_block(tmp_path: Path) -> None:
+    # 段階 2（#628）より前の区切りは行だけを書き換え、利用者が変えた区切りの間を残し、block を足さない。
+    existing = (
+        "- id: other\n"
+        "# BEGIN maatlog managed provider config — rebuilds do not update this block.\n"
+        "- id: agent-default-model\n  config:\n    model: user-choice\n"
+        "# END maatlog managed provider config\n"
+        "# trailing note\n"
+    )
+    result, home, _ = _run_install_function(tmp_path, existing_cordis_patch=existing)
+    assert result.returncode == 0, result.stderr
+    patch = home / ".dsh/cordis.patch.yml"
+    assert patch.read_text() == (
+        "- id: other\n"
+        "# BEGIN agent-workspace managed provider config — rebuilds do not update this block.\n"
+        "- id: agent-default-model\n  config:\n    model: user-choice\n"
+        "# END agent-workspace managed provider config\n"
+        "# trailing note\n"
+    )
+    assert sorted(path.name for path in patch.parent.iterdir()) == ["cordis.patch.yml"]
 
 
 def test_install_function_replaces_an_empty_patch_with_the_template(tmp_path: Path) -> None:
@@ -141,7 +163,7 @@ def test_install_function_keeps_comments_when_initializing_an_empty_patch(tmp_pa
         assert result.returncode == 0, result.stderr
         text = (home / ".dsh/cordis.patch.yml").read_text()
         assert text == existing + "\n" + DSH_CORDIS_PATCH.read_text()
-        assert text.count("# BEGIN maatlog managed provider config") == 1
+        assert text.count("# BEGIN agent-workspace managed provider config") == 1
         assert "- id: plugin-package-inventory-deepseek\n  config:\n    enabled: false" in text
         rebuild_dir = case_dir / "rebuild"
         rebuild_dir.mkdir()
@@ -157,7 +179,7 @@ def test_install_function_preserves_comments_with_empty_patch_spellings(tmp_path
     assert result.returncode == 0, result.stderr
     text = (home / ".dsh/cordis.patch.yml").read_text()
     assert text == "# first note\n  # last note\n" + DSH_CORDIS_PATCH.read_text()
-    assert text.count("# BEGIN maatlog managed provider config") == 1
+    assert text.count("# BEGIN agent-workspace managed provider config") == 1
     rebuild_dir = tmp_path / "rebuild"
     rebuild_dir.mkdir()
     result, rebuilt_home, _ = _run_install_function(rebuild_dir, existing_cordis_patch=text)
@@ -413,11 +435,12 @@ exec /usr/bin/{patch_command_failure} "$@"
         if re.match(
             r"readonly (DSH_VERSION|DSH_PI_TUI_VERSION|DSH_COMMANDCODE_PROVIDER_VERSION|"
             r"DSH_NATIVE_SCRIPT_ALLOWLIST|DSH_TERMINAL_PROFILE|DSH_MANAGED_BLOCK_BEGIN|"
-            r"DSH_MANAGED_BLOCK_END)=",
+            r"DSH_MANAGED_BLOCK_END|DSH_LEGACY_BLOCK_BEGIN|DSH_LEGACY_BLOCK_END)=",
             line,
         )
     ]
-    assert len(constants) == 7, "expected the DSH pins and managed block markers"
+    # 取り出す名前を増やしたら、この件数も合わせる（取り出し漏れで関数が未定義の変数を読まないため）
+    assert len(constants) == 9, "expected the DSH pins and the current and legacy managed block markers"
     fragment.write_text(
         "\n".join(
             [
@@ -578,7 +601,7 @@ def _readme_bash_block(section: str, needle: str) -> str:
 
 
 def _run_readme_migration(home: Path, bin_dir: Path) -> subprocess.CompletedProcess[str]:
-    script = _readme_bash_block("旧 settings.yaml からの移行", "# BEGIN maatlog managed provider config")
+    script = _readme_bash_block("旧 settings.yaml からの移行", "# BEGIN agent-workspace managed provider config")
     return subprocess.run(
         ["bash", "-eu", "-c", script],
         cwd=DEVCONTAINER_DIR.parent,
@@ -635,7 +658,7 @@ def test_readme_migration_preserves_comments_with_empty_patch_spellings(
     assert result.returncode == 0, result.stderr
     text = target.read_text()
     assert text == "# first note\n  # last note\n" + DSH_CORDIS_PATCH.read_text()
-    assert text.count("# BEGIN maatlog managed provider config") == 1
+    assert text.count("# BEGIN agent-workspace managed provider config") == 1
     backup = target.with_suffix(".yml.bak")
     assert backup.read_text() == existing
     assert sorted(path.name for path in target.parent.iterdir()) == ["cordis.patch.yml", "cordis.patch.yml.bak"]
@@ -677,7 +700,7 @@ exec /usr/bin/{patch_command_failure} "$@"
 
 
 def test_readme_migration_keeps_existing_content_on_repeated_application(tmp_path: Path) -> None:
-    managed = "# BEGIN maatlog managed provider config\n- id: llm-commandcode\n# END maatlog managed provider config\n"
+    managed = "# BEGIN agent-workspace managed provider config\n- id: llm-commandcode\n# END agent-workspace managed provider config\n"
     for index, existing in enumerate(("- id: user-entry\n  config: {}\n", managed, "# keep me\n", "# keep me")):
         case_dir = tmp_path / f"case-{index}"
         case_dir.mkdir()
@@ -692,7 +715,7 @@ def test_readme_migration_keeps_existing_content_on_repeated_application(tmp_pat
         assert result.returncode == 0, result.stderr
         text = target.read_text()
         assert text.startswith(existing)
-        assert text.count("# BEGIN maatlog managed provider config") == 1
+        assert text.count("# BEGIN agent-workspace managed provider config") == 1
         if existing.startswith("# keep me"):
             assert text == existing + "\n" + DSH_CORDIS_PATCH.read_text()
         if existing == managed:

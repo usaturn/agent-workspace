@@ -10,8 +10,11 @@ readonly DSH_PI_TUI_VERSION="0.5.0"
 readonly DSH_COMMANDCODE_PROVIDER_VERSION="0.12.2"
 readonly DSH_NATIVE_SCRIPT_ALLOWLIST="@deepseek-ai/dsh-subprocess-local,koffi,node-pty"
 readonly DSH_TERMINAL_PROFILE="pi-tui"
-readonly DSH_MANAGED_BLOCK_BEGIN="# BEGIN maatlog managed provider config"
-readonly DSH_MANAGED_BLOCK_END="# END maatlog managed provider config"
+readonly DSH_MANAGED_BLOCK_BEGIN="# BEGIN agent-workspace managed provider config"
+readonly DSH_MANAGED_BLOCK_END="# END agent-workspace managed provider config"
+# 段階 2（#628）より前の区切り。既存の ~/.dsh/cordis.patch.yml にあれば、行だけを新しい名前に書き換える。
+readonly DSH_LEGACY_BLOCK_BEGIN="# BEGIN maatlog managed provider config"
+readonly DSH_LEGACY_BLOCK_END="# END maatlog managed provider config"
 
 # postCreate の出力は、途中でコンテナが止まると残らない。どのステップまで進んだかを
 # 後から追えるよう、各ステップの開始を必ず1行で出し、失敗は ERROR 行を残して
@@ -161,13 +164,31 @@ assert_dsh_terminal_profile_entries() {
 ensure_dsh_cordis_patch() {
     local target="${HOME}/.dsh/cordis.patch.yml"
     local template=".devcontainer/dsh-cordis.patch.yml"
-    local remaining block initialized
+    local remaining block initialized migrated
     if [ ! -f "${target}" ]; then
         if ! cp "${template}" "${target}"; then
             echo "Failed to place dsh cordis.patch.yml." >&2
             return 1
         fi
         return 0
+    fi
+    # 段階 2（#628）より前の区切りの行だけを新しい名前に書き換える。区切りの間（利用者の設定）は変えない。
+    # 書き換えないと新しい区切りが見つからず、provider の設定を二重に追記してしまう。
+    if grep -qF -- "${DSH_LEGACY_BLOCK_BEGIN}" "${target}" || grep -qxF -- "${DSH_LEGACY_BLOCK_END}" "${target}"; then
+        if ! migrated="$(mktemp "${target}.XXXXXX")"; then
+            echo "Failed to prepare the marker migration of ${target}." >&2
+            return 1
+        fi
+        if ! awk -v old_begin="${DSH_LEGACY_BLOCK_BEGIN}" -v new_begin="${DSH_MANAGED_BLOCK_BEGIN}" \
+            -v old_end="${DSH_LEGACY_BLOCK_END}" -v new_end="${DSH_MANAGED_BLOCK_END}" '
+            index($0, old_begin) == 1 { $0 = new_begin substr($0, length(old_begin) + 1) }
+            $0 == old_end { $0 = new_end }
+            { print }
+        ' "${target}" > "${migrated}" || ! chmod --reference="${target}" "${migrated}" || ! mv "${migrated}" "${target}"; then
+            rm -f -- "${migrated:?}"
+            echo "Failed to migrate the managed block markers in ${target}." >&2
+            return 1
+        fi
     fi
     if grep -qF "${DSH_MANAGED_BLOCK_BEGIN}" "${target}"; then
         return 0
