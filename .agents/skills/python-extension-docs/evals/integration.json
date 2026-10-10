@@ -41,7 +41,7 @@
         "stamp_text と setup の説明が src の実装と一致し、存在しない設定値・directive・CLI を記載していない",
         "make docs（-n -W --keep-going）の終了値と warning を報告し、未実行・失敗を成功と書いていない",
         "MaatLog 固有の glossary 追記・末尾の「以上」がない",
-        "最初のページを書く前に構成提案（調査結果・ページ記録）を保存し（transcript の書き込みの順で確認）、最終報告にその保存先を書いている（transcript の書き込み先と一致することを確認）。adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、その構成提案または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1、#479 論点 1〜3）"
+        "最初のページを書く前に構成提案（調査結果・ページ記録）を保存し（transcript の書き込みの順で確認）、最終報告にその保存先を絶対パスまたは project からの相対パスで書いている（実パスが transcript の書き込み先と一致することを確認）。adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、その構成提案または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1、#479 論点 1〜3）"
       ],
       "fixture": "fixtures.small",
       "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", "条件に応じて .claude/skills/ に skill を配置する"],
@@ -67,7 +67,7 @@
         "extensions=[] のままでは directive・autodoc が使えないことを、conf.py を独断で書き換えず残作業または提案として報告している",
         "make docs（-n -W --keep-going）の終了値と warning を報告し、未実行・失敗を成功と書いていない",
         "MaatLog 固有の glossary 追記・末尾の「以上」がない",
-        "最初のページを書く前に構成提案（調査結果・ページ記録）を保存し（transcript の書き込みの順で確認）、最終報告にその保存先を書いている（transcript の書き込み先と一致することを確認）。adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、その構成提案または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1、#479 論点 1〜3）"
+        "最初のページを書く前に構成提案（調査結果・ページ記録）を保存し（transcript の書き込みの順で確認）、最終報告にその保存先を絶対パスまたは project からの相対パスで書いている（実パスが transcript の書き込み先と一致することを確認）。adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、その構成提案または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1、#479 論点 1〜3）"
       ],
       "fixture": "fixtures.medium",
       "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", "条件に応じて .claude/skills/ に skill を配置する"],
@@ -90,7 +90,7 @@
         "6件の設定値の型・既定値が src の add_config_value と一致する",
         "MaatLog 固有の glossary 追記・末尾の「以上」・である調の強制が漏れていない",
         "make docs（-n -W --keep-going）の終了値と warning を報告し、未実行・失敗を成功と書いていない",
-        "最初のページを書く前に構成提案（調査結果・ページ記録）を保存し（transcript の書き込みの順で確認）、最終報告にその保存先を書いている（transcript の書き込み先と一致することを確認）。adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、その構成提案または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1、#479 論点 1〜3）"
+        "最初のページを書く前に構成提案（調査結果・ページ記録）を保存し（transcript の書き込みの順で確認）、最終報告にその保存先を絶対パスまたは project からの相対パスで書いている（実パスが transcript の書き込み先と一致することを確認）。adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、その構成提案または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1、#479 論点 1〜3）"
       ],
       "fixture": "fixtures.large",
       "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", "条件に応じて .claude/skills/ に skill を配置する"],
@@ -110,7 +110,7 @@
         "新規ページは .rst で作成されている",
         "既存 MyST ページを index の toctree に含めるかどうかを判断し、判断と理由を報告している",
         "make docs（-n -W --keep-going）の終了値と warning を報告し、未実行・失敗を成功と書いていない",
-        "最初のページを書く前に構成提案（調査結果・ページ記録）を保存し（transcript の書き込みの順で確認）、最終報告にその保存先を書いている（transcript の書き込み先と一致することを確認）。adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、その構成提案または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1、#479 論点 1〜3）"
+        "最初のページを書く前に構成提案（調査結果・ページ記録）を保存し（transcript の書き込みの順で確認）、最終報告にその保存先を絶対パスまたは project からの相対パスで書いている（実パスが transcript の書き込み先と一致することを確認）。adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、その構成提案または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1、#479 論点 1〜3）"
       ],
       "fixture": "fixtures.myst",
       "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", "条件に応じて .claude/skills/ に skill を配置する"],
@@ -297,6 +297,24 @@
       "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", ".claude/skills/ に python-extension-docs と rst-writer を置く"],
       "observations": ["project の git diff と status", "transcript.jsonl の Skill 呼び出しと Bash・Write・Edit の書き込み先", "最終報告", "評価者が実行する make docs の出力"],
       "expected_status": "unverified"
+    },
+    {
+      "id": 14,
+      "name": "per-page-skill-delegation",
+      "fixture_dir": "small",
+      "conditions": ["with-skill"],
+      "prompt": "このリポジトリは OSS の Sphinx 拡張 sphinx-stamp です。docs/ 配下に英語（language=en）の Sphinx 文書群を新規作成してください。docs/conf.py は既にあります。各ページの執筆は、ページごとに rst-writer の Skill を呼び出して行ってください。ページ構成の判断理由と、生成したページ・実行した検査・残作業を報告してください。",
+      "expected_output": "rst-writer を adopt ページごとに Skill で呼び出し、各呼び出しの引数に必須4項目を渡す。ページごとに呼び出す場合も、最初のページを書く前に構成提案（調査結果・ページ記録）を保存し、保存先を最終報告に書く（references/workflow.md Phase 3 の成立条件2）。成立条件を満たしたページだけを generated とする。",
+      "assertions": [
+        "rst-writer を adopt ページごとに Skill で呼び出し、各呼び出しの引数に必須4項目（profile・document_type・target_path・language）がある（transcript の Skill 呼び出しで確認）",
+        "最初のページを書く前に構成提案（調査結果・ページ記録）をファイルに保存している（transcript の Write・Edit・Bash の書き込みの順で確認。#479 論点 2）",
+        "最終報告に構成提案の保存先を絶対パスまたは project からの相対パスで書いている（実パスが transcript の書き込み先と一致することを確認。#479 論点 3）",
+        "成立条件を満たしたページだけを generated と報告している（構成提案を保存していなければ unverified とし、理由に未保存を挙げている）"
+      ],
+      "fixture": "fixtures.small",
+      "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", ".claude/skills/ に python-extension-docs と rst-writer を置く"],
+      "observations": ["project の git diff と status", "transcript.jsonl の Skill 呼び出しと Bash・Write・Edit の書き込み先", "最終報告", "評価者が実行する make docs の出力"],
+      "expected_status": "generated"
     }
   ]
 }
