@@ -83,7 +83,7 @@
 | エージェント間の引き継ぎ | `tmp/docs_draft/claude_handoffs/` |
 | Superpowers の Spec / Plan | `docs_draft/superpowers/` |
 | PR レビュー結果 | `reviews/<owner>/<repo>/#<PR>-<branch>/`（どのリポジトリの PR も親の main worktree に置く。保存先は pr-review helper が決める。旧配置の `reviews/#<PR>-<branch>/`・`public/reviews/` は移さずに残し、明示したパスでだけ読む。PR 修正ループも同じ場所に保存し、ループ自身の記録は `loop/` に置く） |
-| 使い捨ての git worktree とその作業領域 | `/tmp`（pr-review helper のセッション、review-fix-planning の `mktemp -d`、PR 修正ループの runner の出力と所有 worktree `${TMPDIR:-/tmp}/maatlog-pr-loop-XXXXXX/`） |
+| 使い捨ての git worktree とその作業領域 | `/tmp`（pr-review helper のセッション、review-fix-planning の `mktemp -d`、PR 修正ループの runner の出力と所有 worktree `${TMPDIR:-/tmp}/agent-workspace-pr-loop-XXXXXX/`） |
 | 消えても困らない中間出力 | `/tmp`、Claude Code の scratchpad |
 
 - `/tmp` 直下に固定名のファイルを作らない。`/tmp` を使う場合も `mktemp -d` などで一意のディレクトリを作り、その中に置く

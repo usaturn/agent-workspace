@@ -701,3 +701,33 @@ def test_verify_reviewer_rejects_artifacts_that_do_not_belong_to_this_head(
     entry = loop.verify_reviewer(result, pr=pr, head=head, review_dir=env.review_dir)
 
     assert entry.verdict == "rejected", case
+
+
+@pytest.mark.parametrize(
+    ("prefix", "removed"),
+    [("agent-workspace-pr-loop-", True), ("maatlog-pr-loop-", True), ("other-", False)],
+)
+def test_cleanup_output_accepts_current_and_legacy_prefixes(
+    loop: Any, tmp_path: Path, prefix: str, removed: bool
+) -> None:
+    """段階 2（#628）より前の接頭辞で作った出力ディレクトリも回収し、それ以外の名前は残す。"""
+    tool_root = tmp_path / "tool"
+    subprocess.run(["git", "init", "-q", str(tool_root)], check=True)
+    parent = tmp_path / f"{prefix}abc123"
+    (parent / "cycle-1-review").mkdir(parents=True)
+    resource = loop.Resource(path=str(parent), cycle=1, state="created")
+    batch = BatchResult.model_validate(
+        {
+            "run_id": "run-1",
+            "state": "success",
+            "assignments": {},
+            "results": [],
+            "outside_changes": [],
+            "elapsed_seconds": 0,
+            "artifact_dir": parent / "cycle-1-review",
+        }
+    )
+    retained = loop.cleanup_output(tool_root, resource, batch, force=True)
+    assert parent.exists() is not removed
+    assert (retained == []) is removed
+    assert resource.state == ("removed" if removed else "retained")
