@@ -1,20 +1,22 @@
-"""実環境の形をした親 repository と owned worktree の factory。
+"""実環境の形をしたワークスペース・親 repository と owned worktree の factory。
 
-親 repository はローカルの bare remote 経由の clone として作り、`public`
-submodule の gitlink（mode 160000）を持つ。public の commit はルートに
-`pyproject.toml` と `uv.lock`（placeholder）を持つ。HEAD は実 checkout と同じく
-`origin/main` の detached HEAD で、ローカルの `main` ブランチは無い。
-submodule の状態は `git submodule status` の先頭記号（`+` / ` ` / `-`）で
-選べる。いずれもネットワークを使わない。
+`create_workspace` は今の実環境の形（ワークスペースと、一覧に登録した `projects/<name>` の通常の
+clone）を作る。`create_parent_repo` は段階 2（#628）より前の形（`public` submodule の gitlink を
+持つ親）を作り、旧 `public/` の移行と、汎用の submodule の扱いのテストに使う。どちらも
+ローカルの bare remote 経由の clone として作り、HEAD は実 checkout と同じく `origin/main` の
+detached HEAD で、ローカルの `main` ブランチは無い。いずれもネットワークを使わない。
 """
 
 from __future__ import annotations
 
 import shutil
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
+
+from tools.test_support.registry import point_origin, write_registry
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 
@@ -102,7 +104,7 @@ def _assert_public_state(root: Path, state: SubmoduleState) -> None:
 
 
 def create_parent_repo(base_dir: Path, *, submodule_state: SubmoduleState) -> ParentRepo:
-    """ローカルの bare remote を持つ親 repository の clone を `base_dir` に作る。
+    """ローカルの bare remote を持つ、段階 2（#628）より前の形の親 repository の clone を `base_dir` に作る。
 
     親は `public` gitlink と実物をコピーした `tools/devenv/pyproject.toml`・
     `tools/devenv/uv.lock` を tracked に持ち、clone の repo config には
@@ -176,6 +178,106 @@ def create_parent_repo(base_dir: Path, *, submodule_state: SubmoduleState) -> Pa
         gitlink_sha=gitlink,
         submodule_head=_submodule_head(root),
     )
+
+
+WORKSPACE_REPO = "usaturn/maatlog-poc"
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectClone:
+    """`create_workspace` が `projects/<name>` に作る clone とその remote。"""
+
+    repo: str
+    path: Path
+    origin: Path
+
+
+@dataclass(frozen=True, slots=True)
+class Workspace:
+    """`create_workspace` が作るワークスペースの checkout と、登録した clone。"""
+
+    root: Path
+    origin: Path
+    registry: Path
+    projects: dict[str, ProjectClone]
+
+
+def _commit_files(repo: Path, files: dict[str, str], message: str) -> None:
+    for name, text in files.items():
+        target = repo / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    _git(repo, "add", *files)
+    _git(repo, "commit", "-qm", message)
+
+
+def _detached_clone(origin: Path, dest: Path) -> None:
+    """実 checkout と同じく origin/main の detached HEAD にし、ローカルの main を消す。"""
+    _git(dest.parent, "clone", "-q", str(origin), str(dest))
+    for key, value in (
+        ("user.name", "Test"),
+        ("user.email", "test@example.invalid"),
+        ("protocol.file.allow", "always"),
+        ("commit.gpgsign", "false"),
+    ):
+        _git(dest, "config", key, value)
+    _git(dest, "checkout", "-q", "--detach", "origin/main")
+    _git(dest, "branch", "-q", "-D", "main")
+
+
+def create_workspace(base_dir: Path, *, projects: Sequence[str] = ("maatlog",)) -> Workspace:
+    """ローカルの bare remote を持つワークスペースの clone と、`projects/<name>` の clone を `base_dir` に作る。
+
+    ワークスペースは `.gitignore`（`/projects/`）・`projects.toml`（各プロジェクトは既定の path、
+    repo は `usaturn/<name>`）・実物を写した `tools/devenv/pyproject.toml`・`uv.lock` を tracked に持つ。
+    各 checkout は `origin/main` の detached HEAD でローカルの branch を持たず、origin は GitHub の URL
+    （fetch は insteadOf でローカルの bare remote）。プロジェクトの commit はルートに
+    `pyproject.toml`・`uv.lock`（placeholder。uv は実行できない）を持つ。
+    """
+    if base_dir.exists() and any(base_dir.iterdir()):
+        raise TestSupportError(f"base_dir is not empty: {base_dir}")
+    base_dir.mkdir(parents=True, exist_ok=True)
+
+    src = base_dir / "workspace-src"
+    _git(base_dir, "init", "-q", "-b", "main", str(src))
+    files = {"README.md": "# fixture workspace\n", ".gitignore": "/projects/\n"}
+    for name in ("pyproject.toml", "uv.lock"):
+        files[f"tools/devenv/{name}"] = (SOURCE_ROOT / "tools" / "devenv" / name).read_text(encoding="utf-8")
+    write_registry(
+        src / "projects.toml",
+        workspace_repo=WORKSPACE_REPO,
+        projects={name: {"repo": f"usaturn/{name}", "verify": "./scripts/ci/verify.sh"} for name in projects},
+    )
+    files["projects.toml"] = (src / "projects.toml").read_text(encoding="utf-8")
+    _commit_files(src, files, "fixture workspace")
+    origin = base_dir / "workspace-origin.git"
+    _git(base_dir, "clone", "-q", "--bare", str(src), str(origin))
+    root = base_dir / "workspace"
+    _detached_clone(origin, root)
+    point_origin(root, github_repo=WORKSPACE_REPO)
+    root = root.resolve()
+
+    clones: dict[str, ProjectClone] = {}
+    for name in projects:
+        project_src = base_dir / f"{name}-src"
+        _git(base_dir, "init", "-q", "-b", "main", str(project_src))
+        _commit_files(
+            project_src,
+            {
+                "README.md": f"# fixture {name}\n",
+                "pyproject.toml": f'[project]\nname = "{name}"\nversion = "0.0.0"\n',
+                "uv.lock": "version = 1\n",
+            },
+            f"fixture {name}",
+        )
+        project_origin = base_dir / f"{name}-origin.git"
+        _git(base_dir, "clone", "-q", "--bare", str(project_src), str(project_origin))
+        path = root / "projects" / name
+        path.parent.mkdir(exist_ok=True)
+        _detached_clone(project_origin, path)
+        point_origin(path, github_repo=f"usaturn/{name}")
+        clones[name] = ProjectClone(f"usaturn/{name}", path, project_origin)
+    return Workspace(root, origin, root / "projects.toml", clones)
 
 
 def create_owned_worktree(repo_root: Path, dest_parent: Path, *, sha: str = "HEAD", name: str = "worktree") -> Path:
