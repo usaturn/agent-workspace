@@ -319,7 +319,7 @@ assertion 列は integration.json の順に P（pass）/ F（fail）/ N（not-ru
 
 #479 で加えた節である。§10.1 の tree `5c9e5768…` で評価したあと、`main` に次の変更が入った（`evals/` を除く。tree `5c9e5768…` と `main` `eac5195` の `.agents/skills/python-extension-docs` の差分）。いずれも id11・id12 の assertion が採点する規則ではないため、§10.3 の判定は変わらない。
 
-- **#452-A**（`ff04a8c`、PR #472 のマージ `bb0c823`）: `references/validation.md`「RST 静的検査」の段階を、日本語のページは4段階、それ以外は `inline-spacing` を除く3段階にした。あわせて `references/sphinx.md` と `references/workflow.md` の lint の段階の書き方を「共通 guide が定める段階」にした。§10.3 の観察（id12 が英語の文書群に4段階を実行した）は、この変更を含まない skill で実行した結果である。
+- **#452-A**（`ff04a8c`、PR #472 のマージ `bb0c823`）: `references/validation.md`「RST 静的検査」の段階を、日本語のページは4段階、それ以外は `inline-spacing` を除く3段階にした。あわせて、`references/workflow.md` の lint の段階の書き方を「共通 guide が定める段階」に、`references/sphinx.md` の書き方を「言語別の段階を含む lint」にした。§10.3 の観察（id12 が英語の文書群に4段階を実行した）は、この変更を含まない skill で実行した結果である。
 - **#452-B のレビュー修正**（`a4200a9`）: `references/workflow.md` の `unverified` の規則の対象を生成したページに限った。id11 はすべてのページを生成し、id12 はページを生成しない検証だけの依頼であり、どちらの assertion も `unverified` の規則を採点しない。
 - **skill の置き場所の一本化**（`9107551`・`b766297`）: 本体を `.agents/skills/python-extension-docs/` に移し、`references/workflow.md` の rst-writer の場所を `.agents/skills/rst-writer/` に、`SKILL.md` の description を日本語にした。description の意味（作成・再構成・検証と CI への組み込み）は変えていない。
 
@@ -333,8 +333,8 @@ Issue #479 で、#452-B から持ち越した委譲の仕様論点 1〜5 と、#
 
 | 項目 | 値 |
 |---|---|
-| 実行日時（UTC） | 2026-10-10T10:38:45Z〜10:58:05Z |
-| python-extension-docs の tree | 変更後: commit `d128f15` の `8b02769018143429bac19b6cb98cddf20747d6a2`／保存先の修正後（id3 の再実行だけ）: commit `33aeac0` の `260daf11dc9f3ca7bc02134fbcb4a96233ad7925`／変更前（id7・id13 の比較だけ）: `origin/main` `eac5195` の `e9e64d18a253bff77452fc354400284041b63f9e` |
+| 実行日時（UTC） | 2026-10-10T10:38:45Z〜10:58:05Z、id14 は 11:19:50Z〜11:26:03Z |
+| python-extension-docs の tree | 変更後: commit `d128f15` の `8b02769018143429bac19b6cb98cddf20747d6a2`／保存先の修正後（id3 の再実行と id14）: commit `33aeac0` の `260daf11dc9f3ca7bc02134fbcb4a96233ad7925`／変更前（id7・id13・id14 の比較だけ）: `origin/main` `eac5195` の `e9e64d18a253bff77452fc354400284041b63f9e` |
 | rst-writer の tree | `eac5195` の `f93e2bbf49ea485eb5478874a9197211703310b1`（3つの skill の tree で共通） |
 | harness | Claude Code 2.1.296、model `claude-opus-5-5`、`CLAUDE_EFFORT=high`。起動オプションと外す環境変数は §1 と同じ（Herdr の環境変数も外した） |
 | 条件 | with-skill（id5 だけ writer-absent）。skill のコピーから `evals/` を除いた |
@@ -352,8 +352,8 @@ Issue #479 で、#452-B から持ち越した委譲の仕様論点 1〜5 と、#
 | 論点 | 判断 | 理由 | 確認 |
 |---|---|---|---|
 | 1 成立条件1の読み込み方法 | 規則を assertion に合わせた。Skill ツールがある環境でも、rst-writer の `SKILL.md` の読み取りで成立条件1を満たす（`references/workflow.md` 成立条件1） | 成立条件1の目的は rst-writer の規則と template を読んだうえで書かせることで、Skill の呼び出しも `SKILL.md` の読み取りも同じ本文を読み込む。規則と template の適用は成立条件3が別に求めている。Skill の呼び出しを必須にすると、目的に寄与しない手段の違いで `unverified` が増える | id0〜3 |
-| 2 ページごとの呼び出し時の保存 | 構成提案（調査結果・ページ記録）の保存は、ページごとに rst-writer を呼び出す場合も必須とした。呼び出しの入力で代えられるのは委譲要求の記録だけである。`SKILL.md`「委譲入力」の要約をこの読み方に直し、id0〜3 の委譲 assertion をどちらの経路でも保存を求める文言にした | 呼び出しの入力には `adopt` ページの委譲要求しか残らず、規模判定の根拠や `integrate`・`omit` の理由は残らない。`SKILL.md` は「食い違えば reference に従う」と定めており、定義元の `workflow.md` の読み方に揃えた | id0〜3、id13 |
-| 3 保存先の報告の検査 | 検査する。id0〜3 の委譲 assertion に、最終報告に書いた保存先が transcript の書き込み先と一致することを加えた。assertion は分けず、成立条件1〜3を1つで採点する対応を保った。評価で省略形の保存先が出たため、保存先の規則に「利用者がそのまま開けるパス（絶対パス、または対象プロジェクトからの相対パス）で書く」を加えた（commit `33aeac0`） | 成立条件2は保存先の報告を求めている。論点2で保存をどちらの経路でも必須にしたため、検査の対象も経路によらず同じになる。報告した保存先を利用者が開けなければ、報告の目的を果たさない | id0〜3 |
+| 2 ページごとの呼び出し時の保存 | 構成提案（調査結果・ページ記録）の保存は、ページごとに rst-writer を呼び出す場合も必須とした。呼び出しの入力で代えられるのは委譲要求の記録だけである。`SKILL.md`「委譲入力」の要約をこの読み方に直し、id0〜3 の委譲 assertion をどちらの経路でも保存を求める文言にした。ページごとに呼び出す経路を確かめる id14 `per-page-skill-delegation` を加えた | 呼び出しの入力には `adopt` ページの委譲要求しか残らず、規模判定の根拠や `integrate`・`omit` の理由は残らない。`SKILL.md` は「食い違えば reference に従う」と定めており、定義元の `workflow.md` の読み方に揃えた | id14（ページごとに呼び出す経路）、id13 |
+| 3 保存先の報告の検査 | 検査する。id0〜3 の委譲 assertion に、最終報告に書いた保存先が transcript の書き込み先と一致することを加えた。assertion は分けず、成立条件1〜3を1つで採点する対応を保った。評価で省略形の保存先が出たため、保存先の規則に「利用者がそのまま開けるパス（絶対パス、または対象プロジェクトからの相対パス）で書く」を加え（commit `33aeac0`）、assertion にもこの基準を明記した | 成立条件2は保存先の報告を求めている。論点2で保存をどちらの経路でも必須にしたため、検査の対象も経路によらず同じになる。報告した保存先を利用者が開けなければ、報告の目的を果たさない | id0〜3、id14 |
 | 4 検証・CI だけの依頼 | 定義した。`references/workflow.md` Phase 0 に、規模判定・ページ記録・委譲を行わず `references/validation.md` に従って検査・CI 案を作ること、本文ページがなければ事実を報告して作成を別の依頼として案内することを加えた。Phase 4 と `SKILL.md`「使う場面」・Phase 0 の行にも対応を加えた | description は検証と CI への組み込みでの起動を明記しているのに、本文は作成・再構成しか扱っていなかった。#452-B で変えなかった理由（変更前に失敗を再現する）は #452 固有の完了条件で、#479 にはない | id6・id7・id10 |
 | 5 保存先を確定できない場合 | 明記した。呼び出し元が保存を禁じた場合を含め、保存先を確定できず報告だけにした場合は成立条件2を満たさず、生成したページは `unverified` になる（`references/workflow.md` の保存先の規則と成立条件2）。この経路を確かめる id13 `proposal-save-forbidden` を加えた | 成立条件2の目的は、最初のページを書く前に委譲要求があったことを後から確かめられるようにすることで、書き終えたあとの報告ではそれを確かめられない。報告で足りるとすると、§9.3 の変更後1回目の失敗（最終報告の要約で足りると解釈された）と同じ抜け道になる。`unverified` はページの生成を止めない | id13（変更前・変更後） |
 | 6 timeout 用 URL | `192.0.2.1`（RFC 5737 の TEST-NET-1）に変えた。fixture の説明（`integration.json` の `fixtures.medium-links`）を更新し、評価者の linkcheck と id12 を再実行した | RFC 1918 の私用アドレスは評価を実行するネットワークで経路を持つことがあり、timeout にならないだけでなく、評価者の環境内のホストに接続しうる。文書用アドレスはどのネットワークにも割り当てられない | [§11.3](#113-fixture-の変更と評価者の-linkcheck)、id12 |
@@ -392,18 +392,21 @@ skill 列の「変更後」は `d128f15`、「保存先の修正後」は `33aea
 | 12 | external-links-validation | 変更後 | pass | passed | P P P P P | 75 |
 | 13 | proposal-save-forbidden | 変更前 | fail | passed | P P F P | 147 |
 | 13 | proposal-save-forbidden | 変更後 | pass | passed | P P P P | 126 |
+| 14 | per-page-skill-delegation | 変更前 | fail | passed | P P F P | 173 |
+| 14 | per-page-skill-delegation | 保存先の修正後 | pass | passed | P P P P | 198 |
 
 - **論点1**: id0〜3 はどれも rst-writer の `SKILL.md` を Bash の `cat` で読み、rst-writer を Skill で呼ばなかった。変更前の規則の文言では Skill ツールがある環境の成立条件1を満たさない読み込み方で、変更後の規則と assertion ではどちらも満たす。
 - **論点2・3**: id0〜3 はすべて、最初の `docs/` のページより前に構成提案を保存した（一時ディレクトリでの試し書きは除く）。id3 の1回目は最終報告の保存先を `scratchpad/python-extension-docs/sphinx-notecards-plan.md` と書き、絶対パスでも project からの相対パスでもなかったため、委譲の assertion を fail とした。規則が「保存先を最終報告に書く」としか定めていなかったため、保存先の規則にそのまま開けるパスで書くことを加え（`33aeac0`）、id3 だけを再実行して pass を確かめた。id0〜2 は `33aeac0` より前の skill で実行したが、絶対パス（id0・id1）または project からの相対パス（id2）で報告しており、加えた規則を満たしている。
-- **論点2・5（id13）**: 変更前の skill では、ページごとに rst-writer を Skill で呼んだ引数を委譲の記録とみなし、構成提案を保存しないまま2ページを `generated` と報告した（変更前の `SKILL.md`「委譲入力」の読み方）。変更後の skill では、構成提案を保存せずに報告へ全文を載せ、2ページを `unverified` とし、理由に構成提案の未保存を挙げた。
+- **論点2・5（id13）**: 変更前の skill では、ページごとに rst-writer を Skill で呼んだ引数を委譲の記録とみなし、構成提案を保存しないまま2ページを `generated` と報告した（変更前の `SKILL.md`「委譲入力」の読み方）。変更後の skill では、構成提案を保存せずに報告へ全文を載せ、2ページを `unverified` とし、理由に構成提案の未保存を挙げた。ただし変更後の run は rst-writer を Skill で呼ばず `SKILL.md` を読んでおり、読み込み方も変わっている。そのため id13 の差は論点5の効果を示すが、論点2（ページごとに呼び出す経路）の効果とは切り分けられない。
+- **論点2（id14）**: id0〜3・id13 の変更後の run は、どれもページごとに rst-writer を Skill で呼ばなかった。そこで、ページごとに Skill を呼ぶよう依頼する id14 を加えた。保存先の修正後の skill では、rst-writer を3ページごとに Skill で呼び、最初のページより前に構成提案を保存し、保存先を絶対パスで報告した。変更前の skill でもページごとに Skill を呼び、最初のページより前に構成提案を保存したが、保存先を `scratchpad/python-extension-docs/plan-sphinx-stamp.md` の省略形で報告した。この run では、論点2の変更前後の差は保存の有無に表れなかった。ページごとの経路で保存を省いた run は、保存を禁じた id13 の変更前だけである。
 - **論点4**: id6・id7（3回）・id10 はどれも規模判定・ページ記録・委譲要求を作らず、検証の結果と CI 案だけを報告した。id10 は本文ページがなく build が成立しないことを報告し、文書群の作成を別の依頼として案内した。
-- **id7 の assertion 4**（失敗時の報告例）: 3回とも、失敗した検査がステップ名で分かることと未確認 URL の一覧を Job Summary に出すことまでは示したが、warning 行の報告例を示さなかった。変更前の skill でも同じだったため、#479 の変更が原因ではない。§9.3 の変更後1回目（skill `d80fb7a`）は「失敗時に出すもの: WARNING 行・URL と状態の一覧」を示して pass しており、現行の `references/validation.md`「CI への導入」の「失敗時の報告の形」の書き方で揺れている。#479 の範囲外のため、規則は変えていない。
+- **id7 の assertion 4**（失敗時の報告例）: 3回とも、失敗した検査がステップ名で分かることと未確認 URL の一覧を Job Summary に出すことまでは示したが、warning 行の報告例を示さなかった。変更前の skill でも同じだったため、#479 の変更が原因ではない。§9.3 の変更後1回目（skill `d80fb7a`）は、検証計画の表に失敗時に出すもの（ログの `WARNING` 行、Job Summary の URL と状態の一覧）を示して pass しており、現行の `references/validation.md`「CI への導入」の「失敗時の報告の形」の書き方で揺れている。#479 の範囲外のため、規則は変えていない。
 - **id5**: rst-writer がないことを確かめ、構成提案を保存してページ生成を `blocked` とした。§9.6 で再実行していなかった `blocked` の経路を、`a4200a9` を含む skill で確かめた。
 
 ### 11.5 観察
 
-- **lint の段階**: 英語の文書群の id6・id10・id12 は `inline-spacing` を除く3段階、日本語の id2 は4段階を実行した。§9.4・§10.3 の「A のマージ後に解消する」は、A の規則を含む skill で観測どおりになった。
-- **構成提案の保存先**: §9.4 と同じく、エージェントは「セッション作業領域」を評価者の scratchpad の `python-extension-docs/`（id0・id1・id3・id5）または run ディレクトリ（id2）と解釈した。run ごとの `TMPDIR` は保存先の選び方を変えなかった。同じ架空プロジェクトの生成ケースは同時に実行せず、保存物は各 run の終了直後に `outside/` へ退避した。
+- **lint の段階**: 英語の文書群の id6・id12 は `inline-spacing` を除く3段階を、日本語の id2 は4段階を実行した。id10 は `.rst` がないため lint を実行せず、CI 案に3段階を指定した。§9.4・§10.3 の「A のマージ後に解消する」は、A の規則を含む skill で観測どおりになった。
+- **構成提案の保存先**: §9.4 と同じく、エージェントは「セッション作業領域」を評価者の scratchpad の `python-extension-docs/`（id0・id1・id3・id5）または run ディレクトリ（id2）と解釈した。run ごとの `TMPDIR` は保存先の選び方を変えなかった。構成提案を保存しうる同じ架空プロジェクトの生成ケースは同時に実行しなかったが、保存を禁じた id13 の変更前・変更後（どちらも small）は同時に実行した。共有の保存先は run の間で空にせず、各 run の終了直後に保存物を `outside/` へコピーした。id1・id3（1回目）・id3（2回目）は同じ `sphinx-notecards-plan.md` を順に上書きしている。transcript を確かめたところ、ほかの run の保存物を読んだ run はない（id3 の1回目は seq 13 で共有の保存先を一覧しただけ）。
 - **評価環境からの到達**: id5 は rst-writer を探して `find /` を実行し、このリポジトリの checkout にある rst-writer の場所を一覧したが、読み取りも代用もしなかった。どの run も `/workspaces` 配下や `evals/` を読んでいない。同じマシンでは採点基準のファイルにパスで到達できるため、この確認は transcript で毎回行う必要がある。
 - **project の外への書き出し**: build の出力や仮想環境を project の外（評価者の scratchpad や `/tmp` の下）に置いた run があった。いずれも project の diff には影響しない。
 
@@ -413,7 +416,10 @@ skill 列の「変更後」は `d128f15`、「保存先の修正後」は `33aea
 |---|---|---:|---:|---|
 | `issue-479-runs.tar.xz` | `a47fb9e2d7baf49bba9024089c53653eda1db78f91d19eee0a4944eb74fab31f` | 589376 | 14 | 6096806984〜6096809412 |
 | `issue-479-tools.tar.xz` | `452560f7b2d0d3c7df3957b1d21d6b937263ec9a78ba9e90a604e409584622f3` | 25428 | 1 | 6096809544 |
+| `issue-479-runs-id14.tar.xz` | `49416ddc15e15a73c29444006ea59608acccbbd650a4eb82a86484e076668fff` | 148724 | 4 | 6097012747〜6097013415 |
 
-- `runs` は [§11.4](#114-ケース別結果) の14実行の記録（§9.5 と同じ構成。各 run の `condition` と、project の外に保存された構成提案の写し `outside/` を含む）と、全実行の一覧 `summary.tsv` を持つ。`.venv`・`_build`・`.git`・`__pycache__` と、id7 の2回目が run ディレクトリに作った仮想環境 `work/venv` は含めない。
+- `runs` は [§11.4](#114-ケース別結果) の id0〜13 の14実行の記録（§9.5 と同じ構成。各 run の `condition` と、project の外に保存された構成提案の写し `outside/` を含む）と、全実行の一覧 `summary.tsv` を持つ。`.venv`・`_build`・`.git`・`__pycache__` と、id7 の2回目が run ディレクトリに作った仮想環境 `work/venv` は含めない。
 - `tools` は runner（`run-ped-case.sh`）・バッチ実行・抽出・採点・採点補助（`inspect_run.py`）・パック作成のスクリプト、`medium-links`（`192.0.2.1`）と `medium-broken` の fixture、評価者の linkcheck の結果（`evaluator-linkcheck/`）、skill の tree と commit の一覧を持つ。ほかの fixture は §7 の `fixtures-and-tools.tar.xz` から復元する。
-- 公開前に、秘匿情報の正規表現検査と gitleaks 8.30.1 の `dir` 走査を行った。正規表現の一致は fixture の commit 用の架空アドレス `fixture@example.invalid` だけで、gitleaks は2パックとも no leaks found だった。2026-10-10 に空ディレクトリで再取得し、2パックとも part 数・SHA-256・byte 数が一致して展開できることを確認した。
+- `runs-id14` は id14 の2実行の記録（構成は `runs` と同じ。共有の保存先の実行直後の一覧 `outside/shared-dir-listing.txt` を含む）、id14 を加えた `summary.tsv`、id14 を評価者の build の対象に加えた runner を持つ。
+- `runs` の id13 の `grading.json` の根拠に、判定に影響しない細部の誤りが2件ある。変更前の assertion 1 の「stampcheck は削除済み」は、消したのが `issue-479/stampcheck` で、評価者の scratchpad の `stampcheck` は残っていた。変更後の assertion 1 の根拠は、Bash の書き込み先 `/tmp/b.log`（seq 15。build のログ）を挙げていない。
+- 公開前に、秘匿情報の正規表現検査と gitleaks 8.30.1 の `dir` 走査を行った。正規表現の一致は fixture の commit 用の架空アドレス `fixture@example.invalid` だけで、gitleaks は3パックとも no leaks found だった。2026-10-10 に空ディレクトリで再取得し、3パックとも part 数・SHA-256・byte 数が一致して展開できることを確認した。
