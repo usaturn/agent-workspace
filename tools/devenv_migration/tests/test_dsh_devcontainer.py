@@ -700,7 +700,10 @@ exec /usr/bin/{patch_command_failure} "$@"
 
 
 def test_readme_migration_keeps_existing_content_on_repeated_application(tmp_path: Path) -> None:
-    managed = "# BEGIN agent-workspace managed provider config\n- id: llm-commandcode\n# END agent-workspace managed provider config\n"
+    managed = (
+        "# BEGIN agent-workspace managed provider config\n- id: llm-commandcode\n"
+        "# END agent-workspace managed provider config\n"
+    )
     for index, existing in enumerate(("- id: user-entry\n  config: {}\n", managed, "# keep me\n", "# keep me")):
         case_dir = tmp_path / f"case-{index}"
         case_dir.mkdir()
