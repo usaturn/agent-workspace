@@ -14,11 +14,14 @@ venv の無い worktree で検証コマンド（`uv run --project tools/devenv .
   `uv run` が spawn するコマンドが、漏れた venv bin から解決されてしまい
   「venv 無し環境」の失敗（C-M1 相当）を再現できない。相対パスと空の
   エントリは、子の cwd で指す先が変わるため判定せずに残す
+- `uv` 自体は、絞る前の呼び出し元の `PATH` で絶対パスに解決してから起動する。
+  `uv` が venv の `bin` にしか無くても、上の除去で見失わない
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -46,9 +49,15 @@ def offline_uv_env(*, cache_dir: Path, base: Mapping[str, str] | None = None) ->
 
 
 def run_uv_offline(argv: Sequence[str], *, cwd: Path, cache_dir: Path) -> subprocess.CompletedProcess[str]:
-    """`uv` に `argv` を渡して `cwd` でオフライン実行し、結果をそのまま返す。"""
+    """`uv` に `argv` を渡して `cwd` でオフライン実行し、結果をそのまま返す。
+
+    `uv` は呼び出し元の `PATH` で解決する。見つからなければ `FileNotFoundError` を送出する。
+    """
+    uv = shutil.which("uv")
+    if uv is None:
+        raise FileNotFoundError("uv is not on PATH")
     return subprocess.run(
-        ["uv", *argv],
+        [uv, *argv],
         cwd=cwd,
         env=offline_uv_env(cache_dir=cache_dir),
         check=False,

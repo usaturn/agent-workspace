@@ -9,6 +9,7 @@ pytest` を実行すると、uv は空の `.venv` を作ったあと `Failed to 
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import venv
 from pathlib import Path
@@ -120,3 +121,25 @@ def test_uv_run_without_no_sync_fails_on_download_offline(tmp_path: Path) -> Non
 
     assert result.returncode != 0
     assert "Failed to download" in result.stderr or "Failed to spawn" in result.stderr
+
+
+def test_run_uv_offline_runs_uv_found_only_in_a_venv_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`uv` が venv の bin にしか無い PATH でも起動する。venv の bin は子の PATH から除くので、
+    `uv` は絞る前の PATH で解決する（#633）。"""
+    real_uv = shutil.which("uv")
+    assert real_uv is not None
+    uv_bin = _make_venv(tmp_path / "uv-venv")
+    (uv_bin / "uv").symlink_to(real_uv)
+    monkeypatch.setenv("PATH", str(uv_bin))
+
+    result = run_uv_offline(("--version",), cwd=tmp_path, cache_dir=tmp_path / "uv-cache")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("uv ")
+
+
+def test_run_uv_offline_raises_when_uv_is_not_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    with pytest.raises(FileNotFoundError):
+        run_uv_offline(("--version",), cwd=tmp_path, cache_dir=tmp_path / "uv-cache")
