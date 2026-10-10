@@ -9,7 +9,7 @@
 - 操作先（Issue・worktree・検証・PR）は、変更するファイルを持つリポジトリで決める。ワークスペース自身（`.agents/`・`.claude/`・`.devin/`・`.codex/`・`.pi/`・`.cursor/`・`tools/`・`scripts/`・`.devcontainer/`・`projects.toml` 等）は `projects.toml` の `[workspace]`、各アプリは `[projects.<name>]` に登録したリポジトリが操作先
 - 作業する場所の登録先は、`repository-ownership` の route check（`python -m tools.workspace which <path>`）で決める。一覧に無い origin なら作業を始めない。手順と誤ルーティングの症状は `.agents/skills/repository-ownership/SKILL.md`（Claude は `.claude/skills/repository-ownership`）に定義する
 - 登録先がプロジェクトなら、作業の前に `.agents/projects/<name>.md` を読む
-- 親での通常 commit に `public` の gitlink を stage しない。gitlink の更新は明示された checkpoint commit だけが明示パス指定で行う
+- プロジェクトは `projects.toml` の `path`（既定は `projects/<name>`）に通常の clone として置く（`projects/` は gitignore）。clone が無ければ `uv run --project tools/devenv --locked python -m tools.workspace prepare <name>` で clone する
 
 ## 基本方針
 
@@ -140,7 +140,7 @@ uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml to
 
 ## 編集前の確認（必須）
 - `git status --porcelain` と `git worktree list` を確認する
-- ワークスペースの main worktree（`/workspaces/maatlog` 直下。detached HEAD の origin/main チェックアウト）と、登録された clone（段階 1 の間は `public/`）では編集しない。編集は、対象の登録先の `origin/main` から作った worktree で行う
+- ワークスペースの main worktree（`/workspaces/maatlog` 直下。detached HEAD の origin/main チェックアウト）と、登録された clone（既定は `projects/<name>`）では編集しない。編集は、対象の登録先の `origin/main` から作った worktree で行う
 - 修正は必ず対象リポジトリの `origin/main` 最新から superpowers:using-git-worktrees で worktree を作り、PRまで行う(ユーザの指示なしに commit しないの **例外** である)
 
 ### 静的 lint の自動修正
@@ -166,7 +166,7 @@ uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml to
 - controller は `monitoring-long-tasks` の終了条件が成立するまでターンを保持し、stall ポーリングを担当する。完了通知は harness の終了コード付きプロセス終了通知を指し、成果物やサブエージェントの結果通知とは区別する。これは対象停止の判定材料であり、対象の実行中にターンを終える根拠にしない。ただし `monitoring-long-tasks` の「事前宣言した打ち切り」の対象に限り、宣言した条件で止めてよく、停止確認不能のときは対象・停止状態・残存パスを報告してターンを終えてよい。`TaskOutput(block=true)` の raw dump は読まず、途中経過は出力ファイルを必要な範囲だけ読む
 - 各担当は着手から成果提出までの所要時間と主要 Task 別の内訳を作業報告に記録する
 - Plan の各 Task に、テストの要否と理由を書く。要否は「テストの採用基準」で決め、テストを書かない Task には代わりの確認を書く
-- Plan に「受け入れ基準」節を設け、動作環境・受け付けるべき実入力・防御範囲の 3 つを書く。動作環境の例は `public` gitlink が `+` の親 checkout、`.venv` の無い worktree、`.devcontainer/agent-runner.toml` の既定の役割割り当て。実入力の例は改行や非 ASCII を含む複数行の自由記述。防御範囲には、対象にする条件と、対象にしない反例・設定の両方を書く。実行して確かめられる条件は実装の前にテストにし、実環境の形をした共有 fixture は `tools/test_support` を使う
+- Plan に「受け入れ基準」節を設け、動作環境・受け付けるべき実入力・防御範囲の 3 つを書く。動作環境の例は登録された clone（`projects/<name>`）がまだ無いワークスペースの main worktree、`.venv` の無い worktree、`.devcontainer/agent-runner.toml` の既定の役割割り当て。実入力の例は改行や非 ASCII を含む複数行の自由記述。防御範囲には、対象にする条件と、対象にしない反例・設定の両方を書く。実行して確かめられる条件は実装の前にテストにし、実環境の形をした共有 fixture は `tools/test_support` を使う
 - 実装担当とタスクレビュー担当の brief には同じ受け入れ基準を写し、レビュー担当にだけ計画全体や Spec を追加で渡して基準をずらさない。タスクレビューは、実装が brief の指定どおりかだけでなく、指定された文言・条件そのものが受け入れ基準の意図に合っているかも照合する
 - 防御範囲の外の反例や Plan の文面と食い違う指摘は、修正ループに入れる前に controller が Plan の文面と突き合わせて裁定し、採否と理由を ledger に記録する
 - controller はレビュアーの指摘を原文のまま実装担当へ渡し、要約・言い換え・修正手段の指定を書き足さない

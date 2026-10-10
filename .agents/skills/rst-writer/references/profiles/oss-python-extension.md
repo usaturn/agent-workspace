@@ -10,7 +10,7 @@ role・directive の選択条件と fallback は [Sphinx semantic markup](../sph
 
 - 入力は共通の6つ。OSS では `document_type` / `target_path` / `language` が必須で、`audience` / `package_name` は任意である。必須値の欠落・空値・未知値・明示値同士の矛盾は、入力仕様の停止条件に従い書き込み前に報告する。追加の呼び出しパラメータは作らない。
 - Sphinx 9.1.0 以上を前提とし、版による記法の分岐はしない。前提を満たさない project は下記「環境の確認順」で停止する。
-- 対象は呼び出し側が指定した project/cwd と `target_path` から確定する。相対パスはその project/cwd 基準で解決し、MaatLog の `public/` や `docs_draft/` へ読み替えない。
+- 対象は呼び出し側が指定した project/cwd と `target_path` から確定する。相対パスはその project/cwd 基準で解決し、MaatLog の clone（`projects/maatlog`）や `docs_draft/` へ読み替えない。
 - 既存ページの編集では対象を先に読み、依頼範囲外の本文・ラベル・コメントを保持する。
 
 ## 書き込み先と副作用の境界

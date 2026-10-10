@@ -49,7 +49,7 @@ Git 管理外の root では `git status` に頼らず、予定する作成・li
 作業前の状態を確認・記録できない場合は実行前に停止し、未検証として報告する。
 
 1. 確定した言語・種別・対象パスに従って作成または編集する。
-   MaatLog の新規・出力先省略時の draft は選択した **親 checkout** の `docs_draft/`、明示された既存アプリ文書は選択した **公開 checkout** に置く。
+   MaatLog の新規・出力先省略時の draft は選択した **親 checkout** の `docs_draft/`、明示された既存アプリ文書は選択した **プロジェクトの checkout** に置く。
    OSS は指定 `target_path` の1ファイルだけを変更し、toctree・設定・依存・glossary を便乗編集しない。
 2. MaatLog では本文の全出現の専門用語をマークし、選択した **公開 checkout** の既存 `docs/glossary.rst` と照合する。
    今回本文で使った未定義語だけ既存用語集へ追記する。OSS にはこの副作用を持ち込まない。

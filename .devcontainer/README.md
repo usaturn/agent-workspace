@@ -4,9 +4,11 @@
 実ファイルとして管理する。環境構築に旧 `devenv` サブモジュールや
 `setup.sh` は使用しない。
 
-公開用リポジトリは `public/` サブモジュールに置く。`public/` はアプリ本体の
-チェックアウトであり、`install_beforehand.bash` はこの checkout の locked な
-依存を使って Playwright を導入する。`public/` を通常の開発作業ツリーにはしない。
+開発するリポジトリ（アプリ本体の `usaturn/maatlog` など）は `projects.toml` に登録し、
+`projects/<name>/` に通常の clone として置く（`projects/` は gitignore）。
+`install_beforehand.bash` は最後の手順で、一覧の各プロジェクトを clone し、clone の
+root で `setup`（MaatLog では、clone の locked な依存を使った Playwright の導入）を実行する。
+登録された clone を通常の開発作業ツリーにはしない（作業は clone から作った worktree で行う）。
 
 `postCreateCommand` は `/bin/bash .devcontainer/install_beforehand.bash` である。
 `.devcontainer/` を変更した場合は Dev Containers: Rebuild Container を実行する。
@@ -15,7 +17,7 @@ Herdr の復元手順は `.devcontainer/docs/herdr-session-cwd-restore.md` を�
 ## uv の Python 実行環境（#561）
 
 通常の開発・検証では、uv で使う・入れる Python を **3.14 以上**に揃える。
-`public/pyproject.toml` と `tools/devenv/pyproject.toml` の要件も
+`projects/maatlog/pyproject.toml` と `tools/devenv/pyproject.toml` の要件も
 `requires-python = ">=3.14"` である。PR レビュー helper は Python 3.14 の
 構文を使うため、旧版で起動すると処理を始める前に SyntaxError になる。
 
@@ -119,22 +121,65 @@ uv の仕様は [Python versions](https://docs.astral.sh/uv/concepts/python-vers
 これらの変数を通常のシェルへ export しない。互換性確認に使う旧版で
 リポジトリの helper を実行せず、確認が済んだら通常の 3.14 以上へ戻る。
 
-## `public/` checkout の検査と復旧
+## プロジェクトの準備（`prepare`）
 
-`install_beforehand.bash` は初期化の早い段階で `public/` submodule を検査する。
-未初期化なら `git submodule update --init public` で親の gitlink が指すコミットを
-checkout し、clean であることと `pyproject.toml` / `uv.lock` の存在を確認する。
-clean な checkout の HEAD が gitlink と異なる場合は警告に留め、その checkout を
-そのまま使う（公開 `main` の方が進んでいる通常状態を許容するため）。
+`install_beforehand.bash` の最後の手順「Preparing the projects (clone and setup)」は、
+`uv run --project tools/devenv --locked python -m tools.workspace prepare` を実行する。
+一覧（`projects.toml`）の各プロジェクトについて、次のように扱う。
 
-`public/` が dirty な場合、または中身のある未初期化ディレクトリの場合は
-ERROR で停止し、既存の内容を上書きしない。次で利用者が状態を調べて解消する。
+- `path`（既定は `projects/<name>`）が無い、または空のディレクトリなら、
+  `https://github.com/<repo>.git` を clone し、`origin/HEAD` の detached HEAD にして
+  local の branch を消す
+- 同じリポジトリの clean な clone があれば、fetch も checkout もせずにそのまま使う
+- origin が違う、未コミットの変更がある、clone ではないファイルがある場合は、
+  警告して触らない（setup も実行しない）
+- clone・setup に使える場合は、clone の root で `setup` の argv を順に実行する
 
-```bash
-git -C public status --short
-```
+1 件が失敗しても残りのプロジェクトは続け、最後に失敗した登録先をまとめて報告して
+ERROR で止まる。結果は標準出力の JSON（`name`・`path`・`state`・`detail`）に出る。
+何度実行しても同じ結果になるので、Dev Container の外や、警告を解消した後に、
+同じコマンドを手で実行してよい。プロジェクトを指定するときは名前を足す
+（`... prepare maatlog`）。
 
 スクリプト側には force / reset / clean の経路を用意しない。
+
+## 旧 `public/` の撤去（段階 2、#628）
+
+`public/` submodule を使っていた main worktree を新しい `origin/main` へ checkout すると、
+`public/`（gitfile）・`.git/modules/public`・`.git/config` の `submodule.public` が残る。
+`/public/` は gitignore してあるので、親の `git status` には出ない。main worktree を手で
+更新するときは、利用者設定の `submodule.recurse` で中身を消されないよう、次のように
+`--no-recurse-submodules` を付ける。
+
+```bash
+git fetch origin && git checkout --no-recurse-submodules --detach origin/main
+```
+
+`install_beforehand.bash` は `prepare` の前に、次をすべて満たす場合だけ `public/` と
+その git ディレクトリと `submodule.public` の設定を消す。満たさない場合は理由を
+`WARN` で出して残す。
+
+- ワークスペースの index に `public` の gitlink が無い
+- `public/` が自分の checkout の root である（空のディレクトリならそれだけを消す）
+- `public` から作った worktree が無い
+- 未コミットの変更（untracked を含む）と stash が無い
+- どの remote-tracking branch にも無い commit（未 push の commit）が無い
+- ignore の規則に一致したパスが、作り直せるもの（`.venv`・`__pycache__`・`.ruff_cache`・
+  `.pytest_cache`・`node_modules` を含むもの）だけである
+
+旧配置のレビュー結果（`public/reviews/`）や `public/docs_draft/` があると残る。利用者が
+次で中身を確かめ、必要なファイルを退避してから手で消す。
+
+```bash
+git -C public worktree list
+git -C public status --short --untracked-files=all
+git -C public stash list
+git -C public rev-list HEAD --branches --tags --not --remotes
+git -C public status --porcelain --ignored=matching --untracked-files=normal
+# 中身を確かめ、必要なファイルを退避した後で、ワークスペースの root で実行する
+rm -rf -- public .git/modules/public
+git config --remove-section submodule.public
+```
 
 この変更を含むコンテナの実 rebuild は `Dev Containers: Rebuild Container` で
 人間が行い、実施者・日時・結果は H の受け入れ証跡へ記録する。
@@ -339,8 +384,8 @@ PR レビューは agent-runner と `pr-review`、修正ループは `pr-review-
 
 ## エージェント向けツールの導入
 
-`install_beforehand.bash` は Claude Code のプラグインと Playwright chromium を
-導入する。Dev Container を使う限り手動実行は不要で、リビルド時も自動で再実行される。
+`install_beforehand.bash` は Claude Code のプラグインを導入し、プロジェクトの準備
+（`prepare`。MaatLog では Playwright chromium の導入）を行う。Dev Container を使う限り手動実行は不要で、リビルド時も自動で再実行される。
 
 Dev Container を使わないローカル環境のみ、以下を手動で順に実行する。
 
@@ -348,7 +393,7 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 2. `claude plugin install example-skills@anthropic-agent-skills`
 3. `claude plugin install web-quality-skills@addy-web-quality-skills`
 4. `claude plugin install ripgrep@alberto-marketplace`
-5. `cd public && uv run --locked playwright install --with-deps chromium`
+5. `uv run --project tools/devenv --locked python -m tools.workspace prepare maatlog`
 6. `mkdir -p ~/.pi/agent && cp .devcontainer/pi-models.json ~/.pi/agent/models.json`
 7. `mkdir -p ~/.local/bin && install -m 0755 .devcontainer/pigo ~/.local/bin/pigo`
 8. `install -m 0755 .devcontainer/pigod ~/.local/bin/pigod`

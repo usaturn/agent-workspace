@@ -7,5 +7,4 @@ alwaysApply: true
 
 - 操作先（Issue・worktree・検証・PR）は、`projects.toml` に登録したリポジトリで決める。ワークスペース自身は `[workspace]`、各アプリは `[projects.<name>]`
 - 作業する場所の登録先は `repository-ownership` の route check（`python -m tools.workspace which <path>`）で決め、一覧に無い origin なら作業を始めない。登録先がプロジェクトなら `.agents/projects/<name>.md` を読む
-- 親での通常 commit に `public` の gitlink を stage しない
 - 手順は `.agents/skills/repository-ownership/SKILL.md` に定義する

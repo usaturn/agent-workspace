@@ -1,14 +1,14 @@
 # MaatLog development workspace
 
-このリポジトリ (`usaturn/maatlog-poc`) は Dev Container、開発環境、エージェント設定を管理します。MaatLog アプリ本体は `public/` submodule の [`usaturn/maatlog`](https://github.com/usaturn/maatlog) で管理します。
+このリポジトリ (`usaturn/maatlog-poc`) は Dev Container、開発環境、エージェント設定を管理します。開発するリポジトリ（MaatLog アプリ本体の [`usaturn/maatlog`](https://github.com/usaturn/maatlog) など）は `projects.toml` に登録し、`projects/<name>` に通常の clone として置きます（`projects/` は git に無視されます）。
 
-アプリの Issue、worktree、変更、検証、PR は公開リポジトリで行ってください。親リポジトリの変更は開発環境とエージェント設定に限定します。
+プロジェクトの Issue、worktree、変更、検証、PR はそのリポジトリで行ってください。このリポジトリの変更は開発環境とエージェント設定に限定します。
+
+Dev Container の作成時に、一覧のプロジェクトの clone と準備（`setup`）が行われます。手で行う場合は次を実行します。
 
 ```sh
-git submodule update --init public
+uv run --project tools/devenv --locked python -m tools.workspace prepare
 ./scripts/ci/verify-devenv.sh
 ```
 
-親の検証入口は `verify-devenv.sh` です。アプリの検証は公開リポジトリの clean checkout で `./scripts/ci/verify.sh full` を実行します。
-
-`public` の gitlink は検証済み公開 main への明示的な checkpoint で更新します。通常のアプリ変更ごとには自動で stage しません。
+このリポジトリの検証入口は `verify-devenv.sh` です。プロジェクトの検証は、そのリポジトリの clean checkout で `projects.toml` の `verify`（MaatLog は `./scripts/ci/verify.sh full` など）を実行します。

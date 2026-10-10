@@ -50,27 +50,24 @@ OSS の停止時は MaatLog のリソースを読み込んで代替生成しな�
 | 内部名 | 意味 |
 |---|---|
 | `ENV_ROOT` | スキルを所有する親 `usaturn/maatlog-poc` の選択済み checkout |
-| `APP_ROOT` | 公開アプリ `usaturn/maatlog` の選択済み checkout。通常は `ENV_ROOT/public` |
+| `APP_ROOT` | `maatlog` プロジェクトの選択済み checkout。通常は repository-ownership の `project_clone maatlog` の結果（既定は `ENV_ROOT/projects/maatlog`）か、そこから作った worktree |
 | `LINT_PROJECT` | profile が選ぶ検査用 Python project。MaatLog では `APP_ROOT` |
 
 呼び出し元が選択した checkout とスキルの配置元から `ENV_ROOT` を確認する。
-作業中の公開アプリ worktree が明示されていれば、それを `APP_ROOT` とする。
-共有 main checkout や共有 `public/` へ置き換えない。
+作業中のプロジェクトの worktree が明示されていれば、それを `APP_ROOT` とする。
+共有 main checkout や登録された clone そのものへ置き換えない。
 
-親 cwd から呼ばれた場合も、書く前に読み取り専用で次を確認する。
+親 cwd から呼ばれた場合も、書く前に読み取り専用で、repository-ownership の route check（`TOOL_ROOT` は `ENV_ROOT`）で次を確認する。
 
 ```sh
-git -C "$ENV_ROOT" rev-parse --show-toplevel
-git -C "$ENV_ROOT" remote get-url origin
-git -C "$ENV_ROOT" config -f .gitmodules --get submodule.public.url
-git -C "$APP_ROOT" rev-parse --show-toplevel
-git -C "$APP_ROOT" remote get-url origin
+route_of "$ENV_ROOT" | jq -r '.kind, .checkout'
+route_of "$APP_ROOT" | jq -r '.kind, .name, .checkout'
 ```
 
-- 親 origin は `usaturn/maatlog-poc`、公開 origin は親 `.gitmodules` の `usaturn/maatlog` URL と一致すること。
-- `APP_ROOT` の top-level はその公開 checkout 自身であること。
-  空の `public/` 内で top-level が親を返す場合は未初期化である。ディレクトリがあるだけでは足りない。
-- 外部の公開 worktree は選択元の公開 repository と Git の系統（共通 Git directory または履歴）と origin を照合する。
+- `ENV_ROOT` の `kind` は `workspace`、`checkout` は `ENV_ROOT` 自身であること。
+- `APP_ROOT` の `kind` は `project`、`name` は `maatlog`、`checkout` は `APP_ROOT` 自身であること。
+  登録された clone が無い場合は、`project_clone maatlog` の案内（`python -m tools.workspace prepare maatlog`）を返す。ディレクトリがあるだけでは足りない。
+- 外部のプロジェクトの worktree も、origin で同じリポジトリと判定されること（`route_of` は origin で判定する）。
 - `APP_ROOT/pyproject.toml` と `APP_ROOT/docs/glossary.rst` が存在すること。
   未初期化、origin 不一致、project/用語集欠落なら、その事実と必要な修復を返す。
   親 project や親 `docs/glossary.rst` への代替、依存追加による埋め合わせはしない。
@@ -84,7 +81,7 @@ git -C "$APP_ROOT" remote get-url origin
 | 明示された環境文書の追記・修正 | 選択した親 checkout 内の指定ファイル |
 | 新規で `target_path` 明示 | 明示の目的と repository の所有関係に整合する指定先 |
 
-相対 `target_path` は依頼元が明示した project/cwd を基準に解決し、勝手に `public/` を足さない。
+相対 `target_path` は依頼元が明示した project/cwd を基準に解決し、勝手に clone のパスを足さない。
 解決した絶対パス、所属 repository、cwd、`ENV_ROOT` / `APP_ROOT` / `LINT_PROJECT` を記録する。
 symlink は実体の行き先まで確認する。所属先が不明、別 repository へ出る、候補が複数、または「既存編集」の対象が不存在なら、書く前に確認する。
 親 `docs/` を旧アプリ文書の出力先として復活させない。
