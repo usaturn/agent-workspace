@@ -131,3 +131,10 @@ def test_missing_file_or_registry_outside_git_is_an_error(tmp_path: Path) -> Non
     (outside / "projects.toml").write_text(VALID, encoding="utf-8")
     with pytest.raises(WorkspaceError):
         load_registry(outside / "projects.toml")
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "shift_jis"])
+def test_non_utf8_registry_is_an_error(repo: Path, encoding: str) -> None:
+    (repo / "projects.toml").write_bytes(VALID.replace("maatlog", "日本語").encode(encoding))
+    with pytest.raises(WorkspaceError):
+        load_registry(repo / "projects.toml")

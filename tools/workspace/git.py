@@ -13,7 +13,7 @@ _GITHUB_URL = re.compile(
 
 
 def run_git(cwd: Path, *args: str) -> str:
-    result = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+    result = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, errors="replace")
     if result.returncode:
         raise WorkspaceError(f"git {' '.join(args)} に失敗した（{cwd}）: {result.stderr.strip()}")
     return result.stdout.strip()
@@ -38,7 +38,10 @@ def origin_url(checkout: Path) -> str:
     insteadOf で向けた checkout でも、設定した GitHub の URL で登録先を判定できる。
     """
     result = subprocess.run(
-        ["git", "-C", str(checkout), "config", "--get", "remote.origin.url"], capture_output=True, text=True
+        ["git", "-C", str(checkout), "config", "--get", "remote.origin.url"],
+        capture_output=True,
+        text=True,
+        errors="replace",
     )
     if result.returncode or not result.stdout.strip():
         raise WorkspaceError(f"origin が設定されていない: {checkout}")

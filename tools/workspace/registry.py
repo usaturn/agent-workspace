@@ -128,6 +128,8 @@ def load_registry(path: Path | None = None) -> Registry:
     source = (DEFAULT_REGISTRY if path is None else path).resolve()
     try:
         text = source.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise WorkspaceError(f"projects.toml を UTF-8 として読めない: {source}") from exc
     except OSError as exc:
         raise WorkspaceError(f"projects.toml を読めない: {source}") from exc
     parsed = parse_registry(text)
