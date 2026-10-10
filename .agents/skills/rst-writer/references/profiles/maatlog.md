@@ -1,6 +1,6 @@
 # MaatLog profile
 
-`profile=maatlog`（省略時の既定）に適用する。
+`profile=maatlog`（MaatLog の `.agents/projects/maatlog.md` が指定する既定）に適用する。
 RST 構造と `language` に応じた段階の lint は [共通 guide](../rst-core-style-guide.md)、入力と root 解決は [入力仕様](../profile-interface.md) を読む。
 
 ## 言語と文書構造
