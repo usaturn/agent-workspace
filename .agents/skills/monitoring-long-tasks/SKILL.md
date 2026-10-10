@@ -36,7 +36,7 @@ worker に実質進捗を報告させるときは、次の JSONL を進捗ファ
 
 ## 事前宣言した打ち切り
 
-生存中の worker を停止しないというルールの例外である。起動前に宣言を記録した worker だけを、宣言した条件で止めてよい。宣言が無い・欠けている worker は、従来どおり stall を報告して残す。
+生存中の worker を停止しないというルールの例外である。起動前に宣言を記録した worker だけを、宣言した条件で止めてよい。宣言が無い・欠けている worker は、従来どおり stall を報告して残す。起動した後に宣言を書き足して止める対象にはしない。
 
 対象にしてよい worker:
 
@@ -91,6 +91,7 @@ task_watch stop --state-dir "$SESSION/watch-eval-1"     # 方針を変えると�
 ```
 
 - `--stop` は必須。`none` は監視だけでシグナルを送らない（停止の判定は `hold` になる）。`INT`・`TERM` は、宣言したシグナルを対象の process group に送る
+- 同じ失敗の上限は `--max-repeated-failures`（同じ signature の失敗の回数。既定 2 は「再試行 1 回まで」に当たる）で宣言する。無進捗の打ち切りは `--no-progress-seconds`、予約枠は `--reserve-seconds` で、どちらも省略すれば判定に使わない
 - agent_runner を対象にするときは `--stop INT` にし、`--escalate-kill` を付けない。runner は SIGINT で子孫を止めて結果を保存するが、SIGKILL はその処理を壊す。止めた後は runner の result.json の各 attempt の `stop_confirmed` も確認する
 - `--state-dir` は存在しないパスにする（watcher が作る）。中に `declaration.json`・`status.json`・`events.jsonl`・`final.json`・`finalize.requested`・`target.stdout.log`・`target.stderr.log` ができる
 - `run` の終了コード: 0 = `completed`、1 = 完了していない（`stopped`・`exited_incomplete`）、2 = 入力の誤り、3 = `hold`（停止を確認できない、または停止を宣言していない）。終了時に `final.json` と同じ内容を標準出力にも出す
