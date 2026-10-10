@@ -22,6 +22,7 @@ from tools.agent_runner.workspace import (
     resolve_revision,
     snapshot_checkouts,
 )
+from tools.test_support.repos import SubmoduleState, create_parent_repo
 
 
 def git(repository: Path, *args: str) -> str:
@@ -182,21 +183,13 @@ def test_audit_does_not_follow_symlink_ancestors(repository: Path, tmp_path: Pat
 
 
 # Initialized submodule working files remain tracked/nonignored checkout content.
-def test_audit_detects_submodule_dirty_content(repository: Path, tmp_path: Path) -> None:
-    subrepo = tmp_path / "subrepo"
-    subrepo.mkdir()
-    git(subrepo, "init", "-q")
-    git(subrepo, "config", "user.name", "Test")
-    git(subrepo, "config", "user.email", "test@example.invalid")
-    (subrepo / "tracked.txt").write_text("initial")
-    git(subrepo, "add", ".")
-    git(subrepo, "commit", "-qm", "initial")
-    git(repository, "-c", "protocol.file.allow=always", "submodule", "add", str(subrepo), "sub")
-    git(repository, "commit", "-qm", "submodule")
-    (repository / "sub" / "tracked.txt").write_text("already dirty")
-    before = snapshot_checkouts(repository)
-    (repository / "sub" / "tracked.txt").write_text("dirty edit")
-    assert changed_checkouts(before) == [str(repository)]
+def test_audit_detects_submodule_dirty_content(tmp_path: Path) -> None:
+    parent = create_parent_repo(tmp_path / "parent", submodule_state=SubmoduleState.PINNED)
+    tracked = parent.root / "public" / "README.md"
+    tracked.write_text("already dirty")
+    before = snapshot_checkouts(parent.root)
+    tracked.write_text("dirty edit")
+    assert changed_checkouts(before) == [str(parent.root)]
 
 
 @pytest.mark.parametrize("kind", ["prunable", "locked", "broken_gitdir", "regular_file", "unreadable"])
