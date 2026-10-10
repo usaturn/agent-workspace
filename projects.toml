@@ -9,8 +9,8 @@ ci_required = false
 
 [projects.maatlog]
 repo = "usaturn/maatlog"
-# 段階 2（#628）で submodule をやめるまでは public/ を使う
-path = "public"
 verify = "./scripts/ci/verify.sh"
 ci_required = true
 release = true
+# Dev Container の作成時（python -m tools.workspace prepare）に、clone の root で順に実行する
+setup = [["uv", "run", "--locked", "playwright", "install", "--with-deps", "chromium"]]
