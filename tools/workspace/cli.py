@@ -1,4 +1,7 @@
-"""python -m tools.workspace [--registry PATH] {list,which PATH,show KEY}。成功は JSON と終了コード 0、失敗は 2。"""
+"""python -m tools.workspace [--registry PATH] {list,which PATH,show KEY,prepare [NAME ...]}。
+
+成功は JSON と終了コード 0、失敗は 2。prepare は、失敗した登録先があれば要約の JSON を出したうえで終了コード 2 にする。
+"""
 
 import argparse
 import json
@@ -8,6 +11,7 @@ from pathlib import Path
 
 from tools.workspace.errors import WorkspaceError
 from tools.workspace.locate import which
+from tools.workspace.prepare import prepare_projects
 from tools.workspace.registry import load_registry
 
 
@@ -20,6 +24,8 @@ def _parser() -> argparse.ArgumentParser:
     which_parser.add_argument("path", type=Path)
     show_parser = commands.add_parser("show", help="名前か owner/repo の登録先")
     show_parser.add_argument("key")
+    prepare_parser = commands.add_parser("prepare", help="プロジェクトの clone を用意し、setup を実行する")
+    prepare_parser.add_argument("names", nargs="*", metavar="NAME", help="プロジェクトの名前（既定はすべて）")
     return parser
 
 
@@ -28,6 +34,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         registry = load_registry(args.registry)
         payload: object
+        if args.command == "prepare":
+            outcomes = prepare_projects(registry, args.names or None)
+            print(json.dumps([outcome.to_json() for outcome in outcomes], ensure_ascii=False))
+            failed = [outcome.name for outcome in outcomes if outcome.state == "failed"]
+            if failed:
+                print(f"workspace: prepare: 失敗した登録先: {', '.join(failed)}", file=sys.stderr)
+                return 2
+            return 0
         if args.command == "list":
             payload = [entry.to_json() for entry in registry.entries]
         elif args.command == "which":
