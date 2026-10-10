@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from tools.test_support.repos import SubmoduleState, create_parent_repo
+
 SCRIPT = Path(__file__).resolve().parents[1] / "review_target.py"
 SPEC = importlib.util.spec_from_file_location("review_target", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
@@ -18,6 +20,7 @@ target = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(target)
 
 PARENT_ORIGIN = "https://github.com/usaturn/maatlog-poc.git"
+PUBLIC_URL = "https://github.com/usaturn/maatlog.git"
 
 
 def git(repo: Path, *args: str) -> str:
@@ -330,37 +333,24 @@ def test_require_parent_root_rejects_linked_worktree(tmp_path: Path) -> None:
 # Git 操作の対象
 
 
-def add_submodule(parent: Path, tmp_path: Path, url: str, *, origin: str | None = None) -> Path:
-    source = make_repo(tmp_path / "public-source")
-    (source / "README.md").write_text("public\n", encoding="utf-8")
-    git(source, "add", "README.md")
-    git(source, "commit", "-m", "public")
-    subprocess.run(
-        [
-            "git",
-            "-C",
-            str(parent),
-            "-c",
-            "protocol.file.allow=always",
-            "submodule",
-            "add",
-            "-q",
-            str(source),
-            "public",
-        ],
-        check=True,
-        capture_output=True,
-    )
-    git(parent, "config", "-f", ".gitmodules", "submodule.public.url", url)
-    git(parent / "public", "config", "remote.origin.url", origin or url)
-    git(parent, "add", ".gitmodules", "public")
-    git(parent, "commit", "-m", "public")
-    return parent / "public"
+def make_parent_with_public(tmp_path: Path, *, public_origin: str = PUBLIC_URL) -> tuple[Path, Path]:
+    """共有 fixture の親 checkout に、実環境と同じ GitHub の URL と ``/reviews/`` の ignore を設定する。
+
+    URL は設定値だけを書き換え、fetch はしない（共有 fixture の remote はローカルパス）。
+    ``public_origin`` で public の origin だけを ``.gitmodules`` と食い違わせられる。
+    """
+    parent = create_parent_repo(tmp_path / "repos", submodule_state=SubmoduleState.PINNED).root
+    (parent / ".gitignore").write_text("/reviews/\n", encoding="utf-8")
+    git(parent, "config", "remote.origin.url", PARENT_ORIGIN)
+    git(parent, "config", "-f", ".gitmodules", "submodule.public.url", PUBLIC_URL)
+    git(parent / "public", "config", "remote.origin.url", public_origin)
+    git(parent, "add", ".gitignore", ".gitmodules")
+    git(parent, "commit", "-m", "github urls")
+    return parent, parent / "public"
 
 
 def test_target_checkout_uses_parent_and_registered_submodule(tmp_path: Path) -> None:
-    parent = make_parent(tmp_path / "parent")
-    public = add_submodule(parent, tmp_path, "https://github.com/usaturn/maatlog.git")
+    parent, public = make_parent_with_public(tmp_path)
 
     assert target.target_checkout(parent, "usaturn/maatlog-poc") == parent
     assert target.target_checkout(parent, "Usaturn/Maatlog") == public.resolve()
@@ -368,8 +358,7 @@ def test_target_checkout_uses_parent_and_registered_submodule(tmp_path: Path) ->
 
 
 def test_target_checkout_stops_for_broken_submodule(tmp_path: Path) -> None:
-    parent = make_parent(tmp_path / "parent")
-    add_submodule(parent, tmp_path, "https://github.com/usaturn/maatlog.git", origin="https://github.com/x/y.git")
+    parent, _ = make_parent_with_public(tmp_path, public_origin="https://github.com/x/y.git")
 
     with pytest.raises(target.TargetError) as excinfo:
         target.target_checkout(parent, "usaturn/maatlog")
@@ -479,8 +468,7 @@ def test_find_review_directory_accepts_legacy_path(tmp_path: Path) -> None:
 
 
 def test_find_review_directory_accepts_legacy_submodule_path(tmp_path: Path) -> None:
-    parent = make_parent(tmp_path / "parent")
-    public = add_submodule(parent, tmp_path, "https://github.com/usaturn/maatlog.git")
+    parent, public = make_parent_with_public(tmp_path)
     legacy = public / "reviews" / "#12-feat-x"
     legacy.mkdir(parents=True)
     gh = gh_for(pull("usaturn/maatlog", 12, "feat/x"))
