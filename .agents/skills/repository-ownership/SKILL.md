@@ -40,14 +40,16 @@ route_show() {
 
 # プロジェクトの登録された clone を確かめ、その絶対パスを出す。clone が無い・別のリポジトリなら止まる
 project_clone() {
-    local route path actual
+    local route path repo actual actual_repo actual_checkout
     route="$(route_show "$1")" || return 1
-    path="$(jq -r .path <<<"$route")"
+    path="$(jq -er .path <<<"$route")" || return 1
+    repo="$(jq -er .repo <<<"$route")" || return 1
     if ! actual="$(route_of "$path" 2>/dev/null)" \
-        || [[ "$(jq -r .repo <<<"$actual")" != "$(jq -r .repo <<<"$route")" ]] \
-        || [[ "$(jq -r .checkout <<<"$actual")" != "$path" ]]; then
+        || ! actual_repo="$(jq -er .repo <<<"$actual")" \
+        || ! actual_checkout="$(jq -er .checkout <<<"$actual")" \
+        || [[ "$actual_repo" != "$repo" || "$actual_checkout" != "$path" ]]; then
         printf 'repository-ownership: %s is not a checkout of %s; for public/ run: git -C %s submodule update --init public\n' \
-            "$path" "$(jq -r .repo <<<"$route")" "$TOOL_ROOT" >&2
+            "$path" "$repo" "$TOOL_ROOT" >&2
         return 1
     fi
     printf '%s\n' "$path"
@@ -63,7 +65,7 @@ assert_no_gitlink_staged() {
 }
 ```
 
-`route_of` か `project_clone` が失敗したら停止する。代わりの root を推測しない。登録先がプロジェクトなら、作業の前に `route_show` の `rules`（`.agents/projects/<name>.md`）を読む。`public/` の checkout が無い場合は `git submodule update --init public` で直す。origin が一致しない場合は submodule の remote を直す。公開側の checkout がおかしく見えるという理由で、アプリケーションの作業を親に振り替えてはならない。
+`route_of` か `project_clone` が失敗したら停止する（agent の bash は `set -e` ではないので、worktree のブロックは `&&` でつないで、失敗した時点で止まるようにしている）。代わりの root を推測しない。登録先がプロジェクトなら、作業の前に `route_show` の `rules`（`.agents/projects/<name>.md`）を読む。`public/` の checkout が無い場合は `git submodule update --init public` で直す。origin が一致しない場合は submodule の remote を直す。公開側の checkout がおかしく見えるという理由で、アプリケーションの作業を親に振り替えてはならない。
 
 ## アプリケーションの振り分け先（公開側）
 
@@ -73,9 +75,9 @@ assert_no_gitlink_staged() {
 
   ```bash
   # repository-ownership app worktree
-  APP_ROOT="$(project_clone <name>)"
-  git -C "$APP_ROOT" fetch origin main
-  git -C "$APP_ROOT" worktree add "$TOOL_ROOT/.claude/worktrees/<name>-<topic>" -b <branch> origin/main
+  APP_ROOT="$(project_clone <name>)" && [[ -n "$APP_ROOT" ]] \
+    && git -C "$APP_ROOT" fetch origin main \
+    && git -C "$APP_ROOT" worktree add "$TOOL_ROOT/.claude/worktrees/<name>-<topic>" -b <branch> origin/main
   ```
 
   アプリケーションの branch を親の `origin/main` から切らない。親の `origin/main` には cutover 後にアプリケーションのツリーが無く、現時点でも公開側の履歴から分岐している。

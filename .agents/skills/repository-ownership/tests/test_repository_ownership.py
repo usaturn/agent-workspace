@@ -188,6 +188,31 @@ def test_missing_registered_clone_stops(ownership_fixture: Ownership) -> None:
     assert "public" in result.stderr
 
 
+def test_empty_cli_output_stops_project_clone(ownership_fixture: Ownership) -> None:
+    snippet = extract_route_check(read(SKILL))
+    result = run_snippet(ownership_fixture, snippet, "workspace_cli() { return 0; }\nproject_clone maatlog")
+    assert result.returncode != 0
+    assert result.stdout.strip() == ""
+
+
+def test_app_worktree_block_stops_without_errexit(ownership_fixture: Ownership) -> None:
+    """agent の bash は set -e ではない。clone が無ければ、親に branch も worktree も作らずに止まる。"""
+    root = ownership_fixture.root
+    dotgit = root / "public" / ".git"
+    if dotgit.is_dir() and not dotgit.is_symlink():
+        shutil.rmtree(dotgit)
+    else:
+        dotgit.unlink()
+    content = read(SKILL)
+    snippet = extract_route_check(content)
+    block = extract_block(content, "# repository-ownership app worktree")
+    driver = block.replace("<name>", "maatlog").replace("<topic>", "app-work").replace("<branch>", "feature-app")
+    result = run_snippet(ownership_fixture, snippet, driver)
+    assert result.returncode != 0
+    assert not (root / ".claude" / "worktrees" / "maatlog-app-work").exists()
+    assert _git(root, "branch", "--list", "feature-app").stdout.strip() == ""
+
+
 def test_missing_tool_root_stops(ownership_fixture: Ownership) -> None:
     snippet = extract_route_check(read(SKILL))
     result = subprocess.run(
