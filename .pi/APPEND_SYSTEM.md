@@ -9,9 +9,8 @@
 
 ## リポジトリの分担
 
-- アプリケーション（`src/`・`tests/`・`docs/` 等の公開内容）の Issue・worktree・検証・PR は、公開リポジトリ `usaturn/maatlog` が操作先。親では `public/` submodule として checkout し、worktree は公開側の `origin/main` から作る
-- 開発環境の同じ操作は親 `usaturn/maatlog-poc` が操作先。worktree は親の `origin/main` から作る
-- 操作前に、親の `git remote get-url origin` が `usaturn/maatlog-poc` を指し、`git -C public remote get-url origin` が `.gitmodules` の `submodule.public.url`（`usaturn/maatlog`）と一致することを確認する
+- 操作先（Issue・worktree・検証・PR）は、`projects.toml` に登録したリポジトリで決める。ワークスペース自身は `[workspace]`、各アプリは `[projects.<name>]`
+- 作業する場所の登録先は `repository-ownership` の route check（`python -m tools.workspace which <path>`）で決め、一覧に無い origin なら作業を始めない。登録先がプロジェクトなら `.agents/projects/<name>.md` を読む
 - 親での通常 commit に `public` の gitlink を stage しない
 - 手順は `.agents/skills/repository-ownership/SKILL.md` に定義する
 

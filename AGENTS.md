@@ -2,13 +2,13 @@
 
 ## リポジトリ概要
 
-MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡張。
+このリポジトリは、複数のリポジトリを 1 つの Dev Container で開発するためのワークスペース（開発環境）である。扱うリポジトリは直下の `projects.toml` に登録し、リポジトリ固有の規則は `.agents/projects/<name>.md` に置く。
 
 ## リポジトリの分担
 
-- アプリケーション（`src/`・`tests/`・`docs/`・`pyproject.toml`・`uv.lock` 等の公開内容）の Issue・worktree・検証・PR はすべて公開リポジトリ `usaturn/maatlog` が操作先。親では `public/` submodule として checkout し、worktree は公開側の `origin/main` から作る
-- 開発環境（`.agents/`・`.claude/`・`.devin/`・`.codex/`・`.pi/`・`.cursor/`・`tools/`・`scripts/`・`.devcontainer/` 等）の同じ操作は親 `usaturn/maatlog-poc`（このリポジトリ）が操作先。worktree は親の `origin/main` から作る
-- 操作前に、親の `git remote get-url origin` が `usaturn/maatlog-poc` を指すことと、`git -C public remote get-url origin` が `.gitmodules` の `submodule.public.url`（`usaturn/maatlog`）と一致することを確認する。手順と誤ルーティングの症状は `.agents/skills/repository-ownership/SKILL.md`（Claude は `.claude/skills/repository-ownership`）に定義する
+- 操作先（Issue・worktree・検証・PR）は、変更するファイルを持つリポジトリで決める。ワークスペース自身（`.agents/`・`.claude/`・`.devin/`・`.codex/`・`.pi/`・`.cursor/`・`tools/`・`scripts/`・`.devcontainer/`・`projects.toml` 等）は `projects.toml` の `[workspace]`、各アプリは `[projects.<name>]` に登録したリポジトリが操作先
+- 作業する場所の登録先は、`repository-ownership` の route check（`python -m tools.workspace which <path>`）で決める。一覧に無い origin なら作業を始めない。手順と誤ルーティングの症状は `.agents/skills/repository-ownership/SKILL.md`（Claude は `.claude/skills/repository-ownership`）に定義する
+- 登録先がプロジェクトなら、作業の前に `.agents/projects/<name>.md` を読む
 - 親での通常 commit に `public` の gitlink を stage しない。gitlink の更新は明示された checkpoint commit だけが明示パス指定で行う
 
 ## 基本方針
@@ -16,7 +16,6 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 - ユーザの指示が曖昧な場合は AskUserQuestion を使う
 - 実装速度よりコード品質、保守性、テスト容易性を優先する
 - 計画や設計が必要な変更は、方針を決めてから実装する
-- Theme API は開発安定まで後方互換を保証しない。既知の利用者がいない前提で破壊的変更を許容する
 - Python では pydantic、pytest、Pyright、uv build を使用する
 
 ### テストの採用基準
@@ -97,8 +96,8 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 - 対象リポジトリ（上記の分担を参照）の `origin/main` 向けの変更は、最新の `origin/main` から feature branch の worktree を作り、PR で取り込む。`main` へ commit しない
 - ユーザの指示なしに commit しない。ただし `.claude/worktrees/` または `/tmp/` 配下の worktree branch では commit と PR 作成を許可する
 - `superpowers:executing-plans` または `superpowers:subagent-driven-development` で更新するときは、worktree で commit し、PR まで作成する
-- `usaturn/maatlog-poc` は料金の問題で CI は使わず停止しているため、CI の確認は不要。この免除は親リポジトリの PR に限る。`usaturn/maatlog` 側の PR は公開 CI の green を省略しない（`version-export` の CI green ゲートを含む）
-- デプロイとプロビジョニングは人間が行う。例外として、`version-export` による MaatLog のリリースでは、`usaturn/maatlog-poc` と `usaturn/maatlog` に限り、PR マージ、公開リポジトリへの push、`v*` タグ push、GitHub Release 作成を許可する
+- `projects.toml` で `ci_required = false` の登録先（ワークスペース自身）は、料金の問題で CI を停止しているため CI の確認は不要。それ以外の登録先の PR は、公開 CI の green を省略しない（`version-export` の CI green ゲートを含む）
+- デプロイとプロビジョニングは人間が行う。例外として、`projects.toml` で `release = true` の登録先を `version-export` でリリースする場合に限り、そのリポジトリとワークスペースでの PR マージ、そのリポジトリへの push・`v*` タグ push・GitHub Release 作成を許可する
 
 ## 開発と検証
 
@@ -117,51 +116,39 @@ rm / rmdir の削除対象にシェル変数を使う場合は、各変数に ${
 
 ### 検証前のルート確認
 
-- Agent は親リポジトリから起動し、`repository-ownership` で変更対象を決める。選んだ repository の作業対象 root へ移って検証する。変更用 worktree は、その repository の `origin/main` から作成する
-- working root で `git rev-parse --show-toplevel` と `git remote get-url origin` を確認する。変更対象 repository と一致しない場合、または route が未確定の場合は検証を開始せず、正しい root を確認する
+- Agent はワークスペースの checkout から起動し、`repository-ownership` で変更対象を決める。選んだ登録先の作業対象 root へ移って検証する。変更用 worktree は、その登録先の `origin/main` から作成する
+- working root で `git rev-parse --show-toplevel` と route check（`which`）の結果を確認する。変更対象と一致しない場合、または登録先が決まらない場合は検証を開始せず、正しい root を確認する
 
-| 変更対象 | target repository | worktree の基準 | 検証入口 |
+| 変更対象 | 登録 | worktree の基準 | 検証入口 |
 |---|---|---|---|
-| 開発環境 | `usaturn/maatlog-poc` | 親の `origin/main` | `./scripts/ci/verify-devenv.sh` |
-| アプリ | `usaturn/maatlog` | 公開側の `origin/main` | `./scripts/ci/verify.sh <profile>` |
+| ワークスペース | `[workspace]` | ワークスペースの `origin/main` | `[workspace]` の `verify`（`./scripts/ci/verify-devenv.sh`） |
+| アプリ | `[projects.<name>]` | 登録された clone の `origin/main` | `[projects.<name>]` の `verify`。選び方は `.agents/projects/<name>.md` |
 
 ### 環境側の検証
 
-- 親 worktree root で `./scripts/ci/verify-devenv.sh` を引数なしで実行する。`tools/devenv` project を使い、`tools/devenv`・`tools/devenv_migration`・`tools/review_triage`・`tools/agent_runner`・`tools/test_support`・`.agents` の lint・型検査・テストを実行する
+- 親 worktree root で `./scripts/ci/verify-devenv.sh` を引数なしで実行する。`tools/devenv` project を使い、`tools/devenv`・`tools/devenv_migration`・`tools/review_triage`・`tools/agent_runner`・`tools/test_support`・`tools/workspace`・`.agents` の lint・型検査・テストを実行する
 - 収集対象や件数の確認には、同じ親 worktree root で次を使う。件数は固定しない。この収集コマンドは検証入口の代わりにはならない
 
 ```bash
 uv sync --project tools/devenv --locked
-uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml tools/devenv/tests tools/devenv_migration/tests tools/review_triage/tests tools/agent_runner/tests tools/test_support/tests .agents --collect-only -q
+uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml tools/devenv/tests tools/devenv_migration/tests tools/review_triage/tests tools/agent_runner/tests tools/test_support/tests tools/workspace/tests .agents --collect-only -q
 ```
 
-### アプリ側の検証プロファイル
+### アプリ側の検証
 
-- 公開リポジトリの作業対象 checkout（公開側 worktree、`public/` submodule、または単独 clone）の root で `./scripts/ci/verify.sh <profile>` を実行する。以下のパスと収集対象はすべて公開側 root からの相対パスとする
-- 差分全体に次の基準を適用し、該当する最も重いプロファイルを選ぶ。優先順位は `full`、`quick`、`static` の順とする
-- `full` — `pyproject.toml`、`uv.lock`、`package.json`、`package-lock.json`、`MANIFEST*`、`scripts/ci/verify.sh`、`src/maatlog/themes/`、`tests/acceptance/`、frontend ツールのルート設定(`.nvmrc`、`.prettierignore`、`eslint.config.mjs`、`prettier.config.mjs`、`stylelint.config.mjs`、`tsconfig.json`)の変更、またはリリース前の `version-export`
-- `quick` — `full` と `static` のいずれにも該当しない変更。Python ロジック、`browser` マーカーのないテストの変更を含む
-- `static` — 型注釈、docstring、コメント、フォーマット、文書だけの変更。pytest は実行しない
-- `quick` は `browser` マーカー付きのテスト（アクセシビリティを含むブラウザ受け入れテスト）を実行しない。Python の静的検査（ruff / pyright。npm 系は `full` / `static` だけ）のあと、`-n auto --dist loadgroup -m 'not browser'` の1回の並列実行で検査する。distribution テストもこの実行に含まれ、`xdist_group` で単一 worker に固定される
-- `full` は静的検査、非browser・非distribution、browser・非distribution、配布物のbuildとdistributionの順に実行する。browserは `--dist loadscope`、既定2 workers。`VERIFY_BROWSER_WORKERS` で1〜4を指定できる
-- 収集対象や件数の確認には、同じ公開側 root で次を使う。各実行区分は `-m 'not browser and not distribution'`、`-m 'browser and not distribution'`、`-m distribution` を付けて確認できる。件数は固定しない
-
-```bash
-uv sync --locked --all-groups
-uv run --no-sync pytest tests --collect-only -q
-```
+- 登録された clone から作った worktree の root で、`projects.toml` の `verify` を実行する。プロファイルの選び方などは `.agents/projects/<name>.md` に定義する
 
 ## 編集前の確認（必須）
 - `git status --porcelain` と `git worktree list` を確認する
-- `/workspaces/maatlog` 直下（detached HEAD の origin/main チェックアウト）では編集しない。アプリの編集は `public/` または公開側の worktree で行う
+- ワークスペースの main worktree（`/workspaces/maatlog` 直下。detached HEAD の origin/main チェックアウト）と、登録された clone（段階 1 の間は `public/`）では編集しない。編集は、対象の登録先の `origin/main` から作った worktree で行う
 - 修正は必ず対象リポジトリの `origin/main` 最新から superpowers:using-git-worktrees で worktree を作り、PRまで行う(ユーザの指示なしに commit しないの **例外** である)
 
 ### 静的 lint の自動修正
 
-以下は、公開リポジトリ側の `verify.sh` プロファイルに適用する。
+以下は、`projects.toml` に登録したプロジェクトの `verify` に適用する。
 
 - 選択した `verify.sh` プロファイルの静的 lint が失敗し、対象が1〜2ファイルの機械的かつ挙動を変えない修正である場合だけ、その場で autofix する。適用前後の diff を確認する
-- F401 は、Sphinx の `setup()` やプラグイン登録などの副作用 import を消していないと確認できた場合だけ autofix する
+- F401 は、副作用 import（プラグインの登録など）を消していないと確認できた場合だけ autofix する。リポジトリ固有の例は `.agents/projects/<name>.md` にある
 - 意味を変える修正、Pyright の型エラー、pytest の失敗は autofix せず停止して報告する
 - 再開時は、その時点で選択した `verify.sh` プロファイルの実際のステップ順に従い、未実行のステップを省略しない
 - 合格済みステップを再利用できるのは、同一 SHA・同一入力で、autofix 対象以外に差分がないと示せる場合だけ。後段で失敗しても、この条件を満たしていれば合格済みの pytest は再実行しない
@@ -174,7 +161,7 @@ uv run --no-sync pytest tests --collect-only -q
 
 - Plan に contingency 節を設ける。最初の RED で実環境の出力形式や API 挙動が前提と異なる場合は、仕様の意味を保つ最小限の修正を ledger に記録して継続する。仕様の意味を変える場合だけ Ruling を求める
 - Plan に「実行予算」節を設け、Issue 全体の能動時間の予算、phase の目安、worker の期限・予約枠・無進捗の打ち切り、失敗の種類ごとの再試行の上限、checkpoint の時点、縮小・切り出し・方法変更の候補を書く。時間の数え方と checkpoint での判断は `.agents/execution-budget.md` に定義する
-- 開発中は変更に関連するテストと静的チェック（ruff / pyright）を実行する。最終 Task では、環境変更は親 worktree の `./scripts/ci/verify-devenv.sh`、アプリ変更は公開側 worktree の `./scripts/ci/verify.sh <profile>` を1回実行する。アプリの profile は上記の差分基準で選ぶ
+- 開発中は変更に関連するテストと静的チェック（ruff / pyright）を実行する。最終 Task では、環境変更は親 worktree の `./scripts/ci/verify-devenv.sh`、アプリ変更は登録された clone から作った worktree で `projects.toml` の `verify` を 1 回実行する。プロファイルなどの選び方は `.agents/projects/<name>.md` に従う
 - 実装サブエージェントはテスト、lint、回帰を同期実行し、完了を待ってからターンを終える。`monitoring-long-tasks` の監視ルールは controller が長時間タスクを監視するためのものであり、実装サブエージェント内部の待ちをバックグラウンド化する根拠にしない
 - controller は `monitoring-long-tasks` の終了条件が成立するまでターンを保持し、stall ポーリングを担当する。完了通知は harness の終了コード付きプロセス終了通知を指し、成果物やサブエージェントの結果通知とは区別する。これは対象停止の判定材料であり、対象の実行中にターンを終える根拠にしない。ただし `monitoring-long-tasks` の「事前宣言した打ち切り」の対象に限り、宣言した条件で止めてよく、停止確認不能のときは対象・停止状態・残存パスを報告してターンを終えてよい。`TaskOutput(block=true)` の raw dump は読まず、途中経過は出力ファイルを必要な範囲だけ読む
 - 各担当は着手から成果提出までの所要時間と主要 Task 別の内訳を作業報告に記録する
@@ -186,14 +173,6 @@ uv run --no-sync pytest tests --collect-only -q
 - レビュー指摘への修正は欠陥クラス単位で行う。指摘された欠陥と同じ規則・関数・パターンを使う箇所をすべて列挙し、まとめて直すか、直さない箇所と理由を記録する
 - 最後の全体レビューでは、具体的な疑いのある指摘に限り、範囲を絞ったテストや最小再現の実行をレビュー担当に認める。レビュー担当を分けるときは、指摘箇所ではなく入力 → 保存 → 検証の流れを通して追う担当で割る
 - Plan が完成したら、連続実行の指示がある場合でも、受け入れ基準・防御範囲・動作環境の 3 点を利用者に提示して確認を得てから実装に進む。ただし `issue-to-pr` スキルで着手した run ではこの確認を省略し、同スキルの停止条件だけで止まる
-
-## テーマ開発
-
-テーマ開発はアプリケーション側の作業であり、`public/`（`usaturn/maatlog`）の checkout で行う。
-
-- HTML/CSS の設計には `frontend-design`、実ブラウザ検証には `webapp-testing` と Python Playwright、品質監査には `web-quality-skills` を使う
-- `example-skills`、`web-quality-skills`、`ripgrep`、Playwright chromium は Dev Container に導入済みのため再導入しない。詳細は `.devcontainer/install_beforehand.bash` と `.devcontainer/README.md` を参照する
-- MaatLog テーマは `tests/acceptance/project` を `uv run sphinx-autobuild tests/acceptance/project tests/acceptance/project/_build/html` で配信して検証する。リファレンスドキュメント用の `docs/Makefile` の `serve` は使わない
 
 ## 環境
 

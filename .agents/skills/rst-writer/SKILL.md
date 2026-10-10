@@ -6,7 +6,7 @@ description: 単一の reStructuredText（.rst）文書を作成・編集する�
 # RST の作成・編集
 
 単一ページを、入力仕様と選択した profile に従って書く。
-`profile` 省略時は MaatLog の3種、明示 `profile=oss-python-extension` のときだけ OSS Python Extension の14種を利用する。
+`profile` 省略時は、対象プロジェクト（依頼で示されたプロジェクト、または `target_path` の登録先）の `.agents/projects/<name>.md` の「rst-writer の profile」が指定する profile（MaatLog は `maatlog` の3種）を使う。明示 `profile=oss-python-extension` のときだけ OSS Python Extension の14種を利用する。
 利用可能な組み合わせと実在する template の定義元は [文書種別表](references/document-types.md) である。
 
 ## 入力を確認する
@@ -17,7 +17,7 @@ description: 単一の reStructuredText（.rst）文書を作成・編集する�
 
 入力仕様の順に、明示値の整合、必要情報、profile の利用可能性、root と変更対象、必要なリソースを確認する。
 **最初に明示値を検査する。** `profile=''`、空白だけ、`null` は「省略」ではない。`document_type=procedure` や MaatLog の依頼文が同時にあっても `maatlog` を選ばず、必要な値を確認してここで停止する。`document_type` / `target_path` / `language` の明示空値も同じである。停止時は root 確認・リソース読込・生成・用語集更新・lint/build を行わない。
-`profile` が**指定されていない場合だけ** `maatlog`。未知値も省略扱いしない。
+`profile` が**指定されていない場合だけ**、対象プロジェクトの `.agents/projects/<name>.md` の「rst-writer の profile」を使う。対象プロジェクトが決まらない、またはその節が無い場合は、確認して停止する。未知値も省略扱いしない。
 OSS の `document_type` は必須の明示値であり、`target_path` のファイル名・既存ページ・docs 内のページ名から推定しない。依頼に明示がなければ不足として停止する。
 [入力仕様](references/profile-interface.md) に残る「OSS は #393 の統合待ち」「未接続」は統合前の記述であり、確認順 3 のその理由による停止と「リソースの参照先」の OSS 読み込み・生成禁止は適用しない。
 現在の利用可能性は文書種別表に従い、それ以外の入力名・必須値・停止条件・root の確認順は入力仕様に従う。

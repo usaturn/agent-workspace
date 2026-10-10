@@ -41,13 +41,13 @@ from tools.review_triage.models import (
     HttpResponse,
     Proposal,
     ReportStatus,
-    Repository,
     ReviewBatch,
     ReviewFinding,
     Transport,
     TriageReport,
 )
 from tools.review_triage.report import render_report
+from tools.test_support.registry import write_registry
 
 FIXTURES = Path(__file__).parent / "fixtures" / "cli"
 SOURCE = FIXTURES / "source"
@@ -122,6 +122,7 @@ class Workspace:
     repo: Path
     head: str
     reviews: Path
+    registry: Path
 
 
 @pytest.fixture
@@ -130,7 +131,12 @@ def ws(tmp_path: Path) -> Workspace:
     shutil.copytree(SOURCE, repo)
     _fixture_git("init", "-q", "-b", "main", cwd=repo)
     head = _commit(repo)
-    return Workspace(tmp=tmp_path, repo=repo, head=head, reviews=_render_reviews(tmp_path, head))
+    # 一覧はレビュー対象の repo とは別のリポジトリに置く（load_registry は main worktree を git で求める）
+    registry_root = tmp_path / "registry"
+    registry_root.mkdir()
+    _fixture_git("init", "-q", cwd=registry_root)
+    registry = write_registry(registry_root / "projects.toml", workspace_repo="usaturn/maatlog-poc")
+    return Workspace(tmp=tmp_path, repo=repo, head=head, reviews=_render_reviews(tmp_path, head), registry=registry)
 
 
 @pytest.fixture
@@ -148,11 +154,11 @@ def odd_ws(ws: Workspace) -> Workspace:
     long_text = "".join(f"line {number}\n" for number in range(1, 201))
     (ws.repo / "docs" / "long.txt").write_text(long_text, encoding="utf-8")
     head = _commit(ws.repo, "odd files")
-    return Workspace(tmp=ws.tmp, repo=ws.repo, head=head, reviews=ws.reviews)
+    return Workspace(tmp=ws.tmp, repo=ws.repo, head=head, reviews=ws.reviews, registry=ws.registry)
 
 
 def _batch(ws: Workspace) -> ReviewBatch:
-    return load_reviews(ws.reviews, repository=Repository.PARENT, reviewed_head=ws.head)
+    return load_reviews(ws.reviews, repository="usaturn/maatlog-poc", reviewed_head=ws.head)
 
 
 def _numbered(path: Path, start: int, end: int) -> str:
@@ -198,7 +204,7 @@ def test_location_refs(location: str, expected: list[tuple[str, int, int]]) -> N
 def test_fixture_reviews_parse_cleanly(tmp_path: Path) -> None:
     """fixture は input の規則どおりに読め、anomaly と未解釈ブロックを出さない。"""
     head = "0123456789ab"
-    batch = load_reviews(_render_reviews(tmp_path, head), repository=Repository.PARENT, reviewed_head=head)
+    batch = load_reviews(_render_reviews(tmp_path, head), repository="usaturn/maatlog-poc", reviewed_head=head)
     assert batch.anomalies == ()
     assert batch.unparsed == ()
     assert tuple(finding.finding_id for finding in batch.findings) == FINDING_IDS
@@ -276,7 +282,9 @@ def _args(ws: Workspace, out: str, *extra: str) -> list[str]:
         "--review-dir",
         os.fspath(ws.reviews),
         "--repository",
-        Repository.PARENT.value,
+        "usaturn/maatlog-poc",
+        "--registry",
+        os.fspath(ws.registry),
         "--reviewed-head",
         ws.head[:12],
         "--output-dir",
@@ -345,16 +353,15 @@ def _snapshot(*roots: Path) -> dict[str, tuple[int, int, str]]:
     return state
 
 
-def _record_subprocess(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
-    """``subprocess.run`` の呼び出しの argv を記録する（実行はそのまま行う）。"""
-    calls: list[list[str]] = []
-    real_run = subprocess.run
+def _record_subprocess(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[str], dict[str, Any]]]:
+    """``subprocess.run`` の呼び出しの argv とキーワード引数を記録する（実行はそのまま行う）。"""
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+    real_run: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run
 
-    def recording(
-        args: list[str], *, stdin: int, capture_output: bool, env: dict[str, str], timeout: float, check: bool
-    ) -> subprocess.CompletedProcess[bytes]:
-        calls.append(list(args))
-        return real_run(args, stdin=stdin, capture_output=capture_output, env=env, timeout=timeout, check=check)
+    # 一覧の読み込み（tools.workspace）も同じ subprocess.run を使うので、引数は通して記録する
+    def recording(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+        calls.append((list(args), dict(kwargs)))
+        return real_run(args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", recording)
     return calls
@@ -879,9 +886,19 @@ def test_run_writes_only_the_output_directory(ws: Workspace, monkeypatch: pytest
     assert _run(_args(ws, "out", "--diff-base", ws.head[:7])) == EXIT_OK
     assert _snapshot(ws.reviews, ws.repo) == before
     assert calls
-    for argv in calls:
+    for argv, _ in calls:
         assert Path(argv[0]).name == "git" and argv[1] == "-C", argv
         assert argv[3] in {"rev-parse", "ls-tree", "cat-file", "diff"}, argv
+    # GitSource は git を絶対パスで起動する。tools.workspace（一覧の読み込み）は "git" をそのまま使う。
+    # GitSource の呼び出しだけが、stdin を閉じ・環境を限定し・タイムアウトを付ける
+    source_calls = [kwargs for argv, kwargs in calls if argv[0] != "git"]
+    assert source_calls
+    for kwargs in source_calls:
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        assert kwargs["capture_output"] is True
+        assert kwargs["check"] is False
+        assert kwargs["timeout"] > 0
+        assert "env" in kwargs
 
 
 def test_module_entry_point_prints_help() -> None:
@@ -1038,3 +1055,21 @@ def test_replay_ignores_outcomes_for_requests_it_did_not_build(ws: Workspace) ->
     assert (run.counts.outcomes, run.counts.outcomes_unmatched) == (5, 1)
     decisions = {decision.finding_id: decision for decision in _report(ws.tmp / "replay").decisions}
     assert decisions["gamma-model/active/L-1"].escalation_reasons == ("missing_outcome",)
+
+
+def test_unregistered_repository_is_a_usage_error(ws: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+    argv = _replace(_args(ws, "out"), "--repository", "other/repo")
+    assert _run(argv) == EXIT_USAGE
+    assert "repository is not registered in projects.toml: other/repo" in capsys.readouterr().err
+    assert not (ws.tmp / "out").exists()
+
+
+def test_invalid_registry_is_a_usage_error_with_its_own_reason(
+    ws: Workspace, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ws.registry.write_text("not = [valid", encoding="utf-8")
+    assert _run(_args(ws, "out")) == EXIT_USAGE
+    err = capsys.readouterr().err
+    assert "review_triage: error:" in err
+    assert "is not registered" not in err
+    assert not (ws.tmp / "out").exists()

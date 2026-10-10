@@ -10,7 +10,7 @@
 
 | 入力名 | MaatLog | OSS Python Extension（予約仕様） |
 |---|---|---|
-| `profile` | **省略時だけ** `maatlog` | 明示値 `oss-python-extension`。現在は未接続 |
+| `profile` | **省略時だけ**、対象プロジェクト（依頼で示されたプロジェクト、または `target_path` の登録先）の規則ファイルが指定する profile（MaatLog は `maatlog`）。決まらなければ確認して停止 | 明示値 `oss-python-extension`。現在は未接続 |
 | `document_type` | 明示値を優先。省略時は依頼から procedure / explanation / operational のいずれかに一意に判断できれば採用、曖昧なら確認 | 必須。種別表の14値を依頼の明示値で指定する。推定で補わない |
 | `target_path` | 新規・省略時は選択した親の `docs_draft/<目的に合う名前>.rst`。明示値は新規・既存とも尊重 | 必須。出力先を推測したり MaatLog の既定先に置換したりしない |
 | `language` | 省略時 `ja`。明示言語で執筆する | 必須。明示言語と対象設定が矛盾すれば報告 |

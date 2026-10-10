@@ -1,0 +1,16 @@
+# ワークスペースが扱うリポジトリの一覧。形と既定値は tools/workspace/registry.py に定義する。
+# リポジトリ固有の規則は .agents/projects/<name>.md に置く。
+schema_version = 1
+
+[workspace]
+repo = "usaturn/maatlog-poc"
+verify = "./scripts/ci/verify-devenv.sh"
+ci_required = false
+
+[projects.maatlog]
+repo = "usaturn/maatlog"
+# 段階 2（#628）で submodule をやめるまでは public/ を使う
+path = "public"
+verify = "./scripts/ci/verify.sh"
+ci_required = true
+release = true
