@@ -356,13 +356,12 @@ def _snapshot(*roots: Path) -> dict[str, tuple[int, int, str]]:
 def _record_subprocess(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     """``subprocess.run`` の呼び出しの argv を記録する（実行はそのまま行う）。"""
     calls: list[list[str]] = []
-    real_run = subprocess.run
+    real_run: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run
 
     # 一覧の読み込み（tools.workspace）も同じ subprocess.run を使うので、引数は個別に固定せず通す
     def recording(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
         calls.append(list(args))
-        result: subprocess.CompletedProcess[Any] = real_run(args, **kwargs)
-        return result
+        return real_run(args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", recording)
     return calls
