@@ -3,44 +3,24 @@
 import json
 import subprocess
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tools.test_support.registry import point_origin, write_registry
-from tools.test_support.repos import SubmoduleState, create_owned_worktree, create_parent_repo
+from tools.test_support.repos import Workspace, create_owned_worktree, create_workspace
 from tools.workspace.cli import main
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-
-
-@dataclass(frozen=True)
-class Workspace:
-    root: Path
-    registry: Path
 
 
 def _git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True)
 
 
-def _registry_at(path: Path) -> Path:
-    return write_registry(
-        path,
-        workspace_repo="usaturn/maatlog-poc",
-        projects={"maatlog": {"repo": "usaturn/maatlog", "path": "public", "verify": "./scripts/ci/verify.sh"}},
-    )
-
-
 @pytest.fixture
 def workspace(tmp_path: Path) -> Workspace:
-    parent = create_parent_repo(tmp_path / "repos", submodule_state=SubmoduleState.PINNED)
-    root = parent.root.resolve()
-    point_origin(root, github_repo="usaturn/maatlog-poc")
-    point_origin(root / "public", github_repo="usaturn/maatlog")
-    return Workspace(root, _registry_at(root / "projects.toml"))
+    return create_workspace(tmp_path / "repos")
 
 
 def run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, Any, str]:
@@ -74,13 +54,13 @@ def test_which_feature_worktree_reports_main_worktree_as_path(
 def test_which_registered_clone_and_its_worktree_elsewhere(
     workspace: Workspace, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    public = workspace.root / "public"
+    clone = workspace.projects["maatlog"].path
     elsewhere = tmp_path / "elsewhere" / "wt"
-    _git(public, "worktree", "add", "-q", "--detach", str(elsewhere))
-    for target, checkout in ((public, public), (elsewhere, elsewhere.resolve())):
+    _git(clone, "worktree", "add", "-q", "--detach", str(elsewhere))
+    for target, checkout in ((clone, clone), (elsewhere, elsewhere.resolve())):
         code, payload, _ = run(capsys, "--registry", str(workspace.registry), "which", str(target))
         assert code == 0
-        assert (payload["kind"], payload["name"], payload["path"]) == ("project", "maatlog", str(public))
+        assert (payload["kind"], payload["name"], payload["path"]) == ("project", "maatlog", str(clone))
         assert payload["checkout"] == str(checkout)
         assert payload["rules"] == str(workspace.root / ".agents/projects/maatlog.md")
         assert (payload["verify"], payload["ci_required"], payload["release"]) == (
@@ -139,7 +119,7 @@ def test_which_rejects_missing_path_and_uses_parent_of_file(
     code, _, err = run(capsys, "--registry", str(workspace.registry), "which", str(tmp_path / "missing"))
     assert code == 2 and err.startswith("workspace: ")
     code, payload, _ = run(
-        capsys, "--registry", str(workspace.registry), "which", str(workspace.root / "public/README.md")
+        capsys, "--registry", str(workspace.registry), "which", str(workspace.projects["maatlog"].path / "README.md")
     )
     assert code == 0 and payload["name"] == "maatlog"
 
@@ -148,10 +128,11 @@ def test_registry_in_feature_worktree_resolves_clone_in_main_worktree(
     workspace: Workspace, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     owned = create_owned_worktree(workspace.root, tmp_path / "owned").resolve()
-    registry = _registry_at(owned / "projects.toml")
-    code, payload, _ = run(capsys, "--registry", str(registry), "which", str(workspace.root / "public"))
+    registry = owned / "projects.toml"  # feature worktree の tracked な一覧
+    clone = workspace.projects["maatlog"].path
+    code, payload, _ = run(capsys, "--registry", str(registry), "which", str(clone))
     assert code == 0
-    assert payload["path"] == str(workspace.root / "public")
+    assert payload["path"] == str(clone)
     assert payload["rules"] == str(owned / ".agents/projects/maatlog.md")
 
 

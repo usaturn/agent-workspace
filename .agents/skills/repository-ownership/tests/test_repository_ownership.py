@@ -10,8 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.test_support.registry import point_origin, write_registry
-from tools.test_support.repos import SubmoduleState, create_parent_repo
+from tools.test_support.repos import create_workspace
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SKILL = REPO_ROOT / ".agents/skills/repository-ownership/SKILL.md"
@@ -70,18 +69,17 @@ class Ownership:
 
 @pytest.fixture
 def ownership_fixture(tmp_path: Path) -> Ownership:
-    # 親の status に public が出ないことを確かめるテストがあるため、HEAD が gitlink と一致する PINNED にする。
-    root = create_parent_repo(tmp_path / "repos", submodule_state=SubmoduleState.PINNED).root.resolve()
-    point_origin(root, github_repo="usaturn/maatlog-poc")
-    point_origin(root / "public", github_repo="usaturn/maatlog")
-    # 一覧は親の root に置く（clone の場所は一覧を含むリポジトリの main worktree を基準に決まるため）。
-    # 親の status に出る `?? projects.toml` は一覧のファイルで、public の gitlink とは関係が無い。
-    registry = write_registry(
-        root / "projects.toml",
-        workspace_repo="usaturn/maatlog-poc",
-        projects={"maatlog": {"repo": "usaturn/maatlog", "path": "public", "verify": "./scripts/ci/verify.sh"}},
-    )
-    return Ownership(root, registry)
+    # ワークスペースと、一覧に登録した projects/maatlog の clone（tools.test_support の実環境の形）。
+    workspace = create_workspace(tmp_path / "repos")
+    return Ownership(workspace.root, workspace.registry)
+
+
+def clone_of(fixture: Ownership) -> Path:
+    return fixture.root / "projects" / "maatlog"
+
+
+def remove_clone(fixture: Ownership) -> None:
+    shutil.rmtree(clone_of(fixture))
 
 
 def harness(fixture: Ownership, snippet: str, invocation: str) -> str:
@@ -116,7 +114,7 @@ def test_routes_workspace_and_project(ownership_fixture: Ownership, tmp_path: Pa
 
     clone = run_snippet(ownership_fixture, snippet, "project_clone maatlog")
     assert clone.returncode == 0, clone.stderr
-    assert Path(clone.stdout.strip().splitlines()[-1]) == root / "public"
+    assert Path(clone.stdout.strip().splitlines()[-1]) == clone_of(ownership_fixture)
 
     # The documented app worktree must base on the registered clone's origin/main,
     # never on the parent's origin/main.
@@ -135,16 +133,16 @@ def test_routes_workspace_and_project(ownership_fixture: Ownership, tmp_path: Pa
     )
     assert result.returncode == 0, result.stderr
     app_head = _git(worktree, "rev-parse", "HEAD").stdout.strip()
-    public_main = _git(root / "public", "rev-parse", "origin/main").stdout.strip()
+    clone_main = _git(clone_of(ownership_fixture), "rev-parse", "origin/main").stdout.strip()
     parent_head = _git(root, "rev-parse", "HEAD").stdout.strip()
-    assert app_head == public_main
+    assert app_head == clone_main
     assert app_head != parent_head
     routed = run_snippet(ownership_fixture, snippet, f"route_of {shlex.quote(str(worktree))} | jq -r .name")
     assert routed.stdout.strip() == "maatlog"
 
 
-def test_app_worktree_path_stays_outside_public(ownership_fixture: Ownership) -> None:
-    """The documented app worktree must not land inside the public checkout."""
+def test_app_worktree_path_stays_outside_the_registered_clone(ownership_fixture: Ownership) -> None:
+    """The documented app worktree must not land inside the registered clone."""
     content = read(SKILL)
     snippet = extract_route_check(content)
     block = extract_block(content, "# repository-ownership app worktree")
@@ -158,19 +156,17 @@ def test_app_worktree_path_stays_outside_public(ownership_fixture: Ownership) ->
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert _git(root / "public", "status", "--porcelain").stdout.strip() == ""
-    for line in _git(root, "status", "--porcelain").stdout.splitlines():
-        assert "public" not in line, line
+    assert _git(clone_of(ownership_fixture), "status", "--porcelain").stdout.strip() == ""
+    assert _git(root, "status", "--porcelain").stdout.strip() == ""  # projects/ と .claude/worktrees/ は ignore
     worktree = root / ".claude" / "worktrees" / "maatlog-app-work"
     assert worktree.is_dir()
-    assert not worktree.is_relative_to(root / "public")
+    assert not worktree.is_relative_to(clone_of(ownership_fixture))
 
 
 def test_unregistered_origin_stops(ownership_fixture: Ownership) -> None:
-    root = ownership_fixture.root
-    _git(root / "public", "remote", "set-url", "origin", "https://github.com/example/unrelated.git")
+    _git(clone_of(ownership_fixture), "remote", "set-url", "origin", "https://github.com/example/unrelated.git")
     snippet = extract_route_check(read(SKILL))
-    routed = run_snippet(ownership_fixture, snippet, "route_of public")
+    routed = run_snippet(ownership_fixture, snippet, "route_of projects/maatlog")
     assert routed.returncode != 0
     assert "登録されていない" in routed.stderr
     clone = run_snippet(ownership_fixture, snippet, "project_clone maatlog")
@@ -178,17 +174,29 @@ def test_unregistered_origin_stops(ownership_fixture: Ownership) -> None:
     assert "repository-ownership:" in clone.stderr
 
 
-def test_missing_registered_clone_stops(ownership_fixture: Ownership) -> None:
-    dotgit = ownership_fixture.root / "public" / ".git"
-    if dotgit.is_dir() and not dotgit.is_symlink():
-        shutil.rmtree(dotgit)
-    else:
-        dotgit.unlink()
+def test_missing_registered_clone_stops_and_points_at_prepare(ownership_fixture: Ownership) -> None:
+    remove_clone(ownership_fixture)
     snippet = extract_route_check(read(SKILL))
     result = run_snippet(ownership_fixture, snippet, "project_clone maatlog")
     assert result.returncode != 0
+    assert result.stdout.strip() == ""
     assert "repository-ownership:" in result.stderr
-    assert "cause:" in result.stderr
+    assert "tools.workspace prepare maatlog" in result.stderr
+
+
+def test_project_clone_is_not_confused_by_stderr_of_the_cli(ownership_fixture: Ownership) -> None:
+    """uv の VIRTUAL_ENV の警告のように、CLI が標準エラーに何かを出しても project_clone は JSON だけを読む。"""
+    snippet = extract_route_check(read(SKILL))
+    noisy = (
+        "workspace_cli() {\n"
+        "    printf 'warning: VIRTUAL_ENV=/elsewhere does not match the project environment path\\n' >&2\n"
+        f"    PYTHONPATH={shlex.quote(str(REPO_ROOT))} {shlex.quote(sys.executable)} -m tools.workspace "
+        f'--registry {shlex.quote(str(ownership_fixture.registry))} "$@"\n'
+        "}\n"
+    )
+    result = run_snippet(ownership_fixture, snippet, f"{noisy}project_clone maatlog")
+    assert result.returncode == 0, result.stderr
+    assert Path(result.stdout.strip().splitlines()[-1]) == clone_of(ownership_fixture)
 
 
 @pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh is not installed")
@@ -198,13 +206,12 @@ def test_route_check_works_in_zsh(ownership_fixture: Ownership) -> None:
     A `local path` empties PATH inside the function, so `project_clone` must not use such names.
     """
     snippet = extract_route_check(read(SKILL))
-    root = ownership_fixture.root
     routed = run_snippet(ownership_fixture, snippet, "route_of | jq -r .kind", shell="zsh")
     assert routed.returncode == 0, routed.stderr
     assert routed.stdout.strip() == "workspace"
     clone = run_snippet(ownership_fixture, snippet, "project_clone maatlog", shell="zsh")
     assert clone.returncode == 0, clone.stderr
-    assert Path(clone.stdout.strip().splitlines()[-1]) == root / "public"
+    assert Path(clone.stdout.strip().splitlines()[-1]) == clone_of(ownership_fixture)
 
 
 def test_empty_cli_output_stops_project_clone(ownership_fixture: Ownership) -> None:
@@ -217,11 +224,7 @@ def test_empty_cli_output_stops_project_clone(ownership_fixture: Ownership) -> N
 def test_app_worktree_block_stops_without_errexit(ownership_fixture: Ownership) -> None:
     """agent の bash は set -e ではない。clone が無ければ、親に branch も worktree も作らずに止まる。"""
     root = ownership_fixture.root
-    dotgit = root / "public" / ".git"
-    if dotgit.is_dir() and not dotgit.is_symlink():
-        shutil.rmtree(dotgit)
-    else:
-        dotgit.unlink()
+    remove_clone(ownership_fixture)
     content = read(SKILL)
     snippet = extract_route_check(content)
     block = extract_block(content, "# repository-ownership app worktree")
@@ -243,25 +246,3 @@ def test_missing_tool_root_stops(ownership_fixture: Ownership) -> None:
     )
     assert result.returncode != 0
     assert "TOOL_ROOT" in result.stderr
-
-
-def test_parent_staging_guard_rejects_gitlink(ownership_fixture: Ownership) -> None:
-    snippet = extract_route_check(read(SKILL))
-    root = ownership_fixture.root
-
-    # A staged gitlink must trip the guard even alongside a legitimate file.
-    # Advance the submodule HEAD first so `git add public` moves the gitlink.
-    (root / "public" / "app.txt").write_text("app\n", encoding="utf-8")
-    _git(root / "public", "add", "app.txt")
-    _git(root / "public", "commit", "-m", "advance public")
-    (root / "CLAUDE.md").write_text("# parent v2\n", encoding="utf-8")
-    _git(root, "add", "CLAUDE.md", "public")
-    staged = _git(root, "diff", "--cached", "--name-only").stdout
-    assert "public" in staged.splitlines()
-    blocked = run_snippet(ownership_fixture, snippet, "assert_no_gitlink_staged")
-    assert blocked.returncode != 0
-    assert "gitlink" in blocked.stderr
-
-    _git(root, "reset", "-q", "--", "public")
-    clean = run_snippet(ownership_fixture, snippet, "assert_no_gitlink_staged")
-    assert clean.returncode == 0, clean.stderr

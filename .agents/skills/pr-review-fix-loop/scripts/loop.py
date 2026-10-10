@@ -56,7 +56,9 @@ OUTCOMES = ("fixes_pushed", "no_fix_needed", "stopped")
 STOP_REASON = re.compile(r"(?:permission|environment|external): \S.*", re.DOTALL)
 MAX_CYCLES_LIMIT = 10
 # 使い捨ての runner の出力を置く /tmp のディレクトリ名（AGENTS.md の「PR 修正ループの所有 worktree」と同じ接頭辞）
-TMP_PREFIX = "maatlog-pr-loop-"
+TMP_PREFIX = "agent-workspace-pr-loop-"
+# 段階 2（#628）より前の接頭辞。旧い run が記録した出力ディレクトリも cleanup_output で回収する
+LEGACY_TMP_PREFIXES = ("maatlog-pr-loop-",)
 _HISTORY_ROW = re.compile(
     r"^\|[^|\n]*\|\s*`?(?P<head>[0-9a-f]{12})`?\s*\|\s*(?:Initial|Update)\s*\|\s*$", re.MULTILINE
 )
@@ -852,7 +854,7 @@ def cleanup_output(
     if not parent.exists():
         resource.state = "removed"
         return []
-    if not parent.name.startswith(TMP_PREFIX) or parent.is_symlink():
+    if not parent.name.startswith((TMP_PREFIX, *LEGACY_TMP_PREFIXES)) or parent.is_symlink():
         resource.state = "retained"
         resource.reason = "記録した出力ディレクトリの名前・種類が想定と違うので消さない"
         return [str(parent)]

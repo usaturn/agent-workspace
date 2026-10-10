@@ -2,14 +2,25 @@
 
 import json
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+
+RegistryValue = str | bool | Sequence[Sequence[str]]
+
+
+def _toml_value(value: RegistryValue) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return json.dumps(value)
+    # setup の argv の配列。JSON の文字列の配列の配列は TOML としても正しい
+    return json.dumps([list(argv) for argv in value])
 
 
 def write_registry(
-    path: Path, *, workspace_repo: str, projects: Mapping[str, Mapping[str, str | bool]] | None = None
+    path: Path, *, workspace_repo: str, projects: Mapping[str, Mapping[str, RegistryValue]] | None = None
 ) -> Path:
-    """ワークスペース（CI 免除）と `projects` の一覧を TOML で書く。値は str か bool だけ。"""
+    """ワークスペース（CI 免除）と `projects` の一覧を TOML で書く。値は str・bool・文字列の配列の配列（setup）。"""
     lines = [
         "schema_version = 1",
         "",
@@ -21,7 +32,7 @@ def write_registry(
     for name, fields in (projects or {}).items():
         lines += ["", f"[projects.{name}]"]
         for key, value in fields.items():
-            lines.append(f"{key} = {'true' if value is True else 'false' if value is False else json.dumps(value)}")
+            lines.append(f"{key} = {_toml_value(value)}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
 

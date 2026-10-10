@@ -21,7 +21,7 @@ SKILL_ROOTS = (ROOT / ".agents/skills", ROOT / ".claude/skills", ROOT / ".devin/
 TMP_PATH = re.compile(r"(?<![A-Za-z0-9_.)}\]-])(?:\$\{TMPDIR:-/tmp\}|/?/tmp)(?P<rest>/[^\s`\"')]*)?")
 # AGENTS.md「コミットしないファイルの置き場所」が `/tmp` に置くことを認める使い捨ての場所。
 # 表の `/tmp` の行を変えるときは、この一覧も合わせて更新する。
-ALLOWED_TMP_PREFIXES = ("/pr-review-", "/review-fix-planning.", "/maatlog-release-", "/maatlog-pr-loop-")
+ALLOWED_TMP_PREFIXES = ("/pr-review-", "/review-fix-planning.", "/maatlog-release-", "/agent-workspace-pr-loop-")
 
 
 def instruction_files() -> list[Path]:
@@ -57,7 +57,7 @@ def disallowed_tmp_paths(text: str) -> list[str]:
         'ls -t "$(uv run --no-project python .agents/scripts/agent_tmp.py root)/tmp/docs_draft/claude_handoffs/"',
         '"$ROOT/tmp/agents/x"',
         "Edit(tmp/agents/pr-review-scratch-*/**)",
-        "Edit(//tmp/maatlog-pr-loop-*/worktree/**)",
+        "Edit(//tmp/agent-workspace-pr-loop-*/worktree/**)",
     ],
 )
 def test_scan_accepts_approved_tmp_usage(text: str) -> None:

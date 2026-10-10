@@ -138,3 +138,37 @@ def test_non_utf8_registry_is_an_error(repo: Path, encoding: str) -> None:
     (repo / "projects.toml").write_bytes(VALID.replace("maatlog", "日本語").encode(encoding))
     with pytest.raises(WorkspaceError):
         load_registry(repo / "projects.toml")
+
+
+def test_setup_defaults_to_empty_and_keeps_argv() -> None:
+    text = VALID.replace(
+        "release = true\n", 'release = true\nsetup = [["uv", "run", "--locked", "x"], ["sh", "-c", "echo a b > x"]]\n'
+    )
+    parsed = parse_registry(text)
+    assert parsed.projects["wabun"].setup == []
+    assert parsed.projects["maatlog"].setup == [["uv", "run", "--locked", "x"], ["sh", "-c", "echo a b > x"]]
+
+
+@pytest.mark.parametrize(
+    "setup",
+    ["setup = [[]]", 'setup = [[""]]', 'setup = ["uv"]', "setup = [[1]]", 'setup = "uv run"'],
+)
+def test_setup_rejects_malformed_argv(setup: str) -> None:
+    with pytest.raises(WorkspaceError):
+        parse_registry(VALID.replace("release = true\n", f"release = true\n{setup}\n"))
+
+
+def test_setup_is_not_accepted_for_the_workspace() -> None:
+    with pytest.raises(WorkspaceError):
+        parse_registry(VALID.replace("ci_required = false\n", 'ci_required = false\nsetup = [["x"]]\n', 1))
+
+
+def test_loaded_entry_carries_setup_but_json_does_not(repo: Path) -> None:
+    path = repo / "projects.toml"
+    path.write_text(VALID.replace("release = true\n", 'release = true\nsetup = [["a", "b"]]\n'), encoding="utf-8")
+    registry = load_registry(path)
+    maatlog = registry.find_name("maatlog")
+    workspace = registry.entries[0]
+    assert maatlog is not None and maatlog.setup == (("a", "b"),)
+    assert workspace.setup == ()
+    assert "setup" not in maatlog.to_json()

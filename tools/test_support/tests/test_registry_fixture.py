@@ -25,8 +25,17 @@ def test_write_registry_round_trips(tmp_path: Path) -> None:
     path = write_registry(
         tmp_path / "projects.toml",
         workspace_repo="usaturn/maatlog-poc",
-        projects={"maatlog": {"repo": "usaturn/maatlog", "path": "public", "verify": "./v.sh", "release": True}},
+        projects={
+            "maatlog": {
+                "repo": "usaturn/maatlog",
+                "path": "public",
+                "verify": "./v.sh",
+                "release": True,
+                "setup": [["uv", "run", "x y"], ["sh", "-c", 'echo "a"']],
+            }
+        },
     )
     parsed = parse_registry(path.read_text(encoding="utf-8"))
     assert parsed.workspace.repo == "usaturn/maatlog-poc" and parsed.workspace.ci_required is False
     assert parsed.projects["maatlog"].path == "public" and parsed.projects["maatlog"].release is True
+    assert parsed.projects["maatlog"].setup == [["uv", "run", "x y"], ["sh", "-c", 'echo "a"']]

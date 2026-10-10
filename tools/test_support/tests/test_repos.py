@@ -1,9 +1,9 @@
 """`tools.test_support.repos` の factory が実環境の形を再現することを固定する。
 
-実親 checkout の `public` gitlink（mode 160000）・`git submodule status` の
-先頭記号（`+` / ` ` / `-`）・`origin/main` の detached HEAD（ローカル `main`
-無し）・venv の無い owned worktree を、ローカルの bare remote だけで作る
-fixture の特性テスト。
+`create_workspace` は、ワークスペースと `projects/<name>` の clone（どちらも `origin/main` の
+detached HEAD でローカル `main` 無し、origin は GitHub の URL）を作る。`create_parent_repo` は、
+段階 2（#628）より前の `public` gitlink（mode 160000）と `git submodule status` の先頭記号
+（`+` / ` ` / `-`）を持つ親を作る。どちらもローカルの bare remote だけで作る fixture の特性テスト。
 """
 
 from __future__ import annotations
@@ -18,7 +18,9 @@ from tools.test_support.repos import (
     TestSupportError,
     create_owned_worktree,
     create_parent_repo,
+    create_workspace,
 )
+from tools.workspace import load_registry, which
 
 
 def _git(root: Path, *args: str) -> str:
@@ -106,7 +108,8 @@ def test_pinned_head_matches_gitlink_and_diverged_differs(tmp_path: Path) -> Non
 def test_public_checkout_tracks_app_project_files(tmp_path: Path, state: SubmoduleState) -> None:
     """public の checkout は実 `usaturn/maatlog` と同じくルートに `pyproject.toml` と `uv.lock` を持つ。
 
-    `install_beforehand.bash` の `prepare_public_checkout()` は、この 2 ファイルが無い public を拒否する。
+    旧 `public/` の撤去のテスト（`test_legacy_public_removal.py`）は、tracked なファイルを持つ
+    clean な checkout を前提にする。
     gitlink の commit（PINNED）と、gitlink より進んだ commit（DIVERGED）の両方で確かめる。
     """
     parent = create_parent_repo(tmp_path / "case", submodule_state=state)
@@ -172,3 +175,36 @@ def test_owned_worktree_is_detached_and_has_no_venv(tmp_path: Path) -> None:
     assert not (worktree / ".venv").exists()
     assert not (worktree / "tools" / "devenv" / ".venv").exists()
     assert _git(worktree, "submodule", "status").splitlines()[0][0] == "-"
+
+
+def test_create_workspace_has_registered_clone_in_ignored_projects(tmp_path: Path) -> None:
+    workspace = create_workspace(tmp_path / "repos")
+    clone = workspace.projects["maatlog"]
+    assert clone.path == workspace.root / "projects" / "maatlog"
+    for checkout in (workspace.root, clone.path):
+        assert _git(checkout, "for-each-ref", "refs/heads") == ""  # ローカルの main が無い
+        assert _git(checkout, "rev-parse", "HEAD") == _git(checkout, "rev-parse", "origin/main")
+        detached = subprocess.run(["git", "-C", str(checkout), "symbolic-ref", "-q", "HEAD"], capture_output=True)
+        assert detached.returncode == 1
+    assert _git(clone.path, "config", "--get", "remote.origin.url") == "https://github.com/usaturn/maatlog.git"
+    assert _git(workspace.root, "status", "--porcelain") == ""  # projects/ は ignore されている
+    registry = load_registry(workspace.registry)
+    entry = registry.find_name("maatlog")
+    assert entry is not None and entry.path == clone.path
+    located = which(registry, clone.path)
+    assert (located.entry.name, located.checkout) == ("maatlog", clone.path)
+
+
+def test_create_workspace_fetches_from_local_remotes(tmp_path: Path) -> None:
+    workspace = create_workspace(tmp_path / "repos", projects=("maatlog", "wabun"))
+    assert sorted(workspace.projects) == ["maatlog", "wabun"]
+    pairs = [(workspace.root, workspace.origin), *((c.path, c.origin) for c in workspace.projects.values())]
+    for checkout, origin in pairs:
+        _git(checkout, "fetch", "-q", "origin", "main")
+        assert _git(checkout, "rev-parse", "FETCH_HEAD") == _git(origin, "rev-parse", "main")
+
+
+def test_create_workspace_refuses_non_empty_base(tmp_path: Path) -> None:
+    (tmp_path / "keep.txt").write_text("x\n", encoding="utf-8")
+    with pytest.raises(TestSupportError):
+        create_workspace(tmp_path)

@@ -10,7 +10,8 @@ test_support: 実環境の形をした共有 fixture
 ====
 
 ``tools/test_support`` は、実親リポジトリの形をした入力を共有するテスト補助パッケージである。
-レビュー修正ループ（Issue #486）で「実装に都合のよい fixture」が見落とした条件── ``public`` gitlink が submodule HEAD とずれた ``+`` 状態、 ``.venv`` の無い新規 worktree、そこで失敗する ``uv run``、改行・タブ・CRLF・非 ASCII を含む複数行の自由記述──を、ローカルの bare remote とオフライン指定だけで再現する。
+ワークスペースと、一覧（ ``projects.toml`` ）に登録した ``projects/<name>`` の clone、レビュー修正ループ（Issue #486）で「実装に都合のよい fixture」が見落とした条件── ``.venv`` の無い新規 worktree、そこで失敗する ``uv run``、改行・タブ・CRLF・非 ASCII を含む複数行の自由記述──を、ローカルの bare remote とオフライン指定だけで再現する。
+段階 2（Issue #628）より前の ``public`` submodule を持つ親の形も、移行のテストと汎用の submodule のテストのために残している。
 ネットワーク・実 PR・実 herdr は使わない。
 
 .. _test_support_provides:
@@ -19,11 +20,16 @@ test_support: 実環境の形をした共有 fixture
 ======
 
 ``tools.test_support.repos``
-    ``create_parent_repo`` は、 ``public`` submodule（ ``git ls-files -s public`` が mode ``160000`` の gitlink）を持つ親 repository をローカルの bare remote 経由の clone として作る。
-    親 checkout は実 checkout と同じく ``origin/main`` の detached HEAD で、ローカルの ``main`` ブランチを持たない（ ``refs/remotes/origin/HEAD`` は ``origin/main`` を指す）。
+    ``create_workspace`` は、今の実環境の形（ワークスペースと ``projects/<name>`` の clone）をローカルの bare remote 経由の clone として作り、 ``Workspace`` （ ``root`` ・ ``origin`` ・ ``registry`` ・ ``projects`` ）を返す。
+    ワークスペースは ``.gitignore`` （ ``/projects/`` ・ ``/.claude/worktrees/`` ）・ ``projects.toml`` （各プロジェクトは既定の ``path`` 、 ``repo`` は ``usaturn/<name>`` ）・実物を写した ``tools/devenv/pyproject.toml`` と ``uv.lock`` を tracked に持つ。
+    各 checkout は実 checkout と同じく ``origin/main`` の detached HEAD で、ローカルの ``main`` ブランチを持たない。origin は GitHub の URL で、fetch は ``insteadOf`` でローカルの bare remote に向く（ ``tools.workspace`` の ``which`` で登録先を判定できる）。
     ブランチが必要なテストは ``git -C <root> switch -c <branch> origin/main`` で自分で作る。
+    プロジェクトの clone はルートに ``pyproject.toml`` と ``uv.lock`` を tracked に持つ。内容は最小の placeholder で、clone で ``uv`` を実行する用途には使えない。
+
+    ``create_parent_repo`` は、段階 2 より前の形（ ``public`` submodule。 ``git ls-files -s public`` が mode ``160000`` の gitlink）の親 repository を作る。
     submodule の状態は ``SubmoduleState.DIVERGED`` （ ``git submodule status`` が ``+`` ）、 ``PINNED`` （空白）、 ``UNINITIALIZED`` （ ``-`` ）から選ぶ。
-    public の checkout は実 ``usaturn/maatlog`` と同じくルートに ``pyproject.toml`` と ``uv.lock`` を tracked に持つ。内容は最小の placeholder で、 public で ``uv`` を実行する用途には使えない。
+    旧 ``public/`` の移行のテストと、汎用の submodule の扱いのテストに使う。
+
     ``create_owned_worktree`` は ``git worktree add --detach`` で ``.venv`` を持たない worktree を作る。
 
 ``tools.test_support.texts``
@@ -35,7 +41,7 @@ test_support: 実環境の形をした共有 fixture
     ``run_uv_offline`` はその環境で ``uv`` を起動し、 ``CompletedProcess`` を返す。
 
 ``tools.test_support.plugin``
-    pytest fixture ``parent_repo_factory`` ・ ``parent_repo`` （DIVERGED が既定）・ ``owned_worktree`` 。
+    pytest fixture ``workspace_factory`` ・ ``workspace`` （ ``projects/maatlog`` の clone を持つ）・ ``owned_worktree`` 。
 
 .. _test_support_usage:
 
@@ -50,25 +56,25 @@ test module の先頭でプラグインを宣言する ::
     pytest_plugins = ("tools.test_support.plugin",)
 
 
-    def test_something(parent_repo: ParentRepo, owned_worktree: Path) -> None:
-        ...  # parent_repo は DIVERGED（実 checkout と同じ '+' 状態）
+    def test_something(workspace: Workspace, owned_worktree: Path) -> None:
+        clone = workspace.projects["maatlog"].path  # 登録された clone
 
-状態の上書きや複数個の構築には ``parent_repo_factory`` を使う ::
+プロジェクトの指定や複数個の構築には ``workspace_factory`` を使う ::
 
-    def test_uninitialized(parent_repo_factory: Callable[..., ParentRepo]) -> None:
-        parent = parent_repo_factory(submodule_state=SubmoduleState.UNINITIALIZED)
+    def test_two_projects(workspace_factory: Callable[..., Workspace]) -> None:
+        built = workspace_factory(projects=("maatlog", "wabun"))
 
 直接呼び出し
 ------------
 
 ::
 
-    parent = create_parent_repo(tmp_path / "repo", submodule_state=SubmoduleState.DIVERGED)
-    worktree = create_owned_worktree(parent.root, tmp_path / "owned")
+    workspace = create_workspace(tmp_path / "repo")
+    worktree = create_owned_worktree(workspace.root, tmp_path / "owned")
     result = run_uv_offline(
         ["run", "--project", "tools/devenv", "--no-sync", "pytest"],
         cwd=worktree,
         cache_dir=tmp_path / "uv-cache",
     )
 
-``create_parent_repo`` は ``tools/devenv/pyproject.toml`` と ``tools/devenv/uv.lock`` を実 checkout からコピーしてコミットするため、このパッケージは親リポジトリ（ ``usaturn/maatlog-poc`` ）の checkout 内でのみ動く。
+``create_workspace`` と ``create_parent_repo`` は ``tools/devenv/pyproject.toml`` と ``tools/devenv/uv.lock`` を実 checkout からコピーしてコミットするため、このパッケージは親リポジトリ（ ``usaturn/maatlog-poc`` ）の checkout 内でのみ動く。

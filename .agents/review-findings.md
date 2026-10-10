@@ -20,7 +20,7 @@
 
 ## 2. 置き場所
 
-レビューディレクトリ（親の main worktree の `reviews/<owner>/<repo>/#<PR>-<ブランチ>/`。`<owner>/<repo>` は PR が存在するリポジトリで、親・公開側・それ以外のどの PR も同じ規則。Issue #483）の中に置く。どれもコミットしない。保存先とその探し方は `.agents/scripts/review_target.py` が決める。
+レビューディレクトリ（親の main worktree の `reviews/<owner>/<repo>/#<PR>-<ブランチ>/`。`<owner>/<repo>` は PR が存在するリポジトリで、ワークスペース・プロジェクト・それ以外のどの PR も同じ規則。Issue #483）の中に置く。どれもコミットしない。保存先とその探し方は `.agents/scripts/review_target.py` が決める。
 
 ```text
 reviews/<owner>/<repo>/#<PR>-<ブランチ>/

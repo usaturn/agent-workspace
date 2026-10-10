@@ -16,6 +16,7 @@ NAME_PATTERN = r"[a-z0-9][a-z0-9-]*"
 
 RepoSlug = Annotated[str, StringConstraints(pattern=rf"^{REPO_PATTERN}$")]
 ProjectName = Annotated[str, StringConstraints(pattern=rf"^{NAME_PATTERN}$")]
+SetupArgv = Annotated[list[Annotated[str, StringConstraints(min_length=1)]], Field(min_length=1)]
 
 
 class _Strict(BaseModel):
@@ -34,6 +35,8 @@ class ProjectSection(_Strict):
     verify: str = Field(min_length=1)
     ci_required: bool = True
     release: bool = False
+    # Dev Container の作成時（python -m tools.workspace prepare）に、clone の root で順に実行する argv
+    setup: list[SetupArgv] = Field(default_factory=list[list[str]])
 
     @field_validator("path")
     @classmethod
@@ -77,6 +80,8 @@ class Entry:
     ci_required: bool
     release: bool
     rules: Path | None
+    # prepare だけが使う。to_json（list・which・show の出力）には出さない
+    setup: tuple[tuple[str, ...], ...] = ()
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -159,6 +164,7 @@ def load_registry(path: Path | None = None) -> Registry:
                 project.ci_required,
                 project.release,
                 rules_dir / f"{name}.md",
+                tuple(tuple(argv) for argv in project.setup),
             )
         )
     return Registry(source, tuple(entries))

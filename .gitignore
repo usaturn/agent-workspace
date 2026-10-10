@@ -158,3 +158,7 @@ docs_draft/
 .venv/
 .pytest_cache/
 .ruff_cache/
+# 登録したプロジェクトの clone（projects.toml。python -m tools.workspace prepare が作る）
+/projects/
+# 段階 2（#628）より前の public/ submodule の checkout。.devcontainer/install_beforehand.bash が安全な場合だけ消す
+/public/

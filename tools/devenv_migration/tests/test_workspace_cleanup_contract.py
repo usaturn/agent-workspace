@@ -52,13 +52,13 @@ def _periodic_cleanup_function() -> str:
     captured: list[str] = []
     depth = 0
     for line in lines:
-        if not captured and not line.startswith("function maatlog_periodic_cleanup"):
+        if not captured and not line.startswith("function agent_workspace_periodic_cleanup"):
             continue
         captured.append(line)
         depth += line.count("{") - line.count("}")
         if captured and depth == 0:
             break
-    assert captured, "maatlog_periodic_cleanup not found in zshrc.txt"
+    assert captured, "agent_workspace_periodic_cleanup not found in zshrc.txt"
     return "".join(captured)
 
 
@@ -66,9 +66,9 @@ def _run_periodic_cleanup(state_dir: Path, bin_dir: Path) -> subprocess.Complete
     script = "\n".join(
         [
             f"export PATH={shlex.quote(str(bin_dir))}:$PATH",
-            f"export MAATLOG_CLEANUP_STATE_DIR={shlex.quote(str(state_dir))}",
+            f"export AGENT_WORKSPACE_CLEANUP_STATE_DIR={shlex.quote(str(state_dir))}",
             _periodic_cleanup_function(),
-            "maatlog_periodic_cleanup",
+            "agent_workspace_periodic_cleanup",
             "sleep 0.3",
         ]
     )
@@ -84,7 +84,7 @@ def test_periodic_cleanup_skips_while_the_stamp_is_fresh(tmp_path: Path) -> None
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     dummy = bin_dir / "cleanup-workspace.bash"
-    dummy.write_text('#!/bin/bash\necho invoked > "${MAATLOG_CLEANUP_STATE_DIR}/invoked"\n')
+    dummy.write_text('#!/bin/bash\necho invoked > "${AGENT_WORKSPACE_CLEANUP_STATE_DIR}/invoked"\n')
     dummy.chmod(0o755)
 
     result = _run_periodic_cleanup(state_dir, bin_dir)
@@ -105,7 +105,7 @@ def test_periodic_cleanup_recovers_stale_lock_and_runs(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     dummy = bin_dir / "cleanup-workspace.bash"
-    dummy.write_text('#!/bin/bash\necho invoked > "${MAATLOG_CLEANUP_STATE_DIR}/invoked"\n')
+    dummy.write_text('#!/bin/bash\necho invoked > "${AGENT_WORKSPACE_CLEANUP_STATE_DIR}/invoked"\n')
     dummy.chmod(0o755)
 
     result = _run_periodic_cleanup(state_dir, bin_dir)
@@ -127,18 +127,18 @@ def test_periodic_cleanup_runs_once_when_two_shells_pass_the_age_gate(tmp_path: 
     dummy = bin_dir / "cleanup-workspace.bash"
     dummy.write_text(
         "#!/bin/bash\n"
-        'echo START >> "${MAATLOG_CLEANUP_STATE_DIR}/invocations"\n'
+        'echo START >> "${AGENT_WORKSPACE_CLEANUP_STATE_DIR}/invocations"\n'
         "sleep 1.5\n"
-        'echo END >> "${MAATLOG_CLEANUP_STATE_DIR}/invocations"\n'
+        'echo END >> "${AGENT_WORKSPACE_CLEANUP_STATE_DIR}/invocations"\n'
     )
     dummy.chmod(0o755)
 
     script = "\n".join(
         [
             f"export PATH={shlex.quote(str(bin_dir))}:$PATH",
-            f"export MAATLOG_CLEANUP_STATE_DIR={shlex.quote(str(state_dir))}",
+            f"export AGENT_WORKSPACE_CLEANUP_STATE_DIR={shlex.quote(str(state_dir))}",
             _periodic_cleanup_function(),
-            "maatlog_periodic_cleanup",
+            "agent_workspace_periodic_cleanup",
             "sleep 2.2",
         ]
     )
@@ -172,9 +172,9 @@ def isolated_root(tmp_path: Path) -> Path:
 
 def _env_for(root: Path, yarn_cache: Path, min_age_days: int = 1) -> dict[str, str]:
     return {
-        "MAATLOG_CLEANUP_TMP_ROOT": str(root),
-        "MAATLOG_CLEANUP_YARN_CACHE_DIR": str(yarn_cache),
-        "MAATLOG_CLEANUP_MIN_AGE_DAYS": str(min_age_days),
+        "AGENT_WORKSPACE_CLEANUP_TMP_ROOT": str(root),
+        "AGENT_WORKSPACE_CLEANUP_YARN_CACHE_DIR": str(yarn_cache),
+        "AGENT_WORKSPACE_CLEANUP_MIN_AGE_DAYS": str(min_age_days),
     }
 
 
@@ -306,7 +306,7 @@ def test_installed_cleanup_launcher_reaps_saved_session_and_protects_unknown_fil
     env["HOME"] = str(home)
     dry = subprocess.run(
         [str(launcher)],
-        env={**env, "MAATLOG_CLEANUP_DRY_RUN": "1"},
+        env={**env, "AGENT_WORKSPACE_CLEANUP_DRY_RUN": "1"},
         check=False,
         text=True,
         capture_output=True,
@@ -425,7 +425,7 @@ def test_dry_run_preserves_saved_session_then_live_cleanup_reaps_it(isolated_roo
     repo, session_dir, _, _ = _create_helper_session(isolated_root, tmp_path)
     worktree = session_dir / "worktree"
     env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
-    dry_env = {**env, "MAATLOG_CLEANUP_DRY_RUN": "1"}
+    dry_env = {**env, "AGENT_WORKSPACE_CLEANUP_DRY_RUN": "1"}
 
     dry = _run_cleanup(dry_env)
     assert dry.returncode == 0, dry.stderr
@@ -522,7 +522,7 @@ def test_keeps_matching_pr_loose_file_when_saved_helper_session_is_reaped(isolat
     loose_file.write_text("unique matching-PR patch content\n", encoding="utf-8")
     _make_old(loose_file)
     env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
-    dry_env = {**env, "MAATLOG_CLEANUP_DRY_RUN": "1"}
+    dry_env = {**env, "AGENT_WORKSPACE_CLEANUP_DRY_RUN": "1"}
 
     dry = _run_cleanup(dry_env)
 
@@ -703,7 +703,7 @@ def test_dry_run_reports_protected_loose_files_without_deleting(isolated_root: P
     _make_old(patch_file)
 
     env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
-    env["MAATLOG_CLEANUP_DRY_RUN"] = "1"
+    env["AGENT_WORKSPACE_CLEANUP_DRY_RUN"] = "1"
     result = _run_cleanup(env)
 
     assert result.returncode == 0, result.stderr
@@ -721,7 +721,7 @@ def test_dry_run_and_live_keep_unverified_directory_and_loose_file(isolated_root
     _make_old(patch_file)
 
     dry_env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
-    dry_env["MAATLOG_CLEANUP_DRY_RUN"] = "1"
+    dry_env["AGENT_WORKSPACE_CLEANUP_DRY_RUN"] = "1"
     dry = _run_cleanup(dry_env)
     live = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
 
@@ -743,7 +743,7 @@ def test_dry_run_and_live_retain_legacy_worktree_and_loose_file(isolated_root: P
     _make_old(patch_file)
 
     dry_env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
-    dry_env["MAATLOG_CLEANUP_DRY_RUN"] = "1"
+    dry_env["AGENT_WORKSPACE_CLEANUP_DRY_RUN"] = "1"
     dry = _run_cleanup(dry_env)
     live = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
 
@@ -794,7 +794,7 @@ def test_dry_run_keeps_unverified_registered_worktree(isolated_root: Path, tmp_p
     _make_old(worktree)
 
     env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
-    env["MAATLOG_CLEANUP_DRY_RUN"] = "1"
+    env["AGENT_WORKSPACE_CLEANUP_DRY_RUN"] = "1"
     result = _run_cleanup(env)
 
     assert result.returncode == 0, result.stderr
@@ -824,7 +824,7 @@ def test_keeps_registered_old_submodule_worktree_without_helper_state(isolated_r
 def test_dry_run_and_live_preserve_unverified_submodule_worktree(isolated_root: Path, tmp_path: Path) -> None:
     main_repo, review_dir, worktree = _old_registered_submodule_worktree(isolated_root, tmp_path, "subdry01")
     env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
-    dry_env = {**env, "MAATLOG_CLEANUP_DRY_RUN": "1"}
+    dry_env = {**env, "AGENT_WORKSPACE_CLEANUP_DRY_RUN": "1"}
 
     dry = _run_cleanup(dry_env)
     assert dry.returncode == 0, dry.stderr
@@ -970,7 +970,7 @@ def test_dry_run_reports_without_deleting(isolated_root: Path, tmp_path: Path) -
     (yarn_cache / "pkg.tgz").write_bytes(b"x")
 
     env = _env_for(isolated_root, yarn_cache)
-    env["MAATLOG_CLEANUP_DRY_RUN"] = "1"
+    env["AGENT_WORKSPACE_CLEANUP_DRY_RUN"] = "1"
     result = _run_cleanup(env)
 
     assert result.returncode == 0, result.stderr
@@ -1045,7 +1045,7 @@ def test_dry_run_does_not_remove_review_fix_planning_directory(isolated_root: Pa
     _make_old(debris)
 
     env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
-    env["MAATLOG_CLEANUP_DRY_RUN"] = "1"
+    env["AGENT_WORKSPACE_CLEANUP_DRY_RUN"] = "1"
     result = _run_cleanup(env)
 
     assert result.returncode == 0, result.stderr
