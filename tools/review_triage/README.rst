@@ -119,7 +119,10 @@ dry-run で送信候補を確かめる
      - レビューディレクトリ。直下の ``*.md`` だけを読む
    * - ``--repository REPO``
      - 必須
-     - ``usaturn/maatlog-poc`` または ``usaturn/maatlog`` 。ディレクトリ名から推定しない
+     - 一覧 ``projects.toml`` に登録された ``owner/repo`` 。ディレクトリ名から推定しない。登録されていなければ終了コード 2 で止まる
+   * - ``--registry PATH``
+     - 任意
+     - 一覧 ``projects.toml`` のパス。既定は、実行したチェックアウトの root の ``projects.toml``
    * - ``--reviewed-head SHA``
      - 必須
      - 対象 HEAD（7〜40 桁の小文字 hex）。 ``--source-repo`` で 40 桁に解決する

@@ -84,8 +84,8 @@ Jev の回答は助言であり、指摘の成立を示す検証証拠ではな�
      - 値
      - 意味
    * - ``Repository``
-     - ``usaturn/maatlog-poc`` ・ ``usaturn/maatlog``
-     - レビュー対象のリポジトリ。ディレクトリ名や本文から推定せず、呼び出し側が明示する
+     - ``owner/repo`` の形式の文字列（列挙ではない）
+     - レビュー対象のリポジトリ。ディレクトリ名や本文から推定せず、呼び出し側が明示する。一覧 ``projects.toml`` に登録されているかは CLI の入口で照合する
    * - ``Severity``
      - ``critical`` ・ ``high`` ・ ``medium`` ・ ``low`` ・ ``info`` ・ ``unknown``
      - 元レビューの severity。判別できない場合は ``unknown``
@@ -275,7 +275,7 @@ Jev の回答は助言であり、指摘の成立を示す検証証拠ではな�
 CLI と評価の入口は次のとおりである。
 CLI のオプション・出力・手順は ``README.rst`` に定める ::
 
-    uv run --project tools/devenv --no-sync python -m tools.review_triage --review-dir DIR --repository REPO --reviewed-head SHA --output-dir OUT [--source-repo PATH] [--diff-base SHA] [--allow-file FILE] [--live | --response-file FILE] [--thresholds FILE] [--max-calls N]   （終了コード 0 = レポート生成、2 = 入力/利用方法エラー）
+    uv run --project tools/devenv --no-sync python -m tools.review_triage --review-dir DIR --repository REPO [--registry PATH] --reviewed-head SHA --output-dir OUT [--source-repo PATH] [--diff-base SHA] [--allow-file FILE] [--live | --response-file FILE] [--thresholds FILE] [--max-calls N]   （終了コード 0 = レポート生成、2 = 入力/利用方法エラー）
     uv run --project tools/devenv --no-sync python -m tools.review_triage.evaluate --dataset DATASET --responses RESPONSES --output-dir OUTPUT
 
 .. list-table:: 署名の担当
