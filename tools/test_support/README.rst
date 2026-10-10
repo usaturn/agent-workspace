@@ -23,6 +23,7 @@ test_support: 実環境の形をした共有 fixture
     親 checkout は実 checkout と同じく ``origin/main`` の detached HEAD で、ローカルの ``main`` ブランチを持たない（ ``refs/remotes/origin/HEAD`` は ``origin/main`` を指す）。
     ブランチが必要なテストは ``git -C <root> switch -c <branch> origin/main`` で自分で作る。
     submodule の状態は ``SubmoduleState.DIVERGED`` （ ``git submodule status`` が ``+`` ）、 ``PINNED`` （空白）、 ``UNINITIALIZED`` （ ``-`` ）から選ぶ。
+    public の checkout は実 ``usaturn/maatlog`` と同じくルートに ``pyproject.toml`` と ``uv.lock`` を tracked に持つ。内容は最小の placeholder で、 public で ``uv`` を実行する用途には使えない。
     ``create_owned_worktree`` は ``git worktree add --detach`` で ``.venv`` を持たない worktree を作る。
 
 ``tools.test_support.texts``
