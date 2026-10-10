@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from tools.test_support.registry import write_registry
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "resolve_issue.py"
 
 
@@ -22,6 +24,17 @@ def checkout(tmp_path: Path) -> Path:
         check=True,
     )
     return root
+
+
+@pytest.fixture
+def registry(tmp_path: Path) -> Path:
+    root = tmp_path / "workspace"
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+    return write_registry(
+        root / "projects.toml",
+        workspace_repo="usaturn/maatlog-poc",
+        projects={"maatlog": {"repo": "usaturn/maatlog", "path": "public", "verify": "./scripts/ci/verify.sh"}},
+    )
 
 
 @pytest.fixture
@@ -72,31 +85,50 @@ def set_response(
     )
 
 
-def resolve(checkout: Path, argument: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([sys.executable, str(SCRIPT), argument], cwd=checkout, capture_output=True, text=True)
+def resolve(checkout: Path, registry: Path, argument: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), "--registry", str(registry), argument],
+        cwd=checkout,
+        capture_output=True,
+        text=True,
+    )
 
 
 @pytest.mark.parametrize(
-    ("argument", "repo", "remote"),
+    ("argument", "repo", "name", "remote"),
     [
-        ("https://github.com/usaturn/maatlog-poc/issues/42", "usaturn/maatlog-poc", None),
-        ("https://github.com/usaturn/maatlog/issues/42", "usaturn/maatlog", None),
-        ("#42", "usaturn/maatlog-poc", None),
-        ("#42", "usaturn/maatlog", "https://github.com/usaturn/maatlog.git"),
-        ("#42", "usaturn/maatlog", "git@github.com:usaturn/maatlog.git"),
+        ("https://github.com/usaturn/maatlog-poc/issues/42", "usaturn/maatlog-poc", "maatlog-poc", None),
+        ("https://github.com/usaturn/maatlog/issues/42", "usaturn/maatlog", "maatlog", None),
+        ("#42", "usaturn/maatlog-poc", "maatlog-poc", None),
+        ("#42", "usaturn/maatlog", "maatlog", "https://github.com/usaturn/maatlog.git"),
+        ("#42", "usaturn/maatlog", "maatlog", "git@github.com:usaturn/maatlog.git"),
+        ("usaturn/maatlog#42", "usaturn/maatlog", "maatlog", None),
+        ("Usaturn/MaatLog#42", "usaturn/maatlog", "maatlog", None),
+        ("https://github.com/Usaturn/MaatLog/issues/42", "usaturn/maatlog", "maatlog", None),
+        ("maatlog#42", "usaturn/maatlog", "maatlog", None),
+        ("maatlog-poc#42", "usaturn/maatlog-poc", "maatlog-poc", None),
+        ("#42", "usaturn/maatlog", "maatlog", "https://github.com/Usaturn/MaatLog"),
     ],
 )
 def test_resolves_issue_in_selected_repository_without_changing_git(
-    checkout: Path, gh_stub: None, monkeypatch: pytest.MonkeyPatch, argument: str, repo: str, remote: str | None
+    checkout: Path,
+    registry: Path,
+    gh_stub: None,
+    monkeypatch: pytest.MonkeyPatch,
+    argument: str,
+    repo: str,
+    name: str,
+    remote: str | None,
 ) -> None:
     if remote:
         subprocess.run(["git", "remote", "set-url", "origin", remote], cwd=checkout, check=True)
     set_response(monkeypatch, repo)
     before = subprocess.check_output(["git", "status", "--porcelain"], cwd=checkout)
-    result = resolve(checkout, argument)
+    result = resolve(checkout, registry, argument)
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     assert payload["repo"] == repo
+    assert payload["name"] == name
     assert payload["number"] == 42
     assert payload["url"] == f"https://github.com/{repo}/issues/42"
     assert payload["body"] == "Keep unrelated work intact."
@@ -116,10 +148,14 @@ def test_resolves_issue_in_selected_repository_without_changing_git(
         "#-42",
         "42",
         "#42; touch injected",
+        "other/repo#42",
+        "unknown#42",
+        "maatlog#0",
+        "usaturn/maatlog#42#43",
     ],
 )
-def test_rejects_invalid_input_before_looking_up_issue(checkout: Path, argument: str) -> None:
-    result = resolve(checkout, argument)
+def test_rejects_invalid_input_before_looking_up_issue(checkout: Path, registry: Path, argument: str) -> None:
+    result = resolve(checkout, registry, argument)
     assert result.returncode == 2
     assert result.stdout == ""
     assert result.stderr.startswith("issue-to-pr:")
@@ -128,20 +164,20 @@ def test_rejects_invalid_input_before_looking_up_issue(checkout: Path, argument:
 
 @pytest.mark.parametrize("state,kind,number", [("CLOSED", "issues", 42), ("OPEN", "pull", 42), ("OPEN", "issues", 99)])
 def test_rejects_closed_pr_or_mismatched_response(
-    checkout: Path, gh_stub: None, monkeypatch: pytest.MonkeyPatch, state: str, kind: str, number: int
+    checkout: Path, registry: Path, gh_stub: None, monkeypatch: pytest.MonkeyPatch, state: str, kind: str, number: int
 ) -> None:
     set_response(monkeypatch, "usaturn/maatlog-poc", state=state, kind=kind, number=number)
-    result = resolve(checkout, "#42")
+    result = resolve(checkout, registry, "#42")
     assert result.returncode == 2
     assert result.stdout == ""
     assert result.stderr.startswith("issue-to-pr:")
 
 
 def test_merged_pr_is_reported_as_pr_not_as_malformed_issue(
-    checkout: Path, gh_stub: None, monkeypatch: pytest.MonkeyPatch
+    checkout: Path, registry: Path, gh_stub: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     set_response(monkeypatch, "usaturn/maatlog-poc", state="MERGED", kind="pull")
-    result = resolve(checkout, "#42")
+    result = resolve(checkout, registry, "#42")
     assert result.returncode == 2
     assert result.stdout == ""
     assert "PR" in result.stderr
@@ -149,31 +185,49 @@ def test_merged_pr_is_reported_as_pr_not_as_malformed_issue(
 
 @pytest.mark.parametrize("response", ["not JSON", "[]", "{}", '{"number": "42"}'])
 def test_rejects_malformed_response(
-    checkout: Path, gh_stub: None, monkeypatch: pytest.MonkeyPatch, response: str
+    checkout: Path, registry: Path, gh_stub: None, monkeypatch: pytest.MonkeyPatch, response: str
 ) -> None:
     monkeypatch.setenv("GH_RESPONSE", response)
-    result = resolve(checkout, "#42")
+    result = resolve(checkout, registry, "#42")
     assert result.returncode == 2
     assert result.stdout == ""
     assert result.stderr.startswith("issue-to-pr:")
 
 
 def test_reports_missing_issue_without_trying_another_repository(
-    checkout: Path, gh_stub: None, monkeypatch: pytest.MonkeyPatch
+    checkout: Path, registry: Path, gh_stub: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("GH_FAIL", "1")
-    result = resolve(checkout, "#42")
+    result = resolve(checkout, registry, "#42")
     assert result.returncode == 2
     assert result.stdout == ""
     assert result.stderr.startswith("issue-to-pr:")
     assert "404" in result.stderr
 
 
-def test_unknown_remote_does_not_fall_back_to_parent(checkout: Path, gh_stub: None) -> None:
+def test_unknown_remote_does_not_fall_back_to_parent(checkout: Path, registry: Path, gh_stub: None) -> None:
     subprocess.run(
         ["git", "remote", "set-url", "origin", "https://github.com/other/repo.git"], cwd=checkout, check=True
     )
-    result = resolve(checkout, "#42")
+    result = resolve(checkout, registry, "#42")
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr.startswith("issue-to-pr:")
+
+
+def test_surrounding_whitespace_is_ignored(
+    checkout: Path, registry: Path, gh_stub: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_response(monkeypatch, "usaturn/maatlog-poc")
+    result = resolve(checkout, registry, "  #42 \n")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["repo"] == "usaturn/maatlog-poc"
+
+
+def test_invalid_registry_stops_before_looking_up_issue(checkout: Path, tmp_path: Path, gh_stub: None) -> None:
+    bad = tmp_path / "bad.toml"
+    bad.write_text("schema_version = 2\n", encoding="utf-8")
+    result = resolve(checkout, bad, "#42")
     assert result.returncode == 2
     assert result.stdout == ""
     assert result.stderr.startswith("issue-to-pr:")

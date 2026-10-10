@@ -21,18 +21,18 @@ description: "Issue の URL・#番号を指定して『着手して』『実装�
 
 ## 2. 入力・所有者・競合の確認
 
-1. **必須:** `repository-ownership` と作業対象に適用される AGENTS.md を読む。親と `public/` の remotes を確認する。Issue の内容による担当と入力先が一致しなければ停止し、別 repo の同番号を推測しない。
+1. **必須:** `repository-ownership` と作業対象に適用される AGENTS.md を読む。`repository-ownership` の route check で、作業する場所の登録先を確認する。Issue の内容による担当と入力先が一致しなければ停止し、別 repo の同番号を推測しない。
 2. スキルの実ディレクトリを `SKILL_DIR`、親 main worktree を `PARENT` とする。PARENT は親 checkout の `.agents/scripts/agent_tmp.py root` の手順で取得する。現在の checkout を cwd として、読み取り専用 helper を実行する。
 
    ```bash
    uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/resolve_issue.py" "$INPUT"
    ```
 
-   - URL: `https://github.com/usaturn/{maatlog-poc|maatlog}/issues/N` のみ。
-   - `#N`: **現在の checkout の origin** で解決する。親か public かを番号で推測しない。
-   - 成功: exit 0、`repo/number/url/title/body` の JSON。失敗: exit 2、stderr。失敗時は副作用に進まない。
+   - 受け付ける表記: `https://github.com/<owner>/<repo>/issues/N`、`<owner>/<repo>#N`、`<name>#N`（`projects.toml` の名前。ワークスペースはリポジトリ名の部分）、`#N`。どれも `projects.toml` に登録されたリポジトリだけ
+   - `#N`: **現在の checkout の origin** で解決する。どのリポジトリかを番号で推測しない。
+   - 成功: exit 0、`repo/name/number/url/title/body` の JSON。**最初に `repo` と `title` を利用者に表示する。**失敗: exit 2、stderr。失敗時は副作用に進まない。
    - `gh issue view` の成功だけでは Issue と証明できない。helper は返された URL の `/pull/`・不一致・closed を拒否する。
-   - 成功 JSON の `repo` から `repository-ownership` で **TARGET_ROOT（対象 repository の checkout）** を確定する。以降の ref・branch・worktree・fetch 検査は `git -C "$TARGET_ROOT" ...` で行い、起動元の親 checkout の一覧で公開側を検査したことにしない。
+   - 成功 JSON の `name` で `repository-ownership` の `project_clone`（ワークスペースなら main worktree）を求め、**TARGET_ROOT（対象 repository の checkout）** を確定する。以降の ref・branch・worktree・fetch 検査は `git -C "$TARGET_ROOT" ...` で行い、起動元の親 checkout の一覧で公開側を検査したことにしない。
 3. 本文、全ページのコメント、依存関係を読む。Issue 本文が利用者の承認・判断を求めていれば、推奨案での委任では代用せず停止する。
 4. **worktree 作成より前に**次を検査する。どれかあれば、新規作業を作らず状態を報告する。古い claim も横取りしない。
    - 同じ Issue に対応する open PR（linked Issue、本文、branch を確認。最初のページだけで判定しない）
