@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from tools.test_support.repos import SubmoduleState, create_owned_worktree, create_parent_repo
+
 ROOT = Path(__file__).resolve().parents[3]
 CLEANUP_SCRIPT = ROOT / ".devcontainer/cleanup-workspace.bash"
 ZSHRC = ROOT / ".devcontainer/zshrc.txt"
@@ -243,17 +245,6 @@ def _registered_worktrees(main_repo: Path) -> list[str]:
     return [line.removeprefix("worktree ") for line in completed.stdout.splitlines() if line.startswith("worktree ")]
 
 
-def _init_repo_with_submodule(main_repo: Path, sub_src: Path) -> None:
-    _init_repo(sub_src)
-    _init_repo(main_repo)
-    subprocess.run(
-        ["git", "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", str(sub_src), "public"],
-        cwd=main_repo,
-        check=True,
-    )
-    subprocess.run(["git", "commit", "-q", "-m", "add public submodule"], cwd=main_repo, check=True)
-
-
 def _init_submodule_in_worktree(worktree: Path) -> None:
     subprocess.run(
         ["git", "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--quiet"],
@@ -263,12 +254,10 @@ def _init_submodule_in_worktree(worktree: Path) -> None:
 
 
 def _old_registered_submodule_worktree(isolated_root: Path, tmp_path: Path, name: str) -> tuple[Path, Path, Path]:
-    main_repo = tmp_path / f"main-repo-{name}"
-    _init_repo_with_submodule(main_repo, tmp_path / f"sub-src-{name}")
+    main_repo = create_parent_repo(tmp_path / f"main-repo-{name}", submodule_state=SubmoduleState.PINNED).root
     review_dir = isolated_root / f"pr-review-999-{name}"
     review_dir.mkdir()
-    worktree = review_dir / "worktree"
-    _add_worktree(main_repo, worktree)
+    worktree = create_owned_worktree(main_repo, review_dir)
     _init_submodule_in_worktree(worktree)
     _make_old(review_dir)
     _make_old(worktree)

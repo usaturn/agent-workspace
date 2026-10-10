@@ -2,9 +2,9 @@
 
 親リポジトリにアプリ用 project が無くても Dev Container 初期化を進められるよう、
 `prepare_public_checkout()` が `public/` submodule を安全に検査・初期化することを
-隔離 Git fixture で固定する。
+`tools.test_support` の共有 fixture（`public` submodule を持つ親 checkout）で固定する。
 
-実 HOME や実 credential は fixture に使わず、tmp_path 上の local repo と
+実 HOME や実 credential は fixture に使わず、tmp_path 上の共有 fixture と
 一時 HOME / GIT_CONFIG_GLOBAL だけで検証する。実 installer は起動しない。
 """
 
@@ -17,6 +17,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
+
+from tools.test_support.repos import SubmoduleState, create_parent_repo
 
 ROOT = Path(__file__).resolve().parents[3]
 INSTALL_SCRIPT = ROOT / ".devcontainer" / "install_beforehand.bash"
@@ -43,20 +45,9 @@ def git(root: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def make_submodule_fixture(tmp_path: Path) -> tuple[Path, Path]:
-    """`public` submodule を持つ親 repo と一時 HOME を tmp_path に作る。"""
-    source = tmp_path / "app-source"
-    source.mkdir()
-    git(source, "init", "-q")
-    (source / "pyproject.toml").write_text('[project]\nname = "fixture"\nversion = "0.1.0"\n')
-    (source / "uv.lock").write_text("version = 1\n")
-    git(source, "add", "pyproject.toml", "uv.lock")
-    git(source, "commit", "-qm", "app")
-    root = tmp_path / "workspace"
-    root.mkdir()
-    git(root, "init", "-q")
-    git(root, "submodule", "add", "-q", str(source), "public")
-    git(root, "commit", "-qm", "submodule")
+def make_submodule_fixture(tmp_path: Path, state: SubmoduleState = SubmoduleState.PINNED) -> tuple[Path, Path]:
+    """`public` submodule を持つ共有 fixture の親 checkout と一時 HOME を tmp_path に作る。"""
+    root = create_parent_repo(tmp_path / "repos", submodule_state=state).root
     home = tmp_path / "home"
     home.mkdir()
     return root, home
@@ -115,18 +106,6 @@ def write_git_status_stub(stub_dir: Path) -> None:
     stub.chmod(0o755)
 
 
-def advance_public(root: Path, tmp_path: Path) -> str:
-    """source repo に commit を積み、public checkout だけをその SHA へ進める。"""
-    source = tmp_path / "app-source"
-    (source / "app.txt").write_text("advanced\n")
-    git(source, "add", "app.txt")
-    git(source, "commit", "-qm", "advance")
-    advanced = git(source, "rev-parse", "HEAD")
-    git(root / "public", "fetch", "-q", "origin")
-    git(root / "public", "checkout", "-q", advanced)
-    return advanced
-
-
 def test_initialized_clean_public_passes(tmp_path: Path) -> None:
     root, home = make_submodule_fixture(tmp_path)
     result = run_checkout_guard(root, INSTALL_SCRIPT.read_text(), home)
@@ -164,8 +143,8 @@ def test_dirty_public_fails_without_touching(tmp_path: Path) -> None:
 
 
 def test_clean_advanced_public_is_untouched(tmp_path: Path) -> None:
-    root, home = make_submodule_fixture(tmp_path)
-    advanced = advance_public(root, tmp_path)
+    root, home = make_submodule_fixture(tmp_path, SubmoduleState.DIVERGED)
+    advanced = git(root / "public", "rev-parse", "HEAD")
     result = run_checkout_guard(root, INSTALL_SCRIPT.read_text(), home)
     assert result.returncode == 0, result.stderr
     assert "WARN:" in result.stderr
@@ -202,12 +181,8 @@ def test_broken_public_git_is_rejected(tmp_path: Path) -> None:
 @pytest.mark.parametrize("missing", ["pyproject.toml", "uv.lock"])
 def test_missing_app_metadata_fails(tmp_path: Path, missing: str) -> None:
     root, home = make_submodule_fixture(tmp_path)
-    source = tmp_path / "app-source"
-    git(source, "rm", "-q", missing)
-    git(source, "commit", "-qm", f"drop {missing}")
-    new_head = git(source, "rev-parse", "HEAD")
-    git(root / "public", "fetch", "-q", "origin")
-    git(root / "public", "checkout", "-q", new_head)
+    git(root / "public", "rm", "-q", missing)
+    git(root / "public", "commit", "-qm", f"drop {missing}")
     result = run_checkout_guard(root, INSTALL_SCRIPT.read_text(), home)
     assert result.returncode != 0
     assert "pyproject.toml or uv.lock" in result.stderr
