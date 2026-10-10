@@ -9,7 +9,6 @@ from tools.review_triage.models import (
     NoulAnswer,
     Proposal,
     ReportStatus,
-    Repository,
     ScoreAnswer,
     Severity,
     Thresholds,
@@ -52,7 +51,7 @@ def _report(
     responded: str | None = "jev-1.13.0",
 ) -> TriageReport:
     return TriageReport(
-        repository=Repository.PARENT,
+        repository="usaturn/maatlog-poc",
         review_dir="reviews/#999-feature-example",
         reviewed_head=HEAD,
         model_id_requested="jev-latest",

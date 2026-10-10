@@ -28,11 +28,13 @@ from tools.review_triage.models import (
     UnparsedBlock,
     finding_key,
 )
+from tools.workspace.registry import REPO_PATTERN
 
 # 1 ファイルの上限（バイト）。実データの最大 45,024 バイトに十分な余裕を持たせつつ、
 # 異常に大きなファイルは読まない（spec D-13）
 REVIEW_FILE_BYTE_LIMIT = 1_000_000
 
+_REPOSITORY = re.compile(rf"^{REPO_PATTERN}$")
 _HEAD = re.compile(r"[0-9a-f]{7,40}")
 _HEADER = re.compile(
     r"- 対象: (?:PR #(?P<pr>[1-9][0-9]*)|\[PR #(?P<pr_link>[1-9][0-9]*)\]\([^)]*\))"
@@ -161,10 +163,9 @@ def load_reviews(review_dir: Path, *, repository: Repository, reviewed_head: str
     ``repository`` は呼び出し側が明示する（``str`` も受け付けて正規化する）。
     指定が不正なら ``ReviewInputError``。読まなかった項目は例外にせず ``anomalies`` に記録する。
     """
-    try:
-        repo = Repository(repository)
-    except ValueError as exc:
-        raise ReviewInputError(f"unknown repository: {repository!r}") from exc
+    if not isinstance(repository, str) or not _REPOSITORY.fullmatch(repository):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise ReviewInputError(f"repository must be owner/repo: {repository!r}")
+    repo = repository
     if not _HEAD.fullmatch(reviewed_head):
         raise ReviewInputError(f"reviewed_head must be 7 to 40 lowercase hex characters: {reviewed_head!r}")
     shown_dir = _display_name(os.fspath(review_dir))

@@ -12,7 +12,9 @@ import re
 from collections.abc import Mapping
 from typing import Annotated, Literal, Protocol, Self, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from tools.workspace.registry import REPO_PATTERN
 
 API_ENDPOINT = "https://api.typesafe.ai/v1/systemone"
 DEFAULT_MODEL_ID = "jev-latest"  # 常に最新を使う（人間の指示 2026-09-26）。公式の版固定推奨は採用しない
@@ -39,9 +41,8 @@ class _FromApi(BaseModel):
     model_config = ConfigDict(extra="allow", frozen=True, allow_inf_nan=False)
 
 
-class Repository(enum.StrEnum):
-    PARENT = "usaturn/maatlog-poc"
-    PUBLIC = "usaturn/maatlog"
+# レビューが属するリポジトリ（owner/repo）。登録されているかは CLI の入口で projects.toml と照合する。
+Repository = Annotated[str, StringConstraints(pattern=rf"^{REPO_PATTERN}$")]
 
 
 class Severity(enum.StrEnum):
@@ -337,7 +338,7 @@ class ReviewFinding(_Strict):
 
 def finding_key(repository: Repository, review_dir: str, finding_id: str) -> str:
     """質問 ID に使う 12 桁 hex。repository / review_dir / finding_id から決定論的に作る。"""
-    digest = hashlib.sha256(f"{repository.value}\n{review_dir}\n{finding_id}".encode()).hexdigest()
+    digest = hashlib.sha256(f"{repository}\n{review_dir}\n{finding_id}".encode()).hexdigest()
     return digest[:12]
 
 

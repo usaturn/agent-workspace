@@ -77,7 +77,7 @@ def _overview(report: TriageReport) -> list[str]:
     rows = [
         ("status", _code(report.status.value)),
         ("reason", _code(report.reason)),
-        ("repository", _code(report.repository.value)),
+        ("repository", _code(report.repository)),
         ("review_dir", _code(report.review_dir)),
         ("reviewed_head", _code(report.reviewed_head)),
         ("model_id_requested", _code(report.model_id_requested)),

@@ -12,7 +12,6 @@ from tools.review_triage.models import (
     DEFAULT_MODEL_ID,
     STATE_CHAR_LIMIT,
     PreparedState,
-    Repository,
     ReviewBatch,
     state_digest,
 )
@@ -43,7 +42,7 @@ PAIR_BETA = "beta/active/L-1"
 
 
 def _batch(directory: Path = SYNTHETIC) -> ReviewBatch:
-    return load_reviews(directory, repository=Repository.PARENT, reviewed_head=REVIEWED_HEAD)
+    return load_reviews(directory, repository="usaturn/maatlog-poc", reviewed_head=REVIEWED_HEAD)
 
 
 def _low_finding(code: str, title: str, content: str) -> str:

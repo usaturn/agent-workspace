@@ -54,6 +54,7 @@ from tools.review_triage.questions import (
 )
 from tools.review_triage.report import render_report
 from tools.review_triage.state import prepare_state
+from tools.workspace import WorkspaceError, load_registry
 
 __all__ = [
     "EXIT_OK",
@@ -562,14 +563,14 @@ def _parser() -> argparse.ArgumentParser:
         "--review-dir",
         type=Path,
         required=True,
-        help="review directory such as reviews/usaturn/maatlog-poc/#123-branch",
+        help="review directory such as reviews/<owner>/<repo>/#<PR>-<branch>",
     )
     parser.add_argument(
         "--repository",
         required=True,
-        choices=[repository.value for repository in Repository],
-        help="repository the reviews belong to",
+        help="repository the reviews belong to (owner/repo registered in projects.toml)",
     )
+    parser.add_argument("--registry", type=Path, default=None, help="projects.toml (default: the checkout's root)")
     parser.add_argument("--reviewed-head", required=True, help="target HEAD (7 to 40 lowercase hex characters)")
     parser.add_argument(
         "--output-dir", type=Path, required=True, help="new directory for the outputs (must not exist)"
@@ -607,9 +608,15 @@ def _options(parser: argparse.ArgumentParser, namespace: argparse.Namespace) -> 
     allow_file: Path | None = namespace.allow_file
     if (live or response_file is not None) and allow_file is None:
         parser.error("--live and --response-file need --allow-file")
+    try:
+        entry = load_registry(namespace.registry).find_repo(namespace.repository)
+    except WorkspaceError as exc:
+        parser.error(str(exc))
+    if entry is None:
+        parser.error(f"repository is not registered in projects.toml: {namespace.repository}")
     return _Options(
         review_dir=namespace.review_dir,
-        repository=Repository(namespace.repository),
+        repository=entry.repo,
         reviewed_head=namespace.reviewed_head,
         output_dir=namespace.output_dir,
         source_repo=namespace.source_repo,
@@ -960,7 +967,7 @@ def _states_markdown(records: Sequence[StateRecord], *, mode: Mode, plan: _Plan)
         "## 概要",
         "",
         f"- mode: {_inline(mode)}",
-        f"- repository: {_inline(plan.batch.repository.value)}",
+        f"- repository: {_inline(plan.batch.repository)}",
         f"- review_dir: {_inline(plan.batch.review_dir)}",
         f"- reviewed_head: {_inline(plan.reviewed_head)}",
         f"- model: {_inline(DEFAULT_MODEL_ID)}",

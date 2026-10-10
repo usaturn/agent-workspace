@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 
 from tools.review_triage.inputs import load_reviews
-from tools.review_triage.models import Repository
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 AGENTS_SKILL = REPO_ROOT / ".agents/skills/pr-review/SKILL.md"
@@ -275,7 +274,7 @@ def test_output_history_modes_can_be_recorded_for_commit_reviews(tmp_path: Path,
         rendered = rendered.replace(placeholder, value)
     review_file = f"test-reviewer-commit-{head}"
     (tmp_path / f"{review_file}.md").write_text(rendered, encoding="utf-8")
-    batch = load_reviews(tmp_path, repository=Repository.PARENT, reviewed_head=head)
+    batch = load_reviews(tmp_path, repository="usaturn/maatlog-poc", reviewed_head=head)
     assert not batch.anomalies
     latest = batch.files[0].history[-1]
     records = _load_module("review_records_for_history", REVIEW_RECORDS_SCRIPT)
