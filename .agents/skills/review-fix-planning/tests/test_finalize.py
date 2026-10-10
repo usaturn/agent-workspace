@@ -5,12 +5,16 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 from subprocess import CompletedProcess
 from typing import Any
 
 import pytest
+
+from tools.test_support.registry import write_registry
+from tools.workspace import Registry, WorkspaceError, load_registry
 
 HELPER = Path(__file__).resolve().parents[1] / "scripts/finalize.py"
 SPEC = importlib.util.spec_from_file_location("planning_finalize", HELPER)
@@ -485,3 +489,44 @@ def test_foreign_or_malformed_closing_issue_is_never_closed() -> None:
     result = mod.finalize(record(), "状況", checks(), runner=gh)
     assert result["outcome"] == "stopped"
     assert all(call[1:3] != ("issue", "close") for call in gh.calls)
+
+
+@pytest.fixture(autouse=True)
+def fixture_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "registry-repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    path = write_registry(
+        root / "projects.toml",
+        workspace_repo=REPO,
+        projects={"maatlog": {"repo": PUBLIC, "path": "public", "verify": "./scripts/ci/verify.sh"}},
+    )
+    registry = load_registry(path)
+
+    def fake_load(path: Path | None = None) -> Registry:
+        return registry
+
+    monkeypatch.setattr(mod, "load_registry", fake_load)
+
+
+def test_unregistered_repository_requires_ci() -> None:
+    gh = FakeGh(repo="other/repo")
+    gh.view["statusCheckRollup"] = []
+    value = record()
+    value["pr"]["repository"] = "other/repo"
+    result = mod.finalize(value, "状況", checks(), runner=gh)
+    assert result["outcome"] == "stopped"
+    assert "CI結果が無い" in result["stop_reason"]
+    assert gh.writes() == []
+
+
+def test_unreadable_registry_stops_before_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(path: Path | None = None) -> None:
+        raise WorkspaceError("projects.toml を読めない")
+
+    monkeypatch.setattr(mod, "load_registry", broken)
+    gh = FakeGh()
+    result = mod.finalize(record(), "状況", checks(), runner=gh)
+    assert result["outcome"] == "stopped"
+    assert result["stop_reason"].startswith("environment:")
+    assert gh.calls == []

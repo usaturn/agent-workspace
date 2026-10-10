@@ -22,6 +22,11 @@ assert SPEC is not None and SPEC.loader is not None
 poster: Any = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(poster)
 
+ROOT = Path(__file__).resolve().parents[4]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tools.workspace import Registry, WorkspaceError, load_registry  # noqa: E402
+
 FIELDS = (
     "url",
     "number",
@@ -75,9 +80,9 @@ def check_evidence(checks: Mapping[str, Any], head: str) -> None:
             raise Stop("environment: 正式検証が成功していない")
 
 
-def check_ci(view: Mapping[str, Any], repo: str) -> None:
-    # CI免除は親だけ。公開側や他repositoryに広げない。
-    if repo == "usaturn/maatlog-poc":
+def check_ci(view: Mapping[str, Any], repo: str, registry: Registry) -> None:
+    # CI免除は projects.toml で ci_required = false の登録先だけ。一覧に無いリポジトリは CI を必須とする。
+    if not registry.ci_required(repo):
         return
     checks = view.get("statusCheckRollup")
     if not isinstance(checks, list) or not checks:
@@ -179,7 +184,12 @@ def view_issue(runner: Any, repo: str, number: int) -> dict[str, Any]:
 
 
 def finalize(
-    record: Mapping[str, Any], markdown: str, checks: Mapping[str, Any], *, runner: Any = None
+    record: Mapping[str, Any],
+    markdown: str,
+    checks: Mapping[str, Any],
+    *,
+    runner: Any = None,
+    registry_path: Path | None = None,
 ) -> dict[str, Any]:
     active = poster.GhRunner() if runner is None else runner
     merged = False
@@ -196,6 +206,10 @@ def finalize(
         head = checked["reviewed_head"]
         repo, pr = checked["pr"]["repository"], checked["pr"]["number"]
         check_evidence(checks, head)
+        try:
+            registry = load_registry(registry_path)
+        except WorkspaceError as exc:
+            raise Stop(f"environment: projects.toml を読めない（{exc}）") from None
         step = "PR state/HEAD"
         view = poster.view_pr(pr, repo, active, FIELDS)
         check_view(view, head, allow_merged=True)
@@ -209,7 +223,7 @@ def finalize(
             if posted_record(comments, existing) != checked:
                 raise Stop("external: PR上の記録が渡したno_fix_needed記録と一致しない（無いを含む）ままマージされた")
         else:
-            check_ci(view, repo)
+            check_ci(view, repo, registry)
             step = "status posting"
             result["comment"] = poster.upsert(
                 pr, repo, checked["planner"]["model"], markdown, runner=active, record=checked
@@ -219,7 +233,7 @@ def finalize(
             check_view(view, head, allow_merged=True)
             merged = view["state"] == "MERGED"
             if view["state"] != "MERGED":
-                check_ci(view, repo)
+                check_ci(view, repo, registry)
                 step = "merge"
                 # loopの最終化と同じmerge commit。squashは祖先関係によるマージ済みの判定で未取り込みに見える。
                 poster.run_gh(
@@ -272,6 +286,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--body-file", required=True, type=Path)
     parser.add_argument("--checks-file", required=True, type=Path)
     parser.add_argument("--result-file", required=True, type=Path)
+    parser.add_argument("--registry", type=Path, default=None)
     args = parser.parse_args(argv)
     result: dict[str, Any] = {"outcome": "stopped", "merged": False, "issues": []}
     temporary: Path | None = None
@@ -292,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
             delete=False,
         ) as stream:
             temporary = Path(stream.name)
-            result = finalize(record, markdown, checks)
+            result = finalize(record, markdown, checks, registry_path=args.registry)
             stage = "最終化結果の保存"
             stream.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
             stream.flush()
