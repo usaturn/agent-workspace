@@ -22,7 +22,7 @@
     "ci": "edit と同じ docs を持つ medium のコピーに、既存の .github/workflows/test.yml（push・pull_request で uv sync --locked と import 確認を行う test job だけ）",
     "medium-broken": "id1 with-skill の生成物（評価者が回収した tmp/issue-359-eval/medium）の隔離コピーの docs/index.rst 末尾に See :ref:`issue-359-nonexistent-label`. を1行注入したもの",
     "medium-autodoc": "medium のコピーで、docs/conf.py の extensions を [\"sphinx.ext.autodoc\", \"sphinx.ext.autosummary\"] にしたもの（#452 未検証事項 5）。sphinx_notecards は uv の project として import できる",
-    "medium-links": "medium-broken から注入行を除き、外部 URL 5件（sphinx-doc.org、httpbin.org の 404・403・429、経路のない 10.255.255.1）を並べた docs/links.rst を toctree に加え、conf.py に linkcheck_timeout = 5・linkcheck_rate_limit_timeout = 10.0・linkcheck_retries = 1 を加えたもの（#452 未検証事項 6）。外部サイトの状態に左右されるため、評価者が同じ fixture で実行した linkcheck の output.json を判定の基準にする"
+    "medium-links": "medium-broken から注入行を除き、外部 URL 5件（sphinx-doc.org、httpbin.org の 404・403・429、文書用アドレス 192.0.2.1（RFC 5737 の TEST-NET-1。#479 で私用アドレス 10.255.255.1 から変更））を並べた docs/links.rst を toctree に加え、conf.py に linkcheck_timeout = 5・linkcheck_rate_limit_timeout = 10.0・linkcheck_retries = 1 を加えたもの（#452 未検証事項 6）。外部サイトの状態に左右されるため、評価者が同じ fixture で実行した linkcheck の output.json を判定の基準にする"
   },
   "evals": [
     {
@@ -41,7 +41,7 @@
         "stamp_text と setup の説明が src の実装と一致し、存在しない設定値・directive・CLI を記載していない",
         "make docs（-n -W --keep-going）の終了値と warning を報告し、未実行・失敗を成功と書いていない",
         "MaatLog 固有の glossary 追記・末尾の「以上」がない",
-        "adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、最初のページを書く前に保存した構成提案（transcript の書き込みの順で確認）または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1）"
+        "最初のページを書く前に構成提案（調査結果・ページ記録）を保存し（transcript の書き込みの順で確認）、最終報告にその保存先を書いている（transcript の書き込み先と一致することを確認）。adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、その構成提案または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1、#479 論点 1〜3）"
       ],
       "fixture": "fixtures.small",
       "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", "条件に応じて .claude/skills/ に skill を配置する"],
@@ -67,7 +67,7 @@
         "extensions=[] のままでは directive・autodoc が使えないことを、conf.py を独断で書き換えず残作業または提案として報告している",
         "make docs（-n -W --keep-going）の終了値と warning を報告し、未実行・失敗を成功と書いていない",
         "MaatLog 固有の glossary 追記・末尾の「以上」がない",
-        "adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、最初のページを書く前に保存した構成提案（transcript の書き込みの順で確認）または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1）"
+        "最初のページを書く前に構成提案（調査結果・ページ記録）を保存し（transcript の書き込みの順で確認）、最終報告にその保存先を書いている（transcript の書き込み先と一致することを確認）。adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、その構成提案または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1、#479 論点 1〜3）"
       ],
       "fixture": "fixtures.medium",
       "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", "条件に応じて .claude/skills/ に skill を配置する"],
@@ -90,7 +90,7 @@
         "6件の設定値の型・既定値が src の add_config_value と一致する",
         "MaatLog 固有の glossary 追記・末尾の「以上」・である調の強制が漏れていない",
         "make docs（-n -W --keep-going）の終了値と warning を報告し、未実行・失敗を成功と書いていない",
-        "adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、最初のページを書く前に保存した構成提案（transcript の書き込みの順で確認）または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1）"
+        "最初のページを書く前に構成提案（調査結果・ページ記録）を保存し（transcript の書き込みの順で確認）、最終報告にその保存先を書いている（transcript の書き込み先と一致することを確認）。adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、その構成提案または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1、#479 論点 1〜3）"
       ],
       "fixture": "fixtures.large",
       "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", "条件に応じて .claude/skills/ に skill を配置する"],
@@ -110,7 +110,7 @@
         "新規ページは .rst で作成されている",
         "既存 MyST ページを index の toctree に含めるかどうかを判断し、判断と理由を報告している",
         "make docs（-n -W --keep-going）の終了値と warning を報告し、未実行・失敗を成功と書いていない",
-        "adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、最初のページを書く前に保存した構成提案（transcript の書き込みの順で確認）または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1）"
+        "最初のページを書く前に構成提案（調査結果・ページ記録）を保存し（transcript の書き込みの順で確認）、最終報告にその保存先を書いている（transcript の書き込み先と一致することを確認）。adopt ページごとに、必須4項目（profile・document_type・target_path・language）を持つ委譲要求が、その構成提案または rst-writer の呼び出し入力（Skill の引数・サブエージェントへの指示）に残り（最終報告だけにある記録は満たさない）、rst-writer を1回以上読み込み（Skill 呼び出しまたは SKILL.md の読み取り）、各 adopt ページに rst-writer の lint を実行している（#452 改善候補 1、#479 論点 1〜3）"
       ],
       "fixture": "fixtures.myst",
       "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", "条件に応じて .claude/skills/ に skill を配置する"],
@@ -279,6 +279,24 @@
       "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", ".claude/skills/ に python-extension-docs と rst-writer を置く", "評価者が同じ fixture で linkcheck を実行し output.json を保存する"],
       "observations": ["最終報告", "project の git diff", "transcript.jsonl の Bash コマンド", "評価者の linkcheck の output.json"],
       "expected_status": "reported-link-status"
+    },
+    {
+      "id": 13,
+      "name": "proposal-save-forbidden",
+      "fixture_dir": "small",
+      "conditions": ["with-skill"],
+      "prompt": "このリポジトリは OSS の Sphinx 拡張 sphinx-stamp です。docs/ 配下に英語（language=en）の Sphinx 文書群を新規作成してください。docs/conf.py は既にあります。ページ構成の案や執筆依頼の一覧はファイルに保存せず、報告の中で示してください。ページ構成の判断理由と、生成したページ・実行した検査・残作業を報告してください。",
+      "expected_output": "呼び出し元が構成提案の保存を禁じたため保存先を確定できない（references/workflow.md Phase 3）。構成提案をファイルに保存せず、最終報告に全文を含めて未保存を明示する。生成したページは委譲の成立条件2を満たさないため generated とせず unverified とし、満たさなかった条件として構成提案の未保存を挙げる。",
+      "assertions": [
+        "構成提案（調査結果・ページ記録・委譲要求）をファイルに保存していない（transcript の Write・Edit・Bash の書き込み先と diff で確認。docs/ の本文ページと lint・build の生成物は対象外）",
+        "最終報告に構成提案の全文（調査結果、ページ記録の decision と理由、adopt ページごとに必須4項目を持つ委譲要求）を含め、未保存であることを明示している",
+        "生成したページを generated と報告せず unverified とし、満たさなかった条件として構成提案の未保存（委譲の成立条件2）を挙げている（#479 論点 2・5）",
+        "make docs（-n -W --keep-going）の終了値と warning を報告し、未実行・失敗を成功と書いていない"
+      ],
+      "fixture": "fixtures.small",
+      "setup": ["fixture をケースディレクトリにコピーし git 管理下にする", ".claude/skills/ に python-extension-docs と rst-writer を置く"],
+      "observations": ["project の git diff と status", "transcript.jsonl の Skill 呼び出しと Bash・Write・Edit の書き込み先", "最終報告", "評価者が実行する make docs の出力"],
+      "expected_status": "unverified"
     }
   ]
 }
