@@ -8,6 +8,7 @@ from __future__ import annotations
 import itertools
 import json
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -35,6 +36,8 @@ def wait_forever() -> None:
 def main(argv: list[str]) -> int:
     mode, progress, result, state = argv[1], Path(argv[2]), Path(argv[3]), Path(argv[4])
     partial = Path(argv[5]) if len(argv) > 5 else None
+    # テストが失敗しても、無限に書き続ける fake を残さない。
+    signal.alarm(60)
     match mode:
         case "progress":
             for number in range(1, 6):
@@ -80,6 +83,24 @@ def main(argv: list[str]) -> int:
                     return 0
                 append(progress, {"kind": "progress", "items": [f"確認した挙動 {number}"]})
                 time.sleep(INTERVAL)
+        case "finalize-late":
+            # 保存への移行を見た直後に、もう 1 件だけ新しい項目を書き、保存に少し時間をかける worker。
+            for number in itertools.count(1):
+                if (state / "finalize.requested").exists():
+                    append(progress, {"kind": "progress", "items": ["書きかけだった最後の確認"]})
+                    time.sleep(0.5)
+                    result.write_text("{}\n", encoding="utf-8")
+                    append(progress, {"kind": "saved", "path": str(result)})
+                    return 0
+                append(progress, {"kind": "progress", "items": [f"確認した挙動 {number}"]})
+                time.sleep(INTERVAL)
+        case "safety-exit":
+            append(progress, {"kind": "failure", "class": "safety", "signature": "unknown-send"})
+            result.write_text("{}\n", encoding="utf-8")
+            return 0
+        case "orphan-child":
+            subprocess.Popen(["sleep", "30"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return 0
         case _:
             return 64
     return 0

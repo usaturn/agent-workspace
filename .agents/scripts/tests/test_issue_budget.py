@@ -152,3 +152,16 @@ def test_cli_rejects_corrupted_ledger_with_line_number(tmp_path: Path) -> None:
 
     assert shown.returncode == 2
     assert "line 2" in shown.stderr
+
+
+def test_cli_keeps_ledger_readable_with_unicode_line_separators(tmp_path: Path) -> None:
+    ledger = str(tmp_path / "budget.jsonl")
+    assert run("start", "--ledger", ledger, "--budget-minutes", "30").returncode == 0
+    reason = "貼り付けた文\u2028段落\u2029次\x85終わり"
+
+    marked = run("mark", "--ledger", ledger, "--event", "checkpoint", "--decision", "continue", "--reason", reason)
+    shown = run("show", "--ledger", ledger)
+
+    assert (marked.returncode, shown.returncode) == (0, 0)
+    assert json.loads(shown.stdout)["last_checkpoint"]["reason"] == reason
+    assert run("mark", "--ledger", ledger, "--event", "end").returncode == 0

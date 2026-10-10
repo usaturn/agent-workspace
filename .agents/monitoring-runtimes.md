@@ -43,7 +43,8 @@ done
 | pi | `run` を bash ツールの foreground で実行する。controller は戻るまで待つが、watcher が宣言どおりに判定・停止する。これが同期のみのランタイムでの代替策である | 途中では確認できない。戻った後に標準出力の JSON か `final.json` を読む | 途中ではできない。起動前に宣言した条件（期限・無進捗・予約枠・失敗）が代わりに働くので、止める条件は起動前に決めておく |
 | Cursor | TBD | TBD | TBD |
 
-- `run` の終了コードは 0 = `completed`、1 = 完了していない、2 = 入力の誤り、3 = `hold`（停止を確認できない、または停止を宣言していない）。3 のときは `final.json` の `stop.residual_pids` と `paths` を報告し、依存する作業を始めない
+- `run` の終了コードは 0 = `completed`、1 = 完了していない、2 = 入力の誤り、3 = `hold`（停止を確認できない、終了後も同じ group にプロセスが残っている、または `--stop none` の watcher に `stop` を送った）。3 のときは `final.json` の `residual_pids` と `paths` を報告し、依存する作業を始めない
+- `--stop none` の watcher は停止の条件を満たしても止めず、対象が自分で終わるまで動き続ける。pi の行の「宣言した条件が代わりに働く」は `INT`・`TERM` を宣言した場合に限る
 - agent_runner を包むときは `--stop INT` にし、`--escalate-kill` を付けない。下の節の「中断」と同じ経路で runner が子孫を止め、結果を保存する
 
 ## agent-runner の同期実行と停止確認

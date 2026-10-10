@@ -128,7 +128,9 @@ def parse_entry(line: str | bytes) -> Entry:
 
 def load(path: Path) -> list[Entry]:
     entries: list[Entry] = []
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    # 行の区切りは書き込みと同じ "\n" だけにする。splitlines() は JSON がエスケープしない
+    # U+2028 などでも分割し、自由記述の reason を含む行を壊してしまう。
+    for number, line in enumerate(path.read_text(encoding="utf-8").removesuffix("\n").split("\n"), 1):
         try:
             entries.append(parse_entry(line))
         except ValidationError as error:

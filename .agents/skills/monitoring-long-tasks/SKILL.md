@@ -32,7 +32,7 @@ worker に実質進捗を報告させるときは、次の JSONL を進捗ファ
 - `items` はこれまでに無い短い文字列にする。既知の項目だけの `progress` は heartbeat と同じ扱いになる
 - `failure` の `class` は `reliability`（timeout・成果形式の失敗など）か `safety`（想定外の外部送信・他タスクの情報の混入・権限拒否の回避など）
 - 結果や部分成果を書いたら、すぐに `saved` を追記させる。途中で止められても成果が残る
-- 予約枠に入ったら（state dir に `finalize.requested` が現れたら）、新しい項目を書かず、`saved` と結果だけを書かせる
+- `progress` を書く直前に毎回 `finalize.requested`（state dir の中）があるかを確かめさせる。あれば新しい項目を書かず、`saved` と結果だけを書かせる
 
 ## 事前宣言した打ち切り
 
@@ -54,18 +54,19 @@ worker に実質進捗を報告させるときは、次の JSONL を進捗ファ
 1. 識別情報: PID と starttime（`/proc/<pid>/stat`）、コマンドライン、cwd。caller 自身・その祖先・照合できない PID を対象にしない
 2. 絶対期限と予約枠。調査の終了時刻は「絶対期限 − 予約枠」
 3. 無進捗の打ち切りの時間と、実質進捗を読む進捗ファイル
-4. 停止の手段（送るシグナル）と、停止確認の方法・上限（1 回、30 秒以内）
+4. 停止の手段（送るシグナル）と、停止確認の方法・上限（1 回、30 秒以内。SIGKILL まで送ると宣言した場合は最大でその 2 倍）
 5. 結果・部分成果のパスと、停止した後の worktree・claim の扱い
 6. 同じ失敗の再試行の上限
 
 判定は次の優先順で行う。
 
+0. 対象が終了した → 安全の失敗が記録されていれば完了にしない。同じ process group にプロセスが残っていれば保留にする。それ以外は、終了コード 0 で結果がそろっていれば完了
 1. 安全の失敗 → 停止。controller は Issue 全体を止め、再試行しない
 2. 絶対期限 → 停止。進捗があっても延長しない
 3. 同じ失敗が上限に達した → 停止。controller は方法の変更を検討する
 4. 予約枠に入った後の新規調査（新しい実質進捗）→ 停止
 5. 予約枠の前で、実質進捗が無いまま打ち切りの時間を過ぎた → 停止
-6. 調査の終了時刻 → 保存へ移るよう求める。新規調査はさせない
+6. 調査の終了時刻 → 保存へ移るよう求める。新規調査はさせない。求めてから少なくとも 1 秒（ポーリング間隔が長ければその間隔）の間に書かれた項目は、行き違いとして新規調査に数えない
 7. 上のどれでもない → 継続
 
 停止した後:
@@ -90,13 +91,14 @@ task_watch status --state-dir "$SESSION/watch-eval-1"   # 途中の確認。ロ�
 task_watch stop --state-dir "$SESSION/watch-eval-1"     # 方針を変えるときだけ。宣言どおりに止める
 ```
 
-- `--stop` は必須。`none` は監視だけでシグナルを送らない（停止の判定は `hold` になる）。`INT`・`TERM` は、宣言したシグナルを対象の process group に送る
+- `--stop` は必須。`INT`・`TERM` は、宣言したシグナルを対象の process group に送る。`none` は監視だけでシグナルを送らない。停止の条件を満たしても `status` の判定が `hold` になるだけで、watcher は対象が自分で終わるまで動き続ける。同期のみのランタイムで `none` を使うと、controller は終わるまで待つことになる
 - 同じ失敗の上限は `--max-repeated-failures`（同じ signature の失敗の回数。既定 2 は「再試行 1 回まで」に当たる）で宣言する。無進捗の打ち切りは `--no-progress-seconds`、予約枠は `--reserve-seconds` で、どちらも省略すれば判定に使わない
 - agent_runner を対象にするときは `--stop INT` にし、`--escalate-kill` を付けない。runner は SIGINT で子孫を止めて結果を保存するが、SIGKILL はその処理を壊す。止めた後は runner の result.json の各 attempt の `stop_confirmed` も確認する
 - `--state-dir` は存在しないパスにする（watcher が作る）。中に `declaration.json`・`status.json`・`events.jsonl`・`final.json`・`finalize.requested`・`target.stdout.log`・`target.stderr.log` ができる
-- `run` の終了コード: 0 = `completed`、1 = 完了していない（`stopped`・`exited_incomplete`）、2 = 入力の誤り、3 = `hold`（停止を確認できない、または停止を宣言していない）。終了時に `final.json` と同じ内容を標準出力にも出す
-- `final.json` の `next_step` が判定ごとの次の一手、`partial_results` が残った部分成果、`stop.residual_pids` が停止後も残った PID である
+- `run` の終了コード: 0 = `completed`、1 = 完了していない（`stopped`・`exited_incomplete`）、2 = 入力の誤り、3 = `hold`（停止を確認できない、終了後も同じ group にプロセスが残っている、または `--stop none` の watcher に `stop` を送った）。終了時に `final.json` と同じ内容を標準出力にも出す
+- `final.json` の `next_step` が判定ごとの次の一手、`partial_results` が残った部分成果、`residual_pids` が終了・停止の後も同じ process group に残った PID である
 - `stop` は、watcher の識別情報（PID・starttime・コマンドライン）が一致しない場合と、caller 自身・その祖先の場合に、シグナルを送らずに拒否する（終了コード 2）
+- `status` が `watcher_alive: false` と `target_alive: true` を返したら、watcher だけが消えて対象が監視の無いまま残っている。手で kill せず、「停止不能のため保留」として対象・残存パスを報告する
 - sandbox ではない。setsid で process group を抜けた子孫は確認できない
 
 ランタイムごとの使い方（バックグラウンド起動、同期のみのランタイムでの代替）は `.agents/monitoring-runtimes.md` を参照する。

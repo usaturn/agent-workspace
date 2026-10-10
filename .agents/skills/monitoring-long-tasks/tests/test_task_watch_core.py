@@ -87,6 +87,14 @@ def test_no_progress_applies_only_before_research_deadline() -> None:
     assert watch.decide(policy, obs(elapsed=7, since_substantive=6)) == ("finalize", "")
 
 
+def test_safety_failure_recorded_before_exit_is_not_completed() -> None:
+    policy = watch.Policy(deadline_seconds=10, stop="TERM", result_file="/r.json")
+
+    decision = watch.decide(policy, obs(exited=True, exit_code=0, result_present=True, safety_signature="leak"))
+
+    assert decision == ("exited_incomplete", "safety")
+
+
 def test_undeclared_stop_holds_instead_of_stopping() -> None:
     policy = watch.Policy(deadline_seconds=1, stop="none")
 
@@ -122,37 +130,69 @@ def test_progress_reader_counts_only_new_items_and_complete_lines(tmp_path: Path
     )
     state = watch.ProgressState()
 
-    watch.read_progress(path, state, elapsed=1.0, finalize_active=False)
+    watch.read_progress(path, state, elapsed=1.0, reserve_from=None)
 
     assert state.items == {"src/x.py:120 の分岐を確認"}
     assert (state.heartbeats, state.invalid_records, state.last_substantive) == (2, 2, 1.0)
 
     with path.open("a", encoding="utf-8") as stream:
         stream.write("]}\n")
-    watch.read_progress(path, state, elapsed=2.5, finalize_active=False)
+    watch.read_progress(path, state, elapsed=2.5, reserve_from=None)
 
     assert state.items == {"src/x.py:120 の分岐を確認", "空入力で例外"}
     assert state.last_substantive == 2.5
 
 
-def test_records_read_before_finalize_are_not_investigation(tmp_path: Path) -> None:
+def test_records_before_the_reserve_offset_are_not_investigation(tmp_path: Path) -> None:
     path = tmp_path / "progress.jsonl"
     path.write_text('{"kind": "progress", "items": ["a"]}\n', encoding="utf-8")
     state = watch.ProgressState()
+    watch.read_progress(path, state, elapsed=1.0, reserve_from=None)
 
-    watch.read_progress(path, state, elapsed=1.0, finalize_active=False)
-    assert state.investigation_in_reserve is False
-
+    # 保存への移行を求めた直後（猶予の間）に書かれた新しい項目は、予約枠の新規調査に数えない。
     with path.open("a", encoding="utf-8") as stream:
-        stream.write('{"kind": "progress", "items": ["a"]}\n{"kind": "saved", "path": "/tmp/partial.md"}\n')
-    watch.read_progress(path, state, elapsed=2.0, finalize_active=True)
+        stream.write('{"kind": "progress", "items": ["b"]}\n{"kind": "saved", "path": "/tmp/partial.md"}\n')
+    reserve_from = path.stat().st_size
+    watch.read_progress(path, state, elapsed=2.0, reserve_from=reserve_from)
     assert state.investigation_in_reserve is False
-    assert state.saved == ["/tmp/partial.md"]
+    assert state.items == {"a", "b"} and state.saved == ["/tmp/partial.md"]
 
     with path.open("a", encoding="utf-8") as stream:
         stream.write('{"kind": "progress", "items": ["b"]}\n')
-    watch.read_progress(path, state, elapsed=3.0, finalize_active=True)
+    watch.read_progress(path, state, elapsed=3.0, reserve_from=reserve_from)
+    assert state.investigation_in_reserve is False
+
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write('{"kind": "progress", "items": ["c"]}\n')
+    watch.read_progress(path, state, elapsed=4.0, reserve_from=reserve_from)
     assert state.investigation_in_reserve is True
+
+
+def test_line_longer_than_read_limit_is_skipped_and_later_records_are_read(tmp_path: Path) -> None:
+    path = tmp_path / "progress.jsonl"
+    long_item = "x" * (watch.READ_LIMIT_BYTES * 3 // 2)
+    path.write_text(
+        f'{{"kind": "progress", "items": ["{long_item}"]}}\n'
+        '{"kind": "failure", "class": "safety", "signature": "unknown-send"}\n',
+        encoding="utf-8",
+    )
+    state = watch.ProgressState()
+
+    watch.read_progress(path, state, elapsed=1.0, reserve_from=None)
+
+    assert (state.invalid_records, state.safety_signature, state.offset) == (1, "unknown-send", path.stat().st_size)
+
+
+def test_backlog_beyond_read_limit_is_read_in_one_poll(tmp_path: Path) -> None:
+    path = tmp_path / "progress.jsonl"
+    lines = [f'{{"kind": "progress", "items": ["item {number:06d}"]}}\n' for number in range(40000)]
+    path.write_text("".join(lines), encoding="utf-8")
+    assert path.stat().st_size > watch.READ_LIMIT_BYTES
+
+    state = watch.ProgressState()
+    watch.read_progress(path, state, elapsed=1.0, reserve_from=None)
+
+    assert len(state.items) == 40000 and state.offset == path.stat().st_size
 
 
 def test_failures_are_counted_per_signature_and_first_safety_is_kept(tmp_path: Path) -> None:
@@ -168,7 +208,7 @@ def test_failures_are_counted_per_signature_and_first_safety_is_kept(tmp_path: P
     )
     state = watch.ProgressState()
 
-    watch.read_progress(path, state, elapsed=1.0, finalize_active=False)
+    watch.read_progress(path, state, elapsed=1.0, reserve_from=None)
 
     assert {name: (item.failure_class, item.count) for name, item in state.failures.items()} == {
         "timeout": ("reliability", 2),
@@ -181,11 +221,11 @@ def test_failures_are_counted_per_signature_and_first_safety_is_kept(tmp_path: P
 
 def test_missing_or_special_progress_file_is_not_progress(tmp_path: Path) -> None:
     state = watch.ProgressState()
-    watch.read_progress(tmp_path / "missing.jsonl", state, elapsed=1.0, finalize_active=False)
-    watch.read_progress(None, state, elapsed=1.0, finalize_active=False)
+    watch.read_progress(tmp_path / "missing.jsonl", state, elapsed=1.0, reserve_from=None)
+    watch.read_progress(None, state, elapsed=1.0, reserve_from=None)
     fifo = tmp_path / "fifo"
     os.mkfifo(fifo)
 
-    watch.read_progress(fifo, state, elapsed=1.0, finalize_active=False)
+    watch.read_progress(fifo, state, elapsed=1.0, reserve_from=None)
 
     assert (state.items, state.heartbeats, state.invalid_records, state.offset) == (set(), 0, 0, 0)

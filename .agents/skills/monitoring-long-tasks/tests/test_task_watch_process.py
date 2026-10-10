@@ -137,12 +137,12 @@ def test_safety_failure_stops_at_first_record(tmp_path: Path) -> None:
 
 def test_deadline_stops_even_while_progressing(tmp_path: Path) -> None:
     code, final = run_watch(
-        tmp_path, "endless", "--deadline-seconds", "1", "--no-progress-seconds", "0.5", "--stop", "INT"
+        tmp_path, "endless", "--deadline-seconds", "2", "--no-progress-seconds", "1", "--stop", "INT"
     )
 
     assert (code, final["decision"], final["reason"]) == (1, "stopped", "deadline")
     assert final["stop"]["signal"] == "SIGINT" and final["stop"]["confirmed"] is True
-    assert final["elapsed_seconds"] >= 1 and final["substantive_items"] > 3
+    assert final["elapsed_seconds"] >= 2 and final["substantive_items"] > 3
     assert final["deadline_exceeded"] is True
 
 
@@ -153,7 +153,7 @@ def test_unstoppable_worker_is_held_and_left_running(tmp_path: Path) -> None:
     pid = final["target"]["pid"]
     try:
         assert (code, final["decision"], final["reason"]) == (3, "hold", "deadline")
-        assert final["stop"]["confirmed"] is False and pid in final["stop"]["residual_pids"]
+        assert final["stop"]["confirmed"] is False and pid in final["residual_pids"]
         assert alive(pid)
         assert (tmp_path / "state").is_dir()
     finally:
@@ -174,7 +174,7 @@ def test_escalate_kill_confirms_stop_of_term_ignoring_worker(tmp_path: Path) -> 
     )
 
     assert (code, final["decision"], final["reason"]) == (1, "stopped", "deadline")
-    assert final["stop"]["confirmed"] is True and final["stop"]["residual_pids"] == []
+    assert final["stop"]["confirmed"] is True and final["residual_pids"] == []
     assert not alive(final["target"]["pid"])
 
 
@@ -224,6 +224,53 @@ def test_finalize_aware_worker_saves_and_completes(tmp_path: Path) -> None:
     assert (code, final["decision"], final["reason"]) == (0, "completed", "")
     assert final["finalize_requested"] is True and final["stop"] is None
     assert final["partial_results"] == [str(tmp_path / "result.json")]
+
+
+def test_item_written_right_after_finalize_request_is_within_grace(tmp_path: Path) -> None:
+    code, final = run_watch(
+        tmp_path,
+        "finalize-late",
+        "--deadline-seconds",
+        "10",
+        "--reserve-seconds",
+        "9.5",
+        "--result-file",
+        str(tmp_path / "result.json"),
+        "--stop",
+        "TERM",
+    )
+
+    assert (code, final["decision"], final["reason"]) == (0, "completed", "")
+    assert final["finalize_requested"] is True
+
+
+def test_safety_failure_then_exit_is_not_completed(tmp_path: Path) -> None:
+    code, final = run_watch(
+        tmp_path,
+        "safety-exit",
+        "--deadline-seconds",
+        "20",
+        "--result-file",
+        str(tmp_path / "result.json"),
+        "--stop",
+        "TERM",
+    )
+
+    # watcher が先に読めば停止、終了が先なら終了の判定になる。どちらでも完了にはしない。
+    assert (code, final["reason"]) == (1, "safety")
+    assert final["decision"] in ("exited_incomplete", "stopped")
+
+
+def test_processes_left_in_the_group_after_exit_are_held(tmp_path: Path) -> None:
+    code, final = run_watch(
+        tmp_path, "orphan-child", "--deadline-seconds", "20", "--stop", "TERM", "--stop-grace-seconds", "1"
+    )
+    try:
+        assert (code, final["decision"], final["reason"]) == (3, "hold", "residual_processes")
+        assert final["target"]["exit_code"] == 0 and final["residual_pids"]
+        assert all(alive(pid) for pid in final["residual_pids"])
+    finally:
+        os.killpg(final["target"]["pid"], signal.SIGKILL)
 
 
 def test_stop_refuses_unrelated_and_caller_pids(tmp_path: Path) -> None:

@@ -33,8 +33,14 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError,
 
 SCHEMA_VERSION = 1
 MAX_STOP_GRACE_SECONDS = 30.0
-# 1 回のポーリングで読む進捗の上限。巨大な追記で watcher のメモリと時間を使い切らない。
+# 進捗を一度に読む大きさ。1 行がこれを超えたら不正な記録として次の改行まで読み飛ばす。
 READ_LIMIT_BYTES = 1024 * 1024
+# 保存への移行を求めた後、この秒数（ポーリング間隔が長ければその間隔）に書かれた新しい項目は、
+# 予約枠の新規調査に数えない。worker が確認してから書くまでの間と、watcher が読んでから
+# finalize.requested を置くまでの間の競合で、協力的な worker を止めないための猶予。
+FINALIZE_GRACE_SECONDS = 1.0
+# 対象の終了後、同じ group の子孫が終わるのを待つ上限。終了処理の短い遅れを残存と誤認しない。
+EXIT_SETTLE_SECONDS = 2.0
 
 Decision = Literal["continue", "finalize", "stop", "hold", "stopped", "completed", "exited_incomplete"]
 Reason = Literal[
@@ -46,6 +52,7 @@ Reason = Literal[
     "no_progress",
     "operator",
     "launch_failed",
+    "residual_processes",
 ]
 FailureClass = Literal["reliability", "safety"]
 
@@ -98,6 +105,9 @@ class Observation:
 def decide(policy: Policy, obs: Observation) -> tuple[Decision, Reason]:
     """宣言と観測から次の判定を返す。停止の理由は安全 → 期限 → 失敗 → 予約枠 → 無進捗の順。"""
     if obs.exited:
+        # 安全の失敗を記録したまま終了した対象を、完了として通さない。
+        if obs.safety_signature is not None:
+            return "exited_incomplete", "safety"
         done = obs.exit_code == 0 and (policy.result_file is None or obs.result_present)
         return ("completed" if done else "exited_incomplete"), ""
     reason = _stop_reason(policy, obs)
@@ -179,17 +189,18 @@ class ProgressState:
     safety_signature: str | None = None
     saved: list[str] = field(default_factory=list[str])
     investigation_in_reserve: bool = False
+    skipping_long_line: bool = False
 
     @property
     def max_failure_count(self) -> int:
         return max((item.count for item in self.failures.values()), default=0)
 
 
-def read_progress(path: Path | None, state: ProgressState, *, elapsed: float, finalize_active: bool) -> None:
-    """改行で終わった新しい行だけを読み、state を更新する。
+def read_progress(path: Path | None, state: ProgressState, *, elapsed: float, reserve_from: int | None) -> None:
+    """改行で終わった新しい行を、呼び出した時点のファイルの末尾まで読み、state を更新する。
 
-    通常ファイルでなければ読まない（FIFO で watcher を止めない）。finalize_active は、この呼び出しより
-    前に保存への移行を求めていたかを示す。その後に新しい項目が来たら予約枠内の新規調査とみなす。
+    通常ファイルでなければ読まない（FIFO で watcher を止めない）。reserve_from はファイル内の位置で、
+    そこから始まる行に新しい項目があれば予約枠内の新規調査とみなす。None なら予約枠はまだ始まっていない。
     """
     if path is None:
         return
@@ -204,17 +215,31 @@ def read_progress(path: Path | None, state: ProgressState, *, elapsed: float, fi
     except OSError:
         return
     with os.fdopen(descriptor, "rb") as stream:
-        stream.seek(state.offset)
-        chunk = stream.read(READ_LIMIT_BYTES)
-    end = chunk.rfind(b"\n")
-    if end < 0:
-        return
-    state.offset += end + 1
-    for line in chunk[:end].split(b"\n"):
-        _apply(line, state, elapsed=elapsed, finalize_active=finalize_active)
+        while state.offset < info.st_size:
+            stream.seek(state.offset)
+            chunk = stream.read(min(READ_LIMIT_BYTES, info.st_size - state.offset))
+            end = chunk.rfind(b"\n")
+            if end < 0:
+                if len(chunk) < READ_LIMIT_BYTES:
+                    return  # 書きかけの末尾行。次の呼び出しで読む
+                # 1 行が上限を超えた。後続の記録（安全の失敗・saved）を読めなくしないよう、読み飛ばす。
+                if not state.skipping_long_line:
+                    state.invalid_records += 1
+                    state.skipping_long_line = True
+                state.offset += len(chunk)
+                continue
+            position = state.offset
+            for line in chunk[:end].split(b"\n"):
+                start, position = position, position + len(line) + 1
+                if state.skipping_long_line:
+                    state.skipping_long_line = False
+                    continue
+                in_reserve = reserve_from is not None and start >= reserve_from
+                _apply(line, state, elapsed=elapsed, in_reserve=in_reserve)
+            state.offset = position
 
 
-def _apply(line: bytes, state: ProgressState, *, elapsed: float, finalize_active: bool) -> None:
+def _apply(line: bytes, state: ProgressState, *, elapsed: float, in_reserve: bool) -> None:
     try:
         record = _RECORD.validate_json(line)
     except ValidationError:
@@ -228,7 +253,7 @@ def _apply(line: bytes, state: ProgressState, *, elapsed: float, finalize_active
                 return
             state.items |= new
             state.last_substantive = elapsed
-            if finalize_active:
+            if in_reserve:
                 state.investigation_in_reserve = True
         case _HeartbeatRecord():
             state.heartbeats += 1
@@ -274,7 +299,6 @@ class StopOutcome(_Strict):
     signal: str
     requested_at: str
     confirmed: bool
-    residual_pids: tuple[int, ...]
 
 
 class Status(_Strict):
@@ -298,6 +322,7 @@ class Status(_Strict):
 
 class Final(Status):
     stop: StopOutcome | None
+    residual_pids: tuple[int, ...]
     partial_results: tuple[str, ...]
     paths: dict[str, str | None]
     next_step: str
@@ -368,16 +393,26 @@ _EXIT_CODES: dict[str, int] = {"completed": 0, "exited_incomplete": 1, "stopped"
 
 
 def _next_step(decision: Decision, reason: Reason, stop: StopOutcome | None) -> str:
+    if decision == "hold":
+        if reason == "residual_processes":
+            return (
+                "対象は終了したが、同じ process group にプロセスが残っている。"
+                "残存 PID と各パスを報告し、依存作業を始めず、作業領域を消さない。"
+            )
+        if stop is not None:
+            return "停止を確認できない。対象・停止状態・残存パスを報告し、依存作業を始めず、作業領域を消さない。"
+        if reason == "safety":
+            return (
+                "安全の失敗が記録されたが、停止を宣言していないので止めていない。"
+                "全体停止として利用者に報告し、対象は残す。"
+            )
+        return "停止を宣言していないので止めていない。stall・期限超過として報告し、対象は残す。"
+    if reason == "safety":
+        return "安全の失敗が記録された。全体停止して利用者に報告する。効率のために再試行しない。"
     if decision == "completed":
         return "結果を読んで次へ進む。"
     if decision == "exited_incomplete":
         return "結果が無いまま終了した。結果を 1 回だけ再確認し、失敗として扱う。ログは末尾だけ読む。"
-    if decision == "hold":
-        if stop is not None:
-            return "停止を確認できない。対象・停止状態・残存パスを報告し、依存作業を始めず、作業領域を消さない。"
-        return "停止を宣言していないので止めていない。stall・期限超過として報告し、対象は残す。"
-    if reason == "safety":
-        return "安全の失敗で止めた。全体停止して利用者に報告する。効率のために再試行しない。"
     if reason == "repeated_failure":
         return "同じ失敗が上限に達した。同じ手段で再試行せず、方法の変更か範囲の縮小を選ぶ。"
     return "部分成果から保存し、停止理由・残作業・次の対策と理由を短く記録する。"
@@ -393,6 +428,9 @@ class _Watch:
         self.started = time.monotonic()
         self.progress = ProgressState()
         self.finalize_requested = False
+        self.finalize_requested_at: float | None = None
+        # 予約枠の新規調査として数え始める進捗ファイル内の位置。猶予が過ぎた時点のファイルの末尾。
+        self.reserve_from: int | None = None
         self.proc: subprocess.Popen[bytes] | None = None
         self.last_event: tuple[str, str] | None = None
 
@@ -439,7 +477,9 @@ class _Watch:
             with self.path("events.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps({**event, "decision": decision, "reason": reason}) + "\n")
 
-    def finish(self, decision: Decision, reason: Reason, stop: StopOutcome | None = None) -> int:
+    def finish(
+        self, decision: Decision, reason: Reason, stop: StopOutcome | None = None, residual: tuple[int, ...] = ()
+    ) -> int:
         self.record(decision, reason)
         saved = [*self.progress.saved, *self.policy.partial]
         partial = tuple(dict.fromkeys(path for path in saved if os.path.exists(path)))
@@ -455,6 +495,7 @@ class _Watch:
         final = Final(
             **self.status(decision, reason).model_dump(),
             stop=stop,
+            residual_pids=residual,
             partial_results=partial,
             paths=paths,
             next_step=_next_step(decision, reason, stop),
@@ -463,12 +504,25 @@ class _Watch:
         _print(final.model_dump(mode="json"))
         return _EXIT_CODES[decision]
 
+    def request_finalize(self) -> None:
+        self.path("finalize.requested").write_text(_utc_now() + "\n", encoding="utf-8")
+        self.finalize_requested = True
+        self.finalize_requested_at = self.elapsed()
+
     def observe(self) -> Observation:
         assert self.proc is not None
         exit_code = self.proc.poll()
         elapsed = self.elapsed()
         progress_path = Path(self.policy.progress_file) if self.policy.progress_file else None
-        read_progress(progress_path, self.progress, elapsed=elapsed, finalize_active=self.finalize_requested)
+        grace = max(self.policy.poll_seconds, FINALIZE_GRACE_SECONDS)
+        if (
+            self.reserve_from is None
+            and self.finalize_requested_at is not None
+            and elapsed >= self.finalize_requested_at + grace
+        ):
+            # 猶予の間に書かれた行（この位置より前）は、予約枠の新規調査に数えない。
+            self.reserve_from = _file_size(progress_path)
+        read_progress(progress_path, self.progress, elapsed=elapsed, reserve_from=self.reserve_from)
         result = self.policy.result_file
         return Observation(
             elapsed=elapsed,
@@ -480,6 +534,21 @@ class _Watch:
             max_failure_count=self.progress.max_failure_count,
             investigation_in_reserve=self.progress.investigation_in_reserve,
         )
+
+
+def _file_size(path: Path | None) -> int:
+    if path is None:
+        return 0
+    try:
+        return os.stat(path).st_size
+    except OSError:
+        return 0
+
+
+def _wait_group_empty(pgid: int, until: float) -> tuple[int, ...]:
+    while (members := _live_group_members(pgid)) and time.monotonic() < until:
+        time.sleep(0.05)
+    return members
 
 
 def _signal_group(proc: subprocess.Popen[bytes], sig: signal.Signals) -> None:
@@ -508,9 +577,7 @@ def _stop_target(proc: subprocess.Popen[bytes], policy: Policy) -> StopOutcome:
     if not confirmed and policy.escalate_kill:
         _signal_group(proc, signal.SIGKILL)
         confirmed = _wait_stopped(proc, time.monotonic() + policy.stop_grace_seconds)
-    return StopOutcome(
-        signal=sig.name, requested_at=requested_at, confirmed=confirmed, residual_pids=_live_group_members(proc.pid)
-    )
+    return StopOutcome(signal=sig.name, requested_at=requested_at, confirmed=confirmed)
 
 
 def _run(policy: Policy, argv: list[str], state_dir: Path) -> int:
@@ -558,17 +625,21 @@ def _run(policy: Policy, argv: list[str], state_dir: Path) -> int:
         if operator["requested"] and decision not in ("completed", "exited_incomplete"):
             decision, reason = ("hold" if policy.stop == "none" else "stop"), "operator"
         if decision == "finalize" and not run.finalize_requested:
-            # この呼び出しより前に読んだ記録は予約枠の前として扱う（read_progress の finalize_active）。
-            run.path("finalize.requested").write_text(_utc_now() + "\n", encoding="utf-8")
-            run.finalize_requested = True
+            run.request_finalize()
         if decision in ("completed", "exited_incomplete"):
+            # 対象が終わっても、同じ group に子孫が残っていれば片付けや依存作業を始めさせない。
+            settle = time.monotonic() + min(policy.stop_grace_seconds, EXIT_SETTLE_SECONDS)
+            residual = _wait_group_empty(run.proc.pid, settle)
+            if residual:
+                return run.finish("hold", "residual_processes", residual=residual)
             return run.finish(decision, reason)
         if decision == "stop":
             run.record(decision, reason)
             outcome = _stop_target(run.proc, policy)
-            return run.finish("stopped" if outcome.confirmed else "hold", reason, outcome)
+            residual = _live_group_members(run.proc.pid)
+            return run.finish("stopped" if outcome.confirmed else "hold", reason, outcome, residual)
         if decision == "hold" and reason == "operator":
-            return run.finish(decision, reason)
+            return run.finish(decision, reason, residual=_live_group_members(run.proc.pid))
         run.record(decision, reason)
         select.select([wake_read], [], [], policy.poll_seconds)
         try:
