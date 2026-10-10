@@ -12,44 +12,58 @@ MaatLog の作業は 2 つのリポジトリに分かれている。作業を誤
 | アプリケーション: `src/`、`tests/`、`docs/`、`pyproject.toml`、`uv.lock`、README、配布物 | `usaturn/maatlog`（公開） | `public/` submodule、または単独の clone | 公開側の `origin/main` |
 | 開発環境: `.agents/`、`.claude/`、`.devin/`、`.codex/`、`.pi/`、`.cursor/`、`tools/`、`scripts/ci/verify-devenv.sh`、`.devcontainer/` | `usaturn/maatlog-poc`（この親） | この checkout | 親の `origin/main` |
 
+扱うリポジトリは `projects.toml` に登録する。表のアプリケーションの行は `[projects.maatlog]`、開発環境の行は `[workspace]` に当たる。
+
 ## 作業の前に振り分け先を決める
 
-親の checkout の中で、branch・worktree・Issue・PR を作る前にこの route check を実行する。route check は親の `origin` を確かめ、さらに `git -C public remote get-url origin` が `.gitmodules` の URL と一致することを確かめる。値が `.gitmodules` と一致しない場合は submodule が別の場所を指しているので、アプリケーションの作業をする前に必ず直す。
+ワークスペースの checkout の中で、branch・worktree・Issue・PR を作る前にこの route check を実行する。`TOOL_ROOT` には、ワークスペースの main worktree（親 checkout で `uv run --no-project python .agents/scripts/agent_tmp.py root` が出力するパス）を入れる。route check は、作業する場所の checkout の origin を `projects.toml` と照合して登録先を決める。一覧に無い origin なら止まる。
 
 ```bash
 # repository-ownership route check
-TOPLEVEL="$(git rev-parse --show-toplevel)"
+: "${TOOL_ROOT:?set TOOL_ROOT to the workspace main worktree (agent_tmp.py root)}"
 
-app_root() {
-    local expected actual
-    if ! expected="$(git -C "$TOPLEVEL" config -f .gitmodules --get submodule.public.url)"; then
-        printf 'repository-ownership: public/ is not registered in %s/.gitmodules\n' "$TOPLEVEL" >&2
-        return 1
-    fi
-    if ! actual="$(git -C "$TOPLEVEL/public" remote get-url origin 2>/dev/null)"; then
-        printf 'repository-ownership: %s/public is not a readable checkout; run: git -C %s submodule update --init public\n' "$TOPLEVEL" "$TOPLEVEL" >&2
-        return 1
-    fi
-    if [[ "$actual" != "$expected" ]]; then
-        printf 'repository-ownership: public/ origin %s does not match .gitmodules %s; fix the submodule remote before application work\n' "$actual" "$expected" >&2
-        return 1
-    fi
-    printf '%s\n' "$TOPLEVEL/public"
+workspace_cli() {
+    (cd -- "$TOOL_ROOT" && uv run --project tools/devenv --locked python -m tools.workspace "$@")
 }
 
-env_root() {
-    printf '%s\n' "$TOPLEVEL"
+# 作業する場所（既定は現在のディレクトリ）の登録先を JSON で出す。一覧に無い origin なら終了コード 2 で止まる
+route_of() {
+    local target
+    target="$(cd -- "${1:-.}" && pwd -P)" || return 1
+    workspace_cli which "$target"
+}
+
+# 名前か owner/repo の登録先を JSON で出す
+route_show() {
+    workspace_cli show "$1"
+}
+
+# プロジェクトの登録された clone を確かめ、その絶対パスを出す。clone が無い・別のリポジトリなら止まる
+project_clone() {
+    local route path actual
+    route="$(route_show "$1")" || return 1
+    path="$(jq -r .path <<<"$route")"
+    if ! actual="$(route_of "$path" 2>/dev/null)" \
+        || [[ "$(jq -r .repo <<<"$actual")" != "$(jq -r .repo <<<"$route")" ]] \
+        || [[ "$(jq -r .checkout <<<"$actual")" != "$path" ]]; then
+        printf 'repository-ownership: %s is not a checkout of %s; for public/ run: git -C %s submodule update --init public\n' \
+            "$path" "$(jq -r .repo <<<"$route")" "$TOOL_ROOT" >&2
+        return 1
+    fi
+    printf '%s\n' "$path"
 }
 
 assert_no_gitlink_staged() {
-    if git -C "$TOPLEVEL" diff --cached --name-only | grep -qx 'public'; then
+    local top
+    top="$(git rev-parse --show-toplevel)" || return 1
+    if git -C "$top" diff --cached --name-only | grep -qx 'public'; then
         printf 'repository-ownership: the public gitlink is staged; unstage it unless this commit is an intentional checkpoint\n' >&2
         return 1
     fi
 }
 ```
 
-`app_root` が失敗したら停止する。代わりの root を推測しない。`public/` の checkout が無い場合は `git submodule update --init public` で直す。`origin` が一致しない場合は submodule の remote を直す。公開側の checkout がおかしく見えるという理由で、アプリケーションの作業を親に振り替えてはならない。
+`route_of` か `project_clone` が失敗したら停止する。代わりの root を推測しない。登録先がプロジェクトなら、作業の前に `route_show` の `rules`（`.agents/projects/<name>.md`）を読む。`public/` の checkout が無い場合は `git submodule update --init public` で直す。origin が一致しない場合は submodule の remote を直す。公開側の checkout がおかしく見えるという理由で、アプリケーションの作業を親に振り替えてはならない。
 
 ## アプリケーションの振り分け先（公開側）
 
@@ -59,16 +73,16 @@ assert_no_gitlink_staged() {
 
   ```bash
   # repository-ownership app worktree
-  APP_ROOT="$(app_root)"
+  APP_ROOT="$(project_clone <name>)"
   git -C "$APP_ROOT" fetch origin main
-  git -C "$APP_ROOT" worktree add "$TOPLEVEL/.claude/worktrees/<name>" -b <branch> origin/main
+  git -C "$APP_ROOT" worktree add "$TOOL_ROOT/.claude/worktrees/<name>-<topic>" -b <branch> origin/main
   ```
 
   アプリケーションの branch を親の `origin/main` から切らない。親の `origin/main` には cutover 後にアプリケーションのツリーが無く、現時点でも公開側の履歴から分岐している。
 
-- **Issue と PR:** `gh --repo usaturn/maatlog ...`。親の checkout で `--repo` を付けずに `gh pr` を呼ぶと、親の `origin` に対して解決され、警告なしに誤ったリポジトリを操作する。毎回 `--repo` を指定する。
+- **Issue と PR:** `gh --repo <owner/repo>`（`route_show <name>` の `repo`）。親の checkout で `--repo` を付けずに `gh pr` を呼ぶと、親の `origin` に対して解決され、警告なしに誤ったリポジトリを操作する。毎回 `--repo` を指定する。
 
-- **検証:** 公開側の checkout の中で `./scripts/ci/verify.sh <profile>` を実行する。`full`/`quick`/`static` の各プロファイルはこの検証スクリプトの仕様である（`AGENTS.md` を参照）。親の CI 免除は、ここには一切適用されない。
+- **検証:** worktree の root で、`route_show <name>` の `verify` を実行する。選び方は `.agents/projects/<name>.md` に従う。親の CI 免除は、ここには一切適用されない。
 
 ## 開発環境の振り分け先（親）
 
@@ -83,7 +97,7 @@ assert_no_gitlink_staged() {
 
   親の Issue が統合用の branch を指定している場合は、テストの前にその branch を feature branch に merge し、PR の向き先を `main` ではなくその branch にする。
 
-- **Issue と PR:** `git remote get-url origin` でこの checkout が親であることを確かめてから、`gh --repo usaturn/maatlog-poc ...` を使う。
+- **Issue と PR:** `route_of` がワークスペースを返すことを確かめてから、`gh --repo <[workspace] の repo>` を使う。
 
 - **検証:** 親の root で `./scripts/ci/verify-devenv.sh` を実行する。
 
@@ -103,3 +117,4 @@ assert_no_gitlink_staged() {
 | アプリケーションの worktree に `src/` が無い | 公開側ではなく親の `origin/main` から branch を切った |
 | 開発環境の commit の後に `modified: public` が出る | 一括の stage で gitlink が巻き込まれた。unstage して commit し直す |
 | 公開側の CI を「免除」として省いた | CI の免除は親の PR だけが対象である。公開側の PR には公開 CI の green ゲートがそのまま適用される |
+| `route_of` が「登録されていない」で止まる | 作業する場所の origin が `projects.toml` に無い。登録するか、正しい checkout に移る |

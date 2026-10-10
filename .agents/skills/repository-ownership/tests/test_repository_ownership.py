@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import re
+import shlex
 import shutil
 import subprocess
+import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
+from tools.test_support.registry import point_origin, write_registry
 from tools.test_support.repos import SubmoduleState, create_parent_repo
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -58,125 +62,162 @@ def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
     )
 
 
-def run_snippet(toplevel: Path, snippet: str, invocation: str) -> subprocess.CompletedProcess[str]:
+@dataclass(frozen=True)
+class Ownership:
+    root: Path
+    registry: Path
+
+
+@pytest.fixture
+def ownership_fixture(tmp_path: Path) -> Ownership:
+    # 親の status に public が出ないことを確かめるテストがあるため、HEAD が gitlink と一致する PINNED にする。
+    root = create_parent_repo(tmp_path / "repos", submodule_state=SubmoduleState.PINNED).root.resolve()
+    point_origin(root, github_repo="usaturn/maatlog-poc")
+    point_origin(root / "public", github_repo="usaturn/maatlog")
+    # 一覧は親の root に置く（clone の場所は一覧を含むリポジトリの main worktree を基準に決まるため）。
+    # 親の status に出る `?? projects.toml` は一覧のファイルで、public の gitlink とは関係が無い。
+    registry = write_registry(
+        root / "projects.toml",
+        workspace_repo="usaturn/maatlog-poc",
+        projects={"maatlog": {"repo": "usaturn/maatlog", "path": "public", "verify": "./scripts/ci/verify.sh"}},
+    )
+    return Ownership(root, registry)
+
+
+def harness(fixture: Ownership, snippet: str, invocation: str) -> str:
+    override = (
+        "workspace_cli() {\n"
+        f"    PYTHONPATH={shlex.quote(str(REPO_ROOT))} {shlex.quote(sys.executable)} -m tools.workspace "
+        f'--registry {shlex.quote(str(fixture.registry))} "$@"\n'
+        "}\n"
+    )
+    return f"TOOL_ROOT={shlex.quote(str(fixture.root))}\n{snippet}\n{override}{invocation}\n"
+
+
+def run_snippet(fixture: Ownership, snippet: str, invocation: str) -> subprocess.CompletedProcess[str]:
     """Run the skill's route-check block plus one invocation in the fixture."""
-    harness = f"set -uo pipefail\n{snippet}\n{invocation}\n"
     return subprocess.run(
-        ["bash", "-c", harness],
-        cwd=toplevel,
+        ["bash", "-c", f"set -uo pipefail\n{harness(fixture, snippet, invocation)}"],
+        cwd=fixture.root,
         text=True,
         capture_output=True,
         check=False,
     )
 
 
-@pytest.fixture
-def ownership_fixture(tmp_path: Path) -> Path:
-    # 親の status に public が出ないことを確かめるテストがあるため、HEAD が gitlink と一致する PINNED にする。
-    return create_parent_repo(tmp_path / "repos", submodule_state=SubmoduleState.PINNED).root.resolve()
-
-
-def test_app_route_uses_public_origin(ownership_fixture: Path, tmp_path: Path) -> None:
+def test_routes_workspace_and_project(ownership_fixture: Ownership, tmp_path: Path) -> None:
     snippet = extract_route_check(read(SKILL))
-    app = run_snippet(ownership_fixture, snippet, "app_root")
-    assert app.returncode == 0, app.stderr
-    assert Path(app.stdout.strip().splitlines()[-1]) == ownership_fixture / "public"
+    root = ownership_fixture.root
+    workspace = run_snippet(ownership_fixture, snippet, "route_of | jq -r '.kind, .path'")
+    assert workspace.returncode == 0, workspace.stderr
+    assert workspace.stdout.split() == ["workspace", str(root)]
 
-    env = run_snippet(ownership_fixture, snippet, "env_root")
-    assert env.returncode == 0, env.stderr
-    assert Path(env.stdout.strip().splitlines()[-1]) == ownership_fixture
+    clone = run_snippet(ownership_fixture, snippet, "project_clone maatlog")
+    assert clone.returncode == 0, clone.stderr
+    assert Path(clone.stdout.strip().splitlines()[-1]) == root / "public"
 
-    # The documented app worktree command must base on public origin/main,
+    # The documented app worktree must base on the registered clone's origin/main,
     # never on the parent's origin/main.
     worktree = tmp_path / "app-work"
     driver = (
-        f'{snippet}\nAPP_ROOT="$(app_root)"\n'
-        f'git -C "$APP_ROOT" fetch origin main\n'
+        'APP_ROOT="$(project_clone maatlog)"\n'
+        'git -C "$APP_ROOT" fetch origin main\n'
         f'git -C "$APP_ROOT" worktree add "{worktree}" -b feature-app origin/main\n'
     )
     result = subprocess.run(
-        ["bash", "-c", f"set -euo pipefail\n{driver}"],
-        cwd=ownership_fixture,
+        ["bash", "-c", f"set -euo pipefail\n{harness(ownership_fixture, snippet, driver)}"],
+        cwd=root,
         text=True,
         capture_output=True,
         check=False,
     )
     assert result.returncode == 0, result.stderr
     app_head = _git(worktree, "rev-parse", "HEAD").stdout.strip()
-    public_main = _git(ownership_fixture / "public", "rev-parse", "origin/main").stdout.strip()
-    parent_head = _git(ownership_fixture, "rev-parse", "HEAD").stdout.strip()
+    public_main = _git(root / "public", "rev-parse", "origin/main").stdout.strip()
+    parent_head = _git(root, "rev-parse", "HEAD").stdout.strip()
     assert app_head == public_main
     assert app_head != parent_head
+    routed = run_snippet(ownership_fixture, snippet, f"route_of {shlex.quote(str(worktree))} | jq -r .name")
+    assert routed.stdout.strip() == "maatlog"
 
 
-def test_app_worktree_path_stays_outside_public(ownership_fixture: Path) -> None:
-    """The documented app worktree must not land inside the public checkout:
-    that leaves `modified: public (untracked content)` in the parent and risks
-    an embedded gitlink if anything blanket-stages the public repo."""
+def test_app_worktree_path_stays_outside_public(ownership_fixture: Ownership) -> None:
+    """The documented app worktree must not land inside the public checkout."""
     content = read(SKILL)
     snippet = extract_route_check(content)
     block = extract_block(content, "# repository-ownership app worktree")
-    driver = f"{snippet}\n{block}".replace("<name>", "app-work").replace("<branch>", "feature-app")
+    driver = block.replace("<name>", "maatlog").replace("<topic>", "app-work").replace("<branch>", "feature-app")
+    root = ownership_fixture.root
     result = subprocess.run(
-        ["bash", "-c", f"set -euo pipefail\n{driver}"],
-        cwd=ownership_fixture,
+        ["bash", "-c", f"set -euo pipefail\n{harness(ownership_fixture, snippet, driver)}"],
+        cwd=root,
         text=True,
         capture_output=True,
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    public_status = _git(ownership_fixture / "public", "status", "--porcelain").stdout
-    assert public_status.strip() == "", public_status
-    parent_status = _git(ownership_fixture, "status", "--porcelain").stdout
-    for line in parent_status.splitlines():
+    assert _git(root / "public", "status", "--porcelain").stdout.strip() == ""
+    for line in _git(root, "status", "--porcelain").stdout.splitlines():
         assert "public" not in line, line
-    worktree = ownership_fixture / ".claude" / "worktrees" / "app-work"
+    worktree = root / ".claude" / "worktrees" / "maatlog-app-work"
     assert worktree.is_dir()
-    assert not worktree.is_relative_to(ownership_fixture / "public")
+    assert not worktree.is_relative_to(root / "public")
 
 
-def test_wrong_public_origin_stops(ownership_fixture: Path) -> None:
-    _git(
-        ownership_fixture / "public",
-        "remote",
-        "set-url",
-        "origin",
-        "https://github.com/example/unrelated.git",
-    )
+def test_unregistered_origin_stops(ownership_fixture: Ownership) -> None:
+    root = ownership_fixture.root
+    _git(root / "public", "remote", "set-url", "origin", "https://github.com/example/unrelated.git")
     snippet = extract_route_check(read(SKILL))
-    result = run_snippet(ownership_fixture, snippet, "app_root")
-    assert result.returncode != 0
-    assert "does not match" in result.stderr
+    routed = run_snippet(ownership_fixture, snippet, "route_of public")
+    assert routed.returncode != 0
+    assert "登録されていない" in routed.stderr
+    clone = run_snippet(ownership_fixture, snippet, "project_clone maatlog")
+    assert clone.returncode != 0
+    assert "repository-ownership:" in clone.stderr
 
 
-def test_missing_public_checkout_stops(ownership_fixture: Path) -> None:
-    dotgit = ownership_fixture / "public" / ".git"
+def test_missing_registered_clone_stops(ownership_fixture: Ownership) -> None:
+    dotgit = ownership_fixture.root / "public" / ".git"
     if dotgit.is_dir() and not dotgit.is_symlink():
         shutil.rmtree(dotgit)
     else:
         dotgit.unlink()
     snippet = extract_route_check(read(SKILL))
-    result = run_snippet(ownership_fixture, snippet, "app_root")
+    result = run_snippet(ownership_fixture, snippet, "project_clone maatlog")
     assert result.returncode != 0
     assert "public" in result.stderr
 
 
-def test_parent_staging_guard_rejects_gitlink(ownership_fixture: Path) -> None:
+def test_missing_tool_root_stops(ownership_fixture: Ownership) -> None:
     snippet = extract_route_check(read(SKILL))
+    result = subprocess.run(
+        ["bash", "-c", f"set -uo pipefail\nunset TOOL_ROOT\n{snippet}\nroute_of\n"],
+        cwd=ownership_fixture.root,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "TOOL_ROOT" in result.stderr
+
+
+def test_parent_staging_guard_rejects_gitlink(ownership_fixture: Ownership) -> None:
+    snippet = extract_route_check(read(SKILL))
+    root = ownership_fixture.root
 
     # A staged gitlink must trip the guard even alongside a legitimate file.
     # Advance the submodule HEAD first so `git add public` moves the gitlink.
-    (ownership_fixture / "public" / "app.txt").write_text("app\n", encoding="utf-8")
-    _git(ownership_fixture / "public", "add", "app.txt")
-    _git(ownership_fixture / "public", "commit", "-m", "advance public")
-    (ownership_fixture / "CLAUDE.md").write_text("# parent v2\n", encoding="utf-8")
-    _git(ownership_fixture, "add", "CLAUDE.md", "public")
-    staged = _git(ownership_fixture, "diff", "--cached", "--name-only").stdout
+    (root / "public" / "app.txt").write_text("app\n", encoding="utf-8")
+    _git(root / "public", "add", "app.txt")
+    _git(root / "public", "commit", "-m", "advance public")
+    (root / "CLAUDE.md").write_text("# parent v2\n", encoding="utf-8")
+    _git(root, "add", "CLAUDE.md", "public")
+    staged = _git(root, "diff", "--cached", "--name-only").stdout
     assert "public" in staged.splitlines()
     blocked = run_snippet(ownership_fixture, snippet, "assert_no_gitlink_staged")
     assert blocked.returncode != 0
     assert "gitlink" in blocked.stderr
 
-    _git(ownership_fixture, "reset", "-q", "--", "public")
+    _git(root, "reset", "-q", "--", "public")
     clean = run_snippet(ownership_fixture, snippet, "assert_no_gitlink_staged")
     assert clean.returncode == 0, clean.stderr
