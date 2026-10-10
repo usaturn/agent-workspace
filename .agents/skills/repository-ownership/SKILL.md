@@ -40,19 +40,22 @@ route_show() {
 
 # プロジェクトの登録された clone を確かめ、その絶対パスを出す。clone が無い・別のリポジトリなら止まる
 project_clone() {
-    local route path repo actual actual_repo actual_checkout
+    # zsh では path・status が特別な変数なので、これらの名前を変数に使わない
+    local route clone_path repo actual actual_repo actual_checkout route_err
     route="$(route_show "$1")" || return 1
-    path="$(jq -er .path <<<"$route")" || return 1
+    clone_path="$(jq -er .path <<<"$route")" || return 1
     repo="$(jq -er .repo <<<"$route")" || return 1
-    if ! actual="$(route_of "$path" 2>/dev/null)" \
+    if ! actual="$(route_of "$clone_path" 2>&1)" \
         || ! actual_repo="$(jq -er .repo <<<"$actual")" \
         || ! actual_checkout="$(jq -er .checkout <<<"$actual")" \
-        || [[ "$actual_repo" != "$repo" || "$actual_checkout" != "$path" ]]; then
+        || [[ "$actual_repo" != "$repo" || "$actual_checkout" != "$clone_path" ]]; then
+        route_err="$actual"
         printf 'repository-ownership: %s is not a checkout of %s; for public/ run: git -C %s submodule update --init public\n' \
-            "$path" "$repo" "$TOOL_ROOT" >&2
+            "$clone_path" "$repo" "$TOOL_ROOT" >&2
+        [[ -n "$route_err" ]] && printf 'repository-ownership: cause: %s\n' "$route_err" >&2
         return 1
     fi
-    printf '%s\n' "$path"
+    printf '%s\n' "$clone_path"
 }
 
 assert_no_gitlink_staged() {

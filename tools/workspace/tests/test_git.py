@@ -3,6 +3,7 @@
 import pytest
 
 from tools.workspace import repo_from_url
+from tools.workspace.git import redact_url
 
 
 @pytest.mark.parametrize(
@@ -36,3 +37,16 @@ def test_parses_github_urls(url: str, repo: str) -> None:
 )
 def test_rejects_other_urls(url: str) -> None:
     assert repo_from_url(url) is None
+
+
+@pytest.mark.parametrize(
+    ("url", "redacted"),
+    [
+        ("https://user:token@github.example/o/r.git", "https://***@github.example/o/r.git"),
+        ("https://token@github.example/o/r.git", "https://***@github.example/o/r.git"),
+        ("git@github.example:o/r.git", "git@github.example:o/r.git"),
+        ("https://gitlab.com/o/r.git", "https://gitlab.com/o/r.git"),
+    ],
+)
+def test_redact_url_hides_userinfo(url: str, redacted: str) -> None:
+    assert redact_url(url) == redacted

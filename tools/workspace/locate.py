@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tools.workspace.errors import WorkspaceError
-from tools.workspace.git import origin_url, repo_from_url, toplevel
+from tools.workspace.git import origin_url, redact_url, repo_from_url, toplevel
 from tools.workspace.registry import Entry, Registry
 
 
@@ -22,7 +22,7 @@ def which(registry: Registry, path: Path) -> Located:
     url = origin_url(checkout)
     repo = repo_from_url(url)
     if repo is None:
-        raise WorkspaceError(f"origin が GitHub の URL ではない: {url}")
+        raise WorkspaceError(f"origin が GitHub の URL ではない: {redact_url(url)}")
     entry = registry.find_repo(repo)
     if entry is None:
         raise WorkspaceError(f"origin のリポジトリ {repo} は projects.toml に登録されていない")

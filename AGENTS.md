@@ -97,7 +97,7 @@
 - ユーザの指示なしに commit しない。ただし `.claude/worktrees/` または `/tmp/` 配下の worktree branch では commit と PR 作成を許可する
 - `superpowers:executing-plans` または `superpowers:subagent-driven-development` で更新するときは、worktree で commit し、PR まで作成する
 - `projects.toml` で `ci_required = false` の登録先（ワークスペース自身）は、料金の問題で CI を停止しているため CI の確認は不要。それ以外の登録先の PR は、公開 CI の green を省略しない（`version-export` の CI green ゲートを含む）
-- デプロイとプロビジョニングは人間が行う。例外として、`projects.toml` で `release = true` の登録先を `version-export` でリリースする場合に限り、そのリポジトリとワークスペースで、PR マージ、push、`v*` タグ push、GitHub Release 作成を許可する
+- デプロイとプロビジョニングは人間が行う。例外として、`projects.toml` で `release = true` の登録先を `version-export` でリリースする場合に限り、そのリポジトリとワークスペースでの PR マージ、そのリポジトリへの push・`v*` タグ push・GitHub Release 作成を許可する
 
 ## 開発と検証
 

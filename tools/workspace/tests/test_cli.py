@@ -122,6 +122,17 @@ def test_which_stops_on_unregistered_or_missing_origin(
     assert code == 2 and err.startswith("workspace: ")
 
 
+def test_which_does_not_print_credentials_of_non_github_origin(
+    workspace: Workspace, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    other = tmp_path / "other"
+    _git(tmp_path, "init", "-q", str(other))
+    _git(other, "remote", "add", "origin", "https://user:s3cr3t-token@gitlab.example/usaturn/maatlog.git")
+    code, _, err = run(capsys, "--registry", str(workspace.registry), "which", str(other))
+    assert code == 2 and err.startswith("workspace: ")
+    assert "s3cr3t-token" not in err and "gitlab.example" in err
+
+
 def test_which_rejects_missing_path_and_uses_parent_of_file(
     workspace: Workspace, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

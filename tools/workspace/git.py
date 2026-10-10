@@ -48,6 +48,14 @@ def origin_url(checkout: Path) -> str:
     return result.stdout.strip()
 
 
+_USERINFO = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@")
+
+
+def redact_url(url: str) -> str:
+    """`scheme://user:token@host/...` の userinfo を伏せる。エラーメッセージに出す URL に使う。"""
+    return _USERINFO.sub(r"\1***@", url)
+
+
 def repo_from_url(url: str) -> str | None:
     """GitHub の URL から `owner/repo` を返す。GitHub の URL でなければ None。"""
     match = _GITHUB_URL.fullmatch(url)

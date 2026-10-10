@@ -6,7 +6,7 @@ description: 単一の reStructuredText（.rst）文書を作成・編集する�
 # RST の作成・編集
 
 単一ページを、入力仕様と選択した profile に従って書く。
-`profile` 省略時は、対象プロジェクトの `.agents/projects/<name>.md` の「rst-writer の profile」が指定する profile（MaatLog は `maatlog` の3種）を使う。明示 `profile=oss-python-extension` のときだけ OSS Python Extension の14種を利用する。
+`profile` 省略時は、対象プロジェクト（依頼で示されたプロジェクト、または `target_path` の登録先）の `.agents/projects/<name>.md` の「rst-writer の profile」が指定する profile（MaatLog は `maatlog` の3種）を使う。明示 `profile=oss-python-extension` のときだけ OSS Python Extension の14種を利用する。
 利用可能な組み合わせと実在する template の定義元は [文書種別表](references/document-types.md) である。
 
 ## 入力を確認する

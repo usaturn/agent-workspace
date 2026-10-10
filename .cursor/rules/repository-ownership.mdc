@@ -1,5 +1,5 @@
 ---
-description: Route work by projects.toml: the workspace itself or a registered project repository
+description: "Route work by projects.toml: the workspace itself or a registered project repository"
 alwaysApply: true
 ---
 

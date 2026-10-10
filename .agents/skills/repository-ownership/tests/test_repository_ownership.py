@@ -94,10 +94,12 @@ def harness(fixture: Ownership, snippet: str, invocation: str) -> str:
     return f"TOOL_ROOT={shlex.quote(str(fixture.root))}\n{snippet}\n{override}{invocation}\n"
 
 
-def run_snippet(fixture: Ownership, snippet: str, invocation: str) -> subprocess.CompletedProcess[str]:
+def run_snippet(
+    fixture: Ownership, snippet: str, invocation: str, shell: str = "bash"
+) -> subprocess.CompletedProcess[str]:
     """Run the skill's route-check block plus one invocation in the fixture."""
     return subprocess.run(
-        ["bash", "-c", f"set -uo pipefail\n{harness(fixture, snippet, invocation)}"],
+        [shell, "-c", f"set -uo pipefail\n{harness(fixture, snippet, invocation)}"],
         cwd=fixture.root,
         text=True,
         capture_output=True,
@@ -185,7 +187,24 @@ def test_missing_registered_clone_stops(ownership_fixture: Ownership) -> None:
     snippet = extract_route_check(read(SKILL))
     result = run_snippet(ownership_fixture, snippet, "project_clone maatlog")
     assert result.returncode != 0
-    assert "public" in result.stderr
+    assert "repository-ownership:" in result.stderr
+    assert "cause:" in result.stderr
+
+
+@pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh is not installed")
+def test_route_check_works_in_zsh(ownership_fixture: Ownership) -> None:
+    """Claude Code's Bash tool is zsh, where `path` and `status` are special variables.
+
+    A `local path` empties PATH inside the function, so `project_clone` must not use such names.
+    """
+    snippet = extract_route_check(read(SKILL))
+    root = ownership_fixture.root
+    routed = run_snippet(ownership_fixture, snippet, "route_of | jq -r .kind", shell="zsh")
+    assert routed.returncode == 0, routed.stderr
+    assert routed.stdout.strip() == "workspace"
+    clone = run_snippet(ownership_fixture, snippet, "project_clone maatlog", shell="zsh")
+    assert clone.returncode == 0, clone.stderr
+    assert Path(clone.stdout.strip().splitlines()[-1]) == root / "public"
 
 
 def test_empty_cli_output_stops_project_clone(ownership_fixture: Ownership) -> None:

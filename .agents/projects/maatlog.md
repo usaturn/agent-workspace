@@ -32,7 +32,7 @@ uv run --no-sync pytest tests --collect-only -q
 
 ## テーマ開発
 
-テーマ開発はアプリケーション側の作業であり、`public/`（`usaturn/maatlog`）の checkout で行う。
+テーマ開発はアプリケーション側の作業であり、`public/`（`usaturn/maatlog`）から作った公開側の worktree で行う。
 
 - HTML/CSS の設計には `frontend-design`、実ブラウザ検証には `webapp-testing` と Python Playwright、品質監査には `web-quality-skills` を使う
 - `example-skills`、`web-quality-skills`、`ripgrep`、Playwright chromium は Dev Container に導入済みのため再導入しない。詳細は `.devcontainer/install_beforehand.bash` と `.devcontainer/README.md` を参照する
