@@ -12,7 +12,9 @@ postCreate は再実行されないため、どのステップまで進んだの
 - 外部コマンドを呼ぶステップは必ず失敗判定を持つ（失敗を成功扱いにする経路を残さない）
 
 完走と打ち切りの両方は、`sudo` / `apt` / `npm` / `curl` / `pi` / `dsh` などを
-fake に差し替えた一時 HOME で実際にスクリプトを走らせて検証する。
+fake に差し替えた一時 HOME で実際にスクリプトを走らせて検証する。スクリプトは
+`tools.test_support` のワークスペースの fixture に `.devcontainer` と `scripts` を写して
+実行し、この checkout の root（旧 `public/` の撤去の対象）では実行しない。
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.test_support.repos import SubmoduleState, create_parent_repo
+from tools.test_support.repos import create_workspace
 
 DEVCONTAINER_DIR = Path(__file__).resolve().parents[3] / ".devcontainer"
 INSTALL_SCRIPT = DEVCONTAINER_DIR / "install_beforehand.bash"
@@ -147,7 +149,7 @@ exit 0
 """
 )
 
-# Playwright 導入は public/ の locked 環境で行う仕様のため、uv の呼び出し cwd と引数を記録する。
+# プロジェクトの準備は uv で tools.workspace prepare を呼ぶ仕様のため、uv の呼び出し cwd と引数を記録する。
 UV = (
     "#!/bin/bash\n"
     + FAIL_HOOK
@@ -242,15 +244,25 @@ def _stub(tool: str) -> str:
     )
 
 
+def _fixture_root(base: Path) -> Path:
+    """ワークスペースの fixture に、この checkout の `.devcontainer` と `scripts` を写した root。"""
+    root = create_workspace(base).root
+    shutil.copytree(DEVCONTAINER_DIR, root / ".devcontainer")
+    shutil.copytree(DEVCONTAINER_DIR.parent / "scripts", root / "scripts")
+    return root
+
+
 def _run_installer(
     tmp_path: Path,
     *,
-    install_script: Path = INSTALL_SCRIPT,
+    install_script: Path | None = None,
     cwd: Path | None = None,
     fail_on: str | None = None,
     sudo_fix_chown: bool = False,
     merge_output: bool = False,
 ) -> subprocess.CompletedProcess[str]:
+    if install_script is None:
+        install_script = _fixture_root(tmp_path / "fixture") / ".devcontainer" / "install_beforehand.bash"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     stub_dir = tmp_path / "stubs"
@@ -327,32 +339,20 @@ def _announced_steps(stdout: str) -> list[tuple[int, int, str]]:
     return [(int(index), int(total), label) for index, total, label in re.findall(pattern, stdout)]
 
 
-def test_run_from_other_cwd_uses_public_locked_environment(tmp_path: Path) -> None:
+def test_run_from_other_cwd_prepares_projects_from_the_workspace_root(tmp_path: Path) -> None:
+    # 親 root にアプリ用 project が無くても初期化が完走し、プロジェクトの準備は workspace root から
+    # tools/devenv の locked 環境で tools.workspace prepare を呼ぶことを見る。
+    root = _fixture_root(tmp_path / "repos")
+    assert not any((root / name).exists() for name in ("pyproject.toml", "uv.lock", "package.json"))
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    result = _run_installer(tmp_path, cwd=elsewhere)
-    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-    calls = (tmp_path / "calls.log").read_text()
-    assert (
-        f"uv cwd={DEVCONTAINER_DIR.parent / 'public'} args=run --locked playwright install --with-deps chromium"
-    ) in calls
-
-
-def test_root_without_app_project_completes(tmp_path: Path) -> None:
-    # 親 root にアプリ用 project が無くても、複製した .devcontainer・scripts と共有 fixture の
-    # public submodule で初期化が完走し、Playwright は public/ の locked 環境で
-    # 呼ばれることを見る。
-    root = create_parent_repo(tmp_path / "repos", submodule_state=SubmoduleState.PINNED).root
-    shutil.copytree(DEVCONTAINER_DIR, root / ".devcontainer")
-    shutil.copytree(DEVCONTAINER_DIR.parent / "scripts", root / "scripts")
-    assert not any((root / name).exists() for name in ("pyproject.toml", "uv.lock", "package.json"))
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    result = _run_installer(run_dir, install_script=root / ".devcontainer" / "install_beforehand.bash")
+    result = _run_installer(run_dir, install_script=root / ".devcontainer" / "install_beforehand.bash", cwd=elsewhere)
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     assert (
-        f"uv cwd={root / 'public'} args=run --locked playwright install --with-deps chromium"
-        in (run_dir / "calls.log").read_text()
+        f"uv cwd={root} args=run --project {root / 'tools/devenv'} --locked python -m tools.workspace prepare"
+        in (run_dir / "calls.log").read_text().splitlines()
     )
 
 
@@ -362,8 +362,9 @@ def test_run_announces_every_step_and_completes(tmp_path: Path) -> None:
     local_bin.mkdir(parents=True)
     for launcher in _launchers():
         (local_bin / launcher.name).write_text("# stale launcher\n")
+    root = _fixture_root(tmp_path / "fixture")
 
-    result = _run_installer(tmp_path)
+    result = _run_installer(tmp_path, install_script=root / ".devcontainer" / "install_beforehand.bash")
 
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     labels = _declared_step_labels()
@@ -379,7 +380,7 @@ def test_run_announces_every_step_and_completes(tmp_path: Path) -> None:
     # 掃除は checkout のスクリプトへの symlink から、指定した root に対して実行される。
     cleanup = tmp_path / "home/bin/cleanup-workspace.bash"
     assert cleanup.is_symlink()
-    assert cleanup.resolve() == (DEVCONTAINER_DIR / "cleanup-workspace.bash").resolve()
+    assert cleanup.resolve() == (root / ".devcontainer" / "cleanup-workspace.bash").resolve()
     assert f"(root={tmp_path / 'cleanup'})" in result.stdout
 
 
@@ -430,7 +431,7 @@ FAIL_LOUD_INJECTIONS = (
     "cp .devcontainer/herdr-git-status.bash",
     "cat .devcontainer/zshrc.txt",
     "cp .devcontainer/herdr.toml",
-    "playwright install",
+    "tools.workspace prepare",
 )
 
 

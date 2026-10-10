@@ -18,7 +18,7 @@ readonly DSH_MANAGED_BLOCK_END="# END maatlog managed provider config"
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
 # （workspace cleanup）だけを明示的に続行させるため、スクリプト全体には set -e を
 # 付けない。
-readonly STEP_TOTAL=30
+readonly STEP_TOTAL=29
 STEP_NUMBER=0
 
 step() {
@@ -35,43 +35,96 @@ warn() {
     printf '[install_beforehand] WARN: %s\n' "$@" >&2
 }
 
-# アプリの依存は親ではなく public/（公開リポジトリ）の checkout と lock から解決する。
-# ここでは既存の checkout を上書きしないことだけを保証し、各失敗は ERROR 行で打ち切る。
-prepare_public_checkout() {
-    local app_dir="${WORKSPACE_ROOT}/public"
-    local top parent status expected actual
-    if [ ! -e "${app_dir}/.git" ]; then
-        if [ -d "$app_dir" ] && [ -n "$(find "$app_dir" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
-            fail "public is not initialized and contains files; leaving it unchanged."
-        fi
-        if ! git -C "$WORKSPACE_ROOT" submodule update --init public; then
-            fail "Failed to initialize public submodule."
-        fi
+# 段階 2（#628）より前の public/ submodule の checkout を、失うものが無い場合だけ消す。
+# 消さない場合は理由を WARN で出して残す（後続の prepare は止めない）。手で消す手順は .devcontainer/README.md。
+remove_legacy_public_checkout() {
+    local legacy="${WORKSPACE_ROOT}/public"
+    local gitlink top worktrees changes stashes unpushed ignored entry unrecoverable="" git_dir modules
+    if [ ! -e "$legacy" ] && [ ! -L "$legacy" ]; then
+        return 0
     fi
-    if [ -L "$app_dir" ] || [ ! -e "${app_dir}/.git" ]; then
-        fail "public is not an initialized submodule."
+    if ! gitlink="$(git -C "$WORKSPACE_ROOT" ls-files --stage -- public)"; then
+        warn "Kept the legacy public: cannot read the workspace index."
+        return 0
     fi
-    if ! top="$(git -C "$app_dir" rev-parse --show-toplevel)" ||
-        ! parent="$(git -C "$app_dir" rev-parse --show-superproject-working-tree)"; then
-        fail "public Git checkout is invalid."
+    # gitlink がある間は submodule のまま（段階 2 より前の checkout）なので触らない
+    [ -z "$gitlink" ] || return 0
+    if [ -L "$legacy" ] || [ ! -d "$legacy" ]; then
+        warn "Kept the legacy public: it is not a directory."
+        return 0
     fi
-    if [ "$top" != "$app_dir" ] || [ "$parent" != "$WORKSPACE_ROOT" ]; then
-        fail "public is not this workspace's submodule."
+    if [ -z "$(find "$legacy" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+        rmdir -- "${legacy:?}" || warn "Could not remove the empty legacy public directory."
+        return 0
     fi
-    if ! status="$(git -C "$app_dir" status --porcelain --untracked-files=all)"; then
-        fail "Cannot inspect public checkout status."
+    if [ ! -e "${legacy}/.git" ] || ! top="$(git -C "$legacy" rev-parse --show-toplevel)" || [ "$top" != "$legacy" ]; then
+        warn "Kept the legacy public: it is not a Git checkout of its own."
+        return 0
     fi
-    if [ -n "$status" ]; then
-        fail "public checkout has uncommitted changes; leaving it unchanged."
+    if ! worktrees="$(git -C "$legacy" worktree list --porcelain)" ||
+        ! changes="$(git -C "$legacy" status --porcelain --untracked-files=all)" ||
+        ! stashes="$(git -C "$legacy" stash list)" ||
+        ! unpushed="$(git -C "$legacy" rev-list -n 1 HEAD --branches --tags --not --remotes)" ||
+        ! ignored="$(git -C "$legacy" status --porcelain --ignored=matching --untracked-files=normal)"; then
+        warn "Kept the legacy public: cannot inspect it with git."
+        return 0
     fi
-    if [ ! -f "$app_dir/pyproject.toml" ] || [ ! -f "$app_dir/uv.lock" ]; then
-        fail "public pyproject.toml or uv.lock is missing."
+    if [ "$(printf '%s\n' "$worktrees" | grep -c '^worktree ')" -ne 1 ]; then
+        warn "Kept the legacy public: worktrees created from it remain (git -C public worktree list)."
+        return 0
     fi
-    expected="$(git -C "$WORKSPACE_ROOT" rev-parse HEAD:public)" || fail "Cannot read public gitlink."
-    actual="$(git -C "$app_dir" rev-parse HEAD)" || fail "Cannot read public HEAD."
-    if [ "$expected" != "$actual" ]; then
-        warn "public HEAD differs from the pinned gitlink; using the existing clean checkout."
+    if [ -n "$changes" ] || [ -n "$stashes" ]; then
+        warn "Kept the legacy public: it has uncommitted changes or stash entries."
+        return 0
     fi
+    if [ -n "$unpushed" ]; then
+        warn "Kept the legacy public: it has commits that are not on any remote-tracking branch."
+        return 0
+    fi
+    # ignore の規則に一致したパス（`!! `）が作り直せるもの（venv・キャッシュ）だけなら消してよい。
+    # reviews/ などは残す。引用符で囲まれたパス（空白・非 ASCII）は一致しないので残す側に倒れる
+    while IFS= read -r entry; do
+        case "$entry" in
+        '!! '*) entry="${entry#'!! '}" ;;
+        *) continue ;;
+        esac
+        case "/${entry%/}/" in
+        */.venv/* | */__pycache__/* | */.ruff_cache/* | */.pytest_cache/* | */node_modules/*) ;;
+        *) unrecoverable="${unrecoverable:+${unrecoverable}, }${entry}" ;;
+        esac
+    done <<<"$ignored"
+    if [ -n "$unrecoverable" ]; then
+        warn "Kept the legacy public: ignored files that cannot be recreated remain (${unrecoverable}). Check them, then remove public by hand (.devcontainer/README.md)."
+        return 0
+    fi
+    if ! git_dir="$(git -C "$legacy" rev-parse --absolute-git-dir)" ||
+        ! modules="$(git -C "$WORKSPACE_ROOT" rev-parse --absolute-git-dir)/modules"; then
+        warn "Kept the legacy public: cannot locate its Git directory."
+        return 0
+    fi
+    case "$git_dir" in
+    "${modules}"/*) ;;
+    "${legacy}/.git") git_dir="" ;;
+    *)
+        warn "Kept the legacy public: its Git directory is outside the workspace (${git_dir})."
+        return 0
+        ;;
+    esac
+    if ! rm -rf -- "${legacy:?}"; then
+        warn "Failed to remove the legacy public checkout."
+        return 0
+    fi
+    if [ -n "$git_dir" ] && ! rm -rf -- "${git_dir:?}"; then
+        warn "Failed to remove the Git directory of the legacy public: ${git_dir}"
+    fi
+    git -C "$WORKSPACE_ROOT" config --remove-section submodule.public 2>/dev/null || true
+    echo "Removed the legacy public checkout (nothing to lose: no worktree, change, stash, unpushed commit or unrecoverable ignored file)."
+}
+
+# 一覧（projects.toml）のプロジェクトを projects/<name> に clone し、clone の root で setup を実行する。
+prepare_projects() {
+    remove_legacy_public_checkout
+    uv run --project "${WORKSPACE_ROOT}/tools/devenv" --locked python -m tools.workspace prepare
 }
 
 # bind mount の target はホスト側に無いと Docker が root 所有で中間ディレクトリごと
@@ -197,7 +250,7 @@ install_pinned_gitleaks() {
 }
 
 # スクリプトはどの cwd から呼ばれても親 workspace root を正とする。
-# `.devcontainer/...` への相対参照と public/ submodule の検査を同一 root で行う。
+# `.devcontainer/...` への相対参照と、旧 public/ の撤去・プロジェクトの準備を同一 root で行う。
 WORKSPACE_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)" || fail "Cannot resolve workspace root."
 readonly WORKSPACE_ROOT
 cd -- "$WORKSPACE_ROOT" || fail "Cannot enter workspace root."
@@ -246,11 +299,6 @@ done
 if ! place_agent_runner_config; then
     fail "Failed to place the agent-runner config."
 fi
-
-step "Preparing the public application checkout"
-# 親にはアプリ用 project を置かないため、Playwright の導入に使う public/ の
-# checkout をここで検査・初期化する。dirty な checkout は上書きせず失敗にする。
-prepare_public_checkout
 
 step "Rewriting the apt sources to HTTPS and updating the package index"
 if ! sudo perl -pi -e 's@http://archive\.ubuntu\.com@https://archive.ubuntu.com@g; s@http://security\.ubuntu\.com@https://security.ubuntu.com@g' /etc/apt/sources.list.d/ubuntu.sources; then
@@ -939,12 +987,9 @@ if ! herdr --version; then
     fail "Herdr version verification failed."
 fi
 
-step "Installing the Playwright browsers"
-# Playwright のブラウザ／OS 依存は取得サイズが大きくネットワーク失敗しやすい。
-# 失敗しても gitleaks 等の必須処理が飛ばないよう、スクリプト末尾で fail-loud にする。
-echo "Installing Playwright browsers..."
-# Playwright は public/ の locked 依存に対して実行する。親にアプリ用
-# pyproject.toml / uv.lock がなくても、アプリ側の lock をそのまま使える。
-if ! (cd -- "$WORKSPACE_ROOT/public" && uv run --locked playwright install --with-deps chromium); then
-    fail "Playwright chromium install failed."
+step "Preparing the projects (clone and setup)"
+# 一覧のプロジェクトを projects/<name> に clone し、setup（Playwright の導入など）を実行する。
+# 取得が大きくネットワークの失敗が多いため、gitleaks 等の必須処理の後、スクリプト末尾で fail-loud にする。
+if ! prepare_projects; then
+    fail "Preparing the projects failed."
 fi

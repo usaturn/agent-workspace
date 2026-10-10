@@ -108,7 +108,7 @@ def test_pinned_head_matches_gitlink_and_diverged_differs(tmp_path: Path) -> Non
 def test_public_checkout_tracks_app_project_files(tmp_path: Path, state: SubmoduleState) -> None:
     """public の checkout は実 `usaturn/maatlog` と同じくルートに `pyproject.toml` と `uv.lock` を持つ。
 
-    `install_beforehand.bash` の `prepare_public_checkout()` は、この 2 ファイルが無い public を拒否する。
+    旧 `public/` の撤去のテスト（`test_legacy_public_removal.py`）は、tracked なファイルを持つ clean な checkout を前提にする。
     gitlink の commit（PINNED）と、gitlink より進んだ commit（DIVERGED）の両方で確かめる。
     """
     parent = create_parent_repo(tmp_path / "case", submodule_state=state)
