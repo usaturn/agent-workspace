@@ -1,18 +1,16 @@
 ---
 name: repository-ownership
-description: このリポジトリでどんな作業を始めるときにも使う。Issue・worktree・PR を作る前や検証を実行する前に、変更が公開アプリケーションリポジトリ（usaturn/maatlog。public/ に checkout する）と親の開発環境リポジトリ（usaturn/maatlog-poc）のどちらに属するかを決める。編集・テストの実行・PR をリポジトリに振り分ける前に読み込む。
+description: このリポジトリでどんな作業を始めるときにも使う。Issue・worktree・PR を作る前や検証を実行する前に、変更がプロジェクト（projects.toml の [projects.<name>]。既定では projects/<name> に clone する）とワークスペース（[workspace]。この開発環境リポジトリ）のどちらに属するかを決める。編集・テストの実行・PR をリポジトリに振り分ける前に読み込む。
 ---
 
 # リポジトリの分担
 
-MaatLog の作業は 2 つのリポジトリに分かれている。作業を誤ったリポジトリに振り分けると、作業が失われる（アプリケーションの変更を親にだけ commit した場合。親のアプリケーションのツリーは cutover で削除される）か、公開ミラーが壊れる（親の commit が `public/` の gitlink を一緒に動かした場合）。
+このワークスペースの作業は、ワークスペース自身のリポジトリと、`projects.toml` に登録したプロジェクトのリポジトリに分かれている。作業を誤ったリポジトリに振り分けると、作業が失われる（プロジェクトの変更をワークスペースにだけ commit すると、プロジェクトのリポジトリに届かない）か、誤ったリポジトリに Issue・PR が作られる。
 
-| 対象 | リポジトリ | checkout 先 | 既定の base |
+| 対象 | 登録 | checkout 先 | 既定の base |
 |---|---|---|---|
-| アプリケーション: `src/`、`tests/`、`docs/`、`pyproject.toml`、`uv.lock`、README、配布物 | `usaturn/maatlog`（公開） | `public/` submodule、または単独の clone | 公開側の `origin/main` |
-| 開発環境: `.agents/`、`.claude/`、`.devin/`、`.codex/`、`.pi/`、`.cursor/`、`tools/`、`scripts/ci/verify-devenv.sh`、`.devcontainer/` | `usaturn/maatlog-poc`（この親） | この checkout | 親の `origin/main` |
-
-扱うリポジトリは `projects.toml` に登録する。表のアプリケーションの行は `[projects.maatlog]`、開発環境の行は `[workspace]` に当たる。
+| プロジェクト: アプリケーションのコード・テスト・文書・配布物など、そのリポジトリにあるファイル | `[projects.<name>]` の `repo` | 登録された clone（`path`。既定は `projects/<name>`） | そのリポジトリの `origin/main` |
+| ワークスペース: `.agents/`、`.claude/`、`.devin/`、`.codex/`、`.pi/`、`.cursor/`、`tools/`、`scripts/ci/verify-devenv.sh`、`.devcontainer/`、`projects.toml` | `[workspace]` の `repo` | この checkout | 親の `origin/main` |
 
 ## 作業の前に振り分け先を決める
 
@@ -41,40 +39,31 @@ route_show() {
 # プロジェクトの登録された clone を確かめ、その絶対パスを出す。clone が無い・別のリポジトリなら止まる
 project_clone() {
     # zsh では path・status が特別な変数なので、これらの名前を変数に使わない
-    local route clone_path repo actual actual_repo actual_checkout route_err
+    local route clone_path repo actual actual_repo actual_checkout
     route="$(route_show "$1")" || return 1
     clone_path="$(jq -er .path <<<"$route")" || return 1
     repo="$(jq -er .repo <<<"$route")" || return 1
-    if ! actual="$(route_of "$clone_path" 2>&1)" \
+    # route_of の標準エラー（workspace: の理由や uv の警告）は標準出力の JSON と混ぜず、そのまま見せる
+    if ! actual="$(route_of "$clone_path")" \
         || ! actual_repo="$(jq -er .repo <<<"$actual")" \
         || ! actual_checkout="$(jq -er .checkout <<<"$actual")" \
         || [[ "$actual_repo" != "$repo" || "$actual_checkout" != "$clone_path" ]]; then
-        route_err="$actual"
-        printf 'repository-ownership: %s is not a checkout of %s; for public/ run: git -C %s submodule update --init public\n' \
-            "$clone_path" "$repo" "$TOOL_ROOT" >&2
-        [[ -n "$route_err" ]] && printf 'repository-ownership: cause: %s\n' "$route_err" >&2
+        printf 'repository-ownership: %s is not a clone of %s; clone it with: (cd %s && uv run --project tools/devenv --locked python -m tools.workspace prepare %s)\n' \
+            "$clone_path" "$repo" "$TOOL_ROOT" "$1" >&2
+        printf 'repository-ownership: if something else is at %s, check it and move it away first\n' "$clone_path" >&2
         return 1
     fi
     printf '%s\n' "$clone_path"
 }
-
-assert_no_gitlink_staged() {
-    local top
-    top="$(git rev-parse --show-toplevel)" || return 1
-    if git -C "$top" diff --cached --name-only | grep -qx 'public'; then
-        printf 'repository-ownership: the public gitlink is staged; unstage it unless this commit is an intentional checkpoint\n' >&2
-        return 1
-    fi
-}
 ```
 
-`route_of` か `project_clone` が失敗したら停止する（agent の bash は `set -e` ではないので、worktree のブロックは `&&` でつないで、失敗した時点で止まるようにしている）。代わりの root を推測しない。登録先がプロジェクトなら、作業の前に `route_show` の `rules`（`.agents/projects/<name>.md`）を読む。`public/` の checkout が無い場合は `git submodule update --init public` で直す。origin が一致しない場合は submodule の remote を直す。公開側の checkout がおかしく見えるという理由で、アプリケーションの作業を親に振り替えてはならない。
+`route_of` か `project_clone` が失敗したら停止する（agent の bash は `set -e` ではないので、worktree のブロックは `&&` でつないで、失敗した時点で止まるようにしている）。代わりの root を推測しない。登録先がプロジェクトなら、作業の前に `route_show` の `rules`（`.agents/projects/<name>.md`）を読む。登録された clone が無い場合は、`project_clone` が示す `python -m tools.workspace prepare <name>` で clone する（Dev Container の作成時にも同じ処理が動く）。別のリポジトリが置かれている場合は、中身を確かめて退かしてから同じ手順を実行する。プロジェクトの checkout がおかしく見えるという理由で、プロジェクトの作業をワークスペースに振り替えてはならない。
 
-## アプリケーションの振り分け先（公開側）
+## プロジェクトの振り分け先
 
-利用者に届くものはすべて `usaturn/maatlog` に置く。
+プロジェクトのリポジトリにあるファイルの変更は、そのリポジトリ（`route_show <name>` の `repo`）に置く。
 
-- **worktree の base:** submodule の中で fetch した公開側の `origin/main`。worktree のパスは公開側の checkout の**外**に置く。`public/` の下に作った worktree は、親では `modified: public (untracked content)` として表示され、公開側で一括の `git add` を実行すると公開リポジトリに取り込まれるおそれがある。代わりに、親で ignore されている `.claude/worktrees/` の下に置く。
+- **worktree の base:** 登録された clone で fetch したそのリポジトリの `origin/main`。登録された clone 自身では編集しない。worktree のパスは clone の**外**に置く。clone の中に作った worktree は clone の `git status` に出て、一括の `git add` を実行するとそのリポジトリに取り込まれるおそれがある。代わりに、親で ignore されている `.claude/worktrees/` の下に置く。
 
   ```bash
   # repository-ownership app worktree
@@ -83,15 +72,15 @@ assert_no_gitlink_staged() {
     && git -C "$APP_ROOT" worktree add "$TOOL_ROOT/.claude/worktrees/<name>-<topic>" -b <branch> origin/main
   ```
 
-  アプリケーションの branch を親の `origin/main` から切らない。親の `origin/main` には cutover 後にアプリケーションのツリーが無く、現時点でも公開側の履歴から分岐している。
+  プロジェクトの branch をワークスペースの `origin/main` から切らない。ワークスペースの履歴にはプロジェクトのツリーが無い。
 
-- **Issue と PR:** `gh --repo <owner/repo>`（`route_show <name>` の `repo`）。親の checkout で `--repo` を付けずに `gh pr` を呼ぶと、親の `origin` に対して解決され、警告なしに誤ったリポジトリを操作する。毎回 `--repo` を指定する。
+- **Issue と PR:** `gh --repo <owner/repo>`（`route_show <name>` の `repo`）。ワークスペースの checkout で `--repo` を付けずに `gh pr` を呼ぶと、ワークスペースの `origin` に対して解決され、警告なしに誤ったリポジトリを操作する。毎回 `--repo` を指定する。
 
-- **検証:** worktree の root で、`route_show <name>` の `verify` を実行する。選び方は `.agents/projects/<name>.md` に従う。親の CI 免除は、ここには一切適用されない。
+- **検証:** worktree の root で、`route_show <name>` の `verify` を実行する。選び方は `.agents/projects/<name>.md` に従う。`ci_required = false` の CI 免除は、`ci_required = true` の登録先には一切適用されない。
 
-## 開発環境の振り分け先（親）
+## ワークスペースの振り分け先
 
-開発環境の作業は `usaturn/maatlog-poc` で行う。
+ワークスペースのファイルの作業は、`[workspace]` のリポジトリで行う。
 
 - **worktree の base:** 親の `origin/main`。
 
@@ -106,20 +95,15 @@ assert_no_gitlink_staged() {
 
 - **検証:** 親の root で `./scripts/ci/verify-devenv.sh` を実行する。
 
-## public の gitlink は checkpoint であり、差分ではない
-
-親の `public/` のエントリは gitlink（公開側の commit を固定して指すポインタ）である。通常の開発環境の commit で gitlink を動かしてはならない。
-
-- 親の変更はパスを明示して stage する。親では一括の stage を禁止する。
-- 親で commit する前には毎回、route check の `assert_no_gitlink_staged` を実行する。失敗したら `public` を unstage し、commit を分ける。
-- `public` の gitlink を stage してよいのは、意図した checkpoint commit（タスクが明示的に求めるリリース・互換性のための固定）だけである。その場合もパスを明示して stage し、checkpoint 専用の commit にする。
+ワークスペースの変更はパスを明示して stage する。一括の stage をしない。
 
 ## 振り分けを誤ったときの症状
 
 | 症状 | 原因 |
 |---|---|
-| アプリケーションの PR が `usaturn/maatlog-poc` に作られた | 親の checkout で `--repo usaturn/maatlog` を付けずに `gh` を実行した |
-| アプリケーションの worktree に `src/` が無い | 公開側ではなく親の `origin/main` から branch を切った |
-| 開発環境の commit の後に `modified: public` が出る | 一括の stage で gitlink が巻き込まれた。unstage して commit し直す |
-| 公開側の CI を「免除」として省いた | CI の免除は親の PR だけが対象である。公開側の PR には公開 CI の green ゲートがそのまま適用される |
+| プロジェクトの PR がワークスペースのリポジトリに作られた | ワークスペースの checkout で `--repo <プロジェクトの repo>` を付けずに `gh` を実行した |
+| プロジェクトの worktree にプロジェクトのファイルが無い | 登録された clone ではなく、ワークスペースの `origin/main` から branch を切った |
+| 登録された clone の `git status` に worktree が出る | worktree を clone の中に作った。`.claude/worktrees/` の下に作り直す |
+| CI が必須の登録先の CI を「免除」として省いた | CI の免除は `ci_required = false` の登録先だけが対象である |
 | `route_of` が「登録されていない」で止まる | 作業する場所の origin が `projects.toml` に無い。登録するか、正しい checkout に移る |
+| `project_clone` が clone ではないと言う | 登録された clone がまだ無いか、別のリポジトリが置かれている。案内の `prepare <name>` を実行する |

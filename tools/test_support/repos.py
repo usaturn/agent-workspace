@@ -228,8 +228,8 @@ def _detached_clone(origin: Path, dest: Path) -> None:
 def create_workspace(base_dir: Path, *, projects: Sequence[str] = ("maatlog",)) -> Workspace:
     """ローカルの bare remote を持つワークスペースの clone と、`projects/<name>` の clone を `base_dir` に作る。
 
-    ワークスペースは `.gitignore`（`/projects/`）・`projects.toml`（各プロジェクトは既定の path、
-    repo は `usaturn/<name>`）・実物を写した `tools/devenv/pyproject.toml`・`uv.lock` を tracked に持つ。
+    ワークスペースは `.gitignore`（`/projects/`・`/.claude/worktrees/`）・`projects.toml`（各プロジェクトは
+    既定の path、repo は `usaturn/<name>`）・実物を写した `tools/devenv/pyproject.toml`・`uv.lock` を tracked に持つ。
     各 checkout は `origin/main` の detached HEAD でローカルの branch を持たず、origin は GitHub の URL
     （fetch は insteadOf でローカルの bare remote）。プロジェクトの commit はルートに
     `pyproject.toml`・`uv.lock`（placeholder。uv は実行できない）を持つ。
@@ -240,7 +240,8 @@ def create_workspace(base_dir: Path, *, projects: Sequence[str] = ("maatlog",)) 
 
     src = base_dir / "workspace-src"
     _git(base_dir, "init", "-q", "-b", "main", str(src))
-    files = {"README.md": "# fixture workspace\n", ".gitignore": "/projects/\n"}
+    # 実ワークスペースの .gitignore と同じく、登録した clone と worktree の置き場所を ignore する
+    files = {"README.md": "# fixture workspace\n", ".gitignore": "/projects/\n/.claude/worktrees/\n"}
     for name in ("pyproject.toml", "uv.lock"):
         files[f"tools/devenv/{name}"] = (SOURCE_ROOT / "tools" / "devenv" / name).read_text(encoding="utf-8")
     write_registry(

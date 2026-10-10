@@ -21,7 +21,7 @@ test_support: 実環境の形をした共有 fixture
 
 ``tools.test_support.repos``
     ``create_workspace`` は、今の実環境の形（ワークスペースと ``projects/<name>`` の clone）をローカルの bare remote 経由の clone として作り、 ``Workspace`` （ ``root`` ・ ``origin`` ・ ``registry`` ・ ``projects`` ）を返す。
-    ワークスペースは ``.gitignore`` （ ``/projects/`` ）・ ``projects.toml`` （各プロジェクトは既定の ``path`` 、 ``repo`` は ``usaturn/<name>`` ）・実物を写した ``tools/devenv/pyproject.toml`` と ``uv.lock`` を tracked に持つ。
+    ワークスペースは ``.gitignore`` （ ``/projects/`` ・ ``/.claude/worktrees/`` ）・ ``projects.toml`` （各プロジェクトは既定の ``path`` 、 ``repo`` は ``usaturn/<name>`` ）・実物を写した ``tools/devenv/pyproject.toml`` と ``uv.lock`` を tracked に持つ。
     各 checkout は実 checkout と同じく ``origin/main`` の detached HEAD で、ローカルの ``main`` ブランチを持たない。origin は GitHub の URL で、fetch は ``insteadOf`` でローカルの bare remote に向く（ ``tools.workspace`` の ``which`` で登録先を判定できる）。
     ブランチが必要なテストは ``git -C <root> switch -c <branch> origin/main`` で自分で作る。
     プロジェクトの clone はルートに ``pyproject.toml`` と ``uv.lock`` を tracked に持つ。内容は最小の placeholder で、clone で ``uv`` を実行する用途には使えない。
