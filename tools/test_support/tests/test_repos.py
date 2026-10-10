@@ -102,6 +102,20 @@ def test_pinned_head_matches_gitlink_and_diverged_differs(tmp_path: Path) -> Non
     assert list((uninit.root / "public").iterdir()) == []
 
 
+@pytest.mark.parametrize("state", [SubmoduleState.PINNED, SubmoduleState.DIVERGED])
+def test_public_checkout_tracks_app_project_files(tmp_path: Path, state: SubmoduleState) -> None:
+    """public の checkout は実 `usaturn/maatlog` と同じくルートに `pyproject.toml` と `uv.lock` を持つ。
+
+    `install_beforehand.bash` の `prepare_public_checkout()` は、この 2 ファイルが無い public を拒否する。
+    gitlink の commit（PINNED）と、gitlink より進んだ commit（DIVERGED）の両方で確かめる。
+    """
+    parent = create_parent_repo(tmp_path / "case", submodule_state=state)
+
+    tracked = _git(parent.root / "public", "ls-files").splitlines()
+    assert {"README.md", "pyproject.toml", "uv.lock"} <= set(tracked)
+    assert _git(parent.root / "public", "status", "--porcelain") == ""
+
+
 def test_create_parent_repo_rejects_non_empty_base_dir(tmp_path: Path) -> None:
     """`TestSupportError` を import した test module でも、pytest がこの例外をテストクラスとして収集しない。"""
     base_dir = tmp_path / "case"

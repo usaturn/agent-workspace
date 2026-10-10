@@ -17,35 +17,19 @@ fake に差し替えた一時 HOME で実際にスクリプトを走らせて検
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess
-from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
 
 import pytest
 
+from tools.test_support.repos import SubmoduleState, create_parent_repo
+
 DEVCONTAINER_DIR = Path(__file__).resolve().parents[3] / ".devcontainer"
 INSTALL_SCRIPT = DEVCONTAINER_DIR / "install_beforehand.bash"
-
-
-def _load_application_checkout() -> ModuleType:
-    # pytest の importlib mode はこの tests ディレクトリを sys.path に載せないため、
-    # 兄弟モジュールはファイルパスから読み込む。
-    path = Path(__file__).with_name("test_application_checkout.py")
-    spec = importlib.util.spec_from_file_location("test_application_checkout_fixture", path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-make_submodule_fixture: Callable[[Path], tuple[Path, Path]] = _load_application_checkout().make_submodule_fixture
 
 
 def _install_text() -> str:
@@ -355,10 +339,10 @@ def test_run_from_other_cwd_uses_public_locked_environment(tmp_path: Path) -> No
 
 
 def test_root_without_app_project_completes(tmp_path: Path) -> None:
-    # 親 root にアプリ用 project が無くても、複製した .devcontainer・scripts と local
-    # submodule で初期化が完走し、Playwright は public/ の locked 環境で
+    # 親 root にアプリ用 project が無くても、複製した .devcontainer・scripts と共有 fixture の
+    # public submodule で初期化が完走し、Playwright は public/ の locked 環境で
     # 呼ばれることを見る。
-    root, _ = make_submodule_fixture(tmp_path)
+    root = create_parent_repo(tmp_path / "repos", submodule_state=SubmoduleState.PINNED).root
     shutil.copytree(DEVCONTAINER_DIR, root / ".devcontainer")
     shutil.copytree(DEVCONTAINER_DIR.parent / "scripts", root / "scripts")
     assert not any((root / name).exists() for name in ("pyproject.toml", "uv.lock", "package.json"))

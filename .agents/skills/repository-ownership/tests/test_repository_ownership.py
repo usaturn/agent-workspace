@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from tools.test_support.repos import SubmoduleState, create_parent_repo
+
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SKILL = REPO_ROOT / ".agents/skills/repository-ownership/SKILL.md"
 
@@ -56,47 +58,6 @@ def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
     )
 
 
-def build_parent_with_public(tmp_path: Path) -> Path:
-    """Create an isolated parent repo with a registered public submodule."""
-    public_src = tmp_path / "public_src"
-    public_src.mkdir()
-    _git(public_src, "init", "-b", "main")
-    (public_src / "pyproject.toml").write_text('[project]\nname = "maatlog"\n', encoding="utf-8")
-    _git(public_src, "add", "pyproject.toml")
-    _git(public_src, "commit", "-m", "init public")
-
-    parent = tmp_path / "parent"
-    parent.mkdir()
-    _git(parent, "init", "-b", "main")
-    (parent / "CLAUDE.md").write_text("# parent\n", encoding="utf-8")
-    _git(parent, "add", "CLAUDE.md")
-    _git(parent, "commit", "-m", "init parent")
-    _git(parent, "remote", "add", "origin", "https://github.com/usaturn/maatlog-poc.git")
-
-    # Local path submodule clones require protocol.file.allow on modern Git.
-    subprocess.run(
-        [
-            "git",
-            "-c",
-            "user.email=test@example.com",
-            "-c",
-            "user.name=test",
-            "-c",
-            "protocol.file.allow=always",
-            "submodule",
-            "add",
-            str(public_src.resolve()),
-            "public",
-        ],
-        cwd=parent,
-        check=True,
-        text=True,
-        capture_output=True,
-    )
-    _git(parent, "commit", "-m", "register public submodule")
-    return parent.resolve()
-
-
 def run_snippet(toplevel: Path, snippet: str, invocation: str) -> subprocess.CompletedProcess[str]:
     """Run the skill's route-check block plus one invocation in the fixture."""
     harness = f"set -uo pipefail\n{snippet}\n{invocation}\n"
@@ -111,7 +72,8 @@ def run_snippet(toplevel: Path, snippet: str, invocation: str) -> subprocess.Com
 
 @pytest.fixture
 def ownership_fixture(tmp_path: Path) -> Path:
-    return build_parent_with_public(tmp_path)
+    # 親の status に public が出ないことを確かめるテストがあるため、HEAD が gitlink と一致する PINNED にする。
+    return create_parent_repo(tmp_path / "repos", submodule_state=SubmoduleState.PINNED).root.resolve()
 
 
 def test_app_route_uses_public_origin(ownership_fixture: Path, tmp_path: Path) -> None:

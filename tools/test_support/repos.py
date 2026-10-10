@@ -1,7 +1,8 @@
 """実環境の形をした親 repository と owned worktree の factory。
 
 親 repository はローカルの bare remote 経由の clone として作り、`public`
-submodule の gitlink（mode 160000）を持つ。HEAD は実 checkout と同じく
+submodule の gitlink（mode 160000）を持つ。public の commit はルートに
+`pyproject.toml` と `uv.lock`（placeholder）を持つ。HEAD は実 checkout と同じく
 `origin/main` の detached HEAD で、ローカルの `main` ブランチは無い。
 submodule の状態は `git submodule status` の先頭記号（`+` / ` ` / `-`）で
 選べる。いずれもネットワークを使わない。
@@ -106,7 +107,9 @@ def create_parent_repo(base_dir: Path, *, submodule_state: SubmoduleState) -> Pa
     親は `public` gitlink と実物をコピーした `tools/devenv/pyproject.toml`・
     `tools/devenv/uv.lock` を tracked に持ち、clone の repo config には
     `user.name`/`user.email`/`protocol.file.allow=always`/`commit.gpgsign=false`
-    を設定済みとする。clone は実 checkout と同じく `origin/main` の detached
+    を設定済みとする。`public` の gitlink が指す commit（PINNED で checkout する）と
+    DIVERGED で checkout する commit は、どちらもルートに `pyproject.toml`・
+    `uv.lock`（placeholder）を持つ。clone は実 checkout と同じく `origin/main` の detached
     HEAD で、ローカルの `main` ブランチを持たない（`origin/HEAD` は
     `origin/main` を指す）。ブランチが必要な利用者は自分で作る。
     """
@@ -122,7 +125,10 @@ def create_parent_repo(base_dir: Path, *, submodule_state: SubmoduleState) -> Pa
 
     _git(base_dir, "init", "-q", "-b", "main", str(public_src))
     (public_src / "README.md").write_text("# fixture public repository\n", encoding="utf-8")
-    _git(public_src, "add", "README.md")
+    # 実 public と同じくルートにアプリの project の 2 ファイルを置く。内容は最小の placeholder で、uv は実行できない。
+    (public_src / "pyproject.toml").write_text('[project]\nname = "maatlog"\nversion = "0.0.0"\n', encoding="utf-8")
+    (public_src / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    _git(public_src, "add", "README.md", "pyproject.toml", "uv.lock")
     _git(public_src, "commit", "-qm", "public commit A")
     sha_a = _git(public_src, "rev-parse", "HEAD")
     (public_src / "README.md").write_text("# fixture public repository\n\nsecond commit\n", encoding="utf-8")

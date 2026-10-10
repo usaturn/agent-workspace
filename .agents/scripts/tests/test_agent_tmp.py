@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tools.test_support.repos import SubmoduleState, create_parent_repo
+
 SCRIPT = Path(__file__).resolve().parents[1] / "agent_tmp.py"
 SPEC = importlib.util.spec_from_file_location("agent_tmp", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
@@ -50,12 +52,10 @@ def test_resolve_main_root_from_subdirectory_and_linked_worktree(tmp_path: Path)
 
 
 def test_resolve_main_root_rejects_submodule_checkout(tmp_path: Path) -> None:
-    source = make_repo(tmp_path / "source")
-    main = make_repo(tmp_path / "main")
-    git(main, "-c", "protocol.file.allow=always", "submodule", "add", str(source), "public")
+    parent = create_parent_repo(tmp_path / "repos", submodule_state=SubmoduleState.PINNED)
 
     with pytest.raises(agent_tmp.AgentTmpError, match="common dir"):
-        agent_tmp.resolve_main_root(main / "public")
+        agent_tmp.resolve_main_root(parent.root / "public")
 
 
 def test_resolve_main_root_rejects_non_git_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
