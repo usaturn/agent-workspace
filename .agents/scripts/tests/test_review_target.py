@@ -336,7 +336,8 @@ def test_require_parent_root_rejects_linked_worktree(tmp_path: Path) -> None:
 def make_parent_with_public(tmp_path: Path, *, public_origin: str = PUBLIC_URL) -> tuple[Path, Path]:
     """共有 fixture の親 checkout に、実環境と同じ GitHub の URL と ``/reviews/`` の ignore を設定する。
 
-    URL は設定値だけを書き換え、fetch はしない（共有 fixture の remote はローカルパス）。
+    書き換えたあとは親と public の origin が GitHub の URL になり、そのまま fetch・clone すると
+    ネットワークに向かう。fetch・clone を伴うテストでは ``redirect`` でローカルの bare remote に向ける。
     ``public_origin`` で public の origin だけを ``.gitmodules`` と食い違わせられる。
     """
     parent = create_parent_repo(tmp_path / "repos", submodule_state=SubmoduleState.PINNED).root

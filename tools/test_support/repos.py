@@ -1,8 +1,8 @@
 """実環境の形をした親 repository と owned worktree の factory。
 
 親 repository はローカルの bare remote 経由の clone として作り、`public`
-submodule の gitlink（mode 160000）を持つ。public はルートに `pyproject.toml` と
-`uv.lock`（placeholder）を持つ。HEAD は実 checkout と同じく
+submodule の gitlink（mode 160000）を持つ。public の commit はルートに
+`pyproject.toml` と `uv.lock`（placeholder）を持つ。HEAD は実 checkout と同じく
 `origin/main` の detached HEAD で、ローカルの `main` ブランチは無い。
 submodule の状態は `git submodule status` の先頭記号（`+` / ` ` / `-`）で
 選べる。いずれもネットワークを使わない。
@@ -107,7 +107,8 @@ def create_parent_repo(base_dir: Path, *, submodule_state: SubmoduleState) -> Pa
     親は `public` gitlink と実物をコピーした `tools/devenv/pyproject.toml`・
     `tools/devenv/uv.lock` を tracked に持ち、clone の repo config には
     `user.name`/`user.email`/`protocol.file.allow=always`/`commit.gpgsign=false`
-    を設定済みとする。`public` の commit はどちらもルートに `pyproject.toml`・
+    を設定済みとする。`public` の gitlink が指す commit（PINNED で checkout する）と
+    DIVERGED で checkout する commit は、どちらもルートに `pyproject.toml`・
     `uv.lock`（placeholder）を持つ。clone は実 checkout と同じく `origin/main` の detached
     HEAD で、ローカルの `main` ブランチを持たない（`origin/HEAD` は
     `origin/main` を指す）。ブランチが必要な利用者は自分で作る。
