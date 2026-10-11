@@ -69,6 +69,7 @@ def set_response(
     state: str = "OPEN",
     kind: str = "issues",
     number: int = 42,
+    url: str | None = None,
 ) -> None:
     monkeypatch.setenv("EXPECTED_REPO", repo)
     monkeypatch.setenv(
@@ -79,7 +80,7 @@ def set_response(
                 "title": "Fix a regression",
                 "body": "Keep unrelated work intact.",
                 "state": state,
-                "url": f"https://github.com/{repo}/{kind}/{number}",
+                "url": url if url is not None else f"https://github.com/{repo}/{kind}/{number}",
             }
         ),
     )
@@ -110,6 +111,7 @@ def resolve(checkout: Path, registry: Path, argument: str) -> subprocess.Complet
         ("#42", "usaturn/maatlog", "maatlog", "https://github.com/Usaturn/MaatLog"),
     ],
 )
+@pytest.mark.parametrize("mixed_case_registry", [False, True])
 def test_resolves_issue_in_selected_repository_without_changing_git(
     checkout: Path,
     registry: Path,
@@ -119,21 +121,92 @@ def test_resolves_issue_in_selected_repository_without_changing_git(
     repo: str,
     name: str,
     remote: str | None,
+    mixed_case_registry: bool,
 ) -> None:
+    configured_repo = repo
+    if mixed_case_registry:
+        write_registry(
+            registry,
+            workspace_repo="USATURN/maatlog-poc",
+            projects={"maatlog": {"repo": "Usaturn/MaatLog", "verify": "./scripts/ci/verify.sh"}},
+        )
+        configured_repo = "USATURN/maatlog-poc" if name == "maatlog-poc" else "Usaturn/MaatLog"
     if remote:
         subprocess.run(["git", "remote", "set-url", "origin", remote], cwd=checkout, check=True)
-    set_response(monkeypatch, repo)
+    set_response(monkeypatch, configured_repo, url=f"https://github.com/{repo}/issues/42")
     before = subprocess.check_output(["git", "status", "--porcelain"], cwd=checkout)
     result = resolve(checkout, registry, argument)
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
-    assert payload["repo"] == repo
+    assert payload["repo"] == configured_repo
     assert payload["name"] == name
     assert payload["number"] == 42
     assert payload["url"] == f"https://github.com/{repo}/issues/42"
+    assert payload["title"] == "Fix a regression"
     assert payload["body"] == "Keep unrelated work intact."
     assert subprocess.check_output(["git", "status", "--porcelain"], cwd=checkout) == before
     assert subprocess.check_output(["git", "for-each-ref"], cwd=checkout) == b""
+
+
+@pytest.mark.parametrize(
+    ("argument", "repo", "url"),
+    [
+        ("#42", "usaturn/maatlog-poc", "https://github.com/USATURN/MAATLOG-POC/issues/42"),
+        ("maatlog#42", "usaturn/maatlog", "https://github.com/Usaturn/MaatLog/issues/42"),
+    ],
+)
+def test_resolves_mixed_case_response_url(
+    checkout: Path,
+    registry: Path,
+    gh_stub: None,
+    monkeypatch: pytest.MonkeyPatch,
+    argument: str,
+    repo: str,
+    url: str,
+) -> None:
+    set_response(monkeypatch, repo, url=url)
+    result = resolve(checkout, registry, argument)
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["repo"] == repo
+    assert payload["url"] == url
+
+
+@pytest.mark.parametrize(
+    ("url", "number"),
+    [
+        ("https://github.com/other/maatlog-poc/issues/42", 42),
+        ("https://github.com/usaturn/maatlog/issues/42", 42),
+        ("https://github.com.evil.test/usaturn/maatlog-poc/issues/42", 42),
+        ("http://github.com/usaturn/maatlog-poc/issues/42", 42),
+        ("HTTPS://github.com/usaturn/maatlog-poc/issues/42", 42),
+        ("https://GITHUB.COM/usaturn/maatlog-poc/issues/42", 42),
+        ("https://github.com/usaturn/maatlog-poc/ISSUES/42", 42),
+        ("https://github.com/usaturn/maatlog-poc/pull/42", 42),
+        ("https://github.com/usaturn/maatlog-poc/issues/43", 42),
+        ("https://github.com/usaturn/maatlog-poc/issues/42", 99),
+        ("https://github.com/usaturn/maatlog-poc/issues/42/", 42),
+        ("https://github.com/usaturn/maatlog-poc/issues/42?foo=bar", 42),
+        ("https://github.com/usaturn/maatlog-poc/issues/42#comment", 42),
+        ("https://github.com/usaturn/maatlog-poc.git/issues/42", 42),
+        ("https://github.com/usaturn/maatlog-poc/issues/042", 42),
+        ("https://github.com/usaturn/maatlog-poc/issues/42/extra", 42),
+    ],
+)
+def test_rejects_response_url_other_than_repo_casing(
+    checkout: Path,
+    registry: Path,
+    gh_stub: None,
+    monkeypatch: pytest.MonkeyPatch,
+    url: str,
+    number: int,
+) -> None:
+    write_registry(registry, workspace_repo="USATURN/maatlog-poc")
+    set_response(monkeypatch, "USATURN/maatlog-poc", url=url, number=number)
+    result = resolve(checkout, registry, "#42")
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr.startswith("issue-to-pr:")
 
 
 @pytest.mark.parametrize(

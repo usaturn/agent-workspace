@@ -70,8 +70,14 @@ def resolve_issue(argument: str, registry: Registry, cwd: Path) -> dict[str, str
         "gh", "issue", "view", str(number), "--repo", repo, "--json", "number,title,body,state,url"
     )
     issue = Issue.model_validate_json(response)
-    expected_url = f"https://github.com/{repo}/issues/{number}"
-    if issue.number != number or issue.url != expected_url:
+    url_match = ISSUE_URL.fullmatch(issue.url)
+    # Ignore casing only in owner/repo; keep the response URL's other parts exact.
+    if (
+        issue.number != number
+        or url_match is None
+        or url_match[1].casefold() != repo.casefold()
+        or issue.url != f"https://github.com/{url_match[1]}/issues/{number}"
+    ):
         raise ValueError("応答は指定した Issue ではありません（PR または URL/番号の不一致）")
     if issue.state != "OPEN":
         raise ValueError(f"Issue は closed です: {issue.url}")
