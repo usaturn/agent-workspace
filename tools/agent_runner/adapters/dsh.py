@@ -27,7 +27,8 @@ _AUTH = re.compile(
     re.IGNORECASE,
 )
 _APPROVAL = re.compile(
-    r"APPROVAL_REQUIRED|requires? approval|approval.*(?:reject|unavailable|cancel)|the user rejected tool",
+    r"APPROVAL_REQUIRED|requires? approval|approval.*(?:reject|unavailable|cancel)"
+    r"|the user rejected (?:tool|escalating)",
     re.IGNORECASE,
 )
 _FENCE = re.compile(r"\A\s*```json\s*\n(.*?)\n```\s*\Z", re.IGNORECASE | re.DOTALL)
@@ -56,6 +57,34 @@ def _diagnostic(text: str) -> ReceiptStatus:
     if _APPROVAL.search(text):
         return "awaiting_approval"
     return "response_failed"
+
+
+def _intermediate_event_valid(event: dict[str, object], active: int | None) -> bool:
+    if active is None:
+        return False
+    kind = event.get("type")
+    if kind in {"text", "thinking"}:
+        return isinstance(event.get("text"), str)
+    if kind == "status":
+        step = event.get("step")
+        return (
+            event.get("phase") in {"step_start", "step_end"}
+            and type(event.get("turn")) is int
+            and event["turn"] == active
+            and type(step) is int
+            and step > 0
+        )
+    if kind in {"tool_call", "tool_result"}:
+        if not isinstance(event.get("callId"), str) or not event["callId"]:
+            return False
+        if kind == "tool_call":
+            return (
+                isinstance(event.get("tool"), str)
+                and bool(event["tool"])
+                and ("input" in event or event.get("truncated") is True)
+            )
+        return event.get("status") in {"completed", "error"} and isinstance(event.get("result"), str)
+    return False
 
 
 def _classify(events: list[dict[str, object]], shape: str) -> tuple[ReceiptStatus, Payload]:
@@ -100,7 +129,7 @@ def _classify(events: list[dict[str, object]], shape: str) -> tuple[ReceiptStatu
                     return "response_failed", None
                 ended.add(turn)
                 active = None
-        elif kind not in {"status", "text", "thinking", "tool_call", "tool_result"} or active is None:
+        elif not _intermediate_event_valid(event, active):
             return "response_failed", None
     if not ended or active is not None:
         return "response_failed", None
@@ -147,7 +176,7 @@ class Dsh:
         route: dict[str, object] = {
             "apiKeyEnv": key_ref,
             "models": [model],
-            "retryPolicy": {"maxRetries": 0},
+            "retryPolicy": {"mode": "normal", "maxRetries": 0},
         }
         if provider == "commandcode":
             route.update(

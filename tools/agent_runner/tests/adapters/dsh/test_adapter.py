@@ -94,6 +94,7 @@ def test_prepare_isolates_state_and_passes_config_not_credentials(
     assert spec.env[route["apiKeyEnv"]] == "credential-not-for-files"
     assert route["apiKeyEnv"] != key  # no project .env / shared credential fallback
     assert route["models"][0]["id"] == context.agent.model
+    assert route["retryPolicy"] == {"mode": "normal", "maxRetries": 0}
     if provider == "commandcode":
         assert route["baseURL"] == "https://api.commandcode.ai/provider/v1"
         assert route["compat"]["thinkingFormat"] == "deepseek"
@@ -252,7 +253,17 @@ def test_abort_maps_to_interrupted(context: AdapterContext) -> None:
     assert _status(context, _stream("", {"kind": "aborted"})) == "interrupted"
 
 
-def test_approval_error_in_tool_result_is_not_success(context: AdapterContext) -> None:
+@pytest.mark.parametrize(
+    "diagnostic",
+    [
+        'the user rejected tool "bash"',
+        (
+            'the user rejected escalating this command to "danger-full-access"; '
+            "it stays denied, so stop and explain instead of working around it"
+        ),
+    ],
+)
+def test_approval_error_in_tool_result_is_not_success(context: AdapterContext, diagnostic: str) -> None:
     events = _stream()
     events.insert(
         2,
@@ -260,7 +271,7 @@ def test_approval_error_in_tool_result_is_not_success(context: AdapterContext) -
             "type": "tool_result",
             "callId": "call",
             "status": "error",
-            "result": 'the user rejected tool "bash"',
+            "result": diagnostic,
         },
     )
     assert _status(context, events) == "awaiting_approval"
@@ -293,3 +304,38 @@ def test_invalid_event_type_does_not_escape_collector(context: AdapterContext, e
     events: list[object] = list(_stream())
     events.insert(2, event)
     assert _status(context, events) == "response_failed"
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"type": "text"},
+        {"type": "thinking", "text": 3},
+        {"type": "status", "phase": "unknown", "turn": 1},
+        {"type": "status", "phase": "step_start", "turn": 2, "step": 1},
+        {"type": "status", "phase": "step_end", "turn": 1, "step": True},
+        {"type": "tool_call", "callId": "call", "tool": "read"},
+        {"type": "tool_result", "callId": "call", "status": "unknown", "result": "x"},
+        {"type": "tool_result", "callId": "call", "status": "completed"},
+    ],
+)
+def test_invalid_intermediate_event_is_not_ignored(context: AdapterContext, event: dict[str, object]) -> None:
+    events = _stream()
+    events.insert(2, event)
+    assert _status(context, events) == "response_failed"
+
+
+def test_documented_truncated_tool_input_and_reasoning_are_accepted(context: AdapterContext) -> None:
+    events = _stream()
+    events[2:2] = [
+        {"type": "thinking", "text": "bounded reasoning", "truncated": True},
+        {"type": "tool_call", "callId": "call", "tool": "read", "truncated": True},
+        {
+            "type": "tool_result",
+            "callId": "call",
+            "status": "completed",
+            "result": "bounded result",
+            "truncated": True,
+        },
+    ]
+    assert _status(context, events) == "success"

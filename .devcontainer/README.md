@@ -307,6 +307,41 @@ agents = ["claude-opus", "codex"]
 雛形に無い agent は、個人設定の `[agents.<name>]` に定義してから指定する。
 雛形の既定値を変えても、既存の個人設定には反映されない。
 
+### DSH の標準 headless
+
+DSH `0.2.0-rc.2` の `dsh --profile headless --patch <file> --json -` を使う
+`dsh` runtime を追加した。雛形の `dsh-ccd`（Command Code GOAT）と
+`dsh-go`（OpenCode Go）を、例えば `--assign inspect=dsh-ccd` で選ぶ。
+既存の `dshccd` / `dshgo`、pi agent、workflow の既定割り当ては変更しない。
+
+認証はそれぞれ `COMMANDCODE_API_KEY` / `OPENCODE_API_KEY` を起動元の環境に設定し、
+agent の `env` にその名前を指定する。値は TOML や argv に書かない。
+実行ごとに生成する環境変数参照を patch に設定するため、共有 credentials や
+プロジェクトの `.env` にある元のキーには fallback しない。
+`OPENCODE_GO_API_KEY` への fallback は無い。OpenCode Go の endpoint は catalog を使う。
+
+試行の保存先の `dsh/` に HOME・DSH_HOME・patch・セッションを隔離し、
+共有 `~/.dsh` / `~/.pi` の profile、patch、追加プラグインを利用・上書きしない。
+標準 headless に含まれる `llm-pi-ai` を使い、追加プラグインの導入は行わない。
+テレメトリ、セッション名用の追加モデル呼び出し、plugin inventory の送信を無効にする。
+セッションを含む管理対象の保持物は、停止確認後に秘密値を redact する。
+安全に処理できないリンク・特殊ファイルや停止未確認の領域は `sensitive_paths` に報告する。
+
+承認 policy は `never` とし、workspace-write のまま承認を必要とする操作を拒否する。
+承認待ちの入力には切り替えない。role の `writes` は共通仕様どおり指示であり、
+DSH を読み取り専用にする sandbox の保証ではない。
+対応 provider は上記の二つ。管理する起動設定の上書きを避けるため、
+`args` は空だけを受け付け、非空や未対応 provider は `launch_failed` で明示的に拒否する。
+`skill_sources` は role の `skills` を指定ファイルへの絶対パスとして prompt に反映し、
+見つからないスキルは標準 discovery に任せる（他 adapter と同じ仕様）。
+
+JSONL の `turn_end`、`final`、CLI の終了コードと既存 runner の停止確認を照合する。
+キー無しで空の `final` が出ても `awaiting_authentication` とし、成功扱いしない。
+JSON/text の payload は共通仕様に従う。
+標準 headless の JSONL で観測できる Identity は `session_id` だけで、
+`model` / `provider` / `effort` / `cli_version` は `null`、`skill_versions` は空になる。
+指定した設定値や親の `PI_PROVIDER` / `PI_MODEL` から推測しない。
+
 ### レビューの後処理
 
 雛形の workflow `review` は、run の終了後に後処理（`after_run`）として
