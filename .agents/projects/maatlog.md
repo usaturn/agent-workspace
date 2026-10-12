@@ -41,3 +41,53 @@ uv run --no-sync pytest tests --collect-only -q
 ## rst-writer の profile
 
 `maatlog`
+
+## リリース
+
+`version-export` で登録名 `maatlog` とバージョンを指定する。通常リリースは `usaturn/maatlog` だけで完結し、ワークスペースの bump・同期 PR は作らない。
+
+### バージョンの定義元と更新対象
+
+定義元は公開リポジトリの `pyproject.toml` の `[project].version`。以下を実行時点の `origin/main` で読み、版固有の表現を検索して更新箇所を確定する。
+
+| ファイル | 更新・確認する内容 |
+|---|---|
+| `pyproject.toml` | `[project].version` |
+| `docs/conf.py` | `release` |
+| `uv.lock` | `name = "maatlog"` の version。手編集せず `uv lock` |
+| `tests/acceptance/test_distribution.py` | WHEEL_NAME / SDIST_NAME、project / package version、docs release、Version メタデータ、`maatlog-<版>/PKG-INFO`、_isolated_version 比較 |
+| `tests/integration/test_distribution_fixture.py` | WHEEL_NAME / SDIST_NAME と fake uv build が作る同名成果物・manifest の期待値 |
+
+実成果物との比較だけでなく、自己完結した fixture / stub と禁止文字列も対象にする。配布物テストは旧版が残っても個別に通る場合があるため、更新後に残存検索を再実行する。
+
+```bash
+rg -n '^version' pyproject.toml
+rg -n '^release' docs/conf.py
+rg -n -A1 '^name = "maatlog"' uv.lock
+rg -nF "maatlog-$CURRENT_VERSION" tests -g '*.py'
+rg -nF "Version: $CURRENT_VERSION" tests -g '*.py'
+rg -n "def test_.*${CURRENT_VERSION//./_}" tests -g '*.py'
+```
+
+裸の版番号で全ファイルを置換しない。依存版や `docs/Makefile` の `0.0.0.0` などは無関係である。grep / rg の「一致なし」は検索として期待する結果であり、読み取りエラーと区別する。
+
+版を含むテスト関数名は数を固定せず洗い出して更新する。`test_docs_release_matches_distribution_version` の肯定・否定アサートも確認する。新版が否定側の値と一致すると失敗するため、肯定側は新版、否定側は新版と異なる将来の版に更新する。実際のアサートとテストの意図を確認し、否定条件を削除しない。
+
+### 検証と公開 CI
+
+lock は `uv lock` で再生成し、worktree root の `./scripts/ci/verify.sh full` を通す。明示 stage 対象は上表の実際に変更したファイルだけ。
+
+公開 PR の CI matrix（full / minimum / latest）すべてを成功確認する。公開 main に secret scan job がある場合はその成功も必要。ワークスペースの CI 免除は適用しない。push 前は `repository-ownership` の base 設定による `scan_before_push maatlog` を実行し、検査済み SHA を push する。
+
+### PR、タグ、公開確認
+
+- PR のマージ方式: `MERGE_METHOD=squash`
+- タグ: 注釈付き `v<version>`、注釈 `maatlog <version>`。merge SHA を固定し、共通 tag guard を通す
+- 公開トリガー: 公開側 `.github/workflows/publish-to-pypi.yml` の `v*` push。GitHub Release 作成は再発火させない
+- `PUBLISH_WORKFLOW="Publish Python distribution"`
+- 配布サービス: PyPI、`PACKAGE_NAME=maatlog`
+- 公開確認: 今回の tag / SHA に対応する workflow の completed / success、`https://pypi.org/pypi/maatlog/<version>/json` の成功、GitHub Release の tag / 本文
+
+### リリースノート
+
+英日を 1 対 1 で併記し、利用者から観測できる変更だけを影響単位でまとめる。Theme API は開発安定まで後方互換を保証しないが、公開 API の破壊的変更は `BREAKING` として明示し、必要な移行手順を書く。内部の bump / CI / test / lint の commit 列挙はしない。

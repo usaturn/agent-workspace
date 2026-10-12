@@ -31,3 +31,38 @@ commit 後・push 前に `repository-ownership` の `scan_before_push wabun-rst-
 ## rst-writer の profile
 
 既定 profile は指定しない。現在の `maatlog` は MaatLog の用語集・配置専用、`oss-python-extension` は Sphinx 9.1 以上の文書向けである。standalone の README.rst にどちらかを自動適用したり、存在しない profile を指定したりしない。RST 作業で profile が必要なら、その不足を報告して確認する。新しい profile の追加は別の変更とする。
+
+## リリース
+
+`version-export` で登録名 `wabun-rst-ulint` とバージョンを指定する。通常リリースは `usaturn/wabun-rst-ulint` で完結する。
+
+### バージョンの定義元と更新対象
+
+定義元は `pyproject.toml` の `[project].version`。現行構成の更新対象は `pyproject.toml` と `uv.lock` の `name = "wabun-rst-ulint"` エントリである。lock は手編集せず `uv lock` で再生成する。版固有の配布物名・メタデータの期待値が追加されていないか、実行時の `origin/main` でも確認する。
+
+```bash
+rg -n '^version' pyproject.toml
+rg -n -A1 '^name = "wabun-rst-ulint"' uv.lock
+rg -nF "wabun-rst-ulint-$CURRENT_VERSION" tests -g '*.py'
+rg -nF "wabun_rst_ulint-$CURRENT_VERSION" tests -g '*.py'
+rg -nF "Version: $CURRENT_VERSION" tests -g '*.py'
+```
+
+新版への更新後、上記の版固有検索を再実行し旧版の残存を確認する。一致なしと読み取りエラーは区別する。裸の版番号の一括置換はしない。MaatLog 用の `docs/conf.py`、配布物テスト・glossary を新設しない。
+
+### 検証と公開 CI
+
+worktree root の `./scripts/ci/verify.sh full` を通す。公開 CI の `release-gate` と `secret-scan` の成功確認を省略しない。commit 後・push 前には上記の秘密検査を行う。明示 stage 対象は実際に更新した `pyproject.toml` / `uv.lock` と、版に関する既存テストを変更した場合だけそのファイル。
+
+### PR、タグ、公開確認
+
+- PR のマージ方式: `MERGE_METHOD=squash`
+- タグ: 注釈付き `v<version>`、注釈 `wabun-rst-ulint <version>`。merge SHA を固定し、共通 tag guard を通す
+- 公開トリガー: `.github/workflows/publish-to-pypi.yml` の `v*` push。workflow_dispatch は TestPyPI 用であり通常の PyPI リリースとは区別する
+- `PUBLISH_WORKFLOW="Publish Python distribution"`
+- 配布サービス: PyPI、`PACKAGE_NAME=wabun-rst-ulint`
+- 公開確認: 今回の tag / SHA に対応する workflow の completed / success、`https://pypi.org/pypi/wabun-rst-ulint/<version>/json` の成功、GitHub Release の tag / 本文
+
+### リリースノート
+
+英日を 1 対 1 で併記し、利用者が観測できる CLI の引数・終了コード・出力・検査/修正の変更を影響単位でまとめる。互換性に影響する変更は `BREAKING` と移行手順を明示する。内部の bump / CI / test / lint の commit 列挙はしない。
