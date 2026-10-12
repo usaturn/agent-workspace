@@ -18,9 +18,7 @@ SKILL_ROOTS = (ROOT / ".agents/skills", ROOT / ".claude/skills", ROOT / ".devin/
 # `/tmp` の直前が ASCII の識別子・`.`・`)`・`}`・`]`・`-` なら別のパスの一部とみなす
 # （例: `"$(... root)/tmp/agents/"`）。
 # `\w` は日本語にも一致するので使わない。日本語の直後の `/tmp/...` は検査対象にする。
-TMP_PATH = re.compile(
-    r"(?<![A-Za-z0-9_.)}\]-])(?:\$\{TMPDIR:-/tmp\}|/?/tmp)(?P<rest>/[^\s`\"')]*)?"
-)
+TMP_PATH = re.compile(r"(?<![A-Za-z0-9_.)}\]-])(?:\$\{TMPDIR:-/tmp\}|/?/tmp)(?P<rest>/[^\s`\"')]*)?")
 # AGENTS.md「コミットしないファイルの置き場所」が `/tmp` に置くことを認める使い捨ての場所。
 # 表の `/tmp` の行を変えるときは、この一覧も合わせて更新する。
 ALLOWED_TMP_PREFIXES = (
@@ -91,11 +89,7 @@ def test_scan_rejects_unapproved_tmp_paths(text: str, expected: list[str]) -> No
 
 def test_scan_covers_every_skill_file() -> None:
     # symlink のスキル（`.claude/skills/<name>` → `.agents/skills/<name>`）も実体で数える。
-    skills = {
-        path.resolve()
-        for skill_root in SKILL_ROOTS
-        for path in skill_root.glob("*/SKILL.md")
-    }
+    skills = {path.resolve() for skill_root in SKILL_ROOTS for path in skill_root.glob("*/SKILL.md")}
 
     assert skills
     assert skills <= set(instruction_files())

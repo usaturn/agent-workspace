@@ -64,21 +64,15 @@ def run(
 
 
 @pytest.mark.parametrize("name", ["maatlog", "wabun-rst-ulint", "maatlog-poc"])
-def test_registered_linked_worktree_is_accepted(
-    workspace: Workspace, tmp_path: Path, name: str
-) -> None:
+def test_registered_linked_worktree_is_accepted(workspace: Workspace, tmp_path: Path, name: str) -> None:
     clone = workspace.root if name == "maatlog-poc" else workspace.projects[name].path
     working = create_owned_worktree(clone, tmp_path / "working", name=name)
     result = run(workspace, working, f"assert_working_root {name}")
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize(
-    "case", ["main", "clone", "subdirectory", "wrong-project", "unregistered"]
-)
-def test_unsafe_working_root_is_rejected(
-    workspace: Workspace, tmp_path: Path, case: str
-) -> None:
+@pytest.mark.parametrize("case", ["main", "clone", "subdirectory", "wrong-project", "unregistered"])
+def test_unsafe_working_root_is_rejected(workspace: Workspace, tmp_path: Path, case: str) -> None:
     clone = workspace.projects["wabun-rst-ulint"].path
     working = create_owned_worktree(clone, tmp_path / "working")
     cwd = working
@@ -102,15 +96,11 @@ def test_unsafe_working_root_is_rejected(
     assert result.returncode != 0
 
 
-def prepare_scan(
-    workspace: Workspace, tmp_path: Path
-) -> tuple[Path, dict[str, str], Path]:
+def prepare_scan(workspace: Workspace, tmp_path: Path) -> tuple[Path, dict[str, str], Path]:
     clone = workspace.projects["wabun-rst-ulint"].path
     working = create_owned_worktree(clone, tmp_path / "working")
     # The CI-owned base configuration is deliberately different from the branch configuration.
-    (working / ".gitleaks.toml").write_text(
-        'title = "trusted base"\n[extend]\nuseDefault = true\n'
-    )
+    (working / ".gitleaks.toml").write_text('title = "trusted base"\n[extend]\nuseDefault = true\n')
     git(working, "add", ".gitleaks.toml")
     git(working, "commit", "-m", "base rules")
     git(working, "push", "origin", "HEAD:refs/heads/main")
@@ -142,9 +132,7 @@ def prepare_scan(
     return working, env, log
 
 
-def test_pre_push_scan_uses_base_rules_and_fixed_commit(
-    workspace: Workspace, tmp_path: Path
-) -> None:
+def test_pre_push_scan_uses_base_rules_and_fixed_commit(workspace: Workspace, tmp_path: Path) -> None:
     working, env, log = prepare_scan(workspace, tmp_path)
     sha = git(working, "rev-parse", "HEAD")
     base = git(working, "rev-parse", "origin/main")
@@ -160,12 +148,8 @@ def test_pre_push_scan_uses_base_rules_and_fixed_commit(
     assert not Path(record["path"]).exists()
 
 
-@pytest.mark.parametrize(
-    "case", ["failure", "ignore-file", "ignore-symlink", "missing-config"]
-)
-def test_pre_push_scan_does_not_approve_unsafe_input(
-    workspace: Workspace, tmp_path: Path, case: str
-) -> None:
+@pytest.mark.parametrize("case", ["failure", "ignore-file", "ignore-symlink", "missing-config"])
+def test_pre_push_scan_does_not_approve_unsafe_input(workspace: Workspace, tmp_path: Path, case: str) -> None:
     working, env, log = prepare_scan(workspace, tmp_path)
     if case == "failure":
         env["SCAN_EXIT"] = "1"

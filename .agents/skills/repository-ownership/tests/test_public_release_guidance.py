@@ -19,9 +19,7 @@ OWNERSHIP = ROOT / ".agents/skills/repository-ownership/SKILL.md"
 
 
 def extract_block(path: Path, marker: str) -> str:
-    match = re.search(
-        r"```bash\n(" + re.escape(marker) + r"\n.*?)\n```", path.read_text(), re.DOTALL
-    )
+    match = re.search(r"```bash\n(" + re.escape(marker) + r"\n.*?)\n```", path.read_text(), re.DOTALL)
     assert match is not None, f"executable block missing: {marker}"
     return match.group(1)
 
@@ -38,9 +36,7 @@ def git(cwd: Path, *args: str) -> str:
 
 @pytest.fixture
 def workspace(tmp_path: Path) -> Workspace:
-    fixture = create_workspace(
-        tmp_path / "repos", projects=("maatlog", "wabun-rst-ulint")
-    )
+    fixture = create_workspace(tmp_path / "repos", projects=("maatlog", "wabun-rst-ulint"))
     write_registry(
         fixture.registry,
         workspace_repo="usaturn/maatlog-poc",
@@ -56,15 +52,11 @@ def workspace(tmp_path: Path) -> Workspace:
     rules = fixture.root / ".agents/projects"
     rules.mkdir(parents=True)
     for name in fixture.projects:
-        (rules / f"{name}.md").write_text(
-            "# Rules\n\n## リリース\n\nProject-specific release rules.\n"
-        )
+        (rules / f"{name}.md").write_text("# Rules\n\n## リリース\n\nProject-specific release rules.\n")
     return fixture
 
 
-def run(
-    cwd: Path, snippet: str, env: dict[str, str]
-) -> subprocess.CompletedProcess[str]:
+def run(cwd: Path, snippet: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", "-c", f"set -euo pipefail\n{snippet}"],
         cwd=cwd,
@@ -90,9 +82,7 @@ def routing(fixture: Workspace, name: str) -> subprocess.CompletedProcess[str]:
     return run(fixture.root, snippet, {"TOOL_ROOT": str(fixture.root), "NAME": name})
 
 
-@pytest.mark.parametrize(
-    "name", ["maatlog", "wabun-rst-ulint", "usaturn/wabun-rst-ulint"]
-)
+@pytest.mark.parametrize("name", ["maatlog", "wabun-rst-ulint", "usaturn/wabun-rst-ulint"])
 def test_release_routes_from_registry(workspace: Workspace, name: str) -> None:
     expected = name.split("/")[-1]
     result = routing(workspace, name)
@@ -105,14 +95,25 @@ def test_release_routes_from_registry(workspace: Workspace, name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "case", ["disabled", "unknown", "missing-rules", "missing-section", "missing-clone"]
+    "case", ["disabled", "workspace", "unknown", "missing-rules", "missing-section", "missing-clone"]
 )
-def test_release_route_refuses_incomplete_or_disabled_target(
-    workspace: Workspace, case: str
-) -> None:
+def test_release_route_refuses_incomplete_or_disabled_target(workspace: Workspace, case: str) -> None:
     name = "wabun-rst-ulint"
     rules = workspace.root / ".agents/projects/wabun-rst-ulint.md"
     if case == "disabled":
+        write_registry(
+            workspace.registry,
+            workspace_repo="usaturn/maatlog-poc",
+            projects={
+                registered_name: {
+                    "repo": clone.repo,
+                    "verify": "./scripts/ci/verify.sh",
+                    "release": registered_name != name,
+                }
+                for registered_name, clone in workspace.projects.items()
+            },
+        )
+    elif case == "workspace":
         name = "maatlog-poc"
     elif case == "unknown":
         name = "unregistered"
@@ -135,9 +136,7 @@ def test_release_route_refuses_incomplete_or_disabled_target(
 
 @pytest.mark.parametrize("repo", ["usaturn/maatlog", "usaturn/wabun-rst-ulint"])
 @pytest.mark.parametrize(("watch_exit", "json_exit"), [(0, 0), (1, 0), (0, 1)])
-def test_ci_gate_queries_the_selected_repository(
-    tmp_path: Path, repo: str, watch_exit: int, json_exit: int
-) -> None:
+def test_ci_gate_queries_the_selected_repository(tmp_path: Path, repo: str, watch_exit: int, json_exit: int) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "gh.log"
@@ -156,19 +155,13 @@ def test_ci_gate_queries_the_selected_repository(
     assert result.returncode == (watch_exit or json_exit), result.stderr
     calls = log.read_text().splitlines()
     assert calls == [f"pr checks 12 --repo {repo} --watch"] + (
-        [f"pr checks 12 --repo {repo} --json name,bucket,workflow"]
-        if watch_exit == 0
-        else []
+        [f"pr checks 12 --repo {repo} --json name,bucket,workflow"] if watch_exit == 0 else []
     )
 
 
 @pytest.mark.parametrize("name", ["maatlog", "wabun-rst-ulint"])
-@pytest.mark.parametrize(
-    "case", ["unchanged", "tag-exists", "main-moved", "fetch-fails", "list-fails"]
-)
-def test_tag_guard_protects_the_selected_project(
-    workspace: Workspace, tmp_path: Path, name: str, case: str
-) -> None:
+@pytest.mark.parametrize("case", ["unchanged", "tag-exists", "main-moved", "fetch-fails", "list-fails"])
+def test_tag_guard_protects_the_selected_project(workspace: Workspace, tmp_path: Path, name: str, case: str) -> None:
     clone = workspace.projects[name]
     working = create_owned_worktree(clone.path, tmp_path / "working")
     sha = git(working, "rev-parse", "origin/main")
@@ -188,10 +181,7 @@ def test_tag_guard_protects_the_selected_project(
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
         stub = bin_dir / "git"
-        stub.write_text(
-            '#!/bin/sh\ncase "$*" in *" ls-remote "*) exit 1;; esac\n'
-            f'exec {shlex.quote(real_git)} "$@"\n'
-        )
+        stub.write_text(f'#!/bin/sh\ncase "$*" in *" ls-remote "*) exit 1;; esac\nexec {shlex.quote(real_git)} "$@"\n')
         stub.chmod(0o755)
         env["PATH"] = f"{bin_dir}:{os.environ['PATH']}"
     result = run(
