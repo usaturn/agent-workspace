@@ -81,6 +81,12 @@ def test_prepare_isolates_state_and_passes_config_not_credentials(
     root = context.receipt_path.parent / "dsh"
     assert Path(spec.env["DSH_HOME"]).is_relative_to(root)
     assert Path(spec.env["HOME"]).is_relative_to(root)
+    # Spills of large command output must land in the managed, retained tree,
+    # never in the disposable HOME or an ambient temporary directory.
+    tmpdir = Path(spec.env["TMPDIR"])
+    assert tmpdir.is_relative_to(root) and not tmpdir.is_relative_to(spec.env["HOME"])
+    assert tmpdir.is_dir() and not any(tmpdir.iterdir())
+    assert tmpdir.stat().st_mode & 0o077 == 0
     assert spec.env["DSH_TELEMETRY_MODE"] == "DISABLED"
     patch = _patch(spec)
     assert "credential-not-for-files" not in json.dumps(patch)
@@ -172,10 +178,24 @@ def _status(context: AdapterContext, events: Iterable[object]) -> ReceiptStatus:
         ("json", '{"ok":true}', {"ok": True}),
         ("json", '```json\n{"ok":true}\n```', {"ok": True}),
         (
+            "json",
+            'レビュー結果です。\n```json\n{"status":"success","active_findings":0}\n```',
+            {"status": "success", "active_findings": 0},
+        ),
+        ("json", '```json\n{"ok":true}\n```\n以上です。\n', {"ok": True}),
+        (
+            "json",
+            '前置き ☃\n複数行\n```json\n{\n  "note": "日本語\\n☃"\n}\n```\n後書き\n',
+            {"note": "日本語\n☃"},
+        ),
+        ("json", '結果:\n```json\n{"ok":true}```', {"ok": True}),
+        ("json", '```json\n{"first":1}\n```\n```json\n{"second":2}\n```', {"first": 1}),
+        (
             "text",
             "複数行\n☃ authentication is a topic\n",
             "複数行\n☃ authentication is a topic\n",
         ),
+        ("text", '説明\n```json\n{"ok":true}\n```\n', '説明\n```json\n{"ok":true}\n```\n'),
     ],
 )
 def test_success_payload_and_observed_identity_only(
@@ -208,6 +228,13 @@ def test_success_payload_and_observed_identity_only(
         _stream("{}"),
         _stream("[]"),
         _stream('{"n":NaN}'),
+        _stream('{"a":1,"a":2}'),
+        _stream('結果: {"ok":true}'),
+        _stream("説明\n```json\n{}\n```"),
+        _stream("説明\n```json\n[]\n```"),
+        _stream('説明\n```json\n{"a":1,"a":2}\n```'),
+        _stream('説明\n```json\n{"n":NaN}\n```'),
+        _stream("説明\n```json\n{broken\n```"),
         _stream(reason={"kind": "unknown"}),
         [_stream()[0], _stream()[1], {**_stream()[2], "turn": 2}, _stream()[3]],
         [{**_stream()[0], "truncated": True}, *_stream()[1:]],

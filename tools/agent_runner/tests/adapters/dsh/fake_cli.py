@@ -5,8 +5,27 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
+
+
+def _home_cache(home: Path) -> None:
+    # Shapes tools leave in HOME: uv cache links (to a file, a sibling and a
+    # directory outside HOME), a FIFO, and Go's read-only module cache.
+    entry = home / ".cache" / "uv" / "archive-v0" / "entry"
+    (entry / "lib").mkdir(parents=True)
+    (entry / "bin").mkdir()
+    (entry / "bin" / "python").symlink_to(sys.executable)
+    (entry / "lib64").symlink_to("lib")
+    (home / ".cache" / "checkout").symlink_to(Path.cwd())
+    os.mkfifo(home / "agent.fifo")
+    module = home / "go" / "pkg" / "mod" / "example.com" / "m@v1"
+    module.mkdir(parents=True)
+    (module / "go.mod").write_text("module example.com/m\n")
+    (module / "go.mod").chmod(0o444)
+    module.chmod(0o555)
+    module.parent.chmod(0o555)
 
 
 def main() -> int:
@@ -20,20 +39,44 @@ def main() -> int:
     route = next(iter(rows["llm-pi-ai"]["config"]["providers"].values()))
     key = os.environ.get(route["apiKeyEnv"], "")
     state = Path(os.environ["DSH_HOME"])
-    capture = {
+    home = Path(os.environ["HOME"])
+    capture: dict[str, object] = {
         "prompt": prompt,
-        "home": os.environ["HOME"],
+        "home": str(home),
         "dsh_home": str(state),
+        "tmpdir": os.environ.get("TMPDIR"),
         "telemetry": os.environ["DSH_TELEMETRY_MODE"],
         "depth": os.environ["AGENT_RUNNER_DEPTH"],
         "parent_model": os.environ.get("PI_MODEL"),
         "key_present": bool(key),
     }
+    if mode in {"spill", "hang"}:
+        # Like DSH's subprocess-local spill of >64 KB command output under tmpdir().
+        spill = Path(tempfile.mkdtemp(prefix="dsh-subprocess-")) / "output.log"
+        spill.write_text("env dump\n" + "x" * 70000 + f"\nAPI_KEY={key}\n")
+        capture["spill"] = str(spill)
     (state / "capture.json").write_text(json.dumps(capture, ensure_ascii=False))
+    if mode == "home-link":
+        home.rmdir()
+        home.symlink_to(Path.cwd())
+    else:
+        (home / ".netrc").write_text(f"password {key}\n")
+    if mode == "home-cache":
+        _home_cache(home)
     if mode == "symlink":
         (state / "foreign-link").symlink_to(Path.cwd() / "README.md")
     elif mode == "fifo":
         os.mkfifo(state / "session.fifo")
+    elif mode == "tmp-symlink":
+        (Path(os.environ["TMPDIR"]) / "foreign-link").symlink_to(Path.cwd() / "README.md")
+    elif mode == "tmp-fifo":
+        os.mkfifo(Path(os.environ["TMPDIR"]) / "spill.fifo")
+    elif mode == "root-link":
+        # The whole runtime root now resolves into the checkout, which has its own home/.
+        (Path.cwd() / "home").mkdir()
+        (Path.cwd() / "home" / "keep.txt").write_text("keep\n")
+        home.parent.rename(home.parent.with_name("dsh-moved"))
+        home.parent.symlink_to(Path.cwd())
     else:
         (state / "session.jsonl").write_text(json.dumps({"tool": key}) + "\n")
     if mode in {"hang", "descendant"}:

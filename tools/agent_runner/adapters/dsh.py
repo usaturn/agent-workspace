@@ -3,6 +3,8 @@
 The CLI owns profile initialization; no plugin install or subprocess runs here.
 Only sessionId is observable in its JSONL projection. Exit and descendant stop
 status are independently enforced by the runner, not inferred from ``final``.
+HOME is a disposable cache the runner removes after stop; state, the patch and
+a private TMPDIR (DSH spills large command output there) are retained redacted.
 """
 
 import json
@@ -31,7 +33,7 @@ _APPROVAL = re.compile(
     r"|the user rejected (?:tool|escalating)",
     re.IGNORECASE,
 )
-_FENCE = re.compile(r"\A\s*```json\s*\n(.*?)\n```\s*\Z", re.IGNORECASE | re.DOTALL)
+_FENCE = re.compile(r"```json\b[^\n]*\n(.*?)```", re.IGNORECASE | re.DOTALL)
 
 
 def _constant(value: str) -> object:
@@ -49,6 +51,19 @@ def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 def _decode(text: str) -> object:
     return json.loads(text, parse_constant=_constant, object_pairs_hook=_object)
+
+
+def _json_payload(text: str) -> dict[str, object] | None:
+    # Same candidates and order as the other adapters: the whole text, then each
+    # ```json fence. The first object decides; an empty one is still a failure.
+    for candidate in (text, *_FENCE.findall(text)):
+        try:
+            value = _decode(candidate)
+        except ValueError, RecursionError:
+            continue
+        if isinstance(value, dict):
+            return cast(dict[str, object], value) or None
+    return None
 
 
 def _diagnostic(text: str) -> ReceiptStatus:
@@ -138,16 +153,8 @@ def _classify(events: list[dict[str, object]], shape: str) -> tuple[ReceiptStatu
         return "response_failed", None
     if shape == "text":
         return "success", text
-    fence = _FENCE.fullmatch(text)
-    try:
-        payload = _decode(fence[1] if fence else text)
-    except ValueError, RecursionError:
-        return "response_failed", None
-    return (
-        ("success", cast(dict[str, object], payload))
-        if isinstance(payload, dict) and payload
-        else ("response_failed", None)
-    )
+    payload = _json_payload(text)
+    return ("success", payload) if payload is not None else ("response_failed", None)
 
 
 class Dsh:
@@ -160,9 +167,9 @@ class Dsh:
         provider = agent.provider
         root = context.receipt_path.parent / "dsh"
         root.mkdir(mode=0o700)
-        home, dsh_home = root / "home", root / "state"
-        home.mkdir(mode=0o700)
-        dsh_home.mkdir(mode=0o700)
+        home, dsh_home, tmp = root / "home", root / "state", root / "tmp"
+        for directory in (home, dsh_home, tmp):
+            directory.mkdir(mode=0o700)
         # A fresh reference prevents DSH from falling back to a project's .env
         # or a shared credential store under the original provider key name.
         key_ref = f"AGENT_RUNNER_DSH_{uuid.uuid4().hex.upper()}_API_KEY"
@@ -229,6 +236,7 @@ class Dsh:
             env={
                 "HOME": str(home),
                 "DSH_HOME": str(dsh_home),
+                "TMPDIR": str(tmp),
                 "DSH_TELEMETRY_MODE": "DISABLED",
                 "DSH_TELEMETRY_DISABLED": "1",
                 "DSH_PERMISSION_MODE": "workspace-write",
