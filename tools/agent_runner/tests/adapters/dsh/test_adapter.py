@@ -69,6 +69,41 @@ def context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AdapterContext:
     )
 
 
+def test_adapter_cache_paths_are_writable_with_its_scoped_runner(context: AdapterContext) -> None:
+    import subprocess
+    import sys
+
+    spec = load_adapter("dsh").prepare(context)
+    command = _patch(spec)["sandbox"]["config"]["runnerCommand"]
+    work = str(context.work_dir.resolve())
+    profile = [
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--unshare-pid",
+        "--proc",
+        "/proc",
+        "--die-with-parent",
+        "--tmpfs",
+        "/tmp",
+        "--bind",
+        work,
+        work,
+        "--",
+    ]
+    cache, venv = Path(spec.env["UV_CACHE_DIR"]), Path(spec.env["UV_PROJECT_ENVIRONMENT"])
+    assert cache.is_relative_to(spec.env["HOME"]) and venv.is_relative_to(spec.env["HOME"])
+    state = Path(spec.env["DSH_HOME"]) / "visible"
+    state.write_text("observed")
+    program = "from pathlib import Path; " + "; ".join(f"Path({str(path)!r}).mkdir()" for path in (cache, venv))
+    program += f"; assert Path({str(state)!r}).read_text() == 'observed'"
+    result = subprocess.run([*command, *profile, sys.executable, "-c", program], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert cache.is_dir() and venv.is_dir()
+
+
 def test_runtime_is_registered() -> None:
     assert runtime_supported("dsh")
 

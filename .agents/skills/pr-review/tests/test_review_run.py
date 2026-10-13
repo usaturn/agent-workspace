@@ -153,6 +153,10 @@ def test_dsh_prepare_complete_records_live_identity(
     prepared["args"].model_name = None
     result = review_run.prepare(prepared["args"])
     assert result["status"] == "prepared"
+    # A sandboxed reviewer must not mutate the shared source's Git directory.
+    state = json.loads(Path(result["state_file"]).read_text())
+    assert state["target_kind"] == "clone"
+    assert Path(state["target_root"]).is_relative_to(Path(result["state_file"]).parent)
     reviewer = result["reviewer"]
     assert reviewer["model"] == "actual/model"
     assert reviewer["runtime"] == "dsh"

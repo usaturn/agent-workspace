@@ -517,10 +517,19 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
             repository=repository,
             review_commit=review_commit,
         )
-        if checkout is None:
+        private_clone = bool(getattr(args, "private_clone", False))
+        if checkout is None or private_clone:
             source = session_dir / "repo"
             with target_errors() as review_target:
-                review_target.clone_repository(clone, source, checkout_branch=False)
+                if checkout is None:
+                    review_target.clone_repository(clone, source, checkout_branch=False)
+                else:
+                    # Copy objects through upload-pack, never hardlink shared Git metadata.
+                    git(checkout, "clone", "--quiet", "--no-local", "--no-checkout", str(checkout), str(source))
+                    git(source, "remote", "set-url", "origin", clone.clone_url)
+                    review_target.fetch_pull_head(source, number, pr_head)
+                    if review_commit is not None:
+                        git(source, "fetch", "--quiet", "--no-write-fetch-head", str(checkout), review_commit)
             require_review_commit(source, commit)
             git(source, "worktree", "add", "--detach", str(worktree), commit)
         else:
@@ -541,7 +550,7 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
                 "version": STATE_VERSION_TARGET,
                 "parent_root": str(parent),
                 "target_root": str(source.resolve(strict=True)),
-                "target_kind": "clone" if checkout is None else "checkout",
+                "target_kind": "clone" if checkout is None or private_clone else "checkout",
                 "pr_repo": repository,
                 "worktree": str(worktree.resolve(strict=True)),
                 "backup_dir": str(backup_dir.resolve(strict=True)),

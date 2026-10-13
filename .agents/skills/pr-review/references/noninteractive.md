@@ -7,8 +7,8 @@
 | 引数 | 意味 |
 |---|---|
 | `--pr` | 必須。番号・`#番号`は親origin、URLはそのrepo。非対話で欠けたらfailed。別repoの同じ番号を探さない |
-| `--runtime` | 必須。claude-code / devin / pi / codex / cursor / grok-build |
-| `--model-name` | 現runtimeが提示した正確なモデルだけ。Codexは省略。Piは省略すれば実PI_MODELを使うがPI_PROVIDERも必須。指定値の不一致は拒否 |
+| `--runtime` | 必須。claude-code / devin / pi / dsh / codex / cursor / grok-build |
+| `--model-name` | 現runtimeが提示した正確なモデルだけ。Codex/DSH標準headlessは省略。Piは省略すれば実PI_MODELを使うがPI_PROVIDERも必須。指定値の不一致は拒否 |
 | `--request` | runnerが渡した実Request JSON。run_id/request_id/agent_id/roleを使用し、work_dir=cwd、result_shape=jsonを照合。非runnerなら省略し未観測をunknownにする |
 | `--review-commit` | 任意の40桁SHA。省略はresolve時のPR head。明示指定はPR全体の対象commitであり、commit単体diffの指定ではない |
 | `--source-root` | 対象commitを持つmain checkout。origin設定がPR base repoと一致すること。linked worktreeのunpushed objectはmain checkoutで共有される。省略は登録checkoutか一時clone |
@@ -20,6 +20,10 @@
 runnerのrequestはそのattemptに渡されたものだけを読む。callerがpathを示せばそれを使う。既存runnerでは起動cwdの親の `request.json` がそれに当たる。別attemptのrequestを探索しない。completeも起動時と同じcwdで呼ぶ。レビュー用WTは別の隔離領域であり、そこへcdしたままrequest検査を実行しない。
 
 helperの実行にはpydanticを持つ既存の `tools/devenv` projectを使用する。`TOPLEVEL` は**読んだskillのsource checkoutのroot**、`RUN_HELPER`も同じ版。レビュー対象repoや今のcwdからhelperの置き場所を推測しない。例えばcallerがfeature版skillを指定したときは、そのfeature版のhelperを使う。uvのPythonは3.14以上、lockを変更しない。
+
+DSH 標準 headless の場合、runner は Linux Dev Container の bubblewrap で、隔離 HOME/TMPDIR と controller が確定した対象 PR の正式保存先・通常ファイルの保存ロックだけを追加許可する。共有 `.git` 全体は許可しない。uv の cache/仮想環境は隔離 HOME 内に固定され、request/state/patch は bash から読み取り可能なまま保護される。モデルは自身の DSH_SESSION_ID/cwd に結び付いた v4 session の request/assistant 記録から helper が確定し、complete 前にも再照合する。Git 操作は専用 clone 内で行う。`--source-root` / 指定 commit も共有 Git metadata を書き換えず専用 clone に取得する。保存名は provider ごとに分離する。CLI 版など観測できない値は unknown。
+
+`loop.py review` は必要な GitHub 読み取り用 token を環境変数でメモリ継承し、allowlist と秘密値除去を適用する。認証値は argv・設定・request・共有ログへ書かない。直接呼び出す caller は同じ必要保存先を起動前に許可する責任を持つ。権限拒否・認証不足を別の HOME/cache/cwd やフルアクセスで回避しない。
 
 ## prepare
 
@@ -34,7 +38,7 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python "$RUN_HELPER" prepare 
   --records-comments "$COMMENTS_JSON"
 ```
 
-Codexはmodel-nameを省き、Piも現在envから読むときは省く。通常headならreview-commitを省く。非runnerならrequestを省く。source-rootやrecords-commentsも省略できる。既存の `pr_review_workspace.py create --target` / legacy呼び方は他callerの互換のため残すが、このskillの別手順にはしない。
+Codex/DSH標準headlessはmodel-nameを省き、Piも現在envから読むときは省く。通常headならreview-commitを省く。非runnerならrequestを省く。source-rootやrecords-commentsも省略できる。既存の `pr_review_workspace.py create --target` / legacy呼び方は他callerの互換のため残すが、このskillの別手順にはしない。
 
 成功はexit0・`status: prepared`。返されたstate_file / worktree / draft / findings_draft / previous_review / destination / reviewer / reviewed_head / pr_head / base / records / diff_commandをそのまま使う。モデル名・パス・対象を作り直さない。prepareはresolve、origin/commit object照合、PR head fetch、API head照合、fresh detached worktree、destination snapshot、merge-base、v2候補scaffoldを作る。merge-base用のbase fetchは、そのfresh worktreeの専用refに固定し、共有の追跡ref・tag・FETCH_HEADを更新しない。専用refは既存helperのworktree cleanupで一緒に消える。
 

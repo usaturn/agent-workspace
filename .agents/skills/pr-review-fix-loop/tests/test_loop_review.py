@@ -8,12 +8,32 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
+from tools.agent_runner import environ
+from tools.agent_runner.config import load_config
 from tools.agent_runner.models import Attempt, BatchResult, Identity, Request, Result
+
+
+def test_dsh_review_grants_only_artifacts_and_regular_save_lock(loop: Any, env: Any) -> None:
+    started = env.start()
+    run = loop.load_run(Path(started["run_dir"]))
+    assert loop.review_write_paths(run, {"alpha": "pi"}) == ()
+    paths = loop.review_write_paths(run, {"alpha": "dsh"})
+    assert paths == (env.review_dir, env.parent / ".git" / "pr-review-save.lock")
+    assert paths[0].is_dir() and paths[1].is_file()
+    assert env.parent not in paths and env.parent / ".git" not in paths
+    protected = env.parent / ".git" / "protected"
+    protected.write_text("original")
+    paths[1].unlink()
+    paths[1].symlink_to(protected)
+    with pytest.raises(loop.LoopError):
+        loop.review_write_paths(run, {"alpha": "dsh"})
+    assert protected.read_text() == "original"
 
 
 def registered_worktrees(root: Path) -> list[str]:
@@ -171,6 +191,99 @@ def test_verify_reviewer_accepts_a_complete_payload_and_records_hashes(loop: Any
     assert entry.review_sha256 == loop.sha256_file(Path(entry.review_file))
     assert entry.findings_sha256 == loop.sha256_file(Path(entry.findings_file))
     assert entry.identity["model"] == "alpha-model"
+
+
+@pytest.mark.parametrize("mismatch", [None, "model", "provider", "session_id", "cleanup", "payload", "body_header"])
+def test_dsh_pair_requires_observed_runner_identity(loop: Any, env: Any, tmp_path: Path, mismatch: str | None) -> None:
+    result, head = accepted_result(env, tmp_path)
+    attempt = result.attempts[0]
+    payload = cast(dict[str, Any], attempt.payload)
+    candidates = Path(payload["findings_file"])
+    document = read(candidates)
+    reviewer = document["reviewer"]
+    reviewer["runtime"] = "dsh"
+    reviewer["provenance"].update(
+        provider="actual-provider",
+        effort="high",
+        session_id="session-test",
+        run_id="run-1",
+        request_id="request-1",
+        agent_id="alpha",
+        role="inspect",
+    )
+    payload["reviewer"] = reviewer.copy()
+    candidates.write_text(json.dumps(document))
+    review = Path(payload["review_file"])
+    review.write_text(
+        review.read_text().replace("（ランタイム: pi）", "（ランタイム: dsh）")
+        + "\n## Review timing\n\n<!-- pr-review:execution -->\n```json\n"
+        + json.dumps({"reviewer": reviewer, "timing": document["timing"]})
+        + "\n```\n"
+    )
+    attempt.identity = Identity(
+        model="alpha-model", provider="actual-provider", effort="high", session_id="session-test"
+    )
+    if mismatch in {"model", "provider", "session_id"}:
+        setattr(attempt.identity, mismatch, "wrong-observation")
+    elif mismatch == "cleanup":
+        payload["cleanup"] = "failed"
+    elif mismatch == "payload":
+        payload["reviewer"] = {**reviewer, "model": "different-model"}
+    elif mismatch == "body_header":
+        review.write_text(review.read_text().replace("レビュアー: alpha-model", "レビュアー: parent-model"))
+    pr = loop.PrRef(
+        repository="usaturn/maatlog-poc", number=900, url="https://github.com/usaturn/maatlog-poc/pull/900"
+    )
+    entry = loop.verify_reviewer(result, pr=pr, head=head, review_dir=env.review_dir)
+    assert entry.verdict == ("accepted" if mismatch is None else "rejected"), entry.reason
+
+
+@pytest.mark.parametrize("auth", ["stored", "environment", "missing"])
+def test_dsh_auth_is_resolved_without_changing_shared_home(
+    loop: Any, env: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auth: str
+) -> None:
+    config = load_config(env.template)
+    config.agents["alpha"].runtime = "dsh"
+    config.agents["alpha"].env = ["GH_TOKEN"]
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    gh = binary / "gh"
+    gh.write_text(
+        "#!/bin/sh\n[ \"$*\" = 'auth token --hostname github.com' ] || exit 9\n"
+        + ("printf 'private-github-token\\n'\n" if auth == "stored" else "exit 1\n")
+    )
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", str(binary))
+    monkeypatch.setattr(environ, "_literal", {"GH_TOKEN": "existing-token"} if auth == "environment" else {})
+    if auth == "missing":
+        with pytest.raises(loop.LoopError) as error:
+            loop.review_environment(config, {"alpha": "dsh"})
+        assert error.value.stage == "authentication"
+    else:
+        values = loop.review_environment(config, {"alpha": "dsh"})
+        assert values == ({"GH_TOKEN": "private-github-token"} if auth == "stored" else {})
+    assert list(binary.iterdir()) == [gh]
+
+
+def test_review_executes_after_run_against_saved_result(loop: Any, env: Any, tmp_path: Path) -> None:
+    marker = tmp_path / "hook-result.json"
+    program = f"import pathlib,sys; pathlib.Path({str(marker)!r}).write_bytes(pathlib.Path(sys.argv[1]).read_bytes())"
+    with env.template.open("a") as stream:
+        stream.write(
+            "\n[workflows.review]\nafter_run = " + json.dumps([[sys.executable, "-c", program, "{result}"]]) + "\n"
+        )
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    reviewed = loop.review(
+        run_dir,
+        github=env.github,
+        adapter_loader=env.reviewers({"alpha": "success", "beta": "success"}),
+        tmp_root=env.tmp_root,
+    )
+    assert len(reviewed["accepted"]) == 2
+    assert read(marker)["state"] == "success"
+    reports = read(run_dir / "cycle-1.json")["review"]["after_run"]
+    assert reports[0]["state"] == "success" and reports[0]["stop_confirmed"]
 
 
 def test_reuse_counts_only_pairs_for_the_current_head(loop: Any, env: Any, kit: Any) -> None:

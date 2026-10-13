@@ -221,6 +221,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
                 model_name=artifact_identity,
                 review_commit=args.review_commit,
                 source_root=args.source_root,
+                private_clone=args.runtime == "dsh",
                 temp_root=args.temp_root,
                 session_dir=str(temp_root / session_name),
             )

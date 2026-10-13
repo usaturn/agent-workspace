@@ -10,6 +10,7 @@ a private TMPDIR (DSH spills large command output there) are retained redacted.
 
 import json
 import re
+import sys
 import uuid
 from pathlib import Path
 from typing import cast
@@ -176,7 +177,8 @@ class Dsh:
         # or a shared credential store under the original provider key name.
         key_ref = f"AGENT_RUNNER_DSH_{uuid.uuid4().hex.upper()}_API_KEY"
         key_name = _KEYS[provider]
-        key = literal_environ().get(key_name, "") if key_name in agent.env else ""
+        inherited = context.environment if context.environment is not None else literal_environ()
+        key = inherited.get(key_name, "") if key_name in agent.env else ""
         model: dict[str, object] = {"id": agent.model, "contextWindow": 1000000}
         selection: dict[str, object] = {"provider": provider, "model": agent.model}
         if agent.effort is not None:
@@ -193,7 +195,24 @@ class Dsh:
                 baseURL="https://api.commandcode.ai/provider/v1",
                 compat={"thinkingFormat": "deepseek"},
             )
+        runner_command = [
+            sys.executable,
+            str(Path(__file__).resolve().parents[1] / "dsh_sandbox.py"),
+            "--workspace",
+            str(context.work_dir.resolve(strict=True)),
+            "--read-root",
+            str(context.receipt_path.parent.resolve(strict=True)),
+            *[argument for path in (home, tmp, *context.sandbox_write_paths) for argument in ("--grant", str(path))],
+            "--",
+        ]
         patch = [
+            {
+                "id": "sandbox",
+                "config": {
+                    "runnerCommand": runner_command,
+                    "runnerFailureSignatures": ["dsh-sandbox:", "bwrap:"],
+                },
+            },
             {"id": "llm-pi-ai", "config": {"providers": {provider: route}}},
             {"id": "agent-default-model", "config": selection},
             {"id": "approval", "config": {"policy": "never"}},
@@ -242,6 +261,10 @@ class Dsh:
                 "DSH_TELEMETRY_MODE": "DISABLED",
                 "DSH_TELEMETRY_DISABLED": "1",
                 "DSH_PERMISSION_MODE": "workspace-write",
+                "UV_CACHE_DIR": str(home / "uv-cache"),
+                "UV_PROJECT_ENVIRONMENT": str(home / "venv"),
+                "UV_PYTHON_DOWNLOADS": "manual",
+                "UV_PYTHON_PREFERENCE": "system",
                 key_ref: key,
             },
         )
