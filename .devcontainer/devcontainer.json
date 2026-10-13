@@ -24,6 +24,8 @@
     "userEnvProbe": "loginShell",
     "containerEnv": {
         "SHELL": "/usr/bin/zsh",
+        "PLANNOTATOR_REMOTE": "1",
+        "PLANNOTATOR_PORT": "19432-19441",
         // #561: cwd に依存せず system Python を優先し、旧版の暗黙 download を止める。
         "UV_PYTHON_PREFERENCE": "system",
         "UV_PYTHON_DOWNLOADS": "manual"
@@ -60,7 +62,10 @@
 	// Use 'forwardPorts' to make a list of ports inside the container available locally.
 	// "forwardPorts": [],
 	// #282: 3080 は dsh web の既定ポート。
-	"forwardPorts": [8000, 3080],
+	"forwardPorts": [
+		8000, 3080,
+		19432, 19433, 19434, 19435, 19436, 19437, 19438, 19439, 19440, 19441
+	],
 
 	// Use 'postCreateCommand' to run commands after the container is created.
 	// "postCreateCommand": "uname -a",
