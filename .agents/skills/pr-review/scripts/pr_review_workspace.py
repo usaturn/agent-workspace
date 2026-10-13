@@ -494,7 +494,8 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
     artifact_model(model_name, review_commit)
     commit = review_commit or pr_head
     review_directory_name(number, head_branch)
-    source_root = getattr(args, "source_root", None) or target["target_root"]
+    parent_input = getattr(args, "parent_input", None)
+    source_root = None if parent_input is not None else (getattr(args, "source_root", None) or target["target_root"])
     checkout = require_target_checkout(Path(str(source_root)), repository) if source_root else None
     if checkout is not None and review_commit is not None:
         require_review_commit(checkout, commit)
@@ -521,7 +522,22 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
         if checkout is None or private_clone:
             source = session_dir / "repo"
             with target_errors() as review_target:
-                if checkout is None:
+                if parent_input is not None:
+                    git(parent, "init", "--quiet", str(source))
+                    git(source, "remote", "add", "origin", clone.clone_url)
+                    git(
+                        source,
+                        "fetch",
+                        "--quiet",
+                        "--no-write-fetch-head",
+                        parent_input["bundle"],
+                        f"+refs/pr-review/{number}:refs/pr-review/{number}",
+                        "+refs/pr-review-parent/base:refs/pr-review-parent/base",
+                        "+refs/pr-review-parent/commit:refs/pr-review-parent/commit",
+                    )
+                    if pinned_ref_commit(source, f"refs/pr-review/{number}") != pr_head:
+                        raise WorkspaceError("parent bundle PR HEAD does not match its metadata")
+                elif checkout is None:
                     review_target.clone_repository(clone, source, checkout_branch=False)
                 else:
                     # Copy objects through upload-pack, never hardlink shared Git metadata.
@@ -540,7 +556,7 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
             git(source, "worktree", "add", "--detach", str(worktree), commit)
             if snapshot(source) != before:
                 raise WorkspaceError("creating the review worktree changed the target checkout")
-        if current_pr_head(repository, number) != pr_head:
+        if parent_input is None and current_pr_head(repository, number) != pr_head:
             raise WorkspaceError("PR head changed after fetch; resolve again without saving")
         require_created_worktree(worktree, commit)
         state_file = session_dir / "session.json"

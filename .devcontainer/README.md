@@ -330,9 +330,13 @@ loop は通常 helper の prepare→complete→cleanup、成果 pair と実測 I
 認証不足や後処理失敗、停止未確認を「指摘なし」や accepted にしない。
 DSH を PR 修正ループの司令塔にする対応は対象外で、`--controller-runtime dsh` は受け付けない。
 
-HOME 隔離で共有の GitHub 設定を読めないため、loop は必要な場合だけ親の
-`gh auth token --hostname github.com` をメモリへ取得し、allowlist 内の GH_TOKEN/GITHUB_TOKEN として渡す。
-既存の許可された token があればその値を使う。認証値を argv・TOML・request・共有記録に残さない。
+GitHub の照会は認証済み親で行う。loop と通常 runner の共通 `prepare-parent` が
+PR metadata・PR/参照 Issue の要件・コメント・Git bundle を固定 HEAD/base に結び付け、
+読み取り専用 snapshot の descriptor を Request.prompt に渡す。子に GitHub token は渡さない。
+子は digest/対象を照合してローカル bundle から private clone を作り、精読後に staged を返す。
+親が停止・実測 Identity・Request/draft と現在の PR HEAD を再確認して通常 save/cleanup を行う。
+staged や runner exit 0 はレビュー成功ではない。通常 runner の呼び方は
+[非対話入口](../.agents/skills/pr-review/references/noninteractive.md)を参照する。
 
 認証はそれぞれ `COMMANDCODE_API_KEY` / `OPENCODE_API_KEY` を起動元の環境に設定し、
 agent の `env` にその名前を指定する。値は TOML や argv に書かない。
@@ -363,7 +367,8 @@ attempt 所有の HOME/TMPDIR だけを追加 bind する。PR レビュー時�
 request/state/patch は読み取り専用 bind で、per-call の /tmp がそれらを隠さないようにする。
 共有 HOME・他 PR の保存先・共有 .git 全体は writable にしない。
 uv の UV_CACHE_DIR と UV_PROJECT_ENVIRONMENT は隔離 HOME 内へ固定する。
-Git 操作は専用 temporary clone 内で行い、通常 helper の保存・検査・cleanup を使う。
+Git 操作は対象 PR directory の Request ごとの `.staging/` に作る専用 clone 内で行い、
+親が通常 helper の保存・検査・cleanup を行う。正式保存先以外の新しい grant は加えない。
 追加 grant は起動前に固定し、read-only の呼び出しでは適用しない。
 bubblewrap 不在、不正 profile、リンク・欠落した grant は unconfined に fallback せず失敗する。
 拒否後に cache/cwd/sandbox を変えて再試行しない。
@@ -389,12 +394,16 @@ text の payload は最終応答をそのまま返す。
 ### レビューの後処理
 
 雛形の workflow `review` は、run の終了後に後処理（`after_run`）として
-pr-review の `review_run.py attach-runner --result <result.json>` を呼ぶ。
+pr-review の `review_run.py finalize-parent --result <result.json>`、
+`attach-runner --result <result.json>` を順に呼ぶ。前者は DSH staged payload を親で保存・cleanup し、
+result.json の payload を更新する（プロセスの実測 state/exit は変えない）。
 各レビュアーの実行記録（`reviews/<owner>/<repo>/#<PR>-<branch>/runs/`）に、
 ランナーが観測した model・effort・session・CLI の版と試行の結果を書く（#601）。
-後処理が失敗・期限切れになっても run の終了コードと `result.json` は変わらず、
+後処理が失敗・期限切れになっても run の終了コード・プロセスの実測 state は変わらず、
 標準出力の JSON summary の `after_run` に結果とログのパスが出る。
-止めるときは個人設定に次を書き、必要なら run の後に同じコマンドを手で呼ぶ。
+止めるときは個人設定に次を書く。直接 runner を使う DSH caller は、run の後に
+finalize-parent と attach-runner を順に呼ぶ。loop は親保存を必ず行うため、この設定で止まるのは
+観測値の追記だけである。
 
 ```toml
 [workflows.review]

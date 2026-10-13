@@ -14,7 +14,6 @@ from typing import Any, cast
 
 import pytest
 
-from tools.agent_runner import environ
 from tools.agent_runner.config import load_config
 from tools.agent_runner.models import Attempt, BatchResult, Identity, Request, Result
 
@@ -238,31 +237,71 @@ def test_dsh_pair_requires_observed_runner_identity(loop: Any, env: Any, tmp_pat
     assert entry.verdict == ("accepted" if mismatch is None else "rejected"), entry.reason
 
 
-@pytest.mark.parametrize("auth", ["stored", "environment", "missing"])
-def test_dsh_auth_is_resolved_without_changing_shared_home(
-    loop: Any, env: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auth: str
-) -> None:
+def test_review_config_removes_only_dsh_github_tokens(loop: Any, env: Any) -> None:
     config = load_config(env.template)
     config.agents["alpha"].runtime = "dsh"
-    config.agents["alpha"].env = ["GH_TOKEN"]
-    binary = tmp_path / "bin"
-    binary.mkdir()
-    gh = binary / "gh"
-    gh.write_text(
-        "#!/bin/sh\n[ \"$*\" = 'auth token --hostname github.com' ] || exit 9\n"
-        + ("printf 'private-github-token\\n'\n" if auth == "stored" else "exit 1\n")
-    )
-    gh.chmod(0o755)
-    monkeypatch.setenv("PATH", str(binary))
-    monkeypatch.setattr(environ, "_literal", {"GH_TOKEN": "existing-token"} if auth == "environment" else {})
-    if auth == "missing":
-        with pytest.raises(loop.LoopError) as error:
-            loop.review_environment(config, {"alpha": "dsh"})
-        assert error.value.stage == "authentication"
-    else:
-        values = loop.review_environment(config, {"alpha": "dsh"})
-        assert values == ({"GH_TOKEN": "private-github-token"} if auth == "stored" else {})
-    assert list(binary.iterdir()) == [gh]
+    config.agents["alpha"].env = ["GH_TOKEN", "GITHUB_TOKEN", "COMMANDCODE_API_KEY", "PATH"]
+    config.agents["beta"].env = ["GH_TOKEN", "PATH"]
+    safe = loop.review_config_without_github_tokens(config)
+    assert safe.agents["alpha"].env == ["COMMANDCODE_API_KEY", "PATH"]
+    assert safe.agents["beta"].env == ["GH_TOKEN", "PATH"]
+    assert config.agents["alpha"].env == ["GH_TOKEN", "GITHUB_TOKEN", "COMMANDCODE_API_KEY", "PATH"]
+
+
+def test_loop_prepares_bound_bundle_before_dsh_dispatch(loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    template = env.template.read_text().replace('runtime = "pi"', 'runtime = "dsh"')
+    env.template.write_text(template)
+    subprocess.run(["git", "-C", str(env.remote), "update-ref", "refs/pull/900/head", env.gh.head()], check=True)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{env.remote.as_uri()}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/usaturn/maatlog-poc.git")
+
+    def api(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        response = env.gh.runner([argument for argument in argv if argument != "-i"])
+        if "-i" in argv:
+            document = json.loads(response.stdout)
+            document["base"]["repo"]["clone_url"] = "https://github.com/usaturn/maatlog-poc.git"
+            return subprocess.CompletedProcess(
+                argv, response.returncode, "HTTP/2 200 OK\n\n" + json.dumps(document), response.stderr
+            )
+        return response
+
+    env.github = loop.GitHub(api)
+
+    def metadata(argv: list[str]) -> str:
+        assert argv[:3] == ["gh", "pr", "view"]
+        return json.dumps({"body": "テストのPR", "closingIssuesReferences": []})
+
+    monkeypatch.setattr(loop.review_entry, "command", metadata)
+    seen: list[dict[str, Any]] = []
+
+    def dispatch(config: Any, workflow: str, prompt: str, root: Path, **kwargs: Any) -> BatchResult:
+        descriptor = loop.review_entry.parent_data.descriptor_from_prompt(prompt)
+        snapshot = loop.review_entry.parent_data.load(
+            loop.review_entry.workspace, descriptor, "https://github.com/usaturn/maatlog-poc/pull/900"
+        )
+        seen.append(snapshot)
+        output = kwargs["output_dir"]
+        output.mkdir()
+        return BatchResult(
+            run_id="fixture-run",
+            state="failed",
+            assignments={"inspect": ["alpha", "beta"]},
+            results=[],
+            outside_changes=[],
+            elapsed_seconds=0.1,
+            artifact_dir=output,
+        )
+
+    monkeypatch.setattr(loop, "run_workflow", dispatch)
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(run_dir, github=env.github, tmp_root=env.tmp_root)
+    assert error.value.code == 6
+    assert seen[0]["target"]["head_sha"] == env.gh.head()
+    assert seen[0]["target"]["number"] == 900
+    assert Path(seen[0]["bundle"]).is_file()
 
 
 def test_review_executes_after_run_against_saved_result(loop: Any, env: Any, tmp_path: Path) -> None:

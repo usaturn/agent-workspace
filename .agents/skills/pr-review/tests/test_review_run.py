@@ -118,6 +118,254 @@ def prepared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     }
 
 
+def parent_input(prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    args = review_run.parser().parse_args(
+        [
+            "prepare-parent",
+            "--pr",
+            prepared["args"].pr,
+            "--source-root",
+            str(prepared["source"]),
+            "--records-comments",
+            str(prepared["comments"]),
+            "--output-dir",
+            str(tmp_path / "parent-input"),
+        ]
+    )
+    args.requirements = {"pr": {"body": "日本語のPR本文\n", "closingIssuesReferences": []}, "issues": []}
+    descriptor = review_run.prepare_parent(args)
+    request = Request.model_validate_json(prepared["request_path"].read_text())
+    request.prompt = "日本語の依頼\n```json\n" + json.dumps({"parent_pr_data": descriptor}) + "\n```\n"
+    prepared["request_path"].write_text(request.model_dump_json())
+    prepared["args"].runtime = "dsh"
+    prepared["args"].model_name = None
+    prepared["args"].temp_root = str(prepared["request_path"].parent / "dsh" / "tmp")
+    home = tmp_path / "identity"
+    write_session(home, prepared["caller"], provider="commandcode", model="actual/model")
+    for key, value in {
+        "DSH_HOME": str(home),
+        "DSH_SESSION_ID": "session-test",
+        "DSH_SHELL": "1",
+        "DSH_PROFILE": "headless",
+    }.items():
+        monkeypatch.setenv(key, value)
+    for key in ("GH_TOKEN", "GITHUB_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    return descriptor
+
+
+def staged_batch(prepared: dict[str, Any], staged: dict[str, Any]) -> BatchResult:
+    request = Request.model_validate_json(prepared["request_path"].read_text())
+    return BatchResult(
+        run_id=request.run_id,
+        state="success",
+        assignments={"inspect": [request.agent_id]},
+        results=[
+            Result(
+                request_id=request.request_id,
+                role="inspect",
+                requested_agent=request.agent_id,
+                actual_agent=request.agent_id,
+                state="success",
+                attempts=[
+                    Attempt(
+                        agent_id=request.agent_id,
+                        state="success",
+                        identity=Identity(
+                            provider="commandcode", model="actual/model", effort="high", session_id="session-test"
+                        ),
+                        exit_code=0,
+                        elapsed_seconds=1.0,
+                        stop_confirmed=True,
+                        work_dir=prepared["caller"],
+                        request_path=prepared["request_path"],
+                        payload=staged,
+                    )
+                ],
+            )
+        ],
+        outside_changes=[],
+        elapsed_seconds=1.0,
+        artifact_dir=prepared["request_path"].parent,
+    )
+
+
+def test_parent_bundle_child_needs_no_github_and_parent_saves(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent_input(prepared, tmp_path, monkeypatch)
+    target = review_run.workspace.load_review_target()
+    live = target.fetch_pull_request
+
+    def unavailable(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("child must not query GitHub")
+
+    monkeypatch.setattr(target, "fetch_pull_request", unavailable)
+    monkeypatch.setattr(review_run, "command", unavailable)
+    # Even removing the PR's remote ref must not break the local bundled input.
+    git(prepared["remote"], "update-ref", "-d", "refs/pull/7/head")
+    result = review_run.prepare(prepared["args"])
+    assert result["status"] == "prepared", result.get("reason")
+    assert result["base"] == git(prepared["source"], "rev-parse", "main")
+    mark_reviewed(result)
+    staged = review_run.complete(argparse.Namespace(state=result["state_file"]))
+    assert staged["status"] == "staged", staged
+    assert not Path(result["destination"]).exists()
+    assert Path(result["worktree"]).exists()
+    monkeypatch.setattr(target, "fetch_pull_request", live)
+    batch = staged_batch(prepared, staged)
+    review_run.finalize_parent_batch(batch)
+    completed = batch.results[0].attempts[0].payload
+    assert isinstance(completed, dict) and completed["status"] == "success", completed
+    assert completed["cleanup"] == "success"
+    assert Path(str(completed["review_file"])).is_file()
+    assert Path(str(completed["findings_file"])).is_file()
+    assert not Path(result["worktree"]).exists()
+
+
+def test_parent_preparation_collects_pr_and_referenced_issues(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def github(argv: list[str]) -> str:
+        if argv[:3] == ["gh", "pr", "view"]:
+            return json.dumps(
+                {
+                    "body": "Closes #42\n日本語",
+                    "closingIssuesReferences": [{"number": 42, "url": f"https://github.com/{REPOSITORY}/issues/42"}],
+                }
+            )
+        if argv[:4] == ["gh", "issue", "view", "42"]:
+            return json.dumps({"body": "実入力の条件\n第二行", "comments": [{"body": "承認済み"}]})
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(review_run, "command", github)
+    args = review_run.parser().parse_args(
+        [
+            "prepare-parent",
+            "--pr",
+            prepared["args"].pr,
+            "--source-root",
+            str(prepared["source"]),
+            "--records-comments",
+            str(prepared["comments"]),
+            "--output-dir",
+            str(tmp_path / "requirements"),
+        ]
+    )
+    descriptor = review_run.prepare_parent(args)
+    snapshot = json.loads(Path(descriptor["path"]).read_text())
+    assert snapshot["requirements"]["pr"]["body"] == "Closes #42\n日本語"
+    assert snapshot["requirements"]["issues"][0]["body"] == "実入力の条件\n第二行"
+    assert snapshot["requirements"]["issues"][0]["repository"] == REPOSITORY
+
+
+def test_staged_git_tree_does_not_pollute_runtime_sensitive_cleanup(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.agent_runner.runner import _redact_runtime_tree  # pyright: ignore[reportPrivateUsage]
+
+    source = prepared["source"]
+    (source / "readme-link").symlink_to("README.md")
+    git(source, "add", "readme-link")
+    git(source, "commit", "-m", "tracked symbolic link")
+    prepared["head"] = git(source, "rev-parse", "HEAD")
+    git(source, "push", str(prepared["remote"]), "+feature:feature", "+feature:refs/pull/7/head")
+    target = review_run.workspace.load_review_target()
+    original = target.fetch_pull_request
+
+    def current_pr(repository: str, number: int, **kwargs: Any) -> Any:
+        return original(repository, number, **kwargs)._replace(head_sha=prepared["head"])
+
+    monkeypatch.setattr(target, "fetch_pull_request", current_pr)
+    parent_input(prepared, tmp_path, monkeypatch)
+    result = review_run.prepare(prepared["args"])
+    assert result["status"] == "prepared", result.get("reason")
+    mark_reviewed(result)
+    staged = review_run.complete(argparse.Namespace(state=result["state_file"]))
+    assert staged["status"] == "staged"
+    assert _redact_runtime_tree(prepared["request_path"].parent / "dsh", ()) == []
+    batch = staged_batch(prepared, staged)
+    review_run.finalize_parent_batch(batch)
+    payload = batch.results[0].attempts[0].payload
+    assert isinstance(payload, dict) and payload["status"] == "success", payload
+
+
+@pytest.mark.parametrize(
+    "changed", ["snapshot", "bundle", "request_pr", "request_head", "snapshot_symlink", "descriptor_missing"]
+)
+def test_parent_input_rejects_unbound_or_changed_data(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str
+) -> None:
+    descriptor = parent_input(prepared, tmp_path, monkeypatch)
+    snapshot = Path(descriptor["path"])
+    if changed == "snapshot":
+        snapshot.chmod(0o600)
+        snapshot.write_text("{}")
+    elif changed == "bundle":
+        bundle = snapshot.with_name("objects.bundle")
+        bundle.chmod(0o600)
+        bundle.write_bytes(b"broken bundle")
+    elif changed == "request_pr":
+        prepared["args"].pr = f"https://github.com/{REPOSITORY}/pull/8"
+    elif changed == "request_head":
+        request = Request.model_validate_json(prepared["request_path"].read_text())
+        request.prompt = "```json\n" + json.dumps({"parent_pr_data": descriptor, "pr_head": "0" * 40}) + "\n```\n"
+        prepared["request_path"].write_text(request.model_dump_json())
+    elif changed == "snapshot_symlink":
+        other = snapshot.with_name("other.json")
+        other.write_bytes(snapshot.read_bytes())
+        snapshot.unlink()
+        snapshot.symlink_to(other)
+    else:
+        request = Request.model_validate_json(prepared["request_path"].read_text())
+        request.prompt = "review without parent input"
+        prepared["request_path"].write_text(request.model_dump_json())
+    with pytest.raises((RuntimeError, ValueError, OSError)):
+        review_run.prepare(prepared["args"])
+    assert not list(prepared["parent"].glob("reviews/**/*.md"))
+
+
+@pytest.mark.parametrize("changed", ["head", "draft", "stage_metadata", "request", "stop", "identity"])
+def test_parent_finalize_refuses_stale_or_untrusted_staging(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str
+) -> None:
+    parent_input(prepared, tmp_path, monkeypatch)
+    result = review_run.prepare(prepared["args"])
+    assert result["status"] == "prepared", result.get("reason")
+    mark_reviewed(result)
+    staged = review_run.complete(argparse.Namespace(state=result["state_file"]))
+    assert staged["status"] == "staged"
+    batch = staged_batch(prepared, staged)
+    if changed == "head":
+
+        def changed_head(*args: Any) -> str:
+            return "0" * 40
+
+        monkeypatch.setattr(review_run.workspace, "current_pr_head", changed_head)
+    elif changed == "draft":
+        Path(result["draft"]).write_text("changed after staging")
+    elif changed == "stage_metadata":
+        draft = Path(result["draft"])
+        draft.write_text(draft.read_text() + "\n追記\n")
+        state_file = Path(result["state_file"])
+        state = json.loads(state_file.read_text())
+        state["run_context"]["staged"]["draft_sha256"] = hashlib.sha256(draft.read_bytes()).hexdigest()
+        state_file.write_text(json.dumps(state))
+    elif changed == "request":
+        request = Request.model_validate_json(prepared["request_path"].read_text())
+        request.request_id = "other-request"
+        prepared["request_path"].write_text(request.model_dump_json())
+    elif changed == "stop":
+        batch.results[0].attempts[0].stop_confirmed = False
+    else:
+        batch.results[0].attempts[0].identity.model = "other-model"
+    review_run.finalize_parent_batch(batch)
+    payload = batch.results[0].attempts[0].payload
+    assert isinstance(payload, dict) and payload["status"] == "failed", payload
+    assert not Path(result["destination"]).exists()
+    assert Path(result["worktree"]).exists()
+
+
 def mark_reviewed(result: dict[str, Any]) -> None:
     draft = Path(result["draft"])
     draft.write_text(
@@ -138,6 +386,7 @@ def mark_reviewed(result: dict[str, Any]) -> None:
 def test_dsh_prepare_complete_records_live_identity(
     prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
 ) -> None:
+    parent_input(prepared, tmp_path, monkeypatch)
     home = tmp_path / "dsh"
     write_session(home, prepared["caller"], provider=provider, model="actual/model")
     for key, value in {
@@ -165,18 +414,24 @@ def test_dsh_prepare_complete_records_live_identity(
     assert reviewer["provenance"]["session_id"] == "session-test"
     assert reviewer["review_file"] == f"{provider}-actual-model.md"
     mark_reviewed(result)
-    completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
-    assert completed["status"] == "success", completed
+    staged = review_run.complete(argparse.Namespace(state=result["state_file"]))
+    assert staged["status"] == "staged", staged
+    batch = staged_batch(prepared, staged)
+    batch.results[0].attempts[0].identity.provider = provider
+    review_run.finalize_parent_batch(batch)
+    completed = batch.results[0].attempts[0].payload
+    assert isinstance(completed, dict) and completed["status"] == "success", completed
     assert completed["cleanup"] == "success"
-    document = json.loads(Path(completed["findings_file"]).read_text())
+    document = json.loads(Path(str(completed["findings_file"])).read_text())
     assert document["reviewer"] == reviewer
-    execution_record = json.loads(Path(completed["run_record"]).read_text())
+    execution_record = json.loads(Path(str(completed["run_record"])).read_text())
     assert execution_record["reviewer"]["model"] == "actual/model"
 
 
 def test_dsh_complete_refuses_a_changed_live_route(
     prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    parent_input(prepared, tmp_path, monkeypatch)
     home = tmp_path / "dsh"
     write_session(home, prepared["caller"])
     for key, value in {
@@ -884,7 +1139,7 @@ def test_attach_runner_rejects_an_invalid_result_file(
     assert payload["result_file"] == str(source)
 
 
-def test_shipped_runner_template_calls_attach_runner() -> None:
+def test_shipped_runner_template_commands_accept_result_path() -> None:
     config = load_config(ROOT / ".devcontainer/agent-runner.toml")
     commands = config.workflows["review"].after_run
     assert commands
@@ -893,7 +1148,7 @@ def test_shipped_runner_template_calls_attach_runner() -> None:
         assert (ROOT / argv[script]).resolve() == SCRIPT.resolve()
         assert (ROOT / argv[argv.index("--project") + 1] / "pyproject.toml").is_file()
         rest = [argument.replace("{result}", "/tmp/result.json") for argument in argv[script + 1 :]]
-        assert review_run.parser().parse_args(rest).command == "attach-runner"
+        assert review_run.parser().parse_args(rest).result == Path("/tmp/result.json")
 
 
 def test_record_outputs_failure_after_save_keeps_the_review_result(

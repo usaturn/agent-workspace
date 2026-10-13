@@ -47,7 +47,6 @@ from tools.agent_runner import (  # noqa: E402
     run_workflow,
 )
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
-from tools.agent_runner.environ import literal_environ  # noqa: E402
 from tools.agent_runner.hooks import run_after_run  # noqa: E402
 
 SCHEMA = "pr-review-fix-loop/v1"
@@ -80,6 +79,7 @@ def _load(name: str, path: Path) -> ModuleType:
 target = _load("pr_review_fix_loop_review_target", ROOT / ".agents/scripts/review_target.py")
 records = _load("pr_review_fix_loop_review_records", ROOT / ".agents/scripts/review_records.py")
 findings = _load("pr_review_fix_loop_review_findings", ROOT / ".agents/scripts/review_findings.py")
+review_entry = _load("pr_review_fix_loop_review_run", ROOT / ".agents/skills/pr-review/scripts/review_run.py")
 
 
 class LoopError(Exception):
@@ -692,28 +692,13 @@ def find_reusable(review_dir: Path, pr: PrRef, head: str) -> list[ReusedReview]:
 # --- レビュアー ---------------------------------------------------------------------------------------------------
 
 
-def review_environment(config: Config, runtimes: Mapping[str, str]) -> dict[str, str]:
-    """Resolve GitHub auth in the parent, never copy a shared HOME into DSH."""
-    selected = [config.agents[name] for name, runtime in runtimes.items() if runtime == "dsh"]
-    if not selected:
-        return {}
-    ambient = literal_environ()
-    missing = [
-        agent
-        for agent in selected
-        if not any(ambient.get(key) for key in ("GH_TOKEN", "GITHUB_TOKEN") if key in agent.env)
-    ]
-    if not missing:
-        return {}
-    if any(not {"GH_TOKEN", "GITHUB_TOKEN"}.intersection(agent.env) for agent in missing):
-        raise LoopError(5, "authentication", "DSH reviewer の env に GH_TOKEN/GITHUB_TOKEN が必要")
-    result = subprocess.run(
-        ["gh", "auth", "token", "--hostname", "github.com"], check=False, text=True, capture_output=True
-    )
-    token = result.stdout.strip()
-    if result.returncode or not token:
-        raise LoopError(5, "authentication", "DSH reviewer に渡せる GitHub 認証が無い")
-    return {key: token for key in ("GH_TOKEN", "GITHUB_TOKEN") if any(key in agent.env for agent in missing)}
+def review_config_without_github_tokens(config: Config) -> Config:
+    """PR APIs run in the parent; keep LLM credentials and other runtimes unchanged."""
+    safe = config.model_copy(deep=True)
+    for agent in safe.agents.values():
+        if agent.runtime == "dsh":
+            agent.env = [name for name in agent.env if name not in {"GH_TOKEN", "GITHUB_TOKEN"}]
+    return safe
 
 
 def review_write_paths(run: RunRecord, runtimes: Mapping[str, str]) -> tuple[Path, ...]:
@@ -738,7 +723,15 @@ def review_write_paths(run: RunRecord, runtimes: Mapping[str, str]) -> tuple[Pat
         raise LoopError(5, "sandbox", "DSH の必要保存先を安全に準備できない") from error
 
 
-def reviewer_prompt(*, tool_root: Path, pr: PrRef, head: str, comments_file: Path, runtimes: Mapping[str, str]) -> str:
+def reviewer_prompt(
+    *,
+    tool_root: Path,
+    pr: PrRef,
+    head: str,
+    comments_file: Path,
+    runtimes: Mapping[str, str],
+    parent_pr_data: dict[str, str] | None = None,
+) -> str:
     """全レビュアーに同じものを渡す依頼文。値は末尾の JSON ブロックに置く。"""
     parameters = {
         "pr_url": pr.url,
@@ -748,6 +741,7 @@ def reviewer_prompt(*, tool_root: Path, pr: PrRef, head: str, comments_file: Pat
         "skill": str(tool_root / ".agents/skills/pr-review/SKILL.md"),
         "helper": str(tool_root / ".agents/skills/pr-review/scripts/review_run.py"),
         "runtimes": dict(sorted(runtimes.items())),
+        "parent_pr_data": parent_pr_data,
     }
     return (
         "あなたは PR 修正ループのレビュアーとして、pr-review を非対話で 1 回だけ実行する。"
@@ -766,6 +760,8 @@ def reviewer_prompt(*, tool_root: Path, pr: PrRef, head: str, comments_file: Pat
         "GitHub への書き込み（コメントを含む）、他のレビュアーの成果を読むこと、"
         "`./scripts/ci/verify.sh`・`./scripts/ci/verify-devenv.sh` の実行。\n"
         "DSH は隔離 HOME/cache/temp と controller が許可した正式保存先・保存ロックだけが追加の書き込み対象。"
+        "DSH prepare は Request 内の parent_pr_data を使い、GitHub API/token/remote fetch を呼ばない。"
+        "DSH complete の staged は親が停止確認後に HEAD を再照合して保存・cleanup する。"
         "保存は通常の helper を bash から呼び、sandbox の拒否は設定変更や別経路で再試行しない。\n"
         "5. 最後に complete か fail の JSON を 1 回だけ返す。途中に説明文を出さない。"
         "ランタイムが devin のときだけ、その JSON を 1 つの json コードフェンスで囲む。\n\n"
@@ -1407,15 +1403,33 @@ def review(
                     "finish", "--run", str(run_dir), "--abort=external: レビュー前に PR の HEAD が動いた"
                 ),
             )
-        config = load_review_config(run)
+        config = review_config_without_github_tokens(load_review_config(run))
         inspect = config.workflows["review"].assignments["inspect"]
         runtimes = {name: config.agents[name].runtime for name in [*inspect.agents, *inspect.fallback]}
-        environment = review_environment(config, runtimes)
         write_paths = review_write_paths(run, runtimes)
         work = cycle_dir(run_dir, cycle.cycle)
         work.mkdir(exist_ok=True)
         comments_file = work / "comments.json"
         write_json(comments_file, cast(Sequence[Any], github.comments(run.pr.repository, run.pr.number)))
+        parent_pr_data = None
+        if "dsh" in runtimes.values():
+            try:
+                parent_pr_data = review_entry.prepare_parent(
+                    argparse.Namespace(
+                        pr=run.pr.url,
+                        output_dir=str(work / "parent-pr-data"),
+                        source_root=None,
+                        review_commit=None,
+                        records_comments=str(comments_file),
+                        parent_root=str(Path(run.review_dir).parents[3]),
+                        api_runner=github.runner,
+                    )
+                )
+                snapshot = review_entry.parent_data.load(review_entry.workspace, parent_pr_data, run.pr.url)
+                if snapshot["target"]["head_sha"] != cycle.head:
+                    raise ValueError("PR head changed during parent preparation")
+            except review_entry.FAILURES as error:
+                raise LoopError(5, "parent_preparation", str(error)) from error
         parent = Path(tempfile.mkdtemp(prefix=TMP_PREFIX, dir=tmp_root))
         resource = Resource(path=str(parent), cycle=cycle.cycle, state="created")
         output_dir = _output_dir(resource)
@@ -1426,7 +1440,12 @@ def review(
         cycle.review.started_at = now()
         save_cycle(run_dir, cycle)
         prompt = reviewer_prompt(
-            tool_root=Path(run.tool_root), pr=run.pr, head=cycle.head, comments_file=comments_file, runtimes=runtimes
+            tool_root=Path(run.tool_root),
+            pr=run.pr,
+            head=cycle.head,
+            comments_file=comments_file,
+            runtimes=runtimes,
+            parent_pr_data=parent_pr_data,
         )
         try:
             batch = run_workflow(
@@ -1438,7 +1457,6 @@ def review(
                 concurrency=len(inspect.agents),
                 output_dir=output_dir,
                 adapter_loader=adapter_loader,
-                environment=environment,
                 sandbox_write_paths=write_paths,
             )
         except (ConfigError, RunnerError) as error:
@@ -1464,6 +1482,7 @@ def review(
                 "原因（設定・入れ子の起動など）を直してから review をやり直す",
                 next_command=command("review", "--run", str(run_dir)),
             ) from error
+        review_entry.finalize_parent_batch(batch)
         write_json(output_dir / "result.json", batch)
     config = load_review_config(run)
     if cycle.review.after_run is None:
