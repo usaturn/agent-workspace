@@ -496,6 +496,58 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 
 `~/.local/bin` への PATH は `zshrc.txt` が通すため、別途の設定は不要である。
 
+### Plannotator のブラウザーレビュー
+
+[Plannotator](https://plannotator.ai/) は、日本語を含む Markdown の Plan を
+ブラウザーで確認・注釈し、Pi へ承認／修正要求を返すために使う。
+Pi では `npm:@plannotator/pi-extension` 拡張だけでよく、既存の Node.js 24 で動く。
+Plannotator CLI や Bun の追加導入は不要である。
+
+コンテナ作成／リビルド時は、`install_beforehand.bash` の既存の Pi 拡張導入処理が
+この拡張も登録する。`devcontainer.json` は `PLANNOTATOR_REMOTE=1` と
+`PLANNOTATOR_PORT=19432-19441` を設定し、19432〜19441 の 10 ポートを個別に転送する。
+拡張は範囲内の空きポートを選ぶため、19432 が使用中でも別のポートを使える。
+既存の 8000 / 3080、`~/.pi` の bind mount、認証・モデル・他のパッケージ設定、
+pi-superagents のランチャー別設定は保持する。
+
+反映作業は利用者が行う。推奨手順は **Dev Containers: Rebuild Container** を実行し、
+作成／リビルド後に Pi（使っているランチャー）を起動し直すことである。
+設定ファイルの保存や Pi の再起動だけでは、既存コンテナ全体に `containerEnv` は
+反映されない。
+
+リビルドしない既存環境では、利用者が次を実行する。環境変数はこの起動だけに渡す。
+普段のランチャーを使う場合は、末尾の `pi` をその実行ファイル名（例: `pigs`）に置き換える。
+起動済みの Pi は終了し、拡張を導入した後に起動し直す。
+
+```bash
+pi install --approve npm:@plannotator/pi-extension
+env PLANNOTATOR_REMOTE=1 PLANNOTATOR_PORT=19432-19441 pi
+```
+
+レビューの手順は次のとおり。
+
+1. pi-superagents の実行時に `usePlannotatorReview: true` を指定し、Plan レビューを依頼する。
+   受付時点ではレビュー待ちであり、まだ承認されたわけではない。
+2. Pi の端末に表示されるレビュー URL から、実際に使われたポートを確認する。
+   リビルドしない既存環境では、VS Code の **Ports** 画面でそのポートを追加転送する。
+3. Windows のブラウザーで、Ports 画面の転送先アドレス（Local Address）を開く。
+   レビュー URL にパスやクエリがある場合は、その部分も付ける。
+   コンテナ側の `localhost` ではなく、Windows ホストへの転送先を使う。
+4. ブラウザーで Plan を確認し、承認または注釈付きの修正要求を返す。
+   承認は Pi 側へ戻り、修正要求は Plan の見直しと再レビューに使われる。
+
+画面が出ないときは、pi-superagents の `usePlannotator` が `false` に上書きされて
+いないか確認する。ランチャー利用時は、共通設定に加え、実際に使う
+`~/.pi/agent/extensions/subagent.d/<launcher>/config.json` も確認する。
+変更する場合は必要なキーだけを調整し、既存の model tier や他の設定は残す。
+19432〜19441 がすべて使用中なら、新しいレビューを開始できない。
+自分の不要なレビューを終了して空きを作り、再度依頼する。無制限の同時レビューには対応しない。
+
+remote mode はコンテナ内で `0.0.0.0` に bind する。この構成では VS Code の
+ローカル転送だけを使い、Docker の公開ポート、外部共有・トンネルは追加しない。
+レビュー URL を外部へ共有しない。ブラウザーの自動起動は保証しないため、
+Windows の実ブラウザーでの閲覧と承認／修正要求の往復は利用者が手動で確認する。
+
 ### モデル定義の正
 
 独自のモデル定義は `.devcontainer/pi-models.json` を単一の情報源とする。
