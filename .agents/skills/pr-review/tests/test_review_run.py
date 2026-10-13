@@ -223,6 +223,42 @@ def test_parent_bundle_child_needs_no_github_and_parent_saves(
     assert not Path(result["worktree"]).exists()
 
 
+def test_parent_bundle_from_shallow_checkout_is_complete(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = prepared["source"]
+    for index in range(2):
+        (source / "README.md").write_text(f"change {index}\n")
+        git(source, "add", "README.md")
+        git(source, "commit", "-m", f"change {index}")
+    prepared["head"] = git(source, "rev-parse", "HEAD")
+    git(source, "push", str(prepared["remote"]), "+feature:feature", "+feature:refs/pull/7/head")
+    target = review_run.workspace.load_review_target()
+    original = target.fetch_pull_request
+
+    def current_pr(repository: str, number: int, **kwargs: Any) -> Any:
+        return original(repository, number, **kwargs)._replace(head_sha=prepared["head"])
+
+    monkeypatch.setattr(target, "fetch_pull_request", current_pr)
+    shallow = tmp_path / "shallow-source"
+    subprocess.run(
+        ["git", "clone", "--quiet", "--depth=1", "--no-single-branch", source.as_uri(), str(shallow)], check=True
+    )
+    git(shallow, "remote", "set-url", "origin", f"https://github.com/{REPOSITORY}.git")
+    before = (shallow / ".git" / "shallow").read_bytes()
+    prepared["source"] = shallow
+    parent_input(prepared, tmp_path, monkeypatch)
+    result = review_run.prepare(prepared["args"])
+    assert result["status"] == "prepared", result.get("reason")
+    assert (shallow / ".git" / "shallow").read_bytes() == before
+    mark_reviewed(result)
+    staged = review_run.complete(argparse.Namespace(state=result["state_file"]))
+    batch = staged_batch(prepared, staged)
+    review_run.finalize_parent_batch(batch)
+    payload = batch.results[0].attempts[0].payload
+    assert isinstance(payload, dict) and payload["status"] == "success", payload
+
+
 def test_parent_preparation_collects_pr_and_referenced_issues(
     prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

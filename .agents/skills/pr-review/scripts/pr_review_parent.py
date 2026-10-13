@@ -114,11 +114,10 @@ def prepare(workspace: ModuleType, args: Any, comments: Any, requirements: Any) 
     with workspace.target_errors() as helper:
         clone = helper.CloneTarget.from_json(target)
         if checkout_value:
-            checkout = workspace.require_target_checkout(Path(checkout_value), clone.repository)
-            workspace.git(checkout, "clone", "--quiet", "--no-local", "--no-checkout", str(checkout), str(source))
-            workspace.git(source, "remote", "set-url", "origin", clone.clone_url)
-        else:
-            helper.clone_repository(clone, source, checkout_branch=False)
+            workspace.require_target_checkout(Path(checkout_value), clone.repository)
+        # A local clone can inherit shallow boundaries and create an unusable bundle.
+        # Fetch complete remote history only into this owned clone, never unshallow the parent.
+        helper.clone_repository(clone, source, checkout_branch=False)
         head_ref = helper.fetch_pull_head(source, clone.number, clone.head_sha)
     base_ref = "refs/pr-review-parent/base"
     workspace.git(
@@ -143,6 +142,19 @@ def prepare(workspace: ModuleType, args: Any, comments: Any, requirements: Any) 
         raise ValueError("PR head changed during parent preparation")
     bundle = directory / "objects.bundle"
     workspace.git(source, "bundle", "create", str(bundle), head_ref, base_ref, commit_ref)
+    validation = directory / "bundle-check"
+    workspace.git(source, "init", "--quiet", str(validation))
+    workspace.git(
+        validation,
+        "fetch",
+        "--quiet",
+        "--no-write-fetch-head",
+        str(bundle),
+        f"+{head_ref}:{head_ref}",
+        f"+{base_ref}:{base_ref}",
+        f"+{commit_ref}:{commit_ref}",
+    )
+    shutil.rmtree(validation)
     document = {
         "schema": "pr-review-parent/v1",
         "target": target,
