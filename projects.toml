@@ -14,3 +14,10 @@ ci_required = true
 release = true
 # Dev Container の作成時（python -m tools.workspace prepare）に、clone の root で順に実行する
 setup = [["uv", "run", "--locked", "playwright", "install", "--with-deps", "chromium"]]
+
+[projects.wabun-rst-ulint]
+repo = "usaturn/wabun-rst-ulint"
+verify = "./scripts/ci/verify.sh"
+ci_required = true
+release = true
+setup = [["uv", "sync", "--locked", "--all-groups"]]

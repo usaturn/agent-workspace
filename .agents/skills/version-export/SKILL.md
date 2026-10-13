@@ -1,329 +1,220 @@
 ---
 name: version-export
-description: "MaatLog を指定したバージョンで公開リポジトリ（usaturn/maatlog）からリリースするときに使う。「0.1.0 をリリースして」「バージョンを上げて PyPI に出して」「GitHub Release を作って」「リリースノートを書いて」といった依頼、および公開側の version bump・タグ・GitHub Release のいずれかが必要になった場面でトリガーする。バージョン番号が未指定の依頼も対象。"
+description: "projects.toml に登録された release=true のプロジェクトを、指定バージョンでリリースするときに使う。「0.1.0 をリリースして」「バージョンを上げて PyPI に出して」「GitHub Release を作って」「リリースノートを書いて」といった依頼、および対象の version bump・タグ・GitHub Release が必要になった場面が対象。登録先やバージョン番号が未指定の依頼も対象。"
 ---
 
-# バージョン指定リリース（公開リポジトリ）
+# 登録されたプロジェクトのリリース
 
-MaatLog を指定バージョンで公開リポジトリ (`usaturn/maatlog`) からリリースする手順。公開側の bump PR、CI 確認、merge SHA の固定、`v<version>` タグ、GitHub Release、PyPI 公開確認までを **エージェントが最後まで実行する**。
+`projects.toml` の `release` と `.agents/projects/<name>.md` の「リリース」節から対象・更新箇所・検証・公開方法を決める。リリース PR、CI、merge SHA、注釈タグ、GitHub Release、配布サービスへの反映を順に確認する。アプリ固有のファイル・リポジトリ名を、このスキルのコマンドへ直書きしない。
 
-**中核原則: バージョン番号の定義元は公開リポジトリの `pyproject.toml` である。** リリースは公開リポジトリ側だけで完結する。親リポジトリへの同期、親側の bump PR、`public/` submodule 指針の更新は、通常のリリース手順には含めない。
+## 開始前に確定する
 
-## リポジトリの対応
-
-| 呼び方 | 実体 | `gh` での指定 |
-|---|---|---|
-| 公開リポジトリ | `usaturn/maatlog` | `--repo usaturn/maatlog` を必ず付ける |
-| 親リポジトリ | `usaturn/maatlog-poc` | この手順では操作しない |
-
-**公開 PR のマージ方式は `--squash`**（既存履歴に揃える）。
-
-## エージェントが実行する範囲
-
-`AGENTS.md` の「デプロイとプロビジョニングは人間が行う」に対し、**本スキルの手順は明示的な例外**である。次をすべてエージェントが実行する。
-
-- 公開リポジトリのリリース PR の作成と `gh pr merge --squash`
-- 公開リポジトリへの `git push`（タグを含む）
-- `v<version>` タグの push（= PyPI 公開ワークフローの発火）
-- `gh release create`
-
-例外は公開リポジトリのリリース経路に限る。他のデプロイ／プロビジョニングには波及しない。
-
-**エージェントが実行しないもの:** リモートブランチの削除（マージ後の整理は `repo-cleanup-after-merge` へ渡す。`gh pr merge` に `--delete-branch` を付けない）、親リポジトリへの PR・タグ・push、PyPI への直接 upload。
-
-## 開始前に確定させること
-
-**バージョン番号。** 依頼に含まれていなければ `AskUserQuestion` で確認する。現行版は公開側の `grep '^version' pyproject.toml` で確認する。
-
-これ以外にユーザの承認待ちは無い。リリースノートも含め、エージェントが作って進める。
-
-## 作業場所
-
-リリース作業は **公開リポジトリの専用 worktree** で行う。`public/` の checkout 内でブランチを切り替えてはならない（親側に `modified: public` が残り、指針がずれる）。worktree は submodule の origin から切り、公開リポジトリの単独 clone でもよい。
+1. `repository-ownership` を読み、ワークスペースの親 main worktree を `TOOL_ROOT` とする。親 checkout の `agent_tmp.py root` で取得した絶対パスを記録する。以降の Bash 呼び出しでも設定し直す。
+2. 対象の登録名または owner/repo と、依頼されたバージョンを確定する。未指定・複数候補なら確認して止める。作業場所の origin だけで、明示された別プロジェクトの依頼を置き換えない。
+3. 同スキルの route check の関数を、使う Bash 呼び出しで定義する。`NAME` に確定した対象を入れ、次を実行する。失敗時は別 root を推測せず、副作用に進まない。
 
 ```bash
-# 親 checkout から公開側 worktree を作る例
-# PARENT_ROOT は親 checkout の root。一時ファイルの置き場所の解決に使う
-PARENT_ROOT="$(git rev-parse --show-toplevel)" && printf 'PARENT_ROOT=%s\n' "$PARENT_ROOT"
-git -C public remote get-url origin                     # https://github.com/usaturn/maatlog.git であること
-git -C public fetch origin main
-git -C public worktree add /tmp/maatlog-release-<version> -b release/<version> origin/main
-cd /tmp/maatlog-release-<version>
-git remote get-url origin                               # 公開リポジトリを指すことを再確認
+# version-export release route
+: "${NAME:?set NAME to the requested registered name or owner/repo}"
+ENTRY="$(route_show "$NAME")" || exit 1
+if ! jq -e '.kind == "project" and .release == true' <<<"$ENTRY" > /dev/null; then
+    printf 'version-export: target is not a release-enabled project; stop\n' >&2
+    exit 1
+fi
+NAME="$(jq -er .name <<<"$ENTRY")" || exit 1
+REPO="$(jq -er .repo <<<"$ENTRY")" || exit 1
+RULES="$(jq -er .rules <<<"$ENTRY")" || exit 1
+VERIFY="$(jq -er .verify <<<"$ENTRY")" || exit 1
+if [[ ! -f "$RULES" ]] || ! grep -q '^## リリース$' "$RULES"; then
+    printf 'version-export: missing project release rules: %s\n' "$RULES" >&2
+    exit 1
+fi
+APP_ROOT="$(project_clone "$NAME")" || exit 1
 ```
 
-以降の `git -C public ...` は親 checkout からの実行を前提とする。リリース worktree が公開リポジトリの単独 clone の場合は、`git -C public` をその clone 内の `git` と読み替える。
+4. `RULES` 全体と、その「リリース」節を読む。次の項目が揃うことを確認する。項目の不足・既存公開設定との不一致・未登録・`release=false` は、bump / branch / push / merge / tag の前に止める。clone が無ければ `prepare <name>` の案内に従い、対象の規則を確認して準備する。
 
-### 一時生成物の置き場所
-
-**リリース worktree の中に、追跡されない生成物を作らない。** リリースノート本文のような一時ファイルは、親の main worktree の `tmp/agents/` に作ったセッションディレクトリに置く（`AGENTS.md` の「コミットしないファイルの置き場所」）。helper は自分の置き場所から親の main worktree を求めるので、リリース worktree に `cd` した後でも同じ場所に作られる。
-
-```bash
-PARENT_ROOT=<表示された親 checkout の root>
-NOTES_DIR="$(uv run --no-project python "$PARENT_ROOT/.agents/scripts/agent_tmp.py" mkdir "version-export-<version>")" && printf 'NOTES_DIR=%s\n' "$NOTES_DIR"
-```
-
-シェル変数は Bash の呼び出しをまたいで残らない。このブロックでは、先頭で `PARENT_ROOT` を「作業場所」節で表示された値に設定し直す。リリース worktree へ `cd` した後に `git rev-parse --show-toplevel` を実行すると公開側の root が返るので、`PARENT_ROOT` の取り直しには使わない。表示された `NOTES_DIR` の絶対パスを控え、以降 `$NOTES_DIR` を使う呼び出しでは先頭で `NOTES_DIR=<表示された絶対パス>` を設定し直す。Write ツールでは表示された絶対パスをそのまま使う。
-
-`$NOTES_DIR` は、手順 5-3 で GitHub Release の本文を確認した後に消す。
-
-worktree 直下の untracked ファイルは、`repo-cleanup-after-merge` から見るとユーザの未保存データと区別が付かず、片付けのたびにゲート A で停止する。`.gitignore` への追加も解にならない。
-
-## 手順 1: 公開側でバージョン bump
-
-リリース worktree で行う。
-
-### 1-1. 現行バージョン文字列を全網羅する
-
-版番号の残存確認は**版固有の表現に限定して検索する**。裸の `<現行版>` で grep すると無関係な値（`docs/Makefile` の bind address `0.0.0.0`、依存パッケージの版 `40.0.0` など）まで拾い、残存確認が成立しなくなる。
-
-```bash
-# 管理箇所はキーを直接見る（正規の箇所に旧版が見えることを確認してから更新する）
-grep '^version' pyproject.toml
-grep '^release' docs/conf.py
-grep -A1 '^name = "maatlog"' uv.lock
-
-# テスト群は版固有の表現だけで検索する
-grep -rnF 'maatlog-<現行版>' tests --include='*.py'
-grep -rnF 'Version: <現行版>' tests --include='*.py'
-grep -rn "def test_.*<現行版をアンダースコア区切りにした形>" tests --include='*.py'
-```
-
-更新対象は以下。実成果物との比較だけでなく、自己完結したテストデータや禁止文字列も含む。
-後者は旧版のままでも個別テストが失敗するとは限らないため、表を更新したあとに上記の版固有検索を再実行し、
-旧版の残存が 0 件であることを完了条件にする。
-
-| ファイル | 内容 |
+| プロジェクトの「リリース」節に必要な項目 | 用途 |
 |---|---|
-| `pyproject.toml` | `[project] version` — PyPI に出る唯一の正 |
-| `docs/conf.py` | `release = "..."` |
-| `uv.lock` | `name = "maatlog"` エントリの `version`（手で編集せず `uv lock` で再生成） |
-| `tests/acceptance/test_distribution.py` | `WHEEL_NAME` / `SDIST_NAME`、`project["version"]`、`package["version"]`、`'release = "..."'`、`Version: ...` メタデータ、`maatlog-<版>/PKG-INFO`、`_isolated_version` の比較 |
-| `tests/integration/test_distribution_fixture.py` | `WHEEL_NAME` / `SDIST_NAME` と fake `uv build` stub が作る同名ファイル（自己完結したテストデータとして一緒に更新） |
+| バージョンの定義元・更新対象・版固有の残存確認・lock 再生成 | bump と明示 stage 対象を決める |
+| 検証コマンド・必要な CI | registry の verify と profile、公開 CI の成功条件を決める |
+| PR のマージ方式 | `MERGE_METHOD`（squash / merge / rebase）を決める |
+| タグ形式・注釈・公開トリガー | `v<version>` push が何を発火させるかを確認する |
+| 公開ワークフロー・配布サービスと名前・公開確認 | `PUBLISH_WORKFLOW` / `PACKAGE_NAME` と確認方法を決める |
+| リリースノート・互換性の方針 | 利用者への影響と移行手順を書く |
 
-`tests/acceptance/test_distribution.py` の `WHEEL_NAME` / `SDIST_NAME` は fixture が glob で見つけた成果物名との
-比較に使うため、更新漏れは `AssertionError` になる。integration test 側の同名定数は実 `dist/` の固定パスではなく、
-stub が作る fake artifact 名と manifest の期待値を揃えるためのものである。
-実際の変更箇所は実行時点の公開 `origin/main` で検索して確定する。
+現在の共通経路は、注釈付き `v<version>` タグを push して GitHub Release を作る形である。規則が異なるタグ形式・別の公開経路を要求する場合、このコマンド列を読み替えて実行せず、適合する手順を先に確認する。
 
-### 1-2. 版番号を含む識別子とアサートも直す
+## 実行の権限と境界
 
-置換だけでは落ちる箇所がある。以下を必ず個別に確認する。
+`AGENTS.md` のリリース例外は、**`release=true` の対象プロジェクトをこのスキルでリリースする場合だけ**に適用する。対象の release PR の作成・必要な CI 後の merge、対象への push / tag push、GitHub Release 作成を行う。他のデプロイ・プロビジョニング、ワークスペースの PR / push / タグには波及しない。
 
-- **テスト関数名**に版番号が入っている。数を決め打ちせず、必ず次で洗い出してから全部リネームする。
+通常リリースでワークスペースの version bump・同期 PR は作らない。PyPI への直接 upload、リモートブランチの削除は行わない。`gh pr merge` に `--delete-branch` を付けず、整理は `repo-cleanup-after-merge` へ渡す。リリースを依頼されていない単なるスキル変更では、merge / tag / Release を実行しない。
 
-  ```bash
-  grep -rn "def test_.*<現行版をアンダースコア区切りにした形>" tests --include='*.py'
-  # 例: 0.0.0 なら  grep -rn "def test_.*0_0_0" tests --include='*.py'
-  ```
-- **否定アサート**が存在する: `tests/acceptance/test_distribution.py` の `test_docs_release_matches_distribution_version` は
-  `assert 'release = "0.0.0"' in text` と `assert 'release = "0.1.0"' not in text` の対になっている。
-  この否定側は「次に上げようとしている版」を弾く番人なので、**新バージョンがちょうど否定側の値だと必ず失敗する。**
-  肯定側を新バージョンに、否定側をさらに次の版（例: 0.1.0 へ上げるなら 0.2.0）に書き換える。
+## 作業場所と一時ファイル
 
-### 1-3. lock 再生成と検証
+登録された clone の最新 `origin/main` から、専用 feature worktree を親の ignored `.claude/worktrees/` の下に作る。登録 clone・親 main 自身では編集しない。`APP_ROOT` は開始時に確認した clone、`WORK_ROOT` は新しい worktree とする。
 
 ```bash
-uv lock                       # uv.lock の maatlog エントリを更新（verify.sh 冒頭の uv lock --check 対策）
-./scripts/ci/verify.sh full   # 公開側の唯一の検証入口
+# version-export release worktree
+: "${TOOL_ROOT:?}" "${NAME:?}" "${APP_ROOT:?}" "${VERSION:?}"
+WORK_ROOT="$TOOL_ROOT/.claude/worktrees/$NAME-release-$VERSION"
+git -C "$APP_ROOT" fetch origin main \
+  && git -C "$APP_ROOT" worktree add "$WORK_ROOT" -b "release/$NAME/$VERSION" origin/main \
+  && cd -- "$WORK_ROOT" \
+  && assert_working_root "$NAME"
 ```
 
-## 手順 2: 公開リポジトリへ PR を作る
+同名 branch / worktree / release PR が既にある場合は重複作成せず、その状態を確認する。編集・検証・commit の前に `assert_working_root "$NAME"` を通す。各呼び出しで `NAME` / `REPO` / `WORK_ROOT` など、記録した変数を再設定する。
+
+ノートや検証ログは **親 main worktree の `tmp/agents/`** に置く。worktree 直下に未追跡のノート・ログを作らない。`TOOL_ROOT` をアプリ側の `git rev-parse` で取り直さない。
 
 ```bash
-git add pyproject.toml docs/conf.py uv.lock tests
-git commit -m "chore: release <version>"
-git push -u origin release/<version>
-gh pr create --repo usaturn/maatlog --base main --title "chore: release <version>" --body ...
+# version-export notes directory
+: "${TOOL_ROOT:?}" "${VERSION:?}"
+NOTES_DIR="$(uv run --no-project python "$TOOL_ROOT/.agents/scripts/agent_tmp.py" mkdir "version-export-$VERSION")" \
+  && printf 'NOTES_DIR=%s\n' "$NOTES_DIR"
 ```
 
-`--repo usaturn/maatlog` を必ず付ける。付けない `gh` 呼び出しは親 checkout の `origin` に解決され、別リポジトリの同番号 PR を操作する。
+以降 `NOTES_FILE="$NOTES_DIR/release-notes-$VERSION.md"` とする。保存先の絶対パスを記録し、使う Bash 呼び出しごとに再設定する。自分のセッション以外の生成物やユーザの未保存ファイルを片付けない。
 
-## 手順 3: 公開 CI gate
+## 1. 対象のバージョンを更新・検証する
 
-`PR_NUMBER` は手順 2 で作った公開 PR の番号。
+worktree root でプロジェクトのリリース節を実行する。
+
+- 定義元の現行版と、版を持つ全ファイルを確認する。バージョンは依頼された値にする。
+- 残存検索は配布物名・メタデータ・設定キー・版入り識別子など、**そのプロジェクトの版固有の表現**に限る。裸の数値を無関係な依存版・IP アドレスにまで一括置換しない。
+- 実成果物との比較だけでなく、自己完結した fixture・stub、版入り関数名・否定アサートも規則に従って確認する。存在しない他プロジェクトのファイルを新設しない。
+- lock は規則のコマンドで再生成し、手編集しない。
+- registry の `VERIFY` とリリース節の profile で最終検証を実行し、ログ・終了値を読む。個別テストの成功で最終 verify を代用しない。
+
+差分を確認し、規則が指定するファイルだけを stage / commit する。一括 stage をしない。
+
+## 2. 対象に release PR を作る
+
+プロジェクト規則の公開前の検査を実行する。base の `.gitleaks.toml` を CI で使う対象では `repository-ownership` の検査済み SHA の push 手順に従う。検査が失敗したら push / PR に進まない。
+
+```bash
+gh pr create --repo "$REPO" --base main --head "release/$NAME/$VERSION" \
+  --title "chore: release $VERSION" --body-file "$PR_BODY_FILE"
+```
+
+PR 本文も `NOTES_DIR` 内に置く。全 `gh` 操作に `--repo "$REPO"` を付け、API の一覧を使うときは完全な `repos/$REPO/...` endpoint と pagination を使う。
+
+## 3. CI gate
+
+registry の `ci_required` とリリース節の必須 CI を確認する。別の登録先の CI 免除を対象へ流用しない。公開リリースに必要と規則が指定するジョブは省略しない。以下は必要な CI を待つブロックである。watch の失敗で停止し、後続の merge を行わない。
 
 ```bash
 # version-export public CI gate
-gh pr checks "$PR_NUMBER" --repo usaturn/maatlog --watch
-gh pr checks "$PR_NUMBER" --repo usaturn/maatlog --json name,bucket,workflow
+gh pr checks "$PR_NUMBER" --repo "$REPO" --watch || exit 1
+gh pr checks "$PR_NUMBER" --repo "$REPO" --json name,bucket,workflow || exit 1
 ```
 
-- 公開 CI の matrix（full/minimum/latest）がすべて green であること。
-- C の secret scan job が公開 main に入っている場合は、その job も成功していること。
-- 親リポジトリの CI 免除（課金の都合で親 PR は CI 完了を待たない規約）は、**公開リポジトリの PR には適用しない**。green を確認せずに merge してはならない。
+プロジェクトの必須ジョブすべての success を実出力で確認する。イベント条件で意図的に skipped となる別ジョブは区別し、必須ジョブが skipped / pending / fail のまま成功扱いしない。CI が無い・失敗・待機不能なら停止する。
 
-## 手順 4: merge と merge SHA の固定
+## 4. merge と SHA の固定
 
 ```bash
-gh pr merge "$PR_NUMBER" --repo usaturn/maatlog --squash
-git -C public fetch origin main
-gh pr view "$PR_NUMBER" --repo usaturn/maatlog --json mergeCommit --jq .mergeCommit.oid
-git -C public rev-parse origin/main
+gh pr merge "$PR_NUMBER" --repo "$REPO" "--$MERGE_METHOD" \
+  && git -C "$WORK_ROOT" fetch --no-tags origin main
 ```
 
-`gh pr view` の mergeCommit と `rev-parse origin/main` が一致することを確認し、その値を `RELEASE_SHA` として記録する。以降のタグはこの merge SHA を対象にする。
-
-## 手順 5: タグと GitHub Release
-
-PyPI 公開は **公開リポジトリの `v*` タグ push** が唯一のトリガー（公開側 `.github/workflows/publish-to-pypi.yml`）。親リポジトリのタグでは発火しない。
-
-### 5-1. リリースノートを作る
-
-差分の材料:
+成功したら、次の 2 出力が一致することを確認し、その完全な SHA を `RELEASE_SHA` として記録する。
 
 ```bash
-git -C public fetch origin main
-git -C public log --oneline "v<前版>..origin/main"
+gh pr view "$PR_NUMBER" --repo "$REPO" --json mergeCommit --jq .mergeCommit.oid
+git -C "$WORK_ROOT" rev-parse origin/main
 ```
 
-`--generate-notes` は使わない（英日併記にならない）。以下の形で本文ファイルを作る。ユーザ承認は不要。
+一致しなければタグへ進まない。記録した merge SHA 以外を、main が動いたからという理由で黙って採用しない。
 
-**本文ファイルはリリース worktree の中に作らない。** `"$NOTES_DIR/release-notes-<version>.md"` として作り、以降これを `<ノートファイル>` と表記する。Release 作成後は GitHub Release の本文（`gh release view "v$VERSION" --repo usaturn/maatlog --json body`）を基準にし、ローカルのファイルは手順 5-3 で消す。
+## 5. ノート、タグ、Release、公開確認
 
-### 取捨選択の基準
+### ノートを書く
 
-`Changes` に載せるのは「**利用者から観測できる変化**」のみ。`v<前版>..origin/main` のコミットをそのまま列挙するのではなく、利用者への影響単位に束ねて書く。
+前のタグから `RELEASE_SHA` までの差分を読む。初回リリースで前タグが無ければ、その事実に合わせて範囲を決める。
 
-**載せる**（利用者向け）:
-- 挙動・出力・見た目を変える変更（新機能・修正・挙動変更・廃止）
-- 破壊的変更（最上部に明示。`**BREAKING:**` を付け、必要な移行手順を併記する。プロジェクト方針「Theme API は下位互換しない破壊的変更」に沿い、公開 API の変更は必ず破壊的変更として明示する）
-- 依存・環境の変更で利用者に影響があるもの
-
-**載せない**（内部変更。明示的に除外する）:
-- リリース運用のみの変更（バージョン bump・リリースワークフロー内部）
-- テスト・CI・lint・リファクタなど、利用者から観測できない変更
-- ドキュメントの内部的な更新（公開 API・挙動の初出説明を除く）
-
-`Changes` 内は優先度順に並べる: 破壊的変更 → 新機能/追加 → 修正 → 挙動・見た目の変更 → 内部変更（必要な場合のみ）。文は「何ができるようになった／変わったか」を利用者視点で動詞始まりに簡潔に書く。英語側と日本語側は必ず 1 対 1 で対応させる。
-
-```markdown
-## Overview
-
-<このリリースが何を変えたかを英語で 1〜3 文>
-
-## Changes
-
-**BREAKING:**
-- <破壊的変更と移行手順（英語）>
-
-- <利用者から観測できる変化のみを、影響単位で。優先度順: 新機能 → 修正 → 挙動・見た目の変更>
-- ...
-
----
-
-## 概要
-
-<同じ内容を日本語で 1〜3 文>
-
-## 変更点
-
-**破壊的変更:**
-- <破壊的変更と移行手順（日本語）>
-
-- <日本語の箇条書き。英語側と 1 対 1 で対応させる>
-- ...
+```bash
+git -C "$WORK_ROOT" log --oneline "v$PREVIOUS_VERSION..$RELEASE_SHA"
 ```
 
-### 5-2. タグを push して Release を作る
+`NOTES_FILE` に英日 1 対 1 の Overview / Changes、概要 / 変更点を作る。Changes は利用者から観測できる影響単位にまとめ、破壊的変更と移行手順 → 新機能 → 修正 → 挙動の変更の順にする。bump・内部 CI / テスト / lint / リファクタの commit をそのまま列挙しない。互換性の扱いはプロジェクト規則に従う。`--generate-notes` だけで済ませない。
 
-**タグ push はやり直しが効かない。** 次の guard を先に通す。ここを飛ばして下のブロックへ進まない。
+### タグ直前の guard
 
-`VERSION` は依頼された版、`RELEASE_SHA` は手順 4 で記録した merge SHA。親 checkout から実行する例:
+`VERSION` は依頼された値、`RELEASE_SHA` は記録済みの merge SHA、`WORK_ROOT` は対象の専用 worktree。呼び出しごとに再設定する。**タグ push はやり直せないため、この guard の失敗を無視しない。**
 
 ```bash
 # version-export tag guard
-if ! git -C public fetch origin main; then
-    printf 'version-export: cannot fetch public origin/main\n' >&2
+: "${WORK_ROOT:?}" "${VERSION:?}" "${RELEASE_SHA:?}"
+if ! git -C "$WORK_ROOT" fetch --no-tags origin main; then
+    printf 'version-export: cannot fetch target origin/main\n' >&2
     exit 1
 fi
-ACTUAL_SHA="$(git -C public rev-parse origin/main)"
+ACTUAL_SHA="$(git -C "$WORK_ROOT" rev-parse --verify origin/main)" || exit 1
 if [[ "$ACTUAL_SHA" != "$RELEASE_SHA" ]]; then
-    printf 'version-export: public origin/main moved from %s to %s; re-verify before tagging\n' "$RELEASE_SHA" "$ACTUAL_SHA" >&2
+    printf 'version-export: target origin/main moved from %s to %s; re-verify before tagging\n' "$RELEASE_SHA" "$ACTUAL_SHA" >&2
     exit 1
 fi
-if ! REMOTE_TAGS="$(git -C public ls-remote --tags origin "v$VERSION")"; then
+if ! REMOTE_TAGS="$(git -C "$WORK_ROOT" ls-remote --tags origin "refs/tags/v$VERSION")"; then
     printf 'version-export: cannot list remote tags\n' >&2
     exit 1
 fi
-if printf '%s' "$REMOTE_TAGS" | grep -q .; then
-    printf 'version-export: tag v%s already exists on the public remote\n' "$VERSION" >&2
+if [[ -n "$REMOTE_TAGS" ]]; then
+    printf 'version-export: tag v%s already exists on the target remote\n' "$VERSION" >&2
     exit 1
 fi
 ```
 
-`origin/main` が記録した merge SHA と違う、またはタグが既にある場合は、tag / push に進まず原因を報告する。
+main 移動、既存タグ、fetch / tag 一覧取得の失敗は原因を報告して止まる。再検証なしで古い merge SHA をタグにしない。
 
-guard が通ってからタグを打つ。既存の `v0.0.0` / `v0.0.1` は注釈タグなので、注釈タグで揃える。
-
-```bash
-git -C public tag -a "v$VERSION" -m "maatlog $VERSION" "$RELEASE_SHA"
-git -C public push origin "v$VERSION"
-gh release create "v$VERSION" --repo usaturn/maatlog --verify-tag \
-  --title "v$VERSION" --notes-file <ノートファイル>
-```
-
-タグ push で PyPI 公開ワークフローが走る。`--verify-tag` は、先に push したタグが存在することを検証してから Release を作成するための指定。Release 作成はこのワークフローを再発火させない（トリガーは `workflow_dispatch` とタグ push のみ）。
-
-### 5-3. 公開を確認する
-
-推測で「成功したはず」と報告しない。次の 3 つを実際の出力で確かめる。
+guard 成功後、規則の注釈でタグを作って push し、Release を作る。どれかが失敗したら後続へ進まない。既存タグの上書き・force push はしない。
 
 ```bash
-gh run list --repo usaturn/maatlog --workflow "Publish Python distribution" --limit 3
-gh run watch <run-id> --repo usaturn/maatlog        # completed / success を確認
-curl -fsS "https://pypi.org/pypi/maatlog/$VERSION/json" > /dev/null && echo "PyPI OK"
-gh release list --repo usaturn/maatlog
+git -C "$WORK_ROOT" tag -a "v$VERSION" -m "$PACKAGE_NAME $VERSION" "$RELEASE_SHA" \
+  && git -C "$WORK_ROOT" push origin "refs/tags/v$VERSION" \
+  && gh release create "v$VERSION" --repo "$REPO" --verify-tag \
+    --title "v$VERSION" --notes-file "$NOTES_FILE"
 ```
 
-ワークフローが失敗していたら、Release は作成済みでもリリースは未完了である。ログを読んで報告する。
+公開トリガーはリリース節の設定を基準にする。Release 作成がタグ push の workflow を再発火させるとは推測しない。
 
-Release の本文が `<ノートファイル>` と一致していることを確認してから、セッションディレクトリを消す。
+### 公開とノート保存の確認
+
+規則の `PUBLISH_WORKFLOW` を列挙し、**今回のタグ・`RELEASE_SHA` に対応する run** を選んで watch する。古い成功 run を今回の成功としない。
 
 ```bash
-NOTES_DIR=<表示された絶対パス>
-gh release view "v$VERSION" --repo usaturn/maatlog --json body --template '{{.body}}' | diff - "<ノートファイル>" && rm -rf -- "${NOTES_DIR:?}"
+gh run list --repo "$REPO" --workflow "$PUBLISH_WORKFLOW" \
+  --json databaseId,headSha,headBranch,event,status,conclusion
+gh run watch "$PUBLISH_RUN_ID" --repo "$REPO" --exit-status
+gh release view "v$VERSION" --repo "$REPO" --json tagName,body,url
 ```
 
-`diff` が差分を出した場合は `$NOTES_DIR` を消さず、完全パスを報告する。`NOTES_DIR` が空なら `:?` が失敗し、何も消さない。
+配布サービス上の指定版の存在も、規則の方法で実際に確認する。GitHub Release があっても workflow の失敗や未反映なら未完了。PyPI の対象であれば規則の `PACKAGE_NAME` で確認する。
 
-## 親リポジトリとの関係
+```bash
+curl -fsS "https://pypi.org/pypi/$PACKAGE_NAME/$VERSION/json" > /dev/null
+```
 
-- 通常のリリースでは親リポジトリに PR を作らない。親側で `public/` submodule の指すコミットを進める checkpoint が必要なときだけ、明示的に依頼された別タスクの別 PR で行う。
-- 親リポジトリの CI 免除（課金の都合）は親の PR にだけ適用する。公開 PR の green 確認を免除しない。
-- リリース worktree が submodule 由来の場合、`public/` 自体の checkout は動かしていないため親の状態は変わらない。メイン作業ツリーの `modified: public` 後片付け手順は不要になった。
+Release 本文とローカルノートが一致することを確認した後だけ、自分のノートディレクトリを削除する。
 
-## 誤りやすい点
+```bash
+# version-export notes cleanup
+: "${NOTES_DIR:?}" "${NOTES_FILE:?}" "${REPO:?}" "${VERSION:?}"
+gh release view "v$VERSION" --repo "$REPO" --json body --template '{{.body}}' \
+  | diff - "$NOTES_FILE" && rm -rf -- "${NOTES_DIR:?}"
+```
 
-| やりがちな判断 | 実際 |
-|---|---|
-| 親リポジトリで version を bump して公開へ運ぶ | バージョン番号の定義元は公開 `pyproject.toml`。公開側で bump して公開 PR を出す |
-| `pyproject.toml` と `docs/conf.py` だけ直す | テスト 2 ファイルに版番号が直書きされており必ず落ちる |
-| 版番号を一括置換して終わり | テスト関数名と否定アサート (`not in`) は置換では直らない |
-| `uv.lock` を手編集する | `uv lock` で再生成する |
-| 公開 PR で CI を待たずに `gh pr merge` する | `gh pr checks --repo usaturn/maatlog --watch` で green を確認してからマージする |
-| `gh pr merge --delete-branch` を付ける | リモートブランチ削除は `repo-cleanup-after-merge` のユーザ確認ゲートの管轄 |
-| `public/` 内でブランチを切り替えて作業する | 親に `modified: public` が残る。submodule の別 worktree か単独 clone を使う |
-| 親リポジトリにタグを打つ | PyPI トリガーは公開リポジトリのタグ |
-| `gh release create --generate-notes` で済ませる | 英日併記の本文を自分で書く |
-| リリースノート本文をリリース worktree 直下に作る | 片付け時に判定不能な untracked として残る。親の main worktree の `tmp/agents/`（`$NOTES_DIR`）に作る |
-| Release を作った時点で完了と報告する | ワークフロー成功と PyPI 反映を実出力で確認するまで未完了 |
-| `gh` 呼び出しの `--repo` を省略する | 親 checkout では親リポジトリへ解決される。すべての `gh` に `--repo usaturn/maatlog` を付ける |
+一致確認・削除の失敗では残した完全パスと理由を報告する。自分のディレクトリだと確認できない場合は削除しない。
 
-## 完了チェックリスト
+## 完了チェック
 
-- [ ] バージョン文字列の残存が無い（手順 1-1 の版固有検索 — `maatlog-<旧版>` / `Version: <旧版>` / 版番号入りテスト関数名 — がすべて空。`pyproject.toml` / `docs/conf.py` / `uv.lock` の管理箇所には新版が入っている。`docs/Makefile` の `0.0.0.0` 等の無関係な一致は対象外）
-- [ ] リリース worktree で `verify.sh full` が通り、公開 PR を公開 CI green 確認後に `--squash` でマージ済み
-- [ ] `RELEASE_SHA` が公開 `origin/main` の merge commit と一致していることを確認済み
-- [ ] tag guard（`origin/main` 不変・`v<version>` 未使用）を通してから注釈タグを push 済み
-- [ ] 英日併記のリリースノートを `$NOTES_DIR`（親の main worktree の `tmp/agents/`）に作成済み（リリース worktree 直下に置いていない）
-- [ ] `gh release create` を実行済み
-- [ ] "Publish Python distribution" の成功、PyPI 上の新バージョン、`gh release list` を実出力で確認済み
-- [ ] Release 本文と `<ノートファイル>` の一致を確認し、`$NOTES_DIR` を削除済み
-- [ ] リリース worktree に untracked の生成物が残っていない（`git -C <リリース worktree> status --short` が空）
-- [ ] 残ったブランチ／worktree を `repo-cleanup-after-merge` に引き継ぎ済み
-
-## 関連スキル
-
-- `repository-ownership` — 作業対象リポジトリの判定と `public/` の origin 確認
-- `repo-cleanup-after-merge` — リリース後に残るブランチ・worktree・リモートブランチの整理
+- [ ] 登録先・release=true・規則を確認した
+- [ ] 規則の全更新箇所と版固有の残存を確認し、対象 worktree の最終 verify が通った
+- [ ] 対象 PR を必要な公開 CI 成功後に規則の方式でマージした
+- [ ] merge SHA と origin/main が一致し、タグ直前 guard を通った
+- [ ] 記録した merge SHA の注釈タグと GitHub Release を作った
+- [ ] 今回の公開 workflow と配布サービスの指定版を実出力で確認した
+- [ ] Release 本文との一致後、自分の NOTES_DIR を片付けた
+- [ ] 実コマンド・結果・残った branch / worktree と未確認事項を報告し、整理を repo-cleanup-after-merge に引き継いだ

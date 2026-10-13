@@ -55,6 +55,46 @@ project_clone() {
     fi
     printf '%s\n' "$clone_path"
 }
+
+# 編集・検証・commit を行う登録先の linked worktree root であることを確認する
+assert_working_root() {
+    local expected actual repo clone_path checkout git_dir common_dir current_dir
+    [[ $# -eq 1 ]] || { printf 'usage: assert_working_root <name-or-repo>\n' >&2; return 1; }
+    expected="$(route_show "$1")" || return 1
+    actual="$(route_of)" || return 1
+    repo="$(jq -er .repo <<<"$expected")" || return 1
+    clone_path="$(jq -er .path <<<"$expected")" || return 1
+    checkout="$(jq -er .checkout <<<"$actual")" || return 1
+    current_dir="$(pwd -P)" || return 1
+    git_dir="$(git rev-parse --path-format=absolute --git-dir)" || return 1
+    common_dir="$(git rev-parse --path-format=absolute --git-common-dir)" || return 1
+    if [[ "$(jq -er .repo <<<"$actual")" != "$repo" || "$checkout" != "$current_dir" \
+        || "$checkout" == "$clone_path" || "$git_dir" == "$common_dir" ]]; then
+        printf 'repository-ownership: run this in a linked worktree root of %s, not a clone/main checkout or subdirectory\n' "$repo" >&2
+        return 1
+    fi
+}
+
+# base の .gitleaks.toml を CI で使う登録先向け。成功時だけ検査済み commit SHA を出す
+scan_before_push() (
+    set -euo pipefail
+    assert_working_root "$@" || return 1
+    if [[ -e .gitleaksignore || -L .gitleaksignore ]]; then
+        printf 'repository-ownership: .gitleaksignore is not used by the public CI; stop before push\n' >&2
+        return 1
+    fi
+    git fetch --no-tags origin main >&2 || return 1
+    base_sha="$(git rev-parse --verify origin/main)" || return 1
+    scanned_sha="$(git rev-parse --verify HEAD)" || return 1
+    scan_dir="$(mktemp -d)" || return 1
+    trap 'rm -rf -- "${scan_dir:?}"' EXIT
+    git show "$base_sha:.gitleaks.toml" > "$scan_dir/config.toml" || return 1
+    printf '' > "$scan_dir/ignore" || return 1
+    env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML \
+        gitleaks git --redact --ignore-gitleaks-allow --config "$scan_dir/config.toml" \
+        --gitleaks-ignore-path "$scan_dir/ignore" --log-opts="$base_sha..$scanned_sha" . >&2 || return 1
+    printf '%s\n' "$scanned_sha"
+)
 ```
 
 `route_of` か `project_clone` が失敗したら停止する（agent の bash は `set -e` ではないので、worktree のブロックは `&&` でつないで、失敗した時点で止まるようにしている）。代わりの root を推測しない。登録先がプロジェクトなら、作業の前に `route_show` の `rules`（`.agents/projects/<name>.md`）を読む。登録された clone が無い場合は、`project_clone` が示す `python -m tools.workspace prepare <name>` で clone する（Dev Container の作成時にも同じ処理が動く）。別のリポジトリが置かれている場合は、中身を確かめて退かしてから同じ手順を実行する。プロジェクトの checkout がおかしく見えるという理由で、プロジェクトの作業をワークスペースに振り替えてはならない。
@@ -76,6 +116,18 @@ project_clone() {
 
 - **Issue と PR:** `gh --repo <owner/repo>`（`route_show <name>` の `repo`）。ワークスペースの checkout で `--repo` を付けずに `gh pr` を呼ぶと、ワークスペースの `origin` に対して解決され、警告なしに誤ったリポジトリを操作する。毎回 `--repo` を指定する。
 
+- **編集・検証・commit の前:** worktree の root で `assert_working_root <name>` を実行する。登録先・origin・物理 cwd が一致する linked worktree だけを受け付ける。登録された clone、親 main、subdirectory、別のプロジェクトでは止まる。
+
+- **公開前の秘密検査:** プロジェクトの規則が base の `.gitleaks.toml` を使う CI を指定する場合、commit 後・push 前に `scan_before_push <name>` を実行する。導入済みの approved pin の Gitleaks を使い、CI と同じ base 設定で未 push commit を検査する。作業ツリーや環境変数の設定、inline allow コメントで検査を緩めず、`.gitleaksignore` があれば止まる。base 設定が無い登録先はこの関数を流用せず、その規則の検査手順を使う。検出・設定取得・scanner の失敗を成功扱いしない。
+
+  ```bash
+  # repository-ownership scanned push
+  SCANNED_SHA="$(scan_before_push <name>)" && [[ -n "$SCANNED_SHA" ]] \
+    && git push -u origin "${SCANNED_SHA}:refs/heads/<branch>"
+  ```
+
+  検査した commit SHA をそのまま push し、検査後に変わった HEAD を push しない。branch は自分が作った新しい feature branch を指定する。検査のログは stderr、SHA は stdout に出る。関数の定義と `TOOL_ROOT` は同じ Bash 呼び出しで設定し直す。
+
 - **検証:** worktree の root で、`route_show <name>` の `verify` を実行する。選び方は `.agents/projects/<name>.md` に従う。`ci_required = false` の CI 免除は、`ci_required = true` の登録先には一切適用されない。
 
 ## ワークスペースの振り分け先
@@ -93,7 +145,9 @@ project_clone() {
 
 - **Issue と PR:** `route_of` がワークスペースを返すことを確かめてから、`gh --repo <[workspace] の repo>` を使う。
 
-- **検証:** 親の root で `./scripts/ci/verify-devenv.sh` を実行する。
+- **編集・検証・commit の前:** ワークスペースの feature worktree root で `assert_working_root <workspace-name>` を実行する。名前は `[workspace].repo` のリポジトリ名部分である。親 main checkout 自身では編集しない。
+
+- **検証:** ワークスペースの feature worktree root で `./scripts/ci/verify-devenv.sh` を実行する。
 
 ワークスペースの変更はパスを明示して stage する。一括の stage をしない。
 
