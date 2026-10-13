@@ -123,7 +123,7 @@ scan_before_push() (
   ```bash
   # repository-ownership scanned push
   SCANNED_SHA="$(scan_before_push <name>)" && [[ -n "$SCANNED_SHA" ]] \
-    && git push -u origin "$SCANNED_SHA:refs/heads/<branch>"
+    && git push -u origin "${SCANNED_SHA}:refs/heads/<branch>"
   ```
 
   検査した commit SHA をそのまま push し、検査後に変わった HEAD を push しない。branch は自分が作った新しい feature branch を指定する。検査のログは stderr、SHA は stdout に出る。関数の定義と `TOOL_ROOT` は同じ Bash 呼び出しで設定し直す。

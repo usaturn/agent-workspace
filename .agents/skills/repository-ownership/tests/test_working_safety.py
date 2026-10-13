@@ -6,6 +6,7 @@ import re
 import shlex
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -16,14 +17,15 @@ ROOT = Path(__file__).resolve().parents[4]
 SKILL = ROOT / ".agents/skills/repository-ownership/SKILL.md"
 
 
-def block() -> str:
+def block(marker: str = "route check") -> str:
+    # Blocks inside a list item are indented; the dedent turns them back into the commands an agent runs.
     match = re.search(
-        r"```bash\n(# repository-ownership route check\n.*?)\n```",
+        rf"```bash\n([ \t]*# repository-ownership {re.escape(marker)}\n.*?)\n[ \t]*```",
         SKILL.read_text(),
         re.DOTALL,
     )
     assert match is not None
-    return match.group(1)
+    return textwrap.dedent(match.group(1))
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -42,7 +44,7 @@ def workspace(tmp_path: Path) -> Workspace:
 
 
 def run(
-    workspace: Workspace, cwd: Path, invocation: str, env: dict[str, str] | None = None
+    workspace: Workspace, cwd: Path, invocation: str, env: dict[str, str] | None = None, shell: str = "bash"
 ) -> subprocess.CompletedProcess[str]:
     override = (
         "workspace_cli() { "
@@ -51,7 +53,7 @@ def run(
     )
     return subprocess.run(
         [
-            "bash",
+            shell,
             "-c",
             f"set -euo pipefail\nTOOL_ROOT={shlex.quote(str(workspace.root))}\n{block()}\n{override}{invocation}",
         ],
@@ -121,7 +123,11 @@ def prepare_scan(workspace: Workspace, tmp_path: Path) -> tuple[Path, dict[str, 
         "record = {'args': args, 'config': config.read_text(), 'path': str(config), "
         "'env': {key: os.environ.get(key) for key in ('GITLEAKS_CONFIG', 'GITLEAKS_CONFIG_TOML')}}\n"
         f"pathlib.Path({str(log)!r}).write_text(json.dumps(record))\n"
-        "sys.exit(int(os.environ.get('SCAN_EXIT', '0')))\n"
+        "if os.environ.get('SCAN_THEN_COMMIT'):\n"
+        "    import subprocess\n"
+        "    subprocess.run(['git', 'commit', '--allow-empty', '-qm', 'after scan'], check=True)\n"
+        "sys.exit(int(os.environ.get('SCAN_EXIT', '0')))\n",
+        encoding="utf-8",
     )
     scanner.chmod(0o755)
     env = {
@@ -171,3 +177,70 @@ def test_pre_push_scan_does_not_approve_unsafe_input(workspace: Workspace, tmp_p
     assert result.stdout.strip() == ""
     if case != "failure":
         assert not log.exists()
+
+
+def prepare_scanned_push(tmp_path: Path) -> tuple[Workspace, Path, dict[str, str]]:
+    # Spaces and non-ASCII characters in the paths must not change what is scanned or pushed.
+    base = tmp_path / "空白 と 日本語"
+    workspace = create_workspace(base / "repos", projects=("wabun-rst-ulint",))
+    working, env, _ = prepare_scan(workspace, base)
+    return workspace, working, env
+
+
+def scanned_push(branch: str) -> str:
+    return block("scanned push").replace("<name>", "wabun-rst-ulint").replace("<branch>", branch)
+
+
+def pushed(workspace: Workspace, branch: str) -> str | None:
+    result = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
+        cwd=workspace.projects["wabun-rst-ulint"].origin,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.stdout.strip() or None
+
+
+# Claude Code's Bash tool runs zsh, where `$VAR:r` and the like are modifiers that would break the refspec.
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+@pytest.mark.parametrize("branch", ["feature/scanned", "release/wabun-rst-ulint/0.1.1"])
+def test_scanned_push_sends_the_scanned_commit(tmp_path: Path, shell: str, branch: str) -> None:
+    workspace, working, env = prepare_scanned_push(tmp_path)
+    sha = git(working, "rev-parse", "HEAD")
+    result = run(workspace, working, scanned_push(branch), env, shell=shell)
+    assert result.returncode == 0, result.stderr
+    assert pushed(workspace, branch) == sha
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+def test_scanned_push_ignores_head_moved_after_scan(tmp_path: Path, shell: str) -> None:
+    workspace, working, env = prepare_scanned_push(tmp_path)
+    sha = git(working, "rev-parse", "HEAD")
+    env["SCAN_THEN_COMMIT"] = "1"
+    result = run(workspace, working, scanned_push("feature/scanned"), env, shell=shell)
+    assert result.returncode == 0, result.stderr
+    assert git(working, "rev-parse", "HEAD") != sha
+    assert pushed(workspace, "feature/scanned") == sha
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+@pytest.mark.parametrize("case", ["scan-failure", "empty-output"])
+@pytest.mark.parametrize("existing", [False, True], ids=["new-branch", "existing-branch"])
+def test_scanned_push_does_not_push_without_a_scanned_commit(
+    tmp_path: Path, shell: str, case: str, existing: bool
+) -> None:
+    workspace, working, env = prepare_scanned_push(tmp_path)
+    before = None
+    if existing:
+        # An empty refspec source would delete a branch pushed earlier, so it must stay where it was.
+        before = git(working, "rev-parse", "origin/main")
+        git(working, "push", "origin", f"{before}:refs/heads/feature/scanned")
+    invocation = scanned_push("feature/scanned")
+    if case == "scan-failure":
+        env["SCAN_EXIT"] = "1"
+    else:
+        invocation = f"scan_before_push() {{ :; }}\n{invocation}"
+    result = run(workspace, working, invocation, env, shell=shell)
+    assert result.returncode != 0
+    assert pushed(workspace, "feature/scanned") == before
