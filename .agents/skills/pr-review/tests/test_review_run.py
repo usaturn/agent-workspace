@@ -12,6 +12,7 @@ import pytest
 
 from tools.agent_runner.config import load_config
 from tools.agent_runner.models import Attempt, BatchResult, Identity, Request, Result
+from tools.test_support.dsh import write_session
 
 SCRIPT = Path(__file__).parents[1] / "scripts" / "review_run.py"
 ROOT = Path(__file__).resolve().parents[4]
@@ -131,6 +132,65 @@ def mark_reviewed(result: dict[str, Any]) -> None:
     document = json.loads(findings.read_text(encoding="utf-8"))
     document["coverage"]["read"] = ["PR全体差分とREADME.md全文"]
     findings.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+
+
+@pytest.mark.parametrize("provider", ["commandcode", "opencode-go"])
+def test_dsh_prepare_complete_records_live_identity(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    home = tmp_path / "dsh"
+    write_session(home, prepared["caller"], provider=provider, model="actual/model")
+    for key, value in {
+        "DSH_HOME": str(home),
+        "DSH_SESSION_ID": "session-test",
+        "DSH_PROFILE": "headless",
+        "DSH_SHELL": "1",
+        "PI_PROVIDER": "parent",
+        "PI_MODEL": "wrong-parent",
+    }.items():
+        monkeypatch.setenv(key, value)
+    prepared["args"].runtime = "dsh"
+    prepared["args"].model_name = None
+    result = review_run.prepare(prepared["args"])
+    assert result["status"] == "prepared"
+    reviewer = result["reviewer"]
+    assert reviewer["model"] == "actual/model"
+    assert reviewer["runtime"] == "dsh"
+    assert reviewer["provenance"]["provider"] == provider
+    assert reviewer["provenance"]["effort"] == "high"
+    assert reviewer["provenance"]["session_id"] == "session-test"
+    assert reviewer["review_file"] == f"{provider}-actual-model.md"
+    mark_reviewed(result)
+    completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
+    assert completed["status"] == "success", completed
+    assert completed["cleanup"] == "success"
+    document = json.loads(Path(completed["findings_file"]).read_text())
+    assert document["reviewer"] == reviewer
+    execution_record = json.loads(Path(completed["run_record"]).read_text())
+    assert execution_record["reviewer"]["model"] == "actual/model"
+
+
+def test_dsh_complete_refuses_a_changed_live_route(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "dsh"
+    write_session(home, prepared["caller"])
+    for key, value in {
+        "DSH_HOME": str(home),
+        "DSH_SESSION_ID": "session-test",
+        "DSH_PROFILE": "headless",
+        "DSH_SHELL": "1",
+    }.items():
+        monkeypatch.setenv(key, value)
+    prepared["args"].runtime = "dsh"
+    prepared["args"].model_name = None
+    result = review_run.prepare(prepared["args"])
+    mark_reviewed(result)
+    write_session(home, prepared["caller"], model="changed-model")
+    completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
+    assert completed["status"] == "failed"
+    assert completed["cleanup"] == "not_attempted"
+    assert not Path(result["destination"]).exists()
 
 
 def test_prepare_binds_request_and_local_records(prepared: dict[str, Any]) -> None:

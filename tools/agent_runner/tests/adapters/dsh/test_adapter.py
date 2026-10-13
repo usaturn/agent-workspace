@@ -8,8 +8,22 @@ from typing import Any
 import pytest
 
 from tools.agent_runner import environ
-from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, LaunchSpec, load_adapter, runtime_supported
-from tools.agent_runner.models import Agent, Payload, ReceiptStatus, Request, ResultShape, Role
+from tools.agent_runner.adapters import (
+    AdapterContext,
+    AdapterOutcome,
+    LaunchSpec,
+    load_adapter,
+    runtime_supported,
+)
+from tools.agent_runner.models import (
+    Agent,
+    Payload,
+    ReceiptStatus,
+    Request,
+    ResultShape,
+    Role,
+)
+from tools.test_support.dsh import write_session
 
 
 @pytest.fixture
@@ -164,6 +178,23 @@ def _collect(context: AdapterContext, events: Iterable[object], stderr: str = ""
     stderr_path = context.receipt_path.parent / "stderr.log"
     stderr_path.write_text(stderr)
     return load_adapter("dsh").collect(context, stdout_path, stderr_path)
+
+
+def test_collector_binds_stdout_session_to_observed_model(context: AdapterContext) -> None:
+    write_session(
+        context.receipt_path.parent / "dsh" / "state",
+        context.work_dir,
+        session_id="observed-session",
+        provider="live-provider",
+        model="live-model",
+    )
+    outcome = _collect(context, _stream())
+    assert outcome.receipt is not None and outcome.receipt.status == "success"
+    assert (outcome.identity.provider, outcome.identity.model, outcome.identity.effort) == (
+        "live-provider",
+        "live-model",
+        "high",
+    )
 
 
 def _status(context: AdapterContext, events: Iterable[object]) -> ReceiptStatus:

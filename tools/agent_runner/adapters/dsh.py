@@ -1,8 +1,9 @@
 """Standard DSH headless profile, isolated from user profiles and plugins.
 
 The CLI owns profile initialization; no plugin install or subprocess runs here.
-Only sessionId is observable in its JSONL projection. Exit and descendant stop
-status are independently enforced by the runner, not inferred from ``final``.
+The JSONL projection supplies sessionId; the bound durable session supplies
+observed provider/model/effort. Exit and descendant stop status are independently
+enforced by the runner, not inferred from ``final``.
 HOME is a disposable cache the runner removes after stop; state, the patch and
 a private TMPDIR (DSH spills large command output there) are retained redacted.
 """
@@ -20,6 +21,7 @@ from tools.agent_runner.adapters import (
     LaunchSpec,
 )
 from tools.agent_runner.adapters.skills import prompt_lines
+from tools.agent_runner.dsh_identity import read_session_identity
 from tools.agent_runner.environ import literal_environ
 from tools.agent_runner.models import Identity, Payload, Receipt, ReceiptStatus
 
@@ -263,6 +265,18 @@ class Dsh:
             except OSError, UnicodeError:
                 pass
         session = events[0].get("sessionId") if events and events[0].get("type") == "session" else None
+        identity = Identity(
+            session_id=session if isinstance(session, str) and not events[0].get("truncated") else None
+        )
+        if identity.session_id:
+            try:
+                identity = read_session_identity(
+                    context.receipt_path.parent / "dsh" / "state", context.work_dir, identity.session_id
+                )
+            except FileNotFoundError:
+                pass  # Generic uses may have no durable model observation; review callers reject unknown.
+            except OSError, ValueError, KeyError, TypeError:
+                status, payload = "response_failed", None
         return AdapterOutcome(
             receipt=Receipt(
                 run_id=context.request.run_id,
@@ -272,9 +286,7 @@ class Dsh:
                 status=status,
                 payload=payload,
             ),
-            identity=Identity(
-                session_id=session if isinstance(session, str) and not events[0].get("truncated") else None
-            ),
+            identity=identity,
         )
 
 

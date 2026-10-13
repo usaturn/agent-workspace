@@ -21,7 +21,8 @@ from typing import Any, cast
 # This CLI can be invoked from a different repository's review worktree.
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT))
-from tools.agent_runner.models import Request, Runtime  # noqa: E402
+from tools.agent_runner.dsh_identity import read_session_identity  # noqa: E402
+from tools.agent_runner.models import Identity, Request, Runtime  # noqa: E402
 
 BINDING_KEYS = ("run_id", "request_id", "agent_id", "role")
 SKILL_PATH = ".agents/skills/pr-review/SKILL.md"
@@ -73,7 +74,21 @@ def request_deadline(path: str) -> float:
     return Request.model_validate_json(Path(path).read_text(encoding="utf-8")).deadline_seconds
 
 
+def observed_dsh_identity() -> Identity:
+    if os.environ.get("DSH_SHELL") != "1" or os.environ.get("DSH_PROFILE") != "headless":
+        raise workspace.WorkspaceError("DSH headless identity must be read inside its own bash tool")
+    home, session = os.environ.get("DSH_HOME"), os.environ.get("DSH_SESSION_ID")
+    if not home or not session:
+        raise workspace.WorkspaceError("DSH_HOME and DSH_SESSION_ID must both be observed")
+    return read_session_identity(Path(home), Path.cwd(), session, live=True)
+
+
 def observed_model(runtime: Runtime, supplied: str | None) -> tuple[str | None, str]:
+    if runtime == "dsh":
+        identity = observed_dsh_identity()
+        if supplied is not None and supplied != identity.model:
+            raise workspace.WorkspaceError("--model-name does not match the observed DSH model")
+        return identity.model, identity.provider or "unknown"
     if runtime == "codex":
         if supplied is not None:
             raise workspace.WorkspaceError("Codex model must come from the current rollout, not --model-name")
@@ -149,7 +164,8 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
     started_at, started_monotonic = utc_now(), time.monotonic()
     binding = request_binding(args.request)
     model, provider = observed_model(args.runtime, args.model_name)
-    model_name, _source = workspace.resolve_runtime_model_name(model)
+    artifact_identity = f"{provider}/{model}" if args.runtime == "dsh" else model
+    model_name, _source = workspace.resolve_runtime_model_name(artifact_identity)
     parent = workspace._target_call("default_parent_root")
     target = workspace._target_call("resolve", args.pr, parent_root=parent)
     skill = {"path": SKILL_PATH, "sha256": hashlib.sha256((ROOT / SKILL_PATH).read_bytes()).hexdigest()}
@@ -161,6 +177,9 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         "cli_version": "unknown",
         "skills": [skill],
     }
+    if args.runtime == "dsh":
+        observed = observed_dsh_identity()
+        provenance.update(effort=observed.effort or "unknown", session_id=observed.session_id or "unknown")
     identity = {"model": model or model_name, "runtime": args.runtime, "provenance": provenance}
     review_kind = "commit" if args.review_commit else "pr_head"
     # 記録の reviewed_head は完全なハッシュなので、create と同じ検査を記録より先に行う
@@ -199,7 +218,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         session = workspace.create(
             argparse.Namespace(
                 target=json.dumps(target),
-                model_name=model,
+                model_name=artifact_identity,
                 review_commit=args.review_commit,
                 source_root=args.source_root,
                 temp_root=args.temp_root,
@@ -370,6 +389,17 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
     stage = "complete"
     save_started: float | None = None
     try:
+        if context["reviewer"]["runtime"] == "dsh":
+            observed = observed_dsh_identity()
+            previous = context["reviewer"]
+            metadata = previous["provenance"]
+            if (observed.model, observed.provider, observed.effort or "unknown", observed.session_id) != (
+                previous["model"],
+                metadata["provider"],
+                metadata["effort"],
+                metadata["session_id"],
+            ):
+                raise workspace.WorkspaceError("observed DSH route changed during review")
         request_path = context["request_path"]
         if request_path is not None and (
             workspace.file_digest(Path(request_path)) != context["request_sha256"]
@@ -498,7 +528,7 @@ def parser() -> argparse.ArgumentParser:
     start = commands.add_parser("prepare")
     start.add_argument("--pr", required=True)
     start.add_argument(
-        "--runtime", required=True, choices=("claude-code", "devin", "pi", "codex", "cursor", "grok-build")
+        "--runtime", required=True, choices=("claude-code", "devin", "pi", "dsh", "codex", "cursor", "grok-build")
     )
     start.add_argument("--model-name")
     start.add_argument("--request")
