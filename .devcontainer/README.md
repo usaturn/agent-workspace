@@ -38,8 +38,13 @@ uv run --project tools/devenv --locked python -m tools.devenv_migration.workspac
 
 対象は標準配置の `~/.claude/projects/`（記憶・記録）、`~/.claude.json` の projects、
 `~/.codex/config.toml` の project trust、`~/.pi/agent/trust.json`、
-`~/.pi/agent/sessions/` の既定セッションである。旧キー・旧記録は残す。
+`~/.pi/agent/sessions/` の既定セッション（下の階層に保存されたサブエージェントの子セッションを含む）
+である。旧キー・旧記録は残す。
 false / null / untrusted を許可に変換せず、Pi の session header の cwd 以外の会話本文も変えない。
+Pi のセッションフォルダの移行先は、直下のセッションの cwd で決める。子セッションの cwd は
+旧 root 配下のものだけを新パスに書き換え、旧 root の外（`/tmp` の作業ディレクトリや
+似た名前の別フォルダなど）を指す cwd は変えない。直下にセッションが無いフォルダは、
+旧 root 自体のフォルダを除いて対応を推測せずにコピーを見送り、`notices` に出す。
 Claude の記録は内容をそのままコピーする。Codex の履歴・セッション本文は移行しない。
 
 Claude の符号化名では子パスと似た名前の別フォルダを区別できない。

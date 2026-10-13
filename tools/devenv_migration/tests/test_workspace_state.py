@@ -177,6 +177,30 @@ def test_repeated_apply_is_noop_without_new_backup(home: Path, tmp_path: Path) -
             ".pi/agent/sessions/--workspaces-maatlog--/session.jsonl",
             '{"type":"session", "version":999, "cwd":"/workspaces/maatlog", "id":"future"}\n',
         ),
+        # A top-level session names its directory; '/workspaces-maatlog' encodes to the same name.
+        (
+            ".pi/agent/sessions/--workspaces-maatlog--/other.jsonl",
+            '{"type":"session", "version":3, "cwd":"/workspaces/maatlog/elsewhere", "id":"other"}\n',
+        ),
+        (
+            ".pi/agent/sessions/--workspaces-maatlog--/other.jsonl",
+            '{"type":"session", "version":3, "cwd":"/workspaces-maatlog", "id":"other"}\n',
+        ),
+        # Nested subagent sessions may use another cwd, but still need a supported header.
+        (".pi/agent/sessions/--workspaces-maatlog--/parent/run-0/session.jsonl", "not-json\n"),
+        (
+            ".pi/agent/sessions/--workspaces-maatlog--/parent/forks/future.jsonl",
+            '{"type":"session", "version":999, "cwd":"/tmp/work", "id":"future"}\n',
+        ),
+        (".pi/agent/sessions/--workspaces-maatlog--/parent/forks/no-cwd.jsonl", '{"type":"session", "id":"x"}\n'),
+        (
+            ".pi/agent/sessions/--workspaces-maatlog--/parent/forks/relative.jsonl",
+            '{"type":"session", "version":3, "cwd":"workspaces/maatlog", "id":"relative"}\n',
+        ),
+        (
+            ".pi/agent/sessions/--workspaces-maatlog--/parent/forks/dotdot.jsonl",
+            '{"type":"session", "version":3, "cwd":"/workspaces/maatlog/../elsewhere", "id":"dotdot"}\n',
+        ),
     ],
 )
 def test_invalid_input_stops_before_any_write(home: Path, tmp_path: Path, relative: str, text: str) -> None:
@@ -292,6 +316,97 @@ def test_pi_sibling_sessions_are_not_migrated(home: Path, tmp_path: Path) -> Non
     result = run(home, "apply", "--backup-dir", str(tmp_path / "backup"))
     assert result.returncode == 0, result.stdout
     assert not (home / ".pi/agent/sessions/--workspaces-agent-workspace-sibling--").exists()
+
+
+SESSIONS = ".pi/agent/sessions/"
+PI_BODY = '{"type":"message","content":"和文\\n' + OLD + ' remains"}\n{"type":"message","content":"二行目"}\n'
+# Header cwd before -> after apply. Only paths inside the old root move.
+PI_CWD = {
+    OLD: NEW,
+    CHILD: NEW + "/.claude/worktrees/notes",
+    OLD + "/.claude/worktrees/和文 notes": NEW + "/.claude/worktrees/和文 notes",
+    "/tmp/pi-subagent.x1/work": "/tmp/pi-subagent.x1/work",
+    OLD + "-sibling/repo": OLD + "-sibling/repo",
+}
+
+
+def pi_session(cwd: str, session_id: str, version: int | None) -> str:
+    header: dict[str, JsonValue] = {"type": "session", "id": session_id, "cwd": cwd}
+    if version is not None:
+        header["version"] = version
+    return json.dumps(header, ensure_ascii=False) + "\n" + PI_BODY
+
+
+def add_pi_subagent_sessions(home: Path, parent_version: int | None) -> dict[str, str]:
+    """Current Pi stores subagent sessions below the parent session; returns old -> new directory."""
+    root = SESSIONS + "--workspaces-maatlog--/"
+    put(home, root + "session.jsonl", pi_session(OLD, "parent", parent_version))
+    put(home, root + "parent/run-0/session.jsonl", pi_session(OLD + "/.claude/worktrees/和文 notes", "run", 3))
+    put(home, root + "parent/run-0/output.md", "子の出力\n" + OLD)
+    put(home, root + "parent/forks/same.jsonl", pi_session(OLD, "fork-same", 2))
+    put(home, root + "parent/forks/outside.jsonl", pi_session("/tmp/pi-subagent.x1/work", "fork-outside", 3))
+    put(home, root + "parent/run-1/a/b/session.jsonl", pi_session(OLD + "-sibling/repo", "deep-sibling", 1))
+    worktree = SESSIONS + "--workspaces-maatlog-.claude-worktrees-notes--/"
+    put(home, worktree + "session.jsonl", pi_session(CHILD, "worktree", 2))
+    put(home, worktree + "worktree/run-0/session.jsonl", pi_session("/tmp/pi-subagent.x1/work", "child", None))
+    return {
+        root: SESSIONS + "--workspaces-agent-workspace--/",
+        worktree: SESSIONS + "--workspaces-agent-workspace-.claude-worktrees-notes--/",
+    }
+
+
+@pytest.mark.parametrize("parent_version", [None, 2, 3])
+def test_pi_subagent_sessions_keep_their_own_cwd(home: Path, tmp_path: Path, parent_version: int | None) -> None:
+    # Regression (PR #640 H-1): nested subagent sessions with another cwd stopped plan and apply.
+    directories = add_pi_subagent_sessions(home, parent_version)
+    before = files(home)
+    result = run(home, "plan")
+    assert result.returncode == 0, result.stdout
+    assert files(home) == before
+    backup = tmp_path / "backup"
+    result = run(home, "apply", "--backup-dir", str(backup))
+    assert result.returncode == 0, result.stdout
+    applied = files(home)
+    old_sessions = {key: value for key, value in before.items() if key.startswith(SESSIONS)}
+    assert {key: applied[key] for key in old_sessions} == old_sessions
+    for old_dir, new_dir in directories.items():
+        copied = {key.removeprefix(new_dir): value for key, value in applied.items() if key.startswith(new_dir)}
+        originals = {key.removeprefix(old_dir): value for key, value in before.items() if key.startswith(old_dir)}
+        assert copied.keys() == originals.keys()
+        for name, original in originals.items():
+            if not name.endswith(".jsonl"):
+                assert copied[name] == original
+                continue
+            old_header, _, old_body = cast(bytes, original).partition(b"\n")
+            new_header, _, new_body = cast(bytes, copied[name]).partition(b"\n")
+            expected = json.loads(old_header)
+            expected["cwd"] = PI_CWD[expected["cwd"]]
+            assert json.loads(new_header) == expected
+            assert new_body == old_body
+    second = tmp_path / "second"
+    result = run(home, "apply", "--backup-dir", str(second))
+    assert result.returncode == 0, result.stdout
+    assert files(home) == applied
+    assert not second.exists()
+    result = run(home, "restore", "--backup-dir", str(backup), "--apply")
+    assert result.returncode == 0, result.stdout
+    assert files(home) == before
+
+
+def test_pi_directory_without_top_level_session_is_reported_not_copied(home: Path, tmp_path: Path) -> None:
+    # The destination comes from the top-level session, never from nested subagent sessions.
+    baseline = json_at_text(run(home, "plan").stdout)["notices"]
+    put(
+        home,
+        SESSIONS + "--workspaces-maatlog-orphan--/parent/run-0/session.jsonl",
+        pi_session(OLD + "/orphan", "child", 3),
+    )
+    result = run(home, "plan")
+    assert result.returncode == 0, result.stdout
+    assert len(cast(list[str], json_at_text(result.stdout)["notices"])) == len(cast(list[str], baseline)) + 1
+    result = run(home, "apply", "--backup-dir", str(tmp_path / "backup"))
+    assert result.returncode == 0, result.stdout
+    assert not (home / SESSIONS / "--workspaces-agent-workspace-orphan--").exists()
 
 
 @pytest.mark.parametrize("corruption", ["target", "backup", "manifest-fifo", "delete-original"])

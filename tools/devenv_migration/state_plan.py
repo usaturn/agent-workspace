@@ -111,6 +111,24 @@ def _pi_name(path: str) -> str:
     return "--" + re.sub(r"[/\\:]", "-", path.removeprefix("/")) + "--"
 
 
+def _pi_header(content: bytes) -> tuple[dict[str, JsonValue], str, bytes, bytes]:
+    header, separator, body = content.partition(b"\n")
+    data = object_json(header, "Pi session header")
+    cwd = data.get("cwd")
+    version = data.get("version", 1)
+    if (
+        data.get("type") != "session"
+        or not isinstance(data.get("id"), str)
+        or type(version) is not int
+        or version not in (1, 2, 3)
+        or not isinstance(cwd, str)
+        or not cwd.startswith("/")
+        or os.path.normpath(cwd) != cwd
+    ):
+        raise MigrationError("unsupported Pi session header")
+    return data, cwd, separator, body
+
+
 @dataclass
 class Change:
     relative: str
@@ -297,31 +315,27 @@ def build_plan(home: Path, old: str, new: str, project_paths: list[str]) -> Migr
             original = snapshot(item)
             if original is None or original[""] is not None:
                 raise MigrationError("Pi session records must be directories")
-            after = dict(original)
-            paths: set[str] = set()
-            for name, content in original.items():
-                if content is None or not name.endswith(".jsonl"):
-                    continue
-                header, separator, body = content.partition(b"\n")
-                data = object_json(header, "Pi session header")
-                cwd = data.get("cwd")
-                version = data.get("version", 1)
-                if (
-                    data.get("type") != "session"
-                    or not isinstance(data.get("id"), str)
-                    or type(version) is not int
-                    or version not in (1, 2, 3)
-                    or not isinstance(cwd, str)
-                    or item.name != _pi_name(cwd)
-                ):
-                    raise MigrationError("unsupported Pi session header / directory")
-                paths.add(cwd)
-                if _within(cwd, old):
-                    data["cwd"] = mapped(cwd)
-                    after[name] = json_bytes(data).rstrip(b"\n").replace(b"\n", b" ") + separator + body
+            headers = {
+                name: _pi_header(content)
+                for name, content in original.items()
+                if content is not None and name.endswith(".jsonl")
+            }
+            # Only top-level sessions name the directory; nested subagent sessions keep their own cwd.
+            paths = {cwd for name, (_, cwd, _, _) in headers.items() if "/" not in name}
+            if any(item.name != _pi_name(cwd) for cwd in paths):
+                raise MigrationError("unsupported Pi session header / directory")
             if len(paths) > 1:
                 raise MigrationError("multiple cwd paths in a Pi session directory")
             cwd = next(iter(paths), old if item.name == _pi_name(old) else "")
-            if _within(cwd, old):
-                add(f".pi/agent/sessions/{_pi_name(new + cwd[len(old) :])}", item, after)
+            if not cwd:
+                plan.notices.append(f"unmapped Pi session directory (no top-level session): {item.name}")
+                continue
+            if not _within(cwd, old):
+                continue
+            after = dict(original)
+            for name, (data, session_cwd, separator, body) in headers.items():
+                if _within(session_cwd, old):
+                    data["cwd"] = mapped(session_cwd)
+                    after[name] = json_bytes(data).rstrip(b"\n").replace(b"\n", b" ") + separator + body
+            add(f".pi/agent/sessions/{_pi_name(new + cwd[len(old) :])}", item, after)
     return plan
