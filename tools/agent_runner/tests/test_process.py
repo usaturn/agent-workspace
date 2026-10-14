@@ -563,16 +563,24 @@ def test_invalid_launch_arguments_return_safe_failure(tmp_path: Path, argv: tupl
 
 
 # /proc comm names are arbitrary bytes; decoding the whole stat record hides live children.
-def test_non_utf8_descendant_name_does_not_escape_tracking(tmp_path: Path) -> None:
+@pytest.mark.parametrize("startup_delay", [0.0, 0.6])
+def test_non_utf8_descendant_name_does_not_escape_tracking(tmp_path: Path, startup_delay: float) -> None:
     child_code = (
-        "import ctypes,os,time; os.setsid(); "
+        f"import ctypes,os,time; time.sleep({startup_delay}); os.setsid(); "
         "ctypes.CDLL(None).prctl(15, b'\\xff ) child', 0, 0, 0); "
         "open('child.pid','w').write(str(os.getpid())); time.sleep(60)"
     )
-    code = (
-        f"import os,subprocess,sys,time; subprocess.Popen([sys.executable,'-u','-c',{child_code!r}]); time.sleep(0.3)"
-    )
-    result = run(tmp_path, launch(code), deadline=1)
+    # A fixed sleep lets the leader exit before a slow child has initialized.
+    # Wait for the named child before giving the tracker its observation window.
+    code = f"""import subprocess, sys, time
+from pathlib import Path
+subprocess.Popen([sys.executable, '-u', '-c', {child_code!r}])
+pid_file = Path('child.pid')
+while not pid_file.exists() or not pid_file.read_text().strip():
+    time.sleep(0.01)
+time.sleep(0.3)
+"""
+    result = run(tmp_path, launch(code))
     pid = int((tmp_path / "child.pid").read_text())
     try:
         assert result.state is None

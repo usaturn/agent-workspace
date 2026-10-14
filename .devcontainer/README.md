@@ -14,6 +14,159 @@ root で `setup`（MaatLog では、clone の locked な依存を使った Playw
 `.devcontainer/` を変更した場合は Dev Containers: Rebuild Container を実行する。
 Herdr の復元手順は `.devcontainer/docs/herdr-session-cwd-restore.md` を参照する。
 
+## ワークスペースの名前と状態の移行（#630）
+
+旧 `usaturn/maatlog-poc` / `/workspaces/maatlog` から
+`usaturn/agent-workspace` / `/workspaces/agent-workspace` へ切り替える。
+GitHub のリネーム、ホストのフォルダ移動、コンテナ再構築、状態移行の実行、
+旧 Wabun 開発環境のアーカイブは**利用者が行う**。エージェントは実 HOME を変更しない。
+実装 PR は、以下の人の受け入れ確認まで Draft のままにする。
+
+### 1. 移行前の確認と dry-run
+
+- 全てのコーディングエージェントを終了し、記憶・設定・セッションへの書き込みを止める。
+  migration の lock は移行コマンド同士の排他であり、生きたエージェントを停止する機能ではない。
+- main と登録された clone の `git status --porcelain` / `git worktree list` を確認し、
+  作業中の worktree や未保存の成果物を記録する。他者の worktree を消さない。
+- この PR の feature worktree の root で、Python 3.14 以上を使って次を実行する。
+  依存は `tools/devenv` の既存 lock を使う。`plan` は HOME とバックアップに書かず、
+  内容ではなく変更するパスと未対応の候補を JSON で表示する。
+
+```bash
+uv run --project tools/devenv --locked python -m tools.devenv_migration.workspace_state plan
+```
+
+対象は標準配置の `~/.claude/projects/`（記憶・記録）、`~/.claude.json` の projects、
+`~/.codex/config.toml` の project trust、`~/.pi/agent/trust.json`、
+`~/.pi/agent/sessions/` の既定セッション（下の階層に保存されたサブエージェントの子セッションを含む）
+である。旧キー・旧記録は残す。
+false / null / untrusted を許可に変換せず、Pi の session header の cwd 以外の会話本文も変えない。
+Pi のセッションフォルダの移行先は、直下のセッションの cwd で決める。子セッションの cwd は
+旧 root 配下のものだけを新パスに書き換え、旧 root の外（`/tmp` の作業ディレクトリや
+似た名前の別フォルダなど）を指す cwd は変えない。直下にセッションが無いフォルダは、
+旧 root 自体のフォルダを除いて対応を推測せずにコピーを見送り、`notices` に出す。
+Claude の記録は内容をそのままコピーする。Codex の履歴・セッション本文は移行しない。
+
+Claude の符号化名では子パスと似た名前の別フォルダを区別できない。
+root と設定から対応が確認できた子パスだけをコピーし、不明な候補は `notices` に出す。
+元のパスが確認できた候補だけ、次のように指定して plan をやり直す。
+似た名前の別リポジトリを旧 root 配下だと推測して指定しない。
+
+```bash
+uv run --project tools/devenv --locked python -m tools.devenv_migration.workspace_state plan \
+  --project-path /workspaces/maatlog/.claude/worktrees/example
+```
+
+`--old-root` / `--new-root` も明示できる。正規化された絶対 Linux パスを使う。
+同一・包含関係・符号化の衝突・symlink・special file・異なる移行先・不正な設定では停止する。
+Codex の inline `projects = {...}` など、元の本文を保持した追記ができない TOML も停止する。
+この場合はバックアップを取って利用者が通常の `[projects."..."]` 形式に直してからやり直す。
+
+カスタム `CLAUDE_CONFIG_DIR` / `CODEX_HOME` / `PI_CODING_AGENT_DIR` /
+`PI_CODING_AGENT_SESSION_DIR` は自動対応しない。設定ファイルや CLI の sessionDir / memory
+保存先の変更は環境変数だけでは検知できないため、利用者が別途確認する。
+標準配置の成功をカスタム配置の移行成功とは扱わない。
+
+### 2. 結果確認後の適用とバックアップ
+
+dry-run のパスと notices を確認し、必要な project-path があれば apply にも同じ引数を渡す。
+新しい絶対パスのバックアップ先を指定する。既存のバックアップは上書きしない。
+バックアップはエージェントの状態ディレクトリの外に置き、以下の実パスを控える。
+
+```bash
+BACKUP="${HOME:?}/agent-workspace-state-backup-$(date -u +%Y%m%dT%H%M%SZ)"
+printf '%s\n' "$BACKUP"
+uv run --project tools/devenv --locked python -m tools.devenv_migration.workspace_state apply \
+  --backup-dir "$BACKUP"
+```
+
+バックアップ directory は 0700、ファイルは 0600。変更する元ファイル・コピー元の記録と
+復元用の `manifest.json` を保存する。**認証設定や会話を含み得るため、commit・Issue・PR・
+共有ログへ添付しない**。apply の JSON は内容を表示しない。同じ状態への再適用は no-op。
+途中失敗ではバックアップを残し、成功とは表示しない。原因を解消するまで繰り返さない。
+
+### 3. リネームと登録値の切替（人の操作）
+
+1. GitHub の Settings でリポジトリを `agent-workspace` にリネームする。新しいリポジトリを
+   作らず、Issue・PR の履歴を引き継ぐ。旧 URL は履歴の参照に使えるが、origin は新名へ更新する。
+2. コンテナと Herdr の利用を止め、ホストのワークスペースのフォルダを変更する。
+   Dev Container を開き直し、必要な再構築を人が行う。コンテナ内の root が
+   `/workspaces/agent-workspace` になったことを確認する。
+3. main worktree と各 clone の既存 linked worktree は、移動前の絶対パスを `.git` に持つ
+   場合がある。各リポジトリの main checkout から、所有者が移動後の各 worktree を指定して
+   `git worktree repair <移動後のworktreeパス>` を行い、一覧と接続を確かめる。
+   登録されたアプリの origin は変えない。
+4. ワークスペースの origin を利用者が更新する。
+
+```bash
+git remote set-url origin https://github.com/usaturn/agent-workspace.git
+git remote get-url origin
+```
+
+`projects.toml` の `[workspace].repo` と origin は同じタイミングで切り替える。
+**この PR をリネーム前の main に取り込むと、旧 origin が一覧に一致せず routing が止まる**。
+切替中は通常のエージェント作業を再開せず、人の確認だけを行う。
+main に取り込む前の確認には、移動・repair 済みの feature worktree にある候補の registry を
+明示する（`CANDIDATE_ROOT` は利用者が実在する root に設定する）。
+
+```bash
+uv run --project tools/devenv --locked python -m tools.workspace \
+  --registry "${CANDIDATE_ROOT:?}/projects.toml" which /workspaces/agent-workspace
+```
+
+結果が workspace と新 repo / main checkout を示すこと、Claude Code の記憶・trust、
+Codex の trust、Pi の trust と既存セッションが新パスから使えることを人が確認する。
+実施者・日時・dry-run のパス・実行結果・未対応の配置を #630 / PR に記録する。
+バックアップや会話の内容は投稿しない。
+
+確認後の Ready 化と PR のマージは利用者が判断する。マージ後、main worktree を新 origin/main
+の detached HEAD に更新し、通常の `python -m tools.workspace which .` と
+`./scripts/ci/verify-devenv.sh` を確認してからエージェント作業を再開する。
+この手順は、コードのテスト成功と人の実環境の確認を別々に記録する。
+
+### 4. 元に戻す場合
+
+移行後に新しい記憶・trust・設定を書いた場合、restore は全件の変更後 hash の不一致で止まり、
+一部だけを戻さない。新しい成果を別に保存して内容を比較し、無条件上書きや手動削除で
+確認を省略しない。次は、同じ HOME の復元 manifest を使う dry-run と明示適用である。
+実際に控えたバックアップの絶対パスを `BACKUP` に設定する。
+
+```bash
+uv run --project tools/devenv --locked python -m tools.devenv_migration.workspace_state restore \
+  --backup-dir "${BACKUP:?}"
+uv run --project tools/devenv --locked python -m tools.devenv_migration.workspace_state restore \
+  --backup-dir "${BACKUP:?}" --apply
+```
+
+元ファイルの bytes と mode を戻し、この移行で追加した記録ディレクトリだけを消す。
+旧記録は apply でも残してある。途中失敗からの復元も、未変更 / 適用済みの hash を確認する。
+バックアップの破損、異なる HOME、許可範囲外の manifest、symlink / special file では停止する。
+ホストのフォルダ名・GitHub 名・origin・registry の切替はこの CLI では戻さない。
+それらを戻す場合も人が順序を確認し、origin と registry を揃える。
+
+### 5. 旧 Wabun 開発環境の Issue 整理
+
+2026-10-13 の読み取りでは、下記の旧 Issue はすべて open。操作済みではない。
+旧 `usaturn/wabun-rst-ulint-poc` はこの workspace の一覧に登録していないので、
+この run は transfer / close / 公開側への再起票を実行しない。人が以下の推奨案を確認し、
+対応先の URL と元 Issue の扱いを #630 に残してからアーカイブする。
+
+| 旧 Issue | 推奨する扱い | 理由 |
+| --- | --- | --- |
+| [#58](https://github.com/usaturn/wabun-rst-ulint-poc/issues/58) | 開発環境へ transfer し、現行レビュー運用との差分を整理 | 収束・採否・終了条件は共通の運用課題。既存実装だけで全件解決とは扱わない |
+| [#59](https://github.com/usaturn/wabun-rst-ulint-poc/issues/59) | 開発環境へ transfer し、CI 再開時の課題として保持 | CI の gitleaks 不在と料金停止は移行だけでは解消しない |
+| [#60](https://github.com/usaturn/wabun-rst-ulint-poc/issues/60) | 現行 pr-review の許可と照合し、残差は transfer | 旧設定と現行設定の違いを確かめず一括 close しない |
+| [#61](https://github.com/usaturn/wabun-rst-ulint-poc/issues/61) | 共通 repository-ownership の既知の制約として transfer | #629 の pre-push scan は入ったが、旧 Issue の全条件の解決は未確認 |
+| [#62](https://github.com/usaturn/wabun-rst-ulint-poc/issues/62) | #627 の一覧・origin による所属判定を示し、旧表の置換として close を判断 | パス一覧の注記を追加する旧案ではなく、現在の所属判定へ切り替えた |
+| [#64](https://github.com/usaturn/wabun-rst-ulint-poc/issues/64) | #623・#629 の統合記録と採否を示し、環境の写しの維持を終了すると記録 | 旧環境へ全機能を移植したという完了記録にはしない |
+| [#23](https://github.com/usaturn/wabun-rst-ulint-poc/issues/23) | `usaturn/wabun-rst-ulint` へ元本文と出典付きで再起票 | アプリの密集入力の性能問題。private から public へ transfer できない |
+| [#29](https://github.com/usaturn/wabun-rst-ulint-poc/issues/29) | `usaturn/wabun-rst-ulint` へ元本文と出典付きで再起票 | アプリの split guard の follow-up。既存公開 Issue との重複を再確認する |
+
+同日時点で公開側の全 Issue を読んだ範囲では #23・#29 に対応する Issue は無い。
+再起票の直前に全ページを再確認し、既存の対応先があれば再利用する。
+transfer 先は GitHub リネーム後の `usaturn/agent-workspace`。
+アーカイブは全ての処理とリンクの記録を終えた後に利用者が行う。
+
 ## uv の Python 実行環境（#561）
 
 通常の開発・検証では、uv で使う・入れる Python を **3.14 以上**に揃える。
@@ -996,7 +1149,7 @@ v1.14.3 の隔離検証では、自動探索と同じ絶対パスに解決され
 
 ##### 検証範囲
 
-[隔離検証 #409](https://github.com/usaturn/maatlog-poc/issues/409#issuecomment-5773449902)では、
+[隔離検証 #409](https://github.com/usaturn/agent-workspace/issues/409#issuecomment-5773449902)では、
 pi-superagents 1.14.3 / Pi loader 0.85.1 / Superpowers 6.4.1 について、
 旧エントリあり・なしと `includeProject` true・false の4条件で、
 `using-superpowers`、`brainstorming`、`writing-plans`、
