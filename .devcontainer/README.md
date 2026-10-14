@@ -94,8 +94,12 @@ uv run --project tools/devenv --locked python -m tools.devenv_migration.workspac
    `/workspaces/agent-workspace` になったことを確認する。
 3. main worktree と各 clone の既存 linked worktree は、移動前の絶対パスを `.git` に持つ
    場合がある。各リポジトリの main checkout から、所有者が移動後の各 worktree を指定して
-   `git worktree repair <移動後のworktreeパス>` を行い、一覧と接続を確かめる。
-   登録されたアプリの origin は変えない。
+   `git worktree repair <移動後のworktreeパス>` を個別に行い、一覧と両方向の接続を確かめる。
+   実行前に、移動先の `.git`、管理側 `.git/worktrees/<管理名>/gitdir`、`commondir` の対応と、
+   対象 run の所有・停止を照合する。HEAD と tracked/untracked/ignored の内容・モード・symlink を
+   前後で比較し、dirty な資源も失わないことを確認する。登録されたアプリの origin は変えない。
+   **`prunable` は登録パスに接続できないという情報であり、本体の消失や削除許可の証明ではない。**
+   移動先に本体が残る場合も表示されるため、repair 前に一括 `git worktree prune` をしない。
 4. ワークスペースの origin を利用者が更新する。
 
 ```bash
@@ -123,6 +127,52 @@ Codex の trust、Pi の trust と既存セッションが新パスから使え�
 の detached HEAD に更新し、通常の `python -m tools.workspace which .` と
 `./scripts/ci/verify-devenv.sh` を確認してからエージェント作業を再開する。
 この手順は、コードのテスト成功と人の実環境の確認を別々に記録する。
+
+### worktree 接続の受け入れと通常の復旧
+
+リネーム後だけでなく、role/fix-check の入口が `category=environment` と `checkout_audit` を返した場合も、
+全登録の接続を確認する。`unavailable_before` は開始前からの監査不能、`unavailable_after` は実行中の
+監査不能、`content_changed` は内容の変化を示す。いずれも worker が変更したという帰属ではない。
+`locked`/`prunable` は観測した登録の情報であり、ロック理由や Git stderr は出力しない。
+
+- 本体が移動済みなら、上の所有・停止・metadata 照合と資源保全を行って個別に repair する。
+- 親ディレクトリが消失していても Git 登録が残る場合は、回収済みとはしない。loop は残存登録を
+  `retained` として報告する。保存済み run/result と実プロセスの停止、登録と所有資源の対応を確認し、
+  所有者が対象パスだけの回収を判断する。ディレクトリ不在や `prunable` だけを根拠に削除しない。
+- locked、権限不足、壊れた gitdir、未知の所有、別 run の登録は保護する。監査範囲や sandbox を
+  狭めて進めず、照合できない対象は残存パスと理由を記録する。
+
+復旧後の**新しい snapshot**で、監査対象の repository の全 checkout を読み取れることを確認する。
+診断を実行する場所と監査対象は別に指定する。診断は、ワークスペースの checkout の root
+（`tools/devenv` と `tools/agent_runner` がある場所）で実行する。main に取り込む前は、この手順を含む
+候補の feature worktree の root を使う。アプリの root には `tools/devenv` が無いため、そこでは実行できない。
+監査対象は、`category=environment` を返した role/fix-check の依頼に指定した `repository`
+（アプリなら登録された clone）である。利用者がその絶対パスをシェル変数 `TARGET_REPOSITORY` に設定する。
+ワークスペース自身を確かめる場合も、その checkout の絶対パスを設定する。コマンドはこのパスを
+引用して 1 つの引数で渡すので、空白や改行を含むパスもそのまま使える。
+実環境の接続修復・回収はこの診断コマンドでは行わない。
+
+```bash
+uv run --project tools/devenv --locked python - "${TARGET_REPOSITORY:?}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+from tools.agent_runner.workspace import CheckoutAuditError, require_auditable_checkouts
+
+try:
+    snapshot = require_auditable_checkouts(Path(sys.argv[1]))
+except CheckoutAuditError as error:
+    print(json.dumps({"category": "environment", "checkout_audit": [item.model_dump() for item in error.findings]},
+                     ensure_ascii=False))
+    raise SystemExit(1)
+print(json.dumps({"auditable_checkouts": len(snapshot)}))
+PY
+```
+
+成功した場合だけ、新しい run で role/fix-check を再実行する。開始時に監査不能だった古い run の
+警告は、途中で接続が回復しても無変更として追認せず、停止記録や消費済みのレビュー予約を上書きしない。
+汎用 runner の子の成功と監査警告は別であり、厳格な受け取り入口は監査不能も拒否する。
 
 ### 4. 元に戻す場合
 
