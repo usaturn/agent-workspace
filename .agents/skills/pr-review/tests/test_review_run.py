@@ -341,9 +341,10 @@ ISSUE_42 = {"body": "受け入れ条件\n第二行", "comments": [{"body": "承�
         ("関連 #77\n", (REPOSITORY, "77"), "not JSON"),
         ("関連 #77\n", (REPOSITORY, "77"), {"body": 5, "comments": []}),
         ("関連 #77\n", (REPOSITORY, "77"), {"body": "本文だけ"}),
+        ("関連 #77\n", (REPOSITORY, "77"), {"comments": []}),
         ("関連 #77\n", (REPOSITORY, "77"), ["not", "an", "object"]),
     ],
-    ids=["color", "inaccessible-url", "not-json", "body-type", "comments-missing", "not-object"],
+    ids=["color", "inaccessible-url", "not-json", "body-type", "comments-missing", "body-missing", "not-object"],
 )
 def test_parent_requirements_unavailable_issue_does_not_abort(
     monkeypatch: pytest.MonkeyPatch, addition: str, failing: tuple[str, str], answer: Any
@@ -387,11 +388,21 @@ def test_parent_requirements_empty_nullable_bodies(monkeypatch: pytest.MonkeyPat
         "not JSON",
         ["not", "an", "object"],
         {"body": 5, "closingIssuesReferences": []},
+        {"closingIssuesReferences": []},
         {"body": "本文"},
         {"body": "本文", "closingIssuesReferences": [{"url": "https://example.com/issues/1"}]},
         {"body": "本文", "closingIssuesReferences": ["not an object"]},
     ],
-    ids=["api", "not-json", "not-object", "body-type", "closing-missing", "closing-url", "closing-entry"],
+    ids=[
+        "api",
+        "not-json",
+        "not-object",
+        "body-type",
+        "body-missing",
+        "closing-missing",
+        "closing-url",
+        "closing-entry",
+    ],
 )
 def test_parent_requirements_required_pr_failure_still_aborts(monkeypatch: pytest.MonkeyPatch, pr: Any) -> None:
     github, _calls = fake_requirements_gh(pr, {})

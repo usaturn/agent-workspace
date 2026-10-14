@@ -613,7 +613,9 @@ def with_text_body(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
     document = cast(dict[str, Any], value)
-    if document.get("body") is None:
+    if "body" not in document:
+        return None
+    if document["body"] is None:
         document["body"] = ""
     return document if isinstance(document["body"], str) else None
 
