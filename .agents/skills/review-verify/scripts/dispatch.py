@@ -37,7 +37,7 @@ from tools.agent_runner import (  # noqa: E402
 )
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
 from tools.agent_runner.config import validate_config  # noqa: E402
-from tools.agent_runner.models import BatchResult  # noqa: E402
+from tools.agent_runner.models import BatchResult, CheckoutAudit  # noqa: E402
 from tools.agent_runner.workspace import (  # noqa: E402
     CheckoutAuditError,
     WorkspaceError,
@@ -381,8 +381,14 @@ def check_batch(batch: Mapping[str, Any]) -> None:
     attempts = [attempt for result in batch["results"] for attempt in result["attempts"]]
     if not attempts or not all(attempt.get("stop_confirmed") is True for attempt in attempts):
         raise AcceptError("an attempt did not confirm its stop")
-    diagnostics = batch.get("checkout_audit", [])
-    if any(item.get("kind") in {"unavailable_before", "unavailable_after"} for item in diagnostics):
+    raw_diagnostics = batch.get("checkout_audit", [])
+    if not isinstance(raw_diagnostics, list):
+        raise AcceptError("invalid checkout audit diagnostics")
+    try:
+        diagnostics = [CheckoutAudit.model_validate(item) for item in cast(list[object], raw_diagnostics)]
+    except ValidationError:
+        raise AcceptError("invalid checkout audit diagnostics") from None
+    if any(item.kind in {"unavailable_before", "unavailable_after"} for item in diagnostics):
         raise AcceptError("a checkout registered before the run cannot be audited; see batch.checkout_audit")
     if diagnostics or batch.get("outside_changes"):
         raise AcceptError("a checkout registered before the run was changed")

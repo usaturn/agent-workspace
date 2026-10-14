@@ -693,6 +693,18 @@ def test_dispatch_main_exits_1_and_names_outside_changes(
     assert line["outside_changes"]
 
 
+@pytest.mark.parametrize("diagnostics", [None, "unavailable", {}, [None]])
+def test_accept_rejects_malformed_checkout_diagnostics(
+    dispatch: Any, scenario: Scenario, tmp_path: Path, diagnostics: object
+) -> None:
+    run_dir = run_external(dispatch, scenario, tmp_path, scenario.payload())
+    saved = json.loads((run_dir / "dispatch.json").read_text())
+    saved["batch"]["checkout_audit"] = diagnostics
+    (run_dir / "dispatch.json").write_text(json.dumps(saved))
+    assert accept(dispatch, run_dir) == 1
+    assert written(scenario.review_dir) == []
+
+
 def test_accept_rejects_an_unconfirmed_stop(dispatch: Any, scenario: Scenario, tmp_path: Path) -> None:
     run_dir = run_external(dispatch, scenario, tmp_path, scenario.payload())
     saved = json.loads((run_dir / "dispatch.json").read_text(encoding="utf-8"))

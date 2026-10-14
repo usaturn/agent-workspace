@@ -158,6 +158,38 @@ def test_audit_reports_disappeared_checkout(repository: Path, tmp_path: Path) ->
     assert changed_checkouts(before) == [str(external)]
 
 
+def test_repair_of_moved_main_and_linked_worktree_preserves_all_resources(repository: Path, tmp_path: Path) -> None:
+    old_parent = tmp_path / "旧 root"
+    external = create_worktree(repository, "HEAD", old_parent / "checkout\n日本語")
+    (external / "tracked.txt").write_text("dirty tracked")
+    (external / "tracked.txt").chmod(0o751)
+    (external / "untracked.txt").write_text("untracked content")
+    (external / "ignored").mkdir()
+    (external / "ignored" / "resource").write_text("ignored content")
+    (external / "link").symlink_to("untracked.txt")
+    head = git(repository, "rev-parse", "HEAD")
+    moved_repository = tmp_path / "new-repository"
+    repository.rename(moved_repository)
+    moved_parent = tmp_path / "new-root"
+    old_parent.rename(moved_parent)
+    moved = moved_parent / external.name
+    before = snapshot_checkouts(moved_repository)
+    assert workspace.audit_checkouts(before)[0].kind == "unavailable_before"
+    assert before[str(external)] is None
+    git(moved_repository, "worktree", "repair", str(moved))
+    assert git(moved, "rev-parse", "HEAD") == head
+    assert git(moved, "rev-parse", "--git-common-dir") == str(moved_repository / ".git")
+    assert (moved / "tracked.txt").read_text() == "dirty tracked"
+    assert (moved / "tracked.txt").stat().st_mode & 0o777 == 0o751
+    assert (moved / "untracked.txt").read_text() == "untracked content"
+    assert (moved / "ignored" / "resource").read_text() == "ignored content"
+    assert os.readlink(moved / "link") == "untracked.txt"
+    fresh = workspace.require_auditable_checkouts(moved_repository)
+    assert set(fresh) == {str(moved_repository), str(moved)}
+    assert workspace.audit_checkouts(fresh) == []
+    assert changed_checkouts(before) == [str(external)]
+
+
 def test_audit_does_not_follow_untracked_symlink(repository: Path, tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.write_text("before")
