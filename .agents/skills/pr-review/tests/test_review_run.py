@@ -266,12 +266,14 @@ def test_parent_preparation_collects_pr_and_referenced_issues(
         if argv[:3] == ["gh", "pr", "view"]:
             return json.dumps(
                 {
-                    "body": "Closes #42\n日本語",
+                    "body": "Closes #42\n日本語\n背景色は `#999999` にする",
                     "closingIssuesReferences": [{"number": 42, "url": f"https://github.com/{REPOSITORY}/issues/42"}],
                 }
             )
         if argv[:4] == ["gh", "issue", "view", "42"]:
             return json.dumps({"body": "実入力の条件\n第二行", "comments": [{"body": "承認済み"}]})
+        if argv[:4] == ["gh", "issue", "view", "999999"]:
+            raise review_run.workspace.WorkspaceError("gh failed: GraphQL: Could not resolve to an issue")
         raise AssertionError(argv)
 
     monkeypatch.setattr(review_run, "command", github)
@@ -290,9 +292,112 @@ def test_parent_preparation_collects_pr_and_referenced_issues(
     )
     descriptor = review_run.prepare_parent(args)
     snapshot = json.loads(Path(descriptor["path"]).read_text())
-    assert snapshot["requirements"]["pr"]["body"] == "Closes #42\n日本語"
+    assert snapshot["requirements"]["pr"]["body"] == "Closes #42\n日本語\n背景色は `#999999` にする"
     assert snapshot["requirements"]["issues"][0]["body"] == "実入力の条件\n第二行"
     assert snapshot["requirements"]["issues"][0]["repository"] == REPOSITORY
+    # 色の #数字 は Issue として読めない。親準備は止めず、理由付きの未取得として子へ渡す
+    assert [(item["repository"], item["number"]) for item in snapshot["requirements"]["unavailable"]] == [
+        (REPOSITORY, 999999)
+    ]
+
+
+def fake_requirements_gh(pr: Any, issues: dict[tuple[str, str], Any]) -> tuple[Any, list[list[str]]]:
+    """parent_requirements の gh。値が例外なら送出し、文字列ならそのまま、それ以外は JSON にして返す。"""
+    calls: list[list[str]] = []
+
+    def answer(value: Any) -> str:
+        if isinstance(value, Exception):
+            raise value
+        return value if isinstance(value, str) else json.dumps(value)
+
+    def github(argv: list[str]) -> str:
+        calls.append(argv)
+        if argv[:3] == ["gh", "pr", "view"]:
+            return answer(pr)
+        if argv[:3] == ["gh", "issue", "view"]:
+            return answer(issues[(argv[argv.index("--repo") + 1], argv[3])])
+        raise AssertionError(argv)
+
+    return github, calls
+
+
+ACCEPTED_BODY = "日本語の説明\n複数行の本文\nCloses #42\nother/repo#333333 は別リポジトリの裸参照\n"
+ISSUE_42 = {"body": "受け入れ条件\n第二行", "comments": [{"body": "承認済み"}]}
+
+
+@pytest.mark.parametrize(
+    ("addition", "failing", "answer"),
+    [
+        (
+            "背景色は `#333333` にする\n",
+            (REPOSITORY, "333333"),
+            review_run.workspace.WorkspaceError("gh failed: GraphQL: Could not resolve (token ghp_secretvalue)"),
+        ),
+        (
+            "参照: https://github.com/usaturn/private-nonexistent-repo/issues/1\n",
+            ("usaturn/private-nonexistent-repo", "1"),
+            review_run.workspace.WorkspaceError("gh failed: GraphQL: Could not resolve to a Repository"),
+        ),
+        ("関連 #77\n", (REPOSITORY, "77"), "not JSON"),
+        ("関連 #77\n", (REPOSITORY, "77"), {"body": 5, "comments": []}),
+        ("関連 #77\n", (REPOSITORY, "77"), {"body": "本文だけ"}),
+        ("関連 #77\n", (REPOSITORY, "77"), ["not", "an", "object"]),
+    ],
+    ids=["color", "inaccessible-url", "not-json", "body-type", "comments-missing", "not-object"],
+)
+def test_parent_requirements_unavailable_issue_does_not_abort(
+    monkeypatch: pytest.MonkeyPatch, addition: str, failing: tuple[str, str], answer: Any
+) -> None:
+    github, calls = fake_requirements_gh(
+        {"body": ACCEPTED_BODY + addition, "closingIssuesReferences": []},
+        {(REPOSITORY, "42"): ISSUE_42, failing: answer},
+    )
+    monkeypatch.setattr(review_run, "command", github)
+    requirements = review_run.parent_requirements(f"https://github.com/{REPOSITORY}/pull/7", REPOSITORY, 7)
+    assert requirements["pr"]["body"] == ACCEPTED_BODY + addition
+    assert requirements["issues"] == [{"repository": REPOSITORY, "number": 42, **ISSUE_42}]
+    [unavailable] = requirements["unavailable"]
+    assert (unavailable["repository"], str(unavailable["number"])) == failing
+    assert isinstance(unavailable["reason"], str) and unavailable["reason"]
+    # gh の出力は理由に写さない（秘密値が混ざりうる）
+    assert "ghp_secretvalue" not in json.dumps(requirements)
+    # 別リポジトリの裸参照 owner/repo#N は取得しない
+    assert sorted(call[3] for call in calls if call[:3] == ["gh", "issue", "view"]) == sorted(["42", failing[1]])
+
+
+def test_parent_requirements_empty_nullable_bodies(monkeypatch: pytest.MonkeyPatch) -> None:
+    closing = [{"number": 42, "url": f"https://github.com/{REPOSITORY}/issues/42"}]
+    github, _calls = fake_requirements_gh(
+        {"body": None, "closingIssuesReferences": closing},
+        {(REPOSITORY, "42"): {"body": None, "comments": [{"body": "コメント"}]}},
+    )
+    monkeypatch.setattr(review_run, "command", github)
+    requirements = review_run.parent_requirements(f"https://github.com/{REPOSITORY}/pull/7", REPOSITORY, 7)
+    assert requirements["pr"] == {"body": "", "closingIssuesReferences": closing}
+    assert requirements["issues"] == [
+        {"repository": REPOSITORY, "number": 42, "body": "", "comments": [{"body": "コメント"}]}
+    ]
+    assert requirements["unavailable"] == []
+
+
+@pytest.mark.parametrize(
+    "pr",
+    [
+        review_run.workspace.WorkspaceError("gh failed: API unavailable"),
+        "not JSON",
+        ["not", "an", "object"],
+        {"body": 5, "closingIssuesReferences": []},
+        {"body": "本文"},
+        {"body": "本文", "closingIssuesReferences": [{"url": "https://example.com/issues/1"}]},
+        {"body": "本文", "closingIssuesReferences": ["not an object"]},
+    ],
+    ids=["api", "not-json", "not-object", "body-type", "closing-missing", "closing-url", "closing-entry"],
+)
+def test_parent_requirements_required_pr_failure_still_aborts(monkeypatch: pytest.MonkeyPatch, pr: Any) -> None:
+    github, _calls = fake_requirements_gh(pr, {})
+    monkeypatch.setattr(review_run, "command", github)
+    with pytest.raises(review_run.FAILURES):
+        review_run.parent_requirements(f"https://github.com/{REPOSITORY}/pull/7", REPOSITORY, 7)
 
 
 def test_staged_git_tree_does_not_pollute_runtime_sensitive_cleanup(

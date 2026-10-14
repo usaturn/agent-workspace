@@ -23,7 +23,7 @@ helperの実行にはpydanticを持つ既存の `tools/devenv` projectを使用�
 
 DSH 標準 headless の場合、runner は Linux Dev Container の bubblewrap で、隔離 HOME/TMPDIR と controller が確定した対象 PR の正式保存先・通常ファイルの保存ロックだけを追加許可する。共有 `.git` 全体は許可しない。uv の cache/仮想環境は隔離 HOME 内に固定され、request/state/patch は bash から読み取り可能なまま保護される。モデルは自身の DSH_SESSION_ID/cwd に結び付いた v4 session の request/assistant 記録から helper が確定し、complete 前にも再照合する。Git 操作は専用 clone 内で行う。`--source-root` / 指定 commit も共有 Git metadata を書き換えず専用 clone に取得する。保存名は provider ごとに分離する。CLI 版など観測できない値は unknown。
 
-`loop.py review` は共通 `prepare-parent` で PR metadata、PR/参照 Issue の本文・コメント、判断の記録、固定 HEAD/base/指定 commit の Git bundle を取得する。`Request.prompt` 末尾の JSON に `parent_pr_data: {path, sha256}` を置き、子は snapshot/bundle の digest と対象を照合する。GitHub token は子へ渡さず、子の prepare/complete は GitHub API・remote fetch を呼ばない。snapshot は読み取り専用、存在するパスだけでは受理しない。認証値は保存しない。
+`loop.py review` は共通 `prepare-parent` で PR metadata、PR/参照 Issue の本文・コメント、判断の記録、固定 HEAD/base/指定 commit の Git bundle を取得する。対象 PR 自身の取得失敗は止めるが、参照 Issue の取得・形の失敗では止めず、理由付きの未取得として渡す。`Request.prompt` 末尾の JSON に `parent_pr_data: {path, sha256}` を置き、子は snapshot/bundle の digest と対象を照合する。GitHub token は子へ渡さず、子の prepare/complete は GitHub API・remote fetch を呼ばない。snapshot は読み取り専用、存在するパスだけでは受理しない。認証値は保存しない。
 
 通常 runner の caller も、認証済み親で次を呼び、返された descriptor を依頼の末尾 JSON の `parent_pr_data` に入れる。必要な正式保存先・保存ロックを起動前に許可し、DSH の env へ GitHub token を追加しない。loop はこの準備を自動で行う。権限拒否・認証不足を別 HOME/cache/cwd やフルアクセスで回避しない。
 
@@ -49,7 +49,7 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python "$RUN_HELPER" prepare 
 
 Codex/DSH標準headlessはmodel-nameを省き、Piも現在envから読むときは省く。通常headならreview-commitを省く。非runnerならrequestを省く。source-rootやrecords-commentsも省略できる。既存の `pr_review_workspace.py create --target` / legacy呼び方は他callerの互換のため残すが、このskillの別手順にはしない。
 
-成功はexit0・`status: prepared`。DSH は取得済み bundle を private clone に読み、PR/Issue の要件を返された `requirements.pr` / `requirements.issues` から読む。raw snapshot の comments や他モデルの成果を読まない。返されたstate_file / worktree / draft / findings_draft / previous_review / destination / reviewer / reviewed_head / pr_head / base / records / diff_commandをそのまま使う。モデル名・パス・対象を作り直さない。prepareはresolve、origin/commit object照合、PR head fetch、API head照合、fresh detached worktree、destination snapshot、merge-base、v2候補scaffoldを作る。merge-base用のbase fetchは、そのfresh worktreeの専用refに固定し、共有の追跡ref・tag・FETCH_HEADを更新しない。専用refは既存helperのworktree cleanupで一緒に消える。
+成功はexit0・`status: prepared`。DSH は取得済み bundle を private clone に読み、PR/Issue の要件を返された `requirements.pr` / `requirements.issues` から読む。親が取得できなかった参照 Issue は `requirements.unavailable`（repository・number・reason）にあり、coverage の declined に書く。raw snapshot の comments や他モデルの成果を読まない。返されたstate_file / worktree / draft / findings_draft / previous_review / destination / reviewer / reviewed_head / pr_head / base / records / diff_commandをそのまま使う。モデル名・パス・対象を作り直さない。prepareはresolve、origin/commit object照合、PR head fetch、API head照合、fresh detached worktree、destination snapshot、merge-base、v2候補scaffoldを作る。merge-base用のbase fetchは、そのfresh worktreeの専用refに固定し、共有の追跡ref・tag・FETCH_HEADを更新しない。専用refは既存helperのworktree cleanupで一緒に消える。
 
 - 本体・参照の変数はprepareの値に対応する。WT=worktree、BASE=base、REVIEWED_HEAD=reviewed_head、PR_HEAD=pr_head、PREVIOUS_REVIEW=previous_review（nullなら空）。呼び出しを跨いでシェル変数が残るとは仮定しない。
 - `diff_command` は `git -C <WT> diff --find-renames <base>..<reviewed_head>`。全体を読み、変更ファイルは全文を読む。指定commitにliveのgh pr diffを混ぜない。

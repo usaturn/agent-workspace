@@ -108,7 +108,25 @@ def prepare(workspace: ModuleType, args: Any, comments: Any, requirements: Any) 
     directory = Path(args.output_dir).absolute()
     if directory.resolve(strict=False) != directory:
         raise ValueError("parent input directory must be canonical")
+    # An existing directory is never ours to replace; refuse it before creating anything.
     directory.mkdir(mode=0o700)
+    try:
+        return _populate(workspace, args, target, directory, comments, requirements, api_args)
+    except BaseException:
+        # Only this call created the directory; leave nothing that blocks a retry of the same cycle.
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+
+
+def _populate(
+    workspace: ModuleType,
+    args: Any,
+    target: dict[str, Any],
+    directory: Path,
+    comments: Any,
+    requirements: Any,
+    api_args: dict[str, Any],
+) -> dict[str, str]:
     source = directory / "repo"
     checkout_value = args.source_root or target["target_root"]
     with workspace.target_errors() as helper:

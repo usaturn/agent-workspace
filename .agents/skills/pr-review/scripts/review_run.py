@@ -608,18 +608,47 @@ def complete(
     return result
 
 
+def with_text_body(value: Any) -> dict[str, Any] | None:
+    """GitHub は空の本文を null で返す。空文字にした object、形が違えば None。"""
+    if not isinstance(value, dict):
+        return None
+    document = cast(dict[str, Any], value)
+    if document.get("body") is None:
+        document["body"] = ""
+    return document if isinstance(document["body"], str) else None
+
+
+def referenced_issue(repository: str, number: int) -> dict[str, Any]:
+    """PR 本文が参照する Issue。失敗の理由には gh の出力を写さない（秘密値が混ざりうる）。"""
+    try:
+        workspace._target_call("validate_repository", repository)
+        text = command(["gh", "issue", "view", str(number), "--repo", repository, "--json", "body,comments"])
+    except FAILURES as error:
+        raise workspace.WorkspaceError("Issue is not readable with gh issue view") from error
+    try:
+        issue = with_text_body(json.loads(text))
+    except ValueError as error:
+        raise workspace.WorkspaceError("Issue response is not JSON") from error
+    if issue is None or not isinstance(issue.get("comments"), list):
+        raise workspace.WorkspaceError("Issue requirements metadata is incomplete")
+    return issue
+
+
 def parent_requirements(pr: str, repository: str, number: int) -> dict[str, Any]:
-    document = json.loads(
-        command(["gh", "pr", "view", pr, "--repo", repository, "--json", "body,closingIssuesReferences"])
+    """対象 PR の要件は必須。参照 Issue を読めなければ理由付きの未取得として渡し、レビューは止めない。"""
+    document = with_text_body(
+        json.loads(command(["gh", "pr", "view", pr, "--repo", repository, "--json", "body,closingIssuesReferences"]))
     )
-    if not isinstance(document.get("body"), str) or not isinstance(document.get("closingIssuesReferences"), list):
+    if document is None or not isinstance(document.get("closingIssuesReferences"), list):
         raise workspace.WorkspaceError("PR requirements metadata is incomplete")
     references: set[tuple[str, int]] = {
         (repository, int(n)) for n in re.findall(r"(?<![\w/])#([1-9][0-9]*)", document["body"])
     }
     for entry in document["closingIssuesReferences"]:
-        url = entry.get("url", "")
-        match = re.fullmatch(r"https://github.com/([^/]+/[^/]+)/issues/([1-9][0-9]*)", url)
+        url = cast(dict[str, Any], entry).get("url") if isinstance(entry, dict) else None
+        match = re.fullmatch(
+            r"https://github.com/([^/]+/[^/]+)/issues/([1-9][0-9]*)", url if isinstance(url, str) else ""
+        )
         if match is None:
             raise workspace.WorkspaceError("closing Issue URL is invalid")
         references.add((match[1], int(match[2])))
@@ -628,15 +657,13 @@ def parent_requirements(pr: str, repository: str, number: int) -> dict[str, Any]
     ):
         references.add((match[1], int(match[2])))
     issues: list[dict[str, Any]] = []
+    unavailable: list[dict[str, Any]] = []
     for repo, issue_number in sorted(references - {(repository, number)}):
-        workspace._target_call("validate_repository", repo)
-        issue = json.loads(
-            command(["gh", "issue", "view", str(issue_number), "--repo", repo, "--json", "body,comments"])
-        )
-        if not isinstance(issue.get("body"), str) or not isinstance(issue.get("comments"), list):
-            raise workspace.WorkspaceError("Issue requirements metadata is incomplete")
-        issues.append({"repository": repo, "number": issue_number, **issue})
-    return {"pr": document, "issues": issues}
+        try:
+            issues.append({"repository": repo, "number": issue_number, **referenced_issue(repo, issue_number)})
+        except workspace.WorkspaceError as error:
+            unavailable.append({"repository": repo, "number": issue_number, "reason": str(error)})
+    return {"pr": document, "issues": issues, "unavailable": unavailable}
 
 
 def prepare_parent(args: argparse.Namespace) -> dict[str, str]:

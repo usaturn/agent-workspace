@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -723,6 +724,14 @@ def review_write_paths(run: RunRecord, runtimes: Mapping[str, str]) -> tuple[Pat
         raise LoopError(5, "sandbox", "DSH の必要保存先を安全に準備できない") from error
 
 
+def discard_parent_input(path: Path) -> None:
+    """この review が作り、まだどのレビュアーにも渡していない親入力だけを消す（同じサイクルで作り直せるように）。
+
+    消せなければ残る。やり直しの親準備は既存のディレクトリを拒否するので、黙って上書きはしない。
+    """
+    shutil.rmtree(path, ignore_errors=True)
+
+
 def reviewer_prompt(
     *,
     tool_root: Path,
@@ -871,7 +880,9 @@ def verify_reviewer(
             return reject("DSH のモデル識別が runner の実測値と一致しない")
         if any(metadata[key] != getattr(request, key) for key in ("run_id", "request_id", "agent_id", "role")):
             return reject("DSH reviewer の実行情報が request と一致しない")
-        headers = [line for line in markdown.splitlines() if line.startswith("- レビュアー:")]
+        # 識別行は最初の見出しより前の冒頭だけで数える。本文での引用は冒頭の識別行ではない
+        preamble = itertools.takewhile(lambda line: not line.startswith("## "), markdown.splitlines())
+        headers = [line for line in preamble if line.startswith("- レビュアー:")]
         if headers != [f"- レビュアー: {identity.model}（ランタイム: dsh）"]:
             return reject("DSH の本文冒頭のモデル識別が実測値と一致しない")
         blocks = re.findall(r"<!-- pr-review:execution -->\s*```json\s*\n(.*?)\n```", markdown, re.DOTALL)
@@ -1412,12 +1423,14 @@ def review(
         comments_file = work / "comments.json"
         write_json(comments_file, cast(Sequence[Any], github.comments(run.pr.repository, run.pr.number)))
         parent_pr_data = None
+        parent_input = work / "parent-pr-data"
         if "dsh" in runtimes.values():
             try:
+                # 既存のディレクトリは拒否する。作りかけの領域は prepare_parent が自分で片付ける
                 parent_pr_data = review_entry.prepare_parent(
                     argparse.Namespace(
                         pr=run.pr.url,
-                        output_dir=str(work / "parent-pr-data"),
+                        output_dir=str(parent_input),
                         source_root=None,
                         review_commit=None,
                         records_comments=str(comments_file),
@@ -1429,6 +1442,8 @@ def review(
                 if snapshot["target"]["head_sha"] != cycle.head:
                     raise ValueError("PR head changed during parent preparation")
             except review_entry.FAILURES as error:
+                if parent_pr_data is not None:
+                    discard_parent_input(parent_input)
                 raise LoopError(5, "parent_preparation", str(error)) from error
         parent = Path(tempfile.mkdtemp(prefix=TMP_PREFIX, dir=tmp_root))
         resource = Resource(path=str(parent), cycle=cycle.cycle, state="created")
@@ -1469,6 +1484,8 @@ def review(
                 ) from error
             # runner が何も作らずに拒否した（設定・入れ子の起動など）。何も起動していないので、やり直せる状態に戻す
             parent.rmdir()
+            if parent_pr_data is not None:
+                discard_parent_input(parent_input)
             resource.state = "removed"
             resource.reason = f"runner が起動の前に拒否した（{type(error).__name__}）"
             cycle.review.output_dir = None
@@ -1482,12 +1499,15 @@ def review(
                 "原因（設定・入れ子の起動など）を直してから review をやり直す",
                 next_command=command("review", "--run", str(run_dir)),
             ) from error
-        review_entry.finalize_parent_batch(batch)
+        # 親の確定より前に runner の結果を残す。途中で止まっても、再開が同じ親の確定から続ける
         write_json(output_dir / "result.json", batch)
     config = load_review_config(run)
     if cycle.review.after_run is None:
         if cycle.review.after_run_started:
             raise LoopError(7, "after_run", "前回の後処理の停止・結果が未確認。再実行せず recover で回収する")
+        # 新規・再開とも、停止済みの staged だけを親が同じ検査で正式成果に確定する（確定済みは触らない）
+        review_entry.finalize_parent_batch(batch)
+        write_json(output_dir / "result.json", batch)
         cycle.review.after_run_started = True
         save_cycle(run_dir, cycle)
         reports = run_after_run(
@@ -1510,6 +1530,11 @@ def review(
         raise LoopError(7, "after_run", "後処理の停止を確認できない。出力を保持して recover で回収する")
     if any(report.get("state") != "success" for report in cycle.review.after_run):
         raise LoopError(5, "after_run", "レビュー後処理が失敗した。結果とログを保持し、再実行しない")
+    # 後処理は result.json を更新しうる。新規・再開とも、保存された結果をレビュアーの検査に使う
+    saved = _read_batch(output_dir / "result.json")
+    if saved is None:
+        raise LoopError(5, "after_run", f"後処理の後の結果 {output_dir / 'result.json'} を読めない。再実行しない")
+    batch = saved
     entries = [
         verify_reviewer(
             item,
