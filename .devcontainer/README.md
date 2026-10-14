@@ -142,18 +142,26 @@ Codex の trust、Pi の trust と既存セッションが新パスから使え�
 - locked、権限不足、壊れた gitdir、未知の所有、別 run の登録は保護する。監査範囲や sandbox を
   狭めて進めず、照合できない対象は残存パスと理由を記録する。
 
-対象 repository の root で、復旧後の**新しい snapshot**が全 checkout を読み取れることを確認する。
+復旧後の**新しい snapshot**で、監査対象の repository の全 checkout を読み取れることを確認する。
+診断を実行する場所と監査対象は別に指定する。診断は、ワークスペースの checkout の root
+（`tools/devenv` と `tools/agent_runner` がある場所）で実行する。main に取り込む前は、この手順を含む
+候補の feature worktree の root を使う。アプリの root には `tools/devenv` が無いため、そこでは実行できない。
+監査対象は、`category=environment` を返した role/fix-check の依頼に指定した `repository`
+（アプリなら登録された clone）である。利用者がその絶対パスをシェル変数 `TARGET_REPOSITORY` に設定する。
+ワークスペース自身を確かめる場合も、その checkout の絶対パスを設定する。コマンドはこのパスを
+引用して 1 つの引数で渡すので、空白や改行を含むパスもそのまま使える。
 実環境の接続修復・回収はこの診断コマンドでは行わない。
 
 ```bash
-uv run --project tools/devenv --locked python - <<'PY'
+uv run --project tools/devenv --locked python - "${TARGET_REPOSITORY:?}" <<'PY'
 import json
+import sys
 from pathlib import Path
 
 from tools.agent_runner.workspace import CheckoutAuditError, require_auditable_checkouts
 
 try:
-    snapshot = require_auditable_checkouts(Path.cwd())
+    snapshot = require_auditable_checkouts(Path(sys.argv[1]))
 except CheckoutAuditError as error:
     print(json.dumps({"category": "environment", "checkout_audit": [item.model_dump() for item in error.findings]},
                      ensure_ascii=False))
