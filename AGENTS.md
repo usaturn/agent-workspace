@@ -140,7 +140,7 @@ uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml to
 
 ## 編集前の確認（必須）
 - `git status --porcelain` と `git worktree list` を確認する
-- ワークスペースの main worktree（`/workspaces/maatlog` 直下。detached HEAD の origin/main チェックアウト）と、登録された clone（既定は `projects/<name>`）では編集しない。編集は、対象の登録先の `origin/main` から作った worktree で行う
+- ワークスペースの main worktree（`/workspaces/agent-workspace` 直下。detached HEAD の origin/main チェックアウト）と、登録された clone（既定は `projects/<name>`）では編集しない。編集は、対象の登録先の `origin/main` から作った worktree で行う
 - 修正は必ず対象リポジトリの `origin/main` 最新から superpowers:using-git-worktrees で worktree を作り、PRまで行う(ユーザの指示なしに commit しないの **例外** である)
 
 ### 静的 lint の自動修正
