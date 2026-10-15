@@ -3,7 +3,7 @@
 schema_version = 1
 
 [workspace]
-repo = "usaturn/maatlog-poc"
+repo = "usaturn/agent-workspace"
 verify = "./scripts/ci/verify-devenv.sh"
 ci_required = false
 
