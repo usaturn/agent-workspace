@@ -25,26 +25,38 @@ Sphinx の用語集（glossary）の定義を、用語の参照にホバー・�
 
 暫定の手順である。公開リポジトリに `scripts/ci/verify.sh` が入ったら、`projects.toml` の `verify` とこの節を差し替える（usaturn/agent-workspace#667）。
 
-worktree の root で、登録の `verify` と、公開 CI の残りの手順を実行する。
+worktree の root で、登録の `verify` と、公開 CI の残りの手順を実行する。次のブロックは 1 回で実行し、ブロックの終了コードで判定する。
 
 ```bash
-# 登録の verify（tox の py314 = pytest、lint = ruff check・ruff format --check・mypy src）
-uvx --with tox-uv tox run -e py314,lint -x venv_redirect=false </dev/null
-# 公開 CI の残りの手順（docs・audit-and-package・JS）
-uv sync --locked --all-groups
-uv audit --locked
-out="$(mktemp -d)"
-uv run --no-sync sphinx-build -W docs "$out/html"
-uv build --out-dir "$out/dist" --clear
-uvx twine check --strict "$out"/dist/*
-yarn install --immutable
-yarn lint
-yarn test
-rm -rf -- "${out:?}"
+# 登録の verify（tox の py314 = pytest、lint = ruff check・ruff format --check・mypy src）の後に、
+# 公開 CI の残りの手順（docs・audit-and-package の build と twine check・JS）を実行する。
+# 最初に失敗した手順で止まり、一時ディレクトリを消してから、その終了コードでブロックの成否を返す
+if out="$(mktemp -d)"; then
+    uvx --with tox-uv tox run -e py314,lint -x venv_redirect=false </dev/null \
+      && uv sync --locked --all-groups \
+      && uv run --no-sync sphinx-build -W docs "$out/html" \
+      && uv build --out-dir "$out/dist" --clear \
+      && uvx twine check --strict "$out"/dist/* \
+      && yarn install --immutable \
+      && yarn lint \
+      && yarn test
+    rc=$?
+    rm -rf -- "${out:?}"
+else
+    rc=1
+fi
+[[ $rc -eq 0 ]]
 ```
 
-- `uv audit --locked` は、usaturn/sphinx-riddle-whisper#50 が入るまで既知の脆弱性で失敗する。#50 以外の作業では、失敗した事実を記録し、公開 CI の結果で判断する
-- 開発中の関連検査は `uv run --locked pytest <対象>`・`uv run --locked ruff check`・`uv run --locked mypy src`・`yarn lint`・`yarn test`。最終の検証は上の手順全体で行い、個別のコマンドで代用しない
+公開 CI の `audit-and-package` の監査は、上のブロックとは別に実行する。
+
+```bash
+uv audit --locked
+```
+
+- 上のブロックの終了コードが 0 以外なら、検証は失敗である。失敗した手順を直したら、ブロック全体を実行し直す
+- `uv audit --locked` は、usaturn/sphinx-riddle-whisper#50 が入るまで既知の脆弱性で失敗する。そのため上のブロックの判定に含めない。#50 以外の作業では、失敗した事実を記録し、公開 CI の結果で判断する
+- 開発中の関連検査は `uv run --locked pytest <対象>`・`uv run --locked ruff check`・`uv run --locked mypy src`・`yarn lint`・`yarn test`。最終の検証は上のブロックの 1 回の実行と `uv audit --locked` で行い、個別のコマンドで代用しない
 - 実行の前後で `git status --porcelain` が変わらないことを確かめる
 - tox 4.66 以降は、`.venv` ディレクトリが無いと PEP 832 の `.venv` リダイレクトファイル（中身は `.tox/py314`）を書く。このファイルは `.gitignore` の `.venv/` に一致せず未追跡として残り、後の `uv sync` を「ディレクトリのはずがファイル」で失敗させる。tox を呼ぶときは `-x venv_redirect=false` を付ける
 
@@ -52,20 +64,19 @@ rm -rf -- "${out:?}"
 
 暫定の手順である。公開リポジトリの `main` に `.gitleaks.toml` が入ったら（usaturn/sphinx-riddle-whisper#52）、`repository-ownership` の `scan_before_push sphinx-riddle-whisper` に差し替える（usaturn/agent-workspace#667）。
 
-base に `.gitleaks.toml` が無いので、`scan_before_push` は使えない。代わりに、commit 後・push 前に次の関数で未公開の commit を検査する。`scan_before_push` と同じく、作業ツリーのファイル・環境変数・inline の allow コメントで検査を緩めず、Dev Container に導入済みの approved pin の Gitleaks を使う。違いは、base の設定の代わりに Gitleaks の既定の規則を使う点だけである。関数は `repository-ownership` の route check のブロック（`TOOL_ROOT`・`assert_working_root` など）と同じ Bash 呼び出しで定義して使う。
+base に `.gitleaks.toml` が無いので、`scan_before_push` は使えない。代わりに、commit 後・push 前に次の関数で未公開の commit を検査する。`scan_before_push` と同じく、作業ツリーの設定・環境変数・inline の allow コメントで検査を緩めず、作業ツリーに `.gitleaksignore` があれば止まり、Dev Container に導入済みの approved pin の Gitleaks を使う。違いは、base の `.gitleaks.toml` の代わりに、Gitleaks の既定の規則だけを使う設定（`[extend]` の `useDefault = true`）を一時ファイルに書いて `--config` で渡す点と、base に `.gitleaks.toml` が現れたら `scan_before_push` を案内して止まる点である。作業ツリーの `.gitleaks.toml` は設定として使わないので、`.gitleaks.toml` を足す commit（usaturn/sphinx-riddle-whisper#52）もこの関数で検査する。関数は `repository-ownership` の route check のブロック（`TOOL_ROOT`・`assert_working_root` など）と同じ Bash 呼び出しで定義して使う。
 
 ```bash
 # sphinx-riddle-whisper の暫定の秘密検査。成功時だけ検査した commit の SHA を出す
 scan_before_push_srw() (
     set -euo pipefail
     assert_working_root sphinx-riddle-whisper || return 1
-    # Gitleaks は走査対象の .gitleaks.toml・.gitleaksignore を読むので、作業ツリーにあれば止まる
-    for ignored_file in .gitleaks.toml .gitleaksignore; do
-        if [[ -e "$ignored_file" || -L "$ignored_file" ]]; then
-            printf 'scan_before_push_srw: %s in the working tree would change the rules; stop before push\n' "$ignored_file" >&2
-            return 1
-        fi
-    done
+    # Gitleaks は走査対象の .gitleaksignore を読むので、作業ツリーにあれば止まる。
+    # 作業ツリーの .gitleaks.toml は、下で --config に渡す設定が優先されるので読まれない
+    if [[ -e .gitleaksignore || -L .gitleaksignore ]]; then
+        printf 'scan_before_push_srw: .gitleaksignore in the working tree would change the rules; stop before push\n' >&2
+        return 1
+    fi
     git fetch --no-tags origin main >&2 || return 1
     base_sha="$(git rev-parse --verify origin/main)" || return 1
     if git cat-file -e "${base_sha}:.gitleaks.toml" 2>/dev/null; then
@@ -75,9 +86,11 @@ scan_before_push_srw() (
     scanned_sha="$(git rev-parse --verify HEAD)" || return 1
     scan_dir="$(mktemp -d)" || return 1
     trap 'rm -rf -- "${scan_dir:?}"' EXIT
+    # base の設定の代わりに、Gitleaks の既定の規則だけを使う設定を渡す
+    printf '[extend]\nuseDefault = true\n' > "$scan_dir/config.toml" || return 1
     printf '' > "$scan_dir/ignore" || return 1
     env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML \
-        gitleaks git --redact --ignore-gitleaks-allow \
+        gitleaks git --redact --ignore-gitleaks-allow --config "$scan_dir/config.toml" \
         --gitleaks-ignore-path "$scan_dir/ignore" --log-opts="${base_sha}..${scanned_sha}" . >&2 || return 1
     printf '%s\n' "$scanned_sha"
 )
@@ -123,7 +136,7 @@ rg -nF "Version: $CURRENT_VERSION" tests
 
 ### 検証と公開 CI
 
-worktree の root で、上の「検証」の手順全体を通す。公開 PR の必須チェックすべての成功を確認する。commit 後・push 前には上の秘密検査を行う。明示 stage 対象は、実際に更新した `pyproject.toml` と `uv.lock`。
+worktree の root で、上の「検証」のブロックを 1 回で実行して終了コード 0 を確かめ、`uv audit --locked` の結果を記録する。公開 PR の必須チェックすべての成功を確認する。commit 後・push 前には上の秘密検査を行う。明示 stage 対象は、実際に更新した `pyproject.toml` と `uv.lock`。
 
 ### PR、タグ、公開確認
 
