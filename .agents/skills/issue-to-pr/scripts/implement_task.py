@@ -243,9 +243,11 @@ def compose_prompt(request: TaskRequest) -> str:
             "everything below it). Do not create, modify, delete or rename anything else:",
             json.dumps(request.allowed_files, ensure_ascii=False),
             "",
-            "Commits: you may commit in this worktree (detached HEAD). If git refuses to stage or commit (for example "
-            'because a sandbox makes .git read-only), leave your changes uncommitted and return "commit": null; the '
-            "caller commits them after checking. If you commit, leave nothing uncommitted.",
+            "Commits: you may commit in this worktree (detached HEAD). If you commit, make only linear commits on top "
+            "of the current HEAD and never create a merge commit; every commit is checked against the list above, so "
+            "do not touch other files even in a commit you later revert. If git refuses to stage or commit (for "
+            'example because a sandbox makes .git read-only), leave your changes uncommitted and return "commit": '
+            "null; the caller commits them after checking. If you commit, leave nothing uncommitted.",
             "",
             "Never: push, create or edit pull requests or issues, write to GitHub, start another agent (runner or "
             "subagent), or use any other worktree or checkout.",
@@ -299,6 +301,18 @@ def diff_paths(cwd: Path, base: str, commit: str) -> list[str]:
     return sorted(os.fsdecode(entry) for entry in output.split(b"\x00") if entry)
 
 
+def range_paths(cwd: Path, base: str, commit: str) -> list[str]:
+    """base..commit の各 commit が追加・変更・削除したパスの和集合。後の commit で戻した変更も残る。"""
+    output = _git(
+        cwd, "log", "--format=", "--no-show-signature", "--name-only", "--no-renames", "-z", f"{base}..{commit}", "--"
+    ).stdout
+    return sorted({os.fsdecode(entry) for entry in output.split(b"\x00") if entry})
+
+
+def merge_commits(cwd: Path, base: str, commit: str) -> list[str]:
+    return _text(_git(cwd, "rev-list", "--merges", f"{base}..{commit}", "--").stdout).split()
+
+
 def is_ancestor(cwd: Path, ancestor: str, commit: str) -> bool:
     result = _git(cwd, "merge-base", "--is-ancestor", ancestor, commit, check=False)
     if result.returncode not in {0, 1}:
@@ -328,11 +342,16 @@ def check_feature(repository: Path, revision: str) -> None:
 
 
 def _inspect(request: TaskRequest, result: TaskResult, work: Path) -> Assessment:
-    """取り込みの前の確認。runner の worktree を git で読み、報告を信用しない。"""
+    """取り込みの前の確認。runner の worktree を git で読み、報告を信用しない。
+
+    担当の commit は --ff-only で範囲ごと履歴に入るので、最終 tree の差分ではなく範囲のどの commit も照合する。
+    merge commit の差分は親の取り方で担当の変更と base 側の変更が混ざるので、直線の範囲だけを受け付ける。
+    """
     reasons: list[str] = []
     current = head(work)
     leftovers = status_paths(work)
     changed: list[str] = []
+    touched: list[str] = []
     if result.commit is not None:
         if current != result.commit:
             reasons.append(f"commit {result.commit} is not the runner worktree HEAD {current}")
@@ -342,6 +361,11 @@ def _inspect(request: TaskRequest, result: TaskResult, work: Path) -> Assessment
             reasons.append(f"commit does not descend from revision {request.revision}")
         else:
             changed = diff_paths(work, request.revision, result.commit)
+            merges = merge_commits(work, request.revision, result.commit)
+            if merges:
+                reasons.append(f"merge commits between revision and commit (only linear commits): {', '.join(merges)}")
+            else:
+                touched = range_paths(work, request.revision, result.commit)
         if leftovers:
             reasons.append(f"uncommitted changes remain after the commit: {', '.join(leftovers)}")
     elif current != request.revision:
@@ -349,14 +373,14 @@ def _inspect(request: TaskRequest, result: TaskResult, work: Path) -> Assessment
     elif not leftovers:
         return Assessment(verdict="no_changes", reasons=[], work_dir=str(work), result=result)
     else:
-        changed = leftovers
+        changed = touched = leftovers
         unreported = sorted(set(changed) - set(result.changed_files))
         missing = sorted(set(result.changed_files) - set(changed))
         if unreported or missing:
             reasons.append(
                 f"changed_files does not match the uncommitted changes (unreported: {unreported}, missing: {missing})"
             )
-    outside = [path for path in changed if not allowed(path, request.allowed_files)]
+    outside = [path for path in touched if not allowed(path, request.allowed_files)]
     if outside:
         reasons.append(f"changes outside allowed_files: {', '.join(outside)}")
     return Assessment(

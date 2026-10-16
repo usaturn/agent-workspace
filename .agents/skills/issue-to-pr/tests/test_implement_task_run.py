@@ -49,6 +49,8 @@ for step in scenario.get('steps', []):
         git('-c', 'user.name=Fake', '-c', 'user.email=fake@example.invalid', 'commit', '-qm', 'fake')
     elif kind == 'reset':
         git('reset', '-q', '--hard', step['to'])
+    elif kind == 'git':
+        git(*step['args'])
     elif kind == 'outside':
         pathlib.Path(step['path']).write_text('outside\\n', encoding='utf-8')
 if scenario.get('no_receipt'):
@@ -165,6 +167,15 @@ WRITE_A = {"kind": "write", "path": "src/a.py", "content": "a = 2\n"}
 COMMIT = {"kind": "commit"}
 
 
+@pytest.fixture(autouse=True)
+def _outside_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """runner の担当（AGENT_RUNNER_DEPTH=1）の中でもこのファイルを実行できるよう、テストの中だけ depth を外す。
+
+    起動するのは偽の担当（PROGRAM）だけで、本物の担当は起動しない。runner の入れ子防止そのものは変えない。
+    """
+    monkeypatch.delenv("AGENT_RUNNER_DEPTH", raising=False)
+
+
 @pytest.fixture
 def fx(tmp_path: Path) -> Fixture:
     return Fixture(tmp_path)
@@ -233,6 +244,74 @@ def test_change_outside_allowed_files_is_rejected(fx: Fixture) -> None:
 
     assert summary["verdict"] == "rejected"
     assert any("docs/x.md" in reason for reason in summary["reasons"])
+
+
+# 担当ファイルの外を途中の commit で変え、次の commit で戻す。最終 tree には残らないが、--ff-only で履歴に残る
+REVERTED_OUTSIDE = {
+    "new-file": [
+        {"kind": "write", "path": "docs/secret.txt", "content": "SECRET-VALUE\n"},
+        COMMIT,
+        {"kind": "delete", "path": "docs/secret.txt"},
+        WRITE_A,
+        COMMIT,
+    ],
+    "existing-file": [
+        {"kind": "write", "path": "docs/x.md", "content": "changed\n"},
+        COMMIT,
+        {"kind": "write", "path": "docs/x.md", "content": "x\n"},
+        WRITE_A,
+        COMMIT,
+    ],
+}
+REVERTED_PATHS = {"new-file": "docs/secret.txt", "existing-file": "docs/x.md"}
+
+
+@pytest.mark.parametrize("case", sorted(REVERTED_OUTSIDE))
+def test_intermediate_commit_outside_allowed_files_is_rejected(fx: Fixture, case: str) -> None:
+    agent = fx.scenario("a", done(), steps=REVERTED_OUTSIDE[case])
+
+    summary = fx.run(fx.config(("a", agent)))
+
+    assert summary["verdict"] == "rejected"
+    assert any(REVERTED_PATHS[case] in reason for reason in summary["reasons"]), summary["reasons"]
+    # 要約の changed_files は最終 tree の差分のまま
+    assert summary["changed_files"] == ["src/a.py"]
+
+
+def test_intermediate_commit_inside_allowed_files_is_importable(fx: Fixture) -> None:
+    steps = [
+        {"kind": "write", "path": "src/new/tmp.py"},
+        COMMIT,
+        {"kind": "delete", "path": "src/new/tmp.py"},
+        WRITE_A,
+        COMMIT,
+    ]
+    agent = fx.scenario("a", done(), steps=steps)
+
+    summary = fx.run(fx.config(("a", agent)))
+
+    assert summary["verdict"] == "importable", summary["reasons"]
+    assert summary["changed_files"] == ["src/a.py"]
+
+
+def test_merge_commit_in_range_is_rejected(fx: Fixture) -> None:
+    # revision の子の commit を feature で作ってから戻し、担当にその commit を merge させる（どちらも担当ファイルの中）
+    (fx.feature / "src/new").mkdir(parents=True)
+    (fx.feature / "src/new/side.py").write_text("side\n", encoding="utf-8")
+    git(fx.feature, "add", "-A")
+    git(fx.feature, "commit", "-qm", "side")
+    side = git(fx.feature, "rev-parse", "HEAD")
+    git(fx.feature, "reset", "-q", "--hard", fx.revision)
+    identity = ["-c", "user.name=Fake", "-c", "user.email=fake@example.invalid"]
+    merge = {"kind": "git", "args": [*identity, "merge", "-q", "--no-ff", "--no-edit", side]}
+    agent = fx.scenario("a", done(files=["src/a.py", "src/new/side.py"]), steps=[WRITE_A, COMMIT, merge])
+
+    summary = fx.run(fx.config(("a", agent)))
+
+    assert summary["verdict"] == "rejected"
+    head = git(Path(summary["work_dir"]), "rev-parse", "HEAD")
+    assert git(Path(summary["work_dir"]), "rev-list", "--parents", "-n", "1", head).count(" ") == 2
+    assert any("merge" in reason and head in reason for reason in summary["reasons"]), summary["reasons"]
 
 
 def test_commit_not_descending_from_revision_is_rejected(fx: Fixture) -> None:
@@ -493,6 +572,15 @@ def test_accept_refuses_non_importable(fx: Fixture) -> None:
     fx.run(fx.config(("a", agent)))
 
     with pytest.raises(mod.AcceptRefused):
+        mod.accept(fx.output)
+
+    assert git(fx.feature, "rev-parse", "HEAD") == fx.revision
+
+
+def test_accept_refuses_range_with_reverted_outside_change(fx: Fixture) -> None:
+    fx.run(fx.config(("a", fx.scenario("a", done(), steps=REVERTED_OUTSIDE["new-file"]))))
+
+    with pytest.raises(mod.AcceptRefused, match="docs/secret.txt"):
         mod.accept(fx.output)
 
     assert git(fx.feature, "rev-parse", "HEAD") == fx.revision
