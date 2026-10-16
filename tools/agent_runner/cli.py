@@ -37,6 +37,7 @@ class _Arguments(argparse.Namespace):
     concurrency: int
     output_dir: Path | None
     assign: list[str]
+    write_exception: list[str]
 
 
 def _parse(argv: list[str] | None) -> _Arguments:
@@ -54,6 +55,8 @@ def _parse(argv: list[str] | None) -> _Arguments:
     run.add_argument("--concurrency", type=int, default=2)
     run.add_argument("--output-dir", type=Path)
     run.add_argument("--assign", action="append", default=[])
+    # Values are checked by run_workflow, before anything is created.
+    run.add_argument("--write-exception", action="append", default=[])
     return cast(_Arguments, parser.parse_args(argv))
 
 
@@ -135,6 +138,7 @@ def _run(arguments: _Arguments, config: Config) -> int:
             concurrency=arguments.concurrency,
             output_dir=arguments.output_dir,
             cancel=cancel,
+            write_exceptions=arguments.write_exception,
         )
         result_path = _save(batch)
         after_run = run_after_run(
