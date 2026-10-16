@@ -1,0 +1,425 @@
+"""Run implement_task.py's runner path against real Git worktrees with a scripted fake agent."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tools.agent_runner import Config
+from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
+from tools.agent_runner.models import Agent, Assignment, BatchResult, Identity, Receipt, Role, Workflow
+from tools.test_support.texts import FINDING_CONTENT
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "implement_task.py"
+SPEC = importlib.util.spec_from_file_location("issue_implement_task_run", SCRIPT)
+assert SPEC is not None and SPEC.loader is not None
+mod: Any = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = mod
+SPEC.loader.exec_module(mod)
+
+# 偽の担当。runner の worktree でシナリオの手順を実行し、TaskResult を receipt の payload にする。
+# commit の "HEAD" は、手順の後の worktree の HEAD に置き換える
+PROGRAM = """
+import json, pathlib, subprocess, sys
+request = json.load(sys.stdin)
+scenario = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))
+work = pathlib.Path(request['work_dir'])
+def git(*args):
+    return subprocess.run(['git', '-C', str(work), *args], check=True, capture_output=True, text=True).stdout.strip()
+pathlib.Path(sys.argv[1] + '.prompt').write_text(request['prompt'], encoding='utf-8')
+for step in scenario.get('steps', []):
+    kind = step['kind']
+    if kind == 'write':
+        path = work / step['path']
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(step.get('content', 'changed\\n'), encoding='utf-8')
+    elif kind == 'delete':
+        (work / step['path']).unlink()
+    elif kind == 'move':
+        (work / step['to']).parent.mkdir(parents=True, exist_ok=True)
+        git('mv', step['from'], step['to'])
+    elif kind == 'commit':
+        git('add', '-A')
+        git('-c', 'user.name=Fake', '-c', 'user.email=fake@example.invalid', 'commit', '-qm', 'fake')
+    elif kind == 'reset':
+        git('reset', '-q', '--hard', step['to'])
+    elif kind == 'outside':
+        pathlib.Path(step['path']).write_text('outside\\n', encoding='utf-8')
+if scenario.get('no_receipt'):
+    sys.exit(3)
+payload = dict(scenario['payload'])
+if payload.get('commit') == 'HEAD':
+    payload['commit'] = git('rev-parse', 'HEAD')
+receipt = {key: request[key] for key in ('schema_version', 'run_id', 'request_id', 'agent_id', 'role')}
+receipt.update(status='success', payload=payload)
+pathlib.Path(sys.argv[2]).write_text(json.dumps(receipt), encoding='utf-8')
+"""
+
+
+class FakeAdapter:
+    capabilities = Capabilities()
+
+    def __call__(self, runtime: str) -> FakeAdapter:
+        return self
+
+    def prepare(self, context: AdapterContext) -> LaunchSpec:
+        return LaunchSpec(
+            argv=(*context.agent.command, str(context.receipt_path)),
+            stdin=context.request.model_dump_json().encode(),
+        )
+
+    def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+        if not context.receipt_path.exists():
+            return AdapterOutcome(None, Identity(), "response_failed")
+        return AdapterOutcome(
+            Receipt.model_validate_json(context.receipt_path.read_bytes()),
+            Identity(model=context.agent.model, session_id=f"session-{context.agent.model}"),
+        )
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+
+class Fixture:
+    def __init__(self, tmp_path: Path) -> None:
+        self.tmp = tmp_path
+        self.main = tmp_path / "repo"
+        self.main.mkdir()
+        git(self.main, "init", "-q", "-b", "main")
+        git(self.main, "config", "user.name", "Fixture")
+        git(self.main, "config", "user.email", "fixture@example.invalid")
+        for name, content in {
+            ".gitignore": "ignored/\n",
+            "src/a.py": "a = 1\n",
+            "src/b.py": "b = 1\n",
+            "docs/x.md": "x\n",
+        }.items():
+            path = self.main / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        git(self.main, "add", "-A")
+        git(self.main, "commit", "-qm", "base")
+        self.feature = tmp_path / "feature"
+        git(self.main, "worktree", "add", "-q", "-b", "feature", str(self.feature))
+        self.revision = git(self.feature, "rev-parse", "HEAD")
+        self.output = tmp_path / "output"
+
+    def scenario(self, name: str, payload: dict[str, object] | None = None, **fields: object) -> Path:
+        path = self.tmp / f"{name}.json"
+        path.write_text(json.dumps({"payload": payload, **fields}), encoding="utf-8")
+        return path
+
+    def config(self, *agents: tuple[str, Path], fallback: int = 0) -> Config:
+        """agents の先頭が一次担当、後ろの fallback 個が代わりの候補。"""
+        names = [name for name, _ in agents]
+        return Config(
+            agents={
+                name: Agent(runtime="pi", command=[sys.executable, "-c", PROGRAM, str(path)], model=name, env=["PATH"])
+                for name, path in agents
+            },
+            roles={"implement": Role(writes=True, deadline_seconds=60.0, result_shape="json")},
+            workflows={
+                "issue": Workflow(
+                    assignments={"implement": Assignment(agents=[names[0]], fallback=names[1 : 1 + fallback])}
+                )
+            },
+        )
+
+    def request(self, **overrides: object) -> Any:
+        return mod.TaskRequest.model_validate(
+            {
+                "repository": str(self.feature),
+                "revision": self.revision,
+                "task": "Task 1: src を直す",
+                "allowed_files": ["src/a.py", "src/new/", "文書/"],
+                "commit_message": "feat: src を直す\n\nCo-Authored-By: Fixture <fixture@example.invalid>",
+                "prompt": "src/a.py を直す。\n関連テスト: pytest\n",
+                **overrides,
+            }
+        )
+
+    def run(self, config: Config, request: Any = None) -> dict[str, Any]:
+        return mod.run(config, request or self.request(), self.output, adapter_loader=FakeAdapter())
+
+
+def done(commit: str | None = "HEAD", files: list[str] | None = None, status: str = "DONE") -> dict[str, object]:
+    return {
+        "status": status,
+        "commit": commit,
+        "changed_files": files if files is not None else ["src/a.py"],
+        "commands": [{"argv": ["pytest", "-q"], "exit_code": 0}],
+        "concerns": [],
+        "incomplete": [],
+        "retained_paths": [],
+    }
+
+
+WRITE_A = {"kind": "write", "path": "src/a.py", "content": "a = 2\n"}
+COMMIT = {"kind": "commit"}
+
+
+@pytest.fixture
+def fx(tmp_path: Path) -> Fixture:
+    return Fixture(tmp_path)
+
+
+def test_agent_commit_is_importable(fx: Fixture) -> None:
+    agent = fx.scenario("a", done(), steps=[WRITE_A, COMMIT])
+
+    summary = fx.run(fx.config(("a", agent)))
+
+    assert summary["verdict"] == "importable", summary["reasons"]
+    assert summary["helper_commit"] is False
+    assert summary["changed_files"] == ["src/a.py"]
+    assert summary["commit"] == git(Path(summary["work_dir"]), "rev-parse", "HEAD")
+    assert summary["actual_agent"] == "a"
+    assert summary["identity"]["model"] == "a"
+    assert (fx.output / "task.json").is_file()
+    # 取り込みは accept の仕事。run は feature を動かさない
+    assert git(fx.feature, "rev-parse", "HEAD") == fx.revision
+
+
+def test_uncommitted_changes_matching_report_are_importable_by_helper(fx: Fixture) -> None:
+    agent = fx.scenario(
+        "a", done(None, ["src/a.py", "src/new/c.py"]), steps=[WRITE_A, {"kind": "write", "path": "src/new/c.py"}]
+    )
+
+    summary = fx.run(fx.config(("a", agent)))
+
+    assert summary["verdict"] == "importable", summary["reasons"]
+    assert summary["helper_commit"] is True
+    assert summary["commit"] is None
+    assert summary["changed_files"] == ["src/a.py", "src/new/c.py"]
+
+
+@pytest.mark.parametrize(
+    ("steps", "reported"),
+    [
+        pytest.param([WRITE_A, {"kind": "write", "path": "src/new/c.py"}], ["src/a.py"], id="unreported-change"),
+        pytest.param([WRITE_A], ["src/a.py", "src/new/c.py"], id="reported-but-missing"),
+    ],
+)
+def test_uncommitted_report_mismatch_is_rejected(fx: Fixture, steps: list[object], reported: list[str]) -> None:
+    agent = fx.scenario("a", done(None, reported), steps=steps)
+
+    summary = fx.run(fx.config(("a", agent)))
+
+    assert summary["verdict"] == "rejected"
+    assert any("changed_files" in reason for reason in summary["reasons"])
+
+
+def test_commit_with_leftover_changes_is_rejected(fx: Fixture) -> None:
+    agent = fx.scenario("a", done(), steps=[WRITE_A, COMMIT, {"kind": "write", "path": "src/new/left.py"}])
+
+    summary = fx.run(fx.config(("a", agent)))
+
+    assert summary["verdict"] == "rejected"
+    assert any("src/new/left.py" in reason for reason in summary["reasons"])
+
+
+def test_change_outside_allowed_files_is_rejected(fx: Fixture) -> None:
+    agent = fx.scenario(
+        "a", done(files=["src/a.py", "docs/x.md"]), steps=[WRITE_A, {"kind": "write", "path": "docs/x.md"}, COMMIT]
+    )
+
+    summary = fx.run(fx.config(("a", agent)))
+
+    assert summary["verdict"] == "rejected"
+    assert any("docs/x.md" in reason for reason in summary["reasons"])
+
+
+def test_commit_not_descending_from_revision_is_rejected(fx: Fixture) -> None:
+    # 元の履歴から外れた commit（revision の親を基にした commit）
+    git(fx.main, "commit", "-q", "--allow-empty", "-m", "second")
+    git(fx.feature, "merge", "-q", "--ff-only", "main")
+    parent = fx.revision
+    fx.revision = git(fx.feature, "rev-parse", "HEAD")
+    agent = fx.scenario("a", done(), steps=[{"kind": "reset", "to": parent}, WRITE_A, COMMIT])
+
+    summary = fx.run(fx.config(("a", agent)))
+
+    assert summary["verdict"] == "rejected"
+    assert any("descend" in reason for reason in summary["reasons"])
+
+
+def test_reported_commit_other_than_head_is_rejected(fx: Fixture) -> None:
+    agent = fx.scenario("a", done(commit=fx.revision), steps=[WRITE_A, COMMIT])
+
+    summary = fx.run(fx.config(("a", agent)))
+
+    assert summary["verdict"] == "rejected"
+    assert any("HEAD" in reason for reason in summary["reasons"])
+
+
+def test_outside_change_is_rejected(fx: Fixture) -> None:
+    agent = fx.scenario(
+        "a", done(), steps=[WRITE_A, COMMIT, {"kind": "outside", "path": str(fx.feature / "stray.txt")}]
+    )
+
+    summary = fx.run(fx.config(("a", agent)))
+
+    assert summary["verdict"] == "rejected"
+    assert str(fx.feature) in summary["outside_changes"]
+
+
+@pytest.mark.parametrize("status", ["BLOCKED", "NEEDS_CONTEXT"])
+def test_blocked_and_needs_context_ask_for_retry(fx: Fixture, status: str) -> None:
+    agent = fx.scenario("a", done(None, [], status=status))
+
+    summary = fx.run(fx.config(("a", agent)))
+
+    assert summary["verdict"] == "retry"
+    assert summary["result"]["status"] == status
+
+
+def test_invalid_payload_is_rejected(fx: Fixture) -> None:
+    agent = fx.scenario("a", {**done(), "extra": "x"}, steps=[WRITE_A, COMMIT])
+
+    summary = fx.run(fx.config(("a", agent)))
+
+    assert summary["verdict"] == "rejected"
+    assert summary["result"] is None
+
+
+def test_fallback_success_is_assessed_on_its_own_attempt(fx: Fixture) -> None:
+    broken = fx.scenario("a", None, steps=[{"kind": "write", "path": "docs/x.md"}], no_receipt=True)
+    backup = fx.scenario("b", done(), steps=[WRITE_A, COMMIT])
+
+    summary = fx.run(fx.config(("a", broken), ("b", backup), fallback=1))
+
+    assert summary["verdict"] == "importable", summary["reasons"]
+    assert summary["requested_agent"] == "a"
+    assert summary["actual_agent"] == "b"
+    assert [attempt["agent_id"] for attempt in summary["attempts"]] == ["a", "b"]
+
+
+def test_exhausted_fallback_fails(fx: Fixture) -> None:
+    broken = fx.scenario("a", None, no_receipt=True)
+    also = fx.scenario("b", None, no_receipt=True)
+
+    summary = fx.run(fx.config(("a", broken), ("b", also), fallback=1))
+
+    assert summary["verdict"] == "failed"
+    assert summary["result"] is None
+
+
+def test_unconfirmed_stop_fails(fx: Fixture) -> None:
+    agent = fx.scenario("a", done(), steps=[WRITE_A, COMMIT])
+    fx.run(fx.config(("a", agent)))
+    record = json.loads((fx.output / "task.json").read_text(encoding="utf-8"))
+    batch = BatchResult.model_validate_json(json.dumps(record["batch"]))
+    batch.results[0].attempts[0].stop_confirmed = False
+
+    assessment = mod.assess(fx.request(), batch)
+
+    assert assessment.verdict == "failed"
+
+
+def test_no_changes(fx: Fixture) -> None:
+    agent = fx.scenario("a", done(None, []))
+
+    summary = fx.run(fx.config(("a", agent)))
+
+    assert summary["verdict"] == "no_changes"
+
+
+def test_self_assignment_is_refused_without_launch(fx: Fixture) -> None:
+    config = fx.config(("a", fx.scenario("a", done())))
+    config.workflows["issue"].assignments["implement"] = Assignment(agents=["self"])
+
+    with pytest.raises(mod.TaskInputError):
+        fx.run(config)
+
+    assert not fx.output.exists()
+
+
+@pytest.mark.parametrize("change", ["untracked", "moved"])
+def test_run_refuses_dirty_or_moved_feature_worktree(fx: Fixture, change: str) -> None:
+    if change == "untracked":
+        (fx.feature / "stray.txt").write_text("x\n", encoding="utf-8")
+    else:
+        git(fx.feature, "commit", "-q", "--allow-empty", "-m", "moved")
+
+    with pytest.raises(mod.TaskInputError):
+        fx.run(fx.config(("a", fx.scenario("a", done()))))
+
+    assert not fx.output.exists()
+
+
+def test_run_refuses_main_checkout(fx: Fixture) -> None:
+    with pytest.raises(mod.TaskInputError):
+        fx.run(fx.config(("a", fx.scenario("a", done()))), fx.request(repository=str(fx.main)))
+
+
+def test_non_ascii_paths_and_prompt_round_trip(fx: Fixture) -> None:
+    agent = fx.scenario(
+        "a", done(None, ["文書/説明 ファイル.md"]), steps=[{"kind": "write", "path": "文書/説明 ファイル.md"}]
+    )
+
+    summary = fx.run(fx.config(("a", agent)), fx.request(prompt=FINDING_CONTENT))
+
+    assert summary["verdict"] == "importable", summary["reasons"]
+    assert summary["changed_files"] == ["文書/説明 ファイル.md"]
+    sent = Path(f"{agent}.prompt").read_text(encoding="utf-8", newline="")
+    assert FINDING_CONTENT in sent
+    assert '"文書/"' in sent
+
+
+@pytest.mark.parametrize(
+    ("target", "verdict"), [("src/new/a.py", "importable"), ("docs/a.py", "rejected")], ids=["inside", "outside"]
+)
+def test_rename_counts_both_paths(fx: Fixture, target: str, verdict: str) -> None:
+    agent = fx.scenario(
+        "a", done(None, ["src/a.py", target]), steps=[{"kind": "move", "from": "src/a.py", "to": target}]
+    )
+
+    summary = fx.run(fx.config(("a", agent)))
+
+    assert summary["verdict"] == verdict, summary["reasons"]
+    assert set(summary["changed_files"]) == {"src/a.py", target}
+
+
+def test_ignored_files_do_not_count(fx: Fixture) -> None:
+    agent = fx.scenario("a", done(), steps=[WRITE_A, COMMIT, {"kind": "write", "path": "ignored/cache.bin"}])
+
+    summary = fx.run(fx.config(("a", agent)))
+
+    assert summary["verdict"] == "importable", summary["reasons"]
+    assert summary["changed_files"] == ["src/a.py"]
+
+
+def test_cli_run_rejects_invalid_request_before_launch(fx: Fixture, capsys: pytest.CaptureFixture[str]) -> None:
+    bad = fx.tmp / "request.json"
+    bad.write_text(json.dumps({"repository": "relative"}), encoding="utf-8")
+    template = fx.tmp / "agent-runner.toml"
+    template.write_text(
+        'schema_version = 1\n[roles.implement]\nwrites = true\ndeadline_seconds = 60\nresult_shape = "json"\n'
+        '[agents.a]\nruntime = "pi"\ncommand = ["fake"]\nmodel = "a"\n'
+        '[workflows.issue.assignments.implement]\nagents = ["a"]\n',
+        encoding="utf-8",
+    )
+
+    code = mod.main(
+        [
+            "run",
+            "--request",
+            str(bad),
+            "--output-dir",
+            str(fx.output),
+            "--template",
+            str(template),
+            "--config",
+            str(template),
+        ]
+    )
+
+    assert code == 2
+    assert json.loads(capsys.readouterr().out)["status"] == "error"
+    assert not fx.output.exists()

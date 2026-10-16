@@ -1,7 +1,8 @@
-"""Exercise the implement_task.py configuration checks against temporary agent-runner TOML files."""
+"""Exercise implement_task.py: configuration checks on temporary TOML files and the request/result models."""
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -10,6 +11,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
+
+from tools.test_support.texts import FINDING_CONTENT
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "implement_task.py"
 REAL_TEMPLATE = Path(__file__).resolve().parents[4] / ".devcontainer" / "agent-runner.toml"
@@ -136,3 +140,123 @@ def test_check_reads_the_real_template(tmp_path: Path) -> None:
 
     assert code == 0, payload
     assert payload["self"] is True
+
+
+# --- 依頼・結果の JSON の形 -----------------------------------------------------------------------------------------
+
+SPEC = importlib.util.spec_from_file_location("issue_implement_task", SCRIPT)
+assert SPEC is not None and SPEC.loader is not None
+mod: Any = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = mod
+SPEC.loader.exec_module(mod)
+
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+def result(**overrides: object) -> dict[str, object]:
+    return {
+        "status": "DONE",
+        "commit": SHA,
+        "changed_files": ["src/a.py"],
+        "commands": [{"argv": ["uv", "run", "pytest"], "exit_code": 0}],
+        "concerns": [],
+        "incomplete": [],
+        "retained_paths": [],
+        **overrides,
+    }
+
+
+def request(**overrides: object) -> dict[str, object]:
+    return {
+        "repository": "/abs/feature",
+        "revision": SHA,
+        "task": "Task 2: 取り込みの前の確認",
+        "allowed_files": ["src/a.py", "tests/"],
+        "commit_message": "feat: 実装する\n\nCo-Authored-By: Fixture <fixture@example.invalid>",
+        "prompt": FINDING_CONTENT,
+        **overrides,
+    }
+
+
+@pytest.mark.parametrize("status", ["DONE", "DONE_WITH_CONCERNS", "BLOCKED", "NEEDS_CONTEXT"])
+@pytest.mark.parametrize("commit", [SHA, "a" * 64, None])
+def test_task_result_accepts_each_status_and_null_commit(status: str, commit: str | None) -> None:
+    parsed = mod.TaskResult.model_validate(result(status=status, commit=commit))
+
+    assert parsed.status == status
+    assert parsed.commit == commit
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"extra": 1},
+        {"commit": SHA[:12]},
+        {"commit": SHA.upper()},
+        {"commit": "HEAD"},
+        {"status": "done"},
+        {"commands": [{"argv": list[str](), "exit_code": 0}]},
+        {"commands": [{"argv": ["pytest"], "exit_code": "0"}]},
+        {"commands": [{"argv": ["pytest"], "exit_code": True}]},
+        {"changed_files": "src/a.py"},
+    ],
+)
+def test_task_result_rejects_unknown_key_bad_sha_and_empty_argv(overrides: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        mod.TaskResult.model_validate(result(**overrides))
+
+
+def test_task_result_requires_every_key() -> None:
+    payload = result()
+    del payload["retained_paths"]
+
+    with pytest.raises(ValidationError):
+        mod.TaskResult.model_validate(payload)
+
+
+def test_task_request_accepts_multiline_prompt_and_non_ascii_paths() -> None:
+    parsed = mod.TaskRequest.model_validate(request(allowed_files=["文書/説明 ファイル.md", "tests/"]))
+
+    assert parsed.prompt == FINDING_CONTENT
+    assert parsed.allowed_files == ["文書/説明 ファイル.md", "tests/"]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"allowed_files": []},
+        {"allowed_files": ["/abs/a.py"]},
+        {"allowed_files": ["../a.py"]},
+        {"allowed_files": ["src/../a.py"]},
+        {"allowed_files": ["./a.py"]},
+        {"allowed_files": ["src//a.py"]},
+        {"allowed_files": ["src/a.py\nother.py"]},
+        {"allowed_files": [" src/a.py"]},
+        {"allowed_files": ["/"]},
+        {"repository": "relative/feature"},
+        {"revision": "HEAD"},
+        {"task": "Task 2\n二行目"},
+        {"task": ""},
+        {"prompt": "  \n"},
+        {"commit_message": ""},
+        {"extra": "x"},
+    ],
+)
+def test_task_request_rejects_invalid_fields(overrides: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        mod.TaskRequest.model_validate(request(**overrides))
+
+
+def test_directory_entry_matches_by_path_segment() -> None:
+    assert mod.allowed("tests/a.py", ["tests/"])
+    assert mod.allowed("tests/sub/b.py", ["tests/"])
+    assert not mod.allowed("tests_other/x", ["tests/"])
+    assert not mod.allowed("tests", ["tests/"])
+    assert mod.allowed("a.py", ["a.py"])
+    assert not mod.allowed("a.pyc", ["a.py"])
+    assert not mod.allowed("src/a.py/x", ["src/a.py"])
+
+
+def test_exit_code_for_verdicts() -> None:
+    assert [mod.exit_code_for(verdict) for verdict in ("importable", "no_changes")] == [0, 0]
+    assert [mod.exit_code_for(verdict) for verdict in ("retry", "rejected", "failed")] == [1, 1, 1]
