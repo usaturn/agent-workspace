@@ -545,6 +545,66 @@ def test_dsh_review_assignment_stops_before_reserving_the_review(
     assert not inputs[1].with_suffix(".json.review-lock").exists()
 
 
+TEMPLATE = """
+[agents.a]
+runtime = "pi"
+command = [{missing}]
+model = "a"
+
+[agents.d]
+runtime = "dsh"
+command = [{missing}]
+model = "d"
+
+[roles.implement]
+writes = true
+deadline_seconds = 20.0
+result_shape = "json"
+
+[roles.self-review]
+writes = false
+deadline_seconds = 20.0
+result_shape = "json"
+
+[roles.fix-check]
+writes = false
+deadline_seconds = 20.0
+result_shape = "json"
+
+[workflows.fix.assignments.implement]
+agents = ["a"]
+
+[workflows.fix.assignments.self-review]
+agents = ["self"]
+
+[workflows.fix.assignments.fix-check]
+agents = ["self"]
+"""
+
+
+@pytest.mark.parametrize("role", ["self-review", "fix-check"])
+def test_cli_rejects_an_assigned_dsh_review_agent(
+    inputs: Any, tmp_path: Path, parent: Path, capsys: pytest.CaptureFixture[str], role: str
+) -> None:
+    """設定ファイルの読み込みと --assign の上書きを通っても、予約・起動の前に exit 2 で止まる（#671）。"""
+    request, planning, fix_input = inputs
+    template, personal = tmp_path / "template.toml", tmp_path / "personal.toml"
+    # command は存在しないパス。拒否が外れても実際の CLI を起動しない
+    template.write_text(TEMPLATE.format(missing=json.dumps(str(tmp_path / "missing-agent"))))
+    personal.write_text("")
+    request_file, fix_file = tmp_path / "request.json", tmp_path / "fix-input.json"
+    request_file.write_text(json.dumps(request))
+    fix_file.write_text(json.dumps(fix_input))
+    before = planning.read_bytes()
+    arguments = ["--phase", "self-review", "--request", str(request_file), "--output-dir", str(tmp_path / "run")]
+    arguments += ["--planning-file", str(planning), "--fix-input", str(fix_file)]
+    arguments += ["--template", str(template), "--config", str(personal), "--assign", f"{role}=d"]
+    assert mod.main(arguments) == 2
+    assert "dsh runtime" in capsys.readouterr().err
+    assert planning.read_bytes() == before
+    assert not (tmp_path / "run").exists()
+
+
 def test_dsh_review_assignment_does_not_stop_implement(inputs: Any, tmp_path: Path) -> None:
     """implement は runner の worktree に書く役割で、pr-review の DSH の手順を使わない。"""
     adapter = FakeAdapter()
