@@ -182,11 +182,24 @@ git -C "$WORK_ROOT" tag -a "v$VERSION" -m "$PACKAGE_NAME $VERSION" "$RELEASE_SHA
 
 ### 公開とノート保存の確認
 
-規則の `PUBLISH_WORKFLOW` を列挙し、**今回のタグ・`RELEASE_SHA` に対応する run** を選んで watch する。古い成功 run を今回の成功としない。
+規則の `PUBLISH_WORKFLOW` を列挙し、**今回のタグ・`RELEASE_SHA` に対応する run** を選ぶ。古い成功 run を今回の成功としない。watch の前に、選んだ run の `status` を確かめる。
 
 ```bash
 gh run list --repo "$REPO" --workflow "$PUBLISH_WORKFLOW" \
   --json databaseId,headSha,headBranch,event,status,conclusion
+gh run view "$PUBLISH_RUN_ID" --repo "$REPO" --json status,url,jobs
+```
+
+公開の job が GitHub の environment の承認を必須にしている登録先（PyPI 向けの `pypi` など）では、run は build の後に承認待ちで止まり、`status` は `waiting` になる。承認されるまで `gh run watch` は戻らない。承認待ちは build が終わってから始まるので、`status` が `queued`・`in_progress` のうちは watch に進まない。間を空けて上の `gh run view` を繰り返し、`waiting` か `completed` になってから次に進む。`waiting` のときは、watch の前に何の承認を待っているかを確かめる。
+
+```bash
+gh api "repos/$REPO/actions/runs/$PUBLISH_RUN_ID/pending_deployments" \
+  --jq '.[] | {environment: .environment.name, reviewers: [.reviewers[].reviewer | .login // .slug]}'
+```
+
+environment が返ったら承認待ちである。利用者への依頼は、run の URL、待っている environment とレビュアー、承認の手順（GitHub の run のページの **Review deployments** → environment を選ぶ → **Approve and deploy**）の 3 点で書く。承認・却下は利用者が行い、エージェントは代行しない（`pending_deployments` への POST をしない）。応答の `current_user_can_approve` が `true` でも、利用者が席を外していても同じである。依頼した後は、承認されて run が終わるまで下の watch で待つ（長い待ちは `monitoring-long-tasks` に従う）。待てずに報告を終えるときは、公開を成功とも失敗ともせず、承認待ちの未完了として報告する。
+
+```bash
 gh run watch "$PUBLISH_RUN_ID" --repo "$REPO" --exit-status
 gh release view "v$VERSION" --repo "$REPO" --json tagName,body,url
 ```
@@ -216,5 +229,6 @@ gh release view "v$VERSION" --repo "$REPO" --json body --template '{{.body}}' \
 - [ ] merge SHA と origin/main が一致し、タグ直前 guard を通った
 - [ ] 記録した merge SHA の注釈タグと GitHub Release を作った
 - [ ] 今回の公開 workflow と配布サービスの指定版を実出力で確認した
+- [ ] 公開の run が environment の承認待ちになったら、利用者に承認を依頼し、自分では承認しなかった
 - [ ] Release 本文との一致後、自分の NOTES_DIR を片付けた
 - [ ] 実コマンド・結果・残った branch / worktree と未確認事項を報告し、整理を repo-cleanup-after-merge に引き継いだ
