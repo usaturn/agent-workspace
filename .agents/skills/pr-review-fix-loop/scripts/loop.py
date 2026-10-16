@@ -864,9 +864,9 @@ def review_write_exceptions(run: RunRecord) -> tuple[str, ...]:
             review_dir=str(review_dir),
             number=run.pr.number,
         ),
-        "files that the agent runtime or its extensions create by themselves in the directory you were launched in "
-        "(for example .pi-lens-probe-home/ from pi-lens): they belong to the runtime, not to you. Do not edit or "
-        "delete them, and do not count them as your modifications; the caller discards that directory",
+        "files that the agent runtime or its extensions create by themselves in the directory you were launched in: "
+        "they belong to the runtime, not to you. Do not edit or delete them, and do not count them as your "
+        "modifications; the caller discards that directory",
     )
 
 

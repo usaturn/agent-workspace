@@ -5,9 +5,6 @@ session id, ``agent_end`` carries the final assistant message (model,
 provider, thinkingLevel, stopReason, text parts), and ``agent_settled`` marks
 clean completion. A zero exit code without a complete event stream is still a
 failure. Only local parsing happens here; this module never starts a process.
-The pi-lens extension's machine-global directory (PI_LENS_HOME) is the attempt's
-``pi-lens`` directory: left unset, pi-lens writes logs into a worktree under the
-temporary directory, and their untracked files block removing it.
 """
 
 import hashlib
@@ -247,13 +244,7 @@ class Pi:
         for source in agent.skill_sources:
             argv.extend(("--skill", source))
         argv.extend(agent.args)
-        pi_lens_home = context.receipt_path.parent / "pi-lens"
-        pi_lens_home.mkdir(mode=0o700)
-        return LaunchSpec(
-            argv=tuple(argv),
-            stdin=context.request.prompt.encode("utf-8"),
-            env={"PI_LENS_HOME": str(pi_lens_home)},
-        )
+        return LaunchSpec(argv=tuple(argv), stdin=context.request.prompt.encode("utf-8"))
 
     def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
         events = list(_events(stdout_path))

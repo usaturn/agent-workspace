@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -527,6 +528,17 @@ def test_run_recovers_non_writable_mount_targets(tmp_path: Path) -> None:
 
 # --- pi-distill 撤去（関数単体 + fake pi） -------------------------------------
 
+
+def _function_script(tmp_path: Path, name: str) -> Path:
+    """install_beforehand.bash から関数 `name` の定義だけを取り出し、呼び出しを足したスクリプト。"""
+    # test-pi-superagents.bash の awk と同じく、定義行から最初の行頭 } までを取り出す。
+    definition = re.search(rf"(?ms)^{name}\(\) \{{$.*?^\}}", _install_text())
+    assert definition is not None, f"{name}() must be defined in install_beforehand.bash"
+    script = tmp_path / f"{name}.bash"
+    script.write_text(f"{definition.group(0)}\n{name}\n")
+    return script
+
+
 # settings に未登録（一覧は空）の状態を再現する。remove は実物と同じく、管理マニフェスト
 # から記載を取り除いたうえで「No matching package found」相当の exit 1 を返す。
 DISTILL_PI = """\
@@ -548,11 +560,7 @@ def test_remove_pi_distill_expands_tilde_agent_dir(tmp_path: Path) -> None:
     # pi は PI_CODING_AGENT_DIR の先頭の ~ をホームへ展開する。installer が展開せずに
     # マニフェストを探すと、マニフェストにだけ残った pi-distill を見落として
     # `pi update --extensions` での復活を許す。関数だけを取り出して検証する。
-    # test-pi-superagents.bash の awk と同じく、定義行から最初の行頭 } までを取り出す。
-    definition = re.search(r"(?ms)^remove_pi_distill\(\) \{$.*?^\}", _install_text())
-    assert definition is not None, "remove_pi_distill() must be defined in install_beforehand.bash"
-    fragment = tmp_path / "remove-pi-distill.bash"
-    fragment.write_text(f"{definition.group(0)}\nremove_pi_distill\n")
+    fragment = _function_script(tmp_path, "remove_pi_distill")
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -587,3 +595,135 @@ def test_remove_pi_distill_expands_tilde_agent_dir(tmp_path: Path) -> None:
     assert "pi remove npm:pi-distill" in calls.read_text().splitlines()
     assert "pi-distill" not in package_json.read_text()
     assert "pi-distill" not in package_lock.read_text()
+
+
+# --- pi-lens 撤去（関数単体 + fake pi） ----------------------------------------
+
+# 一覧は FAKE_REGISTRY の行。remove は実物と同じく、一覧に無くても管理マニフェストから記載を
+# 取り除いたうえで「No matching package found」相当の exit 1 を返す。FAKE_KEEP に registry か
+# manifest を指定すると、その側だけ消さずに残す（撤去後も残る場合の再現）。
+LENS_PI = """\
+#!/bin/bash
+printf 'pi %s\\n' "$*" >> "${FAKE_CALLS}"
+case "${1:-}" in
+list)
+    [ -z "${FAKE_FAIL_LIST:-}" ] || exit 1
+    cat "${FAKE_REGISTRY}"
+    ;;
+remove)
+    listed=0
+    grep -qxF -- "$2" "${FAKE_REGISTRY}" && listed=1
+    if [ "${FAKE_KEEP:-}" != registry ]; then
+        grep -vxF -- "$2" "${FAKE_REGISTRY}" > "${FAKE_REGISTRY}.tmp" || true
+        mv "${FAKE_REGISTRY}.tmp" "${FAKE_REGISTRY}"
+    fi
+    if [ "${FAKE_KEEP:-}" != manifest ]; then
+        for manifest in "${FAKE_NPM_DIR}/package.json" "${FAKE_NPM_DIR}/package-lock.json"; do
+            [ -f "${manifest}" ] || continue
+            grep -v -- "${2#npm:}" "${manifest}" > "${manifest}.tmp" || true
+            mv "${manifest}.tmp" "${manifest}"
+        done
+    fi
+    [ "${listed}" -eq 1 ] || exit 1
+    ;;
+esac
+exit 0
+"""
+
+
+@dataclass(frozen=True)
+class _PiAfter:
+    result: subprocess.CompletedProcess[str]
+    removes: list[str]
+    registry: list[str]
+    manifests: list[str]
+
+
+def _run_remove_pi_lens(
+    tmp_path: Path, *, registry: list[str], manifests: bool, keep: str | None = None, fail_list: bool = False
+) -> _PiAfter:
+    script = _function_script(tmp_path, "remove_pi_lens")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_executable(bin_dir / "pi", LENS_PI)
+    home = tmp_path / "home"
+    npm_dir = home / ".pi" / "agent" / "npm"
+    if manifests:
+        npm_dir.mkdir(parents=True)
+        (npm_dir / "package.json").write_text(
+            '{\n  "dependencies": {\n    "pi-lens": "^4.4.3",\n    "pi-simplify": "^0.3.0"\n  }\n}\n'
+        )
+        (npm_dir / "package-lock.json").write_text(
+            '{\n  "packages": {\n    "node_modules/pi-lens": {},\n    "node_modules/pi-simplify": {}\n  }\n}\n'
+        )
+    else:
+        # 新しく作った環境。pi が管理する npm ディレクトリもまだ無い。
+        home.mkdir()
+    registry_file = tmp_path / "registry"
+    registry_file.write_text("".join(f"{line}\n" for line in registry))
+    calls = tmp_path / "calls.log"
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        # pi は先頭の ~ をホームへ展開する。展開しないとマニフェストにだけ残った pi-lens を見落とす。
+        "PI_CODING_AGENT_DIR": "~/.pi/agent",
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "FAKE_CALLS": str(calls),
+        "FAKE_REGISTRY": str(registry_file),
+        "FAKE_NPM_DIR": str(npm_dir),
+    }
+    if keep is not None:
+        env["FAKE_KEEP"] = keep
+    if fail_list:
+        env["FAKE_FAIL_LIST"] = "1"
+    # cwd にはリテラルの ~ ディレクトリが無いので、展開しなければマニフェストは見つからない。
+    result = subprocess.run(["bash", str(script)], cwd=tmp_path, env=env, capture_output=True, text=True)
+    return _PiAfter(
+        result=result,
+        removes=[line for line in calls.read_text().splitlines() if line.startswith("pi remove ")],
+        registry=registry_file.read_text().splitlines(),
+        manifests=[path.read_text() for path in sorted(npm_dir.glob("package*.json"))],
+    )
+
+
+@pytest.mark.parametrize(
+    ("registry", "manifests", "removes"),
+    [
+        pytest.param(["npm:pi-simplify", "npm:pi-lens"], True, ["pi remove npm:pi-lens"], id="registered"),
+        pytest.param(["npm:pi-simplify"], True, ["pi remove npm:pi-lens"], id="manifest_only"),
+        pytest.param(["npm:pi-simplify"], False, [], id="absent"),
+    ],
+)
+def test_remove_pi_lens_clears_every_state(
+    tmp_path: Path, registry: list[str], manifests: bool, removes: list[str]
+) -> None:
+    # 一覧とマニフェストの両方から外れたことを実体で判定する。manifest_only では pi remove が
+    # exit 1 を返すので、終了コードで判定すると失敗扱いになる。ほかのパッケージには触らない。
+    after = _run_remove_pi_lens(tmp_path, registry=registry, manifests=manifests)
+
+    assert after.result.returncode == 0, f"stdout:\n{after.result.stdout}\nstderr:\n{after.result.stderr}"
+    assert after.removes == removes
+    assert after.registry == ["npm:pi-simplify"]
+    assert len(after.manifests) == (2 if manifests else 0)
+    for text in after.manifests:
+        assert "pi-lens" not in text
+        assert "pi-simplify" in text
+
+
+@pytest.mark.parametrize("keep", ["registry", "manifest"])
+def test_remove_pi_lens_fails_when_pi_lens_remains(tmp_path: Path, keep: str) -> None:
+    # 撤去後も一覧かマニフェストに残っていたら、Dev Container の作成を止めて理由を出す。
+    after = _run_remove_pi_lens(tmp_path, registry=["npm:pi-simplify", "npm:pi-lens"], manifests=True, keep=keep)
+
+    assert after.result.returncode == 1, after.result.stderr
+    assert after.removes == ["pi remove npm:pi-lens"]
+    assert "pi-lens" in after.result.stderr
+
+
+def test_remove_pi_lens_fails_when_pi_list_fails(tmp_path: Path) -> None:
+    # 一覧を取れないと撤去の要否を判定できないので、何も消さずに止める。
+    after = _run_remove_pi_lens(tmp_path, registry=["npm:pi-lens"], manifests=True, fail_list=True)
+
+    assert after.result.returncode == 1, after.result.stderr
+    assert after.removes == []
+    assert "pi list" in after.result.stderr

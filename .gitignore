@@ -158,8 +158,6 @@ docs_draft/
 .venv/
 .pytest_cache/
 .ruff_cache/
-# pi-lens（Pi の拡張）が .claude/worktrees/<name> や一時ディレクトリの下で作るログ（#655）
-.pi-lens-probe-home/
 # 登録したプロジェクトの clone（projects.toml。python -m tools.workspace prepare が作る）
 /projects/
 # 段階 2（#628）より前の public/ submodule の checkout。.devcontainer/install_beforehand.bash が安全な場合だけ消す

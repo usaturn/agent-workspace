@@ -21,7 +21,7 @@ readonly DSH_LEGACY_BLOCK_END="# END maatlog managed provider config"
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
 # （workspace cleanup）だけを明示的に続行させるため、スクリプト全体には set -e を
 # 付けない。
-readonly STEP_TOTAL=29
+readonly STEP_TOTAL=30
 STEP_NUMBER=0
 
 step() {
@@ -701,6 +701,64 @@ PYEOF
 }
 remove_pi_distill
 
+step "Removing npm:pi-lens (Pi extension retired)"
+# pi-lens は廃止する（#684）。得ているものに比べて、整形による差分の混入・
+# トークンと起動時間・回避策の保守の負担が大きい。~/.pi は bind mount なので、
+# インストール対象から外すだけでは既存環境の登録は消えない。pi remove は共有の
+# node_modules/pi-lens も消すため、ほかのコンテナの Pi を止めてから作り直す。
+remove_pi_lens() {
+    local agent_dir listed lens_manifests
+    local lens_listed=0
+
+    # remove_pi_distill と同じく、マニフェストの検査先を pi の agent directory の解決にそろえる。
+    if ! agent_dir="$(python3 - <<'PYEOF'
+import os
+from pathlib import Path
+
+print(Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent").expanduser())
+PYEOF
+    )"; then
+        echo "Failed to resolve the pi agent directory; aborting pi-lens removal." >&2
+        exit 1
+    fi
+    if ! listed="$(pi list 2>&1)"; then
+        echo "Failed to list pi extensions (pi list); aborting pi-lens removal." >&2
+        exit 1
+    fi
+    # 一覧が綺麗でも pi 管理の npm マニフェストに残っていると、
+    # `pi update --extensions` で node_modules ごと復活する（#289）。
+    lens_manifests="$(grep -l -e '"pi-lens"' -e '"node_modules/pi-lens"' \
+        "${agent_dir}/npm/package.json" \
+        "${agent_dir}/npm/package-lock.json" 2>/dev/null || true)"
+    case "$listed" in
+    *"npm:pi-lens"*) lens_listed=1 ;;
+    esac
+    if [ "${lens_listed}" -eq 0 ] && [ -z "${lens_manifests}" ]; then
+        return 0
+    fi
+    # pi remove は未登録のとき「No matching package found」で exit 1 を返すが、
+    # マニフェストの掃除自体は行う。成否は終了コードではなく掃除後の実体で判定する。
+    pi remove npm:pi-lens 2>&1 || true
+    lens_manifests="$(grep -l -e '"pi-lens"' -e '"node_modules/pi-lens"' \
+        "${agent_dir}/npm/package.json" \
+        "${agent_dir}/npm/package-lock.json" 2>/dev/null || true)"
+    if [ -n "${lens_manifests}" ]; then
+        echo "Failed to remove npm:pi-lens from the pi managed npm manifest under ${agent_dir}/npm." >&2
+        exit 1
+    fi
+    if ! listed="$(pi list 2>&1)"; then
+        echo "Failed to re-list pi extensions (pi list) after pi-lens removal." >&2
+        exit 1
+    fi
+    case "$listed" in
+    *"npm:pi-lens"*)
+        echo "npm:pi-lens is still registered after removal." >&2
+        exit 1
+        ;;
+    esac
+}
+remove_pi_lens
+
 step "Installing the pi extensions"
 for extension in \
     npm:@jc4649/notify \
@@ -709,7 +767,6 @@ for extension in \
     npm:pi-safe-search \
     npm:pi-diet-ripgrep \
     git:github.com/obra/superpowers \
-    npm:pi-lens \
     npm:pi-simplify \
     npm:@howaboua/pi-skill-skill-creator; do
     if ! pi install --approve "${extension}"; then

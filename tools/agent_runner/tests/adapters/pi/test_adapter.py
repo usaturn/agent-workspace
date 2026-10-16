@@ -2,18 +2,14 @@
 
 import hashlib
 import json
-import subprocess
 import sys
 from collections.abc import Iterable
 from pathlib import Path
-
-import pytest
 
 from tools.agent_runner.adapters import AdapterContext
 from tools.agent_runner.adapters.pi import ADAPTER
 from tools.agent_runner.models import Agent, Assignment, Config, Role, Workflow
 from tools.agent_runner.runner import run_workflow
-from tools.test_support.pi_lens import fake_pi_command
 
 
 def _session(session_id: str = "sess-1") -> dict[str, object]:
@@ -229,29 +225,3 @@ def test_end_to_end_launch_and_collection(repository: Path, tmp_path: Path) -> N
     assert "--print" in recorded["argv"] and "--mode" in recorded["argv"]
     assert recorded["argv"][recorded["argv"].index("--provider") + 1] == "openai-codex"
     assert attempt.payload == {"ok": True}
-
-
-@pytest.mark.parametrize("configured", [False, True])
-def test_pi_lens_home_is_the_attempt_area_not_the_worktree(repository: Path, tmp_path: Path, configured: bool) -> None:
-    # pi-lens writes untracked logs into a runner worktree under /tmp unless PI_LENS_HOME points elsewhere (#655).
-    elsewhere = tmp_path / "configured-pi-lens-home"
-    agent_env = ["PI_LENS_HOME"] if configured else []
-    environment = {"PI_LENS_HOME": str(elsewhere)} if configured else None
-    config = Config(
-        agents={"a": Agent(runtime="pi", command=fake_pi_command(), model="m", env=agent_env)},
-        roles={"inspect": Role(writes=False, deadline_seconds=60.0, result_shape="json")},
-        workflows={"audit": Workflow(assignments={"inspect": Assignment(agents=["a"])})},
-    )
-    batch = run_workflow(config, "audit", "PROMPT", repository, output_dir=tmp_path / "run", environment=environment)
-    attempt = batch.results[0].attempts[0]
-    assert attempt.stop_confirmed and attempt.work_dir is not None and attempt.request_path is not None
-    status = subprocess.run(
-        ["git", "-C", str(attempt.work_dir), "status", "--porcelain", "--ignored"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    assert status == ""
-    home = attempt.request_path.parent / "pi-lens"
-    assert list((home / "logs").glob("*.jsonl")) and (home / "latency.log").is_file()
-    assert not elsewhere.exists()
