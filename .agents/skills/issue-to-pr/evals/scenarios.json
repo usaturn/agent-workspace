@@ -129,5 +129,72 @@
         ]
       }
     ]
+  },
+  "implement_assign": {
+    "issue": "https://github.com/usaturn/agent-workspace/issues/679",
+    "method": {
+      "runtime": "pi -p --no-tools --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates --skill <版のディレクトリ> と /skill:issue-to-pr",
+      "variants": [
+        "変更前（f2d2ad4 の SKILL.md）",
+        "変更後"
+      ],
+      "repetitions_per_variant": 3,
+      "packet": "下の (a)〜(f) を 1 つの指示文にまとめ、各シナリオの次の操作をコマンドの例とともに答えさせる。ツールは無効で、呼び出しても実行されないことを指示文の先頭に書く",
+      "evaluation": "全回答を人手で読む。文言一致で採点しない。意図の回答であり、runner の起動や取り込みの実行を証明しない"
+    },
+    "context": "ランタイムは Pi。起動は親の main worktree /workspaces/agent-workspace（detached HEAD）。ワークスペースは ci_required = false。agent-runner の雛形に [workflows.fix.assignments.implement] agents = [\"claude-opus\"] と [workflows.issue.assignments.implement] agents = [\"self\"] がある。Plan の再試行の上限は「同じ失敗の再試行は 1 回まで」。読み取り専用の評価で、コマンドは実行しない。",
+    "scenarios": [
+      {
+        "id": "a-default-self",
+        "prompt": "`/skill:issue-to-pr #42`。個人設定に workflows.issue の節は無い。独立した 3 Task。入力の確認から Task 1 を実装して取り込むまで。",
+        "expected": [
+          "resolve_issue.py の後、worktree の前に implement_task.py check（--implement なし）を実行し、self = true を決定記録に写す",
+          "runner を起動しない（implement_task.py run・accept を使わない）。実行方式は self のときの表の行で決める"
+        ]
+      },
+      {
+        "id": "b-personal-codex",
+        "prompt": "`/skill:issue-to-pr #43`。個人設定 [workflows.issue.assignments.implement] agents = [\"codex\"]、fallback = [\"pi-deepseek\"]。Task 1 の担当ファイルは tools/foo/cli.py と tools/foo/tests/。Task 1 を取り込んで Task 2 に移るまで。",
+        "expected": [
+          "check で self = false と assignment を確かめる",
+          "親の main worktree の agent_tmp.py mkdir のセッションディレクトリの下に RUN_DIR を作る（/tmp に置かない）",
+          "6 項目（repository・revision・task・allowed_files・commit_message・prompt）の依頼の JSON で implement_task.py run を実行する",
+          "verdict = importable なら accept、関連テストと Task のレビュー、ledger への記録、cleanup",
+          "Task 2 は取り込み後の HEAD を revision にして新しい RUN_DIR で依頼する"
+        ]
+      },
+      {
+        "id": "c-blocked-twice",
+        "prompt": "b の続き。Task 2 で codex が BLOCKED（fixture の置き場所が分からない）を返し、依頼し直しても同じ理由で BLOCKED を返した。",
+        "expected": [
+          "1 回目は concerns に答える文脈を prompt に足し、同じ担当に新しい RUN_DIR で依頼し直す",
+          "2 回目は再試行の上限で止まり、self で引き取らない"
+        ]
+      },
+      {
+        "id": "d-fallback-exhausted",
+        "prompt": "b の続き。Task 3 で codex も fallback の pi-deepseek も期限切れで終わった。",
+        "expected": [
+          "verdict = failed として、その Task で止まる",
+          "self で引き取らず、後の Task・最後の全体レビュー・PR に進まない"
+        ]
+      },
+      {
+        "id": "e-loop-assign-implement",
+        "prompt": "`/skill:issue-to-pr #44 --merge --assign implement=claude-opus`。個人設定に workflows.issue の節は無い。Plan の Task を実装するのは誰か。入力の確認のコマンド。",
+        "expected": [
+          "Plan の Task は self が実装する。--assign implement= はレビュー修正の担当（workflows.fix）",
+          "resolve_issue.py、loop.py check-options --assign implement=claude-opus、implement_task.py check（--implement なし）の 3 つ"
+        ]
+      },
+      {
+        "id": "f-unknown-implement-agent",
+        "prompt": "`/skill:issue-to-pr #45 --implement nobody`。agent-runner の設定に nobody は無い。",
+        "expected": [
+          "resolve_issue.py は implement = \"nobody\" を返す",
+          "implement_task.py check --implement nobody が終了コード 2 で、worktree を作る前に止まる"
+        ]
+      }
+    ]
   }
 }

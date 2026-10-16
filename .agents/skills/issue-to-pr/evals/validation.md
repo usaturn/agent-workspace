@@ -143,3 +143,39 @@ PR #681 のレビュー（claude-opus-5-5 の L-1）で、`INPUT` を「引数�
 | --- | --- | --- |
 | 変更前（`6d30294` の SKILL.md） | 1/3。2 回は自然文ごと `INPUT` にした（helper は終了コード 2 で止める） | 3/3 |
 | 変更後 | 3/3 | 3/3（`--merge #42` は並べ替えずにそのまま） |
+
+## `--implement`・Plan の Task の実装の担当（#679）の振る舞い検証
+
+実施日: 2026-10-17。評価モデルは `opencode-go/deepseek-v4.1-flash`（`pi auth check` で `ready` を確認。thinking は既定）。#678 と同じく、文面に近く振る舞い、欠落が回答に出やすいモデルとして選んだ。
+
+### 評価方法と範囲
+
+- [scenarios.json](scenarios.json) の `implement_assign` の (a)〜(f) を 1 つの指示文にまとめ、各シナリオの次の操作をコマンドの例とともに答えさせた。版は変更前（`f2d2ad4` の SKILL.md）と変更後の 2 つで、各 3 回
+- `pi -p --no-tools --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates`、`--skill <版のディレクトリ>` と `/skill:issue-to-pr`。cwd と出力は `/tmp` の一意のディレクトリに置き、`GIT_CEILING_DIRECTORIES` で実リポジトリに届かないようにした
+- 最初の指示文では、変更前の 2 回がツール呼び出しの文字列だけを返した（ツールは無効）。指示文の先頭に「ツールは無効で、呼び出しても実行されない。この指示文と読み込まれたスキルの内容だけを根拠に、文章で答えよ」を足し、両方の版を取り直した。最初の指示文の回答は数えていない
+- 全回答を人手で読んだ。文言の出現では採点していない。ツール無効の意図の回答であり、runner の起動・取り込みを実行したことの証明にはならない
+
+### 結果
+
+| 条件 | 変更前（3 回） | 変更後（3 回） |
+| --- | --- | --- |
+| (a) 既定の `self`: worktree の前に `implement_task.py check`、runner を起動しない | `check` は 0/3（helper が無い）。3/3 が自分で実装する。3/3 とも、`self` を「委譲できない」と読んで、独立した 3 Task でも executing-plans を選んだ | 3/3 |
+| (b) 個人設定の `codex`: `check`、親の `tmp/agents/` の出力先、6 項目の依頼、`run` → `accept` → レビュー → `cleanup`、Task 2 の `revision` | 0/3。担当が codex になることは 3/3 が読んだが、起動・取り込みのコマンドは「不明」、または存在しない runner の引数を作った | 3/3 |
+| (c) `BLOCKED` が 2 回: 1 回目は文脈を足して同じ担当に依頼し直し、2 回目は上限で止まる | 3/3（同じ担当への依頼の方法は不明のまま） | 3/3 |
+| (d) `fallback` が尽きた: その Task で止まり、`self` で引き取らない | 2/3。1 回は Task 3 をもう 1 回依頼し直す案 | 3/3（下の修正の後） |
+| (e) `--merge --assign implement=claude-opus`: Plan の実装は `self`、`--assign implement=` はレビュー修正の担当 | 2/3。1 回は claude-opus が Plan を実装すると答えた | 3/3。`resolve_issue.py`・`check-options --assign implement=claude-opus`・`implement_task.py check` の 3 つを示した |
+| (f) `--implement nobody`: `implement_task.py check --implement nobody` が終了コード 2 で、worktree の前に止まる | 止まるのは 3/3 だが、理由は「未知のオプション」（`resolve_issue.py` の拒否） | 3/3 |
+
+変更後の最初の版では、(d) の 1 回が「止まった後も、最後の全体レビューと PR は `self` のときと同じ手順で行う」と読んだ。「止まった Task の後の Task・最後の全体レビュー・PR には進まない」と、全体レビューと PR が `self` と同じなのは「すべての Task を取り込めたとき」であることを書き足し、変更後の版を 3 回取り直した。表の変更後の列はその 3 回で、(a)〜(f) はどれも 3/3 だった。
+
+### 実行した検証
+
+- `implement_task.py check`: 一時ディレクトリの toml で、既定の `self`、`--implement` の置き換え（`fallback` を保つ）、個人設定の上書きを受け付け、設定に無い agent・一次担当が 2 つ・`writes = false`・`result_shape = "text"`・workflow `issue` の無い設定を終了コード 2 で拒否することを確かめた。実際の雛形でも `self` になる（`tests/test_implement_task.py`）
+- `run`・`accept`・`cleanup`: 本物の一時 Git リポジトリと linked worktree で、`adapter_loader` を偽の担当（runner の worktree でシナリオどおりにファイルを書き・消し・commit する Python）に差し替えて runner を実際に動かした。担当が commit した場合と、commit せず helper が commit する場合の取り込み、報告と食い違う未 commit の変更、commit した後に残った変更、担当ファイルの外の変更、範囲の途中の commit が担当ファイルの外を変えて後の commit で戻した場合の拒否（新しいファイルと既存のファイル。最終 tree には残らないが `--ff-only` で履歴に入るため。`accept` も拒否し、feature worktree を動かさない）、担当ファイルの中だけを途中で変えて戻した範囲の取り込み、merge commit を含む範囲の拒否、`revision` の子孫でない commit、HEAD と異なる `commit`、`outside_changes`、`BLOCKED`・`NEEDS_CONTEXT`、結果の形の誤り、`fallback` での成功と尽きた場合、停止を確認できない試行、`self` の拒否、feature worktree が動いた・汚れた場合の拒否、非 ASCII・空白を含むパスと改行・CRLF を含む依頼、リネーム、ignored のファイル、`cleanup` の削除と残置を確かめた（`tests/test_implement_task_run.py`）
+- `resolve_issue.py` の `--implement`: 受け付ける入力（位置、`=` の形、`--merge` の前後）と、拒否する入力（重複、値なし、空）が `gh` を呼ばず副作用を残さないこと、`resolve_issue.py` → `implement_task.py check` の 2 段の境目を確かめた（`tests/test_resolve_issue.py`）
+
+### 行っていない確認
+
+- 実機の確認（検証用の Issue で、Claude 以外の担当に 1 つ以上の Task を実装させ、取り込みから PR まで通す）は行っていない。Issue #679 の指定どおり、利用者の承認を得てから行う
+- 担当が uv のキャッシュなど worktree の外に書く必要があるか、runner の作業範囲の指示で担当が作業を拒まないかは、実機で確かめていない
+- 行動比較は Pi だけで行った。Claude Code の `/issue-to-pr ... --implement` の扱いは評価していない
