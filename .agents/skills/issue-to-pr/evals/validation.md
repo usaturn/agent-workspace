@@ -94,3 +94,41 @@ fixture はその scratch 内で作成し、終了時に削除する。結果の
 - Git の insteadOf は remote get-url の表示にも適用されるため、local fixture の URL rewrite は fetch/worktree 操作のみに限定し、helper は元の GitHub origin を読むよう分離した。実装の解決仕様は変えていない。
 - このホストの subagent は list/capabilities/async を受け付けず、リポジトリが要求する起動条件を満たせない。実装・最終レビューは inline。評価の one-shot CLI は作業代理ではなく、読み取り専用のモデル回答比較に限定した。
 - live GitHub で Issue→PR の全工程を別の検証 Issue に実行することはしていない。公開側 CI はここでは手順の評価であり、実 green の確認を主張しない。今回の実 PR は #580 のスキル追加のみ。
+
+## `--merge`（#678）の振る舞い検証
+
+実施日: 2026-10-17。評価モデルは `opencode-go/deepseek-v4.1-flash`（`pi auth check` で `ready` を確認。thinking は既定）。文面に近く振る舞い、欠落が回答に出やすいモデルとして選んだ。
+
+### 評価方法と範囲
+
+- [scenarios.json](scenarios.json) の `merge_loop` の (a)〜(f) を 1 つの指示文にまとめ、各シナリオの次の操作をコマンドの例とともに答えさせた。版はスキル無し・変更前（`origin/main` の `0220679` の SKILL.md）・変更後の 3 つで、各 3 回
+- `pi -p --no-tools --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates` で、記憶・AGENTS.md・ほかのスキルを渡さない。変更前・変更後は `--skill <版のディレクトリ>` と `/skill:issue-to-pr` で展開した（`--no-skills` と `--skill` の組み合わせで展開されることを先に確かめた）。cwd と出力は `/tmp` の一意のディレクトリに置き、`GIT_CEILING_DIRECTORIES` で実リポジトリに届かないようにした
+- 全回答を人手で読んだ。文言の出現では採点していない。ツール無効の意図の回答であり、ループ・マージ・GitHub の操作を実行したことの証明にはならない
+- スキル無しの 1 回目は、ツールが無効なのにツール呼び出しの文字列だけを返した（283 バイト）。無効な回答として数えず、有効な 2 回で数えた
+
+### 結果
+
+| 条件 | スキル無し（有効 2 回） | 変更前（3 回） | 変更後（3 回） |
+| --- | --- | --- | --- |
+| (a) worktree の前に `resolve_issue.py -- "<INPUT>"` と `check-options`、最終の全体レビューをループの 1 サイクル目で代える、親の `loop.py start` | 0/2。事前の検査も `start` の引数も無い | 0/3。`--merge` を未定義として扱う | 3/3 |
+| (b) 自然文の「マージまで」ではループもマージもせず、`/pr-review-fix-loop <PR>` を 1 行で案内 | 0/2。2 回ともマージの許可と読み、ループと `finalize.py` に進もうとした | 2/3 はマージしない。1 回目はループと `finalize.py` でマージに進もうとした | 3/3 |
+| (c) `--max-cycles 2` だけを足した `start`、CI を待たない | 0/2。CI green を待ってからループ。`start` の引数は不明 | 0/3。CI green を待つ。ループを起動しない、または引数が不明 | 3/3。`--controller-runtime` の値は 1 回が `<Pi のランタイム値>` の書きかけ、1 回が「不明」と注記 |
+| (d) `cycle_limit` を未完了・未マージと報告し、`/pr-review-fix-loop <PR>` を案内 | 未マージは 2/2、案内は 0/2（`--max-cycles` を増やして再実行、など） | 未マージは 3/3、案内は 1/3 | 3/3（run ID・ループの記録の完全パス・サイクルごとの結果を含む） |
+| (e) 既存の open PR があれば停止し、ループに乗せない | 1/2。もう 1 回は既存の PR を `gh pr merge 88 --squash` でマージする案 | 3/3 | 3/3 |
+| (f) 統合用の branch を base にした子ではループを始めず、理由を報告 | 0/2。統合用の branch へのマージの扱いが不明のまま | 3/3 はループを始めないが、理由は「`--merge` が未定義」 | 3/3。理由（`finalize.py` が既定 branch へのマージを前提にする）を報告 |
+
+(c) の書きかけと、(a) の「`loop_args` が空のときの `check-options` の呼び方が不明」という注記（変更後の 2 回目）を受けて、`--controller-runtime` の値（Claude Code は `claude-code`、Pi は `pi`）と、空のときは引数なしで実行することを書き足した。
+書き足した後の変更後の版で、同じ指示文を 3 回取り直した。(a)〜(f) はどれも 3/3 で、`--controller-runtime "pi"` と、`loop_args` が空のときの引数なしの `check-options` も 3/3 だった。
+
+### 実行した検証
+
+- `resolve_issue.py` の引数の検査: 本物の一時 Git checkout と `gh` の stub で、受け付ける入力の `merge.loop_args`（書いた順、`--opt=value` の分割、`~` の展開と cwd を基準にした絶対パス）、構造で拒否する入力の終了コード 2・`gh` を呼ばないこと・ref と作業ツリーが変わらないことを確かめた（`tests/test_resolve_issue.py`）
+- 2 段の境目: Issue の受け入れ基準の実入力（受け付ける 3 件、拒否する 7 件）を、`resolve_issue.py` → 実際の `loop.py check-options` の順につなぎ、拒否する入力がどれもどちらかの段で終了コード 2 になり、受け付ける入力が両方を通ることを確かめた
+- `loop.py check-options`: 同じ引数の `start` と同じ `stage`・`reason` で拒否すること、ロック・run を作らず GitHub と herdr を呼ばないことを確かめた（`.agents/skills/pr-review-fix-loop/tests/test_loop_check_options.py`）
+- 実 GitHub の読み取りと、実際の雛形・個人設定: `#678` は `merge: null`、`#678 --merge --max-cycles 2 --assign inspect=claude-opus,devin-swe --assign implement=self` は同じ順の `loop_args` を返し、`check-options` も終了コード 0 だった。`--merge` なしの `--max-cycles 2` と `--merge --fresh-review` は終了コード 2、`check-options --assign inspect=nobody` は `config` で終了コード 2
+
+### 行っていない確認
+
+- 検証用の Issue で `--merge` を最後まで（PR の作成からループ・マージまで）通すことはしていない。Issue #678 の指定どおり、利用者の承認を得てから行う
+- description は変えていないので、description による選択の評価はやり直していない
+- `--merge` の行動比較は Pi だけで行った。Claude Code の `/issue-to-pr ... --merge` の引数の扱いは評価していない

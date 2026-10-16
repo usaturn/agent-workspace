@@ -1,6 +1,7 @@
 ---
 name: issue-to-pr
 description: "Issue の URL・#番号を指定して『着手して』『実装して PR まで』『推奨案で進めて』と依頼されたときに使う。PR の番号・URL、PR レビュー・レビュー指摘の修正計画、ボードの親 Issue からの子の選択には使わない。"
+argument-hint: "<Issue> [--merge [--max-cycles N] [--hold-action skip|fix] [--assign ROLE=AGENT[,AGENT]]... [--template PATH] [--config PATH]]"
 ---
 
 # Issue to PR
@@ -19,28 +20,44 @@ description: "Issue の URL・#番号を指定して『着手して』『実装�
 
 一度明示入口から開始した run では、工程ごとに次のコマンド入力を求めず、各スキルを読んで最後まで続ける。ランタイムの明示された承認・ツール制限は迂回しない。
 
+### `--merge`
+
+`--merge` は、PR を作った後にレビュー修正ループ（pr-review-fix-loop）を回し、修正不要と確かめられたらマージと関連 Issue の更新まで進める指示である。
+
+- 有効なのは、**利用者のメッセージ（スラッシュコマンドの引数を含む）に `--merge` という語が書かれているときだけ**。自然文の「マージまで」「マージして」は `--merge` として扱わない。モデルが自分でこのスキルを選んだ run で、`--merge` を補わない。
+- ループ用オプション（`--max-cycles`・`--hold-action`・`--assign`・`--template`・`--config`）は、pr-review-fix-loop の `start` と名前・値・意味が同じで、`--merge` と一緒のときだけ受け付ける。**利用者が書いたものだけを、書いた順に渡す。**既定値を足さない（ループの既定はサイクルの上限 3、Hold は `skip`、レビュアーは agent-runner の設定どおり）。
+- `--merge` が無い run は、PR の作成（`ci_required = true` の登録先は CI green の確認）で終わる。ループもマージもしない。最終報告で、`/pr-review-fix-loop <PR>`（Pi は `/skill:pr-review-fix-loop <PR>`）で続けられることを 1 行で伝える。尋ねて止まらない。
+
 ## 2. 入力・所有者・競合の確認
 
 1. **必須:** `repository-ownership` と作業対象に適用される AGENTS.md を読む。`repository-ownership` の route check で、作業する場所の登録先を確認する。Issue の内容による担当と入力先が一致しなければ停止し、別 repo の同番号を推測しない。
-2. スキルの実ディレクトリを `SKILL_DIR`、親 main worktree を `PARENT` とする。PARENT は親 checkout の `.agents/scripts/agent_tmp.py root` の手順で取得する。現在の checkout を cwd として、読み取り専用 helper を実行する。
+2. スキルの実ディレクトリを `SKILL_DIR`、親 main worktree を `PARENT` とする。PARENT は親 checkout の `.agents/scripts/agent_tmp.py root` の手順で取得する。現在の checkout を cwd として、読み取り専用 helper を実行する。`INPUT` は**利用者が書いた引数の文字列そのまま**（Issue と、あれば `--merge` とループ用オプション）。語に分けたり、語を足したりしない。
 
    ```bash
-   uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/resolve_issue.py" "$INPUT"
+   uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/resolve_issue.py" -- "$INPUT"
    ```
 
    - 受け付ける表記: `https://github.com/<owner>/<repo>/issues/N`、`<owner>/<repo>#N`、`<name>#N`（`projects.toml` の名前。ワークスペースはリポジトリ名の部分）、`#N`。どれも `projects.toml` に登録されたリポジトリだけ
    - `#N`: **現在の checkout の origin** で解決する。どのリポジトリかを番号で推測しない。
-   - 成功: exit 0、`repo/name/number/url/title/body` の JSON。**最初に `repo` と `title` を利用者に表示する。**失敗: exit 2、stderr。失敗時は副作用に進まない。
+   - 成功: exit 0、`repo/name/number/url/title/body/merge` の JSON。`merge` は `--merge` が無ければ `null`、あれば `{"loop_args": [...]}`（`start` に足す引数の列。パスは絶対パス）。**最初に `repo` と `title` を利用者に表示する。**失敗: exit 2、stderr（`--merge` なしのループ用オプション、未知のオプション、`--merge` の重複、`--fresh-review` を含む）。失敗時は副作用に進まない。
    - `gh issue view` の成功だけでは Issue と証明できない。helper は返された URL の `/pull/`・不一致・closed を拒否する。
+   - `merge` が `null` でなければ、続けて**親の main worktree の** `loop.py` でループ用オプションと agent-runner の設定を検査する。`loop_args` の要素を順に、それぞれ 1 つの引数として渡す。
+
+     ```bash
+     uv run --project "$PARENT/tools/devenv" --locked python \
+       "$PARENT/.agents/skills/pr-review-fix-loop/scripts/loop.py" check-options <loop_args の各要素>
+     ```
+
+     `loop_args` が空なら引数なしで実行する（既定の雛形と既存の個人設定を検査する）。exit 0 なら、出力の `options`・`assignments` を Spec の決定記録に写す。exit 2 なら `reason`（argparse の拒否は stderr）を利用者に伝えて止まる。worktree・Herdr・claim のどれにも触れない。
    - 成功 JSON の `name` で `repository-ownership` の `project_clone`（ワークスペースなら main worktree）を求め、**TARGET_ROOT（対象 repository の checkout）** を確定する。以降の ref・branch・worktree・fetch 検査は `git -C "$TARGET_ROOT" ...` で行い、起動元の親 checkout の一覧でプロジェクトを検査したことにしない。
 3. 本文、全ページのコメント、依存関係を読む。Issue 本文が利用者の承認・判断を求めていれば、推奨案での委任では代用せず停止する。
-4. **worktree 作成より前に**次を検査する。どれかあれば、新規作業を作らず状態を報告する。古い claim も横取りしない。
+4. **worktree 作成より前に**次を検査する。どれかあれば、新規作業を作らず状態を報告する。古い claim も横取りしない。`--merge` があっても、既存の PR をループに乗せない（再開は利用者の `/pr-review-fix-loop <PR>`）。
    - 同じ Issue に対応する open PR（linked Issue、本文、branch を確認。最初のページだけで判定しない）
    - 他セッションの `refs/heads/agent-claims/issue-N`、コメントに記録された未解放の担当
    - 対象 repository の既存 worktree、ローカル・remote branch（`issue-N` は番号の境界で照合し、N=58 と N=580 を混同しない）
    - 未完了の先行 Issue・必要な未マージ PR
    worktree 作成直前と、編集・push・PR 作成前に最新の Issue 状態と競合を再確認する。新規競合や closed 化があれば停止し、自分がこの run で作った worktree/branch と他者の作業を区別する。
-5. `<!-- planning-parallel-issues board:... -->` がある子は **`planning-parallel-issues` 必須**。claim・先行条件・成果公開・所有権の再確認・解放はそちらに従う。このスキルにプロトコルを写さない。親からの子の選択は担当外。
+5. `<!-- planning-parallel-issues board:... -->` がある子は **`planning-parallel-issues` 必須**。claim・先行条件・成果公開・所有権の再確認・解放はそちらに従う。このスキルにプロトコルを写さない。親からの子の選択は担当外。`--merge` のときの claim の解放の時点と統合用の branch は 5 章。
 
 `gh issue/pr` には毎回 `--repo "$REPO"` を付ける。`gh api` は `--repo` を受け付けないため、`repos/<owner>/<repo>/...` の完全な endpoint で対象を固定し、一覧は `--paginate` で取得する。helper は入力検証のみで、競合・承認・claim の確認済み証拠にはならない。
 
@@ -60,8 +77,8 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 ## 4. 推奨案 → Spec → Plan → 実装
 
 1. **`superpowers:brainstorming` 必須。** 意図・受け入れ条件・編集禁止を整理し、推奨案を選ぶ。Spec は規模にかかわらず、親 main worktree の `docs_draft/superpowers/` に Markdown で保存する。`docs/superpowers/` に置かず、commit しない。
-2. Spec に **決定記録** を設け、各項目に「選択した案 / 検討した別案 / 選択理由 / 委任指示または停止条件」を残す。依頼にある質問・承認要求と通常の設計確認を区別する。
-3. **`superpowers:writing-plans` 必須。** 同じ保存先に Plan を作り、実在する Spec パス、Task、担当ファイル、検証入口、実行方式・理由、contingency を記録する。AGENTS.md の SDD 実行運用に従う。
+2. Spec に **決定記録** を設け、各項目に「選択した案 / 検討した別案 / 選択理由 / 委任指示または停止条件」を残す。依頼にある質問・承認要求と通常の設計確認を区別する。`--merge` の有無と、渡すループ用オプション（`check-options` の `options`）も書く。既定値（Hold の `skip` など）は既定の適用として書き、利用者の指定と書かない。
+3. **`superpowers:writing-plans` 必須。** 同じ保存先に Plan を作り、実在する Spec パス、Task、担当ファイル、検証入口、実行方式・理由、contingency を記録する。AGENTS.md の SDD 実行運用に従う。`--merge` のときは、実行予算にループの段階を含める（目安はサイクルの上限 ×（レビュー最大 45 分＋計画・修正））。
 4. 実行方式は次で決める。ランタイムのツール仕様を確認し、存在しない一覧操作や同期フラグを渡さない。リポジトリが要求する起動条件を満たせなければ inline を選ぶ。
 
    | 条件 | 選ぶ方式 |
@@ -71,21 +88,54 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 
    Pi の `/sp-implement` は直列実行、`/sp-implement-parallel` は依存を満たした独立 Task を別 worktree で並列実行する入口。SDD なら常に parallel という対応ではない。同じファイルを同時に書かせない。run 中は選んだスキルで続け、コマンド再入力待ちにしない。
 5. 選んだスキルの実装・TDD・レビューに従う。スキルを作る場合は `superpowers:writing-skills` の無し/ありの振る舞い比較を行う。固定文言の検査テストで代用しない。検証の失敗は `systematic-debugging` で調べ、解消できなければ停止する。
+6. **`--merge` のときは、実装スキルの最終の全体レビュー（全 Task の後のブランチ全体のレビュー）を行わず、ループの 1 サイクル目で代える。**Task ごとのレビューは残す。最終レビューに回すはずだった minor の指摘（ledger の `deferred`）は、PR 本文に一覧で書く。`--merge` が無ければ、最終の全体レビューを省かない。
 
 ## 5. 検証・PR・完了
 
 - **`verification-before-completion` と `finishing-a-development-branch` 必須。** 終了方法は PR 作成を選び、改めて選択肢を尋ねない。作業対象 root と remote を確認し、AGENTS.md の正式入口で検証する。
   - 親: `./scripts/ci/verify-devenv.sh`
   - 公開: 差分全体に合う最も重い `./scripts/ci/verify.sh <full|quick|static>`
+- `--merge` のときは、commit してから正式な入口で検証し、検証した HEAD、そのときの `git status --porcelain` が空だったこと、終了コード、ログの完全パス（親の `tmp/agents/` に置く）を記録する。ループで再利用する条件になる。
 - 長時間の検証・子・CI は `monitoring-long-tasks` 必須。同期の終了を待ち、終了コードと実ログを確認する。
-- worktree で明示パスのみ stage、commit、push、`gh pr create --repo "$REPO" --base main`。既存 PR が見つかったら重複作成しない。
+- worktree で明示パスのみ stage、commit、push、`gh pr create --repo "$REPO" --base main`。既存 PR が見つかったら重複作成しない。`--merge` のときは draft にしない（`finalize.py` は draft を拒否する）。
 - PR 本文: 同 repo の `Closes #N`、変更概要、**Spec の決定と理由、実行方式と理由**、実行した検証・結果、作業時間と主要 Task 別内訳。未実行の確認を成功と書かない。
-- `ci_required = true` の登録先は **CI green を確認してから完了**。`ci_required = false` の CI 免除をほかの登録先に適用しない。マージ・タグ・リリース・デプロイ・プロビジョニングは行わない。
-- ボード子の成果公開・claim 解放は `planning-parallel-issues` に従う。自身の所有物だけを扱う。
+- `ci_required = true` の登録先は **CI green を確認してから完了**。`--merge` のときは PR の作成後に CI を待たず、ループに進む（マージの前に `finalize.py` が CI green を確かめ、実行中なら `wait_for: ci` で待つ）。`ci_required = false` の CI 免除をほかの登録先に適用しない。`--merge` のときの `finalize.py` によるマージを除き、マージ・タグ・リリース・デプロイ・プロビジョニングは行わない。admin マージ・auto-merge・force push・branch の削除はどの場合も行わない。
+- ボード子の成果公開・claim 解放は `planning-parallel-issues` に従う。自身の所有物だけを扱う。`--merge` のときは、claim をループの `finish` の後、その結果を状況コメントに書いてから解放する。
 - 完了時は Herdr task を completed にする。PR URL、検証結果、worktree/branch、実在する Spec/Plan・残存ログの絶対パス、所要時間を報告する。
+
+### `--merge` のとき: PR の作成後のループ
+
+1. **始めない場合:** ボードの子が統合用の branch を base に指定しているときは、ループを始めない（`finalize.py` が閉じる Issue は既定 branch へのマージが前提）。PR の作成までで止め、`--merge` を適用しなかった理由を報告する。
+2. Herdr のタスクを変える: `herdr-agent-task set "PR #$PR_NUMBER レビュー・マージ"`。ペインの名前は `start` が `PR#<番号>` に変えるので、自分で rename しない。
+3. **親の main worktree の** `.agents/skills/pr-review-fix-loop/SKILL.md` をファイルとして読む。このセッションが司令塔である。
+4. **親の main worktree の** `loop.py` で `start` を実行する。feature worktree の `loop.py` は使わない（`loop.py` は置き場所から `tool_root` を決め、レビュアーはそこのスキルを読む。PR で変更中のスキルでレビューさせない）。
+
+   ```bash
+   uv run --project "$PARENT/tools/devenv" --locked python \
+     "$PARENT/.agents/skills/pr-review-fix-loop/scripts/loop.py" start "$PR_URL" \
+     --controller-model "<あなたの正確なモデル ID>" --controller-runtime "<ランタイム>" \
+     <loop_args の各要素>
+   ```
+
+5. サイクルは、pr-review-fix-loop の SKILL.md の「サイクル」「終わり方」「止まったとき」「監視」に従う。
+6. **検証記録の再利用:** 1 サイクル目で修正不要となり、HEAD が PR の作成時から変わっていなければ、上で記録した正式な検証を `finalize.py` の `--checks-file` に使ってよい。条件は、同じ HEAD、検証のときに未 commit の変更が無い、終了コード 0、ログを `tmp/agents/` に残してあること。どれかを確かめられなければ、ループの中で実行し直す。
+7. **終了:** ループの結果で、次のように報告する。ループの run ID、`<review_dir>/loop/<run_id>/` の完全パス、サイクルごとの結果、ループの段階の所要時間を報告に加える。
+
+   | ループの結果 | 報告 | マージ |
+   | --- | --- | --- |
+   | `no_fix_needed` | 完了。関連 Issue は、finalize の結果に含まれる更新後に観測した state を書く | した |
+   | `fixes_pushed`（`ended_by: cycle_limit`） | 未完了。修正は push 済みだが、サイクルの上限に達した。続けるなら `/pr-review-fix-loop <PR>` | していない |
+   | `stopped` | 停止。`stop_reason` を書く。`finalize.py` が `merged: true` の `stopped` を返した場合は、マージ済みであることを分けて書く | 結果のとおり |
+   | ループのエラー（`lock_held`、全レビュアーの失敗、資源の停止を確認できない など） | 停止。ループの `stage`・`reason`・`next` と、残した資源の完全パスを書く | していない |
 
 ## 停止時の報告
 
-不正入力、route 確認失敗、競合、未完了依存、Issue の明示承認要求、禁止・取り消せない操作、想定外の外部送信、必要なツール/API の失敗、解消できない検証失敗では停止する。停止条件は「途中で止めずに」の例外であり、省略・成功扱い・別 repo への切替で回避しない。
+不正入力（`resolve_issue.py`・`check-options` の終了コード 2 を含む）、route 確認失敗、競合、未完了依存、Issue の明示承認要求、禁止・取り消せない操作、想定外の外部送信、必要なツール/API の失敗、解消できない検証失敗、ループの停止・エラーでは停止する。停止条件は「途中で止めずに」の例外であり、省略・成功扱い・別 repo への切替で回避しない。
 
-**理由 / 現在の状態 / 実施済み検証と終了コード / 存在する worktree・branch・Spec・Plan・ログ / 次の操作** を報告する。作っていないパスは「未作成」と書く。通常の工程区切り、推奨案の選択、実装方式の選択は停止理由にしない。
+**理由 / 現在の状態 / 実施済み検証と終了コード / 存在する worktree・branch・Spec・Plan・ログ / 次の操作** を報告する。ループで止まったときは、ループの `stage`・`reason`・`next`・run のディレクトリ・残した資源の完全パスも書く。作っていないパスは「未作成」と書く。通常の工程区切り、推奨案の選択、実装方式の選択は停止理由にしない。
+
+## ランタイムごとの違い
+
+- **Claude Code:** `/issue-to-pr <Issue> --merge ...`。スラッシュコマンドの引数（`ARGUMENTS`）をそのまま `INPUT` にする。モデルが Skill ツールでこのスキルを呼ぶときは `--merge` を付けない。pr-review-fix-loop は `disable-model-invocation: true` なので、Skill ツールで起動せず、5 章のとおりファイルとして読む。
+- **Pi:** `/skill:issue-to-pr <Issue> --merge ...` の引数をそのまま `INPUT` にする。`/sp-brainstorm` から入るときは、Issue の直後にオプションを続ける（`/sp-brainstorm <Issue URL> --merge [ループ用オプション] issue-to-pr を使い、推奨案で進めて途中で止めずに PR まで作成せよ`）。利用者の入力に `--merge` という語があるときだけ有効で、Issue から最後のオプションまでの連続した語を `INPUT` にする。1 章の入口を案内するときも、利用者が書いた `--merge` とループ用オプションだけを含める。
+- **`--controller-model`・`--controller-runtime`:** `--controller-runtime` は Claude Code なら `claude-code`、Pi なら `pi`（ほかのランタイムの値は pr-review-fix-loop の「起動」）。`--controller-model` は pr-review-fix-loop の「ランタイムごとの違い」に従う（Pi は pi-model-name のスキルで `PI_PROVIDER` と `PI_MODEL` を確かめる）。
