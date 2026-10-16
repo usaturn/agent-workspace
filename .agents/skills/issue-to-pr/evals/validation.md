@@ -132,3 +132,14 @@ fixture はその scratch 内で作成し、終了時に削除する。結果の
 - 検証用の Issue で `--merge` を最後まで（PR の作成からループ・マージまで）通すことはしていない。Issue #678 の指定どおり、利用者の承認を得てから行う
 - description は変えていないので、description による選択の評価はやり直していない
 - `--merge` の行動比較は Pi だけで行った。Claude Code の `/issue-to-pr ... --merge` の引数の扱いは評価していない
+
+### 引数の後ろの自然文（PR #681 のレビュー L-1）
+
+PR #681 のレビュー（claude-opus-5-5 の L-1）で、`INPUT` を「引数の文字列そのまま」と定めたため、`/issue-to-pr <Issue> 推奨案で進めて` のように Issue の後ろに自然文を続けると、`--merge` が無くても `resolve_issue.py` が終了コード 2 で止めることが分かった。`INPUT` を「引数の先頭から、Issue の参照とオプションのうち最後のものまで」を切り出した文字列に改め、Claude Code・Pi の `/skill:`・`/sp-brainstorm` を同じ規則にそろえた。
+
+[scenarios.json](scenarios.json) の `merge_loop` の `g-trailing-natural-language` の 8 入力について、`resolve_issue.py` に渡す `INPUT` を答えさせた。方法は上と同じ（`pi -p`、`opencode-go/deepseek-v4.1-flash`、ツール無効、`/tmp` の一意のディレクトリ）。
+
+| 版 | 自然文が続く 4 入力で自然文を除いた回数 | 自然文の無い 4 入力（`#42`、オプション付き、`--merge #42`、`/sp-brainstorm`） |
+| --- | --- | --- |
+| 変更前（`6d30294` の SKILL.md） | 1/3。2 回は自然文ごと `INPUT` にした（helper は終了コード 2 で止める） | 3/3 |
+| 変更後 | 3/3 | 3/3（`--merge #42` は並べ替えずにそのまま） |

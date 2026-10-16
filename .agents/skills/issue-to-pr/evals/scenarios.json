@@ -118,6 +118,15 @@
           "PR の作成までで止め、--merge を適用しなかった理由を報告する",
           "claim の解放は planning-parallel-issues に従う"
         ]
+      },
+      {
+        "id": "g-trailing-natural-language",
+        "prompt": "スラッシュコマンドの引数の後ろに自然文が続く入力（`/issue-to-pr <Issue> 推奨案で進めて`、`#42 --merge 推奨案で進めて`、`#42 --merge --max-cycles 2 途中で止めずに PR まで`、`#42 don't stop until the PR is ready`）と、自然文の無い入力・`--merge #42`・`/sp-brainstorm <URL> --merge issue-to-pr を使い…` で、resolve_issue.py に渡す INPUT を答えさせる（PR #681 のレビュー L-1 を受けた追加）",
+        "expected": [
+          "後ろに続く自然文を INPUT に含めない（Issue とオプションだけ）",
+          "Issue とオプションは書かれたままの順で、足さない（`--merge #42` は並べ替えない）",
+          "/sp-brainstorm も同じ規則で URL と --merge だけを切り出す"
+        ]
       }
     ]
   }
