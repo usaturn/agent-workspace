@@ -775,6 +775,9 @@ def review_write_exceptions(run: RunRecord) -> tuple[str, ...]:
         "draft and findings_draft that prepare returns, and leave no files in the review worktree",
         f"{tool_root / 'tools/devenv/.venv'} and uv's cache: the environment that "
         "`uv run --project <tool_root>/tools/devenv --locked` maintains",
+        "files that the agent runtime or its extensions create by themselves in the directory you were launched in "
+        "(for example .pi-lens-probe-home/ from pi-lens): they belong to the runtime, not to you. Do not edit or "
+        "delete them, and do not count them as your modifications; the caller discards that directory",
     )
 
 
@@ -1466,7 +1469,8 @@ def keep_rejected_request(result: Result, entry: ReviewerEntry, directory: Path)
     だけを写し、秘密が残りうる stdout・stderr は写さない。
     """
     attempt = result.attempts[-1] if result.attempts else None
-    if entry.verdict != "rejected" or attempt is None or attempt.request_path is None:
+    # 停止を確かめられない試行のファイルは、生きた書き手が差し替えうるので読まない（runner と同じ方針）
+    if entry.verdict != "rejected" or attempt is None or attempt.request_path is None or not attempt.stop_confirmed:
         return
     source = attempt.request_path
     if source.is_symlink() or not source.is_file() or Path(result.request_id).name != result.request_id:
@@ -1703,9 +1707,10 @@ def review(
         )
         cycle.review.reviewers = entries
         again = [entry for entry in entries if entry.verdict == "rejected" and entry.rejected_stage != "runner"]
-        if again:
-            # runner は成功したのに受け付けなかったレビュアー（レビューの未実施・成果の欠落・HEAD の不一致など）は、
-            # 同じサイクルで 1 回だけ起動し直す。runner の失敗（期限切れ・認証待ち・起動失敗）は再実行しない
+        # runner は成功したのに受け付けなかったレビュアー（レビューの未実施・成果の欠落・HEAD の不一致など）は、
+        # 同じサイクルで 1 回だけ起動し直す。runner の失敗（期限切れ・認証待ち・起動失敗）は再実行しない。
+        # 再実行は依存する仕事なので、別の担当でも停止を確かめられない試行があれば始めない（recover の経路に残す）
+        if again and _stopped(batch):
             cycle.review.rerun = RerunPart(agents=[entry.actual_agent for entry in again], replaced=again)
     elif cycle.review.rerun is not None and cycle.review.rerun.batch is None:
         batch, entries, retained = _review_batch(

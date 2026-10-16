@@ -1338,6 +1338,39 @@ def test_rerun_that_fails_again_continues_with_the_accepted_reviewers(loop: Any,
     assert sorted(adapter.launched) == ["alpha", "beta", "beta"]
 
 
+def test_rerun_is_not_started_while_another_attempt_is_unconfirmed(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 再実行は依存する仕事なので、1 回目の batch の全試行の停止を確かめてからでないと始めない
+    run_dir = started_cycle(loop, env)
+    real = loop.run_workflow
+
+    def alpha_unconfirmed(*args: Any, **kwargs: Any) -> BatchResult:
+        batch: BatchResult = real(*args, **kwargs)
+        results = [
+            item.model_copy(
+                update={
+                    "attempts": [attempt.model_copy(update={"stop_confirmed": False}) for attempt in item.attempts]
+                }
+            )
+            if item.actual_agent == "alpha"
+            else item
+            for item in batch.results
+        ]
+        return batch.model_copy(update={"results": results})
+
+    monkeypatch.setattr(loop, "run_workflow", alpha_unconfirmed)
+    adapter = env.reviewers({"alpha": "success", "beta": ["failed", "success"]})
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+
+    assert (error.value.code, error.value.stage) == (6, "review")
+    assert loop.load_cycles(run_dir)[-1].review.rerun is None
+    assert sorted(adapter.launched) == ["alpha", "beta"]
+    assert Path(read(run_dir / "run.json")["resources"][0]["path"]).exists()
+
+
 def test_rerun_refuses_when_the_head_moved(loop: Any, env: Any) -> None:
     run_dir = started_cycle(loop, env)
     adapter = env.reviewers({"alpha": ["failed", "success"], "beta": "success"})
@@ -1406,11 +1439,16 @@ def test_request_is_kept_only_from_a_regular_file(loop: Any, env: Any, tmp_path:
         repository="usaturn/maatlog-poc", number=900, url="https://github.com/usaturn/maatlog-poc/pull/900"
     )
     kept = tmp_path / "kept"
-    for request_path, expected in ((link, None), (tmp_path / "missing.json", None), (attempt.request_path, True)):
-        failed = result.model_copy(
-            update={"attempts": [attempt.model_copy(update={"payload": payload, "request_path": request_path})]}
-        )
+    # 停止を確かめられない試行のファイルは、生きた書き手が差し替えうるので読まない
+    for request_path, stopped, expected in (
+        (link, True, False),
+        (tmp_path / "missing.json", True, False),
+        (attempt.request_path, False, False),
+        (attempt.request_path, True, True),
+    ):
+        update = {"payload": payload, "request_path": request_path, "stop_confirmed": stopped}
+        failed = result.model_copy(update={"attempts": [attempt.model_copy(update=update)]})
         entry = loop.verify_reviewer(failed, pr=pr, head=head, review_dir=env.review_dir)
         loop.keep_rejected_request(failed, entry, kept)
-        assert (entry.request_file is not None) is bool(expected)
+        assert (entry.request_file is not None) is expected
     assert sorted(path.name for path in kept.iterdir()) == ["request-1.json"]
