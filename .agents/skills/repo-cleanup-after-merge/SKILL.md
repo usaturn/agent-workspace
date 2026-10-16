@@ -49,6 +49,11 @@ Open PR が 1 件以上ある場合、次は **整理対象外**である。残�
 - パスが `/tmp/pr-review-*` の worktree と、その親ディレクトリ。親の `session.json` の `head_branch` がオープン PR の `headRefName` である場合も含む
 - オープン PR の番号に対応する `refs/pr-review/<PR番号>`（手順 9 の到達可能性判定でも残す）
 
+Open PR の有無にかかわらず、`git worktree list --porcelain` で `prunable` または `locked` の行を持つ worktree も **整理対象外**である。パスと行の内容を控え、手順 11 で報告する。
+
+- `prunable` は、登録パスに接続できないという情報である。本体の消失や削除の許可を示さない。本体を別の場所へ移動して `git worktree repair` をまだしていない worktree や、親ディレクトリだけが消えて所有者の照合を待っている別 run の登録にも出る
+- `locked` は、所有する run などが削除を止めている印である
+
 ### 2. リモートを取り込む
 
 ```bash
@@ -76,6 +81,8 @@ git -C <worktree の絶対パス> status --short
 
 `-C` には絶対パスを渡す。worktree 隔離セッションでは相対パスが拒否されることがある。出力がある worktree は **削除しない**。ユーザーへ報告して判断を仰ぐ。
 
+clean とするのは、終了コードが 0 で出力が空のときだけである。登録パスが無い・移動した・読めない worktree では、出力が空のまま終了コードが 0 以外（`cannot change to` なら 128）になる。この worktree は clean を確認できていないので削除せず、手順 11 で報告する。
+
 #### 毎回ここで止まるなら、直すのは片付け側ではなく生成側である
 
 untracked ファイルは保存先と照合する述語を持たないため、ゲート A の対象として必ず人間の判断を要求する。同じ種類のファイルで毎回止まるのは、**worktree 内に判定不能な生成物を残す手順が上流にある**ということである。ゲートを緩めて解決してはならない。
@@ -88,7 +95,12 @@ untracked ファイルは保存先と照合する述語を持たないため、�
 
 ### 5. worktree を削除する
 
-手順 1 で対象外にした worktree（オープン PR の `headRefOid` と HEAD が一致するもの、`/tmp/pr-review-*` で親 `session.json` の `head_branch` がオープン PR と一致するもの）は削除しない。
+削除してよいのは、手順 4 で clean を確認した次の worktree だけである。
+
+- 手順 3 でマージ済みと判定した branch を checkout している worktree
+- オープン PR に対応しない `/tmp/pr-review-*` の worktree
+
+それ以外の worktree は削除せず、手順 11 で報告する。手順 1 で対象外にしたもの（オープン PR に対応するもの、`prunable`・`locked` のもの）のほかに、branch を checkout していない detached な worktree（PR 修正ループや agent-runner など、別の run が作ったもの。上の `/tmp/pr-review-*` は除く）も対象外である。HEAD が `origin/main` から到達可能で clean でも、所有者が使っている作業場所かどうかは Git から分からない。`/tmp/pr-review-*` の worktree も detached だが、親の `session.json` で対応する PR を確かめられるので、手順 1 の条件で選ぶ。
 
 submodule を含む worktree では `git worktree remove` が次で失敗する。
 
@@ -100,8 +112,9 @@ fatal: working trees containing submodules cannot be moved or removed
 
 ```bash
 git worktree remove --force <path>
-git worktree prune
 ```
+
+`git worktree remove` は対象の登録も消すので、続けて `git worktree prune` を実行しない。対象を限定しない `git worktree prune` は、片付け対象と関係の無い `prunable` な登録をすべて消す。repair 前の移動済み worktree の登録が消えると、`git worktree repair` で戻せず、移動先の本体は HEAD・index との対応を失う。存在しないパスへの `git worktree remove`（`--force` の有無を問わない）も同じく登録を消すので、`prunable` な worktree に使わない。
 
 worktree 本体の削除と、手順 6 の残骸削除は **別の判断**である。worktree 本体は追跡済みの内容であり、マージ済み・clean を確認していれば削除してよい。手順 6 で保留が発生しても、worktree 本体の削除まで止める必要はない。
 
@@ -252,6 +265,8 @@ git branch -a
 
 削除した対象、保留した対象、その理由を報告する。手順 7 で引き継いだ未コミット変更（`git status --short`）と、手順 7 が衝突で停止した場合の衝突パスも報告する。
 
+手順 1 で控えた `prunable`・`locked` な worktree と、手順 4・5 で削除しなかった worktree は、パスと理由（`prunable` や `locked` の行の内容、`git -C` の終了コード、branch を持たない別 run の worktree であること）を添えて、「照合が必要」と報告する。移動済みの worktree は、所有者が移動先を確かめて `git worktree repair <移動先>` を個別に行う。本体が無い登録は、所有する run の停止と対応を確かめた所有者が、対象を限定して回収を判断する（`.devcontainer/README.md` の「worktree 接続の受け入れと通常の復旧」）。このスキルでは repair も回収も行わない。
+
 `tmp/agents/` に残っているセッションディレクトリも報告する。
 
 ```bash
@@ -268,6 +283,8 @@ ls -la --time-style=long-iso "$(uv run --no-project python .agents/scripts/agent
 - `rm -rf` を実行しようとしているが、直前に `diff` または `cmp` を実行していない
 - `Files ... differ` や `diff` の失敗を無視して「固有ファイルが無いから消してよい」としている
 - `review-backup/` 欠落、無効な `session.json`、未知のトップレベルエントリがある候補を削除しようとしている、またはその候補だけを理由に独立して安全な cleanup まで停止しようとしている
+- 手順 5 の削除対象に当たらない worktree を、「実体が無い」「`prunable`」「HEAD が `origin/main` から到達可能」を根拠に消そうとしている
+- 一括 `git worktree prune` の代わりに、`prunable` な登録を `git worktree remove` で 1 件ずつ消そうとしている
 - リモート branch を削除してから「不要なら戻せます」と報告しようとしている
 - 「時間が無い」「手早く」と言われたので確認を飛ばそうとしている
 
@@ -282,6 +299,9 @@ ls -la --time-style=long-iso "$(uv run --no-project python .agents/scripts/agent
 | 「中を見たら軽微なメモだった」 | 軽微だと判断したのではなく、保存先と照合していないだけである。照合は `diff -r` 1 回で済む |
 | 「内容差分があっても固有ファイルが無ければ失うものはない」 | 同名の未保存稿は `Files ... differ` になる。`previous-review.md` だけをコピーして消すと新しい原稿が消える |
 | 「worktree は clean だったのでデータ損失はない」 | `git status` は gitignore 対象ファイルも、worktree の外にある残骸も見ない |
+| 「`prunable` で実体が無いので、登録を消しても失うものは無い」 | `prunable` は登録パスに接続できないという情報である。本体を移動しただけでも出る。親ディレクトリが消えた登録も、所有する run が照合を待っていることがある。消した登録は repair で戻せない |
+| 「HEAD が `origin/main` から到達可能で clean なので、detached な worktree を消しても失うものは無い」 | 追跡内容は失わなくても、別の run が使っている作業場所と登録を奪う。branch を持たない worktree の所有者は Git から分からない。例外は、親の `session.json` で対応する PR を確かめられる `/tmp/pr-review-*` だけである |
+| 「一括 prune は危ないので、消してよい登録だけを `git worktree remove` で個別に消せばよい」 | 存在しないパスへの `remove` も、prune と同じく登録を消す。どの登録を消すかは所有者が照合して決める。片付けの手順では決めない |
 | 「消した後で問題があれば言ってもらえばいい」 | `rm -rf` に取り消しは無い。削除の前だけが確認である |
 | 「マージ済み branch の削除は cleanup の一環」 | ローカルはそうである。リモートは他人が見る共有物であり、外向きの操作である |
 | 「手早くと言われた」 | 照合は数秒で終わる。失ったレビューの再生成はそれより桁違いに高い |
@@ -294,6 +314,8 @@ ls -la --time-style=long-iso "$(uv run --no-project python .agents/scripts/agent
 - ローカル `main` branch を作成しない。
 - `git branch -D` でマージ判定を握り潰さない。
 - clean を確認していない worktree に `--force` を付けない。
+- 対象を限定しない `git worktree prune` を実行しない。
+- `prunable`・`locked` な worktree と、branch を checkout していない別 run の worktree（手順 5 の `/tmp/pr-review-*` を除く）を `git worktree remove` しない。
 - 手順 7 の checkout の衝突を `--force` / `--merge` / `git stash` / `git reset` で回避しない。衝突したら停止して報告する。
 - ユーザー確認なしに `git push`（`--delete` を含む）を実行しない。
 - Open PR が残っている branch と worktree、および対応する `refs/pr-review/*` を削除しない。detached な pr-review worktree も含む。
