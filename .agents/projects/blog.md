@@ -24,7 +24,7 @@ blog-site の `.gitignore` には `reviews/`・`docs_draft/`・`tmp/` が無い�
 
 worktree root で `bash scripts/build.sh` を実行する。Cloudflare Pages のビルドと同じスクリプトで、`uv sync --frozen --no-dev` のあと `uv run sphinx-build -b html source _build/html` を実行する。出力先は `_build/html`。
 
-- `--no-dev` は dev group（`sphinx-autobuild`）を `.venv` から外す。検証のあとにプレビューするときは `uv sync` し直す
+- `uv sync --frozen --no-dev` は dev group（`sphinx-autobuild`）を一度外すが、続く `uv run sphinx-build` は `--no-dev` を付けていないので、既定の dev group を入れ直す。このため build.sh の後も `.venv` に dev group がある（Dev Container の uv 0.13.1 で確認）
 - blog-site には lint とテストの入口がまだ無い。blog-site に `scripts/ci/verify.sh` ができたら、`projects.toml` の `verify` とこの節を差し替える（ワークスペースの変更）
 
 ## CI とマージ
@@ -105,7 +105,7 @@ blog-site の README のとおり、次のファイルを置かない。
 - `.python-version`: 置くと Cloudflare 側が Python 3.14 をソースからコンパイルし、ビルドが 2 分ほど長くなる。Python の版は `pyproject.toml` の `requires-python` で決まる（`scripts/build.sh` は uv の無いビルド環境では uv を入れ、uv が Python 3.14 を取得する）
 - `wrangler.jsonc`: 置くと Pages がビルド設定をそこから読み、ダッシュボードのビルド変数（`SKIP_DEPENDENCY_INSTALL` など）を無視する
 
-`pyproject.toml` の `[tool.setuptools] packages = []` は消さない。Pages はビルドの前に `pip install .` を実行し、この指定が無いと setuptools が `source/` と `node_modules/` をパッケージとして探して中断する。`pip install .` は dependency-groups を入れず、`scripts/build.sh` は `--no-dev` で同期するので、dev group の依存は本番のビルドに入らない。
+`pyproject.toml` の `[tool.setuptools] packages = []` は消さない。Pages はビルドの前に `pip install .` を実行し、この指定が無いと setuptools が `source/` と `node_modules/` をパッケージとして探して中断する。`pip install .` は dependency-groups を入れない。ただし `scripts/build.sh` の `uv run` は `--no-dev` を付けていないので dev group を同期し、同じスクリプトを実行する本番のビルドにも dev group の依存が入る（`uv sync --frozen --no-dev` だけでは外れない）。本番のビルドから外すには、blog-site の `scripts/build.sh` の `uv run` に `--no-dev` を付けるか、`UV_NO_DEV=1` を設定する（usaturn/blog-site#3）。
 
 ## 記事の書式
 
