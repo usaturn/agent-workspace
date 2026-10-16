@@ -46,6 +46,8 @@ def gh_stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         f"#!{sys.executable}\n"
         "import json, os, sys\n"
         "args = sys.argv[1:]\n"
+        "with open(os.environ['GH_CALL_LOG'], 'a', encoding='utf-8') as log:\n"
+        "    log.write(' '.join(args) + '\\n')\n"
         "if args[:3] != ['issue', 'view', '42'] or '--repo' not in args:\n"
         "    sys.exit(64)\n"
         "repo = args[args.index('--repo') + 1]\n"
@@ -59,6 +61,7 @@ def gh_stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     )
     gh.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("GH_CALL_LOG", str(tmp_path / "gh-calls.log"))
     set_response(monkeypatch, "usaturn/maatlog-poc")
 
 
@@ -88,7 +91,7 @@ def set_response(
 
 def resolve(checkout: Path, registry: Path, argument: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, str(SCRIPT), "--registry", str(registry), argument],
+        [sys.executable, str(SCRIPT), "--registry", str(registry), "--", argument],
         cwd=checkout,
         capture_output=True,
         text=True,
@@ -144,6 +147,7 @@ def test_resolves_issue_in_selected_repository_without_changing_git(
     assert payload["url"] == f"https://github.com/{repo}/issues/42"
     assert payload["title"] == "Fix a regression"
     assert payload["body"] == "Keep unrelated work intact."
+    assert payload["merge"] is None
     assert subprocess.check_output(["git", "status", "--porcelain"], cwd=checkout) == before
     assert subprocess.check_output(["git", "for-each-ref"], cwd=checkout) == b""
 
@@ -304,3 +308,220 @@ def test_invalid_registry_stops_before_looking_up_issue(checkout: Path, tmp_path
     assert result.returncode == 2
     assert result.stdout == ""
     assert result.stderr.startswith("issue-to-pr:")
+
+
+# --- --merge とループ用オプション（#678） ---------------------------------------------------------------------------
+
+LOOP = SCRIPT.parents[2] / "pr-review-fix-loop" / "scripts" / "loop.py"
+MAATLOG_URL = "https://github.com/usaturn/maatlog/issues/42"
+
+
+def unchanged(checkout: Path, before: bytes) -> bool:
+    return (
+        subprocess.check_output(["git", "status", "--porcelain"], cwd=checkout) == before
+        and subprocess.check_output(["git", "for-each-ref"], cwd=checkout) == b""
+    )
+
+
+@pytest.mark.parametrize(
+    ("argument", "repo", "loop_args"),
+    [
+        ("#42 --merge", "usaturn/maatlog-poc", []),
+        (
+            f"{MAATLOG_URL} --merge --max-cycles 2 --assign inspect=claude-opus,devin-swe --assign implement=self",
+            "usaturn/maatlog",
+            ["--max-cycles", "2", "--assign", "inspect=claude-opus,devin-swe", "--assign", "implement=self"],
+        ),
+        ("maatlog#42 --merge --hold-action fix", "usaturn/maatlog", ["--hold-action", "fix"]),
+        ("--merge #42 --max-cycles=2", "usaturn/maatlog-poc", ["--max-cycles", "2"]),
+        # start の argparse と同じく、繰り返しは書いた順のまま渡す（最後の値が効く）
+        (
+            "#42 --merge --max-cycles 2 --max-cycles 3",
+            "usaturn/maatlog-poc",
+            ["--max-cycles", "2", "--max-cycles", "3"],
+        ),
+        # 値の範囲は check-options が start と同じ関数で検査する（test_rejected_inputs_stop_at_one_of_the_two_checks）
+        ("#42 --merge --max-cycles 0", "usaturn/maatlog-poc", ["--max-cycles", "0"]),
+    ],
+)
+def test_merge_arguments_are_passed_in_the_written_order(
+    checkout: Path,
+    registry: Path,
+    gh_stub: None,
+    monkeypatch: pytest.MonkeyPatch,
+    argument: str,
+    repo: str,
+    loop_args: list[str],
+) -> None:
+    set_response(monkeypatch, repo)
+    before = subprocess.check_output(["git", "status", "--porcelain"], cwd=checkout)
+
+    result = resolve(checkout, registry, argument)
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["repo"] == repo
+    assert payload["number"] == 42
+    assert payload["merge"] == {"loop_args": loop_args}
+    assert unchanged(checkout, before)
+
+
+def test_template_and_config_become_absolute_from_the_starting_directory(
+    checkout: Path, registry: Path, gh_stub: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """スラッシュコマンドの引数はシェルを通らないので、~ も helper が展開する。"""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+
+    result = resolve(checkout, registry, "#42 --merge --template sub/a.toml --config '~/c d.toml'")
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["merge"]["loop_args"] == [
+        "--template",
+        str((checkout / "sub" / "a.toml").resolve()),
+        "--config",
+        str((home / "c d.toml").resolve()),
+    ]
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        "#42 --max-cycles 2",
+        "#42 --hold-action fix",
+        "#42 --merge --merge",
+        "#42 --merge --fresh-review",
+        "#42 --fresh-review",
+        "#42 --foo",
+        "#42 --merge --foo",
+        "#42 --merge -x",
+        "#42 --merge --",
+        "#42 --merge=yes",
+        "#42 --merge --template",
+        "#42 --merge --assign",
+        "#42 --merge --template --config x",
+        "#41 #42 --merge",
+        "#42 extra --merge",
+        "--merge",
+        "",
+        "#42 --merge --template 'a",
+    ],
+)
+def test_rejects_malformed_arguments_before_looking_up_issue(
+    checkout: Path, registry: Path, gh_stub: None, tmp_path: Path, argument: str
+) -> None:
+    before = subprocess.check_output(["git", "status", "--porcelain"], cwd=checkout)
+
+    result = resolve(checkout, registry, argument)
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr.startswith("issue-to-pr:")
+    assert not (tmp_path / "gh-calls.log").exists()
+    assert unchanged(checkout, before)
+
+
+# 統合の確認に使う agent-runner の雛形（Issue の実入力の担当名を定義する）
+RUNNER_TEMPLATE = """
+schema_version = 1
+
+[agents.claude-opus]
+runtime = "claude-code"
+command = ["fake-claude"]
+model = "claude-model"
+
+[agents.devin-swe]
+runtime = "devin"
+command = ["fake-devin"]
+model = "devin-model"
+
+[roles.inspect]
+writes = false
+deadline_seconds = 60
+result_shape = "json"
+
+[roles.implement]
+writes = true
+deadline_seconds = 60
+result_shape = "json"
+
+[roles.self-review]
+writes = false
+deadline_seconds = 60
+result_shape = "json"
+
+[roles.fix-check]
+writes = false
+deadline_seconds = 60
+result_shape = "json"
+
+[workflows.review.assignments.inspect]
+agents = ["claude-opus", "devin-swe"]
+
+[workflows.fix.assignments.implement]
+agents = ["claude-opus"]
+
+[workflows.fix.assignments.self-review]
+agents = ["self"]
+
+[workflows.fix.assignments.fix-check]
+agents = ["self"]
+"""
+
+
+def resolve_then_check(
+    checkout: Path, registry: Path, template: Path, personal: Path, argument: str
+) -> tuple[int, int | None]:
+    """issue-to-pr が worktree を作る前に行う 2 段（resolve_issue → check-options）を実際につなぐ。"""
+    resolved = resolve(checkout, registry, argument)
+    if resolved.returncode != 0:
+        return resolved.returncode, None
+    loop_args = json.loads(resolved.stdout)["merge"]["loop_args"]
+    checked = subprocess.run(
+        [sys.executable, str(LOOP), "check-options", "--template", str(template), *loop_args],
+        cwd=checkout,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "AGENT_RUNNER_CONFIG": str(personal)},
+    )
+    if checked.returncode == 2 and checked.stdout:
+        assert json.loads(checked.stdout)["status"] == "error"
+    return resolved.returncode, checked.returncode
+
+
+@pytest.mark.parametrize(
+    ("argument", "repo", "expected"),
+    [
+        ("#42 --merge", "usaturn/maatlog-poc", (0, 0)),
+        (
+            f"{MAATLOG_URL} --merge --max-cycles 2 --assign inspect=claude-opus,devin-swe --assign implement=self",
+            "usaturn/maatlog",
+            (0, 0),
+        ),
+        ("maatlog#42 --merge --hold-action fix", "usaturn/maatlog", (0, 0)),
+        ("#42 --max-cycles 2", "usaturn/maatlog-poc", (2, None)),
+        ("#42 --merge --max-cycles 0", "usaturn/maatlog-poc", (0, 2)),
+        ("#42 --merge --merge", "usaturn/maatlog-poc", (2, None)),
+        ("#42 --merge --fresh-review", "usaturn/maatlog-poc", (2, None)),
+        ("#42 --foo", "usaturn/maatlog-poc", (2, None)),
+        ("#42 --merge --assign inspect", "usaturn/maatlog-poc", (0, 2)),
+        ("#42 --merge --assign inspect=nobody", "usaturn/maatlog-poc", (0, 2)),
+    ],
+)
+def test_rejected_inputs_stop_at_one_of_the_two_checks(
+    checkout: Path,
+    registry: Path,
+    gh_stub: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    argument: str,
+    repo: str,
+    expected: tuple[int, int | None],
+) -> None:
+    """Issue の受け入れ基準の実入力が、worktree を作る前の 2 段のどちらかで止まる・両方を通ることを確かめる。"""
+    set_response(monkeypatch, repo)
+    template = tmp_path / "agent-runner.toml"
+    template.write_text(RUNNER_TEMPLATE, encoding="utf-8")
+
+    assert resolve_then_check(checkout, registry, template, tmp_path / "no-personal.toml", argument) == expected
