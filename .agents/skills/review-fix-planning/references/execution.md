@@ -75,10 +75,10 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
 
 self-review・fix-checkには、runtimeが `dsh` の担当（`dsh-ccd`・`dsh-go` など）を一次担当にもfallbackにも割り当てられない。一次担当がselfでもfallbackを見る。loopはDSHのレビュアーに親側の準備をするが、run_rolesはしないので、DSHの担当は完了できずに1回枠だけを消費する。
 
-- DSHの子はHOMEを隔離していてGitHubの資格情報を持たない。pr-reviewの `--runtime dsh` は、親が事前に取ったPRの情報とGitのbundle（loopの `review_entry.prepare_parent`）をpromptに載せたrequestを必須にし、completeは保存せずに `staged` を返す。保存は停止確認後に親が行う（loopの `review_entry.finalize_parent_batch`）
-- 承認なしのDSHはbubblewrapの中で動き、書けるのは隔離したHOME・TMPDIRと `sandbox_write_paths` だけ。保存先・保存ロック（loopの `review_write_paths`）も、fix-checkの例外の一覧にある共有の `.git` へのworktreeの登録も許可されない
+- DSHの子はHOMEを隔離していてGitHubの資格情報を持たない。pr-reviewの `--runtime dsh` は、親が事前に取ったPRの情報とGitのbundleの記述子（`parent_pr_data`。`pr-review/scripts/review_run.py` の `prepare_parent` が作り、loopが呼ぶ）をpromptに入れたrequestを必須にし、completeは保存せずに `staged` を返す。保存は停止確認後に親が行う（同じファイルの `finalize_parent_batch`。loopが呼ぶ）
+- 承認なしのDSHはbubblewrapの中で動き、書けるのは隔離したHOME・TMPDIR、runnerのworktree、`sandbox_write_paths` だけ。保存先・保存ロック（loopの `review_write_paths`）も、fix-checkの例外の一覧にある共有の `.git` へのworktreeの登録も許可されない
 
-run_rolesは投影の直後、requestを読む前にexit 2で止まり、planningの予約、`--output-dir`、起動のどれも行わない（stderrに理由を出す）。DSHをself-review・fix-checkに使うには、run_rolesにloopと同じ親側の準備（prepare_parent・書き込みの許可・stagedの保存）を足す別の変更が要る。implementは対象外（runnerのworktreeの中に書く役割で、pr-reviewのDSHの手順を使わない）。
+run_rolesは投影の直後、requestの検査とGitの照会より前にexit 2で止まり、planningの予約、`--output-dir`、起動のどれも行わない（stderrに理由を出す）。DSHをself-review・fix-checkに使うには、run_rolesにloopと同じ親側の準備（prepare_parent・書き込みの許可・stagedの保存）を足す別の変更が要る。implementは対象外（runnerのworktreeの中に書く役割で、pr-reviewのDSHの手順を使わない）。
 
 ### 回数と受け取り
 
