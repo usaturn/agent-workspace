@@ -724,6 +724,35 @@ def review_write_paths(run: RunRecord, runtimes: Mapping[str, str]) -> tuple[Pat
         raise LoopError(5, "sandbox", "DSH の必要保存先を安全に準備できない") from error
 
 
+def review_write_exceptions(run: RunRecord) -> tuple[str, ...]:
+    """pr-review の helper が管理する書き込み先。runner の作業範囲の指示に、呼び出し側が許可する例外として載せる。
+
+    inspect の writes=False は、レビュー対象・どの checkout の追跡ファイル・他のレビュアーの成果を変えないという
+    意味で、ここに挙げる helper の書き込みはそれに当たらない。パスを事前に決められるものは、パスを行の先頭に置く。
+    """
+    tool_root = Path(run.tool_root)
+    review_dir = Path(run.review_dir)
+    parent = review_dir.parents[3]
+    common = git_output(parent, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    number = run.pr.number
+    return (
+        f"{tool_root}: the source checkout named tool_root in the request. Read the pr-review skill and its "
+        "references there and run its helper from there; do not edit it",
+        f"{review_dir}: the run records and the saved review and candidates that the helper writes; "
+        "do not edit them by hand",
+        f"{common}: the helper's save lock (pr-review-save.lock) and the Git objects, refs and worktree "
+        "registrations that the helper adds and removes for its review worktree (for a project PR, the same "
+        "in that project's registered clone)",
+        f"{parent / 'tmp/agents'}/pr-review-scratch-{number}.*: one scratch directory created with "
+        "agent_tmp.py mkdir as pr-review allows; remove it when it is no longer needed",
+        f"the session that the helper's prepare creates (pr-review-{number}-* in the temporary directory, or "
+        "the DSH staging area): its review worktree, backup and state belong to the helper. Write only the "
+        "draft and findings_draft that prepare returns, and leave no files in the review worktree",
+        f"{tool_root / 'tools/devenv/.venv'} and uv's cache: the environment that "
+        "`uv run --project <tool_root>/tools/devenv --locked` maintains",
+    )
+
+
 def discard_parent_input(path: Path) -> None:
     """この review が作り、まだどのレビュアーにも渡していない親入力だけを消す（同じサイクルで作り直せるように）。
 
@@ -756,7 +785,10 @@ def reviewer_prompt(
         "あなたは PR 修正ループのレビュアーとして、pr-review を非対話で 1 回だけ実行する。"
         "値は末尾の JSON ブロックを使う。\n\n"
         "1. 最初に `skill`（pr-review の SKILL.md）と、その参照文書（references/time-budget.md・evidence.md・"
-        "noninteractive.md）を全文読み、その手順に従う。別の checkout のスキルや helper を使わない。"
+        "noninteractive.md）を全文読み、その手順に従う。"
+        "`tool_root` は skill と helper の置き場所（source checkout）で、起動した cwd（runner の worktree）とは"
+        "別の checkout である。skill・参照文書・helper は `tool_root` の版だけを使い、起動した cwd や他の checkout に"
+        "ある同名のものは使わない（版の混用を防ぐため。`tool_root` の版を使うことはこの禁止に当たらない）。"
         "helper は `helper` を `uv run --project <tool_root>/tools/devenv --locked python` で実行する。\n"
         "2. prepare には `--pr <pr_url>`、`--runtime <runtimes の、自分の Request.agent_id の値>`、"
         "`--request <起動した cwd の親にある request.json>`、`--records-comments <records_comments>` を渡す。"
@@ -767,7 +799,11 @@ def reviewer_prompt(
         "（PR の HEAD が動いた）。\n"
         "4. してはいけないこと: 別のエージェントの起動・再委譲、追跡ファイルの変更、commit・push、"
         "GitHub への書き込み（コメントを含む）、他のレビュアーの成果を読むこと、"
-        "`./scripts/ci/verify.sh`・`./scripts/ci/verify-devenv.sh` の実行。\n"
+        "`./scripts/ci/verify.sh`・`./scripts/ci/verify-devenv.sh` の実行。"
+        "冒頭の runner の writes=False と「この worktree だけ」の指示は、"
+        "レビュー対象（prepare が作る review worktree の追跡ファイルを含む）・どの checkout の追跡ファイル・"
+        "他のレビュアーの成果を変えないという意味で、"
+        "冒頭に列挙された例外（helper が管理する実行記録・セッション・保存・ロックなど）はこれに当たらない。\n"
         "DSH は隔離 HOME/cache/temp と controller が許可した正式保存先・保存ロックだけが追加の書き込み対象。"
         "DSH prepare は Request 内の parent_pr_data を使い、GitHub API/token/remote fetch を呼ばない。"
         "DSH complete の staged は親が停止確認後に HEAD を再照合して保存・cleanup する。"
@@ -1497,6 +1533,7 @@ def review(
                 output_dir=output_dir,
                 adapter_loader=adapter_loader,
                 sandbox_write_paths=write_paths,
+                write_exceptions=review_write_exceptions(run),
             )
         except (ConfigError, RunnerError) as error:
             if output_dir.exists():
