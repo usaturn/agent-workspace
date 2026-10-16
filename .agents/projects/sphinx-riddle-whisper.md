@@ -87,8 +87,6 @@ usaturn/sphinx-riddle-whisper-devenv（`f6a183b`）にあったエージェン�
 
 `version-export` で登録名 `sphinx-riddle-whisper` とバージョンを指定する。通常のリリースは `usaturn/sphinx-riddle-whisper` だけで完結し、ワークスペースの bump・同期 PR は作らない。
 
-登録の `verify` は暫定で、公開 CI の一部しか含まない。`./scripts/ci/verify.sh` に差し替える（usaturn/agent-workspace#667）までリリースしない。
-
 ### バージョンの定義元と更新対象
 
 定義元は `pyproject.toml` の `[project].version`。2026-10-16 時点で版を持つのは、`pyproject.toml` と、`uv.lock` の `name = "sphinx-riddle-whisper"` のエントリだけである。lock は手編集せず `uv lock` で再生成する。版固有の値（配布物名、`docs/conf.py` の `release` など）が足されていないか、実行時の `origin/main` でも確認する。
@@ -105,13 +103,14 @@ rg -nF "Version: $CURRENT_VERSION" tests
 
 ### 検証と公開 CI
 
-worktree の root で、上の「検証」のブロックを 1 回で実行して終了コード 0 を確かめ、`uv audit --locked` の結果を記録する。公開 PR の必須チェックすべての成功を確認する。commit 後・push 前には上の秘密検査を行う。明示 stage 対象は、実際に更新した `pyproject.toml` と `uv.lock`。
+worktree の root で、上の「検証」のブロックを 1 回で実行して終了コード 0 を確かめ、`uv audit --locked` の結果を記録する。公開 PR では、上の「公開前の秘密検査と CI」の必須チェックと `secret-scan` すべての成功を確認する。commit 後・push 前には上の秘密検査を行う。明示 stage 対象は、実際に更新した `pyproject.toml` と `uv.lock`。
 
 ### PR、タグ、公開確認
 
 - PR のマージ方式: `MERGE_METHOD=squash`（v1.3.0 の #14 と v2.0.0 の #18 は squash）
 - タグ: 注釈付き `v<version>`、注釈は `v<version>`（v1.3.0〜v2.0.0 と同じ）。merge SHA を固定し、共通 tag guard を通す
 - 公開トリガー: `.github/workflows/publish-to-pypi.yml` の `v*` tag の push。`workflow_dispatch` は TestPyPI への予行で、通常の PyPI リリースとは区別する
+- 本番の公開の承認: tag の push で動く `Publish distribution to PyPI` の job は `pypi` environment の承認を待ち、承認されるまで run は `waiting` のまま進まない。`pypi` の保護は必須レビュアー `usaturn`（`prevent_self_review: false`）。承認は利用者が行う（手順は `version-export` の「公開とノート保存の確認」）。`testpypi` environment は保護が無く、`workflow_dispatch` の予行の job（`Publish distribution to TestPyPI`）が使う。2026-10-17 に `GET /repos/usaturn/sphinx-riddle-whisper/environments` で確かめた。出典は usaturn/sphinx-riddle-whisper-devenv の branch `docs/release-runbook`（`8df5272`）の `docs/release.md`・`docs/pypi-trusted-publishing-setup.md`
 - `PUBLISH_WORKFLOW="Publish Python distribution"`
 - 配布サービス: PyPI、`PACKAGE_NAME=sphinx-riddle-whisper`
 - 公開確認: 今回の tag / SHA に対応する workflow の completed / success、`https://pypi.org/pypi/sphinx-riddle-whisper/<version>/json` の成功、GitHub Release の tag / 本文
