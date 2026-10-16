@@ -30,8 +30,7 @@ setup = [["uv", "sync", "--locked"], ["npm", "ci"], ["git", "config", "core.hook
 
 [projects.sphinx-riddle-whisper]
 repo = "usaturn/sphinx-riddle-whisper"
-# 暫定: 公開リポジトリに scripts/ci/verify.sh ができたら差し替える（#667）
-verify = "uvx --with tox-uv tox run -e py314,lint -x venv_redirect=false"
+verify = "./scripts/ci/verify.sh"
 ci_required = true
 release = true
 setup = [["uv", "sync", "--locked", "--all-groups"], ["yarn", "install", "--immutable"]]
