@@ -114,6 +114,28 @@ SCANNED_SHA="$(scan_before_push_srw)" && [[ -n "$SCANNED_SHA" ]] \
 
 既定 profile は指定しない。`maatlog` は MaatLog の用語集・配置専用である。`oss-python-extension` は、依存の Sphinx 制約の下限が 9.1 未満のプロジェクトを対象外として停止する（`.agents/skills/rst-writer/references/profiles/oss-python-extension.md`）。このリポジトリは `sphinx>=9`（下限 9.0）なので使えない。RST の作業で profile が必要なら、その不足を報告して確認する。新しい profile の追加や Sphinx の下限の変更は別の変更とする。
 
+## devenv から移した開発手順
+
+usaturn/sphinx-riddle-whisper-devenv（`f6a183b`）にあったエージェント用のスキルとサブエージェントは移していない。この節には、それらが前提にしていたこのリポジトリ固有の事実だけを書いた（usaturn/agent-workspace#664）。devenv の 50 ファイルの処置の一覧は、同じ Issue のコメントにある。
+
+### TDD の進め方
+
+テストファーストの実装は superpowers の `test-driven-development` に従う。Task を分けて進める場合は `subagent-driven-development` か `executing-plans` を使う。devenv の `tdd`・`tdd-js` のドライバとサブエージェント（`tdd-*`・`tdd-js-*`）は無いので、それらを前提にしない。
+
+### JS の TDD
+
+- Green は `yarn test` と `yarn lint` の両方が成功したときとする。テストが通っても `yarn lint` が失敗すれば Green ではない。`yarn lint` は出荷する `src/sphinx_riddle_whisper/static` と `tests/js` の両方を検査し、危険な HTML の代入（no-unsanitized）、`javascript:` の URL（no-script-url）、`eval` 系を禁止する
+- `tests/js` も lint の対象なので、Red でテストを書く時点で lint を通る形にする（理由は `eslint.config.mjs` のコメントにある）
+  - 攻撃の HTML は、要素の `innerHTML` への代入で組まず、`new JSDOM("...")` に渡す文字列で組む。no-unsanitized は、引数や埋め込みのある template literal など、値を追跡できない `innerHTML` への代入を拒否する
+  - `"javascript:..."` で始まる文字列リテラルは no-script-url に当たる。HTML の文字列の中（`<a href="javascript:...">`）に入れるか、lint の対象外の `tests/js/fixtures/` に置く
+- jsdom は、フォーカス・computed style・画像の読み込みなどを再現しきれない。これらに関わる処理は、term-id の導出・位置の計算・状態の遷移などの純関数に分けて `export` し、純関数を jsdom の上で確かめる
+- CSS は computed style ではなく、`node:fs` で `riddle.css` のソースを読み、文字列・正規表現でセレクタやプロパティを確かめる（例: `tests/js/riddle-css.test.mjs`）
+- `riddle.js` の設計の制約（第三者のライブラリを同梱しない、CSP に反する `setAttribute('style', ...)`・`style.cssText` を使わない、再配置は `requestAnimationFrame` で間引く、など）は、README の Offline・Vanilla JS の項、`riddle.js` の JSDoc、`tests/js` のテストに書かれている。変更の前に読む
+
+### yarn の取得の確認
+
+`package.json` の `packageManager` の版が変わった後、まだ取得していない版の `yarn` を端末（TTY）で初めて実行すると、corepack がダウンロードの確認（`Do you want to continue? [Y/n]`）を出す。対話で使うときは、取得元の URL を確かめて `Y` で続ける。端末を割り当てたまま対話なしで実行するときは、そのコマンドにだけ `env COREPACK_ENABLE_DOWNLOAD_PROMPT=0` を付ける。標準入力が端末でなければ確認は出ない（`prepare` の setup は標準入力を `/dev/null` にする）。devenv の Dev Container が全体に設定していた `COREPACK_ENABLE_DOWNLOAD_PROMPT=0` は移していない。
+
 ## リリース
 
 `version-export` で登録名 `sphinx-riddle-whisper` とバージョンを指定する。通常のリリースは `usaturn/sphinx-riddle-whisper` だけで完結し、ワークスペースの bump・同期 PR は作らない。
