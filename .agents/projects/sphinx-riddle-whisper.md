@@ -116,7 +116,7 @@ SCANNED_SHA="$(scan_before_push_srw)" && [[ -n "$SCANNED_SHA" ]] \
 
 ## devenv から移した開発手順
 
-usaturn/sphinx-riddle-whisper-devenv（`f6a183b`）にあった Claude Code 用のスキルとサブエージェントは移していない。この節には、それらが前提にしていたこのリポジトリ固有の事実だけを書いた（usaturn/agent-workspace#664）。devenv の 50 ファイルの処置の一覧は、同じ Issue のコメントにある。
+usaturn/sphinx-riddle-whisper-devenv（`f6a183b`）にあったエージェント用のスキルとサブエージェントは移していない。この節には、それらが前提にしていたこのリポジトリ固有の事実だけを書いた（usaturn/agent-workspace#664）。devenv の 50 ファイルの処置の一覧は、同じ Issue のコメントにある。
 
 ### TDD の進め方
 
@@ -134,7 +134,7 @@ usaturn/sphinx-riddle-whisper-devenv（`f6a183b`）にあった Claude Code 用�
 
 ### yarn の取得の確認
 
-`package.json` の `packageManager` の版が変わった後、端末で初めて `yarn` を実行すると、corepack が yarn のダウンロードの確認（`Do you want to continue? [Y/n]`）を出す。取得元の URL を確かめて `Y` で続ける。`prepare` の setup とエージェントのコマンドは標準入力が端末ではないので、確認を出さずに取得する。devenv の Dev Container が設定していた `COREPACK_ENABLE_DOWNLOAD_PROMPT=0` は移していない。
+`package.json` の `packageManager` の版が変わった後、まだ取得していない版の `yarn` を端末（TTY）で初めて実行すると、corepack がダウンロードの確認（`Do you want to continue? [Y/n]`）を出す。対話で使うときは、取得元の URL を確かめて `Y` で続ける。端末を割り当てたまま対話なしで実行するときは、そのコマンドにだけ `env COREPACK_ENABLE_DOWNLOAD_PROMPT=0` を付ける。標準入力が端末でなければ確認は出ない（`prepare` の setup は標準入力を `/dev/null` にする）。devenv の Dev Container が全体に設定していた `COREPACK_ENABLE_DOWNLOAD_PROMPT=0` は移していない。
 
 ## リリース
 
