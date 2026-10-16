@@ -22,6 +22,12 @@ ci_required = true
 release = true
 setup = [["uv", "sync", "--locked", "--all-groups"]]
 
+[projects.blog]
+repo = "usaturn/blog-site"
+verify = "bash scripts/build.sh"
+ci_required = true
+setup = [["uv", "sync", "--locked"], ["npm", "ci"], ["git", "config", "core.hooksPath", ".githooks"]]
+
 [projects.sphinx-riddle-whisper]
 repo = "usaturn/sphinx-riddle-whisper"
 # 暫定: 公開リポジトリに scripts/ci/verify.sh ができたら差し替える（#667）
