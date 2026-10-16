@@ -603,7 +603,18 @@ def test_write_exceptions_follow_the_work_scope_lines(repository: Path) -> None:
     assert lines[3:] == [f"- {item}" for item in exceptions]
 
 
-@pytest.mark.parametrize("value", ["a\nb", "a\tb", " a", "a ", "", 1])
+def test_write_exceptions_keep_non_ascii_spaces_inside_a_line(repository: Path) -> None:
+    # 全角空白・NBSP を含むブランチ名は正しいレビューディレクトリ名になる（git check-ref-format を通る）
+    body = "review the change"
+    exceptions = ("/x/#7-feat-日本語\u3000名前: run records", "/y/a\u00a0b: lock")
+    batch = run_workflow(
+        configuration(), "audit", body, repository, adapter_loader=lambda _: FakeAdapter(), write_exceptions=exceptions
+    )
+    prompt = cast(dict[str, object], batch.results[0].attempts[-1].payload)["prompt"]
+    assert _scope_lines(prompt, body)[3:] == [f"- {item}" for item in exceptions]
+
+
+@pytest.mark.parametrize("value", ["a\nb", "a\rb", "a\u2028b", "a\x85b", "a\tb", "a\x00b", " a", "a ", "", 1])
 def test_invalid_write_exceptions_are_rejected_before_any_output(
     repository: Path, tmp_path: Path, value: object
 ) -> None:
@@ -617,6 +628,13 @@ def test_invalid_write_exceptions_are_rejected_before_any_output(
             output_dir=output,
             write_exceptions=("ok", cast(str, value)),
         )
+    assert not output.exists()
+
+
+def test_a_bare_string_is_not_split_into_exceptions(repository: Path, tmp_path: Path) -> None:
+    output = tmp_path / "output"
+    with pytest.raises(RunnerError):
+        run_workflow(configuration(), "audit", "prompt", repository, output_dir=output, write_exceptions="abc")
     assert not output.exists()
 
 

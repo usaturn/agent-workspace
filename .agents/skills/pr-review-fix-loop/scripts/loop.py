@@ -766,8 +766,8 @@ def review_write_exceptions(run: RunRecord) -> tuple[str, ...]:
         f"{review_dir}: the run records and the saved review and candidates that the helper writes; "
         "do not edit them by hand",
         f"{common}: the helper's save lock (pr-review-save.lock) and the Git objects, refs and worktree "
-        "registrations that the helper adds and removes for its review worktree (for a project PR, the same "
-        "in that project's registered clone)",
+        "registrations that the helper adds and removes for its review worktree (a submodule's Git data is "
+        "here too; a repository without a checkout here is cloned inside the helper's session instead)",
         f"{parent / 'tmp/agents'}/pr-review-scratch-{number}.*: one scratch directory created with "
         "agent_tmp.py mkdir as pr-review allows; remove it when it is no longer needed",
         f"the session that the helper's prepare creates (pr-review-{number}-* in the temporary directory, or "

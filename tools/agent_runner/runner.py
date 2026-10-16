@@ -13,6 +13,7 @@ import stat
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -87,6 +88,20 @@ def _redact_runtime_tree(root: Path, secrets: tuple[str, ...]) -> list[Path]:
 
 _NOFOLLOW_DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 EXCEPTIONS_HEADING = "Caller-authorized exceptions to the rules above (only these; everything else stays forbidden):"
+
+
+def _single_line(value: object) -> bool:
+    """One trimmed line without control characters, so a value cannot add or reshape work-scope lines.
+
+    Non-ASCII spaces (U+3000, NBSP) stay valid: review directories take them from branch names.
+    """
+    return (
+        type(value) is str
+        and value != ""
+        and value == value.strip()
+        and value.splitlines() == [value]
+        and not any(unicodedata.category(character) == "Cc" for character in value)
+    )
 
 
 def _dispose_home(runtime_root: Path) -> bool:
@@ -261,15 +276,14 @@ def run_workflow(
     started = time.monotonic()
     check_depth()
     config = validate_config(config, workflow)
-    exceptions = tuple(write_exceptions)
+    # A bare string is also a Sequence[str]; never list it one character per line.
+    exceptions = () if isinstance(write_exceptions, str) else tuple(write_exceptions)
     if (
         type(concurrency) is not int
         or concurrency < 1
         or type(prompt) is not str
-        # One printable line each, so a value cannot add or reshape work-scope lines.
-        or any(
-            type(item) is not str or not item or item != item.strip() or not item.isprintable() for item in exceptions
-        )
+        or isinstance(write_exceptions, str)
+        or not all(_single_line(item) for item in exceptions)
     ):
         raise RunnerError()
     try:
