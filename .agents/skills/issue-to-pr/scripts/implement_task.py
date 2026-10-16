@@ -2,6 +2,7 @@
 
 check は設定（雛形 < 個人設定 < --implement）だけを検査し、worktree・runner・GitHub に触れない。
 run は Task 1 つを runner で依頼し、停止の確認の後に取り込めるかを git で確かめて判定する（取り込みはしない）。
+accept は判定を今の状態でやり直してから --ff-only で取り込み、cleanup は runner の worktree と出力先を片付ける。
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import unicodedata
@@ -388,13 +390,7 @@ def assess(request: TaskRequest, batch: BatchResult) -> Assessment:
     try:
         result = TaskResult.model_validate(attempt.payload)
     except ValidationError as error:
-        fields = sorted(
-            {
-                ".".join(str(part) for part in detail["loc"]) or "(root)"
-                for detail in error.errors(include_url=False, include_input=False)
-            }
-        )
-        return Assessment(verdict="rejected", reasons=[f"invalid_result: {', '.join(fields)}"], work_dir=work_dir)
+        return Assessment(verdict="rejected", reasons=[f"invalid_result: {_fields(error)}"], work_dir=work_dir)
     if batch.outside_changes:
         return Assessment(
             verdict="rejected",
@@ -489,17 +485,114 @@ def run(
     return summarize(assignment, batch, assessment)
 
 
+def _fields(error: ValidationError) -> str:
+    """検査に失敗した項目の位置だけ（値は出さない）。"""
+    locations = {
+        ".".join(str(part) for part in detail["loc"]) or "(root)"
+        for detail in error.errors(include_url=False, include_input=False)
+    }
+    return ", ".join(sorted(locations))
+
+
 def read_request(path: Path) -> TaskRequest:
     try:
         return TaskRequest.model_validate_json(path.read_bytes())
     except ValidationError as error:
-        fields = sorted(
-            {
-                ".".join(str(part) for part in detail["loc"]) or "(root)"
-                for detail in error.errors(include_url=False, include_input=False)
-            }
-        )
-        raise TaskInputError(f"invalid request: {', '.join(fields)}") from None
+        raise TaskInputError(f"invalid request: {_fields(error)}") from None
+
+
+# --- 取り込みと後片付け -------------------------------------------------------------------------------------------
+
+
+class AcceptRefused(TaskInputError):
+    """取り込みの前の確認に反したので取り込まない（終了コード 1）。feature worktree は動かしていない。"""
+
+
+def load_record(run_dir: Path) -> tuple[TaskRequest, BatchResult]:
+    path = run_dir / "task.json"
+    if run_dir.is_symlink() or not run_dir.is_dir() or path.is_symlink() or not path.is_file():
+        raise TaskInputError("run directory must be a real directory with task.json written by run")
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        request = TaskRequest.model_validate_json(json.dumps(record["request"]))
+        batch = BatchResult.model_validate_json(json.dumps(record["batch"]))
+    except ValueError, KeyError, TypeError:
+        raise TaskInputError("task.json is not a record written by run") from None
+    return request, batch
+
+
+def accept(run_dir: Path) -> dict[str, Any]:
+    """今の状態で判定をやり直し、importable なら（必要なら helper が commit して）--ff-only で取り込む。"""
+    request, batch = load_record(run_dir)
+    assessment = assess(request, batch)
+    if assessment.verdict != "importable" or assessment.work_dir is None:
+        raise AcceptRefused(f"not importable ({assessment.verdict}): {'; '.join(assessment.reasons)}")
+    repository = Path(request.repository)
+    try:
+        check_feature(repository, request.revision)
+    except TaskInputError as error:
+        raise AcceptRefused(str(error)) from None
+    work = Path(assessment.work_dir)
+    commit = assessment.commit
+    try:
+        if assessment.helper_commit:
+            _git(work, "add", "-A")
+            staged = _git(work, "diff", "--cached", "--name-only", "-z", "--no-renames").stdout
+            if sorted(os.fsdecode(entry) for entry in staged.split(b"\x00") if entry) != assessment.changed_files:
+                raise AcceptRefused("the staged paths differ from the checked changes")
+            # hook は迂回しない。行頭の # を残すため、メッセージは空白の整理だけにする
+            _git(work, "commit", "-q", "--cleanup=whitespace", "-m", request.commit_message)
+            commit = head(work)
+            if diff_paths(work, request.revision, commit) != assessment.changed_files:
+                raise AcceptRefused("the helper commit differs from the checked changes")
+        assert commit is not None
+        _git(repository, "merge", "--ff-only", "-q", commit)
+        if head(repository) != commit:
+            raise AcceptRefused("the feature worktree HEAD is not the imported commit after the merge")
+    except subprocess.CalledProcessError as error:
+        raise AcceptRefused(f"git {error.cmd[3] if len(error.cmd) > 3 else ''} failed".strip()) from None
+    accepted = {
+        "state": "accepted",
+        "commit": commit,
+        "helper_commit": assessment.helper_commit,
+        "changed_files": assessment.changed_files,
+    }
+    (run_dir / "accept.json").write_text(json.dumps(accepted, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return accepted
+
+
+def _registered(repository: Path) -> set[str]:
+    output = _git(repository, "worktree", "list", "--porcelain", "-z").stdout
+    return {
+        os.fsdecode(field[len(b"worktree ") :]) for field in output.split(b"\x00") if field.startswith(b"worktree ")
+    }
+
+
+def cleanup(run_dir: Path) -> dict[str, Any]:
+    """停止を確認した試行の worktree の登録を外し（force しない）、何も残らなければ run_dir を消す。"""
+    request, batch = load_record(run_dir)
+    repository = Path(request.repository)
+    removed: list[str] = []
+    retained: list[dict[str, str]] = []
+    for attempt in (attempt for outcome in batch.results for attempt in outcome.attempts):
+        if attempt.work_dir is None:
+            continue
+        work = str(attempt.work_dir)
+        if not attempt.stop_confirmed:
+            retained.append({"path": str(attempt.work_dir.parent), "reason": "stop not confirmed"})
+        elif attempt.sensitive_paths:
+            retained.append({"path": str(attempt.work_dir.parent), "reason": "sensitive paths may hold secrets"})
+        elif not attempt.work_dir.exists():
+            if work in _registered(repository):
+                retained.append({"path": work, "reason": "registered but missing; remove the registration by hand"})
+        elif _git(repository, "worktree", "remove", "--", work, check=False).returncode == 0:
+            removed.append(work)
+        else:
+            retained.append({"path": work, "reason": "git worktree remove refused (uncommitted or untracked files)"})
+    removed_run_dir = not retained
+    if removed_run_dir:
+        shutil.rmtree(run_dir)
+    return {"removed_worktrees": removed, "retained": retained, "removed_run_dir": removed_run_dir}
 
 
 # --- CLI ----------------------------------------------------------------------------------------------------------
@@ -532,6 +625,11 @@ def parser() -> argparse.ArgumentParser:
     launch.add_argument("--request", type=Path, required=True, help="TaskRequest の JSON")
     launch.add_argument("--output-dir", type=Path, required=True, help="runner の出力先（存在しないパス）")
     _add_config_arguments(launch)
+    for name, help_text in (
+        ("accept", "判定をやり直し、importable なら --ff-only で feature worktree に取り込む"),
+        ("cleanup", "runner の worktree の登録を外し、何も残らなければ出力先を消す"),
+    ):
+        commands.add_parser(name, help=help_text).add_argument("--run-dir", type=Path, required=True)
     return root
 
 
@@ -542,22 +640,30 @@ def _error(reason: str, **extra: object) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parser().parse_args(argv)
-    template = args.template.resolve()
-    config = args.config.resolve() if args.config else None
     try:
-        if args.command == "check":
-            payload = check(template, config, args.implement)
-            code = 0
+        if args.command in {"accept", "cleanup"}:
+            run_dir = args.run_dir.absolute()
+            payload = accept(run_dir) if args.command == "accept" else cleanup(run_dir)
+            code = 1 if payload.get("retained") else 0
         else:
-            request = read_request(args.request)
-            payload = run(load(template, config, args.implement), request, args.output_dir.absolute())
-            code = exit_code_for(payload["verdict"])
+            template = args.template.resolve()
+            config = args.config.resolve() if args.config else None
+            if args.command == "check":
+                payload = check(template, config, args.implement)
+                code = 0
+            else:
+                request = read_request(args.request)
+                payload = run(load(template, config, args.implement), request, args.output_dir.absolute())
+                code = exit_code_for(payload["verdict"])
+    except AcceptRefused as error:
+        print(json.dumps({"status": "refused", "reason": str(error)}, ensure_ascii=False))
+        return 1
     except CheckoutAuditError as error:
         return _error(
             "checkout_audit: registered checkouts cannot be audited before launch",
             checkout_audit=[finding.model_dump(mode="json") for finding in error.findings],
         )
-    except (ConfigError, TaskInputError, RunnerError, OSError) as error:
+    except (ConfigError, TaskInputError, RunnerError, OSError, subprocess.SubprocessError) as error:
         return _error(failure_reason(error))
     print(json.dumps(payload, ensure_ascii=False))
     return code

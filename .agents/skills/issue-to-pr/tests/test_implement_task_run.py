@@ -423,3 +423,161 @@ def test_cli_run_rejects_invalid_request_before_launch(fx: Fixture, capsys: pyte
     assert code == 2
     assert json.loads(capsys.readouterr().out)["status"] == "error"
     assert not fx.output.exists()
+
+
+# --- accept と cleanup ----------------------------------------------------------------------------------------------
+
+
+def registered(repo: Path) -> list[str]:
+    output = git(repo, "worktree", "list", "--porcelain")
+    return [line.removeprefix("worktree ") for line in output.splitlines() if line.startswith("worktree ")]
+
+
+def test_accept_fast_forwards_agent_commit(fx: Fixture) -> None:
+    summary = fx.run(fx.config(("a", fx.scenario("a", done(), steps=[WRITE_A, COMMIT]))))
+
+    accepted = mod.accept(fx.output)
+
+    assert accepted["state"] == "accepted"
+    assert accepted["commit"] == summary["commit"]
+    assert accepted["helper_commit"] is False
+    assert git(fx.feature, "rev-parse", "HEAD") == summary["commit"]
+    assert (fx.feature / "src/a.py").read_text(encoding="utf-8") == "a = 2\n"
+    assert (fx.output / "accept.json").is_file()
+
+
+def test_accept_commits_uncommitted_changes_with_message(fx: Fixture) -> None:
+    message = "feat: src を直す\n\n# 行頭の # も残す\nCo-Authored-By: Fixture <fixture@example.invalid>"
+    agent = fx.scenario(
+        "a", done(None, ["src/a.py", "src/new/c.py"]), steps=[WRITE_A, {"kind": "write", "path": "src/new/c.py"}]
+    )
+    fx.run(fx.config(("a", agent)), fx.request(commit_message=message))
+
+    accepted = mod.accept(fx.output)
+
+    assert accepted["helper_commit"] is True
+    assert git(fx.feature, "rev-parse", "HEAD") == accepted["commit"]
+    assert git(fx.feature, "log", "-1", "--format=%B") == message
+    assert git(fx.feature, "rev-parse", "HEAD~1") == fx.revision
+    changed = git(fx.feature, "diff", "--name-only", fx.revision, "HEAD").splitlines()
+    assert sorted(changed) == ["src/a.py", "src/new/c.py"]
+
+
+def test_accept_reassesses_current_state(fx: Fixture) -> None:
+    summary = fx.run(fx.config(("a", fx.scenario("a", done(), steps=[WRITE_A, COMMIT]))))
+    (Path(summary["work_dir"]) / "docs/x.md").write_text("late\n", encoding="utf-8")
+
+    with pytest.raises(mod.AcceptRefused):
+        mod.accept(fx.output)
+
+    assert git(fx.feature, "rev-parse", "HEAD") == fx.revision
+
+
+@pytest.mark.parametrize("change", ["moved", "untracked"])
+def test_accept_refuses_moved_or_dirty_feature(fx: Fixture, change: str) -> None:
+    fx.run(fx.config(("a", fx.scenario("a", done(), steps=[WRITE_A, COMMIT]))))
+    if change == "moved":
+        git(fx.feature, "commit", "-q", "--allow-empty", "-m", "moved")
+    else:
+        (fx.feature / "stray.txt").write_text("x\n", encoding="utf-8")
+    before = git(fx.feature, "rev-parse", "HEAD")
+
+    with pytest.raises(mod.AcceptRefused):
+        mod.accept(fx.output)
+
+    assert git(fx.feature, "rev-parse", "HEAD") == before
+
+
+def test_accept_refuses_non_importable(fx: Fixture) -> None:
+    agent = fx.scenario("a", done(files=["docs/x.md"]), steps=[{"kind": "write", "path": "docs/x.md"}, COMMIT])
+    fx.run(fx.config(("a", agent)))
+
+    with pytest.raises(mod.AcceptRefused):
+        mod.accept(fx.output)
+
+    assert git(fx.feature, "rev-parse", "HEAD") == fx.revision
+
+
+def test_cleanup_removes_worktree_and_run_dir(fx: Fixture) -> None:
+    summary = fx.run(fx.config(("a", fx.scenario("a", done(), steps=[WRITE_A, COMMIT]))))
+    mod.accept(fx.output)
+
+    cleaned = mod.cleanup(fx.output)
+
+    assert cleaned["retained"] == []
+    assert cleaned["removed_worktrees"] == [summary["work_dir"]]
+    assert cleaned["removed_run_dir"] is True
+    assert not fx.output.exists()
+    assert summary["work_dir"] not in registered(fx.main)
+    # 取り込んだ commit は feature の branch に残る
+    assert git(fx.feature, "rev-parse", "HEAD") == summary["commit"]
+
+
+def test_cleanup_retains_dirty_worktree(fx: Fixture) -> None:
+    agent = fx.scenario("a", done(), steps=[WRITE_A, COMMIT, {"kind": "write", "path": "src/new/left.py"}])
+    summary = fx.run(fx.config(("a", agent)))
+
+    cleaned = mod.cleanup(fx.output)
+
+    assert [item["path"] for item in cleaned["retained"]] == [summary["work_dir"]]
+    assert cleaned["retained"][0]["reason"]
+    assert cleaned["removed_run_dir"] is False
+    assert fx.output.is_dir()
+    assert summary["work_dir"] in registered(fx.main)
+
+
+@pytest.mark.parametrize("field", ["stop_confirmed", "sensitive_paths"])
+def test_cleanup_retains_unstopped_or_sensitive_attempt(fx: Fixture, field: str) -> None:
+    summary = fx.run(fx.config(("a", fx.scenario("a", done(), steps=[WRITE_A, COMMIT]))))
+    task = fx.output / "task.json"
+    record = json.loads(task.read_text(encoding="utf-8"))
+    attempt = record["batch"]["results"][0]["attempts"][0]
+    if field == "stop_confirmed":
+        attempt["stop_confirmed"] = False
+    else:
+        attempt["sensitive_paths"] = [str(Path(summary["work_dir"]).parent / "receipt.json")]
+    task.write_text(json.dumps(record), encoding="utf-8")
+
+    cleaned = mod.cleanup(fx.output)
+
+    assert len(cleaned["retained"]) == 1
+    assert cleaned["removed_worktrees"] == []
+    assert fx.output.is_dir()
+    assert summary["work_dir"] in registered(fx.main)
+
+
+def test_cleanup_removes_worktree_with_ignored_files(fx: Fixture) -> None:
+    agent = fx.scenario("a", done(), steps=[WRITE_A, COMMIT, {"kind": "write", "path": "ignored/cache.bin"}])
+    fx.run(fx.config(("a", agent)))
+    mod.accept(fx.output)
+
+    cleaned = mod.cleanup(fx.output)
+
+    assert cleaned["retained"] == []
+    assert not fx.output.exists()
+
+
+def test_cleanup_after_fallback_removes_every_attempt_worktree(fx: Fixture) -> None:
+    broken = fx.scenario("a", None, no_receipt=True)
+    backup = fx.scenario("b", done(), steps=[WRITE_A, COMMIT])
+    summary = fx.run(fx.config(("a", broken), ("b", backup), fallback=1))
+    mod.accept(fx.output)
+
+    cleaned = mod.cleanup(fx.output)
+
+    assert sorted(cleaned["removed_worktrees"]) == sorted(attempt["work_dir"] for attempt in summary["attempts"])
+    assert not fx.output.exists()
+
+
+def test_cli_accept_and_cleanup_exit_codes(fx: Fixture, capsys: pytest.CaptureFixture[str]) -> None:
+    agent = fx.scenario("a", done(files=["docs/x.md"]), steps=[{"kind": "write", "path": "docs/x.md"}, COMMIT])
+    fx.run(fx.config(("a", agent)))
+
+    assert mod.main(["accept", "--run-dir", str(fx.output)]) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "refused"
+    assert mod.main(["accept", "--run-dir", str(fx.tmp / "missing")]) == 2
+    capsys.readouterr()
+    (Path(fx.output) / "unrelated").mkdir()
+    # 担当ファイルの外を commit した worktree は clean なので外せる。run_dir は自分のものなので消える
+    assert mod.main(["cleanup", "--run-dir", str(fx.output)]) == 0
+    assert json.loads(capsys.readouterr().out)["removed_run_dir"] is True
