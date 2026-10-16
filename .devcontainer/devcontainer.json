@@ -62,8 +62,9 @@
 	// Use 'forwardPorts' to make a list of ports inside the container available locally.
 	// "forwardPorts": [],
 	// #282: 3080 は dsh web の既定ポート。
+	// #661: 8788 は wrangler pages dev（blog の配信確認）の既定ポート。
 	"forwardPorts": [
-		8000, 3080,
+		8000, 3080, 8788,
 		19432, 19433, 19434, 19435, 19436, 19437, 19438, 19439, 19440, 19441
 	],
 
