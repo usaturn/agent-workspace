@@ -1101,6 +1101,34 @@ pi remove npm:pi-distill
 ブロックは、参照されなくなった不活性な残骸として残る。消す場合は利用者側で
 削除する。手動選択用の `deepinfra` provider は残してある。
 
+### pi-lens の撤去（#684）
+
+pi-lens（書き込み直後の lint・整形と、`lens_diagnostics` などのツール）は廃止した。
+このワークスペースで得ているものに比べて、整形による差分の混入、1 リクエストあたり
+約 3,000 トークンと起動時間の増加、#655 の回避策の保守の負担が大きいためである。
+インストール対象から外すだけでは bind mount 側の登録が残るため、
+`install_beforehand.bash` はリビルド時に `pi remove npm:pi-lens` で既存環境の登録と
+pi 管理の npm マニフェストも掃除する。撤去後も一覧かマニフェストに残っていれば、
+理由を出して Dev Container の作成を止める。
+
+`~/.pi` はホストと bind mount で共有しており、ほかのコンテナ（xrift-poc・reso-world）も
+同じ登録を使う。撤去はそれらのコンテナからも pi-lens を外す。`pi remove` は共有の
+`~/.pi/agent/npm/node_modules/pi-lens` を消すので、ほかのコンテナで動いている Pi を
+止めてからリビルドする。ほかのリポジトリのインストーラが `npm:pi-lens` を入れたままだと、
+そのコンテナを作り直したときに再登録される（usaturn/xrift-poc#16・
+usaturn/create-reso-world#117 で導入をやめる）。
+
+リビルドしない既存環境では、ほかのコンテナの Pi を止めてから次を実行する。
+
+```bash
+pi remove npm:pi-lens
+```
+
+コンテナ内の `~/.pi-lens`（pi-lens が取得した管理ツールとログ）は bind mount の
+対象外で、リビルドで消える。既存の worktree や `/tmp` の下に残った
+`.pi-lens-probe-home/` は、もう ignore しないので未追跡ファイルとして見える。
+中身が pi-lens のログだけであることを確かめてから削除する。
+
 ### setup スクリプトを使う場面
 
 `scripts/setup_pi.zsh`（deepinfra）、`scripts/setup_pi_opencode_go.zsh`
