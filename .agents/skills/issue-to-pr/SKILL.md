@@ -31,7 +31,7 @@ argument-hint: "<Issue> [--merge [--max-cycles N] [--hold-action skip|fix] [--as
 ## 2. 入力・所有者・競合の確認
 
 1. **必須:** `repository-ownership` と作業対象に適用される AGENTS.md を読む。`repository-ownership` の route check で、作業する場所の登録先を確認する。Issue の内容による担当と入力先が一致しなければ停止し、別 repo の同番号を推測しない。
-2. スキルの実ディレクトリを `SKILL_DIR`、親 main worktree を `PARENT` とする。PARENT は親 checkout の `.agents/scripts/agent_tmp.py root` の手順で取得する。現在の checkout を cwd として、読み取り専用 helper を実行する。`INPUT` は**利用者が書いた引数の文字列そのまま**（Issue と、あれば `--merge` とループ用オプション）。語に分けたり、語を足したりしない。
+2. スキルの実ディレクトリを `SKILL_DIR`、親 main worktree を `PARENT` とする。PARENT は親 checkout の `.agents/scripts/agent_tmp.py root` の手順で取得する。現在の checkout を cwd として、読み取り専用 helper を実行する。`INPUT` は、**利用者が書いた引数の先頭から、Issue の参照とオプション（`--merge`、ループ用オプションとその値）のうち最後のものまでを、書かれたまま切り出した文字列**である。その後ろに続く自然文（「推奨案で進めて」など）は含めない。1 つの文字列として渡し、語を足したり並べ替えたりしない。最後の Issue・オプションより前に自然文があれば、取り除かずにそのまま渡し、helper の拒否（exit 2）で止まる。例: 引数が `#12 --merge --max-cycles 2 推奨案で進めて` なら、`INPUT` は `#12 --merge --max-cycles 2`。
 
    ```bash
    uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/resolve_issue.py" -- "$INPUT"
@@ -136,6 +136,6 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 
 ## ランタイムごとの違い
 
-- **Claude Code:** `/issue-to-pr <Issue> --merge ...`。スラッシュコマンドの引数（`ARGUMENTS`）をそのまま `INPUT` にする。モデルが Skill ツールでこのスキルを呼ぶときは `--merge` を付けない。pr-review-fix-loop は `disable-model-invocation: true` なので、Skill ツールで起動せず、5 章のとおりファイルとして読む。
-- **Pi:** `/skill:issue-to-pr <Issue> --merge ...` の引数をそのまま `INPUT` にする。`/sp-brainstorm` から入るときは、Issue の直後にオプションを続ける（`/sp-brainstorm <Issue URL> --merge [ループ用オプション] issue-to-pr を使い、推奨案で進めて途中で止めずに PR まで作成せよ`）。利用者の入力に `--merge` という語があるときだけ有効で、Issue から最後のオプションまでの連続した語を `INPUT` にする。1 章の入口を案内するときも、利用者が書いた `--merge` とループ用オプションだけを含める。
+- **Claude Code:** `/issue-to-pr <Issue> --merge ...`。スラッシュコマンドの引数（`ARGUMENTS`）から、2 章の規則で `INPUT` を切り出す。モデルが Skill ツールでこのスキルを呼ぶときは `--merge` を付けない。pr-review-fix-loop は `disable-model-invocation: true` なので、Skill ツールで起動せず、5 章のとおりファイルとして読む。
+- **Pi:** `/skill:issue-to-pr` の引数から、2 章の規則で `INPUT` を切り出す。`/sp-brainstorm` から入るときは、Issue の直後にオプションを続ける（`/sp-brainstorm <Issue URL> --merge [ループ用オプション] issue-to-pr を使い、推奨案で進めて途中で止めずに PR まで作成せよ`）。利用者の入力に `--merge` という語があるときだけ有効で、`INPUT` は `/sp-brainstorm` の引数から同じ規則で切り出す。1 章の入口を案内するときも、利用者が書いた `--merge` とループ用オプションだけを含める。
 - **`--controller-model`・`--controller-runtime`:** `--controller-runtime` は Claude Code なら `claude-code`、Pi なら `pi`（ほかのランタイムの値は pr-review-fix-loop の「起動」）。`--controller-model` は pr-review-fix-loop の「ランタイムごとの違い」に従う（Pi は pi-model-name のスキルで `PI_PROVIDER` と `PI_MODEL` を確かめる）。
