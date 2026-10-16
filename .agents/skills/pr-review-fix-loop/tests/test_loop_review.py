@@ -18,19 +18,12 @@ import pytest
 
 from tools.agent_runner.config import load_config
 from tools.agent_runner.models import (
-    Agent,
-    Assignment,
     Attempt,
     BatchResult,
-    Config,
     Identity,
     Request,
     Result,
-    Role,
-    Workflow,
 )
-from tools.agent_runner.runner import run_workflow
-from tools.test_support.pi_lens import fake_pi_command
 
 
 def test_dsh_review_grants_only_artifacts_and_regular_save_lock(loop: Any, env: Any) -> None:
@@ -1280,20 +1273,28 @@ def test_cleanup_output_accepts_current_and_legacy_prefixes(
     assert resource.state == ("removed" if removed else "retained")
 
 
-@pytest.mark.parametrize(("write", "state"), [(None, "removed"), ("notes.md", "retained")])
-def test_cleanup_after_pi_lens_logs_stops_only_on_reviewer_writes(
-    loop: Any, env: Any, tmp_path: Path, write: str | None, state: str
+@pytest.mark.parametrize(("write", "state"), [(False, "removed"), (True, "retained")])
+def test_cleanup_without_force_keeps_only_a_written_worktree(
+    loop: Any, env: Any, tmp_path: Path, write: bool, state: str
 ) -> None:
-    """pi-lens のログだけなら force なしで worktree を外せる。レビュアーが worktree に書いたら残す（#655）。"""
-    parent = tmp_path / f"{loop.TMP_PREFIX}pi-lens"
-    parent.mkdir()
-    config = Config(
-        agents={"pi": Agent(runtime="pi", command=fake_pi_command(write=write), model="m")},
-        roles={"inspect": Role(writes=False, deadline_seconds=60.0, result_shape="json")},
-        workflows={"review": Workflow(assignments={"inspect": Assignment(agents=["pi"])})},
+    """停止を確認した回収は force なしで worktree を外す。レビュアーが worktree に書いていたら残す。"""
+    from tools.agent_runner.workspace import create_worktree
+
+    parent = tmp_path / f"{loop.TMP_PREFIX}written"
+    worktree = create_worktree(env.parent, "HEAD", parent / "cycle-1-review" / "worktree")
+    if write:
+        (worktree / "notes.md").write_text("reviewer\n", encoding="utf-8")
+    batch = BatchResult.model_validate(
+        {
+            "run_id": "run-1",
+            "state": "success",
+            "assignments": {},
+            "results": [],
+            "outside_changes": [],
+            "elapsed_seconds": 0,
+            "artifact_dir": parent / "cycle-1-review",
+        }
     )
-    batch = run_workflow(config, "review", "PROMPT", env.parent, output_dir=parent / "cycle-1-review")
-    worktree = batch.results[0].attempts[0].work_dir
     resource = loop.Resource(path=str(parent), cycle=1, state="created")
 
     retained = loop.cleanup_output(env.parent, resource, batch)
@@ -1304,7 +1305,7 @@ def test_cleanup_after_pi_lens_logs_stops_only_on_reviewer_writes(
         assert str(worktree) not in registered_worktrees(env.parent)
     else:
         assert retained == [str(worktree)]
-        assert worktree is not None and (worktree / "notes.md").is_file()
+        assert (worktree / "notes.md").is_file()
 
 
 # --- 未実施レビュアーの再実行 -------------------------------------------------------------------------------------
