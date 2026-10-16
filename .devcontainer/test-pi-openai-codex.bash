@@ -106,7 +106,7 @@ test_missing_oauth_guides_login_without_requesting_api_key() {
         status=$?
         set -e
         assert_eq "$status" "1" "${launcher} must stop without OAuth"
-        printf '%s\n' "$output" | grep -Fq '/login openai-codex' \
+        grep -Fq '/login openai-codex' <<<"$output" \
             || fail "${launcher} must explain direct Codex OAuth login"
         case "$output" in
             *'ChatGPT Plus/Pro (Codex)'*) fail "${launcher} must not name a nonexistent login choice" ;;
