@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import shlex
+import shutil
+import string
 import subprocess
 import sys
 import textwrap
@@ -148,7 +151,8 @@ def test_pre_push_scan_uses_base_rules_and_fixed_commit(workspace: Workspace, tm
     record = json.loads(log.read_text())
     assert record["config"] == 'title = "trusted base"\n[extend]\nuseDefault = true\n'
     assert record["env"] == {"GITLEAKS_CONFIG": None, "GITLEAKS_CONFIG_TOML": None}
-    assert f"--log-opts={base}..{sha}" in record["args"]
+    log_opts = next(arg for arg in record["args"] if arg.startswith("--log-opts="))
+    assert f"{base}..{sha}" in log_opts.removeprefix("--log-opts=").split()
     assert "--redact" in record["args"]
     assert "--ignore-gitleaks-allow" in record["args"]
     assert not Path(record["path"]).exists()
@@ -177,6 +181,81 @@ def test_pre_push_scan_does_not_approve_unsafe_input(workspace: Workspace, tmp_p
     assert result.stdout.strip() == ""
     if case != "failure":
         assert not log.exists()
+
+
+def secret_like_token() -> str:
+    # The shape Gitleaks' default github-pat rule matches; built at run time so the repository holds no literal.
+    rng = random.Random(687)
+    return "ghp_" + "".join(rng.choice(string.ascii_letters + string.digits) for _ in range(36))
+
+
+def prepare_merge(workspace: Workspace, tmp_path: Path, *, resolution: str, added: str | None) -> Path:
+    """Merge a conflicting origin/main into an unpushed commit, putting the given content in the merge commit."""
+    clone = workspace.projects["wabun-rst-ulint"].path
+    working = create_owned_worktree(clone, tmp_path / "working")
+    (working / ".gitleaks.toml").write_text("[extend]\nuseDefault = true\n")
+    (working / "app.txt").write_text('line = "base"\n')
+    git(working, "add", ".gitleaks.toml", "app.txt")
+    git(working, "commit", "-m", "base rules")
+    git(working, "push", "origin", "HEAD:refs/heads/main")
+    fork = git(working, "rev-parse", "HEAD")
+    (working / "app.txt").write_text('line = "main"\n')
+    git(working, "commit", "-am", "main side")
+    git(working, "push", "origin", "HEAD:refs/heads/main")
+    git(working, "checkout", "--detach", fork)
+    (working / "app.txt").write_text('line = "feature"\n')
+    git(working, "commit", "-am", "feature side")
+    git(working, "fetch", "origin", "main")
+    merge = subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "merge", "--no-edit", "origin/main"],
+        cwd=working,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert merge.returncode != 0, "the fixture must produce a conflict to resolve"
+    (working / "app.txt").write_text(resolution)
+    git(working, "add", "app.txt")
+    if added is not None:
+        (working / "merged.txt").write_text(added)
+        git(working, "add", "merged.txt")
+    git(working, "commit", "--no-edit")
+    assert len(git(working, "rev-list", "--parents", "-n", "1", "HEAD").split()) == 3
+    return working
+
+
+def real_gitleaks_env(diff_merges: str | None) -> dict[str, str]:
+    if shutil.which("gitleaks") is None:
+        pytest.fail("the Dev Container installs the approved Gitleaks pin; this test needs it on PATH")
+    if diff_merges is None:
+        return {}
+    # The user's git configuration decides what `git log -m` prints for a merge commit.
+    return {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "log.diffMerges", "GIT_CONFIG_VALUE_0": diff_merges}
+
+
+@pytest.mark.parametrize("diff_merges", [None, "off"])
+@pytest.mark.parametrize("entry", ["conflict", "added"])
+def test_pre_push_scan_detects_secret_introduced_by_merge(
+    workspace: Workspace, tmp_path: Path, entry: str, diff_merges: str | None
+) -> None:
+    token = secret_like_token()
+    if entry == "conflict":
+        working = prepare_merge(workspace, tmp_path, resolution=f'line = "{token}"\n', added=None)
+    else:
+        working = prepare_merge(workspace, tmp_path, resolution='line = "resolved"\n', added=f'token = "{token}"\n')
+    result = run(workspace, working, "scan_before_push wabun-rst-ulint", real_gitleaks_env(diff_merges))
+    assert result.returncode != 0
+    assert result.stdout.strip() == ""
+    found = re.search(r"leaks found: (\d+)", result.stderr)
+    assert found is not None and int(found.group(1)) >= 1, result.stderr
+    assert token not in result.stderr
+
+
+def test_pre_push_scan_accepts_merge_without_secret(workspace: Workspace, tmp_path: Path) -> None:
+    working = prepare_merge(workspace, tmp_path, resolution='line = "resolved"\n', added=None)
+    result = run(workspace, working, "scan_before_push wabun-rst-ulint", real_gitleaks_env(None))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == git(working, "rev-parse", "HEAD")
 
 
 def prepare_scanned_push(tmp_path: Path) -> tuple[Workspace, Path, dict[str, str]]:

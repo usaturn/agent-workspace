@@ -82,9 +82,10 @@ scan_before_push_blog() (
     scan_dir="$(mktemp -d)" || return 1
     trap 'rm -rf -- "${scan_dir:?}"' EXIT
     printf '' > "$scan_dir/ignore" || return 1
+    # マージ commit も各親との差分として検査する。-m は利用者の log.diffMerges に従い、off や combined 系では Gitleaks が差分を検査できない
     env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML \
         gitleaks git --redact --ignore-gitleaks-allow \
-        --gitleaks-ignore-path "$scan_dir/ignore" --log-opts="$base_sha..$scanned_sha" . >&2 || return 1
+        --gitleaks-ignore-path "$scan_dir/ignore" --log-opts="--diff-merges=separate $base_sha..$scanned_sha" . >&2 || return 1
     printf '%s\n' "$scanned_sha"
 )
 ```
