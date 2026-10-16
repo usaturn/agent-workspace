@@ -179,7 +179,8 @@ def helper_write_exceptions(
 
     review_dir は保存先のディレクトリで、ブランチ名を知らない呼び出し側は ``#<PR>-*`` のパターンを渡す。
     source_git は ``--source-root`` の checkout の Git の共有ディレクトリ。親（parent_git）と違えば、
-    helper は review 用の worktree・ref・オブジェクトをそちらに書き、親には保存ロックだけを書く。
+    helper は review 用の worktree・ref・オブジェクトをそちらに書き、親には保存ロックだけを書く
+    （DSH は専用 clone に取得するので checkout の Git には書かない。一覧はその分だけ広い）。
     """
     worktree_data = (
         "the Git objects, refs and worktree registrations that the helper adds and removes for its review worktree"
