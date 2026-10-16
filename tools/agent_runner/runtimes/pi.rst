@@ -29,6 +29,37 @@ adapter が後置する同じオプションは「後の値が勝つ」ため、
 ``agent.effort`` は ``--thinking`` に変換する。``agent.skill_sources`` は
 各要素を ``--skill`` で渡す。
 
+pi-lens の置き場所
+------------------
+
+``prepare`` は試行の領域に ``pi-lens/`` を作り（``<attempt>/pi-lens``、
+mode 0700）、子の環境の ``PI_LENS_HOME`` をそこへ向ける。``agent.env`` に
+``PI_LENS_HOME`` があっても adapter の値が勝つ。
+
+- 理由: Pi の拡張 pi-lens（4.4.3 で確認）は、``PI_LENS_HOME`` が無く cwd が
+  一時ディレクトリの下だと、``<cwd>/.pi-lens-probe-home`` にログを書く。
+  runner の既定の出力先と PR 修正ループの出力先は ``/tmp`` の下なので、
+  worktree に未追跡の ``logs/<日付>.jsonl``（``*.log`` を ignore しない
+  repository では ``*.log`` も）が残り、force なしの ``git worktree remove``
+  が拒否する。PR 修正ループの回収が ``retained`` になる原因だった（#655）。
+  出力先が一時ディレクトリの外（review-verify などが使う親の
+  ``tmp/agents/`` の下）でも、adapter は同じく試行の領域へ向ける。
+  その場合、以前の pi-lens は ``~/.pi-lens`` に書いていた。
+- 移るもの: pi-lens のマシン全体のディレクトリ全体。ログ・managed tools・
+  install cache・instances.json・プロジェクトごとの状態が試行ごとになる。
+  ``~/.pi-lens/config.json`` は移らない。必要になった tools は試行ごとに
+  入れ直される。
+- 保持: runner は ``<attempt>/pi-lens`` を redact も収集もしない。managed
+  tools のリンクやバイナリを redact の対象にすると、成功した試行まで
+  ``sensitive_paths`` で失敗扱いになるため。ログは以前も worktree や
+  ``~/.pi-lens`` に redact なしで書かれていた。寿命は呼び出し側の試行の
+  領域の扱いに従う（PR 修正ループは回収で出力ディレクトリごと消す）。
+- 実機: pi 1.3.0 と pi-lens 4.4.3 を ``/tmp`` の下の worktree で
+  ``pi --mode rpc --no-session --offline --no-mcp`` として起動し（``get_commands``
+  だけを送る。モデルへの送信なし）、``PI_LENS_HOME`` を指定すると worktree に
+  何も作られず、指定先に ``extension.log`` ・ ``sessionstart.log`` ・
+  ``latency.log`` ・ ``instances.json`` ができることを確認した。
+
 出力形式
 --------
 
