@@ -272,8 +272,8 @@ output-dir は既存 directory/symlink を拒否する。省略時は /tmp 内�
 ``--write-exception`` は API の ``write_exceptions`` の 1 件にあたる。繰り返し指定でき、指定した順に並ぶ。
 workflow のすべての役割に同じ例外が付く（役割ごとには分けない）。
 値の条件と拒否は下の API の段落に従う（CLI では検査せず、run_workflow が拒否する）。
-``-`` で始まる値は、argparse の仕様で ``--write-exception=-x`` のように ``=`` でつないで書く
-（``--write-exception -x`` は invalid_input になる）。
+``-`` で始まる値は、argparse が別の引数をオプションと読むことがある（``--write-exception -x`` は invalid_input になる）ので、
+``--write-exception=-x`` のように ``=`` でつないで書く。
 値は CLI が標準出力に出す JSON（結果の要約・エラー）には出さないが、request.json のプロンプトには残る。
 check/list はコマンドや環境変数の値を表示せず、設定と導入状態を JSON で返す。
 六ランタイムが未導入でも、設定自体が妥当なら check/list は終了コード 0。

@@ -113,7 +113,7 @@ def test_check_list_report_support_state_without_configuration_values(template: 
         ["run", "--unknown-secret-flag"],
         ["run"],
         ["run", "--workflow", "audit", "--assign", "bad-secret-assignment"],
-        # argparse は - で始まる値を値と読まない。値は --write-exception=-x と書く
+        # argparse は -x のような値を別の引数に書くとオプションと読む。誤りになっても値は出さない
         ["run", "--workflow", "audit", "--write-exception", "-secret-value"],
     ],
 )
@@ -579,7 +579,7 @@ def test_write_exceptions_follow_the_work_scope_lines_in_order(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    values = ["/x/#7-feat-日本語\u3000名前: run records", "-x: starts with a dash", "uv cache with spaces"]
+    values = ["/x/#7-feat-日本語\u3000名前: run records", "-x/notes", "uv cache with spaces"]
     plain_code = run_echo(template, repository, tmp_path / "plain", monkeypatch)
     capsys.readouterr()
     granted_code = run_echo(
@@ -593,8 +593,10 @@ def test_write_exceptions_follow_the_work_scope_lines_in_order(
         "--write-exception",
         values[2],
     )
-    summary = json.dumps(document(capsys.readouterr().out), ensure_ascii=False)
+    captured = capsys.readouterr()
+    summary = json.dumps(document(captured.out), ensure_ascii=False)
     assert plain_code == granted_code == 0
+    assert captured.err == ""
     plain, granted = prompt_lines(tmp_path / "plain"), prompt_lines(tmp_path / "granted")
     # --write-exception を付けない呼び出しの指示は、作業範囲の 2 行と空行のまま
     assert runner.EXCEPTIONS_HEADING not in plain
@@ -615,6 +617,8 @@ def test_write_exceptions_follow_the_work_scope_lines_in_order(
         pytest.param("a\u00a0", 2, id="trailing-nbsp"),
         pytest.param("a\nb", 2, id="newline"),
         pytest.param("a\tb", 2, id="tab"),
+        # 別の引数に書いた -x は argparse がオプションと読む。値は --write-exception=-x と書く
+        pytest.param("-x", 2, id="dash-separate-token"),
     ],
 )
 def test_invalid_write_exceptions_are_rejected_before_any_output(
@@ -628,8 +632,9 @@ def test_invalid_write_exceptions_are_rejected_before_any_output(
 ) -> None:
     output = tmp_path / "output"
     assert run_echo(template, repository, output, monkeypatch, "--write-exception", value) == code
-    out = capsys.readouterr().out
+    captured = capsys.readouterr()
     # 正しい値なら同じ呼び出しが成功するので、拒否は値によるもので引数の未定義によるものではない
     assert output.exists() is (code == 0)
+    assert captured.err == ""
     if code == 2:
-        assert out == json.dumps({"error": "invalid_input"}) + "\n"
+        assert captured.out == json.dumps({"error": "invalid_input"}) + "\n"
