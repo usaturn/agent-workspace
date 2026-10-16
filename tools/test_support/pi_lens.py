@@ -2,9 +2,10 @@
 
 pi-lens keeps its machine-global directory (logs, managed tools, the instance registry) in
 ``PI_LENS_HOME`` when it is set. Without it, a cwd under ``os.tmpdir()`` sends the logs to
-``<cwd>/.pi-lens-probe-home`` (``computeProbeHomeDir`` in pi-lens' dist). The runner's worktrees
-are always under the temporary directory, so this fake takes that branch without checking where
-the cwd is. It sends nothing to a model and prints no events.
+``<cwd>/.pi-lens-probe-home`` (``computeProbeHomeDir`` in pi-lens' dist). The tests that use this
+fake give the runner an output directory under pytest's ``tmp_path``, so its worktree is under the
+temporary directory, and the fake takes that branch without checking where the cwd is. It sends
+nothing to a model and prints no events.
 """
 
 import sys

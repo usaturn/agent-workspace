@@ -38,10 +38,13 @@ mode 0700）、子の環境の ``PI_LENS_HOME`` をそこへ向ける。``agent.
 
 - 理由: Pi の拡張 pi-lens（4.4.3 で確認）は、``PI_LENS_HOME`` が無く cwd が
   一時ディレクトリの下だと、``<cwd>/.pi-lens-probe-home`` にログを書く。
-  runner の worktree は ``/tmp`` の下にあるので、そこに未追跡の
-  ``logs/<日付>.jsonl``（``*.log`` を ignore しない repository では
-  ``*.log`` も）が残り、force なしの ``git worktree remove`` が拒否する。
-  PR 修正ループの回収が ``retained`` になる原因だった（#655）。
+  runner の既定の出力先と PR 修正ループの出力先は ``/tmp`` の下なので、
+  worktree に未追跡の ``logs/<日付>.jsonl``（``*.log`` を ignore しない
+  repository では ``*.log`` も）が残り、force なしの ``git worktree remove``
+  が拒否する。PR 修正ループの回収が ``retained`` になる原因だった（#655）。
+  出力先が一時ディレクトリの外（review-verify などが使う親の
+  ``tmp/agents/`` の下）でも、adapter は同じく試行の領域へ向ける。
+  その場合、以前の pi-lens は ``~/.pi-lens`` に書いていた。
 - 移るもの: pi-lens のマシン全体のディレクトリ全体。ログ・managed tools・
   install cache・instances.json・プロジェクトごとの状態が試行ごとになる。
   ``~/.pi-lens/config.json`` は移らない。必要になった tools は試行ごとに
