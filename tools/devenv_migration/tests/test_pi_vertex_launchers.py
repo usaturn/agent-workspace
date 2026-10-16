@@ -20,7 +20,7 @@ from typing import cast
 import pytest
 
 DEVCONTAINER = Path(__file__).resolve().parents[3] / ".devcontainer"
-LAUNCHERS = ("pigemf", "pigemp")
+LAUNCHERS = ("pigemf", "pigemp", "pigema")
 
 
 @pytest.fixture
@@ -342,7 +342,7 @@ def test_concurrent_launchers_initialize_only_empty_missing_auth(sandbox: tuple[
     def launch(launcher: str) -> subprocess.CompletedProcess[str]:
         return _run(sandbox, launcher)
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=len(LAUNCHERS)) as pool:
         results = list(pool.map(launch, LAUNCHERS))
     for result in results:
         assert result.returncode == 0, result.stderr

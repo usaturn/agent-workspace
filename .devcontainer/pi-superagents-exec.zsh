@@ -106,6 +106,7 @@ pi_google_vertex_models() {
     case "$1" in
         pigemf) reply=(gemini-3.8-flash) ;;
         pigemp) reply=(gemini-3.8-flash gemini-3.1-pro-preview) ;;
+        pigema) reply=(gemini-3.8-flash gemini-4-argon) ;;
         *) return 1 ;;
     esac
 }
