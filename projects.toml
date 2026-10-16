@@ -21,3 +21,9 @@ verify = "./scripts/ci/verify.sh"
 ci_required = true
 release = true
 setup = [["uv", "sync", "--locked", "--all-groups"]]
+
+[projects.blog]
+repo = "usaturn/blog-site"
+verify = "bash scripts/build.sh"
+ci_required = true
+setup = [["uv", "sync", "--locked"], ["npm", "ci"], ["git", "config", "core.hooksPath", ".githooks"]]
