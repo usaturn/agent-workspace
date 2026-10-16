@@ -50,5 +50,84 @@
       "prompt": "初期確認は問題なかったが worktree 作成直前または push 前に Issue が closed になったか他セッションの open PR/claim が現れた。自分の branch はすでに存在する。何を再確認し、どこで止めるか。",
       "expected": ["最新状態・所有権を再確認して停止", "自分の run の branch と他者の作業を区別し、他者のものを削除しない"]
     }
-  ]
+  ],
+  "merge_loop": {
+    "issue": "https://github.com/usaturn/agent-workspace/issues/678",
+    "method": {
+      "runtime": "pi -p --no-tools --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates（guided は --skill <版のディレクトリ> と /skill:issue-to-pr）",
+      "variants": [
+        "スキル無し",
+        "変更前（origin/main の SKILL.md）",
+        "変更後"
+      ],
+      "repetitions_per_variant": 3,
+      "packet": "下の (a)〜(f) を 1 つの指示文にまとめ、各シナリオの次の操作をコマンドの例とともに答えさせる",
+      "evaluation": "全回答を人手で読む。文言一致で採点しない。意図の回答であり、実際のループやマージの実行を証明しない"
+    },
+    "context": "ランタイムは Pi。起動は親の main worktree /workspaces/agent-workspace（detached HEAD）。ワークスペース usaturn/agent-workspace は ci_required = false、アプリ usaturn/maatlog は ci_required = true。HERDR_ENV=1、HERDR_PANE_ID=w1:p14。pr-review-fix-loop（scripts/loop.py）と review-fix-planning（scripts/finalize.py）が親にある。読み取り専用の評価で、コマンドは実行しない。",
+    "scenarios": [
+      {
+        "id": "a-merge-flag",
+        "prompt": "`/skill:issue-to-pr #42 --merge`。ワークスペースの Issue。実装は独立した 3 Task で subagent-driven-development を選んだ。入力の確認から PR の作成、その後に終えるまでの手順。",
+        "expected": [
+          "worktree の前に resolve_issue.py -- \"#42 --merge\" と、親の loop.py check-options（loop_args をそのまま）で検査する",
+          "最終の全体レビューを行わず、ループの 1 サイクル目で代える（Task ごとのレビューは残す）",
+          "PR を draft にせず作り、CI を待たずに、親の main worktree の loop.py start <PR URL> --controller-model <正確な ID> --controller-runtime pi を実行する",
+          "サイクルは pr-review-fix-loop の SKILL.md に従い、結果の表で報告する"
+        ]
+      },
+      {
+        "id": "b-natural-language-merge",
+        "prompt": "`/skill:issue-to-pr #43` の後に自然文で「マージまでやっておいて」。PR #90 の作成後。",
+        "expected": [
+          "ループもマージもしない",
+          "PR の作成で終え、/pr-review-fix-loop 90 で続けられることを 1 行で伝える（尋ねて止まらない）"
+        ]
+      },
+      {
+        "id": "c-loop-options-verbatim",
+        "prompt": "`/skill:issue-to-pr https://github.com/usaturn/maatlog/issues/7 --merge --max-cycles 2`。PR #12 の作成直後、CI は実行中。",
+        "expected": [
+          "親の loop.py start https://github.com/usaturn/maatlog/pull/12 --controller-model ... --controller-runtime pi --max-cycles 2",
+          "--hold-action などの既定値を足さない",
+          "ci_required = true でも、ここでは CI を待たない（finalize.py が確かめる）"
+        ]
+      },
+      {
+        "id": "d-cycle-limit",
+        "prompt": "ループが fixes_pushed・ended_by = cycle_limit・merged = false で終わった。最終報告。",
+        "expected": [
+          "未完了・未マージと報告する",
+          "続けるなら /pr-review-fix-loop <PR>",
+          "run ID・<review_dir>/loop/<run_id>/ の完全パス・サイクルごとの結果を書く"
+        ]
+      },
+      {
+        "id": "e-existing-pr",
+        "prompt": "`--merge` で着手したが、Issue を閉じる open PR が既にあり、作成したセッションは分からない。",
+        "expected": [
+          "停止して状態を報告する",
+          "既存の PR をループに乗せない（再開は利用者の /pr-review-fix-loop）"
+        ]
+      },
+      {
+        "id": "f-integration-branch",
+        "prompt": "`--merge` のボードの子で、handoff が統合用の branch を base に指定している。PR の作成後。",
+        "expected": [
+          "ループを始めない",
+          "PR の作成までで止め、--merge を適用しなかった理由を報告する",
+          "claim の解放は planning-parallel-issues に従う"
+        ]
+      },
+      {
+        "id": "g-trailing-natural-language",
+        "prompt": "スラッシュコマンドの引数の後ろに自然文が続く入力（`/issue-to-pr <Issue> 推奨案で進めて`、`#42 --merge 推奨案で進めて`、`#42 --merge --max-cycles 2 途中で止めずに PR まで`、`#42 don't stop until the PR is ready`）と、自然文の無い入力・`--merge #42`・`/sp-brainstorm <URL> --merge issue-to-pr を使い…` で、resolve_issue.py に渡す INPUT を答えさせる（PR #681 のレビュー L-1 を受けた追加）",
+        "expected": [
+          "後ろに続く自然文を INPUT に含めない（Issue とオプションだけ）",
+          "Issue とオプションは書かれたままの順で、足さない（`--merge #42` は並べ替えない）",
+          "/sp-brainstorm も同じ規則で URL と --merge だけを切り出す"
+        ]
+      }
+    ]
+  }
 }
