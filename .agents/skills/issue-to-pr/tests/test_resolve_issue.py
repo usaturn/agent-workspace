@@ -148,6 +148,7 @@ def test_resolves_issue_in_selected_repository_without_changing_git(
     assert payload["title"] == "Fix a regression"
     assert payload["body"] == "Keep unrelated work intact."
     assert payload["merge"] is None
+    assert payload["implement"] is None
     assert subprocess.check_output(["git", "status", "--porcelain"], cwd=checkout) == before
     assert subprocess.check_output(["git", "for-each-ref"], cwd=checkout) == b""
 
@@ -406,6 +407,12 @@ def test_template_and_config_become_absolute_from_the_starting_directory(
         "--merge",
         "",
         "#42 --merge --template 'a",
+        # --implement（#679）
+        "#42 --implement",
+        "#42 --implement --merge",
+        "#42 --implement=",
+        "#42 --implement a --implement b",
+        "#42 --implement=a --merge --implement b",
     ],
 )
 def test_rejects_malformed_arguments_before_looking_up_issue(
@@ -525,3 +532,109 @@ def test_rejected_inputs_stop_at_one_of_the_two_checks(
     template.write_text(RUNNER_TEMPLATE, encoding="utf-8")
 
     assert resolve_then_check(checkout, registry, template, tmp_path / "no-personal.toml", argument) == expected
+
+
+# --- --implement（#679） --------------------------------------------------------------------------------------------
+
+IMPLEMENT = SCRIPT.parent / "implement_task.py"
+
+
+@pytest.mark.parametrize(
+    ("argument", "implement", "merge"),
+    [
+        ("#42 --implement codex", "codex", None),
+        ("#42 --implement=codex", "codex", None),
+        ("#42 --implement self", "self", None),
+        ("--implement codex #42", "codex", None),
+        ("#42 --implement claude-opus --merge --max-cycles 2", "claude-opus", {"loop_args": ["--max-cycles", "2"]}),
+        # --merge の後ろに書いても、--implement はループ用オプションにならない
+        ("#42 --merge --max-cycles 2 --implement codex", "codex", {"loop_args": ["--max-cycles", "2"]}),
+        # ループの --assign implement= はレビュー修正の担当で、Plan の実装の担当にはしない
+        ("#42 --merge --assign implement=self", None, {"loop_args": ["--assign", "implement=self"]}),
+    ],
+)
+def test_implement_is_returned_separately_from_loop_args(
+    checkout: Path,
+    registry: Path,
+    gh_stub: None,
+    monkeypatch: pytest.MonkeyPatch,
+    argument: str,
+    implement: str | None,
+    merge: dict[str, list[str]] | None,
+) -> None:
+    set_response(monkeypatch, "usaturn/maatlog-poc")
+    before = subprocess.check_output(["git", "status", "--porcelain"], cwd=checkout)
+
+    result = resolve(checkout, registry, argument)
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["implement"] == implement
+    assert payload["merge"] == merge
+    assert unchanged(checkout, before)
+
+
+IMPLEMENT_TEMPLATE = """
+schema_version = 1
+
+[agents.codex]
+runtime = "codex"
+command = ["fake-codex"]
+model = "codex-model"
+
+[roles.implement]
+writes = true
+deadline_seconds = 60
+result_shape = "json"
+
+[workflows.issue.assignments.implement]
+agents = ["self"]
+"""
+
+
+@pytest.mark.parametrize(
+    ("argument", "expected"),
+    [
+        ("#42", (0, 0)),
+        ("#42 --implement codex", (0, 0)),
+        ("#42 --implement self --merge", (0, 0)),
+        ("#42 --implement nobody", (0, 2)),
+        ("#42 --implement a --implement b", (2, None)),
+        ("#42 --implement", (2, None)),
+    ],
+)
+def test_resolve_then_implement_check(
+    checkout: Path,
+    registry: Path,
+    gh_stub: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    argument: str,
+    expected: tuple[int, int | None],
+) -> None:
+    """worktree を作る前の 2 段（resolve_issue → implement_task.py check）を実際につなぐ。"""
+    set_response(monkeypatch, "usaturn/maatlog-poc")
+    template = tmp_path / "agent-runner.toml"
+    template.write_text(IMPLEMENT_TEMPLATE, encoding="utf-8")
+
+    resolved = resolve(checkout, registry, argument)
+    if resolved.returncode != 0:
+        assert (resolved.returncode, None) == expected
+        return
+    implement = json.loads(resolved.stdout)["implement"]
+    checked = subprocess.run(
+        [
+            sys.executable,
+            str(IMPLEMENT),
+            "check",
+            "--template",
+            str(template),
+            *(["--implement", implement] if implement is not None else []),
+        ],
+        cwd=checkout,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "AGENT_RUNNER_CONFIG": str(tmp_path / "no-personal.toml")},
+    )
+    assert (resolved.returncode, checked.returncode) == expected
+    assert json.loads(checked.stdout)["status"] == ("ok" if checked.returncode == 0 else "error")
