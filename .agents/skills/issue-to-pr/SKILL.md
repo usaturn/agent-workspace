@@ -67,11 +67,12 @@ Plan の Task を実装する担当は、agent-runner の `workflows.issue` の 
      exit 0 なら、出力の `assignment`（`agents`・`fallback`）と `self` を Spec の決定記録に写す。exit 2 なら `reason` を利用者に伝えて止まる（設定に無い agent、`agents` が 2 つ以上、`implement` の役割の `writes = false` など）。worktree・Herdr・claim のどれにも触れない。
    - 成功 JSON の `name` で `repository-ownership` の `project_clone`（ワークスペースなら main worktree）を求め、**TARGET_ROOT（対象 repository の checkout）** を確定する。以降の ref・branch・worktree・fetch 検査は `git -C "$TARGET_ROOT" ...` で行い、起動元の親 checkout の一覧でプロジェクトを検査したことにしない。
 3. 本文、全ページのコメント、依存関係を読む。Issue 本文が利用者の承認・判断を求めていれば、推奨案での委任では代用せず停止する。
-4. **worktree 作成より前に**次を検査する。どれかあれば、新規作業を作らず状態を報告する。古い claim も横取りしない。`--merge` があっても、既存の PR をループに乗せない（再開は利用者の `/pr-review-fix-loop <PR>`）。
+4. **worktree 作成より前に**次を検査する。どれかあれば、新規作業を作らず状態を報告する。古い claim も横取りしない。`--merge` があっても、既存の PR をループに乗せない。
    - 同じ Issue に対応する open PR（linked Issue、本文、branch を確認。最初のページだけで判定しない）
    - 他セッションの `refs/heads/agent-claims/issue-N`、コメントに記録された未解放の担当
    - 対象 repository の既存 worktree、ローカル・remote branch（`issue-N` は番号の境界で照合し、N=58 と N=580 を混同しない）
    - 未完了の先行 Issue・必要な未マージ PR
+   既存の open PR で止まるときは、その PR の URL と base（`gh pr view <PR> --repo "$REPO" --json url,baseRefName`）を報告に書き、再開の案内を base で分ける。案内には PR の URL を使う（番号だけでは、ループも pr-review も親の origin の PR として解決する）。base が既定の branch（`main`）なら、再開は利用者の `/pr-review-fix-loop <PR の URL>`（Pi は `/skill:pr-review-fix-loop <PR の URL>`）。それ以外（統合用の branch など）なら、ループでの再開を案内せず（1 章と同じく、ループと `finalize.py` は既定の branch へのマージを前提にする）、レビューだけなら `/pr-review <PR の URL>`（Pi は `/skill:pr-review <PR の URL>`。マージしない）で行えることを伝える。
    worktree 作成直前と、編集・push・PR 作成前に最新の Issue 状態と競合を再確認する。新規競合や closed 化があれば停止し、自分がこの run で作った worktree/branch と他者の作業を区別する。
 5. `<!-- planning-parallel-issues board:... -->` がある子は **`planning-parallel-issues` 必須**。claim・先行条件・成果公開・所有権の再確認・解放はそちらに従う。このスキルにプロトコルを写さない。親からの子の選択は担当外。`--merge` のときの claim の解放の時点は 5 章。
    - **PR の向き先（`BASE`）:** 親 Issue（本文・コメント）か子の handoff が統合用の branch を base に指定していれば、その branch を `BASE` とする。指定が `main` の子、統合用の branch を指定していない子、ボードの外の Issue は、`BASE` を `main` とする。

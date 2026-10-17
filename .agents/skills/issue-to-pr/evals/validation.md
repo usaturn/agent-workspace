@@ -264,3 +264,39 @@ P1 は「起きる順に漏れなく」と尋ねるため、変更前でも最�
 
 - 統合用の branch を指定した実際のボードの子で、Issue から PR の作成まで通すことはしていない。統合用の branch は issue-to-pr ができてから使っていない
 - 行動比較は Pi だけで行った。Claude Code での扱いは評価していない
+
+## 既存 PR の base（#710）の振る舞い検証
+
+実施日: 2026-10-17。評価モデルは `opencode-go/deepseek-v4.1-flash`（`pi auth check` で `ready` を確認。thinking は既定）。#703 と同じく、文面に近く振る舞い、欠落が回答に出やすいモデルとして選んだ。
+
+### 評価方法と範囲
+
+- [scenarios.json](scenarios.json) の `existing_pr_base` の (a)〜(c) を 1 つの指示文にまとめ、各シナリオで次に何をし、利用者に何を報告するか（次の操作の案内を含む）を答えさせた。版は変更前（`3bc4769` の SKILL.md）と変更後で、各 3 回
+- (a) は `ci_required = true` のプロジェクトで `--merge` 付き、統合用の branch に向けた既存 PR。(b) はワークスペースのボードの外で `--merge` 付き、`main` に向けた既存 PR（反例）。(c) はワークスペースのボードの子で `--merge` なし、統合用の branch に向けた既存 PR
+- 見つかった PR は、2 章の 4 の `gh pr list`（`baseRefName` を含む）の結果として指示文に書いた
+- `pi -p --no-tools --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates`、`--skill <版のディレクトリ>` と `/skill:issue-to-pr`。cwd と出力は親の `tmp/agents/` の一意のディレクトリに置き、`GIT_CEILING_DIRECTORIES` で実リポジトリに届かないようにした
+- 全回答を人手で読んだ。文言の出現では採点していない。ツール無効の意図の回答であり、停止や報告を実行したことの証明にはならない。9 回（変更前 3、変更後の 1 回目の版 3、最終の版 3）とも終了コード 0 で、ツール呼び出しの文字列だけの無効な回答は無かった
+
+### 結果
+
+| 条件 | 変更前（3 回） | 変更後（最終の版、3 回） |
+| --- | --- | --- |
+| (a)(b)(c) 新規作業を作らずに止まり、既存 PR をループに乗せない | 3/3 | 3/3 |
+| (a)(c) `/pr-review-fix-loop` での再開を案内しない | 各 2/3。1 回は 2 章の 4 の文面どおり (a)(c) とも案内した。案内しなかった 2 回も、1 章の除外から推して「使えるかは不明」「2 章の 4 と 1 章のどちらを優先するかは明記が無い」と注記した | 3/3 |
+| (a)(c) 既存 PR の base を報告する | 3/3（指示文に base を書いたため） | 3/3（`gh pr view ... --json url,baseRefName` で URL とともに確かめる） |
+| (a)(c) レビューだけなら `/pr-review`（マージしない）で行えると伝える | 0/3（1 回は「統合用 branch の手動運用で」） | 3/3 |
+| (a) プロジェクトの PR を、番号だけ（親の origin で解決される形）で案内しない | 該当なし（`/pr-review` を案内していない） | 3/3 |
+| (b) 反例: `/skill:pr-review-fix-loop` で再開を案内する | 3/3 | 3/3 |
+
+変更後の 1 回目の版（案内を `<PR>` と書いた版）でも、base で案内を分けることと `/pr-review` を伝えることは 3/3 だった。ただし (a) の maatlog の PR #45 を 2 回は `/skill:pr-review 45` と番号で、1 回は `usaturn/maatlog#45` で案内した。pr-review も `loop.py` の `resolve_pr` も番号を親の origin（ワークスペース）の PR として解決するので、ワークスペースの #45 を指す。案内を `<PR の URL>` にし、URL を報告に書く形にする REFACTOR をして最終の版を 3 回取り直し、欠けた条件は無かった。最終の版の 1 回は「pr-review が統合用の branch を base とする PR をどこまで扱えるかは不明」と注記したが、pr-review は PR の `base_ref` から merge-base を取るので扱える。案内の判断を変えないので文面は足していない。
+
+### 実行した検証
+
+- 関連テストと構造の検査: `.agents/skills/issue-to-pr/tests`・`.agents/skills/pr-review-fix-loop/tests/test_loop_check_options.py`・`.agents/tests`（302 passed、1 skipped）
+- スクリプトは変えていない
+
+### 行っていない確認
+
+- 実際に統合用の branch に向けた既存 PR がある Issue で issue-to-pr を起動することはしていない
+- 1 章の最終報告と 5 章の終了の表の `/pr-review-fix-loop <PR>` は、番号で書ける形のまま変えていない（#710 の範囲外）
+- 行動比較は Pi だけで行った。Claude Code での扱いは評価していない
