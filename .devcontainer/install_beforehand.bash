@@ -6,10 +6,8 @@ readonly GITLEAKS_VERSION="8.30.1"
 readonly GITLEAKS_ARCHIVE_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
 # DeepSeek Harness は Developer Preview のため、Issue #282 指定の版に固定する。
 readonly DSH_VERSION="0.2.0-rc.2"
-readonly DSH_PI_TUI_VERSION="0.5.0"
 readonly DSH_COMMANDCODE_PROVIDER_VERSION="0.12.2"
 readonly DSH_NATIVE_SCRIPT_ALLOWLIST="@deepseek-ai/dsh-subprocess-local,koffi,node-pty"
-readonly DSH_TERMINAL_PROFILE="pi-tui"
 readonly DSH_MANAGED_BLOCK_BEGIN="# BEGIN agent-workspace managed provider config"
 readonly DSH_MANAGED_BLOCK_END="# END agent-workspace managed provider config"
 # 段階 2（#628）より前の区切り。既存の ~/.dsh/cordis.patch.yml にあれば、行だけを新しい名前に書き換える。
@@ -21,7 +19,7 @@ readonly DSH_LEGACY_BLOCK_END="# END maatlog managed provider config"
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
 # （workspace cleanup）だけを明示的に続行させるため、スクリプト全体には set -e を
 # 付けない。
-readonly STEP_TOTAL=30
+readonly STEP_TOTAL=29
 STEP_NUMBER=0
 
 step() {
@@ -143,20 +141,6 @@ ensure_user_writable_dir() {
         sudo chown "$(id -u):$(id -g)" "$dir" || return 1
     fi
     [ -w "$dir" ]
-}
-
-# pi-tui profile の dump-config に TUI bundle と Command Code provider が
-# 解決されていることを確認する。$1: profile 名, $2: dump-config 出力。
-assert_dsh_terminal_profile_entries() {
-    local profile="$1"
-    local config="$2"
-    local needle
-    for needle in "@xmoon76/dsh-pi-tui" "@mars-sea/dsh-commandcode-provider"; do
-        if ! printf '%s\n' "${config}" | grep -qF "${needle}"; then
-            echo "dsh --profile ${profile} is missing ${needle}; check the profile plugin list." >&2
-            return 1
-        fi
-    done
 }
 
 # ~/.dsh/cordis.patch.yml を用意する。無ければ雛形をコピーし、既存ファイルには
@@ -872,20 +856,10 @@ install_deepseek_harness() {
     if ! ensure_dsh_cordis_patch; then
         exit 1
     fi
-    # Command Code provider は web と "${DSH_TERMINAL_PROFILE}" の両 profile に導入する。plugin add は導入済みなら
+    # Command Code provider は web profile に導入する。plugin add は導入済みなら
     # lockfile 一致で成功する（冪等）ため、rebuild のたびに実行して欠落を検出する。
     if ! dsh plugin --profile web add "@mars-sea/dsh-commandcode-provider@${DSH_COMMANDCODE_PROVIDER_VERSION}"; then
         echo "Failed to add the Command Code provider to the dsh web profile." >&2
-        exit 1
-    fi
-    # terminal profile は plugin 一覧が独立しているため、TUI と Command Code
-    # provider を明示的に追加する。導入済みなら lockfile 一致で成功する（冪等）。
-    if ! dsh plugin --profile "${DSH_TERMINAL_PROFILE}" -- add "@xmoon76/dsh-pi-tui@${DSH_PI_TUI_VERSION}"; then
-        echo "Failed to add the pi-tui bundle to the dsh ${DSH_TERMINAL_PROFILE} profile." >&2
-        exit 1
-    fi
-    if ! dsh plugin --profile "${DSH_TERMINAL_PROFILE}" -- add "@mars-sea/dsh-commandcode-provider@${DSH_COMMANDCODE_PROVIDER_VERSION}"; then
-        echo "Failed to add the Command Code provider to the dsh ${DSH_TERMINAL_PROFILE} profile." >&2
         exit 1
     fi
     # 既に別内容の cordis.patch.yml を持つ環境では無効化が入らない。効いていない
@@ -909,64 +883,8 @@ install_deepseek_harness() {
     if ! assert_dsh_provider_entries web "${dsh_config}"; then
         exit 1
     fi
-    if ! dsh_terminal_config="$(dsh --profile "${DSH_TERMINAL_PROFILE}" --dump-config)"; then
-        echo "dsh --profile ${DSH_TERMINAL_PROFILE} --dump-config failed." >&2
-        exit 1
-    fi
-    if ! assert_dsh_terminal_profile_entries "${DSH_TERMINAL_PROFILE}" "${dsh_terminal_config}"; then
-        exit 1
-    fi
-    if ! assert_dsh_provider_entries "${DSH_TERMINAL_PROFILE}" "${dsh_terminal_config}"; then
-        exit 1
-    fi
 }
 install_deepseek_harness
-
-# 起動時だけ既定モデルを選ぶ。共有 ~/.dsh の patch / profile は書き換えない。
-# dsh-model-env.mjs は実行中 provider / model を DSH_* としてシェルへ渡すプラグイン
-# （#577）。ランチャーの patch から絶対パスで読み込むため、~/.local/share へ置く。
-install_dsh_launchers() {
-    local asset generated
-    local dsh_model_env_dir="${HOME}/.local/share/agent-workspace"
-    local dsh_model_env_plugin="${dsh_model_env_dir}/dsh-model-env.mjs"
-    if ! mkdir -p "${HOME}/.local/bin" "${dsh_model_env_dir}"; then
-        echo "Failed to create the DSH launcher directories." >&2
-        return 1
-    fi
-    for asset in dshccd dshgo dsh-launcher.bash; do
-        if ! install -m 0755 ".devcontainer/${asset}" "${HOME}/.local/bin/${asset}"; then
-            echo "Failed to place ${asset}." >&2
-            return 1
-        fi
-    done
-    for asset in dshccd.patch.yml dshgo.patch.yml; do
-        if ! install -m 0644 ".devcontainer/${asset}" "${HOME}/.local/bin/${asset}"; then
-            echo "Failed to place ${asset}." >&2
-            return 1
-        fi
-    done
-    if ! install -m 0644 ".devcontainer/dsh-model-env.mjs" "${dsh_model_env_plugin}"; then
-        echo "Failed to place dsh-model-env.mjs." >&2
-        return 1
-    fi
-    # patch 中の __PLUGIN_PATH__ を実際の配置先へ置換する。途中で切れた patch を
-    # 残さないよう、同じディレクトリで組み立ててから置き換える。
-    if ! generated="$(mktemp "${HOME}/.local/bin/dsh-model-env.patch.yml.XXXXXX")"; then
-        echo "Failed to prepare dsh-model-env.patch.yml." >&2
-        return 1
-    fi
-    if ! sed "s|__PLUGIN_PATH__|${dsh_model_env_plugin}|" ".devcontainer/dsh-model-env.patch.yml" > "${generated}" ||
-        ! chmod 0644 "${generated}" ||
-        ! mv "${generated}" "${HOME}/.local/bin/dsh-model-env.patch.yml"; then
-        rm -f "${generated}"
-        echo "Failed to place dsh-model-env.patch.yml." >&2
-        return 1
-    fi
-}
-step "Placing the DSH launchers (dshccd / dshgo)"
-if ! install_dsh_launchers; then
-    fail "Failed to place the DSH launchers."
-fi
 
 step "Installing the shared skills (herdr / find-skills)"
 if ! npx -y skills add herdrdev/herdr --skill herdr -g -y -a claude-code -a pi -a grok; then

@@ -47,7 +47,7 @@ def _declared_step_labels() -> list[str]:
 
 
 def _launchers() -> list[Path]:
-    """`.devcontainer/` にある拡張子の無い実行ファイル（pi / DSH のランチャー）。"""
+    """`.devcontainer/` にある拡張子の無い実行ファイル（pi のランチャー）。"""
     launchers = sorted(
         path for path in DEVCONTAINER_DIR.iterdir() if path.is_file() and not path.suffix and os.access(path, os.X_OK)
     )
@@ -63,7 +63,7 @@ def _write_executable(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
-# inventory は無効のまま、provider 設定と terminal bundle は解決済みという
+# inventory は無効のまま、Web の provider 設定は解決済みという
 # happy-path の dump。install script の fail-loud 検証を通過させる。
 DUMP_CONFIG_DISABLED = """\
 - id: agent
@@ -72,10 +72,6 @@ DUMP_CONFIG_DISABLED = """\
   name: '@deepseek-ai/dsh-plugin-package-inventory-deepseek'
   config:
     enabled: false
-# == @xmoon76/dsh-pi-tui
-- id: tui-app
-  name: '@xmoon76/dsh-pi-tui'
-# == @mars-sea/dsh-commandcode-provider
 - id: llm-commandcode
   name: '@mars-sea/dsh-commandcode-provider'
   config:
@@ -163,6 +159,10 @@ exit 0
 DSH = """\
 #!/bin/bash
 printf 'dsh %s\\n' "$*" >> "${FAKE_CALLS}"
+if [ "${1:-}" != "--version" ] && [[ "$*" != *"--profile web"* ]]; then
+    printf 'Only the web profile is available: %s\\n' "$*" >&2
+    exit 64
+fi
 for arg in "$@"; do
     case "${arg}" in
     --version)
