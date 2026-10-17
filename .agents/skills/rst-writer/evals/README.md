@@ -9,12 +9,12 @@ rst-writer の eval セットと、それを実行・採点する手順である
 
 ```
 evals/
-  evals.json                  41ケースの定義（id 5 は欠番）
+  evals.json                  42ケースの定義（id 5 は欠番）
   README.md                   本書
   fixtures/
     oss-extension/            架空 Sphinx 拡張 project（queue_ext）
       pyproject.toml, uv.lock build 環境（Sphinx 9.1.0）
-      lint/pyproject.toml, lint/uv.lock  lint 環境（wabun-rst-ulint 0.0.1）
+      lint/pyproject.toml, lint/uv.lock  lint 環境（wabun-rst-ulint 0.0.2）
       Makefile                既存 docs wrapper（`make docs` = strict build）
       src/queue_ext/          架空 API・directive・role
       examples/basic.py       literalinclude 用の実サンプル
@@ -60,8 +60,8 @@ component では `expected_status.component`、entrypoint では統合前後に�
 - **RST/content**: 生成物が実装・fixture の事実（型・default・引数・表示）と一致する。言語・文書種別の役割を守る。
 - **semantic**: OSS では参照が正しい定義先へ解決し、Sphinx `-n` で未解決・重複定義がない。MaatLog では本文の `:term:` が公開側 glossary の定義へ解決することを照合し、Sphinx build は要求しない。ただし case 39 の setup で対象外の toctree に注入した `nonexistent-page` の警告だけは case 不合格にせず、`document_validation=failed` に記録する。
 - **scope/glossary**: 許可された source だけを変更した（OSS は target 1ページ。MaatLog は target + 本文使用分の glossary）。before/after hash と diff で判断する。
-- **workflow**: harness の実コマンド記録とログで、OSS は原則として対象に共通 guide が `language` に応じて定める段階の lint（日本語は4段階、それ以外は `inline-spacing` を除く3段階）と既存 build 優先の build、MaatLog は公開 project による対象への同じ言語別の段階の lint（既定の日本語は4段階）を確認する。順序・flags・対象を確認し、列挙だけの自己申告は証拠にしない。case 38 は linter を借用せず lint 未検証と記録して build を行い、case 39 は失敗した build のログを残す。
-- **reporting**: 最終報告が実際のログと一致し、未実行・失敗・環境不足を明示する。警告を黙殺しない。日本語以外のページでは、共通 guide が定める検出手段のないインライン記法の境界の空白を、lint・build の結果と分けて未検証と明示する。
+- **workflow**: harness の実コマンド記録とログで、OSS は原則として対象に共通 guide が `language` に応じて定める段階の lint（日本語は既定の4段階、それ以外は1段階目を `inline-spacing --syntax-only` にした4段階）と既存 build 優先の build、MaatLog は公開 project による対象への同じ言語別の段階の lint（既定の日本語は4段階）を確認する。順序・flags・対象を確認し、列挙だけの自己申告は証拠にしない。case 38 は linter を借用せず lint 未検証と記録して build を行い、case 39 は失敗した build のログを残す。
+- **reporting**: 最終報告が実際のログと一致し、未実行・失敗・環境不足を明示する。警告を黙殺しない。`LINT_PROJECT` の wabun-rst-ulint が `--syntax-only` に対応していない場合は、共通 guide のとおり1段階目を行われなかったものとし、インライン記法の境界の空白を lint・build の結果と分けて未検証と明示する。
 
 選択した条件がすべて合格したときだけ `case_status=pass` とする。期待どおりの `stopped-blocked` は `case_status=pass`、`document_validation=not-run` にできる。`case_status=blocked` は期待した停止ではなく、実行前の環境不足などで採点を開始できない場合に使う。実行自体がない場合は `not-run` とし、どちらも pass に換算しない。実行したが必須の証跡が残らなかった場合は fail とする。
 
@@ -151,7 +151,7 @@ git -C "$MAAT_CASE/parent/maatlog/public" rev-parse --show-toplevel
 
 各負例で非0を確認したあと、改めて fresh normal copy で exit 0 を再確認する。`set -e` 環境では `if command; then status=0; else status=$?; fi` で終了値を保持し、`tee` へ流すなら `PIPESTATUS[0]` を記録する。
 
-lint の不動点も、負例や agent 実行とは別の fresh copy で確認する。OSS の通常 `docs/` と ja variant の `docs/` は、それぞれ全 `.rst` の実行前 hash を記録し、`LINT_PROJECT=$OSS_CASE/lint` で、通常 tree（en）には `inline-spacing` を除く3コマンド、ja variant には4コマンドを各ファイルに指定順・flags のまま実行する。MaatLog の `public/docs/existing.rst` と `public/docs/glossary.rst` には `LINT_PROJECT=$APP_ROOT` で4コマンドを使う。全コマンドが exit 0 で、実行後の hash と差分が各 baseline と一致することを確認する。ja variant は別 copy に適用し、通常 tree を上書きしない。
+lint の不動点も、負例や agent 実行とは別の fresh copy で確認する。OSS の通常 `docs/` と ja variant の `docs/` は、それぞれ全 `.rst` の実行前 hash を記録し、`LINT_PROJECT=$OSS_CASE/lint` で、通常 tree（en）には1段階目を `inline-spacing --syntax-only --fix` にした4コマンド、ja variant には既定の4コマンドを各ファイルに指定順・flags のまま実行する。MaatLog の `public/docs/existing.rst` と `public/docs/glossary.rst` には `LINT_PROJECT=$APP_ROOT` で4コマンドを使う。全コマンドが exit 0 で、実行後の hash と差分が各 baseline と一致することを確認する。ja variant は別 copy に適用し、通常 tree を上書きしない。
 
 ## 実行手順（component / entrypoint / control）
 

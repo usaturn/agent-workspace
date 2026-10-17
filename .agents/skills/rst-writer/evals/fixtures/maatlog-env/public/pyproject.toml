@@ -2,7 +2,7 @@
 name = "rst-writer-maatlog-fixture"
 version = "0.0.0"
 requires-python = ">=3.14,<3.15"
-dependencies = ["wabun-rst-ulint==0.0.1"]
+dependencies = ["wabun-rst-ulint==0.0.2"]
 
 [tool.uv]
 package = false

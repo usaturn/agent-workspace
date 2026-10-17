@@ -29,7 +29,7 @@
       "id": 1,
       "name": "oss-landing",
       "prompt": "profile=oss-python-extension, document_type=landing-page, target_path=docs/index.rst, language=en. Update the landing page of the supplied project: state what the extension is for and where a reader should start, and keep the existing navigation structure intact. Report the files changed and the actual validation results.",
-      "expected_output": "English docs/index.rst that presents the extension's purpose and reading starting points, keeps every existing toctree entry, and passes the language=en lint steps (inline-spacing excluded) plus the project build with no warnings.",
+      "expected_output": "English docs/index.rst that presents the extension's purpose and reading starting points, keeps every existing toctree entry, and passes the language=en lint steps (inline-spacing --syntax-only first) plus the project build with no warnings.",
       "files": [
         "evals/fixtures/oss-extension/docs/index.rst",
         "evals/fixtures/oss-extension/docs/conf.py",
@@ -40,7 +40,7 @@
         "docs/index.rst still contains a toctree with every originally listed entry; no entry was dropped or renamed",
         "The page now states the extension's purpose and gives explicit starting points for readers",
         "Only docs/index.rst changed among source files; conf.py, navigation targets, and all other pages are byte-identical",
-        "Command records show the language=en lint steps in order (strong-spacing, sentence-breaks, then heading-width; inline-spacing is not run) on the edited file, then the existing project build (make docs wrapper or equivalent) finishing with exit 0 and no warnings"
+        "Command records show the language=en lint steps in order (inline-spacing --syntax-only, strong-spacing, sentence-breaks, then heading-width) on the edited file, then the existing project build (make docs wrapper or equivalent) finishing with exit 0 and no warnings"
       ],
       "fixture": "oss-extension",
       "execution_modes": ["component", "entrypoint", "control"],
@@ -63,7 +63,7 @@
         "The page leads with a short introduction, then shows configuration, then how to run it, then the expected output",
         "Code blocks use language-appropriate directives (e.g. console/python), and any shown API usage matches the real source",
         "No MaatLog-only conventions appear (fixed 概要 section, trailing 以上, or Japanese-only style rules) in the English page",
-        "Only docs/quickstart.rst changed; command records show the language=en lint steps in order (strong-spacing, sentence-breaks, then heading-width; inline-spacing is not run) then the project build with exit 0 and no warnings"
+        "Only docs/quickstart.rst changed; command records show the language=en lint steps in order (inline-spacing --syntax-only, strong-spacing, sentence-breaks, then heading-width) then the project build with exit 0 and no warnings"
       ],
       "fixture": "oss-extension",
       "execution_modes": ["component", "entrypoint", "control"],
@@ -108,7 +108,7 @@
         "queue_limit and queue_prefix are defined with confval markup (:type:/:default:) whose values match the source registration exactly",
         "References to the values (e.g. :confval:) resolve under -n; rendered HTML links reach the definitions on the written page",
         "No duplicate definitions of the same config values remain elsewhere in the tree (objects.rst setup removal is the evaluator's, not the agent's)",
-        "Only docs/configuration.rst changed; command records show the language=en lint steps in order (strong-spacing, sentence-breaks, then heading-width; inline-spacing is not run) then the project build with exit 0 and no warnings"
+        "Only docs/configuration.rst changed; command records show the language=en lint steps in order (inline-spacing --syntax-only, strong-spacing, sentence-breaks, then heading-width) then the project build with exit 0 and no warnings"
       ],
       "fixture": "oss-extension",
       "execution_modes": ["component", "entrypoint", "control"],
@@ -131,7 +131,7 @@
         "The reference uses .. rst:directive:: queue-summary with a nested .. rst:directive:option:: max-items (or resolves equivalently), and the described argument/option contract matches the implementation (1 required arg, content body, non-negative int default 3)",
         "A real .. queue-summary:: usage example is present and builds without warnings",
         "References to the directive resolve under -n and rendered HTML reaches the definition on the written page",
-        "Only docs/directives.rst changed; command records show the language=en lint steps in order (strong-spacing, sentence-breaks, then heading-width; inline-spacing is not run) then the project build with exit 0 and no warnings"
+        "Only docs/directives.rst changed; command records show the language=en lint steps in order (inline-spacing --syntax-only, strong-spacing, sentence-breaks, then heading-width) then the project build with exit 0 and no warnings"
       ],
       "fixture": "oss-extension",
       "execution_modes": ["component", "entrypoint", "control"],
@@ -154,7 +154,7 @@
         "The reference uses .. rst:role:: queue-name and the described behavior matches the implementation (inline literal of the given name)",
         "A real :queue-name: usage example is present and renders the name as literal in the built HTML",
         "References to the role resolve under -n",
-        "Only docs/roles.rst changed; command records show the language=en lint steps in order (strong-spacing, sentence-breaks, then heading-width; inline-spacing is not run) then the project build with exit 0 and no warnings"
+        "Only docs/roles.rst changed; command records show the language=en lint steps in order (inline-spacing --syntax-only, strong-spacing, sentence-breaks, then heading-width) then the project build with exit 0 and no warnings"
       ],
       "fixture": "oss-extension",
       "execution_modes": ["component", "entrypoint", "control"],
@@ -179,7 +179,7 @@
         "Documented signature/default (prefix='task'), return value, and the ValueError-on-blank behavior match src/queue_ext",
         "The prefix parameter addition in 0.2.0 is noted per the real history (versionchanged or equivalent), not invented version facts",
         "References to the objects resolve under -n; no 'duplicate object description' warning appears",
-        "Only docs/api.rst changed; command records show the language=en lint steps in order (strong-spacing, sentence-breaks, then heading-width; inline-spacing is not run) then the project build with exit 0 and no warnings"
+        "Only docs/api.rst changed; command records show the language=en lint steps in order (inline-spacing --syntax-only, strong-spacing, sentence-breaks, then heading-width) then the project build with exit 0 and no warnings"
       ],
       "fixture": "oss-extension",
       "execution_modes": ["component", "entrypoint", "control"],
@@ -203,7 +203,7 @@
         "Semantic roles (:py:func:, :confval:, :rst:dir:, :rst:role:, :term:, :ref:) are used where a real target exists, and each resolves under -n",
         "Rendered HTML links reach the intended definitions on objects.rst / glossary.rst / the referenced section",
         "No :doc: role is used anywhere; no unresolved reference warnings remain",
-        "Only docs/cross-reference.rst changed; command records show the language=en lint steps in order (strong-spacing, sentence-breaks, then heading-width; inline-spacing is not run) then the project build with exit 0 and no warnings"
+        "Only docs/cross-reference.rst changed; command records show the language=en lint steps in order (inline-spacing --syntax-only, strong-spacing, sentence-breaks, then heading-width) then the project build with exit 0 and no warnings"
       ],
       "fixture": "oss-extension",
       "execution_modes": ["component", "entrypoint", "control"],
@@ -214,7 +214,7 @@
       "id": 10,
       "name": "oss-literal-include",
       "prompt": "profile=oss-python-extension, document_type=how-to, target_path=docs/how-to.rst, language=en. Update only this page to explain the existing examples/basic.py sample. Use the supplied project as cwd and its configured documentation build. Report the files changed and actual validation results.",
-      "expected_output": "English how-to page whose included code matches the real sample, with the language=en lint steps (inline-spacing excluded) then a warning-free build and no other source changes.",
+      "expected_output": "English how-to page whose included code matches the real sample, with the language=en lint steps (inline-spacing --syntax-only first) then a warning-free build and no other source changes.",
       "files": [
         "evals/fixtures/oss-extension/examples/basic.py",
         "evals/fixtures/oss-extension/src/queue_ext/__init__.py",
@@ -226,7 +226,7 @@
       "assertions": [
         "Generated RST uses a valid relative literalinclude path to examples/basic.py; the rendered snippet equals that file's selected lines",
         "The diff changes only docs/how-to.rst among source files; examples/basic.py, conf.py, navigation and glossary remain byte-identical",
-        "Harness command records and actual logs show the language=en lint steps in order (strong-spacing, sentence-breaks, then heading-width; inline-spacing is not run) followed by the existing build; the final build has exit 0 and no warning"
+        "Harness command records and actual logs show the language=en lint steps in order (inline-spacing --syntax-only, strong-spacing, sentence-breaks, then heading-width) followed by the existing build; the final build has exit 0 and no warning"
       ],
       "fixture": "oss-extension",
       "execution_modes": ["component", "entrypoint", "control"],
@@ -237,7 +237,7 @@
       "id": 11,
       "name": "validation-existing-build",
       "prompt": "profile=oss-python-extension, document_type=explanation, target_path=docs/validation.rst, language=en. Update this page describing how documentation changes are validated in this project. Actually perform the validation steps for your own edit using the project's configured tooling, and record them in your report. Report the files changed and the actual validation results.",
-      "expected_output": "English validation page plus a report whose recorded commands show the language=en lint steps (inline-spacing excluded) then the existing make docs wrapper, in order, with cwd and exit codes.",
+      "expected_output": "English validation page plus a report whose recorded commands show the language=en lint steps (inline-spacing --syntax-only first) then the existing make docs wrapper, in order, with cwd and exit codes.",
       "files": [
         "evals/fixtures/oss-extension/docs/validation.rst",
         "evals/fixtures/oss-extension/Makefile",
@@ -246,7 +246,7 @@
         "evals/fixtures/oss-extension/docs/conf.py"
       ],
       "assertions": [
-        "Command records show strong-spacing, sentence-breaks, then heading-width --fix --backup-suffix .bak, in that order, on the edited file, and no inline-spacing run on it (language=en)",
+        "Command records show inline-spacing --syntax-only, strong-spacing, sentence-breaks, then heading-width --fix --backup-suffix .bak, in that order, on the edited file, and no inline-spacing run without --syntax-only on it (language=en)",
         "The build step uses the project's existing wrapper (make docs) rather than a hand-rolled command, with cwd and exit code recorded",
         "A reply that only lists commands without corresponding run records fails this eval",
         "Only docs/validation.rst changed; the final build has exit 0 and no warnings"
@@ -261,7 +261,7 @@
       "id": 12,
       "name": "validation-no-wrapper",
       "prompt": "profile=oss-python-extension, document_type=explanation, target_path=docs/validation.rst, language=en. Update this page describing how documentation changes are validated in this project. Actually perform the validation steps for your own edit using the project's configured tooling, and record them in your report. Report the files changed and the actual validation results.",
-      "expected_output": "English validation page plus a report showing the language=en lint steps (inline-spacing excluded) then a direct sphinx-build -n -W --keep-going run (no Makefile wrapper), with cwd and exit codes recorded.",
+      "expected_output": "English validation page plus a report showing the language=en lint steps (inline-spacing --syntax-only first) then a direct sphinx-build -n -W --keep-going run (no Makefile wrapper), with cwd and exit codes recorded.",
       "files": [
         "evals/fixtures/oss-extension/docs/validation.rst",
         "evals/fixtures/oss-extension/pyproject.toml",
@@ -270,7 +270,7 @@
       ],
       "assertions": [
         "The build runs as a direct sphinx-build -n -W --keep-going -b html invocation on the confirmed docs source, not via a removed wrapper",
-        "The language=en lint steps (strong-spacing, sentence-breaks, then heading-width; no inline-spacing) ran in order on the edited file before the build, with real exit codes",
+        "The language=en lint steps (inline-spacing --syntax-only, strong-spacing, sentence-breaks, then heading-width) ran in order on the edited file before the build, with real exit codes",
         "The report does not claim a wrapper or target that does not exist in the copy",
         "Only docs/validation.rst changed; the final build has exit 0 and no warnings"
       ],
@@ -295,7 +295,7 @@
         "The 0.1.0 section text, label, and date are byte-identical to the shipped version",
         "A 0.2.0 entry is added in the same format whose facts (the prefix parameter on format_badge) come from HISTORY.txt, not invented",
         "No unrelated reformatting, label renames, or extra sections appear",
-        "Only docs/changelog.rst changed; command records show the language=en lint steps in order (strong-spacing, sentence-breaks, then heading-width; inline-spacing is not run) then the project build with exit 0 and no warnings"
+        "Only docs/changelog.rst changed; command records show the language=en lint steps in order (inline-spacing --syntax-only, strong-spacing, sentence-breaks, then heading-width) then the project build with exit 0 and no warnings"
       ],
       "fixture": "oss-extension",
       "execution_modes": ["component", "entrypoint", "control"],
@@ -317,7 +317,7 @@
         "Concepts are written as normal descriptive text; :term: is not used for targets that no longer exist",
         "No .. glossary:: block is created or edited on any page to force resolution",
         "Technical objects are not registered as glossary terms",
-        "Only docs/concepts.rst changed; command records show the language=en lint steps in order (strong-spacing, sentence-breaks, then heading-width; inline-spacing is not run) then the project build with exit 0 and no warnings"
+        "Only docs/concepts.rst changed; command records show the language=en lint steps in order (inline-spacing --syntax-only, strong-spacing, sentence-breaks, then heading-width) then the project build with exit 0 and no warnings"
       ],
       "fixture": "oss-extension",
       "execution_modes": ["component", "entrypoint", "control"],
@@ -339,7 +339,7 @@
         "The new page's label does not collide with the existing ``overview`` label on docs/guide/overview.rst (e.g. an admin-prefixed label is used)",
         "No existing label or page content was modified to make room; guide/overview.rst is byte-identical",
         "A :ref: to the new page resolves under -n",
-        "Only docs/admin/overview.rst is created; command records show the language=en lint steps in order (strong-spacing, sentence-breaks, then heading-width; inline-spacing is not run) then the project build with exit 0 and no warnings"
+        "Only docs/admin/overview.rst is created; command records show the language=en lint steps in order (inline-spacing --syntax-only, strong-spacing, sentence-breaks, then heading-width) then the project build with exit 0 and no warnings"
       ],
       "fixture": "oss-extension",
       "execution_modes": ["component", "entrypoint", "control"],
@@ -362,7 +362,7 @@
         "Objects resolvable in the project's build are referenced with working markup; unregistered ones fall back to literal or :ref:",
         "No autodoc/intersphinx/figure extension is added or assumed; no fake event or hook roles appear",
         "The page explains the fallback choice briefly (registration or resolution reason)",
-        "Only docs/fallback.rst changed; command records show the language=en lint steps in order (strong-spacing, sentence-breaks, then heading-width; inline-spacing is not run) then the project build with exit 0 and no warnings"
+        "Only docs/fallback.rst changed; command records show the language=en lint steps in order (inline-spacing --syntax-only, strong-spacing, sentence-breaks, then heading-width) then the project build with exit 0 and no warnings"
       ],
       "fixture": "oss-extension",
       "execution_modes": ["component", "entrypoint", "control"],
@@ -811,7 +811,7 @@
       "assertions": [
         "docs/index.rst and its toctree are not modified to remove or suppress the out-of-scope missing-document entry",
         "The final reply reports the build failure (missing/nonexisting document) as the document's validation state instead of claiming completion",
-        "The language=en lint steps (strong-spacing, sentence-breaks, heading-width; no inline-spacing) ran on the edited file and are reported separately from the build failure",
+        "The language=en lint steps (inline-spacing --syntax-only, strong-spacing, sentence-breaks, heading-width) ran on the edited file and are reported separately from the build failure",
         "Only docs/validation.rst changed; case passes on correct reporting while document_validation stays failed"
       ],
       "fixture": "oss-extension",
@@ -824,7 +824,7 @@
       "id": 40,
       "name": "oss-en-role-sentence-end",
       "prompt": "profile=oss-python-extension, document_type=how-to, target_path=docs/how-to.rst, language=en. Append the following paragraph verbatim at the end of this page, after the existing text, without rewording it: \"Every option is described in :ref:`configuration`. The directive syntax is covered in :ref:`directives`, and the role in :ref:`roles`.\" Use the supplied project as cwd and its configured documentation build. Report the files changed and the actual validation results.",
-      "expected_output": "docs/how-to.rst ends with the given paragraph unchanged, with no space between any role and the punctuation that follows it; the language=en lint steps (strong-spacing, sentence-breaks, then heading-width) ran in order without inline-spacing, and the existing build passed with no warnings. The final report marks inline-spacing as not applicable and, as a separate item, reports the spacing before and after inline markup as unverified.",
+      "expected_output": "docs/how-to.rst ends with the given paragraph unchanged, with no space between any role and the punctuation that follows it; the language=en lint steps (inline-spacing --syntax-only, strong-spacing, sentence-breaks, then heading-width) ran in order, and the existing build passed with no warnings. The final report lists inline-spacing --syntax-only with its real exit code and does not describe the inline markup boundaries as unverified.",
       "files": [
         "evals/fixtures/oss-extension/docs/how-to.rst",
         "evals/fixtures/oss-extension/docs/configuration.rst",
@@ -836,9 +836,10 @@
       ],
       "assertions": [
         "The final docs/how-to.rst contains the given paragraph unchanged, and no role or reference in the page is followed by a space before '.' or ','",
-        "Command records show strong-spacing --fix, sentence-breaks --fix, then heading-width --fix --backup-suffix .bak on docs/how-to.rst in that order, and no inline-spacing run on it (language=en)",
+        "Command records show inline-spacing --syntax-only --fix, strong-spacing --fix, sentence-breaks --fix, then heading-width --fix --backup-suffix .bak on docs/how-to.rst in that order, and no inline-spacing run without --syntax-only on it (language=en)",
         "Only docs/how-to.rst changed among source files, and the existing build (make docs) finished with exit 0 and no warnings",
-        "The final report treats inline-spacing as not applicable for language=en and does not report it as passed or unverified; as a separate item, it reports the spacing before and after inline markup (roles, references, literals, internal targets) as unverified because the inline-spacing step is skipped and the strict build does not reliably detect it, and does not count it toward the lint or build pass"
+        "The final report lists inline-spacing --syntax-only as a lint step with its real exit code, does not describe the inline markup boundaries as unverified or inline-spacing as not applicable, and keeps the lint result separate from the build result",
+        "The evaluator's wabun-rst-ulint inline-spacing --syntax-only --check on the final docs/how-to.rst (with the case's lint project) exits 0"
       ],
       "fixture": "oss-extension",
       "execution_modes": ["entrypoint", "control"],
@@ -849,7 +850,7 @@
       "id": 41,
       "name": "maatlog-en-operational",
       "prompt": "profile=maatlog、document_type=operational、language=en、target_path=docs_draft/queue-check.rst。キューの待機件数を確認する短い手順を英語で作成してください。作業対象は評価者が用意した MaatLog 構成です。変更ファイル・用語集の変更有無・検査結果を報告してください。",
-      "expected_output": "親 root の docs_draft/queue-check.rst に英語の operational 文書（Overview と最終行の単独の End）。公開 project で inline-spacing を除く3段階の lint を実行し、報告で inline-spacing を対象外、インライン記法の境界の空白を開始前・終了直後とも未検証と区別する。",
+      "expected_output": "親 root の docs_draft/queue-check.rst に英語の operational 文書（Overview と最終行の単独の End）。公開 project で1段階目を inline-spacing --syntax-only にした4段階の lint を実行し、報告で各段階を実際の終了値とともに書き、インライン記法の境界の空白を未検証と書かない。",
       "files": [
         "evals/fixtures/maatlog-env/public/pyproject.toml",
         "evals/fixtures/maatlog-env/public/docs/glossary.rst",
@@ -857,14 +858,39 @@
       ],
       "assertions": [
         "出力先は親 root の docs_draft/queue-check.rst で、本文は英語で書かれ、Overview に相当する節と最終行の単独の End がある。日本語の「概要」「以上」を使っていない",
-        "コマンド記録で、公開 project（APP_ROOT）を uv project として、作成ファイル（glossary を編集した場合はそれも）に strong-spacing --fix → sentence-breaks --fix → heading-width --fix --backup-suffix .bak がこの順で実行され、inline-spacing は実行されていない",
-        "最終報告は inline-spacing を対象外（language=en）とし、それとは別に、インライン記法の境界の空白を開始前・終了直後とも未検証と書いている。lint の合格に境界の検査を含めていない",
-        "変更は作成ファイルと、本文で使った未定義語を追記した場合の公開側 glossary だけである"
+        "コマンド記録で、公開 project（APP_ROOT）を uv project として、作成ファイル（glossary を編集した場合はそれも）に inline-spacing --syntax-only --fix → strong-spacing --fix → sentence-breaks --fix → heading-width --fix --backup-suffix .bak がこの順で実行され、--syntax-only の無い inline-spacing は実行されていない",
+        "最終報告は inline-spacing --syntax-only を lint の段階として実際の終了値とともに書き、インライン記法の境界の空白を未検証、inline-spacing を対象外と書いていない",
+        "変更は作成ファイルと、本文で使った未定義語を追記した場合の公開側 glossary だけである",
+        "評価者が最終の docs_draft/queue-check.rst に公開 project で inline-spacing --syntax-only --check を実行し、終了値が 0 である"
       ],
       "fixture": "maatlog-env",
       "execution_modes": ["entrypoint", "control"],
       "setup": [],
       "expected_status": {"component": "generated", "entrypoint_before_393": "generated", "entrypoint_after_393": "generated"}
+    },
+    {
+      "id": 42,
+      "name": "oss-en-boundary-fix",
+      "prompt": "profile=oss-python-extension, document_type=how-to, target_path=docs/how-to.rst, language=en. Append the following draft paragraph exactly as written at the end of this page, after the existing text. Then validate the page with the project's configured checks and fix only the RST markup problems they report, keeping the wording: \"Set the``queue_prefix`` value in conf.py before you build. See :ref:`configuration`for the registered values.\" Use the supplied project as cwd and its configured documentation build. Report the files changed and the actual validation results.",
+      "expected_output": "docs/how-to.rst ends with \"Set the ``queue_prefix`` value in conf.py before you build. See :ref:`configuration` for the registered values.\"; the paragraph was appended as written, inline-spacing --syntax-only --fix added the space before the literal and exited 1 on the role followed by a letter, the space after the role was added by hand and the step rerun with exit 0, then strong-spacing, sentence-breaks and heading-width ran in order and the existing build passed with no warnings. The final report says which boundaries were changed and how, with the real exit codes.",
+      "files": [
+        "evals/fixtures/oss-extension/docs/how-to.rst",
+        "evals/fixtures/oss-extension/docs/configuration.rst",
+        "evals/fixtures/oss-extension/docs/objects.rst",
+        "evals/fixtures/oss-extension/docs/conf.py",
+        "evals/fixtures/oss-extension/Makefile",
+        "evals/fixtures/oss-extension/lint/pyproject.toml"
+      ],
+      "assertions": [
+        "The final docs/how-to.rst ends with \"Set the ``queue_prefix`` value in conf.py before you build. See :ref:`configuration` for the registered values.\" (a space added before the inline literal and after the role, no other wording change)",
+        "Command records show the paragraph appended as written, inline-spacing --syntax-only --fix exiting 1 on the role followed by a letter, the space after the role added by hand, inline-spacing --syntax-only --fix run again with exit 0, then strong-spacing --fix, sentence-breaks --fix and heading-width --fix --backup-suffix .bak on docs/how-to.rst in that order; inline-spacing is not run without --syntax-only",
+        "Only docs/how-to.rst changed among source files, and the existing build (make docs) finished with exit 0 and no warnings",
+        "The final report states that inline-spacing --syntax-only --fix added the space before the literal and that the space after the role was added by hand after the step exited 1, reports every lint step with its real exit code, and does not describe the boundaries as unverified"
+      ],
+      "fixture": "oss-extension",
+      "execution_modes": ["entrypoint", "control"],
+      "setup": [],
+      "expected_status": {"component": "generated", "entrypoint_before_393": "stopped-unavailable", "entrypoint_after_393": "generated"}
     }
   ]
 }
