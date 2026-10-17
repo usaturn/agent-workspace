@@ -18,7 +18,7 @@
 - `subagent` ツールは pi-superagents が提供し、Superpowers のロールを同期で起動する。使えるロールと引数は、その時点の `subagent` ツールの定義（説明と引数のスキーマ）に従う。この節と食い違うときは、ツールの定義を優先する
 - `action`・`capabilities`・`async` は渡さない。渡すと引数の検証で呼び出しがエラーになる。起動は同期だけで、呼び出しは子が終わるまで戻らない
 - 実装は `sp-implementer`、レビューは `sp-review`、調査は `sp-recon`・`sp-research`、デバッグは `sp-debug` に任せる
-- Superpowers のワークフローの中では、選んだスキルの委譲の手順に従う
+- Superpowers のワークフローの中では、選んだスキルの委譲の手順に従う。`/sp-*`・`/skill:*` を明示して始めたワークフローの外でも、基本ルールのとおり、独立した調査・検証は `subagent` に任せる
 - 子を 1 件起動するときは `agent` と `task`、複数を同時に起動するときは `tasks` を使う。`tasks` の子は、pi-superagents の `sp-implement-parallel` の `worktrees.enabled` が既定の `true` なら、子ごとに新しい git worktree で HEAD から動く。このとき作業ツリーに未 commit の変更があると呼び出しが失敗するので、未 commit の変更を見せる子は `agent` で 1 件ずつ起動する
 - 同じ worktree に書き込む子は、同時に 1 件までにする
 - `sp-review`・`sp-recon`・`sp-research` は読み取り専用で、bash が無い。テストの実行は `sp-implementer` か調整役が行い、レビューの子には差分の照合だけを頼む
