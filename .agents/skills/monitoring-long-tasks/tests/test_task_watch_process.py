@@ -12,6 +12,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 SCRIPT = SCRIPTS / "task_watch.py"
 FAKE = Path(__file__).resolve().parent / "fake_worker.py"
@@ -261,6 +263,90 @@ def test_safety_failure_then_exit_is_not_completed(tmp_path: Path) -> None:
     assert final["decision"] in ("exited_incomplete", "stopped")
 
 
+def test_records_written_while_stopping_reach_the_final(tmp_path: Path) -> None:
+    code, final = run_watch(
+        tmp_path,
+        "save-on-stop",
+        "--deadline-seconds",
+        "1",
+        "--stop",
+        "TERM",
+        "--stop-grace-seconds",
+        "2",
+        partial=True,
+    )
+
+    assert (code, final["decision"], final["reason"]) == (1, "stopped", "safety")
+    assert final["stop"]["confirmed"] is True
+    assert final["failures"] == {"shutdown-safety": {"failure_class": "safety", "count": 1}}
+    assert final["partial_results"] == [str(tmp_path / "partial.md")]
+    assert (tmp_path / "partial.md").read_text(encoding="utf-8") == "停止・終了処理中に保存した結論\n"
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("late-child", (1, "exited_incomplete", "safety")),
+        ("late-child-residual", (3, "hold", "residual_processes")),
+    ],
+)
+def test_records_written_by_the_group_after_exit_reach_the_final(
+    tmp_path: Path, mode: str, expected: tuple[int, str, str]
+) -> None:
+    code, final = run_watch(
+        tmp_path, mode, "--deadline-seconds", "20", "--stop", "TERM", "--stop-grace-seconds", "2", partial=True
+    )
+    try:
+        assert (code, final["decision"], final["reason"]) == expected
+        assert final["failures"] == {"shutdown-safety": {"failure_class": "safety", "count": 1}}
+        assert final["partial_results"] == [str(tmp_path / "partial.md")]
+        assert final["target"]["exit_code"] == 0
+    finally:
+        if final["residual_pids"]:
+            os.killpg(final["target"]["pid"], signal.SIGKILL)
+
+
+def test_status_sees_the_group_after_the_watcher_is_killed(tmp_path: Path) -> None:
+    watcher = subprocess.Popen(
+        watch_argv(
+            tmp_path, "stop-leader-child", "--deadline-seconds", "60", "--stop", "INT", "--stop-grace-seconds", "10"
+        ),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    target_pid: int | None = None
+    try:
+        wait_for(tmp_path / "state" / "declaration.json")
+        declaration = json.loads((tmp_path / "state" / "declaration.json").read_text(encoding="utf-8"))
+        target_pid = int(declaration["target"]["pid"])
+        wait_for(tmp_path / "leader-ready")
+        wait_for(tmp_path / "child.pid")
+        child_pid = int((tmp_path / "child.pid").read_text(encoding="utf-8"))
+        watcher.send_signal(signal.SIGINT)
+        until = time.monotonic() + 5
+        while alive(target_pid):
+            assert time.monotonic() < until, "leader did not exit on SIGINT"
+            time.sleep(0.05)
+        watcher.kill()
+        assert watcher.wait(timeout=10) == -signal.SIGKILL
+        assert alive(child_pid)
+        assert not (tmp_path / "state" / "final.json").exists()
+
+        code, status = call("status", "--state-dir", str(tmp_path / "state"))
+
+        assert (code, status["watcher_alive"], status["target_alive"]) == (0, False, True)
+        assert status["target_group_pids"] == [child_pid]
+    finally:
+        if watcher.poll() is None:
+            watcher.kill()
+        watcher.wait()
+        if target_pid is not None:
+            try:
+                os.killpg(target_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
 def test_processes_left_in_the_group_after_exit_are_held(tmp_path: Path) -> None:
     code, final = run_watch(
         tmp_path, "orphan-child", "--deadline-seconds", "20", "--stop", "TERM", "--stop-grace-seconds", "1"
@@ -269,6 +355,9 @@ def test_processes_left_in_the_group_after_exit_are_held(tmp_path: Path) -> None
         assert (code, final["decision"], final["reason"]) == (3, "hold", "residual_processes")
         assert final["target"]["exit_code"] == 0 and final["residual_pids"]
         assert all(alive(pid) for pid in final["residual_pids"])
+        status_code, status = call("status", "--state-dir", str(tmp_path / "state"))
+        assert (status_code, status["watcher_alive"], status["target_alive"]) == (0, False, True)
+        assert status["target_group_pids"] == final["residual_pids"]
     finally:
         os.killpg(final["target"]["pid"], signal.SIGKILL)
 
@@ -352,6 +441,7 @@ def test_status_of_finished_run_reports_final_and_dead_processes(tmp_path: Path)
 
     assert (code, status["source"], status["decision"]) == (0, "final", "completed")
     assert (status["watcher_alive"], status["target_alive"]) == (False, False)
+    assert status["target_group_pids"] == []
 
 
 def test_launch_failure_is_reported_as_incomplete(tmp_path: Path) -> None:
