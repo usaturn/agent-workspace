@@ -9,7 +9,8 @@
   Web のみを使える環境で解決後の provider 設定を検証する
 - 既存 patch の利用者 entry とコメントを保持し、managed block は一度だけ追加する
 - 旧 settings.yaml は警告だけを出して保持する
-- README の移行手順と確認手順は、実際に実行して確かめる
+- README の移行手順と確認手順は、実際に実行して確かめる。旧ランチャー・旧 profile の任意整理は、
+  bash と既定シェルの zsh の両方で実行する
 
 `install_deepseek_harness()` は fake の npm / dsh を PATH に置いて挙動を検証する。
 """
@@ -18,6 +19,8 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
+import stat
 import subprocess
 from pathlib import Path
 
@@ -706,3 +709,57 @@ def test_readme_dump_check_rejects_inventory_disabled_only_in_another_entry(
     result = _run_readme_dump_check(tmp_path, dump_config)
     assert result.returncode != 0
     assert "plugin-package-inventory-deepseek" in result.stderr
+
+
+# 旧ランチャー・旧 profile の任意整理: 利用者は Dev Container の既定シェル zsh にも貼り付けるため、
+# bash と zsh の両方で実行する。zsh が無い環境では skip せずに失敗させる。
+LEGACY_TUI_FILES = (".local/bin/dshccd", ".local/bin/dshgo", ".dsh/profiles/pi-tui/profile.yml")
+KEPT_DSH_FILES = (".dsh/credentials.json", ".dsh/sessions/session-1.jsonl", ".dsh/profiles/web/profile.yml")
+
+
+def _files_under(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file() and not path.relative_to(root).parts[0].startswith("dsh-old-tui-backup.")
+    }
+
+
+@pytest.mark.parametrize("shell", (("bash", "--norc", "--noprofile"), ("zsh", "-f")), ids=("bash", "zsh"))
+@pytest.mark.parametrize("answer", ("yes\n", "no\n", ""), ids=("yes", "no", "eof"))
+def test_readme_legacy_tui_backup_copies_targets_only_after_yes(
+    tmp_path: Path, shell: tuple[str, ...], answer: str
+) -> None:
+    assert shutil.which(shell[0]), f"{shell[0]} is required to run the README block"
+    script = _readme_bash_block("旧ランチャー・旧 profile の任意整理", "dsh-old-tui-backup")
+    home = tmp_path / "ホーム dir"
+    for relative in (*LEGACY_TUI_FILES, *KEPT_DSH_FILES):
+        path = home / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"fake {relative}\n")
+    before = _files_under(home)
+    env = {key: value for key, value in os.environ.items() if key not in ("BASH_ENV", "ENV", "ZDOTDIR")}
+
+    result = subprocess.run(
+        [*shell, "-c", script],
+        cwd=home,
+        env={**env, "HOME": str(home)},
+        input=answer,
+        capture_output=True,
+        text=True,
+    )
+
+    assert _files_under(home) == before
+    backups = list(home.glob("dsh-old-tui-backup.*"))
+    if answer != "yes\n":
+        assert result.returncode != 0
+        assert backups == []
+        return
+    assert result.returncode == 0, result.stderr
+    assert len(backups) == 1
+    assert stat.S_IMODE(backups[0].stat().st_mode) == 0o700
+    assert _files_under(backups[0]) == {
+        "dshccd": before[".local/bin/dshccd"],
+        "dshgo": before[".local/bin/dshgo"],
+        "pi-tui/profile.yml": before[".dsh/profiles/pi-tui/profile.yml"],
+    }

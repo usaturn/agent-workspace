@@ -1375,7 +1375,8 @@ pi-superagents と `~/.pi` はこの撤去の変更対象ではない。
   for target in "${targets[@]}"; do
     if [ -e "$target" ] || [ -L "$target" ]; then ls -ld -- "$target"; fi
   done
-  read -r -p '全対象が旧 TUI 専用であることを確認しましたか? [yes/N] ' answer
+  printf '%s' '全対象が旧 TUI 専用であることを確認しましたか? [yes/N] '
+  read -r answer
   [ "$answer" = yes ] || exit 1
   BACKUP="$(mktemp -d "$HOME/dsh-old-tui-backup.XXXXXX")"
   chmod 0700 "$BACKUP"
