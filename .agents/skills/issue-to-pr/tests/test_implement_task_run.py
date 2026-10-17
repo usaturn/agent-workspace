@@ -353,13 +353,60 @@ def test_blocked_and_needs_context_ask_for_retry(fx: Fixture, status: str) -> No
     assert summary["result"]["status"] == status
 
 
-def test_invalid_payload_is_rejected(fx: Fixture) -> None:
-    agent = fx.scenario("a", {**done(), "extra": "x"}, steps=[WRITE_A, COMMIT])
+# 担当が返す、空でない object だが TaskResult に合わない結果（Issue #702 の受け入れの実入力）
+INVALID_RESULTS: dict[str, dict[str, object]] = {
+    "missing-key": {key: value for key, value in done().items() if key != "concerns"},
+    "unknown-key": {**done(), "extra": "x"},
+    "bad-status": {**done(), "status": "FINISHED"},
+    "short-commit": {**done(), "commit": "abc1234"},
+    "wrong-type": {**done(), "changed_files": "src/a.py"},
+    "non-ascii-newline": {**done(), "status": "完了\n", "concerns": ["一行目\n二行目"]},
+}
 
-    summary = fx.run(fx.config(("a", agent)))
 
-    assert summary["verdict"] == "rejected"
+@pytest.mark.parametrize("case", sorted(INVALID_RESULTS))
+def test_invalid_result_falls_back_to_the_next_candidate(fx: Fixture, case: str) -> None:
+    broken = fx.scenario("a", INVALID_RESULTS[case], steps=[{"kind": "write", "path": "docs/x.md"}, COMMIT])
+    backup = fx.scenario("b", done(), steps=[WRITE_A, COMMIT])
+
+    summary = fx.run(fx.config(("a", broken), ("b", backup), fallback=1))
+
+    assert summary["verdict"] == "importable", summary["reasons"]
+    assert [(attempt["agent_id"], attempt["state"]) for attempt in summary["attempts"]] == [
+        ("a", "invalid_result"),
+        ("b", "success"),
+    ]
+    assert summary["actual_agent"] == "b"
+    # 判定は fallback の候補の worktree で行い、1 回目の docs/x.md の変更を見ない
+    assert summary["changed_files"] == ["src/a.py"]
+
+
+@pytest.mark.parametrize("fallback", [0, 1], ids=["no-fallback", "fallback-also-invalid"])
+def test_invalid_result_fails_when_no_candidate_is_left(fx: Fixture, fallback: int) -> None:
+    agents = [
+        ("a", fx.scenario("a", INVALID_RESULTS["unknown-key"])),
+        ("b", fx.scenario("b", INVALID_RESULTS["wrong-type"])),
+    ]
+
+    summary = fx.run(fx.config(*agents[: 1 + fallback], fallback=fallback))
+
+    assert summary["verdict"] == "failed"
+    assert summary["reasons"] == ["runner: invalid_result"]
+    assert [attempt["state"] for attempt in summary["attempts"]] == ["invalid_result"] * (1 + fallback)
     assert summary["result"] is None
+
+
+def test_recorded_invalid_payload_is_rejected_on_reassessment(fx: Fixture) -> None:
+    # accept は記録を読み直して判定をやり直す。runner の検査の後でも、記録の payload が合わなければ取り込まない
+    fx.run(fx.config(("a", fx.scenario("a", done(), steps=[WRITE_A, COMMIT]))))
+    record = json.loads((fx.output / "task.json").read_text(encoding="utf-8"))
+    batch = BatchResult.model_validate_json(json.dumps(record["batch"]))
+    batch.results[0].attempts[0].payload = INVALID_RESULTS["unknown-key"]
+
+    assessment = mod.assess(fx.request(), batch)
+
+    assert assessment.verdict == "rejected"
+    assert assessment.result is None
 
 
 def test_fallback_success_is_assessed_on_its_own_attempt(fx: Fixture) -> None:

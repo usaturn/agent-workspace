@@ -199,6 +199,15 @@ class TaskResult(_Strict):
         return value if value is None else _sha(value)
 
 
+def is_task_result(payload: object) -> bool:
+    """runner の payload_check。TaskResult に合わない結果は invalid_result になり、fallback の次の候補を試す。"""
+    try:
+        TaskResult.model_validate(payload)
+    except ValidationError:
+        return False
+    return True
+
+
 class Assessment(_Strict):
     verdict: Verdict
     reasons: list[str]
@@ -411,6 +420,7 @@ def assess(request: TaskRequest, batch: BatchResult) -> Assessment:
         return Assessment(verdict="failed", reasons=[f"runner: {outcome.state}{exhausted}"])
     attempt = outcome.attempts[-1]
     work_dir = str(attempt.work_dir) if attempt.work_dir is not None else None
+    # run では runner が is_task_result で検査済み。accept が記録を読み直してやり直すときの防御として残す
     try:
         result = TaskResult.model_validate(attempt.payload)
     except ValidationError as error:
@@ -495,6 +505,7 @@ def run(
         concurrency=1,
         output_dir=output_dir,
         adapter_loader=adapter_loader,
+        payload_check=is_task_result,
     )
     assessment = assess(request, batch)
     record = {
