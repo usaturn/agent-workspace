@@ -41,7 +41,11 @@ test_support: 実環境の形をした共有 fixture
     ``run_uv_offline`` はその環境で ``uv`` を起動し、 ``CompletedProcess`` を返す。
 
 ``tools.test_support.plugin``
-    pytest fixture ``workspace_factory`` ・ ``workspace`` （ ``projects/maatlog`` の clone を持つ）・ ``owned_worktree`` 。
+    pytest fixture ``workspace_factory`` ・ ``workspace`` （ ``projects/maatlog`` の clone を持つ）・ ``owned_worktree`` ・ ``outside_runner`` 。
+    ``outside_runner`` は、テストの中だけ ``AGENT_RUNNER_DEPTH`` を外す。
+    runner の担当（ ``AGENT_RUNNER_DEPTH=1`` ）が関連テストを実行しても、偽の adapter・偽の CLI だけを起動するテストが ``nested_invocation`` で落ちないようにする。
+    本物の担当を起動しうるテストには使わない。
+    どの fixture も autouse ではない。test module で読み込んだプラグインの fixture はテスト一式から見えるため、autouse にすると読み込んだ後に収集したモジュールにも効く。
 
 .. _test_support_usage:
 
@@ -63,6 +67,12 @@ test module の先頭でプラグインを宣言する ::
 
     def test_two_projects(workspace_factory: Callable[..., Workspace]) -> None:
         built = workspace_factory(projects=("maatlog", "wabun"))
+
+偽の担当だけを起動する test module は、モジュール単位で ``outside_runner`` を使う。
+モジュールに後から足したテストにも効く ::
+
+    pytest_plugins = ("tools.test_support.plugin",)
+    pytestmark = pytest.mark.usefixtures("outside_runner")
 
 直接呼び出し
 ------------

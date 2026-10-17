@@ -25,6 +25,10 @@ from tools.agent_runner.models import (
     Result,
 )
 
+pytest_plugins = ("tools.test_support.plugin",)
+# 偽の担当だけを起動するので、runner の担当（AGENT_RUNNER_DEPTH=1）の中でもテストの中だけ depth を外す
+pytestmark = pytest.mark.usefixtures("outside_runner")
+
 
 def test_dsh_review_grants_only_artifacts_and_regular_save_lock(loop: Any, env: Any) -> None:
     started = env.start()
