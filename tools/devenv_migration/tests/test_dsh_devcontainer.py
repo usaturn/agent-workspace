@@ -1,12 +1,12 @@
-"""Issue #282 / #516 の仕様テスト: Dev Container に dsh と対話用 pi-tui を追加する。
+"""DSH の導入テスト: Dev Container に dsh と Web 用 provider を追加する。
 
 `.devcontainer/` の次の仕様を固定する。
 
 - `initialize.bash` が、`devcontainer.json` の bind mount の source をホスト側に作る
 - `.devcontainer/dsh-cordis.patch.yml` の雛形が、installer の事後確認（inventory の無効化と
   provider の entry）を満たす
-- `install_beforehand.bash` が dsh / pi-tui / Command Code plugin を宣言した版で導入し、
-  web / pi-tui の解決後の provider 設定と terminal bundle を検証する
+- `install_beforehand.bash` が dsh / Web 用 Command Code plugin を宣言した版で導入し、
+  Web のみを使える環境で解決後の provider 設定を検証する
 - 既存 patch の利用者 entry とコメントを保持し、managed block は一度だけ追加する
 - 旧 settings.yaml は警告だけを出して保持する
 - README の移行手順と確認手順は、実際に実行して確かめる
@@ -37,12 +37,10 @@ def _script_constant(name: str) -> str:
     return match.group(1)
 
 
-# 版と profile の固定値は install_beforehand.bash の宣言から読む（テストに写さない）。
+# 版の固定値は install_beforehand.bash の宣言から読む（テストに写さない）。
 DSH_VERSION = _script_constant("DSH_VERSION")
-DSH_PI_TUI_VERSION = _script_constant("DSH_PI_TUI_VERSION")
 COMMANDCODE_PROVIDER_VERSION = _script_constant("DSH_COMMANDCODE_PROVIDER_VERSION")
 DSH_NATIVE_SCRIPT_ALLOWLIST = _script_constant("DSH_NATIVE_SCRIPT_ALLOWLIST")
-DSH_TERMINAL_PROFILE = _script_constant("DSH_TERMINAL_PROFILE")
 
 
 # --- initialize.bash ---------------------------------------------------------
@@ -230,16 +228,6 @@ def _writable_dir_helper_text() -> str:
     return match.group(0)
 
 
-def _terminal_assert_helper_text() -> str:
-    match = re.search(
-        r"^assert_dsh_terminal_profile_entries\(\) \{\n.*?^\}\n",
-        _install_text(),
-        re.MULTILINE | re.DOTALL,
-    )
-    assert match is not None, "assert_dsh_terminal_profile_entries() not found in install_beforehand.bash"
-    return match.group(0)
-
-
 def _ensure_helper_text() -> str:
     match = re.search(
         r"^ensure_dsh_cordis_patch\(\) \{\n.*?^\}\n",
@@ -322,36 +310,6 @@ PROVIDER_DUMP_CONFIG_WEB = """\
 """
 
 
-PROVIDER_DUMP_CONFIG_PI_TUI = """\
-- id: plugin-package-inventory-deepseek
-  name: '@deepseek-ai/dsh-plugin-package-inventory-deepseek'
-  config:
-    enabled: false
-# == @xmoon76/dsh-pi-tui
-- id: tui-app
-  name: '@xmoon76/dsh-pi-tui'
-# == @mars-sea/dsh-commandcode-provider
-- id: llm-commandcode
-  name: '@mars-sea/dsh-commandcode-provider'
-  config:
-    apiKeyEnv: COMMANDCODE_API_KEY
-    apiBase: https://api.commandcode.ai
-    webSearch: false
-- id: llm-pi-ai
-  config:
-    providers:
-      opencode-go:
-        apiKeyEnv: OPENCODE_API_KEY
-        models:
-          - id: deepseek-v4.1-flash
-- id: agent-default-model
-  config:
-    provider: opencode-go
-    model: deepseek-v4.1-flash
-    reasoningEffort: max
-"""
-
-
 def _run_install_function(
     tmp_path: Path,
     *,
@@ -359,7 +317,6 @@ def _run_install_function(
     npm_exit: int = 0,
     plugin_exit: int = 0,
     dump_config_web: str = PROVIDER_DUMP_CONFIG_WEB,
-    dump_config_pi_tui: str = PROVIDER_DUMP_CONFIG_PI_TUI,
     dump_config_exit: int = 0,
     existing_settings: str | None = None,
     existing_cordis_patch: str | None = None,
@@ -378,8 +335,6 @@ def _run_install_function(
             (dsh_dir / "cordis.patch.yml").write_text(existing_cordis_patch)
     dump_web = tmp_path / "dump-config-web.yml"
     dump_web.write_text(dump_config_web)
-    dump_pi_tui = tmp_path / "dump-config-pi-tui.yml"
-    dump_pi_tui.write_text(dump_config_pi_tui)
     log = tmp_path / "calls.log"
     _write_executable(
         bin_dir / "npm",
@@ -404,13 +359,14 @@ for arg in "$@"; do
     fi
     prev="$arg"
 done
+# この環境では Web 以外の profile / plugin は利用できない。
+if [ "$profile" != "web" ]; then
+    printf 'Only the web profile is available: %s\\n' "$*" >&2
+    exit 64
+fi
 for arg in "$@"; do
     if [ "$arg" = "--dump-config" ]; then
-        if [ "$profile" = "{DSH_TERMINAL_PROFILE}" ]; then
-            cat "$FAKE_DUMP_CONFIG_PI_TUI"
-        else
-            cat "$FAKE_DUMP_CONFIG_WEB"
-        fi
+        cat "$FAKE_DUMP_CONFIG_WEB"
         exit {dump_config_exit}
     fi
 done
@@ -433,20 +389,19 @@ exec /usr/bin/{patch_command_failure} "$@"
         line
         for line in _install_text().splitlines()
         if re.match(
-            r"readonly (DSH_VERSION|DSH_PI_TUI_VERSION|DSH_COMMANDCODE_PROVIDER_VERSION|"
-            r"DSH_NATIVE_SCRIPT_ALLOWLIST|DSH_TERMINAL_PROFILE|DSH_MANAGED_BLOCK_BEGIN|"
+            r"readonly (DSH_VERSION|DSH_COMMANDCODE_PROVIDER_VERSION|"
+            r"DSH_NATIVE_SCRIPT_ALLOWLIST|DSH_MANAGED_BLOCK_BEGIN|"
             r"DSH_MANAGED_BLOCK_END|DSH_LEGACY_BLOCK_BEGIN|DSH_LEGACY_BLOCK_END)=",
             line,
         )
     ]
     # 取り出す名前を増やしたら、この件数も合わせる（取り出し漏れで関数が未定義の変数を読まないため）
-    assert len(constants) == 9, "expected the DSH pins and the current and legacy managed block markers"
+    assert len(constants) == 7, "expected the DSH pins and the current and legacy managed block markers"
     fragment.write_text(
         "\n".join(
             [
                 *["set -u", *constants],
                 _writable_dir_helper_text(),
-                _terminal_assert_helper_text(),
                 _ensure_helper_text(),
                 _provider_assert_helper_text(),
                 _dsh_function_text(),
@@ -461,7 +416,6 @@ exec /usr/bin/{patch_command_failure} "$@"
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_LOG": str(log),
         "FAKE_DUMP_CONFIG_WEB": str(dump_web),
-        "FAKE_DUMP_CONFIG_PI_TUI": str(dump_pi_tui),
     }
     result = subprocess.run(
         ["bash", str(fragment)], cwd=DEVCONTAINER_DIR.parent, env=env, capture_output=True, text=True
@@ -478,25 +432,6 @@ def test_install_function_installs_the_pinned_versions_and_plugin(tmp_path: Path
     assert "dsh --profile web --dump-config" in calls
     assert not (home / ".dsh/settings.yaml").exists()
     assert (home / ".dsh/cordis.patch.yml").read_text() == DSH_CORDIS_PATCH.read_text()
-
-
-def test_install_function_adds_the_pi_tui_plugins_and_checks_both_profiles(tmp_path: Path) -> None:
-    result, _, log = _run_install_function(tmp_path)
-    assert result.returncode == 0, result.stderr
-    calls = log.read_text().splitlines()
-    assert f"dsh plugin --profile {DSH_TERMINAL_PROFILE} -- add @xmoon76/dsh-pi-tui@{DSH_PI_TUI_VERSION}" in calls
-    assert (
-        f"dsh plugin --profile {DSH_TERMINAL_PROFILE} -- add "
-        f"@mars-sea/dsh-commandcode-provider@{COMMANDCODE_PROVIDER_VERSION}"
-    ) in calls
-    assert "dsh --profile web --dump-config" in calls
-    assert f"dsh --profile {DSH_TERMINAL_PROFILE} --dump-config" in calls
-
-
-def test_install_function_fails_loudly_when_the_terminal_profile_is_missing_the_tui(tmp_path: Path) -> None:
-    result, _, _ = _run_install_function(tmp_path, dump_config_pi_tui=DISABLED_DUMP_CONFIG)
-    assert result.returncode != 0
-    assert "@xmoon76/dsh-pi-tui" in result.stderr
 
 
 def test_install_function_keeps_an_existing_settings_file(tmp_path: Path) -> None:
@@ -541,43 +476,25 @@ def test_install_function_fails_loudly_when_the_plugin_add_fails(tmp_path: Path)
     assert "Command Code" in result.stderr
 
 
-@pytest.mark.parametrize("profile", ("web", "pi-tui"))
-def test_install_function_accepts_a_custom_default_model(tmp_path: Path, profile: str) -> None:
-    web = PROVIDER_DUMP_CONFIG_WEB
-    terminal = PROVIDER_DUMP_CONFIG_PI_TUI
-    if profile == "web":
-        web = web.replace("provider: opencode-go", "provider: commandcode").replace(
-            "model: deepseek-v4.1-flash", "model: deepseek/deepseek-v4.1-flash"
-        )
-    else:
-        terminal = terminal.replace("provider: opencode-go", "provider: commandcode").replace(
-            "model: deepseek-v4.1-flash", "model: deepseek/deepseek-v4.1-flash"
-        )
-    result, _, _ = _run_install_function(tmp_path, dump_config_web=web, dump_config_pi_tui=terminal)
+def test_install_function_accepts_a_custom_default_model(tmp_path: Path) -> None:
+    web = PROVIDER_DUMP_CONFIG_WEB.replace("provider: opencode-go", "provider: commandcode").replace(
+        "model: deepseek-v4.1-flash", "model: deepseek/deepseek-v4.1-flash"
+    )
+    result, _, _ = _run_install_function(tmp_path, dump_config_web=web)
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("profile", ("web", "pi-tui"))
-def test_install_function_accepts_a_custom_commandcode_api_base(tmp_path: Path, profile: str) -> None:
-    web = PROVIDER_DUMP_CONFIG_WEB
-    terminal = PROVIDER_DUMP_CONFIG_PI_TUI
-    if profile == "web":
-        web = web.replace("apiBase: https://api.commandcode.ai", "apiBase: https://proxy.example.invalid")
-    else:
-        terminal = terminal.replace("apiBase: https://api.commandcode.ai", "apiBase: https://proxy.example.invalid")
-    result, _, _ = _run_install_function(tmp_path, dump_config_web=web, dump_config_pi_tui=terminal)
+def test_install_function_accepts_a_custom_commandcode_api_base(tmp_path: Path) -> None:
+    web = PROVIDER_DUMP_CONFIG_WEB.replace(
+        "apiBase: https://api.commandcode.ai", "apiBase: https://proxy.example.invalid"
+    )
+    result, _, _ = _run_install_function(tmp_path, dump_config_web=web)
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("profile", ("web", "pi-tui"))
-def test_install_function_rejects_a_missing_default_model_entry(tmp_path: Path, profile: str) -> None:
-    web = PROVIDER_DUMP_CONFIG_WEB
-    terminal = PROVIDER_DUMP_CONFIG_PI_TUI
-    if profile == "web":
-        web = web.replace("- id: agent-default-model\n", "- id: unrelated-entry\n")
-    else:
-        terminal = terminal.replace("- id: agent-default-model\n", "- id: unrelated-entry\n")
-    result, _, _ = _run_install_function(tmp_path, dump_config_web=web, dump_config_pi_tui=terminal)
+def test_install_function_rejects_a_missing_default_model_entry(tmp_path: Path) -> None:
+    web = PROVIDER_DUMP_CONFIG_WEB.replace("- id: agent-default-model\n", "- id: unrelated-entry\n")
+    result, _, _ = _run_install_function(tmp_path, dump_config_web=web)
     assert result.returncode != 0
     assert "agent-default-model" in result.stderr
 
@@ -735,7 +652,7 @@ def test_readme_migration_keeps_existing_content_on_repeated_application(tmp_pat
 
 def _run_readme_dump_check(tmp_path: Path, dump_config: str) -> subprocess.CompletedProcess[str]:
     block = _readme_bash_block("検証", 'TMP_DSH="$(mktemp')
-    script = block.split('dsh --profile pi-tui --dump-config > "$TMP_DSH/dump.yml"\n', 1)[1]
+    script = "(\n" + block.split('dsh --profile web --dump-config > "$TMP_DSH/dump.yml"\n', 1)[1]
     (tmp_path / "dump.yml").write_text(dump_config)
     return subprocess.run(
         ["bash", "-c", script],
@@ -746,7 +663,7 @@ def _run_readme_dump_check(tmp_path: Path, dump_config: str) -> subprocess.Compl
 
 
 def test_readme_dump_check_accepts_complete_config(tmp_path: Path) -> None:
-    result = _run_readme_dump_check(tmp_path, PROVIDER_DUMP_CONFIG_PI_TUI)
+    result = _run_readme_dump_check(tmp_path, PROVIDER_DUMP_CONFIG_WEB)
     assert result.returncode == 0, result.stderr
 
 
@@ -761,7 +678,7 @@ def test_readme_dump_check_rejects_incomplete_config(tmp_path: Path) -> None:
     )
     cases = ["", "opencode-go\n"]
     cases.extend(
-        "\n".join(line for line in PROVIDER_DUMP_CONFIG_PI_TUI.splitlines() if needle not in line) + "\n"
+        "\n".join(line for line in PROVIDER_DUMP_CONFIG_WEB.splitlines() if needle not in line) + "\n"
         for needle in needles
     )
     for index, dump_config in enumerate(cases):
@@ -784,8 +701,8 @@ def test_readme_dump_check_rejects_incomplete_config(tmp_path: Path) -> None:
 def test_readme_dump_check_rejects_inventory_disabled_only_in_another_entry(
     tmp_path: Path, inventory_entry: str
 ) -> None:
-    terminal_entries = PROVIDER_DUMP_CONFIG_PI_TUI.split("# == @xmoon76/dsh-pi-tui\n", 1)[1]
-    dump_config = inventory_entry + terminal_entries + "- id: some-other-plugin\n  config:\n    enabled: false\n"
+    provider_entries = "- id: llm-pi-ai\n" + PROVIDER_DUMP_CONFIG_WEB.split("- id: llm-pi-ai\n", 1)[1]
+    dump_config = inventory_entry + provider_entries + "- id: some-other-plugin\n  config:\n    enabled: false\n"
     result = _run_readme_dump_check(tmp_path, dump_config)
     assert result.returncode != 0
     assert "plugin-package-inventory-deepseek" in result.stderr

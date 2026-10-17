@@ -517,7 +517,8 @@ DSH `0.2.0-rc.2` の `dsh --profile headless --patch <file> --json -` を使う
 `dsh-go`（OpenCode Go）である。個人設定に定義した workflow の
 `[workflows.<name>.assignments.<role>]` の `agents` に書くか、
 その workflow の `run` に `--assign <role>=dsh-ccd` を付けて選ぶ。
-既存の `dshccd` / `dshgo`、pi agent、workflow の既定割り当ては変更しない。
+これは Web 用の追加 plugin や旧 TUI ランチャーとは独立している。
+pi agent と workflow の既定割り当ては変更しない。
 
 PR レビュー（workflow `review` の `inspect`）では、個人設定に次を指定すれば
 通常の PR 修正ループから利用できる。追加の `--assign` や手動 DSH 起動は不要。
@@ -1316,122 +1317,79 @@ bash .devcontainer/test-pi-openai-codex.bash
 指定版を返さなければ postCreate を失敗させる。既存の `pigo` / `pigod` /
 `piccg` / `piccd` と `~/.pi` の設定には影響しない。
 
-対話起動は terminal profile の `pi-tui` が担う。`pi-tui` profile には
-`@xmoon76/dsh-pi-tui@0.5.0` と `@mars-sea/dsh-commandcode-provider@0.12.2` を
-導入する。web profile は従来どおり Command Code provider（同じ `@0.12.2`）だけを
-導入する。3 つの pin は `install_beforehand.bash` 先頭の `DSH_VERSION` /
-`DSH_PI_TUI_VERSION` / `DSH_COMMANDCODE_PROVIDER_VERSION` が単一の情報源である。
+Web profile に `@mars-sea/dsh-commandcode-provider@0.12.2` を導入する。
+DSH 本体と provider の pin は `install_beforehand.bash` 先頭の `DSH_VERSION` /
+`DSH_COMMANDCODE_PROVIDER_VERSION` に定義する。標準 headless は追加 plugin を使わず、
+agent-runner の `dsh-ccd` / `dsh-go` から起動する（「DSH の標準 headless」を参照）。
 
 `dsh` の plugin 管理は PATH 上の `pnpm` を直接 spawn する。`pnpmVersion: "none"` は
 pnpm を導入しない指定のため、Node feature で `12.4.1` を明示導入している。
 
 `~/.dsh` は `devcontainer.json` で bind mount している。設定、plugin、credentials は
-ホスト側に残るため、リビルド後も両 profile の設定と plugin をそのまま使える。
+ホスト側に残るため、リビルド後も Web の設定と plugin をそのまま使える。
 Web UI は `forwardPorts` の `3080`（dsh web の既定ポート）でホストから開ける。
 
-### 起動とセッション
+### Web の起動
 
 ```bash
-dsh --profile pi-tui
+dsh web --no-open
 ```
 
-終了は `Ctrl+C` を 2 回押す。セッションの再開は ID を指定する。
+ホストから port 3080 を開く。終了は `Ctrl+C`。非対話のレビューは Web を経由せず、
+agent-runner と既存の `review_run.py` による保存セッション解析を使う。
 
-```bash
-dsh --profile pi-tui --session <session-id>
-```
+### 既存導入への反映（#722）
 
-### 接続先別の TUI ランチャー（#524）
+更新後の `install_beforehand.bash` は Web の追加設定だけを行う。
+`pi-tui` の導入・検証と旧 `dshccd` / `dshgo`、model-env 資産の配置は行わない。
+リビルドや installer の再適用は、利用者の `~/.dsh` の設定・plugin・credentials・
+セッションや既存の旧ランチャーを自動削除・初期化しない。
+既存の managed block と独自 patch は保持する。Pi 本体、Pi ランチャー、
+pi-superagents と `~/.pi` はこの撤去の変更対象ではない。
 
-PATH 上の `dshccd` / `dshgo` は pi の alias ではなく、DeepSeek Harness の
-`dsh --profile pi-tui` を起動する。新規セッションの既定は次のとおり。
+### 旧ランチャー・旧 profile の任意整理
 
-| コマンド | provider | model | reasoningEffort | 必要な環境変数 |
-| --- | --- | --- | --- | --- |
-| `dshccd` | `commandcode` | `deepseek/deepseek-v4.1-flash` | `max` | `COMMANDCODE_API_KEY` |
-| `dshgo` | `opencode-go` | `deepseek-v4.1-flash` | `max` | `OPENCODE_API_KEY` |
+残しても Web / runner headless の導入には影響しない。整理する場合だけ、
+関連する DSH を終了し、利用者が次の対象を個別に確認する。
+別用途に編集したファイルや独自の profile は対象から外す。
 
-使うシェルで対象のキーを export してから起動する。キー未設定・空文字の対話起動は
-必要な環境変数名を表示して終了し、別 provider へ切り替えない。キーの値は
-ランチャー、patch、ログへ保存・出力しない。キーを扱うシェルで `set -x` を使わない。
+- `~/.local/bin/dshccd`、`dshgo`、`dsh-launcher.bash`
+- `~/.local/bin/dshccd.patch.yml`、`dshgo.patch.yml`、`dsh-model-env.patch.yml`
+- `~/.local/share/agent-workspace/dsh-model-env.mjs`
+- `~/.dsh/profiles/pi-tui`（旧 TUI 専用 profile）
 
-```bash
-dshccd
-dshgo
-```
-
-DSH の対応引数はそのまま転送する。値に空白がある場合は引用する。
-DSH 本体の `--patch` / `--dump-config` などは、pi-tui の `--session` / `--preset`
-より前に置く（DSH は最初の app 引数以降を pi-tui へ渡す）。
-作業ディレクトリ、シェルの環境変数、終了コードも引き継ぐ。
-ただし、外側の pi のメタデータ（`PI_PROVIDER` / `PI_MODEL` / `PI_SESSION_ID` /
-`PI_SESSION_FILE` / `PI_SUBAGENT_SESSION` / `PI_REASONING_LEVEL`）は起動時に除去する。
-
-```bash
-dshccd --preset minimal
-dshgo --session '<session-id>'
-dshccd --help                     # キー不要
-dshgo --version                   # キー不要
-```
-
-`--session` で再開したセッションは保存済みのモデル選択・reasoning effort を優先する。
-コマンド名は新規セッションの既定を選ぶだけで、保存済みの別 provider へ強制移行しない。
-保存済み選択が無いセッションでは、ランチャーの既定が使われる。
-再開時もランチャーに対応するキーの確認は行う。保存された provider が異なる場合は、
-その provider のキーも必要になる。セッション中の選択確認・変更は `/model` を使う。
-
-`~/.local/bin` に配置したコマンドは、隣の `dsh-launcher.bash` とコマンド別の
-`dshccd.patch.yml` / `dshgo.patch.yml`、共通の `dsh-model-env.patch.yml` を使う。
-patch は `agent-default-model` だけを上書きし、provider の接続設定は既存の
-managed block を再利用する。`~/.dsh/cordis.patch.yml` や profile の保存設定を
-書き換えず、交互・同時起動でも接続先選択が干渉しない。追加の `--patch` を指定した
-場合は、その追加指定が優先される。Web UI、既存の pi ランチャー・認証・設定には
-影響しない。
-
-コンテナ作成・リビルドでは 7 ファイルを毎回配置する。リビルドしない既存環境では、
-更新済みの親リポジトリのルートで次を実行する。DSH と pi-tui / Command Code plugin
-が未導入なら、先にこの節の「更新と復旧」の pin 指定手順で導入する。
-`~/.local/bin` は `zshrc.txt` で PATH に追加済みである。
+確認した対象だけをバックアップ先に退避する。次は一覧確認とバックアップの例で、
+削除は行わない。バックアップに認証情報や会話が含まれ得るため、共有・commit しない。
 
 ```bash
 (
   set -euo pipefail
-  mkdir -p "$HOME/.local/bin" "$HOME/.local/share/agent-workspace"
-  for asset in dshccd dshgo dsh-launcher.bash; do
-    install -m 0755 ".devcontainer/$asset" "$HOME/.local/bin/$asset"
+  targets=(
+    "$HOME/.local/bin/dshccd" "$HOME/.local/bin/dshgo"
+    "$HOME/.local/bin/dsh-launcher.bash"
+    "$HOME/.local/bin/dshccd.patch.yml" "$HOME/.local/bin/dshgo.patch.yml"
+    "$HOME/.local/bin/dsh-model-env.patch.yml"
+    "$HOME/.local/share/agent-workspace/dsh-model-env.mjs"
+    "$HOME/.dsh/profiles/pi-tui"
+  )
+  for target in "${targets[@]}"; do
+    if [ -e "$target" ] || [ -L "$target" ]; then ls -ld -- "$target"; fi
   done
-  for asset in dshccd.patch.yml dshgo.patch.yml; do
-    install -m 0644 ".devcontainer/$asset" "$HOME/.local/bin/$asset"
+  read -r -p '全対象が旧 TUI 専用であることを確認しましたか? [yes/N] ' answer
+  [ "$answer" = yes ] || exit 1
+  BACKUP="$(mktemp -d "$HOME/dsh-old-tui-backup.XXXXXX")"
+  chmod 0700 "$BACKUP"
+  for target in "${targets[@]}"; do
+    if [ -e "$target" ] || [ -L "$target" ]; then cp -a -- "$target" "$BACKUP/"; fi
   done
-  install -m 0644 .devcontainer/dsh-model-env.mjs "$HOME/.local/share/agent-workspace/dsh-model-env.mjs"
-  sed "s|__PLUGIN_PATH__|$HOME/.local/share/agent-workspace/dsh-model-env.mjs|" \
-    .devcontainer/dsh-model-env.patch.yml > "$HOME/.local/bin/dsh-model-env.patch.yml"
-  chmod 0644 "$HOME/.local/bin/dsh-model-env.patch.yml"
+  printf 'Backup: %s\n' "$BACKUP"
 )
 ```
 
-実効設定はキー不要で確認できる。次は選択の 3 項目だけを表示し、既存設定に
-保存された認証情報を含む可能性のある dump 全体を表示・保存しない。
-`--dump-default-config` は bundle 雛形だけを見るため、ランチャーの patch は適用しない。
-`--dump-config-schema` もキー不要で利用できる。
-
-```bash
-for launcher in dshccd dshgo; do
-  printf '%s\n' "$launcher"
-  env -u COMMANDCODE_API_KEY -u OPENCODE_API_KEY "$launcher" --dump-config | awk '
-    /^- id: agent-default-model$/ { inside = 1; next }
-    inside && /^- / { inside = 0 }
-    inside && /^    (provider|model|reasoningEffort): / { print }
-  '
-done
-```
-
-モデル事実を渡すプラグインの行も同じ dump に出る。`name` が配置済みの
-`~/.local/share/agent-workspace/dsh-model-env.mjs` を指していることを確認する。
-
-```bash
-dshccd --dump-config | grep -A2 '^- id: agent-workspace-dsh-model-env'
-```
+バックアップの中身を確認してから、確認済みの旧ランチャー類だけを手で除去する。
+旧 profile は削除せず、バックアップ先とは別の退避先へ移して保管する。
+credentials / sessions と `~/.dsh` 全体は削除しない。Web profile や home patch、
+agent-runner の設定にも触れない。この操作は任意であり、自動アンインストールは行わない。
 
 ### API トークン
 
@@ -1442,8 +1400,6 @@ API key はリポジトリにも `~/.dsh/` 配下にも保存しない。使う�
 export OPENCODE_API_KEY='...'
 export COMMANDCODE_API_KEY='...'
 ```
-
-Command Code のキーは TUI の `/settings` → Command Code から設定することもできる。
 
 ### 接続設定（managed block）
 
@@ -1479,71 +1435,26 @@ DeepSeek 独自の `dsh_plugin_packages` を止める
 `- id: plugin-package-inventory-deepseek`（`enabled: false`）の無効化 entry は
 managed block の外に置く。この plugin は settings の section を登録せず、
 `settings.yaml` に書いても無視されるため、無効化は `~/.dsh/cordis.patch.yml` の
-patch 層で行う。`install_beforehand.bash` は `dsh --profile web --dump-config` と
-`dsh --profile pi-tui --dump-config` で解決後の構成を確認し、無効化や provider
-設定が無ければ postCreate を失敗させる。
+patch 層で行う。`install_beforehand.bash` は `dsh --profile web --dump-config` で
+解決後の構成を確認し、無効化や provider 設定が無ければ postCreate を失敗させる。
 
-### モデルの切替
+### Web の既定モデル
 
-セッション中の切替は TUI の `/model` で行う。一覧には
-`opencode-go/deepseek-v4.1-flash` と `commandcode/deepseek/deepseek-v4.1-flash` が
-出る。起動直後の既定は `agent-default-model` の OpenCode Go 経路である。
-一覧に出る `deepseek-official` は公式 DeepSeek API 用の未設定の既定カタログであり、本 Issue の対象外である。
+起動直後の既定は `agent-default-model` の OpenCode Go 経路である。
 グローバルな既定を変える場合は `~/.dsh/cordis.patch.yml` のバックアップを取り、
-managed block 内の `agent-default-model` を編集する（TUI の settings form からは
-上書きできない）。編集後もリビルドでは内容が変わらないため、雛形との差分を記録しておく。
-雛形の更新を取り込むときは、バックアップと差分確認の後にマーカー間を手動で
-差し替える。block の外にある利用者設定と inventory 無効化 entry は残す。
-
-### 実行中モデルの取得（pi-model-name）（#577）
-
-pi の bash ツールは `PI_PROVIDER` / `PI_MODEL` を注入するが、DSH の pi-tui は DSH の
-bash ツールと shell 環境レジストリ（`@deepseek-ai/dsh-shell-env`）を使うため、その
-変数を注入しない。`dshccd` / `dshgo` の共通起動処理は、親から継承した pi の
-モデル・セッション・reasoning のメタデータを除去してから DSH を起動する。
-外側の pi の値を DSH の現在値として扱わず、DSH の事実が無いときもその値で代用しない。
-`dshccd` / `dshgo` は起動 patch で `dsh-model-env` プラグイン
-（`~/.local/share/agent-workspace/dsh-model-env.mjs`）を挿入し、モデル向けシェルへ次の事実を
-渡す。
-
-| 変数 | 意味 |
-| --- | --- |
-| `DSH_PROVIDER` | そのシェル呼び出しの provider |
-| `DSH_MODEL` | そのシェル呼び出しの model id |
-| `DSH_REASONING_EFFORT` | 経路が effort を宣言している場合だけ入る |
-
-値は呼び出し元エージェントのセッションが持つ現在のリクエストヘッダ
-（`agent.session.requestHeader()`）からシェル呼び出しごとに解決する。固定値・保存
-設定・セッション履歴は使わないため、`/model` の切替、`--session` での再開、subagent の
-いずれでも、そのシェル呼び出しの経路が返る。`~/.dsh` 配下の patch・profile は
-書き換えず、この層はランチャー経由の起動にだけ効く。
-
-TUI の bash ツール内で確認する。
-
-```bash
-printf '%s/%s\n' "$DSH_PROVIDER" "$DSH_MODEL"
-"$(git rev-parse --show-toplevel)/.agents/skills/pi-model-name/scripts/print-pi-model.sh"
-```
-
-`pi-model-name` スキルは、`PI_*` が無く `DSH_SHELL=1` のとき `DSH_*` をランタイムが
-提示した事実として読む（`--json` の `provenance` は `dsh-runtime`）。事実が無ければ
-推測せず exit 2 で停止する。次は事実が入らない。
-
-- agent を持たないシェル実行
-- pi-tui の `minimal` プリセット（永続 bash ツールは `DSH_*` を注入しない）
-- ランチャー経由ではない起動（`dsh --profile pi-tui` を直接起動し、同等の patch を
-  重ねていない場合）
-
-既存コンテナでは「接続先別の TUI ランチャー」の手順で 7 ファイルを配置し直し、
-新しい `dshccd` / `dshgo` を起動して確認する。起動済みセッションには遡って効かない。
+managed block 内の `agent-default-model` を編集する。編集後もリビルドでは内容が
+変わらないため、雛形との差分を記録しておく。雛形の更新を取り込むときは、
+バックアップと差分確認の後にマーカー間を手動で差し替える。
+block の外にある利用者設定と inventory 無効化 entry は残す。
+runner headless の接続先・モデルは agent-runner 側で設定し、この Web 用設定とは分離する。
 
 ### 実効設定の確認
 
 解決後の構成は `--dump-config` で確認する。次の entry が見えること。
 
 ```bash
-dsh --profile pi-tui --dump-config   # llm-pi-ai / llm-commandcode / agent-default-model が見える
-dsh --profile pi-tui --dump-config | grep -A4 'plugin-package-inventory-deepseek'
+dsh --profile web --dump-config   # llm-pi-ai / llm-commandcode / agent-default-model が見える
+dsh --profile web --dump-config | grep -A4 'plugin-package-inventory-deepseek'
                                      # config の enabled: false が見える
 ```
 
@@ -1555,7 +1466,7 @@ dsh --profile pi-tui --dump-config | grep -A4 'plugin-package-inventory-deepseek
 編集も削除もしない。警告が出たら次の順で移行する。
 
 1. `~/.dsh/settings.yaml.imported` ができていることを確認する。まだ無ければ
-   `dsh` を一度起動してから終了する（取り込みは初回起動時に起きる）。
+   `dsh web --no-open` を一度起動してから終了する（取り込みは初回起動時に起きる）。
 2. 取り込み先の patch から、旧 `llm-deepseek`（OpenCode Go 向け）の entry を
    削除する。protocol が合わないためで、OpenCode Go へは `llm-pi-ai` 経由で
    接続する。取り込み先は次で探す。
@@ -1594,7 +1505,7 @@ dsh --profile pi-tui --dump-config | grep -A4 'plugin-package-inventory-deepseek
         fi
         if ! { grep -E '^[[:space:]]*#' "$target" && cat "$template"; } > "$initialized" ||
           ! mv "$initialized" "$target"; then
-          rm -f "$initialized"
+          rm -f -- "${initialized:?}"
           echo "Failed to initialize the commented empty dsh cordis.patch.yml." >&2
           exit 1
         fi
@@ -1607,16 +1518,17 @@ dsh --profile pi-tui --dump-config | grep -A4 'plugin-package-inventory-deepseek
     fi
   fi
   grep -c '# BEGIN agent-workspace managed provider config' ~/.dsh/cordis.patch.yml  # 1 と表示される
-  dsh --profile pi-tui --dump-config | grep -F 'llm-pi-ai'
+  dsh --profile web --dump-config | grep -F 'llm-pi-ai'
 )
 ```
 
 ### 更新と復旧
 
-dsh 本体と 2 つの plugin の版を変える場合は、3 つの pin
-（`DSH_VERSION` / `DSH_PI_TUI_VERSION` / `DSH_COMMANDCODE_PROVIDER_VERSION`）を
-同時に更新し、Dev Containers: Rebuild Container で反映する。
-`dsh plugin --profile pi-tui -- update` は使わない。install script は dsh 本体の版だけを確認し、plugin は pin 指定の `plugin add` を実行し直す。手動 update は pin と実導入版をずらすため使わない。
+dsh 本体と Web provider の版を変える場合は、pin
+（`DSH_VERSION` / `DSH_COMMANDCODE_PROVIDER_VERSION`）を更新して検証し、
+Dev Containers: Rebuild Container で反映する。今回の撤去では pin を変更しない。
+installer は dsh 本体の版を確認し、Web provider は pin 指定の `plugin add` を
+実行し直す。pin と実導入版がずれるため、手動の `plugin update` は使わない。
 
 `~/.dsh` を壊したときに戻せるよう、変更前には複製を残す。
 
@@ -1629,8 +1541,6 @@ plugin を消してしまった場合は、pin 指定で入れ直す。
 ```bash
 npm install -g --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty "@deepseek-ai/dsh@0.2.0-rc.2"
 dsh plugin --profile web add "@mars-sea/dsh-commandcode-provider@0.12.2"
-dsh plugin --profile pi-tui -- add "@xmoon76/dsh-pi-tui@0.5.0"
-dsh plugin --profile pi-tui -- add "@mars-sea/dsh-commandcode-provider@0.12.2"
 ```
 
 ### 検証
@@ -1644,43 +1554,40 @@ dsh plugin --profile pi-tui -- add "@mars-sea/dsh-commandcode-provider@0.12.2"
 dsh 関連だけを先に確認するときは次を実行する。
 
 ```bash
-uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml --rootdir . tools/devenv_migration/tests/test_dsh_devcontainer.py tools/devenv_migration/tests/test_dsh_launchers.py tools/devenv_migration/tests/test_dsh_model_env.py -v
+uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml --rootdir . tools/devenv_migration/tests/test_dsh_devcontainer.py tools/devenv_migration/tests/test_install_progress_contract.py -v
 ```
-
-`test_dsh_model_env.py` は導入済みの実 dsh と実 `@deepseek-ai/dsh-shell-env` を、
-依存を持たない一時 profile で起動し、`DSH_PROVIDER` / `DSH_MODEL` の登録と解決を
-確認する。モデルの API 呼び出しは不要で、既存の `~/.dsh` は使わない。
 
 現在の環境での読み取り専用確認は次の block を使う。設定を変更せず、API key は
 要らず、実セッションも開始しない。
 
 ```bash
 dsh --version                     # 0.2.0-rc.2 と表示される
-dsh --profile pi-tui --dump-config
+dsh --profile web --dump-config
                                   # llm-pi-ai / llm-commandcode / agent-default-model が見える
 dsh --profile web --dump-config | grep -A4 'plugin-package-inventory-deepseek'
                                   # config の enabled: false が見える
 ```
 
-隔離環境の統合確認は次の block を使う。一時ディレクトリに dsh 本体と 2 つの
-plugin を入れ、home patch の雛形を置いて解決後の構成を確認する。現在の
-`~/.dsh/` には触れず、API key は要らず、実セッションも開始しない。
+Web の隔離設定確認は次の block を使う。導入済み pin の dsh と pnpm が必要。
+一時 HOME / DSH_HOME / cwd に Web provider と home patch を用意する。
+plugin の取得にはネットワークを使うが、実 API key は渡さず、セッションは開始しない。
+現在の `~/.dsh` には触れない。dump 全体には認証情報が含まれ得るため表示しない。
 
 ```bash
-TMP_DSH="$(mktemp -d /tmp/dsh-verify-XXXXXX)"
-npm install -g --prefix "$TMP_DSH/prefix" --no-audit --no-fund \
-  --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty \
-  @deepseek-ai/dsh@0.2.0-rc.2
-"$TMP_DSH/prefix/bin/dsh" --version   # 0.2.0-rc.2
-mkdir -p "$TMP_DSH/home"
-env HOME="$TMP_DSH/home" DSH_HOME="$TMP_DSH/home/.dsh" PATH="$TMP_DSH/prefix/bin:$PATH" \
-  dsh plugin --profile pi-tui -- add @xmoon76/dsh-pi-tui@0.5.0
-env HOME="$TMP_DSH/home" DSH_HOME="$TMP_DSH/home/.dsh" PATH="$TMP_DSH/prefix/bin:$PATH" \
-  dsh plugin --profile pi-tui -- add @mars-sea/dsh-commandcode-provider@0.12.2
-cp .devcontainer/dsh-cordis.patch.yml "$TMP_DSH/home/.dsh/cordis.patch.yml"
-env HOME="$TMP_DSH/home" DSH_HOME="$TMP_DSH/home/.dsh" PATH="$TMP_DSH/prefix/bin:$PATH" \
-  dsh --profile pi-tui --dump-config > "$TMP_DSH/dump.yml"
 (
+  set -euo pipefail
+  DSH_BIN="$(command -v dsh)"
+  TEMPLATE="$PWD/.devcontainer/dsh-cordis.patch.yml"
+  TMP_DSH="$(mktemp -d)"
+  trap 'rm -rf -- "${TMP_DSH:?}"' EXIT
+  mkdir -p "$TMP_DSH/home" "$TMP_DSH/state" "$TMP_DSH/cwd" "$TMP_DSH/tmp"
+  cd -- "$TMP_DSH/cwd"
+  dsh() {
+    env -i PATH="$PATH" HOME="$TMP_DSH/home" DSH_HOME="$TMP_DSH/state" TMPDIR="$TMP_DSH/tmp" "$DSH_BIN" "$@"
+  }
+  dsh plugin --profile web add @mars-sea/dsh-commandcode-provider@0.12.2
+  cp "$TEMPLATE" "$TMP_DSH/state/cordis.patch.yml"
+  dsh --profile web --dump-config > "$TMP_DSH/dump.yml"
   for needle in 'id: llm-pi-ai' 'opencode-go' 'id: llm-commandcode' \
     'apiBase: https://api.commandcode.ai' 'provider: opencode-go'; do
     if ! grep -qF -- "$needle" "$TMP_DSH/dump.yml"; then
@@ -1697,6 +1604,32 @@ env HOME="$TMP_DSH/home" DSH_HOME="$TMP_DSH/home/.dsh" PATH="$TMP_DSH/prefix/bin
     printf 'Missing disabled config for plugin-package-inventory-deepseek\n' >&2
     exit 1
   fi
+  printf 'Web config resolved\n'
+)
+```
+
+### 標準 headless の隔離設定確認
+
+標準 headless は Web provider も pi-tui も不要である。導入済み pin の dsh を使い、
+空の HOME / DSH_HOME / cwd で追加 plugin なしに構成解決できることを確認する。
+この block は `--dump-config` だけを使い、API key・実 API 呼び出し・セッション開始は不要。
+runner が生成する patch、sandbox、JSON イベントと v4 保存セッションによる実測モデルの
+照合は agent-runner の既存テストが守る。この確認だけでは実 API の認証・応答は検証しない。
+
+```bash
+(
+  set -euo pipefail
+  DSH_BIN="$(command -v dsh)"
+  CHECK_DSH="$(mktemp -d)"
+  trap 'rm -rf -- "${CHECK_DSH:?}"' EXIT
+  mkdir -p "$CHECK_DSH/home" "$CHECK_DSH/state" "$CHECK_DSH/cwd" "$CHECK_DSH/tmp"
+  cd -- "$CHECK_DSH/cwd"
+  env -i PATH="$PATH" HOME="$CHECK_DSH/home" DSH_HOME="$CHECK_DSH/state" TMPDIR="$CHECK_DSH/tmp" \
+    "$DSH_BIN" --profile headless --dump-config > "$CHECK_DSH/dump.yml"
+  for entry in llm-pi-ai headless-runner; do
+    grep -qxF -- "- id: $entry" "$CHECK_DSH/dump.yml"
+  done
+  printf 'Standard headless config resolved (no extra plugins)\n'
 )
 ```
 
@@ -1708,36 +1641,14 @@ npm install -g --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty 
 mkdir -p ~/.dsh
 [ -f ~/.dsh/cordis.patch.yml ] || cp .devcontainer/dsh-cordis.patch.yml ~/.dsh/cordis.patch.yml
 dsh plugin --profile web add @mars-sea/dsh-commandcode-provider@0.12.2
-dsh plugin --profile pi-tui -- add @xmoon76/dsh-pi-tui@0.5.0
-dsh plugin --profile pi-tui -- add @mars-sea/dsh-commandcode-provider@0.12.2
 ```
 
-### ランチャーの起動確認
+### 手動確認（未確認）
 
-#524 の実装時に、既存の pin 済み plugin を読み取り専用で再利用し、一時 HOME / DSH_HOME
-に配置した両ランチャーを疑似端末（PTY）から起動した。`dshccd` は
-`commandcode/deepseek/deepseek-v4.1-flash @max`、`dshgo` は
-`opencode-go/deepseek-v4.1-flash @max` のフッター表示と正常終了を確認済み。
-非実用のダミーキーを使い、プロンプトは送信していない。実 API の認証・応答を
-確認したものではなく、既存の `~/.dsh` / `~/.pi` は変更していない。
+実 API の認証・応答、Web の実セッション再開、Dev Container の実 rebuild は未確認である。
+自動テストと隔離した `--dump-config` の成功は、これらの成功を意味しない。
+人が確認するときは実施者・日時・結果を記録し、API key を含むログは残さない。
 
-### 実 API キーが必要な手動確認（未確認）
-
-次の項目は実 API キーと手元の確認が要るため、自動テストでは検証しない。
-未確認の項目はこの節に残し、確認が済んだら「未確認」を日付・実施者付きの
-「確認済み」に書き換えてコミットする。
-
-- [未確認] `dsh --profile pi-tui` の起動直後にフッターへ
-  `[opencode-go/deepseek-v4.1-flash @max]` と表示されること
-- [未確認] `dshccd` / `dshgo` の TUI の bash ツールで `DSH_PROVIDER` / `DSH_MODEL` が
-  入り、`.agents/skills/pi-model-name/scripts/print-pi-model.sh` が provider/model を
-  返すこと。`/model` で切り替えた後に値が追随すること。plugin の登録・解決と
-  agent 不在時の取りこぼしは `test_dsh_model_env.py` で確認する
-- [未確認] `dshccd` / `dshgo` から実 API キーで対話し、表のモデルで応答が返ること。
-  キー不要の stub 検証と隔離 profile の実 `--dump-config` は自動テストで確認する。
-  実際の API 認証・応答、実セッションの再開、Dev Container の実 rebuild は別途手動確認する
-- [未確認] TUI の `/model` の一覧に Command Code のモデル群（62 models）と
-  opencode-go が並ぶこと
-- [未確認] `dsh web --no-open` が port 3080 で待ち受けること。確認後は Ctrl-C で
-  止め、API key を含むログを残さないこと
-
+- [未確認] `dsh web --no-open` が port 3080 で待ち受けること。確認後は Ctrl-C で停止する
+- [未確認] Web で対象 provider のモデルを選び、実 API から応答を得られること
+- [未確認] agent-runner の `dsh-ccd` / `dsh-go` で実 API の認証・応答を確認できること

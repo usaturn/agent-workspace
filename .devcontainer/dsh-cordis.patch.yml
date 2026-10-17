@@ -1,6 +1,6 @@
 # Dev Container の初回起動時に ~/.dsh/cordis.patch.yml へコピーされる雛形。
 # home レベルの patch 層は各 profile の cordis.patch.yml の後に適用されるため、
-# web と pi-tui の両方に効く。
+# Web の追加設定をここに置く。標準 headless は隔離した HOME / DSH_HOME を使う。
 #
 # plugin-package-inventory-deepseek は settings.installSection を呼ばず、
 # ~/.dsh/settings.yaml の層に参加しない。無効化は cordis loader の plugin config
