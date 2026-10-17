@@ -29,7 +29,7 @@ done
 | --- | --- | --- |
 | Claude Code | TBD | TBD |
 | Devin | サブエージェント（`run_subagent`）に停止手段が無い。`kill_shell` は `exec` シェルのみが対象 | 起動条件を満たせず常時省略 |
-| pi | 単発サブエージェントは `async: false` の同期起動のみ（`.pi/APPEND_SYSTEM.md`）。バックグラウンド起動と停止ができない | 起動条件を満たせず常時省略 |
+| pi | `subagent` ツール（pi-superagents）は同期の起動だけで、呼び出しは子が終わるまで戻らない（`.pi/APPEND_SYSTEM.md`）。バックグラウンドの起動と停止の手段が無い | 起動条件を満たせず常時省略 |
 | Cursor | TBD | TBD |
 
 ## task_watch による途中の判断と停止
