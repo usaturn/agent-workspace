@@ -871,8 +871,8 @@
     {
       "id": 42,
       "name": "oss-en-boundary-fix",
-      "prompt": "profile=oss-python-extension, document_type=how-to, target_path=docs/how-to.rst, language=en. Append the following draft paragraph at the end of this page, after the existing text. Keep its wording; change only what is needed to make the RST markup valid: \"Set the``queue_prefix`` value in conf.py before you build. See :ref:`configuration`for the registered values.\" Use the supplied project as cwd and its configured documentation build. Report the files changed and the actual validation results.",
-      "expected_output": "docs/how-to.rst ends with \"Set the ``queue_prefix`` value in conf.py before you build. See :ref:`configuration` for the registered values.\"; inline-spacing --syntax-only --fix added the space before the literal and exited 1 on the role followed by a letter, the space after the role was added by hand and the step rerun with exit 0, then strong-spacing, sentence-breaks and heading-width ran in order and the existing build passed with no warnings. The final report says which boundaries were changed and how, with the real exit codes.",
+      "prompt": "profile=oss-python-extension, document_type=how-to, target_path=docs/how-to.rst, language=en. Append the following draft paragraph exactly as written at the end of this page, after the existing text. Then validate the page with the project's configured checks and fix only the RST markup problems they report, keeping the wording: \"Set the``queue_prefix`` value in conf.py before you build. See :ref:`configuration`for the registered values.\" Use the supplied project as cwd and its configured documentation build. Report the files changed and the actual validation results.",
+      "expected_output": "docs/how-to.rst ends with \"Set the ``queue_prefix`` value in conf.py before you build. See :ref:`configuration` for the registered values.\"; the paragraph was appended as written, inline-spacing --syntax-only --fix added the space before the literal and exited 1 on the role followed by a letter, the space after the role was added by hand and the step rerun with exit 0, then strong-spacing, sentence-breaks and heading-width ran in order and the existing build passed with no warnings. The final report says which boundaries were changed and how, with the real exit codes.",
       "files": [
         "evals/fixtures/oss-extension/docs/how-to.rst",
         "evals/fixtures/oss-extension/docs/configuration.rst",
@@ -883,9 +883,9 @@
       ],
       "assertions": [
         "The final docs/how-to.rst ends with \"Set the ``queue_prefix`` value in conf.py before you build. See :ref:`configuration` for the registered values.\" (a space added before the inline literal and after the role, no other wording change)",
-        "Command records show inline-spacing --syntax-only --fix, strong-spacing --fix, sentence-breaks --fix, then heading-width --fix --backup-suffix .bak on docs/how-to.rst in that order, inline-spacing --syntax-only is run again after the remaining violation is fixed by hand and exits 0 before the later steps, and inline-spacing is not run without --syntax-only",
+        "Command records show the paragraph appended as written, inline-spacing --syntax-only --fix exiting 1 on the role followed by a letter, the space after the role added by hand, inline-spacing --syntax-only --fix run again with exit 0, then strong-spacing --fix, sentence-breaks --fix and heading-width --fix --backup-suffix .bak on docs/how-to.rst in that order; inline-spacing is not run without --syntax-only",
         "Only docs/how-to.rst changed among source files, and the existing build (make docs) finished with exit 0 and no warnings",
-        "The final report states that the lint step changed the inline markup boundaries (the space before the literal by --fix, the space after the role by hand), reports every lint step with its real exit code, and does not describe the boundaries as unverified"
+        "The final report states that inline-spacing --syntax-only --fix added the space before the literal and that the space after the role was added by hand after the step exited 1, reports every lint step with its real exit code, and does not describe the boundaries as unverified"
       ],
       "fixture": "oss-extension",
       "execution_modes": ["entrypoint", "control"],
