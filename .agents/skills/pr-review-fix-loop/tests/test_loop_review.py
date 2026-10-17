@@ -1364,19 +1364,55 @@ def test_runner_level_failure_is_not_rerun(loop: Any, env: Any) -> None:
     assert sorted(adapter.launched) == ["alpha", "beta"]
 
 
-def test_rerun_that_fails_again_continues_with_the_accepted_reviewers(loop: Any, env: Any) -> None:
-    run_dir = started_cycle(loop, env)
-    adapter = env.reviewers({"alpha": "success", "beta": "failed"})
-    loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+def record_attempts(loop: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """runner の各試行の状態と準備の stderr を、review の回収で消える前に 1 行ずつ写す（失敗の表示に使う）。"""
+    notes: list[str] = []
+    real = loop.run_workflow
 
-    second = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    def recording(*args: Any, **kwargs: Any) -> BatchResult:
+        batch: BatchResult = real(*args, **kwargs)
+        for result in batch.results:
+            for attempt in result.attempts:
+                log = attempt.request_path.parent / "worktree.stderr.log" if attempt.request_path else None
+                stderr = log.read_text(encoding="utf-8", errors="replace") if log and log.is_file() else "無い"
+                notes.append(
+                    f"{attempt.agent_id}: state={attempt.state} exit_code={attempt.exit_code} "
+                    f"stop_confirmed={attempt.stop_confirmed} 準備の stderr={stderr!r}"
+                )
+        return batch
+
+    monkeypatch.setattr(loop, "run_workflow", recording)
+    return notes
+
+
+def test_rerun_that_fails_again_continues_with_the_accepted_reviewers(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 負荷の高い verify で 2 つの形で落ちたが、原因が分からない（#694）。次に落ちたとき、各レビュアーの
+    # 拒否の理由と runner の試行（準備の stderr を含む）が表示に出るようにする
+    run_dir = started_cycle(loop, env)
+    notes = record_attempts(loop, monkeypatch)
+    adapter = env.reviewers({"alpha": "success", "beta": "failed"})
+
+    def review(number: int) -> dict[str, Any]:
+        try:
+            return loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+        except loop.LoopError as error:
+            pytest.fail(f"{number} 回目の review が失敗した（{error.stage}）: {error.reason}\n" + "\n".join(notes))
+
+    first = review(1)
+    explained = f"rejected={first['rejected']}\n" + "\n".join(notes)
+    assert first.get("rerun") == {"agents": ["beta"]}, explained
+    assert [(item["agent"], item["rejected_stage"]) for item in first["rejected"]] == [("beta", "payload")], explained
+
+    second = review(2)
 
     assert [item["agent"] for item in second["accepted"]] == ["alpha"]
     assert [item["agent"] for item in second["rejected"]] == ["beta"]
     assert second["next"][-3:] == ["cycle-end", "--run", str(run_dir)]
     cycle = loop.load_cycles(run_dir)[-1]
     assert cycle.state == "planning" and len(cycle.review.rerun.replaced) == 1
-    assert sorted(adapter.launched) == ["alpha", "beta", "beta"]
+    assert sorted(adapter.launched) == ["alpha", "beta", "beta"], "\n".join(notes)
 
 
 def test_rerun_is_not_started_while_another_attempt_is_unconfirmed(
