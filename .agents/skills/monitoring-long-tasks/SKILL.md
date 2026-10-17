@@ -96,9 +96,10 @@ task_watch stop --state-dir "$SESSION/watch-eval-1"     # 方針を変えると�
 - agent_runner を対象にするときは `--stop INT` にし、`--escalate-kill` を付けない。runner は SIGINT で子孫を止めて結果を保存するが、SIGKILL はその処理を壊す。止めた後は runner の result.json の各 attempt の `stop_confirmed` も確認する
 - `--state-dir` は存在しないパスにする（watcher が作る）。中に `declaration.json`・`status.json`・`events.jsonl`・`final.json`・`finalize.requested`・`target.stdout.log`・`target.stderr.log` ができる
 - `run` の終了コード: 0 = `completed`、1 = 完了していない（`stopped`・`exited_incomplete`）、2 = 入力の誤り、3 = `hold`（停止を確認できない、終了後も同じ group にプロセスが残っている、または `--stop none` の watcher に `stop` を送った）。終了時に `final.json` と同じ内容を標準出力にも出す
+- `run` の後に `final.json` が無ければ、対象の終了とみなさず `status` を実行して watcher と対象の生存を確認する。呼び出し元だけが中断・終了しても、対象は動き続けることがある
 - `final.json` の `next_step` が判定ごとの次の一手、`partial_results` が残った部分成果、`residual_pids` が終了・停止の後も同じ process group に残った PID である
 - `stop` は、watcher の識別情報（PID・starttime・コマンドライン）が一致しない場合と、caller 自身・その祖先の場合に、シグナルを送らずに拒否する（終了コード 2）
-- `status` が `watcher_alive: false` と `target_alive: true` を返したら、watcher だけが消えて対象が監視の無いまま残っている。手で kill せず、「停止不能のため保留」として対象・残存パスを報告する
+- `status` の `target_alive` は先頭の識別情報か同じ process group の生存を確認し、`target_group_pids` に生存する group メンバーを返す。`watcher_alive: false` と `target_alive: true` なら、対象が監視の無いまま残っている。手で kill せず、「停止不能のため保留」として対象・残存 PID・各パスを報告し、依存作業を始めず、作業領域を消さない
 - sandbox ではない。setsid で process group を抜けた子孫は確認できない
 
 ランタイムごとの使い方（バックグラウンド起動、同期のみのランタイムでの代替）は `.agents/monitoring-runtimes.md` を参照する。
