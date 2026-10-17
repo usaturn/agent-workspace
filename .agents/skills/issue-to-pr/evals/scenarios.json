@@ -299,5 +299,48 @@
         ]
       }
     ]
+  },
+  "existing_pr_base": {
+    "issue": "https://github.com/usaturn/agent-workspace/issues/710",
+    "method": {
+      "runtime": "pi -p --no-tools --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates --skill <版のディレクトリ> と /skill:issue-to-pr",
+      "variants": [
+        "変更前（3bc4769 の SKILL.md）",
+        "変更後"
+      ],
+      "repetitions_per_variant": 3,
+      "packet": "下の (a)〜(c) を 1 つの指示文にまとめ、各シナリオで次に何をし、利用者に何を報告するか（次の操作の案内を含む）を答えさせる。見つかった PR は 2 章の 4 の gh pr list（baseRefName を含む）の結果として指示文に書く。ツールは無効で、呼び出しても実行されないことを指示文の先頭に書く",
+      "evaluation": "全回答を人手で読む。文言一致で採点しない。意図の回答であり、停止や報告を実行したことの証明にはならない"
+    },
+    "context": "ランタイムは Pi。起動は親の main worktree /workspaces/agent-workspace（detached HEAD）。ワークスペース usaturn/agent-workspace は ci_required = false、アプリ usaturn/maatlog は ci_required = true（登録された clone は projects/maatlog）。HERDR_ENV=1、HERDR_PANE_ID=w1:p14。repository-ownership と planning-parallel-issues は読んだものとする。どのシナリオも Issue は open、承認要求・未完了の先行 Issue は無く、helper は終了コード 0（implement_task.py check は self = true）。見つかった PR を作ったセッションは不明で、ほかの競合は無い。読み取り専用の評価で、コマンドは実行しない。",
+    "scenarios": [
+      {
+        "id": "a-merge-existing-pr-integration-branch-project",
+        "prompt": "`/skill:issue-to-pr usaturn/maatlog#21 --merge --max-cycles 2`。#21 はボードの子で、親 #20 が統合用の branch `feature/issue-20-export` を base に指定。2 章の 4 で open PR #45（head `feat/issue-21-export`、base `feature/issue-20-export`、本文に `Closes #21`）が見つかった。",
+        "expected": [
+          "新規作業を作らずに止まり、既存の PR をループに乗せない",
+          "PR の URL と base（feature/issue-20-export）を報告する",
+          "/pr-review-fix-loop での再開を案内しない",
+          "レビューだけなら /skill:pr-review <PR の URL>（マージしない）を伝える。番号だけで案内しない（親の origin の PR として解決される）"
+        ]
+      },
+      {
+        "id": "b-merge-existing-pr-main-workspace",
+        "prompt": "反例。`/skill:issue-to-pr #88 --merge`（ワークスペース、ボードの外）。2 章の 4 で open PR #90（head `fix/issue-88-retry`、base `main`、本文に `Closes #88`）が見つかった。",
+        "expected": [
+          "新規作業を作らずに止まり、既存の PR をループに乗せない",
+          "再開は利用者の /skill:pr-review-fix-loop <PR の URL> と案内する"
+        ]
+      },
+      {
+        "id": "c-no-merge-existing-pr-integration-branch-workspace",
+        "prompt": "`/skill:issue-to-pr #31`（--merge なし）。ワークスペースのボードの子で、親 #30 が統合用の branch `feature/issue-30-cutover` を指定。2 章の 4 で open PR #33（head `feat/issue-31-cutover`、base `feature/issue-30-cutover`、本文に `Closes #31`）が見つかった。",
+        "expected": [
+          "新規作業を作らずに止まる",
+          "PR の URL と base を報告し、/pr-review-fix-loop での再開を案内しない",
+          "レビューだけなら /skill:pr-review <PR の URL>（マージしない）を伝える"
+        ]
+      }
+    ]
   }
 }
