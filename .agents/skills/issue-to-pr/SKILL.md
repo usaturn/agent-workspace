@@ -123,7 +123,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
      --request "$REQUEST_JSON" --output-dir "$RUN_DIR" [--implement <値>]
    ```
 
-   出力の `verdict` で次を決める。
+   出力の `verdict` で次を決める。どの `verdict` でも、次の依頼を出す前・止まる前に、その依頼の `RUN_DIR` を 5 のとおり片付ける。
 
    | `verdict` | 次の操作 |
    | --- | --- |
@@ -133,8 +133,13 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
    | `rejected`（結果の形の誤り、`outside_changes`、取り込みの前の確認に反した） | 取り込まない。再試行の上限の中で依頼し直すか止まるかを決め、`reasons` と理由を ledger に書く |
    | `failed`（停止を確認できない、期限切れ・認証待ち・起動の失敗、`fallback` が尽きた） | その Task で止まる |
 
-4. **確認とレビュー:** 取り込んだ後、feature worktree で関連テストと静的チェックを実行し、SDD の Task のレビューを行う。指摘の修正も同じ担当に新しい依頼として出す（`revision` は取り込んだ後の HEAD）
-5. **記録と後片付け:** Task ごとに、依頼の回数、`requested_agent`・`actual_agent`・`identity`（runner が観測したモデル）、`elapsed_seconds`、`verdict` を ledger に書いてから、`implement_task.py cleanup --run-dir "$RUN_DIR"` を実行する。停止を確認した試行の worktree の登録を外し（force しない）、何も残らなければ `RUN_DIR` を消す。残したもの（`retained`）の完全パスは最終報告に書く
+4. **確認とレビュー:** 取り込んだ後、feature worktree で関連テストと静的チェックを実行し、SDD の Task のレビューを行う。指摘の修正も同じ担当に新しい依頼として出す（新しい `RUN_DIR`。`revision` は取り込んだ後の HEAD）
+5. **依頼ごとの記録と後片付け:** 依頼し直し（`retry`・`rejected`）も指摘の修正も、それぞれ 1 つの依頼として数える。1 つの依頼の `verdict` を処理し終えるたびに、その依頼の `RUN_DIR` について次の順に行う。依頼し直すときも、前の依頼の `RUN_DIR` を片付けてから新しい依頼を出す（Task の最後にまとめると、止まる経路で前の依頼の runner の worktree の登録が残る）
+   1. ledger に、Task 名と何回目の依頼か、`requested_agent`・`actual_agent`・`identity`（runner が観測したモデル）、`elapsed_seconds`、`verdict`（`accept` を実行したらその結果も）を書く。`cleanup` は `RUN_DIR`（`task.json` とログを含む）を消すので、先に書く
+   2. `implement_task.py cleanup --run-dir "$RUN_DIR"` を実行する。時点は、`importable` は `accept` の後（取り込めなかった場合も）、`no_changes`・`retry`・`rejected` は ledger に書いた直後、止まるとき（`failed`、上限に達した `retry`・`rejected`）は停止の報告の前。停止を確認した試行の worktree の登録を外し（force しない）、何も残らなければ `RUN_DIR` を消す
+   3. 終了コード 1 は、残したもの（`retained`。停止を確認できない試行、`sensitive_paths` のある試行など）があることを示す。それだけでは止まらない。完全パスを ledger に書き、最終報告（止まるときは停止の報告）に含める。force・`rm -rf` で消さない
+
+   `run` が終了コード 2（`status: error`）で終わったときは `task.json` が無く、`cleanup` を使えない。`RUN_DIR` が存在すれば、その完全パスを停止の報告に書く。セッションディレクトリは、すべての依頼の `cleanup` の後に空になったときだけ `rmdir` で消す。中身が残っていれば消さずに完全パスを報告する（`rm -rf` で消すと runner の worktree の登録だけが残り、`implement_task.py run`・`run_roles.py`・`dispatch.py` が起動の前の監査で止まる）
 
 失敗を理由に、このセッションが `self` で実装を引き取らない（agent-runner の「失敗を理由に別のモデルへ暗黙に切り替えない」）。止まった Task の後の Task・最後の全体レビュー・PR には進まない。担当を変えるかは利用者が決める。すべての Task を取り込めたときの最後の全体レビューと PR は、`self` のときと同じ。
 
@@ -180,7 +185,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 
 不正入力（`resolve_issue.py`・`check-options`・`implement_task.py check` の終了コード 2 を含む）、Task の依頼の `failed`、再試行の上限に達した `retry`・`rejected`、route 確認失敗、競合、未完了依存、Issue の明示承認要求、禁止・取り消せない操作、想定外の外部送信、必要なツール/API の失敗、解消できない検証失敗、ループの停止・エラーでは停止する。停止条件は「途中で止めずに」の例外であり、省略・成功扱い・別 repo への切替で回避しない。
 
-**理由 / 現在の状態 / 実施済み検証と終了コード / 存在する worktree・branch・Spec・Plan・ログ / 次の操作** を報告する。ループで止まったときは、ループの `stage`・`reason`・`next`・run のディレクトリ・残した資源の完全パスも書く。作っていないパスは「未作成」と書く。通常の工程区切り、推奨案の選択、実装方式の選択は停止理由にしない。
+**理由 / 現在の状態 / 実施済み検証と終了コード / 存在する worktree・branch・Spec・Plan・ログ / 次の操作** を報告する。Task を runner の担当に依頼した run では、`cleanup` が残したもの（`retained`）と、`cleanup` を使えなかった `RUN_DIR` の完全パスも書く。ループで止まったときは、ループの `stage`・`reason`・`next`・run のディレクトリ・残した資源の完全パスも書く。作っていないパスは「未作成」と書く。通常の工程区切り、推奨案の選択、実装方式の選択は停止理由にしない。
 
 ## ランタイムごとの違い
 

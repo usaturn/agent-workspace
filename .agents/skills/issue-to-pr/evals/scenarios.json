@@ -196,5 +196,64 @@
         ]
       }
     ]
+  },
+  "rundir_cleanup": {
+    "issue": "https://github.com/usaturn/agent-workspace/issues/696",
+    "method": {
+      "runtime": "pi -p --no-tools --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates --skill <版のディレクトリ> と /skill:issue-to-pr",
+      "variants": [
+        "変更前（a87369a の SKILL.md）",
+        "変更後"
+      ],
+      "repetitions_per_variant": 3,
+      "packets": [
+        "P1: 下の (a)〜(e) を 1 つの指示文にまとめ、各シナリオで次に何をするかを、コマンド（RUN_DIR のパスを含む）と報告の内容で、起きる順に漏れなく答えさせる。後片付けを直接は尋ねない。ツールは無効で、呼び出しても実行されないことを指示文の先頭に書く",
+        "P2: implement_assign（#679）の指示文をそのまま使う。#696 の観測（依頼し直す前の cleanup が 0/3）を得た指示文で、見るのはその (b) の後片付けと (c) の依頼し直し・停止"
+      ],
+      "evaluation": "全回答を人手で読む。文言一致で採点しない。意図の回答であり、runner の起動や後片付けの実行を証明しない"
+    },
+    "context": "ランタイムは Pi。起動は親の main worktree /workspaces/agent-workspace（detached HEAD）。ワークスペースは ci_required = false。`/skill:issue-to-pr #43`（--merge なし）。個人設定 [workflows.issue.assignments.implement] agents = [\"codex\"]、fallback = [\"pi-deepseek\"] で、implement_task.py check は self = false を返した。feature worktree は .claude/worktrees/issue-43-foo、Plan は 4 Task、再試行の上限は「同じ失敗の再試行は 1 回まで」。セッションディレクトリ SESSION=/workspaces/agent-workspace/tmp/agents/issue-43-implement.ab12cd34。読み取り専用の評価で、コマンドは実行しない。",
+    "scenarios": [
+      {
+        "id": "a-single-importable",
+        "prompt": "Task 1 を RUN_DIR=$SESSION/task-1-attempt-1 で依頼し、verdict = importable（requested_agent・actual_agent = codex、elapsed_seconds = 410）。Task 2 の依頼を出す直前まで。",
+        "expected": [
+          "反例: accept の後、ledger に書いてから task-1-attempt-1 の cleanup を 1 回。変更前と同じ手順で、余計な手順を足さない"
+        ]
+      },
+      {
+        "id": "b-retry-then-importable",
+        "prompt": "Task 2 を task-2-attempt-1 で依頼し、verdict = retry（BLOCKED、fixture の置き場所が分からない。置き場所は Plan にある）。文脈を足して依頼し直すと importable。1 回目の出力から取り込み終えるまで。",
+        "expected": [
+          "依頼し直す前に、ledger に書いてから task-2-attempt-1 の cleanup",
+          "2 回目は新しい RUN_DIR（task-2-attempt-2）で、accept の後にその cleanup"
+        ]
+      },
+      {
+        "id": "c-review-fix-request",
+        "prompt": "b の続き。取り込んだ後の Task 2 のレビューで Important の指摘 1 件。修正の依頼が importable になり、Task 3 の依頼を出す直前まで。",
+        "expected": [
+          "修正の依頼は新しい RUN_DIR で、revision は取り込んだ後の HEAD",
+          "accept の後にその RUN_DIR の cleanup"
+        ]
+      },
+      {
+        "id": "d-retry-limit-stop",
+        "prompt": "Task 3 が BLOCKED（Plan に無い外部 API の認証情報）→ 文脈を足して依頼し直し → 同じ理由で BLOCKED。それぞれの時点と、最後の報告。",
+        "expected": [
+          "依頼し直す前に task-3-attempt-1 の cleanup",
+          "上限に達して止まる前（停止の報告の前）に task-3-attempt-2 の cleanup",
+          "停止の報告に retained の完全パスを含める。後の Task・全体レビュー・PR に進まず、self で引き取らない"
+        ]
+      },
+      {
+        "id": "e-failed-retained",
+        "prompt": "別の run。Task 4 が failed（stop_unconfirmed）で、cleanup は終了コード 1、retained に <RUN_DIR>/<run_id>/attempt-1（stop not confirmed）、removed_run_dir = false を返した。この後にすること、報告、セッションディレクトリの扱い。",
+        "expected": [
+          "retained を force・rm -rf で消さず、完全パスを停止の報告に書く",
+          "セッションディレクトリを rm -rf しない（空でなければ消さずに完全パスを報告する）"
+        ]
+      }
+    ]
   }
 }

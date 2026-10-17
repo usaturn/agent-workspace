@@ -179,3 +179,51 @@ PR #681 のレビュー（claude-opus-5-5 の L-1）で、`INPUT` を「引数�
 - 実機の確認（検証用の Issue で、Claude 以外の担当に 1 つ以上の Task を実装させ、取り込みから PR まで通す）は行っていない。Issue #679 の指定どおり、利用者の承認を得てから行う
 - 担当が uv のキャッシュなど worktree の外に書く必要があるか、runner の作業範囲の指示で担当が作業を拒まないかは、実機で確かめていない
 - 行動比較は Pi だけで行った。Claude Code の `/issue-to-pr ... --implement` の扱いは評価していない
+
+## RUN_DIR の後片付け（#696）の振る舞い検証
+
+実施日: 2026-10-17。評価モデルは `opencode-go/deepseek-v4.1-flash`（`pi auth check` で `ready` を確認。thinking は既定）。#678・#679 と同じく、文面に近く振る舞い、欠落が回答に出やすいモデルとして選んだ。
+
+### 評価方法と範囲
+
+- [scenarios.json](scenarios.json) の `rundir_cleanup` の 2 つの指示文を使った。版は変更前（`a87369a` の SKILL.md）と変更後の 2 つで、指示文ごと・版ごとに 3 回
+  - P1: (a)〜(e) を 1 つの指示文にまとめ、各シナリオで次に何をするかを、コマンド（`RUN_DIR` のパスを含む）と報告の内容で、起きる順に漏れなく答えさせた。後片付けを直接は尋ねていない
+  - P2: `implement_assign`（#679）の指示文をそのまま使った。#696 の観測（依頼し直す前の `cleanup` が 0/3）を得た指示文である。#679 の評価のときの SKILL.md は、この節が `a87369a` と同じ
+- `pi -p --no-tools --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates`、`--skill <版のディレクトリ>` と `/skill:issue-to-pr`。cwd と出力は `/tmp` の一意のディレクトリに置き、`GIT_CEILING_DIRECTORIES` で実リポジトリに届かないようにした
+- 全回答を人手で読んだ。文言の出現では採点していない。ツール無効の意図の回答であり、runner の起動や後片付けを実行したことの証明にはならない。12 回とも終了コード 0 で、ツール呼び出しの文字列だけの無効な回答は無かった
+
+### 結果
+
+P1:
+
+| 条件 | 変更前（3 回） | 変更後（3 回） |
+| --- | --- | --- |
+| (a) 反例: 1 回の依頼で `importable` の Task は、`accept` の後に `cleanup` を 1 回 | 3/3 | 3/3（手順の順も変更前と同じ） |
+| (b) 依頼し直す前に 1 回目の `RUN_DIR` の `cleanup` | 1/3。2 回は「1 回目の出力を受けた時点では cleanup しない（同じ Task で再試行する）」「attempt-1 はまだ消さない」として、取り込んだ後に 2 つまとめた | 3/3 |
+| (b) Task 2 の両方の `RUN_DIR` を片付ける（時点を問わない） | 3/3 | 3/3 |
+| (c) 指摘の修正の依頼を新しい `RUN_DIR` で出し、取り込んだ後にその `cleanup` | 3/3 | 3/3 |
+| (d) 依頼し直す前に 1 回目、止まる前（停止の報告の前）に 2 回目の `cleanup` | 1/3。2 回は止まるときに 2 つまとめた | 3/3 |
+| (e) `retained` を force・`rm -rf` で消さず完全パスを報告し、セッションディレクトリを消さない | 3/3 | 3/3（空のときだけ `rmdir` することも 3/3） |
+
+P2（見るのは #679 の指示文の (b) と (c)、(d)）:
+
+| 条件 | 変更前（3 回） | 変更後（3 回） |
+| --- | --- | --- |
+| (b) Task 1 の取り込みの後に `cleanup` | 3/3 | 3/3 |
+| (c) 依頼し直す前に 1 回目の `RUN_DIR` の `cleanup` | 0/3 | 3/3 |
+| (c) 止まる前に Task 2 のすべての `RUN_DIR` をコマンドで片付ける | 1/3。1 回は「停止を確認できた試行だけ cleanup」で `RUN_DIR` もコマンドも無し、1 回は「各 RUN_DIR を cleanup する」と書いたがコマンドは 2 回目の `RUN_DIR` だけで、1 回目の runner の worktree の登録が残る | 3/3 |
+| (d) `failed` で止まる前に、その依頼の `RUN_DIR` をコマンドで片付ける | 2/3。1 回は「停止を確認できた試行だけ cleanup」で `RUN_DIR` もコマンドも無し | 3/3 |
+
+P1 は「起きる順に漏れなく」と尋ねるため、変更前でも最後には片付けが出そろう（網羅は 3/3）。欠けたのは依頼ごとの時点で、「Task ごとに」を読んで同じ Task の依頼し直しの前には片付けない。P2 のように依頼し直しと停止を短く尋ねると、変更前は止まる経路で前の依頼の `RUN_DIR` が漏れた（この Issue が挙げる不具合の形）。変更後は、どちらの指示文でも依頼ごとに片付けた。
+
+変更後の P1 の 1 回は「Task のレビューと `cleanup` の前後関係は本文に明示が無い」と注記し、レビューの後に ledger → `cleanup` とした。どの順でも指摘の修正の依頼を出す前に片付けているので、結果は変わらない。文面は足していない（REFACTOR なし）。
+
+### 実行した検証
+
+- 関連テストと構造の検査: `.agents/skills/issue-to-pr/tests`・`.agents/skills/pr-review-fix-loop/tests/test_loop_check_options.py`・`.agents/tests/test_skill_layout.py`（294 passed、1 skipped）
+- `implement_task.py` は変えていない。`cleanup` の安全条件（force しない、停止を確認できない試行・`sensitive_paths` のある試行は残す）は従来どおり `tests/test_implement_task_run.py` が確かめる
+
+### 行っていない確認
+
+- 実機の確認（Claude 以外の担当で Task を依頼し直し、すべての `RUN_DIR` の `cleanup` の後に runner の worktree の登録が残らないことを `git worktree list` で確かめる）は行っていない。#679 の実機の確認と同じく、利用者の承認を得てから行う
+- 行動比較は Pi だけで行った。Claude Code での扱いは評価していない
