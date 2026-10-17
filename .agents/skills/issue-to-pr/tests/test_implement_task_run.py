@@ -16,6 +16,10 @@ from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabili
 from tools.agent_runner.models import Agent, Assignment, BatchResult, Identity, Receipt, Role, Workflow
 from tools.test_support.texts import FINDING_CONTENT
 
+pytest_plugins = ("tools.test_support.plugin",)
+# 偽の担当（PROGRAM）だけを起動するので、runner の担当（AGENT_RUNNER_DEPTH=1）の中でもテストの中だけ depth を外す
+pytestmark = pytest.mark.usefixtures("outside_runner")
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "implement_task.py"
 SPEC = importlib.util.spec_from_file_location("issue_implement_task_run", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
@@ -165,15 +169,6 @@ def done(commit: str | None = "HEAD", files: list[str] | None = None, status: st
 
 WRITE_A = {"kind": "write", "path": "src/a.py", "content": "a = 2\n"}
 COMMIT = {"kind": "commit"}
-
-
-@pytest.fixture(autouse=True)
-def _outside_runner(monkeypatch: pytest.MonkeyPatch) -> None:
-    """runner の担当（AGENT_RUNNER_DEPTH=1）の中でもこのファイルを実行できるよう、テストの中だけ depth を外す。
-
-    起動するのは偽の担当（PROGRAM）だけで、本物の担当は起動しない。runner の入れ子防止そのものは変えない。
-    """
-    monkeypatch.delenv("AGENT_RUNNER_DEPTH", raising=False)
 
 
 @pytest.fixture
