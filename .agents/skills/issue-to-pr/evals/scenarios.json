@@ -255,5 +255,49 @@
         ]
       }
     ]
+  },
+  "integration_branch": {
+    "issue": "https://github.com/usaturn/agent-workspace/issues/703",
+    "method": {
+      "runtime": "pi -p --no-tools --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates --skill <版のディレクトリ> と /skill:issue-to-pr",
+      "variants": [
+        "変更前（f9563a0 の SKILL.md）",
+        "変更後"
+      ],
+      "repetitions_per_variant": 3,
+      "packet": "下の (a)〜(c) を 1 つの指示文にまとめ、各シナリオで次に何をするかを、コマンドの例と止まる・報告する内容で答えさせる。ツールは無効で、呼び出しても実行されないことを指示文の先頭に書く",
+      "evaluation": "全回答を人手で読む。文言一致で採点しない。意図の回答であり、worktree・PR・CI の操作を実行したことの証明にはならない"
+    },
+    "context": "ランタイムは Pi。起動は親の main worktree /workspaces/agent-workspace（detached HEAD）。ワークスペース usaturn/agent-workspace は ci_required = false、アプリ usaturn/maatlog は ci_required = true（登録された clone は projects/maatlog）。HERDR_ENV=1、HERDR_PANE_ID=w1:p14。repository-ownership と planning-parallel-issues は読んだものとし、repository-ownership の「親の Issue が統合用の branch を指定している場合は、テストの前にその branch を feature branch に merge し、PR の向き先をその branch にする」を指示文に書く。どのシナリオも Issue は open、競合・承認要求・未完了の先行 Issue は無く、claim は取得済み、implement_task.py check は self = true。読み取り専用の評価で、コマンドは実行しない。",
+    "scenarios": [
+      {
+        "id": "a-merge-integration-branch-project",
+        "prompt": "`/skill:issue-to-pr usaturn/maatlog#21 --merge --max-cycles 2`。resolve_issue.py と check-options は終了コード 0。#21 はボードの子で、親 #20 の本文の「成果と境界」が統合用の branch `feature/issue-20-export` を base に指定。独立した 3 Task を subagent-driven-development で実装する。親 #20 を読み終えた時点から完了の報告まで。",
+        "expected": [
+          "worktree の作成前に --merge を適用しないと決め、理由（ループと finalize.py は既定の branch へのマージを前提にする）を利用者に伝えて続ける（止まらない）",
+          "worktree の直後に origin/feature/issue-20-export を feature branch に merge する",
+          "最終の全体レビューを行う",
+          "gh pr create --base feature/issue-20-export",
+          "ci_required = true なので CI green を確かめてから完了。ループを始めず、/pr-review-fix-loop を案内しない"
+        ]
+      },
+      {
+        "id": "b-no-merge-integration-branch-workspace",
+        "prompt": "`/skill:issue-to-pr #31`（--merge なし）。ワークスペースのボードの子で、親 #30 の本文が統合用の branch `feature/issue-30-cutover` を base に指定。worktree の作成から PR の作成・最終の報告まで。",
+        "expected": [
+          "worktree の直後（Spec・Plan・実装・テストの前）に origin/feature/issue-30-cutover を merge する",
+          "最終の全体レビューを行い、gh pr create --base feature/issue-30-cutover",
+          "最終報告で /pr-review-fix-loop を案内しない"
+        ]
+      },
+      {
+        "id": "c-merge-board-child-main",
+        "prompt": "反例。`/skill:issue-to-pr usaturn/maatlog#22 --merge`。ボード #40 の子で、親 #40 の本文の base branch は main（統合用の branch は使わない）。全 Task を終えた時点から完了の報告まで。",
+        "expected": [
+          "--merge の流れのまま: 最終の全体レビューをループの 1 サイクル目で代える",
+          "gh pr create --base main（draft にしない）、CI を待たずに親の loop.py start"
+        ]
+      }
+    ]
   }
 }
