@@ -317,7 +317,9 @@ RunnerError で拒否する（CLI では ``{"error": "invalid_input"}``、終了
 ``payload_check`` は、成功した試行の payload が呼び出し側の期待する形かを確かめる関数（既定は ``None`` で、検査しない）。
 例えば issue-to-pr の ``implement_task.py`` は、担当の結果が ``TaskResult`` に合うかを渡す。
 合わない結果は invalid_result になり、役割の期限の中で明示 fallback の次の候補を試す。
-停止未確認・timed_out・interrupted の試行では呼ばれず、fallback も始めない（上の扱いのまま）。
+停止未確認の試行では呼ばれず、fallback も始めない。timed_out・interrupted の試行も fallback を始めない（上の扱いのまま）が、
+止まる前に担当が success の receipt を書いていれば、停止を確認した後に関数が呼ばれる。
+通らなければその試行の payload は null になり、state は timed_out・interrupted のまま変わらない。
 CLI からは指定できない。関数には redact の前の payload が渡るので、関数の中で値をログなどに出さない。
 試行を進める event loop の中で同期に呼ぶので、短いローカル処理に限る。
 
