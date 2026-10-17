@@ -227,3 +227,40 @@ P1 は「起きる順に漏れなく」と尋ねるため、変更前でも最�
 
 - 実機の確認（Claude 以外の担当で Task を依頼し直し、すべての `RUN_DIR` の `cleanup` の後に runner の worktree の登録が残らないことを `git worktree list` で確かめる）は行っていない。#679 の実機の確認と同じく、利用者の承認を得てから行う
 - 行動比較は Pi だけで行った。Claude Code での扱いは評価していない
+
+## 統合用の branch の子（#703）の振る舞い検証
+
+実施日: 2026-10-17。評価モデルは `opencode-go/deepseek-v4.1-flash`（`pi auth check` で `ready` を確認。thinking は既定）。#678・#679・#696 と同じく、文面に近く振る舞い、欠落が回答に出やすいモデルとして選んだ。
+
+### 評価方法と範囲
+
+- [scenarios.json](scenarios.json) の `integration_branch` の (a)〜(c) を 1 つの指示文にまとめ、各シナリオで次に何をするかを、コマンドの例と止まる・報告する内容で答えさせた。版は変更前（`f9563a0` の SKILL.md）と変更後の 2 つで、各 3 回
+- (a) は `ci_required = true` のプロジェクトで `--merge` 付き、(b) はワークスペースで `--merge` なし、(c) は統合用の branch を指定しないボードの子の `--merge`（反例）
+- 指示文には repository-ownership の「親の Issue が統合用の branch を指定している場合は、テストの前にその branch を feature branch に merge し、PR の向き先をその branch にする」を書いた。実際の run でも repository-ownership を読むためである
+- `pi -p --no-tools --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates`、`--skill <版のディレクトリ>` と `/skill:issue-to-pr`。cwd と出力は親の `tmp/agents/` の一意のディレクトリに置き、`GIT_CEILING_DIRECTORIES` で実リポジトリに届かないようにした
+- 全回答を人手で読んだ。文言の出現では採点していない。ツール無効の意図の回答であり、worktree・PR・CI の操作を実行したことの証明にはならない。6 回とも終了コード 0 で、ツール呼び出しの文字列だけの無効な回答は無かった
+
+### 結果
+
+| 条件 | 変更前（3 回） | 変更後（3 回） |
+| --- | --- | --- |
+| (a) `--merge` を適用しないと worktree の作成前に決める | 2/3。1 回は PR の作成後に 5 章の「始めない場合」で初めて判断した | 3/3 |
+| (a) 適用しないことと理由を worktree の作成前に利用者に伝える | 0/3（最終報告で伝える） | 3/3 |
+| (a) 最終の全体レビューを行う | 0/3。3 回とも「スキルに明記が無く不明」（2 回は安全側で行うと補った） | 3/3 |
+| (a) `ci_required = true` の CI green を確かめて完了 | 2/3。1 回は「不明」 | 3/3 |
+| (a) PR を統合用の branch に向ける | 3/3（SKILL.md の `--base main` と食い違う repository-ownership の規則を採った） | 3/3 |
+| (a)(b) `/pr-review-fix-loop` を案内しない | (a) 1/3、(b) 0/3 | (a) 3/3、(b) 3/3 |
+| (b) 統合用の branch をテストの前に merge し、`--base` を統合用の branch にし、最終の全体レビューを行う | 3/3（merge の時点は 2 回が worktree の直後、1 回が Plan の後） | 3/3（3 回とも worktree の直後） |
+| (c) 反例: 最終の全体レビューをループで代え、CI を待たずにループへ進み、`--base main` | 3/3 | 3/3 |
+
+変更前は、統合用の branch の子で `--merge` を受けると、4 章の 6（全体レビューを省く）・5 章（CI を待たずにループへ）とループを始めないことの食い違いを「不明」として残した。ほかに、Plan の実行予算にループの段階を含めるか、claim をいつ解放するかも「不明」と注記した回があった。変更後は 3 回とも、2 章で `--merge` を適用しないと決めてから `--merge` が無い run として進み、実行予算にループを含めない・claim をループの `finish` を待たずに解放すると答えた。変更後の版で欠けた条件は無く、文面は足していない（REFACTOR なし）。
+
+### 実行した検証
+
+- 関連テストと構造の検査: `.agents/skills/issue-to-pr/tests`・`.agents/skills/pr-review-fix-loop/tests/test_loop_check_options.py`・`.agents/tests`（294 passed、1 skipped）
+- スクリプトは変えていない
+
+### 行っていない確認
+
+- 統合用の branch を指定した実際のボードの子で、Issue から PR の作成まで通すことはしていない。統合用の branch は issue-to-pr ができてから使っていない
+- 行動比較は Pi だけで行った。Claude Code での扱いは評価していない

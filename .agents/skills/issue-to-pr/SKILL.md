@@ -26,7 +26,8 @@ argument-hint: "<Issue> [--implement AGENT] [--merge [--max-cycles N] [--hold-ac
 
 - 有効なのは、**利用者のメッセージ（スラッシュコマンドの引数を含む）に `--merge` という語が書かれているときだけ**。自然文の「マージまで」「マージして」は `--merge` として扱わない。モデルが自分でこのスキルを選んだ run で、`--merge` を補わない。
 - ループ用オプション（`--max-cycles`・`--hold-action`・`--assign`・`--template`・`--config`）は、pr-review-fix-loop の `start` と名前・値・意味が同じで、`--merge` と一緒のときだけ受け付ける。**利用者が書いたものだけを、書いた順に渡す。**既定値を足さない（ループの既定はサイクルの上限 3、Hold は `skip`、レビュアーは agent-runner の設定どおり）。
-- `--merge` が無い run は、PR の作成（`ci_required = true` の登録先は CI green の確認）で終わる。ループもマージもしない。最終報告で、`/pr-review-fix-loop <PR>`（Pi は `/skill:pr-review-fix-loop <PR>`）で続けられることを 1 行で伝える。尋ねて止まらない。
+- 統合用の branch に向けるボードの子では、`--merge` を適用しない。worktree の作成前に 2 章の 5 で決めて利用者に伝え、`--merge` が無い run として続ける。以降の「`--merge` のとき」は、この run を含まない。
+- `--merge` が無い run は、PR の作成（`ci_required = true` の登録先は CI green の確認）で終わる。ループもマージもしない。最終報告で、`/pr-review-fix-loop <PR>`（Pi は `/skill:pr-review-fix-loop <PR>`）で続けられることを 1 行で伝える。尋ねて止まらない。統合用の branch に向けた PR では、この案内をしない（ループと `finalize.py` は既定の branch へのマージを前提にする）。
 
 ### `--implement`
 
@@ -72,7 +73,9 @@ Plan の Task を実装する担当は、agent-runner の `workflows.issue` の 
    - 対象 repository の既存 worktree、ローカル・remote branch（`issue-N` は番号の境界で照合し、N=58 と N=580 を混同しない）
    - 未完了の先行 Issue・必要な未マージ PR
    worktree 作成直前と、編集・push・PR 作成前に最新の Issue 状態と競合を再確認する。新規競合や closed 化があれば停止し、自分がこの run で作った worktree/branch と他者の作業を区別する。
-5. `<!-- planning-parallel-issues board:... -->` がある子は **`planning-parallel-issues` 必須**。claim・先行条件・成果公開・所有権の再確認・解放はそちらに従う。このスキルにプロトコルを写さない。親からの子の選択は担当外。`--merge` のときの claim の解放の時点と統合用の branch は 5 章。
+5. `<!-- planning-parallel-issues board:... -->` がある子は **`planning-parallel-issues` 必須**。claim・先行条件・成果公開・所有権の再確認・解放はそちらに従う。このスキルにプロトコルを写さない。親からの子の選択は担当外。`--merge` のときの claim の解放の時点は 5 章。
+   - **PR の向き先（`BASE`）:** 親 Issue（本文・コメント）か子の handoff が統合用の branch を base に指定していれば、その branch を `BASE` とする。指定が `main` の子、統合用の branch を指定していない子、ボードの外の Issue は、`BASE` を `main` とする。
+   - **統合用の branch と `--merge`:** `BASE` が統合用の branch で `--merge` があれば、この時点で `--merge` を適用しないと決め、理由（ループと `finalize.py` は既定の branch へのマージと Issue の close を前提にする）を利用者に伝えて続ける。止まって入力し直しを求めない。以降、この run は `--merge` が無い run として扱う。ループ用オプションは使わず、最終の全体レビューを行い（4 章の 6）、`ci_required = true` の登録先は CI green を確かめて PR の作成で終える（5 章）。
 
 `gh issue/pr` には毎回 `--repo "$REPO"` を付ける。`gh api` は `--repo` を受け付けないため、`repos/<owner>/<repo>/...` の完全な endpoint で対象を固定し、一覧は `--paginate` で取得する。helper は入力検証のみで、競合・承認・claim の確認済み証拠にはならない。
 
@@ -88,6 +91,8 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 現在 pane が特定できない・rename が失敗した場合は、別 pane を推測せず停止する。
 
 **必須:** `superpowers:using-git-worktrees` と `repository-ownership` に従い、status・worktree 一覧・ignore を確認して、**対象 repository の最新 `origin/main`** から新しい worktree を作る。名前は `issue-N-<要約>`、branch は `feat/issue-N-<要約>` または `fix/issue-N-<要約>`。URL と #番号で作成方法を分けない。プロジェクトの worktree も親の ignored `.claude/worktrees/` に配置し、登録された clone の中に作らない。親の detached HEAD 直下では編集しない。
+
+`BASE`（2 章の 5）が統合用の branch なら、worktree を作った直後（Spec・Plan・実装・テストの前）に、対象 repository で `git fetch origin <BASE>` を実行し、`origin/<BASE>` を feature branch に merge する（repository-ownership の「ワークスペースの振り分け先」の規則。プロジェクトでも同じ）。
 
 ## 4. 推奨案 → Spec → Plan → 実装
 
@@ -150,7 +155,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
   - 公開: 差分全体に合う最も重い `./scripts/ci/verify.sh <full|quick|static>`
 - `--merge` のときは、commit してから正式な入口で検証し、検証した HEAD、そのときの `git status --porcelain` が空だったこと、終了コード、ログの完全パス（親の `tmp/agents/` に置く）を記録する。ループで再利用する条件になる。
 - 長時間の検証・子・CI は `monitoring-long-tasks` 必須。同期の終了を待ち、終了コードと実ログを確認する。
-- worktree で明示パスのみ stage、commit、push、`gh pr create --repo "$REPO" --base main`。既存 PR が見つかったら重複作成しない。`--merge` のときは draft にしない（`finalize.py` は draft を拒否する）。
+- worktree で明示パスのみ stage、commit、push、`gh pr create --repo "$REPO" --base "$BASE"`（`BASE` は 2 章の 5 で決めた向き先。既定は `main`）。既存 PR が見つかったら重複作成しない。`--merge` のときは draft にしない（`finalize.py` は draft を拒否する）。
 - PR 本文: 同 repo の `Closes #N`、変更概要、**Spec の決定と理由、実行方式と理由**、実行した検証・結果、作業時間と主要 Task 別内訳。Plan の実装の担当が `self` 以外なら、割り当て（設定・`--implement`）、runner が観測した agent・モデル、Task ごとの依頼の回数と所要時間も書く。未実行の確認を成功と書かない。
 - `ci_required = true` の登録先は **CI green を確認してから完了**。`--merge` のときは PR の作成後に CI を待たず、ループに進む（マージの前に `finalize.py` が CI green を確かめ、実行中なら `wait_for: ci` で待つ）。`ci_required = false` の CI 免除をほかの登録先に適用しない。`--merge` のときの `finalize.py` によるマージを除き、マージ・タグ・リリース・デプロイ・プロビジョニングは行わない。admin マージ・auto-merge・force push・branch の削除はどの場合も行わない。
 - ボード子の成果公開・claim 解放は `planning-parallel-issues` に従う。自身の所有物だけを扱う。`--merge` のときは、claim をループの `finish` の後、その結果を状況コメントに書いてから解放する。
@@ -158,7 +163,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 
 ### `--merge` のとき: PR の作成後のループ
 
-1. **始めない場合:** ボードの子が統合用の branch を base に指定しているときは、ループを始めない（`finalize.py` が閉じる Issue は既定 branch へのマージが前提）。PR の作成までで止め、`--merge` を適用しなかった理由を報告する。
+1. **始めない場合:** 2 章の 5 で `--merge` を適用しないと決めた run（統合用の branch の子）は、ループを始めない。この節を使わず、`--merge` が無い run と同じく PR の作成で終える。ここで改めて判断しない。
 2. Herdr のタスクを変える: `herdr-agent-task set "PR #$PR_NUMBER レビュー・マージ"`。ペインの名前は `start` が `PR#<番号>` に変えるので、自分で rename しない。
 3. **親の main worktree の** `.agents/skills/pr-review-fix-loop/SKILL.md` をファイルとして読む。このセッションが司令塔である。
 4. **親の main worktree の** `loop.py` で `start` を実行する。feature worktree の `loop.py` は使わない（`loop.py` は置き場所から `tool_root` を決め、レビュアーはそこのスキルを読む。PR で変更中のスキルでレビューさせない）。
