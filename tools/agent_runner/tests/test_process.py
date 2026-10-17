@@ -319,8 +319,9 @@ def test_already_cancelled_does_not_spawn(tmp_path: Path) -> None:
 def alive(pid: int) -> bool:
     try:
         # Zombies cannot execute or mutate retained workspaces.
+        # A pid reaped between open and read fails with ESRCH instead.
         state = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()[0]
-    except FileNotFoundError:
+    except FileNotFoundError, ProcessLookupError:
         return False
     return state not in (b"Z", b"X")
 
