@@ -96,7 +96,7 @@
 - 対象リポジトリ（上記の分担を参照）の `origin/main` 向けの変更は、最新の `origin/main` から feature branch の worktree を作り、PR で取り込む。`main` へ commit しない
 - ユーザの指示なしに commit しない。ただし `.claude/worktrees/` または `/tmp/` 配下の worktree branch では commit と PR 作成を許可する
 - `superpowers:executing-plans` または `superpowers:subagent-driven-development` で更新するときは、worktree で commit し、PR まで作成する
-- `projects.toml` で `ci_required = false` の登録先（ワークスペース自身）は、料金の問題で CI を停止しているため CI の確認は不要。それ以外の登録先の PR は、公開 CI の green を省略しない（`version-export` の CI green ゲートを含む）
+- `projects.toml` で `ci_required = false` の登録先は CI の確認が不要。ワークスペース自身は料金の問題で CI を停止している。nova-parser は公開 CI がまだ無いための暫定の扱いで、PR は登録の `verify` と `.agents/projects/nova-parser.md` の公開前の秘密検査の成功で判断し、CI ができたら #736 で `ci_required = true` に戻す。それ以外の登録先の PR は、公開 CI の green を省略しない（`version-export` の CI green ゲートを含む）
 - デプロイとプロビジョニングは人間が行う。例外として、`projects.toml` で `release = true` の登録先を `version-export` でリリースする場合に限り、そのリポジトリとワークスペースでの PR マージ、そのリポジトリへの push・`v*` タグ push・GitHub Release 作成を許可する
 
 ## 開発と検証
