@@ -18,6 +18,7 @@ from tools.test_support.repos import Workspace, create_owned_worktree, create_wo
 
 ROOT = Path(__file__).resolve().parents[4]
 SKILL = ROOT / ".agents/skills/repository-ownership/SKILL.md"
+BLOG_RULES = ROOT / ".agents/projects/blog.md"
 
 
 def block(marker: str = "route check") -> str:
@@ -331,6 +332,38 @@ def test_pre_push_scan_stops_when_git_log_writes_to_stderr(workspace: Workspace,
     result = run(workspace, working, "scan_before_push wabun-rst-ulint", env)
     assert result.returncode != 0
     assert result.stdout.strip() == ""
+    assert token not in result.stderr
+
+
+def blog_scan_block() -> str:
+    match = re.search(r"```bash\n(# blog の公開前の秘密検査.*?)\n```", BLOG_RULES.read_text(), re.DOTALL)
+    assert match is not None
+    return match.group(1)
+
+
+# blog-site has no .gitleaks.toml, so its own function scans with the default rules through scan_commit_range.
+@pytest.mark.parametrize("case", ["clean", "secret-behind-attributes"])
+def test_blog_pre_push_scan_uses_the_shared_range_scan(tmp_path: Path, case: str) -> None:
+    workspace = create_workspace(tmp_path / "repos", projects=("blog",))
+    working = create_owned_worktree(workspace.projects["blog"].path, tmp_path / "working")
+    token = secret_like_token()
+    if case == "clean":
+        (working / "app.txt").write_text('line = "no secret"\n')
+        git(working, "add", "app.txt")
+    else:
+        (working / ".gitattributes").write_text("secret.txt -diff\n")
+        (working / "secret.txt").write_text(f'token = "{token}"\n')
+        git(working, "add", ".gitattributes", "secret.txt")
+    git(working, "commit", "-m", case)
+    result = run(workspace, working, f"{blog_scan_block()}\nscan_before_push_blog", real_gitleaks_env(None))
+    if case == "clean":
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == git(working, "rev-parse", "HEAD")
+        return
+    assert result.returncode != 0
+    assert result.stdout.strip() == ""
+    found = re.search(r"leaks found: (\d+)", result.stderr)
+    assert found is not None and int(found.group(1)) >= 1, result.stderr
     assert token not in result.stderr
 
 

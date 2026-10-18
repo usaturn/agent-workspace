@@ -58,7 +58,7 @@ npx wrangler pages dev _build/html
 
 ## 公開前の秘密検査
 
-blog-site には `.gitleaks.toml` が無いので、repository-ownership の `scan_before_push`（base の `.gitleaks.toml` を使う）は使えない。代わりに、同じ安全条件で gitleaks の既定の規則を使う次の関数を、commit 後・push 前に実行する。repository-ownership の関数（`assert_working_root` など）と `TOOL_ROOT` を同じ Bash 呼び出しで定義してから使う。
+blog-site には `.gitleaks.toml` が無いので、repository-ownership の `scan_before_push`（base の `.gitleaks.toml` を使う）は使えない。代わりに、同じ安全条件で gitleaks の既定の規則を使う次の関数を、commit 後・push 前に実行する。repository-ownership の関数（`assert_working_root`・`scan_commit_range` など）と `TOOL_ROOT` を同じ Bash 呼び出しで定義してから使う。差分は `scan_commit_range` が作るので、git の属性・設定で差分を省かず、git log が失敗するか stderr に出力したら止まる扱いは `scan_before_push` と同じである。
 
 ```bash
 # blog の公開前の秘密検査。成功時だけ検査済み commit SHA を出す
@@ -79,13 +79,8 @@ scan_before_push_blog() (
         return 1
     fi
     scanned_sha="$(git rev-parse --verify HEAD)" || return 1
-    scan_dir="$(mktemp -d)" || return 1
-    trap 'rm -rf -- "${scan_dir:?}"' EXIT
-    printf '' > "$scan_dir/ignore" || return 1
-    # マージ commit も各親との差分として検査する。-m は利用者の log.diffMerges に従い、off や combined 系では Gitleaks が差分を検査できない
-    env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML \
-        gitleaks git --redact --ignore-gitleaks-allow \
-        --gitleaks-ignore-path "$scan_dir/ignore" --log-opts="--diff-merges=separate $base_sha..$scanned_sha" . >&2 || return 1
+    # --config を渡さないので、Gitleaks の既定の規則で検査する
+    scan_commit_range "$base_sha" "$scanned_sha" || return 1
     printf '%s\n' "$scanned_sha"
 )
 ```
