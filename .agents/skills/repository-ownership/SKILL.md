@@ -75,12 +75,35 @@ assert_working_root() {
     fi
 }
 
+# base_sha..scanned_sha の commit を Gitleaks で検査する。3 つ目以降の引数は gitleaks git に渡す
+scan_commit_range() (
+    set -euo pipefail
+    base_sha="$1"
+    scanned_sha="$2"
+    shift 2
+    range_dir="$(mktemp -d)" || return 1
+    trap 'rm -rf -- "${range_dir:?}"' EXIT
+    printf '' > "$range_dir/ignore" || return 1
+    # 属性（-diff・binary・textconv）・core.bigFileThreshold・color.diff で、追加した行が git log の出力から消えないようにする
+    # マージ commit も各親との差分として検査する。-m は利用者の log.diffMerges に従い、off や combined 系では Gitleaks が差分を検査できない
+    log_opts=(--text --no-textconv --no-color --diff-merges=separate "$base_sha..$scanned_sha")
+    # Gitleaks は自分の実行した git log が失敗しても stderr に出力しても、検出なしで 0 を返す。同じ git log を先に実行して確かめる
+    if ! git log -p -U0 "${log_opts[@]}" > /dev/null 2> "$range_dir/git-stderr" || [[ -s "$range_dir/git-stderr" ]]; then
+        cat -- "$range_dir/git-stderr" >&2
+        printf 'repository-ownership: git log failed or wrote to stderr, so Gitleaks would not scan every commit; stop before push\n' >&2
+        return 1
+    fi
+    env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML \
+        gitleaks git --redact --ignore-gitleaks-allow --gitleaks-ignore-path "$range_dir/ignore" "$@" \
+        --log-opts="${log_opts[*]}" . >&2
+)
+
 # base の .gitleaks.toml を CI で使う登録先向け。成功時だけ検査済み commit SHA を出す
 scan_before_push() (
     set -euo pipefail
     assert_working_root "$@" || return 1
     if [[ -e .gitleaksignore || -L .gitleaksignore ]]; then
-        printf 'repository-ownership: .gitleaksignore is not used by the public CI; stop before push\n' >&2
+        printf 'repository-ownership: Gitleaks also reads .gitleaksignore in the scanned tree, which can drop findings; stop before push\n' >&2
         return 1
     fi
     git fetch --no-tags origin main >&2 || return 1
@@ -89,11 +112,7 @@ scan_before_push() (
     scan_dir="$(mktemp -d)" || return 1
     trap 'rm -rf -- "${scan_dir:?}"' EXIT
     git show "$base_sha:.gitleaks.toml" > "$scan_dir/config.toml" || return 1
-    printf '' > "$scan_dir/ignore" || return 1
-    # マージ commit も各親との差分として検査する。-m は利用者の log.diffMerges に従い、off や combined 系では Gitleaks が差分を検査できない
-    env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML \
-        gitleaks git --redact --ignore-gitleaks-allow --config "$scan_dir/config.toml" \
-        --gitleaks-ignore-path "$scan_dir/ignore" --log-opts="--diff-merges=separate $base_sha..$scanned_sha" . >&2 || return 1
+    scan_commit_range "$base_sha" "$scanned_sha" --config "$scan_dir/config.toml" || return 1
     printf '%s\n' "$scanned_sha"
 )
 ```
@@ -119,7 +138,9 @@ scan_before_push() (
 
 - **編集・検証・commit の前:** worktree の root で `assert_working_root <name>` を実行する。登録先・origin・物理 cwd が一致する linked worktree だけを受け付ける。登録された clone、親 main、subdirectory、別のプロジェクトでは止まる。
 
-- **公開前の秘密検査:** プロジェクトの規則が base の `.gitleaks.toml` を使う CI を指定する場合、commit 後・push 前に `scan_before_push <name>` を実行する。導入済みの approved pin の Gitleaks を使い、CI と同じ base 設定で未 push commit を検査する。マージ commit で入った内容（競合の解消や、マージのときに足した変更）も検査する。作業ツリーや環境変数の設定、inline allow コメントで検査を緩めず、`.gitleaksignore` があれば止まる。base 設定が無い登録先はこの関数を流用せず、その規則の検査手順を使う。検出・設定取得・scanner の失敗を成功扱いしない。
+- **公開前の秘密検査:** プロジェクトの規則が base の `.gitleaks.toml` を使う CI を指定する場合、commit 後・push 前に `scan_before_push <name>` を実行する。この検査は公開の前の関門である。push の後に公開 CI が検出しても、push で公開した秘密情報は取り消せない。導入済みの approved pin の Gitleaks を使い、CI と同じ base 設定で未 push commit を検査する。マージ commit で入った内容（競合の解消や、マージのときに足した変更）も検査する。作業ツリーや環境変数の設定、inline allow コメントで検査を緩めず、`.gitleaksignore` があれば止まる。base 設定が無い登録先はこの関数を流用せず、その規則の検査手順（`scan_commit_range` を使う）に従う。検出・設定取得・scanner の失敗を成功扱いしない。
+
+  検査する差分は `scan_commit_range` が作る。git の属性（`-diff`・`binary`・textconv）や `core.bigFileThreshold`・`color.diff` の設定で差分を省かず、バイナリ扱いのファイルも文字として検査するので、公開 CI が検査しないものを検出して止まることがある。git log が失敗するか stderr に何か出力したら止まる（Gitleaks はどちらの場合も検出なしで 0 を返す）。`GIT_TRACE` などの診断の出力や設定の警告でも止まるので、外すか直してからやり直す。commit メッセージだけにある秘密情報は検査しない（公開 CI も同じ）。手順を省く、ローカルの git や Gitleaks を差し替える、といった意図的な回避は防がない。
 
   ```bash
   # repository-ownership scanned push

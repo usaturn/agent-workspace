@@ -18,6 +18,7 @@ from tools.test_support.repos import Workspace, create_owned_worktree, create_wo
 
 ROOT = Path(__file__).resolve().parents[4]
 SKILL = ROOT / ".agents/skills/repository-ownership/SKILL.md"
+BLOG_RULES = ROOT / ".agents/projects/blog.md"
 
 
 def block(marker: str = "route check") -> str:
@@ -256,6 +257,114 @@ def test_pre_push_scan_accepts_merge_without_secret(workspace: Workspace, tmp_pa
     result = run(workspace, working, "scan_before_push wabun-rst-ulint", real_gitleaks_env(None))
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == git(working, "rev-parse", "HEAD")
+
+
+def prepare_secret(workspace: Workspace, tmp_path: Path, token: str, *, attributes: str | None = None) -> Path:
+    """Put the base rules on origin/main and add an unpushed commit with the token in secret.txt."""
+    clone = workspace.projects["wabun-rst-ulint"].path
+    working = create_owned_worktree(clone, tmp_path / "working")
+    (working / ".gitleaks.toml").write_text("[extend]\nuseDefault = true\n")
+    git(working, "add", ".gitleaks.toml")
+    git(working, "commit", "-m", "base rules")
+    git(working, "push", "origin", "HEAD:refs/heads/main")
+    git(working, "fetch", "origin", "main")
+    (working / "secret.txt").write_text(f'token = "{token}"\n')
+    git(working, "add", "secret.txt")
+    if attributes is not None:
+        (working / ".gitattributes").write_text(attributes)
+        git(working, "add", ".gitattributes")
+    git(working, "commit", "-m", "add secret")
+    return working
+
+
+# Each setting drops the added lines from `git log -p` (or makes them unparsable) in the working tree only.
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "committed-attributes",
+        "uncommitted-attributes",
+        "info-attributes",
+        "textconv",
+        "big-file-threshold",
+        "color-diff",
+    ],
+)
+def test_pre_push_scan_detects_secret_despite_local_git_settings(
+    workspace: Workspace, tmp_path: Path, case: str, shell: str
+) -> None:
+    token = secret_like_token()
+    env = real_gitleaks_env(None)
+    working = prepare_secret(
+        workspace, tmp_path, token, attributes="secret.txt -diff\n" if case == "committed-attributes" else None
+    )
+    if case == "uncommitted-attributes":
+        (working / ".gitattributes").write_text("secret.txt binary\n")
+    elif case == "info-attributes":
+        info_attributes = Path(git(working, "rev-parse", "--path-format=absolute", "--git-path", "info/attributes"))
+        info_attributes.parent.mkdir(parents=True, exist_ok=True)
+        info_attributes.write_text("secret.txt -diff\n")
+    elif case == "textconv":
+        (working / ".gitattributes").write_text("secret.txt diff=hide\n")
+        git(working, "config", "diff.hide.textconv", "sh -c 'echo hidden'")
+    elif case == "big-file-threshold":
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.bigFileThreshold", GIT_CONFIG_VALUE_0="1")
+    else:
+        git(working, "config", "color.diff", "always")
+    result = run(workspace, working, "scan_before_push wabun-rst-ulint", env, shell=shell)
+    assert result.returncode != 0
+    assert result.stdout.strip() == ""
+    found = re.search(r"leaks found: (\d+)", result.stderr)
+    assert found is not None and int(found.group(1)) >= 1, result.stderr
+    assert token not in result.stderr
+
+
+# Gitleaks reports no leaks, exit 0, when the git log it runs writes anything to stderr.
+@pytest.mark.parametrize("case", ["trace", "deprecated-config"])
+def test_pre_push_scan_stops_when_git_log_writes_to_stderr(workspace: Workspace, tmp_path: Path, case: str) -> None:
+    token = secret_like_token()
+    env = real_gitleaks_env(None)
+    working = prepare_secret(workspace, tmp_path, token)
+    if case == "trace":
+        env["GIT_TRACE"] = "1"
+    else:
+        git(working, "config", "core.fsyncObjectFiles", "true")
+    result = run(workspace, working, "scan_before_push wabun-rst-ulint", env)
+    assert result.returncode != 0
+    assert result.stdout.strip() == ""
+    assert token not in result.stderr
+
+
+def blog_scan_block() -> str:
+    match = re.search(r"```bash\n(# blog の公開前の秘密検査.*?)\n```", BLOG_RULES.read_text(), re.DOTALL)
+    assert match is not None
+    return match.group(1)
+
+
+# blog-site has no .gitleaks.toml, so its own function scans with the default rules through scan_commit_range.
+@pytest.mark.parametrize("case", ["clean", "secret-behind-attributes"])
+def test_blog_pre_push_scan_uses_the_shared_range_scan(tmp_path: Path, case: str) -> None:
+    workspace = create_workspace(tmp_path / "repos", projects=("blog",))
+    working = create_owned_worktree(workspace.projects["blog"].path, tmp_path / "working")
+    token = secret_like_token()
+    if case == "clean":
+        (working / "app.txt").write_text('line = "no secret"\n')
+        git(working, "add", "app.txt")
+    else:
+        (working / ".gitattributes").write_text("secret.txt -diff\n")
+        (working / "secret.txt").write_text(f'token = "{token}"\n')
+        git(working, "add", ".gitattributes", "secret.txt")
+    git(working, "commit", "-m", case)
+    result = run(workspace, working, f"{blog_scan_block()}\nscan_before_push_blog", real_gitleaks_env(None))
+    if case == "clean":
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == git(working, "rev-parse", "HEAD")
+        return
+    assert result.returncode != 0
+    assert result.stdout.strip() == ""
+    found = re.search(r"leaks found: (\d+)", result.stderr)
+    assert found is not None and int(found.group(1)) >= 1, result.stderr
+    assert token not in result.stderr
 
 
 def prepare_scanned_push(tmp_path: Path) -> tuple[Workspace, Path, dict[str, str]]:
