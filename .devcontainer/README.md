@@ -759,7 +759,7 @@ npm install -g "ctx7@$(sed -n 's/^readonly CTX7_CLI_VERSION="\(.*\)"$/\1/p' .dev
 
 ### Pi の Context7 拡張をプロジェクト単位で止める
 
-`npm:@upstash/context7-pi` は、`~/.pi` を共有するほかのリポジトリのセットアップ（2026-10-18 時点で usaturn/xrift-poc・usaturn/create-reso-world・usaturn/wabun-rst-ulint-poc）が入れ続ける。`pi remove` で消すと、まだ移行していないリポジトリの Pi からも Context7 が外れ、そのリポジトリの次のセットアップでまた入る。このワークスペースでは共有の `~/.pi` を変えず、`.pi/settings.json` の `packages` に次の項目を置いて、プロジェクト単位で読み込みを止める。
+`npm:@upstash/context7-pi` は、`~/.pi` を共有するほかのリポジトリのセットアップ（2026-10-18 時点で usaturn/xrift-poc・usaturn/create-reso-world。運用を終えた usaturn/wabun-rst-ulint-poc も、旧セットアップを再実行すれば入れる）が入れ続ける。`pi remove` で消すと、まだ移行していないリポジトリの Pi からも Context7 が外れ、そのリポジトリの次のセットアップでまた入る。このワークスペースでは共有の `~/.pi` を変えず、`.pi/settings.json` の `packages` に次の項目を置いて、プロジェクト単位で読み込みを止める。
 
 ```json
 {
