@@ -37,7 +37,6 @@ setup = [["uv", "sync", "--locked", "--all-groups"], ["yarn", "install", "--immu
 
 [projects.nova-parser]
 repo = "usaturn/nova-parser"
-# 暫定: 公開リポジトリに uv.lock・scripts/ci/verify.sh・CI ができたら verify・setup・ci_required を差し替える（#736）
-verify = "uvx ruff check src tests && uvx ruff format --check src tests && uv run --all-groups pytest -q --ignore=tests/test_skill_creator_plus_yaml.py"
-ci_required = false
-setup = [["uv", "sync", "--all-groups"]]
+verify = "./scripts/ci/verify.sh"
+ci_required = true
+setup = [["uv", "sync", "--locked", "--all-groups"]]
