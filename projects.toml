@@ -28,6 +28,14 @@ verify = "bash scripts/build.sh"
 ci_required = true
 setup = [["uv", "sync", "--locked"], ["npm", "ci"], ["git", "config", "core.hooksPath", ".githooks"]]
 
+# 旧開発環境の Issue 整理のための一時登録。アーカイブ後に規則ファイルと合わせて削除する。
+[projects.maatlog-devenv]
+repo = "usaturn/maatlog-devenv"
+# 今回はコードを変更しない。旧環境の導入スクリプトは実行しない。
+verify = "git diff --check"
+ci_required = true
+setup = []
+
 [projects.sphinx-riddle-whisper]
 repo = "usaturn/sphinx-riddle-whisper"
 verify = "./scripts/ci/verify.sh"
