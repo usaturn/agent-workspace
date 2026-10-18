@@ -775,7 +775,12 @@ npm install -g "ctx7@$(sed -n 's/^readonly CTX7_CLI_VERSION="\(.*\)"$/\1/p' .dev
 - `autoload: false` を付けた project の項目は、ユーザー設定の同じパッケージに対する差分として働く（Pi 同梱の `docs/packages.md` の「Understand scope and identity」）。`"!**"` で、拡張（`resolve-library-id`・`query-docs` のツール）、スキル（`context7-docs`）、プロンプト（`/c7-docs`）を読み込まない
 - 空配列（`"extensions": []` など）では止まらない。Pi 1.3.0 は差分の空配列を「変更なし」として扱い、ユーザー設定のとおりにすべて読み込む（2026-10-18 に確認）
 - project の設定なので、`+builtin:mcp` と同じく project trust を前提とする
-- ユーザー設定に `npm:@upstash/context7-pi` が無いと、差分の土台が無いため、Pi は project の `.pi/npm` に context7-pi を導入する（読み込みはしない。中身は Pi が置く `.gitignore` で無視され、その `.gitignore` だけが未追跡のファイルとして見える）。すべてのリポジトリが移行して共有の `~/.pi` から context7-pi を外すときは、`.pi/settings.json` のこの項目も外す
+- Pi は、次のときに project の `.pi/npm` に context7-pi を導入する（読み込みはしない）。どちらも project の設定を読むとき（trust 済みの checkout とその下の worktree、または `--approve`）だけ起きる。runner は Pi を `--no-approve` で起動する（`tools/agent_runner/adapters/pi.py`）ので、runner が起動する Pi では起きない
+  - `pi update --extensions`（zsh の `update`）を実行したとき。ユーザー設定に context7-pi があっても起きる
+  - ユーザー設定に `npm:@upstash/context7-pi` が無い状態で、まだ導入していない checkout で Pi を起動したとき（差分の土台が無いため）
+- Pi が `.pi/npm` に置く `.gitignore`（`*` と `!.gitignore`）は自身を無視しないので、そのままでは `.pi/npm/.gitignore` が未追跡のファイルとして残り、runner の実行前後の監査（`outside_changes`）と `git worktree remove`（`--force` なし）を止める。そのため、ルートの `.gitignore` で `.pi/npm/` をディレクトリごと無視している。すでに `.pi/npm/` がある checkout も、この行を含む commit に進めれば、そのままで無視される。消す場合は、中身が context7-pi だけ（`.pi/npm/package.json` の `dependencies` が `@upstash/context7-pi` だけ）であることを確かめてから消す
+- ユーザー設定に context7-pi が無いと、まだ導入していない checkout での Pi の起動が npm registry からの取得に依存する。registry に届かないと Pi は起動しない（Pi 1.3.0 では npm の `ECONNREFUSED` で終了コード 1 になり、RPC にも応答しない。2026-10-19 に確認）。回避するには `--offline` を付けるか `PI_OFFLINE=1` を設定する（導入せずに起動する）。導入済みの checkout は、registry に届かなくても起動する
+- すべてのリポジトリが移行して共有の `~/.pi` から context7-pi を外すときは、外す前に（遅くとも同時に）`.pi/settings.json` のこの項目を外す。先に `~/.pi` から外すと、まだ導入していない checkout（新しく作った worktree など）で Pi を起動するたびに、上の導入と registry への依存が起きる
 - pi-lens のような撤去のステップ（`pi remove`）は足さない。ほかのリポジトリが入れ続けるため、再ビルドのたびに消すことになる
 
 読み込んでいないことは、モデルを呼ばずに RPC モードで確かめられる。親の main checkout（trust 済み）で実行する。trust していないディレクトリでは `--approve` を付ける。
