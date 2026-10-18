@@ -7,6 +7,9 @@ readonly GITLEAKS_ARCHIVE_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f
 # DeepSeek Harness は Developer Preview のため、Issue #282 指定の版に固定する。
 readonly DSH_VERSION="0.2.0-rc.2"
 readonly DSH_COMMANDCODE_PROVIDER_VERSION="0.12.2"
+# Context7 CLI（find-docs スキルが使う）。2026-10-18 に npm の latest で確認した版。
+# 更新は .devcontainer/README.md の「Context7 CLI（ctx7）」の手順で確かめてから変える。
+readonly CTX7_CLI_VERSION="0.8.0"
 readonly DSH_NATIVE_SCRIPT_ALLOWLIST="@deepseek-ai/dsh-subprocess-local,koffi,node-pty"
 readonly DSH_MANAGED_BLOCK_BEGIN="# BEGIN agent-workspace managed provider config"
 readonly DSH_MANAGED_BLOCK_END="# END agent-workspace managed provider config"
@@ -19,7 +22,7 @@ readonly DSH_LEGACY_BLOCK_END="# END maatlog managed provider config"
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
 # （workspace cleanup）だけを明示的に続行させるため、スクリプト全体には set -e を
 # 付けない。
-readonly STEP_TOTAL=29
+readonly STEP_TOTAL=30
 STEP_NUMBER=0
 
 step() {
@@ -744,9 +747,11 @@ PYEOF
 remove_pi_lens
 
 step "Installing the pi extensions"
+# Context7 は ctx7 CLI と find-docs スキルで使い、npm:@upstash/context7-pi は導入しない（#725）。
+# 共有の ~/.pi に残っていても、.pi/settings.json の autoload: false の項目でこのリポジトリでは
+# 読み込まない。~/.pi を共有するほかのリポジトリが導入し続けるため、pi-lens のような撤去はしない。
 for extension in \
     npm:@jc4649/notify \
-    npm:@upstash/context7-pi \
     npm:@plannotator/pi-extension \
     npm:pi-safe-search \
     npm:pi-diet-ripgrep \
@@ -885,6 +890,33 @@ install_deepseek_harness() {
     fi
 }
 install_deepseek_harness
+
+# Context7 CLI も版を固定して導入する。zsh の update() では更新しない（README の更新手順を参照）。
+# ctx7 setup は bind mount した共有の ~/.claude・~/.claude.json・~/.codex などへ MCP 設定や
+# スキルを書き込み、find-docs とも重複するため実行しない（#725）。
+install_ctx7_cli() {
+    local version
+    if ! npm install -g "ctx7@${CTX7_CLI_VERSION}"; then
+        echo "npm install -g ctx7@${CTX7_CLI_VERSION} failed." >&2
+        return 1
+    fi
+    if ! command -v ctx7 >/dev/null 2>&1; then
+        echo "ctx7 is not on PATH after the install." >&2
+        return 1
+    fi
+    if ! version="$(ctx7 --version)"; then
+        echo "ctx7 --version failed." >&2
+        return 1
+    fi
+    if [ "${version//[[:space:]]/}" != "${CTX7_CLI_VERSION}" ]; then
+        echo "Unexpected ctx7 version: ${version} (expected ${CTX7_CLI_VERSION})." >&2
+        return 1
+    fi
+}
+step "Installing the Context7 CLI (ctx7)"
+if ! install_ctx7_cli; then
+    fail "Context7 CLI installation failed."
+fi
 
 step "Installing the shared skills (herdr / find-skills)"
 if ! npx -y skills add herdrdev/herdr --skill herdr -g -y -a claude-code -a pi -a grok; then
