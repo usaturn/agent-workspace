@@ -61,8 +61,8 @@ class FakeAdapter:
 
 
 def config(self_review: str = "self", fix_check: str = "self") -> Config:
-    """``a``・``b`` は pi、``d`` は DSH の担当（どれも fake adapter で動く）。"""
-    runtimes: dict[str, Runtime] = {"a": "pi", "b": "pi", "d": "dsh"}
+    """``a``・``b`` は pi、``d`` は DSH、``c`` は codex の担当（どれも fake adapter で動く）。"""
+    runtimes: dict[str, Runtime] = {"a": "pi", "b": "pi", "d": "dsh", "c": "codex"}
     return Config(
         agents={
             name: Agent(runtime=runtime, command=[sys.executable, "-c", PROGRAM], model=name)
@@ -528,20 +528,34 @@ def test_implement_uses_only_implement_and_does_not_consume_review_budget(inputs
     assert json.loads(inputs[1].read_text())["activities"] == []
 
 
+# DSH には親の準備が無い（#671）。codex は read-only の sandbox で helper を起動できない（#731）
+UNRUNNABLE_REVIEW_AGENTS = [
+    pytest.param("d", "dsh runtime", id="dsh"),
+    pytest.param("c", "codex runtime agent", id="codex"),
+]
+
+
+@pytest.mark.parametrize(("agent", "reason"), UNRUNNABLE_REVIEW_AGENTS)
 @pytest.mark.parametrize("role", ["self-review", "fix-check"])
 @pytest.mark.parametrize("slot", ["agents", "fallback"])
-def test_dsh_review_assignment_stops_before_reserving_the_review(
-    inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path, parent: Path, role: str, slot: str
+def test_review_assignment_that_cannot_run_the_helpers_stops_before_reserving_the_review(
+    inputs: tuple[dict[str, Any], Path, dict[str, Any]],
+    tmp_path: Path,
+    parent: Path,
+    role: str,
+    slot: str,
+    agent: str,
+    reason: str,
 ) -> None:
-    """DSH には親の準備が無いので、1 回枠を消費する前に止める（#671）。fallback は一次担当が self でも見る。"""
+    """完了できない担当は、1 回枠を消費する前に止める（#671・#731）。fallback は一次担当が self でも見る。"""
     selected = config()
     assignment = selected.workflows["fix"].assignments[role]
     if slot == "agents":
-        assignment.agents = ["d"]
+        assignment.agents = [agent]
     else:
-        assignment.fallback = ["d"]
+        assignment.fallback = [agent]
     adapter = FakeAdapter()
-    with pytest.raises(mod.RoleInputError, match="dsh runtime"):
+    with pytest.raises(mod.RoleInputError, match=reason):
         launch(inputs, tmp_path, selected, adapter_loader=adapter)
     assert adapter.requests == []
     assert json.loads(inputs[1].read_text())["activities"] == []
@@ -559,6 +573,11 @@ model = "a"
 runtime = "dsh"
 command = [{missing}]
 model = "d"
+
+[agents.c]
+runtime = "codex"
+command = [{missing}]
+model = "c"
 
 [roles.implement]
 writes = true
@@ -586,9 +605,10 @@ agents = ["self"]
 """
 
 
+@pytest.mark.parametrize(("agent", "reason"), UNRUNNABLE_REVIEW_AGENTS)
 @pytest.mark.parametrize("role", ["self-review", "fix-check"])
-def test_cli_rejects_an_assigned_dsh_review_agent(
-    inputs: Any, tmp_path: Path, parent: Path, capsys: pytest.CaptureFixture[str], role: str
+def test_cli_rejects_an_assigned_review_agent_that_cannot_run_the_helpers(
+    inputs: Any, tmp_path: Path, parent: Path, capsys: pytest.CaptureFixture[str], role: str, agent: str, reason: str
 ) -> None:
     """設定ファイルの読み込みと --assign の上書きを通っても、予約・起動の前に exit 2 で止まる（#671）。"""
     request, planning, fix_input = inputs
@@ -602,17 +622,20 @@ def test_cli_rejects_an_assigned_dsh_review_agent(
     before = planning.read_bytes()
     arguments = ["--phase", "self-review", "--request", str(request_file), "--output-dir", str(tmp_path / "run")]
     arguments += ["--planning-file", str(planning), "--fix-input", str(fix_file)]
-    arguments += ["--template", str(template), "--config", str(personal), "--assign", f"{role}=d"]
+    arguments += ["--template", str(template), "--config", str(personal), "--assign", f"{role}={agent}"]
     assert mod.main(arguments) == 2
-    assert "dsh runtime" in capsys.readouterr().err
+    assert reason in capsys.readouterr().err
     assert planning.read_bytes() == before
     assert not (tmp_path / "run").exists()
 
 
-def test_dsh_review_assignment_does_not_stop_implement(inputs: Any, tmp_path: Path) -> None:
-    """implement は runner の worktree に書く役割で、pr-review の DSH の手順を使わない。"""
+@pytest.mark.parametrize("agent", ["d", "c"])
+def test_review_assignment_that_cannot_run_the_helpers_does_not_stop_implement(
+    inputs: Any, tmp_path: Path, agent: str
+) -> None:
+    """implement は runner の worktree に書く役割で、pr-review の helper を使わない（codex は workspace-write）。"""
     adapter = FakeAdapter()
-    batch = mod.run(config("d", "d"), "implement", inputs[0], tmp_path / "implement", adapter_loader=adapter)
+    batch = mod.run(config(agent, agent), "implement", inputs[0], tmp_path / "implement", adapter_loader=adapter)
     assert batch.state == "success" and [result.role for result in batch.results] == ["implement"]
 
 
