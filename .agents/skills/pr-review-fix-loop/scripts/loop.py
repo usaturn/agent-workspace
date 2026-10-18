@@ -656,6 +656,7 @@ def load_assignments(
 
     run_roles.py が設定だけで拒否する fix の割り当て（DSH の self-review・fix-check など）は、レビューや implement の
     後の run_roles の呼び出しを待たずにここで止める（#675）。判定と理由は run_roles の関数を使い、規則を写さない。
+    read-only の sandbox で helper を起動できない codex の担当は、レビュアー（inspect）にも割り当てられない（#731）。
     """
     personal = personal_config(config)
     inspect = {role: agents for role, agents in assign.items() if role == "inspect"}
@@ -669,12 +670,23 @@ def load_assignments(
     fix_assignments = fix_config.workflows["fix"].assignments
     if "inspect" not in review_assignments or review_assignments["inspect"].agents == ["self"]:
         raise LoopError(2, "config", "workflows.review の inspect に runner で起動する agent が割り当てられていない")
+    try:
+        run_roles.reject_codex_review_agents(review_config, "review", ("inspect",))
+    except run_roles.RoleInputError as error:
+        raise LoopError(
+            2,
+            "config",
+            f"レビュアー（inspect）に使えない担当（{error}）。"
+            "--assign inspect=… か、個人設定の workflows.review を直す",
+        ) from error
     missing = [role for role in FIX_ROLES if role not in fix_assignments]
     if missing:
         raise LoopError(2, "config", f"workflows.fix に {', '.join(missing)} の割り当てが無い")
     try:
         run_roles.project(fix_config, "implement")
-        run_roles.reject_dsh_review_agents(run_roles.project(fix_config, "self-review"))
+        review_roles = run_roles.project(fix_config, "self-review")
+        run_roles.reject_dsh_review_agents(review_roles)
+        run_roles.reject_codex_review_agents(review_roles, "fix", ("self-review", "fix-check"))
     except (ConfigError, run_roles.RoleInputError) as error:
         raise LoopError(
             2,
