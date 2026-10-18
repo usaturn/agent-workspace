@@ -229,6 +229,23 @@ def test_invalid_fix_check_assignment_is_rejected_before_launch(
     assert not (tmp_path / "run").exists()
 
 
+@pytest.mark.parametrize("slot", ["agents", "fallback"])
+def test_codex_fix_check_is_rejected_before_output(
+    dispatch: Any, verification_input: dict[str, Any], tmp_path: Path, slot: str
+) -> None:
+    """codex は read-only の sandbox で uv も一時ディレクトリも書けない（#731）。fallback も起動されうるので見る。"""
+    cfg = config("probe")
+    cfg.agents["codex-agent"] = cfg.agents["probe"].model_copy(update={"runtime": "codex", "model": "codex-model"})
+    assignment = cfg.workflows["fix"].assignments["fix-check"]
+    if slot == "agents":
+        assignment.agents = ["codex-agent"]
+    else:
+        assignment.fallback = ["codex-agent"]
+    with pytest.raises(ValueError, match="codex runtime agent"):
+        dispatch.dispatch(cfg, verification_input, tmp_path / "run")
+    assert not (tmp_path / "run").exists()
+
+
 def test_prefixed_named_skill_digest_is_not_recorded_as_a_fake_path(
     dispatch: Any, verification_input: dict[str, Any], tmp_path: Path
 ) -> None:
@@ -808,6 +825,12 @@ runtime = "pi"
 command = ["python"]
 model = "requested-not-actual"
 
+# 拒否が外れても実物の codex を起動しないよう、command は存在しない名前にする
+[agents.codex]
+runtime = "codex"
+command = ["fake-codex-must-not-run", "exec"]
+model = "gpt-6.1-sol"
+
 [roles.fix-check]
 writes = false
 deadline_seconds = 30
@@ -879,6 +902,14 @@ def test_main_names_a_config_error_category(
 ) -> None:
     assert dispatch.main(main_argv(tmp_path, verification_input, "no-such-agent")) == 2
     assert "invalid_reference" in capsys.readouterr().err
+
+
+def test_main_rejects_an_assigned_codex_fix_check(
+    dispatch: Any, verification_input: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert dispatch.main(main_argv(tmp_path, verification_input, "codex")) == 2
+    assert "codex runtime agent" in capsys.readouterr().err
+    assert not (tmp_path / "main-run").exists()
 
 
 def test_main_names_an_unresolvable_revision(

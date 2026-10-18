@@ -110,6 +110,30 @@ def assigned_externally(config: Config, role: str) -> bool:
     return config.workflows["fix"].assignments[role].agents != ["self"]
 
 
+# writes=false の役割を、書き込みを一切許さない sandbox で起動する runtime（#731）。codex は -s read-only で起動し、
+# uv のキャッシュ・一時ディレクトリ・保存先のどこにも書けないので、pr-review・review-verify の helper を起動できない。
+# loop（inspect）と run_roles（self-review・fix-check）もこの判定を使う
+READ_ONLY_SANDBOX_RUNTIMES = frozenset({"codex"})
+CODEX_FIX_CHECK_REJECTED = (
+    "fix-check cannot be assigned to a codex runtime agent (primary or fallback): codex runs writes=false roles "
+    "in its read-only sandbox, where uv and the review-verify helpers cannot write their cache, temporary or "
+    "output files"
+)
+
+
+def assigned_read_only_sandbox(config: Config, workflow: str, role: str) -> bool:
+    """役割の一次担当か fallback（self を除く）に、READ_ONLY_SANDBOX_RUNTIMES の担当がいるか。
+
+    fallback は一次担当が失敗したときに起動されうるので、一次担当が self でも見る。
+    """
+    assignment = config.workflows[workflow].assignments[role]
+    return any(
+        config.agents[name].runtime in READ_ONLY_SANDBOX_RUNTIMES
+        for name in assignment.agents + assignment.fallback
+        if name != "self"
+    )
+
+
 def fix_check_write_exceptions(repository: Path) -> tuple[str, ...]:
     """外部の fix-check 担当が行う書き込み。runner の作業範囲の指示に、呼び出し側が許可する例外として載せる。
 
@@ -260,6 +284,8 @@ def dispatch(
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> dict[str, Any]:
     config = select_fix_check(config)
+    if assigned_read_only_sandbox(config, "fix", "fix-check"):
+        raise ValueError(CODEX_FIX_CHECK_REJECTED)
     limits = time_limits(clock(), int(config.roles["fix-check"].deadline_seconds))
     data = FixInput.model_validate(request)
     repository = Path(data.repository)
@@ -365,6 +391,7 @@ REQUEST_ERRORS = frozenset(
         "repository/from/to cannot be resolved",
         "verified_file is not valid JSON",
         "verified_file must contain a verified document",
+        CODEX_FIX_CHECK_REJECTED,
     }
 )
 
