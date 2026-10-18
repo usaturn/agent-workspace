@@ -258,6 +258,82 @@ def test_pre_push_scan_accepts_merge_without_secret(workspace: Workspace, tmp_pa
     assert result.stdout.strip() == git(working, "rev-parse", "HEAD")
 
 
+def prepare_secret(workspace: Workspace, tmp_path: Path, token: str, *, attributes: str | None = None) -> Path:
+    """Put the base rules on origin/main and add an unpushed commit with the token in secret.txt."""
+    clone = workspace.projects["wabun-rst-ulint"].path
+    working = create_owned_worktree(clone, tmp_path / "working")
+    (working / ".gitleaks.toml").write_text("[extend]\nuseDefault = true\n")
+    git(working, "add", ".gitleaks.toml")
+    git(working, "commit", "-m", "base rules")
+    git(working, "push", "origin", "HEAD:refs/heads/main")
+    git(working, "fetch", "origin", "main")
+    (working / "secret.txt").write_text(f'token = "{token}"\n')
+    git(working, "add", "secret.txt")
+    if attributes is not None:
+        (working / ".gitattributes").write_text(attributes)
+        git(working, "add", ".gitattributes")
+    git(working, "commit", "-m", "add secret")
+    return working
+
+
+# Each setting drops the added lines from `git log -p` (or makes them unparsable) in the working tree only.
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "committed-attributes",
+        "uncommitted-attributes",
+        "info-attributes",
+        "textconv",
+        "big-file-threshold",
+        "color-diff",
+    ],
+)
+def test_pre_push_scan_detects_secret_despite_local_git_settings(
+    workspace: Workspace, tmp_path: Path, case: str, shell: str
+) -> None:
+    token = secret_like_token()
+    env = real_gitleaks_env(None)
+    working = prepare_secret(
+        workspace, tmp_path, token, attributes="secret.txt -diff\n" if case == "committed-attributes" else None
+    )
+    if case == "uncommitted-attributes":
+        (working / ".gitattributes").write_text("secret.txt binary\n")
+    elif case == "info-attributes":
+        info_attributes = Path(git(working, "rev-parse", "--path-format=absolute", "--git-path", "info/attributes"))
+        info_attributes.parent.mkdir(parents=True, exist_ok=True)
+        info_attributes.write_text("secret.txt -diff\n")
+    elif case == "textconv":
+        (working / ".gitattributes").write_text("secret.txt diff=hide\n")
+        git(working, "config", "diff.hide.textconv", "sh -c 'echo hidden'")
+    elif case == "big-file-threshold":
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.bigFileThreshold", GIT_CONFIG_VALUE_0="1")
+    else:
+        git(working, "config", "color.diff", "always")
+    result = run(workspace, working, "scan_before_push wabun-rst-ulint", env, shell=shell)
+    assert result.returncode != 0
+    assert result.stdout.strip() == ""
+    found = re.search(r"leaks found: (\d+)", result.stderr)
+    assert found is not None and int(found.group(1)) >= 1, result.stderr
+    assert token not in result.stderr
+
+
+# Gitleaks reports no leaks, exit 0, when the git log it runs writes anything to stderr.
+@pytest.mark.parametrize("case", ["trace", "deprecated-config"])
+def test_pre_push_scan_stops_when_git_log_writes_to_stderr(workspace: Workspace, tmp_path: Path, case: str) -> None:
+    token = secret_like_token()
+    env = real_gitleaks_env(None)
+    working = prepare_secret(workspace, tmp_path, token)
+    if case == "trace":
+        env["GIT_TRACE"] = "1"
+    else:
+        git(working, "config", "core.fsyncObjectFiles", "true")
+    result = run(workspace, working, "scan_before_push wabun-rst-ulint", env)
+    assert result.returncode != 0
+    assert result.stdout.strip() == ""
+    assert token not in result.stderr
+
+
 def prepare_scanned_push(tmp_path: Path) -> tuple[Workspace, Path, dict[str, str]]:
     # Spaces and non-ASCII characters in the paths must not change what is scanned or pushed.
     base = tmp_path / "空白 と 日本語"
