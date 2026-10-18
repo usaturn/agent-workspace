@@ -114,3 +114,34 @@ SCANNED_SHA="$(scan_before_push_nova_parser)" && [[ -n "$SCANNED_SHA" ]] \
 ```
 
 `projects.toml` の `ci_required = false` は暫定の扱いである（usaturn/agent-workspace#733 の D3）。nova-parser には確かめる公開 CI がまだ無いので、PR は、登録の `verify` の成功と上の秘密検査の成功で判断する。review-fix-planning の `finalize.py` は、登録の `ci_required = false` を見て CI の確認を省く。usaturn/nova-parser#38 で CI、#36 で `secret-scan` が入った後に、usaturn/agent-workspace#736 が `ci_required = true` に戻す。
+
+## nova-parser から移した開発手順
+
+usaturn/nova-parser の `6b15af1` にあった開発環境のファイル（`CLAUDE.md`・`.claude/`・`.agents/`・`.devcontainer/` など 94 件）のうち、nova-parser 固有の事実だけをこの節に移した。94 件それぞれの処置（移した・ワークスペースの何で置き換わるか・削除だけ）は [#735 の処置の一覧](https://github.com/usaturn/agent-workspace/issues/735#issuecomment-6250821029) にある。スキル 13 個とサブエージェント 6 個は移していない（usaturn/agent-workspace#733 の D1）。旧 python-tdd-team とそのサブエージェントの手順は superpowers の TDD・SDD で置き換え、検証は「検証」節の手順で行う。
+
+### コードとコマンド
+
+- アプリのコードは `src/nova_parser/`、テストは `tests/` にある。コマンドのエントリポイントは `pyproject.toml` の `[project.scripts]`、`nova-parser` のモード（「概要」節）と CLI の引数は `src/nova_parser/main.py` で定義する
+- Python のコマンドは `uv` で実行する。依存の追加は `uv add <package>`、開発用は `uv add --dev <package>`（`[dependency-groups]` の `dev`）
+- ruff の設定は `pyproject.toml` の `[tool.ruff]`（`target-version = "py314"`、`line-length = 119`、lint は `F`・`B`・`I`・`E`・`W`）。nova-parser の `README.md` と旧スキルが使う `uv run task ruff` は `uvx ruff check --fix --unsafe-fixes src/ tests/ && uvx ruff format src/ tests/` で、ファイルを書き換える。修正に使い、合否は書き換えない「検証」節の手順で判定する
+
+### Gemini と Document AI の設定
+
+- Gemini のクライアントは `src/nova_parser/gemini_backend.py` だけが作る。`GEMINI_API_KEY`（Google AI Studio）があれば優先し、HTTP 429 を観測したら、同じプロセスの中では Vertex AI Express（`VERTEX_AI_API_KEY`）に切り替えたまま戻らない。`GEMINI_API_KEY` が無ければ最初から `VERTEX_AI_API_KEY` を使う
+- クライアントは `vertexai=` を明示して作るので、`GOOGLE_GENAI_USE_VERTEXAI` は効かない。旧 `CLAUDE.md` の「Vertex AI Express モード（API キー認証）で動作し、`.env` に `GOOGLE_GENAI_USE_VERTEXAI`・`VERTEX_AI_API_KEY` を置く」は古い記述である
+- Document AI を使うモードは `DOCUMENT_AI_PROCESSOR`（OCR プロセッサのリソース名）を読む。鍵の探し方は「実データでの実行」節
+- 変数の一覧と、どのモードがどの変数を使うかは、nova-parser の `README.md` の「環境変数」にある。値は `.env` に置き、この規則ファイル・Issue・PR に書かない
+
+### テスト
+
+- テストは `tests/test_<対象>.py` に置き、関数は `test_<対象>_<期待される振る舞い>` と名付ける
+- 外部 API（Gemini・Document AI・Cloud Vision・pydantic-ai の Agent）は呼ばず、`monkeypatch` と fake で差し替える。そのため、テストは API キーが無くても通る
+- 共通の fake は `tests/conftest.py` にある。`FakeGeminiClient`・`FakeDocAIClient` は Gemini と Document AI（`test_ocr.py`・`test_documentai.py`）、`FakeVisionClient`・`make_fake_factory` は `nova-parser-regional` の Cloud Vision、`FakePydanticAgent`・`replace_generate_json` は pydantic-ai と `nova_parser.gamedata.generate_json`（`test_structured.py`・`test_gamedata.py`）を差し替える。どれも応答か例外をキューの順に返し、呼び出しを `calls` に記録する。`reset_gemini_backend` fixture は、`GEMINI_API_KEY` をテスト用の値にし、`VERTEX_AI_API_KEY` を消して、バックエンドの選択を初期化する
+- 実 API を呼ぶテストを足す場合は、`GEMINI_API_KEY` と `VERTEX_AI_API_KEY` のどちらも無ければ skip する。worktree には `.env` が無いので、環境変数にキーが無ければ skip になる
+- 異常系として、空の入力・不正な型・Gemini と Document AI の呼び出しの失敗・トークンの上限超過・文字化け・ファイルが無い・環境変数が無い・画像が 0 枚・巨大な入力を確かめる（旧 python-test-author の観点）
+
+### 変更の進め方
+
+- モードを足す・変えるときは、どのモードの変更か（新しいモードか）を Spec に書き、`src/nova_parser/main.py` の CLI の引数と、既存の出力形式（JSON・TSV・Markdown、`Output/` の下のファイル）を壊さないことを確かめる（旧 python-requirements・python-architect の確認事項）
+- 利用者向けの文書は日本語で書く。`README.md` は概要（セットアップ・環境変数・クイックスタート）にとどめ、詳しい説明は `docs/` の Markdown に書いて `README.md` からリンクする。実装していない機能や予定は書かない（旧 doc-writer）
+- commit message は Conventional Commits の形で、subject を日本語で書く（例: `feat(regional): 縦ブロック（Gemini）モードを追加する`）。scope は直近の履歴に合わせて付ける。body も日本語で、なぜ変えたか・何を変えたか・影響を書く（旧 git-commit・commit-detailed）。公開リポジトリなので、ワークスペースの非公開の内容は書かない（「準備と作業場所」節）
