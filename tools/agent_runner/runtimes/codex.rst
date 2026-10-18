@@ -104,4 +104,18 @@ identity
   成功不明の呼び出しは解析せず、版を記録しない。読み込み成功と内容一致の両方を
   観測できなければ空 map。
 - ``-c model_reasoning_effort=...`` の受理は rollout の ``effort`` でしか確認できない。
+- ``-s read-only`` は書き込みを一切許さない。リポジトリの外の uv のキャッシュ（``~/.cache/uv``）や
+  ``/tmp`` にも書けない。2026-10-18 UTC、``codex-cli 0.163.0`` の
+  ``codex sandbox -c 'sandbox_mode="read-only"' -- <command>`` で確かめた（モデルは呼んでいない）。
+  ``uv run --project tools/devenv --locked python <helper> --help`` は、pr-review の
+  ``review_run.py`` と review-verify の ``dispatch.py`` のどちらも、uv がロックの一時ファイルを作れず
+  ``Read-only file system (os error 30)`` で終了コード 2 になる（sandbox の外では 0）。
+  ``mktemp -d`` も終了コード 1 になる。
+- そのため、helper を実行して結果を保存する PR レビューの役割（workflow ``review`` の ``inspect``、
+  workflow ``fix`` の ``self-review``・``fix-check``）には codex を割り当てられない（#731）。
+  呼び出し側（PR 修正ループの ``start``・``check-options``、``run_roles.py``、review-verify の
+  ``dispatch.py``）が、一次担当・fallback のどちらに書いた設定も起動の前に拒否する。
+  規則は ``.agents/skills/review-verify/scripts/dispatch.py`` の ``READ_ONLY_SANDBOX_RUNTIMES``。
+  上の「実機 run」の inspect の確認は、ファイルを読んで値を返すだけの課題で、helper の実行を含まない。
+  adapter が ``writes = false`` で書き込み先を許すようになったら、この規則から外す。
 

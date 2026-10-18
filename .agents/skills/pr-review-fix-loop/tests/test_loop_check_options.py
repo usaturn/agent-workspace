@@ -11,12 +11,31 @@ from typing import Any
 
 import pytest
 
-# テスト用の雛形（conftest の TEST_TEMPLATE）に、runtime が dsh の担当 delta を足す個人設定
+# テスト用の雛形（conftest の TEST_TEMPLATE）に、runtime が dsh の担当 delta と codex の担当 echo を足す個人設定
 DSH_AGENT = """
 [agents.delta]
 runtime = "dsh"
 command = ["fake-delta"]
 model = "delta-model"
+
+[agents.echo]
+runtime = "codex"
+command = ["fake-echo"]
+model = "echo-model"
+"""
+# 雛形（.devcontainer/agent-runner.toml）の codex と同じ形の担当を、個人設定のレビュアーに足す（#731）。
+# 拒否が外れても実物の codex を起動しないよう、command だけ存在しない名前にする
+PERSONAL_CODEX_REVIEWER = """
+[agents.codex]
+runtime = "codex"
+command = ["fake-codex-must-not-run", "exec"]
+model = "gpt-6.1-sol"
+provider = "openai"
+approval = "noninteractive"
+env = ["HOME", "PATH"]
+
+[workflows.review.assignments.inspect]
+agents = ["alpha", "codex"]
 """
 
 
@@ -106,6 +125,8 @@ def without_fix_check(template: Path, root: Path) -> Path:
             {"assign": ["implement=alpha,beta"]}, ["--assign", "implement=alpha,beta"], id="two-implementers"
         ),
         pytest.param({"assign": ["self-review=delta"]}, ["--assign", "self-review=delta"], id="dsh-self-review"),
+        pytest.param({"assign": ["inspect=alpha,echo"]}, ["--assign", "inspect=alpha,echo"], id="codex-inspect"),
+        pytest.param({"assign": ["fix-check=echo"]}, ["--assign", "fix-check=echo"], id="codex-fix-check"),
         pytest.param({"template": "no-fix-check"}, [], id="missing-fix-check"),
     ],
 )
@@ -132,6 +153,21 @@ def test_check_options_rejects_what_start_rejects_with_the_same_reason(
     assert output["status"] == "error"
     assert (output["stage"], output["reason"]) == (error.value.stage, error.value.reason)
     assert output["next"] is None
+    assert_untouched(isolated)
+
+
+def test_check_options_rejects_a_codex_reviewer_in_the_personal_config(
+    loop: Any, isolated: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--assign が無くても、個人設定のレビュアーに codex があれば worktree を作る前に止まる（#731）。"""
+    personal = tmp_path / "personal.toml"
+    personal.write_text(PERSONAL_CODEX_REVIEWER, encoding="utf-8")
+
+    code, output = check_options(loop, capsys, "--template", str(isolated.template), "--config", str(personal))
+
+    assert code == 2
+    assert output["stage"] == "config"
+    assert "codex runtime agent" in output["reason"]
     assert_untouched(isolated)
 
 

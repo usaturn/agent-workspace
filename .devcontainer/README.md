@@ -497,18 +497,27 @@ PR レビュー（workflow `review` の role `inspect`）のレビュアーは�
 雛形の `[workflows.review.assignments.inspect]` は、指定が無いときの既定値であり、
 性能を評価して決めた順位ではない。
 
-- 依頼ごとに選ぶ: `run --workflow review` に `--assign inspect=claude-opus,codex` を付ける
+- 依頼ごとに選ぶ: `run --workflow review` に `--assign inspect=claude-opus,devin-swe` を付ける
 - いつも使う構成を変える: 個人設定の同じ節の `agents` を書き換える。
   個人設定を新しく書く場合は、この節だけ書けば雛形に重なる（配列は置換）
 
 ```toml
 [workflows.review.assignments.inspect]
-agents = ["claude-opus", "codex"]
+agents = ["claude-opus", "devin-swe"]
 ```
 
 同じ役割に、同じ `model` の agent は並べられない（例: `codex` と `pi-gpt` はどちらも `gpt-6.1-sol`）。
 雛形に無い agent は、個人設定の `[agents.<name>]` に定義してから指定する。
 雛形の既定値を変えても、既存の個人設定には反映されない。
+
+runtime が `codex` の担当（雛形の `codex` など）は、PR レビューの `inspect` と、
+レビュー修正の `self-review`・`fix-check` に、一次担当にも fallback にも割り当てられない（#731）。
+codex は `writes = false` の役割を `-s read-only` の sandbox で起動し、uv のキャッシュや
+一時ディレクトリにも書けないので、pr-review・review-verify の helper を起動できない。
+PR 修正ループの `start`・`check-options`、`run_roles.py`、review-verify の `dispatch.py` は、
+この割り当てを起動の前に終了コード 2 で拒否する。`implement`（`workspace-write`）には使える。
+agent-runner の CLI はこの割り当てを拒否しない（workflow の名前に意味を持たせない汎用の実行ツールである）。
+`run --workflow review` で PR レビューを依頼するときは、codex を選ばない。
 
 ### DSH の標準 headless
 

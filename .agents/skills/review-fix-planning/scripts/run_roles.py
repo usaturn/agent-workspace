@@ -14,7 +14,7 @@ import os
 import re
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -151,6 +151,22 @@ def reject_dsh_review_agents(config: Config) -> None:
                 "lacks the parent-side preparation DSH needs (prepare_parent, sandbox write paths, saving staged "
                 "results)"
             )
+
+
+def reject_codex_review_agents(config: Config, workflow: str, roles: Sequence[str]) -> None:
+    """helper を実行する役割を codex の担当に割り当てた設定を、起動・1 回枠の予約の前に拒否する（#731）。
+
+    codex は writes=false の役割を read-only の sandbox で起動し、uv のキャッシュ・一時ディレクトリ・保存先のどこにも
+    書けないので、pr-review・review-verify の helper を起動できない（判定は review-verify の dispatch.py）。fallback も
+    起動されうるので見る。loop の start も、inspect と self-review・fix-check の割り当てをこの関数で止める。
+    """
+    rejected = [role for role in roles if verifier.assigned_read_only_sandbox(config, workflow, role)]
+    if rejected:
+        raise RoleInputError(
+            f"{'/'.join(rejected)} cannot be assigned to a codex runtime agent (primary or fallback): codex runs "
+            "writes=false roles in its read-only sandbox, where uv and the pr-review/review-verify helpers cannot "
+            "write their cache, temporary or output files"
+        )
 
 
 def read_json(path: Path) -> Any:
@@ -290,6 +306,7 @@ def run(
     selected = project(config, phase)
     if phase == "self-review":
         reject_dsh_review_agents(selected)
+        reject_codex_review_agents(selected, "fix", ("self-review", "fix-check"))
     data = RoleInput.model_validate(request)
     repository = Path(data.repository)
     try:

@@ -131,7 +131,7 @@ uv run --project "$TOPLEVEL/tools/devenv" python "$SKILL_DIR/scripts/dispatch.py
   --request "$FIX_INPUT" --output-dir "$NEW_RUN_DIR"
 ```
 
-`SKILL_DIR` はこのスキル本体の絶対パス。request は入口の 7 項目を持つ JSON、NEW_RUN_DIR は既存でない一意の保存先（親 main root の agent_tmp.py で作ったセッション領域の子）。template/config は既存実行器と同じ優先順位、必要なら `--template`/`--config`、担当だけ上書きする場合は `--assign <agent_id|self>`。書き込み役・複数一次担当・不完全入力は拒否する。
+`SKILL_DIR` はこのスキル本体の絶対パス。request は入口の 7 項目を持つ JSON、NEW_RUN_DIR は既存でない一意の保存先（親 main root の agent_tmp.py で作ったセッション領域の子）。template/config は既存実行器と同じ優先順位、必要なら `--template`/`--config`、担当だけ上書きする場合は `--assign <agent_id|self>`。書き込み役・複数一次担当・不完全入力は拒否する。runtime が `codex` の担当（一次担当・fallback）も、出力先を作る前に終了コード 2 で拒否する。codex は read-only の sandbox で起動し、uv と一時ディレクトリに書けず helper を起動できない（`scripts/dispatch.py` の `READ_ONLY_SANDBOX_RUNTIMES`、#731）。
 
 dispatch の終了コードは次のとおり。出力の JSON 行は `state`・`artifact_dir`・`outside_changes`・`review_changes`。起動前に `review_dir` の全エントリの種類・権限・内容ハッシュを固定し、停止確認後に照合する。Gitignored・対象 repository 外の保存先も検査する。リンクはリンク先の文字列のハッシュだけを記録し、参照先は走査しない。保存入口の `review_dir` 本体・`verified` のリンクは起動前に拒否する。
 
