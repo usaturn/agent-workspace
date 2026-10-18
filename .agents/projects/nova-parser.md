@@ -29,7 +29,7 @@ clone や worktree の commit に、nova-parser 自身の開発環境のファ�
 
 ## 実データでの実行
 
-実データ（`.env`・`.secrets/`・`Images/`・`Output/`・`schema/`）は、登録された clone（`project_clone nova-parser` が出すパス）の root に置く。データを移すのは利用者で（usaturn/agent-workspace#737）、エージェントは秘密のファイルを作成・移動・複写しない。
+実データ（`.env`・`.secrets/`・`Images/`・`Output/`）は、登録された clone（`project_clone nova-parser` が出すパス）の root に置く。スキーマの JSON（旧 checkout の `schema/` など）は、`schema/` が nova-parser の `.gitignore` に無いので、ignore される `Output/` の下（例 `Output/schema/`）に置く。データを移すのは利用者で（usaturn/agent-workspace#737）、エージェントは秘密のファイルを作成・移動・複写しない。
 
 アプリは次のパスを使う。
 
@@ -48,8 +48,8 @@ APP_ROOT="$(project_clone nova-parser)" && [[ -n "$APP_ROOT" ]] \
 
 - `--env-file` のファイルが無いと、uv は `No environment file found` で止まる。`.env` を使わないとき（Gemini キーの要らない `nova-parser-regional` など）は `--env-file .env` を外す
 - worktree に `.env`・`.secrets/`・`Images/` を写したり、symlink を置いたりしない。秘密の複写になるうえ、`.gitignore` の `Images/` はディレクトリにしか当たらないので、symlink は未追跡のファイルとして commit されうる
-- `schema/` は nova-parser の `.gitignore` に無い。clone に置くと未追跡のファイルになり、`prepare` はその clone を skipped にする（setup も実行しない）。`schema_propose` の出力は `--schema-output` で `Output/` の下に向ける
-- 実行の後、clone の `git status --porcelain` が空のままであることを確かめる
+- `schema/` は nova-parser の `.gitignore` に無い。clone に置くと未追跡のファイルになり、`prepare` はその clone を skipped にする（setup も実行しない）。`schema_propose` の出力は `--schema-output` で `Output/` の下に向け、`extract` の `--schema` にもそのパスを渡す
+- 実行の前後で clone の `git status --porcelain` が変わらない（実行が未追跡のファイルを作っていない）ことを確かめる
 - `nova-parser-regional` の既定のポート 8000 はワークスペースで forward 済み。blog の `sphinx-autobuild` も 8000 を使うので、同時に使うときは `--port` で変え、VS Code の Ports 画面で追加する
 
 ## 検証
