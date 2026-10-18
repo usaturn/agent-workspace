@@ -15,7 +15,15 @@
 
 ## 準備と作業場所
 
-既定の clone は `projects/nova-parser`。`prepare` の setup は暫定で `uv sync --all-groups`（`uv.lock` がまだ無いので `--locked` を付けない）。clone 自身は編集せず、その最新の `origin/main` から親の `.claude/worktrees/` に作った worktree で作業する。新しい worktree には `.venv` が無いので、下の「検証」の `uv run` が作る。
+既定の clone は `projects/nova-parser`。`prepare` の setup は `uv sync --locked --all-groups` で、`pyproject.toml` と `uv.lock` がずれていると失敗する。clone 自身は編集せず、その最新の `origin/main` から親の `.claude/worktrees/` に作った worktree で作業する。新しい worktree には `.venv` が無いので、下の「検証」の `verify.sh` の中の `uv sync` が作る。
+
+setup を変えたときは、その変更を含む commit に進めたワークスペースの main worktree で `prepare` を実行し直すと、既にある clone に反映される。Dev Container の作成・リビルドでも `prepare` が実行される。`prepare` は、未コミットの変更も未追跡のファイルも無い clone なら、そのまま使って（`present`）setup を実行し直す。未追跡のファイル（clone の root に置いた `schema/` など）があると skipped になり、setup も実行しない。また、`prepare` は clone の fetch・checkout をしない。clone が usaturn/nova-parser#37 より前の commit のままだと、追跡された `uv.lock` が無いので `--locked` の setup が失敗する。clone の `git status --porcelain` が空なら、main worktree の root で先に clone を `origin/main` に進めてから `prepare` を実行する。
+
+```bash
+git -C projects/nova-parser fetch origin main \
+  && git -C projects/nova-parser checkout --detach origin/main \
+  && uv run --project tools/devenv --locked python -m tools.workspace prepare nova-parser </dev/null
+```
 
 編集・検証・commit の前に、worktree の root で `repository-ownership` の `assert_working_root nova-parser` を実行する。Issue / PR は常に `--repo usaturn/nova-parser`。
 
@@ -54,66 +62,38 @@ APP_ROOT="$(project_clone nova-parser)" && [[ -n "$APP_ROOT" ]] \
 
 ## 検証
 
-暫定の手順である。公開リポジトリに `uv.lock`・`scripts/ci/verify.sh`・CI ができたら、`projects.toml` の `verify`・`setup` とこの節を差し替える（usaturn/agent-workspace#736）。
-
-worktree の root で、登録の `verify` を 1 回実行し、終了コードで判定する。
+worktree の root で、登録の `verify`（`./scripts/ci/verify.sh`）を 1 回実行し、終了コードで判定する。引数を省くと `full` になる。公開 CI の workflow `ci` の `verify` ジョブも、同じスクリプトを実行する。
 
 ```bash
-uvx ruff check src tests && uvx ruff format --check src tests && uv run --all-groups pytest -q --ignore=tests/test_skill_creator_plus_yaml.py
+./scripts/ci/verify.sh
 ```
 
-- ruff の lint・format の検査、pytest の順に実行し、最初に失敗したところで止まる
-- lock を使わない。`uv.lock` は nova-parser の `.gitignore` で除外されていて、依存は実行のたびに解決し直される。新しい worktree の `.venv` と（ignore された）`uv.lock` は `uv run` が作る。ruff は依存に無いので、nova-parser の taskipy の `ruff` タスクと同じく `uvx` の版を使う
-- `tests/test_skill_creator_plus_yaml.py` は開発環境のテストで、`/workspaces/nova-parser` を固定パスで参照するため、登録された clone と worktree では 2 件が必ず失敗する。usaturn/nova-parser#35 が消すまで、このファイルだけを `--ignore` で除外する。ファイルが無くなっても `--ignore` は失敗しない。ほかのテストの失敗は隠さない
+- `uv lock --check` → `uv sync --locked --all-groups` → `ruff check src tests` → `ruff format --check src tests` → `pytest -q` → `uv audit --locked` の順に実行し、最初に失敗した手順の終了コードで止まる。すべて成功なら 0。受け付ける引数は無しか `full` だけで、ほかの名前・空文字列・2 つ以上の引数は、何も実行せずに 64 で終わる。仕様は usaturn/nova-parser#37 の完了のコメントにある
+- lock とずれていると成功しない。`pyproject.toml` と `uv.lock` がずれている、または `uv.lock` が無いと、最初の `uv lock --check` で失敗する。依存を変えたら、`uv lock`（`uv add` は自動）で作り直した `uv.lock` を同じ commit に含める
+- 新しい worktree の `.venv` は、この中の `uv sync` が作る。作るのは ignore されるもの（`.venv/`・`.pytest_cache/`・`.ruff_cache/`・`__pycache__/`）だけで、追跡対象のファイルは変えない。実行の前後で `git status --porcelain` が変わらないことを確かめる
+- 標準入力を閉じるので、確認で止まらない。uv の Python の選択は呼び出し元の環境に従い、Dev Container（`UV_PYTHON_PREFERENCE=system`・`UV_PYTHON_DOWNLOADS=manual`）では system の Python 3.14 を使い、ほかの版を取得しない
+- ネットワークを使う（キャッシュに無い依存の取得と、`uv audit` の脆弱性の情報）。`uv audit` が脆弱性を見つけると失敗する。ignore で隠さず、依存の更新で直す。uv 0.13.1 の `uv audit` は experimental の警告を 1 行出すが、失敗ではない
 - 16 件ほどの skip は、gitignore した `Images/` のサンプル画像が無いためで、失敗ではない
-- 対話の確認は出ない。標準入力を閉じても（`bash -c '<verify>' </dev/null`）同じ結果になる。uv の Python の選択は呼び出し元の環境に従い、Dev Container（`UV_PYTHON_PREFERENCE=system`・`UV_PYTHON_DOWNLOADS=manual`）では system の Python 3.14 を使い、ほかの版を取得しない
-- 実行の前後で `git status --porcelain` が変わらないことを確かめる。usaturn/nova-parser#37 で `uv.lock` が追跡対象になった後は、lock を使わないこの手順が `uv.lock` を書き換えうる。差し替えまでの間に `uv.lock` が変わったら、その差分を commit に含めず、報告する
-- 開発中の関連検査は `uv run --all-groups pytest <対象>`・`uvx ruff check <対象>`。最終の検証は上の 1 行で行い、個別のコマンドで代用しない
+- 途中で止めるときは、シグナルをプロセスグループに送る（端末の Ctrl-C、`timeout` の既定）。スクリプトの PID だけに送ると、実行中の手順が終わるまで止まらない
+- 開発中の関連検査は `uv run --locked pytest <対象>`・`uv run --locked ruff check <対象>`。最終の検証は `verify.sh` の 1 回の実行で行い、個別のコマンドで代用しない
 
 ## 公開前の秘密検査と CI
 
-暫定の手順である。公開リポジトリの `main` に `.gitleaks.toml` が入ったら（usaturn/nova-parser#36）、下の関数は止まって `repository-ownership` の `scan_before_push nova-parser` を案内する。この節の差し替えは usaturn/agent-workspace#736 が行う。
+commit 後・push 前に、`repository-ownership` の `scan_before_push nova-parser` を実行する。公開 CI の `secret-scan` と同じ base（`origin/main`）の `.gitleaks.toml`（組み込みの規則だけで、allowlist は無い）と、Dev Container に導入済みの approved pin の Gitleaks で、未公開の commit を検査する。作業ツリーの `.gitleaks.toml`・環境変数・inline の allow コメントでは検査を緩められず、作業ツリーに `.gitleaksignore` があれば止まる。関数の定義と `TOOL_ROOT` は、`repository-ownership` の route check のブロックと同じ Bash 呼び出しで設定する。
 
-base に `.gitleaks.toml` が無いので、`scan_before_push` は使えない。代わりに、commit 後・push 前に次の関数で未公開の commit（`origin/main..HEAD`）を検査する。`scan_before_push` と同じく、Dev Container に導入済みの approved pin の Gitleaks を使い、環境変数・inline の allow コメントで検査を緩めず、作業ツリーに `.gitleaksignore` があれば止まる。違いは、base の設定の代わりに、Gitleaks の既定の規則だけの設定を `--config` で渡す点である。Gitleaks は `--config` が無いと走査対象の `.gitleaks.toml` を既定の規則より優先するが、`--config` を渡すと作業ツリーの `.gitleaks.toml` は読まれない。このため、`.gitleaks.toml` を足す PR（usaturn/nova-parser#36）でも止まらずに検査できる。関数は `repository-ownership` の route check のブロック（`TOOL_ROOT`・`assert_working_root` など）と同じ Bash 呼び出しで定義して使う。
-
-```bash
-# nova-parser の暫定の秘密検査。成功時だけ検査した commit の SHA を出す
-scan_before_push_nova_parser() (
-    set -euo pipefail
-    assert_working_root nova-parser || return 1
-    # Gitleaks は走査対象の .gitleaksignore も読むので、作業ツリーにあれば止まる
-    if [[ -e .gitleaksignore || -L .gitleaksignore ]]; then
-        printf 'scan_before_push_nova_parser: .gitleaksignore would hide findings; stop before push\n' >&2
-        return 1
-    fi
-    git fetch --no-tags origin main >&2 || return 1
-    base_sha="$(git rev-parse --verify origin/main)" || return 1
-    if git cat-file -e "${base_sha}:.gitleaks.toml" 2>/dev/null; then
-        printf 'scan_before_push_nova_parser: origin/main has .gitleaks.toml; use scan_before_push nova-parser instead\n' >&2
-        return 1
-    fi
-    scanned_sha="$(git rev-parse --verify HEAD)" || return 1
-    scan_dir="$(mktemp -d)" || return 1
-    trap 'rm -rf -- "${scan_dir:?}"' EXIT
-    # 既定の規則だけの設定。--config は走査対象の .gitleaks.toml より優先する
-    printf '[extend]\nuseDefault = true\n' > "$scan_dir/config.toml" || return 1
-    printf '' > "$scan_dir/ignore" || return 1
-    # マージ commit も各親との差分として検査する。-m は利用者の log.diffMerges に従い、off や combined 系では Gitleaks が差分を検査できない
-    env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML \
-        gitleaks git --redact --ignore-gitleaks-allow --config "$scan_dir/config.toml" \
-        --gitleaks-ignore-path "$scan_dir/ignore" --log-opts="--diff-merges=separate ${base_sha}..${scanned_sha}" . >&2 || return 1
-    printf '%s\n' "$scanned_sha"
-)
-```
-
-検査した commit の SHA をそのまま、自分が作った新しい feature branch に push する。検査の後に変わった HEAD を push しない。検出・設定の取得・scanner の失敗を成功扱いしない。
+検査に成功したときだけ、検査した commit の SHA が標準出力に出る。その SHA をそのまま、自分が作った新しい feature branch に push する。検査の後に変わった HEAD を push しない。検出・設定の取得・scanner の失敗を成功扱いしない。
 
 ```bash
-SCANNED_SHA="$(scan_before_push_nova_parser)" && [[ -n "$SCANNED_SHA" ]] \
+SCANNED_SHA="$(scan_before_push nova-parser)" && [[ -n "$SCANNED_SHA" ]] \
   && git push -u origin "${SCANNED_SHA}:refs/heads/<branch>"
 ```
 
-`projects.toml` の `ci_required = false` は暫定の扱いである（usaturn/agent-workspace#733 の D3）。nova-parser には確かめる公開 CI がまだ無いので、PR は、登録の `verify` の成功と上の秘密検査の成功で判断する。review-fix-planning の `finalize.py` は、登録の `ci_required = false` を見て CI の確認を省く。usaturn/nova-parser#38 で CI、#36 で `secret-scan` が入った後に、usaturn/agent-workspace#736 が `ci_required = true` に戻す。
+`projects.toml` は `ci_required = true` で、ワークスペースの CI 免除（`ci_required = false`）は適用しない。公開 PR では、head commit に付く次の 2 つのチェックの成功を確かめる。
+
+- `verify`: workflow `ci`（`.github/workflows/ci.yml`）のジョブ。`pull_request` で `./scripts/ci/verify.sh` を実行する（usaturn/nova-parser#38）
+- `secret-scan`: workflow `secret-scan`（`.github/workflows/secret-scan.yml`）のジョブ。`pull_request_target` で動き、base の workflow の定義と `.gitleaks.toml` で PR の commit を検査する（usaturn/nova-parser#36）
+
+2026-10-18 に取得した時点で、nova-parser には ruleset も branch protection も無く、どちらのチェックも必須になっていない。必須チェックへの追加はリポジトリの設定で、利用者が行う（手順は usaturn/nova-parser#38 の完了のコメント）。必須でなくてもマージの前に両方の成功を確かめ、どちらかが付かない・成功以外のときは成功扱いにしない。review-fix-planning の `finalize.py` は、`ci_required = true` を見て PR のチェックがすべて完了して失敗が無いことを確かめるが、チェックの名前は見ない。2 つのチェックが付いていることは、この節の規則で確かめる。
 
 ## nova-parser から移した開発手順
 
@@ -123,7 +103,7 @@ usaturn/nova-parser の `6b15af1` にあった開発環境のファイル（`CLA
 
 - アプリのコードは `src/nova_parser/`、テストは `tests/` にある。コマンドのエントリポイントは `pyproject.toml` の `[project.scripts]`、`nova-parser` のモード（「概要」節）と CLI の引数は `src/nova_parser/main.py` で定義する
 - Python のコマンドは `uv` で実行する。依存の追加は `uv add <package>`、開発用は `uv add --dev <package>`（`[dependency-groups]` の `dev`）
-- ruff の設定は `pyproject.toml` の `[tool.ruff]`（`target-version = "py314"`、`line-length = 119`、lint は `F`・`B`・`I`・`E`・`W`）。nova-parser の `README.md` と旧スキルが使う `uv run task ruff` は `uvx ruff check --fix --unsafe-fixes src/ tests/ && uvx ruff format src/ tests/` で、ファイルを書き換える。修正に使い、合否は書き換えない「検証」節の手順で判定する
+- ruff の設定は `pyproject.toml` の `[tool.ruff]`（`target-version = "py314"`、`line-length = 119`、lint は `F`・`B`・`I`・`E`・`W`）。nova-parser の `README.md` が案内する `uv run task ruff`（taskipy の `ruff` タスク）は、lock の ruff（`dev` グループ）で `ruff check --fix --unsafe-fixes src/ tests/ && ruff format src/ tests/` を実行し、ファイルを書き換える。修正に使い、合否は書き換えない「検証」節の `verify.sh` で判定する
 
 ### Gemini と Document AI の設定
 
