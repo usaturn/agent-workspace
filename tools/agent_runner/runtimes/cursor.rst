@@ -6,8 +6,9 @@ cursor ランタイムの観測記録
 観測は 2026-10-07 UTC、Dev Container 上の ``2026.10.01-e373342``
 （ログイン済み）で行った。実行ファイルは ``agent`` / ``cursor-agent``
 （同一バイナリへの symlink）。``cursor`` というコマンドは存在しない。
-#752 で ``writes = false`` の役割の起動を変え、2026-10-19 UTC に ``2026.10.16-e3cb207`` で
-sandbox の範囲と実機の動作を確かめた（「sandbox の観測」「実機 run（#752）」）。
+#752 で ``writes = false`` の役割の起動を変え、2026-10-19 UTC に ``2026.10.16-e3cb207`` と、
+確認の途中で自動更新された ``2026.10.18-ea085cb`` で、sandbox の範囲と実機の動作を確かめた
+（「sandbox の観測」「実機 run（#752）」）。
 
 起動
 ----
@@ -48,9 +49,9 @@ claude-code・devin・pi も、``writes`` によらずシェルを使える同�
 sandbox の観測
 --------------
 
-2026-10-19 UTC、``2026.10.16-e3cb207`` の ``agent sandbox run``（``workspace_readwrite`` の方針）で、
-モデルを呼ばずに確かめた。cwd は、親の ``tmp/agents/`` の下に作った一時リポジトリの linked worktree、
-HOME は一時ディレクトリに隔離した。``--sb-debug`` が出力した方針は、``networkPolicy.default`` が ``deny``、
+2026-10-19 UTC、``agent sandbox run``（``workspace_readwrite`` の方針）で、モデルを呼ばずに確かめた。
+``2026.10.16-e3cb207`` と ``2026.10.18-ea085cb`` で同じ結果だった。
+cwd は、親の ``tmp/agents/`` の下に作った一時リポジトリの linked worktree、HOME は一時ディレクトリに隔離した。``--sb-debug`` が出力した方針は、``networkPolicy.default`` が ``deny``、
 追加の読み書き・読み取りのパスは無し。
 
 .. list-table::
@@ -73,7 +74,8 @@ HOME は一時ディレクトリに隔離した。``--sb-debug`` が出力した
 
 確かめる場所を ``/tmp`` の下に置くと、``/tmp`` が書き込み可なので、どの書き込みも許可される。
 
-同じ日に、runner を使わず ``agent -p`` を直接起動し（model ``auto``、cwd は同じ形の linked worktree）、
+同じ日に、runner を使わず ``agent -p`` を直接起動し（``2026.10.18-ea085cb``、model ``auto``、
+cwd は同じ形の linked worktree）、
 シェルで worktree の外（``/tmp`` 以外）のファイルを ``touch`` させた。
 
 .. list-table::
@@ -90,6 +92,8 @@ PR レビューの担当は、親の ``reviews/`` の保存先、Git の共有�
 uv のキャッシュに書き、DSH 以外は PR の取得にネットワークを使う（``review_run.helper_write_exceptions``）。
 sandbox の中ではこれらが拒否されるので、adapter は ``writes = false`` の役割を ``--sandbox disabled`` で起動する。
 ``-f`` が sandbox を外すことは文書に無く、版によって変わりうるので、この挙動に頼らずに明示する。
+CLI は実行の途中でも自動更新される（``~/.local/share/cursor-agent/versions/`` に版ごとに置かれ、
+``agent`` の symlink が切り替わる）。runner の担当がどの版で動くかは起動の時点で決まる。
 書き込み先を足すには sandbox の方針のファイル（``~/.cursor/sandbox.json``・``.cursor/sandbox.json``）が要り、
 利用者の設定か、レビューする worktree を書き換えることになるので使わない。
 
@@ -160,18 +164,27 @@ identity
 実機 run（#752）
 ----------------
 
-2026-10-19 UTC、``2026.10.16-e3cb207``、#752 の adapter（``-f --sandbox disabled``）で、runner 経由で実行した。
+2026-10-19 UTC、#752 の adapter（``-f --sandbox disabled``）で、runner 経由で実行した。
 役割はすべて ``writes = false`` の ``inspect``。利用者の ``cli-config.json`` は ``sandbox.mode = "disabled"``、
 allowlist は ``Shell(ls)`` だけで、実行の前後で ``sandbox``・``approvalMode``・``permissions`` の値は変わらなかった。
 
-- 読み取り専用の一般の依頼（「実機 run（実行器経由、読み取り専用）」と同じ課題）: ``cursor`` は ``success``、
-  payload ``{"marker": 8642}``、所要 27.9 秒、実測 model ``Auto``。
-  ``cursor-grok47`` は ``success``、同じ payload、所要 30.5 秒、実測 model ``Grok 4.7 256K Extra High``。
-  ``outside_changes`` は空。
+- 読み取り専用の一般の依頼（「実機 run（実行器経由、読み取り専用）」と同じ課題）:
+  ``2026.10.16-e3cb207`` では ``cursor`` が ``success``、payload ``{"marker": 8642}``、所要 27.9 秒、
+  実測 model ``Auto``。``cursor-grok47`` は ``success``、同じ payload、所要 30.5 秒、
+  実測 model ``Grok 4.7 256K Extra High``。``2026.10.18-ea085cb`` では両方 ``success``、所要 26.2 秒ずつ。
+  ``outside_changes`` はどれも空。
 - シェル: ``date -u +%Y``、``uv --version``、``mktemp -d`` で作ったディレクトリへの書き込み・読み取り・削除を依頼した。
   両方 ``success`` で、3 つとも ``shellToolCall`` が exit 0 を返した
   （payload ``{"year": "2026", "uv": "uv 0.13.1 (x86_64-unknown-linux-gnu)", "tmp": "ok"}``）。
-  所要は ``cursor`` 36.2 秒、``cursor-grok47`` 49.9 秒。runner の worktree は変わらず、``outside_changes`` は空。
+  所要は ``2026.10.16-e3cb207`` で ``cursor`` 36.2 秒・``cursor-grok47`` 49.9 秒、
+  ``2026.10.18-ea085cb`` で 40.6 秒・43.6 秒。runner の worktree は変わらず、``outside_changes`` はどれも空。
+- PR レビュー: PR #753 の HEAD ``c75aeb4`` を、その PR の版の ``loop.py`` から
+  ``start --assign inspect=cursor-grok47`` → ``cycle-begin`` → ``review`` で実行した
+  （``2026.10.18-ea085cb``、loop の run ``c0df9de31854497394fa976f673b9316``）。
+  cursor-grok47 は pr-review の prepare → complete → cleanup まで完了し、loop は ``accepted`` にした。
+  レビューの所要 670.4 秒、loop の review の所要 763.7 秒、実測 model ``Grok 4.7 256K Extra High``、
+  prepare に渡したモデル名は ``Grok 4.7``、指摘 0 件。cleanup は ``success``、``outside_changes`` は空、
+  残した資源は無し。確認のための run なので、計画の前に ``finish --abort`` で終えた。
 
 制約・既知の限界
 ----------------
