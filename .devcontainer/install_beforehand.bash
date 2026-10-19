@@ -4,9 +4,12 @@ set -u
 
 readonly GITLEAKS_VERSION="8.30.1"
 readonly GITLEAKS_ARCHIVE_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
-# DeepSeek Harness は Developer Preview のため、Issue #282 指定の版に固定する。
-readonly DSH_VERSION="0.2.0-rc.2"
-readonly DSH_COMMANDCODE_PROVIDER_VERSION="0.12.2"
+# DeepSeek Harness は Developer Preview のため版を固定する（#282・#720）。
+# Web 用の Command Code provider は、engines.dsh に本体の版を含む版を本体と組で選び、
+# 公開から 1 日（pnpm の既定の release-age）を過ぎた版にする。
+# 更新は .devcontainer/README.md の「更新と復旧」の手順で確かめてから変える。
+readonly DSH_VERSION="0.2.1-rc.2"
+readonly DSH_COMMANDCODE_PROVIDER_VERSION="0.14.2"
 # Context7 CLI（find-docs スキルが使う）。2026-10-18 に npm の latest で確認した版。
 # 更新は .devcontainer/README.md の「Context7 CLI（ctx7）」の手順で確かめてから変える。
 readonly CTX7_CLI_VERSION="0.8.0"

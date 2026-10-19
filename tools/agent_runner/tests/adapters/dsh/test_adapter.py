@@ -342,6 +342,39 @@ def test_empty_final_with_missing_credential_is_authentication(context: AdapterC
     )
 
 
+@pytest.mark.parametrize(
+    "text,reason,state",
+    [
+        (
+            "",
+            {"kind": "error", "error": {"code": "MISSING_CREDENTIAL", "message": "no credential"}},
+            "awaiting_authentication",
+        ),
+        (
+            "",
+            {"kind": "error", "error": {"code": "AUTH", "message": '401: {"message":"invalid api key"}'}},
+            "awaiting_authentication",
+        ),
+        ("", {"kind": "aborted"}, "interrupted"),
+        ('{"ok":true}', {"kind": "completed"}, "response_failed"),
+    ],
+)
+def test_unanswered_session_keeps_the_turn_failure(
+    context: AdapterContext, text: str, reason: dict[str, object], state: ReceiptStatus
+) -> None:
+    # Real DSH persists the session through the resolved request before a failed call; no assistant answered.
+    path = write_session(
+        context.receipt_path.parent / "dsh" / "state", context.work_dir, session_id="observed-session"
+    )
+    path.write_text("".join(path.read_text().splitlines(keepends=True)[:-1]))
+    outcome = _collect(context, _stream(text, reason))
+    assert outcome.receipt is not None
+    assert outcome.receipt.status == state
+    assert outcome.receipt.payload is None
+    assert outcome.identity.session_id == "observed-session"
+    assert outcome.identity.model is outcome.identity.provider is None
+
+
 def test_abort_maps_to_interrupted(context: AdapterContext) -> None:
     assert _status(context, _stream("", {"kind": "aborted"})) == "interrupted"
 

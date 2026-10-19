@@ -300,7 +300,9 @@ class Dsh:
             except FileNotFoundError:
                 pass  # Generic uses may have no durable model observation; review callers reject unknown.
             except OSError, ValueError, KeyError, TypeError:
-                status, payload = "response_failed", None
+                # A failed turn leaves no answered route to observe; only an unobserved success is rejected.
+                if status == "success":
+                    status, payload = "response_failed", None
         return AdapterOutcome(
             receipt=Receipt(
                 run_id=context.request.run_id,
