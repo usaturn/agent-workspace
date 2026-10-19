@@ -6,11 +6,15 @@ cursor ランタイムの観測記録
 観測は 2026-10-07 UTC、Dev Container 上の ``2026.10.01-e373342``
 （ログイン済み）で行った。実行ファイルは ``agent`` / ``cursor-agent``
 （同一バイナリへの symlink）。``cursor`` というコマンドは存在しない。
+#752 で ``writes = false`` の役割の起動を変え、2026-10-19 UTC に ``2026.10.16-e3cb207`` で
+sandbox の範囲と実機の動作を確かめた（「sandbox の観測」「実機 run（#752）」）。
 
 起動
 ----
 
-argv は ``agent -p --output-format stream-json --trust (--mode ask | -f) --model <slug> [args...]``。
+argv は ``agent -p --output-format stream-json --trust -f [--sandbox disabled] --model <slug> [args...]``。
+``--sandbox disabled`` は ``writes = false`` の役割だけに付け、``writes = true`` の役割は #752 の前と同じく
+``-f`` だけで起動する。
 prompt は stdin から渡し、argv には含めない。
 
 - ``-p`` … 非対話 print モード。
@@ -19,9 +23,18 @@ prompt は stdin から渡し、argv には含めない。
   session_id が早く確定し、tool イベントも観測できる stream-json を採用した。
 - ``--trust`` … 新規 worktree で必須。無いと ``Workspace Trust Required``
   で停止する。adapter は常に付ける。
-- ``--mode ask`` … 書き込み不可ロール用（計画・質問のみ）。書き込みロールは ``-f``。
+- ``-f`` … 利用者の allowlist（``cli-config.json`` の ``permissions.allow``）に無いシェルのコマンドも、
+  確認なしで実行する。CLI のヘルプでは、明示的に拒否したもの（``permissions.deny``）は引き続き拒否される。
+- ``--sandbox disabled`` … ``writes = false`` の役割で Cursor の sandbox を使わない。CLI のヘルプでは、
+  利用者の設定（``sandbox.mode``）を上書きする。利用者が対話用に sandbox を有効にしていても、同じ起動になる。
 - ``--model`` … slug 指定。``--list-models`` で確認した実在値のみ使う
   （``auto``、``grok-4.7-xhigh`` など）。``model[effort=high]`` のブラケット指定も受理される。
+
+``--mode ask``・``--mode plan`` は使わない。どちらも読み取り専用で、シェルのコマンドを拒否する。
+#752 までは ``writes = false`` の役割を ``--mode ask`` で起動していたので、PR レビュー（``inspect``）の担当は
+pr-review の helper（``review_run.py prepare``・``complete``）を実行できず、PR 修正ループで毎回 rejected になった。
+``writes`` は runner の指示であって sandbox ではない（``runner.py`` が依頼の冒頭にそう書く）。
+claude-code・devin・pi も、``writes`` によらずシェルを使える同じ起動にしている。
 
 ``role.skills`` があるときは prompt に ``Use the following skills: <name>.`` 行を加える。
 ``agent.skill_sources`` を設定した場合は、設定順で最初に実在する
@@ -31,6 +44,54 @@ prompt は stdin から渡し、argv には含めない。
 設定解決に採用せず、ネイティブ探索への依頼にフォールバックする。
 実在しない source はそのまま native discovery に依頼し、バージョンを推測しない。
 ファイルの複製・導入は行わない。
+
+sandbox の観測
+--------------
+
+2026-10-19 UTC、``2026.10.16-e3cb207`` の ``agent sandbox run``（``workspace_readwrite`` の方針）で、
+モデルを呼ばずに確かめた。cwd は、親の ``tmp/agents/`` の下に作った一時リポジトリの linked worktree、
+HOME は一時ディレクトリに隔離した。``--sb-debug`` が出力した方針は、``networkPolicy.default`` が ``deny``、
+追加の読み書き・読み取りのパスは無し。
+
+.. list-table::
+   :header-rows: 1
+
+   * - 操作
+     - 結果
+   * - cwd（worktree）の中への書き込み
+     - 許可
+   * - ``/tmp`` の下への書き込み（``mktemp -d``）
+     - 許可
+   * - worktree の外（``/tmp`` 以外）への書き込み
+     - 拒否
+   * - リポジトリの共有 ``.git`` への書き込み（``git worktree add``）
+     - 拒否
+   * - HOME の下（``/tmp`` 以外）への書き込み
+     - 拒否
+   * - worktree の外の読み取り、``uv --version``
+     - 許可
+
+確かめる場所を ``/tmp`` の下に置くと、``/tmp`` が書き込み可なので、どの書き込みも許可される。
+
+同じ日に、runner を使わず ``agent -p`` を直接起動し（model ``auto``、cwd は同じ形の linked worktree）、
+シェルで worktree の外（``/tmp`` 以外）のファイルを ``touch`` させた。
+
+.. list-table::
+   :header-rows: 1
+
+   * - 起動
+     - 結果
+   * - ``--sandbox enabled``（``-f`` なし）
+     - シェルは確認なしに sandbox の中で実行され、``Permission denied`` で失敗した
+   * - ``-f --sandbox enabled``
+     - 成功した（2 回。一時リポジトリの外も含む）。``-f`` のときは sandbox が掛からない
+
+PR レビューの担当は、親の ``reviews/`` の保存先、Git の共有ディレクトリ（保存ロック・レビュー用 worktree の登録）、
+uv のキャッシュに書き、DSH 以外は PR の取得にネットワークを使う（``review_run.helper_write_exceptions``）。
+sandbox の中ではこれらが拒否されるので、adapter は ``writes = false`` の役割を ``--sandbox disabled`` で起動する。
+``-f`` が sandbox を外すことは文書に無く、版によって変わりうるので、この挙動に頼らずに明示する。
+書き込み先を足すには sandbox の方針のファイル（``~/.cursor/sandbox.json``・``.cursor/sandbox.json``）が要り、
+利用者の設定か、レビューする worktree を書き換えることになるので使わない。
 
 出力形式
 --------
@@ -96,6 +157,22 @@ identity
   CLI がネイティブスキルも自動適用したため、最終 JSON にはマーカーも含まれた。
   所要28.1秒、exit 0。全 run で終了確認済み、他 checkout の変更なし。
 
+実機 run（#752）
+----------------
+
+2026-10-19 UTC、``2026.10.16-e3cb207``、#752 の adapter（``-f --sandbox disabled``）で、runner 経由で実行した。
+役割はすべて ``writes = false`` の ``inspect``。利用者の ``cli-config.json`` は ``sandbox.mode = "disabled"``、
+allowlist は ``Shell(ls)`` だけで、実行の前後で ``sandbox``・``approvalMode``・``permissions`` の値は変わらなかった。
+
+- 読み取り専用の一般の依頼（「実機 run（実行器経由、読み取り専用）」と同じ課題）: ``cursor`` は ``success``、
+  payload ``{"marker": 8642}``、所要 27.9 秒、実測 model ``Auto``。
+  ``cursor-grok47`` は ``success``、同じ payload、所要 30.5 秒、実測 model ``Grok 4.7 256K Extra High``。
+  ``outside_changes`` は空。
+- シェル: ``date -u +%Y``、``uv --version``、``mktemp -d`` で作ったディレクトリへの書き込み・読み取り・削除を依頼した。
+  両方 ``success`` で、3 つとも ``shellToolCall`` が exit 0 を返した
+  （payload ``{"year": "2026", "uv": "uv 0.13.1 (x86_64-unknown-linux-gnu)", "tmp": "ok"}``）。
+  所要は ``cursor`` 36.2 秒、``cursor-grok47`` 49.9 秒。runner の worktree は変わらず、``outside_changes`` は空。
+
 制約・既知の限界
 ----------------
 
@@ -104,4 +181,12 @@ identity
 - init の model は表示名であり API 名ではない。provider/effort/cli_version は
   この出力形式では観測できない。
 - 応答が散文＋JSON の場合、adapter は最初に解釈できた JSON object を payload にする。
+- ``writes = false`` は runner の指示であり、Cursor の sandbox でも OS でも保証しない。
+  ``-f`` のため、担当はファイルを書き換えられる。ほかの checkout の変更は runner の ``outside_changes`` が報告し、
+  runner の worktree の変更は回収のときに ``git worktree remove`` が拒否して残る（force で消さない）。
+- ``-f`` でも、利用者が ``permissions.deny`` に書いたコマンドは拒否される（CLI のヘルプ）。
+  helper が使うコマンド（``uv``・``git`` など）を拒否すると、PR レビューの担当は完了できない。
+- ``self-review``・``fix-check`` は ``inspect`` と同じ起動だが、実機では ``inspect`` だけを確かめた。
+- ``writes = true`` の役割は #752 の前と同じく ``--sandbox`` を付けないので、sandbox の扱いは利用者の設定
+  （``sandbox.mode``）と ``-f`` の挙動に従う。
 

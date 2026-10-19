@@ -519,6 +519,13 @@ PR 修正ループの `start`・`check-options`、`run_roles.py`、review-verify
 agent-runner の CLI はこの割り当てを拒否しない（workflow の名前に意味を持たせない汎用の実行ツールである）。
 `run --workflow review` で PR レビューを依頼するときは、codex を選ばない。
 
+runtime が `cursor` の担当（雛形の `cursor`・`cursor-grok47`）は、`writes = false` の役割
+（`inspect`・`self-review`・`fix-check`）を `-f --sandbox disabled` で起動する（#752。`writes = true` の役割は
+今までどおり `-f` だけ）。シェルを使えるので、PR レビューの役割でも pr-review・review-verify の helper を実行できる。
+`writes = false` は claude-code・devin・pi と同じく runner の指示であって sandbox ではない。
+ほかの checkout の変更は、runner が `outside_changes` として報告する。
+Cursor の sandbox の範囲と実機の確認は `tools/agent_runner/runtimes/cursor.rst` に記録している。
+
 ### DSH の標準 headless
 
 DSH の `dsh --profile headless --patch <file> --json -` を使う
