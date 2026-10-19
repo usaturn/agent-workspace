@@ -521,9 +521,9 @@ agent-runner の CLI はこの割り当てを拒否しない（workflow の名�
 
 ### DSH の標準 headless
 
-DSH `0.2.0-rc.2` の `dsh --profile headless --patch <file> --json -` を使う
-`dsh` runtime を追加した。雛形の agent は `dsh-ccd`（Command Code GOAT）と
-`dsh-go`（OpenCode Go）である。個人設定に定義した workflow の
+DSH の `dsh --profile headless --patch <file> --json -` を使う
+`dsh` runtime を追加した（DSH の版は「DeepSeek Harness（dsh）」の節）。
+雛形の agent は `dsh-ccd`（Command Code GOAT）と `dsh-go`（OpenCode Go）である。個人設定に定義した workflow の
 `[workflows.<name>.assignments.<role>]` の `agents` に書くか、
 その workflow の `run` に `--assign <role>=dsh-ccd` を付けて選ぶ。
 これは Web 用の追加 plugin や旧 TUI ランチャーとは独立している。
@@ -555,6 +555,10 @@ staged や runner exit 0 はレビュー成功ではない。通常 runner の�
 agent の `env` にその名前を指定する。値は TOML や argv に書かない。
 実行ごとに生成する環境変数参照を patch に設定するため、共有 credentials や
 プロジェクトの `.env` にある元のキーには fallback しない。
+DSH 0.2.1 の headless は保存済みの credentials を読まず、key を起動時の環境、`<cwd>/.env`、
+`$DSH_HOME/.env` の順に探す。runner は生成した名前を、key が無くても空の値で export する。
+export した空の値は `.env` の値より優先されるので、key が無ければ `MISSING_CREDENTIAL` で
+リクエストを送らずに止まる。
 `OPENCODE_GO_API_KEY` への fallback は無い。OpenCode Go の endpoint は catalog を使う。
 
 試行の保存先の `dsh/` に HOME（`home/`）・DSH_HOME（`state/`）・patch・
@@ -599,7 +603,10 @@ DSH を読み取り専用にする sandbox の保証ではない。
 見つからないスキルは標準 discovery に任せる（他 adapter と同じ仕様）。
 
 JSONL の `turn_end`、`final`、CLI の終了コードと既存 runner の停止確認を照合する。
-キー無しで空の `final` が出ても `awaiting_authentication` とし、成功扱いしない。
+キー無しや 401 で空の `final` が出ても `awaiting_authentication` とし、成功扱いしない。
+DSH は失敗する呼び出しの前に、解決した request header まで保存セッションに書く。
+保存セッションに応答が無いときは、成功と判定した turn だけを `response_failed` にし、
+認証・承認・中断の判定はそのまま返す。
 JSON の payload は、最終応答の全文、または本文中の `` ```json `` フェンスを
 この順に読み、最初に object として読めたものにする（pi・Claude Code・Devin の adapter と同じ候補順）。
 空の object、重複したキーや `NaN` を含む JSON、フェンスに入っていない前置き付きの JSON は成功にしない。
@@ -1436,13 +1443,16 @@ bash .devcontainer/test-pi-openai-codex.bash
 ## DeepSeek Harness（dsh）（#282）
 
 `install_beforehand.bash` は [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
-（`dsh`）を `@deepseek-ai/dsh@0.2.0-rc.2` に固定して導入し、直後の `dsh --version` が
+（`dsh`）を `@deepseek-ai/dsh@0.2.1-rc.2` に固定して導入し、直後の `dsh --version` が
 指定版を返さなければ postCreate を失敗させる。既存の `pigo` / `pigod` /
 `piccg` / `piccd` と `~/.pi` の設定には影響しない。
 
-Web profile に `@mars-sea/dsh-commandcode-provider@0.12.2` を導入する。
+Web profile に `@mars-sea/dsh-commandcode-provider@0.14.2` を導入する。
 DSH 本体と provider の pin は `install_beforehand.bash` 先頭の `DSH_VERSION` /
-`DSH_COMMANDCODE_PROVIDER_VERSION` に定義する。標準 headless は追加 plugin を使わず、
+`DSH_COMMANDCODE_PROVIDER_VERSION` に定義し、本体と組で選ぶ。DSH は第三者の plugin を
+`engines.dsh`（無ければ DSH の peerDependencies）で判定する。本体の版を含まない provider は、
+`dsh plugin add` が拒否し（`installation rejected`）、導入済みでも起動時に読み込まない
+（`skipping profile bundle`）。標準 headless は追加 plugin を使わず、
 agent-runner の `dsh-ccd` / `dsh-go` から起動する（「DSH の標準 headless」を参照）。
 
 `dsh` の plugin 管理は PATH 上の `pnpm` を直接 spawn する。`pnpmVersion: "none"` は
@@ -1515,6 +1525,44 @@ pi-superagents と `~/.pi` はこの撤去の変更対象ではない。
 credentials / sessions と `~/.dsh` 全体は削除しない。Web profile や home patch、
 agent-runner の設定にも触れない。この操作は任意であり、自動アンインストールは行わない。
 
+### 0.2.1-rc.2 への更新（#720）
+
+本体を `0.2.1-rc.2`、Web の provider を `0.14.2` に組で更新した。本体だけを上げると、
+旧 provider（`0.12.2`）は本体の版を宣言していないので、起動時に読み込まれない。
+
+反映は Dev Containers: Rebuild Container で行う。コンテナの中で bind mount されているのは
+`~/.dsh` そのもので、コンテナ内のほかの場所に置いた複製は Rebuild で消える。
+Rebuild の前に、ホスト側で `~/.dsh` を複製する（認証情報と会話を含み得るので、共有・commit しない）。
+
+installer は本体の版を確かめ、Web profile の provider を pin の版で `plugin add` し直す。
+変わるのは `~/.dsh/profiles/web` の provider の依存（`package.json`・`pnpm-lock.yaml`・
+`node_modules`）だけで、home patch（managed block と利用者の設定）、`.credentials.yaml`、
+`.env`、sessions、ほかの profile は変えない。反映した後は、「検証」の読み取り専用の確認で
+`dsh --version` と Web の構成を確かめる。
+
+利用者に関係する挙動の違い:
+
+- Web: Models の画面で保存した API key（`$DSH_HOME/.credentials.yaml` の `refs`）が、
+  export した同じ名前の環境変数より優先される。managed block は `OPENCODE_API_KEY` /
+  `COMMANDCODE_API_KEY` を参照する。同じ名前で保存した key があり、export した値を使う場合は、
+  バックアップの後にその名前の行を `refs` から消す
+- headless: 保存済みの key とサインインを読まない。agent-runner は試行ごとに生成する
+  環境変数参照を使うので影響しない（「DSH の標準 headless」）
+- 共有 agents ディレクトリ（`DSH_AGENTS_HOME`、既定は `~/.agents`）の `AGENTS.md` を、
+  全体の指示として読む。導入処理はこのファイルを作らない。agent-runner は試行ごとに
+  HOME を分けるので、headless は読まない
+
+元の pin に戻すときは、`install_beforehand.bash` の `DSH_VERSION` /
+`DSH_COMMANDCODE_PROVIDER_VERSION` を `0.2.0-rc.2` / `0.12.2` に戻して Rebuild する。
+installer が provider を `0.12.2` に入れ直す。Rebuild せずに今のコンテナだけを戻す場合は、
+次を実行する（次の Rebuild では pin の版に戻る）。provider `0.14.2` は `0.2.0-rc.2` も
+宣言しているが、確かめた組に戻すため両方を戻す。
+
+```bash
+npm install -g --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty "@deepseek-ai/dsh@0.2.0-rc.2"
+dsh plugin --profile web add "@mars-sea/dsh-commandcode-provider@0.12.2"
+```
+
 ### API トークン
 
 API key はリポジトリにも `~/.dsh/` 配下にも保存しない。使うシェルで export して
@@ -1584,7 +1632,7 @@ dsh --profile web --dump-config | grep -A4 'plugin-package-inventory-deepseek'
 
 ### 旧 settings.yaml からの移行
 
-0.2.0 の初回起動は、旧 `~/.dsh/settings.yaml` をアクティブな profile の
+0.2.0 以降の初回起動は、旧 `~/.dsh/settings.yaml` をアクティブな profile の
 `cordis.patch.yml` に一度だけ取り込み、旧ファイルを `settings.yaml.imported` に
 改名する。`install_beforehand.bash` は旧ファイルがある環境では警告を出すだけで、
 編集も削除もしない。警告が出たら次の順で移行する。
@@ -1649,10 +1697,18 @@ dsh --profile web --dump-config | grep -A4 'plugin-package-inventory-deepseek'
 ### 更新と復旧
 
 dsh 本体と Web provider の版を変える場合は、pin
-（`DSH_VERSION` / `DSH_COMMANDCODE_PROVIDER_VERSION`）を更新して検証し、
-Dev Containers: Rebuild Container で反映する。今回の撤去では pin を変更しない。
+（`DSH_VERSION` / `DSH_COMMANDCODE_PROVIDER_VERSION`）を組で更新して検証し、
+Dev Containers: Rebuild Container で反映する。
 installer は dsh 本体の版を確認し、Web provider は pin 指定の `plugin add` を
 実行し直す。pin と実導入版がずれるため、手動の `plugin update` は使わない。
+
+provider の版は次の条件で選ぶ。
+
+- `engines.dsh`（無ければ DSH の peerDependencies）が本体の版を含む。
+  `npm view @mars-sea/dsh-commandcode-provider@<版> engines` で確かめる
+- 公開から 1 日以上たっている。pnpm の既定の release-age（1 日）より新しい版を指定すると、
+  pnpm は導入を続けるが、`~/.dsh/profiles/web/pnpm-workspace.yaml` の
+  `minimumReleaseAgeExclude` にその版を書き足す
 
 `~/.dsh` を壊したときに戻せるよう、変更前には複製を残す。
 
@@ -1663,8 +1719,8 @@ cp -r ~/.dsh ~/.dsh.bak
 plugin を消してしまった場合は、pin 指定で入れ直す。
 
 ```bash
-npm install -g --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty "@deepseek-ai/dsh@0.2.0-rc.2"
-dsh plugin --profile web add "@mars-sea/dsh-commandcode-provider@0.12.2"
+npm install -g --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty "@deepseek-ai/dsh@0.2.1-rc.2"
+dsh plugin --profile web add "@mars-sea/dsh-commandcode-provider@0.14.2"
 ```
 
 ### 検証
@@ -1685,7 +1741,7 @@ uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml --
 要らず、実セッションも開始しない。
 
 ```bash
-dsh --version                     # 0.2.0-rc.2 と表示される
+dsh --version                     # 0.2.1-rc.2 と表示される
 dsh --profile web --dump-config
                                   # llm-pi-ai / llm-commandcode / agent-default-model が見える
 dsh --profile web --dump-config | grep -A4 'plugin-package-inventory-deepseek'
@@ -1709,7 +1765,7 @@ plugin の取得にはネットワークを使うが、実 API key は渡さず�
   dsh() {
     env -i PATH="$PATH" HOME="$TMP_DSH/home" DSH_HOME="$TMP_DSH/state" TMPDIR="$TMP_DSH/tmp" "$DSH_BIN" "$@"
   }
-  dsh plugin --profile web add @mars-sea/dsh-commandcode-provider@0.12.2
+  dsh plugin --profile web add @mars-sea/dsh-commandcode-provider@0.14.2
   cp "$TEMPLATE" "$TMP_DSH/state/cordis.patch.yml"
   dsh --profile web --dump-config > "$TMP_DSH/dump.yml"
   for needle in 'id: llm-pi-ai' 'opencode-go' 'id: llm-commandcode' \
@@ -1761,10 +1817,10 @@ Dev Container を使わないローカル環境では、`pnpm` を用意した�
 手動で導入する。既に `~/.dsh/` 側にファイルがある場合はコピーしない。
 
 ```bash
-npm install -g --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty @deepseek-ai/dsh@0.2.0-rc.2
+npm install -g --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty @deepseek-ai/dsh@0.2.1-rc.2
 mkdir -p ~/.dsh
 [ -f ~/.dsh/cordis.patch.yml ] || cp .devcontainer/dsh-cordis.patch.yml ~/.dsh/cordis.patch.yml
-dsh plugin --profile web add @mars-sea/dsh-commandcode-provider@0.12.2
+dsh plugin --profile web add @mars-sea/dsh-commandcode-provider@0.14.2
 ```
 
 ### 手動確認（未確認）
