@@ -26,6 +26,18 @@ def _make_venv(root: Path) -> Path:
     return root / "bin"
 
 
+def _add_fake_pytest(venv_bin: Path) -> None:
+    """別の venv にある pytest の代わりを `venv_bin` に置く。起動されれば終了コード 0 で終わる。"""
+    fake_pytest = venv_bin / "pytest"
+    fake_pytest.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_pytest.chmod(0o755)
+
+
+def _tree_state(root: Path) -> dict[str, tuple[int, int]]:
+    """`root` 以下の各パスの大きさと更新時刻。symlink は辿らない。"""
+    return {str(path.relative_to(root)): (path.lstat().st_size, path.lstat().st_mtime_ns) for path in root.rglob("*")}
+
+
 def test_offline_uv_env_pins_offline_isolated_cache_and_test_interpreter() -> None:
     env = offline_uv_env(cache_dir=Path("/tmp/x-cache"))
     assert env["UV_OFFLINE"] == "1"
@@ -36,6 +48,16 @@ def test_offline_uv_env_pins_offline_isolated_cache_and_test_interpreter() -> No
     overridden = offline_uv_env(cache_dir=Path("/tmp/x-cache"), base=base)
     assert overridden["UV_OFFLINE"] == "1"
     assert base["UV_OFFLINE"] == "0"
+
+
+def test_offline_uv_env_drops_outer_uv_settings() -> None:
+    """呼び出し元の uv の設定（`UV_*`）は子に渡さない。`UV_*` 以外は残す（#763）。"""
+    base = {"PATH": "/bin", "HOME": "/home/x", "UV_PROJECT_ENVIRONMENT": "/outer", "UV_NO_SYNC": "1"}
+    env = offline_uv_env(cache_dir=Path("/tmp/x-cache"), base=base)
+    assert "UV_PROJECT_ENVIRONMENT" not in env
+    assert "UV_NO_SYNC" not in env
+    assert env["HOME"] == "/home/x"
+    assert base == {"PATH": "/bin", "HOME": "/home/x", "UV_PROJECT_ENVIRONMENT": "/outer", "UV_NO_SYNC": "1"}
 
 
 def test_offline_uv_env_strips_the_running_venv_bin_from_path() -> None:
@@ -91,10 +113,7 @@ def test_uv_no_sync_reproduces_cm1_with_another_venv_bin_on_path(
     worktree = create_owned_worktree(parent.root, tmp_path / "wt")
     other_venv = tmp_path / "other-venv"
     other_bin = _make_venv(other_venv)
-    # 別の checkout の venv にある pytest の代わり。起動されれば終了コード 0 で終わる
-    fake_pytest = other_bin / "pytest"
-    fake_pytest.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    fake_pytest.chmod(0o755)
+    _add_fake_pytest(other_bin)
     monkeypatch.setenv("PATH", os.pathsep.join((str(other_bin), os.environ["PATH"])))
     monkeypatch.setenv("VIRTUAL_ENV", str(other_venv))
 
@@ -121,6 +140,35 @@ def test_uv_run_without_no_sync_fails_on_download_offline(tmp_path: Path) -> Non
 
     assert result.returncode != 0
     assert "Failed to download" in result.stderr or "Failed to spawn" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("sync_args", "failure"),
+    [(("--no-sync",), "Failed to spawn"), ((), "Failed to download")],
+    ids=["no-sync", "sync"],
+)
+def test_uv_ignores_outer_project_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sync_args: tuple[str, ...], failure: str
+) -> None:
+    """外側の `UV_PROJECT_ENVIRONMENT` が pytest のある venv を指していても、venv の無い worktree の失敗を
+    再現し、その venv を変更しない（#763）。DSH adapter は試行ごとの venv をこの変数で指定する。"""
+    parent = create_parent_repo(tmp_path / "repo", submodule_state=SubmoduleState.PINNED)
+    worktree = create_owned_worktree(parent.root, tmp_path / "wt")
+    outer_venv = tmp_path / "outer-venv"
+    _add_fake_pytest(_make_venv(outer_venv))
+    monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", str(outer_venv))
+    before = _tree_state(outer_venv)
+
+    result = run_uv_offline(
+        ("run", "--project", "tools/devenv", *sync_args, "pytest", "--version"),
+        cwd=worktree,
+        cache_dir=tmp_path / "uv-cache",
+    )
+
+    assert result.returncode != 0
+    assert failure in result.stderr, result.stderr
+    assert (worktree / "tools" / "devenv" / ".venv").is_dir()
+    assert _tree_state(outer_venv) == before
 
 
 def test_run_uv_offline_runs_uv_found_only_in_a_venv_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

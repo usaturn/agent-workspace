@@ -3,6 +3,10 @@
 venv の無い worktree で検証コマンド（`uv run --project tools/devenv ...`）
 を実際に起動したときの挙動を、ネットワークに依存せずに再現する。
 
+- 呼び出し元の `UV_` で始まる変数は渡さず、下の 3 つだけを立てる。例えば
+  `UV_PROJECT_ENVIRONMENT`（DSH adapter が試行ごとの venv を指定する）が残ると、
+  uv は worktree の `.venv` ではなく外側の venv を使い、`--no-sync` では成功し、
+  同期では外側の venv にロックを作るため、「venv 無し環境」を再現できない（#763）
 - `UV_OFFLINE=1`: ネットワーク不使用を uv 側で強制する
 - `UV_CACHE_DIR`: 呼び出しごとの隔離キャッシュで環境依存を除く
 - `UV_PYTHON`: interpreter 解決をテスト実行中の Python に固定し、
@@ -36,8 +40,8 @@ def _is_venv_bin(entry: str, running_venv_bin: str) -> bool:
 
 
 def offline_uv_env(*, cache_dir: Path, base: Mapping[str, str] | None = None) -> dict[str, str]:
-    """実 uv をネットワーク無しで実行するための環境変数を返す。`base` は破壊しない。"""
-    env = dict(os.environ if base is None else base)
+    """実 uv をネットワーク無しで実行するための環境変数を返す。`base` の `UV_*` は渡さない。`base` は破壊しない。"""
+    env = {key: value for key, value in (os.environ if base is None else base).items() if not key.startswith("UV_")}
     env["UV_OFFLINE"] = "1"
     env["UV_CACHE_DIR"] = str(cache_dir)
     env["UV_PYTHON"] = sys.executable
