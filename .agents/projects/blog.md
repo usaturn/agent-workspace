@@ -73,7 +73,8 @@ scan_before_push_blog() (
         fi
     done
     git fetch --no-tags origin main >&2 || return 1
-    base_sha="$(git rev-parse --verify origin/main)" || return 1
+    # origin/main と同名のローカルの branch・tag は remote-tracking ref より先に解決されるので、完全な名前で指定する
+    base_sha="$(git rev-parse --verify refs/remotes/origin/main)" || return 1
     if git cat-file -e "$base_sha:.gitleaks.toml" 2>/dev/null; then
         printf 'blog: base に .gitleaks.toml があるので、repository-ownership の scan_before_push blog を使う\n' >&2
         return 1

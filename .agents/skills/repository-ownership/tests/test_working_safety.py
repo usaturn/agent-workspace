@@ -367,7 +367,7 @@ def blog_scan_block() -> str:
 
 
 # blog-site has no .gitleaks.toml, so its own function scans with the default rules through scan_commit_range.
-@pytest.mark.parametrize("case", ["clean", "secret-behind-attributes"])
+@pytest.mark.parametrize("case", ["clean", "secret-behind-attributes", "secret-behind-local-tag"])
 def test_blog_pre_push_scan_uses_the_shared_range_scan(tmp_path: Path, case: str) -> None:
     workspace = create_workspace(tmp_path / "repos", projects=("blog",))
     working = create_owned_worktree(workspace.projects["blog"].path, tmp_path / "working")
@@ -375,11 +375,17 @@ def test_blog_pre_push_scan_uses_the_shared_range_scan(tmp_path: Path, case: str
     if case == "clean":
         (working / "app.txt").write_text('line = "no secret"\n')
         git(working, "add", "app.txt")
-    else:
+    elif case == "secret-behind-attributes":
         (working / ".gitattributes").write_text("secret.txt -diff\n")
         (working / "secret.txt").write_text(f'token = "{token}"\n')
         git(working, "add", ".gitattributes", "secret.txt")
+    else:
+        (working / "secret.txt").write_text(f'token = "{token}"\n')
+        git(working, "add", "secret.txt")
     git(working, "commit", "-m", case)
+    if case == "secret-behind-local-tag":
+        # blog resolves its base on its own, so a tag named origin/main must not empty its scan range either.
+        git(working, "tag", "origin/main", "HEAD")
     result = run(workspace, working, f"{blog_scan_block()}\nscan_before_push_blog", real_gitleaks_env(None))
     if case == "clean":
         assert result.returncode == 0, result.stderr
