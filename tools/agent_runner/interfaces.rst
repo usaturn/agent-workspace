@@ -336,6 +336,14 @@ Cf は前後にあっても受け付けるので、ゼロ幅文字 1 文字だ�
 RunnerError で拒否する（CLI では ``{"error": "invalid_input"}``、終了コード 2）。
 列が空なら（CLI で ``--write-exception`` を付けなければ）、指示は従来と同じ文字列になる。
 
+``runtime_write_exceptions`` は、ランタイムから例外の列への対応（既定は ``None``。CLI からは指定できない）。
+キーのランタイムの担当には、``write_exceptions`` の代わりにその列を同じ見出し・形で並べる（空の列なら見出しも付けない）。
+キーに無いランタイムの担当は ``write_exceptions`` のまま。
+例えば PR レビューの loop は、DSH の sandbox が親の main worktree の ``tmp/agents`` への書き込みを拒否するので、
+DSH の担当にだけ、追加スクラッチを隔離 ``TMPDIR`` に置く一覧を渡す（#772）。
+キーは ``Runtime`` の値、値は上の条件を満たす列とする。``Runtime`` に無いキー、文字列を 1 つそのまま渡した値、
+条件に合わない行は、出力ディレクトリなど何も作る前に RunnerError で拒否する。
+
 ``payload_check`` は、成功した試行の payload が呼び出し側の期待する形かを確かめる関数（既定は ``None`` で、検査しない）。
 例えば issue-to-pr の ``implement_task.py`` は、担当の結果が ``TaskResult`` に合うかを渡す。
 合わない結果は invalid_result になり、役割の期限の中で明示 fallback の次の候補を試す。

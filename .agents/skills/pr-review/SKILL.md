@@ -30,7 +30,7 @@ PR 全体の差分を隔離 worktree で読み、検証した指摘を助言と�
 - active のみを件数表へ数える。Decided / Pending / Resolved / Unverified は active JSON に入れない。新規 ID は全節で衝突させない。確認不足は coverage と Pending も見て判定する。
 - 保存時の worktree commit / PR head / API / destination の検査は予算より優先する。不一致や取得不能を指摘0にしない。予算超過時は新規調査を止め、未確認を明記して保存へ進む。自動延長・再委譲をしない。
 - 非対話は質問せず、確認不足・モデル未取得・成果欠落を failed と理由付きで返す。認証や権限を迂回しない。本文は日本語。**非対話では挨拶・開始宣言・進捗説明・完了説明を含む途中の自然言語メッセージを一切出さない**。ツールだけで作業し、phaseの記録はdraftへ書く。最後に1回だけcomplete/failのJSON payloadを返す（Devinは以下のJSONコードフェンスに載せる）。
-- 必要な追加スクラッチは親 main の `agent_tmp.py mkdir pr-review-scratch-<PR>` で作る。セッション名 `pr-review-<PR>-*` を追加スクラッチに流用せず、session.json を複製しない。根拠を本文へ移し、不要と確認した自身の scratch だけを空値ガード付きで削除する。残す場合は完全パスを報告する（[AGENTS.md](../../../AGENTS.md)の保存場所を参照）。
+- 必要な追加スクラッチは親 main の `agent_tmp.py mkdir pr-review-scratch-<PR>` で作る（DSH は「ランタイムごとの違い」のとおり runner の隔離 `TMPDIR` に作る）。セッション名 `pr-review-<PR>-*` を追加スクラッチに流用せず、session.json を複製しない。根拠を本文へ移し、不要と確認した自身の scratch だけを空値ガード付きで削除する。残す場合は完全パスを報告する（[AGENTS.md](../../../AGENTS.md)の保存場所を参照）。
 - 補助委譲は time-budget の起動・期限・停止条件を全部満たす場合だけ最大1件。非対話 worker からの再委譲は禁止。停止を確認できない worker が WT を使用中なら complete / cleanup を呼ばず、失敗・停止状態・残存パスを返す。
 
 ## ランタイムごとの違い
@@ -40,7 +40,7 @@ PR 全体の差分を隔離 worktree で読み、検証した指摘を助言と�
 - Pi は自身の bash で `PI_PROVIDER` と `PI_MODEL` の両方を確認する。どちらか空なら履歴の model_change・設定にfallbackせず失敗する。
 - DSH 標準 headless は `--runtime dsh` で `--model-name` を省く。helper が自身の bash の `DSH_HOME`・`DSH_SESSION_ID`・cwd に結び付いた `session.v4.jsonl` を読み、直前の解決済み request header と assistant message source の provider/model の一致から確定する。effort は同じ header、CLI 版は未観測。`PI_*` や旧 `DSH_PROVIDER` / `DSH_MODEL` を根拠にせず、親の値・起動設定・他 session のログで代用しない。欠落・不一致・途中の経路変更は failed。保存名には provider を含め、本文には正確なモデル ID を使う。
 - DSH は認証済み親が作った `Request.prompt` の `parent_pr_data` を helper に検査させる。PR/Issue の要件は prepare の `requirements` を読み、GitHub API・token・remote fetch は子から使わない。complete の `staged` は保存成功ではなく、停止後に親が HEAD・Request・実測 Identity・draft を再照合して保存・cleanup する。欠けた親入力を ambient 認証で補わない。
-- DSH の cache/仮想環境は runner の隔離 HOME 内の設定をそのまま使う。正式保存は通常 helper を bash から呼ぶ。runner が起動前に許可した HOME/temp・対象 PR の保存先・保存ロック以外への書き込みは禁止。権限拒否時は cache・cwd・sandbox 設定を変えて再試行せず failed で止める。
+- DSH の cache/仮想環境は runner の隔離 HOME 内の設定をそのまま使う。追加スクラッチは、sandbox が親の `tmp/agents` への書き込みを拒否するので、runner の隔離 `TMPDIR` に `mktemp -d "$TMPDIR/pr-review-scratch-<PR>.XXXXXX"` で作る（runner の作業範囲の例外も同じ場所を示す）。正式保存は通常 helper を bash から呼ぶ。runner が起動前に許可した HOME/temp・対象 PR の保存先・保存ロック以外への書き込みは禁止。権限拒否時は cache・cwd・sandbox 設定を変えて再試行せず failed で止める。
 - Codex は `--model-name` を渡さず、helper が現在の `CODEX_THREAD_ID` の rollout から確定する。未完の末尾だけを無視し、壊れた完了行・モデル欠落は拒否する。
 - 他 runtime も現在提示された正確な model ID だけを `--model-name` に渡す。系列名・過去成果・設定から推測しない。未知の provider / effort / session / CLI は unknown、未計測の待ちは null。設定のrequested値をactualに写さない。
 

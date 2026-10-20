@@ -13,7 +13,7 @@ import warnings
 from collections.abc import Callable, Generator, Iterable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -804,6 +804,50 @@ def test_a_bare_string_is_not_split_into_exceptions(repository: Path, tmp_path: 
     output = tmp_path / "output"
     with pytest.raises(RunnerError):
         run_workflow(configuration(), "audit", "prompt", repository, output_dir=output, write_exceptions="abc")
+    assert not output.exists()
+
+
+def test_runtime_write_exceptions_replace_the_shared_list_for_that_runtime(repository: Path) -> None:
+    """ランタイムを指定した一覧は、そのランタイムの担当にだけ共通の一覧の代わりに付く（#772）。"""
+    body = "review the change"
+    cfg = configuration(["a", "b"])
+    cfg.agents["b"].runtime = "dsh"
+    batch = run_workflow(
+        cfg,
+        "audit",
+        body,
+        repository,
+        adapter_loader=lambda _: FakeAdapter(),
+        write_exceptions=("shared",),
+        runtime_write_exceptions={"dsh": ("dsh only",)},
+    )
+    prompts = {
+        result.actual_agent: cast(dict[str, object], result.attempts[-1].payload)["prompt"] for result in batch.results
+    }
+    assert _scope_lines(prompts["a"], body)[2:] == [runner.EXCEPTIONS_HEADING, "- shared"]
+    dsh = _scope_lines(prompts["b"], body)
+    assert dsh[2:4] == [runner.EXCEPTIONS_HEADING, "- dsh only"]
+    assert "- shared" not in dsh
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"dsh": ("ok", "a\nb")}, {"dsh": "ok"}, {"unknown": ("ok",)}],
+    ids=["multi-line", "bare-string", "unknown-runtime"],
+)
+def test_invalid_runtime_write_exceptions_are_rejected_before_any_output(
+    repository: Path, tmp_path: Path, overrides: object
+) -> None:
+    output = tmp_path / "output"
+    with pytest.raises(RunnerError):
+        run_workflow(
+            configuration(),
+            "audit",
+            "prompt",
+            repository,
+            output_dir=output,
+            runtime_write_exceptions=cast(Any, overrides),
+        )
     assert not output.exists()
 
 
