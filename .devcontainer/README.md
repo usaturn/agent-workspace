@@ -720,14 +720,15 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 8. `install -m 0755 .devcontainer/pigod ~/.local/bin/pigod`
 9. `install -m 0755 .devcontainer/piccg ~/.local/bin/piccg`
 10. `install -m 0755 .devcontainer/piccd ~/.local/bin/piccd`
-11. `install -m 0755 .devcontainer/piga ~/.local/bin/piga`
-12. `install -m 0755 .devcontainer/pigs ~/.local/bin/pigs`
-13. `install -m 0755 .devcontainer/pigl ~/.local/bin/pigl`
-14. `install -m 0755 .devcontainer/pixg ~/.local/bin/pixg`
-15. `install -m 0755 .devcontainer/pigemf ~/.local/bin/pigemf`
-16. `install -m 0755 .devcontainer/pigemp ~/.local/bin/pigemp`
-17. `install -m 0755 .devcontainer/pigema ~/.local/bin/pigema`
-18. `zsh scripts/setup_pi_superagents.zsh`
+11. `install -m 0755 .devcontainer/pidid ~/.local/bin/pidid`
+12. `install -m 0755 .devcontainer/piga ~/.local/bin/piga`
+13. `install -m 0755 .devcontainer/pigs ~/.local/bin/pigs`
+14. `install -m 0755 .devcontainer/pigl ~/.local/bin/pigl`
+15. `install -m 0755 .devcontainer/pixg ~/.local/bin/pixg`
+16. `install -m 0755 .devcontainer/pigemf ~/.local/bin/pigemf`
+17. `install -m 0755 .devcontainer/pigemp ~/.local/bin/pigemp`
+18. `install -m 0755 .devcontainer/pigema ~/.local/bin/pigema`
+19. `zsh scripts/setup_pi_superagents.zsh`
 
 `--with-deps` は sudo を使うため、エージェントではなく人間が実行する。
 OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
@@ -869,6 +870,7 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 - `.devcontainer/pigod` → `~/.local/bin/pigod`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piccg` → `~/.local/bin/piccg`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piccd` → `~/.local/bin/piccd`。pigo と同じ理由で毎回上書き
+- `.devcontainer/pidid` → `~/.local/bin/pidid`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piga`・`pigs`・`pigl` → `~/.local/bin/`。同様に毎回上書き
 - `.devcontainer/pixg` → `~/.local/bin/pixg`。同様に毎回上書き
 - `.devcontainer/pigemf`・`pigemp`・`pigema` → `~/.local/bin/`。同様に毎回上書き
@@ -1020,6 +1022,94 @@ ID と表示名が一致しないモデルなので注意する。カタログ�
 実行済みの環境がこれに当たる）では、pi が
 `No models matching "deepseek/deepseek-v4.1-flash"` で落ちるためである。
 `piccd` はこの場合も setup スクリプトの実行を案内する。
+
+### DeepInfra の DeepSeek V4.1 Flash 1017 ランチャー（#748）
+
+| launcher | Provider / Model |
+|---|---|
+| `pidid` | `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017` |
+
+`pidid` は DeepInfra の `deepseek-ai/DeepSeek-V4.1-Flash-1017` で Pi を起動する
+ラッパーである。deepinfra は Pi の built-in provider ではないため、
+`pi-models.json` の `providers.deepinfra` にモデル定義を足している（既存の
+`deepseek-ai/DeepSeek-V4-Flash-0731` も残す）。接続先（`https://api.deepinfra.com/v1/openai`、
+`openai-completions`、Bearer 認証）と `compat`（`supportsDeveloperRole: false`、
+`thinkingFormat: "deepseek"`）は、DeepInfra の Pi 連携手順と既存の定義に合わせている。
+親 Pi も pi-superagents の子 Pi（全 tier）も同じモデルを使うので、必要な認証は
+`DEEPINFRA_TOKEN` だけである。
+
+モデル定義の値は、DeepInfra の公開モデル一覧
+（`https://api.deepinfra.com/v1/openai/models` のメタデータ、2026-10-20 時点）に合わせた。
+
+- `contextWindow` は 1,048,576
+- `maxTokens` は 65,536。これは運用上の上限で、サービスの最大値ではない。
+  メタデータの `max_tokens` は context と同じ 1,048,576 で、出力に別の上限が無い。
+  Pi はリクエストのたびに `maxTokens`（残りの context で頭打ち）を
+  `max_completion_tokens` として送るため、サービスの最大値をそのまま使うと、
+  1 回の応答が context の残り全体まで伸びうる。DeepInfra が `max_tokens` を
+  省略したときの既定（入力を除いた残りと 65,536 の小さい方）に合わせて上限を
+  置いている。長い出力が必要なら `pi-models.json` の値を変え、setup で反映する
+- `cost` は定価（100 万 token あたり input 0.2・output 0.6・cache read 0.006 USD）。
+  メタデータの `discount`（0.51）は適用条件と期間が分からないため反映していない。
+  Pi の表示用の値で、課金額そのものではない
+- `input` は `["text", "image"]`（メタデータの `vision` タグ）
+
+thinking は DeepInfra が受け付ける値に対応付けている。DeepInfra の資料では
+`reasoning_effort` は `none` / `low` / `medium` / `high` である。`thinkingLevelMap` は
+`minimal` を `low` に寄せ、`low` / `medium` / `high` はそのまま送り、`xhigh` と
+`max` は `null`（未対応）にしている。API は資料に無い値を送ってもエラーにしないが、
+どう扱われるか分からないため送らない。Pi は未対応のレベルを対応する最大の
+レベルへ丸めるので、`--thinking max` を指定しても送られるのは `high` である。
+`pidid` は最初から `--thinking high` で起動し、子 Pi も全 tier で `high` を使う。
+このモデルは `reasoning_effort` と `thinking` のどちらも指定しないと推論しない。
+`--thinking off` を付けると、Pi は `thinking: {type: "disabled"}` を送って推論を止める。
+推論を有効にしても、推論するかどうかはモデルが判断する。簡単なツール呼び出しでは
+推論を省いてすぐにツールを呼ぶことがある（その応答の `reasoning_tokens` は 0 になる）。
+
+`pidid` は起動前に次を確かめ、満たさなければ原因と必要な操作を表示して終了する。
+別のモデルで起動して成功扱いにはしない。
+
+- `models.json`（`PI_CODING_AGENT_DIR` があればその下。`~` と `~/` は HOME へ展開する）が
+  無い、`deepinfra` プロバイダが無い、`deepinfra` に対象モデルが無い →
+  `zsh scripts/setup_pi.zsh` を案内する。旧モデルだけが登録された既存環境がこれに当たる
+- `DEEPINFRA_TOKEN` が未設定または空 → export を案内する（値は表示しない）
+- pi-superagents の tier 設定（`~/.pi/agent/extensions/subagent.d/pidid/config.json`）が
+  無い → 共通ヘルパが setup を案内する
+
+`models.json` が JSON として壊れている、または `python3` が無い場合は確認を省き、
+Pi のエラーに任せる（`piccd` と同じ）。
+
+#### 新規環境
+
+Dev Container を作成（またはリビルド）すると、`install_beforehand.bash` が
+`models.json` の雛形（このモデルを含む）、`~/.local/bin/pidid`、`pidid` の
+tier 設定を置く。起動するシェルでトークンを export して起動する。
+
+```bash
+export DEEPINFRA_TOKEN="..."
+pidid
+```
+
+#### 既存環境
+
+`~/.pi/agent/models.json` が既にある環境では、`install_beforehand.bash` は
+このファイルを上書きしないため、リビルドだけでは対象モデルが入らない
+（`pidid` は setup の実行を案内して終了する）。親リポジトリのルートで一度
+setup を実行する。
+
+```bash
+export DEEPINFRA_TOKEN="..."
+zsh scripts/setup_pi.zsh
+pi --list-models deepinfra
+pidid
+```
+
+`setup_pi.zsh` は、`models.json` をバックアップしてから `providers.deepinfra` だけを
+置き換え（他のプロバイダはそのまま）、`~/.local/bin/pidid` を置き、
+`setup_pi_superagents.zsh --if-absent` で共通ヘルパと `pidid` の tier 設定を置く。
+他のランチャーの tier 設定は変えない。`pi --list-models deepinfra` に
+`deepseek-ai/DeepSeek-V4.1-Flash-1017` の行があれば反映できている
+（`authHeader: true` の provider は、トークンが無いと一覧に出ない）。
 
 ### ChatGPT Pro の GPT-6 ランチャー
 
@@ -1283,8 +1373,11 @@ pi remove npm:pi-lens
 いずれも冪等で、`providers` のうち対象プロバイダのエントリだけを置き換える。
 `setup_pi_opencode_go.zsh` は `.devcontainer/pigo` と `.devcontainer/pigod` を、
 `setup_pi_commandcode_goat.zsh` は
-`.devcontainer/piccg` と `.devcontainer/piccd` をそのまま配置するため、
+`.devcontainer/piccg` と `.devcontainer/piccd` を、`setup_pi.zsh` は
+`.devcontainer/pidid` をそのまま配置するため、
 実行してもランチャの内容は `install_beforehand.bash` の配置結果と一致する。
+`setup_pi.zsh` は続けて `setup_pi_superagents.zsh --if-absent` を呼び、共通ヘルパと
+`pidid` の tier 設定を置く（既存の tier 設定は変えない）。
 
 commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同居して
 受け持つのは、両者が同じ `providers.commandcode` エントリを共有するためで
@@ -1302,6 +1395,8 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
   `setup_pi_opencode_go.zsh` でキーを更新するときだけ必要になる
 - `DEEPINFRA_TOKEN` は `models.json` の `apiKey` が `$DEEPINFRA_TOKEN` を
   参照するため、deepinfra を使うシェルで export しておく必要がある。
+  `pidid` は未設定のまま実行するとエラーメッセージを出して終了する。
+  `setup_pi.zsh` も実行時に必要とする。
   `ccdd` / `ccddg`（Claude Code を DeepInfra の Anthropic エンドポイントへ
   向けるラッパー）もこの値を読む
 - `COMMANDCODE_API_KEY` は `DEEPINFRA_TOKEN` と同じ方式である。`models.json`
@@ -1320,7 +1415,7 @@ Pi 1.0.0 から、対話 TUI の既定モードは `fullscreen` になった。�
 代替画面を使って会話履歴を Pi 内で管理するため、Herdr の通常のスクロール履歴に
 過去の出力が残らず、コピーモードでさかのぼれない。
 
-このリポジトリが管理する `pigo`・`pigod`・`piccg`・`piccd`・`piga`・
+このリポジトリが管理する `pigo`・`pigod`・`piccg`・`piccd`・`pidid`・`piga`・
 `pigs`・`pigl`・`pixg`・`pigemf`・`pigemp`・`pigema` は、共通ヘルパ `pi-superagents-exec.zsh` から
 `pi --tui-mode regular` を起動する。regular は通常画面と端末のスクロール履歴を
 使うため、画面高を超えた出力も Herdr のコピーモードで読める。
@@ -1362,6 +1457,7 @@ zsh scripts/setup_pi_superagents.zsh --if-absent
 | `pigod` | `opencode-go/muse-spark-1.3-contributor` | `opencode-go/deepseek-v4.1-flash` | `opencode-go/deepseek-v4.1-flash` |
 | `piccg` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/deepseek/deepseek-v4.1-flash` |
 | `piccd` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/deepseek/deepseek-v4.1-flash` | `commandcode/deepseek/deepseek-v4.1-flash` |
+| `pidid` | `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017` | `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017` | `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017` |
 | `piga` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6-astra` |
 | `pigs` | `opencode-go/deepseek-v4.1-flash` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6.1-sol` |
 | `pigl` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6.1-sol` |
@@ -1374,6 +1470,8 @@ zsh scripts/setup_pi_superagents.zsh --if-absent
 `pigs` の子 Pi は `cheap` が `max`、`balanced` が `xhigh`、`max` が `max`。
 `pigl` の子 Pi は全 tier が `xhigh`。`pixg` の子 Pi は DeepSeek の
 `cheap` / `balanced` が `max`、Grok の `max` が `xhigh`。
+`pidid` の子 Pi は全 tier が `high`（DeepInfra の資料にある最大の値。
+「DeepInfra の DeepSeek V4.1 Flash 1017 ランチャー（#748）」を参照）。
 `pigemf`・`pigemp`・`pigema` は全 tier が `high`。`pigema` は Gemini 4 Argon の単価が高いため、
 軽い子タスクの `cheap` だけを Gemini 3.8 Flash にしている。
 tier を変更するときは、リポジトリの `.devcontainer/pi-superagents/<launcher>.json` を編集してから次を実行する。`install_beforehand.bash` は既存の設定を保持するため、rebuild だけでは反映されない。
