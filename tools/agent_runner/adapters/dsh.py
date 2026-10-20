@@ -27,7 +27,14 @@ from tools.agent_runner.dsh_identity import read_session_identity
 from tools.agent_runner.environ import literal_environ
 from tools.agent_runner.models import Identity, Payload, Receipt, ReceiptStatus
 
-_KEYS = {"commandcode": "COMMANDCODE_API_KEY", "opencode-go": "OPENCODE_API_KEY"}
+_KEYS = {"commandcode": "COMMANDCODE_API_KEY", "deepinfra": "DEEPINFRA_TOKEN", "opencode-go": "OPENCODE_API_KEY"}
+# DeepInfra is not in the installed pi-ai catalog, so the route declares each model's
+# capacity: context_length from DeepInfra's /v1/openai/models, maxTokens (the per-request
+# output cap, reasoning included) from DeepInfra's Pi guide (#749). The DeepSeek compat
+# below is checked per model, so a model missing here is rejected rather than guessed.
+_DEEPINFRA_MODELS: dict[str, dict[str, object]] = {
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017": {"contextWindow": 1048576, "maxTokens": 65536},
+}
 _AUTH = re.compile(
     r"MISSING_CREDENTIAL|INVALID_CREDENTIAL|UNAUTHORIZED|\b40[13]\b|invalid api key",
     re.IGNORECASE,
@@ -166,7 +173,11 @@ class Dsh:
 
     def prepare(self, context: AdapterContext) -> LaunchSpec:
         agent = context.agent
-        if agent.provider not in _KEYS or agent.args:
+        if (
+            agent.provider not in _KEYS
+            or agent.args
+            or (agent.provider == "deepinfra" and agent.model not in _DEEPINFRA_MODELS)
+        ):
             raise ValueError("unsupported DSH launch configuration")
         provider = agent.provider
         root = context.receipt_path.parent / "dsh"
@@ -181,6 +192,8 @@ class Dsh:
         inherited = context.environment if context.environment is not None else literal_environ()
         key = inherited.get(key_name, "") if key_name in agent.env else ""
         model: dict[str, object] = {"id": agent.model, "contextWindow": 1000000}
+        if provider == "deepinfra":
+            model.update(_DEEPINFRA_MODELS[agent.model])
         selection: dict[str, object] = {"provider": provider, "model": agent.model}
         if agent.effort is not None:
             model["reasoningEfforts"] = {agent.effort: agent.effort}
@@ -195,6 +208,14 @@ class Dsh:
                 api="openai-completions",
                 baseURL="https://api.commandcode.ai/provider/v1",
                 compat={"thinkingFormat": "deepseek"},
+            )
+        elif provider == "deepinfra":
+            # pi-ai treats this endpoint as OpenAI itself; DeepSeek needs the system role
+            # and DeepSeek's thinking parameters (DeepInfra's Pi guide).
+            route.update(
+                api="openai-completions",
+                baseURL="https://api.deepinfra.com/v1/openai",
+                compat={"supportsDeveloperRole": False, "thinkingFormat": "deepseek"},
             )
         runner_command = [
             sys.executable,
