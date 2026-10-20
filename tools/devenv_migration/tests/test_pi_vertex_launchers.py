@@ -233,10 +233,11 @@ def _real_namespace_probe(sandbox: tuple[Path, Path, Path]) -> None:
         "    readonly = False\n"
         "except OSError: readonly = True\n"
         "config = Path(os.environ['HOME'])/'.pi/agent/extensions/subagent/config.json'\n"
-        "tiers = json.loads(config.read_text())['superagents']['modelTiers'] if config.exists() else {}\n"
+        "launcher_config = json.loads(config.read_text()) if config.exists() else {}\n"
         "payload = {'vertex_is_adc_marker':auth.get('google-vertex')==marker,\n"
         "'other_auth_preserved':auth.get('other-provider')=={'type':'api_key','key':'synthetic-other-secret'},\n"
-        "'cloud_key_present':'GOOGLE_CLOUD_API_KEY' in os.environ, 'readonly':readonly, 'tiers':tiers}\n"
+        "'cloud_key_present':'GOOGLE_CLOUD_API_KEY' in os.environ, 'readonly':readonly,\n"
+        "'config':launcher_config}\n"
         f"native = subprocess.run(['node', {str(probe)!r}, {str(native_package)!r}, str(auth_path)],\n"
         "    check=True, capture_output=True, text=True)\n"
         "payload.update(json.loads(native.stdout))\n"
@@ -288,7 +289,10 @@ def test_real_namespace_masks_auth_for_parent_and_child_preserving_saved_files(
     shared.parent.mkdir(parents=True, exist_ok=True)
     shared.write_text('{"superagents":{"modelTiers":{"shared":"must not be used"}}}')
     config = home / f".pi/agent/extensions/subagent.d/{launcher}/config.json"
-    config.write_text('{"superagents":{"modelTiers":{"cheap":{"model":"distinct/tier","thinking":"high"}}}}')
+    # 起動前の tier の確認（#758）は実際の Pi の SDK を使い、この fake の Pi では確かめられずに
+    # 止まる。tier を空にし、共有の設定とは tier 以外のキーで区別する。
+    launcher_config: dict[str, object] = {"superagents": {"modelTiers": {}, "tools": ["distinct-launcher-tool"]}}
+    config.write_text(json.dumps(launcher_config))
     before = {path: path.read_bytes() for path in home.rglob("*") if path.is_file()}
     before.update({path: path.read_bytes() for path in directory.rglob("*") if path.is_file()})
     _real_namespace_probe(sandbox)
@@ -309,7 +313,7 @@ def test_real_namespace_masks_auth_for_parent_and_child_preserving_saved_files(
         assert observed["other_auth_preserved"] == stored_auth
         assert observed["readonly"] is True
         assert observed["cloud_key_present"] is False
-        assert observed["tiers"] == {"cheap": {"model": "distinct/tier", "thinking": "high"}}
+        assert observed["config"] == launcher_config
     assert {path: path.read_bytes() for path in before} == before
     if not stored_auth:
         assert json.loads(auth.read_text()) == {}

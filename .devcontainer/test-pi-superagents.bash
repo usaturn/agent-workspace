@@ -326,8 +326,10 @@ test_pigs_opencode_key_reaches_child_process() {
     )
     mkdir -p "${home}/.pi/agent/extensions/subagent.d/pigs" "$shim_dir"
     cp "${CONFIG_DIR}/pigs.json" "${home}/.pi/agent/extensions/subagent.d/pigs/config.json"
+    # cheap tier の opencode-go は保存済みの api_key でも解決できるようにして、起動前の
+    # tier の確認（#758）を環境変数の有無に関係なく通す。ここで見るのは子への受け渡しだけ。
     printf '%s\n' \
-        '{"openai-codex":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999}}' \
+        '{"openai-codex":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999},"opencode-go":{"type":"api_key","key":"test-opencode-key"}}' \
         > "${home}/.pi/agent/auth.json"
 
     # 実ランチャーから exec された bwrap の子で、export された値を観測する。
