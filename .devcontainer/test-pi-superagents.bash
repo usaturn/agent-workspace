@@ -287,7 +287,7 @@ data = json.load(open(sys.argv[1]))
 assert list(data) == ["superagents"], list(data)
 assert sorted(data["superagents"]) == ["extensions", "modelTiers"], list(data["superagents"])
 extensions = data["superagents"]["extensions"]
-assert extensions == ["~/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts"], extensions
+assert len(extensions) == 1 and extensions[0].startswith("~/"), extensions
 tiers = data["superagents"]["modelTiers"]
 assert sorted(tiers) == ["balanced", "cheap", "max"], sorted(tiers)
 for name, tier in tiers.items():
@@ -297,6 +297,12 @@ for name, tier in tiers.items():
     assert isinstance(tier["thinking"], str) and tier["thinking"], (name, tier)
 ' "$f" || fail "$f must contain only superagents.extensions (the tier guard) and superagents.modelTiers with cheap/balanced/max of {model: provider/id, thinking}"
     done
+    # 全 config が同じ 1 件の拡張だけを挙げる（setup が置く拡張と一致するかは setup のテストが確かめる）。
+    python3 -c '
+import json, sys
+shared = {tuple(json.load(open(f))["superagents"]["extensions"]) for f in sys.argv[1:]}
+assert len(shared) == 1, shared
+' "${CONFIG_DIR}"/*.json || fail "tier configs must all list the same single extension"
 }
 
 # ランチャーは install 後 ~/.local/bin に置かれるが、テストはリポジトリ内の
