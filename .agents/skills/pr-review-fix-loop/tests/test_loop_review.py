@@ -24,6 +24,7 @@ from tools.agent_runner.models import (
     Request,
     Result,
 )
+from tools.agent_runner.runner import EXCEPTIONS_HEADING
 
 pytest_plugins = ("tools.test_support.plugin",)
 # 偽の担当だけを起動するので、runner の担当（AGENT_RUNNER_DEPTH=1）の中でもテストの中だけ depth を外す
@@ -389,6 +390,90 @@ def test_dsh_runner_refusal_before_launch_can_be_retried(loop: Any, env: Any, mo
     # 案内どおりのやり直しは親準備で止まらず、レビュアーの起動まで進む
     assert (second.value.code, second.value.stage) == (6, "review")
     assert len(dispatched) == 1 and Path(dispatched[0]).is_file()
+
+
+class PromptRecorder:
+    """runner が組み立てた依頼を担当のランタイムごとに記録し、担当は起動しない adapter（試行は launch_failed）。"""
+
+    def __init__(self) -> None:
+        from tools.agent_runner.adapters import Capabilities
+
+        self.capabilities = Capabilities()
+        self.prompts: dict[str, list[str]] = {}
+
+    def __call__(self, runtime: str) -> PromptRecorder:
+        return self
+
+    def prepare(self, context: Any) -> Any:
+        self.prompts.setdefault(context.agent.runtime, []).append(context.request.prompt)
+        raise RuntimeError("recorded without launching")
+
+    def collect(self, context: Any, stdout_path: Path, stderr_path: Path) -> Any:
+        raise AssertionError("the recorder never launches an agent")
+
+
+def exception_lines(prompt: str) -> list[str]:
+    """runner の作業範囲の指示（最初の空行まで）のうち、例外の見出しの後の行。"""
+    scope = prompt.split("\n\n", 1)[0].splitlines()
+    return [line.removeprefix("- ") for line in scope[scope.index(EXCEPTIONS_HEADING) + 1 :]]
+
+
+def review_exception_lines(loop: Any, env: Any, template: str) -> dict[str, list[list[str]]]:
+    """template で loop の inspect を 1 回起動し、runner が組み立てた例外の行を担当のランタイムごとに返す。"""
+    env.template.write_text(template)
+    adapter = PromptRecorder()
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    with pytest.raises(loop.LoopError):
+        loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    loop.finish(run_dir, abort="external: テストのレビュアーは起動しない")
+    return {runtime: [exception_lines(prompt) for prompt in prompts] for runtime, prompts in adapter.prompts.items()}
+
+
+@pytest.mark.parametrize(
+    ("alpha", "beta", "fallback"),
+    [("dsh", "claude-code", None), ("dsh", "dsh", None), ("pi", "claude-code", "dsh")],
+    ids=["mixed", "dsh-only", "dsh-fallback"],
+)
+def test_inspect_scratch_exception_follows_each_runtime_sandbox(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch, alpha: str, beta: str, fallback: str | None
+) -> None:
+    """DSH の sandbox は親の tmp/agents を拒否するので、DSH の担当にだけ隔離 TMPDIR の追加スクラッチを示す（#772）。
+
+    DSH 以外の担当の一覧は、DSH が同じバッチ（一次担当か fallback）にいても、いないときと同じ文字列のまま。
+    依頼は runner が実際に組み立てたものを読む。
+    """
+    original = env.template.read_text()
+    without = review_exception_lines(loop, env, original)  # alpha は pi、beta は claude-code
+    dsh_parent_env(loop, env, monkeypatch)
+    template = original.replace('runtime = "pi"', f'runtime = "{alpha}"').replace(
+        'runtime = "claude-code"', f'runtime = "{beta}"'
+    )
+    if fallback is not None:
+        inspect = 'agents = ["alpha", "beta"]'
+        assert template.count(inspect) == 1
+        template = template.replace(inspect, f'{inspect}\nfallback = ["gamma"]')
+        template += f'\n[agents.gamma]\nruntime = "{fallback}"\ncommand = ["fake-gamma"]\nmodel = "gamma-model"\n'
+    scoped = review_exception_lines(loop, env, template)
+
+    parent_scratch = f"{env.parent}/tmp/agents/pr-review-scratch-900.*:"
+    dsh_scratch = "$TMPDIR/pr-review-scratch-900.*:"
+    shared = without["pi"][0]
+    assert all(lines == shared for prompts in without.values() for lines in prompts)
+    assert [line.startswith(parent_scratch) for line in shared].count(True) == 1
+    assert not any(line.startswith(dsh_scratch) for line in shared)
+    assert sorted(scoped) == sorted({alpha, beta, *([fallback] if fallback else [])})
+    for runtime, prompts in scoped.items():
+        for lines in prompts:
+            if runtime != "dsh":
+                assert lines == shared
+                continue
+            assert [line.startswith(dsh_scratch) for line in lines].count(True) == 1
+            assert not any(line.startswith(parent_scratch) for line in lines)
+            # 違いは追加スクラッチの行だけ
+            assert [line for line in lines if not line.startswith(dsh_scratch)] == [
+                line for line in shared if not line.startswith(parent_scratch)
+            ]
 
 
 def test_parent_preparation_failure_after_clone_can_be_retried(

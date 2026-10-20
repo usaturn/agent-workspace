@@ -170,6 +170,7 @@ def helper_write_exceptions(
     review_dir: str,
     number: int,
     source_git: Path | None = None,
+    dsh: bool = False,
 ) -> tuple[str, ...]:
     """この helper が管理する書き込み先。呼び出し側が runner の作業範囲の指示に、許可する例外として載せる。
 
@@ -181,6 +182,9 @@ def helper_write_exceptions(
     source_git は ``--source-root`` の checkout の Git の共有ディレクトリ。親（parent_git）と違えば、
     helper は review 用の worktree・ref・オブジェクトをそちらに書き、親には保存ロックだけを書く
     （DSH は専用 clone に取得するので checkout の Git には書かない。一覧はその分だけ広い）。
+    dsh は DSH の担当に渡す一覧を作るときに True にする。DSH の sandbox は親の tmp/agents への書き込みを
+    拒否するので、追加スクラッチを runner の隔離 TMPDIR に作らせる。呼び出し側は、この一覧を runner の
+    runtime_write_exceptions で DSH の担当にだけ付ける（#772）。
     """
     worktree_data = (
         "the Git objects, refs and worktree registrations that the helper adds and removes for its review worktree"
@@ -195,14 +199,21 @@ def helper_write_exceptions(
             f"{parent_git / 'pr-review-save.lock'}: the helper's save lock",
             f"{source_git}: {worktree_data} in the --source-root checkout",
         )
+    scratch = (
+        f"$TMPDIR/pr-review-scratch-{number}.*: one scratch directory created with "
+        f'mktemp -d "$TMPDIR/pr-review-scratch-{number}.XXXXXX" in the runner\'s isolated TMPDIR, because the DSH '
+        "sandbox denies writes to the parent main worktree's tmp/agents; remove it when it is no longer needed"
+        if dsh
+        else f"{parent / 'tmp/agents'}/pr-review-scratch-{number}.*: one scratch directory created with "
+        "agent_tmp.py mkdir as pr-review allows; remove it when it is no longer needed"
+    )
     return (
         f"{tool_root}: the source checkout (tool_root) that holds the pr-review skill, its references and its "
         "helper. Read them and run the helper from there; do not edit it",
         f"{review_dir}: the run records and the saved review and candidates that the helper writes; "
         "do not edit them by hand",
         *git_data,
-        f"{parent / 'tmp/agents'}/pr-review-scratch-{number}.*: one scratch directory created with "
-        "agent_tmp.py mkdir as pr-review allows; remove it when it is no longer needed",
+        scratch,
         f"the session that the helper's prepare creates (pr-review-{number}-* in the temporary directory, or "
         "the DSH staging area): its review worktree, backup and state belong to the helper. Write only the "
         "draft and findings_draft that prepare returns, and leave no files in the review worktree",

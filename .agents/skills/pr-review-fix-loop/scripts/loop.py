@@ -860,12 +860,12 @@ def review_write_paths(run: RunRecord, runtimes: Mapping[str, str]) -> tuple[Pat
         raise LoopError(5, "sandbox", "DSH の必要保存先を安全に準備できない") from error
 
 
-def review_write_exceptions(run: RunRecord) -> tuple[str, ...]:
+def review_write_exceptions(run: RunRecord, *, dsh: bool = False) -> tuple[str, ...]:
     """inspect のレビュアーに、runner の作業範囲の指示への例外として載せる書き込み先。
 
     helper が管理する書き込み先は pr-review の ``review_run.helper_write_exceptions`` が定める（review-fix-planning の
-    self-review と同じ一覧）。最後の行（ランタイムが自分で作るファイル。loop が回収でディレクトリごと捨てる）は
-    loop だけのもの。
+    self-review と同じ一覧）。dsh は DSH のレビュアーに渡す一覧で、追加スクラッチの行だけが違う（#772）。
+    最後の行（ランタイムが自分で作るファイル。loop が回収でディレクトリごと捨てる）は loop だけのもの。
     """
     review_dir = Path(run.review_dir)
     parent = review_dir.parents[3]
@@ -877,6 +877,7 @@ def review_write_exceptions(run: RunRecord) -> tuple[str, ...]:
             parent_git=Path(common),
             review_dir=str(review_dir),
             number=run.pr.number,
+            dsh=dsh,
         ),
         "files that the agent runtime or its extensions create by themselves in the directory you were launched in: "
         "they belong to the runtime, not to you. Do not edit or delete them, and do not count them as your "
@@ -1702,6 +1703,8 @@ def _review_batch(
                 adapter_loader=adapter_loader,
                 sandbox_write_paths=write_paths,
                 write_exceptions=review_write_exceptions(run),
+                # DSH の sandbox は親の tmp/agents を拒否するので、DSH のレビュアーにだけ別の一覧を付ける（#772）
+                runtime_write_exceptions={"dsh": review_write_exceptions(run, dsh=True)},
             )
         except (ConfigError, RunnerError) as error:
             if output_dir.exists():
