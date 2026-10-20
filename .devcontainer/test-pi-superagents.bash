@@ -277,15 +277,17 @@ test_configs_contain_no_credentials() {
 }
 
 test_configs_are_minimal_partial_configs() {
-    # modelTiers だけを持つ部分 config にする。他のキーは bundled defaults から
-    # deep-merge されるため、書くと更新に追従できなくなる。
+    # modelTiers と、子 Pi の tier guard を読み込む extensions だけを持つ部分 config にする。
+    # 他のキーは bundled defaults から deep-merge されるため、書くと更新に追従できなくなる。
     local f
     for f in "${CONFIG_DIR}"/*.json; do
         python3 -c '
 import json, sys
 data = json.load(open(sys.argv[1]))
 assert list(data) == ["superagents"], list(data)
-assert list(data["superagents"]) == ["modelTiers"], list(data["superagents"])
+assert sorted(data["superagents"]) == ["extensions", "modelTiers"], list(data["superagents"])
+extensions = data["superagents"]["extensions"]
+assert extensions == ["~/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts"], extensions
 tiers = data["superagents"]["modelTiers"]
 assert sorted(tiers) == ["balanced", "cheap", "max"], sorted(tiers)
 for name, tier in tiers.items():
@@ -293,7 +295,7 @@ for name, tier in tiers.items():
     provider, _, model = tier["model"].partition("/")
     assert provider and model, (name, tier)
     assert isinstance(tier["thinking"], str) and tier["thinking"], (name, tier)
-' "$f" || fail "$f must contain only superagents.modelTiers with cheap/balanced/max of {model: provider/id, thinking}"
+' "$f" || fail "$f must contain only superagents.extensions (the tier guard) and superagents.modelTiers with cheap/balanced/max of {model: provider/id, thinking}"
     done
 }
 
@@ -726,6 +728,17 @@ test_setup_places_all_launcher_configs() {
     [ -d "${home}/.pi/agent/extensions/subagent" ] || fail "setup did not create the shared dir"
     cmp -s "$HELPER" "${home}/.local/bin/pi-superagents-exec.zsh" \
         || fail "setup must place the current helper"
+    cmp -s "${REPO_ROOT}/.devcontainer/pi-superagents-tier-guard.ts" \
+        "${home}/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts" \
+        || fail "setup must place the current tier guard"
+    HOME="$home" python3 - "${home}/.pi/agent/extensions/subagent.d" <<'PY_EOF' \
+        || fail "deployed tier configs load extensions that setup did not place"
+import json, os, pathlib, sys
+for config in pathlib.Path(sys.argv[1]).glob("*/config.json"):
+    for entry in json.loads(config.read_text(encoding="utf-8"))["superagents"].get("extensions", []):
+        if not os.path.isfile(os.path.expanduser(entry)):
+            sys.exit(1)
+PY_EOF
 }
 
 test_setup_backs_up_modified_config() {
@@ -815,10 +828,14 @@ test_setup_if_absent_preserves_user_edits() {
     config="${home}/.pi/agent/extensions/subagent.d/piccd/config.json"
     printf '{"superagents":{"modelTiers":{"cheap":{"model":"x/y","thinking":"max"}}}}\n' > "$config"
     printf '# stale helper\n' > "${home}/.local/bin/pi-superagents-exec.zsh"
+    printf '// stale guard\n' > "${home}/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts"
     run_setup "$home" --if-absent >/dev/null
     grep -q '"x/y"' "$config" || fail "--if-absent must not overwrite an existing config"
     cmp -s "$HELPER" "${home}/.local/bin/pi-superagents-exec.zsh" \
         || fail "--if-absent must refresh the helper while preserving configs"
+    cmp -s "${REPO_ROOT}/.devcontainer/pi-superagents-tier-guard.ts" \
+        "${home}/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts" \
+        || fail "--if-absent must refresh the tier guard while preserving configs"
 }
 
 test_setup_output_mentions_each_launcher() {
