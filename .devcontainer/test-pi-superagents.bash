@@ -619,7 +619,8 @@ test_pidid_guides_setup_when_model_is_missing() {
     home="$(make_pidid_home pidid-tilde-dir-ok '')"
     mkdir -p "${home}/custom-agent"
     cp "$PI_MODELS" "${home}/custom-agent/models.json"
-    out="$(run_pidid HOME="$home" DEEPINFRA_TOKEN=dummy PI_CODING_AGENT_DIR='~/custom-agent')"
+    out="$(run_pidid HOME="$home" DEEPINFRA_TOKEN=dummy PI_CODING_AGENT_DIR='~/custom-agent')" \
+        || fail "pidid must start with the model defined under PI_CODING_AGENT_DIR: ${out}"
     assert_eq "$(printf '%s\n' "$out" | sed -n 1p)" "bwrap" "pidid must start with the model defined under PI_CODING_AGENT_DIR"
 }
 
@@ -640,7 +641,8 @@ BWRAP_ARGV_EOF
 
     env -u PI_CODING_AGENT_DIR HOME="$home" PATH="${shim_dir}:${PATH}" DEEPINFRA_TOKEN=dummy \
         PIDID_ARGV_LOG="$log" PI_SUPERAGENTS_LAUNCHER_DRY_RUN=0 \
-        "${ZSH_BIN}" "${REPO_ROOT}/.devcontainer/pidid" "${user_args[@]}"
+        "${ZSH_BIN}" "${REPO_ROOT}/.devcontainer/pidid" "${user_args[@]}" \
+        || fail "pidid must exec bwrap with the user arguments"
 
     mapfile -d '' -t recorded < "$log"
     pi_at=""
@@ -1001,6 +1003,101 @@ test_setup_commandcode_goat_completion_mentions_bwrap_and_subagent_d() {
         assert_contains "$out" "~/.pi/agent/extensions/subagent.d/${l}/config.json" \
             "commandcode-goat completion must name the exact ${l} config path"
     done
+}
+
+SETUP_DEEPINFRA="${REPO_ROOT}/scripts/setup_pi.zsh"
+
+# 旧 DeepInfra モデルだけと別プロバイダを持つ既存環境の models.json と、
+# 利用者が編集した piccd の tier 設定を置く。
+make_existing_deepinfra_home() {
+    local home="${TEST_ROOT}/$1"
+    mkdir -p "${home}/.pi/agent/extensions/subagent.d/piccd"
+    printf '%s\n' '{"providers":{"deepinfra":{"baseUrl":"https://api.deepinfra.com/v1/openai","apiKey":"$DEEPINFRA_TOKEN","api":"openai-completions","models":[{"id":"deepseek-ai/DeepSeek-V4-Flash-0731"}]},"deepinfra-distill":{"baseUrl":"https://api.deepinfra.com/v1/openai","models":[{"id":"openai/gpt-oss-20b"}]}}}' \
+        > "${home}/.pi/agent/models.json"
+    printf '%s\n' '{"user":"keep"}' > "${home}/.pi/agent/extensions/subagent.d/piccd/config.json"
+    printf '%s' "$home"
+}
+
+# 案内どおり setup_pi.zsh を 1 回実行すれば、既存環境でも pidid が起動できる状態になる。
+# deepinfra 以外のプロバイダと他ランチャーの tier 設定は書き換えない。
+test_setup_pi_updates_existing_deepinfra_environment() {
+    local home models original backups status out
+    home="$(make_existing_deepinfra_home setup-pi-existing)"
+    models="${home}/.pi/agent/models.json"
+    original="$(cat "$models")"
+
+    set +e
+    out="$(run_pidid HOME="$home" DEEPINFRA_TOKEN=dummy)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "pidid must not start before the setup"
+
+    env -u PI_CODING_AGENT_DIR HOME="$home" DEEPINFRA_TOKEN=dummy zsh "$SETUP_DEEPINFRA" >/dev/null 2>&1 \
+        || fail "setup_pi.zsh must succeed on an existing environment"
+
+    out="$(run_pidid HOME="$home" DEEPINFRA_TOKEN=dummy)" || fail "pidid must start after the setup: ${out}"
+    assert_eq "$(printf '%s\n' "$out" | sed -n 1p)" "bwrap" "pidid must start after the setup"
+
+    python3 - "$PI_MODELS" "$models" <<'PY' || fail "setup_pi.zsh must replace only providers.deepinfra"
+import json
+import sys
+
+source = json.load(open(sys.argv[1]))["providers"]
+actual = json.load(open(sys.argv[2]))["providers"]
+assert sorted(actual) == ["deepinfra", "deepinfra-distill"], sorted(actual)
+assert actual["deepinfra"] == source["deepinfra"]
+assert actual["deepinfra-distill"] == {
+    "baseUrl": "https://api.deepinfra.com/v1/openai",
+    "models": [{"id": "openai/gpt-oss-20b"}],
+}, actual["deepinfra-distill"]
+PY
+    backups="$(find "${home}/.pi/agent" -maxdepth 1 -name 'models.json.bak.*')"
+    [ -n "$backups" ] || fail "setup_pi.zsh must back up the existing models.json"
+    assert_eq "$(printf '%s\n' "$backups" | wc -l)" "1" "setup_pi.zsh must make one backup per run"
+    assert_eq "$(cat "$backups")" "$original" "the backup must keep the previous models.json"
+
+    cmp -s "${REPO_ROOT}/.devcontainer/pidid" "${home}/.local/bin/pidid" \
+        || fail "setup_pi.zsh must place the repository's pidid"
+    [ -x "${home}/.local/bin/pidid" ] || fail "the placed pidid must be executable"
+    cmp -s "$HELPER" "${home}/.local/bin/pi-superagents-exec.zsh" \
+        || fail "setup_pi.zsh must place the current helper"
+    cmp -s "${CONFIG_DIR}/pidid.json" "${home}/.pi/agent/extensions/subagent.d/pidid/config.json" \
+        || fail "setup_pi.zsh must place the pidid tier config"
+    assert_eq "$(cat "${home}/.pi/agent/extensions/subagent.d/piccd/config.json")" '{"user":"keep"}' \
+        "setup_pi.zsh must keep other launchers' tier configs"
+}
+
+# PI_CODING_AGENT_DIR の ~ は pidid と同じく HOME へ展開した先へ書く。
+# 展開しないと cwd に "~" ディレクトリを作り、pidid が読む models.json は古いまま残る。
+test_setup_pi_expands_tilde_agent_dir() {
+    local home cwd out
+    home="$(make_existing_deepinfra_home setup-pi-tilde)"
+    cwd="${TEST_ROOT}/setup-pi-tilde-cwd"
+    mkdir -p "${home}/custom-agent" "$cwd"
+    mv "${home}/.pi/agent/models.json" "${home}/custom-agent/models.json"
+    (cd "$cwd" && env HOME="$home" DEEPINFRA_TOKEN=dummy PI_CODING_AGENT_DIR='~/custom-agent' \
+        zsh "$SETUP_DEEPINFRA" >/dev/null 2>&1) || fail "setup_pi.zsh must accept PI_CODING_AGENT_DIR=~/..."
+    [ ! -e "${cwd}/~" ] || fail "setup_pi.zsh must not create a literal ~ directory"
+    out="$(run_pidid HOME="$home" DEEPINFRA_TOKEN=dummy PI_CODING_AGENT_DIR='~/custom-agent')" \
+        || fail "pidid must start with the models.json the setup updated: ${out}"
+}
+
+test_setup_pi_requires_token_without_changes() {
+    local home models original status out
+    home="$(make_existing_deepinfra_home setup-pi-no-token)"
+    models="${home}/.pi/agent/models.json"
+    original="$(cat "$models")"
+    set +e
+    out="$(env -u DEEPINFRA_TOKEN -u PI_CODING_AGENT_DIR HOME="$home" zsh "$SETUP_DEEPINFRA" 2>&1)"
+    status=$?
+    set -e
+    assert_eq "$status" "1" "setup_pi.zsh without DEEPINFRA_TOKEN must exit 1"
+    assert_contains "$out" "DEEPINFRA_TOKEN" "setup_pi.zsh must name the missing token"
+    assert_eq "$(cat "$models")" "$original" "setup_pi.zsh without the token must not touch models.json"
+    if find "${home}/.pi/agent" -maxdepth 1 -name 'models.json.bak.*' | grep -q .; then
+        fail "setup_pi.zsh without the token must not create a backup"
+    fi
+    [ ! -e "${home}/.local/bin/pidid" ] || fail "setup_pi.zsh without the token must not place pidid"
 }
 
 INSTALL_SCRIPT="${REPO_ROOT}/.devcontainer/install_beforehand.bash"
@@ -1469,6 +1566,9 @@ test_setup_output_mentions_each_launcher
 test_setup_leaves_user_settings_untouched
 test_setup_opencode_go_completion_mentions_bwrap_and_subagent_d
 test_setup_commandcode_goat_completion_mentions_bwrap_and_subagent_d
+test_setup_pi_updates_existing_deepinfra_environment
+test_setup_pi_expands_tilde_agent_dir
+test_setup_pi_requires_token_without_changes
 make_fake_pi
 test_install_removes_old_and_installs_new
 test_install_removal_failure_is_fail_loud
