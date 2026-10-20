@@ -47,7 +47,7 @@ test_support: 実環境の形をした共有 fixture
     本物の担当を起動しうるテストには使わない。
     ``outside_codex`` は、テストの中だけ ``CODEX_THREAD_ID`` と ``CODEX_HOME`` を外す（Issue #761）。
     Codex から検証入口を実行しても、明示したモデル名で pr-review の helper を呼ぶテストが、実セッションのモデル名との不一致（ ``explicit model does not match Codex runtime model`` ）で落ちないようにする。
-    Codex のモデル解決そのものを確かめるテストは、テストの中で合成の ``CODEX_HOME`` と ``CODEX_THREAD_ID`` を設定し直すので、この fixture を使うモジュールでも通る。
+    Codex のモデル解決そのものを確かめるテストは、テストの本文か、テストが引数で要求する fixture の中で合成の ``CODEX_HOME`` と ``CODEX_THREAD_ID`` を設定し直す（または環境を辞書で渡す）ので、この fixture を使うモジュールでも通る（pytest は ``usefixtures`` の fixture を、引数で要求する fixture より先に準備する）。
     どの fixture も autouse ではない。test module で読み込んだプラグインの fixture はテスト一式から見えるため、autouse にすると読み込んだ後に収集したモジュールにも効く。
 
 .. _test_support_usage:
@@ -77,11 +77,14 @@ test module の先頭でプラグインを宣言する ::
     pytest_plugins = ("tools.test_support.plugin",)
     pytestmark = pytest.mark.usefixtures("outside_runner")
 
-外側が Codex のときに落ちる test module は、同じくモジュール単位で ``outside_codex`` を使う。
-``outside_runner`` も使うモジュールは ``pytest.mark.usefixtures("outside_runner", "outside_codex")`` と並べる ::
+外側が Codex のときに落ちる test module は、同じくモジュール単位で ``outside_codex`` を使う ::
 
     pytest_plugins = ("tools.test_support.plugin",)
     pytestmark = pytest.mark.usefixtures("outside_codex")
+
+``outside_runner`` も使うモジュールは、同じ ``usefixtures`` に並べる ::
+
+    pytestmark = pytest.mark.usefixtures("outside_runner", "outside_codex")
 
 直接呼び出し
 ------------

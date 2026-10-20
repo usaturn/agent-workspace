@@ -75,8 +75,10 @@ def outside_codex(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest_plugins = ("tools.test_support.plugin",)
         pytestmark = pytest.mark.usefixtures("outside_codex")
 
-    Codex のモデル解決そのものを確かめるテストは、テストの中で合成の ``CODEX_HOME`` と
-    ``CODEX_THREAD_ID`` を設定し直すので、この fixture を使うモジュールでも通る。
+    Codex のモデル解決そのものを確かめるテストは、テストの本文か、テストが引数で要求する fixture の中で
+    合成の ``CODEX_HOME`` と ``CODEX_THREAD_ID`` を設定し直す（または環境を辞書で渡す）ので、
+    この fixture を使うモジュールでも通る。pytest は ``usefixtures`` の fixture を、引数で要求する
+    fixture より先に準備する。
     """
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     monkeypatch.delenv("CODEX_HOME", raising=False)
