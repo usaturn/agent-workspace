@@ -530,7 +530,8 @@ Cursor の sandbox の範囲と実機の確認は `tools/agent_runner/runtimes/c
 
 DSH の `dsh --profile headless --patch <file> --json -` を使う
 `dsh` runtime を追加した（DSH の版は「DeepSeek Harness（dsh）」の節）。
-雛形の agent は `dsh-ccd`（Command Code GOAT）と `dsh-go`（OpenCode Go）である。個人設定に定義した workflow の
+雛形の agent は `dsh-ccd`（Command Code GOAT）、`dsh-go`（OpenCode Go）、
+`dsh-di`（DeepInfra の `deepseek-ai/DeepSeek-V4.1-Flash-1017`、#749）である。個人設定に定義した workflow の
 `[workflows.<name>.assignments.<role>]` の `agents` に書くか、
 その workflow の `run` に `--assign <role>=dsh-ccd` を付けて選ぶ。
 これは Web 用の追加 plugin や旧 TUI ランチャーとは独立している。
@@ -558,7 +559,7 @@ PR metadata・PR/参照 Issue の要件・コメント・Git bundle を固定 HE
 staged や runner exit 0 はレビュー成功ではない。通常 runner の呼び方は
 [非対話入口](../.agents/skills/pr-review/references/noninteractive.md)を参照する。
 
-認証はそれぞれ `COMMANDCODE_API_KEY` / `OPENCODE_API_KEY` を起動元の環境に設定し、
+認証はそれぞれ `COMMANDCODE_API_KEY` / `OPENCODE_API_KEY` / `DEEPINFRA_TOKEN` を起動元の環境に設定し、
 agent の `env` にその名前を指定する。値は TOML や argv に書かない。
 実行ごとに生成する環境変数参照を patch に設定するため、共有 credentials や
 プロジェクトの `.env` にある元のキーには fallback しない。
@@ -567,6 +568,33 @@ DSH 0.2.1 の headless は保存済みの credentials を読まず、key を起�
 export した空の値は `.env` の値より優先されるので、key が無ければ `MISSING_CREDENTIAL` で
 リクエストを送らずに止まる。
 `OPENCODE_GO_API_KEY` への fallback は無い。OpenCode Go の endpoint は catalog を使う。
+
+DeepInfra は DSH の pi-ai の catalog に無いので、runner が試行の patch に接続先
+（`openai-completions`、`https://api.deepinfra.com/v1/openai`）、DeepSeek 用の `compat`
+（`supportsDeveloperRole: false`・`thinkingFormat: deepseek`）、モデルの容量（`contextWindow` 1048576、
+`maxTokens` 65536）を書く。容量と `compat` はモデルごとに確かめた値で、adapter
+（`tools/agent_runner/adapters/dsh.py`）の表に無い DeepInfra のモデルは `launch_failed` で拒否する。
+`dsh-di` の `effort` は `high`（DeepInfra が受け付けることを確かめた値）。
+`DEEPINFRA_TOKEN` は利用するシェルで export する（`DEEPINFRA_API_KEY` などへの fallback は無い）。
+export した後、親リポジトリの作業対象 root で `check` が成功し、`list` の agents に `dsh-di` が出ることを確かめ、
+個人設定に定義した workflow の `run` に `--assign <role>=dsh-di` を付けて選ぶ。
+
+```bash
+uv run --project tools/devenv python -m tools.agent_runner check
+uv run --project tools/devenv python -m tools.agent_runner list
+uv run --project tools/devenv python -m tools.agent_runner run --workflow audit \
+  --repository /path/to/repository --revision HEAD \
+  --prompt-file /path/to/prompt.txt --assign inspect=dsh-di
+```
+
+個人設定は雛形に table 単位で重なり、配列は置き換わる。既存の個人設定に `[agents.dsh-di]` が無ければ、
+雛形の定義がそのまま読み込まれるので、個人設定を作り直す必要は無い。`dsh-di` を常用する workflow だけ、
+個人設定にその割り当ての節を書く（例: PR レビューでいつも使う）。
+
+```toml
+[workflows.review.assignments.inspect]
+agents = ["dsh-di", "claude-opus"]
+```
 
 試行の保存先の `dsh/` に HOME（`home/`）・DSH_HOME（`state/`）・patch・
 `TMPDIR`（`tmp/`）を作り、共有 `~/.dsh` / `~/.pi` の profile、patch、
@@ -604,7 +632,7 @@ bubblewrap 不在、不正 profile、リンク・欠落した grant は unconfin
 拒否後に cache/cwd/sandbox を変えて再試行しない。
 承認待ちの入力には切り替えない。role の `writes` は共通仕様どおり指示であり、
 DSH を読み取り専用にする sandbox の保証ではない。
-対応 provider は上記の二つ。管理する起動設定の上書きを避けるため、
+対応 provider は上記の三つ。管理する起動設定の上書きを避けるため、
 `args` は空だけを受け付け、非空や未対応 provider は `launch_failed` で明示的に拒否する。
 `skill_sources` は role の `skills` を指定ファイルへの絶対パスとして prompt に反映し、
 見つからないスキルは標準 discovery に任せる（他 adapter と同じ仕様）。
@@ -1558,7 +1586,7 @@ DSH 本体と provider の pin は `install_beforehand.bash` 先頭の `DSH_VERS
 `engines.dsh`（無ければ DSH の peerDependencies）で判定する。本体の版を含まない provider は、
 `dsh plugin add` が拒否し（`installation rejected`）、導入済みでも起動時に読み込まない
 （`skipping profile bundle`）。標準 headless は追加 plugin を使わず、
-agent-runner の `dsh-ccd` / `dsh-go` から起動する（「DSH の標準 headless」を参照）。
+agent-runner の `dsh-ccd` / `dsh-go` / `dsh-di` から起動する（「DSH の標準 headless」を参照）。
 
 `dsh` の plugin 管理は PATH 上の `pnpm` を直接 spawn する。`pnpmVersion: "none"` は
 pnpm を導入しない指定のため、Node feature で `12.4.1` を明示導入している。
