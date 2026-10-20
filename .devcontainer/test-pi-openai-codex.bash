@@ -12,10 +12,13 @@ fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 assert_eq() {
     [ "$1" = "$2" ] || fail "$3: expected='$2' actual='$1'"
 }
+# tier 設定と、新規環境で install_beforehand.bash が置く models.json の雛形を置く。
+# deepinfra のような built-in でない provider のランチャーは、起動前に models.json を確かめる。
 setup_for_home() {
     local output
     output="$(env HOME="$1" zsh "${REPO_ROOT}/scripts/setup_pi_superagents.zsh" 2>&1)" \
         || fail "pi-superagents setup failed: ${output}"
+    cp "${REPO_ROOT}/.devcontainer/pi-models.json" "$1/.pi/agent/models.json"
 }
 write_oauth_auth() {
     printf '%s\n' '{"openai-codex":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999},"xai":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999}}' \
@@ -56,6 +59,7 @@ collect_codex_launchers() {
     for launcher in "${LAUNCHERS[@]}"; do
         output="$(env HOME="$home" PI_CODING_AGENT_DIR="${home}/.pi/agent" \
             COMMANDCODE_API_KEY=dummy-for-dry-run OPENCODE_API_KEY=dummy-for-dry-run \
+            DEEPINFRA_TOKEN=dummy-for-dry-run \
             PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
             zsh "${REPO_ROOT}/.devcontainer/${launcher}" 2>&1)" \
             || fail "${launcher} dry-run failed: ${output}"
@@ -135,6 +139,7 @@ test_install_places_all_launchers_with_regular_mode() {
             || fail "installed ${launcher} differs from the source"
         output="$(env HOME="$home" PI_CODING_AGENT_DIR="${home}/.pi/agent" \
             COMMANDCODE_API_KEY=dummy-for-dry-run OPENCODE_API_KEY=dummy-for-dry-run \
+            DEEPINFRA_TOKEN=dummy-for-dry-run \
             PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
             zsh "${home}/.local/bin/${launcher}" --resume)"
         mapfile -t args < <(pi_args_of "$output")
@@ -157,6 +162,7 @@ test_live_openai_codex_models() {
     for launcher in "${LAUNCHERS[@]}"; do
         output="$(env HOME="$home" PI_CODING_AGENT_DIR="${home}/.pi/agent" \
             COMMANDCODE_API_KEY=dummy-for-dry-run OPENCODE_API_KEY=dummy-for-dry-run \
+            DEEPINFRA_TOKEN=dummy-for-dry-run \
             PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
             zsh "${REPO_ROOT}/.devcontainer/${launcher}")" || fail "${launcher} dry-run failed"
         mapfile -t own < <(pi_args_of "$output")
