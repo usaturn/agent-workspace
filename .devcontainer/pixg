@@ -43,7 +43,8 @@ fi
 #
 # cheap / balanced tier の子 Pi は opencode-go/deepseek-v4.1-flash を使う。
 # opencode-go の資格情報は auth.json の api_key または OPENCODE_API_KEY で
-# 解決されるため、pigo / pigod と同じく起動前の認証チェックは行わない。
+# 解決される。どちらも無ければ、共通ヘルパの起動前の tier の確認が案内を
+# 出して起動を止める（子 Pi が別のモデルに黙って切り替わるのを防ぐ。#758）。
 #
 pi_superagents_exec pixg \
     --provider xai \

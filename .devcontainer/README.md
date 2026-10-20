@@ -1109,6 +1109,9 @@ thinking は DeepInfra が受け付ける値に対応付けている。DeepInfra
 - `DEEPINFRA_TOKEN` が未設定または空 → export を案内する（値は表示しない）
 - pi-superagents の tier 設定（`~/.pi/agent/extensions/subagent.d/pidid/config.json`）が
   無い → 共通ヘルパが setup を案内する
+- tier のモデルを子 Pi が解決できない（tier の provider を `deepinfra` 以外に変えて、
+  その資格情報が無い場合を含む）→ 共通ヘルパが tier ごとの原因と必要な操作を表示する
+  （「pi-superagents のランチャー別 model tier」の「起動前の tier の確認（#758）」）
 
 `models.json` が JSON として壊れている、または `python3` が無い場合は確認を省き、
 Pi のエラーに任せる（`piccd` と同じ）。
@@ -1162,10 +1165,12 @@ OAuth 情報は `~/.pi/agent/auth.json` に保存される。`~/.pi` は Dev Con
 場合は、このログイン手順を表示して終了する。
 `pigs` の `cheap` tier の子 Pi は OpenCode Go の `deepseek-v4.1-flash` を
 使う。子 Pi が使う OpenCode Go の資格情報は `setup_pi_opencode_go.zsh` が
-`auth.json` に書いた api_key または `OPENCODE_API_KEY` で解決され、`pixg` と
-同じく起動前の確認は行わない。`auth.json` に資格情報が無い環境では `cheap`
-tier の子 Pi が provider 認証エラーになるため、必要なら `OPENCODE_API_KEY` を
-設定して `zsh scripts/setup_pi_opencode_go.zsh` を実行する。
+`auth.json` に書いた api_key または `OPENCODE_API_KEY` で解決される。どちらも
+無い環境では、起動前の tier の確認（「pi-superagents のランチャー別 model tier」）が
+`cheap` tier の資格情報が無いことを表示し、`pigs` は起動しない（確認が無ければ、
+子 Pi は警告だけを出して別の provider のモデルで動く）。`OPENCODE_API_KEY` を
+設定して `zsh scripts/setup_pi_opencode_go.zsh` を実行すると、api_key が
+`auth.json` に保存される。
 
 GPT-6.1 Sol のため Pi 0.99.1 以上が必要（GPT-6 Astra / Luna もこの版に含まれる）。利用前に `pi --version` を確認し、
 ログイン後に各モデルが `openai-codex` 行にあることを確認する。
@@ -1206,8 +1211,9 @@ PI_CODEX_LIVE_CHECK=1 bash .devcontainer/test-pi-openai-codex.bash
 `postCreateCommand` から自動ログインしない。xAI が未認証なら、
 `pixg` はログイン手順を表示して起動前に終了する。
 子 Pi が使う OpenCode Go の資格情報は `setup_pi_opencode_go.zsh` が
-`auth.json` に書いた api_key を共有し、`pigo` / `pigod` と同じく起動前の
-確認は行わない。
+`auth.json` に書いた api_key を共有する（`OPENCODE_API_KEY` でもよい）。どちらも
+無い環境では、起動前の tier の確認が `cheap` / `balanced` tier の資格情報が無い
+ことを表示し、`pixg` は起動しない。
 
 Grok 4.7 と DeepSeek V4.1 Flash は Pi の組み込みカタログにあるため、
 `pi-models.json` への定義追加は不要である。ログイン後にそれぞれのモデルを
@@ -1323,6 +1329,10 @@ availability API は認証を確認するため、このガードでは使わな
 更新する。dry-run は argv だけを表示し、auth の読み取りや作成を行わない。
 確かめる ID は、親 Pi のモデルと、そのランチャーの tier が使う Vertex のモデルである
 （例: `pigema` は `gemini-4-argon` と `cheap` の `gemini-3.8-flash`）。
+この catalog の確認とは別に、全ランチャーに共通の起動前の tier の確認が、子 Pi と同じ
+overlay を資格情報にして、配置済みの tier 設定のモデルを子 Pi が使えるかを確かめる
+（「pi-superagents のランチャー別 model tier」）。overlay の marker があるので、
+google-vertex の tier は ADC を調べずに資格情報ありになる。
 
 Vertex ランチャーの一覧と確かめる ID は、`pi-superagents-exec.zsh` の
 `pi_google_vertex_models` だけで定義する。auth の overlay・catalog の確認・ADC の受け渡しは、
@@ -1426,7 +1436,9 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 - `OPENCODE_API_KEY` は `pigo`・`pigod` の実行には不要である。bind mount した
   `auth.json` に資格情報が残るため、pi はそこから読む
   （`pi auth check --provider opencode-go` が `ready` を返す）。
-  `setup_pi_opencode_go.zsh` でキーを更新するときだけ必要になる
+  `setup_pi_opencode_go.zsh` でキーを更新するときだけ必要になる。`auth.json` にも
+  環境変数にも無いと、OpenCode Go の tier を使うランチャー（`pigo`・`pigod`・`pixg`・
+  `pigs`）は起動前の tier の確認で止まる
 - `DEEPINFRA_TOKEN` は `models.json` の `apiKey` が `$DEEPINFRA_TOKEN` を
   参照するため、deepinfra を使うシェルで export しておく必要がある。
   `pidid` は未設定のまま実行するとエラーメッセージを出して終了する。
@@ -1514,7 +1526,33 @@ tier を変更するときは、リポジトリの `.devcontainer/pi-superagents
 zsh scripts/setup_pi_superagents.zsh
 ```
 
-`bwrap` が無い、またはランチャー用の設定が無い場合、ランチャーは起動せずに案内を出す。共有設定へ暗黙にフォールバックすると tier が警告なく混線するため。
+`bwrap` が無い、またはランチャー用の設定が無い場合、ランチャーは起動せずに案内を出す。共有設定へ暗黙にフォールバックすると tier が警告なく混線するため。tier のモデルを子 Pi が解決できない場合も、同じ理由で起動せずに案内を出す（次の小節）。
+
+#### 起動前の tier の確認（#758）
+
+pi-superagents は tier のモデルを `--models <provider>/<id>:<thinking>` で子 Pi に渡す。子 Pi はこの指定を、資格情報のある（利用できる）モデルの中からしか探さない。見つからないと `Warning: No models match pattern ...` を出すだけで、Pi の既定の選び方で別の provider のモデルを使い、終了コード 0 で終わる。pi-superagents 1.14.4 は子の終了コードが 0 なら stderr を見ないため、資格情報の不足やモデル ID の誤りが、黙ったモデルの切り替え（provider・料金・thinking の変化）になる。
+
+そこで共通ヘルパは、Pi を起動する直前に、ランチャーの配置済みの tier 設定（`~/.pi/agent/extensions/subagent.d/<launcher>/config.json`）にあるすべての tier のモデルを確かめる。
+
+- 子 Pi と同じ材料で確かめる。Pi の公開 SDK（`ModelRuntime`）に、agent dir（`PI_CODING_AGENT_DIR`。無ければ `~/.pi/agent`）の `models.json`・`models-store.json`（`pi update --models` で保存したカタログ）と資格情報（`auth.json` と環境変数）を読ませ、利用できるモデルの一覧に tier の `provider/id` と一致するもの（大文字小文字は区別しない）があるかを見る。末尾の `:<thinking>` は外す。ID の部分一致は別のモデルへの切り替えなので、成功にしない
+- 解決できない tier が 1 つでもあれば、tier ごとに原因（資格情報が無い、モデル ID が無い、provider が無い、資格情報はあるがそのモデルを使えない、model が provider/ID の形でない）と必要な操作を表示し、Pi を起動せずに終了する
+- 外部に通信しない（課金 API の呼び出し・OAuth の更新・カタログの取得をしない）。資格情報は有無だけを見て、値を表示・保存しない。`auth.json` の key の `!command` は実行せず、key があるものとして扱う。`$VAR` を含む key は、その環境変数が空なら保存済みの key が無いものとして扱う（Pi が key を解決した結果と同じ）。ファイル（lock を含む）を作らない
+- Vertex ランチャーでは、子 Pi が読む `auth.json` の overlay（OAuth を外し、google-vertex を marker にしたもの）で確かめる。google-vertex の tier は marker により、ADC を調べずに資格情報ありになる。OAuth で認証する provider の tier は、このランチャーでは資格情報なしになる
+- Pi の SDK を読み込めない（Pi の更新で API が変わったなど）、tier 設定や `auth.json` を JSON として読めないときは、確かめられないので起動しない。素の `pi` はこの確認をしない
+- dry-run（`PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1`）では確かめない。tier の無い設定では SDK を読み込まない
+- 起動ごとに Pi の SDK を読み込むため、起動が 1 秒ほど遅くなる
+
+agent-runner がランチャーを起動するエージェント（`pi-gpt`・`pixg`・`pigod`・`pi-gemf` など）も、同じ確認を通る。runner は `agent-runner.toml` の `env` に挙げた環境変数だけを渡すので、tier の provider の資格情報は `auth.json` に保存しておくか、`env` に挙げた変数で見えるようにする。止まった試行を runner は失敗として報告する（案内に `/login` や `OAuth` を含むときは `awaiting_authentication`、それ以外は `response_failed`）。
+
+確かめるのは起動の時点の状態で、次は確かめない。
+
+- 起動した後の `/login`・`/logout`、tier 設定・環境変数の変更
+- `auth.json` の `!command` の key が子 Pi で失敗する・空を返す場合。子は資格情報なしとして黙って切り替わりうる（bwrap の中では sudo などの setuid も使えない）
+- tier 設定に無い tier 名（pi-superagents の既定の tier が使われる）。リポジトリの tier 設定は、3 つの tier をすべて provider 付きで書いている
+- 親 Pi の `--model` と、エージェントが tier を使わずに指定するモデル
+- key の値の正しさ・OAuth の更新の成否・ADC の有効性・クォータ。これらはリクエストの時点のエラーになり、黙った切り替えではない
+
+拡張が登録する provider の tier は、この確認が拡張を読み込まないため、provider が無いとして止まる（今のリポジトリの tier には無い）。
 
 #### Superpowers スキルの探索パス
 

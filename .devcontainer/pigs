@@ -36,9 +36,9 @@ fi
 #
 # cheap tier の子 Pi は opencode-go/deepseek-v4.1-flash を使う。
 # opencode-go の資格情報は auth.json の api_key または OPENCODE_API_KEY で
-# 解決されるため、pigo / pigod / pixg と同じく起動前の認証チェックは
-# 行わない。親 Pi と balanced / max tier は openai-codex のままなので、
-# 上の Codex OAuth チェックは維持する。
+# 解決される。どちらも無ければ、共通ヘルパの起動前の tier の確認が案内を
+# 出して起動を止める（#758）。親 Pi と balanced / max tier は openai-codex
+# のままなので、上の Codex OAuth チェックは維持する。
 #
 pi_superagents_exec pigs \
     --provider openai-codex \
