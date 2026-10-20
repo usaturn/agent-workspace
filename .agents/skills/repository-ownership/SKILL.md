@@ -93,6 +93,8 @@ scan_commit_range() (
         printf 'repository-ownership: git log failed or wrote to stderr, so Gitleaks would not scan every commit; stop before push\n' >&2
         return 1
     fi
+    # Gitleaks は --log-opts を半角空白で区切り直す。呼び出し元の IFS で連結の区切りが変わらないようにする（サブシェルなので呼び出し元には残らない）
+    IFS=' '
     env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML \
         gitleaks git --redact --ignore-gitleaks-allow --gitleaks-ignore-path "$range_dir/ignore" "$@" \
         --log-opts="${log_opts[*]}" . >&2
@@ -107,7 +109,8 @@ scan_before_push() (
         return 1
     fi
     git fetch --no-tags origin main >&2 || return 1
-    base_sha="$(git rev-parse --verify origin/main)" || return 1
+    # origin/main と同名のローカルの branch・tag は remote-tracking ref より先に解決されるので、完全な名前で指定する
+    base_sha="$(git rev-parse --verify refs/remotes/origin/main)" || return 1
     scanned_sha="$(git rev-parse --verify HEAD)" || return 1
     scan_dir="$(mktemp -d)" || return 1
     trap 'rm -rf -- "${scan_dir:?}"' EXIT

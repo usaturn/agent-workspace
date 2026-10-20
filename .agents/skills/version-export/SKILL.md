@@ -124,7 +124,7 @@ gh pr merge "$PR_NUMBER" --repo "$REPO" "--$MERGE_METHOD" \
 
 ```bash
 gh pr view "$PR_NUMBER" --repo "$REPO" --json mergeCommit --jq .mergeCommit.oid
-git -C "$WORK_ROOT" rev-parse origin/main
+git -C "$WORK_ROOT" rev-parse refs/remotes/origin/main
 ```
 
 一致しなければタグへ進まない。記録した merge SHA 以外を、main が動いたからという理由で黙って採用しない。
@@ -152,7 +152,7 @@ if ! git -C "$WORK_ROOT" fetch --no-tags origin main; then
     printf 'version-export: cannot fetch target origin/main\n' >&2
     exit 1
 fi
-ACTUAL_SHA="$(git -C "$WORK_ROOT" rev-parse --verify origin/main)" || exit 1
+ACTUAL_SHA="$(git -C "$WORK_ROOT" rev-parse --verify refs/remotes/origin/main)" || exit 1
 if [[ "$ACTUAL_SHA" != "$RELEASE_SHA" ]]; then
     printf 'version-export: target origin/main moved from %s to %s; re-verify before tagging\n' "$RELEASE_SHA" "$ACTUAL_SHA" >&2
     exit 1
