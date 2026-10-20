@@ -19,6 +19,10 @@ NEW = "/workspaces/agent-workspace"
 CHILD = OLD + "/.claude/worktrees/notes"
 ROOT = Path(__file__).resolve().parents[3]
 MODULE = "tools.devenv_migration.workspace_state"
+# Only a child that never returns (such as one blocked on a FIFO) should hit
+# this deadline; the tests check the migration, not its speed. Full-suite load
+# has stretched this sub-second child past 5 s (#774).
+CHILD_TIMEOUT = 60
 
 
 def put(home: Path, relative: str, data: str | bytes) -> Path:
@@ -50,7 +54,7 @@ def run(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
     for key in ("PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR"):
         env.pop(key, None)
     return subprocess.run(
-        [sys.executable, "-m", MODULE, *args], cwd=ROOT, env=env, capture_output=True, text=True, timeout=5
+        [sys.executable, "-m", MODULE, *args], cwd=ROOT, env=env, capture_output=True, text=True, timeout=CHILD_TIMEOUT
     )
 
 
