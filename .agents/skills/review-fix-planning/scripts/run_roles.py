@@ -498,6 +498,7 @@ def main(argv: list[str] | None = None) -> int:
                 "artifact_dir": str(batch.artifact_dir),
                 "pending_self": list(saved["self_prompts"]),
                 "outside_changes": batch.outside_changes,
+                "unprotected_changes": batch.unprotected_changes,
                 "checkout_audit": [finding.model_dump() for finding in batch.checkout_audit],
                 "review_changes": saved["review_changes"],
             },

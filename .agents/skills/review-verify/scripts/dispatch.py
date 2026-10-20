@@ -41,6 +41,7 @@ from tools.agent_runner.models import BatchResult, CheckoutAudit  # noqa: E402
 from tools.agent_runner.workspace import (  # noqa: E402
     CheckoutAuditError,
     WorkspaceError,
+    blocks_acceptance,
     git_common_dir,
     require_auditable_checkouts,
     resolve_revision,
@@ -436,7 +437,11 @@ def read_dispatch(run_dir: Path) -> dict[str, Any]:
 
 
 def check_batch(batch: Mapping[str, Any]) -> None:
-    """停止確認前には保存先も読み直さない。"""
+    """停止確認前には保存先も読み直さない。
+
+    runner が保護しない checkout の内容の変化・登録ごとの回収（ほかのセッションの worktree）は理由にしない。
+    判定は runner と同じ ``blocks_acceptance``。
+    """
     if batch.get("state") != "success":
         raise AcceptError(f"batch state is {batch.get('state')}, not success")
     attempts = [attempt for result in batch["results"] for attempt in result["attempts"]]
@@ -451,8 +456,8 @@ def check_batch(batch: Mapping[str, Any]) -> None:
         raise AcceptError("invalid checkout audit diagnostics") from None
     if any(item.kind in {"unavailable_before", "unavailable_after"} for item in diagnostics):
         raise AcceptError("a checkout registered before the run cannot be audited; see batch.checkout_audit")
-    if diagnostics or batch.get("outside_changes"):
-        raise AcceptError("a checkout registered before the run was changed")
+    if any(blocks_acceptance(item) for item in diagnostics) or batch.get("outside_changes"):
+        raise AcceptError("a checkout that the run protects was changed or removed; see batch.checkout_audit")
 
 
 def final_payload(batch: Mapping[str, Any]) -> dict[str, Any]:
@@ -609,6 +614,7 @@ def main(argv: list[str] | None = None, *, adapter_loader: Callable[[str], Adapt
                 "state": batch["state"],
                 "artifact_dir": batch["artifact_dir"],
                 "outside_changes": outside,
+                "unprotected_changes": batch["unprotected_changes"],
                 "checkout_audit": batch["checkout_audit"],
                 "review_changes": changes,
             }

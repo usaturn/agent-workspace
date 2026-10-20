@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import shutil
@@ -526,6 +527,33 @@ def test_implement_uses_only_implement_and_does_not_consume_review_budget(inputs
     batch = mod.run(config(), "implement", inputs[0], tmp_path / "implement", adapter_loader=adapter)
     assert batch.state == "success" and [result.role for result in batch.results] == ["implement"]
     assert json.loads(inputs[1].read_text())["activities"] == []
+
+
+def test_another_sessions_worktree_does_not_fail_the_roles(
+    inputs: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """ほかのセッションが実行中に自分の worktree を変えても、それだけで終了コード 1 にしない（#756）。"""
+    request = inputs[0]
+    other = tmp_path / "other session"
+    git(Path(request["repository"]), "worktree", "add", "-q", "--detach", str(other))
+
+    class Concurrent(FakeAdapter):
+        def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+            (other / "another-session.txt").write_text("another session")
+            return super().collect(context, stdout_path, stderr_path)
+
+    def fixture_config(*args: object, **kwargs: object) -> Config:
+        return config()
+
+    monkeypatch.setattr(mod, "load_config", fixture_config)
+    monkeypatch.setattr(mod, "run", functools.partial(mod.run, adapter_loader=Concurrent()))
+    request_file = tmp_path / "request.json"
+    request_file.write_text(json.dumps(request))
+    arguments = ["--phase", "implement", "--request", str(request_file), "--output-dir", str(tmp_path / "implement")]
+    assert mod.main([*arguments, "--config", str(tmp_path / "personal.toml")]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["outside_changes"] == []
+    assert report["unprotected_changes"] == [str(other)]
 
 
 # DSH には親の準備が無い（#671）。codex は read-only の sandbox で helper を起動できない（#731）

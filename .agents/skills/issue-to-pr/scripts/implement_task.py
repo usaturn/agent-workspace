@@ -474,6 +474,7 @@ def summarize(assignment: Assignment, batch: BatchResult, assessment: Assessment
         "changed_files": assessment.changed_files,
         "result": assessment.result.model_dump(mode="json") if assessment.result is not None else None,
         "outside_changes": batch.outside_changes,
+        "unprotected_changes": batch.unprotected_changes,
         "elapsed_seconds": batch.elapsed_seconds,
         "artifact_dir": str(batch.artifact_dir),
     }
