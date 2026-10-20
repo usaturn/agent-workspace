@@ -28,6 +28,7 @@ from tools.agent_runner.receipts import read_receipt
 from tools.agent_runner.workspace import (
     WorkspaceError,
     audit_checkouts,
+    blocks_acceptance,
     prepare_worktree,
     resolve_revision,
     snapshot_checkouts,
@@ -587,7 +588,8 @@ def run_workflow(
         state=state,
         assignments={role: list(assigned.agents) for role, assigned in selected.assignments.items()},
         results=results,
-        outside_changes=[finding.path for finding in checkout_audit],
+        outside_changes=[finding.path for finding in checkout_audit if blocks_acceptance(finding)],
+        unprotected_changes=[finding.path for finding in checkout_audit if not blocks_acceptance(finding)],
         checkout_audit=checkout_audit,
         elapsed_seconds=time.monotonic() - started,
         artifact_dir=artifact_dir,

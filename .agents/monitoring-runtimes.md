@@ -72,8 +72,10 @@ Herdr の pane・idle 判定や別ランタイムへの暗黙の切り替えは�
   sensitive_paths に報告された receipt は秘密が残る可能性があるため、その内容を転載しない
 
 role の期限は実行枠を得た時点から準備・明示 fallback を含めて数え、
-停止確認の猶予で超過することがある。既存 checkout の外部変更は
-outside_changes として報告されるが、他セッションの変更との因果は断定しない。
+停止確認の猶予で超過することがある。既存 checkout の外部変更のうち、
+runner が保護する checkout（対象と main worktree）の変化と監査できない登録は outside_changes、
+それ以外の checkout の変化・回収は unprotected_changes として報告されるが、
+どちらも他セッションの変更との因果は断定しない。
 ランタイムの adapter はローカルの準備・出力解析だけを短時間で行う。
 
 ログ・worktree は成功時も保持する。停止を確認して成果を保存した後に、

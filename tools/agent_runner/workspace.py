@@ -4,6 +4,12 @@ Audits cover HEAD, index entries, tracked files and nonignored untracked files
 (including initialized submodule checkouts). Gitignored resources, symlink
 referents, and arbitrary directories outside registered checkouts are outside
 this boundary. A changed fingerprint is evidence of change, not attribution.
+
+A run protects the checkout it was given and the repository's main worktree.
+Changes there, and registrations that cannot be audited, count against the run;
+content changes in the other registered checkouts, and their removal together
+with the registration, are reported without blocking: they are usually other
+sessions' own worktrees (blocks_acceptance).
 """
 
 import hashlib
@@ -29,12 +35,18 @@ class WorkspaceError(Exception):
 
 
 class CheckoutSnapshot(dict[str, str | None]):
-    """Keep the historical mapping API while preserving checkout-local diagnostics."""
+    """Keep the historical mapping API while preserving checkout-local diagnostics.
 
-    def __init__(self) -> None:
+    protected holds the registered paths the run protects. common_dir lists the
+    registrations again after the run, even when the given checkout is gone.
+    """
+
+    def __init__(self, common_dir: Path | None = None) -> None:
         super().__init__()
         self.failures: dict[str, CheckoutAudit] = {}
         self.flags: dict[str, tuple[bool, bool]] = {}
+        self.protected: set[str] = set()
+        self.common_dir = common_dir
 
 
 class CheckoutAuditError(Exception):
@@ -195,11 +207,37 @@ def _fingerprint(checkout: Path) -> str:
     return digest.hexdigest()
 
 
+def _toplevel(repository: Path) -> str | None:
+    """The real path of the checkout holding repository; None without one (a bare repository)."""
+    try:
+        output = _git(repository, "rev-parse", "--show-toplevel")
+    except WorkspaceError:
+        return None
+    # Strip only the line terminator: a checkout path may itself contain newlines.
+    return os.path.realpath(os.fsdecode(output.removesuffix(b"\n")))
+
+
+def _registered(common_dir: Path) -> set[str] | None:
+    """The checkout paths registered now; None when they cannot be listed."""
+    try:
+        output = _git(common_dir, "worktree", "list", "--porcelain", "-z")
+    except WorkspaceError:
+        return None
+    return {
+        os.fsdecode(field[len(b"worktree ") :]) for field in output.split(b"\x00") if field.startswith(b"worktree ")
+    }
+
+
 def snapshot_checkouts(repository: Path) -> CheckoutSnapshot:
-    """Fingerprint all registered checkouts, retaining None and safe failure metadata."""
+    """Fingerprint all registered checkouts, retaining None and safe failure metadata.
+
+    The checkout holding repository and the main worktree (listed first) are protected;
+    when repository has no checkout of its own, every registered checkout is.
+    """
     records = _git(repository, "worktree", "list", "--porcelain", "-z").split(b"\x00\x00")
-    result = CheckoutSnapshot()
-    for record in records:
+    result = CheckoutSnapshot(git_common_dir(repository))
+    target = _toplevel(repository)
+    for index, record in enumerate(records):
         fields = record.split(b"\x00")
         if b"bare" in fields:
             continue
@@ -208,6 +246,9 @@ def snapshot_checkouts(repository: Path) -> CheckoutSnapshot:
         for field in fields:
             if field.startswith(b"worktree "):
                 path = os.fsdecode(field[len(b"worktree ") :])
+                protected = target is None or index == 0 or os.path.realpath(path) == target
+                if protected:
+                    result.protected.add(path)
                 result.flags[path] = (locked, prunable)
                 try:
                     result[path] = _fingerprint(Path(path))
@@ -219,6 +260,7 @@ def snapshot_checkouts(repository: Path) -> CheckoutSnapshot:
                         reason=error.reason,
                         locked=locked,
                         prunable=prunable,
+                        protected=protected,
                     )
     return result
 
@@ -237,31 +279,39 @@ def require_auditable_checkouts(repository: Path) -> CheckoutSnapshot:
 
 
 def audit_checkouts(before: dict[str, str | None]) -> list[CheckoutAudit]:
-    """Distinguish unavailable baselines, later failures and observed content changes.
+    """Distinguish unavailable baselines, later failures, removals and observed content changes.
 
     A recovered checkout cannot retroactively prove a run's missing baseline.
-    Ordinary historical dictionaries remain accepted with an unknown fixed reason.
-    Flags describe the captured registration, not permission to delete it.
+    Ordinary historical dictionaries remain accepted with an unknown fixed reason,
+    every checkout protected and no removal told apart. Flags describe the captured
+    registration, not permission to delete it. A checkout unreadable after the run
+    was removed only if its registration is gone too; the registrations are listed
+    once, after every fingerprint, giving a concurrent removal the most time to finish.
     """
+    snapshot = before if isinstance(before, CheckoutSnapshot) else None
     findings: list[CheckoutAudit] = []
+    unreadable: list[CheckoutAudit] = []
     for path, fingerprint in sorted(before.items()):
-        locked, prunable = (
-            before.flags.get(path, (False, False)) if isinstance(before, CheckoutSnapshot) else (False, False)
-        )
+        locked, prunable = snapshot.flags.get(path, (False, False)) if snapshot is not None else (False, False)
+        protected = snapshot is None or path in snapshot.protected
         if fingerprint is None:
-            failure = before.failures.get(path) if isinstance(before, CheckoutSnapshot) else None
-            findings.append(failure or CheckoutAudit(path=path, kind="unavailable_before", reason="audit_unavailable"))
+            failure = snapshot.failures.get(path) if snapshot is not None else None
+            findings.append(
+                failure
+                or CheckoutAudit(path=path, kind="unavailable_before", reason="audit_unavailable", protected=protected)
+            )
             continue
         try:
             current = _fingerprint(Path(path))
         except WorkspaceError as error:
-            findings.append(
+            unreadable.append(
                 CheckoutAudit(
                     path=path,
                     kind="unavailable_after",
                     reason=error.reason,
                     locked=locked,
                     prunable=prunable,
+                    protected=protected,
                 )
             )
         else:
@@ -273,9 +323,26 @@ def audit_checkouts(before: dict[str, str | None]) -> list[CheckoutAudit]:
                         reason="content_changed",
                         locked=locked,
                         prunable=prunable,
+                        protected=protected,
                     )
                 )
-    return findings
+    if unreadable:
+        registered = _registered(snapshot.common_dir) if snapshot is not None and snapshot.common_dir else None
+        for finding in unreadable:
+            if registered is not None and finding.path not in registered:
+                finding.kind = "removed"
+        findings.extend(unreadable)
+    return sorted(findings, key=lambda finding: finding.path)
+
+
+def blocks_acceptance(finding: CheckoutAudit) -> bool:
+    """Whether strict consumers reject a run on this finding.
+
+    Any finding on a protected checkout, and a registration that cannot be audited
+    on any checkout (#647), counts against the run; a content change in, or the
+    removal of, another checkout does not.
+    """
+    return finding.protected or finding.kind in ("unavailable_before", "unavailable_after")
 
 
 def changed_checkouts(before: dict[str, str | None]) -> list[str]:

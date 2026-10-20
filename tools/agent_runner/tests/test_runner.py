@@ -226,6 +226,7 @@ def test_unavailable_registered_checkout_does_not_prevent_cli_run(repository: Pa
                 "reason": "git_unavailable",
                 "locked": False,
                 "prunable": False,
+                "protected": False,
             }
         ]
     finally:
@@ -622,6 +623,41 @@ def test_outside_change_to_already_dirty_file_is_warning_only(repository: Path) 
     assert batch.state == "success"
     assert batch.outside_changes == [str(repository)]
     assert dirty.read_text() == "changed again"
+
+
+# Other sessions keep editing and cleaning up their own worktrees during a run (#756); that
+# must not read as the run writing outside its worktree.
+def test_other_checkouts_are_reported_apart_from_outside_changes(repository: Path, tmp_path: Path) -> None:
+    changed = workspace.create_worktree(repository, "HEAD", tmp_path / "other session")
+    removed = workspace.create_worktree(repository, "HEAD", tmp_path / "回収される worktree")
+
+    class Concurrent(FakeAdapter):
+        def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+            # After the agent stopped and before the audit, another session edits one
+            # worktree and removes the other with its registration.
+            (changed / "tracked.txt").write_text("another session")
+            subprocess.run(
+                ["git", "-C", str(repository), "worktree", "remove", "--force", str(removed)],
+                check=True,
+                capture_output=True,
+            )
+            return super().collect(context, stdout_path, stderr_path)
+
+    batch = run_workflow(
+        configuration(),
+        "audit",
+        "prompt",
+        repository,
+        output_dir=tmp_path / "run",
+        adapter_loader=lambda _: Concurrent(),
+    )
+    assert batch.state == "success"
+    assert batch.outside_changes == []
+    assert batch.unprotected_changes == [str(changed), str(removed)]
+    assert [(item.path, item.kind, item.protected) for item in batch.checkout_audit] == [
+        (str(changed), "content_changed", False),
+        (str(removed), "removed", False),
+    ]
 
 
 def test_only_allowlisted_environment_and_redacted_results(

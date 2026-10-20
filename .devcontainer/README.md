@@ -132,8 +132,10 @@ Codex の trust、Pi の trust と既存セッションが新パスから使え�
 
 リネーム後だけでなく、role/fix-check の入口が `category=environment` と `checkout_audit` を返した場合も、
 全登録の接続を確認する。`unavailable_before` は開始前からの監査不能、`unavailable_after` は実行中の
-監査不能、`content_changed` は内容の変化を示す。いずれも worker が変更したという帰属ではない。
-`locked`/`prunable` は観測した登録の情報であり、ロック理由や Git stderr は出力しない。
+監査不能、`content_changed` は内容の変化、`removed` は実行中に登録ごと回収されたことを示す。
+いずれも worker が変更したという帰属ではない。`protected` は runner が保護する checkout（依頼の
+`repository` の checkout と main worktree）かどうか、`locked`/`prunable` は観測した登録の情報であり、
+ロック理由や Git stderr は出力しない。
 
 - 本体が移動済みなら、上の所有・停止・metadata 照合と資源保全を行って個別に repair する。
 - 親ディレクトリが消失していても Git 登録が残る場合は、回収済みとはしない。loop は残存登録を
@@ -173,6 +175,8 @@ PY
 成功した場合だけ、新しい run で role/fix-check を再実行する。開始時に監査不能だった古い run の
 警告は、途中で接続が回復しても無変更として追認せず、停止記録や消費済みのレビュー予約を上書きしない。
 汎用 runner の子の成功と監査警告は別であり、厳格な受け取り入口は監査不能も拒否する。
+保護しない checkout の内容の変化と登録ごとの回収（`unprotected_changes`。多くはほかのセッションの
+worktree）は拒否の理由にしない（`tools/agent_runner/interfaces.rst`）。
 
 ### 4. 元に戻す場合
 
@@ -523,7 +527,8 @@ runtime が `cursor` の担当（雛形の `cursor`・`cursor-grok47`）は、`w
 （`inspect`・`self-review`・`fix-check`）を `-f --sandbox disabled` で起動する（#752。`writes = true` の役割は
 今までどおり `-f` だけ）。シェルを使えるので、PR レビューの役割でも pr-review・review-verify の helper を実行できる。
 `writes = false` は claude-code・devin・pi と同じく runner の指示であって sandbox ではない。
-ほかの checkout の変更は、runner が `outside_changes` として報告する。
+ほかの checkout の変更は、runner が報告する（依頼の `repository` の checkout と main worktree の変更は
+`outside_changes`、それ以外の checkout の変更は `unprotected_changes`）。
 Cursor の sandbox の範囲と実機の確認は `tools/agent_runner/runtimes/cursor.rst` に記録している。
 
 ### DSH の標準 headless

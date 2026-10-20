@@ -244,22 +244,35 @@ AuditReason = Literal[
 
 
 class CheckoutAudit(StrictModel):
-    """Observations only: fixed reasons, no Git stderr or attribution to a worker."""
+    """Observations only: fixed reasons, no Git stderr or attribution to a worker.
+
+    protected marks the checkout given to the run and the repository's main worktree.
+    Records written before the field existed read as protected, so re-reading them
+    still blocks strict consumers.
+    """
 
     path: str
-    kind: Literal["unavailable_before", "unavailable_after", "content_changed"]
+    kind: Literal["unavailable_before", "unavailable_after", "content_changed", "removed"]
     reason: AuditReason
     locked: bool = False
     prunable: bool = False
+    protected: bool = True
 
 
 class BatchResult(StrictModel):
+    """outside_changes blocks strict consumers; unprotected_changes is only reported.
+
+    Both come from checkout_audit (workspace.blocks_acceptance). Records written
+    before unprotected_changes existed read it as empty.
+    """
+
     schema_version: Literal[1] = 1
     run_id: Identifier
     state: BatchState
     assignments: dict[Identifier, list[Identifier]]
     results: list[Result]
     outside_changes: list[str]
+    unprotected_changes: list[str] = Field(default_factory=list[str])
     checkout_audit: list[CheckoutAudit] = Field(default_factory=list[CheckoutAudit])
     elapsed_seconds: ElapsedSeconds
     artifact_dir: Path
