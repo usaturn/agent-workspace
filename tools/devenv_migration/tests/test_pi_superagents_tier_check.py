@@ -28,6 +28,7 @@ DEVCONTAINER = Path(__file__).resolve().parents[3] / ".devcontainer"
 HELPER = DEVCONTAINER / "pi-superagents-exec.zsh"
 CONFIG_DIR = DEVCONTAINER / "pi-superagents"
 PI_MODELS = DEVCONTAINER / "pi-models.json"
+TIER_GUARD = DEVCONTAINER / "pi-superagents-tier-guard.ts"
 LAUNCHERS = sorted(path.stem for path in CONFIG_DIR.glob("*.json"))
 # ヘルパの Vertex ランチャーの一覧に無い、テスト用のランチャーの名前
 PROBE = "tier-probe"
@@ -123,10 +124,34 @@ def _run_helper(
     return _zsh(sandbox, ["zsh", "-c", script, "_", *args], environment)
 
 
-def _write_tiers(sandbox: Sandbox, launcher: str, tiers: Mapping[str, object]) -> Path:
+def _tier_guard_entry() -> str:
+    """リポジトリの全 tier 設定が `superagents.extensions` に挙げる tier guard（~/ で始まる 1 つだけ）。"""
+    entries: set[str] = set()
+    for config in CONFIG_DIR.glob("*.json"):
+        entries.update(json.loads(config.read_text(encoding="utf-8"))["superagents"].get("extensions", []))
+    assert len(entries) == 1, entries
+    (entry,) = entries
+    assert entry.startswith("~/"), entry
+    return entry
+
+
+def _place_tier_guard(sandbox: Sandbox) -> Path:
+    """setup と同じ場所（HOME の下）へ tier guard を写し、そのパスを返す。"""
+    guard = sandbox.home / _tier_guard_entry().removeprefix("~/")
+    guard.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(TIER_GUARD, guard)
+    return guard
+
+
+def _write_tiers(
+    sandbox: Sandbox, launcher: str, tiers: Mapping[str, object], extensions: list[str] | None = None
+) -> Path:
     config = sandbox.agent_dir / "extensions/subagent.d" / launcher / "config.json"
     config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text(json.dumps({"superagents": {"modelTiers": tiers}}), encoding="utf-8")
+    superagents: dict[str, object] = {"modelTiers": tiers}
+    if extensions is not None:
+        superagents["extensions"] = extensions
+    config.write_text(json.dumps({"superagents": superagents}), encoding="utf-8")
     return config
 
 
@@ -179,6 +204,15 @@ def _repository_tier_model(provider: str) -> str:
             if tier["model"].partition("/")[0] == provider:
                 return tier["model"]
     raise AssertionError(f"no repository tier uses {provider}")
+
+
+def _repository_api_key_providers() -> set[str]:
+    """リポジトリの tier 設定が使う provider のうち、REPOSITORY_AUTH に無いもの（API キーで認証する）。"""
+    providers: set[str] = set()
+    for config in CONFIG_DIR.glob("*.json"):
+        for tier in json.loads(config.read_text(encoding="utf-8"))["superagents"]["modelTiers"].values():
+            providers.add(tier["model"].partition("/")[0])
+    return providers - set(REPOSITORY_AUTH)
 
 
 def _vertex_launchers() -> list[str]:
@@ -338,12 +372,20 @@ def test_partial_model_id_stops_although_pi_would_fuzzy_match(sandbox: Sandbox) 
 
 # Break caught: the check rejecting a repository launcher whose tier providers all have
 # credentials (including the Vertex overlay and the launchers' own pre-launch checks).
+@pytest.mark.parametrize("credentials", ["environment", "command"])
 @pytest.mark.parametrize("launcher", LAUNCHERS)
-def test_repository_launchers_start_when_tier_providers_have_credentials(sandbox: Sandbox, launcher: str) -> None:
+def test_repository_launchers_start_when_tier_providers_have_credentials(
+    sandbox: Sandbox, launcher: str, credentials: str
+) -> None:
     config = sandbox.agent_dir / "extensions/subagent.d" / launcher / "config.json"
     config.parent.mkdir(parents=True)
     shutil.copyfile(CONFIG_DIR / f"{launcher}.json", config)
-    _write_auth(sandbox.agent_dir, REPOSITORY_AUTH)
+    auth = dict(REPOSITORY_AUTH)
+    if credentials == "command":
+        # 保存済みの !command の key は、tier 設定が tier guard を読み込むときだけ通る。
+        _place_tier_guard(sandbox)
+        auth.update({provider: {"type": "api_key", "key": "!false"} for provider in _repository_api_key_providers()})
+    _write_auth(sandbox.agent_dir, auth)
     result = _zsh(sandbox, ["zsh", str(DEVCONTAINER / launcher)], _env(sandbox, **REPOSITORY_KEYS))
     assert result.returncode == 0, result.stderr
     assert _recorded(sandbox) is not None
@@ -366,7 +408,11 @@ def test_stored_keys_are_judged_without_running_commands_or_writing_files(
 ) -> None:
     provider, model_id, _ = _env_key_provider()
     marker = sandbox.cwd / "command ran"
-    _write_tiers(sandbox, PROBE, {"cheap": {"model": f"{provider}/{model_id}", "thinking": "high"}})
+    command = key.startswith("!")
+    extensions = [_tier_guard_entry()] if command else None
+    if command:
+        _place_tier_guard(sandbox)
+    _write_tiers(sandbox, PROBE, {"cheap": {"model": f"{provider}/{model_id}", "thinking": "high"}}, extensions)
     stored: dict[str, object] = {"type": "api_key", "key": key.replace("{marker}", shlex.quote(str(marker)))}
     if variable == "stored":
         # Pi は保存済みの env でも key の $VAR を展開する。
@@ -384,6 +430,60 @@ def test_stored_keys_are_judged_without_running_commands_or_writing_files(
     if not launches:
         # 保存済みの key が参照する環境変数を案内する（models.json の apiKey ではない）。
         assert "SYNTHETIC_TIER_KEY" in result.stderr
+
+
+# Break caught: launching when a tier's provider uses a stored !command key but the tier config does not
+# load the tier guard (not listed, file missing, relative path), because the pre-launch check never runs the
+# command and the child would silently switch models when it fails; or stopping when the guard is loaded
+# (listed with ~/ or an absolute path) or the !command key belongs to a provider no tier uses.
+@pytest.mark.parametrize(
+    ("case", "launches"),
+    [
+        ("unlisted", False),
+        ("file-missing", False),
+        ("relative-entry", False),
+        ("vertex-unlisted", False),
+        ("listed", True),
+        ("absolute-entry", True),
+        ("unused-provider", True),
+    ],
+)
+def test_command_key_tiers_require_the_tier_guard(sandbox: Sandbox, case: str, launches: bool) -> None:
+    marker = sandbox.cwd / "command ran"
+    command_key = {"type": "api_key", "key": f"!touch {shlex.quote(str(marker))}"}
+    guard = _place_tier_guard(sandbox)
+    env = _env(sandbox)
+    if case == "unused-provider":
+        provider, model_id, variable = _env_key_provider()
+        model = f"{provider}/{model_id}"
+        command_provider = "unused-provider-for-test"
+        env = _env(sandbox, **{variable: "synthetic-secret-variable"})
+    else:
+        command_provider = _write_synthetic_provider(sandbox.agent_dir, "tier-test-model")
+        model = f"{command_provider}/tier-test-model"
+    _write_auth(sandbox.agent_dir, {command_provider: command_key})
+    extensions = {
+        "unlisted": [],
+        "vertex-unlisted": [],
+        "unused-provider": [],
+        "file-missing": [_tier_guard_entry()],
+        "relative-entry": [os.path.relpath(guard, sandbox.cwd)],
+        "listed": [_tier_guard_entry()],
+        "absolute-entry": [str(guard)],
+    }[case]
+    if case == "file-missing":
+        guard.unlink()
+    launcher = _vertex_launchers()[0] if case == "vertex-unlisted" else PROBE
+    config = _write_tiers(sandbox, launcher, {"cheap": {"model": model, "thinking": "high"}}, extensions)
+    result = _run_helper(sandbox, launcher, env=env)
+    assert result.returncode == (0 if launches else 1), result.stderr
+    assert (_recorded(sandbox) is not None) is launches
+    assert not marker.exists()
+    assert "synthetic-secret" not in result.stdout + result.stderr
+    if not launches:
+        assert f'"{command_provider}"' in result.stderr
+        assert _tier_guard_entry() in result.stderr
+        assert str(config) in result.stderr
 
 
 # Break caught: checking HOME's agent dir (its models.json or auth.json) while Pi reads

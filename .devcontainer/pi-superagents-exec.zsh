@@ -22,6 +22,7 @@
 # 黙って落ちると tier が警告なく混線するため。tier のモデルも、起動の前に子 Pi と
 # 同じ材料で解決できるかを確かめる（pi_superagents_require_tier_models）。子 Pi は
 # 解決できないと警告だけを出して別の provider のモデルで動き、成功として終わるため。
+# 子 Pi の中でも、拡張（pi-superagents-tier-guard.ts）が同じ解決を確かめて止める。
 #
 # PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 のときは exec せず、実行予定の argv を
 # 1 行 1 要素で出力する。テスト用。auth.json の読み取りと tier の確認はしない。
@@ -216,14 +217,21 @@ try {
 # 表示せず、ファイル（lock を含む）を作らない。Pi の SDK を読み込めない・渡した資格情報と
 # カタログを使わない・設定を読めないときも、確かめられないので止める。
 #
+# 保存済みの key の !command は上のとおり実行しないので、コマンドが子 Pi で失敗する・空を
+# 出すと、子 Pi だけが資格情報を得られず、別のモデルへ黙って切り替わる（#765）。tier の
+# provider にその key があるときは、子 Pi で止める拡張を tier 設定の superagents.extensions が
+# 読み込む（ファイルがある）ことを求め、無ければ起動しない。
+#
 # 引数: <launcher> <tier 設定> <agent dir> <auth.json のパス、または標準入力の overlay を表す ->
+#       <tier guard の配置先の絶対パス>
 pi_superagents_require_tier_models() {
     node --input-type=module -e '
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [piBin, launcher, configFile, agentDir, authSource] = process.argv.slice(1);
+const [piBin, launcher, configFile, agentDir, authSource, guardFile] = process.argv.slice(1);
 const overlay = authSource === "-";
 // overlay は早く終わるときも読み切り、書き手を SIGPIPE で落とさない。
 const overlayText = overlay ? fs.readFileSync(0, "utf8") : undefined;
@@ -267,8 +275,11 @@ const envNames = (value) => {
 const present = (name, credential) => Boolean((isObject(credential.env) && credential.env[name]) || process.env[name]);
 
 let tiers;
+let extensions;
 try {
-    tiers = readJson(configFile).superagents?.modelTiers ?? {};
+    const superagents = readJson(configFile).superagents;
+    tiers = superagents?.modelTiers ?? {};
+    extensions = superagents?.extensions;
 } catch {
     unverifiable(`tier 設定を JSON として読み取れません: ${configFile}`);
 }
@@ -461,7 +472,30 @@ for (const item of wanted) {
     }
     failures.push(failure);
 }
-if (failures.length === 0) process.exit(0);
+
+// 保存済みの !command の key を使う tier の provider（auth.json の entry の名前ごとに tier 名を集める）。
+// コマンドは実行できないので、子 Pi で止める拡張を tier 設定が読み込むことを求める。
+const commandKeys = new Map();
+for (const item of wanted) {
+    if (!item.provider) continue;
+    for (const [name, credential] of Object.entries(auth)) {
+        if (!same(name, item.provider) || !isObject(credential)) continue;
+        if (credential.type !== "api_key" || typeof credential.key !== "string" || !credential.key.startsWith("!")) continue;
+        const names = commandKeys.get(name) ?? [];
+        if (!names.includes(item.tier)) names.push(item.tier);
+        commandKeys.set(name, names);
+    }
+}
+// ~/ は pi-superagents と同じく os.homedir() で展開する。相対パスは子 Pi の cwd で変わるので一致としない。
+const resolveEntry = (entry) => {
+    if (typeof entry !== "string") return undefined;
+    if (entry.startsWith("~/")) return path.resolve(path.join(os.homedir(), entry.slice(2)));
+    return path.isAbsolute(entry) ? path.resolve(entry) : undefined;
+};
+const guardListed = Array.isArray(extensions) && extensions.some((entry) => resolveEntry(entry) === path.resolve(guardFile));
+const guardExists = fs.existsSync(guardFile) && fs.statSync(guardFile).isFile();
+const guardMissing = commandKeys.size > 0 && !(guardListed && guardExists);
+if (failures.length === 0 && !guardMissing) process.exit(0);
 
 // 資格情報が無い provider の案内に使う、空の環境変数の名前と、それを参照する設定。
 const variablesFor = (providerId) => {
@@ -545,9 +579,14 @@ const explain = (failure) => {
             ];
     }
 };
-const lines = [`[${launcher}] ERROR: pi-superagents の子 Pi が tier のモデルを使えません。`, `  tier 設定: ${configFile}`];
-for (const failure of failures) {
-    lines.push("", `  ${failure.tier}: ${failure.label}`, ...explain(failure).map((line) => `    ${line}`));
+const home = os.homedir();
+const guardShown = guardFile.startsWith(`${home}/`) ? `~/${guardFile.slice(home.length + 1)}` : guardFile;
+const lines = [];
+if (failures.length > 0) {
+    lines.push(`[${launcher}] ERROR: pi-superagents の子 Pi が tier のモデルを使えません。`, `  tier 設定: ${configFile}`);
+    for (const failure of failures) {
+        lines.push("", `  ${failure.tier}: ${failure.label}`, ...explain(failure).map((line) => `    ${line}`));
+    }
 }
 let loadError;
 try {
@@ -558,13 +597,34 @@ try {
 if (loadError) {
     lines.push("", "Pi がモデルの設定の読み込みでエラーを報告しました（内容は表示しません。pi --list-models で確かめられます）。");
 }
-lines.push(
-    "",
-    "子 Pi はモデルを解決できないと、警告だけを出して別のモデルで動くため、起動しません。",
-    `tier 設定は上のファイルを直すか、リポジトリの .devcontainer/pi-superagents/${launcher}.json を直してから`,
-    "  zsh scripts/setup_pi_superagents.zsh",
-    "で置き直してください（それまでの設定は退避されます）。",
-);
+if (failures.length > 0) {
+    lines.push(
+        "",
+        "子 Pi はモデルを解決できないと、警告だけを出して別のモデルで動くため、起動しません。",
+        `tier 設定は上のファイルを直すか、リポジトリの .devcontainer/pi-superagents/${launcher}.json を直してから`,
+        "  zsh scripts/setup_pi_superagents.zsh",
+        "で置き直してください（それまでの設定は退避されます）。",
+    );
+}
+if (guardMissing) {
+    if (lines.length > 0) lines.push("");
+    lines.push(
+        `[${launcher}] ERROR: pi-superagents の子 Pi で tier のモデルを確かめる拡張を、tier 設定が読み込みません。`,
+        `  tier 設定: ${configFile}`,
+    );
+    for (const [name, tierNames] of commandKeys) {
+        lines.push(`  auth.json の "${name}" の key はコマンド（!command）です（tier: ${tierNames.join(", ")}）。`);
+    }
+    if (!guardListed) lines.push(`  superagents.extensions に ${guardShown} がありません。`);
+    else lines.push(`  拡張のファイルがありません: ${guardFile}`);
+    lines.push(
+        "  起動前の確認はコマンドを実行しないため、コマンドが子 Pi で失敗する・空を出すと、子 Pi は警告だけで別のモデルに切り替わります。",
+        "  次のどれかをしてください。",
+        "  - リポジトリのルートで zsh scripts/setup_pi_superagents.zsh を実行し、tier 設定と拡張を置き直す（それまでの設定は退避されます）",
+        `  - 上の tier 設定の superagents.extensions に "${guardShown}" を加える（拡張のファイルは zsh scripts/setup_pi_superagents.zsh --if-absent で置けます）`,
+        "  - auth.json の key をコマンドではなく、環境変数の参照（\"$NAME\"）か値にする",
+    );
+}
 say(lines);
 process.exit(1);
 ' "$(command -v pi)" "$@"
@@ -577,6 +637,8 @@ pi_superagents_exec() {
     local shared_dir="${HOME}/.pi/agent/extensions/subagent"
     local launcher_dir="${HOME}/.pi/agent/extensions/subagent.d/${launcher}"
     local config="${launcher_dir}/config.json"
+    # setup が置く場所。tier 設定の superagents.extensions が参照する。bind 先と同じく HOME から組み立てる。
+    local tier_guard="${HOME}/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts"
 
     if ! command -v bwrap >/dev/null 2>&1; then
         print -ru2 -- "[${launcher}] ERROR: bwrap (bubblewrap) が見つかりません。"
@@ -667,12 +729,12 @@ try {
         # 子 Pi は overlay を auth.json として読むので、tier も同じ資格情報で確かめる。
         # <(...) は pipe。here-string / 一時ファイルや argv に秘密を置かず、
         # Pi の TUI 用 stdin は元の端末のままにする。FD 3 は bwrap が消費する。
-        pi_superagents_require_tier_models "${launcher}" "${config}" "${agent_dir}" - \
+        pi_superagents_require_tier_models "${launcher}" "${config}" "${agent_dir}" - "${tier_guard}" \
             < <(printf '%s' "${auth_overlay}") || return 1
         exec 3< <(printf '%s' "${auth_overlay}")
         unset auth_overlay
     else
-        pi_superagents_require_tier_models "${launcher}" "${config}" "${agent_dir}" "${auth_file}" || return 1
+        pi_superagents_require_tier_models "${launcher}" "${config}" "${agent_dir}" "${auth_file}" "${tier_guard}" || return 1
     fi
 
     # bwrap は bind 先が存在することを要求する。dry-run に副作用を残さないよう、

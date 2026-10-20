@@ -11,6 +11,7 @@ set -euo pipefail
 #   ~/.pi/agent/extensions/subagent/               bwrap の bind 先（空のまま）
 #   ~/.pi/agent/extensions/subagent.d/<launcher>/  ランチャー別の config.json
 #   ~/.local/bin/pi-superagents-exec.zsh           ランチャー共通ヘルパ
+#   ~/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts  子 Pi の tier guard（--if-absent でも置き直す）
 #
 # リポジトリの .devcontainer/pi-superagents/<launcher>.json が正。tier 表を
 # 変更したときは、このスクリプトを実行して実環境へ反映する。
@@ -25,6 +26,7 @@ set -euo pipefail
 readonly REPO_ROOT="${0:A:h}/.."
 readonly SOURCE_DIR="${REPO_ROOT}/.devcontainer/pi-superagents"
 readonly HELPER_SOURCE="${REPO_ROOT}/.devcontainer/pi-superagents-exec.zsh"
+readonly GUARD_SOURCE="${REPO_ROOT}/.devcontainer/pi-superagents-tier-guard.ts"
 
 #
 # bind 先は必ず HOME から組み立てる。pi-superagents は os.homedir() を直接
@@ -55,10 +57,13 @@ if ! command -v bwrap >/dev/null 2>&1; then
     exit 1
 fi
 
-mkdir -p "${SHARED_DIR}" "${BIN_DIR}"
+mkdir -p "${SHARED_DIR}" "${LAUNCHER_ROOT}" "${BIN_DIR}"
 
 install -m 0644 "${HELPER_SOURCE}" "${BIN_DIR}/pi-superagents-exec.zsh"
 print -r -- "helper: ${BIN_DIR}/pi-superagents-exec.zsh"
+
+install -m 0644 "${GUARD_SOURCE}" "${LAUNCHER_ROOT}/pi-superagents-tier-guard.ts"
+print -r -- "tier guard: ${LAUNCHER_ROOT}/pi-superagents-tier-guard.ts"
 
 typeset launcher source dest
 for launcher in "${LAUNCHERS[@]}"; do
