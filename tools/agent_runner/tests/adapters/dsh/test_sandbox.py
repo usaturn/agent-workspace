@@ -10,6 +10,9 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parents[3] / "dsh_sandbox.py"
 BASE = ["--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent"]
+# The venv's bin/python may sit under /tmp, which the sandbox replaces with a tmpfs;
+# the probe needs only the standard library, so run the interpreter it links to.
+PYTHON = str(Path(sys.executable).resolve())
 
 
 def invoke(
@@ -43,7 +46,7 @@ def invoke(
             "--",
             *profile,
             "--",
-            sys.executable,
+            PYTHON,
             "-c",
             program,
         ],
