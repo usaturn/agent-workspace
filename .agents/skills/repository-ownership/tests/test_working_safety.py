@@ -335,6 +335,31 @@ def test_pre_push_scan_stops_when_git_log_writes_to_stderr(workspace: Workspace,
     assert token not in result.stderr
 
 
+# A local ref named origin/main once emptied the scan range, and a caller's IFS once broke the
+# --log-opts Gitleaks splits on spaces; either way nothing was scanned and the scan passed.
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+@pytest.mark.parametrize("case", ["local-branch", "local-tag", "ifs-colon", "ifs-newline"])
+def test_pre_push_scan_detects_secret_despite_caller_state(
+    workspace: Workspace, tmp_path: Path, case: str, shell: str
+) -> None:
+    token = secret_like_token()
+    working = prepare_secret(workspace, tmp_path, token)
+    invocation = "scan_before_push wabun-rst-ulint"
+    if case == "local-branch":
+        git(working, "branch", "origin/main", "HEAD")
+    elif case == "local-tag":
+        git(working, "tag", "origin/main", "HEAD")
+    else:
+        ifs = "IFS=:" if case == "ifs-colon" else "IFS=$'\\n'"
+        invocation = f"{ifs}\n{invocation}"
+    result = run(workspace, working, invocation, real_gitleaks_env(None), shell=shell)
+    assert result.returncode != 0
+    assert result.stdout.strip() == ""
+    found = re.search(r"leaks found: (\d+)", result.stderr)
+    assert found is not None and int(found.group(1)) >= 1, result.stderr
+    assert token not in result.stderr
+
+
 def blog_scan_block() -> str:
     match = re.search(r"```bash\n(# blog の公開前の秘密検査.*?)\n```", BLOG_RULES.read_text(), re.DOTALL)
     assert match is not None
