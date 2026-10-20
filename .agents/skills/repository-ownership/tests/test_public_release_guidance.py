@@ -160,7 +160,9 @@ def test_ci_gate_queries_the_selected_repository(tmp_path: Path, repo: str, watc
 
 
 @pytest.mark.parametrize("name", ["maatlog", "wabun-rst-ulint"])
-@pytest.mark.parametrize("case", ["unchanged", "tag-exists", "main-moved", "fetch-fails", "list-fails"])
+@pytest.mark.parametrize(
+    "case", ["unchanged", "tag-exists", "main-moved", "main-moved-behind-local-branch", "fetch-fails", "list-fails"]
+)
 def test_tag_guard_protects_the_selected_project(workspace: Workspace, tmp_path: Path, name: str, case: str) -> None:
     clone = workspace.projects[name]
     working = create_owned_worktree(clone.path, tmp_path / "working")
@@ -168,11 +170,14 @@ def test_tag_guard_protects_the_selected_project(workspace: Workspace, tmp_path:
     env = {"VERSION": "9.9.9", "RELEASE_SHA": sha, "WORK_ROOT": str(working)}
     if case == "tag-exists":
         git(clone.origin, "tag", "v9.9.9", "main")
-    elif case == "main-moved":
+    elif case.startswith("main-moved"):
         (working / "README.md").write_text("main moved\n")
         git(working, "add", "README.md")
         git(working, "commit", "-m", "main moved")
         git(working, "push", "origin", "HEAD:refs/heads/main")
+        if case == "main-moved-behind-local-branch":
+            # A local branch named origin/main resolves before the remote-tracking ref and would hide the move.
+            git(working, "branch", "origin/main", sha)
     elif case == "fetch-fails":
         git(working, "remote", "set-url", "origin", str(tmp_path / "no-remote.git"))
     elif case == "list-fails":
