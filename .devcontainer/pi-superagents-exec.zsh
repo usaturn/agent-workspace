@@ -207,13 +207,14 @@ try {
 # 出して別の provider のモデルで動き、終了コード 0 で終わる（#758）。そこで起動の前に、
 # 配置済みの tier 設定の各モデルを Pi の SDK（ModelRuntime）に子と同じ models.json・
 # 保存済みのカタログ・資格情報で解決させ、利用できる一覧に provider と ID が完全に一致する
-# モデルが無ければ止める。部分一致は別のモデルへの切り替えなので通さない。
+# モデルが無ければ止める。部分一致は別のモデルへの切り替えなので通さない。thinking が
+# Pi の level でないときも、子は警告だけで既定の thinking にするので止める。
 #
 # 外部へ通信しない（ModelRuntime の既定。OAuth の更新もカタログの取得もしない）。
 # 資格情報は有無だけを見る。保存済みの key の !command は実行せず、$VAR は参照する
 # 環境変数の有無で決める（Pi が key を解決した結果と同じ有無になる）。値と例外の本文は
-# 表示せず、ファイル（lock を含む）を作らない。Pi の SDK を読み込めない・設定を読めない
-# ときも、確かめられないので止める。
+# 表示せず、ファイル（lock を含む）を作らない。Pi の SDK を読み込めない・渡した資格情報と
+# カタログを使わない・設定を読めないときも、確かめられないので止める。
 #
 # 引数: <launcher> <tier 設定> <agent dir> <auth.json のパス、または標準入力の overlay を表す ->
 pi_superagents_require_tier_models() {
@@ -241,10 +242,11 @@ const unverifiable = (reason, hints = []) => {
     process.exit(1);
 };
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-const same = (left, right) => left.toLowerCase() === right.toLowerCase();
+const same = (left, right) =>
+    typeof left === "string" && typeof right === "string" && left.toLowerCase() === right.toLowerCase();
 // 例外は呼び出し側で捨てる（JSON の例外の本文は中身を引用しうる）。空は Pi と同じく空の object。
 const parse = (text) => {
-    const body = text.replace(/^﻿/u, "");
+    const body = text.replace(/^\uFEFF/u, "");
     return body.trim() ? JSON.parse(body) : {};
 };
 const readJson = (file) => parse(fs.readFileSync(file, "utf8"));
@@ -272,24 +274,37 @@ try {
 }
 if (!isObject(tiers)) unverifiable(`tier 設定の superagents.modelTiers が object ではありません: ${configFile}`);
 
-// pi-superagents と同じく、tier は "provider/id" の文字列か {model, thinking}。
-// 末尾の :<thinking level> は子 Pi も外して解決する。
+// tier は "provider/id" の文字列か {model, thinking}。pi-superagents は model に :<接尾辞> が無ければ
+// :<thinking> を付けて子 Pi に渡す（空と "off" は付けない）。子 Pi は末尾が Pi の thinking level なら
+// 外して解決する。level でない接尾辞は、ID の一部として見つからなければ外したモデルに解決し、
+// 警告だけを出して既定の thinking にする（黙った変化なので、確かめるときは止める）。
 const LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const wanted = Object.entries(tiers).map(([tier, value]) => {
     const text = typeof value === "string" ? value : isObject(value) ? value.model : undefined;
     if (typeof text !== "string" || !text.trim()) return { tier, label: "(model なし)", cause: "no-model" };
     const label = text.trim();
+    const thinking = isObject(value) && typeof value.thinking === "string" ? value.thinking : "";
     const colon = label.lastIndexOf(":");
-    const model = colon !== -1 && LEVELS.has(label.slice(colon + 1)) ? label.slice(0, colon) : label;
-    const slash = model.indexOf("/");
-    if (slash <= 0 || slash === model.length - 1) return { tier, label, cause: "no-provider" };
-    return { tier, label, provider: model.slice(0, slash), id: model.slice(slash + 1) };
+    let pattern = (colon !== -1 && colon < label.length - 1) || !thinking || thinking === "off" ? label : `${label}:${thinking}`;
+    let suffix;
+    const last = pattern.lastIndexOf(":");
+    if (last !== -1 && LEVELS.has(pattern.slice(last + 1))) {
+        pattern = pattern.slice(0, last);
+    } else if (last !== -1) {
+        suffix = pattern.slice(last + 1);
+    }
+    const slash = pattern.indexOf("/");
+    if (slash <= 0 || slash === pattern.length - 1) return { tier, label, cause: "no-provider" };
+    const id = pattern.slice(slash + 1);
+    const base = suffix === undefined ? "" : id.slice(0, id.length - suffix.length - 1);
+    return { tier, label, provider: pattern.slice(0, slash), id, base: base || undefined, suffix };
 });
 
 let auth = {};
 let modelsConfig = {};
 let runtime;
 let available = [];
+let providersDoc;
 if (wanted.some((item) => !item.cause)) {
     let packageDir;
     try {
@@ -325,6 +340,8 @@ if (wanted.some((item) => !item.cause)) {
     if (typeof ModelRuntime?.create !== "function") {
         unverifiable(`Pi のモデルの API（ModelRuntime）を読み込めません: ${packageDir}`, SDK_HINTS);
     }
+    // 組み込みの provider の API キーの環境変数名は、Pi の文書の表にある（案内だけに使う）。
+    if (fs.existsSync(path.join(packageDir, "docs", "providers.md"))) providersDoc = path.join(packageDir, "docs", "providers.md");
 
     try {
         if (overlay) {
@@ -368,11 +385,20 @@ if (wanted.some((item) => !item.cause)) {
         }
         return copy;
     };
+    // Pi が渡した資格情報とカタログを使ったことを記録する。create のオプション名が変わると、Pi は黙って
+    // 既定の auth.json（Vertex では overlay ではない実際のファイル）と models-store.json を読む。
+    const used = new Set();
     const credentials = {
-        read: async (providerId) => stored(providerId),
-        list: async () => Object.entries(auth)
-            .filter(([, credential]) => isObject(credential))
-            .map(([providerId, credential]) => ({ providerId, type: credential.type })),
+        read: async (providerId) => {
+            used.add("credentials");
+            return stored(providerId);
+        },
+        list: async () => {
+            used.add("credentials");
+            return Object.entries(auth)
+                .filter(([, credential]) => isObject(credential))
+                .map(([providerId, credential]) => ({ providerId, type: credential.type }));
+        },
         modify: async () => {
             throw new Error("read-only");
         },
@@ -381,7 +407,10 @@ if (wanted.some((item) => !item.cause)) {
         },
     };
     const modelsStore = {
-        read: async (providerId) => (isObject(catalogs[providerId]) ? structuredClone(catalogs[providerId]) : undefined),
+        read: async (providerId) => {
+            used.add("catalogs");
+            return isObject(catalogs[providerId]) ? structuredClone(catalogs[providerId]) : undefined;
+        },
         write: async () => {},
         delete: async () => {},
     };
@@ -391,16 +420,20 @@ if (wanted.some((item) => !item.cause)) {
     } catch {
         available = undefined;
     }
-    if (!Array.isArray(available)) unverifiable("Pi のモデルの一覧を作れません。", SDK_HINTS);
+    if (!Array.isArray(available) || !used.has("credentials") || !used.has("catalogs") ||
+        !available.every((model) => typeof model?.provider === "string" && typeof model?.id === "string")) {
+        unverifiable("Pi のモデルの API（ModelRuntime）で、渡した資格情報とカタログからモデルの一覧を作れません。", SDK_HINTS);
+    }
 }
 
+const has = (models, provider, id) => models.some((model) => same(model.provider, provider) && same(model.id, id));
 const failures = [];
 for (const item of wanted) {
     if (item.cause) {
         failures.push(item);
         continue;
     }
-    if (available.some((model) => same(model.provider, item.provider) && same(model.id, item.id))) continue;
+    if (has(available, item.provider, item.id)) continue;
     const failure = { ...item, providerId: item.provider, cause: "unavailable" };
     try {
         const provider = runtime.getProviders().find((entry) => same(entry.id, item.provider));
@@ -408,10 +441,19 @@ for (const item of wanted) {
             failure.cause = "no-such-provider";
         } else {
             failure.providerId = provider.id;
-            if (!runtime.getModels(provider.id).some((model) => same(model.id, item.id))) {
+            failure.oauth = Boolean(provider.auth?.oauth);
+            failure.apiKey = Boolean(provider.auth?.apiKey);
+            // level でない接尾辞は、ID の一部として無ければ子 Pi が外して解決する
+            const defined = runtime.getModels(provider.id);
+            const target = !has(defined, provider.id, item.id) && item.base && has(defined, provider.id, item.base)
+                ? item.base
+                : item.id;
+            if (!has(defined, provider.id, target)) {
                 failure.cause = "no-such-model";
             } else if (!(await runtime.checkAuth(provider.id))) {
                 failure.cause = "no-credentials";
+            } else if (target !== item.id) {
+                failure.cause = "bad-thinking";
             }
         }
     } catch {
@@ -458,13 +500,44 @@ const explain = (failure) => {
             ];
         case "no-credentials": {
             const variables = variablesFor(providerId);
+            if (variables) {
+                const names = variables.names.join("・");
+                return [
+                    `provider "${providerId}" の資格情報がありません（${variables.source} が参照する環境変数 ${names} が空です）。`,
+                    `${names} を export してください。`,
+                ];
+            }
+            if (isObject(auth[providerId])) {
+                return [
+                    `provider "${providerId}" の資格情報がありません（auth.json の "${providerId}" の entry では認証できません）。`,
+                    `素の pi で /login ${providerId} をやり直すか、auth.json のその entry を直す・消してください。`,
+                ];
+            }
+            const keyHint = `API キーを環境変数で渡してください（変数名は ${providersDoc ?? "Pi の docs/providers.md"} の表にあります）`;
+            if (overlay && failure.oauth) {
+                return [
+                    `provider "${providerId}" の資格情報がありません（このランチャー（Vertex）は auth.json の OAuth を子 Pi に渡しません）。`,
+                    failure.apiKey
+                        ? `${keyHint}。または tier 設定を直してください。`
+                        : "OAuth だけで認証する provider は、このランチャーの tier に使えません。tier 設定を直してください。",
+                ];
+            }
+            if (failure.oauth && !failure.apiKey) {
+                return [
+                    `provider "${providerId}" の資格情報がありません（auth.json に OAuth の認証がありません）。`,
+                    `素の pi で /login ${providerId} を実行してください。`,
+                ];
+            }
             return [
                 `provider "${providerId}" の資格情報がありません（auth.json の保存済みの認証も、API キーの環境変数もありません）。`,
-                variables
-                    ? `${variables.source} が参照する環境変数 ${variables.names.join("・")} を export してください。`
-                    : `素の pi で /login ${providerId} を実行するか、API キーを環境変数で渡してください。`,
+                `素の pi で /login ${providerId} を実行するか、${keyHint}。`,
             ];
         }
+        case "bad-thinking":
+            return [
+                `thinking "${failure.suffix}" は Pi の thinking level ではありません（子 Pi は警告だけを出して、モデル "${failure.base}" を既定の thinking で使います）。`,
+                "thinking を off・minimal・low・medium・high・xhigh・max のどれかにするか、model を直してください。",
+            ];
         default:
             return [
                 `provider "${providerId}" の資格情報では、モデル "${id}" を使えません。`,
@@ -475,9 +548,6 @@ const explain = (failure) => {
 const lines = [`[${launcher}] ERROR: pi-superagents の子 Pi が tier のモデルを使えません。`, `  tier 設定: ${configFile}`];
 for (const failure of failures) {
     lines.push("", `  ${failure.tier}: ${failure.label}`, ...explain(failure).map((line) => `    ${line}`));
-}
-if (overlay && failures.some((failure) => failure.cause === "no-credentials")) {
-    lines.push("", "このランチャー（Vertex）は auth.json の OAuth を子 Pi に渡さないため、OAuth で認証する provider は tier に使えません。");
 }
 let loadError;
 try {

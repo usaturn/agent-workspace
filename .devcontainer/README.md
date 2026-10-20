@@ -1535,10 +1535,11 @@ pi-superagents は tier のモデルを `--models <provider>/<id>:<thinking>` �
 そこで共通ヘルパは、Pi を起動する直前に、ランチャーの配置済みの tier 設定（`~/.pi/agent/extensions/subagent.d/<launcher>/config.json`）にあるすべての tier のモデルを確かめる。
 
 - 子 Pi と同じ材料で確かめる。Pi の公開 SDK（`ModelRuntime`）に、agent dir（`PI_CODING_AGENT_DIR`。無ければ `~/.pi/agent`）の `models.json`・`models-store.json`（`pi update --models` で保存したカタログ）と資格情報（`auth.json` と環境変数）を読ませ、利用できるモデルの一覧に tier の `provider/id` と一致するもの（大文字小文字は区別しない）があるかを見る。末尾の `:<thinking>` は外す。ID の部分一致は別のモデルへの切り替えなので、成功にしない
-- 解決できない tier が 1 つでもあれば、tier ごとに原因（資格情報が無い、モデル ID が無い、provider が無い、資格情報はあるがそのモデルを使えない、model が provider/ID の形でない）と必要な操作を表示し、Pi を起動せずに終了する
+- thinking（tier の `thinking`、または model の末尾の `:<thinking>`）が Pi の level（`off`・`minimal`・`low`・`medium`・`high`・`xhigh`・`max`）でないときも止める。子 Pi は警告だけを出して既定の thinking にし、level でない接尾辞が ID の一部として無ければ、外したモデルに解決するため
+- 解決できない tier が 1 つでもあれば、tier ごとに原因（資格情報が無い、モデル ID が無い、provider が無い、資格情報はあるがそのモデルを使えない、thinking が Pi の level でない、model が provider/ID の形でない）と必要な操作を表示し、Pi を起動せずに終了する
 - 外部に通信しない（課金 API の呼び出し・OAuth の更新・カタログの取得をしない）。資格情報は有無だけを見て、値を表示・保存しない。`auth.json` の key の `!command` は実行せず、key があるものとして扱う。`$VAR` を含む key は、その環境変数が空なら保存済みの key が無いものとして扱う（Pi が key を解決した結果と同じ）。ファイル（lock を含む）を作らない
 - Vertex ランチャーでは、子 Pi が読む `auth.json` の overlay（OAuth を外し、google-vertex を marker にしたもの）で確かめる。google-vertex の tier は marker により、ADC を調べずに資格情報ありになる。OAuth で認証する provider の tier は、このランチャーでは資格情報なしになる
-- Pi の SDK を読み込めない（Pi の更新で API が変わったなど）、tier 設定や `auth.json` を JSON として読めないときは、確かめられないので起動しない。素の `pi` はこの確認をしない
+- Pi の SDK を読み込めない、SDK が渡した資格情報・カタログを使わない（Pi の更新で API が変わったなど）、tier 設定や `auth.json` を JSON として読めないときは、確かめられないので起動しない。素の `pi` はこの確認をしない
 - dry-run（`PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1`）では確かめない。tier の無い設定では SDK を読み込まない
 - 起動ごとに Pi の SDK を読み込むため、起動が 1 秒ほど遅くなる
 
