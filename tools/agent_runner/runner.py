@@ -17,12 +17,23 @@ import unicodedata
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import TypedDict, cast, get_args
 
 from tools.agent_runner.adapters import Adapter, AdapterContext, LaunchSpec, load_adapter
 from tools.agent_runner.config import check_depth, validate_config
 from tools.agent_runner.environ import literal_environ, secret_values
-from tools.agent_runner.models import Attempt, BatchResult, Config, Identity, Payload, Receipt, Request, Result, State
+from tools.agent_runner.models import (
+    Attempt,
+    BatchResult,
+    Config,
+    Identity,
+    Payload,
+    Receipt,
+    Request,
+    Result,
+    Runtime,
+    State,
+)
 from tools.agent_runner.process import execute, redact_file
 from tools.agent_runner.receipts import read_receipt
 from tools.agent_runner.workspace import (
@@ -279,6 +290,7 @@ def run_workflow(
     environment: Mapping[str, str] | None = None,
     sandbox_write_paths: tuple[Path, ...] = (),
     write_exceptions: Sequence[str] = (),
+    runtime_write_exceptions: Mapping[Runtime, Sequence[str]] | None = None,
     payload_check: Callable[[Payload], bool] | None = None,
 ) -> BatchResult:
     """Execute a batch synchronously; keep every artifact/worktree, even on failure.
@@ -289,6 +301,8 @@ def run_workflow(
     artifacts; environment values never enter request.json or error diagnostics.
     write_exceptions are caller-authorized exceptions listed verbatim under the
     work-scope lines, one per line; the runner neither interprets nor enforces them.
+    runtime_write_exceptions gives the agents of a runtime their own list instead of
+    write_exceptions (same rules), for a sandbox that denies part of the shared list.
     payload_check, when given, also checks each well-shaped success payload (before
     redaction); anything but True, or an exception, is invalid_result and moves on
     to the next explicit fallback.
@@ -298,12 +312,18 @@ def run_workflow(
     config = validate_config(config, workflow)
     # A bare string is also a Sequence[str]; never list it one character per line.
     exceptions = () if isinstance(write_exceptions, str) else tuple(write_exceptions)
+    overrides: Mapping[Runtime, Sequence[str]] = runtime_write_exceptions or {}
+    by_runtime: dict[str, tuple[str, ...]] = {
+        runtime: () if isinstance(items, str) else tuple(items) for runtime, items in overrides.items()
+    }
     if (
         type(concurrency) is not int
         or concurrency < 1
         or type(prompt) is not str
         or isinstance(write_exceptions, str)
         or not all(_single_line(item) for item in exceptions)
+        or any(runtime not in get_args(Runtime) or isinstance(items, str) for runtime, items in overrides.items())
+        or not all(_single_line(item) for items in by_runtime.values() for item in items)
     ):
         raise RunnerError()
     try:
@@ -399,8 +419,9 @@ def run_workflow(
                 f"writes={role.writes}: {'changes are permitted here' if role.writes else 'do not modify files'}. "
                 "This is an instruction, not a sandbox.\n"
             )
-            if exceptions:
-                instructions += EXCEPTIONS_HEADING + "\n" + "".join(f"- {item}\n" for item in exceptions)
+            listed = by_runtime.get(agent.runtime, exceptions)
+            if listed:
+                instructions += EXCEPTIONS_HEADING + "\n" + "".join(f"- {item}\n" for item in listed)
             instructions += "\n"
             if agent.runtime == "dsh":
                 instructions += (
