@@ -79,6 +79,14 @@ provider = "opencode-go"
 effort = "max"
 env = ["PATH", "OPENCODE_API_KEY"]
 
+[agents.dsh-di]
+runtime = "dsh"
+command = ["dsh"]
+model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+provider = "deepinfra"
+effort = "high"
+env = ["PATH", "DEEPINFRA_TOKEN"]
+
 # codex exec --json。実測既定モデルは gpt-6.1-sol（openai）。
 [agents.codex]
 runtime = "codex"

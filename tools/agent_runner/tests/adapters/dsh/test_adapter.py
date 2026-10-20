@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from tools.agent_runner.adapters import (
     load_adapter,
     runtime_supported,
 )
+from tools.agent_runner.config import load_config
 from tools.agent_runner.models import (
     Agent,
     Payload,
@@ -179,6 +181,20 @@ def test_prepare_isolates_state_and_passes_config_not_credentials(
     assert patch["plugin-package-inventory-deepseek"]["config"]["enabled"] is False
     with pytest.raises(FileExistsError):
         load_adapter("dsh").prepare(context)  # existing launch state is not reused
+
+
+def test_shipped_dsh_agents_prepare(context: AdapterContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # check/list only see the runtime; this catches a template provider/model the adapter rejects.
+    monkeypatch.setattr(environ, "_literal", {})
+    template = Path(__file__).resolve().parents[5] / ".devcontainer" / "agent-runner.toml"
+    agents = {name: agent for name, agent in load_config(template).agents.items() if agent.runtime == "dsh"}
+    assert agents
+    for name, agent in agents.items():
+        attempt = tmp_path / "shipped" / name
+        attempt.mkdir(parents=True)
+        shipped = replace(context, agent=agent, receipt_path=attempt / "receipt.json")
+        spec = load_adapter("dsh").prepare(shipped)
+        assert _patch(spec)["agent-default-model"]["config"]["model"] == agent.model
 
 
 def test_unallowlisted_key_is_not_inherited(context: AdapterContext) -> None:
