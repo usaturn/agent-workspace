@@ -113,14 +113,19 @@ def _patch(spec: LaunchSpec) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    "provider,key",
-    [("commandcode", "COMMANDCODE_API_KEY"), ("opencode-go", "OPENCODE_API_KEY")],
+    "provider,key,model",
+    [
+        ("commandcode", "COMMANDCODE_API_KEY", "a-model"),
+        ("opencode-go", "OPENCODE_API_KEY", "a-model"),
+        ("deepinfra", "DEEPINFRA_TOKEN", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
+    ],
 )
 def test_prepare_isolates_state_and_passes_config_not_credentials(
-    context: AdapterContext, monkeypatch: pytest.MonkeyPatch, provider: str, key: str
+    context: AdapterContext, monkeypatch: pytest.MonkeyPatch, provider: str, key: str, model: str
 ) -> None:
     monkeypatch.setattr(environ, "_literal", {key: "credential-not-for-files"})
     context.agent.provider = provider
+    context.agent.model = model
     context.agent.env = [key]
     spec = load_adapter("dsh").prepare(context)
     assert spec.argv[:3] == ("dsh", "--profile", "headless")
@@ -153,6 +158,18 @@ def test_prepare_isolates_state_and_passes_config_not_credentials(
     if provider == "commandcode":
         assert route["baseURL"] == "https://api.commandcode.ai/provider/v1"
         assert route["compat"]["thinkingFormat"] == "deepseek"
+    elif provider == "deepinfra":
+        # Not in the installed pi-ai catalog: the route declares its protocol, endpoint and model capacity.
+        assert (route["api"], route["baseURL"]) == ("openai-completions", "https://api.deepinfra.com/v1/openai")
+        assert route["compat"] == {"supportsDeveloperRole": False, "thinkingFormat": "deepseek"}
+        assert route["models"] == [
+            {
+                "id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                "contextWindow": 1048576,
+                "maxTokens": 65536,
+                "reasoningEfforts": {"high": "high"},
+            }
+        ]
     else:
         assert "baseURL" not in route
     assert patch["approval"]["config"]["policy"] == "never"
@@ -183,11 +200,18 @@ def test_skill_source_is_used_in_stdin(context: AdapterContext) -> None:
 
 
 @pytest.mark.parametrize(
-    "field,value",
-    [("provider", None), ("provider", "other"), ("args", ["--profile", "web"])],
+    "changes",
+    [
+        {"provider": None},
+        {"provider": "other"},
+        {"args": ["--profile", "web"]},
+        # DeepInfra models are served only with the capacity checked for that exact id.
+        {"provider": "deepinfra", "model": "deepseek-ai/deepseek-v4.1-flash-1017"},
+    ],
 )
-def test_unsupported_launch_options_are_rejected(context: AdapterContext, field: str, value: object) -> None:
-    setattr(context.agent, field, value)
+def test_unsupported_launch_options_are_rejected(context: AdapterContext, changes: dict[str, object]) -> None:
+    for field, value in changes.items():
+        setattr(context.agent, field, value)
     with pytest.raises(ValueError):
         load_adapter("dsh").prepare(context)
     assert not (context.receipt_path.parent / "dsh").exists()
