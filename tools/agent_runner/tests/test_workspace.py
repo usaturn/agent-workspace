@@ -22,7 +22,7 @@ from tools.agent_runner.workspace import (
     resolve_revision,
     snapshot_checkouts,
 )
-from tools.test_support.repos import SubmoduleState, create_parent_repo
+from tools.test_support.repos import SubmoduleState, create_owned_worktree, create_parent_repo, create_workspace
 
 
 def git(repository: Path, *args: str) -> str:
@@ -305,8 +305,11 @@ def test_audit_diagnoses_unavailable_baseline(
                 "reason": reason,
                 "locked": locked,
                 "prunable": prunable,
+                "protected": False,
             }
         ]
+        # An unauditable registration still counts against the run, protected or not (#647).
+        assert all(workspace.blocks_acceptance(item) for item in diagnostics)
         with pytest.raises(workspace.CheckoutAuditError) as caught:
             workspace.require_auditable_checkouts(repository)
         assert caught.value.findings == diagnostics
@@ -353,6 +356,87 @@ def test_audit_distinguishes_changes_from_unavailability(repository: Path, tmp_p
     if mutation == "recover":
         assert workspace.require_auditable_checkouts(repository)[str(external)] is not None
         assert workspace.audit_checkouts(snapshot_checkouts(repository)) == []
+
+
+# Other sessions change and clean up their own worktrees while a run is going (#756). Only the
+# checkout given to the run and the main worktree may block it; a checkout that vanished while
+# still registered stays unauditable (#647). The workspace and a registered project clone have
+# the real shape: origin/main detached main worktrees with linked worktrees beside them.
+@pytest.mark.parametrize("project", [False, True], ids=["workspace", "project"])
+@pytest.mark.parametrize(
+    ("which", "mutation", "kind", "protected"),
+    [
+        ("target", "change", "content_changed", True),
+        ("target", "remove", "removed", True),
+        ("main", "change", "content_changed", True),
+        ("other", "change", "content_changed", False),
+        ("other", "remove", "removed", False),
+        ("other", "vanish", "unavailable_after", False),
+    ],
+)
+def test_audit_protects_only_the_target_and_the_main_worktree(
+    tmp_path: Path, project: bool, which: str, mutation: str, kind: str, protected: bool
+) -> None:
+    fixture = create_workspace(tmp_path / "case")
+    main = fixture.projects["maatlog"].path if project else fixture.root
+    target = create_owned_worktree(main, tmp_path / "対象 checkout\n改行", name="feature")
+    other = create_owned_worktree(main, tmp_path / "other session", name="worktree")
+    before = snapshot_checkouts(target)
+    checkout = {"target": target, "main": main, "other": other}[which]
+    if mutation == "change":
+        (checkout / "README.md").write_text("changed by another session\n")
+    elif mutation == "remove":
+        git(main, "worktree", "remove", "--force", str(checkout))
+    else:
+        shutil.rmtree(checkout)
+    [finding] = workspace.audit_checkouts(before)
+    assert (finding.path, finding.kind, finding.protected) == (str(checkout), kind, protected)
+    assert workspace.blocks_acceptance(finding) is (protected or kind == "unavailable_after")
+
+
+# Without the registrations after the run, a vanished checkout cannot be told apart from a
+# stale registration (#647), so it stays unauditable and blocking.
+def test_unlisted_registrations_keep_a_vanished_checkout_unauditable(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = create_worktree(repository, "HEAD", tmp_path / "other session")
+    before = snapshot_checkouts(repository)
+    git(repository, "worktree", "remove", "--force", str(other))
+
+    def listing_fails(checkout: Path, *arguments: str) -> bytes:
+        if arguments[:2] == ("worktree", "list"):
+            raise WorkspaceError()
+        return _git(checkout, *arguments)
+
+    monkeypatch.setattr(workspace, "_git", listing_fails)
+    [finding] = workspace.audit_checkouts(before)
+    assert (finding.path, finding.kind, finding.protected) == (str(other), "unavailable_after", False)
+    assert workspace.blocks_acceptance(finding)
+
+
+# Callers may name the target through a link; the registered path is the real one.
+def test_target_given_through_a_symlink_is_protected(tmp_path: Path) -> None:
+    fixture = create_workspace(tmp_path / "case")
+    target = create_owned_worktree(fixture.root, tmp_path / "worktrees", name="feature")
+    link = tmp_path / "link to feature"
+    link.symlink_to(target, target_is_directory=True)
+    before = snapshot_checkouts(link)
+    (target / "README.md").write_text("changed through the link\n")
+    [finding] = workspace.audit_checkouts(before)
+    assert (finding.path, finding.protected) == (str(target), True)
+    assert workspace.blocks_acceptance(finding)
+
+
+# Without a known target (a bare repository has no checkout of its own), protect every checkout.
+def test_unidentified_target_protects_every_checkout(repository: Path, tmp_path: Path) -> None:
+    bare = tmp_path / "bare.git"
+    git(tmp_path, "clone", "-q", "--bare", str(repository), str(bare))
+    linked = create_worktree(bare, "HEAD", tmp_path / "linked")
+    before = snapshot_checkouts(bare)
+    (linked / "tracked.txt").write_text("changed")
+    [finding] = workspace.audit_checkouts(before)
+    assert (finding.path, finding.kind, finding.protected) == (str(linked), "content_changed", True)
+    assert workspace.blocks_acceptance(finding)
 
 
 def test_preflight_registration_failure_is_environment_diagnostic(

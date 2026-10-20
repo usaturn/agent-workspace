@@ -195,7 +195,9 @@ allowlist は ``Shell(ls)`` だけで、実行の前後で ``sandbox``・``appro
   この出力形式では観測できない。
 - 応答が散文＋JSON の場合、adapter は最初に解釈できた JSON object を payload にする。
 - ``writes = false`` は runner の指示であり、Cursor の sandbox でも OS でも保証しない。
-  ``-f`` のため、担当はファイルを書き換えられる。ほかの checkout の変更は runner の ``outside_changes`` が報告し、
+  ``-f`` のため、担当はファイルを書き換えられる。ほかの checkout の変更は runner が報告し
+  （対象と main worktree の変更と監査できない登録は ``outside_changes``、それ以外の checkout の内容の変化・
+  登録ごとの回収は ``unprotected_changes``）、
   runner の worktree の変更は回収のときに ``git worktree remove`` が拒否して残る（force で消さない）。
 - ``-f`` でも、利用者が ``permissions.deny`` に書いたコマンドは拒否される（CLI のヘルプ）。
   helper が使うコマンド（``uv``・``git`` など）を拒否すると、PR レビューの担当は完了できない。

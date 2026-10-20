@@ -700,6 +700,40 @@ def test_review_records_partial_failure_and_cleans_owned_worktrees(loop: Any, en
     assert registered_worktrees(env.parent) == [str(env.parent)]
 
 
+class ConcurrentReviewers:
+    """偽のレビュアーの停止の後・監査の前に、ほかのセッションが自分の worktree を変える（#756）。"""
+
+    def __init__(self, inner: Any, other: Path) -> None:
+        self.inner = inner
+        self.capabilities = inner.capabilities
+        self.other = other
+
+    def __call__(self, runtime: str) -> ConcurrentReviewers:
+        return self
+
+    def prepare(self, context: Any) -> Any:
+        return self.inner.prepare(context)
+
+    def collect(self, context: Any, stdout_path: Path, stderr_path: Path) -> Any:
+        (self.other / "README.md").write_text("another session\n", encoding="utf-8")
+        return self.inner.collect(context, stdout_path, stderr_path)
+
+
+def test_review_reports_other_sessions_worktrees_apart_from_outside_changes(loop: Any, env: Any) -> None:
+    other = env.root / "other session"
+    subprocess.run(["git", "-C", str(env.parent), "worktree", "add", "-q", "--detach", str(other)], check=True)
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    adapter = ConcurrentReviewers(env.reviewers({"alpha": "success", "beta": "success"}), other)
+
+    reviewed = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+
+    assert [item["agent"] for item in reviewed["accepted"]] == ["alpha", "beta"], reviewed["rejected"]
+    assert reviewed["outside_changes"] == []
+    assert reviewed["unprotected_changes"] == [str(other)]
+    assert read(run_dir / "cycle-1.json")["review"]["batch"]["unprotected_changes"] == [str(other)]
+
+
 def test_review_with_no_accepted_reviewer_fails_with_code_6(loop: Any, env: Any) -> None:
     started = env.start()
     run_dir = Path(started["run_dir"])

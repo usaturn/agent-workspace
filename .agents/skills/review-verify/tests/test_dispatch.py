@@ -771,6 +771,76 @@ def test_dispatch_main_exits_1_and_names_outside_changes(
     assert line["outside_changes"]
 
 
+# ほかのセッションは実行中も自分の worktree を変え、回収する（#756）。保護しない checkout の変化は
+# dispatch の終了コードも accept も止めず、unprotected_changes に分けて出る。
+@pytest.mark.parametrize("mutation", ["change", "remove"])
+def test_another_sessions_worktree_does_not_block_accept(
+    dispatch: Any, scenario: Scenario, tmp_path: Path, capsys: pytest.CaptureFixture[str], mutation: str
+) -> None:
+    from tools.agent_runner.workspace import create_worktree
+
+    other = create_worktree(scenario.root, "HEAD", tmp_path / "other session")
+
+    class Concurrent(PayloadAdapter):
+        def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+            if mutation == "change":
+                (other / "tool.py").write_text("another session\n")
+            else:
+                git(scenario.root, "worktree", "remove", "--force", str(other))
+            return super().collect(context, stdout_path, stderr_path)
+
+    payload = scenario.payload()
+    # 担当は渡された skill をそのまま一覧に書く（run_external と同じ）。
+    digest = hashlib.sha256(dispatch.SKILL.read_bytes()).hexdigest()
+    payload["verified"]["skill"] = {"path": ".agents/skills/review-verify/SKILL.md", "sha256": digest}
+    argv = main_argv(tmp_path, scenario.request, "probe")
+    code = dispatch.main(argv, adapter_loader=loader_for(Concurrent(payload)))
+    line = json.loads(capsys.readouterr().out)
+    assert code == 0, line
+    assert line["outside_changes"] == []
+    assert line["unprotected_changes"] == [str(other)]
+    assert accept(dispatch, tmp_path / "main-run") == 0
+
+
+# repository は to を HEAD に持つ checkout（修正を commit した worktree）。runner はそれと main worktree を
+# 保護するので、別の checkout を渡すと修正の worktree が保護されない（#756）。
+def test_repository_whose_head_is_not_to_is_refused(
+    dispatch: Any, scenario: Scenario, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tools.agent_runner.workspace import create_worktree
+
+    base_checkout = create_worktree(scenario.root, scenario.base, tmp_path / "base checkout")
+    request = {**scenario.request, "repository": str(base_checkout)}
+    loader = loader_for(PayloadAdapter(scenario.payload()))
+    with pytest.raises(ValueError, match="HEAD is to"):
+        dispatch.dispatch(config("probe"), request, tmp_path / "refused", adapter_loader=loader)
+    assert not (tmp_path / "refused").exists()
+    capsys.readouterr()
+    assert dispatch.main(main_argv(tmp_path, request, "probe"), adapter_loader=loader) == 2
+    assert "HEAD is to" in capsys.readouterr().err
+    assert not (tmp_path / "main-run").exists()
+
+
+# この変更より前の記録（protected の無い checkout_audit）は、保護する checkout の観測として読む。
+def test_accept_counts_an_old_record_without_protection_as_blocking(
+    dispatch: Any, scenario: Scenario, tmp_path: Path
+) -> None:
+    run_dir = run_external(dispatch, scenario, tmp_path, scenario.payload())
+    saved = json.loads((run_dir / "dispatch.json").read_text(encoding="utf-8"))
+    saved["batch"]["checkout_audit"] = [
+        {
+            "path": str(tmp_path / "other session"),
+            "kind": "content_changed",
+            "reason": "content_changed",
+            "locked": False,
+            "prunable": False,
+        }
+    ]
+    (run_dir / "dispatch.json").write_text(json.dumps(saved), encoding="utf-8")
+    assert accept(dispatch, run_dir) == 1
+    assert written(scenario.review_dir) == []
+
+
 @pytest.mark.parametrize("diagnostics", [None, "unavailable", {}, [None]])
 def test_accept_rejects_malformed_checkout_diagnostics(
     dispatch: Any, scenario: Scenario, tmp_path: Path, diagnostics: object

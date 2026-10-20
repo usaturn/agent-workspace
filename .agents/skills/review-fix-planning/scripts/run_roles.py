@@ -313,8 +313,15 @@ def run(
         for revision in (data.source_head, data.revision):
             if resolve_revision(repository, revision) != revision:
                 raise RoleInputError("revision is not a commit")
+        head = resolve_revision(repository)
     except WorkspaceError:
         raise RoleInputError("repository/revisions cannot be resolved") from None
+    # runner は渡された checkout と main worktree を保護する。修正を commit する worktree を渡させる（#756）
+    if head != data.revision:
+        raise RoleInputError(
+            "repository must be the checkout whose HEAD is revision: the worktree holding the fixes, "
+            "which the runner protects together with the main worktree"
+        )
     if output_dir.exists() or output_dir.is_symlink():
         raise RoleInputError("output directory must be new")
     role_prompts: dict[str, str] = {}
@@ -498,6 +505,7 @@ def main(argv: list[str] | None = None) -> int:
                 "artifact_dir": str(batch.artifact_dir),
                 "pending_self": list(saved["self_prompts"]),
                 "outside_changes": batch.outside_changes,
+                "unprotected_changes": batch.unprotected_changes,
                 "checkout_audit": [finding.model_dump() for finding in batch.checkout_audit],
                 "review_changes": saved["review_changes"],
             },

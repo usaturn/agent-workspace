@@ -6,6 +6,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -341,6 +342,47 @@ def test_outside_change_is_rejected(fx: Fixture) -> None:
 
     assert summary["verdict"] == "rejected"
     assert str(fx.feature) in summary["outside_changes"]
+
+
+def test_change_in_the_main_worktree_is_rejected(fx: Fixture) -> None:
+    agent = fx.scenario("a", done(), steps=[WRITE_A, COMMIT, {"kind": "outside", "path": str(fx.main / "stray.txt")}])
+
+    summary = fx.run(fx.config(("a", agent)))
+
+    assert summary["verdict"] == "rejected"
+    assert str(fx.main) in summary["outside_changes"]
+    assert summary["unprotected_changes"] == []
+
+
+class Concurrent(FakeAdapter):
+    """担当の停止の後・監査の前に、ほかのセッションが自分の worktree を変える・回収する（#756）。"""
+
+    def __init__(self, mutate: Callable[[], None]) -> None:
+        self.mutate = mutate
+
+    def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+        self.mutate()
+        return super().collect(context, stdout_path, stderr_path)
+
+
+@pytest.mark.parametrize("mutation", ["change", "remove"])
+def test_another_sessions_worktree_does_not_reject_the_task(fx: Fixture, mutation: str) -> None:
+    other = fx.tmp / "other session"
+    git(fx.main, "worktree", "add", "-q", "--detach", str(other))
+
+    def mutate() -> None:
+        if mutation == "change":
+            (other / "docs/x.md").write_text("another session\n", encoding="utf-8")
+        else:
+            git(fx.main, "worktree", "remove", "--force", str(other))
+
+    agent = fx.scenario("a", done(), steps=[WRITE_A, COMMIT])
+    summary = mod.run(fx.config(("a", agent)), fx.request(), fx.output, adapter_loader=Concurrent(mutate))
+
+    assert summary["verdict"] == "importable", summary["reasons"]
+    assert summary["outside_changes"] == []
+    assert summary["unprotected_changes"] == [str(other)]
+    assert mod.accept(fx.output)["state"] == "accepted"
 
 
 @pytest.mark.parametrize("status", ["BLOCKED", "NEEDS_CONTEXT"])
