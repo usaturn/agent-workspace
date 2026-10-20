@@ -135,6 +135,16 @@ uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml --
 ```
 
 - テストのファイルやディレクトリを指定して実行するときも、同じ root で `-c tools/devenv/pyproject.toml --rootdir .` を付ける。`--rootdir .` が無いと rootdir が `tools/devenv` になり、conftest の fixture が別のディレクトリのテストにも効き、テストのファイルを並べると別の conftest の同名の fixture を受け取る
+- ruff・pyright を対象のファイルやディレクトリを指定して実行するときも、同じ root で設定ファイル `tools/devenv/pyproject.toml` を指定する。設定はこのファイルにしか無く、指定しないと `tools/devenv` の外のファイルはツールの既定の設定（ruff は行長と規則の組、pyright は strict でない既定のモード）で検査される。エラーも警告も出ないので、別の設定で動いていることに気付けない
+  - ruff は `check`・`format` のどちらにも `--config tools/devenv/pyproject.toml --force-exclude` を付ける。直すとき（`check --fix`、`--check` なしの `format`）も同じ。`--force-exclude` が無いと、直接渡したファイルには設定の除外（`*.md` など）が効かず、`format` が Markdown の Python コードブロックまで検査する（`--check` が無ければ書き換える）
+  - pyright は `--project tools/devenv/pyproject.toml` を付け、Python のファイルかディレクトリを渡す。`.md` などを渡すと Python として解析してエラーにする
+
+```bash
+uv sync --project tools/devenv --locked
+uv run --project tools/devenv --no-sync ruff check --config tools/devenv/pyproject.toml --force-exclude <対象>
+uv run --project tools/devenv --no-sync ruff format --check --config tools/devenv/pyproject.toml --force-exclude <対象>
+uv run --project tools/devenv --no-sync pyright --project tools/devenv/pyproject.toml <対象>
+```
 
 ### アプリ側の検証
 
@@ -163,7 +173,7 @@ uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml --
 
 - Plan に contingency 節を設ける。最初の RED で実環境の出力形式や API 挙動が前提と異なる場合は、仕様の意味を保つ最小限の修正を ledger に記録して継続する。仕様の意味を変える場合だけ Ruling を求める
 - Plan に「実行予算」節を設け、Issue 全体の能動時間の予算、phase の目安、worker の期限・予約枠・無進捗の打ち切り、失敗の種類ごとの再試行の上限、checkpoint の時点、縮小・切り出し・方法変更の候補を書く。時間の数え方と checkpoint での判断は `.agents/execution-budget.md` に定義する
-- 開発中は変更に関連するテストと静的チェック（ruff / pyright）を実行する。最終 Task では、環境変更は親 worktree の `./scripts/ci/verify-devenv.sh`、アプリ変更は登録された clone から作った worktree で `projects.toml` の `verify` を 1 回実行する。プロファイルなどの選び方は `.agents/projects/<name>.md` に従う
+- 開発中は変更に関連するテストと静的チェック（ruff / pyright）を実行する。ワークスペースの変更では、「環境側の検証」のとおり設定ファイルを指定する。最終 Task では、環境変更は親 worktree の `./scripts/ci/verify-devenv.sh`、アプリ変更は登録された clone から作った worktree で `projects.toml` の `verify` を 1 回実行する。プロファイルなどの選び方は `.agents/projects/<name>.md` に従う
 - 実装サブエージェントはテスト、lint、回帰を同期実行し、完了を待ってからターンを終える。`monitoring-long-tasks` の監視ルールは controller が長時間タスクを監視するためのものであり、実装サブエージェント内部の待ちをバックグラウンド化する根拠にしない
 - controller は `monitoring-long-tasks` の終了条件が成立するまでターンを保持し、stall ポーリングを担当する。完了通知は harness の終了コード付きプロセス終了通知を指し、成果物やサブエージェントの結果通知とは区別する。これは対象停止の判定材料であり、対象の実行中にターンを終える根拠にしない。ただし `monitoring-long-tasks` の「事前宣言した打ち切り」の対象に限り、宣言した条件で止めてよく、停止確認不能のときは対象・停止状態・残存パスを報告してターンを終えてよい。`TaskOutput(block=true)` の raw dump は読まず、途中経過は出力ファイルを必要な範囲だけ読む
 - 各担当は着手から成果提出までの所要時間と主要 Task 別の内訳を作業報告に記録する
