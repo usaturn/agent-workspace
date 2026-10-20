@@ -167,11 +167,18 @@ def _command_runs(sandbox: Sandbox) -> int:
     return len(sandbox.counter.read_text(encoding="utf-8")) if sandbox.counter.exists() else 0
 
 
-def _run_child(sandbox: Sandbox, *, guard: bool, models: str | None) -> subprocess.CompletedProcess[str]:
-    """pi-superagents の子と同じ引数で Pi を動かす（--session の代わりに --no-session）。"""
+def _run_child(
+    sandbox: Sandbox, *, guard: bool, models: str | None, before_guard: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    """pi-superagents の子と同じ引数で Pi を動かす（--session の代わりに --no-session）。
+
+    before_guard の拡張は tier guard より先に読み込む（同じ session_start で、先にハンドラが動く）。
+    """
     pi = shutil.which("pi")
     assert pi is not None
     args = [pi, "--mode", "json", "-p", "--no-session", "--no-extensions"]
+    if before_guard is not None:
+        args += ["--extension", str(before_guard)]
     if guard:
         args += ["--extension", str(GUARD)]
     if models is not None:
@@ -202,6 +209,33 @@ def _guard_report(result: subprocess.CompletedProcess[str]) -> str:
     marker = "[pi-superagents-tier-guard] ERROR:"
     assert marker in result.stderr, result.stderr
     return result.stderr[result.stderr.index(marker) :]
+
+
+# 合成の秘密。Pi の API の変化を模す拡張の fail が、投げる例外の本文に入れる。
+API_SECRET = "synthetic-secret-in-exception"
+# Pi の API の変化。tier guard より先に読み込む拡張が、session_start の ctx の値を差し替える。Pi は
+# 1 回の発火で同じ ctx をすべてのハンドラに渡す。差し替えるのはこの ctx だけで、Pi の内部は変えない。
+API_CHANGES = {
+    "scoped-models-throws": 'Object.defineProperty(ctx, "scopedModels", { get: fail });',
+    "get-all-throws": 'Object.defineProperty(ctx, "modelRegistry", { value: { getAll: fail } });',
+    # getAll が非同期に変わった形（配列でない値）。
+    "get-all-returns-a-promise": 'Object.defineProperty(ctx, "modelRegistry", { value: { getAll: async () => [] } });',
+}
+
+
+def _write_api_change(sandbox: Sandbox, change: str) -> Path:
+    """API の変化を模す拡張を一時 HOME に書く（--no-extensions なので、--extension で渡したときだけ読み込まれる）。"""
+    extension = sandbox.home / "api-change.ts"
+    extension.write_text(
+        f"const fail = () => {{ throw new Error({json.dumps(API_SECRET)}); }};\n"
+        "export default function (pi: any) {\n"
+        '    pi.on("session_start", async (_event: unknown, ctx: any) => {\n'
+        f"        {API_CHANGES[change]}\n"
+        "    });\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    return extension
 
 
 # Break caught: the scenario no longer making child Pi switch providers, so that the guard
@@ -288,3 +322,27 @@ def test_resolved_or_absent_patterns_pass_the_guard(
     assert result.returncode == 0, result.stderr
     assert providers.requests
     assert {request["provider"] for request in providers.requests} == {provider}
+
+
+# Break caught: an exception from Pi's API (a getter, or getAll, after a Pi update) letting the
+# child send its request unchecked, the guard or Pi printing the exception's text, or an API value
+# of another shape passing. The key's command succeeds, so only the API change can stop the child.
+@pytest.mark.parametrize("change", list(API_CHANGES))
+def test_unreadable_pi_api_stops_the_child_before_any_request(
+    sandbox: Sandbox, providers: FakeProviders, change: str
+) -> None:
+    _write_target_key(sandbox, "succeeds")
+    result = _run_child(sandbox, guard=True, models=TIER, before_guard=_write_api_change(sandbox, change))
+    assert result.returncode == 1, result.stderr
+    assert providers.requests == []
+    assert f"{TARGET}/{TARGET_MODEL}" in _guard_report(result)
+    assert "synthetic-secret" not in result.stdout + result.stderr
+
+
+# Break caught: the guard reading Pi's API before it knows the child has --models, so that a broken
+# API (after a Pi update) also stops children the guard does not check.
+def test_child_without_models_ignores_an_unreadable_pi_api(sandbox: Sandbox, providers: FakeProviders) -> None:
+    _write_target_key(sandbox, "fails")
+    result = _run_child(sandbox, guard=True, models=None, before_guard=_write_api_change(sandbox, "get-all-throws"))
+    assert result.returncode == 0, result.stderr
+    assert {request["provider"] for request in providers.requests} == {FALLBACK}
