@@ -216,31 +216,42 @@ print(data["superagents"]["modelTiers"][sys.argv[2]]["model"])
 ' "${CONFIG_DIR}/$1.json" "$2"
 }
 
-test_commandcode_models_are_defined_in_pi_models() {
-    # commandcode は Pi の built-in provider ではないので、models.json に
-    # 定義が無いモデルを tier に置くと子 Pi が起動時に解決できない。
+# pi-models.json でプロバイダ自体に baseUrl を持つもの（commandcode・deepinfra）は Pi の
+# built-in provider ではなく、models.json の定義だけで解決される。
+# <provider> の行を 1 行ずつ出す。
+custom_providers() {
     python3 -c '
 import json, sys
-
-models = json.load(open(sys.argv[1]))
-defined = {
-    entry["id"]
-    for entry in models["providers"]["commandcode"]["models"]
+for name, provider in json.load(open(sys.argv[1]))["providers"].items():
+    if "baseUrl" in provider:
+        print(name)
+' "$PI_MODELS"
 }
+
+test_custom_provider_models_are_defined_in_pi_models() {
+    # built-in でないプロバイダのモデルを tier に置くと、models.json に定義が
+    # 無ければ子 Pi が起動時に解決できない。
+    python3 -c '
+import json, pathlib, sys
+
+providers = json.load(open(sys.argv[1]))["providers"]
+defined = {
+    name: {entry["id"] for entry in provider["models"]}
+    for name, provider in providers.items()
+    if "baseUrl" in provider
+}
+assert defined, "pi-models.json defines no custom provider"
 missing = []
-for launcher in ("piccg", "piccd"):
-    cfg = json.load(open(f"{sys.argv[2]}/{launcher}.json"))
-    for tier, spec in cfg["superagents"]["modelTiers"].items():
-        model = spec["model"]
-        provider, _, model_id = model.partition("/")
-        if provider != "commandcode":
-            missing.append(f"{launcher}.{tier}: {model} is not a commandcode model")
-        elif model_id not in defined:
-            missing.append(f"{launcher}.{tier}: {model_id} not in pi-models.json")
+for config in sorted(pathlib.Path(sys.argv[2]).glob("*.json")):
+    tiers = json.load(open(config))["superagents"]["modelTiers"]
+    for tier, spec in tiers.items():
+        provider, _, model_id = spec["model"].partition("/")
+        if provider in defined and model_id not in defined[provider]:
+            missing.append(f"{config.stem}.{tier}: {spec['model']} not in pi-models.json")
 if missing:
     print("\n".join(missing))
     sys.exit(1)
-' "$PI_MODELS" "$CONFIG_DIR" || fail "commandcode tier models are not defined in pi-models.json"
+' "$PI_MODELS" "$CONFIG_DIR" || fail "custom-provider tier models are not defined in pi-models.json"
 }
 
 test_opencode_go_tiers_use_opencode_go() {
@@ -288,12 +299,18 @@ for name, tier in tiers.items():
 
 # ランチャーは install 後 ~/.local/bin に置かれるが、テストはリポジトリ内の
 # 元ファイルを直接叩く。ヘルパの探索がリポジトリ相対で解決できることも同時に見る。
+# models.json が無ければ、新規環境で install_beforehand.bash が置く雛形を置く。
 run_launcher() {
     local home="$1" launcher="$2"; shift 2
+    if [ ! -f "${home}/.pi/agent/models.json" ]; then
+        mkdir -p "${home}/.pi/agent"
+        cp "$PI_MODELS" "${home}/.pi/agent/models.json"
+    fi
     env HOME="$home" \
         PI_CODING_AGENT_DIR="${home}/.pi/agent" \
         COMMANDCODE_API_KEY="dummy-for-dry-run" \
         OPENCODE_API_KEY="dummy-for-dry-run" \
+        DEEPINFRA_TOKEN="dummy-for-dry-run" \
         PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
         zsh "${REPO_ROOT}/.devcontainer/${launcher}" "$@"
 }
@@ -397,10 +414,13 @@ option_value() {
 
 # 各ランチャーは Pi を regular TUI で起動し、provider・model・thinking を指定したうえで、
 # 利用者の引数を空白を含めてそのまま末尾へ渡す。モデル名はランチャーの設定なので写さず、
-# commandcode（Pi の built-in provider ではない）のモデルは pi-models.json に定義があることを見る。
+# Pi の built-in provider ではないプロバイダ（commandcode・deepinfra）のモデルは
+# pi-models.json に定義があることを見る。
 test_launchers_select_regular_and_forward_user_arguments() {
-    local launcher home option value provider models
+    local launcher home option value provider models custom
     local -a args own user_args=(--resume --session 'session with spaces.jsonl' -- 'message with spaces')
+    custom="$(custom_providers)"
+    [ -n "$custom" ] || fail "pi-models.json defines no custom provider"
     for launcher in "${LAUNCHERS[@]}"; do
         home="$(make_home "$launcher" with-config)"
         write_oauth_auth "$home"
@@ -415,19 +435,19 @@ test_launchers_select_regular_and_forward_user_arguments() {
             [ -n "$value" ] || fail "${launcher} must pass a value for ${option}"
         done
         provider="$(option_value --provider "${own[@]}")"
-        if [ "$provider" = commandcode ]; then
+        if grep -qxF -- "$provider" <<< "$custom"; then
             models="$(option_value --model "${own[@]}")"
             if value="$(option_value --models "${own[@]}")"; then
                 models="${models},${value}"
             fi
-            python3 - "$PI_MODELS" "$models" <<'PY' \
-                || fail "${launcher} must use commandcode models defined in pi-models.json"
+            python3 - "$PI_MODELS" "$provider" "$models" <<'PY' \
+                || fail "${launcher} must use ${provider} models defined in pi-models.json"
 import json
 import sys
 
 with open(sys.argv[1], encoding="utf-8") as source:
-    defined = {entry["id"] for entry in json.load(source)["providers"]["commandcode"]["models"]}
-missing = sorted(set(sys.argv[2].split(",")) - defined)
+    defined = {entry["id"] for entry in json.load(source)["providers"][sys.argv[2]]["models"]}
+missing = sorted(set(sys.argv[3].split(",")) - defined)
 assert not missing, missing
 PY
         fi
@@ -515,6 +535,129 @@ test_commandcode_key_check_runs_before_launch() {
     set -e
     assert_eq "$status" "1" "missing COMMANDCODE_API_KEY must exit 1"
     assert_contains "$out" "COMMANDCODE_API_KEY" "existing key check must still fire"
+}
+
+# pidid の起動前の確認だけを試す一時 HOME。tier 設定と、指定した models.json を置く。
+# models.json の引数が空なら置かない（install 前の新規環境）。
+make_pidid_home() {
+    local name="$1" models="$2"
+    local home="${TEST_ROOT}/${name}"
+    mkdir -p "${home}/.pi/agent/extensions/subagent.d/pidid"
+    cp "${CONFIG_DIR}/pidid.json" "${home}/.pi/agent/extensions/subagent.d/pidid/config.json"
+    if [ -n "$models" ]; then
+        printf '%s\n' "$models" > "${home}/.pi/agent/models.json"
+    fi
+    printf '%s' "$home"
+}
+
+# DeepInfra を使う一時 HOME の pidid を dry-run で起動する。環境変数は呼び出し側が足す。
+run_pidid() {
+    env -u PI_CODING_AGENT_DIR -u DEEPINFRA_TOKEN PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 \
+        "$@" zsh "${REPO_ROOT}/.devcontainer/pidid" 2>&1
+}
+
+test_pidid_requires_deepinfra_token() {
+    local home status out token
+    local -a token_env
+    home="$(make_pidid_home pidid-token "$(cat "$PI_MODELS")")"
+    for token in '<unset>' ''; do
+        token_env=(HOME="$home")
+        if [ "$token" != '<unset>' ]; then
+            token_env+=("DEEPINFRA_TOKEN=$token")
+        fi
+        set +e
+        out="$(run_pidid "${token_env[@]}")"
+        status=$?
+        set -e
+        assert_eq "$status" "1" "pidid with DEEPINFRA_TOKEN='${token}' must exit 1"
+        assert_contains "$out" 'export DEEPINFRA_TOKEN=' "pidid must explain how to export the token"
+        if grep -qx bwrap <<< "$out"; then
+            fail "pidid must not start Pi without DEEPINFRA_TOKEN"
+        fi
+    done
+}
+
+# 対象モデルを解決できない models.json では、別モデルで起動せず setup を案内する。
+# PI_CODING_AGENT_DIR の ~ は HOME へ展開した先を確かめる。
+test_pidid_guides_setup_when_model_is_missing() {
+    local home row name models agent_dir checked status out
+    local -a cases=(
+        'no-models-json||'
+        'no-deepinfra|{"providers":{"opencode-go":{"models":[]}}}|'
+        'old-model-only|{"providers":{"deepinfra":{"baseUrl":"https://api.deepinfra.com/v1/openai","models":[{"id":"deepseek-ai/DeepSeek-V4-Flash-0731"}]},"deepinfra-distill":{"models":[]}}}|'
+        'old-model-only-tilde-dir|{"providers":{"deepinfra":{"baseUrl":"https://api.deepinfra.com/v1/openai","models":[{"id":"deepseek-ai/DeepSeek-V4-Flash-0731"}]}}}|~/custom-agent'
+    )
+    for row in "${cases[@]}"; do
+        IFS='|' read -r name models agent_dir <<< "$row"
+        if [ -n "$agent_dir" ]; then
+            # HOME 直下には解決できる雛形を置き、PI_CODING_AGENT_DIR の側が使われることを見る。
+            home="$(make_pidid_home "pidid-${name}" "$(cat "$PI_MODELS")")"
+            mkdir -p "${home}/custom-agent"
+            printf '%s\n' "$models" > "${home}/custom-agent/models.json"
+            checked="${home}/custom-agent/models.json"
+            set +e
+            out="$(run_pidid HOME="$home" DEEPINFRA_TOKEN=dummy PI_CODING_AGENT_DIR="$agent_dir")"
+            status=$?
+            set -e
+        else
+            home="$(make_pidid_home "pidid-${name}" "$models")"
+            checked="${home}/.pi/agent/models.json"
+            set +e
+            out="$(run_pidid HOME="$home" DEEPINFRA_TOKEN=dummy)"
+            status=$?
+            set -e
+        fi
+        assert_eq "$status" "1" "pidid (${name}) must exit 1"
+        assert_contains "$out" "zsh scripts/setup_pi.zsh" "pidid (${name}) must point at the DeepInfra setup"
+        assert_contains "$out" "$checked" "pidid (${name}) must name the models.json it checked"
+        if grep -qx bwrap <<< "$out"; then
+            fail "pidid (${name}) must not start Pi"
+        fi
+    done
+
+    # 同じ ~ の指定でも、指した先に対象モデルがあれば起動する。
+    home="$(make_pidid_home pidid-tilde-dir-ok '')"
+    mkdir -p "${home}/custom-agent"
+    cp "$PI_MODELS" "${home}/custom-agent/models.json"
+    out="$(run_pidid HOME="$home" DEEPINFRA_TOKEN=dummy PI_CODING_AGENT_DIR='~/custom-agent')"
+    assert_eq "$(printf '%s\n' "$out" | sed -n 1p)" "bwrap" "pidid must start with the model defined under PI_CODING_AGENT_DIR"
+}
+
+# 改行・空白を含む引数と Pi のオプションを、分割せずランチャー自身の引数の後ろへ渡す。
+# 行単位の dry-run 出力では改行を表せないため、fake の bwrap が argv を NUL 区切りで残す。
+test_pidid_forwards_multiline_arguments() {
+    local home shim_dir log i pi_at offset
+    local -a recorded user_args=(--session 'session with spaces.jsonl' -- $'line one\nline two' '')
+    home="$(make_pidid_home pidid-argv "$(cat "$PI_MODELS")")"
+    shim_dir="${TEST_ROOT}/pidid-argv-bin"
+    log="${TEST_ROOT}/pidid-argv.log"
+    mkdir -p "$shim_dir"
+    cat > "${shim_dir}/bwrap" <<'BWRAP_ARGV_EOF'
+#!/bin/bash
+printf '%s\0' "$@" > "${PIDID_ARGV_LOG:?}"
+BWRAP_ARGV_EOF
+    chmod +x "${shim_dir}/bwrap"
+
+    env -u PI_CODING_AGENT_DIR HOME="$home" PATH="${shim_dir}:${PATH}" DEEPINFRA_TOKEN=dummy \
+        PIDID_ARGV_LOG="$log" PI_SUPERAGENTS_LAUNCHER_DRY_RUN=0 \
+        "${ZSH_BIN}" "${REPO_ROOT}/.devcontainer/pidid" "${user_args[@]}"
+
+    mapfile -d '' -t recorded < "$log"
+    pi_at=""
+    for i in "${!recorded[@]}"; do
+        if [ "${recorded[$i]}" = pi ] && [ "${recorded[$((i - 1))]}" = -- ]; then
+            pi_at="$i"
+            break
+        fi
+    done
+    [ -n "$pi_at" ] || fail "pidid must exec pi through bwrap"
+    assert_eq "${recorded[$((pi_at + 1))]} ${recorded[$((pi_at + 2))]}" "--tui-mode regular" \
+        "pidid must select the regular TUI first"
+    offset=$(( ${#recorded[@]} - ${#user_args[@]} ))
+    [ "$offset" -gt "$((pi_at + 2))" ] || fail "pidid must pass its own options before the user arguments"
+    for i in "${!user_args[@]}"; do
+        assert_eq "${recorded[$((offset + i))]}" "${user_args[$i]}" "pidid user argument ${i}"
+    done
 }
 
 test_launcher_missing_config_fails_closed() {
@@ -1301,7 +1444,7 @@ test_missing_bwrap_fails_closed
 test_dry_run_one_prints_argv_without_exec
 test_dry_run_zero_execs_bwrap
 test_actual_and_dry_run_argv_match
-test_commandcode_models_are_defined_in_pi_models
+test_custom_provider_models_are_defined_in_pi_models
 test_opencode_go_tiers_use_opencode_go
 test_configs_contain_no_credentials
 test_configs_are_minimal_partial_configs
@@ -1312,6 +1455,9 @@ test_only_vertex_launchers_overlay_auth
 test_pigs_opencode_key_reaches_child_process
 test_pixg_oauth_guidance
 test_commandcode_key_check_runs_before_launch
+test_pidid_requires_deepinfra_token
+test_pidid_guides_setup_when_model_is_missing
+test_pidid_forwards_multiline_arguments
 test_launcher_missing_config_fails_closed
 test_run_launcher_ignores_external_pi_coding_agent_dir
 test_setup_places_all_launcher_configs
