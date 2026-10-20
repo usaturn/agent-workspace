@@ -120,6 +120,11 @@ CODEX_FIX_CHECK_REJECTED = (
     "in its read-only sandbox, where uv and the review-verify helpers cannot write their cache, temporary or "
     "output files"
 )
+# runner は渡された checkout と main worktree を保護する。修正を commit した worktree を渡させる（#756）
+REPOSITORY_NOT_AT_TO = (
+    "repository must be the checkout whose HEAD is to: the worktree holding the fixes, "
+    "which the runner protects together with the main worktree"
+)
 
 
 def assigned_read_only_sandbox(config: Config, workflow: str, role: str) -> bool:
@@ -294,8 +299,11 @@ def dispatch(
         for revision in (data.from_, data.to):
             if resolve_revision(repository, revision) != revision:
                 raise ValueError("revision is not a commit")
+        head = resolve_revision(repository)
     except WorkspaceError:
         raise ValueError("repository/from/to cannot be resolved") from None
+    if head != data.to:
+        raise ValueError(REPOSITORY_NOT_AT_TO)
     require_auditable_checkouts(repository)
     try:
         raw: object = json.loads(Path(data.verified_file).read_text(encoding="utf-8"))
@@ -393,6 +401,7 @@ REQUEST_ERRORS = frozenset(
         "verified_file is not valid JSON",
         "verified_file must contain a verified document",
         CODEX_FIX_CHECK_REJECTED,
+        REPOSITORY_NOT_AT_TO,
     }
 )
 

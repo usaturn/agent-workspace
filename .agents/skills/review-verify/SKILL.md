@@ -33,7 +33,7 @@ allowed-tools: Read, Grep, Glob, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(r
   - JSON から `REVIEW_DIR`（`.review_dir`）、`PR_REPO`（`.repository`）、`PR_NUMBER`（`.number`）、`PR_URL`（`.url`）、Git 操作の対象 `TARGET_REPO_ROOT`（`.target_root`）を取り出す。`target_root` が `null`（親・登録済み submodule の checkout が無い usaturn のリポジトリ）なら、再現の節で一時 clone を作って `TARGET_REPO_ROOT` にする。ディレクトリ名からリポジトリを自分で推測しない。
 - モードは 2 つ。
   - `cycle`（既定）: サイクルの確認。PR の現在の head をレビューした全レビュアーの候補を確かめる。review-fix-planning が計画の前に呼ぶ。単独でも使える。
-  - `fix_check`: 修正をローカルで commit した後、push 前に行う。呼び出し側が `repository`（from/to のある対象checkoutの絶対パス）、`from`/`to`（完全SHA）、`fix_ids`、`fix_sections`（SpecのFix節全文。採用する変更・検証を含む）、`verified_file`（確認済み一覧の絶対パス）、`review_dir`（保存先の絶対パス）をJSONで渡す。未コミットの内容や、この入力に無い計画を推測しない。`to` があるcheckoutを `TARGET_REPO_ROOT` にする。
+  - `fix_check`: 修正をローカルで commit した後、push 前に行う。呼び出し側が `repository`（`to` を HEAD に持つ checkout、つまり修正を commit した worktree の絶対パス。from も読める同じ repository のもの。HEAD が `to` でなければ dispatch は起動の前に終了コード 2 で止まる。runner はこの checkout と main worktree を保護する）、`from`/`to`（完全SHA）、`fix_ids`、`fix_sections`（SpecのFix節全文。採用する変更・検証を含む）、`verified_file`（確認済み一覧の絶対パス）、`review_dir`（保存先の絶対パス）をJSONで渡す。未コミットの内容や、この入力に無い計画を推測しない。`to` があるcheckoutを `TARGET_REPO_ROOT` にする。
 - スキルの補助スクリプトは親の toplevel（`$TOPLEVEL`）から使い、`$TARGET_REPO_ROOT` からは使わない。
 
 ## 守ること

@@ -149,7 +149,8 @@ Codex の trust、Pi の trust と既存セッションが新パスから使え�
 （`tools/devenv` と `tools/agent_runner` がある場所）で実行する。main に取り込む前は、この手順を含む
 候補の feature worktree の root を使う。アプリの root には `tools/devenv` が無いため、そこでは実行できない。
 監査対象は、`category=environment` を返した role/fix-check の依頼に指定した `repository`
-（アプリなら登録された clone）である。利用者がその絶対パスをシェル変数 `TARGET_REPOSITORY` に設定する。
+（修正の worktree。同じ repository のどの checkout を指定しても、全登録を診断する）である。
+利用者がその絶対パスをシェル変数 `TARGET_REPOSITORY` に設定する。
 ワークスペース自身を確かめる場合も、その checkout の絶対パスを設定する。コマンドはこのパスを
 引用して 1 つの引数で渡すので、空白や改行を含むパスもそのまま使える。
 実環境の接続修復・回収はこの診断コマンドでは行わない。
@@ -527,8 +528,8 @@ runtime が `cursor` の担当（雛形の `cursor`・`cursor-grok47`）は、`w
 （`inspect`・`self-review`・`fix-check`）を `-f --sandbox disabled` で起動する（#752。`writes = true` の役割は
 今までどおり `-f` だけ）。シェルを使えるので、PR レビューの役割でも pr-review・review-verify の helper を実行できる。
 `writes = false` は claude-code・devin・pi と同じく runner の指示であって sandbox ではない。
-ほかの checkout の変更は、runner が報告する（依頼の `repository` の checkout と main worktree の変更は
-`outside_changes`、それ以外の checkout の変更は `unprotected_changes`）。
+ほかの checkout の変更は、runner が報告する（依頼の `repository` の checkout と main worktree の変更、
+監査できない登録は `outside_changes`、それ以外の checkout の内容の変化・登録ごとの回収は `unprotected_changes`）。
 Cursor の sandbox の範囲と実機の確認は `tools/agent_runner/runtimes/cursor.rst` に記録している。
 
 ### DSH の標準 headless

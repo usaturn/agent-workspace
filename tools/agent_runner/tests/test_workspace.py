@@ -394,6 +394,26 @@ def test_audit_protects_only_the_target_and_the_main_worktree(
     assert workspace.blocks_acceptance(finding) is (protected or kind == "unavailable_after")
 
 
+# Without the registrations after the run, a vanished checkout cannot be told apart from a
+# stale registration (#647), so it stays unauditable and blocking.
+def test_unlisted_registrations_keep_a_vanished_checkout_unauditable(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = create_worktree(repository, "HEAD", tmp_path / "other session")
+    before = snapshot_checkouts(repository)
+    git(repository, "worktree", "remove", "--force", str(other))
+
+    def listing_fails(checkout: Path, *arguments: str) -> bytes:
+        if arguments[:2] == ("worktree", "list"):
+            raise WorkspaceError()
+        return _git(checkout, *arguments)
+
+    monkeypatch.setattr(workspace, "_git", listing_fails)
+    [finding] = workspace.audit_checkouts(before)
+    assert (finding.path, finding.kind, finding.protected) == (str(other), "unavailable_after", False)
+    assert workspace.blocks_acceptance(finding)
+
+
 # Callers may name the target through a link; the registered path is the real one.
 def test_target_given_through_a_symlink_is_protected(tmp_path: Path) -> None:
     fixture = create_workspace(tmp_path / "case")

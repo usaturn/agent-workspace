@@ -802,6 +802,25 @@ def test_another_sessions_worktree_does_not_block_accept(
     assert accept(dispatch, tmp_path / "main-run") == 0
 
 
+# repository は to を HEAD に持つ checkout（修正を commit した worktree）。runner はそれと main worktree を
+# 保護するので、別の checkout を渡すと修正の worktree が保護されない（#756）。
+def test_repository_whose_head_is_not_to_is_refused(
+    dispatch: Any, scenario: Scenario, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tools.agent_runner.workspace import create_worktree
+
+    base_checkout = create_worktree(scenario.root, scenario.base, tmp_path / "base checkout")
+    request = {**scenario.request, "repository": str(base_checkout)}
+    loader = loader_for(PayloadAdapter(scenario.payload()))
+    with pytest.raises(ValueError, match="HEAD is to"):
+        dispatch.dispatch(config("probe"), request, tmp_path / "refused", adapter_loader=loader)
+    assert not (tmp_path / "refused").exists()
+    capsys.readouterr()
+    assert dispatch.main(main_argv(tmp_path, request, "probe"), adapter_loader=loader) == 2
+    assert "HEAD is to" in capsys.readouterr().err
+    assert not (tmp_path / "main-run").exists()
+
+
 # この変更より前の記録（protected の無い checkout_audit）は、保護する checkout の観測として読む。
 def test_accept_counts_an_old_record_without_protection_as_blocking(
     dispatch: Any, scenario: Scenario, tmp_path: Path

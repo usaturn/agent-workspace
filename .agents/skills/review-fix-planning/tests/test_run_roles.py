@@ -529,6 +529,53 @@ def test_implement_uses_only_implement_and_does_not_consume_review_budget(inputs
     assert json.loads(inputs[1].read_text())["activities"] == []
 
 
+def fix_worktree(inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path) -> Path:
+    """main の HEAD を source_head に戻し、revision を HEAD に持つ修正の worktree を別に作る（PR の作業の形）。"""
+    request = inputs[0]
+    repo = Path(request["repository"])
+    git(repo, "checkout", "-q", "--detach", request["source_head"])
+    worktree = tmp_path / "修正の worktree"
+    git(repo, "worktree", "add", "-q", "--detach", str(worktree), request["revision"])
+    return worktree
+
+
+@pytest.mark.parametrize("phase", ["implement", "self-review"])
+def test_repository_whose_head_is_not_revision_is_refused(
+    inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path, phase: str
+) -> None:
+    """親の main worktree を渡すと、修正を commit する worktree を runner が保護できない（#756）。"""
+    request, planning, fix_input = inputs
+    worktree = fix_worktree(inputs, tmp_path)
+    with pytest.raises(mod.RoleInputError, match="HEAD is revision"):
+        mod.run(config(), phase, request, tmp_path / "refused", planning_file=planning, fix_input=fix_input)
+    assert not (tmp_path / "refused").exists()
+    assert json.loads(planning.read_text())["activities"] == []
+    request["repository"] = fix_input["repository"] = str(worktree)
+    adapter = FakeAdapter()
+    batch = mod.run(
+        config(), phase, request, tmp_path / "run", planning_file=planning, fix_input=fix_input, adapter_loader=adapter
+    )
+    assert batch.state == ("self" if phase == "self-review" else "success")
+
+
+def test_change_in_the_fix_worktree_is_an_outside_change(
+    inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path
+) -> None:
+    """担当が自分の runner の worktree ではなく、修正を commit する worktree を書き換えたら止める（#756）。"""
+    request = inputs[0]
+    worktree = fix_worktree(inputs, tmp_path)
+    request["repository"] = str(worktree)
+
+    class Stray(FakeAdapter):
+        def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+            (worktree / "stray.txt").write_text("written outside the runner worktree")
+            return super().collect(context, stdout_path, stderr_path)
+
+    batch = mod.run(config(), "implement", request, tmp_path / "implement", adapter_loader=Stray())
+    assert batch.outside_changes == [str(worktree)]
+    assert batch.unprotected_changes == []
+
+
 def test_another_sessions_worktree_does_not_fail_the_roles(
     inputs: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
