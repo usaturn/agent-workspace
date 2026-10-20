@@ -909,8 +909,9 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 - `.devcontainer/pixg` → `~/.local/bin/pixg`。同様に毎回上書き
 - `.devcontainer/pigemf`・`pigemp`・`pigema` → `~/.local/bin/`。同様に毎回上書き
 - `.devcontainer/pi-superagents/<launcher>.json` → `~/.pi/agent/extensions/subagent.d/<launcher>/config.json`、
-  `.devcontainer/pi-superagents-exec.zsh` → `~/.local/bin/pi-superagents-exec.zsh`。
-  `install_beforehand.bash` は `setup_pi_superagents.zsh` を呼んでこの 2 種を配置する
+  `.devcontainer/pi-superagents-exec.zsh` → `~/.local/bin/pi-superagents-exec.zsh`、
+  `.devcontainer/pi-superagents-tier-guard.ts` → `~/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts`。
+  `install_beforehand.bash` は `setup_pi_superagents.zsh` を呼んでこの 3 種を配置する
   （詳細は後述の「pi-superagents のランチャー別 model tier」を参照）
 
 `~/.local/bin` への PATH は `zshrc.txt` が通すため、別途の設定は不要である。
@@ -1478,8 +1479,8 @@ Dev Container の初期化／リビルドでは `install_beforehand.bash` が全
 zsh scripts/setup_pi_superagents.zsh --if-absent
 ```
 
-`--if-absent` は既存のランチャー別 tier 設定を保持するが、共通ヘルパは毎回
-更新する。各 provider の setup スクリプトが配置するラッパーも同じヘルパを使う。
+`--if-absent` は既存のランチャー別 tier 設定を保持するが、共通ヘルパと子 Pi の
+tier guard（`pi-superagents-tier-guard.ts`）は毎回置き直す。各 provider の setup スクリプトが配置するラッパーも同じヘルパを使う。
 この指定はラッパーの既定値なので、追加引数に `--tui-mode fullscreen` を指定した
 場合はその指定が優先される。素の `pi` の既定モードには影響しない。
 
@@ -1537,7 +1538,7 @@ pi-superagents は tier のモデルを `--models <provider>/<id>:<thinking>` �
 - 子 Pi と同じ材料で確かめる。Pi の公開 SDK（`ModelRuntime`）に、agent dir（`PI_CODING_AGENT_DIR`。無ければ `~/.pi/agent`）の `models.json`・`models-store.json`（`pi update --models` で保存したカタログ）と資格情報（`auth.json` と環境変数）を読ませ、利用できるモデルの一覧に tier の `provider/id` と一致するもの（大文字小文字は区別しない）があるかを見る。末尾の `:<thinking>` は外す。ID の部分一致は別のモデルへの切り替えなので、成功にしない
 - thinking（tier の `thinking`、または model の末尾の `:<thinking>`）が Pi の level（`off`・`minimal`・`low`・`medium`・`high`・`xhigh`・`max`）でないときも止める。子 Pi は警告だけを出して既定の thinking にし、level でない接尾辞が ID の一部として無ければ、外したモデルに解決するため
 - 解決できない tier が 1 つでもあれば、tier ごとに原因（資格情報が無い、モデル ID が無い、provider が無い、資格情報はあるがそのモデルを使えない、thinking が Pi の level でない、model が provider/ID の形でない）と必要な操作を表示し、Pi を起動せずに終了する
-- 外部に通信しない（課金 API の呼び出し・OAuth の更新・カタログの取得をしない）。資格情報は有無だけを見て、値を表示・保存しない。`auth.json` の key の `!command` は実行せず、key があるものとして扱う。`$VAR` を含む key は、その環境変数が空なら保存済みの key が無いものとして扱う（Pi が key を解決した結果と同じ）。ファイル（lock を含む）を作らない
+- 外部に通信しない（課金 API の呼び出し・OAuth の更新・カタログの取得をしない）。資格情報は有無だけを見て、値を表示・保存しない。`auth.json` の key の `!command` は実行せず、key があるものとして扱う（`!command` の key を使う tier の provider には、子 Pi の tier guard を求める。「子 Pi の tier guard（#765）」を参照）。`$VAR` を含む key は、その環境変数が空なら保存済みの key が無いものとして扱う（Pi が key を解決した結果と同じ）。ファイル（lock を含む）を作らない
 - Vertex ランチャーでは、子 Pi が読む `auth.json` の overlay（OAuth を外し、google-vertex を marker にしたもの）で確かめる。google-vertex の tier は marker により、ADC を調べずに資格情報ありになる。OAuth で認証する provider の tier は、このランチャーでは資格情報なしになる
 - Pi の SDK を読み込めない、SDK が渡した資格情報・カタログを使わない（Pi の更新で API が変わったなど）、tier 設定や `auth.json` を JSON として読めないときは、確かめられないので起動しない。素の `pi` はこの確認をしない
 - dry-run（`PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1`）では確かめない。tier の無い設定では SDK を読み込まない
@@ -1547,13 +1548,38 @@ agent-runner がランチャーを起動するエージェント（`pi-gpt`・`p
 
 確かめるのは起動の時点の状態で、次は確かめない。
 
-- 起動した後の `/login`・`/logout`、tier 設定・環境変数の変更
-- `auth.json` の `!command` の key が子 Pi で失敗する・空を返す場合。子は資格情報なしとして黙って切り替わりうる（bwrap の中では sudo などの setuid も使えない）
+- 起動した後の `/login`・`/logout`、tier 設定・環境変数の変更。tier guard を読み込む設定では、子 Pi の起動時に tier guard が止める
+- `auth.json` の `!command` の key が子 Pi で失敗する・空を返す場合（bwrap の中では sudo などの setuid も使えない）。起動前の確認では見えないので、子 Pi の tier guard（#765）が子の中で止める
 - tier 設定に無い tier 名（pi-superagents の既定の tier が使われる）。リポジトリの tier 設定は、3 つの tier をすべて provider 付きで書いている
 - 親 Pi の `--model` と、エージェントが tier を使わずに指定するモデル
 - key の値の正しさ・OAuth の更新の成否・ADC の有効性・クォータ。これらはリクエストの時点のエラーになり、黙った切り替えではない
 
 拡張が登録する provider の tier は、この確認が拡張を読み込まないため、provider が無いとして止まる（今のリポジトリの tier には無い）。
+
+#### 子 Pi の tier guard（#765）
+
+起動前の確認は `auth.json` の key の `!command` を実行しない。そのコマンドが子 Pi で失敗する・空を出す・timeout になると、子 Pi は警告だけを出して別の provider のモデルに切り替わり、終了コード 0 で終わる。tier guard（`.devcontainer/pi-superagents-tier-guard.ts`）は、子 Pi の中で Pi が `--models` を解決した結果を見て、最初の要求を送る前に終了コード 1 で止める。pi-superagents は子の stderr をエラーとして親に返す。
+
+- 読み込み方。リポジトリの tier 設定（`.devcontainer/pi-superagents/<launcher>.json`）の `superagents.extensions` が tier guard を挙げ、`setup_pi_superagents.zsh` が `~/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts` に置く。`subagent.d/` の直下は Pi の自動探索の対象外なので、親 Pi や素の `pi` は読み込まない
+- 照合の規則
+  - `--models` のどのパターンも解決できないと止める
+  - provider を名指しした `provider/id` は、末尾の thinking level を外し、provider と ID の完全一致（大文字小文字は区別しない）を求める。別の provider にある同じ文字列の ID に解決した場合や、同じ provider の部分一致に解決した場合も止める
+  - provider の無いパターンは止めない。`--models` の無い子 Pi も何もしない
+  - Pi の API が変わって解決の結果を読めないときも止める
+- コマンドを余分に実行しない。Pi は `!command` の結果をプロセス内でキャッシュし、tier guard は資格情報を解決し直さない。秘密の値は表示しない
+- 起動前の確認の追加。tier の provider が `auth.json` に保存した `!command` の key を使うとき、配置済みの tier 設定が tier guard を読み込まない、またはファイルが無いと、理由と次の 3 つを示してランチャーを起動しない
+  - `zsh scripts/setup_pi_superagents.zsh` で tier 設定と tier guard を置き直す（それまでの設定は退避される）
+  - tier 設定の `superagents.extensions` に tier guard を 1 行加える（ファイルは `zsh scripts/setup_pi_superagents.zsh --if-absent` で置ける）
+  - key をコマンドではなく、環境変数の参照（`"$NAME"`）か値にする
+- `!command` の key を使わない環境は、古い tier 設定のままでも今までどおり起動する
+- 既存の環境。rebuild の `--if-absent` は tier 設定を置き直さない。`!command` の key を使うなら、上のどれかをする
+
+次は止めない。
+
+- `models.json` の `apiKey` の `!command`。利用できるモデルの一覧から外れず、要求の時点の認証エラーになる
+- 起動した後の会話の途中のモデルの切り替え
+
+境界の例として、`provider/` を含めた全体の文字列を ID に持つモデルを、`provider/` を 1 つだけ付けて書いた tier は、完全一致にならないので止まる（#758 と同じ）。
 
 #### Superpowers スキルの探索パス
 
