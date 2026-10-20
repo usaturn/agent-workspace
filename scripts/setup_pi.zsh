@@ -1,13 +1,42 @@
 #!/usr/bin/env zsh
+
+set -euo pipefail
+
+#
+# Pi + DeepInfra setup
+#
+# 冪等なセットアップスクリプト
+#
+# 作成・更新するもの:
+#   ~/.pi/agent/models.json                                  deepinfra プロバイダの定義
+#   ~/.local/bin/pidid                                       Pi ランチャー（DeepSeek-V4.1-Flash-1017）
+#   ~/.local/bin/pi-superagents-exec.zsh                     ランチャー共通ヘルパ
+#   ~/.pi/agent/extensions/subagent.d/pidid/config.json      pidid の tier 設定（無い場合のみ）
+#
+# 既存の models.json を持つ環境は、install_beforehand.bash の再実行（リビルド）では
+# models.json が更新されない。新しいモデルを反映するときにこのスクリプトを実行する。
+#
 PROVIDERS=("deepinfra")
 
-# PI_CODING_AGENT_DIR が設定されている場合も考慮
+#
+# PI_CODING_AGENT_DIR が設定されている場合も考慮する。~ と ~/ は pidid と同じく
+# HOME へ展開する（展開しないと cwd に "~" ディレクトリを作る）。
+#
 PI_DIR="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
+if [[ "${PI_DIR}" == "~" ]]; then
+  PI_DIR="${HOME}"
+elif [[ "${PI_DIR}" == "~/"* ]]; then
+  PI_DIR="${HOME}/${PI_DIR#'~/'}"
+fi
 MODELS_JSON="${PI_DIR}/models.json"
 
 # モデル定義の正は .devcontainer/pi-models.json とする。
 # ここに定義を埋め込むと install_beforehand.bash が配置する内容とずれる。
-MODELS_SOURCE="${0:A:h}/../.devcontainer/pi-models.json"
+# ランチャーも .devcontainer/ のものをそのまま配置する。
+DEVCONTAINER_DIR="${0:A:h}/../.devcontainer"
+MODELS_SOURCE="${DEVCONTAINER_DIR}/pi-models.json"
+LAUNCHER_SOURCE="${DEVCONTAINER_DIR}/pidid"
+BIN_DIR="${HOME}/.local/bin"
 
 echo "=== Pi + DeepInfra setup ==="
 
@@ -30,6 +59,11 @@ if [[ ! -f "${MODELS_SOURCE}" ]]; then
 fi
 
 echo "Model source: ${MODELS_SOURCE}"
+
+if [[ ! -f "${LAUNCHER_SOURCE}" ]]; then
+  echo "ERROR: Launcher source not found: ${LAUNCHER_SOURCE}"
+  exit 1
+fi
 
 #
 # 2. Pi config directory
@@ -108,12 +142,39 @@ python3 -m json.tool "${MODELS_JSON}" >/dev/null
 echo "models.json JSON validation: OK"
 
 #
-# 6. Result
+# 6. Install ~/.local/bin/pidid
+#
+# install_beforehand.bash がリビルドで置くものと同じファイルを置く。
+# ~/.local/bin への PATH は zshrc.txt が通す。
+#
+mkdir -p "${BIN_DIR}"
+install -m 0755 "${LAUNCHER_SOURCE}" "${BIN_DIR}/pidid"
+
+echo "Launcher: ${BIN_DIR}/pidid"
+
+#
+# 7. pi-superagents の共通ヘルパと pidid の tier 設定
+#
+# --if-absent は既存の tier 設定（他のランチャーのものを含む）を保持し、
+# 無いものだけを置く。共通ヘルパは毎回更新する。
+#
+zsh "${0:A:h}/setup_pi_superagents.zsh" --if-absent
+
+#
+# 8. Result
 #
 echo
 echo "=== Setup complete ==="
 echo "Providers: ${PROVIDERS[*]}"
 echo "Config   : ${MODELS_JSON}"
+echo "Launcher : ${BIN_DIR}/pidid"
 echo
 echo "Verify with:"
 echo "  pi --list-models deepinfra"
+echo
+echo "Run:"
+echo '  export DEEPINFRA_TOKEN="..."'
+echo "  pidid"
+echo
+echo "pidid の tier 設定を .devcontainer/pi-superagents/pidid.json に合わせて置き直すときは:"
+echo "  zsh scripts/setup_pi_superagents.zsh"
