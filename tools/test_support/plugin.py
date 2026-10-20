@@ -60,3 +60,25 @@ def outside_runner(monkeypatch: pytest.MonkeyPatch) -> None:
     テストの中で ``AGENT_RUNNER_DEPTH`` を設定し直すので、この fixture を使うモジュールでも通る。
     """
     monkeypatch.delenv("AGENT_RUNNER_DEPTH", raising=False)
+
+
+@pytest.fixture
+def outside_codex(monkeypatch: pytest.MonkeyPatch) -> None:
+    """テストの中だけ ``CODEX_THREAD_ID`` と ``CODEX_HOME`` を外し、Codex の中でもテストを実行できるようにする。
+
+    pr-review の helper は ``CODEX_THREAD_ID`` があると ``CODEX_HOME`` （無ければ ``~/.codex`` ）の
+    rollout から実セッションのモデル名を読み、明示したモデル名と食い違うと止まる（モデル名の偽装の拒否）。
+    明示したモデル名で helper を呼ぶテストは、Codex から検証入口を実行すると検査したい挙動の前に落ちる。
+
+    外側が Codex のときに落ちる test module が、モジュール単位で明示して使う::
+
+        pytest_plugins = ("tools.test_support.plugin",)
+        pytestmark = pytest.mark.usefixtures("outside_codex")
+
+    Codex のモデル解決そのものを確かめるテストは、テストの本文か、テストが引数で要求する fixture の中で
+    合成の ``CODEX_HOME`` と ``CODEX_THREAD_ID`` を設定し直す（または環境を辞書で渡す）ので、
+    この fixture を使うモジュールでも通る。pytest は ``usefixtures`` の fixture を、引数で要求する
+    fixture より先に準備する。
+    """
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
