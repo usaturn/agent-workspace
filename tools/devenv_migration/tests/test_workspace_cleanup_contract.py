@@ -19,6 +19,10 @@ import pytest
 
 from tools.test_support.repos import SubmoduleState, create_owned_worktree, create_parent_repo
 
+pytest_plugins = ("tools.test_support.plugin",)
+
+pytestmark = pytest.mark.usefixtures("outside_codex")
+
 ROOT = Path(__file__).resolve().parents[3]
 CLEANUP_SCRIPT = ROOT / ".devcontainer/cleanup-workspace.bash"
 ZSHRC = ROOT / ".devcontainer/zshrc.txt"
