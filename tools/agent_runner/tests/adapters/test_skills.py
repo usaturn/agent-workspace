@@ -6,6 +6,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+# A blocking open never returns, so any finite deadline catches it. Leave room
+# for Python startup and the import under full-suite load (#774).
+CHILD_TIMEOUT = 60
+
 
 def test_replaced_skill_fifo_is_unknown_without_blocking(tmp_path: Path) -> None:
     skill = tmp_path / "skills" / "alpha" / "SKILL.md"
@@ -25,6 +29,6 @@ def test_replaced_skill_fifo_is_unknown_without_blocking(tmp_path: Path) -> None
         capture_output=True,
         text=True,
         check=True,
-        timeout=3,
+        timeout=CHILD_TIMEOUT,
     )
     assert json.loads(process.stdout) == {}
