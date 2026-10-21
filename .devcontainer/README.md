@@ -1565,7 +1565,7 @@ agent-runner がランチャーを起動するエージェント（`pi-gpt`・`p
   - `--models` のどのパターンも解決できないと止める
   - provider を名指しした `provider/id` は、末尾の thinking level を外し、provider と ID の完全一致（大文字小文字は区別しない）を求める。別の provider にある同じ文字列の ID に解決した場合や、同じ provider の部分一致に解決した場合も止める
   - provider の無いパターンは止めない。`--models` の無い子 Pi も何もしない
-  - Pi の API が変わって解決の結果を読めないときも止める
+  - Pi の API が変わって解決の結果を読めないとき（値の形が違う、確かめる途中で例外が起きる）も止める。例外の内容は、秘密を含みうるので表示しない（#773）
 - コマンドを余分に実行しない。Pi は `!command` の結果をプロセス内でキャッシュし、tier guard は資格情報を解決し直さない。秘密の値は表示しない
 - 起動前の確認の追加。tier の provider が `auth.json` に保存した `!command` の key を使うとき、配置済みの tier 設定が tier guard を読み込まない、またはファイルが無いと、理由と次の 3 つを示してランチャーを起動しない
   - `zsh scripts/setup_pi_superagents.zsh` で tier 設定と tier guard を置き直す（それまでの設定は退避される）
