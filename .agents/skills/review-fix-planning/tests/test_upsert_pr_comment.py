@@ -268,3 +268,20 @@ def test_records_post_stops_on_a_broken_record() -> None:
 def test_records_post_rejects_markers_in_the_body() -> None:
     body = BODY + "\n<!-- review-fix-planning:round:1:" + HEAD_1 + " -->"
     assert_rejected(FakeGh(pr_view=pr_view(), comments=[]), awaiting_record(), body=body)
+
+
+# --- CLI ---
+
+
+def test_cli_posts_with_a_records_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
+    gh = FakeGh(pr_view=pr_view(), comments=[])
+    monkeypatch.setattr(mod, "GhRunner", lambda: gh)
+    record_file = tmp_path / "round.json"
+    record_file.write_text(json.dumps(awaiting_record(), ensure_ascii=False), encoding="utf-8")
+    body_file = tmp_path / "body.md"
+    body_file.write_text(BODY, encoding="utf-8")
+    argv = ["--pr", str(PR), "--repo", REPO, "--model-name", MODEL]
+    code = mod.main([*argv, "--body-file", str(body_file), "--records-file", str(record_file)])
+    assert code == 0
+    assert json.loads(capsys.readouterr().out)["action"] == "created"
+    assert records.extract_record(json.loads(gh.writes()[0][1] or "")["body"]) == awaiting_record()

@@ -871,7 +871,7 @@ def test_missing_output_parent_does_not_hide_registered_worktrees(
 
     run_dir = Path(env.start()["run_dir"])
     run = loop.load_run(run_dir)
-    parent = tmp_path / "agent-workspace-pr-loop-owned"
+    parent = tmp_path / f"{loop.TMP_PREFIX}owned"
     worktree = create_worktree(env.parent, "HEAD", parent / "child\n日本語" / "worktree")
     other = create_worktree(env.parent, "HEAD", tmp_path / "other-run" / "worktree")
     (other / "untracked").write_text("do not remove")
@@ -895,7 +895,7 @@ def test_missing_output_checks_fail_closed(loop: Any, env: Any, tmp_path: Path, 
     run = loop.load_run(Path(env.start()["run_dir"]))
     ancestor = tmp_path / "protected"
     ancestor.mkdir()
-    parent = ancestor / "agent-workspace-pr-loop-owned"
+    parent = ancestor / f"{loop.TMP_PREFIX}owned"
     gitdir = env.parent / ".git"
     moved_gitdir = env.parent / "hidden-git"
     if failure == "inaccessible":

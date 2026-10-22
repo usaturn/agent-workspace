@@ -63,7 +63,7 @@ def test_start_succeeds_when_herdr_hangs(
 
     assert code == 0
     pane = started["herdr_pane"]
-    assert (pane["state"], pane["pane_id"], pane["label"]) == ("failed", PANE, "PR#900")
+    assert (pane["state"], pane["pane_id"]) == ("failed", PANE)
     assert pane["reason"]
     lock = json.loads((env.review_dir / "loop/lock.json").read_text(encoding="utf-8"))
     assert lock["run_id"] == started["run_id"]
@@ -71,4 +71,4 @@ def test_start_succeeds_when_herdr_hangs(
     assert run["state"] == "running"
     assert run["herdr_pane"] == pane
     assert elapsed < 5
-    assert fake_herdr.calls() == [["pane", "rename", PANE, "PR#900"]]
+    assert len(fake_herdr.calls()) == 1

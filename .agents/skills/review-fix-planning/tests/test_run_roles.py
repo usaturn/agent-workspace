@@ -247,7 +247,7 @@ def test_unresolved_parent_stops_before_reserving_the_review(
     assert not (tmp_path / "run").exists()
 
 
-@pytest.mark.parametrize("assigned", [("self", "self"), ("a", "b")])
+@pytest.mark.parametrize("assigned", [("self", "self"), ("a", "b"), ("a", "self")])
 def test_single_call_uses_both_review_roles_and_retains_self_instructions(
     inputs: tuple[dict[str, Any], Path, dict[str, Any]],
     tmp_path: Path,

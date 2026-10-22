@@ -266,6 +266,15 @@ def cli_args(tmp_path: Path, result: Path) -> list[str]:
     ]
 
 
+def test_unusable_result_path_stops_before_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result = tmp_path / "result.json"
+    result.mkdir()
+    gh = FakeGh()
+    monkeypatch.setattr(mod.poster, "GhRunner", lambda: gh)
+    assert mod.main(cli_args(tmp_path, result)) == 2
+    assert gh.calls == []
+
+
 def test_post_operation_save_failure_preserves_observed_effects_in_stdout(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
