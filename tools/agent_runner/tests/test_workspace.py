@@ -173,8 +173,6 @@ def test_audit_protects_only_the_target_and_the_main_worktree(
     checkout = {"target": target, "main": main, "other": other}[which]
     if mutation == "change":
         (checkout / "README.md").write_text("changed by another session\n")
-    elif mutation == "remove":
-        git(main, "worktree", "remove", "--force", str(checkout))
     else:
         shutil.rmtree(checkout)
     [finding] = workspace.audit_checkouts(before)

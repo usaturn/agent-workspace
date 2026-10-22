@@ -344,11 +344,10 @@ def test_repeated_cancellation_during_launch_still_stops_process(
 # /proc comm names are arbitrary bytes; decoding the whole stat record hides live children.
 def test_non_utf8_descendant_name_does_not_escape_tracking(tmp_path: Path) -> None:
     child_code = (
-        "import ctypes,os,time; time.sleep(0.0); os.setsid(); "
+        "import ctypes,os,time; os.setsid(); "
         "ctypes.CDLL(None).prctl(15, b'\\xff ) child', 0, 0, 0); "
         "open('child.pid','w').write(str(os.getpid())); time.sleep(60)"
     )
-    # A fixed sleep lets the leader exit before a slow child has initialized.
     # Wait for the named child before giving the tracker its observation window.
     code = f"""import subprocess, sys, time
 from pathlib import Path
