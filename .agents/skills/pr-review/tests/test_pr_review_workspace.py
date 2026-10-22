@@ -635,16 +635,18 @@ def test_strict_cleanup_refuses_state_changed_after_successful_reap_check(
 ) -> None:
     result = created_session["result"]
     session_dir = Path(result["state_file"]).parent
-    saved = saved_session(created_session)
+    worktree = Path(result["worktree"])
+    saved_session(created_session)
     assert workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"])) == {"status": "eligible"}
-    Path(saved["destination"]).write_text("changed after preflight\n", encoding="utf-8")
+    note = worktree / "added-after-preflight.txt"
+    note.write_text("keep me\n", encoding="utf-8")
 
     with pytest.raises(workspace.WorkspaceError):
         workspace.cleanup(argparse.Namespace(state=result["state_file"], strict_reap=True))
 
+    assert note.read_text(encoding="utf-8") == "keep me\n"
     assert session_dir.is_dir()
-    assert Path(result["worktree"]).is_dir()
-    assert Path(saved["destination"]).read_text(encoding="utf-8") == "changed after preflight\n"
+    assert worktree.is_dir()
 
 
 # --- Issue #547: 候補一覧の JSON（review-findings v1） ---------------------------------------------------------

@@ -248,6 +248,56 @@ ACCEPTED_BODY = "日本語の説明\n複数行の本文\nCloses #42\nother/repo#
 ISSUE_42 = {"body": "受け入れ条件\n第二行", "comments": [{"body": "承認済み"}]}
 
 
+def test_parent_preparation_collects_pr_and_referenced_issues(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = "usaturn/other-repo"
+    body = f"Closes #42\n日本語\n背景色は `#999999` にする\n参照: https://github.com/{other}/issues/5\n"
+
+    def github(argv: list[str]) -> str:
+        if argv[:3] == ["gh", "pr", "view"]:
+            return json.dumps(
+                {
+                    "body": body,
+                    "closingIssuesReferences": [{"number": 42, "url": f"https://github.com/{REPOSITORY}/issues/42"}],
+                }
+            )
+        if argv[:3] == ["gh", "issue", "view"]:
+            key = (argv[argv.index("--repo") + 1], argv[3])
+            if key == (REPOSITORY, "42"):
+                return json.dumps({"body": "実入力の条件\n第二行", "comments": [{"body": "承認済み"}]})
+            if key == (other, "5"):
+                return json.dumps({"body": "別リポジトリの条件", "comments": []})
+            if key == (REPOSITORY, "999999"):
+                raise review_run.workspace.WorkspaceError("gh failed: GraphQL: Could not resolve to an issue")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(review_run, "command", github)
+    args = review_run.parser().parse_args(
+        [
+            "prepare-parent",
+            "--pr",
+            prepared["args"].pr,
+            "--source-root",
+            str(prepared["source"]),
+            "--records-comments",
+            str(prepared["comments"]),
+            "--output-dir",
+            str(tmp_path / "requirements"),
+        ]
+    )
+    descriptor = review_run.prepare_parent(args)
+    snapshot = json.loads(Path(descriptor["path"]).read_text())
+    requirements = snapshot["requirements"]
+    assert requirements["pr"]["body"] == body
+    issues = {(item["repository"], item["number"]): item for item in requirements["issues"]}
+    # 本文のフル URL が指す別リポジトリの Issue も集める
+    assert set(issues) == {(REPOSITORY, 42), (other, 5)}
+    assert issues[(REPOSITORY, 42)]["body"] == "実入力の条件\n第二行"
+    # 色の #数字 は Issue として読めない。親準備は止めず、理由付きの未取得として子へ渡す
+    assert [(item["repository"], item["number"]) for item in requirements["unavailable"]] == [(REPOSITORY, 999999)]
+
+
 def test_parent_requirements_unavailable_issue_does_not_abort(monkeypatch: pytest.MonkeyPatch) -> None:
     addition = "背景色は `#333333` にする\n"
     failing = (REPOSITORY, "333333")
