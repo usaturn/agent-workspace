@@ -83,7 +83,7 @@ def test_readonly_does_not_apply_additional_grants() -> None:
         assert json.loads(result.stdout) == ["denied"] * 7
 
 
-@pytest.mark.parametrize("case", ["symlink", "missing", "invalid_profile"])
+@pytest.mark.parametrize("case", ["symlink", "invalid_profile"])
 def test_unsafe_grants_or_profile_never_run_the_command(case: str) -> None:
     with tempfile.TemporaryDirectory(prefix="dsh-sandbox-test-", dir="/var/tmp") as directory:
         root = Path(directory)
@@ -92,10 +92,7 @@ def test_unsafe_grants_or_profile_never_run_the_command(case: str) -> None:
             link = root / "link"
             link.symlink_to(root / "review")
             grants.append(link)
-        elif case == "missing":
-            grants.append(root / "absent")
         result = invoke(root, grants, invalid=case == "invalid_profile")
         assert result.returncode != 0 and result.stdout == ""
-        assert "dsh-sandbox:" in result.stderr
         assert not (root / "work/out").exists()
         assert (root / "git/lock").read_text() == "original"

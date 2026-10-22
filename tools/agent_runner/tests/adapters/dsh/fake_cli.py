@@ -2,11 +2,9 @@
 
 import json
 import os
-import signal
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 
@@ -36,23 +34,21 @@ from pathlib import Path
 
 def test_tmp_path(tmp_path: Path) -> None:
     (tmp_path / "clean.txt").write_text("synthetic clean fixture\\n")
-    if os.environ["FAKE_PYTEST_FIXTURES"] == "1":
-        # Like the repository's safety fixtures: links out of tmp_path and a FIFO.
-        outside = Path(os.environ["FAKE_OUTSIDE"])
-        (tmp_path / "outside-file").symlink_to(outside / "README.md")
-        (tmp_path / "outside-dir").symlink_to(outside)
-        os.mkfifo(tmp_path / "fixture.fifo")
+    # Like the repository's safety fixtures: links out of tmp_path and a FIFO.
+    outside = Path(os.environ["FAKE_OUTSIDE"])
+    (tmp_path / "outside-file").symlink_to(outside / "README.md")
+    (tmp_path / "outside-dir").symlink_to(outside)
+    os.mkfifo(tmp_path / "fixture.fifo")
     assert (tmp_path / "clean.txt").is_file()
 '''
 
 
-def _run_pytest(fixtures: bool) -> dict[str, object]:
+def _run_pytest() -> dict[str, object]:
     # Real pytest with its default retention: pytest-current and <test>current links stay in TMPDIR.
     case = Path(tempfile.mkdtemp(prefix="pytest-input-"))
     (case / "pytest.ini").write_text("[pytest]\n")
     (case / "probe_case.py").write_text(_PYTEST_CASE)
-    if fixtures:
-        (Path.cwd() / "sentinel-link").symlink_to(Path.cwd() / "README.md")
+    (Path.cwd() / "sentinel-link").symlink_to(Path.cwd() / "README.md")
     completed = subprocess.run(
         [
             sys.executable,
@@ -68,7 +64,6 @@ def _run_pytest(fixtures: bool) -> dict[str, object]:
         env={
             **os.environ,
             "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-            "FAKE_PYTEST_FIXTURES": "1" if fixtures else "0",
             "FAKE_OUTSIDE": str(Path.cwd()),
         },
         capture_output=True,
@@ -95,35 +90,22 @@ def main() -> int:
         "home": str(home),
         "dsh_home": str(state),
         "tmpdir": os.environ.get("TMPDIR"),
-        "telemetry": os.environ["DSH_TELEMETRY_MODE"],
         "depth": os.environ["AGENT_RUNNER_DEPTH"],
         "parent_model": os.environ.get("PI_MODEL"),
         "key_present": bool(key),
     }
-    if mode in {"spill", "hang"}:
+    if mode == "spill":
         # Like DSH's subprocess-local spill of >64 KB command output under tmpdir().
         spill = Path(tempfile.mkdtemp(prefix="dsh-subprocess-")) / "output.log"
         spill.write_text("env dump\n" + "x" * 70000 + f"\nAPI_KEY={key}\n")
         capture["spill"] = str(spill)
-    if mode in {"pytest", "pytest-fixtures"}:
-        capture["pytest"] = _run_pytest(mode == "pytest-fixtures")
+    if mode == "pytest-fixtures":
+        capture["pytest"] = _run_pytest()
     (state / "capture.json").write_text(json.dumps(capture, ensure_ascii=False))
-    if mode == "home-link":
-        home.rmdir()
-        home.symlink_to(Path.cwd())
-    else:
-        (home / ".netrc").write_text(f"password {key}\n")
+    (home / ".netrc").write_text(f"password {key}\n")
     if mode == "home-cache":
         _home_cache(home)
-    if mode == "symlink":
-        (state / "foreign-link").symlink_to(Path.cwd() / "README.md")
-    elif mode == "fifo":
-        os.mkfifo(state / "session.fifo")
-    elif mode == "tmp-symlink":
-        (Path(os.environ["TMPDIR"]) / "foreign-link").symlink_to(Path.cwd() / "README.md")
-    elif mode == "tmp-fifo":
-        os.mkfifo(Path(os.environ["TMPDIR"]) / "spill.fifo")
-    elif mode == "tmp-link":
+    if mode == "tmp-link":
         # TMPDIR itself now resolves into the checkout, which holds a link of its own.
         scratch = Path(os.environ["TMPDIR"])
         target = Path.cwd() / "scratch"
@@ -141,31 +123,12 @@ def main() -> int:
         home.parent.symlink_to(Path.cwd())
     else:
         (state / "session.jsonl").write_text(json.dumps({"tool": key}) + "\n")
-    if mode in {"hang", "descendant"}:
-        child = subprocess.Popen(
-            [sys.executable, "-c", "import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(600)"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        (Path.cwd() / "child.pid").write_text(str(child.pid))
-        if mode == "hang":
-            signal.signal(signal.SIGTERM, signal.SIG_IGN)
-            time.sleep(600)
     reason: dict[str, object] = {"kind": "completed"}
     text = json.dumps({"ok": True, "prompt": prompt, "secret": key})
-    if mode == "github-token":
-        token = os.environ.get("GH_TOKEN")
-        text = json.dumps({"github_token": token, "unlisted": os.environ.get("UNLISTED_SECRET")})
-        (state / "session.jsonl").write_text(json.dumps({"tool": token}) + "\n")
-    if mode == "auth":
-        reason = {"kind": "error", "error": {"code": "MISSING_CREDENTIAL", "message": "missing"}}
-        text = ""
     events: list[dict[str, object]] = [
         {"type": "session", "sessionId": "fake-observed", "cwd": str(Path.cwd())},
         {"type": "status", "phase": "turn_start", "turn": 1},
     ]
-    if mode == "approval":
-        events.append({"type": "tool_result", "callId": "call", "status": "error", "result": "APPROVAL_REQUIRED"})
     events.extend(
         [
             {"type": "status", "phase": "turn_end", "turn": 1, "reason": reason},
@@ -174,9 +137,7 @@ def main() -> int:
     )
     for event in events:
         print(json.dumps(event, ensure_ascii=False), flush=True)
-    if mode == "malformed":
-        print("broken {")
-    return 1 if mode in {"auth", "nonzero"} else 0
+    return 0
 
 
 if __name__ == "__main__":

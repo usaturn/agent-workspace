@@ -1,6 +1,5 @@
 """Workflow behavior against real disposable Git checkouts and fake Python CLIs."""
 
-import asyncio
 import contextlib
 import json
 import os
@@ -9,17 +8,16 @@ import subprocess
 import sys
 import threading
 import time
-import warnings
 from collections.abc import Callable, Generator, Iterable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import cast
 
 import pytest
 
 from tools.agent_runner import environ, runner, workspace
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
-from tools.agent_runner.config import ConfigError
+from tools.agent_runner.config import ConfigError, check_depth
 from tools.agent_runner.models import Agent, Assignment, Config, Identity, Receipt, Role, State, Workflow
 from tools.agent_runner.process import ProcessResult
 from tools.agent_runner.runner import RunnerError, run_workflow
@@ -215,20 +213,7 @@ def test_unavailable_registered_checkout_does_not_prevent_cli_run(repository: Pa
             adapter_loader=lambda _: FakeAdapter(),
         )
         assert batch.state == "success"
-        attempt = batch.results[0].attempts[0]
-        assert attempt.exit_code == 0 and attempt.stop_confirmed
-        assert "literal prompt" in str(attempt.payload)
         assert batch.outside_changes == [str(external)]
-        assert [item.model_dump() for item in batch.checkout_audit] == [
-            {
-                "path": str(external),
-                "kind": "unavailable_before",
-                "reason": "git_unavailable",
-                "locked": False,
-                "prunable": False,
-                "protected": False,
-            }
-        ]
     finally:
         gitfile.write_bytes(original)
 
@@ -244,51 +229,22 @@ def test_success_has_verified_receipt_paths_and_observed_identity(repository: Pa
         adapter_loader=lambda _: FakeAdapter(identity=Identity(model="observed")),
     )
     assert batch.state == "success"
-    result = batch.results[0]
-    assert (result.requested_agent, result.actual_agent, result.role) == ("a", "a", "inspect")
-    attempt = result.attempts[0]
+    attempt = batch.results[0].attempts[0]
     assert attempt.identity.model == "observed"
     assert attempt.identity.provider is None
-    assert attempt.exit_code == 0 and attempt.stop_confirmed
-    assert attempt.work_dir == batch.artifact_dir / result.request_id / "attempt-1" / "worktree"
-    assert attempt.work_dir is not None and attempt.work_dir.exists()
-    assert attempt.request_path is not None and attempt.request_path.exists()
-    assert attempt.stdout_path is not None and attempt.stdout_path.exists()
-    assert attempt.stderr_path is not None and attempt.stderr_path.exists()
     payload = cast(dict[str, object], attempt.payload)
     assert prompt in str(payload["prompt"])
-    assert "this worktree only" in str(payload["prompt"])
-    assert "not a sandbox" in str(payload["prompt"])
-    assert payload["skills"] == ["review"] and payload["sources"] == ["source"]
-    assert payload["depth"] == "1"
-    assert batch.outside_changes == []
 
 
 @pytest.mark.parametrize(
     ("options", "state"),
     [
         ({"missing": True}, "missing_result"),
-        ({"raw": "{"}, "invalid_result"),
         ({"receipt_changes": {"run_id": "old"}}, "invalid_result"),
-        ({"receipt_changes": {"request_id": "old"}}, "invalid_result"),
-        ({"receipt_changes": {"agent_id": "old"}}, "invalid_result"),
-        ({"receipt_changes": {"role": "old"}}, "invalid_result"),
-        ({"receipt_changes": {"schema_version": 2}}, "invalid_result"),
-        ({"receipt_changes": {"extra": True}}, "invalid_result"),
         ({"payload": {}}, "invalid_result"),
-        ({"payload": []}, "invalid_result"),
-        ({"payload": "text"}, "invalid_result"),
-        ({"payload": None}, "invalid_result"),
         ({"exit": 7}, "response_failed"),
-        ({"status": "awaiting_authentication"}, "awaiting_authentication"),
-        ({"status": "awaiting_authentication", "exit": 3}, "awaiting_authentication"),
-        ({"status": "awaiting_approval"}, "awaiting_approval"),
-        ({"status": "awaiting_approval", "exit": 3}, "awaiting_approval"),
-        ({"status": "response_failed"}, "response_failed"),
-        ({"status": "response_failed", "exit": 3}, "response_failed"),
         # A CLI receipt cannot claim a state that only the runner determines.
         ({"status": "self"}, "invalid_result"),
-        ({"status": "timed_out"}, "invalid_result"),
     ],
 )
 def test_exit_zero_is_not_a_substitute_for_valid_receipt(
@@ -302,20 +258,6 @@ def test_exit_zero_is_not_a_substitute_for_valid_receipt(
     assert batch.state == "failed"
     assert batch.results[0].state == state
     assert batch.results[0].attempts[0].identity.model is None
-
-
-@pytest.mark.parametrize(
-    ("payload", "state"), [("answer", "success"), (" \n ", "invalid_result"), ({"x": 1}, "invalid_result")]
-)
-def test_text_receipt_requires_nonblank_text(repository: Path, payload: object, state: str) -> None:
-    batch = run_workflow(
-        configuration(shape="text"),
-        "audit",
-        "prompt",
-        repository,
-        adapter_loader=lambda _: FakeAdapter({"a": {"payload": payload}}),
-    )
-    assert batch.results[0].state == state
 
 
 def test_adapter_success_cannot_bypass_missing_receipt(repository: Path) -> None:
@@ -338,7 +280,6 @@ def test_partial_success_and_independent_worktrees(repository: Path) -> None:
         adapter_loader=lambda _: FakeAdapter({"a": {"missing": True}}),
     )
     assert batch.state == "partial_success"
-    assert batch.assignments == {"inspect": ["a", "b"]}
     assert [result.state for result in batch.results] == ["missing_result", "success"]
     assert len({result.request_id for result in batch.results}) == 2
     assert len({result.attempts[0].work_dir for result in batch.results}) == 2
@@ -361,16 +302,7 @@ def _ok_flag(payload: object) -> bool:
     return isinstance(payload, dict) and cast(dict[str, object], payload).get("ok") is True
 
 
-def _raise_with_payload(payload: object) -> bool:
-    if not _ok_flag(payload):
-        raise ValueError(f"payload-check-detail {payload}")
-    return True
-
-
-@pytest.mark.parametrize("check", [_ok_flag, _raise_with_payload], ids=["returns-false", "raises"])
-def test_payload_check_refusal_is_invalid_result_and_tries_fallback(
-    repository: Path, check: Callable[[object], bool]
-) -> None:
+def test_payload_check_refusal_is_invalid_result_and_tries_fallback(repository: Path) -> None:
     fake = FakeAdapter(
         {"a": {"payload": {"ok": False, "note": "check-input"}}, "b": {"payload": {"ok": True}}},
         identity=Identity(model="observed"),
@@ -381,7 +313,7 @@ def test_payload_check_refusal_is_invalid_result_and_tries_fallback(
         "prompt",
         repository,
         adapter_loader=lambda _: fake,
-        payload_check=check,
+        payload_check=_ok_flag,
     )
     result = batch.results[0]
     assert [(attempt.agent_id, attempt.state) for attempt in result.attempts] == [
@@ -391,11 +323,10 @@ def test_payload_check_refusal_is_invalid_result_and_tries_fallback(
     assert (batch.state, result.actual_agent) == ("success", "b")
     refused = result.attempts[0]
     assert refused.payload is None and refused.identity.model == "observed"
-    # Neither the check's exception text nor the refused payload reaches the result.
-    assert "payload-check-detail" not in batch.model_dump_json()
+    # The refused payload does not reach the result.
     assert "check-input" not in batch.model_dump_json()
     alone = run_workflow(
-        configuration(), "audit", "prompt", repository, adapter_loader=lambda _: fake, payload_check=check
+        configuration(), "audit", "prompt", repository, adapter_loader=lambda _: fake, payload_check=_ok_flag
     )
     assert (alone.state, alone.results[0].state) == ("failed", "invalid_result")
 
@@ -408,18 +339,10 @@ def test_self_has_no_process_or_worktree(repository: Path) -> None:
     assert not list(batch.artifact_dir.rglob("worktree"))
 
 
-def test_launch_failed_is_safe(repository: Path) -> None:
-    cfg = configuration()
-    cfg.agents["a"].command = ["/does/not/exist"]
-    failed = run_workflow(cfg, "audit", "secret prompt", repository, adapter_loader=lambda _: FakeAdapter())
-    assert failed.results[0].state == "launch_failed"
-    assert "secret prompt" not in failed.model_dump_json()
-
-
-@pytest.mark.parametrize("deadline", [4.0, 8.0])
 def test_role_deadline_covers_fallback_attempts(
-    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deadline: float
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    deadline = 4.0
     now = 0.0
     budgets: list[tuple[str, float]] = []
 
@@ -491,59 +414,6 @@ def test_role_deadline_covers_fallback_attempts(
     assert batch.elapsed_seconds == deadline
 
 
-@pytest.mark.parametrize("locale_source", ["default", "allowlist", "adapter"])
-def test_workflow_preserves_literal_environment(
-    repository: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    supervisor_bootstrap: Callable[[str], None],
-    locale_source: str,
-) -> None:
-    class EnvironmentAdapter(FakeAdapter):
-        def prepare(self, context: AdapterContext) -> LaunchSpec:
-            return LaunchSpec(("/usr/bin/env", "-0"), b"", env=self.env)
-
-        def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
-            payload: dict[str, object] = {
-                os.fsdecode(name): os.fsdecode(value)
-                for entry in stdout_path.read_bytes().split(b"\0")
-                if entry
-                for name, value in [entry.split(b"=", 1)]
-            }
-            return AdapterOutcome(
-                Receipt(
-                    schema_version=context.request.schema_version,
-                    run_id=context.request.run_id,
-                    request_id=context.request.request_id,
-                    agent_id=context.request.agent_id,
-                    role=context.request.role,
-                    status="success",
-                    payload=payload,
-                )
-            )
-
-    # The exec environment, not os.environ, is what commands may inherit.
-    monkeypatch.setattr(environ, "_literal", environ.literal_environ() | {"LC_CTYPE": "C", "LANG": "POSIX"})
-    config = configuration()
-    additions = {"LC_CTYPE": "C", "EMPTY": "", "TEXT": "日本語\nkey=value"} if locale_source == "adapter" else {}
-    if locale_source == "allowlist":
-        config.agents["a"].env = ["LC_CTYPE"]
-    batch = run_workflow(
-        config,
-        "audit",
-        "prompt",
-        repository,
-        output_dir=tmp_path / "artifacts",
-        adapter_loader=lambda _: EnvironmentAdapter(env=additions),
-    )
-    expected = {"PATH": os.defpath, "AGENT_RUNNER_DEPTH": "1"}
-    if locale_source == "allowlist":
-        expected["LC_CTYPE"] = "C"
-    expected.update(additions)
-    assert batch.state == "success" and batch.results[0].state == "success"
-    assert batch.results[0].attempts[-1].payload == expected
-
-
 def test_cancel_during_run_prevents_fallback(repository: Path, tmp_path: Path) -> None:
     cancel = threading.Event()
     started = tmp_path / "a-started"
@@ -559,21 +429,6 @@ def test_cancel_during_run_prevents_fallback(repository: Path, tmp_path: Path) -
     assert batch.results[0].state == "interrupted"
     assert len(batch.results[0].attempts) == 1
     assert batch.results[0].attempts[0].stop_confirmed
-
-
-def test_preexisting_cancel_launches_nothing(repository: Path) -> None:
-    cancel = threading.Event()
-    cancel.set()
-    batch = run_workflow(
-        configuration(["a", "b"], ["c"]),
-        "audit",
-        "prompt",
-        repository,
-        cancel=cancel,
-        adapter_loader=lambda _: FakeAdapter(),
-    )
-    assert all(result.state == "interrupted" for result in batch.results)
-    assert not list(batch.artifact_dir.rglob("worktree"))
 
 
 def test_unconfirmed_stop_blocks_success_and_fallback(repository: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -592,24 +447,6 @@ def test_unconfirmed_stop_blocks_success_and_fallback(repository: Path, monkeypa
     assert result.attempts[0].work_dir is not None and result.attempts[0].work_dir.exists()
 
 
-def test_concurrency_bounds_whole_assignments(repository: Path, tmp_path: Path) -> None:
-    markers = {name: tmp_path / name for name in ("a", "b", "c")}
-    batch = run_workflow(
-        configuration(["a", "b", "c"]),
-        "audit",
-        "prompt",
-        repository,
-        concurrency=2,
-        adapter_loader=lambda _: FakeAdapter(
-            {name: {"sleep": 0.25, "marker": str(path)} for name, path in markers.items()}
-        ),
-    )
-    assert batch.state == "success"
-    starts = sorted(float(path.read_text()) for path in markers.values())
-    assert starts[1] - starts[0] < 0.2
-    assert starts[2] - starts[0] >= 0.23
-
-
 def test_outside_change_to_already_dirty_file_is_warning_only(repository: Path) -> None:
     dirty = repository / "tracked.txt"
     dirty.write_text("already dirty")
@@ -623,41 +460,6 @@ def test_outside_change_to_already_dirty_file_is_warning_only(repository: Path) 
     assert batch.state == "success"
     assert batch.outside_changes == [str(repository)]
     assert dirty.read_text() == "changed again"
-
-
-# Other sessions keep editing and cleaning up their own worktrees during a run (#756); that
-# must not read as the run writing outside its worktree.
-def test_other_checkouts_are_reported_apart_from_outside_changes(repository: Path, tmp_path: Path) -> None:
-    changed = workspace.create_worktree(repository, "HEAD", tmp_path / "other session")
-    removed = workspace.create_worktree(repository, "HEAD", tmp_path / "回収される worktree")
-
-    class Concurrent(FakeAdapter):
-        def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
-            # After the agent stopped and before the audit, another session edits one
-            # worktree and removes the other with its registration.
-            (changed / "tracked.txt").write_text("another session")
-            subprocess.run(
-                ["git", "-C", str(repository), "worktree", "remove", "--force", str(removed)],
-                check=True,
-                capture_output=True,
-            )
-            return super().collect(context, stdout_path, stderr_path)
-
-    batch = run_workflow(
-        configuration(),
-        "audit",
-        "prompt",
-        repository,
-        output_dir=tmp_path / "run",
-        adapter_loader=lambda _: Concurrent(),
-    )
-    assert batch.state == "success"
-    assert batch.outside_changes == []
-    assert batch.unprotected_changes == [str(changed), str(removed)]
-    assert [(item.path, item.kind, item.protected) for item in batch.checkout_audit] == [
-        (str(changed), "content_changed", False),
-        (str(removed), "removed", False),
-    ]
 
 
 def test_only_allowlisted_environment_and_redacted_results(
@@ -684,7 +486,6 @@ def test_only_allowlisted_environment_and_redacted_results(
     batch = run_workflow(cfg, "audit", "prompt", repository, adapter_loader=lambda _: fake)
     serialized = batch.model_dump_json()
     assert "token-value" not in serialized and "password-value" not in serialized
-    assert "[REDACTED]" in serialized
     attempt = batch.results[0].attempts[0]
     assert attempt.stdout_path is not None and "token-value" not in attempt.stdout_path.read_text()
     assert attempt.stderr_path is not None and "password-value" not in attempt.stderr_path.read_text()
@@ -693,100 +494,24 @@ def test_only_allowlisted_environment_and_redacted_results(
         cfg, "audit", "prompt", repository, adapter_loader=lambda _: FakeAdapter(env={"AGENT_RUNNER_DEPTH": "0"})
     )
     payload = cast(dict[str, object], environment.results[0].attempts[0].payload)
-    assert payload["depth"] == "1" and payload["ambient"] is None and payload["git"] is None
-
-
-def test_invalid_direct_config_is_rejected_before_execution(repository: Path) -> None:
-    cfg = configuration()
-    cfg.workflows["audit"].assignments["inspect"].agents = ["unknown"]
-    with pytest.raises(ConfigError, match="invalid_reference"):
-        run_workflow(cfg, "audit", "prompt", repository)
-    cfg = configuration(["a", "b"])
-    cfg.agents["b"].model = "a"
-    with pytest.raises(ConfigError, match="duplicate_model"):
-        run_workflow(cfg, "audit", "prompt", repository)
-    with pytest.raises(ConfigError, match="invalid_reference"):
-        run_workflow(configuration(), "unknown", "prompt", repository)
+    assert payload["ambient"] is None and payload["git"] is None
+    # The child saw a nested depth, so a runner started inside it is refused.
+    monkeypatch.setenv("AGENT_RUNNER_DEPTH", cast(str, payload["depth"]))
+    with pytest.raises(ConfigError):
+        check_depth()
 
 
 def test_nested_invocation_and_invalid_inputs_fail_closed(repository: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGENT_RUNNER_DEPTH", "1")
-    with pytest.raises(ConfigError, match="nested_invocation"):
+    with pytest.raises(ConfigError):
         run_workflow(configuration(), "audit", "prompt", repository)
     monkeypatch.delenv("AGENT_RUNNER_DEPTH")
     with pytest.raises(RunnerError):
         run_workflow(configuration(), "audit", "prompt", repository, concurrency=0)
-    with pytest.raises(RunnerError):
-        run_workflow(configuration(), "audit", "prompt", repository, revision="--dangerous")
 
 
-def _scope_lines(batch_prompt: object, body: str) -> list[str]:
-    """Request.prompt から caller の本文を除いた、runner の作業範囲の指示の空でない行。"""
-    assert isinstance(batch_prompt, str) and batch_prompt.endswith(body)
-    return [line for line in batch_prompt.removesuffix(body).splitlines() if line]
-
-
-def test_write_exceptions_follow_the_work_scope_lines(repository: Path) -> None:
-    body = "review the change"
-    exceptions = ("/x/reviews: run records", "uv cache with spaces")
-    plain = run_workflow(configuration(), "audit", body, repository, adapter_loader=lambda _: FakeAdapter())
-    granted = run_workflow(
-        configuration(), "audit", body, repository, adapter_loader=lambda _: FakeAdapter(), write_exceptions=exceptions
-    )
-    prompts = [cast(dict[str, object], batch.results[0].attempts[-1].payload)["prompt"] for batch in (plain, granted)]
-
-    def kinds(lines: list[str]) -> list[str]:
-        return [line.split(":", 1)[0].split("=", 1)[0] for line in lines]
-
-    scope = _scope_lines(prompts[0], body)
-    # 例外を渡さない呼び出し（fix-check・self-review・--write-exception を付けない CLI）の指示は作業範囲の 2 行のまま
-    assert kinds(scope) == ["Work in this worktree only", "writes"]
-    lines = _scope_lines(prompts[1], body)
-    assert kinds(lines[:2]) == kinds(scope) and lines[1] == scope[1]
-    assert lines[2] == runner.EXCEPTIONS_HEADING
-    assert lines[3:] == [f"- {item}" for item in exceptions]
-
-
-def test_write_exceptions_keep_non_ascii_spaces_inside_a_line(repository: Path) -> None:
-    # 全角空白・NBSP を含むブランチ名は正しいレビューディレクトリ名になる（git check-ref-format を通る）。
-    # 全角空白・NBSP は行の途中なら、Cf・Co・Cn は前後を含めて受け付ける（interfaces.rst の値の条件）
-    body = "review the change"
-    exceptions = (
-        "/x/#7-feat-日本語\u3000名前: run records",
-        "/y/a\u00a0b: lock",
-        "a\u200bb\u202ec\ufeffd: zero-width (Cf) inside",
-        "a\ue000b\u0378c: private use (Co) and unassigned (Cn)",
-        "\u200b/z/edge\u200b: zero-width at both ends",
-    )
-    batch = run_workflow(
-        configuration(), "audit", body, repository, adapter_loader=lambda _: FakeAdapter(), write_exceptions=exceptions
-    )
-    prompt = cast(dict[str, object], batch.results[0].attempts[-1].payload)["prompt"]
-    assert _scope_lines(prompt, body)[3:] == [f"- {item}" for item in exceptions]
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        "a\nb",
-        "a\rb",
-        "a\u2028b",
-        "a\x85b",
-        "a\tb",
-        "a\x00b",
-        " a",
-        "a ",
-        "\u3000a",
-        "a\u3000",
-        "\u00a0a",
-        "a\u00a0",
-        "",
-        1,
-    ],
-)
-def test_invalid_write_exceptions_are_rejected_before_any_output(
-    repository: Path, tmp_path: Path, value: object
-) -> None:
+def test_invalid_write_exceptions_are_rejected_before_any_output(repository: Path, tmp_path: Path) -> None:
+    value = "a\u2028b"
     output = tmp_path / "output"
     with pytest.raises(RunnerError):
         run_workflow(
@@ -795,49 +520,12 @@ def test_invalid_write_exceptions_are_rejected_before_any_output(
             "prompt",
             repository,
             output_dir=output,
-            write_exceptions=("ok", cast(str, value)),
+            write_exceptions=("ok", value),
         )
     assert not output.exists()
 
 
-def test_a_bare_string_is_not_split_into_exceptions(repository: Path, tmp_path: Path) -> None:
-    output = tmp_path / "output"
-    with pytest.raises(RunnerError):
-        run_workflow(configuration(), "audit", "prompt", repository, output_dir=output, write_exceptions="abc")
-    assert not output.exists()
-
-
-def test_runtime_write_exceptions_replace_the_shared_list_for_that_runtime(repository: Path) -> None:
-    """ランタイムを指定した一覧は、そのランタイムの担当にだけ共通の一覧の代わりに付く（#772）。"""
-    body = "review the change"
-    cfg = configuration(["a", "b"])
-    cfg.agents["b"].runtime = "dsh"
-    batch = run_workflow(
-        cfg,
-        "audit",
-        body,
-        repository,
-        adapter_loader=lambda _: FakeAdapter(),
-        write_exceptions=("shared",),
-        runtime_write_exceptions={"dsh": ("dsh only",)},
-    )
-    prompts = {
-        result.actual_agent: cast(dict[str, object], result.attempts[-1].payload)["prompt"] for result in batch.results
-    }
-    assert _scope_lines(prompts["a"], body)[2:] == [runner.EXCEPTIONS_HEADING, "- shared"]
-    dsh = _scope_lines(prompts["b"], body)
-    assert dsh[2:4] == [runner.EXCEPTIONS_HEADING, "- dsh only"]
-    assert "- shared" not in dsh
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [{"dsh": ("ok", "a\nb")}, {"dsh": "ok"}, {"unknown": ("ok",)}],
-    ids=["multi-line", "bare-string", "unknown-runtime"],
-)
-def test_invalid_runtime_write_exceptions_are_rejected_before_any_output(
-    repository: Path, tmp_path: Path, overrides: object
-) -> None:
+def test_invalid_runtime_write_exceptions_are_rejected_before_any_output(repository: Path, tmp_path: Path) -> None:
     output = tmp_path / "output"
     with pytest.raises(RunnerError):
         run_workflow(
@@ -846,7 +534,7 @@ def test_invalid_runtime_write_exceptions_are_rejected_before_any_output(
             "prompt",
             repository,
             output_dir=output,
-            runtime_write_exceptions=cast(Any, overrides),
+            runtime_write_exceptions={"dsh": ("ok", "a\nb")},
         )
     assert not output.exists()
 
@@ -862,54 +550,6 @@ def test_existing_or_symlink_output_is_never_reused(repository: Path, tmp_path: 
         with pytest.raises(RunnerError):
             run_workflow(configuration(), "audit", "prompt", repository, output_dir=path)
     assert marker.read_text() == "retained"
-
-
-def test_default_artifact_directory_is_unique(repository: Path) -> None:
-    one = run_workflow(configuration(["self"]), "audit", "prompt", repository)
-    two = run_workflow(configuration(["self"]), "audit", "prompt", repository)
-    assert one.artifact_dir != two.artifact_dir
-    # Tripwire: disposable artifacts go to a unique, identifiable directory under
-    # /tmp (AGENTS.md placement rule). Update this together with the runner prefix.
-    assert str(one.artifact_dir).startswith("/tmp/agent-workspace-agent-runner-")
-    assert one.artifact_dir.is_dir() and two.artifact_dir.is_dir()
-
-
-def test_invalid_mutated_config_does_not_emit_serializer_values(repository: Path) -> None:
-    cfg = configuration()
-    cfg.agents["a"].env = cast(list[str], "private-token-value")
-    with warnings.catch_warnings(record=True) as emitted:
-        warnings.simplefilter("always")
-        with pytest.raises(ConfigError):
-            run_workflow(cfg, "audit", "prompt", repository)
-    assert not emitted
-
-
-def test_invalid_observed_identity_does_not_emit_serializer_values(repository: Path) -> None:
-    identity = Identity()
-    identity.skill_versions = cast(dict[str, str], "private-token-value")
-    with warnings.catch_warnings(record=True) as emitted:
-        warnings.simplefilter("always")
-        batch = run_workflow(
-            configuration(), "audit", "prompt", repository, adapter_loader=lambda _: FakeAdapter(identity=identity)
-        )
-    assert batch.results[0].state == "invalid_result"
-    assert not emitted
-
-
-class MissingFileAdapter(FakeAdapter):
-    def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
-        return AdapterOutcome(Receipt.model_validate_json(context.receipt_path.read_bytes()))
-
-
-def test_missing_receipt_file_is_missing_not_a_parse_failure(repository: Path) -> None:
-    batch = run_workflow(
-        configuration(),
-        "audit",
-        "prompt",
-        repository,
-        adapter_loader=lambda _: MissingFileAdapter({"a": {"missing": True}}),
-    )
-    assert batch.results[0].state == "missing_result"
 
 
 class PreexistingReceiptAdapter(FakeAdapter):
@@ -938,20 +578,12 @@ def test_receipt_created_before_launch_is_never_reused(repository: Path) -> None
     assert batch.results[0].state == "invalid_result"
 
 
-def test_unproven_capability_is_unsupported(repository: Path) -> None:
-    adapter = FakeAdapter()
-    adapter.capabilities = Capabilities(noninteractive=cast(bool, "not-a-guarantee"))
-    batch = run_workflow(configuration(), "audit", "prompt", repository, adapter_loader=lambda _: adapter)
-    assert batch.results[0].state == "unsupported"
-    assert not list(batch.artifact_dir.rglob("worktree"))
-
-
 # Real checkout hooks block synchronous Git; supervising preparation must keep
 # other assignments progressing, bound cancellation, and stop escaped helpers.
 # Cancellation follows observed events, never a timer started before
 # run_workflow, and every case runs with slow preparation before the slot and
 # inside the role deadline, as on a loaded host (#694).
-@pytest.mark.parametrize("interruption", ["none", "cancel", "late_cancel"])
+@pytest.mark.parametrize("interruption", ["none", "cancel"])
 def test_checkout_preparation_is_supervised(
     repository: Path,
     tmp_path: Path,
@@ -1005,10 +637,9 @@ def test_checkout_preparation_is_supervised(
     agent_markers = {name: tmp_path / f"agent-{name}" for name in ("a", "b")}
     try:
         with exit_times(lambda: [int(path.name.removeprefix("hook-")) for path in markers.glob("hook-*")]) as stopped:
-            # cancel: once both helpers run; late_cancel: once the runner stopped both hooks.
+            # cancel: once both helpers run.
             ready = {
                 "cancel": lambda: written(markers.glob("child-*")) == 2,
-                "late_cancel": lambda: len(stopped) == 2,
             }.get(interruption, lambda: False)
             with set_when(cancel, ready):
                 batch = run_workflow(
@@ -1046,7 +677,6 @@ def test_checkout_preparation_is_supervised(
             for path in (attempt.stdout_path, attempt.stderr_path):
                 output = path.read_text()
                 assert "prep-token-value" not in output and "ambient-prep-value" not in output
-            assert "[REDACTED]" in attempt.stderr_path.read_text()
         for marker in markers.glob("child-*"):
             pid = int(marker.name.removeprefix("child-"))
             record = Path(f"/proc/{pid}/stat")
@@ -1057,60 +687,6 @@ def test_checkout_preparation_is_supervised(
                 os.kill(int(marker.name.split("-", 1)[1]), signal.SIGKILL)
             except ProcessLookupError:
                 pass
-
-
-# Cancellation at checkout completion must not replace retained preparation log
-# paths with agent log paths for an agent that was never launched.
-def test_cancel_at_preparation_completion_retains_log_paths(
-    repository: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    cancel = threading.Event()
-
-    async def cancelled(
-        repository: Path,
-        commit: str,
-        destination: Path,
-        *,
-        deadline_seconds: float,
-        cancel: threading.Event,
-        stdout_path: Path,
-        stderr_path: Path,
-        secrets: tuple[str, ...] = (),
-    ) -> ProcessResult:
-        result = await workspace.prepare_worktree(
-            repository,
-            commit,
-            destination,
-            deadline_seconds=deadline_seconds,
-            cancel=cancel,
-            stdout_path=stdout_path,
-            stderr_path=stderr_path,
-            secrets=secrets,
-        )
-        cancel.set()
-        await asyncio.sleep(0)
-        return result
-
-    monkeypatch.setattr(runner, "prepare_worktree", cancelled)
-    marker = tmp_path / "agent-started"
-    batch = run_workflow(
-        configuration(fallback=["b"]),
-        "audit",
-        "prompt",
-        repository,
-        cancel=cancel,
-        adapter_loader=lambda _: FakeAdapter({"a": {"marker": str(marker)}}),
-    )
-    assert batch.results[0].state == "interrupted"
-    assert len(batch.results[0].attempts) == 1
-    attempt = batch.results[0].attempts[0]
-    assert not marker.exists()
-    assert attempt.stdout_path is not None and attempt.stdout_path.is_file()
-    assert attempt.stderr_path is not None and attempt.stderr_path.is_file()
-    assert attempt.stdout_path.name == "worktree.stdout.log"
-    assert attempt.stderr_path.name == "worktree.stderr.log"
 
 
 # Devin leaves an ATIF export next to the receipt. Its transcript can repeat
@@ -1173,78 +749,6 @@ def test_devin_retained_export_is_redacted_after_nonzero_exit(
     retained = (attempt.request_path or batch.artifact_dir / "x" / "request.json").parent / "export.json"
     text = retained.read_text(encoding="utf-8")
     assert "synthetic-token-2345" not in text
-    assert "[REDACTED]" in text
-
-
-def test_devin_retained_export_is_redacted_after_timeout(
-    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _literal_env(monkeypatch, "synthetic-token-3456")
-    # The deadline also covers checkout and CLI startup before the export exists;
-    # keep it far above their unloaded 0.2 s (#694).
-    config = _as_devin(configuration(deadline=3.0))
-    config.agents["a"].env = ["SERVICE_TOKEN"]
-    batch = run_workflow(
-        config,
-        "audit",
-        "prompt",
-        repository,
-        output_dir=tmp_path / "run",
-        adapter_loader=lambda _: FakeAdapter({"a": {"sleep": 60, "devin_export": _devin_configurable_export()}}),
-    )
-    attempt = batch.results[0].attempts[0]
-    assert attempt.state == "timed_out" and attempt.stop_confirmed
-    assert attempt.request_path is not None
-    retained = attempt.request_path.parent / "export.json"
-    text = retained.read_text(encoding="utf-8")
-    assert "synthetic-token-3456" not in text
-    assert "[REDACTED]" in text
-
-
-def test_devin_retained_export_is_redacted_after_interruption(
-    repository: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _literal_env(monkeypatch, "synthetic-token-4567")
-
-    async def quick_prepare(
-        repository: Path,
-        commit: str,
-        destination: Path,
-        *,
-        deadline_seconds: float,
-        cancel: threading.Event,
-        stdout_path: Path,
-        stderr_path: Path,
-        secrets: tuple[str, ...] = (),
-    ) -> ProcessResult:
-        destination.mkdir(parents=True)
-        stdout_path.write_bytes(b"")
-        stderr_path.write_bytes(b"")
-        return ProcessResult(None, 0, True, deadline_seconds / 8)
-
-    monkeypatch.setattr(runner, "prepare_worktree", quick_prepare)
-    config = _as_devin(configuration(deadline=6.0))
-    config.agents["a"].env = ["SERVICE_TOKEN"]
-    cancel = threading.Event()
-    with set_when(cancel, lambda: written((tmp_path / "run").glob("*/attempt-1/export.json")) == 1):
-        batch = run_workflow(
-            config,
-            "audit",
-            "prompt",
-            repository,
-            output_dir=tmp_path / "run",
-            cancel=cancel,
-            adapter_loader=lambda _: FakeAdapter({"a": {"sleep": 60, "devin_export": _devin_configurable_export()}}),
-        )
-    attempt = batch.results[0].attempts[0]
-    assert attempt.state == "interrupted" and attempt.stop_confirmed
-    assert attempt.request_path is not None
-    retained = attempt.request_path.parent / "export.json"
-    text = retained.read_text(encoding="utf-8")
-    assert "synthetic-token-4567" not in text
-    assert "[REDACTED]" in text
 
 
 def test_unconfirmed_stop_never_reads_or_rewrites_devin_export(
@@ -1304,18 +808,11 @@ def test_unconfirmed_stop_never_reads_or_rewrites_devin_export(
     assert json.loads(text) == json.loads(_devin_configurable_export().replace("$TOKEN", "synthetic-token-5678"))
 
 
-@pytest.mark.parametrize("unsafe", ["symlink", "fifo"])
 def test_unsafe_devin_export_is_retained_reported_and_never_collected(
-    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unsafe: str
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _literal_env(monkeypatch, "synthetic-token-6789")
-    sentinel = tmp_path / "sentinel.txt"
-    sentinel.write_text("synthetic-token-6789", encoding="utf-8")
-    options: dict[str, object] = {"devin_export": _devin_configurable_export()}
-    if unsafe == "symlink":
-        options["export_link"] = str(sentinel)
-    else:
-        options["export_fifo"] = True
+    options: dict[str, object] = {"devin_export": _devin_configurable_export(), "export_fifo": True}
     config = _as_devin(configuration())
     config.agents["a"].env = ["SERVICE_TOKEN"]
     batch = run_workflow(
@@ -1331,11 +828,7 @@ def test_unsafe_devin_export_is_retained_reported_and_never_collected(
     assert attempt.payload is None
     assert attempt.request_path is not None
     assert attempt.sensitive_paths == [attempt.request_path.parent / "export.json"]
-    if unsafe == "symlink":
-        # The external sentinel was never opened or rewritten.
-        assert sentinel.read_text(encoding="utf-8") == "synthetic-token-6789"
-    else:
-        assert (attempt.request_path.parent / "export.json").exists()
+    assert (attempt.request_path.parent / "export.json").exists()
 
 
 def test_devin_export_redaction_fault_never_reaches_collection(

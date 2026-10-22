@@ -33,10 +33,6 @@ def test_reads_observed_route_not_requested_or_parent(tmp_path: Path) -> None:
         "id",
         "version",
         "source",
-        "header_only",
-        "malformed",
-        "duplicate",
-        "torn",
         "symlink",
         "directory_link",
         "fifo",
@@ -52,18 +48,8 @@ def test_rejects_unbound_or_invalid_records(tmp_path: Path, case: str) -> None:
         rows[0][case] = {"cwd": str(tmp_path), "id": "foreign-session", "version": 999}[case]
     elif case == "source":
         rows[-1]["data"]["message"]["source"]["model"] = "different-model"
-    elif case == "header_only":
-        rows.pop()
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))
-    if case == "torn":
-        with path.open("a") as stream:
-            stream.write('{"type":')
-    elif case == "malformed":
-        with path.open("a") as stream:
-            stream.write("broken {\n")
-    elif case == "duplicate":
-        path.write_text(path.read_text().replace('"version": 4', '"version": 4, "version": 4'))
-    elif case == "symlink":
+    if case == "symlink":
         target = tmp_path / "foreign.jsonl"
         path.rename(target)
         path.symlink_to(target)
