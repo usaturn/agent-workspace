@@ -198,7 +198,7 @@ def test_public_ci_still_running_waits_and_the_rerun_finalizes(rollup: list[Any]
     "rollup",
     [
         [],
-        [FAILED],
+        [RUNNING, FAILED],
         [{"__typename": "StatusContext", "state": "ERROR"}],
     ],
 )
