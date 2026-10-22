@@ -251,10 +251,10 @@ ISSUE_42 = {"body": "受け入れ条件\n第二行", "comments": [{"body": "承�
 def test_parent_requirements_unavailable_issue_does_not_abort(monkeypatch: pytest.MonkeyPatch) -> None:
     addition = "背景色は `#333333` にする\n"
     failing = (REPOSITORY, "333333")
-    answer = review_run.workspace.WorkspaceError("gh failed: GraphQL: Could not resolve (token ghp_secretvalue)")
+    unresolved = review_run.workspace.WorkspaceError("gh failed: GraphQL: Could not resolve (token ghp_secretvalue)")
     github, calls = fake_requirements_gh(
         {"body": ACCEPTED_BODY + addition, "closingIssuesReferences": []},
-        {(REPOSITORY, "42"): ISSUE_42, failing: answer},
+        {(REPOSITORY, "42"): ISSUE_42, failing: unresolved},
     )
     monkeypatch.setattr(review_run, "command", github)
     requirements = review_run.parent_requirements(f"https://github.com/{REPOSITORY}/pull/7", REPOSITORY, 7)
@@ -465,9 +465,7 @@ def shared_refs(root: Path) -> str:
     return git(root, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes", "refs/tags")
 
 
-def test_prepare_preserves_shared_refs_and_other_worktree_base_refs(
-    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_prepare_preserves_shared_refs_and_other_worktree_base_refs(prepared: dict[str, Any], tmp_path: Path) -> None:
     sibling, base, remote_base = configure_base_fetch(prepared, tmp_path)
     source = prepared["source"]
     before = shared_refs(source)

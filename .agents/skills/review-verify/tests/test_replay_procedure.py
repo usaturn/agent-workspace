@@ -208,9 +208,6 @@ def test_leak_scan_reports_traces_of_answer_material(tmp_path: Path) -> None:
 
 
 def test_leak_scan_without_a_required_variable_stops_before_searching(tmp_path: Path) -> None:
-    answers = tmp_path / "answers"
-    answers.mkdir()
-    (answers / "leak-patterns.txt").write_text("ground-truth\n", encoding="utf-8")
     run_dir = tmp_path / "run"
     _write(run_dir, {"attempt-1/stdout.log": "読んだ: /work/answers/ground-truth/9001.md\n"})
     env = {"RUN_DIR": str(run_dir)}

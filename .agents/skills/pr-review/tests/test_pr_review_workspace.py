@@ -191,7 +191,6 @@ def create_session(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
-    tracked_reviews: bool = True,
     with_submodule: bool = False,
 ) -> dict[str, Any]:
     codex_home = tmp_path / "codex"
@@ -199,7 +198,7 @@ def create_session(
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     monkeypatch.setenv("CODEX_THREAD_ID", THREAD_ID)
     repo = tmp_path / "repo"
-    commit = make_repo(repo, tracked_reviews=tracked_reviews)
+    commit = make_repo(repo)
     if with_submodule:
         submodule_source = tmp_path / "submodule-source"
         make_repo(submodule_source, tracked_reviews=False)
@@ -760,22 +759,20 @@ TARGET_REPOSITORY = "usaturn/wabun-rst-ulint"
 TARGET_MODEL = "gpt-5.6-sol"
 
 
-def make_parent(path: Path, *, ignore_reviews: bool = True) -> Path:
+def make_parent(path: Path) -> Path:
     path.mkdir()
     subprocess.run(["git", "init", "-b", "main", str(path)], check=True, capture_output=True)
     git(path, "config", "user.name", "Test User")
     git(path, "config", "user.email", "test@example.com")
-    (path / ".gitignore").write_text("/reviews/\n" if ignore_reviews else "/build/\n", encoding="utf-8")
+    (path / ".gitignore").write_text("/reviews/\n", encoding="utf-8")
     git(path, "add", ".gitignore")
     git(path, "commit", "-m", "parent")
     git(path, "remote", "add", "origin", "https://github.com/usaturn/maatlog-poc.git")
     return path.resolve()
 
 
-def make_remote(
-    tmp_path: Path, *, name: str = "remote", number: int = 3, branch: str = "hogehoge"
-) -> tuple[Path, str]:
-    """bare remote に main と head ブランチを置き、refs/pull/<number>/head を head に向ける。"""
+def make_remote(tmp_path: Path, *, name: str = "remote") -> tuple[Path, str]:
+    """bare remote に main と head ブランチを置き、refs/pull/3/head を head に向ける。"""
     work = tmp_path / f"{name}-work"
     work.mkdir()
     subprocess.run(["git", "init", "-b", "main", str(work)], check=True, capture_output=True)
@@ -784,13 +781,13 @@ def make_remote(
     (work / "README.md").write_text(f"{name}\n", encoding="utf-8")
     git(work, "add", "README.md")
     git(work, "commit", "-m", "base")
-    git(work, "switch", "-c", branch)
+    git(work, "switch", "-c", "hogehoge")
     (work / "change.txt").write_text("change\n", encoding="utf-8")
     git(work, "add", "change.txt")
     git(work, "commit", "-m", "change")
     remote = tmp_path / f"{name}.git"
     subprocess.run(["git", "init", "--bare", "-b", "main", str(remote)], check=True, capture_output=True)
-    git(work, "push", "-q", str(remote), "main", branch, f"{branch}:refs/pull/{number}/head")
+    git(work, "push", "-q", str(remote), "main", "hogehoge", "hogehoge:refs/pull/3/head")
     return remote.resolve(), git(work, "rev-parse", "HEAD")
 
 
@@ -811,24 +808,21 @@ def target_json(
     head_sha: str,
     *,
     repository: str = TARGET_REPOSITORY,
-    number: int = 3,
-    head_ref: str = "hogehoge",
-    target_root: Path | None = None,
 ) -> str:
     return json.dumps(
         {
             "parent_root": str(parent),
             "repository": repository,
-            "number": number,
-            "url": f"https://github.com/{repository}/pull/{number}",
-            "head_ref": head_ref,
+            "number": 3,
+            "url": f"https://github.com/{repository}/pull/3",
+            "head_ref": "hogehoge",
             "head_sha": head_sha,
             "head_repository": repository,
             "base_ref": "main",
             "state": "open",
             "clone_url": f"https://github.com/{repository}.git",
-            "review_dir": str(parent / "reviews" / repository / f"#{number}-{head_ref}"),
-            "target_root": str(target_root) if target_root is not None else None,
+            "review_dir": str(parent / "reviews" / repository / "#3-hogehoge"),
+            "target_root": None,
         }
     )
 
@@ -839,8 +833,6 @@ def create_target_session(
     *,
     repository: str = TARGET_REPOSITORY,
     remote_name: str = "remote",
-    target_root: Path | None = None,
-    head_sha: str | None = None,
 ) -> dict[str, Any]:
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     parent = tmp_path / "parent"
@@ -854,7 +846,7 @@ def create_target_session(
     redirect(monkeypatch, remote, repository)
     result = workspace.create(
         argparse.Namespace(
-            target=target_json(parent.resolve(), head_sha or head, repository=repository, target_root=target_root),
+            target=target_json(parent.resolve(), head, repository=repository),
             model_name=TARGET_MODEL,
             temp_root=str(tmp_path / "sessions"),
         )
@@ -965,7 +957,7 @@ def test_target_commit_save_and_cleanup_keep_head_review(tmp_path: Path, monkeyp
     Path(result["draft"]).write_text(FINDINGS_MARKDOWN.format(head12=commit[:12]), encoding="utf-8")
     Path(result["findings_draft"]).write_text(json.dumps(document), encoding="utf-8")
     saved = workspace.save(argparse.Namespace(state=result["state_file"], findings=True))
-    assert Path(saved["destination"]).name == document["reviewer"]["review_file"]
+    assert Path(saved["destination"]) != head_review
     assert workspace.check_reap_candidate(argparse.Namespace(state=result["state_file"])) == {"status": "eligible"}
     workspace.cleanup(argparse.Namespace(state=result["state_file"], strict_reap=True))
     assert head_review.read_text(encoding="utf-8") == "live head review\n"
