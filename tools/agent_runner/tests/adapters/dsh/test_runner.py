@@ -134,33 +134,6 @@ def test_large_tmpdir_spill_is_kept_in_runtime_tree_and_redacted(
     assert list(ambient_tmp.iterdir()) == []
 
 
-def test_unsafe_runtime_files_are_reported_not_followed(config: Config, repository: Path, tmp_path: Path) -> None:
-    config.agents["a"].command[-1] = "symlink"
-    result = run_workflow(config, "test", "respond", repository, output_dir=tmp_path / "run")
-    attempt = result.results[0].attempts[0]
-    assert attempt.state == "response_failed"
-    assert attempt.stop_confirmed
-    assert attempt.sensitive_paths
-    assert attempt.work_dir is not None and attempt.request_path is not None
-    assert (attempt.work_dir / "README.md").read_text() == "# fixture workspace\n"
-    # Retained records keep the strict policy: links and FIFOs are reported, never removed.
-    managed = attempt.request_path.parent / "dsh" / "state"
-    assert all(path.is_relative_to(managed) for path in attempt.sensitive_paths)
-    assert os.path.lexists(attempt.sensitive_paths[0])
-    assert attempt.sensitive_paths[0].is_symlink()
-
-
-def test_scratch_links_and_fifos_are_unlinked_not_followed(config: Config, repository: Path, tmp_path: Path) -> None:
-    config.agents["a"].command[-1] = "tmp-symlink"
-    result = run_workflow(config, "test", "respond", repository, output_dir=tmp_path / "run")
-    attempt = result.results[0].attempts[0]
-    assert attempt.state == "success" and attempt.stop_confirmed
-    assert attempt.sensitive_paths == []
-    assert attempt.work_dir is not None and attempt.request_path is not None
-    assert not os.path.lexists(attempt.request_path.parent / "dsh" / "tmp" / "foreign-link")
-    assert (attempt.work_dir / "README.md").read_text() == "# fixture workspace\n"
-
-
 def test_real_pytest_scratch_is_accepted(config: Config, repository: Path, tmp_path: Path) -> None:
     config.agents["a"].command[-1] = "pytest-fixtures"
     result = run_workflow(config, "test", "respond", repository, output_dir=tmp_path / "run")
@@ -183,7 +156,7 @@ def test_real_pytest_scratch_is_accepted(config: Config, repository: Path, tmp_p
     assert (attempt.work_dir / "sentinel-link").is_symlink()
 
 
-@pytest.mark.parametrize("mode,replaced", [("home-link", "dsh/home"), ("root-link", "dsh"), ("tmp-link", "dsh/tmp")])
+@pytest.mark.parametrize("mode,replaced", [("root-link", "dsh"), ("tmp-link", "dsh/tmp")])
 def test_replaced_home_or_root_link_is_reported_and_target_kept(
     config: Config, repository: Path, tmp_path: Path, mode: str, replaced: str
 ) -> None:

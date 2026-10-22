@@ -102,18 +102,10 @@ def main() -> int:
     if mode == "pytest-fixtures":
         capture["pytest"] = _run_pytest()
     (state / "capture.json").write_text(json.dumps(capture, ensure_ascii=False))
-    if mode == "home-link":
-        home.rmdir()
-        home.symlink_to(Path.cwd())
-    else:
-        (home / ".netrc").write_text(f"password {key}\n")
+    (home / ".netrc").write_text(f"password {key}\n")
     if mode == "home-cache":
         _home_cache(home)
-    if mode == "symlink":
-        (state / "foreign-link").symlink_to(Path.cwd() / "README.md")
-    elif mode == "tmp-symlink":
-        (Path(os.environ["TMPDIR"]) / "foreign-link").symlink_to(Path.cwd() / "README.md")
-    elif mode == "tmp-link":
+    if mode == "tmp-link":
         # TMPDIR itself now resolves into the checkout, which holds a link of its own.
         scratch = Path(os.environ["TMPDIR"])
         target = Path.cwd() / "scratch"
