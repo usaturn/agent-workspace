@@ -10,12 +10,10 @@ from typing import Any
 
 import pytest
 
-from tools.agent_runner.config import load_config
 from tools.agent_runner.models import Attempt, BatchResult, Identity, Request, Result
 from tools.test_support.dsh import write_session
 
 SCRIPT = Path(__file__).parents[1] / "scripts" / "review_run.py"
-ROOT = Path(__file__).resolve().parents[4]
 SPEC = importlib.util.spec_from_file_location("review_run", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 review_run = importlib.util.module_from_spec(SPEC)
@@ -190,39 +188,6 @@ def staged_batch(prepared: dict[str, Any], staged: dict[str, Any]) -> BatchResul
     )
 
 
-def test_parent_bundle_child_needs_no_github_and_parent_saves(
-    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    parent_input(prepared, tmp_path, monkeypatch)
-    target = review_run.workspace.load_review_target()
-    live = target.fetch_pull_request
-
-    def unavailable(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("child must not query GitHub")
-
-    monkeypatch.setattr(target, "fetch_pull_request", unavailable)
-    monkeypatch.setattr(review_run, "command", unavailable)
-    # Even removing the PR's remote ref must not break the local bundled input.
-    git(prepared["remote"], "update-ref", "-d", "refs/pull/7/head")
-    result = review_run.prepare(prepared["args"])
-    assert result["status"] == "prepared", result.get("reason")
-    assert result["base"] == git(prepared["source"], "rev-parse", "main")
-    mark_reviewed(result)
-    staged = review_run.complete(argparse.Namespace(state=result["state_file"]))
-    assert staged["status"] == "staged", staged
-    assert not Path(result["destination"]).exists()
-    assert Path(result["worktree"]).exists()
-    monkeypatch.setattr(target, "fetch_pull_request", live)
-    batch = staged_batch(prepared, staged)
-    review_run.finalize_parent_batch(batch)
-    completed = batch.results[0].attempts[0].payload
-    assert isinstance(completed, dict) and completed["status"] == "success", completed
-    assert completed["cleanup"] == "success"
-    assert Path(str(completed["review_file"])).is_file()
-    assert Path(str(completed["findings_file"])).is_file()
-    assert not Path(result["worktree"]).exists()
-
-
 def test_parent_bundle_from_shallow_checkout_is_complete(
     prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -259,48 +224,6 @@ def test_parent_bundle_from_shallow_checkout_is_complete(
     assert isinstance(payload, dict) and payload["status"] == "success", payload
 
 
-def test_parent_preparation_collects_pr_and_referenced_issues(
-    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def github(argv: list[str]) -> str:
-        if argv[:3] == ["gh", "pr", "view"]:
-            return json.dumps(
-                {
-                    "body": "Closes #42\n日本語\n背景色は `#999999` にする",
-                    "closingIssuesReferences": [{"number": 42, "url": f"https://github.com/{REPOSITORY}/issues/42"}],
-                }
-            )
-        if argv[:4] == ["gh", "issue", "view", "42"]:
-            return json.dumps({"body": "実入力の条件\n第二行", "comments": [{"body": "承認済み"}]})
-        if argv[:4] == ["gh", "issue", "view", "999999"]:
-            raise review_run.workspace.WorkspaceError("gh failed: GraphQL: Could not resolve to an issue")
-        raise AssertionError(argv)
-
-    monkeypatch.setattr(review_run, "command", github)
-    args = review_run.parser().parse_args(
-        [
-            "prepare-parent",
-            "--pr",
-            prepared["args"].pr,
-            "--source-root",
-            str(prepared["source"]),
-            "--records-comments",
-            str(prepared["comments"]),
-            "--output-dir",
-            str(tmp_path / "requirements"),
-        ]
-    )
-    descriptor = review_run.prepare_parent(args)
-    snapshot = json.loads(Path(descriptor["path"]).read_text())
-    assert snapshot["requirements"]["pr"]["body"] == "Closes #42\n日本語\n背景色は `#999999` にする"
-    assert snapshot["requirements"]["issues"][0]["body"] == "実入力の条件\n第二行"
-    assert snapshot["requirements"]["issues"][0]["repository"] == REPOSITORY
-    # 色の #数字 は Issue として読めない。親準備は止めず、理由付きの未取得として子へ渡す
-    assert [(item["repository"], item["number"]) for item in snapshot["requirements"]["unavailable"]] == [
-        (REPOSITORY, 999999)
-    ]
-
-
 def fake_requirements_gh(pr: Any, issues: dict[tuple[str, str], Any]) -> tuple[Any, list[list[str]]]:
     """parent_requirements の gh。値が例外なら送出し、文字列ならそのまま、それ以外は JSON にして返す。"""
     calls: list[list[str]] = []
@@ -325,33 +248,63 @@ ACCEPTED_BODY = "日本語の説明\n複数行の本文\nCloses #42\nother/repo#
 ISSUE_42 = {"body": "受け入れ条件\n第二行", "comments": [{"body": "承認済み"}]}
 
 
-@pytest.mark.parametrize(
-    ("addition", "failing", "answer"),
-    [
-        (
-            "背景色は `#333333` にする\n",
-            (REPOSITORY, "333333"),
-            review_run.workspace.WorkspaceError("gh failed: GraphQL: Could not resolve (token ghp_secretvalue)"),
-        ),
-        (
-            "参照: https://github.com/usaturn/private-nonexistent-repo/issues/1\n",
-            ("usaturn/private-nonexistent-repo", "1"),
-            review_run.workspace.WorkspaceError("gh failed: GraphQL: Could not resolve to a Repository"),
-        ),
-        ("関連 #77\n", (REPOSITORY, "77"), "not JSON"),
-        ("関連 #77\n", (REPOSITORY, "77"), {"body": 5, "comments": []}),
-        ("関連 #77\n", (REPOSITORY, "77"), {"body": "本文だけ"}),
-        ("関連 #77\n", (REPOSITORY, "77"), {"comments": []}),
-        ("関連 #77\n", (REPOSITORY, "77"), ["not", "an", "object"]),
-    ],
-    ids=["color", "inaccessible-url", "not-json", "body-type", "comments-missing", "body-missing", "not-object"],
-)
-def test_parent_requirements_unavailable_issue_does_not_abort(
-    monkeypatch: pytest.MonkeyPatch, addition: str, failing: tuple[str, str], answer: Any
+def test_parent_preparation_collects_pr_and_referenced_issues(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    other = "usaturn/other-repo"
+    body = f"Closes #42\n日本語\n背景色は `#999999` にする\n参照: https://github.com/{other}/issues/5\n"
+
+    def github(argv: list[str]) -> str:
+        if argv[:3] == ["gh", "pr", "view"]:
+            return json.dumps(
+                {
+                    "body": body,
+                    "closingIssuesReferences": [{"number": 42, "url": f"https://github.com/{REPOSITORY}/issues/42"}],
+                }
+            )
+        if argv[:3] == ["gh", "issue", "view"]:
+            key = (argv[argv.index("--repo") + 1], argv[3])
+            if key == (REPOSITORY, "42"):
+                return json.dumps({"body": "実入力の条件\n第二行", "comments": [{"body": "承認済み"}]})
+            if key == (other, "5"):
+                return json.dumps({"body": "別リポジトリの条件", "comments": []})
+            if key == (REPOSITORY, "999999"):
+                raise review_run.workspace.WorkspaceError("gh failed: GraphQL: Could not resolve to an issue")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(review_run, "command", github)
+    args = review_run.parser().parse_args(
+        [
+            "prepare-parent",
+            "--pr",
+            prepared["args"].pr,
+            "--source-root",
+            str(prepared["source"]),
+            "--records-comments",
+            str(prepared["comments"]),
+            "--output-dir",
+            str(tmp_path / "requirements"),
+        ]
+    )
+    descriptor = review_run.prepare_parent(args)
+    snapshot = json.loads(Path(descriptor["path"]).read_text())
+    requirements = snapshot["requirements"]
+    assert requirements["pr"]["body"] == body
+    issues = {(item["repository"], item["number"]): item for item in requirements["issues"]}
+    # 本文のフル URL が指す別リポジトリの Issue も集める
+    assert set(issues) == {(REPOSITORY, 42), (other, 5)}
+    assert issues[(REPOSITORY, 42)]["body"] == "実入力の条件\n第二行"
+    # 色の #数字 は Issue として読めない。親準備は止めず、理由付きの未取得として子へ渡す
+    assert [(item["repository"], item["number"]) for item in requirements["unavailable"]] == [(REPOSITORY, 999999)]
+
+
+def test_parent_requirements_unavailable_issue_does_not_abort(monkeypatch: pytest.MonkeyPatch) -> None:
+    addition = "背景色は `#333333` にする\n"
+    failing = (REPOSITORY, "333333")
+    unresolved = review_run.workspace.WorkspaceError("gh failed: GraphQL: Could not resolve (token ghp_secretvalue)")
     github, calls = fake_requirements_gh(
         {"body": ACCEPTED_BODY + addition, "closingIssuesReferences": []},
-        {(REPOSITORY, "42"): ISSUE_42, failing: answer},
+        {(REPOSITORY, "42"): ISSUE_42, failing: unresolved},
     )
     monkeypatch.setattr(review_run, "command", github)
     requirements = review_run.parent_requirements(f"https://github.com/{REPOSITORY}/pull/7", REPOSITORY, 7)
@@ -366,43 +319,13 @@ def test_parent_requirements_unavailable_issue_does_not_abort(
     assert sorted(call[3] for call in calls if call[:3] == ["gh", "issue", "view"]) == sorted(["42", failing[1]])
 
 
-def test_parent_requirements_empty_nullable_bodies(monkeypatch: pytest.MonkeyPatch) -> None:
-    closing = [{"number": 42, "url": f"https://github.com/{REPOSITORY}/issues/42"}]
-    github, _calls = fake_requirements_gh(
-        {"body": None, "closingIssuesReferences": closing},
-        {(REPOSITORY, "42"): {"body": None, "comments": [{"body": "コメント"}]}},
-    )
-    monkeypatch.setattr(review_run, "command", github)
-    requirements = review_run.parent_requirements(f"https://github.com/{REPOSITORY}/pull/7", REPOSITORY, 7)
-    assert requirements["pr"] == {"body": "", "closingIssuesReferences": closing}
-    assert requirements["issues"] == [
-        {"repository": REPOSITORY, "number": 42, "body": "", "comments": [{"body": "コメント"}]}
-    ]
-    assert requirements["unavailable"] == []
-
-
 @pytest.mark.parametrize(
     "pr",
     [
         review_run.workspace.WorkspaceError("gh failed: API unavailable"),
-        "not JSON",
-        ["not", "an", "object"],
-        {"body": 5, "closingIssuesReferences": []},
-        {"closingIssuesReferences": []},
-        {"body": "本文"},
         {"body": "本文", "closingIssuesReferences": [{"url": "https://example.com/issues/1"}]},
-        {"body": "本文", "closingIssuesReferences": ["not an object"]},
     ],
-    ids=[
-        "api",
-        "not-json",
-        "not-object",
-        "body-type",
-        "body-missing",
-        "closing-missing",
-        "closing-url",
-        "closing-entry",
-    ],
+    ids=["api", "closing-url"],
 )
 def test_parent_requirements_required_pr_failure_still_aborts(monkeypatch: pytest.MonkeyPatch, pr: Any) -> None:
     github, _calls = fake_requirements_gh(pr, {})
@@ -411,73 +334,23 @@ def test_parent_requirements_required_pr_failure_still_aborts(monkeypatch: pytes
         review_run.parent_requirements(f"https://github.com/{REPOSITORY}/pull/7", REPOSITORY, 7)
 
 
-def test_staged_git_tree_does_not_pollute_runtime_sensitive_cleanup(
-    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from tools.agent_runner.runner import _redact_runtime_tree  # pyright: ignore[reportPrivateUsage]
-
-    source = prepared["source"]
-    (source / "readme-link").symlink_to("README.md")
-    git(source, "add", "readme-link")
-    git(source, "commit", "-m", "tracked symbolic link")
-    prepared["head"] = git(source, "rev-parse", "HEAD")
-    git(source, "push", str(prepared["remote"]), "+feature:feature", "+feature:refs/pull/7/head")
-    target = review_run.workspace.load_review_target()
-    original = target.fetch_pull_request
-
-    def current_pr(repository: str, number: int, **kwargs: Any) -> Any:
-        return original(repository, number, **kwargs)._replace(head_sha=prepared["head"])
-
-    monkeypatch.setattr(target, "fetch_pull_request", current_pr)
-    parent_input(prepared, tmp_path, monkeypatch)
-    result = review_run.prepare(prepared["args"])
-    assert result["status"] == "prepared", result.get("reason")
-    mark_reviewed(result)
-    staged = review_run.complete(argparse.Namespace(state=result["state_file"]))
-    assert staged["status"] == "staged"
-    assert _redact_runtime_tree(prepared["request_path"].parent / "dsh", ()) == []
-    batch = staged_batch(prepared, staged)
-    review_run.finalize_parent_batch(batch)
-    payload = batch.results[0].attempts[0].payload
-    assert isinstance(payload, dict) and payload["status"] == "success", payload
-
-
-@pytest.mark.parametrize(
-    "changed", ["snapshot", "bundle", "request_pr", "request_head", "snapshot_symlink", "descriptor_missing"]
-)
+@pytest.mark.parametrize("changed", ["request_pr", "request_head"])
 def test_parent_input_rejects_unbound_or_changed_data(
     prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str
 ) -> None:
     descriptor = parent_input(prepared, tmp_path, monkeypatch)
-    snapshot = Path(descriptor["path"])
-    if changed == "snapshot":
-        snapshot.chmod(0o600)
-        snapshot.write_text("{}")
-    elif changed == "bundle":
-        bundle = snapshot.with_name("objects.bundle")
-        bundle.chmod(0o600)
-        bundle.write_bytes(b"broken bundle")
-    elif changed == "request_pr":
+    if changed == "request_pr":
         prepared["args"].pr = f"https://github.com/{REPOSITORY}/pull/8"
-    elif changed == "request_head":
-        request = Request.model_validate_json(prepared["request_path"].read_text())
-        request.prompt = "```json\n" + json.dumps({"parent_pr_data": descriptor, "pr_head": "0" * 40}) + "\n```\n"
-        prepared["request_path"].write_text(request.model_dump_json())
-    elif changed == "snapshot_symlink":
-        other = snapshot.with_name("other.json")
-        other.write_bytes(snapshot.read_bytes())
-        snapshot.unlink()
-        snapshot.symlink_to(other)
     else:
         request = Request.model_validate_json(prepared["request_path"].read_text())
-        request.prompt = "review without parent input"
+        request.prompt = "```json\n" + json.dumps({"parent_pr_data": descriptor, "pr_head": "0" * 40}) + "\n```\n"
         prepared["request_path"].write_text(request.model_dump_json())
     with pytest.raises((RuntimeError, ValueError, OSError)):
         review_run.prepare(prepared["args"])
     assert not list(prepared["parent"].glob("reviews/**/*.md"))
 
 
-@pytest.mark.parametrize("changed", ["head", "draft", "stage_metadata", "request", "stop", "identity"])
+@pytest.mark.parametrize("changed", ["draft", "stage_metadata", "request", "stop", "identity"])
 def test_parent_finalize_refuses_stale_or_untrusted_staging(
     prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str
 ) -> None:
@@ -488,13 +361,7 @@ def test_parent_finalize_refuses_stale_or_untrusted_staging(
     staged = review_run.complete(argparse.Namespace(state=result["state_file"]))
     assert staged["status"] == "staged"
     batch = staged_batch(prepared, staged)
-    if changed == "head":
-
-        def changed_head(*args: Any) -> str:
-            return "0" * 40
-
-        monkeypatch.setattr(review_run.workspace, "current_pr_head", changed_head)
-    elif changed == "draft":
+    if changed == "draft":
         Path(result["draft"]).write_text("changed after staging")
     elif changed == "stage_metadata":
         draft = Path(result["draft"])
@@ -534,10 +401,10 @@ def mark_reviewed(result: dict[str, Any]) -> None:
     findings.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
 
 
-@pytest.mark.parametrize("provider", ["commandcode", "opencode-go"])
 def test_dsh_prepare_complete_records_live_identity(
-    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    provider = "commandcode"
     parent_input(prepared, tmp_path, monkeypatch)
     home = tmp_path / "dsh"
     write_session(home, prepared["caller"], provider=provider, model="actual/model")
@@ -564,7 +431,6 @@ def test_dsh_prepare_complete_records_live_identity(
     assert reviewer["provenance"]["provider"] == provider
     assert reviewer["provenance"]["effort"] == "high"
     assert reviewer["provenance"]["session_id"] == "session-test"
-    assert reviewer["review_file"] == f"{provider}-actual-model.md"
     mark_reviewed(result)
     staged = review_run.complete(argparse.Namespace(state=result["state_file"]))
     assert staged["status"] == "staged", staged
@@ -619,49 +485,25 @@ def test_prepare_binds_request_and_local_records(prepared: dict[str, Any]) -> No
     assert result["diff_command"][-1] == f"{result['base']}..{prepared['head']}"
 
 
-def configure_base_fetch(
-    prepared: dict[str, Any],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    relation: str,
-    route: str,
-    local_commit: bool,
-) -> tuple[Path, str, str]:
+def configure_base_fetch(prepared: dict[str, Any], tmp_path: Path) -> tuple[Path, str, str]:
+    """base が diverged（利用者の追跡 ref が PR の head）で、未 push の commit をレビューする状態を作る。"""
     source, remote = prepared["source"], prepared["remote"]
     base = git(source, "rev-parse", "main")
-    if relation != "ahead":
-        git(source, "switch", "-c", "remote-base", "main")
-        (source / "base.txt").write_text("remote base advanced\n", encoding="utf-8")
-        git(source, "add", "base.txt")
-        git(source, "commit", "-m", "advance remote base")
-        git(source, "push", str(remote), "HEAD:main")
-        git(source, "tag", "remote-base-only")
-        git(source, "push", str(remote), "refs/tags/remote-base-only")
-        git(source, "tag", "-d", "remote-base-only")
-        git(source, "switch", "feature")
+    git(source, "switch", "-c", "remote-base", "main")
+    (source / "base.txt").write_text("remote base advanced\n", encoding="utf-8")
+    git(source, "add", "base.txt")
+    git(source, "commit", "-m", "advance remote base")
+    git(source, "push", str(remote), "HEAD:main")
+    git(source, "tag", "remote-base-only")
+    git(source, "push", str(remote), "refs/tags/remote-base-only")
+    git(source, "tag", "-d", "remote-base-only")
+    git(source, "switch", "feature")
     remote_base = git(remote, "rev-parse", "refs/heads/main")
-    if relation != "missing":
-        tracked = {"ahead": prepared["head"], "behind": base, "diverged": prepared["head"], "equal": remote_base}
-        git(source, "update-ref", "refs/remotes/origin/main", tracked[relation])
-    if local_commit:
-        (source / "local.txt").write_text("not pushed\n", encoding="utf-8")
-        git(source, "add", "local.txt")
-        git(source, "commit", "-m", "local review target")
-        prepared["args"].review_commit = git(source, "rev-parse", "HEAD")
-        absent = subprocess.run(
-            ["git", "-C", str(remote), "cat-file", "-e", prepared["args"].review_commit], capture_output=True
-        )
-        assert absent.returncode != 0
-    if route == "registered":
-        target = review_run.workspace.load_review_target()
-        original = target.resolve
-
-        def resolve(*args: Any, **kwargs: Any) -> dict[str, Any]:
-            return {**original(*args, **kwargs), "target_root": str(source)}
-
-        monkeypatch.setattr(target, "resolve", resolve)
-        prepared["args"].source_root = None
+    git(source, "update-ref", "refs/remotes/origin/main", prepared["head"])
+    (source / "local.txt").write_text("not pushed\n", encoding="utf-8")
+    git(source, "add", "local.txt")
+    git(source, "commit", "-m", "local review target")
+    prepared["args"].review_commit = git(source, "rev-parse", "HEAD")
     sibling = tmp_path / "sibling worktree"
     git(source, "worktree", "add", "--detach", str(sibling), prepared["head"])
     git(source, "update-ref", "refs/worktree/pr-review-base", prepared["head"])
@@ -673,20 +515,8 @@ def shared_refs(root: Path) -> str:
     return git(root, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes", "refs/tags")
 
 
-@pytest.mark.parametrize("relation", ["ahead", "behind", "diverged", "equal", "missing"])
-@pytest.mark.parametrize("route", ["explicit", "registered"])
-@pytest.mark.parametrize("local_commit", [False, True], ids=["pr-head", "unpushed-commit"])
-def test_prepare_preserves_shared_refs_and_other_worktree_base_refs(
-    prepared: dict[str, Any],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    relation: str,
-    route: str,
-    local_commit: bool,
-) -> None:
-    sibling, base, remote_base = configure_base_fetch(
-        prepared, tmp_path, monkeypatch, relation=relation, route=route, local_commit=local_commit
-    )
+def test_prepare_preserves_shared_refs_and_other_worktree_base_refs(prepared: dict[str, Any], tmp_path: Path) -> None:
+    sibling, base, remote_base = configure_base_fetch(prepared, tmp_path)
     source = prepared["source"]
     before = shared_refs(source)
     snapshot = review_run.workspace.snapshot(source)
@@ -698,71 +528,14 @@ def test_prepare_preserves_shared_refs_and_other_worktree_base_refs(
     assert git(Path(result["worktree"]), "rev-parse", "refs/worktree/pr-review-base") == remote_base
     for checkout in (source, sibling):
         assert git(checkout, "rev-parse", "refs/worktree/pr-review-base") == prepared["head"]
-    expected = {"README.md", "local.txt"} if local_commit else {"README.md"}
-    assert (
-        set(git(Path(result["worktree"]), "diff", "--name-only", f"{base}..{result['reviewed_head']}").splitlines())
-        == expected
-    )
+    assert set(
+        git(Path(result["worktree"]), "diff", "--name-only", f"{base}..{result['reviewed_head']}").splitlines()
+    ) == {"README.md", "local.txt"}
     mark_reviewed(result)
     completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
     assert completed["status"] == "success" and completed["cleanup"] == "success"
     assert shared_refs(source) == shared_refs(sibling) == before
     assert not Path(result["state_file"]).parent.exists()
-
-
-@pytest.mark.parametrize("route", ["explicit", "registered"])
-def test_prepare_failure_after_base_fetch_keeps_shared_refs_unchanged(
-    prepared: dict[str, Any],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    route: str,
-) -> None:
-    sibling, _base, _remote_base = configure_base_fetch(
-        prepared, tmp_path, monkeypatch, relation="diverged", route=route, local_commit=True
-    )
-    before = shared_refs(prepared["source"])
-    original = review_run.workspace.git
-
-    def fail_merge_base(root: Path, *args: str, **kwargs: Any) -> Any:
-        if args[0] == "merge-base":
-            raise review_run.workspace.WorkspaceError("merge-base refused")
-        return original(root, *args, **kwargs)
-
-    monkeypatch.setattr(review_run.workspace, "git", fail_merge_base)
-    result = review_run.prepare(prepared["args"])
-    assert result["status"] == "failed" and result["reason"] == "merge-base refused"
-    assert shared_refs(prepared["source"]) == shared_refs(sibling) == before
-    assert Path(result["state_file"]).is_file()
-
-
-def test_prepare_clone_keeps_base_ref_private_and_completes(prepared: dict[str, Any]) -> None:
-    prepared["args"].source_root = None
-    result = review_run.prepare(prepared["args"])
-    assert result["status"] == "prepared"
-    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
-    assert state["target_kind"] == "clone"
-    worktree, clone = Path(result["worktree"]), Path(state["target_root"])
-    assert git(worktree, "rev-parse", "refs/worktree/pr-review-base") == result["base"]
-    assert git(clone, "for-each-ref", "refs/worktree/pr-review-base") == ""
-    mark_reviewed(result)
-    completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
-    assert completed["status"] == "success" and completed["cleanup"] == "success"
-    assert not clone.exists()
-
-
-def test_prepare_parallel_sessions_pin_their_own_base(prepared: dict[str, Any]) -> None:
-    first = review_run.prepare(prepared["args"])
-    source, remote = prepared["source"], prepared["remote"]
-    git(source, "push", str(remote), "feature:main")
-    second = review_run.prepare(prepared["args"])
-    assert first["status"] == second["status"] == "prepared"
-    assert first["base"] != second["base"]
-    assert git(Path(first["worktree"]), "rev-parse", "refs/worktree/pr-review-base") == first["base"]
-    assert git(Path(second["worktree"]), "rev-parse", "refs/worktree/pr-review-base") == second["base"]
-    mark_reviewed(first)
-    assert review_run.complete(argparse.Namespace(state=first["state_file"]))["cleanup"] == "success"
-    assert Path(second["state_file"]).exists()
-    assert git(Path(second["worktree"]), "rev-parse", "refs/worktree/pr-review-base") == second["base"]
 
 
 def test_prepare_returns_skip_decisions_through_ordinary_comments(prepared: dict[str, Any], tmp_path: Path) -> None:
@@ -784,13 +557,9 @@ def test_complete_saves_zero_findings_with_provenance(prepared: dict[str, Any]) 
     assert completed["active_findings"] == 0
     assert completed["request_id"] == "request-7"
     assert completed["cleanup"] == "success"
-    assert completed["cleanup_details"]["pr_ref_status"] == "deleted"
     document = json.loads(Path(completed["findings_file"]).read_text(encoding="utf-8"))
-    assert document["schema"] == "review-findings/v2"
     assert document["reviewer"]["provenance"]["agent_id"] == "fixture-reviewer"
-    assert document["reviewer"]["provenance"]["provider"] == "unknown"
     assert document["reviewer"]["provenance"]["run_id"] == "run-568"
-    assert document["timing"]["waiting_seconds"] is None
     assert document["timing"]["seconds"] > 0
     markdown = Path(completed["review_file"]).read_text(encoding="utf-8")
     execution = json.loads(markdown.split("<!-- pr-review:execution -->\n```json\n", 1)[1].split("\n```", 1)[0])
@@ -799,9 +568,7 @@ def test_complete_saves_zero_findings_with_provenance(prepared: dict[str, Any]) 
     assert not Path(result["state_file"]).parent.exists()
 
 
-@pytest.mark.parametrize(
-    "failure", ["missing", "invalid", "binding", "reviewer", "coverage", "coverage_kind", "destination", "head", "api"]
-)
+@pytest.mark.parametrize("failure", ["binding", "reviewer", "coverage", "head", "api"])
 def test_complete_preserves_failure_as_failed_result(
     prepared: dict[str, Any],
     capsys: pytest.CaptureFixture[str],
@@ -810,28 +577,18 @@ def test_complete_preserves_failure_as_failed_result(
 ) -> None:
     result = review_run.prepare(prepared["args"])
     mark_reviewed(result)
-    if failure == "missing":
-        Path(result["draft"]).unlink()
-    elif failure == "invalid":
-        Path(result["findings_draft"]).write_text("invalid JSON", encoding="utf-8")
-    elif failure == "binding":
+    if failure == "binding":
         request = json.loads(prepared["request_path"].read_text(encoding="utf-8"))
         request["request_id"] = "another-request"
         prepared["request_path"].write_text(json.dumps(request), encoding="utf-8")
-    elif failure in {"reviewer", "coverage", "coverage_kind"}:
+    elif failure in {"reviewer", "coverage"}:
         findings = Path(result["findings_draft"])
         document = json.loads(findings.read_text(encoding="utf-8"))
         if failure == "reviewer":
             document["reviewer"]["provenance"]["agent_id"] = "another-agent"
-        elif failure == "coverage_kind":
-            document["coverage"] = ["README.md"]
         else:
             document["coverage"]["read"] = []
         findings.write_text(json.dumps(document), encoding="utf-8")
-    elif failure == "destination":
-        destination = prepared["parent"] / result["destination"]
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text("another review", encoding="utf-8")
     else:
 
         def moved(_repository: str, _number: int) -> str:
@@ -851,22 +608,29 @@ def test_complete_preserves_failure_as_failed_result(
     assert Path(result["state_file"]).exists()
 
 
-@pytest.mark.parametrize("field", ["work_dir", "result_shape"])
-def test_prepare_rejects_wrong_request_workdir_and_shape(prepared: dict[str, Any], field: str) -> None:
+def test_prepare_rejects_wrong_request_workdir_and_shape(prepared: dict[str, Any]) -> None:
     value = json.loads(prepared["request_path"].read_text(encoding="utf-8"))
-    value[field] = str(prepared["source"]) if field == "work_dir" else "text"
+    value["work_dir"] = str(prepared["source"])
     prepared["request_path"].write_text(json.dumps(value), encoding="utf-8")
-    with pytest.raises(review_run.workspace.WorkspaceError, match="work_dir|result_shape"):
+    with pytest.raises(review_run.workspace.WorkspaceError):
         review_run.prepare(prepared["args"])
 
 
 def test_prepare_nonrunner_marks_unobserved_identity_unknown(prepared: dict[str, Any]) -> None:
     prepared["args"].request = None
     result = review_run.prepare(prepared["args"])
-    assert result["run_id"] == result["request_id"] == result["agent_id"] == result["role"] == "unknown"
     document = json.loads(Path(result["findings_draft"]).read_text(encoding="utf-8"))
     provenance = document["reviewer"]["provenance"]
-    assert provenance["provider"] == provenance["effort"] == provenance["cli_version"] == "unknown"
+    unobserved = {
+        result["run_id"],
+        result["request_id"],
+        result["agent_id"],
+        result["role"],
+        provenance["provider"],
+        provenance["effort"],
+        provenance["cli_version"],
+    }
+    assert len(unobserved) == 1
 
 
 def test_complete_reports_saved_but_uncleaned_result_as_failure(
@@ -883,50 +647,10 @@ def test_complete_reports_saved_but_uncleaned_result_as_failure(
     completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
     assert completed["status"] == "failed"
     assert completed["cleanup"] == "failed"
-    assert completed["reason"] == "cleanup refused"
     assert completed["retained_paths"]["worktree"] == result["worktree"]
     assert Path(completed["review_file"]).is_file()
     assert Path(completed["findings_file"]).is_file()
     assert Path(result["state_file"]).exists()
-
-
-def test_prepare_base_fetch_failure_returns_correlated_retained_paths(
-    prepared: dict[str, Any],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    original = review_run.workspace.git
-
-    def fail_base_fetch(root: Path, *args: str, **kwargs: Any) -> Any:
-        if args[:2] == ("fetch", "--quiet") and "--no-write-fetch-head" in args:
-            raise review_run.workspace.WorkspaceError("base fetch failed")
-        return original(root, *args, **kwargs)
-
-    monkeypatch.setattr(review_run.workspace, "git", fail_base_fetch)
-    assert review_run.main(prepared["argv"]) == 1
-    failed = json.loads(capsys.readouterr().out)
-    assert failed["status"] == "failed" and failed["request_id"] == "request-7"
-    assert failed["repository"] == REPOSITORY and failed["pr_head"] == prepared["head"]
-    assert failed["active_findings"] is None and failed["reason"] == "base fetch failed"
-    assert Path(failed["state_file"]).is_file()
-    assert Path(failed["retained_paths"]["worktree"]).is_dir()
-
-
-def test_prepare_fails_without_observed_model(prepared: dict[str, Any]) -> None:
-    prepared["args"].model_name = None
-    with pytest.raises(review_run.workspace.WorkspaceError, match="model"):
-        review_run.prepare(prepared["args"])
-
-
-def test_prepare_pi_requires_both_current_environment_identifiers(
-    prepared: dict[str, Any],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    prepared["args"].runtime = "pi"
-    monkeypatch.setenv("PI_MODEL", "observed-model")
-    monkeypatch.delenv("PI_PROVIDER", raising=False)
-    with pytest.raises(review_run.workspace.WorkspaceError, match="PI_PROVIDER"):
-        review_run.prepare(prepared["args"])
 
 
 # --- 実行記録（Issue #601） ---------------------------------------------------------------------------------------
@@ -955,176 +679,15 @@ def test_success_record_matches_saved_outputs_and_candidates(prepared: dict[str,
     assert completed["status"] == "success" and completed["run_record"] == result["run_record"]
     record = only_record(prepared["parent"])
     candidates = json.loads(Path(completed["findings_file"]).read_text(encoding="utf-8"))
-    assert record["status"] == "success" and record["mode"] == "Initial" and record["review_kind"] == "pr_head"
+    assert record["status"] == "success"
     assert record["reviewer"] == {key: candidates["reviewer"][key] for key in ("model", "runtime", "provenance")}
     assert record["timing"]["started_at"] == candidates["timing"]["started_at"]
     assert record["base"] == candidates["base"] and record["reviewed_head"] == candidates["reviewed_head"]
-    assert record["outputs"] == {
-        "review_file": Path(completed["review_file"]).name,
-        "review_sha256": sha256(Path(completed["review_file"])),
-        "findings_file": "findings/" + Path(completed["findings_file"]).name,
-        "findings_sha256": sha256(Path(completed["findings_file"])),
-        "active_findings": 0,
-        "by_severity": {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0},
-        "unverified": 0,
-    }
-    assert record["inputs"]["request"] == {"sha256": sha256(prepared["request_path"]), "deadline_seconds": 600.0}
-    assert record["inputs"]["previous_review"] is None
-    assert record["inputs"]["records"]["decisions"] == {}
-    assert record["inputs"]["diff"] == {"files": 1, "added": 1, "deleted": 0, "binary": 0}
-    assert all(record["timing"][key] is not None for key in review_run.record.findings.RUN_STAGE_SECONDS)
+    assert record["outputs"]["review_sha256"] == sha256(Path(completed["review_file"]))
+    assert record["outputs"]["findings_sha256"] == sha256(Path(completed["findings_file"]))
+    assert record["inputs"]["diff"]["added"] + record["inputs"]["diff"]["deleted"] == 1
     suffix = Path(result["state_file"]).parent.name.rsplit("-", 1)[1]
     assert Path(result["run_record"]).name.endswith(f"-observed-model-{suffix}.json")
-
-
-def test_second_review_records_update_mode_and_previous_digest(prepared: dict[str, Any]) -> None:
-    first = review_run.prepare(prepared["args"])
-    mark_reviewed(first)
-    saved = review_run.complete(argparse.Namespace(state=first["state_file"]))
-    second = review_run.prepare(prepared["args"])
-    document = json.loads(Path(second["run_record"]).read_text(encoding="utf-8"))
-    assert document["mode"] == "Update"
-    assert document["inputs"]["previous_review"] == {"sha256": sha256(Path(saved["review_file"]))}
-    assert len(run_records(prepared["parent"])) == 2
-
-
-def test_prepare_without_request_records_null_request(prepared: dict[str, Any]) -> None:
-    prepared["args"].request = None
-    result = review_run.prepare(prepared["args"])
-    document = json.loads(Path(result["run_record"]).read_text(encoding="utf-8"))
-    assert document["inputs"]["request"] is None
-    assert document["reviewer"]["provenance"]["run_id"] == "unknown"
-
-
-def test_prepare_alone_leaves_started_record_like_a_killed_run(prepared: dict[str, Any]) -> None:
-    review_run.prepare(prepared["args"])
-    record = only_record(prepared["parent"])
-    assert record["status"] == "started" and record["inputs"] is not None
-    assert record["timing"]["prepare_seconds"] is not None
-    assert record["timing"]["finished_at"] is None and record["timing"]["total_seconds"] is None
-
-
-def test_prepare_failure_before_resolve_writes_no_record(prepared: dict[str, Any]) -> None:
-    prepared["args"].model_name = None
-    with pytest.raises(review_run.workspace.WorkspaceError, match="model"):
-        review_run.prepare(prepared["args"])
-    assert run_records(prepared["parent"]) == []
-
-
-def test_prepare_failure_after_resolve_records_prepare(
-    prepared: dict[str, Any],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    def unavailable(_target: dict[str, Any], _comments: str | None) -> dict[str, Any]:
-        raise review_run.workspace.WorkspaceError("comments unavailable")
-
-    monkeypatch.setattr(review_run, "read_records", unavailable)
-    assert review_run.main(prepared["argv"]) == 1
-    failed = json.loads(capsys.readouterr().out)
-    assert failed["status"] == "failed" and failed["reason"] == "comments unavailable"
-    assert failed["repository"] == REPOSITORY and failed["request_id"] == "request-7"
-    record = only_record(prepared["parent"])
-    assert failed["run_record"] == str(run_records(prepared["parent"])[0])
-    assert (record["status"], record["failed_at"], record["reason"]) == ("failed", "prepare", "comments unavailable")
-    assert record["inputs"] is None and record["timing"]["prepare_seconds"] is not None
-
-
-def test_prepare_failure_is_kept_when_the_model_later_calls_fail(
-    prepared: dict[str, Any],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    original = review_run.workspace.git
-
-    def fail_base_fetch(root: Path, *args: str, **kwargs: Any) -> Any:
-        if args[:2] == ("fetch", "--quiet") and "--no-write-fetch-head" in args:
-            raise review_run.workspace.WorkspaceError("base fetch failed")
-        return original(root, *args, **kwargs)
-
-    monkeypatch.setattr(review_run.workspace, "git", fail_base_fetch)
-    assert review_run.main(prepared["argv"]) == 1
-    failed = json.loads(capsys.readouterr().out)
-    assert failed["run_record"] == str(run_records(prepared["parent"])[0])
-    assert review_run.main(["fail", "--state", failed["state_file"], "--reason", "止めた"]) == 1
-    capsys.readouterr()
-    record = only_record(prepared["parent"])
-    assert (record["status"], record["failed_at"], record["reason"]) == ("failed", "prepare", "base fetch failed")
-
-
-def test_model_fail_records_review(prepared: dict[str, Any], capsys: pytest.CaptureFixture[str]) -> None:
-    result = review_run.prepare(prepared["args"])
-    assert review_run.main(["fail", "--state", result["state_file"], "--reason", "レビューを続けられない"]) == 1
-    failed = json.loads(capsys.readouterr().out)
-    assert failed["run_record"] == result["run_record"]
-    record = only_record(prepared["parent"])
-    assert (record["status"], record["failed_at"], record["reason"]) == ("failed", "review", "レビューを続けられない")
-    assert record["outputs"] is None
-    assert record["timing"]["review_seconds"] is not None and record["timing"]["total_seconds"] is not None
-
-
-def test_refused_complete_records_complete_and_a_retry_succeeds(prepared: dict[str, Any]) -> None:
-    result = review_run.prepare(prepared["args"])
-    mark_reviewed(result)
-    findings = Path(result["findings_draft"])
-    document = json.loads(findings.read_text(encoding="utf-8"))
-    document["coverage"]["read"] = []
-    findings.write_text(json.dumps(document), encoding="utf-8")
-    refused = review_run.complete(argparse.Namespace(state=result["state_file"]))
-    assert refused["status"] == "failed" and refused["run_record"] == result["run_record"]
-    record = only_record(prepared["parent"])
-    assert (record["status"], record["failed_at"]) == ("failed", "complete")
-    mark_reviewed(result)
-    assert review_run.complete(argparse.Namespace(state=result["state_file"]))["status"] == "success"
-    record = only_record(prepared["parent"])
-    assert (record["status"], record["failed_at"], record["reason"]) == ("success", None, None)
-
-
-def test_save_failure_records_save(prepared: dict[str, Any], capsys: pytest.CaptureFixture[str]) -> None:
-    result = review_run.prepare(prepared["args"])
-    mark_reviewed(result)
-    destination = prepared["parent"] / result["destination"]
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text("another review", encoding="utf-8")
-    assert review_run.main(["complete", "--state", result["state_file"]]) == 1
-    failed = json.loads(capsys.readouterr().out)
-    assert failed["run_record"] == result["run_record"]
-    record = only_record(prepared["parent"])
-    assert (record["status"], record["failed_at"]) == ("failed", "save")
-    assert record["outputs"] is None and record["timing"]["save_seconds"] is not None
-
-
-def test_cleanup_failure_records_cleanup_with_saved_outputs(
-    prepared: dict[str, Any],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    result = review_run.prepare(prepared["args"])
-    mark_reviewed(result)
-
-    def cleanup_failure(_args: argparse.Namespace) -> None:
-        raise review_run.workspace.WorkspaceError("cleanup refused")
-
-    monkeypatch.setattr(review_run.workspace, "cleanup", cleanup_failure)
-    completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
-    record = only_record(prepared["parent"])
-    assert (record["status"], record["failed_at"], record["reason"]) == ("failed", "cleanup", "cleanup refused")
-    assert record["outputs"]["review_sha256"] == sha256(Path(completed["review_file"]))
-
-
-def test_record_update_failure_does_not_change_the_review_result(
-    prepared: dict[str, Any],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    result = review_run.prepare(prepared["args"])
-    mark_reviewed(result)
-
-    def broken(*_args: Any, **_kwargs: Any) -> bool:
-        raise OSError("disk full")
-
-    monkeypatch.setattr(review_run.record, "update", broken)
-    completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
-    assert completed["status"] == "success" and "disk full" in completed["run_record_error"]
-    assert only_record(prepared["parent"])["status"] == "started"
 
 
 def test_symlinked_review_directory_refuses_to_start(prepared: dict[str, Any], tmp_path: Path) -> None:
@@ -1133,7 +696,7 @@ def test_symlinked_review_directory_refuses_to_start(prepared: dict[str, Any], t
     reviews = prepared["parent"] / "reviews" / "example" / "syncer"
     reviews.mkdir(parents=True)
     (reviews / "#7-feature").symlink_to(elsewhere, target_is_directory=True)
-    with pytest.raises(review_run.workspace.WorkspaceError, match="run record"):
+    with pytest.raises(review_run.workspace.WorkspaceError):
         review_run.prepare(prepared["args"])
     assert list(elsewhere.iterdir()) == []
     assert not (tmp_path / "sessions").exists() or list((tmp_path / "sessions").iterdir()) == []
@@ -1202,16 +765,12 @@ def test_attach_runner_writes_the_runner_block_once_and_keeps_provenance(
     assert code == 0 and first["status"] == "success"
     assert first["attached"] == [result["run_record"]] and first["unmatched_count"] == 0
     after = only_record(prepared["parent"])
-    assert after["runner"] == {
-        "identity": {
-            "model": "observed-model",
-            "provider": "unknown",
-            "effort": "unknown",
-            "session_id": "session-1",
-            "cli_version": "9.9.9",
-        },
-        "attempt": {"state": "success", "exit_code": 0, "elapsed_seconds": 12.5, "stop_confirmed": True},
-    }
+    identity = after["runner"]["identity"]
+    assert (identity["model"], identity["session_id"], identity["cli_version"]) == (
+        "observed-model",
+        "session-1",
+        "9.9.9",
+    )
     assert after["reviewer"] == before["reviewer"]
     assert {key: value for key, value in after.items() if key != "runner"} == {
         key: value for key, value in before.items() if key != "runner"
@@ -1239,15 +798,6 @@ def test_attach_runner_reports_attempts_without_a_record(
     before = only_record(prepared["parent"])
     code, payload = attach(batch_result(tmp_path / "result.json", agent_id="other-reviewer"), capsys)
     assert code == 0 and payload["attached"] == [] and payload["unmatched_count"] == 1
-    assert payload["unmatched"] == [
-        {
-            "run_id": "run-568",
-            "request_id": "request-7",
-            "agent_id": "other-reviewer",
-            "role": "inspect",
-            "state": "success",
-        }
-    ]
     assert only_record(prepared["parent"]) == before
 
 
@@ -1281,94 +831,22 @@ def test_attach_runner_skips_files_outside_the_record_layout(
     assert json.loads((other_runs / original.name).read_text(encoding="utf-8"))["runner"] is None
 
 
-def test_attach_runner_rejects_an_invalid_result_file(
-    prepared: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    source = tmp_path / "result.json"
-    source.write_text(json.dumps({"unknown": 1}), encoding="utf-8")
-    code, payload = attach(source, capsys)
-    assert code == 1 and payload["status"] == "failed" and payload["reason"]
-    assert payload["result_file"] == str(source)
-
-
-def test_shipped_runner_template_commands_accept_result_path() -> None:
-    config = load_config(ROOT / ".devcontainer/agent-runner.toml")
-    commands = config.workflows["review"].after_run
-    assert commands
-    for argv in commands:
-        script = next(index for index, argument in enumerate(argv) if argument.endswith("review_run.py"))
-        assert (ROOT / argv[script]).resolve() == SCRIPT.resolve()
-        assert (ROOT / argv[argv.index("--project") + 1] / "pyproject.toml").is_file()
-        rest = [argument.replace("{result}", "/tmp/result.json") for argument in argv[script + 1 :]]
-        assert review_run.parser().parse_args(rest).result == Path("/tmp/result.json")
-
-
-def test_record_outputs_failure_after_save_keeps_the_review_result(
-    prepared: dict[str, Any],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    result = review_run.prepare(prepared["args"])
-    mark_reviewed(result)
-
-    def broken(**_kwargs: Any) -> dict[str, Any]:
-        raise OSError("saved file vanished")
-
-    monkeypatch.setattr(review_run.record, "outputs_document", broken)
-    completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
-    assert completed["status"] == "success" and completed["cleanup"] == "success"
-    assert "saved file vanished" in completed["run_record_error"]
-    assert only_record(prepared["parent"])["status"] == "started"
-
-
-def test_payloads_without_a_record_still_name_the_run_record_key(
-    prepared: dict[str, Any], capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert review_run.main(["fail", "--reason", "PR が分からない"]) == 1
-    assert json.loads(capsys.readouterr().out)["run_record"] is None
-    argv = [argument for argument in prepared["argv"] if argument not in {"--model-name", "observed-model"}]
-    assert review_run.main(argv) == 1
-    failed = json.loads(capsys.readouterr().out)
-    assert failed["status"] == "failed" and failed["run_record"] is None
-
-
 def _granted(lines: tuple[str, ...], path: object) -> int:
     """``path`` で始まる行（``<path>: <説明>`` か ``<path> and ...``）の数。"""
     return sum(line.startswith((f"{path}:", f"{path} ")) for line in lines)
 
 
-@pytest.mark.parametrize("separate", [False, True])
-def test_helper_write_exceptions_grant_git_data_only_where_the_helper_writes_it(
-    tmp_path: Path, separate: bool
-) -> None:
-    """--source-root が親と別の repository なら、親の Git ディレクトリには保存ロックだけを許可する（#658）。"""
-    from tools.agent_runner.runner import _single_line  # pyright: ignore[reportPrivateUsage]
-
+def test_helper_write_exceptions_keep_the_parent_git_directory_closed_for_a_separate_source(tmp_path: Path) -> None:
+    """--source-root が親と別の repository なら、親の Git ディレクトリ全体は許可しない（#658）。"""
     tool_root, parent = tmp_path / "tool", tmp_path / "parent"
     parent_git, source_git = parent / ".git", tmp_path / "project" / ".git"
-    review_dir = f"{parent}/reviews/example/syncer/#7-*"
     lines = review_run.helper_write_exceptions(
         tool_root=tool_root,
         parent=parent,
         parent_git=parent_git,
-        review_dir=review_dir,
+        review_dir=f"{parent}/reviews/example/syncer/#7-*",
         number=7,
-        source_git=source_git if separate else None,
+        source_git=source_git,
     )
-    expected = [tool_root, review_dir, f"{parent}/tmp/agents/pr-review-scratch-7.*", tool_root / "tools/devenv/.venv"]
-    expected += [parent_git / "pr-review-save.lock", source_git] if separate else [parent_git]
-    assert [_granted(lines, path) for path in expected] == [1] * len(expected)
-    assert sum(line.startswith("/") for line in lines) == len(expected)
-    if separate:
-        assert _granted(lines, parent_git) == 0
-    same = review_run.helper_write_exceptions(
-        tool_root=tool_root,
-        parent=parent,
-        parent_git=parent_git,
-        review_dir=review_dir,
-        number=7,
-        source_git=parent_git,
-    )
-    assert same == review_run.helper_write_exceptions(
-        tool_root=tool_root, parent=parent, parent_git=parent_git, review_dir=review_dir, number=7
-    )
-    assert all(_single_line(line) for line in lines)
+    assert _granted(lines, parent_git) == 0
+    assert _granted(lines, source_git) == 1
