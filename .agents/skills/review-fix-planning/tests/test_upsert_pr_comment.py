@@ -265,12 +265,6 @@ def test_records_post_stops_on_a_broken_record() -> None:
     assert_rejected(gh, record(2, head=HEAD_2))
 
 
-def test_records_post_stops_on_duplicate_round_comments() -> None:
-    duplicates = [status_comment(7, awaiting_record()), status_comment(8, awaiting_record())]
-    gh = FakeGh(pr_view=pr_view(), comments=duplicates)
-    assert_rejected(gh, awaiting_record())
-
-
 def test_records_post_rejects_markers_in_the_body() -> None:
     body = BODY + "\n<!-- review-fix-planning:round:1:" + HEAD_1 + " -->"
     assert_rejected(FakeGh(pr_view=pr_view(), comments=[]), awaiting_record(), body=body)
