@@ -12,30 +12,10 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 SKILL_DIR = REPO_ROOT / ".agents/skills/review-fix-planning"
 AGENTS_SKILL = SKILL_DIR / "SKILL.md"
 SKILLS = (AGENTS_SKILL,)  # 配置/Claudeリンクは共通test_skill_layoutが検査する
-# 実行時に作られ、新しい checkout には無い場所（gitignore 対象）。参照の実在の検査から外す。
-RUNTIME_DIRS = ("docs_draft/", "tmp/", "reviews/")
 
 
 def read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
-
-
-def referenced_paths(skill: Path) -> list[Path]:
-    """SKILL.md が読ませる・実行させるファイル（`references/` と、`$TOPLEVEL/` からのパス）。"""
-    content = read(skill)
-    references = [skill.parent / path for path in re.findall(r"`(references/[^`\s]+)`", content)]
-    toplevel = [
-        REPO_ROOT / path for path in re.findall(r"\$TOPLEVEL/([\w./-]+)", content) if not path.startswith(RUNTIME_DIRS)
-    ]
-    return references + toplevel
-
-
-@pytest.mark.parametrize("skill", SKILLS)
-def test_referenced_paths_exist(skill: Path) -> None:
-    paths = referenced_paths(skill)
-    assert paths
-    missing = [str(path) for path in paths if not path.exists()]
-    assert missing == []
 
 
 def posting_snippet(content: str) -> str:

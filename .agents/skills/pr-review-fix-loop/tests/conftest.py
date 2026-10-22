@@ -476,7 +476,6 @@ class Kit:
     repository: str = REPOSITORY
     number: int = NUMBER
     branch: str = BRANCH
-    pr_url: str = PR_URL
     records: Any = RECORDS
 
     @staticmethod
@@ -498,10 +497,6 @@ class Kit:
         return round_record(round_, head, outcome, decisions, **extra)
 
     @staticmethod
-    def write_pair(review_dir: Path, model: str, head: str, base: str, **extra: Any) -> tuple[Path, Path]:
-        return write_pair(review_dir, model, head, base, **extra)
-
-    @staticmethod
     def finalize_result(path: Path, outcome: str, *, merged: bool, stop_reason: str | None = None) -> Path:
         return finalize_result(path, outcome, merged=merged, stop_reason=stop_reason)
 
@@ -511,16 +506,13 @@ def kit() -> Kit:
     return Kit()
 
 
-# 偽の herdr。受け取った引数を FAKE_HERDR_LOG に 1 行ずつ追記し、FAKE_HERDR_MODE（ok・fail・hang）に従って終わる。
+# 偽の herdr。受け取った引数を FAKE_HERDR_LOG に 1 行ずつ追記し、FAKE_HERDR_MODE（ok・hang）に従って終わる。
 # hang は自分で待つ 1 つのプロセスなので、subprocess.run の期限切れの kill で止まる
 HERDR_PROGRAM = r"""
 import json, os, sys, time
 with open(os.environ["FAKE_HERDR_LOG"], "a", encoding="utf-8") as stream:
     stream.write(json.dumps(sys.argv[1:]) + "\n")
 mode = os.environ.get("FAKE_HERDR_MODE", "ok")
-if mode == "fail":
-    sys.stderr.write("pane not found\n")
-    sys.exit(1)
 if mode == "hang":
     time.sleep(60)
 """
