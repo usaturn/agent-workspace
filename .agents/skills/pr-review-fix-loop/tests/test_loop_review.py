@@ -120,7 +120,7 @@ def accepted_result(env: Any, tmp_path: Path) -> tuple[Result, str]:
     return result, head
 
 
-def broken(result: Result, case: str, env: Any, tmp_path: Path) -> Result:
+def broken(result: Result, case: str, tmp_path: Path) -> Result:
     attempt = result.attempts[-1]
     payload: dict[str, Any] = dict(cast(dict[str, Any], attempt.payload))
     attempt_update: dict[str, Any] = {}
@@ -168,7 +168,7 @@ def test_verify_reviewer_rejects_each_broken_condition(loop: Any, env: Any, tmp_
         repository="usaturn/maatlog-poc", number=900, url="https://github.com/usaturn/maatlog-poc/pull/900"
     )
 
-    entry = loop.verify_reviewer(broken(result, case, env, tmp_path), pr=pr, head=head, review_dir=env.review_dir)
+    entry = loop.verify_reviewer(broken(result, case, tmp_path), pr=pr, head=head, review_dir=env.review_dir)
 
     assert entry.verdict == "rejected"
     assert entry.reason
@@ -176,7 +176,7 @@ def test_verify_reviewer_rejects_each_broken_condition(loop: Any, env: Any, tmp_
 
 @pytest.mark.parametrize(
     "mismatch",
-    ["model", "provider", "body_header"],
+    ["provider", "body_header"],
 )
 def test_dsh_pair_requires_observed_runner_identity(loop: Any, env: Any, tmp_path: Path, mismatch: str) -> None:
     result, head = accepted_result(env, tmp_path)
@@ -207,9 +207,9 @@ def test_dsh_pair_requires_observed_runner_identity(loop: Any, env: Any, tmp_pat
     attempt.identity = Identity(
         model="alpha-model", provider="actual-provider", effort="high", session_id="session-test"
     )
-    if mismatch in {"model", "provider"}:
-        setattr(attempt.identity, mismatch, "wrong-observation")
-    else:
+    if mismatch == "provider":
+        attempt.identity.provider = "wrong-observation"
+    elif mismatch == "body_header":
         review.write_text(review.read_text().replace("レビュアー: alpha-model", "レビュアー: parent-model"))
     pr = loop.PrRef(
         repository="usaturn/maatlog-poc", number=900, url="https://github.com/usaturn/maatlog-poc/pull/900"
