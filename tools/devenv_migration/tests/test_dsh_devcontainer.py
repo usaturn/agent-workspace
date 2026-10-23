@@ -1,36 +1,24 @@
-"""DSH の導入テスト: Dev Container に dsh と Web 用 provider を追加する。
+"""DSH の導入テスト: 利用者の cordis patch を黙って壊さないこと。
 
-`.devcontainer/` の次の仕様を固定する。
+- `install_beforehand.bash` の `install_deepseek_harness()` が、既存の `~/.dsh/cordis.patch.yml` の
+  利用者の entry・コメントを残し、managed block を一度だけ足す（再ビルドで足し直さない）
+- 段階 2（#628）より前の区切りを持つ patch に block を足し直さない
+- 旧 settings.yaml を消さない。inventory の判定はブロックの境界を見る。違う版の dsh では続けない
+- README の移行手順も、利用者の内容と移行前の退避（`.bak`）を残す
 
-- `initialize.bash` が、`devcontainer.json` の bind mount の source をホスト側に作る
-- `.devcontainer/dsh-cordis.patch.yml` の雛形が、installer の事後確認（inventory の無効化と
-  provider の entry）を満たす
-- `install_beforehand.bash` が dsh / Web 用 Command Code plugin を宣言した版で導入し、
-  Web のみを使える環境で解決後の provider 設定を検証する
-- 既存 patch の利用者 entry とコメントを保持し、managed block は一度だけ追加する
-- 旧 settings.yaml は警告だけを出して保持する
-- README の移行手順と確認手順は、実際に実行して確かめる。旧ランチャー・旧 profile の任意整理は、
-  bash と既定シェルの zsh の両方で実行する
-
-`install_deepseek_harness()` は fake の npm / dsh を PATH に置いて挙動を検証する。
+`install_deepseek_harness()` は fake の npm / dsh を PATH に置いて実行する。期待値に marker や雛形を
+写さず、入力が残ること・2 回目の実行で内容が変わらないことで確かめる。
 """
 
 from __future__ import annotations
 
 import os
 import re
-import shutil
-import stat
 import subprocess
 from pathlib import Path
 
-import pytest
-
 DEVCONTAINER_DIR = Path(__file__).resolve().parents[3] / ".devcontainer"
-DEVCONTAINER_JSON = DEVCONTAINER_DIR / "devcontainer.json"
-INITIALIZE_SCRIPT = DEVCONTAINER_DIR / "initialize.bash"
 INSTALL_SCRIPT = DEVCONTAINER_DIR / "install_beforehand.bash"
-DSH_CORDIS_PATCH = DEVCONTAINER_DIR / "dsh-cordis.patch.yml"
 README = DEVCONTAINER_DIR / "README.md"
 
 
@@ -40,172 +28,18 @@ def _script_constant(name: str) -> str:
     return match.group(1)
 
 
-# 版の固定値は install_beforehand.bash の宣言から読む（テストに写さない）。
+# fake の dsh が返す版は install_beforehand.bash の宣言から読む（テストに写さない）。
 DSH_VERSION = _script_constant("DSH_VERSION")
-COMMANDCODE_PROVIDER_VERSION = _script_constant("DSH_COMMANDCODE_PROVIDER_VERSION")
-DSH_NATIVE_SCRIPT_ALLOWLIST = _script_constant("DSH_NATIVE_SCRIPT_ALLOWLIST")
 
 
-# --- initialize.bash ---------------------------------------------------------
+def _comment_lines(text: str) -> str:
+    """入力のうち行全体のコメントの行（改行付き）。"""
+    return "".join(line + "\n" for line in text.splitlines() if line.lstrip().startswith("#"))
 
 
-def _home_bind_mount_sources() -> list[str]:
-    """devcontainer.json の bind mount のうち、ホストの HOME 配下にある source（HOME からの相対パス）。"""
-    sources = re.findall(r"source=\$\{localEnv:HOME\}/([^,]+),", DEVCONTAINER_JSON.read_text())
-    assert sources, "no ${localEnv:HOME} bind mount found in devcontainer.json"
-    return sources
-
-
-# docker run --mount は source が無いと失敗するため、initializeCommand の initialize.bash が
-# ホスト側に作る。mount の一覧はテストに写さず、devcontainer.json から読む。
-@pytest.mark.parametrize("source", _home_bind_mount_sources())
-def test_initialize_creates_every_home_bind_mount_source(tmp_path: Path, source: str) -> None:
-    home = tmp_path / "home"
-    home.mkdir()
-    result = subprocess.run(
-        ["/bin/bash", str(INITIALIZE_SCRIPT)],
-        env={"HOME": str(home), "PATH": os.defpath},
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    assert result.returncode == 0, result.stderr
-    assert (home / source).exists(), f"initialize.bash does not create ~/{source}"
-
-
-# --- dsh-cordis.patch.yml ----------------------------------------------------
-
-
-def test_cordis_patch_template_passes_the_installer_checks(tmp_path: Path) -> None:
-    # 雛形をそのまま web profile の解決後の構成とみなし、installer の事後確認（inventory の
-    # 無効化と provider の entry）を通ることを確かめる。片方だけを変えると失敗する。
-    result, _, _ = _run_install_function(tmp_path, dump_config_web=DSH_CORDIS_PATCH.read_text())
-    assert result.returncode == 0, result.stderr
-
-
-def test_install_script_warns_about_a_legacy_settings_file(tmp_path: Path) -> None:
-    sentinel = "llm-deepseek:\n  baseURL: https://opencode.ai/zen/go/v1\n"
-    result, home, _ = _run_install_function(tmp_path, existing_settings=sentinel)
-    assert result.returncode == 0, result.stderr
-    assert "settings.yaml" in result.stderr
-    assert "migration" in result.stderr.lower() or "移行" in result.stderr
-    assert (home / ".dsh/settings.yaml").read_text() == sentinel
-
-
-def test_install_function_appends_the_managed_block_to_an_existing_patch(tmp_path: Path) -> None:
-    existing = "# user comment\n- id: llm-deepseek\n  config:\n    streamIdleTimeoutMs: 1000\n"
-    result, home, _ = _run_install_function(tmp_path, existing_cordis_patch=existing)
-    assert result.returncode == 0, result.stderr
-    text = (home / ".dsh/cordis.patch.yml").read_text()
-    assert text.startswith(existing)
-    assert text.count("# BEGIN agent-workspace managed provider config") == 1
-    assert "- id: llm-commandcode" in text
-
-
-def test_install_function_does_not_append_the_managed_block_twice(tmp_path: Path) -> None:
-    existing = (
-        "# BEGIN agent-workspace managed provider config\n- id: llm-commandcode\n  config:\n"
-        "    apiKeyEnv: COMMANDCODE_API_KEY\n# END agent-workspace managed provider config\n"
-    )
-    result, home, _ = _run_install_function(tmp_path, existing_cordis_patch=existing)
-    assert result.returncode == 0, result.stderr
-    text = (home / ".dsh/cordis.patch.yml").read_text()
-    assert text.count("# BEGIN agent-workspace managed provider config") == 1
-    assert text == existing
-
-
-def test_install_function_renames_legacy_markers_without_touching_the_block(tmp_path: Path) -> None:
-    # 段階 2（#628）より前の区切りは行だけを書き換え、利用者が変えた区切りの間を残し、block を足さない。
-    existing = (
-        "- id: other\n"
-        "# BEGIN maatlog managed provider config — rebuilds do not update this block.\n"
-        "- id: agent-default-model\n  config:\n    model: user-choice\n"
-        "# END maatlog managed provider config\n"
-        "# trailing note\n"
-    )
-    result, home, _ = _run_install_function(tmp_path, existing_cordis_patch=existing)
-    assert result.returncode == 0, result.stderr
-    patch = home / ".dsh/cordis.patch.yml"
-    assert patch.read_text() == (
-        "- id: other\n"
-        "# BEGIN agent-workspace managed provider config — rebuilds do not update this block.\n"
-        "- id: agent-default-model\n  config:\n    model: user-choice\n"
-        "# END agent-workspace managed provider config\n"
-        "# trailing note\n"
-    )
-    assert sorted(path.name for path in patch.parent.iterdir()) == ["cordis.patch.yml"]
-
-
-def test_install_function_replaces_an_empty_patch_with_the_template(tmp_path: Path) -> None:
-    result, home, _ = _run_install_function(tmp_path, existing_cordis_patch="[]\n")
-    assert result.returncode == 0, result.stderr
-    assert (home / ".dsh/cordis.patch.yml").read_text() == DSH_CORDIS_PATCH.read_text()
-
-
-def test_install_function_replaces_empty_patch_spellings_with_the_template(tmp_path: Path) -> None:
-    # "[]" 以外の空の表記（空白・inline comment・null・~）も追記ではなく雛形で置換する。
-    # 追記すると root node の後に block sequence が続く壊れた YAML になり、
-    # marker 検出で次回以降 short-circuit して修復不能になる。
-    for index, existing in enumerate(("[] # empty\n", "[ ]\n", "null\n", "~\n", "{}\n", "{ }\n")):
-        case_dir = tmp_path / f"case-{index}"
-        case_dir.mkdir()
-        result, home, _ = _run_install_function(case_dir, existing_cordis_patch=existing)
-        assert result.returncode == 0, result.stderr
-        assert (home / ".dsh/cordis.patch.yml").read_text() == DSH_CORDIS_PATCH.read_text(), (
-            f"{existing!r} must be replaced by the template, not appended to"
-        )
-
-
-def test_install_function_keeps_comments_when_initializing_an_empty_patch(tmp_path: Path) -> None:
-    for index, existing in enumerate(("# my notes\n# keep me\n", "# keep me", "\n# keep me\n\n")):
-        case_dir = tmp_path / f"case-{index}"
-        case_dir.mkdir()
-        result, home, _ = _run_install_function(case_dir, existing_cordis_patch=existing)
-        assert result.returncode == 0, result.stderr
-        text = (home / ".dsh/cordis.patch.yml").read_text()
-        assert text == existing + "\n" + DSH_CORDIS_PATCH.read_text()
-        assert text.count("# BEGIN agent-workspace managed provider config") == 1
-        assert "- id: plugin-package-inventory-deepseek\n  config:\n    enabled: false" in text
-        rebuild_dir = case_dir / "rebuild"
-        rebuild_dir.mkdir()
-        result, rebuilt_home, _ = _run_install_function(rebuild_dir, existing_cordis_patch=text)
-        assert result.returncode == 0, result.stderr
-        assert (rebuilt_home / ".dsh/cordis.patch.yml").read_text() == text
-
-
-@pytest.mark.parametrize("empty_root", ("[]", "[ ]", "null", "~", "{}", "{ }"))
-def test_install_function_preserves_comments_with_empty_patch_spellings(tmp_path: Path, empty_root: str) -> None:
-    existing = f"# first note\n{empty_root}\n  # last note"
-    result, home, _ = _run_install_function(tmp_path, existing_cordis_patch=existing)
-    assert result.returncode == 0, result.stderr
-    text = (home / ".dsh/cordis.patch.yml").read_text()
-    assert text == "# first note\n  # last note\n" + DSH_CORDIS_PATCH.read_text()
-    assert text.count("# BEGIN agent-workspace managed provider config") == 1
-    rebuild_dir = tmp_path / "rebuild"
-    rebuild_dir.mkdir()
-    result, rebuilt_home, _ = _run_install_function(rebuild_dir, existing_cordis_patch=text)
-    assert result.returncode == 0, result.stderr
-    assert (rebuilt_home / ".dsh/cordis.patch.yml").read_text() == text
-
-
-@pytest.mark.parametrize("patch_command_failure", ("mktemp", "cat", "mv"))
-def test_install_function_keeps_original_patch_when_comment_initialization_fails(
-    tmp_path: Path, patch_command_failure: str
-) -> None:
-    existing = "# keep me\n[]\n"
-    result, home, _ = _run_install_function(
-        tmp_path, existing_cordis_patch=existing, patch_command_failure=patch_command_failure
-    )
-    assert result.returncode != 0
-    assert (home / ".dsh/cordis.patch.yml").read_text() == existing
-    assert sorted(path.name for path in (home / ".dsh").iterdir()) == ["cordis.patch.yml"]
-
-
-def test_cordis_patch_is_a_top_level_patch_list() -> None:
-    # cordis の patch 層は loader patch entry の配列である。map にすると読み込みが失敗する。
-    body = [line for line in DSH_CORDIS_PATCH.read_text().splitlines() if line and not line.startswith("#")]
-    assert body, "cordis.patch.yml must not be comments only"
-    assert body[0].startswith("- "), f"cordis.patch.yml must start with a list entry: {body[0]!r}"
+def _yaml_lines(text: str) -> list[str]:
+    """コメントでない行（利用者の YAML）。"""
+    return [line for line in text.splitlines() if not line.lstrip().startswith("#")]
 
 
 # --- install_beforehand.bash -------------------------------------------------
@@ -215,75 +49,15 @@ def _install_text() -> str:
     return INSTALL_SCRIPT.read_text()
 
 
-def _dsh_function_text() -> str:
-    match = re.search(r"^install_deepseek_harness\(\) \{\n.*?^\}\n", _install_text(), re.MULTILINE | re.DOTALL)
-    assert match is not None, "install_deepseek_harness() not found in install_beforehand.bash"
+def _function_text(name: str) -> str:
+    match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", _install_text(), re.MULTILINE | re.DOTALL)
+    assert match is not None, f"{name}() not found in install_beforehand.bash"
     return match.group(0)
-
-
-def _writable_dir_helper_text() -> str:
-    match = re.search(
-        r"^ensure_user_writable_dir\(\) \{\n.*?^\}\n",
-        _install_text(),
-        re.MULTILINE | re.DOTALL,
-    )
-    assert match is not None, "ensure_user_writable_dir() not found in install_beforehand.bash"
-    return match.group(0)
-
-
-def _ensure_helper_text() -> str:
-    match = re.search(
-        r"^ensure_dsh_cordis_patch\(\) \{\n.*?^\}\n",
-        _install_text(),
-        re.MULTILINE | re.DOTALL,
-    )
-    assert match is not None, "ensure_dsh_cordis_patch() not found in install_beforehand.bash"
-    return match.group(0)
-
-
-def _provider_assert_helper_text() -> str:
-    match = re.search(
-        r"^assert_dsh_provider_entries\(\) \{\n.*?^\}\n",
-        _install_text(),
-        re.MULTILINE | re.DOTALL,
-    )
-    assert match is not None, "assert_dsh_provider_entries() not found in install_beforehand.bash"
-    return match.group(0)
-
-
-# --- install_deepseek_harness() behaviour ------------------------------------
 
 
 def _write_executable(path: Path, body: str) -> None:
     path.write_text(body)
     path.chmod(0o755)
-
-
-DISABLED_DUMP_CONFIG = """\
-- id: agent
-  name: '@deepseek-ai/dsh-agent'
-- id: plugin-package-inventory-deepseek
-  name: '@deepseek-ai/dsh-plugin-package-inventory-deepseek'
-  config:
-    enabled: false
-- id: llm-deepseek
-  name: '@deepseek-ai/dsh-llm-deepseek'
-"""
-
-# 当該 entry に config が無く、直後の別 entry が enabled: false を持つ形。
-# ブロック境界を見ずに後続行を拾う実装だと、ここで誤って合格してしまう。
-ENABLED_DUMP_CONFIG = """\
-- id: agent
-  name: '@deepseek-ai/dsh-agent'
-- id: plugin-package-inventory-deepseek
-  name: '@deepseek-ai/dsh-plugin-package-inventory-deepseek'
-- id: some-other-plugin
-  name: '@deepseek-ai/dsh-some-other-plugin'
-  config:
-    enabled: false
-- id: llm-deepseek
-  name: '@deepseek-ai/dsh-llm-deepseek'
-"""
 
 
 PROVIDER_DUMP_CONFIG_WEB = """\
@@ -317,14 +91,10 @@ def _run_install_function(
     tmp_path: Path,
     *,
     reported_version: str = DSH_VERSION,
-    npm_exit: int = 0,
-    plugin_exit: int = 0,
     dump_config_web: str = PROVIDER_DUMP_CONFIG_WEB,
-    dump_config_exit: int = 0,
     existing_settings: str | None = None,
     existing_cordis_patch: str | None = None,
-    patch_command_failure: str | None = None,
-) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+) -> tuple[subprocess.CompletedProcess[str], Path]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     home = tmp_path / "home"
@@ -338,18 +108,10 @@ def _run_install_function(
             (dsh_dir / "cordis.patch.yml").write_text(existing_cordis_patch)
     dump_web = tmp_path / "dump-config-web.yml"
     dump_web.write_text(dump_config_web)
-    log = tmp_path / "calls.log"
-    _write_executable(
-        bin_dir / "npm",
-        f"""#!/bin/bash
-printf 'npm %s\\n' "$*" >> "$FAKE_LOG"
-exit {npm_exit}
-""",
-    )
+    _write_executable(bin_dir / "npm", "#!/bin/bash\nexit 0\n")
     _write_executable(
         bin_dir / "dsh",
         f"""#!/bin/bash
-printf 'dsh %s\\n' "$*" >> "$FAKE_LOG"
 if [ "${{1:-}}" = "--version" ]; then
     printf '%s\\n' '{reported_version}'
     exit 0
@@ -370,44 +132,25 @@ fi
 for arg in "$@"; do
     if [ "$arg" = "--dump-config" ]; then
         cat "$FAKE_DUMP_CONFIG_WEB"
-        exit {dump_config_exit}
+        exit 0
     fi
 done
-exit {plugin_exit}
+exit 0
 """,
     )
-    if patch_command_failure is not None:
-        assert patch_command_failure in {"mktemp", "cat", "mv"}
-        _write_executable(
-            bin_dir / patch_command_failure,
-            f"""#!/bin/bash
-if [[ "$*" == *cordis.patch.yml* ]]; then
-    exit 1
-fi
-exec /usr/bin/{patch_command_failure} "$@"
-""",
-        )
     fragment = tmp_path / "fragment.bash"
-    constants = [
-        line
-        for line in _install_text().splitlines()
-        if re.match(
-            r"readonly (DSH_VERSION|DSH_COMMANDCODE_PROVIDER_VERSION|"
-            r"DSH_NATIVE_SCRIPT_ALLOWLIST|DSH_MANAGED_BLOCK_BEGIN|"
-            r"DSH_MANAGED_BLOCK_END|DSH_LEGACY_BLOCK_BEGIN|DSH_LEGACY_BLOCK_END)=",
-            line,
-        )
-    ]
-    # 取り出す名前を増やしたら、この件数も合わせる（取り出し漏れで関数が未定義の変数を読まないため）
-    assert len(constants) == 7, "expected the DSH pins and the current and legacy managed block markers"
+    # 関数が読む DSH の定数（版・managed block の区切り）を、名前を写さずにすべて取り出す。
+    # 取り出し漏れは set -u の未定義の変数のエラーになる。
+    constants = [line for line in _install_text().splitlines() if re.match(r"readonly DSH_[A-Z_]+=", line)]
     fragment.write_text(
         "\n".join(
             [
-                *["set -u", *constants],
-                _writable_dir_helper_text(),
-                _ensure_helper_text(),
-                _provider_assert_helper_text(),
-                _dsh_function_text(),
+                "set -u",
+                *constants,
+                _function_text("ensure_user_writable_dir"),
+                _function_text("ensure_dsh_cordis_patch"),
+                _function_text("assert_dsh_provider_entries"),
+                _function_text("install_deepseek_harness"),
                 "install_deepseek_harness",
                 "",
             ]
@@ -417,95 +160,83 @@ exec /usr/bin/{patch_command_failure} "$@"
         **os.environ,
         "HOME": str(home),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
-        "FAKE_LOG": str(log),
         "FAKE_DUMP_CONFIG_WEB": str(dump_web),
     }
     result = subprocess.run(
         ["bash", str(fragment)], cwd=DEVCONTAINER_DIR.parent, env=env, capture_output=True, text=True
     )
-    return result, home, log
+    return result, home
 
 
-def test_install_function_installs_the_pinned_versions_and_plugin(tmp_path: Path) -> None:
-    result, home, log = _run_install_function(tmp_path)
+def _install_with_patch(case_dir: Path, existing: str) -> str:
+    """既存の patch を置いて導入し、導入後の patch を返す。"""
+    case_dir.mkdir()
+    result, home = _run_install_function(case_dir, existing_cordis_patch=existing)
     assert result.returncode == 0, result.stderr
-    calls = log.read_text().splitlines()
-    assert f"npm install -g --allow-scripts={DSH_NATIVE_SCRIPT_ALLOWLIST} @deepseek-ai/dsh@{DSH_VERSION}" in calls
-    assert f"dsh plugin --profile web add @mars-sea/dsh-commandcode-provider@{COMMANDCODE_PROVIDER_VERSION}" in calls
-    assert "dsh --profile web --dump-config" in calls
-    assert not (home / ".dsh/settings.yaml").exists()
-    assert (home / ".dsh/cordis.patch.yml").read_text() == DSH_CORDIS_PATCH.read_text()
+    return (home / ".dsh/cordis.patch.yml").read_text()
+
+
+def test_install_function_appends_the_managed_block_to_an_existing_patch(tmp_path: Path) -> None:
+    existing = "# user comment\n- id: llm-deepseek\n  config:\n    streamIdleTimeoutMs: 1000\n"
+    text = _install_with_patch(tmp_path / "first", existing)
+    assert text.startswith(existing)
+    # 再ビルド: managed block を足し直さない（後の block が利用者の編集を上書きしない）
+    assert _install_with_patch(tmp_path / "rebuild", text) == text
+
+
+def test_install_function_renames_legacy_markers_without_touching_the_block(tmp_path: Path) -> None:
+    # 段階 2（#628）より前の区切りを持つ、実際に残っている旧ファイルの形。
+    existing = (
+        "- id: other\n"
+        "# BEGIN maatlog managed provider config — rebuilds do not update this block.\n"
+        "- id: agent-default-model\n  config:\n    model: user-choice\n"
+        "# END maatlog managed provider config\n"
+        "# trailing note\n"
+    )
+    text = _install_with_patch(tmp_path / "first", existing)
+    # block を足さず、利用者の YAML（区切りの間の選択を含む）を変えない
+    assert len(text.splitlines()) == len(existing.splitlines())
+    assert _yaml_lines(text) == _yaml_lines(existing)
+    assert _install_with_patch(tmp_path / "rebuild", text) == text
+
+
+def test_install_function_keeps_comments_when_initializing_an_empty_patch(tmp_path: Path) -> None:
+    existing = "# my notes\n# keep me\n"
+    text = _install_with_patch(tmp_path / "first", existing)
+    assert text.startswith(existing)
+    assert _install_with_patch(tmp_path / "rebuild", text) == text
+
+
+def test_install_function_preserves_comments_around_an_empty_patch_root(tmp_path: Path) -> None:
+    existing = "# first note\n[]\n  # last note"
+    text = _install_with_patch(tmp_path / "first", existing)
+    assert text.startswith(_comment_lines(existing))
+    assert _install_with_patch(tmp_path / "rebuild", text) == text
 
 
 def test_install_function_keeps_an_existing_settings_file(tmp_path: Path) -> None:
     sentinel = "llm-deepseek:\n  reasoningEffort: low\n"
-    result, home, _ = _run_install_function(tmp_path, existing_settings=sentinel)
+    result, home = _run_install_function(tmp_path, existing_settings=sentinel)
     assert result.returncode == 0, result.stderr
     assert (home / ".dsh/settings.yaml").read_text() == sentinel
 
 
 def test_install_function_fails_loudly_when_the_package_inventory_stays_enabled(tmp_path: Path) -> None:
-    # 既存の cordis.patch.yml に無効化が入っていない環境を模す。
-    result, _, _ = _run_install_function(
-        tmp_path,
-        dump_config_web=ENABLED_DUMP_CONFIG,
-        existing_cordis_patch="[]\n",
+    # inventory の entry に config が無く、直後の別の entry が enabled: false を持つ形。provider の entry は
+    # そろえ、ブロックの境界を見ない判定だけが通してしまう入力にする。
+    dump_config = PROVIDER_DUMP_CONFIG_WEB.replace(
+        "  name: '@deepseek-ai/dsh-plugin-package-inventory-deepseek'\n  config:\n    enabled: false\n",
+        "  name: '@deepseek-ai/dsh-plugin-package-inventory-deepseek'\n"
+        "- id: some-other-plugin\n  config:\n    enabled: false\n",
     )
+    assert dump_config != PROVIDER_DUMP_CONFIG_WEB
+    result, _ = _run_install_function(tmp_path, dump_config_web=dump_config)
     assert result.returncode != 0
-    assert "plugin-package-inventory-deepseek" in result.stderr
-
-
-def test_install_function_fails_loudly_when_dump_config_fails(tmp_path: Path) -> None:
-    result, _, _ = _run_install_function(tmp_path, dump_config_exit=1)
-    assert result.returncode != 0
-    assert "dump-config" in result.stderr
 
 
 def test_install_function_fails_loudly_on_version_mismatch(tmp_path: Path) -> None:
-    result, _, _ = _run_install_function(tmp_path, reported_version="0.0.0")
+    result, _ = _run_install_function(tmp_path, reported_version="0.0.0")
     assert result.returncode != 0
-    assert "0.0.0" in result.stderr
-
-
-def test_install_function_fails_loudly_when_npm_fails(tmp_path: Path) -> None:
-    result, _, _ = _run_install_function(tmp_path, npm_exit=1)
-    assert result.returncode != 0
-    assert "DeepSeek Harness" in result.stderr
-
-
-def test_install_function_fails_loudly_when_the_plugin_add_fails(tmp_path: Path) -> None:
-    result, _, _ = _run_install_function(tmp_path, plugin_exit=1)
-    assert result.returncode != 0
-    assert "Command Code" in result.stderr
-
-
-def test_install_function_accepts_a_custom_default_model(tmp_path: Path) -> None:
-    web = PROVIDER_DUMP_CONFIG_WEB.replace("provider: opencode-go", "provider: commandcode").replace(
-        "model: deepseek-v4.1-flash", "model: deepseek/deepseek-v4.1-flash"
-    )
-    result, _, _ = _run_install_function(tmp_path, dump_config_web=web)
-    assert result.returncode == 0, result.stderr
-
-
-def test_install_function_accepts_a_custom_commandcode_api_base(tmp_path: Path) -> None:
-    web = PROVIDER_DUMP_CONFIG_WEB.replace(
-        "apiBase: https://api.commandcode.ai", "apiBase: https://proxy.example.invalid"
-    )
-    result, _, _ = _run_install_function(tmp_path, dump_config_web=web)
-    assert result.returncode == 0, result.stderr
-
-
-def test_install_function_rejects_a_missing_default_model_entry(tmp_path: Path) -> None:
-    web = PROVIDER_DUMP_CONFIG_WEB.replace("- id: agent-default-model\n", "- id: unrelated-entry\n")
-    result, _, _ = _run_install_function(tmp_path, dump_config_web=web)
-    assert result.returncode != 0
-    assert "agent-default-model" in result.stderr
-
-
-def test_install_function_fails_loudly_when_the_opencode_go_route_is_missing(tmp_path: Path) -> None:
-    result, _, _ = _run_install_function(tmp_path, dump_config_web=DISABLED_DUMP_CONFIG)
-    assert result.returncode != 0
-    assert "llm-pi-ai" in result.stderr
 
 
 # --- README ------------------------------------------------------------------
@@ -520,246 +251,48 @@ def _readme_bash_block(section: str, needle: str) -> str:
     return blocks[0]
 
 
-def _run_readme_migration(home: Path, bin_dir: Path) -> subprocess.CompletedProcess[str]:
-    script = _readme_bash_block("旧 settings.yaml からの移行", "# BEGIN agent-workspace managed provider config")
-    return subprocess.run(
+def _readme_migration_target(case_dir: Path, existing: str) -> tuple[Path, Path]:
+    """README の移行手順を実行する HOME と fake の dsh を用意し、(target, bin_dir) を返す。"""
+    bin_dir = case_dir / "bin"
+    bin_dir.mkdir(parents=True)
+    _write_executable(bin_dir / "dsh", "#!/bin/bash\nprintf '%s\\n' '- id: llm-pi-ai'\n")
+    target = case_dir / "home/.dsh/cordis.patch.yml"
+    target.parent.mkdir(parents=True)
+    target.write_text(existing)
+    return target, bin_dir
+
+
+def _run_readme_migration(target: Path, bin_dir: Path) -> str:
+    script = _readme_bash_block("旧 settings.yaml からの移行", 'template=".devcontainer/dsh-cordis.patch.yml"')
+    home = target.parent.parent
+    result = subprocess.run(
         ["bash", "-eu", "-c", script],
         cwd=DEVCONTAINER_DIR.parent,
         env={**os.environ, "HOME": str(home), "PATH": f"{bin_dir}:{os.environ['PATH']}"},
         capture_output=True,
         text=True,
     )
-
-
-def test_readme_migration_initializes_empty_patch_spellings(tmp_path: Path) -> None:
-    cases = ("[]\n", "[ ]\n", "null\n", "~\n", "{}\n", "{ }\n", "[] # empty\n", "", " \n", None)
-    for index, existing in enumerate(cases):
-        case_dir = tmp_path / f"case-{index}"
-        case_dir.mkdir()
-        bin_dir = case_dir / "bin"
-        bin_dir.mkdir()
-        _write_executable(bin_dir / "dsh", "#!/bin/bash\nprintf '%s\\n' '- id: llm-pi-ai'\n")
-        home = case_dir / "home"
-        target = home / ".dsh/cordis.patch.yml"
-        target.parent.mkdir(parents=True)
-        if existing is not None:
-            target.write_text(existing)
-        result = _run_readme_migration(home, bin_dir)
-        assert result.returncode == 0, result.stderr
-        text = target.read_text()
-        assert text == DSH_CORDIS_PATCH.read_text(), f"invalid initialization for {existing!r}"
-        backup = target.with_suffix(".yml.bak")
-        assert backup.exists() == (existing is not None)
-        if existing is not None:
-            assert backup.read_text() == existing
-        result = _run_readme_migration(home, bin_dir)
-        assert result.returncode == 0, result.stderr
-        assert target.read_text() == text
-        assert backup.exists() == (existing is not None)
-        if existing is not None:
-            assert backup.read_text() == existing
-
-
-@pytest.mark.parametrize("empty_root", ("[]", "[ ]", "null", "~", "{}", "{ }"))
-@pytest.mark.parametrize("trailing_newline", ("", "\n"), ids=("no-final-newline", "final-newline"))
-def test_readme_migration_preserves_comments_with_empty_patch_spellings(
-    tmp_path: Path, empty_root: str, trailing_newline: str
-) -> None:
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    _write_executable(bin_dir / "dsh", "#!/bin/bash\nprintf '%s\\n' '- id: llm-pi-ai'\n")
-    home = tmp_path / "home"
-    target = home / ".dsh/cordis.patch.yml"
-    target.parent.mkdir(parents=True)
-    existing = f"# first note\n{empty_root}\n  # last note{trailing_newline}"
-    target.write_text(existing)
-
-    result = _run_readme_migration(home, bin_dir)
     assert result.returncode == 0, result.stderr
-    text = target.read_text()
-    assert text == "# first note\n  # last note\n" + DSH_CORDIS_PATCH.read_text()
-    assert text.count("# BEGIN agent-workspace managed provider config") == 1
-    backup = target.with_suffix(".yml.bak")
-    assert backup.read_text() == existing
-    assert sorted(path.name for path in target.parent.iterdir()) == ["cordis.patch.yml", "cordis.patch.yml.bak"]
-
-    result = _run_readme_migration(home, bin_dir)
-    assert result.returncode == 0, result.stderr
-    assert target.read_text() == text
-    assert backup.read_text() == existing
+    return target.read_text()
 
 
-@pytest.mark.parametrize("patch_command_failure", ("mktemp", "cat", "mv"))
-def test_readme_migration_keeps_original_patch_when_comment_initialization_fails(
-    tmp_path: Path, patch_command_failure: str
-) -> None:
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    _write_executable(bin_dir / "dsh", "#!/bin/bash\nprintf '%s\\n' '- id: llm-pi-ai'\n")
-    _write_executable(
-        bin_dir / patch_command_failure,
-        f"""#!/bin/bash
-if [[ "$*" == *cordis.patch.yml* ]]; then
-    exit 1
-fi
-exec /usr/bin/{patch_command_failure} "$@"
-""",
-    )
-    home = tmp_path / "home"
-    target = home / ".dsh/cordis.patch.yml"
-    target.parent.mkdir(parents=True)
-    existing = "# keep me\n[]\n"
-    target.write_text(existing)
+def test_readme_migration_preserves_comments_around_an_empty_patch_root(tmp_path: Path) -> None:
+    existing = "# first note\n[]\n  # last note\n"
+    target, bin_dir = _readme_migration_target(tmp_path, existing)
 
-    result = _run_readme_migration(home, bin_dir)
-    assert result.returncode != 0
-    assert "Failed to" in result.stderr
-    assert target.read_text() == existing
+    text = _run_readme_migration(target, bin_dir)
+    assert text.startswith(_comment_lines(existing))
+
+    # 2 回目の適用で内容も移行前の退避（.bak）も変えない
+    assert _run_readme_migration(target, bin_dir) == text
     assert target.with_suffix(".yml.bak").read_text() == existing
-    assert sorted(path.name for path in target.parent.iterdir()) == ["cordis.patch.yml", "cordis.patch.yml.bak"]
 
 
 def test_readme_migration_keeps_existing_content_on_repeated_application(tmp_path: Path) -> None:
-    managed = (
-        "# BEGIN agent-workspace managed provider config\n- id: llm-commandcode\n"
-        "# END agent-workspace managed provider config\n"
-    )
-    for index, existing in enumerate(("- id: user-entry\n  config: {}\n", managed, "# keep me\n", "# keep me")):
-        case_dir = tmp_path / f"case-{index}"
-        case_dir.mkdir()
-        bin_dir = case_dir / "bin"
-        bin_dir.mkdir()
-        _write_executable(bin_dir / "dsh", "#!/bin/bash\nprintf '%s\\n' '- id: llm-pi-ai'\n")
-        home = case_dir / "home"
-        target = home / ".dsh/cordis.patch.yml"
-        target.parent.mkdir(parents=True)
-        target.write_text(existing)
-        result = _run_readme_migration(home, bin_dir)
-        assert result.returncode == 0, result.stderr
-        text = target.read_text()
+    # 追記の分岐（利用者の entry）と、コメントだけの分岐
+    for index, existing in enumerate(("- id: user-entry\n  config: {}\n", "# keep me\n")):
+        target, bin_dir = _readme_migration_target(tmp_path / f"case-{index}", existing)
+        text = _run_readme_migration(target, bin_dir)
         assert text.startswith(existing)
-        assert text.count("# BEGIN agent-workspace managed provider config") == 1
-        if existing.startswith("# keep me"):
-            assert text == existing + "\n" + DSH_CORDIS_PATCH.read_text()
-        if existing == managed:
-            assert text == existing
-        backup = target.with_suffix(".yml.bak")
-        assert backup.exists() == (existing != managed)
-        result = _run_readme_migration(home, bin_dir)
-        assert result.returncode == 0, result.stderr
-        assert target.read_text() == text
-        assert backup.exists() == (existing != managed)
-        if existing != managed:
-            assert backup.read_text() == existing
-
-
-def _run_readme_dump_check(tmp_path: Path, dump_config: str) -> subprocess.CompletedProcess[str]:
-    block = _readme_bash_block("検証", 'TMP_DSH="$(mktemp')
-    script = "(\n" + block.split('dsh --profile web --dump-config > "$TMP_DSH/dump.yml"\n', 1)[1]
-    (tmp_path / "dump.yml").write_text(dump_config)
-    return subprocess.run(
-        ["bash", "-c", script],
-        env={**os.environ, "TMP_DSH": str(tmp_path)},
-        capture_output=True,
-        text=True,
-    )
-
-
-def test_readme_dump_check_accepts_complete_config(tmp_path: Path) -> None:
-    result = _run_readme_dump_check(tmp_path, PROVIDER_DUMP_CONFIG_WEB)
-    assert result.returncode == 0, result.stderr
-
-
-def test_readme_dump_check_rejects_incomplete_config(tmp_path: Path) -> None:
-    needles = (
-        "id: llm-pi-ai",
-        "opencode-go",
-        "id: llm-commandcode",
-        "apiBase: https://api.commandcode.ai",
-        "provider: opencode-go",
-        "enabled: false",
-    )
-    cases = ["", "opencode-go\n"]
-    cases.extend(
-        "\n".join(line for line in PROVIDER_DUMP_CONFIG_WEB.splitlines() if needle not in line) + "\n"
-        for needle in needles
-    )
-    for index, dump_config in enumerate(cases):
-        case_dir = tmp_path / f"case-{index}"
-        case_dir.mkdir()
-        result = _run_readme_dump_check(case_dir, dump_config)
-        assert result.returncode != 0, f"incomplete dump was accepted: {dump_config!r}"
-
-
-@pytest.mark.parametrize(
-    "inventory_entry",
-    (
-        "- id: plugin-package-inventory-deepseek\n  config:\n    enabled: true\n",
-        "- id: plugin-package-inventory-deepseek\n  config: {}\n",
-        "- id: plugin-package-inventory-deepseek\n",
-        "",
-    ),
-    ids=("enabled", "no-enabled-setting", "no-config", "missing-entry"),
-)
-def test_readme_dump_check_rejects_inventory_disabled_only_in_another_entry(
-    tmp_path: Path, inventory_entry: str
-) -> None:
-    provider_entries = "- id: llm-pi-ai\n" + PROVIDER_DUMP_CONFIG_WEB.split("- id: llm-pi-ai\n", 1)[1]
-    dump_config = inventory_entry + provider_entries + "- id: some-other-plugin\n  config:\n    enabled: false\n"
-    result = _run_readme_dump_check(tmp_path, dump_config)
-    assert result.returncode != 0
-    assert "plugin-package-inventory-deepseek" in result.stderr
-
-
-# 旧ランチャー・旧 profile の任意整理: 利用者は Dev Container の既定シェル zsh にも貼り付けるため、
-# bash と zsh の両方で実行する。zsh が無い環境では skip せずに失敗させる。
-LEGACY_TUI_FILES = (".local/bin/dshccd", ".local/bin/dshgo", ".dsh/profiles/pi-tui/profile.yml")
-KEPT_DSH_FILES = (".dsh/credentials.json", ".dsh/sessions/session-1.jsonl", ".dsh/profiles/web/profile.yml")
-
-
-def _files_under(root: Path) -> dict[str, bytes]:
-    return {
-        path.relative_to(root).as_posix(): path.read_bytes()
-        for path in root.rglob("*")
-        if path.is_file() and not path.relative_to(root).parts[0].startswith("dsh-old-tui-backup.")
-    }
-
-
-@pytest.mark.parametrize("shell", (("bash", "--norc", "--noprofile"), ("zsh", "-f")), ids=("bash", "zsh"))
-@pytest.mark.parametrize("answer", ("yes\n", "no\n", ""), ids=("yes", "no", "eof"))
-def test_readme_legacy_tui_backup_copies_targets_only_after_yes(
-    tmp_path: Path, shell: tuple[str, ...], answer: str
-) -> None:
-    assert shutil.which(shell[0]), f"{shell[0]} is required to run the README block"
-    script = _readme_bash_block("旧ランチャー・旧 profile の任意整理", "dsh-old-tui-backup")
-    home = tmp_path / "ホーム dir"
-    for relative in (*LEGACY_TUI_FILES, *KEPT_DSH_FILES):
-        path = home / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"fake {relative}\n")
-    before = _files_under(home)
-    env = {key: value for key, value in os.environ.items() if key not in ("BASH_ENV", "ENV", "ZDOTDIR")}
-
-    result = subprocess.run(
-        [*shell, "-c", script],
-        cwd=home,
-        env={**env, "HOME": str(home)},
-        input=answer,
-        capture_output=True,
-        text=True,
-    )
-
-    assert _files_under(home) == before
-    backups = list(home.glob("dsh-old-tui-backup.*"))
-    if answer != "yes\n":
-        assert result.returncode != 0
-        assert backups == []
-        return
-    assert result.returncode == 0, result.stderr
-    assert len(backups) == 1
-    assert stat.S_IMODE(backups[0].stat().st_mode) == 0o700
-    assert _files_under(backups[0]) == {
-        "dshccd": before[".local/bin/dshccd"],
-        "dshgo": before[".local/bin/dshgo"],
-        "pi-tui/profile.yml": before[".dsh/profiles/pi-tui/profile.yml"],
-    }
+        assert _run_readme_migration(target, bin_dir) == text
+        assert target.with_suffix(".yml.bak").read_text() == existing

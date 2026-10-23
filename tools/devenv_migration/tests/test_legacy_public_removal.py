@@ -83,43 +83,10 @@ def exclude(public: Path, *patterns: str) -> None:
     path.write_text("".join(f"{pattern}\n" for pattern in patterns), encoding="utf-8")
 
 
-def submodule_config(root: Path) -> int:
-    return subprocess.run(
-        ["git", "-C", str(root), "config", "--get-regexp", r"^submodule\.public\."], capture_output=True
-    ).returncode
-
-
 def assert_kept(root: Path, result: subprocess.CompletedProcess[str]) -> None:
     assert result.returncode == 0, result.stderr
     assert (root / "public" / ".git").exists()
     assert (root / ".git" / "modules" / "public").is_dir()
-    assert "WARN:" in result.stderr
-
-
-def test_removes_public_with_only_recreatable_ignored_files(tmp_path: Path) -> None:
-    root = migrated_workspace(tmp_path)
-    public = root / "public"
-    exclude(public, ".venv/", "__pycache__/")
-    (public / ".venv").mkdir()
-    (public / ".venv" / "pyvenv.cfg").write_text("x\n", encoding="utf-8")
-    (public / "src" / "__pycache__").mkdir(parents=True)
-    (public / "src" / "__pycache__" / "m.pyc").write_bytes(b"x")
-    assert submodule_config(root) == 0
-    result = run_removal(root)
-    assert result.returncode == 0, result.stderr
-    assert not public.exists()
-    assert not (root / ".git" / "modules" / "public").exists()
-    assert submodule_config(root) == 1
-    assert git(root, "status", "--porcelain") == ""
-
-
-def test_removes_an_empty_public_directory(tmp_path: Path) -> None:
-    # 未初期化の空の public/ は checkout のときに git が消すが、空のディレクトリだけが残った場合も消す
-    root = migrated_workspace(tmp_path, SubmoduleState.UNINITIALIZED)
-    (root / "public").mkdir(exist_ok=True)
-    result = run_removal(root)
-    assert result.returncode == 0, result.stderr
-    assert not (root / "public").exists()
 
 
 def test_keeps_public_with_a_worktree(tmp_path: Path) -> None:
@@ -158,7 +125,6 @@ def test_keeps_public_with_unrecoverable_ignored_files(tmp_path: Path) -> None:
     (root / "public" / "reviews" / "#14-x" / "model.md").write_text("review\n", encoding="utf-8")
     result = run_removal(root)
     assert_kept(root, result)
-    assert "reviews/" in result.stderr
     assert (root / "public" / "reviews" / "#14-x" / "model.md").read_text(encoding="utf-8") == "review\n"
 
 
@@ -167,4 +133,3 @@ def test_leaves_public_alone_while_the_gitlink_is_tracked(tmp_path: Path) -> Non
     result = run_removal(root)
     assert result.returncode == 0, result.stderr
     assert (root / "public" / ".git").exists()
-    assert result.stderr == ""

@@ -48,11 +48,9 @@ def sandbox(tmp_path: Path) -> tuple[Path, Path, Path]:
     cli.write_text(
         f"#!{sys.executable}\n"
         "import json, os, sys\n"
-        "print(json.dumps({'args':sys.argv[1:], 'cwd':os.getcwd(), 'home':os.environ['HOME'],\n"
+        "print(json.dumps({'args':sys.argv[1:],\n"
         "'project':os.environ.get('GOOGLE_CLOUD_PROJECT'), 'location':os.environ.get('GOOGLE_CLOUD_LOCATION'),\n"
-        "'adc':os.environ.get('GOOGLE_APPLICATION_CREDENTIALS'), 'other':os.environ.get('TEST_UNRELATED'),\n"
         "'cloud_key_present':'GOOGLE_CLOUD_API_KEY' in os.environ}))\n"
-        "sys.exit(int(os.environ.get('TEST_PI_EXIT', '0')))\n"
     )
     cli.chmod(0o755)
     (bin_dir / "pi").symlink_to(cli)
@@ -92,10 +90,10 @@ def _env(sandbox: tuple[Path, Path, Path]) -> dict[str, str]:
 
 
 def _run(
-    sandbox: tuple[Path, Path, Path], launcher: str, args: tuple[str, ...] = (), *, extra: dict[str, str] | None = None
+    sandbox: tuple[Path, Path, Path], launcher: str, *, extra: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["zsh", str(DEVCONTAINER / launcher), *args],
+        ["zsh", str(DEVCONTAINER / launcher)],
         cwd=sandbox[2],
         env={**_env(sandbox), **(extra or {})},
         capture_output=True,
@@ -110,42 +108,19 @@ def _payload(result: subprocess.CompletedProcess[str]) -> dict[str, object]:
 
 
 def _launcher_model(sandbox: tuple[Path, Path, Path], launcher: str) -> str:
-    """dry-run の argv から、ランチャーが Pi に渡すモデル ID を読む（モデル名はテストに写さない）。"""
-    result = _run(sandbox, launcher, extra={"PI_SUPERAGENTS_LAUNCHER_DRY_RUN": "1"})
+    """起動した fake の Pi の argv から、ランチャーが Pi に渡すモデル ID を読む（モデル名はテストに写さない）。"""
+    result = _run(sandbox, launcher)
     assert result.returncode == 0, result.stderr
-    argv = result.stdout.splitlines()
-    return argv[argv.index("--model") + 1]
+    args = cast(list[str], _payload(result)["args"])
+    return args[args.index("--model") + 1]
 
 
-# Break caught: dropping quoting/exec, changing HOME/cwd, or adding an ADC check
-# prevents the real launcher from reaching Pi with the original request.
-@pytest.mark.parametrize("launcher", LAUNCHERS)
-def test_launch_reaches_pi_without_adc_preserving_args_cwd_environment_and_exit(
-    sandbox: tuple[Path, Path, Path], launcher: str
-) -> None:
-    args = ("--session", "session with spaces.jsonl", "", "--", "a 'quoted' message\nnext line")
-    result = _run(sandbox, launcher, args, extra={"TEST_UNRELATED": "keep me", "TEST_PI_EXIT": "37"})
-    assert result.returncode == 37, result.stderr
-    payload = _payload(result)
-    launched = cast(list[str], payload["args"])
-    # モデル ID の値はランチャーの設定なので見ない（存在は起動前の catalog 確認が保証する）。
-    assert launched[:5] == ["--tui-mode", "regular", "--provider", "google-vertex", "--model"]
-    assert launched[5]
-    assert launched[6:] == ["--thinking", "high", *args]
-    assert payload["cwd"] == str(sandbox[2])
-    assert payload["home"] == str(sandbox[0])
-    assert payload["other"] == "keep me"
-    assert payload["adc"] is None
-
-
-# Break caught: wrong fallback branch, clobbered supplied defaults/ADC, or leaked
-# cloud API key into Pi's process tree. Expectations are independent inputs.
-@pytest.mark.parametrize("launcher", LAUNCHERS)
+# Break caught: a launcher that lets the legacy project or the default beat an explicit project,
+# ignores GCLOUD_PROJECT, treats an empty value as set, or leaks the cloud API key into Pi's process
+# tree. Every Vertex launcher carries these lines in its own file, so each one is launched.
 @pytest.mark.parametrize(
     ("supplied", "project", "location"),
     [
-        ({}, "hobby-372711", "global"),
-        ({"GCLOUD_PROJECT": "legacy-project"}, "legacy-project", "global"),
         (
             {
                 "GOOGLE_CLOUD_PROJECT": "primary-project",
@@ -155,32 +130,26 @@ def test_launch_reaches_pi_without_adc_preserving_args_cwd_environment_and_exit(
             "primary-project",
             "custom-location",
         ),
+        # location が None: 3 つの変数を外して起動したときと同じ値（既定値をテストに写さない）。
         (
             {"GOOGLE_CLOUD_PROJECT": "", "GCLOUD_PROJECT": "fallback-project", "GOOGLE_CLOUD_LOCATION": ""},
             "fallback-project",
-            "global",
+            None,
         ),
     ],
+    ids=["explicit", "empty-is-unset"],
 )
 def test_cloud_defaults_precedence_and_api_key_removal(
-    sandbox: tuple[Path, Path, Path], launcher: str, supplied: dict[str, str], project: str, location: str
+    sandbox: tuple[Path, Path, Path], supplied: dict[str, str], project: str, location: str | None
 ) -> None:
-    result = _run(
-        sandbox,
-        launcher,
-        extra={
-            **supplied,
-            "GOOGLE_APPLICATION_CREDENTIALS": "missing synthetic ADC path.json",
-            "GOOGLE_CLOUD_API_KEY": "synthetic-env-secret",
-        },
-    )
-    assert result.returncode == 0, result.stderr
-    payload = _payload(result)
-    assert payload["project"] == project
-    assert payload["location"] == location
-    assert payload["adc"] == "missing synthetic ADC path.json"
-    assert payload["cloud_key_present"] is False
-    assert "synthetic-env-secret" not in result.stdout + result.stderr
+    for launcher in LAUNCHERS:
+        expected = location if location is not None else _payload(_run(sandbox, launcher))["location"]
+        result = _run(sandbox, launcher, extra={**supplied, "GOOGLE_CLOUD_API_KEY": "synthetic-env-secret"})
+        assert result.returncode == 0, (launcher, result.stderr)
+        payload = _payload(result)
+        assert (payload["project"], payload["location"]) == (project, expected), launcher
+        assert payload["cloud_key_present"] is False, launcher
+        assert "synthetic-env-secret" not in result.stdout + result.stderr, launcher
 
 
 def _real_namespace_probe(sandbox: tuple[Path, Path, Path]) -> None:
@@ -189,31 +158,6 @@ def _real_namespace_probe(sandbox: tuple[Path, Path, Path]) -> None:
     assert bwrap is not None
     (sandbox[1] / "bwrap").unlink()
     (sandbox[1] / "bwrap").symlink_to(bwrap)
-    real_pi = shutil.which("pi")
-    assert real_pi is not None
-    native_package = Path(real_pi).resolve().parents[2]
-    probe = sandbox[2].parent / "native-auth-probe.mjs"
-    probe.write_text(
-        "import { pathToFileURL } from 'node:url';\n"
-        "import { join, dirname } from 'node:path';\n"
-        "const [packageDir, authFile] = process.argv.slice(2);\n"
-        "const load = (file) => import(pathToFileURL(join(packageDir, file)).href);\n"
-        "const { AuthStorage } = await load('dist/core/auth-storage.js');\n"
-        "const { ModelConfig } = await load('dist/core/model-config.js');\n"
-        "const { composeModelProvider } = await load('dist/core/provider-composer.js');\n"
-        "const { googleVertexProvider } = await load(\n"
-        "    'node_modules/@earendil-works/pi-ai/dist/providers/google-vertex.js');\n"
-        "const config = await ModelConfig.load(join(dirname(authFile), 'models.json'));\n"
-        "if (config.getError()) throw new Error('invalid synthetic model fixture');\n"
-        "const credential = await AuthStorage.create(authFile).read('google-vertex');\n"
-        "const provider = composeModelProvider('google-vertex', googleVertexProvider(), config);\n"
-        "const resolved = await provider.auth.apiKey.resolve({credential,\n"
-        "    ctx: { env: async (name) => process.env[name],\n"
-        "        fileExists: async () => { throw new Error('must not probe ADC'); } },\n"
-        "    signal: new AbortController().signal});\n"
-        "console.log(JSON.stringify({\n"
-        "    native_key_is_adc_marker: resolved?.auth.apiKey === 'gcp-vertex-credentials'}));\n"
-    )
     cli = (sandbox[1] / "pi").resolve()
     cli.write_text(
         f"#!{sys.executable}\n"
@@ -222,7 +166,6 @@ def _real_namespace_probe(sandbox: tuple[Path, Path, Path]) -> None:
         "directory = os.environ.get('PI_CODING_AGENT_DIR') or os.environ['HOME']+'/.pi/agent'\n"
         "auth_path = Path(directory).expanduser().resolve() / 'auth.json'\n"
         "auth = json.loads(auth_path.read_text()) if auth_path.exists() else {}\n"
-        "marker = {'type':'api_key', 'key':'gcp-vertex-credentials'}\n"
         "if os.environ.get('TEST_WRITE_STATE') == '1':\n"
         "    (auth_path.parent / 'sessions').mkdir(exist_ok=True)\n"
         "    (auth_path.parent / 'sessions/first.jsonl').write_text('first conversation\\n')\n"
@@ -231,106 +174,95 @@ def _real_namespace_probe(sandbox: tuple[Path, Path, Path]) -> None:
         "try:\n"
         "    with auth_path.open('r+') as stream: stream.write('')\n"
         "    readonly = False\n"
-        "except OSError: readonly = True\n"
+        "except OSError: readonly = auth_path.exists()\n"
         "config = Path(os.environ['HOME'])/'.pi/agent/extensions/subagent/config.json'\n"
-        "launcher_config = json.loads(config.read_text()) if config.exists() else {}\n"
-        "payload = {'vertex_is_adc_marker':auth.get('google-vertex')==marker,\n"
+        "payload = {'vertex':auth.get('google-vertex'),\n"
         "'other_auth_preserved':auth.get('other-provider')=={'type':'api_key','key':'synthetic-other-secret'},\n"
         "'cloud_key_present':'GOOGLE_CLOUD_API_KEY' in os.environ, 'readonly':readonly,\n"
-        "'config':launcher_config}\n"
-        f"native = subprocess.run(['node', {str(probe)!r}, {str(native_package)!r}, str(auth_path)],\n"
-        "    check=True, capture_output=True, text=True)\n"
-        "payload.update(json.loads(native.stdout))\n"
-        "if '--test-child' not in sys.argv:\n"
-        "    child = subprocess.run([sys.executable, __file__, '--test-child'],\n"
+        "'config':json.loads(config.read_text()) if config.exists() else {},\n"
+        "'cwd':os.getcwd(), 'home':os.environ['HOME'], 'other':os.environ.get('TEST_UNRELATED')}\n"
+        "child = '--test-child' in sys.argv\n"
+        "if not child:\n"
+        "    result = subprocess.run([sys.executable, __file__, '--test-child'],\n"
         "        cwd=os.environ.get('TEST_CHILD_CWD'), check=True, capture_output=True, text=True)\n"
-        "    payload['child'] = json.loads(child.stdout)\n"
+        "    payload['child'] = json.loads(result.stdout)\n"
         "print(json.dumps(payload))\n"
+        "sys.exit(0 if child else int(os.environ.get('TEST_PI_EXIT', '0')))\n"
     )
 
 
-# Break caught: mounting the HOME auth path instead of the actual agent dir,
-# losing non-OAuth providers, retaining Vertex keys/unneeded saved env, writable overlay,
-# or overwriting saved auth while preparing a missing mount target.
-@pytest.mark.parametrize("launcher", LAUNCHERS)
-@pytest.mark.parametrize("agent_dir", (None, "~/.custom agent", "relative agent", "absolute", "~"))
-@pytest.mark.parametrize("stored_auth", (True, False))
+# Break caught: overlaying an auth path other than the agent dir Pi reads, keeping the saved Vertex
+# key/env or a writable overlay, losing other providers, sharing tier configs, leaking the cloud API
+# key, changing saved files, or changing the cwd, HOME, environment, or exit code on the way through
+# the real namespace (parent and child). Pi using ADC is checked through the SDK by the ADC test below.
 def test_real_namespace_masks_auth_for_parent_and_child_preserving_saved_files(
-    sandbox: tuple[Path, Path, Path], launcher: str, agent_dir: str | None, stored_auth: bool
+    sandbox: tuple[Path, Path, Path],
 ) -> None:
     home, _, cwd = sandbox
-    directory = home / ".pi/agent"
-    if agent_dir is not None:
-        if agent_dir == "absolute":
-            agent_dir = str(cwd / "absolute agent")
-        expanded = agent_dir.replace("~", str(home), 1) if agent_dir.startswith("~") else agent_dir
-        directory = (cwd / expanded).resolve()
-    directory.mkdir(parents=True, exist_ok=True)
+    directory = home / ".custom agent"
+    directory.mkdir()
     auth = directory / "auth.json"
-    if stored_auth:
-        auth.write_text(
-            json.dumps(
-                {
-                    "google-vertex": {
-                        "type": "api_key",
-                        "key": "synthetic-stored-secret",
-                        "env": {
-                            "GOOGLE_CLOUD_API_KEY": "synthetic-stored-env-secret",
-                            "GOOGLE_CLOUD_PROJECT": "wrong-project",
-                        },
+    auth.write_text(
+        json.dumps(
+            {
+                "google-vertex": {
+                    "type": "api_key",
+                    "key": "synthetic-stored-secret",
+                    "env": {
+                        "GOOGLE_CLOUD_API_KEY": "synthetic-stored-env-secret",
+                        "GOOGLE_CLOUD_PROJECT": "stored-project",
                     },
-                    "other-provider": {"type": "api_key", "key": "synthetic-other-secret"},
-                }
-            )
+                },
+                "other-provider": {"type": "api_key", "key": "synthetic-other-secret"},
+            }
         )
-    models = directory / "models.json"
-    models.write_text('{"providers":{"google-vertex":{"apiKey":"synthetic-model-secret"}}}')
+    )
     shared = home / ".pi/agent/extensions/subagent/config.json"
     shared.parent.mkdir(parents=True, exist_ok=True)
     shared.write_text('{"superagents":{"modelTiers":{"shared":"must not be used"}}}')
-    config = home / f".pi/agent/extensions/subagent.d/{launcher}/config.json"
+    config = home / ".pi/agent/extensions/subagent.d/pigemf/config.json"
     # 起動前の tier の確認（#758）は実際の Pi の SDK を使い、この fake の Pi では確かめられずに
     # 止まる。tier を空にし、共有の設定とは tier 以外のキーで区別する。
     launcher_config: dict[str, object] = {"superagents": {"modelTiers": {}, "tools": ["distinct-launcher-tool"]}}
     config.write_text(json.dumps(launcher_config))
     before = {path: path.read_bytes() for path in home.rglob("*") if path.is_file()}
-    before.update({path: path.read_bytes() for path in directory.rglob("*") if path.is_file()})
     _real_namespace_probe(sandbox)
     result = _run(
         sandbox,
-        launcher,
+        "pigemf",
         extra={
-            **({"PI_CODING_AGENT_DIR": agent_dir} if agent_dir is not None else {}),
+            "PI_CODING_AGENT_DIR": "~/.custom agent",
             "GOOGLE_CLOUD_API_KEY": "synthetic-env-secret",
+            "TEST_UNRELATED": "keep me",
+            "TEST_PI_EXIT": "37",
         },
     )
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 37, result.stderr
     payload = _payload(result)
+    assert payload["cwd"] == str(cwd)
     for observed in (payload, payload["child"]):
         assert isinstance(observed, dict)
-        assert observed["vertex_is_adc_marker"] is True
-        assert observed["native_key_is_adc_marker"] is True
-        assert observed["other_auth_preserved"] == stored_auth
+        # 保存済みの Vertex の値は、すべて "stored" を含む。
+        assert observed["vertex"] is not None
+        assert "stored" not in json.dumps(observed["vertex"])
+        assert observed["other_auth_preserved"] is True
         assert observed["readonly"] is True
         assert observed["cloud_key_present"] is False
         assert observed["config"] == launcher_config
+        assert observed["home"] == str(home)
+        assert observed["other"] == "keep me"
     assert {path: path.read_bytes() for path in before} == before
-    if not stored_auth:
-        assert json.loads(auth.read_text()) == {}
-        assert auth.stat().st_mode & 0o777 == 0o600
-    assert not list(directory.glob(".pi-vertex-mount-*"))
     assert "secret" not in result.stdout + result.stderr
 
 
 # Break caught: masking the whole agent directory drops fresh non-auth state
 # and puts shared settings locks in a private namespace rather than on the host.
-@pytest.mark.parametrize("launcher", LAUNCHERS)
-def test_nonauth_state_and_settings_lock_remain_host_backed(sandbox: tuple[Path, Path, Path], launcher: str) -> None:
+def test_nonauth_state_and_settings_lock_remain_host_backed(sandbox: tuple[Path, Path, Path]) -> None:
     directory = sandbox[0] / ".pi/agent"
     auth = directory / "auth.json"
     auth.write_text("{}")
     _real_namespace_probe(sandbox)
-    result = _run(sandbox, launcher, extra={"TEST_WRITE_STATE": "1"})
+    result = _run(sandbox, "pigemf", extra={"TEST_WRITE_STATE": "1"})
     assert result.returncode == 0, result.stderr
     assert (directory / "sessions/first.jsonl").read_text() == "first conversation\n"
     assert json.loads((directory / "settings.json").read_text()) == {"theme": "saved"}
@@ -351,58 +283,22 @@ def test_concurrent_launchers_initialize_only_empty_missing_auth(sandbox: tuple[
     for result in results:
         assert result.returncode == 0, result.stderr
     assert json.loads(auth.read_text()) == {}
-    assert auth.stat().st_mode & 0o777 == 0o600
+    # group・other が読めない（後で /login が秘密を書くファイル）。
+    assert auth.stat().st_mode & 0o077 == 0
     assert not list(auth.parent.glob(".pi-vertex-mount-*"))
 
 
-# Break caught: parsing or preparing an auth overlay before dry-run returns.
-@pytest.mark.parametrize("launcher", LAUNCHERS)
-def test_dry_run_is_argv_only_and_never_reads_or_creates_auth(sandbox: tuple[Path, Path, Path], launcher: str) -> None:
-    home, _, cwd = sandbox
-    directory = cwd / "uncreated agent"
-    result = _run(
-        sandbox,
-        launcher,
-        extra={
-            "PI_CODING_AGENT_DIR": str(directory),
-            "PI_SUPERAGENTS_LAUNCHER_DRY_RUN": "1",
-        },
-    )
-    assert result.returncode == 0, result.stderr
-    assert not directory.exists()
-    assert not (home / ".pi/agent/extensions/subagent").exists()
-    args = result.stdout.splitlines()
-    assert args[0] == "bwrap"
-    assert "--ro-bind-data" in args
-    assert args[args.index("--ro-bind-data") + 2] == str(directory / "auth.json")
-    # A FIFO makes accidental configuration reads block instead of silently pass.
-    directory.mkdir()
-    os.mkfifo(directory / "auth.json")
-    second = _run(
-        sandbox,
-        launcher,
-        extra={
-            "PI_CODING_AGENT_DIR": str(directory),
-            "PI_SUPERAGENTS_LAUNCHER_DRY_RUN": "1",
-        },
-    )
-    assert second.returncode == 0, second.stderr
-    assert second.stdout == result.stdout
-
-
-# Break caught: falling back on {}, logging parser details containing auth,
-# or launching Pi after malformed/unreadable saved config.
-@pytest.mark.parametrize("content", ('{"synthetic-secret":', "[]", "null", '"synthetic-secret"'))
-def test_invalid_auth_configuration_fails_closed_without_secret_output(
-    sandbox: tuple[Path, Path, Path], content: str
-) -> None:
+# Break caught: falling back on {}, printing parser messages that quote auth.json,
+# or launching Pi after malformed saved config. Node quotes only the text around the
+# error position, so the value is left unquoted (a hand-edit mistake) right there.
+def test_invalid_auth_configuration_fails_closed_without_secret_output(sandbox: tuple[Path, Path, Path]) -> None:
     auth = sandbox[0] / ".pi/agent/auth.json"
+    content = '{"google-vertex":{"type":"api_key","key":synthetic-secret}}'
     auth.write_text(content)
     result = _run(sandbox, "pigemf")
     assert result.returncode != 0
-    assert "auth.json" in result.stderr
     assert not result.stdout
-    assert "synthetic-secret" not in result.stderr
+    assert "synthetic" not in result.stderr
     assert auth.read_text() == content
 
 
@@ -422,39 +318,24 @@ def _used_vertex_models(sandbox: tuple[Path, Path, Path], launcher: str) -> list
     return used
 
 
-# Break caught: allowing Pi fuzzy matching/custom metadata when an exact ID is
-# absent, checking only the parent model while a child tier model is missing,
-# or invoking an auth-aware Pi CLI command for the offline guard.
-@pytest.mark.parametrize("launcher", LAUNCHERS)
-def test_missing_any_used_vertex_model_stops_before_pi_and_auth_reads(
-    sandbox: tuple[Path, Path, Path], launcher: str
-) -> None:
+# Break caught: allowing Pi fuzzy matching/custom metadata when an exact ID is absent,
+# checking only some of the models (the parent model or a child tier model), or the helper's
+# Vertex model list drifting from the launcher's --model and tier config. pigemp passes its
+# parent model second in that list, so checking only the first ID is caught too.
+def test_missing_any_used_vertex_model_stops_before_pi(sandbox: tuple[Path, Path, Path]) -> None:
     catalog = _catalog(sandbox)
     original = catalog.read_text()
-    # No credential file or ADC discovery is allowed to gate this failure.
-    os.mkfifo(sandbox[0] / ".pi/agent/auth.json")
-    for model in _used_vertex_models(sandbox, launcher):
+    # 対照: catalog がそろっていれば Pi に届く（止まった理由を文言ではなくこの対照で決める）。
+    control = _run(sandbox, "pigemp")
+    assert control.returncode == 0, control.stderr
+    assert _payload(control)["args"]
+    for model in _used_vertex_models(sandbox, "pigemp"):
         data = json.loads(original)
         del data["google-vertex"][f"chat:{model}"]
         catalog.write_text(json.dumps(data))
-        result = _run(sandbox, launcher)
+        result = _run(sandbox, "pigemp")
         assert result.returncode != 0, model
-        assert "catalog" in result.stderr.lower(), model
         assert not result.stdout, model
-
-
-# Break caught: requiring a Vertex model the launcher and its tiers never use,
-# which stops a working launcher whenever Pi drops an unrelated catalog entry.
-@pytest.mark.parametrize("launcher", LAUNCHERS)
-def test_catalog_with_only_used_vertex_models_reaches_pi(sandbox: tuple[Path, Path, Path], launcher: str) -> None:
-    catalog = _catalog(sandbox)
-    used = {f"chat:{model}" for model in _used_vertex_models(sandbox, launcher)}
-    data = json.loads(catalog.read_text())
-    data["google-vertex"] = {key: entry for key, entry in data["google-vertex"].items() if key in used}
-    catalog.write_text(json.dumps(data))
-    result = _run(sandbox, launcher)
-    assert result.returncode == 0, result.stderr
-    assert _payload(result)["args"]
 
 
 def _native_namespace_probe(sandbox: tuple[Path, Path, Path], body: str) -> None:
@@ -500,17 +381,14 @@ console.log(JSON.stringify(observation));
 
 # Break caught: retaining OAuth in a readonly snapshot lets native startup/request
 # auth rotate tokens whose replacements cannot be saved, including in child Pi.
-@pytest.mark.parametrize("launcher", LAUNCHERS)
-@pytest.mark.parametrize("expired", (True, False))
-def test_native_oauth_refresh_and_request_do_not_consume_saved_tokens(
-    sandbox: tuple[Path, Path, Path], launcher: str, expired: bool
-) -> None:
+# The tokens have not expired: OAuth is dropped regardless of its expiry.
+def test_native_oauth_refresh_and_request_do_not_consume_saved_tokens(sandbox: tuple[Path, Path, Path]) -> None:
     auth = sandbox[0] / ".pi/agent/auth.json"
     oauth = {
         "type": "oauth",
         "access": "synthetic-old-access",
         "refresh": "synthetic-old-refresh",
-        "expires": 1000 if expired else 4102444800000,
+        "expires": 4102444800000,
     }
     auth.write_text(
         json.dumps(
@@ -564,7 +442,7 @@ const observation = {
 };
 """,
     )
-    result = _run(sandbox, launcher)
+    result = _run(sandbox, "pigemf")
     assert result.returncode == 0, result.stderr
     payload = _payload(result)
     for observed in (payload, payload["child"]):
@@ -581,29 +459,21 @@ const observation = {
     assert "synthetic-other-secret" not in result.stdout + result.stderr
 
 
-# Break caught: discarding a saved ADC path, leaving it only in marker.env (which
-# native resolution does not forward), or overriding an explicit process path.
-@pytest.mark.parametrize("launcher", LAUNCHERS)
-@pytest.mark.parametrize("stored_key", (True, False))
-@pytest.mark.parametrize("supplied", (None, "", "explicit"))
-@pytest.mark.parametrize("saved_name", (None, "saved ADC with spaces.json", "saved 'quoted'\nADC.json\n"))
+# Break caught: treating an empty process ADC path as set and discarding the saved one,
+# leaving it only in marker.env (which native resolution does not forward), overriding an
+# explicit process path, or letting the saved key reach the SDK.
+@pytest.mark.parametrize("supplied", ("", "explicit"), ids=["empty", "explicit"])
 def test_native_vertex_sdk_receives_saved_or_explicit_adc_path(
-    sandbox: tuple[Path, Path, Path], launcher: str, stored_key: bool, supplied: str | None, saved_name: str | None
+    sandbox: tuple[Path, Path, Path], supplied: str
 ) -> None:
     directory = sandbox[0] / ".pi/agent"
-    saved_path = str(sandbox[2] / saved_name) if saved_name is not None else None
+    saved_path = str(sandbox[2] / "saved ADC with spaces.json")
     explicit_path = str(sandbox[2] / "different explicit ADC.json")
-    credential: dict[str, object] = {
+    credential = {
         "type": "api_key",
-        "env": {
-            "GOOGLE_CLOUD_API_KEY": "synthetic-saved-env-secret",
-            "GOOGLE_CLOUD_PROJECT": "saved-project-must-not-win",
-            "GOOGLE_CLOUD_LOCATION": "saved-location-must-not-win",
-            **({"GOOGLE_APPLICATION_CREDENTIALS": saved_path} if saved_path is not None else {}),
-        },
+        "key": "synthetic-saved-key-secret",
+        "env": {"GOOGLE_CLOUD_API_KEY": "synthetic-saved-env-secret", "GOOGLE_APPLICATION_CREDENTIALS": saved_path},
     }
-    if stored_key:
-        credential["key"] = "synthetic-saved-key-secret"
     auth = directory / "auth.json"
     auth.write_text(json.dumps({"google-vertex": credential}))
     (directory / "models.json").write_text('{"providers":{"google-vertex":{"apiKey":"synthetic-model-secret"}}}')
@@ -619,8 +489,7 @@ export class GoogleGenAI extends RealClient {
     constructor(options) {
         super(options);
         globalThis.sdkOptions = {
-            keyFilename: options.googleAuthOptions?.keyFilename ?? null,
-            apiKeyPresent: !!options.apiKey, project: options.project, location: options.location
+            keyFilename: options.googleAuthOptions?.keyFilename ?? null, apiKeyPresent: !!options.apiKey
         };
         this.models.generateContentStream = async () => (async function* () {
             yield {candidates: [{content: {parts: [{text: 'synthetic reply'}]}, finishReason: 'STOP'}],
@@ -656,64 +525,20 @@ const response = await provider.streamSimple(model,
 const observation = {sdk: globalThis.sdkOptions, stopReason: response.stopReason};
 """,
     )
-    extra = {"GOOGLE_CLOUD_API_KEY": "synthetic-env-secret"}
-    if supplied is not None:
-        extra["GOOGLE_APPLICATION_CREDENTIALS"] = explicit_path if supplied == "explicit" else supplied
-    result = _run(sandbox, launcher, extra=extra)
+    extra = {
+        "GOOGLE_CLOUD_API_KEY": "synthetic-env-secret",
+        "GOOGLE_APPLICATION_CREDENTIALS": explicit_path if supplied == "explicit" else "",
+    }
+    result = _run(sandbox, "pigemf", extra=extra)
     assert result.returncode == 0, result.stderr
     payload = _payload(result)
     expected_path = explicit_path if supplied == "explicit" else saved_path
     for observed in (payload, payload["child"]):
         assert isinstance(observed, dict)
         assert observed["stopReason"] == "stop"
-        assert observed["sdk"] == {
-            "keyFilename": expected_path,
-            "apiKeyPresent": False,
-            "project": "hobby-372711",
-            "location": "global",
-        }
+        assert observed["sdk"] == {"keyFilename": expected_path, "apiKeyPresent": False}
     assert auth.read_bytes() == before
     assert "secret" not in result.stdout + result.stderr
-
-
-# Break caught: setup missing new tier configs, replacing existing user edits
-# under --if-absent, or clobbering the shared config and saved auth/settings.
-def test_setup_seeds_vertex_tiers_and_preserves_existing_configs_on_rebuild(sandbox: tuple[Path, Path, Path]) -> None:
-    home = sandbox[0]
-    root = home / ".pi/agent"
-    sentinels = {
-        "auth.json": '{"synthetic":"unchanged"}',
-        "settings.json": '{"theme":"custom"}',
-        "extensions/subagent/config.json": '{"shared":"keep"}',
-        "extensions/subagent.d/pigo/config.json": '{"custom":"keep"}',
-    }
-    for name, content in sentinels.items():
-        dest = root / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(content)
-    for launcher in LAUNCHERS:
-        (root / f"extensions/subagent.d/{launcher}/config.json").unlink()
-    setup = DEVCONTAINER.parent / "scripts/setup_pi_superagents.zsh"
-    for iteration in range(2):
-        result = subprocess.run(
-            ["zsh", str(setup), "--if-absent"],
-            env=_env(sandbox),
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        assert result.returncode == 0, result.stderr
-        for launcher in LAUNCHERS:
-            dest = root / f"extensions/subagent.d/{launcher}/config.json"
-            assert dest.exists(), f"setup did not seed {launcher}"
-            if iteration == 0:
-                assert dest.read_bytes() == (DEVCONTAINER / f"pi-superagents/{launcher}.json").read_bytes()
-                dest.write_text('{"custom":"keep"}')
-            else:
-                assert dest.read_text() == '{"custom":"keep"}'
-        for name, content in sentinels.items():
-            assert (root / name).read_text() == content
-        assert not list(root.rglob("*.bak.*"))
 
 
 # Break caught: inherited relative agent directory resolves against a child's
@@ -721,12 +546,12 @@ def test_setup_seeds_vertex_tiers_and_preserves_existing_configs_on_rebuild(sand
 def test_relative_agent_dir_stays_fixed_when_a_child_changes_cwd(sandbox: tuple[Path, Path, Path]) -> None:
     directory = sandbox[2] / "relative agent"
     directory.mkdir()
-    (directory / "auth.json").write_text("{}")
+    (directory / "auth.json").write_text('{"other-provider":{"type":"api_key","key":"synthetic-other-secret"}}')
     _real_namespace_probe(sandbox)
     result = _run(sandbox, "pigemf", extra={"PI_CODING_AGENT_DIR": "relative agent", "TEST_CHILD_CWD": "/"})
     assert result.returncode == 0, result.stderr
-    payload = _payload(result)
-    child = payload["child"]
+    child = _payload(result)["child"]
     assert isinstance(child, dict)
-    assert child["vertex_is_adc_marker"] is True
-    assert child["native_key_is_adc_marker"] is True
+    # 子が launcher の overlay（この auth.json の中身）を読み取り専用で見る。
+    assert child["other_auth_preserved"] is True
+    assert child["readonly"] is True

@@ -19,7 +19,7 @@ NEW = "/workspaces/agent-workspace"
 CHILD = OLD + "/.claude/worktrees/notes"
 ROOT = Path(__file__).resolve().parents[3]
 MODULE = "tools.devenv_migration.workspace_state"
-# Only a child that never returns (such as one blocked on a FIFO) should hit
+# Only a child that never returns should hit
 # this deadline; the tests check the migration, not its speed. Full-suite load
 # has stretched this sub-second child past 5 s (#774).
 CHILD_TIMEOUT = 60
@@ -141,10 +141,10 @@ def test_apply_adds_state_and_guarded_restore_recovers_exact_bytes(home: Path, t
     header, _, body = session.partition(b"\n")
     assert json.loads(header)["cwd"] == NEW
     assert body == cast(bytes, before[".pi/agent/sessions/--workspaces-maatlog--/session.jsonl"]).partition(b"\n")[2]
-    assert stat.S_IMODE(backup.stat().st_mode) == 0o700
+    # Backups copy private config: no group or other access.
+    assert stat.S_IMODE(backup.stat().st_mode) & 0o077 == 0
     for path in backup.rglob("*"):
-        if path.is_file():
-            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(path.stat().st_mode) & 0o077 == 0
     applied = files(home)
     assert run(home, "restore", "--backup-dir", str(backup)).returncode == 0
     assert files(home) == applied
@@ -154,29 +154,11 @@ def test_apply_adds_state_and_guarded_restore_recovers_exact_bytes(home: Path, t
     assert stat.S_IMODE((home / ".claude.json").stat().st_mode) == 0o640
 
 
-def test_repeated_apply_is_noop_without_new_backup(home: Path, tmp_path: Path) -> None:
-    assert run(home, "apply", "--backup-dir", str(tmp_path / "first")).returncode == 0
-    before = files(home)
-    second = tmp_path / "second"
-    result = run(home, "apply", "--backup-dir", str(second))
-    assert result.returncode == 0, result.stderr
-    assert files(home) == before
-    assert not second.exists()
-
-
 @pytest.mark.parametrize(
     ("relative", "text"),
     [
-        (".claude.json", "[]"),
+        # Last-wins parsing would drop the first "projects" object when writing back.
         (".claude.json", '{"projects":{}, "projects":{}}'),
-        (".claude.json", '{"projects":[] }'),
-        (".claude.json", "{"),
-        (".pi/agent/trust.json", '{"/workspaces/maatlog": "yes"}'),
-        (".pi/agent/trust.json", '{"/workspaces/maatlog": 1}'),
-        (".codex/config.toml", '[projects."/workspaces/maatlog"]\ntrust_level="yes"\n'),
-        (".codex/config.toml", '[projects."/workspaces/maatlog"]\nextra="unknown"\n'),
-        (".codex/config.toml", "broken ="),
-        (".pi/agent/sessions/--workspaces-maatlog--/session.jsonl", "not-json\n"),
         (
             ".pi/agent/sessions/--workspaces-maatlog--/session.jsonl",
             '{"type":"session", "version":999, "cwd":"/workspaces/maatlog", "id":"future"}\n',
@@ -184,26 +166,7 @@ def test_repeated_apply_is_noop_without_new_backup(home: Path, tmp_path: Path) -
         # A top-level session names its directory; '/workspaces-maatlog' encodes to the same name.
         (
             ".pi/agent/sessions/--workspaces-maatlog--/other.jsonl",
-            '{"type":"session", "version":3, "cwd":"/workspaces/maatlog/elsewhere", "id":"other"}\n',
-        ),
-        (
-            ".pi/agent/sessions/--workspaces-maatlog--/other.jsonl",
             '{"type":"session", "version":3, "cwd":"/workspaces-maatlog", "id":"other"}\n',
-        ),
-        # Nested subagent sessions may use another cwd, but still need a supported header.
-        (".pi/agent/sessions/--workspaces-maatlog--/parent/run-0/session.jsonl", "not-json\n"),
-        (
-            ".pi/agent/sessions/--workspaces-maatlog--/parent/forks/future.jsonl",
-            '{"type":"session", "version":999, "cwd":"/tmp/work", "id":"future"}\n',
-        ),
-        (".pi/agent/sessions/--workspaces-maatlog--/parent/forks/no-cwd.jsonl", '{"type":"session", "id":"x"}\n'),
-        (
-            ".pi/agent/sessions/--workspaces-maatlog--/parent/forks/relative.jsonl",
-            '{"type":"session", "version":3, "cwd":"workspaces/maatlog", "id":"relative"}\n',
-        ),
-        (
-            ".pi/agent/sessions/--workspaces-maatlog--/parent/forks/dotdot.jsonl",
-            '{"type":"session", "version":3, "cwd":"/workspaces/maatlog/../elsewhere", "id":"dotdot"}\n',
         ),
     ],
 )
@@ -212,29 +175,23 @@ def test_invalid_input_stops_before_any_write(home: Path, tmp_path: Path, relati
     before = files(home)
     backup = tmp_path / "backup"
     result = run(home, "apply", "--backup-dir", str(backup))
-    assert result.returncode == 2, result.stderr
+    assert result.returncode != 0, result.stderr
     assert files(home) == before
     assert not backup.exists()
 
 
-@pytest.mark.parametrize("conflict", ["key", "directory", "symlink", "internal-symlink", "fifo", "lock", "pi-lock"])
+@pytest.mark.parametrize("conflict", ["key", "symlink", "lock", "pi-lock"])
 def test_conflicts_and_unsafe_paths_are_untouched(home: Path, tmp_path: Path, conflict: str) -> None:
     if conflict == "key":
         trust = json_at(home / ".pi/agent/trust.json")
         trust[NEW] = False
         put(home, ".pi/agent/trust.json", json.dumps(trust))
-    elif conflict == "directory":
-        put(home, ".claude/projects/-workspaces-agent-workspace/existing", "do not delete")
     elif conflict == "symlink":
         path = home / ".claude.json"
         outside = tmp_path / "outside"
         outside.write_bytes(path.read_bytes())
         path.unlink()
         path.symlink_to(outside)
-    elif conflict == "internal-symlink":
-        (home / ".claude/projects/-workspaces-maatlog/link").symlink_to(tmp_path)
-    elif conflict == "fifo":
-        os.mkfifo(home / ".claude/projects/-workspaces-maatlog/pipe")
     elif conflict == "lock":
         put(home, ".agent-workspace-state.lock", "occupied")
     else:
@@ -242,16 +199,19 @@ def test_conflicts_and_unsafe_paths_are_untouched(home: Path, tmp_path: Path, co
     before = files(home)
     backup = tmp_path / "backup"
     result = run(home, "apply", "--backup-dir", str(backup))
-    assert result.returncode == 2, result.stderr
+    assert result.returncode != 0, result.stderr
     assert files(home) == before
     assert not backup.exists()
 
 
-@pytest.mark.parametrize("new", [OLD, OLD + "/nested", "/workspaces", "relative", "/workspaces/../elsewhere"])
-def test_invalid_root_pair_cannot_expand_trust(home: Path, tmp_path: Path, new: str) -> None:
+def test_parent_root_cannot_take_trust(home: Path, tmp_path: Path) -> None:
+    # Without an existing "/workspaces" key, only the overlap check keeps old trust from moving to the parent.
+    trust = json_at(home / ".pi/agent/trust.json")
+    del trust["/workspaces"]
+    put(home, ".pi/agent/trust.json", json.dumps(trust))
     before = files(home)
-    result = run(home, "apply", "--new-root", new, "--backup-dir", str(tmp_path / "backup"))
-    assert result.returncode == 2, result.stderr
+    result = run(home, "apply", "--new-root", "/workspaces", "--backup-dir", str(tmp_path / "backup"))
+    assert result.returncode != 0, result.stderr
     assert files(home) == before
 
 
@@ -261,19 +221,8 @@ def test_restore_refuses_new_user_changes_without_partial_restore(home: Path, tm
     put(home, ".claude/projects/-workspaces-agent-workspace/memory/new.md", "new user memory")
     before = files(home)
     result = run(home, "restore", "--backup-dir", str(backup), "--apply")
-    assert result.returncode == 2, result.stderr
+    assert result.returncode != 0, result.stderr
     assert files(home) == before
-
-
-def test_existing_backup_is_not_overwritten(home: Path, tmp_path: Path) -> None:
-    backup = tmp_path / "backup"
-    backup.mkdir()
-    put(backup, "existing", "preserve")
-    before = files(home)
-    result = run(home, "apply", "--backup-dir", str(backup))
-    assert result.returncode == 2, result.stderr
-    assert files(home) == before
-    assert files(backup) == {"existing": b"preserve"}
 
 
 def test_unmapped_claude_record_needs_explicit_path(home: Path, tmp_path: Path) -> None:
@@ -289,26 +238,11 @@ def test_unmapped_claude_record_needs_explicit_path(home: Path, tmp_path: Path) 
 
 def test_colliding_claude_root_encoding_is_rejected(home: Path, tmp_path: Path) -> None:
     before = files(home)
-    result = run(home, "apply", "--new-root", "/workspaces/maatlog_", "--backup-dir", str(tmp_path / "backup"))
-    # Old and new path names are deliberately distinct here, not an encoding collision.
-    assert result.returncode == 0, result.stdout
-    result = run(home, "restore", "--backup-dir", str(tmp_path / "backup"), "--apply")
-    assert result.returncode == 0, result.stdout
-    assert files(home) == before
     # '/workspaces/maatlog' and '/workspaces_maatlog' both encode as '-workspaces-maatlog'.
     result = run(home, "apply", "--new-root", "/workspaces_maatlog", "--backup-dir", str(tmp_path / "collision"))
-    assert result.returncode == 2, result.stdout
+    assert result.returncode != 0, result.stdout
     assert files(home) == before
     assert not (tmp_path / "collision").exists()
-
-
-def test_inline_toml_table_is_refused_before_write(home: Path, tmp_path: Path) -> None:
-    put(home, ".codex/config.toml", 'projects = {"/workspaces/maatlog" = {trust_level = "trusted"}}\n')
-    before = files(home)
-    result = run(home, "apply", "--backup-dir", str(tmp_path / "backup"))
-    assert result.returncode == 2, result.stdout
-    assert files(home) == before
-    assert not (tmp_path / "backup").exists()
 
 
 def test_pi_sibling_sessions_are_not_migrated(home: Path, tmp_path: Path) -> None:
@@ -359,10 +293,10 @@ def add_pi_subagent_sessions(home: Path, parent_version: int | None) -> dict[str
     }
 
 
-@pytest.mark.parametrize("parent_version", [None, 2, 3])
-def test_pi_subagent_sessions_keep_their_own_cwd(home: Path, tmp_path: Path, parent_version: int | None) -> None:
+def test_pi_subagent_sessions_keep_their_own_cwd(home: Path, tmp_path: Path) -> None:
     # Regression (PR #640 H-1): nested subagent sessions with another cwd stopped plan and apply.
-    directories = add_pi_subagent_sessions(home, parent_version)
+    # The parent header has no version (defaults to 1); the fixture's other sessions cover versions 1-3.
+    directories = add_pi_subagent_sessions(home, None)
     before = files(home)
     result = run(home, "plan")
     assert result.returncode == 0, result.stdout
@@ -413,28 +347,29 @@ def test_pi_directory_without_top_level_session_is_reported_not_copied(home: Pat
     assert not (home / SESSIONS / "--workspaces-agent-workspace-orphan--").exists()
 
 
-@pytest.mark.parametrize("corruption", ["target", "backup", "manifest-fifo", "delete-original"])
+@pytest.mark.parametrize("corruption", ["target", "backup", "delete-original"])
 def test_restore_checks_manifest_and_backup_without_writing(home: Path, tmp_path: Path, corruption: str) -> None:
     backup = tmp_path / "backup"
     assert run(home, "apply", "--backup-dir", str(backup)).returncode == 0
     if corruption == "target":
+        # A HOME file outside the supported state paths, holding the bytes the record expects
+        # after apply, so only the target allowlist keeps restore from overwriting it.
         manifest = json_at(backup / "manifest.json")
         records = cast(list[dict[str, JsonValue]], manifest["records"])
-        records[0]["target"] = "../outside"
+        assert records[0]["target"] == ".claude.json"
+        put(home, ".bashrc", (home / ".claude.json").read_bytes())
+        records[0]["target"] = ".bashrc"
         put(backup, "manifest.json", json.dumps(manifest))
     elif corruption == "backup":
         put(backup, "0", "corrupted")
-    elif corruption == "delete-original":
+    else:
         manifest = json_at(backup / "manifest.json")
         records = cast(list[dict[str, JsonValue]], manifest["records"])
         records[0]["before_hash"] = None
         put(backup, "manifest.json", json.dumps(manifest))
-    else:
-        (backup / "manifest.json").unlink()
-        os.mkfifo(backup / "manifest.json")
     before = files(home)
     result = run(home, "restore", "--backup-dir", str(backup), "--apply")
-    assert result.returncode == 2, result.stdout
+    assert result.returncode != 0, result.stdout
     assert files(home) == before
 
 

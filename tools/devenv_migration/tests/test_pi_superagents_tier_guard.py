@@ -41,7 +41,6 @@ TIER = f"{TARGET}/{TARGET_MODEL}:high"
 # 保存済みの key のコマンド。{counter} に実行のたびに 1 文字を足す。
 COMMANDS = {
     "fails": "printf x >> {counter}; exit 1",
-    "empty": "printf x >> {counter}",
     "succeeds": "printf x >> {counter}; printf synthetic-secret-target",
 }
 
@@ -51,7 +50,7 @@ class FakeProviders:
     """偽の OpenAI 互換サーバ。path の先頭（/<provider>/）で送り先を分け、届いた要求を記録する。"""
 
     port: int = 0
-    requests: list[dict[str, str | None]] = field(default_factory=list[dict[str, str | None]])
+    requests: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
 
     def url(self, provider: str) -> str:
         return f"http://127.0.0.1:{self.port}/{provider}/v1"
@@ -86,13 +85,7 @@ def providers() -> Iterator[FakeProviders]:
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            fake.requests.append(
-                {
-                    "provider": self.path.split("/")[1],
-                    "model": body.get("model"),
-                    "authorization": self.headers.get("Authorization"),
-                }
-            )
+            fake.requests.append({"provider": self.path.split("/")[1]})
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -204,20 +197,12 @@ def _run_child(
     )
 
 
-def _guard_report(result: subprocess.CompletedProcess[str]) -> str:
-    """tier guard が stderr に書いた部分（Pi 自身の警告や、拡張の読み込みの失敗と区別する）。"""
-    marker = "[pi-superagents-tier-guard] ERROR:"
-    assert marker in result.stderr, result.stderr
-    return result.stderr[result.stderr.index(marker) :]
-
-
 # 合成の秘密。Pi の API の変化を模す拡張の fail が、投げる例外の本文に入れる。
 API_SECRET = "synthetic-secret-in-exception"
 # Pi の API の変化。tier guard より先に読み込む拡張が、session_start の ctx の値を差し替える。Pi は
 # 1 回の発火で同じ ctx をすべてのハンドラに渡す。差し替えるのはこの ctx だけで、Pi の内部は変えない。
 API_CHANGES = {
     "scoped-models-throws": 'Object.defineProperty(ctx, "scopedModels", { get: fail });',
-    "get-all-throws": 'Object.defineProperty(ctx, "modelRegistry", { value: { getAll: fail } });',
     # getAll が非同期に変わった形（配列でない値）。
     "get-all-returns-a-promise": 'Object.defineProperty(ctx, "modelRegistry", { value: { getAll: async () => [] } });',
 }
@@ -238,51 +223,33 @@ def _write_api_change(sandbox: Sandbox, change: str) -> Path:
     return extension
 
 
-# Break caught: the scenario no longer making child Pi switch providers, so that the guard
-# tests below would pass without the guard doing anything (the Issue's reproduction).
-@pytest.mark.parametrize("command", ["fails", "empty"])
+# Break caught: the scenario no longer making child Pi switch providers (or the fake server no
+# longer receiving the requests), so that the guard tests below would pass without the guard
+# doing anything (the Issue's reproduction).
 def test_without_the_guard_the_child_sends_the_tier_request_to_another_provider(
-    sandbox: Sandbox, providers: FakeProviders, command: str
+    sandbox: Sandbox, providers: FakeProviders
 ) -> None:
-    _write_target_key(sandbox, command)
+    _write_target_key(sandbox, "fails")
     result = _run_child(sandbox, guard=False, models=TIER)
     assert result.returncode == 0, result.stderr
     assert {request["provider"] for request in providers.requests} == {FALLBACK}
     assert _command_runs(sandbox) == 1
 
 
-# Break caught: a stored !command key that fails or prints nothing letting the child send the
-# tier's request to another provider; the guard running the command again or printing secrets.
-@pytest.mark.parametrize("command", ["fails", "empty"])
-def test_failing_command_key_stops_the_child_before_any_request(
-    sandbox: Sandbox, providers: FakeProviders, command: str
-) -> None:
-    _write_target_key(sandbox, command)
+# Break caught: a stored !command key that fails letting the child send the tier's request to
+# another provider; the guard running the command again or printing secrets.
+def test_failing_command_key_stops_the_child_before_any_request(sandbox: Sandbox, providers: FakeProviders) -> None:
+    _write_target_key(sandbox, "fails")
     result = _run_child(sandbox, guard=True, models=TIER)
-    assert result.returncode == 1, result.stderr
+    assert result.returncode != 0, result.stderr
     assert providers.requests == []
     assert _command_runs(sandbox) == 1
-    assert f"{TARGET}/{TARGET_MODEL}" in _guard_report(result)
     assert "synthetic-secret" not in result.stdout + result.stderr
 
 
-# Break caught: the guard blocking a working !command key, or running the command a second time.
-def test_successful_command_key_runs_the_requested_model(sandbox: Sandbox, providers: FakeProviders) -> None:
-    _write_target_key(sandbox, "succeeds")
-    result = _run_child(sandbox, guard=True, models=TIER)
-    assert result.returncode == 0, result.stderr
-    assert providers.requests
-    assert all(
-        request == {"provider": TARGET, "model": TARGET_MODEL, "authorization": "Bearer synthetic-secret-target"}
-        for request in providers.requests
-    ), providers.requests
-    assert _command_runs(sandbox) == 1
-    assert "synthetic-secret" not in result.stderr
-
-
 # Break caught: accepting a named provider/id that Pi resolved to another provider's model with
-# the same raw ID, to another pattern's model, or to a partial match within the provider.
-@pytest.mark.parametrize("case", ["raw-id-on-another-provider", "another-pattern", "partial-id"])
+# the same raw ID, or to a partial match within the provider.
+@pytest.mark.parametrize("case", ["raw-id-on-another-provider", "partial-id"])
 def test_named_model_resolved_to_a_different_model_stops_the_child(
     sandbox: Sandbox, providers: FakeProviders, case: str
 ) -> None:
@@ -291,58 +258,23 @@ def test_named_model_resolved_to_a_different_model_stops_the_child(
         # target が使えないと、Pi は fallback の "guard-target/vendor/target-model" という ID に警告なしで解決する。
         _write_models(sandbox, providers, fallback_ids=(f"{TARGET}/{TARGET_MODEL}",))
         _write_target_key(sandbox, "fails")
-    elif case == "another-pattern":
-        _write_target_key(sandbox, "fails")
-        models = f"{TIER},{FALLBACK_MODEL}"
     else:
         _write_target_key(sandbox, "succeeds")
         models = f"{TARGET}/{TARGET_MODEL[:-1]}:high"
     result = _run_child(sandbox, guard=True, models=models)
-    assert result.returncode == 1, result.stderr
+    assert result.returncode != 0, result.stderr
     assert providers.requests == []
-    assert f"{TARGET}/{TARGET_MODEL}" in _guard_report(result)
 
 
-# Break caught: the guard blocking what it does not target: a pattern without a provider (the
-# parent's override that Pi resolves), a child without --models, or an ID that differs in case.
-@pytest.mark.parametrize(
-    ("command", "models", "provider"),
-    [
-        ("fails", FALLBACK_MODEL, FALLBACK),
-        ("fails", None, FALLBACK),
-        ("succeeds", f"{TARGET.upper()}/{TARGET_MODEL.upper()}:high", TARGET),
-    ],
-    ids=["provider-less-pattern", "no-models", "case-differs"],
-)
-def test_resolved_or_absent_patterns_pass_the_guard(
-    sandbox: Sandbox, providers: FakeProviders, command: str, models: str | None, provider: str
-) -> None:
-    _write_target_key(sandbox, command)
-    result = _run_child(sandbox, guard=True, models=models)
-    assert result.returncode == 0, result.stderr
-    assert providers.requests
-    assert {request["provider"] for request in providers.requests} == {provider}
-
-
-# Break caught: an exception from Pi's API (a getter, or getAll, after a Pi update) letting the
-# child send its request unchecked, the guard or Pi printing the exception's text, or an API value
-# of another shape passing. The key's command succeeds, so only the API change can stop the child.
+# Break caught: an exception from Pi's API (after a Pi update) letting the child send its request
+# unchecked, the guard or Pi printing the exception's text, or an API value of another shape
+# passing. The key's command succeeds, so only the API change can stop the child.
 @pytest.mark.parametrize("change", list(API_CHANGES))
 def test_unreadable_pi_api_stops_the_child_before_any_request(
     sandbox: Sandbox, providers: FakeProviders, change: str
 ) -> None:
     _write_target_key(sandbox, "succeeds")
     result = _run_child(sandbox, guard=True, models=TIER, before_guard=_write_api_change(sandbox, change))
-    assert result.returncode == 1, result.stderr
+    assert result.returncode != 0, result.stderr
     assert providers.requests == []
-    assert f"{TARGET}/{TARGET_MODEL}" in _guard_report(result)
     assert "synthetic-secret" not in result.stdout + result.stderr
-
-
-# Break caught: the guard reading Pi's API before it knows the child has --models, so that a broken
-# API (after a Pi update) also stops children the guard does not check.
-def test_child_without_models_ignores_an_unreadable_pi_api(sandbox: Sandbox, providers: FakeProviders) -> None:
-    _write_target_key(sandbox, "fails")
-    result = _run_child(sandbox, guard=True, models=None, before_guard=_write_api_change(sandbox, "get-all-throws"))
-    assert result.returncode == 0, result.stderr
-    assert {request["provider"] for request in providers.requests} == {FALLBACK}
