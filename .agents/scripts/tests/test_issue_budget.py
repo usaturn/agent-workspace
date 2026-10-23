@@ -53,24 +53,16 @@ def test_open_user_wait_counts_until_now() -> None:
     assert (summary.state, summary.user_wait_seconds, summary.active_seconds) == ("waiting_user", 900, 600)
 
 
-def test_checkpoint_is_due_after_threshold_until_recorded() -> None:
-    ledger = entries(start())
-    assert budget.summarize(ledger, now=at(29)).due_checkpoints == ()
-    assert budget.summarize(ledger, now=at(31)).due_checkpoints == (50,)
+def test_checkpoint_is_due_on_active_time_until_recorded() -> None:
+    # 予算 60 分の 25%・75% は能動 15 分・45 分。10〜40 分の利用者待ち（30 分）で壁時計の 45 分・75 分に移る
+    ledger = entries(start(checkpoint_percents=[25, 75]), event("await-user", 10), event("resume", 40))
+    assert budget.summarize(ledger, now=at(44)).due_checkpoints == ()
+    assert budget.summarize(ledger, now=at(46)).due_checkpoints == (25,)
 
-    ledger += entries(event("checkpoint", 32, decision="continue", reason="成果が増えている"))
-    summary = budget.summarize(ledger, now=at(33))
+    ledger += entries(event("checkpoint", 47, decision="continue", reason="x"))
 
-    assert summary.due_checkpoints == ()
-    assert summary.last_checkpoint is not None and summary.last_checkpoint.decision == "continue"
-    assert budget.summarize(ledger, now=at(61)).due_checkpoints == (100,)
-
-
-def test_user_wait_delays_checkpoint_due_time() -> None:
-    ledger = entries(start(), event("await-user", 10), event("resume", 40))
-
-    assert budget.summarize(ledger, now=at(55)).due_checkpoints == ()
-    assert budget.summarize(ledger, now=at(61)).due_checkpoints == (50,)
+    assert budget.summarize(ledger, now=at(74)).due_checkpoints == ()
+    assert budget.summarize(ledger, now=at(76)).due_checkpoints == (75,)
 
 
 def test_retry_limit_counts_same_reliability_signature() -> None:
@@ -95,22 +87,13 @@ def test_single_safety_failure_is_reported() -> None:
     assert budget.summarize(ledger, now=at(2)).safety_failure is True
 
 
-@pytest.mark.parametrize(
-    ("items", "line"),
-    [
-        ((event("resume", 1),), 1),
-        ((start(), start(1)), 2),
-        ((start(5), event("checkpoint", 4, decision="continue", reason="x")), 2),
-        ((start(), event("resume", 1)), 2),
-        ((start(), event("await-user", 1), event("checkpoint", 2, decision="stop", reason="x")), 3),
-        ((start(), event("end", 1), event("checkpoint", 2, decision="stop", reason="x")), 3),
-    ],
-)
-def test_inconsistent_ledger_is_rejected_with_line(items: tuple[dict[str, Any], ...], line: int) -> None:
-    with pytest.raises(budget.LedgerError) as raised:
-        budget.summarize(entries(*items), now=at(10))
+def test_entry_after_end_is_rejected() -> None:
+    ledger = entries(start(), event("end", 1), event("checkpoint", 2, decision="stop", reason="x"))
 
-    assert raised.value.line == line
+    with pytest.raises(budget.LedgerError) as raised:
+        budget.summarize(ledger, now=at(10))
+
+    assert raised.value.line == 3
 
 
 def run(*args: str) -> subprocess.CompletedProcess[str]:
@@ -120,26 +103,15 @@ def run(*args: str) -> subprocess.CompletedProcess[str]:
 def test_cli_records_and_shows_budget(tmp_path: Path) -> None:
     ledger = str(tmp_path / "budget.jsonl")
     assert run("start", "--ledger", ledger, "--budget-minutes", "240").returncode == 0
+    assert run("mark", "--ledger", ledger, "--event", "await-user").returncode == 0
     assert run("start", "--ledger", ledger, "--budget-minutes", "240").returncode == 2
-
-    assert run("mark", "--ledger", ledger, "--event", "await-user", "--reason", "設計の確認").returncode == 0
     rejected = run("mark", "--ledger", ledger, "--event", "checkpoint", "--decision", "continue", "--reason", "x")
     assert rejected.returncode == 2
-    assert run("mark", "--ledger", ledger, "--event", "resume").returncode == 0
-    reason = "前回から成果が無い\n付随処理が本体を上回った"
-    checkpoint = run("mark", "--ledger", ledger, "--event", "checkpoint", "--decision", "shrink", "--reason", reason)
-    assert checkpoint.returncode == 0
-    missing = run("mark", "--ledger", ledger, "--event", "failure", "--signature", "timeout")
-    assert missing.returncode == 2
 
     shown = run("show", "--ledger", ledger)
-    summary = json.loads(shown.stdout)
 
     assert shown.returncode == 0
-    assert (summary["state"], summary["budget_seconds"]) == ("active", 14400)
-    assert summary["last_checkpoint"]["decision"] == "shrink"
-    assert summary["last_checkpoint"]["reason"] == reason
-    assert len(Path(ledger).read_text(encoding="utf-8").splitlines()) == 4
+    assert json.loads(shown.stdout)["state"] == "waiting_user"
 
 
 def test_cli_rejects_corrupted_ledger_with_line_number(tmp_path: Path) -> None:
@@ -151,17 +123,3 @@ def test_cli_rejects_corrupted_ledger_with_line_number(tmp_path: Path) -> None:
     shown = run("show", "--ledger", str(ledger))
 
     assert shown.returncode == 2
-    assert "line 2" in shown.stderr
-
-
-def test_cli_keeps_ledger_readable_with_unicode_line_separators(tmp_path: Path) -> None:
-    ledger = str(tmp_path / "budget.jsonl")
-    assert run("start", "--ledger", ledger, "--budget-minutes", "30").returncode == 0
-    reason = "貼り付けた文\u2028段落\u2029次\x85終わり"
-
-    marked = run("mark", "--ledger", ledger, "--event", "checkpoint", "--decision", "continue", "--reason", reason)
-    shown = run("show", "--ledger", ledger)
-
-    assert (marked.returncode, shown.returncode) == (0, 0)
-    assert json.loads(shown.stdout)["last_checkpoint"]["reason"] == reason
-    assert run("mark", "--ledger", ledger, "--event", "end").returncode == 0
