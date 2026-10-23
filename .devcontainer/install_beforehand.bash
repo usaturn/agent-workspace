@@ -453,9 +453,7 @@ step "Replacing npm:pi-subagents with @teelicht/pi-superagents"
 # --approve は project trust の確認を自動承認する（.agents/skills があると対話プロンプトで止まる）
 # npm:pi-subagents は @teelicht/pi-superagents の subagent tool と競合する。
 # ~/.pi は bind mount なので、既存環境の settings.json に残った登録も消す。
-# この置換は必須なので、失敗を成功扱いしない（fail-loud）。関数化は隔離テスト
-# （test-pi-superagents.bash）が install_pi_extensions だけを取り出して fake pi で
-# 実行できるようにするため。
+# この置換は必須なので、失敗を成功扱いしない（fail-loud）。
 install_pi_extensions() {
     local legacy_manifests
     local legacy_listed
