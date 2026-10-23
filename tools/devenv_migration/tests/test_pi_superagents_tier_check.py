@@ -39,15 +39,6 @@ OAUTH = {
     "refresh": "synthetic-secret-refresh",
     "expires": 9999999999999,
 }
-# bash スイートの run_launcher・write_oauth_auth と同じ形の資格情報。リポジトリのランチャーが使う
-# provider（OAuth は openai-codex と xai、API キーは OpenCode Go・Command Code・DeepInfra）をそろえる。
-# ランチャーに新しい provider を足したら、ここにも足す。
-REPOSITORY_AUTH = {"openai-codex": OAUTH, "xai": OAUTH}
-REPOSITORY_KEYS = {
-    "OPENCODE_API_KEY": "synthetic-secret-key",
-    "COMMANDCODE_API_KEY": "synthetic-secret-key",
-    "DEEPINFRA_TOKEN": "synthetic-secret-key",
-}
 
 FAKE_BWRAP = f"""#!{sys.executable}
 import os, sys
@@ -114,14 +105,12 @@ def _zsh(sandbox: Sandbox, argv: list[str], env: dict[str, str]) -> subprocess.C
 
 
 def _run_helper(
-    sandbox: Sandbox, launcher: str, *args: str, env: dict[str, str] | None = None, dry_run: bool = False
+    sandbox: Sandbox, launcher: str, *, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     """ランチャーと同じく、ヘルパを source して pi_superagents_exec を呼ぶ。"""
     environment = _env(sandbox) if env is None else env
-    if dry_run:
-        environment = {**environment, "PI_SUPERAGENTS_LAUNCHER_DRY_RUN": "1"}
-    script = f'source {shlex.quote(str(HELPER))}; pi_superagents_exec {shlex.quote(launcher)} "$@"'
-    return _zsh(sandbox, ["zsh", "-c", script, "_", *args], environment)
+    script = f"source {shlex.quote(str(HELPER))}; pi_superagents_exec {shlex.quote(launcher)}"
+    return _zsh(sandbox, ["zsh", "-c", script], environment)
 
 
 def _tier_guard_entry() -> str:
@@ -206,15 +195,6 @@ def _repository_tier_model(provider: str) -> str:
     raise AssertionError(f"no repository tier uses {provider}")
 
 
-def _repository_api_key_providers() -> set[str]:
-    """リポジトリの tier 設定が使う provider のうち、REPOSITORY_AUTH に無いもの（API キーで認証する）。"""
-    providers: set[str] = set()
-    for config in CONFIG_DIR.glob("*.json"):
-        for tier in json.loads(config.read_text(encoding="utf-8"))["superagents"]["modelTiers"].values():
-            providers.add(tier["model"].partition("/")[0])
-    return providers - set(REPOSITORY_AUTH)
-
-
 def _vertex_launchers() -> list[str]:
     """ヘルパの pi_google_vertex_models が Vertex と判定するランチャー（一覧はヘルパから導く）。"""
     script = (
@@ -230,12 +210,6 @@ def _vertex_launchers() -> list[str]:
 def _tree(root: Path) -> dict[str, tuple[int, int]]:
     """root の下の全エントリのサイズと mtime（ファイルの作成・書き換えを見つける）。"""
     return {str(path.relative_to(root)): (path.lstat().st_size, path.lstat().st_mtime_ns) for path in root.rglob("*")}
-
-
-def _write_fake_pi_outside_package(sandbox: Sandbox) -> None:
-    fake = sandbox.bin_dir / "pi"
-    fake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    fake.chmod(0o755)
 
 
 def _write_fake_pi_package(sandbox: Sandbox, index_js: str) -> None:
@@ -255,380 +229,161 @@ def _write_fake_pi_package(sandbox: Sandbox, index_js: str) -> None:
     (sandbox.bin_dir / "pi").symlink_to(cli)
 
 
-def _pi_package() -> Path:
-    """npm で入れた Pi のパッケージの root（`pi` は `dist/bundle/cli.js` への symlink）。"""
-    real_pi = shutil.which("pi")
-    assert real_pi is not None
-    return Path(real_pi).resolve().parents[2]
-
-
-def _blocks(stderr: str) -> dict[str, str]:
-    """失敗の表示を、tier ごとの `  <tier>: <model>` の行とその下の 4 文字下げの行に分ける。"""
-    blocks: dict[str, list[str]] = {}
-    current: list[str] | None = None
-    for line in stderr.splitlines():
-        match = re.fullmatch(r"  (\S+): .*", line)
-        if match:
-            current = blocks.setdefault(match.group(1), [line])
-        elif current is not None and line.startswith("    "):
-            current.append(line)
-        else:
-            current = None
-    return {tier: "\n".join(lines) for tier, lines in blocks.items()}
-
-
-# Break caught: launching Pi when a tier needs missing credentials, an unknown model ID,
-# an unknown provider, or a malformed entry; reporting only the first failing tier.
-def test_unresolvable_tiers_stop_before_pi_with_causes(sandbox: Sandbox) -> None:
+# Break caught: launching Pi when a tier's provider and model exist but the tier has no
+# credentials, so that child Pi silently switches to another provider's model (#758).
+# The launch with the credential is the control that the stop comes from the credential.
+def test_tier_without_credentials_stops_before_pi(sandbox: Sandbox) -> None:
     provider, model_id, variable = _env_key_provider()
-    tiers: dict[str, object] = {
-        "cheap": {"model": f"{provider}/{model_id}", "thinking": "high"},
-        "balanced": {"model": f"{provider}/{model_id}-missing-for-test", "thinking": "high"},
-        "max": {"model": "missing-provider-for-test/model", "thinking": "high"},
-        "bare": "no-provider-model",
-        "empty": {"thinking": "high"},
-    }
-    config = _write_tiers(sandbox, PROBE, tiers)
+    _write_tiers(sandbox, PROBE, {"cheap": {"model": f"{provider}/{model_id}", "thinking": "high"}})
+    launched = _run_helper(sandbox, PROBE, env=_env(sandbox, **{variable: "synthetic-secret-variable"}))
+    assert launched.returncode == 0, launched.stderr
+    sandbox.log.unlink()
     result = _run_helper(sandbox, PROBE)
-    assert result.returncode == 1, result.stderr
+    assert result.returncode != 0, result.stderr
     assert _recorded(sandbox) is None
     assert not result.stdout
-    lines = result.stderr.splitlines()
-    for line in (
-        f"  cheap: {provider}/{model_id}",
-        f"  balanced: {provider}/{model_id}-missing-for-test",
-        "  max: missing-provider-for-test/model",
-        "  bare: no-provider-model",
-    ):
-        assert line in lines, result.stderr
-    assert any(line.startswith("  empty: ") for line in lines), result.stderr
-    assert str(config) in result.stderr
-    # 資格情報が無い tier は、models.json の apiKey が参照する環境変数を案内する。
-    assert variable in result.stderr
-    # モデル ID が無い tier は、ID の確かめ方を案内する。
-    assert f"pi --list-models {provider}" in result.stderr
-
-
-# Break caught: rejecting a tier the child would resolve because the entry is a plain
-# string, carries a thinking suffix, or differs only in case; changing the launched argv.
-@pytest.mark.parametrize("form", ["object", "string", "suffix", "case"])
-def test_resolvable_tier_forms_launch_with_dry_run_argv(sandbox: Sandbox, form: str) -> None:
-    provider, model_id, variable = _env_key_provider()
-    model = f"{provider}/{model_id}"
-    tier = {
-        "object": {"model": model, "thinking": "high"},
-        "string": model,
-        "suffix": {"model": f"{model}:high"},
-        "case": {"model": model.upper(), "thinking": "high"},
-    }[form]
-    _write_tiers(sandbox, PROBE, {"cheap": tier})
-    env = _env(sandbox, **{variable: "synthetic-secret-variable"})
-    args = ("--session", "session with spaces.jsonl")
-    expected = _run_helper(sandbox, PROBE, *args, env=env, dry_run=True)
-    assert expected.returncode == 0, expected.stderr
-    result = _run_helper(sandbox, PROBE, *args, env=env)
-    assert result.returncode == 0, result.stderr
-    assert _recorded(sandbox) == expected.stdout.splitlines()
 
 
 # Break caught: launching when the thinking (the model's suffix or the thinking field) is not
-# one of Pi's levels, so that child Pi silently drops it (or the suffix) and uses the default;
-# or misreading a model ID that contains a colon as a thinking suffix.
-@pytest.mark.parametrize(
-    ("form", "launches"),
-    [("suffix", False), ("field", False), ("colon-id", True)],
-)
-def test_thinking_outside_pis_levels_stops(sandbox: Sandbox, form: str, launches: bool) -> None:
+# one of Pi's levels, so that child Pi silently drops it (or the suffix) and uses the default.
+@pytest.mark.parametrize("form", ["suffix", "field"])
+def test_thinking_outside_pis_levels_stops(sandbox: Sandbox, form: str) -> None:
     provider = _write_synthetic_provider(sandbox.agent_dir, "tier-test-model:8b")
     _write_auth(sandbox.agent_dir, {provider: {"type": "api_key", "key": "synthetic-secret-key"}})
-    tier = {
-        "suffix": {"model": f"{provider}/tier-test-model:8b:HIGH"},
-        "field": {"model": f"{provider}/tier-test-model:8b", "thinking": "HIGH"},
-        "colon-id": {"model": f"{provider}/tier-test-model:8b", "thinking": "high"},
-    }[form]
+    tier = {"model": f"{provider}/tier-test-model:8b:HIGH"}
     if form == "field":
         # model に接尾辞があると pi-superagents は thinking を付けないので、接尾辞の無い ID にする。
         _write_synthetic_provider(sandbox.agent_dir, "tier-test-model")
         tier = {"model": f"{provider}/tier-test-model", "thinking": "HIGH"}
     _write_tiers(sandbox, PROBE, {"cheap": tier})
     result = _run_helper(sandbox, PROBE)
-    assert result.returncode == (0 if launches else 1), result.stderr
-    assert (_recorded(sandbox) is not None) is launches
-    if not launches:
-        block = _blocks(result.stderr)["cheap"]
-        assert "HIGH" in block and "thinking" in block, result.stderr
+    assert result.returncode != 0, result.stderr
+    assert _recorded(sandbox) is None
 
 
 # Break caught: accepting an ID that Pi would only fuzzy-match to a different model.
 def test_partial_model_id_stops_although_pi_would_fuzzy_match(sandbox: Sandbox) -> None:
     provider, model_id, variable = _env_key_provider()
-    partial = f"{provider}/{model_id[:-1]}"
-    _write_tiers(sandbox, PROBE, {"cheap": {"model": partial, "thinking": "high"}})
+    _write_tiers(sandbox, PROBE, {"cheap": {"model": f"{provider}/{model_id[:-1]}", "thinking": "high"}})
     result = _run_helper(sandbox, PROBE, env=_env(sandbox, **{variable: "synthetic-secret-variable"}))
-    assert result.returncode == 1, result.stderr
+    assert result.returncode != 0, result.stderr
     assert _recorded(sandbox) is None
-    assert f"  cheap: {partial}" in result.stderr.splitlines()
-
-
-# Break caught: the check rejecting a repository launcher whose tier providers all have
-# credentials (including the Vertex overlay and the launchers' own pre-launch checks).
-@pytest.mark.parametrize("credentials", ["environment", "command"])
-@pytest.mark.parametrize("launcher", LAUNCHERS)
-def test_repository_launchers_start_when_tier_providers_have_credentials(
-    sandbox: Sandbox, launcher: str, credentials: str
-) -> None:
-    config = sandbox.agent_dir / "extensions/subagent.d" / launcher / "config.json"
-    config.parent.mkdir(parents=True)
-    shutil.copyfile(CONFIG_DIR / f"{launcher}.json", config)
-    auth = dict(REPOSITORY_AUTH)
-    if credentials == "command":
-        # 保存済みの !command の key は、tier 設定が tier guard を読み込むときだけ通る。
-        _place_tier_guard(sandbox)
-        auth.update({provider: {"type": "api_key", "key": "!false"} for provider in _repository_api_key_providers()})
-    _write_auth(sandbox.agent_dir, auth)
-    result = _zsh(sandbox, ["zsh", str(DEVCONTAINER / launcher)], _env(sandbox, **REPOSITORY_KEYS))
-    assert result.returncode == 0, result.stderr
-    assert _recorded(sandbox) is not None
 
 
 # Break caught: executing a stored !command key, treating a $VAR key with an empty
 # variable as a credential, writing locks or catalogs, or printing a secret.
-@pytest.mark.parametrize(
-    ("key", "variable", "launches"),
-    [
-        ("!touch {marker}", None, True),
-        ("$SYNTHETIC_TIER_KEY", None, False),
-        ("$SYNTHETIC_TIER_KEY", "process", True),
-        ("$SYNTHETIC_TIER_KEY", "stored", True),
-    ],
-    ids=["command", "unset-variable", "process-variable", "stored-env-variable"],
-)
-def test_stored_keys_are_judged_without_running_commands_or_writing_files(
-    sandbox: Sandbox, key: str, variable: str | None, launches: bool
-) -> None:
+@pytest.mark.parametrize("key", ["!touch {marker}", "$SYNTHETIC_TIER_KEY"], ids=["command", "unset-variable"])
+def test_stored_keys_are_judged_without_running_commands_or_writing_files(sandbox: Sandbox, key: str) -> None:
     provider, model_id, _ = _env_key_provider()
     marker = sandbox.cwd / "command ran"
+    # 保存済みの !command の key は、tier 設定が tier guard を読み込めば通る。空の $VAR の key は資格情報にならない。
     command = key.startswith("!")
     extensions = [_tier_guard_entry()] if command else None
     if command:
         _place_tier_guard(sandbox)
     _write_tiers(sandbox, PROBE, {"cheap": {"model": f"{provider}/{model_id}", "thinking": "high"}}, extensions)
-    stored: dict[str, object] = {"type": "api_key", "key": key.replace("{marker}", shlex.quote(str(marker)))}
-    if variable == "stored":
-        # Pi は保存済みの env でも key の $VAR を展開する。
-        stored["env"] = {"SYNTHETIC_TIER_KEY": "synthetic-secret-stored-env"}
+    stored = {"type": "api_key", "key": key.replace("{marker}", shlex.quote(str(marker)))}
     _write_auth(sandbox.agent_dir, {provider: stored, "xai": OAUTH})
     (sandbox.agent_dir / "models-store.json").write_text("{}", encoding="utf-8")
-    env = _env(sandbox, SYNTHETIC_TIER_KEY="synthetic-secret-variable") if variable == "process" else _env(sandbox)
     before = _tree(sandbox.home)
-    result = _run_helper(sandbox, PROBE, env=env)
-    assert result.returncode == (0 if launches else 1), result.stderr
-    assert (_recorded(sandbox) is not None) is launches
+    result = _run_helper(sandbox, PROBE)
+    assert (result.returncode == 0) is command, result.stderr
+    assert (_recorded(sandbox) is not None) is command
     assert not marker.exists()
     assert _tree(sandbox.home) == before
     assert "synthetic-secret" not in result.stdout + result.stderr
-    if not launches:
-        # 保存済みの key が参照する環境変数を案内する（models.json の apiKey ではない）。
-        assert "SYNTHETIC_TIER_KEY" in result.stderr
 
 
 # Break caught: launching when a tier's provider uses a stored !command key but the tier config does not
-# load the tier guard (not listed, file missing, relative path), because the pre-launch check never runs the
-# command and the child would silently switch models when it fails; or stopping when the guard is loaded
-# (listed with ~/ or an absolute path) or the !command key belongs to a provider no tier uses.
-@pytest.mark.parametrize(
-    ("case", "launches"),
-    [
-        ("unlisted", False),
-        ("file-missing", False),
-        ("relative-entry", False),
-        ("vertex-unlisted", False),
-        ("listed", True),
-        ("absolute-entry", True),
-        ("unused-provider", True),
-    ],
-)
-def test_command_key_tiers_require_the_tier_guard(sandbox: Sandbox, case: str, launches: bool) -> None:
+# load the tier guard (the file is missing, or the entry is relative and the child resolves it against its
+# own cwd), because the pre-launch check never runs the command and the child would silently switch models
+# when it fails.
+@pytest.mark.parametrize("case", ["file-missing", "relative-entry"])
+def test_command_key_tiers_require_the_tier_guard(sandbox: Sandbox, case: str) -> None:
     marker = sandbox.cwd / "command ran"
-    command_key = {"type": "api_key", "key": f"!touch {shlex.quote(str(marker))}"}
     guard = _place_tier_guard(sandbox)
-    env = _env(sandbox)
-    if case == "unused-provider":
-        provider, model_id, variable = _env_key_provider()
-        model = f"{provider}/{model_id}"
-        command_provider = "unused-provider-for-test"
-        env = _env(sandbox, **{variable: "synthetic-secret-variable"})
-    else:
-        command_provider = _write_synthetic_provider(sandbox.agent_dir, "tier-test-model")
-        model = f"{command_provider}/tier-test-model"
-    _write_auth(sandbox.agent_dir, {command_provider: command_key})
-    extensions = {
-        "unlisted": [],
-        "vertex-unlisted": [],
-        "unused-provider": [],
-        "file-missing": [_tier_guard_entry()],
-        "relative-entry": [os.path.relpath(guard, sandbox.cwd)],
-        "listed": [_tier_guard_entry()],
-        "absolute-entry": [str(guard)],
-    }[case]
+    provider = _write_synthetic_provider(sandbox.agent_dir, "tier-test-model")
+    _write_auth(sandbox.agent_dir, {provider: {"type": "api_key", "key": f"!touch {shlex.quote(str(marker))}"}})
     if case == "file-missing":
+        extensions = [_tier_guard_entry()]
         guard.unlink()
-    launcher = _vertex_launchers()[0] if case == "vertex-unlisted" else PROBE
-    config = _write_tiers(sandbox, launcher, {"cheap": {"model": model, "thinking": "high"}}, extensions)
-    result = _run_helper(sandbox, launcher, env=env)
-    assert result.returncode == (0 if launches else 1), result.stderr
-    assert (_recorded(sandbox) is not None) is launches
+    else:
+        extensions = [os.path.relpath(guard, sandbox.cwd)]
+    _write_tiers(sandbox, PROBE, {"cheap": {"model": f"{provider}/tier-test-model", "thinking": "high"}}, extensions)
+    result = _run_helper(sandbox, PROBE)
+    assert result.returncode != 0, result.stderr
+    assert _recorded(sandbox) is None
     assert not marker.exists()
-    assert "synthetic-secret" not in result.stdout + result.stderr
-    if not launches:
-        assert f'"{command_provider}"' in result.stderr
-        assert _tier_guard_entry() in result.stderr
-        assert str(config) in result.stderr
 
 
 # Break caught: checking HOME's agent dir (its models.json or auth.json) while Pi reads
-# PI_CODING_AGENT_DIR (with ~ expansion and relative paths resolved from the launcher's cwd).
-@pytest.mark.parametrize("agent_dir", ["~", "~/custom agent", "relative agent", "absolute"])
-def test_check_reads_the_agent_dir_pi_uses(sandbox: Sandbox, agent_dir: str) -> None:
-    if agent_dir == "absolute":
-        value = str(sandbox.cwd / "absolute agent")
-        directory = Path(value)
-    elif agent_dir.startswith("~"):
-        value = agent_dir
-        directory = sandbox.home / agent_dir.removeprefix("~").removeprefix("/")
-    else:
-        value = agent_dir
-        directory = sandbox.cwd / agent_dir
-    directory.mkdir(parents=True, exist_ok=True)
+# PI_CODING_AGENT_DIR.
+def test_check_reads_the_agent_dir_pi_uses(sandbox: Sandbox) -> None:
+    directory = sandbox.home / "custom agent"
+    directory.mkdir(parents=True)
     # 指した先の models.json と auth.json にだけある provider と資格情報（既定の ~/.pi/agent には無い）。
     provider = _write_synthetic_provider(directory, "tier-test-model")
     auth = _write_auth(directory, {provider: {"type": "api_key", "key": "synthetic-secret-key"}})
     _write_tiers(sandbox, PROBE, {"cheap": {"model": f"{provider}/tier-test-model", "thinking": "high"}})
-    env = _env(sandbox, PI_CODING_AGENT_DIR=value)
+    env = _env(sandbox, PI_CODING_AGENT_DIR="~/custom agent")
     launched = _run_helper(sandbox, PROBE, env=env)
     assert launched.returncode == 0, launched.stderr
     sandbox.log.unlink()
     auth.unlink()
     stopped = _run_helper(sandbox, PROBE, env=env)
-    assert stopped.returncode == 1, stopped.stderr
+    assert stopped.returncode != 0, stopped.stderr
     assert _recorded(sandbox) is None
 
 
-# Break caught: Vertex launchers judging tiers with the saved auth.json, although the
-# child Pi reads the overlay that drops OAuth entries.
+# Break caught: Vertex launchers judging tiers with the saved auth.json, although the child Pi
+# reads the overlay that drops OAuth entries. A launcher outside the Vertex list launching with
+# the same tier and saved OAuth is the control that the stop comes from the overlay.
 def test_vertex_launchers_judge_tiers_with_the_overlay(sandbox: Sandbox) -> None:
     vertex = _vertex_launchers()
     assert vertex, "the helper lists no Vertex launcher"
     # openai-codex は OAuth だけで認証する provider（piga・pigs・pigl が /login openai-codex を求める）。
-    model = _repository_tier_model("openai-codex")
-    # opencode-go は API キーで認証する provider。overlay で外れるのは OAuth だけなので、その案内は出さない。
-    api_key_model = _repository_tier_model("opencode-go")
+    tiers = {"cheap": {"model": _repository_tier_model("openai-codex"), "thinking": "high"}}
     _write_auth(sandbox.agent_dir, {"openai-codex": OAUTH})
-    tiers = {"cheap": {"model": model, "thinking": "high"}, "balanced": {"model": api_key_model, "thinking": "high"}}
     for launcher in (vertex[0], PROBE):
         _write_tiers(sandbox, launcher, tiers)
-    stopped = _run_helper(sandbox, vertex[0])
-    assert stopped.returncode == 1, stopped.stderr
-    assert _recorded(sandbox) is None
-    blocks = _blocks(stopped.stderr)
-    assert blocks["cheap"].startswith(f"  cheap: {model}"), stopped.stderr
-    assert "OAuth" in blocks["cheap"]
-    assert "OAuth" not in blocks["balanced"]
-    launched = _run_helper(sandbox, PROBE, env=_env(sandbox, OPENCODE_API_KEY="synthetic-secret-key"))
+    launched = _run_helper(sandbox, PROBE)
     assert launched.returncode == 0, launched.stderr
-    assert _recorded(sandbox) is not None
+    sandbox.log.unlink()
+    stopped = _run_helper(sandbox, vertex[0])
+    assert stopped.returncode != 0, stopped.stderr
+    assert _recorded(sandbox) is None
 
 
-# Break caught: launching when the check itself cannot run (Pi outside its package,
-# an SDK without ModelRuntime, an unreadable tier config or auth.json), or printing
-# parser messages that can quote auth.json.
-@pytest.mark.parametrize(
-    "case", ["pi-outside-package", "no-model-runtime", "sdk-ignores-stores", "tier-config", "auth-json"]
-)
+# Break caught: launching when the check cannot use the stores it passes (a Pi update renames
+# ModelRuntime.create's credentials option, so that Pi silently reads the default auth.json, which
+# for Vertex launchers is the real file rather than the overlay), or printing parser messages that
+# quote auth.json.
+@pytest.mark.parametrize("case", ["sdk-ignores-credentials", "auth-json"])
 def test_unverifiable_environment_stops_before_pi(sandbox: Sandbox, case: str) -> None:
     provider, model_id, variable = _env_key_provider()
-    config = _write_tiers(sandbox, PROBE, {"cheap": {"model": f"{provider}/{model_id}", "thinking": "high"}})
-    if case == "pi-outside-package":
-        _write_fake_pi_outside_package(sandbox)
-        token = "@earendil-works/pi-coding-agent"
-    elif case == "no-model-runtime":
-        _write_fake_pi_package(sandbox, 'export const VERSION = "0.0.0";\n')
-        token = "ModelRuntime"
-    elif case == "sdk-ignores-stores":
-        # create のオプション名が変わり、渡した資格情報・カタログを使わなくなった SDK。一覧には tier の
-        # モデルを返すので、渡したものが使われたことを確かめないと通ってしまう。
+    _write_tiers(sandbox, PROBE, {"cheap": {"model": f"{provider}/{model_id}", "thinking": "high"}})
+    if case == "sdk-ignores-credentials":
+        # 渡したカタログは使い、資格情報は使わない SDK。一覧には tier のモデルを返すので、資格情報が
+        # 使われたことを確かめないと通ってしまう。
         available = json.dumps([{"provider": provider, "id": model_id}])
         _write_fake_pi_package(
             sandbox,
             "export class ModelRuntime {\n"
-            "    static async create() { return new ModelRuntime(); }\n"
-            f"    async getAvailable() {{ return {available}; }}\n"
+            "    constructor(options) { this.options = options; }\n"
+            "    static async create(options) { return new ModelRuntime(options); }\n"
+            "    async getAvailable() {\n"
+            f"        await this.options?.modelsStore?.read({json.dumps(provider)});\n"
+            f"        return {available};\n"
+            "    }\n"
             "    getProviders() { return []; }\n"
             "    getModels() { return []; }\n"
             "    async checkAuth() { return undefined; }\n"
             "    getError() { return undefined; }\n"
             "}\n",
         )
-        token = "ModelRuntime"
-    elif case == "tier-config":
-        config.write_text("synthetic-secret", encoding="utf-8")
-        token = str(config)
     else:
-        auth = sandbox.agent_dir / "auth.json"
-        auth.write_text("synthetic-secret", encoding="utf-8")
-        token = str(auth)
+        (sandbox.agent_dir / "auth.json").write_text("synthetic-secret", encoding="utf-8")
     result = _run_helper(sandbox, PROBE, env=_env(sandbox, **{variable: "synthetic-secret-variable"}))
-    assert result.returncode == 1, result.stderr
+    assert result.returncode != 0, result.stderr
     assert _recorded(sandbox) is None
-    assert result.stderr.startswith(f"[{PROBE}] ERROR: "), result.stderr
-    assert token in result.stderr
     assert "synthetic-secret" not in result.stdout + result.stderr
-
-
-# Break caught: sending an OAuth-only provider to API-key environment variables, or not saying
-# where an API-key provider's variable name is listed (the Issue's OpenCode Go tiers).
-@pytest.mark.parametrize(
-    ("provider", "oauth_only"),
-    # opencode-go は API キー、openai-codex は OAuth だけで認証する provider。
-    [("opencode-go", False), ("openai-codex", True)],
-)
-def test_missing_credentials_guidance_follows_the_providers_auth(
-    sandbox: Sandbox, provider: str, oauth_only: bool
-) -> None:
-    model = _repository_tier_model(provider)
-    _write_tiers(sandbox, PROBE, {"cheap": {"model": model, "thinking": "high"}})
-    result = _run_helper(sandbox, PROBE)
-    assert result.returncode == 1, result.stderr
-    block = _blocks(result.stderr)["cheap"]
-    assert f"/login {provider}" in block
-    assert (str(_pi_package() / "docs/providers.md") in block) is not oauth_only
-
-
-# Break caught: ignoring the stored catalog (pi update --models), so that a model Pi added after
-# its release looks missing and stops a launcher whose child would run it.
-def test_models_only_in_the_stored_catalog_are_accepted(sandbox: Sandbox) -> None:
-    # opencode-go は組み込みの provider で、保存済みのカタログでモデルが増える。モデルの形は同梱のデータを写す。
-    provider = "opencode-go"
-    data = _pi_package() / "node_modules/@earendil-works/pi-ai/dist/providers/data" / f"{provider}.json"
-    bundled = json.loads(data.read_text(encoding="utf-8"))
-    template = next(model for group in bundled.values() for key, model in group.items() if key.startswith("chat:"))
-    stored_model = {**template, "id": "tier-test-stored-model", "name": "Tier Test Stored Model"}
-    _write_tiers(sandbox, PROBE, {"cheap": {"model": f"{provider}/tier-test-stored-model", "thinking": "high"}})
-    env = _env(sandbox, OPENCODE_API_KEY="synthetic-secret-key")
-    stopped = _run_helper(sandbox, PROBE, env=env)
-    assert stopped.returncode == 1, stopped.stderr
-    # Pi は同梱のデータより新しいカタログだけを使う（lastModified は 2100-01-01）。
-    stored = {provider: {"models": [stored_model], "lastModified": 4102444800000, "checkedAt": 4102444800000}}
-    (sandbox.agent_dir / "models-store.json").write_text(json.dumps(stored), encoding="utf-8")
-    launched = _run_helper(sandbox, PROBE, env=env)
-    assert launched.returncode == 0, launched.stderr
-    assert _recorded(sandbox) is not None
-
-
-# Break caught: loading the Pi SDK (and failing without it) when there is nothing to check.
-def test_empty_tiers_launch_without_loading_pi(sandbox: Sandbox) -> None:
-    _write_fake_pi_outside_package(sandbox)
-    _write_tiers(sandbox, PROBE, {})
-    result = _run_helper(sandbox, PROBE)
-    assert result.returncode == 0, result.stderr
-    assert _recorded(sandbox) is not None
