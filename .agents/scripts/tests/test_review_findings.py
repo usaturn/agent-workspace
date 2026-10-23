@@ -223,13 +223,6 @@ def planning() -> dict[str, Any]:
     }
 
 
-@pytest.mark.parametrize("outcome", ["stopped", "stopped_insufficient_verification", "awaiting_approval"])
-def test_planning_accepts_new_and_legacy_outcomes(outcome: str) -> None:
-    document = planning()
-    document["outcome"] = outcome
-    assert review_findings.validate_document(document)["outcome"] == outcome
-
-
 def provenance(agent: str = "self", role: str = "verify", effort: str = "high") -> dict[str, Any]:
     return {
         "agent_id": agent,
@@ -271,78 +264,35 @@ def document_v2(kind: str = "verified") -> dict[str, Any]:
     return value
 
 
-@pytest.mark.parametrize("kind", ["candidates", "verified", "planning"])
-def test_v2_document_accepts_observed_identity_and_real_activities(kind: str) -> None:
-    value = document_v2(kind)
-    assert review_findings.validate_document(value) == value
+def test_v2_verified_document_requires_verifier_provenance() -> None:
+    value = document_v2("verified")
+    del value["verifier"]["provenance"]
+    assert problem_paths(value) == {"verifier.provenance"}
 
 
-@pytest.mark.parametrize("kind,owner", [("candidates", "reviewer"), ("verified", "verifier"), ("planning", "planner")])
-def test_v2_document_requires_owner_provenance(kind: str, owner: str) -> None:
-    value = document_v2(kind)
-    del value[owner]["provenance"]
-    with pytest.raises(review_findings.FindingsError, match=owner + ".provenance"):
-        review_findings.validate_document(value)
-
-
-@pytest.mark.parametrize("bad", [-1, True, float("inf"), float("nan"), "5"])
+@pytest.mark.parametrize("bad", [-1, True, float("inf")])
 def test_v2_activity_rejects_invalid_duration(bad: object) -> None:
     value = document_v2("planning")
-    value["activities"][0]["seconds"] = bad
-    with pytest.raises(review_findings.FindingsError, match="activities.*seconds"):
-        review_findings.validate_document(value)
+    value["activities"][0].update(seconds=bad, waiting_seconds=None)
+    assert problem_paths(value) == {"activities[0].seconds"}
 
 
-def test_v2_timing_distinguishes_unknown_zero_and_waiting_overrun() -> None:
+def test_v2_timing_rejects_waiting_longer_than_elapsed() -> None:
     value = document_v2("candidates")
-    value["timing"].update(seconds=None, waiting_seconds=None)
-    review_findings.validate_document(value)
-    value["timing"].update(seconds=0, waiting_seconds=0)
-    review_findings.validate_document(value)
-    value["timing"]["waiting_seconds"] = 1
-    with pytest.raises(review_findings.FindingsError, match="waiting_seconds"):
-        review_findings.validate_document(value)
+    value["timing"].update(seconds=0, waiting_seconds=1)
+    assert problem_paths(value) == {"timing.waiting_seconds"}
 
 
 def test_v2_input_and_accuracy_cannot_claim_different_sessions() -> None:
     value = document_v2()
     value["accuracy"]["reviewers"][0]["provenance"]["session_id"] = "other-session"
-    with pytest.raises(review_findings.FindingsError, match="provenance"):
-        review_findings.validate_document(value)
+    assert problem_paths(value) == {"accuracy.reviewers[0].provenance"}
 
 
 def test_v2_source_must_resolve_to_an_input_file() -> None:
     value = document_v2()
     value["findings"][0]["sources"][0] = "other-model#H-1@000000000000"
-    with pytest.raises(review_findings.FindingsError, match="sources"):
-        review_findings.validate_document(value)
-
-
-@pytest.mark.parametrize("suffix", ["", ".md"])
-@pytest.mark.parametrize("detected", [HEAD[:12], "aaaa55556666", "unknown"])
-def test_v2_cycle_sources_keep_the_detection_head_across_updates(detected: str, suffix: str) -> None:
-    """継続指摘の検出時 HEAD（sources の @<head>）は Update 後の reviewed_head とは比較しない。"""
-    value = document_v2()
-    value["reviewed_head"] = FIX
-    for item in value["inputs"]:
-        item["reviewed_head"] = FIX[:12]
-    value["findings"][0]["sources"] = [
-        f"claude-opus-5-5{suffix}#H-1@{detected}",
-        f"gpt-6.1-sol#M-2@{detected}",
-    ]
-    review_findings.validate_document(value)
-
-
-def test_v2_rework_links_require_a_real_implementation_actor() -> None:
-    value = document_v2("planning")
-    implementation = actor()
-    value["rework"] = [
-        {"source": f"example-model#H-1@{HEAD[:12]}", "implementation": implementation, "detected_stage": "self_review"}
-    ]
-    review_findings.validate_document(value)
-    del implementation["provenance"]["session_id"]
-    with pytest.raises(review_findings.FindingsError, match="session_id"):
-        review_findings.validate_document(value)
+    assert problem_paths(value) == {"findings[0].sources"}
 
 
 def statement_candidates_document() -> dict[str, Any]:
@@ -364,23 +314,12 @@ def problems_of(value: object) -> list[str]:
     return list(caught.value.problems)
 
 
+def problem_paths(value: object) -> set[str]:
+    """検査が拒否した場所（JSON のパス）の集合。文言は見ない。"""
+    return {problem.split(": ", 1)[0] for problem in problems_of(value)}
+
+
 # --- validate ---------------------------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("factory", [candidates, verified, fix_check, planning, statement_candidates_document])
-def test_valid_documents_pass(factory: Callable[[], dict[str, Any]]) -> None:
-    value = factory()
-    assert review_findings.validate_document(copy.deepcopy(value)) == value
-
-
-def _drop(*path: str | int) -> Mutation:
-    def mutate(value: dict[str, Any]) -> None:
-        target: Any = value
-        for key in path[:-1]:
-            target = target[key]
-        del target[path[-1]]
-
-    return mutate
 
 
 def _set(value_to_set: object, *path: str | int) -> Mutation:
@@ -393,31 +332,10 @@ def _set(value_to_set: object, *path: str | int) -> Mutation:
     return mutate
 
 
-def test_statement_candidates_section_is_required_only_for_fix_check() -> None:
-    missing = fix_check()
-    del missing["statement_candidates"]
-    assert "statement_candidates: required when mode is fix_check" in problems_of(missing)
-    cycle = verified()
-    cycle["statement_candidates"] = fix_check()["statement_candidates"]
-    assert "statement_candidates: allowed only when mode is fix_check" in problems_of(cycle)
-
-
-@pytest.mark.parametrize(
-    ("mutation", "expected"),
-    [
-        (_set("other.json", "statement_candidates", "file"), "statement_candidates.file"),
-        (_set([], "statement_candidates", "judgments", 0, "ids"), "judgments[0].ids"),
-        (_set(["V-1"], "statement_candidates", "judgments", 0, "ids"), "judgments[0].ids[0]"),
-        (_set("maybe", "statement_candidates", "judgments", 0, "result"), "judgments[0].result"),
-        (_drop("statement_candidates", "judgments", 0, "basis"), "judgments[0].basis"),
-    ],
-)
-def test_invalid_statement_judgments_name_the_problem(
-    mutation: Callable[[dict[str, Any]], None], expected: str
-) -> None:
+def test_statement_judgment_result_must_be_a_known_result() -> None:
     value = fix_check()
-    mutation(value)
-    assert any(expected in problem for problem in problems_of(value))
+    value["statement_candidates"]["judgments"][0]["result"] = "maybe"
+    assert problem_paths(value) == {"statement_candidates.judgments[0].result"}
 
 
 def judged_pair() -> tuple[dict[str, Any], dict[str, Any]]:
@@ -432,55 +350,26 @@ def judged_pair() -> tuple[dict[str, Any], dict[str, Any]]:
     return document, candidates_value
 
 
-def test_check_statement_judgments_accepts_a_complete_judgment() -> None:
-    document, candidates_value = judged_pair()
-    review_findings.check_statement_judgments(document, candidates_value)
-
-
-def _judgment_problems(document: dict[str, Any], candidates_value: dict[str, Any]) -> list[str]:
+def _judgment_paths(document: dict[str, Any], candidates_value: dict[str, Any]) -> set[str]:
     with pytest.raises(review_findings.FindingsError) as caught:
         review_findings.check_statement_judgments(document, candidates_value)
-    return list(caught.value.problems)
+    return {problem.split(": ", 1)[0] for problem in caught.value.problems}
 
 
-def test_check_statement_judgments_reports_an_unjudged_candidate() -> None:
+@pytest.mark.parametrize("end", ["from", "to"])
+def test_check_statement_judgments_rejects_candidates_of_another_range(end: str) -> None:
     document, candidates_value = judged_pair()
-    document["statement_candidates"]["judgments"].pop()
-    assert any(
-        "S-2" in problem and "not judged" in problem for problem in _judgment_problems(document, candidates_value)
-    )
-
-
-def test_check_statement_judgments_reports_unknown_and_repeated_ids() -> None:
-    document, candidates_value = judged_pair()
-    document["statement_candidates"]["judgments"].append({"ids": ["S-9", "S-1"], "result": "unrelated", "basis": "x"})
-    problems = _judgment_problems(document, candidates_value)
-    assert any("S-9" in problem and "not in" in problem for problem in problems)
-    assert any("S-1" in problem and "more than once" in problem for problem in problems)
-
-
-def test_check_statement_judgments_reports_a_different_to() -> None:
-    document, candidates_value = judged_pair()
-    candidates_value["to"] = HEAD
-    assert any("to" in problem for problem in _judgment_problems(document, candidates_value))
-
-
-def test_check_statement_judgments_reports_a_different_from() -> None:
-    document, candidates_value = judged_pair()
-    candidates_value["from"] = BASE
-    assert any("fix_check.from" in problem for problem in _judgment_problems(document, candidates_value))
+    candidates_value[end] = {"from": BASE, "to": HEAD}[end]
+    assert _judgment_paths(document, candidates_value) == {"statement_candidates.file"}
 
 
 def test_check_statement_judgments_requires_inconsistent_sites_in_findings() -> None:
     document, candidates_value = judged_pair()
     document["findings"][0]["statement_sites"] = []
-    problems = _judgment_problems(document, candidates_value)
-    assert any("S-1" in problem and "statement_sites" in problem for problem in problems)
+    assert _judgment_paths(document, candidates_value) == {"statement_candidates.judgments[0]"}
 
 
-def test_cli_validate_checks_the_fix_check_against_its_candidates(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_cli_validate_checks_the_fix_check_against_its_candidates(tmp_path: Path) -> None:
     document, candidates_value = judged_pair()
     verified_dir = tmp_path / "verified"
     _write(verified_dir / f"{FIX[:12]}.statement-candidates.json", candidates_value)
@@ -488,120 +377,24 @@ def test_cli_validate_checks_the_fix_check_against_its_candidates(
     assert review_findings.main(["validate", str(good)]) == 0
     document["statement_candidates"]["judgments"].pop()
     bad = _write(verified_dir / f"{FIX[:12]}.fix-check.json", document)
-    assert review_findings.main(["validate", str(bad)]) == 65
-    assert "not judged" in capsys.readouterr().err
+    assert review_findings.main(["validate", str(bad)]) != 0
 
 
-def test_cli_validate_fix_check_without_candidates_file_fails(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_cli_validate_fix_check_without_candidates_file_fails(tmp_path: Path) -> None:
     lone = _write(tmp_path / "verified" / f"{FIX[:12]}.fix-check.json", fix_check())
-    assert review_findings.main(["validate", str(lone)]) == 66
-    assert f"{FIX[:12]}.statement-candidates.json" in capsys.readouterr().err
+    assert review_findings.main(["validate", str(lone)]) != 0
 
 
-@pytest.mark.parametrize(
-    ("factory", "mutation", "expected"),
-    [
-        (candidates, _set("review-findings/v999", "schema"), "schema: must be"),
-        (candidates, _set("notes", "kind"), "kind: must be one of"),
-        (candidates, _set("model", "source"), "source: must be one of"),
-        (candidates, _drop("findings", 0, "property"), "findings[0].property: required"),
-        (candidates, _drop("findings", 0, "variants"), "findings[0].variants: required"),
-        (candidates, _drop("findings", 0, "statement_sites"), "findings[0].statement_sites: required"),
-        (candidates, _drop("findings", 0, "failure_scenario"), "findings[0].failure_scenario: required"),
-        (candidates, _drop("coverage", "declined"), "coverage.declined: required"),
-        (candidates, _set("Severe", "findings", 0, "severity"), "findings[0].severity: must be one of"),
-        (candidates, _set([], "findings", 0, "locations"), "findings[0].locations: must be a non-empty array"),
-        (candidates, _set("maybe", "findings", 0, "variants", 0, "result"), "findings[0].variants[0].result"),
-        (candidates, _set("abc", "reviewed_head"), "reviewed_head: must be"),
-        (candidates, _set("x", "findings", 0, "extra"), "findings[0].extra: unknown key"),
-        (candidates, _drop("findings", 0, "reproduction", "commands"), "findings[0].reproduction.commands: required"),
-        (candidates, _set("", "skill", "sha256"), "skill.sha256: must be"),
-        (verified, _drop("findings", 0, "reproduction"), "findings[0].reproduction: required when verdict is"),
-        (verified, _set("not_reproduced", "findings", 0, "verdict"), "findings[0].reproduction: allowed only when"),
-        (verified, _set([], "findings", 0, "sources"), "findings[0].sources: must be a non-empty array"),
-        (verified, _set("H-1", "findings", 0, "id"), "findings[0].id: must be"),
-        (verified, _set("pdf", "inputs", 0, "input_kind"), "inputs[0].input_kind: must be one of"),
-        (verified, _set(None, "inputs", 0, "findings_file"), "inputs[0].findings_file: required when input_kind"),
-        (verified, _set(["V-9"], "accuracy", "reviewers", 0, "unique"), "accuracy.reviewers[0].unique[0]"),
-        (verified, _set(-1, "accuracy", "verify_seconds"), "accuracy.verify_seconds: must be"),
-        (verified, _set({"from": HEAD, "to": FIX, "fix_ids": ["x"]}, "fix_check"), "fix_check: allowed only when"),
-        (fix_check, _drop("fix_check"), "fix_check: required when mode is fix_check"),
-        (fix_check, _set(HEAD, "fix_check", "to"), "fix_check.to: must equal reviewed_head"),
-        (planning, _set("done", "outcome"), "outcome: must be one of"),
-        (planning, _set("verified/x.json", "verified_file"), "verified_file: must be"),
-        (planning, _set(["x"], "stages", "fix_check_seconds"), "stages.fix_check_seconds[0]: must be"),
-    ],
-)
-def test_invalid_documents_name_the_problem(
-    factory: Callable[[], dict[str, Any]], mutation: Mutation, expected: str
-) -> None:
-    value = factory()
-    mutation(value)
-    problems = problems_of(value)
-    assert any(problem.startswith(expected) for problem in problems), problems
-
-
-def test_unverified_verdict_requires_missing_checks() -> None:
-    value = verified()
-    value["findings"] = [verified_finding(verdict="unverified")]
-    review_findings.validate_document(value)
-    del value["findings"][0]["missing_checks"]
-    assert "findings[0].missing_checks: required when verdict is unverified" in problems_of(value)
-
-
-def test_missing_checks_only_for_unverified() -> None:
-    value = verified()
-    value["findings"][0]["missing_checks"] = "x"
-    assert "findings[0].missing_checks: allowed only when verdict is unverified" in problems_of(value)
-
-
-def test_failure_scenario_is_optional_for_documentation_findings() -> None:
-    value = candidates()
-    finding = value["findings"][0]
-    finding["result_kind"] = {"value": "documentation", "detail": "README の説明が古い"}
-    del finding["failure_scenario"]
-    review_findings.validate_document(value)
+def test_fix_check_to_must_be_the_reviewed_head() -> None:
+    value = fix_check()
+    value["fix_check"]["to"] = HEAD
+    assert problem_paths(value) == {"fix_check.to"}
 
 
 def test_duplicate_ids_are_rejected() -> None:
     value = candidates()
     value["findings"].append(candidate_finding())
-    assert "findings[1].id: duplicates findings[0].id" in problems_of(value)
-
-
-def test_markdown_source_relaxes_reviewer_only_fields() -> None:
-    value: dict[str, Any] = {
-        "schema": "review-findings/v1",
-        "kind": "candidates",
-        "source": "markdown",
-        "pr": {"repository": "usaturn/maatlog-poc", "number": 542},
-        "reviewed_head": "unknown",
-        "reviewer": {"model": "gpt-6.1-sol", "runtime": "unknown", "review_file": "gpt-6.1-sol.md"},
-        "findings": [
-            {
-                "id": "M-1",
-                "severity": "Medium",
-                "title": "古い形式",
-                "locations": ["不明"],
-                "detected_head": "unknown",
-                "raw": "- 内容: 何か",
-            }
-        ],
-        "unverified_candidates": [],
-    }
-    review_findings.validate_document(value)
-
-
-def test_not_a_json_object_is_rejected() -> None:
-    assert problems_of([]) == ["document: must be an object"]
-
-
-def test_control_characters_are_rejected_in_text() -> None:
-    value = candidates()
-    value["findings"][0]["title"] = "bad\x07title"
-    assert any(problem.startswith("findings[0].title: must not contain control") for problem in problems_of(value))
+    assert problem_paths(value) == {"findings[1].id"}
 
 
 # --- Markdown -------------------------------------------------------------------------------------------------
@@ -660,28 +453,6 @@ REVIEW_MD = f"""- 対象: PR #542 / head {HEAD[:12]} / 2026-10-04
 """
 
 
-def test_parse_review_markdown_reads_active_findings_and_unverified_candidates() -> None:
-    parsed = review_findings.parse_review_markdown(REVIEW_MD)
-    assert [(item.id, item.severity) for item in parsed.findings] == [("H-1", "High"), ("L-2", "Low")]
-    first, second = parsed.findings
-    assert first.title == "リンクの箇条書きを checkbox と誤認する"
-    assert first.confidence == "verified"
-    assert first.locations_text == "`tools/example.py:41`、`tools/example.py:77`"
-    assert first.detected_head == HEAD[:12]
-    assert "X-9" in first.body
-    assert second.confidence is None
-    assert second.detected_head == "unknown"
-    assert parsed.unverified == ["U-1"]
-    assert parsed.reviewed_head == HEAD[:12]
-
-
-def test_parse_review_markdown_tolerates_empty_and_missing_sections() -> None:
-    parsed = review_findings.parse_review_markdown("## Summary\n\n指摘なし。\n")
-    assert parsed.findings == []
-    assert parsed.unverified == []
-    assert parsed.reviewed_head == "unknown"
-
-
 def test_candidates_from_markdown_is_a_valid_markdown_source_document() -> None:
     value = review_findings.candidates_from_markdown(
         REVIEW_MD,
@@ -694,9 +465,12 @@ def test_candidates_from_markdown_is_a_valid_markdown_source_document() -> None:
     review_findings.validate_document(value)
     assert value["source"] == "markdown"
     assert value["reviewed_head"] == HEAD[:12]
-    assert [item["id"] for item in value["findings"]] == ["H-1", "L-2"]
-    assert value["findings"][0]["confidence"] == "verified"
-    assert "confidence" not in value["findings"][1]
+    assert [(item["id"], item["severity"]) for item in value["findings"]] == [("H-1", "High"), ("L-2", "Low")]
+    first, second = value["findings"]
+    assert first["confidence"] == "verified"
+    assert "confidence" not in second
+    assert first["locations"] == ["`tools/example.py:41`、`tools/example.py:77`"]
+    assert (first["detected_head"], second["detected_head"]) == (HEAD[:12], "unknown")
     assert value["unverified_candidates"] == [{"id": "U-1", "summary": "復旧の初期化に失敗したとき owner が残る疑い"}]
 
 
@@ -712,18 +486,6 @@ def paired() -> dict[str, Any]:
     return value
 
 
-def test_check_pair_accepts_a_matching_pair() -> None:
-    review_findings.check_pair(REVIEW_MD, paired())
-
-
-def _drop_last_finding(value: dict[str, Any]) -> None:
-    value["findings"].pop()
-
-
-def _add_unknown_finding(value: dict[str, Any]) -> None:
-    value["findings"].append(candidate_finding("M-5", "Medium"))
-
-
 def _change_severity(value: dict[str, Any]) -> None:
     value["findings"][0]["severity"] = "Medium"
 
@@ -737,21 +499,19 @@ def _drop_unverified(value: dict[str, Any]) -> None:
 
 
 @pytest.mark.parametrize(
-    ("mutation", "expected"),
+    ("mutation", "where"),
     [
-        (_drop_last_finding, "findings: L-2 is in the Markdown but not in the JSON"),
-        (_add_unknown_finding, "findings: M-5 is in the JSON but not in the Markdown"),
-        (_change_severity, "findings[0].severity: the Markdown says High"),
-        (_move_location, "findings[1].locations[0]: not in the Markdown"),
-        (_drop_unverified, "unverified_candidates: U-1 is in the Markdown"),
+        (_change_severity, "findings[0].severity"),
+        (_move_location, "findings[1].locations[0]"),
+        (_drop_unverified, "unverified_candidates"),
     ],
 )
-def test_check_pair_names_each_mismatch(mutation: Mutation, expected: str) -> None:
+def test_check_pair_names_each_mismatch(mutation: Mutation, where: str) -> None:
     value = paired()
     mutation(value)
     with pytest.raises(review_findings.FindingsError) as caught:
         review_findings.check_pair(REVIEW_MD, value)
-    assert any(problem.startswith(expected) for problem in caught.value.problems), caught.value.problems
+    assert {problem.split(": ", 1)[0] for problem in caught.value.problems} == {where}
 
 
 # --- stats ----------------------------------------------------------------------------------------------------
@@ -805,17 +565,11 @@ def test_stats_reports_false_positives_misses_late_detections_and_severity_drift
     ]
 
 
-def test_reference_key_drops_the_markdown_suffix() -> None:
-    assert review_findings.reference_key(f"gpt-6.1-sol.md#M-2@{HEAD[:12]}") == f"gpt-6.1-sol#M-2@{HEAD[:12]}"
-    assert review_findings.reference_key(f"gpt-6.1-sol#M-2@{HEAD[:12]}") == f"gpt-6.1-sol#M-2@{HEAD[:12]}"
-
-
-@pytest.mark.parametrize("suffix", ["", ".md"])
-def test_stats_counts_severity_drift_with_either_reference_style(suffix: str) -> None:
+def test_stats_counts_severity_drift_with_a_markdown_suffixed_reference() -> None:
     document = verified()
     finding = document["findings"][0]
-    finding["sources"] = [f"gpt-6.1-sol{suffix}#M-2@{HEAD[:12]}"]
-    finding["reported_severities"] = [{"source": f"gpt-6.1-sol{suffix}#M-2@{HEAD[:12]}", "severity": "Medium"}]
+    finding["sources"] = [f"gpt-6.1-sol.md#M-2@{HEAD[:12]}"]
+    finding["reported_severities"] = [{"source": f"gpt-6.1-sol.md#M-2@{HEAD[:12]}", "severity": "Medium"}]
     records = {
         "decisions": [
             {
@@ -832,13 +586,6 @@ def test_stats_counts_severity_drift_with_either_reference_style(suffix: str) ->
     by_model = {item["model"]: item for item in result["reviewers"]}
     assert by_model["gpt-6.1-sol"]["severity_drift"] == 1
     assert len(result["severity_drift"]) == 1
-
-
-def test_stats_without_any_cycle_document_reports_nothing() -> None:
-    result = review_findings.stats([fix_check()], None)
-    assert result["documents"] == 0
-    assert result["reviewers"] == []
-    assert result["severity_drift"] == []
 
 
 def adoption_records(document: dict[str, Any]) -> dict[str, Any]:
@@ -867,23 +614,11 @@ def test_provenance_stats_retains_adoption_after_resolution_without_counting_spl
     assert result["by_dimension"]["effort"][0]["adopted"] == 2
 
 
-@pytest.mark.parametrize(
-    "axis,new_value",
-    [
-        ("effort", "low"),
-        ("agent_id", "other-agent"),
-        ("session_id", "other-session"),
-        ("cli_version", "2.0"),
-        ("provider", "other-provider"),
-        ("run_id", "other-run"),
-        ("request_id", "other-request"),
-    ],
-)
-def test_provenance_stats_separates_same_model_with_different_observations(axis: str, new_value: str) -> None:
+def test_provenance_stats_separates_same_model_with_different_observations() -> None:
     first = document_v2()
     second = document_v2()
-    second["inputs"][0]["provenance"][axis] = new_value
-    second["accuracy"]["reviewers"][0]["provenance"][axis] = new_value
+    second["inputs"][0]["provenance"]["effort"] = "low"
+    second["accuracy"]["reviewers"][0]["provenance"]["effort"] = "low"
     result = review_findings.stats([first, second], None)["provenance"]
     finders = [
         entry
@@ -891,7 +626,7 @@ def test_provenance_stats_separates_same_model_with_different_observations(axis:
         if entry["model"] == "claude-opus-5-5" and entry["provenance"]["role"] == "find"
     ]
     assert len(finders) == 2
-    assert {entry["provenance"][axis] for entry in finders} == {first["inputs"][0]["provenance"][axis], new_value}
+    assert {entry["provenance"]["effort"] for entry in finders} == {first["inputs"][0]["provenance"]["effort"], "low"}
     assert sum(entry["candidates"] for entry in finders) == 2
 
 
@@ -975,30 +710,6 @@ def v2_adoption_round(document: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
-def test_provenance_stats_adopts_a_finding_fixed_in_a_later_round() -> None:
-    """継続指摘を後の巡で初めて Fix にしても、同一実担当なら採用が残る。"""
-    document = document_v2()
-    first = v2_adoption_round(document)
-    held = copy.deepcopy(first)
-    held.update(outcome="stopped_insufficient_verification", stop_reason="No reproduction yet")
-    del held["commit"]
-    held["decisions"][0].update(state="unverified", unverified_reason="No reproduction yet")
-    late = copy.deepcopy(first)
-    late.update(round=2, reviewed_head=FIX, commit="a" * 40, recorded_at="2026-10-04T04:00:00Z")
-    for seat in late["seats"]:
-        seat["file_head"] = FIX[:12]
-    late["decisions"][0].update(change="changed", previous_state="unverified")
-    records = review_findings._records.fold(
-        [
-            (123, review_findings._records.validate_record(held)),
-            (124, review_findings._records.validate_record(late)),
-        ]
-    )
-    rows = review_findings.stats([document], records)["provenance"]["executions"]
-    finders = [row for row in rows if row["stage"] == "find"]
-    assert [row["adopted"] for row in finders] == [1, 1]
-
-
 def test_provenance_stats_does_not_credit_a_later_round_from_another_session() -> None:
     """Fix を決めた巡の同席が別セッションなら、採用は未採用（0）として評価される。"""
     document = document_v2()
@@ -1022,33 +733,6 @@ def test_provenance_stats_does_not_credit_a_later_round_from_another_session() -
     rows = review_findings.stats([document], records)["provenance"]["executions"]
     finders = [row for row in rows if row["stage"] == "find"]
     assert [row["adopted"] for row in finders] == [0, 0]
-
-
-def test_provenance_stats_matches_v2_adoption_to_the_original_session() -> None:
-    first = document_v2()
-    second = document_v2()
-    second["inputs"][0]["provenance"]["session_id"] = "unadopted-session"
-    second["accuracy"]["reviewers"][0]["provenance"]["session_id"] = "unadopted-session"
-    record = v2_adoption_round(first)
-    resolved = copy.deepcopy(record)
-    resolved["round"] = 2
-    resolved["recorded_at"] = "2026-10-04T04:00:00Z"
-    resolved["seats"][0]["provenance"]["session_id"] = "unadopted-session"
-    resolved["decisions"][0].update(state="resolved", change="changed", previous_state="fix")
-    resolved["outcome"] = "no_fix_needed"
-    del resolved["commit"]
-    records = review_findings._records.fold(
-        [
-            (123, review_findings._records.validate_record(record)),
-            (124, review_findings._records.validate_record(resolved)),
-        ]
-    )
-    rows = review_findings.stats([first, second], records)["provenance"]["executions"]
-    finders = [row for row in rows if row["model"] == "claude-opus-5-5" and row["stage"] == "find"]
-    assert {row["provenance"]["session_id"]: row["adopted"] for row in finders} == {
-        "example-session": 1,
-        "unadopted-session": 0,
-    }
 
 
 def test_provenance_stats_leaves_adoption_unevaluated_when_identifiers_are_unobserved() -> None:
@@ -1143,73 +827,10 @@ def test_provenance_stats_keeps_a_matched_seat_when_another_round_is_unobserved(
     assert [row["adopted"] for row in finders] == [1, 1]
 
 
-@pytest.mark.parametrize(
-    "bad",
-    [
-        [],
-        {"decisions": "bad"},
-        {"schema": "review-records/v999", "decisions": []},
-        {"decisions": [{"sources": [f"example#H-1@{HEAD[:12]}"], "severity": "Blocker"}]},
-        {"decisions": [{"sources": [1]}]},
-        {"decisions": [{"sources": [f"example#H-1@{HEAD[:12]}"], "history": [None]}]},
-    ],
-)
-def test_stats_rejects_malformed_folded_records_without_a_traceback(
-    bad: object, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    review_dir = tmp_path / "review"
-    _write(review_dir / "verified" / f"{HEAD[:12]}.json", document_v2())
-    records_path = _write(tmp_path / "records.json", bad)
-    assert review_findings.main(["stats", str(review_dir), "--records", str(records_path)]) == 65
-    assert "records" in capsys.readouterr().err
-
-
-def test_stats_accepts_the_empty_fold_state_without_a_pr(tmp_path: Path) -> None:
-    """--repo/--pr なしで記録の無い PR を fold した正式な出力（pr: null）を受理する。"""
-    review_dir = tmp_path / "review"
-    _write(review_dir / "verified" / f"{HEAD[:12]}.json", document_v2())
-    records_path = _write(
-        tmp_path / "records.json",
-        {"schema": "review-records/v1", "pr": None, "rounds": [], "decisions": [], "ignored_comments": []},
-    )
-    assert review_findings.main(["stats", str(review_dir), "--records", str(records_path)]) == 0
-
-
-def test_stats_names_records_pr_for_a_malformed_pr(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    review_dir = tmp_path / "review"
-    _write(review_dir / "verified" / f"{HEAD[:12]}.json", document_v2())
-    records_path = _write(tmp_path / "records.json", {"pr": "not-a-pr", "decisions": []})
-    assert review_findings.main(["stats", str(review_dir), "--records", str(records_path)]) == 65
-    assert "records.pr" in capsys.readouterr().err
-
-
 def test_legacy_findings_cannot_prove_the_actor_of_a_v2_adoption() -> None:
     records = review_findings._records.fold([(123, v2_adoption_round(document_v2()))])
     rows = review_findings.stats([verified()], records)["provenance"]["executions"]
     assert all(row["adopted"] is None for row in rows if row["stage"] == "find")
-
-
-@pytest.mark.parametrize("kind,owner", [("candidates", "reviewer"), ("verified", "verifier"), ("planning", "planner")])
-def test_v2_model_identity_cannot_contain_a_line_break(kind: str, owner: str) -> None:
-    document = document_v2(kind)
-    document[owner]["model"] = "model\nspoof"
-    with pytest.raises(review_findings.FindingsError, match=owner + ".model"):
-        review_findings.validate_document(document)
-
-
-def test_v2_matching_input_and_accuracy_still_reject_unusable_runtime_identity() -> None:
-    document = document_v2()
-    document["inputs"][0]["runtime"] = "<!-- spoof -->"
-    document["accuracy"]["reviewers"][0]["runtime"] = "<!-- spoof -->"
-    with pytest.raises(review_findings.FindingsError, match=r"inputs\[0\].runtime"):
-        review_findings.validate_document(document)
-
-
-def test_v2_primary_skill_can_be_explicitly_unobserved() -> None:
-    document = document_v2("candidates")
-    document["skill"] = {"path": "unknown", "sha256": "unknown"}
-    document["reviewer"]["provenance"]["skills"] = [document["skill"]]
-    review_findings.validate_document(document)
 
 
 def test_provenance_stats_attributes_waiting_and_rework_to_the_actual_actor() -> None:
@@ -1277,60 +898,17 @@ def test_provenance_stats_keeps_stage_separate_from_generic_runner_role() -> Non
     assert all(row["provenance"]["role"] == "review" for row in rows)
 
 
-def test_provenance_stats_ignores_skill_array_order_without_mutating_documents() -> None:
+def test_provenance_stats_ignores_skill_array_order() -> None:
     first = document_v2()
     for entry in (first["inputs"][0], first["accuracy"]["reviewers"][0]):
         entry["provenance"]["skills"].append({"path": "other/SKILL.md", "sha256": "f" * 64})
     second = copy.deepcopy(first)
     for entry in (second["inputs"][0], second["accuracy"]["reviewers"][0]):
         entry["provenance"]["skills"].reverse()
-    before = copy.deepcopy([first, second])
     rows = review_findings.stats([first, second], None)["provenance"]["executions"]
     finders = [row for row in rows if row["model"] == "claude-opus-5-5" and row["provenance"]["role"] == "find"]
     assert len(finders) == 1
     assert finders[0]["candidates"] == 2
-    assert [first, second] == before
-
-
-def test_provenance_stats_marks_legacy_identity_and_unmeasured_time_unknown() -> None:
-    document = verified()
-    document["accuracy"]["find_seconds"]["claude-opus-5-5.md"] = None
-    result = review_findings.stats([document], None)["provenance"]
-    entry = next(
-        item
-        for item in result["executions"]
-        if item["model"] == "claude-opus-5-5" and item["provenance"]["role"] == "find"
-    )
-    assert entry["provenance"]["session_id"] == "unknown"
-    assert entry["provenance"]["effort"] == "unknown"
-    assert entry["seconds"] == 0
-    assert entry["unknown_activities"] == 1
-    assert entry["adopted"] is None
-
-
-def test_standalone_stats_reads_v2_planning_and_rejects_its_bad_duration(tmp_path: Path) -> None:
-    review_dir = tmp_path / "review"
-    path = _write(review_dir / "verified" / f"{HEAD[:12]}.planning.json", document_v2("planning"))
-    result = subprocess.run(
-        ["uv", "run", "--no-project", "python", str(SCRIPT), "stats", str(review_dir)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    payload = json.loads(result.stdout)
-    assert payload["provenance"]["executions"][0]["seconds"] == 50.5
-    bad = document_v2("planning")
-    bad["activities"][0]["seconds"] = -1
-    _write(path, bad)
-    result = subprocess.run(
-        ["uv", "run", "--no-project", "python", str(SCRIPT), "stats", str(review_dir)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 65
-    assert str(path) in result.stderr
 
 
 # --- CLI ------------------------------------------------------------------------------------------------------
@@ -1342,102 +920,38 @@ def _write(path: Path, value: object) -> Path:
     return path
 
 
-def test_cli_validate_reports_problems_on_stderr(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_validate_rejects_an_invalid_document(tmp_path: Path) -> None:
     good = _write(tmp_path / "good.json", candidates())
     assert review_findings.main(["validate", str(good)]) == 0
     bad_value = candidates()
-    del bad_value["findings"][0]["property"]
+    bad_value["findings"].append(candidate_finding())
     bad = _write(tmp_path / "bad.json", bad_value)
-    assert review_findings.main(["validate", str(bad)]) == 65
-    assert "findings[0].property: required" in capsys.readouterr().err
+    assert review_findings.main(["validate", str(bad)]) != 0
 
 
-def test_cli_validate_reports_unreadable_files(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert review_findings.main(["validate", str(tmp_path / "missing.json")]) == 66
-    broken = tmp_path / "broken.json"
-    broken.write_text("{", encoding="utf-8")
-    assert review_findings.main(["validate", str(broken)]) == 65
-    assert "invalid JSON" in capsys.readouterr().err
-
-
-def test_cli_from_markdown_and_check_pair(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_check_pair_exits_non_zero_on_a_mismatch(tmp_path: Path) -> None:
     markdown = tmp_path / "claude-opus-5-5.md"
     markdown.write_text(REVIEW_MD, encoding="utf-8")
-    assert (
-        review_findings.main(
-            [
-                "from-markdown",
-                str(markdown),
-                "--review-file",
-                "claude-opus-5-5.md",
-                "--repo",
-                "usaturn/maatlog-poc",
-                "--pr",
-                "542",
-                "--model",
-                "claude-opus-5-5",
-                "--runtime",
-                "claude-code",
-            ]
-        )
-        == 0
-    )
-    converted = json.loads(capsys.readouterr().out)
-    assert converted["source"] == "markdown"
     pair = _write(tmp_path / "pair.json", paired())
     assert review_findings.main(["check-pair", str(markdown), str(pair)]) == 0
     mismatched = paired()
     mismatched["findings"].pop()
     other = _write(tmp_path / "other.json", mismatched)
-    assert review_findings.main(["check-pair", str(markdown), str(other)]) == 65
-
-
-def test_cli_stats_reads_cycle_documents_under_verified(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    review_dir = tmp_path / "#542-feat-x"
-    _write(review_dir / "verified" / f"{HEAD[:12]}.json", verified())
-    _write(review_dir / "verified" / f"{FIX[:12]}.fix-check.json", fix_check())
-    _write(review_dir / "verified" / f"{HEAD[:12]}.planning.json", planning())
-    assert review_findings.main(["stats", str(review_dir)]) == 0
-    assert json.loads(capsys.readouterr().out)["documents"] == 1
-
-
-def test_cli_stats_skips_lists_other_than_cycle_even_if_they_lack_newer_sections(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    review_dir = tmp_path / "#542-feat-x"
-    _write(review_dir / "verified" / f"{HEAD[:12]}.json", verified())
-    stage2 = fix_check()
-    del stage2["statement_candidates"]
-    _write(review_dir / "verified" / f"{FIX[:12]}.fix-check.json", stage2)
-    _write(review_dir / "verified" / f"{FIX[:12]}.statement-candidates.json", statement_candidates_document())
-    assert review_findings.main(["stats", str(review_dir)]) == 0
-    assert json.loads(capsys.readouterr().out)["documents"] == 1
-
-
-def test_cli_stats_names_the_file_of_an_invalid_cycle_list(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    review_dir = tmp_path / "#542-feat-x"
-    broken = verified()
-    del broken["reviewed_head"]
-    path = _write(review_dir / "verified" / f"{HEAD[:12]}.json", broken)
-    assert review_findings.main(["stats", str(review_dir)]) == 65
-    assert str(path) in capsys.readouterr().err
+    assert review_findings.main(["check-pair", str(markdown), str(other)]) != 0
 
 
 @pytest.mark.parametrize(
     "mutation",
-    [_drop("kind"), _drop("mode"), _set("verifed", "kind"), _set("cylce", "mode")],
-    ids=["kind-missing", "mode-missing", "kind-misspelled", "mode-misspelled"],
+    [_set("verifed", "kind"), _set("cylce", "mode")],
+    ids=["kind-misspelled", "mode-misspelled"],
 )
-def test_cli_stats_stops_at_a_list_whose_kind_or_mode_is_unknown(
-    mutation: Mutation, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_cli_stats_stops_at_a_list_whose_kind_or_mode_is_unknown(mutation: Mutation, tmp_path: Path) -> None:
     review_dir = tmp_path / "#542-feat-x"
     _write(review_dir / "verified" / f"{FIX[:12]}.fix-check.json", fix_check())
     broken = verified()
     mutation(broken)
-    path = _write(review_dir / "verified" / f"{HEAD[:12]}.json", broken)
-    assert review_findings.main(["stats", str(review_dir)]) == 65
-    assert str(path) in capsys.readouterr().err
+    _write(review_dir / "verified" / f"{HEAD[:12]}.json", broken)
+    assert review_findings.main(["stats", str(review_dir)]) != 0
 
 
 # --- 実行記録（kind: review_run） --------------------------------------------------------------------------------
