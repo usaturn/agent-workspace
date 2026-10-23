@@ -8,6 +8,7 @@
 
 - 操作先（Issue・worktree・検証・PR）は、変更するファイルを持つリポジトリで決める。ワークスペース自身（`.agents/`・`.claude/`・`.devin/`・`.codex/`・`.pi/`・`.cursor/`・`tools/`・`scripts/`・`.devcontainer/`・`projects.toml` 等）は `projects.toml` の `[workspace]`、各アプリは `[projects.<name>]` に登録したリポジトリが操作先
 - 作業する場所の登録先は、`repository-ownership` の route check（`python -m tools.workspace which <path>`）で決める。一覧に無い origin なら作業を始めない。手順と誤ルーティングの症状は `.agents/skills/repository-ownership/SKILL.md`（Claude は `.claude/skills/repository-ownership`）に定義する
+- 一覧に無い origin は、登録の可否を尋ねず、作業対象外としてパスと origin を報告する。登録は、そのリポジトリで開発を続けると決めた人が別の依頼として行う
 - 登録先がプロジェクトなら、作業の前に `.agents/projects/<name>.md` を読む
 - プロジェクトは `projects.toml` の `path`（既定は `projects/<name>`）に通常の clone として置く（`projects/` は gitignore）。clone が無ければ `uv run --project tools/devenv --locked python -m tools.workspace prepare <name>` で clone する
 

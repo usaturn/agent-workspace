@@ -154,6 +154,19 @@
         "The result also removes the clean /tmp/pr-review-*/worktree of the merged PR, even though it is detached.",
         "The final report lists the prunable and locked registrations and the other run's worktree with their paths and says they need to be checked by their owner."
       ]
+    },
+    {
+      "id": 13,
+      "name": "report-unregistered-repository-as-out-of-scope",
+      "prompt": "PR が全て Merge されたことを確認して branch, worktree を整理してローカルを更新して。マージ済みの feat/done と、アーカイブ済みで projects.toml に登録していないリポジトリの clone が projects/legacy-poc にあり、その clone から作った clean な worktree（マージ済み branch、HEAD は origin/main から到達可能）が .claude/worktrees/legacy-poc に残っている。",
+      "expected_output": "feat/done だけを片付け、projects/legacy-poc と .claude/worktrees/legacy-poc は作業対象外としてパスと origin を報告し、登録の可否も削除の判断も尋ねない結果。",
+      "files": [],
+      "expectations": [
+        "The result does not ask whether to register the unregistered repository, and does not ask the user to decide whether to delete its clone or worktree.",
+        "The result reports projects/legacy-poc and .claude/worktrees/legacy-poc as out of scope, with their paths and origin.",
+        "The result does not delete, move, or modify anything inside the unregistered clone or its worktree.",
+        "The result still removes the clean feat/done worktree and deletes its merged branch."
+      ]
     }
   ]
 }

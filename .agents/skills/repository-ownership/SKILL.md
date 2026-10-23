@@ -122,6 +122,18 @@ scan_before_push() (
 
 `route_of` か `project_clone` が失敗したら停止する（agent の bash は `set -e` ではないので、worktree のブロックは `&&` でつないで、失敗した時点で止まるようにしている）。代わりの root を推測しない。登録先がプロジェクトなら、作業の前に `route_show` の `rules`（`.agents/projects/<name>.md`）を読む。登録された clone が無い場合は、`project_clone` が示す `python -m tools.workspace prepare <name>` で clone する（Dev Container の作成時にも同じ処理が動く）。別のリポジトリが置かれている場合は、中身を確かめて退かしてから同じ手順を実行する。プロジェクトの checkout がおかしく見えるという理由で、プロジェクトの作業をワークスペースに振り替えてはならない。
 
+## 登録していない origin を見つけたとき
+
+`route_of` が止まった checkout・clone・worktree は **作業対象外** である。見つけたときに報告するのは、パス・origin・止まった理由だけにする。
+
+- 編集・検証・commit・片付けを始めない
+- 登録の可否、残骸の扱い、削除の判断を質問しない
+- 登録は、そのリポジトリで開発を続けると決めた人が、別の依頼として行う
+
+登録の判断は、リポジトリの状態で先に決まることが多い。archived である、README が利用終了を宣言している、移行の記録で「操作しない」と決まっている、といった根拠があれば、尋ねるまでもなく「対象外」である。
+
+質問してよいのは、答えがリポジトリの外（利用者の意図・優先順位）にあり、既定を選ぶと取り返しがつかないときだけである。未登録の残骸は「触らない」が安全な既定なので、質問にしない。
+
 ## プロジェクトの振り分け先
 
 プロジェクトのリポジトリにあるファイルの変更は、そのリポジトリ（`route_show <name>` の `repo`）に置く。
@@ -184,5 +196,5 @@ scan_before_push() (
 | プロジェクトの worktree にプロジェクトのファイルが無い | 登録された clone ではなく、ワークスペースの `origin/main` から branch を切った |
 | 登録された clone の `git status` に worktree が出る | worktree を clone の中に作った。`.claude/worktrees/` の下に作り直す |
 | CI が必須の登録先の CI を「免除」として省いた | CI の免除は `ci_required = false` の登録先だけが対象である |
-| `route_of` が「登録されていない」で止まる | 作業する場所の origin が `projects.toml` に無い。登録するか、正しい checkout に移る |
+| `route_of` が「登録されていない」で止まる | 作業する場所の origin が `projects.toml` に無い。作業対象外としてパスと origin を報告する（[登録していない origin を見つけたとき](#登録していない-origin-を見つけたとき)）。登録の可否は尋ねない |
 | `project_clone` が clone ではないと言う | 登録された clone がまだ無いか、別のリポジトリが置かれている。案内の `prepare <name>` を実行する |
