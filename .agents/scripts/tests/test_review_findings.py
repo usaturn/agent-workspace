@@ -7,6 +7,7 @@ import importlib.util
 import json
 import re
 import subprocess
+from collections import Counter
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, cast
@@ -983,6 +984,7 @@ def test_run_stats_counts_completion_failures_timeouts_and_time_per_line() -> No
     failed = run_document("failed", "review")
     timed_out = run_document("started")
     interrupted = run_document("started")
+    unattached = run_document()
     for document, state in (
         (success, "success"),
         (failed, "success"),
@@ -990,28 +992,64 @@ def test_run_stats_counts_completion_failures_timeouts_and_time_per_line() -> No
         (interrupted, "interrupted"),
     ):
         _attach(document, state)
-    for document, prepare, review in ((success, 2, 30), (failed, 3, 50), (timed_out, 5, None), (interrupted, 7, None)):
+    unattached["runner"] = None
+    for document, prepare, review in (
+        (success, 2, 30),
+        (failed, 3, 50),
+        (timed_out, 5, None),
+        (interrupted, 7, None),
+        (unattached, 11, 45),
+    ):
         document["timing"].update(prepare_seconds=prepare, review_seconds=review)
     success["inputs"]["diff"].update(added=10, deleted=5)
     failed["inputs"]["diff"].update(added=4, deleted=1)
+    unattached["inputs"]["diff"].update(added=3, deleted=2)
+    # 軸ごとに値の違う記録を混ぜる（ランナーの観測値・レビュアーの申告・モデル）
+    failed["runner"]["identity"]["effort"] = "low"
+    timed_out["reviewer"]["provenance"]["effort"] = "low"
+    unattached["reviewer"]["model"] = "other-model"
+    documents = [success, failed, timed_out, interrupted, unattached]
 
-    result = review_findings.stats([], None, [success, failed, timed_out, interrupted])["runs"]
+    result = review_findings.stats([], None, documents)["runs"]
 
     total = result["total"]
     assert (total["runs"], total["success"], total["failed"], total["timed_out"], total["incomplete"]) == (
-        4,
-        1,
+        5,
+        2,
         1,
         1,
         1,
     )
-    assert total["completion_rate"] == 1 / 4
+    assert total["completion_rate"] == 2 / 5
     assert total["failed_at"]["review"] == 1 and sum(total["failed_at"].values()) == 1
-    assert total["seconds"]["prepare"] == {"total": 2 + 3 + 5 + 7, "measured": 4}
-    assert total["changed_lines"] == 10 + 5 + 4 + 1
-    assert total["review_seconds_per_changed_line"] == (30 + 50) / 20
-    states = {row["value"]: row["runs"] for row in result["by_dimension"]["runner_state"]}
-    assert states == {"success": 2, "timed_out": 1, "interrupted": 1}
+    assert total["seconds"]["prepare"] == {"total": 2 + 3 + 5 + 7 + 11, "measured": 5}
+    assert total["changed_lines"] == 10 + 5 + 4 + 1 + 3 + 2
+    assert total["review_seconds_per_changed_line"] == (30 + 50 + 45) / 25
+
+    by_dimension = result["by_dimension"]
+
+    def runs_by_value(axis: str) -> dict[str, int]:
+        return {row["value"]: row["runs"] for row in by_dimension[axis]}
+
+    identities = [document["runner"]["identity"] for document in documents if document["runner"] is not None]
+    # runner 欄の無い記録は、観測したどの値の群にも混ざらず、別の 1 つの値にまとまる
+    (not_observed,) = runs_by_value("runner_effort").keys() - {identity["effort"] for identity in identities}
+    for key in identities[0]:
+        expected = {**Counter(identity[key] for identity in identities), not_observed: 1}
+        assert runs_by_value(f"runner_{key}") == expected, key
+    assert runs_by_value("runner_state") == {"success": 2, "timed_out": 1, "interrupted": 1, not_observed: 1}
+    declared = [document["reviewer"]["provenance"] for document in documents]
+    for key in declared[0].keys() - {"skills"}:
+        assert runs_by_value(key) == Counter(metadata[key] for metadata in declared), key
+    skills = Counter(f"{skill['path']}@{skill['sha256']}" for metadata in declared for skill in metadata["skills"])
+    assert runs_by_value("skill") == skills
+    statuses_by_model: dict[str, list[str]] = {}
+    for document in documents:
+        statuses_by_model.setdefault(document["reviewer"]["model"], []).append(document["status"])
+    assert {row["value"]: (row["runs"], row["completion_rate"]) for row in by_dimension["model"]} == {
+        model: (len(statuses), statuses.count("success") / len(statuses))
+        for model, statuses in statuses_by_model.items()
+    }
 
 
 def test_stats_cli_reads_runs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
