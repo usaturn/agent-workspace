@@ -525,20 +525,6 @@ def test_invalid_write_exceptions_are_rejected_before_any_output(repository: Pat
     assert not output.exists()
 
 
-def test_invalid_runtime_write_exceptions_are_rejected_before_any_output(repository: Path, tmp_path: Path) -> None:
-    output = tmp_path / "output"
-    with pytest.raises(RunnerError):
-        run_workflow(
-            configuration(),
-            "audit",
-            "prompt",
-            repository,
-            output_dir=output,
-            runtime_write_exceptions={"dsh": ("ok", "a\nb")},
-        )
-    assert not output.exists()
-
-
 def test_existing_or_symlink_output_is_never_reused(repository: Path, tmp_path: Path) -> None:
     existing = tmp_path / "existing"
     existing.mkdir()

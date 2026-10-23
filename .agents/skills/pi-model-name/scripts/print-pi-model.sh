@@ -86,19 +86,6 @@ if [[ -n "$provider" && -n "$model" ]]; then
   exit 0
 fi
 
-# 完全な Pi の値が無い DSH シェルでは、履歴の明示許可より先に停止する。
-if [[ "${DSH_SHELL:-}" == "1" ]]; then
-  cat >&2 <<'MSG'
-This helper requires PI_PROVIDER/PI_MODEL from the pi runtime.
-DSH_PROVIDER/DSH_MODEL are not accepted as model identity.
-For DSH headless PR reviews, use .agents/skills/pr-review/scripts/review_run.py
-prepare --runtime dsh without --model-name; it verifies the bound v4 session.
-Missing or inconsistent session evidence must fail the review, not prompt the user.
-Do not substitute launcher names, profile configuration, or pi session history.
-MSG
-  exit 2
-fi
-
 session_file="${explicit_session_file:-${PI_SESSION_FILE:-${PI_SUBAGENT_SESSION:-}}}"
 if [[ "$allow_history" == "1" && -n "$session_file" && -r "$session_file" ]]; then
   hist_model="$(python3 - "$session_file" <<'PY'

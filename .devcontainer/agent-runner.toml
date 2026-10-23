@@ -62,31 +62,6 @@ provider = "google-vertex"
 effort = "high"
 env = ["HOME", "PATH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"]
 
-# DSH 標準 headless。共有 profile と追加プラグインは読み込まない。
-[agents.dsh-ccd]
-runtime = "dsh"
-command = ["dsh"]
-model = "deepseek/deepseek-v4.1-flash"
-provider = "commandcode"
-effort = "max"
-env = ["PATH", "COMMANDCODE_API_KEY"]
-
-[agents.dsh-go]
-runtime = "dsh"
-command = ["dsh"]
-model = "deepseek-v4.1-flash"
-provider = "opencode-go"
-effort = "max"
-env = ["PATH", "OPENCODE_API_KEY"]
-
-[agents.dsh-di]
-runtime = "dsh"
-command = ["dsh"]
-model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
-provider = "deepinfra"
-effort = "high"
-env = ["PATH", "DEEPINFRA_TOKEN"]
-
 # codex exec --json。実測既定モデルは gpt-6.1-sol（openai）。
 [agents.codex]
 runtime = "codex"
@@ -150,14 +125,9 @@ writes = false
 deadline_seconds = 2700
 result_shape = "json"
 
-# PR レビューの後処理。DSH の staged 成果は親で HEAD を再照合して保存し、実行記録へ観測値を書く。
-# 直接 runner を使う DSH caller は prepare-parent の descriptor を Request.prompt に渡す。
-# loop は親保存を必ず実行する。個人設定の after_run = [] は観測値の追記だけを止める。
+# PR レビューの後処理。ランナーの観測値を実行記録へ追記する。
 [workflows.review]
 after_run = [[
-  "uv", "run", "--project", "tools/devenv", "--locked", "python",
-  ".agents/skills/pr-review/scripts/review_run.py", "finalize-parent", "--result", "{result}",
-], [
   "uv", "run", "--project", "tools/devenv", "--locked", "python",
   ".agents/skills/pr-review/scripts/review_run.py", "attach-runner", "--result", "{result}",
 ]]
@@ -167,7 +137,7 @@ after_run = [[
 # いつも使う構成は、個人設定のこの節の agents を書き換える。
 # 下の 4 人は指定が無いときの既定値で、#616 で利用者が個人設定で使っている構成に合わせた。性能の順位ではない。
 [workflows.review.assignments.inspect]
-agents = ["pi-gpt", "devin-swe", "dsh-ccd", "cursor-grok47"]
+agents = ["pi-gpt", "devin-swe", "pi-deepseek", "cursor-grok47"]
 
 [workflows.fix.assignments.implement]
 agents = ["claude-opus"]

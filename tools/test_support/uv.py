@@ -4,7 +4,7 @@ venv の無い worktree で検証コマンド（`uv run --project tools/devenv .
 を実際に起動したときの挙動を、ネットワークに依存せずに再現する。
 
 - 呼び出し元の `UV_` で始まる変数は渡さず、下の 3 つだけを立てる。例えば
-  `UV_PROJECT_ENVIRONMENT`（DSH adapter が試行ごとの venv を指定する）が残ると、
+  `UV_PROJECT_ENVIRONMENT`（呼び出し元が別の venv を指定する場合）が残ると、
   uv は worktree の `.venv` ではなく外側の venv を使い、`--no-sync` では成功し、
   同期では外側の venv にロックを作るため、「venv 無し環境」を再現できない（#763）
 - `UV_OFFLINE=1`: ネットワーク不使用を uv 側で強制する

@@ -6,7 +6,7 @@
   書き換えない
 - 一度きりの撤去（pi-distill・pi-lens）が、マニフェストだけの残存や一覧の失敗を成功扱いにしない
 
-完走と打ち切りは、`sudo` / `apt` / `npm` / `curl` / `pi` / `dsh` などを fake に差し替えた一時 HOME で
+完走と打ち切りは、`sudo` / `apt` / `npm` / `curl` / `pi` などを fake に差し替えた一時 HOME で
 実際にスクリプトを走らせて検証する。`scripts/setup_pi_superagents.zsh` は実物の zsh で走らせる
 （Dev Container と同じく bwrap が要る）。スクリプトは `tools.test_support` のワークスペースの fixture に
 `.devcontainer` と `scripts` を写して実行し、この checkout の root（旧 `public/` の撤去の対象）では実行しない。
@@ -49,35 +49,6 @@ def _write_executable(path: Path, body: str) -> None:
     path.write_text(body)
     path.chmod(0o755)
 
-
-# inventory は無効のまま、Web の provider 設定は解決済みという
-# happy-path の dump。install script の fail-loud 検証を通過させる。
-DUMP_CONFIG_DISABLED = """\
-- id: agent
-  name: '@deepseek-ai/dsh-agent'
-- id: plugin-package-inventory-deepseek
-  name: '@deepseek-ai/dsh-plugin-package-inventory-deepseek'
-  config:
-    enabled: false
-- id: llm-commandcode
-  name: '@mars-sea/dsh-commandcode-provider'
-  config:
-    apiKeyEnv: COMMANDCODE_API_KEY
-    apiBase: https://api.commandcode.ai
-    webSearch: false
-- id: llm-pi-ai
-  config:
-    providers:
-      opencode-go:
-        apiKeyEnv: OPENCODE_API_KEY
-        models:
-          - id: deepseek-v4.1-flash
-- id: agent-default-model
-  config:
-    provider: opencode-go
-    model: deepseek-v4.1-flash
-    reasoningEffort: max
-"""
 
 # FAKE_FAIL_ON に「コマンド名 引数」の一部を指定すると、一致した呼び出しだけを失敗させ、
 # 当たったことを FAKE_FAIL_HIT のファイルで残す。
@@ -124,27 +95,6 @@ fi
 exit 0
 """
 )
-
-DSH = """\
-#!/bin/bash
-if [ "${1:-}" != "--version" ] && [[ "$*" != *"--profile web"* ]]; then
-    printf 'Only the web profile is available: %s\\n' "$*" >&2
-    exit 64
-fi
-for arg in "$@"; do
-    case "${arg}" in
-    --version)
-        printf '%s\\n' "${FAKE_DSH_VERSION}"
-        exit 0
-        ;;
-    --dump-config)
-        cat "${FAKE_DSH_DUMP_CONFIG}"
-        exit 0
-        ;;
-    esac
-done
-exit 0
-"""
 
 # 実物の ctx7 setup は共有の設定へ MCP の設定を書き込む。fake も同じく書き込む。
 CTX7 = """\
@@ -263,7 +213,6 @@ def _run_installer(
         ("claude", NOOP),
         ("npm", NOOP),
         ("pi", PI),
-        ("dsh", DSH),
         ("ctx7", CTX7),
     ):
         _write_executable(bin_dir / name, body)
@@ -276,9 +225,6 @@ def _run_installer(
     ):
         (stub_dir / name).write_text(_stub(tool))
 
-    dump_config = tmp_path / "dump-config.yml"
-    dump_config.write_text(DUMP_CONFIG_DISABLED)
-
     env = {
         **os.environ,
         "HOME": str(home),
@@ -287,10 +233,8 @@ def _run_installer(
         "XDG_CONFIG_HOME": str(home / ".config"),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_STUB_DIR": str(stub_dir),
-        "FAKE_DSH_VERSION": _pinned_version("DSH_VERSION"),
         # fake の `ctx7 --version` の出力。既定はスクリプトが固定した版。
         "FAKE_CTX7_VERSION": ctx7_version if ctx7_version is not None else _pinned_version("CTX7_CLI_VERSION"),
-        "FAKE_DSH_DUMP_CONFIG": str(dump_config),
         # workspace cleanup は dry-run に固定し、テストから実ファイルを消させない。
         "AGENT_WORKSPACE_CLEANUP_TMP_ROOT": str(tmp_path / "cleanup"),
         "AGENT_WORKSPACE_CLEANUP_MIN_AGE_DAYS": "0",

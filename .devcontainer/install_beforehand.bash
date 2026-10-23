@@ -4,28 +4,15 @@ set -u
 
 readonly GITLEAKS_VERSION="8.30.1"
 readonly GITLEAKS_ARCHIVE_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
-# DeepSeek Harness は Developer Preview のため版を固定する（#282・#720）。
-# Web 用の Command Code provider は、engines.dsh に本体の版を含む版を本体と組で選び、
-# 公開から 1 日（pnpm の既定の release-age）を過ぎた版にする。
-# 更新は .devcontainer/README.md の「更新と復旧」の手順で確かめてから変える。
-readonly DSH_VERSION="0.2.1-rc.2"
-readonly DSH_COMMANDCODE_PROVIDER_VERSION="0.14.2"
 # Context7 CLI（find-docs スキルが使う）。2026-10-18 に npm の latest で確認した版。
 # 更新は .devcontainer/README.md の「Context7 CLI（ctx7）」の手順で確かめてから変える。
 readonly CTX7_CLI_VERSION="0.8.0"
-readonly DSH_NATIVE_SCRIPT_ALLOWLIST="@deepseek-ai/dsh-subprocess-local,koffi,node-pty"
-readonly DSH_MANAGED_BLOCK_BEGIN="# BEGIN agent-workspace managed provider config"
-readonly DSH_MANAGED_BLOCK_END="# END agent-workspace managed provider config"
-# 段階 2（#628）より前の区切り。既存の ~/.dsh/cordis.patch.yml にあれば、行だけを新しい名前に書き換える。
-readonly DSH_LEGACY_BLOCK_BEGIN="# BEGIN maatlog managed provider config"
-readonly DSH_LEGACY_BLOCK_END="# END maatlog managed provider config"
-
 # postCreate の出力は、途中でコンテナが止まると残らない。どのステップまで進んだかを
 # 後から追えるよう、各ステップの開始を必ず1行で出し、失敗は ERROR 行を残して
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
 # （workspace cleanup）だけを明示的に続行させるため、スクリプト全体には set -e を
 # 付けない。
-readonly STEP_TOTAL=30
+readonly STEP_TOTAL=29
 STEP_NUMBER=0
 
 step() {
@@ -149,101 +136,6 @@ ensure_user_writable_dir() {
     [ -w "$dir" ]
 }
 
-# ~/.dsh/cordis.patch.yml を用意する。無ければ雛形をコピーし、既存ファイルには
-# managed block が無いときだけ追記する。既存の利用者編集は書き換えない。
-ensure_dsh_cordis_patch() {
-    local target="${HOME}/.dsh/cordis.patch.yml"
-    local template=".devcontainer/dsh-cordis.patch.yml"
-    local remaining block initialized migrated
-    if [ ! -f "${target}" ]; then
-        if ! cp "${template}" "${target}"; then
-            echo "Failed to place dsh cordis.patch.yml." >&2
-            return 1
-        fi
-        return 0
-    fi
-    # 段階 2（#628）より前の区切りの行だけを新しい名前に書き換える。区切りの間（利用者の設定）は変えない。
-    # 書き換えないと新しい区切りが見つからず、provider の設定を二重に追記してしまう。
-    if grep -qF -- "${DSH_LEGACY_BLOCK_BEGIN}" "${target}" || grep -qxF -- "${DSH_LEGACY_BLOCK_END}" "${target}"; then
-        if ! migrated="$(mktemp "${target}.XXXXXX")"; then
-            echo "Failed to prepare the marker migration of ${target}." >&2
-            return 1
-        fi
-        if ! awk -v old_begin="${DSH_LEGACY_BLOCK_BEGIN}" -v new_begin="${DSH_MANAGED_BLOCK_BEGIN}" \
-            -v old_end="${DSH_LEGACY_BLOCK_END}" -v new_end="${DSH_MANAGED_BLOCK_END}" '
-            index($0, old_begin) == 1 { $0 = new_begin substr($0, length(old_begin) + 1) }
-            $0 == old_end { $0 = new_end }
-            { print }
-        ' "${target}" > "${migrated}" || ! chmod --reference="${target}" "${migrated}" || ! mv "${migrated}" "${target}"; then
-            rm -f -- "${migrated:?}"
-            echo "Failed to migrate the managed block markers in ${target}." >&2
-            return 1
-        fi
-    fi
-    if grep -qF "${DSH_MANAGED_BLOCK_BEGIN}" "${target}"; then
-        return 0
-    fi
-    remaining="$(grep -vE '^[[:space:]]*(#|$)' "${target}" || true)"
-    if [ -z "${remaining}" ] && grep -qE '^[[:space:]]*#' "${target}"; then
-        if ! { printf '\n' && cat "${template}"; } >> "${target}"; then
-            echo "Failed to initialize the commented dsh cordis.patch.yml." >&2
-            return 1
-        fi
-        return 0
-    fi
-    # 空の表記揺れ（`[ ]`・`[] # comment`・`null`・`~`）も雛形で置換する。
-    # 完全一致の `[]` だけを見ると、残りは追記経路へ落ちて root node の後に
-    # block sequence が続く壊れた YAML になる。marker が入ると次回以降
-    # short-circuit して修復不能になるため、ここで正規化して判定する。
-    if [ -z "${remaining}" ] || ! printf '%s\n' "${remaining}" | grep -qvE '^[[:space:]]*(\[[[:space:]]*\]|\{[[:space:]]*\}|[Nn][Uu][Ll][Ll]|~)[[:space:]]*(#.*)?$'; then
-        if grep -qE '^[[:space:]]*#' "${target}"; then
-            # 空 root は除去し、行全体のコメントは雛形の前に残す。
-            # 組み立てに失敗しても元ファイルを失わないよう、同じディレクトリで準備する。
-            if ! initialized="$(mktemp "${target}.XXXXXX")"; then
-                echo "Failed to prepare the commented dsh cordis.patch.yml." >&2
-                return 1
-            fi
-            if ! { grep -E '^[[:space:]]*#' "${target}" && cat "${template}"; } > "${initialized}" ||
-                ! mv "${initialized}" "${target}"; then
-                rm -f "${initialized}"
-                echo "Failed to initialize the commented empty dsh cordis.patch.yml." >&2
-                return 1
-            fi
-        elif ! cp "${template}" "${target}"; then
-            echo "Failed to replace the empty dsh cordis.patch.yml." >&2
-            return 1
-        fi
-        return 0
-    fi
-    if ! block="$(awk -v begin="${DSH_MANAGED_BLOCK_BEGIN}" -v end="${DSH_MANAGED_BLOCK_END}" '
-        index($0, begin) == 1 { inside = 1 }
-        inside { print }
-        $0 == end { inside = 0 }
-    ' "${template}")" || [ -z "${block}" ]; then
-        echo "Failed to extract the managed provider block from ${template}." >&2
-        return 1
-    fi
-    if ! printf '\n%s\n' "${block}" >> "${target}"; then
-        echo "Failed to append the managed provider block to ${target}." >&2
-        return 1
-    fi
-}
-
-# home patch の provider 設定が解決後の構成に現れていることを確認する。
-# $1: profile 名, $2: dump-config 出力。
-assert_dsh_provider_entries() {
-    local profile="$1"
-    local config="$2"
-    local needle
-    # 既定モデルと API root は利用者が変更できるため、雛形の値ではなく entry の存在を見る。
-    for needle in "- id: llm-pi-ai" "opencode-go" "- id: llm-commandcode" "- id: agent-default-model"; do
-        if ! printf '%s\n' "${config}" | grep -qF -- "${needle}"; then
-            echo "dsh --profile ${profile} is missing provider config entry: ${needle}." >&2
-            return 1
-        fi
-    done
-}
-
 install_pinned_gitleaks() {
     echo "Installing Gitleaks ${GITLEAKS_VERSION}..."
     gitleaks_tmp="$(mktemp -d)" || return 1
@@ -300,7 +192,6 @@ for dir in \
     "${HOME}/.codex" \
     "${HOME}/.grok" \
     "${HOME}/.pi" \
-    "${HOME}/.dsh" \
     "${HOME}/.cursor"; do
     if ! ensure_user_writable_dir "$dir"; then
         fail "Failed to prepare writable directory: ${dir}"
@@ -827,73 +718,6 @@ step "Writing the pi-superagents launcher configs"
 if ! zsh scripts/setup_pi_superagents.zsh --if-absent; then
     fail "Failed to set up pi-superagents launcher configs."
 fi
-
-step "Installing DeepSeek Harness"
-# DeepSeek Harness（dsh）は pi と並行して使う（#282）。dsh の plugin 管理は PATH 上の
-# pnpm を直接 spawn するため、devcontainer.json の Node feature で pnpm を明示導入
-# している（pnpmVersion "none" は導入省略）。
-install_deepseek_harness() {
-    echo "Installing DeepSeek Harness ${DSH_VERSION}..."
-    if ! npm install -g --allow-scripts="${DSH_NATIVE_SCRIPT_ALLOWLIST}" "@deepseek-ai/dsh@${DSH_VERSION}"; then
-        echo "DeepSeek Harness installation failed." >&2
-        exit 1
-    fi
-    if ! command -v dsh >/dev/null 2>&1; then
-        echo "DeepSeek Harness installation completed without placing dsh on PATH." >&2
-        exit 1
-    fi
-    # 想定と違う版が入ると Developer Preview の仕様差を踏むため fail-loud にする。
-    if ! dsh_version="$(dsh --version)"; then
-        echo "dsh --version failed." >&2
-        exit 1
-    fi
-    if [ "${dsh_version//[[:space:]]/}" != "${DSH_VERSION}" ]; then
-        echo "Unexpected dsh version: ${dsh_version} (expected ${DSH_VERSION})." >&2
-        exit 1
-    fi
-    # ~/.dsh は devcontainer.json で bind mount している。ホスト側に存在しない場合は
-    # Docker が root 所有で作成するため、以降の dsh が書き込めるよう所有権を直す。
-    ensure_user_writable_dir "${HOME}/.dsh" || {
-        echo "Failed to prepare writable directory: ${HOME}/.dsh." >&2
-        exit 1
-    }
-    if [ -f "${HOME}/.dsh/settings.yaml" ]; then
-        echo "Warning: ${HOME}/.dsh/settings.yaml is a legacy settings file." >&2
-        echo "DeepSeek Harness 0.2.0 imports it into the active profile on first boot." >&2
-        echo "See .devcontainer/README.md for migration steps." >&2
-    fi
-    if ! ensure_dsh_cordis_patch; then
-        exit 1
-    fi
-    # Command Code provider は web profile に導入する。plugin add は導入済みなら
-    # lockfile 一致で成功する（冪等）ため、rebuild のたびに実行して欠落を検出する。
-    if ! dsh plugin --profile web add "@mars-sea/dsh-commandcode-provider@${DSH_COMMANDCODE_PROVIDER_VERSION}"; then
-        echo "Failed to add the Command Code provider to the dsh web profile." >&2
-        exit 1
-    fi
-    # 既に別内容の cordis.patch.yml を持つ環境では無効化が入らない。効いていない
-    # 設定を silent に通すと「設定したつもり」を再生産するため、解決後の構成を見て
-    # fail-loud にする。
-    if ! dsh_config="$(dsh --profile web --dump-config)"; then
-        echo "dsh --profile web --dump-config failed." >&2
-        exit 1
-    fi
-    # 当該 entry のブロック内だけを見る。次の top-level entry（行頭の "- "）で
-    # 抜けるので、隣の plugin の enabled で通ってしまうことがない。
-    if ! printf '%s\n' "${dsh_config}" | awk '
-        /^- id: plugin-package-inventory-deepseek$/ { inside = 1; next }
-        inside && /^- / { inside = 0 }
-        inside && /^[[:space:]]+enabled: false$/ { found = 1 }
-        END { exit found ? 0 : 1 }
-    '; then
-        echo "dsh still enables plugin-package-inventory-deepseek; check ${HOME}/.dsh/cordis.patch.yml." >&2
-        exit 1
-    fi
-    if ! assert_dsh_provider_entries web "${dsh_config}"; then
-        exit 1
-    fi
-}
-install_deepseek_harness
 
 # Context7 CLI も版を固定して導入する。zsh の update() では更新しない（README の更新手順を参照）。
 # ctx7 setup は bind mount した共有の ~/.claude・~/.claude.json・~/.codex などへ MCP 設定や

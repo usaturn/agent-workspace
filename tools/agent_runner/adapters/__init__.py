@@ -16,7 +16,6 @@ class AdapterContext:
     role: Role
     work_dir: Path
     receipt_path: Path
-    sandbox_write_paths: tuple[Path, ...] = ()
     environment: Mapping[str, str] | None = None
 
 
@@ -56,7 +55,6 @@ _MODULES = {
     "codex": "codex",
     "cursor": "cursor",
     "grok-build": "grok_build",
-    "dsh": "dsh",
 }
 
 
