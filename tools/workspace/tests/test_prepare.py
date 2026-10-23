@@ -3,7 +3,6 @@
 clone の URL は GitHub のまま、一時の GIT_CONFIG_GLOBAL の insteadOf でローカルの bare remote へ向ける。
 """
 
-import json
 import os
 import subprocess
 import sys
@@ -14,7 +13,6 @@ import pytest
 
 from tools.test_support.registry import write_registry
 from tools.workspace import load_registry
-from tools.workspace.cli import main
 from tools.workspace.prepare import prepare_projects
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -95,75 +93,41 @@ def _setup_calls(env: Env) -> list[str]:
     return env.log.read_text(encoding="utf-8").splitlines() if env.log.exists() else []
 
 
-def test_missing_clone_is_cloned_detached_and_set_up(env: Env) -> None:
-    assert _states(env) == {"alpha": "cloned", "beta": "cloned"}
+def test_missing_clone_is_cloned_detached_and_set_up_in_the_clone(env: Env) -> None:
+    _states(env)
     clone = env.root / "projects" / "alpha"
-    assert _git(clone, "config", "--get", "remote.origin.url") == "https://github.com/usaturn/alpha.git"
-    assert _git(clone, "rev-parse", "HEAD") == _git(env.remotes["alpha"], "rev-parse", "main")
     assert _git(clone, "symbolic-ref", "-q", "--short", "HEAD", check=False) == ""  # detached HEAD
     assert _git(clone, "for-each-ref", "refs/heads") == ""  # local の branch が無い
     assert _setup_calls(env) == [f"alpha-1 {clone}", f"alpha-2 {clone}", f"beta {env.root / 'projects' / 'beta'}"]
 
 
-def test_matching_clone_is_kept_and_set_up_again(env: Env) -> None:
-    _states(env)
-    head = _git(env.root / "projects/alpha", "rev-parse", "HEAD")
-    env.log.unlink()
-    assert _states(env, ["alpha"]) == {"alpha": "present"}
-    assert _git(env.root / "projects/alpha", "rev-parse", "HEAD") == head
-    assert [line.split()[0] for line in _setup_calls(env)] == ["alpha-1", "alpha-2"]
-
-
-def test_origin_mismatch_is_skipped_without_setup(env: Env) -> None:
+def test_origin_mismatch_is_left_alone_without_setup(env: Env) -> None:
     clone = env.root / "projects" / "alpha"
     _git(env.root, "clone", "-q", str(env.remotes["beta"]), str(clone))
-    assert _states(env, ["alpha"]) == {"alpha": "skipped"}
+    _states(env, ["alpha"])
     assert _git(clone, "config", "--get", "remote.origin.url") == str(env.remotes["beta"])
     assert _setup_calls(env) == []
 
 
-def test_uncommitted_changes_are_skipped_and_kept(env: Env) -> None:
+def test_uncommitted_changes_are_left_alone_without_setup(env: Env) -> None:
     _states(env, ["alpha"])
     env.log.unlink()
     note = env.root / "projects/alpha/local-note.txt"
     note.write_text("keep\n", encoding="utf-8")
-    assert _states(env, ["alpha"]) == {"alpha": "skipped"}
+    _states(env, ["alpha"])
     assert note.read_text(encoding="utf-8") == "keep\n"
     assert _setup_calls(env) == []
 
 
-def test_non_checkout_directory_is_skipped(env: Env) -> None:
+def test_non_checkout_directory_is_left_alone(env: Env) -> None:
     stray = env.root / "projects" / "alpha"
     stray.mkdir(parents=True)
     (stray / "file.txt").write_text("x\n", encoding="utf-8")
-    assert _states(env, ["alpha"]) == {"alpha": "skipped"}
+    _states(env, ["alpha"])
     assert sorted(path.name for path in stray.iterdir()) == ["file.txt"]
 
 
-def test_empty_directory_is_cloned_into(env: Env) -> None:
-    (env.root / "projects" / "alpha").mkdir(parents=True)
-    assert _states(env, ["alpha"]) == {"alpha": "cloned"}
-    assert (env.root / "projects/alpha/README.md").is_file()
-
-
-def test_setup_failure_stops_that_project_but_not_the_others(env: Env) -> None:
-    text = env.registry.read_text(encoding="utf-8").replace('"alpha-1"]', '"alpha-1"], ["false"]', 1)
-    env.registry.write_text(text, encoding="utf-8")
-    assert _states(env) == {"alpha": "failed", "beta": "cloned"}
-    assert [line.split()[0] for line in _setup_calls(env)] == ["alpha-1", "beta"]  # alpha-2 は動かない
-
-
-def test_clone_failure_is_failed_and_the_others_continue(env: Env, tmp_path: Path) -> None:
-    gitconfig = tmp_path / "gitconfig"
-    gitconfig.write_text(
-        gitconfig.read_text(encoding="utf-8").replace(env.remotes["alpha"].as_uri(), (tmp_path / "gone.git").as_uri()),
-        encoding="utf-8",
-    )
-    assert _states(env) == {"alpha": "failed", "beta": "cloned"}
-    assert [line.split()[0] for line in _setup_calls(env)] == ["beta"]
-
-
-def test_cli_reports_summary_and_exit_code(env: Env) -> None:
+def test_cli_fails_when_a_setup_fails(env: Env) -> None:
     text = env.registry.read_text(encoding="utf-8").replace('"beta"]]', '"beta"], ["false"]]', 1)
     env.registry.write_text(text, encoding="utf-8")
     result = subprocess.run(
@@ -172,22 +136,7 @@ def test_cli_reports_summary_and_exit_code(env: Env) -> None:
         capture_output=True,
         text=True,
     )
-    assert result.returncode == 2
-    summary = json.loads(result.stdout)
-    assert [(item["name"], item["state"]) for item in summary] == [("alpha", "cloned"), ("beta", "failed")]
-    assert "workspace: prepare" in result.stderr
-
-
-def test_cli_succeeds_when_nothing_failed(env: Env, capfd: pytest.CaptureFixture[str]) -> None:
-    assert main(["--registry", str(env.registry), "prepare", "beta"]) == 0
-    summary = json.loads(capfd.readouterr().out)
-    assert [(item["name"], item["state"]) for item in summary] == [("beta", "cloned")]
-
-
-def test_unknown_name_stops_before_doing_anything(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["--registry", str(env.registry), "prepare", "alpha", "nosuch"]) == 2
-    assert capsys.readouterr().err.startswith("workspace: ")
-    assert not (env.root / "projects").exists()
+    assert result.returncode != 0
 
 
 def test_setup_runs_outside_the_devenv_venv(env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

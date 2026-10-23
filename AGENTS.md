@@ -200,5 +200,5 @@ Windows 11 の WSL2（Gentoo Linux）上で Docker を動かし、Ubuntu 26.04 L
 - `.devin/skills` などランタイム専用の置き場所に写しを置かない。Pi・Codex・Devin は `.agents/skills` を読む。Devin・Cursor CLI・Grok Build は `.claude/skills` も読むが、リンクなので同じ実体である。Devin はリンクを 1 件にまとめ、`/agents:<name>` のような接頭辞を付けない
 - `.pi/settings.json` の `skills` に、このリポジトリのスキルを足さない
 - ランタイムによって違う部分は、同じ `SKILL.md` の中で「ランタイムごとの違い」節に分けて書く。frontmatter はランタイム固有のキー（Devin の `subagent` など）を併記し、その意味を同じ節に書く。`allowed-tools` は Claude Code と Devin が読むが、どちらも一覧のツールを許可の確認なしで実行するだけで、使えるツールを制限しない
-- スキルのテストは `.agents/skills/<name>/` の実体のパスだけを読む。置き場所は `.agents/tests/test_skill_layout.py` がすべてのスキルについて検査する。一本化していないスキルは同ファイルの `PENDING` に載っており、一本化する変更で外す
+- スキルのテストは `.agents/skills/<name>/` の実体のパスだけを読む。置き場所は `.agents/tests/test_skill_layout.py` がすべてのスキルについて検査する
 - eval 用の架空のプロジェクトは `evals/fixtures/` に置く。外してあるのは pyright の対象からだけで、ruff と pytest の収集の対象には残るため、`test_*.py` や ruff を通らない Python を置かない

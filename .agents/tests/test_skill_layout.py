@@ -16,16 +16,10 @@ CLAUDE_SKILLS = REPO_ROOT / ".claude/skills"
 RUNTIME_SKILL_DIRS = tuple(
     REPO_ROOT / runtime / "skills" for runtime in (".devin", ".cognition", ".codex", ".cursor", ".grok", ".pi")
 )
-# まだ一本化していないスキル（親 #564 の各子が担当する）。一本化する変更で、ここから外す。
-PENDING = frozenset[str]()
 
 
 def skill_names() -> list[str]:
     return sorted(path.name for path in AGENTS_SKILLS.iterdir())
-
-
-def unified_names() -> list[str]:
-    return [name for name in skill_names() if name not in PENDING]
 
 
 def frontmatter(skill_md: Path) -> dict[str, object]:
@@ -51,26 +45,20 @@ def test_body_is_a_real_skill_directory(name: str) -> None:
     assert isinstance(description, str) and description.strip(), f"{name}: description は空でない文字列にする"
 
 
-@pytest.mark.parametrize("name", unified_names())
-def test_claude_entry_links_to_the_body(name: str) -> None:
-    entry = CLAUDE_SKILLS / name
-    assert entry.is_symlink(), f"{name}: .claude/skills/{name} は本体へのリンクにする"
-    assert os.readlink(entry) == f"../../.agents/skills/{name}"
-    assert entry.resolve() == (AGENTS_SKILLS / name).resolve()
+def test_claude_skills_are_relative_links_to_every_body() -> None:
+    # Claude Code は .claude/skills しか読まず、無いリンク・切れたリンクのスキルを黙って読まない。.claude にだけ置いた
+    # スキルはほかのランタイムが読まない。絶対パスのリンクは、別の worktree から main worktree の版を黙って読む。
+    def links_to_its_body(entry: Path) -> bool:
+        return (
+            entry.is_symlink()
+            and not os.path.isabs(os.readlink(entry))
+            and entry.resolve() == (AGENTS_SKILLS / entry.name).resolve()
+        )
+
+    entries = {entry.name: links_to_its_body(entry) for entry in CLAUDE_SKILLS.iterdir()}
+    assert entries == dict.fromkeys(skill_names(), True)
 
 
-@pytest.mark.parametrize("name", sorted(path.name for path in CLAUDE_SKILLS.iterdir()))
-def test_claude_has_no_skill_of_its_own(name: str) -> None:
-    assert (AGENTS_SKILLS / name).is_dir(), f"{name}: .claude にだけあるスキルは作らない"
-
-
-@pytest.mark.parametrize("name", unified_names())
-def test_no_runtime_copies(name: str) -> None:
-    copies = [str(path) for base in RUNTIME_SKILL_DIRS if (path := base / name).exists() or path.is_symlink()]
-    assert copies == [], f"{name}: ランタイム専用の置き場所に写しを置かない"
-
-
-@pytest.mark.parametrize("name", sorted(PENDING))
-def test_pending_skill_is_not_unified_yet(name: str) -> None:
-    entry = CLAUDE_SKILLS / name
-    assert entry.is_dir() and not entry.is_symlink(), f"{name} は一本化済み。PENDING から外す"
+def test_runtime_skill_directories_do_not_exist() -> None:
+    # ランタイム専用の置き場所の写しは本体から黙ってずれ、ランタイムによってはどちらかが隠れる。
+    assert [str(base) for base in RUNTIME_SKILL_DIRS if base.exists() or base.is_symlink()] == []
