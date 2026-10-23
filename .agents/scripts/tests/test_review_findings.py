@@ -1021,9 +1021,6 @@ def test_stats_cli_reads_runs(tmp_path: Path, capsys: pytest.CaptureFixture[str]
     assert json.loads(capsys.readouterr().out)["runs"]["documents"] == 1
 
 
-# --- 文書 -----------------------------------------------------------------------------------------------------
-
-
 def _examples() -> dict[str, object]:
     text = FORMAT_DOC.read_text(encoding="utf-8")
     found = re.findall(r"<!-- review-findings:example (\w+) -->\n+```json\n(.*?)\n```", text, re.DOTALL)
