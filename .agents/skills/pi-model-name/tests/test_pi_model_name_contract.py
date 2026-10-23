@@ -5,6 +5,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SCRIPT = REPO_ROOT / ".agents/skills/pi-model-name/scripts/print-pi-model.sh"
 
@@ -140,6 +142,17 @@ def test_history_allowed_only_with_flag(tmp_path: Path) -> None:
     assert allowed.returncode == 0, allowed.stderr
 
 
+def test_runtime_env_stays_required_with_explicit_session_file(tmp_path: Path) -> None:
+    # 明示したセッションファイルは、履歴を読む許可の代わりにならない。
+    session = write_session(tmp_path / "sess.jsonl", [model_change("m1", None)])
+    strict = run_script(["--session-file", str(session)])
+    assert strict.returncode != 0
+    assert strict.stdout == ""
+    # 同じファイルが履歴として読めること（strict の失敗が入力の誤りでないこと）
+    allowed = run_script(["--allow-session-history", "--session-file", str(session)])
+    assert allowed.returncode == 0, allowed.stderr
+
+
 def test_runtime_and_selected_conflict_suppresses_text_answer(tmp_path: Path) -> None:
     # provider だけが食い違う。model だけを比べる誤りも見逃さない。
     path = write_session(tmp_path / "current.jsonl", [model_change("m1", None, provider="other-provider")])
@@ -148,11 +161,12 @@ def test_runtime_and_selected_conflict_suppresses_text_answer(tmp_path: Path) ->
     assert result.stdout == ""
 
 
-def test_newer_observed_identity_conflicts(tmp_path: Path) -> None:
-    # provider だけが食い違う。model だけを比べる誤りも見逃さない。
+# provider だけ・model だけが食い違う応答。片方だけを比べる誤りをどちらも見逃さない。
+@pytest.mark.parametrize("observed", [("other-provider", "model-a"), ("opencode-go", "model-b")])
+def test_newer_observed_identity_conflicts(tmp_path: Path, observed: tuple[str, str]) -> None:
     path = write_session(
         tmp_path / "current.jsonl",
-        [model_change("m1", None), assistant("a1", "m1", provider="other-provider")],
+        [model_change("m1", None), assistant("a1", "m1", *observed)],
     )
     result = run_script(["--json"], runtime_env(path))
     assert result.returncode != 0

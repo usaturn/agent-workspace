@@ -40,9 +40,11 @@ def test_which_routes_project_worktree_under_the_workspace_by_origin(
 def test_which_does_not_print_token_of_unrecognized_origin(
     workspace: Workspace, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    other = tmp_path / "other"
-    _git(tmp_path, "init", "-q", str(other))
-    _git(other, "remote", "add", "origin", "https://s3cr3t-token@gitlab.example/usaturn/maatlog.git")
-    code, _, err = run(capsys, "--registry", str(workspace.registry), "which", str(other))
-    assert code != 0
-    assert "s3cr3t-token" not in err
+    # userinfo が token だけでも user:token でも、秘密値を出さない。
+    for name, userinfo in (("token-only", "s3cr3t-token"), ("user-token", "user:s3cr3t-token")):
+        other = tmp_path / name
+        _git(tmp_path, "init", "-q", str(other))
+        _git(other, "remote", "add", "origin", f"https://{userinfo}@gitlab.example/usaturn/maatlog.git")
+        code, _, err = run(capsys, "--registry", str(workspace.registry), "which", str(other))
+        assert code != 0, name
+        assert "s3cr3t-token" not in err, name

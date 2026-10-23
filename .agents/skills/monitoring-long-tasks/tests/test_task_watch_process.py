@@ -241,9 +241,9 @@ def test_stop_refuses_unrelated_and_reused_pids(tmp_path: Path) -> None:
             )
             (state / "declaration.json").write_text(declaration.model_dump_json(), encoding="utf-8")
 
-            _code, output = call("stop", "--state-dir", str(state))
+            code, output = call("stop", "--state-dir", str(state))
 
-            assert output.get("refused") is True, name
+            assert (code, output.get("refused")) == (2, True), name
         assert sleeper.poll() is None and lookalike.poll() is None
     finally:
         for process in (sleeper, lookalike):
