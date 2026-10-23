@@ -61,6 +61,8 @@ def test_make_session_dir_rejects_topic_escaping_tmp_agents(tmp_path: Path) -> N
     with pytest.raises(agent_tmp.AgentTmpError):
         agent_tmp.make_session_dir(main, "../x")
     assert not (main / "tmp").exists()
+    # 同じ checkout で正しい topic は作れる（拒んだのは topic の検査だけ）
+    assert agent_tmp.make_session_dir(main, "x").parent == main / agent_tmp.AGENTS_DIR
 
 
 def test_make_session_dir_refuses_symlink_into_unignored_directory(tmp_path: Path) -> None:
@@ -77,6 +79,9 @@ def test_make_session_dir_refuses_symlink_into_unignored_directory(tmp_path: Pat
     with pytest.raises(agent_tmp.AgentTmpError):
         agent_tmp.make_session_dir(main, "issue-333")
     assert [path.name for path in src.iterdir()] == ["keep.py"]
+    # symlink を外せば同じ checkout で作れる（拒んだのは symlink の先の判定だけ）
+    (main / "tmp/agents").unlink()
+    assert agent_tmp.make_session_dir(main, "issue-333").parent == main / agent_tmp.AGENTS_DIR
 
 
 def test_cli_root_is_independent_of_cwd(tmp_path: Path) -> None:

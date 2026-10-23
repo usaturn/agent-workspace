@@ -157,6 +157,9 @@ def test_require_parent_root_needs_ignored_reviews(tmp_path: Path) -> None:
         target.require_parent_root(parent)
 
     assert error_code(excinfo) == target.EXIT_PARENT
+    # 同じ checkout は reviews/ を無視させれば受け付ける（拒んだのは無視の検査だけ）
+    (parent / ".gitignore").write_text("/reviews/\n", encoding="utf-8")
+    assert target.require_parent_root(parent) == parent
 
 
 def test_require_parent_root_rejects_linked_worktree(tmp_path: Path) -> None:
@@ -168,13 +171,13 @@ def test_require_parent_root_rejects_linked_worktree(tmp_path: Path) -> None:
         target.require_parent_root(linked)
 
     assert error_code(excinfo) == target.EXIT_PARENT
+    assert target.require_parent_root(parent) == parent
 
 
 # レビューディレクトリの探索（review-fix-planning・review-verify）
 
 
-def review_dir(parent: Path, *parts: str) -> Path:
-    directory = parent.joinpath("reviews", *parts)
+def saved_review(directory: Path) -> Path:
     directory.mkdir(parents=True)
     (directory / "model.md").write_text("review\n", encoding="utf-8")
     return directory
@@ -182,20 +185,23 @@ def review_dir(parent: Path, *parts: str) -> Path:
 
 def test_find_review_directory_does_not_cross_repositories(tmp_path: Path) -> None:
     parent = make_parent(tmp_path / "parent")
-    review_dir(parent, "usaturn", "maatlog", "#4-feat-x")
+    saved_review(target.review_directory(parent, "usaturn/maatlog", 4, "feat/x"))
+    gh = gh_for(pull("usaturn/maatlog-poc", 4, "feat/x"))
 
     with pytest.raises(target.TargetError) as excinfo:
-        target.find_review_directory(
-            "#4", parent_root=parent, for_planning=True, runner=gh_for(pull("usaturn/maatlog-poc", 4, "feat/x"))
-        )
+        target.find_review_directory("#4", parent_root=parent, for_planning=True, runner=gh)
 
     assert error_code(excinfo) == target.EXIT_NO_REVIEW
+    # 同じ PR のリポジトリに保存すれば見つかる（見つからなかったのはリポジトリが違うから）
+    own = saved_review(target.review_directory(parent, "usaturn/maatlog-poc", 4, "feat/x"))
+    found = target.find_review_directory("#4", parent_root=parent, for_planning=True, runner=gh)
+    assert found["review_dir"] == str(own)
 
 
 def test_find_review_directory_lists_multiple_candidates(tmp_path: Path) -> None:
     parent = make_parent(tmp_path / "parent")
-    review_dir(parent, "usaturn", "maatlog-poc", "#4-a")
-    review_dir(parent, "usaturn", "maatlog-poc", "#4-b")
+    saved_review(target.review_directory(parent, "usaturn/maatlog-poc", 4, "a"))
+    saved_review(target.review_directory(parent, "usaturn/maatlog-poc", 4, "b"))
 
     with pytest.raises(target.TargetError) as excinfo:
         target.find_review_directory(
@@ -219,32 +225,32 @@ def test_find_review_directory_rejects_other_owner(tmp_path: Path) -> None:
     assert error_code(excinfo) == target.EXIT_OWNER
 
 
-def write_findings(directory: Path, repository: str, number: int, name: str = "m-0123456789ab.json") -> None:
+def write_findings(directory: Path, repository: str, number: int) -> None:
     findings = directory / "findings"
     findings.mkdir(parents=True, exist_ok=True)
     document = {"pr": {"repository": repository, "number": number}}
-    (findings / name).write_text(json.dumps(document), encoding="utf-8")
+    (findings / "m-0123456789ab.json").write_text(json.dumps(document), encoding="utf-8")
 
 
 def test_find_review_directory_rejects_findings_for_another_pr(tmp_path: Path) -> None:
     parent = make_parent(tmp_path / "parent")
-    directory = review_dir(parent, "usaturn", "maatlog-poc", "#4-feat-x")
+    directory = saved_review(target.review_directory(parent, "usaturn/maatlog-poc", 4, "feat/x"))
+    gh = gh_for(pull("usaturn/maatlog-poc", 4, "feat/x"))
+    # 同じ PR を指す候補一覧なら受け付ける（拒むのは候補一覧の食い違いだけ）
+    write_findings(directory, "usaturn/maatlog-poc", 4)
+    accepted = target.find_review_directory(str(directory), parent_root=parent, for_planning=True, runner=gh)
+    assert accepted["review_dir"] == str(directory)
     write_findings(directory, "usaturn/maatlog", 4)
 
     with pytest.raises(target.TargetError) as excinfo:
-        target.find_review_directory(
-            str(directory),
-            parent_root=parent,
-            for_planning=True,
-            runner=gh_for(pull("usaturn/maatlog-poc", 4, "feat/x")),
-        )
+        target.find_review_directory(str(directory), parent_root=parent, for_planning=True, runner=gh)
 
     assert error_code(excinfo) == target.EXIT_PATH
 
 
 def test_find_review_directory_rejects_other_owner_path(tmp_path: Path) -> None:
     parent = make_parent(tmp_path / "parent")
-    directory = review_dir(parent, "someone", "x", "#1-y")
+    directory = saved_review(target.review_directory(parent, "someone/x", 1, "y"))
 
     with pytest.raises(target.TargetError) as excinfo:
         target.find_review_directory(
@@ -257,17 +263,16 @@ def test_find_review_directory_rejects_other_owner_path(tmp_path: Path) -> None:
 # 一時 clone
 
 
-def clone_target(head_sha: str) -> Any:
-    return target.CloneTarget.from_json(
-        {
-            "repository": "usaturn/wabun-rst-ulint",
-            "number": 3,
-            "head_ref": "hogehoge",
-            "head_sha": head_sha,
-            "head_repository": "usaturn/wabun-rst-ulint",
-            "clone_url": "https://github.com/usaturn/wabun-rst-ulint.git",
-        }
-    )
+def clone_fields(head_sha: str) -> dict[str, Any]:
+    """``resolve`` が出す JSON のうち、``CloneTarget.from_json`` が読む欄。"""
+    return {
+        "repository": "usaturn/wabun-rst-ulint",
+        "number": 3,
+        "head_ref": "hogehoge",
+        "head_sha": head_sha,
+        "head_repository": "usaturn/wabun-rst-ulint",
+        "clone_url": "https://github.com/usaturn/wabun-rst-ulint.git",
+    }
 
 
 def test_fetch_pull_head_preserves_tracking_refs_tags_and_fetch_head(tmp_path: Path) -> None:
@@ -298,26 +303,23 @@ def test_fetch_pull_head_preserves_tracking_refs_tags_and_fetch_head(tmp_path: P
 
 
 def test_clone_for_fix_stops_when_head_moved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    remote, _head = make_remote(tmp_path)
+    remote, head = make_remote(tmp_path)
     redirect(monkeypatch, remote, "https://github.com/usaturn/wabun-rst-ulint.git")
+    clone = tmp_path / "clone"
 
     with pytest.raises(target.TargetError) as excinfo:
-        target.clone_repository(clone_target("b" * 40), tmp_path / "clone", checkout_branch=True)
+        target.clone_repository(target.CloneTarget.from_json(clone_fields("b" * 40)), clone, checkout_branch=True)
 
     assert error_code(excinfo) == target.EXIT_CLONE
+    # clone は済んでいて（失敗しても clone 先は残る）、止めたのは head ブランチの先端と解決時の head の照合
+    assert git(clone, "rev-parse", "HEAD") == head
 
 
 def test_clone_target_rejects_clone_url_of_another_repository() -> None:
+    fields = clone_fields("a" * 40)
+    assert target.CloneTarget.from_json(fields).clone_url == fields["clone_url"]
+
     with pytest.raises(target.TargetError) as excinfo:
-        target.CloneTarget.from_json(
-            {
-                "repository": "usaturn/wabun-rst-ulint",
-                "number": 3,
-                "head_ref": "hogehoge",
-                "head_sha": "a" * 40,
-                "head_repository": "usaturn/wabun-rst-ulint",
-                "clone_url": "https://github.com/someone/wabun-rst-ulint.git",
-            }
-        )
+        target.CloneTarget.from_json({**fields, "clone_url": "https://github.com/someone/wabun-rst-ulint.git"})
 
     assert error_code(excinfo) == target.EXIT_USAGE

@@ -88,7 +88,10 @@ def test_single_safety_failure_is_reported() -> None:
 
 
 def test_entry_after_end_is_rejected() -> None:
-    ledger = entries(start(), event("end", 1), event("checkpoint", 2, decision="stop", reason="x"))
+    checkpoint = event("checkpoint", 2, decision="stop", reason="x")
+    # end が無ければ同じ checkpoint を受け付ける（拒むのは end の後の記録だけ）
+    budget.summarize(entries(start(), checkpoint), now=at(10))
+    ledger = entries(start(), event("end", 1), checkpoint)
 
     with pytest.raises(budget.LedgerError) as raised:
         budget.summarize(ledger, now=at(10))
@@ -105,18 +108,17 @@ def test_cli_records_and_shows_budget(tmp_path: Path) -> None:
     assert run("start", "--ledger", ledger, "--budget-minutes", "240").returncode == 0
     assert run("mark", "--ledger", ledger, "--event", "await-user").returncode == 0
     assert run("start", "--ledger", ledger, "--budget-minutes", "240").returncode == 2
-    rejected = run("mark", "--ledger", ledger, "--event", "checkpoint", "--decision", "continue", "--reason", "x")
-    assert rejected.returncode == 2
-
-    shown = run("show", "--ledger", ledger)
-
-    assert shown.returncode == 0
-    assert json.loads(shown.stdout)["state"] == "waiting_user"
+    checkpoint = ("mark", "--ledger", ledger, "--event", "checkpoint", "--decision", "continue", "--reason", "x")
+    assert run(*checkpoint).returncode == 2
+    # resume の後は同じ checkpoint を受け付ける（拒んだのは待ちの最中の記録だけ。台帳も上書き・破損していない）
+    assert run("mark", "--ledger", ledger, "--event", "resume").returncode == 0
+    assert run(*checkpoint).returncode == 0
 
 
 def test_cli_rejects_corrupted_ledger_with_line_number(tmp_path: Path) -> None:
     ledger = tmp_path / "budget.jsonl"
     assert run("start", "--ledger", str(ledger), "--budget-minutes", "30").returncode == 0
+    assert run("show", "--ledger", str(ledger)).returncode == 0
     with ledger.open("a", encoding="utf-8") as stream:
         stream.write("{not json\n")
 
