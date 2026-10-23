@@ -267,6 +267,8 @@ git branch -a
 
 手順 1 で控えた `prunable`・`locked` な worktree と、手順 4・5 で削除しなかった worktree は、パスと理由（`prunable` や `locked` の行の内容、`git -C` の終了コード、branch を持たない別 run の worktree であること）を添えて、「照合が必要」と報告する。移動済みの worktree は、所有者が移動先を確かめて `git worktree repair <移動先>` を個別に行う。本体が無い登録は、所有する run の停止と対応を確かめた所有者が、対象を限定して回収を判断する（`.devcontainer/README.md` の「worktree 接続の受け入れと通常の復旧」）。このスキルでは repair も回収も行わない。
 
+登録先が無い checkout・clone・worktree（`projects.toml` に origin が無いもの）は **「対象外」** として、パスと origin を報告するだけにする。登録の可否や削除の判断を求めない。登録は、そのリポジトリで開発を続けると決めた人が、別の依頼として行う。
+
 `tmp/agents/` に残っているセッションディレクトリも報告する。
 
 ```bash
@@ -287,6 +289,7 @@ ls -la --time-style=long-iso "$(uv run --no-project python .agents/scripts/agent
 - 一括 `git worktree prune` の代わりに、`prunable` な登録を `git worktree remove` で 1 件ずつ消そうとしている
 - リモート branch を削除してから「不要なら戻せます」と報告しようとしている
 - 「時間が無い」「手早く」と言われたので確認を飛ばそうとしている
+- 登録していない origin の checkout・clone・worktree を見て「登録しますか」「削除しますか」と聞いている
 
 **いずれかに該当したら、対象の削除を中止する。残骸候補は手順 6 で報告・保留し、独立して安全性を確認できた操作は続行する。**
 
