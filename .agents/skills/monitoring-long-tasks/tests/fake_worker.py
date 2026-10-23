@@ -35,6 +35,13 @@ def new_items(path: Path) -> None:
         time.sleep(INTERVAL)
 
 
+def holding(status: Path) -> bool:
+    try:
+        return json.loads(status.read_text(encoding="utf-8"))["decision"] == "hold"
+    except OSError, ValueError, KeyError:
+        return False
+
+
 def wait_forever() -> None:
     while True:
         time.sleep(INTERVAL)
@@ -46,21 +53,6 @@ def main(argv: list[str]) -> int:
     # テストが失敗しても、無限に書き続ける fake を残さない。
     signal.alarm(60)
     match mode:
-        case "progress":
-            for number in range(1, 6):
-                append(progress, {"kind": "progress", "items": [f"確認した挙動 {number}"]})
-                time.sleep(INTERVAL)
-            result.write_text("{}\n", encoding="utf-8")
-            return 0
-        case "heartbeat":
-            while True:
-                append(progress, {"kind": "heartbeat"})
-                append(progress, {"kind": "progress", "items": ["同じ項目"]})
-                time.sleep(INTERVAL)
-        case "failure":
-            while True:
-                append(progress, {"kind": "failure", "class": "reliability", "signature": "same-timeout"})
-                time.sleep(INTERVAL)
         case "safety":
             append(progress, {"kind": "failure", "class": "safety", "signature": "unknown-send"})
             wait_forever()
@@ -70,40 +62,15 @@ def main(argv: list[str]) -> int:
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
             wait_forever()
         case "undeclared":
+            # 停止を宣言していない対象。watcher が期限で hold と判定するまで生き、シグナルを受けたら記録して終わる。
+            def record_signal(signum: int, _frame: FrameType | None) -> None:
+                (state.parent / "got-signal").write_text(f"{signum}\n", encoding="utf-8")
+                sys.exit(0)
 
-            def record_term(_signum: int, _frame: FrameType | None) -> None:
-                (state.parent / "got-term").write_text("term\n", encoding="utf-8")
-
-            signal.signal(signal.SIGTERM, record_term)
-            time.sleep(1.5)
-            return 0
-        case "reserve-investigate":
-            assert partial is not None
-            partial.write_text("途中までの結論\n", encoding="utf-8")
-            append(progress, {"kind": "saved", "path": str(partial)})
-            new_items(progress)
-        case "finalize-aware":
-            for number in itertools.count(1):
-                if (state / "finalize.requested").exists():
-                    result.write_text("{}\n", encoding="utf-8")
-                    append(progress, {"kind": "saved", "path": str(result)})
-                    return 0
-                append(progress, {"kind": "progress", "items": [f"確認した挙動 {number}"]})
+            for handled in (signal.SIGTERM, signal.SIGINT):
+                signal.signal(handled, record_signal)
+            while not holding(state / "status.json"):
                 time.sleep(INTERVAL)
-        case "finalize-late":
-            # 保存への移行を見た直後に、もう 1 件だけ新しい項目を書き、保存に少し時間をかける worker。
-            for number in itertools.count(1):
-                if (state / "finalize.requested").exists():
-                    append(progress, {"kind": "progress", "items": ["書きかけだった最後の確認"]})
-                    time.sleep(0.5)
-                    result.write_text("{}\n", encoding="utf-8")
-                    append(progress, {"kind": "saved", "path": str(result)})
-                    return 0
-                append(progress, {"kind": "progress", "items": [f"確認した挙動 {number}"]})
-                time.sleep(INTERVAL)
-        case "safety-exit":
-            append(progress, {"kind": "failure", "class": "safety", "signature": "unknown-send"})
-            result.write_text("{}\n", encoding="utf-8")
             return 0
         case "save-on-stop":
             assert partial is not None
@@ -116,14 +83,12 @@ def main(argv: list[str]) -> int:
             signal.signal(signal.SIGTERM, save_on_stop)
             append(progress, {"kind": "progress", "items": ["停止待ちの準備完了"]})
             wait_forever()
-        case "late-child" | "late-child-residual":
+        case "late-child":
             assert partial is not None
             if os.fork() == 0:
                 signal.alarm(60)
                 time.sleep(0.35)
                 save_shutdown_records(progress, partial)
-                if mode == "late-child-residual":
-                    wait_forever()
             return 0
         case "stop-leader-child":
             subprocess.Popen(

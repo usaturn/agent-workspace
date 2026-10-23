@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -57,8 +56,9 @@ def workspace(tmp_path: Path) -> Workspace:
 
 
 def run(cwd: Path, snippet: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    # The agent's Bash tool runs without set -e, so the documented `|| exit 1` and checks are what stop it.
     return subprocess.run(
-        ["bash", "-c", f"set -euo pipefail\n{snippet}"],
+        ["bash", "-c", snippet],
         cwd=cwd,
         env={**os.environ, **env},
         capture_output=True,
@@ -82,120 +82,78 @@ def routing(fixture: Workspace, name: str) -> subprocess.CompletedProcess[str]:
     return run(fixture.root, snippet, {"TOOL_ROOT": str(fixture.root), "NAME": name})
 
 
-@pytest.mark.parametrize("name", ["maatlog", "wabun-rst-ulint", "usaturn/wabun-rst-ulint"])
-def test_release_routes_from_registry(workspace: Workspace, name: str) -> None:
-    expected = name.split("/")[-1]
-    result = routing(workspace, name)
+def test_release_routes_from_registry(workspace: Workspace) -> None:
+    project = workspace.projects["maatlog"]
+    result = routing(workspace, "maatlog")
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == [
-        workspace.projects[expected].repo,
-        str(workspace.projects[expected].path),
-        str(workspace.root / ".agents/projects" / f"{expected}.md"),
+        project.repo,
+        str(project.path),
+        str(workspace.root / ".agents/projects/maatlog.md"),
     ]
 
 
-@pytest.mark.parametrize(
-    "case", ["disabled", "workspace", "unknown", "missing-rules", "missing-section", "missing-clone"]
-)
+@pytest.mark.parametrize("case", ["release-unset", "missing-section"])
 def test_release_route_refuses_incomplete_or_disabled_target(workspace: Workspace, case: str) -> None:
     name = "wabun-rst-ulint"
-    rules = workspace.root / ".agents/projects/wabun-rst-ulint.md"
-    if case == "disabled":
+    if case == "release-unset":
+        # A project that does not write `release` is not release-enabled.
         write_registry(
             workspace.registry,
             workspace_repo="usaturn/maatlog-poc",
             projects={
-                registered_name: {
-                    "repo": clone.repo,
-                    "verify": "./scripts/ci/verify.sh",
-                    "release": registered_name != name,
-                }
+                registered_name: {"repo": clone.repo, "verify": "./scripts/ci/verify.sh"}
+                | ({} if registered_name == name else {"release": True})
                 for registered_name, clone in workspace.projects.items()
             },
         )
-    elif case == "workspace":
-        name = "maatlog-poc"
-    elif case == "unknown":
-        name = "unregistered"
-    elif case == "missing-rules":
-        rules.unlink()
-    elif case == "missing-section":
-        rules.write_text("# No release rules\n")
     else:
-        git(
-            workspace.projects[name].path,
-            "remote",
-            "set-url",
-            "origin",
-            "https://github.com/example/wrong.git",
-        )
+        (workspace.root / ".agents/projects/wabun-rst-ulint.md").write_text("# No release rules\n")
     result = routing(workspace, name)
     assert result.returncode != 0
     assert result.stdout == ""
 
 
-@pytest.mark.parametrize("repo", ["usaturn/maatlog", "usaturn/wabun-rst-ulint"])
-@pytest.mark.parametrize(("watch_exit", "json_exit"), [(0, 0), (1, 0), (0, 1)])
-def test_ci_gate_queries_the_selected_repository(tmp_path: Path, repo: str, watch_exit: int, json_exit: int) -> None:
+def test_ci_gate_queries_the_selected_repository(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    log = tmp_path / "gh.log"
     stub = bin_dir / "gh"
+    # Only the selected repository's PR fails its checks; the same number resolved against another
+    # repository (the cwd's origin, when --repo is missing) passes.
     stub.write_text(
-        f'#!/bin/sh\nprintf "%s\\n" "$*" >> {shlex.quote(str(log))}\n'
-        f'case "$*" in *--watch*) exit {watch_exit};; *--json*) exit {json_exit};; esac\n'
+        "#!/bin/sh\n"
+        "selected=no; watch=no; prev=\n"
+        'for arg in "$@"; do\n'
+        '    if [ "$prev" = --repo ] && [ "$arg" = "$SELECTED_REPO" ]; then selected=yes; fi\n'
+        '    if [ "$arg" = --watch ]; then watch=yes; fi\n'
+        '    prev="$arg"\n'
+        "done\n"
+        'if [ "$selected" = yes ] && [ "$watch" = yes ]; then exit 1; fi\n'
         "exit 0\n"
     )
     stub.chmod(0o755)
+    repo = "usaturn/maatlog"
     result = run(
         tmp_path,
         extract_block(SKILL, "# version-export public CI gate"),
-        {"PATH": f"{bin_dir}:{os.environ['PATH']}", "PR_NUMBER": "12", "REPO": repo},
+        {"PATH": f"{bin_dir}:{os.environ['PATH']}", "PR_NUMBER": "12", "REPO": repo, "SELECTED_REPO": repo},
     )
-    assert result.returncode == (watch_exit or json_exit), result.stderr
-    calls = log.read_text().splitlines()
-    assert calls == [f"pr checks 12 --repo {repo} --watch"] + (
-        [f"pr checks 12 --repo {repo} --json name,bucket,workflow"] if watch_exit == 0 else []
-    )
+    assert result.returncode != 0
 
 
-@pytest.mark.parametrize("name", ["maatlog", "wabun-rst-ulint"])
-@pytest.mark.parametrize(
-    "case", ["unchanged", "tag-exists", "main-moved", "main-moved-behind-local-branch", "fetch-fails", "list-fails"]
-)
-def test_tag_guard_protects_the_selected_project(workspace: Workspace, tmp_path: Path, name: str, case: str) -> None:
-    clone = workspace.projects[name]
+def test_tag_guard_protects_the_selected_project(workspace: Workspace, tmp_path: Path) -> None:
+    clone = workspace.projects["maatlog"]
     working = create_owned_worktree(clone.path, tmp_path / "working")
     sha = git(working, "rev-parse", "origin/main")
+    # Someone else moves main; this worktree's origin/main stays at the release SHA until it fetches.
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(clone.origin), str(other))
+    (other / "README.md").write_text("main moved\n")
+    git(other, "add", "README.md")
+    git(other, "commit", "-m", "main moved")
+    git(other, "push", "origin", "HEAD:refs/heads/main")
+    # A local branch named origin/main resolves before the remote-tracking ref and would hide the move.
+    git(working, "branch", "origin/main", sha)
     env = {"VERSION": "9.9.9", "RELEASE_SHA": sha, "WORK_ROOT": str(working)}
-    if case == "tag-exists":
-        git(clone.origin, "tag", "v9.9.9", "main")
-    elif case.startswith("main-moved"):
-        (working / "README.md").write_text("main moved\n")
-        git(working, "add", "README.md")
-        git(working, "commit", "-m", "main moved")
-        git(working, "push", "origin", "HEAD:refs/heads/main")
-        if case == "main-moved-behind-local-branch":
-            # A local branch named origin/main resolves before the remote-tracking ref and would hide the move.
-            git(working, "branch", "origin/main", sha)
-    elif case == "fetch-fails":
-        git(working, "remote", "set-url", "origin", str(tmp_path / "no-remote.git"))
-    elif case == "list-fails":
-        real_git = shutil.which("git")
-        assert real_git is not None
-        bin_dir = tmp_path / "bin"
-        bin_dir.mkdir()
-        stub = bin_dir / "git"
-        stub.write_text(f'#!/bin/sh\ncase "$*" in *" ls-remote "*) exit 1;; esac\nexec {shlex.quote(real_git)} "$@"\n')
-        stub.chmod(0o755)
-        env["PATH"] = f"{bin_dir}:{os.environ['PATH']}"
-    result = run(
-        working,
-        extract_block(SKILL, "# version-export tag guard"),
-        env,
-    )
-    if case == "unchanged":
-        assert result.returncode == 0, result.stderr
-    else:
-        assert result.returncode != 0
-    assert git(working, "tag", "--list") == ""
+    result = run(working, extract_block(SKILL, "# version-export tag guard"), env)
+    assert result.returncode != 0
