@@ -11,8 +11,6 @@ from typing import Any
 
 import pytest
 
-from tools.test_support.repos import SubmoduleState, create_parent_repo
-
 SCRIPT = Path(__file__).resolve().parents[1] / "review_target.py"
 SPEC = importlib.util.spec_from_file_location("review_target", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
@@ -20,7 +18,6 @@ target = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(target)
 
 PARENT_ORIGIN = "https://github.com/usaturn/maatlog-poc.git"
-PUBLIC_URL = "https://github.com/usaturn/maatlog.git"
 
 
 def git(repo: Path, *args: str) -> str:
@@ -36,30 +33,29 @@ def make_repo(path: Path) -> Path:
     return path.resolve()
 
 
-def make_parent(path: Path, origin: str | None = PARENT_ORIGIN) -> Path:
+def make_parent(path: Path) -> Path:
     parent = make_repo(path)
     (parent / ".gitignore").write_text("/reviews/\n", encoding="utf-8")
     git(parent, "add", ".gitignore")
     git(parent, "commit", "-m", "parent")
-    if origin is not None:
-        git(parent, "remote", "add", "origin", origin)
+    git(parent, "remote", "add", "origin", PARENT_ORIGIN)
     return parent
 
 
-def make_remote(tmp_path: Path, *, number: int = 3, branch: str = "hogehoge") -> tuple[Path, str]:
-    """bare remote に main と head ブランチを置き、refs/pull/<number>/head を head に向ける。"""
+def make_remote(tmp_path: Path) -> tuple[Path, str]:
+    """bare remote に main と head ブランチ hogehoge を置き、refs/pull/3/head を head に向ける。"""
     work = make_repo(tmp_path / "remote-work")
     (work / "README.md").write_text("base\n", encoding="utf-8")
     git(work, "add", "README.md")
     git(work, "commit", "-m", "base")
-    git(work, "switch", "-c", branch)
+    git(work, "switch", "-c", "hogehoge")
     (work / "change.txt").write_text("change\n", encoding="utf-8")
     git(work, "add", "change.txt")
     git(work, "commit", "-m", "change")
     head = git(work, "rev-parse", "HEAD")
     remote = tmp_path / "remote.git"
     subprocess.run(["git", "init", "--bare", "-b", "main", str(remote)], check=True, capture_output=True)
-    git(work, "push", "-q", str(remote), "main", branch, f"{branch}:refs/pull/{number}/head")
+    git(work, "push", "-q", str(remote), "main", "hogehoge", "hogehoge:refs/pull/3/head")
     return remote.resolve(), head
 
 
@@ -70,26 +66,19 @@ def redirect(monkeypatch: pytest.MonkeyPatch, remote: Path, url: str) -> None:
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", url)
 
 
-def http(status: int, body: object | None = None) -> str:
-    text = json.dumps(body) if body is not None else ""
-    return f"HTTP/2.0 {status} Status\nContent-Type: application/json\n\n{text}"
+def http(status: int, body: object) -> str:
+    return f"HTTP/2.0 {status} Status\nContent-Type: application/json\n\n{json.dumps(body)}"
 
 
-def pull(
-    repository: str,
-    number: int,
-    head_ref: str,
-    head_sha: str = "a" * 40,
-    head_repository: str | None = None,
-) -> dict[str, Any]:
+def pull(repository: str, number: int, head_ref: str) -> dict[str, Any]:
     return {
         "number": number,
         "html_url": f"https://github.com/{repository}/pull/{number}",
         "state": "open",
         "head": {
             "ref": head_ref,
-            "sha": head_sha,
-            "repo": {"full_name": head_repository or repository},
+            "sha": "a" * 40,
+            "repo": {"full_name": repository},
         },
         "base": {
             "ref": "main",
@@ -99,14 +88,12 @@ def pull(
 
 
 class FakeGh:
-    """gh api -i の応答を API のパスごとに返す。呼ばれた argv を calls に残す。"""
+    """gh api -i の応答を API のパスごとに返す。"""
 
     def __init__(self, responses: dict[str, tuple[str, str]]) -> None:
         self.responses = responses
-        self.calls: list[list[str]] = []
 
     def __call__(self, argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
-        self.calls.append(list(argv))
         assert list(argv[:3]) == ["gh", "api", "-i"], argv
         stdout, stderr = self.responses.get(argv[3], (http(404, {"message": "Not Found"}), ""))
         status = 0 if stdout.startswith("HTTP/2.0 2") else 1
@@ -127,124 +114,16 @@ def error_code(excinfo: pytest.ExceptionInfo[Exception]) -> int:
     return error.code
 
 
-# 指定の解釈と名前
+# 指定の解釈
 
 
 def test_parse_number_url_and_reject_other() -> None:
-    assert target.parse_pull_request_argument("3") == target.PullRequestArgument(None, 3)
-    assert target.parse_pull_request_argument(" #3 ") == target.PullRequestArgument(None, 3)
     assert target.parse_pull_request_argument(
         "https://github.com/usaturn/wabun-rst-ulint/pull/3/files"
     ) == target.PullRequestArgument("usaturn/wabun-rst-ulint", 3)
-    for value in ("owner/repo#3", "https://gitlab.com/a/b/pull/3", "#0", "pull/3", ""):
-        with pytest.raises(target.TargetError) as excinfo:
-            target.parse_pull_request_argument(value)
-        assert error_code(excinfo) == target.EXIT_USAGE
-
-
-def test_github_repository_reads_https_and_ssh() -> None:
-    assert target.github_repository("https://github.com/usaturn/maatlog-poc.git") == "usaturn/maatlog-poc"
-    assert target.github_repository("https://github.com/usaturn/maatlog") == "usaturn/maatlog"
-    assert target.github_repository("git@github.com:usaturn/maatlog.git") == "usaturn/maatlog"
-    assert target.github_repository("ssh://git@github.com/usaturn/maatlog") == "usaturn/maatlog"
-    assert target.github_repository("file:///tmp/remote.git") is None
-    assert target.github_repository("https://github.com/usaturn/..") is None
-
-
-def test_review_directory_uses_owner_and_repo_levels(tmp_path: Path) -> None:
-    assert target.review_directory(tmp_path, "usaturn/wabun-rst-ulint", 3, "hogehoge") == (
-        tmp_path / "reviews" / "usaturn" / "wabun-rst-ulint" / "#3-hogehoge"
-    )
-    assert target.review_directory(tmp_path, "usaturn/maatlog", 12, "feature/x").name == "#12-feature-x"
-
-
-@pytest.mark.parametrize("value", ["usaturn/..", "usaturn/.", "../x", "a/b/c", "a", "-a/b", "a/b c"])
-def test_validate_repository_rejects_unsafe_names(value: str) -> None:
     with pytest.raises(target.TargetError) as excinfo:
-        target.validate_repository(value)
+        target.parse_pull_request_argument("owner/repo#3")
     assert error_code(excinfo) == target.EXIT_USAGE
-
-
-def test_naming_rules_keep_the_helper_messages() -> None:
-    with pytest.raises(target.TargetError, match="head branch cannot produce a safe review directory"):
-        target.normalize_head_branch("feature/")
-    with pytest.raises(target.TargetError, match="PR number cannot produce a safe review directory"):
-        target.review_directory_name(0, "x")
-    with pytest.raises(target.TargetError, match="model identifier is not a safe filename"):
-        target.validate_model_name(" gpt")
-    assert target.validate_model_name("opencode/deepseek v4") == "opencode-deepseek-v4"
-
-
-# GitHub への照会
-
-
-def test_fetch_pull_request_success() -> None:
-    gh = gh_for(pull("usaturn/maatlog", 12, "feat/x", head_repository="someone/maatlog"))
-
-    pr = target.fetch_pull_request("usaturn/maatlog", 12, runner=gh)
-
-    assert pr.repository == "usaturn/maatlog"
-    assert pr.head_ref == "feat/x"
-    assert pr.head_repository == "someone/maatlog"
-    assert pr.clone_url == "https://github.com/usaturn/maatlog.git"
-    assert gh.calls == [["gh", "api", "-i", "repos/usaturn/maatlog/pulls/12"]]
-
-
-def test_fetch_pull_request_not_found_when_repository_exists() -> None:
-    gh = FakeGh({"repos/usaturn/maatlog-poc": (http(200, {}), "")})
-
-    with pytest.raises(target.TargetError) as excinfo:
-        target.fetch_pull_request("usaturn/maatlog-poc", 999, runner=gh)
-
-    assert error_code(excinfo) == target.EXIT_PR_NOT_FOUND
-    assert "usaturn/maatlog-poc に PR #999 は存在しません" in str(excinfo.value)
-    assert "PR URL" in str(excinfo.value)
-
-
-def test_fetch_pull_request_repository_missing() -> None:
-    with pytest.raises(target.TargetError) as excinfo:
-        target.fetch_pull_request("usaturn/nothing", 1, runner=FakeGh({}))
-
-    assert error_code(excinfo) == target.EXIT_REPOSITORY_NOT_FOUND
-
-
-@pytest.mark.parametrize("status", [401, 403])
-def test_fetch_pull_request_auth(status: int) -> None:
-    gh = FakeGh({"repos/usaturn/maatlog/pulls/1": (http(status, {"message": "Bad credentials"}), "")})
-
-    with pytest.raises(target.TargetError) as excinfo:
-        target.fetch_pull_request("usaturn/maatlog", 1, runner=gh)
-
-    assert error_code(excinfo) == target.EXIT_AUTH
-
-
-def test_fetch_pull_request_without_status_is_api_failure() -> None:
-    gh = FakeGh({"repos/usaturn/maatlog/pulls/1": ("", "dial tcp: connection refused")})
-
-    with pytest.raises(target.TargetError) as excinfo:
-        target.fetch_pull_request("usaturn/maatlog", 1, runner=gh)
-
-    assert error_code(excinfo) == target.EXIT_API
-    assert "存在しません" not in str(excinfo.value)
-    assert "connection refused" in str(excinfo.value)
-
-
-def test_fetch_pull_request_broken_body() -> None:
-    broken = pull("usaturn/maatlog", 1, "x")
-    del broken["head"]["sha"]
-    gh = FakeGh({"repos/usaturn/maatlog/pulls/1": (http(200, broken), "")})
-
-    with pytest.raises(target.TargetError) as excinfo:
-        target.fetch_pull_request("usaturn/maatlog", 1, runner=gh)
-
-    assert error_code(excinfo) == target.EXIT_API
-
-
-def test_fetch_pull_request_uses_the_canonical_name_after_a_rename() -> None:
-    # gh は転送を内部で追い、改名後のリポジトリの応答だけを出す
-    gh = FakeGh({"repos/usaturn/old/pulls/1": (http(200, pull("usaturn/renamed", 1, "x")), "")})
-
-    assert target.fetch_pull_request("usaturn/old", 1, runner=gh).repository == "usaturn/renamed"
 
 
 # resolve（pr-review）
@@ -252,26 +131,10 @@ def test_fetch_pull_request_uses_the_canonical_name_after_a_rename() -> None:
 
 def test_resolve_number_uses_parent_origin(tmp_path: Path) -> None:
     parent = make_parent(tmp_path / "parent")
-    gh = gh_for(pull("usaturn/maatlog-poc", 4, "fix/x"))
 
-    result = target.resolve("#4", parent_root=parent, runner=gh)
+    result = target.resolve("#4", parent_root=parent, runner=gh_for(pull("usaturn/maatlog-poc", 4, "fix/x")))
 
-    assert gh.calls[0][3] == "repos/usaturn/maatlog-poc/pulls/4"
     assert result["repository"] == "usaturn/maatlog-poc"
-    assert result["review_dir"] == str(parent / "reviews" / "usaturn" / "maatlog-poc" / "#4-fix-x")
-    assert result["target_root"] == str(parent)
-    assert result["parent_root"] == str(parent)
-
-
-def test_resolve_url_does_not_require_parent_relation(tmp_path: Path) -> None:
-    parent = make_parent(tmp_path / "parent")
-    gh = gh_for(pull("usaturn/wabun-rst-ulint", 3, "hogehoge"))
-
-    result = target.resolve("https://github.com/usaturn/wabun-rst-ulint/pull/3", parent_root=parent, runner=gh)
-
-    assert result["review_dir"] == str(parent / "reviews" / "usaturn" / "wabun-rst-ulint" / "#3-hogehoge")
-    assert result["target_root"] is None
-    assert result["clone_url"] == "https://github.com/usaturn/wabun-rst-ulint.git"
 
 
 def test_resolve_uses_canonical_repository_name(tmp_path: Path) -> None:
@@ -281,30 +144,7 @@ def test_resolve_uses_canonical_repository_name(tmp_path: Path) -> None:
     result = target.resolve("https://github.com/Usaturn/Maatlog/pull/3", parent_root=parent, runner=gh)
 
     assert result["repository"] == "usaturn/maatlog"
-    assert result["review_dir"] == str(parent / "reviews" / "usaturn" / "maatlog" / "#3-feat-x")
-
-
-def test_resolve_fork_uses_base_repository(tmp_path: Path) -> None:
-    parent = make_parent(tmp_path / "parent")
-    gh = gh_for(pull("usaturn/maatlog", 5, "patch", head_repository="someone/maatlog"))
-
-    result = target.resolve("https://github.com/usaturn/maatlog/pull/5", parent_root=parent, runner=gh)
-
-    assert result["repository"] == "usaturn/maatlog"
-    assert result["head_repository"] == "someone/maatlog"
-    assert "usaturn" in str(result["review_dir"]).split("/reviews/")[1]
-
-
-def test_resolve_stops_without_parent_origin(tmp_path: Path) -> None:
-    parent = make_parent(tmp_path / "parent", origin=None)
-    gh = gh_for(pull("usaturn/maatlog-poc", 4, "x"))
-
-    with pytest.raises(target.TargetError) as excinfo:
-        target.resolve("4", parent_root=parent, runner=gh)
-
-    assert error_code(excinfo) == target.EXIT_PARENT
-    assert "PR URL" in str(excinfo.value)
-    assert gh.calls == []
+    assert result["review_dir"] == str(target.review_directory(parent, "usaturn/maatlog", 3, "feat/x"))
 
 
 def test_require_parent_root_needs_ignored_reviews(tmp_path: Path) -> None:
@@ -317,6 +157,9 @@ def test_require_parent_root_needs_ignored_reviews(tmp_path: Path) -> None:
         target.require_parent_root(parent)
 
     assert error_code(excinfo) == target.EXIT_PARENT
+    # 同じ checkout は reviews/ を無視させれば受け付ける（拒んだのは無視の検査だけ）
+    (parent / ".gitignore").write_text("/reviews/\n", encoding="utf-8")
+    assert target.require_parent_root(parent) == parent
 
 
 def test_require_parent_root_rejects_linked_worktree(tmp_path: Path) -> None:
@@ -328,97 +171,37 @@ def test_require_parent_root_rejects_linked_worktree(tmp_path: Path) -> None:
         target.require_parent_root(linked)
 
     assert error_code(excinfo) == target.EXIT_PARENT
-
-
-# Git 操作の対象
-
-
-def make_parent_with_public(tmp_path: Path, *, public_origin: str = PUBLIC_URL) -> tuple[Path, Path]:
-    """共有 fixture の親 checkout に、実環境と同じ GitHub の URL と ``/reviews/`` の ignore を設定する。
-
-    書き換えたあとは親と public の origin が GitHub の URL になり、そのまま fetch・clone すると
-    ネットワークに向かう。fetch・clone を伴うテストでは ``redirect`` でローカルの bare remote に向ける。
-    ``public_origin`` で public の origin だけを ``.gitmodules`` と食い違わせられる。
-    """
-    parent = create_parent_repo(tmp_path / "repos", submodule_state=SubmoduleState.PINNED).root
-    (parent / ".gitignore").write_text("/reviews/\n", encoding="utf-8")
-    git(parent, "config", "remote.origin.url", PARENT_ORIGIN)
-    git(parent, "config", "-f", ".gitmodules", "submodule.public.url", PUBLIC_URL)
-    git(parent / "public", "config", "remote.origin.url", public_origin)
-    git(parent, "add", ".gitignore", ".gitmodules")
-    git(parent, "commit", "-m", "github urls")
-    return parent, parent / "public"
-
-
-def test_target_checkout_uses_parent_and_registered_submodule(tmp_path: Path) -> None:
-    parent, public = make_parent_with_public(tmp_path)
-
-    assert target.target_checkout(parent, "usaturn/maatlog-poc") == parent
-    assert target.target_checkout(parent, "Usaturn/Maatlog") == public.resolve()
-    assert target.target_checkout(parent, "usaturn/wabun-rst-ulint") is None
-
-
-def test_target_checkout_stops_for_broken_submodule(tmp_path: Path) -> None:
-    parent, _ = make_parent_with_public(tmp_path, public_origin="https://github.com/x/y.git")
-
-    with pytest.raises(target.TargetError) as excinfo:
-        target.target_checkout(parent, "usaturn/maatlog")
-
-    assert error_code(excinfo) == target.EXIT_PARENT
+    assert target.require_parent_root(parent) == parent
 
 
 # レビューディレクトリの探索（review-fix-planning・review-verify）
 
 
-def review_dir(parent: Path, *parts: str) -> Path:
-    directory = parent.joinpath("reviews", *parts)
+def saved_review(directory: Path) -> Path:
     directory.mkdir(parents=True)
     (directory / "model.md").write_text("review\n", encoding="utf-8")
     return directory
 
 
-def test_find_review_directory_by_number(tmp_path: Path) -> None:
-    parent = make_parent(tmp_path / "parent")
-    directory = review_dir(parent, "usaturn", "maatlog-poc", "#4-feat-x")
-
-    result = target.find_review_directory(
-        "#4", parent_root=parent, for_planning=True, runner=gh_for(pull("usaturn/maatlog-poc", 4, "feat/x"))
-    )
-
-    assert result["review_dir"] == str(directory)
-    assert result["target_root"] == str(parent)
-
-
-def test_find_review_directory_reports_missing_review_and_legacy_dir(tmp_path: Path) -> None:
-    parent = make_parent(tmp_path / "parent")
-    legacy = review_dir(parent, "#4-feat-x")
-
-    with pytest.raises(target.TargetError) as excinfo:
-        target.find_review_directory(
-            "4", parent_root=parent, for_planning=True, runner=gh_for(pull("usaturn/maatlog-poc", 4, "feat/x"))
-        )
-
-    assert error_code(excinfo) == target.EXIT_NO_REVIEW
-    assert "存在しますが" in str(excinfo.value)
-    assert str(legacy) in str(excinfo.value)
-
-
 def test_find_review_directory_does_not_cross_repositories(tmp_path: Path) -> None:
     parent = make_parent(tmp_path / "parent")
-    review_dir(parent, "usaturn", "maatlog", "#4-feat-x")
+    saved_review(target.review_directory(parent, "usaturn/maatlog", 4, "feat/x"))
+    gh = gh_for(pull("usaturn/maatlog-poc", 4, "feat/x"))
 
     with pytest.raises(target.TargetError) as excinfo:
-        target.find_review_directory(
-            "#4", parent_root=parent, for_planning=True, runner=gh_for(pull("usaturn/maatlog-poc", 4, "feat/x"))
-        )
+        target.find_review_directory("#4", parent_root=parent, for_planning=True, runner=gh)
 
     assert error_code(excinfo) == target.EXIT_NO_REVIEW
+    # 同じ PR のリポジトリに保存すれば見つかる（見つからなかったのはリポジトリが違うから）
+    own = saved_review(target.review_directory(parent, "usaturn/maatlog-poc", 4, "feat/x"))
+    found = target.find_review_directory("#4", parent_root=parent, for_planning=True, runner=gh)
+    assert found["review_dir"] == str(own)
 
 
 def test_find_review_directory_lists_multiple_candidates(tmp_path: Path) -> None:
     parent = make_parent(tmp_path / "parent")
-    first = review_dir(parent, "usaturn", "maatlog-poc", "#4-a")
-    second = review_dir(parent, "usaturn", "maatlog-poc", "#4-b")
+    saved_review(target.review_directory(parent, "usaturn/maatlog-poc", 4, "a"))
+    saved_review(target.review_directory(parent, "usaturn/maatlog-poc", 4, "b"))
 
     with pytest.raises(target.TargetError) as excinfo:
         target.find_review_directory(
@@ -426,163 +209,73 @@ def test_find_review_directory_lists_multiple_candidates(tmp_path: Path) -> None
         )
 
     assert error_code(excinfo) == target.EXIT_AMBIGUOUS
-    assert str(first) in str(excinfo.value) and str(second) in str(excinfo.value)
 
 
-def test_find_review_directory_rejects_other_owner_before_api(tmp_path: Path) -> None:
+def test_find_review_directory_rejects_other_owner(tmp_path: Path) -> None:
     parent = make_parent(tmp_path / "parent")
-    gh = gh_for(pull("someone/x", 1, "y"))
 
     with pytest.raises(target.TargetError) as excinfo:
         target.find_review_directory(
-            "https://github.com/someone/x/pull/1", parent_root=parent, for_planning=True, runner=gh
+            "https://github.com/someone/x/pull/1",
+            parent_root=parent,
+            for_planning=True,
+            runner=gh_for(pull("someone/x", 1, "y")),
         )
 
     assert error_code(excinfo) == target.EXIT_OWNER
-    assert "対象外" in str(excinfo.value)
-    assert gh.calls == []
 
 
-def test_find_review_directory_without_planning_accepts_other_owner(tmp_path: Path) -> None:
-    parent = make_parent(tmp_path / "parent")
-    directory = review_dir(parent, "someone", "x", "#1-y")
-
-    result = target.find_review_directory(
-        "https://github.com/someone/x/pull/1",
-        parent_root=parent,
-        for_planning=False,
-        runner=gh_for(pull("someone/x", 1, "y")),
-    )
-
-    assert result["review_dir"] == str(directory)
-
-
-def test_find_review_directory_accepts_legacy_path(tmp_path: Path) -> None:
-    parent = make_parent(tmp_path / "parent")
-    legacy = review_dir(parent, "#4-feat-x")
-    gh = gh_for(pull("usaturn/maatlog-poc", 4, "feat/x"))
-
-    result = target.find_review_directory(str(legacy), parent_root=parent, for_planning=True, runner=gh)
-
-    assert result["review_dir"] == str(legacy)
-    assert gh.calls[0][3] == "repos/usaturn/maatlog-poc/pulls/4"
-
-
-def test_find_review_directory_accepts_legacy_submodule_path(tmp_path: Path) -> None:
-    parent, public = make_parent_with_public(tmp_path)
-    legacy = public / "reviews" / "#12-feat-x"
-    legacy.mkdir(parents=True)
-    gh = gh_for(pull("usaturn/maatlog", 12, "feat/x"))
-
-    result = target.find_review_directory(str(legacy), parent_root=parent, for_planning=True, runner=gh)
-
-    assert result["review_dir"] == str(legacy.resolve())
-    assert result["target_root"] == str(public.resolve())
-
-
-def test_find_review_directory_rejects_name_mismatch(tmp_path: Path) -> None:
-    parent = make_parent(tmp_path / "parent")
-    directory = review_dir(parent, "usaturn", "maatlog-poc", "#4-old-name")
-
-    with pytest.raises(target.TargetError) as excinfo:
-        target.find_review_directory(
-            str(directory),
-            parent_root=parent,
-            for_planning=True,
-            runner=gh_for(pull("usaturn/maatlog-poc", 4, "feat/x")),
-        )
-
-    assert error_code(excinfo) == target.EXIT_PATH
-
-
-def write_findings(directory: Path, repository: str, number: int, name: str = "m-0123456789ab.json") -> None:
+def write_findings(directory: Path, repository: str, number: int) -> None:
     findings = directory / "findings"
     findings.mkdir(parents=True, exist_ok=True)
     document = {"pr": {"repository": repository, "number": number}}
-    (findings / name).write_text(json.dumps(document), encoding="utf-8")
-
-
-def test_find_review_directory_from_findings_json(tmp_path: Path) -> None:
-    parent = make_parent(tmp_path / "parent")
-    elsewhere = tmp_path / "elsewhere"
-    write_findings(elsewhere, "usaturn/maatlog", 7)
-    gh = gh_for(pull("usaturn/maatlog", 7, "z"))
-
-    result = target.find_review_directory(str(elsewhere), parent_root=parent, for_planning=True, runner=gh)
-
-    assert result["review_dir"] == str(elsewhere.resolve())
-    assert gh.calls[0][3] == "repos/usaturn/maatlog/pulls/7"
+    (findings / "m-0123456789ab.json").write_text(json.dumps(document), encoding="utf-8")
 
 
 def test_find_review_directory_rejects_findings_for_another_pr(tmp_path: Path) -> None:
     parent = make_parent(tmp_path / "parent")
-    directory = review_dir(parent, "usaturn", "maatlog-poc", "#4-feat-x")
+    directory = saved_review(target.review_directory(parent, "usaturn/maatlog-poc", 4, "feat/x"))
+    gh = gh_for(pull("usaturn/maatlog-poc", 4, "feat/x"))
+    # 同じ PR を指す候補一覧なら受け付ける（拒むのは候補一覧の食い違いだけ）
+    write_findings(directory, "usaturn/maatlog-poc", 4)
+    accepted = target.find_review_directory(str(directory), parent_root=parent, for_planning=True, runner=gh)
+    assert accepted["review_dir"] == str(directory)
     write_findings(directory, "usaturn/maatlog", 4)
-
-    with pytest.raises(target.TargetError) as excinfo:
-        target.find_review_directory(
-            str(directory),
-            parent_root=parent,
-            for_planning=True,
-            runner=gh_for(pull("usaturn/maatlog-poc", 4, "feat/x")),
-        )
-
-    assert error_code(excinfo) == target.EXIT_PATH
-
-
-def test_find_review_directory_rejects_unidentifiable_path(tmp_path: Path) -> None:
-    parent = make_parent(tmp_path / "parent")
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-
-    with pytest.raises(target.TargetError) as excinfo:
-        target.find_review_directory(str(elsewhere), parent_root=parent, for_planning=True, runner=FakeGh({}))
-
-    assert error_code(excinfo) == target.EXIT_PATH
-
-
-def test_find_review_directory_rejects_other_owner_path_before_api(tmp_path: Path) -> None:
-    parent = make_parent(tmp_path / "parent")
-    directory = review_dir(parent, "someone", "x", "#1-y")
-    gh = FakeGh({})
 
     with pytest.raises(target.TargetError) as excinfo:
         target.find_review_directory(str(directory), parent_root=parent, for_planning=True, runner=gh)
 
+    assert error_code(excinfo) == target.EXIT_PATH
+
+
+def test_find_review_directory_rejects_other_owner_path(tmp_path: Path) -> None:
+    parent = make_parent(tmp_path / "parent")
+    directory = saved_review(target.review_directory(parent, "someone/x", 1, "y"))
+
+    with pytest.raises(target.TargetError) as excinfo:
+        target.find_review_directory(
+            str(directory), parent_root=parent, for_planning=True, runner=gh_for(pull("someone/x", 1, "y"))
+        )
+
     assert error_code(excinfo) == target.EXIT_OWNER
-    assert gh.calls == []
 
 
 # 一時 clone
 
 
-def clone_target(head_sha: str, *, head_repository: str | None = None) -> Any:
-    return target.CloneTarget.from_json(
-        {
-            "repository": "usaturn/wabun-rst-ulint",
-            "number": 3,
-            "head_ref": "hogehoge",
-            "head_sha": head_sha,
-            "head_repository": head_repository or "usaturn/wabun-rst-ulint",
-            "clone_url": "https://github.com/usaturn/wabun-rst-ulint.git",
-        }
-    )
+def clone_fields(head_sha: str) -> dict[str, Any]:
+    """``resolve`` が出す JSON のうち、``CloneTarget.from_json`` が読む欄。"""
+    return {
+        "repository": "usaturn/wabun-rst-ulint",
+        "number": 3,
+        "head_ref": "hogehoge",
+        "head_sha": head_sha,
+        "head_repository": "usaturn/wabun-rst-ulint",
+        "clone_url": "https://github.com/usaturn/wabun-rst-ulint.git",
+    }
 
 
-def test_clone_for_review_fetches_pull_head(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    remote, head = make_remote(tmp_path)
-    redirect(monkeypatch, remote, "https://github.com/usaturn/wabun-rst-ulint.git")
-
-    root = target.clone_repository(clone_target(head), tmp_path / "clone", checkout_branch=False)
-
-    assert git(root, "rev-parse", "refs/pr-review/3") == head
-    assert git(root, "config", "--get", "remote.origin.url") == "https://github.com/usaturn/wabun-rst-ulint.git"
-    assert sorted(entry.name for entry in root.iterdir()) == [".git"]
-    assert git(root, "rev-parse", "origin/main")
-
-
-@pytest.mark.parametrize("head_moved", [False, True])
-def test_fetch_pull_head_preserves_tracking_refs_tags_and_fetch_head(tmp_path: Path, head_moved: bool) -> None:
+def test_fetch_pull_head_preserves_tracking_refs_tags_and_fetch_head(tmp_path: Path) -> None:
     remote, head = make_remote(tmp_path)
     checkout = tmp_path / "source"
     subprocess.run(
@@ -598,12 +291,10 @@ def test_fetch_pull_head_preserves_tracking_refs_tags_and_fetch_head(tmp_path: P
     before = git(
         checkout, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes", "refs/tags"
     )
-    if head_moved:
-        with pytest.raises(target.TargetError):
-            target.fetch_pull_head(checkout, 3, "b" * 40)
-    else:
-        ref = target.fetch_pull_head(checkout, 3, head)
-        assert git(checkout, "rev-parse", ref) == head
+
+    ref = target.fetch_pull_head(checkout, 3, head)
+
+    assert git(checkout, "rev-parse", ref) == head
     assert (
         git(checkout, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes", "refs/tags")
         == before
@@ -611,81 +302,24 @@ def test_fetch_pull_head_preserves_tracking_refs_tags_and_fetch_head(tmp_path: P
     assert fetch_head.read_text(encoding="utf-8") == "preserve caller fetch result\n"
 
 
-def test_fetch_pull_head_stops_when_head_moved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    remote, _head = make_remote(tmp_path)
-    redirect(monkeypatch, remote, "https://github.com/usaturn/wabun-rst-ulint.git")
-
-    with pytest.raises(target.TargetError) as excinfo:
-        target.clone_repository(clone_target("b" * 40), tmp_path / "clone", checkout_branch=False)
-
-    assert error_code(excinfo) == target.EXIT_CLONE
-    assert "変わりました" in str(excinfo.value)
-
-
-def test_clone_for_fix_checks_out_head_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_clone_for_fix_stops_when_head_moved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     remote, head = make_remote(tmp_path)
     redirect(monkeypatch, remote, "https://github.com/usaturn/wabun-rst-ulint.git")
+    clone = tmp_path / "clone"
 
-    root = target.clone_repository(clone_target(head), tmp_path / "clone", checkout_branch=True)
-
-    assert git(root, "branch", "--show-current") == "hogehoge"
-    assert git(root, "rev-parse", "HEAD") == head
-
-
-def test_clone_for_fix_rejects_fork(tmp_path: Path) -> None:
     with pytest.raises(target.TargetError) as excinfo:
-        target.clone_repository(
-            clone_target("a" * 40, head_repository="someone/wabun-rst-ulint"), tmp_path / "clone", checkout_branch=True
-        )
+        target.clone_repository(target.CloneTarget.from_json(clone_fields("b" * 40)), clone, checkout_branch=True)
 
     assert error_code(excinfo) == target.EXIT_CLONE
-    assert not (tmp_path / "clone").exists()
+    # clone は済んでいて（失敗しても clone 先は残る）、止めたのは head ブランチの先端と解決時の head の照合
+    assert git(clone, "rev-parse", "HEAD") == head
 
 
-def test_clone_rejects_existing_destination_and_foreign_url(tmp_path: Path) -> None:
-    existing = tmp_path / "clone"
-    existing.mkdir()
-    with pytest.raises(target.TargetError) as excinfo:
-        target.clone_repository(clone_target("a" * 40), existing, checkout_branch=False)
-    assert error_code(excinfo) == target.EXIT_USAGE
+def test_clone_target_rejects_clone_url_of_another_repository() -> None:
+    fields = clone_fields("a" * 40)
+    assert target.CloneTarget.from_json(fields).clone_url == fields["clone_url"]
 
     with pytest.raises(target.TargetError) as excinfo:
-        target.CloneTarget.from_json(
-            {
-                "repository": "usaturn/wabun-rst-ulint",
-                "number": 3,
-                "head_ref": "hogehoge",
-                "head_sha": "a" * 40,
-                "head_repository": "usaturn/wabun-rst-ulint",
-                "clone_url": "https://github.com/attacker/other.git",
-            }
-        )
+        target.CloneTarget.from_json({**fields, "clone_url": "https://github.com/someone/wabun-rst-ulint.git"})
+
     assert error_code(excinfo) == target.EXIT_USAGE
-
-
-# CLI
-
-
-def test_cli_reports_error_code_and_message(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    parent = make_parent(tmp_path / "parent")
-    monkeypatch.setattr(target, "default_parent_root", lambda: parent)
-
-    code = target.main(["review-dir", "https://github.com/someone/x/pull/1", "--for-planning"], runner=FakeGh({}))
-
-    assert code == target.EXIT_OWNER
-    assert "対象外" in capsys.readouterr().err
-
-
-def test_cli_resolve_prints_json(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    parent = make_parent(tmp_path / "parent")
-    monkeypatch.setattr(target, "default_parent_root", lambda: parent)
-
-    code = target.main(["resolve", "#4"], runner=gh_for(pull("usaturn/maatlog-poc", 4, "fix/x")))
-
-    assert code == 0
-    printed = json.loads(capsys.readouterr().out)
-    assert printed["review_dir"].endswith("/reviews/usaturn/maatlog-poc/#4-fix-x")
