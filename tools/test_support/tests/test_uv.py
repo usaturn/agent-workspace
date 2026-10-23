@@ -151,7 +151,7 @@ def test_uv_ignores_outer_project_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sync_args: tuple[str, ...], failure: str
 ) -> None:
     """外側の `UV_PROJECT_ENVIRONMENT` が pytest のある venv を指していても、venv の無い worktree の失敗を
-    再現し、その venv を変更しない（#763）。DSH adapter は試行ごとの venv をこの変数で指定する。"""
+    再現し、その venv を変更しない（#763）。"""
     parent = create_parent_repo(tmp_path / "repo", submodule_state=SubmoduleState.PINNED)
     worktree = create_owned_worktree(parent.root, tmp_path / "wt")
     outer_venv = tmp_path / "outer-venv"

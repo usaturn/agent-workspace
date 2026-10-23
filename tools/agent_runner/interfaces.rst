@@ -315,7 +315,7 @@ run は同期で全依頼の終了・停止確認まで待つ。
 API は既存 asyncio event loop 内からは呼ばない。
 ``write_exceptions`` は、呼び出し側が作業範囲の指示（``Work in this worktree only`` と ``writes=...``）への
 例外として許可するものの列。runner は空でなければ、その 2 行の直後に見出しと ``- <値>`` の行を順に置くだけで、
-内容を解釈・強制しない（sandbox ではない。DSH の ``sandbox_write_paths`` とは別）。
+内容を解釈・強制しない（sandbox ではない）。
 例えば PR レビューの loop と review-fix-planning の self-review は、pr-review の helper が書く実行記録・保存先・保存ロックなどを、
 review-verify の fix-check は一時ディレクトリ・再現用 worktree の登録などを渡す。
 見出しは ``Caller-authorized exceptions to the rules above (only these; everything else stays forbidden):`` で、
@@ -335,14 +335,6 @@ Cf は前後にあっても受け付けるので、ゼロ幅文字 1 文字だ�
 条件に合わない値と、列の代わりに文字列を 1 つそのまま渡した場合は、出力ディレクトリなど何も作る前に
 RunnerError で拒否する（CLI では ``{"error": "invalid_input"}``、終了コード 2）。
 列が空なら（CLI で ``--write-exception`` を付けなければ）、指示は従来と同じ文字列になる。
-
-``runtime_write_exceptions`` は、ランタイムから例外の列への対応（既定は ``None``。CLI からは指定できない）。
-キーのランタイムの担当には、``write_exceptions`` の代わりにその列を同じ見出し・形で並べる（空の列なら見出しも付けない）。
-キーに無いランタイムの担当は ``write_exceptions`` のまま。
-例えば PR レビューの loop は、DSH の sandbox が親の main worktree の ``tmp/agents`` への書き込みを拒否するので、
-DSH の担当にだけ、追加スクラッチを隔離 ``TMPDIR`` に置く一覧を渡す（#772）。
-キーは ``Runtime`` の値、値は上の条件を満たす列とする。``Runtime`` に無いキー、文字列を 1 つそのまま渡した値、
-条件に合わない行は、出力ディレクトリなど何も作る前に RunnerError で拒否する。
 
 ``payload_check`` は、成功した試行の payload が呼び出し側の期待する形かを確かめる関数（既定は ``None`` で、検査しない）。
 例えば issue-to-pr の ``implement_task.py`` は、担当の結果が ``TaskResult`` に合うかを渡す。

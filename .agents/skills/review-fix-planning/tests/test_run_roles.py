@@ -61,8 +61,8 @@ class FakeAdapter:
 
 
 def config(self_review: str = "self", fix_check: str = "self") -> Config:
-    """``a``・``b`` は pi、``d`` は DSH、``c`` は codex の担当（どれも fake adapter で動く）。"""
-    runtimes: dict[str, Runtime] = {"a": "pi", "b": "pi", "d": "dsh", "c": "codex"}
+    """``a``・``b`` は pi、``c`` は codex の担当（どれも fake adapter で動く）。"""
+    runtimes: dict[str, Runtime] = {"a": "pi", "b": "pi", "c": "codex"}
     return Config(
         agents={
             name: Agent(runtime=runtime, command=[sys.executable, "-c", PROGRAM], model=name)
@@ -424,14 +424,13 @@ def test_change_in_the_fix_worktree_is_an_outside_change(
     assert batch.unprotected_changes == []
 
 
-# DSH には親の準備が無い（#671）。codex は read-only の sandbox で helper を起動できない（#731）
-@pytest.mark.parametrize("agent", ["d", "c"])
+# codex は read-only の sandbox で helper を起動できない（#731）
 def test_review_assignment_that_cannot_run_the_helpers_stops_before_reserving_the_review(
-    inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path, parent: Path, agent: str
+    inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path, parent: Path
 ) -> None:
-    """完了できない担当は、1 回枠を消費する前に止める（#671・#731）。fallback は一次担当が self でも見る。"""
+    """完了できない担当は、1 回枠を消費する前に止める（#731）。fallback は一次担当が self でも見る。"""
     selected = config()
-    selected.workflows["fix"].assignments["fix-check"].fallback = [agent]
+    selected.workflows["fix"].assignments["fix-check"].fallback = ["c"]
     adapter = FakeAdapter()
     with pytest.raises(mod.RoleInputError):
         launch(inputs, tmp_path, selected, adapter_loader=adapter)

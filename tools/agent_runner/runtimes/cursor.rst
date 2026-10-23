@@ -89,7 +89,7 @@ cwd は同じ形の linked worktree）、
      - 成功した（2 回。一時リポジトリの外も含む）。``-f`` のときは sandbox が掛からない
 
 PR レビューの担当は、親の ``reviews/`` の保存先、Git の共有ディレクトリ（保存ロック・レビュー用 worktree の登録）、
-uv のキャッシュに書き、DSH 以外は PR の取得にネットワークを使う（``review_run.helper_write_exceptions``）。
+uv のキャッシュに書き、PR の取得にネットワークを使う（``review_run.helper_write_exceptions``）。
 sandbox の中ではこれらが拒否されるので、adapter は ``writes = false`` の役割を ``--sandbox disabled`` で起動する。
 ``-f`` が sandbox を外すことは文書に無く、版によって変わりうるので、この挙動に頼らずに明示する。
 CLI は実行の途中でも自動更新される（``~/.local/share/cursor-agent/versions/`` に版ごとに置かれ、

@@ -13,8 +13,7 @@ SCRIPT = REPO_ROOT / ".agents/skills/pi-model-name/scripts/print-pi-model.sh"
 
 def run_script(args: list[str], env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
-    # DSH_SHELL はこのテスト自身が DSH 配下で走るときに継承される。ランタイム
-    # ごとの分岐を固定するため、pi / DSH のどちらの変数も明示された分だけにする。
+    # Pi の実行環境を入力ごとに固定する。
     for key in (
         "PI_PROVIDER",
         "PI_MODEL",
@@ -22,12 +21,6 @@ def run_script(args: list[str], env_extra: dict[str, str] | None = None) -> subp
         "PI_SESSION_FILE",
         "PI_SUBAGENT_SESSION",
         "PI_REASONING_LEVEL",
-        "DSH_SHELL",
-        "DSH_PROVIDER",
-        "DSH_MODEL",
-        "DSH_REASONING_EFFORT",
-        "DSH_SESSION_ID",
-        "DSH_PROFILE",
     ):
         env.pop(key, None)
     if env_extra:
@@ -39,17 +32,6 @@ def run_script(args: list[str], env_extra: dict[str, str] | None = None) -> subp
         env=env,
         check=False,
     )
-
-
-def legacy_dsh_env(**extra: str) -> dict[str, str]:
-    return {
-        "DSH_SHELL": "1",
-        "DSH_PROVIDER": "opencode-go",
-        "DSH_MODEL": "deepseek-v4.1-flash",
-        "DSH_SESSION_ID": "dsh-session",
-        "DSH_REASONING_EFFORT": "max",
-        **extra,
-    }
 
 
 def write_session(path: Path, entries: list[dict[str, object]]) -> Path:
@@ -105,31 +87,6 @@ def runtime_env(path: Path) -> dict[str, str]:
         "PI_SESSION_ID": "current",
         "PI_SESSION_FILE": str(path),
     }
-
-
-def test_dsh_model_variables_do_not_establish_identity() -> None:
-    proc = run_script([], legacy_dsh_env())
-    assert proc.returncode != 0
-    assert proc.stdout == ""
-
-
-def test_pi_runtime_wins_over_dsh_facts() -> None:
-    # Pi の値と DSH の値は、互いの部分文字列にならないようにする。
-    env = legacy_dsh_env(PI_PROVIDER="pi-provider", PI_MODEL="pi-runtime-model")
-    proc = run_script([], env)
-    assert proc.returncode == 0, proc.stderr
-    assert env["PI_PROVIDER"] in proc.stdout and env["PI_MODEL"] in proc.stdout
-    assert env["DSH_PROVIDER"] not in proc.stdout and env["DSH_MODEL"] not in proc.stdout
-
-
-def test_dsh_rejects_pi_session_history_even_with_flag(tmp_path: Path) -> None:
-    session = write_session(tmp_path / "sess.jsonl", [model_change("m1", None, model="model-b")])
-    proc = run_script(
-        ["--allow-session-history", "--model", "--session-file", str(session)],
-        {"DSH_SHELL": "1"},
-    )
-    assert proc.returncode != 0
-    assert proc.stdout == ""
 
 
 def test_history_allowed_only_with_flag(tmp_path: Path) -> None:

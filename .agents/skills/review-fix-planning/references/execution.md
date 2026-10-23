@@ -73,14 +73,7 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
 
 外部の担当（self以外）に割り当てた役割には、その役割の書き込みをrunnerの作業範囲の指示の例外（Caller-authorized exceptions）として渡す。self-reviewはpr-reviewのhelperの書き込み先（`pr-review/scripts/review_run.py` の `helper_write_exceptions`。保存先はブランチ名を使わず `#<PR>-*`、Gitの書き込み先はrequestの `repository` の共有ディレクトリ）、fix-checkは `review-verify/scripts/dispatch.py` の `fix_check_write_exceptions`。runnerは全役割に同じ一覧を付けるので、各行の末尾に `(self-review role only)` / `(fix-check role only)` を付ける。selfの役割には何も求めず渡さない。self-reviewの一覧を作れない（親のmain worktreeを解決できない）ときは、1回枠を予約する前にexit 2で止まる。
 
-self-review・fix-checkには、runtimeが `dsh` の担当（`dsh-ccd`・`dsh-go` など）を一次担当にもfallbackにも割り当てられない。一次担当がselfでもfallbackを見る。loopはDSHのレビュアーに親側の準備をするが、run_rolesはしないので、DSHの担当は完了できずに1回枠だけを消費する。
-
-- DSHの子はHOMEを隔離していてGitHubの資格情報を持たない。pr-reviewの `--runtime dsh` は、親が事前に取ったPRの情報とGitのbundleの記述子（`parent_pr_data`。`pr-review/scripts/review_run.py` の `prepare_parent` が作り、loopが呼ぶ）をpromptに入れたrequestを必須にし、completeは保存せずに `staged` を返す。保存は停止確認後に親が行う（同じファイルの `finalize_parent_batch`。loopが呼ぶ）
-- 承認なしのDSHはbubblewrapの中で動き、書けるのは隔離したHOME・TMPDIR、runnerのworktree、`sandbox_write_paths` だけ。保存先・保存ロック（loopの `review_write_paths`）も、fix-checkの例外の一覧にある共有の `.git` へのworktreeの登録も許可されない
-
-run_rolesは投影の直後、requestの検査とGitの照会より前にexit 2で止まり、planningの予約、`--output-dir`、起動のどれも行わない（stderrに理由を出す）。DSHをself-review・fix-checkに使うには、run_rolesにloopと同じ親側の準備（prepare_parent・書き込みの許可・stagedの保存）を足す別の変更が要る。implementは対象外（runnerのworktreeの中に書く役割で、pr-reviewのDSHの手順を使わない）。
-
-self-review・fix-checkには、runtimeが `codex` の担当も、一次担当にもfallbackにも割り当てられない（#731）。codexは `writes=false` の役割を `-s read-only` のsandboxで起動し、uvのキャッシュ・一時ディレクトリ・保存先のどこにも書けないので、pr-review・review-verifyのhelperを起動できず、1回枠だけを消費する。run_rolesはDSHの拒否の直後に、同じ位置で止まる。判定は `review-verify/scripts/dispatch.py` の `assigned_read_only_sandbox`（loopのinspectとdispatchのfix-checkも同じ判定を使う）。implementは対象外（`workspace-write` で起動する）。
+self-review・fix-checkには、runtimeが `codex` の担当も、一次担当にもfallbackにも割り当てられない（#731）。codexは `writes=false` の役割を `-s read-only` のsandboxで起動し、uvのキャッシュ・一時ディレクトリ・保存先のどこにも書けないので、pr-review・review-verifyのhelperを起動できず、1回枠だけを消費する。run_rolesは設定を確認した段階で止まる。判定は `review-verify/scripts/dispatch.py` の `assigned_read_only_sandbox`（loopのinspectとdispatchのfix-checkも同じ判定を使う）。implementは対象外（`workspace-write` で起動する）。
 
 ### 回数と受け取り
 

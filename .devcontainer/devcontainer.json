@@ -8,7 +8,6 @@
 		"source=${localEnv:HOME}/.claude.json,target=/home/vscode/.claude.json,type=bind,consistency=cached",
 		"source=${localEnv:HOME}/.grok,target=/home/vscode/.grok,type=bind,consistency=cached",
 		"source=${localEnv:HOME}/.pi,target=/home/vscode/.pi,type=bind,consistency=cached",
-		"source=${localEnv:HOME}/.dsh,target=/home/vscode/.dsh,type=bind,consistency=cached",
 		"source=${localEnv:HOME}/.local/share/devin,target=/home/vscode/.local/share/devin,type=bind,consistency=cached",
 		"source=${localEnv:HOME}/.config/devin,target=/home/vscode/.config/devin,type=bind,consistency=cached",
 		"source=${localEnv:HOME}/.local/share/cursor-agent,target=/home/vscode/.local/share/cursor-agent,type=bind,consistency=cached",
@@ -49,9 +48,6 @@
 		// 常駐インストールする必要はなく、既定 (false) の corepack 経由に戻す。
 		"installYarnUsingApt": false,
 		"version": "24",
-		// #282: dsh plugin は PATH 上の pnpm を直接 spawn する。pnpmVersion "none" は
-		// 導入省略のため、plugin 0.10.6 との組み合わせを隔離検証した 12.4.1 を明示する。
-		"pnpmVersion": "12.4.1",
 		"nvmVersion": "latest"
 		}
 	},
@@ -61,10 +57,9 @@
 
 	// Use 'forwardPorts' to make a list of ports inside the container available locally.
 	// "forwardPorts": [],
-	// #282: 3080 は dsh web の既定ポート。
 	// #661: 8788 は wrangler pages dev（blog の配信確認）の既定ポート。
 	"forwardPorts": [
-		8000, 3080, 8788,
+		8000, 8788,
 		19432, 19433, 19434, 19435, 19436, 19437, 19438, 19439, 19440, 19441
 	],
 
