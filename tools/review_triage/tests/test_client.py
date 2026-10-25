@@ -254,9 +254,10 @@ def test_sends_only_the_approved_state_and_records_the_hash_of_the_sent_body(
 # --- client: 200 応答 ------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("noul", [True, 1.5], ids=["bool", "above-range"])
+@pytest.mark.parametrize("noul", [True, 1.5, -0.5], ids=["bool", "above-range", "below-range"])
 def test_broken_answer_is_not_a_confident_success(noul: object) -> None:
-    # true を 1.0 と読む（strict の外れ）、範囲外の値を受け取る（le の外れ）と、確信ありの yes として助言に通る
+    # true を 1.0 と読む（strict の外れ）、上限を超える値を受け取る（le の外れ）と確信ありの yes として、
+    # 下限を下回る値を受け取る（ge の外れ）と確信ありの no として助言に通る
     def evaluate(value: object) -> ClientOutcome:
         body = _ok_body(answers={"is_urgent": {"type": "noul", "noul": value}})
         return _client(FakeTransport(_response(200, body))).evaluate(_request())
