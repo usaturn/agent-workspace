@@ -189,10 +189,18 @@ def test_noul_is_read_with_separate_yes_and_no_thresholds(applies: float, propos
 # --- 使えない回答・重複した回答 -------------------------------------------------
 
 
-def test_finding_without_an_applies_answer_is_escalated() -> None:
+@pytest.mark.parametrize(
+    ("applies", "code"),
+    [(None, EscalationCode.ANSWER_MISSING), (_choice("fix_now", 1.0), EscalationCode.ANSWER_TYPE_MISMATCH)],
+    ids=["missing", "wrong-type"],
+)
+def test_finding_without_an_applies_answer_is_escalated(applies: dict[str, object] | None, code: str) -> None:
+    # 回答が無い分岐と型が違う分岐は別の条件。どちらを外しても proposal の回答だけで助言に通る
     finding = _finding()
-    outcome = _finding_outcome(finding, answers={proposal_question_id(finding.finding_key): _choice("fix_now", 1.0)})
-    assert _escalated(finding, outcome) == [EscalationCode.ANSWER_MISSING]
+    answers = {proposal_question_id(finding.finding_key): _choice("fix_now", 1.0)}
+    if applies is not None:
+        answers[applies_question_id(finding.finding_key)] = applies
+    assert _escalated(finding, _finding_outcome(finding, answers=answers)) == [code]
 
 
 def test_duplicate_outcomes_for_one_finding_are_not_used() -> None:
@@ -208,11 +216,15 @@ def test_duplicate_outcomes_for_one_finding_are_not_used() -> None:
 
 def test_client_failure_returns_every_finding_to_human_review() -> None:
     sent, failed = _finding("alpha"), _finding("beta")
-    batch = _batch(sent, failed)
+    resolved = _finding("gamma", status=FindingStatus.RESOLVED)
+    unverified = _finding("delta", status=FindingStatus.UNVERIFIED)
+    batch = _batch(sent, failed, resolved, unverified)
     assert _run(batch, [_finding_outcome(sent), _finding_outcome(failed)]).status is ReportStatus.ADVISORY
     report = _run(batch, [_finding_outcome(sent), _failed(failed, ErrorKind.TIMEOUT)])
     assert report.status is ReportStatus.FALLBACK
-    assert _decision(report, sent).proposal is Proposal.HUMAN_REVIEW
+    # decided 以外の指摘は、回答の有無・失敗にかかわらず判断一覧に残る。欠けても終了コードは 0 のまま
+    assert [decision.finding_id for decision in report.decisions] == [finding.finding_id for finding in batch.findings]
+    assert all(decision.proposal is Proposal.HUMAN_REVIEW for decision in report.decisions)
 
 
 def test_uncalibrated_thresholds_return_every_finding_to_human_review() -> None:
