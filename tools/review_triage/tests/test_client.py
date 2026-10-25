@@ -22,12 +22,14 @@ from tools.review_triage.client import API_KEY_ENV, HttpsTransport, SystemOneCli
 from tools.review_triage.models import (
     API_ENDPOINT,
     DEFAULT_MODEL_ID,
+    ChoiceQuestion,
     ClientError,
     ClientOutcome,
     ErrorKind,
     HttpRequest,
     HttpResponse,
     NoulQuestion,
+    Question,
     SystemOneRequest,
     Transport,
     state_digest,
@@ -38,6 +40,10 @@ STATE_TEXT = "STATE-SENTINEL private finding text"
 ERROR_BODY_SENTINEL = "ERROR-BODY-SENTINEL"
 EXC_SENTINEL = "EXCEPTION-SENTINEL"
 ENDPOINT_HOST = urllib.parse.urlsplit(API_ENDPOINT).hostname
+NOUL_QUESTION = NoulQuestion(instructions="Is `finding` urgent?")
+CHOICE_QUESTION = ChoiceQuestion(
+    instructions="Which handling does `finding` deserve?", criteria={"fix_now": None, "reject": None}
+)
 
 
 @pytest.fixture(autouse=True)
@@ -148,12 +154,17 @@ def _ok_body(**overrides: object) -> bytes:
     return _json(body)
 
 
-def _request(*, state: Mapping[str, str] | None = None, state_sha256: str | None = None) -> SystemOneRequest:
+def _request(
+    *,
+    questions: Mapping[str, Question] | None = None,
+    state: Mapping[str, str] | None = None,
+    state_sha256: str | None = None,
+) -> SystemOneRequest:
     sections = dict(state) if state is not None else {"finding": STATE_TEXT}
     return SystemOneRequest(
         model=DEFAULT_MODEL_ID,
         state=sections,
-        questions={"is_urgent": NoulQuestion(instructions="Is `finding` urgent?")},
+        questions=dict(questions) if questions is not None else {"is_urgent": NOUL_QUESTION},
         state_sha256=state_sha256 or state_digest(sections)[0],
         question_set_version="test-1",
         purpose="finding",
@@ -254,16 +265,31 @@ def test_sends_only_the_approved_state_and_records_the_hash_of_the_sent_body(
 # --- client: 200 応答 ------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("noul", [True, 1.5, -0.5], ids=["bool", "above-range", "below-range"])
-def test_broken_answer_is_not_a_confident_success(noul: object) -> None:
-    # true を 1.0 と読む（strict の外れ）、上限を超える値を受け取る（le の外れ）と確信ありの yes として、
-    # 下限を下回る値を受け取る（ge の外れ）と確信ありの no として助言に通る
-    def evaluate(value: object) -> ClientOutcome:
-        body = _ok_body(answers={"is_urgent": {"type": "noul", "noul": value}})
-        return _client(FakeTransport(_response(200, body))).evaluate(_request())
+@pytest.mark.parametrize(
+    ("question", "broken", "valid"),
+    [
+        (NOUL_QUESTION, {"type": "noul", "noul": True}, {"type": "noul", "noul": 1.0}),
+        (NOUL_QUESTION, {"type": "noul", "noul": 1.5}, {"type": "noul", "noul": 1.0}),
+        (NOUL_QUESTION, {"type": "noul", "noul": -0.5}, {"type": "noul", "noul": 0.0}),
+        (
+            CHOICE_QUESTION,
+            {"type": "choice", "choice": "fix_now", "confidence": 1.5},
+            {"type": "choice", "choice": "fix_now", "confidence": 1.0},
+        ),
+    ],
+    ids=["bool", "above-range", "below-range", "confidence-above-range"],
+)
+def test_broken_answer_is_not_a_confident_success(
+    question: NoulQuestion | ChoiceQuestion, broken: dict[str, object], valid: dict[str, object]
+) -> None:
+    # true を 1.0 と読む（strict の外れ）、範囲の外の値を受け取る（le・ge の外れ）と、確信ありの回答（noul の yes・no、
+    # 確信のある choice の提案）として助言に通る。同じ形の範囲の内の値は ok になる（対照）
+    def evaluate(answer: dict[str, object]) -> ClientOutcome:
+        body = _ok_body(answers={"answer": answer})
+        return _client(FakeTransport(_response(200, body))).evaluate(_request(questions={"answer": question}))
 
-    assert evaluate(1.0).ok
-    _failed(evaluate(noul), ErrorKind.MALFORMED_RESPONSE)
+    assert evaluate(valid).ok
+    _failed(evaluate(broken), ErrorKind.MALFORMED_RESPONSE)
 
 
 # --- 漏れ --------------------------------------------------------------------------------
