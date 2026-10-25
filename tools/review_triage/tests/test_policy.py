@@ -214,17 +214,22 @@ def test_duplicate_outcomes_for_one_finding_are_not_used() -> None:
 # --- 障害・未校正 ---------------------------------------------------------------
 
 
-def test_client_failure_returns_every_finding_to_human_review() -> None:
+def test_fallback_returns_every_finding_to_human_review() -> None:
     sent, failed = _finding("alpha"), _finding("beta")
     resolved = _finding("gamma", status=FindingStatus.RESOLVED)
     unverified = _finding("delta", status=FindingStatus.UNVERIFIED)
     batch = _batch(sent, failed, resolved, unverified)
     assert _run(batch, [_finding_outcome(sent), _finding_outcome(failed)]).status is ReportStatus.ADVISORY
-    report = _run(batch, [_finding_outcome(sent), _failed(failed, ErrorKind.TIMEOUT)])
-    assert report.status is ReportStatus.FALLBACK
-    # decided 以外の指摘は、回答の有無・失敗にかかわらず判断一覧に残る。欠けても終了コードは 0 のまま
-    assert [decision.finding_id for decision in report.decisions] == [finding.finding_id for finding in batch.findings]
-    assert all(decision.proposal is Proposal.HUMAN_REVIEW for decision in report.decisions)
+    # fallback の理由は client の失敗と、送らなかったこと（dry-run・許可した state が無い live）の 2 つ
+    client_failure = _run(batch, [_finding_outcome(sent), _failed(failed, ErrorKind.TIMEOUT)])
+    nothing_sent = _run(batch, [])
+    for report in (client_failure, nothing_sent):
+        assert report.status is ReportStatus.FALLBACK
+        # decided 以外の指摘は、回答の有無・失敗にかかわらず判断一覧に残る。欠けても終了コードは 0 のまま
+        assert [decision.finding_id for decision in report.decisions] == [
+            finding.finding_id for finding in batch.findings
+        ]
+        assert all(decision.proposal is Proposal.HUMAN_REVIEW for decision in report.decisions)
 
 
 def test_uncalibrated_thresholds_return_every_finding_to_human_review() -> None:
