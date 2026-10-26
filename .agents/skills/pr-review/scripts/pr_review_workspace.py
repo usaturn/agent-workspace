@@ -1083,6 +1083,18 @@ def _require_unregistered_worktree(worktree: Path, target: Path) -> None:
             raise WorkspaceError("absent session worktree is still registered with Git")
 
 
+def _require_exclusive_session_clone(state: Mapping[str, Any], worktree: Path) -> None:
+    """Keep a temporary clone while any other linked worktree depends on its Git data."""
+    if state["version"] != STATE_VERSION_TARGET or state["target_kind"] != "clone":
+        return
+    target = session_target(state)
+    for field in read_only_git(target, "worktree", "list", "--porcelain", "-z").split("\0"):
+        if field.startswith("worktree "):
+            registered = Path(field[len("worktree ") :]).resolve(strict=False)
+            if registered not in {target, worktree}:
+                raise WorkspaceError("session clone is still used by another registered worktree")
+
+
 def _validate_reapable_session(
     state_value: str, *, allow_failed: bool = False, operator_reason: str | None = None
 ) -> tuple[Path, dict[str, Any], dict[str, Any]]:
@@ -1187,6 +1199,7 @@ def _validate_reapable_session(
         destination = safe_destination(repo, state["destination"], repository=repository)
         if not failed:
             require_saved_review(expected_draft, destination)
+        _require_exclusive_session_clone(state, worktree)
         if missing_worktree:
             _require_unregistered_worktree(worktree, session_target(state))
             return repo, state, retirement
@@ -1316,6 +1329,7 @@ def cleanup(args: argparse.Namespace) -> dict[str, Any]:
         if retirement["retirement"] != "failed":
             require_saved_review(draft, destination)
             require_session_worktree(worktree, target)
+        _require_exclusive_session_clone(state, worktree)
         pr_ref = pinned_review_ref(state["pr_number"])
         preserve_unowned_ref = bool(state.get("preserve_unowned_ref", False)) or bool(
             getattr(args, "preserve_unowned_ref", False)

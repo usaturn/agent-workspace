@@ -710,6 +710,51 @@ def test_failed_retirement_only_accepts_absent_worktree_without_registration(
         assert git(prepared["source"], "worktree", "list", "--porcelain") == before
 
 
+@pytest.mark.parametrize("cleanup_mode", ["failed", "saved", "saved-strict"])
+def test_cleanup_keeps_session_clone_used_by_another_worktree(
+    prepared: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str], cleanup_mode: str
+) -> None:
+    # Deleting a clone with another registration destroys that worktree's private commits and index.
+    prepared["args"].source_root = None
+    if cleanup_mode == "failed":
+        result = stopped_review(prepared, tmp_path, capsys)
+        args = failed_cleanup_args(result)
+    else:
+        result = review_run.prepare(prepared["args"])
+        mark_reviewed(result)
+        review_run.workspace.save(argparse.Namespace(state=result["state_file"], findings=True))
+        args = argparse.Namespace(state=result["state_file"], strict_reap=cleanup_mode == "saved-strict")
+    session = Path(result["state_file"]).parent
+    clone = session / "repo"
+    elsewhere = tmp_path / "moved worktree\n調査中"
+    if cleanup_mode == "failed":
+        git(clone, "worktree", "move", result["worktree"], str(elsewhere))
+    else:
+        git(clone, "worktree", "add", "--detach", str(elsewhere), prepared["head"])
+    readme = elsewhere / "README.md"
+    readme.write_text("unpublished investigation\n", encoding="utf-8")
+    git(elsewhere, "add", "README.md")
+    git(elsewhere, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "local investigation")
+    local_commit = git(elsewhere, "rev-parse", "HEAD")
+    readme.write_text("staged follow-up\n", encoding="utf-8")
+    git(elsewhere, "add", "README.md")
+    staged = git(elsewhere, "diff", "--cached")
+    registrations = git(clone, "worktree", "list", "--porcelain")
+    refs = git(clone, "for-each-ref")
+    retained = {Path(result[key]): Path(result[key]).read_bytes() for key in ("state_file", "findings_draft")}
+
+    with pytest.raises(review_run.workspace.WorkspaceError):
+        review_run.workspace.cleanup(args)
+    assert {path: path.read_bytes() for path in retained} == retained
+    assert git(clone, "worktree", "list", "--porcelain") == registrations
+    assert git(clone, "for-each-ref") == refs
+    assert git(elsewhere, "rev-parse", "HEAD") == local_commit
+    assert git(elsewhere, "diff", "--cached") == staged
+    assert readme.read_text(encoding="utf-8") == "staged follow-up\n"
+    with pytest.raises(review_run.workspace.WorkspaceError):
+        review_run.workspace.check_reap_candidate(args)
+
+
 def test_failed_retirement_rechecks_under_the_save_lock(
     prepared: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
