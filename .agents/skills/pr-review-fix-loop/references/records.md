@@ -19,8 +19,10 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
             ├── comments.json       # レビュアーに渡した PR の全コメント（gh api --paginate --slurp の出力）
             ├── review-result.json  # runner の結果（BatchResult）の写し
             ├── rerun-result.json   # 再実行したときだけ。再実行の runner の結果の写し
-            └── requests/
-                └── <request_id>.json  # 却下したレビュアーの試行に渡した指示（runner の request.json）の写し
+            ├── requests/
+            │   └── <request_id>.json  # 却下したレビュアーの試行に渡した指示（runner の request.json）の写し
+            └── diagnostics/
+                └── <request_id>.json  # 失敗した担当がいるレビュアーの試行ごとの診断（4.1 節）
 ```
 
 - レビューディレクトリの直下には `<model>.md` 以外のファイルを置かない（`.agents/review-findings.md` 2 章）。`loop/` はサブディレクトリである。
@@ -51,7 +53,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `started_at`・`ended_at` | 時刻 |
 | `state` | `running`・`ended`・`held`（停止を確認できない資源があり、ロックを保持）・`abandoned`（結果の無いまま回収した） |
 | `result` | `{"outcome", "ended_by", "stop_reason", "merged", "cycles"}`。`outcome` は `fixes_pushed`・`no_fix_needed`・`stopped`、`ended_by` は `outcome`・`cycle_limit`・`abort` |
-| `resources` | `[{"path", "kind": "runner_output", "cycle", "state", "reason"}]`。`state` は `created`（未回収）・`removed`・`retained`（消さずに残した） |
+| `resources` | `[{"path", "kind": "runner_output", "cycle", "state", "reason"}]`。`state` は `created`（未回収）・`removed`・`retained`（消さずに残した）。診断を保存できなかった場合も、ログを含む出力を retained にする（4.1 節） |
 | `notes` | `recover` で受け取った確認の事実など |
 | `herdr_pane` | `{"state", "pane_id", "label", "reason"}`。`start` が現在の Herdr ペインの名前を変えた結果。この項目より前に作った run では `null` |
 
@@ -75,7 +77,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `state` | `reviewing`・`planning`・`ended` |
 | `prior_round` | `cycle-begin` の時点で PR にあった判断の記録の最大の `round`。`cycle-end` はこれより後の記録だけをこのサイクルの記録として受け付ける（前の run の同じ HEAD の記録を拾わない） |
 | `review.mode` | `run`（レビュアーを起動した）・`reuse`（現在の HEAD の成果を使った） |
-| `review.reviewers[]` | `requested_agent`・`actual_agent`、runner の state、`verdict`（`accepted`・`rejected`）と `reason`、runner が観測した `identity`、payload の `reviewer`・`timing`、成果 2 件のパスと SHA-256、`active_findings`、pr-review の `cleanup`・`warnings`・`retained_paths`。却下したときは `rejected_stage`（`runner`: 停止未確認・runner の失敗、`payload`: payload の形・pr-review の失敗、`binding`: request・担当・PR の不一致、`head`: レビューした HEAD の不一致、`artifacts`: 成果 2 件の欠落・不整合）と、その試行の `request.json` の写しの `request_file`・`request_sha256`（写せないときは null） |
+| `review.reviewers[]` | `requested_agent`・`actual_agent`、runner の state、`verdict`（`accepted`・`rejected`）と `reason`、runner が観測した `identity`、payload の `reviewer`・`timing`、成果 2 件のパスと SHA-256、`active_findings`、pr-review の `cleanup`・`warnings`・`retained_paths`。却下したときは `rejected_stage`（`runner`: 停止未確認・runner の失敗、`payload`: payload の形・pr-review の失敗、`binding`: request・担当・PR の不一致、`head`: レビューした HEAD の不一致、`artifacts`: 成果 2 件の欠落・不整合）と、その試行の `request.json` の写しの `request_file`・`request_sha256`（写せないときは null）。失敗した担当がいるレビュアーには `diagnostic_file`・`diagnostic_sha256` と、保存できなかった理由の `diagnostic_error`（4.1 節） |
 | `review.rerun` | 再実行したときだけ。`agents`（起動し直した実担当）、`replaced`（置き換えた 1 回目の `reviewers[]` の記録）、再実行の `output_dir`・`started_at`・`ended_at`・`seconds`・`batch`・`after_run`・`cleanup`。`review.reviewers` は再実行の結果で置き換えた後の記録 |
 | `review.reused[]` | 再利用した成果 2 件のパスと SHA-256、`model`・`runtime`・`reviewed_head`・`active_findings` |
 | `review.batch` | runner の run ID・state・assignments・`result_file`（写し）・`outside_changes`（runner が保護する checkout の変化と監査できない登録）・`unprotected_changes`（ほかの checkout の変化・回収。多くはほかのセッションの worktree。古い記録には無い） |
@@ -85,6 +87,54 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 レビュー・確認・判断の中身は写さない。参考データ（`.agents/review-findings.md` の識別情報・時間）は、パスで参照する成果の側にある。
 
 再実行の対象は、runner は成功（停止確認済み・終了コード 0）したのに loop が受け付けなかったレビュアー（`rejected_stage` が `runner` 以外）だけで、1 サイクルに 1 回まで。1 回目の runner の結果に、別の担当でも停止を確かめられない試行があれば再実行しない（資源を残し、`finish` と `recover` の停止確認の経路に返す）。最初の `review` はサイクルを `reviewing` のまま `review.rerun` を保存し、`next` に `review` を返す。2 回目の `review` は PR の HEAD を確かめてから、その実担当だけを fallback 無し・同じ role の期限で起動し、同じ検査を行う。却下した試行の `request.json` は runner の仕様で環境の値を含まない（`tools/agent_runner/interfaces.rst`）。停止を確かめられない試行の `request.json` は読まない。秘密が残りうる stdout・stderr は写さない。
+
+### 4.1 失敗した担当の診断（`cycle-<n>/diagnostics/<request_id>.json`）
+
+`review` は、結果の検査後、runner の出力を回収する前に診断を保存する。対象は却下したレビュアーと、success 以外の試行があるレビュアー（fallback 成功も含む）。`Result.request_id` ごとに 1 ファイルで、すべての試行を起動順に含む。再実行は異なる request ID の診断を保存し、`review.rerun.replaced[]` は 1 回目の診断を参照する。`finish`・`recover` は新しく診断を生成しない。
+
+生ログ・モデル本文・秘密値・自由形式の例外メッセージは診断に残さない。値は分類名・列挙値・数値・識別子だけである。
+
+| キー | 値 |
+| --- | --- |
+| `schema`・`kind` | `"pr-review-fix-loop/v1"`・`"diagnostic"` |
+| `request_id`・`role`・`requested_agent`・`actual_agent` | runner の `Result` の値 |
+| `verdict`・`stage` | loop の判定（`accepted`・`rejected`）と却下の段階（`rejected_stage`。受け付けた場合は null） |
+| `state` | runner の `Result.state` |
+| `attempts[]` | `agent_id`・`state`・`reported_state`・`exit_code`・`stop_confirmed`・`elapsed_seconds`・`cause`・`unavailable` |
+
+`reported_state` は adapter/runner が状態を上書きする前に観測した値（`tools/agent_runner/interfaces.rst`）。未観測は null とし、設定などから補わない。参考記録であり、採否・fallback・再試行は変えない。
+
+各ログは、停止確認済みで `sensitive_paths`（配下も含む）の外にあり、同じ batch の出力内にある通常ファイルだけを読む。パスの途中にも symlink を許さず、FIFO などの特殊ファイル・出力外・別 run のログは読まない。読み取りは末尾 64 MiB までとし、切れた最初の行は本文の断片と区別できないので分類に使わない。
+
+分類には stderr と、stdout の終端失敗のイベント・CLI の診断行を使う。stdout を読むのは JSON event stream の `claude-code`・`codex`・`cursor`・`pi` だけで、Devin・grok-build・runtime 未確認の stdout はモデル本文と区別できないため読まない。モデル本文・ツールの出力・プロンプトは分類に使わない。pi は最後の assistant メッセージの `stopReason` が `error` のときだけ、その `errorMessage` を使う（大きな `agent_end.messages` の履歴も対象）。再試行の通知は原因にせず、回復済みの pi の失敗メッセージも使わない。再試行を使い切った通知（`success: false`）は `finalError` で分類する。HTTP の状態コードは `HTTP`・`status`・`error code` などに続くときだけ数える。
+
+既知のパターンを次の順で照合し、最初の分類を採る。照合した文字列は保存しない。
+
+| `cause` | 意味 |
+| --- | --- |
+| `authentication` | 認証の失敗（資格情報が無い・無効・期限切れ） |
+| `approval` | 承認待ち・承認の拒否 |
+| `rate_limit` | 利用上限・残高不足 |
+| `sandbox` | 隔離環境（bubblewrap）の失敗 |
+| `timeout` | 提供元・通信の期限切れ（runner の期限切れは `state: timed_out`） |
+| `connection` | 提供元への接続の失敗、一時的な障害（5xx・過負荷） |
+| `runtime_error` | CLI 自身の例外・異常終了 |
+| `response_extraction` | ログの照合がどれにも当たらず、両ログを丸ごと観測でき、停止確認済み・終了コード 0 で、終端失敗の報告が無いのに結果を得られなかった（`response_failed`・`missing_result`・`invalid_result`）。`reported_state` が `success` でなく、`sensitive_paths` が無いことも必要 |
+| `unknown` | どれにも当たらない。未観測の情報を状態から推測しない |
+
+`unavailable` は取得できなかった情報（キーは `stdout`・`stderr`・`exit_code`・`reported_state`）と、その理由である。
+
+| 理由 | 意味 |
+| --- | --- |
+| `not_recorded` | ログのパスが記録されていない |
+| `not_stopped` | 停止未確認なので読まない |
+| `sensitive` | `sensitive_paths` の配下なので読まない |
+| `outside_output` | 同じ batch の出力外なので読まない |
+| `missing`・`not_regular_file`・`unreadable` | 不在・symlink/特殊ファイル・読み取り不能 |
+| `partial` | 末尾だけを読んだ。読めた完全な行は分類に使うが、`response_extraction` の推測には使わない |
+| `not_observed` | `exit_code`・`reported_state` が null、またはモデル本文などの stdout を読んでいない |
+
+診断のパスと SHA-256 は `review.reviewers[]` の `diagnostic_file`・`diagnostic_sha256` で参照する。成功出力の `accepted`・`rejected` と終了コード 6 の `rejected` には `diagnostic_file`・`diagnostic_error` を返す。保存不能なら参照とハッシュは null、`diagnostic_error` は errno の名前か例外の型の名前だけを含む理由とする。採否や再試行は変えず、停止済みの所有 worktree の登録だけを安全条件に従って外し、ログを含む出力は消さずに `resources` の `retained` として残す。通常の成功出力には残したパスも `retained` に入る。
 
 ## 5. 終了コードと `stage`
 
@@ -101,7 +151,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 
 `check-options` は記録を書かない。成功の出力は `{"status": "ok", "options", "assignments", "next": null}` で、`options` は `run.json` の `options` から `fresh_review` を除いた形、`assignments` は `run.json` と同じ形である。失敗は終了コード 2（`arguments`・`config`）で、`run_dir` と `next` は null。
 
-失敗の出力は `{"status": "error", "stage", "reason", "run_dir", "next", "requires_input"}`。`requires_input` は、`next` に足すオプションと、そこに書く事実の説明（`recover` の `--operator-confirmed-stopped` など）。書きかけの値を実行させないよう、`next` にはそのオプションを含めない。失敗しても、それまでに保存した記録と runner の結果は書き換えない。引数の書式の誤り（argparse が拒否するもの）だけは、標準エラー出力の usage と終了コード 2 で、JSON を書かない。
+失敗の出力は `{"status": "error", "stage", "reason", "run_dir", "next", "requires_input"}`。全レビュアーの失敗（終了コード 6）では、診断の参照や保存不能の理由を含む `rejected` も返す（4.1 節）。`requires_input` は、`next` に足すオプションと、そこに書く事実の説明（`recover` の `--operator-confirmed-stopped` など）。書きかけの値を実行させないよう、`next` にはそのオプションを含めない。失敗しても、それまでに保存した記録と runner の結果は書き換えない。引数の書式の誤り（argparse が拒否するもの）だけは、標準エラー出力の usage と終了コード 2 で、JSON を書かない。
 
 ## 6. 読む側の注意
 
