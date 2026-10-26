@@ -211,6 +211,8 @@ class Identity(StrictModel):
 class Attempt(StrictModel):
     agent_id: Identifier
     state: State
+    # Observed before adapter/runner checks replace state; diagnostic only.
+    reported_state: State | None = None
     identity: Identity = Field(default_factory=Identity)
     exit_code: int | None = None
     elapsed_seconds: ElapsedSeconds

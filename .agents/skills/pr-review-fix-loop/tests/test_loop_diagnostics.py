@@ -1,0 +1,378 @@
+"""回収前の診断保存と、秘密・未確認のファイルを読まない境界の回帰テスト。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tools.agent_runner.adapters import AdapterOutcome, Capabilities, LaunchSpec
+from tools.agent_runner.models import Attempt, BatchResult, Identity
+
+pytest_plugins = ("tools.test_support.plugin",)
+pytestmark = pytest.mark.usefixtures("outside_runner")
+
+
+class MixedReviewers:
+    """外部 CLI の失敗だけを置き換え、成功は既存の reviewer fixture で実行する。"""
+
+    def __init__(self, others: Any, failures: dict[str, dict[str, Any]]) -> None:
+        self.capabilities = Capabilities()
+        self.others = others
+        self.failures = failures
+
+    def __call__(self, runtime: str) -> MixedReviewers:
+        return self
+
+    def prepare(self, context: Any) -> LaunchSpec:
+        failure = self.failures.get(context.request.agent_id)
+        if failure is None:
+            return self.others.prepare(context)
+        program = (
+            "import json,sys; spec=json.loads(sys.argv[1]); "
+            "sys.stdout.write(spec.get('stdout','')); sys.stderr.write(spec.get('stderr','')); "
+            "sys.exit(spec.get('exit',1))"
+        )
+        return LaunchSpec(argv=(sys.executable, "-c", program, json.dumps(failure)), stdin=b"")
+
+    def collect(self, context: Any, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+        failure = self.failures.get(context.request.agent_id)
+        if failure is None:
+            return self.others.collect(context, stdout_path, stderr_path)
+        return AdapterOutcome(
+            identity=Identity(model=context.agent.model),
+            state="response_failed",
+            reported_state=failure.get("reported"),
+        )
+
+
+def started_cycle(loop: Any, env: Any) -> Path:
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    return run_dir
+
+
+def read_diagnostic(loop: Any, entry: Any) -> Any:
+    assert entry.diagnostic_file is not None
+    data = Path(entry.diagnostic_file).read_bytes()
+    assert hashlib.sha256(data).hexdigest() == entry.diagnostic_sha256
+    return loop.diagnostics.ReviewerDiagnostic.model_validate_json(data)
+
+
+def test_distinct_failures_survive_cleanup_without_copying_secrets(
+    loop: Any, env: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 診断保存の省略、全失敗の同一分類、生ログの複製のいずれでも失敗する。
+    run_dir = started_cycle(loop, env)
+    secret = "sentinel-" + uuid.uuid4().hex
+    adapter = MixedReviewers(
+        env.reviewers({}),
+        {
+            "alpha": {"stderr": f"Error: read ECONNRESET token={secret}\n"},
+            "beta": {
+                "stderr": f'Traceback (most recent call last):\n File "{secret}", line 401\nRuntimeError: boom\n'
+            },
+        },
+    )
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert error.value.code == 6
+    entries = loop.load_cycles(run_dir)[-1].review.reviewers
+    causes = {entry.actual_agent: read_diagnostic(loop, entry).attempts[0].cause for entry in entries}
+    assert causes == {"alpha": "connection", "beta": "runtime_error"}
+    (resource,) = loop.load_run(run_dir).resources
+    assert resource.state == "removed" and not Path(resource.path).exists()
+    # 再度の CLI 呼び出しも起動し直さず、保存済み診断への参照を controller に返す。
+    assert loop.main(["review", "--run", str(run_dir)]) == 6
+    controller = capsys.readouterr().out
+    assert all(item["diagnostic_file"] for item in json.loads(controller)["rejected"])
+    assert secret not in controller
+    assert all(secret not in path.read_text() for path in env.review_dir.rglob("*") if path.is_file())
+
+
+def failed_attempt(output: Path, *, stdout: str = "", stderr: str = "", **updates: Any) -> Attempt:
+    output.mkdir(parents=True, exist_ok=True)
+    out, err = output / "stdout.log", output / "stderr.log"
+    out.write_text(stdout)
+    err.write_text(stderr)
+    return Attempt(
+        agent_id="alpha",
+        state="response_failed",
+        exit_code=1,
+        elapsed_seconds=1,
+        stop_confirmed=True,
+        stdout_path=out,
+        stderr_path=err,
+    ).model_copy(update=updates)
+
+
+@pytest.mark.parametrize("guard", ["running", "sensitive", "symlink", "ancestor", "fifo", "other_run"])
+def test_unsafe_logs_are_neither_read_nor_removed(loop: Any, tmp_path: Path, guard: str) -> None:
+    # 各 guard は別の安全条件。解除すると禁止されたログから authentication が混入する。
+    output = tmp_path / "batch"
+    attempt = failed_attempt(output)
+    target = output / "private" / "terminal.log"
+    target.parent.mkdir()
+    target.write_text("HTTP 401 Unauthorized")
+    updates: dict[str, Any] = {"stderr_path": target}
+    if guard == "running":
+        updates["stop_confirmed"] = False
+    elif guard == "sensitive":
+        updates["sensitive_paths"] = [target.parent / ".." / "private"]
+    elif guard == "symlink":
+        link = output / "link.log"
+        link.symlink_to(target)
+        updates["stderr_path"] = link
+    elif guard == "ancestor":
+        link = output / "linked-directory"
+        link.symlink_to(target.parent, target_is_directory=True)
+        updates["stderr_path"] = link / target.name
+    elif guard == "fifo":
+        fifo = output / "pipe.log"
+        os.mkfifo(fifo)
+        updates["stderr_path"] = fifo
+    elif guard == "other_run":
+        other = tmp_path / "other-batch.log"
+        other.write_text(target.read_text())
+        updates["stderr_path"] = other
+    diagnostic = loop.diagnostics.diagnose_attempt(attempt.model_copy(update=updates), output, runtime="pi")
+    assert diagnostic.cause == "unknown"
+    assert "stderr" in diagnostic.unavailable
+    assert target.read_text() == "HTTP 401 Unauthorized"
+    assert Path(updates["stderr_path"]).exists()
+
+
+def test_tail_limit_keeps_terminal_pi_failure_but_does_not_infer_missing_history(loop: Any, tmp_path: Path) -> None:
+    # 全量読み込みなら古い認証失敗を拾い、小さすぎる上限なら大きい agent_end の終端失敗を落とす。
+    output = tmp_path / "batch"
+    attempt = failed_attempt(output, exit_code=0)
+    assert attempt.stdout_path is not None
+    final = {"role": "assistant", "stopReason": "error", "errorMessage": "connection refused"}
+    event = {"type": "agent_end", "messages": [{"role": "user", "content": "x" * (2 << 20)}, final]}
+    with attempt.stdout_path.open("wb") as stream:
+        stream.write(b'{"type":"error","message":"HTTP 401 Unauthorized"}\n')
+        stream.seek((64 << 20) + 100)
+        stream.write(b"\n" + json.dumps(event).encode() + b"\n")
+    diagnostic = loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi")
+    assert diagnostic.cause == "connection"
+    assert diagnostic.unavailable["stdout"] == "partial"
+    # 観測できない先頭に終端失敗が隠れうるので、exit 0 だけで抽出失敗と推測しない。
+    with attempt.stdout_path.open("wb") as stream:
+        stream.seek((64 << 20) + 100)
+        stream.write(b"\n")
+    assert loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi").cause == "unknown"
+
+
+def test_unsaved_diagnostic_preserves_logs_and_detaches_only_owned_worktrees(loop: Any, env: Any) -> None:
+    # 保存不能を成功扱いしてログを消す、または worktree 登録まで残す変更を検出する。
+    run_dir = started_cycle(loop, env)
+    (run_dir / "cycle-1" / "diagnostics").write_text("not a directory")
+    adapter = MixedReviewers(env.reviewers({"alpha": "success"}), {"beta": {"stderr": "connection refused"}})
+    reviewed = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert len(reviewed["accepted"]) == 1
+    (rejected,) = reviewed["rejected"]
+    assert rejected["diagnostic_file"] is None and rejected["diagnostic_error"]
+    (resource,) = loop.load_run(run_dir).resources
+    assert resource.state == "retained" and resource.path in reviewed["retained"]
+    cycle = loop.load_cycles(run_dir)[-1]
+    batch = BatchResult.model_validate_json(Path(cycle.review.batch.result_file).read_bytes())
+    beta = next(result for result in batch.results if result.actual_agent == "beta")
+    stderr_path = beta.attempts[-1].stderr_path
+    assert stderr_path is not None and stderr_path.read_text() == "connection refused"
+    listing = subprocess.run(
+        ["git", "-C", str(env.parent), "worktree", "list", "--porcelain"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert [line for line in listing.splitlines() if line.startswith("worktree ")] == [f"worktree {env.parent}"]
+    # finish は診断を再生成せず、保持した資源を回収し直さない。
+    assert resource.path in loop.finish(run_dir, abort="environment: diagnostics unavailable")["retained"]
+    assert stderr_path.exists()
+
+
+def test_rerun_keeps_the_replaced_request_diagnostic(loop: Any, env: Any) -> None:
+    # 再実行の同名保存で最初の payload 却下の証跡が上書きされる欠陥を防ぐ。
+    run_dir = started_cycle(loop, env)
+    adapter = env.reviewers({"alpha": "success", "beta": "failed"})
+    first_output = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert first_output["next"][-3:] == ["review", "--run", str(run_dir)]
+    second_output = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert second_output["next"][-3:] == ["cycle-end", "--run", str(run_dir)]
+    cycle = loop.load_cycles(run_dir)[-1]
+    (first,) = cycle.review.rerun.replaced
+    second = next(entry for entry in cycle.review.reviewers if entry.actual_agent == "beta")
+    before, after = read_diagnostic(loop, first), read_diagnostic(loop, second)
+    assert before.request_id != after.request_id
+    assert before.stage == after.stage == "payload"
+    assert len(list((run_dir / "cycle-1" / "diagnostics").iterdir())) == 2
+    assert all(item.cause == "unknown" for item in [*before.attempts, *after.attempts])
+
+
+def test_successful_fallback_includes_failed_and_successful_attempts(loop: Any, env: Any) -> None:
+    # accepted の診断省略や最後の attempt だけの保存で、fallback 元の失敗が消える。
+    env.template.write_text(
+        env.template.read_text().replace('agents = ["alpha", "beta"]', 'agents = ["alpha"]\nfallback = ["beta"]')
+    )
+    run_dir = started_cycle(loop, env)
+    adapter = MixedReviewers(
+        env.reviewers({"beta": "success"}),
+        {"alpha": {"stdout": json.dumps({"type": "error", "message": "HTTP 401 Unauthorized"})}},
+    )
+    reviewed = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert reviewed["rejected"] == []
+    (entry,) = loop.load_cycles(run_dir)[-1].review.reviewers
+    diagnostic = read_diagnostic(loop, entry)
+    assert diagnostic.verdict == "accepted" and diagnostic.stage is None
+    assert [item.agent_id for item in diagnostic.attempts] == ["alpha", "beta"]
+    assert diagnostic.attempts[0].cause == "authentication"
+    assert diagnostic.attempts[1].state == "success"
+
+
+def test_model_prose_stdout_is_not_read_even_when_it_looks_like_a_failure(
+    loop: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 行頭の Error や JSON だけではモデル本文と CLI 診断を区別できない。
+    output = tmp_path / "batch"
+    attempt = failed_attempt(
+        output, stdout='Error: HTTP 401 Unauthorized\n{"type":"error","error":"rate limit"}\n', exit_code=0
+    )
+    original = loop.diagnostics.read_log_tail
+
+    def stderr_only(path: Path | None, current: Attempt, directory: Path) -> Any:
+        assert path != current.stdout_path, "model prose must not be read"
+        return original(path, current, directory)
+
+    monkeypatch.setattr(loop.diagnostics, "read_log_tail", stderr_only)
+    for runtime in ("grok-build", "devin", None):
+        diagnostic = loop.diagnostics.diagnose_attempt(attempt, output, runtime=runtime)
+        assert diagnostic.cause == "unknown"
+        assert "stdout" in diagnostic.unavailable
+
+
+def test_recovered_retry_and_model_content_do_not_hide_the_terminal_failure(loop: Any, tmp_path: Path) -> None:
+    # retry の認証失敗とモデル本文を拾う変更なら、最後の接続失敗を誤分類する。
+    events = [
+        {"type": "error", "message": "HTTP 401 Unauthorized"},
+        {"type": "system", "subtype": "api_retry", "error": {"status": 401, "message": "Unauthorized"}},
+        {"type": "message_end", "message": {"role": "assistant", "stopReason": "error", "errorMessage": "rate limit"}},
+        {"type": "auto_retry_start", "error": "rate limit"},
+        {"type": "auto_retry_end", "success": True},
+        {
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "stopReason": "stop",
+                "content": [{"type": "text", "text": "HTTP 401 Unauthorized"}],
+            },
+        },
+        {"type": "tool_execution_end", "result": {"content": [{"type": "text", "text": "HTTP 401 Unauthorized"}]}},
+        {"type": "auto_retry_end", "success": False, "finalError": "connection refused"},
+    ]
+    output = tmp_path / "batch"
+    attempt = failed_attempt(
+        output,
+        stdout="\n".join(json.dumps(event) for event in events),
+        stderr="Retrying after HTTP 401 Unauthorized\n",
+        exit_code=0,
+    )
+    diagnostic = loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi")
+    assert diagnostic.cause == "connection"
+    assert diagnostic.reported_state is None
+    assert diagnostic.unavailable["reported_state"] == "not_observed"
+    # 成功した fallback attempt の一時的な失敗も、成功の原因にはしない。
+    recovered = failed_attempt(
+        tmp_path / "recovered",
+        stdout="\n".join(json.dumps(event) for event in events[:-1]),
+        stderr="Retrying after HTTP 401 Unauthorized\n",
+        exit_code=0,
+        state="success",
+        reported_state="success",
+    )
+    assert loop.diagnostics.diagnose_attempt(recovered, tmp_path / "recovered", runtime="pi").cause == "unknown"
+
+
+def test_extraction_is_inferred_only_without_reported_or_unobserved_failures(loop: Any, tmp_path: Path) -> None:
+    # 正常な応答は失敗の報告ではないので、取り出しの失敗の推測を妨げない。
+    output = tmp_path / "batch"
+    normal = {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop"}}
+    attempt = failed_attempt(output, stdout=json.dumps(normal) + "\n", exit_code=0)
+    assert loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi").cause == "response_extraction"
+    assert attempt.stdout_path is not None
+    attempt.stdout_path.write_text('{"type":"error","message":"unrecognized terminal failure"}\n')
+    assert loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi").cause == "unknown"
+    attempt.stdout_path.unlink()
+    diagnostic = loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi")
+    assert diagnostic.cause == "unknown" and "stdout" in diagnostic.unavailable
+
+
+def test_tail_drops_only_a_truncated_first_line(loop: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # tail の先頭がモデル本文の途中でも、Error: から始まるだけで CLI の失敗にしない。
+    suffix = 'Error: HTTP 401 Unauthorized"}\n'
+    output = tmp_path / "batch"
+    attempt = failed_attempt(output, stdout='{"type":"assistant","text":"' + "x" * 512 + suffix, exit_code=0)
+    monkeypatch.setattr(loop.diagnostics, "DIAGNOSTIC_READ_BYTES", len(suffix.encode()))
+    diagnostic = loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi")
+    assert diagnostic.cause == "unknown" and diagnostic.unavailable["stdout"] == "partial"
+    # 行境界から始まる tail の最初の行は完全な行なので、唯一の終端失敗でも捨てない。
+    terminal = '{"type":"error","message":"HTTP 401 Unauthorized"}\n'
+    assert attempt.stdout_path is not None
+    attempt.stdout_path.write_text('{"type":"assistant","text":"' + "x" * 512 + '"}\n' + terminal)
+    monkeypatch.setattr(loop.diagnostics, "DIAGNOSTIC_READ_BYTES", len(terminal.encode()))
+    diagnostic = loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi")
+    assert diagnostic.cause == "authentication" and diagnostic.unavailable["stdout"] == "partial"
+
+
+def test_failed_result_does_not_classify_the_review_body(loop: Any, tmp_path: Path) -> None:
+    # is_error の結果でも result はモデル本文。イベント丸ごとの照合なら認証失敗に誤分類する。
+    output = tmp_path / "batch"
+    event = {
+        "type": "result",
+        "subtype": "success",
+        "is_error": True,
+        "result": "Review: the sample code handles HTTP 401 Unauthorized and rate limits.",
+    }
+    attempt = failed_attempt(output, stdout=json.dumps(event) + "\n", exit_code=0)
+    diagnostic = loop.diagnostics.diagnose_attempt(attempt, output, runtime="cursor")
+    assert diagnostic.cause == "unknown"
+
+
+def test_completed_response_does_not_reuse_unordered_stderr(loop: Any, tmp_path: Path) -> None:
+    # 正常応答で消した認証失敗を、時系列の不明な stderr から復活させない。
+    output = tmp_path / "batch"
+    events = [
+        {"type": "error", "message": "HTTP 401 Unauthorized"},
+        {"type": "turn.completed"},
+    ]
+    attempt = failed_attempt(
+        output,
+        stdout="\n".join(json.dumps(event) for event in events),
+        stderr="HTTP 401 Unauthorized\n",
+        exit_code=1,
+    )
+    assert loop.diagnostics.diagnose_attempt(attempt, output, runtime="codex").cause == "unknown"
+
+
+def test_normal_pi_response_keeps_stderr_unless_it_discarded_a_failure(loop: Any, tmp_path: Path) -> None:
+    # 正常応答だけで stderr を捨てると CLI の例外を落とし、消した失敗を stderr から復活させると
+    # 回復済みの失敗を原因にする。
+    output = tmp_path / "batch"
+    normal = {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop"}}
+    attempt = failed_attempt(
+        output,
+        stdout=json.dumps(normal) + "\n",
+        stderr='Traceback (most recent call last):\n  File "cli.py", line 3\nRuntimeError: boom\n',
+    )
+    assert loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi").cause == "runtime_error"
+    failure = {"type": "message_end", "message": {"role": "assistant", "stopReason": "error", "errorMessage": "x"}}
+    assert attempt.stdout_path is not None and attempt.stderr_path is not None
+    attempt.stdout_path.write_text("\n".join(json.dumps(event) for event in (failure, normal)) + "\n")
+    attempt.stderr_path.write_text("HTTP 401 Unauthorized\n")
+    assert loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi").cause == "unknown"

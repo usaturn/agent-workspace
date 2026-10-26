@@ -37,6 +37,8 @@ class AdapterOutcome:
     receipt: Receipt | None = None
     identity: Identity = field(default_factory=Identity)
     state: State | None = None
+    # An earlier classification before adapter checks; never used to decide state.
+    reported_state: State | None = None
 
 
 @runtime_checkable

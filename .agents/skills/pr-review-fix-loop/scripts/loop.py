@@ -14,6 +14,7 @@ check-options は start と同じオプションと agent-runner の設定だけ
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import importlib.util
 import json
@@ -80,6 +81,9 @@ def _load(name: str, path: Path) -> ModuleType:
     return module
 
 
+diagnostics = _load("pr_review_fix_loop_diagnostics", HELPER.with_name("diagnostics.py"))
+
+
 target = _load("pr_review_fix_loop_review_target", ROOT / ".agents/scripts/review_target.py")
 records = _load("pr_review_fix_loop_review_records", ROOT / ".agents/scripts/review_records.py")
 findings = _load("pr_review_fix_loop_review_findings", ROOT / ".agents/scripts/review_findings.py")
@@ -98,6 +102,7 @@ class LoopError(Exception):
         *,
         next_command: list[str] | None = None,
         requires_input: dict[str, str] | None = None,
+        details: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(reason)
         self.code = code
@@ -107,6 +112,7 @@ class LoopError(Exception):
         # next_command に足す引数のうち、司令塔が事実を確かめて書く値（{オプション: 書く内容}）。
         # 書きかけの値を実行させないよう、next_command には含めない
         self.requires_input = requires_input
+        self.details = details
 
 
 _PLACEHOLDER = re.compile(r"<[^<>]*>")
@@ -236,6 +242,10 @@ class ReviewerEntry(StrictModel):
     rejected_stage: RejectedStage | None = None
     request_file: str | None = None
     request_sha256: str | None = None
+    # 回収前に保存した診断への参照。保存不能なら diagnostic_error を返して出力を保持する。
+    diagnostic_file: str | None = None
+    diagnostic_sha256: str | None = None
+    diagnostic_error: str | None = None
 
 
 class ReusedReview(StrictModel):
@@ -1024,12 +1034,19 @@ def _registered_worktrees(root: Path) -> list[Path]:
 
 
 def cleanup_output(
-    tool_root: Path, resource: Resource, batch: BatchResult | None, *, force: bool = False, reason: str | None = None
+    tool_root: Path,
+    resource: Resource,
+    batch: BatchResult | None,
+    *,
+    force: bool = False,
+    reason: str | None = None,
+    keep: str | None = None,
 ) -> list[str]:
     """記録した出力ディレクトリの資源だけを回収する。残したパスを返し、resource.state を更新する。
 
     停止を確認できない（force でない）ときは何も消さない。worktree は対象の checkout から外す
     （force のときだけ --force）。秘密が残りうる sensitive_paths は消さずに残して報告する。
+    keep があれば worktree の登録だけを安全条件に従って外し、ログを含む出力を保持する。
     """
     parent = Path(resource.path)
     if not parent.name.startswith((TMP_PREFIX, *LEGACY_TMP_PREFIXES)) or parent.is_symlink():
@@ -1079,6 +1096,9 @@ def cleanup_output(
         # runner の結果が無いと、秘密が残りうるファイル（receipt など）を判別できないので、ディレクトリごと残す
         retained.append(str(parent))
         reason = reason or "runner の結果が無く、秘密が残りうるファイルを判別できない"
+    if keep is not None and str(parent) not in retained:
+        retained.append(str(parent))
+        reason = reason or keep
     if retained:
         resource.state = "retained"
         resource.reason = reason or "外せない worktree か、秘密が残りうるファイルがある"
@@ -1460,6 +1480,8 @@ def _reviewer_summary(entry: ReviewerEntry) -> dict[str, Any]:
         "active_findings": entry.active_findings,
         "review_file": entry.review_file,
         "warnings": entry.warnings,
+        "diagnostic_file": entry.diagnostic_file,
+        "diagnostic_error": entry.diagnostic_error,
     }
 
 
@@ -1478,6 +1500,7 @@ def _all_failed(run_dir: Path, entries: Sequence[ReviewerEntry]) -> LoopError:
         reason.removeprefix("external: ") + "。指摘 0 件としては扱わない。"
         "停止の理由が外部ではなく環境・権限なら、--abort の分類を書き換える",
         next_command=command("finish", "--run", str(run_dir), f"--abort={reason}"),
+        details={"rejected": [_reviewer_summary(entry) for entry in entries if entry.verdict == "rejected"]},
     )
 
 
@@ -1499,6 +1522,51 @@ def keep_rejected_request(result: Result, entry: ReviewerEntry, directory: Path)
     shutil.copyfile(source, destination)
     entry.request_file = str(destination)
     entry.request_sha256 = sha256_file(destination)
+
+
+def _error_name(error: Exception) -> str:
+    """errno の名前か例外の型の名前。パスや例外の文を記録に入れない。"""
+    number = getattr(error, "errno", None)
+    return errno.errorcode.get(number, type(error).__name__) if isinstance(number, int) else type(error).__name__
+
+
+def keep_diagnostic(
+    result: Result, entry: ReviewerEntry, directory: Path, output_dir: Path, runtimes: Mapping[str, str]
+) -> bool:
+    """失敗した担当のいるレビュアーの診断を、回収の前に ``<request_id>.json`` に保存する（#789）。
+
+    対象は却下したレビュアーと、success 以外の試行（fallback で失敗した担当）があるレビュアーで、ほかは何も書かずに
+    True を返す。生の stdout・stderr・session は写さない。保存できなければ理由を ``entry.diagnostic_error`` に書いて
+    False を返す（呼び出し側はログを含む出力を消さずに残す）。``runtimes`` は担当の ID から設定のランタイムへの対応。
+    """
+    if entry.verdict != "rejected" and all(attempt.state == "success" for attempt in result.attempts):
+        return True
+    try:
+        if Path(result.request_id).name != result.request_id:
+            raise ValueError("request_id is not a file name")
+        diagnostic = diagnostics.ReviewerDiagnostic(
+            request_id=result.request_id,
+            role=result.role,
+            requested_agent=result.requested_agent,
+            actual_agent=result.actual_agent,
+            verdict=entry.verdict,
+            stage=entry.rejected_stage,
+            state=result.state,
+            attempts=[
+                diagnostics.diagnose_attempt(attempt, output_dir, runtime=runtimes.get(attempt.agent_id))
+                for attempt in result.attempts
+            ],
+        )
+        directory.mkdir(parents=True, exist_ok=True)
+        destination = directory / f"{result.request_id}.json"
+        write_json(destination, diagnostic)
+        digest = sha256_file(destination)
+    except (OSError, ValueError) as error:
+        entry.diagnostic_file = entry.diagnostic_sha256 = None
+        entry.diagnostic_error = f"診断を保存できない（{_error_name(error)}）"
+        return False
+    entry.diagnostic_file, entry.diagnostic_sha256, entry.diagnostic_error = str(destination), digest, None
+    return True
 
 
 def _review_batch(
@@ -1653,13 +1721,20 @@ def _review_batch(
         )
         for item in batch.results
     ]
-    # 回収で出力が消える前に、却下した試行に渡した指示を残す
+    # 回収前に診断を保存する。保存不能ならログを含む出力を保持する。
+    unsaved = False
+    agent_runtimes = {name: agent.runtime for name, agent in config.agents.items()}
     for item, entry in zip(batch.results, entries, strict=True):
         keep_rejected_request(item, entry, work / "requests")
+        if not keep_diagnostic(item, entry, work / "diagnostics", output_dir, agent_runtimes):
+            unsaved = True
     result_copy = work / f"{prefix or 'review-'}result.json"
     write_json(result_copy, batch)
     resource = next((item for item in run.resources if _output_dir(item) == output_dir), None)
-    retained = cleanup_output(Path(run.tool_root), resource, batch) if resource is not None else [str(output_dir)]
+    keep = "失敗した担当の診断を保存できなかったので、ログを含む出力を消さずに残す" if unsaved else None
+    retained = (
+        cleanup_output(Path(run.tool_root), resource, batch, keep=keep) if resource is not None else [str(output_dir)]
+    )
     part.batch = BatchInfo(
         run_id=batch.run_id,
         state=batch.state,
@@ -2009,6 +2084,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "run_dir": str(run) if run is not None else None,
                     "next": error.next_command,
                     "requires_input": error.requires_input,
+                    **(error.details or {}),
                 },
                 ensure_ascii=False,
             )
