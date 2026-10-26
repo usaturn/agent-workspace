@@ -243,6 +243,12 @@ def test_records_post_stops_when_another_agent_recorded_the_round() -> None:
     assert_rejected(gh, awaiting_record())
 
 
+def test_records_post_stops_when_a_later_round_exists() -> None:
+    later = record(2, head=COMMIT, decisions=[decision(FIX_REF, "resolved", change="changed", previous_state="fix")])
+    gh = FakeGh(pr_view=pr_view(head=COMMIT), comments=[status_comment(7, pushed_record()), status_comment(8, later)])
+    assert_rejected(gh, pushed_record())
+
+
 def test_records_post_rejects_no_fix_needed_with_pending_decisions() -> None:
     # 保留でない判断も混ぜる（全判断が保留のときだけ拒否する書き換えを検出する）
     skipped = decision(f"{MODEL}#M-2@{HEAD_1[:12]}", "skip")
