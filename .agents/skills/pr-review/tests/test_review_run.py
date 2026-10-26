@@ -169,6 +169,9 @@ def configure_base_fetch(prepared: dict[str, Any], tmp_path: Path) -> tuple[Path
     git(source, "worktree", "add", "--detach", str(sibling), prepared["head"])
     git(source, "update-ref", "refs/worktree/pr-review-base", prepared["head"])
     git(sibling, "update-ref", "refs/worktree/pr-review-base", prepared["head"])
+    # PR の head の fetch（fetch_pull_head）が refmap・FETCH_HEAD を守ることも確かめる
+    git(source, "config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/remotes/origin/pr-*")
+    (source / ".git" / "FETCH_HEAD").write_text("preserve caller fetch result\n", encoding="utf-8")
     return sibling, base, remote_base
 
 
@@ -196,6 +199,7 @@ def test_prepare_preserves_shared_refs_and_other_worktree_base_refs(prepared: di
     completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
     assert completed["status"] == "success" and completed["cleanup"] == "success"
     assert shared_refs(source) == shared_refs(sibling) == before
+    assert (source / ".git" / "FETCH_HEAD").read_text(encoding="utf-8") == "preserve caller fetch result\n"
     assert not Path(result["state_file"]).parent.exists()
 
 

@@ -318,6 +318,7 @@ def fixture_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = tmp_path / "registry-repo"
     root.mkdir()
     subprocess.run(["git", "init", "-q", str(root)], check=True)
+    # maatlog は ci_required を書かない。既定の CI 必須を、公開 CI を待つ・止まるテストがこの登録先で確かめる
     path = write_registry(
         root / "projects.toml",
         workspace_repo=REPO,

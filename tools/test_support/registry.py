@@ -43,7 +43,7 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def point_origin(checkout: Path, *, github_repo: str) -> None:
-    """origin を GitHub の URL にし、fetch だけを insteadOf で元の origin（ローカルの bare remote）へ向ける。
+    """origin を GitHub の URL にし、insteadOf で fetch・push を元の origin（ローカルの bare remote）へ向ける。
 
     `tools.workspace` は insteadOf を展開しない `remote.origin.url` で判定するので、GitHub の URL で
     登録先を判定しながら、ネットワークを使わずに fetch できる。

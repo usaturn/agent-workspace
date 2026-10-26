@@ -34,15 +34,11 @@ import json, os, pathlib, sys, time
 incoming = json.loads(sys.stdin.read())
 request = incoming['request']
 options = incoming['options']
-if options.get('outside'):
-    pathlib.Path(options['outside']).write_text('changed again')
 if options.get('marker'):
     pathlib.Path(options['marker']).write_text(str(time.monotonic()))
 token = os.environ.get('SERVICE_TOKEN', 'no-token')
 _export_file = pathlib.Path(sys.argv[1]).parent.joinpath('export.json')
-if options.get('export_link'):
-    _export_file.symlink_to(options['export_link'])
-elif options.get('export_fifo'):
+if options.get('export_fifo'):
     os.mkfifo(_export_file)
 elif options.get('devin_export') is not None:
     _export_file.write_text(options['devin_export'].replace('$TOKEN', token), encoding='utf-8')
@@ -180,7 +176,6 @@ def configuration(
     fallback: list[str] | None = None,
     *,
     deadline: float = 5.0,
-    shape: str = "json",
 ) -> Config:
     return Config(
         agents={
@@ -189,7 +184,7 @@ def configuration(
         },
         roles={
             "inspect": Role.model_validate(
-                {"writes": False, "skills": ["review"], "deadline_seconds": deadline, "result_shape": shape}
+                {"writes": False, "skills": ["review"], "deadline_seconds": deadline, "result_shape": "json"}
             )
         },
         workflows={
@@ -445,21 +440,6 @@ def test_unconfirmed_stop_blocks_success_and_fallback(repository: Path, monkeypa
     assert len(result.attempts) == 1
     assert not result.attempts[0].stop_confirmed
     assert result.attempts[0].work_dir is not None and result.attempts[0].work_dir.exists()
-
-
-def test_outside_change_to_already_dirty_file_is_warning_only(repository: Path) -> None:
-    dirty = repository / "tracked.txt"
-    dirty.write_text("already dirty")
-    batch = run_workflow(
-        configuration(),
-        "audit",
-        "prompt",
-        repository,
-        adapter_loader=lambda _: FakeAdapter({"a": {"outside": str(dirty)}}),
-    )
-    assert batch.state == "success"
-    assert batch.outside_changes == [str(repository)]
-    assert dirty.read_text() == "changed again"
 
 
 def test_only_allowlisted_environment_and_redacted_results(

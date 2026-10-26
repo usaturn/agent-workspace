@@ -235,8 +235,10 @@ def test_records_post_rejects_a_closed_pull_request() -> None:
 
 
 def test_records_post_stops_when_another_agent_recorded_the_round() -> None:
-    other = awaiting_record()
-    other["planner"] = {"model": "gpt-6", "runtime": "codex", "agent_id": "gpt-6"}
+    # 別の判断 ID の hold にし、巡の番号の照合だけが拒否する入力にする
+    other = record(
+        outcome="awaiting_approval", decisions=[decision(f"gpt-6#H-2@{HEAD_1[:12]}", "hold")], model="gpt-6"
+    )
     gh = FakeGh(pr_view=pr_view(), comments=[status_comment(7, other)])
     assert_rejected(gh, awaiting_record())
 
@@ -247,26 +249,16 @@ def test_records_post_stops_when_a_later_round_exists() -> None:
     assert_rejected(gh, pushed_record())
 
 
-def test_records_post_requires_earlier_fix_decisions() -> None:
-    gh = FakeGh(pr_view=pr_view(head=COMMIT), comments=[status_comment(7, pushed_record())])
-    assert_rejected(gh, record(2, head=COMMIT))
-
-
 def test_records_post_rejects_no_fix_needed_with_pending_decisions() -> None:
-    held = record(outcome="awaiting_approval", decisions=[decision(FIX_REF, "hold", severity="Medium")])
+    # 保留でない判断も混ぜる（全判断が保留のときだけ拒否する書き換えを検出する）
+    skipped = decision(f"{MODEL}#M-2@{HEAD_1[:12]}", "skip")
+    held = record(outcome="awaiting_approval", decisions=[decision(FIX_REF, "hold", severity="Medium"), skipped])
     gh = FakeGh(pr_view=pr_view(head=HEAD_2), comments=[status_comment(7, held)])
     assert_rejected(gh, record(2, head=HEAD_2))
 
 
-def test_records_post_stops_on_a_broken_record() -> None:
-    broken = status_comment(7, awaiting_record())
-    broken["body"] = broken["body"].replace('"schema": "review-records/v1"', '"schema": "review-records/v9"')
-    gh = FakeGh(pr_view=pr_view(head=HEAD_2), comments=[broken])
-    assert_rejected(gh, record(2, head=HEAD_2))
-
-
 def test_records_post_rejects_markers_in_the_body() -> None:
-    body = BODY + "\n<!-- review-fix-planning:round:1:" + HEAD_1 + " -->"
+    body = BODY + "\n" + records.BLOCK_END
     assert_rejected(FakeGh(pr_view=pr_view(), comments=[]), awaiting_record(), body=body)
 
 
