@@ -67,15 +67,6 @@ def repository(tmp_path: Path) -> Path:
     return repo
 
 
-def command(template: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [sys.executable, "-m", "tools.agent_runner", "--template", str(template), *args],
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-
-
 def document(output: str) -> dict[str, object]:
     return cast(dict[str, object], json.loads(output))
 
