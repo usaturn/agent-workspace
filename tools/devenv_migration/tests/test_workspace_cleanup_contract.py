@@ -1,6 +1,7 @@
-"""定期 cleanup が保護対象を残し、保存済み helper session だけを reaper に渡すことを検証する。
+"""定期 cleanup が保護対象を残し、保存済み・停止確認済み未着手の helper session を reaper に渡すことを検証する。
 
-- pr-review-* directory は経過日数・名前だけで削除しない。helper が完全な保存済み session と確認した場合のみ削除する。
+- pr-review-* directory は経過日数・名前だけで削除しない。helper が保存済み、または停止確認済みで
+  未着手の失敗 session と検証した場合のみ削除する。
 - 追加ファイル、dirty/ignored worktree、loose pr-review-* file は残す（未保存の session は pr-review の
   `test_cleanup_refuses_before_save` が、削除の直前の検査で確かめる）。
 - review-fix-planning.* は、使用中・作成から日が浅い・dirty または判定不能な worktree を含むものを残し、
@@ -11,14 +12,17 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from tools.test_support.repos import SubmoduleState, create_owned_worktree, create_parent_repo
+from tools.agent_runner.models import Attempt, Request
+from tools.test_support.repos import SubmoduleState, create_owned_worktree, create_parent_repo, create_workspace
 
 pytest_plugins = ("tools.test_support.plugin",)
 
@@ -31,6 +35,7 @@ HELPER_SPEC = importlib.util.spec_from_file_location("pr_review_workspace", HELP
 assert HELPER_SPEC is not None and HELPER_SPEC.loader is not None
 pr_review_workspace = importlib.util.module_from_spec(HELPER_SPEC)
 HELPER_SPEC.loader.exec_module(pr_review_workspace)
+review_run = pr_review_workspace._load_script("cleanup_review_run", HELPER_SCRIPT.with_name("review_run.py"))
 
 
 def _make_old(path: Path, days: float = 2) -> None:
@@ -97,6 +102,88 @@ def _create_helper_session(isolated_root: Path, tmp_path: Path) -> tuple[Path, P
     pr_review_workspace.save(argparse.Namespace(state=str(state_file)))
     _make_old(session_dir)
     return repo, session_dir, state_file
+
+
+@pytest.fixture
+def failed_session(
+    isolated_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, dict[str, Any]]:
+    workspace = create_workspace(tmp_path / "failed-workspace", projects=())
+    repo = workspace.root
+    (repo / ".git/info/exclude").write_text("/reviews/\n", encoding="utf-8")
+    head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, text=True, capture_output=True
+    ).stdout.strip()
+    subprocess.run(
+        ["git", "-C", str(repo), "push", "origin", "HEAD:refs/pull/999/head"], check=True, capture_output=True
+    )
+    target = review_run.workspace.load_review_target()
+
+    def live_pr(repository: str, number: int, *, runner: Any = None) -> Any:
+        return target.PullRequest(
+            repository,
+            number,
+            f"https://github.com/{repository}/pull/{number}",
+            "feature/failed-cleanup",
+            head,
+            repository,
+            "main",
+            "closed",
+            f"https://github.com/{repository}.git",
+        )
+
+    monkeypatch.setattr(target, "fetch_pull_request", live_pr)
+    monkeypatch.setattr(target, "default_parent_root", lambda: repo)
+    request = Request(
+        run_id="cleanup-run",
+        request_id="cleanup-request",
+        agent_id="cleanup-reviewer",
+        role="inspect",
+        work_dir=Path.cwd(),
+        prompt="review",
+        deadline_seconds=600.0,
+        result_shape="json",
+    )
+    request_path = tmp_path / "request.json"
+    request_path.write_text(request.model_dump_json(), encoding="utf-8")
+    comments = tmp_path / "comments.json"
+    comments.write_text("[]", encoding="utf-8")
+    result = review_run.prepare(
+        review_run.parser().parse_args(
+            [
+                "prepare",
+                "--pr",
+                "999",
+                "--runtime",
+                "claude-code",
+                "--model-name",
+                "test-model",
+                "--request",
+                str(request_path),
+                "--source-root",
+                str(repo),
+                "--records-comments",
+                str(comments),
+                "--temp-root",
+                str(isolated_root),
+            ]
+        )
+    )
+    assert result["status"] == "prepared", result.get("reason")
+    attempt = Attempt(
+        agent_id=request.agent_id,
+        state="awaiting_authentication",
+        exit_code=0,
+        elapsed_seconds=1.0,
+        stop_confirmed=True,
+    )
+
+    def observed_runner(document: dict[str, Any]) -> dict[str, Any]:
+        return {**document, "runner": review_run.record.runner_block(attempt)}
+
+    review_run.record.update(repo, Path(result["run_record"]), observed_runner)
+    _make_old(Path(result["state_file"]).parent)
+    return repo, result
 
 
 def _registered_worktrees(main_repo: Path) -> list[str]:
@@ -191,6 +278,66 @@ def test_installed_cleanup_launcher_reaps_saved_session_and_protects_unknown_fil
     assert unknown_file.read_text(encoding="utf-8") == "keep this directory\n"
     assert loose_file.read_text(encoding="utf-8") == "unique loose content\n"
     assert _registered_worktrees(repo) == [str(repo)]
+
+
+def test_retires_stopped_pristine_failed_session_after_dry_run(
+    failed_session: tuple[Path, dict[str, Any]], isolated_root: Path, tmp_path: Path
+) -> None:
+    # Omitting allow-failed at either helper call silently leaves the eligible session behind.
+    repo, session = failed_session
+    session_dir = Path(session["state_file"]).parent
+    record = Path(session["run_record"])
+    before = record.read_bytes()
+    env = _env_for(isolated_root, tmp_path / "no-yarn-cache")
+
+    dry = _run_cleanup({**env, "AGENT_WORKSPACE_CLEANUP_DRY_RUN": "1"})
+
+    assert dry.returncode == 0, dry.stderr
+    assert str(session_dir) in dry.stdout and "dry-run:" in dry.stdout
+    assert session_dir.exists()
+    assert session["worktree"] in _registered_worktrees(repo)
+
+    live = _run_cleanup(env)
+
+    assert live.returncode == 0, live.stderr
+    assert not session_dir.exists(), live.stdout + live.stderr
+    assert _registered_worktrees(repo) == [str(repo)]
+    assert record.read_bytes() == before
+    assert not (repo / session["destination"]).exists()
+    assert not subprocess.run(
+        ["git", "-C", str(repo), "for-each-ref", "refs/pr-review/999"],
+        check=True,
+        text=True,
+        capture_output=True,
+    ).stdout
+
+
+@pytest.mark.parametrize("protection", ["unknown-content", "unconfirmed-stop"])
+def test_keeps_failed_session_when_helper_refuses(
+    failed_session: tuple[Path, dict[str, Any]], isolated_root: Path, tmp_path: Path, protection: str
+) -> None:
+    # A generic WT fallback or fabricated operator confirmation would destroy protected state.
+    repo, session = failed_session
+    session_dir = Path(session["state_file"]).parent
+    retained = session_dir / "review-backup" / "unfinished-notes.txt"
+    if protection == "unknown-content":
+        retained.write_text("unfinished investigation\n", encoding="utf-8")
+    else:
+        record = Path(session["run_record"])
+        document = json.loads(record.read_text(encoding="utf-8"))
+        document["runner"]["attempt"]["stop_confirmed"] = False
+        record.write_text(json.dumps(document), encoding="utf-8")
+    _make_old(session_dir)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert str(session_dir) in result.stdout
+    assert Path(session["state_file"]).exists()
+    assert Path(session["findings_draft"]).exists()
+    assert session["worktree"] in _registered_worktrees(repo)
+    if protection == "unknown-content":
+        assert retained.read_text(encoding="utf-8") == "unfinished investigation\n"
 
 
 def test_keeps_saved_session_with_extra_file(isolated_root: Path, tmp_path: Path) -> None:

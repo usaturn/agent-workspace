@@ -95,10 +95,34 @@ untracked ファイルは保存先と照合する述語を持たないため、�
 
 ### 5. worktree を削除する
 
+#### pr-review セッションは helper を先に使う
+
+手順 1 の対象外（Open PR・locked・prunable）を除き、`/tmp/pr-review-*/worktree` は先に削除せず、親の `session.json` を helper に渡す。`PR_REVIEW_HELPER` は読んだ pr-review skill を持つワークスペースの `.agents/skills/pr-review/scripts/pr_review_workspace.py` の絶対パス、`STATE_FILE` は候補直下の `session.json` の絶対パスに設定する。
+
+```bash
+python3 "$PR_REVIEW_HELPER" reap-check --allow-failed --state "$STATE_FILE" \
+  && python3 "$PR_REVIEW_HELPER" cleanup --strict-reap --allow-failed --state "$STATE_FILE"
+```
+
+helper が停止証拠・候補・Git の安全性を検証し、削除直前にも保存ロック内で再判定する。成功なら WT・残骸・自セッションの ref の処理は完了であり、手順 6 の削除は不要。拒否なら理由と対象パスを報告する。state が無い・無効な残骸は保留する。
+
+失敗・放棄したセッション、または成功・保存済みと確認できないセッションは、拒否時に **WT も含め全体を保持**し、下の通常の worktree 削除や手順 6 のゲート A へ迂回しない。draft・`previous-review.md`・編集済み候補・未知ファイルがあれば、保存先に同名・同内容のファイルがあっても失敗退役では残す。findings が空でも coverage・unverified candidates・timing・固定項目・未知フィールドの編集は成果であり、名前や空配列だけで未着手 scaffold と判断しない。
+
+停止未確認 **だけ** が拒否理由なら、実際に担当プロセスと子孫の停止を確認した人だけが、確認内容を空白だけでない自由記述の理由として次を実行できる。年齢・PID 不在・モデルの fail は確認の代わりにならず、自動で理由を作らない。この引数が代替するのは停止証拠だけで、成果・未知ファイル・Git の安全検査は迂回しない。
+
+```bash
+python3 "$PR_REVIEW_HELPER" cleanup --strict-reap --allow-failed --state "$STATE_FILE" \
+  --operator-confirmed-stopped "$CONFIRMED_STOP_REASON"
+```
+
+helper の結果にある削除・保留対象と理由を報告する。通常の保存済みセッション（同じセッションの成功記録で確認できるもの、または `run_context` の無い旧形式で保存済み本文を照合できるもの）に限り、helper が拒否しても、以下の clean 確認と手順 6 の従来の照合を使える。
+
+#### 通常の worktree 削除
+
 削除してよいのは、手順 4 で clean を確認した次の worktree だけである。
 
 - 手順 3 でマージ済みと判定した branch を checkout している worktree
-- オープン PR に対応しない `/tmp/pr-review-*` の worktree
+- 上の helper 判定を先に行い、通常の保存済みセッションと確認できた、オープン PR に対応しない `/tmp/pr-review-*` の worktree
 
 それ以外の worktree は削除せず、手順 11 で報告する。手順 1 で対象外にしたもの（オープン PR に対応するもの、`prunable`・`locked` のもの）のほかに、branch を checkout していない detached な worktree（PR 修正ループや agent-runner など、別の run が作ったもの。上の `/tmp/pr-review-*` は除く）も対象外である。HEAD が `origin/main` から到達可能で clean でも、所有者が使っている作業場所かどうかは Git から分からない。`/tmp/pr-review-*` の worktree も detached だが、親の `session.json` で対応する PR を確かめられるので、手順 1 の条件で選ぶ。
 
@@ -116,9 +140,11 @@ git worktree remove --force <path>
 
 `git worktree remove` は対象の登録も消すので、続けて `git worktree prune` を実行しない。対象を限定しない `git worktree prune` は、片付け対象と関係の無い `prunable` な登録をすべて消す。repair 前の移動済み worktree の登録が消えると、`git worktree repair` で戻せず、移動先の本体は HEAD・index との対応を失う。存在しないパスへの `git worktree remove`（`--force` の有無を問わない）も同じく登録を消すので、`prunable` な worktree に使わない。
 
-worktree 本体の削除と、手順 6 の残骸削除は **別の判断**である。worktree 本体は追跡済みの内容であり、マージ済み・clean を確認していれば削除してよい。手順 6 で保留が発生しても、worktree 本体の削除まで止める必要はない。
+通常の保存済みセッションでは、worktree 本体の削除と、手順 6 の残骸削除は **別の判断**である。worktree 本体は追跡済みの内容であり、マージ済み・clean を確認していれば削除してよい。手順 6 で保留が発生しても、worktree 本体の削除まで止める必要はない。
 
 ### 6. ゲート A: 残骸ディレクトリは照合してから消す
+
+この節は通常の保存済みセッションだけに適用する。手順 5 で helper が拒否した失敗・放棄・成功未確認のセッションには適用せず、`previous-review.md` の例外も使わない。
 
 `git worktree remove` は作業ツリーだけを消す。親ディレクトリに残る `session.json` や `review-backup/` は **git 管理外**であり、`git status` にも `git worktree list` にも現れない。
 
@@ -282,7 +308,7 @@ ls -la --time-style=long-iso "$(uv run --no-project python .agents/scripts/agent
 - 「Merge 済みなので役目は終えている」を根拠に git 管理外ファイルを消そうとしている
 - 「ディレクトリ名が `stale` / `tmp` / `pr-review-*` だから」を削除の根拠にしている
 - 中身を保存先と照合せずに「軽微なメモ」「レビューのメタデータ」と分類している
-- `rm -rf` を実行しようとしているが、直前に `diff` または `cmp` を実行していない
+- helper の strict cleanup を使わず `rm -rf` を実行しようとしているが、直前に `diff` または `cmp` を実行していない
 - `Files ... differ` や `diff` の失敗を無視して「固有ファイルが無いから消してよい」としている
 - `review-backup/` 欠落、無効な `session.json`、未知のトップレベルエントリがある候補を削除しようとしている、またはその候補だけを理由に独立して安全な cleanup まで停止しようとしている
 - 手順 5 の削除対象に当たらない worktree を、「実体が無い」「`prunable`」「HEAD が `origin/main` から到達可能」を根拠に消そうとしている
@@ -322,7 +348,7 @@ ls -la --time-style=long-iso "$(uv run --no-project python .agents/scripts/agent
 - 手順 7 の checkout の衝突を `--force` / `--merge` / `git stash` / `git reset` で回避しない。衝突したら停止して報告する。
 - ユーザー確認なしに `git push`（`--delete` を含む）を実行しない。
 - Open PR が残っている branch と worktree、および対応する `refs/pr-review/*` を削除しない。detached な pr-review worktree も含む。
-- `reviews/` や `docs_draft/` など gitignore 対象ディレクトリの内容を、照合せずに削除しない。例外は、このスキルが作った `$GATE_DIR` と、ユーザーが項目ごとに確認した `tmp/agents/` のエントリだけである。
+- `reviews/` や `docs_draft/` など gitignore 対象ディレクトリの内容を、照合せずに削除しない。例外は、helper が strict cleanup で検証した停止確認済み未着手の失敗セッション、このスキルが作った `$GATE_DIR`、ユーザーが項目ごとに確認した `tmp/agents/` のエントリだけである。
 - `tmp/agents/` のエントリを、ユーザーが項目ごとに確認する前に削除しない。
 - コンフリクト解消、rebase、リリース作業は行わない。
 

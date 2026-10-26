@@ -116,5 +116,9 @@ runnerの `result.json` の各試行を、run_id/request_id/agent_id/roleが `re
 - 同じ値なら書かず `unchanged`。違う値が既にあれば、どのファイルにも書かずstatus=failed（終了コード1）
 - 一致する記録の無い試行（PRが決まる前の失敗など）は `unmatched` にIDとstateを並べるだけ
 - 雛形の workflow `review` は、runnerの後処理（`after_run`）でこのコマンドを呼ぶ。個人設定で止めた直接 caller は、runの後に attach-runner を呼ぶ
+- prepare に独自の `--temp-root` を渡した caller は、attach-runner にも同じ `--temp-root` を渡す。省略時は通常の一時ディレクトリを使う
+- attach 後、同じセッション・repo・PR・commit・reviewer/provenance に結び付いた検証済み記録で、runner が停止確認済みの失敗なら、共通 helper で未着手セッションの退役を試みる。記録が `started` のままでも、exit 0 の awaiting_authentication を含む停止済み失敗は対象になる。runner の success は応答を回収できたことだけを示すため、`fail` や draft の無い `complete` で記録が `failed` なら、外側が success でも停止確認の後に同じ判定へ進む。成功したレビュー・記録が `started` のままの runner success・未観測・停止未確認は自動退役しない
+- draft も `previous-review.md` も無く、候補が無いか prepare 時の scaffold と意味的に完全一致し、未知ファイル・Git の変更も無い場合だけ削除する。空 findings だけで判断せず、coverage・unverified candidates・timing・固定項目・未知フィールドの編集も残す。結果には削除・保留の対象と理由を返す。worker の返却パスは削除根拠にしない
+- 定期掃除も同じ `reap-check --allow-failed` / `cleanup --strict-reap --allow-failed` を使い、年齢・使用中・dry-run の条件を維持する。after_run・定期掃除は operator 確認理由を生成しない。手動で停止を確認した人の理由付き再判定は `repo-cleanup-after-merge` の手順 5 に従い、helper の拒否後に WT だけを先に消さない
 
 停止条件: API/認証失敗、model未観測、wrong repo、commit object無し、moving PR head、worktree commit変更、request変更、skill変更、destination変更、成果欠落/不整合、cleanup拒否。いずれも利用者への確認待ちにせずfailedで終了する。
