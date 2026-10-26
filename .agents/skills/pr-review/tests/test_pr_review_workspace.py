@@ -438,18 +438,8 @@ def test_cleanup_removes_only_own_pr_review_ref(created_session: dict[str, Any])
     assert git(repo, "rev-parse", "--verify", "refs/heads/main")
 
 
-@pytest.mark.parametrize(
-    "problem",
-    [
-        "copied-state",
-        "unknown-session-entry",
-        "unknown-backup-entry",
-        "untracked-worktree",
-        "ignored-worktree",
-    ],
-)
+@pytest.mark.parametrize("problem", ["copied-state", "unknown-backup-entry"])
 def test_reap_check_rejects_unverified_session_without_removing_data(
-    tmp_path: Path,
     created_session: dict[str, Any],
     problem: str,
 ) -> None:
@@ -467,19 +457,8 @@ def test_reap_check_rejects_unverified_session_without_removing_data(
         copied_state = copied_session / "session.json"
         copied_state.write_bytes(state_file.read_bytes())
         state_file = copied_state
-    elif problem == "unknown-session-entry":
-        (session_dir / "operator-note.txt").write_text("keep me\n", encoding="utf-8")
-    elif problem == "unknown-backup-entry":
-        (backup_dir / "operator-note.txt").write_text("keep me\n", encoding="utf-8")
-    elif problem == "untracked-worktree":
-        (worktree / "untracked.txt").write_text("keep me\n", encoding="utf-8")
     else:
-        excludes = tmp_path / "git-excludes"
-        excludes.write_text("build/\n", encoding="utf-8")
-        git(worktree, "config", "core.excludesFile", str(excludes))
-        build = worktree / "build"
-        build.mkdir()
-        (build / "artifact.log").write_text("keep me\n", encoding="utf-8")
+        (backup_dir / "operator-note.txt").write_text("keep me\n", encoding="utf-8")
 
     with pytest.raises(workspace.WorkspaceError):
         workspace.check_reap_candidate(argparse.Namespace(state=str(state_file)))

@@ -1,7 +1,8 @@
 """定期 cleanup が保護対象を残し、保存済み helper session だけを reaper に渡すことを検証する。
 
 - pr-review-* directory は経過日数・名前だけで削除しない。helper が完全な保存済み session と確認した場合のみ削除する。
-- 未保存の session、追加ファイル、dirty/ignored worktree、loose pr-review-* file は残す。
+- 追加ファイル、dirty/ignored worktree、loose pr-review-* file は残す（未保存の session は pr-review の
+  `test_cleanup_refuses_before_save` が、削除の直前の検査で確かめる）。
 - review-fix-planning.* は、使用中・作成から日が浅い・dirty または判定不能な worktree を含むものを残し、
   それ以外を worktree の登録の解除とともに消す。
 """
@@ -74,20 +75,9 @@ def _init_repo(path: Path) -> None:
     subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=path, check=True)
 
 
-def _create_helper_session(
-    isolated_root: Path,
-    tmp_path: Path,
-    *,
-    save: bool = True,
-    write_draft: bool = True,
-    ignored_file: bool = False,
-) -> tuple[Path, Path, Path, Path]:
+def _create_helper_session(isolated_root: Path, tmp_path: Path) -> tuple[Path, Path, Path]:
     repo = tmp_path / "helper-main-repo"
     _init_repo(repo)
-    if ignored_file:
-        (repo / ".gitignore").write_text("ignored.log\n", encoding="utf-8")
-        subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True)
-        subprocess.run(["git", "commit", "-q", "-m", "add ignored file rule"], cwd=repo, check=True)
     commit = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=repo, check=True, text=True, capture_output=True
     ).stdout.strip()
@@ -103,13 +93,10 @@ def _create_helper_session(
     )
     session_dir = Path(created["state_file"]).parent
     state_file = Path(created["state_file"])
-    draft = Path(created["draft"])
-    if write_draft:
-        draft.write_text("saved review draft\n", encoding="utf-8")
-    if save:
-        pr_review_workspace.save(argparse.Namespace(state=str(state_file)))
+    Path(created["draft"]).write_text("saved review draft\n", encoding="utf-8")
+    pr_review_workspace.save(argparse.Namespace(state=str(state_file)))
     _make_old(session_dir)
-    return repo, session_dir, state_file, draft
+    return repo, session_dir, state_file
 
 
 def _registered_worktrees(main_repo: Path) -> list[str]:
@@ -152,7 +139,7 @@ def _old_review_fix_planning_worktree(
 def test_installed_cleanup_launcher_reaps_saved_session_and_protects_unknown_files(
     isolated_root: Path, tmp_path: Path
 ) -> None:
-    repo, session_dir, state_file, _ = _create_helper_session(isolated_root, tmp_path)
+    repo, session_dir, state_file = _create_helper_session(isolated_root, tmp_path)
     unknown_dir = isolated_root / "pr-review-999-session"
     unknown_dir.mkdir()
     unknown_file = unknown_dir / "unique-user-content.txt"
@@ -206,18 +193,8 @@ def test_installed_cleanup_launcher_reaps_saved_session_and_protects_unknown_fil
     assert _registered_worktrees(repo) == [str(repo)]
 
 
-def test_keeps_unsaved_helper_session(isolated_root: Path, tmp_path: Path) -> None:
-    _, session_dir, _, draft = _create_helper_session(isolated_root, tmp_path, save=False)
-
-    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
-
-    assert result.returncode == 0, result.stderr
-    assert session_dir.exists()
-    assert draft.read_text(encoding="utf-8") == "saved review draft\n"
-
-
 def test_keeps_saved_session_with_extra_file(isolated_root: Path, tmp_path: Path) -> None:
-    _, session_dir, _, _ = _create_helper_session(isolated_root, tmp_path)
+    _, session_dir, _ = _create_helper_session(isolated_root, tmp_path)
     extra = session_dir / "user-notes.txt"
     extra.write_text("unique note\n", encoding="utf-8")
     _make_old(session_dir)
@@ -229,7 +206,7 @@ def test_keeps_saved_session_with_extra_file(isolated_root: Path, tmp_path: Path
 
 
 def test_keeps_helper_session_with_dirty_worktree(isolated_root: Path, tmp_path: Path) -> None:
-    _, session_dir, _, _ = _create_helper_session(isolated_root, tmp_path)
+    _, session_dir, _ = _create_helper_session(isolated_root, tmp_path)
     secret = session_dir / "worktree" / "untracked-secret.txt"
     secret.write_text("retain this\n", encoding="utf-8")
     _make_old(session_dir)
@@ -241,7 +218,11 @@ def test_keeps_helper_session_with_dirty_worktree(isolated_root: Path, tmp_path:
 
 
 def test_keeps_helper_session_with_ignored_worktree_file(isolated_root: Path, tmp_path: Path) -> None:
-    _, session_dir, _, _ = _create_helper_session(isolated_root, tmp_path, ignored_file=True)
+    repo, session_dir, _ = _create_helper_session(isolated_root, tmp_path)
+    # 除外の出所は .gitignore だけではない。全体の除外ファイルで ignored にしたファイルも残す
+    excludes = tmp_path / "git-excludes"
+    excludes.write_text("ignored.log\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "config", "core.excludesFile", str(excludes)], check=True)
     ignored = session_dir / "worktree" / "ignored.log"
     ignored.write_text("retain ignored data\n", encoding="utf-8")
     _make_old(session_dir)
@@ -254,7 +235,7 @@ def test_keeps_helper_session_with_ignored_worktree_file(isolated_root: Path, tm
 
 def test_keeps_fresh_saved_pr_review_session(isolated_root: Path, tmp_path: Path) -> None:
     """保存済みで回収できる session でも、作成から日が浅ければ回収しない。"""
-    _, session_dir, _, _ = _create_helper_session(isolated_root, tmp_path)
+    _, session_dir, _ = _create_helper_session(isolated_root, tmp_path)
     now = time.time()
     os.utime(session_dir, (now, now))
 
@@ -318,7 +299,7 @@ def test_keeps_directory_with_uncommitted_changes_in_worktree(isolated_root: Pat
 def test_skips_directory_currently_in_use_by_a_process(isolated_root: Path, tmp_path: Path, kind: str) -> None:
     if kind == "pr-review":
         # 保存済みで回収できる session。使用中でなければ回収される
-        _, busy, _, _ = _create_helper_session(isolated_root, tmp_path)
+        _, busy, _ = _create_helper_session(isolated_root, tmp_path)
         cwd = busy / "review-backup"
     else:
         busy = isolated_root / "review-fix-planning.InUse0"
