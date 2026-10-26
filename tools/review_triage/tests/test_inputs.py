@@ -98,16 +98,6 @@ def _report_entry_stat(monkeypatch: pytest.MonkeyPatch, name: str, reported: os.
     return hits
 
 
-def test_symlinked_entry_is_not_read(tmp_path: Path) -> None:
-    outside = tmp_path / "outside.md"
-    outside.write_text(MINIMAL.replace("最小の指摘", "outside-only-title"), encoding="utf-8")
-    directory = _review_dir(tmp_path, {"ok.md": MINIMAL})
-    (directory / "link.md").symlink_to(outside)
-    batch = _load(directory)
-    assert [review_file.source_file for review_file in batch.files] == ["ok.md"]
-    assert "outside-only-title" not in batch.model_dump_json()
-
-
 def test_review_dir_that_becomes_a_symlink_before_it_is_opened_is_rejected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -438,7 +438,7 @@ def test_cleanup_removes_only_own_pr_review_ref(created_session: dict[str, Any])
     assert git(repo, "rev-parse", "--verify", "refs/heads/main")
 
 
-@pytest.mark.parametrize("problem", ["copied-state", "unknown-backup-entry"])
+@pytest.mark.parametrize("problem", ["dirty-worktree", "copied-state", "unknown-backup-entry"])
 def test_reap_check_rejects_unverified_session_without_removing_data(
     created_session: dict[str, Any],
     problem: str,
@@ -451,7 +451,9 @@ def test_reap_check_rejects_unverified_session_without_removing_data(
     worktree = Path(result["worktree"])
     saved = saved_session(created_session)
 
-    if problem == "copied-state":
+    if problem == "dirty-worktree":
+        (worktree / "README.md").write_text("unsaved local work\n", encoding="utf-8")
+    elif problem == "copied-state":
         copied_session = session_dir.parent / "pr-review-4-abcdefgh"
         copied_session.mkdir()
         copied_state = copied_session / "session.json"
@@ -468,6 +470,8 @@ def test_reap_check_rejects_unverified_session_without_removing_data(
     assert state_file.exists()
     assert session_dir.exists()
     assert worktree.exists()
+    if problem == "dirty-worktree":
+        assert (worktree / "README.md").read_text(encoding="utf-8") == "unsaved local work\n"
 
 
 @pytest.mark.parametrize("index_flag", ["--skip-worktree", "--assume-unchanged"])
