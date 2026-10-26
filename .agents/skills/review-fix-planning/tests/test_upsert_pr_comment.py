@@ -243,10 +243,29 @@ def test_records_post_stops_when_another_agent_recorded_the_round() -> None:
     assert_rejected(gh, awaiting_record())
 
 
+def test_records_post_does_not_overwrite_the_same_round_at_a_different_head() -> None:
+    value = record(head=HEAD_2)
+    gh = FakeGh(pr_view=pr_view(head=HEAD_2), comments=[status_comment(7, record())])
+    assert_rejected(gh, value)
+
+
 def test_records_post_stops_when_a_later_round_exists() -> None:
     later = record(2, head=COMMIT, decisions=[decision(FIX_REF, "resolved", change="changed", previous_state="fix")])
     gh = FakeGh(pr_view=pr_view(head=COMMIT), comments=[status_comment(7, pushed_record()), status_comment(8, later)])
     assert_rejected(gh, pushed_record())
+
+
+def test_records_post_stops_a_stopped_update_when_a_later_round_exists() -> None:
+    value = record(outcome="stopped", stop_reason="environment: 検証に必要なコマンドを利用できない")
+    current = status_comment(7, record())
+    gh = FakeGh(pr_view=pr_view(), comments=[current])
+    # 同じ入力が最新サイクルなら投稿でき、不正な stopped 記録による拒否ではない。
+    result = mod.upsert(PR, REPO, MODEL, BODY, runner=gh, record=value)
+    assert result["action"] == "updated"
+
+    later = status_comment(8, record(2, head=HEAD_2))
+    gh = FakeGh(pr_view=pr_view(), comments=[current, later])
+    assert_rejected(gh, value)
 
 
 def test_records_post_rejects_no_fix_needed_with_pending_decisions() -> None:
