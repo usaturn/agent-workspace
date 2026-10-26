@@ -19,6 +19,8 @@ from typing import cast
 
 import pytest
 
+from tools.test_support.pi import install_pi_superagents, write_pi_sdk_package
+
 DEVCONTAINER = Path(__file__).resolve().parents[3] / ".devcontainer"
 LAUNCHERS = ("pigemf", "pigemp", "pigema")
 
@@ -42,7 +44,9 @@ def sandbox(tmp_path: Path) -> tuple[Path, Path, Path]:
     data.parent.mkdir(parents=True)
     installed_package = Path(real_pi).resolve().parents[2]
     shutil.copyfile(installed_package / data.relative_to(package), data)
-    (package / "package.json").write_text('{"name":"@earendil-works/pi-coding-agent"}')
+    # CLI は偽で、SDK は実物（起動前の tier の確認が pi-superagents を探し、同梱の tier を確かめる）。
+    write_pi_sdk_package(package)
+    install_pi_superagents(home / ".pi/agent")
     cli = package / "dist/bundle/cli.js"
     cli.parent.mkdir(parents=True)
     cli.write_text(
@@ -201,6 +205,7 @@ def test_real_namespace_masks_auth_for_parent_and_child_preserving_saved_files(
     home, _, cwd = sandbox
     directory = home / ".custom agent"
     directory.mkdir()
+    install_pi_superagents(directory)
     auth = directory / "auth.json"
     auth.write_text(
         json.dumps(
@@ -221,8 +226,8 @@ def test_real_namespace_masks_auth_for_parent_and_child_preserving_saved_files(
     shared.parent.mkdir(parents=True, exist_ok=True)
     shared.write_text('{"superagents":{"modelTiers":{"shared":"must not be used"}}}')
     config = home / ".pi/agent/extensions/subagent.d/pigemf/config.json"
-    # 起動前の tier の確認（#758）は実際の Pi の SDK を使い、この fake の Pi では確かめられずに
-    # 止まる。tier を空にし、共有の設定とは tier 以外のキーで区別する。
+    # 起動前の tier の確認（#758）に確かめる tier を渡さないよう、tier を空にする（同梱の tier も空）。
+    # 共有の設定とは tier 以外のキーで区別する。
     launcher_config: dict[str, object] = {"superagents": {"modelTiers": {}, "tools": ["distinct-launcher-tool"]}}
     config.write_text(json.dumps(launcher_config))
     before = {path: path.read_bytes() for path in home.rglob("*") if path.is_file()}
@@ -546,6 +551,7 @@ const observation = {sdk: globalThis.sdkOptions, stopReason: response.stopReason
 def test_relative_agent_dir_stays_fixed_when_a_child_changes_cwd(sandbox: tuple[Path, Path, Path]) -> None:
     directory = sandbox[2] / "relative agent"
     directory.mkdir()
+    install_pi_superagents(directory)
     (directory / "auth.json").write_text('{"other-provider":{"type":"api_key","key":"synthetic-other-secret"}}')
     _real_namespace_probe(sandbox)
     result = _run(sandbox, "pigemf", extra={"PI_CODING_AGENT_DIR": "relative agent", "TEST_CHILD_CWD": "/"})

@@ -41,6 +41,12 @@ test_support: 実環境の形をした共有 fixture
     テストを動かしている venv の ``bin`` と、親ディレクトリに ``pyvenv.cfg`` がある別の venv の ``bin`` は ``PATH`` から除く。残っていると、 ``uv run`` が spawn するコマンドが漏れた venv から解決され、 venv 無し worktree での失敗を再現できない。
     ``run_uv_offline`` はその環境で ``uv`` を起動し、 ``CompletedProcess`` を返す。
 
+``tools.test_support.pi``
+    ``install_pi_superagents`` は、 ``pi install npm:@teelicht/pi-superagents`` と同じ配置（agent dir の ``settings.json`` の ``packages`` と ``npm/node_modules/@teelicht/pi-superagents/`` ）を一時の agent dir に作り、同梱の ``default-config.json`` のパスを返す。
+    ランチャーの起動前の tier の確認は、Pi の SDK で親 Pi が読み込む pi-superagents を探し、その同梱の tier も確かめる（Issue #764）。見つからなければ起動しないので、ランチャーを一時 HOME で起動するテストはこれを使う。
+    同梱の tier（ ``model_tiers`` ）を省くと空になり、確かめる tier を足さない。
+    ``write_pi_sdk_package`` は、CLI は偽のまま、SDK だけを PATH の実物の Pi の再 export にした Pi のパッケージ（ ``package.json`` と ``sdk.mjs`` ）を書く。 ``overrides`` の export は再 export より優先されるので、Pi の更新で SDK の一部が変わった場合を作れる。
+
 ``tools.test_support.plugin``
     pytest fixture ``workspace_factory`` ・ ``workspace`` （ ``projects/maatlog`` の clone を持つ）・ ``owned_worktree`` ・ ``outside_runner`` ・ ``outside_codex`` 。
     ``outside_runner`` は、テストの中だけ ``AGENT_RUNNER_DEPTH`` を外す。

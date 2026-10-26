@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+from tools.test_support.pi import install_pi_superagents, write_pi_sdk_package
+
 DEVCONTAINER = Path(__file__).resolve().parents[3] / ".devcontainer"
 HELPER = DEVCONTAINER / "pi-superagents-exec.zsh"
 CONFIG_DIR = DEVCONTAINER / "pi-superagents"
@@ -79,6 +81,8 @@ def sandbox(tmp_path: Path) -> Sandbox:
     bwrap = box.bin_dir / "bwrap"
     bwrap.write_text(FAKE_BWRAP, encoding="utf-8")
     bwrap.chmod(0o755)
+    # 同梱の tier は空。確認は pi-superagents が見つからなければ止まり、同梱の tier も確かめる（#764）。
+    install_pi_superagents(box.agent_dir)
     return box
 
 
@@ -171,18 +175,20 @@ def _env_key_provider() -> tuple[str, str, str]:
 
 
 def _write_synthetic_provider(directory: Path, model_id: str) -> str:
-    """directory の models.json に、tier-test-provider だけを定義する（既定の models.json には無い provider）。
+    """directory の models.json に tier-test-provider を定義する（既定の models.json には無い provider）。
 
-    定義の形はリポジトリの独自の provider を写す。資格情報は apiKey の環境変数（未設定）では得られず、
-    auth.json に保存したものだけになる。provider の名前を返す。
+    models.json のほかの provider は保つ。定義の形はリポジトリの独自の provider を写す。資格情報は
+    apiKey の環境変数（未設定）では得られず、auth.json に保存したものだけになる。provider の名前を返す。
     """
     name, _, _ = _env_key_provider()
     definition = json.loads(PI_MODELS.read_text(encoding="utf-8"))["providers"][name]
     model = {**definition["models"][0], "id": model_id, "name": model_id}
     provider = {**definition, "apiKey": "$TIER_TEST_UNSET", "models": [model]}
-    (directory / "models.json").write_text(
-        json.dumps({"providers": {"tier-test-provider": provider}}), encoding="utf-8"
-    )
+    models = directory / "models.json"
+    providers: dict[str, object] = {}
+    if models.exists():
+        providers = json.loads(models.read_text(encoding="utf-8"))["providers"]
+    models.write_text(json.dumps({"providers": {**providers, "tier-test-provider": provider}}), encoding="utf-8")
     return "tier-test-provider"
 
 
@@ -213,16 +219,12 @@ def _tree(root: Path) -> dict[str, tuple[int, int]]:
 
 
 def _write_fake_pi_package(sandbox: Sandbox, index_js: str) -> None:
-    """名前だけ Pi の、入口が index_js のパッケージ（Pi の更新で SDK が変わった場合を作る）。"""
-    package = sandbox.cwd.parent / "pi-package"
-    (package / "dist").mkdir(parents=True)
-    manifest = {
-        "name": "@earendil-works/pi-coding-agent",
-        "type": "module",
-        "exports": {".": {"import": "./dist/index.js"}},
-    }
-    (package / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
-    (package / "dist/index.js").write_text(index_js, encoding="utf-8")
+    """SDK のうち index_js の export だけを差し替えた Pi のパッケージ（Pi の更新で SDK が変わった場合を作る）。
+
+    ほかの export は実物の SDK のまま（pi-superagents の探索は実物で通り、差し替えた部分で止まる）。
+    """
+    package = write_pi_sdk_package(sandbox.cwd.parent / "pi-package", overrides=index_js)
+    (package / "dist").mkdir()
     cli = package / "dist/cli.js"
     cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     cli.chmod(0o755)
@@ -242,6 +244,32 @@ def test_tier_without_credentials_stops_before_pi(sandbox: Sandbox) -> None:
     assert result.returncode != 0, result.stderr
     assert _recorded(sandbox) is None
     assert not result.stdout
+
+
+# Break caught: launching when a tier missing from the deployed config is filled in by pi-superagents
+# from its bundled defaults and child Pi cannot use that model, so that the child silently switches to
+# another provider (#764). The launch with the variable is the control that the deployed tier overrides
+# the bundled one of the same name and that the stop comes from the filled-in tier.
+def test_tiers_filled_in_from_bundled_defaults_are_checked(sandbox: Sandbox) -> None:
+    provider, model_id, variable = _env_key_provider()
+    deployed = _write_synthetic_provider(sandbox.agent_dir, "tier-test-model")
+    _write_auth(sandbox.agent_dir, {deployed: {"type": "api_key", "key": "synthetic-secret-key"}})
+    install_pi_superagents(
+        sandbox.agent_dir,
+        model_tiers={
+            # 使えない ID。配置済みの cheap が置き換えるので確かめない。
+            "cheap": {"model": f"{provider}/{model_id[:-1]}", "thinking": "high"},
+            # 変数が無いと資格情報が無い。配置済みの設定に無いので、pi-superagents がこれで補う。
+            "balanced": {"model": f"{provider}/{model_id}", "thinking": "high"},
+        },
+    )
+    _write_tiers(sandbox, PROBE, {"cheap": {"model": f"{deployed}/tier-test-model", "thinking": "high"}})
+    launched = _run_helper(sandbox, PROBE, env=_env(sandbox, **{variable: "synthetic-secret-variable"}))
+    assert launched.returncode == 0, launched.stderr
+    sandbox.log.unlink()
+    result = _run_helper(sandbox, PROBE)
+    assert result.returncode != 0, result.stderr
+    assert _recorded(sandbox) is None
 
 
 # Break caught: launching when the thinking (the model's suffix or the thinking field) is not
@@ -271,7 +299,8 @@ def test_partial_model_id_stops_although_pi_would_fuzzy_match(sandbox: Sandbox) 
 
 
 # Break caught: executing a stored !command key, treating a $VAR key with an empty
-# variable as a credential, writing locks or catalogs, or printing a secret.
+# variable as a credential, writing locks or catalogs, running npm to look up a package (it writes
+# ~/.npm/_logs), or printing a secret.
 @pytest.mark.parametrize("key", ["!touch {marker}", "$SYNTHETIC_TIER_KEY"], ids=["command", "unset-variable"])
 def test_stored_keys_are_judged_without_running_commands_or_writing_files(sandbox: Sandbox, key: str) -> None:
     provider, model_id, _ = _env_key_provider()
@@ -285,6 +314,10 @@ def test_stored_keys_are_judged_without_running_commands_or_writing_files(sandbo
     stored = {"type": "api_key", "key": key.replace("{marker}", shlex.quote(str(marker)))}
     _write_auth(sandbox.agent_dir, {provider: stored, "xai": OAUTH})
     (sandbox.agent_dir / "models-store.json").write_text("{}", encoding="utf-8")
+    # 導入していない npm の package。Pi は pi-superagents を探すとき、旧 global の配置を npm root -g で探す。
+    settings = sandbox.agent_dir / "settings.json"
+    packages = json.loads(settings.read_text(encoding="utf-8"))["packages"]
+    settings.write_text(json.dumps({"packages": [*packages, "npm:tier-test-missing-package"]}), encoding="utf-8")
     before = _tree(sandbox.home)
     result = _run_helper(sandbox, PROBE)
     assert (result.returncode == 0) is command, result.stderr
@@ -324,6 +357,7 @@ def test_check_reads_the_agent_dir_pi_uses(sandbox: Sandbox) -> None:
     # 指した先の models.json と auth.json にだけある provider と資格情報（既定の ~/.pi/agent には無い）。
     provider = _write_synthetic_provider(directory, "tier-test-model")
     auth = _write_auth(directory, {provider: {"type": "api_key", "key": "synthetic-secret-key"}})
+    install_pi_superagents(directory)
     _write_tiers(sandbox, PROBE, {"cheap": {"model": f"{provider}/tier-test-model", "thinking": "high"}})
     env = _env(sandbox, PI_CODING_AGENT_DIR="~/custom agent")
     launched = _run_helper(sandbox, PROBE, env=env)
@@ -356,9 +390,10 @@ def test_vertex_launchers_judge_tiers_with_the_overlay(sandbox: Sandbox) -> None
 
 # Break caught: launching when the check cannot use the stores it passes (a Pi update renames
 # ModelRuntime.create's credentials option, so that Pi silently reads the default auth.json, which
-# for Vertex launchers is the real file rather than the overlay), or printing parser messages that
-# quote auth.json.
-@pytest.mark.parametrize("case", ["sdk-ignores-credentials", "auth-json"])
+# for Vertex launchers is the real file rather than the overlay), when it cannot find the bundled
+# defaults that pi-superagents fills missing tiers from and treats them as having no tiers (#764), or
+# printing parser messages that quote auth.json.
+@pytest.mark.parametrize("case", ["sdk-ignores-credentials", "no-superagents", "auth-json"])
 def test_unverifiable_environment_stops_before_pi(sandbox: Sandbox, case: str) -> None:
     provider, model_id, variable = _env_key_provider()
     _write_tiers(sandbox, PROBE, {"cheap": {"model": f"{provider}/{model_id}", "thinking": "high"}})
@@ -381,6 +416,8 @@ def test_unverifiable_environment_stops_before_pi(sandbox: Sandbox, case: str) -
             "    getError() { return undefined; }\n"
             "}\n",
         )
+    elif case == "no-superagents":
+        shutil.rmtree(sandbox.agent_dir / "npm")
     else:
         (sandbox.agent_dir / "auth.json").write_text("synthetic-secret", encoding="utf-8")
     result = _run_helper(sandbox, PROBE, env=_env(sandbox, **{variable: "synthetic-secret-variable"}))

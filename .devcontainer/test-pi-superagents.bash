@@ -48,10 +48,31 @@ printf '%s\0' "$@"
 PI_EOF
     chmod +x "${pkg}/cli"
     ln -s "${pkg}/cli" "${bin}/pi"
+    # CLI は fake で、起動前の tier の確認が読む SDK は実物を再 export する。
+    printf '%s\n' '{"name":"@earendil-works/pi-coding-agent","type":"module","main":"sdk.mjs"}' > "${pkg}/package.json"
+    node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const [real, out] = process.argv.slice(1);
+const manifest = JSON.parse(fs.readFileSync(path.join(real, "package.json"), "utf8"));
+const exported = manifest.exports?.["."];
+const entry = (typeof exported === "string" ? exported : exported?.import) ?? manifest.main;
+fs.writeFileSync(path.join(out, "sdk.mjs"), `export * from ${JSON.stringify(pathToFileURL(path.join(real, entry)).href)};\n`);
+' "$real_pkg" "$pkg"
+    # 確認は親 Pi が読み込む pi-superagents の同梱の tier も確かめる（#764）。pi install と同じ配置に、
+    # 同梱の tier が空のものを置く。
+    local superagents="${agent}/npm/node_modules/@teelicht/pi-superagents"
+    mkdir -p "$superagents"
+    printf '%s\n' '{"packages":["npm:@teelicht/pi-superagents"]}' > "${agent}/settings.json"
+    printf '%s\n' '{"name":"@teelicht/pi-superagents","version":"1.0.0","type":"module","pi":{"extensions":["./index.ts"]}}' \
+        > "${superagents}/package.json"
+    printf 'export default function () {}\n' > "${superagents}/index.ts"
+    printf '%s\n' '{"superagents":{"modelTiers":{}}}' > "${superagents}/default-config.json"
     printf '{"shared":"must not be used"}\n' > "${home}/.pi/agent/extensions/subagent/config.json"
     for launcher in "${LAUNCHERS[@]}"; do
         mkdir -p "${home}/.pi/agent/extensions/subagent.d/${launcher}"
-        # tier を空にし、起動前の tier の確認が Pi の SDK を読まずに通るようにする。
+        # tier を空にし（同梱の tier も空）、起動前の tier の確認（#758・#764）で確かめる tier を無くす。
         printf '{"superagents":{"modelTiers":{}},"launcher":"%s"}\n' "$launcher" \
             > "${home}/.pi/agent/extensions/subagent.d/${launcher}/config.json"
     done
