@@ -37,6 +37,20 @@ def test_which_routes_project_worktree_under_the_workspace_by_origin(
     assert (payload["kind"], payload["name"]) == ("project", "maatlog")
 
 
+def test_which_rejects_unregistered_github_origin(
+    workspace: Workspace, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    other = tmp_path / "unregistered"
+    _git(tmp_path, "init", "-q", str(other))
+    _git(other, "remote", "add", "origin", "https://github.com/unregistered-owner/unregistered-repo.git")
+
+    code = main(["--registry", str(workspace.registry), "which", str(other)])
+    captured = capsys.readouterr()
+
+    assert code != 0
+    assert not captured.out.strip()
+
+
 def test_which_does_not_print_token_of_unrecognized_origin(
     workspace: Workspace, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
