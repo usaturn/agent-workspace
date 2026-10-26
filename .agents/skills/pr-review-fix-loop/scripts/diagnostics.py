@@ -218,42 +218,75 @@ def _latest_assistant(event: dict[str, object]) -> dict[str, object] | None:
     return latest
 
 
-def diagnostic_text(stdout: str | None, stderr: str | None) -> tuple[str, bool]:
-    """原因の分類に使う文と、stdout に試行を終わらせた失敗の報告があったか。
+def _event_error_text(event: dict[str, object], *, runtime: str | None) -> str:
+    """確認できる CLI エラーフィールドだけを取る。result/content は失敗イベントでもモデル本文。"""
+    kind = event.get("type")
+    if kind != "error" and not (runtime == "codex" and kind == "turn.failed"):
+        return ""
+    error = event.get("error")
+    if isinstance(error, dict):
+        message = cast(dict[str, object], error).get("message")
+    else:
+        message = event.get("message")
+    return message if isinstance(message, str) else ""
 
-    文は stderr の全体と、stdout の失敗のイベント・診断の行と、stream の中で最後に現れた assistant のメッセージが失敗で
-    終わっていれば（pi の ``stopReason`` が ``error``）その ``errorMessage``。pi は提供元の失敗をこの形にだけ書き、
-    終了コード 0 で終わる。最後のメッセージは agent_end の履歴の行（1 MiB を超えうる）の前の message_end にもある。
-    担当が自動の再試行で回復した一時的な失敗（再試行の通知と、再試行の前の失敗）は使わず、再試行を使い切った・
-    取り消した通知（``success`` が false）だけを、その ``finalError`` で数える。モデルの本文・ツールの出力・プロンプト
-    は、レビュー対象のコードや PR の本文として認証・接続などの語を含みうるので使わない（各 adapter が状態の分類に、
-    回復した失敗とモデルの本文を使わないのと同じ。#789）。
+
+_RETRY_LINE = re.compile(r"\bretr(?:y|ying|ied|ies)\b", re.IGNORECASE)
+
+
+def diagnostic_text(
+    stdout: str | None, stderr: str | None, *, runtime: str | None, successful: bool
+) -> tuple[str, bool]:
+    """終端の失敗だけを返す。本文や回復前の失敗と区別できないものは原因にしない。
+
+    成功した試行に失敗原因は付けない。失敗イベントは最後のものだけを使い、retry 開始・成功や
+    最後の正常な assistant/result で過去の失敗を捨てる。pi は最後の errorMessage、再試行終了は
+    finalError、ほかは runtime の確認できるエラーフィールドだけを読む。
+    構造化された終端失敗があれば stderr と混ぜない。stderr に retry の記録がある場合も、
+    回復前後の行を確実に分離できないため照合せず unknown にする。
     """
-    reported: list[str] = []
-    final: str | None = None
+    if successful:
+        return "", False
+    terminal: str | None = None
+    uncertain = False
     for line in (stdout or "").split("\n"):
         try:
             event: object = json.loads(line)
         except ValueError, RecursionError:
-            if _DIAGNOSTIC_LINE.match(line):
-                reported.append(line)
+            if _RETRY_LINE.search(line):
+                terminal = None
+                uncertain = True
+            elif _DIAGNOSTIC_LINE.match(line):
+                terminal = line
             continue
         if not isinstance(event, dict):
             continue
         mapping = cast(dict[str, object], event)
         if _retry_notice(mapping):
+            terminal = None
+            uncertain = True
             if mapping.get("success") is False:
                 error = mapping.get("finalError")
-                reported.append(error if isinstance(error, str) else "")
-        elif _failure_event(mapping):
-            reported.append(line)
-        elif (message := _latest_assistant(mapping)) is not None:
+                terminal = error if isinstance(error, str) else ""
+        elif runtime == "pi" and (message := _latest_assistant(mapping)) is not None:
             error = message.get("errorMessage")
-            failed = message.get("stopReason") == "error"
-            final = (error if isinstance(error, str) else "") if failed else None
-    if final is not None:
-        reported.append(final)
-    return "\n".join([stderr, *reported] if stderr else reported), bool(reported)
+            reason = message.get("stopReason")
+            terminal = (error if isinstance(error, str) else "") if reason == "error" else None
+            uncertain |= reason is None
+        elif _failure_event(mapping):
+            terminal = _event_error_text(mapping, runtime=runtime)
+        elif (
+            mapping.get("type") == "result"
+            and runtime in {"claude-code", "cursor"}
+            and mapping.get("subtype") == "success"
+        ) or (runtime == "codex" and mapping.get("type") == "turn.completed"):
+            terminal = None
+    if terminal is not None:
+        return terminal, True
+    # stderr は stdout と時系列を対応付けられない。retry を含めば全文を未確定として扱う。
+    if uncertain or _RETRY_LINE.search(stderr or ""):
+        return "", True
+    return stderr or "", False
 
 
 def classify_cause(text: str, attempt: Attempt, *, reported: bool, observed: bool) -> Cause:
@@ -303,7 +336,7 @@ def diagnose_attempt(attempt: Attempt, output_dir: Path, *, runtime: str | None)
     # 両ログを丸ごと読めたときだけ、失敗の報告の有無を観測したとみなす。
     # partial のログは、切れた行に試行を終わらせた失敗が隠れうる。
     observed = "stdout" not in unavailable and "stderr" not in unavailable
-    text, reported = diagnostic_text(stdout, stderr)
+    text, reported = diagnostic_text(stdout, stderr, runtime=runtime, successful=attempt.state == "success")
     return AttemptDiagnostic(
         agent_id=attempt.agent_id,
         state=attempt.state,

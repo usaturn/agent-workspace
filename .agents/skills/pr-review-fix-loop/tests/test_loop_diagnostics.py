@@ -260,6 +260,7 @@ def test_model_prose_stdout_is_not_read_even_when_it_looks_like_a_failure(
 def test_recovered_retry_and_model_content_do_not_hide_the_terminal_failure(loop: Any, tmp_path: Path) -> None:
     # retry の認証失敗とモデル本文を拾う変更なら、最後の接続失敗を誤分類する。
     events = [
+        {"type": "error", "message": "HTTP 401 Unauthorized"},
         {"type": "system", "subtype": "api_retry", "error": {"status": 401, "message": "Unauthorized"}},
         {"type": "message_end", "message": {"role": "assistant", "stopReason": "error", "errorMessage": "rate limit"}},
         {"type": "auto_retry_start", "error": "rate limit"},
@@ -276,11 +277,26 @@ def test_recovered_retry_and_model_content_do_not_hide_the_terminal_failure(loop
         {"type": "auto_retry_end", "success": False, "finalError": "connection refused"},
     ]
     output = tmp_path / "batch"
-    attempt = failed_attempt(output, stdout="\n".join(json.dumps(event) for event in events), exit_code=0)
+    attempt = failed_attempt(
+        output,
+        stdout="\n".join(json.dumps(event) for event in events),
+        stderr="Retrying after HTTP 401 Unauthorized\n",
+        exit_code=0,
+    )
     diagnostic = loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi")
     assert diagnostic.cause == "connection"
     assert diagnostic.reported_state is None
     assert diagnostic.unavailable["reported_state"] == "not_observed"
+    # 成功した fallback attempt の一時的な失敗も、成功の原因にはしない。
+    recovered = failed_attempt(
+        tmp_path / "recovered",
+        stdout="\n".join(json.dumps(event) for event in events[:-1]),
+        stderr="Retrying after HTTP 401 Unauthorized\n",
+        exit_code=0,
+        state="success",
+        reported_state="success",
+    )
+    assert loop.diagnostics.diagnose_attempt(recovered, tmp_path / "recovered", runtime="pi").cause == "unknown"
 
 
 def test_extraction_is_inferred_only_without_reported_or_unobserved_failures(loop: Any, tmp_path: Path) -> None:
@@ -305,3 +321,17 @@ def test_truncated_model_line_is_not_treated_as_a_cli_diagnostic(
     monkeypatch.setattr(loop.diagnostics, "DIAGNOSTIC_READ_BYTES", len(suffix.encode()))
     diagnostic = loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi")
     assert diagnostic.cause == "unknown" and diagnostic.unavailable["stdout"] == "partial"
+
+
+def test_failed_result_does_not_classify_the_review_body(loop: Any, tmp_path: Path) -> None:
+    # is_error の結果でも result はモデル本文。イベント丸ごとの照合なら認証失敗に誤分類する。
+    output = tmp_path / "batch"
+    event = {
+        "type": "result",
+        "subtype": "success",
+        "is_error": True,
+        "result": "Review: the sample code handles HTTP 401 Unauthorized and rate limits.",
+    }
+    attempt = failed_attempt(output, stdout=json.dumps(event) + "\n", exit_code=0)
+    diagnostic = loop.diagnostics.diagnose_attempt(attempt, output, runtime="cursor")
+    assert diagnostic.cause == "unknown"

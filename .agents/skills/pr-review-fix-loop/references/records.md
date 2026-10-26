@@ -106,7 +106,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 
 各ログは、停止確認済みで `sensitive_paths`（配下も含む）の外にあり、同じ batch の出力内にある通常ファイルだけを読む。パスの途中にも symlink を許さず、FIFO などの特殊ファイル・出力外・別 run のログは読まない。読み取りは末尾 64 MiB までとし、切れた最初の行は本文の断片と区別できないので分類に使わない。
 
-分類には stderr と、stdout の終端失敗のイベント・CLI の診断行を使う。stdout を読むのは JSON event stream の `claude-code`・`codex`・`cursor`・`pi` だけで、Devin・grok-build・runtime 未確認の stdout はモデル本文と区別できないため読まない。モデル本文・ツールの出力・プロンプトは分類に使わない。pi は最後の assistant メッセージの `stopReason` が `error` のときだけ、その `errorMessage` を使う（大きな `agent_end.messages` の履歴も対象）。再試行の通知は原因にせず、回復済みの pi の失敗メッセージも使わない。再試行を使い切った通知（`success: false`）は `finalError` で分類する。HTTP の状態コードは `HTTP`・`status`・`error code` などに続くときだけ数える。
+分類には、観測できた終端失敗だけを使う。成功した試行に失敗原因は付けない。stdout の失敗イベントは最後のものを使い、再試行の開始・成功や正常な最終応答で過去の失敗を捨てる。JSON 行全体や `result`・`content` は照合せず、`error` イベントの `message` / `error.message`、codex の `turn.failed.error.message`、pi の `errorMessage`・再試行終了の `finalError` など、本文と区別できるフィールドだけを使う。失敗の報告があってもエラーの文を区別できなければ `unknown` とする。構造化された終端失敗があるときは stderr と混ぜない。stderr は終端の構造化エラーや再試行の記録が無いときだけ使い、再試行前後を分離できない場合は推測しない。stdout を読むのは JSON event stream の `claude-code`・`codex`・`cursor`・`pi` だけで、Devin・grok-build・runtime 未確認の stdout はモデル本文と区別できないため読まない。モデル本文・ツールの出力・プロンプトは分類に使わない。pi は最後の assistant メッセージの `stopReason` が `error` のときだけ、その `errorMessage` を使う（大きな `agent_end.messages` の履歴も対象）。再試行の通知は原因にせず、回復済みの pi の失敗メッセージも使わない。再試行を使い切った通知（`success: false`）は `finalError` で分類する。HTTP の状態コードは `HTTP`・`status`・`error code` などに続くときだけ数える。
 
 既知のパターンを次の順で照合し、最初の分類を採る。照合した文字列は保存しない。
 
