@@ -116,12 +116,15 @@ nested_invocation / invalid_config。原文・値・Git 診断は返さない。
   シェルは使用しない。env は明示的な追加だけ。
   入れ子防止の AGENT_RUNNER_DEPTH=1 と Git routing の除外は runner が強制する。
 
-``AdapterOutcome(receipt=None, identity=Identity(), state=None)``
+``AdapterOutcome(receipt=None, identity=Identity(), state=None, reported_state=None)``
   collect は CLI イベント・終了情報を解釈し、receipt と実測の identity を返す。
   receipt ファイルを使わず、CLI 出力から抽出した Receipt を返すことも可能。
   状態だけの success は受け入れない。
   認証・承認待ちを state として返せるため、receipt が無い失敗も分類できる。
   receipt ファイルがある場合は、その内容も runner が独立に検証する。
+  reported_state は、adapter 自身の後段の検査で state を置き換えた場合の元の観測値。
+  State または null（既定）で、State 以外の値は無視する。
+  参考記録に限り、runner の state 判定や fallback の判断には使わない。
 
 ``Identity``
   model / provider / effort / session_id / cli_version は実測値または null。
@@ -182,11 +185,18 @@ Result
   attempts には明示 fallback を含む実際の起動順が残る。
 
 Attempt
-  agent_id / state / identity / exit_code / elapsed_seconds / stop_confirmed /
+  agent_id / state / reported_state / identity / exit_code / elapsed_seconds / stop_confirmed /
   work_dir / stdout_path / stderr_path / request_path / sensitive_paths / payload。
   sensitive_paths は、停止未確認または安全な redact ができず、秘密が残る可能性のある
   receipt やランタイムの既知保持物（Devin の ``export.json`` など）のパス。
   プロセス作成前の unsupported などでは path が null の場合がある。
+  reported_state は、adapter の後段の検査や runner の終了コード・期限などの検査で
+  state が置き換わる前の観測値（State または null、既定は null）。有効な adapter.reported_state、
+  無ければ adapter の success 以外の state、無ければ receipt.status、無ければ adapter.state
+  （null または success）の順に採る。起動前の失敗、停止未確認や Devin の export を redact できず
+  収集しない場合、収集が例外で中断した場合、adapter が許されない state を返した場合は null。
+  receipt のモデル検証後に、識別情報の照合や payload の形・payload_check で却下されても観測値は残る。
+  参考記録に限り、state 判定や fallback の判断には使わない。
 
 Attempt / Result の state は success / self / unsupported / launch_failed /
 awaiting_authentication / awaiting_approval / response_failed / missing_result /
