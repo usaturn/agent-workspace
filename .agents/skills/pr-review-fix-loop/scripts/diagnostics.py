@@ -146,6 +146,7 @@ def read_log_tail(path: Path | None, attempt: Attempt, output_dir: Path) -> tupl
 
     停止を確認できない試行（生きた書き手が差し替えうる）、``sensitive_paths``、このレビューの runner の出力の外、
     symlink・特殊ファイルは読まない。上限を超えたら末尾だけを読み、理由に ``partial`` を返す。
+    末尾の読み始めが行の途中なら、切れた最初の行を捨てる。
     """
     if path is None:
         return None, "not_recorded"
@@ -179,10 +180,13 @@ def read_log_tail(path: Path | None, attempt: Attempt, output_dir: Path) -> tupl
             if not stat.S_ISREG(size.st_mode):
                 return None, "not_regular_file"
             partial = size.st_size > DIAGNOSTIC_READ_BYTES
+            boundary = b"\n"
             if partial:
-                stream.seek(size.st_size - DIAGNOSTIC_READ_BYTES)
+                # 読み始めの直前の 1 バイトで、末尾が行境界から始まるかを確かめる（分類には使わない）。
+                stream.seek(size.st_size - DIAGNOSTIC_READ_BYTES - 1)
+                boundary = stream.read(1)
             data = stream.read(DIAGNOSTIC_READ_BYTES)
-            if partial:
+            if boundary != b"\n":
                 # 行の途中から始まる断片はモデル本文かもしれないので診断の行として扱わない。
                 data = data.partition(b"\n")[2]
     except OSError:
@@ -242,8 +246,9 @@ def diagnostic_text(
     成功した試行に失敗原因は付けない。失敗イベントは最後のものだけを使い、retry 開始・成功や
     最後の正常な assistant/result で過去の失敗を捨てる。pi は最後の errorMessage、再試行終了は
     finalError、ほかは runtime の確認できるエラーフィールドだけを読む。
-    構造化された終端失敗があれば stderr と混ぜない。stderr に retry の記録がある場合も、
-    回復前後の行を確実に分離できないため照合せず unknown にする。
+    構造化された終端失敗があれば stderr と混ぜない。stderr に retry の記録がある場合や、正常な応答が
+    過去の失敗を捨てた場合も、回復前後の行を確実に分離できないため照合せず unknown にする。
+    過去の失敗が無い正常な応答だけでは stderr を捨てない。
     """
     if successful:
         return "", False
@@ -269,11 +274,13 @@ def diagnostic_text(
                 error = mapping.get("finalError")
                 terminal = error if isinstance(error, str) else ""
         elif runtime == "pi" and (message := _latest_assistant(mapping)) is not None:
-            error = message.get("errorMessage")
-            reason = message.get("stopReason")
-            terminal = (error if isinstance(error, str) else "") if reason == "error" else None
-            # 正常応答で過去の失敗を捨てた後も、古い stderr を再利用しない。
-            uncertain |= reason != "error"
+            if message.get("stopReason") == "error":
+                error = message.get("errorMessage")
+                terminal = error if isinstance(error, str) else ""
+            else:
+                # 正常応答で過去の失敗を捨てた後は、古い stderr を再利用しない。
+                uncertain |= terminal is not None
+                terminal = None
         elif _failure_event(mapping):
             terminal = _event_error_text(mapping, runtime=runtime)
         elif (
@@ -281,8 +288,8 @@ def diagnostic_text(
             and runtime in {"claude-code", "cursor"}
             and mapping.get("subtype") == "success"
         ) or (runtime == "codex" and mapping.get("type") == "turn.completed"):
+            uncertain |= terminal is not None
             terminal = None
-            uncertain = True
     if terminal is not None:
         return terminal, True
     # stderr は stdout と時系列を対応付けられない。回復後や retry を含む場合は未確定として扱う。

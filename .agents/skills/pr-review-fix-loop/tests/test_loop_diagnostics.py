@@ -300,8 +300,10 @@ def test_recovered_retry_and_model_content_do_not_hide_the_terminal_failure(loop
 
 
 def test_extraction_is_inferred_only_without_reported_or_unobserved_failures(loop: Any, tmp_path: Path) -> None:
+    # 正常な応答は失敗の報告ではないので、取り出しの失敗の推測を妨げない。
     output = tmp_path / "batch"
-    attempt = failed_attempt(output, exit_code=0)
+    normal = {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop"}}
+    attempt = failed_attempt(output, stdout=json.dumps(normal) + "\n", exit_code=0)
     assert loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi").cause == "response_extraction"
     assert attempt.stdout_path is not None
     attempt.stdout_path.write_text('{"type":"error","message":"unrecognized terminal failure"}\n')
@@ -311,9 +313,7 @@ def test_extraction_is_inferred_only_without_reported_or_unobserved_failures(loo
     assert diagnostic.cause == "unknown" and "stdout" in diagnostic.unavailable
 
 
-def test_truncated_model_line_is_not_treated_as_a_cli_diagnostic(
-    loop: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_tail_drops_only_a_truncated_first_line(loop: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # tail の先頭がモデル本文の途中でも、Error: から始まるだけで CLI の失敗にしない。
     suffix = 'Error: HTTP 401 Unauthorized"}\n'
     output = tmp_path / "batch"
@@ -321,6 +321,13 @@ def test_truncated_model_line_is_not_treated_as_a_cli_diagnostic(
     monkeypatch.setattr(loop.diagnostics, "DIAGNOSTIC_READ_BYTES", len(suffix.encode()))
     diagnostic = loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi")
     assert diagnostic.cause == "unknown" and diagnostic.unavailable["stdout"] == "partial"
+    # 行境界から始まる tail の最初の行は完全な行なので、唯一の終端失敗でも捨てない。
+    terminal = '{"type":"error","message":"HTTP 401 Unauthorized"}\n'
+    assert attempt.stdout_path is not None
+    attempt.stdout_path.write_text('{"type":"assistant","text":"' + "x" * 512 + '"}\n' + terminal)
+    monkeypatch.setattr(loop.diagnostics, "DIAGNOSTIC_READ_BYTES", len(terminal.encode()))
+    diagnostic = loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi")
+    assert diagnostic.cause == "authentication" and diagnostic.unavailable["stdout"] == "partial"
 
 
 def test_failed_result_does_not_classify_the_review_body(loop: Any, tmp_path: Path) -> None:
@@ -351,3 +358,21 @@ def test_completed_response_does_not_reuse_unordered_stderr(loop: Any, tmp_path:
         exit_code=1,
     )
     assert loop.diagnostics.diagnose_attempt(attempt, output, runtime="codex").cause == "unknown"
+
+
+def test_normal_pi_response_keeps_stderr_unless_it_discarded_a_failure(loop: Any, tmp_path: Path) -> None:
+    # 正常応答だけで stderr を捨てると CLI の例外を落とし、消した失敗を stderr から復活させると
+    # 回復済みの失敗を原因にする。
+    output = tmp_path / "batch"
+    normal = {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop"}}
+    attempt = failed_attempt(
+        output,
+        stdout=json.dumps(normal) + "\n",
+        stderr='Traceback (most recent call last):\n  File "cli.py", line 3\nRuntimeError: boom\n',
+    )
+    assert loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi").cause == "runtime_error"
+    failure = {"type": "message_end", "message": {"role": "assistant", "stopReason": "error", "errorMessage": "x"}}
+    assert attempt.stdout_path is not None and attempt.stderr_path is not None
+    attempt.stdout_path.write_text("\n".join(json.dumps(event) for event in (failure, normal)) + "\n")
+    attempt.stderr_path.write_text("HTTP 401 Unauthorized\n")
+    assert loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi").cause == "unknown"
