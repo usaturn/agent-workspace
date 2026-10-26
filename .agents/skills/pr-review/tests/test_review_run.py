@@ -28,7 +28,8 @@ def git(root: Path, *args: str) -> str:
 
 
 @pytest.fixture
-def prepared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+def prepared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> dict[str, Any]:
+    pr_number = getattr(request, "param", 7)
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     parent, source, remote, caller = (tmp_path / name for name in ("parent", "source", "remote.git", "caller"))
     for checkout in (parent, source):
@@ -45,7 +46,7 @@ def prepared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     git(source, "commit", "-m", "PR change")
     head = git(source, "rev-parse", "HEAD")
     subprocess.run(["git", "init", "--bare", str(remote)], check=True, capture_output=True)
-    git(source, "push", str(remote), "main", "feature", "feature:refs/pull/7/head")
+    git(source, "push", str(remote), "main", "feature", f"feature:refs/pull/{pr_number}/head")
     git(source, "remote", "add", "origin", f"https://github.com/{REPOSITORY}.git")
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
     monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{remote.as_uri()}.insteadOf")
@@ -53,7 +54,7 @@ def prepared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     target = review_run.workspace.load_review_target()
 
     def live_pr(repository: str, number: int, *, runner: Any = None) -> Any:
-        assert (repository, number) == (REPOSITORY, 7)
+        assert (repository, number) == (REPOSITORY, pr_number)
         return target.PullRequest(
             repository,
             number,
@@ -73,7 +74,7 @@ def prepared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(target, "default_parent_root", parent_root)
     caller.mkdir()
     monkeypatch.chdir(caller)
-    request = Request(
+    runner_request = Request(
         run_id="run-568",
         request_id="request-7",
         agent_id="fixture-reviewer",
@@ -84,13 +85,13 @@ def prepared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         result_shape="json",
     )
     request_path = tmp_path / "request.json"
-    request_path.write_text(request.model_dump_json(), encoding="utf-8")
+    request_path.write_text(runner_request.model_dump_json(), encoding="utf-8")
     comments = tmp_path / "comments.json"
     comments.write_text("[]", encoding="utf-8")
     argv = [
         "prepare",
         "--pr",
-        f"https://github.com/{REPOSITORY}/pull/7",
+        f"https://github.com/{REPOSITORY}/pull/{pr_number}",
         "--runtime",
         "claude-code",
         "--model-name",
@@ -567,6 +568,27 @@ def test_failed_retirement_keeps_edited_candidates(
         review_run.workspace.cleanup(failed_cleanup_args(result, operator_confirmed_stopped="停止を確認した"))
     assert findings.read_bytes() == before
     assert result["worktree"] in git(prepared["source"], "worktree", "list", "--porcelain")
+
+
+@pytest.mark.parametrize("prepared", [1], indirect=True)
+def test_failed_retirement_keeps_candidates_with_boolean_pr_number(
+    prepared: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Python's True == 1 must not let edited candidate metadata authorize deletion.
+    result = stopped_review(prepared, tmp_path, capsys)
+    findings = Path(result["findings_draft"])
+    document = json.loads(findings.read_text(encoding="utf-8"))
+    document["pr"]["number"] = True
+    findings.write_text(json.dumps(document), encoding="utf-8")
+    before = findings.read_bytes()
+    registrations = git(prepared["source"], "worktree", "list", "--porcelain")
+    refs = git(prepared["source"], "for-each-ref", "refs/pr-review/")
+    with pytest.raises(review_run.workspace.WorkspaceError):
+        review_run.workspace.cleanup(failed_cleanup_args(result))
+    assert findings.read_bytes() == before
+    assert Path(result["state_file"]).is_file()
+    assert git(prepared["source"], "worktree", "list", "--porcelain") == registrations
+    assert git(prepared["source"], "for-each-ref", "refs/pr-review/") == refs
 
 
 @pytest.mark.parametrize("artifact", ["draft", "previous", "unknown", "dirty", "symlink"])

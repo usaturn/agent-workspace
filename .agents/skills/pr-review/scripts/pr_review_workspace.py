@@ -1170,7 +1170,7 @@ def _validate_reapable_session(
         if not failed:
             _require_regular_file(expected_draft, "review draft")
         elif findings_draft.name in allowed_backup:
-            document = json.loads(findings_draft.read_text(encoding="utf-8"))
+            document = load_review_findings().validate_document(json.loads(findings_draft.read_text(encoding="utf-8")))
             if document != _unstarted_scaffold(state["run_context"]):
                 raise WorkspaceError("failed session candidates contain work beyond the unstarted scaffold")
         if state["previous_review"]:
