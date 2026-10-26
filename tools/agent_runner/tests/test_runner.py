@@ -66,11 +66,13 @@ class FakeAdapter:
         *,
         env: dict[str, str] | None = None,
         outcome_state: State | None = None,
+        reported_state: State | None = None,
         identity: Identity | None = None,
     ) -> None:
         self.options = options or {}
         self.env = env or {}
         self.outcome_state: State | None = outcome_state
+        self.reported_state: State | None = reported_state
         self.identity = identity or Identity()
 
     def prepare(self, context: AdapterContext) -> LaunchSpec:
@@ -91,7 +93,7 @@ class FakeAdapter:
         receipt = (
             Receipt.model_validate_json(context.receipt_path.read_bytes()) if context.receipt_path.exists() else None
         )
-        return AdapterOutcome(receipt, self.identity, self.outcome_state)
+        return AdapterOutcome(receipt, self.identity, self.outcome_state, self.reported_state)
 
 
 @contextlib.contextmanager
@@ -291,6 +293,31 @@ def test_only_explicit_fallback_is_tried_in_order(repository: Path) -> None:
     assert [attempt.agent_id for attempt in batch.results[0].attempts] == ["a", "b", "c"]
     alone = run_workflow(configuration(), "audit", "prompt", repository, adapter_loader=lambda _: fake)
     assert [attempt.agent_id for attempt in alone.results[0].attempts] == ["a"]
+
+
+def test_reported_state_survives_replacement_without_affecting_fallback(repository: Path) -> None:
+    # Losing either an adapter's earlier classification or the receipt state
+    # during exit handling must remain visible even when fallback succeeds.
+    config = configuration(fallback=["b", "c"])
+    config.agents["b"].runtime = config.agents["c"].runtime = "codex"
+    original = FakeAdapter(
+        {"a": {"exit": 7}}, outcome_state="response_failed", reported_state="awaiting_authentication"
+    )
+    batch = run_workflow(
+        config,
+        "audit",
+        "prompt",
+        repository,
+        adapter_loader=lambda runtime: original if runtime == "pi" else FakeAdapter({"b": {"exit": 7}}),
+    )
+    result = batch.results[0]
+    replaced_by_adapter, replaced_by_runner, recovered = result.attempts
+    assert replaced_by_adapter.state == "response_failed"
+    assert replaced_by_adapter.reported_state == "awaiting_authentication"
+    assert replaced_by_runner.state == "response_failed" and replaced_by_runner.exit_code == 7
+    assert replaced_by_runner.reported_state == "success"
+    assert recovered.state == "success" and recovered.reported_state == "success"
+    assert (batch.state, result.actual_agent) == ("success", "c")
 
 
 def _ok_flag(payload: object) -> bool:
