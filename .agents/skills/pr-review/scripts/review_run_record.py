@@ -276,7 +276,8 @@ def _retire_failed_sessions(
         if (
             document["status"] == "success"
             or runner is None
-            or runner["attempt"]["state"] in {"success", "self"}
+            or runner["attempt"]["state"] == "self"
+            or workspace.unrefuted_runner_success(document)
             or runner["attempt"]["stop_confirmed"] is not True
         ):
             continue

@@ -899,6 +899,22 @@ def test_after_run_retires_only_its_stopped_pristine_session(prepared: dict[str,
     assert Path(sibling["state_file"]).exists()
 
 
+def test_after_run_retires_a_review_that_recorded_its_own_failure(
+    prepared: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The runner calls fail's collected JSON a success; reading that as review success leaks the session.
+    result = review_run.prepare(prepared["args"])
+    argv = ["fail", "--state", result["state_file"], "--request", str(prepared["request_path"]), "--reason", "中断"]
+    assert review_run.main(argv) == 1
+    capsys.readouterr()
+    attached = after_run_attach(batch_result(tmp_path / "result.json", state="success"), prepared["parent"])
+    record = json.loads(Path(result["run_record"]).read_text())
+    assert record["status"] == "failed" and record["runner"]["attempt"]["state"] == "success"
+    assert not Path(result["state_file"]).parent.exists()
+    assert result["worktree"] not in git(prepared["source"], "worktree", "list", "--porcelain")
+    assert any(item["session_dir"] == str(Path(result["state_file"]).parent) for item in attached["retired"])
+
+
 def test_after_run_custom_root_keeps_partial_draft_without_failing_attachment(
     prepared: dict[str, Any], tmp_path: Path
 ) -> None:

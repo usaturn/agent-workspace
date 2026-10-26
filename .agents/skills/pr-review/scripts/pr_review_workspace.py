@@ -1061,9 +1061,19 @@ def _unstarted_scaffold(context: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def unrefuted_runner_success(document: Mapping[str, Any]) -> bool:
+    """runner の success を、run record に書いたレビューの失敗が打ち消していないか。
+
+    runner の success は応答を回収できたことだけを示す。fail や draft の無い complete が run record を failed に
+    していれば、外側が success でもレビューは失敗しており、停止確認の後に退役を判定する。
+    """
+    runner = document["runner"]
+    return runner is not None and runner["attempt"]["state"] == "success" and document["status"] != "failed"
+
+
 def _failed_stop_evidence(document: Mapping[str, Any], reason: str | None) -> dict[str, Any]:
     runner = document["runner"]
-    if document["status"] == "success" or (runner is not None and runner["attempt"]["state"] == "success"):
+    if document["status"] == "success" or unrefuted_runner_success(document):
         raise WorkspaceError("a successful run is not a failed retirement candidate")
     if reason is not None:
         return {"source": "operator", "reason": reason}
@@ -1071,7 +1081,8 @@ def _failed_stop_evidence(document: Mapping[str, Any], reason: str | None) -> di
         raise WorkspaceError("failed retirement needs parent-confirmed runner termination")
     attempt = runner["attempt"]
     findings = load_review_findings()
-    if attempt["state"] not in set(findings.RUNNER_STATES) - {"success", "self"}:
+    # success がここに来るのは、run record が failed の場合だけ
+    if attempt["state"] not in set(findings.RUNNER_STATES) - {"self"}:
         raise WorkspaceError("runner did not finish in a failed state")
     return {"source": "runner", "run_record_status": document["status"], **attempt}
 
