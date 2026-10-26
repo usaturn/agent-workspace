@@ -7,13 +7,17 @@
 
 from __future__ import annotations
 
+import argparse
 import copy
 import hashlib
 import importlib.util
 import json
+import re
 import secrets
 import stat
+import subprocess
 import sys
+import tempfile
 from collections import Counter
 from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
@@ -255,10 +259,56 @@ def _indexed_records(parent: Path) -> tuple[dict[tuple[str, ...], list[tuple[Pat
     return index, skipped
 
 
-def attach_runner(result_path: Path, parent: Path) -> dict[str, Any]:
+def _retire_failed_sessions(
+    parent: Path,
+    matched: Mapping[Path, dict[str, Any]],
+    *,
+    temp_root: Path | None,
+    conflicts: list[str],
+) -> dict[str, list[dict[str, Any]]]:
+    """Find only canonical sessions of matched, stopped failures; the helper decides safety."""
+    retired: list[dict[str, Any]] = []
+    retained: list[dict[str, Any]] = []
+    root = Path(tempfile.gettempdir()) if temp_root is None else temp_root
+    root = root.absolute()
+    for path, document in matched.items():
+        runner = document["runner"]
+        if (
+            document["status"] == "success"
+            or runner is None
+            or runner["attempt"]["state"] in {"success", "self"}
+            or runner["attempt"]["stop_confirmed"] is not True
+        ):
+            continue
+        target: dict[str, Any] = {"run_record": str(path)}
+        try:
+            suffix = path.stem.rsplit("-", 1)[-1]
+            if re.fullmatch(r"[a-z0-9_]{8}", suffix) is None:
+                raise workspace.WorkspaceError("run record has no canonical session suffix")
+            session = root / f"pr-review-{document['pr']['number']}-{suffix}"
+            state_path = session / "session.json"
+            target.update(session_dir=str(session), state_file=str(state_path))
+            if conflicts:
+                raise workspace.WorkspaceError("runner attachment conflicted; no sessions were retired")
+            if not stat.S_ISREG(state_path.lstat().st_mode) or any(part.is_symlink() for part in state_path.parents):
+                raise workspace.WorkspaceError("session state must be a regular file without symlink traversal")
+            state: dict[str, Any] = json.loads(state_path.read_text(encoding="utf-8"))
+            if state["run_context"]["run_record"] != path.relative_to(parent).as_posix() or state.get(
+                "parent_root", state.get("main_root")
+            ) != str(parent):
+                raise workspace.WorkspaceError("session does not point back to the attached run record and parent")
+            cleaned = workspace.cleanup(argparse.Namespace(state=str(state_path), strict_reap=True, allow_failed=True))
+            retired.append({**target, "reason": "stopped failed runner with no review work", "cleanup": cleaned})
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError) as error:
+            retained.append({**target, "reason": str(error)})
+    return {"retired": retired, "retained": retained}
+
+
+def attach_runner(result_path: Path, parent: Path, *, temp_root: Path | None = None) -> dict[str, Any]:
     """ランナーの result.json の各試行を実行記録と突き合わせ、runner 欄だけを書く（4.1 節）。
 
     同じ値なら書かない。違う値が既にあれば、どのファイルにも書かずに失敗を返す。
+    書き込みを終えてから、停止確認済みの失敗セッションだけ helper に退役を依頼する。
     """
     batch = BatchResult.model_validate_json(result_path.read_text(encoding="utf-8"))
     attached: list[str] = []
@@ -266,6 +316,7 @@ def attach_runner(result_path: Path, parent: Path) -> dict[str, Any]:
     conflicts: list[str] = []
     unmatched: list[dict[str, str]] = []
     planned: list[tuple[Path, dict[str, Any]]] = []
+    matched: dict[Path, dict[str, Any]] = {}
     with workspace.review_save_lock(parent):
         index, skipped = _indexed_records(parent)
         for result in batch.results:
@@ -276,6 +327,7 @@ def attach_runner(result_path: Path, parent: Path) -> dict[str, Any]:
                     unmatched.append({**dict(zip(BINDING_KEYS, key, strict=True)), "state": attempt.state})
                 block = runner_block(attempt)
                 for path, document in matches:
+                    matched[path] = {**document, "runner": block}
                     if document["runner"] == block:
                         unchanged.append(str(path))
                     elif document["runner"] is not None:
@@ -299,5 +351,6 @@ def attach_runner(result_path: Path, parent: Path) -> dict[str, Any]:
         "unmatched_count": len(unmatched),
         "skipped": skipped,
         "conflicts": conflicts,
+        **_retire_failed_sessions(parent, matched, temp_root=temp_root, conflicts=conflicts),
         "reason": "runner values differ from existing run records; nothing was written" if conflicts else None,
     }

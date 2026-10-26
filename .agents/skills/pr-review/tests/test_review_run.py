@@ -4,15 +4,18 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tools.agent_runner import hooks
 from tools.agent_runner.models import Attempt, BatchResult, Identity, Request, Result
 
 SCRIPT = Path(__file__).parents[1] / "scripts" / "review_run.py"
@@ -798,3 +801,188 @@ def test_failed_retirement_cli_reports_operator_reason_and_retained_targets(
     assert payload["retained_paths"]["worktree"] == result["worktree"]
     assert retained.read_text() == "work in progress"
     assert result["worktree"] in git(prepared["source"], "worktree", "list", "--porcelain")
+
+
+# --- 親の after_run による退役（Issue #798 Task 2） ---------------------------------------------------------
+
+
+def after_run_attach(source: Path, parent: Path, *, temp_root: Path | None = None) -> dict[str, Any]:
+    """Execute the real hook/CLI against the fixture's main checkout and temporary root."""
+    launcher = (
+        "import importlib.util, os, sys; from pathlib import Path; "
+        f"os.environ['TMPDIR'] = {str(source.parent / 'sessions')!r}; "
+        f"spec = importlib.util.spec_from_file_location('hook_review_run', {str(SCRIPT)!r}); "
+        "module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
+        f"module.workspace.load_review_target().default_parent_root = lambda: Path({str(parent)!r}); "
+        "raise SystemExit(module.main(sys.argv[1:]))"
+    )
+    command = [sys.executable, "-c", launcher, "attach-runner", "--result", "{result}"]
+    if temp_root is not None:
+        command.extend(["--temp-root", str(temp_root)])
+    reports = hooks.run_after_run([command], result_path=source, cwd=parent, cancel=threading.Event())
+    assert reports[0]["state"] == "success", Path(str(reports[0]["stderr_path"])).read_text()
+    return json.loads(Path(str(reports[0]["stdout_path"])).read_text())
+
+
+def test_after_run_retires_only_its_stopped_pristine_session(prepared: dict[str, Any], tmp_path: Path) -> None:
+    # Omitting retirement leaks the worktree; scanning worker payload paths would delete the sibling.
+    result = review_run.prepare(prepared["args"])
+    request = json.loads(prepared["request_path"].read_text())
+    request["request_id"] = "not-this-attempt"
+    prepared["request_path"].write_text(json.dumps(request), encoding="utf-8")
+    sibling = review_run.prepare(prepared["args"])
+    source = batch_result(tmp_path / "result.json", state="awaiting_authentication")
+    payload = json.loads(source.read_text())
+    payload["results"][0]["attempts"][0]["payload"] = {
+        "state_file": sibling["state_file"],
+        "session_dir": str(Path(sibling["state_file"]).parent),
+    }
+    source.write_text(json.dumps(payload), encoding="utf-8")
+    attached = after_run_attach(source, prepared["parent"])
+    assert not Path(result["state_file"]).parent.exists()
+    assert Path(sibling["state_file"]).exists()
+    assert sibling["worktree"] in git(prepared["source"], "worktree", "list", "--porcelain")
+    record = json.loads(Path(result["run_record"]).read_text())
+    assert record["runner"]["attempt"]["stop_confirmed"] is True
+    assert record["status"] == "started" and record["outputs"] is None
+    assert any(item["session_dir"] == str(Path(result["state_file"]).parent) for item in attached["retired"])
+    assert not (prepared["parent"] / result["destination"]).exists()
+    # A repeated hook keeps the diagnostics and cannot reclaim another session.
+    before = Path(result["run_record"]).read_bytes()
+    after_run_attach(source, prepared["parent"])
+    assert Path(result["run_record"]).read_bytes() == before
+    assert Path(sibling["state_file"]).exists()
+
+
+def test_after_run_custom_root_keeps_partial_draft_without_failing_attachment(
+    prepared: dict[str, Any], tmp_path: Path
+) -> None:
+    # Ignoring the CLI root leaks the pristine session; treating helper refusal as success loses the draft.
+    prepared["args"].temp_root = str(tmp_path / "custom-root")
+    pristine = review_run.prepare(prepared["args"])
+    partial = review_run.prepare(prepared["args"])
+    draft = Path(partial["draft"])
+    draft.write_text("調査中の所見\nまだ未完了", encoding="utf-8")
+    before = draft.read_bytes()
+    source = batch_result(tmp_path / "result.json", state="awaiting_authentication")
+    attached = after_run_attach(source, prepared["parent"], temp_root=Path(prepared["args"].temp_root))
+    assert attached["status"] == "success" and len(attached["attached"]) == 2
+    assert not Path(pristine["state_file"]).parent.exists()
+    assert draft.read_bytes() == before and Path(partial["state_file"]).exists()
+    assert partial["worktree"] in git(prepared["source"], "worktree", "list", "--porcelain")
+    assert any(item["session_dir"] == str(draft.parent.parent) and item["reason"] for item in attached["retained"])
+    assert json.loads(Path(partial["run_record"]).read_text())["runner"]["attempt"]["stop_confirmed"] is True
+
+
+def test_attach_runner_conflict_inhibits_all_retirement(prepared: dict[str, Any], tmp_path: Path) -> None:
+    # A stored failed runner is not proof that this conflicting attachment was accepted.
+    first = review_run.prepare(prepared["args"])
+    second = review_run.prepare(prepared["args"])
+    original = batch_result(tmp_path / "first.json", state="timed_out", effort=None)
+    # An explicit non-session root attaches diagnostics without retiring either fixture session.
+    review_run.record.attach_runner(original, prepared["parent"], temp_root=tmp_path / "no-sessions-here")
+    # Leave a planned write too: a conflict anywhere must prevent both writing and retiring it.
+    second_record = Path(second["run_record"])
+    document = json.loads(second_record.read_text())
+    document["runner"] = None
+    second_record.write_text(json.dumps(document), encoding="utf-8")
+    before = {path: path.read_bytes() for path in run_records(prepared["parent"])}
+    attached = review_run.record.attach_runner(
+        batch_result(tmp_path / "conflicting.json", state="timed_out", effort="high"),
+        prepared["parent"],
+        temp_root=Path(prepared["args"].temp_root),
+    )
+    assert attached["status"] == "failed" and attached["conflicts"]
+    assert attached["retired"] == [] and attached["retained"]
+    for result in (first, second):
+        assert Path(result["state_file"]).exists()
+        assert result["worktree"] in git(prepared["source"], "worktree", "list", "--porcelain")
+    assert {path: path.read_bytes() for path in before} == before
+
+
+def test_attach_runner_requires_session_to_point_back_to_attached_record(
+    prepared: dict[str, Any], tmp_path: Path
+) -> None:
+    # A different timestamp can share the suffix; helper validation alone accepts its own pinned record.
+    result = review_run.prepare(prepared["args"])
+    state_path = Path(result["state_file"])
+    state = json.loads(state_path.read_text())
+    original = Path(result["run_record"])
+    document = json.loads(original.read_text())
+    stamp = "2026-10-01T00:00:00Z"
+    renamed = original.with_name(stamp.replace("-", "").replace(":", "") + "-" + original.name.partition("-")[2])
+    # Move both prepare context and scaffold timing so the sibling record is otherwise valid.
+    document["timing"]["started_at"] = stamp
+    state["run_context"]["started_at"] = stamp
+    state["run_context"]["run_record"] = renamed.relative_to(prepared["parent"]).as_posix()
+    candidates = Path(result["findings_draft"])
+    scaffold = json.loads(candidates.read_text())
+    scaffold["timing"].update(started_at=stamp, finished_at=stamp)
+    # The other record has a stopped runner, but is not matched by this batch.
+    document["reviewer"]["provenance"]["request_id"] = "not-this-attempt"
+    state["run_context"]["binding"]["request_id"] = "not-this-attempt"
+    state["run_context"]["reviewer"]["provenance"]["request_id"] = "not-this-attempt"
+    state["run_context"]["immutable"]["reviewer"]["provenance"]["request_id"] = "not-this-attempt"
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    scaffold["reviewer"]["provenance"]["request_id"] = "not-this-attempt"
+    candidates.write_text(json.dumps(scaffold), encoding="utf-8")
+    source = batch_result(tmp_path / "result.json", state="timed_out")
+    attempt = BatchResult.model_validate_json(source.read_text()).results[0].attempts[0]
+    document["runner"] = review_run.record.runner_block(attempt)
+    renamed.write_text(json.dumps(document), encoding="utf-8")
+    # Prove the helper could retire this session using the unrelated evidence if reverse lookup were omitted.
+    assert review_run.workspace.check_reap_candidate(failed_cleanup_args(result))["retirement"] == "failed"
+    attached = review_run.record.attach_runner(
+        tmp_path / "result.json", prepared["parent"], temp_root=Path(prepared["args"].temp_root)
+    )
+    assert attached["status"] == "success" and attached["attached"] == [str(original)]
+    assert attached["retired"] == [] and attached["retained"][0]["reason"]
+    assert state_path.exists() and candidates.exists()
+    assert result["worktree"] in git(prepared["source"], "worktree", "list", "--porcelain")
+
+
+def test_attach_runner_does_not_use_saved_cleanup_for_a_successful_review(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Without the parent status guard, allow_failed's saved-review branch can reclaim a successful session.
+    result = review_run.prepare(prepared["args"])
+    mark_reviewed(result)
+
+    # Defer only complete's cleanup so the real successful artifacts/record remain alongside their session.
+    def defer_cleanup(_args: argparse.Namespace) -> dict[str, Any]:
+        return {}
+
+    with monkeypatch.context() as deferred:
+        deferred.setattr(review_run.workspace, "cleanup", defer_cleanup)
+        completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
+    assert completed["status"] == "success" and Path(result["state_file"]).exists()
+    before = {Path(completed[key]): Path(completed[key]).read_bytes() for key in ("review_file", "findings_file")}
+    attached = review_run.record.attach_runner(
+        batch_result(tmp_path / "result.json", state="timed_out"),
+        prepared["parent"],
+        temp_root=Path(prepared["args"].temp_root),
+    )
+    assert attached["status"] == "success" and attached["attached"]
+    assert attached["retired"] == attached["retained"] == []
+    assert Path(result["state_file"]).exists()
+    assert result["worktree"] in git(prepared["source"], "worktree", "list", "--porcelain")
+    assert {path: path.read_bytes() for path in before} == before
+
+
+def test_after_run_does_not_block_reading_a_special_session_state(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Reading a FIFO before the strict helper inspects the session would hang unattended after_run.
+    result = review_run.prepare(prepared["args"])
+    state_path = Path(result["state_file"])
+    state_path.rename(state_path.with_suffix(".backup"))
+    os.mkfifo(state_path)
+    monkeypatch.setattr(hooks, "AFTER_RUN_DEADLINE_SECONDS", 3.0)
+    attached = after_run_attach(
+        batch_result(tmp_path / "result.json", state="timed_out"),
+        prepared["parent"],
+        temp_root=Path(prepared["args"].temp_root),
+    )
+    assert attached["status"] == "success" and attached["attached"]
+    assert attached["retired"] == [] and attached["retained"][0]["reason"]
+    assert state_path.exists() and Path(result["findings_draft"]).exists()
