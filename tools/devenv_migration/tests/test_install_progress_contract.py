@@ -165,6 +165,32 @@ exit 0
 """
 
 
+def test_gitleaks_rejects_unverified_archive(tmp_path: Path) -> None:
+    # checksum ガードを外すと、偽の archive から未検証バイナリを導入・実行して成功してしまう。
+    # curl と tar だけを fake にし、checksum と導入は実物を通す。版・SHA はテストへ写さない。
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_executable(bin_dir / "curl", CURL)
+    _write_executable(bin_dir / "tar", TAR)
+    home = tmp_path / "isolated home"
+    home.mkdir()
+
+    result = subprocess.run(
+        [str(DEVCONTAINER_DIR / "install-gitleaks.bash")],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "HOME": str(home),
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        },
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode != 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert not (home / ".local/bin/gitleaks").exists()
+
+
 def _stub(tool: str) -> str:
     # インストーラが置く CLI にも失敗注入を付ける（例: `claude plugin install`）。
     return (

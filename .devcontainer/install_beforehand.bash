@@ -2,8 +2,6 @@
 
 set -u
 
-readonly GITLEAKS_VERSION="8.30.1"
-readonly GITLEAKS_ARCHIVE_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
 # Context7 CLI（find-docs スキルが使う）。2026-10-18 に npm の latest で確認した版。
 # 更新は .devcontainer/README.md の「Context7 CLI（ctx7）」の手順で確かめてから変える。
 readonly CTX7_CLI_VERSION="0.8.0"
@@ -137,19 +135,7 @@ ensure_user_writable_dir() {
 }
 
 install_pinned_gitleaks() {
-    echo "Installing Gitleaks ${GITLEAKS_VERSION}..."
-    gitleaks_tmp="$(mktemp -d)" || return 1
-    trap 'rm -rf "$gitleaks_tmp"' EXIT
-    archive="${gitleaks_tmp}/gitleaks.tar.gz"
-    curl -fL -o "$archive" \
-        "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" ||
-        return 1
-    printf '%s  %s\n' "$GITLEAKS_ARCHIVE_SHA256" "$archive" | sha256sum -c - || return 1
-    tar -xzf "$archive" -C "$gitleaks_tmp" gitleaks || return 1
-    mkdir -p "${HOME}/.local/bin" || return 1
-    install -m 0755 "${gitleaks_tmp}/gitleaks" "${HOME}/.local/bin/gitleaks" || return 1
-    export PATH="${HOME}/.local/bin:${PATH}"
-    gitleaks version || return 1
+    bash "${WORKSPACE_ROOT}/.devcontainer/install-gitleaks.bash" || return 1
 }
 
 # スクリプトはどの cwd から呼ばれても親 workspace root を正とする。
