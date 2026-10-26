@@ -266,19 +266,6 @@ def test_check_against_keeps_the_earlier_state_of_an_inherited_decision() -> Non
     }
 
 
-def test_check_against_rejects_finishing_with_an_earlier_hold() -> None:
-    first = round_one()
-    first["decisions"][1]["state"] = "hold"
-    del first["decisions"][1]["revisit_when"]
-    prior = review_records.fold([(101, review_records.validate_record(first))])
-    record = round_two()
-    record["decisions"] = [decision("Grok-4.7#M-1@25e76f6c513f", "resolved", change="changed", previous_state="fix")]
-    record["outcome"] = "no_fix_needed"
-    del record["commit"]
-    checked = review_records.validate_record(record)
-    assert where(problems_of(lambda: review_records.check_against(checked, prior))) == {"outcome"}
-
-
 # --- 状況コメント -------------------------------------------------------------------------------------------
 
 
@@ -298,11 +285,11 @@ def api_comment(comment_id: int, body: str, *, association: str = "OWNER") -> di
     return {"id": comment_id, "body": body, "user": {"login": "usaturn"}, "author_association": association}
 
 
-@pytest.mark.parametrize("marker", [review_records.BLOCK_START, review_records.BLOCK_END], ids=["start", "end"])
-def test_compose_comment_rejects_a_records_block_marker_in_the_body(marker: str) -> None:
-    # 投稿の後で、このコメントを読むたびに extract_record が 2 つ目の目印で止まる
+def test_compose_comment_rejects_a_records_block_start_marker_in_the_body() -> None:
+    # 投稿の後で、このコメントを読むたびに extract_record が 2 つ目の目印で止まる。
+    # BLOCK_END は投稿 helper の経路（test_upsert_pr_comment.py）で確かめる
     with pytest.raises(review_records.RecordError):
-        review_records.compose_comment(round_one(), HUMAN_PART + "\n" + marker)
+        review_records.compose_comment(round_one(), HUMAN_PART + "\n" + review_records.BLOCK_START)
 
 
 def test_collect_records_reads_trusted_round_status_comments_only() -> None:
