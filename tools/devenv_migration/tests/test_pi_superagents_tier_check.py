@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+from tools.test_support.pi import install_pi_superagents, write_pi_sdk_package
+
 DEVCONTAINER = Path(__file__).resolve().parents[3] / ".devcontainer"
 HELPER = DEVCONTAINER / "pi-superagents-exec.zsh"
 CONFIG_DIR = DEVCONTAINER / "pi-superagents"
@@ -79,6 +81,8 @@ def sandbox(tmp_path: Path) -> Sandbox:
     bwrap = box.bin_dir / "bwrap"
     bwrap.write_text(FAKE_BWRAP, encoding="utf-8")
     bwrap.chmod(0o755)
+    # 同梱の tier は空。確認は pi-superagents が見つからなければ止まり、同梱の tier も確かめる（#764）。
+    install_pi_superagents(box.agent_dir)
     return box
 
 
@@ -213,16 +217,12 @@ def _tree(root: Path) -> dict[str, tuple[int, int]]:
 
 
 def _write_fake_pi_package(sandbox: Sandbox, index_js: str) -> None:
-    """名前だけ Pi の、入口が index_js のパッケージ（Pi の更新で SDK が変わった場合を作る）。"""
-    package = sandbox.cwd.parent / "pi-package"
-    (package / "dist").mkdir(parents=True)
-    manifest = {
-        "name": "@earendil-works/pi-coding-agent",
-        "type": "module",
-        "exports": {".": {"import": "./dist/index.js"}},
-    }
-    (package / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
-    (package / "dist/index.js").write_text(index_js, encoding="utf-8")
+    """SDK のうち index_js の export だけを差し替えた Pi のパッケージ（Pi の更新で SDK が変わった場合を作る）。
+
+    ほかの export は実物の SDK のまま（pi-superagents の探索は実物で通り、差し替えた部分で止まる）。
+    """
+    package = write_pi_sdk_package(sandbox.cwd.parent / "pi-package", overrides=index_js)
+    (package / "dist").mkdir()
     cli = package / "dist/cli.js"
     cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     cli.chmod(0o755)
@@ -324,6 +324,7 @@ def test_check_reads_the_agent_dir_pi_uses(sandbox: Sandbox) -> None:
     # 指した先の models.json と auth.json にだけある provider と資格情報（既定の ~/.pi/agent には無い）。
     provider = _write_synthetic_provider(directory, "tier-test-model")
     auth = _write_auth(directory, {provider: {"type": "api_key", "key": "synthetic-secret-key"}})
+    install_pi_superagents(directory)
     _write_tiers(sandbox, PROBE, {"cheap": {"model": f"{provider}/tier-test-model", "thinking": "high"}})
     env = _env(sandbox, PI_CODING_AGENT_DIR="~/custom agent")
     launched = _run_helper(sandbox, PROBE, env=env)
