@@ -272,7 +272,8 @@ def diagnostic_text(
             error = message.get("errorMessage")
             reason = message.get("stopReason")
             terminal = (error if isinstance(error, str) else "") if reason == "error" else None
-            uncertain |= reason is None
+            # 正常応答で過去の失敗を捨てた後も、古い stderr を再利用しない。
+            uncertain |= reason != "error"
         elif _failure_event(mapping):
             terminal = _event_error_text(mapping, runtime=runtime)
         elif (
@@ -281,9 +282,10 @@ def diagnostic_text(
             and mapping.get("subtype") == "success"
         ) or (runtime == "codex" and mapping.get("type") == "turn.completed"):
             terminal = None
+            uncertain = True
     if terminal is not None:
         return terminal, True
-    # stderr は stdout と時系列を対応付けられない。retry を含めば全文を未確定として扱う。
+    # stderr は stdout と時系列を対応付けられない。回復後や retry を含む場合は未確定として扱う。
     if uncertain or _RETRY_LINE.search(stderr or ""):
         return "", True
     return stderr or "", False

@@ -335,3 +335,19 @@ def test_failed_result_does_not_classify_the_review_body(loop: Any, tmp_path: Pa
     attempt = failed_attempt(output, stdout=json.dumps(event) + "\n", exit_code=0)
     diagnostic = loop.diagnostics.diagnose_attempt(attempt, output, runtime="cursor")
     assert diagnostic.cause == "unknown"
+
+
+def test_completed_response_does_not_reuse_unordered_stderr(loop: Any, tmp_path: Path) -> None:
+    # 正常応答で消した認証失敗を、時系列の不明な stderr から復活させない。
+    output = tmp_path / "batch"
+    events = [
+        {"type": "error", "message": "HTTP 401 Unauthorized"},
+        {"type": "turn.completed"},
+    ]
+    attempt = failed_attempt(
+        output,
+        stdout="\n".join(json.dumps(event) for event in events),
+        stderr="HTTP 401 Unauthorized\n",
+        exit_code=1,
+    )
+    assert loop.diagnostics.diagnose_attempt(attempt, output, runtime="codex").cause == "unknown"
