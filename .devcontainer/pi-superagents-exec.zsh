@@ -206,12 +206,19 @@ try {
 # pi-superagents は tier のモデルを --models <provider>/<id>:<thinking> で子 Pi に渡す。
 # 子 Pi は資格情報のある（利用できる）モデルの中からしか探さず、見つからないと警告だけを
 # 出して別の provider のモデルで動き、終了コード 0 で終わる（#758）。そこで起動の前に、
-# 配置済みの tier 設定の各モデルを Pi の SDK（ModelRuntime）に子と同じ models.json・
+# pi-superagents が子に渡す各 tier のモデルを Pi の SDK（ModelRuntime）に子と同じ models.json・
 # 保存済みのカタログ・資格情報で解決させ、利用できる一覧に provider と ID が完全に一致する
 # モデルが無ければ止める。部分一致は別のモデルへの切り替えなので通さない。thinking が
 # Pi の level でないときも、子は警告だけで既定の thinking にするので止める。
 #
-# 外部へ通信しない（ModelRuntime の既定。OAuth の更新もカタログの取得もしない）。
+# 確かめる tier は、配置済みの tier 設定の tier と、設定に無いため pi-superagents が同梱の
+# default-config.json の値で補う tier（#764。拡張は {...同梱, ...配置済み} で補う）。同梱の設定は、
+# 親 Pi が読み込む pi-superagents を Pi の SDK の package の解決（DefaultPackageManager）で探して読む。
+# project の package は trust で読み込みが変わるので、trust あり・なしの両方で見つけた候補をすべて
+# 確かめる。見つからない・読めないときは、子に渡る tier が分からないので止める。
+#
+# 外部へ通信しない（ModelRuntime の既定。OAuth の更新もカタログの取得もしない。package の解決は
+# 欠けた package を導入しない）。子プロセスを起動しない（package の解決が起動しうる npm root -g を塞ぐ）。
 # 資格情報は有無だけを見る。保存済みの key の !command は実行せず、$VAR は参照する
 # 環境変数の有無で決める（Pi が key を解決した結果と同じ有無になる）。値と例外の本文は
 # 表示せず、ファイル（lock を含む）を作らない。Pi の SDK を読み込めない・渡した資格情報と
@@ -226,10 +233,22 @@ try {
 #       <tier guard の配置先の絶対パス>
 pi_superagents_require_tier_models() {
     node --input-type=module -e '
+import childProcess from "node:child_process";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
+// 子プロセスを起動しない。Pi の package の解決は、user の npm の package が標準の配置先に無いと、旧 global の
+// 配置を npm root -g（settings の npmCommand など）で探し、npm は ~/.npm/_logs/ にログを作る。SDK を読み込む前に
+// 起動系の関数を塞ぎ、ESM の名前付き import にも反映する（Pi はこの探索の失敗を標準の配置先として扱う）。
+for (const name of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) {
+    childProcess[name] = () => {
+        throw new Error("child processes are disabled");
+    };
+}
+syncBuiltinESMExports();
 
 const [piBin, launcher, configFile, agentDir, authSource, guardFile] = process.argv.slice(1);
 const overlay = authSource === "-";
@@ -285,12 +304,132 @@ try {
 }
 if (!isObject(tiers)) unverifiable(`tier 設定の superagents.modelTiers が object ではありません: ${configFile}`);
 
+let packageDir;
+try {
+    let dir = path.dirname(fs.realpathSync(piBin));
+    for (;;) {
+        try {
+            if (readJson(path.join(dir, "package.json")).name === "@earendil-works/pi-coding-agent") {
+                packageDir = dir;
+                break;
+            }
+        } catch {
+            // package.json が無い・読めない階層は飛ばす
+        }
+        const parent = path.dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+    }
+} catch {
+    packageDir = undefined;
+}
+if (!packageDir) {
+    unverifiable(`pi の実体から Pi のパッケージ（@earendil-works/pi-coding-agent）が見つかりません: ${piBin || "pi が PATH にありません"}`);
+}
+let sdk;
+try {
+    const manifest = readJson(path.join(packageDir, "package.json"));
+    const exported = manifest.exports?.["."];
+    const entry = (typeof exported === "string" ? exported : exported?.import) ?? manifest.main;
+    sdk = await import(pathToFileURL(path.join(packageDir, entry)).href);
+} catch {
+    sdk = undefined;
+}
+const { ModelRuntime, SettingsManager, DefaultPackageManager, CONFIG_DIR_NAME } = sdk ?? {};
+if (typeof SettingsManager?.fromStorage !== "function" || typeof DefaultPackageManager !== "function" ||
+    typeof CONFIG_DIR_NAME !== "string") {
+    unverifiable(`Pi の設定と拡張の API（SettingsManager・DefaultPackageManager）を読み込めません: ${packageDir}`, SDK_HINTS);
+}
+// 組み込みの provider の API キーの環境変数名は、Pi の文書の表にある（案内だけに使う）。
+let providersDoc;
+if (fs.existsSync(path.join(packageDir, "docs", "providers.md"))) providersDoc = path.join(packageDir, "docs", "providers.md");
+
+// 親 Pi が読み込む pi-superagents を、Pi と同じ package の解決（settings の packages・自動探索・フィルタ）で探す。
+// 拡張は入口から上へ辿って最初に default-config.json を持つディレクトリを自分の root とし、そこの同梱の設定を使う。
+const SUPERAGENTS = "@teelicht/pi-superagents";
+const superagentsRoot = (entry) => {
+    let dir;
+    try {
+        const real = fs.realpathSync(entry);
+        dir = fs.statSync(real).isDirectory() ? real : path.dirname(real);
+    } catch {
+        return undefined; // builtin: など、ファイルではない入口
+    }
+    for (;;) {
+        if (fs.existsSync(path.join(dir, "default-config.json"))) {
+            try {
+                return readJson(path.join(dir, "package.json")).name === SUPERAGENTS ? dir : undefined;
+            } catch {
+                return undefined;
+            }
+        }
+        const parent = path.dirname(dir);
+        if (parent === dir) return undefined;
+        dir = parent;
+    }
+};
+// settings は lock を取らずに読む（Pi の file storage は読むときも lock を作る）。書き込みは捨てる。
+const settingsStorage = {
+    withLock: (scope, fn) => {
+        const file = scope === "global"
+            ? path.join(agentDir, "settings.json")
+            : path.join(process.cwd(), CONFIG_DIR_NAME, "settings.json");
+        let content;
+        try {
+            content = fs.readFileSync(file, "utf8");
+        } catch (error) {
+            if (error?.code !== "ENOENT") throw error;
+        }
+        fn(content);
+    },
+};
+const roots = [];
+let resolved = true;
+try {
+    // project の package は trust があるときだけ読み込まれ、同じ package の user の entry を置き換える。
+    // trust は起動した後に決まることがあるので、どちらで読み込まれる候補もすべて確かめる。
+    for (const projectTrusted of [true, false]) {
+        const settingsManager = SettingsManager.fromStorage(settingsStorage, { projectTrusted });
+        const packageManager = new DefaultPackageManager({ cwd: process.cwd(), agentDir, settingsManager });
+        // 欠けた・版の合わない package は導入しない（外部に通信しない）。Pi は起動のときに導入しうる。
+        const found = await packageManager.resolve(async () => "skip");
+        for (const resource of found.extensions) {
+            if (!resource.enabled) continue;
+            const root = superagentsRoot(resource.path);
+            if (root && !roots.includes(root)) roots.push(root);
+        }
+    }
+} catch {
+    resolved = false;
+}
+if (!resolved) unverifiable("Pi の package の解決（DefaultPackageManager）で、親 Pi が読み込む拡張を探せません。", SDK_HINTS);
+if (roots.length === 0) {
+    unverifiable(`親 Pi が読み込む pi-superagents（${SUPERAGENTS}）が見つかりません（Pi の設定の packages と拡張の自動探索）。`, [
+        "pi-superagents は tier 設定に無い tier を同梱の既定値で補うため、子 Pi に渡る tier を確かめられません。",
+        `pi list で導入先を確かめ、未導入なら pi install --approve npm:${SUPERAGENTS} を実行してください。`,
+    ]);
+}
+const bundled = [];
+for (const root of roots) {
+    const file = path.join(root, "default-config.json");
+    let defaults;
+    try {
+        defaults = readJson(file).superagents ?? {};
+    } catch {
+        defaults = undefined;
+    }
+    if (!isObject(defaults) || !isObject(defaults.modelTiers ?? {})) {
+        unverifiable(`pi-superagents の同梱の設定（superagents.modelTiers）を読み取れません: ${file}`);
+    }
+    bundled.push({ file, tiers: defaults.modelTiers ?? {}, extensions: defaults.extensions });
+}
+
 // tier は "provider/id" の文字列か {model, thinking}。pi-superagents は model に :<接尾辞> が無ければ
 // :<thinking> を付けて子 Pi に渡す（空と "off" は付けない）。子 Pi は末尾が Pi の thinking level なら
 // 外して解決する。level でない接尾辞は、ID の一部として見つからなければ外したモデルに解決し、
 // 警告だけを出して既定の thinking にする（黙った変化なので、確かめるときは止める）。
 const LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-const wanted = Object.entries(tiers).map(([tier, value]) => {
+const parseTier = (tier, value) => {
     const text = typeof value === "string" ? value : isObject(value) ? value.model : undefined;
     if (typeof text !== "string" || !text.trim()) return { tier, label: "(model なし)", cause: "no-model" };
     const label = text.trim();
@@ -309,50 +448,29 @@ const wanted = Object.entries(tiers).map(([tier, value]) => {
     const id = pattern.slice(slash + 1);
     const base = suffix === undefined ? "" : id.slice(0, id.length - suffix.length - 1);
     return { tier, label, provider: pattern.slice(0, slash), id, base: base || undefined, suffix };
-});
+};
+// pi-superagents は {...同梱の modelTiers, ...tier 設定の modelTiers} を子に渡す。tier 設定にある tier は同梱の値を
+// 使わず、無い tier は同梱の値になる（from に同梱の設定のパスを残す）。同じ tier・同じ値は候補が複数でも 1 回にする。
+const entries = Object.entries(tiers).map(([tier, value]) => ({ tier, value }));
+const filled = new Set();
+for (const { file, tiers: defaultTiers } of bundled) {
+    for (const [tier, value] of Object.entries(defaultTiers)) {
+        const key = JSON.stringify([tier, value]);
+        if (Object.hasOwn(tiers, tier) || filled.has(key)) continue;
+        filled.add(key);
+        entries.push({ tier, value, from: file });
+    }
+}
+const wanted = entries.map(({ tier, value, from }) => ({ ...parseTier(tier, value), from }));
 
 let auth = {};
 let modelsConfig = {};
 let runtime;
 let available = [];
-let providersDoc;
 if (wanted.some((item) => !item.cause)) {
-    let packageDir;
-    try {
-        let dir = path.dirname(fs.realpathSync(piBin));
-        for (;;) {
-            try {
-                if (readJson(path.join(dir, "package.json")).name === "@earendil-works/pi-coding-agent") {
-                    packageDir = dir;
-                    break;
-                }
-            } catch {
-                // package.json が無い・読めない階層は飛ばす
-            }
-            const parent = path.dirname(dir);
-            if (parent === dir) break;
-            dir = parent;
-        }
-    } catch {
-        packageDir = undefined;
-    }
-    if (!packageDir) {
-        unverifiable(`pi の実体から Pi のパッケージ（@earendil-works/pi-coding-agent）が見つかりません: ${piBin || "pi が PATH にありません"}`);
-    }
-    let ModelRuntime;
-    try {
-        const manifest = readJson(path.join(packageDir, "package.json"));
-        const exported = manifest.exports?.["."];
-        const entry = (typeof exported === "string" ? exported : exported?.import) ?? manifest.main;
-        ({ ModelRuntime } = await import(pathToFileURL(path.join(packageDir, entry)).href));
-    } catch {
-        ModelRuntime = undefined;
-    }
     if (typeof ModelRuntime?.create !== "function") {
         unverifiable(`Pi のモデルの API（ModelRuntime）を読み込めません: ${packageDir}`, SDK_HINTS);
     }
-    // 組み込みの provider の API キーの環境変数名は、Pi の文書の表にある（案内だけに使う）。
-    if (fs.existsSync(path.join(packageDir, "docs", "providers.md"))) providersDoc = path.join(packageDir, "docs", "providers.md");
 
     try {
         if (overlay) {
@@ -492,7 +610,10 @@ const resolveEntry = (entry) => {
     if (entry.startsWith("~/")) return path.resolve(path.join(os.homedir(), entry.slice(2)));
     return path.isAbsolute(entry) ? path.resolve(entry) : undefined;
 };
-const guardListed = Array.isArray(extensions) && extensions.some((entry) => resolveEntry(entry) === path.resolve(guardFile));
+// pi-superagents の superagents.extensions は置き換え（tier 設定 ?? 同梱 ?? []）。候補が複数ならどれでも読み込むことを求める。
+const extensionLists = extensions != null ? [extensions] : bundled.map((entry) => entry.extensions ?? []);
+const guardListed = extensionLists.every((list) =>
+    Array.isArray(list) && list.some((entry) => resolveEntry(entry) === path.resolve(guardFile)));
 const guardExists = fs.existsSync(guardFile) && fs.statSync(guardFile).isFile();
 const guardMissing = commandKeys.size > 0 && !(guardListed && guardExists);
 if (failures.length === 0 && !guardMissing) process.exit(0);
@@ -585,7 +706,14 @@ const lines = [];
 if (failures.length > 0) {
     lines.push(`[${launcher}] ERROR: pi-superagents の子 Pi が tier のモデルを使えません。`, `  tier 設定: ${configFile}`);
     for (const failure of failures) {
-        lines.push("", `  ${failure.tier}: ${failure.label}`, ...explain(failure).map((line) => `    ${line}`));
+        lines.push("", `  ${failure.tier}: ${failure.label}`);
+        if (failure.from) {
+            lines.push(
+                `    tier 設定に無いため、pi-superagents が同梱の既定値（${failure.from}）で補う tier です。`,
+                "    tier 設定にこの tier を書くと置き換えられます。",
+            );
+        }
+        lines.push(...explain(failure).map((line) => `    ${line}`));
     }
 }
 let loadError;
