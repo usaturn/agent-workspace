@@ -22,4 +22,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends zsh
           zsh --version
+      - name: Install the approved Gitleaks pin
+        run: |
+          bash .devcontainer/install-gitleaks.bash
+          printf '%s\n' "${HOME}/.local/bin" >> "$GITHUB_PATH"
       - run: ./scripts/ci/verify-devenv.sh
