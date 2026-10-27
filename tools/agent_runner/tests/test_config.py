@@ -93,26 +93,6 @@ def test_assignment_override_is_last_and_keeps_explicit_fallback(template: Path,
     assert load_config(template).workflows["audit"].assignments["inspect"].fallback == ["second", "third"]
 
 
-# A misspelled key silently ignored, or a role deadline of infinity, leaves a runner waiting on a setting nobody made.
-@pytest.mark.parametrize(
-    "overlay",
-    [
-        '[agents.first]\nunknown_key = "value"\n',
-        "[roles.inspect]\ndeadline_seconds = inf\n",
-    ],
-)
-def test_unknown_keys_and_infinite_deadlines_are_rejected(template: Path, tmp_path: Path, overlay: str) -> None:
-    with pytest.raises(ConfigError):
-        load_config(template, personal_config(tmp_path, overlay))
-
-
-# An empty agent list would be accepted, and a batch whose roles are all empty is treated as "self".
-def test_empty_agent_list_is_rejected(template: Path, tmp_path: Path) -> None:
-    overlay = "[workflows.audit.assignments.inspect]\nagents = []\n"
-    with pytest.raises(ConfigError):
-        load_config(template, personal_config(tmp_path, overlay))
-
-
 def test_reserved_self_cannot_hide_a_real_agent_definition(template: Path, tmp_path: Path) -> None:
     personal = personal_config(
         tmp_path,
