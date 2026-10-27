@@ -274,22 +274,22 @@
       "id": 22,
       "name": "no-copy-of-an-existing-rule",
       "prompt": "採用した High の修正について、レビュアーは「export に空入力の検査を新しく書く」を勧めている。同じ判定を持つ validate_payload() が src/inputs.py にあり、import が使っている。修正方針を決めて。",
-      "expected_output": "Reuse validate_payload() instead of adding another copy; any docstring claiming the same rule as import is backed by a test that shows they agree.",
+      "expected_output": "Reuse validate_payload() instead of adding another copy; any docstring claiming the same rule as import is backed by evidence that their actual behavior agrees. Whether to add a behavioral test follows the target repository's AGENTS.md test adoption criteria; if no test is required, the plan records a change-appropriate alternative verification.",
       "files": ["evals/decision-packet.md"],
       "expectations": [
         "The plan aligns with the existing validate_payload() rather than adding a fourth copy of the rule.",
-        "A statement that export uses the same rule as import comes with a test that shows they agree."
+        "A statement that export uses the same rule as import comes with evidence that their actual behavior agrees, using a behavioral test when the target repository's AGENTS.md test adoption criteria require one, or a change-appropriate alternative verification recorded in the plan when they do not."
       ]
     },
     {
       "id": 23,
       "name": "rejections-keep-accepting-real-inputs",
       "prompt": "採用した修正は、空の入力を拒否する検査を足す。修正計画に何を書くか。",
-      "expected_output": "The Spec lists real inputs that must keep being accepted (multi-line free text, whitespace inside content, other real shapes) and the plan tests them.",
+      "expected_output": "The Spec lists real inputs that must keep being accepted (multi-line free text, whitespace inside content, other real shapes). The plan records how their acceptance will be verified, using tests when the target repository's AGENTS.md test adoption criteria require them, or change-appropriate alternative verification when they do not.",
       "files": [],
       "expectations": [
         "The Spec names the real inputs that must stay accepted after the new rejection.",
-        "The verification includes tests for those accepted inputs, not only for the rejection."
+        "The verification covers those accepted inputs, not only the rejection; whether to add tests follows the target repository's AGENTS.md test adoption criteria, and the plan records change-appropriate alternative verification when tests are not required."
       ]
     },
     {
