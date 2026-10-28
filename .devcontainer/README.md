@@ -641,6 +641,32 @@ OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
 プラグインの有効化は `.claude/settings.json` の `extraKnownMarketplaces` と
 `enabledPlugins` で行う。設定の反映には Claude Code の再起動が必要である。
 
+## CA 信頼ストアの確認（#815）
+
+`install_beforehand.bash` は基本パッケージの導入で `ca-certificates` を明示して入れ、イメージ同梱の古い版をその時点の candidate へ上げる。イメージ作成時の版が残ると、配布元が後から信頼を外したルート CA を信頼し続ける。#815 では、秘密鍵が侵害された eMudhra の中間 CA のチェーンがつながる `emSign_ECC_Root_CA_-_G3` が該当し、`20260816ubuntu0.26.04.1` 以降の `ca-certificates` で外れた。
+
+再ビルドしたコンテナと進行中のコンテナで、信頼ストアが修正版かを次の手順で確かめる。進行中のコンテナは `sudo apt update` でパッケージ一覧を取り直してから、`sudo apt install --only-upgrade ca-certificates` で更新する。`apt install` は一覧を取り直さないので、一覧が修正版の公開より古いと、終了コード 0 で `is already the newest version` と表示したまま版が上がらない。bwrap の sandbox の中で動くシェル（Pi など）は `no new privileges` が立っていて `sudo` を実行できないので、その場合は人が端末から実行する。更新後も `Verify return code` が `0 (ok)` のままなら、`apt-cache policy ca-certificates` の `Candidate` が修正版（`20260816ubuntu0.26.04.1` 以降）かを確かめる。`Candidate` が修正版より古いときは修正版がまだ配布されていないので、`ca-certificates` の更新では直らない。
+
+判定には、侵害された中間 CA のチェーンで署名された検証用ホストを使う。修正後は `dv-g3b-emudhra` と `dv-g3b-noct-emudhra` がどちらも `Verify return code: 20 (unable to get local issuer certificate)` になり、`curl` は証明書エラー（rc=60）、Python は `CERTIFICATE_VERIFY_FAILED`（`urllib.error.URLError` が包む `SSLCertVerificationError`）、`git ls-remote` は TLS のエラーで失敗する。`dv-g3b-aaa-*` のホストは修正前でも証明書エラーで失敗するので、判定に使わない。
+
+```bash
+for h in dv-g3b-emudhra dv-g3b-noct-emudhra; do
+  echo "== $h"
+  echo | openssl s_client -connect "$h.we-have-a-problem.com:443" \
+    -servername "$h.we-have-a-problem.com" \
+    -CAfile /etc/ssl/certs/ca-certificates.crt -verify_return_error 2>&1 |
+    grep 'Verify return code'
+done
+
+curl -sS -o /dev/null -w '%{http_code}\n' https://dv-g3b-noct-emudhra.we-have-a-problem.com/
+python3 -c 'import urllib.request; urllib.request.urlopen("https://dv-g3b-noct-emudhra.we-have-a-problem.com/", timeout=10)'
+git ls-remote https://dv-g3b-noct-emudhra.we-have-a-problem.com/
+```
+
+`0 (ok)` と HTTP 200 が返る状態は、侵害された中間 CA を信頼している状態である。確認サイト（`https://emudhra.we-have-a-problem.com/`）の健全なページに出る ✅ は、検証用ホストに「接続できなかった」ことだけを意味する。信頼ストアが拒否したのか、ネットワークや別のエラーで失敗したのかを区別しないので、判定には使わない。
+
+OS の信頼ストアを上げても、同梱のバンドルを使うクライアントは直らない。Playwright の Chromium は Chromium 同梱の信頼ストアと失効情報を使う。各プロジェクトの `certifi` と Playwright の追従は、それぞれのリポジトリの Issue で扱う。
+
 ## Context7 CLI（ctx7）（#725）
 
 Context7 のドキュメントの取得は、`ctx7` CLI と `find-docs` スキル（`.agents/skills/find-docs`）で行う。Pi・Claude Code・Codex は同じ `find-docs` を読む。Context7 の MCP Server と Pi の Context7 拡張（`npm:@upstash/context7-pi`）は、このワークスペースでは使わない。2026-10-18 に usaturn/xrift-poc の Dev Container で、npx で起動する Context7 の MCP Server が `~/.npm/_npx` の壊れた展開物（`safer-buffer` の `MODULE_NOT_FOUND`）で Pi・Claude Code とも起動できなくなった。このワークスペースも同じ起動方法に頼っていたので、npx と MCP Server の起動に依存しない形にした（usaturn/xrift-poc#49 と同じ方針）。
