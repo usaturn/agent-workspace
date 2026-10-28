@@ -26,14 +26,16 @@ clone 自身は編集せず、その最新の `origin/main` から親の `.claud
 
 編集・検証・commit の前に、worktree の root で `repository-ownership` の `assert_working_root nova` を実行する。Issue / PR は常に `--repo usaturn/nova`。
 
-- nova は、登録先で初めての private のリポジトリである。`prepare` は `https://github.com/usaturn/nova.git` を `GIT_TERMINAL_PROMPT=0` で clone するので、認証は `~/.gitconfig` の GitHub の credential helper（`gh auth git-credential`。`~/.config/gh` は bind mount している）に頼る。認証が無いと、入力を待たずにすぐ失敗し（2026-10-28 に、helper を外した clone が 0 秒・終了コード 128 で失敗することを確かめた）、Dev Container の作成の最後の手順が ERROR で止まる。そのときは `gh auth status` を確かめてから、main worktree の root で `uv run --project tools/devenv --locked python -m tools.workspace prepare nova </dev/null` を実行し直す
+- `prepare` が clone するプロジェクトのうち、nova は初めての private のリポジトリである（ほかの登録先は public）。`prepare` は `https://github.com/usaturn/nova.git` を `GIT_TERMINAL_PROMPT=0` で clone するので、認証は `~/.gitconfig` の GitHub の credential helper（`gh auth git-credential`）に頼る。`~/.config/gh` は bind mount しているが、`~/.gitconfig` は bind mount しておらず、ワークスペースのスクリプトも helper を設定しない。認証が無いと、入力を待たずにすぐ失敗し（2026-10-28 に、helper を外した clone が 0 秒・終了コード 128 で失敗することを確かめた）、Dev Container の作成の最後の手順が ERROR で止まる。そのときは、`git config --global --get-all credential.https://github.com.helper` に `gh auth git-credential` があることと、`gh auth status` を確かめる。helper が無ければ、利用者が `gh auth setup-git` を実行する。その後に、main worktree の root で `uv run --project tools/devenv --locked python -m tools.workspace prepare nova </dev/null` を実行し直す
 
 `prepare` は、未コミットの変更も未追跡のファイルも無い clone なら、そのまま使って（`present`）setup を実行し直す。clone の root に未追跡のファイルがあると skipped になり、setup も実行しない。下の「下書きの置き場所」のディレクトリは nova の `.gitignore` が無視するので、置いてよい。
 
 ## 文書の規則
 
-- `docs/scenarios/` の reST は Sphinx の文書に組み込まない（toctree に入れない）
-- ソースブックの組織・人物の索引は、コーディングエージェント向けの索引で、本文を持たない。人名や異名は `docs/world_data/organizations/people.yaml`、組織名は `docs/world_data/organizations/catalog.yaml` を grep して 1 件だけ読み、本文が要るときだけ、その `source` と `line`・`start_line` で元の reST を開く。元の本文は `docs/scenarios/nama/{ATS,BTD,CTL,TNX,TOS}_Organization.rst`
+- `docs/scenarios/` の reST は Sphinx の文書に組み込まない。`docs/conf.py` の `exclude_patterns += ['scenarios']` で、ディレクトリごとビルドから除外している。この除外を外さない（外すと、OCR から起こした本文が `_build/html` に出力され、プレビューで配信される）
+- ソースブックの組織・人物の索引は、コーディングエージェント向けの索引で、本文を持たない。人名や異名は `docs/world_data/organizations/people.yaml`、組織名は `docs/world_data/organizations/catalog.yaml` を grep して 1 件だけ読み、本文が要るときだけ元の reST を開く。元の本文は `docs/scenarios/nama/{ATS,BTD,CTL,TNX,TOS}_Organization.rst`
+  - `catalog.yaml` の項目は、開くファイルを `source_path`、範囲を `start_line`・`end_line` に持つ
+  - `people.yaml` の項目は、`appearances` の `source`（ソースブックの略号。パスではない）と `line` を持つ。`docs/scenarios/nama/<source>_Organization.rst` の `line` 行目を開く
 - 索引を作り直すときは、worktree の root で次を実行する。関連するテストは `uv run --locked --all-groups pytest -q scripts/tests/test_organization_index_parse.py scripts/tests/test_organization_index_catalog.py`
 
 ```bash
@@ -44,6 +46,8 @@ uv run --locked --all-groups python -m scripts.organization_index.generate_peopl
 ## 下書きの置き場所
 
 nova の文書の下書きは、ワークスペースの `docs_draft/` ではなく、登録された clone の root（`repository-ownership` の `project_clone nova` が出すパス）の下に置く。worktree の中に置かない。worktree を消すと、下書きも一緒に消える。
+
+これは `AGENTS.md` の「登録された clone では編集しない」の例外で、usaturn/agent-workspace#812 の利用者の決定である。clone の root の、nova の `.gitignore` が無視する下書きのディレクトリにだけ書く。clone の追跡対象のファイルは変えず、clone で commit しない。
 
 - 置き場所を指定されずに文書を書くときは、clone の root の `tmp/docs_draft/` に置く。見直した後に、worktree で `docs/` の下に正式な文書として置く
 - `tmp/docs_draft/` の下書きは誤りを含み得るので、根拠として頼りにしない
@@ -69,7 +73,7 @@ uv run --locked --all-groups pytest -q scripts/tests </dev/null
 - 今の `verify` は暫定で、`scripts/tests` の pytest だけを実行する。Sphinx のビルドは含まない。usaturn/nova#2 が `scripts/ci/verify.sh` を作ったら、usaturn/agent-workspace#819 が `projects.toml` の `verify` とこの節を差し替える
 - 新しい worktree の `.venv` は、この中の `uv` が作る。作るのは ignore されるもの（`.venv/`・`.pytest_cache/`・`__pycache__/`）だけで、追跡対象のファイルは変えない。実行の前後で `git status --porcelain` が変わらないことを確かめる
 - uv の Python の選択は呼び出し元の環境に従い、Dev Container（`UV_PYTHON_PREFERENCE=system`・`UV_PYTHON_DOWNLOADS=manual`）では system の Python 3.14 を使う
-- 暫定の `verify` には Sphinx のビルドが入っていない。文書を変えたときは、worktree の root で `uv run --locked --all-groups sphinx-build -b html -q docs _build/html </dev/null` も実行し、終了コード 0 を確かめる（警告は失敗ではない）
+- 暫定の `verify` には Sphinx のビルドが入っていない。文書を変えたときは、worktree の root で `uv run --locked --all-groups make html SPHINXOPTS=-q </dev/null` も実行し、終了コード 0 を確かめる（警告は失敗ではない）。`Makefile` の make mode（`sphinx-build -M`）なので、`make serves` と同じく `_build/html` に出力し、doctree は `_build/doctrees` に置く
 
 ## 公開前の秘密検査
 
@@ -83,7 +87,7 @@ SCANNED_SHA="$(scan_before_push nova)" && [[ -n "$SCANNED_SHA" ]] \
 ```
 
 - `.gitleaks.toml` は、組み込みの規則に、キャラクター保管所（`character-sheets.appspot.com`）のシートの URL の key（App Engine のデータの識別子で、認証情報ではない）だけを `generic-api-key` から除く許可リストを足したもの（`bf2d14e`、usaturn/agent-workspace#812）。シナリオに書いたシートの URL を直しても、検査は止まらない。設定を変えるときは、別の Issue にする
-- nova には CI が無い（`ci_required = false`）。PR は、登録の `verify` とこの検査の成功で判断する。ワークスペースの CI 免除は、`ci_required = true` のほかの登録先には適用しない
+- nova には CI が無い（`ci_required = false`）。PR は、登録の `verify`（文書を変えたときは「検証」節の `make html` も）とこの検査の成功で判断する。ワークスペースの CI 免除は、`ci_required = true` のほかの登録先には適用しない
 
 ## rst-writer の profile
 
