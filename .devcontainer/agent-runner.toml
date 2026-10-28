@@ -137,7 +137,7 @@ after_run = [[
 # いつも使う構成は、個人設定のこの節の agents を書き換える。
 # 下の 4 人は指定が無いときの既定値で、#616 で利用者が個人設定で使っている構成に合わせた。性能の順位ではない。
 [workflows.review.assignments.inspect]
-agents = ["pi-gpt", "devin-swe", "pi-deepseek", "cursor-grok47"]
+agents = ["pi-gpt", "devin-swe", "pi-deepseek"]
 
 [workflows.fix.assignments.implement]
 agents = ["claude-opus"]
