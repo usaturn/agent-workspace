@@ -58,8 +58,9 @@
 	// Use 'forwardPorts' to make a list of ports inside the container available locally.
 	// "forwardPorts": [],
 	// #661: 8788 は wrangler pages dev（blog の配信確認）の既定ポート。
+	// #818: 9200 は nova の Sphinx のプレビュー（uv run make serves）のポート。
 	"forwardPorts": [
-		8000, 8788,
+		8000, 8788, 9200,
 		19432, 19433, 19434, 19435, 19436, 19437, 19438, 19439, 19440, 19441
 	],
 

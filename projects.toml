@@ -40,3 +40,10 @@ repo = "usaturn/nova-parser"
 verify = "./scripts/ci/verify.sh"
 ci_required = true
 setup = [["uv", "sync", "--locked", "--all-groups"]]
+
+# 暫定の verify。usaturn/nova に scripts/ci/verify.sh ができたら、#819 が差し替える
+[projects.nova]
+repo = "usaturn/nova"
+verify = "uv run --locked --all-groups pytest -q scripts/tests"
+ci_required = false
+setup = [["uv", "sync", "--locked", "--all-groups"]]
