@@ -645,7 +645,7 @@ OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
 
 `install_beforehand.bash` は基本パッケージの導入で `ca-certificates` を明示して入れ、イメージ同梱の古い版をその時点の candidate へ上げる。イメージ作成時の版が残ると、配布元が後から信頼を外したルート CA を信頼し続ける。#815 では、秘密鍵が侵害された eMudhra の中間 CA のチェーンがつながる `emSign_ECC_Root_CA_-_G3` が該当し、`20260816ubuntu0.26.04.1` 以降の `ca-certificates` で外れた。
 
-再ビルドしたコンテナと進行中のコンテナで、信頼ストアが修正版かを次の手順で確かめる。進行中のコンテナは `sudo apt install --only-upgrade ca-certificates` で更新する。bwrap の sandbox の中で動くシェル（Pi など）は `no new privileges` が立っていて `sudo` を実行できないので、その場合は人が端末から実行する。
+再ビルドしたコンテナと進行中のコンテナで、信頼ストアが修正版かを次の手順で確かめる。進行中のコンテナは `sudo apt update` でパッケージ一覧を取り直してから、`sudo apt install --only-upgrade ca-certificates` で更新する。`apt install` は一覧を取り直さないので、一覧が修正版の公開より古いと、終了コード 0 で `is already the newest version` と表示したまま版が上がらない。bwrap の sandbox の中で動くシェル（Pi など）は `no new privileges` が立っていて `sudo` を実行できないので、その場合は人が端末から実行する。更新後も `Verify return code` が `0 (ok)` のままなら、`apt-cache policy ca-certificates` の `Candidate` が修正版（`20260816ubuntu0.26.04.1` 以降）かを確かめる。`Candidate` が修正版より古いときは修正版がまだ配布されていないので、`ca-certificates` の更新では直らない。
 
 判定には、侵害された中間 CA のチェーンで署名された検証用ホストを使う。修正後は `dv-g3b-emudhra` と `dv-g3b-noct-emudhra` がどちらも `Verify return code: 20 (unable to get local issuer certificate)` になり、`curl` は証明書エラー（rc=60）、Python は `CERTIFICATE_VERIFY_FAILED`（`urllib.error.URLError` が包む `SSLCertVerificationError`）、`git ls-remote` は TLS のエラーで失敗する。`dv-g3b-aaa-*` のホストは修正前でも証明書エラーで失敗するので、判定に使わない。
 
