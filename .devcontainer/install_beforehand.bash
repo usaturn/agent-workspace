@@ -200,7 +200,8 @@ step "Installing the base packages"
 if ! sudo apt update; then
     fail "apt update failed before installing the base packages."
 fi
-if ! sudo apt install -y vim tig ripgrep fzf bubblewrap libglib2.0-0t64; then
+# イメージ同梱の ca-certificates は古いまま残るため、侵害された中間 CA を信頼し続けないよう candidate へ上げる（#815）。
+if ! sudo apt install -y ca-certificates vim tig ripgrep fzf bubblewrap libglib2.0-0t64; then
     fail "apt install of the base packages failed."
 fi
 
