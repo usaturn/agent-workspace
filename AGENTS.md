@@ -189,8 +189,8 @@ Windows 11 の WSL2（Gentoo Linux）上で Docker を動かし、Ubuntu 26.04 L
 ## 最新ドキュメントの取得
 
 - ライブラリ、フレームワーク、SDK、API、CLI、クラウドサービスの仕様は、`find-docs` スキルの手順で Context7 CLI（`ctx7`）を使って確認する。リファクタリング、ビジネスロジック、コードレビューには使わない
-- `ctx7` は、セットアップが固定した版（`.devcontainer/install_beforehand.bash` の `CTX7_CLI_VERSION`）を直接実行する。ユーザが `/org/project` 形式の ID を示していない場合は、`ctx7 library <name> "<query>"` で ID を解決してから、`ctx7 docs <id> "<query>"` を実行する
-- `npx ctx7`・Context7 の MCP Server・Pi の Context7 拡張に切り替えない。`ctx7` が無いときは、その旨とセットアップの手順（`.devcontainer/README.md` の「Context7 CLI（ctx7）」）を伝えて止まる。`ctx7` の更新の案内（`Update available`）には従わない
+- `ctx7` は、セットアップが入れた最新版（`.devcontainer/install_beforehand.bash` が `ctx7@latest` を入れ、利用者が zsh の `update` で更新する）を直接実行する。ユーザが `/org/project` 形式の ID を示していない場合は、`ctx7 library <name> "<query>"` で ID を解決してから、`ctx7 docs <id> "<query>"` を実行する
+- `npx ctx7`・Context7 の MCP Server・Pi の Context7 拡張に切り替えない。`ctx7` が無いときは、その旨とセットアップの手順（`.devcontainer/README.md` の「Context7 CLI（ctx7）」）を伝えて止まる。`ctx7` の更新の案内（`Update available`）が出ても自分では更新せず（`ctx7 upgrade`・`npm install -g`・zsh の `update` を実行しない）、今の版で続ける
 - ユーザの質問を具体的な query にし、機密情報を含めない。1件につき3回までとし、指定バージョンがある場合は返された version ID を使う
 - quota error の場合はその旨を伝え、`CONTEXT7_API_KEY` の設定または `ctx7 login` を案内する。黙って別情報へ切り替えない
 

@@ -345,6 +345,7 @@ function herdrstart(){
 function update(){
     claude update
     npm install -g @openai/codex@latest
+    npm install -g ctx7@latest
     grok update
     pi update
     pi update --extensions

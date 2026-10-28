@@ -2,9 +2,6 @@
 
 set -u
 
-# Context7 CLI（find-docs スキルが使う）。2026-10-18 に npm の latest で確認した版。
-# 更新は .devcontainer/README.md の「Context7 CLI（ctx7）」の手順で確かめてから変える。
-readonly CTX7_CLI_VERSION="0.8.0"
 # postCreate の出力は、途中でコンテナが止まると残らない。どのステップまで進んだかを
 # 後から追えるよう、各ステップの開始を必ず1行で出し、失敗は ERROR 行を残して
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
@@ -706,13 +703,14 @@ if ! zsh scripts/setup_pi_superagents.zsh --if-absent; then
     fail "Failed to set up pi-superagents launcher configs."
 fi
 
-# Context7 CLI も版を固定して導入する。zsh の update() では更新しない（README の更新手順を参照）。
+# Context7 CLI（find-docs スキルが使う）は npm の latest を入れ、zsh の update() でも更新する（#813）。
+# 再ビルドのたびに入る版が変わるので、どの版で問題が出たかを後から追えるよう、入れた版を 1 行出す。
 # ctx7 setup は bind mount した共有の ~/.claude・~/.claude.json・~/.codex などへ MCP 設定や
 # スキルを書き込み、find-docs とも重複するため実行しない（#725）。
 install_ctx7_cli() {
     local version
-    if ! npm install -g "ctx7@${CTX7_CLI_VERSION}"; then
-        echo "npm install -g ctx7@${CTX7_CLI_VERSION} failed." >&2
+    if ! npm install -g ctx7@latest; then
+        echo "npm install -g ctx7@latest failed." >&2
         return 1
     fi
     if ! command -v ctx7 >/dev/null 2>&1; then
@@ -723,10 +721,7 @@ install_ctx7_cli() {
         echo "ctx7 --version failed." >&2
         return 1
     fi
-    if [ "${version//[[:space:]]/}" != "${CTX7_CLI_VERSION}" ]; then
-        echo "Unexpected ctx7 version: ${version} (expected ${CTX7_CLI_VERSION})." >&2
-        return 1
-    fi
+    printf '[install_beforehand] Installed ctx7 %s\n' "${version}"
 }
 step "Installing the Context7 CLI (ctx7)"
 if ! install_ctx7_cli; then

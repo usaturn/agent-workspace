@@ -35,13 +35,6 @@ def _install_text() -> str:
     return INSTALL_SCRIPT.read_text()
 
 
-def _pinned_version(name: str) -> str:
-    """スクリプトが `readonly <name>="..."` で固定した版（版の値はテストに写さない）。"""
-    match = re.search(rf'(?m)^readonly {name}="([^"]+)"$', _install_text())
-    assert match is not None, f"{name} must be declared"
-    return match.group(1)
-
-
 # --- 実行の検証（fake ツール + 一時 HOME） ------------------------------------
 
 
@@ -101,7 +94,7 @@ CTX7 = """\
 #!/bin/bash
 case "${1:-}" in
 -v | --version)
-    printf '%s\\n' "${FAKE_CTX7_VERSION}"
+    printf '0.0.0-fake\\n'
     exit 0
     ;;
 setup)
@@ -214,7 +207,6 @@ def _run_installer(
     *,
     fail_on: str | None = None,
     sudo_fix_chown: bool = False,
-    ctx7_version: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     install_script = _fixture_root(tmp_path / "fixture") / ".devcontainer" / "install_beforehand.bash"
     bin_dir = tmp_path / "bin"
@@ -259,8 +251,6 @@ def _run_installer(
         "XDG_CONFIG_HOME": str(home / ".config"),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_STUB_DIR": str(stub_dir),
-        # fake の `ctx7 --version` の出力。既定はスクリプトが固定した版。
-        "FAKE_CTX7_VERSION": ctx7_version if ctx7_version is not None else _pinned_version("CTX7_CLI_VERSION"),
         # workspace cleanup は dry-run に固定し、テストから実ファイルを消させない。
         "AGENT_WORKSPACE_CLEANUP_TMP_ROOT": str(tmp_path / "cleanup"),
         "AGENT_WORKSPACE_CLEANUP_MIN_AGE_DAYS": "0",
@@ -358,12 +348,6 @@ def test_run_keeps_the_shared_configs_from_ctx7_setup(tmp_path: Path) -> None:
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     assert claude_json.read_text() == '{"keep": "user"}\n'
     assert codex_config.read_text() == 'model = "user"\n'
-
-
-def test_run_stops_when_ctx7_is_another_version(tmp_path: Path) -> None:
-    # npm install が成功しても、PATH の ctx7 が固定した版でなければ、別の版を黙って使わずに打ち切る。
-    result = _run_installer(tmp_path, ctx7_version="0.0.0-unexpected")
-    assert result.returncode != 0, result.stderr
 
 
 @pytest.mark.skipif(

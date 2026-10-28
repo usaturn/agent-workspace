@@ -9,7 +9,7 @@ Context7 CLI（`ctx7`）を使って、任意のライブラリの最新のド�
 
 ## 前提: インストール済みの `ctx7` だけを使う
 
-`ctx7` は、Dev Container のセットアップ（`.devcontainer/install_beforehand.bash`）が `CTX7_CLI_VERSION` の固定した版で入れる。最初に、PATH にあることを確かめる。
+`ctx7` は、Dev Container のセットアップ（`.devcontainer/install_beforehand.bash`）が npm の最新版（`ctx7@latest`）で入れ、利用者が zsh の `update` でも更新する。最初に、PATH にあることを確かめる。
 
 ```bash
 command -v ctx7
@@ -17,7 +17,7 @@ command -v ctx7
 
 - 何も表示されない（終了コード 1）ときは、そこで止める。`ctx7` が無いことと、Rebuild Container（`install_beforehand.bash` の再実行）または `.devcontainer/README.md` の「Context7 CLI（ctx7）」節の手順で入れることを利用者に伝える。自分で `npm install` しない
 - `npx ctx7`、Context7 の MCP Server、claude.ai の Context7 コネクタ、Pi の Context7 拡張（`resolve-library-id`・`query-docs`・`/c7-docs`）に切り替えない。このワークスペースでは Context7 をこのスキルの `ctx7` だけで使う
-- `ctx7` が `Update available` と表示し、`ctx7 upgrade` や `npm install -g ctx7@latest` を勧めても従わない。版の更新は、`CTX7_CLI_VERSION` を変える PR で行う
+- `ctx7` が `Update available` と表示し、`ctx7 upgrade` や `npm install -g ctx7@latest` を勧めても、自分では更新しない（`ctx7 upgrade`・`npm install -g`・zsh の `update` を実行しない）。ほかのセッションと共有するグローバルの `node_modules` を作業の途中で書き換えないためである。今の版のまま取得を続ける。版は利用者が zsh の `update` か Rebuild Container で上げる
 - `ctx7 setup`・`ctx7 remove` を実行しない。共有の `~/.claude`・`~/.codex` などに MCP 設定やスキルを書き込む
 
 Bash などのシェルを使えないサブエージェントは `ctx7` を実行できない。親のエージェントか、シェルを使える worker に、ライブラリ名と質問を渡して取得を頼む。頼めないときは、取得できなかったことを結果に書く。学習データの知識で黙って代えない。

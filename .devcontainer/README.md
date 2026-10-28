@@ -673,26 +673,26 @@ Context7 のドキュメントの取得は、`ctx7` CLI と `find-docs` スキ�
 
 ### 導入
 
-- `install_beforehand.bash` は、`ctx7` を `CTX7_CLI_VERSION` の版に固定して導入し、`ctx7 --version` が一致することを確かめる。導入の失敗・PATH に無い・版の不一致は、セットアップの失敗として止まる
+- `install_beforehand.bash` は、`npm install -g ctx7@latest` で npm の latest を入れ、`command -v ctx7` と `ctx7 --version` が成功することを確かめる。導入の失敗・PATH に無い・`ctx7 --version` の失敗は、セットアップの失敗として止まる（#813）
+- 入れた版は、セットアップ（`postCreateCommand`）の出力に `[install_beforehand] Installed ctx7 <版>` の 1 行で残る
+- 再ビルドのたびに、その時点の npm の latest が入る。入る版はビルドの時点で変わるので、ビルドの再現性は下がる。問題が出たときは、上の行でどの版が入ったかを確かめる
 - 実体は npm のグローバルの `node_modules` の下に入る。`~/.npm/_npx` の一時展開物は使わない
-- `ctx7 setup` は実行しない。ctx7 0.8.0 の `ctx7 setup` は、`~/.claude`・`~/.claude.json`・`~/.codex/config.toml`・`~/.codex/AGENTS.md`・`~/.agents/skills` などに MCP 設定やスキルを書き込む。その多くはホストから bind mount した共有の場所で、ホストや他のコンテナにも影響する。生成されるスキルは `find-docs` とも重複する
-- zsh の `update` では更新しない（下の「更新」）
+- `ctx7 setup` は実行しない。`ctx7 setup` は、`~/.claude`・`~/.claude.json`・`~/.codex/config.toml`・`~/.codex/AGENTS.md`・`~/.agents/skills` などに MCP 設定やスキルを書き込む（ctx7 0.8.0 で確認）。その多くはホストから bind mount した共有の場所で、ホストや他のコンテナにも影響する。生成されるスキルは `find-docs` とも重複する
+- zsh の `update` でも最新版に更新する（下の「更新」）
 
-再ビルドしていないコンテナには `ctx7` が無い。Rebuild Container するか、リポジトリのルートで次を実行して、`CTX7_CLI_VERSION` の版を入れる。
+#725 より前に作ったコンテナには `ctx7` が無い。Rebuild Container するか、次を実行して入れる。
 
 ```bash
-npm install -g "ctx7@$(sed -n 's/^readonly CTX7_CLI_VERSION="\(.*\)"$/\1/p' .devcontainer/install_beforehand.bash)"
+npm install -g ctx7@latest
 ```
 
 ### 更新
 
-1. `npm view ctx7 version engines` で新しい版と、必要な Node.js の版を確かめる
-2. `install_beforehand.bash` の `CTX7_CLI_VERSION` と、確認した日付のコメントを変える
-3. 新しい版に入れ替える。上のコマンドを実行するか、Rebuild Container する。PATH 上の `ctx7` は、入れ替えるまで古い版のままである
-4. `ctx7 --version` が新しい版と一致し、下の「動作確認」が通ることを確かめる
-5. PR で取り込む
+zsh の `update` を実行するか Rebuild Container すると、npm の latest に上がる。どちらも `npm install -g ctx7@latest` を実行する。版を変える PR は要らない。
 
-`ctx7` は新しい版があると、対話的な端末で `Update available` と表示し、`ctx7 upgrade` や `npm install -g ctx7@latest` を勧める。この案内には従わず、上の手順で版を変える。
+`ctx7` は新しい版があると、対話的な端末で `Update available` と表示し、`npm install -g ctx7@latest` を勧める。利用者は `update` で上げてよい。エージェントはこの案内に従わず、自分では更新しない（`find-docs`）。作業の途中でほかのセッションと共有するグローバルの `node_modules` を書き換えないためである。
+
+新しい版では、`find-docs` が前提にしている `ctx7` の出力（`ctx7 library` の一覧、`⚠ Library has been redirected` の文言、quota のメッセージ）が変わることがある。更新の後は下の「動作確認」を通し、変わっていたら `find-docs`（`.agents/skills/find-docs/SKILL.md`）を直す。
 
 ### MCP と Pi の拡張からの移行
 
@@ -765,7 +765,7 @@ ctx7 docs /react/react "useEffect cleanup"
 ```
 
 - `readlink -f` は `.../lib/node_modules/ctx7/dist/index.js` を指す（`~/.npm/_npx` ではない）
-- `ctx7 --version` は `CTX7_CLI_VERSION` と一致する
+- `command -v ctx7` と `ctx7 --version` が終了コード 0 で通る。版は、再ビルドの後はセットアップの出力の `Installed ctx7 <版>` の行と、`update` の後は `npm view ctx7 version` と同じになる
 
 加えて、Pi・Claude Code で `find-docs` を使った取得を試す。Claude Code の `/mcp`・`claude mcp list` と Pi の `pi mcp list` に Context7 が無く、`google-dev-knowledge` が接続できることを確かめる。
 
@@ -774,10 +774,10 @@ ctx7 docs /react/react "useEffect cleanup"
 | 症状 | 対応 |
 |---|---|
 | `ctx7: command not found` | Rebuild Container するか、「導入」のコマンドを実行する。`npx ctx7` で代えない |
-| セットアップが `Unexpected ctx7 version` で止まる | `command -v ctx7` で、PATH の前のほうに別の `ctx7` が無いかを確かめる |
+| `ctx7 --version` が `npm view ctx7 version` より古い | zsh の `update` を実行する。それでも古いときは、`command -v ctx7` と `readlink -f "$(command -v ctx7)"` で、PATH の前のほうに別の `ctx7` が無いかを確かめる |
 | `⚠ Library has been redirected` と出て終了コード 1 | 表示された新しい ID でやり直す（例: `/facebook/react` → `/react/react`） |
 | `Monthly quota reached`・`quota exceeded` | `CONTEXT7_API_KEY` を設定するか、`ctx7 login` を実行する |
-| `Update available` と表示される | 従わない。「更新」の手順で版を変える |
+| `Update available` と表示される | 利用者は zsh の `update` を実行するか Rebuild Container する。エージェントは従わず、今の版のまま続ける（「更新」） |
 | `context7` が接続の失敗のまま一覧に残る | 古い設定を読んでいる。親の main checkout を `origin/main` に更新し、エージェントを起動し直す。親の中に置いた worktree（`.claude/worktrees/` など）では、Claude Code が祖先の main checkout の `.mcp.json` も読む。ユーザースコープの設定（前の表）も確かめる |
 | このワークスペースの Pi に `resolve-library-id`・`/c7-docs` が出る | project trust を確かめる。`.pi/settings.json` の項目が空配列になっていないかを確かめる |
 
