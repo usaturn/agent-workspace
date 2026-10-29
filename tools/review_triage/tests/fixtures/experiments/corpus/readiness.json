@@ -2,15 +2,15 @@
   "corpus_version": "2.1",
   "kind": "safe_aggregate_readiness",
   "issue": 832,
-  "status": "blocked_before_pilot",
+  "status": "pilot_partial",
   "data_ready": false,
   "whole_issue_acceptance_satisfied": false,
-  "task4_scope": "protocol and safe blocked-readiness documentation only; whole Task4 partial",
-  "eligible_real_records": 0,
+  "task4_scope": "safe pilot aggregates and local private-pilot restoration; whole Task4 partial",
+  "eligible_real_records": 2,
   "claim_inventory_denominator": null,
-  "denominator_status": "not_established; source metadata is not leaf/unresolved claims",
+  "denominator_status": "incomplete; eight candidate slots include an unselected mixed claim requiring human splitting",
   "qualified_counts": {
-    "calibration": 0,
+    "calibration": 2,
     "held_out": 0,
     "held_out_families": 0,
     "held_out_japanese": 0,
@@ -40,31 +40,32 @@
   },
   "available_evidence": {
     "historical_survey_metadata": true,
-    "synthetic_examples_only": true,
+    "synthetic_examples_only": false,
     "source_metadata_audit": true,
-    "real_corpus_generated": false,
-    "private_corpus_restored": false
+    "real_corpus_generated": true,
+    "private_corpus_restored": true,
+    "private_restoration_scope": "normalized partial pilot, separate empty directory on the same host/owner only; no cross-host access proof",
+    "private_collection_format": "protocol collection keys and canonical collection/run hashes recorded; denominator/families still incomplete, evaluation freeze incomplete"
   },
   "gates": {
-    "cold_session_independence": "pending; unverified",
-    "pilot_3_to_5_independent_real_candidates": "not_started",
-    "five_stage_measured_preparation": "not_started",
+    "cold_session_independence": "audited for completed pilot role runs only; future launches require fresh audit",
+    "pilot_3_to_5_independent_real_candidates": "partial; three reviewed, two accepted and one ambiguous",
+    "five_stage_measured_preparation": "partial; combined/missing historical phase timings retained as null",
     "qualified_full_data_minima_and_families": "pending",
-    "same_state_blind_baselines_and_seal": "not_started",
+    "same_state_blind_baselines_and_seal": "three E predictions retained without scores; deterministic packet baseline and held-out collection pending",
     "calibration_based_use_selection": "pending; no adopted use",
-    "private_bytes_hash_access_restore": "pending; metadata/planning restoration is not corpus restoration",
+    "private_bytes_hash_access_restore": "partial pilot restored locally with exact bytes/JSON/hash; cross-host access unverified",
     "coordinator_issue391_revision7_confirmation": "pending",
     "necessary_pr_merged_to_main": false
   },
   "missing_categories": [
-    "real source packets not yet extracted/anonymized/checked/restored under the existing bounded source/runtime authorization",
-    "cold evaluator independence evidence",
-    "independent gold/adjudication",
-    "preregistered full claim inventory and family assignments",
-    "blind matched baselines and measured preparation costs",
-    "private restoration/access verification",
+    "one selected packet has ambiguous claim scope despite G1/G2 agreement",
+    "unselected mixed candidate requires human split; full leaf denominator unknown",
+    "complete family graph and qualified full calibration/held-out minima",
+    "deterministic matched baseline, use selection and complete comparable preparation timings",
+    "cross-host private access confirmation if required by the receiving environment",
     "coordinator confirmation",
-    "required main merge"
+    "required result PR main merge"
   ],
   "permissions": {
     "source_scope": "Controller-selected review records within the user-authorized source scope; private source identifiers and paths are not published here.",
@@ -77,15 +78,15 @@
       "private_storage"
     ],
     "runtime_source_read_authorized": true,
-    "runtime_read_scope": "The current session and proposed workers may read the authorized local source scope. This does not establish final packet bytes/approval or an actual isolated cold launch.",
+    "runtime_read_scope": "Existing bounded authorization exercised for the three preregistered private packets; completed G1/G2/E runs and designated independent Codex A were audited separately. No guarantee for future launches.",
     "jev_non_secret_key_material_send_authorized": true,
-    "final_runtime_packet_approved": false,
-    "final_runtime_packet_status": "not_created",
+    "final_runtime_packet_approved": true,
+    "final_runtime_packet_status": "three pilot packets approved and used; two accepted for calibration, one remains ambiguous and ineligible",
     "private_publication_approved": false,
     "external_api_execution_approved": false,
     "final_payload_send_approved": false,
     "currency_ceiling": null,
-    "execution_boundary": "The material-send grant is recorded, not exercised: #832 makes zero Jev calls. #391 account/API access confirmation, final payload/hash approval and request/cost gates remain unfulfilled. No source-corpus publication, merge, credential output or new model launch is authorized by this record."
+    "execution_boundary": "Only the recorded pilot runtime presentations were authorized and exercised. Private corpus publication, Jev API execution/final payload, merge and future unbounded model launches are not authorized by this record."
   },
   "historical_826": {
     "corpus_version": "2.0",
@@ -96,6 +97,21 @@
     "survey_tasks": 8,
     "synthetic_examples": 4
   },
-  "interpretation": "Current blocker before pilot is not measured insufficient_data, no_candidate or API No-go. Documentation checks cannot satisfy data gates. Protocol-only PR must not close #832 or unblock #391; coordinator confirmation and all gates remain necessary. #832 made zero Jev requests; #391 retains separate account/payload/access/request/cost gates. Bounded local extraction/anonymization/independent checking/private storage and current-session/proposed-worker source reading are already authorized, as is sending non-secret-key material to Jev. The current blocker is unverified cold-session isolation, not missing bounded source-use authorization; final packet approval and #391 execution gates remain separate and incomplete.",
-  "final_payload_bytes": null
+  "interpretation": "Partial pilot progress, not completed insufficient_data/no_candidate or API No-go. Two accepted calibration records cannot satisfy full data gates. One ambiguous packet and the original failed runtime attempt are retained. No score, Jev call, calibrated threshold, adopted use, full-corpus restoration claim or #391 reopening. Existing source/runtime grants were exercised only within the recorded scope.",
+  "final_payload_bytes": null,
+  "result_revision": "pilot-20261029-1",
+  "pilot": {
+    "selected_candidates": 3,
+    "accepted_calibration_records": 2,
+    "unresolved_selected_candidates": 1,
+    "structured_candidate_slots": 8,
+    "completed_G1_G2_E_role_runs": 9,
+    "original_failed_attempts_retained": 1,
+    "retry_attempts": 1,
+    "G2_retry_elapsed_seconds": 32.28014841899858,
+    "independent_adjudicator": "user-designated Codex, fresh context; never evaluator E",
+    "baseline_predictions": 3,
+    "metrics_computed": false,
+    "eligibility_rule": "Reviewer agreement alone does not resolve ambiguous input scope. Preserve original packet and both answers; no outcome-based replacement."
+  }
 }

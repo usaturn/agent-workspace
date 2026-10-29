@@ -9,15 +9,24 @@
 結論と適用範囲
 ==============
 
-corpus 2.1 は #832 の **pilot 前の blocker を保存する仕様改訂** である。
-コールドセッションの独立性は未確認で、pilot の抽出・独立ラベル・同一入力 baseline は未実施。
-現在の blocker は cold-session 分離の未確認であり、既に付与された限定的な出典利用許可の不足ではない。
-適格な実レコードは0件、主張単位の inventory 分母は未成立（null）である。
-出典ディレクトリやファイルの棚卸しを主張の leaf record 数へ読み替えない。
-``readiness.json`` は安全な集計・既知の欠損・ゲートの可用性だけを保持する。
-``data_ready=false`` 、API Go は未評価、採用用途なし、#832 の Jev request は0回である。
-今回の結果を、測定済みの ``insufficient_data`` / ``no_candidate`` / API No-go としない。
-性能やデータ準備費用の実測値は無く、推測で埋めない。
+corpus 2.1 の仕様に沿って、#832 の3候補の pilot を部分実施した。
+独立した G1/G2 の回答と、同一入力を用いた盲検の E baseline 予測は3候補分そろった。
+第三者 Codex の裁定と出典・引用・主張単位の独立確認により、2件を calibration 用の適格実レコードとした。
+残る1件は G1/G2 が一致しても主張の対象範囲を一意に定められず、元の入力と回答を保持したまま非適格とする。
+G2 の初回120秒停止と、追加許可後の1回の再試行（約32秒、終了コード0）の両方を記録した。
+完了した実行の入力・文脈分離は監査済みだが、将来の起動まで保証するものではない。
+
+構造化候補は8枠で、未選択の混合候補1件に人による分割が必要なため、全 leaf 分母は null のままである。
+出典数を独立系列数へ読み替えず、pilot と関連する既知系列は held-out に入れない。
+私有の部分成果は別の空ディレクトリへ復元し、exact bytes・hash・JSON を照合した。
+この確認は同じホスト・所有者の範囲であり、別ホストからの取得可能性や全量コーパスの完成を示さない。
+``readiness.json`` は件数・欠損・ゲートの状態だけを保持し、原文・正解・予測は公開しない。
+``result_revision=pilot-20261029-1`` は結果の更新を識別し、質問・4ラベル・評価条件は変更しない。
+
+``data_ready=false`` 、API Go は未評価、採用用途なし、held-out と #832 の Jev request は0件である。
+baseline の採点、全量への拡張、決定論的処理の同一入力実行は行っていない。
+工程別時間には過去の合算値・欠損が残り、準備費や時間削減率を推測で埋めない。
+今回の部分結果を、完了した ``insufficient_data`` / ``no_candidate`` 調査や API No-go としない。
 
 **以下の8タスクの調査は #826 / corpus 2.0 の歴史的な結果** である。
 2026-10-29の結論は ``insufficient_data / 採用用途なし / Jev 未評価`` 、
@@ -162,7 +171,7 @@ fix-check 311〜1022秒は6章にあるため、引用範囲を3章・6〜8章�
 ``protocol.json`` が機械可読な評価手順、``examples.json`` が最小の説明用レコードである。
 これらを v1 の parser に自動入力しない。
 
-.. list-table:: corpus 2.1 の論理レコード（実データ未作成）
+.. list-table:: corpus 2.1 の論理レコード（pilot の部分成果を私有保存）
    :header-rows: 1
    :widths: 2 5
 
@@ -202,7 +211,8 @@ fix-check 311〜1022秒は6章にあるため、引用範囲を3章・6〜8章�
 凍結する比較手順
 ================
 
-以下は将来の手順であり、#832 で実施した工程ではない。
+以下は全量評価までの手順である。
+今回の pilot で実施した範囲と未完了の条件は冒頭および ``readiness.json`` に記録する。
 
 #. ラベル照合前に、許可済みの出典・期間・文書範囲と主張抽出手順を登録する。
    その範囲で検討した全主張候補を、手動で採用しなかったものも理由付きで inventory に残す。
@@ -225,7 +235,7 @@ fix-check 311〜1022秒は6章にあるため、引用範囲を3章・6〜8章�
    系列を split 間で分けない。cold-session 独立性を確認し、データ工程の続行が認められた後の pilot は
    既存の限定的な出典/runtime 利用許可の範囲で実候補3〜5件とし、適格なら calibration にのみ算入できる。
    45分 checkpoint で入手可能性・独立性・40件以上への見通し・予算を判断する。
-   今回はその checkpoint で pilot 前に停止した。全量下限を緩和しない。
+   当初の checkpoint では pilot 前に停止し、追加の許可後に既存3候補だけを処理した。全量下限を緩和しない。
 #. #832 では入力・単位・手順・系列・担当を先に固定し、同じ state の baseline 予測を盲検で収集する。
    決定論処理が意味を判定しないなら棄権であり、ラベルを推測しない。
    用途選定の残存誤り・効果見通しは calibration だけで判断し、最大1用途を選ぶ。
@@ -305,7 +315,8 @@ Hjson は ``json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',
 ``protocol.hash.projections`` が具体的なフィールド/射影/順序を定義する。
 JSONL は parse した集合を case_id 順（baseline は case_id,arm、timing は event_id 順）にし、
 重複キー/ID・NaN・必須値欠損を拒否する。引用・照合履歴の意味のある配列順は保持する。
-以下の私有ファイルは将来のローカル構造であり、今回は作成していない。
+以下の私有ファイルは pilot の部分成果として作成した。
+未確定の系列・分母や未測定の値は欠損理由とともに保持し、評価全体の凍結完了とはしない。
 
 .. list-table:: hash 対象の対応（手順と実結果を分離）
    :header-rows: 1
@@ -383,9 +394,9 @@ state の evidence ref も匿名化・許可の対象とし、ローカル結合
 親の一意な私有領域への保管と、現セッション/予定 worker によるローカル読取は既に許可されている。
 秘密の鍵情報を除く資料の Jev への送信も、利用者から付与された許可として保持する。
 ただし、その許可は行使しておらず #832 の Jev request は0回のままである。
-これらを許可待ちへ戻さず、未作成/未承認の最終 runtime packet、実際の cold launch と分離する。
+この許可の範囲で3つの pilot packet を提示し、完了した実行を監査した。Jev の最終 payload は未作成のままである。
 #391 の API 利用可能性確認・最終 payload/hash の許可・request/金額上限による実行ゲートは未充足である。
-出典コーパスの公開、merge、資格情報の出力、新たなモデル起動は許可されていない。
+出典コーパスの公開、merge、資格情報の出力、記録された範囲を超えるモデル起動は許可されていない。
 ``readiness.permissions`` と ``protocol.permissions.current_authorization`` がこの区別を記録する。
 一般の default-deny 方針は、この既存の限定的な許可を取り消すものではない。
 鍵の存在・private repo・RST の個別例外を送信許可と解釈せず、資格情報の値を調べない。
@@ -393,7 +404,7 @@ Jev に検証ゲート・route・監視・スキル読込・人数・停止・�
 
 将来、適格データが不足なら ``insufficient_data`` 、十分な調査でも残存課題/効果見通しなしなら ``no_candidate`` 。
 入手/権限/送信許可不足は個別 blocker または #391 の ``blocked_access`` と区別し、API 精度 No-go を捏造しない。
-現在は pilot 前の blocker であり、これらの測定済み結論は無い。
+現在は pilot の部分成果と具体的な未解決事項を保持しており、全量調査や API 評価の結論は無い。
 
 .. _experiment-corpus_access:
 
@@ -413,11 +424,13 @@ Jev に検証ゲート・route・監視・スキル読込・人数・停止・�
 
 旧 ``survey.json`` の source/hash/local_output は #826 の履歴参照で、現在の入手可能性を保証しない。
 repository_history は指定 repo/SHA の履歴から、local_history_required は許可済みの保持者から取得する。
-今回の私有メタデータ監査は実コーパスの復元ではない。
+以前の私有メタデータ監査だけでは実コーパスを復元したことにはならない。
 安全な planning bundle の公開/別領域復元（
 `#826 の復元 manifest <https://github.com/usaturn/agent-workspace/issues/826#issuecomment-6488222692>`__
 等）も私有コーパスの取得や復元の代わりにならない。
-実データの生成/復元・独立性・baseline・準備費・アクセス確認は全て未了である。
+今回は pilot の実データ生成・独立照合・盲検の E 予測と、同じホスト内での部分成果の復元を確認した。
+私有集合は定義した inventory/gold/baseline/timing の形式で保存し、集合と run の canonical hash も記録した。
+全 leaf 分母と系列の連結成分は未確定で、全量の凍結・決定論 baseline・準備費比較・別ホストのアクセス確認は未了である。
 選択・匿名化・根拠照合・裁定・保存の5工程を実測したとは主張しない。
 
 4匿名例の過去の独立照合は説明形式の確認のみで、精度4/4や採用下限に用いない。
@@ -436,11 +449,11 @@ exact bytes/canonical snapshot 監査と strict docutils 構文確認である�
    * - v1
      - 型・質問・CLI・閾値は不変。意味整合性データへ暗黙に変換しない。
    * - protocol/result
-     - 2.0 の #826 insufficient_data は履歴として保持。2.1 は #832 blocked_before_pilot/unassessed。
+     - 2.0 の #826 insufficient_data は履歴として保持。2.1 の最新結果は #832 pilot_partial/unassessed。
        procedure_defined と evaluation_freeze_complete を分け、文書定義を実校正としない。
    * - items
      - 8歴史タスク・4合成例・4ラベルの意味は保持。全 leaf/unresolved inventory、私有集合の定義、readiness を追加。
-       新しい実レコードは無い。survey の #547 引用範囲のみ裏付けに基づき訂正。
+       最新の私有 pilot では2件を calibration 用に受け入れ、曖昧な1件は非適格として保持。過去の survey は不変。
    * - metrics
      - 旧2.0の非空 coverage 等の部分条件を、#391 改訂7の全 AND 条件へ統合。
        precision/全 inventory coverage/安全/復帰/個別反例/4-class F1/全工程時間を緩和しない。
@@ -464,5 +477,5 @@ PR #830 の Skip3（hash 対応表、#547 引用、#391 指標差）は旧時点
 #391 の選択にはさらに #832 の closed/completed が必要である。
 文書検査が通ってもデータ準備ゲートは未充足で、``data_ready=false`` のまま。
 既存の限定的な出典/runtime 利用・Jev 向け資料送信の許可は保持し、許可待ちへ戻さない。
-この protocol-only PR は #832 を閉じず、#391 を解放せず、merge を認可しない。
+この pilot の進捗を記録する PR は #832 を閉じず、#391 を解放せず、merge を認可しない。
 親 coordinator が将来の #391/#392 の状態を決め、この子は not_planned へ変更しない。

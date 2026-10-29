@@ -1,15 +1,15 @@
 {
   "corpus_version": "2.1",
-  "kind": "protocol_and_blocked_readiness_snapshot",
-  "status": "blocked_before_pilot",
+  "kind": "protocol_and_partial_pilot_snapshot",
+  "status": "pilot_partial",
   "data_ready": false,
   "file_hash_rule": "SHA-256 exact file bytes, including existing trailing newline; files use repository-relative paths; snapshot itself excluded",
   "json_value_hash_rule": "UTF-8 json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False), no trailing newline; never normalize state text",
   "files": [
     {
       "path": "tools/review_triage/experiment-corpus.rst",
-      "sha256": "0cf6c1573cc3d0c6caf72939e2f2ec653c76af8c9a9fd2fcf168e671136eb446",
-      "bytes": 34612
+      "sha256": "f5b63df5632d8a933803ae52d9cc1be1ecc23303d687cdb46580565363a1e234",
+      "bytes": 36401
     },
     {
       "path": "tools/review_triage/tests/fixtures/experiments/corpus/examples.json",
@@ -19,15 +19,15 @@
     },
     {
       "path": "tools/review_triage/tests/fixtures/experiments/corpus/protocol.json",
-      "sha256": "ba7fb69b2347429f40e501b3553b3499c398b512b76c015d1b2d313dfc4779fd",
-      "bytes": 31542,
-      "canonical_json_sha256": "b7d90873075aea7c043fee4b4344ce9f7b43f1b636dfa1e3b018e0c2d56222d5"
+      "sha256": "803bf9cf2ef6e8d8b16d9792798adf2f1beba5b67317d50e4ea3e6672313f207",
+      "bytes": 32584,
+      "canonical_json_sha256": "321ebcbc0ae031c9b4f8571415307b9cb5a8464dbfdf5763af4c64b37cfd9e20"
     },
     {
       "path": "tools/review_triage/tests/fixtures/experiments/corpus/readiness.json",
-      "sha256": "6465c54fcd4826467718b8da3787f7eb10ddb9beea68deddc53f5ee8651c1265",
-      "bytes": 4926,
-      "canonical_json_sha256": "4596a16995c4f30cc6f3cf3b923038556ad5c1feefec478c3c4c334d63ff6073"
+      "sha256": "6f9dddb6bfd667567d7e0ec52f88b74bf4006c4482b4d822710e3b9725a49ad8",
+      "bytes": 6004,
+      "canonical_json_sha256": "b7df152b80b9c4395901b2fe208ff6c9c9f41d91b76301d3bb5947e365cdff18"
     },
     {
       "path": "tools/review_triage/tests/fixtures/experiments/corpus/survey.json",
@@ -40,12 +40,12 @@
     "question": "fef941ad56acb0658b8091d6c8d4f21ea6a3868c4d135328e23195cd2a3e1722",
     "label_rubric": "9e1a267cdc6de7106196aba2ee2d4ac071892f00bd949542c227fe6499a70e65",
     "baseline_procedure": "f86b87f6eaff7d294c7bfb9f6fad2588c0fccfd595fe3870f614c806e7e2e728",
-    "split_procedure": "97cd364dbbcf33ab86c90c40764dca012aa24e1d3d279a619e36749b22168e9f",
-    "freeze_procedure": "f3deff65187925537c40b7a549ef38ab398b0746a8e0d08dace7a90568edcea0",
+    "split_procedure": "a6584b0861e77fe08d1165e2a3b7559e439d012af60d4ced8749f8b5d61512d6",
+    "freeze_procedure": "922c34a0b69bd563f48d43ca12cbe0cfbab1c4322ed6de3650693a6208cbcd15",
     "threshold": "a64abae315fe3bcee6cc82dc4e7c97e186c0bb275503e85a6196a66094b75f82",
     "model_run": "a429d6823199daa28cd28b2755d387394893b60bb87bd193fd4d82ff57ec12e0",
     "hash_procedure": "7ee434fba16d5762bf030596ab7c5d63e765512994ad24c017f7ee813664f4cc",
-    "version_mapping": "90cdf39751621e4f8284c37aca989787d1d9f84ca7a98f9fe479f30d907a5428"
+    "version_mapping": "bc057e6bb00b258631edb8451aece688f48c2f995fb390a0115d33a13f1b758c"
   },
   "protocol_value_projections": {
     "question": "protocol.question",
@@ -114,20 +114,27 @@
     "old_corpus_git_sha": "6ad8846f1ac5d36e48dec4741542ba2b7fe38243",
     "old_baseline_implementation_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
     "mapping": {
-      "protocol": "2.0 insufficient_data is historical #826; 2.1 is #832 blocked_before_pilot/unassessed. question and four label meanings unchanged. protocol_frozen is replaced by procedure_defined/evaluation_freeze_complete, not evidence of actual calibration.",
-      "items": "8 historical survey tasks and 4 synthetic examples remain ineligible. 2.1 adds preregistered leaf/unresolved inventory, local collections and safe readiness; no real records generated.",
+      "protocol": "2.0 insufficient_data remains historical #826. 2.1 keeps the same question, four labels and evaluation gates; result_revision distinguishes the later #832 pilot_partial snapshot from the earlier blocked_before_pilot snapshot. No calibration or Go is inherited.",
+      "items": "8 historical survey tasks and 4 synthetic examples remain ineligible. The later private pilot has 3 selected candidates, 2 accepted calibration records and 1 ambiguous candidate retained as ineligible. The complete leaf denominator is still unknown.",
       "metrics": "2.0 partial nonempty-coverage gate replaced by all-AND #391 revision7 gates: precision>=.95 and n>=10, inventory coverage>=.20, zero dangerous supports/major misses/promotion/secrets, fallback=1, individual counterexamples/rates and four-class F1, total comparable time reduction>=.20.",
       "split": "Same connected-family basis and numeric minima; 2.1 explicitly audits all evaluator histories, excludes entire known families and seals held-out baselines/gold until #391 freeze and predictions complete.",
       "hashes": "2.0 label_rubric=question.labels only. 2.1 includes precedence. Old baseline/split procedure names are distinguished from actual results/assignments; examples use example_gold/example_baseline_results/split_procedure names. Original snapshot and its hashes retained verbatim in 2.1 snapshot. New file hashes are newly generated 2.1 values, not old provenance.",
       "invalidation": "All changed file/protocol/rubric/baseline/split/freeze projections need new hashes. No existing evaluation/calibration/Go is transferable; old question/state/example-gold hashes may remain equal only for equal defined values. No implicit legacy parser conversion."
     },
-    "future_change": "Bump corpus version, publish field/label mapping and invalidate affected hashes/splits/calibration. Never silently treat legacy markdown as a v2 record."
+    "future_change": "Bump corpus version, publish field/label mapping and invalidate affected hashes/splits/calibration. Never silently treat legacy markdown as a v2 record.",
+    "result_revision": "pilot-20261029-1",
+    "prior_result_snapshot": {
+      "git_sha": "66c86db003a2dbef1b0a04c5e547f2f6a4f52c02",
+      "path": "tools/review_triage/tests/fixtures/experiments/corpus/snapshot.json",
+      "status": "blocked_before_pilot",
+      "meaning": "Prior exact bytes recoverable from Git; result-only continuation, unchanged question/rubric/gates. Recompute changed file/projection hashes; no prior data freeze or Go exists."
+    }
   },
   "threshold": null,
   "threshold_status": "not_calibrated",
   "requested_model_selector": "jev-latest",
   "actual_model": null,
-  "evaluation_eligible_cases": 0,
+  "evaluation_eligible_cases": 2,
   "claim_inventory_denominator": null,
   "real_data_hashes": {
     "inventory": null,
@@ -139,7 +146,7 @@
     "run": null,
     "final_payload": null
   },
-  "scope": "Document/protocol/synthetic artifacts only. No corpus generation/restoration, independent labeling, baseline evaluation or Jev call. Documentation checks cannot satisfy pending data gates. Existing bounded local/source/runtime and Jev non-secret-key-material grants are preserved; they do not establish final packet approval, cold-session isolation, API execution or publication.",
+  "scope": "Public protocol/synthetic artifacts and safe partial-pilot aggregates only. Private source/gold/prediction bodies and real-data hashes remain local. Two accepted calibration records, one ambiguous selected packet, no held-out/Jev/score. Local partial-pilot restore does not establish full data readiness or cross-host access.",
   "permissions": {
     "source_scope": "Controller-selected review records within the user-authorized source scope; private source identifiers and paths are not published here.",
     "authorization_basis": "Existing user grants preserved from the approved handoff/execution context, not new permission inferred from availability or hashes.",
@@ -151,14 +158,21 @@
       "private_storage"
     ],
     "runtime_source_read_authorized": true,
-    "runtime_read_scope": "The current session and proposed workers may read the authorized local source scope. This does not establish final packet bytes/approval or an actual isolated cold launch.",
+    "runtime_read_scope": "Existing bounded authorization exercised for the three preregistered private packets; completed G1/G2/E runs and designated independent Codex A were audited separately. No guarantee for future launches.",
     "jev_non_secret_key_material_send_authorized": true,
-    "final_runtime_packet_approved": false,
-    "final_runtime_packet_status": "not_created",
+    "final_runtime_packet_approved": true,
+    "final_runtime_packet_status": "three pilot packets approved and used; two accepted for calibration, one remains ambiguous and ineligible",
     "private_publication_approved": false,
     "external_api_execution_approved": false,
     "final_payload_send_approved": false,
     "currency_ceiling": null,
-    "execution_boundary": "The material-send grant is recorded, not exercised: #832 makes zero Jev calls. #391 account/API access confirmation, final payload/hash approval and request/cost gates remain unfulfilled. No source-corpus publication, merge, credential output or new model launch is authorized by this record."
+    "execution_boundary": "Only the recorded pilot runtime presentations were authorized and exercised. Private corpus publication, Jev API execution/final payload, merge and future unbounded model launches are not authorized by this record."
+  },
+  "result_revision": "pilot-20261029-1",
+  "prior_result_snapshot": {
+    "git_sha": "66c86db003a2dbef1b0a04c5e547f2f6a4f52c02",
+    "path": "tools/review_triage/tests/fixtures/experiments/corpus/snapshot.json",
+    "status": "blocked_before_pilot",
+    "meaning": "Prior exact bytes recoverable from Git; result-only continuation, unchanged question/rubric/gates. Recompute changed file/projection hashes; no prior data freeze or Go exists."
   }
 }
