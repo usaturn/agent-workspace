@@ -64,14 +64,38 @@ git fetch --all --prune
 
 ### 3. マージ済みか判定する
 
-branch ごとに次を実行する。
+まず対象リポジトリのマージ済み PR を取得する。`REPO` は route check で確定した `owner/repo` とする。
 
 ```bash
-git log --oneline origin/main..<branch>
+gh pr list --repo "$REPO" --state merged --limit 1000 \
+  --json number,headRefName,headRefOid,mergeCommit,isCrossRepository
 ```
 
-- 出力が空: `origin/main` に取り込み済みである。`gh pr list --state all` の対応する要素が `"state": "MERGED"` であることも確認する。
-- 出力がある: 未取り込みである。この branch と対応する worktree は削除しない。
+一覧が上限件数に達した場合は全件と扱わず、上限を増やして取得し直す。手順 1 の Open PR 一覧も同様に、件数の打ち切りを解消してから判定する。取得に失敗したら停止する。`isCrossRepository` が true の PR は、同名でも対象リポジトリの branch の証拠にしない。PR が見つからない branch は削除せず残す。
+
+branch ごとに先端の完全 SHA と次の出力を記録し、同じ `headRefName` の MERGED PR と照合する。ローカル branch は `refs/heads/<branch>`、手順 10 のリモート側は `refs/remotes/origin/<branch>` を使い、先端を混同しない。
+
+```bash
+git rev-parse --verify refs/heads/<branch>
+git log --oneline origin/main..refs/heads/<branch>
+```
+
+手順 1 の Open PR 除外を優先したうえで、次のいずれかを満たせば取り込み済みとする。
+
+- **祖先型:** `git log` が終了コード 0 で出力が空。従来どおり、対応 PR が MERGED であることも確認する。
+- **PR 型（squash / rebase など）:** `git log` に出力があっても、次のすべてを満たす。
+  1. 対応 PR が MERGED で、branch の先端 SHA がその PR の `headRefOid` と一致する。branch 名だけで古い PR を選ばない。
+  2. その PR の `mergeCommit.oid` が空でなく、次が終了コード 0 となる。
+
+  ```bash
+  git merge-base --is-ancestor <mergeCommit.oid> origin/main
+  ```
+
+  終了コード 1 は到達不能なので残す。それ以外の非 0 は確認エラーとして停止する。
+
+`git log` の出力があることだけで「未取り込み」と決めない。PR 型の証拠が欠け、祖先型でもない branch は worktree とともに残す。先端が PR の `headRefOid` と異なる、`mergeCommit` が無い・到達不能、PR が CLOSED で未マージの場合も、PR 型の証拠にはならない。SHA を解決できない・Git コマンドが失敗した場合を「出力が空」と扱わない。
+
+判定に使った PR 番号・先端 SHA・`mergeCommit.oid`・判定区分を記録する。マージ後に revert されていても、マージ時点で取り込み済みとして扱う。現在の main との tree 一致や `git cherry` の結果で代替しない。削除直前にも Open PR の有無と対象の先端を確認し、変化があれば再判定する。
 
 ### 4. worktree ごとに clean を確認する
 
@@ -121,7 +145,7 @@ helper の結果にある削除・保留対象と理由を報告する。通常�
 
 削除してよいのは、手順 4 で clean を確認した次の worktree だけである。
 
-- 手順 3 でマージ済みと判定した branch を checkout している worktree
+- 手順 3 の祖先型または PR 型で取り込み済みと判定した branch を checkout している worktree（PR 型では branch の先端と `headRefOid` の一致も確認する）
 - 上の helper 判定を先に行い、通常の保存済みセッションと確認できた、オープン PR に対応しない `/tmp/pr-review-*` の worktree
 
 それ以外の worktree は削除せず、手順 11 で報告する。手順 1 で対象外にしたもの（オープン PR に対応するもの、`prunable`・`locked` のもの）のほかに、branch を checkout していない detached な worktree（PR 修正ループや agent-runner など、別の run が作ったもの。上の `/tmp/pr-review-*` は除く）も対象外である。HEAD が `origin/main` から到達可能で clean でも、所有者が使っている作業場所かどうかは Git から分からない。`/tmp/pr-review-*` の worktree も detached だが、親の `session.json` で対応する PR を確かめられるので、手順 1 の条件で選ぶ。
@@ -222,20 +246,21 @@ checkout に成功した場合は、手順 7 の最後に、引き継いだ未�
 
 ### 8. マージ済みローカル branch を削除する
 
-手順 7 のあとで実行する。`git branch -d` の判定はメイン作業ツリーの未コミット変更に依存しないため、dirty なだけでは止めない。手順 7 が衝突で停止しても続ける。メイン作業ツリーが feature を checkout したままだと `git branch -d` は `used by worktree` / `checked out` で失敗する。
+手順 7 のあとで、手順 3 で取り込み済みと判定したローカル branch だけに実行する。`git branch -d` の成功だけを取り込みの証拠にしない（upstream に先端があれば未取り込みでも成功し得る）。その判定はメイン作業ツリーの未コミット変更に依存しないため、dirty なだけでは止めない。手順 7 が衝突で停止しても続ける。メイン作業ツリーが feature を checkout したままだと `git branch -d` は `used by worktree` / `checked out` で失敗する。
 
 ```bash
 git branch -d <branch>
 ```
 
-`-D` は使わない。
+まず `-d` を使う。`-D` を許すのは、下の `not fully merged` に対する PR 型の例外だけである。
 
 `-d` が拒否した場合、理由で分岐する。拒否を未マージと同一視しない。
 
 - `used by worktree` または `checked out`: 未マージではない。手順 7 をまだ実行していなければ手順 7 に戻る。手順 7 が衝突で停止した場合は、メイン作業ツリーが checkout しているこの branch を削除せず報告する。他 worktree が掴んでいるならその worktree を残し、この branch は削除しない
-- `not fully merged`: 削除しない。`git log --oneline origin/main..<branch>` で切り分ける
-  - 出力がある: 未マージである。手順 3 の判定が誤っている
-  - 出力が空: `origin/main` には取り込み済みである。未マージとも手順 3 の誤りとも扱わず、削除を保留した理由を報告する。`git branch -d` は、upstream の remote-tracking ref があれば upstream と、無ければ HEAD と比較するため、次のどちらかで拒否される
+- `not fully merged`: 手順 3 の証拠で切り分ける
+  - **PR 型の例外:** 対応 PR が今も MERGED で、ローカル branch の先端がその `headRefOid` と一致し、`mergeCommit.oid` が `origin/main` の祖先であることを削除直前に確認できた場合だけ、`git branch -D <branch>` を使ってよい。Open PR に対応せず、どの worktree もその branch を checkout していないことも再確認する。先端が変わった・証拠が欠けた場合は削除せず残す。squash 取り込みでは履歴上の祖先でないため `-d` に拒否されても、この証拠で取り込み済みと判断できる。
+  - PR 型を満たさず、`git log --oneline origin/main..refs/heads/<branch>` に出力がある: 削除しない。
+  - `git log` が終了コード 0 で出力が空: `origin/main` には取り込み済みである。PR 型の例外も満たさなければ `-D` は使わず、削除を保留した理由を報告する。`git branch -d` は、upstream の remote-tracking ref があれば upstream と、無ければ HEAD と比較するため、次のどちらかで拒否される
     - upstream が branch の tip を含まない（別の branch を upstream にしている、マージ後に remote branch が書き換えられた）: 手順 7 の checkout が成功していても拒否され、HEAD が tip を含むと git は `even though it is merged to HEAD` の warning を出す。upstream が tip を含まないため削除を保留したと報告する
     - upstream の remote-tracking ref が無い（remote branch の削除後に prune されたもの、upstream 未設定のもの）うえに、手順 7 が衝突で停止して HEAD が古い `origin/main` のまま: HEAD が古いため削除を保留したと報告する
 
@@ -266,15 +291,19 @@ git update-ref -d refs/pr-review/<PR番号>
 
 ### 10. ゲート B: リモート branch の削除はユーザー確認を得る
 
-手順 8 でローカル branch を消すと対象名が手元から消える。リモート側から独立に洗い出す。
+手順 8 でローカル branch を消すと対象名が手元から消える。手順 3 のマージ済み PR 一覧の `headRefName` から、実在する `refs/remotes/origin/<branch>` を独立に洗い出す。`origin/HEAD`・`origin/main` と Open PR に対応する branch は候補から除外する。
+
+各候補の remote-tracking ref の先端を取得し、手順 3 と同じ判定をその先端に対して行う。
 
 ```bash
-git branch -r --merged origin/main | grep -vE 'origin/(HEAD|main)$'
+git rev-parse --verify refs/remotes/origin/<branch>
+git log --oneline origin/main..refs/remotes/origin/<branch>
+git merge-base --is-ancestor <mergeCommit.oid> origin/main
 ```
 
-候補が複数ある場合は、手順 1 で取得した `gh pr list --state all` の `headRefName` と突き合わせ、**どの PR 由来か**を添えて提示する。対応する PR が見つからないリモート branch は候補から外し、そのまま残す。
+PR 型ではリモート側の先端が PR の `headRefOid` と一致し、`mergeCommit.oid` の到達確認が終了コード 0 のものだけを候補にする。`mergeCommit` が無い場合も祖先型なら候補にできる。ローカル branch を消せたことや、branch 名だけを根拠にしない。対応 PR を照合できない、どちらの判定も満たさないものは残す。候補には **PR 番号・リモート側の先端 SHA・判定区分**を添えて提示する。
 
-マージ済みでも、リモート branch の削除を独断で実行しない。対象を提示してユーザー確認を求め、承認を得てから実行する。
+マージ済みでも、リモート branch の削除を独断で実行しない。対象を提示してユーザー確認を求め、承認を得てから実行する。承認後にも fetch と Open PR・リモート側の先端の照合をやり直し、提示した SHA から変化したものは削除せず、再判定・再確認する。
 
 ```bash
 git push origin --delete <branch>
@@ -313,6 +342,8 @@ ls -la --time-style=long-iso "$(uv run --no-project python .agents/scripts/agent
 - `review-backup/` 欠落、無効な `session.json`、未知のトップレベルエントリがある候補を削除しようとしている、またはその候補だけを理由に独立して安全な cleanup まで停止しようとしている
 - 手順 5 の削除対象に当たらない worktree を、「実体が無い」「`prunable`」「HEAD が `origin/main` から到達可能」を根拠に消そうとしている
 - 一括 `git worktree prune` の代わりに、`prunable` な登録を `git worktree remove` で 1 件ずつ消そうとしている
+- 「branch の先端が `origin/main` の祖先でないから未取り込み」と決め、PR 型の証拠を確認していない
+- PR が MERGED というだけで、先端と `headRefOid` の一致や `mergeCommit` の到達可能性を確かめずに `-D` を使おうとしている
 - リモート branch を削除してから「不要なら戻せます」と報告しようとしている
 - 「時間が無い」「手早く」と言われたので確認を飛ばそうとしている
 - 登録していない origin の checkout・clone・worktree を見て「登録しますか」「削除しますか」と聞いている
@@ -333,6 +364,7 @@ ls -la --time-style=long-iso "$(uv run --no-project python .agents/scripts/agent
 | 「一括 prune は危ないので、消してよい登録だけを `git worktree remove` で個別に消せばよい」 | 存在しないパスへの `remove` も、prune と同じく登録を消す。どの登録を消すかは所有者が照合して決める。片付けの手順では決めない |
 | 「消した後で問題があれば言ってもらえばいい」 | `rm -rf` に取り消しは無い。削除の前だけが確認である |
 | 「マージ済み branch の削除は cleanup の一環」 | ローカルはそうである。リモートは他人が見る共有物であり、外向きの操作である |
+| 「`origin/main..<branch>` に出力があるから未取り込み」 | squash では commit が作り直される。MERGED PR の `headRefOid` と先端が一致し、`mergeCommit` が `origin/main` の祖先なら取り込み済みと判定できる |
 | 「手早くと言われた」 | 照合は数秒で終わる。失ったレビューの再生成はそれより桁違いに高い |
 | 「untracked が出るのは仕方ない。毎回訊けばよい」 | 訊かれるのは、判定不能な生成物を作り続けている上流の手順があるからである。生成側を直せば訊く必要そのものが無くなる |
 | 「毎回同じ確認で面倒なので `.gitignore` に入れる」 | `git status` から消えるだけで、復元不能なファイルであることは変わらない。gitignore 対象は本スキルのガードレールで照合なしの削除を禁じており、判定不能なまま残り続ける |
@@ -341,7 +373,7 @@ ls -la --time-style=long-iso "$(uv run --no-project python .agents/scripts/agent
 ## ガードレール
 
 - ローカル `main` branch を作成しない。
-- `git branch -D` でマージ判定を握り潰さない。
+- `git branch -D` は、手順 8 の `not fully merged` に対し、MERGED PR の `headRefOid` とローカル先端の一致・`mergeCommit` の到達可能性を再確認できた例外だけに使う。マージ判定や worktree の保護を握り潰すために使わない。
 - clean を確認していない worktree に `--force` を付けない。
 - 対象を限定しない `git worktree prune` を実行しない。
 - `prunable`・`locked` な worktree と、branch を checkout していない別 run の worktree（手順 5 の `/tmp/pr-review-*` を除く）を `git worktree remove` しない。
