@@ -14,6 +14,70 @@ root で `setup`（MaatLog では、clone の locked な依存を使った Playw
 `.devcontainer/` を変更した場合は Dev Containers: Rebuild Container を実行する。
 Herdr の復元手順は `.devcontainer/docs/herdr-session-cwd-restore.md` を参照する。
 
+## Google Cloud CLI / AWS CLI v2（#827）
+
+CLI 本体は次の導入元を使う。VS Code 拡張を入れるだけの設定ではない。
+
+| CLI | 導入元・採用理由 |
+| --- | --- |
+| AWS CLI v2 | [Dev Containers 公式 AWS CLI Feature](https://github.com/devcontainers/features/tree/main/src/aws-cli)（`ghcr.io/devcontainers/features/aws-cli:1`）。Dev Container Spec Maintainers が管理する Feature で、AWS 自身が提供する Feature ではない。[導入処理](https://github.com/devcontainers/features/blob/main/src/aws-cli/install.sh)は [AWS 公式 Linux インストーラーと GPG 署名検証](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)を使う。`pip install awscli` や Ubuntu の `awscli` パッケージは使わない。 |
+| Google Cloud CLI | [Google 公式 Debian / Ubuntu 向け APT 手順](https://docs.cloud.google.com/sdk/docs/install-sdk#deb)。[Feature 一覧](https://containers.dev/features)の掲載だけでは公式と判断せず、Google / Dev Containers が提供する gcloud Feature を確認できなかったため、Google の APT リポジトリを使う。 |
+
+AWS Feature は `AmazonWebServices.aws-toolkit-vscode`（AWS Toolkit）も追加する。
+これはエディター拡張であり、CLI 本体の導入確認は別途 `aws --version` で行う。
+Google Cloud CLI は `postCreateCommand` の `install_beforehand.bash` から
+`install-google-cloud-cli.bash` を root で実行して導入する。公式の公開鍵を
+`/usr/share/keyrings/cloud.google.gpg` に置き、`signed-by` を使った専用の
+`/etc/apt/sources.list.d/google-cloud-sdk.list` を配置する。`apt-key` は使わない。
+鍵変換は非対話で行い、source は追記せず置き換えるため、再実行で重複しない。
+手動で別名のファイルへ同じ source を登録済みの場合は、重複を確認してから実行する。
+
+Ubuntu 26.04 ベースと Python 3.14 以上の方針は変えない。
+実装時に確認した Google 公式資料（CLI 591.0.0）の対応 Python は 3.10–3.15 で、
+Python 3.14 はその範囲に入る。gcloud のために旧版 Python を追加しない。
+
+### 再作成と導入確認
+
+1. この変更を main に取り込んだ後、利用者が **Dev Containers: Rebuild Container** を実行する。
+   設定ファイルの保存やエージェントの再起動だけでは AWS Feature は追加されない。
+2. 通常ユーザーのターミナルで `command -v gcloud aws`、`gcloud --version`、
+   `aws --version` を実行する。両方が成功し、AWS CLI の出力が `aws-cli/2.` で始まることを確認する。
+3. 次のコマンドで、空の認証設定と非対話シェルからの起動も確認する。
+
+   ```bash
+   (
+       set -eu
+       CHECK_DIR="$(mktemp -d)"
+       trap 'rm -rf -- "${CHECK_DIR:?}"' EXIT
+       env -u GOOGLE_APPLICATION_CREDENTIALS -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY \
+           -u AWS_SESSION_TOKEN -u AWS_PROFILE -u AWS_DEFAULT_PROFILE \
+           HOME="$CHECK_DIR" CLOUDSDK_CONFIG="$CHECK_DIR/gcloud" CLOUDSDK_CORE_DISABLE_PROMPTS=1 \
+           AWS_CONFIG_FILE="$CHECK_DIR/aws-config" AWS_SHARED_CREDENTIALS_FILE="$CHECK_DIR/aws-credentials" \
+           AWS_EC2_METADATA_DISABLED=true \
+           /bin/bash -c 'gcloud --version && aws --version'
+   )
+   ```
+
+導入スクリプト内の version 確認も、一時的な `CLOUDSDK_CONFIG` を使い、
+既存の `~/.config/gcloud` を参照・更新しない。導入や確認では `gcloud init`、
+ログイン、`aws configure`、クラウドのリソース操作を行わない。
+既存の gcloud bind mount と `genv()` はそのまま使う。新しい認証情報の mount は追加しない。
+
+### 更新・Google 側の再実行
+
+- Google Cloud CLI: `sudo apt-get update && sudo apt-get install --only-upgrade -y google-cloud-cli`。
+  APT 管理なので `gcloud components update` は使わない。
+  導入処理だけをやり直す場合は、ワークスペースの root で
+  `sudo bash .devcontainer/install-google-cloud-cli.bash` を実行する。
+  共有のエージェント設定を更新する `install_beforehand.bash` 全体の再実行は不要。
+- AWS CLI: Feature の `version` は既定の `latest`。
+  新しい版を取り込むときは **Dev Containers: Rebuild Container Without Cache** を実行する。
+  Feature のメジャー番号 `:1` は AWS CLI のメジャー番号ではない。
+- 更新後も上記の version 確認を行う。構築・更新結果と、実際の CLI の版を記録する。
+
+実コンテナの Rebuild と導入確認は main の環境で利用者が行う。
+実機での確認結果と、隔離した fixture によるテスト結果は区別して記録する。
+
 ## ワークスペースの名前と状態の移行（#630）
 
 旧 `usaturn/maatlog-poc` / `/workspaces/maatlog` から

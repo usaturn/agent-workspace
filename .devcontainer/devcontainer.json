@@ -42,6 +42,7 @@
 	],
   "features": {
 		"ghcr.io/devcontainers/features/github-cli:1": {},
+		"ghcr.io/devcontainers/features/aws-cli:1": {},
 		"ghcr.io/devcontainers/features/node:2": {
 		"nodeGypDependencies": true,
 		// #147: リポジトリのタスク・CLI 導入は npm に一本化した。yarn を apt 経由で
