@@ -82,8 +82,8 @@ Python 3.14 はその範囲に入る。gcloud のために旧版 Python を追�
 
 旧 `usaturn/maatlog-poc` / `/workspaces/maatlog` から
 `usaturn/agent-workspace` / `/workspaces/agent-workspace` へ切り替える。
-GitHub のリネーム、ホストのフォルダ移動、コンテナ再構築、状態移行の実行、
-旧 Wabun 開発環境のアーカイブは**利用者が行う**。エージェントは実 HOME を変更しない。
+GitHub のリネーム、ホストのフォルダ移動、コンテナ再構築、状態移行の実行は
+**利用者が行う**。エージェントは実 HOME を変更しない。
 実装 PR は、以下の人の受け入れ確認まで Draft のままにする。
 
 ### 1. 移行前の確認と dry-run
@@ -262,29 +262,6 @@ uv run --project tools/devenv --locked python -m tools.devenv_migration.workspac
 バックアップの破損、異なる HOME、許可範囲外の manifest、symlink / special file では停止する。
 ホストのフォルダ名・GitHub 名・origin・registry の切替はこの CLI では戻さない。
 それらを戻す場合も人が順序を確認し、origin と registry を揃える。
-
-### 5. 旧 Wabun 開発環境の Issue 整理
-
-2026-10-13 の読み取りでは、下記の旧 Issue はすべて open。操作済みではない。
-旧 `usaturn/wabun-rst-ulint-poc` はこの workspace の一覧に登録していないので、
-この run は transfer / close / 公開側への再起票を実行しない。人が以下の推奨案を確認し、
-対応先の URL と元 Issue の扱いを #630 に残してからアーカイブする。
-
-| 旧 Issue | 推奨する扱い | 理由 |
-| --- | --- | --- |
-| [#58](https://github.com/usaturn/wabun-rst-ulint-poc/issues/58) | 開発環境へ transfer し、現行レビュー運用との差分を整理 | 収束・採否・終了条件は共通の運用課題。既存実装だけで全件解決とは扱わない |
-| [#59](https://github.com/usaturn/wabun-rst-ulint-poc/issues/59) | 開発環境へ transfer し、CI 再開時の課題として保持 | CI の gitleaks 不在と料金停止は移行だけでは解消しない |
-| [#60](https://github.com/usaturn/wabun-rst-ulint-poc/issues/60) | 現行 pr-review の許可と照合し、残差は transfer | 旧設定と現行設定の違いを確かめず一括 close しない |
-| [#61](https://github.com/usaturn/wabun-rst-ulint-poc/issues/61) | 共通 repository-ownership の既知の制約として transfer | #629 の pre-push scan は入ったが、旧 Issue の全条件の解決は未確認 |
-| [#62](https://github.com/usaturn/wabun-rst-ulint-poc/issues/62) | #627 の一覧・origin による所属判定を示し、旧表の置換として close を判断 | パス一覧の注記を追加する旧案ではなく、現在の所属判定へ切り替えた |
-| [#64](https://github.com/usaturn/wabun-rst-ulint-poc/issues/64) | #623・#629 の統合記録と採否を示し、環境の写しの維持を終了すると記録 | 旧環境へ全機能を移植したという完了記録にはしない |
-| [#23](https://github.com/usaturn/wabun-rst-ulint-poc/issues/23) | `usaturn/wabun-rst-ulint` へ元本文と出典付きで再起票 | アプリの密集入力の性能問題。private から public へ transfer できない |
-| [#29](https://github.com/usaturn/wabun-rst-ulint-poc/issues/29) | `usaturn/wabun-rst-ulint` へ元本文と出典付きで再起票 | アプリの split guard の follow-up。既存公開 Issue との重複を再確認する |
-
-同日時点で公開側の全 Issue を読んだ範囲では #23・#29 に対応する Issue は無い。
-再起票の直前に全ページを再確認し、既存の対応先があれば再利用する。
-transfer 先は GitHub リネーム後の `usaturn/agent-workspace`。
-アーカイブは全ての処理とリンクの記録を終えた後に利用者が行う。
 
 ## uv の Python 実行環境（#561）
 
@@ -777,7 +754,7 @@ zsh の `update` を実行するか Rebuild Container すると、npm の latest
 
 ### Pi の Context7 拡張をプロジェクト単位で止める
 
-`npm:@upstash/context7-pi` は、`~/.pi` を共有するほかのリポジトリのセットアップ（2026-10-18 時点で usaturn/xrift-poc・usaturn/create-reso-world。運用を終えた usaturn/wabun-rst-ulint-poc も、旧セットアップを再実行すれば入れる）が入れ続ける。`pi remove` で消すと、まだ移行していないリポジトリの Pi からも Context7 が外れ、そのリポジトリの次のセットアップでまた入る。このワークスペースでは共有の `~/.pi` を変えず、`.pi/settings.json` の `packages` に次の項目を置いて、プロジェクト単位で読み込みを止める。
+`npm:@upstash/context7-pi` は、`~/.pi` を共有するほかのリポジトリのセットアップ（2026-10-18 時点で usaturn/xrift-poc・usaturn/create-reso-world）が入れ続ける。`pi remove` で消すと、まだ移行していないリポジトリの Pi からも Context7 が外れ、そのリポジトリの次のセットアップでまた入る。このワークスペースでは共有の `~/.pi` を変えず、`.pi/settings.json` の `packages` に次の項目を置いて、プロジェクト単位で読み込みを止める。
 
 ```json
 {
