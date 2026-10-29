@@ -1,0 +1,162 @@
+{
+  "corpus_version": "2.0",
+  "kind": "offline_evaluation_protocol",
+  "status": "insufficient_data",
+  "hypothesis": "semantic_consistency",
+  "adopted_use": null,
+  "question": {
+    "id": "semantic-consistency-v2",
+    "text": "提示された変更と対象SHAの根拠だけで、主張との意味上の関係を1つ選んでください。主張の否定・条件・例外を保ち、実行結果や省略箇所を推測しないでください。",
+    "labels": {
+      "supports": "提示された対象SHAの根拠が、主張の否定・例外・条件の範囲まで支持する。",
+      "contradicts": "提示根拠に、主張と両立しない条件・反例・挙動が明示されている。",
+      "not_addressed": "根拠の欠損がないと確認できるが、提示された根拠はその主張を扱っていない。",
+      "insufficient_context": "判断に必要な根拠・対象範囲が不足し、支持/矛盾/無関係のいずれとも確定できない。"
+    },
+    "precedence": "Explicit counterexample => contradicts; complete entailment => supports; material missing context => insufficient_context; otherwise complete but unrelated evidence => not_addressed. Mixed/multiple claims must be split by a human before evaluation."
+  },
+  "input": {
+    "unit": "one atomic claim with bounded diff and line-addressed evidence at the target after_sha",
+    "state_fields": [
+      "claim",
+      "diff",
+      "evidence"
+    ],
+    "state_utf8_max_bytes": 16384,
+    "question_utf8_max_bytes": 2048,
+    "payload_utf8_max_bytes": 65536,
+    "limits_meaning": "Local conservative caps, not statements of provider API limits. Count the exact serialized UTF-8 bytes before dispatch. Oversize is an explicit unavailable input; never truncate silently.",
+    "forbidden_state_fields": [
+      "gold",
+      "later_disposition",
+      "future_commit",
+      "final_review",
+      "model_answer"
+    ],
+    "missing": "Unknown values must be null with missing_reason, never fabricated SHA or empty-string evidence. Ineligible records remain in the inventory with reasons."
+  },
+  "gold": {
+    "procedure": "Two distinct reviewers independently inspect only target-SHA evidence and bounded state, blind to model predictions and final dispositions. Each cites blob/line/hash and scoped rationale; a third adjudicates disagreements against the same SHA. Historical final acceptance or majority vote alone is not gold.",
+    "required_fields": [
+      "label",
+      "rationale",
+      "evidence_refs",
+      "first_reviewer",
+      "second_reviewer",
+      "adjudication"
+    ],
+    "eligibility": "Both reviews and resolution complete; all evidence available, permitted for local use, and no future/label leak. Synthetic examples never eligible."
+  },
+  "split": {
+    "unit": "connected series/family, not case",
+    "group_edges": [
+      "same PR or Issue family",
+      "same underlying defect and before/after fix",
+      "near-duplicate normalized state",
+      "shared template derivation"
+    ],
+    "procedure": "Build transitive family components before allocation; all relatives in one split. Freeze assignments and hashes before held-out predictions. Memory-index/known-answer contaminated records are calibration-only or excluded, with reason. Held-out must use unseen disjoint families.",
+    "minimum": {
+      "calibration": 10,
+      "held_out": 30,
+      "held_out_series": 5,
+      "held_out_negative_counterexample_or_missing": 10,
+      "held_out_japanese": 10
+    },
+    "current": {
+      "calibration": 0,
+      "held_out": 0,
+      "held_out_series": 0,
+      "held_out_negative_counterexample_or_missing": 0,
+      "held_out_japanese": 0
+    },
+    "failure_status": "insufficient_data",
+    "example_split": "example; always excluded, even after independent example-label review"
+  },
+  "baselines": {
+    "deterministic": {
+      "implementation_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
+      "tool": ".agents/scripts/review_findings.py statement-candidates",
+      "scope": "Exact same before/after and candidate unit; enumerates terms/candidate rows and validates coverage/hash/HEAD; no semantic class. Report semantic abstention, not a forced guessed label."
+    },
+    "current_judgment": {
+      "scope": "Current review-verify/LLM or human, fixed model/runtime/skill snapshot, same state and unit. Operator may consult only the permitted evidence; log time and extra context requests. No imported historical final disposition."
+    },
+    "jev_assisted": {
+      "scope": "Same current judge plus blinded advisory result on same state. No verified/disposition writeback. Compare final independent decisions, not raw probability to human acceptance."
+    },
+    "comparison": "Report all units including exclusions, unparsed legacy formats, abstentions, missing sources, transport failures and denied permission. Score on the common eligible subset and separately report coverage vs full inventory. Paired per-family results; no counting newly enumerated candidates as Jev discoveries.",
+    "timing": "Separate preparation, anonymization, gold, deterministic enumeration, current judge, call wall time, verification/fallback and storage. Compare total operator seconds, including amortized preparation; concurrent stage times are not additive."
+  },
+  "freeze": {
+    "protocol_frozen": true,
+    "threshold": null,
+    "threshold_status": "not_calibrated; no evaluation was run",
+    "procedure": "After valid data and send approval, use calibration only to select the highest-coverage confidence threshold with zero harmful supports and macro-F1 not below the current judge. Enumerate thresholds from distinct observed calibration confidences; tie-break toward stricter abstention. Missing confidence => abstain. If no nonempty threshold satisfies, no_go. Freeze question, label rubric, thresholds, baseline snapshot, input and split hashes before opening held-out. Any rubric/model/data change starts a new revision and new untouched held-out.",
+    "held_out_gate": {
+      "harmful_supports": 0,
+      "macro_f1": "not below paired current judgment on the same eligible units",
+      "operator_time_reduction_min_fraction": 0.2,
+      "coverage": "at least one non-abstained unit; report exact support and uncertainty by family, not a general accuracy guarantee"
+    },
+    "decision": "Only a completed matched comparison passing every gate can be provisional_go. Data shortage => insufficient_data; unavailable account/send approval => blocked_access, not precision no_go. No useful hypothesis after an adequate survey => no_candidate."
+  },
+  "hash": {
+    "file": "SHA-256 of exact bytes, including existing newline",
+    "json_value": "UTF-8 json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False), no trailing newline; never normalize state text",
+    "required": [
+      "state",
+      "question",
+      "label_rubric",
+      "gold",
+      "baseline",
+      "split"
+    ],
+    "request_key_fields": [
+      "corpus_version",
+      "case_id",
+      "repository",
+      "before_sha",
+      "after_sha",
+      "input_artifact_hashes",
+      "state_sha256",
+      "question_sha256",
+      "label_rubric_sha256",
+      "baseline_sha256",
+      "split_sha256",
+      "gold_sha256",
+      "model_selector",
+      "run_id"
+    ],
+    "request_payload": "Local request keys and gold/split/baseline hashes are audit metadata ONLY and must not be sent to a model. The transmitted payload contains only the approved state, question/label definitions and model selector, not case IDs, gold, reviewer identities, final decisions or their hashes. Approve and hash its final serialized bytes separately from the canonical state hash; any change invalidates send approval.",
+    "response_binding": "Record requested jev-latest, observed response model, evaluation date, request key and payload SHA. Cache prepared local states by complete key; live answers are never served from cache for the moving alias. Response artifacts indexed by request key plus observed model. Model change invalidates calibration, thresholds and prior Go."
+  },
+  "permissions": {
+    "default_local_use": false,
+    "default_external_send": false,
+    "separate_approvals": true,
+    "required_for_live": [
+      "explicit account/API access confirmation without printing key values",
+      "human cost ceiling in currency",
+      "manual payload review and exact final payload-SHA send approval"
+    ],
+    "forbidden": "No environment dumps, raw model/session/log bodies, secret values, private project data or automatic directory collection. API-key presence is not send permission. Synthetic public examples also remain non-sendable until explicitly approved.",
+    "anonymization": "Manually minimize first, replace identifying names consistently, retain negation/conditions, review secret and context leakage independently. Recompute all hashes and obtain new labels after semantic edits."
+  },
+  "budget": {
+    "issue391_active_minutes": 180,
+    "offline_checkpoint_minutes": 30,
+    "max_jev_requests_including_retries": 100,
+    "max_batch_requests": 5,
+    "reliability_retries_per_cause": 1,
+    "safety_retries": 0,
+    "live_currency_ceiling": null,
+    "live_allowed_now": false,
+    "stop": "At request or currency cap, model/rubric change, safety violation or data failure stop the live phase and preserve partial outputs. No implicit fallback provider."
+  },
+  "version_mapping": {
+    "version": "2.0",
+    "relation_to_v1": "New corpus/semantic advisory only. No v1 model/question/threshold migration or replacement; old parsers remain unchanged.",
+    "future_change": "Bump corpus version, publish field/label mapping and invalidate affected hashes/splits/calibration. Never silently treat legacy markdown as a v2 record."
+  }
+}

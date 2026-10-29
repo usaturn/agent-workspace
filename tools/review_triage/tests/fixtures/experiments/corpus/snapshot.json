@@ -1,0 +1,34 @@
+{
+  "corpus_version": "2.0",
+  "status": "insufficient_data",
+  "baseline_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
+  "file_hash_rule": "SHA-256 exact UTF-8 file bytes including trailing newline",
+  "files": [
+    {
+      "path": "survey.json",
+      "sha256": "4c67a39bb6782f0f8ba425f114fa48884970367726338fe89cf232d600f45ea7",
+      "bytes": 24516
+    },
+    {
+      "path": "examples.json",
+      "sha256": "53d79488c5ee35e4410e1e76f7e7cd7682f9c8d2cc87f70980315f9e93cd3c9d",
+      "bytes": 11083
+    },
+    {
+      "path": "protocol.json",
+      "sha256": "89e431d5bddb2558b710cc4a778279bbe27c85270b4c8c374ff3f5e81c10f118",
+      "bytes": 9842
+    }
+  ],
+  "protocol_value_hashes": {
+    "question": "fef941ad56acb0658b8091d6c8d4f21ea6a3868c4d135328e23195cd2a3e1722",
+    "label_rubric": "5d40eabb079ba9c49f415da5a6bcea45e7857c12b2a4b5c064c1d1f4de28895e",
+    "baseline": "29a01591026dec0fb1776743c8213c99c7d6e3535aa7f8f2fb20e28c1f59df03",
+    "split": "2a6d9273dd39c8e20d217eec7c977ffbd8e71d9179d8e3c4f5d552b57b29408b",
+    "freeze_procedure": "91378a6e475e23d9b2c93775e6034cd5d9c43beeffc54348bf5ca7a018ea1aed"
+  },
+  "threshold": null,
+  "threshold_status": "not_calibrated",
+  "evaluation_eligible_cases": 0,
+  "external_send_approved": false
+}

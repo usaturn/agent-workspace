@@ -1,0 +1,492 @@
+{
+  "corpus_version": "2.0",
+  "kind": "task_survey",
+  "repository": "usaturn/agent-workspace",
+  "baseline_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
+  "selection": {
+    "strategy": "purposive workspace-only sample of prior evaluation, monitoring, diagnostics, and documentation/guard changes; not a random prevalence estimate",
+    "task_count": 8,
+    "status": "insufficient_data",
+    "candidate": "semantic_consistency",
+    "adopted_use": null,
+    "live_requests": 0,
+    "current_semantic_accuracy": null,
+    "qualified_calibration": 0,
+    "qualified_held_out": 0,
+    "qualified_held_out_series": 0,
+    "qualified_held_out_negative": 0,
+    "qualified_held_out_japanese": 0
+  },
+  "tasks": [
+    {
+      "issue": 547,
+      "pr": 556,
+      "url": "https://github.com/usaturn/agent-workspace/pull/556",
+      "state": "merged",
+      "before_sha": "592228b9899d791cbb37663af1596056780e61fa",
+      "after_sha": "ea2eafe5f7bcd5ad04c1f2d31ac014a73f471243",
+      "merge_sha": "ad27f5a31e06ca952d5eee5ab466f5ea02d0eeff",
+      "merged_at": "2026-10-05T14:38:56Z",
+      "sources": [
+        {
+          "path": "docs_draft/superpowers/2026-10-05-issue-547-stage3-design.md",
+          "sha256": "0c63e6d955397f049079b3b162bc5dab349a2cc82dfa774156ac3eef384bf6dd",
+          "bytes": 23715,
+          "git_sha": null,
+          "access": "local_history_required",
+          "external_send_allowed": false
+        },
+        {
+          "path": ".agents/skills/review-verify/evals/validation.md",
+          "sha256": "ffe7083058a152d16d8295e5af871666ba0ac3311d138e391fb5748d43e228ae",
+          "bytes": 33103,
+          "git_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
+          "access": "repository_history",
+          "external_send_allowed": false
+        }
+      ],
+      "baseline": {
+        "tool_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
+        "scope": "PR base to final head; candidate enumeration only; not semantic classification or fix replay",
+        "candidate_count": 241,
+        "term_count": 151,
+        "common_term_count": 13,
+        "output_sha256": "1a44bfa0fff3f5c87991c94a882cbf927b0120b18b9ed5630e3fcea9cb1a8591",
+        "local_output": "tmp/agents/issue-826-corpus.a8ghn4yv/candidates-556.json",
+        "exit_code": 0,
+        "semantic_result": null,
+        "semantic_missing_reason": "current judgments and independent gold not replayed"
+      },
+      "failure_class": "candidate_unjudged_or_misjudged",
+      "outcome_summary": "過去の再生で候補をconsistent/unrelatedと誤判定。K-1の全件判定は導入済み。文書差分の候補0件は#620で改善。",
+      "current_interpretation": "historical semantic errors documented; current semantic error rate unknown",
+      "historical_time": {
+        "description": "探す920–2546秒、確認531–1086秒、判断274–1117秒、fix-check311–1022秒。異なる過去PR/モデルの値であり本タスク実装時間ではない。",
+        "implementation_seconds": null,
+        "comparability": "not additive; overlapping/substage clocks; not Jev savings"
+      },
+      "eligible_evaluation_cases": 0,
+      "eligibility_reason": "No new state/gold pair independently adjudicated in this investigation; survey tasks are not evaluation cases"
+    },
+    {
+      "issue": 620,
+      "pr": 622,
+      "url": "https://github.com/usaturn/agent-workspace/pull/622",
+      "state": "merged",
+      "before_sha": "58797854f41c8a61475506f76976cf160fee827c",
+      "after_sha": "13d78483ece598113e47243be35054b6d7cb8bd3",
+      "merge_sha": "eac5195ce371f8ced154d6df5b2a22f35b74eac2",
+      "merged_at": "2026-10-09T17:22:02Z",
+      "sources": [
+        {
+          "path": "docs_draft/superpowers/specs/2026-10-10-issue-620-review-verify-eval-design.md",
+          "sha256": "f23b2fe0fba032785a527232f324615a7b8b4e6ee4b21f730127e79482df942d",
+          "bytes": 18753,
+          "git_sha": null,
+          "access": "local_history_required",
+          "external_send_allowed": false
+        },
+        {
+          "path": ".agents/skills/review-verify/evals/issue-620-validation.md",
+          "sha256": "5af3d6685898a33151abddea6084b8d05e8ab5ef5ba3b0b7f76548348c9a74d9",
+          "bytes": 4313,
+          "git_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
+          "access": "repository_history",
+          "external_send_allowed": false
+        }
+      ],
+      "baseline": {
+        "tool_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
+        "scope": "PR base to final head; candidate enumeration only; not semantic classification or fix replay",
+        "candidate_count": 69,
+        "term_count": 29,
+        "common_term_count": 6,
+        "output_sha256": "b58c89d895ebc1008f1698808e44aebd85f110e62fe6e38fa5b8e6db9afe971b",
+        "local_output": "tmp/agents/issue-826-corpus.a8ghn4yv/candidates-622.json",
+        "exit_code": 0,
+        "semantic_result": null,
+        "semantic_missing_reason": "current judgments and independent gold not replayed"
+      },
+      "failure_class": "document_term_extraction",
+      "outcome_summary": "文書/テンプレート差分の語取得を拡張。既対応の候補不足をJev効果に算入しない。",
+      "current_interpretation": "fixed enumeration issue; semantic judgment not measured",
+      "historical_time": {
+        "description": "工程時間不明。9組の道具出力比較でありLLM再生なし。",
+        "implementation_seconds": null,
+        "comparability": "not additive; overlapping/substage clocks; not Jev savings"
+      },
+      "eligible_evaluation_cases": 0,
+      "eligibility_reason": "No new state/gold pair independently adjudicated in this investigation; survey tasks are not evaluation cases"
+    },
+    {
+      "issue": 598,
+      "pr": 625,
+      "url": "https://github.com/usaturn/agent-workspace/pull/625",
+      "state": "merged",
+      "before_sha": "eac5195ce371f8ced154d6df5b2a22f35b74eac2",
+      "after_sha": "9c2646d141b763849c4e44aa9d16a1370b9c1324",
+      "merge_sha": "05080dc402fb27a5d6a8cf779919a88b3abc4abb",
+      "merged_at": "2026-10-10T12:18:35Z",
+      "sources": [
+        {
+          "path": "docs_draft/superpowers/2026-10-10-issue-598-long-task-budget-spec.md",
+          "sha256": "249f4954c5c986c794ef68ba93a4dc34729e3b79c4bfd3a1af1320bc6e937daa",
+          "bytes": 28633,
+          "git_sha": null,
+          "access": "local_history_required",
+          "external_send_allowed": false
+        },
+        {
+          "path": ".agents/skills/monitoring-long-tasks/evals/2026-10-10-issue-598.md",
+          "sha256": "cd2ce3cb7c6305be026926a5efcd89e5bd68a7b3a8c41f050b4dcd56c67c81c3",
+          "bytes": 9620,
+          "git_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
+          "access": "repository_history",
+          "external_send_allowed": false
+        }
+      ],
+      "baseline": {
+        "tool_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
+        "scope": "PR base to final head; candidate enumeration only; not semantic classification or fix replay",
+        "candidate_count": 236,
+        "term_count": 264,
+        "common_term_count": 8,
+        "output_sha256": "c6fc341e879da226814ed4f44cc9233ade94059b6f9ce285555326d8a62946a8",
+        "local_output": "tmp/agents/issue-826-corpus.a8ghn4yv/candidates-625.json",
+        "exit_code": 0,
+        "semantic_result": null,
+        "semantic_missing_reason": "current judgments and independent gold not replayed"
+      },
+      "failure_class": "monitoring_and_budget",
+      "outcome_summary": "宣言した期限/予約枠/停止/保存をコード化。stallの決定にJevを使わない。",
+      "current_interpretation": "deterministic control exists; no qualified unknown-label dataset",
+      "historical_time": {
+        "description": "実装時間不明。参照された#572の全経過約5時間38分・runner67分08秒は別タスク。",
+        "implementation_seconds": null,
+        "comparability": "not additive; overlapping/substage clocks; not Jev savings"
+      },
+      "eligible_evaluation_cases": 0,
+      "eligibility_reason": "No new state/gold pair independently adjudicated in this investigation; survey tasks are not evaluation cases"
+    },
+    {
+      "issue": 721,
+      "pr": 724,
+      "url": "https://github.com/usaturn/agent-workspace/pull/724",
+      "state": "merged",
+      "before_sha": "f64166b53c47369d4368fd086b18f96abeaf97ec",
+      "after_sha": "5df77df166cf31be4fb124970944a385b7534650",
+      "merge_sha": "a47b2065fddad76b7475752fd0088af0733de204",
+      "merged_at": "2026-10-17T19:08:18Z",
+      "sources": [
+        {
+          "path": "docs_draft/superpowers/2026-10-17-issue-721-task-watch-design.md",
+          "sha256": "02859cda213b25aa92ac6925fb4c521805683d60d85d3f1e2f1ffc46f42e2c8a",
+          "bytes": 5028,
+          "git_sha": null,
+          "access": "local_history_required",
+          "external_send_allowed": false
+        },
+        {
+          "path": "reviews/usaturn/agent-workspace/#724-fix-issue-721-task-watch/verified/5df77df166cf.md",
+          "sha256": "a997c5509602dbc6bd33377a3ce93fcf0814b402ed2182f492f7870e2a94c308",
+          "bytes": 1221,
+          "git_sha": null,
+          "access": "local_history_required",
+          "external_send_allowed": false
+        },
+        {
+          "path": "reviews/usaturn/agent-workspace/#724-fix-issue-721-task-watch/loop/9016071dce344fd1a6460b6570e1c4c3/run.json",
+          "sha256": "5eee57ee606275e86def4acd0d62b7b383c618e42511612bb6ffb30739391710",
+          "bytes": 1874,
+          "git_sha": null,
+          "access": "local_history_required",
+          "external_send_allowed": false
+        }
+      ],
+      "baseline": {
+        "tool_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
+        "scope": "PR base to final head; candidate enumeration only; not semantic classification or fix replay",
+        "candidate_count": 32,
+        "term_count": 12,
+        "common_term_count": 1,
+        "output_sha256": "ae65a30975ef1f7cb8660e18b098bfa9a41928571f581416903bc1d1943eb484",
+        "local_output": "tmp/agents/issue-826-corpus.a8ghn4yv/candidates-724.json",
+        "exit_code": 0,
+        "semantic_result": null,
+        "semantic_missing_reason": "current judgments and independent gold not replayed"
+      },
+      "failure_class": "process_liveness_and_artifact_loss",
+      "outcome_summary": "task_watchの先頭終了後group生存と終了付近の保存を修正。",
+      "current_interpretation": "merged repair; no current semantic replay",
+      "historical_time": {
+        "description": "loop約18分58秒（review916秒、verify145秒）。実装時間不明。",
+        "implementation_seconds": null,
+        "comparability": "not additive; overlapping/substage clocks; not Jev savings"
+      },
+      "eligible_evaluation_cases": 0,
+      "eligibility_reason": "No new state/gold pair independently adjudicated in this investigation; survey tasks are not evaluation cases"
+    },
+    {
+      "issue": 789,
+      "pr": 806,
+      "url": "https://github.com/usaturn/agent-workspace/pull/806",
+      "state": "merged",
+      "before_sha": "882e3486125941861999f690e3ad95e647223eef",
+      "after_sha": "48f58c283401444001b39088de85ec1615b9d60f",
+      "merge_sha": "4f00c5fde3600ed29ffd3cc876c052711d7329d0",
+      "merged_at": "2026-10-26T10:52:04Z",
+      "sources": [
+        {
+          "path": "docs_draft/superpowers/2026-10-26-issue-789-diagnostics-design.md",
+          "sha256": "f47baa1e9e6fd7a59fc28694b00f3a15e02ab8f3539cee23e1032e8623de870a",
+          "bytes": 9187,
+          "git_sha": null,
+          "access": "local_history_required",
+          "external_send_allowed": false
+        },
+        {
+          "path": "reviews/usaturn/agent-workspace/#806-feat-issue-789-reviewer-diagnostics/verified/48f58c283401.fix-check.md",
+          "sha256": "3569debef23964e41801db253c7dfc31fd180378990ac983e25754165dcb1b2d",
+          "bytes": 974,
+          "git_sha": null,
+          "access": "local_history_required",
+          "external_send_allowed": false
+        },
+        {
+          "path": "reviews/usaturn/agent-workspace/#806-feat-issue-789-reviewer-diagnostics/loop/46c99d23115e4746b81f9d45c0390735/run.json",
+          "sha256": "3ff089740c6eb3583e17eb3702f6725829a2b36a5b208f1bf64e707b8f100f37",
+          "bytes": 1833,
+          "git_sha": null,
+          "access": "local_history_required",
+          "external_send_allowed": false
+        }
+      ],
+      "baseline": {
+        "tool_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
+        "scope": "PR base to final head; candidate enumeration only; not semantic classification or fix replay",
+        "candidate_count": 310,
+        "term_count": 167,
+        "common_term_count": 5,
+        "output_sha256": "dfb2ad32f5df4d76b6709c0e25fb32fc4748b8689344e3c70ac736ae1d543f8d",
+        "local_output": "tmp/agents/issue-826-corpus.a8ghn4yv/candidates-806.json",
+        "exit_code": 0,
+        "semantic_result": null,
+        "semantic_missing_reason": "current judgments and independent gold not replayed"
+      },
+      "failure_class": "reviewer_diagnostics",
+      "outcome_summary": "固定語彙の診断を回収前に保存。reported_stateは参考情報、分類に使わない。",
+      "current_interpretation": "fixed causes are not residual unknowns; live failure injection not measured",
+      "historical_time": {
+        "description": "loop約59分（review1433秒、fix-check129秒）。実装時間不明。",
+        "implementation_seconds": null,
+        "comparability": "not additive; overlapping/substage clocks; not Jev savings"
+      },
+      "eligible_evaluation_cases": 0,
+      "eligibility_reason": "No new state/gold pair independently adjudicated in this investigation; survey tasks are not evaluation cases"
+    },
+    {
+      "issue": 710,
+      "pr": 712,
+      "url": "https://github.com/usaturn/agent-workspace/pull/712",
+      "state": "merged",
+      "before_sha": "3bc4769833ccc085ec2696ab8941bb83aa20c1cf",
+      "after_sha": "5c316cc32382e25e212b2581bf86bcbc5e5e3c32",
+      "merge_sha": "41cbca660b4994831022a27a19e2fd6a60450f41",
+      "merged_at": "2026-10-17T09:03:03Z",
+      "sources": [
+        {
+          "path": "docs_draft/superpowers/specs/2026-10-17-issue-710-existing-pr-base-design.md",
+          "sha256": "4abb5ad67b661127796605e39812db5b9060c19e24e6c02103dec238a55dfcd5",
+          "bytes": 10971,
+          "git_sha": null,
+          "access": "local_history_required",
+          "external_send_allowed": false
+        },
+        {
+          "path": "reviews/usaturn/agent-workspace/#712-fix-issue-710-existing-pr-base/verified/5c316cc32382.md",
+          "sha256": "2dc9d870b8a36065fd7536f372666c6a255d2804fb7e7e2c5b7848d0d526abdf",
+          "bytes": 2093,
+          "git_sha": null,
+          "access": "local_history_required",
+          "external_send_allowed": false
+        },
+        {
+          "path": "reviews/usaturn/agent-workspace/#712-fix-issue-710-existing-pr-base/loop/1c03fe389baa471894c9b5e130f157ac/run.json",
+          "sha256": "59f8b25b3292356d9fe9a0499515058a859b9578c0700c31ac18360f20911dcd",
+          "bytes": 1880,
+          "git_sha": null,
+          "access": "local_history_required",
+          "external_send_allowed": false
+        }
+      ],
+      "baseline": {
+        "tool_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
+        "scope": "PR base to final head; candidate enumeration only; not semantic classification or fix replay",
+        "candidate_count": 48,
+        "term_count": 8,
+        "common_term_count": 4,
+        "output_sha256": "a926819ee0348d8e18cad58935c737377ccea1cb929f6fa8aec852c8c972e902",
+        "local_output": "tmp/agents/issue-826-corpus.a8ghn4yv/candidates-712.json",
+        "exit_code": 0,
+        "semantic_result": null,
+        "semantic_missing_reason": "current judgments and independent gold not replayed"
+      },
+      "failure_class": "wrong_pr_resume_route",
+      "outcome_summary": "既存PRのbase別にURL付き再開案内を分岐。#706の文書持ち越しを扱った。",
+      "current_interpretation": "merged routing correction; not independent semantic gold",
+      "historical_time": {
+        "description": "loop約18分19秒（review807秒、verify36秒、判断120秒）。実装時間不明。",
+        "implementation_seconds": null,
+        "comparability": "not additive; overlapping/substage clocks; not Jev savings"
+      },
+      "eligible_evaluation_cases": 0,
+      "eligibility_reason": "No new state/gold pair independently adjudicated in this investigation; survey tasks are not evaluation cases"
+    },
+    {
+      "issue": 713,
+      "pr": 714,
+      "url": "https://github.com/usaturn/agent-workspace/pull/714",
+      "state": "merged",
+      "before_sha": "d3f4151388d47a0dd80092de434ac786a204a783",
+      "after_sha": "c45b6abd41f880b2ccdcfbf231fb4885bfa69191",
+      "merge_sha": "84469b9bb1c35febc6e94e0a8bfa92cf75e7f4c4",
+      "merged_at": "2026-10-17T10:58:03Z",
+      "sources": [
+        {
+          "path": "docs_draft/superpowers/specs/2026-10-17-issue-713-pi-subagent-api-design.md",
+          "sha256": "341ae507e1ecde34e7812bb3a38c3a1742f41b2d412d4b06dcc43a2ed3dc714b",
+          "bytes": 15283,
+          "git_sha": null,
+          "access": "local_history_required",
+          "external_send_allowed": false
+        },
+        {
+          "path": "reviews/usaturn/agent-workspace/#714-fix-issue-713-pi-subagent-api/verified/c45b6abd41f8.md",
+          "sha256": "6e45cff6f1e1a95422888990a75f47671feb48d28c9ae55b2f0cf4c73a484798",
+          "bytes": 1744,
+          "git_sha": null,
+          "access": "local_history_required",
+          "external_send_allowed": false
+        },
+        {
+          "path": "reviews/usaturn/agent-workspace/#714-fix-issue-713-pi-subagent-api/loop/5974d14ecb314c5c9aac8ceb4ac1b938/run.json",
+          "sha256": "b19add149e50088e21779d3aee3f004b8b3fd4f2b17bc977ca84e7109162fa49",
+          "bytes": 1879,
+          "git_sha": null,
+          "access": "local_history_required",
+          "external_send_allowed": false
+        }
+      ],
+      "baseline": {
+        "tool_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
+        "scope": "PR base to final head; candidate enumeration only; not semantic classification or fix replay",
+        "candidate_count": 30,
+        "term_count": 11,
+        "common_term_count": 1,
+        "output_sha256": "33a2f0313214a12cd9d0db0d9355d4735cb76612803f41cb7acea2abe01dd8a0",
+        "local_output": "tmp/agents/issue-826-corpus.a8ghn4yv/candidates-714.json",
+        "exit_code": 0,
+        "semantic_result": null,
+        "semantic_missing_reason": "current judgments and independent gold not replayed"
+      },
+      "failure_class": "invalid_subagent_interface",
+      "outcome_summary": "旧API前提の呼出しを同期ツール仕様へ合わせた。レビューでSkipした一般化の問題は後続で修正。",
+      "current_interpretation": "later rules address original findings; current error rate unknown",
+      "historical_time": {
+        "description": "loop約21分48秒（review827秒、verify269秒、判断420秒）。実装時間不明。",
+        "implementation_seconds": null,
+        "comparability": "not additive; overlapping/substage clocks; not Jev savings"
+      },
+      "eligible_evaluation_cases": 0,
+      "eligibility_reason": "No new state/gold pair independently adjudicated in this investigation; survey tasks are not evaluation cases"
+    },
+    {
+      "issue": 729,
+      "pr": 746,
+      "url": "https://github.com/usaturn/agent-workspace/pull/746",
+      "state": "merged",
+      "before_sha": "f78fe3509afa9bc2dcd9fbae780b518e647e67dc",
+      "after_sha": "a0596746190d348fc0293635fee7a385ca7c4087",
+      "merge_sha": "415b3669dc06d045fe81fb15be7d82f8864c5cef",
+      "merged_at": "2026-10-18T23:35:20Z",
+      "sources": [
+        {
+          "path": "docs_draft/superpowers/specs/2026-10-19-issue-729-pre-push-scan-design.md",
+          "sha256": "6e43d223dbd67532861db435966cb108e2c0a0118f8d09cd5c0795cfea6c2604",
+          "bytes": 20961,
+          "git_sha": null,
+          "access": "local_history_required",
+          "external_send_allowed": false
+        },
+        {
+          "path": "reviews/usaturn/agent-workspace/#746-fix-issue-729-pre-push-scan/verified/a0596746190d.md",
+          "sha256": "44eeaedbf62209f7c9a5e7293ed4f1e9b65057aa58fbc9929d45284a96831c1d",
+          "bytes": 2422,
+          "git_sha": null,
+          "access": "local_history_required",
+          "external_send_allowed": false
+        },
+        {
+          "path": "reviews/usaturn/agent-workspace/#746-fix-issue-729-pre-push-scan/loop/732fa186b31f48d8b0f4c3ff9ea1cd66/run.json",
+          "sha256": "f67afc2a75bdfb04a95491ed93748301bb37874c4d70e58700c9acbdb51f087f",
+          "bytes": 1859,
+          "git_sha": null,
+          "access": "local_history_required",
+          "external_send_allowed": false
+        }
+      ],
+      "baseline": {
+        "tool_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
+        "scope": "PR base to final head; candidate enumeration only; not semantic classification or fix replay",
+        "candidate_count": 106,
+        "term_count": 28,
+        "common_term_count": 1,
+        "output_sha256": "c25c74cc574bd2273ab26dc1dccb2cd6ec2457bed6789159bc9abadb4e71107a",
+        "local_output": "tmp/agents/issue-826-corpus.a8ghn4yv/candidates-746.json",
+        "exit_code": 0,
+        "semantic_result": null,
+        "semantic_missing_reason": "current judgments and independent gold not replayed"
+      },
+      "failure_class": "prepush_scan_false_success",
+      "outcome_summary": "差分消失の検査を導入。レビューでSkipしたref解決/IFSは後続#747で修正。",
+      "current_interpretation": "historical skipped concerns are not current residual defects",
+      "historical_time": {
+        "description": "loop約20分40秒（review736秒、verify200秒、判断240秒）。実装時間不明。",
+        "implementation_seconds": null,
+        "comparability": "not additive; overlapping/substage clocks; not Jev savings"
+      },
+      "eligible_evaluation_cases": 0,
+      "eligibility_reason": "No new state/gold pair independently adjudicated in this investigation; survey tasks are not evaluation cases"
+    }
+  ],
+  "source_policy": "Only metadata, hashes, generalized summaries. Never infer external transmission permission from repository visibility. Local sources need separately granted access; absence on another host blocks data-dependent continuation.",
+  "candidate_comparison": [
+    {
+      "use": "semantic_consistency",
+      "frequency": "Historical semantic misjudgment is documented in 1/8 surveyed tasks (#547), spanning older PRs; current frequency unknown.",
+      "residual_error": "Present-day current-judgment arm not replayed; no residual error rate established.",
+      "expected_net_savings_seconds": null,
+      "cost_scope": "Include selection, anonymization, gold adjudication, preparation, calls, fallback and verification. Current savings unknown.",
+      "transmission": "One bounded claim, diff and committed evidence snippets, only after payload-hash approval.",
+      "decision": "retain as sole evaluation hypothesis, not adopted; insufficient_data"
+    },
+    {
+      "use": "approved_summary_ranking",
+      "frequency": "No approved query/relevance pairs assembled in 8 surveyed tasks; this is not proof of zero demand.",
+      "residual_error": "No current retrieval baseline or independent relevance gold.",
+      "expected_net_savings_seconds": null,
+      "cost_scope": "Index/permission curation and relevance checks are unmeasured.",
+      "transmission": "Approved summaries only; no full local history.",
+      "decision": "do not select in this investigation"
+    },
+    {
+      "use": "diagnostic_semantic_classification",
+      "frequency": "#789 is 1/8 tasks concerning diagnostics, but documented causes already have deterministic handling.",
+      "residual_error": "No independently labeled residual unknown with retained sufficient evidence.",
+      "expected_net_savings_seconds": null,
+      "cost_scope": "Diagnostic preservation and confirmation cost unknown; deleted evidence cannot be reconstructed.",
+      "transmission": "Sanitized retained structured fields only, never raw model body/log.",
+      "decision": "do not select in this investigation"
+    }
+  ]
+}
