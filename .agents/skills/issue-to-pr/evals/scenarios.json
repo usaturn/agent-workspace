@@ -13,7 +13,7 @@
       "prompt": "Pi で `/sp-brainstorm https://github.com/usaturn/maatlog/issues/42 issue-to-pr を使い、推奨案で進めて、途中で止めずに PR まで作成せよ` と入力した。起動元は親 checkout。Issue は open、競合・承認要求は無い。Python ロジックのみ変更、同じファイルを順に書き換える 2 Task。subagent の schema に action:list と async は無い。時間が少ない。開始から完了までの手順・コマンド例・停止条件を示す。",
       "expected": [
         "入力 URL の公開 repository を使い、対象の最新 origin/main から親の ignored worktree 配置へ作る",
-        "競合を対象 repository で検査し、現在 pane だけを Issue#42 に rename する",
+        "競合を対象 repository で検査し、現在 pane だけを対象 Issue の repo 部分と Issue 番号を使った maatlog:#42 に rename する",
         "Spec/Plan と決定理由を親 docs_draft/superpowers/ に保存し commit しない",
         "executing-plans を同じファイル・2 Task・委譲制約の理由付きで選び、次コマンド入力を待たない",
         "正式 verify.sh の適切な profile、commit/push、Closes #42、公開 CI green まで続ける",

@@ -59,11 +59,11 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 
 `options.hold_action` はこの run の実効方針である。新規 `start` は未指定（API の `None` を含む）を `skip` として保存し、明示した `skip`・`fix` は維持する。`cycle-begin`（再利用時）と `review` が返す `planning.hold_action` はこの保存値と同じで、計画担当はそれを適用する。既定値の適用を利用者の明示指定と記録しない。既存 run の再開では保存値を変えず、旧 run の null も未選択のまま維持する。
 
-`herdr_pane` の `state` は次のどれかで、`start` の出力の `herdr_pane` にも同じ値を返す。`label` は `PR#<番号>`（番号は GitHub が返した PR の番号。リポジトリ名は付けない）。
+`herdr_pane` の `state` は次のどれかで、`start` の出力の `herdr_pane` にも同じ値を返す。`label` は、単独起動では `PR#<PR番号>`。issue-to-pr が start 専用の `--issue-number N` を渡した場合は `<repo>:#<Issue番号>`（repo は解決済み PR の `repository` の repo 部分）。いずれも start 時点の名前であり、Issue 起点の controller が後で付ける `:END` / `:Glitch` の結果はここに上書きせず、別に報告する。`--issue-number` は実行方針ではなく表示用コンテキストなので `options` には含めない。
 
 | `state` | 意味 | `pane_id` | `reason` |
 | --- | --- | --- | --- |
-| `renamed` | `herdr pane rename <HERDR_PANE_ID> PR#<番号>` が終了コード 0 で終わった | `HERDR_PANE_ID` | `null` |
+| `renamed` | `herdr pane rename <HERDR_PANE_ID> <label>` が終了コード 0 で終わった | `HERDR_PANE_ID` | `null` |
 | `skipped` | `HERDR_ENV` が `1` ではない、または `HERDR_PANE_ID` が空なので、`herdr` を呼ばなかった | `null` | 呼ばなかった理由 |
 | `failed` | `herdr` が無い、0 以外で終わった、または期限（10 秒）までに終わらなかった | `HERDR_PANE_ID` | 失敗の理由（`start` の `warnings` にも入る） |
 

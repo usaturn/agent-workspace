@@ -586,12 +586,12 @@ class GitHub:
 # --- Herdr --------------------------------------------------------------------------------------------------------
 
 
-def rename_pane(number: int) -> HerdrPane:
-    """Herdr のペインの中なら、現在のペイン（HERDR_PANE_ID）の名前を ``PR#<番号>`` に変える。
+def rename_pane(number: int, *, repository: str, issue_number: int | None = None) -> HerdrPane:
+    """現在の Herdr ペインを、Issue 起点なら repo と Issue 番号、それ以外なら PR 番号で命名する。
 
     ほかのペインやフォーカスは変えない。ペインの名前は表示だけの情報なので、失敗しても例外にせず結果で返す。
     """
-    label = f"PR#{number}"
+    label = f"{repository.rsplit('/', 1)[-1]}:#{issue_number}" if issue_number is not None else f"PR#{number}"
     pane_id = os.environ.get("HERDR_PANE_ID", "")
     if os.environ.get("HERDR_ENV") != "1":
         return HerdrPane(state="skipped", pane_id=None, label=label, reason="HERDR_ENV が 1 ではない（Herdr の外）")
@@ -1143,6 +1143,7 @@ def start(
     template: Path = DEFAULT_TEMPLATE,
     config: Path | None = None,
     fresh_review: bool = False,
+    issue_number: int | None = None,
     github: GitHub | None = None,
     parent_root: Path | None = None,
     tool_root: Path = ROOT,
@@ -1151,6 +1152,8 @@ def start(
         raise LoopError(
             2, "arguments", f"--controller-runtime は {', '.join(RUNTIMES)}、--controller-model は空にしない"
         )
+    if issue_number is not None and issue_number < 1:
+        raise LoopError(2, "arguments", "--issue-number は正整数にする")
     options, assignments = check_options(
         max_cycles=max_cycles,
         hold_action=hold_action,
@@ -1194,7 +1197,7 @@ def start(
         )
         save_run(run_dir, run)
         # run を始めた後だけ変える（失敗する start や、別の run が使っている PR では変えない）
-        pane = rename_pane(pr.number)
+        pane = rename_pane(pr.number, repository=pr.repository, issue_number=issue_number)
         run.herdr_pane = pane
         save_run(run_dir, run)
     except BaseException:
@@ -1991,6 +1994,7 @@ def parser() -> argparse.ArgumentParser:
     begin.add_argument("pr", help="PR の番号（#N・N。親の origin）か URL")
     begin.add_argument("--controller-model", required=True, help="司令塔の正確なモデル ID")
     begin.add_argument("--controller-runtime", required=True, choices=RUNTIMES)
+    begin.add_argument("--issue-number", type=int, help="issue-to-pr が解決済みの対象 Issue 番号（表示用）")
     _add_option_arguments(begin)
     begin.add_argument("--fresh-review", action="store_true", help="現在の HEAD の成果があってもレビュアーを起動する")
     check = commands.add_parser(
@@ -2032,6 +2036,7 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
             template=args.template.resolve(),
             config=args.config.resolve() if args.config else None,
             fresh_review=args.fresh_review,
+            issue_number=args.issue_number,
         )
     if name == "check-options":
         options, assignments = check_options(
