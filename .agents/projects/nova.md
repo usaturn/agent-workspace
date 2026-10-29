@@ -67,13 +67,40 @@ worktree の root で `uv run --locked --all-groups make serves` を実行する
 worktree の root で、登録の `verify` を `</dev/null` で 1 回実行し、終了コードで判定する。
 
 ```bash
-uv run --locked --all-groups pytest -q scripts/tests </dev/null
+./scripts/ci/verify.sh </dev/null
 ```
 
-- 今の `verify` は暫定で、`scripts/tests` の pytest だけを実行する。Sphinx のビルドは含まない。usaturn/nova#2 が `scripts/ci/verify.sh` を作ったら、usaturn/agent-workspace#819 が `projects.toml` の `verify` とこの節を差し替える
-- 新しい worktree の `.venv` は、この中の `uv` が作る。作るのは ignore されるもの（`.venv/`・`.pytest_cache/`・`__pycache__/`）だけで、追跡対象のファイルは変えない。実行の前後で `git status --porcelain` が変わらないことを確かめる
+- 引数は受け付けない（渡した場合は終了コード 2）。スクリプト内でも標準入力を `/dev/null` に接続し、対話を待たない
+- `uv sync --locked --all-groups` → pytest → Sphinx の順に実行する。pytest は `scripts/tests`・`.agents/skills/nova-body-conversion/tests`・`.agents/skills/nova-organization-conversion/tests` を明示して集める。同じ実体の `.claude/skills/` からは重複収集しない
+- Sphinx は `sphinx-build -b html docs _build/html` で実行する。HTML は `_build/html`、doctree は `_build/html/.doctrees`。既存の警告は失敗にせず、`-W` と `sphinx-lint` は含めない
+- 最初の失敗で止まり、その非 0 の終了コードを保つ。すべて成功した場合だけ 0。文書の変更もこの入口でビルドするので、追加の `make html` は不要
+- 新しい worktree の `.venv` は、この中の `uv` が作る。生成物（`.venv/`・`.pytest_cache/`・`__pycache__/`・`_build/`）は ignore され、追跡対象のファイルは変えない。実行の前後で `git status --porcelain` が変わらないことを確かめる
 - uv の Python の選択は呼び出し元の環境に従い、Dev Container（`UV_PYTHON_PREFERENCE=system`・`UV_PYTHON_DOWNLOADS=manual`）では system の Python 3.14 を使う
-- 暫定の `verify` には Sphinx のビルドが入っていない。文書を変えたときは、worktree の root で `uv run --locked --all-groups make html SPHINXOPTS=-q </dev/null` も実行し、終了コード 0 を確かめる（警告は失敗ではない）。`Makefile` の make mode（`sphinx-build -M`）なので、`make serves` と同じく `_build/html` に出力し、doctree は `_build/doctrees` に置く
+
+## スキル
+
+nova の文書の作業には、次の 5 個を使う。表のパスは nova の root からの相対パスで、登録された clone なら `projects/nova/`、worktree ならその worktree の root に続ける（例: `projects/nova/.agents/skills/nova-body-conversion/SKILL.md`）。`.claude/skills/<name>` は同じ本体への相対シンボリックリンクで、コピーではない。
+
+| 名前 | 用途 | SKILL.md |
+| --- | --- | --- |
+| `generating-rough-story-plots` | 少数の前提から粗いシナリオのプロットとハンドアウトを作る | `.agents/skills/generating-rough-story-plots/SKILL.md` |
+| `nova-body-conversion` | OCR 由来の書籍の本文・散文を reST に整形する（組織カタログは対象外） | `.agents/skills/nova-body-conversion/SKILL.md` |
+| `nova-organization-conversion` | OCR 由来の組織カタログを reST に整形する | `.agents/skills/nova-organization-conversion/SKILL.md` |
+| `nova-scenario-completion` | 未完成の既存シナリオをプレイできる完成稿にする | `.agents/skills/nova-scenario-completion/SKILL.md` |
+| `nova-scenario-writing` | 粗いプロットから新規シナリオの完成稿を書く | `.agents/skills/nova-scenario-writing/SKILL.md` |
+
+ワークスペースの root で起動したエージェントには、nova のスキルは自動では読み込まれない。`projects/` と `.claude/worktrees/` は gitignore されており、Claude Code はその中のファイルを読んでも nested のスキルを読み込まない。pi は cwd からリポジトリの root までしか探さず、ファイルを読むだけでは追加しない。
+
+nova の文書の作業の前に、利用可能なスキルの一覧を確かめる。無ければ、選んだ clone か worktree にある該当の `SKILL.md` を直接読み、その指示に従う。対話で使うときは、ワークスペースの root で次のように起動する。`/absolute/path/to/nova-checkout` は、登録された clone または作業する nova worktree の絶対パスに置き換える。
+
+```bash
+claude --add-dir /absolute/path/to/nova-checkout
+pi --skill /absolute/path/to/nova-checkout/.agents/skills
+```
+
+- Claude Code は `/context` のスキル一覧で、pi は起動時のスキル一覧や `/skill:` の補完で確認する（非対話で確認するときは RPC の `get_commands` の `source: "skill"`）
+- clone と worktree の両方を `--add-dir` で足すと、Claude Code の worktree 側は `.claude/worktrees/<topic>:<name>` の名前になる。スキル自身を直す作業では、編集対象の worktree 側を使う。pi も `--skill` には編集対象の worktree のパスを渡す
+- スキルの相対パスはワークスペースの起動ディレクトリではなく、スキルが指定する nova の root を基準にする。永続下書きの保存先は「下書きの置き場所」のとおり、登録された clone の root である
 
 ## 公開前の秘密検査
 
