@@ -1,5 +1,5 @@
 {
-  "corpus_version": "2.0",
+  "corpus_version": "2.1",
   "kind": "task_survey",
   "repository": "usaturn/agent-workspace",
   "baseline_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
@@ -66,7 +66,53 @@
         "comparability": "not additive; overlapping/substage clocks; not Jev savings"
       },
       "eligible_evaluation_cases": 0,
-      "eligibility_reason": "No new state/gold pair independently adjudicated in this investigation; survey tasks are not evaluation cases"
+      "eligibility_reason": "No new state/gold pair independently adjudicated in this investigation; survey tasks are not evaluation cases",
+      "citation_audit": {
+        "target_sha": "ea2eafe5f7bcd5ad04c1f2d31ac014a73f471243",
+        "path": ".agents/skills/review-verify/evals/validation.md",
+        "chapter_ranges": [
+          3,
+          6,
+          7,
+          8
+        ],
+        "detail": "Chapter 3 confirms 531 seconds (PR #542 cycle verification); chapter 6 confirms fix-check 311/448/363/1022 and K-1; chapter 7 confirms verification 609/635/1086 and judgment 274/343/1117, search 920/2134/2546; chapter 8 records remaining semantic errors. Cite chapters 3 and 6–8, not 6–8 alone. Historical times/counts unchanged.",
+        "historical_source_reference": "sources[].git_sha/hash/bytes remain the original #826 read at baseline SHA; this after_sha chapter audit does not relabel that provenance.",
+        "target_blob_sha256": "ffe7083058a152d16d8295e5af871666ba0ac3311d138e391fb5748d43e228ae",
+        "target_blob_bytes": 33103,
+        "chapter_line_ranges": {
+          "3": [
+            52,
+            121
+          ],
+          "6": [
+            140,
+            183
+          ],
+          "7": [
+            184,
+            252
+          ],
+          "8": [
+            253,
+            277
+          ]
+        },
+        "time_line_ranges": {
+          "verification_531": [
+            94,
+            94
+          ],
+          "fix_check_311_to_1022": [
+            166,
+            168
+          ],
+          "stage3_search_verification_judgment": [
+            216,
+            218
+          ]
+        }
+      }
     },
     {
       "issue": 620,
@@ -488,5 +534,18 @@
       "transmission": "Sanitized retained structured fields only, never raw model body/log.",
       "decision": "do not select in this investigation"
     }
-  ]
+  ],
+  "historical_scope": {
+    "issue": 826,
+    "original_corpus_version": "2.0",
+    "meaning": "All tasks, counts, timing and selection results below are historical #826, not a #832 pilot or claim inventory. Current #832 status is in readiness.json."
+  },
+  "prior_skip_review": {
+    "source": "https://github.com/usaturn/agent-workspace/pull/830#issuecomment-6488826029",
+    "historical_disposition": "Skip3, not resolved then",
+    "hash_mapping": "2.1 protocol.hash.projections and snapshot distinguish procedures/results/assignments/calibration/model/payload",
+    "citation": "#547 chapter coverage corrected after reading validation.md at actual after_sha; counts/times unchanged",
+    "metrics": "2.1 protocol.freeze.held_out_gate and RST enumerate all revision7 gates; coordinator confirmation still pending",
+    "other_entries_unchanged": "The other seven task entries, historical source/hash/SHA metadata and candidate comparisons have no substantiated citation/count/time correction in this bounded audit; no private logs were read or replayed. They remain historical and ineligible, not newly verified corpus data."
+  }
 }

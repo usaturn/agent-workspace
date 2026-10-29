@@ -1,34 +1,164 @@
 {
-  "corpus_version": "2.0",
-  "status": "insufficient_data",
-  "baseline_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
-  "file_hash_rule": "SHA-256 exact UTF-8 file bytes including trailing newline",
+  "corpus_version": "2.1",
+  "kind": "protocol_and_blocked_readiness_snapshot",
+  "status": "blocked_before_pilot",
+  "data_ready": false,
+  "file_hash_rule": "SHA-256 exact file bytes, including existing trailing newline; files use repository-relative paths; snapshot itself excluded",
+  "json_value_hash_rule": "UTF-8 json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False), no trailing newline; never normalize state text",
   "files": [
     {
-      "path": "survey.json",
-      "sha256": "4c67a39bb6782f0f8ba425f114fa48884970367726338fe89cf232d600f45ea7",
-      "bytes": 24516
+      "path": "tools/review_triage/experiment-corpus.rst",
+      "sha256": "0cf6c1573cc3d0c6caf72939e2f2ec653c76af8c9a9fd2fcf168e671136eb446",
+      "bytes": 34612
     },
     {
-      "path": "examples.json",
-      "sha256": "53d79488c5ee35e4410e1e76f7e7cd7682f9c8d2cc87f70980315f9e93cd3c9d",
-      "bytes": 11083
+      "path": "tools/review_triage/tests/fixtures/experiments/corpus/examples.json",
+      "sha256": "193ccb79ec8ac497a5156ca19c4a5b70ef01087d9527f12042b38eebd0661c18",
+      "bytes": 11442,
+      "canonical_json_sha256": "c31aa8c88597029bfe21c3cc801ffb3d9347f948ba21c31666b8a9b8df607117"
     },
     {
-      "path": "protocol.json",
-      "sha256": "89e431d5bddb2558b710cc4a778279bbe27c85270b4c8c374ff3f5e81c10f118",
-      "bytes": 9842
+      "path": "tools/review_triage/tests/fixtures/experiments/corpus/protocol.json",
+      "sha256": "ba7fb69b2347429f40e501b3553b3499c398b512b76c015d1b2d313dfc4779fd",
+      "bytes": 31542,
+      "canonical_json_sha256": "b7d90873075aea7c043fee4b4344ce9f7b43f1b636dfa1e3b018e0c2d56222d5"
+    },
+    {
+      "path": "tools/review_triage/tests/fixtures/experiments/corpus/readiness.json",
+      "sha256": "6465c54fcd4826467718b8da3787f7eb10ddb9beea68deddc53f5ee8651c1265",
+      "bytes": 4926,
+      "canonical_json_sha256": "4596a16995c4f30cc6f3cf3b923038556ad5c1feefec478c3c4c334d63ff6073"
+    },
+    {
+      "path": "tools/review_triage/tests/fixtures/experiments/corpus/survey.json",
+      "sha256": "c6f04ced842017b74f3e09c209f19a62642b699994a2728767fd19f7c162d0b3",
+      "bytes": 27170,
+      "canonical_json_sha256": "b997d07e6fc21619da781e150ddf33fc4ac3aa843d282b66df63414b886248a0"
     }
   ],
   "protocol_value_hashes": {
     "question": "fef941ad56acb0658b8091d6c8d4f21ea6a3868c4d135328e23195cd2a3e1722",
-    "label_rubric": "5d40eabb079ba9c49f415da5a6bcea45e7857c12b2a4b5c064c1d1f4de28895e",
-    "baseline": "29a01591026dec0fb1776743c8213c99c7d6e3535aa7f8f2fb20e28c1f59df03",
-    "split": "2a6d9273dd39c8e20d217eec7c977ffbd8e71d9179d8e3c4f5d552b57b29408b",
-    "freeze_procedure": "91378a6e475e23d9b2c93775e6034cd5d9c43beeffc54348bf5ca7a018ea1aed"
+    "label_rubric": "9e1a267cdc6de7106196aba2ee2d4ac071892f00bd949542c227fe6499a70e65",
+    "baseline_procedure": "f86b87f6eaff7d294c7bfb9f6fad2588c0fccfd595fe3870f614c806e7e2e728",
+    "split_procedure": "97cd364dbbcf33ab86c90c40764dca012aa24e1d3d279a619e36749b22168e9f",
+    "freeze_procedure": "f3deff65187925537c40b7a549ef38ab398b0746a8e0d08dace7a90568edcea0",
+    "threshold": "a64abae315fe3bcee6cc82dc4e7c97e186c0bb275503e85a6196a66094b75f82",
+    "model_run": "a429d6823199daa28cd28b2755d387394893b60bb87bd193fd4d82ff57ec12e0",
+    "hash_procedure": "7ee434fba16d5762bf030596ab7c5d63e765512994ad24c017f7ee813664f4cc",
+    "version_mapping": "90cdf39751621e4f8284c37aca989787d1d9f84ca7a98f9fe479f30d907a5428"
+  },
+  "protocol_value_projections": {
+    "question": "protocol.question",
+    "label_rubric": "{labels: protocol.question.labels, precedence: protocol.question.precedence}",
+    "baseline_procedure": "protocol.baselines (procedure, not results)",
+    "split_procedure": "protocol.split projected to unit,group_edges,procedure,minimum,failure_status,example_split,pilot; excludes current",
+    "freeze_procedure": "protocol.freeze (all procedure/gate definitions and uncalibrated placeholders)",
+    "threshold": "{value: protocol.freeze.threshold, status: protocol.freeze.threshold_status, model: protocol.freeze.threshold_model}",
+    "model_run": "protocol.model_run (unobserved actual model/date)",
+    "hash_procedure": "protocol.hash (procedure/projection definitions)",
+    "version_mapping": "protocol.version_mapping"
+  },
+  "historical_2_0": {
+    "repository": "usaturn/agent-workspace",
+    "git_sha": "6ad8846f1ac5d36e48dec4741542ba2b7fe38243",
+    "snapshot_path": "tools/review_triage/tests/fixtures/experiments/corpus/snapshot.json",
+    "snapshot_sha256": "019fc0e5ffef1ac5661f45a3b9244c468b8c268335bcea13d411a68a893e1a48",
+    "snapshot_bytes": 1259,
+    "snapshot_canonical_json_sha256": "6a34983f007b6eadf0e074b5f4ab0df39e3448afecfa45c5bec0aeed2c165ab3",
+    "original_snapshot": {
+      "corpus_version": "2.0",
+      "status": "insufficient_data",
+      "baseline_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
+      "file_hash_rule": "SHA-256 exact UTF-8 file bytes including trailing newline",
+      "files": [
+        {
+          "path": "survey.json",
+          "sha256": "4c67a39bb6782f0f8ba425f114fa48884970367726338fe89cf232d600f45ea7",
+          "bytes": 24516
+        },
+        {
+          "path": "examples.json",
+          "sha256": "53d79488c5ee35e4410e1e76f7e7cd7682f9c8d2cc87f70980315f9e93cd3c9d",
+          "bytes": 11083
+        },
+        {
+          "path": "protocol.json",
+          "sha256": "89e431d5bddb2558b710cc4a778279bbe27c85270b4c8c374ff3f5e81c10f118",
+          "bytes": 9842
+        }
+      ],
+      "protocol_value_hashes": {
+        "question": "fef941ad56acb0658b8091d6c8d4f21ea6a3868c4d135328e23195cd2a3e1722",
+        "label_rubric": "5d40eabb079ba9c49f415da5a6bcea45e7857c12b2a4b5c064c1d1f4de28895e",
+        "baseline": "29a01591026dec0fb1776743c8213c99c7d6e3535aa7f8f2fb20e28c1f59df03",
+        "split": "2a6d9273dd39c8e20d217eec7c977ffbd8e71d9179d8e3c4f5d552b57b29408b",
+        "freeze_procedure": "91378a6e475e23d9b2c93775e6034cd5d9c43beeffc54348bf5ca7a018ea1aed"
+      },
+      "threshold": null,
+      "threshold_status": "not_calibrated",
+      "evaluation_eligible_cases": 0,
+      "external_send_approved": false
+    },
+    "original_protocol_projections": {
+      "question": "protocol.question",
+      "label_rubric": "protocol.question.labels ONLY",
+      "baseline": "protocol.baselines (procedure)",
+      "split": "protocol.split (procedure/current counts, not actual assignments)",
+      "freeze_procedure": "protocol.freeze"
+    },
+    "meaning": "Original exact bytes/value hashes read back from this Git commit, not newly generated 2.1 hashes. baseline_sha inside original snapshot is the distinct historical implementation SHA, not the corpus storage commit."
+  },
+  "version_mapping": {
+    "version": "2.1",
+    "relation_to_v1": "New corpus/semantic advisory only. No v1 model/question/threshold migration or replacement; old parsers remain unchanged.",
+    "old_corpus_git_sha": "6ad8846f1ac5d36e48dec4741542ba2b7fe38243",
+    "old_baseline_implementation_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
+    "mapping": {
+      "protocol": "2.0 insufficient_data is historical #826; 2.1 is #832 blocked_before_pilot/unassessed. question and four label meanings unchanged. protocol_frozen is replaced by procedure_defined/evaluation_freeze_complete, not evidence of actual calibration.",
+      "items": "8 historical survey tasks and 4 synthetic examples remain ineligible. 2.1 adds preregistered leaf/unresolved inventory, local collections and safe readiness; no real records generated.",
+      "metrics": "2.0 partial nonempty-coverage gate replaced by all-AND #391 revision7 gates: precision>=.95 and n>=10, inventory coverage>=.20, zero dangerous supports/major misses/promotion/secrets, fallback=1, individual counterexamples/rates and four-class F1, total comparable time reduction>=.20.",
+      "split": "Same connected-family basis and numeric minima; 2.1 explicitly audits all evaluator histories, excludes entire known families and seals held-out baselines/gold until #391 freeze and predictions complete.",
+      "hashes": "2.0 label_rubric=question.labels only. 2.1 includes precedence. Old baseline/split procedure names are distinguished from actual results/assignments; examples use example_gold/example_baseline_results/split_procedure names. Original snapshot and its hashes retained verbatim in 2.1 snapshot. New file hashes are newly generated 2.1 values, not old provenance.",
+      "invalidation": "All changed file/protocol/rubric/baseline/split/freeze projections need new hashes. No existing evaluation/calibration/Go is transferable; old question/state/example-gold hashes may remain equal only for equal defined values. No implicit legacy parser conversion."
+    },
+    "future_change": "Bump corpus version, publish field/label mapping and invalidate affected hashes/splits/calibration. Never silently treat legacy markdown as a v2 record."
   },
   "threshold": null,
   "threshold_status": "not_calibrated",
+  "requested_model_selector": "jev-latest",
+  "actual_model": null,
   "evaluation_eligible_cases": 0,
-  "external_send_approved": false
+  "claim_inventory_denominator": null,
+  "real_data_hashes": {
+    "inventory": null,
+    "states_collection": null,
+    "gold_records": null,
+    "baseline_results": null,
+    "split_assignments": null,
+    "timing": null,
+    "run": null,
+    "final_payload": null
+  },
+  "scope": "Document/protocol/synthetic artifacts only. No corpus generation/restoration, independent labeling, baseline evaluation or Jev call. Documentation checks cannot satisfy pending data gates. Existing bounded local/source/runtime and Jev non-secret-key-material grants are preserved; they do not establish final packet approval, cold-session isolation, API execution or publication.",
+  "permissions": {
+    "source_scope": "Controller-selected review records within the user-authorized source scope; private source identifiers and paths are not published here.",
+    "authorization_basis": "Existing user grants preserved from the approved handoff/execution context, not new permission inferred from availability or hashes.",
+    "local_real_use_confirmed": true,
+    "local_authorized_operations": [
+      "extraction",
+      "anonymization",
+      "independent_checking",
+      "private_storage"
+    ],
+    "runtime_source_read_authorized": true,
+    "runtime_read_scope": "The current session and proposed workers may read the authorized local source scope. This does not establish final packet bytes/approval or an actual isolated cold launch.",
+    "jev_non_secret_key_material_send_authorized": true,
+    "final_runtime_packet_approved": false,
+    "final_runtime_packet_status": "not_created",
+    "private_publication_approved": false,
+    "external_api_execution_approved": false,
+    "final_payload_send_approved": false,
+    "currency_ceiling": null,
+    "execution_boundary": "The material-send grant is recorded, not exercised: #832 makes zero Jev calls. #391 account/API access confirmation, final payload/hash approval and request/cost gates remain unfulfilled. No source-corpus publication, merge, credential output or new model launch is authorized by this record."
+  }
 }
