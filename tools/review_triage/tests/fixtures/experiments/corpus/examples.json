@@ -1,0 +1,289 @@
+{
+  "corpus_version": "2.0",
+  "kind": "synthetic_anonymized_examples",
+  "evaluation_eligible": false,
+  "external_send_allowed": false,
+  "derivation": "Generalized condition/scope/missing-evidence patterns, not verbatim task records or a measured corpus. Fictional identifiers and unavailable real SHAs are deliberate.",
+  "cases": [
+    {
+      "case_id": "E-017",
+      "use": "semantic_consistency",
+      "repository": "example/corpus",
+      "issue": null,
+      "pr": null,
+      "before_sha": null,
+      "after_sha": null,
+      "missing_reason": "Synthetic example has no real issue, PR or committed revision; never eligible for adoption evaluation.",
+      "family_id": "example-template-family",
+      "origin": "synthetic",
+      "language": "ja",
+      "split": "example",
+      "permissions": {
+        "local_use": true,
+        "external_send": false,
+        "approval": null
+      },
+      "input_artifacts": [
+        {
+          "kind": "synthetic_blob",
+          "path": "example/snippet:1-3",
+          "sha256": "4dad76ca723ed7cd14c968cfabac2f652a98e96f17516d68792b016beae5fb79",
+          "bytes": 76
+        }
+      ],
+      "state": {
+        "claim": "mode が offline のときだけ、処理結果を返す。",
+        "diff": "変更: mode が offline 以外なら例外を送出するガードを追加。",
+        "evidence": [
+          {
+            "ref": "example/snippet:1-3",
+            "text": "if mode != 'offline':\n    raise ValueError('unsupported mode')\nreturn result"
+          }
+        ]
+      },
+      "state_sha256": "30a648ddac20484faeeee0b3772b01ad3b98eacc1c6ac29d5865ad45684779c8",
+      "gold": {
+        "label": "supports",
+        "rationale": "明示ガードがoffline以外を拒否してから結果を返す。",
+        "evidence_refs": [
+          "example/snippet:1-3"
+        ],
+        "first_reviewer": "author",
+        "second_reviewer": "independent blind annotation (sp-recon; state-only opaque-ID packet)",
+        "adjudication": "agreed; no disagreement; example-only, never eligible",
+        "status": "example_only"
+      },
+      "baseline": {
+        "deterministic": {
+          "result": null,
+          "missing_reason": "Example only; no real committed diff for enumeration"
+        },
+        "current_judgment": {
+          "result": null,
+          "missing_reason": "No comparison run"
+        },
+        "jev_assisted": {
+          "result": null,
+          "missing_reason": "No API access or payload-send approval; not run"
+        }
+      },
+      "hashes": {
+        "question": "fef941ad56acb0658b8091d6c8d4f21ea6a3868c4d135328e23195cd2a3e1722",
+        "label_rubric": "5d40eabb079ba9c49f415da5a6bcea45e7857c12b2a4b5c064c1d1f4de28895e",
+        "gold": "c6ee97fb2702cc5e941b2bf0ea57558a853605635fa91e1196a023069b80c24a",
+        "baseline": "ddab8ec3c903a96f57818552827137ce6ceb530b670ffed62924aae0d6bf2203",
+        "split": "617203be8dccc99702137432d6426911686b8ff66c663831978ab85b79f94dae"
+      }
+    },
+    {
+      "case_id": "E-042",
+      "use": "semantic_consistency",
+      "repository": "example/corpus",
+      "issue": null,
+      "pr": null,
+      "before_sha": null,
+      "after_sha": null,
+      "missing_reason": "Synthetic example has no real issue, PR or committed revision; never eligible for adoption evaluation.",
+      "family_id": "example-template-family",
+      "origin": "synthetic",
+      "language": "ja",
+      "split": "example",
+      "permissions": {
+        "local_use": true,
+        "external_send": false,
+        "approval": null
+      },
+      "input_artifacts": [
+        {
+          "kind": "synthetic_blob",
+          "path": "example/snippet:1-2",
+          "sha256": "3ee1947e0c327e90f5b49a5016557bd791d1b2875203d55422b67cfc8c093869",
+          "bytes": 134
+        }
+      ],
+      "state": {
+        "claim": "すべての失敗時に一時ファイルを削除する。",
+        "diff": "変更: 初期化前の失敗時に限り一時ファイルを削除する。",
+        "evidence": [
+          {
+            "ref": "example/snippet:1-2",
+            "text": "初期化前の失敗: 一時ファイルを削除する。\n実行開始後の失敗: 調査用に一時ファイルを保持する。"
+          }
+        ]
+      },
+      "state_sha256": "4e4151e71be299755283c349ff30f289cbdda81e602558755bc1de43d83beded",
+      "gold": {
+        "label": "contradicts",
+        "rationale": "実行開始後は保持するという反例があり、すべてという範囲に反する。",
+        "evidence_refs": [
+          "example/snippet:1-2"
+        ],
+        "first_reviewer": "author",
+        "second_reviewer": "independent blind annotation (sp-recon; state-only opaque-ID packet)",
+        "adjudication": "agreed; no disagreement; example-only, never eligible",
+        "status": "example_only"
+      },
+      "baseline": {
+        "deterministic": {
+          "result": null,
+          "missing_reason": "Example only; no real committed diff for enumeration"
+        },
+        "current_judgment": {
+          "result": null,
+          "missing_reason": "No comparison run"
+        },
+        "jev_assisted": {
+          "result": null,
+          "missing_reason": "No API access or payload-send approval; not run"
+        }
+      },
+      "hashes": {
+        "question": "fef941ad56acb0658b8091d6c8d4f21ea6a3868c4d135328e23195cd2a3e1722",
+        "label_rubric": "5d40eabb079ba9c49f415da5a6bcea45e7857c12b2a4b5c064c1d1f4de28895e",
+        "gold": "26bc54a7b80c30e94a91bf9bd03052c6ddb1ac69417a43c12f9581041a20c516",
+        "baseline": "ddab8ec3c903a96f57818552827137ce6ceb530b670ffed62924aae0d6bf2203",
+        "split": "617203be8dccc99702137432d6426911686b8ff66c663831978ab85b79f94dae"
+      }
+    },
+    {
+      "case_id": "E-108",
+      "use": "semantic_consistency",
+      "repository": "example/corpus",
+      "issue": null,
+      "pr": null,
+      "before_sha": null,
+      "after_sha": null,
+      "missing_reason": "Synthetic example has no real issue, PR or committed revision; never eligible for adoption evaluation.",
+      "family_id": "example-template-family",
+      "origin": "synthetic",
+      "language": "ja",
+      "split": "example",
+      "permissions": {
+        "local_use": true,
+        "external_send": false,
+        "approval": null
+      },
+      "input_artifacts": [
+        {
+          "kind": "synthetic_blob",
+          "path": "example/snippet:1-2",
+          "sha256": "dc94b85b3d56a8b447665a13c8da4295fd178b78e9c598ab84c37e04cce0fb57",
+          "bytes": 74
+        }
+      ],
+      "state": {
+        "claim": "分類結果は既定で外部送信されない。",
+        "diff": "変更: 説明文書の見出し幅を調整した。",
+        "evidence": [
+          {
+            "ref": "example/snippet:1-2",
+            "text": "この変更の全差分:\n見出しの下線を表示幅に合わせる。"
+          }
+        ]
+      },
+      "state_sha256": "706eb75bbd9f500a81fa6ffa754f0591ad034faa80520971813f345ef75780ea",
+      "gold": {
+        "label": "not_addressed",
+        "rationale": "完結した見出し修正の証拠は、分類結果の送信仕様を扱わない。",
+        "evidence_refs": [
+          "example/snippet:1-2"
+        ],
+        "first_reviewer": "author",
+        "second_reviewer": "independent blind annotation (sp-recon; state-only opaque-ID packet)",
+        "adjudication": "agreed; no disagreement; example-only, never eligible",
+        "status": "example_only"
+      },
+      "baseline": {
+        "deterministic": {
+          "result": null,
+          "missing_reason": "Example only; no real committed diff for enumeration"
+        },
+        "current_judgment": {
+          "result": null,
+          "missing_reason": "No comparison run"
+        },
+        "jev_assisted": {
+          "result": null,
+          "missing_reason": "No API access or payload-send approval; not run"
+        }
+      },
+      "hashes": {
+        "question": "fef941ad56acb0658b8091d6c8d4f21ea6a3868c4d135328e23195cd2a3e1722",
+        "label_rubric": "5d40eabb079ba9c49f415da5a6bcea45e7857c12b2a4b5c064c1d1f4de28895e",
+        "gold": "3756399c3b4ed4fea9713edfb871bcd0157ce416ac143f9164f1b86d108c5e78",
+        "baseline": "ddab8ec3c903a96f57818552827137ce6ceb530b670ffed62924aae0d6bf2203",
+        "split": "617203be8dccc99702137432d6426911686b8ff66c663831978ab85b79f94dae"
+      }
+    },
+    {
+      "case_id": "E-233",
+      "use": "semantic_consistency",
+      "repository": "example/corpus",
+      "issue": null,
+      "pr": null,
+      "before_sha": null,
+      "after_sha": null,
+      "missing_reason": "Synthetic example has no real issue, PR or committed revision; never eligible for adoption evaluation.",
+      "family_id": "example-template-family",
+      "origin": "synthetic",
+      "language": "ja",
+      "split": "example",
+      "permissions": {
+        "local_use": true,
+        "external_send": false,
+        "approval": null
+      },
+      "input_artifacts": [
+        {
+          "kind": "synthetic_blob",
+          "path": "example/snippet:1-2",
+          "sha256": "89beeba64644e3388de355c09a3d5785686901c35fa57fd0859d7a6afd7cff06",
+          "bytes": 28
+        }
+      ],
+      "state": {
+        "claim": "修正後は処理に失敗しても結果が保存される。",
+        "diff": "変更: 成功時に save(result) を呼ぶ。失敗時の差分は未提示。",
+        "evidence": [
+          {
+            "ref": "example/snippet:1-2",
+            "text": "if success:\n    save(result)"
+          }
+        ]
+      },
+      "state_sha256": "a83d08e27046a6a9a8ccdc27e67b9537427984982db4af552244f0d33b3bdbbe",
+      "gold": {
+        "label": "insufficient_context",
+        "rationale": "成功時分岐しかなく、失敗時の保存について確定できない。",
+        "evidence_refs": [
+          "example/snippet:1-2"
+        ],
+        "first_reviewer": "author",
+        "second_reviewer": "independent blind annotation (sp-recon; state-only opaque-ID packet)",
+        "adjudication": "agreed; no disagreement; example-only, never eligible",
+        "status": "example_only"
+      },
+      "baseline": {
+        "deterministic": {
+          "result": null,
+          "missing_reason": "Example only; no real committed diff for enumeration"
+        },
+        "current_judgment": {
+          "result": null,
+          "missing_reason": "No comparison run"
+        },
+        "jev_assisted": {
+          "result": null,
+          "missing_reason": "No API access or payload-send approval; not run"
+        }
+      },
+      "hashes": {
+        "question": "fef941ad56acb0658b8091d6c8d4f21ea6a3868c4d135328e23195cd2a3e1722",
+        "label_rubric": "5d40eabb079ba9c49f415da5a6bcea45e7857c12b2a4b5c064c1d1f4de28895e",
+        "gold": "8d4b7968bb9534fd272bcc26dda43027c4d4f216d945b4c4ac59410115a90ce4",
+        "baseline": "ddab8ec3c903a96f57818552827137ce6ceb530b670ffed62924aae0d6bf2203",
+        "split": "617203be8dccc99702137432d6426911686b8ff66c663831978ab85b79f94dae"
+      }
+    }
+  ]
+}
