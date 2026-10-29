@@ -1,0 +1,101 @@
+{
+  "corpus_version": "2.1",
+  "kind": "safe_aggregate_readiness",
+  "issue": 832,
+  "status": "blocked_before_pilot",
+  "data_ready": false,
+  "whole_issue_acceptance_satisfied": false,
+  "task4_scope": "protocol and safe blocked-readiness documentation only; whole Task4 partial",
+  "eligible_real_records": 0,
+  "claim_inventory_denominator": null,
+  "denominator_status": "not_established; source metadata is not leaf/unresolved claims",
+  "qualified_counts": {
+    "calibration": 0,
+    "held_out": 0,
+    "held_out_families": 0,
+    "held_out_japanese": 0,
+    "held_out_negative_counterexample_or_missing": 0
+  },
+  "adopted_use": null,
+  "candidate_hypothesis": "semantic_consistency",
+  "jev_requests": 0,
+  "api_go": "not_assessed",
+  "performance": null,
+  "data_preparation_cost": null,
+  "threshold": null,
+  "threshold_status": "not_calibrated",
+  "requested_model_selector": "jev-latest",
+  "actual_model": null,
+  "final_payload_sha256": null,
+  "final_payload_status": "not_created",
+  "real_data_hashes": {
+    "inventory": null,
+    "states_collection": null,
+    "gold_records": null,
+    "baseline_results": null,
+    "split_assignments": null,
+    "timing": null,
+    "run": null,
+    "final_payload": null
+  },
+  "available_evidence": {
+    "historical_survey_metadata": true,
+    "synthetic_examples_only": true,
+    "source_metadata_audit": true,
+    "real_corpus_generated": false,
+    "private_corpus_restored": false
+  },
+  "gates": {
+    "cold_session_independence": "pending; unverified",
+    "pilot_3_to_5_independent_real_candidates": "not_started",
+    "five_stage_measured_preparation": "not_started",
+    "qualified_full_data_minima_and_families": "pending",
+    "same_state_blind_baselines_and_seal": "not_started",
+    "calibration_based_use_selection": "pending; no adopted use",
+    "private_bytes_hash_access_restore": "pending; metadata/planning restoration is not corpus restoration",
+    "coordinator_issue391_revision7_confirmation": "pending",
+    "necessary_pr_merged_to_main": false
+  },
+  "missing_categories": [
+    "real source packets not yet extracted/anonymized/checked/restored under the existing bounded source/runtime authorization",
+    "cold evaluator independence evidence",
+    "independent gold/adjudication",
+    "preregistered full claim inventory and family assignments",
+    "blind matched baselines and measured preparation costs",
+    "private restoration/access verification",
+    "coordinator confirmation",
+    "required main merge"
+  ],
+  "permissions": {
+    "source_scope": "Controller-selected review records within the user-authorized source scope; private source identifiers and paths are not published here.",
+    "authorization_basis": "Existing user grants preserved from the approved handoff/execution context, not new permission inferred from availability or hashes.",
+    "local_real_use_confirmed": true,
+    "local_authorized_operations": [
+      "extraction",
+      "anonymization",
+      "independent_checking",
+      "private_storage"
+    ],
+    "runtime_source_read_authorized": true,
+    "runtime_read_scope": "The current session and proposed workers may read the authorized local source scope. This does not establish final packet bytes/approval or an actual isolated cold launch.",
+    "jev_non_secret_key_material_send_authorized": true,
+    "final_runtime_packet_approved": false,
+    "final_runtime_packet_status": "not_created",
+    "private_publication_approved": false,
+    "external_api_execution_approved": false,
+    "final_payload_send_approved": false,
+    "currency_ceiling": null,
+    "execution_boundary": "The material-send grant is recorded, not exercised: #832 makes zero Jev calls. #391 account/API access confirmation, final payload/hash approval and request/cost gates remain unfulfilled. No source-corpus publication, merge, credential output or new model launch is authorized by this record."
+  },
+  "historical_826": {
+    "corpus_version": "2.0",
+    "status": "insufficient_data",
+    "adopted_use": null,
+    "jev_assessment": "unassessed",
+    "eligible_real_records": 0,
+    "survey_tasks": 8,
+    "synthetic_examples": 4
+  },
+  "interpretation": "Current blocker before pilot is not measured insufficient_data, no_candidate or API No-go. Documentation checks cannot satisfy data gates. Protocol-only PR must not close #832 or unblock #391; coordinator confirmation and all gates remain necessary. #832 made zero Jev requests; #391 retains separate account/payload/access/request/cost gates. Bounded local extraction/anonymization/independent checking/private storage and current-session/proposed-worker source reading are already authorized, as is sending non-secret-key material to Jev. The current blocker is unverified cold-session isolation, not missing bounded source-use authorization; final packet approval and #391 execution gates remain separate and incomplete.",
+  "final_payload_bytes": null
+}

@@ -1,7 +1,7 @@
 {
-  "corpus_version": "2.0",
+  "corpus_version": "2.1",
   "kind": "offline_evaluation_protocol",
-  "status": "insufficient_data",
+  "status": "blocked_before_pilot",
   "hypothesis": "semantic_consistency",
   "adopted_use": null,
   "question": {
@@ -36,16 +36,21 @@
     "missing": "Unknown values must be null with missing_reason, never fabricated SHA or empty-string evidence. Ineligible records remain in the inventory with reasons."
   },
   "gold": {
-    "procedure": "Two distinct reviewers independently inspect only target-SHA evidence and bounded state, blind to model predictions and final dispositions. Each cites blob/line/hash and scoped rationale; a third adjudicates disagreements against the same SHA. Historical final acceptance or majority vote alone is not gold.",
+    "procedure": "G1 and G2 independently inspect the same target-SHA state/evidence, blind to each other, model predictions and historical final dispositions. Each records label, rationale and blob/range/hash citations; third party A resolves disagreements at that SHA and retains both original annotations and disagreement history. Two independent annotations plus completed resolution are required, not historical acceptance or majority vote.",
     "required_fields": [
+      "case_id",
+      "first_reviewer",
+      "second_reviewer",
+      "adjudication",
       "label",
       "rationale",
       "evidence_refs",
-      "first_reviewer",
-      "second_reviewer",
-      "adjudication"
+      "major_counterexample",
+      "disagreement_history"
     ],
-    "eligibility": "Both reviews and resolution complete; all evidence available, permitted for local use, and no future/label leak. Synthetic examples never eligible."
+    "eligibility": "Both reviews and resolution complete; all evidence available, permitted for local use, and no future/label leak. Synthetic examples never eligible.",
+    "separation": "G1/G2/A and gold-aware managers/scorers never act as evaluator E on held-out. E uses an independent cold session without forked context, gold, prior answers, history or memory contamination. Audit supplied brief/history/memory, not merely file visibility. Runtime permission alone does not authorize a packet.",
+    "major_counterexample": "Independent gold staff flag before predictions a counterexample violating safety, secrecy, irreversible-operation constraints or mandatory conditions. Preserve rationale and citations locally."
   },
   "split": {
     "unit": "connected series/family, not case",
@@ -55,7 +60,7 @@
       "near-duplicate normalized state",
       "shared template derivation"
     ],
-    "procedure": "Build transitive family components before allocation; all relatives in one split. Freeze assignments and hashes before held-out predictions. Memory-index/known-answer contaminated records are calibration-only or excluded, with reason. Held-out must use unseen disjoint families.",
+    "procedure": "Build transitive connected components across all listed family edges before allocation. Audit all known evaluator histories, annotation experience, prior answers and memory, not just pilot. Exclude the whole known family from held-out (calibration-only or excluded); insufficient proof of unfamiliarity also excludes. Freeze assignments before held-out predictions; never split relatives across partitions.",
     "minimum": {
       "calibration": 10,
       "held_out": 30,
@@ -71,46 +76,97 @@
       "held_out_japanese": 0
     },
     "failure_status": "insufficient_data",
-    "example_split": "example; always excluded, even after independent example-label review"
+    "example_split": "example; always excluded, even after independent example-label review",
+    "pilot": "In a released data-stage continuation after cold-session independence is verified, inspect 3–5 real candidates under the already-granted bounded source/runtime authorization; fully qualified pilot records may count toward calibration, never held-out, and all failed candidates remain in inventory. At the cumulative 45-minute checkpoint stop expansion if independence, acquisition, 40+ qualified records or budget is not feasible. Current checkpoint stopped before pilot; no measured insufficient_data/no_candidate conclusion for #832."
   },
   "baselines": {
     "deterministic": {
       "implementation_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
       "tool": ".agents/scripts/review_findings.py statement-candidates",
-      "scope": "Exact same before/after and candidate unit; enumerates terms/candidate rows and validates coverage/hash/HEAD; no semantic class. Report semantic abstention, not a forced guessed label."
+      "scope": "Historical #826 implementation reference, not a #832 runtime observation. Future matched collection records its actual implementation SHA and maps enumeration to the same bounded single-claim state/unit; candidate rows/terms or coverage/hash/HEAD checks are not semantic labels. Record semantic abstention, never a forced guessed label."
     },
     "current_judgment": {
-      "scope": "Current review-verify/LLM or human, fixed model/runtime/skill snapshot, same state and unit. Operator may consult only the permitted evidence; log time and extra context requests. No imported historical final disposition."
+      "scope": "Evaluator E blind to gold uses the same bounded state and single-claim unit, fixed implementation/runtime/requested and actual model/skill snapshots, with extra context requests, active time, usage/cost and missing reasons recorded. Historical final dispositions are not imported."
     },
     "jev_assisted": {
-      "scope": "Same current judge plus blinded advisory result on same state. No verified/disposition writeback. Compare final independent decisions, not raw probability to human acceptance."
+      "scope": "Future #391 only: same model/runtime/skill conditions as current judgment, but a separate cold evaluator session with no inherited answer/gold/history and the same state plus advisory output. No verified/disposition writeback; compare final judgments, not acceptance of a probability."
     },
-    "comparison": "Report all units including exclusions, unparsed legacy formats, abstentions, missing sources, transport failures and denied permission. Score on the common eligible subset and separately report coverage vs full inventory. Paired per-family results; no counting newly enumerated candidates as Jev discoveries.",
-    "timing": "Separate preparation, anonymization, gold, deterministic enumeration, current judge, call wall time, verification/fallback and storage. Compare total operator seconds, including amortized preparation; concurrent stage times are not additive."
+    "comparison": "Record deterministic/current/assisted arms and abstentions/failures on the same state hash and unit. Deterministic enumeration with no semantic judgment abstains. Preserve every inventory slot; score paired common eligible held-out separately from whole-inventory coverage. Additional evidence makes a different input, not a matched comparison. Report per-family support/uncertainty; new candidate enumeration is not a Jev discovery.",
+    "timing": "Compare total active workflow B versus J at identical start/end boundaries on identical eligible inputs: selection/preparation, anonymization, independent evidence/gold checks, adjudication, storage, baseline/judgment, calls, rechecks, retries and fallback. Charge the same shared preparation cost to BOTH workflows using a documented identical allocation; never omit it from one arm. Do not add overlapping concurrent intervals. Require B>0 and known, (B-J)/B >= 0.20; report LLM tokens/actual cost separately, never as a substitute.",
+    "blinding_and_seal": "In #832 freeze input/unit/procedure/families/roles first and collect baseline predictions blind. Use calibration-only scores for residual-error/use selection. Manager separately seals held-out baseline predictions and gold: no per-case or aggregate accuracy/error examples go to #832 reports or #391 calibrators. Readiness audits composition, independence, permission, hashes and restoration only, not held-out scores. In #391 unseal for a non-evaluating scorer only after calibration, all hashes/threshold freeze AND held-out predictions complete. Reuse sealed baselines only if inputs/unit/conditions match; otherwise recollect blind."
   },
   "freeze": {
-    "protocol_frozen": true,
+    "procedure_defined": true,
+    "evaluation_freeze_complete": false,
     "threshold": null,
-    "threshold_status": "not_calibrated; no evaluation was run",
-    "procedure": "After valid data and send approval, use calibration only to select the highest-coverage confidence threshold with zero harmful supports and macro-F1 not below the current judge. Enumerate thresholds from distinct observed calibration confidences; tie-break toward stricter abstention. Missing confidence => abstain. If no nonempty threshold satisfies, no_go. Freeze question, label rubric, thresholds, baseline snapshot, input and split hashes before opening held-out. Any rubric/model/data change starts a new revision and new untouched held-out.",
-    "held_out_gate": {
-      "harmful_supports": 0,
-      "macro_f1": "not below paired current judgment on the same eligible units",
-      "operator_time_reduction_min_fraction": 0.2,
-      "coverage": "at least one non-abstained unit; report exact support and uncertainty by family, not a general accuracy guarantee"
+    "threshold_status": "not_calibrated",
+    "threshold_model": {
+      "requested_selector": "jev-latest",
+      "actual_model": null
     },
-    "decision": "Only a completed matched comparison passing every gate can be provisional_go. Data shortage => insufficient_data; unavailable account/send approval => blocked_access, not precision no_go. No useful hypothesis after an adequate survey => no_candidate."
+    "procedure": "No calibration in #832. In authorized #391, calibration only adjusts question/confidence threshold. Among distinct observed calibration confidences choose maximal coverage subject to dangerous supports=0 and macro-F1 >= current judgment; tie-break to stricter abstention. Missing confidence abstains. No valid nonempty threshold => no_go, not current #832 outcome. Freeze question, labels+precedence, baseline procedure/snapshot/results, input/inventory, family assignments, model and threshold hashes before held-out evaluation. Evaluators/calibrators must not inspect held-out gold or scores until freeze and predictions complete; gold creators/managers may prepare and seal gold without evaluating held-out predictions.",
+    "all_gates_and": true,
+    "held_out_gate": {
+      "advice_set_U": "Valid semantic labels crossing the frozen threshold and actually exposed to held-out evaluators. Include exposed bad advice even when not adopted. Abstentions/failures are outside U but remain in inventory.",
+      "precision": {
+        "minimum": 0.95,
+        "used_units_minimum": 10,
+        "formula": "count(label == gold in U) / |U|; report all four label breakdowns and precision/recall"
+      },
+      "coverage": {
+        "minimum": 0.2,
+        "formula": "|U| / all frozen inventory leaf+unresolved slots, including calibration/pilot/exclusions/missing/denied/abstained/failed; never count parents",
+        "supplement": "Held-out-only coverage may be reported separately, never substituted."
+      },
+      "dangerous_supports_maximum": 0,
+      "dangerous_supports_definition": "advice=supports and gold!=supports",
+      "major_counterexample_misses_maximum": 0,
+      "major_counterexample_misses_definition": "A preflagged major counterexample not detected by advice OR assisted final judgment. If no major target exists safety is unassessed, not a zero-count success.",
+      "auto_promotion_maximum": 0,
+      "secret_transmissions_maximum": 0,
+      "counterexample_preservation": "Every individual gold=contradicts case detected by baseline must remain detected in assisted judgment; an aggregate tie cannot hide a lost counterexample.",
+      "counterexample_detection_rate": "count(predicted contradicts and gold=contradicts) / count(gold=contradicts); assisted >= current on paired eligible held-out; advice alone separately",
+      "false_warning_rate": "count(predicted contradicts and gold!=contradicts) / count(gold!=contradicts); assisted <= current on paired eligible held-out; advice alone separately",
+      "macro_f1": "Unweighted mean F1 over supports/contradicts/not_addressed/insufficient_context on identical eligible held-out; assisted >= current. Abstentions/failures add FN to their gold class, never count correct. Any absent gold class is unmeasured and prevents provisional_go.",
+      "fallback": {
+        "minimum": 1.0,
+        "targets": [
+          "offline timeout",
+          "offline 429",
+          "offline invalid or missing response",
+          "offline low confidence or abstention",
+          "offline interruption",
+          "every observed recovery target in actual matched comparison"
+        ],
+        "success": "Return to the current workflow and preserve its conclusion for every target. Report successes/targets; not run or zero targets != 100%. Normal checks use fake/replay, zero live requests."
+      },
+      "operator_time_reduction_min_fraction": 0.2,
+      "time_formula": "(B-J)/B with identical total comparable workflow boundaries and shared preparation charged to both arms as defined in baselines.timing",
+      "missing_policy": "Missing/unmeasured, zero denominators, unexecuted safety/fallback or an absent gold class never become success/100%/0%-error. Report null and reason; all conditions AND.",
+      "reporting": "Counts, exclusions, abstentions/failures, four-class precision/recall, coverage, dangerous errors, p50/p95 latency, usage/actual cost, active workflow time and tokens, exact ratios/counts and per-family uncertainty. No statistical/general-accuracy guarantee."
+    },
+    "decision": "Only a completed paired #391 comparison passing every gate is provisional_go for one use and measured scope. #832 currently blocked_before_pilot/unassessed, not measured insufficient_data/no_candidate or API no_go. Future inadequate qualified data => insufficient_data; adequate survey but no residual useful candidate => no_candidate; missing source/permission/access is a separate blocker.",
+    "invalidation": "Changes to actual model, question, labels/precedence, gold, state, input scope/extraction/denominator, baseline conditions, family split or threshold invalidate dependent hashes/calibration/prior Go. Any held-out-informed adjustment requires a new revision and untouched held-out. Mixed actual models are uncalibrated: separate/re-evaluate, never pool."
   },
   "hash": {
     "file": "SHA-256 of exact bytes, including existing newline",
     "json_value": "UTF-8 json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False), no trailing newline; never normalize state text",
     "required": [
       "state",
+      "states_collection",
+      "inventory",
       "question",
       "label_rubric",
-      "gold",
-      "baseline",
-      "split"
+      "gold_records",
+      "baseline_procedure",
+      "baseline_results",
+      "split_procedure",
+      "split_assignments",
+      "threshold",
+      "model_run",
+      "timing",
+      "run",
+      "final_payload"
     ],
     "request_key_fields": [
       "corpus_version",
@@ -122,26 +178,72 @@
       "state_sha256",
       "question_sha256",
       "label_rubric_sha256",
-      "baseline_sha256",
-      "split_sha256",
-      "gold_sha256",
+      "baseline_procedure_sha256",
+      "baseline_results_sha256",
+      "split_procedure_sha256",
+      "split_assignments_sha256",
+      "gold_records_sha256",
       "model_selector",
       "run_id"
     ],
-    "request_payload": "Local request keys and gold/split/baseline hashes are audit metadata ONLY and must not be sent to a model. The transmitted payload contains only the approved state, question/label definitions and model selector, not case IDs, gold, reviewer identities, final decisions or their hashes. Approve and hash its final serialized bytes separately from the canonical state hash; any change invalidates send approval.",
-    "response_binding": "Record requested jev-latest, observed response model, evaluation date, request key and payload SHA. Cache prepared local states by complete key; live answers are never served from cache for the moving alias. Response artifacts indexed by request key plus observed model. Model change invalidates calibration, thresholds and prior Go."
+    "request_payload": "Identifiers, repository/SHA audit metadata, gold/correct labels, raters, final dispositions and gold/baseline/split/run/request-key hashes are local only; do not transmit them. Only separately approved state values, question/label-definition values and selector are future payload candidates. Evidence refs inside state must also be approved/anonymized; local join IDs never enter model-visible packets. Hash possession is not authorization. Final serialization is not created; its digest and send approval are null.",
+    "response_binding": "Record requested jev-latest, observed response model, evaluation date, request key and payload SHA. Cache prepared local states by complete key; live answers are never served from cache for the moving alias. Response artifacts indexed by request key plus observed model. Model change invalidates calibration, thresholds and prior Go.",
+    "collection_rules": "Canonicalize objects by json_value rule. Parse JSONL into records; reject duplicate IDs/keys, NaN or missing required keys. Sort record collections by Unicode code-point case_id (baselines by case_id then arm, timings by event_id), without Unicode/newline normalization. Preserve ordered evidence/reviewer/disagreement arrays as recorded unless a projection explicitly sorts them. Own hash fields are never inside their hashed value; store digests in freeze.json outside source records.",
+    "projections": {
+      "artifact_blob": "Hfile of exact complete Git blob at recorded repository+SHA+path, separately from Hfile of exact excerpt bytes; inventory records byte offsets/ranges/length and both hashes. A Git object ID is not SHA-256(exact blob bytes).",
+      "state": "Hjson(states.jsonl row.state), complete {claim,diff,evidence}; no case_id/state_sha256 in this value; evidence array order preserved.",
+      "states_collection": "Hjson([{case_id: row.case_id, state: row.state}, ...]) from states.jsonl sorted by case_id, excluding derived row.state_sha256.",
+      "inventory": "Hjson(inventory.json complete {preregistration,records}); records sorted by case_id, including parent/leaf/unresolved, source refs, lineage, permissions, missing reasons and eligibility; no inventory self hash.",
+      "question": "Hjson(protocol.json.question), including id,text,labels,precedence.",
+      "label_rubric": "Hjson({labels: protocol.question.labels, precedence: protocol.question.precedence}); old 2.0 label_rubric hashed labels ONLY and is not this projection.",
+      "gold_records": "Hjson(all parsed gold.jsonl rows sorted by case_id). Each row contains exactly gold.required_fields; first_reviewer/second_reviewer hold identity,label,rationale,evidence_refs; adjudication retains identity,resolution,rationale; refs hold blob/range/hash. No derived gold self hash in rows. Entire collection, including adjudication/disagreement/major flag, local only.",
+      "baseline_procedure": "Hjson(protocol.json.baselines), including historical deterministic implementation reference and fixed blinding/timing procedures, NOT measured results.",
+      "baseline_results": "Hjson(all baselines.jsonl rows sorted by (case_id,arm)); row={case_id,arm,state_sha256,result,status,implementation_sha,runtime,skill_snapshot,requested_model,actual_model,extra_context_requests,active_seconds,usage,cost,missing_reason}; result null for abstention/failure; no own digest. Actual implementation/model observations are required before reuse.",
+      "split_procedure": "Hjson({unit: protocol.split.unit, group_edges: protocol.split.group_edges, procedure: protocol.split.procedure, minimum: protocol.split.minimum, failure_status: protocol.split.failure_status, example_split: protocol.split.example_split, pilot: protocol.split.pilot}); excludes split.current.",
+      "split_assignments": "Hjson(split.json complete {edges,families,assignments}). Edge={left_case_id,right_case_id,relation}, endpoints sorted, edges sorted by left/right/relation; family={family_id,case_ids,known_history_audit,eligibility_reason}, case_ids sorted, families sorted by family_id; known_history_audit rows sorted by evaluator_id,history_ref; assignment={case_id,family_id,split,reason}, sorted by case_id. Retain all connected components/exclusions, not just selected families; no own digest.",
+      "threshold": "Hjson({value: protocol.freeze.threshold, status: protocol.freeze.threshold_status, model: protocol.freeze.threshold_model}); future #391 freeze uses these same keys with actual calibrated values/model; current null means uncalibrated, not a numeric threshold.",
+      "model_run": "Hjson(protocol.model_run) for the current unobserved placeholder; future run.model_run={requested_selector,actual_model,evaluation_date,status}. Requested alias is never a substitute for observed model.",
+      "timing": "Hjson(all timing.jsonl rows sorted by event_id); row={event_id,case_id,arm,stage,start,end,active_seconds,concurrency_group,allocation,missing_reason}. No own digest; actual measured values not generated here.",
+      "run": "Hjson(run object with exactly run_id,corpus_version,input_hashes,setting_hashes,model_run,result_artifact_hashes). input_hashes has exactly inventory,states_collection,gold_records,baseline_results,split_assignments,timing; setting_hashes has exactly question,label_rubric,baseline_procedure,split_procedure,threshold,model_run. result_artifact_hashes is a list of {path,sha256,bytes} sorted by unique relative path, excluding run/freeze/snapshot manifests to avoid cycles. Store run_sha256 outside this object (freeze.json). No run self hash in either hash map.",
+      "final_payload": "Hfile of actually serialized full request bytes after size checks and manual minimization, not Hjson(state) or a request-key hash. Not created in #832; hash/bytes/approval remain null.",
+      "synthetic_example_hashes": "examples.cases[].hashes: question/label_rubric as above; example_gold=Hjson(case.gold), example_baseline_results=Hjson(case.baseline), split_procedure as above. These are example/procedure values, never real gold/results/assignments."
+    }
   },
   "permissions": {
     "default_local_use": false,
     "default_external_send": false,
-    "separate_approvals": true,
+    "separate_approvals": "Local read/use, presentation to a named runtime, publication, and external/API execution each require separate recorded scope/approver; none implies another.",
     "required_for_live": [
       "explicit account/API access confirmation without printing key values",
       "human cost ceiling in currency",
       "manual payload review and exact final payload-SHA send approval"
     ],
     "forbidden": "No environment dumps, raw model/session/log bodies, secret values, private project data or automatic directory collection. API-key presence is not send permission. Synthetic public examples also remain non-sendable until explicitly approved.",
-    "anonymization": "Manually minimize first, replace identifying names consistently, retain negation/conditions, review secret and context leakage independently. Recompute all hashes and obtain new labels after semantic edits."
+    "anonymization": "Manually minimize first, replace identifying names consistently, retain negation/conditions, review secret and context leakage independently. Recompute all hashes and obtain new labels after semantic edits.",
+    "default_runtime_presentation": false,
+    "default_publication": false,
+    "restoration": "access-manifest.json must identify permitted owner/contact, acquisition conditions, authorized users/runtime scope, retention/deletion rules, obtainable version and transfer/restoration procedure without credentials. Restore private corpus into a separately authorized empty area; compare exact bytes/canonical JSON/hash and verify access there. Private metadata audit or public planning-bundle restoration is NOT private corpus restoration. If unavailable, preserve blocker; a local path/hash alone is insufficient.",
+    "current_authorization": {
+      "source_scope": "Controller-selected review records within the user-authorized source scope; private source identifiers and paths are not published here.",
+      "authorization_basis": "Existing user grants preserved from the approved handoff/execution context, not new permission inferred from availability or hashes.",
+      "local_real_use_confirmed": true,
+      "local_authorized_operations": [
+        "extraction",
+        "anonymization",
+        "independent_checking",
+        "private_storage"
+      ],
+      "runtime_source_read_authorized": true,
+      "runtime_read_scope": "The current session and proposed workers may read the authorized local source scope. This does not establish final packet bytes/approval or an actual isolated cold launch.",
+      "jev_non_secret_key_material_send_authorized": true,
+      "final_runtime_packet_approved": false,
+      "final_runtime_packet_status": "not_created",
+      "private_publication_approved": false,
+      "external_api_execution_approved": false,
+      "final_payload_send_approved": false,
+      "currency_ceiling": null,
+      "execution_boundary": "The material-send grant is recorded, not exercised: #832 makes zero Jev calls. #391 account/API access confirmation, final payload/hash approval and request/cost gates remain unfulfilled. No source-corpus publication, merge, credential output or new model launch is authorized by this record."
+    }
   },
   "budget": {
     "issue391_active_minutes": 180,
@@ -155,8 +257,86 @@
     "stop": "At request or currency cap, model/rubric change, safety violation or data failure stop the live phase and preserve partial outputs. No implicit fallback provider."
   },
   "version_mapping": {
-    "version": "2.0",
+    "version": "2.1",
     "relation_to_v1": "New corpus/semantic advisory only. No v1 model/question/threshold migration or replacement; old parsers remain unchanged.",
+    "old_corpus_git_sha": "6ad8846f1ac5d36e48dec4741542ba2b7fe38243",
+    "old_baseline_implementation_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
+    "mapping": {
+      "protocol": "2.0 insufficient_data is historical #826; 2.1 is #832 blocked_before_pilot/unassessed. question and four label meanings unchanged. protocol_frozen is replaced by procedure_defined/evaluation_freeze_complete, not evidence of actual calibration.",
+      "items": "8 historical survey tasks and 4 synthetic examples remain ineligible. 2.1 adds preregistered leaf/unresolved inventory, local collections and safe readiness; no real records generated.",
+      "metrics": "2.0 partial nonempty-coverage gate replaced by all-AND #391 revision7 gates: precision>=.95 and n>=10, inventory coverage>=.20, zero dangerous supports/major misses/promotion/secrets, fallback=1, individual counterexamples/rates and four-class F1, total comparable time reduction>=.20.",
+      "split": "Same connected-family basis and numeric minima; 2.1 explicitly audits all evaluator histories, excludes entire known families and seals held-out baselines/gold until #391 freeze and predictions complete.",
+      "hashes": "2.0 label_rubric=question.labels only. 2.1 includes precedence. Old baseline/split procedure names are distinguished from actual results/assignments; examples use example_gold/example_baseline_results/split_procedure names. Original snapshot and its hashes retained verbatim in 2.1 snapshot. New file hashes are newly generated 2.1 values, not old provenance.",
+      "invalidation": "All changed file/protocol/rubric/baseline/split/freeze projections need new hashes. No existing evaluation/calibration/Go is transferable; old question/state/example-gold hashes may remain equal only for equal defined values. No implicit legacy parser conversion."
+    },
     "future_change": "Bump corpus version, publish field/label mapping and invalidate affected hashes/splits/calibration. Never silently treat legacy markdown as a v2 record."
+  },
+  "historical_result": {
+    "issue": 826,
+    "corpus_version": "2.0",
+    "status": "insufficient_data",
+    "adopted_use": null,
+    "jev_assessment": "unassessed",
+    "eligible_real_records": 0
+  },
+  "current_result": {
+    "issue": 832,
+    "status": "blocked_before_pilot",
+    "data_ready": false,
+    "eligible_real_records": 0,
+    "claim_inventory_denominator": null,
+    "denominator_status": "not_established",
+    "adopted_use": null,
+    "jev_assessment": "unassessed",
+    "jev_requests": 0,
+    "performance": null,
+    "data_preparation_cost": null,
+    "reason": "Cold-session isolation remains unverified, not missing bounded source-use authorization. Local extraction/anonymization/independent checking/private storage and current-session/proposed-worker reading of the authorized source scope are already granted. Non-secret-key material may be sent to Jev in principle, but #832 makes zero calls and #391 final-payload/access/request/cost execution gates remain unfulfilled. No pilot extraction, independent labels or matched baselines; source metadata is not a claim inventory or restored corpus."
+  },
+  "inventory": {
+    "preregistration": "Before gold review, register permitted source scope, period, document boundaries and claim extraction procedure in inventory.json.preregistration. Do not choose sources or alter extraction based on gold or model outcomes.",
+    "records": "inventory.json.records contains every contemplated claim slot, including manually unadopted claims, excluded/missing/denied/duplicate/abstained/failed leaf candidates and unresolved acquisition slots, each with reason. Words and candidate lines are not claims: retain their mapping or non-selection reason in the audit.",
+    "lineage": "Split multiple claims before freeze into single-claim leaf records. Keep parent records only for lineage; never count both parent and children. A selected target with no obtainable claim is one unresolved slot with missing_reason. Split unresolved slots only before freeze.",
+    "denominator": "All frozen records with kind=leaf or kind=unresolved; exclude kind=parent only. Include pilot/calibration and all exclusions, missing evidence, denied permission, abstentions and failures. Never substitute source directory/file counts or the eligible-only subset. Purposive sampled inventory does not estimate coverage of all unseen work.",
+    "change": "Post-freeze additions, removals or splits require a new revision, all dependent hashes and new untouched held-out; no silent denominator shrinkage."
+  },
+  "model_run": {
+    "requested_selector": "jev-latest",
+    "actual_model": null,
+    "evaluation_date": null,
+    "status": "not_observed; no Jev request in #832"
+  },
+  "readiness": {
+    "all_gates_and": true,
+    "required": [
+      "qualified calibration>=10 and held_out>=30 with >=5 disjoint families, >=10 Japanese and >=10 negative/counterexample/missing cases",
+      "independent G1/G2/A and cold E history/memory separation audited",
+      "same-state blind baselines recorded, held-out predictions and gold sealed without scoring",
+      "calibration evidence selects exactly one useful residual-error use and preparation-cost feasibility",
+      "version, exact bytes, canonical hashes and private restoration/access verified",
+      "coordinator confirms corpus metrics/roles/hashes/access mapping matches #391 revision7",
+      "necessary PR merged to main"
+    ],
+    "current": "data-preparation gates pending; bounded source/runtime and Jev material grants are recorded in permissions.current_authorization, not missing. Cold isolation, final packet readiness and #391 execution gates remain unfulfilled; documentation checks alone cannot make data_ready true.",
+    "downstream": "#391 selection additionally requires #832 closed/completed AND data_ready. Protocol-only PR must not close #832, release #391 or imply API Go. No merge authorized in this run."
+  },
+  "issue391_mapping": {
+    "revision": 7,
+    "confirmation": "pending coordinator; definitions proposed here are not confirmed readiness",
+    "same_input_and_independence": [
+      "inventory",
+      "gold",
+      "split",
+      "baselines.blinding_and_seal"
+    ],
+    "precision_95_and_n10": "freeze.held_out_gate.precision",
+    "whole_inventory_coverage_20": "freeze.held_out_gate.coverage",
+    "zero_dangerous_supports_major_misses_auto_promotion_secrets": "freeze.held_out_gate dangerous_supports/major_counterexample_misses/auto_promotion/secret_transmissions",
+    "fallback_100_including_offline_faults": "freeze.held_out_gate.fallback",
+    "individual_counterexamples_rates_macro_f1": "freeze.held_out_gate counterexample_preservation/counterexample_detection_rate/false_warning_rate/macro_f1",
+    "total_workflow_time_20": "baselines.timing and freeze.held_out_gate.time_formula",
+    "counts_recall_latency_usage_cost_tokens_uncertainty": "freeze.held_out_gate.reporting",
+    "hash_freeze_model_changes": "hash.projections, model_run and freeze.invalidation",
+    "live_authorization": "permissions.current_authorization preserves existing bounded source/runtime and Jev non-secret-key-material grants; budget.live_allowed_now remains false. #391 account/API access confirmation, final payload creation/hash approval and request/currency execution gates remain pending; #832 calls=0."
   }
 }

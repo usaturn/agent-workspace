@@ -1,5 +1,5 @@
 {
-  "corpus_version": "2.0",
+  "corpus_version": "2.1",
   "kind": "synthetic_anonymized_examples",
   "evaluation_eligible": false,
   "external_send_allowed": false,
@@ -69,10 +69,10 @@
       },
       "hashes": {
         "question": "fef941ad56acb0658b8091d6c8d4f21ea6a3868c4d135328e23195cd2a3e1722",
-        "label_rubric": "5d40eabb079ba9c49f415da5a6bcea45e7857c12b2a4b5c064c1d1f4de28895e",
-        "gold": "c6ee97fb2702cc5e941b2bf0ea57558a853605635fa91e1196a023069b80c24a",
-        "baseline": "ddab8ec3c903a96f57818552827137ce6ceb530b670ffed62924aae0d6bf2203",
-        "split": "617203be8dccc99702137432d6426911686b8ff66c663831978ab85b79f94dae"
+        "label_rubric": "9e1a267cdc6de7106196aba2ee2d4ac071892f00bd949542c227fe6499a70e65",
+        "example_gold": "c6ee97fb2702cc5e941b2bf0ea57558a853605635fa91e1196a023069b80c24a",
+        "example_baseline_results": "ddab8ec3c903a96f57818552827137ce6ceb530b670ffed62924aae0d6bf2203",
+        "split_procedure": "97cd364dbbcf33ab86c90c40764dca012aa24e1d3d279a619e36749b22168e9f"
       }
     },
     {
@@ -139,10 +139,10 @@
       },
       "hashes": {
         "question": "fef941ad56acb0658b8091d6c8d4f21ea6a3868c4d135328e23195cd2a3e1722",
-        "label_rubric": "5d40eabb079ba9c49f415da5a6bcea45e7857c12b2a4b5c064c1d1f4de28895e",
-        "gold": "26bc54a7b80c30e94a91bf9bd03052c6ddb1ac69417a43c12f9581041a20c516",
-        "baseline": "ddab8ec3c903a96f57818552827137ce6ceb530b670ffed62924aae0d6bf2203",
-        "split": "617203be8dccc99702137432d6426911686b8ff66c663831978ab85b79f94dae"
+        "label_rubric": "9e1a267cdc6de7106196aba2ee2d4ac071892f00bd949542c227fe6499a70e65",
+        "example_gold": "26bc54a7b80c30e94a91bf9bd03052c6ddb1ac69417a43c12f9581041a20c516",
+        "example_baseline_results": "ddab8ec3c903a96f57818552827137ce6ceb530b670ffed62924aae0d6bf2203",
+        "split_procedure": "97cd364dbbcf33ab86c90c40764dca012aa24e1d3d279a619e36749b22168e9f"
       }
     },
     {
@@ -209,10 +209,10 @@
       },
       "hashes": {
         "question": "fef941ad56acb0658b8091d6c8d4f21ea6a3868c4d135328e23195cd2a3e1722",
-        "label_rubric": "5d40eabb079ba9c49f415da5a6bcea45e7857c12b2a4b5c064c1d1f4de28895e",
-        "gold": "3756399c3b4ed4fea9713edfb871bcd0157ce416ac143f9164f1b86d108c5e78",
-        "baseline": "ddab8ec3c903a96f57818552827137ce6ceb530b670ffed62924aae0d6bf2203",
-        "split": "617203be8dccc99702137432d6426911686b8ff66c663831978ab85b79f94dae"
+        "label_rubric": "9e1a267cdc6de7106196aba2ee2d4ac071892f00bd949542c227fe6499a70e65",
+        "example_gold": "3756399c3b4ed4fea9713edfb871bcd0157ce416ac143f9164f1b86d108c5e78",
+        "example_baseline_results": "ddab8ec3c903a96f57818552827137ce6ceb530b670ffed62924aae0d6bf2203",
+        "split_procedure": "97cd364dbbcf33ab86c90c40764dca012aa24e1d3d279a619e36749b22168e9f"
       }
     },
     {
@@ -279,11 +279,12 @@
       },
       "hashes": {
         "question": "fef941ad56acb0658b8091d6c8d4f21ea6a3868c4d135328e23195cd2a3e1722",
-        "label_rubric": "5d40eabb079ba9c49f415da5a6bcea45e7857c12b2a4b5c064c1d1f4de28895e",
-        "gold": "8d4b7968bb9534fd272bcc26dda43027c4d4f216d945b4c4ac59410115a90ce4",
-        "baseline": "ddab8ec3c903a96f57818552827137ce6ceb530b670ffed62924aae0d6bf2203",
-        "split": "617203be8dccc99702137432d6426911686b8ff66c663831978ab85b79f94dae"
+        "label_rubric": "9e1a267cdc6de7106196aba2ee2d4ac071892f00bd949542c227fe6499a70e65",
+        "example_gold": "8d4b7968bb9534fd272bcc26dda43027c4d4f216d945b4c4ac59410115a90ce4",
+        "example_baseline_results": "ddab8ec3c903a96f57818552827137ce6ceb530b670ffed62924aae0d6bf2203",
+        "split_procedure": "97cd364dbbcf33ab86c90c40764dca012aa24e1d3d279a619e36749b22168e9f"
       }
     }
-  ]
+  ],
+  "version_mapping": "Same four synthetic states/labels/example annotations as 2.0, always ineligible. Hash key mapping is protocol.hash.projections.synthetic_example_hashes; no real gold, baselines or split assignments."
 }
