@@ -26,7 +26,7 @@ argument-hint: "<PR番号またはURL> [--max-cycles N] [--hold-action skip|fix]
 
 ## 起動
 
-利用者が渡した PR とオプションを、そのまま `start` に渡す。オプションを足したり、既定値を作ったりしない。issue-to-pr から呼ぶときは、issue-to-pr が検査した `merge.loop_args` を渡し、`TOOL_ROOT` は親の main worktree（`.agents/scripts/agent_tmp.py root` が出力するパス）にする。feature worktree の `loop.py` を使わない（PR で変更中のスキル・helper でレビューさせない）。
+利用者が渡した PR とオプションを、そのまま `start` に渡す。オプションを足したり、既定値を作ったりしない。issue-to-pr から呼ぶときだけ、検査済みの `merge.loop_args` とは別に、入力解決・所有者確認済みの対象 Issue 番号を `--issue-number N` として渡す（表示用の内部コンテキストで、マージ権限や対象 Issue を推測する用途には使わない）。`TOOL_ROOT` は親の main worktree（`.agents/scripts/agent_tmp.py root` が出力するパス）にする。feature worktree の `loop.py` を使わない（PR で変更中のスキル・helper でレビューさせない）。
 
 ```bash
 TOOL_ROOT="$(git rev-parse --show-toplevel)"  # このスキルを読んだ親リポジトリの checkout
@@ -48,7 +48,9 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 - 対象は `usaturn` 配下の open な PR だけ（review-fix-planning と同じ）。
 - 終了コード 3（`lock_held`）は、別の run がこの PR を使っていることを示す。`next`（`status`）で持ち主を確かめ、利用者に報告して止まる。古く見えても消さない。
 - `warnings` に未 commit の変更があるときは、レビュアーが作業ツリーのスキルと helper（未 commit の変更を含む）を読むことを利用者に伝える。
-- Herdr のペインの中（`HERDR_ENV=1` で `HERDR_PANE_ID` がある）で起動すると、`start` は run を始めた後で、現在のペインの名前を `PR#<番号>` に変える。結果は出力と `run.json` の `herdr_pane` にある。`herdr` を自分で呼ばない。名前を変えられなくても run は続き、理由が `warnings` に入るので、利用者に伝える。
+- Herdr のペインの中（`HERDR_ENV=1` で `HERDR_PANE_ID` がある）で起動すると、`start` は run を始めた後で現在のペインを rename する。単独起動は従来どおり `PR#<PR番号>`。issue-to-pr が start 専用の `--issue-number N`（正整数）を渡した場合だけ、解決済み PR の `owner/repo` の `repo` 部分とその Issue 番号で `<repo>:#<Issue番号>` にする。PR 本文や現在のペイン名から Issue を推測しない。
+  - start 時点の結果は出力と `run.json` の `herdr_pane` にある。ループ開始の rename を自分で重ねて呼ばない。名前を変えられなくても run は続き、理由が `warnings` に入るので利用者に伝える。
+  - Issue 起点の `:END` / `:Glitch` の更新・優先順位・失敗報告は、呼出元 issue-to-pr の 3 章が担当する。単独起動の終了時の名前は変更しない。いずれも Herdr 外・現在 pane 不明なら別 pane を推測せず、他 pane・focus を操作しない。
 
 ## サイクル
 
@@ -116,7 +118,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 ## 最終報告
 
 - PR の URL、run ID、`<review_dir>/loop/<run_id>/` の完全パス
-- 現在の Herdr ペインの名前を変えた結果（`run.json` の `herdr_pane` の `state`。`skipped`・`failed` は `reason` も）
+- start 時点の Herdr ペイン名更新結果（`run.json` の `herdr_pane` の `state`。`skipped`・`failed` は `reason` も）。Issue 起点の終了時の更新結果とは区別する
 - サイクルごとに: HEAD、レビューの `mode`、レビュアーごとの状態・実際の担当・モデル、判断の記録（round とコメントの URL）、結果、push した commit
 - 失敗した担当の診断のパスと試行ごとの原因の分類（`cause`）。保存できなかったときは理由（`diagnostic_error`）
 - 最終の結果、`ended_by`、マージしたか、`stop_reason`

@@ -85,11 +85,28 @@ Plan の Task を実装する担当は、agent-runner の `workflows.issue` の 
 着手条件がそろったら、`HERDR_ENV=1` の場合に `herdr-agent-task` と `herdr` を読む。**現在の pane** をリネームし、担当タスクを設定する。他 pane や focus を変更しない。
 
 ```bash
-herdr pane rename "${HERDR_PANE_ID:?}" "Issue#${NUMBER:?}"
+ISSUE_PANE_ID="${HERDR_PANE_ID:?}"
+ISSUE_PANE_LABEL="${REPO##*/}:#${NUMBER:?}"
+herdr pane rename "$ISSUE_PANE_ID" "$ISSUE_PANE_LABEL"
 herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 ```
 
-現在 pane が特定できない・rename が失敗した場合は、別 pane を推測せず停止する。
+`REPO` と `NUMBER` は入力解決・所有者確認済みの対象 Issue から取る。リポジトリ名は `owner/repo` の `repo` 部分で、登録名や PR 番号ではない。`ISSUE_PANE_ID` と `ISSUE_PANE_LABEL` はこの run の間保持する。現在 pane が特定できない・rename が失敗した場合は、別 pane を推測せず停止する。名前を更新できなかったことと元の停止理由を両方報告する。
+
+### ペイン名の終了状態（Issue 起点の run だけ）
+
+ペイン名と `herdr-agent-task` の担当タスク表示は別である。以下は `HERDR_ENV=1` で、確認済みの `ISSUE_PANE_ID`・`ISSUE_PANE_LABEL` があるときだけ行う。未確定なら更新せず、その理由を報告する。他 pane・focus は変更しない。
+
+| 観測した状態 | 名前の更新 |
+| --- | --- |
+| 対応 PR のマージ成功を確認（finalize の `merged: true` など） | 確認した時点で `herdr pane rename "${ISSUE_PANE_ID:?}" "${ISSUE_PANE_LABEL:?}:END"` |
+| 予期しない障害で処理を中断する | 停止の報告前に `herdr pane rename "${ISSUE_PANE_ID:?}" "${ISSUE_PANE_LABEL:?}:Glitch"` |
+| PR 作成だけで完了、マージ未実施、通常の工程区切り・待機、想定された停止 | 名前を維持。`END`・`Glitch` を付けない |
+
+- **予期しない障害:** 必要なツール/API の失敗、担当の起動・結果形式の失敗、全レビュアーの失敗、資源の停止未確認、解消できない検証失敗、後片付けなどの実行障害。helper の `stopped`・`error` という値だけで決めず、`stage`・`reason` と実際の原因で分類する。
+- **想定された停止:** 不正入力・設定の事前拒否、競合・claim/ロック、Issue の closed 化、未完了依存、明示承認待ち、許可されない操作・安全境界での停止、PR の HEAD 移動、実行予算・サイクルの上限。CI 待ち・mergeable 計算中などの待機や、run を中断せず再試行・回復する一時的な失敗も `Glitch` にしない。
+- マージ後に関連 Issue 更新などが失敗し、その障害で中断する場合は **`Glitch` を優先**する。マージ済みの事実を取り消す意味ではなく、報告ではマージ成功と未完了の後続処理を分ける。通常の待機では `END` のままにする。
+- rename 自体が失敗しても、元の停止理由やマージ結果を隠さず、ペイン名が未更新であることも報告する。更新のために別 pane を探さず、rename の再帰的な再試行もしない。この表示処理で既存の停止・回収・マージ権限を変更しない。
 
 **必須:** `superpowers:using-git-worktrees` と `repository-ownership` に従い、status・worktree 一覧・ignore を確認して、**対象 repository の最新 `origin/main`** から新しい worktree を作る。名前は `issue-N-<要約>`、branch は `feat/issue-N-<要約>` または `fix/issue-N-<要約>`。URL と #番号で作成方法を分けない。プロジェクトの worktree も親の ignored `.claude/worktrees/` に配置し、登録された clone の中に作らない。親の detached HEAD 直下では編集しない。
 
@@ -160,12 +177,12 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 - PR 本文: 同 repo の `Closes #N`、変更概要、**Spec の決定と理由、実行方式と理由**、実行した検証・結果、作業時間と主要 Task 別内訳。Plan の実装の担当が `self` 以外なら、割り当て（設定・`--implement`）、runner が観測した agent・モデル、Task ごとの依頼の回数と所要時間も書く。未実行の確認を成功と書かない。
 - `ci_required = true` の登録先は **CI green を確認してから完了**。`--merge` のときは PR の作成後に CI を待たず、ループに進む（マージの前に `finalize.py` が CI green を確かめ、実行中なら `wait_for: ci` で待つ）。`ci_required = false` の CI 免除をほかの登録先に適用しない。`--merge` のときの `finalize.py` によるマージを除き、マージ・タグ・リリース・デプロイ・プロビジョニングは行わない。admin マージ・auto-merge・force push・branch の削除はどの場合も行わない。
 - ボード子の成果公開・claim 解放は `planning-parallel-issues` に従う。自身の所有物だけを扱う。`--merge` のときは、claim をループの `finish` の後、その結果を状況コメントに書いてから解放する。
-- 完了時は Herdr task を completed にする。PR URL、検証結果、worktree/branch、実在する Spec/Plan・残存ログ（runner の出力先と残したパスを含む）の絶対パス、所要時間を報告する。
+- 完了時は Herdr task を completed にする。ペイン名は 3 章の観測した状態に従う（PR 作成だけでは `END` にしない）。PR URL、検証結果、worktree/branch、実在する Spec/Plan・残存ログ（runner の出力先と残したパスを含む）の絶対パス、所要時間、ペイン名の更新結果を報告する。
 
 ### `--merge` のとき: PR の作成後のループ
 
 1. **始めない場合:** 2 章の 5 で `--merge` を適用しないと決めた run（統合用の branch の子）は、ループを始めない。この節を使わず、`--merge` が無い run と同じく PR の作成で終える。ここで改めて判断しない。
-2. Herdr のタスクを変える: `herdr-agent-task set "PR #$PR_NUMBER レビュー・マージ"`。ペインの名前は `start` が `PR#<番号>` に変えるので、自分で rename しない。
+2. `HERDR_ENV=1` のとき Herdr のタスクを変える: `herdr-agent-task set "PR #$PR_NUMBER レビュー・マージ"`。ペイン名は Issue の識別を維持する。`start` に解決済みの `--issue-number "$NUMBER"` を渡し、`PR#<PR番号>` に上書きさせない。これは Issue 起点を示す内部コンテキストで、利用者指定の `loop_args` には追加せず別引数にする。
 3. **親の main worktree の** `.agents/skills/pr-review-fix-loop/SKILL.md` をファイルとして読む。このセッションが司令塔である。
 4. **親の main worktree の** `loop.py` で `start` を実行する。feature worktree の `loop.py` は使わない（`loop.py` は置き場所から `tool_root` を決め、レビュアーはそこのスキルを読む。PR で変更中のスキルでレビューさせない）。
 
@@ -173,10 +190,11 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
    uv run --project "$PARENT/tools/devenv" --locked python \
      "$PARENT/.agents/skills/pr-review-fix-loop/scripts/loop.py" start "$PR_URL" \
      --controller-model "<あなたの正確なモデル ID>" --controller-runtime "<ランタイム>" \
+     --issue-number "$NUMBER" \
      <loop_args の各要素>
    ```
 
-5. サイクルは、pr-review-fix-loop の SKILL.md の「サイクル」「終わり方」「止まったとき」「監視」に従う。
+5. サイクルは、pr-review-fix-loop の SKILL.md の「サイクル」「終わり方」「止まったとき」「監視」に従う。対応 PR のマージ成功を確認した時点と、障害で中断する時点で、3 章の終了状態も適用する。ループの `run.json.herdr_pane` は start 時点の結果なので、終了時の更新結果は別に報告する。
 6. **検証記録の再利用:** 1 サイクル目で修正不要となり、HEAD が PR の作成時から変わっていなければ、上で記録した正式な検証を `finalize.py` の `--checks-file` に使ってよい。条件は、同じ HEAD、検証のときに未 commit の変更が無い、終了コード 0、ログを `tmp/agents/` に残してあること。どれかを確かめられなければ、ループの中で実行し直す。
 7. **終了:** ループの結果で、次のように報告する。ループの run ID、`<review_dir>/loop/<run_id>/` の完全パス、サイクルごとの結果、ループの段階の所要時間を報告に加える。
 
@@ -191,7 +209,9 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 
 不正入力（`resolve_issue.py`・`check-options`・`implement_task.py check` の終了コード 2 を含む）、Task の依頼の `failed`、再試行の上限に達した `retry`・`rejected`、route 確認失敗、競合、未完了依存、Issue の明示承認要求、禁止・取り消せない操作、想定外の外部送信、必要なツール/API の失敗、解消できない検証失敗、ループの停止・エラーでは停止する。停止条件は「途中で止めずに」の例外であり、省略・成功扱い・別 repo への切替で回避しない。
 
-**理由 / 現在の状態 / 実施済み検証と終了コード / 存在する worktree・branch・Spec・Plan・ログ / 次の操作** を報告する。Task を runner の担当に依頼した run では、`cleanup` が残したもの（`retained`）と、`cleanup` を使えなかった `RUN_DIR` の完全パスも書く。ループで止まったときは、ループの `stage`・`reason`・`next`・run のディレクトリ・残した資源の完全パスも書く。作っていないパスは「未作成」と書く。通常の工程区切り、推奨案の選択、実装方式の選択は停止理由にしない。
+ペイン名は 3 章で分類する。予期しない障害での中断なら `:Glitch`、想定された停止なら名前を維持する。入力・所有者・現在 pane が未確定なら操作せず、別 pane を推測しない。
+
+**理由 / 現在の状態 / 実施済み検証と終了コード / 存在する worktree・branch・Spec・Plan・ログ / 次の操作 / ペイン名の更新結果（未更新なら理由）** を報告する。Task を runner の担当に依頼した run では、`cleanup` が残したもの（`retained`）と、`cleanup` を使えなかった `RUN_DIR` の完全パスも書く。ループで止まったときは、ループの `stage`・`reason`・`next`・run のディレクトリ・残した資源の完全パスも書く。作っていないパスは「未作成」と書く。通常の工程区切り、推奨案の選択、実装方式の選択は停止理由にしない。
 
 ## ランタイムごとの違い
 
