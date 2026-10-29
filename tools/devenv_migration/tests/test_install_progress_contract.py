@@ -58,6 +58,10 @@ fi
 # 再帰すれば配下の mode も変わる。
 SUDO = """\
 #!/bin/bash
+# root とネットワークを必要とする専用導入処理は、その処理の隔離テストで確かめる。
+if [ "${1:-}" = "bash" ] && [ "${2:-}" = ".devcontainer/install-google-cloud-cli.bash" ]; then
+    exit 0
+fi
 if [ "${1:-}" = "chown" ] && [ -n "${FAKE_SUDO_FIX_CHOWN:-}" ]; then
     shift
     options=()

@@ -7,7 +7,7 @@ set -u
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
 # （workspace cleanup）だけを明示的に続行させるため、スクリプト全体には set -e を
 # 付けない。
-readonly STEP_TOTAL=29
+readonly STEP_TOTAL=30
 STEP_NUMBER=0
 
 step() {
@@ -200,6 +200,11 @@ fi
 # イメージ同梱の ca-certificates は古いまま残るため、侵害された中間 CA を信頼し続けないよう candidate へ上げる（#815）。
 if ! sudo apt install -y ca-certificates vim tig ripgrep fzf bubblewrap libglib2.0-0t64; then
     fail "apt install of the base packages failed."
+fi
+
+step "Installing the Google Cloud CLI"
+if ! sudo bash .devcontainer/install-google-cloud-cli.bash; then
+    fail "Google Cloud CLI installation failed."
 fi
 
 step "Generating the Japanese locale"
