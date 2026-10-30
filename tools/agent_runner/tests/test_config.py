@@ -108,6 +108,16 @@ def test_duplicate_models_are_rejected_across_different_agents(template: Path, t
         load_config(template, personal_config(tmp_path, overlay))
 
 
+def test_model_identity_key_rejects_provider_aliases(template: Path, tmp_path: Path) -> None:
+    overlay = '[agents.first]\nprovider = "provider-one"\n[agents.second]\nprovider = "provider-two"\n'
+    load_config(template, personal_config(tmp_path, overlay))
+    # Put the same identity on both agents without changing their provider/model values.
+    shared_identity = overlay.replace("provider =", 'model_key = "shared-model"\nprovider =')
+    with pytest.raises(ConfigError) as error:
+        load_config(template, personal_config(tmp_path, shared_identity))
+    assert error.value.category == "duplicate_model"
+
+
 def test_diversity_constraint_checks_fallback_candidates(template: Path, tmp_path: Path) -> None:
     personal = personal_config(tmp_path, '[workflows.audit.exclude_same_model_as]\ninspect = "implement"\n')
     with pytest.raises(ConfigError):
