@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import re
 import time
 from collections.abc import Generator, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
@@ -18,6 +19,7 @@ from tools.review_eval.models import Failure, Observation, observation_identity
 STORE_SCHEMA = "review-eval-store/v1"
 _DIR_MODE = 0o700
 _FILE_MODE = 0o600
+_FAILURE_ID = re.compile(r"[0-9a-f]{32}")
 
 
 class StoreError(Exception):
@@ -28,6 +30,11 @@ class StoreError(Exception):
 
 def _mkdir(path: Path) -> None:
     path.mkdir(mode=_DIR_MODE, parents=True, exist_ok=True)
+    path.chmod(_DIR_MODE)
+
+
+def _mkdir_one(path: Path) -> None:
+    path.mkdir(mode=_DIR_MODE, exist_ok=True)
     path.chmod(_DIR_MODE)
 
 
@@ -50,7 +57,7 @@ class Store:
                 raise StoreError("空でなく STORE.json も無いディレクトリは保存先にできない")
         _mkdir(root)
         store = cls(root)
-        store._create(root / "STORE.json", json.dumps({"schema": STORE_SCHEMA}).encode("utf-8"))
+        store._create(root / "STORE.json", json.dumps({"schema": STORE_SCHEMA, "created_at": _now()}).encode("utf-8"))
         for name in ("blobs", "observations", "failures", "acks", "tmp"):
             _mkdir(root / name)
         return store
@@ -149,10 +156,7 @@ class Store:
 
     def failures(self) -> list[tuple[str, Failure, bool]]:
         found, _ = self._load_observations()
-        seen: dict[tuple[str, int, str | None, str, str], str] = {}
-        for o in found:
-            key = (o.repository.casefold(), o.pr, o.review_dir, o.path, o.sha256)
-            seen[key] = max(seen.get(key, ""), o.observed_at)
+        stored = {(o.repository.casefold(), o.pr, o.review_dir, o.path, o.sha256) for o in found if o.body == "stored"}
         acked = {path.stem for path in (self.root / "acks").glob("*.json")}
         result: list[tuple[str, Failure, bool]] = []
         for path in sorted((self.root / "failures").glob("*.json")):
@@ -163,13 +167,13 @@ class Store:
             pending = path.stem not in acked
             if pending and failure.repository and failure.pr is not None and failure.path and failure.sha256:
                 key = (failure.repository.casefold(), failure.pr, failure.review_dir, failure.path, failure.sha256)
-                if seen.get(key, "") >= failure.at:
+                if key in stored:
                     pending = False
             result.append((path.stem, failure, pending))
         return sorted(result, key=lambda item: (item[1].at, item[0]))
 
     def ack_failure(self, failure_id: str, *, by: str, reason: str) -> None:
-        if not (self.root / "failures" / f"{failure_id}.json").is_file():
+        if not _FAILURE_ID.fullmatch(failure_id) or not (self.root / "failures" / f"{failure_id}.json").is_file():
             raise StoreError("その failure は無い")
         data = json.dumps({"by": by, "reason": reason, "at": _now()}, ensure_ascii=False).encode("utf-8")
         self._create(self.root / "acks" / f"{failure_id}.json", data)
@@ -216,6 +220,18 @@ class Store:
                     problems.append(f"blob が無い: {o.sha256} (observation {o.observation_id})")
                 elif self._blob_path(o.sha256).stat().st_size != o.bytes:
                     problems.append(f"blob の大きさが記録と違う: {o.sha256}")
+        for path in sorted((self.root / "failures").glob("*.json")):
+            try:
+                Failure.model_validate_json(path.read_bytes())
+            except OSError, ValidationError:
+                problems.append(f"failure を読めない: {path.name}")
+        for path in sorted((self.root / "acks").glob("*.json")):
+            try:
+                ack = json.loads(path.read_bytes())
+            except OSError, ValueError:
+                ack = None
+            if not isinstance(ack, dict):
+                problems.append(f"ack を読めない: {path.name}")
         return problems
 
     def restore(self, observations: Sequence[Observation], dest: Path) -> list[dict[str, str]]:
@@ -231,11 +247,22 @@ class Store:
             data = self.read_blob(o.sha256)
             if target.exists() and hfile(target.read_bytes()) != o.sha256:
                 target = target.with_name(f"{target.name}.{o.sha256[:12]}")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
+            self._private_dirs(dest_root, target.parent)
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, _FILE_MODE)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+            target.chmod(_FILE_MODE)
             status = "restored" if hfile(target.read_bytes()) == o.sha256 else "hash_mismatch"
             results.append({"path": str(target.relative_to(dest_root)), "status": status})
         return results
+
+    @staticmethod
+    def _private_dirs(dest_root: Path, directory: Path) -> None:
+        current = dest_root
+        _mkdir(current)
+        for part in directory.relative_to(dest_root).parts:
+            current = current / part
+            _mkdir_one(current)
 
     @staticmethod
     def _restore_target(dest_root: Path, o: Observation) -> Path:
