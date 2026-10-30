@@ -1,0 +1,10 @@
+{
+  "superagents": {
+    "extensions": ["~/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts"],
+    "modelTiers": {
+      "cheap": { "model": "openai-codex/gpt-6-luna", "thinking": "xhigh" },
+      "balanced": { "model": "openai-codex/gpt-6.1-sol", "thinking": "xhigh" },
+      "max": { "model": "openai-codex/gpt-6.1-terra", "thinking": "max" }
+    }
+  }
+}
