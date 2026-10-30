@@ -20,8 +20,17 @@ from tools.review_eval.capture import (
 from tools.review_eval.config import ROUTES, Config, ConfigError, Route, check_registered, load_config
 from tools.review_eval.inventory import inventory, reconcile, review_dirs
 from tools.review_eval.ledger import Ledger, LedgerError, new_id
-from tools.review_eval.ledger_ops import CANDIDATE_STATUSES, EXPOSURE_KINDS, RELATIONS, SCOPES, SPLITS, STAGES
+from tools.review_eval.ledger_ops import (
+    CANDIDATE_STATUSES,
+    EXPOSURE_KINDS,
+    RELATIONS,
+    ROLES,
+    SCOPES,
+    SPLITS,
+    STAGES,
+)
 from tools.review_eval.models import Observation
+from tools.review_eval.packets import export_packet, import_answers
 from tools.review_eval.store import Store, StoreError
 
 
@@ -414,6 +423,39 @@ def _add_ledger_parsers(root: argparse.ArgumentParser) -> None:
     leaf(ledger, "stats", lambda ledger, args: ledger.state().stats(args.repo)).add_argument("--repo", default=None)
 
 
+def _packet_export(ledger: Ledger, args: argparse.Namespace) -> dict[str, object]:
+    path = export_packet(
+        ledger,
+        role=args.role,
+        worker=args.worker,
+        runtime=args.runtime,
+        claim_ids=args.claims,
+        out_dir=Path(args.out).expanduser(),
+        by=args.by,
+    )
+    return {"packet": str(path)}
+
+
+def _packet_import(ledger: Ledger, args: argparse.Namespace) -> dict[str, object]:
+    return {"imported": import_answers(ledger, Path(args.answers).expanduser(), by=args.by)}
+
+
+def _add_packet_parsers(root: argparse.ArgumentParser) -> None:
+    packet = root.add_subparsers(dest="packet_command", required=True).add_parser
+    export = packet("export")
+    export.add_argument("--role", required=True, choices=ROLES)
+    export.add_argument("--worker", required=True)
+    export.add_argument("--runtime", required=True)
+    export.add_argument("--claims", nargs="+", required=True)
+    export.add_argument("--out", required=True)
+    imported = packet("import")
+    imported.add_argument("--answers", required=True)
+    for parser, action in ((export, _packet_export), (imported, _packet_import)):
+        parser.add_argument("--by", required=True)
+        parser.add_argument("--config", default=None)
+        parser.set_defaults(handler=_ledger, action=action)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="review-eval")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -471,6 +513,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     check_missing.add_argument("--config", default=None)
     check_missing.set_defaults(handler=_reconcile)
     _add_ledger_parsers(sub.add_parser("ledger"))
+    _add_packet_parsers(sub.add_parser("packet"))
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
