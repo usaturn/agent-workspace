@@ -502,9 +502,9 @@ herdr server reload-config
 端末 UI を操作せず、agent（起動方法）・role（仕事）・workflow（割り当て）の
 3 層設定から CLI を起動し、同期で結果を回収する。
 共通仕様は [tools/agent_runner/interfaces.rst](../tools/agent_runner/interfaces.rst) に定義する。
-#560 は基盤だけを提供し、六ランタイムの具体的な adapter と agent 定義は
+#560 は基盤だけを提供し、ランタイムの具体的な adapter と agent 定義は
 #565 / #566、PR レビューの接続は #568 が追加する。基盤だけの状態では
-六ランタイムは「未対応」と表示される。別モデルや Herdr への暗黙の代替はしない。
+ランタイムは「未対応」と表示される。別モデルや Herdr への暗黙の代替はしない。
 
 ### 設定と確認
 
@@ -536,6 +536,25 @@ uv run --project tools/devenv python -m tools.agent_runner \
 未対応でも妥当な設定なら check/list は成功するが、run は unsupported で返す。
 プロンプトはファイルから読み、adapter が stdin または依頼ファイルで渡す。
 コマンド引数へ本文を埋め込まない。
+
+### Grok Build を使っていた個人設定の移行
+
+Grok Build（`grok` コマンド、runtime `grok-build`）の導入・更新・対応は撤去した。
+既存の個人設定は自動更新されないため、上記の場所に保存した設定をバックアップしてから、次を変更する。
+
+1. `[agents.grok-build]` のテーブル全体を削除する。別の名前でも `runtime = "grok-build"` を使う agent は削除する。
+2. `workflows.*.assignments.*` の `agents` と `fallback` から、削除した agent の名前を除く。
+   `agents` が空になる役割は、残っている agent または `["self"]`（呼び出し側が対応する役割のみ）へ明示的に割り当て直す。
+   使わない `fallback` は空配列にしてよい。
+3. 上記の `check` と `list` を実行し、設定が読み込めることを確認する。
+
+旧 runtime の互換処理は無い。定義が残っていると設定の読み込みが `invalid_value` で失敗し、
+PR レビュー・レビュー修正・Issue 実装の委任を起動できない。
+Pi の `pixg` と Cursor CLI の `cursor-grok47` は Grok のモデルを使う別経路なので、削除しない。
+
+Dev Container の導入処理と bind mount の変更は、利用者が Rebuild Container を実行して反映する。
+Rebuild 前の `~/.zshrc` には旧 `update()` の `grok update` が残るため、Rebuild しない場合はその行を手動で外す。
+ホストの `~/.grok` は利用者のデータなので自動削除しない。不要な場合だけ利用者が手動で削除する。
 
 ### レビュアーの選び方
 
