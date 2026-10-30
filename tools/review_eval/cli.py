@@ -4,7 +4,7 @@ import argparse
 import dataclasses
 import json
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import cast
 
@@ -19,6 +19,8 @@ from tools.review_eval.capture import (
 )
 from tools.review_eval.config import ROUTES, Config, ConfigError, Route, check_registered, load_config
 from tools.review_eval.inventory import inventory, reconcile, review_dirs
+from tools.review_eval.ledger import Ledger, LedgerError, new_id
+from tools.review_eval.ledger_ops import CANDIDATE_STATUSES, EXPOSURE_KINDS, RELATIONS, SCOPES, SPLITS, STAGES
 from tools.review_eval.models import Observation
 from tools.review_eval.store import Store, StoreError
 
@@ -239,6 +241,179 @@ def _reconcile(args: argparse.Namespace) -> int:
     return 1 if report["unobserved"] or report["pending_failures"] or report["lost_revisions"] else 0
 
 
+def _ledger(args: argparse.Namespace) -> int:
+    """台帳の操作。拒否（LedgerError）は終了コード 2 で、理由を標準エラーに出す。"""
+    loaded = _load_store(args)
+    if isinstance(loaded, int):
+        return loaded
+    config, store = loaded
+    try:
+        result = args.action(Ledger(store, lock_timeout=config.lock_timeout_seconds), args)
+    except LedgerError as exc:
+        print(f"review-eval: ledger: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _read_json(path: str) -> object:
+    try:
+        return json.loads(Path(path).expanduser().read_bytes())
+    except (OSError, ValueError) as exc:
+        raise LedgerError(f"{path} を JSON として読めない（{type(exc).__name__}）") from None
+
+
+def _append(ledger: Ledger, args: argparse.Namespace, op: dict[str, object]) -> dict[str, object]:
+    return {"seq": ledger.append(op, by=args.by)}
+
+
+def _show(ledger: Ledger, args: argparse.Namespace) -> dict[str, object]:
+    """候補なら項目の内容、主張なら revision・系列・適格性（正解のラベルは出さない）。"""
+    state = ledger.state()
+    if (candidate := state.candidates.get(args.id)) is not None:
+        return {"candidate": dataclasses.asdict(candidate), "item": ledger.candidate_item(candidate)}
+    claim = state.claim(args.id)
+    fields = {field.name: getattr(claim, field.name) for field in dataclasses.fields(claim) if field.name != "state"}
+    eligible, reasons = state.eligibility(claim.claim_id)
+    return {
+        "claim": {**fields, "state": claim.state.model_dump(mode="json"), "confirmed": claim.confirmed},
+        "family": dataclasses.asdict(state.family_of(claim.claim_id)),
+        "gold_complete": state.gold_complete(claim.claim_id) is not None,
+        "eligible": eligible,
+        "reasons": reasons,
+    }
+
+
+def _candidates(ledger: Ledger, args: argparse.Namespace) -> list[dict[str, object]]:
+    return [
+        dataclasses.asdict(candidate)
+        for candidate in ledger.state().candidates.values()
+        if (args.repo is None or candidate.repository.casefold() == args.repo.casefold())
+        and (args.status is None or candidate.status == args.status)
+    ]
+
+
+def _claim_create(ledger: Ledger, args: argparse.Namespace) -> dict[str, object]:
+    claim_id = new_id()
+    op: dict[str, object] = {
+        "op": "claim.create",
+        "claim_id": claim_id,
+        "candidates": args.candidates,
+        "target": {"before_sha": args.before_sha, "after_sha": args.after_sha},
+        "issue": args.issue,
+        "language": args.language,
+        "state": _read_json(args.state_file),
+    }
+    return {"claim_id": claim_id, **_append(ledger, args, op)}
+
+
+_LEDGER_OPS: dict[str, Callable[[argparse.Namespace], dict[str, object]]] = {
+    "candidate-status": lambda a: {
+        "op": "candidate.status",
+        "candidate_id": a.id,
+        "status": a.status,
+        "reason": a.reason,
+    },
+    "claim-revise": lambda a: {"op": "claim.revise", "claim_id": a.id, "state": _read_json(a.state_file)},
+    "claim-confirm": lambda a: {"op": "claim.confirm", "claim_id": a.id},
+    "relate": lambda a: {
+        "op": "relation.add",
+        "left": a.left,
+        "right": a.right,
+        "relation": a.relation,
+        "note": a.note,
+    },
+    "family-confirm": lambda a: {"op": "family.confirm", "claim_id": a.claim_id},
+    "permit": lambda a: {
+        "op": "permission.set",
+        "subject": a.subject,
+        "scope": a.scope,
+        "runtime": a.runtime,
+        "grant": a.grant,
+        "note": a.note,
+    },
+    "expose": lambda a: {"op": "exposure.add", "claim_id": a.claim_id, "who": a.who, "kind": a.kind},
+    "split": lambda a: {"op": "split.assign", "claim_id": a.claim_id, "split": a.split, "reason": a.reason},
+    "time": lambda a: {
+        "op": "time.add",
+        "stage": a.stage,
+        "seconds": a.seconds,
+        "claims": a.claims,
+        "note": a.note,
+    },
+}
+
+
+def _add_ledger_parsers(root: argparse.ArgumentParser) -> None:
+    ledger = root.add_subparsers(dest="ledger_command", required=True).add_parser
+    claim = ledger("claim").add_subparsers(dest="claim_command", required=True).add_parser
+    family = ledger("family").add_subparsers(dest="family_command", required=True).add_parser
+
+    def leaf(
+        add_parser: Callable[[str], argparse.ArgumentParser],
+        name: str,
+        action: Callable[[Ledger, argparse.Namespace], object] | None = None,
+        op_name: str | None = None,
+    ) -> argparse.ArgumentParser:
+        parser = add_parser(name)
+        parser.add_argument("--by", required=True)
+        parser.add_argument("--config", default=None)
+        if action is None:
+            build = _LEDGER_OPS[op_name or name]
+            action = lambda ledger, args: _append(ledger, args, build(args))  # noqa: E731
+        parser.set_defaults(handler=_ledger, action=action)
+        return parser
+
+    leaf(ledger, "sync", lambda ledger, args: {"added": ledger.sync(by=args.by)})
+    listing = leaf(ledger, "candidates", _candidates)
+    listing.add_argument("--repo", default=None)
+    listing.add_argument("--status", choices=CANDIDATE_STATUSES, default=None)
+    status = leaf(ledger, "candidate-status")
+    status.add_argument("id")
+    status.add_argument("--status", required=True, choices=CANDIDATE_STATUSES)
+    status.add_argument("--reason", default=None)
+    create = leaf(claim, "create", _claim_create)
+    create.add_argument("--candidates", nargs="+", required=True)
+    create.add_argument("--after-sha", required=True)
+    create.add_argument("--before-sha", default=None)
+    create.add_argument("--issue", type=int, default=None)
+    create.add_argument("--language", required=True)
+    create.add_argument("--state-file", required=True)
+    revise = leaf(claim, "revise", op_name="claim-revise")
+    revise.add_argument("id")
+    revise.add_argument("--state-file", required=True)
+    leaf(claim, "confirm", op_name="claim-confirm").add_argument("id")
+    relate = leaf(ledger, "relate")
+    relate.add_argument("left")
+    relate.add_argument("right")
+    relate.add_argument("--relation", required=True, choices=RELATIONS)
+    relate.add_argument("--note", default=None)
+    leaf(family, "confirm", op_name="family-confirm").add_argument("claim_id")
+    permit = leaf(ledger, "permit")
+    permit.add_argument("--subject", required=True)
+    permit.add_argument("--scope", required=True, choices=SCOPES)
+    permit.add_argument("--runtime", default=None)
+    decision = permit.add_mutually_exclusive_group(required=True)
+    decision.add_argument("--grant", dest="grant", action="store_true")
+    decision.add_argument("--deny", dest="grant", action="store_false")
+    permit.add_argument("--note", default=None)
+    expose = leaf(ledger, "expose")
+    expose.add_argument("claim_id")
+    expose.add_argument("--who", required=True)
+    expose.add_argument("--kind", required=True, choices=EXPOSURE_KINDS)
+    split = leaf(ledger, "split")
+    split.add_argument("claim_id")
+    split.add_argument("--split", required=True, choices=SPLITS)
+    split.add_argument("--reason", required=True)
+    spent = leaf(ledger, "time")
+    spent.add_argument("--stage", required=True, choices=STAGES)
+    spent.add_argument("--seconds", required=True, type=int)
+    spent.add_argument("--claims", nargs="+", default=[])
+    spent.add_argument("--note", default=None)
+    leaf(ledger, "show", _show).add_argument("id")
+    leaf(ledger, "stats", lambda ledger, args: ledger.state().stats(args.repo)).add_argument("--repo", default=None)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="review-eval")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -295,6 +470,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     check_missing.add_argument("--apply", action="store_true")
     check_missing.add_argument("--config", default=None)
     check_missing.set_defaults(handler=_reconcile)
+    _add_ledger_parsers(sub.add_parser("ledger"))
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:

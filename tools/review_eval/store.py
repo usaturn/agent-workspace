@@ -20,6 +20,7 @@ STORE_SCHEMA = "review-eval-store/v1"
 _DIR_MODE = 0o700
 _FILE_MODE = 0o600
 _FAILURE_ID = re.compile(r"[0-9a-f]{32}")
+_OBSERVATION_ID = re.compile(r"[0-9a-f]{64}")
 
 
 class StoreError(Exception):
@@ -126,6 +127,15 @@ class Store:
 
     def has_observation(self, observation_id: str) -> bool:
         return self._observation_path(observation_id).is_file()
+
+    def observation(self, observation_id: str) -> Observation | None:
+        """id の observation。無い・読めない・id の形でなければ None。"""
+        if not _OBSERVATION_ID.fullmatch(observation_id):
+            return None
+        try:
+            return Observation.model_validate_json(self._observation_path(observation_id).read_bytes())
+        except OSError, ValidationError:
+            return None
 
     def put_observation(self, observation: Observation) -> bool:
         data = observation.model_dump_json(by_alias=True).encode("utf-8")
