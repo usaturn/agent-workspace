@@ -30,6 +30,11 @@ def make_minimal_parent_fixture(
     shutil.copy2(SOURCE_ROOT / "scripts/ci/verify-devenv.sh", root / "scripts/ci/verify-devenv.sh")
     shutil.copy2(SOURCE_ROOT / "tools/devenv/pyproject.toml", root / "tools/devenv/pyproject.toml")
     shutil.copy2(SOURCE_ROOT / "tools/devenv/uv.lock", root / "tools/devenv/uv.lock")
+    # コピーした pyproject.toml の addopts が tools.test_support.isolation を pytest プラグインとして読み込むため、
+    # フィクスチャ内の pytest が起動できるようにプラグインとその親パッケージも置く
+    for plugin_file in ("tools/__init__.py", "tools/test_support/__init__.py", "tools/test_support/isolation.py"):
+        (root / plugin_file).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(SOURCE_ROOT / plugin_file, root / plugin_file)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     stub = bin_dir / "uv"

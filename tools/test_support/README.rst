@@ -48,6 +48,18 @@ test_support: 実環境の形をした共有 fixture
     Codex のモデル解決そのものを確かめるテストは、テストの本文か、テストが引数で要求する fixture の中で合成の ``CODEX_HOME`` と ``CODEX_THREAD_ID`` を設定し直す（または環境を辞書で渡す）ので、この fixture を使うモジュールでも通る（pytest は ``usefixtures`` の fixture を、引数で要求する fixture より先に準備する）。
     どの fixture も autouse ではない。test module で読み込んだプラグインの fixture はテスト一式から見えるため、autouse にすると読み込んだ後に収集したモジュールにも効く。
 
+``tools.test_support.isolation``
+    テスト全体の起動時に効く pytest plugin。 ``tools/devenv/pyproject.toml`` の ``addopts`` で ``-p`` 指定して読み、 ``pytest_configure`` で ``REVIEW_EVAL_CONFIG`` を空文字（収集を明示的に無効）にする（Issue #835）。
+    利用者の設定（ ``~/.config/agent-workspace/review-eval.toml`` ）の有無・値にかかわらず上書きし、テストに読ませない。
+    収集の仮想記録（判断の記録・finalize の結果）は review_dir を持たないので、利用者の実設定が有効で fixture の repo が sources に入っていると、テストの記録が実の私有の保存先へ書かれうるためである。
+    autouse の fixture ではなく起動時に 1 回だけ設定するので、fixture を使わないテストと子プロセスにも効く。
+    収集を有効にして確かめるテストは、テストの中で ``monkeypatch.setenv("REVIEW_EVAL_CONFIG", <一時の設定>)`` で上書きする（終わると空文字に戻る）。
+
+``tools.test_support.review_eval``
+    ``write_collection_config`` は、収集の設定（ ``review-eval.toml`` ）を一時ディレクトリに書く。承認済み（ ``enabled = true`` ）で、秘密検査には ``FAKE_SCANNER`` （検出なしの空のレポートを書く偽の scanner）を使う。
+    ``write_projects_toml`` は、 ``[workspace]`` と ``[projects.<repo名>]`` を持つ ``projects.toml`` を書く。
+    ``make_observation`` は最小の observation を作り、 ``put_revisions_worker`` は spawn したプロセスから保存先へ書くための worker である。
+
 .. _test_support_usage:
 
 利用方法
