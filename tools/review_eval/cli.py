@@ -11,7 +11,6 @@ from typing import cast
 from tools.review_eval import shim
 from tools.review_eval.capture import (
     QUIET_STATUSES,
-    REVIEW_DIR_NAME,
     CaptureError,
     VirtualRecord,
     collect,
@@ -19,6 +18,7 @@ from tools.review_eval.capture import (
     valid_virtual_path,
 )
 from tools.review_eval.config import ROUTES, Config, ConfigError, Route, check_registered, load_config
+from tools.review_eval.inventory import inventory, reconcile, review_dirs
 from tools.review_eval.models import Observation
 from tools.review_eval.store import Store, StoreError
 
@@ -174,24 +174,6 @@ def _hook(args: argparse.Namespace) -> int:
     return 0 if report.status in QUIET_STATUSES else 1
 
 
-def _review_dirs(config: Config, repository: str, pr: int | None) -> list[Path] | None:
-    """`reviews/<owner>/<repo>/` の下の `#<N>-*`（symlink を除く）。repo の形が誤りなら None。"""
-    owner, _, name = repository.partition("/")
-    if not owner or not name or "/" in name or owner.startswith(".") or name.startswith("."):
-        return None
-    base = config.workspace_root / "reviews" / owner / name
-    try:
-        entries = sorted(base.iterdir()) if base.is_dir() and not base.is_symlink() else []
-    except OSError:
-        entries = []
-    selected: list[Path] = []
-    for entry in entries:
-        match = REVIEW_DIR_NAME.fullmatch(entry.name)
-        if match and (pr is None or int(match["number"]) == pr) and entry.is_dir() and not entry.is_symlink():
-            selected.append(entry)
-    return selected
-
-
 def _ingest_route(config: Config, directory: Path) -> Route:
     """経路の範囲の確認に使う経路（取ったファイルの経路はパスの規則で決まる）。"""
     try:
@@ -219,7 +201,7 @@ def _ingest(args: argparse.Namespace) -> int:
             return 2
         directories: list[Path] | None = [Path(args.review_dir).expanduser()]
     else:
-        directories = _review_dirs(config, args.repo, args.pr)
+        directories = review_dirs(config, args.repo, args.pr)
     if directories is None:
         print("review-eval: ingest: --repo は <owner>/<repo> の形にする", file=sys.stderr)
         return 2
@@ -235,6 +217,26 @@ def _ingest(args: argparse.Namespace) -> int:
         results.append({"review_dir": str(directory), **dataclasses.asdict(report)})
     print(json.dumps(results, ensure_ascii=False, indent=2))
     return 0 if all(result["status"] in QUIET_STATUSES for result in results) else 1
+
+
+def _inventory(args: argparse.Namespace) -> int:
+    loaded = _load_store(args)
+    if isinstance(loaded, int):
+        return loaded
+    print(json.dumps(inventory(loaded[1], args.repo, args.pr), ensure_ascii=False, indent=2))
+    return 0
+
+
+def _reconcile(args: argparse.Namespace) -> int:
+    """未観測・未処理・失われた版のどれかが（`--apply` の後も）残れば 1。"""
+    path = Path(args.config).expanduser() if args.config else shim.config_path()
+    loaded = _load_store(args)
+    if isinstance(loaded, int):
+        return loaded
+    config, store = loaded
+    report = reconcile(store, config, repository=args.repo, apply=args.apply, config_path=path)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 1 if report["unobserved"] or report["pending_failures"] or report["lost_revisions"] else 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -283,6 +285,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     ingest.add_argument("--pr", type=int, default=None)
     ingest.add_argument("--config", default=None)
     ingest.set_defaults(handler=_ingest)
+    listing = sub.add_parser("inventory")
+    listing.add_argument("--repo", required=True)
+    listing.add_argument("--pr", type=int, required=True)
+    listing.add_argument("--config", default=None)
+    listing.set_defaults(handler=_inventory)
+    check_missing = sub.add_parser("reconcile")
+    check_missing.add_argument("--repo", default=None)
+    check_missing.add_argument("--apply", action="store_true")
+    check_missing.add_argument("--config", default=None)
+    check_missing.set_defaults(handler=_reconcile)
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:

@@ -143,7 +143,7 @@ class _Content:
     mtime: datetime | None
 
 
-def _read(directory: Path, relpath: str, limit: int) -> _Content | None:
+def read_once(directory: Path, relpath: str, limit: int) -> _Content | None:
     """review_dir の中の通常ファイルを、途中も含めて symlink をたどらずに 1 回だけ読む。取らないものは None。"""
     parts = PurePosixPath(relpath).parts
     opened: list[int] = []
@@ -180,7 +180,7 @@ def _read(directory: Path, relpath: str, limit: int) -> _Content | None:
     return _Content(data, digest.hexdigest(), size, datetime.fromtimestamp(info.st_mtime, UTC))
 
 
-def _sweep_paths(directory: Path) -> list[str]:
+def sweep_paths(directory: Path) -> list[str]:
     """許可パターンに当たるファイルの相対パス（symlink・`.` 始まりの名前はたどらない）。
 
     更新の新しい順に並べる。max_sweep_files で打ち切っても、書き換わったばかりの（まだ観測していない
@@ -222,7 +222,7 @@ def valid_virtual_path(path: str) -> bool:
     return path.startswith("@") and all(part and not part.startswith(".") for part in parts)
 
 
-def _in_period(source: Source, moment: datetime) -> bool:
+def in_period(source: Source, moment: datetime) -> bool:
     day = moment.astimezone(UTC).date()
     return (source.since is None or day >= source.since) and (source.until is None or day <= source.until)
 
@@ -306,7 +306,7 @@ class _Collection:
     def _recorded_keys(self) -> set[tuple[object, ...]]:
         # ack 済み・解消済みも含める。続いている状態を人が ack した後に、同じ failure を作り直さない
         if self.recorded is None:
-            self.recorded = {_failure_key(failure) for _, failure, _pending in self.store.failures()}
+            self.recorded = {failure_key(failure) for _, failure, _pending in self.store.failures()}
         return self.recorded
 
     def fail(
@@ -334,7 +334,7 @@ class _Collection:
             event=self.event,
             reason=reason,
         )
-        key = _failure_key(failure)
+        key = failure_key(failure)
         recorded = self._recorded_keys()
         if key not in recorded:
             self.store.add_failure(failure)
@@ -350,7 +350,7 @@ class _Collection:
         if route is None or route not in self.source.routes or self.directory is None:
             return None
         try:
-            content = _read(self.directory, relpath, self.config.max_artifact_bytes)
+            content = read_once(self.directory, relpath, self.config.max_artifact_bytes)
         except OSError as exc:
             name = errno.errorcode.get(exc.errno or 0, type(exc).__name__)
             self.fail("unexpected_error", f"読めない: {name}", path=relpath, route=route)
@@ -391,7 +391,7 @@ class _Collection:
             return []
         paths = [
             path
-            for path in _sweep_paths(self.directory)
+            for path in sweep_paths(self.directory)
             if path not in exclude and classify(path) in self.source.routes
         ]
         limit = self.config.max_sweep_files
@@ -425,7 +425,7 @@ class _Collection:
         self._store(ready)
 
     def _prepare(self, item: _Item) -> _Prepared | None:
-        if not _in_period(self.source, item.content.mtime or self.now):
+        if not in_period(self.source, item.content.mtime or self.now):
             return None  # 期間外は書かない（reconcile が件数を出す）
         rel_dir = None if item.virtual else self.rel_dir
         observation_id = observation_identity(self.repository, self.pr, rel_dir, item.path, item.content.sha256)
@@ -458,7 +458,7 @@ class _Collection:
                 sha256 = self.known.get(value)
                 if sha256 is None:
                     try:
-                        content = _read(self.directory, value, 0)
+                        content = read_once(self.directory, value, 0)
                     except OSError:
                         content = None
                     sha256 = None if content is None else content.sha256
@@ -569,7 +569,7 @@ class _Collection:
         return CollectionReport(status, self.created, self.duplicates, self.failures, None)
 
 
-def _failure_key(failure: Failure) -> tuple[object, ...]:
+def failure_key(failure: Failure) -> tuple[object, ...]:
     repository = None if failure.repository is None else failure.repository.casefold()
     return (failure.kind, repository, failure.pr, failure.review_dir, failure.path, failure.sha256)
 
@@ -597,8 +597,8 @@ def _hold_legacy(config: Config, store: Store, route: Route, event: str, review_
         event=event,
         reason="旧配置（reviews/#<N>-*）は自動で取らない。README の手順で扱う",
     )
-    key = _failure_key(failure)
-    if all(_failure_key(existing) != key for _, existing, _pending in store.failures()):
+    key = failure_key(failure)
+    if all(failure_key(existing) != key for _, existing, _pending in store.failures()):
         store.add_failure(failure)
     return CollectionReport("held", [], 0, ["legacy_layout"], "legacy_layout")
 
@@ -615,6 +615,7 @@ def _collect(
     context: Mapping[str, object] | None,
     trigger: Literal["save", "manual"],
     sweep: bool,
+    verify_loop_run: str | None,
     config_path: Path | None,
     environ: Mapping[str, str] | None,
 ) -> CollectionReport:
@@ -682,6 +683,15 @@ def _collect(
             collection.fail("identity_mismatch", "呼び出し元の repo・PR が review_dir の場所と食い違う")
         else:
             collection.run(files, records, sweep)
+            if verify_loop_run is not None and directory is not None:
+                # inventory は capture を使うので、ここで読む（取得の後に、取れた版と今の内容で確かめる）
+                from tools.review_eval import inventory
+
+                lost = inventory.check_loop_run(
+                    store, config, directory, collection.repository, location[1], verify_loop_run
+                )
+                inventory.record_failures(store, lost)
+                collection.failures += [failure.kind for failure in lost]
     except Exception as exc:
         try:
             collection.fail("unexpected_error", type(exc).__name__)
@@ -716,9 +726,11 @@ def collect(
     config_path: Path | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> CollectionReport:
-    """review 記録を私有の保存先へ写す。例外を出さず、呼び出し元の終了コード・標準出力を変えない。"""
-    # verify_loop_run（loop の finish・recover で、run のサイクルの記録が参照する revision の観測を確かめる）は
-    # Task 6 で実装する。それまでは受け取るだけで何もしない
+    """review 記録を私有の保存先へ写す。例外を出さず、呼び出し元の終了コード・標準出力を変えない。
+
+    `verify_loop_run`（loop の finish・recover）を渡すと、取得の後に、その run のサイクルの記録が参照する版のうち
+    取っておらず今の内容とも違うものを `lost_revision` として記録する（復元できない）。
+    """
     try:
         report = _collect(
             route=route,
@@ -731,6 +743,7 @@ def collect(
             context=context,
             trigger=trigger,
             sweep=sweep,
+            verify_loop_run=verify_loop_run,
             config_path=config_path,
             environ=environ,
         )
