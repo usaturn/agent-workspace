@@ -12,6 +12,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -26,7 +27,7 @@ from tools.review_eval.canonical import hfile
 from tools.review_eval.config import Config, ConfigError, Route, Source, check_registered, load_config
 from tools.review_eval.formats import FULL_SHA, Described, describe, pr_mismatch, withheld
 from tools.review_eval.models import Body, Failure, FailureKind, InputRef, Observation, Trigger, observation_identity
-from tools.review_eval.scanner import scan
+from tools.review_eval.scanner import ScanResult, scan
 from tools.review_eval.store import Store, StoreError
 
 ReportStatus = Literal["disabled", "out_of_scope", "store_not_initialized", "captured", "partial", "held", "failed"]
@@ -293,6 +294,7 @@ class _Collection:
     event: str
     context: dict[str, JsonValue]
     trigger: Trigger
+    deadline: float | None = None
     now: datetime = field(default_factory=lambda: datetime.now(UTC))
     created: list[str] = field(default_factory=list[str])
     duplicates: int = 0
@@ -477,14 +479,22 @@ class _Collection:
                     refs.append(InputRef(path=value, sha256=sha256))
         return refs
 
+    def _wait_timeout(self, configured: float) -> float:
+        if self.deadline is None:
+            return configured
+        return min(configured, max(0.0, self.deadline - time.monotonic()))
+
     def _scan(self, prepared: list[_Prepared]) -> list[_Prepared]:
         if not prepared:
             return []
         workdir = self.store.root / "tmp"
         workdir.mkdir(mode=0o700, exist_ok=True)
         contents = [item.item.content.data or b"" for item in prepared]
-        result = scan(
-            contents, workdir=workdir, argv=self.config.secret_scanner, timeout=self.config.scan_timeout_seconds
+        timeout = self._wait_timeout(self.config.scan_timeout_seconds)
+        result = (
+            scan(contents, workdir=workdir, argv=self.config.secret_scanner, timeout=timeout)
+            if timeout > 0
+            else ScanResult(frozenset(), "timeout")
         )
         if result.failed is not None:
             # observation を作らない。ファイルは次の sweep・reconcile、仮想記録は同じ bytes を渡す次の収集で取り直す
@@ -505,7 +515,7 @@ class _Collection:
             return
         stored: list[_Prepared] = []
         try:
-            with self.store.locked(self.config.lock_timeout_seconds):
+            with self.store.locked(self._wait_timeout(self.config.lock_timeout_seconds)):
                 total = self.store.blob_bytes_total()
                 for item in ready:
                     content = item.item.content
@@ -628,6 +638,7 @@ def _collect(
     config_path: Path | None,
     environ: Mapping[str, str] | None,
     allow_runner_child: bool,
+    deadline: float | None,
 ) -> CollectionReport:
     env = os.environ if environ is None else environ
     if shim.in_runner_child(env) and not allow_runner_child:
@@ -685,6 +696,7 @@ def _collect(
         event=event,
         context=_context(context),
         trigger=trigger,
+        deadline=deadline,
     )
     try:
         if (repository is not None and repository.casefold() != location[0].casefold()) or (
@@ -736,6 +748,7 @@ def collect(
     config_path: Path | None = None,
     environ: Mapping[str, str] | None = None,
     allow_runner_child: bool = False,
+    deadline: float | None = None,
 ) -> CollectionReport:
     """review 記録を私有の保存先へ写す。例外を出さず、呼び出し元の終了コード・標準出力を変えない。
 
@@ -745,6 +758,9 @@ def collect(
     agent-runner の子（`AGENT_RUNNER_DEPTH` が空でない）では収集しない。`allow_runner_child` は、runner が
     設定の信頼された argv で起動する after_run（pr-review の attach-runner）だけが渡す。after_run の環境にも
     depth が付くが、モデルが動くプロセスではない。
+
+    `deadline` は任意の絶対 monotonic 時刻。秘密検査と lock の待ちを共通の残時間に抑える。
+    通常のローカル I/O は別途かかるため、呼び出し元は終了処理の余白を残して指定する。
     """
     try:
         report = _collect(
@@ -762,6 +778,7 @@ def collect(
             config_path=config_path,
             environ=environ,
             allow_runner_child=allow_runner_child,
+            deadline=deadline,
         )
     except Exception as exc:
         report = CollectionReport("failed", [], 0, ["unexpected_error"], type(exc).__name__)

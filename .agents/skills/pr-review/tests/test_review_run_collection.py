@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tools.review_eval.capture import collect
 from tools.review_eval.store import Store
 from tools.test_support.review_eval import write_collection_config, write_projects_toml
 
@@ -111,3 +114,37 @@ def test_runner_attachment_collects_the_review_saved_by_a_runner_child(
     assert (run_record.relative_to(review_dir).as_posix(), run_record.read_bytes()) in stored
     review_file = prepared["parent"] / result["destination"]
     assert (review_file.relative_to(review_dir).as_posix(), review_file.read_bytes()) in stored
+
+
+def test_after_run_finishes_a_stalled_collection_and_can_retry(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _enable(prepared, tmp_path, monkeypatch, init=True)
+    monkeypatch.setenv("AGENT_RUNNER_DEPTH", "1")
+    result = base.completed_review(prepared)
+    review_file = prepared["parent"] / result["destination"]
+    review_bytes = review_file.read_bytes()
+    review_dir = Path(result["run_record"]).parent.parent
+    config_path = Path(os.environ["REVIEW_EVAL_CONFIG"])
+    write_collection_config(
+        config_path,
+        store=store.root,
+        workspace_root=prepared["parent"],
+        repos=[REPOSITORY],
+        scanner=[sys.executable, "-c", "import time; time.sleep(75)"],
+        scan_timeout_seconds=120,
+    )
+
+    # run_after_run は起動時環境を使う。本テストで承認した一時設定を子へ渡す。
+    monkeypatch.setattr(base.hooks, "literal_environ", lambda: dict(os.environ))
+    base.after_run_attach(base.batch_result(tmp_path / "result.json"), prepared["parent"])
+
+    assert store.observations() == []
+    pending = [failure for _, failure, unresolved in store.failures() if unresolved]
+    assert any(failure.path == review_file.name and failure.sha256 for failure in pending)
+    write_collection_config(config_path, store=store.root, workspace_root=prepared["parent"], repos=[REPOSITORY])
+    monkeypatch.delenv("AGENT_RUNNER_DEPTH")
+    collect(route="pr-review", event="retry", review_dir=review_dir)
+
+    assert (review_file.name, review_bytes) in [(o.path, store.read_blob(o.sha256)) for o in store.observations()]
+    assert not any(unresolved for _, _, unresolved in store.failures())

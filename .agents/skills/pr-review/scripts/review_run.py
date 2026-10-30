@@ -623,6 +623,9 @@ def collect_outputs(
         from tools.review_eval.capture import collect
 
         if command == "attach-runner":
+            # after_run の60秒枠の半分を収集の待ちに使い、残りはfailure保存・出力等の余白にする。
+            # 複数 review_dir があっても、scanner / lock の待ちの予算を積み上げない。
+            deadline = time.monotonic() + 30.0
             # 実行記録は <review_dir>/runs/<name>.json。review_dir ごとに集める。attach-runner を起動するのは runner の
             # after_run（設定の信頼された argv）だけなので、depth が付いていても収集し、runner の子（レビュアー）が
             # 保存した成果を sweep で取る
@@ -639,6 +642,7 @@ def collect_outputs(
                     files=files,
                     context={"command": command, "status": result.get("status"), "run_id": result.get("run_id")},
                     allow_runner_child=True,
+                    deadline=deadline,
                 )
             return
         if command == "prepare" and (parent is None or state is None) and result.get("state_file"):
