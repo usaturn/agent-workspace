@@ -179,7 +179,7 @@ pr-review
      - ``runs/*.json``
      - 同上
      - 記録した hash と、後で上書きされた実ファイルは一致しなくなる
-     - 要。収集は読んだ bytes の Hfile を blob に保存する。hash だけでは本文を復元できない
+     - 要。収集は読んだ bytes を blob に保存する。hash だけでは本文を復元できない
      - 3、5（有効化前に上書きされた版）
 
 .. _review_eval_sources_loop:

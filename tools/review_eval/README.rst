@@ -17,7 +17,7 @@ CLI は ``python -m tools.review_eval`` である。
 
 収集は、設定ファイルが無い限り何もしない。
 有効にするには、設定ファイルに ``enabled = true`` と承認の記録（ ``approved_by`` ・ ``approved_on`` ）を書き、保存先を ``store init`` で初期化する。
-このPRは仕組みだけを作る。実データの収集を有効にすることと、過去の記録の調査（90 分の調査）は、このPRの範囲に入れない
+このPRは仕組みだけを作る。実データの収集を有効にすることと、過去の記録の調査（90 分の調査）は、このPRの範囲に入れない。
 
 .. _review_eval_readme_prerequisites:
 
@@ -98,11 +98,11 @@ CLI は ``python -m tools.review_eval`` である。
 初期化、起動、停止
 ==================
 
-#. 設定ファイルを書く（上の例）。まだ ``enabled`` を ``false`` にしておいてもよい
-#. ``review-eval config check`` で設定を確認する
-#. ``review-eval store init --store <絶対パス>`` で保存先を初期化する。初期化していない保存先には収集しない
-#. ``enabled = true`` にする。これで 4 経路の保存点から自動で収集する
-#. 停止するには、 ``enabled = false`` にするか、設定ファイルを移す・消す。 ``REVIEW_EVAL_CONFIG=`` （空文字）でも止まる。保存済みのデータは消えない
+#. 設定ファイルを書く（上の例）。まだ ``enabled`` を ``false`` にしておいてもよい。
+#. ``review-eval config check`` で設定を確認する。
+#. ``review-eval store init --store <絶対パス>`` で保存先を初期化する。初期化していない保存先には収集しない。
+#. ``enabled = true`` にする。これで 4 経路の保存点から自動で収集する。
+#. 停止するには、 ``enabled = false`` にするか、設定ファイルを移す・消す。 ``REVIEW_EVAL_CONFIG=`` （空文字）でも止まる。保存済みのデータは消えない。
 
 ``review-eval status`` で、有効か無効か、保存先、observation の数、blob の合計バイト数、未処理の failure を確認できる。
 設定ファイルが無ければ ``{"enabled": false}`` を出して終了コード 0 になる。
@@ -110,7 +110,7 @@ CLI は ``python -m tools.review_eval`` である。
 有効なのに保存先を初期化していなければ、終了コード 2 になる。
 
 保存先の形は ``review-eval-store/v1`` で、ディレクトリは 0700、ファイルは 0600 である。
-blob と observation は一時ファイルと ``os.link`` で作り、既存を上書きしない
+blob と observation は一時ファイルと ``os.link`` で作り、既存を上書きしない。
 
 .. _review_eval_readme_capture:
 
@@ -153,7 +153,7 @@ blob と observation は一時ファイルと ``os.link`` で作り、既存を�
 手動の経路は自動取得と同じ関数を通る（ ``trigger`` は ``manual`` ）。
 
 ``review-eval ingest --review-dir <dir>`` または ``review-eval ingest --repo <owner>/<repo> [--pr <N>]``
-  review_dir を取り込む。結果を JSON で出す。全件が ``captured`` ・ ``disabled`` ・ ``out_of_scope`` なら終了コード 0、保留や失敗を含めば 1。設定ファイルが無い・誤りは 2
+  review_dir を取り込む。結果を JSON で出す。全件が ``captured`` ・ ``disabled`` ・ ``out_of_scope`` なら終了コード 0、保留や失敗を含めば 1。設定ファイルが無い・誤りは 2。
 
 ``review-eval reconcile [--repo <owner>/<repo>] [--apply]``
   設定した ``sources`` の review_dir を走査して、次を出す。
@@ -165,14 +165,14 @@ blob と observation は一時ファイルと ``os.link`` で作り、既存を�
 
   ``--apply`` を付けると ``unobserved`` を取り込み、 ``lost_revisions`` を failure として記録する。
   終了コードは、 ``unobserved`` 、 ``pending_failures`` 、 ``lost_revisions`` のどれかが（ ``--apply`` の後も）残れば 1、全部空なら 0 である。
-  期間外・未分類・旧配置の件数だけでは 1 にならない
+  期間外・未分類・旧配置の件数だけでは 1 にならない。
 
 ``review-eval inventory --repo <owner>/<repo> --pr <N>``
-  observation を path ごとの revision の列で出し、loop のサイクル、pr-review の実行、仮想記録、未処理の failure、保存しなかった本文の数を対応付ける。足りない情報は推測で埋めない
+  observation を path ごとの revision の列で出し、loop のサイクル、pr-review の実行、仮想記録、未処理の failure、保存しなかった本文の数を対応付ける。足りない情報は推測で埋めない。
 
 中断したら、同じコマンドをもう一度実行する。
 同じ ``(場所, 内容)`` は 1 つの observation にしかならないので、再取得しても二重に登録しない。
-並行して取得しても同じである
+並行して取得しても同じである。
 
 .. _review_eval_readme_restore:
 
@@ -180,13 +180,13 @@ blob と observation は一時ファイルと ``os.link`` で作り、既存を�
 ================
 
 ``review-eval verify``
-  全 blob を再 hash し、observation が参照する blob の存在を確かめる。問題があれば ``problems`` に出して終了コード 1
+  全 blob を再 hash し、observation が参照する blob の存在を確かめる。問題があれば ``problems`` に出して終了コード 1。
 
 ``review-eval restore --dest <dir> (--repo <owner>/<repo> [--pr <N>] | --observation <ID>)``
   blob を元の相対パスへ書き戻し、書いた後に sha256 を照合する。
   ``--dest`` は存在しないか空のディレクトリにする。空でなければ終了コード 2 で止まる。
   結果は path ごとの ``status`` で出し、全部が ``restored`` なら終了コード 0、そうでなければ 1 である。
-  ``withheld_secret`` ・ ``withheld_too_large`` ・ ``withheld_scan_failed`` の本文は保存していないので、復元できない（hash と大きさだけが残る）
+  ``withheld_secret`` ・ ``withheld_too_large`` ・ ``withheld_scan_failed`` の本文は保存していないので、復元できない（hash と大きさだけが残る）。
 
 .. _review_eval_readme_failures:
 
@@ -234,7 +234,7 @@ ID は ``status`` の ``pending_failures`` に出る。
 
 秘密検査の誤検出は、設計として保存できない。
 ``secret_withheld`` は hash と大きさだけを残し、ack はできるが、本文を確認して保存する経路は作っていない（持ち越し）。
-必要になったら別の変更として扱う
+必要になったら別の変更として扱う。
 
 .. _review_eval_readme_legacy:
 
@@ -268,22 +268,22 @@ ID は ``status`` の ``pending_failures`` に出る。
 手順
 ----
 
-#. ``ledger sync --by <識別子>`` ：観測済みの findings の ``findings[]`` ・ ``unverified_candidates[]`` と、verified の新規の問題（ ``sources`` が空）を候補として登録する。何度実行しても同じ結果になる。同じ HEAD の再レビューで同じ ID が別の内容を指せば、別の候補になる。JSON の無い Markdown だけのレビューは ``markdown_only`` の候補 1 件になる
-#. 候補の状態：``ledger candidates [--repo R] [--status S]`` で一覧を見て、 ``ledger candidate-status <ID> --status <状態>`` で ``pending`` ・ ``selected`` ・ ``not_selected`` ・ ``no_permission`` ・ ``missing`` ・ ``failed`` ・ ``held`` にする。 ``pending`` 以外は ``--reason`` が必須である。 ``ledger show <ID>`` で候補の内容を確認できる
-#. 主張：``ledger claim create --candidates <ID...> --after-sha <40桁> --language <言語> --state-file <JSON>`` で単一主張の leaf を作る（ ``--before-sha`` ・ ``--issue`` は任意）。 ``selected`` の候補（同じ repo・PR）だけを親にできる。state は ``{claim, diff, evidence[]}`` で、evidence は ``{at: before または after, path, start_line, end_line, text}`` である。匿名化（パス・名前の置き換え）は、人が state を書くときに行う。state が 16,384 bytes を超えれば拒否する。1 件の指摘に複数の主張があれば、主張ごとに別の leaf を作る。修正は ``ledger claim revise <ID> --state-file <JSON>`` で新しい revision を作る（以前の確認・回答は引き継がない）
-#. 確認：``ledger claim confirm <ID>`` で、その revision の分割・内容を人が確認した記録を付ける
-#. 関係・系列：``ledger relate <左> <右> --relation <種類>`` で ``same_defect`` ・ ``before_after`` ・ ``near_duplicate`` ・ ``same_pr_issue`` ・ ``template_derived`` を付ける。同じ repo・PR の主張には ``same_pr_issue`` が自動で付く。別 repo であることは独立の根拠にしない。系列は関係でつながった主張の集まりで、 ``ledger family confirm <主張ID>`` で構成を確認する。主張や辺が増えて構成が変わると、確認は失効する
-#. 許可・露出：``ledger permit --subject <主張ID または repo:<owner/repo>> --scope <範囲> (--grant または --deny)`` で ``local_use`` ・ ``runtime_presentation`` （ ``--runtime`` が必須）・ ``publication`` ・ ``external_send`` を別々に付ける。 ``ledger expose <主張ID> --who <識別子> --kind <pilot・tuning・known・seen>`` で人・担当の露出を記録する
-#. 分割：``ledger split <主張ID> --split <calibration・held_out・excluded> --reason <理由>`` を系列ごとに割り当てる。 ``held_out`` は系列の確認済みで、かつ ``pilot`` ・ ``tuning`` の露出が無いことが必要である。後から ``tuning`` が付いた held_out は無効になる
-#. packet：``ledger`` ではなく ``packet export --role <g1・g2・adjudicator・evaluator> --worker <識別子> --runtime <名前> --claims <主張ID...> --out <新しいディレクトリ> --by <識別子>`` で、役割別の ``packet.json`` を書く。主張 ID・候補の参照・正解・他の担当の回答・最終採否・予測・担当名は入らない。正解担当の item には、同じ SHA で根拠を照合するための ``target`` が付く。evaluator の item は state だけで、repo と SHA を含まない。 ``local_use`` と ``runtime_presentation`` の許可、g2 は g1 と別の担当、adjudicator は G1・G2 と別で不一致の item だけ、evaluator は split の割り当て済みが必要である。同じ役割の回答は revision ごとに 1 つだけで、回答が既にあれば同じ役割の packet の書き出しと回答の取り込みを拒否する。このPRはモデルを実行せず、packet の受け渡しは人が行う
-#. 回答：担当が ``review-eval-answers/v1`` （ ``packet_id`` ・ ``worker`` ・ ``answers[{item_id, label, rationale, evidence_refs}]`` ）を書き、 ``packet import --answers <file> --by <識別子>`` で取り込む。ラベルは ``supports`` ・ ``contradicts`` ・ ``not_addressed`` ・ ``insufficient_context`` のどれかである。item の state が今の revision と違えば stale として拒否する（旧 revision の回答を転用しない）
-#. 整備時間：``ledger time --stage <selection・anonymization・annotation・adjudication・storage・other> --seconds <秒> [--claims ...]`` で、データ整備にかかった時間を記録する。レビューの工数とは分ける
-#. 集計：``ledger stats [--repo R]`` で、候補の状態、主張（下書き・確認済み）、系列、split、言語、正解ラベル、欠損、整備時間、適格件数、未確定の件数を出す
+#. ``ledger sync --by <識別子>`` ：観測済みの findings の ``findings[]`` ・ ``unverified_candidates[]`` と、verified の新規の問題（ ``sources`` が空）を候補として登録する。何度実行しても同じ結果になる。同じ HEAD の再レビューで同じ ID が別の内容を指せば、別の候補になる。JSON の無い Markdown だけのレビューは ``markdown_only`` の候補 1 件になる。
+#. 候補の状態：``ledger candidates [--repo R] [--status S]`` で一覧を見て、 ``ledger candidate-status <ID> --status <状態>`` で ``pending`` ・ ``selected`` ・ ``not_selected`` ・ ``no_permission`` ・ ``missing`` ・ ``failed`` ・ ``held`` にする。 ``pending`` 以外は ``--reason`` が必須である。 ``ledger show <ID>`` で候補の内容を確認できる。
+#. 主張：``ledger claim create --candidates <ID...> --after-sha <40桁> --language <言語> --state-file <JSON>`` で単一主張の leaf を作る（ ``--before-sha`` ・ ``--issue`` は任意）。 ``selected`` の候補（同じ repo・PR）だけを親にできる。state は ``{claim, diff, evidence[]}`` で、evidence は ``{at: before または after, path, start_line, end_line, text}`` である。匿名化（パス・名前の置き換え）は、人が state を書くときに行う。state が 16,384 bytes を超えれば拒否する。1 件の指摘に複数の主張があれば、主張ごとに別の leaf を作る。修正は ``ledger claim revise <ID> --state-file <JSON>`` で新しい revision を作る（以前の確認・回答は引き継がない）。
+#. 確認：``ledger claim confirm <ID>`` で、その revision の分割・内容を人が確認した記録を付ける。
+#. 関係・系列：``ledger relate <左> <右> --relation <種類>`` で ``same_defect`` ・ ``before_after`` ・ ``near_duplicate`` ・ ``same_pr_issue`` ・ ``template_derived`` を付ける。同じ repo・PR の主張には ``same_pr_issue`` が自動で付く。別 repo であることは独立の根拠にしない。系列は関係でつながった主張の集まりで、 ``ledger family confirm <主張ID>`` で構成を確認する。主張や辺が増えて構成が変わると、確認は失効する。
+#. 許可・露出：``ledger permit --subject <主張ID または repo:<owner/repo>> --scope <範囲> (--grant または --deny)`` で ``local_use`` ・ ``runtime_presentation`` （ ``--runtime`` が必須）・ ``publication`` ・ ``external_send`` を別々に付ける。 ``ledger expose <主張ID> --who <識別子> --kind <pilot・tuning・known・seen>`` で人・担当の露出を記録する。
+#. 分割：``ledger split <主張ID> --split <calibration・held_out・excluded> --reason <理由>`` を系列ごとに割り当てる。 ``held_out`` は系列の確認済みで、かつ ``pilot`` ・ ``tuning`` の露出が無いことが必要である。後から ``tuning`` が付いた held_out は無効になる。
+#. packet：``ledger`` ではなく ``packet export --role <g1・g2・adjudicator・evaluator> --worker <識別子> --runtime <名前> --claims <主張ID...> --out <新しいディレクトリ> --by <識別子>`` で、役割別の ``packet.json`` を書く。主張 ID・候補の参照・正解・他の担当の回答・最終採否・予測・担当名は入らない。正解担当の item には、同じ SHA で根拠を照合するための ``target`` が付く。evaluator の item は state だけで、repo と SHA を含まない。 ``local_use`` と ``runtime_presentation`` の許可、g2 は g1 と別の担当、adjudicator は G1・G2 と別で不一致の item だけ、evaluator は split の割り当て済みが必要である。同じ役割の回答は revision ごとに 1 つだけで、回答が既にあれば同じ役割の packet の書き出しと回答の取り込みを拒否する。このPRはモデルを実行せず、packet の受け渡しは人が行う。
+#. 回答：担当が ``review-eval-answers/v1`` （ ``packet_id`` ・ ``worker`` ・ ``answers[{item_id, label, rationale, evidence_refs}]`` ）を書き、 ``packet import --answers <file> --by <識別子>`` で取り込む。ラベルは ``supports`` ・ ``contradicts`` ・ ``not_addressed`` ・ ``insufficient_context`` のどれかである。item の state が今の revision と違えば stale として拒否する（旧 revision の回答を転用しない）。
+#. 整備時間：``ledger time --stage <selection・anonymization・annotation・adjudication・storage・other> --seconds <秒> [--claims ...]`` で、データ整備にかかった時間を記録する。レビューの工数とは分ける。
+#. 集計：``ledger stats [--repo R]`` で、候補の状態、主張（下書き・確認済み）、系列、split、言語、正解ラベル、欠損、整備時間、適格件数、未確定の件数を出す。
 
 適格は計算で決め、自動で採用しない。
 現 revision が確認済み、系列が確認済み、 ``local_use`` の許可あり、正解が完了（G1・G2 が一致、または不一致を adjudicator が裁定）、split が ``calibration`` か有効な ``held_out`` のすべてを満たしたときだけ適格になる。
 ``ledger show <主張ID>`` で ``eligible`` と、満たしていない理由（ ``reasons`` ）を確認できる。
-拒否された操作は、理由を標準エラーに出して終了コード 2 になる
+拒否された操作は、理由を標準エラーに出して終了コード 2 になる。
 
 .. _review_eval_readme_notes:
 
@@ -296,6 +296,23 @@ ID は ``status`` の ``pending_failures`` に出る。
 - 最終的な採否（Fix または Skip）と verified の判定を、正解ラベルへ変換しない
 - 実データでの収集の有効化と過去記録の調査は、 :ref:`review_eval_readme_enable` の確認（出典・期間・範囲・保存先・上限・利用条件）を利用者またはデータ管理担当から得てから行う。このPRには含まれない
 
+.. _review_eval_readme_extend:
+
+経路・保存点を足す手順
+======================
+
+新しい経路や保存点を足すときは、次の 3 点を行う。
+
+#. ``capture.py`` の ``classify`` に、その経路の許可パターンを足す。パターンに入らないファイルは取らない。
+#. 保存点の helper から ``capture.collect`` を呼ぶ。 ``uv run --no-project`` で起動される helper は pydantic を使えないので、 ``tools/review_eval/shim.py`` をファイルパスで読み込み、subprocess で ``hook`` を起動する（ ``review_findings.py`` と ``upsert_pr_comment.py`` が例）。
+#. :ref:`review_eval_sources` に行を足し、分類（1 から 5）と、改修の要否・理由を書く。
+
+足すときの注意を次に挙げる。
+
+- 収集は、呼び出し元の結果・終了コード・標準出力を変えてはいけない。 ``tools.review_eval`` の import は関数の中で行い（lazy import）、呼び出しは ``except Exception`` で囲む。
+- agent-runner の子（ ``AGENT_RUNNER_DEPTH`` が空でない）では収集は動かない。子の成果は、司令塔側の保存点の sweep か ``reconcile`` で取る。
+- テストは ``REVIEW_EVAL_CONFIG`` を ``monkeypatch.setenv`` で一時の設定に向ける。全体では isolation plugin が無効にしている（次の節）。
+
 .. _review_eval_readme_tests:
 
 テストの隔離
@@ -307,4 +324,4 @@ ID は ``status`` の ``pending_failures`` に出る。
 収集を有効にして確かめるテストは、テストの中で一時の設定に上書きする。
 補助関数は ``tools/test_support/review_eval.py`` にある。
 
-検証は、親 worktree の root で ``./scripts/ci/verify-devenv.sh`` を引数なしで実行する
+検証は、親 worktree の root で ``./scripts/ci/verify-devenv.sh`` を引数なしで実行する。
