@@ -104,28 +104,31 @@ def _permit(ledger: Ledger, subject: str) -> None:
         )
 
 
+def _export(ledger: Ledger, claim_id: str, role: str, worker: str) -> tuple[str, str]:
+    """1 件の主張の packet を書き出したことにする（packet の書き出しの経路は Task 8）。(packet_id, item_id) を返す。"""
+    claim = ledger.state().claims[claim_id]
+    packet_id, item_id = new_id(), new_id()
+    item = {"item_id": item_id, "claim_id": claim_id, "revision": claim.revision, "state_sha256": claim.state_sha256}
+    packet = {"op": "packet.export", "packet_id": packet_id, "role": role, "worker": worker, "runtime": RUNTIME}
+    ledger.append({**packet, "items": [item]}, by=CURATOR)
+    return packet_id, item_id
+
+
+def _answer(ledger: Ledger, exported: tuple[str, str], worker: str, label: Label) -> None:
+    packet_id, item_id = exported
+    answer: dict[str, object] = {
+        "item_id": item_id,
+        "label": label,
+        "rationale": "同じ SHA で確かめた",
+        "evidence_refs": [],
+    }
+    ledger.append({"op": "answer.import", "packet_id": packet_id, "worker": worker, "answers": [answer]}, by=CURATOR)
+
+
 def _agreeing_gold(ledger: Ledger, claim_id: str, label: Label) -> None:
     """G1・G2 の packet を書き出したことにし、同じラベルの回答を取り込む。"""
-    claim = ledger.state().claims[claim_id]
     for role, worker in (("g1", "gold-1"), ("g2", "gold-2")):
-        packet_id, item_id = new_id(), new_id()
-        item = {
-            "item_id": item_id,
-            "claim_id": claim_id,
-            "revision": claim.revision,
-            "state_sha256": claim.state_sha256,
-        }
-        packet = {"op": "packet.export", "packet_id": packet_id, "role": role, "worker": worker, "runtime": RUNTIME}
-        ledger.append({**packet, "items": [item]}, by=CURATOR)
-        answer: dict[str, object] = {
-            "item_id": item_id,
-            "label": label,
-            "rationale": "同じ SHA の根拠で確かめた",
-            "evidence_refs": [],
-        }
-        ledger.append(
-            {"op": "answer.import", "packet_id": packet_id, "worker": worker, "answers": [answer]}, by=CURATOR
-        )
+        _answer(ledger, _export(ledger, claim_id, role, worker), worker, label)
 
 
 def test_claim_is_not_eligible_until_claim_and_family_are_confirmed(
@@ -135,10 +138,18 @@ def test_claim_is_not_eligible_until_claim_and_family_are_confirmed(
     claim_id = _claim(ledger, "usaturn/alpha", 5)
     _permit(ledger, "repo:usaturn/alpha")
     ledger.append({"op": "split.assign", "claim_id": claim_id, "split": "calibration", "reason": "pilot"}, by=CURATOR)
+    with pytest.raises(LedgerError):
+        _agreeing_gold(ledger, claim_id, "supports")
     assert ledger.state().eligibility(claim_id)[0] is False
 
     ledger.append({"op": "claim.confirm", "claim_id": claim_id}, by=CURATOR)
+    _export(ledger, claim_id, "evaluator", "zed")
+    with pytest.raises(LedgerError):
+        _export(ledger, claim_id, "g1", "zed")
+    spare = _export(ledger, claim_id, "g1", "gold-3")
     _agreeing_gold(ledger, claim_id, "supports")
+    with pytest.raises(LedgerError):
+        _answer(ledger, spare, "gold-3", "contradicts")
     state = ledger.state()
     assert state.gold_complete(claim_id) == "supports"
     assert state.eligibility(claim_id)[0] is False

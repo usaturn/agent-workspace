@@ -319,6 +319,19 @@ class LedgerState:
                 known.update({identity_key(imported.worker), identity_key(imported.by)})
         return known
 
+    def prediction_identities(self) -> set[str]:
+        """台帳のどこかで予測を見た識別子: evaluator の packet・回答の worker、evaluator の回答を取り込んだ by。
+
+        正解担当は、互いの回答・予測なしに独立に照合する（`gold_identities` と対称の規則）。"""
+        seen: set[str] = set()
+        for packet in self.packets.values():
+            if packet.role == "evaluator":
+                seen.add(identity_key(packet.worker))
+        for imported in self.answer_imports:
+            if self.packets[imported.packet_id].role == "evaluator":
+                seen.update({identity_key(imported.worker), identity_key(imported.by)})
+        return seen
+
     def role_workers(self, claim: Claim) -> dict[Role, set[str]]:
         """今の revision の item を受け取った担当（役割別）。"""
         workers: dict[Role, set[str]] = {"g1": set(), "g2": set(), "adjudicator": set(), "evaluator": set()}
@@ -327,23 +340,28 @@ class LedgerState:
                 workers[packet.role].add(identity_key(packet.worker))
         return workers
 
-    def latest_label(self, claim_id: str, role: Role) -> Label | None:
+    def role_labels(self, claim_id: str, role: Role) -> list[Label]:
+        """今の revision のその役割の回答のラベル（取り込んだ順）。正解の役割は 1 つまでしか取り込まない。"""
         claim = self.claim(claim_id)
-        labels: list[Label] = [
+        return [
             a.label for a in self.answers if a.claim_id == claim_id and a.revision == claim.revision and a.role == role
         ]
-        return labels[-1] if labels else None
 
     def gold_complete(self, claim_id: str) -> Label | None:
-        """今の revision の G1・G2 が一致すればそのラベル、不一致で A の裁定があればそのラベル。"""
-        first, second = self.latest_label(claim_id, "g1"), self.latest_label(claim_id, "g2")
-        if first is None or second is None:
+        """今の revision の G1・G2 が一致すればそのラベル、不一致で A の裁定があればそのラベル。
+
+        同じ役割に回答が 2 つ以上ある（検査を経ずに journal に入った）ときは、どれも採らず None。"""
+        first, second, third = (self.role_labels(claim_id, role) for role in ("g1", "g2", "adjudicator"))
+        if len(first) != 1 or len(second) != 1 or len(third) > 1:
             return None
-        return first if first == second else self.latest_label(claim_id, "adjudicator")
+        if first == second:
+            return first[0]
+        return third[0] if third else None
 
     def disagreement(self, claim_id: str) -> bool:
-        first, second = self.latest_label(claim_id, "g1"), self.latest_label(claim_id, "g2")
-        return first is not None and second is not None and first != second
+        """G1・G2 の回答がそれぞれ 1 つずつあり、ラベルが違う。"""
+        first, second = self.role_labels(claim_id, "g1"), self.role_labels(claim_id, "g2")
+        return len(first) == len(second) == 1 and first != second
 
     def eligibility(self, claim_id: str) -> tuple[bool, list[str]]:
         claim = self.claim(claim_id)

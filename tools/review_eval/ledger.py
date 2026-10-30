@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from tools.review_eval.canonical import canonical_bytes, hjson
 from tools.review_eval.formats import FULL_SHA
 from tools.review_eval.ledger_ops import (
+    GOLD_ROLES,
     LABELS,
     LEDGER_SCHEMA,
     MAX_STATE_BYTES,
@@ -118,6 +119,8 @@ def _check_packet(state: LedgerState, op: PacketExport) -> None:
         }
         if worker in others[op.role]:
             raise LedgerError(f"同じ主張の別の正解担当と同じ識別子は {op.role} にできない: {claim.claim_id}")
+        if op.role in GOLD_ROLES:
+            _check_gold_worker(state, claim.claim_id, op.role, worker)
         if op.role == "adjudicator" and not state.disagreement(claim.claim_id):
             raise LedgerError(f"G1・G2 の回答が一致しない主張だけを adjudicator に渡せる: {claim.claim_id}")
         if op.role == "evaluator":
@@ -128,6 +131,14 @@ def _check_packet(state: LedgerState, op: PacketExport) -> None:
                 raise LedgerError("正解担当・正解を取り込んだ識別子は evaluator になれない")
             if worker in state.exposed_identities(family):
                 raise LedgerError(f"系列に露出がある識別子は evaluator になれない: {claim.claim_id}")
+
+
+def _check_gold_worker(state: LedgerState, claim_id: str, role: Role, worker: str) -> None:
+    """正解担当の書き出し・取り込みの共通の検査（今の revision でその役割は 1 回だけ答える。予測を見た担当は不可）。"""
+    if state.role_labels(claim_id, role):
+        raise LedgerError(f"今の revision の {role} の回答はすでにある: {claim_id}")
+    if worker in state.prediction_identities():
+        raise LedgerError("予測を見た識別子（evaluator の担当・その回答を取り込んだ識別子）は正解担当になれない")
 
 
 def _check_answers(state: LedgerState, op: AnswerImport) -> None:
@@ -149,6 +160,8 @@ def _check_answers(state: LedgerState, op: AnswerImport) -> None:
         claim = state.claim(item.claim_id)
         if (item.revision, item.state_sha256) != (claim.revision, claim.state_sha256):
             raise LedgerError("stale: packet の書き出しの後に主張が改訂された（古い入力の回答は取り込まない）")
+        if packet.role in GOLD_ROLES:
+            _check_gold_worker(state, claim.claim_id, packet.role, identity_key(op.worker))
         if packet.role == "adjudicator" and not state.disagreement(claim.claim_id):
             raise LedgerError("G1・G2 の回答が一致しない主張だけを裁定できる")
 
@@ -161,6 +174,12 @@ def check(state: LedgerState, op: Op, observation: Callable[[str], Observation |
                 raise LedgerError("その候補はすでに登録されている")
             if candidate_identity(op.repository, op.pr, op.review_dir, op.ref, op.item_sha256) != op.candidate_id:
                 raise LedgerError("candidate_id が内容と一致しない")
+            source = observation(op.observation_id)
+            if source is None or source.body != "stored":
+                raise LedgerError("候補の出典は本文を保存した observation にする")
+            recorded = (source.repository, source.pr, source.review_dir, source.path)
+            if recorded != (op.repository, op.pr, op.review_dir, op.path):
+                raise LedgerError("候補の repo・PR・review_dir・path が出典の observation と一致しない")
         case CandidateStatusSet():
             state.candidate(op.candidate_id)
             if op.status != "pending" and not (op.reason and op.reason.strip()):
