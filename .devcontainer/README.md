@@ -556,7 +556,9 @@ uv run --project tools/devenv python -m tools.agent_runner \
 名前だけを変更した既存 agent の command・model・provider・effort・env は変更していない。
 
 同一モデルかの比較には、agent の任意項目 `model_key` を使える。
-指定した agent はその値、未指定の agent は従来どおり `model` の値で比べる。
+比較値は `model` と、指定があれば `model_key` の両方で、2 つの agent の比較値が
+1 つでも同じなら同じモデルとする。`model_key` は比較値を足すだけで `model` の比較を外さないので、
+`model` が同じ agent は `model_key` の有無にかかわらず同じモデルになる。
 同じ役割の `agents`・`fallback` の全候補と `exclude_same_model_as` に同じ規則を適用する。
 provider ごとの表記を自動では正規化しない。雛形では DeepSeek V4.1 Flash の
 commandcode・opencode-go・deepinfra の3 agent に同じ `model_key` を設定している。
@@ -626,10 +628,11 @@ PR レビュー（workflow `review` の role `inspect`）のレビュアーは�
 agents = ["claude-code_opus_default", "devin_swe2-max_default"]
 ```
 
-同じ役割に、比較値（`model_key`、未指定なら `model`）が同じ agent は並べられない。
+同じ役割に、比較値（`model` と、指定があれば `model_key`）が 1 つでも同じ agent は並べられない。
 たとえば `codex_openai_gpt6-sol_default` と `pi_openai-codex_gpt6-sol_xhigh` は、
 どちらも `model = "gpt-6.1-sol"` なので並べられない。effort の違いでは別モデルにしない。
-DeepSeek V4.1 Flash の provider 別3 agent も、共通の `model_key` により並べられない。
+個人設定で `model_key` を書かずに effort 違いの agent を足しても、`model` が雛形の agent と
+同じなら並べられない。DeepSeek V4.1 Flash の provider 別3 agent も、共通の `model_key` により並べられない。
 雛形に無い agent は、個人設定の `[agents.<name>]` に定義してから指定する。
 雛形の既定値を変えても、既存の個人設定には反映されない。
 
@@ -714,7 +717,7 @@ PR レビューは agent-runner と `pr-review`、修正ループは `pr-review-
 ### 移行の手順
 
 1. 新しい個人設定を用意する。`install_beforehand.bash` は `~/.config/agent-runner/config.toml` が無いときだけ、雛形 `.devcontainer/agent-runner.toml` をコピーする。既にあれば更新しない。既定の構成のままでよければ、書くものは無い。
-2. 旧個人設定のレビュアーの構成を引き継ぎたいときは、上の表に従って新しい個人設定の該当する節を書く。同じ役割には比較値（`model_key`、未指定なら `model`）が同じ agent を並べられない。詳しくは「レビュアーの選び方」を参照する。
+2. 旧個人設定のレビュアーの構成を引き継ぎたいときは、上の表に従って新しい個人設定の該当する節を書く。同じ役割には比較値（`model` と、指定があれば `model_key`）が 1 つでも同じ agent を並べられない。詳しくは「レビュアーの選び方」を参照する。
 3. 新しい設定で足りることを確かめる。`uv run --project tools/devenv python -m tools.agent_runner check` が成功し、`list` で使う agent が見える。
 4. 旧個人設定のディレクトリ `~/.config/herdr-pr-review/` は、導入処理も移行手順も上書きも削除もしない。不要になったら自分で消す。
 5. 旧ラッパーの symlink は、導入処理が作らなくなっただけで、既存のものは消えない。リンク先が無くなっているので、不要なら次で消す。
@@ -1190,8 +1193,9 @@ OAuth 情報は `~/.pi/agent/auth.json` に保存される。`~/.pi` は Dev Con
 `auth.json` に保存される。
 
 GPT-6.1 Sol には Pi 0.99.1 以上が必要（GPT-6 Astra / Luna もこの版に含まれる）。
-GPT-6.1 Terra は Pi 1.4.0 の一覧で確認済み。利用前に `pi --version` を確認し、
-ログイン後に各モデルが `openai-codex` 行にあることを確認する。
+GPT-6.1 Terra は Pi 1.4.0 の同梱カタログ（bundled catalog）に無く、`pi update --models` で
+取得する pi.dev のカタログにある（下の「`pigt` を初めて使う前に」を参照）。
+利用前に `pi --version` を確認し、ログイン後に各モデルが `openai-codex` 行にあることを確認する。
 
 ```bash
 pi --version
@@ -1201,12 +1205,42 @@ pi --list-models gpt-6.1-sol
 pi --list-models gpt-6-luna
 ```
 
-モデル行が無い場合は Pi を更新する。`pi --list-models` は利用可能なモデルを
-表示するため、未認証時には Pi がモデル定義を持っていても `openai-codex` 行は
-表示されない。4 ランチャーは `--thinking xhigh` で起動する。子 Pi の
+モデル行が無い場合は Pi を更新する（GPT-6.1 Terra の行が無い場合は、下のカタログの更新を先に行う）。
+`pi --list-models` は利用可能なモデルを表示するため、未認証時には Pi がモデル定義を
+持っていても `openai-codex` 行は表示されない。4 ランチャーは `--thinking xhigh` で起動する。子 Pi の
 `cheap` / `balanced` / `max` tier はランチャーごとに GPT-6 Luna / GPT-6.1
 Sol / GPT-6 Astra / GPT-6.1 Terra を割り当てる（`pigs` の `cheap` だけは OpenCode Go の
 `deepseek-v4.1-flash`。下表を参照）。
+
+#### `pigt` を初めて使う前に
+
+`pigt` は Pi の同梱カタログに無いモデルを使うため、ランチャーと tier 設定に加えて
+モデルカタログを用意する。共通ヘルパの起動前の tier の確認は通信せず、手元のモデル定義
+（同梱カタログ・`models.json`・保存済みのカタログ `~/.pi/agent/models-store.json`）だけを読む。
+保存済みのカタログが無い、または Terra の追加前に保存したものだと、`pigt` は `max` tier の
+`openai-codex/gpt-6.1-terra` を解決できないと表示し、Pi を起動せずに終了コード 1 で終わる。
+既存の OAuth 認証を引き継いだ環境がこれに当たる。
+
+1. ランチャー `~/.local/bin/pigt`: コンテナ作成／リビルド時に `install_beforehand.bash` が置く。
+   リビルドしない既存環境では、更新済みの親リポジトリのルートで下の `install` を実行する
+2. tier 設定 `~/.pi/agent/extensions/subagent.d/pigt/config.json`: リビルド時と、
+   下の `setup_pi_superagents.zsh --if-absent` が置く（既存ランチャーの tier 設定は保持する）
+3. モデルカタログ: `pi update --models` で pi.dev のカタログを取得し、`models-store.json` に
+   保存する。対象を付けない `pi update` は Pi 本体だけを更新し、カタログは更新しない。
+   リビルドした環境でも、保存済みのカタログに Terra が無ければ必要である
+
+```bash
+mkdir -p ~/.local/bin
+install -m 0755 .devcontainer/pigt ~/.local/bin/pigt
+zsh scripts/setup_pi_superagents.zsh --if-absent
+pi update --models
+pi --list-models gpt-6.1-terra
+```
+
+`pi --list-models` の検索は fuzzy search なので、provider が `openai-codex`、ID が
+`gpt-6.1-terra` と完全に一致する行があることを確かめる。起動前の確認は ID の部分一致を
+成功にしないので、似た ID の行では足りない。行が無い場合は、ログイン（`/login openai-codex`）と
+Pi の版を確かめる。
 
 ### SuperGrok / X Premium の Grok 4.7 ランチャー
 

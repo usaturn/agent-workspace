@@ -8,7 +8,7 @@ from typing import cast
 
 from pydantic import ValidationError
 
-from tools.agent_runner.models import Config
+from tools.agent_runner.models import Agent, Config
 
 _CATEGORIES = frozenset(
     {
@@ -119,6 +119,13 @@ def _validation_category(error: ValidationError) -> str:
     return "invalid_value"
 
 
+def _model_identities(agent: Agent) -> set[str]:
+    # model_key adds a match without replacing model, so the same model stays a duplicate either way.
+    if agent.model_key is None:
+        return {agent.model}
+    return {agent.model, agent.model_key}
+
+
 def _validate_references(config: Config) -> None:
     for workflow in config.workflows.values():
         models_by_role: dict[str, set[str]] = {}
@@ -132,10 +139,10 @@ def _validate_references(config: Config) -> None:
                 agent = config.agents.get(agent_name)
                 if agent is None:
                     raise ConfigError("invalid_reference")
-                model_key = agent.model_key if agent.model_key is not None else agent.model
-                if model_key in models:
+                identities = _model_identities(agent)
+                if identities & models:
                     raise ConfigError("duplicate_model")
-                models.add(model_key)
+                models |= identities
             models_by_role[role] = models
         for role, other in workflow.exclude_same_model_as.items():
             if role not in models_by_role or other not in models_by_role:

@@ -103,9 +103,14 @@ def test_reserved_self_cannot_hide_a_real_agent_definition(template: Path, tmp_p
 
 
 def test_duplicate_models_are_rejected_across_different_agents(template: Path, tmp_path: Path) -> None:
-    overlay = '[agents.second]\nmodel = "model-one"\nprovider = "different-provider"\n'
-    with pytest.raises(ConfigError):
+    # Only one of the same-model agents has a model_key, as when a personal overlay adds an effort variant.
+    overlay = (
+        '[agents.first]\nmodel_key = "identity-one"\n'
+        '[agents.second]\nmodel = "model-one"\nprovider = "different-provider"\n'
+    )
+    with pytest.raises(ConfigError) as error:
         load_config(template, personal_config(tmp_path, overlay))
+    assert error.value.category == "duplicate_model"
 
 
 def test_model_identity_key_rejects_provider_aliases(template: Path, tmp_path: Path) -> None:
