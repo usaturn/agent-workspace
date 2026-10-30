@@ -251,7 +251,7 @@ def test_model_prose_stdout_is_not_read_even_when_it_looks_like_a_failure(
         return original(path, current, directory)
 
     monkeypatch.setattr(loop.diagnostics, "read_log_tail", stderr_only)
-    for runtime in ("grok-build", "devin", None):
+    for runtime in ("devin", None):
         diagnostic = loop.diagnostics.diagnose_attempt(attempt, output, runtime=runtime)
         assert diagnostic.cause == "unknown"
         assert "stdout" in diagnostic.unavailable

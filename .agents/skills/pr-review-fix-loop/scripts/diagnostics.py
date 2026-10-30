@@ -137,7 +137,7 @@ _DIAGNOSTIC_LINE = re.compile(
 _EXTRACTION_STATES = frozenset({"response_failed", "missing_result", "invalid_result"})
 # stdout が JSON のイベントの stream のランタイム。モデルの発言は JSON の文字列の中にだけあり、
 # JSON でない行は CLI の出力である。Devin はモデルの発言を平文で stdout に書くため、
-# 行の形ではランタイムの診断と区別できない。grok-build と runtime 未確認の stdout も読まない
+# 行の形ではランタイムの診断と区別できない。runtime 未確認の stdout も読まない
 _EVENT_STREAM_RUNTIMES = frozenset({"claude-code", "codex", "cursor", "pi"})
 
 
