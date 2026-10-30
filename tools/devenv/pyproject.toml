@@ -12,7 +12,7 @@ dev = ["pytest", "ruff", "pyright", "pyyaml", "types-pyyaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "../devenv_migration/tests", "../../.agents", "../review_triage/tests", "../agent_runner/tests", "../test_support/tests", "../workspace/tests", "../review_eval/tests"]
-addopts = ["--import-mode=importlib"]
+addopts = ["--import-mode=importlib", "-p", "tools.test_support.isolation"]
 pythonpath = ["../.."]
 
 [tool.pyright]

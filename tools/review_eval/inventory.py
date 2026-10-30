@@ -404,6 +404,9 @@ class _Scan:
     out_of_period: int = 0
     unclassified: int = 0
     skipped: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
+    # ack 済み（または解消済み）の failure の (repository, pr, review_dir, path, sha256)。
+    # 人が確認した保留は (a) に数えない
+    settled: set[tuple[object, ...]] = field(default_factory=set[tuple[object, ...]])
 
 
 def _unclassified(directory: Path) -> int:
@@ -442,7 +445,11 @@ def _scan_dir(
             continue
         if not in_period(source, content.mtime or now):
             scan.out_of_period += 1
-        elif not store.has_observation(observation_identity(source.repo, pr, rel_dir, relpath, content.sha256)):
+            continue
+        settled = (source.repo.casefold(), pr, rel_dir, relpath, content.sha256) in scan.settled
+        if not settled and not store.has_observation(
+            observation_identity(source.repo, pr, rel_dir, relpath, content.sha256)
+        ):
             scan.unobserved.append({"review_dir": rel_dir, "path": relpath, "sha256": content.sha256})
     if len(scan.unobserved) > found:
         scan.unobserved_dirs.append((directory, source))
@@ -455,6 +462,11 @@ def _scan_dir(
 
 def _scan(store: Store, config: Config, sources: Sequence[Source]) -> _Scan:
     scan = _Scan()
+    scan.settled = {
+        ((f.repository or "").casefold(), f.pr, f.review_dir, f.path, f.sha256)
+        for _, f, pending in store.failures()
+        if not pending
+    }
     observations = store.observations()
     for source in sources:
         for directory in review_dirs(config, source.repo) or []:
@@ -476,9 +488,13 @@ def reconcile(
 ) -> dict[str, Any]:
     """Spec 4.5 の (a) 未観測のファイル、(b) 未処理の failure、(c) 失われた loop の版、(d) 期間外・未分類・旧配置。
 
-    `apply` は (a) を自動取得と同じ `collect`（`trigger: manual`、設定は `config_path`）で取り込み、(c) を failure
-    として記録する（人が確認して ack できるようにする。復元はできない）。ack 済みの (c) は出さない。
+    `apply` は (a) を自動取得と同じ `collect`（`trigger: manual`、設定は `config_path`。apply では必須）で取り込み、
+    (c) を failure として記録する（人が確認して ack できるようにする。復元はできない）。同じ版の failure が ack 済みの
+    ファイルは (a) に、ack 済みの (c) は (c) に出さない（人が確認した保留を未処理として数え続けない）。
     """
+    if apply and config_path is None:
+        # collect は設定をパスから読み直す。無いと環境変数の設定（渡した store・config と別の保存先）を読みうる
+        raise ValueError("reconcile の apply には、渡した config の設定ファイルのパス（config_path）が要る")
     sources = [s for s in config.sources if repository is None or s.repo.casefold() == repository.casefold()]
     scan = _scan(store, config, sources)
     applied: list[dict[str, Any]] = []

@@ -287,8 +287,6 @@ def test_records_post_rejects_markers_in_the_body() -> None:
 def test_cli_posts_with_a_records_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
     gh = FakeGh(pr_view=pr_view(), comments=[])
     monkeypatch.setattr(mod, "GhRunner", lambda: gh)
-    # 投稿の後の収集（review_dir の無い仮想記録）が、利用者の設定で実の保存先へ書かないよう、明示的に無効にする
-    monkeypatch.setenv("REVIEW_EVAL_CONFIG", "")
     record_file = tmp_path / "round.json"
     record_file.write_text(json.dumps(awaiting_record(), ensure_ascii=False), encoding="utf-8")
     body_file = tmp_path / "body.md"
