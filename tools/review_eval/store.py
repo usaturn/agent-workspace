@@ -124,6 +124,9 @@ class Store:
     def _observation_path(self, observation_id: str) -> Path:
         return self.root / "observations" / observation_id[:2] / f"{observation_id}.json"
 
+    def has_observation(self, observation_id: str) -> bool:
+        return self._observation_path(observation_id).is_file()
+
     def put_observation(self, observation: Observation) -> bool:
         data = observation.model_dump_json(by_alias=True).encode("utf-8")
         return self._create(self._observation_path(observation.observation_id), data)

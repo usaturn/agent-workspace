@@ -1,6 +1,7 @@
 """review-eval のテスト補助: 設定・projects.toml・observation の作成と、spawn 用の worker。"""
 
 import json
+import subprocess
 import sys
 from collections.abc import Sequence
 from datetime import date
@@ -20,7 +21,14 @@ FAKE_SCANNER: list[str] = [
 
 
 def write_projects_toml(workspace_root: Path, repos: Sequence[str]) -> None:
-    """先頭の repo を `[workspace]`、残りを `[projects.<repo名>]` にした projects.toml を書く。"""
+    """先頭の repo を `[workspace]`、残りを `[projects.<repo名>]` にした projects.toml を書く。
+
+    projects.toml の読み込みは、それを含む checkout の main worktree を git に尋ねるので、
+    `workspace_root` を git の checkout にする（実際の親の main checkout と同じ形）。
+    """
+    workspace_root.mkdir(parents=True, exist_ok=True)
+    if not (workspace_root / ".git").exists():
+        subprocess.run(["git", "init", "-q", str(workspace_root)], check=True, capture_output=True)
     projects = {repo.split("/", 1)[1]: {"repo": repo, "verify": "./verify.sh"} for repo in repos[1:]}
     write_registry(workspace_root / "projects.toml", workspace_repo=repos[0], projects=projects)
 
