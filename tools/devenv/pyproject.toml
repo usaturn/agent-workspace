@@ -11,7 +11,7 @@ package = false
 dev = ["pytest", "ruff", "pyright", "pyyaml", "types-pyyaml"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "../devenv_migration/tests", "../../.agents", "../review_triage/tests", "../agent_runner/tests", "../test_support/tests", "../workspace/tests"]
+testpaths = ["tests", "../devenv_migration/tests", "../../.agents", "../review_triage/tests", "../agent_runner/tests", "../test_support/tests", "../workspace/tests", "../review_eval/tests"]
 addopts = ["--import-mode=importlib"]
 pythonpath = ["../.."]
 

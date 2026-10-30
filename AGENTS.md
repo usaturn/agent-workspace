@@ -122,12 +122,12 @@ rm / rmdir の削除対象にシェル変数を使う場合は、各変数に ${
 
 ### 環境側の検証
 
-- 親 worktree root で `./scripts/ci/verify-devenv.sh` を引数なしで実行する。`tools/devenv` project を使い、`tools/devenv`・`tools/devenv_migration`・`tools/review_triage`・`tools/agent_runner`・`tools/test_support`・`tools/workspace`・`.agents` の lint・型検査・テストを実行する
+- 親 worktree root で `./scripts/ci/verify-devenv.sh` を引数なしで実行する。`tools/devenv` project を使い、`tools/devenv`・`tools/devenv_migration`・`tools/review_triage`・`tools/agent_runner`・`tools/test_support`・`tools/workspace`・`tools/review_eval`・`.agents` の lint・型検査・テストを実行する
 - 収集対象や件数の確認には、同じ親 worktree root で次を使う。件数は固定しない。この収集コマンドは検証入口の代わりにはならない
 
 ```bash
 uv sync --project tools/devenv --locked
-uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml --rootdir . tools/devenv/tests tools/devenv_migration/tests tools/review_triage/tests tools/agent_runner/tests tools/test_support/tests tools/workspace/tests .agents --collect-only -q
+uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml --rootdir . tools/devenv/tests tools/devenv_migration/tests tools/review_triage/tests tools/agent_runner/tests tools/test_support/tests tools/workspace/tests tools/review_eval/tests .agents --collect-only -q
 ```
 
 - テストのファイルやディレクトリを指定して実行するときも、同じ root で `-c tools/devenv/pyproject.toml --rootdir .` を付ける。`--rootdir .` が無いと rootdir が `tools/devenv` になり、conftest の fixture が別のディレクトリのテストにも効き、テストのファイルを並べると別の conftest の同名の fixture を受け取る

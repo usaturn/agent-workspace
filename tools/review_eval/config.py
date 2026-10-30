@@ -1,12 +1,13 @@
 """収集の設定（review-eval.toml）のモデルと読み込み。"""
 
+import os
 import tomllib
 from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Literal, Self, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
 
 from tools.review_eval import shim
 from tools.workspace import WorkspaceError, load_registry
@@ -40,7 +41,7 @@ class Source(_Model):
 
 class Config(_Model):
     schema_version: Literal[1]
-    enabled: bool
+    enabled: StrictBool
     approved_by: str | None = None
     approved_on: date | None = None
     store: Path
@@ -48,8 +49,8 @@ class Config(_Model):
     max_store_bytes: int = Field(gt=0)
     max_artifact_bytes: int = Field(default=4 * 1024 * 1024, gt=0)
     max_sweep_files: int = Field(default=2000, gt=0)
-    scan_timeout_seconds: float = Field(default=60.0, gt=0)
-    lock_timeout_seconds: float = Field(default=10.0, gt=0)
+    scan_timeout_seconds: float = Field(default=60.0, gt=0, allow_inf_nan=False)
+    lock_timeout_seconds: float = Field(default=10.0, gt=0, allow_inf_nan=False)
     secret_scanner: list[str] | None = None
     sources: list[Source] = Field(default_factory=list[Source])
 
@@ -62,8 +63,9 @@ class Config(_Model):
         repos = [source.repo.casefold() for source in self.sources]
         if len(set(repos)) != len(repos):
             raise ValueError("sources の repo が重複している（大文字と小文字は区別しない）")
-        reviews = self.workspace_root / "reviews"
-        if self.store == reviews or reviews in self.store.parents:
+        reviews = Path(os.path.normpath(self.workspace_root / "reviews"))
+        store = Path(os.path.normpath(self.store))
+        if store == reviews or reviews in store.parents:
             raise ValueError("store は workspace_root/reviews の中に置けない")
         return self
 
