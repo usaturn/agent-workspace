@@ -16,6 +16,7 @@ from tools.review_eval.capture import (
     VirtualRecord,
     collect,
     identify_review_dir,
+    valid_virtual_path,
 )
 from tools.review_eval.config import ROUTES, Config, ConfigError, Route, check_registered, load_config
 from tools.review_eval.models import Observation
@@ -148,8 +149,11 @@ def _hook(args: argparse.Namespace) -> int:
     records: list[VirtualRecord] = []
     for argument in args.record:
         vpath, separator, file = str(argument).partition("=")
-        if not separator or not vpath.startswith("@") or not file:
-            print("review-eval: hook: --record は @VPATH=FILE の形にする", file=sys.stderr)
+        if not separator or not valid_virtual_path(vpath) or not file:
+            print(
+                "review-eval: hook: --record は @VPATH=FILE の形にする（VPATH は空・. 始まりの要素を含まない）",
+                file=sys.stderr,
+            )
             return 2
         try:
             records.append(VirtualRecord(vpath, Path(file).expanduser().read_bytes()))

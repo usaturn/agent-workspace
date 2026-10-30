@@ -1,6 +1,7 @@
 import json
 import secrets
 import string
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -82,7 +83,14 @@ def test_document_for_same_number_in_another_repo_is_not_captured(
 
     assert ws.store.observations() == []
     assert "identity_mismatch" in report.failures
-    assert any(failure.kind == "identity_mismatch" and pending for _, failure, pending in ws.store.failures())
+    (failure_id,) = [
+        i for i, failure, pending in ws.store.failures() if failure.kind == "identity_mismatch" and pending
+    ]
+    ws.store.ack_failure(failure_id, by="test", reason="確認済み")
+    time.sleep(1.1)  # failure の id は記録の時刻（秒）を含むので、秒が変わってから取り直す
+    collect(route="pr-review", event="prepare", review_dir=ws.review_dir)
+    assert ws.store.observations() == []
+    assert [pending for _, failure, pending in ws.store.failures() if failure.kind == "identity_mismatch"] == [False]
 
 
 def test_symlink_leading_outside_review_dir_is_not_captured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -109,11 +117,15 @@ def test_secret_body_is_withheld_and_never_printed(
     token = "ghp_" + "".join(secrets.choice(alphabet) for _ in range(36))
     review = ws.review_dir / "claude-opus-5-5.md"
     review.write_bytes(_review_markdown(f"設定ファイルにトークンが残っている:\n\n    token = {token}\n"))
+    unknown = ws.review_dir / "findings" / "m-900000000000.json"
+    unknown.parent.mkdir()
+    unknown.write_text(json.dumps({"schema": "x", "kind": f"token = {token}"}), encoding="utf-8")
 
-    collect(route="pr-review", event="complete", review_dir=ws.review_dir, files=[review])
+    collect(route="pr-review", event="complete", review_dir=ws.review_dir, files=[review, unknown])
 
     observations = [o for o in ws.store.observations() if o.path == review.name]
     assert [o.body for o in observations] == ["withheld_secret"]
+    assert [o.body for o in ws.store.observations() if o.path == "findings/m-900000000000.json"] == ["withheld_secret"]
     assert not ws.store.has_blob(observations[0].sha256)
     assert any(failure.kind == "secret_withheld" and pending for _, failure, pending in ws.store.failures())
     captured = capsys.readouterr()

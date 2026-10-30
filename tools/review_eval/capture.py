@@ -12,7 +12,6 @@ import re
 import stat
 import subprocess
 import sys
-import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -25,7 +24,7 @@ from pydantic import JsonValue
 from tools.review_eval import shim
 from tools.review_eval.canonical import hfile
 from tools.review_eval.config import Config, ConfigError, Route, Source, check_registered, load_config
-from tools.review_eval.formats import FULL_SHA, Described, describe, document_pr
+from tools.review_eval.formats import FULL_SHA, Described, describe, pr_mismatch, withheld
 from tools.review_eval.models import Body, Failure, FailureKind, InputRef, Observation, Trigger, observation_identity
 from tools.review_eval.scanner import scan
 from tools.review_eval.store import Store, StoreError
@@ -217,7 +216,8 @@ def _safe_relative(value: str) -> bool:
     return bool(path.parts) and not path.is_absolute() and not any(part.startswith(".") for part in path.parts)
 
 
-def _valid_virtual(path: str) -> bool:
+def valid_virtual_path(path: str) -> bool:
+    """仮想記録のパス: `@` 始まりで、空・`.` 始まりの要素を含まない（例 `@pr-comment/round-3/record.json`）。"""
     parts = path[1:].split("/")
     return path.startswith("@") and all(part and not part.startswith(".") for part in parts)
 
@@ -270,6 +270,7 @@ class _Item:
     trigger: Trigger
     content: _Content
     virtual: bool
+    swept: bool = False  # sweep で見つけた（呼び出し元が渡したものではない）
 
 
 @dataclass(frozen=True)
@@ -297,15 +298,16 @@ class _Collection:
     created: list[str] = field(default_factory=list[str])
     duplicates: int = 0
     failures: list[str] = field(default_factory=list[str])
-    pending: set[tuple[object, ...]] | None = None  # 未処理の failure の key（初めて failure を書くときに読む）
+    recorded: set[tuple[object, ...]] | None = None  # 記録済みの failure の key（初めて failure を書くときに読む）
     known: dict[str, str] = field(default_factory=dict[str, str])  # この呼び出しで読んだファイルの sha256
 
     # failure
 
-    def _pending_keys(self) -> set[tuple[object, ...]]:
-        if self.pending is None:
-            self.pending = {_failure_key(failure) for _, failure, pending in self.store.failures() if pending}
-        return self.pending
+    def _recorded_keys(self) -> set[tuple[object, ...]]:
+        # ack 済み・解消済みも含める。続いている状態を人が ack した後に、同じ failure を作り直さない
+        if self.recorded is None:
+            self.recorded = {_failure_key(failure) for _, failure, _pending in self.store.failures()}
+        return self.recorded
 
     def fail(
         self,
@@ -317,7 +319,7 @@ class _Collection:
         route: Route | None = None,
         virtual: bool = False,
     ) -> None:
-        """failure を記録する。同じ kind・場所・内容の未処理の failure があれば重ねて書かない。"""
+        """failure を記録する。同じ kind・場所・内容の failure（ack 済みを含む）があれば重ねて書かない。"""
         self.failures.append(kind)
         failure = Failure(
             schema="review-eval-failure/v1",
@@ -333,17 +335,17 @@ class _Collection:
             reason=reason,
         )
         key = _failure_key(failure)
-        pending = self._pending_keys()
-        if key not in pending:
+        recorded = self._recorded_keys()
+        if key not in recorded:
             self.store.add_failure(failure)
-            pending.add(key)
+            recorded.add(key)
 
     def fail_item(self, kind: FailureKind, reason: str, item: _Item) -> None:
         self.fail(kind, reason, path=item.path, sha256=item.content.sha256, route=item.route, virtual=item.virtual)
 
     # 対象の列挙
 
-    def _file_item(self, relpath: str, trigger: Trigger) -> _Item | None:
+    def _file_item(self, relpath: str, trigger: Trigger, *, swept: bool = False) -> _Item | None:
         route = classify(relpath)
         if route is None or route not in self.source.routes or self.directory is None:
             return None
@@ -353,7 +355,7 @@ class _Collection:
             name = errno.errorcode.get(exc.errno or 0, type(exc).__name__)
             self.fail("unexpected_error", f"読めない: {name}", path=relpath, route=route)
             return None
-        return None if content is None else _Item(relpath, route, trigger, content, virtual=False)
+        return None if content is None else _Item(relpath, route, trigger, content, virtual=False, swept=swept)
 
     def _explicit(self, files: Sequence[Path]) -> list[_Item]:
         if self.directory is None:
@@ -374,9 +376,12 @@ class _Collection:
         items: list[_Item] = []
         limit = self.config.max_artifact_bytes
         for record in records:
-            if not _valid_virtual(record.path):
-                continue
             data = record.data
+            if not valid_virtual_path(record.path):
+                self.fail(
+                    "unexpected_error", "invalid virtual path", path=record.path, sha256=hfile(data), virtual=True
+                )
+                continue
             content = _Content(data if len(data) <= limit else None, hfile(data), len(data), None)
             items.append(_Item(record.path, self.route, self.trigger, content, virtual=True))
         return items
@@ -394,7 +399,7 @@ class _Collection:
             self.fail("sweep_limit", f"sweep の対象が max_sweep_files（{limit}）を超えたので先頭だけを取る")
             paths = paths[:limit]
         trigger: Trigger = "sweep" if self.trigger == "save" else "manual"
-        return [item for path in paths if (item := self._file_item(path, trigger)) is not None]
+        return [item for path in paths if (item := self._file_item(path, trigger, swept=True)) is not None]
 
     # 検査と保存
 
@@ -428,8 +433,7 @@ class _Collection:
             self.duplicates += 1
             return None
         described = describe(item.path, item.content.data)
-        claimed = document_pr(described.document)
-        if claimed is not None and (claimed[0].casefold() != self.repository.casefold() or claimed[1] != self.pr):
+        if pr_mismatch(described.document, self.repository, self.pr):
             self.fail_item("identity_mismatch", "文書の pr が場所（または呼び出し元の repo・PR）と食い違う", item)
             return None
         return _Prepared(item, observation_id, described, self._inputs(item, described.document))
@@ -520,6 +524,12 @@ class _Collection:
 
     def _put_observation(self, prepared: _Prepared, body: Body) -> None:
         item = prepared.item
+        # 本文を保存しないときは、検査に通らなかった本文から取った値（未知の形式名・SHA・入力のパス）を残さない
+        described = prepared.described if body == "stored" else withheld(prepared.described)
+        # sweep で見つけたファイルは呼び出し元の保存点の成果ではないので、呼び出し元の文脈（run_id など）を写さない
+        context: dict[str, JsonValue] = (
+            {"via_route": self.route, "via_event": self.event} if item.swept else self.context
+        )
         observation = Observation(
             schema="review-eval-observation/v1",
             observation_id=prepared.observation_id,
@@ -530,15 +540,15 @@ class _Collection:
             sha256=item.content.sha256,
             bytes=item.content.size,
             body=body,
-            format=prepared.described.format,
-            target=prepared.described.target,
+            format=described.format,
+            target=described.target,
             observed_at=_timestamp(self.now),
             file_mtime=None if item.content.mtime is None else _timestamp(item.content.mtime),
             trigger=item.trigger,
             route=item.route,
             event=self.event,
-            context=self.context,
-            inputs=prepared.inputs,
+            context=context,
+            inputs=prepared.inputs if body == "stored" else [],
             collector={"version": COLLECTOR_VERSION, "tool_commit": _tool_commit()},
         )
         if self.store.put_observation(observation):
@@ -571,14 +581,6 @@ def _plain(status: ReportStatus, message: str) -> CollectionReport:
     return CollectionReport(status, [], 0, [], message)
 
 
-def _enabled_flag(path: Path) -> bool:
-    try:
-        with path.open("rb") as handle:
-            return tomllib.load(handle).get("enabled") is True
-    except OSError, tomllib.TOMLDecodeError:
-        return False
-
-
 def _hold_legacy(config: Config, store: Store, route: Route, event: str, review_dir: Path) -> CollectionReport:
     directory = _normalized(review_dir)
     match = REVIEW_DIR_NAME.fullmatch(directory.name)
@@ -596,7 +598,7 @@ def _hold_legacy(config: Config, store: Store, route: Route, event: str, review_
         reason="旧配置（reviews/#<N>-*）は自動で取らない。README の手順で扱う",
     )
     key = _failure_key(failure)
-    if all(_failure_key(existing) != key for _, existing, pending in store.failures() if pending):
+    if all(_failure_key(existing) != key for _, existing, _pending in store.failures()):
         store.add_failure(failure)
     return CollectionReport("held", [], 0, ["legacy_layout"], "legacy_layout")
 
@@ -620,7 +622,12 @@ def _collect(
     if shim.in_runner_child(env):
         return _plain("disabled", "runner_child")
     path = shim.config_path(env) if config_path is None else config_path
-    if path is None or not path.is_file() or not _enabled_flag(path):
+    if path is None or not path.is_file():
+        return _plain("disabled", "not_configured")
+    flag = shim.enabled_flag(path)
+    if flag is None:
+        return _plain("failed", "config: 設定ファイルを TOML として読めない")
+    if not flag:
         return _plain("disabled", "not_enabled")
     try:
         config = load_config(path)

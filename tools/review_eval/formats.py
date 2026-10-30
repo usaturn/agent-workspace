@@ -23,6 +23,9 @@ _KNOWN_KINDS: dict[str, frozenset[str | None]] = {
 }
 
 
+UNKNOWN_FORMAT = FormatInfo(schema=None, kind=None, known=False)
+
+
 @dataclass(frozen=True)
 class Described:
     format: FormatInfo
@@ -68,9 +71,8 @@ def _target(head: object, base: object, key: str) -> TargetInfo:
 
 def describe(path: str, data: bytes | None) -> Described:
     """`path` は review_dir からの相対か `@` 始まりの仮想記録。`data` が None（大きすぎて読まない）なら不明。"""
-    unknown = FormatInfo(schema=None, kind=None, known=False)
     if data is None:
-        return Described(unknown, _missing("not_read"), None)
+        return Described(UNKNOWN_FORMAT, _missing("not_read"), None)
     document = _parse_json(data) if path.startswith("@") or path.endswith(".json") else None
     if document is not None:
         schema, kind = _text(document.get("schema")), _text(document.get("kind"))
@@ -86,16 +88,33 @@ def describe(path: str, data: bytes | None) -> Described:
         if timing is None:
             return Described(info, _missing("not_recorded"), None)
         return Described(info, _target(timing.get("reviewed_head"), None, "review_timing.reviewed_head"), None)
-    return Described(unknown, _missing("not_recorded"), None)
+    return Described(UNKNOWN_FORMAT, _missing("not_recorded"), None)
 
 
-def document_pr(document: dict[str, object] | None) -> tuple[str, int] | None:
-    """文書の `pr.repository`・`pr.number`。両方がそろわなければ None（照合しない）。"""
+def pr_mismatch(document: dict[str, object] | None, repository: str, number: int) -> bool:
+    """文書の `pr` が場所と食い違うか。`pr.repository`・`pr.number` のあるものを照合し、型の誤りも食い違いとする。"""
     pr = document.get("pr") if document is not None else None
+    if pr is None:
+        return False
     if not isinstance(pr, dict):
-        return None
+        return True
     fields = cast(dict[str, object], pr)
-    repository, number = fields.get("repository"), fields.get("number")
-    if isinstance(repository, str) and isinstance(number, int) and not isinstance(number, bool):
-        return repository, number
-    return None
+    if "repository" in fields:
+        claimed = fields["repository"]
+        if not isinstance(claimed, str) or claimed.casefold() != repository.casefold():
+            return True
+    if "number" in fields:
+        claimed = fields["number"]
+        if not isinstance(claimed, int) or isinstance(claimed, bool) or claimed != number:
+            return True
+    return False
+
+
+def withheld(described: Described) -> Described:
+    """本文を保存しない observation に残す形。
+
+    検査に通らなかった本文から取った任意の文字列（未知の形式名・SHA）を残さず、既知の形式名だけを残す。
+    """
+    info = described.format if described.format.known else UNKNOWN_FORMAT
+    target = described.target if described.target.missing_reason == "not_read" else _missing("withheld")
+    return Described(info, target, None)

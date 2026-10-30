@@ -22,17 +22,25 @@ def config_path(environ: Mapping[str, str] | None = None) -> Path | None:
     return base / "agent-workspace" / "review-eval.toml"
 
 
+def enabled_flag(path: Path) -> bool | None:
+    """設定ファイルの `enabled` が true か。ファイルはあるが TOML として読めなければ None。"""
+    try:
+        with path.open("rb") as handle:
+            data = tomllib.load(handle)
+    except OSError, ValueError:
+        return None
+    return data.get("enabled") is True
+
+
 def enabled_config(environ: Mapping[str, str] | None = None) -> Path | None:
     """ファイルがあり、TOML として読めて `enabled = true` のときだけパスを返す。例外は出さない。"""
     try:
         path = config_path(environ)
         if path is None or not path.is_file():
             return None
-        with path.open("rb") as handle:
-            data = tomllib.load(handle)
+        return path if enabled_flag(path) else None
     except Exception:
         return None
-    return path if data.get("enabled") is True else None
 
 
 def in_runner_child(environ: Mapping[str, str] | None = None) -> bool:
@@ -56,7 +64,16 @@ def run_hook(
 ) -> None:
     """収集 hook を子プロセスで起動する。失敗は標準エラーへ 1 行出すだけで、例外を出さない。"""
     try:
-        if in_runner_child(environ) or enabled_config(environ) is None:
+        if in_runner_child(environ):
+            return
+        path = config_path(environ)
+        if path is None or not path.is_file():
+            return
+        flag = enabled_flag(path)
+        if flag is None:
+            _warn("設定ファイルを TOML として読めない")
+            return
+        if not flag:
             return
         argv = [
             "uv",
