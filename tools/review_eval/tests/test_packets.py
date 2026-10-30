@@ -96,3 +96,19 @@ def test_answer_for_revised_claim_is_rejected(tmp_path: Path, monkeypatch: pytes
     after = ledger.state()
     assert after.last_seq == before
     assert after.answers == []
+
+
+def test_evaluator_answer_is_rejected_after_its_worker_imported_gold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = setup(tmp_path, monkeypatch)
+    claim_id = _confirmed_claim(ledger)
+    evaluator = _export(ledger, tmp_path, "evaluator", "eval-1", claim_id, "packet-e")
+    gold = _export(ledger, tmp_path, "g1", "gold-1", claim_id, "packet-g1")
+    import_answers(ledger, _answer_file(gold, "gold-1", "supports", tmp_path / "answers-g1.json"), by="eval-1")
+    before = ledger.state().last_seq
+
+    with pytest.raises(LedgerError):
+        import_answers(ledger, _answer_file(evaluator, "eval-1", "supports", tmp_path / "answers-e.json"), by=IMPORTER)
+
+    assert ledger.state().last_seq == before

@@ -623,7 +623,9 @@ def collect_outputs(
         from tools.review_eval.capture import collect
 
         if command == "attach-runner":
-            # 実行記録は <review_dir>/runs/<name>.json。review_dir ごとに集める
+            # 実行記録は <review_dir>/runs/<name>.json。review_dir ごとに集める。attach-runner を起動するのは runner の
+            # after_run（設定の信頼された argv）だけなので、depth が付いていても収集し、runner の子（レビュアー）が
+            # 保存した成果を sweep で取る
             by_dir: dict[Path, list[Path]] = {}
             for key in ("attached", "unchanged"):
                 for item in cast(list[Any], result.get(key) or []):
@@ -636,6 +638,7 @@ def collect_outputs(
                     review_dir=review_dir,
                     files=files,
                     context={"command": command, "status": result.get("status"), "run_id": result.get("run_id")},
+                    allow_runner_child=True,
                 )
             return
         if command == "prepare" and (parent is None or state is None) and result.get("state_file"):

@@ -4,6 +4,7 @@
 """
 
 from collections import Counter
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -302,8 +303,11 @@ class LedgerState:
         ]
         return bool(values) and all(values)
 
-    def exposed_identities(self, family: Family) -> set[str]:
-        return {identity_key(e.who) for e in self.exposures if e.claim_id in family.members}
+    def exposed_identities(self, family: Family, *, ignore_seqs: Collection[int] = ()) -> set[str]:
+        """系列の主張に露出がある識別子。`ignore_seqs` の op が記録した露出は数えない。"""
+        return {
+            identity_key(e.who) for e in self.exposures if e.claim_id in family.members and e.seq not in ignore_seqs
+        }
 
     def gold_identities(self) -> set[str]:
         """台帳のどこかで正解を知った識別子: 正解担当の packet・回答の worker、正解の回答を取り込んだ by、

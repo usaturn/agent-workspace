@@ -183,8 +183,7 @@ def read_once(directory: Path, relpath: str, limit: int) -> _Content | None:
 def sweep_paths(directory: Path) -> list[str]:
     """許可パターンに当たるファイルの相対パス（symlink・`.` 始まりの名前はたどらない）。
 
-    更新の新しい順に並べる。max_sweep_files で打ち切っても、書き換わったばかりの（まだ観測していない
-    見込みの高い）ファイルを先に取る。
+    更新の新しい順に並べる。max_sweep_files で打ち切るときは、書き換わったばかりのファイルを先に取る。
     """
     found: list[tuple[int, str]] = []
 
@@ -387,19 +386,31 @@ class _Collection:
         return items
 
     def _swept(self, exclude: set[str]) -> list[_Item]:
+        """sweep で取るファイル。観測済み（今の内容の observation がある）・期間外のものは上限に数えない。
+
+        上限で打ち切っても、取った分は次の実行で観測済みになるので、繰り返せば残りへ進む。
+        """
         if self.directory is None:
             return []
-        paths = [
-            path
-            for path in sweep_paths(self.directory)
-            if path not in exclude and classify(path) in self.source.routes
-        ]
         limit = self.config.max_sweep_files
-        if len(paths) > limit:
-            self.fail("sweep_limit", f"sweep の対象が max_sweep_files（{limit}）を超えたので先頭だけを取る")
-            paths = paths[:limit]
         trigger: Trigger = "sweep" if self.trigger == "save" else "manual"
-        return [item for path in paths if (item := self._file_item(path, trigger, swept=True)) is not None]
+        items: list[_Item] = []
+        for path in sweep_paths(self.directory):
+            if path in exclude or classify(path) not in self.source.routes:
+                continue
+            item = self._file_item(path, trigger, swept=True)
+            if item is None or not in_period(self.source, item.content.mtime or self.now):
+                continue
+            observation_id = observation_identity(self.repository, self.pr, self.rel_dir, path, item.content.sha256)
+            if self.store.has_observation(observation_id):
+                self.duplicates += 1
+                continue
+            if len(items) == limit:
+                reason = f"未観測の sweep の対象が max_sweep_files（{limit}）を超えたので先頭だけを取る"
+                self.fail("sweep_limit", reason)
+                break
+            items.append(item)
+        return items
 
     # 検査と保存
 
@@ -415,8 +426,8 @@ class _Collection:
             if prepared is None:
                 continue
             if item.content.data is None:
+                # observation を作らない。上限を上げた後の収集で、同じ版を保存できる（failure はそのとき解消する）
                 self.fail_item("too_large", "max_artifact_bytes を超えるので本文を保存しない", item)
-                self._put_observation(prepared, "withheld_too_large")
             elif self.store.has_blob(item.content.sha256):
                 ready.append(prepared)  # 同じ内容は検査を通って保存済み
             else:
@@ -476,11 +487,9 @@ class _Collection:
             contents, workdir=workdir, argv=self.config.secret_scanner, timeout=self.config.scan_timeout_seconds
         )
         if result.failed is not None:
+            # observation を作らない。ファイルは次の sweep・reconcile、仮想記録は同じ bytes を渡す次の収集で取り直す
             for item in prepared:
                 self.fail_item("scan_failed", f"秘密検査を完了できない: {result.failed}", item.item)
-                if item.item.virtual:
-                    # 仮想記録は後で取り直せないので、あったことだけを残す。ファイルは次の sweep・reconcile で取り直す
-                    self._put_observation(item, "withheld_scan_failed")
             return []
         passed: list[_Prepared] = []
         for index, item in enumerate(prepared):
@@ -618,9 +627,10 @@ def _collect(
     verify_loop_run: str | None,
     config_path: Path | None,
     environ: Mapping[str, str] | None,
+    allow_runner_child: bool,
 ) -> CollectionReport:
     env = os.environ if environ is None else environ
-    if shim.in_runner_child(env):
+    if shim.in_runner_child(env) and not allow_runner_child:
         return _plain("disabled", "runner_child")
     path = shim.config_path(env) if config_path is None else config_path
     if path is None or not path.is_file():
@@ -725,11 +735,16 @@ def collect(
     verify_loop_run: str | None = None,
     config_path: Path | None = None,
     environ: Mapping[str, str] | None = None,
+    allow_runner_child: bool = False,
 ) -> CollectionReport:
     """review 記録を私有の保存先へ写す。例外を出さず、呼び出し元の終了コード・標準出力を変えない。
 
     `verify_loop_run`（loop の finish・recover）を渡すと、取得の後に、その run のサイクルの記録が参照する版のうち
     取っておらず今の内容とも違うものを `lost_revision` として記録する（復元できない）。
+
+    agent-runner の子（`AGENT_RUNNER_DEPTH` が空でない）では収集しない。`allow_runner_child` は、runner が
+    設定の信頼された argv で起動する after_run（pr-review の attach-runner）だけが渡す。after_run の環境にも
+    depth が付くが、モデルが動くプロセスではない。
     """
     try:
         report = _collect(
@@ -746,6 +761,7 @@ def collect(
             verify_loop_run=verify_loop_run,
             config_path=config_path,
             environ=environ,
+            allow_runner_child=allow_runner_child,
         )
     except Exception as exc:
         report = CollectionReport("failed", [], 0, ["unexpected_error"], type(exc).__name__)

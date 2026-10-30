@@ -124,13 +124,22 @@ def _check_packet(state: LedgerState, op: PacketExport) -> None:
         if op.role == "adjudicator" and not state.disagreement(claim.claim_id):
             raise LedgerError(f"G1・G2 の回答が一致しない主張だけを adjudicator に渡せる: {claim.claim_id}")
         if op.role == "evaluator":
-            family = state.family_of(claim.claim_id)
-            if family.split is None:
+            if state.family_of(claim.claim_id).split is None:
                 raise LedgerError(f"split を割り当てていない系列の主張は evaluator に渡せない: {claim.claim_id}")
-            if worker in state.gold_identities():
-                raise LedgerError("正解担当・正解を取り込んだ識別子は evaluator になれない")
-            if worker in state.exposed_identities(family):
-                raise LedgerError(f"系列に露出がある識別子は evaluator になれない: {claim.claim_id}")
+            _check_evaluator(state, claim.claim_id, worker)
+
+
+def _check_evaluator(state: LedgerState, claim_id: str, worker: str, *, answering: PacketExport | None = None) -> None:
+    """evaluator（盲検予測）の担当が正解・対象の系列を知らないこと。書き出しと取り込みの両方で検査する。
+
+    取り込み（`answering` は回答する packet）では、その packet の書き出しが記録した `seen` の露出だけを理由にしない。
+    書き出しの後に正解を知った・露出を記録された担当の回答は、盲検予測として取り込まない。
+    """
+    if worker in state.gold_identities():
+        raise LedgerError("正解担当・正解を取り込んだ識別子は evaluator になれない")
+    ignored = () if answering is None else (answering.seq,)
+    if worker in state.exposed_identities(state.family_of(claim_id), ignore_seqs=ignored):
+        raise LedgerError(f"系列に露出がある識別子は evaluator になれない: {claim_id}")
 
 
 def _check_gold_worker(state: LedgerState, claim_id: str, role: Role, worker: str) -> None:
@@ -145,7 +154,8 @@ def _check_answers(state: LedgerState, op: AnswerImport) -> None:
     packet = state.packets.get(op.packet_id)
     if packet is None:
         raise LedgerError("その packet は書き出していない")
-    if identity_key(op.worker) != identity_key(packet.worker):
+    worker = identity_key(op.worker)
+    if worker != identity_key(packet.worker):
         raise LedgerError("回答の担当が packet の担当と違う")
     item_ids = [answer.item_id for answer in op.answers]
     if len(set(item_ids)) != len(item_ids):
@@ -161,9 +171,11 @@ def _check_answers(state: LedgerState, op: AnswerImport) -> None:
         if (item.revision, item.state_sha256) != (claim.revision, claim.state_sha256):
             raise LedgerError("stale: packet の書き出しの後に主張が改訂された（古い入力の回答は取り込まない）")
         if packet.role in GOLD_ROLES:
-            _check_gold_worker(state, claim.claim_id, packet.role, identity_key(op.worker))
+            _check_gold_worker(state, claim.claim_id, packet.role, worker)
         if packet.role == "adjudicator" and not state.disagreement(claim.claim_id):
             raise LedgerError("G1・G2 の回答が一致しない主張だけを裁定できる")
+        if packet.role == "evaluator":
+            _check_evaluator(state, claim.claim_id, worker, answering=packet)
 
 
 def check(state: LedgerState, op: Op, observation: Callable[[str], Observation | None]) -> None:

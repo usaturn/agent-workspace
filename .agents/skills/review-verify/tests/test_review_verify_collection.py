@@ -51,6 +51,8 @@ def test_validate_keeps_published_revision_before_same_head_rerun(tmp_path: Path
 
     env = {key: value for key, value in os.environ.items() if key != "AGENT_RUNNER_DEPTH"}
     env["REVIEW_EVAL_CONFIG"] = str(config)
+    # shim が起動する uv run --project <checkout>/tools/devenv の環境を、checkout の外（一時領域）に作らせる
+    env["UV_PROJECT_ENVIRONMENT"] = str(tmp_path / "venv")
     result = subprocess.run(
         ["uv", "run", "--no-project", "python", ".agents/scripts/review_findings.py", "validate", str(rerun)],
         cwd=ROOT,

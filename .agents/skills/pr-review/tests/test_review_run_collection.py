@@ -91,3 +91,23 @@ def test_rereview_keeps_previous_review_revision(
     assert len(revisions) == 2
     assert first_bytes in [store.read_blob(o.sha256) for o in revisions]
     assert review_file.read_bytes() != first_bytes
+
+
+def test_runner_attachment_collects_the_review_saved_by_a_runner_child(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _enable(prepared, tmp_path, monkeypatch, init=True)
+    # レビュアーは runner の子として保存し、attach-runner は runner の after_run が起動する（どちらも depth が付く）
+    monkeypatch.setenv("AGENT_RUNNER_DEPTH", "1")
+    result = base.completed_review(prepared)
+    assert store.observations() == []
+
+    code, _ = base.attach(base.batch_result(tmp_path / "result.json"), capsys)
+
+    assert code == 0
+    run_record = Path(result["run_record"])
+    review_dir = run_record.parent.parent
+    stored = {(o.path, store.read_blob(o.sha256)) for o in store.observations() if o.body == "stored"}
+    assert (run_record.relative_to(review_dir).as_posix(), run_record.read_bytes()) in stored
+    review_file = prepared["parent"] / result["destination"]
+    assert (review_file.relative_to(review_dir).as_posix(), review_file.read_bytes()) in stored

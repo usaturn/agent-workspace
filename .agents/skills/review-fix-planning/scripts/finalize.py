@@ -281,8 +281,11 @@ def read_object(path: Path) -> dict[str, Any]:
     return cast(dict[str, Any], value)
 
 
-def collect_result(record: Mapping[str, Any], result_file: Path, result: Mapping[str, Any]) -> None:
-    """保存した最終化の結果を私有の保存先へ写す（Issue #835）。結果・終了コード・出力を変えず、例外を出さない。"""
+def collect_result(record: Mapping[str, Any], record_file: Path, result_file: Path, result: Mapping[str, Any]) -> None:
+    """保存した最終化の結果を私有の保存先へ写す（Issue #835）。結果・終了コード・出力を変えず、例外を出さない。
+
+    判断の記録を投稿したとき（結果に comment がある）は、その記録も upsert_pr_comment の収集と同じ仮想パスで取る。
+    """
     try:
         from tools.review_eval.capture import VirtualRecord, collect
 
@@ -290,11 +293,15 @@ def collect_result(record: Mapping[str, Any], result_file: Path, result: Mapping
         head = record["reviewed_head"]
         if not isinstance(head, str) or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head) is None:
             return
+        records = [VirtualRecord(f"@finalize/{head[:12]}/result.json", result_file.read_bytes())]
+        round_number = record.get("round")
+        if result.get("comment") and isinstance(round_number, int) and not isinstance(round_number, bool):
+            records.append(VirtualRecord(f"@pr-comment/round-{round_number}/record.json", record_file.read_bytes()))
         collect(
             route="review-fix-planning",
             event="finalize",
             review_dir=None,
-            records=[VirtualRecord(f"@finalize/{head[:12]}/result.json", result_file.read_bytes())],
+            records=records,
             repository=str(pr["repository"]),
             pr=int(pr["number"]),
             context={"outcome": result.get("outcome"), "merged": result.get("merged")},
@@ -348,7 +355,7 @@ def main(argv: list[str] | None = None) -> int:
                 temporary.unlink(missing_ok=True)
             except OSError:
                 print(f"finalize: temporary result remains at {temporary}", file=sys.stderr)
-    collect_result(record, destination, result)
+    collect_result(record, args.record_file, destination, result)
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result["outcome"] == "no_fix_needed" else 1
 

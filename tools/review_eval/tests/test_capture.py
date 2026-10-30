@@ -1,6 +1,7 @@
 import json
 import secrets
 import string
+import sys
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -8,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.review_eval.capture import collect
+from tools.review_eval.capture import VirtualRecord, collect
 from tools.review_eval.store import Store
 from tools.test_support.review_eval import FAKE_SCANNER, write_collection_config, write_projects_toml
 
@@ -205,3 +206,51 @@ def test_sweep_keeps_previous_revision_before_overwrite(tmp_path: Path, monkeypa
         assert result["status"] == "restored"
         restored.append((dest / result["path"]).read_bytes())
     assert sorted(restored) == sorted(revisions)
+
+
+def test_record_held_by_failed_scan_is_stored_once_the_scanner_recovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = [sys.executable, "-c", "raise SystemExit(3)", "{source}", "{report}"]
+    ws = _workspace(tmp_path, monkeypatch, scanner=broken)
+    record = VirtualRecord("@pr-comment/round-1/record.json", b'{"round": 1}\n')
+
+    def upsert() -> None:
+        collect(
+            route="review-fix-planning",
+            event="upsert",
+            review_dir=None,
+            records=[record],
+            repository="usaturn/alpha",
+            pr=5,
+        )
+
+    upsert()
+    write_collection_config(
+        tmp_path / "review-eval.toml", store=ws.store.root, workspace_root=ws.root, repos=("usaturn/alpha",)
+    )
+    upsert()
+
+    (observation,) = [o for o in ws.store.observations() if o.path == record.path]
+    assert observation.body == "stored"
+    assert ws.store.read_blob(observation.sha256) == record.data
+    assert [pending for _, failure, pending in ws.store.failures() if failure.kind == "scan_failed"] == [False]
+
+
+def test_repeated_sweeps_reach_every_file_beyond_the_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = _workspace(tmp_path, monkeypatch)
+    write_collection_config(
+        tmp_path / "review-eval.toml",
+        store=ws.store.root,
+        workspace_root=ws.root,
+        repos=("usaturn/alpha",),
+        max_sweep_files=1,
+    )
+    names = [f"model-{index}.md" for index in range(3)]
+    for name in names:
+        (ws.review_dir / name).write_bytes(_review_markdown(name))
+
+    for _ in names:
+        collect(route="pr-review", event="prepare", review_dir=ws.review_dir)
+
+    assert sorted(o.path for o in ws.store.observations()) == names

@@ -67,7 +67,10 @@ pr-review
 
 関数とファイルは ``.agents/skills/pr-review/scripts/`` の ``review_run.py``・ ``review_run_record.py``・ ``pr_review_workspace.py`` である。
 収集の接続は ``review_run.collect_outputs`` で、 ``main()`` の最後（ ``prepare`` ・ ``complete`` ・ ``fail`` ・ ``attach-runner`` ）から呼ぶ。
-``prepare`` は上書きの前に呼ばれるため、sweep（同じ review_dir の未観測のファイルを取る処理）だけを行い、上書きされる前の ``<model>.md`` を保存する
+``prepare`` は上書きの前に呼ばれるため、sweep（同じ review_dir の未観測のファイルを取る処理）だけを行い、上書きされる前の ``<model>.md`` を保存する。
+runner を使ったレビューでは、レビュアーが runner の子（ ``AGENT_RUNNER_DEPTH`` が空でない）なので、 ``prepare`` ・ ``complete`` ・ ``fail`` では収集しない。
+runner の after_run が起動する ``attach-runner`` は、depth が付いていても収集し、実行記録と review_dir の sweep で、子が保存した ``<model>.md`` ・findings・実行記録を取る。
+同じモデルの次のレビューが上書きする前の版も、この sweep で取れる
 
 .. list-table::
    :header-rows: 1
@@ -152,7 +155,7 @@ pr-review
      - ``runs/*.json``
      - 同上
      - ``started`` のまま残った実行は、中断したと推測せず ``started`` のまま扱う
-     - 要。 ``fail`` と ``attach-runner`` の後にも収集する
+     - 要。 ``fail`` と ``attach-runner`` の後にも収集する（runner の子の ``fail`` は収集せず、after_run の ``attach-runner`` の sweep で取る）
      - 1（記録のある失敗）、5（記録に出ない中断）
    * - 入力 revision
      - 実行記録の ``inputs.request.sha256`` ・ ``inputs.previous_review.sha256`` ・ ``inputs.records.sha256``
@@ -326,7 +329,7 @@ SKILL.md は ``uv run --no-project`` で ``upsert_pr_comment.py`` を起動す�
      - 仮想記録 ``@pr-comment/round-<n>/record.json``
      - 同じ round の自分のコメントを PATCH で上書きする。途中の版は GitHub 上で失われる。作業ファイルは後片付けで消える
      - 投稿しなかった round は取れない
-     - 要。 ``upsert_pr_comment.main`` が投稿成功後に ``--records-file`` の bytes を仮想記録として収集する
+     - 要。 ``upsert_pr_comment.main`` が投稿成功後に ``--records-file`` の bytes を、 ``finalize.main`` が投稿した後に ``--record-file`` の bytes を、同じ仮想パスの仮想記録として収集する
      - 3、5（有効化前に上書きされた途中の版）
    * - 採否の結果（finalize）
      - ``{outcome, merged, issues, stop_reason?, wait_for?, comment?}`` 。形式の版は無い
@@ -491,5 +494,5 @@ review-verify
 - 有効化前に同じ HEAD でやり直した ``verified/<HEAD12>.json`` の前の版と、再現の作業ログ
 - loop の記録が参照する ``review_sha256`` などのうち、参照先がすでに上書きされた版（ ``lost_revision`` として検出するだけで、復元はできない）
 - Issue 番号、確認の所要時間、入力の hash など、そもそもどの記録にも無い情報
-- 秘密検査を通らず、または大きさの上限を超えて ``withheld_*`` になった本文（hash と大きさだけが残る）
+- 秘密検査を通らず ``withheld_secret`` になった本文（hash と大きさだけが残る）。大きさの上限（ ``too_large`` ）・秘密検査の失敗（ ``scan_failed`` ）で保存しなかった版は、同じ内容を後で取り直せば保存できるが、取り直す前にファイルが書き換わった版は失われる
 - 旧配置（ ``reviews/#<N>-*`` ）は保留として件数だけ出す。 ``public/reviews/`` は範囲外で、取り込まない（手順は :ref:`review_eval_readme_legacy` ）

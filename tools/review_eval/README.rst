@@ -128,19 +128,19 @@ blob と observation は一時ファイルと ``os.link`` で作り、既存を�
      - 取るもの
    * - pr-review
      - ``review_run.py`` の ``main()`` の最後（ ``prepare`` ・ ``complete`` ・ ``fail`` ・ ``attach-runner`` ）
-     - ``<model>.md`` 、 ``findings/*.json`` 、 ``runs/*.json`` 。 ``prepare`` は上書き前の版を保存する
+     - ``<model>.md`` 、 ``findings/*.json`` 、 ``runs/*.json`` 。 ``prepare`` は上書き前の版を保存する。runner を使ったレビューでは、レビュアー（runner の子）の ``prepare`` ・ ``complete`` ・ ``fail`` は収集せず、runner の after_run が起動する ``attach-runner`` が実行記録と review_dir の sweep で取る
    * - pr-review-fix-loop
      - ``loop.py`` の ``review`` ・ ``cycle_end`` ・ ``finish`` ・ ``recover`` の最後
      - ``loop/<run_id>/`` の記録、判断の記録と finalize の結果の仮想記録。 ``finish`` ・ ``recover`` で失われた版を検出する
    * - review-fix-planning
      - ``upsert_pr_comment.py`` の投稿成功後、 ``finalize.py`` の結果保存後、 ``run_roles.py`` の最後
-     - 判断の記録（ ``@pr-comment/round-<n>/record.json`` ）、finalize の結果、 ``planning.json``
+     - 判断の記録（ ``@pr-comment/round-<n>/record.json`` 。 ``upsert_pr_comment.py`` と、投稿した ``finalize.py`` の両方で取る。同じ内容は 1 つの observation になる）、finalize の結果、 ``planning.json``
    * - review-verify
      - ``review_findings.py validate`` の成功後（subprocess）、 ``dispatch.py`` の ``accept`` の後
      - fix-check の JSON と statement-candidates。 ``validate`` は置き換え前の今の版を保存する
 
 - 収集は例外を呼び出し元に出さない。呼び出し元の終了コードと標準出力の JSON は変わらない。標準エラーには、失敗または保留のときだけ ``review-eval: <status>: <reason>`` の 1 行を出す。本文・秘密の値は出さない
-- agent-runner の子プロセス（環境変数 ``AGENT_RUNNER_DEPTH`` が空でない）では収集しない。私有の保存先に触れるのは、司令塔側のプロセスだけにする。子が保存した成果は、司令塔側の保存点（loop の ``review`` の後、 ``run_roles`` の後）の sweep か、 ``reconcile`` で取る
+- agent-runner の子プロセス（環境変数 ``AGENT_RUNNER_DEPTH`` が空でない）では収集しない。私有の保存先に触れるのは、司令塔側のプロセスだけにする。子が保存した成果は、司令塔側の保存点（loop の ``review`` の後、 ``run_roles`` の後、pr-review の ``attach-runner`` ）の sweep か、 ``reconcile`` で取る。 ``attach-runner`` は runner の after_run（設定の信頼された argv）が起動し、モデルが動くプロセスではないので、環境に ``AGENT_RUNNER_DEPTH`` があっても収集する
 - 呼び出しのたびに、同じ review_dir の許可パターンのうち未観測のファイルを取る（sweep）。 ``max_sweep_files`` を超えると ``sweep_limit`` で保留する
 - 取るのは許可された経路・パターンの記録だけである。会話ログ、生ログ（ ``*.log`` ）、環境変数、認証情報は取らない。symlink をたどらない
 
@@ -186,7 +186,7 @@ blob と observation は一時ファイルと ``os.link`` で作り、既存を�
   blob を元の相対パスへ書き戻し、書いた後に sha256 を照合する。
   ``--dest`` は存在しないか空のディレクトリにする。空でなければ終了コード 2 で止まる。
   結果は path ごとの ``status`` で出し、全部が ``restored`` なら終了コード 0、そうでなければ 1 である。
-  ``withheld_secret`` ・ ``withheld_too_large`` ・ ``withheld_scan_failed`` の本文は保存していないので、復元できない（hash と大きさだけが残る）。
+  ``withheld_secret`` の本文は保存していないので、復元できない（hash と大きさだけが残る）。
 
 .. _review_eval_readme_failures:
 
@@ -214,9 +214,9 @@ failure の確認と ack
    * - ``secret_withheld``
      - 秘密検査に引っかかったので、本文を保存していない
    * - ``too_large``
-     - ``max_artifact_bytes`` を超えたので、本文を保存していない
+     - ``max_artifact_bytes`` を超えたので、本文を保存していない。observation は作らないので、上限を上げた後に同じ内容を取れば保存し、failure は解消する
    * - ``scan_failed``
-     - scanner が無い、timeout、想定外の終了コード、レポートを読めない。本文を保存していない
+     - scanner が無い、timeout、想定外の終了コード、レポートを読めない。本文を保存していない。observation は作らないので、scanner を直した後に同じ内容を取れば保存し、failure は解消する（ファイルは次の sweep か ``reconcile --apply`` 、仮想記録は同じ bytes を渡す次の収集で取る）
    * - ``capacity_held``
      - ``max_store_bytes`` を超えるので保存していない。既存のデータは消さない
    * - ``sweep_limit``
@@ -262,7 +262,7 @@ ID は ``status`` の ``pending_failures`` に出る。
 同じ人は、どの操作でも同じ識別子を使う。
 識別子の空白の違いと大文字・小文字は区別しない。
 
-- 正解担当（g1・g2・adjudicator の packet の worker または回答の worker）だった識別子と、正解の回答を取り込んだ操作者（ ``packet import`` の ``--by`` ）、adjudicator の packet を書き出した操作者、対象の系列に露出（ ``expose`` ）がある識別子は、evaluator になれない
+- 正解担当（g1・g2・adjudicator の packet の worker または回答の worker）だった識別子と、正解の回答を取り込んだ操作者（ ``packet import`` の ``--by`` ）、adjudicator の packet を書き出した操作者、対象の系列に露出（ ``expose`` ）がある識別子は、evaluator になれない。evaluator の packet の書き出しと、その回答の取り込みの両方で検査する。取り込みでは、回答する packet の書き出しが記録した ``seen`` の露出だけを理由にしない
 - 逆に、予測を見た識別子（evaluator の packet の worker、evaluator の回答の worker、evaluator の回答を取り込んだ ``--by`` ）は、正解担当になれない
 
 手順

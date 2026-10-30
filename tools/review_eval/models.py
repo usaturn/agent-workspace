@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from tools.review_eval.canonical import hjson
 from tools.review_eval.config import Route
 
-Body = Literal["stored", "withheld_secret", "withheld_too_large", "withheld_scan_failed"]
+Body = Literal["stored", "withheld_secret"]
 Trigger = Literal["save", "sweep", "manual"]
 FailureKind = Literal[
     "store_not_initialized",
