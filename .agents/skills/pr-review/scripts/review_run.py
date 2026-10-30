@@ -638,11 +638,14 @@ def collect_outputs(
                     context={"command": command, "status": result.get("status"), "run_id": result.get("run_id")},
                 )
             return
+        if command == "prepare" and (parent is None or state is None) and result.get("state_file"):
+            parent, state = workspace.load_state(str(result["state_file"]))
         if parent is None or state is None:
             return
         review_dir = _collection_review_dir(parent, state)
         context = cast(dict[str, Any], state.get("run_context") or {})
         binding = cast(dict[str, Any], context.get("binding") or {})
+        request_id, run_id = (binding.get(key) for key in ("request_id", "run_id"))
         collect(
             route="pr-review",
             event=command,
@@ -654,8 +657,8 @@ def collect_outputs(
                 "command": command,
                 "status": result.get("status"),
                 "invocation": "runner" if context.get("request_path") else "standalone",
-                "request_id": binding.get("request_id"),
-                "run_id": binding.get("run_id"),
+                "request_id": None if request_id == "unknown" else request_id,
+                "run_id": None if run_id == "unknown" else run_id,
                 "review_kind": "commit" if state.get("review_commit") else "pr_head",
             },
         )
@@ -697,11 +700,6 @@ def main(argv: list[str] | None = None) -> int:
     if result["status"] == "failed" and state is not None:
         result["retained_paths"] = retained_paths(state)
     result.setdefault("run_record", None)
-    if args.command == "prepare" and parent is None and result.get("state_file"):
-        try:
-            parent, state = workspace.load_state(str(result["state_file"]))
-        except FAILURES:
-            pass
     collect_outputs(args.command, parent, state, result)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 1 if result["status"] == "failed" else 0
