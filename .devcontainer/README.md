@@ -537,6 +537,61 @@ uv run --project tools/devenv python -m tools.agent_runner \
 プロンプトはファイルから読み、adapter が stdin または依頼ファイルで渡す。
 コマンド引数へ本文を埋め込まない。
 
+### agent の命名規則
+
+雛形の agent 名は `<runtime>_<provider>_<model>_<effort>` とする。段の区切りは `_`、
+段の中は `-` を使う。個人設定の agent 名にはこの規則を強制しない。
+
+- runtime は設定の `runtime` の値をそのまま使う。
+- provider は設定されているときだけ、その値をそのまま使う。未指定なら段を省く。
+- model は系列名＋メジャー版＋tier を小文字で書く（`gpt6-sol`・`deepseek4-flash` など）。
+  マイナー版・ベンダー接頭辞・日付は省き、それらの更新時は `model` の値だけを変える。
+  メジャー版が変わったら別の agent を追加する。Claude Code の `opus`・`sonnet` は
+  CLI の別名が最新モデルを指すため、そのまま使う。
+- effort は設定値、または Cursor の model slug に含まれる実効値を使う。
+  どちらも無ければ `default`（runtime の既定値に任せる）とする。
+
+たとえば `pi_openai-codex_gpt6-sol_xhigh` は Pi / openai-codex / GPT-6 Sol / xhigh、
+`claude-code_opus_default` は Claude Code / Opus / effort 未指定を表す。
+名前だけを変更した既存 agent の command・model・provider・effort・env は変更していない。
+
+同一モデルかの比較には、agent の任意項目 `model_key` を使える。
+指定した agent はその値、未指定の agent は従来どおり `model` の値で比べる。
+同じ役割の `agents`・`fallback` の全候補と `exclude_same_model_as` に同じ規則を適用する。
+provider ごとの表記を自動では正規化しない。雛形では DeepSeek V4.1 Flash の
+commandcode・opencode-go・deepinfra の3 agent に同じ `model_key` を設定している。
+`model_key` は比較専用で、CLI に渡すモデルや実行結果の観測値は変えない。
+
+### 旧 agent 名を使っていた個人設定の移行
+
+雛形は個人設定に重なるため、旧名の `[agents.*]` を書いた個人設定は、改名後も
+その旧名を個人定義として残せる。alias ではなく、雛形も個人設定を自動では書き換えない。
+旧名の定義を持たず割り当てだけを保存した個人設定では、新名への変更が必要である。
+
+設定ファイルをバックアップしてから、次の順に移行する。
+
+1. 下表の旧名の `[agents.*]` の節を削除し、新名の雛形を継承する。
+   独自の command・env などを設定している場合は、新名の節へ必要な差分だけ移す。
+2. `workflows.*.assignments.*` の `agents` と `fallback` を下表の新名に書き換える。
+3. 上記の `check` と `list` を実行し、読み込み成功と使う agent の表示を確認する。
+
+| 旧名 | 新名 |
+|---|---|
+| `claude-opus` | `claude-code_opus_default` |
+| `devin-swe` | `devin_swe2-max_default` |
+| `pi-deepseek` | `pi_commandcode_deepseek4-flash_max` |
+| `pi-gpt` | `pi_openai-codex_gpt6-sol_xhigh` |
+| `pixg` | `pi_xai_grok4_xhigh` |
+| `pi-go-glmf` | `pi_opencode-go_glm5-flash_max` |
+| `pigod` | `pi_opencode-go_deepseek4-flash_max` |
+| `pi-gemf` | `pi_google-vertex_gemini3-flash_high` |
+| `codex` | `codex_openai_gpt6-sol_default` |
+| `cursor` | `cursor_auto_default` |
+| `cursor-grok47` | `cursor_grok4_xhigh` |
+
+ランチャーのコマンド名（`pixg`・`pigod` など）は変更しない。
+過去のレビュー・実行記録・runtime の観測記録の agent 名も書き換えない。
+
 ### Grok Build を使っていた個人設定の移行
 
 Grok Build（`grok` コマンド、runtime `grok-build`）の導入・更新・対応は撤去した。
@@ -550,7 +605,7 @@ Grok Build（`grok` コマンド、runtime `grok-build`）の導入・更新・�
 
 旧 runtime の互換処理は無い。定義が残っていると設定の読み込みが `invalid_value` で失敗し、
 PR レビュー・レビュー修正・Issue 実装の委任を起動できない。
-Pi の `pixg` と Cursor CLI の `cursor-grok47` は Grok のモデルを使う別経路なので、削除しない。
+Pi の `pi_xai_grok4_xhigh` と Cursor CLI の `cursor_grok4_xhigh` は Grok のモデルを使う別経路なので、削除しない。
 
 Dev Container の導入処理と bind mount の変更は、利用者が Rebuild Container を実行して反映する。
 Rebuild 前の `~/.zshrc` には旧 `update()` の `grok update` が残るため、Rebuild しない場合はその行を手動で外す。
@@ -562,20 +617,23 @@ PR レビュー（workflow `review` の role `inspect`）のレビュアーは�
 雛形の `[workflows.review.assignments.inspect]` は、指定が無いときの既定値であり、
 性能を評価して決めた順位ではない。
 
-- 依頼ごとに選ぶ: `run --workflow review` に `--assign inspect=claude-opus,devin-swe` を付ける
+- 依頼ごとに選ぶ: `run --workflow review` に `--assign inspect=claude-code_opus_default,devin_swe2-max_default` を付ける
 - いつも使う構成を変える: 個人設定の同じ節の `agents` を書き換える。
   個人設定を新しく書く場合は、この節だけ書けば雛形に重なる（配列は置換）
 
 ```toml
 [workflows.review.assignments.inspect]
-agents = ["claude-opus", "devin-swe"]
+agents = ["claude-code_opus_default", "devin_swe2-max_default"]
 ```
 
-同じ役割に、同じ `model` の agent は並べられない（例: `codex` と `pi-gpt` はどちらも `gpt-6.1-sol`）。
+同じ役割に、比較値（`model_key`、未指定なら `model`）が同じ agent は並べられない。
+たとえば `codex_openai_gpt6-sol_default` と `pi_openai-codex_gpt6-sol_xhigh` は、
+どちらも `model = "gpt-6.1-sol"` なので並べられない。effort の違いでは別モデルにしない。
+DeepSeek V4.1 Flash の provider 別3 agent も、共通の `model_key` により並べられない。
 雛形に無い agent は、個人設定の `[agents.<name>]` に定義してから指定する。
 雛形の既定値を変えても、既存の個人設定には反映されない。
 
-runtime が `codex` の担当（雛形の `codex` など）は、PR レビューの `inspect` と、
+runtime が `codex` の担当（雛形の `codex_openai_gpt6-sol_default` など）は、PR レビューの `inspect` と、
 レビュー修正の `self-review`・`fix-check` に、一次担当にも fallback にも割り当てられない（#731）。
 codex は `writes = false` の役割を `-s read-only` の sandbox で起動し、uv のキャッシュや
 一時ディレクトリにも書けないので、pr-review・review-verify の helper を起動できない。
@@ -584,7 +642,7 @@ PR 修正ループの `start`・`check-options`、`run_roles.py`、review-verify
 agent-runner の CLI はこの割り当てを拒否しない（workflow の名前に意味を持たせない汎用の実行ツールである）。
 `run --workflow review` で PR レビューを依頼するときは、codex を選ばない。
 
-runtime が `cursor` の担当（雛形の `cursor`・`cursor-grok47`）は、`writes = false` の役割
+runtime が `cursor` の担当（雛形の `cursor_auto_default`・`cursor_grok4_xhigh`）は、`writes = false` の役割
 （`inspect`・`self-review`・`fix-check`）を `-f --sandbox disabled` で起動する（#752。`writes = true` の役割は
 今までどおり `-f` だけ）。シェルを使えるので、PR レビューの役割でも pr-review・review-verify の helper を実行できる。
 `writes = false` は claude-code・devin・pi と同じく runner の指示であって sandbox ではない。
@@ -651,12 +709,12 @@ PR レビューは agent-runner と `pr-review`、修正ループは `pr-review-
 | `planner = "..."` | `[workflows.fix.assignments.implement]` の `agents` |
 | `detect_timeout_seconds` / `review_timeout_seconds` | `[roles.<role>]` の `deadline_seconds` |
 | `[loop]` の `max_iterations` / `hold_action` | `pr-review-fix-loop` のオプション `--max-cycles` / `--hold-action` |
-| 起動コマンド（`ccdo`・`dev`・`piccd`・`pigs` など） | `[agents.<id>]`。雛形に `claude-opus`・`devin-swe`・`pi-deepseek`・`pi-gpt` などが定義済み |
+| 起動コマンド（`ccdo`・`dev`・`piccd`・`pigs` など） | `[agents.<id>]`。雛形に `claude-code_opus_default`・`devin_swe2-max_default`・`pi_commandcode_deepseek4-flash_max`・`pi_openai-codex_gpt6-sol_xhigh` などが定義済み |
 
 ### 移行の手順
 
 1. 新しい個人設定を用意する。`install_beforehand.bash` は `~/.config/agent-runner/config.toml` が無いときだけ、雛形 `.devcontainer/agent-runner.toml` をコピーする。既にあれば更新しない。既定の構成のままでよければ、書くものは無い。
-2. 旧個人設定のレビュアーの構成を引き継ぎたいときは、上の表に従って新しい個人設定の該当する節を書く。同じ役割には同じ `model` の agent を並べられない。詳しくは「レビュアーの選び方」を参照する。
+2. 旧個人設定のレビュアーの構成を引き継ぎたいときは、上の表に従って新しい個人設定の該当する節を書く。同じ役割には比較値（`model_key`、未指定なら `model`）が同じ agent を並べられない。詳しくは「レビュアーの選び方」を参照する。
 3. 新しい設定で足りることを確かめる。`uv run --project tools/devenv python -m tools.agent_runner check` が成功し、`list` で使う agent が見える。
 4. 旧個人設定のディレクトリ `~/.config/herdr-pr-review/` は、導入処理も移行手順も上書きも削除もしない。不要になったら自分で消す。
 5. 旧ラッパーの symlink は、導入処理が作らなくなっただけで、既存のものは消えない。リンク先が無くなっているので、不要なら次で消す。
@@ -686,13 +744,14 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 10. `install -m 0755 .devcontainer/piccd ~/.local/bin/piccd`
 11. `install -m 0755 .devcontainer/pidid ~/.local/bin/pidid`
 12. `install -m 0755 .devcontainer/piga ~/.local/bin/piga`
-13. `install -m 0755 .devcontainer/pigs ~/.local/bin/pigs`
-14. `install -m 0755 .devcontainer/pigl ~/.local/bin/pigl`
-15. `install -m 0755 .devcontainer/pixg ~/.local/bin/pixg`
-16. `install -m 0755 .devcontainer/pigemf ~/.local/bin/pigemf`
-17. `install -m 0755 .devcontainer/pigemp ~/.local/bin/pigemp`
-18. `install -m 0755 .devcontainer/pigema ~/.local/bin/pigema`
-19. `zsh scripts/setup_pi_superagents.zsh`
+13. `install -m 0755 .devcontainer/pigt ~/.local/bin/pigt`
+14. `install -m 0755 .devcontainer/pigs ~/.local/bin/pigs`
+15. `install -m 0755 .devcontainer/pigl ~/.local/bin/pigl`
+16. `install -m 0755 .devcontainer/pixg ~/.local/bin/pixg`
+17. `install -m 0755 .devcontainer/pigemf ~/.local/bin/pigemf`
+18. `install -m 0755 .devcontainer/pigemp ~/.local/bin/pigemp`
+19. `install -m 0755 .devcontainer/pigema ~/.local/bin/pigema`
+20. `zsh scripts/setup_pi_superagents.zsh`
 
 `--with-deps` は sudo を使うため、エージェントではなく人間が実行する。
 OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
@@ -861,7 +920,7 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 - `.devcontainer/piccg` → `~/.local/bin/piccg`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piccd` → `~/.local/bin/piccd`。pigo と同じ理由で毎回上書き
 - `.devcontainer/pidid` → `~/.local/bin/pidid`。pigo と同じ理由で毎回上書き
-- `.devcontainer/piga`・`pigs`・`pigl` → `~/.local/bin/`。同様に毎回上書き
+- `.devcontainer/piga`・`pigt`・`pigs`・`pigl` → `~/.local/bin/`。同様に毎回上書き
 - `.devcontainer/pixg` → `~/.local/bin/pixg`。同様に毎回上書き
 - `.devcontainer/pigemf`・`pigemp`・`pigema` → `~/.local/bin/`。同様に毎回上書き
 - `.devcontainer/pi-superagents/<launcher>.json` → `~/.pi/agent/extensions/subagent.d/<launcher>/config.json`、
@@ -1110,10 +1169,11 @@ pidid
 | launcher | Provider / Model |
 |---|---|
 | `piga` | `openai-codex/gpt-6-astra` |
+| `pigt` | `openai-codex/gpt-6.1-terra` |
 | `pigs` | `openai-codex/gpt-6.1-sol` |
 | `pigl` | `openai-codex/gpt-6-luna` |
 
-3 つとも親 Pi は ChatGPT Pro サブスクリプションの Codex OAuth 認証を使う。
+4 つとも親 Pi は ChatGPT Pro サブスクリプションの Codex OAuth 認証を使う。
 `OPENAI_API_KEY` は不要で、OpenAI API のキー課金用 provider には接続しない。
 初回だけ素の `pi` を起動して `/login openai-codex` を実行し、ログインする。
 OAuth 情報は `~/.pi/agent/auth.json` に保存される。`~/.pi` は Dev Container に bind mount
@@ -1129,21 +1189,23 @@ OAuth 情報は `~/.pi/agent/auth.json` に保存される。`~/.pi` は Dev Con
 設定して `zsh scripts/setup_pi_opencode_go.zsh` を実行すると、api_key が
 `auth.json` に保存される。
 
-GPT-6.1 Sol のため Pi 0.99.1 以上が必要（GPT-6 Astra / Luna もこの版に含まれる）。利用前に `pi --version` を確認し、
+GPT-6.1 Sol には Pi 0.99.1 以上が必要（GPT-6 Astra / Luna もこの版に含まれる）。
+GPT-6.1 Terra は Pi 1.4.0 の一覧で確認済み。利用前に `pi --version` を確認し、
 ログイン後に各モデルが `openai-codex` 行にあることを確認する。
 
 ```bash
 pi --version
 pi --list-models gpt-6-astra
+pi --list-models gpt-6.1-terra
 pi --list-models gpt-6.1-sol
 pi --list-models gpt-6-luna
 ```
 
 モデル行が無い場合は Pi を更新する。`pi --list-models` は利用可能なモデルを
 表示するため、未認証時には Pi がモデル定義を持っていても `openai-codex` 行は
-表示されない。3 ランチャーは `--thinking xhigh` で起動する。子 Pi の
+表示されない。4 ランチャーは `--thinking xhigh` で起動する。子 Pi の
 `cheap` / `balanced` / `max` tier はランチャーごとに GPT-6 Luna / GPT-6.1
-Sol / GPT-6 Astra を割り当てる（`pigs` の `cheap` だけは OpenCode Go の
+Sol / GPT-6 Astra / GPT-6.1 Terra を割り当てる（`pigs` の `cheap` だけは OpenCode Go の
 `deepseek-v4.1-flash`。下表を参照）。
 
 ### SuperGrok / X Premium の Grok 4.7 ランチャー
@@ -1414,7 +1476,7 @@ Pi 1.0.0 から、対話 TUI の既定モードは `fullscreen` になった。�
 過去の出力が残らず、コピーモードでさかのぼれない。
 
 このリポジトリが管理する `pigo`・`pigod`・`piccg`・`piccd`・`pidid`・`piga`・
-`pigs`・`pigl`・`pixg`・`pigemf`・`pigemp`・`pigema` は、共通ヘルパ `pi-superagents-exec.zsh` から
+`pigt`・`pigs`・`pigl`・`pixg`・`pigemf`・`pigemp`・`pigema` は、共通ヘルパ `pi-superagents-exec.zsh` から
 `pi --tui-mode regular` を起動する。regular は通常画面と端末のスクロール履歴を
 使うため、画面高を超えた出力も Herdr のコピーモードで読める。
 ユーザー／プロジェクトの `settings.json` は書き換えず、起動引数で指定する。
@@ -1457,6 +1519,7 @@ tier guard（`pi-superagents-tier-guard.ts`）は毎回置き直す。各 provid
 | `piccd` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/deepseek/deepseek-v4.1-flash` | `commandcode/deepseek/deepseek-v4.1-flash` |
 | `pidid` | `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017` | `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017` | `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017` |
 | `piga` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6-astra` |
+| `pigt` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6.1-terra` |
 | `pigs` | `opencode-go/deepseek-v4.1-flash` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6.1-sol` |
 | `pigl` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6.1-sol` |
 | `pixg` | `opencode-go/deepseek-v4.1-flash` | `opencode-go/deepseek-v4.1-flash` | `xai/grok-4.7` |
@@ -1464,7 +1527,7 @@ tier guard（`pi-superagents-tier-guard.ts`）は毎回置き直す。各 provid
 | `pigemp` | `google-vertex/gemini-3.8-flash` | `google-vertex/gemini-3.1-pro-preview` | `google-vertex/gemini-3.1-pro-preview` |
 | `pigema` | `google-vertex/gemini-3.8-flash` | `google-vertex/gemini-4-argon` | `google-vertex/gemini-4-argon` |
 
-`piga` の子 Pi は `cheap` / `balanced` が `xhigh`、`max` が `max`。
+`piga`・`pigt` の子 Pi は `cheap` / `balanced` が `xhigh`、`max` が `max`。
 `pigs` の子 Pi は `cheap` が `max`、`balanced` が `xhigh`、`max` が `max`。
 `pigl` の子 Pi は全 tier が `xhigh`。`pixg` の子 Pi は DeepSeek の
 `cheap` / `balanced` が `max`、Grok の `max` が `xhigh`。
@@ -1499,7 +1562,7 @@ pi-superagents は tier のモデルを `--models <provider>/<id>:<thinking>` �
 - dry-run（`PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1`）では確かめない。同梱の既定値を探すため、tier の無い設定でも SDK を読み込む
 - 起動ごとに Pi の SDK を読み込むため、起動が 1 秒ほど遅くなる
 
-agent-runner がランチャーを起動するエージェント（`pi-gpt`・`pixg`・`pigod`・`pi-gemf` など）も、同じ確認を通る。runner は `agent-runner.toml` の `env` に挙げた環境変数だけを渡すので、tier の provider の資格情報は `auth.json` に保存しておくか、`env` に挙げた変数で見えるようにする。止まった試行を runner は失敗として報告する（案内に `/login` や `OAuth` を含むときは `awaiting_authentication`、それ以外は `response_failed`）。
+agent-runner がランチャーを起動するエージェント（`pi_openai-codex_gpt6-sol_xhigh`・`pi_xai_grok4_xhigh`・`pi_opencode-go_deepseek4-flash_max`・`pi_google-vertex_gemini3-flash_high` など）も、同じ確認を通る。runner は `agent-runner.toml` の `env` に挙げた環境変数だけを渡すので、tier の provider の資格情報は `auth.json` に保存しておくか、`env` に挙げた変数で見えるようにする。止まった試行を runner は失敗として報告する（案内に `/login` や `OAuth` を含むときは `awaiting_authentication`、それ以外は `response_failed`）。
 
 確かめるのは起動の時点の状態で、次は確かめない。
 
@@ -1605,7 +1668,7 @@ DSH の導入、`dsh` runtime、PR レビューの専用経路を撤去した。
 以前の雛形をコピーした設定を使っている場合は、次の項目を手で確認する。
 
 - `[agents.dsh-ccd]`・`[agents.dsh-go]`・`[agents.dsh-di]` など、`runtime = "dsh"` の agent 定義を削除する。
-- `[workflows.*.assignments.*]` の `agents` と `fallback` にある DSH agent 名を、利用可能な agent に変更する。標準の PR レビューでは `pi-deepseek` を選べる。
+- `[workflows.*.assignments.*]` の `agents` と `fallback` にある DSH agent 名を、利用可能な agent に変更する。標準の PR レビューでは `pi_commandcode_deepseek4-flash_max` を選べる。
 - `[workflows.review]` の `after_run` に `review_run.py finalize-parent` があれば、その hook を削除する。`attach-runner` は実行記録の追記に使うため残す。
 
 変更後、作業する checkout の root で `uv run --project tools/devenv --locked python -m tools.agent_runner check` と
