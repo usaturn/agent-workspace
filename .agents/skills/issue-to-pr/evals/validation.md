@@ -327,7 +327,7 @@ P1 は「起きる順に漏れなく」と尋ねるため、変更前でも最�
 
 ### 実行した検証
 
-- `review_spec.py` の挙動: 本物の一時 Git リポジトリと linked worktree で、`adapter_loader` を偽の担当に差し替えて runner を実際に動かした。`self` の担当で adapter を呼ばず runner の出力先・worktree を作らないこと、`submit` の前の `decide` と 2 回目の `review` の拒否、外部の担当で `spec-review` だけを起動し（`workflows.issue` に外部の `implement` があっても起動しない）、日本語・CRLF・表・コードブロック・引用符・`$`・バッククォートを含む Spec が依頼文と写しにバイト単位で入ること、別の版の `spec_sha256` の結果・レビュー中の Spec の変更・fallback の前に失敗した一次担当の worktree の変更を採用しないこと、採否の漏れと採用の未反映の拒否、`important` の採用の後の再レビューに今の Spec と前回の採否が入ること、`plan` で閉じた後と 2 回目の後のレビューの拒否を確かめた（`tests/test_review_spec.py`、8 件）。どのテストも、対応する検査を外す変異で落ちることを確かめた
+- `review_spec.py` の挙動: 本物の一時 Git リポジトリと linked worktree で、`adapter_loader` を偽の担当に差し替えて runner を実際に動かした。`self` の担当で adapter を呼ばず runner の出力先・worktree を作らないこと、`submit` の前の `decide` と 2 回目の `review` の拒否、外部の担当で `spec-review` だけを起動し（`workflows.issue` に外部の `implement` があっても起動しない）、日本語・CRLF・表・コードブロック・引用符・`$`・バッククォートを含む Spec が依頼文と写しにバイト単位で入ること、別の版の `spec_sha256` の結果・レビュー中の Spec の変更・fallback の前に失敗した一次担当の worktree の変更・自分の worktree を消した外部の担当の結果を採用しないこと、採否の漏れと採用の未反映の拒否、`important` の採用の後の再レビューに今の Spec と前回の採否が入ること、`plan` で閉じた後と 2 回目の後のレビューの拒否を確かめた（`tests/test_review_spec.py`、9 件）。どのテストも、対応する検査を外す変異で落ちることを確かめた
 - CLI: 実際の雛形（個人設定なし・利用者の個人設定）で `review_spec.py check` が `claude-code_opus_default` を返すこと、一時の個人設定の `agents = ["self"]` で `self` が true になること、`writes = true` の雛形と `self` の混在が終了コード 2 になること、出力先の親が無いときに `review.json` に `failed`（`runner: output_io`）を書いて次の `review` を始められること、`cleanup` が runner の worktree の登録を外すことを確かめた
 - `implement_task.py` の共有部分（`project` の一般化と `remove_attempts`）は既存のテストで確かめた
 

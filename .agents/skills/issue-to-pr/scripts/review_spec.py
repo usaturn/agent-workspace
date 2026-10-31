@@ -550,6 +550,8 @@ def assess(
 
     runner の checkout 監査は実行中に作られた試行の worktree を見ないので、停止を確認したすべての試行
     （fallback の前に失敗した一次担当を含む）の worktree を git で読み、writes = false の違反を探す。
+    worktree が無い試行は、準備に失敗して作られなかった（試行の領域があり request.json が無い）ときだけ
+    対象外にし、それ以外（消えた・動いた・登録ごと外された・試行の領域ごと消えた）は監査できないので採用しない。
     """
     reasons: list[str] = []
     attempts = [attempt for outcome in batch.results for attempt in outcome.attempts]
@@ -581,7 +583,14 @@ def assess(
     if batch.outside_changes:
         reasons.append(f"outside_changes: {', '.join(batch.outside_changes)}")
     for attempt in attempts:
-        if not attempt.stop_confirmed or attempt.work_dir is None or not attempt.work_dir.exists():
+        if not attempt.stop_confirmed or attempt.work_dir is None:
+            continue
+        if not attempt.work_dir.exists():
+            # runner は worktree の準備の後に試行の領域へ request.json を書く。無ければ worktree は作られていない
+            request_path = attempt.request_path
+            if attempt.work_dir.parent.is_dir() and request_path is not None and not request_path.exists():
+                continue
+            reasons.append(f"the worktree of {attempt.agent_id} is missing, so its changes cannot be audited")
             continue
         try:
             moved = implement.head(attempt.work_dir) != revision

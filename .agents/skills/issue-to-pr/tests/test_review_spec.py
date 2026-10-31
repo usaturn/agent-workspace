@@ -26,10 +26,10 @@ mod: Any = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = mod
 SPEC.loader.exec_module(mod)
 
-# 偽の reviewer。受け取った Request をシナリオの隣に写し、シナリオの手順（runner の worktree への書き込み、
+# 偽の reviewer。受け取った Request をシナリオの隣に写し、シナリオの手順（runner の worktree への書き込み・削除、
 # 絶対パスのファイルへの追記）を行ってから、payload の "ECHO" をプロンプトの review_id・spec_sha256 の行の値にする
 PROGRAM = r"""
-import json, pathlib, re, sys
+import json, pathlib, re, shutil, sys
 request = json.load(sys.stdin)
 scenario_path = pathlib.Path(sys.argv[1])
 scenario = json.loads(scenario_path.read_text(encoding='utf-8'))
@@ -38,6 +38,8 @@ work = pathlib.Path(request['work_dir'])
 for step in scenario.get('steps', []):
     if step['kind'] == 'write':
         (work / step['path']).write_text('changed\n', encoding='utf-8')
+    elif step['kind'] == 'delete':
+        shutil.rmtree(work)
     elif step['kind'] == 'append':
         with open(step['path'], 'ab') as stream:
             stream.write(step['content'].encode('utf-8'))
@@ -267,6 +269,13 @@ def test_changes_in_a_failed_primary_worktree_block_the_fallback_result(fx: Fixt
 
     assert summary["actual_agent"] == "c"
     assert summary["state"] == "failed"
+
+
+def test_review_whose_reviewer_deleted_its_worktree_is_not_adopted(fx: Fixture) -> None:
+    # 担当が自分の worktree を消すと、writes = false の違反を確かめられないまま正しい形の結果が戻る
+    scenario = fx.scenario("a", completed([]), [{"kind": "delete"}])
+
+    assert fx.run_external(scenario)["state"] == "failed"
 
 
 def test_decide_refuses_missing_or_unreflected_decisions(fx: Fixture) -> None:
