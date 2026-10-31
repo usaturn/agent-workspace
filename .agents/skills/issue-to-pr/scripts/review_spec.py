@@ -28,10 +28,10 @@ ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.agent_runner import Config, ConfigError, RunnerError, load_config  # noqa: E402
+from tools.agent_runner import Config, ConfigError, RunnerError, load_config, run_workflow  # noqa: E402
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
-from tools.agent_runner.models import Assignment  # noqa: E402
-from tools.agent_runner.workspace import CheckoutAuditError  # noqa: E402
+from tools.agent_runner.models import Assignment, BatchResult  # noqa: E402
+from tools.agent_runner.workspace import CheckoutAuditError, require_auditable_checkouts  # noqa: E402
 
 
 def _load_module(name: str, path: Path) -> Any:
@@ -413,7 +413,11 @@ def review(
     ledger = ledger_dir(spec_path)
     round_ = next_round(ledger)
     if not is_self:
-        raise ReviewInputError("external review is not implemented yet")
+        if runner_dir is None:
+            raise ReviewInputError("an external review needs --runner-dir")
+        if runner_dir.exists() or runner_dir.is_symlink():
+            raise ReviewInputError("runner directory must be new")
+        require_auditable_checkouts(repository)
     review_id = uuid.uuid4().hex
     prompt = compose_prompt(
         request,
@@ -434,19 +438,155 @@ def review(
             "created_at": _now(),
             "assignment": assignment.model_dump(mode="json"),
             "mode": "self" if is_self else "external",
-            "runner_dir": None,
+            "runner_dir": str(runner_dir) if runner_dir is not None and not is_self else None,
         },
     )
     (review_dir / "spec.md").write_bytes(spec_bytes)
     (review_dir / "prompt.txt").write_bytes(prompt.encode("utf-8"))
-    return {
-        "state": "self",
-        "review_dir": str(review_dir),
-        "prompt_path": str(review_dir / "prompt.txt"),
-        "review_id": review_id,
-        "spec_sha256": spec_sha256,
-        "round": round_,
+    if is_self:
+        return {
+            "state": "self",
+            "review_dir": str(review_dir),
+            "prompt_path": str(review_dir / "prompt.txt"),
+            "review_id": review_id,
+            "spec_sha256": spec_sha256,
+            "round": round_,
+        }
+    assert runner_dir is not None
+    expected = (review_id, spec_sha256)
+
+    def matches(payload: object) -> bool:
+        try:
+            result = ReviewResult.model_validate(payload)
+        except ValidationError:
+            return False
+        return (result.review_id, result.spec_sha256) == expected
+
+    # ここからは記録がある。どの失敗も review.json に残し、結果の無い記録を残さない
+    try:
+        batch = run_workflow(
+            selected,
+            WORKFLOW,
+            prompt,
+            repository,
+            revision=request.revision,
+            concurrency=1,
+            output_dir=runner_dir,
+            adapter_loader=adapter_loader,
+            payload_check=matches,
+        )
+    except Exception as error:
+        record = _record(
+            "external",
+            reasons=[f"the runner did not finish: {failure_reason(error)}"],
+            elapsed_seconds=_elapsed(_read(review_dir / "request.json")["created_at"]),
+        )
+        _write_new(review_dir / "review.json", record)
+        return _summary(review_dir, record)
+    reasons, result = assess(batch, spec_path, request.revision, expected)
+    outcome = batch.results[0] if len(batch.results) == 1 else None
+    attempts = [attempt for item in batch.results for attempt in item.attempts]
+    record = _record(
+        "external",
+        reasons=reasons,
+        elapsed_seconds=batch.elapsed_seconds,
+        requested_agent=outcome.requested_agent if outcome is not None else None,
+        actual_agent=outcome.actual_agent if outcome is not None else None,
+        identity=attempts[-1].identity.model_dump(mode="json") if attempts else None,
+        attempts=[
+            {
+                "agent_id": attempt.agent_id,
+                "state": attempt.state,
+                "elapsed_seconds": attempt.elapsed_seconds,
+                "stop_confirmed": attempt.stop_confirmed,
+                "exit_code": attempt.exit_code,
+                "work_dir": str(attempt.work_dir) if attempt.work_dir is not None else None,
+            }
+            for attempt in attempts
+        ],
+        stop_unconfirmed=[attempt.agent_id for attempt in attempts if not attempt.stop_confirmed],
+        outside_changes=batch.outside_changes,
+        unprotected_changes=batch.unprotected_changes,
+        result=result.model_dump(mode="json") if result is not None else None,
+        batch=batch.model_dump(mode="json"),
+    )
+    _write_new(review_dir / "review.json", record)
+    return _summary(review_dir, record)
+
+
+def _record(
+    mode: Literal["self", "external"], *, reasons: list[str], elapsed_seconds: float, **fields: Any
+) -> dict[str, Any]:
+    """review.json の形。外部実行で runner が戻らなかったときは batch・attempts を空のまま書く。"""
+    record: dict[str, Any] = {
+        "state": "failed" if reasons else "completed",
+        "reasons": reasons,
+        "mode": mode,
+        "requested_agent": None,
+        "actual_agent": None,
+        "identity": None,
+        "attempts": [],
+        "stop_unconfirmed": [],
+        "outside_changes": [],
+        "unprotected_changes": [],
+        "elapsed_seconds": elapsed_seconds,
+        "finished_at": _now(),
+        "result": None,
+        "batch": None,
     }
+    record.update(fields)
+    return record
+
+
+def assess(
+    batch: BatchResult, spec_path: Path, revision: str, expected: tuple[str, str]
+) -> tuple[list[str], ReviewResult | None]:
+    """外部実行の結果を採用できるかを確かめる。理由が 1 つでもあれば採用しない。
+
+    runner の checkout 監査は実行中に作られた試行の worktree を見ないので、停止を確認したすべての試行
+    （fallback の前に失敗した一次担当を含む）の worktree を git で読み、writes = false の違反を探す。
+    """
+    reasons: list[str] = []
+    attempts = [attempt for outcome in batch.results for attempt in outcome.attempts]
+    unstopped = [attempt.agent_id for attempt in attempts if not attempt.stop_confirmed]
+    if unstopped:
+        reasons.append(f"stop_unconfirmed: attempts of {', '.join(unstopped)}; their areas are retained")
+    result: ReviewResult | None = None
+    if len(batch.results) != 1:
+        reasons.append("the runner returned an unexpected number of results")
+    elif batch.results[0].state != "success" or not batch.results[0].attempts:
+        outcome = batch.results[0]
+        reasons.append(f"runner: {outcome.state}{'; fallback exhausted' if outcome.fallback_exhausted else ''}")
+    else:
+        # runner の payload_check で検査済み。記録の取り違えへの防御として、戻った後にもう一度確かめる
+        try:
+            result = ReviewResult.model_validate(batch.results[0].attempts[-1].payload)
+        except ValidationError as error:
+            reasons.append(f"invalid_result: {_fields(error)}")
+        else:
+            if (result.review_id, result.spec_sha256) != expected:
+                reasons.append("the result does not match the review request")
+            if result.status != "completed":
+                reasons.append("incomplete: the reviewer could not finish")
+    try:
+        if _sha256(_read_spec(spec_path)) != expected[1]:
+            reasons.append("the Spec changed during the review")
+    except ReviewInputError, OSError:
+        reasons.append("the Spec cannot be read after the review")
+    if batch.outside_changes:
+        reasons.append(f"outside_changes: {', '.join(batch.outside_changes)}")
+    for attempt in attempts:
+        if not attempt.stop_confirmed or attempt.work_dir is None or not attempt.work_dir.exists():
+            continue
+        try:
+            moved = implement.head(attempt.work_dir) != revision
+            changed = implement.status_paths(attempt.work_dir)
+        except subprocess.SubprocessError, OSError:
+            reasons.append(f"the worktree of {attempt.agent_id} cannot be read with git")
+            continue
+        if moved or changed:
+            reasons.append(f"{attempt.agent_id} changed its worktree although the role does not write")
+    return reasons, result
 
 
 def _fields(error: ValidationError) -> str:
@@ -485,22 +625,15 @@ def submit(review_dir: Path, result_path: Path) -> dict[str, Any]:
     spec_path = Path(request["request"]["spec_path"])
     if _sha256(_read_spec(spec_path)) != request["spec_sha256"]:
         reasons.append("the Spec changed during the review")
-    record: dict[str, Any] = {
-        "state": "failed" if reasons else "completed",
-        "reasons": reasons,
-        "mode": "self",
-        "requested_agent": "self",
-        "actual_agent": "self",
-        "identity": None,
-        "attempts": [],
-        "stop_unconfirmed": [],
-        "outside_changes": [],
-        "unprotected_changes": [],
-        "elapsed_seconds": _elapsed(request["created_at"]),
-        "finished_at": _now(),
-        "result": result.model_dump(mode="json"),
-        "batch": None,
-    }
+    # このセッション自身のレビュー。外部 agent の起動や runner によるモデルの観測は無い（identity は null）
+    record = _record(
+        "self",
+        reasons=reasons,
+        elapsed_seconds=_elapsed(request["created_at"]),
+        requested_agent="self",
+        actual_agent="self",
+        result=result.model_dump(mode="json"),
+    )
     _write_new(review_dir / "review.json", record)
     return _summary(review_dir, record)
 

@@ -222,3 +222,43 @@ def test_self_review_launches_nothing_and_waits_for_submit(fx: Fixture) -> None:
         mod.review(config, fx.request(), None, adapter_loader=fail_if_called)
     assert mod.submit(review_dir, fx.result(summary, []))["state"] == "completed"
     assert json.loads((review_dir / "review.json").read_text(encoding="utf-8"))["mode"] == "self"
+
+
+def test_external_review_runs_only_spec_review_and_keeps_spec_bytes(fx: Fixture) -> None:
+    scenario = fx.scenario("a", completed([finding("S1", "minor")]))
+
+    summary = fx.run_external(scenario, with_implement=True)
+
+    assert summary["state"] == "completed", summary
+    assert summary["requested_agent"] == summary["actual_agent"] == "a"
+    assert summary["identity"]["model"] == "a"
+    review_dir = Path(summary["review_dir"])
+    assert (review_dir / "spec.md").read_bytes() == fx.spec.read_bytes()
+    prompt = json.loads(scenario.with_suffix(".request.json").read_text(encoding="utf-8"))["prompt"]
+    assert fx.spec.read_bytes().decode("utf-8") in prompt
+    assert not fx.implement_marker.exists()
+    record = json.loads((review_dir / "review.json").read_text(encoding="utf-8"))
+    assert list(record["batch"]["assignments"]) == ["spec-review"]
+
+
+def test_result_for_another_spec_version_is_not_adopted(fx: Fixture) -> None:
+    payload = {**completed([]), "spec_sha256": "0" * 64}
+
+    assert fx.run_external(fx.scenario("a", payload))["state"] == "failed"
+
+
+def test_spec_changed_during_review_is_not_adopted(fx: Fixture) -> None:
+    steps = [{"kind": "append", "path": str(fx.spec), "content": "追記\n"}]
+
+    assert fx.run_external(fx.scenario("a", completed([]), steps))["state"] == "failed"
+
+
+def test_changes_in_a_failed_primary_worktree_block_the_fallback_result(fx: Fixture) -> None:
+    # 一次担当は自分の worktree を変えて形の誤った結果を返し、fallback は正しく終える
+    primary = fx.scenario("a", {"unexpected": True}, [{"kind": "write", "path": "src/a.py"}])
+    fallback = fx.scenario("c", completed([]))
+
+    summary = fx.run_external_with_fallback(primary, fallback)
+
+    assert summary["actual_agent"] == "c"
+    assert summary["state"] == "failed"
