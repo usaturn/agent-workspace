@@ -15,6 +15,7 @@ TOML の ``schema_version = 1`` と以下の三層を使う。
   ``runtime``: claude-code / devin / pi / codex / cursor。
   ``command``: 空でない argv 配列。シェル文字列・alias ではなく実行可能なコマンド。
   ``model``: 空でないモデル値。
+  ``model_key``: 任意の空でない文字列。重複判定用の追加識別子で、実行するモデルや事後観測値は変えない。
   ``provider`` / ``effort``: 任意の文字列。
   ``approval``: noninteractive のみ（既定）。
   ``skill_sources``: スキルの読み込み元の配列（既定は空）。
@@ -43,9 +44,12 @@ TOML の ``schema_version = 1`` と以下の三層を使う。
   CLI が result.json を保存した後に順に起動する argv の配列（既定は空）。
   各要素は空でない argv の配列で、先頭は空白だけでない文字列。詳細は「後処理」の節。
 
-同じ役割の agents と fallback の全候補で ``model`` 値が重複すると拒否する。
-command や provider が違っても同じモデル値なら重複とする。
-比較はモデル文字列の完全一致。別名が同じモデルを指すかまでは解決しない。
+各 agent は ``model`` と、指定されていれば ``model_key`` の両方を比較用の識別子として持つ。
+同じ役割の agents と fallback の全候補で、識別子が一つでも共通する agent があれば拒否する。
+``exclude_same_model_as`` で指定した役割間も、両役割の agents と fallback の全候補に同じ比較を適用する。
+command や provider が違っても同じ識別子なら重複とする。
+``model_key`` は ``model`` を置き換えないため、片方だけに指定されていても ``model`` が同じなら拒否する。
+比較は識別子の文字列の完全一致。別名の自動解決やモデル名の正規化は行わない。
 ``self`` は予約名で、agent として定義できない。
 
 上書きの優先順位は、雛形 < 個人設定 < CLI/API の割り当て。
