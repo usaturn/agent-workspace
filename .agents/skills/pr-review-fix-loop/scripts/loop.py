@@ -1868,6 +1868,16 @@ def collect_records(
         return
 
 
+def _review_stop_error(run_dir: Path) -> LoopError:
+    return LoopError(
+        7,
+        "resources",
+        "全試行の停止を確認できないため、計画へ進まずロックと資源を保持する",
+        next_command=command("recover", "--run", str(run_dir)),
+        requires_input=CONFIRM_STOPPED,
+    )
+
+
 def review(
     run_dir: Path,
     *,
@@ -1878,6 +1888,8 @@ def review(
     run = load_run(run_dir)
     require_owner(run)
     existing = load_cycles(run_dir)
+    if run.state == "held":
+        raise _review_stop_error(run_dir)
     if not existing or existing[-1].state != "reviewing" or run.result is not None:
         raise LoopError(3, "state", "レビューの段階のサイクルが無い（reuse のサイクルではレビュアーを起動しない）")
     cycle = existing[-1]
@@ -1901,6 +1913,12 @@ def review(
     else:
         # 前の review（と再実行）が全レビュアーの失敗で終わった。レビュアーを起動し直さず、同じ結果を返す
         raise _all_failed(run_dir, cycle.review.reviewers)
+    # 初回・再実行とも、成果の採否とは別に全 attempt の停止を確認する。部分成功でも計画へ進めない。
+    if not _stopped(batch):
+        run.state = "held"
+        save_cycle(run_dir, cycle)
+        save_run(run_dir, run)
+        raise _review_stop_error(run_dir)
     entries = cycle.review.reviewers
     accepted = [entry for entry in entries if entry.verdict == "accepted"]
     pending = cycle.review.rerun is not None and cycle.review.rerun.batch is None

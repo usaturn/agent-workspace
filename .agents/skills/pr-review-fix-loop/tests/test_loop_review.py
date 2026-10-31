@@ -383,21 +383,39 @@ def test_unconfirmed_stop_holds_the_lock_until_operator_recovery(
         results = [
             item.model_copy(
                 update={
-                    "attempts": [attempt.model_copy(update={"stop_confirmed": False}) for attempt in item.attempts]
+                    "state": "timed_out",
+                    "attempts": [
+                        attempt.model_copy(update={"state": "timed_out", "stop_confirmed": False})
+                        for attempt in item.attempts
+                    ],
                 }
             )
+            if item.actual_agent == "alpha"
+            else item
             for item in batch.results
         ]
-        return batch.model_copy(update={"results": results})
+        return batch.model_copy(update={"state": "partial_success", "results": results})
 
     monkeypatch.setattr(loop, "run_workflow", unconfirmed)
+    adapter = env.reviewers({"alpha": "success", "beta": "success"})
     with pytest.raises(loop.LoopError) as review_error:
-        loop.review(
-            run_dir, github=env.github, adapter_loader=env.reviewers({"alpha": "success"}), tmp_root=env.tmp_root
-        )
-    assert review_error.value.code == 6
+        loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert (review_error.value.code, review_error.value.stage) == (7, "resources")
+    assert review_error.value.next_command[-3:] == ["recover", "--run", str(run_dir)]
+    assert review_error.value.requires_input
+    cycle = read(run_dir / "cycle-1.json")
+    assert cycle["state"] == "reviewing"
+    assert cycle["review"]["batch"] is not None
+    assert {item["verdict"] for item in cycle["review"]["reviewers"]} == {"accepted", "rejected"}
+    assert read(run_dir / "run.json")["state"] == "held"
+    assert loop.status(run_dir=run_dir)["next"][-3:] == ["recover", "--run", str(run_dir)]
     resource = Path(read(run_dir / "run.json")["resources"][0]["path"])
     assert resource.exists()
+    assert (env.review_dir / "loop/lock.json").exists()
+    with pytest.raises(loop.LoopError) as repeated:
+        loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert (repeated.value.code, repeated.value.stage) == (7, "resources")
+    assert sorted(adapter.launched) == ["alpha", "beta"]
 
     with pytest.raises(loop.LoopError) as held:
         loop.finish(run_dir, abort="environment: レビュアーの停止を確認できない")
@@ -494,7 +512,7 @@ def test_next_commands_never_carry_placeholders_and_recover_rejects_them(
         loop.review(
             run_dir, github=env.github, adapter_loader=env.reviewers({"alpha": "success"}), tmp_root=env.tmp_root
         )
-    assert failed.value.code == 6
+    assert failed.value.code == 7
     assert not has_placeholder(failed.value.next_command)
     with pytest.raises(loop.LoopError) as held:
         loop.finish(run_dir, abort="environment: レビュアーの停止を確認できない")
@@ -733,7 +751,7 @@ def test_rerun_is_not_started_while_another_attempt_is_unconfirmed(
     with pytest.raises(loop.LoopError) as error:
         loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
 
-    assert (error.value.code, error.value.stage) == (6, "review")
+    assert (error.value.code, error.value.stage) == (7, "resources")
     assert loop.load_cycles(run_dir)[-1].review.rerun is None
     assert sorted(adapter.launched) == ["alpha", "beta"]
     assert Path(read(run_dir / "run.json")["resources"][0]["path"]).exists()
